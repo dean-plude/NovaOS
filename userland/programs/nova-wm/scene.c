@@ -60,6 +60,8 @@ static struct {
     UINT32 drive_pixels[WM_DRIVE_PREVIEW_PIXELS];
     NovaWmPhotosPaint photos;
     NovaWmSettingsBackgroundPaint settings_background;
+    NovaWmSettingsAppsPaint settings_apps;
+    UINT32 settings_apps_icons[NOVA_WM_SETTINGS_APPS_MAX_ROWS][NOVA_WM_SETTINGS_APPS_ICON_PIXELS];
     NovaWmStoreScenePaint store;
     UINT32 explorer_pixels[NOVA_WM_EXPLORER_MAX_ARGB][NOVA_WM_EXPLORER_MAX_ICON_PIXELS];
     UINT8 explorer_slots[NOVA_WM_EXPLORER_MAX_ROWS];
@@ -526,6 +528,33 @@ static long paint_settings_background(const NovaWmSceneGrant *grant, UINT32 id, 
     return status;
 }
 
+static const UINT32 *settings_apps_icon(void *context, unsigned slot)
+{
+    (void)context;
+    return scene.settings_apps_icons[slot];
+}
+
+static long paint_settings_apps(const NovaWmSceneGrant *grant, UINT32 id, GdiRect client)
+{
+    NovaWmSettingsAppsPaint *p = &scene.settings_apps;
+    NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_SETTINGS_APPS);
+    r.offset = id;
+    long status = NtNovaWmCtl(&r.header, sizeof(r), p, sizeof(*p));
+    if (status) return status;
+    if (p->scale != grant->mode.scale || p->apps.count > NOVA_WM_SETTINGS_APPS_MAX_ROWS)
+        return ST_NOT_SUPPORTED;
+
+    r.header.operation = NOVA_WM_SCENE_SETTINGS_APPS_ICON;
+    for (unsigned i = 0; i < p->apps.count; ++i) {
+        r.bytes = (UINT32)SettingsAppsAssetBytes(p, i);
+        if (!r.bytes) continue;
+        r.offset = i;
+        status = NtNovaWmCtl(&r.header, sizeof(r), scene.settings_apps_icons[i], r.bytes);
+        if (status) return status;
+    }
+    return SettingsPaintAppsSnapshot(p, grant->scene, client, settings_apps_icon, NULL) ? 0 : ST_NOT_SUPPORTED;
+}
+
 typedef struct {
     unsigned notepad_count, notepad_bytes;
     unsigned terminal_count, terminal_bytes;
@@ -751,6 +780,10 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
                 stats->settings_operation = r.header.operation;
             else if (!status)
                 status = ST_NOT_SUPPORTED;
+        }
+        if (status == ST_DEVICE_NOT_READY) {
+            status = paint_settings_apps(grant, snapshot->native.window, client);
+            if (!status) stats->settings_operation = NOVA_WM_SCENE_SETTINGS_APPS;
         }
     } else if (welcome) {
         NovaWmWelcomePaint paint;
@@ -1237,6 +1270,7 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_NETWORK) page = "Network";
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_PRINTERS) page = "Printers";
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_ABOUT) page = "About";
+        if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_APPS) page = "Apps";
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_DISPLAY) page = "Display";
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_STORAGE) page = "Storage";
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_SOUND) page = "Sound";

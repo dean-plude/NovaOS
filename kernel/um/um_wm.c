@@ -1345,7 +1345,7 @@ static bool scene_explorer_matches(const NovaWmSceneGrant *grant, const WND *w)
     if (g_scene_explorer.remaining || g_scene_explorer.window != (UINT32)w->id ||
         !same_scene(grant, g_scene_explorer.generation, g_scene_explorer.background, g_scene_explorer.scene) ||
         !ExplorerDescribePaint(w, grant->scene, scale, &g_scene_explorer.live) ||
-        memcmp(&g_scene_explorer.paint, &g_scene_explorer.live, sizeof(g_scene_explorer.paint)))
+        !ExplorerPaintMatches(&g_scene_explorer.paint, &g_scene_explorer.live))
         return false;
 
     size_t bytes = explorer_icon_bytes(scale);

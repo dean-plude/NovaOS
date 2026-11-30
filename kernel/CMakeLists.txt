@@ -322,6 +322,7 @@ set(KERNEL_C_SOURCES
     apps/settings_apps.c
     apps/iconset.c
     apps/calendar.c
+    apps/calendar_view.c
     apps/photos.c
     apps/store.c
     apps/setup.c

@@ -3,6 +3,7 @@
  */
 
 #include "icon.h"
+#include "image_view.h"
 #include "raster.h"
 #include "png.h"
 #include "../lib/string.h"
@@ -210,16 +211,7 @@ bool IconDrawFit(GdiIcon *ic, int i, GdiRect box)
 {
     if (!ic || i < 0 || i >= ic->n || !ensure(ic, &ic->img[i])) return false;
     IconImage *im = &ic->img[i];
-    int sc = GdiScale();
-    /* logical size at one image pixel per device pixel, then shrink to fit */
-    int w = (im->pw + sc - 1) / sc, h = (im->ph + sc - 1) / sc;
-    if (w > box.w) { h = h * box.w / w; w = box.w; }
-    if (h > box.h) { w = w * box.h / h; h = box.h; }
-    if (w < 1) w = 1;
-    if (h < 1) h = 1;
-    GdiRect r = RECT(box.x + (box.w - w) / 2, box.y + (box.h - h) / 2, w, h);
-    if (w * sc == im->pw && h * sc == im->ph) GdiDrawImageDevice(r.x, r.y, im->px, im->pw, im->ph);
-    else                                      GdiDrawImage(r, im->px, im->pw, im->ph);
+    GdiPaintImageFit(box, im->px, im->pw, im->ph);
     return true;
 }
 

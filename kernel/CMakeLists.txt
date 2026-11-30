@@ -345,6 +345,7 @@ set(KERNEL_C_SOURCES
     apps/calendar.c
     apps/calendar_view.c
     apps/photos.c
+    apps/photos_view.c
     apps/store.c
     apps/setup.c
     apps/welcome.c

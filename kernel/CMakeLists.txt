@@ -307,6 +307,7 @@ set(KERNEL_C_SOURCES
     $<$<BOOL:${NOVA_WM_SCENE_TEST}>:wm/position_txn.c>
     $<$<BOOL:${NOVA_WM_SCENE_TEST}>:wm/activation_txn.c>
     $<$<BOOL:${NOVA_WM_SCENE_TEST}>:wm/visibility_txn.c>
+    $<$<BOOL:${NOVA_WM_SCENE_TEST}>:wm/modal_txn.c>
     wm/client_surface.c
     wm/platform.c
     wm/scene.c
@@ -498,6 +499,9 @@ add_custom_command(
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_gui_visibility.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/visibility_txn.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/visibility_txn.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_modal.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/modal_txn.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/modal_txn.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/stack_policy.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/stack_policy.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/frame.c"

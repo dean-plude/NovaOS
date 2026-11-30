@@ -25,6 +25,7 @@
 #include "../../include/nova_wm_position.h"
 #include "../../include/nova_wm_activation.h"
 #include "../../include/nova_wm_visibility.h"
+#include "../../include/nova_wm_modal.h"
 #endif
 
 #define WM_MAX_WINDOWS   64
@@ -198,6 +199,9 @@ bool WmTryClientVisibility(WND *window, UINT32 action);
 UINT64 WmVisibilityNotice(UINT32 session, UINT64 epoch);
 bool WmVisibilityGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmVisibilityState *state);
 bool WmVisibilityApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const NovaWmVisibilityDecision *decision);
+UINT64 WmModalNotice(UINT32 session, UINT64 epoch);
+bool WmModalGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmModalState *state);
+bool WmModalApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const NovaWmModalDecision *decision);
 #else
 static inline void WmGeometryFence(const WND *window) { (void)window; }
 static inline void WmGeometryMaintain(void) {}
@@ -275,7 +279,7 @@ GdiRect WmWorkAreaFor(GdiRect r);
 
 /* Mouse press/release/double-click at screen (x, y).  Returns true if a
  * window took it (the desktop should then ignore it). */
-bool WmMouseButton(int x, int y, WmMouseMsg msg);
+bool WmMouseButton(int x, int y, WmMouseMsg msg, bool delegate_modal);
 /* Mouse moved to (x, y): drags, hover highlights, captured client moves. */
 void WmMouseMove(int x, int y);
 /* Ordinary hardware movement. Only a pure left-button motion record can

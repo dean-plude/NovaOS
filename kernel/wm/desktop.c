@@ -2315,10 +2315,10 @@ static void run_action(const Hot *h)
 
 /* Handle a left press (or double-click) at (x, y), in stacking order:
  * menus, Start, dock, windows, then the desktop itself. */
-static void desktop_press(int x, int y, bool dbl)
+static void desktop_press(int x, int y, bool dbl, bool delegate_modal)
 {
     if (WmGetCapture()) {                  /* a program is tracking the mouse (its menu is open) */
-        WmMouseButton(x, y, dbl ? WM_MOUSE_DBLCLK : WM_MOUSE_DOWN);
+        WmMouseButton(x, y, dbl ? WM_MOUSE_DBLCLK : WM_MOUSE_DOWN, false);
         return;
     }
     const Hot *h = hot_find(g_hot_ov, g_hot_ov_n, x, y);
@@ -2353,7 +2353,7 @@ static void desktop_press(int x, int y, bool dbl)
         start_open(false);
         return;
     }
-    if (WmMouseButton(x, y, dbl ? WM_MOUSE_DBLCLK : WM_MOUSE_DOWN))
+    if (WmMouseButton(x, y, dbl ? WM_MOUSE_DBLCLK : WM_MOUSE_DOWN, delegate_modal))
         return;
 
     const Hot *ic = hot_find(g_hot_bg, g_hot_bg_n, x, y);
@@ -2829,9 +2829,9 @@ void DesktopRun(void *arg)
                 prev_right = (ev.buttons & MOUSE_RIGHT) != 0;
                 prev_mid = (ev.buttons & MOUSE_MIDDLE) != 0;
             } else if (ev.type == INPUT_MOUSE) {
-                bool delegate_motion = !ev.from_pen && ev.buttons == MOUSE_LEFT &&
-                                       prev_left && !prev_right && !prev_mid && !prev_side &&
-                                       !ev.dz && !ev.dw;
+                bool plain_left = !ev.from_pen && ev.buttons == MOUSE_LEFT &&
+                                  !prev_right && !prev_mid && !prev_side && !ev.dz && !ev.dw;
+                bool delegate_motion = plain_left && prev_left;
                 raw_mouse(&ev);
                 UmSetInputPen(ev.from_pen ? pen_serial : 0);    /* (programs get WM_POINTER* for a pen's) */
                 if (ev.absolute) {
@@ -2865,9 +2865,9 @@ void DesktopRun(void *arg)
                                y - last_py <= 4 && last_py - y <= 4;
                     last_press = dbl ? 0 : now;     /* no triple-click */
                     last_px = x; last_py = y;
-                    desktop_press(x, y, dbl);
+                    desktop_press(x, y, dbl, plain_left && !dbl);
                 } else if (!left && prev_left) {
-                    WmMouseButton(x, y, WM_MOUSE_UP);
+                    WmMouseButton(x, y, WM_MOUSE_UP, false);
                 }
                 if (right && !prev_right && !left && !WmMouseOther(x, y, WM_MOUSE_RDOWN, 0)) desktop_right_press(x, y);
                 if (!right && prev_right) WmMouseOther(x, y, WM_MOUSE_RUP, 0);

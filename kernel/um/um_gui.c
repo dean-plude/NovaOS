@@ -366,6 +366,7 @@ static void embed_apply(GuiWin *g, GuiWin *h, UINT32 parent, const INT32 in[8])
 static void embed_release(GuiWin *g)
 {
     WND *w = g->wnd;
+    if (w) WmFocusFence();
     GuiWin *h = embed_host(g);
     if (h && h->key_embed == g->id) h->key_embed = 0;
     g->host = 0;

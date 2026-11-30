@@ -36,6 +36,7 @@
 #include "position_txn.h"
 #include "activation_txn.h"
 #include "visibility_txn.h"
+#include "modal_txn.h"
 #include "../ke/waitq.h"
 #include "logon.h"
 #include "consent.h"
@@ -506,6 +507,7 @@ typedef struct { bool done; } VisibilityCompletion;
 static VisibilityCompletion *g_visibility_waiter;
 static NovaWmVisibilityState g_visibility;
 static WaitQueue g_visibility_done = WAITQ_INIT;
+static NovaWmModalState g_modal;
 
 _Static_assert(NOVA_WM_FOCUS_MAX_SLOTS == WM_MAX_WINDOWS, "Focus snapshot slot count");
 
@@ -516,12 +518,118 @@ static void clear_authority(void)
     g_position_call = NULL;
     g_activation_waiter = NULL;
     g_visibility_waiter = NULL;
+    g_modal.source = 0;
 }
 
 
 static bool ordinary_geometry(void)
 {
     return !LogonActive() && !ConsentActive() && !SetupIsLive() && !RecoverySafeMode();
+}
+
+static WND *modal_source(UINT32 id)
+{
+    WND *w = by_id((int)id);
+    return w && shown(w) && w->disabled && !w->away && w->session == g_session ? w : NULL;
+}
+
+static bool modal_descendant(const WND *w, const WND *root)
+{
+    for (int depth = 0; w && depth < WM_MAX_WINDOWS; depth++) {
+        if (w == root) return true;
+        w = w->owner ? by_id(w->owner) : NULL;
+    }
+    return false;
+}
+
+static bool modal_state(const WND *source, NovaWmModalState *state)
+{
+    if (!source || source->owner || source->popup || WmMouseCaptured() ||
+        !UmGuiWmSurfaceEligible(source, g_session))
+        return false;
+
+    *state = (NovaWmModalState){ .source = (UINT32)source->id, .count = WM_MAX_WINDOWS };
+    WmStackSlot slots[WM_MAX_WINDOWS];
+    stack_snapshot(slots);
+    bool have_owned = false;
+    for (int i = 0; i < WM_MAX_WINDOWS; i++) {
+        const WND *w = &g_windows[i];
+        if (!g_used[i] || !modal_descendant(w, source)) continue;
+        if (w->session != g_session || w->away || w->popup || w->no_activate) return false;
+        if (w != source && shown(w)) {
+            if (!UmGuiWmSurfaceEligible(w, g_session)) return false;
+            have_owned = true;
+        }
+        state->slots[i] = slots[i];
+    }
+    return have_owned;
+}
+
+static bool modal_snapshot(NovaWmModalState *state)
+{
+    return g_modal.source && ordinary_geometry() && g_session == g_geometry.session &&
+           modal_state(modal_source(g_modal.source), state);
+}
+
+static bool modal_current(NovaWmModalState *state)
+{
+    return modal_snapshot(state) && !memcmp(state, &g_modal, sizeof(*state));
+}
+
+static bool offer_modal_press(WND *w)
+{
+    if (!ordinary_geometry() || g_geometry.token) return false;
+    UINT64 epoch = UmWmGeometryRoleEpoch(g_session);
+    NovaWmModalState state;
+    if (!epoch || !modal_state(modal_source((UINT32)w->id), &state) ||
+        !WmGeometryTxnBegin(&g_geometry, g_session, epoch, WmAnimationTicks(), WM_GEOMETRY_TIMEOUT_TICKS))
+        return false;
+    g_modal = state;
+    UmWmGeometrySignal();
+    return true;
+}
+
+static void modal_fence(void)
+{
+    WND *source = ordinary_geometry() && g_session == g_geometry.session ? modal_source(g_modal.source) : NULL;
+    UINT64 token = g_geometry.token;
+    clear_authority();
+    if (source) {
+        WND *target = input_target(source);
+        if (target) WmSetActive(target);
+        mark_dirty();
+        kprintf("[WM MODAL] native fallback transaction %llu source %u target %u\n",
+                (unsigned long long)token, (UINT32)source->id, target ? (UINT32)target->id : 0);
+    }
+}
+
+bool WmModalGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmModalState *state)
+{
+    return token == g_geometry.token &&
+           WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()) && modal_current(state);
+}
+
+UINT64 WmModalNotice(UINT32 session, UINT64 epoch)
+{
+    NovaWmModalState state;
+    return !g_geometry.notified && WmModalGetIntent(session, epoch, g_geometry.token, &state) ?
+           g_geometry.token : 0;
+}
+
+bool WmModalApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const NovaWmModalDecision *decision)
+{
+    NovaWmModalState current;
+    if (!modal_snapshot(&current) ||
+        !WmModalTxnAccept(&g_geometry, session, epoch, token, WmAnimationTicks(), &g_modal, &current, decision))
+        return false;
+
+    g_modal.source = 0;
+    WND *target = decision->target ? by_id((int)decision->target) : NULL;
+    if (target) WmSetActive(target);
+    mark_dirty();
+    kprintf("[WM MODAL] peer applied transaction %llu source %u target %u\n",
+            (unsigned long long)token, decision->source, decision->target);
+    return true;
 }
 
 static bool activation_state(const WND *w, NovaWmActivationState *s)
@@ -811,6 +919,7 @@ void WmFocusFence(void)
     if (g_visibility_waiter) complete_visibility(NULL);
     else if (g_activation_waiter) complete_activation(NULL);
     else if (g_focus_pending) focus_fence();
+    else if (g_modal.source) modal_fence();
 }
 
 bool WmFocusGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmFocusState *state)
@@ -997,6 +1106,10 @@ void WmGeometryFence(const WND *only)
         focus_fence();
         return;
     }
+    if (g_modal.source) {
+        modal_fence();
+        return;
+    }
     if (!g_geometry.token || (only && (UINT32)only->id != g_geometry.state.window)) return;
     WND *w = geometry_current();
     UINT64 token = g_geometry.token;
@@ -1035,6 +1148,13 @@ void WmGeometryMaintain(void)
         complete_position(NULL);
         return;
     }
+    if (g_modal.source) {
+        NovaWmModalState state;
+        UINT64 epoch = UmWmGeometryRoleEpoch(g_session);
+        if (!WmGeometryTxnLive(&g_geometry, g_session, epoch, WmAnimationTicks()) || !modal_current(&state))
+            modal_fence();
+        return;
+    }
     if (!g_visibility_waiter && !g_activation_waiter && !g_position_call &&
         (g_focus_pending ? !focus_current() : !geometry_current())) {
         if (g_focus_pending) focus_fence();
@@ -1061,7 +1181,8 @@ static bool offer_geometry(WND *w, UINT32 kind, int x, int y)
 
 bool WmGeometryGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmGeometryState *s)
 {
-    if (g_focus_pending || g_position_call || g_activation_waiter || g_visibility_waiter || g_geometry.token != token || !WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()) ||
+    if (g_focus_pending || g_position_call || g_activation_waiter || g_visibility_waiter || g_modal.source ||
+        g_geometry.token != token || !WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()) ||
         !geometry_current())
         return false;
     *s = g_geometry.state;
@@ -1083,7 +1204,8 @@ void WmGeometryMarkNotice(UINT64 token)
 bool WmGeometryApplyDecision(UINT32 session, UINT64 epoch, UINT64 token,
                              const NovaWmGeometryDecision *d)
 {
-    if (g_focus_pending || g_position_call || g_activation_waiter || g_visibility_waiter || g_geometry.token != token || !WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()))
+    if (g_focus_pending || g_position_call || g_activation_waiter || g_visibility_waiter || g_modal.source ||
+        g_geometry.token != token || !WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()))
         return false;
     WND *w = geometry_current();
     if (!w || !WmGeometryVerifyDecision(&g_geometry.state, d)) return false;
@@ -1358,9 +1480,12 @@ static void clamp_to_work(WND *w)
     w->frame = WmGeometryClampTitle(f, work);
 }
 
-bool WmMouseButton(int x, int y, WmMouseMsg msg)
+bool WmMouseButton(int x, int y, WmMouseMsg msg, bool delegate_modal)
 {
     WmGeometryFence(NULL);
+#ifndef NOVA_WM_SCENE_TEST
+    (void)delegate_modal;
+#endif
     if (g_grab) {                               /* everything to the capturing window */
         to_client(g_grab, msg, x, y);
         return true;
@@ -1403,6 +1528,9 @@ bool WmMouseButton(int x, int y, WmMouseMsg msg)
     WND *w = hit(x, y, &part);
     if (!w) return false;
     if (w->disabled) {                          /* a modal dialog is up: bring it forward */
+#ifdef NOVA_WM_SCENE_TEST
+        if (delegate_modal && msg == WM_MOUSE_DOWN && offer_modal_press(w)) return true;
+#endif
         WND *t = input_target(w);
         if (t) WmSetActive(t);
         mark_dirty();

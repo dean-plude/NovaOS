@@ -267,37 +267,67 @@ bool PhotosDescribePaint(const WND *w, uint64_t generation, uint32_t scale, Nova
     return ph->file ? describe_file(ph, ic, out) : describe_gallery(ph, c, out);
 }
 
-bool PhotosCopyAsset(const WND *w, const NovaWmPhotosPaint *s, unsigned slot, UINT32 *pixels, size_t bytes)
+static bool asset_request_valid(const WND *w, const NovaWmPhotosPaint *s, unsigned slot, size_t bytes)
 {
-    if (!ordinary_photos(w) || !pixels || !s || !bytes || bytes != PhotosAssetBytes(s, slot) ||
+    if (!ordinary_photos(w) || !s || !bytes || bytes > NOVA_WM_PHOTOS_MAX_SOURCE_BYTES ||
+        bytes != PhotosAssetBytes(s, slot) ||
         s->scale != (uint32_t)GdiScale())
         return false;
-    const Photos *ph = w->user;
     GdiRect c = WmClientRect(w);
-    if ((uint32_t)c.w != s->width || (uint32_t)c.h != s->height) return false;
-    if (s->mode == NOVA_WM_PHOTOS_FILE && ph->file && !strncmp(ph->file->name, s->title, sizeof(s->title))) {
-        GdiIcon *ic = AppFileIcon(ph->file);
-        if (!ic || slot >= (unsigned)ic->n || !IconDecode(ic, slot)) return false;
-        const IconImage *im = &ic->img[slot];
-        if ((uint32_t)im->pw != s->file.image[slot].width || (uint32_t)im->ph != s->file.image[slot].height)
-            return false;
-        memcpy(pixels, im->px, bytes);
-        return true;
+    return (uint32_t)c.w == s->width && (uint32_t)c.h == s->height;
+}
+
+static const UINT32 *file_asset(const Photos *ph, const NovaWmPhotosPaint *s, unsigned slot)
+{
+    if (!ph->file || strncmp(ph->file->name, s->title, sizeof(s->title))) return NULL;
+    GdiIcon *ic = AppFileIcon(ph->file);
+    if (!ic || slot >= (unsigned)ic->n || !IconDecode(ic, slot)) return NULL;
+    const IconImage *im = &ic->img[slot];
+    return (uint32_t)im->pw == s->file.image[slot].width && (uint32_t)im->ph == s->file.image[slot].height
+         ? im->px : NULL;
+}
+
+static bool gallery_asset(const WND *w, const NovaWmPhotosPaint *s, unsigned slot, UINT32 *pixels)
+{
+    const Photos *ph = w->user;
+    if (ph->file) return false;
+    Gallery g = open_gallery(ph, WmClientRect(w));
+    GdiRect tile;
+    RamNode *node = NULL;
+    for (unsigned i = 0; i <= slot; i++) {
+        node = next_tile(&g, &tile);
+        if (!node) return false;
     }
-    if (s->mode == NOVA_WM_PHOTOS_GALLERY && !ph->file) {
-        Gallery g = open_gallery(ph, c);
-        GdiRect tile;
-        RamNode *node = NULL;
-        for (unsigned i = 0; i <= slot; i++) {
-            node = next_tile(&g, &tile);
-            if (!node) return false;
-        }
-        if (strncmp(node->name, s->gallery.tile[slot].name, sizeof(s->gallery.tile[slot].name))) return false;
-        NovaWmIconPaint icon;
-        AppDescribeNodeIcon(node, NOVA_WM_PHOTOS_THUMB_SIDE, s->scale, &icon, pixels);
-        return icon.kind == NOVA_WM_ICON_ARGB;
+    if (strncmp(node->name, s->gallery.tile[slot].name, sizeof(s->gallery.tile[slot].name))) return false;
+    NovaWmIconPaint icon;
+    AppDescribeNodeIcon(node, NOVA_WM_PHOTOS_THUMB_SIDE, s->scale, &icon, pixels);
+    return icon.kind == NOVA_WM_ICON_ARGB;
+}
+
+bool PhotosCopyAsset(const WND *w, const NovaWmPhotosPaint *s, unsigned slot, UINT32 *pixels, size_t bytes)
+{
+    if (!pixels || !asset_request_valid(w, s, slot, bytes)) return false;
+    if (s->mode == NOVA_WM_PHOTOS_GALLERY) return gallery_asset(w, s, slot, pixels);
+    const UINT32 *live = file_asset(w->user, s, slot);
+    if (!live) return false;
+    memcpy(pixels, live, bytes);
+    return true;
+}
+
+bool PhotosAssetMatches(const WND *w, const NovaWmPhotosPaint *s, unsigned slot, const UINT32 *pixels, size_t bytes)
+{
+    if (!pixels || !asset_request_valid(w, s, slot, bytes)) return false;
+    if (s->mode == NOVA_WM_PHOTOS_FILE) {
+        const UINT32 *live = file_asset(w->user, s, slot);
+        return live && !memcmp(live, pixels, bytes);
     }
-    return false;
+
+    /* Only rendered gallery thumbnails need a comparison buffer. */
+    UINT32 *scratch = kmalloc(bytes);
+    if (!scratch) return false;
+    bool same = gallery_asset(w, s, slot, scratch) && !memcmp(scratch, pixels, bytes);
+    kfree(scratch);
+    return same;
 }
 
 bool PhotosCommitPaint(WND *w, const NovaWmPhotosPaint *s)

@@ -4,6 +4,7 @@
 #include <string.h>
 
 static int front, repainted;
+static HWND popup;
 static const RECT repaint_patch = { 220, 130, 252, 154 };
 
 static void report(const char *message)
@@ -21,6 +22,18 @@ static void fill(HDC dc, const RECT *rect, COLORREF color)
     }
 }
 
+static LRESULT CALLBACK popup_message(HWND wnd, UINT message, WPARAM wp, LPARAM lp)
+{
+    if (message == WM_PAINT) {
+        PAINTSTRUCT paint;
+        HDC dc = BeginPaint(wnd, &paint);
+        fill(dc, &paint.rcPaint, RGB(70, 55, 210));
+        EndPaint(wnd, &paint);
+        return 0;
+    }
+    return DefWindowProcA(wnd, message, wp, lp);
+}
+
 static LRESULT CALLBACK window_message(HWND wnd, UINT message, WPARAM wp, LPARAM lp)
 {
     if (message == WM_PAINT) {
@@ -34,6 +47,21 @@ static LRESULT CALLBACK window_message(HWND wnd, UINT message, WPARAM wp, LPARAM
         if (front && repainted && IntersectRect(&clipped, &paint.rcPaint, &repaint_patch))
             fill(dc, &clipped, RGB(148, 48, 217));
         EndPaint(wnd, &paint);
+        return 0;
+    }
+    if (message == WM_KEYDOWN && front && wp == VK_F2 && !popup) {
+        popup = CreateWindowExA(WS_EX_TOOLWINDOW, "NovaWmScenePopup", "", WS_POPUP,
+                               735, 460, 220, 140, wnd, NULL, GetModuleHandleA(NULL), NULL);
+        if (popup) {
+            ShowWindow(popup, SW_SHOWNOACTIVATE);
+            UpdateWindow(popup);
+            report("WM scene fixture popup opened");
+        }
+        return 0;
+    }
+    if (message == WM_KEYDOWN && front && wp == VK_F3 && popup) {
+        if (DestroyWindow(popup)) report("WM scene fixture popup closed");
+        popup = NULL;
         return 0;
     }
     if (message == WM_KEYDOWN && wp == VK_F4) {
@@ -114,6 +142,10 @@ int main(int argc, char **argv)
         .lpszClassName = "NovaWmSceneFixture",
     };
     if (!RegisterClassA(&clazz)) return 1;
+    WNDCLASSA popup_class = clazz;
+    popup_class.lpfnWndProc = popup_message;
+    popup_class.lpszClassName = "NovaWmScenePopup";
+    if (front && !RegisterClassA(&popup_class)) return 1;
     HWND wnd = CreateWindowExA(0, clazz.lpszClassName,
                                front ? "WM scene front (x86)" : "WM scene back (x64)",
                                WS_OVERLAPPEDWINDOW, front ? 405 : 240, front ? 255 : 155,

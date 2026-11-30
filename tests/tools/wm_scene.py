@@ -60,6 +60,10 @@ SAMPLES = {
     'resized': RESIZED,
     'repainted': RESIZED,
 }
+POPUP_SAMPLES = {
+    'popup': (*RESIZED, ((845, 530), (70, 55, 210))),
+    'popup-dismissed': (*RESIZED, ((845, 530), FRONT)),
+}
 
 
 def build_fixture(output):
@@ -110,7 +114,8 @@ def repaint_box(scale):
 
 
 def sample_error(image, phase, scale):
-    for (x, y), expected in SAMPLES[phase]:
+    samples = SAMPLES.get(phase) or POPUP_SAMPLES[phase]
+    for (x, y), expected in samples:
         for py in range(y * scale, (y + 1) * scale):
             for px in range(x * scale, (x + 1) * scale):
                 actual = image.getpixel((px, py))
@@ -249,13 +254,30 @@ def capture(args):
             for event in receipts:
                 print(event.group(), flush=True)
         print('repainted: all pixels outside the patch and clocks match the resized frame')
+        if args.popup:
+            for key, phase, lifecycle, count in (
+                ('f2', 'popup', 'opened', 3),
+                ('f3', 'popup-dismissed', 'closed', 2),
+            ):
+                mark = len(serial_text(output))
+                nova.qmp.key(key)
+                wait_serial(output, mark, f'popup did not report {lifecycle}',
+                            lambda text: f'WM scene fixture popup {lifecycle}' in text)
+                if args.presenter == 'ring3':
+                    ack = re.compile(rf'nova-wm: composed {count} Win32 windows, (?:full|partial), scene \d+')
+                    tail = wait_serial(output, mark, f'{phase}: missing scene ACK', ack.search)
+                    if RELEASE.search(tail):
+                        raise AssertionError(f'{phase}: popup switched to native composition')
+                capture_frame(nova, output, phase, scale)
+                check_presenter(args.presenter, serial_text(output), phase, scale)
     finally:
         nova.close()
 
 
-def compare(expected, actual, scale):
+def compare(expected, actual, scale, popup=False):
     mismatches = []
-    for phase in SAMPLES:
+    phases = (*SAMPLES, *POPUP_SAMPLES) if popup else SAMPLES
+    for phase in phases:
         a, b = (open_frame(path / f'{phase}.png', scale) for path in (expected, actual))
         for label, image in (('legacy', a), ('Ring 3', b)):
             error = sample_error(image, phase, scale)
@@ -293,14 +315,16 @@ def main():
                      help='one active RAM-backed VirtIO primary, with scene upload receipts in Ring 3')
     run.add_argument('--require-terminal-release', action='store_true',
                      help='require a release message while Nova opens the native Terminal')
+    run.add_argument('--popup', action='store_true', help='include an owned Win32 popup and its dismissal')
     check = actions.add_parser('compare', parents=[viewport], help='compare the captured full RGB scenes')
     check.add_argument('legacy', type=Path)
     check.add_argument('ring3', type=Path)
+    check.add_argument('--popup', action='store_true')
     args = parser.parse_args()
     if args.action == 'capture':
         capture(args)
     else:
-        compare(args.legacy, args.ring3, args.scale)
+        compare(args.legacy, args.ring3, args.scale, args.popup)
 
 
 if __name__ == '__main__':

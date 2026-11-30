@@ -10,9 +10,11 @@
 #include "../../kernel/apps/terminal_style.h"
 
 __declspec(dllimport) LPWSTR *WINAPI CommandLineToArgvW(LPCWSTR command, int *count);
+__declspec(dllimport) HRESULT WINAPI NovaAdoptPseudoConsole(HANDLE console, HANDLE in, HANDLE out, HPCON *pc);
 
 static HPCON console;
 static HANDLE console_input, console_output, child;
+static bool hosted_session;
 static VTerm *term;
 static VTermScreen *screen;
 static COORD dimensions;
@@ -226,7 +228,7 @@ static void scroll_view(HWND w, int rows)
     InvalidateRect(w, NULL, FALSE);
 }
 
-static bool open_session(COORD size, LPWSTR command)
+static bool open_session(COORD size, LPWSTR command, HANDLE hosted)
 {
     history = HeapAlloc(GetProcessHeap(), 0, T_ROWS * sizeof(*history));
     if (!history) return false;
@@ -235,7 +237,8 @@ static bool open_session(COORD size, LPWSTR command)
     bool opened = false;
     if (CreatePipe(&read_input, &console_input, &attr, 0) &&
         CreatePipe(&console_output, &write_output, &attr, 0) &&
-        CreatePseudoConsole(size, read_input, write_output, 0, &console) == S_OK) {
+        (hosted ? NovaAdoptPseudoConsole(hosted, read_input, write_output, &console) :
+                  CreatePseudoConsole(size, read_input, write_output, 0, &console)) == S_OK) {
         dimensions = size;
         term = vterm_new(size.Y, size.X);
         if (term) {
@@ -250,7 +253,7 @@ static bool open_session(COORD size, LPWSTR command)
                 vterm_screen_set_callbacks(screen, &callbacks, NULL);
                 vterm_screen_enable_altscreen(screen, 1);
                 vterm_screen_reset(screen, 1);
-                opened = create_process(command);
+                opened = hosted || create_process(command);
             }
         }
     }
@@ -268,9 +271,19 @@ static bool open_requested_session(COORD size)
     /* The caller passes one encoded Win32 command-line argument. Removing
      * that encoding here leaves the child's original quoting intact. */
     bool opened = false;
-    if (count == 1) opened = open_session(size, NULL);
+    if (count == 1) opened = open_session(size, NULL, NULL);
     else if (count == 3 && !lstrcmpW(args[1], L"--command") && args[2][0])
-        opened = open_session(size, args[2]);
+        opened = open_session(size, args[2], NULL);
+    else if (count == 3 && !lstrcmpW(args[1], L"--host-console") && args[2][0] >= '0' && args[2][0] <= '9') {
+        WCHAR *end;
+        ULONG value = wcstoul(args[2], &end, 10);
+        if (value && !*end && !(value & 3)) {
+            HANDLE handle = (HANDLE)(ULONG_PTR)value;
+            opened = open_session(size, NULL, handle);
+            if (opened) CloseHandle(handle);     /* the pipe pumps own their duplicates */
+            hosted_session = opened;
+        }
+    }
     LocalFree(args);
     return opened;
 }
@@ -284,7 +297,11 @@ static void receive_output(HWND w)
     char data[4096];
     for (int block = 0; block < 16; ++block) {
         DWORD available, bytes;
-        if (!PeekNamedPipe(console_output, NULL, 0, NULL, &available, NULL) || !available) break;
+        if (!PeekNamedPipe(console_output, NULL, 0, NULL, &available, NULL)) {
+            if (hosted_session) { DestroyWindow(w); return; }
+            break;
+        }
+        if (!available) break;
         DWORD request = available < sizeof(data) ? available : sizeof(data);
         if (!ReadFile(console_output, data, request, &bytes, NULL) || !bytes) break;
         vterm_input_write(term, data, bytes);
@@ -294,7 +311,7 @@ static void receive_output(HWND w)
         vterm_screen_flush_damage(screen);
         InvalidateRect(w, NULL, FALSE);
     }
-    if (WaitForSingleObject(child, 0) == WAIT_OBJECT_0) {
+    if (child && WaitForSingleObject(child, 0) == WAIT_OBJECT_0) {
         DWORD remaining;
         if (!PeekNamedPipe(console_output, NULL, 0, NULL, &remaining, NULL) || !remaining) DestroyWindow(w);
     }

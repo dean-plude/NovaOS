@@ -2439,6 +2439,8 @@ static void process_ob_destroy(UmObject *o)
 
 static bool std_kind(UmHandleKind k) { return k == H_FILE || k == H_CON_IN || k == H_CON_OUT || k == H_OBJECT || k == H_NULL; }
 
+static UmObject *new_pseudo_console(int cols, int rows);
+
 static UINT64 sys_nova_create_process(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 {
     UmProcess *p = UmCurrent();
@@ -2519,7 +2521,19 @@ static UINT64 sys_nova_create_process(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4
     bool pinned = false;
     UmConsole *con = pseudo ? (UmConsole *)pseudo->ptr : (flags & NCP_NO_CONSOLE) ? NULL : p->con;
     int con_wnd = 0;                                /* CREATE_NEW_CONSOLE: console programs get a window */
-    if (!st && !pseudo && (flags & NCP_NEW_CONSOLE) && !(flags & NCP_NO_CONSOLE) && um_pe_subsystem(exe) == 3) {
+    bool new_console = !st && !pseudo && (flags & NCP_NEW_CONSOLE) && !(flags & NCP_NO_CONSOLE) &&
+                       um_pe_subsystem(exe) == 3;
+    bool delegate_console = false;
+#ifdef NOVA_WM_SURFACES_ONLY
+    UmObject *delegated = NULL;
+    UmProcess *host = NULL;
+    UmThread *delegated_thread = NULL;
+    /* AppInfo and CreateProcessAsUser may replace a suspended child's
+     * token after this call. Keep that console in the privileged host. */
+    delegate_console = new_console && !(flags & NCP_SUSPENDED) && um_can_spawn_console_host(p);
+    if (delegate_console) con = NULL;               /* install it after the child's elevation decision */
+#endif
+    if (new_console && !delegate_console) {
         bkl_acquire();                              /* (the Terminal's state: under the big lock) */
         con_wnd = TerminalConsoleNew(image, cwd, &con);
         bkl_release();
@@ -2537,6 +2551,30 @@ static UINT64 sys_nova_create_process(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4
                  strstr(err, "(UAC)") ? 0xC0000022u : 0xC000007Bu;
         }
     }
+#ifdef NOVA_WM_SURFACES_ONLY
+    if (!st && delegate_console) {
+        /* After UAC, an administrator console stays in the privileged
+         * host. A normal Terminal must never read or drive it. */
+        if (!um_can_spawn_console_host(c) || !um_can_spawn_console_host(p)) {
+            bkl_acquire();
+            con_wnd = TerminalConsoleNew(image, cwd, &con);
+            bkl_release();
+            if (con_wnd) c->con = um_console_ref(con);
+            else st = ST_NO_MEMORY;
+        } else {
+            delegated = new_pseudo_console(80, 25);
+            if (delegated) host = um_spawn_console_host(delegated, c->session, err, sizeof(err));
+            if (host) {
+                c->con = um_console_ref((UmConsole *)delegated->ptr);
+                c->owns_console_host = true;
+            } else {
+                if (delegated) kprintf("[UM] Cannot host console for %s: %s\n", image, err);
+                st = ST_NO_MEMORY;
+            }
+        }
+        if (st) { um_discard_spawn_image(c); c = NULL; }
+    }
+#endif
     um_lock_excl(&p->lock);                              /* the handles stay put while they are copied */
     UmSpawnOpts opts;
     UmHandle std[3];
@@ -2573,7 +2611,19 @@ static UINT64 sys_nova_create_process(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4
     um_unlock_excl(&p->lock);
     if (pinned) { RamfsUnpin(exe); RamfsUnref(cwd); }
     if (con_wnd && st) { bkl_acquire(); TerminalConsoleAdopt(con_wnd, NULL); bkl_release(); }   /* not started: close the window */
+#ifdef NOVA_WM_SURFACES_ONLY
+    if (st && host) UmKill(host, 1);
+    if (!st && host && c->threads[0]) {
+        /* A short-lived child can exit before its console host paints.
+         * Keep the initial thread object until PROCESS_INFORMATION is copied. */
+        delegated_thread = c->threads[0];
+        um_ob_ref(&delegated_thread->ob);
+    }
+#endif
     DesktopUnlock();
+#ifdef NOVA_WM_SURFACES_ONLY
+    if (delegated) um_ob_unref(delegated);
+#endif
     if (pseudo) um_ob_unref(pseudo);
     kfree(cmd);
     kfree(env);
@@ -2599,7 +2649,28 @@ static UINT64 sys_nova_create_process(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4
     }
     UINT64 hp = um_handle_new_object(p, o);
     UmThread *t0 = c->threads[0];
+#ifdef NOVA_WM_SURFACES_ONLY
+    if (delegated_thread) t0 = delegated_thread;
+#endif
     UINT64 ht = t0 ? um_handle_new_object(p, &t0->ob) : 0;
+#ifdef NOVA_WM_SURFACES_ONLY
+    if (c->owns_console_host) {
+        UINT64 out[4] = { hp, ht, c->pid, t0 ? t0->tid : 0 };
+        UINT64 result = !hp || !ht ? ST_TOO_MANY_HANDLES :
+                        NT_SUCCESS(CopyToUser((void *)(uintptr_t)(a4 + 24), out, sizeof(out))) ?
+                        ST_SUCCESS : UM_STATUS_ACCESS_VIOLATION;
+        if (result) {
+            /* No caller received the process handles. Its host will close
+             * when this console client finishes. */
+            UmKill(c, 1);
+            if (ht) um_close_handle(ht);
+            if (hp) um_close_handle(hp);
+        }
+        if (delegated_thread) um_ob_unref(&delegated_thread->ob);
+        um_ob_unref(o);
+        return result;
+    }
+#endif
     um_ob_unref(o);                                             /* the handle holds it now */
     if (!hp) return ST_TOO_MANY_HANDLES;
     UINT64 out[4] = { hp, ht, c->pid, t0 ? t0->tid : 0 };
@@ -3213,12 +3284,28 @@ enum { CON_GET_MODE, CON_SET_MODE, CON_READ_INPUT, CON_PEEK_INPUT, CON_WRITE_INP
        CON_COUNT_INPUT, CON_FLUSH_INPUT, CON_GET_SIZE, CON_PROCESS_LIST,
        CON_SET_CURSOR, CON_GET_CURSOR_INFO, CON_SET_CURSOR_INFO,
        /* (32 on: the screen-buffer calls take the numbers after 11) */
-       CON_PSEUDO_CREATE = 32, CON_PSEUDO_RESIZE, CON_PSEUDO_INPUT, CON_PSEUDO_OUTPUT, CON_PSEUDO_EOF };
+       CON_PSEUDO_CREATE = 32, CON_PSEUDO_RESIZE, CON_PSEUDO_INPUT, CON_PSEUDO_OUTPUT, CON_PSEUDO_EOF,
+       CON_PSEUDO_VERIFY };
 
 static void pseudo_console_destroy(UmObject *o)
 {
     um_console_set_output_object((UmConsole *)o->ptr, NULL);   /* (its programs may keep the console) */
     UmConsoleRelease((UmConsole *)o->ptr);
+}
+
+static UmObject *new_pseudo_console(int cols, int rows)
+{
+    UmConsole *c = UmConsoleNew();
+    if (!c) return NULL;
+    UmObject *o = kzalloc(sizeof(*o));
+    if (!o) { UmConsoleRelease(c); return NULL; }
+    o->type = UO_PSEUDO_CONSOLE;
+    o->refs = 1;
+    o->ptr = c;
+    o->destroy = pseudo_console_destroy;
+    UmConsoleSetSize(c, cols, rows);
+    um_console_set_output_object(c, o);             /* waitable: output to read */
+    return o;
 }
 
 static UINT64 nova_console_on(UmProcess *p, UmConsole *c, UmHandleKind kind, UINT32 screen,
@@ -3231,18 +3318,8 @@ static UINT64 sys_nova_console(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     if ((UINT32)a2 == CON_PSEUDO_CREATE) {
         INT16 cols = (INT16)(UINT16)a4, rows = (INT16)(UINT16)(a4 >> 16);
         if (a1 || !a3 || cols <= 0 || rows <= 0) return ST_INVALID_PARAMETER;
-        UmConsole *c = UmConsoleNew();
-        UmObject *o = c ? kzalloc(sizeof(*o)) : NULL;
-        if (!c || !o) {
-            if (c) UmConsoleRelease(c);
-            return ST_NO_MEMORY;
-        }
-        o->type = UO_PSEUDO_CONSOLE;
-        o->refs = 1;
-        o->ptr = c;
-        o->destroy = pseudo_console_destroy;
-        UmConsoleSetSize(c, cols, rows);
-        um_console_set_output_object(c, o);             /* waitable: output to read */
+        UmObject *o = new_pseudo_console(cols, rows);
+        if (!o) return ST_NO_MEMORY;
         UINT64 hv = um_handle_new_object(p, o);
         um_ob_unref(o);
         if (!hv) return ST_TOO_MANY_HANDLES;
@@ -3252,6 +3329,17 @@ static UINT64 sys_nova_console(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
             return UM_STATUS_ACCESS_VIOLATION;
         }
         return ST_SUCCESS;
+    }
+    if ((UINT32)a2 == CON_PSEUDO_VERIFY) {
+#ifdef NOVA_WM_SURFACES_ONLY
+        UmObject *o = um_handle_object(p, a1, UO_PSEUDO_CONSOLE);
+        if (!o) return ST_INVALID_HANDLE;
+        bool allowed = p->hosted_console && p->hosted_console == (UmConsole *)o->ptr;
+        um_ob_unref(o);
+        return allowed ? ST_SUCCESS : ST_ACCESS_DENIED;
+#else
+        return ST_NOT_SUPPORTED;
+#endif
     }
     if ((UINT32)a2 == CON_PSEUDO_RESIZE || (UINT32)a2 == CON_PSEUDO_INPUT ||
         (UINT32)a2 == CON_PSEUDO_OUTPUT || (UINT32)a2 == CON_PSEUDO_EOF) {
@@ -3285,6 +3373,7 @@ static UINT64 sys_nova_console(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
             char buf[4096];
             UINT32 cap = (UINT32)a4 < sizeof(buf) ? (UINT32)a4 : sizeof(buf);
             result = (UINT32)UmConsoleRead(c, buf, (int)cap);
+            if (!result && um_console_output_ended(c)) { um_ob_unref(o); return ST_END_OF_FILE; }
             if (result && !NT_SUCCESS(CopyToUser((void *)(uintptr_t)a3, buf, result))) {
                 um_ob_unref(o);
                 return UM_STATUS_ACCESS_VIOLATION;

@@ -36,6 +36,11 @@
 #include "../arch/x86_64/idt.h"
 #include "../net/wfp.h"
 #include "um_internal.h"
+#ifdef NOVA_WM_SURFACES_ONLY
+#include "um_scanout_turn.h"
+#include "../fs/recovery.h"
+#include "../fs/setup.h"
+#endif
 #include "../ke/syscall.h"
 #include "../ke/scheduler.h"
 #include "../ke/waitq.h"
@@ -2913,11 +2918,21 @@ static void destroy(UmProcess *p)
     if (p->pml4) free_address_space(p->pml4);
     um_release_views(p);
     if (p->con) UmConsoleRelease(p->con);
+#ifdef NOVA_WM_SURFACES_ONLY
+    if (p->hosted_console) UmConsoleRelease(p->hosted_console);
+#endif
     if (p->token) um_ob_unref(p->token);
     kfree(p->stub_names);
     kfree(p->regions);
     kfree(p);
 }
+
+#ifdef NOVA_WM_SURFACES_ONLY
+void um_discard_spawn_image(UmProcess *p)
+{
+    destroy(p);
+}
+#endif
 
 RamNode *UmFindProgram(RamNode *cwd, const char *name)
 {
@@ -3621,10 +3636,8 @@ bool UmSpawnService(RamNode *exe, const char *cmdline, RamNode *cwd)
     return spawn_start(exe, cmdline, cwd, NULL, true, true, false, 0, DESKTOP_ROLE_NONE) != NULL;
 }
 
-/* Load the PE from the packaged system path and check its contents
- * against the image embedded at build time. spawn_start pins the same node
- * while still under the FS lock, so it cannot change before loading. */
-static bool spawn_desktop_role(const char *path, const char *name, UINT32 session, DesktopRole role)
+/* The caller holds FsLock and pins the matched image before releasing it. */
+static RamNode *packaged_desktop_image(const char *path)
 {
     const UserlandFile *image = NULL;
     for (int i = 0; i < g_userland_file_count; i++) {
@@ -3633,15 +3646,73 @@ static bool spawn_desktop_role(const char *path, const char *name, UINT32 sessio
             break;
         }
     }
-    FsLock();
     RamNode *exe = image && !image->zsize ? RamfsResolve(NULL, path) : NULL;
     bool ok = exe && !exe->dir && exe->size == image->size &&
               RamfsLoad(exe) && exe->data && !memcmp(exe->data, image->data, image->size);
+    return ok ? exe : NULL;
+}
+
+static bool spawn_desktop_role(const char *path, const char *name, UINT32 session, DesktopRole role)
+{
+    FsLock();
+    RamNode *exe = packaged_desktop_image(path);
+    bool ok = exe != NULL;
     if (ok && role == DESKTOP_ROLE_SHELL) ok = UmIsGuiProgram(exe);
     if (ok) ok = spawn_start(exe, name, exe->parent, NULL, true, false, false, session, role) != NULL;
     FsUnlock();
     return ok;
 }
+
+#ifdef NOVA_WM_SURFACES_ONLY
+bool um_can_spawn_console_host(UmProcess *p)
+{
+    return p && p->token && !um_token_elevated(p->token) && shell_session_available(p->session) &&
+           !SetupIsLive() && !RecoverySafeMode() && !UmScanoutProtecting();
+}
+
+/* Publish a host with exactly one non-inheritable console capability. The
+ * host itself is outside that console's client list (and has no console).
+ * DesktopLock is held once, and the creator is the ordinary caller. */
+UmProcess *um_spawn_console_host(UmObject *console, UINT32 session, char *err, int err_cap)
+{
+    static const char path[] = "\\Windows\\System32\\terminal.exe";
+    FsLock();
+    RamNode *exe = packaged_desktop_image(path);
+    if (!UmIsGuiProgram(exe)) {
+        FsUnlock();
+        ksnprintf(err, err_cap, "packaged Terminal image unavailable");
+        return NULL;
+    }
+    RamNode *cwd = exe->parent;
+    RamfsPin(exe);
+    RamfsRef(cwd);
+    FsUnlock();
+
+    UmProcess *host = um_spawn_image(exe, cwd, NULL, true, UM_ELEVATE_MANIFEST, err, err_cap);
+    if (host && (host->wow || host->session != session || !um_can_spawn_console_host(host))) {
+        destroy(host);
+        host = NULL;
+        ksnprintf(err, err_cap, "ordinary console host session changed");
+    }
+    if (host) {
+        UINT64 handle = um_handle_new_object(host, console);
+        if (handle) {
+            char command[96];
+            ksnprintf(command, sizeof(command), "\"C:%s\" --host-console %u", path, (UINT32)handle);
+            host->hosted_console = um_console_ref((UmConsole *)console->ptr);
+            host = um_spawn_finish(host, exe, command, NULL, err, err_cap);
+            UmDetach(host);
+        } else {
+            destroy(host);
+            host = NULL;
+            ksnprintf(err, err_cap, "no handle for the console host");
+        }
+    }
+    RamfsUnpin(exe);
+    RamfsUnref(cwd);
+    return host;
+}
+#endif
 
 bool UmSpawnWmRole(UINT32 session)
 {
@@ -3821,6 +3892,14 @@ void UmPoll(void)
         um_unlock_excl(&p->lock);
         if (!p->exited || left) continue;
         if (!p->reclaimed) {
+#ifdef NOVA_WM_SURFACES_ONLY
+            if (p->owns_console_host) um_console_end_output(p->con);
+            if (p->hosted_console) {
+                UmKillConsole(p->hosted_console, 1);
+                UmConsoleRelease(p->hosted_console);
+                p->hosted_console = NULL;
+            }
+#endif
             FsLock();                           /* (its images and files) */
             UmWmRoleProcessGone(p);
             if (g_shell == p) {

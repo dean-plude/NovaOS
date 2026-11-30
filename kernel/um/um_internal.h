@@ -290,6 +290,10 @@ struct UmProcess {
     int         npkg_dirs;
     bool        pkg_known;                                  /* (pkg_dirs looked up) */
     UmConsole  *con;
+#ifdef NOVA_WM_SURFACES_ONLY
+    UmConsole  *hosted_console; /* private host reference, separate from the process's own console */
+    bool        owns_console_host; /* first client of a broker-created desktop console */
+#endif
     char        log_line[256];  /* a detached process's unfinished console line (um_console_write) */
     int         log_n;
     UmRwLock    lock;           /* handles, regions, modules, threads */
@@ -431,6 +435,7 @@ void       um_console_set_mode(UmConsole *c, bool input, UINT32 mode);
 UINT32     um_console_cursor(UmConsole *c, UINT32 op, UINT32 value, UINT32 *result);
 void       um_console_set_output_object(UmConsole *c, UmObject *o);
 void       um_console_end_output(UmConsole *c);
+bool       um_console_output_ended(UmConsole *c);
 int        um_console_write_screen(UmConsole *c, UINT32 screen, const char *data, int len);
 UINT32     um_console_screen_create(UmConsole *c, UINT32 *screen);
 void       um_console_screen_ref(UmConsole *c, UINT32 screen);
@@ -510,6 +515,11 @@ UmProcess *um_spawn_ex(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsol
  * UAC's prompt as for requireAdministrator, UM_ELEVATE_SILENT as administrator without asking */
 enum { UM_ELEVATE_MANIFEST, UM_ELEVATE_ASK, UM_ELEVATE_SILENT };
 UmProcess *um_spawn_image(RamNode *exe, RamNode *cwd, UmConsole *con, bool yield, int elevate, char *err, int err_cap);
+#ifdef NOVA_WM_SURFACES_ONLY
+void um_discard_spawn_image(UmProcess *p);
+bool um_can_spawn_console_host(UmProcess *p);
+UmProcess *um_spawn_console_host(UmObject *console, UINT32 session, char *err, int err_cap);
+#endif
 UmProcess *um_spawn_finish(UmProcess *p, RamNode *exe, const char *cmdline, const UmSpawnOpts *o,
                            char *err, int err_cap);
 /* A path from OBJECT_ATTRIBUTES (UTF-8, NT prefix removed); *attrs gets

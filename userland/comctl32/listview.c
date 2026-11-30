@@ -61,7 +61,7 @@ typedef struct {
     WCHAR search[64];
     int nsearch;
     DWORD search_tick;
-    int hot;
+    int hot, hover;
     HWND tips;
 } LV;
 
@@ -1080,7 +1080,7 @@ static LRESULT custom_draw(HWND h, DWORD stage, HDC dc, const RECT *rc, int i, i
     return cc_notify(h, NM_CUSTOMDRAW, &cd->nmcd.hdr);
 }
 
-static void paint_item(HWND h, LV *s, HDC dc, int i, BOOL want_item, BOOL has_focus)
+static void paint_item(HWND h, LV *s, HDC dc, HANDLE theme, int i, BOOL want_item, BOOL has_focus)
 {
     int v = view_of(h);
     RECT bounds, icon, label, c;
@@ -1091,13 +1091,17 @@ static void paint_item(HWND h, LV *s, HDC dc, int i, BOOL want_item, BOOL has_fo
     BOOL sel = selected(h, s, i);
     BOOL show_sel = sel && (has_focus || (style_of(h) & LVS_SHOWSELALWAYS) || s->edit);
     COLORREF text = c_text(s), textbk = CLR_NONE;
+    BOOL hot = i == s->hot || i == s->hover;
+    int state = !IsWindowEnabled(h) ? ITEM_DISABLED : show_sel ? (hot ? ITEM_HOTSELECTED :
+                has_focus ? ITEM_SELECTED : ITEM_SELECTEDNOTFOCUS) : hot ? ITEM_HOT : ITEM_NORMAL;
+    if (s->text == CLR_DEFAULT) text = control_theme_color(theme, LVP_LISTITEM, state, TMT_TEXTCOLOR, text);
     BOOL want_sub = FALSE;
     NMLVCUSTOMDRAW cd;
     if (want_item) {
         UINT st = (sel ? CDIS_SELECTED_ : 0) | (i == s->focus && has_focus ? CDIS_FOCUS_ : 0);
         LRESULT r = custom_draw(h, CDDS_ITEMPREPAINT, dc, &bounds, i, 0, st, &cd);
         if (r & CDRF_SKIPDEFAULT) return;
-        if (cd.clrText != CLR_DEFAULT) text = cd.clrText;
+        if (cd.clrText != CLR_DEFAULT && cd.clrText != c_text(s)) text = cd.clrText;
         if (cd.clrTextBk != CLR_DEFAULT && cd.clrTextBk != c_bk(s)) textbk = cd.clrTextBk;
         want_sub = (r & CDRF_NOTIFYSUBITEMDRAW) && v == LVS_REPORT;
     }
@@ -1120,7 +1124,9 @@ static void paint_item(HWND h, LV *s, HDC dc, int i, BOOL want_item, BOOL has_fo
         RECT r = v == LVS_REPORT ? bounds : selr;
         cc_fill(dc, &r, textbk);
     }
-    if (show_sel && v != LVS_ICON) cc_fill(dc, &selr, selbg);
+    BOOL themed = v != LVS_ICON && (textbk == CLR_NONE || show_sel) &&
+                  control_theme_background(theme, dc, LVP_LISTITEM, state, &selr);
+    if (!themed && show_sel && v != LVS_ICON) cc_fill(dc, &selr, selbg);
 
     /* the icon and state image */
     int img = item_image(h, s, i);
@@ -1145,7 +1151,8 @@ static void paint_item(HWND h, LV *s, HDC dc, int i, BOOL want_item, BOOL has_fo
         int tw = MIN(m.right - m.left, label.right - label.left);
         box.left = (label.left + label.right - tw) / 2 - 2 * k;
         box.right = box.left + tw + 4 * k;
-        if (show_sel) cc_fill(dc, &box, selbg);
+        if ((textbk != CLR_NONE && !show_sel) || !control_theme_background(theme, dc, LVP_LISTITEM, state, &box))
+            if (show_sel) cc_fill(dc, &box, selbg);
         RECT tr = { label.left, label.top + 1, label.right, label.top + 1 + lh };
         if (i != s->edit_item || !s->edit) draw_text_in(dc, t, &tr, 0, TRUE);
         if (i == s->focus && has_focus) DrawFocusRect(dc, &box);
@@ -1187,7 +1194,7 @@ static void paint_item(HWND h, LV *s, HDC dc, int i, BOOL want_item, BOOL has_fo
     if (i == s->focus && has_focus) {
         RECT f = v == LVS_REPORT && (s->ex & LVS_EX_FULLROWSELECT) ? bounds : selr;
         if (v == LVS_REPORT && (s->ex & LVS_EX_FULLROWSELECT)) { f.left = MAX(f.left, 0); f.right = MIN(MAX(f.right, 0), c.right); }
-        if (show_sel) cc_frame(dc, &f, RGB(153, 209, 255));
+        if (show_sel && !themed) cc_frame(dc, &f, RGB(153, 209, 255));
         else DrawFocusRect(dc, &f);
     }
 }
@@ -1224,11 +1231,13 @@ static void paint(HWND h, LV *s, HDC dc, const RECT *upd)
         if (last > s->n - 1) last = s->n - 1;
         HRGN clip = CreateRectRgn(top.left, top.top, top.right, top.bottom);
         SelectClipRgn(dc, clip);
+        HANDLE theme = (style_of(h) & LVS_OWNERDRAWFIXED) ? NULL : control_theme_open(h, L"LISTVIEW");
         for (int i = first; i <= last; i++) {
             HGDIOBJ f = SelectObject(dc, s->font ? s->font : cc_font_for(h));
-            paint_item(h, s, dc, i, want_item, focus);
+            paint_item(h, s, dc, theme, i, want_item, focus);
             SelectObject(dc, f);
         }
+        control_theme_close(theme);
         if (v == LVS_REPORT && (s->ex & LVS_EX_GRIDLINES)) {
             COLORREF gl = RGB(240, 240, 240);
             int x = -s->sx;
@@ -1411,6 +1420,19 @@ static void button_up(HWND h, LV *s, POINT pt, BOOL right)
 
 static void mouse_move(HWND h, LV *s, POINT pt, WPARAM keys)
 {
+    UINT flags;
+    int sub;
+    int hover = hit_test(h, s, pt, &flags, &sub);
+    if (hover != s->hover) {
+        int previous = s->hover;
+        if (hover >= 0 && previous < 0) {
+            TRACKMOUSEEVENT track = { sizeof(track), TME_LEAVE, h, 0 };
+            TrackMouseEvent(&track);
+        }
+        s->hover = hover;
+        inval_item(h, s, previous);
+        inval_item(h, s, hover);
+    }
     if (!s->down || s->dragging || s->down_item < 0) return;
     if (!(keys & (MK_LBUTTON | MK_RBUTTON))) return;
     int dx = GetSystemMetrics(SM_CXDRAG), dy = GetSystemMetrics(SM_CYDRAG);
@@ -1584,7 +1606,7 @@ LRESULT CALLBACK ListViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_NCCREATE:
         s = calloc(1, sizeof(LV));
         if (!s) return FALSE;
-        s->focus = s->mark = s->hot = s->edit_item = -1;
+        s->focus = s->mark = s->hot = s->hover = s->edit_item = -1;
         s->bk = CLR_DEFAULT; s->text = CLR_DEFAULT; s->textbk = CLR_DEFAULT;
         s->fh = cc_font_h(cc_font_for(h));
         ctl_set(h, s);
@@ -1683,6 +1705,8 @@ LRESULT CALLBACK ListViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
     case WM_MOUSEMOVE: { POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) }; mouse_move(h, s, pt, wp); return 0; }
+    case WM_MOUSELEAVE: { int old = s->hover; s->hover = -1; inval_item(h, s, old); return 0; }
+    case WM_ENABLE: InvalidateRect(h, NULL, FALSE); return 0;
     case WM_CAPTURECHANGED: if ((HWND)lp != h) s->down = 0; return 0;
     case WM_TIMER:
         if (wp == EDIT_TIMER) {
@@ -1953,7 +1977,7 @@ LRESULT CALLBACK ListViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         int v = view_of(h);
         return v == LVS_REPORT ? LV_VIEW_DETAILS : v == LVS_SMALLICON ? LV_VIEW_SMALLICON : v == LVS_LIST ? LV_VIEW_LIST : LV_VIEW_ICON;
     }
-    case LVM_SETHOTITEM: { int o = s->hot; s->hot = (int)wp; return o; }
+    case LVM_SETHOTITEM: { int o = s->hot; s->hot = (int)wp; inval_item(h, s, o); inval_item(h, s, s->hot); return o; }
     case LVM_GETHOTITEM: return s->hot;
     case LVM_SETHOTCURSOR: return 0;
     case LVM_SETHOVERTIME: return 0;

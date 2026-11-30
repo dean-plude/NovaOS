@@ -355,6 +355,7 @@ static void paint(HWND h, TB *s, HDC dc)
     RECT c;
     GetClientRect(h, &c);
     DWORD st = style_of(h);
+    HANDLE theme = control_theme_open(h, L"TOOLBAR");
     if (!(st & TBSTYLE_TRANSPARENT)) {
         NMCUSTOMDRAW cd;
         memset(&cd, 0, sizeof(cd));
@@ -374,23 +375,43 @@ static void paint(HWND h, TB *s, HDC dc)
         if (IsRectEmpty(&b->r)) continue;
         RECT r = b->r;
         if (b->style & BTNS_SEP) {
-            if (!(b->state & TBSTATE_WRAP)) { RECT l = { (r.left + r.right) / 2, r.top + 3, (r.left + r.right) / 2 + 1, r.bottom - 3 }; cc_fill(dc, &l, RGB(210, 210, 210)); }
+            if (!(b->state & TBSTATE_WRAP) &&
+                !control_theme_background(theme, dc, st & CCS_VERT ? TP_SEPARATORVERT : TP_SEPARATOR, 0, &r)) {
+                RECT l = { (r.left + r.right) / 2, r.top + 3, (r.left + r.right) / 2 + 1, r.bottom - 3 };
+                cc_fill(dc, &l, RGB(210, 210, 210));
+            }
             continue;
         }
         BOOL enabled = (b->state & TBSTATE_ENABLED) != 0;
+        BOOL checked = (b->state & TBSTATE_CHECKED) != 0;
+        BOOL pressed = (b->state & TBSTATE_PRESSED) || (s->pressed == i && s->hot == i);
         BOOL down = (b->state & (TBSTATE_PRESSED | TBSTATE_CHECKED)) || (s->pressed == i && s->hot == i);
         BOOL hot = s->hot == i && enabled;
+        int state = !enabled || !IsWindowEnabled(h) ? TS_DISABLED : pressed ? TS_PRESSED :
+                    checked ? (hot ? TS_HOTCHECKED : TS_CHECKED) : hot ? TS_HOT : TS_NORMAL;
         RECT box = r;
         InflateRect(&box, -1, -1);
-        if (down) { cc_fill(dc, &box, (b->state & TBSTATE_CHECKED) && !hot ? RGB(204, 228, 247) : RGB(188, 220, 244)); cc_frame(dc, &box, RGB(122, 170, 213)); }
-        else if (hot) { cc_fill(dc, &box, RGB(229, 243, 255)); cc_frame(dc, &box, RGB(204, 232, 255)); }
-        else if (!flat) cc_frame(dc, &box, RGB(208, 208, 208));
-        RECT content = r;
         int dd = (b->style & BTNS_DROPDOWN) && (s->ex & TBSTYLE_EX_DRAWDDARROWS) && !(b->style & BTNS_WHOLEDROPDOWN);
+        RECT main = box;
+        int part = dd ? TP_SPLITBUTTON : TP_BUTTON;
+        if (dd) main.right = r.right - DDARROW;
+        BOOL themed = control_theme_background(theme, dc, part, state, &main);
+        if (!themed) {
+            part = TP_BUTTON;
+            themed = dd && control_theme_background(theme, dc, part, state, &box);
+        }
+        if (!themed) {
+            if (down) { cc_fill(dc, &box, checked && !hot ? RGB(204, 228, 247) : RGB(188, 220, 244)); cc_frame(dc, &box, RGB(122, 170, 213)); }
+            else if (hot) { cc_fill(dc, &box, RGB(229, 243, 255)); cc_frame(dc, &box, RGB(204, 232, 255)); }
+            else if (!flat) cc_frame(dc, &box, RGB(208, 208, 208));
+        }
+        RECT content = r;
         if (dd || (b->style & BTNS_WHOLEDROPDOWN)) {
             RECT a = { r.right - DDARROW, r.top, r.right, r.bottom };
-            if (dd && (hot || down)) { RECT l = { a.left, box.top + 2, a.left + 1, box.bottom - 2 }; cc_fill(dc, &l, RGB(160, 190, 220)); }
-            cc_arrow(dc, &a, 1, enabled ? RGB(60, 60, 60) : RGB(160, 160, 160));
+            if (!control_theme_background(theme, dc, dd ? TP_SPLITBUTTONDROPDOWN : TP_DROPDOWNBUTTONGLYPH, state, &a)) {
+                if (dd && (hot || down)) { RECT l = { a.left, box.top + 2, a.left + 1, box.bottom - 2 }; cc_fill(dc, &l, RGB(160, 190, 220)); }
+                cc_arrow(dc, &a, 1, enabled ? RGB(60, 60, 60) : RGB(160, 160, 160));
+            }
             content.right = a.left;
         }
         if (down) OffsetRect(&content, 1, 1);
@@ -407,7 +428,8 @@ static void paint(HWND h, TB *s, HDC dc)
         }
         if (il && b->image >= 0 && b->image != -2) il_draw(il, b->image, dc, ix, iy, ILD_TRANSPARENT | (!enabled && !s->dis_il ? ILD_BLEND50 : 0));
         if (show_text) {
-            SetTextColor(dc, enabled ? GetSysColor(COLOR_BTNTEXT) : GetSysColor(COLOR_GRAYTEXT));
+            COLORREF tc = enabled ? GetSysColor(COLOR_BTNTEXT) : GetSysColor(COLOR_GRAYTEXT);
+            SetTextColor(dc, themed ? control_theme_color(theme, part, state, TMT_TEXTCOLOR, tc) : tc);
             RECT tr = content;
             UINT fl = DT_SINGLELINE | DT_END_ELLIPSIS | ((st & TBSTYLE_NOPREFIX) || (b->style & BTNS_NOPREFIX) ? DT_NOPREFIX : 0);
             if (st & TBSTYLE_LIST) { tr.left = (il && b->image >= 0) ? ix + iw + 4 * cc_k(h) : content.left + padx(h, s); fl |= DT_VCENTER | DT_LEFT; }
@@ -415,6 +437,7 @@ static void paint(HWND h, TB *s, HDC dc)
             DrawTextW(dc, t, -1, &tr, fl);
         }
     }
+    control_theme_close(theme);
     SelectObject(dc, of);
 }
 
@@ -522,6 +545,7 @@ LRESULT CALLBACK ToolbarProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return DefWindowProcW(h, msg, wp, lp);
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: { PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); paint(h, s, dc); EndPaint(h, &ps); return 0; }
+    case WM_ENABLE: InvalidateRect(h, NULL, FALSE); return 0;
     case WM_PRINTCLIENT: paint(h, s, (HDC)wp); return 0;
     case WM_SIZE: layout(h, s); InvalidateRect(h, NULL, TRUE); return 0;
     case WM_SETFONT: s->font = (HFONT)wp; layout(h, s); if (lp) InvalidateRect(h, NULL, TRUE); return 0;

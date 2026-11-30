@@ -1,0 +1,144 @@
+#include <assert.h>
+#include <setjmp.h>
+
+#undef __unused
+#undef __used
+#include "../../kernel/gdi/gdi.h"
+#include "../../kernel/hal/display.h"
+#include "../../kernel/ke/scheduler.h"
+#include "../../kernel/ke/smp.h"
+#include "../../kernel/um/um.h"
+#include "../../kernel/um/um_scanout_turn.h"
+
+static Thread thread;
+static ThreadEntry worker;
+static jmp_buf yielded;
+static bool locked;
+static UINT64 ticks, queue_epoch = 1;
+static int pins, repaints, invalidates, revokes;
+static VgpuScanoutRetirement retirement;
+static VgpuScreen screen = { .ram = { .allocation = 7, .binding = 11, .device = 0, .output = 0 } };
+
+Thread *sched_current(void) { return &thread; }
+Thread *DesktopLockOwner(void) { return locked ? &thread : NULL; }
+void DesktopLockAlone(void) { assert(!locked); locked = true; }
+void DesktopUnlockAlone(void) { assert(locked); locked = false; }
+UINT64 sched_ticks(void) { return ticks; }
+Thread *sched_create_thread(const char *name, ThreadEntry entry, void *arg, UINT8 priority)
+{
+    (void)name; (void)arg; (void)priority;
+    assert(locked && !worker);
+    worker = entry;
+    return &thread;
+}
+void sched_unblock(Thread *t) { assert(locked && t == &thread); }
+void sched_sleep_until(volatile UINT32 *flag, UINT64 deadline)
+{
+    (void)flag;
+    assert(!locked && deadline > ticks);
+    longjmp(yielded, 1);
+}
+void bkl_release(void) { assert(!locked); }
+
+bool GdiHasBackBuffer(void) { return true; }
+int DisplayHeadCount(void) { return 1; }
+bool DisplayHeadScreen(int head, VgpuScreen *out)
+{
+    assert(locked && head == 0);
+    *out = screen;
+    return true;
+}
+bool VgpuRamPin(const VgpuScreen *out)
+{
+    assert(locked && um_scanout_same_output(screen.ram, out->ram));
+    pins++;
+    return true;
+}
+void VgpuRamUnpin(VgpuRamIdentity identity)
+{
+    assert(locked && pins == 1 && identity.allocation == screen.ram.allocation);
+    pins--;
+}
+bool VgpuScanoutCapture(VgpuScanoutCheckpoint *checkpoint)
+{
+    assert(locked);
+    *checkpoint = (VgpuScanoutCheckpoint){ .device = 0, .through = 20, .epoch = queue_epoch };
+    return true;
+}
+VgpuScanoutRetirement VgpuScanoutPoll(const VgpuScanoutCheckpoint *checkpoint)
+{
+    assert(!locked && checkpoint->device == 0 && checkpoint->through == 20);
+    return retirement;
+}
+bool UmWmDisplayActive(void) { return false; }
+void UmWmDisplayReset(void) { assert(locked); revokes++; }
+void WmInvalidateBackground(void) { assert(locked); invalidates++; }
+bool UmGuiScanoutPrepare(void) { assert(locked); return true; }
+UmScanoutPaint UmGuiScanoutRepaint(UmScanoutOwner owner)
+{
+    assert(locked && owner.id == 3);
+    repaints++;
+    return UM_SCANOUT_PAINT_QUEUED;
+}
+
+static void step(VgpuScanoutRetirement status)
+{
+    assert(locked);
+    retirement = status;
+    DesktopUnlockAlone();
+    if (!setjmp(yielded)) worker(NULL);
+    DesktopLockAlone();
+}
+
+int main(void)
+{
+    UmScanoutOwner owner = { .id = 3, .pid = 4, .surface = 5 };
+    UmScanoutOwner replaced_surface = { .id = 3, .pid = 4, .surface = 6 };
+    assert(um_scanout_retired(VGPU_SCANOUT_UNVERIFIED, true) == UM_SCANOUT_FAILED);
+    assert(um_scanout_retired(VGPU_SCANOUT_INVALIDATED, false) == UM_SCANOUT_FAILED);
+    assert(UmScanoutBeforeCpu() && UmScanoutBeforeDirect(&screen, owner));
+    DesktopLockAlone();
+    assert(UmScanoutArm() && pins == 1);
+    assert(!UmScanoutBeforeCpu() && !UmScanoutBeforeDirect(&screen, owner));
+    step(VGPU_SCANOUT_PENDING);
+    assert(!UmScanoutBeforeCpu() && !repaints);
+    step(VGPU_SCANOUT_RETIRED_OK);
+    assert(UmScanoutBeforeCpu() && invalidates == 1);
+    assert(!UmScanoutBeforeDirect(&screen, owner));   /* no verified software frame yet */
+    UmScanoutCpuFramePublished();
+    assert(UmScanoutBeforeDirect(&screen, owner) && revokes == 1);
+    assert(!UmScanoutBeforeDirect(&screen, replaced_surface));
+    UmScanoutDirectSubmitted(owner, 12);
+    assert(UmScanoutAllowNotification(&screen, 12));
+    assert(!UmScanoutAllowNotification(&screen, 11));
+    VgpuScreen stale = screen;
+    stale.ram.binding--;
+    assert(!UmScanoutAllowNotification(&stale, 12));
+
+    assert(!UmScanoutBeforeCpu() && !UmScanoutAllowNotification(&screen, 12));
+    assert(!UmScanoutBeforeDirect(&screen, owner));
+    step(VGPU_SCANOUT_RETIRED_ERROR);                /* DMA is quiet, bitmap still stale */
+    UINT64 ticket = UmScanoutBitmapTicket();
+    assert(ticket && repaints == 1 && !UmScanoutBeforeCpu());
+    UmScanoutBitmapPresented(ticket, owner, false);
+    UmScanoutBitmapPresented(ticket - 1, owner, true);
+    UmScanoutBitmapPresented(ticket, replaced_surface, true);
+    assert(!UmScanoutBeforeCpu());
+    UmScanoutBitmapPresented(ticket, owner, true);
+    assert(UmScanoutBeforeCpu() && !UmScanoutBitmapTicket() && invalidates == 2);
+    UmScanoutCpuFramePublished();
+    assert(UmScanoutBeforeDirect(&screen, owner));
+    UmScanoutOwnerGone(owner);
+    step(VGPU_SCANOUT_RETIRED_OK);
+    assert(UmScanoutBeforeCpu() && repaints == 1);
+    UmScanoutCpuFramePublished();
+    assert(UmScanoutDisarm() && pins == 0);
+
+    assert(UmScanoutArm() && pins == 1);
+    queue_epoch++;
+    step(VGPU_SCANOUT_RETIRED_OK);                   /* stale retirement cannot reopen CPU */
+    assert(!UmScanoutBeforeCpu() && !UmScanoutBeforeDirect(&screen, owner));
+    assert(!UmScanoutDisarm() && pins == 1);
+    DesktopUnlockAlone();
+    return 0;
+}

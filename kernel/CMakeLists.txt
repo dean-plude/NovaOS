@@ -200,6 +200,7 @@ set(KERNEL_C_SOURCES
     um/um.c
     um/um_wm.c
     $<$<BOOL:${NOVA_WM_SCENE_TEST}>:um/um_wm_target.c>
+    $<$<BOOL:${NOVA_WM_SCENE_TEST}>:um/um_scanout_turn.c>
     um/um_console.c
     um/um_syscall.c
     um/um_thread.c

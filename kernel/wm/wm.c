@@ -19,6 +19,7 @@
 #include "stack_policy.h"
 #include "desktop.h"
 #include "../um/um.h"
+#include "../um/um_scanout_turn.h"
 #include "../apps/calendar_snapshot.h"
 #include "../apps/notepad_snapshot.h"
 #include "../apps/terminal_snapshot.h"
@@ -1669,6 +1670,7 @@ UINT32 WmSceneDamage(bool full, GdiRect *damage)
 
 bool WmPresentScene(UINT32 gen, bool partial, UINT32 replayed)
 {
+    if (!UmScanoutBeforeCpu()) return false;
     GdiResetClip();
     if (replayed & NOVA_WM_SCENE_PRESENT_SWITCHER)
         DesktopOverlayWithReplayedSwitcher();
@@ -1707,7 +1709,7 @@ bool WmPresentScene(UINT32 gen, bool partial, UINT32 replayed)
  * cost nothing; the whole screen otherwise */
 void WmComposite(void)
 {
-    if (!g_ready || UmWmDisplayActive()) return;
+    if (!g_ready || UmWmDisplayActive() || !UmScanoutBeforeCpu()) return;
     IrqState st = spin_lock_irqsave(&g_damage_lock);
     UINT32 gen = __atomic_load_n(&g_dirty_gen, __ATOMIC_ACQUIRE);
     GdiRect part = g_damage;
@@ -2059,6 +2061,7 @@ static void cursor_show_dev(int dx, int dy)
     g_cx = dx;
     g_cy = dy;
     g_cursor_started = true;
+    if (!UmScanoutBeforeCpu()) return;
 #ifdef NOVA_WM_DISPLAY_TEST
     if (UmWmDisplayActive()) return;          /* the test grant hides the system cursor */
 #endif
@@ -2074,7 +2077,7 @@ void WmCursorShow(int x, int y)
 
 void WmCursorHide(void)
 {
-    if (!g_cursor_shown) return;
+    if (!g_cursor_shown || !UmScanoutBeforeCpu()) return;
     GdiCursorErase(g_cx, g_cy);
     g_cursor_shown = false;
 }
@@ -2122,6 +2125,7 @@ bool WmCursorClipRect(GdiRect *r)
 
 void WmCursorReshow(void)
 {
+    if (!UmScanoutBeforeCpu()) return;
     /* A new frame was presented: the pointer and its save-under are gone.
      * Grab a fresh save-under and redraw at the current position. */
     g_cursor_shown = false;

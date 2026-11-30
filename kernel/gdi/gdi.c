@@ -8,6 +8,7 @@
 #include "../hal/display.h"
 #include "../hal/framebuffer.h"
 #include "../ke/printf.h"
+#include "../um/um_scanout_turn.h"
 
 static struct {
     UINT32 *vram;  int vstride;   /* the primary's framebuffer (page being drawn) */
@@ -298,7 +299,7 @@ static void present_monitor(int head, const Monitor *m, const GdiRenderTarget *t
 void GdiPresent(void)
 {
     const GdiRenderTarget *target = GdiRasterGetTarget();
-    if (!GdiRasterReady() || target->direct) return;
+    if (!GdiRasterReady() || target->direct || !UmScanoutBeforeCpu()) return;
     GdiRect frame = GdiRasterFrameBounds();
     int x0 = frame.x, y0 = frame.y, x1 = frame.x + frame.w, y1 = frame.y + frame.h;
     /* With page flipping the frame goes to the page off screen, which is
@@ -326,7 +327,7 @@ void GdiPresent(void)
 
 void GdiFlip(void)
 {
-    if (!GdiRasterReady() || GdiRasterGetTarget()->direct || !DisplayCanFlip()) return;
+    if (!GdiRasterReady() || GdiRasterGetTarget()->direct || !DisplayCanFlip() || !UmScanoutBeforeCpu()) return;
     DisplayFlip();                        /* g.vram is now the page on screen */
 }
 
@@ -376,7 +377,7 @@ static UINT64 g_sys_scratch[SYSCUR_SCRATCH / 8];      /* the desktop's (it draws
 
 void GdiCursorDrawSys(int dx, int dy, int id, int phase)
 {
-    if (!GdiRasterReady()) return;
+    if (!GdiRasterReady() || !UmScanoutBeforeCpu()) return;
     g_under.rect.w = g_under.rect.h = 0;
     GdiCursorTarget t;
     if (!cursor_target(&dx, &dy, &t)) return;
@@ -394,7 +395,7 @@ void GdiCursorDraw(int dx, int dy) { GdiCursorDrawSys(dx, dy, OCR_NORMAL, 0); }
 
 void GdiCursorDrawShape(int dx, int dy, const GdiCursorShape *c, int frame)
 {
-    if (!GdiRasterReady()) return;
+    if (!GdiRasterReady() || !UmScanoutBeforeCpu()) return;
     g_under.rect.w = g_under.rect.h = 0;
     if (!c || c->hidden || c->nframes <= 0) return;
     GdiCursorTarget t;
@@ -407,7 +408,7 @@ void GdiCursorDrawShape(int dx, int dy, const GdiCursorShape *c, int frame)
 void GdiCursorErase(int dx, int dy)
 {
     (void)dx; (void)dy;
-    if (!GdiRasterReady() || !g_under_vram) return;
+    if (!GdiRasterReady() || !g_under_vram || !UmScanoutBeforeCpu()) return;
     GdiRasterCursorRestore(g_under_vram, g_under_stride, &g_under);
     GdiRect r = g_under.rect;
     DisplayHeadDamage(g_under_head, r.x, r.y, r.w, r.h);

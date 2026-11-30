@@ -59,10 +59,9 @@ bool UmScanoutBeforeCursor(void);
 /* Aggregate software writes until the worker seals and verifies delivery. */
 void UmScanoutCpuDamage(int head, int x, int y, int w, int h);
 bool UmScanoutBeforeDirect(const VgpuScreen *screen, UmScanoutOwner owner);
-void UmScanoutDirectSubmitted(UmScanoutOwner owner, UINT64 sequence);
+void UmScanoutDirectSubmitted(UmScanoutOwner owner, VgpuDirectTicket ticket, int x, int y, int w, int h);
 void UmScanoutStopDirect(UmScanoutOwner owner);
 void UmScanoutOwnerGone(UmScanoutOwner owner);
-bool UmScanoutAllowNotification(const VgpuScreen *screen, UINT64 sequence);
 /* Sample at CTL_PRESENT entry, before capture or the desktop lock. */
 UINT64 UmScanoutBitmapTicket(void);
 void UmScanoutBitmapPresented(UINT64 ticket, UmScanoutOwner owner, bool full);
@@ -76,12 +75,10 @@ static inline void UmScanoutCpuDamage(int head, int x, int y, int w, int h)
 { (void)head; (void)x; (void)y; (void)w; (void)h; }
 static inline bool UmScanoutBeforeDirect(const VgpuScreen *screen, UmScanoutOwner owner)
 { (void)screen; (void)owner; return true; }
-static inline void UmScanoutDirectSubmitted(UmScanoutOwner owner, UINT64 sequence)
-{ (void)owner; (void)sequence; }
+static inline void UmScanoutDirectSubmitted(UmScanoutOwner owner, VgpuDirectTicket ticket, int x, int y, int w, int h)
+{ (void)owner; (void)ticket; (void)x; (void)y; (void)w; (void)h; }
 static inline void UmScanoutStopDirect(UmScanoutOwner owner) { (void)owner; }
 static inline void UmScanoutOwnerGone(UmScanoutOwner owner) { (void)owner; }
-static inline bool UmScanoutAllowNotification(const VgpuScreen *screen, UINT64 sequence)
-{ (void)screen; (void)sequence; return true; }
 static inline UINT64 UmScanoutBitmapTicket(void) { return 0; }
 static inline void UmScanoutBitmapPresented(UINT64 ticket, UmScanoutOwner owner, bool full)
 { (void)ticket; (void)owner; (void)full; }

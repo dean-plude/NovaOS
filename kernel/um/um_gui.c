@@ -3122,7 +3122,7 @@ static KSpinLock  g_shown_lock = KSPINLOCK_INIT;
 static VgpuShown  g_shown;                    /* (w 0: nothing) */
 static VgpuScreen g_shown_scr;
 static int        g_shown_head;
-static bool       g_shown_guarded, g_shown_busy;
+static bool       g_shown_busy;
 static Thread    *g_shown_thread;
 static volatile UINT32 g_shown_kick;
 
@@ -3136,7 +3136,6 @@ static void shown_thread(void *arg)
         VgpuShown sh = g_shown;
         VgpuScreen scr = g_shown_scr;
         int head = g_shown_head;
-        bool guarded = g_shown_guarded;
         g_shown.w = 0;
         g_shown_busy = sh.w != 0;
         spin_unlock_irqrestore(&g_shown_lock, st);
@@ -3144,9 +3143,7 @@ static void shown_thread(void *arg)
             sched_sleep_until(&g_shown_kick, sched_ticks() + 100);
             continue;
         }
-        /* A failed fence may still retire the worker's slot, but cannot
-         * authorize a touch or flush of this frame. */
-        if (VgpuPresentWait(sh.seq) && !guarded) {
+        if (VgpuPresentWait(sh.seq)) {
             DesktopLockAlone();
             if (!UmScanoutArmed() && !UmWmDisplayActive()) {
                 VgpuScreenTouch(&scr, sh.x, sh.y, sh.w, sh.h);
@@ -3196,15 +3193,14 @@ UmScanoutPaint UmGuiScanoutRepaint(UmScanoutOwner owner)
 static void shown_add(int head, const VgpuScreen *scr, const VgpuShown *sh)
 {
     if (sh->w <= 0 || sh->h <= 0) return;
-    bool guarded = UmScanoutArmed();
     if (!g_shown_thread && !(g_shown_thread = sched_create_thread("present", shown_thread, NULL, PRIO_DESKTOP))) {
-        if (guarded || !VgpuPresentWait(sh->seq)) return;  /* (no thread: here and now) */
+        if (!VgpuPresentWait(sh->seq)) return;    /* (no thread: here and now) */
         VgpuScreenTouch(scr, sh->x, sh->y, sh->w, sh->h);
         DisplayHeadShow(head, sh->x, sh->y, sh->w, sh->h);
         return;
     }
     IrqState st = spin_lock_irqsave(&g_shown_lock);
-    if (g_shown.w && g_shown_guarded == guarded && g_shown_head == head &&
+    if (g_shown.w && g_shown_head == head &&
         g_shown_scr.phys == scr->phys && g_shown_scr.stride == scr->stride &&
         g_shown_scr.lines == scr->lines && g_shown_scr.pages == scr->pages &&
         g_shown_scr.only == scr->only && g_shown_scr.ram.binding == scr->ram.binding) {
@@ -3214,7 +3210,7 @@ static void shown_add(int head, const VgpuScreen *scr, const VgpuShown *sh)
         if (sh->y + sh->h > y1) y1 = sh->y + sh->h;
         g_shown = (VgpuShown){ sh->seq, x0, y0, x1 - x0, y1 - y0 };
     } else {
-        if (g_shown.w && !g_shown_guarded && !guarded) {    /* (another screen's: done with first) */
+        if (g_shown.w) {    /* (another screen's: done with first) */
             VgpuShown was = g_shown;
             VgpuScreen ws = g_shown_scr;
             int wh = g_shown_head;
@@ -3228,7 +3224,6 @@ static void shown_add(int head, const VgpuScreen *scr, const VgpuShown *sh)
         g_shown = *sh;
         g_shown_scr = *scr;
         g_shown_head = head;
-        g_shown_guarded = guarded;
     }
     spin_unlock_irqrestore(&g_shown_lock, st);
     __atomic_store_n(&g_shown_kick, 1, __ATOMIC_RELEASE);
@@ -3260,12 +3255,19 @@ int UmGuiGpuPresent(UmProcess *p, UINT32 hwnd, struct VgpuBlob *src, const struc
             UmScanoutStopDirect(owner);
             g->ovl_on = false;                    /* (the GDI way from now: its bitmap is current again) */
         } else {
-            if (!g->ovl) g->ovl = VgpuOverlayCreate();
-            VgpuShown sh;
+            bool presented;
             scr.only = scr.front;                 /* (the other page: gui_flip) */
-            if (g->ovl && VgpuOverlayPresent(g->ovl, src, fr, w, h, &scr, sr.x, sr.y, sr.w, sr.h, &sh)) {
-                UmScanoutDirectSubmitted(owner, sh.seq);
-                shown_add(head, &scr, &sh);
+            if (UmScanoutArmed()) {
+                VgpuDirectTicket ticket;
+                presented = !fr && VgpuDirectTry(src, w, h, &scr, sr.x, sr.y, sr.w, sr.h, &ticket);
+                if (presented) UmScanoutDirectSubmitted(owner, ticket, sr.x, sr.y, sr.w, sr.h);
+            } else {
+                if (!g->ovl) g->ovl = VgpuOverlayCreate();
+                VgpuShown sh;
+                presented = g->ovl && VgpuOverlayPresent(g->ovl, src, fr, w, h, &scr, sr.x, sr.y, sr.w, sr.h, &sh);
+                if (presented) shown_add(head, &scr, &sh);
+            }
+            if (presented) {
                 g->ovl_on = true;
                 g->ovl_r = rr;
                 g->ovl_dx = rr.x - cr.x; g->ovl_dy = rr.y - cr.y;

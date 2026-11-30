@@ -14,9 +14,10 @@ static struct ScanoutTurn {
     VgpuScanoutCheckpoint frontier;
     UmScanoutOwner owner;
     UmScanoutPhase phase;
-    UINT64 serial, deadline, direct_sequence;
+    UINT64 serial, deadline;
+    VgpuDirectTicket direct;
     VgpuFlushTicket upload;
-    GdiRect damage;
+    GdiRect damage, direct_damage;
     UINT64 upload_deadline;
     bool software_frame, full_damage, redraw;
 } g_turn;
@@ -58,7 +59,6 @@ static void wake_worker(void)
 static void begin_drain(void)
 {
     g_turn.phase = UM_SCANOUT_FAILED;
-    g_turn.direct_sequence = 0;
     VgpuScanoutCheckpoint frontier;
     if (g_turn.serial == UINT64_MAX || !output_current() ||
         !VgpuScanoutCapture(&frontier) || frontier.device != g_turn.frontier.device ||
@@ -98,7 +98,7 @@ static VgpuFlushTicket stage_upload(void)
 
 static void finish_upload(VgpuFlushTicket ticket, VgpuFlushResult result)
 {
-    if (g_turn.phase != UM_SCANOUT_SOFTWARE || g_turn.upload.serial != ticket.serial) return;
+    if (g_turn.upload.serial != ticket.serial || g_turn.phase == UM_SCANOUT_FAILED) return;
     if (!writer_current() ||
         (result == VGPU_FLUSH_PENDING && sched_ticks() >= g_turn.upload_deadline)) {
         g_turn.phase = UM_SCANOUT_FAILED;
@@ -109,14 +109,39 @@ static void finish_upload(VgpuFlushTicket ticket, VgpuFlushResult result)
         g_turn.phase = UM_SCANOUT_FAILED;
         return;
     }
-
+    g_turn.upload = (VgpuFlushTicket){0};
+    if (g_turn.direct.serial) {
+        g_turn.direct = (VgpuDirectTicket){0};
+        if (result == VGPU_FLUSH_RETIRED_ERROR && g_turn.phase == UM_SCANOUT_DIRECT) begin_drain();
+        return;
+    }
     if (result == VGPU_FLUSH_VISIBLE && g_turn.full_damage) g_turn.software_frame = true;
     if (result == VGPU_FLUSH_RETIRED_ERROR) g_turn.software_frame = false;
-    g_turn.upload = (VgpuFlushTicket){0};
     g_turn.damage = (GdiRect){0};
     g_turn.full_damage = false;
     if (g_turn.redraw || result == VGPU_FLUSH_RETIRED_ERROR) WmInvalidateBackground();
     g_turn.redraw = false;
+}
+
+static void finish_direct(VgpuDirectTicket ticket, VgpuScanoutRetirement result)
+{
+    if (g_turn.direct.serial != ticket.serial || g_turn.phase == UM_SCANOUT_FAILED) return;
+    if (!writer_current() || sched_ticks() >= g_turn.upload_deadline ||
+        (result != VGPU_SCANOUT_PENDING && result != VGPU_SCANOUT_RETIRED_OK &&
+         result != VGPU_SCANOUT_RETIRED_ERROR)) {
+        g_turn.phase = UM_SCANOUT_FAILED;
+        return;
+    }
+    if (result == VGPU_SCANOUT_PENDING) return;
+    if (g_turn.phase != UM_SCANOUT_DIRECT || result == VGPU_SCANOUT_RETIRED_ERROR) {
+        g_turn.direct = (VgpuDirectTicket){0};
+        if (g_turn.phase == UM_SCANOUT_DIRECT) begin_drain();
+        return;
+    }
+
+    GdiRect d = g_turn.direct_damage;
+    VgpuFlushBegin begin = VgpuFlushTry(&g_turn.screen, d.x, d.y, d.w, d.h, &g_turn.upload);
+    if (begin == VGPU_FLUSH_DENIED) g_turn.phase = UM_SCANOUT_FAILED;
 }
 
 static void scanout_worker(void *context)
@@ -128,7 +153,12 @@ static void scanout_worker(void *context)
         DesktopLockAlone();
         UINT64 serial = g_turn.phase == UM_SCANOUT_DRAINING ? g_turn.serial : 0;
         VgpuScanoutCheckpoint frontier = g_turn.frontier;
-        VgpuFlushTicket upload = stage_upload();
+        VgpuFlushTicket upload = {0};
+        VgpuDirectTicket direct = {0};
+        if (g_turn.phase != UM_SCANOUT_FAILED) {
+            upload = g_turn.upload.serial ? g_turn.upload : stage_upload();
+            direct = g_turn.direct;
+        }
         bool waiting_to_stage = g_turn.phase == UM_SCANOUT_SOFTWARE && g_turn.damage.w;
         DesktopUnlockAlone();
 
@@ -138,6 +168,16 @@ static void scanout_worker(void *context)
             finish_upload(upload, result);
             DesktopUnlockAlone();
             if (result == VGPU_FLUSH_PENDING) sched_sleep_until(&g_kick, sched_ticks() + 1);
+            continue;
+        }
+
+        if (direct.serial) {
+            VgpuScanoutRetirement result = VgpuDirectPoll(&direct);
+            DesktopLockAlone();
+            finish_direct(direct, result);
+            bool retry = g_turn.direct.serial && !g_turn.upload.serial && g_turn.phase != UM_SCANOUT_FAILED;
+            DesktopUnlockAlone();
+            if (retry) sched_sleep_until(&g_kick, sched_ticks() + 1);
             continue;
         }
 
@@ -174,7 +214,7 @@ bool UmScanoutArm(void)
         return false;
     VgpuScreen screen;
     VgpuScanoutCheckpoint frontier;
-    if (!DisplayHeadScreen(0, &screen) || !screen.ram.allocation ||
+    if (!DisplayHeadScreen(0, &screen) || !screen.ram.allocation || !VgpuDirectReady(&screen) ||
         !VgpuScanoutCapture(&frontier) || frontier.device != screen.ram.device ||
         !UmGuiScanoutPrepare())
         return false;
@@ -251,20 +291,23 @@ bool UmScanoutBeforeDirect(const VgpuScreen *screen, UmScanoutOwner owner)
     if (!desktop_owned() || !owner.id || !owner.surface ||
         !um_scanout_same_output(g_turn.screen.ram, screen->ram) || !writer_current())
         return false;
+    if (g_turn.direct.serial || g_turn.upload.serial) return false;
     if (g_turn.phase == UM_SCANOUT_DIRECT) return um_scanout_same_owner(g_turn.owner, owner);
-    if (g_turn.phase != UM_SCANOUT_SOFTWARE || !g_turn.software_frame) return false;
-    g_turn.phase = UM_SCANOUT_DIRECT;
-    g_turn.owner = owner;
-    g_turn.direct_sequence = 0;
-    UmWmDisplayReset();
-    return true;
+    return g_turn.phase == UM_SCANOUT_SOFTWARE && g_turn.software_frame && !g_turn.damage.w;
 }
 
-void UmScanoutDirectSubmitted(UmScanoutOwner owner, UINT64 sequence)
+void UmScanoutDirectSubmitted(UmScanoutOwner owner, VgpuDirectTicket ticket, int x, int y, int w, int h)
 {
-    if (UmScanoutArmed() && desktop_owned() && g_turn.phase == UM_SCANOUT_DIRECT &&
-        um_scanout_same_owner(g_turn.owner, owner))
-        g_turn.direct_sequence = sequence;
+    if (!UmScanoutArmed() || !desktop_owned()) return;
+    if (g_turn.phase == UM_SCANOUT_SOFTWARE) {
+        g_turn.phase = UM_SCANOUT_DIRECT;
+        g_turn.owner = owner;
+        UmWmDisplayReset();
+    }
+    g_turn.direct = ticket;
+    g_turn.direct_damage = (GdiRect){x, y, w, h};
+    g_turn.upload_deadline = sched_ticks() + SCANOUT_DRAIN_TICKS;
+    wake_worker();
 }
 
 void UmScanoutStopDirect(UmScanoutOwner owner)
@@ -281,13 +324,6 @@ void UmScanoutOwnerGone(UmScanoutOwner owner)
     g_turn.owner = (UmScanoutOwner){0};
     if (g_turn.phase == UM_SCANOUT_DIRECT) begin_drain();
     if (g_turn.phase == UM_SCANOUT_BITMAP && writer_current()) software_turn();
-}
-
-bool UmScanoutAllowNotification(const VgpuScreen *screen, UINT64 sequence)
-{
-    return !UmScanoutArmed() || (desktop_owned() && g_turn.phase == UM_SCANOUT_DIRECT &&
-           sequence && sequence == g_turn.direct_sequence && writer_current() &&
-           um_scanout_same_output(g_turn.screen.ram, screen->ram));
 }
 
 UINT64 UmScanoutBitmapTicket(void)

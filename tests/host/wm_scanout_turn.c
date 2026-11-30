@@ -21,6 +21,8 @@ static VgpuScreen screen = { .stride = 800, .lines = 600,
     .ram = { .allocation = 7, .binding = 11, .device = 0, .output = 0 } };
 static VgpuFlushResult delivery;
 static UINT64 upload_serial;
+static VgpuScanoutRetirement direct_retirement;
+static int direct_polls, direct_uploads;
 
 Thread *sched_current(void) { return &thread; }
 Thread *DesktopLockOwner(void) { return locked ? &thread : NULL; }
@@ -76,7 +78,13 @@ VgpuScanoutRetirement VgpuScanoutPoll(const VgpuScanoutCheckpoint *checkpoint)
 VgpuFlushBegin VgpuFlushTry(const VgpuScreen *out, int x, int y, int w, int h, VgpuFlushTicket *ticket)
 {
     assert(locked && um_scanout_same_output(screen.ram, out->ram));
-    assert(x == 0 && y == 0 && w == 800 && h == 600);
+    if (x || y) {
+        assert(x == 30 && y == 40 && w == 50 && h == 60);
+        assert(direct_retirement == VGPU_SCANOUT_RETIRED_OK && direct_polls);
+        direct_uploads++;
+    } else {
+        assert(w == 800 && h == 600);
+    }
     *ticket = (VgpuFlushTicket){ .ram = out->ram, .epoch = queue_epoch, .serial = ++upload_serial };
     return VGPU_FLUSH_STAGED;
 }
@@ -85,6 +93,19 @@ VgpuFlushResult VgpuFlushPoll(const VgpuFlushTicket *ticket)
 {
     assert(!locked && ticket->epoch == queue_epoch && ticket->serial == upload_serial);
     return delivery;
+}
+
+bool VgpuDirectReady(const VgpuScreen *out)
+{
+    assert(locked && um_scanout_same_output(screen.ram, out->ram));
+    return true;
+}
+
+VgpuScanoutRetirement VgpuDirectPoll(const VgpuDirectTicket *ticket)
+{
+    assert(!locked && ticket->epoch == queue_epoch && ticket->serial);
+    direct_polls++;
+    return direct_retirement;
 }
 
 bool UmWmDisplayActive(void) { return false; }
@@ -137,16 +158,26 @@ int main(void)
     assert(UmScanoutBeforeCpu() && invalidates == 1);
     assert(!UmScanoutBeforeDirect(&screen, owner));   /* no verified software frame yet */
     publish_full_frame(owner);
-    assert(UmScanoutBeforeDirect(&screen, owner) && revokes == 1);
+    assert(UmScanoutBeforeDirect(&screen, owner) && revokes == 0);
+    VgpuDirectTicket direct = { .epoch = queue_epoch, .serial = 12, .ram = screen.ram };
+    UmScanoutDirectSubmitted(owner, direct, 30, 40, 50, 60);
+    assert(revokes == 1 && !UmScanoutBeforeDirect(&screen, owner));
     assert(!UmScanoutBeforeDirect(&screen, replaced_surface));
-    UmScanoutDirectSubmitted(owner, 12);
-    assert(UmScanoutAllowNotification(&screen, 12));
-    assert(!UmScanoutAllowNotification(&screen, 11));
+    direct_retirement = VGPU_SCANOUT_PENDING;
+    step(VGPU_SCANOUT_RETIRED_OK);
+    assert(direct_polls == 1 && direct_uploads == 0);
+    direct_retirement = VGPU_SCANOUT_RETIRED_OK;
+    delivery = VGPU_FLUSH_PENDING;
+    step(VGPU_SCANOUT_RETIRED_OK);
+    assert(direct_polls == 2 && direct_uploads == 1 && !UmScanoutBeforeDirect(&screen, owner));
+    delivery = VGPU_FLUSH_VISIBLE;
+    step(VGPU_SCANOUT_RETIRED_OK);
+    assert(UmScanoutBeforeDirect(&screen, owner));
     VgpuScreen stale = screen;
     stale.ram.binding--;
-    assert(!UmScanoutAllowNotification(&stale, 12));
+    assert(!UmScanoutBeforeDirect(&stale, owner));
 
-    assert(!UmScanoutBeforeCpu() && !UmScanoutAllowNotification(&screen, 12));
+    assert(!UmScanoutBeforeCpu());
     assert(!UmScanoutBeforeDirect(&screen, owner));
     step(VGPU_SCANOUT_RETIRED_ERROR);                /* DMA is quiet, bitmap still stale */
     UINT64 ticket = UmScanoutBitmapTicket();
@@ -159,8 +190,16 @@ int main(void)
     assert(UmScanoutBeforeCpu() && !UmScanoutBitmapTicket() && invalidates == 3);
     publish_full_frame(owner);
     assert(UmScanoutBeforeDirect(&screen, owner));
+    direct.serial++;
+    UmScanoutDirectSubmitted(owner, direct, 30, 40, 50, 60);
     UmScanoutOwnerGone(owner);
+    direct_retirement = VGPU_SCANOUT_PENDING;
     step(VGPU_SCANOUT_RETIRED_OK);
+    assert(!UmScanoutBeforeCpu());
+    direct_retirement = VGPU_SCANOUT_RETIRED_OK;
+    step(VGPU_SCANOUT_RETIRED_OK);
+    assert(direct_uploads == 1);  /* the stopped frame was drained without upload */
+
     assert(UmScanoutBeforeCpu() && repaints == 1);
     publish_full_frame(owner);
     assert(UmScanoutDisarm() && pins == 0);

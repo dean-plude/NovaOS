@@ -164,6 +164,14 @@ VgpuScanoutRetirement VgpuScanoutPoll(const VgpuScanoutCheckpoint *checkpoint);
  * the blob's place in the host-visible region, and the host copies the
  * frame into it (a transfer to the host) before showing that */
 typedef struct VgpuFrame { UINT32 format, stride; UINT64 offset; } VgpuFrame;
+/* Narrow direct route for an already established producer context and a
+ * host-only typed source. Try publishes the draw, without notifying the
+ * device, under DesktopLock. Poll outside it to verify and queue readback. */
+typedef struct { UINT64 epoch, serial; VgpuRamIdentity ram; } VgpuDirectTicket;
+bool VgpuDirectReady(const VgpuScreen *screen);
+bool VgpuDirectTry(VgpuBlob *src, int w, int h, const VgpuScreen *screen,
+                   int x, int y, int dw, int dh, VgpuDirectTicket *ticket);
+VgpuScanoutRetirement VgpuDirectPoll(const VgpuDirectTicket *ticket);
 /* Copy the top left @w x @h of virgl resource @src (or of the frame @fr in
  * blob @src) into the pages of @s at (dx, dy) (clipped to it) as @dw x @dh
  * screen pixels: the same, twice (a monitor at scale 2 showing a frame of

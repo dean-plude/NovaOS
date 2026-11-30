@@ -27,18 +27,28 @@ post-copy damage hook cannot enter the direct writer path. The legacy
 notification worker also avoids touching or flushing an armed output.
 [GDI writes](../kernel/gdi/gdi.c) · [WM pre-write checks](../kernel/wm/wm.c)
 
+The armed software path coalesces screen and cursor damage under the
+desktop lock. A worker verifies the 2D upload outside that lock and admits
+the next direct writer after full software damage has been acknowledged.
+The armed direct path accepts an unbacked typed texture at 1:1 scale on
+the same adapter. It requires an existing live virgl producer context and
+verified source and target attachments. It publishes the draw before the
+GUI call returns to preserve source submission order. The worker verifies
+that fence before posting the RAM write, verifies the RAM write before 2D
+upload, and excludes both writers until delivery or a verified failure.
+A stopped direct writer drains issued work before asking for software
+paint. An unavailable source, busy queue or unsupported frame uses the
+existing GDI fallback. [VirtIO queue](../kernel/drivers/virtio_gpu.c)
+
 ## Before activation
 
-- The armed software path coalesces screen and cursor damage under the
-  desktop lock. A worker verifies the 2D upload outside that lock and
-  admits the next direct writer only after full software damage has been
-  acknowledged. The direct notification path still needs to capture the
-  latest producer frontier under the desktop lock, wait outside, recheck
-  the notification identity and serialize 2D upload against new writes.
-- The current direct producer can wait in `slot3d` for queue capacity.
-  An armed route needs nonwaiting submission and a complete partial
-  submission contract before it can promise a lock-free wait path.
-  [VirtIO queue](../kernel/drivers/virtio_gpu.c)
+- Prepare a live producer context before arming and recover its context
+  and attachment cache after queue reset. The narrow armed producer
+  currently accepts host-only typed 2D textures. Scaling and Venus blob
+  mirroring use the legacy fallback.
+- Verify guest-visible full software, direct and recovered software
+  pixels on the target GPU profile, including pointer movement during
+  upload and a stopped writer during readback.
 - Mode, hotplug, power, secure-desktop, and raw console paths must reserve
   the output before changing or writing its backing. The raw framebuffer
   console bypasses GDI. If verified retirement becomes unavailable,

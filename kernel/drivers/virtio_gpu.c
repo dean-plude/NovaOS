@@ -43,6 +43,7 @@
 #include "virtio_backing.h"
 #include "virtio_alias.h"
 #include "virtio_flush.h"
+#include "virtio_direct.h"
 #include "../hal/pci.h"
 #include "../mm/vmm.h"
 #include "../lib/string.h"
@@ -202,6 +203,7 @@ typedef struct {
     VgpuScanoutWrite scanout_write;
     VgpuRamIdentity scanout_ram;
     VgpuAliasRequest alias_request;
+    unsigned direct_source;              /* index plus one, or zero */
 } Slot;
 enum { SLOT_FREE, SLOT_BUSY, SLOT_DONE, SLOT_RESERVED };
 
@@ -211,6 +213,23 @@ typedef struct {
     int transfer_slot, flush_slot;
     VgpuUploadPhase phase;
 } RamUpload;
+
+typedef struct {
+    VgpuDirectTicket ticket;
+    VgpuBlob *src;
+    UINT64 fence;
+    UINT32 ctx, target, format, stride;
+    Rect rect;
+    int slot;
+    VgpuDirectPhase phase;
+} RamDirect;
+
+#define N_DIRECT_SOURCES 16
+typedef struct {
+    UINT64 epoch, fence;
+    UINT32 resource, ctx;
+    bool pending, attached;
+} DirectSource;
 
 typedef struct {
     PciDevice        pci;
@@ -231,6 +250,10 @@ typedef struct {
     RamAlias         ram_alias[N_RAM_ALIASES];
     UINT64           alias_sequence, upload_sequence;
     RamUpload        upload;
+    UINT64           direct_sequence;
+    RamDirect        direct;
+    DirectSource     direct_source[N_DIRECT_SOURCES];
+    unsigned         next_direct_source;
     Slot             slot[N_SLOT];
     int              nslot;
     /* 3D */
@@ -283,6 +306,8 @@ static void upload_unpin(Vgpu *v)
     if (ram) vgpu_backing_unpin(&ram->lifetime.readers);
 }
 
+static void direct_reset(Vgpu *v);
+
 /* A device reset retires only that device's DMA and aliases. */
 static void ram_confirm_reset(Vgpu *v)
 {
@@ -290,6 +315,7 @@ static void ram_confirm_reset(Vgpu *v)
     if (writer < 0) return;                /* initial probe */
     if (vgpu_upload_holds_ram(v->upload.phase)) upload_unpin(v);
     v->upload = (RamUpload){0};
+    direct_reset(v);
     for (unsigned i = 0; i < N_RAM_ALIASES; i++) {
         kfree(v->ram_alias[i].blob);
         v->ram_alias[i] = (RamAlias){0};
@@ -389,6 +415,7 @@ static bool queue_setup(Vgpu *v)
         sl->scanout_write = (VgpuScanoutWrite){0};
         sl->scanout_ram = (VgpuRamIdentity){0};
         sl->alias_request = (VgpuAliasRequest){0};
+        sl->direct_source = 0;
     }
     c16(v, C_QENABLE, 1);
     return true;
@@ -437,6 +464,28 @@ static void upload_reply(Vgpu *v, int slot, const Hdr *answer, bool complete)
     if (!vgpu_upload_holds_ram(upload->phase)) upload_unpin(v);
 }
 
+static void direct_source_reply(Vgpu *v, Slot *slot, const Hdr *answer, bool complete)
+{
+    if (!slot->direct_source) return;
+    DirectSource *source = &v->direct_source[slot->direct_source - 1];
+    source->attached = source->epoch == v->scanout_queue.epoch && answer->type == RESP_OK_NODATA &&
+        vgpu_backing_ack(complete && answer->flags == FLAG_FENCE && !answer->ring && answer->ctx == source->ctx,
+                         v->scanout_queue.wire_wrapped, source->fence, answer->fence);
+    source->pending = false;
+    slot->direct_source = 0;
+}
+
+static void direct_reply(Vgpu *v, int slot, const Hdr *answer, bool complete)
+{
+    RamDirect *job = &v->direct;
+    if (!job->src || slot != job->slot) return;
+    bool verified = job->ticket.epoch == v->scanout_queue.epoch &&
+        vgpu_backing_ack(complete && answer->flags == FLAG_FENCE && !answer->ring && answer->ctx == job->ctx,
+                         v->scanout_queue.wire_wrapped, job->fence, answer->fence);
+    job->phase = vgpu_direct_answer(job->phase, verified, answer->type == RESP_OK_NODATA,
+        answer->type >= RESP_ERR_UNSPEC && answer->type <= RESP_ERR_INVALID_PARAM);
+}
+
 /* Collect the answers the card has given; under g_lock */
 static void reap(Vgpu *v)
 {
@@ -451,7 +500,10 @@ static void reap(Vgpu *v)
         const Hdr *answer = (const Hdr *)(sl->page + SLOT_ANSWER);
         sl->answer = answer->type;
         sl->full_answer = id % 3 == 0 && bytes >= sizeof(Hdr);
-        upload_reply(v, i, answer, sl->full_answer && bytes == sizeof(Hdr));
+        bool exact = sl->full_answer && bytes == sizeof(Hdr);
+        upload_reply(v, i, answer, exact);
+        direct_reply(v, i, answer, exact);
+        direct_source_reply(v, sl, answer, exact);
         if (sl->alias_request.serial) {
             VgpuAliasRequest request = sl->alias_request;
             RamAlias *alias = &v->ram_alias[request.index];
@@ -509,6 +561,7 @@ static int slot_get(Vgpu *v)
                 v->slot[i].autofree = false;
                 v->slot[i].full_answer = false;
                 v->slot[i].alias_request = (VgpuAliasRequest){0};
+                v->slot[i].direct_source = 0;
                 v->slot[i].fence = NULL;
                 v->slot[i].ext = NULL;
                 return i;
@@ -917,7 +970,7 @@ VgpuFlushBegin VgpuFlushTry(const VgpuScreen *screen, int x, int y, int w, int h
     if (!v->scanout_queue.online || v->scanout_queue.wire_wrapped ||
         v->upload.phase == VGPU_UPLOAD_UNKNOWN || v->upload_sequence == UINT64_MAX)
         goto denied;
-    if (vgpu_upload_in_flight(v->upload.phase)) goto busy;
+    if (vgpu_upload_in_flight(v->upload.phase) || v->direct.src) goto busy;
     if (v->fence_seq == UINT64_MAX) goto denied;
     INT64 right = (INT64)x + w, bottom = (INT64)y + h;
     if (right > out->w) right = out->w;
@@ -1069,6 +1122,7 @@ struct VgpuCtx {
     VgpuSync **sync;                      /* timeline N at sync[N - 1] */
     int        nsync;
     UINT32     capset;
+    UINT64     epoch;
 };
 
 struct VgpuBlob {
@@ -1079,7 +1133,8 @@ struct VgpuBlob {
     INT64   shm_off;                      /* where it is mapped in the host-visible region (-1: not) */
     PADDR  *frames;                       /* a virgl resource's guest memory (NULL: a blob) */
     UINT64  nframes;
-    UINT32  format, width, height;        /* a virgl resource's (0: a blob) */
+    UINT64  epoch;
+    UINT32  format, width, height, target;        /* a virgl resource's (0: a blob) */
     /* Direct presentation lends a resource the screen's rows as its memory
      * (overlay_read) and leaves them until something else reads it back
      * (lent_len 0: its own pages); lending held while changed */
@@ -1223,6 +1278,7 @@ VgpuCtx *VgpuCtxCreate(UINT32 capset, const char *name)
     IrqState s = spin_lock_irqsave(&g_lock);
     c->id = ++v->next_ctx;
     c->capset = capset & 0xFF;
+    c->epoch = v->scanout_queue.epoch;
     spin_unlock_irqrestore(&g_lock, s);
     int i = slot3d(v, CMD_CTX_CREATE, c->id, sizeof(CtxCreate));
     CtxCreate *cc = (CtxCreate *)v->slot[i].page;
@@ -1415,13 +1471,14 @@ VgpuBlob *VgpuRes3dCreate(VgpuCtx *c, const UINT32 *p, PADDR *frames, UINT64 nfr
     b->size = nframes * PAGE_SIZE;
     IrqState s = spin_lock_irqsave(&g_lock);
     b->res = next_resource_id(v);
+    b->epoch = c->epoch;
     spin_unlock_irqrestore(&g_lock, s);
     if (!b->res) { kfree(b); return NULL; }
     int i = slot3d(v, CMD_RESOURCE_CREATE_3D, c->id, sizeof(Create3d));
     Create3d *q = (Create3d *)v->slot[i].page;
     q->res = b->res;
     memcpy(&q->target, p, 10 * sizeof(UINT32));
-    b->format = p[1]; b->width = p[3]; b->height = p[4];
+    b->target = p[0]; b->format = p[1]; b->width = p[3]; b->height = p[4];
     UINT32 t = call3d(v, i, sizeof(Create3d), 0, NULL, sizeof(Hdr));
     if (t != RESP_OK_NODATA) {
         kprintf("[VGPU] %s: a %ux%u resource (format %u, bind %x) was refused (%x)\n", v->name,
@@ -1950,6 +2007,8 @@ void VgpuRamService(void)
         if (v->gone || !v->has3d || !v->scanout_queue.online) continue;
         reap(v);
         if (v->scanout_queue.wire_wrapped) continue;
+        for (unsigned i = 0; i < N_DIRECT_SOURCES; i++)
+            if (v->direct_source[i].pending) notify |= 1u << dev;
         for (unsigned i = 0; i < N_RAM_ALIASES; i++)
             if (v->ram_alias[i].phase && alias_step(v, i)) notify |= 1u << dev;
     }
@@ -1958,13 +2017,14 @@ void VgpuRamService(void)
         if (notify & (1u << dev)) kick(g_dev[dev]);
 }
 
-static VgpuBlob *managed_screen_res(Vgpu *v, const VgpuScreen *screen, UINT32 format)
+static VgpuBlob *managed_screen_res(Vgpu *v, const VgpuScreen *screen, UINT32 format, bool quiet)
 {
     IrqState flags = spin_lock_irqsave(&g_lock);
     Out *ram = current_ram(screen);
     VgpuBlob *blob = NULL;
     bool notify = false;
-    if (!ram || !v->scanout_queue.online || v->scanout_queue.wire_wrapped) goto done;
+    if (!ram || !v->scanout_queue.online || v->scanout_queue.wire_wrapped ||
+        (quiet && g_pctx->epoch != v->scanout_queue.epoch)) goto done;
 
     reap(v);
     int free_index = -1;
@@ -1976,7 +2036,7 @@ static VgpuBlob *managed_screen_res(Vgpu *v, const VgpuScreen *screen, UINT32 fo
         }
         if (alias->identity.binding != screen->ram.binding || alias->format != format) continue;
         if (alias->phase == VGPU_ALIAS_ATTACHED) blob = alias->blob;
-        else notify = alias_step(v, i);
+        else if (!quiet) notify = alias_step(v, i);
         goto done;
     }
     if (free_index < 0) goto done;
@@ -1994,7 +2054,7 @@ static VgpuBlob *managed_screen_res(Vgpu *v, const VgpuScreen *screen, UINT32 fo
         .width = (UINT32)ram->w, .height = (UINT32)ram->h, .context = g_pctx->id,
         .phase = VGPU_ALIAS_NEW,
     };
-    notify = alias_step(v, (unsigned)free_index);
+    if (!quiet) notify = alias_step(v, (unsigned)free_index);
 done:
     spin_unlock_irqrestore(&g_lock, flags);
     if (notify) kick(v);
@@ -2009,7 +2069,7 @@ static VgpuBlob *screen_res(Vgpu *v, const VgpuScreen *s, UINT32 fmt, UINT32 *fm
 {
     if (fmt != FORMAT_B8G8R8A8) fmt = FORMAT_B8G8R8X8;
     *fmt_out = fmt;
-    if (s->ram.allocation) return managed_screen_res(v, s, fmt);
+    if (s->ram.allocation) return managed_screen_res(v, s, fmt, false);
     UINT64 epoch = queue_epoch(v);
     int slot = 0;
     for (int i = 0; i < N_SCREENS; i++) {
@@ -2119,6 +2179,220 @@ static UINT32 *copy_region(UINT32 *c, UINT32 dst, int dx, int dy, UINT32 src, in
     c[6] = src; c[7] = 0; c[8] = (UINT32)sx; c[9] = (UINT32)sy; c[10] = 0;
     c[11] = (UINT32)w; c[12] = (UINT32)h; c[13] = 1;
     return c + COPY_REGION_SIZE + 1;
+}
+
+static Vgpu *direct_device(const VgpuScreen *screen)
+{
+    Vgpu *v = dev_of(screen->ram.device);
+    if (!v || !v->has3d || !g_pctx || g_pctx->v != v ||
+        !v->scanout_queue.online || v->scanout_queue.wire_wrapped ||
+        g_pctx->epoch != v->scanout_queue.epoch || !current_ram(screen))
+        return NULL;
+    return v;
+}
+
+bool VgpuDirectReady(const VgpuScreen *screen)
+{
+    IrqState lock = spin_lock_irqsave(&g_lock);
+    bool ready = direct_device(screen) != NULL;
+    spin_unlock_irqrestore(&g_lock, lock);
+    return ready;
+}
+
+/* Source ids are never reused. Preparation changes no scanout pixels and
+ * can fall back for this frame while the device acknowledges attachment. */
+static bool direct_source_ready(Vgpu *v, VgpuBlob *src)
+{
+    unsigned free = N_DIRECT_SOURCES;
+    for (unsigned i = 0; i < N_DIRECT_SOURCES; i++) {
+        unsigned at = (v->next_direct_source + i) % N_DIRECT_SOURCES;
+        DirectSource *source = &v->direct_source[at];
+        if (source->resource == src->res && source->epoch == src->epoch && source->ctx == g_pctx->id)
+            return source->attached;
+        if (free == N_DIRECT_SOURCES && !source->pending) free = at;
+    }
+    if (free == N_DIRECT_SOURCES || v->fence_seq == UINT64_MAX) return false;
+    int index = slot_get(v);
+    if (index < 0) return false;
+    UINT64 fence = next_wire_fence(v);
+    v->direct_source[free] = (DirectSource){
+        .epoch = src->epoch, .fence = fence, .resource = src->res, .ctx = g_pctx->id, .pending = true,
+    };
+    v->next_direct_source = (free + 1) % N_DIRECT_SOURCES;
+    Slot *slot = &v->slot[index];
+    *(CtxResource *)slot->page = (CtxResource){
+        .h = { .type = CMD_CTX_ATTACH_RESOURCE, .ctx = g_pctx->id, .flags = FLAG_FENCE, .fence = fence },
+        .res = src->res,
+    };
+    slot->autofree = true;
+    slot->direct_source = free + 1;
+    slot_send(v, index, sizeof(CtxResource), 0, sizeof(Hdr));
+    return false;
+}
+
+static bool direct_post(Vgpu *v, RamDirect *job);
+
+bool VgpuDirectTry(VgpuBlob *src, int w, int h, const VgpuScreen *screen,
+                   int x, int y, int dw, int dh, VgpuDirectTicket *ticket)
+{
+    if (!src || !screen || !ticket || w <= 0 || h <= 0 || dw != w || dh != h ||
+        x < 0 || y < 0 || (INT64)x + w > screen->stride || (INT64)y + h > screen->lines)
+        return false;
+    IrqState flags = spin_lock_irqsave(&g_lock);
+    Vgpu *v = direct_device(screen);
+    bool suitable = v && src->v == v && src->epoch == v->scanout_queue.epoch &&
+        src->target == TEXTURE_2D && !src->frames && !src->nframes && !src->mirror && src->shm_off < 0 &&
+        (src->format == FORMAT_B8G8R8A8 || src->format == FORMAT_B8G8R8X8 || src->format == FORMAT_R8G8B8A8) &&
+        (UINT32)w <= src->width && (UINT32)h <= src->height;
+    spin_unlock_irqrestore(&g_lock, flags);
+    if (!suitable) return false;
+    UINT32 format = src->format == FORMAT_B8G8R8A8 ? FORMAT_B8G8R8A8 : FORMAT_B8G8R8X8;
+    /* Prepare aliases asynchronously. DisplayPoll services partial creation. */
+    if (!managed_screen_res(v, screen, format, true)) return false;
+    flags = spin_lock_irqsave(&g_lock);
+    if (v != direct_device(screen) || src->epoch != v->scanout_queue.epoch || v->direct.src ||
+        vgpu_upload_holds_ram(v->upload.phase) || v->direct_sequence == UINT64_MAX || src->refs == INT32_MAX)
+        goto denied;
+    reap(v);
+    UINT32 target = 0;
+    for (unsigned i = 0; i < N_RAM_ALIASES; i++) {
+        const RamAlias *alias = &v->ram_alias[i];
+        if (alias->phase == VGPU_ALIAS_ATTACHED && alias->epoch == src->epoch &&
+            alias->identity.binding == screen->ram.binding && alias->format == format &&
+            alias->context == g_pctx->id) {
+            target = alias->resource;
+            break;
+        }
+    }
+    if (!target || !direct_source_ready(v, src) || v->fence_seq == UINT64_MAX) goto denied;
+    int slot = slot_get(v);
+    if (slot < 0) goto denied;
+    Out *ram = current_ram(screen);
+    if (!vgpu_backing_pin(&ram->lifetime.writes[screen->ram.device])) {
+        v->slot[slot].state = SLOT_FREE;
+        goto denied;
+    }
+    v->slot[slot].state = SLOT_RESERVED;
+    ++src->refs;
+    VgpuDirectTicket token = { src->epoch, ++v->direct_sequence, screen->ram };
+    v->direct = (RamDirect){
+        .ticket = token, .src = src, .ctx = g_pctx->id, .target = target, .format = format,
+        .stride = (UINT32)screen->stride * 4, .rect = { (UINT32)x, (UINT32)y, (UINT32)w, (UINT32)h },
+        .slot = slot, .phase = VGPU_DIRECT_DRAW_READY,
+    };
+    /* Publish the source read in producer order before returning. Only
+     * the worker notifies the device and advances the backing write. */
+    direct_post(v, &v->direct);
+    *ticket = token;
+    spin_unlock_irqrestore(&g_lock, flags);
+    return true;
+denied:
+    spin_unlock_irqrestore(&g_lock, flags);
+    return false;
+}
+
+/* The job holds one reserved descriptor across all stages. Its bounded
+ * command stream fits inline, so no slot or payload allocation can fail
+ * after the first publication. Each step requires the prior positive ACK. */
+static bool direct_post(Vgpu *v, RamDirect *job)
+{
+    VgpuDirectPhase phase = job->phase;
+    if (phase != VGPU_DIRECT_DRAW_READY && phase != VGPU_DIRECT_WRITE_READY) return false;
+    const Out *out = &v->out[job->ticket.ram.output];
+    if (v->scanout_queue.wire_wrapped || v->fence_seq == UINT64_MAX ||
+        !vgpu_backing_current(&out->lifetime, out->binding, job->ticket.ram)) {
+        job->phase = VGPU_DIRECT_ERROR;
+        return false;
+    }
+    Slot *slot = &v->slot[job->slot];
+    Rect r = job->rect;
+    UINT32 len, type;
+    if (phase == VGPU_DIRECT_DRAW_READY) {
+        Submit3d *s = (Submit3d *)slot->page;
+        UINT32 *cs = (UINT32 *)(slot->page + sizeof(*s));
+        UINT32 *end = job->format == job->src->format
+            ? copy_region(cs, job->target, r.x, r.y, job->src->res, 0, 0, r.w, r.h)
+            : blit(cs, job->target, job->format, r.x, r.y, r.w, r.h, job->src->res,
+                   job->src->format, 0, 0, r.w, r.h);
+        *s = (Submit3d){ .size = (UINT32)(end - cs) * 4 };
+        len = sizeof(*s) + s->size;
+        type = CMD_SUBMIT_3D;
+        job->phase = VGPU_DIRECT_DRAW;
+    } else {
+        Transfer3d *t = (Transfer3d *)slot->page;
+        *t = (Transfer3d){ .x = r.x, .y = r.y, .w = r.w, .h2 = r.h, .d = 1,
+            .offset = (UINT64)r.y * job->stride + (UINT64)r.x * 4,
+            .res = job->target, .stride = job->stride };
+        len = sizeof(*t);
+        type = CMD_TRANSFER_FROM_HOST_3D;
+        job->phase = VGPU_DIRECT_WRITE;
+    }
+    job->fence = next_wire_fence(v);
+    *(Hdr *)slot->page = (Hdr){ .type = type, .ctx = job->ctx, .flags = FLAG_FENCE, .fence = job->fence };
+    slot_send(v, job->slot, len, 0, sizeof(Hdr));
+    return true;
+}
+
+static void direct_reset(Vgpu *v)
+{
+    VgpuBlob *src = v->direct.src;
+    if (src && --src->refs == 0) kfree(src);
+    v->direct = (RamDirect){0};
+    memset(v->direct_source, 0, sizeof(v->direct_source));
+}
+
+/* Source is host-only. If our reference was its last, post unref using
+ * the owned slot after retirement. */
+static VgpuBlob *direct_release(Vgpu *v, bool *notify)
+{
+    RamDirect *job = &v->direct;
+    VgpuBlob *src = job->src;
+    job->src = NULL;
+    Out *ram = ram_allocation(job->ticket.ram);
+    if (ram) vgpu_backing_unpin(&ram->lifetime.writes[job->ticket.ram.device]);
+    Slot *slot = &v->slot[job->slot];
+    slot->state = SLOT_FREE;
+    if (src->refs == 1) {
+        *(Unref *)slot->page = (Unref){ .h.type = CMD_RESOURCE_UNREF, .id = src->res };
+        slot->autofree = true;
+        slot_send(v, job->slot, sizeof(Unref), 0, sizeof(Hdr));
+        *notify = true;
+    }
+    return --src->refs == 0 ? src : NULL;
+}
+
+VgpuScanoutRetirement VgpuDirectPoll(const VgpuDirectTicket *ticket)
+{
+    if (!ticket || !ticket->serial) return VGPU_SCANOUT_INVALIDATED;
+    IrqState flags = spin_lock_irqsave(&g_lock);
+    Vgpu *v = dev_of(ticket->ram.device);
+    VgpuBlob *released = NULL;
+    bool notify = false;
+    VgpuScanoutRetirement result = VGPU_SCANOUT_INVALIDATED;
+    if (!v) goto done;
+    RamDirect *job = &v->direct;
+    VgpuRamIdentity ram = job->ticket.ram;
+    if (job->ticket.serial != ticket->serial || job->ticket.epoch != ticket->epoch ||
+        ram.binding != ticket->ram.binding || ram.allocation != ticket->ram.allocation ||
+        ram.output != ticket->ram.output)
+        goto done;
+    if (!v->scanout_queue.online || v->scanout_queue.epoch != ticket->epoch) goto done;
+    reap(v);
+    if (job->src) direct_post(v, job);
+    if (job->phase == VGPU_DIRECT_UNKNOWN) {
+        result = VGPU_SCANOUT_UNVERIFIED;
+    } else if (job->phase == VGPU_DIRECT_OK || job->phase == VGPU_DIRECT_ERROR) {
+        result = job->phase == VGPU_DIRECT_OK ? VGPU_SCANOUT_RETIRED_OK : VGPU_SCANOUT_RETIRED_ERROR;
+        if (job->src) released = direct_release(v, &notify);
+    } else {
+        result = VGPU_SCANOUT_PENDING;
+        notify = true;
+    }
+done:
+    spin_unlock_irqrestore(&g_lock, flags);
+    if (notify) kick(v);
+    kfree(released);
+    return result;
 }
 
 /* ATTACH_BACKING (ctx 0) of @n entries @pl (payload pages) to @res, not

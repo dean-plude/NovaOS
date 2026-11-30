@@ -98,6 +98,7 @@ typedef struct WND {
                               * windows of Windows programs: their icon */
     bool       popup;        /* menus, drop-downs, tooltips: no frame, not in the
                               * dock or Alt+Tab, above every normal window */
+    bool       desktop_surface; /* canonical shell root, below ordinary windows */
     bool       no_activate;  /* a click does not take the focus (menus) */
     bool       hover;        /* on_mouse also gets moves with no button held
                               * while the pointer is over the client area */
@@ -159,6 +160,7 @@ void WmSetTitle(WND *w, const char *title);
 
 /* Focus and raise (also restores a minimized window). */
 void WmSetActive(WND *w);
+void WmSetDesktopSurface(WND *w);
 /* Stack @w (a window @owner owns) above @owner, without activating either */
 void WmKeepAbove(WND *w, const WND *owner);
 WND *WmActiveWindow(void);
@@ -252,6 +254,7 @@ int  WmListPaintOrder(WND *order[WM_MAX_WINDOWS]);
 /* Under the desktop lock. The export functions also need the big kernel
  * lock for icon resolution. A failed export must be discarded entirely. */
 bool WmCanExportSceneFrames(UINT32 session);
+bool WmCanExportSurfaceFrames(UINT32 session);
 bool WmExportSceneFrames(UINT32 session, NovaWmSceneFrame frames[WM_MAX_WINDOWS], UINT32 *count);
 bool WmExportSceneFrameIcon(UINT32 session, const NovaWmSurfaceDesc *surface,
                             UINT32 scale, void *pixels, size_t bytes);

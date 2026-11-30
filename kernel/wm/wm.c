@@ -208,7 +208,10 @@ static bool shown(const WND *w)
 }
 
 /* Stacking: popups above every normal window, then by z */
-static INT64 zkey(const WND *w) { return WmStackKey(w->popup, w->z); }
+static INT64 zkey(const WND *w)
+{
+    return w->desktop_surface ? INT64_MIN : WmStackKey(w->popup, w->z);
+}
 
 bool WmRectUncovered(const WND *w, GdiRect r)
 {
@@ -241,7 +244,7 @@ static void stack_snapshot(WmStackSlot slots[WM_MAX_WINDOWS])
         const WND *w = &g_windows[i];
         slots[i] = (WmStackSlot){
             .id = w->id, .owner = w->owner, .z = w->z,
-            .flags = (g_used[i] ? WM_STACK_USED : 0) |
+            .flags = (g_used[i] && !w->desktop_surface ? WM_STACK_USED : 0) |
                      (w->visible ? WM_STACK_VISIBLE : 0) |
                      (w->minimized ? WM_STACK_MINIMIZED : 0) |
                      (w->popup ? WM_STACK_POPUP : 0) |
@@ -390,9 +393,21 @@ static WND *by_id(int id)
     return NULL;
 }
 
+void WmSetDesktopSurface(WND *w)
+{
+    if (w->desktop_surface) return;
+    WmGeometryFence(NULL);
+    bool was_active = w->active;
+    w->desktop_surface = true;
+    w->no_activate = true;
+    w->active = false;
+    if (was_active) WmSetActive(focus_after_removal(w, 0));
+    mark_dirty();
+}
+
 void WmSetActive(WND *w)
 {
-    if (!w || w->away) return;
+    if (!w || w->away || w->desktop_surface) return;
     WmGeometryFence(NULL);
     if (w->popup) { w->z = g_next_z++; mark_dirty(); return; }   /* popups never take the focus */
     for (int j = 0; j < WM_MAX_WINDOWS; j++)
@@ -479,7 +494,7 @@ static void minimize_with_focus(WND *w, WND *next)
 
 void WmMinimize(WND *w)
 {
-    if (!w) return;
+    if (!w || w->desktop_surface) return;
     WmGeometryFence(w);
     /* The selector excludes the window being minimized by slot. */
     minimize_with_focus(w, focus_after_removal(w, 0));
@@ -1656,7 +1671,7 @@ int WmListWindows(WND **out, int max)
     int n = 0;
     for (int i = 0; i < WM_MAX_WINDOWS; i++) {
         WND *w = &g_windows[i];
-        if (!g_used[i] || !w->visible || w->popup || w->owner) continue;   /* the dock and Alt+Tab list top windows */
+        if (!g_used[i] || !w->visible || w->popup || w->owner || w->desktop_surface) continue;   /* the dock and Alt+Tab list top windows */
         int j = n++;
         while (j > 0 && all[j - 1]->z < w->z) { all[j] = all[j - 1]; j--; }
         all[j] = w;
@@ -1699,7 +1714,7 @@ static void show_desktop_native(void)
     g_desk_history_session = 0;
 #endif
     bool any = false;
-    for (int i = 0; i < WM_MAX_WINDOWS; i++) if (shown(&g_windows[i])) any = true;
+    for (int i = 0; i < WM_MAX_WINDOWS; i++) if (!g_windows[i].desktop_surface && shown(&g_windows[i])) any = true;
     if (any) {
         WND *order[WM_MAX_WINDOWS];
         int n = WmListWindows(order, WM_MAX_WINDOWS);
@@ -1738,7 +1753,7 @@ static bool show_desktop_state(NovaWmShowDesktopState *s)
     *s = (NovaWmShowDesktopState){0};
     for (int i = 0; i < WM_MAX_WINDOWS; i++) {
         const WND *w = &g_windows[i];
-        if (!shown(w)) continue;
+        if (!shown(w) || w->desktop_surface) continue;
         if (!show_desktop_window(w)) return false;
         s->shown[s->shown_count++] = (NovaWmDesktopWindow){ (UINT32)w->id, w->z };
     }
@@ -2476,6 +2491,16 @@ int WmListPaintOrder(WND *order[WM_MAX_WINDOWS])
 
 _Static_assert(NOVA_WM_SCENE_TITLE_MAX == WM_TITLE_MAX, "scene title capacity");
 _Static_assert(NOVA_WM_SCENE_ICON_SIDE == WM_TITLE_ICON_SIDE, "scene icon size");
+
+bool WmCanExportSurfaceFrames(UINT32 session)
+{
+    if (!session || session != g_session) return false;
+    for (int i = 0; i < WM_MAX_WINDOWS; ++i) {
+        const WND *w = &g_windows[i];
+        if (shown(w) && !UmGuiWmSurfaceEligible(w, session)) return false;
+    }
+    return true;
+}
 
 bool WmCanExportSceneFrames(UINT32 session)
 {

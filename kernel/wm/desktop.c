@@ -1212,8 +1212,14 @@ static bool net_up(char *tip, int cap)
  * captionless window the size of the screen).  Windows' taskbar does the
  * same.  It comes back when the program goes to a window, loses the focus
  * or Start opens (the Windows key). */
+static bool external_shell(void)
+{
+    return UmDesktopShellDisabled() || UmDesktopShellVisible();
+}
+
 static bool dock_hidden(void)
 {
+    if (external_shell()) return true;
     if (g_start_open || g_menu.open) return false;
     WND *w = WmActiveWindow();
     if (!w || !w->visible || w->minimized) return false;
@@ -1485,15 +1491,17 @@ bool DesktopDescribeWorkspacePaint(uint32_t scale, NovaWmWorkspacePaint *out)
     if (!out || !workspace_snapshot_allowed() || (scale != 1 && scale != 2) ||
         scale != (uint32_t)GdiScale())
         return false;
-    bool compact = aurora_workspace_visible();
+    bool external = external_shell();
+    bool compact = !external && aurora_workspace_visible();
     RamNode *nodes[MAX_DESK_FILES];
     unsigned builtins = (unsigned)N_ICONS;
-    unsigned count = builtins + desktop_file_nodes(nodes);
+    unsigned count = builtins + (external ? 0 : desktop_file_nodes(nodes));
     *out = (NovaWmWorkspacePaint){
         .width = GdiScreenW(), .height = GdiScreenH(), .scale = scale,
         .builtin_count = builtins, .grid_count = count,
         .flags = compact ? NOVA_WM_WORKSPACE_AURORA : 0,
     };
+    if (external) return true;
     if (compact) {
         workspace_text(out);
         for (unsigned i = 0; i < NOVA_WM_WORKSPACE_CARD_ASSETS; i++)
@@ -1559,6 +1567,7 @@ bool DesktopCommitWorkspacePaint(void)
     bool compact = aurora_workspace_visible();
     unsigned builtins = (unsigned)N_ICONS;
     g_hot_bg_n = 0;
+    if (external_shell()) return true;
     if (compact) {
         unsigned count = WORKSPACE_NAV_COUNT;
         WorkspaceHits hits = WorkspaceHitLayout(GdiScreenW(), count);
@@ -1602,12 +1611,13 @@ static void shell_background(void)
     else WallpaperDrawTheme((unsigned)g_theme, RECT(0, 0, GdiScreenW(), GdiScreenH()), true);
     for (int i = 1; i < GdiMonitorCount(); i++)        /* the other monitors: wallpaper only */
         WallpaperDrawTheme((unsigned)g_theme, GdiMonitorRect(i), true);
-    draw_desktop_icons();
+    if (!external_shell()) draw_desktop_icons();
 }
 
 static void shell_overlay(void)
 {
     g_hot_ov_n = 0;
+    if (external_shell()) return;
     bool files = g_start_open;
     if (files) FsLock();
     draw_start_menu(false);
@@ -1619,6 +1629,7 @@ static void shell_overlay(void)
 
 bool DesktopSceneOverlayComplete(UINT32 flags)
 {
+    if (external_shell()) return !flags;
     UINT32 start = g_query_len ? NOVA_WM_SCENE_PRESENT_START_SEARCH : NOVA_WM_SCENE_PRESENT_START_HOME;
     return (dock_hidden() || (flags & NOVA_WM_SCENE_PRESENT_DOCK)) &&
            (!g_start_open || (flags & start)) &&
@@ -1629,6 +1640,7 @@ bool DesktopSceneOverlayComplete(UINT32 flags)
 void DesktopCommitSceneOverlay(void)
 {
     g_hot_ov_n = 0;
+    if (external_shell()) return;
     bool files = g_start_open;
     if (files) FsLock();
     draw_start_menu(true);
@@ -1639,7 +1651,7 @@ void DesktopCommitSceneOverlay(void)
 
 static bool context_menu_scene_allowed(void)
 {
-    return g_ready && g_menu.open && g_menu.n > 0 && !g_switch.on && !g_start_open &&
+    return g_ready && !external_shell() && g_menu.open && g_menu.n > 0 && !g_switch.on && !g_start_open &&
            !LogonActive() && !ConsentActive() && !RecoverySafeMode() && GdiMonitorCount() > 0 &&
            !dock_hidden() && GdiScreenW() > 0 && GdiScreenH() >= DOCK_H + 12;
 }
@@ -1653,7 +1665,7 @@ bool DesktopDescribeContextMenuPaint(NovaWmContextMenuPaint *out)
 
 static bool overlay_replay_allowed(void)
 {
-    return g_ready && !g_menu.open && !LogonActive() && !ConsentActive() &&
+    return g_ready && !external_shell() && !g_menu.open && !LogonActive() && !ConsentActive() &&
            !RecoverySafeMode() && GdiMonitorCount() > 0;
 }
 
@@ -1945,7 +1957,7 @@ void DesktopInitialize(void)
     g_ready = true;
     g_start_open = false;
     dock_layout();
-    WmSetWorkArea(RECT(0, 0, GdiScreenW(), g_dock.panel.y - 8));
+    WmSetWorkArea(RECT(0, 0, GdiScreenW(), external_shell() ? GdiScreenH() : g_dock.panel.y - 8));
     WmSetDesktop(shell_background, shell_overlay, shell_secure_overlay);
     AppInit();
     load_theme();
@@ -2034,7 +2046,7 @@ static void relayout(int ow, int oh, int os)
     GdiDisplayChanged();
     g_start_open = false;
     dock_layout();
-    WmSetWorkArea(RECT(0, 0, GdiScreenW(), g_dock.panel.y - 8));
+    WmSetWorkArea(RECT(0, 0, GdiScreenW(), external_shell() ? GdiScreenH() : g_dock.panel.y - 8));
     WmDisplayChanged(ow, oh, os);
     WmInvalidateBackground();
 }
@@ -2129,7 +2141,10 @@ void DesktopSetMonitorDpi(int head, int dpi, bool save)
     kprintf("[SHELL] Display %d: %d DPI for DPI-aware programs (asked for %d)\n", head + 1, now, dpi);
 }
 
-void DesktopToggleStart(void) { start_open(!g_start_open); }
+void DesktopToggleStart(void)
+{
+    if (!external_shell()) start_open(!g_start_open);
+}
 
 static void update_clock(void);
 
@@ -2292,6 +2307,10 @@ static void run_action(const Hot *h)
  * menus, Start, dock, windows, then the desktop itself. */
 static void desktop_press(int x, int y, bool dbl, bool delegate_press)
 {
+    if (external_shell()) {
+        WmMouseButton(x, y, dbl ? WM_MOUSE_DBLCLK : WM_MOUSE_DOWN, delegate_press);
+        return;
+    }
     if (WmGetCapture()) {                  /* a program is tracking the mouse (its menu is open) */
         WmMouseButton(x, y, dbl ? WM_MOUSE_DBLCLK : WM_MOUSE_DOWN, false);
         return;
@@ -2350,6 +2369,7 @@ static void desktop_press(int x, int y, bool dbl, bool delegate_press)
 
 static void desktop_right_press(int x, int y)
 {
+    if (external_shell()) return;
     const Hot *h = hot_find(g_hot_ov, g_hot_ov_n, x, y);
     g_menu.open = false;
     if (g_start_open && pt_in(L_start, x, y)) { WmInvalidate(); return; }
@@ -2583,7 +2603,7 @@ static void desktop_key(const KeyEvent *k)
     }
 
     /* Match the HTML omnibar's Ctrl+K, scoped to the Aurora shell. */
-    if (DesktopAurora() && k->ctrl && !k->alt && !k->altgr &&
+    if (!external_shell() && DesktopAurora() && k->ctrl && !k->alt && !k->altgr &&
         (k->ch == 'k' || k->ch == 'K')) {
         close_popups();
         start_open(true);
@@ -2603,13 +2623,13 @@ static void desktop_key(const KeyEvent *k)
         WND *a = WmActiveWindow();
         if (k->extended) {
             WmSnapKey(a, k->scancode);
-        } else if ((k->ch | 0x20) == 'e') {
+        } else if (!external_shell() && (k->ch | 0x20) == 'e') {
             start_open(false);
             AppLaunch(APP_EXPLORER);
         } else if ((k->ch | 0x20) == 'd') {
             start_open(false);
             WmShowDesktopToggle();
-        } else if ((k->ch | 0x20) == 's') {
+        } else if (!external_shell() && (k->ch | 0x20) == 's') {
             start_open(true);
         } else if ((k->ch | 0x20) == 'l') {             /* lock the screen */
             close_popups();
@@ -2742,6 +2762,7 @@ void DesktopRun(void *arg)
     UINT32 last_start_photo_gen = WallpaperThumbsGen();
     UINT64 desk_sig = 0;
     bool   signed_in = false;                   /* the first sign-in happened */
+    bool external = false;
     for (;;) {
         g_desktop_beat = sched_ticks();
         /* The window system's lock; the file system's (which program
@@ -2749,7 +2770,17 @@ void DesktopRun(void *arg)
         DesktopLockAlone();
         LogonPoll();
         ConsentPoll();                          /* (a program asking to run as administrator) */
-        UmWmRolePoll(!SetupIsLive() && !RecoverySafeMode() && !LogonActive() && !UmScanoutProtecting());
+        bool desktop_available = !SetupIsLive() && !RecoverySafeMode() && !LogonActive() && !UmScanoutProtecting();
+        UmWmRolePoll(desktop_available);
+        UmDesktopShellPoll(desktop_available);
+        bool active_external = external_shell();
+        if (active_external != external) {
+            external = active_external;
+            g_start_open = g_menu.open = g_switch.on = false;
+            g_hot_ov_n = g_hot_bg_n = 0;
+            WmSetWorkArea(RECT(0, 0, GdiScreenW(), external ? GdiScreenH() : g_dock.panel.y - 8));
+            WmInvalidateBackground();
+        }
         WmGeometryMaintain();
         if (services && LogonTakeFirstSignIn()) {
             signed_in = true;

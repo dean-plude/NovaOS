@@ -4,6 +4,7 @@
  */
 #include "u32.h"
 #include "../../include/nova_gui_activation.h"
+#include "../../include/nova_gui_shell.h"
 #include "../../include/nova_gui_visibility.h"
 
 /* -----------------------------------------------------------------------
@@ -1581,7 +1582,21 @@ USERAPI void SwitchToThisWindow(HWND h, BOOL alt) { (void)alt; SetForegroundWind
  * The tree
  * ----------------------------------------------------------------------- */
 USERAPI HWND GetDesktopWindow(void) { return desktop()->h; }
-USERAPI HWND GetShellWindow(void) { return 0; }
+USERAPI HWND GetShellWindow(void)
+{
+    return (HWND)(ULONG_PTR)NtNovaGuiCtl(0, NOVA_GUI_CTL_SHELL_WINDOW, 0, NULL);
+}
+
+USERAPI BOOL SetShellWindow(HWND h)
+{
+    u32_lock();
+    Wnd *w = W_quiet(h);
+    BOOL ok = w && w != desktop() && top_of(w) == w && !w->owner && kernel_window(w) &&
+              NtNovaGuiCtl(w->kid, NOVA_GUI_CTL_SHELL_WINDOW, 1, NULL);
+    u32_unlock();
+    if (!ok) SetLastError(ERROR_ACCESS_DENIED);
+    return ok;
+}
 
 USERAPI HWND GetParent(HWND h)
 {

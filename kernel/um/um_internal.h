@@ -338,6 +338,8 @@ struct UmProcess {
     UINT32          session;    /* the RID of the account whose sign-in it runs in (its
                                  * creator's, or the screen's); 0: none (services) */
     bool            reclaimed;  /* memory and handles freed */
+    UINT32          shell_hwnd; /* protected by DesktopLock */
+    bool            shell_registered; /* shell HWND was published at least once */
     bool            wm_role;    /* kernel-launched control peer, immutable after publication */
     /* Priority (um_thread.c): PROCESS_PRIORITY_CLASS_* (1 IDLE, 2 NORMAL,
      * 3 HIGH, 4 REALTIME, 5 BELOW_NORMAL, 6 ABOVE_NORMAL; 0 is NORMAL),

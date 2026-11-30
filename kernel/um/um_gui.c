@@ -19,6 +19,7 @@
 #include "um_scanout_turn.h"
 #include "../../include/nova_wm_surface.h"
 #include "../../include/nova_gui_activation.h"
+#include "../../include/nova_gui_shell.h"
 #include "../../include/nova_gui_repaint.h"
 #include "../../include/nova_gui_visibility.h"
 #include "../ke/probe.h"
@@ -1181,6 +1182,7 @@ static void destroy_window(GuiWin *g, WND *w)
     UINT64 va = g->bitmap;
     overlay_free(g);
     UmProcess *p = g->proc;
+    if (p && p->shell_hwnd == g->hwnd) p->shell_hwnd = 0;
     if (w) {
         if (WmGetCapture() == w) WmSetCapture(NULL);
         gui_bind_window(g, (WmWindowRef){0});
@@ -2622,9 +2624,46 @@ static UINT64 wait_position(struct UmGuiPositionCall *call, UINT64 deadline)
 }
 #endif
 
+bool UmDesktopShellVisible(void)
+{
+    UmProcess *shell = UmDesktopShell();
+    const GuiWin *g = shell ? win_by_hwnd(shell->shell_hwnd) : NULL;
+    const WND *w = g && g->proc == shell ? gui_window(g) : NULL;
+    return w && w->visible && !w->minimized && !w->away;
+}
+
+static UINT64 shell_window_ctl(UmProcess *caller, UINT64 kid, UINT64 set)
+{
+    if (kid > UINT32_MAX || set > 1 || (!set && kid)) return 0;
+
+    DesktopLock();
+    UmProcess *shell = UmDesktopShell();
+    UINT64 result = 0;
+    if (shell && shell->session == caller->session) {
+        GuiWin *current = win_by_hwnd(shell->shell_hwnd);
+        if (!current || current->proc != shell) shell->shell_hwnd = 0;
+        if (!set) {
+            result = shell->shell_hwnd;
+        } else if (caller == shell) {
+            GuiWin *candidate = win_lookup(caller, kid);
+            WND *w = candidate ? gui_window(candidate) : NULL;
+            if (w && candidate->hwnd && !candidate->host && !w->owner && !(w->style & WS_TITLEBAR) &&
+                (!shell->shell_hwnd || shell->shell_hwnd == candidate->hwnd)) {
+                WmSetDesktopSurface(w);
+                shell->shell_hwnd = candidate->hwnd;
+                shell->shell_registered = true;
+                result = 1;
+            }
+        }
+    }
+    DesktopUnlock();
+    return result;
+}
+
 static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 {
     UmProcess *p = UmCurrent();
+    if (a2 == NOVA_GUI_CTL_SHELL_WINDOW) return a4 ? 0 : shell_window_ctl(p, a1, a3);
     if (a2 == CTL_CURSOR) {
         INT32 c[3] = { WmCursorX(), WmCursorY(), (INT32)mk_flags() };
         return NT_SUCCESS(CopyToUser((void *)(uintptr_t)a4, c, sizeof(c))) ? 1 : 0;

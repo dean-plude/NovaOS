@@ -28,6 +28,8 @@
 #include "../fs/drives.h"
 #include "../drivers/audio.h"
 #include "../wm/kbdlayout.h"
+#include "../wm/logon.h"
+#include "../wm/consent.h"
 #include "../fs/bootlog.h"
 #include "../fs/bootfiles.h"
 #include "../fs/reset.h"
@@ -3449,6 +3451,39 @@ void UmRelease(UmProcess *p)
  * copies), and the desktop polls for the result.  All fields change under
  * the desktop lock.
  * ----------------------------------------------------------------------- */
+typedef enum { DESKTOP_ROLE_NONE, DESKTOP_ROLE_WM, DESKTOP_ROLE_SHELL } DesktopRole;
+
+/* DesktopLock serializes launch, publication and reclamation. */
+static UmProcess *g_shell;
+static bool g_shell_launching;
+static UINT64 g_shell_retry, g_shell_deadline, g_shell_poll_at;
+static UINT32 g_shell_selection_session;
+static bool g_shell_fallback;
+static char g_shell_selected[sizeof(((UmProcess *)0)->name)];
+static const char g_shell_default[] = "explorer.exe";
+
+static const char *shell_selected_image(void)
+{
+    return g_shell_fallback ? g_shell_default : g_shell_selected;
+}
+
+static bool shell_session_available(UINT32 session)
+{
+    return session && session == um_session_rid() && um_session_signed_in(session) &&
+           !LogonActive() && !ConsentActive();
+}
+
+bool UmDesktopShellDisabled(void)
+{
+    return !g_shell_selected[0] && shell_session_available(g_shell_selection_session);
+}
+
+UmProcess *UmDesktopShell(void)
+{
+    return g_shell && !g_shell->exited && !g_shell->kill_pending &&
+           shell_session_available(g_shell->session) ? g_shell : NULL;
+}
+
 struct UmSpawnJob {
     RamNode   *exe, *cwd;
     UmConsole *con;
@@ -3458,7 +3493,8 @@ struct UmSpawnJob {
     bool       done, abandoned, detached;
     bool       service;                     /* in no account's sign-in (services.exe) */
     bool       elevate;                     /* as administrator after UAC's prompt (sudo) */
-    UINT32     wm_session;                  /* kernel-issued desktop job, or zero */
+    UINT32     desktop_session;             /* kernel-issued desktop job, or zero */
+    DesktopRole desktop_role;
 };
 
 static void spawn_free(UmSpawnJob *j)
@@ -3479,19 +3515,29 @@ static void spawn_run(UmSpawnJob *j, bool yield)
                                   j->service ? UM_ELEVATE_SILENT : j->elevate ? UM_ELEVATE_ASK : UM_ELEVATE_MANIFEST,
                                   j->err, sizeof(j->err));
     if (p && j->service) p->session = 0;
-    if (p && j->wm_session) {
-        if (p->wow || p->session != j->wm_session || !UmWmRoleCanLaunch(j->wm_session)) {
+    if (p && j->desktop_role != DESKTOP_ROLE_NONE) {
+        UINT32 session = j->desktop_session;
+        bool allowed = j->desktop_role == DESKTOP_ROLE_WM ?
+                       UmWmRoleCanLaunch(session) :
+                       shell_session_available(session) && !strcmp(j->cmdline, shell_selected_image());
+        if (p->wow || p->session != session || !allowed) {
             destroy(p);
             p = NULL;
             ksnprintf(j->err, sizeof(j->err), "desktop session changed during launch");
-        } else {
+        } else if (j->desktop_role == DESKTOP_ROLE_WM) {
             p->wm_role = true;
         }
     }
     if (p) p = um_spawn_finish(p, j->exe, j->cmdline, NULL, j->err, sizeof(j->err));
     /* The first thread may have been scheduled. Its control syscall takes
      * the desktop lock before observing the published process. */
-    if (j->wm_session) UmWmRoleLaunchFinished(p);
+    if (j->desktop_role == DESKTOP_ROLE_WM) UmWmRoleLaunchFinished(p);
+    if (j->desktop_role == DESKTOP_ROLE_SHELL) {
+        g_shell_launching = false;
+        g_shell = p;
+        g_shell_deadline = sched_ticks() + 500;
+        g_shell_retry = sched_ticks() + 100;
+    }
     j->proc = p;
     j->done = true;
 }
@@ -3513,7 +3559,7 @@ static void spawn_thread(void *arg)
 }
 
 static UmSpawnJob *spawn_start(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con, bool detached, bool service,
-                               bool elevate, UINT32 wm_session)
+                               bool elevate, UINT32 desktop_session, DesktopRole desktop_role)
 {
     UmSpawnJob *j = kzalloc(sizeof(*j));
     if (!j) return NULL;
@@ -3527,7 +3573,8 @@ static UmSpawnJob *spawn_start(RamNode *exe, const char *cmdline, RamNode *cwd, 
     j->con = um_console_ref(con);
     j->detached = detached;
     j->service = service;
-    j->wm_session = wm_session;
+    j->desktop_session = desktop_session;
+    j->desktop_role = desktop_role;
     j->elevate = elevate;
     RamfsPin(exe);
     RamfsRef(j->cwd);
@@ -3551,35 +3598,34 @@ bool UmIsGuiProgram(RamNode *exe)
 
 UmSpawnJob *UmSpawnStart(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con)
 {
-    return spawn_start(exe, cmdline, cwd, con, false, false, false, 0);
+    return spawn_start(exe, cmdline, cwd, con, false, false, false, 0, DESKTOP_ROLE_NONE);
 }
 
 UmSpawnJob *UmSpawnStartElevated(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con)
 {
-    return spawn_start(exe, cmdline, cwd, con, false, false, true, 0);
+    return spawn_start(exe, cmdline, cwd, con, false, false, true, 0, DESKTOP_ROLE_NONE);
 }
 
 bool UmSpawnDetached(RamNode *exe, const char *cmdline, RamNode *cwd)
 {
-    return spawn_start(exe, cmdline, cwd, NULL, true, false, false, 0) != NULL;
+    return spawn_start(exe, cmdline, cwd, NULL, true, false, false, 0, DESKTOP_ROLE_NONE) != NULL;
 }
 
 bool UmSpawnDetachedElevated(RamNode *exe, const char *cmdline, RamNode *cwd)
 {
-    return spawn_start(exe, cmdline, cwd, NULL, true, false, true, 0) != NULL;
+    return spawn_start(exe, cmdline, cwd, NULL, true, false, true, 0, DESKTOP_ROLE_NONE) != NULL;
 }
 
 bool UmSpawnService(RamNode *exe, const char *cmdline, RamNode *cwd)
 {
-    return spawn_start(exe, cmdline, cwd, NULL, true, true, false, 0) != NULL;
+    return spawn_start(exe, cmdline, cwd, NULL, true, true, false, 0, DESKTOP_ROLE_NONE) != NULL;
 }
 
 /* Load the PE from the packaged system path and check its contents
  * against the image embedded at build time. spawn_start pins the same node
  * while still under the FS lock, so it cannot change before loading. */
-bool UmSpawnWmRole(UINT32 session)
+static bool spawn_desktop_role(const char *path, const char *name, UINT32 session, DesktopRole role)
 {
-    static const char path[] = "\\Windows\\System32\\nova-wm.exe";
     const UserlandFile *image = NULL;
     for (int i = 0; i < g_userland_file_count; i++) {
         if (!strcmp(g_userland_files[i].path, path)) {
@@ -3591,9 +3637,81 @@ bool UmSpawnWmRole(UINT32 session)
     RamNode *exe = image && !image->zsize ? RamfsResolve(NULL, path) : NULL;
     bool ok = exe && !exe->dir && exe->size == image->size &&
               RamfsLoad(exe) && exe->data && !memcmp(exe->data, image->data, image->size);
-    if (ok) ok = spawn_start(exe, "nova-wm.exe", exe->parent, NULL, true, false, false, session) != NULL;
+    if (ok && role == DESKTOP_ROLE_SHELL) ok = UmIsGuiProgram(exe);
+    if (ok) ok = spawn_start(exe, name, exe->parent, NULL, true, false, false, session, role) != NULL;
     FsUnlock();
     return ok;
+}
+
+bool UmSpawnWmRole(UINT32 session)
+{
+    return spawn_desktop_role("\\Windows\\System32\\nova-wm.exe", "nova-wm.exe", session, DESKTOP_ROLE_WM);
+}
+
+static void read_shell_selection(UINT32 session, char out[sizeof(g_shell_selected)])
+{
+    char sid[64], key[128];
+    um_account_sid_string(session, sid, sizeof(sid));
+    ksnprintf(key, sizeof(key), "User\\%s\\Software\\NovaOS\\Desktop", sid);
+    UINT32 type;
+    UINT16 value[sizeof(g_shell_selected)];
+    int bytes = um_registry_get_value(key, "Shell", &type, value, sizeof(value));
+    if (bytes > 0 && bytes <= (int)sizeof(value) && !(bytes % 2) && type == 1) {
+        int n = bytes / 2 - 1, i;
+        for (i = 0; i < n; ++i) {
+            UINT16 c = value[i];
+            if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+            if ((c < 'a' || c > 'z') && (c < '0' || c > '9') &&
+                c != '-' && c != '_' && c != '.') break;
+            out[i] = (char)c;
+        }
+        out[i] = 0;
+        if (i == n && !value[n] && (!n || (n > 4 && !strcmp(out + n - 4, ".exe")))) return;
+    }
+    strcpy(out, g_shell_default);
+}
+
+void UmDesktopShellPoll(bool available)
+{
+    UINT32 session = um_session_rid();
+    UINT64 now = sched_ticks();
+    bool ordinary = available && shell_session_available(session);
+    if (ordinary && (g_shell_selection_session != session || now >= g_shell_poll_at)) {
+        char selected[sizeof(g_shell_selected)];
+        read_shell_selection(session, selected);
+        if (g_shell_selection_session != session || strcmp(g_shell_selected, selected)) {
+            strcpy(g_shell_selected, selected);
+            g_shell_selection_session = session;
+            g_shell_fallback = false;
+            g_shell_retry = now;
+        }
+        g_shell_poll_at = now + 50;
+    }
+
+    if (g_shell) {
+        if (!g_shell->exited && !g_shell->kill_pending &&
+            (!um_session_signed_in(g_shell->session) ||
+             (ordinary && (g_shell->session != session ||
+                          strcmp(g_shell->name, shell_selected_image()))))) {
+            UmKill(g_shell, 0);
+        } else if (ordinary && !g_shell->exited && !g_shell->kill_pending &&
+                   !g_shell->shell_hwnd && now >= g_shell_deadline) {
+            if (!g_shell->shell_registered) g_shell_fallback = true;
+            UmKill(g_shell, 1);
+        }
+        return;
+    }
+    if (!ordinary || !g_shell_selected[0] || g_shell_launching || now < g_shell_retry) return;
+
+    const char *image = shell_selected_image();
+    char path[96];
+    ksnprintf(path, sizeof(path), "\\Windows\\System32\\%s", image);
+    g_shell_launching = true;
+    if (!spawn_desktop_role(path, image, session, DESKTOP_ROLE_SHELL)) {
+        g_shell_launching = false;
+        g_shell_fallback = true;
+        g_shell_retry = now + 100;
+    }
 }
 
 bool UmSpawnPoll(UmSpawnJob *j, UmProcess **proc, char *err, int err_cap)
@@ -3705,6 +3823,12 @@ void UmPoll(void)
         if (!p->reclaimed) {
             FsLock();                           /* (its images and files) */
             UmWmRoleProcessGone(p);
+            if (g_shell == p) {
+                if (!p->shell_registered && p->session == g_shell_selection_session &&
+                    !strcmp(p->name, shell_selected_image())) g_shell_fallback = true;
+                g_shell = NULL;
+                g_shell_retry = sched_ticks() + 100;
+            }
             um_gui_process_gone(p);
             um_registry_process_gone(p);
             WfpProcessGone(p->pid);           /* its filtering-engine sessions (dynamic filters) */

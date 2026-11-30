@@ -29,6 +29,10 @@ typedef struct UmConsole UmConsole;
 void UmInit(void);
 /* Reclaim exited processes (call regularly from the desktop loop). */
 void UmPoll(void);
+void UmDesktopShellPoll(bool available); /* desktop lock held */
+UmProcess *UmDesktopShell(void);        /* desktop lock held */
+bool UmDesktopShellVisible(void);       /* desktop lock held */
+bool UmDesktopShellDisabled(void);      /* desktop lock held */
 /* The active window's process gets the foreground boost (desktop loop). */
 void UmUpdateForeground(void);
 /* The mouse messages programs get next come from a pen: its packet's

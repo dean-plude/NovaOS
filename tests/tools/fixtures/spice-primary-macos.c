@@ -52,7 +52,7 @@ typedef struct {
     uint32_t min_color_pixels;
     uint8_t sample_rgb[3];
     unsigned scanouts, draws, writer_step;
-    bool writer_sequence;
+    bool writer_sequence, ring3_sequence;
     uint8_t *rgb;
     size_t rgb_bytes;
     const char *out;
@@ -142,6 +142,8 @@ static const struct {
     { "legacy", {255, 0, 0}, 8000 },
     { "direct", {255, 0, 255}, 32000 },
     { "software", {0, 255, 255}, 32000 },
+    { "ring3", {17, 201, 113}, 32000 },
+    { "locked", {0, 90, 158}, 0 },
 };
 
 static bool has_color(const Capture *capture, const uint8_t color[3], uint32_t minimum)
@@ -154,7 +156,15 @@ static bool has_color(const Capture *capture, const uint8_t color[3], uint32_t m
 static void save_writer_frame(Capture *capture)
 {
     unsigned step = capture->writer_step;
-    if (!has_color(capture, writer_frames[step].color, writer_frames[step].pixels)) return;
+    const uint8_t *color = writer_frames[step].color;
+    uint32_t minimum = writer_frames[step].pixels;
+    if (minimum) {
+        if (!has_color(capture, color, minimum)) return;
+    } else {
+        /* Solid stock avatar beside the initial, inside the Win+L panel. */
+        size_t sample = ((size_t)490 * capture->width + 991) * 3;
+        if (memcmp(capture->rgb + sample, color, 3)) return;
+    }
     char path[PATH_MAX];
     int bytes = snprintf(path, sizeof(path), "%s/%s.ppm", capture->out, writer_frames[step].phase);
     if (bytes < 0 || (size_t)bytes >= sizeof(path) || !write_frame(capture, path)) {
@@ -162,7 +172,8 @@ static void save_writer_frame(Capture *capture)
         return;
     }
     fprintf(stderr, "Saved phase %s\n", writer_frames[step].phase);
-    if (++capture->writer_step == sizeof(writer_frames) / sizeof(writer_frames[0])) {
+    unsigned frames = capture->ring3_sequence ? 5 : 3;
+    if (++capture->writer_step == frames) {
         capture->saved = true;
         g_main_loop_quit(capture->loop);
     }
@@ -260,13 +271,16 @@ int main(int argc, char **argv)
     if ((argc != 5 && argc != 6 && argc != 10 && argc != 11) || argv[1][0] != '/' || lstat(argv[1], &socket_info) ||
         !S_ISSOCK(socket_info.st_mode) || socket_info.st_uid != getuid()) {
         fprintf(stderr, "Usage: %s OWNED_UNIX_SOCKET WIDTH HEIGHT NEW.ppm "
-                        "[--pixel X Y R G B | --color R G B COUNT | --writer-sequence]\n", argv[0]);
+                        "[--pixel X Y R G B | --color R G B COUNT | --writer-sequence | --writer-scene-sequence]\n",
+                        argv[0]);
         return 2;
     }
     Capture capture = { .width = dimension(argv[2]), .height = dimension(argv[3]), .out = argv[4] };
     if (!capture.width || !capture.height) return 2;
     if (argc == 6) {
-        if (strcmp(argv[5], "--writer-sequence")) return 2;
+        capture.ring3_sequence = strcmp(argv[5], "--writer-scene-sequence") == 0;
+        if (capture.ring3_sequence && (capture.width != 1920 || capture.height != 1080)) return 2;
+        if (!capture.ring3_sequence && strcmp(argv[5], "--writer-sequence")) return 2;
         capture.writer_sequence = true;
     }
     if (argc == 10 && (strcmp(argv[5], "--color") || !parse_color(&capture, argv + 6))) return 2;
@@ -279,7 +293,8 @@ int main(int argc, char **argv)
     g_object_set(session, "unix-path", argv[1], NULL);
     g_signal_connect_data(session, "channel-new", (Callback)channel_opened, &capture, NULL, 0);
     if (spice_session_connect(session)) {
-        unsigned timer = g_timeout_add_seconds(capture.writer_sequence ? 150 : 45, timeout, &capture);
+        unsigned timer = g_timeout_add_seconds(capture.ring3_sequence ? 240 : capture.writer_sequence ? 150 : 45,
+                                               timeout, &capture);
         g_main_loop_run(capture.loop);
         if (!capture.timed_out) g_source_remove(timer);
         spice_session_disconnect(session);

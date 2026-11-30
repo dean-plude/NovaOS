@@ -640,6 +640,7 @@ for record in records:
 # 3a0. fonts gdi32 draws text with (C:\Windows\Fonts)
 TP = os.path.join(os.path.dirname(HERE), 'third_party')
 for src, dst in [('inter/Inter-Regular.ttf', 'inter.ttf'), ('inter/Inter-Bold.ttf', 'interbd.ttf'),
+                 ('cascadia/CascadiaMono-Regular.ttf', 'cascadiamono.ttf'),
                  ('dejavu/DejaVuSansMono.ttf', 'dejavumono.ttf'), ('dejavu/DejaVuSansMono-Bold.ttf', 'dejavumonobd.ttf'),
                  ('noto/NotoSansArabic-Regular.ttf', 'notosansarabic.ttf'),
                  ('noto/NotoSansDevanagari-Regular.ttf', 'notosansdevanagari.ttf')]:

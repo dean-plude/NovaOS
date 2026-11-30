@@ -428,6 +428,7 @@ add_custom_command(
             ${USERLAND_WM_FLAGS} "${CMAKE_CURRENT_BINARY_DIR}/userland" "${USERLAND_C}"
             "${CMAKE_CURRENT_SOURCE_DIR}/ke/syscall.h"
     DEPENDS ${USERLAND_DEPS}
+            "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/cascadia/CascadiaMono-Regular.ttf"
             ${VTERM_SOURCES}
             "${VTERM_DIR}/include/vterm.h"
             "${VTERM_DIR}/include/vterm_keycodes.h"

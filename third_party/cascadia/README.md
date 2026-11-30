@@ -8,3 +8,6 @@ Open Font License 1.1 (see `LICENSE`).
 Source: https://github.com/microsoft/cascadia-code/releases/tag/v2404.23
 
 To regenerate, see the instructions at the top of `tools/mkfont.c`.
+
+The same unmodified regular face is installed as `C:\Windows\Fonts\cascadiamono.ttf`
+for GDI32 clients that select Cascadia Mono.

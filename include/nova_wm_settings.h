@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include "nova_wm_icon.h"
 #include "nova_wm_scroll.h"
+#include "nova_wm_wallpaper.h"
 
 #define NOVA_WM_SETTINGS_MAX_NAV 16
 
@@ -121,6 +122,38 @@ typedef struct NovaWmSettingsStoragePaint {
 _Static_assert(offsetof(NovaWmSettingsStoragePaint, storage) == 776, "WM Settings Storage layout");
 _Static_assert(offsetof(NovaWmSettingsStorageInfo, memory) == 80, "WM Settings Storage PMM observation");
 _Static_assert(sizeof(NovaWmSettingsStoragePaint) == 928, "WM Settings Storage ABI");
+
+#define NOVA_WM_SETTINGS_BACKGROUND_MAX_PICTURES 64
+#define NOVA_WM_SETTINGS_BACKGROUND_MAX_CANDIDATES 16
+#define NOVA_WM_SETTINGS_BACKGROUND_NAME_CAP 256
+#define NOVA_WM_SETTINGS_BACKGROUND_MAX_ASSET_BYTES \
+    (NOVA_WM_WALLPAPER_MAX_BYTES + 4u * NOVA_WM_SETTINGS_BACKGROUND_MAX_PICTURES * NOVA_WM_WALLPAPER_THUMB_PIXELS)
+
+typedef struct NovaWmSettingsBackgroundPicture {
+    uint32_t active, thumbnail;
+    char name[NOVA_WM_SETTINGS_BACKGROUND_NAME_CAP];
+} NovaWmSettingsBackgroundPicture;
+
+typedef struct NovaWmSettingsBackgroundCandidate {
+    char name[NOVA_WM_SETTINGS_BACKGROUND_NAME_CAP];
+    char folder[NOVA_WM_SETTINGS_BACKGROUND_NAME_CAP];
+} NovaWmSettingsBackgroundCandidate;
+
+typedef struct NovaWmSettingsBackgroundPaint {
+    uint64_t generation;
+    int32_t width, height;
+    uint32_t scale;
+    int32_t content_pos;
+    NovaWmScrollPaint content_bar;
+    NovaWmSettingsNavigation navigation;
+    uint32_t theme, pictures, candidates, reserved;
+    NovaWmWallpaperImage aurora;
+    NovaWmSettingsBackgroundPicture picture[NOVA_WM_SETTINGS_BACKGROUND_MAX_PICTURES];
+    NovaWmSettingsBackgroundCandidate candidate[NOVA_WM_SETTINGS_BACKGROUND_MAX_CANDIDATES];
+} NovaWmSettingsBackgroundPaint;
+
+_Static_assert(offsetof(NovaWmSettingsBackgroundPaint, theme) == 776, "WM Settings Background layout");
+_Static_assert(sizeof(NovaWmSettingsBackgroundPaint) == 25904, "WM Settings Background ABI");
 
 typedef struct NovaWmSettingsAboutPaint {
     uint64_t generation;

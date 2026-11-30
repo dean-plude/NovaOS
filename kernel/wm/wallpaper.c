@@ -248,6 +248,14 @@ void WallpaperAdoptPending(void)
     if (px) kfree(old);
 }
 
+bool WallpaperAdoptionPending(void)
+{
+    IrqState st = spin_lock_irqsave(&g_lock);
+    bool pending = g_new;
+    spin_unlock_irqrestore(&g_lock, st);
+    return pending;
+}
+
 _Static_assert(PNG_MAX_DIM == NOVA_WM_WALLPAPER_MAX_DIM, "Wallpaper decoder dimension");
 _Static_assert(PNG_MAX_PIXELS * sizeof(UINT32) == NOVA_WM_WALLPAPER_MAX_BYTES, "Wallpaper decoder bytes");
 

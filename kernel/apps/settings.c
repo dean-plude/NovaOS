@@ -981,9 +981,7 @@ static bool tick_storage(Settings *st) { return tick_live(st, 5); }
  *   Icons: the built-in icons and the icon sets in C:\Windows\Web\Icons,
  *     and folders of icons in the user's folders to add as sets.
  * The page scrolls with the wheel below its tabs; clicks go by st->hits. */
-#define THEME_CARD_H 96
-#define PIC_COLS     4             /* (at least; more on a wide window) */
-#define ADD_ROW_H    44
+#define ADD_ROW_H SETTINGS_BACKGROUND_ADD_ROW_H
 #define SET_CARD_H   76
 static const AppId g_preview_apps[] = { APP_EXPLORER, APP_TERMINAL, APP_SETTINGS, APP_FIREFOX, APP_PHOTOS, APP_NOTEPAD };
 
@@ -1003,85 +1001,44 @@ static void hit(Settings *st, GdiRect r, GdiRect c, PHitKind kind, int i, RamNod
     }
 }
 
-/* A card's frame: the active one outlined in the accent colour */
-static void card(GdiRect r, bool active)
-{
-    GdiRoundRect(r, 8, UI_CARD, active ? UI_ACCENT : GDI_TRANSPARENT);
-    if (active) GdiRoundRect(RECT(r.x + 1, r.y + 1, r.w - 2, r.h - 2), 7, GDI_TRANSPARENT, UI_ACCENT);
-}
-
 /* "name ...... in Downloads  [Add]" */
 static void add_row(Settings *st, GdiRect c, int x, int y, int w, RamNode *n, PHitKind kind)
 {
-    GdiRoundRect(RECT(x, y, w, ADD_ROW_H - 6), 6, UI_CARD, GDI_TRANSPARENT);
     char where[RAMFS_PATH_MAX];
     RamfsPath(n->parent, where, sizeof(where));
-    GdiTextT(x + 16, y + 11, n->name, UI_TEXT);
-    GdiRect b = RECT(x + w - 8 - 80, y + 4, 80, ADD_ROW_H - 14);
-    int ww = GdiTextW(where);
-    if (x + 16 + GdiTextW(n->name) + 24 < b.x - 16 - ww) GdiTextT(b.x - 16 - ww, y + 11, where, UI_TEXT2);
-    UiButton(b, "Add", true);
-    hit(st, b, c, kind, 0, n);
+    SettingsPaintBackgroundAddRow(x, y, w, n->name, where);
+    hit(st, SettingsBackgroundAddButton(x, y, w), c, kind, 0, n);
 }
 
 static int background_tab(Settings *st, GdiRect c, int x, int y, int w)
 {
-    int top = y;
-    GdiTextBold(x, y, "Theme", UI_TEXT);
-    y += 26;
-    int n = DesktopThemeCount(), cw = (w - (n - 1) * 12) / n;
+    RamNode *pics[NOVA_WM_SETTINGS_BACKGROUND_MAX_PICTURES];
+    RamNode *cand[NOVA_WM_SETTINGS_BACKGROUND_MAX_CANDIDATES];
+    int np = WallpaperList(pics, NOVA_WM_SETTINGS_BACKGROUND_MAX_PICTURES);
+    int nc = WallpaperCandidates(cand, NOVA_WM_SETTINGS_BACKGROUND_MAX_CANDIDATES);
+    SettingsBackgroundLayout a = SettingsBackgroundLayoutOf(x, y - CHIP_H - 16, w, np, nc);
     const char *cur = WallpaperCurrent();
-    for (int i = 0; i < n; i++) {
-        GdiRect r = RECT(x + i * (cw + 12), y, cw, THEME_CARD_H + 30);
-        card(r, i == DesktopTheme());
-        DesktopDrawThemePreview(i, RECT(r.x + 6, r.y + 6, cw - 12, THEME_CARD_H - 12));
-        GdiTextT(r.x + 10, r.y + THEME_CARD_H + 2, DesktopThemeName(i), UI_TEXT);
+    GdiTextBold(x, a.theme_y, "Theme", UI_TEXT);
+    for (int i = 0; i < DesktopThemeCount(); i++) {
+        GdiRect r = SettingsBackgroundThemeRect(&a, (unsigned)i);
+        SettingsPaintPersonalizationCard(r, i == DesktopTheme());
+        DesktopDrawThemePreview(i, RECT(r.x + 6, r.y + 6, r.w - 12, SETTINGS_THEME_CARD_H - 12));
+        GdiTextT(r.x + 10, r.y + SETTINGS_THEME_CARD_H + 2, DesktopThemeName(i), UI_TEXT);
         hit(st, r, c, PH_THEME, i, NULL);
     }
-    y += THEME_CARD_H + 30 + 22;
-
-    GdiTextBold(x, y, "Picture", UI_TEXT);
-    GdiTextT(x + 80, y, "The Aurora theme with your picture  -  C:\\Windows\\Web\\Wallpaper", UI_TEXT2);
-    y += 26;
-    RamNode *pics[64];
-    int np = WallpaperList(pics, 64);
-    int cols = w / 180 > PIC_COLS ? w / 180 : PIC_COLS;
-    int pw = (w - (cols - 1) * 12) / cols, ph = pw * 9 / 16;
+    SettingsPaintBackgroundPictureHeading(&a, !np);
     for (int i = 0; i < np; i++) {
-        GdiRect r = RECT(x + (i % cols) * (pw + 12), y + (i / cols) * (ph + 42), pw, ph + 30);
+        GdiRect r = SettingsBackgroundPictureRect(&a, (unsigned)i);
         char path[RAMFS_PATH_MAX];
         RamfsPath(pics[i], path, sizeof(path));
         bool active = DesktopAurora() && !strcmp(path + 2, cur);
-        card(r, active);
-        GdiRect t = RECT(r.x + 5, r.y + 5, pw - 10, ph - 6);
-        if (!WallpaperDrawThumb(pics[i], t)) {
-            GdiRoundRect(t, 4, UI_HOVER, GDI_TRANSPARENT);
-            GdiTextCenter(t.x, t.y + t.h / 2 - 8, t.w, "...", UI_TEXT2);
-        }
-        char label[48];
-        strncpy(label, pics[i]->name, sizeof(label) - 1);
-        label[sizeof(label) - 1] = '\0';
-        char *dot = strrchr(label, '.');
-        if (dot) *dot = '\0';
-        GdiTextT(r.x + 10, r.y + ph + 4, label, active ? UI_ACCENT : UI_TEXT);
+        SettingsPaintBackgroundPicture(r, pics[i]->name, active, WallpaperThumb(pics[i]));
         hit(st, r, c, PH_PICTURE, 0, pics[i]);
     }
-    if (!np) {
-        GdiTextT(x, y, "No pictures in C:\\Windows\\Web\\Wallpaper.", UI_TEXT2);
-        y += 26;
-    }
-    y += ((np + cols - 1) / cols) * (ph + 42) + 10;
-
-    GdiTextBold(x, y, "Add a picture", UI_TEXT);
-    y += 26;
-    RamNode *cand[16];
-    int nc = WallpaperCandidates(cand, 16);
-    for (int i = 0; i < nc; i++, y += ADD_ROW_H) add_row(st, c, x, y, w, cand[i], PH_ADD_PICTURE);
-    if (!nc) {
-        GdiTextT(x, y, "Save a PNG picture in Downloads, Pictures, Documents or Desktop to add it here.", UI_TEXT2);
-        y += 26;
-    }
-    return y - top;
+    SettingsPaintBackgroundAddHeading(&a, !nc);
+    for (int i = 0; i < nc; i++)
+        add_row(st, c, x, a.add_y + 26 + i * ADD_ROW_H, w, cand[i], PH_ADD_PICTURE);
+    return a.bottom - y;
 }
 
 static int icons_tab(Settings *st, GdiRect c, int x, int y, int w)
@@ -1098,7 +1055,7 @@ static int icons_tab(Settings *st, GdiRect c, int x, int y, int w)
         const char *name = d ? d->name : "Built-in";
         bool active = d ? !strcmp(IconSetCurrent(), d->name) : !IconSetCurrent()[0];
         GdiRect r = RECT(x, y, w, SET_CARD_H);
-        card(r, active);
+        SettingsPaintPersonalizationCard(r, active);
         GdiTextBold(r.x + 16, r.y + 12, name, UI_TEXT);
         if (active) GdiTextT(r.x + 16, r.y + 36, "Active", UI_ACCENT);
         for (int k = 0; k < napps; k++)
@@ -1122,11 +1079,9 @@ static int icons_tab(Settings *st, GdiRect c, int x, int y, int w)
 static int page_personalize(Settings *st, GdiRect c, int x, int y, int w)
 {
     st->nhits = 0;
-    static const char *const tabs[] = { "Background", "Icons" };
     for (int i = 0; i < 2; i++) {
-        GdiRect r = RECT(x + i * 128, y, 120, CHIP_H);
-        GdiRoundRect(r, 6, i == st->ptab ? UI_ACCENT : UI_CARD, GDI_TRANSPARENT);
-        GdiTextCenter(r.x, r.y + 8, r.w, tabs[i], i == st->ptab ? GDI_WHITE : UI_TEXT);
+        GdiRect r = SettingsPersonalizationTabRect(x, y, (unsigned)i);
+        SettingsPaintPersonalizationTab(r, (unsigned)i, i == st->ptab);
         hit(st, r, c, PH_TAB, i, NULL);
     }
     y += CHIP_H + 16;
@@ -2400,6 +2355,125 @@ bool SettingsCommitStoragePaint(WND *w)
     SettingsFrame f = SettingsFrameOf(c);
     describe_navigation(st, c, &f, &st->nb, NULL);
     int pos = describe_page_scroll(&st->sb, c, &f, SETTINGS_STORAGE_BODY_H, NULL);
+    if (st->sb.pos != pos) WmInvalidate();
+    return true;
+}
+
+_Static_assert(RAMFS_NAME_MAX == NOVA_WM_SETTINGS_BACKGROUND_NAME_CAP, "Settings Background name capacity");
+_Static_assert(RAMFS_PATH_MAX == NOVA_WM_SETTINGS_BACKGROUND_NAME_CAP, "Settings Background path capacity");
+
+static bool background_paint_allowed(const WND *w, GdiRect client)
+{
+    if (!SettingsIsWindow(w) || w->popup || w->owner || w->disabled || !SettingsClientPaintFits(client))
+        return false;
+    const Settings *st = w->user;
+    return st->page == SETTINGS_PERSONALIZE && !st->ptab && !st->check;
+}
+
+bool SettingsDescribeBackgroundPaint(const WND *w, uint64_t generation, uint32_t scale,
+                                     NovaWmSettingsBackgroundPaint *out)
+{
+    if (!w || !generation || !out || (scale != 1 && scale != 2) || scale != (uint32_t)GdiScale())
+        return false;
+    GdiRect c = WmClientRect(w);
+    if (!background_paint_allowed(w, c) || WallpaperAdoptionPending()) return false;
+    const Settings *st = w->user;
+    SettingsFrame f = SettingsFrameOf(c);
+    UiScroll nav = st->nb, content = st->sb;
+    memset(out, 0, sizeof(*out));
+    out->generation = generation;
+    out->width = c.w;
+    out->height = c.h;
+    out->scale = scale;
+    out->theme = (uint32_t)DesktopTheme();
+    if (out->theme >= NOVA_WM_WALLPAPER_THEME_COUNT) return false;
+    if (WallpaperDescribeAdopted(&out->aurora) && !SettingsBackgroundAssetBytes(out, 0))
+        return false;
+
+    RamNode *pics[NOVA_WM_SETTINGS_BACKGROUND_MAX_PICTURES];
+    RamNode *cand[NOVA_WM_SETTINGS_BACKGROUND_MAX_CANDIDATES];
+    out->pictures = (uint32_t)WallpaperList(pics, NOVA_WM_SETTINGS_BACKGROUND_MAX_PICTURES);
+    out->candidates = (uint32_t)WallpaperCandidates(cand, NOVA_WM_SETTINGS_BACKGROUND_MAX_CANDIDATES);
+    const char *cur = WallpaperCurrent();
+    for (unsigned i = 0; i < out->pictures; i++) {
+        NovaWmSettingsBackgroundPicture *pic = &out->picture[i];
+        char path[RAMFS_PATH_MAX];
+        RamfsPath(pics[i], path, sizeof(path));
+        strcpy(pic->name, pics[i]->name);
+        pic->active = DesktopAurora() && !strcmp(path + 2, cur);
+        pic->thumbnail = WallpaperThumb(pics[i]) != NULL;
+    }
+    for (unsigned i = 0; i < out->candidates; i++) {
+        strcpy(out->candidate[i].name, cand[i]->name);
+        RamfsPath(cand[i]->parent, out->candidate[i].folder, sizeof(out->candidate[i].folder));
+    }
+    SettingsBackgroundLayout a = SettingsBackgroundLayoutOf(0, 0, f.pw, out->pictures, out->candidates);
+    describe_navigation(st, c, &f, &nav, &out->navigation);
+    out->content_pos = describe_page_scroll(&content, c, &f, a.bottom, &out->content_bar);
+    return !WallpaperAdoptionPending();
+}
+
+bool SettingsCopyBackgroundAsset(const WND *w, const NovaWmSettingsBackgroundPaint *p,
+                                  unsigned slot, size_t offset, void *out, size_t bytes)
+{
+    if (!w || !p || !p->generation || !out || !bytes || bytes > NOVA_WM_WALLPAPER_SLICE_MAX ||
+        ((offset | bytes) % sizeof(UINT32)))
+        return false;
+    size_t total = SettingsBackgroundAssetBytes(p, slot);
+    GdiRect c = WmClientRect(w);
+    if (offset >= total || bytes > total - offset || !background_paint_allowed(w, c) ||
+        c.w != p->width || c.h != p->height || p->scale != (uint32_t)GdiScale() || WallpaperAdoptionPending())
+        return false;
+    if (!slot) return WallpaperCopyAdopted(&p->aurora, offset, out, bytes);
+
+    RamNode *pics[NOVA_WM_SETTINGS_BACKGROUND_MAX_PICTURES];
+    unsigned count = (unsigned)WallpaperList(pics, NOVA_WM_SETTINGS_BACKGROUND_MAX_PICTURES);
+    if (slot > count || strncmp(pics[slot - 1]->name, p->picture[slot - 1].name, sizeof(p->picture[0].name)))
+        return false;
+    const UINT32 *pixels = WallpaperThumb(pics[slot - 1]);
+    if (!pixels) return false;
+    memcpy(out, (const UINT8 *)pixels + offset, bytes);
+    return true;
+}
+
+bool SettingsCommitBackgroundPaint(WND *w, const NovaWmSettingsBackgroundPaint *p)
+{
+    if (!w || !p) return false;
+    GdiRect c = WmClientRect(w);
+    if (!background_paint_allowed(w, c) || c.w != p->width || c.h != p->height ||
+        p->scale != (uint32_t)GdiScale())
+        return false;
+    Settings *st = w->user;
+    SettingsFrame f = SettingsFrameOf(c);
+    RamNode *pics[NOVA_WM_SETTINGS_BACKGROUND_MAX_PICTURES];
+    RamNode *cand[NOVA_WM_SETTINGS_BACKGROUND_MAX_CANDIDATES];
+    unsigned np = (unsigned)WallpaperList(pics, NOVA_WM_SETTINGS_BACKGROUND_MAX_PICTURES);
+    unsigned nc = (unsigned)WallpaperCandidates(cand, NOVA_WM_SETTINGS_BACKGROUND_MAX_CANDIDATES);
+    if (np != p->pictures || nc != p->candidates) return false;
+
+    int x = c.x + f.px, y = c.y + f.py - p->content_pos;
+    SettingsBackgroundLayout a = SettingsBackgroundLayoutOf(x, y, f.pw, np, nc);
+    UiScroll content = st->sb;
+    int pos = describe_page_scroll(&content, c, &f, a.bottom - y, NULL);
+    if (pos != p->content_pos) return false;
+
+    GdiRect saved = GdiClipRect(), view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
+    if (GdiInClip(view)) {
+        GdiSetClip(view);
+        st->nhits = 0;
+        for (int i = 0; i < 2; i++)
+            hit(st, SettingsPersonalizationTabRect(x, y, (unsigned)i), c, PH_TAB, i, NULL);
+        for (int i = 0; i < DesktopThemeCount(); i++)
+            hit(st, SettingsBackgroundThemeRect(&a, (unsigned)i), c, PH_THEME, i, NULL);
+        for (unsigned i = 0; i < np; i++)
+            hit(st, SettingsBackgroundPictureRect(&a, i), c, PH_PICTURE, 0, pics[i]);
+        for (unsigned i = 0; i < nc; i++)
+            hit(st, SettingsBackgroundAddButton(x, a.add_y + 26 + (int)i * ADD_ROW_H, f.pw),
+                c, PH_ADD_PICTURE, 0, cand[i]);
+        GdiSetClip(saved);
+    }
+    describe_navigation(st, c, &f, &st->nb, NULL);
+    st->sb = content;
     if (st->sb.pos != pos) WmInvalidate();
     return true;
 }

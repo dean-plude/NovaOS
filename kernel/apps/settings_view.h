@@ -109,6 +109,32 @@ int SettingsStorageFill(int width, UINT64 used, UINT64 total);
 int SettingsPaintStorage(const NovaWmSettingsStorageInfo *storage, int x, int y, int width);
 bool SettingsPaintStorageSnapshot(const NovaWmSettingsStoragePaint *snapshot, uint64_t generation, GdiRect client);
 
+#define SETTINGS_THEME_CARD_H 96
+#define SETTINGS_BACKGROUND_ADD_ROW_H 44
+
+typedef struct SettingsBackgroundLayout {
+    int x, w, theme_y, picture_y, add_y, bottom, cols, picture_w, picture_h;
+} SettingsBackgroundLayout;
+
+typedef const UINT32 *(*SettingsGetBackgroundPixels)(void *context, unsigned slot);
+
+SettingsBackgroundLayout SettingsBackgroundLayoutOf(int x, int y, int width, unsigned pictures, unsigned candidates);
+GdiRect SettingsPersonalizationTabRect(int x, int y, unsigned tab);
+GdiRect SettingsBackgroundThemeRect(const SettingsBackgroundLayout *layout, unsigned theme);
+GdiRect SettingsBackgroundPictureRect(const SettingsBackgroundLayout *layout, unsigned index);
+GdiRect SettingsBackgroundAddButton(int x, int y, int w);
+void SettingsPaintPersonalizationTab(GdiRect tab, unsigned index, bool active);
+void SettingsPaintPersonalizationCard(GdiRect card, bool active);
+void SettingsPaintBackgroundPicture(GdiRect card, const char *name, unsigned active, const UINT32 *thumbnail);
+void SettingsPaintBackgroundAddRow(int x, int y, int w, const char *name, const char *where);
+void SettingsPaintBackgroundPictureHeading(const SettingsBackgroundLayout *layout, bool empty);
+void SettingsPaintBackgroundAddHeading(const SettingsBackgroundLayout *layout, bool empty);
+
+/* Slot 0 is the adopted Aurora image. Slots 1..pictures are thumbnails. */
+size_t SettingsBackgroundAssetBytes(const NovaWmSettingsBackgroundPaint *snapshot, unsigned slot);
+bool SettingsPaintBackgroundSnapshot(const NovaWmSettingsBackgroundPaint *snapshot, uint64_t generation, GdiRect client,
+                                      SettingsGetBackgroundPixels pixels, void *context);
+
 #define SETTINGS_ABOUT_BODY_H (40 + 34 + 3 * 50 + 44)
 int SettingsPaintAbout(const char *version, int x, int y, int width);
 bool SettingsPaintAboutSnapshot(const NovaWmSettingsAboutPaint *snapshot, uint64_t generation, GdiRect client);

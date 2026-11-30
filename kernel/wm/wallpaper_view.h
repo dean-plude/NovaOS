@@ -12,3 +12,6 @@ void WallpaperPaintTheme(unsigned theme, GdiRect r, const UINT32 *pixels, int wi
 /* Replay a single monitor or preview from a complete private source image. */
 bool WallpaperPaintSnapshot(const NovaWmWallpaperPaint *paint, GdiRect r,
                             const UINT32 *pixels, size_t bytes);
+
+/* Paint the tiny dock over the wallpaper of a theme card. */
+void WallpaperPaintPreviewDock(GdiRect rect);

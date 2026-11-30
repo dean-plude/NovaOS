@@ -3,6 +3,7 @@
 #include "icon_view.h"
 #include "ui_button.h"
 #include "ui_scroll_view.h"
+#include "../wm/wallpaper_view.h"
 
 void SettingsPaintValueRow(int x, int y, int w, const char *label, const char *value)
 {
@@ -436,6 +437,205 @@ bool SettingsPaintStorageSnapshot(const NovaWmSettingsStoragePaint *p, uint64_t 
     if (GdiInClip(view)) {
         GdiSetClip(intersection(bounds, view));
         SettingsPaintStorage(&p->storage, c.x + f.px, c.y + f.py - p->content_pos, f.pw);
+        GdiSetClip(bounds);
+    }
+    UiPaintScrollbar(&p->content_bar, c);
+    GdiSetClip(saved);
+    return true;
+}
+
+SettingsBackgroundLayout SettingsBackgroundLayoutOf(int x, int y, int w, unsigned pictures, unsigned candidates)
+{
+    int cols = w / 180 > 4 ? w / 180 : 4;
+    int pw = (w - (cols - 1) * 12) / cols;
+    int ph = pw * 9 / 16;
+    int theme_y = y + SETTINGS_DISPLAY_CHIP_H + 16;
+    int picture_y = theme_y + 26 + SETTINGS_THEME_CARD_H + 30 + 22 + 26;
+    int rows = ((int)pictures + cols - 1) / cols;
+    int add_y = picture_y + rows * (ph + 42) + (pictures ? 0 : 26) + 10;
+    int bottom = add_y + 26 + (candidates ? (int)candidates * SETTINGS_BACKGROUND_ADD_ROW_H : 26);
+    return (SettingsBackgroundLayout){x, w, theme_y, picture_y, add_y, bottom, cols, pw, ph};
+}
+
+GdiRect SettingsPersonalizationTabRect(int x, int y, unsigned tab)
+{
+    return RECT(x + (int)tab * 128, y, 120, SETTINGS_DISPLAY_CHIP_H);
+}
+
+GdiRect SettingsBackgroundThemeRect(const SettingsBackgroundLayout *a, unsigned theme)
+{
+    int cw = (a->w - (NOVA_WM_WALLPAPER_THEME_COUNT - 1) * 12) / NOVA_WM_WALLPAPER_THEME_COUNT;
+    return RECT(a->x + (int)theme * (cw + 12), a->theme_y + 26, cw, SETTINGS_THEME_CARD_H + 30);
+}
+
+GdiRect SettingsBackgroundPictureRect(const SettingsBackgroundLayout *a, unsigned index)
+{
+    return RECT(a->x + ((int)index % a->cols) * (a->picture_w + 12),
+                a->picture_y + ((int)index / a->cols) * (a->picture_h + 42),
+                a->picture_w, a->picture_h + 30);
+}
+
+GdiRect SettingsBackgroundAddButton(int x, int y, int w)
+{
+    return RECT(x + w - 8 - 80, y + 4, 80, SETTINGS_BACKGROUND_ADD_ROW_H - 14);
+}
+
+void SettingsPaintPersonalizationTab(GdiRect r, unsigned index, bool active)
+{
+    GdiRoundRect(r, 6, active ? UI_ACCENT : UI_CARD, GDI_TRANSPARENT);
+    GdiTextCenter(r.x, r.y + 8, r.w, index ? "Icons" : "Background", active ? GDI_WHITE : UI_TEXT);
+}
+
+void SettingsPaintPersonalizationCard(GdiRect r, bool active)
+{
+    GdiRoundRect(r, 8, UI_CARD, active ? UI_ACCENT : GDI_TRANSPARENT);
+    if (active) GdiRoundRect(RECT(r.x + 1, r.y + 1, r.w - 2, r.h - 2), 7, GDI_TRANSPARENT, UI_ACCENT);
+}
+
+void SettingsPaintBackgroundPicture(GdiRect r, const char *name, unsigned active, const UINT32 *thumbnail)
+{
+    SettingsPaintPersonalizationCard(r, active);
+    int ph = r.h - 30;
+    GdiRect t = RECT(r.x + 5, r.y + 5, r.w - 10, ph - 6);
+    if (thumbnail) {
+        WallpaperPaintCover(t, thumbnail, NOVA_WM_WALLPAPER_THUMB_WIDTH, NOVA_WM_WALLPAPER_THUMB_HEIGHT);
+    } else {
+        GdiRoundRect(t, 4, UI_HOVER, GDI_TRANSPARENT);
+        GdiTextCenter(t.x, t.y + t.h / 2 - 8, t.w, "...", UI_TEXT2);
+    }
+    char label[48];
+    size_t i = 0;
+    char *dot = NULL;
+    for (; i + 1 < sizeof(label) && name[i]; i++) {
+        label[i] = name[i];
+        if (name[i] == '.') dot = &label[i];
+    }
+    label[i] = '\0';
+    if (dot) *dot = '\0';
+    GdiTextT(r.x + 10, r.y + ph + 4, label, active ? UI_ACCENT : UI_TEXT);
+}
+
+void SettingsPaintBackgroundAddRow(int x, int y, int w, const char *name, const char *where)
+{
+    GdiRoundRect(RECT(x, y, w, SETTINGS_BACKGROUND_ADD_ROW_H - 6), 6, UI_CARD, GDI_TRANSPARENT);
+    GdiTextT(x + 16, y + 11, name, UI_TEXT);
+    GdiRect b = SettingsBackgroundAddButton(x, y, w);
+    int ww = GdiTextW(where);
+    if (x + 16 + GdiTextW(name) + 24 < b.x - 16 - ww)
+        GdiTextT(b.x - 16 - ww, y + 11, where, UI_TEXT2);
+    UiPaintButton(b, "Add", true);
+}
+
+void SettingsPaintBackgroundPictureHeading(const SettingsBackgroundLayout *a, bool empty)
+{
+    GdiTextBold(a->x, a->picture_y - 26, "Picture", UI_TEXT);
+    GdiTextT(a->x + 80, a->picture_y - 26,
+             "The Aurora theme with your picture  -  C:\\Windows\\Web\\Wallpaper", UI_TEXT2);
+    if (empty) GdiTextT(a->x, a->picture_y, "No pictures in C:\\Windows\\Web\\Wallpaper.", UI_TEXT2);
+}
+
+void SettingsPaintBackgroundAddHeading(const SettingsBackgroundLayout *a, bool empty)
+{
+    GdiTextBold(a->x, a->add_y, "Add a picture", UI_TEXT);
+    if (empty)
+        GdiTextT(a->x, a->add_y + 26,
+                 "Save a PNG picture in Downloads, Pictures, Documents or Desktop to add it here.", UI_TEXT2);
+}
+
+size_t SettingsBackgroundAssetBytes(const NovaWmSettingsBackgroundPaint *p, unsigned slot)
+{
+    if (!p) return 0;
+    if (slot) {
+        return slot <= NOVA_WM_SETTINGS_BACKGROUND_MAX_PICTURES && slot <= p->pictures &&
+               p->picture[slot - 1].thumbnail == 1 ? sizeof(UINT32) * NOVA_WM_WALLPAPER_THUMB_PIXELS : 0;
+    }
+    const NovaWmWallpaperImage *image = &p->aurora;
+    if (!image->adoption || image->reserved || !image->width || !image->height ||
+        image->width > NOVA_WM_WALLPAPER_MAX_DIM || image->height > NOVA_WM_WALLPAPER_MAX_DIM ||
+        !image->bytes || image->bytes > NOVA_WM_WALLPAPER_MAX_BYTES ||
+        image->bytes != (size_t)image->width * image->height * sizeof(UINT32))
+        return 0;
+    return image->bytes;
+}
+
+static bool valid_background_snapshot(const NovaWmSettingsBackgroundPaint *p, uint64_t gen, GdiRect c,
+                                      const SettingsFrame *f)
+{
+    if (!p || !gen || p->generation != gen || p->width != c.w || p->height != c.h ||
+        (p->scale != 1 && p->scale != 2) || p->scale != (uint32_t)GdiScale() ||
+        p->content_pos < 0 || p->content_pos > 32768 || !valid_navigation(&p->navigation, c, f) ||
+        p->theme >= NOVA_WM_WALLPAPER_THEME_COUNT || p->pictures > NOVA_WM_SETTINGS_BACKGROUND_MAX_PICTURES ||
+        p->candidates > NOVA_WM_SETTINGS_BACKGROUND_MAX_CANDIDATES || p->reserved)
+        return false;
+    const NovaWmWallpaperImage *image = &p->aurora;
+    if (image->adoption ? !SettingsBackgroundAssetBytes(p, 0)
+                        : image->width || image->height || image->bytes || image->reserved)
+        return false;
+    for (unsigned i = 0; i < p->pictures; i++) {
+        const NovaWmSettingsBackgroundPicture *pic = &p->picture[i];
+        if (pic->active > 1 || pic->thumbnail > 1 || (pic->active && p->theme != NOVA_WM_WALLPAPER_AURORA) ||
+            !terminated(pic->name, sizeof(pic->name)))
+            return false;
+    }
+    for (unsigned i = 0; i < p->candidates; i++) {
+        const NovaWmSettingsBackgroundCandidate *candidate = &p->candidate[i];
+        if (!terminated(candidate->name, sizeof(candidate->name)) ||
+            !terminated(candidate->folder, sizeof(candidate->folder)))
+            return false;
+    }
+    SettingsBackgroundLayout a = SettingsBackgroundLayoutOf(0, 0, f->pw, p->pictures, p->candidates);
+    int range = f->py - f->view.y + a.bottom + 24;
+    return valid_bar(&p->content_bar, range, RECT(c.w - UI_SB_W, f->view.y, UI_SB_W, f->view.h));
+}
+
+static void paint_background(const NovaWmSettingsBackgroundPaint *p, int x, int y, int w,
+                             const UINT32 *const *assets)
+{
+    for (unsigned i = 0; i < 2; i++)
+        SettingsPaintPersonalizationTab(SettingsPersonalizationTabRect(x, y, i), i, i == 0);
+    SettingsBackgroundLayout a = SettingsBackgroundLayoutOf(x, y, w, p->pictures, p->candidates);
+    GdiTextBold(x, a.theme_y, "Theme", UI_TEXT);
+    for (unsigned i = 0; i < NOVA_WM_WALLPAPER_THEME_COUNT; i++) {
+        GdiRect r = SettingsBackgroundThemeRect(&a, i);
+        SettingsPaintPersonalizationCard(r, i == p->theme);
+        GdiRect preview = RECT(r.x + 6, r.y + 6, r.w - 12, SETTINGS_THEME_CARD_H - 12);
+        const UINT32 *source = i == NOVA_WM_WALLPAPER_AURORA ? assets[0] : NULL;
+        WallpaperPaintTheme(i, preview, source, (int)p->aurora.width, (int)p->aurora.height);
+        WallpaperPaintPreviewDock(preview);
+        GdiTextT(r.x + 10, r.y + SETTINGS_THEME_CARD_H + 2, WallpaperThemeName(i), UI_TEXT);
+    }
+    SettingsPaintBackgroundPictureHeading(&a, !p->pictures);
+    for (unsigned i = 0; i < p->pictures; i++)
+        SettingsPaintBackgroundPicture(SettingsBackgroundPictureRect(&a, i),
+                                       p->picture[i].name, p->picture[i].active, assets[i + 1]);
+    SettingsPaintBackgroundAddHeading(&a, !p->candidates);
+    for (unsigned i = 0; i < p->candidates; i++)
+        SettingsPaintBackgroundAddRow(x, a.add_y + 26 + (int)i * SETTINGS_BACKGROUND_ADD_ROW_H, w,
+                                     p->candidate[i].name, p->candidate[i].folder);
+}
+
+bool SettingsPaintBackgroundSnapshot(const NovaWmSettingsBackgroundPaint *p, uint64_t generation, GdiRect c,
+                                      SettingsGetBackgroundPixels pixels, void *context)
+{
+    if (!SettingsClientPaintFits(c)) return false;
+    SettingsFrame f = SettingsFrameOf(c);
+    if (!valid_background_snapshot(p, generation, c, &f)) return false;
+    const UINT32 *assets[NOVA_WM_SETTINGS_BACKGROUND_MAX_PICTURES + 1] = {0};
+    for (unsigned i = 0; i <= p->pictures; i++) {
+        if (SettingsBackgroundAssetBytes(p, i) && (!pixels || !(assets[i] = pixels(context, i))))
+            return false;
+    }
+
+    GdiRect saved = GdiClipRect(), bounds = intersection(saved, c);
+    if (bounds.w <= 0 || bounds.h <= 0) return true;
+    GdiSetClip(bounds);
+    SettingsPaintSidebar(&p->navigation, c, &f);
+    GdiTextLarge(c.x + f.px, c.y + 20, "Personalization", UI_TEXT);
+
+    GdiRect view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
+    if (GdiInClip(view)) {
+        GdiSetClip(intersection(bounds, view));
+        paint_background(p, c.x + f.px, c.y + f.py - p->content_pos, f.pw, assets);
         GdiSetClip(bounds);
     }
     UiPaintScrollbar(&p->content_bar, c);

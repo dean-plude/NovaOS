@@ -1,5 +1,6 @@
 /* Procedural themes and image cover shared by desktop and compositor. */
 #include "wallpaper_view.h"
+#include "shell_style.h"
 
 typedef struct {
     const char *name;
@@ -97,6 +98,12 @@ void WallpaperPaintTheme(unsigned theme, GdiRect r, const UINT32 *pixels, int wi
                    (r.w * 7) / 5 > 0 ? (r.w * 7) / 5 : 1 };
         GdiFillUnderCurve(r, wave_curve, &w, t->wave[i]);
     }
+}
+
+void WallpaperPaintPreviewDock(GdiRect r)
+{
+    int dw = r.w / 2, dh = r.h / 10 > 4 ? r.h / 10 : 4;
+    GdiRoundAlpha(RECT(r.x + (r.w - dw) / 2, r.y + r.h - dh - 4, dw, dh), dh / 2, GLASS_TINT, 200);
 }
 
 bool WallpaperPaintSnapshot(const NovaWmWallpaperPaint *paint, GdiRect r, const UINT32 *pixels, size_t bytes)

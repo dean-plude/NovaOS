@@ -1585,9 +1585,7 @@ void DesktopDrawThemePreview(int i, GdiRect r)
 {
     if (i < 0 || i >= NOVA_WM_WALLPAPER_THEME_COUNT) return;
     WallpaperDrawTheme((unsigned)i, r);
-    /* a tiny dock */
-    int dw = r.w / 2, dh = r.h / 10 > 4 ? r.h / 10 : 4;
-    GdiRoundAlpha(RECT(r.x + (r.w - dw) / 2, r.y + r.h - dh - 4, dw, dh), dh / 2, GLASS_TINT, 200);
+    WallpaperPaintPreviewDock(r);
 }
 
 /* -----------------------------------------------------------------------

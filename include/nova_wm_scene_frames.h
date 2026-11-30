@@ -18,6 +18,7 @@ enum {
     NOVA_WM_SCENE_FRAME_TERMINAL   = 1u << 6,
     NOVA_WM_SCENE_FRAME_EXPLORER   = 1u << 7,
     NOVA_WM_SCENE_FRAME_SETTINGS   = 1u << 8,
+    NOVA_WM_SCENE_FRAME_PHOTOS     = 1u << 9,
 };
 
 enum {
@@ -29,6 +30,7 @@ enum {
     NOVA_WM_SCENE_ICON_TERMINAL,      /* built-in Terminal glyph */
     NOVA_WM_SCENE_ICON_EXPLORER,      /* built-in Explorer glyph */
     NOVA_WM_SCENE_ICON_SETTINGS,      /* built-in Settings glyph */
+    NOVA_WM_SCENE_ICON_PHOTOS,        /* built-in Photos glyph */
 };
 
 enum {
@@ -37,6 +39,7 @@ enum {
     NOVA_WM_SCENE_ICON_NATIVE_TERMINAL = 0x102,
     NOVA_WM_SCENE_ICON_NATIVE_EXPLORER = 0x103,
     NOVA_WM_SCENE_ICON_NATIVE_SETTINGS = 0x104,
+    NOVA_WM_SCENE_ICON_NATIVE_PHOTOS = 0x105,
 };
 
 typedef struct NovaWmSceneRect {

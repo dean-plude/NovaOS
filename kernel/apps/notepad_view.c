@@ -1,6 +1,7 @@
 /* Text geometry and drawing for Notepad. */
 #include "notepad_view.h"
 #include "palette.h"
+#include "ui_button.h"
 
 #define NP_PAD     12
 #define NP_LINE_H  18
@@ -12,10 +13,15 @@ UINT32 NotepadLineStart(const NotepadModel *n, UINT32 pos)
     return pos;
 }
 
+static UINT32 line_end(const char *text, UINT32 length, UINT32 pos)
+{
+    while (pos < length && text[pos] != '\n') pos++;
+    return pos;
+}
+
 UINT32 NotepadLineEnd(const NotepadModel *n, UINT32 pos)
 {
-    while (pos < n->len && n->text[pos] != '\n') pos++;
-    return pos;
+    return line_end(n->text, n->len, pos);
 }
 
 static int line_of(const NotepadModel *n, UINT32 pos)
@@ -93,8 +99,25 @@ void NotepadPlaceCaret(NotepadModel *n, GdiRect c, int x, int y)
     n->want_col = (int)(n->caret - s);
 }
 
-void NotepadPaint(const NotepadModel *n, GdiRect c, bool active, const char *status,
-                  NotepadDrawButton draw_button, NotepadFormat format)
+static NovaWmNotepadPaint viewport(const NotepadModel *n, GdiRect c, bool active, UINT32 first)
+{
+    NovaWmNotepadPaint view = {
+        .text_bytes = n->len - first, .row_count = (UINT32)NotepadVisibleLines(c) + 1,
+        .top = n->top, .caret_line = line_of(n, n->caret),
+        .caret_col = n->caret - NotepadLineStart(n, n->caret),
+        .flags = active ? NOVA_WM_NOTEPAD_ACTIVE : 0,
+    };
+    UINT32 a, b;
+    if (NotepadSelection(n, &a, &b)) {
+        view.flags |= NOVA_WM_NOTEPAD_SELECTED;
+        view.selection_first = (INT32)a - (INT32)first;
+        view.selection_end = (INT32)b - (INT32)first;
+    }
+    return view;
+}
+
+static void paint_view(const NovaWmNotepadPaint *view, const char *text, const char *status, GdiRect c,
+                       NotepadDrawButton draw_button, NotepadFormat format)
 {
     int cell = GdiMonoCellW256();
 
@@ -110,25 +133,21 @@ void NotepadPaint(const NotepadModel *n, GdiRect c, bool active, const char *sta
     /* Text */
     GdiRect ta = text_area(c);
     GdiSetClip(ta);
-    int vis = NotepadVisibleLines(c);
-    UINT32 p = pos_of_line(n, n->top);
-    int caret_line = line_of(n, n->caret);
-    for (int l = n->top; l < n->top + vis + 1 && p <= n->len; l++) {
-        UINT32 e = NotepadLineEnd(n, p);
-        int y = ta.y + 8 + (l - n->top) * NP_LINE_H;
-        UINT32 sa, sb;
-        if (NotepadSelection(n, &sa, &sb) && sa <= e && sb > p) {      /* the selected part of this line */
-            UINT32 f = sa > p ? sa : p, t = sb < e ? sb : e;
-            int x0 = ta.x + NP_PAD + ((int)(f - p) * cell) / 256;
-            int x1 = ta.x + NP_PAD + ((int)(t - p) * cell) / 256 + (sb > e ? cell / 512 + 3 : 0);
+    UINT32 p = 0;
+    for (UINT32 row = 0; row < view->row_count; row++) {
+        UINT32 e = line_end(text, view->text_bytes, p);
+        int y = ta.y + 8 + (int)row * NP_LINE_H;
+        int sa = view->selection_first, sb = view->selection_end;
+        if ((view->flags & NOVA_WM_NOTEPAD_SELECTED) && sa <= (int)e && sb > (int)p) {
+            int f = sa > (int)p ? sa : (int)p, t = sb < (int)e ? sb : (int)e;
+            int x0 = ta.x + NP_PAD + ((f - (int)p) * cell) / 256;
+            int x1 = ta.x + NP_PAD + ((t - (int)p) * cell) / 256 + (sb > (int)e ? cell / 512 + 3 : 0);
             GdiAlphaFill(RECT(x0, y, x1 - x0, NP_LINE_H), UI_ACCENT, 110);
         }
-        GdiTextMonoN(ta.x + NP_PAD, y, n->text + p, (int)(e - p), UI_TEXT);
-        if (l == caret_line && active) {
-            int col = (int)(n->caret - p);
-            GdiFillRect(RECT(ta.x + NP_PAD + (col * cell) / 256, y, 2, 17), UI_ACCENT);
-        }
-        if (e >= n->len) break;
+        GdiTextMonoN(ta.x + NP_PAD, y, text + p, (int)(e - p), UI_TEXT);
+        if (view->top + row == view->caret_line && (view->flags & NOVA_WM_NOTEPAD_ACTIVE))
+            GdiFillRect(RECT(ta.x + NP_PAD + ((int)view->caret_col * cell) / 256, y, 2, 17), UI_ACCENT);
+        if (e >= view->text_bytes) break;
         p = e + 1;
     }
     GdiSetClip(c);
@@ -138,8 +157,108 @@ void NotepadPaint(const NotepadModel *n, GdiRect c, bool active, const char *sta
     GdiFillRect(RECT(c.x, sy, c.w, NP_STAT_H), UI_PANEL);
     GdiFillRect(RECT(c.x, sy, c.w, 1), UI_LINE);
     char st[64];
-    format(st, sizeof(st), "Ln %d, Col %d", caret_line + 1,
-           (int)(n->caret - NotepadLineStart(n, n->caret)) + 1);
+    format(st, sizeof(st), "Ln %d, Col %d", (int)view->caret_line + 1, (int)view->caret_col + 1);
     GdiTextT(c.x + 12, sy + 5, status[0] ? status : st, UI_TEXT2);
     GdiTextT(c.x + c.w - 120, sy + 5, "Plain text   LF", UI_TEXT3);
+}
+
+void NotepadPaint(const NotepadModel *n, GdiRect c, bool active, const char *status,
+                  NotepadDrawButton draw_button, NotepadFormat format)
+{
+    UINT32 first = pos_of_line(n, n->top);
+    NovaWmNotepadPaint view = viewport(n, c, active, first);
+    paint_view(&view, n->text + first, status, c, draw_button, format);
+}
+
+bool NotepadMakePaintSnapshot(const NotepadModel *n, GdiRect c, bool active,
+                              const char *status, uint64_t generation,
+                              void *dst, size_t capacity, size_t *written)
+{
+    if (!generation || !dst || !written || !n || !n->text || !status ||
+        n->len > NOTEPAD_TEXT_MAX || n->caret > n->len || n->top < 0 ||
+        (UINT32)n->top > NOTEPAD_TEXT_MAX)
+        return false;
+    UINT32 first = pos_of_line(n, n->top);
+    NovaWmNotepadPaint view = viewport(n, c, active, first);
+    for (UINT32 row = 1, p = first; row <= view.row_count; row++) {
+        UINT32 end = NotepadLineEnd(n, p);
+        if (end == n->len || row == view.row_count) {
+            view.row_count = row;
+            view.text_bytes = end - first;
+            break;
+        }
+        p = end + 1;
+    }
+    size_t size = sizeof(view) + view.text_bytes;
+    if (size > NOVA_WM_NOTEPAD_MAX_BYTES || size > capacity) return false;
+
+    view.generation = generation;
+    for (size_t i = 0; i + 1 < sizeof(view.status) && status[i]; i++)
+        view.status[i] = status[i];
+    __builtin_memcpy(dst, &view, sizeof(view));
+    __builtin_memcpy((char *)dst + sizeof(view), n->text + first, view.text_bytes);
+    *written = size;
+    return true;
+}
+
+static bool valid_rows(const NovaWmNotepadPaint *view, const char *text)
+{
+    UINT32 p = 0;
+    for (UINT32 row = 0; row < view->row_count; row++) {
+        UINT32 end = line_end(text, view->text_bytes, p);
+        if ((end == view->text_bytes) != (row + 1 == view->row_count)) return false;
+        if (view->top + row == view->caret_line && view->caret_col > end - p) return false;
+        p = end + 1;
+    }
+    return true;
+}
+
+bool NotepadPaintSnapshot(const void *packet, size_t bytes, uint64_t generation,
+                          GdiRect c, NotepadFormat format)
+{
+    NovaWmNotepadPaint view;
+    if (!packet || !generation || bytes < sizeof(view) || bytes > NOVA_WM_NOTEPAD_MAX_BYTES)
+        return false;
+    __builtin_memcpy(&view, packet, sizeof(view));
+    if (view.generation != generation || view.text_bytes != bytes - sizeof(view) ||
+        !view.row_count || view.row_count > view.text_bytes + 1 ||
+        view.row_count > (UINT32)NotepadVisibleLines(c) + 1 ||
+        view.top > NOTEPAD_TEXT_MAX || view.caret_line > NOTEPAD_TEXT_MAX ||
+        view.caret_col > NOTEPAD_TEXT_MAX || view.status[sizeof(view.status) - 1] ||
+        (view.flags & ~(NOVA_WM_NOTEPAD_ACTIVE | NOVA_WM_NOTEPAD_SELECTED)))
+        return false;
+
+    if (view.flags & NOVA_WM_NOTEPAD_SELECTED) {
+        if (view.selection_first < -(INT32)NOTEPAD_TEXT_MAX || view.selection_end > (INT32)NOTEPAD_TEXT_MAX ||
+            view.selection_first >= view.selection_end) return false;
+    } else if (view.selection_first || view.selection_end) return false;
+
+    const char *text = (const char *)packet + sizeof(view);
+    if (!valid_rows(&view, text)) return false;
+    paint_view(&view, text, view.status, c, UiPaintButton, format);
+    return true;
+}
+
+static GdiPoint icon_point(int x, int y, int size, int px, int py)
+{
+    return (GdiPoint){ x * 16 + size * 16 * px / 100, y * 16 + size * 16 * py / 100 };
+}
+
+void NotepadDrawIcon(int x, int y, int size)
+{
+    GdiRoundGradV(RECT(x, y, size, size), size * 22 / 100,
+                  GDI_C(0x62, 0xA4, 0xFF), GDI_C(0x2A, 0x64, 0xE0));
+    int stroke = size * 16 * 8 / 100;
+    if (stroke < 22) stroke = 22;
+    GdiPoint tl = icon_point(x, y, size, 28, 16), shoulder = icon_point(x, y, size, 56, 16);
+    GdiPoint corner = icon_point(x, y, size, 72, 32), br = icon_point(x, y, size, 72, 84);
+    GdiPoint bl = icon_point(x, y, size, 28, 84);
+    GdiLine(tl, shoulder, stroke, GDI_WHITE);
+    GdiLine(shoulder, corner, stroke, GDI_WHITE);
+    GdiLine(corner, br, stroke, GDI_WHITE);
+    GdiLine(br, bl, stroke, GDI_WHITE);
+    GdiLine(bl, tl, stroke, GDI_WHITE);
+    GdiPoint fold = icon_point(x, y, size, 56, 32);
+    GdiLine(shoulder, fold, stroke, GDI_WHITE);
+    GdiLine(fold, corner, stroke, GDI_WHITE);
 }

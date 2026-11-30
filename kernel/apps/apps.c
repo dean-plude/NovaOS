@@ -5,6 +5,8 @@
 
 #include "apps.h"
 #include "calendar_view.h"
+#include "notepad_view.h"
+#include "ui_button.h"
 #include "iconset.h"
 #include "../lib/string.h"
 #include "../mm/vmm.h"
@@ -635,12 +637,7 @@ bool UiHit(GdiRect r, int x, int y)
 
 void UiButton(GdiRect r, const char *label, bool primary)
 {
-    /* the same flat style as Explorer's command bar: rounded, no hard
-     * outline, a faint light edge */
-    GdiRoundRect(r, 6, primary ? UI_ACCENT : UI_CARD, GDI_TRANSPARENT);
-    if (!primary) GdiRoundBorderAlpha(r, 6, GDI_WHITE, 18);
-    GdiTextCenter(r.x, r.y + (r.h - GDI_FONT_H) / 2, r.w, label,
-                  primary ? GDI_BLACK : UI_TEXT);
+    UiPaintButton(r, label, primary);
 }
 
 /* Scroll bars: the geometry is user32's (userland/user32/scroll.c), the
@@ -999,12 +996,9 @@ void AppDrawIcon(AppId id, int x, int y, int s)
         tile(x, y, s, GDI_C(0xFF, 0xCF, 0x4D), GDI_C(0xF0, 0x98, 0x1C));
         poly(G_FOLDER, 6, true, x, y, s, w);
         break;
-    case APP_NOTEPAD: {
-        static const P l1[] = { {40,52}, {60,52} }, l2[] = { {40,66}, {60,66} };
-        tile(x, y, s, GDI_C(0x62, 0xA4, 0xFF), GDI_C(0x2A, 0x64, 0xE0));
-        poly(G_PAGE, 5, true, x, y, s, w); poly(G_FOLD, 3, false, x, y, s, w);
-        poly(l1, 2, false, x, y, s, w); poly(l2, 2, false, x, y, s, w);
-        break; }
+    case APP_NOTEPAD:
+        NotepadDrawIcon(x, y, s);
+        break;
     case APP_SETTINGS: {
         GdiColor top = GDI_C(0x8A, 0x93, 0xA4), bot = GDI_C(0x4A, 0x52, 0x62);
         tile(x, y, s, top, bot);

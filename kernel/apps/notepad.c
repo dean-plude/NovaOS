@@ -7,19 +7,19 @@
 
 #include "apps.h"
 #include "notepad_view.h"
+#include "notepad_snapshot.h"
 #include "../lib/string.h"
 #include "../mm/vmm.h"
 #include "../ke/printf.h"
 #include "../wm/clipboard.h"
 
 #define NP_BG      GDI_C(0x1F, 0x1F, 0x1F)
-#define NP_MAX     (64u * 1024u)      /* editable text size */
 
 typedef struct {
     NotepadModel model;
     bool     dirty;
     RamNode *file;             /* NULL until first save */
-    bool     readonly;         /* file larger than NP_MAX: view only */
+    bool     readonly;         /* file larger than NOTEPAD_TEXT_MAX: view only */
     char     status[64];       /* transient message ("Saved") */
 } Notepad;
 
@@ -69,7 +69,7 @@ static void save(WND *w, Notepad *n)
 static void insert(Notepad *n, const char *s, UINT32 k)
 {
     NotepadModel *model = &n->model;
-    if (n->readonly || model->len + k > NP_MAX) return;
+    if (n->readonly || model->len + k > NOTEPAD_TEXT_MAX) return;
     memmove(model->text + model->caret + k, model->text + model->caret, model->len - model->caret);
     memcpy(model->text + model->caret, s, k);
     model->len += k;
@@ -112,7 +112,7 @@ static void paste(Notepad *n)
     delete_selection(n);
     UINT32 o = 0;
     for (UINT32 i = 0; i < len; i++) if (t[i] != '\r') t[o++] = t[i];    /* Windows line ends -> '\n' */
-    if (n->model.len + o > NP_MAX) o = NP_MAX - n->model.len;
+    if (n->model.len + o > NOTEPAD_TEXT_MAX) o = NOTEPAD_TEXT_MAX - n->model.len;
     insert(n, t, o);
     n->model.anchor = n->model.caret;
     kfree(t);
@@ -223,6 +223,19 @@ static void np_paint(WND *w)
     NotepadPaint(&n->model, WmClientRect(w), w->active, n->status, UiButton, ksnprintf);
 }
 
+bool NotepadIsWindow(const WND *w)
+{
+    return w && w->app == APP_NOTEPAD && w->on_paint == np_paint && w->user;
+}
+
+bool NotepadDescribePaint(const WND *w, uint64_t generation, void *dst, size_t capacity, size_t *written)
+{
+    if (!NotepadIsWindow(w)) return false;
+    const Notepad *n = w->user;
+    return NotepadMakePaintSnapshot(&n->model, WmClientRect(w), w->active, n->status,
+                                    generation, dst, capacity, written);
+}
+
 static void np_close(WND *w)
 {
     Notepad *n = w->user;
@@ -237,7 +250,7 @@ void NotepadOpen(RamNode *file)
     Notepad *n = kzalloc(sizeof(Notepad));
     if (!n) return;
     n->model.anchor = 0;
-    n->model.text = kmalloc(NP_MAX);
+    n->model.text = kmalloc(NOTEPAD_TEXT_MAX);
     if (!n->model.text) { kfree(n); return; }
     if (file && !file->dir) {
         n->file = file;
@@ -246,8 +259,8 @@ void NotepadOpen(RamNode *file)
             RamfsUnref(file); kfree(n->model.text); kfree(n); return;
         }
         n->model.len = file->size;
-        if (n->model.len > NP_MAX) {             /* show the start, never truncate */
-            n->model.len = NP_MAX;
+        if (n->model.len > NOTEPAD_TEXT_MAX) {             /* show the start, never truncate */
+            n->model.len = NOTEPAD_TEXT_MAX;
             n->readonly = true;
             ksnprintf(n->status, sizeof(n->status),
                       "Too large to edit: showing the first 64 KB (read-only)");

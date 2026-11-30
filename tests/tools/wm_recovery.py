@@ -196,6 +196,7 @@ def main():
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('image', type=Path, help='NovaOS image with Ring 3 scenes enabled')
     parser.add_argument('output', type=Path, help='directory for the serial log and QMP captures')
+    parser.add_argument('--virtio-2d', action='store_true', help='use an owned primary VirtIO 2D scanout')
     parser.add_argument('--terminal-in-ring3', action='store_true',
                         help='check the Terminal snapshot path on M4 and later images')
     args = parser.parse_args()
@@ -208,9 +209,10 @@ def main():
     client = output / 'wmrecover.exe'
     subprocess.run(['x86_64-w64-mingw32-gcc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
                     str(source), '-o', str(client), '-luser32', '-lgdi32', '-lshell32'], check=True)
+    device = 'virtio-vga,id=gpu,max_outputs=2' if args.virtio_2d else 'VGA,vgamem_mb=8'
     nova = Nova(str(args.image.resolve()), work=str(output),
                 puts=[(str(client), r'C:\Tests\wmrecover.exe')],
-                vga=('-vga', 'none', '-device', 'VGA,vgamem_mb=8,xres=1920,yres=1080'),
+                vga=('-vga', 'none', '-device', f'{device},xres=1920,yres=1080'),
                 extra_args=('-rtc', 'base=2026-11-30T10:00:00,clock=vm'), boot_timeout=360, net=False)
     nova.uac_auto = False
     try:

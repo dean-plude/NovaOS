@@ -4,17 +4,42 @@
 
 #include "apps.h"
 #include "calendar_view.h"
+#include "calendar_snapshot.h"
 #include "../mm/vmm.h"
 #include "../ke/printf.h"
 #include "../hal/rtc.h"
 #include "../ke/timezone.h"
 
-static void cal_paint(WND *w)
+static CalendarTime local_time(void)
 {
     RtcTime now;
     TzLocalNow(&now);
-    CalendarPaint(w->user, WmClientRect(w),
-                  (CalendarTime){ now.year, now.month, now.day, now.hour, now.minute }, ksnprintf);
+    return (CalendarTime){ now.year, now.month, now.day, now.hour, now.minute };
+}
+
+static void cal_paint(WND *w)
+{
+    CalendarPaint(w->user, WmClientRect(w), local_time(), ksnprintf);
+}
+
+bool CalendarIsWindow(const WND *w)
+{
+    return w && w->app == APP_CALENDAR && w->on_paint == cal_paint && w->user;
+}
+
+bool CalendarDescribePaint(const WND *w, NovaWmCalendarPaint *snapshot)
+{
+    if (!CalendarIsWindow(w)) return false;
+    const CalendarMonth *month = w->user;
+    CalendarTime now = local_time();
+    NovaWmCalendarPaint current = {
+        .view_year = month->year, .view_month = month->month,
+        .local_year = now.year, .local_month = now.month, .local_day = now.day,
+        .local_hour = now.hour, .local_minute = now.minute,
+    };
+    if (!CalendarPaintSnapshotValid(&current)) return false;
+    *snapshot = current;
+    return true;
 }
 
 static void cal_mouse(WND *w, WmMouseMsg msg, int x, int y)

@@ -4,6 +4,7 @@
  */
 
 #include "apps.h"
+#include "calendar_view.h"
 #include "iconset.h"
 #include "../lib/string.h"
 #include "../mm/vmm.h"
@@ -1068,18 +1069,9 @@ void AppDrawIcon(AppId id, int x, int y, int s)
         GdiFillCircle(cx, cy, s * 24 / 100, w);
         GdiFillCircle(cx, cy, s * 10 / 100, GdiLerp(top, bot, 128));
         break; }
-    case APP_CALENDAR: {
-        static const P body[] = { {20,26}, {80,26}, {80,80}, {20,80} }, hdr[] = { {20,42}, {80,42} };
-        static const P r1[] = { {36,18}, {36,32} }, r2[] = { {64,18}, {64,32} };
-        tile(x, y, s, GDI_C(0xFF, 0x7A, 0x6E), GDI_C(0xE0, 0x3C, 0x3C));
-        poly(body, 4, true, x, y, s, w); poly(hdr, 2, false, x, y, s, w);
-        poly(r1, 2, false, x, y, s, w); poly(r2, 2, false, x, y, s, w);
-        if (s >= 36) GdiTextCenter(x, y + s * 61 / 100 - GDI_FONT_H / 2, s, "31", w);
-        else {
-            for (int i = 0; i < 3; i++)
-                GdiFillCircle(x + s * (34 + 16 * i) / 100, y + s * 62 / 100, s > 20 ? 2 : 1, w);
-        }
-        break; }
+    case APP_CALENDAR:
+        CalendarDrawIcon(x, y, s);
+        break;
     case APP_FIREFOX:
     case APP_NETSURF: {
         static const P eq[] = { {18,50}, {82,50} };

@@ -240,6 +240,7 @@ static int nonowner_surface_checks(void)
     return 1;
 }
 
+/* -1 if consent retired the current epoch between proof calls. */
 static int surface_bad_copy_checks(NovaWmCopySurfaceRequest r)
 {
     static const uint32_t sentinel[] = { 0xdeadbeef, 0xdeadbeef, 0xdeadbeef, 0xdeadbeef };
@@ -247,9 +248,10 @@ static int surface_bad_copy_checks(NovaWmCopySurfaceRequest r)
     memcpy(output, sentinel, sizeof(output));
     r.expected.generation ^= UINT64_C(0x8000000000000000);
     if (!r.expected.generation) r.expected.generation = 1;
-    if (copy_surface(&r, output, sizeof(output)) != ST_INVALID_DEVICE_STATE ||
-        memcmp(output, sentinel, sizeof(output)))
-        return 0;
+    LONG status = copy_surface(&r, output, sizeof(output));
+    if (memcmp(output, sentinel, sizeof(output))) return 0;
+    if (status == ST_ACCESS_DENIED) return -1;
+    if (status != ST_INVALID_DEVICE_STATE) return 0;
     r.slice.x = UINT32_MAX;
     if (copy_surface(&r, output, sizeof(output)) != ST_INVALID_PARAMETER ||
         memcmp(output, sentinel, sizeof(output)))
@@ -263,6 +265,7 @@ static int surface_step(uint64_t epoch, uint32_t session)
     static NovaWmCopySurfaceRequest accepted;
     static int retired_checked;
     if (retired_checked) return 1;
+    if (accepted.header.epoch != epoch) accepted = (NovaWmCopySurfaceRequest){0};
 
     NovaWmSurfaceList list;
     NovaWmRequest request = surface_list_request(epoch);
@@ -305,7 +308,8 @@ static int surface_step(uint64_t epoch, uint32_t session)
         if (status == ST_INVALID_DEVICE_STATE) continue;    /* changed after LIST */
         if (status) return 0;
         if (!(pixels[0] | pixels[1] | pixels[2] | pixels[3])) continue;
-        if (!surface_bad_copy_checks(r)) return 0;
+        int checked = surface_bad_copy_checks(r);
+        if (checked <= 0) return checked < 0;
         accepted = r;
         printf("nova-wm: copied Win32 bitmap %u generation %llu sample %08x %08x %08x %08x\n",
                r.expected.id, (unsigned long long)r.expected.generation,
@@ -524,12 +528,27 @@ int main(void)
         request.wait_ms = NovaWmSceneEnabled() ? 50 : NOVA_WM_WAIT_MAX_MS;
         request.sequence = 0;
         status = ctl(&request, &reply);
+        if (status == ST_DEVICE_NOT_READY) continue;   /* consent WAIT expired without any reply */
         if (status == ST_TIMEOUT) {
             NovaWmSceneStep(request.epoch, session);
             continue;
         }
         if (status || reply.size != sizeof(reply) || reply.version != NOVA_WM_PROTOCOL_VERSION ||
-            reply.epoch != request.epoch || reply.session != session || !reply.sequence || reply.reserved) return 1;
+            reply.session != session || !reply.sequence || reply.reserved) return 1;
+        if (reply.event == NOVA_WM_EVENT_CONSENT_REJOIN) {
+            if (!reply.epoch || reply.epoch == request.epoch || reply.sequence != reply.epoch) return 1;
+            NovaWmRequest ack = request;
+            ack.operation = NOVA_WM_ACK;
+            ack.wait_ms = 0;
+            ack.epoch = reply.epoch;
+            ack.sequence = reply.sequence;
+            status = ctl(&ack, NULL);
+            if (status == ST_ACCESS_DENIED) continue;   /* another prompt opened before this ACK */
+            if (status) return 1;
+            request.epoch = ack.epoch;
+            continue;
+        }
+        if (reply.epoch != request.epoch) return 1;
         if (reply.event == NOVA_WM_EVENT_GEOMETRY_PENDING) {
             if (!geometry_step(&reply)) return 1;
             NovaWmSceneStep(request.epoch, session);
@@ -564,7 +583,9 @@ int main(void)
         request.operation = NOVA_WM_ACK;
         request.wait_ms = 0;
         request.sequence = reply.sequence;
-        if (ctl(&request, NULL)) return 1;
+        status = ctl(&request, NULL);
+        if (status == ST_ACCESS_DENIED) continue;   /* consent retired this heartbeat */
+        if (status) return 1;
         NovaWmSceneStep(request.epoch, session);
         if (!surface_step(request.epoch, session)) {
             puts("nova-wm: client surface test failed");

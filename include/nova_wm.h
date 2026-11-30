@@ -57,6 +57,7 @@ enum {
     NOVA_WM_EVENT_SCENE_ACK = 5,
     NOVA_WM_EVENT_SCENE_FRAMES = 6,
     NOVA_WM_EVENT_SURFACE_LIST = 4,
+    NOVA_WM_EVENT_CONSENT_REJOIN = 20,
 };
 
 typedef struct NovaWmRequest {

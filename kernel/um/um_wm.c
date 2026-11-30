@@ -10,6 +10,7 @@
 #include "../../include/nova_wm_modal.h"
 #include "../../include/nova_wm_scene_frames.h"
 #include "um_wm_target.h"
+#include "wm_consent_role.h"
 #include "../ke/printf.h"
 #include "../ke/probe.h"
 #include "../ke/smp.h"
@@ -56,6 +57,8 @@ static UINT64 g_epoch, g_sequence, g_pending;
 static UINT64 g_deadline, g_ping_at, g_retry_at;
 static UINT32 g_session;
 static bool g_launching, g_registered, g_delivered, g_revoked;
+static bool g_warmed;
+static WmConsentRole g_consent_role;
 
 #ifdef NOVA_WM_DISPLAY_TEST
 #define WM_DISPLAY_LEFT 64
@@ -227,7 +230,8 @@ static void queue_ping(UINT64 now)
 
 bool UmWmRoleCanLaunch(UINT32 session)
 {
-    return g_launching && !g_owner && session == g_session && session == um_session_rid();
+    return g_launching && !g_owner && !LogonActive() && !ConsentActive() &&
+           session == g_session && session == um_session_rid();
 }
 
 void UmWmRoleLaunchFinished(UmProcess *p)
@@ -250,6 +254,8 @@ void UmWmRoleProcessGone(UmProcess *p)
     UmWmDisplayReset();
     g_owner = NULL;
     g_registered = g_delivered = g_revoked = false;
+    g_warmed = false;
+    g_consent_role = (WmConsentRole){0};
     g_pending = 0;
     g_retry_at = sched_ticks() + WM_RESTART_TICKS;
     waitq_wake(&g_events);
@@ -264,23 +270,42 @@ void UmWmRolePoll(bool available)
     g_session = session && um_session_signed_in(session) ? session : 0;
 
     UINT64 now = sched_ticks();
+    bool consent = ConsentActive();
     if (g_owner) {
         if (g_revoked) return;
-        if (g_owner->exited || g_owner->kill_pending || g_owner->session != g_session || now >= g_deadline) {
+        bool unavailable = g_owner->session != g_session ||
+                           (consent && !g_consent_role.retired_epoch && (!g_warmed || !g_registered));
+        if (g_owner->exited || g_owner->kill_pending || unavailable ||
+            (!g_consent_role.parked && now >= g_deadline)) {
             g_revoked = true;
             UmWmDisplayReset();
             waitq_wake(&g_events);
             if (!g_owner->exited && !g_owner->kill_pending) {
                 kprintf("[WM ROLE] revoking PID %u (%s)\n", g_owner->pid,
-                        g_owner->session != g_session ? "session unavailable" : "control timeout");
+                        unavailable ? "session unavailable" : "control timeout");
                 UmKill(g_owner, 1);
             }
+        } else if (consent) {
+            if (!g_consent_role.parked) {
+                WmConsentRolePark(&g_consent_role, g_epoch);
+                g_registered = g_delivered = false;
+                g_pending = 0;
+                if (++g_epoch == 0) ++g_epoch;
+                UmWmDisplayReset();
+                waitq_wake(&g_events);
+                kprintf("[WM ROLE] parked PID %u epoch %llu for consent\n", g_owner->pid,
+                        (unsigned long long)g_consent_role.retired_epoch);
+            }
+        } else if (g_consent_role.parked) {
+            g_consent_role.parked = false;
+            g_deadline = now + WM_WATCHDOG_TICKS;
+            waitq_wake(&g_events);
         } else if (g_registered && !g_pending && now >= g_ping_at) {
             queue_ping(now);
         }
         return;
     }
-    if (!g_session || g_launching || now < g_retry_at) return;
+    if (!g_session || consent || g_launching || now < g_retry_at) return;
     g_launching = true;
     if (!UmSpawnWmRole(g_session)) UmWmRoleLaunchFinished(NULL);
 #endif
@@ -433,17 +458,22 @@ static size_t explorer_icon_bytes(UINT32 scale)
     return side * side * sizeof(UINT32);
 }
 
-static bool wm_is_owner(const UmProcess *p)
+static bool wm_peer_identity(const UmProcess *p)
 {
-    return g_owner == p && !g_revoked && !p->exited && !p->kill_pending &&
+    return g_owner == p && !g_revoked && !p->exited && !p->kill_pending && !LogonActive() &&
            p->session == g_session && p->session == um_session_rid();
 }
 
 #ifdef NOVA_WM_SCENE_TEST
+static bool wm_is_owner(const UmProcess *p)
+{
+    return wm_peer_identity(p) && !g_consent_role.retired_epoch && !ConsentActive();
+}
+
 UINT64 UmWmGeometryRoleEpoch(UINT32 session)
 {
     if (!g_owner || !wm_is_owner(g_owner) || !g_registered || session != g_session ||
-        !g_scene_active || LogonActive() || ConsentActive())
+        !g_scene_active)
         return 0;
     return g_epoch;
 }
@@ -1414,8 +1444,7 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
 {
     NovaWmSceneGrant grant, live;
     DesktopLockAlone();
-    bool allowed = wm_is_owner(p) && g_registered && r->header.epoch == g_epoch &&
-                   !LogonActive() && !ConsentActive();
+    bool allowed = wm_is_owner(p) && g_registered && r->header.epoch == g_epoch;
     bool current = allowed && !scene_query(&grant) && scene_frame_matches(&grant, r);
     DesktopUnlockAlone();
     if (!allowed) return ST_ACCESS_DENIED;
@@ -1427,7 +1456,7 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
 
     DesktopLockAlone();
     UINT64 status = ST_RETRY;
-    if (!wm_is_owner(p) || !g_registered || r->header.epoch != g_epoch || LogonActive() || ConsentActive())
+    if (!wm_is_owner(p) || !g_registered || r->header.epoch != g_epoch)
         status = ST_ACCESS_DENIED;
     else if (!scene_query(&live) && live.flags == grant.flags &&
              scene_frame_matches(&live, r) && scene_overlays_match(&live, r->flags)) {
@@ -1463,6 +1492,7 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
                         p->pid, (unsigned long long)grant.generation,
                         live.mode.width, live.mode.height, live.mode.scale);
             g_scene_active = true;
+            g_warmed = true;
             g_scene_background = grant.background;
             g_scene_background_flags = grant.flags;
             g_scene_sequence = r->header.sequence;
@@ -1811,12 +1841,29 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
     for (;;) {
         UINT32 wake = waitq_gen(&g_events);
         DesktopLockAlone();
-        if (!wm_is_owner(p)) {
+        if (!wm_peer_identity(p)) {
             DesktopUnlockAlone();
             return ST_ACCESS_DENIED;
         }
+        WmConsentAccess access = WmConsentRoleAccess(&g_consent_role, ConsentActive(), g_epoch, &q);
         UINT64 status = 0;
-        if (q.operation == NOVA_WM_REGISTER) {
+        if (access == WM_CONSENT_DENY) {
+            status = ST_ACCESS_DENIED;
+        } else if (access == WM_CONSENT_PARK) {
+            status = ST_TIMEOUT;
+        } else if (access == WM_CONSENT_CHALLENGE) {
+            if (copy_reply(reply, NOVA_WM_EVENT_CONSENT_REJOIN, g_epoch))
+                g_consent_role.challenge_delivered = true;
+            else
+                status = UM_STATUS_ACCESS_VIOLATION;
+        } else if (access == WM_CONSENT_ACCEPT) {
+            g_consent_role = (WmConsentRole){0};
+            g_registered = true;
+            g_sequence = 0;
+            queue_ping(sched_ticks());
+            kprintf("[WM ROLE] rejoined PID %u session %u epoch %llu after consent\n",
+                    p->pid, p->session, (unsigned long long)g_epoch);
+        } else if (q.operation == NOVA_WM_REGISTER) {
             if (g_registered) status = ST_INVALID_DEVICE_STATE;
             else if (!copy_reply(reply, NOVA_WM_EVENT_NONE, 0)) status = UM_STATUS_ACCESS_VIOLATION;
             else {
@@ -1935,7 +1982,7 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
 
         if (status != ST_TIMEOUT) return status;
         UINT64 now = sched_ticks();
-        if (now >= until) return ST_TIMEOUT;
+        if (now >= until) return access == WM_CONSENT_PARK ? ST_DEVICE_NOT_READY : ST_TIMEOUT;
         if (um_stopping()) return ST_ACCESS_DENIED;
         waitq_wait(&g_events, wake, until - now);
     }

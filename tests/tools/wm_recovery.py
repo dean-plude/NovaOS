@@ -159,17 +159,22 @@ def replay(nova, dest, terminal_in_ring3):
     nova.qmp.key('f9')
     wait(r'\[UAC\] Consent prompt for [^\n]*wmrecover\.exe', mark)
     scene_released(mark, generation)
-    wait(rf'\[WM ROLE\] revoking PID {replacement} \(session unavailable\)', mark)
+    wait(rf'\[WM ROLE\] parked PID {replacement} epoch {new_epoch} for consent', mark)
     screenshot('uac-protected', NEW_MODE, [((722, 273, 730, 281), (43, 43, 43))])
     assert not re.search(CLAIM, log()[mark:]), 'Ring 3 claimed while UAC was active'
+    assert not re.search(rf'\[WM ROLE\] released PID {replacement}\b', log()[mark:])
     with Image.open(dest / 'uac-protected.png') as shot:
         assert not rgb_box(shot.convert('RGB'), CLIENT_BOX, CLIENT_RGB)
-    print('PASS UAC: released scene and role, exact protected dialog surface', flush=True)
+    print('PASS UAC: revoked scene, parked role, exact protected dialog surface', flush=True)
 
     mark = len(log())
     nova.qmp.key('alt', 'n')
     wait(r'\[UAC\] [^\n]*wmrecover[^\n]*: refused', mark)
-    owner, generation = pending_scene(mark, NEW_MODE, 'after-uac', previous_generation=generation)
+    rejoined, after = wait(rf'\[WM ROLE\] rejoined PID {replacement} session {session} epoch (\d+) after consent', mark)
+    resumed_epoch = int(rejoined[1])
+    assert resumed_epoch > new_epoch, rejoined.group()
+    wait(rf'\[WM ROLE\] control acknowledged epoch {resumed_epoch} sequence 1\b', after)
+    owner, generation = pending_scene(mark, NEW_MODE, 'after-uac', replacement, generation)
 
     mark = len(log())
     nova.qmp.key('meta_l', 'l')

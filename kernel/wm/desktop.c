@@ -2793,8 +2793,7 @@ void DesktopRun(void *arg)
         DesktopLockAlone();
         LogonPoll();
         ConsentPoll();                          /* (a program asking to run as administrator) */
-        UmWmRolePoll(!SetupIsLive() && !RecoverySafeMode() && !LogonActive() && !ConsentActive() &&
-                     !UmScanoutProtecting());
+        UmWmRolePoll(!SetupIsLive() && !RecoverySafeMode() && !LogonActive() && !UmScanoutProtecting());
         WmGeometryMaintain();
         if (services && LogonTakeFirstSignIn()) {
             signed_in = true;

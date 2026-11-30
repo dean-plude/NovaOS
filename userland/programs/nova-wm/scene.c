@@ -55,6 +55,8 @@ static struct {
     UINT8 explorer_slots[NOVA_WM_EXPLORER_MAX_ROWS];
     UINT8 *background, *image;
     size_t bytes;
+    UINT32 *wallpaper_pixels;
+    size_t wallpaper_capacity;
     UINT64 cached, cached_generation, backdrop_generation, sequence;
     UINT64 presented_generation, tray_generation, dock_generation, start_generation;
     UINT64 terminal_generation, switcher_generation, home_generation, explorer_generation, settings_generation;
@@ -116,8 +118,17 @@ static long paint_backdrop(const NovaWmSceneGrant *grant)
         return ST_NOT_SUPPORTED;
 
     size_t bytes = backdrop.wallpaper.image.bytes;
-    UINT32 *pixels = bytes ? malloc(bytes) : NULL;
-    if (bytes && !pixels) return ST_NO_MEMORY;
+    if (!bytes) {
+        free(scene.wallpaper_pixels);
+        scene.wallpaper_pixels = NULL;
+        scene.wallpaper_capacity = 0;
+    } else if (bytes > scene.wallpaper_capacity) {
+        UINT32 *pixels = realloc(scene.wallpaper_pixels, bytes);
+        if (!pixels) return ST_NO_MEMORY;
+        scene.wallpaper_pixels = pixels;
+        scene.wallpaper_capacity = bytes;
+    }
+    UINT32 *pixels = scene.wallpaper_pixels;
     r.header.operation = NOVA_WM_SCENE_WALLPAPER_PIXELS;
     for (size_t offset = 0; offset < bytes; offset += r.bytes) {
         size_t left = bytes - offset;
@@ -149,7 +160,6 @@ static long paint_backdrop(const NovaWmSceneGrant *grant)
             }
         }
     }
-    free(pixels);
     if (status) return status;
 
     r = read_request(grant, NOVA_WM_SCENE_WORKSPACE);

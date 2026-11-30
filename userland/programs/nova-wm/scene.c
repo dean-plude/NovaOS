@@ -974,12 +974,12 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         !valid_reply(&scene.frames.header, NOVA_WM_EVENT_SCENE_FRAMES, list_bytes, epoch, session))
         return;
 
-    const NovaWmSceneRect *preview = &scene.frames.snap_preview;
-    bool snap_preview = preview->w > 0 && preview->h > 0;
-    if (snap_preview && ((int64_t)preview->x * m->scale < m->x ||
-        (int64_t)preview->y * m->scale < m->y ||
-        ((int64_t)preview->x + preview->w) * m->scale > (int64_t)m->x + m->width ||
-        ((int64_t)preview->y + preview->h) * m->scale > (int64_t)m->y + m->height)) {
+    const NovaWmSceneRect *snap_rect = &scene.frames.snap_preview;
+    bool snap_preview = snap_rect->w > 0 && snap_rect->h > 0;
+    if (snap_preview && ((int64_t)snap_rect->x * m->scale < m->x ||
+        (int64_t)snap_rect->y * m->scale < m->y ||
+        ((int64_t)snap_rect->x + snap_rect->w) * m->scale > (int64_t)m->x + m->width ||
+        ((int64_t)snap_rect->y + snap_rect->h) * m->scale > (int64_t)m->y + m->height)) {
         scene_recover(&grant, ST_NOT_SUPPORTED);
         return;
     }
@@ -1018,7 +1018,7 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
             return;
         }
     }
-    if (snap_preview) WmDrawSnapPreview(RECT(preview->x, preview->y, preview->w, preview->h));
+    if (snap_preview) WmDrawSnapPreview(RECT(snap_rect->x, snap_rect->y, snap_rect->w, snap_rect->h));
     if (partial && GdiBoundsSpoiled()) {
         change_render_state(&grant, NOVA_WM_SCENE_REDRAW);
         return;

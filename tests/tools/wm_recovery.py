@@ -27,6 +27,7 @@ CLAIM = r'\[WM SCENE\] Ring 3 presenter PID (\d+) generation (\d+) (\d+)x(\d+) s
 RELEASE = r'\[WM SCENE\] released generation (\d+)'
 SCENE_EVENT = re.compile(f'{CLAIM}|{RELEASE}')
 REGISTER = r'\[WM ROLE\] registered PID (\d+) session (\d+) epoch (\d+)'
+TERMINAL = r'nova-wm: painted Terminal in Ring 3, 1 windows, \d+ viewport bytes, scene \d+'
 COMPOSE = r'nova-wm: composed 1 Win32 windows, (?:full|partial), scene \d+'
 CLIENT_RGB = (17, 201, 113)
 CLIENT_BOX = (248, 226, 264, 242)
@@ -34,7 +35,7 @@ BOOT_MODE = (1920, 1080)
 NEW_MODE = (1024, 768)
 
 
-def replay(nova, dest):
+def replay(nova, dest, terminal_in_ring3):
     serial = dest / 'serial.log'
 
     def log():
@@ -100,15 +101,18 @@ def replay(nova, dest):
         nova.qmp.key('meta_l')
         time.sleep(1)
         nova.qmp.type('terminal\n')
-        wait(RELEASE, start)
+        wait(TERMINAL if terminal_in_ring3 else RELEASE, start)
         time.sleep(2)
         run('serial on', 'Terminal output is copied')
         run('echo recovery terminal', 'recovery terminal')
         x = mode[0] // 2 + 36
         screenshot(name, mode, [((x, 180, x + 8, 188), (12, 12, 12))])
-        scene_released(start, generation)
-        print(f'PASS {name}: released scene at or after generation {generation}, actual native Terminal background', flush=True)
-
+        if terminal_in_ring3:
+            assert not re.search(RELEASE, log()[start:]), 'presenter released while Terminal was composed'
+            print(f'PASS {name}: Terminal ACK, continuous presenter and exact Terminal background', flush=True)
+        else:
+            scene_released(start, generation)
+            print(f'PASS {name}: released scene at or after generation {generation}, exact Terminal background', flush=True)
 
     registered, _ = wait(REGISTER)
     pid, session, epoch = map(int, registered.groups())
@@ -122,7 +126,11 @@ def replay(nova, dest):
     open_terminal(BOOT_MODE, generation, 'native-terminal')
     mark = len(log())
     nova.qmp.key('alt', 'f4')
-    _, generation = pending_scene(mark, BOOT_MODE, 'after-terminal', pid, generation)
+    if terminal_in_ring3:
+        screenshot('after-terminal', BOOT_MODE, [(CLIENT_BOX, CLIENT_RGB)])
+        assert not re.search(RELEASE, log()[mark:]), 'presenter released when Terminal closed'
+    else:
+        _, generation = pending_scene(mark, BOOT_MODE, 'after-terminal', pid, generation)
 
     mark = len(log())
     nova.qmp.key('f10')
@@ -143,7 +151,8 @@ def replay(nova, dest):
     wait(rf'\[WM ROLE\] control acknowledged epoch {new_epoch} sequence 1\b', after)
     mark = len(log())
     nova.qmp.key('alt', 'f4')
-    _, generation = pending_scene(mark, NEW_MODE, 'after-peer-restart', replacement, generation)
+    scene_start = after if terminal_in_ring3 else mark
+    _, generation = pending_scene(scene_start, NEW_MODE, 'after-peer-restart', replacement, generation)
     print(f'PASS taskkill epoch {epoch} -> {new_epoch}', flush=True)
 
     mark = len(log())
@@ -181,6 +190,8 @@ def main():
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('image', type=Path, help='NovaOS image with Ring 3 scenes enabled')
     parser.add_argument('output', type=Path, help='directory for the serial log and QMP captures')
+    parser.add_argument('--terminal-in-ring3', action='store_true',
+                        help='check the Terminal snapshot path on M4 and later images')
     args = parser.parse_args()
     if not args.image.is_file():
         parser.error(f'image does not exist: {args.image}')
@@ -197,7 +208,7 @@ def main():
                 extra_args=('-rtc', 'base=2026-11-30T10:00:00,clock=vm'), boot_timeout=360, net=False)
     nova.uac_auto = False
     try:
-        replay(nova, output)
+        replay(nova, output, args.terminal_in_ring3)
     except Exception:
         try:
             nova.shot(str(output / 'failure.png'))

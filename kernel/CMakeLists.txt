@@ -503,6 +503,7 @@ add_custom_command(
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_photos.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/photos_view.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/photos_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/photos_chrome.inc"
             "${CMAKE_CURRENT_SOURCE_DIR}/gdi/image_view.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/ui_scroll_view.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/ui_scroll_view.h"

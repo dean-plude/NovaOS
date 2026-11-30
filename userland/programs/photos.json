@@ -1,0 +1,7 @@
+{
+  "gui": true,
+  "system": true,
+  "x86": true,
+  "libs": ["gdiplus"],
+  "sources": ["userland/programs/fileexplorer/directory.c"]
+}

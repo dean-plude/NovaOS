@@ -33,3 +33,6 @@ MsResourceStatus MsResourceFind(const MsResourceFile *, const char *type, MsReso
 MsResourceStatus MsResourceFindNamed(const MsResourceFile *, const char *type, const char *name, MsResource *);
 int MsResourceNameEquals(const uint16_t *name, uint16_t length, const char *ascii);
 MsResourceStatus MsResourceVersion(const MsResourceFile *, uint32_t *version);
+/* A NULL type selects a numeric PE resource type. */
+MsResourceStatus MsResourceFindId(const MsResourceFile *, const char *type, uint32_t type_id,
+                                  uint32_t name_id, MsResource *);

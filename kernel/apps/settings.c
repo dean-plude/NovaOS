@@ -152,30 +152,22 @@ static void recovery_click(Settings *st, int x, int y, int px, int py, int pw)
  * (drag one to move it; click one to choose it), then the chosen one's
  * resolution buttons (chips), modes_dy() below the page's top; set_mouse
  * finds them with the same numbers */
-#define CHIP_W   116
-#define CHIP_H   32
-#define CHIP_GAP 8
+#define CHIP_W   SETTINGS_DISPLAY_CHIP_W
+#define CHIP_H   SETTINGS_DISPLAY_CHIP_H
+#define CHIP_GAP SETTINGS_DISPLAY_CHIP_GAP
 #define ARR_H    150
 #define ARR_DY   26
 #define SNAP     48                  /* logical px: edges this close line up */
 
 static bool multi(void) { return GdiMonitorCount() > 1; }
 
-static int modes_dy(void) { return multi() ? ARR_DY + ARR_H + 16 + 26 + 50 + 26 : 26 + 50 + 50 + 26; }
+static int modes_dy(void) { return multi() ? ARR_DY + ARR_H + 16 + 26 + 50 + 26 : SETTINGS_DISPLAY_MODE_Y; }
 
-static int chip_cols(int w);
 /* The "DPI-aware apps" chips (96 and 192 DPI), on a monitor at scale 2:
  * their top, below the resolution chips (page coordinates) */
 static int dpi_chips_dy(int mon, int w)
 {
-    int cols = chip_cols(w), n = DisplayHeadModeCount(mon);
-    return modes_dy() + ((n + cols - 1) / cols) * (CHIP_H + CHIP_GAP) + 18 + 26;
-}
-
-static int chip_cols(int w)
-{
-    int n = (w + CHIP_GAP) / (CHIP_W + CHIP_GAP);
-    return n < 1 ? 1 : n;
+    return modes_dy() + SettingsDisplayModeHeight(DisplayHeadModeCount(mon), SettingsDisplayColumns(w)) + 26;
 }
 
 static int chosen(Settings *st) { return st->mon >= 0 && st->mon < GdiMonitorCount() ? st->mon : 0; }
@@ -233,42 +225,22 @@ static int page_display(Settings *st, int x, int y, int w)
         int s = GdiScale();
         ksnprintf(res, sizeof(res), "%d x %d", cur.w, cur.h);
         ksnprintf(scale, sizeof(scale), "%d%% (desktop %d x %d)", s * 100, GdiScreenW(), GdiScreenH());
-        GdiTextBold(x, y, "Scale & layout", UI_TEXT);   y += 26;
-        SettingsPaintValueRow(x, y, w, "Display resolution", res);         y += 50;
-        SettingsPaintValueRow(x, y, w, "Scale", scale);
+        SettingsPaintDisplayOverview(x, y, w, res, scale);
     }
 
     GdiTextBold(x, top + modes_dy() - 26, "Resolution", UI_TEXT);
     y = top + modes_dy();
-    int cols = chip_cols(w), n = DisplayHeadModeCount(mon);
+    int cols = SettingsDisplayColumns(w), n = DisplayHeadModeCount(mon);
     for (int i = 0; i < n; i++) {
         DisplayMode m;
         DisplayHeadModeAt(mon, i, &m);
         int cx = x + (i % cols) * (CHIP_W + CHIP_GAP), cy = y + (i / cols) * (CHIP_H + CHIP_GAP);
-        bool on = m.w == cur.w && m.h == cur.h;
-        GdiRoundRect(RECT(cx, cy, CHIP_W, CHIP_H), 6, on ? UI_ACCENT : UI_CARD, GDI_TRANSPARENT);
         ksnprintf(s1, sizeof(s1), "%d x %d", m.w, m.h);
-        GdiTextCenter(cx, cy + 8, CHIP_W, s1, on ? GDI_WHITE : UI_TEXT);
+        SettingsPaintDisplayChip(cx, cy, s1, m.w == cur.w && m.h == cur.h);
     }
-    y += ((n + cols - 1) / cols) * (CHIP_H + CHIP_GAP) + 18;
-
-    if (GdiMonitorScale(mon) >= 2) {                 /* what DPI-aware programs see (user32's dpi.c) */
-        GdiTextBold(x, y, "DPI for DPI-aware apps", UI_TEXT);
-        y = top + dpi_chips_dy(mon, w);
-        for (int i = 0; i < 2; i++) {
-            int cx = x + i * (CHIP_W + CHIP_GAP);
-            bool on = GdiMonitorDpi(mon) == (i ? 192 : 96);
-            GdiRoundRect(RECT(cx, y, CHIP_W, CHIP_H), 6, on ? UI_ACCENT : UI_CARD, GDI_TRANSPARENT);
-            GdiTextCenter(cx, y + 8, CHIP_W, i ? "192 (200%)" : "96 (100%)", on ? GDI_WHITE : UI_TEXT);
-        }
-        y += CHIP_H + CHIP_GAP + 18;
-    }
-
-    GdiTextBold(x, y, "Display adapter", UI_TEXT);   y += 26;
-    SettingsPaintValueRow(x, y, w, "Driver", DisplayDriverName());     y += 50;
-    if (DisplayAdapterName()) { SettingsPaintValueRow(x, y, w, "Adapter", DisplayAdapterName()); y += 50; }
-    SettingsPaintValueRow(x, y, w, "Presentation", DisplayCanFlip() ? "Back buffer, page flipping" : "Back buffer, copied to the screen");
-    return y + 44;
+    y += SettingsDisplayModeHeight(n, cols);
+    int dpi = GdiMonitorScale(mon) >= 2 ? GdiMonitorDpi(mon) : 0;
+    return SettingsPaintDisplayFooter(x, y, w, dpi, DisplayDriverName(), DisplayAdapterName(), DisplayCanFlip());
 }
 
 /* Where a monitor dropped with its top left at (x, y) goes: touching
@@ -1939,7 +1911,7 @@ static void mouse_display(Settings *st, GdiRect c, WmMouseMsg msg, int x, int y,
     }
     if (msg != WM_MOUSE_DOWN) return;
     /* resolution chips, then the DPI chips (layout matches page_display) */
-    int cols = chip_cols(pw);
+    int cols = SettingsDisplayColumns(pw);
     int mon0 = chosen(st), dy = py + dpi_chips_dy(mon0, pw);
     if (GdiMonitorScale(mon0) >= 2 && y >= dy && y < dy + CHIP_H && x >= px &&
         (x - px) % (CHIP_W + CHIP_GAP) < CHIP_W && (x - px) / (CHIP_W + CHIP_GAP) < 2) {
@@ -2234,17 +2206,17 @@ bool SettingsIsWindow(const WND *w)
 
 static bool system_paint_allowed(const WND *w, GdiRect client)
 {
-    if (!SettingsIsWindow(w) || w->popup || w->owner || w->disabled || !SettingsSystemClientFits(client))
+    if (!SettingsIsWindow(w) || w->popup || w->owner || w->disabled || !SettingsClientPaintFits(client))
         return false;
     const Settings *st = w->user;
     return st->page == SETTINGS_SYSTEM && !st->rec_ask && !st->rec_note[0] && !st->check;
 }
 
-static int describe_system_scroll(UiScroll *bar, GdiRect c, const SettingsFrame *f, NovaWmScrollPaint *out)
+static int describe_page_scroll(UiScroll *bar, GdiRect c, const SettingsFrame *f, int body_height, NovaWmScrollPaint *out)
 {
     UiScrollSet(bar, bar->max, f->view.h);
     int pos = bar->pos;
-    int height = f->py - f->view.y + SETTINGS_SYSTEM_BODY_H + 24;
+    int height = f->py - f->view.y + body_height + 24;
     UiScrollSet(bar, height, f->view.h);
     UiScrollDescribe(bar, RECT(c.w - UI_SB_W, f->view.y, UI_SB_W, f->view.h), out);
     return pos;
@@ -2262,7 +2234,7 @@ bool SettingsDescribeSystemPaint(const WND *w, uint64_t generation, uint32_t sca
     UiScroll nav = st->nb, content = st->sb;
     *out = (NovaWmSettingsSystemPaint){ .generation = generation, .width = c.w, .height = c.h, .scale = scale };
     describe_navigation(st, c, &f, &nav, &out->navigation);
-    out->content_pos = describe_system_scroll(&content, c, &f, &out->content_bar);
+    out->content_pos = describe_page_scroll(&content, c, &f, SETTINGS_SYSTEM_BODY_H, &out->content_bar);
     describe_system_info(&out->system);
     return true;
 }
@@ -2275,7 +2247,85 @@ bool SettingsCommitSystemPaint(WND *w)
     Settings *st = w->user;
     SettingsFrame f = SettingsFrameOf(c);
     describe_navigation(st, c, &f, &st->nb, NULL);
-    int pos = describe_system_scroll(&st->sb, c, &f, NULL);
+    int pos = describe_page_scroll(&st->sb, c, &f, SETTINGS_SYSTEM_BODY_H, NULL);
+    if (st->sb.pos != pos) WmInvalidate();
+    return true;
+}
+
+_Static_assert(DISPLAY_MAX_MODES <= NOVA_WM_SETTINGS_DISPLAY_MAX_MODES, "Settings display mode capacity");
+
+static bool display_paint_allowed(const WND *w, GdiRect client)
+{
+    if (!SettingsIsWindow(w) || w->popup || w->owner || w->disabled || !SettingsClientPaintFits(client))
+        return false;
+    const Settings *st = w->user;
+    return st->page == SETTINGS_DISPLAY && !st->check && !st->drag &&
+           GdiMonitorCount() == 1 && DisplayHeadCount() == 1 && GdiMonitorScale(0) == GdiScale();
+}
+
+static bool describe_display(NovaWmSettingsDisplayInfo *out)
+{
+    int count = DisplayHeadModeCount(0);
+    const char *driver = DisplayDriverName(), *adapter = DisplayAdapterName();
+    if (count < 0 || count > NOVA_WM_SETTINGS_DISPLAY_MAX_MODES || !driver ||
+        strlen(driver) >= sizeof(out->driver) || (adapter && strlen(adapter) >= sizeof(out->adapter)))
+        return false;
+
+    int scale = GdiScale();
+    DisplayMode current = DisplayHeadMode(0);
+    memset(out, 0, sizeof(*out));
+    out->mode_count = (uint32_t)count;
+    out->dpi = scale == 2 ? (uint32_t)GdiMonitorDpi(0) : 0;
+    if (scale == 2 && out->dpi != 96 && out->dpi != 192) return false;
+    out->flags = DisplayCanFlip() ? NOVA_WM_SETTINGS_DISPLAY_PAGE_FLIP : 0;
+    strcpy(out->driver, driver);
+    if (adapter) {
+        out->flags |= NOVA_WM_SETTINGS_DISPLAY_ADAPTER;
+        strcpy(out->adapter, adapter);
+    }
+    ksnprintf(out->resolution, sizeof(out->resolution), "%d x %d", current.w, current.h);
+    ksnprintf(out->scale, sizeof(out->scale), "%d%% (desktop %d x %d)", scale * 100, GdiScreenW(), GdiScreenH());
+    for (int i = 0; i < count; i++) {
+        DisplayMode mode;
+        if (!DisplayHeadModeAt(0, i, &mode)) return false;
+        NovaWmSettingsResolution *chip = &out->modes[i];
+        chip->active = mode.w == current.w && mode.h == current.h;
+        ksnprintf(chip->text, sizeof(chip->text), "%d x %d", mode.w, mode.h);
+    }
+    return true;
+}
+
+bool SettingsDescribeDisplayPaint(const WND *w, uint64_t generation, uint32_t scale, NovaWmSettingsDisplayPaint *out)
+{
+    if (!w || !generation || !out || (scale != 1 && scale != 2) || scale != (uint32_t)GdiScale())
+        return false;
+    GdiRect c = WmClientRect(w);
+    if (!display_paint_allowed(w, c)) return false;
+    const Settings *st = w->user;
+    SettingsFrame f = SettingsFrameOf(c);
+    UiScroll nav = st->nb, content = st->sb;
+    memset(out, 0, sizeof(*out));
+    if (!describe_display(&out->display)) return false;
+    out->generation = generation;
+    out->width = c.w;
+    out->height = c.h;
+    out->scale = scale;
+    describe_navigation(st, c, &f, &nav, &out->navigation);
+    int height = SettingsDisplayBodyHeight(&out->display, f.pw);
+    out->content_pos = describe_page_scroll(&content, c, &f, height, &out->content_bar);
+    return true;
+}
+
+bool SettingsCommitDisplayPaint(WND *w)
+{
+    if (!w) return false;
+    GdiRect c = WmClientRect(w);
+    NovaWmSettingsDisplayInfo display;
+    if (!display_paint_allowed(w, c) || !describe_display(&display)) return false;
+    Settings *st = w->user;
+    SettingsFrame f = SettingsFrameOf(c);
+    describe_navigation(st, c, &f, &st->nb, NULL);
+    int pos = describe_page_scroll(&st->sb, c, &f, SettingsDisplayBodyHeight(&display, f.pw), NULL);
     if (st->sb.pos != pos) WmInvalidate();
     return true;
 }

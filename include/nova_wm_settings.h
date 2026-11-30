@@ -1,4 +1,4 @@
-/* Private stock Settings System/Home paint state for one compositor scene. */
+/* Private stock Settings paint state for one compositor scene. */
 #pragma once
 
 #include <stddef.h>
@@ -32,6 +32,38 @@ typedef struct NovaWmSettingsSystemPaint {
     NovaWmSettingsNavigation navigation;
     NovaWmSettingsSystemInfo system;
 } NovaWmSettingsSystemPaint;
+
+#define NOVA_WM_SETTINGS_DISPLAY_MAX_MODES 32
+
+enum {
+    NOVA_WM_SETTINGS_DISPLAY_ADAPTER = 1u << 0,
+    NOVA_WM_SETTINGS_DISPLAY_PAGE_FLIP = 1u << 1,
+};
+
+typedef struct NovaWmSettingsResolution {
+    uint32_t active;
+    char text[32];
+} NovaWmSettingsResolution;
+
+typedef struct NovaWmSettingsDisplayInfo {
+    uint32_t mode_count, dpi, flags, reserved;   /* dpi is 0 when there are no DPI chips */
+    char resolution[96], scale[48], driver[64], adapter[96];
+    NovaWmSettingsResolution modes[NOVA_WM_SETTINGS_DISPLAY_MAX_MODES];
+} NovaWmSettingsDisplayInfo;
+
+typedef struct NovaWmSettingsDisplayPaint {
+    uint64_t generation;
+    int32_t width, height;
+    uint32_t scale;
+    int32_t content_pos;
+    NovaWmScrollPaint content_bar;
+    NovaWmSettingsNavigation navigation;
+    NovaWmSettingsDisplayInfo display;
+} NovaWmSettingsDisplayPaint;
+
+_Static_assert(sizeof(NovaWmSettingsResolution) == 36, "WM Settings resolution ABI");
+_Static_assert(offsetof(NovaWmSettingsDisplayPaint, display) == 776, "WM Settings Display layout");
+_Static_assert(sizeof(NovaWmSettingsDisplayPaint) == 2248, "WM Settings Display ABI");
 
 _Static_assert(sizeof(NovaWmSettingsNavRow) == 40, "WM Settings nav row ABI");
 _Static_assert(sizeof(NovaWmSettingsNavigation) == 716, "WM Settings navigation ABI");

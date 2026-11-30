@@ -1,4 +1,4 @@
-/* Kernel-side stock Settings System/Home capture and accepted paint state. */
+/* Kernel-side stock Settings capture and accepted paint state. */
 #pragma once
 
 #include <stdbool.h>
@@ -13,3 +13,9 @@ bool SettingsIsWindow(const struct WND *window);
 bool SettingsDescribeSystemPaint(const struct WND *window, uint64_t generation, uint32_t scale,
                                  NovaWmSettingsSystemPaint *out);
 bool SettingsCommitSystemPaint(struct WND *window);
+
+/* Ordinary single-head Display is sealed as a complete page. Its hardware
+ * modes and labels are all stable observations to revalidate before ACK. */
+bool SettingsDescribeDisplayPaint(const struct WND *window, uint64_t generation, uint32_t scale,
+                                  NovaWmSettingsDisplayPaint *out);
+bool SettingsCommitDisplayPaint(struct WND *window);

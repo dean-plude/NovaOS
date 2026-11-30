@@ -1,4 +1,4 @@
-/* Shared Settings geometry and stock System/Home paint. */
+/* Shared Settings geometry and stock page paint. */
 #pragma once
 
 #include "../gdi/gdi.h"
@@ -11,6 +11,11 @@
 #define SETTINGS_HEAD_H     72
 #define SETTINGS_FIND_Y     58
 #define SETTINGS_FIND_H     32
+
+#define SETTINGS_DISPLAY_CHIP_W 116
+#define SETTINGS_DISPLAY_CHIP_H 32
+#define SETTINGS_DISPLAY_CHIP_GAP 8
+#define SETTINGS_DISPLAY_MODE_Y (26 + 50 + 50 + 26)
 
 #define SETTINGS_REC_DY 324
 #define SETTINGS_REC_BTN_W 120
@@ -36,10 +41,21 @@ static inline int SettingsNavTop(const SettingsFrame *f)
     return f->slim ? 12 : SETTINGS_FIND_Y + SETTINGS_FIND_H + 14;
 }
 
-static inline bool SettingsSystemClientFits(GdiRect c)
+static inline bool SettingsClientPaintFits(GdiRect c)
 {
     return c.x >= -32768 && c.x <= 32768 && c.y >= -32768 && c.y <= 32768 &&
            c.w >= 220 && c.w <= 32768 && c.h > SETTINGS_FIND_Y + SETTINGS_FIND_H + 14 && c.h <= 32768;
+}
+
+static inline int SettingsDisplayColumns(int width)
+{
+    int n = (width + SETTINGS_DISPLAY_CHIP_GAP) / (SETTINGS_DISPLAY_CHIP_W + SETTINGS_DISPLAY_CHIP_GAP);
+    return n < 1 ? 1 : n;
+}
+
+static inline int SettingsDisplayModeHeight(int count, int columns)
+{
+    return ((count + columns - 1) / columns) * (SETTINGS_DISPLAY_CHIP_H + SETTINGS_DISPLAY_CHIP_GAP) + 18;
 }
 
 static inline GdiRect r_rec_reset(int x, int y, int w)
@@ -62,3 +78,9 @@ void SettingsPaintSystemInfo(const NovaWmSettingsSystemInfo *info, int x, int y,
 int SettingsPaintRecovery(int x, int y, int w, bool confirm, const char *note);
 void SettingsPaintSidebar(const NovaWmSettingsNavigation *nav, GdiRect client, const SettingsFrame *frame);
 bool SettingsPaintSystemSnapshot(const NovaWmSettingsSystemPaint *snapshot, uint64_t generation, GdiRect client);
+
+void SettingsPaintDisplayOverview(int x, int y, int w, const char *resolution, const char *scale);
+void SettingsPaintDisplayChip(int x, int y, const char *text, bool active);
+int SettingsPaintDisplayFooter(int x, int y, int w, int dpi, const char *driver, const char *adapter, bool flip);
+int SettingsDisplayBodyHeight(const NovaWmSettingsDisplayInfo *display, int width);
+bool SettingsPaintDisplaySnapshot(const NovaWmSettingsDisplayPaint *snapshot, uint64_t generation, GdiRect client);

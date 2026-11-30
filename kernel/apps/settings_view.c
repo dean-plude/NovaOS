@@ -1,4 +1,4 @@
-/* Draw-only Settings navigation and stock System/Home page. */
+/* Draw-only Settings navigation and stock pages. */
 #include "settings_view.h"
 #include "icon_view.h"
 #include "ui_button.h"
@@ -9,6 +9,53 @@ void SettingsPaintValueRow(int x, int y, int w, const char *label, const char *v
     GdiRoundRect(RECT(x, y, w, 44), 6, UI_CARD, GDI_TRANSPARENT);
     GdiTextT(x + 16, y + 14, label, UI_TEXT);
     GdiTextT(x + w - 16 - GdiTextW(value), y + 14, value, UI_TEXT2);
+}
+
+void SettingsPaintDisplayOverview(int x, int y, int w, const char *resolution, const char *scale)
+{
+    GdiTextBold(x, y, "Scale & layout", UI_TEXT);
+    SettingsPaintValueRow(x, y + 26, w, "Display resolution", resolution);
+    SettingsPaintValueRow(x, y + 76, w, "Scale", scale);
+}
+
+void SettingsPaintDisplayChip(int x, int y, const char *text, bool active)
+{
+    GdiRoundRect(RECT(x, y, SETTINGS_DISPLAY_CHIP_W, SETTINGS_DISPLAY_CHIP_H), 6,
+                 active ? UI_ACCENT : UI_CARD, GDI_TRANSPARENT);
+    GdiTextCenter(x, y + 8, SETTINGS_DISPLAY_CHIP_W, text, active ? GDI_WHITE : UI_TEXT);
+}
+
+static int dpi_height(void)
+{
+    return 26 + SETTINGS_DISPLAY_CHIP_H + SETTINGS_DISPLAY_CHIP_GAP + 18;
+}
+
+int SettingsPaintDisplayFooter(int x, int y, int w, int dpi, const char *driver, const char *adapter, bool flip)
+{
+    if (dpi) {
+        GdiTextBold(x, y, "DPI for DPI-aware apps", UI_TEXT);
+        int next = x + SETTINGS_DISPLAY_CHIP_W + SETTINGS_DISPLAY_CHIP_GAP;
+        SettingsPaintDisplayChip(x, y + 26, "96 (100%)", dpi == 96);
+        SettingsPaintDisplayChip(next, y + 26, "192 (200%)", dpi == 192);
+        y += dpi_height();
+    }
+    GdiTextBold(x, y, "Display adapter", UI_TEXT);
+    y += 26;
+    SettingsPaintValueRow(x, y, w, "Driver", driver);
+    y += 50;
+    if (adapter) {
+        SettingsPaintValueRow(x, y, w, "Adapter", adapter);
+        y += 50;
+    }
+    SettingsPaintValueRow(x, y, w, "Presentation", flip ? "Back buffer, page flipping" : "Back buffer, copied to the screen");
+    return y + 44;
+}
+
+int SettingsDisplayBodyHeight(const NovaWmSettingsDisplayInfo *info, int width)
+{
+    int height = SETTINGS_DISPLAY_MODE_Y + SettingsDisplayModeHeight((int)info->mode_count, SettingsDisplayColumns(width));
+    if (info->dpi) height += dpi_height();
+    return height + 26 + 50 + (info->flags & NOVA_WM_SETTINGS_DISPLAY_ADAPTER ? 50 : 0) + 44;
 }
 
 void SettingsPaintSystemInfo(const NovaWmSettingsSystemInfo *info, int x, int y, int w)
@@ -120,26 +167,30 @@ static bool valid_bar(const NovaWmScrollPaint *bar, int max, GdiRect r)
     return bar->x == r.x && bar->y == r.y && bar->width == r.w && bar->height == r.h;
 }
 
-static bool valid_snapshot(const NovaWmSettingsSystemPaint *p, uint64_t gen, GdiRect c, const SettingsFrame *f)
+static bool valid_navigation(const NovaWmSettingsNavigation *nav, GdiRect c, const SettingsFrame *f)
 {
-    if (!p || !gen || p->generation != gen || !SettingsSystemClientFits(c) || p->width != c.w || p->height != c.h ||
-        (p->scale != 1 && p->scale != 2) || p->scale != (uint32_t)GdiScale() ||
-        p->content_pos < 0 || p->content_pos > 32768 ||
-        p->navigation.count > NOVA_WM_SETTINGS_MAX_NAV || p->navigation.find > 1 ||
-        !terminated(p->navigation.query, sizeof(p->navigation.query)))
-        return false;
-
     int top = SettingsNavTop(f);
-    int range = f->py - f->view.y + SETTINGS_SYSTEM_BODY_H + 24;
-    if (!valid_bar(&p->navigation.bar, (int)p->navigation.count * SETTINGS_ITEM_H + 8,
-                   RECT(f->side - 1 - UI_SB_W, top, UI_SB_W, c.h - top)) ||
-        !valid_bar(&p->content_bar, range, RECT(c.w - UI_SB_W, f->view.y, UI_SB_W, f->view.h)))
+    if (nav->count > NOVA_WM_SETTINGS_MAX_NAV || nav->find > 1 || !terminated(nav->query, sizeof(nav->query)) ||
+        !valid_bar(&nav->bar, (int)nav->count * SETTINGS_ITEM_H + 8,
+                   RECT(f->side - 1 - UI_SB_W, top, UI_SB_W, c.h - top)))
         return false;
-    for (unsigned i = 0; i < p->navigation.count; i++) {
-        const NovaWmSettingsNavRow *r = &p->navigation.rows[i];
+    for (unsigned i = 0; i < nav->count; i++) {
+        const NovaWmSettingsNavRow *r = &nav->rows[i];
         if (r->glyph > GL_BLUETOOTH || r->current > 1 || !terminated(r->label, sizeof(r->label)))
             return false;
     }
+    return true;
+}
+
+static bool valid_snapshot(const NovaWmSettingsSystemPaint *p, uint64_t gen, GdiRect c, const SettingsFrame *f)
+{
+    if (!p || !gen || p->generation != gen || p->width != c.w || p->height != c.h ||
+        (p->scale != 1 && p->scale != 2) || p->scale != (uint32_t)GdiScale() ||
+        p->content_pos < 0 || p->content_pos > 32768 || !valid_navigation(&p->navigation, c, f))
+        return false;
+    int range = f->py - f->view.y + SETTINGS_SYSTEM_BODY_H + 24;
+    if (!valid_bar(&p->content_bar, range, RECT(c.w - UI_SB_W, f->view.y, UI_SB_W, f->view.h)))
+        return false;
     const NovaWmSettingsSystemInfo *info = &p->system;
     return terminated(info->cpu, sizeof(info->cpu)) && terminated(info->memory, sizeof(info->memory)) &&
            terminated(info->uptime, sizeof(info->uptime)) && terminated(info->version, sizeof(info->version));
@@ -147,7 +198,7 @@ static bool valid_snapshot(const NovaWmSettingsSystemPaint *p, uint64_t gen, Gdi
 
 bool SettingsPaintSystemSnapshot(const NovaWmSettingsSystemPaint *p, uint64_t generation, GdiRect c)
 {
-    if (!SettingsSystemClientFits(c)) return false;
+    if (!SettingsClientPaintFits(c)) return false;
     SettingsFrame f = SettingsFrameOf(c);
     if (!valid_snapshot(p, generation, c, &f)) return false;
 
@@ -163,6 +214,67 @@ bool SettingsPaintSystemSnapshot(const NovaWmSettingsSystemPaint *p, uint64_t ge
         int top = c.y + f.py - p->content_pos;
         SettingsPaintSystemInfo(&p->system, c.x + f.px, top, f.pw);
         SettingsPaintRecovery(c.x + f.px, top, f.pw, false, "");
+        GdiSetClip(bounds);
+    }
+    UiPaintScrollbar(&p->content_bar, c);
+    GdiSetClip(saved);
+    return true;
+}
+
+static bool valid_display_snapshot(const NovaWmSettingsDisplayPaint *p, uint64_t gen, GdiRect c, const SettingsFrame *f)
+{
+    if (!p || !gen || p->generation != gen || p->width != c.w || p->height != c.h ||
+        (p->scale != 1 && p->scale != 2) || p->scale != (uint32_t)GdiScale() ||
+        p->content_pos < 0 || p->content_pos > 32768 || !valid_navigation(&p->navigation, c, f))
+        return false;
+    const NovaWmSettingsDisplayInfo *info = &p->display;
+    if (info->reserved || info->mode_count > NOVA_WM_SETTINGS_DISPLAY_MAX_MODES ||
+        (info->flags & ~(NOVA_WM_SETTINGS_DISPLAY_ADAPTER | NOVA_WM_SETTINGS_DISPLAY_PAGE_FLIP)) ||
+        (p->scale == 1 ? info->dpi != 0 : info->dpi != 96 && info->dpi != 192) ||
+        !terminated(info->resolution, sizeof(info->resolution)) || !terminated(info->scale, sizeof(info->scale)) ||
+        !terminated(info->driver, sizeof(info->driver)) || !terminated(info->adapter, sizeof(info->adapter)))
+        return false;
+    for (unsigned i = 0; i < info->mode_count; i++)
+        if (info->modes[i].active > 1 || !terminated(info->modes[i].text, sizeof(info->modes[i].text)))
+            return false;
+
+    int range = f->py - f->view.y + SettingsDisplayBodyHeight(info, f->pw) + 24;
+    return valid_bar(&p->content_bar, range, RECT(c.w - UI_SB_W, f->view.y, UI_SB_W, f->view.h));
+}
+
+static void paint_display(const NovaWmSettingsDisplayInfo *info, int x, int y, int w)
+{
+    SettingsPaintDisplayOverview(x, y, w, info->resolution, info->scale);
+    GdiTextBold(x, y + SETTINGS_DISPLAY_MODE_Y - 26, "Resolution", UI_TEXT);
+    y += SETTINGS_DISPLAY_MODE_Y;
+    int cols = SettingsDisplayColumns(w), step = SETTINGS_DISPLAY_CHIP_W + SETTINGS_DISPLAY_CHIP_GAP;
+    for (int i = 0; i < (int)info->mode_count; i++) {
+        int cx = x + i % cols * step;
+        int cy = y + i / cols * (SETTINGS_DISPLAY_CHIP_H + SETTINGS_DISPLAY_CHIP_GAP);
+        SettingsPaintDisplayChip(cx, cy, info->modes[i].text, info->modes[i].active);
+    }
+    y += SettingsDisplayModeHeight((int)info->mode_count, cols);
+    const char *adapter = info->flags & NOVA_WM_SETTINGS_DISPLAY_ADAPTER ? info->adapter : NULL;
+    SettingsPaintDisplayFooter(x, y, w, (int)info->dpi, info->driver, adapter,
+                             info->flags & NOVA_WM_SETTINGS_DISPLAY_PAGE_FLIP);
+}
+
+bool SettingsPaintDisplaySnapshot(const NovaWmSettingsDisplayPaint *p, uint64_t generation, GdiRect c)
+{
+    if (!SettingsClientPaintFits(c)) return false;
+    SettingsFrame f = SettingsFrameOf(c);
+    if (!valid_display_snapshot(p, generation, c, &f)) return false;
+
+    GdiRect saved = GdiClipRect(), bounds = intersection(saved, c);
+    if (bounds.w <= 0 || bounds.h <= 0) return true;
+    GdiSetClip(bounds);
+    SettingsPaintSidebar(&p->navigation, c, &f);
+    GdiTextLarge(c.x + f.px, c.y + 20, "Display", UI_TEXT);
+
+    GdiRect view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
+    if (GdiInClip(view)) {
+        GdiSetClip(intersection(bounds, view));
+        paint_display(&p->display, c.x + f.px, c.y + f.py - p->content_pos, f.pw);
         GdiSetClip(bounds);
     }
     UiPaintScrollbar(&p->content_bar, c);

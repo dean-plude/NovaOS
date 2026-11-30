@@ -54,11 +54,9 @@ static LRESULT CALLBACK launcher_proc(HWND window, UINT message, WPARAM wp, LPAR
     return DefWindowProcW(window, message, wp, lp);
 }
 
-int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command, int show)
+int main(void)
 {
-    (void)previous;
-    (void)command;
-    (void)show;
+    HINSTANCE instance = GetModuleHandleW(NULL);
     const WCHAR desktop_class[] = L"NovaTestShellDesktop";
     const WCHAR launcher_class[] = L"NovaTestShellLauncher";
     WNDCLASSW surface = { .lpfnWndProc = desktop_proc, .hInstance = instance,

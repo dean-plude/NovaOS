@@ -2142,10 +2142,8 @@ WmScenePresentation WmPresentScene(UINT32 gen, bool partial, UINT32 replayed,
         else if (replayed & NOVA_WM_SCENE_PRESENT_CONTEXT_MENU)
             DesktopOverlayWithReplayedContextMenu();
         else if (replayed & (NOVA_WM_SCENE_PRESENT_START_SEARCH | NOVA_WM_SCENE_PRESENT_START_HOME))
-            DesktopOverlayWithReplayedStart((replayed & NOVA_WM_SCENE_PRESENT_DOCK) != 0);
-        else if (replayed & NOVA_WM_SCENE_PRESENT_DOCK) DesktopOverlayWithReplayedDock();
-        else if (replayed & NOVA_WM_SCENE_PRESENT_TRAY) DesktopOverlayWithReplayedTray();
-        else if (g_overlay) g_overlay();
+            DesktopOverlayWithReplayedStart();
+        else DesktopOverlayWithReplayedDock();
     }
     if (partial && GdiBoundsSpoiled()) {
         /* The next request must cover the backdrop outside this damage. */

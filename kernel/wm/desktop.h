@@ -90,10 +90,9 @@ bool DesktopOverlayCovers(GdiRect r);
  * the ordinary overlay must still paint its tray in legacy order.
  * Call with the desktop lock and the primary target's logical DPI.
  * On failure, the output is untouched. */
-bool DesktopDescribeTrayPaint(NovaWmTrayPaint *out);
 /* The ordinary overlay, with tray hit regions registered in legacy order.
  * Only for a validated frame that already painted the same tray snapshot. */
-void DesktopOverlayWithReplayedTray(void);
+bool DesktopSceneOverlayComplete(UINT32 flags);
 
 /* Read the ordinary dock without mutating hit or layout state, with the
  * desktop lock and primary raster scale. False leaves the output untouched. */
@@ -115,7 +114,7 @@ bool DesktopCopyStartResultIcon(unsigned index, int scale, UINT32 *pixels);
  * Its item ARGB copy has the same scene-lease requirements as the dock. */
 bool DesktopDescribeDockPaintAfterStart(NovaWmDockPaint *out);
 bool DesktopCopyDockIconAfterStart(unsigned index, int scale, UINT32 *pixels);
-void DesktopOverlayWithReplayedStart(bool dock_replayed);
+void DesktopOverlayWithReplayedStart(void);
 
 /* Capture the visible ordinary Alt+Tab overlay under the desktop lock and
  * the primary target's logical DPI. Replay after the other shell overlays.

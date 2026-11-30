@@ -93,11 +93,6 @@ static bool g_scene_active;
 static UINT64 g_scene_generation = 1, g_scene_background, g_scene_sequence;
 static UINT32 g_scene_blocked;
 static struct {
-    NovaWmTrayPaint paint;
-    UINT64 generation, background;
-    UINT32 scene;
-} g_scene_tray;
-static struct {
     NovaWmDockPaint paint;
     UINT64 generation, background;
     UINT32 scene, wanted, copied;
@@ -259,7 +254,6 @@ static void reset_scene(bool redraw)
     if (++g_scene_generation == 0) ++g_scene_generation;
     g_scene_sequence = 0;
     g_scene_blocked = 0;
-    g_scene_tray.scene = 0;
     g_scene_dock.scene = 0;
     g_scene_home.scene = 0;
     g_scene_avatar.scene = 0;
@@ -933,28 +927,6 @@ static bool scene_backdrop_matches(const NovaWmSceneGrant *grant)
     return true;
 }
 
-static UINT64 scene_read_tray(const NovaWmSceneGrant *grant, UINT64 reply)
-{
-    NovaWmTrayPaint paint;
-    if (scene_is_partial(grant) || !DesktopDescribeTrayPaint(&paint)) return ST_DEVICE_NOT_READY;
-    if (!NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, &paint, sizeof(paint))))
-        return UM_STATUS_ACCESS_VIOLATION;
-    g_scene_tray.paint = paint;
-    g_scene_tray.generation = grant->generation;
-    g_scene_tray.background = grant->background;
-    g_scene_tray.scene = grant->scene;
-    return 0;
-}
-
-static bool scene_tray_matches(const NovaWmSceneGrant *grant, UINT32 flags)
-{
-    if (!(flags & NOVA_WM_SCENE_PRESENT_TRAY)) return true;
-    NovaWmTrayPaint current;
-    return !scene_is_partial(grant) &&
-           same_scene(grant, g_scene_tray.generation, g_scene_tray.background, g_scene_tray.scene) &&
-           DesktopDescribeTrayPaint(&current) && !memcmp(&g_scene_tray.paint, &current, sizeof(current));
-}
-
 static size_t scene_start_icon_bytes(const NovaWmSceneGrant *grant)
 {
     if (grant->mode.scale != 1 && grant->mode.scale != 2) return 0;
@@ -1372,7 +1344,7 @@ static bool scene_overlays_match(const NovaWmSceneGrant *grant, UINT32 flags)
     if (flags & NOVA_WM_SCENE_PRESENT_DOCK)
         return g_scene_dock.order == ((home || start) ? NOVA_WM_SCENE_DOCK_AFTER_START : 0) &&
                g_scene_dock.copied == g_scene_dock.wanted && scene_dock_matches(grant);
-    return home || scene_tray_matches(grant, flags);
+    return true;
 }
 
 static bool capture_drive_preview(const NovaWmSceneGrant *grant, const WND *w)
@@ -2155,9 +2127,11 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
     bool ram_output = !DisplayCanPresentWmScene();
     bool current = allowed && !scene_query(&grant) && scene_frame_matches(&grant, r) &&
                    (!ram_output || DisplaySceneRamPrimary(&output));
+    bool complete = current && (scene_is_partial(&grant) ? !r->flags : DesktopSceneOverlayComplete(r->flags));
     DesktopUnlockAlone();
     if (!allowed) return ST_ACCESS_DENIED;
     if (!current) return ST_RETRY;
+    if (!complete) return ST_NOT_SUPPORTED;
 
     UmWmTargetFrame frame = {0};
     NTSTATUS copied = UmWmTargetStage(&grant.mode, &r->damage, r->address, r->bytes, &frame);
@@ -2387,7 +2361,8 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
     NovaWmRequest q = request.header;
     if (q.version != NOVA_WM_PROTOCOL_VERSION) return ST_REVISION_MISMATCH;
     if (q.size != size || q.reserved ||
-        q.operation == NOVA_WM_SCENE_BACKGROUND_RETIRED || q.operation < NOVA_WM_REGISTER || q.operation > NOVA_WM_SCENE_NETWORK_PROMPT ||
+        q.operation == NOVA_WM_SCENE_BACKGROUND_RETIRED || q.operation == NOVA_WM_SCENE_TRAY_RETIRED ||
+        q.operation < NOVA_WM_REGISTER || q.operation > NOVA_WM_SCENE_NETWORK_PROMPT ||
         (q.operation > NOVA_WM_SCENE_TERMINAL && q.operation < NOVA_WM_SCENE_SWITCHER))
         return ST_INVALID_PARAMETER;
     size_t expected_size = sizeof(q);
@@ -2395,7 +2370,7 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         expected_size = sizeof(request.surface);
     if (q.operation == NOVA_WM_SCENE_FRAMES ||
         q.operation == NOVA_WM_SCENE_REDRAW || q.operation == NOVA_WM_SCENE_DEFER ||
-        q.operation == NOVA_WM_SCENE_TRAY || q.operation == NOVA_WM_SCENE_NOTEPAD ||
+        q.operation == NOVA_WM_SCENE_NOTEPAD ||
         q.operation == NOVA_WM_SCENE_WELCOME || q.operation == NOVA_WM_SCENE_STORE ||
         q.operation == NOVA_WM_SCENE_PLACEHOLDER || q.operation == NOVA_WM_SCENE_NETWORK_PROMPT ||
         q.operation == NOVA_WM_SCENE_DOCK ||
@@ -2466,7 +2441,7 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         const UINT32 dock_home = NOVA_WM_SCENE_PRESENT_DOCK | NOVA_WM_SCENE_PRESENT_START_HOME;
         const UINT32 dock_switcher = NOVA_WM_SCENE_PRESENT_DOCK | NOVA_WM_SCENE_PRESENT_SWITCHER;
         const UINT32 dock_menu = NOVA_WM_SCENE_PRESENT_DOCK | NOVA_WM_SCENE_PRESENT_CONTEXT_MENU;
-        if (request.present.flags != NOVA_WM_SCENE_PRESENT_TRAY && request.present.flags != dock_switcher &&
+        if (request.present.flags != dock_switcher &&
             request.present.flags != dock_menu &&
             request.present.flags != NOVA_WM_SCENE_PRESENT_START_HOME && request.present.flags != dock_home &&
             (request.present.flags & ~dock_start))
@@ -2699,10 +2674,6 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
             expected_reply = request.read.bytes;
             break;
         }
-        case NOVA_WM_SCENE_TRAY:
-            if (request.read.bytes || request.read.offset) return ST_INVALID_PARAMETER;
-            expected_reply = sizeof(NovaWmTrayPaint);
-            break;
         case NOVA_WM_SCENE_FRAMES:
             if (request.read.bytes || request.read.offset) return ST_INVALID_PARAMETER;
             expected_reply = sizeof(NovaWmSceneFrames);
@@ -2806,8 +2777,6 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
                     status = ST_RETRY;
                 else if (q.operation == NOVA_WM_SCENE_FRAMES)
                     status = scene_read_frames(reply);
-                else if (q.operation == NOVA_WM_SCENE_TRAY)
-                    status = scene_read_tray(&grant, reply);
                 else if (q.operation == NOVA_WM_SCENE_NOTEPAD || q.operation == NOVA_WM_SCENE_TERMINAL)
                     status = scene_read_native(&grant, q.operation, (UINT32)request.read.offset, reply);
                 else if (q.operation == NOVA_WM_SCENE_WELCOME)

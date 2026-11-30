@@ -19,6 +19,7 @@
  * thread, which also owns input.
  */
 
+#include "../../include/nova_wm_scene.h"
 #include "../um/um.h"
 #include "desktop.h"
 #include "dock_view.h"
@@ -1272,7 +1273,7 @@ static void describe_tray(TrayLayout layout, int sw, NovaWmTrayPaint *out)
     }
 }
 
-typedef enum { DOCK_PAINT_NATIVE, DOCK_TRAY_REPLAYED, DOCK_REPLAYED } DockPaintMode;
+typedef enum { DOCK_PAINT_NATIVE, DOCK_REPLAYED } DockPaintMode;
 
 static DockItemVisual dock_item_visual(const DesktopDockLayout *layout, int index, bool aurora)
 {
@@ -1630,9 +1631,13 @@ static void shell_overlay(void)
     shell_overlay_common(DOCK_PAINT_NATIVE, false, false, false);
 }
 
-void DesktopOverlayWithReplayedTray(void)
+bool DesktopSceneOverlayComplete(UINT32 flags)
 {
-    shell_overlay_common(DOCK_TRAY_REPLAYED, false, false, false);
+    UINT32 start = g_query_len ? NOVA_WM_SCENE_PRESENT_START_SEARCH : NOVA_WM_SCENE_PRESENT_START_HOME;
+    return (dock_hidden() || (flags & NOVA_WM_SCENE_PRESENT_DOCK)) &&
+           (!g_start_open || (flags & start)) &&
+           (!g_menu.open || (flags & NOVA_WM_SCENE_PRESENT_CONTEXT_MENU)) &&
+           (!g_switch.on || (flags & NOVA_WM_SCENE_PRESENT_SWITCHER));
 }
 
 void DesktopOverlayWithReplayedDock(void)
@@ -1640,9 +1645,9 @@ void DesktopOverlayWithReplayedDock(void)
     shell_overlay_common(DOCK_REPLAYED, false, false, false);
 }
 
-void DesktopOverlayWithReplayedStart(bool dock_replayed)
+void DesktopOverlayWithReplayedStart(void)
 {
-    shell_overlay_common(dock_replayed ? DOCK_REPLAYED : DOCK_PAINT_NATIVE, true, false, false);
+    shell_overlay_common(DOCK_REPLAYED, true, false, false);
 }
 
 void DesktopOverlayWithReplayedSwitcher(void)
@@ -1942,23 +1947,6 @@ bool DesktopCopyDockIconBeforeSwitcher(unsigned index, int scale, UINT32 *pixels
 bool DesktopCopyDockIconBeforeContextMenu(unsigned index, int scale, UINT32 *pixels)
 {
     return copy_dock_icon(index, scale, pixels, DOCK_SCENE_BEFORE_CONTEXT_MENU);
-}
-
-bool DesktopDescribeTrayPaint(NovaWmTrayPaint *out)
-{
-    int sw = GdiScreenW(), sh = GdiScreenH();
-    if (g_dock_hover >= 0 || !dock_snapshot_allowed(sw, sh, DOCK_SCENE_ORDINARY)) return false;
-    TrayLayout layout = tray_layout(sw, sh);
-    int ids[WM_MAX_WINDOWS];
-    int tasks = dock_task_ids(ids);
-    if (tasks > MAX_TASKS) tasks = MAX_TASKS;
-    GdiRect dock = dock_panel(sw, layout, DOCK_FIXED_COUNT + tasks, tasks > 0);
-
-    NovaWmTrayPaint tray;
-    describe_tray(layout, sw, &tray);
-    if (!DockCanPaintTrayFirst(dock, &tray)) return false;
-    *out = tray;
-    return true;
 }
 
 static void shell_secure_overlay(void)

@@ -74,7 +74,7 @@ static struct {
     UINT32 *wallpaper_pixels;
     size_t wallpaper_capacity;
     UINT64 cached, cached_generation, backdrop_generation, sequence;
-    UINT64 presented_generation, tray_generation, dock_generation, start_generation;
+    UINT64 presented_generation, dock_generation, start_generation;
     UINT64 terminal_generation, switcher_generation, home_generation, explorer_generation, settings_generation;
     UINT64 context_menu_generation, photos_generation, portrait_generation, welcome_generation;
     UINT64 store_generation, settings_background_adoption;
@@ -1298,13 +1298,6 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
             overlay_flags = NOVA_WM_SCENE_PRESENT_DOCK | NOVA_WM_SCENE_PRESENT_CONTEXT_MENU;
         } else if (paint_dock(&grant, 0)) {
             overlay_flags = NOVA_WM_SCENE_PRESENT_DOCK;
-        } else {
-            NovaWmTrayPaint tray;
-            r = read_request(&grant, NOVA_WM_SCENE_TRAY);
-            if (!NtNovaWmCtl(&r.header, sizeof(r), &tray, sizeof(tray))) {
-                DockPaintTray(&tray);
-                overlay_flags = NOVA_WM_SCENE_PRESENT_TRAY;
-            }
         }
     }
 
@@ -1318,6 +1311,7 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
     NovaWmReply ack;
     status = NtNovaWmCtl(&submit.header, sizeof(submit), &ack, sizeof(ack));
     if (status == ST_REVISION_MISMATCH) scene.cached = 0;
+    if (status == ST_NOT_SUPPORTED) scene_recover(&grant, status);
     if (status || !valid_reply(&ack, NOVA_WM_EVENT_SCENE_ACK, sizeof(ack), epoch, session) ||
         ack.sequence != submit.header.sequence)
         return;
@@ -1475,11 +1469,6 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         printf("nova-wm: painted dock and tray in Ring 3, scene %u\n", grant.scene);
         fflush(stdout);
         scene.dock_generation = grant.generation;
-    }
-    if ((overlay_flags & NOVA_WM_SCENE_PRESENT_TRAY) && scene.tray_generation != grant.generation) {
-        printf("nova-wm: painted network and clock tray in Ring 3, scene %u\n", grant.scene);
-        fflush(stdout);
-        scene.tray_generation = grant.generation;
     }
     if (calendar && (scene.calendar_year != calendar->view_year || scene.calendar_month != calendar->view_month ||
         scene.presented_generation != grant.generation)) {

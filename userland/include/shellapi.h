@@ -41,3 +41,14 @@ typedef struct _AppBarData {
 #define ABN_POSCHANGED 0x00000001
 
 SHAPI UINT_PTR WINAPI SHAppBarMessage(DWORD message, PAPPBARDATA data);
+
+typedef struct _SHFILEINFOW {
+    HICON hIcon;
+    int iIcon;
+    DWORD dwAttributes;
+    WCHAR szDisplayName[MAX_PATH];
+    WCHAR szTypeName[80];
+} SHFILEINFOW;
+
+#define SHGFI_ICON 0x00000100
+SHAPI DWORD_PTR WINAPI SHGetFileInfoW(LPCWSTR path, DWORD attributes, SHFILEINFOW *info, UINT size, UINT flags);

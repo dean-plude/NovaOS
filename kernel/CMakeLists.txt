@@ -464,6 +464,7 @@ add_custom_command(
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_backdrop.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_wallpaper.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_workspace.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_desktop_icon_layout.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/wallpaper_view.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/wallpaper_view.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/aurora.h"

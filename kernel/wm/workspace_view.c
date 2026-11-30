@@ -1,5 +1,6 @@
 /* Exact Aurora cards and desktop icon grid, with resolved text and assets. */
 #include "workspace_view.h"
+#include "../../include/nova_desktop_icon_layout.h"
 #include "shell_style.h"
 #include "../apps/icon_view.h"
 #include "../apps/palette.h"
@@ -27,29 +28,11 @@ WorkspaceHits WorkspaceHitLayout(int width, unsigned nav_count)
 WorkspaceGridCell WorkspaceGridLayout(bool compact, int height, unsigned builtin_count,
                                       unsigned index, bool small_app)
 {
-    int x, y, side = compact ? 32 : 48;
-    if (compact) {
-        int rows = (height - 180 - 84) / 72;
-        if (rows < 1) rows = 1;
-        if (index < builtin_count) {
-            x = 28;
-            y = 180 + (int)index * 48;
-        } else {
-            int file = (int)(index - builtin_count);
-            x = 184 + (file / rows) * 88;
-            y = 180 + (file % rows) * 72;
-        }
-    } else {
-        int rows = (height - 24 - 120) / 96;
-        if (rows < 1) rows = 1;
-        x = 20 + ((int)index / rows) * 100;
-        y = 24 + ((int)index % rows) * 96;
-    }
-    int icon = small_app ? side - 6 : side, inset = small_app ? 3 : 0;
+    NovaDesktopIconCell cell = NovaDesktopIconLayout(compact, height, builtin_count, index, small_app);
     return (WorkspaceGridCell){
-        .hit = RECT(x, y - 6, 88, compact ? 68 : 84),
-        .icon = RECT(x + (88 - icon) / 2, y + inset, icon, icon),
-        .label_y = y + side + 6,
+        .hit = RECT(cell.x, cell.y, NOVA_DESKTOP_ICON_CELL_WIDTH, cell.height),
+        .icon = RECT(cell.icon_x, cell.icon_y, cell.icon_side, cell.icon_side),
+        .label_y = cell.label_y,
     };
 }
 

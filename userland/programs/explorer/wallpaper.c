@@ -1,5 +1,6 @@
 /* Explorer owns the bitmap and renders it into its USER32 client surface. */
 #include "wallpaper.h"
+#include "desktop_icons.h"
 
 #include <limits.h>
 #include <stdint.h>
@@ -198,6 +199,7 @@ BOOL ExplorerWallpaperPaint(HWND desktop)
         if (shade) GdipDeleteBrush(shade);
         GdipDeleteGraphics(graphics);
     }
+    ExplorerDesktopIconsPaint(desktop, hdc);
     EndPaint(desktop, &paint);
     return TRUE;
 }

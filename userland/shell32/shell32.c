@@ -659,7 +659,6 @@ SHSTDAPI_(int) SHFileOperationA(SHFILEOPSTRUCTA *op)
 /* -----------------------------------------------------------------------
  * File information (no icons: programs draw their own)
  * ----------------------------------------------------------------------- */
-typedef struct { HICON hIcon; int iIcon; DWORD dwAttributes; WCHAR szDisplayName[MAX_PATH]; WCHAR szTypeName[80]; } SHFILEINFOW;
 
 HIMAGELIST sys_image_list(int small);
 int sys_icon_index(const WCHAR *path, DWORD attrs);

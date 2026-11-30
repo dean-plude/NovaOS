@@ -3,18 +3,27 @@
 #include "explorer/wallpaper.h"
 #include "explorer/dock.h"
 #include "explorer/start.h"
+#include "explorer/desktop_icons.h"
 
 static LRESULT CALLBACK ShellWindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     if (msg == WM_HOTKEY && ExplorerStartHotkey(hwnd, wp)) return 0;
     if (msg == WM_PAINT && ExplorerWallpaperPaint(hwnd)) return 0;
+    if (msg == WM_TIMER && wp == EXPLORER_DESKTOP_ICONS_TIMER) {
+        ExplorerDesktopIconsTick(hwnd);
+        return 0;
+    }
+    if ((msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) &&
+        ExplorerDesktopIconsClick(hwnd, msg, lp)) return 0;
     if (msg == WM_DISPLAYCHANGE || msg == WM_SETTINGCHANGE) {
         ExplorerWallpaperRefresh(hwnd);
+        ExplorerDesktopIconsRefresh(hwnd);
         ExplorerDockRefresh(hwnd, ExplorerStartToggle);
         ExplorerStartRefresh(hwnd);
         return 0;
     }
     if (msg == WM_DESTROY) {
+        ExplorerDesktopIconsRelease(hwnd);
         ExplorerStartRelease(hwnd);
         ExplorerDockRelease();
         ExplorerWallpaperRelease();
@@ -28,6 +37,7 @@ int main(void)
 {
     HINSTANCE instance = GetModuleHandleW(NULL);
     WNDCLASSW window_class = {
+        .style = CS_DBLCLKS,
         .lpfnWndProc = ShellWindowProc,
         .hInstance = instance,
         .lpszClassName = L"NovaExplorerDesktop",
@@ -44,6 +54,7 @@ int main(void)
     }
 
     ExplorerWallpaperRefresh(root);
+    ExplorerDesktopIconsRefresh(root);
     ExplorerDockRefresh(root, ExplorerStartToggle);
     ExplorerStartRefresh(root);
     MSG msg;

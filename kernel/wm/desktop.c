@@ -25,6 +25,7 @@
 #include "menu_view.h"
 #include "shell_style.h"
 #include "start_search_view.h"
+#include "start_home_view.h"
 #include "switcher_view.h"
 #include "logon.h"
 #include "consent.h"
@@ -924,76 +925,126 @@ static void draw_results(GdiRect body, bool replayed)
     if (!replayed) StartPaintResultsHint(x, y + 8);
 }
 
-static void draw_home(int x, int y, int w, int bottom)
+typedef struct {
+    NovaWmStartHomePaint *paint;
+    UINT32 *pixels;
+    unsigned wanted, index;
+    bool replayed, copied;
+} HomeTraversal;
+
+_Static_assert(N_PINNED + 12 + 10 <= NOVA_WM_START_HOME_MAX_ITEMS, "Start Home slot bound");
+_Static_assert(RAMFS_PATH_MAX == sizeof(((NovaWmStartHomeItem *)0)->subtitle), "Start Home subtitle capacity");
+
+static void home_heading(HomeTraversal *home, int x, int y, int w, StartHomeSection section)
 {
-    /* Pinned */
-    StartPaintHomeHeading(x, y, w, START_HOME_PINNED);
+    if (home->paint) home->paint->heading[section] = y;
+    else if (!home->pixels && !home->replayed) StartPaintHomeHeading(x, y, w, section);
+}
+
+static void home_asset(ActKind kind, int arg, RamNode *file, int side, int scale,
+                       NovaWmIconPaint *icon, UINT32 *pixels)
+{
+    if (kind == ACT_APP) {
+        AppDescribeIcon((AppId)arg, side, scale, icon, pixels);
+    } else {
+        RamNode *node = kind == ACT_PROG ? prog_icon_node(arg) : file;
+        if (node) AppDescribeNodeIcon(node, side, scale, icon, pixels);
+        else if (kind == ACT_PROG) AppDescribeProgramIcon(prog_icon_name(arg), side, scale, icon, pixels);
+    }
+}
+
+static void home_item(HomeTraversal *home, int x, int y, int w, StartHomeSection section,
+                      ActKind kind, int arg, RamNode *file, const char *title, const char *subtitle)
+{
+    bool hot = hovered(kind, arg);
+    if (home->paint || home->pixels) {
+        unsigned index = home->index++;
+        if (index >= NOVA_WM_START_HOME_MAX_ITEMS) return;
+        if (!home->paint && index != home->wanted) return;
+        NovaWmStartHomeItem item = {
+            .x = x, .y = y, .width = w, .section = (UINT32)section,
+            .flags = hot ? NOVA_WM_START_HOME_HOVER : 0,
+        };
+        UINT32 *pixels = index == home->wanted ? home->pixels : NULL;
+        home_asset(kind, arg, file, (int)StartHomeIconSide(section), GdiScale(), &item.icon, pixels);
+        if (pixels) home->copied = item.icon.kind == NOVA_WM_ICON_ARGB;
+        if (home->paint) {
+            strncpy(item.name, title, sizeof(item.name) - 1);
+            if (subtitle) strncpy(item.subtitle, subtitle, sizeof(item.subtitle) - 1);
+            home->paint->items[index] = item;
+            home->paint->count = index + 1;
+        }
+        return;
+    }
+
+    StartHomeTile tile = home->replayed ? StartHomeTileFor(x, y, w, section) :
+                                        StartPaintHomeTile(x, y, w, section, hot);
+    if (!home->replayed) {
+        if (kind == ACT_APP) AppDrawIcon((AppId)arg, tile.icon.x, tile.icon.y, tile.icon.w);
+        else if (kind == ACT_PROG) draw_prog_icon(arg, tile.icon.x, tile.icon.y, tile.icon.w);
+        else AppDrawNodeIcon(file, tile.icon.x, tile.icon.y, tile.icon.w);
+        StartPaintHomeLabels(tile.hit, section, title, subtitle);
+    }
+    HOT_OV(tile.hit, kind, arg);
+}
+
+static void draw_home(GdiRect body, HomeTraversal *home)
+{
+    int x = body.x, y = body.y, w = body.w, bottom = body.y + body.h;
+    home_heading(home, x, y, w, START_HOME_PINNED);
     y += 28;
     int col = w / N_PINNED;
-    for (int i = 0; i < N_PINNED; i++) {
-        int cx = x + i * col;
-        StartHomeTile tile = StartPaintHomeTile(cx, y, col, START_HOME_PINNED, hovered(ACT_APP, g_pinned[i]));
-        AppDrawIcon(g_pinned[i], tile.icon.x, tile.icon.y, tile.icon.w);
-        StartPaintHomeLabels(tile.hit, START_HOME_PINNED, g_pinned_cap[i], NULL);
-        HOT_OV(tile.hit, ACT_APP, g_pinned[i]);
-    }
+    for (int i = 0; i < N_PINNED; i++)
+        home_item(home, x + i * col, y, col, START_HOME_PINNED,
+                  ACT_APP, g_pinned[i], NULL, g_pinned_cap[i], NULL);
     y += 96;
 
     /* Programs from C:\Programs */
     int shown = 0;
     for (int i = 0; i < g_nprogs; i++) if (!g_progs[i].hidden) shown++;
     if (shown) {
-        StartPaintHomeHeading(x, y, w, START_HOME_PROGRAM);
+        home_heading(home, x, y, w, START_HOME_PROGRAM);
         y += 28;
         int per_row = 6, k = 0;
         for (int i = 0; i < g_nprogs && k < 2 * per_row; i++) {
             if (g_progs[i].hidden) continue;
             int cx = x + (k % per_row) * col, cy = y + (k / per_row) * 72;
-            StartHomeTile tile = StartPaintHomeTile(cx, cy, col, START_HOME_PROGRAM, hovered(ACT_PROG, i));
-            draw_prog_icon(i, tile.icon.x, tile.icon.y, tile.icon.w);
             char cap[40];
             fit_text(g_progs[i].name, col - 8, cap, sizeof(cap), false);
-            StartPaintHomeLabels(tile.hit, START_HOME_PROGRAM, cap, NULL);
-            HOT_OV(tile.hit, ACT_PROG, i);
+            home_item(home, cx, cy, col, START_HOME_PROGRAM, ACT_PROG, i, NULL, cap, NULL);
             k++;
         }
         y += ((k + per_row - 1) / per_row) * 72 + 14;
     }
 
-    /* Recent: apps you opened and documents/folders */
-    StartPaintHomeHeading(x, y, w, START_HOME_RECENT);
+    home_heading(home, x, y, w, START_HOME_RECENT);
     y += 28;
     AppId apps[4];
     RamNode *files[6];
     int na = AppRecent(apps, 4), nf = AppRecentFiles(files, 6);
     if (!na && !nf) {
-        StartPaintHomeEmptyRecents(x, y);
+        if (home->paint) home->paint->flags |= NOVA_WM_START_HOME_EMPTY_RECENTS;
+        else if (!home->pixels && !home->replayed) StartPaintHomeEmptyRecents(x, y);
         return;
     }
-    int half = w / 2, k = 0;
+    int half = w / 2;
     for (int i = 0; i < na + nf; i++) {
-        int cx = x + (k % 2) * half, cy = y + (k / 2) * 44;
+        int cx = x + (i % 2) * half, cy = y + (i / 2) * 44;
         if (cy + 40 > bottom) break;
         bool app = i < na;
-        ActKind kind = app ? ACT_APP : ACT_RECENT;
-        int arg = app ? apps[i] : i - na;
-        StartHomeTile tile = StartPaintHomeTile(cx, cy, half, START_HOME_RECENT, hovered(kind, arg));
         char name[48], sub[RAMFS_PATH_MAX];
+        RamNode *file = app ? NULL : files[i - na];
         if (app) {
-            AppDrawIcon(apps[i], tile.icon.x, tile.icon.y, tile.icon.w);
             fit_text(AppGetInfo(apps[i])->name, half - 60, name, sizeof(name), false);
             ksnprintf(sub, sizeof(sub), "App");
         } else {
-            RamNode *f = files[i - na];
-            AppDrawNodeIcon(f, tile.icon.x, tile.icon.y, tile.icon.w);
-            fit_text(f->name, half - 60, name, sizeof(name), false);
+            fit_text(file->name, half - 60, name, sizeof(name), false);
             char path[RAMFS_PATH_MAX];
-            RamfsPath(f->parent ? f->parent : f, path, sizeof(path));
+            RamfsPath(file->parent ? file->parent : file, path, sizeof(path));
             fit_text(path, half - 60, sub, sizeof(sub), false);
         }
-        HOT_OV(tile.hit, kind, arg);
-        StartPaintHomeLabels(tile.hit, START_HOME_RECENT, name, sub);
-        k++;
+        home_item(home, cx, cy, half, START_HOME_RECENT, app ? ACT_APP : ACT_RECENT,
+                  app ? (int)apps[i] : i - na, file, name, sub);
     }
 }
 
@@ -1050,7 +1101,10 @@ static void draw_start_menu(bool replayed)
     StartSearchLayout layout = StartSearchLayoutFor(L_start);
     if (!replayed) draw_search_box(layout.search);
     if (g_query_len) draw_results(layout.body, replayed);
-    else draw_home(layout.body.x, layout.body.y, layout.body.w, layout.body.y + layout.body.h);
+    else {
+        HomeTraversal home = {.replayed = replayed};
+        draw_home(layout.body, &home);
+    }
 
     NovaWmStartFooterPaint footer;
     describe_start_footer(&footer);
@@ -1514,7 +1568,7 @@ void DesktopOverlayWithReplayedDock(void)
     shell_overlay_common(DOCK_REPLAYED, false, false);
 }
 
-void DesktopOverlayWithReplayedStartSearch(bool dock_replayed)
+void DesktopOverlayWithReplayedStart(bool dock_replayed)
 {
     shell_overlay_common(dock_replayed ? DOCK_REPLAYED : DOCK_PAINT_NATIVE, true, false);
 }
@@ -1567,9 +1621,9 @@ bool DesktopCopySwitcherIcon(unsigned index, int scale, UINT32 *pixels)
     return icon.kind == NOVA_WM_ICON_ARGB;
 }
 
-static bool start_search_snapshot_allowed(GdiRect panel)
+static bool start_snapshot_allowed(GdiRect panel, bool search)
 {
-    if (!ordinary_overlay_replay_allowed() || !g_start_open || !g_query_len ||
+    if (!ordinary_overlay_replay_allowed() || !g_start_open || (g_query_len != 0) != search ||
         panel.w <= 116 || panel.h <= 154)
         return false;
 
@@ -1608,7 +1662,7 @@ static void describe_result_icon(int i, int scale, NovaWmIconPaint *out, UINT32 
 bool DesktopDescribeStartSearchPaint(NovaWmStartSearchPaint *out)
 {
     GdiRect panel = start_panel(GdiScreenW());
-    if (!start_search_snapshot_allowed(panel)) return false;
+    if (!start_snapshot_allowed(panel, true)) return false;
 
     *out = (NovaWmStartSearchPaint){
         .x = panel.x, .y = panel.y, .width = panel.w, .height = panel.h,
@@ -1636,7 +1690,7 @@ bool DesktopDescribeStartSearchPaint(NovaWmStartSearchPaint *out)
 bool DesktopCopyStartResultIcon(unsigned index, int scale, UINT32 *pixels)
 {
     if (!pixels || scale != GdiScale() || index >= (unsigned)g_nres ||
-        !start_search_snapshot_allowed(start_panel(GdiScreenW())))
+        !start_snapshot_allowed(start_panel(GdiScreenW()), true))
         return false;
 
     NovaWmIconPaint icon = {0};
@@ -1646,6 +1700,38 @@ bool DesktopCopyStartResultIcon(unsigned index, int scale, UINT32 *pixels)
     return icon.kind == NOVA_WM_ICON_ARGB;
 }
 
+bool DesktopDescribeStartHomePaint(NovaWmStartHomePaint *paint)
+{
+    GdiRect panel = start_panel(GdiScreenW());
+    if (!start_snapshot_allowed(panel, false)) return false;
+    memset(paint, 0, sizeof(*paint));
+    paint->x = panel.x;
+    paint->y = panel.y;
+    paint->width = panel.w;
+    paint->height = panel.h;
+    paint->accent = ACCENT;
+    if (DesktopAurora()) paint->flags = NOVA_WM_START_AURORA;
+    describe_start_footer(&paint->footer);
+    HomeTraversal home = {.paint = paint};
+    FsLock();
+    draw_home(StartSearchLayoutFor(panel).body, &home);
+    FsUnlock();
+    return true;
+}
+
+bool DesktopCopyStartHomeIcon(unsigned index, int scale, UINT32 *pixels)
+{
+    GdiRect panel = start_panel(GdiScreenW());
+    if (!pixels || scale != GdiScale() || index >= NOVA_WM_START_HOME_MAX_ITEMS ||
+        !start_snapshot_allowed(panel, false))
+        return false;
+    HomeTraversal home = {.pixels = pixels, .wanted = index};
+    FsLock();
+    draw_home(StartSearchLayoutFor(panel).body, &home);
+    FsUnlock();
+    return home.copied;
+}
+
 typedef enum { DOCK_SCENE_ORDINARY, DOCK_SCENE_AFTER_START, DOCK_SCENE_BEFORE_SWITCHER } DockSceneOrder;
 
 static bool dock_snapshot_allowed(int sw, int sh, DockSceneOrder order)
@@ -1653,7 +1739,7 @@ static bool dock_snapshot_allowed(int sw, int sh, DockSceneOrder order)
     if (order == DOCK_SCENE_BEFORE_SWITCHER) return switcher_scene_allowed();
     if (!ordinary_overlay_replay_allowed() || sw <= 0 || sh < DOCK_H + 12 || dock_hidden())
         return false;
-    return order == DOCK_SCENE_AFTER_START ? start_search_snapshot_allowed(start_panel(sw)) : !g_start_open;
+    return order == DOCK_SCENE_AFTER_START ? start_snapshot_allowed(start_panel(sw), true) : !g_start_open;
 }
 
 static DockRunning describe_dock_asset(const DockItem *item, const WND *active, int scale,

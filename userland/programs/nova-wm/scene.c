@@ -8,8 +8,8 @@
 #include "../../../kernel/wm/frame.h"
 #include "../../../kernel/wm/dock_view.h"
 #include "../../../kernel/wm/start_search_view.h"
+#include "../../../kernel/wm/start_home_view.h"
 #include "../../../kernel/wm/switcher_view.h"
-#include "../../../kernel/apps/icon_view.h"
 #include "../../../kernel/apps/calendar_view.h"
 #include "../../../kernel/apps/notepad_view.h"
 #include "../../../kernel/apps/terminal_view.h"
@@ -25,12 +25,15 @@ __declspec(dllimport) long __stdcall NtNovaWmCtl(const NovaWmRequest *, unsigned
 #define ST_NO_MEMORY             ((long)0xC0000017u)
 
 #define WM_DOCK_ICON_PIXELS (4 * NOVA_WM_DOCK_ICON_SIDE * NOVA_WM_DOCK_ICON_SIDE)
+#define WM_HOME_ICON_PIXELS (4 * NOVA_WM_START_HOME_MAX_ICON * NOVA_WM_START_HOME_MAX_ICON)
 #define WM_START_ICON_PIXELS (4 * NOVA_WM_START_RESULT_ICON_SIDE * NOVA_WM_START_RESULT_ICON_SIDE)
 
 static struct {
     NovaWmSceneFrames frames;
     UINT32 dock_pixels[NOVA_WM_DOCK_MAX_ITEMS][WM_DOCK_ICON_PIXELS];
     UINT32 start_pixels[NOVA_WM_START_MAX_RESULTS][WM_START_ICON_PIXELS];
+    UINT32 home_pixels[NOVA_WM_START_HOME_MAX_ARGB][WM_HOME_ICON_PIXELS];
+    UINT8 home_slots[NOVA_WM_START_HOME_MAX_ITEMS];
     UINT32 switcher_pixels[NOVA_WM_SWITCHER_MAX_BITMAPS][NOVA_WM_SWITCHER_BITMAP_PIXELS];
     UINT8 switcher_slots[NOVA_WM_SWITCHER_MAX_CARDS];
     _Alignas(NovaWmNotepadPaint) UINT32 pixels[NOVA_WM_SURFACE_COPY_MAX / sizeof(UINT32)];
@@ -38,7 +41,7 @@ static struct {
     UINT8 *background, *image;
     size_t bytes;
     UINT64 cached, sequence, presented_generation, tray_generation, dock_generation, start_generation;
-    UINT64 terminal_generation, switcher_generation;
+    UINT64 terminal_generation, switcher_generation, home_generation;
     UINT32 presented_count, terminal_bytes;
     int calendar_year, calendar_month;
     bool disabled;
@@ -340,6 +343,64 @@ static bool paint_start_search(const NovaWmSceneGrant *grant)
     return true;
 }
 
+static const UINT32 *home_icon_pixels(void *context, unsigned index)
+{
+    (void)context;
+    return scene.home_pixels[scene.home_slots[index]];
+}
+
+static bool valid_home_paint(const NovaWmStartHomePaint *paint, const NovaWmTargetMode *mode)
+{
+    if ((mode->scale != 1 && mode->scale != 2) || paint->count > NOVA_WM_START_HOME_MAX_ITEMS ||
+        paint->x < 0 || paint->y < 0 || paint->width <= 116 || paint->height <= 154 ||
+        (UINT64)paint->x + paint->width > mode->width / mode->scale ||
+        (UINT64)paint->y + paint->height > mode->height / mode->scale ||
+        (paint->flags & ~(NOVA_WM_START_AURORA | NOVA_WM_START_HOME_EMPTY_RECENTS)) ||
+        paint->footer.greeting > NOVA_WM_START_EVENING ||
+        (paint->footer.flags & ~(NOVA_WM_START_USER_HOVER | NOVA_WM_START_FILES_HOVER |
+                                  NOVA_WM_START_PREFS_HOVER | NOVA_WM_START_POWER_HOVER)) ||
+        !memchr(paint->footer.user, 0, sizeof(paint->footer.user)) ||
+        !memchr(paint->footer.initials, 0, sizeof(paint->footer.initials)))
+        return false;
+
+    unsigned section = NOVA_WM_START_HOME_PINNED;
+    for (unsigned i = 0; i < paint->count; ++i) {
+        const NovaWmStartHomeItem *item = &paint->items[i];
+        if (item->section < section || item->section > NOVA_WM_START_HOME_RECENT ||
+            !paint->heading[item->section] || item->width <= 0 ||
+            (item->flags & ~NOVA_WM_START_HOME_HOVER) || !valid_overlay_icon(&item->icon) ||
+            !memchr(item->name, 0, sizeof(item->name)) ||
+            !memchr(item->subtitle, 0, sizeof(item->subtitle)))
+            return false;
+        section = item->section;
+    }
+    return true;
+}
+
+static bool paint_start_home(const NovaWmSceneGrant *grant)
+{
+    NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_START_HOME);
+    NovaWmStartHomePaint paint;
+    if (NtNovaWmCtl(&r.header, sizeof(r), &paint, sizeof(paint)) ||
+        !valid_home_paint(&paint, &grant->mode))
+        return false;
+
+    unsigned slot = 0;
+    r.header.operation = NOVA_WM_SCENE_START_HOME_ICON;
+    for (unsigned i = 0; i < paint.count; ++i) {
+        const NovaWmStartHomeItem *item = &paint.items[i];
+        if (item->icon.kind != NOVA_WM_ICON_ARGB) continue;
+        if (slot == NOVA_WM_START_HOME_MAX_ARGB) return false;
+        unsigned side = StartHomeIconSide(item->section) * grant->mode.scale;
+        r.offset = i;
+        r.bytes = side * side * sizeof(UINT32);
+        if (NtNovaWmCtl(&r.header, sizeof(r), scene.home_pixels[slot], r.bytes)) return false;
+        scene.home_slots[i] = (UINT8)slot++;
+    }
+    StartPaintHomeSnapshot(&paint, home_icon_pixels, NULL);
+    return true;
+}
+
 static const UINT32 *dock_icon_pixels(void *context, unsigned index)
 {
     (void)context;
@@ -516,6 +577,8 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         if (paint_start_search(&grant)) {
             overlay_flags = NOVA_WM_SCENE_PRESENT_START_SEARCH;
             if (paint_dock(&grant, NOVA_WM_SCENE_DOCK_AFTER_START)) overlay_flags |= NOVA_WM_SCENE_PRESENT_DOCK;
+        } else if (paint_start_home(&grant)) {
+            overlay_flags = NOVA_WM_SCENE_PRESENT_START_HOME;
         } else if (paint_dock_and_switcher(&grant)) {
             overlay_flags = NOVA_WM_SCENE_PRESENT_DOCK | NOVA_WM_SCENE_PRESENT_SWITCHER;
         } else if (paint_dock(&grant, 0)) {
@@ -564,6 +627,11 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         printf("nova-wm: painted Start search in Ring 3, scene %u\n", grant.scene);
         fflush(stdout);
         scene.start_generation = grant.generation;
+    }
+    if ((overlay_flags & NOVA_WM_SCENE_PRESENT_START_HOME) && scene.home_generation != grant.generation) {
+        printf("nova-wm: painted Start Home in Ring 3, scene %u\n", grant.scene);
+        fflush(stdout);
+        scene.home_generation = grant.generation;
     }
     if ((overlay_flags & NOVA_WM_SCENE_PRESENT_DOCK) && scene.dock_generation != grant.generation) {
         printf("nova-wm: painted dock and tray in Ring 3, scene %u\n", grant.scene);

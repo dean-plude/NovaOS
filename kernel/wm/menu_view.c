@@ -101,7 +101,7 @@ void StartPaintHomeEmptyRecents(int x, int y)
     GdiTextT(x, y, "Apps, folders and documents you open will show up here.", SH_TEXT2);
 }
 
-StartHomeTile StartPaintHomeTile(int x, int y, int w, StartHomeSection section, bool hovered)
+StartHomeTile StartHomeTileFor(int x, int y, int w, StartHomeSection section)
 {
     StartHomeTile tile;
     if (section == START_HOME_RECENT) {
@@ -114,6 +114,12 @@ StartHomeTile StartPaintHomeTile(int x, int y, int w, StartHomeSection section, 
         tile.hit = RECT(x, y - 4, w, 68);
         tile.icon = RECT(x + (w - 36) / 2, y + 2, 36, 36);
     }
+    return tile;
+}
+
+StartHomeTile StartPaintHomeTile(int x, int y, int w, StartHomeSection section, bool hovered)
+{
+    StartHomeTile tile = StartHomeTileFor(x, y, w, section);
     if (hovered) GdiRoundAlpha(tile.hit, 8, GDI_WHITE, HOVER_ALPHA);
     return tile;
 }

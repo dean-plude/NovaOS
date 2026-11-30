@@ -32,6 +32,7 @@ typedef struct { GdiRect hit, icon; } StartHomeTile;
 void StartPaintHomeHeading(int x, int y, int w, StartHomeSection section);
 void StartPaintHomeEmptyRecents(int x, int y);
 /* Give the shell the icon and hit bounds after drawing the hover highlight. */
+StartHomeTile StartHomeTileFor(int x, int y, int w, StartHomeSection section);
 StartHomeTile StartPaintHomeTile(int x, int y, int w, StartHomeSection section, bool hovered);
 /* Only Recent tiles use a subtitle. */
 void StartPaintHomeLabels(GdiRect hit, StartHomeSection section, const char *name, const char *subtitle);

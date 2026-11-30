@@ -42,6 +42,7 @@ enum {
     NOVA_WM_SCENE_PRESENT_DOCK = 1u << 1,
     NOVA_WM_SCENE_PRESENT_START_SEARCH = 1u << 2,
     NOVA_WM_SCENE_PRESENT_SWITCHER = 1u << 3,
+    NOVA_WM_SCENE_PRESENT_START_HOME = 1u << 4,
 };
 
 typedef struct {

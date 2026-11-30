@@ -313,6 +313,7 @@ set(KERNEL_C_SOURCES
     wm/switcher_view.c
     wm/menu_view.c
     wm/start_search_view.c
+    wm/start_home_view.c
     wm/logon.c
     wm/consent.c
     wm/wallpaper.c
@@ -424,6 +425,9 @@ add_custom_command(
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/menu_view.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/start_search_view.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/start_search_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/start_home_view.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/start_home_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_start_home.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_icon.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/icon_view.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/icon_view.h"

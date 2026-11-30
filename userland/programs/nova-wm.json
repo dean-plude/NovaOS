@@ -1,3 +1,8 @@
 {
-  "system": true
+  "system": true,
+  "sources": [
+    "userland/programs/nova-wm/render.c",
+    "kernel/gdi/raster.c",
+    "kernel/gdi/font_inter.c"
+  ]
 }

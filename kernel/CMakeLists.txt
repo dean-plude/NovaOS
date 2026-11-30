@@ -396,6 +396,12 @@ add_custom_command(
             "${CMAKE_CURRENT_SOURCE_DIR}/ke/syscall.h"
     DEPENDS ${USERLAND_DEPS}
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/gdi/raster.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/gdi/raster.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/gdi/gdi.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/gdi/memory.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/gdi/font.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/gdi/font_inter.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/../tools/build_userland.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/../tools/build_netsurf.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/../tools/bundle_firefox.py"

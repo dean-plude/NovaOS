@@ -3,6 +3,7 @@
 #include <winternl.h>
 #include <windows.h>
 #include "../../include/nova_wm.h"
+#include "nova-wm/render.h"
 
 __declspec(dllimport) LONG NTAPI NtNovaWmCtl(const NovaWmRequest *, ULONG, void *, ULONG);
 
@@ -91,14 +92,8 @@ static int display_checks(void)
 
 static int fill_display(void)
 {
-    static const uint32_t colours[] = { 0x000000ff, 0x0000ff00, 0x00ff0000, 0x00ffffff };
     uint32_t pixels[NOVA_WM_DISPLAY_SIDE * NOVA_WM_DISPLAY_SIDE];
-    for (unsigned y = 0; y < NOVA_WM_DISPLAY_SIDE; y++) {
-        for (unsigned x = 0; x < NOVA_WM_DISPLAY_SIDE; x++) {
-            unsigned quadrant = 2 * (y >= NOVA_WM_DISPLAY_SIDE / 2) + (x >= NOVA_WM_DISPLAY_SIDE / 2);
-            pixels[y * NOVA_WM_DISPLAY_SIDE + x] = colours[quadrant];
-        }
-    }
+    NovaWmPaintTestFrame(pixels);
     /* The process can lose the view across a modeset while it paints.
      * A VM write reports partial copy instead of faulting in that race. */
     SIZE_T written = 0;

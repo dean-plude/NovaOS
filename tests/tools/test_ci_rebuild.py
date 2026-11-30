@@ -87,6 +87,17 @@ class CIRebuildTests(unittest.TestCase):
             self.assertEqual(evidence.read_text(), 'kernel boot diagnostics\n')
             self.assertIn('file:' + str(evidence), command)
 
+    def test_device_media_uses_boot_files_paired_with_the_selected_image(self):
+        import selftest
+        with tempfile.TemporaryDirectory() as work:
+            media = SimpleNamespace(iso=None, loader='/candidate/loader.efi', kernel='/candidate/os.elf')
+            with patch.object(selftest.subprocess, 'run') as command:
+                iso = selftest.iso_path(work, media)
+                self.assertEqual(command.call_args.args[0][1:], [iso, media.loader, media.kernel])
+            media.iso = str(Path(work) / 'published.iso')
+            Path(media.iso).touch()
+            self.assertEqual(selftest.iso_path(work, media), media.iso)
+
     def test_every_app_is_selected_exactly_once_and_unknown_selection_fails(self):
         matrix = plan.app_matrix(appcorpus.APPS)['include']
         self.assertEqual([e['app'] for e in matrix], [a.name for a in appcorpus.APPS])

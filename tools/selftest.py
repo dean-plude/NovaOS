@@ -2,6 +2,7 @@
 """Boot NovaOS in QEMU, run the self-test programs and say which passed.
 
     tools/selftest.py [--suite core|graphics|network|devices] [--img build/nova.img] [--out DIR]
+                      [--iso FILE] [--kernel FILE] [--loader FILE]
                       [--only NAME,...] [--junit FILE] [--summary FILE] [--list]
 
 Suites (one file per test in tests/selftest/SUITE/, run in file-name
@@ -974,7 +975,7 @@ def esp_files(esp, offset=0):
     return ''.join(l + '\n' for l in out)
 
 
-def beside_boot(work):
+def beside_boot(work, media):
     """A PC with Windows on its NVMe disk (windows_disk: ESP, Microsoft
     reserved, NTFS, then 1.9 GiB free) and nova.iso on a USB stick
     (build/nova.iso, or one made from the build): NovaOS's Setup installs
@@ -982,7 +983,7 @@ def beside_boot(work):
     stays in work/windows.img for the tests' check once QEMU has quit
     (tests/selftest/devices/beside)"""
     stick, disk = os.path.join(work, 'stick.img'), os.path.join(work, 'windows.img')
-    shutil.copy(iso_path(work), stick)
+    shutil.copy(iso_path(work, media), stick)
     with open(stick, 'r+b') as f:
         f.truncate(2 << 30)
     with open(os.path.join(work, 'windows.sha256'), 'w') as f:
@@ -1067,14 +1068,14 @@ def shrink_disk(path):
     return f'{msr}  (Microsoft reserved)\n{recovery}  (recovery)\n' + kept, ntfs_sums
 
 
-def shrink_boot(work):
+def shrink_boot(work, media):
     """The PC of shrink_disk on its NVMe disk and nova.iso on a USB stick that
     starts first: Setup shrinks Windows' volume to make room and installs
     NovaOS there, then (started from the stick again) reinstalls it keeping
     drive C:; the disk stays in work/windows.img for the check
     (tests/selftest/devices/shrink)"""
     stick, disk = os.path.join(work, 'stick.img'), os.path.join(work, 'windows.img')
-    shutil.copy(iso_path(work), stick)
+    shutil.copy(iso_path(work, media), stick)
     with open(stick, 'r+b') as f:
         f.truncate(2 << 30)
     kept, files = shrink_disk(disk)
@@ -1087,37 +1088,38 @@ def shrink_boot(work):
             '-device', 'usb-storage,bus=xhci.0,drive=stick,bootindex=0'], [], {'img': False}
 
 
-def iso_path(work):
-    """build/nova.iso, or one made from the build in @work"""
-    iso = os.path.join(ROOT, 'build', 'nova.iso')
-    if not os.path.exists(iso):
-        iso = os.path.join(work, 'nova.iso')
-        subprocess.run([os.path.join(ROOT, 'scripts', 'create-iso.sh'), iso,
-                        os.path.join(ROOT, 'build', 'bootx64.efi'), os.path.join(ROOT, 'build', 'kernel.elf')],
-                       check=True, stdout=subprocess.DEVNULL)
+def iso_path(work, media):
+    """Use the selected release ISO or build one from this image's boot files."""
+    if media.iso:
+        if not os.path.isfile(media.iso):
+            raise FileNotFoundError(media.iso)
+        return media.iso
+    iso = os.path.join(work, 'nova.iso')
+    subprocess.run([os.path.join(ROOT, 'scripts', 'create-iso.sh'), iso, media.loader, media.kernel],
+                   check=True, stdout=subprocess.DEVNULL)
     return iso
 
 
-def cdboot_boot(work):
+def cdboot_boot(work, media):
     """No boot disk: nova.iso in a SATA DVD drive (tests/selftest/devices/cdboot)"""
-    return ['-cdrom', iso_path(work)], [], {'img': False}
+    return ['-cdrom', iso_path(work, media)], [], {'img': False}
 
 
-def usbboot_boot(work):
+def usbboot_boot(work, media):
     """No boot disk: nova.iso written to a 2 GiB USB stick (work/stick.img)
     on an xHCI controller, and no display adapter NovaOS has a driver for
     (QEMU's ramfb, which only the firmware's GOP drives), as on a laptop
     with integrated graphics.  build/nova.iso, or one made from the build
     (tests/selftest/devices/usbboot)"""
     stick = os.path.join(work, 'stick.img')
-    shutil.copy(iso_path(work), stick)
+    shutil.copy(iso_path(work, media), stick)
     with open(stick, 'r+b') as f:
         f.truncate(2 << 30)
     return ['-device', 'qemu-xhci,id=xhci', '-drive', f'if=none,id=stick,format=raw,file={stick}',
             '-device', 'usb-storage,bus=xhci.0,drive=stick,bootindex=0'], [], {'img': False, 'vga': ('-vga', 'none', '-device', 'ramfb')}
 
 
-def laptop_boot(work):
+def laptop_boot(work, media):
     """A Modern Standby laptop (tests/selftest/devices/laptop): QEMU without
     \\_S3 or an HPET, and with tests/acpi/laptop.asl (its embedded controller, lid,
     battery, LPS0 device and processor C-states; a CPU with MWAIT, as
@@ -1130,7 +1132,7 @@ def laptop_boot(work):
     subprocess.run(['iasl', '-p', aml[:-4], os.path.join(ROOT, 'tests', 'acpi', 'laptop.asl')],
                    check=True, stdout=subprocess.DEVNULL)
     stick, nvme = os.path.join(work, 'stick.img'), os.path.join(work, 'nvme.img')
-    shutil.copy(iso_path(work), stick)
+    shutil.copy(iso_path(work, media), stick)
     with open(stick, 'r+b') as f:
         f.truncate(2 << 30)
     with open(nvme, 'wb') as f:
@@ -1142,7 +1144,7 @@ def laptop_boot(work):
         {'img': False, 'vga': ('-vga', 'none', '-device', 'ramfb'), 'cpu_flags': ',+monitor'}
 
 
-def update_boot(work):
+def update_boot(work, media):
     """build/nova.img as an installed NovaOS (its writes kept while QEMU runs,
     across restarts) on QEMU's user-mode network, where 10.0.2.2:18090
     serves update channels made with tools/mkupdate.py from this build:
@@ -1171,6 +1173,7 @@ def update_boot(work):
                            ('hung', ns['V4'], key), ('stalled', ns['V5'], key)):
         fault = {'broken': 'panic', 'hung': 'hang', 'stalled': 'stall'}.get(sub)
         subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'mkupdate.py'), os.path.join(root, sub),
+                        '--kernel', media.kernel, '--loader', media.loader,
                         '--version', ver, '--notes', f'Self-test build {ver}'] + (['--sign', sign] if sign else []) +
                        (['--fail-boot', fault] if fault else []),
                        check=True, stdout=subprocess.DEVNULL)
@@ -1186,7 +1189,7 @@ def update_boot(work):
     return ['-nic', 'user,model=virtio-net-pci', '-fw_cfg', f'name=opt/novaos/update-key,string={public}'], [srv]
 
 
-def rollbacktest_boot(work):
+def rollbacktest_boot(work, media):
     """A copy of build/nova.img (an installed NovaOS) with the known-good
     set an update leaves beside it: \\EFI\\NOVA\\kernel.old, this build's
     kernel stamped as version 0.0.9-test (tools/mkupdate.py), and
@@ -1195,10 +1198,10 @@ def rollbacktest_boot(work):
     repair to find; and an ACPI WDAT table describing the chipset's watchdog
     (tools/mkwdat.py), as firmware does (tests/selftest/devices/rollbacktest)"""
     img = os.path.join(work, 'rollback.img')
-    subprocess.run(['cp', '--sparse=always', os.path.join(ROOT, 'build', 'nova.img'), img], check=True)
+    shutil.copyfile(media.img, img)
     prev = os.path.join(work, 'previous')
     subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'mkupdate.py'), prev, '--version', '0.0.9-test',
-                    '--no-loader'], check=True, stdout=subprocess.DEVNULL)
+                    '--kernel', media.kernel, '--no-loader'], check=True, stdout=subprocess.DEVNULL)
     stale = os.path.join(work, 'update.txt')
     with open(stale, 'w') as f:
         f.write('version 9.9.9-test\nfrom 0.0.9-test\n')
@@ -1206,7 +1209,7 @@ def rollbacktest_boot(work):
     with open(junk, 'wb') as f:
         f.write(b'not a kernel\n' * 64)
     env = dict(os.environ, MTOOLS_SKIP_CHECK='1')
-    for src, dst in ((os.path.join(prev, 'kernel.elf'), 'kernel.old'), (os.path.join(ROOT, 'build', 'bootx64.efi'), 'bootx64.old'),
+    for src, dst in ((os.path.join(prev, 'kernel.elf'), 'kernel.old'), (media.loader, 'bootx64.old'),
                      (stale, 'update.txt'), (junk, 'kernel.new')):
         subprocess.run(['mcopy', '-o', '-i', img, src, '::/EFI/NOVA/' + dst], check=True, env=env)
     wdat = os.path.join(work, 'wdat.dat')
@@ -1321,6 +1324,8 @@ BOOTS = {
                 ('diskc', DISKC, diskc_boot)],
 }
 
+MEDIA_SETUPS = {cdboot_boot, usbboot_boot, beside_boot, shrink_boot, laptop_boot, update_boot, rollbacktest_boot}
+
 
 def store_verdict(nova, t, out):
     """Wait for the App Store's outcome line for @t; (why it failed or None, the log).
@@ -1401,6 +1406,9 @@ def main():
     ap.add_argument('--suite', choices=('core', 'graphics') + tuple(BOOTS), default='core')
     ap.add_argument('--gfx', help='the graphics suite\'s files (tools/ci/stage-graphics.sh)')
     ap.add_argument('--img', default=os.path.join(ROOT, 'build', 'nova.img'))
+    ap.add_argument('--iso', help='boot the selected ISO in the installation and removable media tests')
+    ap.add_argument('--kernel', help='kernel paired with --img for test ISO and updates (default: sibling kernel.elf)')
+    ap.add_argument('--loader', help='loader paired with --img for test ISO and updates (default: sibling bootx64.efi)')
     ap.add_argument('--out', default='selftest-out')
     ap.add_argument('--only')
     ap.add_argument('--shard', metavar='I/N', help='run only the I-th of N balanced groups of a boot suite\'s boots (devices)')
@@ -1408,6 +1416,11 @@ def main():
     ap.add_argument('--summary')
     ap.add_argument('--list', action='store_true', help='print the suite\'s tests and exit')
     a = ap.parse_args()
+    image_dir = os.path.dirname(os.path.abspath(a.img))
+    if a.kernel is None:
+        a.kernel = os.path.join(image_dir, 'kernel.elf')
+    if a.loader is None:
+        a.loader = os.path.join(image_dir, 'bootx64.efi')
 
     suite = CORE if a.suite == 'core' else GRAPHICS if a.suite == 'graphics' else \
         [t for _, tests, _ in BOOTS[a.suite] for t in tests]
@@ -1433,7 +1446,13 @@ def main():
             work = tempfile.mkdtemp(prefix='selftest')
             procs = []
             try:
-                args, procs, *more = setup(work)
+                try:
+                    args, procs, *more = setup(work, a) if setup in MEDIA_SETUPS else setup(work)
+                except (OSError, RuntimeError, subprocess.SubprocessError) as err:
+                    why = f'{name} setup failed: {err}'
+                    print(why, flush=True)
+                    results.extend((test.name, why, 0, '') for test in tests)
+                    continue
                 nova_args = dict(data_mb=64)
                 nova_args.update(more[0] if more else {})
                 results += run_boot(a, tests, work, name, extra_args=args, **nova_args)
@@ -1503,11 +1522,13 @@ def run_boot(a, tests, work, label, **nova_args):
     t_boot = time.time()
     try:
         nova = Nova(nova_args.pop('img', a.img), work, serial_path=raw_log, **nova_args)
-    except RuntimeError as e:
+    except (OSError, RuntimeError, subprocess.SubprocessError) as e:
         print(e)
         if os.path.exists(raw_log):
             shutil.copy(raw_log, os.path.join(a.out, log_name))
-        return [('boot' + (f' ({label})' if label else ''), str(e).splitlines()[0], 0, '')]
+        where = f' ({label})' if label else ''
+        why = f'boot failed{where}: {str(e).splitlines()[0]}'
+        return [(test.name, why, 0, str(e)) for test in tests]
     print(f'booted{" (" + label + ")" if label else ""} in {time.time() - t_boot:.0f} s', flush=True)
     full_log = nova.boot_log
     deferred = []

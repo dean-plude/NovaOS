@@ -28,6 +28,12 @@ Terminal over ConPTY and accepts the legacy protocol for historical baseline
 images. Desktop replays and current coverage are recorded in the
 [Ring 3 migration status](WM_RING3_MIGRATION_STATUS.md).
 
+When testing a device suite against an alternate image, pass the matching
+`--iso`, `--kernel` and `--loader` if their names or locations differ from
+the image's sibling files `kernel.elf` and `bootx64.efi`. Without `--iso`, the
+runner creates one from those boot files. CI passes its verified `nova.iso`
+directly so the removable-media tests exercise the published artifact.
+
 **Build and boot-test** passes when the build and every OS test job
 passed, the compatibility smoke and the performance budget included.
 A pull request that changes only Markdown, files under `docs/` or `LICENSE`

@@ -92,7 +92,7 @@ jobs:
       run: |
         mkdir -p "selftest-$SUITE"
         cp build/ci-image.json "selftest-$SUITE/"
-        python3 tools/selftest.py --suite "$SUITE" --img build/nova.img --out "selftest-$SUITE" \
+        python3 tools/selftest.py --suite "$SUITE" --img build/nova.img --iso build/nova.iso --out "selftest-$SUITE" \
           --junit "selftest-$SUITE/junit.xml" ${SHARD:+--shard "$SHARD/$SHARDS"} --summary "$GITHUB_STEP_SUMMARY"
     - name: Keep selftest-${{ matrix.suite }}
       uses: actions/upload-artifact@v4

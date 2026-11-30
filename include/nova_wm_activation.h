@@ -6,6 +6,8 @@
 enum { NOVA_WM_ACTIVATION_GET = 36, NOVA_WM_ACTIVATION_APPLY = 37 };
 enum { NOVA_WM_EVENT_ACTIVATION_PENDING = 14, NOVA_WM_EVENT_ACTIVATION_INTENT = 15 };
 enum { NOVA_WM_ACTIVATION_SHOW = 1 };
+/* Intent-only slot flag for the hidden target of an activating show. */
+enum { NOVA_WM_ACTIVATION_HIDDEN_TARGET = 0x80000000u };
 
 typedef struct {
     uint32_t target, active;

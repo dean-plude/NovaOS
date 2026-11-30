@@ -33,7 +33,9 @@ static bool valid_state(const NovaWmActivationState *s)
         if (w->id < 0 || w->owner < 0 || w->z >= s->next_z ||
             !(w->flags & WM_STACK_USED) ||
             w->flags & ~(WM_STACK_USED | WM_STACK_VISIBLE | WM_STACK_MINIMIZED |
-                         WM_STACK_POPUP | WM_STACK_DISABLED | WM_STACK_NO_ACTIVATE) ||
+                         WM_STACK_POPUP | WM_STACK_DISABLED | WM_STACK_NO_ACTIVATE |
+                         NOVA_WM_ACTIVATION_HIDDEN_TARGET) ||
+            ((w->flags & NOVA_WM_ACTIVATION_HIDDEN_TARGET) && (uint32_t)w->id != s->target) ||
             find_id(s, (uint32_t)w->id) != i)
             return false;
     }
@@ -45,7 +47,10 @@ bool WmActivationCanOffer(const NovaWmActivationState *s)
 {
     if (!valid_state(s)) return false;
     int target = find_id(s, s->target);
-    if (target < 0 || !can_raise(&s->slots[target]) || !is_shown(&s->slots[target]))
+    if (target < 0 || !can_raise(&s->slots[target])) return false;
+    const NovaWmFocusSlot *w = &s->slots[target];
+    bool first_show = (w->flags & NOVA_WM_ACTIVATION_HIDDEN_TARGET) != 0;
+    if (first_show ? w->owner || (w->flags & (WM_STACK_VISIBLE | WM_STACK_MINIMIZED)) : !is_shown(w))
         return false;
 
     /* Reject missing, cyclic, or unusually deep owner chains before asking
@@ -57,7 +62,7 @@ bool WmActivationCanOffer(const NovaWmActivationState *s)
             if (slot < 0 || depth == 8) return false;
             if (i == target && (!can_raise(&s->slots[slot]) || !is_shown(&s->slots[slot])))
                 return false;
-            if (slot == target && !can_raise(&s->slots[i])) return false;
+            if (slot == target && (first_show || !can_raise(&s->slots[i]))) return false;
             owner = s->slots[slot].owner;
         }
     }

@@ -147,6 +147,38 @@ static void test_trees(void)
     }
 }
 
+static void test_first_show(void)
+{
+    const uint32_t shown = WM_STACK_USED | WM_STACK_VISIBLE;
+    const uint32_t hidden_target = WM_STACK_USED | NOVA_WM_ACTIVATION_HIDDEN_TARGET;
+    NovaWmActivationState s = { .target = 12, .active = 8, .next_z = 51, .count = SLOTS };
+    s.slots[1] = (NovaWmFocusSlot){ .id = 8, .z = 15, .flags = shown };
+    s.slots[2] = (NovaWmFocusSlot){ .id = 12, .z = 20, .flags = hidden_target };
+    s.slots[3] = (NovaWmFocusSlot){ .id = 16, .z = 50, .flags = shown };
+    verify(s);
+
+    NovaWmActivationDecision decision;
+    assert(WmActivationDecide(&s, &decision) && decision.count == 1 && decision.next_z == 52);
+    assert(decision.raises[0].window == 12 && decision.raises[0].flags == NOVA_WM_ACTIVATION_SHOW);
+    s.slots[2].flags = WM_STACK_USED;
+    assert(!WmActivationVerifyDecision(&s, &decision));
+    s.slots[2].flags = hidden_target | WM_STACK_VISIBLE;
+    assert(!WmActivationCanOffer(&s));
+    s.slots[2].flags = hidden_target | WM_STACK_MINIMIZED;
+    assert(!WmActivationCanOffer(&s));
+    s.slots[2].flags = hidden_target | WM_STACK_NO_ACTIVATE;
+    assert(!WmActivationCanOffer(&s));
+    s.slots[2].flags = hidden_target;
+    s.slots[2].owner = 8;
+    assert(!WmActivationCanOffer(&s));
+    s.slots[2].owner = 0;
+    s.slots[3].owner = 12;
+    assert(!WmActivationCanOffer(&s));
+    s.slots[3].owner = 0;
+    s.slots[3].flags |= NOVA_WM_ACTIVATION_HIDDEN_TARGET;
+    assert(!WmActivationCanOffer(&s));
+}
+
 static void test_lease(void)
 {
     WmGeometryTxn txn = {0};
@@ -168,6 +200,7 @@ int main(void)
 {
     test_family();
     test_trees();
+    test_first_show();
     test_lease();
     return 0;
 }

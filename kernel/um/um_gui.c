@@ -452,11 +452,12 @@ static bool gui_surface_region_owned(const GuiWin *g)
            r->gui_slot == gui_bitmap_slot(g) && !r->image && !r->placeholder && !r->section;
 }
 
-static bool gui_surface_desc(const WND *w, const GuiWin *g, UINT32 session, NovaWmSurfaceDesc *desc)
+static bool gui_surface_desc(const WND *w, const GuiWin *g, UINT32 session, bool first_show,
+                             NovaWmSurfaceDesc *desc)
 {
     if (!w || !session || session != um_session_rid() || gui_window(g) != w ||
         !g->proc || g->proc->exited || g->proc->kill_pending || g->proc->session != session ||
-        w->session != session || !w->visible || w->minimized || w->away || g->ovl_on ||
+        w->session != session || w->visible == first_show || w->minimized || w->away || g->ovl_on ||
         w->on_paint != gui_paint || w->user != g || !g->id || !g->bitmap || !g->surface_generation)
         return false;
 
@@ -487,7 +488,15 @@ static bool gui_surface_desc(const WND *w, const GuiWin *g, UINT32 session, Nova
 bool UmGuiWmSurfaceEligible(const WND *w, UINT32 session)
 {
     NovaWmSurfaceDesc desc;
-    return w && w->on_paint == gui_paint && gui_surface_desc(w, w->user, session, &desc);
+    return w && w->on_paint == gui_paint && gui_surface_desc(w, w->user, session, false, &desc);
+}
+
+bool UmGuiWmFirstShowEligible(const WND *w, UINT32 session)
+{
+    NovaWmSurfaceDesc desc;
+    if (!w || w->on_paint != gui_paint) return false;
+    const GuiWin *g = w->user;
+    return g && !g->host && gui_surface_desc(w, g, session, true, &desc);
 }
 
 bool UmGuiWmDescribeSurface(const WND *w, UINT32 session, NovaWmSurfaceDesc *desc)
@@ -495,7 +504,7 @@ bool UmGuiWmDescribeSurface(const WND *w, UINT32 session, NovaWmSurfaceDesc *des
     if (!w || w->on_paint != gui_paint) return false;
     const GuiWin *g = w->user;
     NovaWmSurfaceDesc current;
-    if (!gui_surface_desc(w, g, session, &current)) return false;
+    if (!gui_surface_desc(w, g, session, false, &current)) return false;
 
     um_lock_shared(&g->proc->lock);
     bool owned = !g->proc->exited && !g->proc->kill_pending && gui_surface_region_owned(g);
@@ -529,7 +538,7 @@ bool UmGuiWmCopySurface(UINT32 session, const NovaWmSurfaceDesc *expected,
     if (!dst || !NovaWmSurfaceSliceFits(expected, slice, bytes)) return false;
     GuiWin *g = gui_surface_by_id(expected->id);
     NovaWmSurfaceDesc current;
-    if (!g || !gui_surface_desc(gui_window(g), g, session, &current) || memcmp(expected, &current, sizeof(current)))
+    if (!g || !gui_surface_desc(gui_window(g), g, session, false, &current) || memcmp(expected, &current, sizeof(current)))
         return false;
 
     UmProcess *p = g->proc;
@@ -2829,6 +2838,8 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
                              !bkl_held() && DesktopLockOwner() != sched_current();
     bool can_wait_activation = a2 == CTL_ACTIVATE && a3 == NOVA_GUI_ACTIVATE_EXPLICIT &&
                                !p->wow && !p->wm_role && !bkl_held() && DesktopLockOwner() != sched_current();
+    bool can_wait_first_show = a2 == CTL_SHOW && a3 == 1 && a4 == NOVA_GUI_SHOW_ACTIVATE &&
+                              !p->wow && !p->wm_role && !bkl_held() && DesktopLockOwner() != sched_current();
     bool destroy_hide = a3 == 0 && a4 == NOVA_GUI_SHOW_DESTROY;
     bool explicit_visibility = !p->wow && (a3 == 0 || a3 == 2) && a4 == NOVA_GUI_SHOW_EXPLICIT;
     /* The WoW64 thunk passes the destroy hint as a scalar through the same
@@ -2892,7 +2903,7 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
             if (eh) eh->key_embed = g->id;      /* embedded: it takes its host's keyboard */
             else {
 #ifdef NOVA_WM_SCENE_TEST
-                if (!can_wait_activation || !WmTryClientActivation(w))
+                if (!can_wait_activation || !WmTryClientActivation(w, false))
 #endif
                     WmSetActive(w);
             }
@@ -2951,7 +2962,8 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
                 break;
             }
 #ifdef NOVA_WM_SCENE_TEST
-            if (can_wait_visibility && WmTryClientVisibility(w, visibility_action)) {
+            if ((can_wait_first_show && WmTryClientActivation(w, true)) ||
+                (can_wait_visibility && WmTryClientVisibility(w, visibility_action))) {
                 rv = 1;
                 break;
             }

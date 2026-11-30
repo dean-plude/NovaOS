@@ -44,6 +44,7 @@ void UmGuiDevicesChanged(UINT32 after);   /* devices came or went (events after 
 struct WND;
 struct NovaWmSurfaceDesc;
 bool UmGuiWmSurfaceEligible(const struct WND *w, UINT32 session);
+bool UmGuiWmFirstShowEligible(const struct WND *w, UINT32 session);
 bool UmGuiWmDescribeSurface(const struct WND *w, UINT32 session, struct NovaWmSurfaceDesc *desc);
 const struct WND *UmGuiWmFindSurface(UINT32 session, const struct NovaWmSurfaceDesc *expected);
 

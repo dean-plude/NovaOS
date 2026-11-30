@@ -1279,6 +1279,7 @@ static BOOL show_window(HWND h, int cmd, int delegate)
         }
         if (show) {
             w->style |= WS_VISIBLE;
+            BOOL first_show = !w->kid;
             if (!kernel_window(w)) return was;
             int op;
             switch (cmd) {
@@ -1290,7 +1291,9 @@ static BOOL show_window(HWND h, int cmd, int delegate)
             }
             if (!was || op != 1) {
                 present(w);
-                NtNovaGuiCtl(w->kid, CTL_SHOW, (ULONG_PTR)op, op == 2 && was ? hint : NULL);
+                void *show_hint = op == 2 && was ? hint : NULL;
+                if (op == 1 && !was && first_show && hint) show_hint = (void *)(ULONG_PTR)NOVA_GUI_SHOW_ACTIVATE;
+                NtNovaGuiCtl(w->kid, CTL_SHOW, (ULONG_PTR)op, show_hint);
                 w->shown_kernel = 1;
                 if (op == 2 || op == 3 || op == 4) top_sync_from_kernel(w, 1);
                 if (op == 1 || op == 3 || op == 4) {

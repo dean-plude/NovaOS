@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#ifdef NOVA_NATIVE_SHELL_REPLAY
+#if defined(NOVA_NATIVE_SHELL_REPLAY) || defined(NOVA_NATIVE_PROCESS_REPLAY)
 static void trace(const char *format, ...)
 {
     char line[256];
@@ -227,23 +227,45 @@ int main(int argc, char **argv)
         ids[i] = GetProcessId(apps[i]);
         REQUIRE(ids[i] && ids[i] != shell_pid && ids[i] != compositor_pid);
         REQUIRE(wait_for_process(names[i], 0) == ids[i]);
+#ifdef NOVA_NATIVE_PROCESS_REPLAY
+        REQUIRE(wait_for_window(ids[i]));
+#endif
         for (int j = 0; j < i; ++j) REQUIRE(ids[i] != ids[j]);
     }
     REQUIRE(distinct_address_spaces(apps[0], apps[1]));
     puts("wm-isolation: PASS native PIDs and separate address spaces");
 
+#ifdef NOVA_NATIVE_PROCESS_REPLAY
+    HANDLE shell = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, shell_pid);
+    BOOL shell_stopped = terminate(shell);
+    if (shell) CloseHandle(shell);
+    REQUIRE(shell_stopped);
+#else
     printf("wm-isolation: terminate Explorer PID %lu\n", shell_pid);
     fflush(stdout);
+#endif
     DWORD replacement_shell = wait_for_shell("explorer.exe", shell_pid);
     REQUIRE(replacement_shell && find_process("nova-wm.exe") == compositor_pid);
     for (int i = 0; i < 3; ++i) REQUIRE(alive(apps[i]));
     printf("wm-isolation: PASS Explorer %lu restarted as %lu\n", shell_pid, replacement_shell);
 
+#ifdef NOVA_NATIVE_PROCESS_REPLAY
+    HANDLE wm = OpenProcess(PROCESS_TERMINATE, FALSE, compositor_pid);
+    if (wm) CloseHandle(wm);
+    REQUIRE(!wm && GetLastError() == ERROR_ACCESS_DENIED);
+    printf("wm-isolation: expire compositor watchdog PID %lu\n", compositor_pid);
+#else
     printf("wm-isolation: terminate compositor PID %lu\n", compositor_pid);
     fflush(stdout);
+#endif
     DWORD replacement_compositor = wait_for_process("nova-wm.exe", compositor_pid);
     REQUIRE(replacement_compositor && find_process("explorer.exe") == replacement_shell);
-    for (int i = 0; i < 3; ++i) REQUIRE(alive(apps[i]));
+    for (int i = 0; i < 3; ++i) {
+        REQUIRE(alive(apps[i]));
+#ifdef NOVA_NATIVE_PROCESS_REPLAY
+        REQUIRE(wait_for_window(ids[i]));
+#endif
+    }
     printf("wm-isolation: PASS compositor %lu restarted as %lu\n",
            compositor_pid, replacement_compositor);
     fflush(stdout);

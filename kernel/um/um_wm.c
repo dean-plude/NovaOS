@@ -7,6 +7,7 @@
 #include "../../include/nova_wm_position.h"
 #include "../../include/nova_wm_activation.h"
 #include "../../include/nova_wm_visibility.h"
+#include "../../include/nova_wm_modal.h"
 #include "../../include/nova_wm_scene_frames.h"
 #include "um_wm_target.h"
 #include "../ke/printf.h"
@@ -466,6 +467,10 @@ static UINT64 authority_notice(UINT64 reply)
         event = NOVA_WM_EVENT_VISIBILITY_PENDING;
         token = WmVisibilityNotice(g_session, epoch);
     }
+    if (!token) {
+        event = NOVA_WM_EVENT_MODAL_PENDING;
+        token = WmModalNotice(g_session, epoch);
+    }
     if (!token) return ST_TIMEOUT;
     if (!copy_reply(reply, event, token)) return UM_STATUS_ACCESS_VIOLATION;
     WmGeometryMarkNotice(token);
@@ -553,6 +558,23 @@ static UINT64 visibility_ctl(const NovaWmVisibilityApplyRequest *r, UINT64 reply
     if (!WmVisibilityGetIntent(g_session, epoch, token, &intent.state))
         return ST_INVALID_DEVICE_STATE;
     intent.header = make_reply(sizeof(intent), NOVA_WM_EVENT_VISIBILITY_INTENT, token);
+    return NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, &intent, sizeof(intent)))
+           ? 0 : UM_STATUS_ACCESS_VIOLATION;
+}
+
+static UINT64 modal_ctl(const NovaWmModalApplyRequest *r, UINT64 reply)
+{
+    UINT64 epoch = UmWmGeometryRoleEpoch(g_session);
+    if (!epoch) return ST_ACCESS_DENIED;
+    UINT64 token = r->header.sequence;
+    if (r->header.operation == NOVA_WM_MODAL_APPLY)
+        return WmModalApplyDecision(g_session, epoch, token, &r->decision)
+               ? 0 : ST_INVALID_DEVICE_STATE;
+
+    NovaWmModalIntent intent;
+    if (!WmModalGetIntent(g_session, epoch, token, &intent.state))
+        return ST_INVALID_DEVICE_STATE;
+    intent.header = make_reply(sizeof(intent), NOVA_WM_EVENT_MODAL_INTENT, token);
     return NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, &intent, sizeof(intent)))
            ? 0 : UM_STATUS_ACCESS_VIOLATION;
 }
@@ -1488,18 +1510,20 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         NovaWmPositionApplyRequest position;
         NovaWmActivationApplyRequest activation;
         NovaWmVisibilityApplyRequest visibility;
+        NovaWmModalApplyRequest modal;
     } request = {0};
     if (size != sizeof(request.header) && size != sizeof(request.display) &&
         size != sizeof(request.surface) && size != sizeof(request.read) &&
         size != sizeof(request.present) && size != sizeof(request.geometry) &&
         size != sizeof(request.focus) && size != sizeof(request.position) &&
-        size != sizeof(request.activation) && size != sizeof(request.visibility)) return ST_INVALID_PARAMETER;
+        size != sizeof(request.activation) && size != sizeof(request.visibility) &&
+        size != sizeof(request.modal)) return ST_INVALID_PARAMETER;
     if (!NT_SUCCESS(CopyFromUser(&request, (const void *)(uintptr_t)address, size)))
         return UM_STATUS_ACCESS_VIOLATION;
     NovaWmRequest q = request.header;
     if (q.version != NOVA_WM_PROTOCOL_VERSION) return ST_REVISION_MISMATCH;
     if (q.size != size || q.reserved ||
-        q.operation < NOVA_WM_REGISTER || q.operation > NOVA_WM_SCENE_PHOTOS_PIXELS ||
+        q.operation < NOVA_WM_REGISTER || q.operation > NOVA_WM_MODAL_APPLY ||
         (q.operation > NOVA_WM_SCENE_TERMINAL && q.operation < NOVA_WM_SCENE_SWITCHER))
         return ST_INVALID_PARAMETER;
     size_t expected_size = sizeof(q);
@@ -1521,6 +1545,8 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         q.operation == NOVA_WM_SCENE_CONTEXT_MENU ||
         q.operation == NOVA_WM_SCENE_PHOTOS || q.operation == NOVA_WM_SCENE_PHOTOS_PIXELS)
         expected_size = sizeof(request.read);
+    if (q.operation == NOVA_WM_MODAL_APPLY)
+        expected_size = sizeof(request.modal);
     if (q.operation == NOVA_WM_VISIBILITY_APPLY)
         expected_size = sizeof(request.visibility);
     if (q.operation == NOVA_WM_ACTIVATION_APPLY)
@@ -1544,7 +1570,8 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
                              q.operation == NOVA_WM_FOCUS_APPLY || q.operation == NOVA_WM_POSITION_GET ||
                              q.operation == NOVA_WM_POSITION_APPLY || q.operation == NOVA_WM_ACTIVATION_GET ||
                              q.operation == NOVA_WM_ACTIVATION_APPLY || q.operation == NOVA_WM_VISIBILITY_GET ||
-                             q.operation == NOVA_WM_VISIBILITY_APPLY;
+                             q.operation == NOVA_WM_VISIBILITY_APPLY || q.operation == NOVA_WM_MODAL_GET ||
+                             q.operation == NOVA_WM_MODAL_APPLY;
     if ((q.sequence != 0) != sequence_required) return ST_INVALID_PARAMETER;
     if (q.operation == NOVA_WM_DISPLAY_RELEASE &&
         (request.display.x || request.display.y || request.display.width || request.display.height))
@@ -1566,9 +1593,11 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         case NOVA_WM_POSITION_APPLY:
         case NOVA_WM_ACTIVATION_APPLY:
         case NOVA_WM_VISIBILITY_APPLY:
+        case NOVA_WM_MODAL_APPLY:
         case NOVA_WM_DISPLAY_RELEASE: expected_reply = 0; break;
         case NOVA_WM_DISPLAY_ACQUIRE: expected_reply = sizeof(NovaWmDisplayGrant); break;
         case NOVA_WM_LIST_SURFACES: expected_reply = sizeof(NovaWmSurfaceList); break;
+        case NOVA_WM_MODAL_GET: expected_reply = sizeof(NovaWmModalIntent); break;
         case NOVA_WM_VISIBILITY_GET: expected_reply = sizeof(NovaWmVisibilityIntent); break;
         case NOVA_WM_ACTIVATION_GET: expected_reply = sizeof(NovaWmActivationIntent); break;
         case NOVA_WM_POSITION_GET: expected_reply = sizeof(NovaWmPositionIntent); break;
@@ -1754,6 +1783,8 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
             status = activation_ctl(&request.activation, reply);
         } else if (q.operation == NOVA_WM_VISIBILITY_GET || q.operation == NOVA_WM_VISIBILITY_APPLY) {
             status = visibility_ctl(&request.visibility, reply);
+        } else if (q.operation == NOVA_WM_MODAL_GET || q.operation == NOVA_WM_MODAL_APPLY) {
+            status = modal_ctl(&request.modal, reply);
         } else if (q.operation >= NOVA_WM_SCENE_QUERY) {
             NovaWmSceneGrant grant;
             status = scene_query(&grant);

@@ -11,19 +11,16 @@
  * highlights (red for close).
  */
 
-#include "../ke/smp.h"
 #include "../ke/spinlock.h"
-#include "../ke/prof.h"
-#include "../arch/x86_64/cpu.h"
 #include "wm.h"
 #include "frame.h"
+#include "platform.h"
 #include "desktop.h"
 #include "../um/um.h"
 #include "../gdi/gdi.h"
 #include "../gdi/syscursor.h"
 #include "../lib/string.h"
 #include "../ke/printf.h"
-#include "../ke/scheduler.h"
 
 /* -----------------------------------------------------------------------
  * State
@@ -928,15 +925,7 @@ static void draw_window(WND *w)
 
     if (w->on_paint) {
         GdiSetClip(WmClientRect(w));
-        /* the desktop draws without the big kernel lock or the file-system
-         * lock; the built-in apps' painters read state that other code
-         * changes under them (files too, unless WND.paint_fs_free) */
-        bool files = !w->paint_lock_free && !w->paint_fs_free;
-        if (files) FsLock();
-        if (!w->paint_lock_free) bkl_acquire();
-        w->on_paint(w);
-        if (!w->paint_lock_free) bkl_release();
-        if (files) FsUnlock();
+        WmPaintClient(w);
         GdiResetClip();
     }
 }
@@ -992,14 +981,14 @@ void WmComposite(void)
 
     /* (more than half the screen: the whole of it costs about the same) */
     if (!all && (INT64)part.w * part.h * 2 > (INT64)GdiScreenW() * GdiScreenH()) all = true;
-    UINT64 t0 = rdtsc();
+    UINT64 t0 = WmFrameStart();
     bool spoiled = false;
     if (!all) {
         part = with_backdrops(part);
         if (!compose(&part, gen)) spoiled = true;
     }
     if (all || spoiled) compose(NULL, gen);
-    ProfFrame(rdtsc() - t0, all, spoiled);
+    WmFrameProfile(t0, all, spoiled);
 }
 
 /* Draws and shows the frame, or only @part of it; false when that part
@@ -1163,7 +1152,7 @@ static int step_of(const GdiCursorShape *c, UINT64 now)
 static void cursor_draw_here(void)
 {
     const GdiCursorShape *c = shape_at(to_logical(g_cx), to_logical(g_cy));
-    UINT64 now = sched_ticks();
+    UINT64 now = WmAnimationTicks();
     if (c != g_shape_drawn) g_shape_since = now;
     int step = step_of(c, now);
     int sys = !c ? OCR_NORMAL : c->sys ? SysCursorCanon(c->sys) : 0;
@@ -1279,7 +1268,7 @@ static void cursor_animate(void)
 {
     if (!g_cursor_shown) return;
     const GdiCursorShape *c = shape_at(to_logical(g_cx), to_logical(g_cy));
-    if (c == g_shape_drawn && step_of(c, sched_ticks()) == g_step_drawn) return;
+    if (c == g_shape_drawn && step_of(c, WmAnimationTicks()) == g_step_drawn) return;
     WmCursorHide();
     cursor_show_dev(g_cx, g_cy);
 }

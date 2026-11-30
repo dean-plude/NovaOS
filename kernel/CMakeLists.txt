@@ -297,6 +297,7 @@ set(KERNEL_C_SOURCES
     gdi/font_inter.c
     wm/wm.c
     wm/frame.c
+    wm/platform.c
     wm/desktop.c
     wm/logon.c
     wm/consent.c

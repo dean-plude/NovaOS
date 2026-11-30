@@ -3,6 +3,8 @@
  */
 
 #include "wallpaper.h"
+#include "platform.h"
+#include "../gdi/memory.h"
 #include "../gdi/png.h"
 #include "../mm/vmm.h"
 #include "../lib/string.h"
@@ -61,27 +63,13 @@ static bool is_png(const RamNode *f)
     return !f->dir && n > 4 && ieq(f->name + n - 4, ".png");
 }
 
-/* A copy of the file at @path (the file-system lock is taken) */
-static char *snapshot(const char *path, UINT32 *size)
-{
-    char *copy = NULL;
-    FsLock();
-    RamNode *f = RamfsResolve(NULL, path);
-    if (f && !f->dir && RamfsLoad(f) && f->data && f->size && f->size <= FILE_MAX) {
-        copy = kmalloc(f->size);
-        if (copy) { memcpy(copy, f->data, f->size); *size = f->size; }
-    }
-    FsUnlock();
-    return copy;
-}
-
 static bool decode(const char *path, UINT32 **px, int *w, int *h)
 {
     UINT32 size = 0;
-    char *copy = snapshot(path, &size);
+    void *copy = WmReadAsset(path, FILE_MAX, &size);
     if (!copy) return false;
     bool ok = PngDecode(copy, size, px, w, h);
-    kfree(copy);
+    GdiFree(copy);
     if (!ok) kprintf("[WALLPAPER] %s: not a picture NovaOS can show\n", path);
     return ok;
 }

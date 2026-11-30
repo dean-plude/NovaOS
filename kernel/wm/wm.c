@@ -14,6 +14,7 @@
 #include "../ke/spinlock.h"
 #include "wm.h"
 #include "../../include/nova_wm_scene.h"
+#include "../../include/nova_gui_appbar.h"
 #include "frame.h"
 #include "platform.h"
 #include "stack_policy.h"
@@ -76,6 +77,7 @@ static inline void mark_dirty(void)
     spin_unlock_irqrestore(&g_damage_lock, st);
 }
 static GdiRect    g_work;
+static UINT64     g_appbar_order;
 static WmIconFn   g_icon_fn;
 static WmExportIconFn g_export_icon;
 
@@ -140,14 +142,78 @@ void WmSetIconPainter(WmIconFn fn, WmExportIconFn export_fn)
     g_export_icon = export_fn;
 }
 void WmSetWorkArea(GdiRect r) { g_work = r; }
-GdiRect WmWorkArea(void)      { return g_work; }
+static GdiRect monitor_work(int i, UINT64 before)
+{
+    GdiRect monitor = GdiMonitorRect(i), work = i == 0 ? g_work : monitor;
+    for (int j = 0; j < WM_MAX_WINDOWS; ++j) {
+        const WND *w = &g_windows[j];
+        if (!g_used[j] || w->away || w->session != g_session || !w->appbar_order ||
+            (before && w->appbar_order >= before) ||
+            memcmp(&w->appbar_monitor, &monitor, sizeof(monitor)))
+            continue;
 
-/* The primary monitor's work area leaves out the dock; the others have
- * none, so theirs is the whole monitor */
+        const GdiRect bar = w->appbar_rect;
+        int right = work.x + work.w, bottom = work.y + work.h;
+        switch (w->appbar_edge) {
+        case NOVA_APPBAR_LEFT:
+            if (bar.x + bar.w > work.x && bar.x + bar.w < right) work.x = bar.x + bar.w;
+            break;
+        case NOVA_APPBAR_TOP:
+            if (bar.y + bar.h > work.y && bar.y + bar.h < bottom) work.y = bar.y + bar.h;
+            break;
+        case NOVA_APPBAR_RIGHT:
+            if (bar.x < right && bar.x > work.x) right = bar.x;
+            break;
+        case NOVA_APPBAR_BOTTOM:
+            if (bar.y < bottom && bar.y > work.y) bottom = bar.y;
+            break;
+        }
+        work.w = right - work.x;
+        work.h = bottom - work.y;
+    }
+    return work;
+}
+
 GdiRect WmMonitorWork(int i)
 {
-    if (i <= 0 || i >= GdiMonitorCount()) return g_work;
-    return GdiMonitorRect(i);
+    return monitor_work(i <= 0 || i >= GdiMonitorCount() ? 0 : i, 0);
+}
+
+GdiRect WmWorkArea(void) { return WmMonitorWork(0); }
+
+bool WmAppBarPosition(WND *w, GdiRect proposed, UINT32 edge, bool commit, GdiRect *result)
+{
+    bool vertical = edge == NOVA_APPBAR_LEFT || edge == NOVA_APPBAR_RIGHT;
+    int i = GdiMonitorNearest(proposed);
+    GdiRect bar = monitor_work(i, w->appbar_order);
+    int thickness = vertical ? proposed.w : proposed.h;
+    if (thickness <= 0 || thickness >= (vertical ? bar.w : bar.h))
+        return false;
+    if (vertical) {
+        if (edge == NOVA_APPBAR_RIGHT) bar.x += bar.w - thickness;
+        bar.w = thickness;
+    } else {
+        if (edge == NOVA_APPBAR_BOTTOM) bar.y += bar.h - thickness;
+        bar.h = thickness;
+    }
+
+    *result = bar;
+    if (commit) {
+        WmGeometryFence(NULL);
+        if (!w->appbar_order) w->appbar_order = ++g_appbar_order;
+        w->appbar_monitor = GdiMonitorRect(i);
+        w->appbar_rect = bar;
+        w->appbar_edge = edge;
+    }
+    return true;
+}
+
+bool WmAppBarRemove(WND *w)
+{
+    if (!w->appbar_order) return false;
+    WmGeometryFence(NULL);
+    w->appbar_order = 0;
+    return true;
 }
 
 GdiRect WmWorkAreaFor(GdiRect r) { return WmMonitorWork(GdiMonitorNearest(r)); }

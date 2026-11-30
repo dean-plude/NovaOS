@@ -5,6 +5,7 @@
 #include "u32.h"
 #include "../../include/nova_gui_activation.h"
 #include "../../include/nova_gui_shell.h"
+#include "../../include/nova_gui_appbar.h"
 #include "../../include/nova_gui_visibility.h"
 
 /* -----------------------------------------------------------------------
@@ -1582,6 +1583,33 @@ USERAPI void SwitchToThisWindow(HWND h, BOOL alt) { (void)alt; SetForegroundWind
  * The tree
  * ----------------------------------------------------------------------- */
 USERAPI HWND GetDesktopWindow(void) { return desktop()->h; }
+/* Internal shell32 bridge. The broker receives a fixed-width request in
+ * logical monitor coordinates on both x64 and WoW64. */
+USERAPI BOOL NovaAppBarCall(HWND h, DWORD op, UINT edge, UINT callback, RECT *rect)
+{
+    if (op > NOVA_APPBAR_SETPOS) return FALSE;
+    RECT r = {0};
+    if (op == NOVA_APPBAR_QUERYPOS || op == NOVA_APPBAR_SETPOS) {
+        r = *rect;
+        if (r.left < -0x100000 || r.top < -0x100000 ||
+            r.right > 0x100000 || r.bottom > 0x100000 ||
+            r.right <= r.left || r.bottom <= r.top) return FALSE;
+        dpi_rect_to_logical(&r);
+    }
+    NovaGuiAppBar req = {r.left, r.top, r.right, r.bottom, edge, callback};
+    u32_lock();
+    Wnd *w = W_quiet(h);
+    BOOL ok = w && w != desktop() && top_of(w) == w && !w->owner &&
+              (w->kid || (op == NOVA_APPBAR_NEW && kernel_window(w))) &&
+              NtNovaGuiCtl(w->kid, NOVA_GUI_CTL_APPBAR, op, &req);
+    u32_unlock();
+    if (ok && (op == NOVA_APPBAR_QUERYPOS || op == NOVA_APPBAR_SETPOS)) {
+        SetRect(rect, req.left, req.top, req.right, req.bottom);
+        dpi_rect_to_proc(rect);
+    }
+    return ok;
+}
+
 USERAPI HWND GetShellWindow(void)
 {
     return (HWND)(ULONG_PTR)NtNovaGuiCtl(0, NOVA_GUI_CTL_SHELL_WINDOW, 0, NULL);

@@ -69,6 +69,7 @@ void dpi_leave(HANDLE saved);
 void dpi_to_proc(POINT *p);         /* a logical screen point -> the calling thread's */
 void dpi_to_logical(POINT *p);
 void dpi_rect_to_proc(RECT *r);
+void dpi_rect_to_logical(RECT *r);
 void dpi_monitor_to_proc(int i, RECT *r, RECT *work);
 int  dpi_monitor_dpi(int i);
 int  dpi_monitor_raw(int i, RECT *r, RECT *work, int *scale, int *dpi);   /* CTL_MONITOR: the count, 0 none */

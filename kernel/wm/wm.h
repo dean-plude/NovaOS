@@ -98,6 +98,9 @@ typedef struct WND {
                               * windows of Windows programs: their icon */
     bool       popup;        /* menus, drop-downs, tooltips: no frame, not in the
                               * dock or Alt+Tab, above every normal window */
+    GdiRect    appbar_monitor, appbar_rect; /* logical monitor geometry and granted position */
+    UINT64     appbar_order;
+    UINT32     appbar_edge;
     bool       desktop_surface; /* canonical shell root, below ordinary windows */
     bool       no_activate;  /* a click does not take the focus (menus) */
     bool       hover;        /* on_mouse also gets moves with no button held
@@ -297,6 +300,8 @@ void WmSetIconPainter(WmIconFn fn, WmExportIconFn export_fn);
 /* Area windows may occupy on the primary monitor (the screen minus the
  * dock). */
 void WmSetWorkArea(GdiRect r);
+bool WmAppBarPosition(WND *w, GdiRect proposed, UINT32 edge, bool commit, GdiRect *result);
+bool WmAppBarRemove(WND *w);
 GdiRect WmWorkArea(void);
 /* The work area of monitor @i (gdi.h; the others have no dock: the whole
  * monitor), and of the monitor a rectangle is on (most of it, or nearest).

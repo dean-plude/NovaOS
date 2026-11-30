@@ -20,6 +20,7 @@
 #include "../../include/nova_wm_surface.h"
 #include "../../include/nova_gui_activation.h"
 #include "../../include/nova_gui_shell.h"
+#include "../../include/nova_gui_appbar.h"
 #include "../../include/nova_gui_repaint.h"
 #include "../../include/nova_gui_visibility.h"
 #include "../ke/probe.h"
@@ -27,6 +28,8 @@
 #include "../mm/vmm.h"
 #include "../lib/string.h"
 #include "../wm/wm.h"
+#include "../wm/logon.h"
+#include "../wm/consent.h"
 #include "../wm/client_surface.h"
 #ifdef NOVA_WM_SCENE_TEST
 #include "../wm/position_txn.h"
@@ -116,6 +119,7 @@ typedef struct {
     UmProcess  *proc;
     UINT32      tid;                /* the thread whose queue gets its messages */
     WmWindowRef window;             /* bound under DesktopLock and g_gui_lock */
+    UINT32      appbar_callback;    /* APPBARDATA.uCallbackMessage under DesktopLock */
     UINT32      id;                 /* handle value the program sees */
     UINT32      hwnd;               /* user32's HWND for it (CTL_SET_HWND), seen by other processes */
     INT32       uc[4];              /* user32's client area: offset in the frame, size (uc[2] 0: unknown) */
@@ -204,6 +208,7 @@ static GuiWin *win_lookup(UmProcess *p, UINT64 h)
 }
 
 static void gui_paint(WND *w);
+static void notify_appbars(UINT32 session, const GuiWin *except);
 
 /* DesktopLock pins both slots, except that a reserved GUI slot may still be
  * unbound. Check the reciprocal link before returning a borrowed WND. */
@@ -350,7 +355,11 @@ static void embed_place(GuiWin *g)
 static void embed_apply(GuiWin *g, GuiWin *h, UINT32 parent, const INT32 in[8])
 {
     WND *w = gui_window(g), *host = gui_window(h);
-    if (!w || !host || g == h) return;
+    if (!w || !host || g == h || w->desktop_surface) return;
+    if (g->appbar_callback) {
+        g->appbar_callback = 0;
+        if (WmAppBarRemove(w)) notify_appbars(g->proc->session, g);
+    }
     WmGeometryFence(w);
     bool first = !g->host;
     if (first) {
@@ -1177,12 +1186,24 @@ static void overlay_free(GuiWin *g)
     g->ovl = NULL;
 }
 
+/* ABN_POSCHANGED goes to live app bars in the same sign-in. */
+static void notify_appbars(UINT32 session, const GuiWin *except)
+{
+    for (int i = 0; i < GUI_MAX_WINDOWS; ++i) {
+        GuiWin *g = &g_win[i];
+        if (g != except && g->used && g->appbar_callback && g->proc &&
+            !g->proc->exited && !g->proc->kill_pending && g->proc->session == session)
+            enqueue(g, WM_NOVA_APPBAR, 1, g->appbar_callback, 0, 0);
+    }
+}
+
 static void destroy_window(GuiWin *g, WND *w)
 {
     UINT64 va = g->bitmap;
     overlay_free(g);
     UmProcess *p = g->proc;
     if (p && p->shell_hwnd == g->hwnd) p->shell_hwnd = 0;
+    bool appbar = w && WmAppBarRemove(w);
     if (w) {
         if (WmGetCapture() == w) WmSetCapture(NULL);
         gui_bind_window(g, (WmWindowRef){0});
@@ -1200,6 +1221,7 @@ static void destroy_window(GuiWin *g, WND *w)
     g->used = false;
     spin_unlock_irqrestore(&g_gui_lock, s);
     kfree(drop);
+    if (appbar && p) notify_appbars(p->session, g);
 }
 
 static UINT64 sys_gui_destroy(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
@@ -1700,9 +1722,13 @@ void UmGuiDevicesChanged(UINT32 after)
 void UmGuiDisplayChanged(int w, int h)
 {
     IrqState s = spin_lock_irqsave(&g_gui_lock);
-    for (int i = 0; i < GUI_MAX_WINDOWS; i++)
-        if (g_win[i].used && g_win[i].proc)
-            enqueue_locked(&g_win[i], WM_DISPLAYCHANGE, 32, packxy(w, h), 0, 0);
+    for (int i = 0; i < GUI_MAX_WINDOWS; i++) {
+        GuiWin *g = &g_win[i];
+        if (!g->used || !g->proc) continue;
+        enqueue_locked(g, WM_DISPLAYCHANGE, 32, packxy(w, h), 0, 0);
+        if (g->appbar_callback)
+            enqueue_locked(g, WM_NOVA_APPBAR, 1, g->appbar_callback, 0, 0);
+    }
     spin_unlock_irqrestore(&g_gui_lock, s);
     gui_wake(0, WM_DISPLAYCHANGE);
 }
@@ -2335,9 +2361,9 @@ static UINT64 embed_ctl(UmProcess *p, UINT64 hwnd, UINT64 target, UINT64 ptr)
         if (pend >= 0) g_embed_pending[pend].hwnd = 0;
         if (g && g->host && (!h || g->host == h->id)) embed_release(g);
         rv = g || pend >= 0;
-    } else if (gui_window(h) && g) {
+    } else if (gui_window(h) && g && !gui_window(g)->desktop_surface) {
         if (in[0] == 1 || g->host == h->id) { embed_apply(g, h, (UINT32)in[8], in); rv = 1; }
-    } else if (gui_window(h) && tp && tp != p && !tp->exited && in[0] == 1) {
+    } else if (gui_window(h) && !g && tp && tp != p && !tp->exited && in[0] == 1) {
         if (pend < 0) for (int i = 0; i < EMBED_PENDING && pend < 0; i++) if (!g_embed_pending[i].hwnd) pend = i;
         if (pend >= 0) {
             g_embed_pending[pend].hwnd = (UINT32)target;
@@ -2648,7 +2674,7 @@ static UINT64 shell_window_ctl(UmProcess *caller, UINT64 kid, UINT64 set)
             GuiWin *candidate = win_lookup(caller, kid);
             WND *w = candidate ? gui_window(candidate) : NULL;
             if (w && candidate->hwnd && !candidate->host && !w->owner && !(w->style & WS_TITLEBAR) &&
-                (!shell->shell_hwnd || shell->shell_hwnd == candidate->hwnd)) {
+                !candidate->appbar_callback && (!shell->shell_hwnd || shell->shell_hwnd == candidate->hwnd)) {
                 WmSetDesktopSurface(w);
                 shell->shell_hwnd = candidate->hwnd;
                 shell->shell_registered = true;
@@ -2660,9 +2686,67 @@ static UINT64 shell_window_ctl(UmProcess *caller, UINT64 kid, UINT64 set)
     return result;
 }
 
+static UINT64 appbar_ctl(UmProcess *p, UINT64 kid, UINT64 op, UINT64 ptr)
+{
+    NovaGuiAppBar req;
+    if (kid > UINT32_MAX || op > NOVA_APPBAR_SETPOS ||
+        !NT_SUCCESS(CopyFromUser(&req, (const void *)(uintptr_t)ptr, sizeof(req)))) return 0;
+
+    DesktopLock();
+    UINT64 result = 0;
+    GuiWin *g = win_lookup(p, kid);
+    WND *w = gui_window(g);
+    if (!w || !g->hwnd || g->host || w->owner || w->desktop_surface || w->away ||
+        p->session != um_session_rid() || !p->session || LogonActive() || ConsentActive())
+        goto done;
+
+    if (op == NOVA_APPBAR_NEW) {
+        if (!g->appbar_callback && req.callback >= 0x0400 && req.callback <= 0xffff) {
+            g->appbar_callback = req.callback;
+            result = 1;
+        }
+        goto done;
+    }
+    if (!g->appbar_callback) goto done;
+    if (op == NOVA_APPBAR_REMOVE) {
+        g->appbar_callback = 0;
+        if (WmAppBarRemove(w)) notify_appbars(p->session, g);
+        result = 1;
+        goto done;
+    }
+
+    /* Keep monitor selection and clipping arithmetic bounded. */
+    if (req.left < -0x100000 || req.top < -0x100000 ||
+        req.right > 0x100000 || req.bottom > 0x100000 ||
+        req.right <= req.left || req.bottom <= req.top || req.edge > NOVA_APPBAR_BOTTOM)
+        goto done;
+
+    GdiRect request = RECT(req.left, req.top, req.right - req.left, req.bottom - req.top), bar;
+    if (!WmAppBarPosition(w, request, req.edge, false, &bar)) goto done;
+    req.left = bar.x;
+    req.top = bar.y;
+    req.right = bar.x + bar.w;
+    req.bottom = bar.y + bar.h;
+    if (!NT_SUCCESS(CopyToUser((void *)(uintptr_t)ptr, &req, sizeof(req)))) goto done;
+    if (op == NOVA_APPBAR_SETPOS) {
+        GdiRect old = w->appbar_rect, old_monitor = w->appbar_monitor;
+        UINT32 old_edge = w->appbar_edge;
+        if (!WmAppBarPosition(w, request, req.edge, true, &bar)) goto done;
+        if (old_edge != req.edge || memcmp(&old, &bar, sizeof(bar)) ||
+            memcmp(&old_monitor, &w->appbar_monitor, sizeof(old_monitor)))
+            notify_appbars(p->session, g);
+    }
+    result = 1;
+
+done:
+    DesktopUnlock();
+    return result;
+}
+
 static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 {
     UmProcess *p = UmCurrent();
+    if (a2 == NOVA_GUI_CTL_APPBAR) return appbar_ctl(p, a1, a3, a4);
     if (a2 == NOVA_GUI_CTL_SHELL_WINDOW) return a4 ? 0 : shell_window_ctl(p, a1, a3);
     if (a2 == CTL_CURSOR) {
         INT32 c[3] = { WmCursorX(), WmCursorY(), (INT32)mk_flags() };
@@ -3091,12 +3175,14 @@ static UINT64 sys_gui_postmessage(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 void um_gui_process_gone(UmProcess *p)
 {
     DesktopLock();
+    bool appbar_removed = false;
     for (int i = 0; i < GUI_MAX_WINDOWS; i++) {
         GuiWin *g = &g_win[i];
         if (g->used && g->proc == p) {
             overlay_free(g);
             WND *w = gui_window(g);
             if (w) {
+                if (WmAppBarRemove(w)) appbar_removed = true;
                 if (WmGetCapture() == w) WmSetCapture(NULL);
                 gui_bind_window(g, (WmWindowRef){0});
                 w->user = NULL;
@@ -3110,6 +3196,7 @@ void um_gui_process_gone(UmProcess *p)
             kfree(drop);
         }
     }
+    if (appbar_removed) notify_appbars(p->session, NULL);
     xmsg_process_gone(p);
     PnpOwnerGone(p);                          /* its device handle registrations */
     IrqState ts = spin_lock_irqsave(&g_gui_lock);

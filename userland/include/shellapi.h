@@ -12,3 +12,32 @@ SHAPI UINT  WINAPI DragQueryFileA(HDROP drop, UINT i, LPSTR buf, UINT n);
 SHAPI BOOL  WINAPI DragQueryPoint(HDROP drop, POINT *pt);
 SHAPI void  WINAPI DragFinish(HDROP drop);
 #define DragQueryFile DragQueryFileW
+
+/* Desktop app bars. The native structure follows the caller's pointer size. */
+typedef struct _AppBarData {
+    DWORD cbSize;
+    HWND hWnd;
+    UINT uCallbackMessage;
+    UINT uEdge;
+    RECT rc;
+    LPARAM lParam;
+} APPBARDATA, *PAPPBARDATA;
+
+#define ABM_NEW          0x00000000
+#define ABM_REMOVE       0x00000001
+#define ABM_QUERYPOS     0x00000002
+#define ABM_SETPOS       0x00000003
+#define ABM_GETSTATE     0x00000004
+#define ABM_GETTASKBARPOS 0x00000005
+#define ABM_ACTIVATE     0x00000006
+#define ABM_GETAUTOHIDEBAR 0x00000007
+#define ABM_SETAUTOHIDEBAR 0x00000008
+#define ABM_WINDOWPOSCHANGED 0x00000009
+
+#define ABE_LEFT   0
+#define ABE_TOP    1
+#define ABE_RIGHT  2
+#define ABE_BOTTOM 3
+#define ABN_POSCHANGED 0x00000001
+
+SHAPI UINT_PTR WINAPI SHAppBarMessage(DWORD message, PAPPBARDATA data);

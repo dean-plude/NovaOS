@@ -12,6 +12,8 @@
 #define NOVA_BUILD_SHELL32
 #include <windows.h>
 #include <commctrl.h>
+#include <shellapi.h>
+#include "../../include/nova_gui_appbar.h"
 #include <winternl.h>
 
 #define S_OK_          ((HRESULT)0)
@@ -741,8 +743,21 @@ SHSTDAPI_(UINT) ExtractIconExA(LPCSTR file, int i, HICON *large, HICON *small, U
     (void)file;
     return ExtractIconExW(NULL, i, large, small, n);
 }
-/* No taskbar app bars (GTK asks whether the taskbar auto-hides) */
-SHSTDAPI_(UINT_PTR) SHAppBarMessage(DWORD msg, void *data) { (void)msg; (void)data; return 0; }
+__declspec(dllimport) BOOL WINAPI NovaAppBarCall(HWND h, DWORD op, UINT edge, UINT callback, RECT *rect);
+
+SHSTDAPI_(UINT_PTR) SHAppBarMessage(DWORD msg, PAPPBARDATA data)
+{
+    if (!data || data->cbSize < sizeof(*data)) return 0;
+    DWORD op;
+    switch (msg) {
+    case ABM_NEW:      op = NOVA_APPBAR_NEW; break;
+    case ABM_REMOVE:   op = NOVA_APPBAR_REMOVE; break;
+    case ABM_QUERYPOS: op = NOVA_APPBAR_QUERYPOS; break;
+    case ABM_SETPOS:   op = NOVA_APPBAR_SETPOS; break;
+    default: return 0;
+    }
+    return NovaAppBarCall(data->hWnd, op, data->uEdge, data->uCallbackMessage, &data->rc);
+}
 SHSTDAPI_(HICON) ExtractAssociatedIconW(HINSTANCE h, LPWSTR path, WORD *i) { (void)h; (void)path; (void)i; return 0; }
 
 /* -----------------------------------------------------------------------

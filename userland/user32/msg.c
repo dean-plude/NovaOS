@@ -3,6 +3,7 @@
  * and turning the desktop's input into messages for child windows
  */
 #include "u32.h"
+#include "../../include/nova_gui_appbar.h"
 #include "../../include/nova_gui_repaint.h"
 
 BYTE  g_keys[256];                  /* 0x80 down, 0x01 toggled */
@@ -919,6 +920,10 @@ static void from_kernel_(Wnd *top, const MSG *kmsg, UINT32 pen)
         break;
     case WM_PAINT: case WM_TIMER: break;
     case WM_NOVA_REPAINT_CLIENT: invalidate(top, NULL, FALSE, 1); break;
+    case WM_NOVA_APPBAR:
+        if ((UINT_PTR)km->lParam >= WM_USER && (UINT_PTR)km->lParam <= 0xffff)
+            PostMessageW(top->h, (UINT)km->lParam, km->wParam, 0);
+        break;
     case WM_MOUSELEAVE: leave_check(NULL, GetTickCount()); pointer_left(top); break;
     case WM_NOVA_DROP: drop_from_kernel(top, km); break;
     case WM_NOVA_EMBED: embed_notified(top, (HWND)km->wParam); break;

@@ -19,7 +19,7 @@ SCREENS = {
     'screen-2.png': ((2560, 1600), (590, 450), (45, 168, 92)),
 }
 CLOCKS = ((26, 63, 150, 86), (1183, 743, 1257, 757))
-CLAIM = re.compile(r'\[WM SCENE\] Ring 3 presenter PID \d+ generation \d+ 2560x3200 scale 2')
+CLAIM = re.compile(r'\[WM SCENE\] Ring 3 presenter PID \d+ generation \d+ (?:2560x3200|5120x1600) scale 2')
 COMPOSED = re.compile(r'nova-wm: composed 2 Win32 windows, (?:full|partial), scene \d+')
 VGA = ('-vga', 'none', '-device', 'VGA,vgamem_mb=16,xres=1280,yres=800')
 SECONDARY = ('-device', 'secondary-vga,id=head2,vgamem_mb=16,xres=2560,yres=1600')
@@ -47,18 +47,21 @@ def capture(args):
                 puts=[(str(binary), r'C:\Tests\wmmulti.exe')], boot_timeout=360)
     try:
         start = len(serial_text(out))
-        log, ok = nova.run(r'start C:\Tests\wmmulti.exe pair', 25)
+        layout = 'pair-left' if args.left else 'pair'
+        log, ok = nova.run(fr'start C:\Tests\wmmulti.exe {layout}', 25)
         if not ok:
             raise RuntimeError(log)
         wait_serial(out, start, 'secondary modeset missing',
                     lambda text: 'WM monitors fixture ChangeDisplaySettingsEx: 0' in text)
         nova.qmp.key('alt', 'f4')
+        head = 'secondary-left painted at -1040,155' if args.left else 'secondary painted at 240,-645'
         wait_serial(out, start, 'expected both Win32 clients on their own heads',
-                    lambda text: 'primary painted at 240,155' in text and 'secondary painted at 240,-645' in text)
+                    lambda text: 'primary painted at 240,155' in text and head in text)
         if args.presenter == 'ring3':
             def composed(text):
-                claim = CLAIM.search(text)
-                return claim and COMPOSED.search(text, claim.end())
+                extent = '5120x1600' if args.left else '2560x3200'
+                return any(extent in claim.group() and COMPOSED.search(text, claim.end())
+                           for claim in CLAIM.finditer(text))
             wait_serial(out, start, 'missing two-head Ring 3 ACK', composed, 60)
             print('Ring 3 acknowledged both Win32 clients on the unified 2× raster')
         elif CLAIM.search(serial_text(out)):
@@ -117,6 +120,7 @@ def main():
     record.add_argument('image', type=Path)
     record.add_argument('output', type=Path)
     record.add_argument('--shell', action='store_true', help='capture Start Home and search on both heads')
+    record.add_argument('--left', action='store_true', help='put the 2x monitor to the left of the 1x primary')
     check = subcommands.add_parser('compare')
     check.add_argument('legacy', type=Path)
     check.add_argument('ring3', type=Path)

@@ -51,7 +51,9 @@ class WmScanoutTurnTests(unittest.TestCase):
                         subprocess.run([str(exe), 'reject'], check=True)
                     else:
                         for scenario in ('no-cap', 'bad-context', 'protected-context', 'ready',
-                                         'native-recovery'):
+                                         'native-recovery', 'resume', 'resume-legacy-write',
+                                         'resume-rebound', 'resume-unverified', 'resume-owned',
+                                         'resume-other-account'):
                             with self.subTest(scenario=scenario):
                                 subprocess.run([str(exe), scenario], check=True)
 

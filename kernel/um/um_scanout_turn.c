@@ -53,6 +53,9 @@ static struct {
 #ifdef NOVA_WM_GL_BOOTSTRAP
     bool preparing, cancelled, bootstrap;
 #endif
+#ifdef NOVA_WM_GL_RUNTIME
+    bool resume_pending, resuming, protected_resume;
+#endif
 #ifdef NOVA_WM_SCENE_TEST
     VgpuFlushTicket qualification;
     UINT64 frame_job, next_job;
@@ -516,6 +519,11 @@ static void gl_probe(void *unused)
     bkl_release();
     DesktopLockAlone();
     VgpuScanoutCheckpoint frontier = g_gl.frontier;
+#ifdef NOVA_WM_GL_RUNTIME
+    bool resuming = g_gl.resuming;
+#elif defined(NOVA_WM_GL_BOOTSTRAP)
+    const bool resuming = false;
+#endif
     DesktopUnlockAlone();
 
     /* The round trip may block, so run it outside DesktopLock. */
@@ -530,7 +538,7 @@ static void gl_probe(void *unused)
     }
 
 #ifdef NOVA_WM_GL_BOOTSTRAP
-    bool prepared = retired == VGPU_SCANOUT_RETIRED_OK && gl_bootstrap_context(&frontier);
+    bool prepared = retired == VGPU_SCANOUT_RETIRED_OK && (resuming || gl_bootstrap_context(&frontier));
 #endif
     DesktopLockAlone();
     VgpuScanoutCheckpoint live;
@@ -542,10 +550,26 @@ static void gl_probe(void *unused)
         prepared && !g_gl.cancelled &&
 #endif
         UmScanoutArm();
+    g_gl.probing = false;
     g_gl.complete = true;
 #ifdef NOVA_WM_GL_BOOTSTRAP
     g_gl.preparing = false;
     g_gl.bootstrap = armed;
+#ifdef NOVA_WM_GL_RUNTIME
+    g_gl.resuming = false;
+    if (resuming) {
+        if (armed) {
+            g_gl.qualification = (VgpuFlushTicket){0};
+            g_gl.revoked = g_gl.suspended = g_gl.reported = g_gl.scene_accepted = false;
+            g_gl.ready = g_gl.submitted = g_gl.delivered = g_gl.bitmap = false;
+            g_gl.direct_owner = (UmScanoutOwner){0};
+            kprintf("[WM GL SCENE] resumed writer epoch %llu binding %llu retired frontier %llu\n",
+                    frontier.epoch, g_gl.screen.ram.binding, frontier.through);
+        } else {
+            kprintf("[WM GL SCENE] same-binding resume refused, retirement %d\n", retired);
+        }
+    } else
+#endif
     if (armed)
         kprintf("[WM GL SCENE] software-first armed VirGL2 epoch %llu; no legacy writes\n", frontier.epoch);
     else
@@ -561,9 +585,38 @@ static void gl_probe(void *unused)
     bkl_acquire();
 }
 
+#ifdef NOVA_WM_GL_RUNTIME
+static void gl_resume_check(UINT32 session)
+{
+    g_gl.resume_pending = false;
+    VgpuScanoutCheckpoint live;
+    if (session != g_gl.session || !GdiHasBackBuffer() ||
+        !gl_identity(&g_gl.screen, &live) || live.epoch != g_gl.frontier.epoch ||
+        live.through != g_gl.frontier.through || !VgpuDirectReady(&g_gl.screen) || !UmGuiScanoutPrepare())
+        return;
+
+    g_gl.cancelled = false;
+    g_gl.resuming = true;
+    g_gl.probing = sched_create_thread("scanout GL probe", gl_probe, NULL, PRIO_DESKTOP) != NULL;
+    if (g_gl.probing) {
+        g_gl.complete = false;
+    } else {
+        g_gl.resuming = false;
+        g_gl.resume_pending = true;
+    }
+}
+#endif
+
 void UmScanoutGlPresenterCheck(UINT32 session)
 {
-    if (g_gl.probing || g_gl.complete || !diagnostic_session(session)) return;
+    if (g_gl.probing || !diagnostic_session(session)) return;
+#ifdef NOVA_WM_GL_RUNTIME
+    if (g_gl.resume_pending) {
+        gl_resume_check(session);
+        return;
+    }
+#endif
+    if (g_gl.complete) return;
     if (!Vgpu3dPresent()) {
 #ifdef NOVA_WM_GL_SCANOUT_DIAG
         g_gl.complete = true;
@@ -685,6 +738,10 @@ bool UmScanoutQuiesce(UmScanoutTransition transition)
         return true;
     }
     if (!desktop_owned()) return false;
+#ifdef NOVA_WM_GL_RUNTIME
+    if (transition == UM_SCANOUT_TRANSITION_PROTECTED && !g_turn.protected)
+        g_gl.protected_resume = g_gl.qualification.serial && !g_gl.revoked;
+#endif
 #ifdef NOVA_WM_SCENE_TEST
     if (g_gl.qualification.serial && !g_gl.revoked) {
         UmWmDisplayReset();
@@ -704,11 +761,24 @@ bool UmScanoutQuiesce(UmScanoutTransition transition)
     } else if (g_turn.protected) {
         return false;
     }
-    bool quiet = writer_current()
+    VgpuScanoutCheckpoint frontier;
+    bool current = capture_live(&frontier);
+    bool quiet = current
         ? g_turn.phase == UM_SCANOUT_QUIESCENT || g_turn.phase == UM_SCANOUT_BITMAP ||
           (g_turn.phase == UM_SCANOUT_SOFTWARE && !g_turn.upload.serial)
         : reset_retired();
     if (quiet) {
+#ifdef NOVA_WM_GL_RUNTIME
+        /* Preserve only a quiet, still-current binding for the same account.
+         * Its frontier must retire positively and remain unchanged on resume. */
+        g_gl.resume_pending = g_gl.protected_resume && current && !g_turn.owner.id &&
+            (g_turn.phase == UM_SCANOUT_SOFTWARE || g_turn.phase == UM_SCANOUT_QUIESCENT) && !g_gl.frame_job &&
+            !g_turn.upload.serial && !g_turn.direct.serial && !g_turn.damage.w &&
+            g_gl.session == um_session_rid() && frontier.epoch == g_gl.qualification.epoch &&
+            um_scanout_same_output(g_turn.screen.ram, g_gl.screen.ram) && VgpuDirectReady(&g_gl.screen);
+        if (g_gl.resume_pending) g_gl.frontier = frontier;
+        g_gl.protected_resume = false;
+#endif
 #ifdef NOVA_WM_SCANOUT_DIAG
         if (g_turn.cpu_only && g_turn.protected) kprintf("[WM SCANOUT DIAG] protected quiesce complete\n");
 #endif

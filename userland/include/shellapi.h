@@ -31,6 +31,12 @@ typedef struct _SHELLEXECUTEINFOW {
 #define SEE_MASK_IDLIST         0x00000004
 #define SEE_MASK_NOCLOSEPROCESS 0x00000040
 SHAPI BOOL WINAPI ShellExecuteExW(LPSHELLEXECUTEINFOW info);
+SHAPI HRESULT WINAPI SHGetFolderPathW(HWND hwnd, int csidl, HANDLE token, DWORD flags, LPWSTR path);
+
+#define CSIDL_RECENT 0x0008
+#define CSIDL_FLAG_CREATE 0x8000
+#define SHARD_PATHW 0x00000003
+SHAPI void WINAPI SHAddToRecentDocs(UINT flags, LPCVOID path);
 
 /* Desktop app bars. The native structure follows the caller's pointer size. */
 typedef struct _AppBarData {

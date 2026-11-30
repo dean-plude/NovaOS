@@ -4,6 +4,7 @@
 #include "wallpaper.h"
 #include <shellapi.h>
 #include <winsec.h>
+#include <string.h>
 #include <wchar.h>
 
 #define START_WIDTH 640
@@ -18,6 +19,8 @@
 #define START_ROW_HEIGHT 48
 #define START_RESULTS_TOP 108
 #define START_FOOTER_HEIGHT 62
+#define START_HOME_PROGRAMS_PER_ROW 6
+#define START_HOME_PROGRAM_LIMIT (2 * START_HOME_PROGRAMS_PER_ROW)
 #define ICON_DIR L"C:\\Windows\\Web\\Icons\\Beam\\"
 #define SYSTEM_DIR L"C:\\Windows\\System32\\"
 
@@ -45,6 +48,7 @@ static const StartApp apps[] = {
 typedef struct {
     WCHAR name[MAX_PATH];
     WCHAR path[MAX_PATH];
+    BOOL hidden;
 } StartProgram;
 
 static const WCHAR start_class[] = L"NovaExplorerStart";
@@ -55,6 +59,9 @@ static HICON icons[APP_COUNT];
 static BOOL installed[APP_COUNT];
 static StartProgram programs[START_PROGRAM_LIMIT];
 static unsigned program_count;
+static unsigned home_program_count, home_programs[START_HOME_PROGRAM_LIMIT];
+static HICON home_program_icons[START_HOME_PROGRAM_LIMIT];
+static int home_hover = -1;
 static WCHAR query[START_QUERY_CAPACITY];
 static unsigned query_length, selected;
 
@@ -68,6 +75,18 @@ static BOOL is_program(LPCWSTR path)
 {
     DWORD attrs = GetFileAttributesW(path);
     return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+static BOOL ends_with(LPCWSTR text, LPCWSTR suffix)
+{
+    int length = lstrlenW(text), tail = lstrlenW(suffix);
+    return length >= tail && !lstrcmpiW(text + length - tail, suffix);
+}
+
+static BOOL hidden_program(LPCWSTR name)
+{
+    return ends_with(name, L"test") || !lstrcmpiW(name, L"crash") ||
+           !lstrcmpiW(name, L"spin") || !lstrcmpiW(name, L"threads");
 }
 
 static void scan_shortcuts(LPCWSTR folder, BOOL allow_subfolder)
@@ -95,6 +114,8 @@ static void scan_shortcuts(LPCWSTR folder, BOOL allow_subfolder)
         written = swprintf(program->path, MAX_PATH, L"%ls\\%ls", folder, name);
         if (written <= 0 || written >= MAX_PATH) continue;
         lstrcpynW(program->name, name, length - 3);
+        program->hidden = lstrlenW(program->name) >= 9 &&
+                          CompareStringOrdinal(program->name, 9, L"Uninstall", 9, TRUE) == CSTR_EQUAL;
         ++program_count;
     } while (program_count < START_PROGRAM_LIMIT && FindNextFileW(entries, &entry));
     FindClose(entries);
@@ -129,6 +150,7 @@ static void scan_package_apps(HKEY package)
         if (written <= 0 || written >= MAX_PATH || !is_program(program->path)) continue;
         if (!registry_text(applications, name, L"DisplayName", program->name))
             lstrcpyW(program->name, name);
+        program->hidden = FALSE;
         ++program_count;
     }
     RegCloseKey(applications);
@@ -155,7 +177,7 @@ static void scan_packages(void)
     RegCloseKey(packages);
 }
 
-static void scan_programs(void)
+static void scan_programs(unsigned *registered_count)
 {
     static const WCHAR program_folder[] = L"C:\\Programs\\";
     WIN32_FIND_DATAW entry;
@@ -167,6 +189,7 @@ static void scan_programs(void)
         if (written > 0 && written < MAX_PATH) scan_shortcuts(shortcuts, TRUE);
     }
     scan_packages();
+    *registered_count = program_count;
     if (program_count == START_PROGRAM_LIMIT) return;
     HANDLE entries = FindFirstFileW(L"C:\\Programs\\*", &entry);
     if (entries == INVALID_HANDLE_VALUE) return;
@@ -189,10 +212,50 @@ static void scan_programs(void)
             if (!lstrcmpiW(apps[i].executable, program->path)) { pinned = TRUE; break; }
         if (pinned) continue;
         lstrcpynW(program->name, name, length + 1);
+        program->hidden = hidden_program(program->name);
         ++program_count;
     } while (program_count < START_PROGRAM_LIMIT && FindNextFileW(entries, &entry));
     FindClose(entries);
 }
+
+static HICON path_icon(LPCWSTR path)
+{
+    SHFILEINFOW info;
+    return SHGetFileInfoW(path, 0, &info, sizeof(info), SHGFI_ICON) ? info.hIcon : NULL;
+}
+
+static void free_home_programs(void)
+{
+    for (unsigned i = 0; i < home_program_count; ++i) {
+        if (home_program_icons[i]) DestroyIcon(home_program_icons[i]);
+        home_program_icons[i] = NULL;
+    }
+    home_program_count = 0;
+}
+
+static void add_home_program(unsigned app, LPCWSTR path)
+{
+    if (home_program_count == START_HOME_PROGRAM_LIMIT) return;
+    unsigned slot = home_program_count++;
+    home_programs[slot] = app;
+    home_program_icons[slot] = path_icon(path);
+}
+
+static void scan_home_programs(void)
+{
+    unsigned registered;
+    free_home_programs();
+    scan_programs(&registered);
+    for (unsigned i = 0; i < registered; ++i)
+        if (!programs[i].hidden) add_home_program(APP_COUNT + i, programs[i].path);
+    /* The built-in tools come between registered apps and loose executables. */
+    for (unsigned i = START_PINNED_COUNT + 1; i < APP_COUNT; ++i)
+        if (installed[i]) add_home_program(i, apps[i].executable);
+    for (unsigned i = registered; i < program_count; ++i)
+        if (!programs[i].hidden) add_home_program(APP_COUNT + i, programs[i].path);
+}
+
+#include "start_recent.h"
 
 static LPCWSTR result_name(unsigned app)
 {
@@ -343,6 +406,123 @@ static void footer_menu(HWND hwnd, RECT origin, enum StartControl control)
     if (command) ShowWindow(hwnd, SW_HIDE);
 }
 
+typedef struct {
+    int width, column, bottom, programs_y, recent_y;
+    unsigned programs, recents;
+} StartHomeLayout;
+
+static StartHomeLayout home_layout(const RECT *client)
+{
+    int width = client->right - 2 * START_PADDING;
+    StartHomeLayout layout = {.width = width, .column = width / START_PINNED_COUNT,
+                              .bottom = client->bottom - START_FOOTER_HEIGHT - 10};
+    int next = 206;
+    int program_rows = (layout.bottom - next - 28 + 8) / 72;
+    if (home_program_count && program_rows > 0) {
+        unsigned slots = (unsigned)program_rows * START_HOME_PROGRAMS_PER_ROW;
+        layout.programs = slots < home_program_count ? slots : home_program_count;
+        layout.programs_y = next + 28;
+        next = layout.programs_y + (int)((layout.programs + START_HOME_PROGRAMS_PER_ROW - 1) /
+                                         START_HOME_PROGRAMS_PER_ROW) * 72 + 14;
+    }
+    if (next + 28 <= layout.bottom) {
+        layout.recent_y = next + 28;
+        int rows = (layout.bottom - layout.recent_y + 4) / 44;
+        unsigned slots = (unsigned)rows * 2;
+        layout.recents = slots < recent_count ? slots : recent_count;
+    }
+    return layout;
+}
+
+static RECT home_program_rect(StartHomeLayout layout, unsigned index)
+{
+    int x = START_PADDING + (int)(index % START_HOME_PROGRAMS_PER_ROW) * layout.column;
+    int y = layout.programs_y + (int)(index / START_HOME_PROGRAMS_PER_ROW) * 72;
+    return (RECT){x, y - 4, x + layout.column, y + 64};
+}
+
+static RECT home_recent_rect(StartHomeLayout layout, unsigned index)
+{
+    int x = START_PADDING - 6 + (int)(index % 2) * (layout.width / 2);
+    int y = layout.recent_y - 4 + (int)(index / 2) * 44;
+    return (RECT){x, y, x + layout.width / 2 - 8, y + 42};
+}
+
+static int home_tile_at(StartHomeLayout layout, POINT point)
+{
+    for (unsigned i = 0; i < layout.programs; ++i) {
+        RECT tile = home_program_rect(layout, i);
+        if (PtInRect(&tile, point)) return (int)i;
+    }
+    for (unsigned i = 0; i < layout.recents; ++i) {
+        RECT tile = home_recent_rect(layout, i);
+        if (PtInRect(&tile, point)) return START_HOME_PROGRAM_LIMIT + (int)i;
+    }
+    return -1;
+}
+
+static void home_label(HDC dc, RECT rect, LPCWSTR text, UINT align, BOOL muted)
+{
+    SetTextColor(dc, muted ? RGB(176, 176, 184) : RGB(243, 243, 245));
+    DrawTextW(dc, text, -1, &rect, align | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+}
+
+static void paint_home(HDC dc, const RECT *client)
+{
+    StartHomeLayout layout = home_layout(client);
+    int saved = SaveDC(dc);
+    if (saved) IntersectClipRect(dc, 0, 82, client->right, layout.bottom);
+    TextOutW(dc, START_PADDING, 82, L"Pinned", 6);
+    for (unsigned i = 0; i < START_PINNED_COUNT; ++i) {
+        int x = START_PADDING + (int)i * layout.column;
+        if (icons[i]) DrawIconEx(dc, x + (layout.column - 44) / 2, 112, icons[i], 44, 44, 0, NULL, DI_NORMAL);
+        RECT label = {x, 162, x + layout.column, 184};
+        home_label(dc, label, apps[i].name, DT_CENTER, !installed[i]);
+    }
+
+    if (layout.programs) {
+        int top = layout.programs_y - 28;
+        RECT heading = {START_PADDING, top, client->right - START_PADDING, top + 24};
+        home_label(dc, heading, L"Programs", DT_LEFT, FALSE);
+        home_label(dc, heading, L"installed", DT_RIGHT, TRUE);
+        for (unsigned i = 0; i < layout.programs; ++i) {
+            RECT tile = home_program_rect(layout, i);
+            if ((int)i == home_hover) fill(dc, tile, RGB(55, 60, 74));
+            HICON icon = home_program_icons[i];
+            if (icon) DrawIconEx(dc, tile.left + (layout.column - 36) / 2, tile.top + 6,
+                                 icon, 36, 36, 0, NULL, DI_NORMAL);
+            RECT label = {tile.left + 4, tile.top + 46, tile.right - 4, tile.bottom};
+            home_label(dc, label, result_name(home_programs[i]), DT_CENTER, FALSE);
+        }
+    }
+
+    if (layout.recent_y) {
+        RECT heading = {START_PADDING, layout.recent_y - 28, client->right - START_PADDING, layout.recent_y - 4};
+        home_label(dc, heading, L"Recent", DT_LEFT, FALSE);
+        if (!recent_count) {
+            RECT hint = {START_PADDING, layout.recent_y, client->right - START_PADDING, layout.recent_y + 22};
+            home_label(dc, hint, L"Apps, folders and documents you open will show up here.", DT_LEFT, TRUE);
+        }
+        for (unsigned i = 0; i < layout.recents; ++i) {
+            RECT tile = home_recent_rect(layout, i);
+            if (START_HOME_PROGRAM_LIMIT + (int)i == home_hover) fill(dc, tile, RGB(55, 60, 74));
+            if (recent[i].icon) DrawIconEx(dc, tile.left + 6, tile.top + 6, recent[i].icon, 30, 30, 0, NULL, DI_NORMAL);
+            LPCWSTR path = recent[i].target, slash = wcsrchr(path, L'\\');
+            RECT title = {tile.left + 46, tile.top + 6, tile.right, tile.top + 23};
+            RECT detail = {tile.left + 46, tile.top + 23, tile.right, tile.bottom};
+            home_label(dc, title, slash && slash[1] ? slash + 1 : path, DT_LEFT, FALSE);
+            WCHAR folder[MAX_PATH];
+            if (slash && slash[1]) {
+                int keep = (int)(slash - path);
+                if (keep == 2 && path[1] == L':') ++keep;
+                lstrcpynW(folder, path, keep + 1);
+                home_label(dc, detail, folder, DT_LEFT, TRUE);
+            }
+        }
+    }
+    if (saved) RestoreDC(dc, saved);
+}
+
 static void paint_start(HWND hwnd)
 {
     PAINTSTRUCT paint;
@@ -354,7 +534,6 @@ static void paint_start(HWND hwnd)
         return;
     }
     fill(dc, client, RGB(19, 25, 42));
-    int body_width = client.right - 2 * START_PADDING;
     RECT search = {START_PADDING, 22, client.right - START_PADDING, 60};
     fill(dc, search, RGB(22, 22, 26));
     SetBkMode(dc, TRANSPARENT);
@@ -364,15 +543,7 @@ static void paint_start(HWND hwnd)
               &field, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
 
     if (!query_length) {
-        TextOutW(dc, START_PADDING, 82, L"Pinned", 6);
-        int column = body_width / START_PINNED_COUNT;
-        for (unsigned i = 0; i < START_PINNED_COUNT; ++i) {
-            int x = START_PADDING + (int)i * column;
-            if (icons[i]) DrawIconEx(dc, x + (column - 44) / 2, 112, icons[i], 44, 44, 0, NULL, DI_NORMAL);
-            RECT label = {x, 163, x + column, 184};
-            SetTextColor(dc, installed[i] ? RGB(243, 243, 245) : RGB(176, 176, 184));
-            DrawTextW(dc, apps[i].name, -1, &label, DT_SINGLELINE | DT_CENTER | DT_END_ELLIPSIS);
-        }
+        paint_home(dc, &client);
     } else {
         unsigned results[RESULT_LIMIT];
         unsigned count = search_results(results);
@@ -409,6 +580,25 @@ static LRESULT CALLBACK StartWindowProc(HWND hwnd, UINT message, WPARAM wp, LPAR
     case WM_NCDESTROY:
         if (popup == hwnd) popup = NULL;
         break;
+    case WM_MOUSEMOVE: {
+        if (query_length) break;
+        RECT client;
+        if (!GetClientRect(hwnd, &client)) return 0;
+        TRACKMOUSEEVENT track = {.cbSize = sizeof(track), .dwFlags = TME_LEAVE, .hwndTrack = hwnd};
+        TrackMouseEvent(&track);
+        int hover = home_tile_at(home_layout(&client), (POINT){(short)LOWORD(lp), (short)HIWORD(lp)});
+        if (home_hover != hover) {
+            home_hover = hover;
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        if (home_hover >= 0) {
+            home_hover = -1;
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
+        return 0;
     case WM_KEYDOWN: {
         unsigned results[RESULT_LIMIT];
         unsigned count = query_length ? search_results(results) : 0;
@@ -439,6 +629,7 @@ static LRESULT CALLBACK StartWindowProc(HWND hwnd, UINT message, WPARAM wp, LPAR
             query[query_length] = 0;
         }
         selected = 0;
+        home_hover = -1;
         InvalidateRect(hwnd, NULL, FALSE);
         return 0;
     case WM_LBUTTONUP: {
@@ -457,14 +648,18 @@ static LRESULT CALLBACK StartWindowProc(HWND hwnd, UINT message, WPARAM wp, LPAR
             }
             return 0;
         }
-        if (x < START_PADDING || x >= client.right - START_PADDING) return 0;
-        if (!query_length && y >= 106 && y < 184) {
-            int column = (client.right - 2 * START_PADDING) / START_PINNED_COUNT;
-            if (column > 0) {
-                unsigned app = (x - START_PADDING) / column;
+        if (!query_length) {
+            StartHomeLayout layout = home_layout(&client);
+            if (x >= START_PADDING && x < client.right - START_PADDING &&
+                y >= 106 && y < 184 && y < layout.bottom && layout.column > 0) {
+                unsigned app = (x - START_PADDING) / layout.column;
                 if (app < START_PINNED_COUNT) launch_app(hwnd, app);
+            } else {
+                int tile = home_tile_at(layout, (POINT){x, y});
+                if (tile >= START_HOME_PROGRAM_LIMIT) launch_recent(hwnd, (unsigned)(tile - START_HOME_PROGRAM_LIMIT));
+                else if (tile >= 0) launch_app(hwnd, home_programs[tile]);
             }
-        } else if (query_length && y >= START_RESULTS_TOP) {
+        } else if (x >= START_PADDING && x < client.right - START_PADDING && y >= START_RESULTS_TOP) {
             unsigned results[RESULT_LIMIT];
             unsigned count = search_results(results);
             unsigned item = first_result(&client) + (y - START_RESULTS_TOP) / START_ROW_HEIGHT;
@@ -508,10 +703,12 @@ void ExplorerStartOpen(HWND desktop)
         if (!icons[i] && apps[i].icon)
             icons[i] = LoadImageW(NULL, apps[i].icon, IMAGE_ICON, 44, 44, LR_LOADFROMFILE);
     }
-    scan_programs();
+    scan_home_programs();
+    scan_recent();
     query[0] = 0;
     query_length = 0;
     selected = 0;
+    home_hover = -1;
     if (!SetWindowPos(popup, HWND_TOP, x, y, width, height, SWP_SHOWWINDOW)) return;
     SetForegroundWindow(popup);
     InvalidateRect(popup, NULL, FALSE);
@@ -564,6 +761,8 @@ void ExplorerStartRelease(HWND desktop)
     search_key_registered = FALSE;
     if (popup) DestroyWindow(popup);
     popup = NULL;
+    free_home_programs();
+    free_recent();
     for (unsigned i = 0; i < APP_COUNT; ++i) {
         if (icons[i]) DestroyIcon(icons[i]);
         icons[i] = NULL;

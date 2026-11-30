@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
+#include <shellapi.h>
 
 #include "native_window_paint.h"
 #include "fileexplorer/directory.h"
@@ -234,7 +235,10 @@ static void select_picture(HWND w, int index)
     if (index >= 0) {
         const WCHAR *name = gallery.entries[index].name;
         WCHAR path[MAX_PATH];
-        if (ExplorerJoinPath(path, gallery.path, name)) selected = load_picture(path);
+        if (ExplorerJoinPath(path, gallery.path, name)) {
+            selected = load_picture(path);
+            if (selected.width && selected.height) SHAddToRecentDocs(SHARD_PATHW, path);
+        }
         WCHAR title[MAX_PATH + 12];
         swprintf(title, sizeof(title)/sizeof(*title), L"%ls - Photos", name);
         SetWindowTextW(w, title);

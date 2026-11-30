@@ -112,7 +112,18 @@ static const Folder *folder_by_csidl(int csidl)
 
 static HRESULT folder_path(const Folder *f, BOOL create, WCHAR *out)
 {
-    u2w(f->path, out, MAX_PATH);
+    if (f->csidl == CSIDL_RECENT) {
+        /* APPDATA is set from the launching account's profile. Keep Recent
+         * in that profile even when another account owns the legacy C: tree. */
+        DWORD length = GetEnvironmentVariableW(L"APPDATA", out, MAX_PATH);
+        static const WCHAR suffix[] = L"\\Recent";
+        if (length < 3 || length > MAX_PATH - sizeof(suffix) / sizeof(*suffix) ||
+            out[1] != L':' || out[2] != L'\\') return E_FAIL_;
+        if (out[length - 1] == L'\\') --length;
+        wcopy(out + length, suffix);
+    } else {
+        u2w(f->path, out, MAX_PATH);
+    }
     if ((create || f->create) && GetFileAttributesW(out) == INVALID_FILE_ATTRIBUTES && !create_dirs(out))
         return HR_WIN32(GetLastError());
     return S_OK_;
@@ -875,7 +886,6 @@ SHSTDAPI_(BOOL) SHChangeNotifyDeregister(ULONG id)
         if (InterlockedCompareExchange(&g_notify_live[i], 0, (LONG)id) == (LONG)id) return TRUE;
     return FALSE;
 }
-SHSTDAPI_(void) SHAddToRecentDocs(UINT flags, LPCVOID pv) { (void)flags; (void)pv; }
 SHSTDAPI_(BOOL) IsUserAnAdmin(void) { return token_dword(20 /* TokenElevation */, 0) != 0; }   /* elevated? */
 SHSTDAPI_(HRESULT) SHQueryRecycleBinW(LPCWSTR root, void *info)
 {

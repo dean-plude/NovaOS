@@ -16,6 +16,7 @@
 #define NOVA_BUILD_SHELL32
 #include <windows.h>
 #include <objbase.h>
+#include <shellapi.h>
 
 #define S_OK_          ((HRESULT)0)
 #define S_FALSE_       ((HRESULT)1)
@@ -354,6 +355,47 @@ malformed:
     HeapFree(GetProcessHeap(), 0, buf);
     l->path[0] = 0;
     return E_FAIL_;
+}
+
+SHAPI void WINAPI SHAddToRecentDocs(UINT flags, LPCVOID item)
+{
+    if (flags != SHARD_PATHW || !item) return;
+    WCHAR path[MAX_PATH], folder[MAX_PATH], shortcut[MAX_PATH], temp[MAX_PATH];
+    DWORD length = GetFullPathNameW(item, MAX_PATH, path, NULL);
+    if (!length || length >= MAX_PATH || GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) return;
+    while (length > 3 && path[length - 1] == L'\\') path[--length] = 0;
+    if (length == 3 && path[1] == L':' && path[2] == L'\\') return;
+    if (FAILED(SHGetFolderPathW(NULL, CSIDL_RECENT | CSIDL_FLAG_CREATE, NULL, 0, folder))) return;
+
+    /* Reopening the same path updates its link without duplicating it. */
+    WCHAR folded[MAX_PATH];
+    wset(folded, path, MAX_PATH);
+    CharUpperBuffW(folded, length);
+    ULONGLONG hash = 14695981039346656037ull;
+    for (DWORD i = 0; i < length; ++i) hash = (hash ^ folded[i]) * 1099511628211ull;
+    static const WCHAR prefix[] = L"\\NovaRecent-", hex[] = L"0123456789abcdef";
+    int used = wlen(folder);
+    if (used + wlen(prefix) + 16 + 4 >= MAX_PATH) return;
+    wset(shortcut, folder, MAX_PATH);
+    wset(shortcut + used, prefix, MAX_PATH - used);
+    used += wlen(prefix);
+    for (int shift = 60; shift >= 0; shift -= 4) shortcut[used++] = hex[(hash >> shift) & 15u];
+    wset(shortcut + used, L".lnk", MAX_PATH - used);
+
+    Link *link = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*link));
+    if (!link) return;
+    if (GetFileAttributesW(shortcut) != INVALID_FILE_ATTRIBUTES &&
+        (FAILED(link_load(link, shortcut)) || lstrcmpiW(link->path, path))) goto done;
+
+    ZeroMemory(link, sizeof(*link));
+    wset(link->path, path, MAX_PATH);
+    if (GetTempFileNameW(folder, L"NRC", 0, temp)) {
+        if (FAILED(link_save(link, temp)) || !MoveFileExW(temp, shortcut, MOVEFILE_REPLACE_EXISTING))
+            DeleteFileW(temp);
+    }
+
+done:
+    HeapFree(GetProcessHeap(), 0, link);
 }
 
 BOOL shell_link_command(LPCWSTR file, LPWSTR target, LPWSTR args, int args_capacity, LPWSTR directory)

@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
+#include <shellapi.h>
 
 typedef struct { int x, y, w, h; } GdiRect;
 typedef COLORREF GdiColor;
@@ -176,6 +177,9 @@ static bool load_file(Notepad *n, const char *name)
     n->model.len = bytes;
     n->readonly = size.QuadPart > NOTEPAD_TEXT_MAX;
     if (n->readonly) strcpy(n->status, "Too large to edit: showing the first 64 KB (read-only)");
+    WCHAR path[MAX_PATH];
+    if (MultiByteToWideChar(CP_UTF8, 0, n->path, -1, path, MAX_PATH))
+        SHAddToRecentDocs(SHARD_PATHW, path);
     return true;
 }
 

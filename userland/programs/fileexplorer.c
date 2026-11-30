@@ -252,6 +252,8 @@ static bool navigate(HWND w, const WCHAR *path, bool remember)
         }
         wcscpy(history[history_count++], previous);
     }
+    if (directory.path[0] && wcscmp(previous, directory.path))
+        SHAddToRecentDocs(SHARD_PATHW, directory.path);
     first = 0;
     selection = directory.count ? 0 : -1;
     preview_selection = -1;
@@ -504,6 +506,7 @@ int main(void)
     bool loaded = ExplorerReadDirectory(&directory, argv && argc > 1 ? argv[1] : NULL);
     if (argv) LocalFree(argv);
     if (!loaded) return 1;
+    if (directory.path[0]) SHAddToRecentDocs(SHARD_PATHW, directory.path);
     selection = directory.count ? 0 : -1;
     aurora = ExplorerPreviewIsAurora();
 

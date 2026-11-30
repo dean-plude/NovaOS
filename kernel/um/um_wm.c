@@ -825,7 +825,7 @@ static bool scene_ready(NovaWmTargetMode *mode, UINT64 *background, UINT32 *flag
         return false;
 
     *flags = NOVA_WM_SCENE_SURFACES_ONLY;
-    if (!UmDesktopShellVisible() || !WmCanExportSurfaceFrames(g_session)) {
+    if ((!UmDesktopShellVisible() && !UmDesktopShellDisabled()) || !WmCanExportSurfaceFrames(g_session)) {
         NovaWmBackdropPaint layout;
         if (!scene_describe_backdrop(mode, &layout)) return false;
         *flags = NOVA_WM_SCENE_BACKDROP_REPLAY;

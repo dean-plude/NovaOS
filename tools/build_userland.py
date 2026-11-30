@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build NovaOS's Windows userland and embed it into the kernel.
 
-    tools/build_userland.py [--jobs N] OUT_DIR GENERATED_C KERNEL_SYSCALL_H
+    tools/build_userland.py [--jobs N] [--wm-surfaces-only] OUT_DIR GENERATED_C KERNEL_SYSCALL_H
     tools/build_userland.py --check      (load the DLL and program manifests only)
 
 Independent DLLs, programs and objects build concurrently: at most N
@@ -42,7 +42,7 @@ def parse_args(argv):
             if not a[7:].isdigit() or int(a[7:]) < 1:
                 raise SystemExit('--jobs takes a number of at least 1')
             jobs = int(a[7:])
-        elif a != '--check':
+        elif a not in ('--check', '--wm-surfaces-only'):
             pos.append(a)
     return pos, '--check' in argv, jobs
 
@@ -201,6 +201,9 @@ def load_hook(name, path):
 
 DLLS = load_manifests()
 PROGRAMS = load_programs()
+wm_program = PROGRAMS['nova-wm']
+wm_source_set = 'surface_sources' if '--wm-surfaces-only' in sys.argv[1:] else 'migration_sources'
+wm_program['sources'] += wm_program[wm_source_set]
 HOOKS = {n: load_hook(n, m['hook']) for n, m in DLLS.items() if m['hook']}
 XAML = load_hook('windows_ui_xaml', os.path.join(HERE, 'windows_ui_xaml', 'build.py'))
 for _p in PROGRAMS.values():                  # a program on XAML's sources is on the STL

@@ -418,10 +418,14 @@ file(GLOB_RECURSE USERLAND_DEPS CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/vkd3d-shader/*.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/vkd3d-shader/*.h")
 set(USERLAND_C "${CMAKE_CURRENT_BINARY_DIR}/userland_files.c")
+set(USERLAND_WM_FLAGS)
+if(NOVA_WM_SURFACES_ONLY)
+    list(APPEND USERLAND_WM_FLAGS --wm-surfaces-only)
+endif()
 add_custom_command(
     OUTPUT  "${USERLAND_C}"
     COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tools/build_userland.py"
-            "${CMAKE_CURRENT_BINARY_DIR}/userland" "${USERLAND_C}"
+            ${USERLAND_WM_FLAGS} "${CMAKE_CURRENT_BINARY_DIR}/userland" "${USERLAND_C}"
             "${CMAKE_CURRENT_SOURCE_DIR}/ke/syscall.h"
     DEPENDS ${USERLAND_DEPS}
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_calendar.h"

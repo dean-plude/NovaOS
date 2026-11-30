@@ -14,6 +14,10 @@
     "kernel/wm/modal_txn.c",
     "kernel/wm/stack_policy.c",
     "kernel/wm/show_desktop.c",
+    "userland/programs/nova-wm/surface_frame.c",
+    "userland/programs/nova-wm/surface_scene.c"
+  ],
+  "migration_sources": [
     "kernel/apps/calendar_view.c",
     "kernel/apps/notepad_view.c",
     "kernel/apps/welcome_view.c",
@@ -32,7 +36,9 @@
     "kernel/wm/workspace_view.c",
     "kernel/wm/switcher_view.c",
     "kernel/apps/icon_view.c",
-    "userland/programs/nova-wm/scene.c",
-    "userland/programs/nova-wm/surface_frame.c"
+    "userland/programs/nova-wm/scene.c"
+  ],
+  "surface_sources": [
+    "userland/programs/nova-wm/surface_only.c"
   ]
 }

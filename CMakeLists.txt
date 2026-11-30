@@ -44,6 +44,7 @@ if(NOVA_WM_ROLE_TEST OR NOVA_WM_DISPLAY_TEST OR NOVA_WM_SCANOUT_DIAG OR
     set(nova_wm_scene_default OFF)
 endif()
 option(NOVA_WM_SCENE_TEST "Compose the ordinary desktop in Ring 3 when the output is eligible" ${nova_wm_scene_default})
+option(NOVA_WM_SURFACES_ONLY "Build nova-wm.exe without transitional painter replay" OFF)
 unset(nova_wm_scene_default)
 if(NOVA_WM_GL_SCENE_DIAG)
     if(NOVA_WM_ROLE_TEST OR NOVA_WM_DISPLAY_TEST OR NOVA_WM_SCENE_TEST OR
@@ -118,6 +119,7 @@ ExternalProject_Add(kernel_build
         -DNOVA_WM_ROLE_TEST=${NOVA_WM_ROLE_TEST}
         -DNOVA_WM_DISPLAY_TEST=${NOVA_WM_DISPLAY_TEST}
         -DNOVA_WM_SCENE_TEST=${NOVA_WM_SCENE_TEST}
+        -DNOVA_WM_SURFACES_ONLY=${NOVA_WM_SURFACES_ONLY}
         -DNOVA_WM_SCANOUT_DIAG=${NOVA_WM_SCANOUT_DIAG}
         -DNOVA_WM_GL_SCANOUT_DIAG=${NOVA_WM_GL_SCANOUT_DIAG}
         -DNOVA_WM_GL_SCENE_DIAG=${NOVA_WM_GL_SCENE_DIAG}

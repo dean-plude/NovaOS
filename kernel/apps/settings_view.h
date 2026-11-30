@@ -24,6 +24,7 @@ enum {
 
 #define SETTINGS_REC_DY 324
 #define SETTINGS_REC_BTN_W 120
+#define SETTINGS_STORAGE_BODY_H (108 + 92)
 #define SETTINGS_SYSTEM_BODY_H (SETTINGS_REC_DY + 28 + 50 + 44)
 
 typedef struct { int side, px, py, pw; GdiRect view; bool slim; } SettingsFrame;
@@ -102,3 +103,8 @@ bool SettingsPaintDisplaySnapshot(const NovaWmSettingsDisplayPaint *snapshot, ui
 int SettingsSoundBodyHeight(const NovaWmSettingsSoundInfo *sound);
 int SettingsPaintSoundInfo(const NovaWmSettingsSoundInfo *sound, int x, int y, int width);
 bool SettingsPaintSoundSnapshot(const NovaWmSettingsSoundPaint *snapshot, uint64_t generation, GdiRect client);
+
+
+int SettingsStorageFill(int width, UINT64 used, UINT64 total);
+int SettingsPaintStorage(const NovaWmSettingsStorageInfo *storage, int x, int y, int width);
+bool SettingsPaintStorageSnapshot(const NovaWmSettingsStoragePaint *snapshot, uint64_t generation, GdiRect client);

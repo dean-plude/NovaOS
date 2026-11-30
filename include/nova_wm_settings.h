@@ -96,6 +96,32 @@ _Static_assert(sizeof(NovaWmSettingsResolution) == 36, "WM Settings resolution A
 _Static_assert(offsetof(NovaWmSettingsDisplayPaint, display) == 776, "WM Settings Display layout");
 _Static_assert(sizeof(NovaWmSettingsDisplayPaint) == 2248, "WM Settings Display ABI");
 
+typedef struct NovaWmSettingsMemoryReading {
+    uint32_t fill, reserved;
+    char text[64];
+} NovaWmSettingsMemoryReading;
+
+typedef struct NovaWmSettingsStorageInfo {
+    uint64_t memory_total_pages;
+    uint32_t disk_fill, reserved;
+    char disk_text[64];
+    NovaWmSettingsMemoryReading memory;
+} NovaWmSettingsStorageInfo;
+
+typedef struct NovaWmSettingsStoragePaint {
+    uint64_t generation;
+    int32_t width, height;
+    uint32_t scale;
+    int32_t content_pos;
+    NovaWmScrollPaint content_bar;
+    NovaWmSettingsNavigation navigation;
+    NovaWmSettingsStorageInfo storage;
+} NovaWmSettingsStoragePaint;
+
+_Static_assert(offsetof(NovaWmSettingsStoragePaint, storage) == 776, "WM Settings Storage layout");
+_Static_assert(offsetof(NovaWmSettingsStorageInfo, memory) == 80, "WM Settings Storage PMM observation");
+_Static_assert(sizeof(NovaWmSettingsStoragePaint) == 928, "WM Settings Storage ABI");
+
 _Static_assert(sizeof(NovaWmSettingsNavRow) == 40, "WM Settings nav row ABI");
 _Static_assert(sizeof(NovaWmSettingsNavigation) == 716, "WM Settings navigation ABI");
 _Static_assert(offsetof(NovaWmSettingsSystemPaint, navigation) == 60, "WM Settings navigation layout");

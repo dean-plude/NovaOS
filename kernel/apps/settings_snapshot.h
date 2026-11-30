@@ -25,3 +25,11 @@ bool SettingsCommitDisplayPaint(struct WND *window);
 bool SettingsDescribeSoundPaint(const struct WND *window, uint64_t generation, uint32_t scale,
                                 NovaWmSettingsSoundPaint *out, uint32_t *device_signature);
 bool SettingsCommitSoundPaint(struct WND *window, const NovaWmSettingsSoundPaint *paint, uint32_t device_signature);
+
+/* Storage reads the file tree and persistence state under FsLock and BKL.
+ * PMM consumption is sampled at capture; the disk and navigation stay exact. */
+bool SettingsDescribeStoragePaint(const struct WND *window, uint64_t generation, uint32_t scale,
+                                  NovaWmSettingsStoragePaint *out);
+bool SettingsStoragePaintMatches(const NovaWmSettingsStoragePaint *sealed,
+                                  const NovaWmSettingsStoragePaint *live);
+bool SettingsCommitStoragePaint(struct WND *window);

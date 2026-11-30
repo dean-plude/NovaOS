@@ -378,3 +378,67 @@ bool SettingsPaintSoundSnapshot(const NovaWmSettingsSoundPaint *p, uint64_t gene
     GdiSetClip(saved);
     return true;
 }
+
+int SettingsStorageFill(int width, UINT64 used, UINT64 total)
+{
+    int fill = total ? (int)((UINT64)width * used / total) : 0;
+    return fill <= 0 ? 0 : fill < 8 ? 8 : fill;
+}
+
+static void storage_card(int x, int y, int w, const char *title, const char *detail, int fill)
+{
+    GdiRoundRect(RECT(x, y, w, 92), 8, UI_CARD, GDI_TRANSPARENT);
+    GdiTextBold(x + 16, y + 14, title, UI_TEXT);
+    GdiTextT(x + 16, y + 38, detail, UI_TEXT2);
+    GdiRoundRect(RECT(x + 16, y + 66, w - 32, 8), 4, UI_HOVER, GDI_TRANSPARENT);
+    if (fill > 0)
+        GdiRoundRect(RECT(x + 16, y + 66, fill, 8), 4, UI_ACCENT, GDI_TRANSPARENT);
+}
+
+int SettingsPaintStorage(const NovaWmSettingsStorageInfo *storage, int x, int y, int w)
+{
+    storage_card(x, y, w, "Memory (RAM)", storage->memory.text, (int)storage->memory.fill);
+    storage_card(x, y + 108, w, "Local Disk (C:)", storage->disk_text, (int)storage->disk_fill);
+    return y + SETTINGS_STORAGE_BODY_H;
+}
+
+static bool valid_storage_snapshot(const NovaWmSettingsStoragePaint *p, uint64_t gen, GdiRect c, const SettingsFrame *f)
+{
+    if (!p || !gen || p->generation != gen || p->width != c.w || p->height != c.h ||
+        (p->scale != 1 && p->scale != 2) || p->scale != (uint32_t)GdiScale() ||
+        p->content_pos < 0 || p->content_pos > 32768 || !valid_navigation(&p->navigation, c, f))
+        return false;
+    const NovaWmSettingsStorageInfo *storage = &p->storage;
+    uint32_t width = (uint32_t)f->pw - 32u;
+    if (storage->reserved || storage->memory.reserved || storage->disk_fill > width || storage->memory.fill > width ||
+        (storage->memory.fill && storage->memory.fill < 8) || (storage->disk_fill && storage->disk_fill < 8) ||
+        !terminated(storage->memory.text, sizeof(storage->memory.text)) ||
+        !terminated(storage->disk_text, sizeof(storage->disk_text)))
+        return false;
+
+    int range = f->py - f->view.y + SETTINGS_STORAGE_BODY_H + 24;
+    return valid_bar(&p->content_bar, range, RECT(c.w - UI_SB_W, f->view.y, UI_SB_W, f->view.h));
+}
+
+bool SettingsPaintStorageSnapshot(const NovaWmSettingsStoragePaint *p, uint64_t generation, GdiRect c)
+{
+    if (!SettingsClientPaintFits(c)) return false;
+    SettingsFrame f = SettingsFrameOf(c);
+    if (!valid_storage_snapshot(p, generation, c, &f)) return false;
+
+    GdiRect saved = GdiClipRect(), bounds = intersection(saved, c);
+    if (bounds.w <= 0 || bounds.h <= 0) return true;
+    GdiSetClip(bounds);
+    SettingsPaintSidebar(&p->navigation, c, &f);
+    GdiTextLarge(c.x + f.px, c.y + 20, "Storage", UI_TEXT);
+
+    GdiRect view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
+    if (GdiInClip(view)) {
+        GdiSetClip(intersection(bounds, view));
+        SettingsPaintStorage(&p->storage, c.x + f.px, c.y + f.py - p->content_pos, f.pw);
+        GdiSetClip(bounds);
+    }
+    UiPaintScrollbar(&p->content_bar, c);
+    GdiSetClip(saved);
+    return true;
+}

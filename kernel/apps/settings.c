@@ -105,13 +105,6 @@ typedef struct {
     bool check_close;                /* ... the check opened the window (it closes it again) */
 } Settings;
 
-static void bar(int x, int y, int w, UINT64 used, UINT64 total)
-{
-    GdiRoundRect(RECT(x, y, w, 8), 4, UI_HOVER, GDI_TRANSPARENT);
-    int fw = total ? (int)((UINT64)w * used / total) : 0;
-    if (fw > 0) GdiRoundRect(RECT(x, y, fw < 8 ? 8 : fw, 8), 4, UI_ACCENT, GDI_TRANSPARENT);
-}
-
 static void ramdisk_usage(RamNode *d, UINT64 *bytes, int *files)
 {
     for (RamNode *c = d->child; c; c = c->next) {
@@ -365,43 +358,46 @@ static void sound_click(int dx, int dy, int w)
     if (iy >= 0 && iy % SETTINGS_SOUND_ROW < SETTINGS_SOUND_CARD && r < d.nin) sound_row_click(true, &d.in[r], dx, w);
 }
 
-static int page_storage(int x, int y, int w)
+static void describe_storage(NovaWmSettingsStorageInfo *out, int width)
 {
     uint64_t total, free_p, used;
     pmm_stats(&total, &free_p, &used);
     UINT64 bytes = 0;
     int files = 0;
     ramdisk_usage(RamfsRoot(), &bytes, &files);
-    char a[64], b[64];
 
-    GdiRoundRect(RECT(x, y, w, 92), 8, UI_CARD, GDI_TRANSPARENT);
-    GdiTextBold(x + 16, y + 14, "Memory (RAM)", UI_TEXT);
-    ksnprintf(a, sizeof(a), "%u MB used of %u MB", (unsigned)(used * 4 / 1024),
-              (unsigned)(total * 4 / 1024));
-    GdiTextT(x + 16, y + 38, a, UI_TEXT2);
-    bar(x + 16, y + 66, w - 32, used, total);
-    y += 108;
+    memset(out, 0, sizeof(*out));
+    out->memory_total_pages = total;
+    ksnprintf(out->memory.text, sizeof(out->memory.text), "%u MB used of %u MB",
+              (unsigned)(used * 4 / 1024), (unsigned)(total * 4 / 1024));
+    out->memory.fill = SettingsStorageFill(width - 32, used, total);
 
-    GdiRoundRect(RECT(x, y, w, 92), 8, UI_CARD, GDI_TRANSPARENT);
-    GdiTextBold(x + 16, y + 14, "Local Disk (C:)", UI_TEXT);
-    AppFormatSize(bytes, b, sizeof(b));
-    char where[40];
+    char size[64], where[40];
+    AppFormatSize(bytes, size, sizeof(size));
     PersistWhere(where, sizeof(where));
     UINT64 dfree, dtotal;
     bool space = PersistSpace(&dfree, &dtotal);
-    if (PersistDirect() && space) {                          /* (C: is the volume itself: docs/design/disk-c.md) */
+    if (PersistDirect() && space) {
         char u[24], t[24];
         AppFormatSize(dtotal - dfree, u, sizeof(u));
         AppFormatSize(dtotal, t, sizeof(t));
-        ksnprintf(a, sizeof(a), "%s used of %s on %s", u, t, where);
-    } else if (PersistActive())
-        ksnprintf(a, sizeof(a), "%s in %d file%s; saved to disk %s", b, files, files == 1 ? "" : "s", where);
-    else
-        ksnprintf(a, sizeof(a), "%s in %d file%s; no disk found, reset on reboot", b, files, files == 1 ? "" : "s");
-    GdiTextT(x + 16, y + 38, a, UI_TEXT2);
-    if (space) bar(x + 16, y + 66, w - 32, dtotal - dfree, dtotal);   /* the disk's use */
-    else bar(x + 16, y + 66, w - 32, bytes, bytes + 1024 * 1024);
-    return y + 92;
+        ksnprintf(out->disk_text, sizeof(out->disk_text), "%s used of %s on %s", u, t, where);
+    } else if (PersistActive()) {
+        ksnprintf(out->disk_text, sizeof(out->disk_text), "%s in %d file%s; saved to disk %s",
+                  size, files, files == 1 ? "" : "s", where);
+    } else {
+        ksnprintf(out->disk_text, sizeof(out->disk_text), "%s in %d file%s; no disk found, reset on reboot",
+                  size, files, files == 1 ? "" : "s");
+    }
+    out->disk_fill = space ? SettingsStorageFill(width - 32, dtotal - dfree, dtotal)
+                           : SettingsStorageFill(width - 32, bytes, bytes + 1024 * 1024);
+}
+
+static int page_storage(int x, int y, int w)
+{
+    NovaWmSettingsStorageInfo storage;
+    describe_storage(&storage, w);
+    return SettingsPaintStorage(&storage, x, y, w);
 }
 
 /* Network: the Edit button on the Ethernet card, and the IP settings form
@@ -2353,6 +2349,55 @@ bool SettingsCommitSoundPaint(WND *w, const NovaWmSettingsSoundPaint *p, uint32_
     describe_navigation(st, c, &f, &st->nb, NULL);
     int pos = describe_page_scroll(&st->sb, c, &f, SettingsSoundBodyHeight(&p->sound), NULL);
     st->sound_sig = device_signature;
+    if (st->sb.pos != pos) WmInvalidate();
+    return true;
+}
+
+static bool storage_paint_allowed(const WND *w, GdiRect client)
+{
+    if (!SettingsIsWindow(w) || w->popup || w->owner || w->disabled || !SettingsClientPaintFits(client))
+        return false;
+    const Settings *st = w->user;
+    return st->page == SETTINGS_STORAGE && !st->check;
+}
+
+bool SettingsDescribeStoragePaint(const WND *w, uint64_t generation, uint32_t scale, NovaWmSettingsStoragePaint *out)
+{
+    if (!w || !generation || !out || (scale != 1 && scale != 2) || scale != (uint32_t)GdiScale())
+        return false;
+    GdiRect c = WmClientRect(w);
+    if (!storage_paint_allowed(w, c)) return false;
+    const Settings *st = w->user;
+    SettingsFrame f = SettingsFrameOf(c);
+    UiScroll nav = st->nb, content = st->sb;
+    memset(out, 0, sizeof(*out));
+    out->generation = generation;
+    out->width = c.w;
+    out->height = c.h;
+    out->scale = scale;
+    describe_navigation(st, c, &f, &nav, &out->navigation);
+    out->content_pos = describe_page_scroll(&content, c, &f, SETTINGS_STORAGE_BODY_H, &out->content_bar);
+    describe_storage(&out->storage, f.pw);
+    return out->storage.disk_fill <= (uint32_t)(f.pw - 32) &&
+           out->storage.memory.fill <= (uint32_t)(f.pw - 32);
+}
+
+bool SettingsStoragePaintMatches(const NovaWmSettingsStoragePaint *sealed, const NovaWmSettingsStoragePaint *live)
+{
+    if (!sealed || !live) return false;
+    size_t bytes = offsetof(NovaWmSettingsStoragePaint, storage) + offsetof(NovaWmSettingsStorageInfo, memory);
+    return !memcmp(sealed, live, bytes) && sealed->storage.memory.reserved == live->storage.memory.reserved;
+}
+
+bool SettingsCommitStoragePaint(WND *w)
+{
+    if (!w) return false;
+    GdiRect c = WmClientRect(w);
+    if (!storage_paint_allowed(w, c)) return false;
+    Settings *st = w->user;
+    SettingsFrame f = SettingsFrameOf(c);
+    describe_navigation(st, c, &f, &st->nb, NULL);
+    int pos = describe_page_scroll(&st->sb, c, &f, SETTINGS_STORAGE_BODY_H, NULL);
     if (st->sb.pos != pos) WmInvalidate();
     return true;
 }

@@ -518,8 +518,16 @@ static int writer_test(void)
                 Sleep(15);  /* allow acknowledged source and target attachment */
             }
             start = GetTickCount();
+            DWORD last_repaint = start;
             while (!result && !writer_close && GetTickCount() - start < 30000) {
                 pump();
+                DWORD now = GetTickCount();
+                /* The drain may finish after the first WM_PAINT. Keep
+                 * publishing a full bitmap while the host observes cyan. */
+                if (writer_repaint && now - last_repaint >= 250) {
+                    InvalidateRect(hwnd, NULL, FALSE);
+                    last_repaint = now;
+                }
                 Sleep(15);
             }
         }

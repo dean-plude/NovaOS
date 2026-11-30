@@ -389,11 +389,11 @@ static void gl_probe(void *unused)
         gl_identity(&g_gl.screen, &live) && live.epoch == frontier.epoch &&
         live.through == frontier.through && UmScanoutArm();
     g_gl.complete = true;
-    DesktopUnlockAlone();
     if (armed)
         kprintf("[WM GL DIAG] armed VirGL2 epoch %llu retired frontier %llu\n", frontier.epoch, frontier.through);
     else
         kprintf("[WM GL DIAG] refused arm VirGL2 %d retirement %d\n", capable, retired);
+    DesktopUnlockAlone();
     bkl_acquire();
 }
 

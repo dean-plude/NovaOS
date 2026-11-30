@@ -1599,11 +1599,39 @@ static void accounts_initial(int x, int y, int size, uint32_t initial)
 
 int SettingsAccountsBodyHeight(const NovaWmSettingsAccountsInfo *p)
 {
+    int error = p->note[0] ? 12 + GDI_FONT_H : 0;
+    if (p->page == NOVA_WM_ACCOUNTS_TYPE) return 32 + 32 + 48 + 32 + error;
+    if (p->page == NOVA_WM_ACCOUNTS_REMOVE) return 92 + 32 + error;
     if (p->page != NOVA_WM_ACCOUNTS_OVERVIEW)
-        return 40 + 3 * 50 + 8 + (p->page == NOVA_WM_ACCOUNTS_ADD ? 26 + 32 + 16 : 0) +
-               30 + 32 + (p->note[0] ? 12 + GDI_FONT_H : 0);
+        return 40 + 3 * 50 + 8 + (p->page == NOVA_WM_ACCOUNTS_ADD ? 26 + 32 + 16 : 0) + 30 + 32 + error;
     return 118 + (p->note[0] ? 24 : 0) + 26 + 58 +
            (p->count ? (int)p->count * 60 : 4 + GDI_FONT_H);
+}
+
+static void accounts_choices(const NovaWmSettingsAccountsInfo *p, int x, int y, bool paint,
+                             SettingsAccountHit hit, void *context)
+{
+    for (unsigned i = 0; i < 2; i++) {
+        GdiRect b = RECT(x + (int)i * 176, y, 168, 32);
+        bool selected = p->admin == i;
+        if (paint) {
+            GdiRoundRect(b, 6, selected ? UI_ACCENT : UI_CARD, GDI_TRANSPARENT);
+            GdiTextCenter(b.x, b.y + 8, b.w, i ? "Administrator" : "Standard user",
+                          selected ? GDI_WHITE : UI_TEXT);
+        }
+        if (hit) hit(context, b, SETTINGS_ACCOUNT_CHIP, i);
+    }
+}
+
+static void accounts_submit_buttons(const NovaWmSettingsAccountsInfo *p, int x, int y, const char *accept,
+                                    bool paint, SettingsAccountHit hit, void *context)
+{
+    int width = GdiTextW(accept) + 40;
+    GdiRect ok = RECT(x, y, width > 100 ? width : 100, 32);
+    accounts_button(ok, accept, true, paint, hit, context, SETTINGS_ACCOUNT_OK, 0);
+    accounts_button(RECT(x + ok.w + 12, ok.y, 100, 32), "Cancel", false, paint, hit, context,
+                    SETTINGS_ACCOUNT_CANCEL, 0);
+    if (paint && p->note[0]) GdiTextT(x, ok.y + 44, p->note, GDI_C(0xE0, 0x60, 0x60));
 }
 
 static void accounts_form(const NovaWmSettingsAccountsInfo *p, int x, int y, int w,
@@ -1613,6 +1641,21 @@ static void accounts_form(const NovaWmSettingsAccountsInfo *p, int x, int y, int
         {"Current password", "New password", "Confirm new password"},
         {"User name", "Password", "Confirm password"}
     };
+    if (p->page == NOVA_WM_ACCOUNTS_TYPE || p->page == NOVA_WM_ACCOUNTS_REMOVE) {
+        bool type = p->page == NOVA_WM_ACCOUNTS_TYPE;
+        if (paint) GdiTextBold(x, y, p->current.name, UI_TEXT);
+        if (type) {
+            accounts_choices(p, x, y + 32, paint, hit, context);
+            if (paint) GdiTextT(x, y + 80,
+                "An administrator can change settings, install programs and manage other accounts.", UI_TEXT2);
+        } else if (paint) {
+            GdiTextT(x, y + 32, p->explanation, UI_TEXT2);
+            GdiTextT(x, y + 56, "Back up anything you want to keep before you delete it.", UI_TEXT2);
+        }
+        accounts_submit_buttons(p, x, y + (type ? 112 : 92), type ? "OK" : "Delete account and data",
+                                paint, hit, context);
+        return;
+    }
     bool add = p->page == NOVA_WM_ACCOUNTS_ADD;
     if (paint) GdiTextBold(x, y, add ? "Create a user for this PC" : "Change your password", UI_TEXT);
     for (unsigned i = 0; i < 3; i++) {
@@ -1641,27 +1684,12 @@ static void accounts_form(const NovaWmSettingsAccountsInfo *p, int x, int y, int
     int end = y + 40 + 3 * 50 + 8;
     if (add) {
         if (paint) GdiTextBold(x, end, "Account type", UI_TEXT);
-        for (unsigned i = 0; i < 2; i++) {
-            GdiRect b = RECT(x + (int)i * 176, end + 26, 168, 32);
-            bool selected = p->admin == i;
-            if (paint) {
-                GdiRoundRect(b, 6, selected ? UI_ACCENT : UI_CARD, GDI_TRANSPARENT);
-                GdiTextCenter(b.x, b.y + 8, b.w, i ? "Administrator" : "Standard user",
-                              selected ? GDI_WHITE : UI_TEXT);
-            }
-            if (hit) hit(context, b, SETTINGS_ACCOUNT_CHIP, i);
-        }
+        accounts_choices(p, x, end + 26, paint, hit, context);
         end += 26 + 32 + 16;
     }
     if (paint) GdiTextT(x, end, add ? "Leave the password blank to sign in without one." :
                                     "Leave the new password blank to sign in without one.", UI_TEXT2);
-    const char *accept = add ? "Create" : "Save";
-    int width = GdiTextW(accept) + 40;
-    GdiRect ok = RECT(x, end + 30, width > 100 ? width : 100, 32);
-    accounts_button(ok, accept, true, paint, hit, context, SETTINGS_ACCOUNT_OK, 0);
-    accounts_button(RECT(x + ok.w + 12, ok.y, 100, 32), "Cancel", false, paint, hit, context,
-                    SETTINGS_ACCOUNT_CANCEL, 0);
-    if (paint && p->note[0]) GdiTextT(x, ok.y + 44, p->note, GDI_C(0xE0, 0x60, 0x60));
+    accounts_submit_buttons(p, x, end + 30, add ? "Create" : "Save", paint, hit, context);
 }
 
 int SettingsAccountsBody(const NovaWmSettingsAccountsInfo *p, int x, int y, int w,
@@ -1733,12 +1761,16 @@ bool SettingsPaintAccountsSnapshot(const NovaWmSettingsAccountsPaint *p, uint64_
         p->width != c.w || p->height != c.h || p->scale != (uint32_t)GdiScale() ||
         (p->scale != 1 && p->scale != 2) || p->content_pos < 0 || p->content_pos > 32768) return false;
     const NovaWmSettingsAccountsInfo *a = &p->accounts;
-    if (a->page > NOVA_WM_ACCOUNTS_PASSWORD || a->admin > 1 || a->password > 1 ||
+    if (a->page > NOVA_WM_ACCOUNTS_REMOVE || a->admin > 1 || a->password > 1 ||
         a->count > NOVA_WM_SETTINGS_ACCOUNT_ROWS || !terminated(a->note, sizeof(a->note))) return false;
     if (a->page == NOVA_WM_ACCOUNTS_OVERVIEW) {
         if (!valid_account_row(&a->current)) return false;
         for (unsigned i = 0; i < a->count; i++)
             if (!valid_account_row(&a->others[i])) return false;
+    } else if (a->page == NOVA_WM_ACCOUNTS_TYPE || a->page == NOVA_WM_ACCOUNTS_REMOVE) {
+        if (a->count || a->fields || !a->current.name[0] ||
+            !terminated(a->current.name, sizeof(a->current.name)) ||
+            !terminated(a->explanation, sizeof(a->explanation))) return false;
     } else {
         if (a->count || a->focus > 2 || !(a->fields & (1u << a->focus)) ||
             (a->fields != 7 && (a->page != NOVA_WM_ACCOUNTS_PASSWORD || a->fields != 6)) ||

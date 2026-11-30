@@ -24,7 +24,7 @@ int main(void)
     };
     GdiRasterSetTarget(&target);
     assert(GdiSetBounds(&c));
-    for (unsigned page = NOVA_WM_ACCOUNTS_OVERVIEW; page <= NOVA_WM_ACCOUNTS_PASSWORD; ++page) {
+    for (unsigned page = NOVA_WM_ACCOUNTS_OVERVIEW; page <= NOVA_WM_ACCOUNTS_REMOVE; ++page) {
         for (int i = 0; i < pixels; ++i) bitmap[i] = 0;
         GdiSetClip(c);
         NovaWmSettingsAccountsPaint p = {
@@ -39,6 +39,8 @@ int main(void)
             p.accounts.count = 1;
             p.accounts.current = (NovaWmSettingsAccountRow){'D', "Desktop user", "Local account"};
             p.accounts.others[0] = (NovaWmSettingsAccountRow){'T', "Test account", "Standard user"};
+        } else if (page == NOVA_WM_ACCOUNTS_TYPE || page == NOVA_WM_ACCOUNTS_REMOVE) {
+            p.accounts.current = (NovaWmSettingsAccountRow){'T', "Manage test account", ""};
         } else {
             p.accounts.fields = page == NOVA_WM_ACCOUNTS_ADD ? 7 : 6;
             p.accounts.focus = 1;
@@ -53,7 +55,7 @@ int main(void)
             for (int x = f.px; x < c.w; ++x)
                 drawn += bitmap[(size_t)y * c.w + x] != 0;
         assert(drawn > 10000);
-        if (page != NOVA_WM_ACCOUNTS_OVERVIEW) {
+        if (page == NOVA_WM_ACCOUNTS_ADD || page == NOVA_WM_ACCOUNTS_PASSWORD) {
             p.accounts.dots[1]++;
             assert(!SettingsPaintAccountsSnapshot(&p, 12, c));
         }

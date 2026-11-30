@@ -1321,6 +1321,25 @@ static bool describe_accounts(const Settings *st, NovaWmSettingsAccountsInfo *p,
     memset(p, 0, sizeof(*p));
     memset(ids, 0, sizeof(SettingsAccountIds));
     ids[0] = me.rid;
+    if (st->acc_form == ACC_TYPE || st->acc_form == ACC_REMOVE) {
+        UmAccount target;
+        if (!(me.flags & UM_ACCT_ADMIN) || !um_account_get(st->acc_rid, &target)) return false;
+        ids[1] = target.rid;
+        bool type = st->acc_form == ACC_TYPE;
+        p->page = type ? NOVA_WM_ACCOUNTS_TYPE : NOVA_WM_ACCOUNTS_REMOVE;
+        p->admin = type && st->acc_admin;
+        strncpy(p->note, st->acc_err, sizeof(p->note) - 1);
+        if (type)
+            ksnprintf(p->current.name, sizeof(p->current.name), "Change account type: %s",
+                      target.full[0] ? target.full : target.name);
+        else {
+            ksnprintf(p->current.name, sizeof(p->current.name), "Delete account and data? (%s)", target.name);
+            ksnprintf(p->explanation, sizeof(p->explanation),
+                      "Deleting %s's account removes their files from this PC: %s.", target.name,
+                      target.profile[0] ? target.profile : "C:\\Users\\...");
+        }
+        return true;
+    }
     if (st->acc_form) {
         bool add = st->acc_form == ACC_ADD;
         if (add ? !(me.flags & UM_ACCT_ADMIN) : (st->acc_form != ACC_PASSWORD || st->acc_rid != me.rid))

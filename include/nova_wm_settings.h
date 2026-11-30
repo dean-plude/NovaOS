@@ -430,7 +430,10 @@ _Static_assert(sizeof(NovaWmSettingsFirewallPaint) == 2672, "WM Settings Firewal
 #define NOVA_WM_SETTINGS_ACCOUNT_ROWS 16
 #define NOVA_WM_SETTINGS_PASSWORD_DOTS 28
 
-enum { NOVA_WM_ACCOUNTS_OVERVIEW, NOVA_WM_ACCOUNTS_ADD, NOVA_WM_ACCOUNTS_PASSWORD };
+enum {
+    NOVA_WM_ACCOUNTS_OVERVIEW, NOVA_WM_ACCOUNTS_ADD, NOVA_WM_ACCOUNTS_PASSWORD,
+    NOVA_WM_ACCOUNTS_TYPE, NOVA_WM_ACCOUNTS_REMOVE,
+};
 
 typedef struct {
     uint32_t initial;
@@ -439,7 +442,7 @@ typedef struct {
 
 typedef struct {
     uint32_t page, count, admin, password, fields, focus, dots[3];
-    char note[96], user_name[24];
+    char note[96], user_name[24], explanation[160];
     NovaWmSettingsAccountRow current, others[NOVA_WM_SETTINGS_ACCOUNT_ROWS];
 } NovaWmSettingsAccountsInfo;
 
@@ -455,7 +458,7 @@ typedef struct {
 } NovaWmSettingsAccountsPaint;
 
 _Static_assert(offsetof(NovaWmSettingsAccountsPaint, accounts) == 776, "WM Settings Accounts layout");
-_Static_assert(sizeof(NovaWmSettingsAccountsPaint) == 3728, "WM Settings Accounts ABI");
+_Static_assert(sizeof(NovaWmSettingsAccountsPaint) == 3888, "WM Settings Accounts ABI");
 
 static inline size_t NovaWmSettingsPaintBytes(uint32_t operation)
 {

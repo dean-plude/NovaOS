@@ -511,6 +511,7 @@ add_custom_command(
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_settings.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_view.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_display_layout.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_navigation.inc"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_storage.inc"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_photos.h"

@@ -18,6 +18,7 @@
 #include "apps.h"
 #include "settings_snapshot.h"
 #include "settings_view.h"
+#include "settings_display_layout.h"
 #include "../lib/string.h"
 #include "../mm/vmm.h"
 #include "../mm/pmm.h"
@@ -148,7 +149,6 @@ static void recovery_click(Settings *st, int x, int y, int px, int py, int pw)
 #define CHIP_W   SETTINGS_DISPLAY_CHIP_W
 #define CHIP_H   SETTINGS_DISPLAY_CHIP_H
 #define CHIP_GAP SETTINGS_DISPLAY_CHIP_GAP
-#define SNAP     48                  /* logical px: edges this close line up */
 
 static bool multi(void) { return GdiMonitorCount() > 1; }
 
@@ -163,30 +163,6 @@ static int dpi_chips_dy(int mon, int w)
 
 static int chosen(const Settings *st) { return st->mon >= 0 && st->mon < GdiMonitorCount() ? st->mon : 0; }
 
-/* The arrangement: the virtual desktop scaled into the card at @top (page
- * coordinates x, w), with room around for a monitor to be dragged */
-typedef struct { int ox, oy, num, den; GdiRect v; } Arr;
-
-static Arr arr_of(int x, int top, int w)
-{
-    Arr a;
-    a.v = GdiVirtualRect();
-    GdiRect v = a.v;
-    int bw = v.w + 2 * 1280 / 2, bh = v.h + 400;             /* the desktop and a margin */
-    a.num = 1; a.den = 1;
-    int aw = w - 32, ah = SETTINGS_DISPLAY_ARRANGE_H - 24;
-    if ((INT64)bw * ah > (INT64)bh * aw) { a.num = aw; a.den = bw; } else { a.num = ah; a.den = bh; }
-    a.ox = x + 16 + (aw - v.w * a.num / a.den) / 2 - v.x * a.num / a.den;
-    a.oy = top + 12 + (ah - v.h * a.num / a.den) / 2 - v.y * a.num / a.den;
-    return a;
-}
-
-static GdiRect arr_rect(const Arr *a, GdiRect m)
-{
-    return RECT(a->ox + m.x * a->num / a->den, a->oy + m.y * a->num / a->den,
-                m.w * a->num / a->den, m.h * a->num / a->den);
-}
-
 static int page_display(Settings *st, int x, int y, int w)
 {
     char res[96], scale[48], s1[32];
@@ -195,9 +171,9 @@ static int page_display(Settings *st, int x, int y, int w)
     int top = y;
     if (multi()) {
         SettingsPaintDisplayArrangeCard(x, y, w);
-        Arr a = arr_of(x, y + SETTINGS_DISPLAY_ARRANGE_Y, w);
+        SettingsDisplayArrangement a = SettingsDisplayArrange(x, y + SETTINGS_DISPLAY_ARRANGE_Y, w, GdiVirtualRect());
         for (int i = 0; i < GdiMonitorCount(); i++) {
-            GdiRect r = arr_rect(&a, GdiMonitorRect(i));
+            GdiRect r = SettingsDisplayMonitorRect(&a, GdiMonitorRect(i));
             if (st->drag && i == mon) { r.x = st->drag_x; r.y = st->drag_y - st->sb.pos; }
             SettingsPaintDisplayHead(r, (unsigned)i, i == mon);
         }
@@ -226,45 +202,6 @@ static int page_display(Settings *st, int x, int y, int w)
     y += SettingsDisplayModeHeight(n, cols);
     int dpi = GdiMonitorScale(mon) >= 2 ? GdiMonitorDpi(mon) : 0;
     return SettingsPaintDisplayFooter(x, y, w, dpi, DisplayDriverName(), DisplayAdapterName(), DisplayCanFlip());
-}
-
-/* Where a monitor dropped with its top left at (x, y) goes: touching
- * another monitor along the nearest edge, overlapping none, and lined up
- * with an edge of it when that is close */
-static void snap_place(int mon, int *px, int *py)
-{
-    GdiRect me = GdiMonitorRect(mon);
-    int bx = *px, by = *py;
-    INT64 best = -1;
-    for (int j = 0; j < GdiMonitorCount(); j++) {
-        if (j == mon) continue;
-        GdiRect o = GdiMonitorRect(j);
-        for (int side = 0; side < 4; side++) {
-            int x = *px, y = *py;
-            if (side < 2) {                          /* left or right of it */
-                x = side == 0 ? o.x - me.w : o.x + o.w;
-                if (y < o.y - me.h + 1) y = o.y - me.h + 1;
-                if (y > o.y + o.h - 1) y = o.y + o.h - 1;
-                if (y - o.y < SNAP && y - o.y > -SNAP) y = o.y;
-                else if (y + me.h - (o.y + o.h) < SNAP && y + me.h - (o.y + o.h) > -SNAP) y = o.y + o.h - me.h;
-            } else {                                 /* above or below it */
-                y = side == 2 ? o.y - me.h : o.y + o.h;
-                if (x < o.x - me.w + 1) x = o.x - me.w + 1;
-                if (x > o.x + o.w - 1) x = o.x + o.w - 1;
-                if (x - o.x < SNAP && x - o.x > -SNAP) x = o.x;
-                else if (x + me.w - (o.x + o.w) < SNAP && x + me.w - (o.x + o.w) > -SNAP) x = o.x + o.w - me.w;
-            }
-            bool clash = false;
-            for (int k = 0; k < GdiMonitorCount() && !clash; k++) {
-                GdiRect q = GdiMonitorRect(k);
-                if (k != mon && x < q.x + q.w && q.x < x + me.w && y < q.y + q.h && q.y < y + me.h) clash = true;
-            }
-            if (clash) continue;
-            INT64 d = (INT64)(x - *px) * (x - *px) + (INT64)(y - *py) * (y - *py);
-            if (best < 0 || d < best) { best = d; bx = x; by = y; }
-        }
-    }
-    *px = bx; *py = by;
 }
 
 /* The native device sample serves input, repaint detection and draw capture.
@@ -1792,10 +1729,10 @@ static void mouse_display(Settings *st, GdiRect c, WmMouseMsg msg, int x, int y,
 {
     if (multi()) {
         /* the arrangement (layout matches page_display) */
-        Arr a = arr_of(px, py + SETTINGS_DISPLAY_ARRANGE_Y, pw);
+        SettingsDisplayArrangement a = SettingsDisplayArrange(px, py + SETTINGS_DISPLAY_ARRANGE_Y, pw, GdiVirtualRect());
         if (msg == WM_MOUSE_DOWN) {
             for (int i = GdiMonitorCount() - 1; i >= 0; i--) {
-                GdiRect r = arr_rect(&a, GdiMonitorRect(i));
+                GdiRect r = SettingsDisplayMonitorRect(&a, GdiMonitorRect(i));
                 if (x < r.x || y < r.y || x >= r.x + r.w || y >= r.y + r.h) continue;
                 st->mon = i;
                 st->drag = i > 0;                   /* the main display stays at (0, 0) */
@@ -1813,7 +1750,10 @@ static void mouse_display(Settings *st, GdiRect c, WmMouseMsg msg, int x, int y,
             st->drag = false;
             if (!st->moved) return;                 /* a click: just chose it */
             int mx = (x - st->drag_dx - a.ox) * a.den / a.num, my = (y - st->drag_dy - a.oy) * a.den / a.num;
-            snap_place(st->mon, &mx, &my);
+            GdiRect monitors[GDI_MAX_MONITORS];
+            int count = GdiMonitorCount();
+            for (int i = 0; i < count; ++i) monitors[i] = GdiMonitorRect(i);
+            SettingsDisplaySnap(monitors, count, st->mon, &mx, &my);
             GdiRect m = GdiMonitorRect(st->mon);
             if (mx != m.x || my != m.y) DesktopSetMonitorOrigin(st->mon, mx, my, true);
             return;
@@ -2233,10 +2173,10 @@ static bool describe_display(const Settings *st, GdiRect client, const SettingsF
     if (heads > 1) {
         out->head_count = (uint32_t)heads;
         out->selected_head = (uint32_t)mon;
-        Arr a = arr_of(0, SETTINGS_DISPLAY_ARRANGE_Y, f->pw);
+        SettingsDisplayArrangement a = SettingsDisplayArrange(0, SETTINGS_DISPLAY_ARRANGE_Y, f->pw, GdiVirtualRect());
         if (st->drag && mon > 0) out->flags |= NOVA_WM_SETTINGS_DISPLAY_DRAG;
         for (int i = 0; i < heads; ++i) {
-            GdiRect r = arr_rect(&a, GdiMonitorRect(i));
+            GdiRect r = SettingsDisplayMonitorRect(&a, GdiMonitorRect(i));
             if ((out->flags & NOVA_WM_SETTINGS_DISPLAY_DRAG) && i == mon) {
                 r.x = st->drag_x - client.x - f->px;
                 r.y = st->drag_y - client.y - f->py;

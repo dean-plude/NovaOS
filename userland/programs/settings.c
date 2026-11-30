@@ -1,4 +1,4 @@
-/* The standalone Settings process owns Storage and desktop backgrounds. */
+/* Standalone Settings for Storage, desktop backgrounds and display modes. */
 #include <windows.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -12,7 +12,8 @@ static HFONT bold, heading;
 static int content_scroll;
 static bool finding;
 static char query[32];
-typedef enum { PAGE_STORAGE, PAGE_PERSONALIZATION } SettingsPage;
+typedef enum { PAGE_STORAGE, PAGE_PERSONALIZATION, PAGE_DISPLAY } SettingsPage;
+enum { SETTINGS_PAGE_COUNT = 3 };
 static SettingsPage current_page;
 
 static GdiRect GdiClipRect(void) { return active_clip; }
@@ -73,6 +74,13 @@ static void UiPaintScrollbar(const NovaWmScrollPaint *bar, GdiRect c)
 #include "../../kernel/apps/settings_storage.inc"
 #include "settings_personalization.h"
 
+static bool inside(GdiRect r, int x, int y)
+{
+    return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+}
+
+#include "settings_display.h"
+
 static NovaWmSettingsStorageInfo storage_status(int width)
 {
     NovaWmSettingsStorageInfo storage = {0};
@@ -103,31 +111,30 @@ static bool matches(const char *text, const char *key)
 
 static const char *page_title(SettingsPage page)
 {
-    return page == PAGE_PERSONALIZATION ? "Personalization" : "Storage";
+    static const char *const titles[] = {"Storage", "Personalization", "Display"};
+    return titles[page];
 }
 
-static unsigned navigation_pages(SettingsPage pages[2])
+static unsigned navigation_pages(SettingsPage pages[SETTINGS_PAGE_COUNT])
 {
     unsigned count = 0;
-    if (matches("storage disk drive space memory ram", query)) pages[count++] = PAGE_STORAGE;
+    if (matches("display screen resolution scale monitor dpi arrange multiple displays adapter", query))
+        pages[count++] = PAGE_DISPLAY;
     if (matches("personalization background color colors theme themes picture wallpaper", query))
         pages[count++] = PAGE_PERSONALIZATION;
+    if (matches("storage disk drive space memory ram", query)) pages[count++] = PAGE_STORAGE;
     return count;
 }
 
 static void change_page(SettingsPage page)
 {
     if (current_page != page) {
+        if (current_page == PAGE_PERSONALIZATION) release_pictures();
         if (page == PAGE_PERSONALIZATION) load_personalization();
-        else release_pictures();
+        if (page == PAGE_DISPLAY) refresh_display();
     }
     current_page = page;
     content_scroll = 0;
-}
-
-static bool inside(GdiRect r, int x, int y)
-{
-    return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
 }
 
 static int content_maximum(const SettingsFrame *frame)
@@ -135,6 +142,7 @@ static int content_maximum(const SettingsFrame *frame)
     int bottom = frame->py + SETTINGS_STORAGE_BODY_H;
     if (current_page == PAGE_PERSONALIZATION)
         bottom = SettingsBackgroundLayoutOf(frame->px, frame->py, frame->pw, picture_count, 1).bottom;
+    if (current_page == PAGE_DISPLAY) bottom = frame->py + display_height(frame->pw);
     return bottom + 24 - frame->view.y;
 }
 
@@ -172,10 +180,11 @@ static void paint(HWND w)
         SettingsFrame frame = SettingsFrameOf(c);
         NovaWmSettingsNavigation nav = { .find = finding };
         strcpy(nav.query, query);
-        SettingsPage pages[2];
+        static const Glyph glyphs[] = {GL_FOLDER, GL_PICTURES, GL_WINDOWS};
+        SettingsPage pages[SETTINGS_PAGE_COUNT];
         nav.count = navigation_pages(pages);
         for (unsigned i = 0; i < nav.count; ++i) {
-            nav.rows[i].glyph = pages[i] == PAGE_PERSONALIZATION ? GL_PICTURES : GL_FOLDER;
+            nav.rows[i].glyph = glyphs[pages[i]];
             nav.rows[i].current = pages[i] == current_page;
             strcpy(nav.rows[i].label, page_title(pages[i]));
         }
@@ -189,6 +198,8 @@ static void paint(HWND w)
         if (current_page == PAGE_PERSONALIZATION) {
             SettingsBackgroundLayout layout = SettingsBackgroundLayoutOf(frame.px, top, frame.pw, picture_count, 1);
             paint_personalization(layout, SettingsPersonalizationTabRect(frame.px, top, 0));
+        } else if (current_page == PAGE_DISPLAY) {
+            paint_display(frame.px, top, frame.pw);
         } else {
             NovaWmSettingsStorageInfo storage = storage_status(frame.pw);
             SettingsPaintStorage(&storage, frame.px, top, frame.pw);
@@ -229,16 +240,41 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         finding = !f.slim && x > 12 && x < f.side - 12 && y >= SETTINGS_FIND_Y &&
                   y < SETTINGS_FIND_Y + SETTINGS_FIND_H;
         if (x >= 0 && x < f.side && y >= SettingsNavTop(&f)) {
-            SettingsPage pages[2];
+            SettingsPage pages[SETTINGS_PAGE_COUNT];
             unsigned count = navigation_pages(pages);
             unsigned row = (unsigned)(y - SettingsNavTop(&f)) / SETTINGS_ITEM_H;
-            if (row < count) change_page(pages[row]);
+            if (row < count) {
+                cancel_display_drag(w);
+                change_page(pages[row]);
+            }
         } else if (current_page == PAGE_PERSONALIZATION && inside(f.view, x, y)) {
             personalization_click(w, &f, x, y);
+        } else if (current_page == PAGE_DISPLAY && inside(f.view, x, y)) {
+            display_mouse_down(w, f.px, f.py - content_scroll, f.pw, x, y);
         }
         InvalidateRect(w, NULL, FALSE);
         return 0;
     }
+    case WM_MOUSEMOVE:
+        if (display_drag.active) {
+            display_drag.x = logical((short)LOWORD(lp)) - display_drag.offset_x;
+            display_drag.y = logical((short)HIWORD(lp)) - display_drag.offset_y;
+            InvalidateRect(w, NULL, FALSE);
+            return 0;
+        }
+        break;
+    case WM_LBUTTONUP:
+        if (display_drag.active) {
+            SettingsFrame f = SettingsFrameOf(client(w));
+            display_mouse_up(w, f.px, f.py - content_scroll, f.pw,
+                             logical((short)LOWORD(lp)), logical((short)HIWORD(lp)));
+            return 0;
+        }
+        break;
+    case WM_CANCELMODE:
+    case WM_CAPTURECHANGED:
+        cancel_display_drag(w);
+        break;
     case WM_CHAR:
         if (finding) {
             size_t n = strlen(query);
@@ -252,6 +288,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         }
         return 0;
     case WM_MOUSEWHEEL:
+        cancel_display_drag(w);
         content_scroll -= 36 * (short)HIWORD(wp) / WHEEL_DELTA;
         if (content_scroll < 0) content_scroll = 0;
         InvalidateRect(w, NULL, FALSE);
@@ -261,14 +298,31 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             load_personalization();
             InvalidateRect(w, NULL, FALSE);
         }
+        if (current_page == PAGE_DISPLAY) {
+            cancel_display_drag(w);
+            refresh_display();
+            InvalidateRect(w, NULL, FALSE);
+        }
+        return 0;
+    case WM_DISPLAYCHANGE:
+        if (current_page == PAGE_DISPLAY) {
+            cancel_display_drag(w);
+            refresh_display();
+            InvalidateRect(w, NULL, FALSE);
+        }
         return 0;
     case WM_DPICHANGED: {
         RECT *r = (RECT *)lp;
+        cancel_display_drag(w);
+        if (current_page == PAGE_DISPLAY) refresh_display();
         fonts(w);
         SetWindowPos(w, NULL, r->left, r->top, r->right-r->left, r->bottom-r->top, SWP_NOZORDER | SWP_NOACTIVATE);
         return 0;
     }
-    case WM_SIZE: InvalidateRect(w, NULL, FALSE); break;
+    case WM_SIZE:
+        cancel_display_drag(w);
+        InvalidateRect(w, NULL, FALSE);
+        break;
     case WM_TIMER:
         if (current_page == PAGE_STORAGE) InvalidateRect(w, NULL, FALSE);
         return 0;
@@ -285,6 +339,10 @@ static bool command_page(const char *arg, SettingsPage *page)
     if (!strnicmp(arg, "ms-settings:", 12)) arg += 12;
     if (!stricmp(arg, "storage") || !stricmp(arg, "storagesense")) {
         *page = PAGE_STORAGE;
+        return true;
+    }
+    if (!stricmp(arg, "display") || !stricmp(arg, "screenrotation")) {
+        *page = PAGE_DISPLAY;
         return true;
     }
     if (!stricmp(arg, "personalization") || !stricmp(arg, "personalization-background") ||

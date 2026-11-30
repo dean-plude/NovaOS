@@ -287,6 +287,9 @@ static const struct { LPCWSTR name, keys, uri; } settings_results[] = {
     {L"About", L"version build kernel fonts licence", L"ms-settings:about"},
     {L"Time & language", L"time language region regional format date time zone keyboard layout", L"ms-settings:dateandtime"},
     {L"Printers", L"printing printer scanner ipp default printer", L"ms-settings:printers"},
+    {L"Wi-Fi", L"wifi wireless wlan networks ssid", L"ms-settings:network-wifi"},
+    {L"Firewall", L"firewall security public private profile allow rule", L"ms-settings:network-firewall"},
+    {L"Bluetooth", L"bluetooth pairing nearby wireless devices", L"ms-settings:bluetooth"},
 };
 
 enum { START_SETTING_COUNT = sizeof(settings_results) / sizeof(settings_results[0]) };

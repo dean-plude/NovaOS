@@ -3138,6 +3138,9 @@ static bool open_settings_pe(int page)
         [SETTINGS_ABOUT] = "about",
         [SETTINGS_TIME_LANGUAGE] = "dateandtime",
         [SETTINGS_PRINTERS] = "printers",
+        [SETTINGS_WIFI] = "network-wifi",
+        [SETTINGS_FIREWALL] = "network-firewall",
+        [SETTINGS_BLUETOOTH] = "bluetooth",
     };
     if (page < 0 || page >= N_PAGES || !uri[page] || !um_session_rid() ||
         SetupIsLive() || RecoverySafeMode() || LogonActive() || ConsentActive()) return false;

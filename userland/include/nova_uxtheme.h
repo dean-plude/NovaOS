@@ -2,6 +2,8 @@
 
 #include <windows.h>
 
+_NOVA_BEGIN
+
 #ifndef UXAPI
 #define UXAPI __declspec(dllimport)
 #endif
@@ -87,3 +89,5 @@ UXAPI HRESULT WINAPI GetThemeString(HTHEME, int, int, int, LPWSTR, int);
 UXAPI HRESULT WINAPI GetThemeFilename(HTHEME, int, int, int, LPWSTR, int);
 UXAPI HRESULT WINAPI GetThemePropertyOrigin(HTHEME, int, int, int, PROPERTYORIGIN *);
 UXAPI HRESULT WINAPI GetCurrentThemeName(LPWSTR, int, LPWSTR, int, LPWSTR, int);
+
+_NOVA_END

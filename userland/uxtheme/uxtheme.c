@@ -7,7 +7,7 @@
  * animations never run (programs then paint the final state).
  */
 #define UXAPI __declspec(dllexport)
-#include <uxtheme.h>
+#include <nova_uxtheme.h>
 #define E_NOTIMPL_   ((HRESULT)0x80004001L)
 #define E_HANDLE_    ((HRESULT)0x80070006L)
 #define E_INVALIDARG_ ((HRESULT)0x80070057L)

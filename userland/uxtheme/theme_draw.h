@@ -1,6 +1,6 @@
 #pragma once
 
-#include <uxtheme.h>
+#include <nova_uxtheme.h>
 #include "theme_model.h"
 
 typedef struct MsThemeDrawCache MsThemeDrawCache;

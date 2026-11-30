@@ -1,7 +1,7 @@
 /* Win32 visual-style control gallery and a DIB probe of the public UXTheme API. */
 #include <windows.h>
 #include <commctrl.h>
-#include <uxtheme.h>
+#include <nova_uxtheme.h>
 #include <stdio.h>
 #include <wchar.h>
 

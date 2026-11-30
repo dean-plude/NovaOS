@@ -1,6 +1,6 @@
 /* Private bridge shared by USER32 and COMCTL32 control painters. */
 #pragma once
-#include <uxtheme.h>
+#include <nova_uxtheme.h>
 
 typedef struct {
     HTHEME (WINAPI *open)(HWND, LPCWSTR, DWORD);

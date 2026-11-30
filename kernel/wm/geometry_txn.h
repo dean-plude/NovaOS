@@ -16,6 +16,9 @@ typedef struct {
 
 bool WmGeometryDecide(const NovaWmGeometryState *state, NovaWmGeometryDecision *decision);
 bool WmGeometryVerifyDecision(const NovaWmGeometryState *state, const NovaWmGeometryDecision *decision);
+/* The one control lease also carries focus intents. */
+bool WmGeometryTxnBegin(WmGeometryTxn *txn, uint32_t session, uint64_t epoch,
+                        uint64_t now, uint64_t timeout);
 bool WmGeometryTxnOffer(WmGeometryTxn *txn, const NovaWmGeometryState *state,
                         uint32_t session, uint64_t epoch, uint64_t now);
 bool WmGeometryTxnLive(const WmGeometryTxn *txn, uint32_t session, uint64_t epoch, uint64_t now);

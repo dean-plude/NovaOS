@@ -4,19 +4,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-enum {
-    WM_STACK_USED        = 1u << 0,
-    WM_STACK_VISIBLE     = 1u << 1,
-    WM_STACK_MINIMIZED   = 1u << 2,
-    WM_STACK_POPUP       = 1u << 3,
-    WM_STACK_NO_ACTIVATE = 1u << 4,
-    WM_STACK_DISABLED    = 1u << 5,
-};
+#include "../../include/nova_wm_focus.h"
 
-typedef struct {
-    int32_t id, owner, z;
-    uint32_t flags;
-} WmStackSlot;
+typedef NovaWmFocusSlot WmStackSlot;
 
 /* These decisions return a slot in the same snapshot, or -1. Scan in slot
  * order to keep the original tie-breaker. The caller owns the state. */

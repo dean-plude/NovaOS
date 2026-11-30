@@ -78,11 +78,10 @@ bool WmGeometryVerifyDecision(const NovaWmGeometryState *s, const NovaWmGeometry
            same_rect(expected.frame, d->frame);
 }
 
-bool WmGeometryTxnOffer(WmGeometryTxn *txn, const NovaWmGeometryState *s,
-                        uint32_t session, uint64_t epoch, uint64_t now)
+bool WmGeometryTxnBegin(WmGeometryTxn *txn, uint32_t session, uint64_t epoch,
+                        uint64_t now, uint64_t timeout)
 {
-    uint64_t timeout = s->kind == NOVA_WM_GEOMETRY_CAPTION ? WM_GEOMETRY_TIMEOUT_TICKS : WM_GEOMETRY_MOTION_TICKS;
-    if (txn->token || !session || !epoch || now > UINT64_MAX - timeout || !valid_state(s))
+    if (txn->token || !session || !epoch || !timeout || now > UINT64_MAX - timeout)
         return false;
     if (++txn->serial == 0) ++txn->serial;
     txn->token = txn->serial;
@@ -90,6 +89,15 @@ bool WmGeometryTxnOffer(WmGeometryTxn *txn, const NovaWmGeometryState *s,
     txn->epoch = epoch;
     txn->deadline = now + timeout;
     txn->notified = false;
+    return true;
+}
+
+bool WmGeometryTxnOffer(WmGeometryTxn *txn, const NovaWmGeometryState *s,
+                        uint32_t session, uint64_t epoch, uint64_t now)
+{
+    if (!valid_state(s)) return false;
+    uint64_t timeout = s->kind == NOVA_WM_GEOMETRY_CAPTION ? WM_GEOMETRY_TIMEOUT_TICKS : WM_GEOMETRY_MOTION_TICKS;
+    if (!WmGeometryTxnBegin(txn, session, epoch, now, timeout)) return false;
     txn->state = *s;
     return true;
 }

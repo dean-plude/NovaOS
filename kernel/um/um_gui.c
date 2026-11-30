@@ -1723,6 +1723,7 @@ static UINT64 cursor_set_pos(UmProcess *p, UINT64 ptr)
     INT32 c[2];
     if (!NT_SUCCESS(CopyFromUser(c, (const void *)(uintptr_t)ptr, sizeof(c)))) return 0;
     DesktopLock();
+    WmFocusFence();
     UmProcess *a = active_process();
     clip_follow(a);                             /* (the desktop's tick may not have seen a change yet) */
     bool ok = a == p && !p->exited;
@@ -1741,6 +1742,7 @@ static UINT64 cursor_clip(UmProcess *p, UINT64 arg, UINT64 ptr)
     if (arg == 1 && !NT_SUCCESS(CopyFromUser(r, (const void *)(uintptr_t)ptr, sizeof(r)))) return 0;
     UINT64 ok = 1;
     DesktopLock();
+    WmFocusFence();
     clip_follow(active_process());
     if (arg == 2) {
         GdiRect c;
@@ -1893,6 +1895,7 @@ static UINT64 hwnd_foreign(UINT32 h, UINT64 ptr)
     INT32 out[11] = { 0 };
     UINT64 r = 0;
     DesktopLock();
+    WmFocusFence();
     IrqState s = spin_lock_irqsave(&g_gui_lock);
     UmProcess *owner = g_tag_proc[(h >> GUI_TAG_SHIFT) % GUI_TAGS];
     GuiWin *g = NULL;

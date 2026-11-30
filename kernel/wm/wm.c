@@ -28,6 +28,7 @@
 
 #ifdef NOVA_WM_SCENE_TEST
 #include "geometry_txn.h"
+#include "focus_txn.h"
 #include "logon.h"
 #include "consent.h"
 #include "../fs/setup.h"
@@ -233,6 +234,7 @@ WND *WmCreateWindowEx(const char *title, GdiRect frame, UINT32 style,
                       WndPaintFn on_paint, void *user, bool activate)
 {
     if (!g_ready) return NULL;
+    WmFocusFence();
     for (int i = 0; i < WM_MAX_WINDOWS; i++) {
         if (g_used[i]) continue;
         WND *w = &g_windows[i];
@@ -361,7 +363,9 @@ void WmSetActive(WND *w)
 
 void WmKeepAbove(WND *w, const WND *owner)
 {
-    if (!w || !owner || w->z > owner->z) return;
+    if (!w || !owner) return;
+    WmFocusFence();
+    if (w->z > owner->z) return;
     w->z = g_next_z++;
     raise_owned(w, 0);
     mark_dirty();
@@ -408,15 +412,20 @@ void WmRequestClose(WND *w)
     else WmDestroyWindow(w);
 }
 
+static void minimize_with_focus(WND *w, WND *next)
+{
+    w->minimized = true;
+    w->active = false;
+    if (next) WmSetActive(next);
+    mark_dirty();
+}
+
 void WmMinimize(WND *w)
 {
     if (!w) return;
     WmGeometryFence(w);
-    w->minimized = true;
-    w->active    = false;
-    WND *next = focus_after_removal(w, 0);
-    if (next) WmSetActive(next);
-    mark_dirty();
+    /* The selector excludes the window being minimized by slot. */
+    minimize_with_focus(w, focus_after_removal(w, 0));
 }
 
 static bool tileable(const WND *w)
@@ -464,10 +473,120 @@ void WmToggleMaximize(WND *w)
 #ifdef NOVA_WM_SCENE_TEST
 static WmGeometryTxn g_geometry;
 static bool g_motion_peer_logged, g_motion_fallback_logged;
+static bool g_focus_pending;
+static NovaWmFocusState g_focus;
+
+_Static_assert(NOVA_WM_FOCUS_MAX_SLOTS == WM_MAX_WINDOWS, "Focus snapshot slot count");
+
+static void clear_authority(void)
+{
+    WmGeometryTxnClear(&g_geometry);
+    g_focus_pending = false;
+}
+
 
 static bool ordinary_geometry(void)
 {
     return !LogonActive() && !ConsentActive() && !SetupIsLive() && !RecoverySafeMode();
+}
+
+static bool focus_source(const WND *w)
+{
+    return w && shown(w) && w->session == g_session && !w->away && !w->no_activate &&
+           !w->popup && !w->owner && !w->disabled && WmActiveWindow() == w &&
+           WmFrameHasButton(w->style, w->fixed_size, HT_MIN) && UmGuiWmSurfaceEligible(w, g_session);
+}
+
+static bool focus_state(const WND *source, NovaWmFocusState *s)
+{
+    if (!focus_source(source)) return false;
+    *s = (NovaWmFocusState){ .source = (UINT32)source->id, .count = WM_MAX_WINDOWS };
+    for (int i = 0; i < WM_MAX_WINDOWS; i++) {
+        const WND *w = &g_windows[i];
+        if (!shown(w)) continue;
+        /* Modal/owned and other-session windows keep native routing. */
+        if (w->session != g_session || w->away || w->popup || w->owner || w->disabled ||
+            (w->presents && !UmGuiWmSurfaceEligible(w, g_session)))
+            return false;
+        s->slots[i] = (NovaWmFocusSlot){
+            .id = w->id, .z = w->z,
+            .flags = WM_STACK_USED | WM_STACK_VISIBLE | (w->no_activate ? WM_STACK_NO_ACTIVATE : 0),
+        };
+    }
+    return true;
+}
+
+static WND *pending_focus_source(void)
+{
+    if (!g_focus_pending || !g_geometry.token || !ordinary_geometry() || g_session != g_geometry.session)
+        return NULL;
+    WND *w = by_id((int)g_focus.source);
+    return focus_source(w) ? w : NULL;
+}
+
+static bool focus_current(void)
+{
+    NovaWmFocusState state;
+    return focus_state(pending_focus_source(), &state) && !memcmp(&state, &g_focus, sizeof(state));
+}
+
+static bool offer_focus(WND *w)
+{
+    if (!ordinary_geometry()) return false;
+    UINT64 epoch = UmWmGeometryRoleEpoch(g_session);
+    if (!epoch || g_geometry.token || !focus_state(w, &g_focus) ||
+        !WmGeometryTxnBegin(&g_geometry, g_session, epoch, WmAnimationTicks(), WM_GEOMETRY_TIMEOUT_TICKS))
+        return false;
+    g_focus_pending = true;
+    UmWmGeometrySignal();
+    return true;
+}
+
+static void focus_fence(void)
+{
+    WND *w = pending_focus_source();
+    UINT64 token = g_geometry.token;
+    clear_authority();
+    if (!w) return;
+    WmMinimize(w);
+    kprintf("[WM FOCUS] native fallback transaction %llu source %u\n",
+            (unsigned long long)token, (UINT32)w->id);
+}
+
+void WmFocusFence(void)
+{
+    if (g_focus_pending) focus_fence();
+}
+
+bool WmFocusGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmFocusState *state)
+{
+    if (!g_focus_pending || g_geometry.token != token ||
+        !WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()) || !focus_current())
+        return false;
+    *state = g_focus;
+    return true;
+}
+
+UINT64 WmFocusNotice(UINT32 session, UINT64 epoch)
+{
+    if (!g_focus_pending || g_geometry.notified ||
+        !WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()) || !focus_current())
+        return 0;
+    return g_geometry.token;
+}
+
+bool WmFocusApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const NovaWmFocusDecision *d)
+{
+    if (!g_focus_pending || g_geometry.token != token ||
+        !WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()) ||
+        !focus_current() || !WmFocusVerifyDecision(&g_focus, d))
+        return false;
+    WND *w = by_id((int)d->source), *next = d->target ? by_id((int)d->target) : NULL;
+    clear_authority();
+    minimize_with_focus(w, next);
+    kprintf("[WM FOCUS] peer applied transaction %llu source %u target %u\n",
+            (unsigned long long)token, d->source, d->target);
+    return true;
 }
 
 static NovaWmGeometryRect geometry_rect(GdiRect r)
@@ -533,11 +652,15 @@ static void commit_geometry(WND *w, const NovaWmGeometryDecision *d, NovaWmGeome
 
 void WmGeometryFence(const WND *only)
 {
+    if (g_focus_pending) {
+        focus_fence();
+        return;
+    }
     if (!g_geometry.token || (only && (UINT32)only->id != g_geometry.state.window)) return;
     WND *w = geometry_current();
     UINT64 token = g_geometry.token;
     NovaWmGeometryState state = g_geometry.state;
-    WmGeometryTxnClear(&g_geometry);
+    clear_authority();
     if (!w) return;
     if (state.kind == NOVA_WM_GEOMETRY_CAPTION) {
         WmToggleMaximize(w);
@@ -559,8 +682,9 @@ void WmGeometryFence(const WND *only)
 void WmGeometryMaintain(void)
 {
     if (!g_geometry.token) return;
-    if (!geometry_current()) {
-        WmGeometryTxnClear(&g_geometry);
+    if (g_focus_pending ? !focus_current() : !geometry_current()) {
+        if (g_focus_pending) focus_fence();
+        else clear_authority();
         return;
     }
     UINT64 epoch = UmWmGeometryRoleEpoch(g_session);
@@ -583,7 +707,7 @@ static bool offer_geometry(WND *w, UINT32 kind, int x, int y)
 
 bool WmGeometryGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmGeometryState *s)
 {
-    if (g_geometry.token != token || !WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()) ||
+    if (g_focus_pending || g_geometry.token != token || !WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()) ||
         !geometry_current())
         return false;
     *s = g_geometry.state;
@@ -605,13 +729,13 @@ void WmGeometryMarkNotice(UINT64 token)
 bool WmGeometryApplyDecision(UINT32 session, UINT64 epoch, UINT64 token,
                              const NovaWmGeometryDecision *d)
 {
-    if (g_geometry.token != token || !WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()))
+    if (g_focus_pending || g_geometry.token != token || !WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()))
         return false;
     WND *w = geometry_current();
     if (!w || !WmGeometryVerifyDecision(&g_geometry.state, d)) return false;
 
     NovaWmGeometryState state = g_geometry.state;
-    WmGeometryTxnClear(&g_geometry);
+    clear_authority();
     commit_geometry(w, d, state.work);
     if (state.kind == NOVA_WM_GEOMETRY_CAPTION || !g_motion_peer_logged) {
         if (state.kind != NOVA_WM_GEOMETRY_CAPTION) g_motion_peer_logged = true;
@@ -628,6 +752,14 @@ static void caption_maximize(WND *w)
     if (offer_geometry(w, NOVA_WM_GEOMETRY_CAPTION, 0, 0)) return;
 #endif
     WmToggleMaximize(w);
+}
+
+static void caption_minimize(WND *w)
+{
+#ifdef NOVA_WM_SCENE_TEST
+    if (offer_focus(w)) return;
+#endif
+    WmMinimize(w);
 }
 
 int WmListWindows(WND **out, int max)
@@ -707,7 +839,7 @@ void WmSetSession(UINT32 rid)
     UINT32 old = g_session;
     if (old == rid) return;
 #ifdef NOVA_WM_SCENE_TEST
-    WmGeometryTxnClear(&g_geometry);
+    clear_authority();
 #endif
     if (!old) {                             /* the first sign-in: what is up already is its */
         g_session = rid;
@@ -895,7 +1027,7 @@ bool WmMouseButton(int x, int y, WmMouseMsg msg)
             if (w == p && part == pp) {
                 if (pp == HT_CLOSE)      WmRequestClose(p);
                 else if (pp == HT_MAX)   caption_maximize(p);
-                else if (pp == HT_MIN)   WmMinimize(p);
+                else if (pp == HT_MIN)   caption_minimize(p);
             }
             return true;
         }

@@ -21,6 +21,7 @@
 
 #ifdef NOVA_WM_SCENE_TEST
 #include "../../include/nova_wm_geometry.h"
+#include "../../include/nova_wm_focus.h"
 #endif
 
 #define WM_MAX_WINDOWS   64
@@ -172,9 +173,15 @@ void WmGeometryMarkNotice(UINT64 token);
 bool WmGeometryGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmGeometryState *state);
 bool WmGeometryApplyDecision(UINT32 session, UINT64 epoch, UINT64 token,
                              const NovaWmGeometryDecision *decision);
+/* Resolve a pending focus transition before a synchronous observer. */
+void WmFocusFence(void);
+UINT64 WmFocusNotice(UINT32 session, UINT64 epoch);
+bool WmFocusGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmFocusState *state);
+bool WmFocusApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const NovaWmFocusDecision *decision);
 #else
 static inline void WmGeometryFence(const WND *window) { (void)window; }
 static inline void WmGeometryMaintain(void) {}
+static inline void WmFocusFence(void) {}
 #endif
 
 /* Client area in screen coordinates. */

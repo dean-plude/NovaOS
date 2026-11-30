@@ -6,6 +6,7 @@
 #include "../../../include/nova_wm_scene.h"
 #include "../../../kernel/gdi/raster.h"
 #include "../../../kernel/wm/frame.h"
+#include "../../../kernel/wm/dock_view.h"
 #include "../../../kernel/apps/calendar_view.h"
 
 __declspec(dllimport) long __stdcall NtNovaWmCtl(const NovaWmRequest *, unsigned long,
@@ -22,7 +23,7 @@ static struct {
     UINT32 pixels[NOVA_WM_SURFACE_COPY_MAX / sizeof(UINT32)];
     UINT8 *background, *image;
     size_t bytes;
-    UINT64 cached, sequence, presented_generation;
+    UINT64 cached, sequence, presented_generation, tray_generation;
     UINT32 presented_count;
     int calendar_year, calendar_month;
     bool disabled;
@@ -266,9 +267,20 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         return;
     }
 
+    bool tray_replayed = false;
+    if (!partial) {
+        NovaWmTrayPaint tray;
+        r = read_request(&grant, NOVA_WM_SCENE_TRAY);
+        if (!NtNovaWmCtl(&r.header, sizeof(r), &tray, sizeof(tray))) {
+            DockPaintTray(&tray);
+            tray_replayed = true;
+        }
+    }
+
     NovaWmScenePresentRequest submit = {
         .header = header(NOVA_WM_SCENE_PRESENT, epoch, sizeof(submit)),
         .generation = grant.generation, .background = grant.background, .scene = grant.scene,
+        .flags = tray_replayed ? NOVA_WM_SCENE_PRESENT_TRAY : 0,
         .address = (uint64_t)(uintptr_t)scene.image, .bytes = bytes, .damage = grant.damage,
     };
     submit.header.sequence = ++scene.sequence;
@@ -277,6 +289,11 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
     if (status || !valid_reply(&ack, NOVA_WM_EVENT_SCENE_ACK, sizeof(ack), epoch, session) ||
         ack.sequence != submit.header.sequence)
         return;
+    if (tray_replayed && scene.tray_generation != grant.generation) {
+        printf("nova-wm: painted network and clock tray in Ring 3, scene %u\n", grant.scene);
+        fflush(stdout);
+        scene.tray_generation = grant.generation;
+    }
     if (calendar && (scene.calendar_year != calendar->view_year || scene.calendar_month != calendar->view_month ||
         scene.presented_generation != grant.generation)) {
         printf("nova-wm: painted Calendar in Ring 3, %04d-%02d, scene %u\n",

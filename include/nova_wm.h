@@ -24,6 +24,7 @@ enum {
     NOVA_WM_SCENE_ICON = 13,
     NOVA_WM_SCENE_REDRAW = 14,
     NOVA_WM_SCENE_DEFER = 15,
+    NOVA_WM_SCENE_TRAY = 16,
 };
 
 enum {

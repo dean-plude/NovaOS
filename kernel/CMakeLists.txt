@@ -403,6 +403,11 @@ add_custom_command(
             "${CMAKE_CURRENT_SOURCE_DIR}/ke/syscall.h"
     DEPENDS ${USERLAND_DEPS}
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_calendar.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_tray.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/glyph_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/dock_view.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/dock_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/shell_style.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/calendar_view.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/calendar_view.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/palette.h"

@@ -961,10 +961,11 @@ UINT32 WmSceneDamage(bool full, GdiRect *damage)
     return gen;
 }
 
-bool WmPresentScene(UINT32 gen, bool partial)
+bool WmPresentScene(UINT32 gen, bool partial, bool tray_replayed)
 {
     GdiResetClip();
-    if (g_overlay) g_overlay();
+    if (tray_replayed) DesktopOverlayWithReplayedTray();
+    else if (g_overlay) g_overlay();
     if (partial && GdiBoundsSpoiled()) {
         /* The next request must cover the backdrop outside this damage. */
         mark_dirty();

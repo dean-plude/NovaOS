@@ -13,6 +13,7 @@ from wm_scene import Nova, RTC, serial_text, wait_serial
 
 
 PRIMARY = 'screen.png'
+SHELL_CAPTURES = ('home', 'search')
 SCREENS = {
     PRIMARY: ((1280, 800), (295, 225), (155, 65, 180)),
     'screen-2.png': ((2560, 1600), (590, 450), (45, 168, 92)),
@@ -68,6 +69,19 @@ def capture(args):
         for name in SCREENS:
             checked_screen(out, name)
             print(f'{name}: matched mode and exact client RGB')
+        if args.shell:
+            for name, key, text in (
+                ('home', lambda: nova.qmp.key('meta_l'), 'Start Home'),
+                ('search', lambda: nova.qmp.type('notepad'), 'Start search'),
+            ):
+                mark = len(serial_text(out))
+                key()
+                if args.presenter == 'ring3':
+                    ack = re.compile(rf'painted {text} in Ring 3, scene \d+').search
+                    wait_serial(out, mark, f'no Ring 3 ACK for {text} on the primary head', ack, 60)
+                time.sleep(1.5)
+                nova.shot(str(out / f'{name}.png'))
+                print(f'{name}: captured both heads with {text} on the primary')
     finally:
         nova.close()
 
@@ -75,13 +89,24 @@ def capture(args):
 def compare(args):
     for name in SCREENS:
         diff = ImageChops.difference(checked_screen(args.legacy, name), checked_screen(args.ring3, name))
-        if name == PRIMARY:
-            for box in CLOCKS:
-                diff.paste((0, 0, 0), box)
-        if diff.getbbox():
-            diff.save(args.ring3 / f'{name}-diff.png')
-            raise AssertionError(f'{name}: mismatched RGB at {diff.getbbox()}')
-        print(f'{name}: exact RGB outside the documented clock fields')
+        check_diff(diff, args.ring3, name, name == PRIMARY)
+    if args.shell:
+        for capture in SHELL_CAPTURES:
+            for head, suffix in enumerate(('', '-2')):
+                name = f'{capture}{suffix}.png'
+                with Image.open(args.legacy / name) as a, Image.open(args.ring3 / name) as b:
+                    diff = ImageChops.difference(a.convert('RGB'), b.convert('RGB'))
+                check_diff(diff, args.ring3, name, head == 0)
+
+
+def check_diff(diff, output, name, primary):
+    if primary:
+        for box in CLOCKS:
+            diff.paste((0, 0, 0), box)
+    if diff.getbbox():
+        diff.save(output / f'{name}-diff.png')
+        raise AssertionError(f'{name}: mismatched RGB at {diff.getbbox()}')
+    print(f'{name}: exact RGB outside the documented clock fields')
 
 
 def main():
@@ -91,9 +116,11 @@ def main():
     record.add_argument('presenter', choices=('legacy', 'ring3'))
     record.add_argument('image', type=Path)
     record.add_argument('output', type=Path)
+    record.add_argument('--shell', action='store_true', help='capture Start Home and search on both heads')
     check = subcommands.add_parser('compare')
     check.add_argument('legacy', type=Path)
     check.add_argument('ring3', type=Path)
+    check.add_argument('--shell', action='store_true', help='also compare the two Start scenes')
     args = parser.parse_args()
     if args.command == 'capture':
         capture(args)

@@ -192,6 +192,7 @@ bool WmPositionGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmPosit
 bool WmPositionApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const NovaWmPositionDecision *decision);
 /* Explicit Win32 activation enters and returns with DesktopLock held. */
 bool WmTryClientActivation(WND *window, bool first_show);
+bool WmTryClientFocusActivation(WND *window);
 UINT64 WmActivationNotice(UINT32 session, UINT64 epoch);
 bool WmActivationGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmActivationState *state);
 bool WmActivationApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const NovaWmActivationDecision *decision);

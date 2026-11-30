@@ -984,6 +984,14 @@ bool WmTryClientActivation(WND *w, bool first_show)
     return true;
 }
 
+bool WmTryClientFocusActivation(WND *w)
+{
+    if (!w || w->owner || !(w->style & WS_TITLEBAR)) return false;
+    for (int i = 0; i < WM_MAX_WINDOWS; i++)
+        if (g_used[i] && g_windows[i].owner == w->id) return false;
+    return WmTryClientActivation(w, false);
+}
+
 UINT64 WmActivationNotice(UINT32 session, UINT64 epoch)
 {
     return !g_geometry.notified && WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()) &&

@@ -2838,6 +2838,8 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
                              !bkl_held() && DesktopLockOwner() != sched_current();
     bool can_wait_activation = a2 == CTL_ACTIVATE && a3 == NOVA_GUI_ACTIVATE_EXPLICIT &&
                                !p->wow && !p->wm_role && !bkl_held() && DesktopLockOwner() != sched_current();
+    bool can_wait_focus_activation = a2 == CTL_ACTIVATE && a3 == NOVA_GUI_ACTIVATE_FOCUS &&
+                                     !p->wm_role && !bkl_held() && DesktopLockOwner() != sched_current();
     /* First-show and destroy hints are scalars in the WoW64 GUI thunk.
      * The current process's live GUI binding is resolved below. */
     bool can_wait_first_show = a2 == CTL_SHOW && a3 == 1 && a4 == NOVA_GUI_SHOW_ACTIVATE &&
@@ -2903,6 +2905,13 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
             if (eh) eh->key_embed = g->id;      /* embedded: it takes its host's keyboard */
             else {
 #ifdef NOVA_WM_SCENE_TEST
+                if (can_wait_focus_activation && !g->host) {
+                    const UmThread *t = UmCurrentThread();
+                    if (t && t->tid == g->tid && WmTryClientFocusActivation(w)) {
+                        rv = 1;
+                        break;
+                    }
+                }
                 if (!can_wait_activation || !WmTryClientActivation(w, false))
 #endif
                     WmSetActive(w);

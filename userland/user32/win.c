@@ -1448,7 +1448,7 @@ static void send_activate(Wnd *w, WPARAM wa, HWND prev)
     set_focus(s && is_child_of(w, s) ? s->h : h);
 }
 
-HWND set_focus(HWND h)
+static HWND set_focus_window(HWND h, BOOL delegate_activation)
 {
     HWND old = g_focus;
     if (h == old) return old;
@@ -1464,7 +1464,13 @@ HWND set_focus(HWND h)
         if (t && t->h != g_active && !(t->flags & WF_MENU_TRACK) && t->kid && (t->style & WS_VISIBLE)) {
             HWND prev = g_active;
             g_active = t->h;
-            NtNovaGuiCtl(t->kid, CTL_ACTIVATE, 0, NULL);
+            ULONG_PTR hint = 0;
+            if (delegate_activation && w == t && W_quiet(h) == w && t->tid == GetCurrentThreadId() &&
+                !t->owner && !t->foreign_parent &&
+                !(t->exstyle & (WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)))
+                hint = NOVA_GUI_ACTIVATE_FOCUS;
+            NtNovaGuiCtl(t->kid, CTL_ACTIVATE, hint, NULL);
+            if (hint && (W_quiet(h) != w || g_focus != h || g_active != h)) return old;
             Wnd *pa = W_quiet(prev);
             if (pa) { send_msg(pa, WM_NCACTIVATE, FALSE, 0); send_msg(pa, WM_ACTIVATE, WA_INACTIVE, (LPARAM)t->h); }
             app_activated(1);
@@ -1477,6 +1483,11 @@ HWND set_focus(HWND h)
     return old;
 }
 
+HWND set_focus(HWND h)
+{
+    return set_focus_window(h, FALSE);
+}
+
 USERAPI HWND SetFocus(HWND h)
 {
     if (h && !W_quiet(h) && hwnd_foreign(h)) {             /* another process's window (embedded in ours): it takes the keyboard */
@@ -1487,7 +1498,7 @@ USERAPI HWND SetFocus(HWND h)
     if (h && !W(h)) return 0;
     if (!h) g_focus_null = 1;
     HWND old = g_focus;
-    set_focus(h);
+    set_focus_window(h, TRUE);
     return W_quiet(old) ? old : 0;
 }
 

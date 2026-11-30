@@ -2838,12 +2838,12 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
                              !bkl_held() && DesktopLockOwner() != sched_current();
     bool can_wait_activation = a2 == CTL_ACTIVATE && a3 == NOVA_GUI_ACTIVATE_EXPLICIT &&
                                !p->wow && !p->wm_role && !bkl_held() && DesktopLockOwner() != sched_current();
+    /* First-show and destroy hints are scalars in the WoW64 GUI thunk.
+     * The current process's live GUI binding is resolved below. */
     bool can_wait_first_show = a2 == CTL_SHOW && a3 == 1 && a4 == NOVA_GUI_SHOW_ACTIVATE &&
-                              !p->wow && !p->wm_role && !bkl_held() && DesktopLockOwner() != sched_current();
+                              !p->wm_role && !bkl_held() && DesktopLockOwner() != sched_current();
     bool destroy_hide = a3 == 0 && a4 == NOVA_GUI_SHOW_DESTROY;
     bool explicit_visibility = !p->wow && (a3 == 0 || a3 == 2) && a4 == NOVA_GUI_SHOW_EXPLICIT;
-    /* The WoW64 thunk passes the destroy hint as a scalar through the same
-     * BKL-free service. The GUI handle is resolved below for either caller. */
     bool can_wait_visibility = a2 == CTL_SHOW && (destroy_hide || explicit_visibility) &&
                                !p->wm_role && !bkl_held() && DesktopLockOwner() != sched_current();
     UINT32 visibility_action = a3 == 2 ? NOVA_WM_VISIBILITY_MINIMIZE : NOVA_WM_VISIBILITY_HIDE;

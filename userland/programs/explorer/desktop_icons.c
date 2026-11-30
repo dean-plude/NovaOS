@@ -7,6 +7,7 @@
 #include <string.h>
 #include "../../../include/nova_desktop_icon_layout.h"
 #include "../../../include/nova_desktop_workspace_layout.h"
+#include "../../../include/nova_wallpaper_theme.h"
 
 typedef struct GpGraphics GpGraphics;
 typedef struct GpPath GpPath;
@@ -431,7 +432,7 @@ void ExplorerDesktopIconsPaint(HWND desktop, HDC dc)
     SetBkMode(dc, old_mode);
 }
 
-static void start_program(LPCWSTR program, LPCWSTR target)
+static void start_program_at(LPCWSTR program, LPCWSTR target, LPCWSTR directory)
 {
     WCHAR command[MAX_PATH * 3];
     LPWSTR args = NULL;
@@ -452,23 +453,25 @@ static void start_program(LPCWSTR program, LPCWSTR target)
     }
     STARTUPINFOW startup = {.cb = sizeof(startup)};
     PROCESS_INFORMATION process;
-    if (CreateProcessW(program, args, NULL, NULL, FALSE, 0, NULL, L"C:\\", &startup, &process)) {
+    if (CreateProcessW(program, args, NULL, NULL, FALSE, 0, NULL, directory, &startup, &process)) {
         CloseHandle(process.hThread);
         CloseHandle(process.hProcess);
     }
 }
 
-static void open_icon(unsigned index)
+static void start_program(LPCWSTR program, LPCWSTR target)
 {
-    if (index < STOCK_ICONS) {
-        if (stock[index].program) start_program(stock[index].target, NULL);
-        else start_program(file_explorer, stock[index].target);
-        return;
-    }
+    start_program_at(program, target, L"C:\\");
+}
 
-    const DesktopFile *file = &files[index - STOCK_ICONS];
-    WCHAR path[MAX_PATH];
-    file_path(path, file->name);
+static void icon_path(unsigned index, WCHAR path[MAX_PATH])
+{
+    if (index < STOCK_ICONS) lstrcpyW(path, stock[index].target);
+    else file_path(path, files[index - STOCK_ICONS].name);
+}
+
+static void open_path(LPCWSTR path)
+{
     DWORD attributes = GetFileAttributesW(path);
     if (attributes == INVALID_FILE_ATTRIBUTES) return;
     if (attributes & FILE_ATTRIBUTE_DIRECTORY) start_program(file_explorer, path);
@@ -535,24 +538,252 @@ static BOOL workspace_click(HWND desktop, const RECT *monitor, POINT point, UINT
     return FALSE;
 }
 
+static RECT icon_cell_rect(const RECT *monitor, unsigned index)
+{
+    NovaDesktopIconCell cell = cell_at(monitor, index);
+    return (RECT){cell.x, cell.y, cell.x + NOVA_DESKTOP_ICON_CELL_WIDTH, cell.y + cell.height};
+}
+
+static int desktop_hit(const RECT *monitor, POINT point)
+{
+    for (unsigned i = compact_layout(monitor) ? STOCK_ICONS : 0; i < STOCK_ICONS + file_count; ++i) {
+        RECT rect = icon_cell_rect(monitor, i);
+        if (PtInRect(&rect, point)) return (int)i;
+    }
+    return -1;
+}
+
+static void select_icon(HWND desktop, int hit)
+{
+    if (selected == hit) return;
+    selected = hit;
+    InvalidateRect(desktop, NULL, FALSE);
+}
+
 BOOL ExplorerDesktopIconsClick(HWND desktop, UINT message, LPARAM position)
 {
     if (!running) return FALSE;
     RECT monitor;
     if (!primary_rect(desktop, &monitor)) return FALSE;
     POINT point = {(short)LOWORD(position), (short)HIWORD(position)};
+    int hit = desktop_hit(&monitor, point);
+    if (hit < 0 && compact_layout(&monitor) && workspace_click(desktop, &monitor, point, message)) return TRUE;
+    select_icon(desktop, hit);
+    if (hit >= 0 && message == WM_LBUTTONDBLCLK) {
+        WCHAR path[MAX_PATH];
+        icon_path((unsigned)hit, path);
+        open_path(path);
+    }
+    return TRUE;
+}
+
+typedef enum {
+    DESKTOP_MENU_OPEN = 1, DESKTOP_MENU_ICON_TERMINAL, DESKTOP_MENU_COPY_PATH,
+    DESKTOP_MENU_TERMINAL, DESKTOP_MENU_EXPLORER, DESKTOP_MENU_REFRESH,
+    DESKTOP_MENU_NEXT_THEME, DESKTOP_MENU_PERSONALIZE, DESKTOP_MENU_DISPLAY,
+} DesktopMenuCommand;
+
+static const struct {
+    const WCHAR *label;
+    BOOL separator;
+} context_items[] = {
+    [DESKTOP_MENU_OPEN] = {L"Open", FALSE},
+    [DESKTOP_MENU_ICON_TERMINAL] = {L"Open in Terminal", FALSE},
+    [DESKTOP_MENU_COPY_PATH] = {L"Copy path", TRUE},
+    [DESKTOP_MENU_TERMINAL] = {L"Open Terminal", FALSE},
+    [DESKTOP_MENU_EXPLORER] = {L"Open File Explorer", FALSE},
+    [DESKTOP_MENU_REFRESH] = {L"Refresh", TRUE},
+    [DESKTOP_MENU_NEXT_THEME] = {L"Next wallpaper", TRUE},
+    [DESKTOP_MENU_PERSONALIZE] = {L"Personalize", FALSE},
+    [DESKTOP_MENU_DISPLAY] = {L"Display settings", FALSE},
+};
+
+enum { CONTEXT_ROW_H = 32, CONTEXT_SEPARATOR_H = 9, CONTEXT_CONTENT_W = 178 };
+static HWND context_owner;
+
+static BOOL context_item(UINT id, ULONG_PTR data)
+{
+    return id > 0 && id < sizeof(context_items) / sizeof(context_items[0]) &&
+           data == (ULONG_PTR)&context_items[id];
+}
+
+static void context_fill(HDC dc, const RECT *rect, COLORREF color, BOOL rounded)
+{
+    HBRUSH brush = CreateSolidBrush(color);
+    if (!brush) return;
+    if (rounded) {
+        HGDIOBJ old_brush = SelectObject(dc, brush);
+        HGDIOBJ old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
+        RoundRect(dc, rect->left, rect->top, rect->right, rect->bottom, 10, 10);
+        SelectObject(dc, old_pen);
+        SelectObject(dc, old_brush);
+    } else {
+        FillRect(dc, rect, brush);
+    }
+    DeleteObject(brush);
+}
+
+BOOL ExplorerDesktopMenuMessage(HWND desktop, UINT message, LPARAM argument)
+{
+    if (context_owner != desktop || !argument) return FALSE;
+    if (message == WM_MEASUREITEM) {
+        MEASUREITEMSTRUCT *item = (MEASUREITEMSTRUCT *)argument;
+        if (item->CtlType != ODT_MENU || !context_item(item->itemID, item->itemData)) return FALSE;
+        item->itemWidth = CONTEXT_CONTENT_W;
+        item->itemHeight = CONTEXT_ROW_H + (context_items[item->itemID].separator ? CONTEXT_SEPARATOR_H : 0);
+        return TRUE;
+    }
+    if (message == WM_DRAWITEM) {
+        const DRAWITEMSTRUCT *item = (const DRAWITEMSTRUCT *)argument;
+        if (item->CtlType != ODT_MENU || !context_item(item->itemID, item->itemData)) return FALSE;
+        RECT rect = item->rcItem;
+        context_fill(item->hDC, &rect, RGB(43, 43, 43), FALSE);
+        if (context_items[item->itemID].separator) {
+            RECT line = {rect.left + 9, rect.top + 4, rect.right - 9, rect.top + 5};
+            context_fill(item->hDC, &line, RGB(64, 64, 64), FALSE);
+            rect.top += CONTEXT_SEPARATOR_H;
+        }
+        if (item->itemState & ODS_SELECTED) {
+            RECT hover = {rect.left + 3, rect.top, rect.right - 3, rect.bottom};
+            context_fill(item->hDC, &hover, RGB(61, 61, 61), TRUE);
+        }
+        rect.left += 15;
+        rect.right -= 10;
+        int mode = SetBkMode(item->hDC, TRANSPARENT);
+        COLORREF color = SetTextColor(item->hDC, RGB(242, 242, 242));
+        DrawTextW(item->hDC, context_items[item->itemID].label, -1, &rect,
+                  DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+        SetTextColor(item->hDC, color);
+        SetBkMode(item->hDC, mode);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static BOOL append_context_item(HMENU menu, DesktopMenuCommand command)
+{
+    MENUITEMINFOW item = {
+        .cbSize = sizeof(item), .fMask = MIIM_FTYPE | MIIM_ID | MIIM_DATA | MIIM_STRING,
+        .fType = MFT_OWNERDRAW, .wID = command, .dwItemData = (ULONG_PTR)&context_items[command],
+        .dwTypeData = (LPWSTR)context_items[command].label,
+    };
+    return InsertMenuItemW(menu, (UINT)GetMenuItemCount(menu), TRUE, &item);
+}
+
+static void copy_path(HWND desktop, LPCWSTR path)
+{
+    SIZE_T size = (lstrlenW(path) + 1) * sizeof(WCHAR);
+    HGLOBAL buffer = GlobalAlloc(GMEM_MOVEABLE, size);
+    if (!buffer) return;
+    void *text = GlobalLock(buffer);
+    if (text) {
+        memcpy(text, path, size);
+        GlobalUnlock(buffer);
+        if (OpenClipboard(desktop)) {
+            if (EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, buffer)) buffer = NULL;
+            CloseClipboard();
+        }
+    }
+    if (buffer) GlobalFree(buffer);
+}
+
+static void next_wallpaper(HWND desktop)
+{
+    static const WCHAR key[] = L"Software\\NovaOS\\Personalization";
+    WCHAR name[32] = {0};
+    DWORD bytes = sizeof(name);
+    unsigned theme = NOVA_WM_WALLPAPER_AURORA;
+    if (RegGetValueW(HKEY_CURRENT_USER, key, L"Theme", RRF_RT_REG_SZ, NULL, name, &bytes) == ERROR_SUCCESS) {
+        name[31] = 0;
+        for (unsigned i = 0; i < NOVA_WM_WALLPAPER_THEME_COUNT; ++i) {
+            WCHAR candidate[32];
+            if (MultiByteToWideChar(CP_UTF8, 0, nova_wallpaper_themes[i].name, -1, candidate, 32) &&
+                !lstrcmpiW(candidate, name)) { theme = i; break; }
+        }
+    }
+    const char *next = nova_wallpaper_themes[(theme + 1) % NOVA_WM_WALLPAPER_THEME_COUNT].name;
+    int length = MultiByteToWideChar(CP_UTF8, 0, next, -1, name, 32);
+    if (length && RegSetKeyValueW(HKEY_CURRENT_USER, key, L"Theme", REG_SZ,
+                                   name, length * sizeof(WCHAR)) == ERROR_SUCCESS)
+        SendMessageW(desktop, WM_SETTINGCHANGE, 0, (LPARAM)key);
+}
+
+static void context_action(HWND desktop, UINT command, LPCWSTR path)
+{
+    static const WCHAR terminal[] = SYSTEM_PATH L"terminal.exe";
+    static const WCHAR settings[] = SYSTEM_PATH L"settings.exe";
+    switch (command) {
+    case DESKTOP_MENU_OPEN: open_path(path); break;
+    case DESKTOP_MENU_ICON_TERMINAL: start_program_at(terminal, NULL, path); break;
+    case DESKTOP_MENU_COPY_PATH: copy_path(desktop, path); break;
+    case DESKTOP_MENU_TERMINAL: start_program_at(terminal, NULL, L"C:\\Documents"); break;
+    case DESKTOP_MENU_EXPLORER: start_program(file_explorer, L"C:\\"); break;
+    case DESKTOP_MENU_REFRESH: SendMessageW(desktop, WM_SETTINGCHANGE, 0, 0); break;
+    case DESKTOP_MENU_NEXT_THEME: next_wallpaper(desktop); break;
+    case DESKTOP_MENU_PERSONALIZE: start_program(settings, L"ms-settings:personalization"); break;
+    case DESKTOP_MENU_DISPLAY: start_program(settings, L"ms-settings:display"); break;
+    }
+}
+
+BOOL ExplorerDesktopContextMenu(HWND desktop, LPARAM position)
+{
+    if (!IsWindowVisible(desktop) || context_owner) return FALSE;
+    RECT monitor;
+    if (!primary_rect(desktop, &monitor)) return FALSE;
+
     int hit = -1;
-    BOOL compact = compact_layout(&monitor);
-    for (unsigned i = compact ? STOCK_ICONS : 0; i < STOCK_ICONS + file_count; ++i) {
-        NovaDesktopIconCell cell = cell_at(&monitor, i);
-        RECT rect = {cell.x, cell.y, cell.x + NOVA_DESKTOP_ICON_CELL_WIDTH, cell.y + cell.height};
-        if (PtInRect(&rect, point)) { hit = (int)i; break; }
+    POINT point;
+    if (position == (LPARAM)-1) {
+        if (running && selected >= (compact_layout(&monitor) ? STOCK_ICONS : 0) &&
+            selected < STOCK_ICONS + (int)file_count) hit = selected;
+        RECT anchor = hit < 0 ? monitor : icon_cell_rect(&monitor, (unsigned)hit);
+        point = (POINT){anchor.left + 12, hit < 0 ? anchor.top + 12 : anchor.bottom};
+        if (!ClientToScreen(desktop, &point)) return FALSE;
+    } else {
+        point = (POINT){(short)LOWORD(position), (short)HIWORD(position)};
+        POINT client = point;
+        if (!ScreenToClient(desktop, &client) || !PtInRect(&monitor, client)) return FALSE;
+        if (running) hit = desktop_hit(&monitor, client);
     }
-    if (hit < 0 && compact && workspace_click(desktop, &monitor, point, message)) return TRUE;
-    if (selected != hit) {
-        selected = hit;
-        InvalidateRect(desktop, NULL, FALSE);
+    if (running) select_icon(desktop, hit);
+
+    /* The menu loop can pump icon refresh messages. Keep the path itself,
+     * since the selected row can be removed or reordered while it is open. */
+    WCHAR path[MAX_PATH] = {0};
+    DesktopMenuCommand commands[6];
+    UINT count = 0;
+    if (hit >= 0) {
+        icon_path((unsigned)hit, path);
+        DWORD attributes = GetFileAttributesW(path);
+        commands[count++] = DESKTOP_MENU_OPEN;
+        if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY))
+            commands[count++] = DESKTOP_MENU_ICON_TERMINAL;
+        commands[count++] = DESKTOP_MENU_COPY_PATH;
+    } else {
+        commands[count++] = DESKTOP_MENU_TERMINAL;
+        commands[count++] = DESKTOP_MENU_EXPLORER;
+        commands[count++] = DESKTOP_MENU_REFRESH;
+        commands[count++] = DESKTOP_MENU_NEXT_THEME;
+        commands[count++] = DESKTOP_MENU_PERSONALIZE;
+        commands[count++] = DESKTOP_MENU_DISPLAY;
     }
-    if (hit >= 0 && message == WM_LBUTTONDBLCLK) open_icon((unsigned)hit);
+
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return FALSE;
+    int height = 8;
+    for (UINT i = 0; i < count; ++i) {
+        if (!append_context_item(menu, commands[i])) { DestroyMenu(menu); return FALSE; }
+        height += CONTEXT_ROW_H + (context_items[commands[i]].separator ? CONTEXT_SEPARATOR_H : 0);
+    }
+    UINT flags = TPM_RETURNCMD | TPM_RIGHTBUTTON;
+    HMONITOR screen = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO display = {.cbSize = sizeof(display)};
+    if (GetMonitorInfoW(screen, &display) && point.y + height > display.rcMonitor.bottom - 4)
+        flags |= TPM_BOTTOMALIGN;
+    context_owner = desktop;
+    UINT command = (UINT)TrackPopupMenuEx(menu, flags, point.x, point.y, desktop, NULL);
+    context_owner = NULL;
+    DestroyMenu(menu);
+    if (command && IsWindow(desktop)) context_action(desktop, command, path);
     return TRUE;
 }

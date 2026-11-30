@@ -15,6 +15,9 @@ static LRESULT CALLBACK ShellWindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     }
     if ((msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) &&
         ExplorerDesktopIconsClick(hwnd, msg, lp)) return 0;
+    if (msg == WM_CONTEXTMENU && ExplorerDesktopContextMenu(hwnd, lp)) return 0;
+    if ((msg == WM_MEASUREITEM || msg == WM_DRAWITEM) &&
+        ExplorerDesktopMenuMessage(hwnd, msg, lp)) return TRUE;
     if (msg == WM_DISPLAYCHANGE || msg == WM_SETTINGCHANGE) {
         ExplorerWallpaperRefresh(hwnd);
         ExplorerDesktopIconsRefresh(hwnd);

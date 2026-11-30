@@ -166,14 +166,21 @@ frame and fresh client bitmap proof. It enables full software scene
 frames only after `[WM GL SCENE] qualified software upload` for the
 captured allocation, binding, queue epoch and signed-in session.
 
-The software writer retains the output and excludes direct writes. The
-broker stages the frame and the kernel cursor, then releases the display
+The software writer retains the output while the broker stages the frame
+and kernel cursor. The broker then releases the display
 and filesystem locks while the arbiter verifies transfer and flush.
 The broker revalidates the frame and peer before acknowledging the
 scene. Check `[WM GL SCENE] first exact scene upload verified`, then
 `[WM SCENE] Ring 3 presenter PID` and the peer's composed frame trace.
 Capture the primary SPICE viewport to check the scene pixels after these
 events. The diagnostic qualifies one active output and full frames.
+
+Once the peer receives a verified scene ACK, a second eligible direct
+submission may take the idle output. The broker retires the scene
+generation under DesktopLock when the driver accepts the direct draw.
+After the draw retires, the same client and backing generation must
+publish a fresh full bitmap. A verified full software upload then opens
+a new Ring 3 generation on the same output.
 
 Press Win+L after the claim. The profile revokes the scene receipt and
 retires submitted transfers before the protected desktop takes over.

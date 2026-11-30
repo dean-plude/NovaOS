@@ -147,6 +147,9 @@ bool UmWmDisplayActive(void);          /* desktop lock held, except during early
 void UmWmSceneMaintain(void);          /* desktop lock held, before drawing */
 #endif
 void UmWmDisplayReset(void);           /* desktop lock held, before display ownership changes */
+#ifdef NOVA_WM_GL_SCENE_DIAG
+void UmWmDisplaySuspend(void);         /* desktop lock held, an eligible direct draw has been submitted */
+#endif
 /* Fast user switching: a process runs in the sign-in of the account it
  * started under (its creator's, or the screen's when the desktop starts
  * it; services in none).  The caller's (the screen's for a kernel thread),

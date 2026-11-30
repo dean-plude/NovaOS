@@ -28,7 +28,8 @@ static int direct_polls, direct_uploads;
 #ifdef NOVA_WM_GL_SCENE_DIAG
 static ThreadEntry probe;
 static bool gl_capable = true;
-static int qualifications, visible_scenes;
+static bool scene_active, scene_dirty;
+static int qualifications, visible_scenes, suspensions;
 
 void kprintf(const char *fmt, ...)
 {
@@ -50,6 +51,13 @@ bool DisplayDiagnosticGlPrimary(VgpuScreen *out)
 }
 void sched_sleep_tick(void) { assert(!locked); ticks++; }
 void bkl_acquire(void) { assert(!locked); }
+bool WmNeedsRedraw(void) { assert(locked); return scene_dirty; }
+void UmWmDisplaySuspend(void)
+{
+    assert(locked && scene_active);
+    scene_active = false;
+    suspensions++;
+}
 #endif
 
 #ifdef NOVA_WM_SCANOUT_DIAG
@@ -201,21 +209,29 @@ VgpuScanoutRetirement VgpuDirectPoll(const VgpuDirectTicket *ticket)
     return direct_retirement;
 }
 
-bool UmWmDisplayActive(void) { return false; }
+bool UmWmDisplayActive(void)
+{
+#ifdef NOVA_WM_GL_SCENE_DIAG
+    return scene_active;
+#else
+    return false;
+#endif
+}
 void UmWmDisplayReset(void)
 {
     assert(locked);
     revokes++;
 #ifdef NOVA_WM_GL_SCENE_DIAG
     UmScanoutGlSceneRevoke();
+    scene_active = false;
 #endif
 }
 void WmInvalidateBackground(void) { assert(locked); invalidates++; }
 bool UmGuiScanoutPrepare(void) { assert(locked); return true; }
-void UmGuiScanoutClear(UmScanoutOwner owner) { assert(locked && owner.id == 3); clears++; }
+void UmGuiScanoutClear(UmScanoutOwner owner) { assert(locked && (owner.id == 3 || owner.id == 6)); clears++; }
 UmScanoutPaint UmGuiScanoutRepaint(UmScanoutOwner owner, UINT64 ticket)
 {
-    assert(locked && owner.id == 3 && ticket && !UmScanoutBitmapTicket());
+    assert(locked && (owner.id == 3 || owner.id == 6) && ticket && !UmScanoutBitmapTicket());
     if (repaint_queue_full) return UM_SCANOUT_PAINT_BUSY;
     repaints++;
     UmScanoutBitmapQueued(ticket);
@@ -347,6 +363,55 @@ static int combined_scene(const char *scenario)
     step(VGPU_SCANOUT_RETIRED_OK);
     assert(!UmScanoutGlSceneFinish(job + 1) && !UmScanoutBeforeCpu());
     assert(UmScanoutGlSceneFinish(job) && visible_scenes == 1 && UmScanoutBeforeCpu());
+
+    if (!strcmp(scenario, "bidirectional") || !strcmp(scenario, "second-protected")) {
+        UmScanoutOwner next = {.id = 6, .pid = 7, .surface = 8};
+        scene_active = true;
+        assert(!UmScanoutBeforeDirect(&screen, next));   /* Completion alone is insufficient. */
+        UmScanoutGlSceneAccepted();
+        scene_dirty = true;
+        assert(!UmScanoutBeforeDirect(&screen, next));
+        scene_dirty = false;
+        assert(UmScanoutBeforeDirect(&screen, next) && UmScanoutGlSceneOutput(&output));
+        direct.serial++;
+        UmScanoutDirectSubmitted(next, direct, 30, 40, 50, 60);
+        assert(suspensions == 1 && !scene_active && !UmScanoutGlSceneOutput(&output));
+        if (!strcmp(scenario, "second-protected")) {
+            assert(!UmScanoutQuiesce(UM_SCANOUT_TRANSITION_PROTECTED));
+            step(VGPU_SCANOUT_RETIRED_OK);
+            assert(UmScanoutQuiesce(UM_SCANOUT_TRANSITION_PROTECTED));
+            assert(qualifications == 1 && visible_scenes == 1 && direct_uploads == 1 && !pins);
+            assert(!UmScanoutGlSceneOutput(&output) && !UmScanoutBeforeDirect(&screen, next));
+            DesktopUnlockAlone();
+            return 0;
+        }
+        step(VGPU_SCANOUT_RETIRED_OK);
+        assert(direct_uploads == 2 && !UmScanoutGlSceneOutput(&output));
+        UmScanoutStopDirect(next);
+        step(VGPU_SCANOUT_RETIRED_OK);
+        UINT64 fresh = UmScanoutBitmapTicket();
+        assert(fresh && fresh != bitmap && !UmScanoutBeforeCpu());
+        UmScanoutBitmapPresented(fresh, owner, true);
+        UmScanoutBitmapPresented(bitmap, next, true);
+        assert(!UmScanoutBeforeCpu());
+        UmScanoutBitmapPresented(fresh, next, true);
+        assert(UmScanoutBeforeCpu() && !UmScanoutGlSceneOutput(&output) &&
+               !UmScanoutBeforeDirect(&screen, next));
+        publish_full_frame(next);
+        assert(qualifications == 2 && UmScanoutGlSceneOutput(&output) && output.epoch == queue_epoch);
+        assert(!UmScanoutBeforeDirect(&screen, next));
+        UmScanoutCpuDamage(0, 0, 0, 800, 600);
+        job = UmScanoutGlSceneSeal();
+        step(VGPU_SCANOUT_RETIRED_OK);
+        assert(UmScanoutGlSceneFinish(job) && visible_scenes == 2);
+        scene_active = true;
+        UmScanoutGlSceneAccepted();
+        assert(UmScanoutGlSceneCanYield());
+        assert(UmScanoutQuiesce(UM_SCANOUT_TRANSITION_PROTECTED));
+        assert(!scene_active && !pins && !UmScanoutBeforeDirect(&screen, next));
+        DesktopUnlockAlone();
+        return 0;
+    }
 
     assert(UmScanoutGlSceneCanStage());
     UmScanoutCpuDamage(0, 0, 0, 800, 600);

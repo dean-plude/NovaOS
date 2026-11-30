@@ -18,7 +18,8 @@ class WmScanoutTurnTests(unittest.TestCase):
                             '-DNOVA_WM_SCENE_TEST', '-DNOVA_WM_GL_SCANOUT_DIAG', '-DNOVA_WM_GL_SCENE_DIAG',
                             str(ROOT / 'kernel/um/um_scanout_turn.c'),
                             str(ROOT / 'tests/host/wm_scanout_turn.c'), '-o', str(exe)], check=True)
-            for scenario in ('no-cap', 'failed-frontier', 'upload-error', 'queued', 'unstaged'):
+            for scenario in ('no-cap', 'failed-frontier', 'upload-error', 'queued', 'unstaged',
+                             'bidirectional', 'second-protected'):
                 with self.subTest(scenario=scenario):
                     subprocess.run([str(exe), scenario], check=True)
 

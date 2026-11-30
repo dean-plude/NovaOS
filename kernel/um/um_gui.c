@@ -3061,7 +3061,14 @@ static bool overlay_place(GdiRect r, int *head, GdiRect *sr)
  * on the screens in *head and *sr */
 static bool overlay_alone(GuiWin *g, GdiRect r, int *head, GdiRect *sr)
 {
-    if (UmWmDisplayActive() || !g->wnd || !g->proc || g->proc->exited) return false;
+    if (!g->wnd || !g->proc || g->proc->exited) return false;
+    if (UmWmDisplayActive()) {
+#ifdef NOVA_WM_GL_SCENE_DIAG
+        if (!UmScanoutGlSceneCanYield()) return false;
+#else
+        return false;
+#endif
+    }
     GdiRect cr = WmClientRect(g->wnd), cur;
     if (r.x < cr.x || r.y < cr.y || r.x + r.w > cr.x + (cr.w < g->cw ? cr.w : g->cw) ||
         r.y + r.h > cr.y + (cr.h < g->ch ? cr.h : g->ch))

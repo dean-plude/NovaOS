@@ -54,7 +54,7 @@ static struct {
     VgpuFlushTicket qualification;
     UINT64 frame_job, next_job;
     VgpuFlushResult frame_result;
-    bool revoked, reported;
+    bool revoked, reported, suspended, scene_accepted;
 #endif
 } g_gl;
 #endif
@@ -206,10 +206,11 @@ static void finish_upload(VgpuFlushTicket ticket, VgpuFlushResult result)
 #endif
     }
 #ifdef NOVA_WM_GL_SCENE_DIAG
-    if (!g_gl.frame_job && visible_full && g_gl.delivered && g_gl.bitmap &&
-        !g_gl.qualification.serial && !g_turn.protected && ticket.epoch == g_turn.frontier.epoch &&
+    if (!g_gl.frame_job && visible_full && g_gl.delivered && g_gl.bitmap && !g_gl.revoked &&
+        (!g_gl.qualification.serial || g_gl.suspended) && !g_turn.protected && ticket.epoch == g_turn.frontier.epoch &&
         um_scanout_same_output(ticket.ram, g_turn.screen.ram)) {
         g_gl.qualification = ticket;
+        g_gl.suspended = false;
         WmInvalidateBackground();
         kprintf("[WM GL SCENE] qualified software upload %llu epoch %llu allocation %llu binding %llu\n",
                 ticket.serial, ticket.epoch, ticket.ram.allocation, ticket.ram.binding);
@@ -373,7 +374,7 @@ bool UmScanoutGlSceneOutput(VgpuSceneOutput *output)
 {
     if (!normal_session(g_gl.session) || SetupIsLive() || RecoverySafeMode()) return false;
     VgpuFlushTicket proof = g_gl.qualification;
-    if (!proof.serial || g_gl.revoked || !UmScanoutArmed() || g_turn.phase != UM_SCANOUT_SOFTWARE ||
+    if (!proof.serial || g_gl.revoked || g_gl.suspended || !UmScanoutArmed() || g_turn.phase != UM_SCANOUT_SOFTWARE ||
         g_turn.protected || g_turn.closing || !writer_current() ||
         proof.epoch != g_turn.frontier.epoch || !um_scanout_same_output(proof.ram, g_turn.screen.ram))
         return false;
@@ -386,6 +387,17 @@ bool UmScanoutGlSceneCanStage(void)
     VgpuSceneOutput output;
     return UmScanoutGlSceneOutput(&output) && !g_gl.frame_job && !g_turn.damage.w &&
         !g_turn.upload.serial && g_gl.next_job != UINT64_MAX;
+}
+
+void UmScanoutGlSceneAccepted(void)
+{
+    VgpuSceneOutput output;
+    if (UmScanoutGlSceneOutput(&output)) g_gl.scene_accepted = true;
+}
+
+bool UmScanoutGlSceneCanYield(void)
+{
+    return g_gl.scene_accepted && UmWmDisplayActive() && !WmNeedsRedraw() && UmScanoutGlSceneCanStage();
 }
 
 UINT64 UmScanoutGlSceneSeal(void)
@@ -691,7 +703,8 @@ void UmScanoutCpuDamage(int head, int x, int y, int w, int h)
 bool UmScanoutBeforeDirect(const VgpuScreen *screen, UmScanoutOwner owner)
 {
 #ifdef NOVA_WM_GL_SCENE_DIAG
-    if (g_gl.qualification.serial) return false;
+    if (g_gl.revoked || (g_gl.qualification.serial &&
+        g_turn.phase != UM_SCANOUT_DIRECT && !UmScanoutGlSceneCanYield())) return false;
 #endif
     if (!UmScanoutArmed()) return true;
     if (g_turn.cpu_only || !desktop_owned() || !owner.id || !owner.surface ||
@@ -708,6 +721,17 @@ void UmScanoutDirectSubmitted(UmScanoutOwner owner, VgpuDirectTicket ticket, int
     if (g_turn.phase == UM_SCANOUT_SOFTWARE) {
         g_turn.phase = UM_SCANOUT_DIRECT;
         g_turn.owner = owner;
+#ifdef NOVA_WM_GL_SCENE_DIAG
+        if (g_gl.qualification.serial) {
+            g_gl.suspended = true;
+            g_gl.scene_accepted = g_gl.reported = false;
+            g_gl.submitted = g_gl.delivered = g_gl.bitmap = false;
+            g_gl.direct_owner = (UmScanoutOwner){0};
+            kprintf("[WM GL SCENE] suspended binding %llu for direct owner %u\n",
+                    g_gl.qualification.ram.binding, owner.id);
+            UmWmDisplaySuspend();
+        } else
+#endif
         UmWmDisplayReset();
     }
     g_turn.direct = ticket;

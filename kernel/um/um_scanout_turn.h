@@ -109,6 +109,8 @@ void UmScanoutGlDiagnosticCheck(UINT32 session);
 #ifdef NOVA_WM_GL_SCENE_DIAG
 bool UmScanoutGlSceneOutput(VgpuSceneOutput *output);
 bool UmScanoutGlSceneCanStage(void);
+void UmScanoutGlSceneAccepted(void);
+bool UmScanoutGlSceneCanYield(void);
 UINT64 UmScanoutGlSceneSeal(void);
 void UmScanoutGlSceneWait(UINT64 job);
 bool UmScanoutGlSceneFinish(UINT64 job);

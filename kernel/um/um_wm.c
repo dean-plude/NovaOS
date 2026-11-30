@@ -238,21 +238,9 @@ bool UmWmDisplayActive(void)
 #endif
 }
 
-void UmWmDisplayReset(void)
+#ifdef NOVA_WM_SCENE_TEST
+static void reset_scene(bool redraw)
 {
-#ifdef NOVA_WM_DISPLAY_TEST
-    if (++g_display_generation == 0) ++g_display_generation;
-    if (!g_display.pixels) return;
-    um_unmap_view_at(g_owner, g_display.address, &g_display);
-    kernel_free_pages(g_display.pixels, 1);
-    kprintf("[WM DISPLAY] revoked grant %llu\n", (unsigned long long)g_display.grant);
-    memset(&g_display, 0, sizeof(g_display));
-    WmInvalidateBackground();
-    WmInvalidate();
-#elif defined(NOVA_WM_SCENE_TEST)
-#ifdef NOVA_WM_GL_SCENE_DIAG
-    if (UmScanoutGlSceneRevoke()) WmInvalidateBackground();
-#endif
     if (++g_scene_generation == 0) ++g_scene_generation;
     g_scene_sequence = 0;
     g_scene_blocked = 0;
@@ -272,8 +260,36 @@ void UmWmDisplayReset(void)
     if (g_scene_active) {
         kprintf("[WM SCENE] released generation %llu\n", (unsigned long long)(g_scene_generation - 1));
         g_scene_active = false;
-        WmInvalidate();
+        if (redraw) WmInvalidate();
     }
+}
+
+#ifdef NOVA_WM_GL_SCENE_DIAG
+void UmWmDisplaySuspend(void)
+{
+    /* Retire the old peer generation. The direct writer owns the screen
+     * now, so native painting is requested only when it drains. */
+    reset_scene(false);
+}
+#endif
+#endif
+
+void UmWmDisplayReset(void)
+{
+#ifdef NOVA_WM_DISPLAY_TEST
+    if (++g_display_generation == 0) ++g_display_generation;
+    if (!g_display.pixels) return;
+    um_unmap_view_at(g_owner, g_display.address, &g_display);
+    kernel_free_pages(g_display.pixels, 1);
+    kprintf("[WM DISPLAY] revoked grant %llu\n", (unsigned long long)g_display.grant);
+    memset(&g_display, 0, sizeof(g_display));
+    WmInvalidateBackground();
+    WmInvalidate();
+#elif defined(NOVA_WM_SCENE_TEST)
+#ifdef NOVA_WM_GL_SCENE_DIAG
+    if (UmScanoutGlSceneRevoke()) WmInvalidateBackground();
+#endif
+    reset_scene(true);
 #endif
 }
 
@@ -2020,6 +2036,9 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
             g_scene_sequence = r->header.sequence;
             status = copy_reply(reply, NOVA_WM_EVENT_SCENE_ACK, g_scene_sequence)
                    ? 0 : UM_STATUS_ACCESS_VIOLATION;
+#ifdef NOVA_WM_GL_SCENE_DIAG
+            if (!status) UmScanoutGlSceneAccepted();
+#endif
         }
         if (fs_locked) FsUnlock();
     }

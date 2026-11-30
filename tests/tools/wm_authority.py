@@ -14,16 +14,19 @@ GEOMETRY = re.compile(r'\[WM GEOMETRY\] peer applied transaction (\d+) window (\
 FOCUS = re.compile(r'\[WM FOCUS\] peer applied transaction (\d+) source (\d+) target (\d+)')
 
 
-def capture(nova, output, phase, samples):
+def capture(nova, output, phase, samples, expected=None):
     deadline = time.monotonic() + 15
     path = output / f'{phase}.png'
     while time.monotonic() < deadline:
         nova.shot(str(path))
         image = open_frame(path, 1)
-        if all(image.getpixel(point) == rgb for point, rgb in samples):
+        if all(image.getpixel(point) == rgb for point, rgb in samples) and (
+                expected is None or diff_rgb(expected, image, 1).getbbox() is None):
             return image
         time.sleep(0.3)
-    raise AssertionError(f'{phase}: wrong client pixels')
+    if expected is not None:
+        diff_rgb(expected, image, 1).save(output / f'{phase}-diff.png')
+    raise AssertionError(f'{phase}: displayed pixels did not reach the expected frame')
 
 
 def decision(output, start, pattern, match):
@@ -51,9 +54,7 @@ def replay(nova, out, keyboard_snap):
             mark = len(serial_text(out))
             nova.qmp.key('meta_l', key, hold=550)
             event = decision(out, mark, GEOMETRY, lambda record: record[3] == str(action))
-            frame = capture(nova, out, phase, samples)
-            if restored and diff_rgb(initial, frame, 1).getbbox():
-                raise AssertionError(f'{phase}: restore did not reproduce the original frame')
+            frame = capture(nova, out, phase, samples, initial if restored else None)
             if 'tile' in phase:
                 opposite = (1300, 400) if key == 'left' else (400, 400)
                 if frame.getpixel(opposite) == FRONT:
@@ -94,9 +95,7 @@ def replay(nova, out, keyboard_snap):
     capture(nova, out, 'maximized', [((1300, 400), FRONT)])
     restored = caption(1850, 15, 2)
     nova.move_to(0, 0)
-    restored_frame = capture(nova, out, 'restored', [((590, 410), FRONT)])
-    if diff_rgb(initial, restored_frame, 1).getbbox():
-        raise AssertionError('restore did not reproduce the original frame')
+    capture(nova, out, 'restored', [((590, 410), FRONT)], initial)
     print('maximize and restore: peer ACKs and exact restored frame')
 
     moved = motion(532, 270, 80, 50, 3)

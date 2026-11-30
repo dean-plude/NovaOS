@@ -146,6 +146,7 @@ void UmWmRolePoll(bool available);     /* desktop lock held */
 bool UmWmDisplayActive(void);          /* desktop lock held, except during early boot */
 #ifdef NOVA_WM_SCENE_TEST
 void UmWmSceneMaintain(void);          /* desktop lock held, before drawing */
+bool UmWmSceneRecovery(void);          /* desktop lock held, replaces the ordinary desktop after peer loss */
 #endif
 void UmWmDisplayReset(void);           /* desktop lock held, before display ownership changes */
 #ifdef NOVA_WM_SCENE_TEST

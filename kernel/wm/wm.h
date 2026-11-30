@@ -350,6 +350,7 @@ void WmComposite(void);
 UINT32 WmSceneDamage(bool full, GdiRect *damage);
 typedef enum { WM_SCENE_RETRY, WM_SCENE_DISPLAY_FAILED, WM_SCENE_PRESENTED, WM_SCENE_STAGED } WmScenePresentation;
 void WmSceneCommit(UINT32 generation);
+bool WmDrawRecoveryScreen(void);
 WmScenePresentation WmPresentScene(UINT32 gen, bool partial,
                                    const struct VgpuSceneOutput *output);
 #endif

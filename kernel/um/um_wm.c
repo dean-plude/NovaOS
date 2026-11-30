@@ -91,6 +91,8 @@ static void display_view_released(void *ctx) { (void)ctx; }
 
 #ifdef NOVA_WM_SCENE_TEST
 static bool g_scene_active;
+static UINT32 g_scene_recovery_session;
+static bool g_scene_recovery_drawn;
 static UINT64 g_scene_generation = 1, g_scene_background, g_scene_sequence;
 static UINT32 g_scene_blocked;
 static struct {
@@ -255,6 +257,7 @@ static void reset_scene(bool redraw)
     if (++g_scene_generation == 0) ++g_scene_generation;
     g_scene_sequence = 0;
     g_scene_blocked = 0;
+    g_scene_recovery_drawn = false;
     g_scene_dock.scene = 0;
     g_scene_home.scene = 0;
     g_scene_avatar.scene = 0;
@@ -329,10 +332,19 @@ void UmWmRoleLaunchFinished(UmProcess *p)
     g_deadline = sched_ticks() + WM_WATCHDOG_TICKS;
 }
 
+static void scene_role_lost(void)
+{
+#ifdef NOVA_WM_SCENE_TEST
+    if (g_scene_active && g_session && !LogonActive() && !ConsentActive())
+        g_scene_recovery_session = g_session;
+#endif
+}
+
 void UmWmRoleProcessGone(UmProcess *p)
 {
     if (g_owner != p) return;
     kprintf("[WM ROLE] released PID %u epoch %llu\n", p->pid, (unsigned long long)g_epoch);
+    scene_role_lost();
     UmWmDisplayReset();
     g_owner = NULL;
     g_registered = g_delivered = g_revoked = false;
@@ -350,6 +362,9 @@ void UmWmRolePoll(bool available)
 #else
     UINT32 session = available ? um_session_rid() : 0;
     g_session = session && um_session_signed_in(session) ? session : 0;
+#ifdef NOVA_WM_SCENE_TEST
+    if (g_scene_recovery_session != g_session || ConsentActive()) g_scene_recovery_session = 0;
+#endif
 
     UINT64 now = sched_ticks();
     bool consent = ConsentActive();
@@ -360,6 +375,7 @@ void UmWmRolePoll(bool available)
         if (g_owner->exited || g_owner->kill_pending || unavailable ||
             (!g_consent_role.parked && now >= g_deadline)) {
             g_revoked = true;
+            if (!unavailable) scene_role_lost();
             UmWmDisplayReset();
             waitq_wake(&g_events);
             if (!g_owner->exited && !g_owner->kill_pending) {
@@ -794,6 +810,18 @@ void UmWmSceneMaintain(void)
     UINT64 background;
     if (g_scene_active && !scene_ready(&mode, &background))
         UmWmDisplayReset();
+}
+
+bool UmWmSceneRecovery(void)
+{
+    if (!g_scene_recovery_session || g_scene_recovery_session != g_session ||
+        LogonActive() || ConsentActive() || UmScanoutProtecting()) return false;
+
+    if (!g_scene_recovery_drawn && WmDrawRecoveryScreen()) {
+        kprintf("[WM SCENE] showing compositor recovery screen for session %u\n", g_session);
+        g_scene_recovery_drawn = true;
+    }
+    return true;
 }
 
 static UINT64 scene_query(NovaWmSceneGrant *grant)
@@ -2278,6 +2306,7 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
                         p->pid, (unsigned long long)grant.generation,
                         live.mode.width, live.mode.height, live.mode.scale);
             g_scene_active = true;
+            g_scene_recovery_session = 0;
             g_warmed = true;
             g_scene_background = grant.background;
             g_scene_sequence = r->header.sequence;

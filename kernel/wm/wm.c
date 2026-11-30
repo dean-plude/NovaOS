@@ -2324,6 +2324,19 @@ WmScenePresentation WmPresentScene(UINT32 gen, bool partial,
     return WM_SCENE_PRESENTED;
 }
 
+bool WmDrawRecoveryScreen(void)
+{
+    if (!UmScanoutBeforeCpu() || !GdiSetBounds(NULL)) return false;
+    WmCursorHide();
+    GdiFillRect(GdiVirtualRect(), GDI_C(0x0B, 0x1E, 0x3A));
+    GdiTextShadowCenter(0, GdiScreenH() / 2 - GDI_FONT_H / 2, GdiScreenW(),
+                        "Restarting the desktop", GDI_WHITE, 0);
+    GdiPresent();
+    cursor_after_present();
+    GdiFlip();
+    return true;
+}
+
 void WmSceneCommit(UINT32 gen)
 {
     IrqState irq = spin_lock_irqsave(&g_damage_lock);

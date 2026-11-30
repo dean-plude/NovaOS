@@ -2960,7 +2960,11 @@ void DesktopRun(void *arg)
         if (!SetupIsLive() && !RecoverySafeMode() && !LogonActive() && !ConsentActive())
             UmScanoutDiagnosticRequest(um_session_rid());
 #endif
-        if (WmNeedsRedraw() && !UmWmDisplayActive()) {
+        if (WmNeedsRedraw() && !UmWmDisplayActive()
+#ifdef NOVA_WM_SCENE_TEST
+            && !UmWmSceneRecovery()
+#endif
+        ) {
             /* Drawing needs only the desktop lock (built-in apps' painters
              * take the big one back, see WND.paint_lock_free): the other
              * CPUs keep entering the kernel meanwhile.  What draws from

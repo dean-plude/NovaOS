@@ -479,7 +479,7 @@ static void run_menu_item(const MenuItem *m)
         if (aw) WmRequestClose(aw);
         break; }
     case MA_WIN_CLOSE:      if (w) WmRequestClose(w); break;
-    case MA_WIN_MIN:        if (w) WmMinimize(w); break;
+    case MA_WIN_MIN:        if (w) WmShellMinimize(w); break;
     case MA_WIN_MAX:        if (w) { WmSetActive(w); WmSnap(w, WM_SNAP_MAX); } break;
     case MA_WIN_RESTORE:    if (w) { WmSetActive(w); WmSnap(w, WM_SNAP_RESTORE); } break;
     case MA_WIN_SNAP_L:     if (w) { WmSetActive(w); WmSnap(w, WM_SNAP_LEFT); } break;
@@ -1335,8 +1335,8 @@ static void dock_task_click(int id)
 {
     WND *w = WmWindowById(id);
     if (!w) return;
-    if (w->active && !w->minimized) WmMinimize(w);
-    else WmSetActive(w);
+    if (w->active && !w->minimized) WmShellMinimize(w);
+    else WmShellActivate(w);
 }
 
 /* -----------------------------------------------------------------------
@@ -1369,7 +1369,7 @@ static void switch_end(bool commit)
     g_switch.on = false;
     if (commit) {
         WND *w = WmWindowById(g_switch.ids[g_switch.sel]);
-        if (w) WmSetActive(w);
+        if (w) WmShellActivate(w);
     }
     WmInvalidate();
 }

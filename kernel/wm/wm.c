@@ -944,7 +944,7 @@ static void complete_activation(const NovaWmActivationDecision *d)
     waitq_wake(&g_activation_done);
 }
 
-bool WmTryClientActivation(WND *w, bool first_show)
+static bool offer_activation(WND *w, bool first_show, ActivationCompletion *waiter)
 {
     /* Explicit activation is an ordered observation of the whole stack. */
     WmGeometryFence(NULL);
@@ -954,10 +954,17 @@ bool WmTryClientActivation(WND *w, bool first_show)
         !WmGeometryTxnBegin(&g_geometry, g_session, epoch, WmAnimationTicks(), WM_ACTIVATION_TIMEOUT_TICKS))
         return false;
 
-    ActivationCompletion waiter = { .first_show = first_show };
-    g_activation_waiter = &waiter;
-    UINT64 deadline = g_geometry.deadline;
+    *waiter = (ActivationCompletion){ .first_show = first_show };
+    g_activation_waiter = waiter;
     UmWmGeometrySignal();
+    return true;
+}
+
+bool WmTryClientActivation(WND *w, bool first_show)
+{
+    ActivationCompletion waiter;
+    if (!offer_activation(w, first_show, &waiter)) return false;
+    UINT64 deadline = g_geometry.deadline;
     while (!waiter.done) {
         UINT32 wake = waitq_gen(&g_activation_done);
         UINT64 now = WmAnimationTicks();
@@ -1072,7 +1079,7 @@ static void complete_visibility(const NovaWmVisibilityDecision *d)
     waitq_wake(&g_visibility_done);
 }
 
-bool WmTryClientVisibility(WND *w, UINT32 action)
+static bool offer_visibility(WND *w, UINT32 action, VisibilityCompletion *waiter)
 {
     WmGeometryFence(NULL);
     if (!ordinary_geometry() || !WmVisibilityActionValid(action))
@@ -1082,10 +1089,17 @@ bool WmTryClientVisibility(WND *w, UINT32 action)
         !WmGeometryTxnBegin(&g_geometry, g_session, epoch, WmAnimationTicks(), WM_VISIBILITY_TIMEOUT_TICKS))
         return false;
 
-    VisibilityCompletion waiter = {0};
-    g_visibility_waiter = &waiter;
-    UINT64 deadline = g_geometry.deadline;
+    *waiter = (VisibilityCompletion){0};
+    g_visibility_waiter = waiter;
     UmWmGeometrySignal();
+    return true;
+}
+
+bool WmTryClientVisibility(WND *w, UINT32 action)
+{
+    VisibilityCompletion waiter;
+    if (!offer_visibility(w, action, &waiter)) return false;
+    UINT64 deadline = g_geometry.deadline;
     while (!waiter.done) {
         UINT32 wake = waitq_gen(&g_visibility_done);
         UINT64 now = WmAnimationTicks();
@@ -1562,6 +1576,24 @@ int WmListWindows(WND **out, int max)
 /* Win+D: windows minimized by the last "show desktop", by id */
 static int g_desk_ids[WM_MAX_WINDOWS];
 static int g_desk_n;
+
+void WmShellActivate(WND *w)
+{
+#ifdef NOVA_WM_SCENE_TEST
+    static ActivationCompletion completion;
+    if (offer_activation(w, false, &completion)) return;
+#endif
+    WmSetActive(w);
+}
+
+void WmShellMinimize(WND *w)
+{
+#ifdef NOVA_WM_SCENE_TEST
+    static VisibilityCompletion completion;
+    if (offer_visibility(w, NOVA_WM_VISIBILITY_MINIMIZE, &completion)) return;
+#endif
+    WmMinimize(w);
+}
 
 void WmShowDesktopToggle(void)
 {

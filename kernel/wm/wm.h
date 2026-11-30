@@ -257,6 +257,9 @@ void WmSnap(WND *w, int where);
 void WmSnapKey(WND *w, unsigned scan);
 GdiRect WmSnapPreview(void);
 /* Win+D: minimize every window, or bring back the ones it minimized. */
+/* Shell actions post their policy transaction while holding the desktop lock. */
+void WmShellActivate(WND *w);
+void WmShellMinimize(WND *w);
 void WmShowDesktopToggle(void);
 /* The topmost shown window at (x, y), or NULL; *caption tells whether the
  * point is on its title bar (may be NULL). */

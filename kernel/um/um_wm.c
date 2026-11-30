@@ -9,6 +9,7 @@
 #include "um_wm_target.h"
 #include "../ke/printf.h"
 #include "../ke/probe.h"
+#include "../ke/smp.h"
 #include "../ke/waitq.h"
 #include "../gdi/raster.h"
 #include "../apps/notepad_snapshot.h"
@@ -911,6 +912,7 @@ static UINT64 scene_read_explorer(const NovaWmSceneGrant *grant, UINT32 id, UINT
     unsigned slot = 0;
     UINT32 scale = grant->mode.scale;
     FsLock();
+    bkl_acquire();
     bool valid = ExplorerDescribePaint(w, grant->scene, scale, &g_scene_explorer.paint);
     for (unsigned i = 0; valid && i < g_scene_explorer.paint.row_count; ++i) {
         if (g_scene_explorer.paint.rows[i].icon.kind != NOVA_WM_ICON_ARGB) continue;
@@ -918,6 +920,7 @@ static UINT64 scene_read_explorer(const NovaWmSceneGrant *grant, UINT32 id, UINT
                 ExplorerCopyRowIcon(w, scale, i, g_scene_explorer.pixels[slot]);
         if (valid) g_scene_explorer.slots[i] = (UINT8)slot++;
     }
+    bkl_release();
     FsUnlock();
     if (!valid) return ST_DEVICE_NOT_READY;
     if (!NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, &g_scene_explorer.paint, sizeof(g_scene_explorer.paint))))
@@ -967,8 +970,10 @@ static UINT64 scene_read_settings(const NovaWmSceneGrant *grant, UINT32 id, UINT
         return ST_INVALID_DEVICE_STATE;
 
     g_scene_settings.scene = 0;
-    if (!SettingsDescribeSystemPaint(w, grant->scene, grant->mode.scale, &g_scene_settings.paint))
-        return ST_DEVICE_NOT_READY;
+    bkl_acquire();
+    bool captured = SettingsDescribeSystemPaint(w, grant->scene, grant->mode.scale, &g_scene_settings.paint);
+    bkl_release();
+    if (!captured) return ST_DEVICE_NOT_READY;
     if (!NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, &g_scene_settings.paint, sizeof(g_scene_settings.paint))))
         return UM_STATUS_ACCESS_VIOLATION;
     g_scene_settings.window = id;
@@ -1036,11 +1041,21 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
         WND *explorer, *settings;
         scene_native_windows(&explorer, &settings);
         if (explorer) FsLock();
-        if ((!explorer || scene_explorer_matches(&live, explorer)) &&
-            (!settings || scene_settings_matches(&live, settings)) && UmWmTargetApply(&frame) &&
+        bool native_matches = true;
+        if (explorer || settings) {
+            bkl_acquire();
+            native_matches = (!explorer || scene_explorer_matches(&live, explorer)) &&
+                             (!settings || scene_settings_matches(&live, settings));
+            bkl_release();
+        }
+        if (native_matches && UmWmTargetApply(&frame) &&
             WmPresentScene(grant.scene, scene_is_partial(&live), r->flags)) {
-            if (explorer) ExplorerCommitPaint(explorer);
-            if (settings) SettingsCommitSystemPaint(settings);
+            if (explorer || settings) {
+                bkl_acquire();
+                if (explorer) ExplorerCommitPaint(explorer);
+                if (settings) SettingsCommitSystemPaint(settings);
+                bkl_release();
+            }
             if (!g_scene_active)
                 kprintf("[WM SCENE] Ring 3 presenter PID %u generation %llu %ux%u scale %u\n",
                         p->pid, (unsigned long long)grant.generation,

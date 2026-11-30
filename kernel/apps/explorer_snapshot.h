@@ -6,7 +6,7 @@
 
 struct WND;
 
-/* Caller holds desktop and filesystem locks. Verify the
+/* Caller holds desktop, filesystem and big kernel locks. Verify the
  * live window, session and scene lease before capture or accepting paint. */
 bool ExplorerIsWindow(const struct WND *window);
 bool ExplorerDescribePaint(const struct WND *window, uint64_t generation, uint32_t scale,

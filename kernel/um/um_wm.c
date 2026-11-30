@@ -94,6 +94,7 @@ static bool g_scene_active;
 static UINT32 g_scene_recovery_session;
 static bool g_scene_recovery_drawn;
 static UINT64 g_scene_generation = 1, g_scene_background, g_scene_sequence;
+static UINT32 g_scene_flags;
 static UINT32 g_scene_blocked;
 static struct {
     NovaWmDockPaint paint;
@@ -817,14 +818,18 @@ static bool scene_describe_backdrop(const NovaWmTargetMode *mode, NovaWmBackdrop
     return NovaWmBackdropFits(out, mode);
 }
 
-static bool scene_ready(NovaWmTargetMode *mode, UINT64 *background)
+static bool scene_ready(NovaWmTargetMode *mode, UINT64 *background, UINT32 *flags)
 {
     if (!g_session || LogonActive() || ConsentActive() ||
         !UmWmTargetSnapshotEligible(mode) || !WmCanExportSceneFrames(g_session))
         return false;
 
-    NovaWmBackdropPaint layout;
-    if (!scene_describe_backdrop(mode, &layout)) return false;
+    *flags = NOVA_WM_SCENE_SURFACES_ONLY;
+    if (!UmDesktopShellVisible() || !WmCanExportSurfaceFrames(g_session)) {
+        NovaWmBackdropPaint layout;
+        if (!scene_describe_backdrop(mode, &layout)) return false;
+        *flags = NOVA_WM_SCENE_BACKDROP_REPLAY;
+    }
     *background = WmBackdropGeneration();
     return *background != 0;
 }
@@ -833,7 +838,8 @@ void UmWmSceneMaintain(void)
 {
     NovaWmTargetMode mode;
     UINT64 background;
-    if (g_scene_active && !scene_ready(&mode, &background))
+    UINT32 flags;
+    if (g_scene_active && !scene_ready(&mode, &background, &flags))
         UmWmDisplayReset();
 }
 
@@ -851,14 +857,14 @@ bool UmWmSceneRecovery(void)
 
 static UINT64 scene_query(NovaWmSceneGrant *grant)
 {
-    if (!scene_ready(&grant->mode, &grant->background)) {
+    if (!scene_ready(&grant->mode, &grant->background, &grant->flags)) {
         scene_discard_settings();
         return ST_DEVICE_NOT_READY;
     }
     int w = GdiScreenW(), h = GdiScreenH();
     if (w <= 0 || h <= 0 || w > UINT16_MAX || h > UINT16_MAX) return ST_DEVICE_NOT_READY;
     GdiRect part;
-    bool refresh = grant->background != g_scene_background;
+    bool refresh = grant->background != g_scene_background || grant->flags != g_scene_flags;
     grant->scene = WmSceneDamage(!g_scene_active || refresh, &part);
     if (g_scene_settings.scene &&
         (!grant->scene || g_scene_settings.scene != grant->scene ||
@@ -872,7 +878,6 @@ static UINT64 scene_query(NovaWmSceneGrant *grant)
         part = GdiVirtualRect();
     grant->header = make_reply(sizeof(*grant), NOVA_WM_EVENT_SCENE_GRANT, 0);
     grant->generation = g_scene_generation;
-    grant->flags = NOVA_WM_SCENE_BACKDROP_REPLAY;
     grant->damage = (NovaWmTargetDamage){part.x, part.y, part.w, part.h};
     grant->primary_width = (UINT16)w;
     grant->primary_height = (UINT16)h;
@@ -2302,7 +2307,8 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
     bool ram_output = !DisplayCanPresentWmScene();
     bool current = allowed && !scene_query(&grant) && scene_frame_matches(&grant, r) &&
                    (!ram_output || DisplaySceneRamPrimary(&output));
-    bool complete = current && (scene_is_partial(&grant) ? !r->flags : DesktopSceneOverlayComplete(r->flags));
+    bool complete = current && ((grant.flags == NOVA_WM_SCENE_SURFACES_ONLY || scene_is_partial(&grant))
+                                ? !r->flags : DesktopSceneOverlayComplete(r->flags));
     bool fenced = current && ram_output && output.fenced;
     DesktopUnlockAlone();
     if (!allowed) return ST_ACCESS_DENIED;
@@ -2330,7 +2336,8 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
              scene_frame_matches(&live, r) && scene_overlays_match(&live, r->flags)) {
         WND *views[WM_MAX_WINDOWS], *settings, *welcome, *store;
         unsigned view_count = scene_native_windows(views, &settings, &welcome, &store);
-        bool backdrop = !g_scene_active || live.background != g_scene_background;
+        bool backdrop = live.flags == NOVA_WM_SCENE_BACKDROP_REPLAY &&
+                        (!g_scene_active || live.background != g_scene_background || live.flags != g_scene_flags);
         bool fs_locked = view_count || store || backdrop ||
                          (settings && scene_settings_uses_files(g_scene_settings.operation));
         if (fs_locked) FsLock();
@@ -2441,6 +2448,7 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
             g_scene_recovery_session = 0;
             g_warmed = true;
             g_scene_background = grant.background;
+            g_scene_flags = grant.flags;
             g_scene_sequence = r->header.sequence;
             status = copy_reply(reply, NOVA_WM_EVENT_SCENE_ACK, g_scene_sequence)
                    ? 0 : UM_STATUS_ACCESS_VIOLATION;
@@ -2959,8 +2967,14 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
                 if (q.operation == NOVA_WM_SCENE_QUERY)
                     status = NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, &grant, sizeof(grant)))
                            ? 0 : UM_STATUS_ACCESS_VIOLATION;
-                else if (q.operation == NOVA_WM_SCENE_ICON)
-                    status = scene_read_icon(&request.surface, reply, reply_size);
+                else if (q.operation == NOVA_WM_SCENE_ICON) {
+                    status = grant.flags == NOVA_WM_SCENE_SURFACES_ONLY &&
+                             request.surface.expected.format != NOVA_WM_SURFACE_COLORREF
+                           ? ST_ACCESS_DENIED : scene_read_icon(&request.surface, reply, reply_size);
+                } else if (grant.flags == NOVA_WM_SCENE_SURFACES_ONLY &&
+                           q.operation != NOVA_WM_SCENE_FRAMES && q.operation != NOVA_WM_SCENE_REDRAW &&
+                           q.operation != NOVA_WM_SCENE_DEFER)
+                    status = ST_NOT_SUPPORTED;
                 else if (q.operation >= NOVA_WM_SCENE_BACKDROP && q.operation <= NOVA_WM_SCENE_WORKSPACE_ICON) {
                     if (!backdrop_lease(&grant, &request.read)) status = ST_RETRY;
                     else if (q.operation == NOVA_WM_SCENE_BACKDROP) status = scene_read_backdrop(&grant, reply);

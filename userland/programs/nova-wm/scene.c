@@ -71,7 +71,7 @@ static struct {
     UINT32 explorer_pixels[NOVA_WM_EXPLORER_MAX_ARGB][NOVA_WM_EXPLORER_MAX_ICON_PIXELS];
     UINT8 explorer_slots[NOVA_WM_EXPLORER_MAX_ROWS];
     UINT8 *background, *image;
-    size_t bytes;
+    size_t bytes, background_bytes;
     UINT32 *wallpaper_pixels;
     size_t wallpaper_capacity;
     UINT64 cached, cached_generation, backdrop_generation, sequence;
@@ -246,17 +246,26 @@ static long paint_backdrop(const NovaWmSceneGrant *grant)
     return WorkspacePaintSnapshot(&workspace, workspace_pixels, NULL) ? 0 : ST_NOT_SUPPORTED;
 }
 
+static bool resize_image(size_t bytes)
+{
+    if (scene.bytes == bytes && scene.image) return true;
+    free(scene.image);
+    scene.bytes = 0;
+    scene.image = malloc(bytes);
+    if (!scene.image) return false;
+    scene.bytes = bytes;
+    return true;
+}
+
 static long capture_background(const NovaWmSceneGrant *grant, size_t bytes)
 {
-    if (scene.bytes != bytes) {
+    if (scene.background_bytes != bytes || !scene.background) {
         free(scene.background);
-        free(scene.image);
-        scene.bytes = 0;
+        scene.background_bytes = 0;
         scene.cached = 0;
         scene.background = malloc(bytes);
-        scene.image = malloc(bytes);
-        if (!scene.background || !scene.image) return ST_NO_MEMORY;
-        scene.bytes = bytes;
+        if (!scene.background) return ST_NO_MEMORY;
+        scene.background_bytes = bytes;
     }
     if (scene.cached == grant->background && scene.cached_generation == grant->generation)
         return 0;
@@ -1174,11 +1183,12 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
 {
     if (scene.disabled) return;
     NovaWmRequest query = header(NOVA_WM_SCENE_QUERY, epoch, sizeof(query));
-    NovaWmSceneGrant grant;
+    NovaWmSceneGrant grant = {0};
     long status = NtNovaWmCtl(&query, sizeof(query), &grant, sizeof(grant));
     if (status == ST_NOT_SUPPORTED) scene.disabled = true;
+    bool surfaces_only = grant.flags == NOVA_WM_SCENE_SURFACES_ONLY;
     if (status || !grant.primary_width || !grant.primary_height ||
-        grant.flags != NOVA_WM_SCENE_BACKDROP_REPLAY ||
+        (!surfaces_only && grant.flags != NOVA_WM_SCENE_BACKDROP_REPLAY) ||
         !valid_reply(&grant.header, NOVA_WM_EVENT_SCENE_GRANT, sizeof(grant), epoch, session))
         return;
 
@@ -1189,7 +1199,8 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         (UINT32)grant.primary_height * m->scale > m->height)
         return;
     size_t bytes = (size_t)m->stride_bytes * m->height;
-    status = capture_background(&grant, bytes);
+    status = resize_image(bytes) ? 0 : ST_NO_MEMORY;
+    if (!status && !surfaces_only) status = capture_background(&grant, bytes);
     if (status) {
         scene_recover(&grant, status);
         return;
@@ -1235,13 +1246,18 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
     GdiRect damage = RECT(grant.damage.x, grant.damage.y, grant.damage.width, grant.damage.height);
     GdiRasterSetTarget(&target);
     if (!GdiSetBounds(&damage)) return;
-    restore_background(m, damage);
+    if (surfaces_only) GdiFillRect(damage, 0);
+    else restore_background(m, damage);
 
     unsigned win32_count = 0;
     NativePaintStats stats = {0};
     const NovaWmCalendarPaint *calendar = NULL;
     for (unsigned i = 0; i < count; ++i) {
         NovaWmSceneFrame *frame = &scene.frames.frames[i];
+        if (surfaces_only && (frame->flags & NOVA_WM_SCENE_FRAME_NATIVE_MASK)) {
+            scene_recover(&grant, ST_NOT_SUPPORTED);
+            return;
+        }
         if (frame->flags & NOVA_WM_SCENE_FRAME_CALENDAR) calendar = &frame->calendar.paint;
         else if (!(frame->flags & NOVA_WM_SCENE_FRAME_NATIVE_MASK)) ++win32_count;
         status = paint_frame(&grant, frame, &stats);
@@ -1258,7 +1274,7 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
 
     scene.portrait_present = false;
     UINT32 overlay_flags = 0;
-    if (!partial) {
+    if (!partial && !surfaces_only) {
         if (paint_start_search(&grant)) {
             overlay_flags = NOVA_WM_SCENE_PRESENT_START_SEARCH;
             if (paint_dock(&grant, NOVA_WM_SCENE_DOCK_AFTER_START)) overlay_flags |= NOVA_WM_SCENE_PRESENT_DOCK;

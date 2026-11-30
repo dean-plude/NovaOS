@@ -16,7 +16,10 @@ typedef struct {
 
 _Static_assert(sizeof(NovaWmSceneFrames) == 11320, "WM scene list ABI");
 
-enum { NOVA_WM_SCENE_BACKDROP_REPLAY = 1u << 0 };
+enum {
+    NOVA_WM_SCENE_BACKDROP_REPLAY = 1u << 0, /* transitional painted snapshots */
+    NOVA_WM_SCENE_SURFACES_ONLY = 1u << 1,   /* USER surfaces and system decorations */
+};
 
 typedef struct {
     NovaWmReply header;

@@ -2061,7 +2061,7 @@ static void cursor_show_dev(int dx, int dy)
     g_cx = dx;
     g_cy = dy;
     g_cursor_started = true;
-    if (!UmScanoutBeforeCpu()) return;
+    if (!UmScanoutBeforeCursor()) return;
 #ifdef NOVA_WM_DISPLAY_TEST
     if (UmWmDisplayActive()) return;          /* the test grant hides the system cursor */
 #endif
@@ -2077,7 +2077,7 @@ void WmCursorShow(int x, int y)
 
 void WmCursorHide(void)
 {
-    if (!g_cursor_shown || !UmScanoutBeforeCpu()) return;
+    if (!g_cursor_shown || !UmScanoutBeforeCursor()) return;
     GdiCursorErase(g_cx, g_cy);
     g_cursor_shown = false;
 }
@@ -2125,7 +2125,7 @@ bool WmCursorClipRect(GdiRect *r)
 
 void WmCursorReshow(void)
 {
-    if (!UmScanoutBeforeCpu()) return;
+    if (!UmScanoutBeforeCursor()) return;
     /* A new frame was presented: the pointer and its save-under are gone.
      * Grab a fresh save-under and redraw at the current position. */
     g_cursor_shown = false;

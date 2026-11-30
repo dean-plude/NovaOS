@@ -9,13 +9,16 @@
 #define SCANOUT_DRAIN_TICKS 100
 
 /* Everything except the observer flags is serialized by DesktopLock. */
-static struct {
+static struct ScanoutTurn {
     VgpuScreen screen;                    /* pinned until normal disarm */
     VgpuScanoutCheckpoint frontier;
     UmScanoutOwner owner;
     UmScanoutPhase phase;
     UINT64 serial, deadline, direct_sequence;
-    bool software_frame;
+    VgpuFlushTicket upload;
+    GdiRect damage;
+    UINT64 upload_deadline;
+    bool software_frame, full_damage, redraw;
 } g_turn;
 static bool g_armed;
 static UINT64 g_bitmap_ticket;
@@ -46,6 +49,12 @@ static bool writer_current(void)
            live.epoch == g_turn.frontier.epoch;
 }
 
+static void wake_worker(void)
+{
+    __atomic_store_n(&g_kick, 1, __ATOMIC_RELEASE);
+    sched_unblock(g_worker);
+}
+
 static void begin_drain(void)
 {
     g_turn.phase = UM_SCANOUT_FAILED;
@@ -59,8 +68,7 @@ static void begin_drain(void)
     ++g_turn.serial;
     g_turn.deadline = sched_ticks() + SCANOUT_DRAIN_TICKS;
     g_turn.phase = UM_SCANOUT_DRAINING;
-    __atomic_store_n(&g_kick, 1, __ATOMIC_RELEASE);
-    sched_unblock(g_worker);
+    wake_worker();
 }
 
 static void software_turn(void)
@@ -72,6 +80,45 @@ static void software_turn(void)
     WmInvalidateBackground();
 }
 
+/* Seal the CPU damage under DesktopLock, after all composing and cursor
+ * stores have completed. Once staged, no CPU or direct writer can start. */
+static VgpuFlushTicket stage_upload(void)
+{
+    if (g_turn.phase != UM_SCANOUT_SOFTWARE || !g_turn.damage.w) return (VgpuFlushTicket){0};
+    if (g_turn.upload.serial) return g_turn.upload;
+    if (!writer_current() || sched_ticks() >= g_turn.upload_deadline) {
+        g_turn.phase = UM_SCANOUT_FAILED;
+        return (VgpuFlushTicket){0};
+    }
+    GdiRect d = g_turn.damage;
+    VgpuFlushBegin begin = VgpuFlushTry(&g_turn.screen, d.x, d.y, d.w, d.h, &g_turn.upload);
+    if (begin == VGPU_FLUSH_DENIED) g_turn.phase = UM_SCANOUT_FAILED;
+    return g_turn.upload;
+}
+
+static void finish_upload(VgpuFlushTicket ticket, VgpuFlushResult result)
+{
+    if (g_turn.phase != UM_SCANOUT_SOFTWARE || g_turn.upload.serial != ticket.serial) return;
+    if (!writer_current() ||
+        (result == VGPU_FLUSH_PENDING && sched_ticks() >= g_turn.upload_deadline)) {
+        g_turn.phase = UM_SCANOUT_FAILED;
+        return;
+    }
+    if (result == VGPU_FLUSH_PENDING) return;
+    if (result != VGPU_FLUSH_VISIBLE && result != VGPU_FLUSH_RETIRED_ERROR) {
+        g_turn.phase = UM_SCANOUT_FAILED;
+        return;
+    }
+
+    if (result == VGPU_FLUSH_VISIBLE && g_turn.full_damage) g_turn.software_frame = true;
+    if (result == VGPU_FLUSH_RETIRED_ERROR) g_turn.software_frame = false;
+    g_turn.upload = (VgpuFlushTicket){0};
+    g_turn.damage = (GdiRect){0};
+    g_turn.full_damage = false;
+    if (g_turn.redraw || result == VGPU_FLUSH_RETIRED_ERROR) WmInvalidateBackground();
+    g_turn.redraw = false;
+}
+
 static void scanout_worker(void *context)
 {
     (void)context;
@@ -81,10 +128,21 @@ static void scanout_worker(void *context)
         DesktopLockAlone();
         UINT64 serial = g_turn.phase == UM_SCANOUT_DRAINING ? g_turn.serial : 0;
         VgpuScanoutCheckpoint frontier = g_turn.frontier;
+        VgpuFlushTicket upload = stage_upload();
+        bool waiting_to_stage = g_turn.phase == UM_SCANOUT_SOFTWARE && g_turn.damage.w;
         DesktopUnlockAlone();
 
+        if (upload.serial) {
+            VgpuFlushResult result = VgpuFlushPoll(&upload);
+            DesktopLockAlone();
+            finish_upload(upload, result);
+            DesktopUnlockAlone();
+            if (result == VGPU_FLUSH_PENDING) sched_sleep_until(&g_kick, sched_ticks() + 1);
+            continue;
+        }
+
         if (!serial) {
-            sched_sleep_until(&g_kick, sched_ticks() + 100);
+            sched_sleep_until(&g_kick, sched_ticks() + (waiting_to_stage ? 1 : 100));
             continue;
         }
         VgpuScanoutRetirement actual = VgpuScanoutPoll(&frontier);
@@ -123,8 +181,7 @@ bool UmScanoutArm(void)
     if (!g_worker && !(g_worker = sched_create_thread("scanout drain", scanout_worker, NULL, PRIO_DESKTOP)))
         return false;
     if (!VgpuRamPin(&screen)) return false;
-    g_turn.screen = screen;
-    g_turn.frontier = frontier;
+    g_turn = (struct ScanoutTurn){ .screen = screen, .frontier = frontier, .serial = g_turn.serial };
     begin_drain();
     if (g_turn.phase == UM_SCANOUT_FAILED) {
         VgpuRamUnpin(screen.ram);
@@ -140,7 +197,8 @@ bool UmScanoutDisarm(void)
     if (!desktop_owned()) return false;
     if (!UmScanoutArmed()) return true;
     if (g_turn.phase == UM_SCANOUT_DIRECT) begin_drain();
-    if (g_turn.phase != UM_SCANOUT_SOFTWARE || !g_turn.software_frame || !writer_current()) return false;
+    if (g_turn.phase != UM_SCANOUT_SOFTWARE || !g_turn.software_frame ||
+        g_turn.damage.w || g_turn.upload.serial || !writer_current()) return false;
     VgpuRamUnpin(g_turn.screen.ram);
     g_turn.phase = UM_SCANOUT_OFF;
     __atomic_store_n(&g_armed, false, __ATOMIC_RELEASE);
@@ -152,13 +210,39 @@ bool UmScanoutBeforeCpu(void)
     if (!UmScanoutArmed()) return true;
     if (!desktop_owned()) return false;
     if (g_turn.phase == UM_SCANOUT_DIRECT) begin_drain();
-    return g_turn.phase == UM_SCANOUT_SOFTWARE && writer_current();
+    return g_turn.phase == UM_SCANOUT_SOFTWARE && !g_turn.upload.serial && writer_current();
 }
 
-void UmScanoutCpuFramePublished(void)
+bool UmScanoutBeforeCursor(void)
 {
-    if (UmScanoutArmed() && desktop_owned() && g_turn.phase == UM_SCANOUT_SOFTWARE && writer_current())
-        g_turn.software_frame = true;
+    if (UmScanoutBeforeCpu()) return true;
+    if (desktop_owned() && g_turn.phase == UM_SCANOUT_SOFTWARE && g_turn.upload.serial)
+        g_turn.redraw = true;
+    return false;
+}
+
+void UmScanoutCpuDamage(int head, int x, int y, int w, int h)
+{
+    if (!UmScanoutArmed() || !desktop_owned() || head != 0 ||
+        g_turn.phase != UM_SCANOUT_SOFTWARE || g_turn.upload.serial ||
+        w <= 0 || h <= 0 || x < 0 || y < 0 ||
+        x > g_turn.screen.stride - w || y > g_turn.screen.lines - h)
+        return;
+    GdiRect *d = &g_turn.damage;
+    if (!x && !y && w == g_turn.screen.stride && h == g_turn.screen.lines)
+        g_turn.full_damage = true;
+    if (!d->w) {
+        *d = (GdiRect){x, y, w, h};
+        g_turn.upload_deadline = sched_ticks() + SCANOUT_DRAIN_TICKS;
+    } else {
+        int right = x + w > d->x + d->w ? x + w : d->x + d->w;
+        int bottom = y + h > d->y + d->h ? y + h : d->y + d->h;
+        if (x < d->x) d->x = x;
+        if (y < d->y) d->y = y;
+        d->w = right - d->x;
+        d->h = bottom - d->y;
+    }
+    wake_worker();
 }
 
 bool UmScanoutBeforeDirect(const VgpuScreen *screen, UmScanoutOwner owner)

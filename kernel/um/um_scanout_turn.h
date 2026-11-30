@@ -55,8 +55,9 @@ bool UmScanoutArm(void);
 bool UmScanoutDisarm(void);
 bool UmScanoutArmed(void);
 bool UmScanoutBeforeCpu(void);
-/* Report a full software frame after confirmed scanout delivery. */
-void UmScanoutCpuFramePublished(void);
+bool UmScanoutBeforeCursor(void);
+/* Aggregate software writes until the worker seals and verifies delivery. */
+void UmScanoutCpuDamage(int head, int x, int y, int w, int h);
 bool UmScanoutBeforeDirect(const VgpuScreen *screen, UmScanoutOwner owner);
 void UmScanoutDirectSubmitted(UmScanoutOwner owner, UINT64 sequence);
 void UmScanoutStopDirect(UmScanoutOwner owner);
@@ -70,7 +71,9 @@ UmScanoutPaint UmGuiScanoutRepaint(UmScanoutOwner owner);
 #else
 static inline bool UmScanoutArmed(void) { return false; }
 static inline bool UmScanoutBeforeCpu(void) { return true; }
-static inline void UmScanoutCpuFramePublished(void) {}
+static inline bool UmScanoutBeforeCursor(void) { return true; }
+static inline void UmScanoutCpuDamage(int head, int x, int y, int w, int h)
+{ (void)head; (void)x; (void)y; (void)w; (void)h; }
 static inline bool UmScanoutBeforeDirect(const VgpuScreen *screen, UmScanoutOwner owner)
 { (void)screen; (void)owner; return true; }
 static inline void UmScanoutDirectSubmitted(UmScanoutOwner owner, UINT64 sequence)

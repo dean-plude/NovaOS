@@ -37,6 +37,7 @@
  * built-in driver carries on from there (DisplayWddmOffer/Withdraw).
  */
 
+#include "../um/um_scanout_turn.h"
 #include "display.h"
 #include "wm_scanout.h"
 #include "framebuffer.h"
@@ -809,6 +810,10 @@ void DisplayHeadShow(int head, int x, int y, int w, int ht)
 
 void DisplayHeadDamage(int head, int x, int y, int w, int ht)
 {
+    if (UmScanoutArmed()) {
+        UmScanoutCpuDamage(head, x, y, w, ht);
+        return;
+    }
     if (g_damage_hook) g_damage_hook(head, x, y, w, ht);   /* (the overlays go back over it first) */
     if (head == 0) {
         if (d.kind == DRV_VIRTIO) VgpuFlush(d.vdev, 0, x, y, w, ht);

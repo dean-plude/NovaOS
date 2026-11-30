@@ -17,7 +17,10 @@ static bool locked;
 static UINT64 ticks, queue_epoch = 1;
 static int pins, repaints, invalidates, revokes;
 static VgpuScanoutRetirement retirement;
-static VgpuScreen screen = { .ram = { .allocation = 7, .binding = 11, .device = 0, .output = 0 } };
+static VgpuScreen screen = { .stride = 800, .lines = 600,
+    .ram = { .allocation = 7, .binding = 11, .device = 0, .output = 0 } };
+static VgpuFlushResult delivery;
+static UINT64 upload_serial;
 
 Thread *sched_current(void) { return &thread; }
 Thread *DesktopLockOwner(void) { return locked ? &thread : NULL; }
@@ -70,6 +73,20 @@ VgpuScanoutRetirement VgpuScanoutPoll(const VgpuScanoutCheckpoint *checkpoint)
     assert(!locked && checkpoint->device == 0 && checkpoint->through == 20);
     return retirement;
 }
+VgpuFlushBegin VgpuFlushTry(const VgpuScreen *out, int x, int y, int w, int h, VgpuFlushTicket *ticket)
+{
+    assert(locked && um_scanout_same_output(screen.ram, out->ram));
+    assert(x == 0 && y == 0 && w == 800 && h == 600);
+    *ticket = (VgpuFlushTicket){ .ram = out->ram, .epoch = queue_epoch, .serial = ++upload_serial };
+    return VGPU_FLUSH_STAGED;
+}
+
+VgpuFlushResult VgpuFlushPoll(const VgpuFlushTicket *ticket)
+{
+    assert(!locked && ticket->epoch == queue_epoch && ticket->serial == upload_serial);
+    return delivery;
+}
+
 bool UmWmDisplayActive(void) { return false; }
 void UmWmDisplayReset(void) { assert(locked); revokes++; }
 void WmInvalidateBackground(void) { assert(locked); invalidates++; }
@@ -90,6 +107,20 @@ static void step(VgpuScanoutRetirement status)
     DesktopLockAlone();
 }
 
+static void publish_full_frame(UmScanoutOwner owner)
+{
+    /* Software and cursor stores can finish before the worker seals the upload. */
+    UmScanoutCpuDamage(0, 0, 0, 800, 600);
+    assert(UmScanoutBeforeCpu() && !UmScanoutBeforeDirect(&screen, owner));
+    UmScanoutCpuDamage(0, 40, 70, 10, 20);
+    delivery = VGPU_FLUSH_PENDING;
+    step(VGPU_SCANOUT_RETIRED_OK);
+    assert(!UmScanoutBeforeCursor() && !UmScanoutBeforeDirect(&screen, owner));
+    delivery = VGPU_FLUSH_VISIBLE;
+    step(VGPU_SCANOUT_RETIRED_OK);
+    assert(UmScanoutBeforeCpu());
+}
+
 int main(void)
 {
     UmScanoutOwner owner = { .id = 3, .pid = 4, .surface = 5 };
@@ -105,7 +136,7 @@ int main(void)
     step(VGPU_SCANOUT_RETIRED_OK);
     assert(UmScanoutBeforeCpu() && invalidates == 1);
     assert(!UmScanoutBeforeDirect(&screen, owner));   /* no verified software frame yet */
-    UmScanoutCpuFramePublished();
+    publish_full_frame(owner);
     assert(UmScanoutBeforeDirect(&screen, owner) && revokes == 1);
     assert(!UmScanoutBeforeDirect(&screen, replaced_surface));
     UmScanoutDirectSubmitted(owner, 12);
@@ -125,13 +156,13 @@ int main(void)
     UmScanoutBitmapPresented(ticket, replaced_surface, true);
     assert(!UmScanoutBeforeCpu());
     UmScanoutBitmapPresented(ticket, owner, true);
-    assert(UmScanoutBeforeCpu() && !UmScanoutBitmapTicket() && invalidates == 2);
-    UmScanoutCpuFramePublished();
+    assert(UmScanoutBeforeCpu() && !UmScanoutBitmapTicket() && invalidates == 3);
+    publish_full_frame(owner);
     assert(UmScanoutBeforeDirect(&screen, owner));
     UmScanoutOwnerGone(owner);
     step(VGPU_SCANOUT_RETIRED_OK);
     assert(UmScanoutBeforeCpu() && repaints == 1);
-    UmScanoutCpuFramePublished();
+    publish_full_frame(owner);
     assert(UmScanoutDisarm() && pins == 0);
 
     assert(UmScanoutArm() && pins == 1);

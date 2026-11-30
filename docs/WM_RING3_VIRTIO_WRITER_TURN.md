@@ -29,14 +29,12 @@ notification worker also avoids touching or flushing an armed output.
 
 ## Before activation
 
-- The existing VirtIO 2D flush waits synchronously under the GPU lock.
-  Both GDI damage and the direct notification path need a nonwaiting
-  submission with a verifiable delivery result. Publish
-  `UmScanoutCpuFramePublished` only after confirmed full-frame delivery.
-  For direct notification, capture the latest frontier while holding
-  the desktop lock, poll it outside that lock, then recheck
-  `UmScanoutAllowNotification` before enqueueing scanout readback.
-  Serialize that readback with the next direct write.
+- The armed software path coalesces screen and cursor damage under the
+  desktop lock. A worker verifies the 2D upload outside that lock and
+  admits the next direct writer only after full software damage has been
+  acknowledged. The direct notification path still needs to capture the
+  latest producer frontier under the desktop lock, wait outside, recheck
+  the notification identity and serialize 2D upload against new writes.
 - The current direct producer can wait in `slot3d` for queue capacity.
   An armed route needs nonwaiting submission and a complete partial
   submission contract before it can promise a lock-free wait path.

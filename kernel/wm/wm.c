@@ -984,16 +984,17 @@ bool WmActivationApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const
     return true;
 }
 
-static bool focus_source(const WND *w)
+static bool focus_source(const WND *w, bool requires_minimize)
 {
     return w && shown(w) && w->session == g_session && !w->away && !w->no_activate &&
            !w->popup && !w->owner && !w->disabled && WmActiveWindow() == w &&
-           WmFrameHasButton(w->style, w->fixed_size, HT_MIN) && UmGuiWmSurfaceEligible(w, g_session);
+           (!requires_minimize || WmFrameHasButton(w->style, w->fixed_size, HT_MIN)) &&
+           UmGuiWmSurfaceEligible(w, g_session);
 }
 
-static bool focus_state(const WND *source, NovaWmFocusState *s)
+static bool focus_state(const WND *source, bool requires_minimize, NovaWmFocusState *s)
 {
-    if (!focus_source(source)) return false;
+    if (!focus_source(source, requires_minimize)) return false;
     *s = (NovaWmFocusState){ .source = (UINT32)source->id, .count = WM_MAX_WINDOWS };
     for (int i = 0; i < WM_MAX_WINDOWS; i++) {
         const WND *w = &g_windows[i];
@@ -1014,7 +1015,7 @@ static bool visibility_state(const WND *w, UINT32 action, NovaWmVisibilityState 
 {
     if (WmMouseCaptured()) return false;
     *s = (NovaWmVisibilityState){ .action = action };
-    return focus_state(w, &s->focus);
+    return focus_state(w, action != NOVA_WM_VISIBILITY_DESTROY_HIDE, &s->focus);
 }
 
 static bool visibility_current(void)
@@ -1032,24 +1033,25 @@ static void complete_visibility(const NovaWmVisibilityDecision *d)
     UINT64 token = g_geometry.token;
     WND *w = by_id((int)g_visibility.focus.source);
     UINT32 action = g_visibility.action;
+    bool hide = action != NOVA_WM_VISIBILITY_MINIMIZE;
     bool same_session = g_session == g_geometry.session;
     clear_authority();
     if (w && same_session) {
         if (d) {
             WND *next = d->target ? by_id((int)d->target) : NULL;
-            if (action == NOVA_WM_VISIBILITY_HIDE) {
+            if (hide) {
                 w->visible = false;
                 if (next) WmSetActive(next);
                 mark_dirty();
             } else {
                 minimize_with_focus(w, next);
             }
-        } else if (action == NOVA_WM_VISIBILITY_HIDE) {
+        } else if (hide) {
             WmShowWindow(w, false);
         } else {
             WmMinimize(w);
         }
-        if (action == NOVA_WM_VISIBILITY_HIDE && WmGetCapture() == w)
+        if (hide && WmGetCapture() == w)
             WmSetCapture(NULL);
         kprintf("[WM VISIBILITY] %s transaction %llu window %u action %u\n",
                 d ? "peer applied" : "native fallback", (unsigned long long)token, (UINT32)w->id, action);
@@ -1061,7 +1063,7 @@ static void complete_visibility(const NovaWmVisibilityDecision *d)
 bool WmTryClientVisibility(WND *w, UINT32 action)
 {
     WmGeometryFence(NULL);
-    if (!ordinary_geometry() || (action != NOVA_WM_VISIBILITY_HIDE && action != NOVA_WM_VISIBILITY_MINIMIZE))
+    if (!ordinary_geometry() || !WmVisibilityActionValid(action))
         return false;
     UINT64 epoch = UmWmGeometryRoleEpoch(g_session);
     if (!epoch || !visibility_state(w, action, &g_visibility) ||
@@ -1115,20 +1117,20 @@ static WND *pending_focus_source(void)
     if (!g_focus_pending || !g_geometry.token || !ordinary_geometry() || g_session != g_geometry.session)
         return NULL;
     WND *w = by_id((int)g_focus.source);
-    return focus_source(w) ? w : NULL;
+    return focus_source(w, true) ? w : NULL;
 }
 
 static bool focus_current(void)
 {
     NovaWmFocusState state;
-    return focus_state(pending_focus_source(), &state) && !memcmp(&state, &g_focus, sizeof(state));
+    return focus_state(pending_focus_source(), true, &state) && !memcmp(&state, &g_focus, sizeof(state));
 }
 
 static bool offer_focus(WND *w)
 {
     if (!ordinary_geometry()) return false;
     UINT64 epoch = UmWmGeometryRoleEpoch(g_session);
-    if (!epoch || g_geometry.token || !focus_state(w, &g_focus) ||
+    if (!epoch || g_geometry.token || !focus_state(w, true, &g_focus) ||
         !WmGeometryTxnBegin(&g_geometry, g_session, epoch, WmAnimationTicks(), WM_GEOMETRY_TIMEOUT_TICKS))
         return false;
     g_focus_pending = true;

@@ -1202,7 +1202,8 @@ USERAPI BOOL DestroyWindow(HWND h)
             w->style &= ~WS_VISIBLE;
             invalidate(w->parent, &r, TRUE, 1);
         } else if (w->kid) {
-            NtNovaGuiCtl(w->kid, CTL_SHOW, 0, NULL);
+            void *hint = !(w->exstyle & WS_EX_TOPMOST) ? (void *)(ULONG_PTR)NOVA_GUI_SHOW_DESTROY : NULL;
+            NtNovaGuiCtl(w->kid, CTL_SHOW, 0, hint);
             w->style &= ~WS_VISIBLE;
         }
     }

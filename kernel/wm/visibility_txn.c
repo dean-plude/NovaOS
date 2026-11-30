@@ -3,8 +3,7 @@
 
 bool WmVisibilityDecide(const NovaWmVisibilityState *s, NovaWmVisibilityDecision *d)
 {
-    if (s->reserved ||
-        (s->action != NOVA_WM_VISIBILITY_HIDE && s->action != NOVA_WM_VISIBILITY_MINIMIZE))
+    if (s->reserved || !WmVisibilityActionValid(s->action))
         return false;
     NovaWmFocusDecision focus;
     if (!WmFocusDecide(&s->focus, &focus)) return false;

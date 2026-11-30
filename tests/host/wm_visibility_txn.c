@@ -39,7 +39,7 @@ static void verify_transition(uint32_t action)
     state.focus.slots[4].owner = 44;
     assert(!WmVisibilityDecide(&state, &d));
     state.focus.slots[4].owner = 0;
-    state.action = 3;
+    state.action = NOVA_WM_VISIBILITY_DESTROY_HIDE + 1;
     assert(!WmVisibilityDecide(&state, &d));
 }
 
@@ -64,6 +64,7 @@ int main(void)
 {
     verify_transition(NOVA_WM_VISIBILITY_HIDE);
     verify_transition(NOVA_WM_VISIBILITY_MINIMIZE);
+    verify_transition(NOVA_WM_VISIBILITY_DESTROY_HIDE);
     verify_wait_lease();
     return 0;
 }

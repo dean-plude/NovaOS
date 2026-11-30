@@ -1,4 +1,4 @@
-/* Private visibility and successor focus for an explicit Win32 ShowWindow. */
+/* Private visibility and successor focus for Win32 ShowWindow and DestroyWindow. */
 #pragma once
 
 #include "nova_wm_focus.h"
@@ -6,7 +6,11 @@
 enum { NOVA_WM_VISIBILITY_GET = 44, NOVA_WM_VISIBILITY_APPLY = 45 };
 enum { NOVA_WM_EVENT_VISIBILITY_PENDING = 16, NOVA_WM_EVENT_VISIBILITY_INTENT = 17 };
 
-enum { NOVA_WM_VISIBILITY_HIDE = 1, NOVA_WM_VISIBILITY_MINIMIZE = 2 };
+enum {
+    NOVA_WM_VISIBILITY_HIDE = 1,
+    NOVA_WM_VISIBILITY_MINIMIZE = 2,
+    NOVA_WM_VISIBILITY_DESTROY_HIDE = 3,
+};
 
 typedef struct {
     NovaWmFocusState focus;

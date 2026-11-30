@@ -2829,8 +2829,12 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
                              !bkl_held() && DesktopLockOwner() != sched_current();
     bool can_wait_activation = a2 == CTL_ACTIVATE && a3 == NOVA_GUI_ACTIVATE_EXPLICIT &&
                                !p->wow && !p->wm_role && !bkl_held() && DesktopLockOwner() != sched_current();
-    bool can_wait_visibility = a2 == CTL_SHOW && (a3 == 0 || a3 == 2) && a4 == NOVA_GUI_SHOW_EXPLICIT &&
+    bool destroy_hide = a3 == 0 && a4 == NOVA_GUI_SHOW_DESTROY;
+    bool explicit_visibility = (a3 == 0 || a3 == 2) && a4 == NOVA_GUI_SHOW_EXPLICIT;
+    bool can_wait_visibility = a2 == CTL_SHOW && (destroy_hide || explicit_visibility) &&
                                !p->wow && !p->wm_role && !bkl_held() && DesktopLockOwner() != sched_current();
+    UINT32 visibility_action = a3 == 2 ? NOVA_WM_VISIBILITY_MINIMIZE : NOVA_WM_VISIBILITY_HIDE;
+    if (destroy_hide) visibility_action = NOVA_WM_VISIBILITY_DESTROY_HIDE;
 #endif
     DesktopLock();
     GuiWin *g = win_lookup(p, a1);
@@ -2945,8 +2949,7 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
                 break;
             }
 #ifdef NOVA_WM_SCENE_TEST
-            if (can_wait_visibility &&
-                WmTryClientVisibility(w, a3 == 0 ? NOVA_WM_VISIBILITY_HIDE : NOVA_WM_VISIBILITY_MINIMIZE)) {
+            if (can_wait_visibility && WmTryClientVisibility(w, visibility_action)) {
                 rv = 1;
                 break;
             }

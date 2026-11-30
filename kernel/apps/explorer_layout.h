@@ -44,6 +44,9 @@ static inline GdiRect ExplorerPreviewRect(GdiRect c)
     return RECT(c.w - EXPLORER_PREVIEW_W, TB_H, EXPLORER_PREVIEW_W, c.h - TB_H - STATUS_H);
 }
 
+static inline GdiRect r_preview_open(GdiRect c) { return RECT(c.w - EXPLORER_PREVIEW_W + 16, c.h - STATUS_H - 48, 76, 32); }
+static inline GdiRect r_preview_copy(GdiRect c) { return RECT(c.w - EXPLORER_PREVIEW_W + 100, c.h - STATUS_H - 48, 104, 32); }
+
 static inline GdiRect off(GdiRect r, GdiRect c)
 {
     return RECT(r.x + c.x, r.y + c.y, r.w, r.h);
@@ -66,3 +69,6 @@ int ExplorerCrumbStartX(GdiRect bar, bool ellipsis);
 void ExplorerPaintCommand(GdiRect r, Glyph glyph, const char *label, bool enabled);
 void ExplorerPaintPreviewBase(GdiRect pane);
 void ExplorerPaintPreviewHint(GdiRect pane);
+GdiRect ExplorerPaintPreviewCard(GdiRect pane);
+void ExplorerPaintPreviewDetails(GdiRect pane, GdiRect client, const char *name,
+                                 const char *type, const char *size, const char *dimensions);

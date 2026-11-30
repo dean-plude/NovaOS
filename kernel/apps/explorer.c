@@ -64,8 +64,6 @@ static int preview_width(GdiRect c)
     return ExplorerPreviewWidth(c, DesktopAurora());
 }
 static GdiRect r_list(GdiRect c) { return RECT(SIDE_W, TB_H + HDR_H, c.w - SIDE_W - preview_width(c), c.h - TB_H - HDR_H - STATUS_H); }
-static GdiRect r_preview_open(GdiRect c) { return RECT(c.w - EXPLORER_PREVIEW_W + 16, c.h - STATUS_H - 48, 76, 32); }
-static GdiRect r_preview_copy(GdiRect c) { return RECT(c.w - EXPLORER_PREVIEW_W + 100, c.h - STATUS_H - 48, 104, 32); }
 
 /* "USB DRIVE (E:)": a drive's name, from its root */
 static void drive_name(RamNode *root, char *buf, int cap)
@@ -580,7 +578,11 @@ static bool snapshot_layout(const WND *w, Explorer *copy, GdiRect c, Layout *out
         return false;
     const Explorer *e = w->user;
     if (e->dir && RamfsDetached(e->dir)) return false;
-    if (preview_width(c) && (e->dir || row_at(e, e->sel))) return false;
+    if (preview_width(c)) {
+        if (e->dir) return false;
+        RamNode *drive = row_at(e, e->sel);
+        if (drive && (!drive->dir || drive->parent || RamfsDetached(drive))) return false;
+    }
     *copy = *e;
     *out = layout(copy, c);
     int rows = out->n - copy->vbar.pos;
@@ -657,7 +659,8 @@ bool ExplorerDescribePaint(const WND *w, uint64_t generation, uint32_t scale, No
         if (ClipList((ClipEntry[1]){{0}}, 1) > 0) out->flags |= NOVA_WM_EXPLORER_PASTE;
     } else {
         out->flags |= NOVA_WM_EXPLORER_THIS_PC;
-        if (preview_width(c)) out->flags |= NOVA_WM_EXPLORER_PREVIEW_EMPTY;
+        if (preview_width(c))
+            out->flags |= row_at(&view, view.sel) ? NOVA_WM_EXPLORER_PREVIEW_DRIVE : NOVA_WM_EXPLORER_PREVIEW_EMPTY;
     }
 
     ExplorerCrumbs crumbs;
@@ -697,6 +700,44 @@ bool ExplorerDescribePaint(const WND *w, uint64_t generation, uint32_t scale, No
     ksnprintf(out->item_count, sizeof(out->item_count), "%d item%s", l.n, l.n == 1 ? "" : "s");
     strncpy(out->status, view.status, sizeof(out->status) - 1);
     return true;
+}
+
+static bool describe_drive_preview(const WND *w, uint64_t generation, uint32_t scale,
+                                   NovaWmExplorerDrivePreview *out, UINT32 *pixels)
+{
+    if (!w || !out || !generation || (scale != 1 && scale != 2) || scale != (uint32_t)GdiScale())
+        return false;
+    GdiRect c = WmClientRect(w);
+    Explorer view;
+    Layout l;
+    if (!preview_width(c) || !snapshot_layout(w, &view, c, &l) || view.dir) return false;
+    RamNode *root = row_at(&view, view.sel);
+    if (!root) return false;
+    char letter = RamfsDriveLetter(root);
+    if (letter < 'C' || letter > 'Z') return false;
+
+    memset(out, 0, sizeof(*out));
+    out->generation = generation;
+    out->scale = scale;
+    out->drive_index = (uint32_t)view.sel;
+    out->drive_letter = (uint32_t)letter;
+    strncpy(out->name, root->name, sizeof(out->name) - 1);
+    ksnprintf(out->items, sizeof(out->items), "%d items", RamfsCount(root));
+    AppDescribeFolderIcon(AppFolderKind(root), NOVA_WM_EXPLORER_DRIVE_ICON_SIDE, (int)scale, &out->icon, pixels);
+    return true;
+}
+
+bool ExplorerDescribeDrivePreview(const WND *w, uint64_t generation, uint32_t scale, NovaWmExplorerDrivePreview *out)
+{
+    return describe_drive_preview(w, generation, scale, out, NULL);
+}
+
+bool ExplorerCopyDrivePreviewIcon(const WND *w, const NovaWmExplorerDrivePreview *preview, UINT32 *pixels, size_t bytes)
+{
+    if (!pixels || !bytes || bytes != ExplorerDrivePreviewAssetBytes(preview)) return false;
+    NovaWmExplorerDrivePreview live;
+    return describe_drive_preview(w, preview->generation, preview->scale, &live, pixels) &&
+           !memcmp(preview, &live, sizeof(live));
 }
 
 bool ExplorerPaintMatches(const NovaWmExplorerPaint *sealed, const NovaWmExplorerPaint *live)

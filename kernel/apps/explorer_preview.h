@@ -2,54 +2,31 @@
  * reuse the file-icon cache rather than decoding a second thumbnail. */
 #pragma once
 
-static void preview_text(int x, int y, int width, const char *text, bool bold)
-{
-    char label[RAMFS_NAME_MAX + 4];
-    strncpy(label, text, sizeof(label) - 1);
-    label[sizeof(label) - 1] = '\0';
-    int (*measure)(const char *) = bold ? GdiTextBoldW : GdiTextW;
-    if (measure(label) > width) {
-        int n = (int)strlen(label);
-        while (n && measure(label) + GdiTextW("...") > width) label[--n] = '\0';
-        strcat(label, "...");
-    }
-    if (bold) GdiTextBold(x, y, label, UI_TEXT);
-    else GdiTextT(x, y, label, UI_TEXT2);
-}
-
 static void draw_preview(Explorer *e, GdiRect c)
 {
     GdiRect pane = off(ExplorerPreviewRect(c), c);
     GdiSetClip(pane);
     ExplorerPaintPreviewBase(pane);
-    int x = pane.x + 16, y = pane.y + 18, width = pane.w - 32;
+    int x = pane.x + 16, width = pane.w - 32;
     RamNode *file = row_at(e, e->sel);
     if (!file) {
         ExplorerPaintPreviewHint(pane);
         GdiSetClip(c);
         return;
     }
-    GdiRect image = RECT(x, y + 34, width, 126);
-    GdiRoundAlpha(image, 10, GDI_WHITE, 12);
+    GdiRect image = ExplorerPaintPreviewCard(pane);
     GdiIcon *icon = !file->dir ? AppFileIcon(file) : NULL;
     if (!IconDrawFit(icon, 0, image)) {
-        if (file->dir) AppDrawFolderKindIcon(AppFolderKind(file), x + (width - 72) / 2, image.y + 26, 72);
+        int side = NOVA_WM_EXPLORER_DRIVE_ICON_SIDE;
+        if (file->dir) AppDrawFolderKindIcon(AppFolderKind(file), x + (width - side) / 2, image.y + 26, side);
         else AppDrawFileIcon(x + (width - 64) / 2, image.y + 30, 64);
     }
-    preview_text(x, y + 174, width, file->name, true);
-    preview_text(x, y + 198, width, file->dir ? "Folder" : AppFileTypeName(file), false);
-    char size[32];
+    char size[32], dimensions[40] = {0};
     if (file->dir) ksnprintf(size, sizeof(size), "%d items", RamfsCount(file));
     else AppFormatSize(file->size, size, sizeof(size));
-    GdiTextT(x, y + 220, size, UI_TEXT2);
-    if (icon && icon->n && icon->img[0].png && icon->img[0].px) {
-        char dimensions[40];
+    if (icon && icon->n && icon->img[0].png && icon->img[0].px)
         ksnprintf(dimensions, sizeof(dimensions), "%d x %d pixels", icon->img[0].pw, icon->img[0].ph);
-        GdiTextT(x, y + 242, dimensions, UI_TEXT2);
-    }
-    /* Native operations, not the prototype's simulated share toast. */
-    UiButton(off(r_preview_open(c), c), "Open", true);
-    UiButton(off(r_preview_copy(c), c), "Copy path", false);
+    ExplorerPaintPreviewDetails(pane, c, file->name, file->dir ? "Folder" : AppFileTypeName(file), size, dimensions);
     GdiSetClip(c);
 }
 

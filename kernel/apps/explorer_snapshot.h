@@ -16,5 +16,12 @@ bool ExplorerDescribePaint(const struct WND *window, uint64_t generation, uint32
  * allocates RAM. All other metadata and drive readings compare exactly. */
 bool ExplorerPaintMatches(const NovaWmExplorerPaint *sealed, const NovaWmExplorerPaint *live);
 bool ExplorerCopyRowIcon(const struct WND *window, uint32_t scale, unsigned viewport_row, uint32_t *pixels);
+/* Capture only for NOVA_WM_EXPLORER_PREVIEW_DRIVE. The complete bitmap
+ * copy revalidates every metadata field. The broker can seal it once
+ * and serve bounded slices under the current Explorer scene lease. */
+bool ExplorerDescribeDrivePreview(const struct WND *window, uint64_t generation, uint32_t scale,
+                                  NovaWmExplorerDrivePreview *out);
+bool ExplorerCopyDrivePreviewIcon(const struct WND *window, const NovaWmExplorerDrivePreview *preview,
+                                  UINT32 *pixels, size_t bytes);
 /* After validating the same scene, apply only native input geometry and log. */
 bool ExplorerCommitPaint(struct WND *window);

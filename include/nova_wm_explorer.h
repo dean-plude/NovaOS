@@ -12,6 +12,9 @@
 #define NOVA_WM_EXPLORER_MAX_SIDEBAR (NOVA_WM_EXPLORER_PLACE_COUNT + 23)
 #define NOVA_WM_EXPLORER_ROW_ICON_SIDE 20
 #define NOVA_WM_EXPLORER_NAME_CAP 256
+#define NOVA_WM_EXPLORER_DRIVE_ICON_SIDE 72
+#define NOVA_WM_EXPLORER_DRIVE_ICON_MAX_BYTES (4u * 4u * NOVA_WM_EXPLORER_DRIVE_ICON_SIDE * NOVA_WM_EXPLORER_DRIVE_ICON_SIDE)
+#define NOVA_WM_EXPLORER_DRIVE_ICON_SLICE_MAX (64u * 1024u)
 
 enum {
     NOVA_WM_EXPLORER_AURORA    = 1u << 0,
@@ -22,6 +25,7 @@ enum {
     NOVA_WM_EXPLORER_ELLIPSIS  = 1u << 5,
     NOVA_WM_EXPLORER_THIS_PC   = 1u << 6,
     NOVA_WM_EXPLORER_PREVIEW_EMPTY = 1u << 7,
+    NOVA_WM_EXPLORER_PREVIEW_DRIVE = 1u << 8,
 };
 
 enum { NOVA_WM_EXPLORER_VERTICAL, NOVA_WM_EXPLORER_HORIZONTAL, NOVA_WM_EXPLORER_SIDEBAR };
@@ -48,6 +52,17 @@ typedef struct NovaWmExplorerPaint {
     NovaWmExplorerPlace places[NOVA_WM_EXPLORER_MAX_SIDEBAR];
     NovaWmExplorerRow rows[NOVA_WM_EXPLORER_MAX_ROWS];
 } NovaWmExplorerPaint;
+
+/* Scene-bound extension. A selected drive can be outside the visible rows. */
+typedef struct NovaWmExplorerDrivePreview {
+    uint64_t generation;
+    uint32_t scale, drive_index, drive_letter, reserved;
+    NovaWmIconPaint icon;
+    char name[NOVA_WM_EXPLORER_NAME_CAP], items[32];
+} NovaWmExplorerDrivePreview;
+
+_Static_assert(offsetof(NovaWmExplorerDrivePreview, icon) == 24, "WM Explorer preview icon ABI");
+_Static_assert(sizeof(NovaWmExplorerDrivePreview) == 328, "WM Explorer preview ABI");
 
 _Static_assert(sizeof(NovaWmExplorerRow) == 328, "WM Explorer row ABI");
 _Static_assert(sizeof(NovaWmExplorerPlace) == 88, "WM Explorer place ABI");

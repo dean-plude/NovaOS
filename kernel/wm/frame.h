@@ -25,6 +25,7 @@ typedef struct {
     GdiColor accent, client_bg;
     bool active, acrylic, maximized, fixed_size, popup;
     int hover;
+    bool caption_pressed;
 } WmFrame;
 
 typedef bool (*WmDrawFrameIcon)(void *context, int x, int y, int size);
@@ -34,7 +35,15 @@ GdiRect WmFrameButtonRect(GdiRect rect, UINT32 style, bool fixed_size, int part)
 GdiRect WmFrameHitBounds(GdiRect frame, UINT32 style, bool fixed_size, bool maximized);
 int WmFrameHitPart(GdiRect frame, UINT32 style, bool fixed_size, bool maximized, int x, int y, int *edges);
 void WmDrawSnapPreview(GdiRect preview);
+typedef struct {
+    bool (*caption)(void *context, const WmFrame *frame, GdiRect strip, GdiRect text);
+    bool (*button)(void *context, const WmFrame *frame, int part, GdiRect bounds);
+    bool (*border)(void *context, const WmFrame *frame);
+} WmFramePainter;
+
 void WmDrawFrame(const WmFrame *frame, WmDrawFrameIcon icon, void *context);
+void WmDrawFrameWithPainter(const WmFrame *frame, WmDrawFrameIcon icon, void *icon_context,
+                            const WmFramePainter *painter, void *paint_context);
 
 void WmDrawWindowGlyph(int x, int y, int size, GdiColor color);
 /* App tile with the window glyph, used for programs without a title icon. */

@@ -170,7 +170,8 @@ void WmDrawSnapPreview(GdiRect preview)
     GdiRoundRect(preview, 10, GDI_TRANSPARENT, GDI_C(0xC8, 0xE4, 0xFF));
 }
 
-void WmDrawFrame(const WmFrame *w, WmDrawFrameIcon icon, void *context)
+void WmDrawFrameWithPainter(const WmFrame *w, WmDrawFrameIcon icon, void *context,
+                            const WmFramePainter *painter, void *paint_context)
 {
     GdiRect f   = w->rect;
     bool acrylic = w->acrylic;
@@ -188,32 +189,46 @@ void WmDrawFrame(const WmFrame *w, WmDrawFrameIcon icon, void *context)
     else GdiRoundRect(f, rad, w->client_bg, GDI_TRANSPARENT);
 
     if (w->style & WS_TITLEBAR) {
-        /* Title strip with rounded top corners and a square bottom */
-        GdiRoundRect(RECT(f.x, f.y, f.w, WM_TITLEBAR_H + rad), rad, title_bg,
-                     GDI_TRANSPARENT);
-        GdiFillRect(RECT(f.x, f.y + WM_TITLEBAR_H, f.w, rad), w->client_bg);
+        int title_width = f.w;
+        static const int buttons[] = {HT_CLOSE, HT_MAX, HT_MIN};
+        for (unsigned i = 0; i < sizeof(buttons) / sizeof(*buttons); ++i) {
+            if (WmFrameHasButton(w->style, w->fixed_size, buttons[i])) {
+                GdiRect b = WmFrameButtonRect(f, w->style, w->fixed_size, buttons[i]);
+                if (b.x - f.x < title_width) title_width = b.x - f.x;
+            }
+        }
+        GdiRect text = RECT(f.x + 34, f.y, title_width - 34, WM_TITLEBAR_H);
+        bool themed = painter && painter->caption(paint_context, w,
+                                                   RECT(f.x, f.y, f.w, WM_TITLEBAR_H), text);
+        if (!themed) {
+            /* Title strip with rounded top corners and a square bottom */
+            GdiRoundRect(RECT(f.x, f.y, f.w, WM_TITLEBAR_H + rad), rad, title_bg,
+                         GDI_TRANSPARENT);
+            GdiFillRect(RECT(f.x, f.y + WM_TITLEBAR_H, f.w, rad), w->client_bg);
+        }
 
-        int btns = 0;
-        if (WmFrameHasButton(w->style, w->fixed_size, HT_CLOSE)) btns++;
-        if (WmFrameHasButton(w->style, w->fixed_size, HT_MAX))   btns++;
-        if (WmFrameHasButton(w->style, w->fixed_size, HT_MIN))   btns++;
-
-        /* App mark + title, clipped so it never runs under the buttons */
-        GdiSetClip(RECT(f.x, f.y, f.w - btns * BTN_W, WM_TITLEBAR_H));
+        GdiSetClip(RECT(f.x, f.y, title_width, WM_TITLEBAR_H));
         if (!icon || !icon(context, f.x + 10, f.y + 8, WM_TITLE_ICON_SIDE))
             GdiFillCircle(f.x + 17, f.y + 15, 4, w->accent);
-        GdiTextT(f.x + 34, f.y + (WM_TITLEBAR_H - GDI_FONT_H) / 2, w->title, title_fg);
+        if (!themed)
+            GdiTextT(f.x + 34, f.y + (WM_TITLEBAR_H - GDI_FONT_H) / 2, w->title, title_fg);
         GdiResetClip();
 
-        if (w->style & WS_CLOSEBTN) draw_button(w, HT_CLOSE, title_bg, title_fg);
-        if (WmFrameHasButton(w->style, w->fixed_size, HT_MAX)) draw_button(w, HT_MAX, title_bg, title_fg);
-        if (WmFrameHasButton(w->style, w->fixed_size, HT_MIN)) draw_button(w, HT_MIN, title_bg, title_fg);
-        GdiAlphaFill(RECT(f.x, f.y + WM_TITLEBAR_H - 1, f.w, 1), GDI_WHITE, 20);   /* ~8% white */
+        for (unsigned i = 0; i < sizeof(buttons) / sizeof(*buttons); ++i) {
+            int part = buttons[i];
+            if (!WmFrameHasButton(w->style, w->fixed_size, part)) continue;
+            GdiRect b = WmFrameButtonRect(f, w->style, w->fixed_size, part);
+            if (!themed || !painter->button(paint_context, w, part, b))
+                draw_button(w, part, title_bg, title_fg);
+        }
+        if (!themed)
+            GdiAlphaFill(RECT(f.x, f.y + WM_TITLEBAR_H - 1, f.w, 1), GDI_WHITE, 20);
     }
 
     /* A light hairline edge: separates the window from dark wallpapers
      * and from windows behind it */
-    if ((w->style & WS_BORDER) && !w->maximized) {
+    if ((w->style & WS_BORDER) && !w->maximized &&
+        (!painter || !painter->border(paint_context, w))) {
         /* Captioned frames use the caption palette on all four edges.
          * The application's client background may be white even when it
          * paints dark content, and must not show through the nonclient rim. */
@@ -223,6 +238,11 @@ void WmDrawFrame(const WmFrame *w, WmDrawFrameIcon icon, void *context)
         else
             GdiRoundBorderAlpha(f, rad, GDI_WHITE, highlight);
     }
+}
+
+void WmDrawFrame(const WmFrame *w, WmDrawFrameIcon icon, void *context)
+{
+    WmDrawFrameWithPainter(w, icon, context, NULL, NULL);
 }
 
 void WmDrawWindowGlyph(int x, int y, int size, GdiColor color)

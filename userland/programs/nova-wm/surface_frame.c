@@ -1,5 +1,6 @@
 /* Draw kernel-issued USER surfaces and compositor-owned system frames. */
 #include "surface_frame.h"
+#include "theme_frame.h"
 #include "../../../include/nova_wm.h"
 
 __declspec(dllimport) long __stdcall NtNovaWmCtl(const NovaWmRequest *, unsigned long,
@@ -102,7 +103,7 @@ long NovaWmPaintSurfaceFrame(uint64_t epoch, const WmFrame *decorations, GdiRect
         if (status) return status;
     }
 
-    WmDrawFrame(decorations, draw_surface_icon, &icon);
+    NovaWmDrawFrame(decorations, client, draw_surface_icon, &icon);
     GdiSetClip(client);
     long status = paint_client(epoch, surface);
     GdiResetClip();

@@ -2979,6 +2979,12 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
             status = click_ctl(&request.click, reply);
         } else if (q.operation == NOVA_WM_SHOW_DESKTOP_GET || q.operation == NOVA_WM_SHOW_DESKTOP_APPLY) {
             status = show_desktop_ctl(&request.show_desktop, reply);
+        } else if (q.operation == NOVA_WM_SCENE_REDRAW && !request.read.generation &&
+                   !request.read.background && !request.read.scene) {
+            /* The registered compositor can invalidate its output when its
+             * local drawing inputs change, even when no scene is pending. */
+            if (LogonActive() || ConsentActive()) status = ST_ACCESS_DENIED;
+            else WmInvalidate();
         } else if (q.operation >= NOVA_WM_SCENE_QUERY) {
             NovaWmSceneGrant grant;
             status = scene_query(&grant);

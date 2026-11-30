@@ -1,5 +1,6 @@
 /* Software composition in the kernel-authorized desktop process. */
 #include "scene.h"
+#include "theme_frame.h"
 #include "surface_frame.h"
 #include "surface_scene.h"
 #include <stdio.h>
@@ -770,7 +771,7 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
         if (status) return status;
     }
     WmFrame frame = NovaWmFrameFromScene(snapshot);
-    WmDrawFrame(&frame, draw_icon, snapshot);
+    NovaWmDrawFrame(&frame, client, draw_icon, snapshot);
 
     GdiSetClip(client);
     long status = 0;

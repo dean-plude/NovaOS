@@ -1,5 +1,6 @@
 {
   "system": true,
+  "libs": ["uxtheme"],
   "headers": ["include/nova_desktop_workspace_layout.h", "include/nova_wallpaper_theme.h"],
   "sources": [
     "userland/programs/nova-wm/raster_memory.c",
@@ -8,6 +9,8 @@
     "kernel/wm/frame.c",
     "kernel/wm/geometry.c",
     "userland/programs/nova-wm/surface_frame.c",
+    "userland/programs/nova-wm/theme_frame.c",
+    "userland/programs/nova-wm/theme_frame_dc.c",
     "userland/programs/nova-wm/surface_scene.c"
   ],
   "migration_sources": [

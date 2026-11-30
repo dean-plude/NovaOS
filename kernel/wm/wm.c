@@ -2405,6 +2405,7 @@ static WmFrame window_frame(const WND *w)
         .active = w->active, .acrylic = w->acrylic && DesktopAurora(),
         .maximized = w->maximized, .fixed_size = w->fixed_size,
         .popup = w->popup, .hover = g_hover == w ? g_hover_part : HT_NONE,
+        .caption_pressed = g_press == w && g_hover == w && g_press_part == g_hover_part,
     };
 }
 
@@ -2677,7 +2678,8 @@ bool WmExportSceneFrames(UINT32 session, NovaWmSceneFrame frames[WM_MAX_WINDOWS]
                      (store ? NOVA_WM_SCENE_FRAME_STORE : 0) |
                      (placeholder ? NOVA_WM_SCENE_FRAME_PLACEHOLDER : 0) |
                      (network_prompt ? NOVA_WM_SCENE_FRAME_NETWORK_PROMPT : 0) |
-                     (frame.popup ? NOVA_WM_SCENE_FRAME_POPUP : 0),
+                     (frame.popup ? NOVA_WM_SCENE_FRAME_POPUP : 0) |
+                     (frame.caption_pressed ? NOVA_WM_SCENE_FRAME_CAPTION_PRESSED : 0),
             .hover = frame.hover,
             .icon_scale = icon == NOVA_WM_SCENE_ICON_ARGB ? (UINT32)scale : 0,
             .icon_kind = icon, .icon_tint = tint,

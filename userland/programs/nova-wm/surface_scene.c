@@ -1,6 +1,7 @@
 /* Compose USER surfaces, system decorations and the snap preview. */
 #include "surface_scene.h"
 #include "surface_frame.h"
+#include "theme_frame_dc.h"
 #include "../../../kernel/gdi/raster.h"
 
 #include <stdio.h>
@@ -38,6 +39,19 @@ static NovaWmSceneReadRequest read_request(const NovaWmSceneGrant *grant, unsign
 
 long NovaWmSceneQuery(uint64_t epoch, uint32_t session, NovaWmSceneGrant *grant)
 {
+    static uint64_t generation, last_epoch;
+    if (session) {
+        uint64_t current = NovaWmThemeGeneration();
+        if (last_epoch != epoch || generation != current) {
+            NovaWmSceneReadRequest redraw = {
+                .header = header(NOVA_WM_SCENE_REDRAW, epoch, sizeof(redraw)),
+            };
+            if (!NtNovaWmCtl(&redraw.header, sizeof(redraw), NULL, 0)) {
+                generation = current;
+                last_epoch = epoch;
+            }
+        }
+    }
     NovaWmRequest query = header(NOVA_WM_SCENE_QUERY, epoch, sizeof(query));
     long status = NtNovaWmCtl(&query, sizeof(query), grant, sizeof(*grant));
     if (status) return status;
@@ -129,6 +143,7 @@ WmFrame NovaWmFrameFromScene(const NovaWmSceneFrame *snapshot)
         .fixed_size = (snapshot->flags & NOVA_WM_SCENE_FRAME_FIXED_SIZE) != 0,
         .popup = (snapshot->flags & NOVA_WM_SCENE_FRAME_POPUP) != 0,
         .hover = snapshot->hover,
+        .caption_pressed = (snapshot->flags & NOVA_WM_SCENE_FRAME_CAPTION_PRESSED) != 0,
     };
 
 }

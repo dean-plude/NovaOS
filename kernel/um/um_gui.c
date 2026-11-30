@@ -21,6 +21,7 @@
 #include "../mm/vmm.h"
 #include "../lib/string.h"
 #include "../wm/wm.h"
+#include "../wm/client_surface.h"
 #include "../gdi/gdi.h"
 #include "../gdi/syscursor.h"
 #include "../gdi/font.h"
@@ -376,36 +377,26 @@ static void embed_release(GuiWin *g)
  * WM callbacks (desktop thread, DesktopLock held; the queue side takes
  * g_gui_lock itself)
  * ----------------------------------------------------------------------- */
+static bool gui_read_client_pixels(void *context, UINT64 offset, UINT32 *dst, size_t count)
+{
+    const GuiWin *g = context;
+    return um_read(g->proc, g->bitmap + offset * sizeof(*dst), dst, (UINT64)count * sizeof(*dst));
+}
+
 static void gui_paint(WND *w)
 {
     GuiWin *g = w->user;
     if (!g || !g->proc || g->proc->exited) return;
-    GdiRect cr = WmClientRect(w);
-    int k = g->scale > 1 ? g->scale : 1;
-    int sx = g->host ? g->src_x : 0, sy = g->host ? g->src_y : 0;   /* (an embedded window clipped by its parent) */
-    int w_px = cr.w < g->cw - sx ? cr.w : g->cw - sx;
-    int h_px = cr.h < g->ch - sy ? cr.h : g->ch - sy;
-    if ((w_px + sx) * k > g->pmaxw) w_px = g->pmaxw / k - sx;
-    if ((h_px + sy) * k > g->pmaxh) h_px = g->pmaxh / k - sy;
-    /* Only what the clip lets through (a frame that redraws a part of
-     * the screen): reading the program's pixels is most of the cost */
-    GdiRect c = GdiClipRect();
-    int x0 = c.x - cr.x, x1 = c.x + c.w - cr.x, y0 = c.y - cr.y, y1 = c.y + c.h - cr.y;
-    if (x0 < 0) x0 = 0;
-    if (y0 < 0) y0 = 0;
-    if (x1 > w_px) x1 = w_px;
-    if (y1 > h_px) y1 = h_px;
-    int n = x1 - x0;
-    static UINT32 row[GUI_MAX_W * GDI_MAX_SCALE];   /* desktop thread only: k bitmap rows */
-    for (int y = y0; y < y1 && n > 0; y++) {
-        bool ok = true;
-        for (int j = 0; j < k && ok; j++)
-            ok = um_read(g->proc, g->bitmap + (((UINT64)(y + sy) * k + j) * g->stride + (UINT64)(sx + x0) * k) * 4,
-                         row + j * n * k, (UINT64)n * k * 4);
-        if (!ok) break;
-        GdiBlitBGRAScaled(RECT(cr.x + x0, cr.y + y, n, 1), row, n * k, k);
-        DisplayStatAdd(DISPLAY_STAT_PAINTED, (UINT64)n * k * k * 4);
-    }
+    WmClientSurface surface = {
+        .destination = WmClientRect(w),
+        .client_w = g->cw, .client_h = g->ch,
+        .src_x = g->host ? g->src_x : 0, .src_y = g->host ? g->src_y : 0,
+        .bitmap_w = g->pmaxw, .bitmap_h = g->pmaxh,
+        .stride = g->stride, .scale = g->scale > 1 ? g->scale : 1,
+    };
+    static UINT32 row[GUI_MAX_W * GDI_MAX_SCALE];    /* desktop thread only */
+    UINT64 painted = WmPaintClientSurface(&surface, row, ARRAY_LEN(row), gui_read_client_pixels, g);
+    if (painted) DisplayStatAdd(DISPLAY_STAT_PAINTED, painted);
 }
 
 /* The foreground process: the one whose window is active (an owned

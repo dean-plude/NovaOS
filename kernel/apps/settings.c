@@ -3137,6 +3137,7 @@ static bool open_settings_pe(int page)
         [SETTINGS_NETWORK] = "network",
         [SETTINGS_ABOUT] = "about",
         [SETTINGS_TIME_LANGUAGE] = "dateandtime",
+        [SETTINGS_PRINTERS] = "printers",
     };
     if (page < 0 || page >= N_PAGES || !uri[page] || !um_session_rid() ||
         SetupIsLive() || RecoverySafeMode() || LogonActive() || ConsentActive()) return false;

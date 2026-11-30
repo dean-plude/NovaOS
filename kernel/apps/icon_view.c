@@ -51,12 +51,7 @@ void AppDrawGlyph(Glyph g, int x, int y, int s, GdiColor c)
         static const P w1[] = { {60,38}, {66,50}, {60,62} }, w2[] = { {70,26}, {80,50}, {70,74} };
         poly(body, 6, true, x, y, s, c); poly(w1, 3, false, x, y, s, c); poly(w2, 3, false, x, y, s, c);
         break; }
-    case GL_PRINTER: {                          /* a printer: its body, the paper in and out */
-        static const P in[] = { {28,40}, {28,12}, {72,12}, {72,40} };
-        static const P body[] = { {12,40}, {88,40}, {88,74}, {12,74} };
-        static const P out[] = { {28,62}, {72,62}, {72,90}, {28,90} };
-        poly(in, 4, false, x, y, s, c); poly(body, 4, true, x, y, s, c); poly(out, 4, true, x, y, s, c);
-        break; }
+#include "printer_glyph.inc"
     case GL_BLUETOOTH: {                        /* Bluetooth's rune */
         static const P rune[] = { {28,30}, {72,70}, {50,90}, {50,10}, {72,30}, {28,70} };
         poly(rune, 6, false, x, y, s, c);

@@ -286,6 +286,7 @@ static const struct { LPCWSTR name, keys, uri; } settings_results[] = {
     {L"Storage", L"disk drive space memory ram", L"ms-settings:storagesense"},
     {L"About", L"version build kernel fonts licence", L"ms-settings:about"},
     {L"Time & language", L"time language region regional format date time zone keyboard layout", L"ms-settings:dateandtime"},
+    {L"Printers", L"printing printer scanner ipp default printer", L"ms-settings:printers"},
 };
 
 enum { START_SETTING_COUNT = sizeof(settings_results) / sizeof(settings_results[0]) };

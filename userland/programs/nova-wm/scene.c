@@ -1,5 +1,6 @@
 /* Software composition in the kernel-authorized desktop process. */
 #include "scene.h"
+#include "surface_frame.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -302,47 +303,6 @@ static bool draw_icon(void *context, int x, int y, int size)
         return true;
     }
     return false;
-}
-
-static long paint_client(uint64_t epoch, const NovaWmSurfaceDesc *surface)
-{
-    if (!surface->width || !surface->height) return 0;
-
-    GdiRect clip = GdiClipRect();
-    int left = clip.x > surface->x ? clip.x : surface->x;
-    int top = clip.y > surface->y ? clip.y : surface->y;
-    int right = surface->x + (int)surface->width, bottom = surface->y + (int)surface->height;
-    if (right > clip.x + clip.w) right = clip.x + clip.w;
-    if (bottom > clip.y + clip.h) bottom = clip.y + clip.h;
-    if (left >= right || top >= bottom) return 0;
-
-    unsigned scale = surface->scale;
-    if (scale != 1 && scale != 2) return ST_INVALID_DEVICE_STATE;
-    unsigned width = (right - left) * scale;
-    unsigned row_bytes = width * sizeof(UINT32);
-    unsigned rows = NOVA_WM_SURFACE_COPY_MAX / row_bytes / scale;
-    if (!rows) return ST_INVALID_DEVICE_STATE;
-
-    NovaWmCopySurfaceRequest r = {
-        .header = header(NOVA_WM_COPY_SURFACE, epoch, sizeof(r)),
-        .expected = *surface,
-        .slice = {.x = (left - surface->x) * scale, .width = width},
-    };
-    for (int y = top; y < bottom;) {
-        int count = bottom - y;
-        if ((unsigned)count > rows) count = rows;
-        r.slice.y = (y - surface->y) * scale;
-        r.slice.height = count * scale;
-        long status = NtNovaWmCtl(&r.header, sizeof(r), scene.pixels, row_bytes * r.slice.height);
-        if (status) return status;
-        /* Keep the kernel painter's logical-row boundaries, including
-         * one-pixel rounding at a negative virtual origin. */
-        for (int row = 0; row < count; ++row)
-            GdiBlitBGRAScaled(RECT(left, y + row, right - left, 1),
-                            scene.pixels + (size_t)row * scale * width, width, scale);
-        y += count;
-    }
-    return 0;
 }
 
 static const UINT32 *explorer_row_pixels(void *context, unsigned index)
@@ -734,6 +694,9 @@ static long paint_settings(const NovaWmSceneGrant *grant, const NovaWmSceneFrame
 
 static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapshot, NativePaintStats *stats)
 {
+    if (!(snapshot->flags & NOVA_WM_SCENE_FRAME_NATIVE_MASK))
+        return NovaWmPaintSurfaceFrame(grant->header.epoch, snapshot);
+
     GdiRect f = RECT(snapshot->frame.x, snapshot->frame.y, snapshot->frame.w, snapshot->frame.h);
     bool explorer = (snapshot->flags & NOVA_WM_SCENE_FRAME_EXPLORER) != 0;
     bool settings = (snapshot->flags & NOVA_WM_SCENE_FRAME_SETTINGS) != 0;
@@ -763,16 +726,6 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
         if (explorer) return paint_explorer(grant, snapshot->native.window, client, false);
         return photos ? paint_photos(grant, snapshot->native.window, client, false) : 0;
     }
-    WmFrame frame = {
-        .rect = f, .title = snapshot->title, .style = snapshot->style,
-        .accent = snapshot->accent, .client_bg = snapshot->client_bg,
-        .active = (snapshot->flags & NOVA_WM_SCENE_FRAME_ACTIVE) != 0,
-        .acrylic = (snapshot->flags & NOVA_WM_SCENE_FRAME_ACRYLIC) != 0,
-        .maximized = (snapshot->flags & NOVA_WM_SCENE_FRAME_MAXIMIZED) != 0,
-        .fixed_size = (snapshot->flags & NOVA_WM_SCENE_FRAME_FIXED_SIZE) != 0,
-        .popup = (snapshot->flags & NOVA_WM_SCENE_FRAME_POPUP) != 0,
-        .hover = snapshot->hover,
-    };
     uint64_t epoch = grant->header.epoch;
     bool calendar = (snapshot->flags & NOVA_WM_SCENE_FRAME_CALENDAR) != 0;
     bool notepad = (snapshot->flags & NOVA_WM_SCENE_FRAME_NOTEPAD) != 0;
@@ -824,7 +777,7 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
         long status = NtNovaWmCtl(&r.header, sizeof(r), scene.pixels, side * side * sizeof(UINT32));
         if (status) return status;
     }
-    WmDrawFrame(&frame, draw_icon, snapshot);
+    NovaWmPaintDecorations(snapshot, draw_icon, snapshot);
 
     GdiSetClip(client);
     long status = 0;
@@ -919,8 +872,6 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
             else
                 PaintNetworkPrompt(client, prompt.network);
         }
-    } else {
-        status = paint_client(epoch, &snapshot->surface);
     }
     GdiResetClip();
     return status;

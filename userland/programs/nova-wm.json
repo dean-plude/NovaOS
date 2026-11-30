@@ -32,6 +32,7 @@
     "kernel/wm/workspace_view.c",
     "kernel/wm/switcher_view.c",
     "kernel/apps/icon_view.c",
-    "userland/programs/nova-wm/scene.c"
+    "userland/programs/nova-wm/scene.c",
+    "userland/programs/nova-wm/surface_frame.c"
   ]
 }

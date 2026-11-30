@@ -9,6 +9,7 @@
 
 #include "native_window_paint.h"
 #include "store_catalog_win32.h"
+#include "../../include/nova_update_device.h"
 #define STORE_RECT NATIVE_RECT
 #include "../../kernel/apps/store_view.h"
 
@@ -23,6 +24,10 @@ static char message[96];
 static HANDLE refresh_process;
 static HANDLE install_process;
 static HANDLE download_process, download_cancel;
+static HANDLE stage_process;
+static NovaUpdateStatus system_update;
+static bool update_known, update_request_failed;
+static unsigned displayed_update_button, update_pressed;
 static unsigned installing;
 static unsigned downloading;
 static struct {
@@ -32,6 +37,7 @@ static struct {
 #define REFRESH_TIMER 1
 #define INSTALL_TIMER 2
 #define DOWNLOAD_TIMER 3
+#define UPDATE_TIMER 4
 
 #ifdef _WIN64
 #define NATIVE_SYSTEM L"C:\\Windows\\System32\\"
@@ -449,6 +455,145 @@ static int maximum(GdiRect c)
     return last > 0 ? last : 0;
 }
 
+static bool update_control(DWORD code, NovaUpdateStatus *status)
+{
+    HANDLE endpoint = CreateFileW(NOVA_UPDATE_DEVICE, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                  NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (endpoint == INVALID_HANDLE_VALUE) return false;
+    DWORD bytes = 0;
+    DWORD size = status ? sizeof(*status) : 0;
+    bool ok = DeviceIoControl(endpoint, code, NULL, 0, status, size, &bytes, NULL) && bytes == size;
+    DWORD error = GetLastError();
+    CloseHandle(endpoint);
+    if (!ok) SetLastError(error);
+    return ok;
+}
+
+static void poll_system_update(HWND w)
+{
+    bool completed = stage_process && WaitForSingleObject(stage_process, 0) != WAIT_TIMEOUT;
+    if (completed) {
+        DWORD result = 1;
+        GetExitCodeProcess(stage_process, &result);
+        CloseHandle(stage_process);
+        stage_process = NULL;
+        update_request_failed = result != 0;
+    }
+    NovaUpdateStatus status = {0};
+    bool known = update_control(NOVA_UPDATE_QUERY, &status) && status.state <= NOVA_UPDATE_FAILED;
+    if (completed || known != update_known || memcmp(&status, &system_update, sizeof(status))) {
+        update_known = known;
+        system_update = status;
+        InvalidateRect(w, NULL, FALSE);
+    }
+}
+
+static void enter_updates(HWND w)
+{
+    SetTimer(w, UPDATE_TIMER, 250, NULL);
+    poll_system_update(w);
+    if (update_known && !system_update.busy && system_update.state == NOVA_UPDATE_IDLE) {
+        update_control(NOVA_UPDATE_CHECK, NULL);
+        poll_system_update(w);
+    }
+}
+
+static void request_system_update(HWND w, unsigned action)
+{
+    update_request_failed = false;
+    poll_system_update(w);
+    if (!update_known || system_update.busy || stage_process) return;
+    if (action == UB_CHECK) {
+        update_request_failed = !update_control(NOVA_UPDATE_CHECK, NULL);
+        poll_system_update(w);
+    } else if (action == UB_UPDATE && system_update.state == NOVA_UPDATE_AVAILABLE) {
+        WCHAR image[MAX_PATH];
+        DWORD length = GetModuleFileNameW(NULL, image, ARRAYSIZE(image));
+        SHELLEXECUTEINFOW launch = {
+            .cbSize = sizeof(launch), .fMask = SEE_MASK_NOCLOSEPROCESS, .hwnd = w,
+            .lpVerb = L"runas", .lpFile = image, .lpParameters = L"--stage-system-update", .nShow = SW_HIDE,
+        };
+        if (length && length < ARRAYSIZE(image) && ShellExecuteExW(&launch)) stage_process = launch.hProcess;
+        else update_request_failed = !length || length >= ARRAYSIZE(image) || GetLastError() != ERROR_CANCELLED;
+    } else if (action == UB_RESTART && system_update.state == NOVA_UPDATE_READY) {
+        update_request_failed = !ExitWindowsEx(EWX_REBOOT, 0);
+    }
+    InvalidateRect(w, NULL, FALSE);
+}
+
+static void update_size(uint64_t bytes, char buffer[24])
+{
+    static const char *const unit[] = {"KB", "MB", "GB"};
+    if (bytes < 1024) {
+        snprintf(buffer, 24, "%u bytes", (unsigned)bytes);
+        return;
+    }
+    unsigned index = bytes >= (UINT64_C(1) << 30) ? 2 : bytes >= (UINT64_C(1) << 20) ? 1 : 0;
+    unsigned shift = 10 * (index + 1);
+    uint64_t scale = UINT64_C(1) << shift;
+    unsigned digits = (unsigned)((bytes / scale) * 10 + ((bytes % scale) * 10 + scale / 2) / scale);
+    snprintf(buffer, 24, "%u.%u %s", digits / 10, digits % 10, unit[index]);
+}
+
+static void describe_system_update(NovaWmStoreHeader *header)
+{
+    char *out = header->update_status;
+    size_t capacity = sizeof(header->update_status);
+    const NovaUpdateStatus *status = &system_update;
+    header->update_button = UB_CHECK;
+    if (!update_known) {
+        header->flags |= STORE_UPDATE_BAD;
+        snprintf(out, capacity, "The update service is unavailable.");
+        return;
+    }
+    snprintf(header->installed_version, sizeof(header->installed_version), "This PC has NovaOS %s", status->installed);
+    snprintf(header->update_notice, sizeof(header->update_notice), "%s", status->notice);
+    snprintf(header->update_channel, sizeof(header->update_channel), "Updates come from %s", status->channel);
+    if (stage_process || status->busy) {
+        header->update_button = UB_NONE;
+        if (stage_process || status->state == NOVA_UPDATE_DOWNLOADING) header->flags |= STORE_UPDATE_DOWNLOADING;
+        if (status->state == NOVA_UPDATE_DOWNLOADING) {
+            char received[24], size[24];
+            update_size(status->received, received);
+            update_size(status->size, size);
+            snprintf(out, capacity, "%s  -  %s of %s", status->step, received, size);
+        } else {
+            snprintf(out, capacity, "%s", stage_process ? "Starting the updater..." : "Checking for a newer NovaOS...");
+        }
+        return;
+    }
+    if (status->state == NOVA_UPDATE_AVAILABLE) header->update_button = UB_UPDATE;
+    if (status->state == NOVA_UPDATE_READY) header->update_button = UB_RESTART;
+    if (update_pressed == header->update_button) header->flags |= STORE_UPDATE_PRESSED;
+    if (update_request_failed) {
+        header->flags |= STORE_UPDATE_BAD;
+        snprintf(out, capacity, "Could not start the update operation.");
+        return;
+    }
+    switch (status->state) {
+    case NOVA_UPDATE_CURRENT:
+        snprintf(out, capacity, "NovaOS %s is up to date.", status->installed);
+        break;
+    case NOVA_UPDATE_AVAILABLE: {
+        char size[24];
+        update_size(status->size, size);
+        snprintf(out, capacity, "NovaOS %s is available (%s)%s%s", status->version, size,
+                 status->notes[0] ? ": " : ".", status->notes);
+        break;
+    }
+    case NOVA_UPDATE_READY:
+        snprintf(out, capacity, "NovaOS %s is ready: restart to finish the update.", status->version);
+        break;
+    case NOVA_UPDATE_FAILED:
+        header->flags |= STORE_UPDATE_BAD;
+        snprintf(out, capacity, "%s", status->error);
+        break;
+    default:
+        snprintf(out, capacity, "Check whether a newer NovaOS is out.");
+        break;
+    }
+}
+
 static void paint(HWND w)
 {
     PAINTSTRUCT ps;
@@ -459,6 +604,7 @@ static void paint(HWND w)
     SetBkMode(dc, TRANSPARENT);
     GdiSetClip(c);
     GdiFillRect(c, UI_BG);
+    displayed_update_button = UB_NONE;
     if (c.w >= 500 && c.h > STORE_HEAD) {
         NovaWmStoreHeader header = {
             .category = category, .count = visible_count,
@@ -481,6 +627,10 @@ static void paint(HWND w)
             .page = bar.h,
             .pos = scroll,
         };
+        if (category == CAT_UPDATES) {
+            describe_system_update(&header);
+            displayed_update_button = header.update_button;
+        }
         StorePaintView(&header, c, read_row, NULL, draw_icon, NULL);
     }
     SelectObject(dc, old);
@@ -492,19 +642,25 @@ static bool hit(GdiRect r, int x, int y) { return x >= r.x && y >= r.y && x < r.
 static void click(HWND w, int x, int y)
 {
     GdiRect c = client(w);
-    if (hit(StoreRefreshRect(c), x, y)) {
+    if (update_pressed) {
+        unsigned action = update_pressed;
+        update_pressed = UB_NONE;
+        if (category == CAT_UPDATES && action == displayed_update_button &&
+            hit(StoreUpdateButtonRect(StoreListRect(c, false)), x, y))
+            request_system_update(w, action);
+    } else if (category != CAT_UPDATES && hit(StoreRefreshRect(c), x, y)) {
         refresh_catalog(w);
-    } else if (hit(StoreCategoryRect(CAT_UPDATES), x, y)) {
-        strcpy(message, "Updates use the built-in Store");
     } else if (x < STORE_SIDE) {
-        for (int i = 0; i < CAT_UPDATES; ++i)
+        for (int i = 0; i < CAT_COUNT; ++i)
             if (hit(StoreCategoryRect(i), x, y)) {
+                if (category == CAT_UPDATES && i != CAT_UPDATES && !stage_process) KillTimer(w, UPDATE_TIMER);
                 category = (unsigned)i;
                 scroll = 0;
                 rebuild_rows();
+                if (category == CAT_UPDATES) enter_updates(w);
                 break;
             }
-    } else {
+    } else if (category != CAT_UPDATES) {
         GdiRect list = StoreListRect(c, maximum(c) > 0);
         int offset = y - list.y - 6 + scroll;
         if (offset >= 0 && y >= list.y && y < list.y + list.h) {
@@ -562,8 +718,25 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     case WM_PAINT:
         paint(w);
         return 0;
+    case WM_LBUTTONDOWN:
+        if (category == CAT_UPDATES && displayed_update_button &&
+            hit(StoreUpdateButtonRect(StoreListRect(client(w), false)),
+                logical((short)LOWORD(lp)), logical((short)HIWORD(lp)))) {
+            update_pressed = displayed_update_button;
+            SetCapture(w);
+            InvalidateRect(w, NULL, FALSE);
+            return 0;
+        }
+        break;
     case WM_LBUTTONUP:
         click(w, logical((short)LOWORD(lp)), logical((short)HIWORD(lp)));
+        if (GetCapture() == w) ReleaseCapture();
+        return 0;
+    case WM_CAPTURECHANGED:
+        if (update_pressed) {
+            update_pressed = UB_NONE;
+            InvalidateRect(w, NULL, FALSE);
+        }
         return 0;
     case WM_KEYDOWN:
         if (wp == VK_F5) {
@@ -582,6 +755,11 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         }
         if (wp == DOWNLOAD_TIMER) {
             poll_download(w);
+            return 0;
+        }
+        if (wp == UPDATE_TIMER) {
+            poll_system_update(w);
+            if (category != CAT_UPDATES && !stage_process) KillTimer(w, UPDATE_TIMER);
             return 0;
         }
         break;
@@ -618,14 +796,18 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             CloseHandle(download_process);
             KillTimer(w, DOWNLOAD_TIMER);
         }
+        KillTimer(w, UPDATE_TIMER);
+        if (stage_process) CloseHandle(stage_process);
         PostQuitMessage(0);
         return 0;
     }
     return DefWindowProcW(w, msg, wp, lp);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--stage-system-update"))
+        return update_control(NOVA_UPDATE_STAGE, NULL) ? 0 : 1;
     load_catalog();
     rebuild_rows();
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);

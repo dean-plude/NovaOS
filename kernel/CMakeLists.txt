@@ -437,6 +437,7 @@ add_custom_command(
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/welcome_view.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/welcome_view.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_store.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_update_device.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/store_view.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/store_view.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/store_chrome.inc"

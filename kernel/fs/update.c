@@ -21,6 +21,9 @@
 #include "../ke/printf.h"
 #include "../ke/scheduler.h"
 #include "../um/um.h"
+#include "../um/um_internal.h"
+#include "../nt/ntapi.h"
+#include "../../include/nova_update_device.h"
 #include "../hal/fwcfg.h"
 #include "../hal/acpi.h"
 #include "../hal/watchdog.h"
@@ -55,6 +58,7 @@ static char   g_notice[160];
 static volatile UpdateStatus g_st;
 static volatile bool g_busy;
 static bool   g_want_install;            /* the request: check, then install if newer */
+static bool   g_require_available;      /* the Windows frontend stages the checked version */
 
 /* What the last check found */
 typedef struct {
@@ -593,7 +597,13 @@ static void update_thread(void *arg)
         /* the check first unless it just found this (and from this channel) */
         char channel[512];
         UpdateGetChannel(channel, sizeof(channel));
-        if ((g_st.state != UPDATE_AVAILABLE || strcmp(channel, g_channel_used)) && !check()) goto done;
+        if (g_st.state != UPDATE_AVAILABLE || strcmp(channel, g_channel_used)) {
+            if (g_require_available) {
+                fail("The update channel changed. Check for updates again.");
+                goto done;
+            }
+            if (!check()) goto done;
+        }
         if (g_st.state == UPDATE_CURRENT) {
             fail("There is no newer NovaOS than %s.", NovaVersion());
             goto done;
@@ -606,29 +616,129 @@ done:
     g_busy = false;
 }
 
-static bool start(bool install_too)
+static bool start(bool install_too, bool require_available)
 {
     if (SetupIsLive()) {
         fail("NovaOS is running from its installation %s: install it first (a newer build is a new %s).",
              SetupMediaName(), SetupMediaName());
         return false;
     }
-    if (g_st.state == UPDATE_READY) return false;          /* (it waits for the restart) */
     if (__atomic_exchange_n(&g_busy, true, __ATOMIC_ACQ_REL)) return false;
-    if (!NetAvailable()) { g_busy = false; fail("There is no network connection."); return false; }
+    if (g_st.state == UPDATE_READY || (require_available && g_st.state != UPDATE_AVAILABLE)) {
+        g_busy = false;
+        return false;
+    }
+    if (!NetAvailable()) { fail("There is no network connection."); g_busy = false; return false; }
     g_want_install = install_too;
+    g_require_available = require_available;
     g_st.error[0] = '\0';
     g_st.step[0] = '\0';
     if (!sched_create_thread("update", update_thread, NULL, PRIO_SERVICE)) {
-        g_busy = false;
         fail("Could not start the updater.");
+        g_busy = false;
         return false;
     }
     return true;
 }
 
-bool UpdateCheck(void)   { return start(false); }
-bool UpdateInstall(void) { return start(true); }
+bool UpdateCheck(void)   { return start(false, false); }
+bool UpdateInstall(void) { return start(true, false); }
+
+static NT_DRIVER_OBJECT g_update_driver;
+static NtDriver g_update_transport = { .obj = &g_update_driver, .started = true };
+
+static void device_status(NovaUpdateStatus *out)
+{
+    _Static_assert((int)UPDATE_IDLE == NOVA_UPDATE_IDLE && (int)UPDATE_CHECKING == NOVA_UPDATE_CHECKING &&
+                   (int)UPDATE_CURRENT == NOVA_UPDATE_CURRENT && (int)UPDATE_AVAILABLE == NOVA_UPDATE_AVAILABLE &&
+                   (int)UPDATE_DOWNLOADING == NOVA_UPDATE_DOWNLOADING && (int)UPDATE_READY == NOVA_UPDATE_READY &&
+                   (int)UPDATE_FAILED == NOVA_UPDATE_FAILED, "updater state ABI");
+    UpdateStatus update;
+    UpdateGetStatus(&update);
+    *out = (NovaUpdateStatus){
+        .state = (uint32_t)update.state, .busy = update.busy, .size = update.size, .received = update.got,
+    };
+    strncpy(out->installed, NovaVersion(), sizeof(out->installed) - 1);
+    strncpy(out->version, update.version, sizeof(update.version) - 1);
+    strncpy(out->notes, update.notes, sizeof(out->notes) - 1);
+    strncpy(out->step, update.step, sizeof(out->step) - 1);
+    strncpy(out->error, update.error, sizeof(out->error) - 1);
+    strncpy(out->notice, UpdateBootNotice(), sizeof(out->notice) - 1);
+    UpdateGetChannel(out->channel, sizeof(out->channel));
+}
+
+static NT_STATUS update_device_control(NT_IRP *irp, const NT_IO_STACK_LOCATION *stack)
+{
+    UmProcess *caller = UmCurrent();
+    UINT32 session = um_session_rid();
+    if (!caller || !session || caller->session != session) return STATUS_ACCESS_DENIED;
+    if (stack->Parameters.DeviceIoControl.InputBufferLength) return STATUS_INVALID_PARAMETER;
+    UINT32 output_size = stack->Parameters.DeviceIoControl.OutputBufferLength;
+    switch (stack->Parameters.DeviceIoControl.IoControlCode) {
+    case NOVA_UPDATE_QUERY:
+        if (output_size != sizeof(NovaUpdateStatus) || !irp->AssociatedIrp.SystemBuffer)
+            return STATUS_INVALID_PARAMETER;
+        device_status(irp->AssociatedIrp.SystemBuffer);
+        irp->IoStatus.Information = sizeof(NovaUpdateStatus);
+        return STATUS_SUCCESS;
+    case NOVA_UPDATE_CHECK:
+        if (output_size) return STATUS_INVALID_PARAMETER;
+        UpdateCheck();               /* Busy and failure states are reported by Query. */
+        return STATUS_SUCCESS;
+    case NOVA_UPDATE_STAGE:
+        if (output_size) return STATUS_INVALID_PARAMETER;
+        if (!um_caller_is_admin()) return STATUS_ACCESS_DENIED;
+        return start(true, true) ? STATUS_SUCCESS : NT_STATUS_DEVICE_NOT_READY;
+    }
+    return STATUS_INVALID_DEVICE_REQUEST;
+}
+
+static NT_API NT_STATUS update_dispatch(NT_DEVICE_OBJECT *dev, NT_IRP *irp)
+{
+    (void)dev;
+    const NT_IO_STACK_LOCATION *stack = NtIrpCurrentStack(irp);
+    NT_STATUS status = STATUS_INVALID_DEVICE_REQUEST;
+    irp->IoStatus.Information = 0;
+    switch (stack->MajorFunction) {
+    case NT_IRP_MJ_CREATE:
+    case NT_IRP_MJ_CLEANUP:
+    case NT_IRP_MJ_CLOSE:
+        status = STATUS_SUCCESS;
+        break;
+    case NT_IRP_MJ_DEVICE_CONTROL:
+        status = update_device_control(irp, stack);
+        break;
+    }
+    irp->IoStatus.Status = status;
+    nt_IofCompleteRequest(irp, 0);
+    return status;
+}
+
+void UpdateDeviceInit(void)
+{
+    static NT_WCHAR device_name[] = u"\\Device\\NovaUpdate";
+    static NT_WCHAR link_name[] = u"\\DosDevices\\NovaUpdate";
+    NT_UNICODE_STRING device = { sizeof(device_name) - sizeof(NT_WCHAR), sizeof(device_name), device_name };
+    NT_UNICODE_STRING link = { sizeof(link_name) - sizeof(NT_WCHAR), sizeof(link_name), link_name };
+    g_update_driver.Type = 4;
+    g_update_driver.Size = sizeof(g_update_driver);
+    NT_DEVICE_OBJECT *endpoint;
+    if (!NT_SUCCESS(nt_IoCreateDevice(&g_update_driver, 0, &device, NT_FILE_DEVICE_UNKNOWN, 0, 0, &endpoint))) {
+        kprintf("[UPDATE] Could not register the Win32 device\n");
+        return;
+    }
+    if (!NT_SUCCESS(nt_IoCreateSymbolicLink(&link, &device))) {
+        nt_IoDeleteDevice(endpoint);
+        kprintf("[UPDATE] Could not publish the Win32 device name\n");
+        return;
+    }
+    NtIoAddDriver(&g_update_transport);
+    g_update_driver.MajorFunction[NT_IRP_MJ_CREATE] = update_dispatch;
+    g_update_driver.MajorFunction[NT_IRP_MJ_CLEANUP] = update_dispatch;
+    g_update_driver.MajorFunction[NT_IRP_MJ_CLOSE] = update_dispatch;
+    g_update_driver.MajorFunction[NT_IRP_MJ_DEVICE_CONTROL] = update_dispatch;
+    endpoint->Flags &= ~NT_DO_DEVICE_INITIALIZING;
+}
 
 /* ---------------------------------------------------------------------------
  * At boot

@@ -198,6 +198,7 @@ set(KERNEL_C_SOURCES
     net/wfp.c
     net/firewall.c
     um/um.c
+    um/um_wm.c
     um/um_console.c
     um/um_syscall.c
     um/um_thread.c
@@ -393,6 +394,7 @@ add_custom_command(
             "${CMAKE_CURRENT_BINARY_DIR}/userland" "${USERLAND_C}"
             "${CMAKE_CURRENT_SOURCE_DIR}/ke/syscall.h"
     DEPENDS ${USERLAND_DEPS}
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../tools/build_userland.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/../tools/build_netsurf.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/../tools/bundle_firefox.py"
@@ -404,6 +406,7 @@ list(APPEND KERNEL_C_SOURCES "${USERLAND_C}")
 add_library(kernel_objects OBJECT ${KERNEL_C_SOURCES})
 target_compile_options(kernel_objects PRIVATE ${KERNEL_CFLAGS})
 target_compile_definitions(kernel_objects PRIVATE
+    $<$<BOOL:${NOVA_WM_ROLE_TEST}>:NOVA_WM_ROLE_TEST>
     "MBEDTLS_CONFIG_FILE=\"mbedtls_nova_config.h\"")
 target_include_directories(kernel_objects PRIVATE ${KERNEL_INCLUDE_DIRS})
 

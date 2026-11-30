@@ -2267,6 +2267,7 @@ void DesktopRun(void *arg)
         DesktopLockAlone();
         LogonPoll();
         ConsentPoll();                          /* (a program asking to run as administrator) */
+        UmWmRolePoll(!SetupIsLive() && !RecoverySafeMode() && !LogonActive() && !ConsentActive());
         if (services && LogonTakeFirstSignIn()) {
             signed_in = true;
             RamNode *svc = RamfsResolve(NULL, "\\Windows\\System32\\services.exe");

@@ -124,6 +124,7 @@ typedef struct {
 int  UmThreadList(UINT32 pid, UmThreadInfo *out, int max);
 /* taskkill: false if no running process has @pid. */
 bool UmKillPid(UINT32 pid);
+void UmWmRolePoll(bool available);     /* desktop lock held */
 /* Fast user switching: a process runs in the sign-in of the account it
  * started under (its creator's, or the screen's when the desktop starts
  * it; services in none).  The caller's (the screen's for a kernel thread),

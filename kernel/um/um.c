@@ -3457,6 +3457,7 @@ struct UmSpawnJob {
     bool       done, abandoned, detached;
     bool       service;                     /* in no account's sign-in (services.exe) */
     bool       elevate;                     /* as administrator after UAC's prompt (sudo) */
+    UINT32     wm_session;                  /* kernel-issued desktop job, or zero */
 };
 
 static void spawn_free(UmSpawnJob *j)
@@ -3477,7 +3478,19 @@ static void spawn_run(UmSpawnJob *j, bool yield)
                                   j->service ? UM_ELEVATE_SILENT : j->elevate ? UM_ELEVATE_ASK : UM_ELEVATE_MANIFEST,
                                   j->err, sizeof(j->err));
     if (p && j->service) p->session = 0;
+    if (p && j->wm_session) {
+        if (p->wow || p->session != j->wm_session || !UmWmRoleCanLaunch(j->wm_session)) {
+            destroy(p);
+            p = NULL;
+            ksnprintf(j->err, sizeof(j->err), "desktop session changed during launch");
+        } else {
+            p->wm_role = true;
+        }
+    }
     if (p) p = um_spawn_finish(p, j->exe, j->cmdline, NULL, j->err, sizeof(j->err));
+    /* The first thread may have been scheduled. Its control syscall takes
+     * the desktop lock before observing the published process. */
+    if (j->wm_session) UmWmRoleLaunchFinished(p);
     j->proc = p;
     j->done = true;
 }
@@ -3499,7 +3512,7 @@ static void spawn_thread(void *arg)
 }
 
 static UmSpawnJob *spawn_start(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con, bool detached, bool service,
-                               bool elevate)
+                               bool elevate, UINT32 wm_session)
 {
     UmSpawnJob *j = kzalloc(sizeof(*j));
     if (!j) return NULL;
@@ -3513,6 +3526,7 @@ static UmSpawnJob *spawn_start(RamNode *exe, const char *cmdline, RamNode *cwd, 
     j->con = um_console_ref(con);
     j->detached = detached;
     j->service = service;
+    j->wm_session = wm_session;
     j->elevate = elevate;
     RamfsPin(exe);
     RamfsRef(j->cwd);
@@ -3536,27 +3550,49 @@ bool UmIsGuiProgram(RamNode *exe)
 
 UmSpawnJob *UmSpawnStart(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con)
 {
-    return spawn_start(exe, cmdline, cwd, con, false, false, false);
+    return spawn_start(exe, cmdline, cwd, con, false, false, false, 0);
 }
 
 UmSpawnJob *UmSpawnStartElevated(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con)
 {
-    return spawn_start(exe, cmdline, cwd, con, false, false, true);
+    return spawn_start(exe, cmdline, cwd, con, false, false, true, 0);
 }
 
 bool UmSpawnDetached(RamNode *exe, const char *cmdline, RamNode *cwd)
 {
-    return spawn_start(exe, cmdline, cwd, NULL, true, false, false) != NULL;
+    return spawn_start(exe, cmdline, cwd, NULL, true, false, false, 0) != NULL;
 }
 
 bool UmSpawnDetachedElevated(RamNode *exe, const char *cmdline, RamNode *cwd)
 {
-    return spawn_start(exe, cmdline, cwd, NULL, true, false, true) != NULL;
+    return spawn_start(exe, cmdline, cwd, NULL, true, false, true, 0) != NULL;
 }
 
 bool UmSpawnService(RamNode *exe, const char *cmdline, RamNode *cwd)
 {
-    return spawn_start(exe, cmdline, cwd, NULL, true, true, false) != NULL;
+    return spawn_start(exe, cmdline, cwd, NULL, true, true, false, 0) != NULL;
+}
+
+/* Load the PE from the packaged system path and check its contents
+ * against the image embedded at build time. spawn_start pins the same node
+ * while still under the FS lock, so it cannot change before loading. */
+bool UmSpawnWmRole(UINT32 session)
+{
+    static const char path[] = "\\Windows\\System32\\nova-wm.exe";
+    const UserlandFile *image = NULL;
+    for (int i = 0; i < g_userland_file_count; i++) {
+        if (!strcmp(g_userland_files[i].path, path)) {
+            image = &g_userland_files[i];
+            break;
+        }
+    }
+    FsLock();
+    RamNode *exe = image && !image->zsize ? RamfsResolve(NULL, path) : NULL;
+    bool ok = exe && !exe->dir && exe->size == image->size &&
+              RamfsLoad(exe) && exe->data && !memcmp(exe->data, image->data, image->size);
+    if (ok) ok = spawn_start(exe, "nova-wm.exe", exe->parent, NULL, true, false, false, session) != NULL;
+    FsUnlock();
+    return ok;
 }
 
 bool UmSpawnPoll(UmSpawnJob *j, UmProcess **proc, char *err, int err_cap)
@@ -3667,6 +3703,7 @@ void UmPoll(void)
         if (!p->exited || left) continue;
         if (!p->reclaimed) {
             FsLock();                           /* (its images and files) */
+            UmWmRoleProcessGone(p);
             um_gui_process_gone(p);
             um_registry_process_gone(p);
             WfpProcessGone(p->pid);           /* its filtering-engine sessions (dynamic filters) */

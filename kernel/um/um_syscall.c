@@ -158,6 +158,7 @@ static void um_lock_free_init(void)
         SYSCALL_NtNovaGuiSetText, SYSCALL_NtNovaGuiShow, SYSCALL_NtNovaGuiDestroy,
         SYSCALL_NtNovaGuiSetTimer, SYSCALL_NtNovaGuiKillTimer, SYSCALL_NtNovaGuiMessageBox,
         SYSCALL_NtNovaGuiScreenSize, SYSCALL_NtNovaGuiPostMessage, SYSCALL_NtNovaGuiCtl,
+        SYSCALL_NtNovaWmCtl,
         SYSCALL_NtCreateFile, SYSCALL_NtOpenFile, SYSCALL_NtReadFile, SYSCALL_NtWriteFile,
         SYSCALL_NtQueryInformationFile, SYSCALL_NtSetInformationFile,
         SYSCALL_NtQueryAttributesFile, SYSCALL_NtQueryDirectoryFile,
@@ -3552,6 +3553,7 @@ void um_syscall_init(void)
     g_tsc0 = rdtsc();
     RamfsSetClock(um_now_100ns);
     um_lock_free_init();
+    UmWmRoleInstall();
 
     um_install(SYSCALL_NtCreateFile,               sys_create_file);
     um_install(SYSCALL_NtOpenFile,                 sys_open_file);

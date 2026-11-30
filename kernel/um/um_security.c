@@ -422,13 +422,15 @@ UINT32 um_integrity_gate(UmObject *o, UINT32 want, bool *limited, UINT32 *grante
     ob_unlock(s);
     UINT32 target = t ? um_token_integrity(t) : 0x2000, mine = caller_integrity();
     if (t) um_ob_unref(t);
-    if (mine >= target) return ST_SUCCESS;
+    bool protected_wm = p->wm_role && UmCurrent() && UmCurrent() != p;
+    if (!protected_wm && mine >= target) return ST_SUCCESS;
     /* SYNCHRONIZE and PROCESS_QUERY_LIMITED_INFORMATION (a thread's
      * THREAD_QUERY_LIMITED_INFORMATION): GENERIC_EXECUTE's, all that
      * NO_READ_UP and NO_WRITE_UP leave */
     UINT32 allowed = 0x00100000u | (o->type == UO_PROCESS ? 0x1000u : 0x0800u);
     UINT32 m = want & 0x00FFFFFFu & ~allowed;
     if ((want & 0xD0000000u) || m) {                       /* GENERIC_READ, _WRITE, _ALL, or a right beyond them */
+        if (protected_wm) return ST_ACCESS_DENIED;
         kprintf("[SEC] Integrity: %s (level %X) may not open %s %u (level %X) for %X\n",
                 UmCurrent() ? UmCurrent()->name : "kernel", mine, o->type == UO_PROCESS ? "process" : "a thread of",
                 p->pid, target, want);

@@ -24,6 +24,7 @@
 #include "dock_view.h"
 #include "menu_view.h"
 #include "shell_style.h"
+#include "switcher_view.h"
 #include "logon.h"
 #include "consent.h"
 #include "wallpaper.h"
@@ -1325,32 +1326,47 @@ static void switch_end(bool commit)
     WmInvalidate();
 }
 
-static void draw_switcher(void)
+_Static_assert(WM_MAX_WINDOWS <= NOVA_WM_SWITCHER_MAX_CARDS, "Switcher snapshot capacity");
+
+static void describe_switcher(NovaWmSwitcherPaint *out)
 {
-    if (!g_switch.on) return;
-    int n = g_switch.n, cw = 168, ch = 132, gap = 12;
-    int per_row = (GdiScreenW() - 80) / (cw + gap);
-    if (per_row < 1) per_row = 1;
-    int cols = n < per_row ? n : per_row, rows = (n + per_row - 1) / per_row;
-    int pw = cols * (cw + gap) + gap + 16, ph = rows * (ch + gap) + gap + 16;
-    int px = (GdiScreenW() - pw) / 2, py = (GdiScreenH() - ph) / 2 - 40;
-    GdiDropShadow(RECT(px, py + 4, pw, ph), 12, 20, 90);
-    GdiRoundRect(RECT(px, py, pw, ph), 12, GDI_C(0x20, 0x20, 0x20), POP_LINE);
-    for (int i = 0; i < n; i++) {
+    memset(out, 0, sizeof(*out));
+    out->screen_width = GdiScreenW();
+    out->screen_height = GdiScreenH();
+    out->count = (uint32_t)g_switch.n;
+    out->selected = (uint32_t)g_switch.sel;
+    for (int i = 0; i < g_switch.n; i++) {
         WND *w = WmWindowById(g_switch.ids[i]);
         if (!w) continue;
-        int x = px + 8 + gap + (i % per_row) * (cw + gap), y = py + 8 + gap + (i / per_row) * (ch + gap);
-        GdiRect card = RECT(x, y, cw, ch);
-        GdiRoundRect(card, 8, i == g_switch.sel ? GDI_C(0x3A, 0x3A, 0x3A) : GDI_C(0x2B, 0x2B, 0x2B),
-                     i == g_switch.sel ? GDI_C(0x60, 0xB8, 0xF8) : POP_LINE);
-        if (i == g_switch.sel)
-            GdiRoundRect(RECT(x - 2, y - 2, cw + 4, ch + 4), 10, GDI_TRANSPARENT, GDI_C(0x60, 0xB8, 0xF8));
-        AppDrawWindowIcon(w, x + (cw - 48) / 2, y + 22, 48);
-        char t[64];
-        fit_text(w->title, cw - 16, t, sizeof(t), false);
-        GdiTextCenter(x, y + 84, cw, t, POP_TEXT);
-        if (w->minimized) GdiTextCenter(x, y + 104, cw, "Minimized", POP_TEXT2);
+        NovaWmSwitcherCard *card = &out->cards[i];
+        card->window_id = (uint32_t)w->id;
+        if (w->minimized) card->flags = NOVA_WM_SWITCHER_MINIMIZED;
+        fit_text(w->title, SWITCHER_CARD_WIDTH - 16, card->title, sizeof(card->title), false);
     }
+}
+
+bool DesktopDescribeSwitcherPaint(NovaWmSwitcherPaint *out)
+{
+    if (!g_ready || !g_switch.on || GdiMonitorCount() != 1 || LogonActive() || ConsentActive())
+        return false;
+    describe_switcher(out);
+    return true;
+}
+
+static void draw_switcher_icon(void *context, uint32_t window_id, GdiRect icon)
+{
+    (void)context;
+    const WND *w = WmWindowById((int)window_id);
+    if (w) AppDrawWindowIcon(w, icon.x, icon.y, icon.w);
+}
+
+static void draw_switcher(void)
+{
+    /* This scratch snapshot is only used while painting under the desktop lock. */
+    static NovaWmSwitcherPaint snapshot;
+    if (!g_switch.on) return;
+    describe_switcher(&snapshot);
+    SwitcherPaint(&snapshot, draw_switcher_icon, NULL);
 }
 
 /* -----------------------------------------------------------------------

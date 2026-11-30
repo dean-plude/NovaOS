@@ -21,6 +21,7 @@
 #include "../include/types.h"
 #include "../gdi/gdi.h"
 #include "../../include/nova_wm_tray.h"
+#include "../../include/nova_wm_switcher.h"
 
 /* Initialize the shell and register its layers with the window manager.
  * Must be called after WmInitialize() and GdiInitialize(). */
@@ -89,6 +90,11 @@ bool DesktopDescribeTrayPaint(NovaWmTrayPaint *out);
 /* The ordinary overlay, with tray hit regions registered in legacy order.
  * Only for a validated frame that already painted the same tray snapshot. */
 void DesktopOverlayWithReplayedTray(void);
+
+/* Capture the visible ordinary Alt+Tab overlay under the desktop lock and
+ * the primary target's logical DPI. Replay after the other shell overlays.
+ * On failure, the output is untouched. */
+bool DesktopDescribeSwitcherPaint(NovaWmSwitcherPaint *out);
 
 /* Wallpaper / colour themes (Settings > Personalization) */
 int         DesktopThemeCount(void);

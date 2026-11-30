@@ -224,6 +224,45 @@ _Static_assert(sizeof(NovaWmSettingsAppsRow) == 204, "WM Apps row ABI");
 _Static_assert(offsetof(NovaWmSettingsAppsPaint, apps) == 776, "WM Settings Apps layout");
 _Static_assert(sizeof(NovaWmSettingsAppsPaint) == 7480, "WM Settings Apps ABI");
 
+#define NOVA_WM_SETTINGS_WIFI_MAX_ROWS 6
+
+enum {
+    NOVA_WM_WIFI_HAVE = 1,
+    NOVA_WM_WIFI_CONNECTED = 2,
+    NOVA_WM_WIFI_SCANNED = 4,
+    NOVA_WM_WIFI_USER_FOCUS = 8,
+    NOVA_WM_WIFI_CERTIFICATE = 16,
+    NOVA_WM_WIFI_ROW_SECURE = 1,
+    NOVA_WM_WIFI_ROW_ENTERPRISE = 2,
+    NOVA_WM_WIFI_ROW_CONNECTED = 4,
+};
+
+typedef struct {
+    uint32_t flags, quality;
+    char name[40], detail[128];
+} NovaWmSettingsWifiRow;
+
+typedef struct {
+    uint32_t flags, count, masked_length;
+    int32_t selected;
+    char adapter[128], state[96], user[64], more[32], note[160];
+    NovaWmSettingsWifiRow rows[NOVA_WM_SETTINGS_WIFI_MAX_ROWS];
+} NovaWmSettingsWifiInfo;
+
+typedef struct {
+    uint64_t generation;
+    int32_t width, height;
+    uint32_t scale;
+    int32_t content_pos;
+    NovaWmScrollPaint content_bar;
+    NovaWmSettingsNavigation navigation;
+    NovaWmSettingsWifiInfo wifi;
+} NovaWmSettingsWifiPaint;
+
+_Static_assert(sizeof(NovaWmSettingsWifiRow) == 176, "WM Wi-Fi row ABI");
+_Static_assert(offsetof(NovaWmSettingsWifiPaint, wifi) == 776, "WM Settings Wi-Fi layout");
+_Static_assert(sizeof(NovaWmSettingsWifiPaint) == 2328, "WM Settings Wi-Fi ABI");
+
 _Static_assert(sizeof(NovaWmSettingsNavRow) == 40, "WM Settings nav row ABI");
 _Static_assert(sizeof(NovaWmSettingsNavigation) == 716, "WM Settings navigation ABI");
 _Static_assert(offsetof(NovaWmSettingsSystemPaint, navigation) == 60, "WM Settings navigation layout");

@@ -567,12 +567,6 @@ static int page_network(Settings *st, int x, int y, int w)
  * with the certificate in the personal store), then Connect (or Enter).  Scans and connections run in the background
  * through NovaOS's WDI upper edge (kernel/nt/wdi.c), as netsh wlan's do.
  * Layout shared by set_paint + set_mouse. */
-#define WIFI_ROW_H   56
-#define WIFI_SHOWN   6
-#define WIFI_FORM_H  52              /* (below the chosen row: the passphrase and Connect) */
-#define WIFI_FIELD_H 40              /* (an Enterprise network's user name box, above its password) */
-static GdiRect r_wifi_refresh(int x, int y, int w)    { return RECT(x + w - 16 - 96, y + 20, 96, 32); }
-static GdiRect r_wifi_disconnect(int x, int y, int w) { return RECT(x + w - 16 - 96 - 12 - 120, y + 20, 120, 32); }
 static bool wifi_secured(const WlanBss *b) { return b->privacy || b->rsn_len; }
 /* WPA2- or WPA3-Enterprise only (802.1X, AKM 1 or 5, without PSK or SAE): a user name
  * and password (PEAP), or neither when a certificate is in the personal
@@ -585,24 +579,9 @@ static bool wifi_sel_enterprise(const Settings *st)
 {
     return st->wifi_sel >= 0 && st->wifi_sel < st->wifi_n && wifi_enterprise(&st->wifi_bss[st->wifi_sel]);
 }
-static int wifi_form_h(const Settings *st) { return WIFI_FORM_H + (wifi_sel_enterprise(st) ? WIFI_FIELD_H : 0); }
 static int wifi_row_y(const Settings *st, int y, int i)
 {
-    return y + 88 + i * WIFI_ROW_H + (st->wifi_sel >= 0 && i > st->wifi_sel ? wifi_form_h(st) : 0);
-}
-static GdiRect r_wifi_user(const Settings *st, int x, int y, int w)
-{
-    return RECT(x + 16, wifi_row_y(st, y, st->wifi_sel) + WIFI_ROW_H - 4, w - 32 - 112, 32);
-}
-static GdiRect r_wifi_key(const Settings *st, int x, int y, int w)
-{
-    return RECT(x + 16, wifi_row_y(st, y, st->wifi_sel) + WIFI_ROW_H - 4 + (wifi_sel_enterprise(st) ? WIFI_FIELD_H : 0),
-                w - 32 - 112, 32);
-}
-static GdiRect r_wifi_connect(const Settings *st, int x, int y, int w)
-{
-    GdiRect k = r_wifi_key(st, x, y, w);
-    return RECT(x + w - 16 - 100, k.y, 100, 32);
+    return SettingsWifiRowY(y, i, st->wifi_sel, wifi_sel_enterprise(st));
 }
 
 static void wifi_scan(Settings *st)
@@ -706,94 +685,62 @@ static bool wifi_poll(Settings *st)
     return false;
 }
 
-/* Four signal bars, @q (0-100) of them lit */
-static void wifi_bars(int x, int y, UINT32 q)
+static void describe_wifi(const Settings *st, bool have, const WlanInfo *info, NovaWmSettingsWifiInfo *out)
 {
-    for (int i = 0; i < 4; i++) {
-        int h = 5 + i * 4;
-        bool on = q > (UINT32)(i * 25);
-        GdiFillRect(RECT(x + i * 6, y + 18 - h, 4, h), on ? UI_TEXT : UI_LINE);
+    memset(out, 0, sizeof(*out));
+    out->selected = -1;
+    strcpy(out->adapter, have && info->description[0] ? info->description : "Wi-Fi");
+    if (!have) {
+        strcpy(out->state, "No Wi-Fi adapter found");
+        return;
     }
+    out->flags = NOVA_WM_WIFI_HAVE;
+    if (info->connected) out->flags |= NOVA_WM_WIFI_CONNECTED;
+    if (st->wifi_scanned) out->flags |= NOVA_WM_WIFI_SCANNED;
+    if (st->wifi_job == 2) ksnprintf(out->state, sizeof(out->state), "Connecting to %s...", st->wifi_ssid);
+    else if (st->wifi_job == 3) strcpy(out->state, "Disconnecting...");
+    else if (info->connected)
+        ksnprintf(out->state, sizeof(out->state), "Connected to %s (%s)", info->bss.ssid, info->bss.auth);
+    else if (st->wifi_job == 1) strcpy(out->state, "Looking for networks...");
+    else strcpy(out->state, "Not connected");
+
+    out->count = (unsigned)(st->wifi_n < NOVA_WM_SETTINGS_WIFI_MAX_ROWS ? st->wifi_n : NOVA_WM_SETTINGS_WIFI_MAX_ROWS);
+    if (st->wifi_sel >= 0 && st->wifi_sel < (int)out->count) out->selected = st->wifi_sel;
+    for (unsigned i = 0; i < out->count; ++i) {
+        const WlanBss *b = &st->wifi_bss[i];
+        NovaWmSettingsWifiRow *r = &out->rows[i];
+        bool here = info->connected && !strcmp(info->bss.ssid, b->ssid);
+        bool secure = wifi_secured(b), enterprise = wifi_enterprise(b);
+        r->quality = b->quality;
+        if (here) r->flags |= NOVA_WM_WIFI_ROW_CONNECTED;
+        if (secure) r->flags |= NOVA_WM_WIFI_ROW_SECURE;
+        if ((int)i == out->selected && enterprise) r->flags |= NOVA_WM_WIFI_ROW_ENTERPRISE;
+        strcpy(r->name, b->ssid[0] ? b->ssid : "(hidden network)");
+        ksnprintf(r->detail, sizeof(r->detail), "%s%s  -  Signal %u%%  -  %s GHz, channel %u",
+                  here ? "Connected  -  " : "", secure ? b->auth : "Open", b->quality,
+                  b->band == 1 ? "2.4" : b->band == 2 ? "5" : "6", b->channel);
+        if ((int)i != out->selected || here) continue;
+        if (enterprise) {
+            strcpy(out->user, st->wifi_user);
+            if (st->wifi_field == 0) out->flags |= NOVA_WM_WIFI_USER_FOCUS;
+        }
+        if (secure) {
+            out->masked_length = (unsigned)strlen(st->wifi_key);
+            if (enterprise && !out->masked_length && NetPersonalCount()) out->flags |= NOVA_WM_WIFI_CERTIFICATE;
+        }
+    }
+    if (st->wifi_n > NOVA_WM_SETTINGS_WIFI_MAX_ROWS)
+        ksnprintf(out->more, sizeof(out->more), "and %d more", st->wifi_n - NOVA_WM_SETTINGS_WIFI_MAX_ROWS);
+    strcpy(out->note, st->wifi_note);
 }
 
 static int page_wifi(Settings *st, int x, int y, int w)
 {
     bool have = WlanCount() > 0;
     if (have) WlanPeekInfo(0, &st->wifi_info);
-    const WlanInfo info = st->wifi_info;
-    GdiRoundRect(RECT(x, y, w, 72), 8, UI_CARD, GDI_TRANSPARENT);
-    GdiTextBold(x + 16, y + 14, have && info.description[0] ? info.description : "Wi-Fi", UI_TEXT);
-    char state[96];
-    if (!have) strcpy(state, "No Wi-Fi adapter found");
-    else if (st->wifi_job == 2) ksnprintf(state, sizeof(state), "Connecting to %s...", st->wifi_ssid);
-    else if (st->wifi_job == 3) strcpy(state, "Disconnecting...");
-    else if (info.connected) ksnprintf(state, sizeof(state), "Connected to %s (%s)", info.bss.ssid, info.bss.auth);
-    else if (st->wifi_job == 1) strcpy(state, "Looking for networks...");
-    else strcpy(state, "Not connected");
-    GdiColor dot = !have ? GDI_C(0xD0, 0x40, 0x40) : info.connected ? GDI_C(0x2E, 0xB8, 0x5C) : GDI_C(0xE8, 0xA8, 0x20);
-    GdiRoundRect(RECT(x + 16, y + 44, 10, 10), 5, dot, GDI_TRANSPARENT);
-    GdiTextT(x + 34, y + 40, state, UI_TEXT2);
-    if (!have) {
-        GdiTextT(x, y + 88, "Wi-Fi needs a wireless adapter with a Windows driver (Device Manager lists the "
-                            "devices found).", UI_TEXT2);
-        return y + 88 + GDI_FONT_H;
-    }
-    UiButton(r_wifi_refresh(x, y, w), "Refresh", false);
-    if (info.connected) UiButton(r_wifi_disconnect(x, y, w), "Disconnect", false);
-    int n = st->wifi_n < WIFI_SHOWN ? st->wifi_n : WIFI_SHOWN;
-    if (!n) {
-        GdiTextT(x, y + 96, st->wifi_scanned ? "No networks in range." : "Looking for networks...", UI_TEXT2);
-        if (!st->wifi_note[0]) return y + 96 + GDI_FONT_H;
-    }
-    for (int i = 0; i < n; i++) {
-        const WlanBss *b = &st->wifi_bss[i];
-        int ry = wifi_row_y(st, y, i);
-        bool sel = i == st->wifi_sel, here = info.connected && !strcmp(info.bss.ssid, b->ssid);
-        GdiRoundRect(RECT(x, ry, w, WIFI_ROW_H - 8 + (sel ? wifi_form_h(st) : 0)), 8, sel ? UI_HOVER : UI_CARD, GDI_TRANSPARENT);
-        wifi_bars(x + 16, ry + 12, b->quality);
-        GdiTextBold(x + 52, ry + 6, b->ssid[0] ? b->ssid : "(hidden network)", UI_TEXT);
-        char line[128];
-        ksnprintf(line, sizeof(line), "%s%s  -  Signal %u%%  -  %s GHz, channel %u", here ? "Connected  -  " : "",
-                  wifi_secured(b) ? b->auth : "Open", b->quality,
-                  b->band == 1 ? "2.4" : b->band == 2 ? "5" : "6", b->channel);
-        GdiTextT(x + 52, ry + 26, line, UI_TEXT2);
-        if (!sel || here) continue;
-        bool ent = wifi_enterprise(b);
-        if (ent) {                                  /* (the user name box, above the password) */
-            GdiRect u = r_wifi_user(st, x, y, w);
-            GdiRoundRect(u, 6, UI_BG, GDI_TRANSPARENT);
-            GdiRoundBorderAlpha(u, 6, UI_ACCENT, st->wifi_field == 0 ? 200 : 80);
-            if (st->wifi_user[0]) GdiTextT(u.x + 10, u.y + (u.h - GDI_FONT_H) / 2, st->wifi_user, UI_TEXT);
-            else GdiTextT(u.x + 10, u.y + (u.h - GDI_FONT_H) / 2, "User name", UI_TEXT2);
-            if (st->wifi_field == 0)
-                GdiFillRect(RECT(u.x + 10 + GdiTextW(st->wifi_user) + 1, u.y + 7, 2, u.h - 14), UI_ACCENT);
-        }
-        if (wifi_secured(b)) {
-            GdiRect k = r_wifi_key(st, x, y, w);
-            bool focus = !ent || st->wifi_field == 1;
-            GdiRoundRect(k, 6, UI_BG, GDI_TRANSPARENT);
-            GdiRoundBorderAlpha(k, 6, UI_ACCENT, focus ? 200 : 80);
-            char dots[64];
-            size_t kl = strlen(st->wifi_key);
-            for (size_t c = 0; c < kl; c++) dots[c] = '*';
-            dots[kl] = '\0';
-            if (kl) GdiTextT(k.x + 10, k.y + (k.h - GDI_FONT_H) / 2, dots, UI_TEXT);
-            else GdiTextT(k.x + 10, k.y + (k.h - GDI_FONT_H) / 2,
-                          !ent ? "Network security key" : NetPersonalCount() ? "Password (none: sign in with your certificate)"
-                                                                         : "Password", UI_TEXT2);
-            if (focus) GdiFillRect(RECT(k.x + 10 + GdiTextW(dots) + 1, k.y + 7, 2, k.h - 14), UI_ACCENT);
-        }
-        UiButton(r_wifi_connect(st, x, y, w), "Connect", true);
-    }
-    int ny = n ? wifi_row_y(st, y, n) + 4 : y + 96 + 24;
-    if (st->wifi_n > WIFI_SHOWN) {
-        char more[64];
-        ksnprintf(more, sizeof(more), "and %d more", st->wifi_n - WIFI_SHOWN);
-        GdiTextT(x + 16, ny, more, UI_TEXT2);
-        ny += 24;
-    }
-    if (st->wifi_note[0]) { GdiTextT(x, ny, st->wifi_note, GDI_C(0xE0, 0x60, 0x60)); ny += 24; }
-    return ny;
+    NovaWmSettingsWifiInfo wifi;
+    describe_wifi(st, have, &st->wifi_info, &wifi);
+    return SettingsPaintWifi(&wifi, x, y, w);
 }
 
 static void wifi_choose(Settings *st, int i)
@@ -810,15 +757,19 @@ static void wifi_choose(Settings *st, int i)
 static void wifi_mouse(Settings *st, int x, int y, int w, int mx, int my)
 {
     if (!WlanCount()) return;
-    if (UiHit(r_wifi_refresh(x, y, w), mx, my)) { wifi_scan(st); return; }
+    if (UiHit(SettingsWifiRefresh(x, y, w), mx, my)) { wifi_scan(st); return; }
     bool connected = st->wifi_info.connected;
-    if (connected && UiHit(r_wifi_disconnect(x, y, w), mx, my)) { wifi_disconnect(st); return; }
-    if (st->wifi_sel >= 0 && UiHit(r_wifi_connect(st, x, y, w), mx, my)) { wifi_connect(st); return; }
-    if (st->wifi_sel >= 0 && UiHit(r_wifi_key(st, x, y, w), mx, my)) { st->wifi_field = 1; return; }
-    if (wifi_sel_enterprise(st) && UiHit(r_wifi_user(st, x, y, w), mx, my)) { st->wifi_field = 0; return; }
-    int n = st->wifi_n < WIFI_SHOWN ? st->wifi_n : WIFI_SHOWN;
+    if (connected && UiHit(SettingsWifiDisconnect(x, y, w), mx, my)) { wifi_disconnect(st); return; }
+    if (st->wifi_sel >= 0) {
+        int row_y = wifi_row_y(st, y, st->wifi_sel);
+        bool enterprise = wifi_sel_enterprise(st);
+        if (UiHit(SettingsWifiConnect(x, row_y, w, enterprise), mx, my)) { wifi_connect(st); return; }
+        if (UiHit(SettingsWifiKey(x, row_y, w, enterprise), mx, my)) { st->wifi_field = 1; return; }
+        if (enterprise && UiHit(SettingsWifiUser(x, row_y, w), mx, my)) { st->wifi_field = 0; return; }
+    }
+    int n = st->wifi_n < NOVA_WM_SETTINGS_WIFI_MAX_ROWS ? st->wifi_n : NOVA_WM_SETTINGS_WIFI_MAX_ROWS;
     for (int i = 0; i < n; i++)
-        if (UiHit(RECT(x, wifi_row_y(st, y, i), w, WIFI_ROW_H - 8), mx, my)) { wifi_choose(st, i == st->wifi_sel ? -1 : i); return; }
+        if (UiHit(RECT(x, wifi_row_y(st, y, i), w, SETTINGS_WIFI_ROW_H - 8), mx, my)) { wifi_choose(st, i == st->wifi_sel ? -1 : i); return; }
 }
 
 /* Up and Down choose a network, typing goes to its passphrase (on an
@@ -827,7 +778,7 @@ static void wifi_mouse(Settings *st, int x, int y, int w, int mx, int my)
  * pages again); false: not the page's key */
 static bool wifi_key(Settings *st, const KeyEvent *k)
 {
-    int n = st->wifi_n < WIFI_SHOWN ? st->wifi_n : WIFI_SHOWN;
+    int n = st->wifi_n < NOVA_WM_SETTINGS_WIFI_MAX_ROWS ? st->wifi_n : NOVA_WM_SETTINGS_WIFI_MAX_ROWS;
     if (k->extended && k->scancode == KEY_DOWN && n) { wifi_choose(st, st->wifi_sel + 1 < n ? st->wifi_sel + 1 : n - 1); return true; }
     if (k->extended && k->scancode == KEY_UP && st->wifi_sel >= 0) { wifi_choose(st, st->wifi_sel > 0 ? st->wifi_sel - 1 : 0); return true; }
     if (k->scancode == 0x3F && !k->extended) { wifi_scan(st); return true; }   /* (F5) */
@@ -2633,6 +2584,53 @@ bool SettingsCommitFirewallPaint(WND *w, const NovaWmSettingsFirewallPaint *p, c
     describe_navigation(st, c, &f, &st->nb, NULL);
     int pos = describe_page_scroll(&st->sb, c, &f, SettingsFirewallBodyHeight(&p->firewall), NULL);
     FirewallPageCommit(p->firewall.count, ids);
+    if (st->sb.pos != pos) WmInvalidate();
+    return true;
+}
+
+static bool wifi_paint_allowed(const WND *w, GdiRect client)
+{
+    if (!SettingsIsWindow(w) || w->popup || w->owner || w->disabled || !SettingsClientPaintFits(client))
+        return false;
+    const Settings *st = w->user;
+    return st->page == SETTINGS_WIFI && !st->check;
+}
+
+bool SettingsDescribeWifiPaint(const WND *w, uint64_t generation, uint32_t scale,
+                               NovaWmSettingsWifiPaint *out)
+{
+    if (!w || !generation || !out || (scale != 1 && scale != 2) || scale != (uint32_t)GdiScale())
+        return false;
+    GdiRect c = WmClientRect(w);
+    if (!wifi_paint_allowed(w, c)) return false;
+    const Settings *st = w->user;
+    SettingsFrame f = SettingsFrameOf(c);
+    UiScroll nav = st->nb, content = st->sb;
+
+    memset(out, 0, sizeof(*out));
+    out->generation = generation;
+    out->width = c.w;
+    out->height = c.h;
+    out->scale = scale;
+    WlanInfo info = st->wifi_info;
+    bool have = WlanCount() > 0;
+    if (have) WlanPeekInfo(0, &info);
+    describe_wifi(st, have, &info, &out->wifi);
+    describe_navigation(st, c, &f, &nav, &out->navigation);
+    out->content_pos = describe_page_scroll(&content, c, &f, SettingsWifiBodyHeight(&out->wifi), &out->content_bar);
+    return true;
+}
+
+bool SettingsCommitWifiPaint(WND *w, const NovaWmSettingsWifiPaint *p)
+{
+    if (!w || !p) return false;
+    GdiRect c = WmClientRect(w);
+    if (!wifi_paint_allowed(w, c)) return false;
+    Settings *st = w->user;
+    SettingsFrame f = SettingsFrameOf(c);
+    if (p->wifi.flags & NOVA_WM_WIFI_HAVE) WlanPeekInfo(0, &st->wifi_info);
+    describe_navigation(st, c, &f, &st->nb, NULL);
+    int pos = describe_page_scroll(&st->sb, c, &f, SettingsWifiBodyHeight(&p->wifi), NULL);
     if (st->sb.pos != pos) WmInvalidate();
     return true;
 }

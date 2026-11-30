@@ -74,3 +74,7 @@ bool SettingsDescribeFirewallPaint(const struct WND *window, uint64_t generation
                                     NovaWmSettingsFirewallPaint *out, SettingsFirewallIds ids);
 bool SettingsCommitFirewallPaint(struct WND *window, const NovaWmSettingsFirewallPaint *snapshot,
                                   const SettingsFirewallIds ids);
+
+bool SettingsDescribeWifiPaint(const struct WND *window, uint64_t generation, uint32_t scale,
+                               NovaWmSettingsWifiPaint *out);
+bool SettingsCommitWifiPaint(struct WND *window, const NovaWmSettingsWifiPaint *paint);

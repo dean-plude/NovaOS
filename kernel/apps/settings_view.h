@@ -198,3 +198,18 @@ GdiRect SettingsFirewallRestore(int x, int y, int w);
 int SettingsFirewallBodyHeight(const NovaWmSettingsFirewallInfo *firewall);
 int SettingsPaintFirewall(const NovaWmSettingsFirewallInfo *firewall, int x, int y, int w);
 bool SettingsPaintFirewallSnapshot(const NovaWmSettingsFirewallPaint *snapshot, uint64_t generation, GdiRect client);
+
+enum {
+    SETTINGS_WIFI_ROW_H = 56,
+    SETTINGS_WIFI_FORM_H = 52,
+    SETTINGS_WIFI_FIELD_H = 40,
+};
+GdiRect SettingsWifiRefresh(int x, int y, int w);
+GdiRect SettingsWifiDisconnect(int x, int y, int w);
+int SettingsWifiRowY(int y, int row, int selected, bool enterprise);
+GdiRect SettingsWifiUser(int x, int row_y, int w);
+GdiRect SettingsWifiKey(int x, int row_y, int w, bool enterprise);
+GdiRect SettingsWifiConnect(int x, int row_y, int w, bool enterprise);
+int SettingsWifiBodyHeight(const NovaWmSettingsWifiInfo *wifi);
+int SettingsPaintWifi(const NovaWmSettingsWifiInfo *wifi, int x, int y, int w);
+bool SettingsPaintWifiSnapshot(const NovaWmSettingsWifiPaint *snapshot, uint64_t generation, GdiRect client);

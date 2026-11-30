@@ -646,6 +646,15 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
             else if (!status)
                 status = ST_NOT_SUPPORTED;
         }
+        if (status == ST_DEVICE_NOT_READY) {
+            NovaWmSettingsStoragePaint storage;
+            r.header.operation = NOVA_WM_SCENE_SETTINGS_STORAGE;
+            status = NtNovaWmCtl(&r.header, sizeof(r), &storage, sizeof(storage));
+            if (!status && SettingsPaintStorageSnapshot(&storage, grant->scene, client))
+                stats->settings_operation = r.header.operation;
+            else if (!status)
+                status = ST_NOT_SUPPORTED;
+        }
     } else if (welcome) {
         NovaWmWelcomePaint paint;
         memcpy(&paint, scene.welcome_packet, sizeof(paint));
@@ -1126,10 +1135,11 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
     }
     if (stats.settings_operation &&
         (scene.settings_generation != grant.generation || scene.settings_operation != stats.settings_operation)) {
-        const char *page = stats.settings_operation == NOVA_WM_SCENE_SETTINGS_SOUND ? "Sound" :
-                           stats.settings_operation == NOVA_WM_SCENE_SETTINGS_DISPLAY ? "Display" : "System";
-        printf("nova-wm: painted Settings %s in Ring 3, scene %u\n",
-               page, grant.scene);
+        const char *page = "System";
+        if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_DISPLAY) page = "Display";
+        if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_STORAGE) page = "Storage";
+        if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_SOUND) page = "Sound";
+        printf("nova-wm: painted Settings %s in Ring 3, scene %u\n", page, grant.scene);
         fflush(stdout);
         scene.settings_generation = grant.generation;
     }

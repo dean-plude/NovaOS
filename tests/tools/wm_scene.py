@@ -61,7 +61,8 @@ SAMPLES = {
     'repainted': RESIZED,
 }
 POPUP_SAMPLES = {
-    'popup': (*RESIZED, ((845, 530), (70, 55, 210))),
+    'popup': (*(sample for sample in RESIZED if sample[0] != (850, 475)),
+              ((850, 475), (70, 55, 210)), ((845, 530), (70, 55, 210))),
     'popup-dismissed': (*RESIZED, ((845, 530), FRONT)),
 }
 

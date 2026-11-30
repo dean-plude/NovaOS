@@ -293,8 +293,9 @@ worktree `LuceOS-wm-ring3-scene-test`.
   scroll, stato del caret, ritagli, DPI e pacchetti invalidi.
 - `959a1bd9`, `18af6755` e `b9854b2f` aggiungono snapshot
   Alt+Tab, icone risolte e dock completo. Gli asset ARGB conservano
-  il campionamento e l'alpha del painter GDI. L'ACK runtime del
-  dock completo è in verifica.
+  il campionamento e l'alpha del painter GDI. Il peer ha inviato
+  l'ACK del dock completo. Le quattro scene del replay a 1×
+  coincidono fuori dagli orologi (`m4-dock-replay/`).
 - `005d1ad7` e `a74e3ad0` estraggono le decisioni di geometria,
   stack, focus di sessione e routing modale. Oltre 51.000 casi di
   geometria e 99.000 scelte di stack corrispondono alle formule e
@@ -324,3 +325,10 @@ worktree `LuceOS-wm-ring3-scene-test`.
   OpenGL 2.1 e il rifiuto del blob Venus restano limiti del profilo
   host registrati in M0.
 
+
+- `088b946f` abilita il replay a due monitor software contigui.
+  QEMU ha verificato il primario 1280×800 a 1× con page flipping
+  e il secondario 2560×1600 a 2× sopra il primario. Il peer ha
+  composto sul buffer 2560×3200 a 2×. I due screenshot coincidono
+  pixel per pixel fuori dagli orologi del primario
+  (`m6-multimon-replay/`). Il test ripetibile è in `19f7df3a`.

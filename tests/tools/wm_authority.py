@@ -33,7 +33,7 @@ def decision(output, start, pattern, match):
     return wanted(log)
 
 
-def replay(nova, out):
+def replay(nova, out, keyboard_snap):
     log, ok = nova.run(r'C:\Windows\System32\nova-wm.exe', 35)
     if not ok or 'ordinary launch has no compositor role' not in log:
         raise AssertionError('ordinary caller did not receive the expected role denial')
@@ -45,6 +45,33 @@ def replay(nova, out):
                 re.compile(r'nova-wm: composed 2 Win32 windows, full').search, 60)
     nova.move_to(0, 0)
     initial = capture(nova, out, 'initial', [((590, 410), FRONT)])
+
+    if keyboard_snap:
+        def shortcut(key, action, phase, samples, restored=False):
+            mark = len(serial_text(out))
+            nova.qmp.key('meta_l', key, hold=550)
+            event = decision(out, mark, GEOMETRY, lambda record: record[3] == str(action))
+            frame = capture(nova, out, phase, samples)
+            if restored and diff_rgb(initial, frame, 1).getbbox():
+                raise AssertionError(f'{phase}: restore did not reproduce the original frame')
+            if 'tile' in phase:
+                opposite = (1300, 400) if key == 'left' else (400, 400)
+                if frame.getpixel(opposite) == FRONT:
+                    raise AssertionError(f'{phase}: tile extends to the opposite half')
+            return event
+
+        geometry = (
+            shortcut('left', 5, 'key-tile-left', [((300, 410), FRONT)]),
+            shortcut('right', 2, 'key-restored-left', [((590, 410), FRONT)], restored=True),
+            shortcut('right', 5, 'key-tile-right', [((1300, 410), FRONT)]),
+            shortcut('left', 2, 'key-restored-right', [((590, 410), FRONT)], restored=True),
+            shortcut('up', 1, 'key-maximized', [((1300, 410), FRONT)]),
+            shortcut('down', 2, 'key-restored-max', [((590, 410), FRONT)], restored=True),
+        )
+        tokens = [int(event[1]) for event in geometry]
+        if len({event[2] for event in geometry}) != 1 or tokens != sorted(set(tokens)):
+            raise AssertionError('snap decisions changed source or reused tokens')
+        print('Win+arrows: six peer decisions, exact restored RGB frames and correct tile extents', flush=True)
 
     def caption(x, y, action):
         mark = len(serial_text(out))
@@ -108,13 +135,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('image', type=Path)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--keyboard-snap', action='store_true')
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
     nova = Nova(str(args.image.resolve()), work=str(out), puts=build_fixture(out), vga=VGA,
                 extra_args=RTC, boot_timeout=360)
     try:
-        replay(nova, out)
+        replay(nova, out, args.keyboard_snap)
     finally:
         nova.close()
 

@@ -47,12 +47,14 @@ Stato a questo checkpoint. I commit del compositor monolitico sono nella base `7
 ## Estrazione modulare in corso
 
 - `0f48101f` e `8d334d9b` separano la composizione delle superfici USER dalla riproduzione dei painter transitori e dalle loro strutture. La build predefinita conserva ancora la riproduzione durante il porting.
-- `ad256b24` aggiunge Notepad PE x64 e x86. Usa finestre e message loop USER32, disegna con GDI32 e riutilizza modello del documento e geometrie esistenti. L'eseguibile è stato compilato su macOS. La parità nel guest e il passaggio dei punti di avvio restano aperti.
+- `ad256b24` aggiunge Notepad PE x64 e x86. Usa finestre e message loop USER32, disegna con GDI32 e riutilizza modello del documento e geometrie esistenti. L'eseguibile è stato compilato su macOS. Restano la parità visiva e il passaggio dei punti di avvio.
 - `c330a348` aggiunge la shell minima con superficie desktop e launcher Win32. Il replay verifica PID, address space, riavvio e sostituzione della shell in `tests/tools/wm_process_isolation.py`. La compilazione del PE e della fixture non sostituisce il gate runtime.
 - `a0e76515` legge `HKCU\Software\NovaOS\Desktop\Shell` (`REG_SZ`). Valore assente o non valido seleziona Explorer. Stringa vuota disattiva la shell. Un nome valido identifica un PE GUI di sistema incluso nel pacchetto. Il supervisore riavvia o sostituisce la shell durante la sessione e verifica HWND e ownership nella registrazione USER32.
 - `4462b465` e `17e7c517` attivano il percorso condiviso di superfici USER quando tutte le finestre visibili hanno una superficie canonica e la shell ha registrato il desktop, oppure è disattivata. La configurazione nativa `NOVA_WM_SURFACES_ONLY` esclude i sorgenti di painting transitori dal link del compositor. Il profilo predefinito conserva il passaggio transitorio per il vecchio desktop. L'Explorer separato registra al momento una finestra radice nascosta. La UI di Explorer resta da estrarre.
 - Notepad x64 ha salvato un documento nel guest NovaOS e la build WoW64 lo ha riaperto nello stesso profilo macOS. Resta la parità visiva. GDI32 oggi usa DejaVu Sans Mono per la richiesta di Cascadia Mono. Artefatti in `m7-standalone-notepad-smoke/`.
-- Rimangono aperti il file manager autonomo completo, le riserve AppBar, il ritiro dei painter, l'isolamento runtime completo, la parità e la regressione.
+- `5ff44f5c` aggiunge il file manager autonomo `fileexplorer.exe`, separato dalla shell selezionata. Il guest macOS ha aperto `C:\Documents` con entrambi i PE x64 e WoW64 e ha composto File Explorer insieme a Notepad. Restano anteprima, icone, interazioni di shell e parità. Artefatti in `m7-standalone-explorer-smoke/`.
+- `7f3f5332` esclude dal PE dedicato anche la policy USER e i planner transitori. Entrambe le varianti x64 sono state collegate su macOS. L'immagine di integrazione per la sostituzione della shell è in compilazione.
+- Rimangono aperti la shell Explorer completa, le riserve AppBar, il ritiro dei painter, l'isolamento runtime completo, la parità e la regressione.
 
 ## Milestone e dipendenze
 

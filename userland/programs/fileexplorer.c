@@ -7,6 +7,7 @@
 #include <shellapi.h>
 
 #include "fileexplorer/directory.h"
+#include "fileexplorer/preview.h"
 #include "../../include/nova_wm_explorer.h"
 
 HINSTANCE WINAPI ShellExecuteW(HWND, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, INT);
@@ -22,6 +23,12 @@ static WCHAR history[32][MAX_PATH];
 static unsigned history_count;
 static int selection = -1, first;
 static char status[80];
+static ExplorerPreview preview;
+static int preview_selection = -1;
+static HFONT bold;
+static bool aurora;
+
+static bool selected_path(WCHAR path[MAX_PATH]);
 #define NOVA_GLYPH_WIN32
 #include "../../kernel/apps/glyph_view.h"
 #include "../../kernel/apps/file_browser_glyph_points.h"
@@ -96,6 +103,7 @@ static void prepare_view(HWND w, GdiRect c)
 {
     memset(&view, 0, sizeof(view));
     view.flags = directory.path[0] ? 0 : NOVA_WM_EXPLORER_THIS_PC;
+    if (aurora) view.flags |= NOVA_WM_EXPLORER_AURORA;
     if (GetActiveWindow() == w) view.flags |= NOVA_WM_EXPLORER_ACTIVE;
     if (history_count) view.flags |= NOVA_WM_EXPLORER_BACK;
     if (selection >= 0 && directory.path[0]) view.flags |= NOVA_WM_EXPLORER_COPY;
@@ -112,7 +120,8 @@ static void prepare_view(HWND w, GdiRect c)
         place->current = CompareStringOrdinal(directory.path, -1, places[i].path, -1, TRUE) == CSTR_EQUAL;
     }
 
-    int rows = visible_rows(c), width = c.w - SIDE_W;
+    int preview_width = ExplorerPreviewWidth(c, aurora);
+    int rows = visible_rows(c), width = c.w - SIDE_W - preview_width;
     bool vertical = directory.count > (SIZE_T)rows;
     view.list_width = width - (vertical ? UI_SB_W : 0);
     view.list_height = c.h - TB_H - HDR_H - STATUS_H;
@@ -120,7 +129,7 @@ static void prepare_view(HWND w, GdiRect c)
     view.selected_row = selection >= first ? selection - first : -1;
     if (vertical) {
         view.bars[NOVA_WM_EXPLORER_VERTICAL] = (NovaWmScrollPaint){
-            .x = c.w - UI_SB_W, .y = TB_H + HDR_H, .width = UI_SB_W, .height = view.list_height,
+            .x = c.w - preview_width - UI_SB_W, .y = TB_H + HDR_H, .width = UI_SB_W, .height = view.list_height,
             .max = (int)directory.count, .page = rows, .pos = first,
         };
     }
@@ -143,6 +152,64 @@ static void prepare_view(HWND w, GdiRect c)
     snprintf(view.item_count, sizeof(view.item_count), "%llu items", (ULONGLONG)directory.count);
 }
 
+static void preview_text(GdiRect rect, LPCWSTR label, bool heading)
+{
+    HGDIOBJ old = heading && bold ? SelectObject(dc, bold) : NULL;
+    RECT text = bounds(rect);
+    SetTextColor(dc, heading ? UI_TEXT : UI_TEXT2);
+    DrawTextW(dc, label, -1, &text, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    if (old) SelectObject(dc, old);
+}
+
+static void preview_button(GdiRect r, const char *label, bool primary)
+{
+    GdiRoundRect(r, 6, primary ? UI_ACCENT : UI_CARD, GDI_TRANSPARENT);
+    if (!primary) GdiRoundBorderAlpha(r, 6, GDI_WHITE, 18);
+    GdiTextCenter(r.x, r.y + (r.h - GDI_FONT_H) / 2, r.w, label, primary ? RGB(0, 0, 0) : UI_TEXT);
+}
+
+static void paint_preview(GdiRect c)
+{
+    GdiRect pane = ExplorerPreviewRect(c);
+    GdiSetClip(pane);
+    GdiAlphaFill(pane, RGB(23, 28, 44), 135);
+    GdiAlphaFill(EXPLORER_RECT(pane.x, pane.y, 1, pane.h), GDI_WHITE, 30);
+
+    int x = pane.x + 16, y = pane.y + 18, width = pane.w - 32;
+    preview_text(EXPLORER_RECT(x, y, width, 20), L"Preview", true);
+    if (selection < 0 || (SIZE_T)selection >= directory.count) {
+        AppDrawGlyph(GL_FILE, x + (width - 48) / 2, y + 56, 48, UI_TEXT3);
+        GdiTextCenter(x, y + 134, width, "Select an item", UI_TEXT2);
+        GdiTextCenter(x, y + 154, width, "to see its details.", UI_TEXT3);
+    } else {
+        const ExplorerEntry *entry = &directory.entries[selection];
+        bool folder = (entry->attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        if (preview_selection != selection) {
+            WCHAR path[MAX_PATH];
+            if (selected_path(path)) ExplorerPreviewLoad(&preview, entry, path);
+            else ExplorerPreviewClear(&preview);
+            preview_selection = selection;
+        }
+        GdiRect card = EXPLORER_RECT(x, pane.y + 52, NOVA_WM_EXPLORER_ITEM_IMAGE_WIDTH,
+                                    NOVA_WM_EXPLORER_ITEM_IMAGE_HEIGHT);
+        GdiRoundRect(card, 10, RGB(49, 51, 58), GDI_TRANSPARENT);
+        GdiRect mark = ExplorerPreviewIconRect(card, folder);
+        if (!ExplorerPreviewDraw(&preview, dc, bounds(card), bounds(mark)))
+            AppDrawGlyph(folder ? GL_FOLDER : GL_FILE, mark.x, mark.y, mark.w, UI_TEXT2);
+        preview_text(EXPLORER_RECT(x, y + 174, width, 22), entry->name, true);
+        GdiTextT(x, y + 198, preview.type ? preview.type : folder ? "Folder" : "File", UI_TEXT2);
+        GdiTextT(x, y + 220, preview.size, UI_TEXT2);
+        if (preview.width && preview.height) {
+            char dimensions[40];
+            snprintf(dimensions, sizeof(dimensions), "%u x %u pixels", preview.width, preview.height);
+            GdiTextT(x, y + 242, dimensions, UI_TEXT2);
+        }
+        preview_button(r_preview_open(c), "Open", true);
+        preview_button(r_preview_copy(c), "Copy path", false);
+    }
+    GdiSetClip(c);
+}
+
 static void paint(HWND w)
 {
     PAINTSTRUCT ps;
@@ -158,6 +225,7 @@ static void paint(HWND w)
         paint_toolbar(&view, c, c);
         paint_sidebar(&view, c, c);
         paint_rows(&view, c, c, icons);
+        if (ExplorerPreviewWidth(c, aurora)) paint_preview(c);
         int y = c.h - STATUS_H;
         GdiFillRect(EXPLORER_RECT(SIDE_W, y, c.w - SIDE_W, STATUS_H), UI_PANEL);
         GdiFillRect(EXPLORER_RECT(SIDE_W, y, c.w - SIDE_W, 1), UI_LINE);
@@ -185,7 +253,9 @@ static bool navigate(HWND w, const WCHAR *path, bool remember)
         wcscpy(history[history_count++], previous);
     }
     first = 0;
-    selection = -1;
+    selection = directory.count ? 0 : -1;
+    preview_selection = -1;
+    ExplorerPreviewClear(&preview);
     status[0] = 0;
     InvalidateRect(w, NULL, FALSE);
     return true;
@@ -279,6 +349,26 @@ static void copy_item(HWND w)
     InvalidateRect(w, NULL, FALSE);
 }
 
+static void copy_path(HWND w)
+{
+    WCHAR path[MAX_PATH];
+    if (!selected_path(path) || !OpenClipboard(w)) return;
+    SIZE_T bytes = (wcslen(path) + 1) * sizeof(*path);
+    HGLOBAL data = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    void *text = data ? GlobalLock(data) : NULL;
+    if (text) {
+        memcpy(text, path, bytes);
+        GlobalUnlock(data);
+        if (EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, data)) {
+            data = NULL;
+            strcpy(status, "Path copied");
+        }
+    }
+    if (data) GlobalFree(data);
+    CloseClipboard();
+    InvalidateRect(w, NULL, FALSE);
+}
+
 static void paste_files(HWND w)
 {
     if (!directory.path[0] || !OpenClipboard(w)) return;
@@ -307,6 +397,7 @@ static bool hit(GdiRect r, int x, int y)
 static void mouse(HWND w, bool open, LPARAM point)
 {
     int x = logical((short)LOWORD(point)), y = logical((short)HIWORD(point));
+    GdiRect c = client(w);
     if (y < TB_H) {
         if (hit(r_back(), x, y)) back(w);
         else if (directory.path[0] && hit(r_up(), x, y)) up(w);
@@ -321,13 +412,17 @@ static void mouse(HWND w, bool open, LPARAM point)
         if (index < sizeof(places)/sizeof(*places)) navigate(w, places[index].path, true);
         return;
     }
-    if (x >= SIDE_W && y >= TB_H + HDR_H && y < client(w).h - STATUS_H) {
+    int list_right = c.w - ExplorerPreviewWidth(c, aurora);
+    if (directory.count > (SIZE_T)visible_rows(c)) list_right -= UI_SB_W;
+    if (x >= SIDE_W && x < list_right && y >= TB_H + HDR_H && y < c.h - STATUS_H) {
         int row = first + (y - TB_H - HDR_H) / ROW_H;
-        if ((SIZE_T)row < directory.count) {
-            selection = row;
-            if (open) open_item(w);
-            InvalidateRect(w, NULL, FALSE);
+        selection = (SIZE_T)row < directory.count ? row : -1;
+        if (selection < 0) {
+            ExplorerPreviewClear(&preview);
+            preview_selection = -1;
         }
+        if (open) open_item(w);
+        InvalidateRect(w, NULL, FALSE);
     }
 }
 
@@ -336,7 +431,10 @@ static void fonts(HWND w)
     UINT current = GetDpiForWindow(w);
     dpi = current ? current : 96;
     if (font) DeleteObject(font);
+    if (bold) DeleteObject(bold);
     font = CreateFontW(-px(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0,
+                       ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Inter");
+    bold = CreateFontW(-px(13), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0,
                        ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Inter");
 }
 
@@ -350,6 +448,14 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     case WM_LBUTTONDBLCLK:
         mouse(w, msg == WM_LBUTTONDBLCLK, lp);
         return 0;
+    case WM_LBUTTONUP: {
+        GdiRect c = client(w);
+        if (!ExplorerPreviewWidth(c, aurora) || selection < 0) break;
+        int x = logical((short)LOWORD(lp)), y = logical((short)HIWORD(lp));
+        if (hit(r_preview_open(c), x, y)) open_item(w);
+        else if (hit(r_preview_copy(c), x, y)) copy_path(w);
+        return 0;
+    }
     case WM_MOUSEWHEEL:
         scroll_to(w, first - 3 * (short)HIWORD(wp) / WHEEL_DELTA);
         return 0;
@@ -379,7 +485,9 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     case WM_SIZE:
         scroll_to(w, first);
         break;
+    case WM_SETTINGCHANGE:
     case WM_ACTIVATE:
+        aurora = ExplorerPreviewIsAurora();
         InvalidateRect(w, NULL, FALSE);
         break;
     case WM_DESTROY:
@@ -396,6 +504,8 @@ int main(void)
     bool loaded = ExplorerReadDirectory(&directory, argv && argc > 1 ? argv[1] : NULL);
     if (argv) LocalFree(argv);
     if (!loaded) return 1;
+    selection = directory.count ? 0 : -1;
+    aurora = ExplorerPreviewIsAurora();
 
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     HINSTANCE instance = GetModuleHandleW(NULL);
@@ -406,8 +516,15 @@ int main(void)
     if (!RegisterClassW(&cls)) return 1;
     UINT system_dpi = GetDpiForSystem();
     if (system_dpi) dpi = system_dpi;
-    RECT frame = {0, 0, px(820), px(500)};
+    RECT frame = {0, 0, px(aurora ? 1080 : 820), px(aurora ? 560 : 500)};
     AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi);
+    MONITORINFO monitor = {.cbSize = sizeof(monitor)};
+    if (GetMonitorInfoW(MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY), &monitor)) {
+        int width = monitor.rcWork.right - monitor.rcWork.left - px(16);
+        int height = monitor.rcWork.bottom - monitor.rcWork.top - px(16);
+        if (width > 0 && frame.right - frame.left > width) frame.right = frame.left + width;
+        if (height > 0 && frame.bottom - frame.top > height) frame.bottom = frame.top + height;
+    }
     HWND w = CreateWindowExW(0, cls.lpszClassName, L"File Explorer", WS_OVERLAPPEDWINDOW,
                             CW_USEDEFAULT, CW_USEDEFAULT, frame.right-frame.left, frame.bottom-frame.top,
                             NULL, NULL, instance, NULL);
@@ -422,6 +539,8 @@ int main(void)
         DispatchMessageW(&msg);
     }
     if (font) DeleteObject(font);
+    if (bold) DeleteObject(bold);
+    ExplorerPreviewShutdown(&preview);
     ExplorerFreeDirectory(&directory);
     return result < 0;
 }

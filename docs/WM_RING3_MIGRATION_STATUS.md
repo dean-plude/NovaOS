@@ -148,7 +148,7 @@ e il broker copia in blocco quando l'area trasferita è contigua.
 | M5 | Policy ordinarie di geometria, attivazione e focus delegate per Win32 x64/x86 e finestre native ammesse | Restano lifecycle, relazioni speciali e altri stati di input mantenuti dal broker del kernel |
 | M6 | VGA, VirtIO 2D, avvio VirGL e handoff da GPU diretta al compositor dedicato verificati | Restano le configurazioni di uscita che richiedono il percorso di compatibilità e la parità funzionale residua |
 | M7 | Profilo dedicato shell-agnostic selezionato dalle build standard nuove. Verificati sostituzione della shell, avvio senza shell e riavvio del compositor con client vivi | Restano ritiro del renderer ordinario di compatibilità, parità residua del deployment AppX e regressione completa sul profilo dedicato |
-| M9 | In corso: branch `performance/wm-ring3`; quick win DIB e scratch buffer copy in revisione | Baseline prestazionale non ancora misurata. Shared surfaces restano bloccate da ownership backing, protezione RO effettiva e semantica uniforme delle callback di release; nessun gate M9 è dichiarato completo. Dettagli: [`WM_RING3_PERFORMANCE.md`](luceos/WM_RING3_PERFORMANCE.md) |
+| M9 | In corso: branch `performance/wm-ring3`; contatori copy M9.0, DIB M9.1 e scratch buffer M9.2 implementati | Baseline prestazionale non ancora misurata. Shared surfaces restano bloccate da ownership backing, protezione RO effettiva e semantica uniforme delle callback di release; nessun gate M9 è dichiarato completo. Dettagli: [`WM_RING3_PERFORMANCE.md`](luceos/WM_RING3_PERFORMANCE.md) |
 
 ## Inventario e ownership
 

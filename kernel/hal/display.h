@@ -150,8 +150,14 @@ enum {
     DISPLAY_STAT_DIRECT_BYTES,            /* ... and the bytes the host wrote into the screen for them */
     DISPLAY_STAT_DIRECT_US,               /* microseconds programs spent asking for them (in the kernel) */
     DISPLAY_STAT_DIRECT_LOCK_US,          /* ... of which waiting for the desktop */
+    DISPLAY_STAT_SURFACE_COPY_CALLS,      /* accepted surface-copy attempts by the WM */
+    DISPLAY_STAT_SURFACE_COPY_BYTES,      /* source bytes copied into the bounded WM scratch buffer */
+    DISPLAY_STAT_SURFACE_COPY_ALLOCATIONS,/* successful scratch-buffer allocations (normally one) */
+    DISPLAY_STAT_SURFACE_COPY_SUCCESSES,  /* complete copies delivered to the WM */
+    DISPLAY_STAT_SURFACE_COPY_FAILURES,   /* accepted copies that failed before delivery */
     DISPLAY_STATS
 };
+#define DISPLAY_STATS_V1 DISPLAY_STAT_SURFACE_COPY_CALLS
 void DisplayStatAdd(int k, UINT64 n);
 void DisplayStats(UINT64 *out);
 /* Desktop loop: whether monitors were plugged in or unplugged since the

@@ -23,7 +23,7 @@ observations, not runtime measurements.
 
 | Sub-milestone | Work recorded | Gate |
 | --- | --- | --- |
-| M9.0 Instrumentation | Baseline not yet measured. Existing `DisplayStatAdd()` counters are the intended instrumentation path. | NO-GO: collect reproducible median/p95/p99, transfer bytes, memory, and presentation latency before/after. |
+| M9.0 Instrumentation | Added aggregate surface-copy calls, bytes, scratch allocations, successful deliveries, and failures to `DisplayStatAdd()`. New `NtNovaGpuCtl(17)` reads the extended array with an exact length; opcode 14 retains its original eight-counter ABI. | Partial: counters are source-level only. NO-GO until reproducible median/p95/p99, memory, and damage-to-present latency are collected. |
 | M9.1 Theme quick wins | Reuse the pre-existing single-entry HTHEME cache keyed by theme generation and DPI; retain monotonically growing DIB dimensions and now validate the actual combined allocation against the existing 16 Mi-pixel cap. | Partial: source-level fix only; no runtime warm-up or visual-parity verification yet. |
 | M9.2 Copy scratch | One bounded scratch buffer is lazily allocated and reused for serialized surface-copy requests. | Partial: code review only; the buffer is kernel-lifetime because compositor teardown is outside the desktop lock. |
 | M9.3 Shared surfaces | Not implemented. | NO-GO: current GUI bitmap pages are private lazy-committed pages. Safe mapping needs kernel-owned backing, a broker lease, RO protection enforcement, and a consistent mapping callback reference contract. |
@@ -56,8 +56,10 @@ tests passed, with the fixture-dependent test skipped because
 `NOVA_MSSTYLES_FIXTURE` was not set. A build was attempted with the existing
 `build/m8/image` configuration and failed in the pre-existing uncommitted
 `tools/kmdf/inc/telemetry/MicrosoftTelemetry.h` self-include (recursive
-`weakreference.h` inclusion); it did not reach a meaningful validation of
-these changes. No QEMU boot, pixel-reference comparison, x86/x64 runtime
+`weakreference.h` inclusion); it did not reach a meaningful full-image
+validation. The changed kernel translation units compiled directly with the
+configured Nova ELF compiler, and `git diff --check` passed. No QEMU boot,
+pixel-reference comparison, x86/x64 runtime
 matrix, fault injection, or performance sampling has been completed for this
 branch. Those results remain open. The first implementation blocks are deliberately narrow;
 the shared-surface, output-pool, event scheduling, regional damage, occlusion,

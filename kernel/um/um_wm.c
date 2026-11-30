@@ -577,19 +577,31 @@ static UINT64 surface_ctl(const NovaWmCopySurfaceRequest *r, UINT64 reply, size_
     if (LogonActive() || ConsentActive()) return ST_ACCESS_DENIED;
     if (r->header.operation == NOVA_WM_LIST_SURFACES) return surface_list(reply);
 
-    if (!bytes || bytes > NOVA_WM_SURFACE_COPY_MAX) return ST_INVALID_PARAMETER;
+    DisplayStatAdd(DISPLAY_STAT_SURFACE_COPY_CALLS, 1);
+    if (!bytes || bytes > NOVA_WM_SURFACE_COPY_MAX) {
+        DisplayStatAdd(DISPLAY_STAT_SURFACE_COPY_FAILURES, 1);
+        return ST_INVALID_PARAMETER;
+    }
     if (!g_surface_copy_scratch) {
         g_surface_copy_scratch = kmalloc(NOVA_WM_SURFACE_COPY_MAX);
-        if (!g_surface_copy_scratch) return ST_NO_MEMORY;
+        if (!g_surface_copy_scratch) {
+            DisplayStatAdd(DISPLAY_STAT_SURFACE_COPY_FAILURES, 1);
+            return ST_NO_MEMORY;
+        }
+        DisplayStatAdd(DISPLAY_STAT_SURFACE_COPY_ALLOCATIONS, 1);
     }
-    UINT64 status;
     if (!UmGuiWmCopySurface(g_session, &r->expected, &r->slice,
-                            g_surface_copy_scratch, bytes))
-        status = ST_INVALID_DEVICE_STATE;
-    else
-        status = NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, g_surface_copy_scratch, bytes))
-               ? 0 : UM_STATUS_ACCESS_VIOLATION;
-    return status;
+                            g_surface_copy_scratch, bytes)) {
+        DisplayStatAdd(DISPLAY_STAT_SURFACE_COPY_FAILURES, 1);
+        return ST_INVALID_DEVICE_STATE;
+    }
+    DisplayStatAdd(DISPLAY_STAT_SURFACE_COPY_BYTES, bytes);
+    if (!NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, g_surface_copy_scratch, bytes))) {
+        DisplayStatAdd(DISPLAY_STAT_SURFACE_COPY_FAILURES, 1);
+        return UM_STATUS_ACCESS_VIOLATION;
+    }
+    DisplayStatAdd(DISPLAY_STAT_SURFACE_COPY_SUCCESSES, 1);
+    return 0;
 }
 
 static size_t explorer_icon_bytes(UINT32 scale)

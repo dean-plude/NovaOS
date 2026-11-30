@@ -195,11 +195,11 @@ def accel_args():
 
 
 class Nova:
-    """One NovaOS boot in QEMU with its Terminal open and mirrored to serial"""
+    """One NovaOS boot in QEMU, with a serial-mirrored Terminal by default."""
 
     def __init__(self, img=None, work=None, puts=(), mem=2048, smp=2, data_mb=1024, wav=None,
                  extra_args=(), boot_timeout=300, net=False, keep_data=False, vga=('-vga', 'std'), rec=None, serial_path=None,
-                 cpu_flags='', data_fs='fat'):
+                 cpu_flags='', data_fs='fat', open_terminal=True):
         # cpu_flags: more CPU features for this boot (",+monitor": tests/selftest/devices/laptop's C-states)
         self.work = work or tempfile.mkdtemp(prefix='novarun')
         # more monitors: QEMU display devices with an id (-device secondary-vga,id=head2), and
@@ -227,6 +227,7 @@ class Nova:
         self.rec = rec
         self.extra = list(extra_args)
         self.qmp = None
+        self.open_terminal = open_terminal
         self.wedged = False                 # set by run(): a program hung and the machine did not answer the keys
         self.stuck = False                  # set by run(): a program hung and Ctrl+C did not bring the Terminal back
         env = None
@@ -279,6 +280,8 @@ class Nova:
         self.boot_log = out
         if not self.qmp:
             self.qmp = Qmp(self.sock)
+        if not self.open_terminal:
+            return
         time.sleep(2)
         self.qmp.key('meta_l')
         time.sleep(1)

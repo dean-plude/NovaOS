@@ -1,8 +1,23 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <tlhelp32.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+
+#ifdef NOVA_NATIVE_SHELL_REPLAY
+static void trace(const char *format, ...)
+{
+    char line[256];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(line, sizeof(line), format, args);
+    va_end(args);
+    OutputDebugStringA(line);
+}
+#define printf(...) trace(__VA_ARGS__)
+#define puts(text) trace("%s\n", text)
+#endif
 
 static DWORD find_process(const char *name)
 {
@@ -117,8 +132,10 @@ static int switch_shell(void)
     printf("wm-isolation: initial Explorer PID %lu, compositor PID %lu\n", explorer, compositor);
     REQUIRE(explorer);
     REQUIRE(compositor);
+#ifndef NOVA_NATIVE_SHELL_REPLAY
     puts("wm-isolation: hide the transitional Terminal window");
     Sleep(2500);
+#endif
     REQUIRE(select_shell("testshell.exe"));
     DWORD replacement = wait_for_shell("testshell.exe", explorer);
     REQUIRE(replacement && find_process("nova-wm.exe") == compositor);
@@ -173,6 +190,9 @@ int main(int argc, char **argv)
     int result = 1;
 
     setvbuf(stdout, NULL, _IONBF, 0);
+#ifdef NOVA_NATIVE_SHELL_REPLAY
+    return switch_shell();
+#endif
     if (argc == 2 && !strcmp(argv[1], "--switch-shell")) return switch_shell();
     shell_pid = wait_for_shell("explorer.exe", 0);
     REQUIRE(shell_pid);

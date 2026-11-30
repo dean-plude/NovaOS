@@ -8,7 +8,7 @@ import time
 
 from PIL import Image
 
-from wm_scene import Nova, RTC, wait_serial
+from wm_scene import CLAIM, Nova, RTC, wait_serial
 
 
 def visible_pixel(guest, screenshot, color, timeout=12):
@@ -54,13 +54,26 @@ def capture_restored_surfaces(guest, output):
     guest.shot(str(output / 'restored-surfaces.png'))
 
 
-def replay_switch_shell(guest, output):
+def replay_switch_shell(guest, output, native_shell):
     actions = (
         ('hide the transitional Terminal window', lambda vm: vm.qmp.key('meta_l', 'd')),
         ('alternate launcher ready', lambda vm: open_alternate_launcher(vm, output)),
         ('alternate client ready', lambda vm: exercise_client(vm, output)),
     )
-    log, completed = guest.run(r'C:\Tests\wmisolate.exe --switch-shell', 240, acts=actions)
+    if native_shell:
+        wait_serial(output, 0, 'native compositor did not present the session', CLAIM.search, 90)
+        guest.qmp.key('meta_l', 's')
+        time.sleep(1)
+        guest.qmp.type('wmisolate\n')
+        for marker, action in actions[1:]:
+            wait_serial(output, 0, f'{marker} was not reported', lambda log: marker in log, 65)
+            action(guest)
+        log = wait_serial(output, 0, 'native Explorer was not restored',
+                          lambda text: 'wm-isolation: PASS shell replacement' in text, 65)
+        log = '\n'.join(line for line in log.splitlines() if 'wm-isolation:' in line)
+        completed = True
+    else:
+        log, completed = guest.run(r'C:\Tests\wmisolate.exe --switch-shell', 240, acts=actions)
     print(log)
     if not completed or 'wm-isolation: PASS shell replacement' not in log:
         guest.shot(str(output / 'failure.png'))
@@ -104,20 +117,27 @@ def main():
     parser.add_argument('output', type=Path)
     parser.add_argument('--switch-shell', action='store_true',
                         help='exercise the alternate launcher and restore Explorer')
+    parser.add_argument('--native-shell', action='store_true',
+                        help='launch the shell replacement fixture through native Explorer Start')
     args = parser.parse_args()
+    if args.native_shell and not args.switch_shell:
+        parser.error('--native-shell requires --switch-shell')
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     fixture = Path(__file__).with_name('fixtures') / 'wm-process-isolation.c'
     executable = output / 'wmisolate.exe'
+    native_flags = ['-DNOVA_NATIVE_SHELL_REPLAY', '-mwindows'] if args.native_shell else []
     subprocess.run(['x86_64-w64-mingw32-gcc', '-std=c11', '-Wall', '-Wextra', '-Werror',
-                    '-O2', str(fixture), '-o', str(executable), '-luser32', '-ladvapi32'], check=True)
+                    '-O2', *native_flags, str(fixture), '-o', str(executable), '-luser32',
+                    '-ladvapi32'], check=True)
     vga = ('-vga', 'none', '-device', 'VGA,vgamem_mb=8,xres=1920,yres=1080')
+    destination = r'C:\Programs\wmisolate.exe' if args.native_shell else r'C:\Tests\wmisolate.exe'
     guest = Nova(str(args.image.resolve()), work=str(output), vga=vga,
-                 extra_args=RTC, boot_timeout=360,
-                 puts=[(str(executable), r'C:\Tests\wmisolate.exe')])
+                 extra_args=RTC, boot_timeout=360, open_terminal=not args.native_shell,
+                 puts=[(str(executable), destination)])
     try:
         if args.switch_shell:
-            replay_switch_shell(guest, output)
+            replay_switch_shell(guest, output, args.native_shell)
         else:
             replay_process_lifetime(guest, output)
     finally:

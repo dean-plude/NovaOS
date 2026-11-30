@@ -299,13 +299,21 @@ void SettingsPaintDisplaySelected(int x, int y, int w, const char *label, const 
 
 static bool valid_arrangement(const NovaWmSettingsDisplayInfo *info, int width)
 {
-    if (!info->head_count) return !info->selected_head;
+    bool dragging = info->flags & NOVA_WM_SETTINGS_DISPLAY_DRAG;
+    if (!info->head_count) return !info->selected_head && !dragging;
+    if (dragging && !info->selected_head) return false;
     if (info->head_count < 2 || info->head_count > NOVA_WM_SETTINGS_DISPLAY_MAX_HEADS ||
         info->selected_head >= info->head_count || !terminated(info->selected_label, sizeof(info->selected_label)))
         return false;
     for (unsigned i = 0; i < info->head_count; ++i) {
         const NovaWmSettingsDisplayHead *r = &info->heads[i];
-        if (r->x < 0 || r->y < SETTINGS_DISPLAY_ARRANGE_Y || r->width < 0 || r->height < 0 ||
+        if (r->width < 0 || r->height < 0 || r->width > width || r->height > SETTINGS_DISPLAY_ARRANGE_H)
+            return false;
+        if (dragging && i == info->selected_head) {
+            if (r->x < -65536 || r->x > 65536 || r->y < -65536 || r->y > 65536) return false;
+            continue;
+        }
+        if (r->x < 0 || r->y < SETTINGS_DISPLAY_ARRANGE_Y ||
             (INT64)r->x + r->width > width ||
             (INT64)r->y + r->height > SETTINGS_DISPLAY_ARRANGE_Y + SETTINGS_DISPLAY_ARRANGE_H)
             return false;
@@ -321,7 +329,8 @@ static bool valid_display_snapshot(const NovaWmSettingsDisplayPaint *p, uint64_t
         return false;
     const NovaWmSettingsDisplayInfo *info = &p->display;
     if (info->reserved || info->mode_count > NOVA_WM_SETTINGS_DISPLAY_MAX_MODES ||
-        (info->flags & ~(NOVA_WM_SETTINGS_DISPLAY_ADAPTER | NOVA_WM_SETTINGS_DISPLAY_PAGE_FLIP)) ||
+        (info->flags & ~(NOVA_WM_SETTINGS_DISPLAY_ADAPTER | NOVA_WM_SETTINGS_DISPLAY_PAGE_FLIP |
+                         NOVA_WM_SETTINGS_DISPLAY_DRAG)) ||
         (info->head_count ? info->dpi && info->dpi != 96 && info->dpi != 192 :
          p->scale == 1 ? info->dpi != 0 : info->dpi != 96 && info->dpi != 192) ||
         !valid_arrangement(info, f->pw) ||

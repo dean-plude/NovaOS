@@ -2161,12 +2161,12 @@ static bool display_paint_allowed(const WND *w, GdiRect client)
         return false;
     const Settings *st = w->user;
     int heads = GdiMonitorCount();
-    return st->page == SETTINGS_DISPLAY && !st->check && !st->drag &&
+    return st->page == SETTINGS_DISPLAY && !st->check &&
            heads > 0 && heads <= NOVA_WM_SETTINGS_DISPLAY_MAX_HEADS && heads == DisplayHeadCount() &&
            (heads > 1 || GdiMonitorScale(0) == GdiScale());
 }
 
-static bool describe_display(const Settings *st, int width, NovaWmSettingsDisplayInfo *out)
+static bool describe_display(const Settings *st, GdiRect client, const SettingsFrame *f, NovaWmSettingsDisplayInfo *out)
 {
     int mon = chosen(st), count = DisplayHeadModeCount(mon), heads = GdiMonitorCount();
     const char *driver = DisplayDriverName(), *adapter = DisplayAdapterName();
@@ -2189,9 +2189,14 @@ static bool describe_display(const Settings *st, int width, NovaWmSettingsDispla
     if (heads > 1) {
         out->head_count = (uint32_t)heads;
         out->selected_head = (uint32_t)mon;
-        Arr a = arr_of(0, SETTINGS_DISPLAY_ARRANGE_Y, width);
+        Arr a = arr_of(0, SETTINGS_DISPLAY_ARRANGE_Y, f->pw);
+        if (st->drag && mon > 0) out->flags |= NOVA_WM_SETTINGS_DISPLAY_DRAG;
         for (int i = 0; i < heads; ++i) {
             GdiRect r = arr_rect(&a, GdiMonitorRect(i));
+            if ((out->flags & NOVA_WM_SETTINGS_DISPLAY_DRAG) && i == mon) {
+                r.x = st->drag_x - client.x - f->px;
+                r.y = st->drag_y - client.y - f->py;
+            }
             out->heads[i] = (NovaWmSettingsDisplayHead){ r.x, r.y, r.w, r.h };
         }
         GdiRect r = GdiMonitorRect(mon);
@@ -2224,7 +2229,7 @@ bool SettingsDescribeDisplayPaint(const WND *w, uint64_t generation, uint32_t sc
     SettingsFrame f = SettingsFrameOf(c);
     UiScroll nav = st->nb, content = st->sb;
     memset(out, 0, sizeof(*out));
-    if (!describe_display(st, f.pw, &out->display)) return false;
+    if (!describe_display(st, c, &f, &out->display)) return false;
     out->generation = generation;
     out->width = c.w;
     out->height = c.h;
@@ -2243,7 +2248,7 @@ bool SettingsCommitDisplayPaint(WND *w)
     Settings *st = w->user;
     SettingsFrame f = SettingsFrameOf(c);
     NovaWmSettingsDisplayInfo display;
-    if (!describe_display(st, f.pw, &display)) return false;
+    if (!describe_display(st, c, &f, &display)) return false;
     describe_navigation(st, c, &f, &st->nb, NULL);
     int pos = describe_page_scroll(&st->sb, c, &f, SettingsDisplayBodyHeight(&display, f.pw), NULL);
     if (st->sb.pos != pos) WmInvalidate();

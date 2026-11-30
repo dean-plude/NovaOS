@@ -41,6 +41,7 @@ typedef struct NovaWmSettingsSystemPaint {
 enum {
     NOVA_WM_SETTINGS_DISPLAY_ADAPTER = 1u << 0,
     NOVA_WM_SETTINGS_DISPLAY_PAGE_FLIP = 1u << 1,
+    NOVA_WM_SETTINGS_DISPLAY_DRAG = 1u << 2,
 };
 
 typedef struct NovaWmSettingsResolution {

@@ -1,4 +1,6 @@
 {
   "gui": true,
-  "system": true
+  "system": true,
+  "libs": ["gdiplus"],
+  "sources": ["userland/programs/explorer/wallpaper.c"]
 }

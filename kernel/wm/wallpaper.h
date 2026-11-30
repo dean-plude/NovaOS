@@ -17,6 +17,7 @@
 
 #include "../include/types.h"
 #include "../gdi/gdi.h"
+#include "../../include/nova_wm_wallpaper.h"
 #include "../fs/ramfs.h"
 #include "../um/um.h"
 
@@ -29,9 +30,12 @@
 
 /* At startup: the saved choice, decoded before the first frame */
 void WallpaperInit(void);
-/* Draw the picture to fill @r (cropped to keep its shape); false while
- * there is none (the caller draws the procedural sunrise).  Desktop thread. */
-bool WallpaperDraw(GdiRect r);
+/* Exact native theme paint. Aurora adopts a completed decode as before. */
+void WallpaperDrawTheme(unsigned theme, GdiRect r);
+/* Read-only adopted image, under the desktop lock. No pending decode is
+ * adopted and no background generation is changed by these calls. */
+bool WallpaperDescribeAdopted(NovaWmWallpaperImage *out);
+bool WallpaperCopyAdopted(const NovaWmWallpaperImage *expected, size_t offset, void *out, size_t bytes);
 /* A new picture finished decoding since the last call (the desktop then
  * redraws its background) */
 bool WallpaperChanged(void);

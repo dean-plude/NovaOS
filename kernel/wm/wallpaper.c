@@ -3,6 +3,7 @@
  */
 
 #include "wallpaper.h"
+#include "wallpaper_view.h"
 #include "platform.h"
 #include "../gdi/memory.h"
 #include "../gdi/png.h"
@@ -24,6 +25,7 @@
 static char    g_path[RAMFS_PATH_MAX] = WALLPAPER_DEFAULT;
 static UINT32 *g_px;
 static int     g_w, g_h;
+static UINT64  g_adoption;                /* adopted decoded source, desktop lock */
 
 /* Work for the "wallpaper" thread and what it hands back, under g_lock */
 static KSpinLock g_lock;
@@ -175,6 +177,11 @@ static void kick(void)
 /* -----------------------------------------------------------------------
  * The wallpaper
  * ----------------------------------------------------------------------- */
+static void advance_adoption(void)
+{
+    if (++g_adoption == 0) ++g_adoption;
+}
+
 void WallpaperInit(void)
 {
     char v[RAMFS_PATH_MAX + 2];
@@ -188,6 +195,7 @@ void WallpaperInit(void)
         strcpy(g_path, WALLPAPER_DEFAULT);         /* (gone: the default) */
         decode(g_path, &g_px, &g_w, &g_h);
     }
+    if (g_px) advance_adoption();
 }
 
 const char *WallpaperCurrent(void) { return g_path; }
@@ -218,6 +226,7 @@ static void adopt(void)
     if (g_new) {
         old = g_px;
         g_px = g_new_px; g_w = g_new_w; g_h = g_new_h;
+        advance_adoption();
         g_new = false;
         g_new_px = NULL;
     }
@@ -225,28 +234,43 @@ static void adopt(void)
     if (px) kfree(old);
 }
 
-/* @px (w x h) filling @r, its middle cut to @r's shape */
-static void draw_cover(GdiRect r, const UINT32 *px, int w, int h)
+_Static_assert(PNG_MAX_DIM == NOVA_WM_WALLPAPER_MAX_DIM, "Wallpaper decoder dimension");
+_Static_assert(PNG_MAX_PIXELS * sizeof(UINT32) == NOVA_WM_WALLPAPER_MAX_BYTES, "Wallpaper decoder bytes");
+
+bool WallpaperDescribeAdopted(NovaWmWallpaperImage *out)
 {
-    int dw = r.w, dh = r.h;
-    if ((INT64)w * r.h > (INT64)h * r.w) dw = (int)((INT64)w * r.h / h);
-    else                                 dh = (int)((INT64)h * r.w / w);
-    GdiRect old = GdiClipRect();
-    int x0 = r.x > old.x ? r.x : old.x, y0 = r.y > old.y ? r.y : old.y;
-    int x1 = r.x + r.w < old.x + old.w ? r.x + r.w : old.x + old.w;
-    int y1 = r.y + r.h < old.y + old.h ? r.y + r.h : old.y + old.h;
-    if (x1 <= x0 || y1 <= y0) return;
-    GdiSetClip(RECT(x0, y0, x1 - x0, y1 - y0));
-    GdiDrawImage(RECT(r.x - (dw - r.w) / 2, r.y - (dh - r.h) / 2, dw, dh), px, w, h);
-    GdiSetClip(old);
+    if (!out || !g_px) return false;
+    *out = (NovaWmWallpaperImage){
+        .adoption = g_adoption, .width = (uint32_t)g_w, .height = (uint32_t)g_h,
+        .bytes = (uint32_t)((size_t)g_w * g_h * sizeof(UINT32)),
+    };
+    return true;
 }
 
-bool WallpaperDraw(GdiRect r)
+bool WallpaperCopyAdopted(const NovaWmWallpaperImage *expected, size_t offset, void *out, size_t bytes)
 {
-    adopt();
-    if (!g_px || r.w <= 0 || r.h <= 0) return false;
-    draw_cover(r, g_px, g_w, g_h);
+    NovaWmWallpaperImage image;
+    if (!expected || !out || !bytes || bytes > NOVA_WM_WALLPAPER_SLICE_MAX ||
+        ((offset | bytes) % sizeof(UINT32)) ||
+        !WallpaperDescribeAdopted(&image) || expected->reserved ||
+        expected->adoption != image.adoption || expected->width != image.width ||
+        expected->height != image.height || expected->bytes != image.bytes ||
+        offset > image.bytes || bytes > image.bytes - offset)
+        return false;
+    memcpy(out, (const UINT8 *)g_px + offset, bytes);
     return true;
+}
+
+void WallpaperDrawTheme(unsigned theme, GdiRect r)
+{
+    /* Keep adoption on the native Aurora paint path, including previews. */
+    if (r.w <= 0 || r.h <= 0) return;
+    if (theme == NOVA_WM_WALLPAPER_AURORA) {
+        adopt();
+        WallpaperPaintTheme(theme, r, g_px, g_w, g_h);
+    } else {
+        WallpaperPaintTheme(theme, r, NULL, 0, 0);
+    }
 }
 
 /* -----------------------------------------------------------------------
@@ -345,7 +369,7 @@ bool WallpaperDrawThumb(RamNode *f, GdiRect r)
     kfree(stale);
     if (queued) kick();
     if (!px) return false;
-    draw_cover(r, px, THUMB_W, THUMB_H);
+    WallpaperPaintCover(r, px, THUMB_W, THUMB_H);
     return true;
 }
 

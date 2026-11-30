@@ -30,6 +30,7 @@
 #include "logon.h"
 #include "consent.h"
 #include "wallpaper.h"
+#include "wallpaper_view.h"
 #include "../apps/iconset.h"
 #include "../hal/display.h"
 #include "../fs/setup.h"
@@ -63,34 +64,7 @@
 /* -----------------------------------------------------------------------
  * Themes
  * ----------------------------------------------------------------------- */
-typedef struct {
-    const char *name;
-    GdiColor sky_top, sky_mid;
-    GdiColor wave[6];                  /* back to front */
-} Theme;
-
-static const Theme g_themes[] = {
-    { "Sunset",
-      GDI_C(0x39, 0x0C, 0x3C), GDI_C(0x6E, 0x1E, 0x55),
-      { GDI_C(0x86, 0x21, 0x44), GDI_C(0xA8, 0x2E, 0x3A), GDI_C(0xCB, 0x46, 0x2C),
-        GDI_C(0xE6, 0x6C, 0x22), GDI_C(0xF2, 0x9C, 0x2F), GDI_C(0xF7, 0xC8, 0x44) } },
-    { "Ocean",
-      GDI_C(0x06, 0x1E, 0x3C), GDI_C(0x12, 0x4A, 0x7A),
-      { GDI_C(0x16, 0x5A, 0x8C), GDI_C(0x1A, 0x72, 0xA0), GDI_C(0x20, 0x8C, 0xB0),
-        GDI_C(0x2C, 0xA6, 0xBE), GDI_C(0x5A, 0xC4, 0xCC), GDI_C(0x9C, 0xE0, 0xDA) } },
-    { "Twilight",
-      GDI_C(0x0C, 0x0A, 0x1E), GDI_C(0x24, 0x1C, 0x46),
-      { GDI_C(0x34, 0x26, 0x62), GDI_C(0x46, 0x30, 0x7E), GDI_C(0x5A, 0x3C, 0x98),
-        GDI_C(0x72, 0x4A, 0xB0), GDI_C(0x90, 0x5E, 0xC4), GDI_C(0xB4, 0x7C, 0xD6) } },
-    { "Aurora",
-      GDI_C(29, 48, 79), GDI_C(242, 180, 140),
-      { GDI_C(99, 111, 145), GDI_C(46, 66, 96), GDI_C(19, 37, 59),
-        GDI_C(110, 127, 159), GDI_C(21, 40, 58), GDI_C(8, 19, 31) } },
-};
-#define N_THEMES ((int)(sizeof(g_themes) / sizeof(g_themes[0])))
-#define THEME_AURORA 3
-static int g_theme = THEME_AURORA;
-#define TH (&g_themes[g_theme])
+static int g_theme = NOVA_WM_WALLPAPER_AURORA;
 
 #define ACCENT       UI_ACCENT
 
@@ -141,58 +115,6 @@ static void fit_text(const char *s, int maxw, char *out, int cap, bool bold)
             ksnprintf(tmp, sizeof(tmp), "%s...", out);
             if (width(tmp) <= maxw) { strncpy(out, tmp, (size_t)cap - 1); out[cap - 1] = '\0'; return; }
         }
-    }
-}
-
-/* -----------------------------------------------------------------------
- * Math helpers
- * ----------------------------------------------------------------------- */
-
-/* Sine with millidegree input for smooth curves.  Returns sin * 2^16.
- * Bhaskara I approximation evaluated in 64-bit fixed point. */
-static int isin_q16(INT64 mdeg)
-{
-    mdeg %= 360000;
-    if (mdeg < 0) mdeg += 360000;
-    int sign = 1;
-    if (mdeg > 180000) { mdeg -= 180000; sign = -1; }
-    INT64 t   = mdeg * (180000 - mdeg);            /* 0 .. 8.1e9 */
-    INT64 den = (INT64)40500 * 1000000 - t;
-    return sign * (int)((4 * t * 65536) / den);
-}
-
-/* -----------------------------------------------------------------------
- * Wallpaper
- * ----------------------------------------------------------------------- */
-#include "aurora.h"
-
-typedef struct { int base, amp, phase, period; } Wave;   /* logical px, degrees */
-
-/* y of the wave's top edge at x; both in 1/256 logical px */
-static int wave_curve(int x_256, void *ctx)
-{
-    const Wave *w = ctx;
-    INT64 mdeg = (INT64)w->phase * 1000 +
-                 ((INT64)x_256 * 360000) / ((INT64)w->period * 256);
-    return w->base * 256 + (int)(((INT64)w->amp * 256 * isin_q16(mdeg)) >> 16);
-}
-
-static void draw_wallpaper_in(const Theme *t, GdiRect r)
-{
-    if (r.w <= 0 || r.h <= 0) return;
-    if (t == &g_themes[THEME_AURORA]) {
-        if (!WallpaperDraw(r)) aurora_wallpaper(r);      /* (the picture, wallpaper.c) */
-        GdiAlphaFill(r, GDI_C(7, 11, 24), 48);
-        return;
-    }
-    GdiGradientV(r, t->sky_top, t->sky_mid);
-    static const int base[6]  = { 58, 66, 73, 80, 87, 93 };
-    static const int amp[6]   = { 6, 6, 5, 5, 4, 4 };
-    static const int phase[6] = { 0, 110, 220, 60, 190, 320 };
-    for (int i = 0; i < 6; i++) {
-        Wave w = { r.y + (r.h * base[i]) / 100, (r.h * amp[i]) / 100, phase[i],
-                   (r.w * 7) / 5 > 0 ? (r.w * 7) / 5 : 1 };
-        GdiFillUnderCurve(r, wave_curve, &w, t->wave[i]);
     }
 }
 
@@ -297,7 +219,7 @@ static UINT64 desktop_files_signature(void)
 /* At smaller logical sizes retain the familiar icon grid. */
 static bool aurora_workspace_visible(void)
 {
-    return g_theme == THEME_AURORA && GdiScreenW() >= 900 && GdiScreenH() >= 640;
+    return g_theme == NOVA_WM_WALLPAPER_AURORA && GdiScreenW() >= 900 && GdiScreenH() >= 640;
 }
 
 static void draw_aurora_workspace(void);
@@ -553,7 +475,7 @@ static void run_menu_item(const MenuItem *m)
     case MA_WIN_SNAP_L:     if (w) { WmSetActive(w); WmSnap(w, WM_SNAP_LEFT); } break;
     case MA_WIN_SNAP_R:     if (w) { WmSetActive(w); WmSnap(w, WM_SNAP_RIGHT); } break;
     case MA_SHOW_DESKTOP:   WmShowDesktopToggle(); break;
-    case MA_THEME_NEXT:     DesktopSetTheme((g_theme + 1) % N_THEMES); break;
+    case MA_THEME_NEXT:     DesktopSetTheme((g_theme + 1) % NOVA_WM_WALLPAPER_THEME_COUNT); break;
     case MA_SLEEP:          power_sleep(); break;
     case MA_RESTART:        power_restart(); break;
     case MA_SHUTDOWN:       power_shutdown(); break;
@@ -1479,22 +1401,22 @@ static void draw_switcher(void)
 /* -----------------------------------------------------------------------
  * Themes (public)
  * ----------------------------------------------------------------------- */
-int         DesktopThemeCount(void)      { return N_THEMES; }
-const char *DesktopThemeName(int i)      { return (i >= 0 && i < N_THEMES) ? g_themes[i].name : ""; }
+int         DesktopThemeCount(void)      { return NOVA_WM_WALLPAPER_THEME_COUNT; }
+const char *DesktopThemeName(int i)      { return WallpaperThemeName((unsigned)i); }
 int         DesktopTheme(void)           { return g_theme; }
-bool        DesktopAurora(void)          { return g_theme == THEME_AURORA; }
+bool        DesktopAurora(void)          { return g_theme == NOVA_WM_WALLPAPER_AURORA; }
 
 void DesktopSetTheme(int i)
 {
-    if (i < 0 || i >= N_THEMES || i == g_theme) return;
+    if (i < 0 || i >= NOVA_WM_WALLPAPER_THEME_COUNT || i == g_theme) return;
     g_theme = i;
-    um_registry_set_sz(PERSONALIZE_KEY, "Theme", g_themes[i].name);
+    um_registry_set_sz(PERSONALIZE_KEY, "Theme", WallpaperThemeName((unsigned)i));
     WmInvalidateBackground();
 }
 
 void DesktopSetPicture(const char *path)
 {
-    DesktopSetTheme(THEME_AURORA);              /* (pictures are the Aurora theme's) */
+    DesktopSetTheme(NOVA_WM_WALLPAPER_AURORA);              /* (pictures are the Aurora theme's) */
     WallpaperSet(path);
 }
 
@@ -1503,14 +1425,32 @@ static void load_theme(void)
 {
     char name[32];
     if (!um_registry_get_sz(PERSONALIZE_KEY, "Theme", name, sizeof(name))) return;
-    for (int i = 0; i < N_THEMES; i++)
-        if (!strcmp(name, g_themes[i].name)) g_theme = i;
+    for (int i = 0; i < NOVA_WM_WALLPAPER_THEME_COUNT; i++)
+        if (!strcmp(name, WallpaperThemeName((unsigned)i))) g_theme = i;
+}
+
+bool DesktopDescribeWallpaperPaint(NovaWmWallpaperPaint *out)
+{
+    if (!out || !g_ready || RecoverySafeMode() || LogonActive() || ConsentActive()) return false;
+    *out = (NovaWmWallpaperPaint){ .theme = (uint32_t)g_theme };
+    if (g_theme == NOVA_WM_WALLPAPER_AURORA)
+        WallpaperDescribeAdopted(&out->image);
+    return true;
+}
+
+bool DesktopCopyWallpaperPixels(const NovaWmWallpaperPaint *expected, size_t offset, void *out, size_t bytes)
+{
+    if (!expected || expected->reserved || expected->theme != NOVA_WM_WALLPAPER_AURORA ||
+        !g_ready || g_theme != NOVA_WM_WALLPAPER_AURORA ||
+        RecoverySafeMode() || LogonActive() || ConsentActive())
+        return false;
+    return WallpaperCopyAdopted(&expected->image, offset, out, bytes);
 }
 
 void DesktopDrawThemePreview(int i, GdiRect r)
 {
-    if (i < 0 || i >= N_THEMES) return;
-    draw_wallpaper_in(&g_themes[i], r);
+    if (i < 0 || i >= NOVA_WM_WALLPAPER_THEME_COUNT) return;
+    WallpaperDrawTheme((unsigned)i, r);
     /* a tiny dock */
     int dw = r.w / 2, dh = r.h / 10 > 4 ? r.h / 10 : 4;
     GdiRoundAlpha(RECT(r.x + (r.w - dw) / 2, r.y + r.h - dh - 4, dw, dh), dh / 2, GLASS_TINT, 200);
@@ -1535,9 +1475,9 @@ static void draw_safe_mode(void)
 static void shell_background(void)
 {
     if (RecoverySafeMode()) draw_safe_mode();
-    else draw_wallpaper_in(TH, RECT(0, 0, GdiScreenW(), GdiScreenH()));
+    else WallpaperDrawTheme((unsigned)g_theme, RECT(0, 0, GdiScreenW(), GdiScreenH()));
     for (int i = 1; i < GdiMonitorCount(); i++)        /* the other monitors: wallpaper only */
-        draw_wallpaper_in(TH, GdiMonitorRect(i));
+        WallpaperDrawTheme((unsigned)g_theme, GdiMonitorRect(i));
     draw_desktop_icons();
 }
 

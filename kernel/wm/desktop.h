@@ -24,6 +24,7 @@
 #include "../../include/nova_wm_switcher.h"
 #include "../../include/nova_wm_start_search.h"
 #include "../../include/nova_wm_start_home.h"
+#include "../../include/nova_wm_wallpaper.h"
 
 /* Initialize the shell and register its layers with the window manager.
  * Must be called after WmInitialize() and GdiInitialize(). */
@@ -126,6 +127,11 @@ bool DesktopCopySwitcherIcon(unsigned index, int scale, UINT32 *pixels);
 bool DesktopDescribeDockPaintBeforeSwitcher(NovaWmDockPaint *out);
 bool DesktopCopyDockIconBeforeSwitcher(unsigned index, int scale, UINT32 *pixels);
 void DesktopOverlayWithReplayedSwitcher(void);
+
+/* Read-only ordinary wallpaper source, with the desktop lock held. A
+ * broker must bind this to its separate live scene/background lease. */
+bool DesktopDescribeWallpaperPaint(NovaWmWallpaperPaint *out);
+bool DesktopCopyWallpaperPixels(const NovaWmWallpaperPaint *expected, size_t offset, void *out, size_t bytes);
 
 /* Wallpaper / colour themes (Settings > Personalization) */
 int         DesktopThemeCount(void);

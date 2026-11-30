@@ -189,7 +189,7 @@ static BOOL CALLBACK discover_window(HWND window, LPARAM data)
     DockScan *scan = (DockScan *)data;
     DWORD pid;
     if (!GetWindowThreadProcessId(window, &pid) || pid == GetCurrentProcessId() ||
-        (!IsWindowVisible(window) && !IsIconic(window))) return TRUE;
+        (!IsWindowVisible(window) && !IsIconic(window)) || GetWindow(window, GW_OWNER)) return TRUE;
 
     for (unsigned i = 0; i < g_task_count; ++i) {
         if (g_tasks[i].window == window && g_tasks[i].pid == pid) {

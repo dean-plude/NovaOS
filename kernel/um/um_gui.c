@@ -2849,6 +2849,33 @@ static UINT32 foreground_window_ctl(UmProcess *caller)
     return hwnd;
 }
 
+static UINT64 window_owner_ctl(UmProcess *caller, UINT32 hwnd, UINT64 ptr)
+{
+    UINT32 owner = 0;
+    bool valid = false;
+    DesktopLock();
+    if (interactive_desktop(caller)) {
+        const GuiWin *candidate = win_by_hwnd(hwnd);
+        if (desktop_hwnd(candidate, caller)) {
+            valid = true;
+            const WND *window = gui_window(candidate);
+            if (window->owner) {
+                IrqState state = spin_lock_irqsave(&g_gui_lock);
+                for (int i = 0; i < GUI_MAX_WINDOWS; ++i) {
+                    const GuiWin *g = &g_win[i];
+                    if ((int)g->window.id == window->owner && desktop_hwnd(g, caller)) {
+                        owner = g->hwnd;
+                        break;
+                    }
+                }
+                spin_unlock_irqrestore(&g_gui_lock, state);
+            }
+        }
+    }
+    DesktopUnlock();
+    return valid && NT_SUCCESS(CopyToUser((void *)(uintptr_t)ptr, &owner, sizeof(owner)));
+}
+
 static bool set_foreground_window_ctl(UmProcess *caller, UINT32 hwnd)
 {
     bool success = false;
@@ -2897,6 +2924,8 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         return !a1 && !a3 && !a4 ? foreground_window_ctl(p) : 0;
     if (a2 == NOVA_GUI_CTL_SET_FOREGROUND_WINDOW)
         return !a1 && a3 && a3 <= UINT32_MAX && !a4 && set_foreground_window_ctl(p, (UINT32)a3);
+    if (a2 == NOVA_GUI_CTL_WINDOW_OWNER)
+        return !a1 && a3 && a3 <= UINT32_MAX && window_owner_ctl(p, (UINT32)a3, a4);
     if (a2 == NOVA_GUI_CTL_APPBAR) return appbar_ctl(p, a1, a3, a4);
     if (a2 == NOVA_GUI_CTL_SHELL_WINDOW) return a4 ? 0 : shell_window_ctl(p, a1, a3);
     if (a2 == CTL_CURSOR) {

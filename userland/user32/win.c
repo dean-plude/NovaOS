@@ -1699,6 +1699,13 @@ USERAPI BOOL IsChild(HWND hp, HWND hc)
 
 USERAPI HWND GetWindow(HWND h, UINT cmd)
 {
+    if (cmd == GW_OWNER && hwnd_foreign(h)) {
+        UINT32 owner;
+        if (NtNovaGuiCtl(0, NOVA_GUI_CTL_WINDOW_OWNER, (ULONG_PTR)h, &owner))
+            return (HWND)(ULONG_PTR)owner;
+        SetLastError(ERROR_INVALID_WINDOW_HANDLE);
+        return NULL;
+    }
     Wnd *w = W(h);
     if (!w) return 0;
     Wnd *r = NULL;

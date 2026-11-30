@@ -17,6 +17,9 @@ static int child(void)
                                   WS_OVERLAPPEDWINDOW | WS_VISIBLE,
                                   80, 80, 240, 120, NULL, NULL, NULL, NULL);
     if (!window) return 1;
+    HWND owned = CreateWindowExW(WS_EX_NOACTIVATE, window_class, L"Owned popup", WS_POPUP | WS_VISIBLE,
+                                 120, 120, 120, 60, window, NULL, NULL, NULL);
+    if (!owned) { DestroyWindow(window); return 1; }
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) DispatchMessageW(&msg);
     return 0;
@@ -24,7 +27,7 @@ static int child(void)
 
 typedef struct {
     DWORD pid;
-    HWND hwnd;
+    HWND hwnd, owner;
 } Search;
 
 static BOOL CALLBACK find_process_window(HWND hwnd, LPARAM cookie)
@@ -32,8 +35,10 @@ static BOOL CALLBACK find_process_window(HWND hwnd, LPARAM cookie)
     Search *search = (Search *)cookie;
     DWORD pid = 0;
     if (GetWindowThreadProcessId(hwnd, &pid) && pid == search->pid && IsWindowVisible(hwnd)) {
-        search->hwnd = hwnd;
-        return FALSE;
+        HWND owner = GetWindow(hwnd, GW_OWNER);
+        if (owner) search->owner = owner;
+        else search->hwnd = hwnd;
+        if (search->hwnd && search->owner) return FALSE;
     }
     return TRUE;
 }
@@ -73,15 +78,15 @@ int main(int argc, char **argv)
     DWORD start = GetTickCount();
     do {
         stopped = !EnumWindows(find_process_window, (LPARAM)&search);
-        if (search.hwnd || WaitForSingleObject(process.hProcess, 50) != WAIT_TIMEOUT) break;
+        if (stopped || WaitForSingleObject(process.hProcess, 50) != WAIT_TIMEOUT) break;
     } while (GetTickCount() - start < 10000);
 
-    BOOL ok = search.hwnd && stopped && search.pid != GetCurrentProcessId() &&
+    BOOL ok = search.hwnd && stopped && search.hwnd == search.owner && search.pid != GetCurrentProcessId() &&
               PostMessageW(search.hwnd, WM_CLOSE, 0, 0) &&
               WaitForSingleObject(process.hProcess, 5000) == WAIT_OBJECT_0;
     if (ok) {
-        search.hwnd = NULL;
-        ok = EnumWindows(find_process_window, (LPARAM)&search) && !search.hwnd;
+        search.hwnd = search.owner = NULL;
+        ok = EnumWindows(find_process_window, (LPARAM)&search) && !search.hwnd && !search.owner;
     } else {
         TerminateProcess(process.hProcess, 1);
     }

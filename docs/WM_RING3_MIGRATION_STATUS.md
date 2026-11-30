@@ -18,9 +18,9 @@ un volume case-sensitive.
 
 | Fase | Stato | Dipendenza o criterio di uscita |
 | --- | --- | --- |
-| M0 | Parziale, compilazione macOS PASS | Build della revisione esatta, boot, suite, screenshot, misure e profili grafici riproducibili |
-| M1 | Pendente | M0. Separare il raster e le dipendenze privilegiate, poi confrontare i pixel e ripetere le suite |
-| M2 | Pendente | M1. PE avviato con identità legata all'oggetto processo, IPC, grant, revoca e rundown verificati |
+| M0 | Build e boot macOS PASS, suite in corso | Build della revisione esatta, boot, suite, screenshot, misure e profili grafici riproducibili |
+| M1 | In corso | Scanout e allocazione decoder integrati. Restano target raster, servizi e verifiche complessive |
+| M2 | Sviluppo isolato | M1. PE avviato con identità legata all’oggetto processo, IPC, grant, revoca e rundown verificati |
 | M3 | Pendente | M1–M2. Scene e superfici reali, composizione Ring 3, damage, un presenter e pixel parity |
 | M4 | Pendente | M3. Risorse e painter della shell e delle app, servizi e schermi privilegiati delimitati |
 | M5 | Pendente | M2–M4. Geometria, focus, Z-order, routing, relazioni tra finestre e lifetime con una sola autorità |
@@ -146,19 +146,57 @@ con la verifica della tabella simboli. Gli artefatti copiati in
 `bootx64.efi`. I due file nell'immagine FAT32 corrispondono byte per byte
 agli output standalone. `SHA256SUMS` è stato verificato. I log finali sono
 `macos-build.log` e `macos-kernel-final.log`. Nessuna VM è stata avviata
-per questa compilazione. Il nuovo output resta da provare in esecuzione.
+per questa compilazione. Le prove successive usano QEMU su macOS
+per NovaOS x86, con dischi dati di prova.
 
-### Gate, ABI e prossimi task
+### Boot della build macOS
 
-Il gate M0 resta aperto. ABI introdotte o modificate: nessuna. Le
-anomalie elencate sono state osservate sulla baseline o sugli strumenti
-host, prima di patch funzionali. La parità Ring 0/Ring 3 e il confronto
-dei redraw completi e parziali sono ancora da eseguire.
+Homebrew QEMU 11.1.3, q35/TCG, due vCPU, 2048 MiB, VGA 1920×1080,
+Aurora a scala 1×, RTC virtuale a partire dal 30 novembre 2026 alle
+10:00 e disco FAT di prova. In `scenes/`, il seriale registra un boot
+al desktop in 108,43 s. Il Terminal aperto riporta 1698 MiB di RAM
+disponibile al guest, 520 MiB occupati e 1178 MiB liberi. Una misura
+di profilazione durante apertura/chiusura di Start registra 3 frame
+(2 full redraw) e 150 ms di disegno totali, massimo 95 ms. Il test non
+stima p95 e il Mac eseguiva altre prove QEMU in parallelo.
 
-La compilazione nativa e la verifica statica degli artefatti sono
-concluse. Restano pendenti boot, suite e misure sulla nuova immagine.
-La sessione si è limitata alla compilazione dopo la correzione del
-perimetro. Dopo il gate M0, il primo blocco M1 estrae le operazioni di copia
-e scala del target software dall'accesso all'HAL, verificando i pixel
-prima di estendere il confine alle altre primitive. Il commit che
-introduce questo documento è il checkpoint documentale M0.
+Screenshot QMP di desktop, Explorer, Start sopra Explorer, Explorer
+dopo la chiusura di Start. Explorer prima e dopo è pixel-esatto
+nella singola esecuzione. `capture-scenes.py` usa il normale harness
+`novarun`. Il comparatore ammette soltanto le due regioni dei glifi
+dell'orologio circoscritte nel profilo 1920×1080, coordinate
+`(26,63)-(150,86)` e `(1823,1023)-(1897,1037)`.
+
+La suite core, lo smoke hotplug VirtIO 2D e la suite GPU sono in corso.
+La configurazione core macOS non espone PulseAudio in QEMU. Il profilo
+GPU usa il QEMU del bundle UTM con lo stesso guest NovaOS x86. Ha
+raggiunto il desktop su entrambi i monitor e completato le installazioni
+Mesa, DXVK e Venus della suite. Evidenze in `core/`, `monitors/` e
+`gpu/`.
+
+## Checkpoint M1
+
+| Commit o task | Area responsabile | Build e test |
+| --- | --- | --- |
+| `c8ea50da` | Risorse raster, allocator per PNG e ICO | Build kernel e immagine macOS PASS. 5 test di decodifica e asset PASS. PNG compilato come COFF x64. Quattro scene QMP identiche salvo le cifre dell'orologio |
+| `b199e783` | Scanout, copia 1× e media 2× dei pixel | Build incrementale macOS da baseline PASS. Test host di copia parziale e ASan/UBSan PASS. Quattro scene QMP identiche salvo le cifre dell'orologio |
+| In verifica | Renderer delle cornici e relativo hit test | Build combinata su macOS PASS. Verifica QMP in corso con l'immagine `frames/nova.img` |
+| Attivo, ramo isolato | Raster GDI, target RAM e adattatore HAL | Conserva ritagli, cache, sfocatura, cursore e ordine delle pagine. Dipende dall'allocator M1 |
+| Attivo, ramo isolato | Broker M2, avvio PE e rundown | Contratto preliminare `NtNovaWmCtl` 0x022C a layout fisso. Identità legata all'oggetto processo prima dell'avvio del primo thread. Nessun grant display integrato |
+
+Nessuna ABI Windows o syscall modificata dai commit M1 integrati. M0
+resta aperta per la convalida della baseline; il lavoro M1 e M2
+procede per blocchi separati. I risultati pixel indicati confrontano
+due build Ring 0. La prova Ring 3 sarà eseguibile dopo M3.
+
+### Prossimi task eseguibili
+
+1. Completare le prove core, monitor e GPU sulla baseline e registrare
+   incompatibilità del profilo host e regressioni riproducibili.
+2. Verificare le cornici e il raster GDI separato con la stessa serie
+   di schermate e con una configurazione a due monitor.
+3. Integrare il broker soltanto dopo la verifica dei contratti di
+   validazione e terminazione. Il mapping read-only richiede un limite
+   esplicito alle modifiche di protezione. Per il percorso protetto
+   la revoca del display e la cattura dello schermo devono rispettare
+   la stessa transizione e la generazione della scena.

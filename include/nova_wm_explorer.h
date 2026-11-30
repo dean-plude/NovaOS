@@ -15,6 +15,9 @@
 #define NOVA_WM_EXPLORER_DRIVE_ICON_SIDE 72
 #define NOVA_WM_EXPLORER_DRIVE_ICON_MAX_BYTES (4u * 4u * NOVA_WM_EXPLORER_DRIVE_ICON_SIDE * NOVA_WM_EXPLORER_DRIVE_ICON_SIDE)
 #define NOVA_WM_EXPLORER_DRIVE_ICON_SLICE_MAX (64u * 1024u)
+#define NOVA_WM_EXPLORER_ITEM_SOURCE_SIDE 4096u
+#define NOVA_WM_EXPLORER_ITEM_SOURCE_BYTES (16u * 1024u * 1024u)
+#define NOVA_WM_EXPLORER_ITEM_SLICE_MAX (64u * 1024u)
 
 enum {
     NOVA_WM_EXPLORER_AURORA    = 1u << 0,
@@ -26,6 +29,7 @@ enum {
     NOVA_WM_EXPLORER_THIS_PC   = 1u << 6,
     NOVA_WM_EXPLORER_PREVIEW_EMPTY = 1u << 7,
     NOVA_WM_EXPLORER_PREVIEW_DRIVE = 1u << 8,
+    NOVA_WM_EXPLORER_PREVIEW_ITEM = 1u << 9,
 };
 
 enum { NOVA_WM_EXPLORER_VERTICAL, NOVA_WM_EXPLORER_HORIZONTAL, NOVA_WM_EXPLORER_SIDEBAR };
@@ -60,6 +64,23 @@ typedef struct NovaWmExplorerDrivePreview {
     NovaWmIconPaint icon;
     char name[NOVA_WM_EXPLORER_NAME_CAP], items[32];
 } NovaWmExplorerDrivePreview;
+
+enum {
+    NOVA_WM_EXPLORER_ITEM_FOLDER = 1,
+    NOVA_WM_EXPLORER_ITEM_PNG = 2,
+};
+
+/* A directory item can be selected even while its row is scrolled out.
+ * Folder icons use 72px logical assets; PNGs carry original decoded ARGB. */
+typedef struct NovaWmExplorerItemPreview {
+    uint64_t generation;
+    uint32_t scale, item_index, kind, source_width, source_height, reserved;
+    NovaWmIconPaint icon;
+    char name[NOVA_WM_EXPLORER_NAME_CAP], type[32], size[32], dimensions[40];
+} NovaWmExplorerItemPreview;
+
+_Static_assert(offsetof(NovaWmExplorerItemPreview, icon) == 32, "WM Explorer item preview icon ABI");
+_Static_assert(sizeof(NovaWmExplorerItemPreview) == 408, "WM Explorer item preview ABI");
 
 _Static_assert(offsetof(NovaWmExplorerDrivePreview, icon) == 24, "WM Explorer preview icon ABI");
 _Static_assert(sizeof(NovaWmExplorerDrivePreview) == 328, "WM Explorer preview ABI");

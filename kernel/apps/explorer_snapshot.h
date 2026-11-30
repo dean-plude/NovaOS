@@ -23,5 +23,13 @@ bool ExplorerDescribeDrivePreview(const struct WND *window, uint64_t generation,
                                   NovaWmExplorerDrivePreview *out);
 bool ExplorerCopyDrivePreviewIcon(const struct WND *window, const NovaWmExplorerDrivePreview *preview,
                                   UINT32 *pixels, size_t bytes);
+bool ExplorerDescribeItemPreview(const struct WND *window, uint64_t generation, uint32_t scale,
+                                 NovaWmExplorerItemPreview *out);
+bool ExplorerCopyItemPreviewAsset(const struct WND *window, const NovaWmExplorerItemPreview *preview,
+                                  uint32_t *pixels, size_t bytes);
+/* Compare a live PNG directly in the decoder cache. Only folder icons
+ * need bounded scratch space. */
+bool ExplorerItemPreviewAssetMatches(const struct WND *window, const NovaWmExplorerItemPreview *preview,
+                                     const uint32_t *pixels, size_t bytes);
 /* After validating the same scene, apply only native input geometry and log. */
 bool ExplorerCommitPaint(struct WND *window);

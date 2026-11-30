@@ -4,6 +4,7 @@
 #include "palette.h"
 #include "ui_scroll_view.h"
 #include "ui_button.h"
+#include "../gdi/image_view.h"
 
 void ExplorerPaintCommand(GdiRect r, Glyph glyph, const char *label, bool enabled)
 {
@@ -250,7 +251,8 @@ static bool valid_snapshot(const NovaWmExplorerPaint *p, uint64_t gen, GdiRect c
         (p->scale != 1 && p->scale != 2) ||
         (p->flags & ~(NOVA_WM_EXPLORER_AURORA | NOVA_WM_EXPLORER_ACTIVE | NOVA_WM_EXPLORER_BACK |
                       NOVA_WM_EXPLORER_COPY | NOVA_WM_EXPLORER_PASTE | NOVA_WM_EXPLORER_ELLIPSIS |
-                      NOVA_WM_EXPLORER_THIS_PC | NOVA_WM_EXPLORER_PREVIEW_EMPTY | NOVA_WM_EXPLORER_PREVIEW_DRIVE)) ||
+                      NOVA_WM_EXPLORER_THIS_PC | NOVA_WM_EXPLORER_PREVIEW_EMPTY | NOVA_WM_EXPLORER_PREVIEW_DRIVE |
+                      NOVA_WM_EXPLORER_PREVIEW_ITEM)) ||
         !p->crumb_count || p->crumb_count > NOVA_WM_EXPLORER_MAX_CRUMBS ||
         p->place_count < NOVA_WM_EXPLORER_PLACE_COUNT || p->place_count > NOVA_WM_EXPLORER_MAX_SIDEBAR ||
         p->row_count > NOVA_WM_EXPLORER_MAX_ROWS || p->selected_row < -1 || p->selected_row >= (int)p->row_count ||
@@ -268,26 +270,28 @@ static bool valid_snapshot(const NovaWmExplorerPaint *p, uint64_t gen, GdiRect c
     if (!ExplorerSidebarLabelsFit(c, (int)p->place_count, p->bars[NOVA_WM_EXPLORER_SIDEBAR].pos))
         return false;
     bool drives = p->flags & NOVA_WM_EXPLORER_THIS_PC;
-    bool empty_preview = p->flags & NOVA_WM_EXPLORER_PREVIEW_EMPTY;
-    bool drive_preview = p->flags & NOVA_WM_EXPLORER_PREVIEW_DRIVE;
-    if (drives) {
-        const NovaWmScrollPaint *vb = &p->bars[NOVA_WM_EXPLORER_VERTICAL];
-        int drive_count = (int)p->place_count - NOVA_WM_EXPLORER_PLACE_COUNT + 1;
+    uint32_t preview_flags = p->flags & (NOVA_WM_EXPLORER_PREVIEW_EMPTY | NOVA_WM_EXPLORER_PREVIEW_DRIVE |
+                                         NOVA_WM_EXPLORER_PREVIEW_ITEM);
+    int preview = ExplorerPreviewWidth(c, p->flags & NOVA_WM_EXPLORER_AURORA);
+    if ((preview_flags != 0) != (preview != 0) || (preview_flags & (preview_flags - 1)) ||
+        (preview_flags == NOVA_WM_EXPLORER_PREVIEW_EMPTY && p->selected_row != -1) ||
+        (drives ? preview_flags == NOVA_WM_EXPLORER_PREVIEW_ITEM : preview_flags == NOVA_WM_EXPLORER_PREVIEW_DRIVE))
+        return false;
+
+    const NovaWmScrollPaint *vb = &p->bars[NOVA_WM_EXPLORER_VERTICAL];
+    if (drives && ((p->flags & (NOVA_WM_EXPLORER_COPY | NOVA_WM_EXPLORER_PASTE)) ||
+                   vb->max != (int)p->place_count - NOVA_WM_EXPLORER_PLACE_COUNT + 1))
+        return false;
+    if (drives || preview) {
         int rows = vb->max - vb->pos;
         if (rows > vb->page) rows = vb->page + 1;
-        int preview = ExplorerPreviewWidth(c, p->flags & NOVA_WM_EXPLORER_AURORA);
         GdiRect full = RECT(SIDE_W, TB_H + HDR_H, c.w - SIDE_W - preview, c.h - TB_H - HDR_H - STATUS_H);
-        GdiRect list = ExplorerListViewport(full, drive_count);
+        GdiRect list = ExplorerListViewport(full, vb->max);
         int page = list.h / ROW_H;
         if (page < 1) page = 1;
-        if ((empty_preview || drive_preview) != (preview != 0) || (empty_preview && drive_preview) ||
-            (empty_preview && p->selected_row != -1) ||
-            (p->flags & (NOVA_WM_EXPLORER_COPY | NOVA_WM_EXPLORER_PASTE)) ||
-            vb->max != drive_count || vb->page != page || p->row_count != (unsigned)rows ||
+        if (vb->page != page || p->row_count != (unsigned)rows ||
             p->list_width != list.w || p->list_height != list.h)
             return false;
-    } else if (empty_preview || drive_preview) {
-        return false;
     }
     for (unsigned i = 0; i < p->crumb_count; i++)
         if (!ended(p->crumbs[i], sizeof(p->crumbs[i]))) return false;
@@ -327,11 +331,59 @@ static bool valid_drive_preview(const NovaWmExplorerPaint *p, const NovaWmExplor
     return preview->icon.kind == NOVA_WM_ICON_FOLDER && preview->icon.app_id <= FOLDER_PROJECTS && !pixels;
 }
 
-bool ExplorerPaintSnapshotWithDrivePreview(const NovaWmExplorerPaint *p, uint64_t generation, GdiRect c,
-                                           ExplorerGetRowPixels pixels, void *context,
-                                           const NovaWmExplorerDrivePreview *preview, const UINT32 *preview_pixels)
+size_t ExplorerItemPreviewAssetBytes(const NovaWmExplorerItemPreview *item)
 {
-    if (!valid_snapshot(p, generation, c, pixels) || !valid_drive_preview(p, preview, preview_pixels))
+    if (!item || (item->scale != 1 && item->scale != 2)) return 0;
+    if (item->kind == NOVA_WM_EXPLORER_ITEM_FOLDER && item->icon.kind == NOVA_WM_ICON_ARGB) {
+        size_t side = NOVA_WM_EXPLORER_DRIVE_ICON_SIDE * item->scale;
+        return side * side * sizeof(UINT32);
+    }
+    if (item->kind != NOVA_WM_EXPLORER_ITEM_PNG || item->source_width > NOVA_WM_EXPLORER_ITEM_SOURCE_SIDE ||
+        item->source_height > NOVA_WM_EXPLORER_ITEM_SOURCE_SIDE)
+        return 0;
+    size_t bytes = (size_t)item->source_width * item->source_height * sizeof(UINT32);
+    return bytes <= NOVA_WM_EXPLORER_ITEM_SOURCE_BYTES ? bytes : 0;
+}
+
+static bool same_name(const char *a, const char *b)
+{
+    while (*a && *a == *b) { a++; b++; }
+    return *a == *b;
+}
+
+static bool valid_item_preview(const NovaWmExplorerPaint *p, const NovaWmExplorerItemPreview *item,
+                               const UINT32 *pixels)
+{
+    if (!(p->flags & NOVA_WM_EXPLORER_PREVIEW_ITEM)) return !item && !pixels;
+    const NovaWmScrollPaint *vb = &p->bars[NOVA_WM_EXPLORER_VERTICAL];
+    if (!item || item->generation != p->generation || item->scale != p->scale || item->reserved ||
+        item->item_index >= (unsigned)vb->max ||
+        !ended(item->name, sizeof(item->name)) || !ended(item->type, sizeof(item->type)) ||
+        !ended(item->size, sizeof(item->size)) || !ended(item->dimensions, sizeof(item->dimensions)))
+        return false;
+
+    int slot = (int)item->item_index - vb->pos;
+    bool visible = slot >= 0 && slot < (int)p->row_count;
+    if ((visible ? slot : -1) != p->selected_row || (visible && !same_name(p->rows[slot].name, item->name)))
+        return false;
+
+    if (item->kind == NOVA_WM_EXPLORER_ITEM_PNG)
+        return item->icon.kind == NOVA_WM_ICON_NONE && same_name(item->type, "PNG image") &&
+               ExplorerItemPreviewAssetBytes(item) && pixels;
+    if (item->kind != NOVA_WM_EXPLORER_ITEM_FOLDER || !same_name(item->type, "Folder") ||
+        item->source_width || item->source_height || item->dimensions[0])
+        return false;
+    if (item->icon.kind == NOVA_WM_ICON_ARGB) return pixels != NULL;
+    return item->icon.kind == NOVA_WM_ICON_FOLDER && item->icon.app_id <= FOLDER_PROJECTS && !pixels;
+}
+
+bool ExplorerPaintSnapshotWithPreviews(const NovaWmExplorerPaint *p, uint64_t generation, GdiRect c,
+                                       ExplorerGetRowPixels pixels, void *context,
+                                       const NovaWmExplorerDrivePreview *preview, const UINT32 *preview_pixels,
+                                       const NovaWmExplorerItemPreview *item, const UINT32 *item_pixels)
+{
+    if (!valid_snapshot(p, generation, c, pixels) || !valid_drive_preview(p, preview, preview_pixels) ||
+        !valid_item_preview(p, item, item_pixels))
         return false;
     const UINT32 *argb[NOVA_WM_EXPLORER_MAX_ROWS] = {0};
     for (unsigned i = 0; i < p->row_count; i++) {
@@ -346,7 +398,7 @@ bool ExplorerPaintSnapshotWithDrivePreview(const NovaWmExplorerPaint *p, uint64_
     paint_toolbar(p, c, bounds);
     paint_sidebar(p, c, bounds);
     paint_rows(p, c, bounds, argb);
-    if (preview || (p->flags & NOVA_WM_EXPLORER_PREVIEW_EMPTY)) {
+    if (preview || item || (p->flags & NOVA_WM_EXPLORER_PREVIEW_EMPTY)) {
         GdiRect pane = off(ExplorerPreviewRect(c), c);
         clip(bounds, pane);
         ExplorerPaintPreviewBase(pane);
@@ -355,6 +407,15 @@ bool ExplorerPaintSnapshotWithDrivePreview(const NovaWmExplorerPaint *p, uint64_
             GdiRect image = ExplorerPaintPreviewCard(pane);
             AppPaintIcon(&preview->icon, preview_pixels, image.x + (image.w - side) / 2, image.y + 26, side);
             ExplorerPaintPreviewDetails(pane, c, preview->name, "Folder", preview->items, NULL);
+        } else if (item) {
+            GdiRect image = ExplorerPaintPreviewCard(pane);
+            if (item->kind == NOVA_WM_EXPLORER_ITEM_FOLDER) {
+                int side = NOVA_WM_EXPLORER_DRIVE_ICON_SIDE;
+                AppPaintIcon(&item->icon, item_pixels, image.x + (image.w - side) / 2, image.y + 26, side);
+            } else {
+                GdiPaintImageFit(image, item_pixels, (int)item->source_width, (int)item->source_height);
+            }
+            ExplorerPaintPreviewDetails(pane, c, item->name, item->type, item->size, item->dimensions);
         } else {
             ExplorerPaintPreviewHint(pane);
         }
@@ -366,6 +427,13 @@ bool ExplorerPaintSnapshotWithDrivePreview(const NovaWmExplorerPaint *p, uint64_
     if (p->status[0]) GdiTextT(c.x + SIDE_W + 110, c.y + c.h - STATUS_H + 5, p->status, UI_TEXT3);
     GdiSetClip(saved);
     return true;
+}
+
+bool ExplorerPaintSnapshotWithDrivePreview(const NovaWmExplorerPaint *p, uint64_t generation, GdiRect c,
+                                           ExplorerGetRowPixels pixels, void *context,
+                                           const NovaWmExplorerDrivePreview *preview, const UINT32 *preview_pixels)
+{
+    return ExplorerPaintSnapshotWithPreviews(p, generation, c, pixels, context, preview, preview_pixels, NULL, NULL);
 }
 
 bool ExplorerPaintSnapshot(const NovaWmExplorerPaint *p, uint64_t generation, GdiRect c,

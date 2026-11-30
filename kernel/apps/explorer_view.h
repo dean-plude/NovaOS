@@ -17,3 +17,10 @@ size_t ExplorerDrivePreviewAssetBytes(const NovaWmExplorerDrivePreview *preview)
 bool ExplorerPaintSnapshotWithDrivePreview(const NovaWmExplorerPaint *snapshot, uint64_t generation, GdiRect client,
                                            ExplorerGetRowPixels pixels, void *context,
                                            const NovaWmExplorerDrivePreview *preview, const UINT32 *preview_pixels);
+
+size_t ExplorerItemPreviewAssetBytes(const NovaWmExplorerItemPreview *preview);
+
+bool ExplorerPaintSnapshotWithPreviews(const NovaWmExplorerPaint *snapshot, uint64_t generation, GdiRect client,
+                                       ExplorerGetRowPixels pixels, void *context,
+                                       const NovaWmExplorerDrivePreview *drive, const UINT32 *drive_pixels,
+                                       const NovaWmExplorerItemPreview *item, const UINT32 *item_pixels);

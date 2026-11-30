@@ -571,6 +571,11 @@ bool ExplorerIsWindow(const WND *w)
     return w && w->app == APP_EXPLORER && w->on_paint == exp_paint && w->user;
 }
 
+static bool preview_item_supported(const RamNode *item)
+{
+    return item->dir || !strcmp(AppFileTypeName(item), "PNG image");
+}
+
 static bool snapshot_layout(const WND *w, Explorer *copy, GdiRect c, Layout *out)
 {
     if (!ExplorerIsWindow(w) || w->popup || w->owner || w->disabled ||
@@ -579,9 +584,10 @@ static bool snapshot_layout(const WND *w, Explorer *copy, GdiRect c, Layout *out
     const Explorer *e = w->user;
     if (e->dir && RamfsDetached(e->dir)) return false;
     if (preview_width(c)) {
-        if (e->dir) return false;
-        RamNode *drive = row_at(e, e->sel);
-        if (drive && (!drive->dir || drive->parent || RamfsDetached(drive))) return false;
+        RamNode *selected = row_at(e, e->sel);
+        if (selected && (e->dir ? !preview_item_supported(selected)
+                                : !selected->dir || selected->parent || RamfsDetached(selected)))
+            return false;
     }
     *copy = *e;
     *out = layout(copy, c);
@@ -659,8 +665,10 @@ bool ExplorerDescribePaint(const WND *w, uint64_t generation, uint32_t scale, No
         if (ClipList((ClipEntry[1]){{0}}, 1) > 0) out->flags |= NOVA_WM_EXPLORER_PASTE;
     } else {
         out->flags |= NOVA_WM_EXPLORER_THIS_PC;
-        if (preview_width(c))
-            out->flags |= row_at(&view, view.sel) ? NOVA_WM_EXPLORER_PREVIEW_DRIVE : NOVA_WM_EXPLORER_PREVIEW_EMPTY;
+    }
+    if (preview_width(c)) {
+        if (!row_at(&view, view.sel)) out->flags |= NOVA_WM_EXPLORER_PREVIEW_EMPTY;
+        else out->flags |= view.dir ? NOVA_WM_EXPLORER_PREVIEW_ITEM : NOVA_WM_EXPLORER_PREVIEW_DRIVE;
     }
 
     ExplorerCrumbs crumbs;
@@ -738,6 +746,78 @@ bool ExplorerCopyDrivePreviewIcon(const WND *w, const NovaWmExplorerDrivePreview
     NovaWmExplorerDrivePreview live;
     return describe_drive_preview(w, preview->generation, preview->scale, &live, pixels) &&
            !memcmp(preview, &live, sizeof(live));
+}
+
+static bool describe_item_preview(const WND *w, uint64_t generation, uint32_t scale,
+                                  NovaWmExplorerItemPreview *out, UINT32 *folder_pixels, const UINT32 **photo)
+{
+    if (!w || !out || !generation || (scale != 1 && scale != 2) || scale != (uint32_t)GdiScale())
+        return false;
+    GdiRect c = WmClientRect(w);
+    Explorer view;
+    Layout l;
+    if (!preview_width(c) || !snapshot_layout(w, &view, c, &l) || !view.dir) return false;
+    RamNode *item = row_at(&view, view.sel);
+    if (!item) return false;
+
+    memset(out, 0, sizeof(*out));
+    out->generation = generation;
+    out->scale = scale;
+    out->item_index = (uint32_t)view.sel;
+    strncpy(out->name, item->name, sizeof(out->name) - 1);
+    if (item->dir) {
+        out->kind = NOVA_WM_EXPLORER_ITEM_FOLDER;
+        strcpy(out->type, "Folder");
+        ksnprintf(out->size, sizeof(out->size), "%d items", RamfsCount(item));
+        AppDescribeFolderIcon(AppFolderKind(item), NOVA_WM_EXPLORER_DRIVE_ICON_SIDE, (int)scale, &out->icon, folder_pixels);
+        return true;
+    }
+
+    GdiIcon *icon = AppFileIcon(item);
+    if (!IconDecode(icon, 0) || !icon->img[0].png) return false;
+    const IconImage *image = &icon->img[0];
+    out->kind = NOVA_WM_EXPLORER_ITEM_PNG;
+    out->source_width = (uint32_t)image->pw;
+    out->source_height = (uint32_t)image->ph;
+    if (!ExplorerItemPreviewAssetBytes(out)) return false;
+    strcpy(out->type, AppFileTypeName(item));
+    AppFormatSize(item->size, out->size, sizeof(out->size));
+    ksnprintf(out->dimensions, sizeof(out->dimensions), "%d x %d pixels", image->pw, image->ph);
+    if (photo) *photo = image->px;
+    return true;
+}
+
+bool ExplorerDescribeItemPreview(const WND *w, uint64_t generation, uint32_t scale, NovaWmExplorerItemPreview *out)
+{
+    return describe_item_preview(w, generation, scale, out, NULL, NULL);
+}
+
+bool ExplorerCopyItemPreviewAsset(const WND *w, const NovaWmExplorerItemPreview *p, UINT32 *pixels, size_t bytes)
+{
+    if (!pixels || !bytes || bytes != ExplorerItemPreviewAssetBytes(p)) return false;
+    NovaWmExplorerItemPreview live;
+    const UINT32 *photo = NULL;
+    UINT32 *folder = p->kind == NOVA_WM_EXPLORER_ITEM_FOLDER ? pixels : NULL;
+    if (!describe_item_preview(w, p->generation, p->scale, &live, folder, &photo) || memcmp(p, &live, sizeof(live)))
+        return false;
+    if (photo) memcpy(pixels, photo, bytes);
+    return true;
+}
+
+bool ExplorerItemPreviewAssetMatches(const WND *w, const NovaWmExplorerItemPreview *p, const UINT32 *pixels, size_t bytes)
+{
+    if (!pixels || !bytes || bytes != ExplorerItemPreviewAssetBytes(p)) return false;
+    if (p->kind == NOVA_WM_EXPLORER_ITEM_PNG) {
+        NovaWmExplorerItemPreview live;
+        const UINT32 *photo = NULL;
+        return describe_item_preview(w, p->generation, p->scale, &live, NULL, &photo) && photo &&
+               !memcmp(p, &live, sizeof(live)) && !memcmp(pixels, photo, bytes);
+    }
+    UINT32 *scratch = kmalloc(bytes);
+    if (!scratch) return false;
+    bool same = ExplorerCopyItemPreviewAsset(w, p, scratch, bytes) && !memcmp(pixels, scratch, bytes);
+    kfree(scratch);
+    return same;
 }
 
 bool ExplorerPaintMatches(const NovaWmExplorerPaint *sealed, const NovaWmExplorerPaint *live)

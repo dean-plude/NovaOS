@@ -5,6 +5,8 @@
     "kernel/gdi/raster.c",
     "kernel/gdi/font_inter.c",
     "kernel/wm/frame.c",
+    "kernel/wm/geometry.c",
+    "kernel/wm/geometry_txn.c",
     "kernel/apps/calendar_view.c",
     "kernel/apps/notepad_view.c",
     "kernel/wm/dock_view.c",

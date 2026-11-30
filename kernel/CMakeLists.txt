@@ -301,6 +301,7 @@ set(KERNEL_C_SOURCES
     wm/wm.c
     wm/frame.c
     wm/geometry.c
+    $<$<BOOL:${NOVA_WM_SCENE_TEST}>:wm/geometry_txn.c>
     wm/stack_policy.c
     wm/client_surface.c
     wm/platform.c
@@ -420,6 +421,11 @@ add_custom_command(
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_scene.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_scene_frames.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_target.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_geometry.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/geometry.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/geometry.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/geometry_txn.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/geometry_txn.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/frame.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/frame.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/gdi/raster.c"

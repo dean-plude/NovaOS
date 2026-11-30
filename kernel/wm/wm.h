@@ -19,6 +19,10 @@
 #include "scene.h"
 #include "../../include/nova_wm_scene_frames.h"
 
+#ifdef NOVA_WM_SCENE_TEST
+#include "../../include/nova_wm_geometry.h"
+#endif
+
 #define WM_MAX_WINDOWS   64
 #define WM_TITLE_MAX     64
 
@@ -157,6 +161,21 @@ void WmMinimize(WND *w);
 /* The close button / Alt+F4: asks on_close_request, or closes */
 void WmRequestClose(WND *w);
 void WmToggleMaximize(WND *w);
+
+/* Resolve pending caption geometry before an ordered ordinary operation.
+ * A NULL window fences any pending operation. Desktop lock held. */
+#ifdef NOVA_WM_SCENE_TEST
+void WmGeometryFence(const WND *window);
+void WmGeometryMaintain(void);
+UINT64 WmGeometryNotice(UINT32 session, UINT64 epoch);
+void WmGeometryMarkNotice(UINT64 token);
+bool WmGeometryGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmGeometryState *state);
+bool WmGeometryApplyDecision(UINT32 session, UINT64 epoch, UINT64 token,
+                             const NovaWmGeometryDecision *decision);
+#else
+static inline void WmGeometryFence(const WND *window) { (void)window; }
+static inline void WmGeometryMaintain(void) {}
+#endif
 
 /* Client area in screen coordinates. */
 GdiRect WmClientRect(const WND *w);

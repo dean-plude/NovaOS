@@ -1,6 +1,7 @@
 /* Kernel-issued authority, the desktop control queue and its test display grant. */
 #include "um_internal.h"
 #include "../../include/nova_wm_scene.h"
+#include "../../include/nova_wm_geometry.h"
 #include "../../include/nova_wm_scene_frames.h"
 #include "um_wm_target.h"
 #include "../ke/printf.h"
@@ -323,6 +324,47 @@ static bool wm_is_owner(const UmProcess *p)
 }
 
 #ifdef NOVA_WM_SCENE_TEST
+UINT64 UmWmGeometryRoleEpoch(UINT32 session)
+{
+    if (!g_owner || !wm_is_owner(g_owner) || !g_registered || session != g_session ||
+        !g_scene_active || LogonActive() || ConsentActive())
+        return 0;
+    return g_epoch;
+}
+
+void UmWmGeometrySignal(void)
+{
+    waitq_wake(&g_events);
+}
+
+static UINT64 geometry_notice(UINT64 reply)
+{
+    UINT64 epoch = UmWmGeometryRoleEpoch(g_session);
+    if (!epoch) return ST_TIMEOUT;
+    UINT64 token = WmGeometryNotice(g_session, epoch);
+    if (!token) return ST_TIMEOUT;
+    if (!copy_reply(reply, NOVA_WM_EVENT_GEOMETRY_PENDING, token)) return UM_STATUS_ACCESS_VIOLATION;
+    WmGeometryMarkNotice(token);
+    return 0;
+}
+
+static UINT64 geometry_ctl(const NovaWmGeometryApplyRequest *r, UINT64 reply)
+{
+    UINT64 epoch = UmWmGeometryRoleEpoch(g_session);
+    if (!epoch) return ST_ACCESS_DENIED;
+    UINT64 token = r->header.sequence;
+    if (r->header.operation == NOVA_WM_GEOMETRY_APPLY)
+        return WmGeometryApplyDecision(g_session, epoch, token, &r->decision)
+               ? 0 : ST_INVALID_DEVICE_STATE;
+
+    NovaWmGeometryIntent intent;
+    if (!WmGeometryGetIntent(g_session, epoch, token, &intent.state))
+        return ST_INVALID_DEVICE_STATE;
+    intent.header = make_reply(sizeof(intent), NOVA_WM_EVENT_GEOMETRY_INTENT, token);
+    return NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, &intent, sizeof(intent)))
+           ? 0 : UM_STATUS_ACCESS_VIOLATION;
+}
+
 static bool scene_ready(NovaWmTargetMode *mode, UINT64 *background)
 {
     size_t bytes;
@@ -499,16 +541,17 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         NovaWmCopySurfaceRequest surface;
         NovaWmSceneReadRequest read;
         NovaWmScenePresentRequest present;
+        NovaWmGeometryApplyRequest geometry;
     } request = {0};
     if (size != sizeof(request.header) && size != sizeof(request.display) &&
         size != sizeof(request.surface) && size != sizeof(request.read) &&
-        size != sizeof(request.present)) return ST_INVALID_PARAMETER;
+        size != sizeof(request.present) && size != sizeof(request.geometry)) return ST_INVALID_PARAMETER;
     if (!NT_SUCCESS(CopyFromUser(&request, (const void *)(uintptr_t)address, size)))
         return UM_STATUS_ACCESS_VIOLATION;
     NovaWmRequest q = request.header;
     if (q.version != NOVA_WM_PROTOCOL_VERSION) return ST_REVISION_MISMATCH;
     if (q.size != size || q.reserved ||
-        q.operation < NOVA_WM_REGISTER || q.operation > NOVA_WM_SCENE_NOTEPAD)
+        q.operation < NOVA_WM_REGISTER || q.operation > NOVA_WM_GEOMETRY_APPLY)
         return ST_INVALID_PARAMETER;
     size_t expected_size = sizeof(q);
     if (q.operation == NOVA_WM_COPY_SURFACE || q.operation == NOVA_WM_SCENE_ICON)
@@ -517,6 +560,8 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         q.operation == NOVA_WM_SCENE_REDRAW || q.operation == NOVA_WM_SCENE_DEFER ||
         q.operation == NOVA_WM_SCENE_TRAY || q.operation == NOVA_WM_SCENE_NOTEPAD)
         expected_size = sizeof(request.read);
+    if (q.operation == NOVA_WM_GEOMETRY_APPLY)
+        expected_size = sizeof(request.geometry);
     if (q.operation == NOVA_WM_SCENE_PRESENT)
         expected_size = sizeof(request.present);
     if (q.operation == NOVA_WM_DISPLAY_PRESENT || q.operation == NOVA_WM_DISPLAY_RELEASE)
@@ -525,7 +570,8 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
     if (q.wait_ms > NOVA_WM_WAIT_MAX_MS || (q.operation != NOVA_WM_WAIT && q.wait_ms))
         return ST_INVALID_PARAMETER;
     bool sequence_required = q.operation == NOVA_WM_ACK || q.operation == NOVA_WM_DISPLAY_PRESENT ||
-                             q.operation == NOVA_WM_SCENE_PRESENT;
+                             q.operation == NOVA_WM_SCENE_PRESENT || q.operation == NOVA_WM_GEOMETRY_GET ||
+                             q.operation == NOVA_WM_GEOMETRY_APPLY;
     if ((q.sequence != 0) != sequence_required) return ST_INVALID_PARAMETER;
     if (q.operation == NOVA_WM_DISPLAY_RELEASE &&
         (request.display.x || request.display.y || request.display.width || request.display.height))
@@ -535,9 +581,11 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
     UINT64 expected_reply = sizeof(NovaWmReply);
     switch (q.operation) {
         case NOVA_WM_ACK:
+        case NOVA_WM_GEOMETRY_APPLY:
         case NOVA_WM_DISPLAY_RELEASE: expected_reply = 0; break;
         case NOVA_WM_DISPLAY_ACQUIRE: expected_reply = sizeof(NovaWmDisplayGrant); break;
         case NOVA_WM_LIST_SURFACES: expected_reply = sizeof(NovaWmSurfaceList); break;
+        case NOVA_WM_GEOMETRY_GET: expected_reply = sizeof(NovaWmGeometryIntent); break;
         case NOVA_WM_SCENE_QUERY: expected_reply = sizeof(NovaWmSceneGrant); break;
         case NOVA_WM_SCENE_REDRAW:
         case NOVA_WM_SCENE_DEFER:
@@ -608,6 +656,8 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         } else if (!g_registered || q.epoch != g_epoch) {
             status = ST_INVALID_DEVICE_STATE;
 #ifdef NOVA_WM_SCENE_TEST
+        } else if (q.operation == NOVA_WM_GEOMETRY_GET || q.operation == NOVA_WM_GEOMETRY_APPLY) {
+            status = geometry_ctl(&request.geometry, reply);
         } else if (q.operation >= NOVA_WM_SCENE_QUERY) {
             NovaWmSceneGrant grant;
             status = scene_query(&grant);
@@ -655,7 +705,11 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
             if (!copy_reply(reply, NOVA_WM_EVENT_PING, g_pending)) status = UM_STATUS_ACCESS_VIOLATION;
             else g_delivered = true;
         } else {
+#ifdef NOVA_WM_SCENE_TEST
+            status = geometry_notice(reply);
+#else
             status = ST_TIMEOUT;
+#endif
         }
         DesktopUnlockAlone();
 

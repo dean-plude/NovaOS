@@ -25,6 +25,14 @@
 #include "../lib/string.h"
 #include "../ke/printf.h"
 
+#ifdef NOVA_WM_SCENE_TEST
+#include "geometry_txn.h"
+#include "logon.h"
+#include "consent.h"
+#include "../fs/setup.h"
+#include "../fs/recovery.h"
+#endif
+
 /* -----------------------------------------------------------------------
  * State
  * ----------------------------------------------------------------------- */
@@ -278,6 +286,7 @@ void WmDestroyWindow(WND *w)
     if (!w) return;
     int i = (int)(w - g_windows);
     if (i < 0 || i >= WM_MAX_WINDOWS || !g_used[i]) return;
+    WmGeometryFence(w);
     bool was_active = w->active;
     int owner = w->owner;
     if (w->on_close) w->on_close(w);
@@ -298,6 +307,7 @@ void WmDestroyWindow(WND *w)
 void WmShowWindow(WND *w, bool visible)
 {
     if (!w) return;
+    WmGeometryFence(w);
     if (w->away) { w->away_shown = visible; return; }      /* (shows when its sign-in comes back) */
     bool hide_active = !visible && w->visible && w->active;
     w->visible = visible;
@@ -331,6 +341,7 @@ static WND *by_id(int id)
 void WmSetActive(WND *w)
 {
     if (!w || w->away) return;
+    WmGeometryFence(NULL);
     if (w->popup) { w->z = g_next_z++; mark_dirty(); return; }   /* popups never take the focus */
     for (int j = 0; j < WM_MAX_WINDOWS; j++)
         if (g_used[j]) g_windows[j].active = false;
@@ -368,6 +379,7 @@ static WND *input_target(WND *w)
 void WmSetFrame(WND *w, GdiRect frame)
 {
     if (!w) return;
+    WmGeometryFence(w);
     w->frame = frame;
     if (!w->maximized && !w->snapped) w->restore = frame;
     mark_dirty();
@@ -390,6 +402,7 @@ WND *WmActiveWindow(void)
 void WmRequestClose(WND *w)
 {
     if (!w) return;
+    WmGeometryFence(w);
     if (w->on_close_request) { w->on_close_request(w); mark_dirty(); }
     else WmDestroyWindow(w);
 }
@@ -397,6 +410,7 @@ void WmRequestClose(WND *w)
 void WmMinimize(WND *w)
 {
     if (!w) return;
+    WmGeometryFence(w);
     w->minimized = true;
     w->active    = false;
     WND *next = focus_after_removal(w, 0);
@@ -416,6 +430,7 @@ static void snap_in(WND *w, int where, GdiRect a);
 void WmSnap(WND *w, int where)
 {
     if (!tileable(w)) return;
+    WmGeometryFence(w);
     snap_in(w, where, WmWorkAreaFor(w->frame));
 }
 
@@ -441,7 +456,133 @@ static void snap_in(WND *w, int where, GdiRect a)
 void WmToggleMaximize(WND *w)
 {
     if (!tileable(w)) return;
+    WmGeometryFence(w);
     WmSnap(w, w->maximized ? WM_SNAP_RESTORE : WM_SNAP_MAX);
+}
+
+#ifdef NOVA_WM_SCENE_TEST
+static WmGeometryTxn g_geometry;
+
+static bool ordinary_geometry(void)
+{
+    return !LogonActive() && !ConsentActive() && !SetupIsLive() && !RecoverySafeMode();
+}
+
+static NovaWmGeometryRect geometry_rect(GdiRect r)
+{
+    return (NovaWmGeometryRect){ r.x, r.y, r.w, r.h };
+}
+
+static bool geometry_state(const WND *w, NovaWmGeometryState *s)
+{
+    if (!w || w->away || w->popup || w->disabled || w->no_activate || !w->active ||
+        !tileable(w) || !(w->style & WS_TITLEBAR) || !UmGuiWmSurfaceEligible(w, g_session))
+        return false;
+    GdiRect basis = w->maximized ?
+        RECT(w->restore.x, w->restore.y, w->restore.w, WM_TITLEBAR_H) : w->frame;
+    *s = (NovaWmGeometryState){
+        .window = (UINT32)w->id,
+        .flags = (w->maximized ? NOVA_WM_GEOMETRY_MAXIMIZED : 0) |
+                 (w->snapped ? NOVA_WM_GEOMETRY_SNAPPED : 0),
+        .frame = geometry_rect(w->frame), .restore = geometry_rect(w->restore),
+        .work = geometry_rect(WmWorkAreaFor(basis)),
+    };
+    return true;
+}
+
+static WND *geometry_current(void)
+{
+    if (!g_geometry.token || !ordinary_geometry() || g_session != g_geometry.session) return NULL;
+    WND *w = by_id((int)g_geometry.state.window);
+    NovaWmGeometryState state;
+    return geometry_state(w, &state) && WmGeometryTxnSameState(&g_geometry, g_session, &state) ? w : NULL;
+}
+
+void WmGeometryFence(const WND *only)
+{
+    if (!g_geometry.token || (only && (UINT32)only->id != g_geometry.state.window)) return;
+    WND *w = geometry_current();
+    UINT64 token = g_geometry.token;
+    WmGeometryTxnClear(&g_geometry);
+    if (w) {
+        WmToggleMaximize(w);
+        kprintf("[WM GEOMETRY] native fallback transaction %llu window %u\n",
+                (unsigned long long)token, (UINT32)w->id);
+    }
+}
+
+void WmGeometryMaintain(void)
+{
+    if (!g_geometry.token) return;
+    if (!geometry_current()) {
+        WmGeometryTxnClear(&g_geometry);
+        return;
+    }
+    UINT64 epoch = UmWmGeometryRoleEpoch(g_session);
+    if (!WmGeometryTxnLive(&g_geometry, g_session, epoch, WmAnimationTicks()))
+        WmGeometryFence(NULL);
+}
+
+static bool offer_geometry(WND *w)
+{
+    if (!ordinary_geometry()) return false;
+    UINT64 epoch = UmWmGeometryRoleEpoch(g_session);
+    if (!epoch) return false;
+    NovaWmGeometryState state;
+    if (!geometry_state(w, &state) ||
+        !WmGeometryTxnOffer(&g_geometry, &state, g_session, epoch, WmAnimationTicks()))
+        return false;
+    UmWmGeometrySignal();
+    return true;
+}
+
+bool WmGeometryGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmGeometryState *s)
+{
+    if (g_geometry.token != token || !WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()) ||
+        !geometry_current())
+        return false;
+    *s = g_geometry.state;
+    return true;
+}
+
+UINT64 WmGeometryNotice(UINT32 session, UINT64 epoch)
+{
+    NovaWmGeometryState state;
+    return !g_geometry.notified && WmGeometryGetIntent(session, epoch, g_geometry.token, &state) ?
+           g_geometry.token : 0;
+}
+
+void WmGeometryMarkNotice(UINT64 token)
+{
+    if (token && g_geometry.token == token) g_geometry.notified = true;
+}
+
+bool WmGeometryApplyDecision(UINT32 session, UINT64 epoch, UINT64 token,
+                             const NovaWmGeometryDecision *d)
+{
+    if (g_geometry.token != token || !WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()))
+        return false;
+    WND *w = geometry_current();
+    if (!w || !WmGeometryVerifyDecision(&g_geometry.state, d)) return false;
+
+    WmGeometryTxnClear(&g_geometry);
+    if (!w->maximized && !w->snapped) w->restore = w->frame;
+    w->frame = RECT(d->frame.x, d->frame.y, d->frame.w, d->frame.h);
+    w->maximized = d->action == NOVA_WM_GEOMETRY_MAXIMIZE;
+    w->snapped = false;
+    mark_dirty();
+    kprintf("[WM GEOMETRY] peer applied transaction %llu window %u action %u\n",
+            (unsigned long long)token, d->window, d->action);
+    return true;
+}
+#endif
+
+static void caption_maximize(WND *w)
+{
+#ifdef NOVA_WM_SCENE_TEST
+    if (offer_geometry(w)) return;
+#endif
+    WmToggleMaximize(w);
 }
 
 int WmListWindows(WND **out, int max)
@@ -466,6 +607,7 @@ static int g_desk_n;
 
 void WmShowDesktopToggle(void)
 {
+    WmGeometryFence(NULL);
     bool any = false;
     for (int i = 0; i < WM_MAX_WINDOWS; i++) if (shown(&g_windows[i])) any = true;
     if (any) {
@@ -519,6 +661,9 @@ void WmSetSession(UINT32 rid)
     if (!rid) return;
     UINT32 old = g_session;
     if (old == rid) return;
+#ifdef NOVA_WM_SCENE_TEST
+    WmGeometryTxnClear(&g_geometry);
+#endif
     if (!old) {                             /* the first sign-in: what is up already is its */
         g_session = rid;
         for (int i = 0; i < WM_MAX_WINDOWS; i++) if (g_used[i] && g_windows[i].session) g_windows[i].session = rid;
@@ -681,6 +826,7 @@ static void clamp_to_work(WND *w)
 
 bool WmMouseButton(int x, int y, WmMouseMsg msg)
 {
+    WmGeometryFence(NULL);
     if (g_grab) {                               /* everything to the capturing window */
         to_client(g_grab, msg, x, y);
         return true;
@@ -703,7 +849,7 @@ bool WmMouseButton(int x, int y, WmMouseMsg msg)
             mark_dirty();
             if (w == p && part == pp) {
                 if (pp == HT_CLOSE)      WmRequestClose(p);
-                else if (pp == HT_MAX)   WmToggleMaximize(p);
+                else if (pp == HT_MAX)   caption_maximize(p);
                 else if (pp == HT_MIN)   WmMinimize(p);
             }
             return true;
@@ -768,6 +914,7 @@ bool WmMouseButton(int x, int y, WmMouseMsg msg)
 
 void WmMouseMove(int x, int y)
 {
+    WmGeometryFence(NULL);
     if (g_drag) {
         /* The window goes with the pointer onto whichever monitor it is on */
         GdiRect a = work_at(x, y);
@@ -812,6 +959,7 @@ bool WmMouseCaptured(void) { return g_drag || g_resize || g_capture || g_press |
 
 bool WmMouseOther(int x, int y, WmMouseMsg msg, int dz)
 {
+    WmGeometryFence(NULL);
     g_wheel = dz;
     if (g_grab) { to_client(g_grab, msg, x, y); return true; }
     if ((msg == WM_MOUSE_RUP || msg == WM_MOUSE_MUP) && g_rcapture) {
@@ -852,6 +1000,7 @@ void WmTick(void)
 bool WmKey(const KeyEvent *k)
 {
     if (!k) return false;
+    WmGeometryFence(NULL);
     WND *w = WmActiveWindow();
     if (!w) return false;
     if (w->disabled) { WND *t = input_target(w); if (t && t != w) WmSetActive(t); return true; }

@@ -1564,6 +1564,7 @@ void DesktopRestoreDisplayMode(void)
  * @ow, @oh, @os: the primary's logical size and the scale before. */
 static void relayout(int ow, int oh, int os)
 {
+    WmGeometryFence(NULL);
     GdiDisplayChanged();
     g_start_open = false;
     dock_layout();
@@ -2283,6 +2284,7 @@ void DesktopRun(void *arg)
         LogonPoll();
         ConsentPoll();                          /* (a program asking to run as administrator) */
         UmWmRolePoll(!SetupIsLive() && !RecoverySafeMode() && !LogonActive() && !ConsentActive());
+        WmGeometryMaintain();
         if (services && LogonTakeFirstSignIn()) {
             signed_in = true;
             RamNode *svc = RamfsResolve(NULL, "\\Windows\\System32\\services.exe");
@@ -2315,6 +2317,7 @@ void DesktopRun(void *arg)
         bool input = InputPoll(&ev), files = input;
         if (files) FsLock();                    /* (a click may open a file) */
         for (; input; input = InputPoll(&ev)) {
+            WmGeometryFence(NULL);
             if (ev.type == INPUT_MOUSE && (LogonActive() || ConsentActive())) {   /* (signing in, UAC: the mouse is the screen's) */
                 if (ev.absolute) WmCursorMoveAbs(ev.dx, ev.dy);
                 else if (ev.dx || ev.dy) WmCursorMoveBy(ev.dx, ev.dy);

@@ -323,6 +323,7 @@ static void embed_apply(GuiWin *g, GuiWin *h, UINT32 parent, const INT32 in[8])
 {
     WND *w = g->wnd;
     if (!w || !h->wnd || g == h) return;
+    WmGeometryFence(w);
     bool first = !g->host;
     if (first) {
         g->saved_style = w->style;
@@ -2653,6 +2654,7 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     if (w) {
         switch (a2) {
         case CTL_GET_RECT: {
+            WmGeometryFence(w);
             GdiRect c = WmClientRect(w), f = w->frame;
             bool vis = w->visible;
             if (g->host) {                      /* embedded: its whole client area (the WND shows a part) */
@@ -2666,6 +2668,7 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
             return NT_SUCCESS(CopyToUser((void *)(uintptr_t)a4, out, sizeof(out))) ? 1 : 0;
         }
         case CTL_SET_RECT: {
+            WmGeometryFence(w);
             GdiRect c = WmClientRect(w);
             if (a3 & 2) {
                 c.w = in[2] < 1 ? 1 : in[2] > g->maxw ? g->maxw : in[2];
@@ -2723,8 +2726,13 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
             rv = (UINT64)k;
             break;
         }
-        case CTL_ENABLE:   w->disabled = a3 == 0; rv = 1; break;
+        case CTL_ENABLE:
+            WmGeometryFence(w);
+            w->disabled = a3 == 0;
+            rv = 1;
+            break;
         case CTL_SET_FRAME: {
+            WmGeometryFence(w);
             if (w->popup) break;
             if (g->host) {                      /* embedded: frameless now; the frame comes back when it is let go */
                 g->saved_style = (a3 & 1) ? WS_TITLEBAR | WS_BORDER | WS_SHADOW | (a3 & 2 ? 0 : WS_CLOSEBTN) |
@@ -3040,6 +3048,7 @@ int UmGuiGpuPresent(UmProcess *p, UINT32 hwnd, struct VgpuBlob *src, const struc
     UINT64 t1 = rdtsc();
     GuiWin *g = win_by_hwnd(hwnd);
     if (g && g->proc == p && g->wnd && w > 0 && h > 0) {
+        WmGeometryFence(g->wnd);
         /* Where on the desktop: a frame of logical pixels where the program
          * says; one drawn at its bitmap's scale (a DPI-aware program on a
          * 192 DPI monitor, whose coordinates are not the desktop's) only as

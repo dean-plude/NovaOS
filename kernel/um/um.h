@@ -131,6 +131,11 @@ typedef struct {
 int  UmThreadList(UINT32 pid, UmThreadInfo *out, int max);
 /* taskkill: false if no running process has @pid. */
 bool UmKillPid(UINT32 pid);
+#ifdef NOVA_WM_SCENE_TEST
+/* Desktop lock held. The role broker returns zero when ineligible. */
+UINT64 UmWmGeometryRoleEpoch(UINT32 session);
+void UmWmGeometrySignal(void);
+#endif
 void UmWmRolePoll(bool available);     /* desktop lock held */
 bool UmWmDisplayActive(void);          /* desktop lock held, except during early boot */
 #ifdef NOVA_WM_SCENE_TEST

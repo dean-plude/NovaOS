@@ -4,6 +4,8 @@
 #include <winternl.h>
 #include <windows.h>
 #include "../../include/nova_wm.h"
+#include "../../include/nova_wm_geometry.h"
+#include "../../kernel/wm/geometry_txn.h"
 #include "nova-wm/render.h"
 #include "nova-wm/scene.h"
 
@@ -308,6 +310,46 @@ static int surface_step(uint64_t epoch, uint32_t session)
     return 1;
 }
 
+static int geometry_step(const NovaWmReply *notice)
+{
+    NovaWmRequest query = {
+        .size = sizeof(query), .version = NOVA_WM_PROTOCOL_VERSION, .operation = NOVA_WM_GEOMETRY_GET,
+        .epoch = notice->epoch, .sequence = notice->sequence,
+    };
+    NovaWmGeometryIntent intent;
+    LONG status = NtNovaWmCtl(&query, sizeof(query), &intent, sizeof(intent));
+    if (status == ST_ACCESS_DENIED || status == ST_INVALID_DEVICE_STATE) return 1;
+    if (status || intent.header.size != sizeof(intent) || intent.header.version != NOVA_WM_PROTOCOL_VERSION ||
+        intent.header.event != NOVA_WM_EVENT_GEOMETRY_INTENT || intent.header.reserved ||
+        intent.header.epoch != notice->epoch || intent.header.sequence != notice->sequence ||
+        intent.header.session != notice->session)
+        return 0;
+
+    NovaWmGeometryApplyRequest apply = {.header = query};
+    apply.header.size = sizeof(apply);
+    apply.header.operation = NOVA_WM_GEOMETRY_APPLY;
+    if (!WmGeometryDecide(&intent.state, &apply.decision)) return 0;
+    status = NtNovaWmCtl(&apply.header, sizeof(apply), NULL, 0);
+    return !status || status == ST_ACCESS_DENIED || status == ST_INVALID_DEVICE_STATE;
+}
+
+static int geometry_denies_ordinary(void)
+{
+    NovaWmGeometryApplyRequest proof = {
+        .header = {
+            .size = sizeof(NovaWmRequest), .version = NOVA_WM_PROTOCOL_VERSION,
+            .operation = NOVA_WM_GEOMETRY_GET, .epoch = 1, .sequence = 1,
+        },
+    };
+    NovaWmGeometryIntent intent = {0};
+    if (NtNovaWmCtl(&proof.header, sizeof(proof.header), &intent, sizeof(intent)) != ST_ACCESS_DENIED ||
+        intent.header.size)
+        return 0;
+    proof.header.size = sizeof(proof);
+    proof.header.operation = NOVA_WM_GEOMETRY_APPLY;
+    return NtNovaWmCtl(&proof.header, sizeof(proof), NULL, 0) == ST_ACCESS_DENIED;
+}
+
 int main(void)
 {
     NovaWmRequest request = {
@@ -329,7 +371,7 @@ int main(void)
         probe.header.operation = NOVA_WM_DISPLAY_RELEASE;
         probe.header.sequence = probe.width = probe.height = 0;
         if (NtNovaWmCtl(&probe.header, sizeof(probe), NULL, 0) != ST_ACCESS_DENIED) return 1;
-        if (!nonowner_surface_checks() || !NovaWmSceneRejectOrdinary()) return 1;
+        if (!nonowner_surface_checks() || !NovaWmSceneRejectOrdinary() || !geometry_denies_ordinary()) return 1;
         puts("nova-wm: ordinary launch has no compositor role");
         return 0;
     }
@@ -348,8 +390,13 @@ int main(void)
             continue;
         }
         if (status || reply.size != sizeof(reply) || reply.version != NOVA_WM_PROTOCOL_VERSION ||
-            reply.event != NOVA_WM_EVENT_PING || reply.epoch != request.epoch ||
-            reply.session != session || !reply.sequence || reply.reserved) return 1;
+            reply.epoch != request.epoch || reply.session != session || !reply.sequence || reply.reserved) return 1;
+        if (reply.event == NOVA_WM_EVENT_GEOMETRY_PENDING) {
+            if (!geometry_step(&reply)) return 1;
+            NovaWmSceneStep(request.epoch, session);
+            continue;
+        }
+        if (reply.event != NOVA_WM_EVENT_PING) return 1;
         request.operation = NOVA_WM_ACK;
         request.wait_ms = 0;
         request.sequence = reply.sequence;

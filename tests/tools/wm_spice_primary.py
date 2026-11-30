@@ -372,6 +372,10 @@ def capture(args, client, output):
             try:
                 wait_file(serial, b'has 2 outputs: the primary monitor is its output 1', emulator, 180)
                 wait_file(serial, b'Desktop event loop started', emulator, 180)
+                if args.software_first_smoke:
+                    wait_file(serial, b'software-first armed VirGL2', emulator, 90)
+                    wait_file(serial, b'[WM GL SCENE] first exact scene upload verified', emulator, 90)
+                    wait_file(serial, b'[WM SCENE] Ring 3 presenter PID', emulator, 90)
                 if args.writer_pe:
                     with socket.socket(socket.AF_UNIX) as monitor:
                         monitor.settimeout(8)
@@ -411,6 +415,8 @@ def capture(args, client, output):
     if not report_image(output / 'primary-gl.ppm'):
         raise AssertionError('SPICE produced only black pixels')
     report_image(output / 'qmp-primary.ppm')
+    if args.software_first_smoke:
+        print('PASS VirGL software-first boot, Ring 3 claim and visible desktop')
 
 
 def main():
@@ -427,6 +433,8 @@ def main():
                         help='require the kernel to trigger the writer fixture repaint')
     parser.add_argument('--ring3-handoff', action='store_true',
                         help='extend the writer replay with the qualified Ring 3 scene and Win+L')
+    parser.add_argument('--software-first-smoke', action='store_true',
+                        help='capture a Ring 3 desktop booted from software on a VirGL primary')
     parser.add_argument('--mesa-stage', type=Path, help='optional offline Mesa files for the diagnostic guest')
     args = parser.parse_args()
     if sys.platform != 'darwin':
@@ -435,6 +443,8 @@ def main():
         parser.error('capture requires --qemu, --image and --firmware')
     if args.writer_pe and not args.writer_pe.is_file():
         parser.error('--writer-pe must be a gltest PE executable')
+    if args.software_first_smoke and args.writer_pe:
+        parser.error('--software-first-smoke does not use a writer fixture')
     if (args.kernel_repaint or args.ring3_handoff) and not args.writer_pe:
         parser.error('--kernel-repaint and --ring3-handoff require --writer-pe')
     if args.mesa_stage and (not args.writer_pe or not all(

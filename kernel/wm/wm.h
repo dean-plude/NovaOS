@@ -14,19 +14,10 @@
 #include "../include/types.h"
 #include "../gdi/gdi.h"
 #include "input.h"
+#include "frame.h"
 
 #define WM_MAX_WINDOWS   64
 #define WM_TITLE_MAX     64
-#define WM_TITLEBAR_H    32
-
-/* Window styles */
-#define WS_TITLEBAR   (1u << 0)   /* title bar (drag handle) */
-#define WS_CLOSEBTN   (1u << 1)   /* close button */
-#define WS_MINMAXBTN  (1u << 2)   /* minimize / maximize buttons */
-#define WS_BORDER     (1u << 3)   /* 1px border */
-#define WS_SHADOW     (1u << 4)   /* drop shadow */
-#define WS_TOOLWINDOW (WS_TITLEBAR | WS_CLOSEBTN | WS_BORDER | WS_SHADOW)
-#define WS_OVERLAPPED (WS_TITLEBAR | WS_CLOSEBTN | WS_MINMAXBTN | WS_BORDER | WS_SHADOW)
 
 /* Mouse messages delivered to a window (client-relative coordinates) */
 typedef enum {

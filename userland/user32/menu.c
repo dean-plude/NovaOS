@@ -860,7 +860,7 @@ LRESULT CALLBACK MenuWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
  * Tracking
  * ----------------------------------------------------------------------- */
 #define MAX_LEVELS 8
-static struct { Menu *m; HWND wnd; } L[MAX_LEVELS];
+static struct { Menu *m; HWND wnd; HMONITOR monitor; } L[MAX_LEVELS];
 static int g_depth;
 static UINT g_flags;
 static int g_result, g_done;
@@ -912,21 +912,31 @@ static int open_popup(HMENU hm, int x, int y, UINT align, const RECT *ex, int in
     send_owner(WM_INITMENUPOPUP, (WPARAM)hm, MAKELPARAM(index, m->sysmenu));
     if (!M(hm)) return 0;
     popup_layout(m, T.owner);
-    int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+    /* Alignment can move the popup across an edge. Select the output from
+     * the original anchor and keep cascades on their parent's output. */
+    HMONITOR monitor = g_depth ? L[g_depth - 1].monitor : NULL;
+    MONITORINFO info = {.cbSize = sizeof(info)};
+    if (!monitor || !GetMonitorInfoW(monitor, &info)) {
+        monitor = T.bar && ex && !g_depth ? MonitorFromRect(ex, MONITOR_DEFAULTTONEAREST) :
+                  MonitorFromPoint((POINT){x, y}, MONITOR_DEFAULTTONEAREST);
+        if (!GetMonitorInfoW(monitor, &info))
+            info.rcMonitor = (RECT){0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    }
+    RECT bounds = info.rcMonitor;
     if (align & TPM_RIGHTALIGN) x -= m->w;
     else if (align & TPM_CENTERALIGN) x -= m->w / 2;
     if (align & TPM_BOTTOMALIGN) y -= m->h;
     else if (align & TPM_VCENTERALIGN) y -= m->h / 2;
-    if (x + m->w > sw) x = ex && g_depth ? ex->left - m->w + 3 : sw - m->w;
-    if (x < 0) x = 0;
-    if (y + m->h > sh) y = ex && !g_depth ? ex->top - m->h : sh - m->h;
-    if (y < 0) y = 0;
+    if (x + m->w > bounds.right) x = ex && g_depth ? ex->left - m->w + 3 : bounds.right - m->w;
+    if (x < bounds.left) x = bounds.left;
+    if (y + m->h > bounds.bottom) y = ex && !g_depth ? ex->top - m->h : bounds.bottom - m->h;
+    if (y < bounds.top) y = bounds.top;
     m->sel = -1;
     HWND wnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, L"#32768", NULL, WS_POPUP,
                                x, y, m->w, m->h, T.owner ? T.owner->h : 0, 0, 0, (LPVOID)hm);
     if (!wnd) return 0;
     m->wnd = wnd;
-    L[g_depth].m = m; L[g_depth].wnd = wnd;
+    L[g_depth].m = m; L[g_depth].wnd = wnd; L[g_depth].monitor = monitor;
     g_depth++;
     ShowWindow(wnd, SW_SHOWNA);
     UpdateWindow(wnd);

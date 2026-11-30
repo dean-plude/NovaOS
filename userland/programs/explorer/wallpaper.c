@@ -83,6 +83,8 @@ static BOOL paint_desktop(HWND window, BOOL primary);
 static LRESULT CALLBACK secondary_proc(HWND window, UINT message, WPARAM wp, LPARAM lp)
 {
     if (message == WM_PAINT && paint_desktop(window, FALSE)) return 0;
+    if (message == WM_CONTEXTMENU && g_primary)
+        return SendMessageW(g_primary, WM_CONTEXTMENU, (WPARAM)window, lp);
     if (message == WM_CLOSE) return 0;
     return DefWindowProcW(window, message, wp, lp);
 }

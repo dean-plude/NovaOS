@@ -464,6 +464,11 @@ static void start_program(LPCWSTR program, LPCWSTR target)
     start_program_at(program, target, L"C:\\");
 }
 
+void ExplorerDesktopOpenFiles(void)
+{
+    start_program(file_explorer, L"C:\\");
+}
+
 static void icon_path(unsigned index, WCHAR path[MAX_PATH])
 {
     if (index < STOCK_ICONS) lstrcpyW(path, stock[index].target);
@@ -717,7 +722,7 @@ static void context_action(HWND desktop, UINT command, LPCWSTR path)
     case DESKTOP_MENU_ICON_TERMINAL: start_program_at(terminal, NULL, path); break;
     case DESKTOP_MENU_COPY_PATH: copy_path(desktop, path); break;
     case DESKTOP_MENU_TERMINAL: start_program_at(terminal, NULL, L"C:\\Documents"); break;
-    case DESKTOP_MENU_EXPLORER: start_program(file_explorer, L"C:\\"); break;
+    case DESKTOP_MENU_EXPLORER: ExplorerDesktopOpenFiles(); break;
     case DESKTOP_MENU_REFRESH: SendMessageW(desktop, WM_SETTINGCHANGE, 0, 0); break;
     case DESKTOP_MENU_NEXT_THEME: next_wallpaper(desktop); break;
     case DESKTOP_MENU_PERSONALIZE: start_program(settings, L"ms-settings:personalization"); break;
@@ -725,27 +730,35 @@ static void context_action(HWND desktop, UINT command, LPCWSTR path)
     }
 }
 
-BOOL ExplorerDesktopContextMenu(HWND desktop, LPARAM position)
+BOOL ExplorerDesktopContextMenu(HWND desktop, HWND source, LPARAM position)
 {
     if (!IsWindowVisible(desktop) || context_owner) return FALSE;
-    RECT monitor;
-    if (!primary_rect(desktop, &monitor)) return FALSE;
+    if (!source) source = desktop;
+    BOOL primary = source == desktop;
+    RECT area;
+    if (primary) {
+        if (!primary_rect(desktop, &area)) return FALSE;
+    } else {
+        DWORD pid;
+        if (!GetWindowThreadProcessId(source, &pid) || pid != GetCurrentProcessId() ||
+            !IsWindowVisible(source) || !GetClientRect(source, &area) || IsRectEmpty(&area)) return FALSE;
+    }
 
     int hit = -1;
     POINT point;
     if (position == (LPARAM)-1) {
-        if (running && selected >= (compact_layout(&monitor) ? STOCK_ICONS : 0) &&
+        if (primary && running && selected >= (compact_layout(&area) ? STOCK_ICONS : 0) &&
             selected < STOCK_ICONS + (int)file_count) hit = selected;
-        RECT anchor = hit < 0 ? monitor : icon_cell_rect(&monitor, (unsigned)hit);
+        RECT anchor = hit < 0 ? area : icon_cell_rect(&area, (unsigned)hit);
         point = (POINT){anchor.left + 12, hit < 0 ? anchor.top + 12 : anchor.bottom};
-        if (!ClientToScreen(desktop, &point)) return FALSE;
+        if (!ClientToScreen(source, &point)) return FALSE;
     } else {
         point = (POINT){(short)LOWORD(position), (short)HIWORD(position)};
         POINT client = point;
-        if (!ScreenToClient(desktop, &client) || !PtInRect(&monitor, client)) return FALSE;
-        if (running) hit = desktop_hit(&monitor, client);
+        if (!ScreenToClient(source, &client) || !PtInRect(&area, client)) return FALSE;
+        if (primary && running) hit = desktop_hit(&area, client);
     }
-    if (running) select_icon(desktop, hit);
+    if (primary && running) select_icon(desktop, hit);
 
     /* The menu loop can pump icon refresh messages. Keep the path itself,
      * since the selected row can be removed or reordered while it is open. */

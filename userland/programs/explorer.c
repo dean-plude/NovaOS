@@ -5,8 +5,37 @@
 #include "explorer/start.h"
 #include "explorer/desktop_icons.h"
 
+enum { OPEN_FILE_EXPLORER_HOTKEY = 0x4e45 };
+static BOOL files_hotkey_registered;
+
+static void release_files_hotkey(HWND desktop)
+{
+    if (!files_hotkey_registered) return;
+    UnregisterHotKey(desktop, OPEN_FILE_EXPLORER_HOTKEY);
+    files_hotkey_registered = FALSE;
+}
+
+static void refresh_desktop(HWND desktop)
+{
+    ExplorerWallpaperRefresh(desktop);
+    if (IsWindowVisible(desktop)) {
+        if (!files_hotkey_registered)
+            files_hotkey_registered = RegisterHotKey(desktop, OPEN_FILE_EXPLORER_HOTKEY,
+                                                      MOD_WIN | MOD_NOREPEAT, 'E');
+    } else {
+        release_files_hotkey(desktop);
+    }
+    ExplorerDesktopIconsRefresh(desktop);
+    ExplorerDockRefresh(desktop, ExplorerStartToggle);
+    ExplorerStartRefresh(desktop);
+}
+
 static LRESULT CALLBACK ShellWindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
+    if (msg == WM_HOTKEY && wp == OPEN_FILE_EXPLORER_HOTKEY) {
+        if (files_hotkey_registered && IsWindowVisible(hwnd)) ExplorerDesktopOpenFiles();
+        return 0;
+    }
     if (msg == WM_HOTKEY && ExplorerStartHotkey(hwnd, wp)) return 0;
     if (msg == WM_PAINT && ExplorerWallpaperPaint(hwnd)) return 0;
     if (msg == WM_TIMER && wp == EXPLORER_DESKTOP_ICONS_TIMER) {
@@ -15,17 +44,16 @@ static LRESULT CALLBACK ShellWindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     }
     if ((msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) &&
         ExplorerDesktopIconsClick(hwnd, msg, lp)) return 0;
-    if (msg == WM_CONTEXTMENU && ExplorerDesktopContextMenu(hwnd, lp)) return 0;
+    if (msg == WM_CONTEXTMENU && ExplorerDesktopContextMenu(hwnd, (HWND)wp, lp)) return 0;
     if ((msg == WM_MEASUREITEM || msg == WM_DRAWITEM) &&
         ExplorerDesktopMenuMessage(hwnd, msg, lp)) return TRUE;
     if (msg == WM_DISPLAYCHANGE || msg == WM_SETTINGCHANGE) {
-        ExplorerWallpaperRefresh(hwnd);
-        ExplorerDesktopIconsRefresh(hwnd);
-        ExplorerDockRefresh(hwnd, ExplorerStartToggle);
-        ExplorerStartRefresh(hwnd);
+        refresh_desktop(hwnd);
         return 0;
     }
+    if (msg == WM_SHOWWINDOW && !wp) release_files_hotkey(hwnd);
     if (msg == WM_DESTROY) {
+        release_files_hotkey(hwnd);
         ExplorerDesktopIconsRelease(hwnd);
         ExplorerStartRelease(hwnd);
         ExplorerDockRelease();
@@ -56,10 +84,7 @@ int main(void)
         return 1;
     }
 
-    ExplorerWallpaperRefresh(root);
-    ExplorerDesktopIconsRefresh(root);
-    ExplorerDockRefresh(root, ExplorerStartToggle);
-    ExplorerStartRefresh(root);
+    refresh_desktop(root);
     MSG msg;
     BOOL result;
     while ((result = GetMessageW(&msg, NULL, 0, 0)) > 0) {

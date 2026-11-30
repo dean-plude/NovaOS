@@ -3,6 +3,7 @@
  * windows, positions, visibility, focus and activation
  */
 #include "u32.h"
+#include "../../include/nova_gui_activation.h"
 
 /* -----------------------------------------------------------------------
  * The lock (recursive; never held while a window procedure runs)
@@ -1526,7 +1527,10 @@ USERAPI BOOL SetForegroundWindow(HWND h)
     Wnd *w = W(h);
     if (!w) return FALSE;
     w = top_of(w);
-    if (w->kid && (w->style & WS_VISIBLE)) NtNovaGuiCtl(w->kid, CTL_ACTIVATE, 0, NULL);
+    if (w->kid && (w->style & WS_VISIBLE)) {
+        ULONG_PTR hint = (w->exstyle & WS_EX_TOPMOST) ? 0 : NOVA_GUI_ACTIVATE_EXPLICIT;
+        NtNovaGuiCtl(w->kid, CTL_ACTIVATE, hint, NULL);
+    }
     top_activated(w, 1);
     return TRUE;
 }

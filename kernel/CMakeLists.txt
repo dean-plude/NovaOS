@@ -305,6 +305,7 @@ set(KERNEL_C_SOURCES
     wm/stack_policy.c
     $<$<BOOL:${NOVA_WM_SCENE_TEST}>:wm/focus_txn.c>
     $<$<BOOL:${NOVA_WM_SCENE_TEST}>:wm/position_txn.c>
+    $<$<BOOL:${NOVA_WM_SCENE_TEST}>:wm/activation_txn.c>
     wm/client_surface.c
     wm/platform.c
     wm/scene.c
@@ -459,6 +460,10 @@ add_custom_command(
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_position.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/position_txn.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/position_txn.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_activation.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_gui_activation.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/activation_txn.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/activation_txn.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/stack_policy.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/stack_policy.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/frame.c"

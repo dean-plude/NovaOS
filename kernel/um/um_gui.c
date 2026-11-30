@@ -17,6 +17,7 @@
 
 #include "um_internal.h"
 #include "../../include/nova_wm_surface.h"
+#include "../../include/nova_gui_activation.h"
 #include "../ke/probe.h"
 #include "../ke/printf.h"
 #include "../mm/vmm.h"
@@ -2771,6 +2772,8 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 #ifdef NOVA_WM_SCENE_TEST
     bool can_wait_position = a2 == CTL_SET_RECT && a3 == 3 && !p->wow && !p->wm_role &&
                              !bkl_held() && DesktopLockOwner() != sched_current();
+    bool can_wait_activation = a2 == CTL_ACTIVATE && a3 == NOVA_GUI_ACTIVATE_EXPLICIT &&
+                               !p->wow && !p->wm_role && !bkl_held() && DesktopLockOwner() != sched_current();
 #endif
     DesktopLock();
     GuiWin *g = win_lookup(p, a1);
@@ -2818,7 +2821,12 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         case CTL_ACTIVATE: {
             GuiWin *eh = embed_host(g);
             if (eh) eh->key_embed = g->id;      /* embedded: it takes its host's keyboard */
-            else WmSetActive(w);
+            else {
+#ifdef NOVA_WM_SCENE_TEST
+                if (!can_wait_activation || !WmTryClientActivation(w))
+#endif
+                    WmSetActive(w);
+            }
             rv = 1;
             break;
         }

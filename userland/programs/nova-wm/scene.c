@@ -120,6 +120,13 @@ int NovaWmSceneRejectOrdinary(void)
     if (status != ST_ACCESS_DENIED) return 0;
     for (size_t i = 0; i < sizeof(scene.store); i++)
         if (store[i] != 0xa5) return 0;
+    welcome.header.operation = NOVA_WM_SCENE_SETTINGS_SOUND;
+    UINT8 sound[sizeof(NovaWmSettingsSoundPaint)];
+    memset(sound, 0xa5, sizeof(sound));
+    status = NtNovaWmCtl(&welcome.header, sizeof(welcome), sound, sizeof(sound));
+    if (status != ST_ACCESS_DENIED) return 0;
+    for (size_t i = 0; i < sizeof(sound); i++)
+        if (sound[i] != 0xa5) return 0;
     return 1;
 }
 
@@ -630,6 +637,15 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
             else if (!status)
                 status = ST_NOT_SUPPORTED;
         }
+        if (status == ST_DEVICE_NOT_READY) {
+            NovaWmSettingsSoundPaint sound;
+            r.header.operation = NOVA_WM_SCENE_SETTINGS_SOUND;
+            status = NtNovaWmCtl(&r.header, sizeof(r), &sound, sizeof(sound));
+            if (!status && SettingsPaintSoundSnapshot(&sound, grant->scene, client))
+                stats->settings_operation = r.header.operation;
+            else if (!status)
+                status = ST_NOT_SUPPORTED;
+        }
     } else if (welcome) {
         NovaWmWelcomePaint paint;
         memcpy(&paint, scene.welcome_packet, sizeof(paint));
@@ -1110,8 +1126,10 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
     }
     if (stats.settings_operation &&
         (scene.settings_generation != grant.generation || scene.settings_operation != stats.settings_operation)) {
+        const char *page = stats.settings_operation == NOVA_WM_SCENE_SETTINGS_SOUND ? "Sound" :
+                           stats.settings_operation == NOVA_WM_SCENE_SETTINGS_DISPLAY ? "Display" : "System";
         printf("nova-wm: painted Settings %s in Ring 3, scene %u\n",
-               stats.settings_operation == NOVA_WM_SCENE_SETTINGS_DISPLAY ? "Display" : "System", grant.scene);
+               page, grant.scene);
         fflush(stdout);
         scene.settings_generation = grant.generation;
     }

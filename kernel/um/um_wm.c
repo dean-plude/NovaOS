@@ -161,9 +161,10 @@ static struct {
     union {
         NovaWmSettingsSystemPaint system;
         NovaWmSettingsDisplayPaint display;
+        NovaWmSettingsSoundPaint sound;
     } paint, live;
     UINT64 generation, background;
-    UINT32 scene, window, operation;
+    UINT32 scene, window, operation, sound_signature;
 } g_scene_settings;
 static struct {
     _Alignas(UINT32) UINT8 paint[NOVA_WM_WELCOME_MAX_BYTES], live[NOVA_WM_WELCOME_MAX_BYTES];
@@ -500,6 +501,13 @@ static bool wm_peer_identity(const UmProcess *p)
 {
     return g_owner == p && !g_revoked && !p->exited && !p->kill_pending && !LogonActive() &&
            p->session == g_session && p->session == um_session_rid();
+}
+
+static size_t scene_settings_bytes(UINT32 operation)
+{
+    if (operation == NOVA_WM_SCENE_SETTINGS_SOUND) return sizeof(NovaWmSettingsSoundPaint);
+    if (operation == NOVA_WM_SCENE_SETTINGS_DISPLAY) return sizeof(NovaWmSettingsDisplayPaint);
+    return sizeof(NovaWmSettingsSystemPaint);
 }
 
 #ifdef NOVA_WM_SCENE_TEST
@@ -1582,12 +1590,16 @@ static UINT64 scene_read_settings(const NovaWmSceneGrant *grant, UINT32 id, UINT
         return ST_INVALID_DEVICE_STATE;
 
     g_scene_settings.scene = 0;
-    bool display = operation == NOVA_WM_SCENE_SETTINGS_DISPLAY;
-    size_t bytes = display ? sizeof(g_scene_settings.paint.display) : sizeof(g_scene_settings.paint.system);
+    size_t bytes = scene_settings_bytes(operation);
     bkl_acquire();
-    bool captured = display
-                  ? SettingsDescribeDisplayPaint(w, grant->scene, grant->mode.scale, &g_scene_settings.paint.display)
-                  : SettingsDescribeSystemPaint(w, grant->scene, grant->mode.scale, &g_scene_settings.paint.system);
+    bool captured;
+    if (operation == NOVA_WM_SCENE_SETTINGS_SOUND)
+        captured = SettingsDescribeSoundPaint(w, grant->scene, grant->mode.scale,
+                                               &g_scene_settings.paint.sound, &g_scene_settings.sound_signature);
+    else if (operation == NOVA_WM_SCENE_SETTINGS_DISPLAY)
+        captured = SettingsDescribeDisplayPaint(w, grant->scene, grant->mode.scale, &g_scene_settings.paint.display);
+    else
+        captured = SettingsDescribeSystemPaint(w, grant->scene, grant->mode.scale, &g_scene_settings.paint.system);
     bkl_release();
     if (!captured) return ST_DEVICE_NOT_READY;
     if (!NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, &g_scene_settings.paint, bytes)))
@@ -1609,6 +1621,13 @@ static bool scene_settings_matches(const NovaWmSceneGrant *grant, const WND *w)
         return SettingsDescribeDisplayPaint(w, grant->scene, grant->mode.scale, &g_scene_settings.live.display) &&
                !memcmp(&g_scene_settings.paint.display, &g_scene_settings.live.display,
                        sizeof(g_scene_settings.paint.display));
+    if (g_scene_settings.operation == NOVA_WM_SCENE_SETTINGS_SOUND) {
+        UINT32 signature;
+        return SettingsDescribeSoundPaint(w, grant->scene, grant->mode.scale, &g_scene_settings.live.sound,
+                                          &signature) && signature == g_scene_settings.sound_signature &&
+               !memcmp(&g_scene_settings.paint.sound, &g_scene_settings.live.sound,
+                       sizeof(g_scene_settings.paint.sound));
+    }
     /* Uptime and memory usage are readings frozen at capture time. */
     return SettingsDescribeSystemPaint(w, grant->scene, grant->mode.scale, &g_scene_settings.live.system) &&
            !memcmp(&g_scene_settings.paint.system, &g_scene_settings.live.system,
@@ -1767,6 +1786,8 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
                 if (explorer) ExplorerCommitPaint(explorer);
                 if (settings && g_scene_settings.operation == NOVA_WM_SCENE_SETTINGS_DISPLAY)
                     SettingsCommitDisplayPaint(settings);
+                else if (settings && g_scene_settings.operation == NOVA_WM_SCENE_SETTINGS_SOUND)
+                    SettingsCommitSoundPaint(settings, &g_scene_settings.paint.sound, g_scene_settings.sound_signature);
                 else if (settings)
                     SettingsCommitSystemPaint(settings);
                 if (photos) PhotosCommitPaint(photos, &g_scene_photos.paint);
@@ -1893,7 +1914,7 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
     NovaWmRequest q = request.header;
     if (q.version != NOVA_WM_PROTOCOL_VERSION) return ST_REVISION_MISMATCH;
     if (q.size != size || q.reserved ||
-        q.operation < NOVA_WM_REGISTER || q.operation > NOVA_WM_CLICK_APPLY ||
+        q.operation < NOVA_WM_REGISTER || q.operation > NOVA_WM_SCENE_SETTINGS_SOUND ||
         (q.operation > NOVA_WM_SCENE_TERMINAL && q.operation < NOVA_WM_SCENE_SWITCHER))
         return ST_INVALID_PARAMETER;
     size_t expected_size = sizeof(q);
@@ -1911,6 +1932,7 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         q.operation == NOVA_WM_SCENE_START_HOME || q.operation == NOVA_WM_SCENE_START_HOME_ICON ||
         q.operation == NOVA_WM_SCENE_EXPLORER || q.operation == NOVA_WM_SCENE_EXPLORER_ICON ||
         q.operation == NOVA_WM_SCENE_SETTINGS_SYSTEM || q.operation == NOVA_WM_SCENE_SETTINGS_DISPLAY ||
+        q.operation == NOVA_WM_SCENE_SETTINGS_SOUND ||
         q.operation == NOVA_WM_SCENE_BACKDROP || q.operation == NOVA_WM_SCENE_WALLPAPER_PIXELS ||
         q.operation == NOVA_WM_SCENE_WORKSPACE || q.operation == NOVA_WM_SCENE_WORKSPACE_ICON ||
         q.operation == NOVA_WM_SCENE_CONTEXT_MENU ||
@@ -2099,10 +2121,10 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
             break;
         case NOVA_WM_SCENE_SETTINGS_SYSTEM:
         case NOVA_WM_SCENE_SETTINGS_DISPLAY:
+        case NOVA_WM_SCENE_SETTINGS_SOUND:
             if (request.read.bytes || !request.read.offset || request.read.offset > INT32_MAX)
                 return ST_INVALID_PARAMETER;
-            expected_reply = q.operation == NOVA_WM_SCENE_SETTINGS_DISPLAY
-                           ? sizeof(NovaWmSettingsDisplayPaint) : sizeof(NovaWmSettingsSystemPaint);
+            expected_reply = scene_settings_bytes(q.operation);
             break;
         case NOVA_WM_SCENE_START_SEARCH:
             if (request.read.bytes || request.read.offset) return ST_INVALID_PARAMETER;
@@ -2281,7 +2303,8 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
                     status = scene_read_explorer(&grant, (UINT32)request.read.offset, reply);
                 else if (q.operation == NOVA_WM_SCENE_EXPLORER_ICON)
                     status = scene_read_explorer_icon(&grant, &request.read, reply);
-                else if (q.operation == NOVA_WM_SCENE_SETTINGS_SYSTEM || q.operation == NOVA_WM_SCENE_SETTINGS_DISPLAY)
+                else if (q.operation == NOVA_WM_SCENE_SETTINGS_SYSTEM || q.operation == NOVA_WM_SCENE_SETTINGS_DISPLAY ||
+                         q.operation == NOVA_WM_SCENE_SETTINGS_SOUND)
                     status = scene_read_settings(&grant, (UINT32)request.read.offset, q.operation, reply);
                 else if (q.operation == NOVA_WM_SCENE_START_SEARCH)
                     status = scene_read_start(&grant, reply);

@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Compare System, Display and returned System on matched NovaOS images.
+"""Compare System, Display or Sound, and returned System on matched images.
 
     python3 tests/tools/wm_settings_display.py legacy LEGACY.img build/settings-legacy
     python3 tests/tools/wm_settings_display.py ring3 RING3.img build/settings-ring3 --display-ring3
     python3 tests/tools/wm_settings_display.py compare build/settings-legacy build/settings-ring3
+    python3 tests/tools/wm_settings_display.py ring3 RING3.img build/settings-sound --page Sound
 
 Capture uses macOS-native QEMU and a disposable NovaOS data disk. Omit
 --display-ring3 to verify the earlier stage's native Display fallback.
 Only the clocks and System's live memory/uptime readings may vary.
+Sound uses QEMU HD Audio with a silent host backend.
 """
 
 import argparse
@@ -19,12 +21,13 @@ from PIL import ImageChops
 
 from wm_scene import CLAIM, CLOCKS, RELEASE, RTC, VIEWPORTS, Nova, open_frame, serial_text, wait_serial
 
-PHASES = ('system', 'display', 'returned')
-ACK = re.compile(r'nova-wm: painted Settings (System|Display) in Ring 3, scene (\d+)')
+ACK = re.compile(r'nova-wm: painted Settings (System|Display|Sound) in Ring 3, scene (\d+)')
 CLIENT_W, CLIENT_H = 860, 580
 PANEL_W, NAV_TOP, ITEM_H = 200, 104, 36
 DIVIDER, PANEL, ACCENT = (58, 58, 58), (32, 32, 32), (76, 194, 255)
-PAGE_INDEX = {'System': 0, 'Display': 2}
+PAGE_INDEX = {'System': 0, 'Display': 2, 'Sound': 3}
+SOUND_AUDIO = ('-audiodev', 'none,id=wm_audio',
+               '-device', 'intel-hda', '-device', 'hda-micro,audiodev=wm_audio')
 
 
 def client_position(frame, page, scale):
@@ -46,15 +49,17 @@ def client_position(frame, page, scale):
     return None
 
 
-def capture(image, output, ring3, scale, display_ring3):
+def capture(image, output, ring3, scale, display_ring3, page='Display'):
     if not image.is_file():
         raise FileNotFoundError(image)
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     width, height = VIEWPORTS[scale]
     vga = ('-vga', 'none', '-device', f'VGA,vgamem_mb={8 * scale},xres={width},yres={height}')
-    nova = Nova(str(image.resolve()), work=str(output), vga=vga, extra_args=RTC, boot_timeout=360)
+    extra = [*RTC, *SOUND_AUDIO] if page == 'Sound' else RTC
+    nova = Nova(str(image.resolve()), work=str(output), vga=vga, extra_args=extra, boot_timeout=360)
     last_scene = -1
+    peer_page = display_ring3 or page == 'Sound'
 
     def acknowledged(mark, page):
         nonlocal last_scene
@@ -81,6 +86,9 @@ def capture(image, output, ring3, scale, display_ring3):
 
     try:
         assert f'[GDI] {width}x{height} device, scale {scale}x' in serial_text(output)
+        if page == 'Sound':
+            wait_serial(output, 0, 'the test HD Audio input and output were not registered',
+                        lambda t: '[AUDIO] Playing on ' in t and '[AUDIO] Recording from ' in t, 30)
         nova.qmp.key('alt', 'f4')
         if ring3:
             wait_serial(output, 0, 'initial Ring 3 presenter missing', lambda t: any(
@@ -96,18 +104,17 @@ def capture(image, output, ring3, scale, display_ring3):
             acknowledged(mark, 'System')
         x, y = grab('system', 'System')
 
-        display_mark = len(serial_text(output))
-        nova.click(x + 100, y + NAV_TOP + PAGE_INDEX['Display'] * ITEM_H + 14)
-        wait_serial(output, display_mark, 'Settings did not open Display',
-                    lambda s: '[SETTINGS] Page: Display' in s, 30)
+        page_mark = len(serial_text(output))
+        nova.click(x + 100, y + NAV_TOP + PAGE_INDEX[page] * ITEM_H + 14)
+        wait_serial(output, page_mark, f'Settings did not open {page}',
+                    lambda s: f'[SETTINGS] Page: {page}' in s, 30)
         if ring3:
-            if display_ring3:
-                acknowledged(display_mark, 'Display')
+            if peer_page:
+                acknowledged(page_mark, page)
             else:
-                wait_serial(output, display_mark, 'Display did not defer to native', RELEASE.search, 60)
-                print('PASS Display released to the native presenter', flush=True)
-        display_position = grab('display', 'Display')
-        assert display_position == (x, y)
+                wait_serial(output, page_mark, f'{page} did not defer to native', RELEASE.search, 60)
+                print(f'PASS {page} released to the native presenter', flush=True)
+        assert grab(page.lower(), page) == (x, y)
 
         mark = len(serial_text(output))
         nova.click(x + 100, y + NAV_TOP + PAGE_INDEX['System'] * ITEM_H + 14)
@@ -115,17 +122,16 @@ def capture(image, output, ring3, scale, display_ring3):
                     lambda s: '[SETTINGS] Page: System' in s, 30)
         if ring3:
             acknowledged(mark, 'System')
-            if display_ring3:
-                assert not RELEASE.search(serial_text(output)[display_mark:]), 'Display interaction used native fallback'
+            if peer_page:
+                assert not RELEASE.search(serial_text(output)[page_mark:]), f'{page} interaction used native fallback'
         returned_position = grab('returned', 'System')
         assert returned_position == (x, y)
     finally:
         nova.close()
 
 
-def compare(legacy, peer, scale):
-    for phase in PHASES:
-        page = 'Display' if phase == 'display' else 'System'
+def compare(legacy, peer, scale, selected='Display'):
+    for phase, page in (('system', 'System'), (selected.lower(), selected), ('returned', 'System')):
         a, b = [open_frame(d / f'{phase}.png', scale) for d in (legacy, peer)]
         pos = client_position(a, page, scale)
         assert pos and pos == client_position(b, page, scale), f'{phase} window geometry differs'
@@ -152,13 +158,14 @@ def main():
     parser.add_argument('output', type=Path)
     parser.add_argument('--scale', type=int, choices=VIEWPORTS, default=1)
     parser.add_argument('--display-ring3', action='store_true', help='require Display to stay in Ring 3')
+    parser.add_argument('--page', choices=('Display', 'Sound'), default='Display')
     args = parser.parse_args()
-    if args.display_ring3 and args.action != 'ring3':
-        parser.error('--display-ring3 applies only to the Ring 3 capture')
+    if args.display_ring3 and (args.action != 'ring3' or args.page != 'Display'):
+        parser.error('--display-ring3 applies only to the Ring 3 Display capture')
     if args.action == 'compare':
-        compare(args.source, args.output, args.scale)
+        compare(args.source, args.output, args.scale, args.page)
     else:
-        capture(args.source, args.output, args.action == 'ring3', args.scale, args.display_ring3)
+        capture(args.source, args.output, args.action == 'ring3', args.scale, args.display_ring3, args.page)
 
 
 if __name__ == '__main__':

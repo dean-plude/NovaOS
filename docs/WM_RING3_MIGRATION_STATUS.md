@@ -543,7 +543,7 @@ worktree `LuceOS-wm-ring3-scene-test`.
   taskkill, lo stesso PID a epoch 2 → 3 dopo UAC, l'ACK aggiornato
   e la revoca completa a Win+L. Il colore del client al rientro
   e i campioni protetti di UAC e Win+L coincidono
-  (`m6-warm-recovery-active/`). La nuova suite core è in esecuzione.
+  (`m6-warm-recovery-active/`). Gli esiti della nuova suite core sono descritti nei replay aggiuntivi.
 - Il replay `005e5521` crea, ridimensiona e distrugge 80 finestre per
   ABI. Su NovaOS x64 con client x64 e WoW64, i quattro batch per ABI
   hanno verificato colore delle finestre e ACK con conteggi 1 → 3 → 1,
@@ -567,3 +567,56 @@ worktree `LuceOS-wm-ring3-scene-test`.
   (`LuceOS/build/m6-spice-primary-probe/`).
   Il confronto della migrazione su questo percorso resta aperto.
   [Architettura grafica di UTM](https://github.com/utmapp/UTM/blob/main/Documentation/Graphics.md)
+
+### Replay aggiuntivi
+
+- Esplora file compone in Ring 3 l'anteprima di una cartella, di una
+  foto PNG e della selezione vuota. Il replay ha confrontato due volte
+  le scene a 1× e 2×, con metriche e frame in
+  `explorer-item-preview/`. I formati privi di uno snapshot dedicato
+  continuano a usare il painter nativo.
+- App Store ha mantenuto lo scorrimento e la categoria attiva durante
+  la composizione Ring 3. Sei catture del client coincidono con il
+  riferimento stock, compreso il messaggio di aggiornamento offline.
+  Il coalescing della notifica di stato evita l'invalidazione continua
+  del frame che deve mostrare il messaggio (`m4-store-offline-*/`).
+- Suono e Archiviazione hanno dato parità a 1× e 2× con il ritorno a
+  Sistema. I confronti escludono orologi, uptime e letture PMM come
+  indicato dai replay. La scheda del disco è stata confrontata per
+  intero e il profilo audio aveva ingresso e uscita HDA configurati
+  (`m4-settings-sound-final/`, `m4-settings-sound-2x-replay/`,
+  `settings-storage/`).
+- Il riquadro di anteprima di ancoraggio segue la scena Ring 3 durante
+  il trascinamento. Il popup Win32 con owner ha dato sei confronti
+  RGB esatti durante apertura e annullamento, mantenendo ombra e
+  ritaglio stock (`m5-popup-replay/`).
+- La disposizione a due monitor 1×/2× è stata riprodotta anche con
+  il secondario a sinistra. Desktop, Start e ricerca coincidono su
+  entrambi gli output fuori dagli orologi
+  (`m6-multimon-left-{reference,replay}/`).
+- Sul vero primario VirGL a 1920×1080 la stessa connessione SPICE
+  ha catturato il writer legacy, il riquadro magenta dopo il commit
+  diretto e il riquadro ciano ridisegnato dal client su richiesta
+  del kernel. Il profilo diagnostico combinato ha poi qualificato
+  il trasferimento software dopo il drain dello stesso writer,
+  verificato TRANSFER e FLUSH e ottenuto l'ACK del frame verde dal
+  PID 100, generazione 2, scena 456. Win+L ha revocato lo stesso
+  binding prima di presentare la schermata protetta. Il campione
+  dell'avatar di blocco coincide e il verde del client scompare
+  (`m6-virtio-gl-writer-kernel-repaint/`,
+  `m6-virtio-gl-ring3-handoff/`).
+  Il passaggio inverso e la policy ordinaria per i successivi writer
+  diretti restano fuori dal profilo diagnostico.
+- La suite core dopo il fix UAC ha verificato «let go of saved
+  files» e ha stampato 251 PASS e 7 FAIL prima dei controlli
+  differiti. Quattro FAIL corrispondono a quelli audio/timer della
+  baseline. Inputtest e anitest hanno entrambi passato il replay
+  isolato sul riferimento e sul candidato. Il test di
+  disinstallazione appx ha aperto Apps, ma Down è passato a
+  Storage prima che il primo paint caricasse l'elenco. Il fix
+  carica l'elenco prima della navigazione da tastiera. L'analisi
+  differita della suite ha trovato un WAV con le lunghezze RIFF e
+  data a zero. Il runner ora attende il processo QEMU anche se
+  QMP disconnette durante quit e registra l'errore WAV senza
+  perdere i risultati degli altri test
+  (`m6-core-warm/`, `m6-input-{reference,candidate}/`).

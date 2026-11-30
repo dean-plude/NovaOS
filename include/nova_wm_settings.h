@@ -285,3 +285,37 @@ typedef struct {
 
 _Static_assert(offsetof(NovaWmSettingsNetworkPaint, network) == 776, "WM Settings Network layout");
 _Static_assert(sizeof(NovaWmSettingsNetworkPaint) == 4336, "WM Settings Network ABI");
+
+#define NOVA_WM_SETTINGS_FIREWALL_RULES 6
+#define NOVA_WM_SETTINGS_FIREWALL_ID_BYTES 48
+
+typedef struct {
+    uint32_t enabled;
+    char name[128], detail[128];
+} NovaWmSettingsFirewallRule;
+
+enum {
+    NOVA_WM_FIREWALL_ENABLED = 1u << 0,
+    NOVA_WM_FIREWALL_BLOCK_ALL = 1u << 1,
+    NOVA_WM_FIREWALL_DEFAULT_IN = 1u << 2,
+};
+
+typedef struct {
+    uint32_t connected, category, active_profiles, count;
+    uint32_t profile[3];
+    char network[64], header[48], footer[96], note[96];
+    NovaWmSettingsFirewallRule rules[NOVA_WM_SETTINGS_FIREWALL_RULES];
+} NovaWmSettingsFirewallInfo;
+
+typedef struct {
+    uint64_t generation;
+    int32_t width, height;
+    uint32_t scale;
+    int32_t content_pos;
+    NovaWmScrollPaint content_bar;
+    NovaWmSettingsNavigation navigation;
+    NovaWmSettingsFirewallInfo firewall;
+} NovaWmSettingsFirewallPaint;
+
+_Static_assert(offsetof(NovaWmSettingsFirewallPaint, firewall) == 776, "WM Settings Firewall layout");
+_Static_assert(sizeof(NovaWmSettingsFirewallPaint) == 2672, "WM Settings Firewall ABI");

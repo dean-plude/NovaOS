@@ -66,3 +66,11 @@ bool SettingsCommitAppsPaint(struct WND *window, const NovaWmSettingsAppsPaint *
 bool AppsPageDescribe(NovaWmSettingsAppsBody *out);
 bool AppsPageDescribeRows(NovaWmSettingsAppsBody *out, uint32_t scale,
                           uint32_t icons[][NOVA_WM_SETTINGS_APPS_ICON_PIXELS]);
+
+typedef char SettingsFirewallIds[NOVA_WM_SETTINGS_FIREWALL_RULES][NOVA_WM_SETTINGS_FIREWALL_ID_BYTES];
+void FirewallPageDescribe(NovaWmSettingsFirewallInfo *info, SettingsFirewallIds ids);
+void FirewallPageCommit(unsigned count, const SettingsFirewallIds ids);
+bool SettingsDescribeFirewallPaint(const struct WND *window, uint64_t generation, uint32_t scale,
+                                    NovaWmSettingsFirewallPaint *out, SettingsFirewallIds ids);
+bool SettingsCommitFirewallPaint(struct WND *window, const NovaWmSettingsFirewallPaint *snapshot,
+                                  const SettingsFirewallIds ids);

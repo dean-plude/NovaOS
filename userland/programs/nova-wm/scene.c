@@ -785,6 +785,15 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
             status = paint_settings_apps(grant, snapshot->native.window, client);
             if (!status) stats->settings_operation = NOVA_WM_SCENE_SETTINGS_APPS;
         }
+        if (status == ST_DEVICE_NOT_READY) {
+            NovaWmSettingsFirewallPaint firewall;
+            r.header.operation = NOVA_WM_SCENE_SETTINGS_FIREWALL;
+            status = NtNovaWmCtl(&r.header, sizeof(r), &firewall, sizeof(firewall));
+            if (!status && SettingsPaintFirewallSnapshot(&firewall, grant->scene, client))
+                stats->settings_operation = r.header.operation;
+            else if (!status)
+                status = ST_NOT_SUPPORTED;
+        }
     } else if (welcome) {
         NovaWmWelcomePaint paint;
         memcpy(&paint, scene.welcome_packet, sizeof(paint));
@@ -1267,6 +1276,7 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
                             scene.settings_operation != stats.settings_operation;
     if (stats.settings_operation && settings_changed) {
         const char *page = "System";
+        if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_FIREWALL) page = "Firewall";
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_NETWORK) page = "Network";
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_PRINTERS) page = "Printers";
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_ABOUT) page = "About";

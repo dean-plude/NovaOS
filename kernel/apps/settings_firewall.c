@@ -20,6 +20,8 @@
  */
 
 #include "apps.h"
+#include "settings_snapshot.h"
+#include "settings_view.h"
 #include "../lib/string.h"
 #include "../ke/printf.h"
 #include "../ke/scheduler.h"
@@ -27,12 +29,7 @@
 #include "../net/wfp.h"
 #include "../um/um.h"
 
-#define PROF_H   48                     /* a profile's row */
-#define RULE_H   40                     /* a rule's row */
-#define RULES_SHOWN 6
-#define NET_CARD_H 92
-
-static char g_ids[RULES_SHOWN][48];     /* the rules shown (their ids), for clicks */
+static SettingsFirewallIds g_ids;      /* displayed rule identities, for clicks */
 static int  g_nshown;
 static char g_note[96];                 /* why the last click did nothing */
 
@@ -49,30 +46,6 @@ static UINT32 fw(UINT32 op, void *req, INT64 *result)
     if (result) *result = r;
     return hr;
 }
-
-/* A Windows 11 toggle switch, 40 x 20 */
-static void toggle(int x, int y, bool on)
-{
-    if (on) GdiRoundRect(RECT(x, y, 40, 20), 10, UI_ACCENT, GDI_TRANSPARENT);
-    else {
-        GdiRoundRect(RECT(x, y, 40, 20), 10, UI_BG, GDI_TRANSPARENT);
-        GdiRoundBorderAlpha(RECT(x, y, 40, 20), 10, UI_TEXT2, 255);
-    }
-    GdiFillCircle(on ? x + 30 : x + 10, y + 10, on ? 6 : 5, on ? GDI_C(0, 0, 0) : UI_TEXT2);
-}
-
-/* The page's parts (the painter and the mouse use the same numbers) */
-static GdiRect r_category(int px, int py, int pw, int i)        /* 0 Public, 1 Private */
-{
-    return RECT(px + pw - 16 - (2 - i) * 104, py + 46, 96, 30);
-}
-static int prof_y(int py, int i) { return py + NET_CARD_H + 32 + i * (PROF_H + 6); }
-static GdiRect r_prof_toggle(int px, int py, int pw, int i) { return RECT(px + pw - 16 - 40, prof_y(py, i) + 14, 40, 20); }
-static int rules_y(int py) { return prof_y(py, 3) + 34; }
-static GdiRect r_rule_toggle(int px, int py, int pw, int i) { return RECT(px + pw - 16 - 40, rules_y(py) + i * (RULE_H + 4) + 10, 40, 20); }
-static GdiRect r_restore(int px, int py, int pw) { return RECT(px + pw - 150, rules_y(py) - 34, 150, 28); }
-
-static const char *const g_prof_names[3] = { "Domain network", "Private network", "Public network" };
 
 static void rule_detail(const NovaFwRule *r, char *out, int cap)
 {
@@ -98,85 +71,62 @@ static void rule_detail(const NovaFwRule *r, char *out, int cap)
     if (n < cap - 8) ksnprintf(out + n, (size_t)(cap - n), "  -  %s", profs);
 }
 
-int FirewallPagePaint(int x, int y, int w)
+void FirewallPageDescribe(NovaWmSettingsFirewallInfo *out, SettingsFirewallIds ids)
 {
+    memset(out, 0, sizeof(*out));
+    memset(ids, 0, sizeof(SettingsFirewallIds));
     NovaFwNetwork net;
-    bool connected = FwGetNetwork(&net);
-    UINT32 cur = FwCurrentProfiles();
-
-    /* the network and its profile type */
-    GdiRoundRect(RECT(x, y, w, NET_CARD_H), 8, UI_CARD, GDI_TRANSPARENT);
-    AppDrawGlyph(GL_NETWORK, x + 16, y + 16, 20, UI_TEXT);
-    GdiTextBold(x + 48, y + 16, connected ? net.name : "Not connected", UI_TEXT);
-    char line[128];
-    if (connected) ksnprintf(line, sizeof(line), "%s network",
-                             net.category == 2 ? "Domain" : net.category == 1 ? "Private" : "Public");
-    else strcpy(line, "Public network rules apply until the PC joins a network");
-    GdiTextT(x + 48, y + 40, line, UI_TEXT2);
-    if (connected && net.category != 2) {
-        GdiTextT(x + 16, y + 66, "Network profile type", UI_TEXT3);
-        for (int i = 0; i < 2; i++) {
-            GdiRect r = r_category(x, y, w, i);
-            bool on = net.category == i;
-            GdiRoundRect(r, 6, on ? UI_ACCENT_BG : UI_HOVER, GDI_TRANSPARENT);
-            const char *t = i ? "Private" : "Public";
-            GdiTextT(r.x + (r.w - GdiTextW(t)) / 2, r.y + (r.h - GDI_FONT_H) / 2, t, on ? UI_TEXT : UI_TEXT2);
-        }
+    out->connected = FwGetNetwork(&net);
+    if (out->connected) {
+        out->category = net.category == 2 ? 2 : net.category == 1 ? 1 : 0;
+        strncpy(out->network, net.name, sizeof(out->network) - 1);
     }
-
-    /* the three profiles */
-    GdiTextBold(x, y + NET_CARD_H + 8, "Firewall", UI_TEXT);
-    for (int i = 0; i < 3; i++) {
-        NovaFwProfile p = { .profile = 1u << i };
+    out->active_profiles = FwCurrentProfiles() & 7;
+    for (unsigned i = 0; i < 3; ++i) {
+        NovaFwProfile p = {.profile = 1u << i};
         fw(NOVAFWC_PROFILE_GET, &p, NULL);
-        int ry = prof_y(y, i);
-        GdiRoundRect(RECT(x, ry, w, PROF_H), 8, UI_CARD, GDI_TRANSPARENT);
-        char name[48];
-        ksnprintf(name, sizeof(name), "%s%s", g_prof_names[i], (cur & (1u << i)) ? "  (active)" : "");
-        GdiTextT(x + 16, ry + 6, name, UI_TEXT);
-        const char *state = !p.enabled ? "Off: this PC is not protected on these networks" :
-                            p.block_all ? "On, blocking all incoming connections" :
-                            p.default_in ? "On, incoming connections allowed" :
-                            "On, incoming connections blocked unless a rule allows them";
-        GdiTextT(x + 16, ry + 26, state, p.enabled ? UI_TEXT2 : GDI_C(0xE8, 0xA8, 0x20));
-        toggle(r_prof_toggle(x, y, w, i).x, r_prof_toggle(x, y, w, i).y, p.enabled != 0);
+        out->profile[i] = (p.enabled ? NOVA_WM_FIREWALL_ENABLED : 0) |
+                          (p.block_all ? NOVA_WM_FIREWALL_BLOCK_ALL : 0) |
+                          (p.default_in ? NOVA_WM_FIREWALL_DEFAULT_IN : 0);
     }
 
-    /* the rules */
-    int ry = rules_y(y);
     INT64 count = 0;
     fw(NOVAFWC_RULE_COUNT, NULL, &count);
-    char head[48];
-    ksnprintf(head, sizeof(head), "Allowed apps and rules (%d)", (int)count);
-    GdiTextBold(x, ry - 28, head, UI_TEXT);
-    UiButton(r_restore(x, y, w), "Restore defaults", false);
-    g_nshown = 0;
+    ksnprintf(out->header, sizeof(out->header), "Allowed apps and rules (%d)", (int)count);
     NovaFwRule *r = kmalloc(sizeof(*r));
-    for (int i = 0; r && i < RULES_SHOWN && i < count; i++) {
+    for (int i = 0; r && i < NOVA_WM_SETTINGS_FIREWALL_RULES && i < count; ++i) {
         memset(r, 0, sizeof(*r));
         r->index = i;
         if (fw(NOVAFWC_RULE_AT, r, NULL)) break;
-        int yy = ry + i * (RULE_H + 4);
-        GdiRoundRect(RECT(x, yy, w, RULE_H), 6, UI_CARD, GDI_TRANSPARENT);
-        GdiTextT(x + 16, yy + 2, r->name[0] ? r->name : r->id, r->enabled ? UI_TEXT : UI_TEXT3);
-        rule_detail(r, line, sizeof(line));
-        GdiTextT(x + 16, yy + 20, line, UI_TEXT3);
-        GdiRect t = r_rule_toggle(x, y, w, i);
-        toggle(t.x, t.y, r->enabled != 0);
-        strcpy(g_ids[i], r->id);
-        g_nshown = i + 1;
+        NovaWmSettingsFirewallRule *row = &out->rules[i];
+        row->enabled = r->enabled != 0;
+        strncpy(row->name, r->name[0] ? r->name : r->id, sizeof(row->name) - 1);
+        rule_detail(r, row->detail, sizeof(row->detail));
+        strncpy(ids[i], r->id, sizeof(ids[i]) - 1);
+        out->count = i + 1;
     }
     kfree(r);
-    int ny = ry + g_nshown * (RULE_H + 4) + 4;
-    if (!count) { GdiTextT(x + 16, ny, "No rules: only what this PC starts is let through.", UI_TEXT2); ny += 22; }
-    else if (count > g_nshown) {
-        char more[96];
-        ksnprintf(more, sizeof(more), "and %d more (netsh advfirewall firewall show rule name=all)", (int)count - g_nshown);
-        GdiTextT(x + 16, ny, more, UI_TEXT2);
-        ny += 22;
-    }
-    if (g_note[0]) { GdiTextT(x, ny, g_note, GDI_C(0xE0, 0x60, 0x60)); ny += 22; }
-    return ny;
+    if (!count) strcpy(out->footer, "No rules: only what this PC starts is let through.");
+    else if (count > out->count)
+        ksnprintf(out->footer, sizeof(out->footer), "and %d more (netsh advfirewall firewall show rule name=all)",
+                  (int)count - (int)out->count);
+    strncpy(out->note, g_note, sizeof(out->note) - 1);
+}
+
+void FirewallPageCommit(unsigned count, const SettingsFirewallIds ids)
+{
+    if (count > NOVA_WM_SETTINGS_FIREWALL_RULES) return;
+    memcpy(g_ids, ids, sizeof(g_ids));
+    g_nshown = (int)count;
+}
+
+int FirewallPagePaint(int x, int y, int w)
+{
+    NovaWmSettingsFirewallInfo info;
+    SettingsFirewallIds ids;
+    FirewallPageDescribe(&info, ids);
+    FirewallPageCommit(info.count, ids);
+    return SettingsPaintFirewall(&info, x, y, w);
 }
 
 bool FirewallPageMouse(int px, int py, int pw, int x, int y)
@@ -185,19 +135,19 @@ bool FirewallPageMouse(int px, int py, int pw, int x, int y)
     bool hit = false;
     NovaFwNetwork net;
     bool connected = FwGetNetwork(&net);
-    for (int i = 0; i < 2 && connected && net.category != 2; i++) if (UiHit(r_category(px, py, pw, i), x, y)) hit = true;
-    for (int i = 0; i < 3; i++) if (UiHit(r_prof_toggle(px, py, pw, i), x, y)) hit = true;
-    for (int i = 0; i < g_nshown; i++) if (UiHit(r_rule_toggle(px, py, pw, i), x, y)) hit = true;
-    if (UiHit(r_restore(px, py, pw), x, y)) hit = true;
+    for (int i = 0; i < 2 && connected && net.category != 2; i++) if (UiHit(SettingsFirewallCategory(px, py, pw, i), x, y)) hit = true;
+    for (int i = 0; i < 3; i++) if (UiHit(SettingsFirewallProfileToggle(px, py, pw, i), x, y)) hit = true;
+    for (int i = 0; i < g_nshown; i++) if (UiHit(SettingsFirewallRuleToggle(px, py, pw, i), x, y)) hit = true;
+    if (UiHit(SettingsFirewallRestore(px, py, pw), x, y)) hit = true;
     if (!hit) return false;
     if (!can_change()) {
         strcpy(g_note, "Only an administrator can change the firewall.");
         return true;
     }
     for (int i = 0; i < 2 && connected && net.category != 2; i++)
-        if (UiHit(r_category(px, py, pw, i), x, y)) { FwSetCategory(i); FwPromptAnswered(); return true; }
+        if (UiHit(SettingsFirewallCategory(px, py, pw, i), x, y)) { FwSetCategory(i); FwPromptAnswered(); return true; }
     for (int i = 0; i < 3; i++) {
-        if (!UiHit(r_prof_toggle(px, py, pw, i), x, y)) continue;
+        if (!UiHit(SettingsFirewallProfileToggle(px, py, pw, i), x, y)) continue;
         NovaFwProfile p = { .profile = 1u << i };
         if (!fw(NOVAFWC_PROFILE_GET, &p, NULL)) {
             p.enabled = !p.enabled;
@@ -206,7 +156,7 @@ bool FirewallPageMouse(int px, int py, int pw, int x, int y)
         return true;
     }
     for (int i = 0; i < g_nshown; i++) {
-        if (!UiHit(r_rule_toggle(px, py, pw, i), x, y)) continue;
+        if (!UiHit(SettingsFirewallRuleToggle(px, py, pw, i), x, y)) continue;
         NovaFwRule *r = kzalloc(sizeof(*r));
         if (!r) return true;
         strcpy(r->id, g_ids[i]);

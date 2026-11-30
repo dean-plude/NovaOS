@@ -488,7 +488,7 @@ static void network_row(NovaWmSettingsNetworkInfo *out, const char *label, const
 {
     NovaWmSettingsNetworkRow *row = &out->rows[out->count++];
     strncpy(row->label, label, sizeof(row->label) - 1);
-    strncpy(row->value, value, sizeof(row->value) - 1);
+    if (value) strncpy(row->value, value, sizeof(row->value) - 1);
 }
 
 static void describe_network(const Settings *st, NovaWmSettingsNetworkInfo *out)
@@ -2592,6 +2592,46 @@ bool SettingsCommitAppsPaint(WND *w, const NovaWmSettingsAppsPaint *p)
     describe_navigation(st, c, &f, &st->nb, NULL);
     int height = SettingsAppsBodyHeight(p->apps.total, p->apps.note_present);
     int pos = describe_page_scroll(&st->sb, c, &f, height, NULL);
+    if (st->sb.pos != pos) WmInvalidate();
+    return true;
+}
+
+static bool firewall_paint_allowed(const WND *w, GdiRect client)
+{
+    if (!SettingsIsWindow(w) || w->popup || w->owner || w->disabled || !SettingsClientPaintFits(client))
+        return false;
+    const Settings *st = w->user;
+    return st->page == SETTINGS_FIREWALL && !st->check;
+}
+
+bool SettingsDescribeFirewallPaint(const WND *w, uint64_t generation, uint32_t scale,
+                                    NovaWmSettingsFirewallPaint *out, SettingsFirewallIds ids)
+{
+    if (!w || !generation || !out || (scale != 1 && scale != 2) || scale != (uint32_t)GdiScale())
+        return false;
+    GdiRect c = WmClientRect(w);
+    if (!firewall_paint_allowed(w, c)) return false;
+    const Settings *st = w->user;
+    SettingsFrame f = SettingsFrameOf(c);
+    UiScroll nav = st->nb, content = st->sb;
+    *out = (NovaWmSettingsFirewallPaint){ .generation = generation, .width = c.w, .height = c.h, .scale = scale };
+    FirewallPageDescribe(&out->firewall, ids);
+    describe_navigation(st, c, &f, &nav, &out->navigation);
+    int height = SettingsFirewallBodyHeight(&out->firewall);
+    out->content_pos = describe_page_scroll(&content, c, &f, height, &out->content_bar);
+    return true;
+}
+
+bool SettingsCommitFirewallPaint(WND *w, const NovaWmSettingsFirewallPaint *p, const SettingsFirewallIds ids)
+{
+    if (!w || !p) return false;
+    GdiRect c = WmClientRect(w);
+    if (!firewall_paint_allowed(w, c)) return false;
+    Settings *st = w->user;
+    SettingsFrame f = SettingsFrameOf(c);
+    describe_navigation(st, c, &f, &st->nb, NULL);
+    int pos = describe_page_scroll(&st->sb, c, &f, SettingsFirewallBodyHeight(&p->firewall), NULL);
+    FirewallPageCommit(p->firewall.count, ids);
     if (st->sb.pos != pos) WmInvalidate();
     return true;
 }

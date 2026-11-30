@@ -190,3 +190,11 @@ int SettingsPaintAppsFooter(unsigned total, const char *note, int x, int y);
 size_t SettingsAppsAssetBytes(const NovaWmSettingsAppsPaint *snapshot, unsigned slot);
 bool SettingsPaintAppsSnapshot(const NovaWmSettingsAppsPaint *snapshot, uint64_t generation, GdiRect client,
                                const UINT32 *(*pixels)(void *, unsigned), void *context);
+
+GdiRect SettingsFirewallCategory(int x, int y, int w, int category);
+GdiRect SettingsFirewallProfileToggle(int x, int y, int w, int profile);
+GdiRect SettingsFirewallRuleToggle(int x, int y, int w, int rule);
+GdiRect SettingsFirewallRestore(int x, int y, int w);
+int SettingsFirewallBodyHeight(const NovaWmSettingsFirewallInfo *firewall);
+int SettingsPaintFirewall(const NovaWmSettingsFirewallInfo *firewall, int x, int y, int w);
+bool SettingsPaintFirewallSnapshot(const NovaWmSettingsFirewallPaint *snapshot, uint64_t generation, GdiRect client);

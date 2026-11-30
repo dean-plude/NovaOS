@@ -1154,3 +1154,134 @@ bool SettingsPaintAppsSnapshot(const NovaWmSettingsAppsPaint *p, uint64_t genera
     GdiSetClip(saved);
     return true;
 }
+
+#define PROF_H 48
+#define RULE_H 40
+#define NET_CARD_H 92
+
+/* A Windows 11 toggle switch, 40 x 20 */
+static void toggle(int x, int y, bool on)
+{
+    if (on) GdiRoundRect(RECT(x, y, 40, 20), 10, UI_ACCENT, GDI_TRANSPARENT);
+    else {
+        GdiRoundRect(RECT(x, y, 40, 20), 10, UI_BG, GDI_TRANSPARENT);
+        GdiRoundBorderAlpha(RECT(x, y, 40, 20), 10, UI_TEXT2, 255);
+    }
+    GdiFillCircle(on ? x + 30 : x + 10, y + 10, on ? 6 : 5, on ? GDI_C(0, 0, 0) : UI_TEXT2);
+}
+
+/* The page's parts (the painter and the mouse use the same numbers) */
+GdiRect SettingsFirewallCategory(int px, int py, int pw, int i)        /* 0 Public, 1 Private */
+{
+    return RECT(px + pw - 16 - (2 - i) * 104, py + 46, 96, 30);
+}
+static int prof_y(int py, int i) { return py + NET_CARD_H + 32 + i * (PROF_H + 6); }
+GdiRect SettingsFirewallProfileToggle(int px, int py, int pw, int i) { return RECT(px + pw - 16 - 40, prof_y(py, i) + 14, 40, 20); }
+static int rules_y(int py) { return prof_y(py, 3) + 34; }
+GdiRect SettingsFirewallRuleToggle(int px, int py, int pw, int i) { return RECT(px + pw - 16 - 40, rules_y(py) + i * (RULE_H + 4) + 10, 40, 20); }
+GdiRect SettingsFirewallRestore(int px, int py, int pw) { return RECT(px + pw - 150, rules_y(py) - 34, 150, 28); }
+
+static const char *const g_prof_names[3] = { "Domain network", "Private network", "Public network" };
+
+
+int SettingsFirewallBodyHeight(const NovaWmSettingsFirewallInfo *p)
+{
+    return rules_y(0) + (int)p->count * (RULE_H + 4) + 4 +
+           (p->footer[0] ? 22 : 0) + (p->note[0] ? 22 : 0);
+}
+
+int SettingsPaintFirewall(const NovaWmSettingsFirewallInfo *p, int x, int y, int w)
+{
+    static const char *const network_state[] = { "Public network", "Private network", "Domain network" };
+    GdiRoundRect(RECT(x, y, w, NET_CARD_H), 8, UI_CARD, GDI_TRANSPARENT);
+    AppDrawGlyph(GL_NETWORK, x + 16, y + 16, 20, UI_TEXT);
+    GdiTextBold(x + 48, y + 16, p->connected ? p->network : "Not connected", UI_TEXT);
+    GdiTextT(x + 48, y + 40, p->connected ? network_state[p->category] :
+             "Public network rules apply until the PC joins a network", UI_TEXT2);
+    if (p->connected && p->category != 2) {
+        GdiTextT(x + 16, y + 66, "Network profile type", UI_TEXT3);
+        for (int i = 0; i < 2; ++i) {
+            GdiRect r = SettingsFirewallCategory(x, y, w, i);
+            bool on = p->category == (uint32_t)i;
+            const char *text = i ? "Private" : "Public";
+            GdiRoundRect(r, 6, on ? UI_ACCENT_BG : UI_HOVER, GDI_TRANSPARENT);
+            GdiTextT(r.x + (r.w - GdiTextW(text)) / 2, r.y + (r.h - GDI_FONT_H) / 2, text, on ? UI_TEXT : UI_TEXT2);
+        }
+    }
+
+    GdiTextBold(x, y + NET_CARD_H + 8, "Firewall", UI_TEXT);
+    for (int i = 0; i < 3; ++i) {
+        int ry = prof_y(y, i);
+        uint32_t flags = p->profile[i];
+        bool enabled = flags & NOVA_WM_FIREWALL_ENABLED;
+        GdiRoundRect(RECT(x, ry, w, PROF_H), 8, UI_CARD, GDI_TRANSPARENT);
+        GdiTextT(x + 16, ry + 6, g_prof_names[i], UI_TEXT);
+        if (p->active_profiles & (1u << i))
+            GdiTextT(x + 16 + GdiTextW(g_prof_names[i]), ry + 6, "  (active)", UI_TEXT);
+        const char *state = !enabled ? "Off: this PC is not protected on these networks" :
+                            flags & NOVA_WM_FIREWALL_BLOCK_ALL ? "On, blocking all incoming connections" :
+                            flags & NOVA_WM_FIREWALL_DEFAULT_IN ? "On, incoming connections allowed" :
+                            "On, incoming connections blocked unless a rule allows them";
+        GdiTextT(x + 16, ry + 26, state, enabled ? UI_TEXT2 : GDI_C(0xE8, 0xA8, 0x20));
+        GdiRect t = SettingsFirewallProfileToggle(x, y, w, i);
+        toggle(t.x, t.y, enabled);
+    }
+
+    int ry = rules_y(y);
+    GdiTextBold(x, ry - 28, p->header, UI_TEXT);
+    UiPaintButton(SettingsFirewallRestore(x, y, w), "Restore defaults", false);
+    for (unsigned i = 0; i < p->count; ++i) {
+        const NovaWmSettingsFirewallRule *row = &p->rules[i];
+        int yy = ry + (int)i * (RULE_H + 4);
+        GdiRoundRect(RECT(x, yy, w, RULE_H), 6, UI_CARD, GDI_TRANSPARENT);
+        GdiTextT(x + 16, yy + 2, row->name, row->enabled ? UI_TEXT : UI_TEXT3);
+        GdiTextT(x + 16, yy + 20, row->detail, UI_TEXT3);
+        GdiRect t = SettingsFirewallRuleToggle(x, y, w, (int)i);
+        toggle(t.x, t.y, row->enabled != 0);
+    }
+    int ny = ry + (int)p->count * (RULE_H + 4) + 4;
+    if (p->footer[0]) { GdiTextT(x + 16, ny, p->footer, UI_TEXT2); ny += 22; }
+    if (p->note[0]) GdiTextT(x, ny, p->note, GDI_C(0xE0, 0x60, 0x60));
+    return y + SettingsFirewallBodyHeight(p);
+}
+
+bool SettingsPaintFirewallSnapshot(const NovaWmSettingsFirewallPaint *p, uint64_t generation, GdiRect c)
+{
+    if (!p || !generation || p->generation != generation || !SettingsClientPaintFits(c) ||
+        p->width != c.w || p->height != c.h ||
+        (p->scale != 1 && p->scale != 2) || p->scale != (uint32_t)GdiScale() ||
+        p->content_pos < 0 || p->content_pos > 32768 || p->firewall.connected > 1 ||
+        p->firewall.category > 2 || p->firewall.active_profiles > 7 ||
+        p->firewall.count > NOVA_WM_SETTINGS_FIREWALL_RULES || !terminated(p->firewall.network, sizeof(p->firewall.network)) ||
+        !terminated(p->firewall.header, sizeof(p->firewall.header)) || !terminated(p->firewall.footer, sizeof(p->firewall.footer)) ||
+        !terminated(p->firewall.note, sizeof(p->firewall.note)))
+        return false;
+    for (unsigned i = 0; i < 3; ++i)
+        if (p->firewall.profile[i] & ~(NOVA_WM_FIREWALL_ENABLED | NOVA_WM_FIREWALL_BLOCK_ALL | NOVA_WM_FIREWALL_DEFAULT_IN))
+            return false;
+    for (unsigned i = 0; i < p->firewall.count; ++i) {
+        const NovaWmSettingsFirewallRule *row = &p->firewall.rules[i];
+        if (row->enabled > 1 || !terminated(row->name, sizeof(row->name)) ||
+            !terminated(row->detail, sizeof(row->detail))) return false;
+    }
+
+    SettingsFrame f = SettingsFrameOf(c);
+    int range = f.py - f.view.y + SettingsFirewallBodyHeight(&p->firewall) + 24;
+    if (!valid_navigation(&p->navigation, c, &f) ||
+        !valid_bar(&p->content_bar, range, RECT(c.w - UI_SB_W, f.view.y, UI_SB_W, f.view.h))) return false;
+
+    GdiRect saved = GdiClipRect(), bounds = intersection(saved, c);
+    if (bounds.w <= 0 || bounds.h <= 0) return true;
+    GdiSetClip(bounds);
+    SettingsPaintSidebar(&p->navigation, c, &f);
+    GdiTextLarge(c.x + f.px, c.y + 20, "Firewall", UI_TEXT);
+    GdiRect view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
+    if (GdiInClip(view)) {
+        GdiSetClip(intersection(bounds, view));
+        SettingsPaintFirewall(&p->firewall, c.x + f.px, c.y + f.py - p->content_pos, f.pw);
+        GdiSetClip(bounds);
+    }
+    UiPaintScrollbar(&p->content_bar, c);
+    GdiSetClip(saved);
+    return true;
+}

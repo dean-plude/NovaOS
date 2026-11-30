@@ -11,14 +11,14 @@ VGA = ('-vga', 'none', '-device', 'VGA,vgamem_mb=8,xres=1920,yres=1080')
 MODE = '[GDI] 1920x1080 device, scale 1x -> 1920x1080 logical'
 COMPOSED = re.compile(r'nova-wm: composed 1 Win32 windows, (?:full|partial), scene \d+')
 POSITION = re.compile(r'\[WM POSITION\] (peer applied|native fallback) transaction (\d+) window (\d+)')
-GUEST = r'C:\Tests\wmposition64.exe'
+TOOLCHAIN = {32: 'i686', 64: 'x86_64'}
 
 
-def build_fixture(output):
+def build_fixture(output, bits):
     output.mkdir(parents=True, exist_ok=True)
     source = Path(__file__).with_name('fixtures') / 'wm-position-client.c'
-    binary = output / 'wmposition64.exe'
-    subprocess.run(['x86_64-w64-mingw32-gcc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+    binary = output / f'wmposition{bits}.exe'
+    subprocess.run([f'{TOOLCHAIN[bits]}-w64-mingw32-gcc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
                     str(source), '-o', str(binary), '-luser32', '-lgdi32'], check=True)
     return binary
 
@@ -40,16 +40,17 @@ def verify_phase(text, phase, expect_peer):
     return None
 
 
-def replay(image, output, binary):
+def replay(image, output, binary, bits):
     from wm_scene import Nova, RTC, active_claim, serial_text, wait_serial
 
     output.mkdir(parents=True, exist_ok=True)
-    nova = Nova(str(image), work=str(output), puts=[(str(binary), GUEST)], vga=VGA,
+    guest = rf'C:\Tests\wmposition{bits}.exe'
+    nova = Nova(str(image), work=str(output), puts=[(str(binary), guest)], vga=VGA,
                 extra_args=RTC, boot_timeout=360)
     try:
         if MODE not in serial_text(output):
             raise AssertionError(f'guest did not select {MODE}')
-        log, ok = nova.run(f'start {GUEST}', 35)
+        log, ok = nova.run(f'start {guest}', 35)
         if not ok:
             raise AssertionError(log)
         mark = len(serial_text(output))
@@ -86,23 +87,26 @@ def replay(image, output, binary):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
-    build = commands.add_parser('build', help='compile the x64 fixture only')
+    build = commands.add_parser('build', help='compile the fixture only')
     build.add_argument('output', type=Path)
     run = commands.add_parser('replay', help='run on an integrated position-authority image')
     run.add_argument('image', type=Path)
     run.add_argument('output', type=Path)
     run.add_argument('--binary', type=Path, help='previously built fixture')
+    for command in (build, run):
+        command.add_argument('--bits', type=int, choices=TOOLCHAIN, default=64,
+                             help='Win32 client architecture (default: 64)')
     args = parser.parse_args()
     output = args.output.resolve()
     if args.command == 'build':
-        print(build_fixture(output))
+        print(build_fixture(output, args.bits))
         return
     if not args.image.is_file():
         parser.error(f'image does not exist: {args.image}')
-    binary = args.binary.resolve() if args.binary else build_fixture(output)
+    binary = args.binary.resolve() if args.binary else build_fixture(output, args.bits)
     if not binary.is_file():
         parser.error(f'fixture does not exist: {binary}')
-    replay(args.image.resolve(), output, binary)
+    replay(args.image.resolve(), output, binary, args.bits)
 
 
 if __name__ == '__main__':

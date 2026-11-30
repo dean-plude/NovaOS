@@ -3,7 +3,7 @@
 #include <stdio.h>
 
 enum { NOVA_CTL_FOREIGN = 23, NOVA_RECT_LIVE = 2, NOVA_RECT_VISIBLE = 1 };
-typedef ULONGLONG (WINAPI *NovaGuiCtl)(ULONGLONG, ULONGLONG, ULONGLONG, ULONGLONG);
+typedef LONG_PTR (WINAPI *NovaGuiCtl)(ULONG_PTR, ULONG, ULONG_PTR, PVOID);
 
 typedef struct {
     RECT outer, client;
@@ -26,7 +26,7 @@ static int observe(HWND wnd, Geometry *g)
     g->origin = (POINT){0, 0};
     return GetWindowRect(wnd, &g->outer) && GetClientRect(wnd, &g->client) &&
            ClientToScreen(wnd, &g->origin) &&
-           gui_ctl(0, NOVA_CTL_FOREIGN, (ULONG_PTR)wnd, (ULONG_PTR)g->desktop) == NOVA_RECT_LIVE &&
+           gui_ctl(0, NOVA_CTL_FOREIGN, (ULONG_PTR)wnd, g->desktop) == NOVA_RECT_LIVE &&
            (DWORD)g->desktop[0] == GetCurrentProcessId();
 }
 
@@ -113,7 +113,7 @@ int main(void)
         .lpszClassName = "NovaWmPositionFixture",
     };
     if (!RegisterClassA(&clazz)) return 1;
-    HWND wnd = CreateWindowExA(0, clazz.lpszClassName, "SetWindowPos fixture (x64)", WS_OVERLAPPEDWINDOW,
+    HWND wnd = CreateWindowExA(0, clazz.lpszClassName, "SetWindowPos fixture", WS_OVERLAPPEDWINDOW,
                                X, Y, WIDTH, HEIGHT, NULL, NULL, clazz.hInstance, NULL);
     if (!wnd) return 1;
     ShowWindow(wnd, SW_SHOW);

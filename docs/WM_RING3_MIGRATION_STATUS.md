@@ -300,14 +300,24 @@ worktree `LuceOS-wm-ring3-scene-test`.
   nel peer, con verifica degli asset e della scena prima dell'ACK.
   QEMU ha confermato l'apertura di Notepad dal risultato selezionato.
   Ricerca e finestra aperta coincidono fuori dagli orologi
-  (`m4-start-search-replay/`). Start Home e il caso con avatar
-  personalizzato seguono ancora il percorso nativo.
+  (`m4-start-search-replay/`). Il caso con avatar personalizzato
+  segue il percorso nativo.
 - `2c041a45` e `023a6eda` spostano il viewport del Terminale nel
   peer mediante un pacchetto fino a 256 KiB. L'input e la shell
   rimangono nell'adattatore. Il replay QEMU riporta ACK prima e
   dopo `echo`, `[TERM-DONE]` invariato e due immagini esatte
   fuori dagli orologi (`m4-terminal-replay/`). I 48 confronti
   host verificano anche selezione, libvterm, scala e clipping.
+- `f8c9da85` compone Alt+Tab insieme al dock che lo precede.
+  QEMU ha confermato l'ACK e il focus restituito alla finestra
+  selezionata. Le due immagini coincidono fuori dagli orologi
+  (`m4-switcher-replay/`, `m4-switcher-reference-exact/`).
+- `3dbcda73` disegna Start Home con tile, programmi, elementi
+  recenti e footer ordinario. Il test apre Start, passa sul
+  riquadro di Notepad e lo apre con un clic. Le tre catture
+  sono esatte fuori dagli orologi (`m4-start-home-replay/`,
+  `m4-start-home-reference/`). Il test ripetibile per Start e
+  Alt+Tab è `tests/tools/wm_shell.py` (`c1c92c8f`).
 - `005d1ad7` e `a74e3ad0` estraggono le decisioni di geometria,
   stack, focus di sessione e routing modale. Oltre 51.000 casi di
   geometria e 99.000 scelte di stack corrispondono alle formule e
@@ -329,6 +339,16 @@ worktree `LuceOS-wm-ring3-scene-test`.
   della 2 e la consegna del tasto F9 alla finestra 2
   (`m5-focus-replay/`). Le altre mutazioni Win32, il routing
   generale e lo stato persistente del WM restano in Ring 0.
+
+- `b0cad9b4` e `978eabbb` delegano i piazzamenti x64 idonei
+  di `SetWindowPos` tramite il broker privato. Il chiamante
+  riprende dopo il commit e senza attendere con lock del
+  desktop o del filesystem. Il replay conferma che la
+  transazione peer precede il ritorno e confronta subito le
+  coordinate client/esterne ottenute da Win32 con quelle
+  registrate nel kernel. La finestra nascosta segue il percorso
+  nativo e restituisce le coordinate corrette nello stesso
+  test (`m5-position-replay/`, `4552d4ed`).
 
 ## Verifiche di compatibilità successive a M3
 
@@ -352,6 +372,18 @@ worktree `LuceOS-wm-ring3-scene-test`.
   composto sul buffer 2560×3200 a 2×. I due screenshot coincidono
   pixel per pixel fuori dagli orologi del primario
   (`m6-multimon-replay/`). Il test ripetibile è in `19f7df3a`.
+
+- `dbca58c6` e `521757ca` legano la notifica di presentazione
+  alla fence e tracciano le scritture scanout inviate fino a
+  completamento o reset verificabile. Gli stessi 11 test
+  grafici del profilo primario Bochs con virgl secondario sono
+  passati su questo codice (`m6-fence-virgl/`). Il passaggio
+  esclusivo della scrittura GPU/CPU resta in sviluppo.
+- `884da6cd` aggiorna il replay di recupero per la variante con
+  Terminale Ring 3. QEMU conferma l'ACK a 1920×1080 e dopo il
+  modeset a 1024×768, il riavvio del peer con nuovo PID/epoch,
+  la revoca durante UAC e Win+L e il recupero dopo UAC con
+  il colore atteso nel client (`m4-boot-recovery-exact/`).
 
 - Il profilo con due uscite VirtIO annunciate usa realmente la
   RAM scanout VirtIO come primario. I test di present x64/x86

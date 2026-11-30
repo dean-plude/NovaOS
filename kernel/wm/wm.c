@@ -2046,6 +2046,17 @@ WmScenePresentation WmPresentScene(UINT32 gen, bool partial, UINT32 replayed,
     cursor_after_present();
     GdiFlip();
 
+#ifdef NOVA_WM_GL_SCENE_DIAG
+    (void)gen;
+    return WM_SCENE_STAGED;
+#else
+    WmSceneCommit(gen);
+    return WM_SCENE_PRESENTED;
+#endif
+}
+
+void WmSceneCommit(UINT32 gen)
+{
     IrqState irq = spin_lock_irqsave(&g_damage_lock);
     g_drawn_gen = gen;
     if (gen == __atomic_load_n(&g_dirty_gen, __ATOMIC_RELAXED)) {
@@ -2053,7 +2064,6 @@ WmScenePresentation WmPresentScene(UINT32 gen, bool partial, UINT32 replayed,
         g_damage_all = false;
     }
     spin_unlock_irqrestore(&g_damage_lock, irq);
-    return WM_SCENE_PRESENTED;
 }
 #endif
 

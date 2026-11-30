@@ -106,6 +106,15 @@ void UmScanoutGlDiagnosticLegacy(const VgpuScreen *screen);
 void UmScanoutGlDiagnosticCheck(UINT32 session);
 #endif
 
+#ifdef NOVA_WM_GL_SCENE_DIAG
+bool UmScanoutGlSceneOutput(VgpuSceneOutput *output);
+bool UmScanoutGlSceneCanStage(void);
+UINT64 UmScanoutGlSceneSeal(void);
+void UmScanoutGlSceneWait(UINT64 job);
+bool UmScanoutGlSceneFinish(UINT64 job);
+bool UmScanoutGlSceneRevoke(void);
+#endif
+
 #ifdef NOVA_WM_SCANOUT_DIAG
 /* These calls form a one-shot probe around the first locked full compose
  * in a normal session. Damage observes the existing synchronous upload. */

@@ -50,6 +50,12 @@ static struct {
     VgpuScanoutCheckpoint frontier;
     UmScanoutOwner direct_owner;
     bool probing, complete, ready, submitted, delivered, bitmap;
+#ifdef NOVA_WM_GL_SCENE_DIAG
+    VgpuFlushTicket qualification;
+    UINT64 frame_job, next_job;
+    VgpuFlushResult frame_result;
+    bool revoked, reported;
+#endif
 } g_gl;
 #endif
 
@@ -178,8 +184,13 @@ static void finish_upload(VgpuFlushTicket ticket, VgpuFlushResult result)
         if (result == VGPU_FLUSH_RETIRED_ERROR && g_turn.phase == UM_SCANOUT_DIRECT) begin_drain();
         return;
     }
+    bool visible_full = result == VGPU_FLUSH_VISIBLE && g_turn.full_damage;
+#ifdef NOVA_WM_GL_SCENE_DIAG
+    if (g_gl.frame_job)
+        g_gl.frame_result = visible_full ? VGPU_FLUSH_VISIBLE : VGPU_FLUSH_RETIRED_ERROR;
+#endif
     if (g_turn.closing) return;
-    if (result == VGPU_FLUSH_VISIBLE && g_turn.full_damage) {
+    if (visible_full) {
         g_turn.software_frame = true;
 #ifdef NOVA_WM_GL_SCANOUT_DIAG
         if (!g_gl.ready) {
@@ -194,12 +205,22 @@ static void finish_upload(VgpuFlushTicket ticket, VgpuFlushResult result)
         }
 #endif
     }
+#ifdef NOVA_WM_GL_SCENE_DIAG
+    if (!g_gl.frame_job && visible_full && g_gl.delivered && g_gl.bitmap &&
+        !g_gl.qualification.serial && !g_turn.protected && ticket.epoch == g_turn.frontier.epoch &&
+        um_scanout_same_output(ticket.ram, g_turn.screen.ram)) {
+        g_gl.qualification = ticket;
+        WmInvalidateBackground();
+        kprintf("[WM GL SCENE] qualified software upload %llu epoch %llu allocation %llu binding %llu\n",
+                ticket.serial, ticket.epoch, ticket.ram.allocation, ticket.ram.binding);
+    }
+#endif
     if (result == VGPU_FLUSH_RETIRED_ERROR) g_turn.software_frame = false;
     g_turn.damage = (GdiRect){0};
     g_turn.full_damage = false;
     if (g_turn.redraw || result == VGPU_FLUSH_RETIRED_ERROR) WmInvalidateBackground();
     g_turn.redraw = false;
-#ifdef NOVA_WM_GL_SCANOUT_DIAG
+#if defined(NOVA_WM_GL_SCANOUT_DIAG) && !defined(NOVA_WM_GL_SCENE_DIAG)
     if (result == VGPU_FLUSH_VISIBLE && g_turn.software_frame && g_gl.delivered &&
         g_gl.bitmap && UmScanoutDisarm())
         kprintf("[WM GL DIAG] full software delivered serial %llu; disarmed\n", ticket.serial);
@@ -335,11 +356,88 @@ bool UmScanoutArm(void)
 }
 
 #if defined(NOVA_WM_SCANOUT_DIAG) || defined(NOVA_WM_GL_SCANOUT_DIAG)
-static bool diagnostic_session(UINT32 session)
+static bool normal_session(UINT32 session)
 {
     return desktop_owned() && session && session == um_session_rid() &&
-        um_session_signed_in(session) && !ConsentActive() && !LogonActive() &&
-        !UmWmDisplayActive() && !kprintf_fb_enabled();
+        um_session_signed_in(session) && !ConsentActive() && !LogonActive() && !kprintf_fb_enabled();
+}
+
+static bool diagnostic_session(UINT32 session)
+{
+    return normal_session(session) && !UmWmDisplayActive();
+}
+#endif
+
+#ifdef NOVA_WM_GL_SCENE_DIAG
+bool UmScanoutGlSceneOutput(VgpuSceneOutput *output)
+{
+    if (!normal_session(g_gl.session) || SetupIsLive() || RecoverySafeMode()) return false;
+    VgpuFlushTicket proof = g_gl.qualification;
+    if (!proof.serial || g_gl.revoked || !UmScanoutArmed() || g_turn.phase != UM_SCANOUT_SOFTWARE ||
+        g_turn.protected || g_turn.closing || !writer_current() ||
+        proof.epoch != g_turn.frontier.epoch || !um_scanout_same_output(proof.ram, g_turn.screen.ram))
+        return false;
+    *output = (VgpuSceneOutput){ .epoch = proof.epoch, .screen = g_turn.screen };
+    return true;
+}
+
+bool UmScanoutGlSceneCanStage(void)
+{
+    VgpuSceneOutput output;
+    return UmScanoutGlSceneOutput(&output) && !g_gl.frame_job && !g_turn.damage.w &&
+        !g_turn.upload.serial && g_gl.next_job != UINT64_MAX;
+}
+
+UINT64 UmScanoutGlSceneSeal(void)
+{
+    if (!desktop_owned() || !g_turn.full_damage || g_gl.frame_job) return 0;
+    g_gl.frame_result = VGPU_FLUSH_PENDING;
+    g_gl.frame_job = ++g_gl.next_job;
+    return g_gl.frame_job;
+}
+
+/* The arbiter polls the device. The broker waits without DesktopLock or
+ * FsLock while the job excludes the next raw framebuffer writer. */
+void UmScanoutGlSceneWait(UINT64 job)
+{
+    UINT64 deadline = sched_ticks() + 2 * SCANOUT_DRAIN_TICKS;
+    do {
+        DesktopLockAlone();
+        bool pending = g_gl.frame_job == job && g_gl.frame_result == VGPU_FLUSH_PENDING &&
+            g_turn.phase == UM_SCANOUT_SOFTWARE;
+        DesktopUnlockAlone();
+        if (!pending) return;
+        sched_sleep_tick();
+    } while (sched_ticks() < deadline);
+}
+
+bool UmScanoutGlSceneFinish(UINT64 job)
+{
+    if (!desktop_owned() || g_gl.frame_job != job || !job) return false;
+    VgpuSceneOutput output;
+    bool visible = g_gl.frame_result == VGPU_FLUSH_VISIBLE && UmScanoutGlSceneOutput(&output);
+    if (g_gl.frame_result == VGPU_FLUSH_PENDING && g_turn.phase == UM_SCANOUT_SOFTWARE && !g_gl.revoked)
+        g_turn.phase = UM_SCANOUT_FAILED;
+    g_gl.frame_job = 0;
+    if (visible && !g_gl.reported) {
+        g_gl.reported = true;
+        kprintf("[WM GL SCENE] first exact scene upload verified epoch %llu binding %llu\n",
+                output.epoch, output.screen.ram.binding);
+    }
+    return visible;
+}
+
+bool UmScanoutGlSceneRevoke(void)
+{
+    if (!g_gl.qualification.serial || g_gl.revoked) return false;
+    g_gl.revoked = true;
+    if (g_gl.frame_job && g_gl.frame_result == VGPU_FLUSH_PENDING && !g_turn.upload.serial) {
+        g_gl.frame_result = VGPU_FLUSH_INVALIDATED;
+        g_turn.damage = (GdiRect){0};
+        g_turn.full_damage = false;
+    }
+    kprintf("[WM GL SCENE] revoked binding %llu\n", g_gl.qualification.ram.binding);
+    return true;
 }
 #endif
 
@@ -477,6 +575,9 @@ static void release_turn(void)
     VgpuRamUnpin(g_turn.screen.ram);
     g_turn.phase = UM_SCANOUT_OFF;
     g_turn.protected = false;
+#ifdef NOVA_WM_GL_SCENE_DIAG
+    g_gl.frame_job = 0;
+#endif
     __atomic_store_n(&g_bitmap_ticket, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_armed, false, __ATOMIC_RELEASE);
 }
@@ -499,6 +600,9 @@ bool UmScanoutQuiesce(UmScanoutTransition transition)
 {
     if (!UmScanoutArmed()) return true;
     if (!desktop_owned()) return false;
+#ifdef NOVA_WM_GL_SCENE_DIAG
+    if (g_gl.qualification.serial && !g_gl.revoked) UmWmDisplayReset();
+#endif
     if (transition == UM_SCANOUT_TRANSITION_PROTECTED) {
         g_turn.protected = true;
 #ifdef NOVA_WM_SCANOUT_DIAG
@@ -545,6 +649,9 @@ bool UmScanoutBeforeCpu(void)
 {
     if (!UmScanoutArmed()) return true;
     if (!desktop_owned()) return false;
+#ifdef NOVA_WM_GL_SCENE_DIAG
+    if (g_gl.frame_job) return false;
+#endif
     if (g_turn.phase == UM_SCANOUT_DIRECT) begin_drain();
     return g_turn.phase == UM_SCANOUT_SOFTWARE && !g_turn.upload.serial && writer_current();
 }
@@ -583,6 +690,9 @@ void UmScanoutCpuDamage(int head, int x, int y, int w, int h)
 
 bool UmScanoutBeforeDirect(const VgpuScreen *screen, UmScanoutOwner owner)
 {
+#ifdef NOVA_WM_GL_SCENE_DIAG
+    if (g_gl.qualification.serial) return false;
+#endif
     if (!UmScanoutArmed()) return true;
     if (g_turn.cpu_only || !desktop_owned() || !owner.id || !owner.surface ||
         !um_scanout_same_output(g_turn.screen.ram, screen->ram) || !writer_current())

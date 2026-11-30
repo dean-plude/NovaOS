@@ -11,6 +11,7 @@
 #include "../../include/nova_wm_capture.h"
 #include "../../include/nova_wm_click.h"
 #include "../../include/nova_wm_scene_frames.h"
+#include "um_scanout_turn.h"
 #include "um_wm_target.h"
 #include "wm_consent_role.h"
 #include "../ke/printf.h"
@@ -236,6 +237,9 @@ void UmWmDisplayReset(void)
     WmInvalidateBackground();
     WmInvalidate();
 #elif defined(NOVA_WM_SCENE_TEST)
+#ifdef NOVA_WM_GL_SCENE_DIAG
+    if (UmScanoutGlSceneRevoke()) WmInvalidateBackground();
+#endif
     if (++g_scene_generation == 0) ++g_scene_generation;
     g_scene_sequence = 0;
     g_scene_blocked = 0;
@@ -762,6 +766,9 @@ static UINT64 scene_query(NovaWmSceneGrant *grant)
     grant->scene = WmSceneDamage(!g_scene_active || refresh, &part);
     if (!grant->scene) return ST_TIMEOUT;
     if (grant->scene == g_scene_blocked) return ST_DEVICE_NOT_READY;
+#ifdef NOVA_WM_GL_SCENE_DIAG
+    part = GdiVirtualRect();
+#endif
     grant->header = make_reply(sizeof(*grant), NOVA_WM_EVENT_SCENE_GRANT, 0);
     grant->generation = g_scene_generation;
     grant->damage = (NovaWmTargetDamage){part.x, part.y, part.w, part.h};
@@ -1750,6 +1757,20 @@ static bool scene_frame_matches(const NovaWmSceneGrant *grant, const NovaWmScene
            r->header.sequence > g_scene_sequence;
 }
 
+static bool scene_native_matches(const NovaWmSceneGrant *grant, WND *explorer, WND *settings,
+                                 WND *photos, WND *welcome, WND *store)
+{
+    if (!explorer && !settings && !photos && !welcome && !store) return true;
+    bkl_acquire();
+    bool match = (!explorer || scene_explorer_matches(grant, explorer)) &&
+                 (!settings || scene_settings_matches(grant, settings)) &&
+                 (!photos || scene_photos_matches(grant, photos)) &&
+                 (!welcome || scene_welcome_matches(grant, welcome)) &&
+                 (!store || scene_store_matches(grant, store));
+    bkl_release();
+    return match;
+}
+
 static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UINT64 reply)
 {
     NovaWmSceneGrant grant, live;
@@ -1772,32 +1793,59 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
     if (!wm_is_owner(p) || !g_registered || r->header.epoch != g_epoch)
         status = ST_ACCESS_DENIED;
     else if (!scene_query(&live) && live.flags == grant.flags &&
+#ifdef NOVA_WM_GL_SCENE_DIAG
+             UmScanoutGlSceneCanStage() &&
+#endif
              scene_frame_matches(&live, r) && scene_overlays_match(&live, r->flags)) {
         WND *explorer, *settings, *photos, *welcome, *store;
         scene_native_windows(&explorer, &settings, &photos, &welcome, &store);
         bool backdrop = (live.flags & NOVA_WM_SCENE_BACKDROP_REPLAY) &&
                         (!g_scene_active || live.background != g_scene_background ||
                          live.flags != g_scene_background_flags);
-        bool files = explorer || photos || store || backdrop ||
-                     (settings && g_scene_settings.operation == NOVA_WM_SCENE_SETTINGS_STORAGE);
-        if (files) FsLock();
-        bool native_matches = true;
-        if (explorer || settings || photos || welcome || store) {
-            bkl_acquire();
-            native_matches = (!explorer || scene_explorer_matches(&live, explorer)) &&
-                             (!settings || scene_settings_matches(&live, settings)) &&
-                             (!photos || scene_photos_matches(&live, photos)) &&
-                             (!welcome || scene_welcome_matches(&live, welcome)) &&
-                             (!store || scene_store_matches(&live, store));
-            bkl_release();
-        }
+        bool fs_locked = explorer || photos || store || backdrop ||
+                         (settings && g_scene_settings.operation == NOVA_WM_SCENE_SETTINGS_STORAGE);
+        if (fs_locked) FsLock();
         WmScenePresentation presented = WM_SCENE_RETRY;
+        bool native_matches = scene_native_matches(&live, explorer, settings, photos, welcome, store);
         if (backdrop && !scene_backdrop_matches(&live)) {
             status = ST_REVISION_MISMATCH;
         } else if (native_matches && UmWmTargetApply(&frame)) {
             presented = WmPresentScene(grant.scene, scene_is_partial(&live), r->flags,
                                        ram_output ? &output : NULL);
         }
+#ifdef NOVA_WM_GL_SCENE_DIAG
+        if (presented == WM_SCENE_STAGED) {
+            UINT64 job = UmScanoutGlSceneSeal();
+            if (fs_locked) FsUnlock();
+            fs_locked = false;
+            DesktopUnlockAlone();
+            if (job) UmScanoutGlSceneWait(job);
+            DesktopLockAlone();
+            presented = WM_SCENE_DISPLAY_FAILED;
+            if (UmScanoutGlSceneFinish(job)) {
+                presented = WM_SCENE_RETRY;
+                if (!wm_is_owner(p) || !g_registered || r->header.epoch != g_epoch) {
+                    status = ST_ACCESS_DENIED;
+                } else {
+                    NovaWmSceneGrant verified;
+                    if (!scene_query(&verified) && verified.flags == live.flags &&
+                        !memcmp(&verified.mode, &live.mode, sizeof(live.mode)) &&
+                        scene_frame_matches(&verified, r) && scene_overlays_match(&verified, r->flags)) {
+                        scene_native_windows(&explorer, &settings, &photos, &welcome, &store);
+                        fs_locked = explorer || photos || store || backdrop ||
+                                    (settings && g_scene_settings.operation == NOVA_WM_SCENE_SETTINGS_STORAGE);
+                        if (fs_locked) FsLock();
+                        if (scene_native_matches(&verified, explorer, settings, photos, welcome, store) &&
+                            (!backdrop || scene_backdrop_matches(&verified))) {
+                            WmSceneCommit(grant.scene);
+                            presented = WM_SCENE_PRESENTED;
+                        }
+                    }
+                }
+                if (presented != WM_SCENE_PRESENTED) WmInvalidateBackground();
+            }
+        }
+#endif
         if (presented == WM_SCENE_DISPLAY_FAILED) {
             UmWmDisplayReset();
             WmInvalidateBackground();
@@ -1840,7 +1888,7 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
             status = copy_reply(reply, NOVA_WM_EVENT_SCENE_ACK, g_scene_sequence)
                    ? 0 : UM_STATUS_ACCESS_VIOLATION;
         }
-        if (files) FsUnlock();
+        if (fs_locked) FsUnlock();
     }
     DesktopUnlockAlone();
     UmWmTargetDiscard(&frame);

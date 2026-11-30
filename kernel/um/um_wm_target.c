@@ -69,8 +69,13 @@ static bool matches_head(GdiRect logical, int scale, DisplayMode native)
 bool UmWmTargetSnapshotEligible(NovaWmTargetMode *mode)
 {
     int heads = DisplayHeadCount();
+#ifdef NOVA_WM_GL_SCENE_DIAG
+    if (heads != 1) return false;
+#endif
     if (heads == 1) {
+#ifndef NOVA_WM_GL_SCENE_DIAG
         if (DisplayCanTestWmGrant()) return UmWmTargetSnapshot(mode);
+#endif
 #ifdef NOVA_WM_SCENE_TEST
         VgpuSceneOutput output;
         NovaWmTargetMode target;

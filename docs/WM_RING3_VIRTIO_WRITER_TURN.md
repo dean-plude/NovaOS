@@ -158,6 +158,29 @@ Pass `kernel-repaint` after `writer` to make F8 stop the writer without
 an application invalidation. This checks that the kernel's private
 request reaches user32 and schedules the full repaint.
 
+## VirGL handoff to the Ring 3 scene
+
+`-DNOVA_WM_GL_SCENE_DIAG=ON` is a separate experimental profile. It
+starts the protected Ring 3 peer and uses the same VirGL warmup, direct
+frame and fresh client bitmap proof. It enables full software scene
+frames only after `[WM GL SCENE] qualified software upload` for the
+captured allocation, binding, queue epoch and signed-in session.
+
+The software writer retains the output and excludes direct writes. The
+broker stages the frame and the kernel cursor, then releases the display
+and filesystem locks while the arbiter verifies transfer and flush.
+The broker revalidates the frame and peer before acknowledging the
+scene. Check `[WM GL SCENE] first exact scene upload verified`, then
+`[WM SCENE] Ring 3 presenter PID` and the peer's composed frame trace.
+Capture the primary SPICE viewport to check the scene pixels after these
+events. The diagnostic qualifies one active output and full frames.
+
+Press Win+L after the claim. The profile revokes the scene receipt and
+retires submitted transfers before the protected desktop takes over.
+Check `[WM GL SCENE] revoked binding`, the scene release and the
+protected pixels in SPICE. A modeset, power transition, protected
+screen or broker reset ends the handoff for that boot.
+
 ## Before activation
 
 - Prepare a live producer context before arming and recover its context

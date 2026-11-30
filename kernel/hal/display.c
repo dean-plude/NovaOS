@@ -802,7 +802,9 @@ bool DisplayDiagnosticGlPrimary(VgpuScreen *screen)
 #ifdef NOVA_WM_SCENE_TEST
 bool DisplaySceneRamPrimary(VgpuSceneOutput *output)
 {
-#ifdef NOVA_WM_SCANOUT_DIAG
+#ifdef NOVA_WM_GL_SCENE_DIAG
+    return UmScanoutGlSceneOutput(output);
+#elif defined(NOVA_WM_SCANOUT_DIAG)
     /* The asynchronous diagnostic owns this opt-in configuration. */
     (void)output;
     return false;
@@ -815,7 +817,17 @@ bool DisplaySceneRamPrimary(VgpuSceneOutput *output)
 
 bool DisplaySceneRamDamage(const VgpuSceneOutput *output, int x, int y, int w, int h)
 {
+#ifdef NOVA_WM_GL_SCENE_DIAG
+    VgpuSceneOutput current;
+    if (!UmScanoutGlSceneOutput(&current) || current.epoch != output->epoch ||
+        !um_scanout_same_output(current.screen.ram, output->screen.ram) ||
+        x || y || w != current.screen.stride || h != current.screen.lines)
+        return false;
+    UmScanoutCpuDamage(0, x, y, w, h);
+    return true;
+#else
     return VgpuSceneUpload(output, x, y, w, h);
+#endif
 }
 #endif
 

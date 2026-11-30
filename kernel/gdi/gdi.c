@@ -351,6 +351,10 @@ bool GdiPresentScene(const VgpuSceneOutput *expected)
         return false;
 
     GdiRect frame = GdiRasterFrameBounds();
+#ifdef NOVA_WM_GL_SCENE_DIAG
+    if (frame.x || frame.y || frame.w != output.screen.stride || frame.h != output.screen.lines)
+        return false;
+#endif
     GdiRect r = copy_monitor(&g_mon[0], target, g.vram, g.vstride,
                             frame.x, frame.y, frame.x + frame.w, frame.y + frame.h);
     return r.w && DisplaySceneRamDamage(&output, r.x, r.y, r.w, r.h);

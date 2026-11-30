@@ -142,7 +142,61 @@ def verify_right_hit(nova, out):
           flush=True)
 
 
-def replay(nova, out, keyboard_snap, pointer_capture, client_hit, right_hit):
+def verify_close_release(nova, out):
+    close = re.compile(r'\[WM CLOSE\] peer applied transaction (\d+) armed (\d+) target (\d+)')
+
+    def request(button, release, accepted):
+        nova.move_to(*button)
+        time.sleep(0.6)
+        mark = len(serial_text(out))
+        nova.hmp('mouse_button 1')
+        try:
+            time.sleep(0.2)
+            if release != button:
+                nova.move_to(*release)
+        finally:
+            nova.hmp('mouse_button 0')
+        event = decision(out, mark, close,
+                         lambda item: item[3] == (item[2] if accepted else '0'))
+        return mark, event
+
+    def app(mark, phrase):
+        return wait_serial(out, mark, phrase, lambda text: f'WM scene fixture {phrase}' in text)
+
+    previous_token = 0
+    targets = set()
+    for receiver, client, button in (
+        ('back', (285, 250), (727, 170)),
+        ('front', (850, 420), (890, 270)),
+    ):
+        nova.click(*client)
+        mark = len(serial_text(out))
+        nova.qmp.key('f12')
+        app(mark, f'{receiver} close armed')
+
+        mark, cancelled = request(button, client, False)
+        nova.qmp.key('f11')
+        log = app(mark, f'{receiver} received F11')
+        assert 'SC_CLOSE' not in log and 'WM_CLOSE' not in log
+
+        mark, vetoed = request(button, button, True)
+        log = app(mark, 'vetoed SC_CLOSE')
+        assert log.count('received exact SC_CLOSE') == 1 and 'received WM_CLOSE' not in log
+
+        mark, closed = request(button, button, True)
+        log = app(mark, 'destroyed after close')
+        messages = re.findall(r'WM scene fixture (received exact SC_CLOSE|received WM_CLOSE|destroyed after close)', log)
+        assert messages == ['received exact SC_CLOSE', 'received WM_CLOSE', 'destroyed after close']
+        assert len({cancelled[2], vetoed[2], closed[2]}) == 1
+        assert previous_token < int(cancelled[1]) < int(vetoed[1]) < int(closed[1])
+        previous_token = int(closed[1])
+        targets.add(closed[2])
+    assert len(targets) == 2
+    print('Caption Close: peer cancellation, application veto and stock close messages on x64 and WoW64',
+          flush=True)
+
+
+def replay(nova, out, keyboard_snap, pointer_capture, client_hit, right_hit, close_release):
     log, ok = nova.run(r'C:\Windows\System32\nova-wm.exe', 35)
     if not ok or 'ordinary launch has no compositor role' not in log:
         raise AssertionError('ordinary caller did not receive the expected role denial')
@@ -164,6 +218,10 @@ def replay(nova, out, keyboard_snap, pointer_capture, client_hit, right_hit):
     if right_hit:
         verify_right_hit(nova, out)
         capture(nova, out, 'after-right-hit', [((590, 410), FRONT)], initial)
+
+    if close_release:
+        verify_close_release(nova, out)
+        return
 
     if keyboard_snap:
         def shortcut(key, action, phase, samples, restored=False):
@@ -254,13 +312,14 @@ def main():
     parser.add_argument('--pointer-capture', action='store_true')
     parser.add_argument('--client-hit', action='store_true')
     parser.add_argument('--right-hit', action='store_true')
+    parser.add_argument('--close-release', action='store_true')
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
     nova = Nova(str(args.image.resolve()), work=str(out), puts=build_fixture(out), vga=VGA,
                 extra_args=RTC, boot_timeout=360)
     try:
-        replay(nova, out, args.keyboard_snap, args.pointer_capture, args.client_hit, args.right_hit)
+        replay(nova, out, args.keyboard_snap, args.pointer_capture, args.client_hit, args.right_hit, args.close_release)
     finally:
         nova.close()
 

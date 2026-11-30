@@ -2872,6 +2872,8 @@ void DesktopRun(void *arg)
                  * The next input fences it before updating buttons or sending release. */
                 bool plain_right = !ev.from_pen && ev.buttons == MOUSE_RIGHT &&
                                    !prev_left && !prev_mid && !prev_side && !ev.dz && !ev.dw;
+                bool plain_release = !ev.from_pen && !ev.buttons &&
+                                     !prev_right && !prev_mid && !prev_side && !ev.dz && !ev.dw;
                 bool delegate_motion = plain_left && prev_left;
                 raw_mouse(&ev);
                 UmSetInputPen(ev.from_pen ? pen_serial : 0);    /* (programs get WM_POINTER* for a pen's) */
@@ -2908,7 +2910,7 @@ void DesktopRun(void *arg)
                     last_px = x; last_py = y;
                     desktop_press(x, y, dbl, plain_left && !dbl);
                 } else if (!left && prev_left) {
-                    WmMouseButton(x, y, WM_MOUSE_UP, false);
+                    WmMouseButton(x, y, WM_MOUSE_UP, plain_release);
                 }
                 if (right && !prev_right && !left && !WmMouseRightPress(x, y, plain_right))
                     desktop_right_press(x, y);

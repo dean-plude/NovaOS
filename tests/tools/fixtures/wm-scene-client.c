@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
-static int front, repainted;
+static int front, repainted, close_test;
 static HWND popup;
 static const RECT repaint_patch = { 220, 130, 252, 154 };
 
@@ -116,7 +116,24 @@ static LRESULT CALLBACK window_message(HWND wnd, UINT message, WPARAM wp, LPARAM
         report(resize ? "WM scene fixture resized" : "WM scene fixture moved");
         return 0;
     }
+    if (message == WM_KEYDOWN && wp == VK_F12) {
+        close_test = 1;
+        report(front ? "WM scene fixture front close armed" : "WM scene fixture back close armed");
+        return 0;
+    }
+    if (close_test && message == WM_SYSCOMMAND && (wp & 0xFFF0) == SC_CLOSE) {
+        report((wp == SC_CLOSE && !lp) ? "WM scene fixture received exact SC_CLOSE" :
+                                        "WM scene fixture received malformed SC_CLOSE");
+        if (close_test == 1) {
+            close_test = 2;
+            report("WM scene fixture vetoed SC_CLOSE");
+            return 0;
+        }
+    }
+    if (close_test && message == WM_CLOSE)
+        report("WM scene fixture received WM_CLOSE");
     if (message == WM_DESTROY) {
+        if (close_test) report("WM scene fixture destroyed after close");
         PostQuitMessage(0);
         return 0;
     }

@@ -77,10 +77,15 @@ int WmFrameHitPart(GdiRect f, UINT32 style, bool fixed_size, bool maximized, int
 
 bool WmDecideClientClick(const NovaWmClickState *s, NovaWmClickDecision *decision)
 {
-    if (!s->count || s->count > NOVA_WM_HIT_MAX_WINDOWS || s->button > NOVA_WM_CLICK_RIGHT)
+    if (!s->count || s->count > NOVA_WM_HIT_MAX_WINDOWS || s->action > NOVA_WM_CLICK_CLOSE_RELEASE)
         return false;
     uint32_t flags = NOVA_WM_HIT_FIXED | NOVA_WM_HIT_MAXIMIZED;
-    if (s->button == NOVA_WM_CLICK_RIGHT) flags |= NOVA_WM_HIT_RIGHT_ENABLED;
+    if (s->action == NOVA_WM_CLICK_RIGHT) flags |= NOVA_WM_HIT_RIGHT_ENABLED;
+    bool close = s->action == NOVA_WM_CLICK_CLOSE_RELEASE;
+    if (close) flags |= NOVA_WM_HIT_CLOSE_ARMED;
+    unsigned armed = 0;
+    uint32_t target = 0;
+    bool hit_window = false;
     for (unsigned i = s->count; i; --i) {
         const NovaWmHitWindow *w = &s->windows[i - 1];
         NovaWmGeometryRect f = w->frame;
@@ -90,19 +95,31 @@ bool WmDecideClientClick(const NovaWmClickState *s, NovaWmClickDecision *decisio
             f.x < -limit || f.x > limit || f.y < -limit || f.y > limit ||
             f.w <= 0 || f.w > limit || f.h <= 0 || f.h > limit)
             return false;
+        if (close && (w->flags & NOVA_WM_HIT_CLOSE_ARMED)) {
+            if (!(w->style & WS_TITLEBAR) || !(w->style & WS_CLOSEBTN)) return false;
+            armed++;
+        }
+        if (hit_window) continue;
         int edges;
         int hit = WmFrameHitPart(RECT(f.x, f.y, f.w, f.h), w->style,
                                  w->flags & NOVA_WM_HIT_FIXED, w->flags & NOVA_WM_HIT_MAXIMIZED,
                                  s->x, s->y, &edges);
+        if (close) {
+            hit_window = hit != HT_NONE;
+            if (hit == HT_CLOSE && (w->flags & NOVA_WM_HIT_CLOSE_ARMED)) target = w->id;
+            continue;
+        }
         if (hit == HT_CLIENT) {
-            if (s->button == NOVA_WM_CLICK_RIGHT && !(w->flags & NOVA_WM_HIT_RIGHT_ENABLED))
+            if (s->action == NOVA_WM_CLICK_RIGHT && !(w->flags & NOVA_WM_HIT_RIGHT_ENABLED))
                 return false;
-            *decision = (NovaWmClickDecision){ .target = w->id, .button = s->button };
+            *decision = (NovaWmClickDecision){ .target = w->id, .action = s->action };
             return true;
         }
         if (hit != HT_NONE) return false;
     }
-    return false;
+    if (!close || armed != 1) return false;
+    *decision = (NovaWmClickDecision){ .target = target, .action = s->action };
+    return true;
 }
 
 static void draw_button(const WmFrame *w, int part, GdiColor title_bg, GdiColor fg)

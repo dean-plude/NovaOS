@@ -1,4 +1,4 @@
-/* Private button press hit-test transaction for ordinary client windows. */
+/* Private button hit-test transaction for ordinary client windows. */
 #pragma once
 
 #include <stdbool.h>
@@ -7,8 +7,11 @@
 enum { NOVA_WM_CLICK_GET = 64, NOVA_WM_CLICK_APPLY = 65 };
 enum { NOVA_WM_EVENT_CLICK_PENDING = 23, NOVA_WM_EVENT_CLICK_INTENT = 24 };
 /* A left press retains the zero word used by existing peers. */
-enum { NOVA_WM_CLICK_LEFT, NOVA_WM_CLICK_RIGHT };
-enum { NOVA_WM_HIT_FIXED = 1u, NOVA_WM_HIT_MAXIMIZED = 2u, NOVA_WM_HIT_RIGHT_ENABLED = 4u };
+enum { NOVA_WM_CLICK_LEFT, NOVA_WM_CLICK_RIGHT, NOVA_WM_CLICK_CLOSE_RELEASE };
+enum {
+    NOVA_WM_HIT_FIXED = 1u, NOVA_WM_HIT_MAXIMIZED = 2u,
+    NOVA_WM_HIT_RIGHT_ENABLED = 4u, NOVA_WM_HIT_CLOSE_ARMED = 8u,
+};
 
 #define NOVA_WM_HIT_MAX_WINDOWS 64
 
@@ -19,12 +22,12 @@ typedef struct {
 
 typedef struct NovaWmClickState {
     int32_t x, y;
-    uint32_t count, button;
+    uint32_t count, action;
     NovaWmHitWindow windows[NOVA_WM_HIT_MAX_WINDOWS]; /* ascending paint order */
 } NovaWmClickState;
 
 typedef struct NovaWmClickDecision {
-    uint32_t target, button;
+    uint32_t target, action; /* close release may resolve to zero (cancel) */
 } NovaWmClickDecision;
 
 typedef struct {

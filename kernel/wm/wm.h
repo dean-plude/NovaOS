@@ -290,7 +290,7 @@ GdiRect WmWorkAreaFor(GdiRect r);
 
 /* Mouse press/release/double-click at screen (x, y).  Returns true if a
  * window took it (the desktop should then ignore it). */
-bool WmMouseButton(int x, int y, WmMouseMsg msg, bool delegate_press);
+bool WmMouseButton(int x, int y, WmMouseMsg msg, bool delegate);
 /* Mouse moved to (x, y): drags, hover highlights, captured client moves. */
 void WmMouseMove(int x, int y);
 /* Ordinary hardware movement. Only a pure left-button motion record can

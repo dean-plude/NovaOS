@@ -103,10 +103,37 @@ static void test_top_level_1x(void)
     assert(r.nreads == 2 && nblits == 2);
 }
 
+static void test_fully_clipped_bitmap(void)
+{
+    WmClientSurface surface = {
+        .destination = RECT(-48, 24, 580, 80), .client_w = 1920, .client_h = 1100,
+        .src_x = 1340, .bitmap_w = 2560, .bitmap_h = 1600, .stride = 2560, .scale = 2,
+    };
+    UINT32 rows[8];
+    Reader r = { .fail = UINT64_MAX };
+    clip = surface.destination;
+    nblits = 0;
+
+    GdiRect extent = WmClientSurfaceExtent(&surface);
+    assert(extent.x == -48 && extent.y == 24 && extent.w == 0 && extent.h == 0);
+    assert(WmPaintClientSurface(&surface, rows, ARRAY_LEN(rows), read_pixels, &r) == 0);
+
+    surface.src_x = 1279;
+    surface.src_y = 799;
+    extent = WmClientSurfaceExtent(&surface);
+    assert(extent.w == 1 && extent.h == 1);
+    surface.src_y++;
+    extent = WmClientSurfaceExtent(&surface);
+    assert(extent.w == 0 && extent.h == 0);
+    assert(WmPaintClientSurface(&surface, rows, ARRAY_LEN(rows), read_pixels, &r) == 0);
+    assert(r.nreads == 0 && nblits == 0);
+}
+
 int main(void)
 {
     test_embedded_2x(false);
     test_embedded_2x(true);
     test_top_level_1x();
+    test_fully_clipped_bitmap();
     return 0;
 }

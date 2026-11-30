@@ -12,7 +12,7 @@ typedef struct NovaWmSurfaceDesc {
     uint64_t generation;                 /* lifetime of the GUI bitmap and its scale */
     uint32_t id, format;
     int32_t  x, y;                       /* destination in desktop logical pixels */
-    uint32_t width, height;               /* exposed size in logical pixels */
+    uint32_t width, height;               /* logical pixels, both zero for a frame with no client pixels */
     uint32_t scale;                      /* bitmap pixels per logical pixel */
     uint32_t stride_bytes;               /* producer bitmap pitch */
     uint32_t source_x, source_y;          /* origin in producer bitmap pixels */

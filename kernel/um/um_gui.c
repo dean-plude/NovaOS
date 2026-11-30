@@ -440,17 +440,22 @@ static bool gui_read_client_pixels(void *context, UINT64 offset, UINT32 *dst, si
     return um_read(g->proc, g->bitmap + offset * sizeof(*dst), dst, (UINT64)count * sizeof(*dst));
 }
 
-static void gui_paint(WND *w)
+static WmClientSurface gui_client_surface(const WND *w, const GuiWin *g)
 {
-    GuiWin *g = w->user;
-    if (!g || !g->proc || g->proc->exited) return;
-    WmClientSurface surface = {
+    return (WmClientSurface){
         .destination = WmClientRect(w),
         .client_w = g->cw, .client_h = g->ch,
         .src_x = g->host ? g->src_x : 0, .src_y = g->host ? g->src_y : 0,
         .bitmap_w = g->pmaxw, .bitmap_h = g->pmaxh,
         .stride = g->stride, .scale = g->scale > 1 ? g->scale : 1,
     };
+}
+
+static void gui_paint(WND *w)
+{
+    GuiWin *g = w->user;
+    if (!g || !g->proc || g->proc->exited) return;
+    WmClientSurface surface = gui_client_surface(w, g);
     static UINT32 row[GUI_MAX_W * GDI_MAX_SCALE];    /* desktop thread only */
     UINT64 painted = WmPaintClientSurface(&surface, row, ARRAY_LEN(row), gui_read_client_pixels, g);
     if (painted) DisplayStatAdd(DISPLAY_STAT_PAINTED, painted);
@@ -494,21 +499,20 @@ static bool gui_surface_desc(const WND *w, const GuiWin *g, UINT32 session,
         g->pmaxh <= 0 || g->pmaxh > GUI_MAX_H || g->stride < g->pmaxw || g->stride > GUI_MAX_W)
         return false;
 
-    GdiRect cr = WmClientRect(w);
-    int sx = g->host ? g->src_x : 0, sy = g->host ? g->src_y : 0;
-    int cw = g->cw, ch = g->ch;
-    if (sx < 0 || sy < 0 || sx >= cw || sy >= ch ||
-        sx >= g->pmaxw / k || sy >= g->pmaxh / k)
+    WmClientSurface surface = gui_client_surface(w, g);
+    if (surface.src_x < 0 || surface.src_y < 0 || surface.client_w <= 0 || surface.client_h <= 0)
         return false;
-    int width = MIN(cr.w, MIN(cw - sx, g->pmaxw / k - sx));
-    int height = MIN(cr.h, MIN(ch - sy, g->pmaxh / k - sy));
-    if (width <= 0 || height <= 0) return false;
+    GdiRect area = WmClientSurfaceExtent(&surface);
+    if (!area.w && state != GUI_SURFACE_SHOWN) return false;
 
+    /* A shown frame still has system decoration and client background when
+     * embedding or DPI clipping leaves its producer with no pixels to copy. */
     *desc = (NovaWmSurfaceDesc){
         .generation = g->surface_generation, .id = g->id, .format = NOVA_WM_SURFACE_COLORREF,
-        .x = cr.x, .y = cr.y, .width = (UINT32)width, .height = (UINT32)height,
+        .x = area.x, .y = area.y, .width = (UINT32)area.w, .height = (UINT32)area.h,
         .scale = (UINT32)k, .stride_bytes = (UINT32)g->stride * sizeof(UINT32),
-        .source_x = (UINT32)(sx * k), .source_y = (UINT32)(sy * k),
+        .source_x = area.w ? (UINT32)(surface.src_x * k) : 0,
+        .source_y = area.h ? (UINT32)(surface.src_y * k) : 0,
     };
     return true;
 }

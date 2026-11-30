@@ -12,6 +12,9 @@ typedef struct {
     int scale;                   /* bitmap pixels per logical pixel (1 or 2) */
 } WmClientSurface;
 
+/* Logical destination backed by complete source pixels, before the GDI clip. */
+GdiRect WmClientSurfaceExtent(const WmClientSurface *surface);
+
 /* Offsets and counts are in bitmap pixels, packed as COLORREF. */
 typedef bool (*WmReadClientPixels)(void *context, UINT64 offset, UINT32 *dst, size_t count);
 

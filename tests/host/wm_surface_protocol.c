@@ -42,6 +42,11 @@ int main(void)
     changed = desc;
     changed.generation = 0;
     assert(!NovaWmSurfaceSliceFits(&changed, &s, 4));
+    changed = desc;
+    changed.width = changed.height = 0;
+    changed.source_x = changed.source_y = 0;
+    assert(!NovaWmSurfaceSliceFits(&changed, &s, 4));
+    assert(!NovaWmSurfaceSliceFits(&changed, &(NovaWmSurfaceSlice){0}, 0));
 
     changed = desc;
     changed.height = 33;

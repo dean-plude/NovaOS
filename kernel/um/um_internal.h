@@ -592,7 +592,9 @@ void       um_gpu_syscalls_init(void);
 void       um_d3dkmt_syscalls_init(void);
 void       um_d3dkmt_process_gone(UmProcess *p);
 UINT64     um_section_foreign(UmProcess *p, UINT64 pa, UINT64 size, void (*release)(void *), void *ctx);
-/* um_thread.c: pages mapped into a process with no handle (the WDDM kernel's CPU views); the address, or 0 */
+/* um_thread.c: pages mapped into a process with no handle (the WDDM kernel's
+ * CPU views). release(ctx) ownership transfers on entry and is consumed
+ * exactly once: on view teardown after success, or before returning 0. */
 UINT64     um_map_frames_view(UmProcess *p, const PADDR *frames, UINT64 n, UINT32 prot, void (*release)(void *), void *ctx);
 bool       um_unmap_view_at(UmProcess *p, UINT64 va, void *ctx);
 /* um_thread.c: NtDeviceIoControlFile on a section (a shared GPU resource's description) */

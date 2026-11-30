@@ -1553,16 +1553,37 @@ UINT64 um_section_frames(UmProcess *p, const PADDR *frames, UINT64 n, UINT64 siz
     return h;
 }
 
-/* A view of the pages @f (@n of them; copied) mapped straight into
- * process @p, with no handle: the WDDM kernel's CPU mappings (um_d3dkmt.c:
- * Lock2, a monitored fence's value).  release(ctx) when the view goes
- * (um_unmap_view_at, or the process's end).  The view's address, or 0. */
+/* A view of the pages @f (@n of them; copied) mapped straight into process
+ * @p, with no handle: the WDDM kernel's CPU mappings (um_d3dkmt.c: Lock2, a
+ * monitored fence's value). Ownership of the caller's release(ctx) reference
+ * transfers on entry: release is called exactly once, either when the view
+ * goes (um_unmap_view_at or process teardown) or before this function returns
+ * 0. The caller must not release that reference after any failed call. The
+ * view's address, or 0. */
 UINT64 um_map_frames_view(UmProcess *p, const PADDR *frames, UINT64 n, UINT32 prot, void (*release)(void *), void *ctx)
 {
+    UINT64 max_pages = UINT64_MAX / PAGE_SIZE;
+    if (!p || !frames || !n || n > max_pages || n > SIZE_MAX / sizeof(PADDR) ||
+        (prot & ~0xFFu) || ((prot & 0xFFu) != 0x02 && (prot & 0xFFu) != 0x04)) {
+        if (release) release(ctx);
+        return 0;
+    }
+    for (UINT64 i = 0; i < n; ++i) {
+        if (!frames[i] || (frames[i] & (PAGE_SIZE - 1))) {
+            if (release) release(ctx);
+            return 0;
+        }
+    }
+
     UmSection *sec = kzalloc(sizeof(*sec));
     PADDR *f = sec ? kmalloc(sizeof(PADDR) * n) : NULL;
     UmObject *o = f ? ob_new(UO_SECTION) : NULL;
-    if (!o) { kfree(f); kfree(sec); return 0; }
+    if (!o) {
+        kfree(f);
+        kfree(sec);
+        if (release) release(ctx);
+        return 0;
+    }
     memcpy(f, frames, sizeof(PADDR) * n);
     sec->size = n * PAGE_SIZE;
     sec->npages = n;
@@ -1580,7 +1601,7 @@ UINT64 um_map_frames_view(UmProcess *p, const PADDR *frames, UINT64 n, UINT32 pr
     if (reg && !um_map_frames(p, base, f, n, prot)) { um_region_remove(p, reg); reg = NULL; }
     if (reg) reg->section = o;                              /* the view keeps the reference */
     um_unlock_excl(&p->lock);
-    if (!reg) { um_ob_unref(o); return 0; }                 /* (release(ctx) runs: the caller's reference went) */
+    if (!reg) { um_ob_unref(o); return 0; }                 /* section destruction consumes release(ctx) */
     return base;
 }
 

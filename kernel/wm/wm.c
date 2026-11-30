@@ -2120,8 +2120,12 @@ UINT32 WmSceneDamage(bool full, GdiRect *damage)
         int right = part.x + part.w < screen.x + screen.w ? part.x + part.w : screen.x + screen.w;
         int bottom = part.y + part.h < screen.y + screen.h ? part.y + part.h : screen.y + screen.h;
         part = RECT(x, y, right - x, bottom - y);
+        /* Shell damage needs a full Ring 3 scene because its overlays
+         * are captured as complete layouts. Other damage keeps the last
+         * overlay pixels and hit regions. */
         all = part.w <= 0 || part.h <= 0 ||
-              (INT64)part.w * part.h * 2 > (INT64)screen.w * screen.h;
+              (INT64)part.w * part.h * 2 > (INT64)screen.w * screen.h ||
+              DesktopOverlayCovers(part);
     }
     *damage = all ? screen : part;
     return gen;
@@ -2132,15 +2136,17 @@ WmScenePresentation WmPresentScene(UINT32 gen, bool partial, UINT32 replayed,
 {
     if (!UmScanoutBeforeCpu()) return WM_SCENE_RETRY;
     GdiResetClip();
-    if (replayed & NOVA_WM_SCENE_PRESENT_SWITCHER)
-        DesktopOverlayWithReplayedSwitcher();
-    else if (replayed & NOVA_WM_SCENE_PRESENT_CONTEXT_MENU)
-        DesktopOverlayWithReplayedContextMenu();
-    else if (replayed & (NOVA_WM_SCENE_PRESENT_START_SEARCH | NOVA_WM_SCENE_PRESENT_START_HOME))
-        DesktopOverlayWithReplayedStart((replayed & NOVA_WM_SCENE_PRESENT_DOCK) != 0);
-    else if (replayed & NOVA_WM_SCENE_PRESENT_DOCK) DesktopOverlayWithReplayedDock();
-    else if (replayed & NOVA_WM_SCENE_PRESENT_TRAY) DesktopOverlayWithReplayedTray();
-    else if (g_overlay) g_overlay();
+    if (!partial) {
+        if (replayed & NOVA_WM_SCENE_PRESENT_SWITCHER)
+            DesktopOverlayWithReplayedSwitcher();
+        else if (replayed & NOVA_WM_SCENE_PRESENT_CONTEXT_MENU)
+            DesktopOverlayWithReplayedContextMenu();
+        else if (replayed & (NOVA_WM_SCENE_PRESENT_START_SEARCH | NOVA_WM_SCENE_PRESENT_START_HOME))
+            DesktopOverlayWithReplayedStart((replayed & NOVA_WM_SCENE_PRESENT_DOCK) != 0);
+        else if (replayed & NOVA_WM_SCENE_PRESENT_DOCK) DesktopOverlayWithReplayedDock();
+        else if (replayed & NOVA_WM_SCENE_PRESENT_TRAY) DesktopOverlayWithReplayedTray();
+        else if (g_overlay) g_overlay();
+    }
     if (partial && GdiBoundsSpoiled()) {
         /* The next request must cover the backdrop outside this damage. */
         mark_dirty();

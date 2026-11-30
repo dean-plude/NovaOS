@@ -3,7 +3,6 @@
 #include "../apps/glyph_view.h"
 #include "shell_style.h"
 
-#define DOCK_ICON   28                   /* app tiles; line glyphs are 22 */
 #define DOCK_GLYPH  22
 #define DOCK_PANEL_SHADOW 14
 #define DOCK_TOOLTIP_SHADOW 8
@@ -24,7 +23,7 @@ void DockPaintItem(GdiRect panel, const DockItemVisual *item, GdiColor accent,
     }
     if (item->lit) GdiRoundAlpha(r, 8, GDI_WHITE, HOVER_ALPHA + 8);
 
-    int size = DOCK_ICON, offset = (r.w - DOCK_ICON) / 2;
+    int size = NOVA_WM_DOCK_ICON_SIDE, offset = (r.w - NOVA_WM_DOCK_ICON_SIDE) / 2;
     GdiColor color = GDI_TRANSPARENT;    /* application icons use their own colors */
     if (item->kind == DK_START) {
         size = DOCK_GLYPH;

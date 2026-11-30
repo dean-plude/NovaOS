@@ -20,7 +20,7 @@
 
 #include "../include/types.h"
 #include "../gdi/gdi.h"
-#include "../../include/nova_wm_tray.h"
+#include "../../include/nova_wm_dock.h"
 #include "../../include/nova_wm_switcher.h"
 
 /* Initialize the shell and register its layers with the window manager.
@@ -90,6 +90,15 @@ bool DesktopDescribeTrayPaint(NovaWmTrayPaint *out);
 /* The ordinary overlay, with tray hit regions registered in legacy order.
  * Only for a validated frame that already painted the same tray snapshot. */
 void DesktopOverlayWithReplayedTray(void);
+
+/* Read the ordinary dock without mutating hit or layout state, with the
+ * desktop lock and primary raster scale. False leaves the output untouched. */
+bool DesktopDescribeDockPaint(NovaWmDockPaint *out);
+/* The caller validates the same scene lease and provides a square buffer
+ * of (NOVA_WM_DOCK_ICON_SIDE * scale) device pixels. */
+bool DesktopCopyDockIcon(unsigned index, int scale, UINT32 *pixels);
+/* Invoke for a validated frame after the whole dock and tray were replayed. */
+void DesktopOverlayWithReplayedDock(void);
 
 /* Capture the visible ordinary Alt+Tab overlay under the desktop lock and
  * the primary target's logical DPI. Replay after the other shell overlays.

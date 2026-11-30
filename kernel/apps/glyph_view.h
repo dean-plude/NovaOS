@@ -1,7 +1,9 @@
 /* Shared vector geometry for native icons and the ordinary shell. */
 #pragma once
 
+#ifndef NOVA_GLYPH_WIN32
 #include "../gdi/gdi.h"
+#endif
 
 /* Point at (x + s*px/100, y + s*py/100) in 1/16 logical px */
 static inline GdiPoint pt(int x, int y, int s, int px, int py)
@@ -84,9 +86,11 @@ static inline void GlyphDrawWindow(int x, int y, int size, GdiColor color)
     GdiLine((GdiPoint){ left, bar }, (GdiPoint){ right, bar }, stroke, color);
 }
 
+#ifndef NOVA_GLYPH_WIN32
 static inline void GlyphDrawProgramTile(int x, int y, int size, GdiColor tint)
 {
     GdiColor top = GdiLerp(tint, GDI_WHITE, 50);
     GdiRoundGradV(RECT(x, y, size, size), size * 22 / 100, top, tint);
     GlyphDrawWindow(x + size / 6, y + size / 6, size - size / 3, GDI_WHITE);
 }
+#endif

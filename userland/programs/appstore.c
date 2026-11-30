@@ -9,6 +9,7 @@
 
 #include "native_window_paint.h"
 #include "store_catalog_win32.h"
+#include "store_command.h"
 #include "../../include/nova_update_device.h"
 #define STORE_RECT NATIVE_RECT
 #include "../../kernel/apps/store_view.h"
@@ -498,6 +499,15 @@ static void enter_updates(HWND w)
     }
 }
 
+static void select_category(HWND w, unsigned next)
+{
+    if (category == CAT_UPDATES && next != CAT_UPDATES && !stage_process) KillTimer(w, UPDATE_TIMER);
+    category = next;
+    scroll = 0;
+    rebuild_rows();
+    if (category == CAT_UPDATES) enter_updates(w);
+}
+
 static void request_system_update(HWND w, unsigned action)
 {
     update_request_failed = false;
@@ -653,11 +663,7 @@ static void click(HWND w, int x, int y)
     } else if (x < STORE_SIDE) {
         for (int i = 0; i < CAT_COUNT; ++i)
             if (hit(StoreCategoryRect(i), x, y)) {
-                if (category == CAT_UPDATES && i != CAT_UPDATES && !stage_process) KillTimer(w, UPDATE_TIMER);
-                category = (unsigned)i;
-                scroll = 0;
-                rebuild_rows();
-                if (category == CAT_UPDATES) enter_updates(w);
+                select_category(w, (unsigned)i);
                 break;
             }
     } else if (category != CAT_UPDATES) {
@@ -715,6 +721,20 @@ static void fonts(HWND w)
 static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
+    case STORE_WM_COMMAND:
+        if (wp == STORE_REFRESH) {
+            refresh_catalog(w);
+            return TRUE;
+        }
+        if (wp == STORE_UPDATES) {
+            select_category(w, CAT_UPDATES);
+            InvalidateRect(w, NULL, FALSE);
+        } else if (wp != STORE_OPEN) {
+            return FALSE;
+        }
+        ShowWindow(w, IsIconic(w) ? SW_RESTORE : SW_SHOW);
+        SetForegroundWindow(w);
+        return TRUE;
     case WM_PAINT:
         paint(w);
         return 0;
@@ -808,6 +828,9 @@ int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "--stage-system-update"))
         return update_control(NOVA_UPDATE_STAGE, NULL) ? 0 : 1;
+    bool updates = argc == 2 && !strcmp(argv[1], "--updates");
+    bool refresh = argc == 2 && !strcmp(argv[1], "--refresh");
+    bool background = refresh || (argc == 2 && !strcmp(argv[1], "--background"));
     load_catalog();
     rebuild_rows();
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -816,7 +839,7 @@ int main(int argc, char **argv)
         .lpfnWndProc = window_proc,
         .hInstance = instance,
         .hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512)),
-        .lpszClassName = L"NovaAppStore",
+        .lpszClassName = STORE_WINDOW_CLASS,
     };
     if (!RegisterClassW(&cls))
         return 1;
@@ -833,7 +856,9 @@ int main(int argc, char **argv)
     fonts(w);
     store_icon = (HICON)LoadImageW(NULL, L"C:\\Windows\\Web\\Icons\\Beam\\app-store.ico", IMAGE_ICON, 0, 0,
                                    LR_LOADFROMFILE);
-    ShowWindow(w, SW_SHOW);
+    if (updates) select_category(w, CAT_UPDATES);
+    ShowWindow(w, background ? SW_SHOWNOACTIVATE : SW_SHOW);
+    if (refresh) refresh_catalog(w);
     UpdateWindow(w);
     MSG msg;
     BOOL result;

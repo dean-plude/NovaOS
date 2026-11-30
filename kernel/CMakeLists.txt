@@ -300,6 +300,7 @@ set(KERNEL_C_SOURCES
     gdi/font_inter.c
     wm/wm.c
     wm/frame.c
+    wm/geometry.c
     wm/client_surface.c
     wm/platform.c
     wm/scene.c

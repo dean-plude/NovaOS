@@ -15,6 +15,7 @@
 #include "../gdi/gdi.h"
 #include "input.h"
 #include "frame.h"
+#include "geometry.h"
 #include "scene.h"
 #include "../../include/nova_wm_scene_frames.h"
 
@@ -193,7 +194,6 @@ bool WmExportSceneFrameIcon(UINT32 session, const NovaWmSurfaceDesc *surface,
 
 /* Tile a window: WM_SNAP_LEFT/RIGHT (half the work area), WM_SNAP_MAX,
  * or WM_SNAP_RESTORE (back to its normal size and place). */
-enum { WM_SNAP_RESTORE, WM_SNAP_LEFT, WM_SNAP_RIGHT, WM_SNAP_MAX };
 void WmSnap(WND *w, int where);
 /* Win+D: minimize every window, or bring back the ones it minimized. */
 void WmShowDesktopToggle(void);

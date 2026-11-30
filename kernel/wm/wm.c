@@ -54,11 +54,8 @@ static WmIconFn   g_icon_fn;
 static WmExportIconFn g_export_icon;
 
 /* Resize edges (HT_RESIZE) */
-enum { EDGE_L = 1, EDGE_R = 2, EDGE_T = 4, EDGE_B = 8 };
 #define EDGE_OUT    4               /* resize band outside the frame */
 #define EDGE_GRAB   6               /* px inside the frame that grab an edge */
-#define MIN_W       360
-#define MIN_H       220
 
 static WND *g_drag;                 /* window being dragged by its title */
 static int  g_drag_dx, g_drag_dy;   /* cursor offset from frame origin */
@@ -430,16 +427,9 @@ static void snap_in(WND *w, int where, GdiRect a)
         return;
     }
     if (!tiled) w->restore = w->frame;
-    if (where == WM_SNAP_MAX) {
-        w->frame = a;
-        w->maximized = true;
-        w->snapped = false;
-    } else {
-        int hw = a.w / 2;
-        w->frame = where == WM_SNAP_LEFT ? RECT(a.x, a.y, hw, a.h) : RECT(a.x + hw, a.y, a.w - hw, a.h);
-        w->snapped = true;
-        w->maximized = false;
-    }
+    w->frame = WmGeometrySnapTarget(a, where);
+    w->maximized = where == WM_SNAP_MAX;
+    w->snapped = !w->maximized;
     mark_dirty();
 }
 
@@ -624,10 +614,10 @@ static WND *hit(int x, int y, int *part)
     if (resizable(best)) {
         GdiRect f = best->frame;
         int e = 0;
-        if (x < f.x + EDGE_GRAB)            e |= EDGE_L;
-        if (x >= f.x + f.w - EDGE_GRAB)     e |= EDGE_R;
-        if (y < f.y + 4)                    e |= EDGE_T;
-        if (y >= f.y + f.h - EDGE_GRAB)     e |= EDGE_B;
+        if (x < f.x + EDGE_GRAB)            e |= WM_EDGE_L;
+        if (x >= f.x + f.w - EDGE_GRAB)     e |= WM_EDGE_R;
+        if (y < f.y + 4)                    e |= WM_EDGE_T;
+        if (y >= f.y + f.h - EDGE_GRAB)     e |= WM_EDGE_B;
         if (e) {
             g_hit_edges = e;
             *part = HT_RESIZE;
@@ -675,21 +665,12 @@ static void to_client(WND *w, WmMouseMsg msg, int x, int y)
     if (!w->presents) dirty_window(w);
 }
 
-/* Keep the title bar in work area @a, enough of it to grab */
-static void clamp_in(WND *w, GdiRect a)
-{
-    GdiRect *f = &w->frame;
-    int keep = 120;                                   /* stays grabbable */
-    if (f->y < a.y) f->y = a.y;
-    if (f->y > a.y + a.h - WM_TITLEBAR_H) f->y = a.y + a.h - WM_TITLEBAR_H;
-    if (f->x + f->w < a.x + keep) f->x = a.x + keep - f->w;
-    if (f->x > a.x + a.w - keep) f->x = a.x + a.w - keep;
-}
-
-/* ... of the monitor the title bar is on */
+/* Clamp to the work area of the monitor the title bar is on. */
 static void clamp_to_work(WND *w)
 {
-    clamp_in(w, WmWorkAreaFor(RECT(w->frame.x, w->frame.y, w->frame.w, WM_TITLEBAR_H)));
+    GdiRect f = w->frame;
+    GdiRect work = WmWorkAreaFor(RECT(f.x, f.y, f.w, WM_TITLEBAR_H));
+    w->frame = WmGeometryClampTitle(f, work);
 }
 
 bool WmMouseButton(int x, int y, WmMouseMsg msg)
@@ -750,11 +731,8 @@ bool WmMouseButton(int x, int y, WmMouseMsg msg)
             break;
         }
         if (w->maximized || w->snapped) {
-            /* Pull the window out of maximize/snap, keeping the cursor at
-             * the same relative spot along the title bar. */
-            int rel = ((x - w->frame.x) * w->restore.w) / (w->frame.w > 0 ? w->frame.w : 1);
             w->maximized = w->snapped = false;
-            w->frame = RECT(x - rel, w->frame.y, w->restore.w, w->restore.h);
+            w->frame = WmGeometryRestoreDrag(w->frame, w->restore, x);
         }
         g_drag    = w;
         g_drag_dx = x - w->frame.x;
@@ -787,41 +765,18 @@ void WmMouseMove(int x, int y)
     if (g_drag) {
         /* The window goes with the pointer onto whichever monitor it is on */
         GdiRect a = work_at(x, y);
-        g_drag->frame.x = x - g_drag_dx;
-        g_drag->frame.y = y - g_drag_dy;
-        clamp_in(g_drag, a);
-        /* Dragging to an edge offers to tile the window there */
-        int zone = 0;
-        if (tileable(g_drag)) {
-            if (y <= a.y + 1)                      zone = WM_SNAP_MAX;
-            else if (x <= a.x + 1)                 zone = WM_SNAP_LEFT;
-            else if (x >= a.x + a.w - 2)           zone = WM_SNAP_RIGHT;
-        }
+        WmDragGeometry drag = WmGeometryDrag(g_drag->frame, a, x, y,
+                                             g_drag_dx, g_drag_dy, tileable(g_drag));
+        g_drag->frame = drag.frame;
         g_snap_work = a;
-        g_snap_zone = zone;
+        g_snap_zone = drag.snap;
         mark_dirty();
         return;
     }
     if (g_resize) {
-        GdiRect f = g_resize_start, wa = WmWorkAreaFor(g_resize_start);
-        int dx = x - g_resize_x, dy = y - g_resize_y;
-        if (g_resize_edges & EDGE_L) {
-            int nw = f.w - dx;
-            if (nw < MIN_W) nw = MIN_W;
-            f.x += f.w - nw;
-            f.w = nw;
-        }
-        if (g_resize_edges & EDGE_R) { f.w += dx; if (f.w < MIN_W) f.w = MIN_W; }
-        if (g_resize_edges & EDGE_T) {
-            int nh = f.h - dy;
-            if (nh < MIN_H) nh = MIN_H;
-            if (f.y + f.h - nh < wa.y) nh = f.y + f.h - wa.y;
-            f.y += f.h - nh;
-            f.h = nh;
-        }
-        if (g_resize_edges & EDGE_B) { f.h += dy; if (f.h < MIN_H) f.h = MIN_H; }
-        if (f.y + f.h > wa.y + wa.h) f.h = wa.y + wa.h - f.y;
-        g_resize->frame = f;
+        GdiRect work = WmWorkAreaFor(g_resize_start);
+        g_resize->frame = WmGeometryResize(g_resize_start, work, g_resize_edges,
+                                           x - g_resize_x, y - g_resize_y);
         mark_dirty();
         return;
     }
@@ -1153,9 +1108,7 @@ static void draw_windows(bool partial)
 
     /* Where a window being dragged to a screen edge would be tiled */
     if (g_drag && g_snap_zone) {
-        GdiRect a = g_snap_work, p = a;
-        if (g_snap_zone == WM_SNAP_LEFT)  p = RECT(a.x, a.y, a.w / 2, a.h);
-        if (g_snap_zone == WM_SNAP_RIGHT) p = RECT(a.x + a.w / 2, a.y, a.w - a.w / 2, a.h);
+        GdiRect p = WmGeometrySnapTarget(g_snap_work, g_snap_zone);
         p = RECT(p.x + 8, p.y + 8, p.w - 16, p.h - 16);
         GdiRoundAlpha(p, 10, GDI_C(0x9A, 0xC8, 0xF0), 70);
         GdiRoundRect(p, 10, GDI_TRANSPARENT, GDI_C(0xC8, 0xE4, 0xFF));
@@ -1231,8 +1184,8 @@ static const GdiCursorShape g_sys_nesw = { .sys = OCR_SIZENESW };
 
 static const GdiCursorShape *resize_shape(int e)
 {
-    bool h = e & (EDGE_L | EDGE_R), v = e & (EDGE_T | EDGE_B);
-    if (h && v) return ((e & EDGE_L) != 0) == ((e & EDGE_T) != 0) ? &g_sys_nwse : &g_sys_nesw;
+    bool h = e & (WM_EDGE_L | WM_EDGE_R), v = e & (WM_EDGE_T | WM_EDGE_B);
+    if (h && v) return ((e & WM_EDGE_L) != 0) == ((e & WM_EDGE_T) != 0) ? &g_sys_nwse : &g_sys_nesw;
     return h ? &g_sys_we : v ? &g_sys_ns : NULL;
 }
 
@@ -1469,7 +1422,7 @@ void WmDisplayChanged(int old_w, int old_h, int old_s)
         }
         if (w->frame.x + w->frame.w > a.x + a.w) w->frame.x = a.x + a.w - w->frame.w;
         if (w->frame.x < a.x) w->frame.x = a.x;
-        if (!w->popup) clamp_in(w, a);
+        if (!w->popup) w->frame = WmGeometryClampTitle(w->frame, a);
         if (memcmp(&w->frame, &before, sizeof(GdiRect))) {
             if (!w->wanted.w) w->wanted = before;
             w->shrunk = w->frame;

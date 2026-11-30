@@ -82,6 +82,7 @@
  */
 #include <windows.h>
 #include <objbase.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -740,12 +741,48 @@ static void logo_file(const WCHAR *root, const WCHAR *rel, WCHAR *out, size_t ca
  * its files for a moment (its image is unmapped after the process is
  * signalled), so the delete is tried again for a few seconds. */
 static void machine_forget(const WCHAR *full);
+
+static bool package_full_name(const WCHAR *full)
+{
+    unsigned separators = 0;
+    for (const WCHAR *p = full; *p; ++p) {
+        if (*p == L'_') { ++separators; continue; }
+        if ((*p >= L'0' && *p <= L'9') || (*p >= L'A' && *p <= L'Z') ||
+            (*p >= L'a' && *p <= L'z') || *p == L'.' || *p == L'-') continue;
+        return false;
+    }
+    return full[0] && full[0] != L'_' && wcslen(full) < 300 && separators == 4;
+}
+
+static bool package_folder(const WCHAR *full, WCHAR path[MAX_PATH])
+{
+    if (!package_full_name(full)) return false;
+    if (FAILED(SHGetFolderPathW(NULL, CSIDL_PROGRAM_FILES_, NULL, 0, path))) wcscpy(path, L"C:\\Programs");
+    size_t length = wcslen(path);
+    size_t capacity = MAX_PATH - length;
+    int written = swprintf(path + length, capacity, L"\\WindowsApps\\%ls", full);
+    return written > 0 && (size_t)written < capacity;
+}
+
+static void delete_package_link(const WCHAR *link)
+{
+    WCHAR folder[MAX_PATH], resolved[MAX_PATH];
+    if (FAILED(SHGetFolderPathW(NULL, 0x02 /* CSIDL_PROGRAMS */, NULL, 0, folder))) return;
+    size_t prefix = wcslen(folder);
+    DWORD length = GetFullPathNameW(link, MAX_PATH, resolved, NULL);
+    if (length <= prefix + 5 || length >= MAX_PATH || _wcsnicmp(folder, resolved, prefix) ||
+        resolved[prefix] != L'\\' || _wcsicmp(resolved + length - 4, L".lnk")) return;
+    DeleteFileW(resolved);
+}
+
 static int remove_package(const WCHAR *full)
 {
-    WCHAR k[600], root[MAX_PATH] = L"", lnk[MAX_PATH], fam[300];
+    WCHAR k[600], root[MAX_PATH] = L"", expected[MAX_PATH], lnk[MAX_PATH], fam[300];
+    if (!package_folder(full, expected)) return 0;
     HKEY h = repo_key(L"Packages\\%ls%ls", full, L"", 0);
     if (h) {
         get_str(h, L"PackageRootFolder", root, MAX_PATH);
+        if (root[0] && _wcsicmp(root, expected)) { RegCloseKey(h); return 0; }
         HKEY apps;
         if (!RegOpenKeyExW(h, L"Applications", 0, KEY_READ, &apps)) {
             WCHAR id[128];
@@ -754,7 +791,7 @@ static int remove_package(const WCHAR *full)
                 HKEY a;
                 if (RegEnumKeyExW(apps, i, id, &n, NULL, NULL, NULL, NULL)) break;
                 if (!RegOpenKeyExW(apps, id, 0, KEY_READ, &a)) {
-                    if (get_str(a, L"StartMenuLink", lnk, MAX_PATH) && lnk[0]) DeleteFileW(lnk);
+                    if (get_str(a, L"StartMenuLink", lnk, MAX_PATH) && lnk[0]) delete_package_link(lnk);
                     RegCloseKey(a);
                 }
             }
@@ -1090,10 +1127,11 @@ static int install_data(const BYTE *data, size_t size, const WCHAR *file, int al
     }
 
     WCHAR root[MAX_PATH], path[MAX_PATH * 2];
-    if (FAILED(SHGetFolderPathW(NULL, CSIDL_PROGRAM_FILES_, NULL, 0, root))) wcscpy(root, L"C:\\Programs");
-    wcscat(root, L"\\WindowsApps");
+    if (!package_folder(pk.full, root)) return !fail("%ls: invalid package folder", pk.full);
+    WCHAR *parent = wcsrchr(root, L'\\');
+    *parent = 0;
     CreateDirectoryW(root, NULL);
-    swprintf(root + wcslen(root), MAX_PATH - wcslen(root), L"\\%ls", pk.full);
+    *parent = L'\\';
     /* (Windows' deployment service writes WindowsApps as the system for
      * any user; NovaOS has none yet, so the installer must be elevated) */
     if (!CreateDirectoryW(root, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)
@@ -1259,6 +1297,7 @@ static int remove_cmd(const WCHAR *what)
     each_package(match_one, &m);
     if (!m.n) return !fail("%ls: no such package is installed", what);
     for (int i = 0; i < m.n; i++) {
+        if (!package_full_name(m.found[i])) return !fail("%ls: invalid installed package identity", m.found[i]);
         WCHAR fam[300], users[4][300];
         const WCHAR *us = wcschr(m.found[i], '_'), *last = wcsrchr(m.found[i], '_');
         swprintf(fam, 300, L"%.*ls%ls", (int)(us - m.found[i]), m.found[i], last);

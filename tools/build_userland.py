@@ -798,10 +798,17 @@ for n in sorted(os.listdir(os.path.join(umdfdir, 'umdftest'))):
 # build_msdos.py), on the 1.44 MB boot disk ntvdm.exe boots
 # (tools/msdos/mkdisk.py), and its licence: C:\Windows\System32\DOS
 msdosdir = os.path.join(out, 'msdos')
-run([sys.executable, os.path.join(os.path.dirname(HERE), 'tools', 'msdos', 'build_msdos.py'), msdosdir])
 msdosimg = os.path.join(out, 'MSDOS.IMG')
-run([sys.executable, os.path.join(os.path.dirname(HERE), 'tools', 'msdos', 'mkdisk.py'), msdosdir, msdosimg,
-     '--novaos'])
+dos_payload = os.environ.get('NOVA_MSDOS_PAYLOAD')
+if dos_payload:
+    import shutil
+    os.makedirs(msdosdir, exist_ok=True)
+    shutil.copyfile(os.path.join(dos_payload, 'MSDOS.IMG'), msdosimg)
+    shutil.copyfile(os.path.join(dos_payload, 'LICENSE.TXT'), os.path.join(msdosdir, 'LICENSE'))
+else:
+    run([sys.executable, os.path.join(os.path.dirname(HERE), 'tools', 'msdos', 'build_msdos.py'), msdosdir])
+    run([sys.executable, os.path.join(os.path.dirname(HERE), 'tools', 'msdos', 'mkdisk.py'), msdosdir, msdosimg,
+         '--novaos'])
 built.append(('\\Windows\\System32\\DOS\\MSDOS.IMG', msdosimg))
 built.append(('\\Windows\\System32\\DOS\\LICENSE.TXT', os.path.join(msdosdir, 'LICENSE')))
 # bootRogue (third_party/bootrogue, BSD 2-clause), a DOS game in 510 bytes

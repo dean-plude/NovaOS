@@ -28,6 +28,11 @@
 #include "../net/net.h"
 #include "../nt/wlan.h"
 #include "../wm/desktop.h"
+#ifdef NOVA_WM_SURFACES_ONLY
+#include "../fs/setup.h"
+#include "../wm/consent.h"
+#include "../wm/logon.h"
+#endif
 #include "../wm/kbdlayout.h"
 #include "../fs/persist.h"
 #include "../fs/recovery.h"
@@ -3120,8 +3125,34 @@ static Settings *settings_window(WND **out)
     return w->user;
 }
 
+#ifdef NOVA_WM_SURFACES_ONLY
+static bool open_settings_pe(int page)
+{
+    static const char *const uri[N_PAGES] = {
+        [SETTINGS_SYSTEM] = "system",
+        [SETTINGS_DISPLAY] = "display",
+        [SETTINGS_PERSONALIZE] = "personalization",
+        [SETTINGS_STORAGE] = "storagesense",
+        [SETTINGS_NETWORK] = "network",
+        [SETTINGS_ABOUT] = "about",
+    };
+    if (page < 0 || page >= N_PAGES || !uri[page] || !um_session_rid() ||
+        SetupIsLive() || RecoverySafeMode() || LogonActive() || ConsentActive()) return false;
+
+    RamNode *image = RamfsResolve(NULL, "\\Windows\\System32\\settings.exe");
+    char command[96];
+    ksnprintf(command, sizeof(command), "settings.exe ms-settings:%s", uri[page]);
+    if (!image || !UmIsGuiProgram(image) || !UmSpawnDetached(image, command, image->parent))
+        kprintf("[SETTINGS] Cannot launch native page %s\n", uri[page]);
+    return true;
+}
+#endif
+
 void SettingsOpenPage(int page)
 {
+#ifdef NOVA_WM_SURFACES_ONLY
+    if (open_settings_pe(page)) return;
+#endif
     WND *w;
     Settings *st = settings_window(&w);
     if (!st) return;

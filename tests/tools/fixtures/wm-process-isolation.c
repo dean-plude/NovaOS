@@ -112,6 +112,8 @@ static int switch_shell(void)
     HANDLE shell = NULL, app = NULL, shell_free_app = NULL;
     int result = 1;
     REQUIRE(explorer && compositor);
+    puts("wm-isolation: hide the transitional Terminal window");
+    Sleep(2500);
     REQUIRE(select_shell("testshell.exe"));
     DWORD replacement = wait_for_shell("testshell.exe", explorer);
     REQUIRE(replacement && find_process("nova-wm.exe") == compositor);

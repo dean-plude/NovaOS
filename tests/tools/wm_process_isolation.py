@@ -57,6 +57,7 @@ def main():
             command += ' --switch-shell'
             expected = 'wm-isolation: PASS shell replacement'
             actions = (
+                ('hide the transitional Terminal window', lambda vm: vm.qmp.key('meta_l', 'd')),
                 ('alternate launcher ready', lambda vm: vm.click(85, 73)),
                 ('alternate client ready', lambda vm: exercise_client(vm, output)),
             )

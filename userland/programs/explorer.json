@@ -1,6 +1,6 @@
 {
   "gui": true,
   "system": true,
-  "libs": ["gdiplus"],
-  "sources": ["userland/programs/explorer/wallpaper.c"]
+  "libs": ["gdiplus", "shell32"],
+  "sources": ["userland/programs/explorer/wallpaper.c", "userland/programs/explorer/dock.c"]
 }

@@ -23,6 +23,7 @@
 #include "../um/um.h"
 #include "desktop.h"
 #include "dock_view.h"
+#include "../../include/nova_shell_dock_geometry.h"
 #include "menu_view.h"
 #include "shell_style.h"
 #include "start_search_view.h"
@@ -1080,10 +1081,8 @@ static const AppId g_dock_apps[] = {
 };
 #define N_DOCK_APPS ((int)(sizeof(g_dock_apps) / sizeof(g_dock_apps[0])))
 #define MAX_TASKS   8
-#define DOCK_ITEM   40                   /* hit target */
-#define DOCK_PAD    10
-#define DOCK_H      56
-#define TRAY_W      176
+#define DOCK_H      NOVA_DOCK_HEIGHT
+#define TRAY_W      NOVA_DOCK_TRAY_WIDTH
 
 #define DOCK_FIXED_COUNT (2 + N_DOCK_APPS)
 _Static_assert(DOCK_FIXED_COUNT + MAX_TASKS == NOVA_WM_DOCK_MAX_ITEMS, "Dock snapshot capacity");
@@ -1106,16 +1105,6 @@ static TrayLayout tray_layout(int sw, int sh)
     GdiRect net = RECT(panel.x + 6, y + 8, 40, DOCK_H - 16);
     int clock_x = net.x + net.w + 4;
     return (TrayLayout){ panel, net, RECT(clock_x, y + 6, panel.x + panel.w - 6 - clock_x, DOCK_H - 12) };
-}
-
-static GdiRect dock_panel(int sw, TrayLayout tray, int count, bool has_tasks)
-{
-    int sep = has_tasks ? 13 : 0;
-    int dw = 2 * DOCK_PAD + count * DOCK_ITEM + (count - 1) * DOCK_GAP + sep;
-    int dx = (sw - dw) / 2;
-    if (dx + dw > tray.panel.x - 12) dx = tray.panel.x - 12 - dw;   /* narrow screens */
-    if (dx < 12) dx = 12;
-    return RECT(dx, tray.panel.y, dw, DOCK_H);
 }
 
 static int dock_task_ids(int ids[WM_MAX_WINDOWS])
@@ -1163,11 +1152,11 @@ static void build_dock_layout(DesktopDockLayout *layout, int sw, int sh)
     /* The dock is centred. The tray is its own glass block at the right edge. */
     layout->tray = tray_layout(sw, sh);
     bool has_tasks = layout->count > DOCK_FIXED_COUNT;
-    int sep = has_tasks ? 13 : 0;
-    layout->panel = dock_panel(sw, layout->tray, layout->count, has_tasks);
+    NovaWmTrayRect panel = NovaDockPanel(sw, sh, layout->count, has_tasks);
+    layout->panel = RECT(panel.x, panel.y, panel.w, panel.h);
     for (int i = 0; i < layout->count; i++) {
-        int x = layout->panel.x + DOCK_PAD + i * (DOCK_ITEM + DOCK_GAP) + (i >= DOCK_FIXED_COUNT ? sep : 0);
-        layout->items[i].r = RECT(x, layout->panel.y + (DOCK_H - DOCK_ITEM) / 2 - 2, DOCK_ITEM, DOCK_ITEM);
+        NovaWmTrayRect item = NovaDockItem(panel, i, DOCK_FIXED_COUNT);
+        layout->items[i].r = RECT(item.x, item.y, item.w, item.h);
     }
 }
 

@@ -26,7 +26,7 @@ observations, not runtime measurements.
 | M9.0 Instrumentation | Added aggregate surface-copy calls, bytes, scratch allocations, successful deliveries, and failures to `DisplayStatAdd()`. New `NtNovaGpuCtl(17)` reads the extended array with an exact length; opcode 14 retains its original eight-counter ABI. | Partial: counters are source-level only. NO-GO until reproducible median/p95/p99, memory, and damage-to-present latency are collected. |
 | M9.1 Theme quick wins | Reuse the pre-existing single-entry HTHEME cache keyed by theme generation and DPI; retain monotonically growing DIB dimensions and now validate the actual combined allocation against the existing 16 Mi-pixel cap. | Partial: source-level fix only; no runtime warm-up or visual-parity verification yet. |
 | M9.2 Copy scratch | One bounded scratch buffer is lazily allocated and reused for serialized surface-copy requests. | Partial: code review only; the buffer is kernel-lifetime because compositor teardown is outside the desktop lock. |
-| M9.3 Shared surfaces | Fixed the `um_map_frames_view()` callback contract: the transferred reference is consumed exactly once on success, teardown, or any failure. | NO-GO: current GUI bitmap pages are private lazy-committed pages. Safe mapping still needs kernel-owned backing, a broker lease, and RO protection enforced by every write path. |
+| M9.3 Shared surfaces | Fixed `um_map_frames_view()` callback ownership and added permission ceilings to RO frame views: `NtProtectVirtualMemory` cannot add write access, and `um_write()` rejects kernel-mediated writes to them. | NO-GO: current GUI bitmap pages are private lazy-committed pages. Kernel-owned backing and broker leases remain unimplemented; runtime security coverage is still required. |
 | M9.4–M9.5 | Not implemented. | NO-GO pending M9.0 and safe shared input/output buffer contracts. |
 | M9.6 Event scheduling | Added a coalesced `SCENE_DIRTY` wake on scene invalidation, reports each dirty generation once, and changed the compositor wait from 20 ms to the one-second protocol maximum. | Partial: the one-second timeout remains to detect theme changes because theme publication has no explicit compositor notification; no QEMU idle/wakeup or stress verification yet. |
 | M9.7–M9.11 | Not implemented. | NO-GO pending measured M9.0 results and correct scene/output contracts. |
@@ -42,12 +42,10 @@ observations, not runtime measurements.
 - `um_map_frames_view()` now consumes its release callback context exactly
   once on every return path, including validation and allocation failures.
   The D3DKMT callers were audited for this ownership transfer.
-- `NtProtectVirtualMemory` currently lacks an immutable per-region permission
-  check for such a mapping; a read-only surface contract must enforce that.
-- The kernel `um_write()` path used by `NtWriteVirtualMemory` copies into user
-  pages without checking `PTE_WRITE` for ordinary pages. The surface mapping
-  must not be called read-only until this write path also respects the section
-  permission (including writes targeting the current process).
+- RO `um_map_frames_view()` mappings now carry an immutable permission ceiling.
+  `NtProtectVirtualMemory` rejects writable and write-copy protections, and
+  the kernel `um_write()` path used by `NtWriteVirtualMemory` rejects writes
+  into those views, including writes targeting the current process.
 - The renderer's existing copy path preserves tight stride and the special
   1× source on a 2× raster with negative virtual origins. Any replacement must
   preserve both behaviors and legacy publication semantics.
@@ -57,15 +55,17 @@ private pages. The legacy copy backend remains the fallback.
 
 ## Validation and limitations
 
-Host validation: 27 `test_wm_*.py` tests passed; `test_gdi_raster.py` passed;
+Host validation: 27 `test_wm_*.py` tests passed; `test_gdi_raster.py`,
+`test_wm_surface_protocol.py`, and `test_wm_client_surface.py` passed;
 the four `test_msstyles.py` tests passed, with the fixture-dependent test skipped because
 `NOVA_MSSTYLES_FIXTURE` was not set. A build was attempted with the existing
 `build/m8/image` configuration and failed in the pre-existing uncommitted
 `tools/kmdf/inc/telemetry/MicrosoftTelemetry.h` self-include (recursive
 `weakreference.h` inclusion); it did not reach a meaningful full-image
-validation. The M9.0 and callback ownership translation units passed direct
-syntax-only compilation with the configured Nova ELF compiler; `git diff
---check` passed. No QEMU boot,
+validation. The M9.0 and callback ownership units, plus the RO view enforcement
+changes in `um.c`, `um_thread.c`, and `um_syscall.c`, passed direct syntax-only
+compilation with the configured Nova ELF compiler; `git diff --check` passed.
+No QEMU boot,
 pixel-reference comparison, x86/x64 runtime
 matrix, fault injection, or performance sampling has been completed for this
 branch. Those results remain open. The first implementation blocks are deliberately narrow;

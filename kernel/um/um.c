@@ -820,6 +820,9 @@ static bool copy_pages(UmProcess *p, UINT64 va, void *buf, UINT64 n, bool to_use
 {
     UINT8 *b = buf;
     while (n) {
+        /* Kernel-mediated writes must not bypass an immutable mapped-view
+         * permission just because they use the physical map. */
+        if (to_user && !um_section_view_write_allowed(um_region_find(p, va))) return false;
         pte_t *e = walk(p->pml4, va, false);
         UINT64 off = va & 0xFFF, chunk = PAGE_SIZE - off;
         if (chunk > n) chunk = n;

@@ -1467,11 +1467,37 @@ typedef struct {
     PADDR *frames;
     RamNode *file;                  /* file-backed: written back on unmap, flush and destruction */
     bool writable;
+    bool view_readonly;             /* um_map_frames_view: immutable permission ceiling */
     void (*release)(void *);        /* foreign frames (device memory): not ours to free; */
     void *release_ctx;              /* release(release_ctx) when the section goes */
     UINT8 *meta;                    /* a shared GPU resource's description (um_section_ioctl), or NULL */
     UINT32 meta_n;
 } UmSection;
+
+static bool section_view_readonly(const UmRegion *r)
+{
+    if (!r || !r->section || r->section->type != UO_SECTION || !r->section->ptr) return false;
+    return ((const UmSection *)r->section->ptr)->view_readonly;
+}
+
+bool um_section_view_write_allowed(const UmRegion *r)
+{
+    return !section_view_readonly(r);
+}
+
+bool um_section_view_protect_allowed(const UmRegion *r, UINT32 protect)
+{
+    if (!section_view_readonly(r)) return true;
+    switch (protect & 0xFF) {
+    case 0x04: /* PAGE_READWRITE */
+    case 0x08: /* PAGE_WRITECOPY */
+    case 0x40: /* PAGE_EXECUTE_READWRITE */
+    case 0x80: /* PAGE_EXECUTE_WRITECOPY */
+        return false;
+    default:
+        return true;
+    }
+}
 
 /* File-backed sections hold a copy of the file: it is filled at creation
  * and written back (whole) while the file is still there. Programs that
@@ -1589,6 +1615,7 @@ UINT64 um_map_frames_view(UmProcess *p, const PADDR *frames, UINT64 n, UINT32 pr
     sec->npages = n;
     sec->frames = f;
     sec->writable = (prot & 0xFF) != 0x02;
+    sec->view_readonly = (prot & 0xFF) == 0x02;
     sec->release = release;
     sec->release_ctx = ctx;
     o->ptr = sec;

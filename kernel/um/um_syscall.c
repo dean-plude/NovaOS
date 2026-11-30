@@ -67,6 +67,7 @@
 #define ST_OBJECT_PATH_NOT_FOUND   0xC000003Au
 #define ST_DISK_FULL               0xC000007Fu
 #define ST_MEMORY_NOT_ALLOCATED    0xC00000A0u
+#define ST_INVALID_PAGE_PROTECTION 0xC0000045u
 #define ST_FILE_IS_A_DIRECTORY     0xC00000BAu
 #define ST_DIRECTORY_NOT_EMPTY     0xC0000101u
 #define ST_NOT_A_DIRECTORY         0xC0000103u
@@ -2250,6 +2251,7 @@ static UINT64 sys_protect_vm_locked(UmProcess *p, UINT64 a2, UINT64 a3, UINT64 a
     base &= ~0xFFFULL;
     UmRegion *r = um_region_find(p, base);
     if (!r || end > r->base + r->size) return ST_MEMORY_NOT_ALLOCATED;
+    if (!um_section_view_protect_allowed(r, (UINT32)a4)) return ST_INVALID_PAGE_PROTECTION;
     for (UINT64 a = base; a < end; a += PAGE_SIZE)
         if (!um_is_committed(p, a)) return ST_MEMORY_NOT_ALLOCATED;
     UINT32 old = um_page_protect(p, base);                      /* the first page's, as Windows reports */

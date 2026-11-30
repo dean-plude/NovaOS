@@ -84,3 +84,10 @@ bool SettingsCommitFirewallPaint(struct WND *window, const NovaWmSettingsFirewal
 bool SettingsDescribeWifiPaint(const struct WND *window, uint64_t generation, uint32_t scale,
                                NovaWmSettingsWifiPaint *out);
 bool SettingsCommitWifiPaint(struct WND *window, const NovaWmSettingsWifiPaint *paint);
+
+/* Native hit targets are checked separately and never enter the compositor packet. */
+typedef uint32_t SettingsAccountIds[NOVA_WM_SETTINGS_ACCOUNT_ROWS + 1];
+bool SettingsDescribeAccountsPaint(const struct WND *window, uint64_t generation, uint32_t scale,
+                                    NovaWmSettingsAccountsPaint *out, SettingsAccountIds ids);
+bool SettingsCommitAccountsPaint(struct WND *window, const NovaWmSettingsAccountsPaint *snapshot,
+                                  const SettingsAccountIds ids);

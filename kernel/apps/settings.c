@@ -1309,9 +1309,91 @@ static int acc_form(Settings *st, GdiRect c, int x, int y, int w)
     return ey + 32;
 }
 
+static void describe_account_row(const UmAccount *a, NovaWmSettingsAccountRow *row, bool current)
+{
+    unsigned char initial = (unsigned char)a->name[0];
+    row->initial = initial >= 'a' && initial <= 'z' ? initial - 'a' + 'A' : initial;
+    strncpy(row->name, a->full[0] ? a->full : a->name, sizeof(row->name) - 1);
+    if (current)
+        ksnprintf(row->status, sizeof(row->status), "Local account  -  %s  -  %s",
+                  acc_type(a), a->password ? "Password set" : "No password");
+    else
+        ksnprintf(row->status, sizeof(row->status), "%s%s%s", acc_type(a),
+                  a->flags & UM_ACCT_DISABLED ? "  -  Disabled" : "",
+                  um_session_signed_in(a->rid) ? "  -  Signed in" : "");
+}
+
+static bool describe_accounts(const Settings *st, NovaWmSettingsAccountsInfo *p, SettingsAccountIds ids)
+{
+    UmAccount me;
+    if (!acc_me(&me)) return false;
+    memset(p, 0, sizeof(*p));
+    memset(ids, 0, sizeof(SettingsAccountIds));
+    ids[0] = me.rid;
+    if (st->acc_form) {
+        bool add = st->acc_form == ACC_ADD;
+        if (add ? !(me.flags & UM_ACCT_ADMIN) : (st->acc_form != ACC_PASSWORD || st->acc_rid != me.rid))
+            return false;
+        p->page = add ? NOVA_WM_ACCOUNTS_ADD : NOVA_WM_ACCOUNTS_PASSWORD;
+        p->fields = add || me.password ? 7 : 6;
+        if ((unsigned)st->acc_focus > 2 || !(p->fields & (1u << st->acc_focus))) return false;
+        p->focus = st->acc_focus;
+        p->admin = add && st->acc_admin;
+        strncpy(p->note, st->acc_err, sizeof(p->note) - 1);
+        if (add) strncpy(p->user_name, st->acc_text[0], sizeof(p->user_name) - 1);
+        for (unsigned i = 0; i < 3; i++) {
+            if ((add && !i) || !(p->fields & (1u << i))) continue;
+            unsigned dots = 0;
+            while (dots < NOVA_WM_SETTINGS_PASSWORD_DOTS && st->acc_text[i][dots]) ++dots;
+            p->dots[i] = dots;
+        }
+        return true;
+    }
+
+    char picture[96];
+    if (um_account_picture(me.rid, picture, sizeof(picture))) return false;
+    p->admin = !!(me.flags & UM_ACCT_ADMIN);
+    p->password = me.password;
+    strncpy(p->note, st->acc_note, sizeof(p->note) - 1);
+    describe_account_row(&me, &p->current, true);
+    UmAccount all[NOVA_WM_SETTINGS_ACCOUNT_ROWS];
+    int count = um_accounts_list(all, NOVA_WM_SETTINGS_ACCOUNT_ROWS);
+    for (int i = 0; i < count; ++i) {
+        if (all[i].rid == me.rid) continue;
+        if (um_account_picture(all[i].rid, picture, sizeof(picture))) return false;
+        describe_account_row(&all[i], &p->others[p->count], false);
+        ids[++p->count] = all[i].rid;
+    }
+    return true;
+}
+
+typedef struct { Settings *settings; GdiRect client; const uint32_t *ids; } AccountsHitContext;
+
+static void accounts_hit(void *context, GdiRect box, enum SettingsAccountAction action, unsigned index)
+{
+    static const PHitKind kinds[] = {
+        [SETTINGS_ACCOUNT_ADD] = AH_ADD, [SETTINGS_ACCOUNT_PASSWORD] = AH_PASSWORD,
+        [SETTINGS_ACCOUNT_PICTURE] = AH_PICTURE, [SETTINGS_ACCOUNT_TYPE] = AH_TYPE,
+        [SETTINGS_ACCOUNT_REMOVE] = AH_REMOVE, [SETTINGS_ACCOUNT_FIELD] = AH_FIELD,
+        [SETTINGS_ACCOUNT_CHIP] = AH_CHIP, [SETTINGS_ACCOUNT_OK] = AH_OK, [SETTINGS_ACCOUNT_CANCEL] = AH_CANCEL,
+    };
+    AccountsHitContext *ctx = context;
+    unsigned target = index;
+    if (action == SETTINGS_ACCOUNT_PASSWORD || action == SETTINGS_ACCOUNT_PICTURE ||
+        action == SETTINGS_ACCOUNT_TYPE || action == SETTINGS_ACCOUNT_REMOVE)
+        target = ctx->ids[index];
+    hit(ctx->settings, box, ctx->client, kinds[action], (int)target, NULL);
+}
+
 static int page_accounts(Settings *st, GdiRect c, int x, int y, int w)
 {
     st->nhits = 0;
+    NovaWmSettingsAccountsInfo info;
+    SettingsAccountIds ids;
+    if (describe_accounts(st, &info, ids)) {
+        AccountsHitContext ctx = {st, c, ids};
+        return SettingsAccountsBody(&info, x, y, w, true, accounts_hit, &ctx);
+    }
     if (st->acc_form) return acc_form(st, c, x, y, w);
     UmAccount me;
     if (!acc_me(&me)) {
@@ -2677,6 +2759,63 @@ bool SettingsCommitWifiPaint(WND *w, const NovaWmSettingsWifiPaint *p)
     if (p->wifi.flags & NOVA_WM_WIFI_HAVE) WlanPeekInfo(0, &st->wifi_info);
     describe_navigation(st, c, &f, &st->nb, NULL);
     int pos = describe_page_scroll(&st->sb, c, &f, SettingsWifiBodyHeight(&p->wifi), NULL);
+    if (st->sb.pos != pos) WmInvalidate();
+    return true;
+}
+
+static bool accounts_paint_allowed(const WND *w, GdiRect client)
+{
+    if (!SettingsIsWindow(w) || w->popup || w->owner || w->disabled || !SettingsClientPaintFits(client))
+        return false;
+    const Settings *st = w->user;
+    return st->page == SETTINGS_ACCOUNTS && !st->check;
+}
+
+bool SettingsDescribeAccountsPaint(const WND *w, uint64_t generation, uint32_t scale,
+                                    NovaWmSettingsAccountsPaint *out, SettingsAccountIds ids)
+{
+    if (!w || !generation || !out || (scale != 1 && scale != 2) || scale != (uint32_t)GdiScale())
+        return false;
+    GdiRect c = WmClientRect(w);
+    if (!accounts_paint_allowed(w, c)) return false;
+    const Settings *st = w->user;
+    SettingsFrame f = SettingsFrameOf(c);
+    UiScroll nav = st->nb, content = st->sb;
+    memset(out, 0, sizeof(*out));
+    if (!describe_accounts(st, &out->accounts, ids)) return false;
+    out->generation = generation;
+    out->width = c.w;
+    out->height = c.h;
+    out->scale = scale;
+    describe_navigation(st, c, &f, &nav, &out->navigation);
+    out->content_pos = describe_page_scroll(&content, c, &f, SettingsAccountsBodyHeight(&out->accounts),
+                                           &out->content_bar);
+    return true;
+}
+
+bool SettingsCommitAccountsPaint(WND *w, const NovaWmSettingsAccountsPaint *p, const SettingsAccountIds ids)
+{
+    if (!w || !p) return false;
+    GdiRect c = WmClientRect(w);
+    if (!accounts_paint_allowed(w, c) || c.w != p->width || c.h != p->height ||
+        p->scale != (uint32_t)GdiScale()) return false;
+    Settings *st = w->user;
+    SettingsFrame f = SettingsFrameOf(c);
+    UiScroll content = st->sb;
+    int pos = describe_page_scroll(&content, c, &f, SettingsAccountsBodyHeight(&p->accounts), NULL);
+    if (pos != p->content_pos) return false;
+    AccountsHitContext ctx = {st, c, ids};
+    GdiRect saved = GdiClipRect();
+    GdiRect view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
+    st->nhits = 0;
+    GdiResetClip();
+    if (GdiInClip(view)) {
+        GdiSetClip(view);
+        SettingsAccountsBody(&p->accounts, c.x + f.px, c.y + f.py - pos, f.pw, false, accounts_hit, &ctx);
+    }
+    GdiSetClip(saved);
+    describe_navigation(st, c, &f, &st->nb, NULL);
+    st->sb = content;
     if (st->sb.pos != pos) WmInvalidate();
     return true;
 }

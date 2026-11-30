@@ -221,3 +221,14 @@ GdiRect SettingsWifiConnect(int x, int row_y, int w, bool enterprise);
 int SettingsWifiBodyHeight(const NovaWmSettingsWifiInfo *wifi);
 int SettingsPaintWifi(const NovaWmSettingsWifiInfo *wifi, int x, int y, int w);
 bool SettingsPaintWifiSnapshot(const NovaWmSettingsWifiPaint *snapshot, uint64_t generation, GdiRect client);
+
+enum SettingsAccountAction {
+    SETTINGS_ACCOUNT_ADD, SETTINGS_ACCOUNT_PASSWORD, SETTINGS_ACCOUNT_PICTURE,
+    SETTINGS_ACCOUNT_TYPE, SETTINGS_ACCOUNT_REMOVE, SETTINGS_ACCOUNT_FIELD,
+    SETTINGS_ACCOUNT_CHIP, SETTINGS_ACCOUNT_OK, SETTINGS_ACCOUNT_CANCEL,
+};
+typedef void (*SettingsAccountHit)(void *context, GdiRect box, enum SettingsAccountAction action, unsigned index);
+int SettingsAccountsBody(const NovaWmSettingsAccountsInfo *info, int x, int y, int width,
+                         bool paint, SettingsAccountHit hit, void *context);
+int SettingsAccountsBodyHeight(const NovaWmSettingsAccountsInfo *info);
+bool SettingsPaintAccountsSnapshot(const NovaWmSettingsAccountsPaint *snapshot, uint64_t generation, GdiRect client);

@@ -141,6 +141,13 @@ int NovaWmSceneRejectOrdinary(void)
     if (status != ST_ACCESS_DENIED) return 0;
     for (size_t i = 0; i < sizeof(time); i++)
         if (time[i] != 0xa5) return 0;
+    welcome.header.operation = NOVA_WM_SCENE_SETTINGS_ACCOUNTS;
+    UINT8 accounts[sizeof(NovaWmSettingsAccountsPaint)];
+    memset(accounts, 0xa5, sizeof(accounts));
+    status = NtNovaWmCtl(&welcome.header, sizeof(welcome), accounts, sizeof(accounts));
+    if (status != ST_ACCESS_DENIED) return 0;
+    for (size_t i = 0; i < sizeof(accounts); i++)
+        if (accounts[i] != 0xa5) return 0;
     return 1;
 }
 
@@ -807,6 +814,15 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
             else if (!status)
                 status = ST_NOT_SUPPORTED;
         }
+        if (status == ST_DEVICE_NOT_READY) {
+            NovaWmSettingsAccountsPaint accounts;
+            r.header.operation = NOVA_WM_SCENE_SETTINGS_ACCOUNTS;
+            status = NtNovaWmCtl(&r.header, sizeof(r), &accounts, sizeof(accounts));
+            if (!status && SettingsPaintAccountsSnapshot(&accounts, grant->scene, client))
+                stats->settings_operation = r.header.operation;
+            else if (!status)
+                status = ST_NOT_SUPPORTED;
+        }
     } else if (welcome) {
         NovaWmWelcomePaint paint;
         memcpy(&paint, scene.welcome_packet, sizeof(paint));
@@ -1327,6 +1343,7 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_SOUND) page = "Sound";
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_BACKGROUND) page = "Background";
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_TIME_LANGUAGE) page = "Time & language";
+        if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_ACCOUNTS) page = "Accounts";
         printf("nova-wm: painted Settings %s in Ring 3, scene %u\n", page, grant.scene);
         fflush(stdout);
         scene.settings_generation = grant.generation;

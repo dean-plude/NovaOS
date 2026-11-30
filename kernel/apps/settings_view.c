@@ -1580,3 +1580,188 @@ bool SettingsPaintWifiSnapshot(const NovaWmSettingsWifiPaint *p, uint64_t genera
     GdiSetClip(saved);
     return true;
 }
+
+static void accounts_button(GdiRect r, const char *text, bool primary, bool paint, SettingsAccountHit hit,
+                            void *context, enum SettingsAccountAction action, unsigned index)
+{
+    if (paint) UiPaintButton(r, text, primary);
+    if (hit) hit(context, r, action, index);
+}
+
+static void accounts_initial(int x, int y, int size, uint32_t initial)
+{
+    char text[2] = {(char)initial, 0};
+    GdiFillCircle(x + size / 2, y + size / 2, size / 2, UI_ACCENT_BG);
+    if (size >= 48) GdiTextLarge(x + (size - GdiTextLargeW(text)) / 2,
+                                 y + (size - GDI_LARGE_H) / 2, text, GDI_WHITE);
+    else GdiTextCenter(x, y + (size - GDI_FONT_H) / 2, size, text, GDI_WHITE);
+}
+
+int SettingsAccountsBodyHeight(const NovaWmSettingsAccountsInfo *p)
+{
+    if (p->page != NOVA_WM_ACCOUNTS_OVERVIEW)
+        return 40 + 3 * 50 + 8 + (p->page == NOVA_WM_ACCOUNTS_ADD ? 26 + 32 + 16 : 0) +
+               30 + 32 + (p->note[0] ? 12 + GDI_FONT_H : 0);
+    return 118 + (p->note[0] ? 24 : 0) + 26 + 58 +
+           (p->count ? (int)p->count * 60 : 4 + GDI_FONT_H);
+}
+
+static void accounts_form(const NovaWmSettingsAccountsInfo *p, int x, int y, int w,
+                          bool paint, SettingsAccountHit hit, void *context)
+{
+    static const char *const labels[2][3] = {
+        {"Current password", "New password", "Confirm new password"},
+        {"User name", "Password", "Confirm password"}
+    };
+    bool add = p->page == NOVA_WM_ACCOUNTS_ADD;
+    if (paint) GdiTextBold(x, y, add ? "Create a user for this PC" : "Change your password", UI_TEXT);
+    for (unsigned i = 0; i < 3; i++) {
+        if (!(p->fields & (1u << i))) continue;
+        int row = y + 40 + (int)i * 50;
+        GdiRect b = RECT(x + w - 276, row + 6, 260, 32);
+        if (paint) {
+            bool focused = p->focus == i;
+            GdiRoundRect(RECT(x, row, w, 44), 6, UI_CARD, GDI_TRANSPARENT);
+            GdiTextT(x + 16, row + 14, labels[add][i], UI_TEXT);
+            GdiRoundRect(b, 6, UI_BG, GDI_TRANSPARENT);
+            GdiRoundBorderAlpha(b, 6, focused ? UI_ACCENT : GDI_WHITE, focused ? 200 : 30);
+            int tx = b.x + 10;
+            if (add && !i) {
+                GdiTextT(tx, b.y + (b.h - GDI_FONT_H) / 2, p->user_name, UI_TEXT);
+                tx += GdiTextW(p->user_name);
+            } else {
+                for (unsigned dot = 0; dot < p->dots[i]; dot++)
+                    GdiFillCircle(b.x + 14 + (int)dot * 8, b.y + b.h / 2, 3, UI_TEXT);
+                tx += (int)p->dots[i] * 8;
+            }
+            if (focused) GdiFillRect(RECT(tx + 1, b.y + 7, 2, b.h - 14), UI_ACCENT);
+        }
+        if (hit) hit(context, b, SETTINGS_ACCOUNT_FIELD, i);
+    }
+    int end = y + 40 + 3 * 50 + 8;
+    if (add) {
+        if (paint) GdiTextBold(x, end, "Account type", UI_TEXT);
+        for (unsigned i = 0; i < 2; i++) {
+            GdiRect b = RECT(x + (int)i * 176, end + 26, 168, 32);
+            bool selected = p->admin == i;
+            if (paint) {
+                GdiRoundRect(b, 6, selected ? UI_ACCENT : UI_CARD, GDI_TRANSPARENT);
+                GdiTextCenter(b.x, b.y + 8, b.w, i ? "Administrator" : "Standard user",
+                              selected ? GDI_WHITE : UI_TEXT);
+            }
+            if (hit) hit(context, b, SETTINGS_ACCOUNT_CHIP, i);
+        }
+        end += 26 + 32 + 16;
+    }
+    if (paint) GdiTextT(x, end, add ? "Leave the password blank to sign in without one." :
+                                    "Leave the new password blank to sign in without one.", UI_TEXT2);
+    const char *accept = add ? "Create" : "Save";
+    int width = GdiTextW(accept) + 40;
+    GdiRect ok = RECT(x, end + 30, width > 100 ? width : 100, 32);
+    accounts_button(ok, accept, true, paint, hit, context, SETTINGS_ACCOUNT_OK, 0);
+    accounts_button(RECT(x + ok.w + 12, ok.y, 100, 32), "Cancel", false, paint, hit, context,
+                    SETTINGS_ACCOUNT_CANCEL, 0);
+    if (paint && p->note[0]) GdiTextT(x, ok.y + 44, p->note, GDI_C(0xE0, 0x60, 0x60));
+}
+
+int SettingsAccountsBody(const NovaWmSettingsAccountsInfo *p, int x, int y, int w,
+                         bool paint, SettingsAccountHit hit, void *context)
+{
+    int bottom = y + SettingsAccountsBodyHeight(p);
+    if (p->page != NOVA_WM_ACCOUNTS_OVERVIEW) {
+        accounts_form(p, x, y, w, paint, hit, context);
+        return bottom;
+    }
+    if (paint) {
+        GdiRoundRect(RECT(x, y, w, 104), 8, UI_CARD, GDI_TRANSPARENT);
+        accounts_initial(x + 20, y + 20, 64, p->current.initial);
+        GdiTextLarge(x + 104, y + 20, p->current.name, UI_TEXT);
+        GdiTextT(x + 104, y + 58, p->current.status, UI_TEXT2);
+    }
+    accounts_button(RECT(x + w - 166, y + 16, 150, 32), p->password ? "Change password" : "Add a password",
+                    false, paint, hit, context, SETTINGS_ACCOUNT_PASSWORD, 0);
+    accounts_button(RECT(x + w - 166, y + 56, 150, 32), "Change picture", false, paint, hit, context,
+                    SETTINGS_ACCOUNT_PICTURE, 0);
+    y += 118;
+    if (p->note[0]) {
+        if (paint) GdiTextT(x, y, p->note, UI_ACCENT);
+        y += 24;
+    }
+    if (paint) {
+        GdiTextBold(x, y, "Other users", UI_TEXT);
+        GdiRoundRect(RECT(x, y + 26, w, 52), 6, UI_CARD, GDI_TRANSPARENT);
+        GdiTextT(x + 16, y + 43, "Add other user", UI_TEXT);
+    }
+    y += 26;
+    if (p->admin)
+        accounts_button(RECT(x + w - 146, y + 10, 130, 32), "Add account", true, paint, hit, context,
+                        SETTINGS_ACCOUNT_ADD, 0);
+    else if (paint) {
+        const char *label = "An administrator adds accounts";
+        GdiTextT(x + w - 16 - GdiTextW(label), y + 17, label, UI_TEXT3);
+    }
+    y += 58;
+    for (unsigned i = 0; i < p->count; i++, y += 60) {
+        const NovaWmSettingsAccountRow *a = &p->others[i];
+        if (paint) {
+            GdiRoundRect(RECT(x, y, w, 54), 6, UI_CARD, GDI_TRANSPARENT);
+            accounts_initial(x + 14, y + 9, 36, a->initial);
+            GdiTextT(x + 62, y + 8, a->name, UI_TEXT);
+            GdiTextT(x + 62, y + 28, a->status, UI_TEXT2);
+        }
+        if (p->admin) {
+            accounts_button(RECT(x + w - 308, y + 11, 190, 32), "Change account type", false,
+                            paint, hit, context, SETTINGS_ACCOUNT_TYPE, i + 1);
+            accounts_button(RECT(x + w - 106, y + 11, 90, 32), "Remove", false,
+                            paint, hit, context, SETTINGS_ACCOUNT_REMOVE, i + 1);
+        }
+    }
+    if (paint && !p->count) GdiTextT(x, y + 4, "No other accounts on this PC yet.", UI_TEXT2);
+    return bottom;
+}
+
+static bool valid_account_row(const NovaWmSettingsAccountRow *p)
+{
+    return p->initial <= UINT8_MAX && p->name[0] && terminated(p->name, sizeof(p->name)) &&
+           terminated(p->status, sizeof(p->status));
+}
+
+bool SettingsPaintAccountsSnapshot(const NovaWmSettingsAccountsPaint *p, uint64_t generation, GdiRect c)
+{
+    if (!p || !generation || p->generation != generation || p->reserved[0] || p->reserved[1] ||
+        !SettingsClientPaintFits(c) ||
+        p->width != c.w || p->height != c.h || p->scale != (uint32_t)GdiScale() ||
+        (p->scale != 1 && p->scale != 2) || p->content_pos < 0 || p->content_pos > 32768) return false;
+    const NovaWmSettingsAccountsInfo *a = &p->accounts;
+    if (a->page > NOVA_WM_ACCOUNTS_PASSWORD || a->admin > 1 || a->password > 1 ||
+        a->count > NOVA_WM_SETTINGS_ACCOUNT_ROWS || !terminated(a->note, sizeof(a->note))) return false;
+    if (a->page == NOVA_WM_ACCOUNTS_OVERVIEW) {
+        if (!valid_account_row(&a->current)) return false;
+        for (unsigned i = 0; i < a->count; i++)
+            if (!valid_account_row(&a->others[i])) return false;
+    } else {
+        if (a->count || a->focus > 2 || !(a->fields & (1u << a->focus)) ||
+            (a->fields != 7 && (a->page != NOVA_WM_ACCOUNTS_PASSWORD || a->fields != 6)) ||
+            !terminated(a->user_name, sizeof(a->user_name))) return false;
+        for (unsigned i = 0; i < 3; i++)
+            if (a->dots[i] > NOVA_WM_SETTINGS_PASSWORD_DOTS) return false;
+    }
+    SettingsFrame f = SettingsFrameOf(c);
+    int range = f.py - f.view.y + SettingsAccountsBodyHeight(a) + 24;
+    if (!valid_navigation(&p->navigation, c, &f) ||
+        !valid_bar(&p->content_bar, range, RECT(c.w - UI_SB_W, f.view.y, UI_SB_W, f.view.h))) return false;
+    GdiRect saved = GdiClipRect(), bounds = intersection(saved, c);
+    if (bounds.w <= 0 || bounds.h <= 0) return true;
+    GdiSetClip(bounds);
+    SettingsPaintSidebar(&p->navigation, c, &f);
+    GdiTextLarge(c.x + f.px, c.y + 20, "Accounts", UI_TEXT);
+    GdiRect view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
+    if (GdiInClip(view)) {
+        GdiSetClip(intersection(bounds, view));
+        SettingsAccountsBody(a, c.x + f.px, c.y + f.py - p->content_pos, f.pw, true, NULL, NULL);
+        GdiSetClip(bounds);
+    }
+    UiPaintScrollbar(&p->content_bar, c);
+    GdiSetClip(saved);
+    return true;
+}

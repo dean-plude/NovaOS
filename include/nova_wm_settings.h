@@ -396,3 +396,33 @@ typedef struct {
 
 _Static_assert(offsetof(NovaWmSettingsFirewallPaint, firewall) == 776, "WM Settings Firewall layout");
 _Static_assert(sizeof(NovaWmSettingsFirewallPaint) == 2672, "WM Settings Firewall ABI");
+
+#define NOVA_WM_SETTINGS_ACCOUNT_ROWS 16
+#define NOVA_WM_SETTINGS_PASSWORD_DOTS 28
+
+enum { NOVA_WM_ACCOUNTS_OVERVIEW, NOVA_WM_ACCOUNTS_ADD, NOVA_WM_ACCOUNTS_PASSWORD };
+
+typedef struct {
+    uint32_t initial;
+    char name[64], status[96];
+} NovaWmSettingsAccountRow;
+
+typedef struct {
+    uint32_t page, count, admin, password, fields, focus, dots[3];
+    char note[96], user_name[24];
+    NovaWmSettingsAccountRow current, others[NOVA_WM_SETTINGS_ACCOUNT_ROWS];
+} NovaWmSettingsAccountsInfo;
+
+typedef struct {
+    uint64_t generation;
+    int32_t width, height;
+    uint32_t scale;
+    int32_t content_pos;
+    NovaWmScrollPaint content_bar;
+    NovaWmSettingsNavigation navigation;
+    NovaWmSettingsAccountsInfo accounts;
+    uint32_t reserved[2];
+} NovaWmSettingsAccountsPaint;
+
+_Static_assert(offsetof(NovaWmSettingsAccountsPaint, accounts) == 776, "WM Settings Accounts layout");
+_Static_assert(sizeof(NovaWmSettingsAccountsPaint) == 3728, "WM Settings Accounts ABI");

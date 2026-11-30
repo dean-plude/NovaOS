@@ -1,6 +1,6 @@
 # Migrazione del Window Manager in Ring 3
 
-Checkpoint M0 del 30 novembre 2026. Revisione NovaOS di riferimento
+Checkpoint del 30 novembre 2026. Revisione NovaOS di riferimento
 `ed7fc701269677ea8d45e93420690d93eac9edb8`, verificata contro
 `upstream/HEAD`. Il checkout iniziale era `main`, allineato a
 `origin/main`. Il lavoro avviene in `migration/wm-ring3`, in un worktree
@@ -19,9 +19,9 @@ un volume case-sensitive.
 | Fase | Stato | Dipendenza o criterio di uscita |
 | --- | --- | --- |
 | M0 | Build e boot macOS PASS, suite in corso | Build della revisione esatta, boot, suite, screenshot, misure e profili grafici riproducibili |
-| M1 | In corso | Raster, composizione, cornici e servizi integrati. Restano le verifiche finali e l’adattatore dei client |
-| M2 | Sviluppo isolato | M1. PE avviato con identità legata all’oggetto processo, IPC, grant, revoca e rundown verificati |
-| M3 | Pendente | M1–M2. Scene e superfici reali, composizione Ring 3, damage, un presenter e pixel parity |
+| M1 | Renderer comune integrato | Parità QMP rilevata nelle quattro scene di riferimento. Restano le verifiche del profilo a più monitor e il confronto con la suite completa |
+| M2 | Gate del grant superato | PE in Ring 3, grant dedicato e scrittura autorizzata verificati in QEMU. Il desktop di default usa ancora il WM legacy |
+| M3 | Profilo software in verifica | M1–M2. Scene e superfici reali, composizione Ring 3, damage, un presenter e pixel parity |
 | M4 | Pendente | M3. Risorse e painter della shell e delle app, servizi e schermi privilegiati delimitati |
 | M5 | Pendente | M2–M4. Geometria, focus, Z-order, routing, relazioni tra finestre e lifetime con una sola autorità |
 | M6 | Pendente | M3–M5. Suite di compatibilità, GPU, sessioni, crash e stress confrontate con M0 |
@@ -193,24 +193,34 @@ I report sono in `core/`, `monitors/` e `gpu/`.
 | `fd7b47e9` | Servizi di painting, timer e snapshot file | Build macOS e quattro scene QMP PASS |
 | `dcca0476` | Raster GDI, target RAM e adattatore HAL | Build macOS, COFF x64, host e ASan/UBSan PASS. Il confronto host produce 208.954.025 byte identici con origine negativa, DPI misti, redraw parziale, cache e cursore. Quattro scene QMP PASS |
 | `f0e8d155` | Sequenza delle operazioni di composizione | Build incrementale macOS, COFF x64 e quattro scene QMP PASS |
-| Attivo, ramo isolato | Painter del bitmap Win32 | Stessi ritagli, righe, stride, offset di embedding e scala dell'originale. Consumo futuri snapshot M3 |
-| `79f95fd58`, ramo isolato | Broker M2, avvio PE e rundown | Contratto privato `NtNovaWmCtl` 0x022C, prefissi fissi da 32 byte. Identità legata all'oggetto processo. Build opt-in macOS PASS. Verifica QEMU in corso. Il grant display è in sviluppo separato |
+| `9e537412` | Painter del bitmap Win32 | Stessi ritagli, righe, stride, offset di embedding e scala dell'originale. Test host, ASan/UBSan e build macOS PASS. In QEMU passano i sei casi GUI, DPI, DComp x64/x86 e thread delle finestre x64/x86 |
 
-Nessuna ABI Windows o syscall modificata dai commit M1 integrati.
 I nove self-test core mirati del raster integrato sono passati,
 inclusi GUI, input, DPI, thread delle finestre x64, DComp x64,
-account, UAC e Settings. M0 resta aperta fino alla fine della suite
-core. Il lavoro M1 e M2 procede per blocchi separati. I risultati pixel indicati confrontano
-due build Ring 0. La prova Ring 3 sarà eseguibile dopo M3.
+account, UAC e Settings. Passano anche thread delle finestre e DComp
+x86. I confronti pixel M1 misurano le build Ring 0.
 
-### Prossimi task eseguibili
+## Checkpoint M2
 
-1. Completare le prove core, monitor e GPU sulla baseline e registrare
-   incompatibilità del profilo host e regressioni riproducibili.
-2. Verificare le cornici e il raster GDI separato con la stessa serie
-   di schermate e con una configurazione a due monitor.
-3. Integrare il broker soltanto dopo la verifica dei contratti di
-   validazione e terminazione. Il mapping read-only richiede un limite
-   esplicito alle modifiche di protezione. Per il percorso protetto
-   la revoca del display e la cattura dello schermo devono rispettare
-   la stessa transizione e la generazione della scena.
+| Commit | Funzione | Evidenza |
+| --- | --- | --- |
+| `f067e09e` | Avvio di `nova-wm.exe` dal kernel e controllo privato `NtNovaWmCtl` | `m2-role/run.log`. Registrazione Ring 3, handshake in epoch 1, accesso negato alla stessa immagine avviata dal Terminale. Il nuovo PID registra epoch 2 dopo la terminazione forzata |
+| `1d72a83b` | Grant di staging software da 32×32 pixel | `m2-display/run.log`. QMP verifica tutti i pixel RGBW a 2× e a 1× dopo il modeset, sequenza obsoleta e metadati invalidi rifiutati, revoca al cambio modalità, al crash e alla schermata di blocco |
+| `cbcc4caa` | Rasterizzazione del pattern nel PE con il renderer condiviso | `pe-raster/run.log`. Ripetuti gli stessi confronti e i controlli di revoca con la build macOS del PE |
+| `95beac88`, `af2a5702` | Snapshot limitato dei bitmap client per M3 | Trasporto con generazione, sessione, stride e ritaglio verificati. Build macOS PASS. Replay WinHello in QEMU in corso |
+
+In M2 il grant è riservato alla configurazione
+`NOVA_WM_DISPLAY_TEST=ON`. Il kernel conserva scanout, modeset
+e revoca. L'unico mapping di prova contiene il pattern del peer.
+
+## Verifiche M3 in corso
+
+La baseline di confronto include due processi Win32 indipendenti, uno
+x64 e uno WoW64 x86, con finestre sovrapposte. La cattura con VGA
+1920×1080 conferma quattro campioni colore RGB esatti
+(`two-client-fixture/original/`). Il profilo sperimentale M3 usa lo
+sfondo salvato prima delle finestre, gli snapshot dei bitmap e le cornici
+rasterizzate dal PE. Il kernel conserva temporaneamente l'autorità
+sulle finestre, gli overlay ordinari della shell, il cursore e lo scanout.
+Il profilo usa un solo monitor software. La build e la verifica della
+parità tra i due profili sono in corso.

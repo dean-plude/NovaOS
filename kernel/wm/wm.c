@@ -1796,9 +1796,10 @@ UINT32 WmSceneDamage(bool full, GdiRect *damage)
     return gen;
 }
 
-bool WmPresentScene(UINT32 gen, bool partial, UINT32 replayed)
+WmScenePresentation WmPresentScene(UINT32 gen, bool partial, UINT32 replayed,
+                                   const VgpuSceneOutput *output)
 {
-    if (!UmScanoutBeforeCpu()) return false;
+    if (!UmScanoutBeforeCpu()) return WM_SCENE_RETRY;
     GdiResetClip();
     if (replayed & NOVA_WM_SCENE_PRESENT_SWITCHER)
         DesktopOverlayWithReplayedSwitcher();
@@ -1812,11 +1813,11 @@ bool WmPresentScene(UINT32 gen, bool partial, UINT32 replayed)
     if (partial && GdiBoundsSpoiled()) {
         /* The next request must cover the backdrop outside this damage. */
         mark_dirty();
-        return false;
+        return WM_SCENE_RETRY;
     }
 
     if (partial) WmCursorHide();
-    GdiPresent();
+    if (!GdiPresentScene(output)) return WM_SCENE_DISPLAY_FAILED;
     cursor_after_present();
     GdiFlip();
 
@@ -1827,7 +1828,7 @@ bool WmPresentScene(UINT32 gen, bool partial, UINT32 replayed)
         g_damage_all = false;
     }
     spin_unlock_irqrestore(&g_damage_lock, irq);
-    return true;
+    return WM_SCENE_PRESENTED;
 }
 #endif
 

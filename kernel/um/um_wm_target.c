@@ -69,7 +69,21 @@ static bool matches_head(GdiRect logical, int scale, DisplayMode native)
 bool UmWmTargetSnapshotEligible(NovaWmTargetMode *mode)
 {
     int heads = DisplayHeadCount();
-    if (heads == 1) return DisplayCanTestWmGrant() && UmWmTargetSnapshot(mode);
+    if (heads == 1) {
+        if (DisplayCanTestWmGrant()) return UmWmTargetSnapshot(mode);
+#ifdef NOVA_WM_SCENE_TEST
+        VgpuSceneOutput output;
+        NovaWmTargetMode target;
+        if (DisplaySceneRamPrimary(&output) && UmWmTargetSnapshot(&target) &&
+            target.format == NOVA_WM_TARGET_BGRX32 && !target.x && !target.y &&
+            target.width == (UINT32)output.screen.stride && target.height == (UINT32)output.screen.lines &&
+            target.screen_width == target.width && target.screen_height == target.height) {
+            *mode = target;
+            return true;
+        }
+#endif
+        return false;
+    }
     NovaWmTargetMode target;
     if (heads != 2 || GdiMonitorCount() != heads || !DisplayCanTestWmVirtualGrant() ||
         !UmWmTargetSnapshotVirtual(&target) || target.format != NOVA_WM_TARGET_BGRX32)

@@ -45,6 +45,7 @@
 #include "virtio_flush.h"
 #include "virtio_direct.h"
 #include "virtio_reset_proof.h"
+#include "virtio_scene_upload.h"
 #include "../hal/pci.h"
 #include "../mm/vmm.h"
 #include "../lib/string.h"
@@ -168,6 +169,10 @@ typedef struct {
     size_t   pages;
     UINT64   binding;                     /* changes even when resume reuses RAM */
     UINT64   binding_epoch;
+#ifdef NOVA_WM_SCENE_TEST
+    UINT64   scene_failed_binding, scene_reported_binding;
+    unsigned scene_reports;
+#endif
     VgpuRamResetStamp reset;
     VgpuBackingLifetime lifetime;
 } Out;
@@ -659,9 +664,13 @@ static bool submit(Vgpu *v, int n, const UINT32 *qlen, const UINT32 *rlen, bool 
         UINT32 t = slot_spin(v, id[i]);
         memcpy(v->buf + 512 + i * 1024, v->slot[id[i]].page + SLOT_ANSWER, rlen[i] < 512 ? rlen[i] : 512);
         if (header_ack) {
+            const Hdr *request = (const Hdr *)(v->buf + i * 1024);
             const Hdr *answer = (const Hdr *)(v->slot[id[i]].page + SLOT_ANSWER);
-            all_headers &= t == RESP_OK_NODATA && v->slot[id[i]].header_only &&
-                           !answer->flags && !answer->fence && !answer->ctx && !answer->ring;
+            UINT8 reserved = answer->ring;
+            if (request->flags) reserved |= answer->pad[0] | answer->pad[1] | answer->pad[2];
+            all_headers &= vgpu_control_ack(v->slot[id[i]].header_only, t == RESP_OK_NODATA,
+                                            request->flags, request->fence, answer->flags,
+                                            answer->fence, answer->ctx, reserved);
         }
         bool accepted = exact_empty ? t == RESP_OK_NODATA && v->slot[id[i]].full_answer
                                     : t == RESP_OK_NODATA || t == RESP_OK_DISPLAY_INFO;
@@ -826,6 +835,92 @@ static VgpuScreen ram_screen(int device, int output, const Out *o)
                  .device = device, .output = output },
     };
 }
+
+#ifdef NOVA_WM_SCENE_TEST
+/* g_lock held. The caller also excludes the desktop and diagnostic writers. */
+static Vgpu *scene_queue(const VgpuScreen *screen, const Out *out)
+{
+    if (!out) return NULL;
+    Vgpu *v = g_dev[screen->ram.device];
+    if (v->has3d || !v->scanout_queue.online || v->scanout_queue.wire_wrapped ||
+        !v->scanout_queue.epoch || out->binding_epoch != v->scanout_queue.epoch ||
+        out->scene_failed_binding == out->binding || vgpu_upload_holds_ram(v->upload.phase) || v->direct.src ||
+        v->fence_seq > UINT64_MAX - 2)
+        return NULL;
+    return v;
+}
+
+bool VgpuSceneCapture(const VgpuScreen *screen, VgpuSceneOutput *output)
+{
+    IrqState flags = spin_lock_irqsave(&g_lock);
+    Vgpu *v = scene_queue(screen, current_ram(screen));
+    if (v) *output = (VgpuSceneOutput){ .screen = *screen, .epoch = v->scanout_queue.epoch };
+    spin_unlock_irqrestore(&g_lock, flags);
+    return v != NULL;
+}
+
+typedef struct { Vgpu *device; const Out *out; Rect rect; } SceneUpload;
+
+static bool scene_command(void *context, bool flush)
+{
+    const SceneUpload *scene = context;
+    Vgpu *v = scene->device;
+    Rect r = scene->rect;
+    Hdr *header;
+    UINT32 bytes;
+    if (flush) {
+        Flush *f = req(v, 0, CMD_RESOURCE_FLUSH, sizeof(*f));
+        f->r = r;
+        f->id = scene->out->id;
+        header = &f->h;
+        bytes = sizeof(*f);
+    } else {
+        Transfer *t = req(v, 0, CMD_TRANSFER_TO_HOST_2D, sizeof(*t));
+        t->r = r;
+        t->offset = ((UINT64)r.y * scene->out->w + r.x) * 4;
+        t->id = scene->out->id;
+        header = &t->h;
+        bytes = sizeof(*t);
+    }
+    header->flags = FLAG_FENCE;
+    header->fence = next_wire_fence(v);
+    bool acknowledged;
+    return cmd_nodata_ack(v, bytes, &acknowledged) && acknowledged;
+}
+
+bool VgpuSceneUpload(const VgpuSceneOutput *output, int x, int y, int w, int h)
+{
+    const VgpuScreen *screen = &output->screen;
+    IrqState flags = spin_lock_irqsave(&g_lock);
+    Out *out = current_ram(screen);
+    Vgpu *v = scene_queue(screen, out);
+    bool ok = false, report = false, full = false;
+    if (v && output->epoch == v->scanout_queue.epoch &&
+        x >= 0 && y >= 0 && w > 0 && h > 0 && x <= out->w - w && y <= out->h - h) {
+        SceneUpload scene = { .device = v, .out = out, .rect = {(UINT32)x, (UINT32)y, (UINT32)w, (UINT32)h} };
+        DisplayStatAdd(DISPLAY_STAT_TO_HOST_2D, (UINT64)w * h * 4);
+        ok = vgpu_scene_upload(&scene, scene_command);
+        if (!ok) out->scene_failed_binding = out->binding;
+        else {
+            full = !x && !y && w == out->w && h == out->h;
+            unsigned kind = full ? 1u : 2u;
+            if (out->scene_reported_binding != out->binding) {
+                out->scene_reported_binding = out->binding;
+                out->scene_reports = 0;
+            }
+            if (!(out->scene_reports & kind)) {
+                out->scene_reports |= kind;
+                report = true;
+            }
+        }
+    }
+    spin_unlock_irqrestore(&g_lock, flags);
+    if (report)
+        kprintf("[WM VIRTIO] %s transfer and flush verified epoch %llu allocation %llu binding %llu rect %d %d %d %d\n",
+                full ? "full" : "partial", output->epoch, screen->ram.allocation, screen->ram.binding, x, y, w, h);
+    return ok;
+}
+#endif
 
 bool VgpuRamResetRetired(const VgpuScreen *captured, const VgpuScanoutCheckpoint *frontier,
                          const VgpuScreen *current)

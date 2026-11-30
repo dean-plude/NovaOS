@@ -88,6 +88,11 @@ int     GdiMonitorDpi(int i);
  * it lands on the page off screen: anything drawn straight to the screen
  * after it (the pointer) goes there too, and GdiFlip() shows the page. */
 void GdiPresent(void);
+#ifdef NOVA_WM_SCENE_TEST
+/* A RAM-backed VirtIO scene succeeds only after its synchronous upload. */
+struct VgpuSceneOutput;
+bool GdiPresentScene(const struct VgpuSceneOutput *expected);
+#endif
 void GdiFlip(void);
 
 /* Clip all drawing to a logical rectangle (e.g. a window's client area). */

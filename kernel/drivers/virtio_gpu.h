@@ -145,6 +145,13 @@ void         VgpuScreenTouch(const VgpuScreen *s, int x, int y, int w, int h);
 /* An opaque frontier for all scanout writes submitted on the direct
  * presentation device in one control queue epoch. */
 typedef struct { UINT64 epoch, through; int device; } VgpuScanoutCheckpoint;
+#ifdef NOVA_WM_SCENE_TEST
+/* A software scene uses the live RAM allocation, binding and queue epoch.
+ * A checked upload never transfers authority or maps RAM into the peer. */
+typedef struct VgpuSceneOutput { VgpuScreen screen; UINT64 epoch; } VgpuSceneOutput;
+bool VgpuSceneCapture(const VgpuScreen *screen, VgpuSceneOutput *output);
+bool VgpuSceneUpload(const VgpuSceneOutput *output, int x, int y, int w, int h);
+#endif
 typedef enum {
     VGPU_SCANOUT_PENDING,
     VGPU_SCANOUT_RETIRED_OK,

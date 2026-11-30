@@ -62,6 +62,26 @@ check for quiesce completion before the lock screen. Driver delivery
 acknowledgements certify command completion. QMP pixels establish the
 visible result independently.
 
+## Synchronous Ring 3 scenes on VirtIO 2D
+
+The scene experiment can use the same single active BGRX RAM primary
+with the diagnostic disabled. The broker snapshots the allocation,
+binding and device queue epoch before copying the peer frame. The GDI
+rechecks that identity before writing the primary and submitting the
+actual copied damage rectangle. The driver sends its synchronous 2D
+transfer and waits for the exact positive fenced reply before issuing
+the flush. The broker acknowledges the scene only after the second
+matching reply. A failed upload excludes the failed binding from the
+scene path and requests a full native redraw.
+
+Run `python3 tests/tools/wm_scene.py capture ring3 IMAGE OUTPUT --virtio-2d`
+with the scene build and repeat with a native image and `legacy` as the
+presenter for comparison. The replay checks full and partial
+`[WM VIRTIO]` receipts, two real Win32 clients, and the visible repaint.
+The mapped test grant uses the existing Bochs profile. Direct or 3D
+outputs and the asynchronous diagnostic are excluded from this scene
+path.
+
 ## Lifecycle handoff
 
 Hotplug, Win+L, user switching, sign-out and UAC retain their pending

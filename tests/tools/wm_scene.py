@@ -38,6 +38,8 @@ RELEASE = re.compile(r'\[WM SCENE\] released generation \d+')
 PRESENTER_EVENT = re.compile(f'{CLAIM.pattern}|{RELEASE.pattern}')
 COMPOSED = re.compile(r'nova-wm: composed 2 Win32 windows, (?:full|partial), scene \d+')
 PARTIAL = re.compile(r'nova-wm: composed 2 Win32 windows, partial, scene \d+')
+VIRTIO_RECEIPT = re.compile(r'\[WM VIRTIO\] (full|partial) transfer and flush verified epoch \d+ '
+                            r'allocation \d+ binding \d+ rect \d+ \d+ \d+ \d+')
 CLIENT = re.compile(r'\[UM\] Started wmscene(32|64)\.exe \(PID \d+\)')
 BACK = (25, 100, 195)
 BACK_ACCENT = (215, 75, 90)
@@ -189,7 +191,8 @@ def capture(args):
     puts = build_fixture(output)
     scale = args.scale
     w, h = VIEWPORTS[scale]
-    vga = ('-vga', 'none', '-device', f'VGA,vgamem_mb={8 * scale},xres={w},yres={h}')
+    device = 'virtio-vga,id=gpu,max_outputs=2' if args.virtio_2d else f'VGA,vgamem_mb={8 * scale}'
+    vga = ('-vga', 'none', '-device', f'{device},xres={w},yres={h}')
     nova = Nova(str(args.image.resolve()), work=str(output), puts=puts, vga=vga,
                 extra_args=RTC, boot_timeout=360)
     try:
@@ -240,6 +243,12 @@ def capture(args):
                                PARTIAL.search(text, text.index(requested)))
             print(PARTIAL.search(tail, tail.index(requested)).group(), flush=True)
         check_presenter(args.presenter, serial_text(output), start, 'repainted', scale)
+        if args.virtio_2d and args.presenter == 'ring3':
+            receipts = list(VIRTIO_RECEIPT.finditer(serial_text(output)))
+            if {event[1] for event in receipts} != {'full', 'partial'}:
+                raise AssertionError('missing verified full or partial VirtIO scene upload')
+            for event in receipts:
+                print(event.group(), flush=True)
         print('repainted: all pixels outside the patch and clocks match the resized frame')
     finally:
         nova.close()
@@ -281,6 +290,8 @@ def main():
     run.add_argument('presenter', choices=('legacy', 'ring3'))
     run.add_argument('image', type=Path)
     run.add_argument('output', type=Path)
+    run.add_argument('--virtio-2d', action='store_true',
+                     help='one active RAM-backed VirtIO primary, with scene upload receipts in Ring 3')
     run.add_argument('--require-terminal-release', action='store_true',
                      help='require a release message while Nova opens the native Terminal')
     check = actions.add_parser('compare', parents=[viewport], help='compare the captured full RGB scenes')

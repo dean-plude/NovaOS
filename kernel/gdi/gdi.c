@@ -276,23 +276,29 @@ void GdiSetMonitorOrigin(int i, int x, int y)
 int GdiScreenW(void) { return GdiRasterReady() ? g.lw : 0; }
 int GdiScreenH(void) { return GdiRasterReady() ? g.lh : 0; }
 
-/* Monitor @m's part of the back buffer inside [x0, x1) x [y0, y1) (back
- * buffer device px) to @dst (its screen); tells the head which part */
-static void present_monitor(int head, const Monitor *m, const GdiRenderTarget *target,
-                            UINT32 *dst, int dstride,
-                            int x0, int y0, int x1, int y1)
+/* Copy the part of the back buffer within the monitor and return the
+ * written rectangle in the output's device pixels. */
+static GdiRect copy_monitor(const Monitor *m, const GdiRenderTarget *target,
+                            UINT32 *dst, int dstride, int x0, int y0, int x1, int y1)
 {
     int ox = m->r.x * target->scale, oy = m->r.y * target->scale, k = m->k;
     /* the screen px whose back buffer px meet the rectangle */
     int sx0 = imax((x0 - ox) / k, 0), sy0 = imax((y0 - oy) / k, 0);
     int sx1 = imin((x1 - ox + k - 1) / k, m->dw), sy1 = imin((y1 - oy + k - 1) / k, m->dh);
-    if (x1 <= ox || y1 <= oy || sx1 <= sx0 || sy1 <= sy0) return;
+    if (x1 <= ox || y1 <= oy || sx1 <= sx0 || sy1 <= sy0) return (GdiRect){0};
     const UINT32 *src = target->base + (INT64)(oy - target->y0) * target->stride + (ox - target->x0);
     GdiCopyPixels(dst + (size_t)sy0 * dstride + sx0, dstride,
                   src + (INT64)(k * sy0) * target->stride + k * sx0, target->stride,
                   sx1 - sx0, sy1 - sy0, k);
     DisplayStatAdd(DISPLAY_STAT_SCREEN, (UINT64)(sx1 - sx0) * (sy1 - sy0) * 4);
-    DisplayHeadDamage(head, sx0, sy0, sx1 - sx0, sy1 - sy0);
+    return RECT(sx0, sy0, sx1 - sx0, sy1 - sy0);
+}
+
+static void present_monitor(int head, const Monitor *m, const GdiRenderTarget *target,
+                            UINT32 *dst, int dstride, int x0, int y0, int x1, int y1)
+{
+    GdiRect r = copy_monitor(m, target, dst, dstride, x0, y0, x1, y1);
+    if (r.w) DisplayHeadDamage(head, r.x, r.y, r.w, r.h);
 }
 
 /* Shows the bounds (GdiSetBounds) of the frame */
@@ -324,6 +330,32 @@ void GdiPresent(void)
         if (v) present_monitor(i, &g_mon[i], target, v, stride, x0, y0, x1, y1);
     }
 }
+
+#ifdef NOVA_WM_SCENE_TEST
+bool GdiPresentScene(const VgpuSceneOutput *expected)
+{
+    if (!expected) {
+        if (!DisplayCanTestWmGrant()) return false;
+        GdiPresent();
+        return true;
+    }
+
+    VgpuSceneOutput output;
+    const GdiRenderTarget *target = GdiRasterGetTarget();
+    if (!GdiRasterReady() || target->direct || !UmScanoutBeforeCpu() || g_nmon != 1 ||
+        !DisplaySceneRamPrimary(&output) || output.epoch != expected->epoch ||
+        !um_scanout_same_output(output.screen.ram, expected->screen.ram) ||
+        g.vram != PHYS_TO_VIRT(output.screen.phys) ||
+        g.vstride != output.screen.stride || g_mon[0].dw != output.screen.stride ||
+        g_mon[0].dh != output.screen.lines || g_mon[0].k != 1)
+        return false;
+
+    GdiRect frame = GdiRasterFrameBounds();
+    GdiRect r = copy_monitor(&g_mon[0], target, g.vram, g.vstride,
+                            frame.x, frame.y, frame.x + frame.w, frame.y + frame.h);
+    return r.w && DisplaySceneRamDamage(&output, r.x, r.y, r.w, r.h);
+}
+#endif
 
 void GdiFlip(void)
 {

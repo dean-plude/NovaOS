@@ -1502,9 +1502,12 @@ static bool scene_frame_matches(const NovaWmSceneGrant *grant, const NovaWmScene
 static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UINT64 reply)
 {
     NovaWmSceneGrant grant, live;
+    VgpuSceneOutput output;
     DesktopLockAlone();
     bool allowed = wm_is_owner(p) && g_registered && r->header.epoch == g_epoch;
-    bool current = allowed && !scene_query(&grant) && scene_frame_matches(&grant, r);
+    bool ram_output = !DisplayCanTestWmGrant();
+    bool current = allowed && !scene_query(&grant) && scene_frame_matches(&grant, r) &&
+                   (!ram_output || DisplaySceneRamPrimary(&output));
     DesktopUnlockAlone();
     if (!allowed) return ST_ACCESS_DENIED;
     if (!current) return ST_RETRY;
@@ -1533,10 +1536,21 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
                              (!photos || scene_photos_matches(&live, photos));
             bkl_release();
         }
+        WmScenePresentation presented = WM_SCENE_RETRY;
         if (backdrop && !scene_backdrop_matches(&live)) {
             status = ST_REVISION_MISMATCH;
-        } else if (native_matches && UmWmTargetApply(&frame) &&
-                   WmPresentScene(grant.scene, scene_is_partial(&live), r->flags)) {
+        } else if (native_matches && UmWmTargetApply(&frame)) {
+            presented = WmPresentScene(grant.scene, scene_is_partial(&live), r->flags,
+                                       ram_output ? &output : NULL);
+        }
+        if (presented == WM_SCENE_DISPLAY_FAILED) {
+            UmWmDisplayReset();
+            WmInvalidateBackground();
+            GdiRect ignored;
+            g_scene_blocked = WmSceneDamage(true, &ignored);
+            kprintf("[WM VIRTIO] scene upload unconfirmed, returning to native composition\n");
+            status = ST_DEVICE_NOT_READY;
+        } else if (presented == WM_SCENE_PRESENTED) {
             if (backdrop) DesktopCommitWorkspacePaint();
             if (explorer || settings || photos) {
                 bkl_acquire();

@@ -775,13 +775,40 @@ void DisplayStats(UINT64 *out)
 
 static Head *head_of(int head);
 
-#ifdef NOVA_WM_SCANOUT_DIAG
-bool DisplayDiagnosticRamPrimary(VgpuScreen *screen)
+#if defined(NOVA_WM_SCANOUT_DIAG) || defined(NOVA_WM_SCENE_TEST)
+static bool ram_primary(VgpuScreen *screen)
 {
     return d.kind == DRV_VIRTIO && d.bgr && !d.flip && d.page == 0 && DisplayHeadCount() == 1 &&
            VgpuCount() == 1 && !Vgpu3dPresent() && VgpuRamScreen(d.vdev, 0, screen) &&
            screen->phys == d.vram_phys && screen->stride == d.stride &&
            screen->stride == d.cur.w && screen->lines == d.cur.h && screen->pages == 1;
+}
+#endif
+
+#ifdef NOVA_WM_SCANOUT_DIAG
+bool DisplayDiagnosticRamPrimary(VgpuScreen *screen)
+{
+    return ram_primary(screen);
+}
+#endif
+
+#ifdef NOVA_WM_SCENE_TEST
+bool DisplaySceneRamPrimary(VgpuSceneOutput *output)
+{
+#ifdef NOVA_WM_SCANOUT_DIAG
+    /* The asynchronous diagnostic owns this opt-in configuration. */
+    (void)output;
+    return false;
+#else
+    VgpuScreen screen;
+    return !UmScanoutArmed() && !kprintf_fb_enabled() && ram_primary(&screen) &&
+           VgpuSceneCapture(&screen, output);
+#endif
+}
+
+bool DisplaySceneRamDamage(const VgpuSceneOutput *output, int x, int y, int w, int h)
+{
+    return VgpuSceneUpload(output, x, y, w, h);
 }
 #endif
 

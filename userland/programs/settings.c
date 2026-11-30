@@ -446,6 +446,8 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcW(w, msg, wp, lp);
 }
 
+#include "settings_discovery.h"
+
 static bool command_page(const char *arg, SettingsPage *page)
 {
     if (!strnicmp(arg, "ms-settings:", 12)) arg += 12;
@@ -494,14 +496,18 @@ static bool command_page(const char *arg, SettingsPage *page)
 
 int main(int argc, char **argv)
 {
+    if (argc == 3 && !strcmp(argv[1], "--accept-network-discovery")) return discovery_apply_command(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "--printer-add")) return (int)add_printer(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "--printer-remove")) return (int)remove_printer();
     if (argc > 1 && !strcmp(argv[1], "--apply-ethernet")) return ethernet_apply_command(argc, argv);
     if (argc == 2 && !strcmp(argv[1], "--reset-keep-files"))
         return (int)InitiateShutdownW(NULL, NULL, 0, SHUTDOWN_RESTART | SHUTDOWN_NOVA_RESET_KEEP_FILES, 0);
-    SettingsPage initial = PAGE_SYSTEM;
-    if (argc > 1 && !command_page(argv[1], &initial)) return 1;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    SettingsPage initial = PAGE_SYSTEM;
+    if (argc == 2 && !stricmp(argv[1], "ms-settings:network-tray")) {
+        if (show_discovery_prompt()) return 0;
+        initial = PAGE_NETWORK;
+    } else if (argc > 1 && !command_page(argv[1], &initial)) return 1;
     HINSTANCE instance = GetModuleHandleW(NULL);
     WNDCLASSW cls = {
         .lpfnWndProc = window_proc, .hInstance = instance,

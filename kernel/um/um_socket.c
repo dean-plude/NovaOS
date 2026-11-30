@@ -18,6 +18,8 @@
 #include "../net/net.h"
 #include "../net/net_internal.h"
 #include "../net/wfp.h"
+#include "../wm/logon.h"
+#include "../wm/consent.h"
 
 #define BOUNCE  (16 * 1024)
 
@@ -293,6 +295,7 @@ static UINT32 fw_size(UINT32 op)
     case NOVAFWC_RULE_AT: case NOVAFWC_RULE_GET: case NOVAFWC_RULE_ADD: case NOVAFWC_RULE_SET: case NOVAFWC_RULE_DELETE:
         return sizeof(NovaFwRule);
     case NOVAFWC_NETWORK_GET: case NOVAFWC_NETWORK_SET: return sizeof(NovaFwNetwork);
+    case NOVAFWC_DISCOVERY_GET: case NOVAFWC_DISCOVERY_DISMISS: return sizeof(NovaFwNetwork);
     default: return 0;
     }
 }
@@ -310,7 +313,13 @@ static UINT64 security_ctl(bool fw, UINT64 arg, UINT64 out)
     UmProcess *p = UmCurrent();
     bool admin = um_caller_is_admin();
     INT64 result = 0;
-    UINT32 hr = fw ? FwCtl(admin, op, extra, req, &result) : WfpCtl(p ? p->pid : 0, admin, op, extra, req);
+    bool discovery = fw && (op == NOVAFWC_DISCOVERY_GET || op == NOVAFWC_DISCOVERY_DISMISS);
+    if (discovery) DesktopLockAlone();
+    UINT32 hr;
+    if (discovery && (!p || !p->session || p->session != um_session_rid() || LogonActive() || ConsentActive()))
+        hr = NOVAWFP_E_ACCESS_DENIED;
+    else hr = fw ? FwCtl(admin, op, extra, req, &result) : WfpCtl(p ? p->pid : 0, admin, op, extra, req);
+    if (discovery) DesktopUnlockAlone();
     if (size && !NT_SUCCESS(CopyToUser((void *)(uintptr_t)out, req, size))) hr = 0x80004003u;
     kfree(req);
     return hr ? hr : (UINT64)result;

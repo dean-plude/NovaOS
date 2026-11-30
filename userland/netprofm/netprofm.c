@@ -49,6 +49,7 @@
 #include <netlistmgr.h>
 #include <winternl.h>
 #include "../include/novafw.h"
+#include "../include/nova_network_discovery.h"
 
 #define NLMAPI __declspec(dllexport)
 #ifndef offsetof
@@ -400,6 +401,40 @@ static HRESULT STDMETHODCALLTYPE net_get_category(INetwork *t, NLM_NETWORK_CATEG
     zfree(s);
     return S_OK;
 }
+
+static BOOL network_request_id(NovaFwNetwork *request, const GUID *id)
+{
+    WCHAR text[40];
+    if (!StringFromGUID2(id, text, ARRAYSIZE(text))) return FALSE;
+    for (unsigned i = 0; text[i]; i++) request->guid[i] = (char)text[i];
+    return TRUE;
+}
+
+NLMAPI HRESULT WINAPI NovaGetNetworkDiscoveryPrompt(NovaNetworkDiscovery *prompt)
+{
+    if (!prompt) return E_POINTER;
+    NovaFwNetwork network = {0};
+    HRESULT hr = (HRESULT)(ULONG_PTR)NtNovaSockCtl(0, NOVAFW_FW, NOVAFWC_DISCOVERY_GET, &network);
+    if (FAILED(hr)) return hr;
+    if (!network.connected || !network.prompt) return S_FALSE;
+    WCHAR guid[40];
+    for (unsigned i = 0; i < ARRAYSIZE(guid); i++) guid[i] = (WCHAR)(unsigned char)network.guid[i];
+    hr = CLSIDFromString(guid, &prompt->id);
+    if (FAILED(hr)) return hr;
+    for (unsigned i = 0; i < ARRAYSIZE(prompt->name); i++)
+        prompt->name[i] = (WCHAR)(unsigned char)network.name[i];
+    return S_OK;
+}
+
+NLMAPI HRESULT WINAPI NovaDismissNetworkDiscoveryPrompt(const GUID *id)
+{
+    if (!id) return E_POINTER;
+    NovaFwNetwork network = {0};
+    if (!network_request_id(&network, id)) return E_INVALIDARG;
+    DWORD result = (DWORD)(ULONG_PTR)NtNovaSockCtl(0, NOVAFW_FW, NOVAFWC_DISCOVERY_DISMISS, &network);
+    return result == NOVAWFP_E_NOT_FOUND ? S_FALSE : (HRESULT)result;
+}
+
 static HRESULT STDMETHODCALLTYPE net_set_category(INetwork *t, NLM_NETWORK_CATEGORY cat)
 {
     /* Domain-authenticated is the domain controller's to say */
@@ -407,18 +442,12 @@ static HRESULT STDMETHODCALLTYPE net_set_category(INetwork *t, NLM_NETWORK_CATEG
     Snap *s; const NetInfo *ni;
     HRESULT hr = net_look(t, &s, &ni);
     if (FAILED(hr)) return hr;
-    BOOL current = ni->current;
     zfree(s);
-    if (current) {
-        /* the firewall's profile follows at once */
-        NovaFwNetwork n;
-        memset(&n, 0, sizeof(n));
-        n.category = (int)cat;
-        UINT32 r = (UINT32)(ULONG_PTR)NtNovaSockCtl(0, NOVAFW_FW, NOVAFWC_NETWORK_SET, &n);
-        if (r == 0) return S_OK;
-        if (r == NOVAWFP_E_ACCESS_DENIED) return E_ACCESSDENIED;
-        /* (it went away meanwhile: write the registry as for any network) */
-    }
+    NovaFwNetwork request = {.category = (int)cat};
+    if (!network_request_id(&request, &NET(t)->id)) return E_INVALIDARG;
+    UINT32 result = (UINT32)(ULONG_PTR)NtNovaSockCtl(0, NOVAFW_FW, NOVAFWC_NETWORK_SET, &request);
+    if (result != NOVAWFP_E_NOT_FOUND) return (HRESULT)result;
+    /* Inactive profiles are stored in the network list. */
     DWORD v = (DWORD)cat;
     return reg_write(&NET(t)->id, L"Category", REG_DWORD, &v, sizeof(v));
 }

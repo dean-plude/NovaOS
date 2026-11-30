@@ -513,7 +513,7 @@ static LRESULT CALLBACK TrayProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
         if (item == TRAY_CLOCK) launch_program(calendar_application);
         if (item == TRAY_NETWORK) {
             SHELLEXECUTEINFOW request = {.cbSize = sizeof(request), .hwnd = window, .lpVerb = L"open",
-                                         .lpFile = settings_application, .lpParameters = L"ms-settings:network",
+                                         .lpFile = settings_application, .lpParameters = L"ms-settings:network-tray",
                                          .nShow = SW_SHOWNORMAL};
             ShellExecuteExW(&request);
         }

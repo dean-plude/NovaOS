@@ -188,8 +188,6 @@ bool FirewallPageTick(void)
 /* ---------------------------------------------------------------------------
  * The new-network prompt
  * ------------------------------------------------------------------------- */
-#define PROMPT_W 360
-#define PROMPT_H 176
 static WND *g_prompt;
 static UINT64 g_prompt_until;
 
@@ -256,7 +254,7 @@ bool NetworkPromptOpen(void)
     if (g_prompt) return true;
     if (!FwPromptPending()) return false;
     GdiRect work = WmWorkArea();
-    int fw_ = PROMPT_W + 2, fh = PROMPT_H + WM_TITLEBAR_H + 1;
+    int fw_ = NETWORK_PROMPT_WIDTH + 2, fh = NETWORK_PROMPT_HEIGHT + WM_TITLEBAR_H + 1;
     GdiRect frame = RECT(work.x + work.w - fw_ - 12, work.y + work.h - fh - 12, fw_, fh);
     g_prompt = WmCreateWindowEx("Networks", frame, WS_TOOLWINDOW, UI_BG, UI_ACCENT, prompt_paint, NULL, false);
     if (!g_prompt) return false;

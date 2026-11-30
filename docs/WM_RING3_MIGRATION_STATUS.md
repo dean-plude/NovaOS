@@ -3,9 +3,10 @@
 Checkpoint del 30 novembre 2026. Revisione NovaOS di riferimento
 `ed7fc701269677ea8d45e93420690d93eac9edb8`, verificata contro
 `upstream/HEAD`. Il checkout iniziale era `main`, allineato a
-`origin/main`. Il lavoro avviene in `migration/wm-ring3`, in un worktree
-separato. La specifica fornita si trova in `docs/luceos/WM_RING3_MIGRATION.md`
-nel checkout iniziale.
+`origin/main`. L'integrazione iniziale è avvenuta su `migration/wm-ring3`.
+Il checkout principale `LuceOS`, sul branch locale `main`, è avanzato con
+fast-forward fino a `f8ac30a6` ed è la base del lavoro successivo. La
+specifica è in `docs/luceos/WM_RING3_MIGRATION.md`.
 
 Il checkout iniziale conteneva modifiche in `tools/kmdf/inc/telemetry/MicrosoftTelemetry.h`
 e file locali in `.vscode/`, `docs/luceos/` e `tools/run-nova-qemu-macos.sh`.
@@ -121,8 +122,9 @@ esterni principali includono `kernel/apps`, `kernel/fs/{drives,reset}.c`,
 
 ## Evidenze M0
 
-Gli artefatti di questa sessione sono in `build/wm-baseline/` nel worktree
-della migrazione.
+Gli artefatti e il volume case-sensitive già usato per la build
+macOS sono accessibili da `build/wm-baseline/` nel checkout principale
+tramite un collegamento locale alla directory di build esistente.
 
 ### Build e suite host
 

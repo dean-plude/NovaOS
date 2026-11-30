@@ -179,6 +179,21 @@ static void test_first_show(void)
     assert(!WmActivationCanOffer(&s));
 }
 
+static void test_shell_restore(void)
+{
+    const uint32_t shown = WM_STACK_USED | WM_STACK_VISIBLE;
+    NovaWmActivationState s = { .target = 12, .active = 8, .next_z = 20, .count = SLOTS };
+    s.slots[0] = (NovaWmFocusSlot){ .id = 8, .z = 17, .flags = shown };
+    s.slots[1] = (NovaWmFocusSlot){ .id = 12, .z = 10, .flags = shown | WM_STACK_MINIMIZED |
+                                                            NOVA_WM_ACTIVATION_RESTORE_TARGET };
+    verify(s);
+    s.slots[1].flags ^= WM_STACK_MINIMIZED;
+    assert(!WmActivationCanOffer(&s));
+    s.slots[1].flags ^= WM_STACK_MINIMIZED;
+    s.slots[0].owner = 12;
+    assert(!WmActivationCanOffer(&s));
+}
+
 static void test_lease(void)
 {
     WmGeometryTxn txn = {0};
@@ -201,6 +216,7 @@ int main(void)
     test_family();
     test_trees();
     test_first_show();
+    test_shell_restore();
     test_lease();
     return 0;
 }

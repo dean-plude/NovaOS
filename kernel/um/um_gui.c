@@ -452,12 +452,15 @@ static bool gui_surface_region_owned(const GuiWin *g)
            r->gui_slot == gui_bitmap_slot(g) && !r->image && !r->placeholder && !r->section;
 }
 
-static bool gui_surface_desc(const WND *w, const GuiWin *g, UINT32 session, bool first_show,
-                             NovaWmSurfaceDesc *desc)
+typedef enum { GUI_SURFACE_SHOWN, GUI_SURFACE_HIDDEN, GUI_SURFACE_MINIMIZED } GuiSurfaceState;
+
+static bool gui_surface_desc(const WND *w, const GuiWin *g, UINT32 session,
+                             GuiSurfaceState state, NovaWmSurfaceDesc *desc)
 {
     if (!w || !session || session != um_session_rid() || gui_window(g) != w ||
         !g->proc || g->proc->exited || g->proc->kill_pending || g->proc->session != session ||
-        w->session != session || w->visible == first_show || w->minimized || w->away || g->ovl_on ||
+        w->session != session || w->visible != (state != GUI_SURFACE_HIDDEN) ||
+        w->minimized != (state == GUI_SURFACE_MINIMIZED) || w->away || g->ovl_on ||
         w->on_paint != gui_paint || w->user != g || !g->id || !g->bitmap || !g->surface_generation)
         return false;
 
@@ -488,15 +491,25 @@ static bool gui_surface_desc(const WND *w, const GuiWin *g, UINT32 session, bool
 bool UmGuiWmSurfaceEligible(const WND *w, UINT32 session)
 {
     NovaWmSurfaceDesc desc;
-    return w && w->on_paint == gui_paint && gui_surface_desc(w, w->user, session, false, &desc);
+    return w && w->on_paint == gui_paint && gui_surface_desc(w, w->user, session, GUI_SURFACE_SHOWN, &desc);
 }
 
-bool UmGuiWmFirstShowEligible(const WND *w, UINT32 session)
+static bool gui_unshown_surface_eligible(const WND *w, UINT32 session, GuiSurfaceState state)
 {
     NovaWmSurfaceDesc desc;
     if (!w || w->on_paint != gui_paint) return false;
     const GuiWin *g = w->user;
-    return g && !g->host && gui_surface_desc(w, g, session, true, &desc);
+    return g && !g->host && gui_surface_desc(w, g, session, state, &desc);
+}
+
+bool UmGuiWmFirstShowEligible(const WND *w, UINT32 session)
+{
+    return gui_unshown_surface_eligible(w, session, GUI_SURFACE_HIDDEN);
+}
+
+bool UmGuiWmRestoreEligible(const WND *w, UINT32 session)
+{
+    return gui_unshown_surface_eligible(w, session, GUI_SURFACE_MINIMIZED);
 }
 
 bool UmGuiWmDescribeSurface(const WND *w, UINT32 session, NovaWmSurfaceDesc *desc)
@@ -504,7 +517,7 @@ bool UmGuiWmDescribeSurface(const WND *w, UINT32 session, NovaWmSurfaceDesc *des
     if (!w || w->on_paint != gui_paint) return false;
     const GuiWin *g = w->user;
     NovaWmSurfaceDesc current;
-    if (!gui_surface_desc(w, g, session, false, &current)) return false;
+    if (!gui_surface_desc(w, g, session, GUI_SURFACE_SHOWN, &current)) return false;
 
     um_lock_shared(&g->proc->lock);
     bool owned = !g->proc->exited && !g->proc->kill_pending && gui_surface_region_owned(g);
@@ -538,7 +551,7 @@ bool UmGuiWmCopySurface(UINT32 session, const NovaWmSurfaceDesc *expected,
     if (!dst || !NovaWmSurfaceSliceFits(expected, slice, bytes)) return false;
     GuiWin *g = gui_surface_by_id(expected->id);
     NovaWmSurfaceDesc current;
-    if (!g || !gui_surface_desc(gui_window(g), g, session, false, &current) || memcmp(expected, &current, sizeof(current)))
+    if (!g || !gui_surface_desc(gui_window(g), g, session, GUI_SURFACE_SHOWN, &current) || memcmp(expected, &current, sizeof(current)))
         return false;
 
     UmProcess *p = g->proc;

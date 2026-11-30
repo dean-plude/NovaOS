@@ -521,7 +521,8 @@ static bool g_focus_pending;
 static NovaWmFocusState g_focus;
 static struct UmGuiPositionCall *g_position_call;
 static NovaWmPositionState g_position;
-typedef struct { bool done, first_show; } ActivationCompletion;
+typedef enum { ACTIVATE_SHOWN, ACTIVATE_FIRST_SHOW, ACTIVATE_SHELL_RESTORE } ActivationKind;
+typedef struct { bool done; ActivationKind kind; } ActivationCompletion;
 static ActivationCompletion *g_activation_waiter;
 static NovaWmActivationState g_activation;
 static WaitQueue g_activation_done = WAITQ_INIT;
@@ -871,14 +872,19 @@ bool WmModalApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const Nova
     return true;
 }
 
-static bool activation_state(const WND *w, bool first_show, NovaWmActivationState *s)
+static bool activation_state(const WND *w, ActivationKind kind, NovaWmActivationState *s)
 {
     if (!w || w->session != g_session || w->away || w->popup || w->no_activate ||
         w->disabled || WmMouseCaptured())
         return false;
-    if (first_show) {
-        if (w->owner || w->active || !(w->style & WS_TITLEBAR) ||
-            !UmGuiWmFirstShowEligible(w, g_session))
+    if (kind != ACTIVATE_SHOWN && (w->owner || w->active || !(w->style & WS_TITLEBAR)))
+        return false;
+    if (kind == ACTIVATE_FIRST_SHOW) {
+        if (!UmGuiWmFirstShowEligible(w, g_session)) return false;
+    } else if (kind == ACTIVATE_SHELL_RESTORE) {
+        if (!w->visible || !w->minimized ||
+            (!UmGuiWmRestoreEligible(w, g_session) &&
+             !CalendarIsWindow(w) && !NotepadIsWindow(w) && !TerminalIsWindow(w)))
             return false;
     } else if (!shown(w) || !UmGuiWmSurfaceEligible(w, g_session)) {
         return false;
@@ -890,7 +896,10 @@ static bool activation_state(const WND *w, bool first_show, NovaWmActivationStat
         .next_z = g_next_z, .count = WM_MAX_WINDOWS,
     };
     stack_snapshot(s->slots);
-    if (first_show) s->slots[w - g_windows].flags |= NOVA_WM_ACTIVATION_HIDDEN_TARGET;
+    if (kind == ACTIVATE_FIRST_SHOW)
+        s->slots[w - g_windows].flags |= NOVA_WM_ACTIVATION_HIDDEN_TARGET;
+    else if (kind == ACTIVATE_SHELL_RESTORE)
+        s->slots[w - g_windows].flags |= NOVA_WM_ACTIVATION_RESTORE_TARGET;
     for (int i = 0; i < WM_MAX_WINDOWS; i++) {
         const WND *other = &g_windows[i];
         if (!g_used[i]) continue;
@@ -910,7 +919,7 @@ static bool activation_current(void)
     NovaWmActivationState state;
     return g_activation_waiter && g_geometry.token && ordinary_geometry() &&
            g_session == g_geometry.session &&
-           activation_state(by_id((int)g_activation.target), g_activation_waiter->first_show, &state) &&
+           activation_state(by_id((int)g_activation.target), g_activation_waiter->kind, &state) &&
            !memcmp(&state, &g_activation, sizeof(state));
 }
 
@@ -920,6 +929,9 @@ static void complete_activation(const NovaWmActivationDecision *d)
     UINT64 token = g_geometry.token;
     WND *w = by_id((int)g_activation.target);
     bool same_session = g_session == g_geometry.session;
+    bool first_show = waiter->kind == ACTIVATE_FIRST_SHOW;
+    const char *tag = first_show ? "FIRST SHOW" :
+                      waiter->kind == ACTIVATE_SHELL_RESTORE ? "SHELL RESTORE" : "ACTIVATION";
     clear_authority();
     if (w && same_session && d) {
         for (int i = 0; i < WM_MAX_WINDOWS; i++)
@@ -936,30 +948,28 @@ static void complete_activation(const NovaWmActivationDecision *d)
         w->active = true;
         mark_dirty();
         kprintf("[WM %s] peer applied transaction %llu window %u raises %u\n",
-                waiter->first_show ? "FIRST SHOW" : "ACTIVATION",
-                (unsigned long long)token, d->target, d->count);
+                tag, (unsigned long long)token, d->target, d->count);
     } else if (w && same_session && !w->away) {
-        if (waiter->first_show) WmShowWindow(w, true);
-        if (!waiter->first_show || !w->no_activate) WmSetActive(w);
+        if (first_show) WmShowWindow(w, true);
+        if (!first_show || !w->no_activate) WmSetActive(w);
         kprintf("[WM %s] native fallback transaction %llu window %u\n",
-                waiter->first_show ? "FIRST SHOW" : "ACTIVATION",
-                (unsigned long long)token, (UINT32)w->id);
+                tag, (unsigned long long)token, (UINT32)w->id);
     }
     waiter->done = true;
     waitq_wake(&g_activation_done);
 }
 
-static bool offer_activation(WND *w, bool first_show, ActivationCompletion *waiter)
+static bool offer_activation(WND *w, ActivationKind kind, ActivationCompletion *waiter)
 {
     /* Explicit activation is an ordered observation of the whole stack. */
     WmGeometryFence(NULL);
     if (!ordinary_geometry()) return false;
     UINT64 epoch = UmWmGeometryRoleEpoch(g_session);
-    if (!epoch || !activation_state(w, first_show, &g_activation) || !WmActivationCanOffer(&g_activation) ||
+    if (!epoch || !activation_state(w, kind, &g_activation) || !WmActivationCanOffer(&g_activation) ||
         !WmGeometryTxnBegin(&g_geometry, g_session, epoch, WmAnimationTicks(), WM_ACTIVATION_TIMEOUT_TICKS))
         return false;
 
-    *waiter = (ActivationCompletion){ .first_show = first_show };
+    *waiter = (ActivationCompletion){ .kind = kind };
     g_activation_waiter = waiter;
     UmWmGeometrySignal();
     return true;
@@ -968,7 +978,7 @@ static bool offer_activation(WND *w, bool first_show, ActivationCompletion *wait
 bool WmTryClientActivation(WND *w, bool first_show)
 {
     ActivationCompletion waiter;
-    if (!offer_activation(w, first_show, &waiter)) return false;
+    if (!offer_activation(w, first_show ? ACTIVATE_FIRST_SHOW : ACTIVATE_SHOWN, &waiter)) return false;
     UINT64 deadline = g_geometry.deadline;
     while (!waiter.done) {
         UINT32 wake = waitq_gen(&g_activation_done);
@@ -1610,7 +1620,8 @@ void WmShellActivate(WND *w)
 {
 #ifdef NOVA_WM_SCENE_TEST
     static ActivationCompletion completion;
-    if (offer_activation(w, false, &completion)) return;
+    ActivationKind kind = w && w->minimized ? ACTIVATE_SHELL_RESTORE : ACTIVATE_SHOWN;
+    if (offer_activation(w, kind, &completion)) return;
 #endif
     WmSetActive(w);
 }

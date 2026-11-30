@@ -16,7 +16,7 @@ static bool finding;
 static char query[32];
 typedef enum {
     PAGE_STORAGE, PAGE_PERSONALIZATION, PAGE_DISPLAY, PAGE_NETWORK, PAGE_SYSTEM, PAGE_ABOUT,
-    PAGE_SOUND, SETTINGS_PAGE_COUNT,
+    PAGE_SOUND, PAGE_TIME_LANGUAGE, SETTINGS_PAGE_COUNT,
 } SettingsPage;
 static SettingsPage current_page;
 
@@ -105,6 +105,7 @@ static void settings_draw_column(GdiRect r, const char *text, GdiColor color, UI
 #include "settings_network.h"
 #include "settings_system.h"
 #include "settings_sound.h"
+#include "settings_time.h"
 
 static NovaWmSettingsStorageInfo storage_status(int width)
 {
@@ -136,7 +137,7 @@ static bool matches(const char *text, const char *key)
 
 static const char *page_title(SettingsPage page)
 {
-    static const char *const titles[] = {"Storage", "Personalization", "Display", "Network", "System", "About", "Sound"};
+    static const char *const titles[] = {"Storage", "Personalization", "Display", "Network", "System", "About", "Sound", "Time & language"};
     return titles[page];
 }
 
@@ -154,6 +155,8 @@ static unsigned navigation_pages(SettingsPage pages[SETTINGS_PAGE_COUNT])
     if (matches("personalization background color colors theme themes picture wallpaper", query))
         pages[count++] = PAGE_PERSONALIZATION;
     if (matches("storage disk drive space memory ram", query)) pages[count++] = PAGE_STORAGE;
+    if (matches("time language region regional format locale date number currency zone keyboard layout", query))
+        pages[count++] = PAGE_TIME_LANGUAGE;
     if (matches("about version build kernel fonts licence", query)) pages[count++] = PAGE_ABOUT;
     return count;
 }
@@ -194,6 +197,7 @@ static int content_maximum(const SettingsFrame *frame)
     if (current_page == PAGE_SYSTEM) bottom = frame->py + SettingsSystemBodyHeight(advanced_startup_failed);
     if (current_page == PAGE_ABOUT) bottom = frame->py + SETTINGS_ABOUT_BODY_H;
     if (current_page == PAGE_SOUND) bottom = frame->py + sound_height();
+    if (current_page == PAGE_TIME_LANGUAGE) bottom = frame->py + SettingsTimeBodyHeight(frame->pw);
     return bottom + 24 - frame->view.y;
 }
 
@@ -231,7 +235,7 @@ static void paint(HWND w)
         SettingsFrame frame = SettingsFrameOf(c);
         NovaWmSettingsNavigation nav = { .find = finding };
         strcpy(nav.query, query);
-        static const Glyph glyphs[] = {GL_FOLDER, GL_PICTURES, GL_WINDOWS, GL_NETWORK, GL_PC, GL_NOVA, GL_SPEAKER};
+        static const Glyph glyphs[] = {GL_FOLDER, GL_PICTURES, GL_WINDOWS, GL_NETWORK, GL_PC, GL_NOVA, GL_SPEAKER, GL_GEAR};
         SettingsPage pages[SETTINGS_PAGE_COUNT];
         nav.count = navigation_pages(pages);
         for (unsigned i = 0; i < nav.count; ++i) {
@@ -259,6 +263,8 @@ static void paint(HWND w)
             paint_about(frame.px, top, frame.pw);
         } else if (current_page == PAGE_SOUND) {
             paint_sound(frame.px, top, frame.pw);
+        } else if (current_page == PAGE_TIME_LANGUAGE) {
+            paint_time_language(frame.px, top, frame.pw);
         } else {
             NovaWmSettingsStorageInfo storage = storage_status(frame.pw);
             SettingsPaintStorage(&storage, frame.px, top, frame.pw);
@@ -314,6 +320,8 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             sound_click(x - f.px, y - f.py + content_scroll, f.pw);
         } else if (current_page == PAGE_NETWORK && inside(f.view, x, y)) {
             ethernet_click(w, f.px, f.py - content_scroll, f.pw, x, y);
+        } else if (current_page == PAGE_TIME_LANGUAGE && inside(f.view, x, y)) {
+            time_language_click(w, f.px, f.py - content_scroll, f.pw, x, y);
         }
         InvalidateRect(w, NULL, FALSE);
         return 0;
@@ -405,7 +413,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         poll_reset();
         bool applied = ethernet_poll();
         bool network_changed = current_page == PAGE_NETWORK && refresh_network();
-        if (current_page == PAGE_STORAGE || current_page == PAGE_SYSTEM ||
+        if (current_page == PAGE_STORAGE || current_page == PAGE_SYSTEM || current_page == PAGE_TIME_LANGUAGE ||
             (current_page == PAGE_NETWORK && (network_changed || applied)) ||
             (current_page == PAGE_SOUND && refresh_sound()))
             InvalidateRect(w, NULL, FALSE);
@@ -428,6 +436,11 @@ static bool command_page(const char *arg, SettingsPage *page)
     }
     if (!stricmp(arg, "about")) {
         *page = PAGE_ABOUT;
+        return true;
+    }
+    if (!stricmp(arg, "dateandtime") || !stricmp(arg, "regionformatting") ||
+        !stricmp(arg, "regionlanguage") || !stricmp(arg, "keyboard")) {
+        *page = PAGE_TIME_LANGUAGE;
         return true;
     }
     if (!stricmp(arg, "storage") || !stricmp(arg, "storagesense")) {

@@ -237,15 +237,6 @@ static int network_height(void)
     return 88 + (network.count ? (int)network.count * 50 - 6 : GDI_FONT_H);
 }
 
-static void network_column(GdiRect r, const char *text, GdiColor color, UINT align)
-{
-    WCHAR wide[128];
-    if (!MultiByteToWideChar(CP_UTF8, 0, text, -1, wide, 128)) return;
-    RECT physical = bounds(r);
-    SetTextColor(dc, color);
-    DrawTextW(dc, wide, -1, &physical, align | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
-}
-
 static void paint_network(int x, int y, int w)
 {
     static const char *const states[] = {
@@ -273,7 +264,9 @@ static void paint_network(int x, int y, int w)
         int row = y + 88 + (int)i * 50;
         int split = w / 2;
         GdiRoundRect(SETTINGS_RECT(x, row, w, 44), 6, UI_CARD, GDI_TRANSPARENT);
-        network_column(SETTINGS_RECT(x + 16, row + 14, split - 24, 20), network.rows[i].label, UI_TEXT, DT_LEFT);
-        network_column(SETTINGS_RECT(x + split + 8, row + 14, w - split - 24, 20), network.rows[i].value, UI_TEXT2, DT_RIGHT);
+        settings_draw_column(SETTINGS_RECT(x + 16, row + 14, split - 24, 20),
+                             network.rows[i].label, UI_TEXT, DT_LEFT);
+        settings_draw_column(SETTINGS_RECT(x + split + 8, row + 14, w - split - 24, 20),
+                             network.rows[i].value, UI_TEXT2, DT_RIGHT);
     }
 }

@@ -1,4 +1,4 @@
-/* Standalone Settings for Storage, Network, desktop backgrounds and display modes. */
+/* The standalone Settings process owns its pages and Win32 window. */
 #include <windows.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -12,7 +12,9 @@ static HFONT bold, heading;
 static int content_scroll;
 static bool finding;
 static char query[32];
-typedef enum { PAGE_STORAGE, PAGE_PERSONALIZATION, PAGE_DISPLAY, PAGE_NETWORK, SETTINGS_PAGE_COUNT } SettingsPage;
+typedef enum {
+    PAGE_STORAGE, PAGE_PERSONALIZATION, PAGE_DISPLAY, PAGE_NETWORK, PAGE_SYSTEM, PAGE_ABOUT, SETTINGS_PAGE_COUNT,
+} SettingsPage;
 static SettingsPage current_page;
 
 static GdiRect GdiClipRect(void) { return active_clip; }
@@ -78,8 +80,18 @@ static bool inside(GdiRect r, int x, int y)
     return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
 }
 
+static void settings_draw_column(GdiRect r, const char *text, GdiColor color, UINT align)
+{
+    WCHAR wide[128];
+    if (!MultiByteToWideChar(CP_UTF8, 0, text, -1, wide, 128)) return;
+    RECT physical = bounds(r);
+    SetTextColor(dc, color);
+    DrawTextW(dc, wide, -1, &physical, align | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+}
+
 #include "settings_display.h"
 #include "settings_network.h"
+#include "settings_system.h"
 
 static NovaWmSettingsStorageInfo storage_status(int width)
 {
@@ -111,13 +123,15 @@ static bool matches(const char *text, const char *key)
 
 static const char *page_title(SettingsPage page)
 {
-    static const char *const titles[] = {"Storage", "Personalization", "Display", "Network"};
+    static const char *const titles[] = {"Storage", "Personalization", "Display", "Network", "System", "About"};
     return titles[page];
 }
 
 static unsigned navigation_pages(SettingsPage pages[SETTINGS_PAGE_COUNT])
 {
     unsigned count = 0;
+    if (matches("system about pc processor memory uptime recovery reset advanced startup safe mode", query))
+        pages[count++] = PAGE_SYSTEM;
     if (matches("display screen resolution scale monitor dpi arrange multiple displays adapter", query))
         pages[count++] = PAGE_DISPLAY;
     if (matches("network ethernet adapter internet connection address dhcp dns", query))
@@ -125,6 +139,7 @@ static unsigned navigation_pages(SettingsPage pages[SETTINGS_PAGE_COUNT])
     if (matches("personalization background color colors theme themes picture wallpaper", query))
         pages[count++] = PAGE_PERSONALIZATION;
     if (matches("storage disk drive space memory ram", query)) pages[count++] = PAGE_STORAGE;
+    if (matches("about version build kernel fonts licence", query)) pages[count++] = PAGE_ABOUT;
     return count;
 }
 
@@ -138,6 +153,7 @@ static void change_page(SettingsPage page)
             start_network();
             refresh_network();
         }
+        if (page == PAGE_SYSTEM || page == PAGE_ABOUT) read_system_strings();
     }
     current_page = page;
     content_scroll = 0;
@@ -150,6 +166,8 @@ static int content_maximum(const SettingsFrame *frame)
         bottom = SettingsBackgroundLayoutOf(frame->px, frame->py, frame->pw, picture_count, 1).bottom;
     if (current_page == PAGE_DISPLAY) bottom = frame->py + display_height(frame->pw);
     if (current_page == PAGE_NETWORK) bottom = frame->py + network_height();
+    if (current_page == PAGE_SYSTEM) bottom = frame->py + SettingsSystemBodyHeight(advanced_startup_failed);
+    if (current_page == PAGE_ABOUT) bottom = frame->py + SETTINGS_ABOUT_BODY_H;
     return bottom + 24 - frame->view.y;
 }
 
@@ -187,7 +205,7 @@ static void paint(HWND w)
         SettingsFrame frame = SettingsFrameOf(c);
         NovaWmSettingsNavigation nav = { .find = finding };
         strcpy(nav.query, query);
-        static const Glyph glyphs[] = {GL_FOLDER, GL_PICTURES, GL_WINDOWS, GL_NETWORK};
+        static const Glyph glyphs[] = {GL_FOLDER, GL_PICTURES, GL_WINDOWS, GL_NETWORK, GL_PC, GL_NOVA};
         SettingsPage pages[SETTINGS_PAGE_COUNT];
         nav.count = navigation_pages(pages);
         for (unsigned i = 0; i < nav.count; ++i) {
@@ -209,6 +227,10 @@ static void paint(HWND w)
             paint_display(frame.px, top, frame.pw);
         } else if (current_page == PAGE_NETWORK) {
             paint_network(frame.px, top, frame.pw);
+        } else if (current_page == PAGE_SYSTEM) {
+            paint_system(frame.px, top, frame.pw);
+        } else if (current_page == PAGE_ABOUT) {
+            paint_about(frame.px, top, frame.pw);
         } else {
             NovaWmSettingsStorageInfo storage = storage_status(frame.pw);
             SettingsPaintStorage(&storage, frame.px, top, frame.pw);
@@ -279,6 +301,13 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
                              logical((short)LOWORD(lp)), logical((short)HIWORD(lp)));
             return 0;
         }
+        if (current_page == PAGE_SYSTEM) {
+            SettingsFrame frame = SettingsFrameOf(client(w));
+            int x = logical((short)LOWORD(lp)), y = logical((short)HIWORD(lp));
+            if (inside(frame.view, x, y)) system_click(w, &frame, x, y);
+            InvalidateRect(w, NULL, FALSE);
+            return 0;
+        }
         break;
     case WM_CANCELMODE:
     case WM_CAPTURECHANGED:
@@ -333,7 +362,8 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         InvalidateRect(w, NULL, FALSE);
         break;
     case WM_TIMER:
-        if (current_page == PAGE_STORAGE || (current_page == PAGE_NETWORK && refresh_network()))
+        if (current_page == PAGE_STORAGE || current_page == PAGE_SYSTEM ||
+            (current_page == PAGE_NETWORK && refresh_network()))
             InvalidateRect(w, NULL, FALSE);
         return 0;
     case WM_DESTROY:
@@ -347,6 +377,14 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 static bool command_page(const char *arg, SettingsPage *page)
 {
     if (!strnicmp(arg, "ms-settings:", 12)) arg += 12;
+    if (!*arg || !stricmp(arg, "system") || !stricmp(arg, "recovery")) {
+        *page = PAGE_SYSTEM;
+        return true;
+    }
+    if (!stricmp(arg, "about")) {
+        *page = PAGE_ABOUT;
+        return true;
+    }
     if (!stricmp(arg, "storage") || !stricmp(arg, "storagesense")) {
         *page = PAGE_STORAGE;
         return true;
@@ -371,7 +409,7 @@ static bool command_page(const char *arg, SettingsPage *page)
 
 int main(int argc, char **argv)
 {
-    SettingsPage initial = PAGE_STORAGE;
+    SettingsPage initial = PAGE_SYSTEM;
     if (argc > 1 && !command_page(argv[1], &initial)) return 1;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     HINSTANCE instance = GetModuleHandleW(NULL);

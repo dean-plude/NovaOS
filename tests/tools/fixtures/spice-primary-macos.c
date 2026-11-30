@@ -1,0 +1,200 @@
+/* One RGB frame from a test-owned local SPICE GL display channel. */
+#include <CoreFoundation/CoreFoundation.h>
+#include <IOSurface/IOSurface.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <poll.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+/* UTM ships the dynamic libraries without public headers. The symbols
+ * below use the GLib and SPICE public C ABI from CocoaSpice's headers. */
+typedef struct Session Session;
+typedef struct Channel Channel;
+typedef struct MainLoop MainLoop;
+typedef void (*Callback)(void);
+typedef struct {
+    int fd;
+    uint32_t width, height, stride, fourcc;
+    int y0top;
+} Scanout;
+
+extern Session *spice_session_new(void);
+extern int spice_session_connect(Session *);
+extern void spice_session_disconnect(Session *);
+extern int spice_channel_connect(Channel *);
+extern const Scanout *spice_display_channel_get_gl_scanout(Channel *);
+extern void spice_display_channel_gl_draw_done(Channel *);
+extern void g_object_get(void *, const char *, ...);
+extern void g_object_set(void *, const char *, ...);
+extern void g_object_unref(void *);
+extern unsigned long g_signal_connect_data(void *, const char *, Callback, void *, void *, unsigned);
+extern MainLoop *g_main_loop_new(void *, int);
+extern void g_main_loop_run(MainLoop *);
+extern void g_main_loop_quit(MainLoop *);
+extern void g_main_loop_unref(MainLoop *);
+extern unsigned g_timeout_add_seconds(unsigned, int (*)(void *), void *);
+extern int g_source_remove(unsigned);
+
+#define FOURCC(a, b, c, d) ((uint32_t)(a)<<24 | (uint32_t)(b)<<16 | (uint32_t)(c)<<8 | (uint32_t)(d))
+
+typedef struct {
+    MainLoop *loop;
+    IOSurfaceRef surface;
+    uint32_t width, height;
+    bool top_down, saved, timed_out;
+    unsigned scanouts, draws;
+    uint8_t *rgb;
+    size_t rgb_bytes;
+    const char *out;
+} Capture;
+
+static void scanout_changed(Channel *channel, void *spec, Capture *capture)
+{
+    (void)spec;
+    if (capture->surface) {
+        CFRelease(capture->surface);
+        capture->surface = NULL;
+    }
+    const Scanout *scanout = spice_display_channel_get_gl_scanout(channel);
+    if (!scanout || scanout->fd < 0) return;
+    capture->scanouts++;
+    fprintf(stderr, "GL primary scanout %ux%u stride %u fourcc %08x y0top %d\n",
+            scanout->width, scanout->height, scanout->stride, scanout->fourcc, scanout->y0top);
+    if (scanout->width != capture->width || scanout->height != capture->height) return;
+
+    struct pollfd fd = { .fd = scanout->fd, .events = POLLIN };
+    IOSurfaceID id = 0;
+    if (poll(&fd, 1, 0) != 1 || !(fd.revents & POLLIN) ||
+        fd.revents & (POLLHUP | POLLERR | POLLNVAL) ||
+        read(fd.fd, &id, sizeof(id)) != sizeof(id)) {
+        fprintf(stderr, "No live IOSurface token on GL descriptor (events %x)\n", fd.revents);
+        return;
+    }
+    capture->surface = IOSurfaceLookup(id);
+    capture->top_down = scanout->y0top != 0;
+    if (!capture->surface) fprintf(stderr, "IOSurface lookup failed for the primary scanout\n");
+}
+
+static size_t copy_nonblack(Capture *capture)
+{
+    IOSurfaceRef surface = capture->surface;
+    if (!surface || IOSurfaceLock(surface, kIOSurfaceLockReadOnly, NULL) != 0) return 0;
+
+    size_t nonblack = 0;
+    uint32_t format = IOSurfaceGetPixelFormat(surface);
+    bool rgba = format == FOURCC('R','G','B','A');
+    bool bgra = format == FOURCC('B','G','R','A');
+    size_t pitch = IOSurfaceGetBytesPerRow(surface), width = capture->width, height = capture->height;
+    const uint8_t *base = IOSurfaceGetBaseAddress(surface);
+    if (base && (rgba || bgra) && IOSurfaceGetPlaneCount(surface) <= 1 &&
+        IOSurfaceGetBytesPerElement(surface) == 4 && IOSurfaceGetWidth(surface) == width &&
+        IOSurfaceGetHeight(surface) == height && pitch >= width * 4 &&
+        pitch <= IOSurfaceGetAllocSize(surface) / height) {
+        for (size_t y = 0; y < height; y++) {
+            const uint8_t *line = base + (capture->top_down ? y : height - 1 - y) * pitch;
+            uint8_t *rgb = capture->rgb + y * width * 3;
+            for (size_t x = 0; x < width; x++, line += 4, rgb += 3) {
+                rgb[0] = line[rgba ? 0 : 2];
+                rgb[1] = line[1];
+                rgb[2] = line[rgba ? 2 : 0];
+                nonblack += (rgb[0] | rgb[1] | rgb[2]) != 0;
+            }
+        }
+    } else if (capture->draws <= 3) {
+        fprintf(stderr, "Unsupported IOSurface format %08x, pitch %zu, %zux%zu %zu planes\n",
+                format, pitch, IOSurfaceGetWidth(surface), IOSurfaceGetHeight(surface),
+                IOSurfaceGetPlaneCount(surface));
+    }
+    if (IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL) != 0) return 0;
+    return nonblack;
+}
+
+static bool write_frame(const Capture *capture)
+{
+    FILE *file = fopen(capture->out, "wbx");
+    if (!file) { perror("output"); return false; }
+    bool ok = fprintf(file, "P6\n%u %u\n255\n", capture->width, capture->height) > 0 &&
+        fwrite(capture->rgb, 1, capture->rgb_bytes, file) == capture->rgb_bytes;
+    if (fclose(file) != 0) ok = false;
+    if (!ok) unlink(capture->out);
+    return ok;
+}
+
+static void draw(Channel *channel, uint32_t x, uint32_t y, uint32_t w, uint32_t h, Capture *capture)
+{
+    (void)x; (void)y; (void)w; (void)h;
+    capture->draws++;
+    size_t nonblack = !capture->saved ? copy_nonblack(capture) : 0;
+
+    /* Acknowledge the producer after unlocking and copying the IOSurface.
+     * Parsing failures or a black frame must also release the draw. */
+    spice_display_channel_gl_draw_done(channel);
+    if (nonblack <= 1024) return;
+    capture->saved = write_frame(capture);
+    if (capture->saved)
+        fprintf(stderr, "Saved primary GL frame with %zu nonblack pixels\n", nonblack);
+    g_main_loop_quit(capture->loop);
+}
+
+static void channel_opened(Session *session, Channel *channel, Capture *capture)
+{
+    (void)session;
+    int type = -1, id = -1;
+    g_object_get(channel, "channel-type", &type, "channel-id", &id, NULL);
+    fprintf(stderr, "SPICE channel type %d id %d\n", type, id);
+    if (type != 2 || id != 0) return; /* SPICE DISPLAY, primary only */
+    g_signal_connect_data(channel, "notify::gl-scanout", (Callback)scanout_changed, capture, NULL, 0);
+    g_signal_connect_data(channel, "gl-draw", (Callback)draw, capture, NULL, 0);
+    spice_channel_connect(channel);
+}
+
+static int timeout(void *arg)
+{
+    Capture *capture = arg;
+    capture->timed_out = true;
+    g_main_loop_quit(capture->loop);
+    return 0;
+}
+
+static uint32_t dimension(const char *str)
+{
+    char *end;
+    unsigned long value = strtoul(str, &end, 10);
+    return value && value <= 4096 && !*end ? (uint32_t)value : 0;
+}
+
+int main(int argc, char **argv)
+{
+    struct stat socket_info;
+    if (argc != 5 || argv[1][0] != '/' || lstat(argv[1], &socket_info) ||
+        !S_ISSOCK(socket_info.st_mode) || socket_info.st_uid != getuid()) {
+        fprintf(stderr, "Usage: %s OWNED_UNIX_SOCKET WIDTH HEIGHT NEW.ppm\n", argv[0]);
+        return 2;
+    }
+    Capture capture = { .width = dimension(argv[2]), .height = dimension(argv[3]), .out = argv[4] };
+    if (!capture.width || !capture.height) return 2;
+    capture.rgb_bytes = (size_t)capture.width * capture.height * 3;
+    capture.rgb = malloc(capture.rgb_bytes);
+    if (!capture.rgb) return 1;
+    capture.loop = g_main_loop_new(NULL, 0);
+    Session *session = spice_session_new();
+    g_object_set(session, "unix-path", argv[1], NULL);
+    g_signal_connect_data(session, "channel-new", (Callback)channel_opened, &capture, NULL, 0);
+    if (spice_session_connect(session)) {
+        unsigned timer = g_timeout_add_seconds(45, timeout, &capture);
+        g_main_loop_run(capture.loop);
+        if (!capture.timed_out) g_source_remove(timer);
+        spice_session_disconnect(session);
+    }
+    if (!capture.saved)
+        fprintf(stderr, "No nonblack primary frame from %u scanouts and %u draws\n", capture.scanouts, capture.draws);
+    if (capture.surface) CFRelease(capture.surface);
+    g_object_unref(session);
+    g_main_loop_unref(capture.loop);
+    free(capture.rgb);
+    return !capture.saved;
+}

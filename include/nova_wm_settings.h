@@ -192,3 +192,30 @@ _Static_assert(sizeof(NovaWmSettingsNavRow) == 40, "WM Settings nav row ABI");
 _Static_assert(sizeof(NovaWmSettingsNavigation) == 716, "WM Settings navigation ABI");
 _Static_assert(offsetof(NovaWmSettingsSystemPaint, navigation) == 60, "WM Settings navigation layout");
 _Static_assert(sizeof(NovaWmSettingsSystemPaint) == 984, "WM Settings System ABI");
+
+#define NOVA_WM_SETTINGS_PRINTER_ROWS 5
+#define NOVA_WM_SETTINGS_PRINTER_MAX 32
+
+typedef struct {
+    uint32_t primary;
+    char name[128], status[300];
+} NovaWmSettingsPrinterRow;
+
+typedef struct {
+    uint32_t count, focused;
+    char address[160], error[96], more[64];
+    NovaWmSettingsPrinterRow rows[NOVA_WM_SETTINGS_PRINTER_ROWS];
+} NovaWmSettingsPrinterInfo;
+
+typedef struct {
+    uint64_t generation;
+    int32_t width, height;
+    uint32_t scale;
+    int32_t content_pos;
+    NovaWmScrollPaint content_bar;
+    NovaWmSettingsNavigation navigation;
+    NovaWmSettingsPrinterInfo printers;
+} NovaWmSettingsPrinterPaint;
+
+_Static_assert(offsetof(NovaWmSettingsPrinterPaint, printers) == 776, "WM Settings Printers layout");
+_Static_assert(sizeof(NovaWmSettingsPrinterPaint) == 3264, "WM Settings Printers ABI");

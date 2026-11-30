@@ -734,6 +734,15 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
             else if (!status)
                 status = ST_NOT_SUPPORTED;
         }
+        if (status == ST_DEVICE_NOT_READY) {
+            NovaWmSettingsPrinterPaint printers;
+            r.header.operation = NOVA_WM_SCENE_SETTINGS_PRINTERS;
+            status = NtNovaWmCtl(&r.header, sizeof(r), &printers, sizeof(printers));
+            if (!status && SettingsPaintPrintersSnapshot(&printers, grant->scene, client))
+                stats->settings_operation = r.header.operation;
+            else if (!status)
+                status = ST_NOT_SUPPORTED;
+        }
     } else if (welcome) {
         NovaWmWelcomePaint paint;
         memcpy(&paint, scene.welcome_packet, sizeof(paint));
@@ -1216,6 +1225,7 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
                             scene.settings_operation != stats.settings_operation;
     if (stats.settings_operation && settings_changed) {
         const char *page = "System";
+        if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_PRINTERS) page = "Printers";
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_ABOUT) page = "About";
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_DISPLAY) page = "Display";
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_STORAGE) page = "Storage";

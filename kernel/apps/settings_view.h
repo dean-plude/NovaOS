@@ -153,3 +153,13 @@ GdiRect SettingsTimeChangeButton(int x, int y, int width);
 int SettingsTimeBodyHeight(int width);
 int SettingsPaintTimeInfo(const NovaWmSettingsTimeInfo *time, int x, int y, int width);
 bool SettingsPaintTimeSnapshot(const NovaWmSettingsTimePaint *snapshot, uint64_t generation, GdiRect client);
+
+#define SETTINGS_PRINTER_ROW_H 60
+GdiRect SettingsPrinterRemove(int x, int y, int w, int row);
+GdiRect SettingsPrinterDefault(int x, int y, int w, int row);
+int SettingsPrinterFormY(int y, int count);
+GdiRect SettingsPrinterAddress(int x, int form_y, int w);
+GdiRect SettingsPrinterAdd(int x, int form_y, int w);
+int SettingsPrinterBodyHeight(const NovaWmSettingsPrinterInfo *printers);
+int SettingsPaintPrinters(const NovaWmSettingsPrinterInfo *printers, int x, int y, int w);
+bool SettingsPaintPrintersSnapshot(const NovaWmSettingsPrinterPaint *snapshot, uint64_t generation, GdiRect client);

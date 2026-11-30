@@ -49,3 +49,7 @@ bool SettingsCommitAboutPaint(struct WND *window);
 bool SettingsDescribeTimePaint(const struct WND *window, uint64_t generation, uint32_t scale,
                                NovaWmSettingsTimePaint *out);
 bool SettingsCommitTimePaint(struct WND *window);
+
+bool SettingsDescribePrintersPaint(const struct WND *window, uint64_t generation, uint32_t scale,
+                                   NovaWmSettingsPrinterPaint *out);
+bool SettingsCommitPrintersPaint(struct WND *window, const NovaWmSettingsPrinterPaint *snapshot);

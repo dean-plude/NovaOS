@@ -916,7 +916,13 @@ static bool tick_thumbs(Settings *st)                         /* wallpaper thumb
     return true;
 }
 
-static bool tick_printers(Settings *st) { return um_registry_generation() != st->prn_gen; }   /* added, named, removed... */
+static bool tick_printers(Settings *st)
+{
+    UINT32 generation = um_registry_generation();
+    if (generation == st->prn_gen) return false;
+    st->prn_gen = generation;
+    return true;
+}
 
 static bool tick_sound(Settings *st)                          /* a device plugged in or out */
 {
@@ -1515,9 +1521,7 @@ static void accounts_key(Settings *st, const KeyEvent *k)
  * set_paint + set_mouse. */
 #define PRN_KEY    "Machine\\SYSTEM\\CurrentControlSet\\Control\\Print\\Printers"
 #define PRN_DEVICE "User\\" UM_USER_SID "\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Windows"
-#define PRN_MAX    32
-#define PRN_SHOWN  5                 /* (the rows that fit above the Add form) */
-#define PRN_ROW_H  60
+#define PRN_MAX    NOVA_WM_SETTINGS_PRINTER_MAX
 typedef struct { char name[128], port[160], location[96]; UINT32 status; bool pending; } Prn;
 static Prn g_prn[PRN_MAX];
 
@@ -1559,54 +1563,36 @@ static void prn_default(const Prn *p, int n, char *out, int cap)
     if (n) { strncpy(out, p[0].name, (size_t)cap - 1); out[cap - 1] = '\0'; }
 }
 
-static GdiRect r_prn_remove(int x, int y, int w, int i)  { return RECT(x + w - 16 - 96, y + i * PRN_ROW_H + 12, 96, 32); }
-static GdiRect r_prn_default(int x, int y, int w, int i) { return RECT(x + w - 16 - 96 - 12 - 136, y + i * PRN_ROW_H + 12, 136, 32); }
-static int prn_add_y(int y, int n) { return y + (n < 1 ? 1 : n > PRN_SHOWN ? PRN_SHOWN + 1 : n) * PRN_ROW_H + 8; }
-static GdiRect r_prn_box(int x, int ay, int w) { return RECT(x, ay + 70, w - 112, 32); }
-static GdiRect r_prn_add(int x, int ay, int w) { return RECT(x + w - 100, ay + 70, 100, 32); }
-
-static int page_printers(Settings *st, int x, int y, int w)
+static void describe_printers(const Settings *st, NovaWmSettingsPrinterInfo *out)
 {
     Prn *p = g_prn;
     int n = prn_list(p, PRN_MAX);
     char def[128];
     prn_default(p, n, def, sizeof(def));
-    st->prn_gen = um_registry_generation();
-    for (int i = 0; i < n && i < PRN_SHOWN; i++) {
-        int ry = y + i * PRN_ROW_H;
-        bool is_def = !strcmp(p[i].name, def);
-        GdiRoundRect(RECT(x, ry, w, PRN_ROW_H - 8), 8, UI_CARD, GDI_TRANSPARENT);
-        AppDrawGlyph(GL_PRINTER, x + 16, ry + 14, 24, UI_TEXT2);
-        GdiTextBold(x + 52, ry + 8, p[i].name, UI_TEXT);
-        char line[300];
+    memset(out, 0, sizeof(*out));
+    out->count = n;
+    out->focused = st->prn_focus;
+    strncpy(out->address, st->prn_text, sizeof(out->address) - 1);
+    strncpy(out->error, st->prn_err, sizeof(out->error) - 1);
+    if (n > NOVA_WM_SETTINGS_PRINTER_ROWS) ksnprintf(out->more, sizeof(out->more), "and %d more", n - NOVA_WM_SETTINGS_PRINTER_ROWS);
+    for (int i = 0; i < n && i < NOVA_WM_SETTINGS_PRINTER_ROWS; ++i) {
+        NovaWmSettingsPrinterRow *row = &out->rows[i];
+        row->primary = !strcmp(p[i].name, def);
+        strncpy(row->name, p[i].name, sizeof(row->name) - 1);
         const char *state = p[i].pending ? "Setting up..." : (p[i].status & 0x80) ? "Offline" :
                             (p[i].status & 0x1) ? "Paused" : "Ready";
-        /* "Default - Ready - where it is" (or its port when it says nowhere) */
         const char *where = p[i].location[0] ? p[i].location : strcmp(p[i].port, "PORTPROMPT:") ? p[i].port : "";
-        ksnprintf(line, sizeof(line), "%s%s%s%s", is_def ? "Default  -  " : "", state, where[0] ? "  -  " : "", where);
-        GdiTextT(x + 52, ry + 30, line, UI_TEXT2);
-        if (!is_def) UiButton(r_prn_default(x, y, w, i), "Set as default", false);
-        UiButton(r_prn_remove(x, y, w, i), "Remove", false);
+        ksnprintf(row->status, sizeof(row->status), "%s%s%s%s", row->primary ? "Default  -  " : "", state,
+                  where[0] ? "  -  " : "", where);
     }
-    if (!n) GdiTextT(x, y + 8, "No printers.", UI_TEXT2);
-    if (n > PRN_SHOWN) {
-        char more[64];
-        ksnprintf(more, sizeof(more), "and %d more", n - PRN_SHOWN);
-        GdiTextT(x + 16, y + PRN_SHOWN * PRN_ROW_H + 12, more, UI_TEXT2);
-    }
-    int ay = prn_add_y(y, n);
-    GdiTextBold(x, ay, "Add a network printer", UI_TEXT);
-    GdiTextT(x, ay + 24, "Its IP address or host name, or an ipp://, ipps:// or http:// address.", UI_TEXT2);
-    GdiTextT(x, ay + 44, "Printers that support IPP Everywhere (Mopria) print without a driver.", UI_TEXT2);
-    GdiRect b = r_prn_box(x, ay, w);
-    GdiRoundRect(b, 6, UI_BG, GDI_TRANSPARENT);
-    GdiRoundBorderAlpha(b, 6, st->prn_focus ? UI_ACCENT : GDI_WHITE, st->prn_focus ? 200 : 30);
-    if (st->prn_text[0] || st->prn_focus) GdiTextT(b.x + 10, b.y + (b.h - GDI_FONT_H) / 2, st->prn_text, UI_TEXT);
-    else GdiTextT(b.x + 10, b.y + (b.h - GDI_FONT_H) / 2, "192.168.1.20", UI_TEXT2);
-    if (st->prn_focus) GdiFillRect(RECT(b.x + 10 + GdiTextW(st->prn_text) + 1, b.y + 7, 2, b.h - 14), UI_ACCENT);
-    UiButton(r_prn_add(x, ay, w), "Add", true);
-    if (st->prn_err[0]) { GdiTextT(x, ay + 112, st->prn_err, GDI_C(0xE0, 0x60, 0x60)); return ay + 112 + GDI_FONT_H; }
-    return ay + 102;
+}
+
+static int page_printers(Settings *st, int x, int y, int w)
+{
+    NovaWmSettingsPrinterInfo info;
+    describe_printers(st, &info);
+    st->prn_gen = um_registry_generation();
+    return SettingsPaintPrinters(&info, x, y, w);
 }
 
 /* Add the printer whose address was typed */
@@ -1672,20 +1658,20 @@ static void prn_mouse(Settings *st, int x, int y, int w, int mx, int my)
     int n = prn_list(p, PRN_MAX);
     char def[128];
     prn_default(p, n, def, sizeof(def));
-    int ay = prn_add_y(y, n);
-    st->prn_focus = UiHit(r_prn_box(x, ay, w), mx, my);
-    if (UiHit(r_prn_add(x, ay, w), mx, my)) { prn_add(st); return; }
-    for (int i = 0; i < n && i < PRN_SHOWN; i++) {
+    int ay = SettingsPrinterFormY(y, n);
+    st->prn_focus = UiHit(SettingsPrinterAddress(x, ay, w), mx, my);
+    if (UiHit(SettingsPrinterAdd(x, ay, w), mx, my)) { prn_add(st); return; }
+    for (int i = 0; i < n && i < NOVA_WM_SETTINGS_PRINTER_ROWS; i++) {
         char path[300];
         ksnprintf(path, sizeof(path), PRN_KEY "\\%s", p[i].name);
         bool is_def = !strcmp(p[i].name, def);
-        if (!is_def && UiHit(r_prn_default(x, y, w, i), mx, my)) {
+        if (!is_def && UiHit(SettingsPrinterDefault(x, y, w, i), mx, my)) {
             char dev[300];
             ksnprintf(dev, sizeof(dev), "%s,winspool,%s", p[i].name, p[i].port);
             um_registry_set_sz(PRN_DEVICE, "Device", dev);
             return;
         }
-        if (UiHit(r_prn_remove(x, y, w, i), mx, my)) {
+        if (UiHit(SettingsPrinterRemove(x, y, w, i), mx, my)) {
             um_registry_delete_tree(path);
             if (is_def) um_registry_delete_value(PRN_DEVICE, "Device");
             kprintf("[SETTINGS] Removed printer \"%s\"\n", p[i].name);
@@ -2522,6 +2508,46 @@ bool SettingsCommitTimePaint(WND *w)
     SettingsFrame f = SettingsFrameOf(c);
     describe_navigation(st, c, &f, &st->nb, NULL);
     int pos = describe_page_scroll(&st->sb, c, &f, SettingsTimeBodyHeight(f.pw), NULL);
+    if (st->sb.pos != pos) WmInvalidate();
+    return true;
+}
+
+static bool printers_paint_allowed(const WND *w, GdiRect client)
+{
+    if (!SettingsIsWindow(w) || w->popup || w->owner || w->disabled || !SettingsClientPaintFits(client))
+        return false;
+    const Settings *st = w->user;
+    return st->page == SETTINGS_PRINTERS && !st->check;
+}
+
+bool SettingsDescribePrintersPaint(const WND *w, uint64_t generation, uint32_t scale,
+                                   NovaWmSettingsPrinterPaint *out)
+{
+    if (!w || !generation || !out || (scale != 1 && scale != 2) || scale != (uint32_t)GdiScale())
+        return false;
+    GdiRect c = WmClientRect(w);
+    if (!printers_paint_allowed(w, c)) return false;
+    const Settings *st = w->user;
+    SettingsFrame f = SettingsFrameOf(c);
+    UiScroll nav = st->nb, content = st->sb;
+    *out = (NovaWmSettingsPrinterPaint){ .generation = generation, .width = c.w, .height = c.h, .scale = scale };
+    describe_printers(st, &out->printers);
+    describe_navigation(st, c, &f, &nav, &out->navigation);
+    int height = SettingsPrinterBodyHeight(&out->printers);
+    out->content_pos = describe_page_scroll(&content, c, &f, height, &out->content_bar);
+    return true;
+}
+
+bool SettingsCommitPrintersPaint(WND *w, const NovaWmSettingsPrinterPaint *p)
+{
+    if (!w || !p) return false;
+    GdiRect c = WmClientRect(w);
+    if (!printers_paint_allowed(w, c)) return false;
+    Settings *st = w->user;
+    SettingsFrame f = SettingsFrameOf(c);
+    describe_navigation(st, c, &f, &st->nb, NULL);
+    int pos = describe_page_scroll(&st->sb, c, &f, SettingsPrinterBodyHeight(&p->printers), NULL);
+    st->prn_gen = um_registry_generation();
     if (st->sb.pos != pos) WmInvalidate();
     return true;
 }

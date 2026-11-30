@@ -7,6 +7,7 @@
  *   appx list
  *   appx remove NAME | FAMILY | FULLNAME
  *   appx remove-user FULLNAME
+ *   appx reclaim FULLNAME
  *   appx start AUMID | NAME [ARGUMENTS...] [-Wait]
  *
  * A package is a zip (zip64 too) with its manifest (AppxManifest.xml), its
@@ -36,14 +37,12 @@
  *   Windows Runtime classes (HKCU\Software\Classes\ActivatableClasses\
  *   Package\<full name>), which ole32's RoGetActivationFactory finds
  *   for the processes of the package and of those that depend on it;
- * - records it machine-wide too, with its dependencies, in
+ * - records its stage and the caller's exact dependency graph in
  *   HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModel\
  *   PackageRepository (Packages\<full name>: Path, Framework, and
- *   Dependencies, the frameworks' family names in the manifest's order;
- *   Families\<family>: the installed member's FullName and Path): the
- *   kernel's loader searches a packaged program's frameworks for its DLLs
- *   from there (its package graph, as Windows' loader does), and kernel32's
- *   GetCurrentPackageInfo lists the graph;
+ *   Owners\<token SID>\Dependencies, the frameworks' full names in
+ *   manifest order). The loader and GetCurrentPackageInfo use this
+ *   protected graph. Legacy installs keep their family-based graphs.
  * - names the package and its applications with the manifest's strings,
  *   an "ms-resource:" string looked up in the package's resources.pri
  *   (shlwapi's SHLoadIndirectString, through MRM.dll);
@@ -68,10 +67,14 @@
  * A framework package (<Framework>true</Framework>) is installed the same
  * way; it has no applications, and it is not removed while a package that
  * depends on it is installed.
- * Installing and machine-wide removal write C:\Programs and HKLM and
- * need an administrator. Per-user removal only unregisters the exact
- * package for the account in the process token. Machine staging and the
- * shared dependency graph remain available to other accounts.
+ * The deployment device serializes installation, removal, and reclamation.
+ * Admin installation stages an immutable version or verifies an existing
+ * stage byte for byte before registering it for the caller. Upgrades
+ * publish the new registration before retiring the caller's older one.
+ * Per-user removal unregisters just the account in the process token.
+ * Admin removal and explicit reclamation quarantine and delete a fresh
+ * stage only after its last owner, dependent and running image are gone.
+ * Existing stages with unknown historical owners are retained.
  * A package's full name and family name are made as Windows makes them:
  * Name_Version_Architecture_ResourceId_PublisherId, the publisher id being
  * the first 64 bits of the SHA-256 of the publisher's name (UTF-16) in
@@ -90,6 +93,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include "../../include/nova_appx_deployment.h"
 
 #define STB_IMAGE_STATIC
 #define STB_IMAGE_IMPLEMENTATION
@@ -109,10 +113,43 @@ __declspec(dllimport) LONG WINAPI PackageFamilyNameFromFullName(PCWSTR full, UIN
 
 #define REPO_KEY L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository"
 #define CLASSES_KEY L"Software\\Classes\\ActivatableClasses\\Package"
+
+#define APPX_REPARSE_POINT 0x00000400u
+
+static HANDLE deployment_open(void)
+{
+    for (unsigned i = 0; i < 200; i++) {
+        HANDLE lease = CreateFileW(NOVA_APPX_DEVICE_W, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+        if (lease != INVALID_HANDLE_VALUE || GetLastError() != ERROR_ACCESS_DENIED) return lease;
+        Sleep(100);
+    }
+    SetLastError(ERROR_BUSY);
+    return INVALID_HANDLE_VALUE;
+}
+
+static LSTATUS deployment_request(HANDLE lease, DWORD control, const WCHAR *full)
+{
+    NovaAppxIdentity identity = {0};
+    for (size_t i = 0; full[i]; i++) identity.full[i] = (char)full[i];
+    DWORD done;
+    return DeviceIoControl(lease, control, &identity, sizeof(identity), NULL, 0, &done, NULL) ?
+           ERROR_SUCCESS : GetLastError();
+}
+
+static BOOL administrator(void)
+{
+    HANDLE token;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return FALSE;
+    TOKEN_ELEVATION elevation;
+    DWORD size;
+    BOOL elevated = GetTokenInformation(token, TokenElevation, &elevation, sizeof(elevation), &size) &&
+                    elevation.TokenIsElevated;
+    CloseHandle(token);
+    return elevated;
+}
 #define PROFILE_LIST_KEY L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList"
 #define UNSIGNED_OID_A "OID.2.25.311729368913984317654407730594956997722=1"
 #define UNSIGNED_OID L"" UNSIGNED_OID_A
-#define CSIDL_PROGRAM_FILES_ 0x26
 #define BLOCK 65536
 
 static const GUID IID_IXmlReader_ = { 0x7279fc81, 0x709d, 0x4095, { 0xb6, 0x3d, 0x69, 0xfe, 0x4b, 0x0d, 0x90, 0x30 } };
@@ -178,6 +215,7 @@ static int entry_name(const BYTE *s, unsigned n, WCHAR out[MAX_PATH])
             i += 2;
         } else
             buf[at++] = s[i] == '/' ? '\\' : (char)s[i];
+        if (!buf[at - 1]) return 0;
     }
     int w = MultiByteToWideChar(CP_UTF8, 0, buf, (int)at, out, MAX_PATH - 1);
     if (w <= 0) return 0;
@@ -624,7 +662,7 @@ static int write_file(const WCHAR *path, const BYTE *p, size_t n)
     WCHAR tmp[MAX_PATH * 2];
     wcscpy(tmp, path);
     make_dirs(tmp);
-    HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
     DWORD done = 0;
     if (h == INVALID_HANDLE_VALUE) return 0;
     BOOL ok = !n || WriteFile(h, p, (DWORD)n, &done, NULL);
@@ -636,12 +674,15 @@ static void delete_tree(const WCHAR *dir)
 {
     WCHAR pat[MAX_PATH * 2], sub[MAX_PATH * 2];
     WIN32_FIND_DATAW fd;
-    swprintf(pat, MAX_PATH * 2, L"%ls\\*", dir);
+    DWORD attrs = GetFileAttributesW(dir);
+    if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) return;
+    if (attrs & APPX_REPARSE_POINT) { RemoveDirectoryW(dir); return; }
+    if (swprintf(pat, ARRAYSIZE(pat), L"%ls\\*", dir) < 0) return;
     HANDLE f = FindFirstFileW(pat, &fd);
     if (f != INVALID_HANDLE_VALUE) {
         do {
             if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
-            swprintf(sub, MAX_PATH * 2, L"%ls\\%ls", dir, fd.cFileName);
+            if (swprintf(sub, ARRAYSIZE(sub), L"%ls\\%ls", dir, fd.cFileName) < 0) continue;
             if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) delete_tree(sub);
             else DeleteFileW(sub);
         } while (FindNextFileW(f, &fd));
@@ -653,11 +694,12 @@ static void delete_tree(const WCHAR *dir)
 /* a name the package may use: within its folder */
 static int safe_name(const WCHAR *n)
 {
-    if (!n[0] || n[0] == '\\' || wcschr(n, ':')) return 0;
+    if (!n[0] || n[0] == '\\' || wcspbrk(n, L":/\"<>|?*")) return 0;
     for (const WCHAR *p = n; *p;) {
         const WCHAR *e = wcschr(p, '\\');
         size_t len = e ? (size_t)(e - p) : wcslen(p);
-        if (!len || (len == 2 && p[0] == '.' && p[1] == '.') || (len == 1 && p[0] == '.')) return 0;
+        if (!len || p[len - 1] == L'.' || p[len - 1] == L' ') return 0;
+        for (size_t i = 0; i < len; i++) if (p[i] < 32) return 0;
         p += len + (e ? 1 : 0);
     }
     return 1;
@@ -677,11 +719,14 @@ static HKEY repo_key(const WCHAR *fmt, const WCHAR *a, const WCHAR *b, int creat
     return h;
 }
 
-static void set_str(HKEY k, const WCHAR *name, const WCHAR *v)
+static LSTATUS set_str(HKEY k, const WCHAR *name, const WCHAR *v)
 {
-    RegSetValueExW(k, name, 0, REG_SZ, (const BYTE *)v, (DWORD)(wcslen(v) + 1) * sizeof(WCHAR));
+    return RegSetValueExW(k, name, 0, REG_SZ, (const BYTE *)v, (DWORD)(wcslen(v) + 1) * sizeof(WCHAR));
 }
-static void set_dword(HKEY k, const WCHAR *name, DWORD v) { RegSetValueExW(k, name, 0, REG_DWORD, (const BYTE *)&v, 4); }
+static LSTATUS set_dword(HKEY k, const WCHAR *name, DWORD v)
+{
+    return RegSetValueExW(k, name, 0, REG_DWORD, (const BYTE *)&v, sizeof(v));
+}
 
 static int get_str(HKEY k, const WCHAR *name, WCHAR *out, DWORD cap)
 {
@@ -745,14 +790,6 @@ static void logo_file(const WCHAR *root, const WCHAR *rel, WCHAR *out, size_t ca
     FindClose(h);
 }
 
-/* @full unregistered and its folder deleted: 0 if the folder is still
- * there.  A program of the package that has just exited may still hold
- * its files for a moment (its image is unmapped after the process is
- * signalled), so the delete is tried again for a few seconds. */
-static void machine_forget(const WCHAR *full);
-static LSTATUS appx_user_hive(HKEY *out, WCHAR programs[MAX_PATH]);
-static void remove_legacy_user_shortcuts(HKEY user, const WCHAR *package, const WCHAR *programs, const WCHAR *root);
-
 static bool package_full_name(const WCHAR *full)
 {
     unsigned separators = 0;
@@ -768,51 +805,8 @@ static bool package_full_name(const WCHAR *full)
 static bool package_folder(const WCHAR *full, WCHAR path[MAX_PATH])
 {
     if (!package_full_name(full)) return false;
-    if (FAILED(SHGetFolderPathW(NULL, CSIDL_PROGRAM_FILES_, NULL, 0, path))) wcscpy(path, L"C:\\Programs");
-    size_t length = wcslen(path);
-    size_t capacity = MAX_PATH - length;
-    int written = swprintf(path + length, capacity, L"\\WindowsApps\\%ls", full);
-    return written > 0 && (size_t)written < capacity;
-}
-
-static int remove_package(const WCHAR *full)
-{
-    WCHAR k[600], root[MAX_PATH] = L"", expected[MAX_PATH], fam[300];
-    if (!package_folder(full, expected)) return 0;
-    HKEY h = repo_key(L"Packages\\%ls%ls", full, L"", 0);
-    if (h) {
-        get_str(h, L"PackageRootFolder", root, MAX_PATH);
-        if (root[0] && _wcsicmp(root, expected)) { RegCloseKey(h); return 0; }
-        RegCloseKey(h);
-    }
-    swprintf(k, 600, L"%ls\\Packages\\%ls", REPO_KEY, full);
-    HKEY user;
-    WCHAR programs[MAX_PATH];
-    if (root[0] && !appx_user_hive(&user, programs)) {
-        remove_legacy_user_shortcuts(user, k, programs, expected);
-        RegCloseKey(user);
-    }
-    RegDeleteTreeW(HKEY_CURRENT_USER, k);
-    RegDeleteKeyW(HKEY_CURRENT_USER, k);
-    /* its family: Name_PublisherId of Name_Version_Arch_ResourceId_PublisherId */
-    const WCHAR *us = wcschr(full, '_'), *last = wcsrchr(full, '_');
-    if (us && last) {
-        swprintf(fam, 300, L"%.*ls%ls", (int)(us - full), full, last);
-        swprintf(k, 600, L"%ls\\Families\\%ls\\%ls", REPO_KEY, fam, full);
-        RegDeleteKeyW(HKEY_CURRENT_USER, k);
-        swprintf(k, 600, L"%ls\\Families\\%ls", REPO_KEY, fam);
-        RegDeleteKeyW(HKEY_CURRENT_USER, k);                    /* (only once empty) */
-    }
-    machine_forget(full);
-    swprintf(k, 600, L"%ls\\%ls", CLASSES_KEY, full);
-    RegDeleteTreeW(HKEY_CURRENT_USER, k);
-    RegDeleteKeyW(HKEY_CURRENT_USER, k);
-    for (int tries = 0; root[0] && tries < 100; tries++) {
-        delete_tree(root);
-        if (GetFileAttributesW(root) == INVALID_FILE_ATTRIBUTES) return 1;
-        Sleep(100);
-    }
-    return !root[0];
+    int written = swprintf(path, MAX_PATH, NOVA_APPX_STAGE_ROOT_W L"\\%ls", full);
+    return written > 0 && (size_t)written + ARRAYSIZE(NOVA_APPX_QUARANTINE_W) < MAX_PATH;
 }
 
 /* the installed packages of @family, by full name */
@@ -944,11 +938,9 @@ static HKEY machine_key(const WCHAR *kind, const WCHAR *name, const WCHAR *sub, 
     return h;
 }
 
-/* Use the SID carried by the process token. Do not accept a user hive,
- * file path, or a fallback account from the command line. */
-static LSTATUS appx_user_hive(HKEY *out, WCHAR programs[MAX_PATH])
+/* The process token selects the user repository and protected owner record. */
+static LSTATUS process_sid(LPWSTR *sid)
 {
-    programs[0] = 0;
     HANDLE token;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return GetLastError();
     union {
@@ -960,8 +952,15 @@ static LSTATUS appx_user_hive(HKEY *out, WCHAR programs[MAX_PATH])
     DWORD error = valid ? ERROR_SUCCESS : GetLastError();
     CloseHandle(token);
     if (error) return error;
+    return ConvertSidToStringSidW(info.user.User.Sid, sid) ? ERROR_SUCCESS : GetLastError();
+}
+
+static LSTATUS appx_user_hive(HKEY *out, WCHAR programs[MAX_PATH])
+{
+    programs[0] = 0;
     LPWSTR sid;
-    if (!ConvertSidToStringSidW(info.user.User.Sid, &sid)) return GetLastError();
+    LSTATUS error = process_sid(&sid);
+    if (error) return error;
     LSTATUS status = RegOpenKeyExW(HKEY_USERS, sid, 0, KEY_READ | KEY_WRITE, out);
     WCHAR profile_key[250], profile[MAX_PATH];
     DWORD size = sizeof(profile);
@@ -1081,7 +1080,7 @@ static LSTATUS remove_user_key(HKEY user, const WCHAR *key)
     return status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND ? ERROR_SUCCESS : status;
 }
 
-static LSTATUS remove_user_package(HKEY user, const WCHAR *programs, const WCHAR *full, const WCHAR *family)
+static LSTATUS remove_user_package(HKEY user, const WCHAR *programs, const WCHAR *full, const WCHAR *family, BOOL allow_framework)
 {
     WCHAR package[600], found[MAX_PATH], expected[MAX_PATH];
     if (!package_folder(full, expected)) return ERROR_INVALID_PARAMETER;
@@ -1102,7 +1101,7 @@ static LSTATUS remove_user_package(HKEY user, const WCHAR *programs, const WCHAR
     BOOL registered = get_str(machine, L"Path", found, ARRAYSIZE(found));
     RegCloseKey(machine);
     if (status) return status;
-    if (framework) return ERROR_ACCESS_DENIED;
+    if (framework && !allow_framework) return ERROR_ACCESS_DENIED;
     if (!registered || _wcsicmp(found, expected)) return ERROR_INVALID_DATA;
 
     remove_legacy_user_shortcuts(user, package, programs, expected);
@@ -1120,7 +1119,7 @@ static LSTATUS remove_user_package(HKEY user, const WCHAR *programs, const WCHAR
     return remove_user_key(user, package);
 }
 
-static int remove_user_command(const WCHAR *full)
+static int remove_user_command(HANDLE lease, const WCHAR *full)
 {
     WCHAR family[300];
     UINT32 size = ARRAYSIZE(family);
@@ -1130,7 +1129,11 @@ static int remove_user_command(const WCHAR *full)
     WCHAR programs[MAX_PATH];
     LSTATUS status = appx_user_hive(&user, programs);
     if (!status) {
-        status = remove_user_package(user, programs, full, family);
+        status = remove_user_package(user, programs, full, family, FALSE);
+        if (!status || status == ERROR_FILE_NOT_FOUND) {
+            LSTATUS retired = deployment_request(lease, NOVA_APPX_RETIRE_OWNER, full);
+            if (!status) status = retired;
+        }
         RegCloseKey(user);
     }
     if (status) printf("appx: %ls: could not unregister the package for this user (error %lu)\n",
@@ -1139,46 +1142,135 @@ static int remove_user_command(const WCHAR *full)
     return (int)status;
 }
 
-static void machine_forget(const WCHAR *full)
+static int machine_forget(const WCHAR *full)
 {
     WCHAR k[700], fam[300], have[300];
-    const WCHAR *us = wcschr(full, '_'), *last = wcsrchr(full, '_');
+    UINT32 length = ARRAYSIZE(fam);
+    if (PackageFamilyNameFromFullName(full, &length, fam)) return 0;
     swprintf(k, 700, L"%ls\\Packages\\%ls", MACHINE_REPO, full);
-    RegDeleteTreeW(HKEY_LOCAL_MACHINE, k);
-    RegDeleteKeyW(HKEY_LOCAL_MACHINE, k);
-    if (!us || !last) return;
-    swprintf(fam, 300, L"%.*ls%ls", (int)(us - full), full, last);
+    if (remove_user_key(HKEY_LOCAL_MACHINE, k)) return 0;
     HKEY f = machine_key(L"Families", fam, NULL, 0);
     int mine = f && get_str(f, L"FullName", have, 300) && !_wcsicmp(have, full);
     if (f) RegCloseKey(f);
     if (mine) {
         swprintf(k, 700, L"%ls\\Families\\%ls", MACHINE_REPO, fam);
-        RegDeleteKeyW(HKEY_LOCAL_MACHINE, k);
+        if (remove_user_key(HKEY_LOCAL_MACHINE, k)) return 0;
+    }
+    return 1;
+}
+
+static int dependency_uses(HKEY deps, const WCHAR *target)
+{
+    WCHAR name[16], value[NOVA_APPX_FULL_CAP];
+    for (DWORD i = 0; ; i++) {
+        swprintf(name, ARRAYSIZE(name), L"%lu", (unsigned long)i);
+        if (!get_str(deps, name, value, ARRAYSIZE(value))) return 0;
+        if (!_wcsicmp(value, target)) return 1;
     }
 }
 
-/* the installed packages that depend on the family @family: their full
- * names in @out, a count */
-static int dependents(const WCHAR *family, WCHAR out[][300], int cap)
+/* Preserve the selected version for every owner's protected dependency
+ * graph, and preserve legacy family references whose ownership is unknown. */
+static int machine_dependents(const WCHAR *target, const WCHAR *family, WCHAR dependent[300])
 {
-    WCHAR k[400], full[300], v[300], name[16];
-    HKEY h;
-    int n = 0;
-    swprintf(k, 400, L"%ls\\Packages", MACHINE_REPO);
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, k, 0, KEY_READ, &h)) return 0;
-    for (DWORD i = 0; n < cap; i++) {
-        DWORD len = 300;
-        if (RegEnumKeyExW(h, i, full, &len, NULL, NULL, NULL, NULL)) break;
-        HKEY d = machine_key(L"Packages", full, L"Dependencies", 0);
-        for (DWORD j = 0; d; j++) {
-            swprintf(name, 16, L"%lu", (unsigned long)j);
-            if (!get_str(d, name, v, 300)) break;
-            if (!_wcsicmp(v, family)) { wcscpy(out[n++], full); break; }
+    HKEY packages;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, MACHINE_REPO L"\\Packages", 0, KEY_READ, &packages)) return 1;
+    int busy = 0;
+    for (DWORD i = 0; !busy; i++) {
+        DWORD length = NOVA_APPX_FULL_CAP;
+        LSTATUS status = RegEnumKeyExW(packages, i, dependent, &length, NULL, NULL, NULL, NULL);
+        if (status == ERROR_NO_MORE_ITEMS) break;
+        if (status) { busy = 1; break; }
+        HKEY deps = machine_key(L"Packages", dependent, L"Dependencies", 0);
+        if (deps) {
+            busy = dependency_uses(deps, family);
+            RegCloseKey(deps);
+            if (busy) break;
         }
-        if (d) RegCloseKey(d);
+        HKEY owners = machine_key(L"Packages", dependent, L"Owners", 0);
+        if (!owners) continue;
+        for (DWORD j = 0; !busy; j++) {
+            WCHAR sid[96], key[120];
+            length = ARRAYSIZE(sid);
+            status = RegEnumKeyExW(owners, j, sid, &length, NULL, NULL, NULL, NULL);
+            if (status == ERROR_NO_MORE_ITEMS) break;
+            if (status) { busy = 1; break; }
+            swprintf(key, ARRAYSIZE(key), L"%ls\\Dependencies", sid);
+            if (RegOpenKeyExW(owners, key, 0, KEY_READ, &deps)) { busy = 1; break; }
+            busy = dependency_uses(deps, target);
+            RegCloseKey(deps);
+        }
+        RegCloseKey(owners);
     }
-    RegCloseKey(h);
-    return n;
+    RegCloseKey(packages);
+    return busy;
+}
+
+static BOOL ordinary_directory(const WCHAR *path)
+{
+    DWORD attrs = GetFileAttributesW(path);
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) &&
+           !(attrs & APPX_REPARSE_POINT);
+}
+
+static BOOL managed_stage(const WCHAR *full, const WCHAR *root, DWORD *complete)
+{
+    HKEY machine = machine_key(L"Packages", full, NULL, 0);
+    if (!machine) return FALSE;
+    WCHAR path[MAX_PATH];
+    DWORD size = sizeof(*complete);
+    *complete = 0;
+    RegGetValueW(machine, NULL, L"OwnershipComplete", RRF_RT_REG_DWORD, NULL, complete, &size);
+    BOOL valid = get_str(machine, L"Path", path, ARRAYSIZE(path)) && !_wcsicmp(root, path);
+    RegCloseKey(machine);
+    return valid;
+}
+
+/* Only a stage created together with the protected owner ledger qualifies.
+ * The repository remains authoritative until the directory is actually gone. */
+static int reclaim_stage(HANDLE lease, const WCHAR *full, const WCHAR *family)
+{
+    WCHAR root[MAX_PATH], dependent[300] = L"";
+    DWORD complete, owners_count;
+    if (!package_folder(full, root) || !managed_stage(full, root, &complete)) return 1;
+    if (!complete) { printf("Retained %ls (legacy stage ownership is unknown)\n", full); return 0; }
+    HKEY owners = machine_key(L"Packages", full, L"Owners", 0);
+    if (!owners) return 1;
+    LSTATUS status = RegQueryInfoKeyW(owners, NULL, NULL, NULL, &owners_count, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+    RegCloseKey(owners);
+    if (status) return 1;
+    if (owners_count || machine_dependents(full, family, dependent)) {
+        printf("Retained %ls (still used by another registration or package)\n", full);
+        return 0;
+    }
+    if (!ordinary_directory(L"C:\\Programs") || !ordinary_directory(L"C:\\Programs\\WindowsApps"))
+        return 1;
+    LSTATUS quarantined = ERROR_BUSY;
+    for (int tries = 0; quarantined == ERROR_BUSY && tries < 100; tries++) {
+        quarantined = deployment_request(lease, NOVA_APPX_QUARANTINE_STAGE, full);
+        if (quarantined == ERROR_BUSY) Sleep(100);
+    }
+    if (quarantined == ERROR_BUSY) {
+        printf("Retained %ls (its files are in use)\n", full);
+        return 0;
+    }
+    if (quarantined) return 1;
+    WCHAR quarantine[] = NOVA_APPX_STAGE_ROOT_W L"\\" NOVA_APPX_QUARANTINE_W;
+    DWORD attrs = GetFileAttributesW(quarantine);
+    if (attrs != INVALID_FILE_ATTRIBUTES && !ordinary_directory(quarantine)) return 1;
+    swprintf(root, ARRAYSIZE(root), NOVA_APPX_STAGE_ROOT_W L"\\" NOVA_APPX_QUARANTINE_W L"\\%ls", full);
+    for (int tries = 0; tries < 100; tries++) {
+        DWORD attrs = GetFileAttributesW(root);
+        if (attrs == INVALID_FILE_ATTRIBUTES) {
+            DWORD error = GetLastError();
+            if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return !machine_forget(full);
+            return 1;
+        }
+        if ((attrs & (FILE_ATTRIBUTE_DIRECTORY | APPX_REPARSE_POINT)) != FILE_ATTRIBUTE_DIRECTORY) return 1;
+        delete_tree(root);
+        Sleep(100);
+    }
+    return 1;
 }
 
 /* the full name's parts: its architecture */
@@ -1196,6 +1288,11 @@ static void full_arch(const WCHAR *full, WCHAR *out, size_t cap)
  * (or neutral) */
 static int find_dependencies(Package *pk)
 {
+    LPWSTR sid;
+    if (process_sid(&sid)) return 0;
+    WCHAR owner[128];
+    swprintf(owner, ARRAYSIZE(owner), L"Owners\\%ls\\Dependencies", sid);
+    LocalFree(sid);
     for (int i = 0; i < pk->ndeps; i++) {
         Dependency *d = &pk->deps[i];
         WCHAR members[16][300], arch[16];
@@ -1204,9 +1301,30 @@ static int find_dependencies(Package *pk)
         for (int m = 0; m < n && !d->full[0]; m++) {
             const WCHAR *v = wcschr(members[m], '_');
             full_arch(members[m], arch, 16);
-            if (v && version_number(v + 1) >= version_number(d->minver) &&
-                (!wcscmp(arch, L"neutral") || !wcscmp(arch, pk->arch) || !wcscmp(pk->arch, L"neutral")))
-                wcscpy(d->full, members[m]);
+            if (!v || version_number(v + 1) < version_number(d->minver) ||
+                (wcscmp(arch, L"neutral") && wcscmp(arch, pk->arch) && wcscmp(pk->arch, L"neutral"))) continue;
+            WCHAR family[300];
+            UINT32 family_len = ARRAYSIZE(family);
+            if (PackageFamilyNameFromFullName(members[m], &family_len, family) || _wcsicmp(family, d->family))
+                continue;
+            WCHAR root[MAX_PATH];
+            DWORD complete, framework = 0, size = sizeof(framework);
+            if (!package_folder(members[m], root) || !ordinary_directory(root) ||
+                !managed_stage(members[m], root, &complete)) continue;
+            HKEY machine = machine_key(L"Packages", members[m], NULL, 0);
+            if (!machine) continue;
+            LSTATUS status = RegGetValueW(machine, NULL, L"Framework", RRF_RT_REG_DWORD, NULL, &framework, &size);
+            RegCloseKey(machine);
+            if (status || !framework) continue;
+            if (complete) {
+                HKEY registered = machine_key(L"Packages", members[m], owner, 0);
+                if (!registered) continue;
+                WCHAR ready[4];
+                BOOL bound = get_str(registered, L"Ready", ready, ARRAYSIZE(ready)) && !wcscmp(ready, L"1");
+                RegCloseKey(registered);
+                if (!bound) continue;
+            }
+            wcscpy(d->full, members[m]);
         }
         if (!d->full[0]) {
             printf("appx: %ls: needs the framework package %ls %ls or newer (%ls, from %ls), which is not installed: "
@@ -1219,14 +1337,146 @@ static int find_dependencies(Package *pk)
 
 /* ---- installing ---- */
 
+static BOOL same_file(const WCHAR *path, const BYTE *expected, size_t length)
+{
+    DWORD attrs = GetFileAttributesW(path);
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & (FILE_ATTRIBUTE_DIRECTORY | APPX_REPARSE_POINT))) return FALSE;
+    HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (file == INVALID_HANDLE_VALUE) return FALSE;
+    LARGE_INTEGER size;
+    BOOL matches = GetFileSizeEx(file, &size) && size.QuadPart == (LONGLONG)length;
+    BYTE buffer[8192];
+    for (size_t offset = 0; matches && offset < length;) {
+        DWORD got, wanted = (DWORD)(length - offset > sizeof(buffer) ? sizeof(buffer) : length - offset);
+        matches = ReadFile(file, buffer, wanted, &got, NULL) && got == wanted &&
+                  !memcmp(buffer, expected + offset, wanted);
+        offset += wanted;
+    }
+    CloseHandle(file);
+    return matches;
+}
+
+/* An existing stage can register another user only with the same verified
+ * files. In particular, retain every existing file and reject extra files. */
+static BOOL verify_stage(Package *pk, const WCHAR *root, const WCHAR *dir, int *matched)
+{
+    WCHAR filter[MAX_PATH * 2], path[MAX_PATH * 2];
+    if (swprintf(filter, ARRAYSIZE(filter), L"%ls\\*", dir) < 0) return FALSE;
+    WIN32_FIND_DATAW entry;
+    HANDLE scan = FindFirstFileW(filter, &entry);
+    if (scan == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND;
+    BOOL ok = TRUE;
+    do {
+        if (!wcscmp(entry.cFileName, L".") || !wcscmp(entry.cFileName, L"..")) continue;
+        if ((entry.dwFileAttributes & APPX_REPARSE_POINT) ||
+            swprintf(path, ARRAYSIZE(path), L"%ls\\%ls", dir, entry.cFileName) < 0) { ok = FALSE; break; }
+        if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ok = verify_stage(pk, root, path, matched);
+        else {
+            Entry *expected = zip_find(&pk->zip, path + wcslen(root) + 1);
+            BYTE *bytes = expected ? zip_read(&pk->zip, expected) : NULL;
+            ok = bytes && same_file(path, bytes, (size_t)expected->usize);
+            if (ok) (*matched)++;
+        }
+    } while (ok && FindNextFileW(scan, &entry));
+    if (ok && GetLastError() != ERROR_NO_MORE_FILES) ok = FALSE;
+    FindClose(scan);
+    return ok;
+}
+
+static BOOL stage_package(Package *pk, const WCHAR *root, BOOL *fresh)
+{
+    int files = 0;
+    for (int i = 0; i < pk->zip.count; i++) {
+        Entry *entry = &pk->zip.e[i];
+        if (!safe_name(entry->name)) return fail("%ls: invalid package file name", entry->name);
+        if (entry->name[wcslen(entry->name) - 1] != L'\\') files++;
+    }
+    for (int i = 0; i < pk->napps; i++)
+        if (!safe_name(pk->apps[i].exe)) return fail("%ls: invalid package executable", pk->apps[i].exe);
+
+    if (!ordinary_directory(L"C:\\Programs")) return FALSE;
+    CreateDirectoryW(L"C:\\Programs\\WindowsApps", NULL);
+    if (!ordinary_directory(L"C:\\Programs\\WindowsApps")) return FALSE;
+    DWORD complete;
+    if (managed_stage(pk->full, root, &complete)) {
+        int matched = 0;
+        return ordinary_directory(root) && verify_stage(pk, root, root, &matched) && matched == files;
+    }
+    HKEY machine = machine_key(L"Packages", pk->full, NULL, 0);
+    if (machine) { RegCloseKey(machine); return FALSE; }
+    if (!CreateDirectoryW(root, NULL)) return FALSE;
+    *fresh = TRUE;
+    for (int i = 0; i < pk->zip.count; i++) {
+        Entry *entry = &pk->zip.e[i];
+        if (entry->name[wcslen(entry->name) - 1] == L'\\') continue;
+        WCHAR path[MAX_PATH * 2];
+        BYTE *bytes = zip_read(&pk->zip, entry);
+        if (!bytes || swprintf(path, ARRAYSIZE(path), L"%ls\\%ls", root, entry->name) < 0 ||
+            !write_file(path, bytes, (size_t)entry->usize)) {
+            delete_tree(root);          /* only the directory this operation created */
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+static BOOL register_owner(Package *pk, const WCHAR *root, BOOL fresh)
+{
+    LPWSTR sid;
+    if (process_sid(&sid)) return FALSE;
+    WCHAR sub[128];
+    swprintf(sub, ARRAYSIZE(sub), L"Owners\\%ls\\Dependencies", sid);
+    LocalFree(sid);
+    HKEY record = machine_key(L"Packages", pk->full, sub, 1);
+    if (!record) return FALSE;
+    WCHAR ready[4];
+    if (get_str(record, L"Ready", ready, ARRAYSIZE(ready)) && !wcscmp(ready, L"1")) {
+        RegCloseKey(record);
+        return !fresh;
+    }
+    LSTATUS status = ERROR_SUCCESS;
+    for (int i = 0; !status && i < pk->ndeps; i++) {
+        WCHAR name[16];
+        swprintf(name, ARRAYSIZE(name), L"%d", i);
+        status = set_str(record, name, pk->deps[i].full);
+    }
+    if (status) { RegCloseKey(record); return FALSE; }
+    if (!fresh) {
+        status = set_str(record, L"Ready", L"1");
+        RegCloseKey(record);
+        return !status;
+    }
+
+    HKEY machine = machine_key(L"Packages", pk->full, NULL, 1);
+    if (!machine) { RegCloseKey(record); return FALSE; }
+    status = set_str(machine, L"Path", root);
+    if (!status) status = set_dword(machine, L"Framework", (DWORD)pk->framework);
+    if (!status) status = set_dword(machine, L"OwnershipComplete", 1);
+    RegCloseKey(machine);
+    if (!status) status = set_str(record, L"Ready", L"1");
+    RegCloseKey(record);
+    if (status) return FALSE;
+
+    /* A legacy family lookup stays bound to its original framework.
+     * Registrations made by this installer have a per-owner exact graph. */
+    HKEY family = machine_key(L"Families", pk->family, NULL, 0);
+    if (family) { RegCloseKey(family); return TRUE; }
+    family = machine_key(L"Families", pk->family, NULL, 1);
+    if (!family) return FALSE;
+    status = set_str(family, L"FullName", pk->full);
+    if (!status) status = set_str(family, L"Path", root);
+    RegCloseKey(family);
+    return !status;
+}
+
 /* @data (@n bytes, read from @file): a package, or a bundle of packages;
  * @signed_by: the verified bundle it came from (its publisher), if any,
  * when the bundle's block map covers it; @outside: the bundle's publisher
  * when its block map does not (then only its own signature counts) */
-static int install_data(const BYTE *data, size_t n, const WCHAR *file, int allow_unsigned, const WCHAR *signed_by,
+static int install_data(HANDLE lease, const BYTE *data, size_t n, const WCHAR *file, int allow_unsigned, const WCHAR *signed_by,
                         const WCHAR *outside);
 
-static int install_bundle(Package *b, const BYTE *data, size_t n, const WCHAR *file, int allow_unsigned)
+static int install_bundle(HANDLE lease, Package *b, const BYTE *data, size_t n, const WCHAR *file, int allow_unsigned)
 {
     Entry *e = zip_find(&b->zip, L"AppxMetadata\\AppxBundleManifest.xml");
     BYTE *m = zip_read(&b->zip, e);
@@ -1264,11 +1514,11 @@ static int install_bundle(Package *b, const BYTE *data, size_t n, const WCHAR *f
     if (!bytes) return !fail("%ls: in the bundle's manifest but not in the bundle", name);
     printf("appx: %ls: installing %ls from the bundle\n", file, name);
     if (!inner->covered)
-        return install_data(bytes, (size_t)inner->usize, name, allow_unsigned, NULL, publisher);
-    return install_data(bytes, (size_t)inner->usize, name, allow_unsigned, sig ? publisher : NULL, NULL);
+        return install_data(lease, bytes, (size_t)inner->usize, name, allow_unsigned, NULL, publisher);
+    return install_data(lease, bytes, (size_t)inner->usize, name, allow_unsigned, sig ? publisher : NULL, NULL);
 }
 
-static int install_data(const BYTE *data, size_t size, const WCHAR *file, int allow_unsigned, const WCHAR *signed_by,
+static int install_data(HANDLE lease, const BYTE *data, size_t size, const WCHAR *file, int allow_unsigned, const WCHAR *signed_by,
                         const WCHAR *outside)
 {
     Package pk;
@@ -1276,7 +1526,7 @@ static int install_data(const BYTE *data, size_t size, const WCHAR *file, int al
     if (!zip_open(&pk.zip, data, (unsigned long long)size)) return !fail("%ls: not a package (not a zip)", file);
     if (!zip_find(&pk.zip, L"AppxManifest.xml") && zip_find(&pk.zip, L"AppxMetadata\\AppxBundleManifest.xml")) {
         if (signed_by || outside) return !fail("%ls: a bundle inside a bundle", file);
-        return install_bundle(&pk, data, size, file, allow_unsigned);
+        return install_bundle(lease, &pk, data, size, file, allow_unsigned);
     }
     if (!read_manifest(&pk) || !check_blockmap(&pk, NULL)) return 1;
 
@@ -1313,75 +1563,32 @@ static int install_data(const BYTE *data, size_t size, const WCHAR *file, int al
             return !fail("%ls: a newer version of this package is installed", others[i]);
     }
 
-    WCHAR root[MAX_PATH], path[MAX_PATH * 2];
+    WCHAR root[MAX_PATH];
+    BOOL fresh = FALSE;
     if (!package_folder(pk.full, root)) return !fail("%ls: invalid package folder", pk.full);
-    WCHAR *parent = wcsrchr(root, L'\\');
-    *parent = 0;
-    CreateDirectoryW(root, NULL);
-    *parent = L'\\';
-    /* (Windows' deployment service writes WindowsApps as the system for
-     * any user; NovaOS has none yet, so the installer must be elevated) */
-    if (!CreateDirectoryW(root, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)
-        return !fail(GetLastError() == ERROR_ACCESS_DENIED ?
-                     "%ls: installing a package needs an administrator (sudo appx install ...)" :
-                     "%ls: cannot be created", root);
-    for (int i = 0; i < nothers; i++) remove_package(others[i]);   /* (the same version too: reinstalled) */
-    for (int i = 0; i < pk.zip.count; i++) {
-        Entry *e = &pk.zip.e[i];
-        size_t n = wcslen(e->name);
-        if (n && e->name[n - 1] == '\\') continue;                  /* (a folder) */
-        if (!safe_name(e->name)) return !fail("%ls: a file name outside the package's folder", e->name);
-        BYTE *bytes = zip_read(&pk.zip, e);
-        swprintf(path, MAX_PATH * 2, L"%ls\\%ls", root, e->name);
-        if (!bytes || !write_file(path, bytes, (size_t)e->usize)) {
-            delete_tree(root);
-            printf("appx: error %lu: ", (unsigned long)GetLastError());
-            return !fail("%ls: cannot be written", path);
-        }
-    }
+    if (!stage_package(&pk, root, &fresh))
+        return !fail("%ls: cannot stage the package or the existing stage has different files", pk.full);
+    if (!register_owner(&pk, root, fresh))
+        return !fail("%ls: cannot record the protected registration", pk.full);
 
     HKEY pkey = repo_key(L"Packages\\%ls%ls", pk.full, L"", 1), k;
-    if (!pkey) { delete_tree(root); return !fail("%ls: cannot be recorded in the package repository", pk.full); }
-    set_str(pkey, L"PackageRootFolder", root);
-    set_str(pkey, L"Publisher", pk.publisher);
-    set_str(pkey, L"Version", pk.version);
-    if ((k = repo_key(L"Families\\%ls\\%ls", pk.family, pk.full, 1))) RegCloseKey(k);
-    WCHAR display[512], pubdisplay[512];
-    resolve(pk.full, pk.display, display, 512);                     /* (now the package is known) */
+    if (!pkey) return !fail("%ls: cannot record the current user's registration", pk.full);
+    LSTATUS status = set_str(pkey, L"PackageRootFolder", root);
+    if (!status) status = set_str(pkey, L"Publisher", pk.publisher);
+    if (!status) status = set_str(pkey, L"Version", pk.version);
+    WCHAR display[512], pubdisplay[512], logo[MAX_PATH * 2];
+    resolve(pk.full, pk.display, display, 512);
     resolve(pk.full, pk.pubdisplay, pubdisplay, 512);
-    set_str(pkey, L"DisplayName", display);
-    set_str(pkey, L"PublisherDisplayName", pubdisplay);
-    set_dword(pkey, L"Framework", (DWORD)pk.framework);
-    WCHAR logo[MAX_PATH * 2];
+    if (!status) status = set_str(pkey, L"DisplayName", display);
+    if (!status) status = set_str(pkey, L"PublisherDisplayName", pubdisplay);
+    if (!status) status = set_dword(pkey, L"Framework", (DWORD)pk.framework);
     logo_file(root, pk.logo, logo, MAX_PATH * 2);
-    set_str(pkey, L"Logo", logo);
+    if (!status) status = set_str(pkey, L"Logo", logo);
     RegCloseKey(pkey);
-    /* machine-wide: the package, its dependencies' families, its family's member */
-    HKEY mk = machine_key(L"Packages", pk.full, NULL, 1), fk = machine_key(L"Families", pk.family, NULL, 1);
-    if (!mk || !fk) {
-        if (mk) RegCloseKey(mk);
-        if (fk) RegCloseKey(fk);
-        remove_package(pk.full);
-        return !fail("%ls: cannot be recorded in the machine's package repository (HKLM)", pk.full);
-    }
-    set_str(mk, L"Path", root);
-    set_dword(mk, L"Framework", (DWORD)pk.framework);
-    RegCloseKey(mk);
-    set_str(fk, L"FullName", pk.full);
-    set_str(fk, L"Path", root);
-    RegCloseKey(fk);
-    if (pk.ndeps && (mk = machine_key(L"Packages", pk.full, L"Dependencies", 1))) {
-        for (int i = 0; i < pk.ndeps; i++) {
-            WCHAR name[16];
-            swprintf(name, 16, L"%d", i);
-            set_str(mk, name, pk.deps[i].family);
-        }
-        RegCloseKey(mk);
-    }
+    if (status) return !fail("%ls: cannot record the current user's registration", pk.full);
     for (int i = 0; i < pk.napps; i++) {
         App *a = &pk.apps[i];
         WCHAR name[512];
-        if (!safe_name(a->exe)) { remove_package(pk.full); return !fail("%ls: a program outside the package", a->exe); }
         resolve(pk.full, a->display, name, 512);
         logo_file(root, a->logo, logo, MAX_PATH * 2);
         if (!(k = repo_key(L"Packages\\%ls\\Applications\\%ls", pk.full, a->id, 1))) continue;
@@ -1407,13 +1614,31 @@ static int install_data(const BYTE *data, size_t size, const WCHAR *file, int al
             RegCloseKey(k);
         }
     }
+    k = repo_key(L"Families\\%ls\\%ls", pk.family, pk.full, 1);
+    if (!k) return !fail("%ls: cannot publish the current user's registration", pk.full);
+    RegCloseKey(k);
+
+    /* A successful upgrade retires just this user's older registrations.
+     * Their payloads are subject to the same guarded reclamation rules. */
+    HKEY user;
+    WCHAR programs[MAX_PATH];
+    if (!appx_user_hive(&user, programs)) {
+        for (int i = 0; i < nothers; i++) {
+            if (!_wcsicmp(others[i], pk.full)) continue;
+            LSTATUS removed = remove_user_package(user, programs, others[i], pk.family, TRUE);
+            if (!removed) removed = deployment_request(lease, NOVA_APPX_RETIRE_OWNER, others[i]);
+            if (removed) printf("Could not retire %ls (error %lu)\n", others[i], (unsigned long)removed);
+            else if (reclaim_stage(lease, others[i], pk.family)) printf("Could not reclaim %ls\n", others[i]);
+        }
+        RegCloseKey(user);
+    }
     printf("Installed %ls (%ls)%ls\n", pk.full, display, pk.framework ? L", a framework package" : L"");
     for (int i = 0; i < pk.ndeps; i++) printf("  using the framework %ls\n", pk.deps[i].full);
     for (int i = 0; i < pk.napps; i++) printf("  start it with: appx start %ls!%ls\n", pk.family, pk.apps[i].id);
     return 0;
 }
 
-static int install(const WCHAR *file, int allow_unsigned)
+static int install(HANDLE lease, const WCHAR *file, int allow_unsigned)
 {
     HANDLE h = CreateFileW(file, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     LARGE_INTEGER size;
@@ -1426,7 +1651,7 @@ static int install(const WCHAR *file, int allow_unsigned)
     BOOL ok = ReadFile(h, data, (DWORD)size.QuadPart, &got, NULL) && got == size.QuadPart;
     CloseHandle(h);
     if (!ok) return !fail("%ls: cannot be read", file);
-    return install_data(data, (size_t)size.QuadPart, file, allow_unsigned, NULL, NULL);
+    return install_data(lease, data, (size_t)size.QuadPart, file, allow_unsigned, NULL, NULL);
 }
 
 /* each installed package: the callback gets its full name and its key */
@@ -1478,25 +1703,44 @@ static void match_one(const WCHAR *full, HKEY k, void *ctx)
     if (m->n < 16 && names(full, m->what)) wcscpy(m->found[m->n++], full);
 }
 
-static int remove_cmd(const WCHAR *what)
+static int remove_cmd(HANDLE lease, const WCHAR *what)
 {
     Match m = { what };
     each_package(match_one, &m);
     if (!m.n) return !fail("%ls: no such package is installed", what);
+    WCHAR programs[MAX_PATH];
+    HKEY user;
+    if (appx_user_hive(&user, programs)) return !fail("%ls: cannot open the caller's repository", what);
+    int result = 0;
     for (int i = 0; i < m.n; i++) {
-        if (!package_full_name(m.found[i])) return !fail("%ls: invalid installed package identity", m.found[i]);
-        WCHAR fam[300], users[4][300];
-        const WCHAR *us = wcschr(m.found[i], '_'), *last = wcsrchr(m.found[i], '_');
-        swprintf(fam, 300, L"%.*ls%ls", (int)(us - m.found[i]), m.found[i], last);
-        if (dependents(fam, users, 4)) {
-            printf("appx: %ls: a framework that %ls uses: remove that first\n", m.found[i], users[0]);
-            return 1;
+        const WCHAR *full = m.found[i];
+        WCHAR family[300], dependent[300];
+        UINT32 length = ARRAYSIZE(family);
+        if (!package_full_name(full) || PackageFamilyNameFromFullName(full, &length, family)) {
+            result = !fail("%ls: invalid installed package identity", full);
+            break;
         }
-        if (!remove_package(m.found[i]))
-            return !fail("%ls: unregistered, but its folder could not be deleted (are its files in use?)", m.found[i]);
-        printf("Removed %ls\n", m.found[i]);
+        if (machine_dependents(full, family, dependent)) {
+            result = !fail("%ls: another installed package depends on this framework", full);
+            break;
+        }
+        LSTATUS status = remove_user_package(user, programs, full, family, TRUE);
+        if (!status) status = deployment_request(lease, NOVA_APPX_RETIRE_OWNER, full);
+        if (status) { result = !fail("%ls: cannot unregister the package", full); break; }
+        printf("Unregistered %ls for this user\n", full);
+        if (reclaim_stage(lease, full, family)) { result = !fail("%ls: cannot reclaim the stage", full); break; }
     }
-    return 0;
+    RegCloseKey(user);
+    return result;
+}
+
+static int reclaim_cmd(HANDLE lease, const WCHAR *full)
+{
+    WCHAR family[300];
+    UINT32 length = ARRAYSIZE(family);
+    if (!package_full_name(full) || PackageFamilyNameFromFullName(full, &length, family))
+        return ERROR_INVALID_PARAMETER;
+    return reclaim_stage(lease, full, family);
 }
 
 static int start_cmd(const WCHAR *what, const WCHAR *args, int wait)
@@ -1549,6 +1793,7 @@ static int usage(void)
            "       appx list\n"
            "       appx remove NAME | FAMILY | FULLNAME\n"
            "       appx remove-user FULLNAME\n"
+           "       appx reclaim FULLNAME\n"
            "       appx start AUMID | NAME [ARGUMENTS...] [-Wait]\n");
     return 2;
 }
@@ -1564,11 +1809,7 @@ int main(void)
     if (!_wcsicmp(cmd, L"list") && argc == 2) {
         each_package(list_one, NULL);
         r = 0;
-    } else if (!_wcsicmp(cmd, L"remove") && argc == 3)
-        r = remove_cmd(argv[2]);
-    else if (!_wcsicmp(cmd, L"remove-user"))
-        r = argc == 3 ? remove_user_command(argv[2]) : ERROR_INVALID_PARAMETER;
-    else if (!_wcsicmp(cmd, L"start") && argc >= 3) {
+    } else if (!_wcsicmp(cmd, L"start") && argc >= 3) {
         WCHAR args[2048] = L"";
         int wait = 0;
         size_t at = 0;
@@ -1579,6 +1820,20 @@ int main(void)
             if (at >= 2000) return usage();
         }
         r = start_cmd(argv[2], args, wait);
+    } else if (!_wcsicmp(cmd, L"remove") || !_wcsicmp(cmd, L"remove-user") || !_wcsicmp(cmd, L"reclaim")) {
+        BOOL per_user = !_wcsicmp(cmd, L"remove-user");
+        if (argc != 3) r = usage();
+        else if (!per_user && !administrator()) r = !fail("%ls needs an administrator", cmd);
+        else {
+            HANDLE lease = deployment_open();
+            if (lease == INVALID_HANDLE_VALUE) r = !fail("%ls: deployment is unavailable or busy", cmd);
+            else {
+                if (per_user) r = remove_user_command(lease, argv[2]);
+                else if (!_wcsicmp(cmd, L"reclaim")) r = reclaim_cmd(lease, argv[2]);
+                else r = remove_cmd(lease, argv[2]);
+                CloseHandle(lease);
+            }
+        }
     } else {
         int i = !_wcsicmp(cmd, L"install") ? 2 : 1, allow = 0;
         const WCHAR *file = NULL;
@@ -1587,7 +1842,16 @@ int main(void)
             else if (!file) file = argv[i];
             else return usage();
         }
-        r = file ? install(file, allow) : usage();
+        if (!file) r = usage();
+        else if (!administrator()) r = !fail("%ls: installing a package needs an administrator", file);
+        else {
+            HANDLE lease = deployment_open();
+            if (lease == INVALID_HANDLE_VALUE) r = !fail("%ls: deployment is unavailable or busy", file);
+            else {
+                r = install(lease, file, allow);
+                CloseHandle(lease);
+            }
+        }
     }
     CoUninitialize();
     return r;

@@ -36,6 +36,7 @@
 #include "../arch/x86_64/idt.h"
 #include "../net/wfp.h"
 #include "um_internal.h"
+#include "../../include/nova_appx_deployment.h"
 #ifdef NOVA_WM_SURFACES_ONLY
 #include "um_scanout_turn.h"
 #include "../fs/recovery.h"
@@ -1625,36 +1626,68 @@ static bool known_dll(const char *name)
 /* A packaged program's frameworks: when its folder is an installed
  * package's (C:\Programs\WindowsApps\<full name>\...), the folders of the
  * framework packages it depends on, in its manifest's order, as appx
- * recorded them (HKLM\...\AppModel\PackageRepository: Packages\<full
- * name>\Dependencies names their families, Families\<family> each one's
- * installed Path).  Windows' loader searches a packaged process's package
- * graph the same way.  Looked up once, at its first DLL. */
-#define PKG_REPO "Machine\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AppModel\\PackageRepository"
+ * recorded them. New deployments record exact versions in the protected
+ * graph of the process token's user. Existing deployments resolve their
+ * original machine family mapping. Looked up once, at its first DLL. */
+#define PKG_REPO "Machine\\" NOVA_APPX_MACHINE_REPO
+static bool appx_path_equal(const char *a, const char *b)
+{
+    while (*a && *b) {
+        char x = *a++, y = *b++;
+        if (x >= 'A' && x <= 'Z') x += 'a' - 'A';
+        if (y >= 'A' && y <= 'Z') y += 'a' - 'A';
+        if (x != y) return false;
+    }
+    return !*a && !*b;
+}
+
+bool UmAppxGraphUses(const char *path)
+{
+    bool used = false;
+    plock();
+    for (int i = 0; i < UM_MAX_PROCS && !used; i++) {
+        UmProcess *p = g_procs[i];
+        if (!p || p->exited) continue;
+        for (int j = 0; j < p->npkg_dirs && !used; j++)
+            used = appx_path_equal(path, p->pkg_dirs[j]);
+    }
+    punlock();
+    return used;
+}
+
 static void package_graph(UmProcess *p)
 {
     if (p->pkg_known) return;
     p->pkg_known = true;
     if (!p->exe_dir) return;
-    char path[RAMFS_PATH_MAX], full[128], key[256];
+    char path[RAMFS_PATH_MAX], full[NOVA_APPX_FULL_CAP], key[640];
     RamfsPath(p->exe_dir, path, sizeof(path));
-    static const char apps[] = "\\windowsapps\\";
-    const char *at = NULL;
-    for (const char *s = path; *s && !at; s++) {
-        int i = 0;
-        while (apps[i] && s[i] && (s[i] | (s[i] >= 'A' && s[i] <= 'Z' ? 32 : 0)) == apps[i]) i++;
-        if (!apps[i]) at = s + i;
-    }
-    if (!at) return;
+    static const char apps[] = NOVA_APPX_STAGE_ROOT "\\";
+    char *at = path + sizeof(apps) - 1;
+    if (strlen(path) < sizeof(apps)) return;
+    char first = *at;
+    *at = 0;
+    bool packaged = appx_path_equal(path, apps);
+    *at = first;
+    if (!packaged) return;
     int n = 0;
     while (at[n] && at[n] != '\\' && n < (int)sizeof(full) - 1) { full[n] = at[n]; n++; }
     full[n] = '\0';
     if (!n) return;
-    ksnprintf(key, sizeof(key), PKG_REPO "\\Packages\\%s\\Dependencies", full);
+    UINT32 rid = um_token_rid(p->token);
+    bool exact = false;
+    if (rid) {
+        char sid[80], ready[4];
+        um_account_sid_string(rid, sid, sizeof(sid));
+        ksnprintf(key, sizeof(key), PKG_REPO "\\Packages\\%s\\Owners\\%s\\Dependencies", full, sid);
+        exact = um_registry_get_sz(key, "Ready", ready, sizeof(ready)) && !strcmp(ready, "1");
+    }
+    if (!exact) ksnprintf(key, sizeof(key), PKG_REPO "\\Packages\\%s\\Dependencies", full);
     for (UINT32 i = 0; p->npkg_dirs < UM_MAX_PKG_DIRS; i++) {
-        char name[12], fam[160], fkey[256];
+        char name[12], identity[NOVA_APPX_FULL_CAP], fkey[512];
         ksnprintf(name, sizeof(name), "%u", i);
-        if (!um_registry_get_sz(key, name, fam, sizeof(fam))) break;
-        ksnprintf(fkey, sizeof(fkey), PKG_REPO "\\Families\\%s", fam);
+        if (!um_registry_get_sz(key, name, identity, sizeof(identity))) break;
+        ksnprintf(fkey, sizeof(fkey), PKG_REPO "\\%s\\%s", exact ? "Packages" : "Families", identity);
         if (um_registry_get_sz(fkey, "Path", p->pkg_dirs[p->npkg_dirs], RAMFS_PATH_MAX)) p->npkg_dirs++;
     }
 }
@@ -1852,6 +1885,7 @@ static RamNode *loader_file(Loader *L, RamNode *file, const char *name, char *pa
     if (L->plock) um_unlock_excl(&p->lock);
     bkl_restore(L->bkl);                    /* the file system still wants it */
     DesktopLock();
+    package_graph(p);
     if (!file) file = find_dll(p, name, L->dep_dir);
     if (file && L->npins < UM_MAX_MODULES) {
         RamfsPin(file);                     /* (reads it in, on a mounted volume) */

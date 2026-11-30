@@ -220,6 +220,7 @@ set(KERNEL_C_SOURCES
     um/um_driver.c
     um/um_registry.c
     um/um_accounts.c
+    um/um_appx.c
     um/um_crash.c
     um/um_eventlog.c
     um/um_security.c
@@ -438,6 +439,7 @@ add_custom_command(
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/welcome_view.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_store.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_update_device.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_appx_deployment.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_tcpip_config.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/store_view.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/store_view.h"

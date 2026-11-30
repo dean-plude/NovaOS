@@ -357,9 +357,10 @@ void um_registry_set_sz(const char *path, const char *name, const char *val)
  * missing or not a DWORD */
 bool um_registry_get_dword(const char *path, const char *name, UINT32 *out)
 {
-    UINT16 w[256], nm[128];
+    UINT16 w[640], nm[128];
     UINT32 n = 0, m = 0;
-    for (; path[n] && n < 255; n++) w[n] = (UINT8)path[n];
+    for (; n < sizeof(w) / sizeof(w[0]) && path[n]; n++) w[n] = (UINT8)path[n];
+    if (path[n]) return false;
     for (; name[m] && m < 127; m++) nm[m] = (UINT8)name[m];
     bool ok = false;
     um_lock_shared(&g_reg);
@@ -378,9 +379,10 @@ bool um_registry_get_dword(const char *path, const char *name, UINT32 *out)
  * false when the key or value is missing or not a string */
 bool um_registry_get_sz(const char *path, const char *name, char *out, int cap)
 {
-    UINT16 w[256], nm[128];
+    UINT16 w[640], nm[128];
     UINT32 n = 0, m = 0;
-    for (; path[n] && n < 255; n++) w[n] = (UINT8)path[n];
+    for (; n < sizeof(w) / sizeof(w[0]) && path[n]; n++) w[n] = (UINT8)path[n];
+    if (path[n]) return false;
     for (; name[m] && m < 127; m++) nm[m] = (UINT8)name[m];
     bool ok = false;
     um_lock_shared(&g_reg);
@@ -506,9 +508,10 @@ bool um_registry_delete_value(const char *path, const char *name)
  * true when it was there.  @path is ASCII, without "\Registry\". */
 bool um_registry_delete_tree(const char *path)
 {
-    UINT16 w[256];
+    UINT16 w[640];
     UINT32 n = 0;
-    for (; path[n] && n < 255; n++) w[n] = (UINT8)path[n];
+    for (; n < sizeof(w) / sizeof(w[0]) && path[n]; n++) w[n] = (UINT8)path[n];
+    if (path[n]) return false;
     um_lock_excl(&g_reg);
     RegKey *k = NULL;
     bool done = walk(g_root, w, n, false, false, &k, NULL) == ST_SUCCESS && k && k != g_root && k->parent != g_root;
@@ -529,9 +532,10 @@ bool um_registry_create_key(const char *path)
 
 bool um_registry_key_exists(const char *path)
 {
-    UINT16 w[256];
+    UINT16 w[640];
     UINT32 n = 0;
-    for (; path[n] && n < 255; n++) w[n] = (UINT8)path[n];
+    for (; n < sizeof(w) / sizeof(w[0]) && path[n]; n++) w[n] = (UINT8)path[n];
+    if (path[n]) return false;
     um_lock_shared(&g_reg);
     RegKey *k = NULL;
     bool yes = walk(g_root, w, n, false, false, &k, NULL) == ST_SUCCESS && k;
@@ -544,9 +548,10 @@ bool um_registry_key_exists(const char *path)
  * is missing.  @path is ASCII, without "\Registry\". */
 bool um_registry_query_key(const char *path, UmRegKeyInfo *info)
 {
-    UINT16 w[256];
+    UINT16 w[640];
     UINT32 n = 0;
-    for (; path[n] && n < 255; n++) w[n] = (UINT8)path[n];
+    for (; n < sizeof(w) / sizeof(w[0]) && path[n]; n++) w[n] = (UINT8)path[n];
+    if (path[n]) return false;
     memset(info, 0, sizeof(*info));
     um_lock_shared(&g_reg);
     RegKey *k = NULL;

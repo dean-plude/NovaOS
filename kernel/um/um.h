@@ -280,6 +280,8 @@ bool um_registry_create_key(const char *path);
 /* Back to the defaults except the keys in @keep (Reset this PC, at boot: fs/reset.c) */
 void um_registry_reset(const char *const *keep, int n);
 bool um_registry_key_exists(const char *path);
+void AppxDeploymentInit(void);
+bool UmAppxGraphUses(const char *path);            /* called with the filesystem lock */
 /* Enumeration for kernel-mode ZwQueryKey / ZwEnumerateKey / ZwEnumerateValueKey */
 typedef struct {
     UINT64 wtime;                                  /* last write, 100 ns since 1601 */

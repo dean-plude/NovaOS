@@ -1,4 +1,5 @@
 {
   "system": true,
-  "libs": ["shlwapi", "bcrypt", "xmllite", "wintrust", "crypt32"]
+  "libs": ["shlwapi", "bcrypt", "xmllite", "wintrust", "crypt32"],
+  "headers": ["include/nova_appx_deployment.h"]
 }

@@ -373,6 +373,7 @@ static int starts_with(const WCHAR *s, const char *prefix)
 
 NTSYSAPI NTSTATUS NTAPI NtOpenProcessToken(HANDLE p, ACCESS_MASK access, PHANDLE token);
 NTSYSAPI NTSTATUS NTAPI NtQueryInformationToken(HANDLE t, ULONG cls, PVOID buf, ULONG n, PULONG ret);
+BOOL shell_link_command(LPCWSTR file, LPWSTR target, LPWSTR args, int args_capacity, LPWSTR directory);
 
 /* The calling process's token's TOKEN_INFORMATION_CLASS @cls as a DWORD
  * (TokenElevationType 18, TokenElevation 20), or @dflt */
@@ -396,6 +397,21 @@ static DWORD token_dword(ULONG cls, DWORD dflt)
 static int execute(LPCWSTR verb, LPCWSTR file, LPCWSTR params, LPCWSTR dir, HANDLE *proc)
 {
     WCHAR cmd[2048], prog[MAX_PATH];
+    WCHAR target[MAX_PATH], link_args[1800], link_dir[MAX_PATH];
+    BOOL linked = ends_with(file, ".lnk");
+    if (linked) {
+        if (!shell_link_command(file, target, link_args, 1800, link_dir) || ends_with(target, ".lnk"))
+            return 2;                                             /* SE_ERR_FNF */
+        if (params && *params) {
+            unsigned used = wlen(link_args), extra = wlen(params);
+            if (extra >= 1799 - used) return 5;                    /* SE_ERR_ACCESSDENIED */
+            if (used) link_args[used++] = L' ';
+            wcopy(link_args + used, params);
+        }
+        file = target;
+        params = link_args;
+        if (link_dir[0]) dir = link_dir;
+    }
     int o = 0;
     BOOL browser = starts_with(file, "http://") || starts_with(file, "https://") ||
                    ((ends_with(file, ".html") || ends_with(file, ".htm")) &&
@@ -430,6 +446,7 @@ static int execute(LPCWSTR verb, LPCWSTR file, LPCWSTR params, LPCWSTR dir, HAND
             }
             cmd[o++] = '"';
         } else {
+            if (linked && wlen(params) > 2040 - o) return 5;
             for (const WCHAR *c = params; *c && o < 2040; c++) cmd[o++] = *c;
         }
     }

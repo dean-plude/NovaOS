@@ -262,11 +262,11 @@ static HRESULT link_save(Link *l, const WCHAR *file)
 static const BYTE *get_string(const BYTE *p, const BYTE *end, BOOL wide, WCHAR *out, int cap)
 {
     out[0] = 0;
-    if (p + 2 > end) return end;
+    if (end - p < 2) return end;
     WORD n = *(const WORD *)p;
     p += 2;
     DWORD bytes = wide ? 2u * n : n;
-    if (p + bytes > end) return end;
+    if ((SIZE_T)(end - p) < bytes) return end;
     if (wide) {
         int k = n < cap - 1 ? n : cap - 1;
         CopyMemory(out, p, 2u * (DWORD)k);
@@ -279,6 +279,22 @@ static const BYTE *get_string(const BYTE *p, const BYTE *end, BOOL wide, WCHAR *
         a2w(tmp, out, cap);
     }
     return p + bytes;
+}
+
+static BOOL linkinfo_path(const BYTE *text, DWORD bytes, BOOL wide, WCHAR *path, int capacity)
+{
+    if (wide) {
+        for (int i = 0; i < capacity && (DWORD)(i + 1) <= bytes / sizeof(WCHAR); ++i) {
+            CopyMemory(path + i, text + i * sizeof(WCHAR), sizeof(WCHAR));
+            if (!path[i]) return TRUE;
+        }
+    } else {
+        int length = 0;
+        while (length < MAX_PATH && (DWORD)length < bytes && text[length]) ++length;
+        if (length < MAX_PATH && (DWORD)length < bytes)
+            return MultiByteToWideChar(CP_ACP, 0, (const char *)text, length + 1, path, capacity) > 0;
+    }
+    return FALSE;
 }
 
 static HRESULT link_load(Link *l, const WCHAR *file)
@@ -302,27 +318,24 @@ static HRESULT link_load(Link *l, const WCHAR *file)
     l->hotkey = *(const WORD *)(p + 0x40);
     p += 0x4C;
     l->path[0] = l->args[0] = l->dir[0] = l->desc[0] = l->icon[0] = l->relative[0] = 0;
-    if ((flags & 0x01) && p + 2 <= end) p += 2 + *(const WORD *)p;       /* LinkTargetIDList: skipped */
-    if ((flags & 0x02) && p + 0x1C <= end) {                             /* LinkInfo */
+    if (flags & 0x01) {                                                  /* LinkTargetIDList: skipped */
+        if (end - p < 2 || end - p - 2 < *(const WORD *)p) goto malformed;
+        p += 2 + *(const WORD *)p;
+    }
+    if (flags & 0x02) {                                                  /* LinkInfo */
+        if (end - p < 0x1C) goto malformed;
         DWORD li = *(const DWORD *)p, hdr = *(const DWORD *)(p + 4), lf = *(const DWORD *)(p + 8);
-        if (li >= 0x1C && p + li <= end && (lf & 1)) {
-            DWORD base = *(const DWORD *)(p + 0x10), suffix = *(const DWORD *)(p + 0x18);
-            if (hdr >= 0x24 && *(const DWORD *)(p + 0x1C) && *(const DWORD *)(p + 0x1C) < li) {
-                wset(l->path, (const WCHAR *)(p + *(const DWORD *)(p + 0x1C)), MAX_PATH);
-                DWORD us = *(const DWORD *)(p + 0x20);
-                if (us && us < li) {
-                    int n = wlen(l->path);
-                    wset(l->path + n, (const WCHAR *)(p + us), MAX_PATH - n);
-                }
-            } else if (base < li) {
-                char tmp[MAX_PATH * 2];
-                lstrcpynA(tmp, (const char *)(p + base), MAX_PATH);
-                if (suffix && suffix < li) {
-                    int n = lstrlenA(tmp);
-                    lstrcpynA(tmp + n, (const char *)(p + suffix), MAX_PATH - n);
-                }
-                a2w(tmp, l->path, MAX_PATH);
-            }
+        if (hdr < 0x1C || hdr > li || (SIZE_T)(end - p) < li) goto malformed;
+        if (lf & 1) {
+            BOOL wide = hdr >= 0x24 && *(const DWORD *)(p + 0x1C);
+            DWORD base = *(const DWORD *)(p + (wide ? 0x1C : 0x10));
+            DWORD suffix = *(const DWORD *)(p + (wide ? 0x20 : 0x18));
+            if (base < hdr || base >= li || !linkinfo_path(p + base, li - base, wide, l->path, MAX_PATH))
+                goto malformed;
+            int n = wlen(l->path);
+            if (suffix && (suffix < hdr || suffix >= li ||
+                !linkinfo_path(p + suffix, li - suffix, wide, l->path + n, MAX_PATH - n)))
+                goto malformed;
         }
         p += li;
     }
@@ -336,6 +349,21 @@ static HRESULT link_load(Link *l, const WCHAR *file)
     wset(l->file, file, MAX_PATH);
     l->dirty = FALSE;
     return S_OK_;
+
+malformed:
+    HeapFree(GetProcessHeap(), 0, buf);
+    l->path[0] = 0;
+    return E_FAIL_;
+}
+
+BOOL shell_link_command(LPCWSTR file, LPWSTR target, LPWSTR args, int args_capacity, LPWSTR directory)
+{
+    Link link;
+    if (link_load(&link, file) < 0 || !link.path[0] || wlen(link.args) >= args_capacity) return FALSE;
+    wset(target, link.path, MAX_PATH);
+    wset(args, link.args, args_capacity);
+    wset(directory, link.dir, MAX_PATH);
+    return TRUE;
 }
 
 /* -----------------------------------------------------------------------

@@ -36,6 +36,7 @@ typedef struct NovaWmSettingsSystemPaint {
 } NovaWmSettingsSystemPaint;
 
 #define NOVA_WM_SETTINGS_DISPLAY_MAX_MODES 32
+#define NOVA_WM_SETTINGS_DISPLAY_MAX_HEADS 4
 
 enum {
     NOVA_WM_SETTINGS_DISPLAY_ADAPTER = 1u << 0,
@@ -47,10 +48,17 @@ typedef struct NovaWmSettingsResolution {
     char text[32];
 } NovaWmSettingsResolution;
 
+typedef struct NovaWmSettingsDisplayHead {
+    int32_t x, y, width, height;
+} NovaWmSettingsDisplayHead;
+
 typedef struct NovaWmSettingsDisplayInfo {
     uint32_t mode_count, dpi, flags, reserved;   /* dpi is 0 when there are no DPI chips */
     char resolution[96], scale[48], driver[64], adapter[96];
     NovaWmSettingsResolution modes[NOVA_WM_SETTINGS_DISPLAY_MAX_MODES];
+    uint32_t head_count, selected_head;
+    char selected_label[32];
+    NovaWmSettingsDisplayHead heads[NOVA_WM_SETTINGS_DISPLAY_MAX_HEADS];
 } NovaWmSettingsDisplayInfo;
 
 typedef struct NovaWmSettingsDisplayPaint {
@@ -96,7 +104,7 @@ _Static_assert(sizeof(NovaWmSettingsSoundPaint) == 2448, "WM Settings Sound ABI"
 
 _Static_assert(sizeof(NovaWmSettingsResolution) == 36, "WM Settings resolution ABI");
 _Static_assert(offsetof(NovaWmSettingsDisplayPaint, display) == 776, "WM Settings Display layout");
-_Static_assert(sizeof(NovaWmSettingsDisplayPaint) == 2248, "WM Settings Display ABI");
+_Static_assert(sizeof(NovaWmSettingsDisplayPaint) == 2352, "WM Settings Display ABI");
 
 typedef struct NovaWmSettingsMemoryReading {
     uint32_t fill, reserved;

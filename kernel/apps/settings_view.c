@@ -107,7 +107,7 @@ int SettingsPaintDisplayFooter(int x, int y, int w, int dpi, const char *driver,
 
 int SettingsDisplayBodyHeight(const NovaWmSettingsDisplayInfo *info, int width)
 {
-    int height = SETTINGS_DISPLAY_MODE_Y + SettingsDisplayModeHeight((int)info->mode_count, SettingsDisplayColumns(width));
+    int height = SettingsDisplayModesY(info->head_count != 0) + SettingsDisplayModeHeight((int)info->mode_count, SettingsDisplayColumns(width));
     if (info->dpi) height += dpi_height();
     return height + 26 + 50 + (info->flags & NOVA_WM_SETTINGS_DISPLAY_ADAPTER ? 50 : 0) + 44;
 }
@@ -275,6 +275,44 @@ bool SettingsPaintSystemSnapshot(const NovaWmSettingsSystemPaint *p, uint64_t ge
     return true;
 }
 
+void SettingsPaintDisplayArrangeCard(int x, int y, int w)
+{
+    GdiTextBold(x, y, "Arrange displays", UI_TEXT);
+    GdiRoundRect(RECT(x, y + SETTINGS_DISPLAY_ARRANGE_Y, w, SETTINGS_DISPLAY_ARRANGE_H), 8,
+                 UI_CARD, GDI_TRANSPARENT);
+}
+
+void SettingsPaintDisplayHead(GdiRect r, unsigned number, bool active)
+{
+    char label[2] = { (char)('1' + number), '\0' };
+    GdiRoundRect(RECT(r.x + 1, r.y + 1, r.w - 2, r.h - 2), 4, active ? UI_ACCENT : UI_HOVER,
+                 active ? GDI_WHITE : UI_LINE);
+    GdiTextLarge(r.x + (r.w - GdiTextLargeW(label)) / 2, r.y + r.h / 2 - 15, label, active ? GDI_WHITE : UI_TEXT);
+}
+
+void SettingsPaintDisplaySelected(int x, int y, int w, const char *label, const char *resolution)
+{
+    y += SETTINGS_DISPLAY_SELECTED_Y;
+    GdiTextBold(x, y, label, UI_TEXT);
+    SettingsPaintValueRow(x, y + 26, w, "Resolution", resolution);
+}
+
+static bool valid_arrangement(const NovaWmSettingsDisplayInfo *info, int width)
+{
+    if (!info->head_count) return !info->selected_head;
+    if (info->head_count < 2 || info->head_count > NOVA_WM_SETTINGS_DISPLAY_MAX_HEADS ||
+        info->selected_head >= info->head_count || !terminated(info->selected_label, sizeof(info->selected_label)))
+        return false;
+    for (unsigned i = 0; i < info->head_count; ++i) {
+        const NovaWmSettingsDisplayHead *r = &info->heads[i];
+        if (r->x < 0 || r->y < SETTINGS_DISPLAY_ARRANGE_Y || r->width < 0 || r->height < 0 ||
+            (INT64)r->x + r->width > width ||
+            (INT64)r->y + r->height > SETTINGS_DISPLAY_ARRANGE_Y + SETTINGS_DISPLAY_ARRANGE_H)
+            return false;
+    }
+    return true;
+}
+
 static bool valid_display_snapshot(const NovaWmSettingsDisplayPaint *p, uint64_t gen, GdiRect c, const SettingsFrame *f)
 {
     if (!p || !gen || p->generation != gen || p->width != c.w || p->height != c.h ||
@@ -284,7 +322,9 @@ static bool valid_display_snapshot(const NovaWmSettingsDisplayPaint *p, uint64_t
     const NovaWmSettingsDisplayInfo *info = &p->display;
     if (info->reserved || info->mode_count > NOVA_WM_SETTINGS_DISPLAY_MAX_MODES ||
         (info->flags & ~(NOVA_WM_SETTINGS_DISPLAY_ADAPTER | NOVA_WM_SETTINGS_DISPLAY_PAGE_FLIP)) ||
-        (p->scale == 1 ? info->dpi != 0 : info->dpi != 96 && info->dpi != 192) ||
+        (info->head_count ? info->dpi && info->dpi != 96 && info->dpi != 192 :
+         p->scale == 1 ? info->dpi != 0 : info->dpi != 96 && info->dpi != 192) ||
+        !valid_arrangement(info, f->pw) ||
         !terminated(info->resolution, sizeof(info->resolution)) || !terminated(info->scale, sizeof(info->scale)) ||
         !terminated(info->driver, sizeof(info->driver)) || !terminated(info->adapter, sizeof(info->adapter)))
         return false;
@@ -298,9 +338,18 @@ static bool valid_display_snapshot(const NovaWmSettingsDisplayPaint *p, uint64_t
 
 static void paint_display(const NovaWmSettingsDisplayInfo *info, int x, int y, int w)
 {
-    SettingsPaintDisplayOverview(x, y, w, info->resolution, info->scale);
-    GdiTextBold(x, y + SETTINGS_DISPLAY_MODE_Y - 26, "Resolution", UI_TEXT);
-    y += SETTINGS_DISPLAY_MODE_Y;
+    if (info->head_count) {
+        SettingsPaintDisplayArrangeCard(x, y, w);
+        for (unsigned i = 0; i < info->head_count; ++i) {
+            const NovaWmSettingsDisplayHead *head = &info->heads[i];
+            SettingsPaintDisplayHead(RECT(x + head->x, y + head->y, head->width, head->height),
+                                     i, i == info->selected_head);
+        }
+        SettingsPaintDisplaySelected(x, y, w, info->selected_label, info->resolution);
+    } else SettingsPaintDisplayOverview(x, y, w, info->resolution, info->scale);
+    int modes = SettingsDisplayModesY(info->head_count != 0);
+    GdiTextBold(x, y + modes - 26, "Resolution", UI_TEXT);
+    y += modes;
     int cols = SettingsDisplayColumns(w), step = SETTINGS_DISPLAY_CHIP_W + SETTINGS_DISPLAY_CHIP_GAP;
     for (int i = 0; i < (int)info->mode_count; i++) {
         int cx = x + i % cols * step;

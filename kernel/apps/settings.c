@@ -148,13 +148,11 @@ static void recovery_click(Settings *st, int x, int y, int px, int py, int pw)
 #define CHIP_W   SETTINGS_DISPLAY_CHIP_W
 #define CHIP_H   SETTINGS_DISPLAY_CHIP_H
 #define CHIP_GAP SETTINGS_DISPLAY_CHIP_GAP
-#define ARR_H    150
-#define ARR_DY   26
 #define SNAP     48                  /* logical px: edges this close line up */
 
 static bool multi(void) { return GdiMonitorCount() > 1; }
 
-static int modes_dy(void) { return multi() ? ARR_DY + ARR_H + 16 + 26 + 50 + 26 : SETTINGS_DISPLAY_MODE_Y; }
+static int modes_dy(void) { return SettingsDisplayModesY(multi()); }
 
 /* The "DPI-aware apps" chips (96 and 192 DPI), on a monitor at scale 2:
  * their top, below the resolution chips (page coordinates) */
@@ -163,7 +161,7 @@ static int dpi_chips_dy(int mon, int w)
     return modes_dy() + SettingsDisplayModeHeight(DisplayHeadModeCount(mon), SettingsDisplayColumns(w)) + 26;
 }
 
-static int chosen(Settings *st) { return st->mon >= 0 && st->mon < GdiMonitorCount() ? st->mon : 0; }
+static int chosen(const Settings *st) { return st->mon >= 0 && st->mon < GdiMonitorCount() ? st->mon : 0; }
 
 /* The arrangement: the virtual desktop scaled into the card at @top (page
  * coordinates x, w), with room around for a monitor to be dragged */
@@ -176,7 +174,7 @@ static Arr arr_of(int x, int top, int w)
     GdiRect v = a.v;
     int bw = v.w + 2 * 1280 / 2, bh = v.h + 400;             /* the desktop and a margin */
     a.num = 1; a.den = 1;
-    int aw = w - 32, ah = ARR_H - 24;
+    int aw = w - 32, ah = SETTINGS_DISPLAY_ARRANGE_H - 24;
     if ((INT64)bw * ah > (INT64)bh * aw) { a.num = aw; a.den = bw; } else { a.num = ah; a.den = bh; }
     a.ox = x + 16 + (aw - v.w * a.num / a.den) / 2 - v.x * a.num / a.den;
     a.oy = top + 12 + (ah - v.h * a.num / a.den) / 2 - v.y * a.num / a.den;
@@ -196,24 +194,18 @@ static int page_display(Settings *st, int x, int y, int w)
     DisplayMode cur = DisplayHeadMode(mon);
     int top = y;
     if (multi()) {
-        GdiTextBold(x, y, "Arrange displays", UI_TEXT);
-        GdiRoundRect(RECT(x, y + ARR_DY, w, ARR_H), 8, UI_CARD, GDI_TRANSPARENT);
-        Arr a = arr_of(x, y + ARR_DY, w);
+        SettingsPaintDisplayArrangeCard(x, y, w);
+        Arr a = arr_of(x, y + SETTINGS_DISPLAY_ARRANGE_Y, w);
         for (int i = 0; i < GdiMonitorCount(); i++) {
             GdiRect r = arr_rect(&a, GdiMonitorRect(i));
             if (st->drag && i == mon) { r.x = st->drag_x; r.y = st->drag_y - st->sb.pos; }
-            GdiRoundRect(RECT(r.x + 1, r.y + 1, r.w - 2, r.h - 2), 4, i == mon ? UI_ACCENT : UI_HOVER,
-                         i == mon ? GDI_WHITE : UI_LINE);
-            ksnprintf(s1, sizeof(s1), "%d", i + 1);
-            GdiTextLarge(r.x + (r.w - GdiTextLargeW(s1)) / 2, r.y + r.h / 2 - 15, s1, i == mon ? GDI_WHITE : UI_TEXT);
+            SettingsPaintDisplayHead(r, (unsigned)i, i == mon);
         }
-        y += ARR_DY + ARR_H + 16;
         GdiRect m = GdiMonitorRect(mon);
         ksnprintf(s1, sizeof(s1), "Display %d%s", mon + 1, mon == 0 ? " (main display)" : "");
-        GdiTextBold(x, y, s1, UI_TEXT);              y += 26;
         ksnprintf(res, sizeof(res), "%d x %d, %d%%, at (%d, %d) - %s", cur.w, cur.h, GdiMonitorScale(mon) * 100,
                   m.x, m.y, DisplayHeadName(mon) ? DisplayHeadName(mon) : "");
-        SettingsPaintValueRow(x, y, w, "Resolution", res);
+        SettingsPaintDisplaySelected(x, y, w, s1, res);
     } else {
         int s = GdiScale();
         ksnprintf(res, sizeof(res), "%d x %d", cur.w, cur.h);
@@ -1759,7 +1751,7 @@ static void mouse_display(Settings *st, GdiRect c, WmMouseMsg msg, int x, int y,
 {
     if (multi()) {
         /* the arrangement (layout matches page_display) */
-        Arr a = arr_of(px, py + ARR_DY, pw);
+        Arr a = arr_of(px, py + SETTINGS_DISPLAY_ARRANGE_Y, pw);
         if (msg == WM_MOUSE_DOWN) {
             for (int i = GdiMonitorCount() - 1; i >= 0; i--) {
                 GdiRect r = arr_rect(&a, GdiMonitorRect(i));
@@ -2161,29 +2153,32 @@ bool SettingsCommitSystemPaint(WND *w)
 }
 
 _Static_assert(DISPLAY_MAX_MODES <= NOVA_WM_SETTINGS_DISPLAY_MAX_MODES, "Settings display mode capacity");
+_Static_assert(GDI_MAX_MONITORS <= NOVA_WM_SETTINGS_DISPLAY_MAX_HEADS, "Settings display head capacity");
 
 static bool display_paint_allowed(const WND *w, GdiRect client)
 {
     if (!SettingsIsWindow(w) || w->popup || w->owner || w->disabled || !SettingsClientPaintFits(client))
         return false;
     const Settings *st = w->user;
+    int heads = GdiMonitorCount();
     return st->page == SETTINGS_DISPLAY && !st->check && !st->drag &&
-           GdiMonitorCount() == 1 && DisplayHeadCount() == 1 && GdiMonitorScale(0) == GdiScale();
+           heads > 0 && heads <= NOVA_WM_SETTINGS_DISPLAY_MAX_HEADS && heads == DisplayHeadCount() &&
+           (heads > 1 || GdiMonitorScale(0) == GdiScale());
 }
 
-static bool describe_display(NovaWmSettingsDisplayInfo *out)
+static bool describe_display(const Settings *st, int width, NovaWmSettingsDisplayInfo *out)
 {
-    int count = DisplayHeadModeCount(0);
+    int mon = chosen(st), count = DisplayHeadModeCount(mon), heads = GdiMonitorCount();
     const char *driver = DisplayDriverName(), *adapter = DisplayAdapterName();
     if (count < 0 || count > NOVA_WM_SETTINGS_DISPLAY_MAX_MODES || !driver ||
         strlen(driver) >= sizeof(out->driver) || (adapter && strlen(adapter) >= sizeof(out->adapter)))
         return false;
 
-    int scale = GdiScale();
-    DisplayMode current = DisplayHeadMode(0);
+    int scale = GdiMonitorScale(mon);
+    DisplayMode current = DisplayHeadMode(mon);
     memset(out, 0, sizeof(*out));
     out->mode_count = (uint32_t)count;
-    out->dpi = scale == 2 ? (uint32_t)GdiMonitorDpi(0) : 0;
+    out->dpi = scale == 2 ? (uint32_t)GdiMonitorDpi(mon) : 0;
     if (scale == 2 && out->dpi != 96 && out->dpi != 192) return false;
     out->flags = DisplayCanFlip() ? NOVA_WM_SETTINGS_DISPLAY_PAGE_FLIP : 0;
     strcpy(out->driver, driver);
@@ -2191,11 +2186,27 @@ static bool describe_display(NovaWmSettingsDisplayInfo *out)
         out->flags |= NOVA_WM_SETTINGS_DISPLAY_ADAPTER;
         strcpy(out->adapter, adapter);
     }
-    ksnprintf(out->resolution, sizeof(out->resolution), "%d x %d", current.w, current.h);
-    ksnprintf(out->scale, sizeof(out->scale), "%d%% (desktop %d x %d)", scale * 100, GdiScreenW(), GdiScreenH());
+    if (heads > 1) {
+        out->head_count = (uint32_t)heads;
+        out->selected_head = (uint32_t)mon;
+        Arr a = arr_of(0, SETTINGS_DISPLAY_ARRANGE_Y, width);
+        for (int i = 0; i < heads; ++i) {
+            GdiRect r = arr_rect(&a, GdiMonitorRect(i));
+            out->heads[i] = (NovaWmSettingsDisplayHead){ r.x, r.y, r.w, r.h };
+        }
+        GdiRect r = GdiMonitorRect(mon);
+        const char *name = DisplayHeadName(mon);
+        ksnprintf(out->selected_label, sizeof(out->selected_label), "Display %d%s",
+                  mon + 1, mon == 0 ? " (main display)" : "");
+        ksnprintf(out->resolution, sizeof(out->resolution), "%d x %d, %d%%, at (%d, %d) - %s",
+                  current.w, current.h, scale * 100, r.x, r.y, name ? name : "");
+    } else {
+        ksnprintf(out->resolution, sizeof(out->resolution), "%d x %d", current.w, current.h);
+        ksnprintf(out->scale, sizeof(out->scale), "%d%% (desktop %d x %d)", scale * 100, GdiScreenW(), GdiScreenH());
+    }
     for (int i = 0; i < count; i++) {
         DisplayMode mode;
-        if (!DisplayHeadModeAt(0, i, &mode)) return false;
+        if (!DisplayHeadModeAt(mon, i, &mode)) return false;
         NovaWmSettingsResolution *chip = &out->modes[i];
         chip->active = mode.w == current.w && mode.h == current.h;
         ksnprintf(chip->text, sizeof(chip->text), "%d x %d", mode.w, mode.h);
@@ -2213,7 +2224,7 @@ bool SettingsDescribeDisplayPaint(const WND *w, uint64_t generation, uint32_t sc
     SettingsFrame f = SettingsFrameOf(c);
     UiScroll nav = st->nb, content = st->sb;
     memset(out, 0, sizeof(*out));
-    if (!describe_display(&out->display)) return false;
+    if (!describe_display(st, f.pw, &out->display)) return false;
     out->generation = generation;
     out->width = c.w;
     out->height = c.h;
@@ -2228,10 +2239,11 @@ bool SettingsCommitDisplayPaint(WND *w)
 {
     if (!w) return false;
     GdiRect c = WmClientRect(w);
-    NovaWmSettingsDisplayInfo display;
-    if (!display_paint_allowed(w, c) || !describe_display(&display)) return false;
+    if (!display_paint_allowed(w, c)) return false;
     Settings *st = w->user;
     SettingsFrame f = SettingsFrameOf(c);
+    NovaWmSettingsDisplayInfo display;
+    if (!describe_display(st, f.pw, &display)) return false;
     describe_navigation(st, c, &f, &st->nb, NULL);
     int pos = describe_page_scroll(&st->sb, c, &f, SettingsDisplayBodyHeight(&display, f.pw), NULL);
     if (st->sb.pos != pos) WmInvalidate();

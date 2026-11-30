@@ -79,7 +79,7 @@ static struct {
     UINT64 context_menu_generation, photos_generation, portrait_generation, welcome_generation;
     UINT64 store_generation, settings_background_adoption;
     UINT32 settings_background_theme, settings_background_picture;
-    UINT32 store_category, store_rows;
+    UINT32 store_category, store_rows, display_heads, display_selected;
     INT32 store_position;
     UINT32 welcome_page, welcome_name_bytes;
     bool welcome_enabled;
@@ -589,7 +589,7 @@ static long paint_settings_icons(const NovaWmSceneGrant *grant, UINT32 id, GdiRe
 typedef struct {
     unsigned notepad_count, notepad_bytes;
     unsigned terminal_count, terminal_bytes;
-    unsigned settings_operation, welcome_page, welcome_name_bytes;
+    unsigned settings_operation, display_heads, display_selected, welcome_page, welcome_name_bytes;
     bool explorer, photos, welcome, welcome_enabled, store;
 } NativePaintStats;
 
@@ -609,7 +609,8 @@ static bool paint_store(const NovaWmSceneGrant *grant, GdiRect client)
     return StorePaintSnapshot(&paint->viewport, grant->scene, client, draw_store_icon, &scene.store);
 }
 
-static long paint_settings(const NovaWmSceneGrant *grant, const NovaWmSceneFrame *frame, GdiRect client)
+static long paint_settings(const NovaWmSceneGrant *grant, const NovaWmSceneFrame *frame, GdiRect client,
+                           NativePaintStats *stats)
 {
     UINT32 operation = frame->native.paint_operation;
     UINT32 window = frame->native.window;
@@ -646,6 +647,10 @@ static long paint_settings(const NovaWmSceneGrant *grant, const NovaWmSceneFrame
         break;
     case NOVA_WM_SCENE_SETTINGS_DISPLAY:
         rendered = SettingsPaintDisplaySnapshot(&paint.display, grant->scene, client);
+        if (rendered) {
+            stats->display_heads = paint.display.display.head_count;
+            stats->display_selected = paint.display.display.selected_head;
+        }
         break;
     case NOVA_WM_SCENE_SETTINGS_SOUND:
         rendered = SettingsPaintSoundSnapshot(&paint.sound, grant->scene, client);
@@ -815,7 +820,7 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
         status = paint_explorer(grant, client, true);
         stats->explorer = !status;
     } else if (settings) {
-        status = paint_settings(grant, snapshot, client);
+        status = paint_settings(grant, snapshot, client, stats);
         if (!status) stats->settings_operation = snapshot->native.paint_operation;
     } else if (welcome) {
         NovaWmWelcomePaint paint;
@@ -1358,6 +1363,14 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
             scene.settings_background_picture = active;
         }
     }
+    if (stats.display_heads > 1 &&
+        (settings_changed || scene.display_heads != stats.display_heads || scene.display_selected != stats.display_selected)) {
+        printf("nova-wm: painted Settings Display arrangement in Ring 3, %u heads, selected %u, scene %u\n",
+               stats.display_heads, stats.display_selected + 1, grant.scene);
+        fflush(stdout);
+    }
+    scene.display_heads = stats.display_heads;
+    scene.display_selected = stats.display_selected;
     scene.settings_operation = stats.settings_operation;
     if (stats.welcome &&
         (scene.welcome_generation != grant.generation || scene.welcome_page != stats.welcome_page ||

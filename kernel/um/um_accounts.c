@@ -53,6 +53,7 @@
 #include "../net/tls.h"
 #include "monocypher.h"
 #include "../wm/logon.h"
+#include "../wm/consent.h"
 
 #define ST_SUCCESS              0x00000000u
 #define ST_INVALID_PARAMETER    0xC000000Du
@@ -696,7 +697,7 @@ bool um_account_signin_required(void)
 enum {
     ACCT_LIST, ACCT_GET, ACCT_FIND, ACCT_ADD, ACCT_DELETE, ACCT_SET_PASSWORD, ACCT_CHANGE_PASSWORD,
     ACCT_LOGON, ACCT_LOAD_PROFILE, ACCT_LOCK, ACCT_DELETE_PROFILE, ACCT_SESSION, ACCT_SIGN_OUT, ACCT_SESSIONS, ACCT_ELEVATE,
-    ACCT_SET_ADMIN, ACCT_SET_OWN_PICTURE,
+    ACCT_SET_ADMIN, ACCT_SET_OWN_PICTURE, ACCT_SELECT_SIGN_IN,
 };
 
 /* A caller may update only its own interactive account, with a decoded
@@ -932,6 +933,18 @@ static UINT64 sys_nova_account(UINT64 op, UINT64 in_p, UINT64 in_len, UINT64 out
         UINT32 rids[MAX_SESSIONS];
         int n = um_sessions(rids, MAX_SESSIONS);
         st = give(out_p, out_len, rids, (UINT32)(n * sizeof(UINT32)), ret);
+        break;
+    }
+    case ACCT_SELECT_SIGN_IN: {
+        UINT32 caller = um_caller_rid();
+        if (!caller || UmCurrentSession() != caller || caller != um_session_rid() ||
+            !um_session_signed_in(caller) || LogonActive() || ConsentActive()) {
+            st = ST_ACCESS_DENIED;
+        } else if (rq->rid == caller || !um_account_get(rq->rid, &a) || (a.flags & UM_ACCT_DISABLED)) {
+            st = ST_NO_SUCH_USER;
+        } else {
+            LogonRequestSwitchTo(caller, rq->rid);
+        }
         break;
     }
     default:

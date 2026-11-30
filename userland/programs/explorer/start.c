@@ -3,9 +3,12 @@
 #include "preview.h"
 #include "icon_set.h"
 #include "wallpaper.h"
+#include "../native_account_picture.h"
+#include <lmaccess.h>
 #include <objbase.h>
 #include <shellapi.h>
 #include <winsec.h>
+#include <winternl.h>
 #include <string.h>
 #include <wchar.h>
 
@@ -79,6 +82,7 @@ static unsigned program_count;
 static unsigned home_program_count, home_programs[START_HOME_PROGRAM_LIMIT];
 static HICON home_program_icons[START_HOME_PROGRAM_LIMIT];
 static HICON search_folder_icon, search_file_icon;
+static HICON start_account_picture;
 static int home_hover = -1;
 static WCHAR query[START_QUERY_CAPACITY];
 static unsigned query_length, selected;
@@ -332,6 +336,8 @@ static const struct { LPCWSTR name, keys, uri; } settings_results[] = {
     {L"Firewall", L"firewall security public private profile allow rule", L"ms-settings:network-firewall"},
     {L"Bluetooth", L"bluetooth pairing nearby wireless devices", L"ms-settings:bluetooth"},
     {L"Apps", L"appsfeatures installed-apps appsforwebsites", L"ms-settings:appsfeatures"},
+    {L"Accounts", L"account profile users password picture", L"ms-settings:accounts"},
+    {L"Add an account", L"add account user other new", L"ms-settings:accounts-add"},
 };
 
 enum { START_SETTING_COUNT = sizeof(settings_results) / sizeof(settings_results[0]) };
@@ -451,18 +457,22 @@ static void paint_footer(HDC dc, const RECT *client)
     for (int i = 0, n = 0; user[i] && n < 2; ++i)
         if (user[i] != L' ' && (i == 0 || user[i - 1] == L' ')) initials[n++] = user[i];
     CharUpperBuffW(initials, lstrlenW(initials));
-    HBRUSH avatar = CreateSolidBrush(RGB(106, 74, 200));
-    if (avatar) {
-        HGDIOBJ old = SelectObject(dc, avatar);
-        HGDIOBJ pen = SelectObject(dc, GetStockObject(NULL_PEN));
-        Ellipse(dc, START_PADDING + 1, top + 14, START_PADDING + 35, top + 48);
-        SelectObject(dc, pen);
-        SelectObject(dc, old);
-        DeleteObject(avatar);
+    if (start_account_picture) {
+        DrawIconEx(dc, START_PADDING + 1, top + 14, start_account_picture, 34, 34, 0, NULL, DI_NORMAL);
+    } else {
+        HBRUSH avatar = CreateSolidBrush(RGB(106, 74, 200));
+        if (avatar) {
+            HGDIOBJ old = SelectObject(dc, avatar);
+            HGDIOBJ pen = SelectObject(dc, GetStockObject(NULL_PEN));
+            Ellipse(dc, START_PADDING + 1, top + 14, START_PADDING + 35, top + 48);
+            SelectObject(dc, pen);
+            SelectObject(dc, old);
+            DeleteObject(avatar);
+        }
+        RECT avatar_text = {START_PADDING + 1, top + 14, START_PADDING + 35, top + 48};
+        SetTextColor(dc, RGB(243, 243, 245));
+        DrawTextW(dc, initials, -1, &avatar_text, DT_VCENTER | DT_CENTER | DT_SINGLELINE);
     }
-    RECT avatar_text = {START_PADDING + 1, top + 14, START_PADDING + 35, top + 48};
-    SetTextColor(dc, RGB(243, 243, 245));
-    DrawTextW(dc, initials, -1, &avatar_text, DT_VCENTER | DT_CENTER | DT_SINGLELINE);
     SYSTEMTIME local;
     GetLocalTime(&local);
     LPCWSTR greeting = local.wHour < 12 ? L"Good morning" :
@@ -493,19 +503,49 @@ static void paint_footer(HDC dc, const RECT *client)
     }
 }
 
+static void fill_account_menu(HMENU menu, UINT first, DWORD *accounts, unsigned capacity)
+{
+    WCHAR current[96];
+    DWORD length = ARRAYSIZE(current);
+    if (!GetUserNameW(current, &length)) return;
+    USER_INFO_20 *users;
+    DWORD count, available;
+    if (NetUserEnum(NULL, 20, 0, (BYTE **)&users, MAX_PREFERRED_LENGTH, &count, &available, NULL)) return;
+    DWORD signed_in[32];
+    ULONG bytes = 0;
+    NtNovaAccount(NOVA_ACCOUNT_SESSIONS, NULL, 0, signed_in, sizeof(signed_in), &bytes);
+    unsigned appended = 0;
+    for (DWORD i = 0; i < count && appended < capacity; ++i) {
+        const USER_INFO_20 *user = &users[i];
+        if (user->usri20_flags & UF_ACCOUNTDISABLE || !lstrcmpiW(user->usri20_name, current)) continue;
+        if (!appended) AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+        BOOL active = FALSE;
+        for (unsigned j = 0; j < bytes / sizeof(DWORD) && j < ARRAYSIZE(signed_in); ++j)
+            if (signed_in[j] == user->usri20_user_id) active = TRUE;
+        WCHAR label[88];
+        LPCWSTR name = user->usri20_full_name[0] ? user->usri20_full_name : user->usri20_name;
+        _snwprintf(label, ARRAYSIZE(label) - 1, L"%ls%ls", name, active ? L" (signed in)" : L"");
+        label[ARRAYSIZE(label) - 1] = 0;
+        if (AppendMenuW(menu, MF_STRING, first + appended, label)) accounts[appended++] = user->usri20_user_id;
+    }
+    NetApiBufferFree(users);
+}
+
 static void footer_menu(HWND hwnd, RECT origin, enum StartControl control)
 {
-    enum { ACCOUNT_SETTINGS = 1, LOCK, SIGN_OUT, SLEEP, RESTART, SHUT_DOWN };
+    enum { ACCOUNT_SETTINGS = 1, LOCK, SIGN_OUT, SLEEP, RESTART, SHUT_DOWN, FIRST_ACCOUNT };
     typedef BOOLEAN (WINAPI *Capabilities)(PVOID);
     typedef BOOLEAN (WINAPI *Suspend)(BOOLEAN, BOOLEAN, BOOLEAN);
     HMODULE power = NULL;
     Suspend suspend = NULL;
+    DWORD accounts[16] = {0};
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
     if (control == START_ACCOUNT) {
         AppendMenuW(menu, MF_STRING, ACCOUNT_SETTINGS, L"Change account settings");
         AppendMenuW(menu, MF_STRING, LOCK, L"Lock");
         AppendMenuW(menu, MF_STRING, SIGN_OUT, L"Sign out");
+        fill_account_menu(menu, FIRST_ACCOUNT, accounts, ARRAYSIZE(accounts));
     } else {
         power = LoadLibraryW(L"powrprof.dll");
         Capabilities capabilities = power ? (Capabilities)GetProcAddress(power, "GetPwrCapabilities") : NULL;
@@ -520,12 +560,16 @@ static void footer_menu(HWND hwnd, RECT origin, enum StartControl control)
     UINT command = ClientToScreen(hwnd, &point)
         ? (UINT)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_BOTTOMALIGN, point.x, point.y, 0, hwnd, NULL) : 0;
     DestroyMenu(menu);
-    if (command == ACCOUNT_SETTINGS) launch_app(hwnd, 3);
+    if (command == ACCOUNT_SETTINGS) launch_with_parameters(hwnd, L"ms-settings:accounts", NULL);
     if (command == LOCK) LockWorkStation();
     if (command == SIGN_OUT) ExitWindowsEx(EWX_LOGOFF, 0);
     if (command == SLEEP && suspend) suspend(FALSE, FALSE, FALSE);
     if (command == RESTART) ExitWindowsEx(EWX_REBOOT, 0);
     if (command == SHUT_DOWN) ExitWindowsEx(EWX_POWEROFF, 0);
+    if (command >= FIRST_ACCOUNT && command < FIRST_ACCOUNT + ARRAYSIZE(accounts)) {
+        NOVA_ACCOUNT_REQUEST request = {.Rid = accounts[command - FIRST_ACCOUNT]};
+        if (request.Rid) NtNovaAccount(NOVA_ACCOUNT_SELECT_SIGN_IN, &request, sizeof(request), NULL, 0, NULL);
+    }
     if (power) FreeLibrary(power);
     if (command) ShowWindow(hwnd, SW_HIDE);
 }
@@ -882,6 +926,14 @@ void ExplorerStartOpen(HWND desktop)
     }
     for (unsigned i = 0; i < APP_COUNT; ++i) installed[i] = is_program(apps[i].executable);
     load_start_icons();
+    WCHAR user[96], photo[MAX_PATH];
+    DWORD length = ARRAYSIZE(user);
+    if (start_account_picture) DestroyIcon(start_account_picture);
+    start_account_picture = NULL;
+    if (GetUserNameW(user, &length)) {
+        account_picture_path(user, photo);
+        if (photo[0]) start_account_picture = ShellIconSetFile(photo, 34);
+    }
     scan_home_programs();
     scan_recent();
     reset_file_search(popup, FALSE);
@@ -953,4 +1005,6 @@ void ExplorerStartRelease(HWND desktop)
     free_home_programs();
     free_recent();
     clear_start_icons();
+    if (start_account_picture) DestroyIcon(start_account_picture);
+    start_account_picture = NULL;
 }

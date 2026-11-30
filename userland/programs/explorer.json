@@ -1,7 +1,7 @@
 {
   "gui": true,
   "system": true,
-  "libs": ["gdiplus", "shell32"],
+  "libs": ["gdiplus", "shell32", "netapi32"],
   "headers": [
     "include/nova_desktop_icon_layout.h", "include/nova_desktop_workspace_layout.h",
     "include/nova_wallpaper_theme.h", "include/nova_shell_dock_geometry.h",

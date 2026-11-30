@@ -29,6 +29,7 @@
 #include "../um/um.h"
 #include "../fs/ramfs.h"
 #include "wallpaper.h"
+#include "consent.h"
 
 enum { MODE_OFF, MODE_BOOT, MODE_LOCK };
 #define MAX_TILES 8
@@ -37,6 +38,7 @@ static int g_mode;
 static volatile bool g_lock_req;
 static UINT32 g_switch_req;                /* desktop thread only */
 static bool g_switch_pending;
+static UINT64 g_user_switch;               /* source session in high half, selected RID in low half */
 static bool g_first_done;
 static UmAccount g_acct[MAX_TILES];
 static char g_pic[MAX_TILES][96];           /* their pictures' C: paths ("": the initial) */
@@ -128,6 +130,11 @@ void LogonSwitchTo(UINT32 rid)
     }
 }
 
+void LogonRequestSwitchTo(UINT32 session, UINT32 rid)
+{
+    __atomic_store_n(&g_user_switch, ((UINT64)session << 32) | rid, __ATOMIC_RELEASE);
+}
+
 void LogonSignOut(UINT32 rid) { __atomic_store_n(&g_signout_req, rid, __ATOMIC_RELEASE); }
 
 /* Sign-out: the account's programs are ended and its windows closed;
@@ -148,7 +155,8 @@ static void sign_out(UINT32 rid)
 void LogonPoll(void)
 {
     if (!__atomic_load_n(&g_signout_req, __ATOMIC_ACQUIRE) &&
-        !__atomic_load_n(&g_lock_req, __ATOMIC_ACQUIRE) && !g_switch_pending)
+        !__atomic_load_n(&g_lock_req, __ATOMIC_ACQUIRE) && !g_switch_pending &&
+        !__atomic_load_n(&g_user_switch, __ATOMIC_ACQUIRE))
         return;
     if (!UmScanoutQuiesce(UM_SCANOUT_TRANSITION_PROTECTED)) return;
     UINT32 out = __atomic_exchange_n(&g_signout_req, 0, __ATOMIC_ACQ_REL);
@@ -159,6 +167,13 @@ void LogonPoll(void)
         g_switch_pending = false;
         if (g_mode == MODE_OFF) show_for(MODE_BOOT, g_switch_req);
     }
+    UINT64 request = __atomic_exchange_n(&g_user_switch, 0, __ATOMIC_ACQ_REL);
+    UINT32 caller = (UINT32)(request >> 32), target = (UINT32)request;
+    UmAccount account;
+    if (caller && g_mode == MODE_OFF && !ConsentActive() &&
+        caller == um_session_rid() && um_session_signed_in(caller) &&
+        um_account_get(target, &account) && !(account.flags & UM_ACCT_DISABLED))
+        show_for(MODE_BOOT, target);
 }
 
 /* -----------------------------------------------------------------------

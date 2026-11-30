@@ -408,6 +408,7 @@ add_library(kernel_objects OBJECT ${KERNEL_C_SOURCES})
 target_compile_options(kernel_objects PRIVATE ${KERNEL_CFLAGS})
 target_compile_definitions(kernel_objects PRIVATE
     $<$<BOOL:${NOVA_WM_ROLE_TEST}>:NOVA_WM_ROLE_TEST>
+    $<$<BOOL:${NOVA_WM_DISPLAY_TEST}>:NOVA_WM_DISPLAY_TEST>
     "MBEDTLS_CONFIG_FILE=\"mbedtls_nova_config.h\"")
 target_include_directories(kernel_objects PRIVATE ${KERNEL_INCLUDE_DIRS})
 

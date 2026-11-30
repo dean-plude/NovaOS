@@ -79,6 +79,8 @@ bool DisplaySetMode(int w, int h);
  * memory page that is not on screen (same geometry as the visible one),
  * and DisplayFlip() puts it on screen. */
 bool    DisplayCanFlip(void);
+/* The diagnostic WM grant drives only the software VBE path. */
+bool    DisplayCanTestWmGrant(void);
 UINT32 *DisplayBackPage(void);
 void    DisplayFlip(void);
 

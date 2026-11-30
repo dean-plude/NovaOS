@@ -2366,6 +2366,8 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         return r;
     }
     if (a2 == CTL_SCREEN_READ) {
+        /* The compositor can only consume pixels through its grants. */
+        if (p->wm_role) return 0;
         struct { INT32 x, y, w, h; UINT64 out; } q;
         if (!NT_SUCCESS(CopyFromUser(&q, (const void *)(uintptr_t)a4, sizeof(q))) || q.w <= 0 || q.h <= 0 || q.w > 16384 || q.h > 16384)
             return 0;
@@ -2759,7 +2761,7 @@ static bool overlay_place(GdiRect r, int *head, GdiRect *sr)
  * on the screens in *head and *sr */
 static bool overlay_alone(GuiWin *g, GdiRect r, int *head, GdiRect *sr)
 {
-    if (!g->wnd || !g->proc || g->proc->exited) return false;
+    if (UmWmDisplayActive() || !g->wnd || !g->proc || g->proc->exited) return false;
     GdiRect cr = WmClientRect(g->wnd), cur;
     if (r.x < cr.x || r.y < cr.y || r.x + r.w > cr.x + (cr.w < g->cw ? cr.w : g->cw) ||
         r.y + r.h > cr.y + (cr.h < g->ch ? cr.h : g->ch))
@@ -2851,8 +2853,10 @@ static void shown_thread(void *arg)
         }
         VgpuPresentWait(sh.seq);
         DesktopLockAlone();
-        VgpuScreenTouch(&scr, sh.x, sh.y, sh.w, sh.h);
-        DisplayHeadShow(head, sh.x, sh.y, sh.w, sh.h);
+        if (!UmWmDisplayActive()) {
+            VgpuScreenTouch(&scr, sh.x, sh.y, sh.w, sh.h);
+            DisplayHeadShow(head, sh.x, sh.y, sh.w, sh.h);
+        }
         DesktopUnlockAlone();
     }
 }

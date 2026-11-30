@@ -163,6 +163,7 @@ static bool gdi_setup(void)
 
 bool GdiInitialize(void) { return gdi_setup(); }
 bool GdiDisplayChanged(void) { return gdi_setup(); }
+bool GdiHasBackBuffer(void) { return GdiRasterReady() && !GdiRasterGetTarget()->direct; }
 
 /* -----------------------------------------------------------------------
  * Monitors

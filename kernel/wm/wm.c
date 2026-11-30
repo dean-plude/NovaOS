@@ -970,7 +970,7 @@ static GdiRect with_backdrops(GdiRect r)
  * cost nothing; the whole screen otherwise */
 void WmComposite(void)
 {
-    if (!g_ready) return;
+    if (!g_ready || UmWmDisplayActive()) return;
     IrqState st = spin_lock_irqsave(&g_damage_lock);
     UINT32 gen = __atomic_load_n(&g_dirty_gen, __ATOMIC_ACQUIRE);
     GdiRect part = g_damage;
@@ -1189,9 +1189,10 @@ static void cursor_show_dev(int dx, int dy)
     if (cy != ly) dy = cy * s + (cy < ly ? s - 1 : 0);
     g_cx = dx;
     g_cy = dy;
+    g_cursor_started = true;
+    if (UmWmDisplayActive()) return;          /* the test grant owns the software scanout */
     cursor_draw_here();
     g_cursor_shown = true;
-    g_cursor_started = true;
 }
 
 void WmCursorShow(int x, int y)

@@ -46,6 +46,7 @@ bool GdiInitialize(void);
 /* The display mode changed: re-read the surface, resize the back buffer
  * (its contents are lost: redraw everything). */
 bool GdiDisplayChanged(void);
+bool GdiHasBackBuffer(void);
 
 int  GdiScreenW(void);     /* logical size */
 int  GdiScreenH(void);

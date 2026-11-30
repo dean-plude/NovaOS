@@ -11,11 +11,16 @@ enum {
     NOVA_WM_REGISTER = 1,
     NOVA_WM_WAIT = 2,
     NOVA_WM_ACK = 3,
+    NOVA_WM_DISPLAY_ACQUIRE = 4,
+    NOVA_WM_DISPLAY_PRESENT = 5,
+    NOVA_WM_DISPLAY_RELEASE = 6,
 };
 
 enum {
     NOVA_WM_EVENT_NONE = 0,
     NOVA_WM_EVENT_PING = 1,
+    NOVA_WM_EVENT_DISPLAY_GRANT = 2,
+    NOVA_WM_EVENT_DISPLAY_ACK = 3,
 };
 
 typedef struct NovaWmRequest {
@@ -38,6 +43,34 @@ typedef struct NovaWmReply {
     uint32_t reserved;
 } NovaWmReply;
 
+/* The fixed test rectangle is in desktop logical pixels. The mapping
+ * holds stride-byte COLORREF rows; the producer keeps it stable until ACK. */
+#define NOVA_WM_DISPLAY_SIDE 32
+
+typedef struct NovaWmDisplayGrant {
+    NovaWmReply header;
+    uint64_t generation;
+    uint64_t grant;
+    uint64_t address;
+    uint32_t bytes;
+    uint32_t stride;
+    int32_t x, y;
+    uint32_t width, height;
+    uint32_t scale;
+    uint32_t reserved;
+} NovaWmDisplayGrant;
+
+typedef struct NovaWmDisplayRequest {
+    NovaWmRequest header;
+    uint64_t generation;
+    uint64_t grant;
+    int32_t x, y;
+    uint32_t width, height;
+} NovaWmDisplayRequest;
+
+_Static_assert(sizeof(NovaWmDisplayGrant) == 88, "WM display grant ABI");
+_Static_assert(sizeof(NovaWmDisplayRequest) == 64, "WM display request ABI");
+_Static_assert(offsetof(NovaWmDisplayGrant, address) == 48, "WM display address ABI");
 _Static_assert(sizeof(NovaWmRequest) == 32, "WM request ABI");
 _Static_assert(sizeof(NovaWmReply) == 32, "WM reply ABI");
 _Static_assert(offsetof(NovaWmRequest, sequence) == 16, "WM request sequence ABI");

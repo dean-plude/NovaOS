@@ -894,8 +894,10 @@ static bool tick_storage(Settings *st) { return tick_live(st, 5); }
  *     and folders of icons in the user's folders to add as sets.
  * The page scrolls with the wheel below its tabs; clicks go by st->hits. */
 #define ADD_ROW_H SETTINGS_BACKGROUND_ADD_ROW_H
-#define SET_CARD_H   76
 static const AppId g_preview_apps[] = { APP_EXPLORER, APP_TERMINAL, APP_SETTINGS, APP_FIREFOX, APP_PHOTOS, APP_NOTEPAD };
+_Static_assert(sizeof(g_preview_apps) / sizeof(*g_preview_apps) == NOVA_WM_SETTINGS_ICONS_PREVIEWS,
+               "Settings Icons preview count");
+_Static_assert(ICONSET_MAX + 1 == NOVA_WM_SETTINGS_ICONS_MAX_SETS, "Settings Icons set capacity");
 
 static void hit(Settings *st, GdiRect r, GdiRect c, PHitKind kind, int i, RamNode *node)
 {
@@ -955,37 +957,26 @@ static int background_tab(Settings *st, GdiRect c, int x, int y, int w)
 
 static int icons_tab(Settings *st, GdiRect c, int x, int y, int w)
 {
-    int top = y;
-    GdiTextBold(x, y, "Icon set", UI_TEXT);
-    GdiTextT(x + 80, y, "Apps, folders and files  -  C:\\Windows\\Web\\Icons", UI_TEXT2);
-    y += 26;
-    RamNode *sets[ICONSET_MAX];
-    int ns = IconSetList(sets, ICONSET_MAX);
-    int napps = (int)(sizeof(g_preview_apps) / sizeof(g_preview_apps[0]));
-    for (int i = -1; i < ns; i++, y += SET_CARD_H + 10) {
-        RamNode *d = i < 0 ? NULL : sets[i];
+    RamNode *sets[ICONSET_MAX], *cand[NOVA_WM_SETTINGS_ICONS_MAX_CANDIDATES];
+    int ns = IconSetList(sets, ICONSET_MAX), nc = IconSetCandidates(cand, NOVA_WM_SETTINGS_ICONS_MAX_CANDIDATES);
+    SettingsPaintIconsHeader(x, y);
+    for (int i = 0; i <= ns; ++i) {
+        RamNode *d = i ? sets[i - 1] : NULL;
         const char *name = d ? d->name : "Built-in";
         bool active = d ? !strcmp(IconSetCurrent(), d->name) : !IconSetCurrent()[0];
-        GdiRect r = RECT(x, y, w, SET_CARD_H);
-        SettingsPaintPersonalizationCard(r, active);
-        GdiTextBold(r.x + 16, r.y + 12, name, UI_TEXT);
-        if (active) GdiTextT(r.x + 16, r.y + 36, "Active", UI_ACCENT);
-        for (int k = 0; k < napps; k++)
-            IconSetDrawPreview(d, g_preview_apps[k], r.x + 160 + k * 56, r.y + 14, 48);
-        hit(st, r, c, PH_ICONSET, 0, d);
+        GdiRect card = SettingsIconsCardRect(x, y, w, (unsigned)i);
+        SettingsPaintIconsCard(card, name, active);
+        for (unsigned k = 0; k < NOVA_WM_SETTINGS_ICONS_PREVIEWS; ++k) {
+            GdiRect icon = SettingsIconsPreviewRect(card, k);
+            IconSetDrawPreview(d, g_preview_apps[k], icon.x, icon.y, icon.w);
+        }
+        hit(st, card, c, PH_ICONSET, 0, d);
     }
-    y += 12;
-    GdiTextBold(x, y, "Add an icon set", UI_TEXT);
-    y += 26;
-    RamNode *cand[12];
-    int nc = IconSetCandidates(cand, 12);
-    for (int i = 0; i < nc; i++, y += ADD_ROW_H) add_row(st, c, x, y, w, cand[i], PH_ADD_ICONSET);
-    if (!nc) {
-        GdiTextT(x, y, "Save a folder of icons (terminal.ico, folder.ico, this-pc.ico, ...) in Downloads,", UI_TEXT2);
-        GdiTextT(x, y + 20, "Documents, Desktop or Pictures to add it here.  docs/design/brand lists the names.", UI_TEXT2);
-        y += 46;
-    }
-    return y - top;
+    int add_y = SettingsIconsAddY(y, (unsigned)ns + 1);
+    SettingsPaintIconsAddHeading(x, add_y, !nc);
+    for (int i = 0; i < nc; ++i)
+        add_row(st, c, x, add_y + i * ADD_ROW_H, w, cand[i], PH_ADD_ICONSET);
+    return SettingsIconsBodyHeight((unsigned)ns + 1, (unsigned)nc) - CHIP_H - 16;
 }
 
 static int page_personalize(Settings *st, GdiRect c, int x, int y, int w)
@@ -2413,6 +2404,108 @@ bool SettingsCommitBackgroundPaint(WND *w, const NovaWmSettingsBackgroundPaint *
         for (unsigned i = 0; i < nc; i++)
             hit(st, SettingsBackgroundAddButton(x, a.add_y + 26 + (int)i * ADD_ROW_H, f.pw),
                 c, PH_ADD_PICTURE, 0, cand[i]);
+    }
+    GdiSetClip(saved);
+    describe_navigation(st, c, &f, &st->nb, NULL);
+    st->sb = content;
+    if (st->sb.pos != pos) WmInvalidate();
+    return true;
+}
+
+static bool icons_paint_allowed(const WND *w, GdiRect client)
+{
+    if (!SettingsIsWindow(w) || w->popup || w->owner || w->disabled || !SettingsClientPaintFits(client))
+        return false;
+    const Settings *st = w->user;
+    return st->page == SETTINGS_PERSONALIZE && st->ptab == 1 && !st->check;
+}
+
+bool SettingsDescribeIconsPaint(const WND *w, uint64_t generation, uint32_t scale, NovaWmSettingsIconsPaint *out)
+{
+    if (!w || !generation || !out || (scale != 1 && scale != 2) || scale != (uint32_t)GdiScale())
+        return false;
+    GdiRect c = WmClientRect(w);
+    if (!icons_paint_allowed(w, c)) return false;
+    const Settings *st = w->user;
+    SettingsFrame f = SettingsFrameOf(c);
+    UiScroll nav = st->nb, content = st->sb;
+
+    memset(out, 0, sizeof(*out));
+    out->generation = generation;
+    out->width = c.w;
+    out->height = c.h;
+    out->scale = scale;
+    RamNode *sets[ICONSET_MAX], *cand[NOVA_WM_SETTINGS_ICONS_MAX_CANDIDATES];
+    out->sets = (unsigned)IconSetList(sets, ICONSET_MAX) + 1;
+    out->candidates = (unsigned)IconSetCandidates(cand, NOVA_WM_SETTINGS_ICONS_MAX_CANDIDATES);
+    const char *current = IconSetCurrent();
+    for (unsigned i = 0; i < out->sets; ++i) {
+        RamNode *d = i ? sets[i - 1] : NULL;
+        NovaWmSettingsIconSet *set = &out->set[i];
+        strcpy(set->name, d ? d->name : "Built-in");
+        set->active = d ? !strcmp(current, d->name) : !current[0];
+        for (unsigned k = 0; k < NOVA_WM_SETTINGS_ICONS_PREVIEWS; ++k)
+            IconSetDescribePreview(d, g_preview_apps[k], NOVA_WM_SETTINGS_ICONS_SIDE, (int)scale, &set->preview[k], NULL);
+    }
+    for (unsigned i = 0; i < out->candidates; ++i) {
+        strcpy(out->candidate[i].name, cand[i]->name);
+        RamfsPath(cand[i]->parent, out->candidate[i].folder, sizeof(out->candidate[i].folder));
+    }
+    describe_navigation(st, c, &f, &nav, &out->navigation);
+    int height = SettingsIconsBodyHeight(out->sets, out->candidates);
+    out->content_pos = describe_page_scroll(&content, c, &f, height, &out->content_bar);
+    return true;
+}
+
+bool SettingsCopyIconsAsset(const WND *w, const NovaWmSettingsIconsPaint *p,
+                            unsigned slot, UINT32 *pixels, size_t bytes)
+{
+    if (!w || !p || !p->generation || !pixels || !bytes || bytes != SettingsIconsAssetBytes(p, slot))
+        return false;
+    GdiRect c = WmClientRect(w);
+    if (!icons_paint_allowed(w, c) || p->width != c.w || p->height != c.h || p->scale != (uint32_t)GdiScale())
+        return false;
+
+    unsigned set = slot / NOVA_WM_SETTINGS_ICONS_PREVIEWS, k = slot % NOVA_WM_SETTINGS_ICONS_PREVIEWS;
+    RamNode *sets[ICONSET_MAX];
+    unsigned count = (unsigned)IconSetList(sets, ICONSET_MAX);
+    if (!set || set > count || strcmp(sets[set - 1]->name, p->set[set].name)) return false;
+    NovaWmIconPaint current;
+    IconSetDescribePreview(sets[set - 1], g_preview_apps[k], NOVA_WM_SETTINGS_ICONS_SIDE, (int)p->scale,
+                           &current, pixels);
+    return !memcmp(&current, &p->set[set].preview[k], sizeof(current));
+}
+
+bool SettingsCommitIconsPaint(WND *w, const NovaWmSettingsIconsPaint *p)
+{
+    if (!w || !p) return false;
+    GdiRect c = WmClientRect(w);
+    if (!icons_paint_allowed(w, c)) return false;
+    Settings *st = w->user;
+    SettingsFrame f = SettingsFrameOf(c);
+    RamNode *sets[ICONSET_MAX], *cand[NOVA_WM_SETTINGS_ICONS_MAX_CANDIDATES];
+    unsigned ns = (unsigned)IconSetList(sets, ICONSET_MAX) + 1;
+    unsigned nc = (unsigned)IconSetCandidates(cand, NOVA_WM_SETTINGS_ICONS_MAX_CANDIDATES);
+    if (ns != p->sets || nc != p->candidates) return false;
+    UiScroll content = st->sb;
+    int pos = describe_page_scroll(&content, c, &f, SettingsIconsBodyHeight(ns, nc), NULL);
+    if (pos != p->content_pos) return false;
+
+    GdiRect saved = GdiClipRect(), view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
+    GdiResetClip();
+    if (GdiInClip(view)) {
+        int x = c.x + f.px, y = c.y + f.py - pos;
+        GdiSetClip(view);
+        st->nhits = 0;
+        for (unsigned i = 0; i < 2; ++i)
+            hit(st, SettingsPersonalizationTabRect(x, y, i), c, PH_TAB, (int)i, NULL);
+        y += CHIP_H + 16;
+        for (unsigned i = 0; i < ns; ++i)
+            hit(st, SettingsIconsCardRect(x, y, f.pw, i), c, PH_ICONSET, 0, i ? sets[i - 1] : NULL);
+        int add_y = SettingsIconsAddY(y, ns);
+        for (unsigned i = 0; i < nc; ++i)
+            hit(st, SettingsBackgroundAddButton(x, add_y + (int)i * ADD_ROW_H, f.pw), c,
+                PH_ADD_ICONSET, 0, cand[i]);
     }
     GdiSetClip(saved);
     describe_navigation(st, c, &f, &st->nb, NULL);

@@ -831,7 +831,7 @@ void AppUptime(char *buf, int cap)
 /* -----------------------------------------------------------------------
  * Icons
  * ----------------------------------------------------------------------- */
-static void describe_builtin_icon(AppId id, NovaWmIconPaint *out)
+void AppDescribeBuiltinIcon(AppId id, NovaWmIconPaint *out)
 {
     const AppInfo *app = AppGetInfo(id);
     *out = (NovaWmIconPaint){ .kind = NOVA_WM_ICON_APP, .app_id = (uint32_t)id, .color = app->color };
@@ -842,7 +842,7 @@ void AppDrawIcon(AppId id, int x, int y, int size)
 {
     if (IconDraw(IconSetApp(id), x, y, size)) return;
     NovaWmIconPaint icon;
-    describe_builtin_icon(id, &icon);
+    AppDescribeBuiltinIcon(id, &icon);
     AppPaintIcon(&icon, NULL, x, y, size);
 }
 
@@ -852,7 +852,7 @@ void AppDescribeIcon(AppId id, int size, int scale, NovaWmIconPaint *out, UINT32
         *out = (NovaWmIconPaint){ .kind = NOVA_WM_ICON_ARGB };
         return;
     }
-    describe_builtin_icon(id, out);
+    AppDescribeBuiltinIcon(id, out);
 }
 
 void AppDrawFolderKindIcon(FolderKind k, int x, int y, int s)

@@ -47,3 +47,6 @@ bool IconSetInstall(RamNode *src);
 /* Draw set @dir's icon for @id (or the built-in one) in a size x size box:
  * Settings' previews */
 void IconSetDrawPreview(RamNode *dir, AppId id, int x, int y, int size);
+
+/* Resolve only the stock preview drawing or its exact sampled raster. */
+void IconSetDescribePreview(RamNode *dir, AppId id, int size, int scale, NovaWmIconPaint *out, UINT32 *pixels);

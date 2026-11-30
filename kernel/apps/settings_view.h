@@ -232,3 +232,14 @@ int SettingsAccountsBody(const NovaWmSettingsAccountsInfo *info, int x, int y, i
                          bool paint, SettingsAccountHit hit, void *context);
 int SettingsAccountsBodyHeight(const NovaWmSettingsAccountsInfo *info);
 bool SettingsPaintAccountsSnapshot(const NovaWmSettingsAccountsPaint *snapshot, uint64_t generation, GdiRect client);
+
+GdiRect SettingsIconsCardRect(int x, int y, int w, unsigned index);
+GdiRect SettingsIconsPreviewRect(GdiRect card, unsigned index);
+int SettingsIconsAddY(int y, unsigned sets);
+int SettingsIconsBodyHeight(unsigned sets, unsigned candidates);
+void SettingsPaintIconsHeader(int x, int y);
+void SettingsPaintIconsCard(GdiRect card, const char *name, bool active);
+void SettingsPaintIconsAddHeading(int x, int y, bool empty);
+size_t SettingsIconsAssetBytes(const NovaWmSettingsIconsPaint *snapshot, unsigned slot);
+bool SettingsPaintIconsSnapshot(const NovaWmSettingsIconsPaint *snapshot, uint64_t generation, GdiRect client,
+                                const UINT32 *(*pixels)(void *, unsigned), void *context);

@@ -301,6 +301,35 @@ _Static_assert(sizeof(NovaWmSettingsWifiRow) == 176, "WM Wi-Fi row ABI");
 _Static_assert(offsetof(NovaWmSettingsWifiPaint, wifi) == 776, "WM Settings Wi-Fi layout");
 _Static_assert(sizeof(NovaWmSettingsWifiPaint) == 2328, "WM Settings Wi-Fi ABI");
 
+#define NOVA_WM_SETTINGS_ICONS_MAX_SETS 17
+#define NOVA_WM_SETTINGS_ICONS_MAX_CANDIDATES 12
+#define NOVA_WM_SETTINGS_ICONS_PREVIEWS 6
+#define NOVA_WM_SETTINGS_ICONS_SIDE 48
+#define NOVA_WM_SETTINGS_ICONS_MAX_ASSETS (NOVA_WM_SETTINGS_ICONS_MAX_SETS * NOVA_WM_SETTINGS_ICONS_PREVIEWS)
+#define NOVA_WM_SETTINGS_ICONS_MAX_BYTES (4u * 4u * NOVA_WM_SETTINGS_ICONS_SIDE * NOVA_WM_SETTINGS_ICONS_SIDE)
+
+typedef struct {
+    uint32_t active, reserved;
+    char name[NOVA_WM_SETTINGS_BACKGROUND_NAME_CAP];
+    NovaWmIconPaint preview[NOVA_WM_SETTINGS_ICONS_PREVIEWS];
+} NovaWmSettingsIconSet;
+
+typedef struct {
+    uint64_t generation;
+    int32_t width, height;
+    uint32_t scale;
+    int32_t content_pos;
+    NovaWmScrollPaint content_bar;
+    NovaWmSettingsNavigation navigation;
+    uint32_t sets, candidates;
+    NovaWmSettingsIconSet set[NOVA_WM_SETTINGS_ICONS_MAX_SETS];
+    NovaWmSettingsBackgroundCandidate candidate[NOVA_WM_SETTINGS_ICONS_MAX_CANDIDATES];
+} NovaWmSettingsIconsPaint;
+
+_Static_assert(sizeof(NovaWmSettingsIconSet) == 360, "WM Settings icon set ABI");
+_Static_assert(offsetof(NovaWmSettingsIconsPaint, set) == 784, "WM Settings Icons layout");
+_Static_assert(sizeof(NovaWmSettingsIconsPaint) == 13048, "WM Settings Icons ABI");
+
 _Static_assert(sizeof(NovaWmSettingsNavRow) == 40, "WM Settings nav row ABI");
 _Static_assert(sizeof(NovaWmSettingsNavigation) == 716, "WM Settings navigation ABI");
 _Static_assert(offsetof(NovaWmSettingsSystemPaint, navigation) == 60, "WM Settings navigation layout");

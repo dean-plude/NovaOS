@@ -1765,3 +1765,131 @@ bool SettingsPaintAccountsSnapshot(const NovaWmSettingsAccountsPaint *p, uint64_
     GdiSetClip(saved);
     return true;
 }
+
+enum { ICON_SET_CARD_H = 76, ICON_SET_CARD_STEP = ICON_SET_CARD_H + 10, ICON_SET_HEAD_H = 26 };
+
+GdiRect SettingsIconsCardRect(int x, int y, int w, unsigned index)
+{
+    return RECT(x, y + ICON_SET_HEAD_H + (int)index * ICON_SET_CARD_STEP, w, ICON_SET_CARD_H);
+}
+
+GdiRect SettingsIconsPreviewRect(GdiRect card, unsigned index)
+{
+    return RECT(card.x + 160 + (int)index * 56, card.y + 14,
+                NOVA_WM_SETTINGS_ICONS_SIDE, NOVA_WM_SETTINGS_ICONS_SIDE);
+}
+
+int SettingsIconsAddY(int y, unsigned sets)
+{
+    return y + ICON_SET_HEAD_H + (int)sets * ICON_SET_CARD_STEP + 12 + ICON_SET_HEAD_H;
+}
+
+int SettingsIconsBodyHeight(unsigned sets, unsigned candidates)
+{
+    return SETTINGS_DISPLAY_CHIP_H + 16 + SettingsIconsAddY(0, sets) +
+           (candidates ? (int)candidates * SETTINGS_BACKGROUND_ADD_ROW_H : 46);
+}
+
+void SettingsPaintIconsHeader(int x, int y)
+{
+    GdiTextBold(x, y, "Icon set", UI_TEXT);
+    GdiTextT(x + 80, y, "Apps, folders and files  -  C:\\Windows\\Web\\Icons", UI_TEXT2);
+}
+
+void SettingsPaintIconsCard(GdiRect r, const char *name, bool active)
+{
+    SettingsPaintPersonalizationCard(r, active);
+    GdiTextBold(r.x + 16, r.y + 12, name, UI_TEXT);
+    if (active) GdiTextT(r.x + 16, r.y + 36, "Active", UI_ACCENT);
+}
+
+void SettingsPaintIconsAddHeading(int x, int y, bool empty)
+{
+    GdiTextBold(x, y - ICON_SET_HEAD_H, "Add an icon set", UI_TEXT);
+    if (!empty) return;
+    GdiTextT(x, y, "Save a folder of icons (terminal.ico, folder.ico, this-pc.ico, ...) in Downloads,", UI_TEXT2);
+    GdiTextT(x, y + 20, "Documents, Desktop or Pictures to add it here.  docs/design/brand lists the names.", UI_TEXT2);
+}
+
+size_t SettingsIconsAssetBytes(const NovaWmSettingsIconsPaint *p, unsigned slot)
+{
+    if (!p || slot >= NOVA_WM_SETTINGS_ICONS_MAX_ASSETS || (p->scale != 1 && p->scale != 2)) return 0;
+    unsigned set = slot / NOVA_WM_SETTINGS_ICONS_PREVIEWS, preview = slot % NOVA_WM_SETTINGS_ICONS_PREVIEWS;
+    if (set >= p->sets || p->set[set].preview[preview].kind != NOVA_WM_ICON_ARGB) return 0;
+    return p->scale == 2 ? NOVA_WM_SETTINGS_ICONS_MAX_BYTES : NOVA_WM_SETTINGS_ICONS_MAX_BYTES / 4;
+}
+
+static bool valid_icons(const NovaWmSettingsIconsPaint *p)
+{
+    if (!p->sets || p->sets > NOVA_WM_SETTINGS_ICONS_MAX_SETS ||
+        p->candidates > NOVA_WM_SETTINGS_ICONS_MAX_CANDIDATES)
+        return false;
+    for (unsigned i = 0; i < p->sets; ++i) {
+        const NovaWmSettingsIconSet *set = &p->set[i];
+        if (set->active > 1 || set->reserved || !terminated(set->name, sizeof(set->name))) return false;
+        for (unsigned k = 0; k < NOVA_WM_SETTINGS_ICONS_PREVIEWS; ++k) {
+            const NovaWmIconPaint *icon = &set->preview[k];
+            if (icon->kind == NOVA_WM_ICON_ARGB && i) continue;
+            if (icon->kind != NOVA_WM_ICON_APP || icon->app_id >= APP_COUNT ||
+                !terminated(icon->label, sizeof(icon->label)))
+                return false;
+        }
+    }
+    for (unsigned i = 0; i < p->candidates; ++i) {
+        const NovaWmSettingsBackgroundCandidate *c = &p->candidate[i];
+        if (!terminated(c->name, sizeof(c->name)) || !terminated(c->folder, sizeof(c->folder)))
+            return false;
+    }
+    return true;
+}
+
+bool SettingsPaintIconsSnapshot(const NovaWmSettingsIconsPaint *p, uint64_t generation, GdiRect c,
+                                const UINT32 *(*pixels)(void *, unsigned), void *context)
+{
+    if (!p || !generation || p->generation != generation || !SettingsClientPaintFits(c) ||
+        p->width != c.w || p->height != c.h || (p->scale != 1 && p->scale != 2) ||
+        p->scale != (uint32_t)GdiScale() || p->content_pos < 0 || p->content_pos > 32768 || !valid_icons(p))
+        return false;
+    SettingsFrame f = SettingsFrameOf(c);
+    int range = f.py - f.view.y + SettingsIconsBodyHeight(p->sets, p->candidates) + 24;
+    if (!valid_navigation(&p->navigation, c, &f) ||
+        !valid_bar(&p->content_bar, range, RECT(c.w - UI_SB_W, f.view.y, UI_SB_W, f.view.h)))
+        return false;
+
+    const UINT32 *assets[NOVA_WM_SETTINGS_ICONS_MAX_ASSETS] = {0};
+    for (unsigned i = 0; i < p->sets * NOVA_WM_SETTINGS_ICONS_PREVIEWS; ++i)
+        if (SettingsIconsAssetBytes(p, i) && (!pixels || !(assets[i] = pixels(context, i)))) return false;
+
+    GdiRect saved = GdiClipRect(), bounds = intersection(saved, c);
+    if (bounds.w <= 0 || bounds.h <= 0) return true;
+    GdiSetClip(bounds);
+    SettingsPaintSidebar(&p->navigation, c, &f);
+    GdiTextLarge(c.x + f.px, c.y + 20, "Personalization", UI_TEXT);
+    GdiRect view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
+    if (GdiInClip(view)) {
+        GdiSetClip(intersection(bounds, view));
+        int x = c.x + f.px, y = c.y + f.py - p->content_pos;
+        for (unsigned i = 0; i < 2; ++i)
+            SettingsPaintPersonalizationTab(SettingsPersonalizationTabRect(x, y, i), i, i == 1);
+        y += SETTINGS_DISPLAY_CHIP_H + 16;
+        SettingsPaintIconsHeader(x, y);
+        for (unsigned i = 0; i < p->sets; ++i) {
+            const NovaWmSettingsIconSet *set = &p->set[i];
+            GdiRect card = SettingsIconsCardRect(x, y, f.pw, i);
+            SettingsPaintIconsCard(card, set->name, set->active);
+            for (unsigned k = 0; k < NOVA_WM_SETTINGS_ICONS_PREVIEWS; ++k) {
+                GdiRect icon = SettingsIconsPreviewRect(card, k);
+                AppPaintIcon(&set->preview[k], assets[i * NOVA_WM_SETTINGS_ICONS_PREVIEWS + k], icon.x, icon.y, icon.w);
+            }
+        }
+        int add_y = SettingsIconsAddY(y, p->sets);
+        SettingsPaintIconsAddHeading(x, add_y, !p->candidates);
+        for (unsigned i = 0; i < p->candidates; ++i)
+            SettingsPaintBackgroundAddRow(x, add_y + (int)i * SETTINGS_BACKGROUND_ADD_ROW_H, f.pw,
+                                         p->candidate[i].name, p->candidate[i].folder);
+        GdiSetClip(bounds);
+    }
+    UiPaintScrollbar(&p->content_bar, c);
+    GdiSetClip(saved);
+    return true;
+}

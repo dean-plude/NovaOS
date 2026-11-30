@@ -73,6 +73,7 @@ void AppDrawProgramIcon(const char *name, int x, int y, int size);
 void AppDrawWindowIcon(const WND *w, int x, int y, int size);
 /* Resolve the same asset for the caller's render scale. For ARGB, supply
  * a (size * scale)-square buffer, or NULL to query only the asset kind. */
+void AppDescribeBuiltinIcon(AppId id, NovaWmIconPaint *out);
 void AppDescribeIcon(AppId id, int size, int scale, NovaWmIconPaint *out, UINT32 *pixels);
 void AppDescribeWindowIcon(const WND *w, int size, int scale, NovaWmIconPaint *out, UINT32 *pixels);
 void AppDescribeProgramIcon(const char *name, int size, int scale, NovaWmIconPaint *out, UINT32 *pixels);

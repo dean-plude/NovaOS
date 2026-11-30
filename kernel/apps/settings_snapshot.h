@@ -91,3 +91,10 @@ bool SettingsDescribeAccountsPaint(const struct WND *window, uint64_t generation
                                     NovaWmSettingsAccountsPaint *out, SettingsAccountIds ids);
 bool SettingsCommitAccountsPaint(struct WND *window, const NovaWmSettingsAccountsPaint *snapshot,
                                   const SettingsAccountIds ids);
+
+/* Hold Desktop, FS then BKL for capture and asset revalidation. */
+bool SettingsDescribeIconsPaint(const struct WND *window, uint64_t generation, uint32_t scale,
+                                NovaWmSettingsIconsPaint *out);
+bool SettingsCopyIconsAsset(const struct WND *window, const NovaWmSettingsIconsPaint *paint,
+                            unsigned slot, uint32_t *pixels, size_t bytes);
+bool SettingsCommitIconsPaint(struct WND *window, const NovaWmSettingsIconsPaint *paint);

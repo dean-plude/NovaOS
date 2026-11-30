@@ -6,6 +6,7 @@
     "kernel/gdi/font_inter.c",
     "kernel/wm/frame.c",
     "kernel/apps/calendar_view.c",
+    "kernel/apps/notepad_view.c",
     "kernel/wm/dock_view.c",
     "userland/programs/nova-wm/scene.c"
   ]

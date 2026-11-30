@@ -171,7 +171,9 @@ static int export_title_icon(const WND *w, int scale, UINT32 *pixels, GdiColor *
     if (w->app >= 0) {
         if (IconExport(IconSetApp((AppId)w->app), WM_TITLE_ICON_SIDE, scale, pixels))
             return NOVA_WM_SCENE_ICON_ARGB;
-        return w->app == APP_CALENDAR ? NOVA_WM_SCENE_ICON_CALENDAR : WM_ICON_UNSUPPORTED;
+        if (w->app == APP_CALENDAR) return NOVA_WM_SCENE_ICON_CALENDAR;
+        if (w->app == APP_NOTEPAD) return NOVA_WM_SCENE_ICON_NOTEPAD;
+        return WM_ICON_UNSUPPORTED;
     }
     if (!w->program[0]) return NOVA_WM_SCENE_ICON_NONE;
 

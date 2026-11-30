@@ -19,6 +19,7 @@
 #include "desktop.h"
 #include "../um/um.h"
 #include "../apps/calendar_snapshot.h"
+#include "../apps/notepad_snapshot.h"
 #include "../gdi/gdi.h"
 #include "../gdi/syscursor.h"
 #include "../lib/string.h"
@@ -1042,7 +1043,7 @@ bool WmCanExportSceneFrames(UINT32 session)
         const WND *w = &g_windows[i];
         if (!shown(w)) continue;
         if (w->popup) return false;
-        if (w->session == session && CalendarIsWindow(w)) continue;
+        if (w->session == session && (CalendarIsWindow(w) || NotepadIsWindow(w))) continue;
         if (!UmGuiWmSurfaceEligible(w, session)) return false;
     }
     return true;
@@ -1071,7 +1072,7 @@ bool WmExportSceneFrames(UINT32 session, NovaWmSceneFrame frames[WM_MAX_WINDOWS]
     int n = WmListPaintOrder(order);
     for (int i = 0; i < n; i++) {
         const WND *w = order[i];
-        bool calendar = CalendarIsWindow(w);
+        bool calendar = CalendarIsWindow(w), notepad = NotepadIsWindow(w);
         GdiColor tint;
         int icon = export_frame_icon(w, scale, NULL, &tint);
         if (icon == WM_ICON_UNSUPPORTED) return false;
@@ -1084,7 +1085,8 @@ bool WmExportSceneFrames(UINT32 session, NovaWmSceneFrame frames[WM_MAX_WINDOWS]
                      (frame.acrylic ? NOVA_WM_SCENE_FRAME_ACRYLIC : 0) |
                      (frame.maximized ? NOVA_WM_SCENE_FRAME_MAXIMIZED : 0) |
                      (frame.fixed_size ? NOVA_WM_SCENE_FRAME_FIXED_SIZE : 0) |
-                     (calendar ? NOVA_WM_SCENE_FRAME_CALENDAR : 0),
+                     (calendar ? NOVA_WM_SCENE_FRAME_CALENDAR : 0) |
+                     (notepad ? NOVA_WM_SCENE_FRAME_NOTEPAD : 0),
             .hover = frame.hover,
             .icon_scale = icon == NOVA_WM_SCENE_ICON_ARGB ? (UINT32)scale : 0,
             .icon_kind = icon, .icon_tint = tint,
@@ -1092,6 +1094,8 @@ bool WmExportSceneFrames(UINT32 session, NovaWmSceneFrame frames[WM_MAX_WINDOWS]
         if (calendar) {
             if (!CalendarDescribePaint(w, &frames[i].calendar.paint)) return false;
             frames[i].calendar.window = (UINT32)w->id;
+        } else if (notepad) {
+            frames[i].notepad.window = (UINT32)w->id;
         } else if (!UmGuiWmDescribeSurface(w, session, &frames[i].surface)) {
             return false;
         }
@@ -1109,12 +1113,15 @@ bool WmExportSceneFrameIcon(UINT32 session, const NovaWmSurfaceDesc *surface,
     size_t side = NOVA_WM_SCENE_ICON_SIDE * scale;
     if (bytes != side * side * sizeof(UINT32)) return false;
     const WND *w;
-    if (surface->format == NOVA_WM_SCENE_ICON_NATIVE_CALENDAR) {
+    bool calendar = surface->format == NOVA_WM_SCENE_ICON_NATIVE_CALENDAR;
+    bool notepad = surface->format == NOVA_WM_SCENE_ICON_NATIVE_NOTEPAD;
+    if (calendar || notepad) {
         NovaWmSurfaceDesc identity = {.id = surface->id, .format = surface->format};
         if (!identity.id || identity.id > INT32_MAX || memcmp(&identity, surface, sizeof(identity)))
             return false;
         w = by_id((int)identity.id);
-        if (!w || !shown(w) || w->session != session || !CalendarIsWindow(w)) return false;
+        if (!w || !shown(w) || w->session != session ||
+            (calendar ? !CalendarIsWindow(w) : !NotepadIsWindow(w))) return false;
     } else {
         w = UmGuiWmFindSurface(session, surface);
     }

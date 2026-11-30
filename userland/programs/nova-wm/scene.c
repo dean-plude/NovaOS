@@ -8,6 +8,7 @@
 #include "../../../kernel/wm/frame.h"
 #include "../../../kernel/wm/dock_view.h"
 #include "../../../kernel/apps/calendar_view.h"
+#include "../../../kernel/apps/notepad_view.h"
 
 __declspec(dllimport) long __stdcall NtNovaWmCtl(const NovaWmRequest *, unsigned long,
                                                 void *, unsigned long);
@@ -20,7 +21,7 @@ __declspec(dllimport) long __stdcall NtNovaWmCtl(const NovaWmRequest *, unsigned
 
 static struct {
     NovaWmSceneFrames frames;
-    UINT32 pixels[NOVA_WM_SURFACE_COPY_MAX / sizeof(UINT32)];
+    _Alignas(NovaWmNotepadPaint) UINT32 pixels[NOVA_WM_SURFACE_COPY_MAX / sizeof(UINT32)];
     UINT8 *background, *image;
     size_t bytes;
     UINT64 cached, sequence, presented_generation, tray_generation;
@@ -97,6 +98,10 @@ static bool draw_icon(void *context, int x, int y, int size)
         GdiDrawImageDevice(x, y, scene.pixels, side, side);
         return true;
     }
+    if (frame->icon_kind == NOVA_WM_SCENE_ICON_NOTEPAD) {
+        NotepadDrawIcon(x, y, size);
+        return true;
+    }
     if (frame->icon_kind == NOVA_WM_SCENE_ICON_CALENDAR) {
         CalendarDrawIcon(x, y, size);
         return true;
@@ -145,7 +150,8 @@ static long paint_client(uint64_t epoch, const NovaWmSurfaceDesc *surface)
     return 0;
 }
 
-static long paint_frame(uint64_t epoch, NovaWmSceneFrame *snapshot)
+static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapshot,
+                        unsigned *notepad_count, unsigned *notepad_bytes)
 {
     GdiRect f = RECT(snapshot->frame.x, snapshot->frame.y, snapshot->frame.w, snapshot->frame.h);
     if (!GdiInClip(RECT(f.x - 24, f.y - 24, f.w + 48, f.h + 48))) return 0;
@@ -158,16 +164,25 @@ static long paint_frame(uint64_t epoch, NovaWmSceneFrame *snapshot)
         .fixed_size = (snapshot->flags & NOVA_WM_SCENE_FRAME_FIXED_SIZE) != 0,
         .hover = snapshot->hover,
     };
+    uint64_t epoch = grant->header.epoch;
     bool calendar = (snapshot->flags & NOVA_WM_SCENE_FRAME_CALENDAR) != 0;
+    bool notepad = (snapshot->flags & NOVA_WM_SCENE_FRAME_NOTEPAD) != 0;
     if (snapshot->icon_kind == NOVA_WM_SCENE_ICON_ARGB) {
         unsigned side = NOVA_WM_SCENE_ICON_SIDE * snapshot->icon_scale;
         NovaWmCopySurfaceRequest r = {
             .header = header(NOVA_WM_SCENE_ICON, epoch, sizeof(r)),
-            .expected = calendar ? (NovaWmSurfaceDesc){
-                .id = snapshot->calendar.window, .format = NOVA_WM_SCENE_ICON_NATIVE_CALENDAR,
-            } : snapshot->surface,
             .slice = {.width = side, .height = side},
         };
+        if (calendar)
+            r.expected = (NovaWmSurfaceDesc){
+                .id = snapshot->calendar.window, .format = NOVA_WM_SCENE_ICON_NATIVE_CALENDAR,
+            };
+        else if (notepad)
+            r.expected = (NovaWmSurfaceDesc){
+                .id = snapshot->notepad.window, .format = NOVA_WM_SCENE_ICON_NATIVE_NOTEPAD,
+            };
+        else
+            r.expected = snapshot->surface;
         long status = NtNovaWmCtl(&r.header, sizeof(r), scene.pixels, side * side * sizeof(UINT32));
         if (status) return status;
     }
@@ -178,6 +193,22 @@ static long paint_frame(uint64_t epoch, NovaWmSceneFrame *snapshot)
     long status = 0;
     if (calendar) {
         if (!CalendarPaintSnapshot(&snapshot->calendar.paint, client, snprintf)) status = ST_NOT_SUPPORTED;
+    } else if (notepad) {
+        NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_NOTEPAD);
+        r.offset = snapshot->notepad.window;
+        _Static_assert(NOVA_WM_NOTEPAD_MAX_BYTES <= sizeof(scene.pixels), "WM Notepad reply capacity");
+        status = NtNovaWmCtl(&r.header, sizeof(r), scene.pixels, NOVA_WM_NOTEPAD_MAX_BYTES);
+        if (!status) {
+            NovaWmNotepadPaint paint;
+            memcpy(&paint, scene.pixels, sizeof(paint));
+            if (paint.text_bytes > NOVA_WM_NOTEPAD_MAX_BYTES - sizeof(paint) ||
+                !NotepadPaintSnapshot(scene.pixels, sizeof(paint) + paint.text_bytes, grant->scene, client, snprintf)) {
+                status = ST_NOT_SUPPORTED;
+            } else {
+                ++*notepad_count;
+                *notepad_bytes += paint.text_bytes;
+            }
+        }
     } else {
         status = paint_client(epoch, &snapshot->surface);
     }
@@ -249,13 +280,13 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
     if (!GdiSetBounds(&damage)) return;
     restore_background(m, damage);
 
-    unsigned win32_count = 0;
+    unsigned win32_count = 0, notepad_count = 0, notepad_bytes = 0;
     const NovaWmCalendarPaint *calendar = NULL;
     for (unsigned i = 0; i < count; ++i) {
         NovaWmSceneFrame *frame = &scene.frames.frames[i];
         if (frame->flags & NOVA_WM_SCENE_FRAME_CALENDAR) calendar = &frame->calendar.paint;
-        else ++win32_count;
-        status = paint_frame(epoch, frame);
+        else if (!(frame->flags & NOVA_WM_SCENE_FRAME_NOTEPAD)) ++win32_count;
+        status = paint_frame(&grant, frame, &notepad_count, &notepad_bytes);
         if (status) {
             scene_recover(&grant, status);
             return;
@@ -289,6 +320,11 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
     if (status || !valid_reply(&ack, NOVA_WM_EVENT_SCENE_ACK, sizeof(ack), epoch, session) ||
         ack.sequence != submit.header.sequence)
         return;
+    if (notepad_count) {
+        printf("nova-wm: painted Notepad in Ring 3, %u windows, %u viewport bytes, scene %u\n",
+               notepad_count, notepad_bytes, grant.scene);
+        fflush(stdout);
+    }
     if (tray_replayed && scene.tray_generation != grant.generation) {
         printf("nova-wm: painted network and clock tray in Ring 3, scene %u\n", grant.scene);
         fflush(stdout);

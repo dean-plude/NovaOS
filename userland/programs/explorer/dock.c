@@ -513,8 +513,13 @@ static LRESULT CALLBACK TrayProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
     case WM_LBUTTONUP: {
         TrayItem item = tray_item_at(lp);
         g_tray_hover = TRAY_NONE;
-        /* Settings currently opens its default page; the native network page follows separately. */
-        if (item != TRAY_NONE) launch_program(item == TRAY_CLOCK ? calendar_application : settings_application);
+        if (item == TRAY_CLOCK) launch_program(calendar_application);
+        if (item == TRAY_NETWORK) {
+            SHELLEXECUTEINFOW request = {.cbSize = sizeof(request), .hwnd = window, .lpVerb = L"open",
+                                         .lpFile = settings_application, .lpParameters = L"ms-settings:network",
+                                         .nShow = SW_SHOWNORMAL};
+            ShellExecuteExW(&request);
+        }
         break;
     }
     default:

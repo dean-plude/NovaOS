@@ -1,4 +1,4 @@
-/* Standalone Settings for Storage, desktop backgrounds and display modes. */
+/* Standalone Settings for Storage, Network, desktop backgrounds and display modes. */
 #include <windows.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -12,8 +12,7 @@ static HFONT bold, heading;
 static int content_scroll;
 static bool finding;
 static char query[32];
-typedef enum { PAGE_STORAGE, PAGE_PERSONALIZATION, PAGE_DISPLAY } SettingsPage;
-enum { SETTINGS_PAGE_COUNT = 3 };
+typedef enum { PAGE_STORAGE, PAGE_PERSONALIZATION, PAGE_DISPLAY, PAGE_NETWORK, SETTINGS_PAGE_COUNT } SettingsPage;
 static SettingsPage current_page;
 
 static GdiRect GdiClipRect(void) { return active_clip; }
@@ -80,6 +79,7 @@ static bool inside(GdiRect r, int x, int y)
 }
 
 #include "settings_display.h"
+#include "settings_network.h"
 
 static NovaWmSettingsStorageInfo storage_status(int width)
 {
@@ -111,7 +111,7 @@ static bool matches(const char *text, const char *key)
 
 static const char *page_title(SettingsPage page)
 {
-    static const char *const titles[] = {"Storage", "Personalization", "Display"};
+    static const char *const titles[] = {"Storage", "Personalization", "Display", "Network"};
     return titles[page];
 }
 
@@ -120,6 +120,8 @@ static unsigned navigation_pages(SettingsPage pages[SETTINGS_PAGE_COUNT])
     unsigned count = 0;
     if (matches("display screen resolution scale monitor dpi arrange multiple displays adapter", query))
         pages[count++] = PAGE_DISPLAY;
+    if (matches("network ethernet adapter internet connection address dhcp dns", query))
+        pages[count++] = PAGE_NETWORK;
     if (matches("personalization background color colors theme themes picture wallpaper", query))
         pages[count++] = PAGE_PERSONALIZATION;
     if (matches("storage disk drive space memory ram", query)) pages[count++] = PAGE_STORAGE;
@@ -132,6 +134,10 @@ static void change_page(SettingsPage page)
         if (current_page == PAGE_PERSONALIZATION) release_pictures();
         if (page == PAGE_PERSONALIZATION) load_personalization();
         if (page == PAGE_DISPLAY) refresh_display();
+        if (page == PAGE_NETWORK) {
+            start_network();
+            refresh_network();
+        }
     }
     current_page = page;
     content_scroll = 0;
@@ -143,6 +149,7 @@ static int content_maximum(const SettingsFrame *frame)
     if (current_page == PAGE_PERSONALIZATION)
         bottom = SettingsBackgroundLayoutOf(frame->px, frame->py, frame->pw, picture_count, 1).bottom;
     if (current_page == PAGE_DISPLAY) bottom = frame->py + display_height(frame->pw);
+    if (current_page == PAGE_NETWORK) bottom = frame->py + network_height();
     return bottom + 24 - frame->view.y;
 }
 
@@ -180,7 +187,7 @@ static void paint(HWND w)
         SettingsFrame frame = SettingsFrameOf(c);
         NovaWmSettingsNavigation nav = { .find = finding };
         strcpy(nav.query, query);
-        static const Glyph glyphs[] = {GL_FOLDER, GL_PICTURES, GL_WINDOWS};
+        static const Glyph glyphs[] = {GL_FOLDER, GL_PICTURES, GL_WINDOWS, GL_NETWORK};
         SettingsPage pages[SETTINGS_PAGE_COUNT];
         nav.count = navigation_pages(pages);
         for (unsigned i = 0; i < nav.count; ++i) {
@@ -200,6 +207,8 @@ static void paint(HWND w)
             paint_personalization(layout, SettingsPersonalizationTabRect(frame.px, top, 0));
         } else if (current_page == PAGE_DISPLAY) {
             paint_display(frame.px, top, frame.pw);
+        } else if (current_page == PAGE_NETWORK) {
+            paint_network(frame.px, top, frame.pw);
         } else {
             NovaWmSettingsStorageInfo storage = storage_status(frame.pw);
             SettingsPaintStorage(&storage, frame.px, top, frame.pw);
@@ -324,7 +333,8 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         InvalidateRect(w, NULL, FALSE);
         break;
     case WM_TIMER:
-        if (current_page == PAGE_STORAGE) InvalidateRect(w, NULL, FALSE);
+        if (current_page == PAGE_STORAGE || (current_page == PAGE_NETWORK && refresh_network()))
+            InvalidateRect(w, NULL, FALSE);
         return 0;
     case WM_DESTROY:
         KillTimer(w, 1);
@@ -343,6 +353,11 @@ static bool command_page(const char *arg, SettingsPage *page)
     }
     if (!stricmp(arg, "display") || !stricmp(arg, "screenrotation")) {
         *page = PAGE_DISPLAY;
+        return true;
+    }
+    if (!stricmp(arg, "network") || !stricmp(arg, "network-status") ||
+        !stricmp(arg, "network-ethernet") || !stricmp(arg, "network-advancedsettings")) {
+        *page = PAGE_NETWORK;
         return true;
     }
     if (!stricmp(arg, "personalization") || !stricmp(arg, "personalization-background") ||
@@ -388,5 +403,6 @@ int main(int argc, char **argv)
     if (bold) DeleteObject(bold);
     if (heading) DeleteObject(heading);
     release_personalization();
+    if (network_iphelper) FreeLibrary(network_iphelper);
     return result < 0;
 }

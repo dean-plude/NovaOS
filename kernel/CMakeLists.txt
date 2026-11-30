@@ -200,7 +200,7 @@ set(KERNEL_C_SOURCES
     um/um.c
     um/um_wm.c
     $<$<BOOL:${NOVA_WM_SCENE_TEST}>:um/um_wm_target.c>
-    $<$<OR:$<BOOL:${NOVA_WM_SCENE_TEST}>,$<BOOL:${NOVA_WM_SCANOUT_DIAG}>>:um/um_scanout_turn.c>
+    $<$<OR:$<BOOL:${NOVA_WM_SCENE_TEST}>,$<BOOL:${NOVA_WM_SCANOUT_DIAG}>,$<BOOL:${NOVA_WM_GL_SCANOUT_DIAG}>>:um/um_scanout_turn.c>
     um/um_console.c
     um/um_syscall.c
     um/um_thread.c
@@ -538,6 +538,7 @@ target_compile_definitions(kernel_objects PRIVATE
     $<$<BOOL:${NOVA_WM_DISPLAY_TEST}>:NOVA_WM_DISPLAY_TEST>
     $<$<BOOL:${NOVA_WM_SCENE_TEST}>:NOVA_WM_SCENE_TEST>
     $<$<BOOL:${NOVA_WM_SCANOUT_DIAG}>:NOVA_WM_SCANOUT_DIAG>
+    $<$<BOOL:${NOVA_WM_GL_SCANOUT_DIAG}>:NOVA_WM_GL_SCANOUT_DIAG>
     "MBEDTLS_CONFIG_FILE=\"mbedtls_nova_config.h\"")
 target_include_directories(kernel_objects PRIVATE ${KERNEL_INCLUDE_DIRS})
 

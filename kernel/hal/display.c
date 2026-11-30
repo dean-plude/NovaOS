@@ -775,11 +775,11 @@ void DisplayStats(UINT64 *out)
 
 static Head *head_of(int head);
 
-#if defined(NOVA_WM_SCANOUT_DIAG) || defined(NOVA_WM_SCENE_TEST)
-static bool ram_primary(VgpuScreen *screen)
+#if defined(NOVA_WM_SCANOUT_DIAG) || defined(NOVA_WM_SCENE_TEST) || defined(NOVA_WM_GL_SCANOUT_DIAG)
+static bool ram_primary(VgpuScreen *screen, bool gpu3d)
 {
     return d.kind == DRV_VIRTIO && d.bgr && !d.flip && d.page == 0 && DisplayHeadCount() == 1 &&
-           VgpuCount() == 1 && !Vgpu3dPresent() && VgpuRamScreen(d.vdev, 0, screen) &&
+           VgpuCount() == 1 && Vgpu3dPresent() == gpu3d && VgpuRamScreen(d.vdev, 0, screen) &&
            screen->phys == d.vram_phys && screen->stride == d.stride &&
            screen->stride == d.cur.w && screen->lines == d.cur.h && screen->pages == 1;
 }
@@ -788,7 +788,14 @@ static bool ram_primary(VgpuScreen *screen)
 #ifdef NOVA_WM_SCANOUT_DIAG
 bool DisplayDiagnosticRamPrimary(VgpuScreen *screen)
 {
-    return ram_primary(screen);
+    return ram_primary(screen, false);
+}
+#endif
+
+#ifdef NOVA_WM_GL_SCANOUT_DIAG
+bool DisplayDiagnosticGlPrimary(VgpuScreen *screen)
+{
+    return ram_primary(screen, true);
 }
 #endif
 
@@ -801,7 +808,7 @@ bool DisplaySceneRamPrimary(VgpuSceneOutput *output)
     return false;
 #else
     VgpuScreen screen;
-    return !UmScanoutArmed() && !kprintf_fb_enabled() && ram_primary(&screen) &&
+    return !UmScanoutArmed() && !kprintf_fb_enabled() && ram_primary(&screen, false) &&
            VgpuSceneCapture(&screen, output);
 #endif
 }

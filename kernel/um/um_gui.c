@@ -3166,7 +3166,7 @@ static void shown_thread(void *arg)
     }
 }
 
-#if defined(NOVA_WM_SCENE_TEST) || defined(NOVA_WM_SCANOUT_DIAG)
+#if defined(NOVA_WM_SCENE_TEST) || defined(NOVA_WM_SCANOUT_DIAG) || defined(NOVA_WM_GL_SCANOUT_DIAG)
 bool UmGuiScanoutPrepare(void)
 {
     IrqState st = spin_lock_irqsave(&g_gui_lock);
@@ -3283,7 +3283,12 @@ int UmGuiGpuPresent(UmProcess *p, UINT32 hwnd, struct VgpuBlob *src, const struc
                 if (!g->ovl) g->ovl = VgpuOverlayCreate();
                 VgpuShown sh;
                 presented = g->ovl && VgpuOverlayPresent(g->ovl, src, fr, w, h, &scr, sr.x, sr.y, sr.w, sr.h, &sh);
-                if (presented) shown_add(head, &scr, &sh);
+                if (presented) {
+                    shown_add(head, &scr, &sh);
+#ifdef NOVA_WM_GL_SCANOUT_DIAG
+                    UmScanoutGlDiagnosticLegacy(&scr);
+#endif
+                }
             }
             if (presented) {
                 g->ovl_on = true;

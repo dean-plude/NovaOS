@@ -55,7 +55,7 @@ static inline bool um_scanout_fresh(UmScanoutPhase phase, UINT64 expected, UINT6
            full && um_scanout_same_owner(owner, sender);
 }
 
-#if defined(NOVA_WM_SCENE_TEST) || defined(NOVA_WM_SCANOUT_DIAG)
+#if defined(NOVA_WM_SCENE_TEST) || defined(NOVA_WM_SCANOUT_DIAG) || defined(NOVA_WM_GL_SCANOUT_DIAG)
 /* The experimental arbiter remains unarmed until output lifecycle and
  * asynchronous flush are wired. All state changes require DesktopLock. */
 bool UmScanoutArm(void);
@@ -96,6 +96,11 @@ static inline void UmScanoutOwnerGone(UmScanoutOwner owner) { (void)owner; }
 static inline UINT64 UmScanoutBitmapTicket(void) { return 0; }
 static inline void UmScanoutBitmapPresented(UINT64 ticket, UmScanoutOwner owner, bool full)
 { (void)ticket; (void)owner; (void)full; }
+#endif
+
+#ifdef NOVA_WM_GL_SCANOUT_DIAG
+void UmScanoutGlDiagnosticLegacy(const VgpuScreen *screen);
+void UmScanoutGlDiagnosticCheck(UINT32 session);
 #endif
 
 #ifdef NOVA_WM_SCANOUT_DIAG

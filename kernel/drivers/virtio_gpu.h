@@ -187,6 +187,10 @@ typedef struct VgpuFrame { UINT32 format, stride; UINT64 offset; } VgpuFrame;
  * device, under DesktopLock. Poll outside it to verify and queue readback. */
 typedef struct { UINT64 epoch, serial; VgpuRamIdentity ram; } VgpuDirectTicket;
 bool VgpuDirectReady(const VgpuScreen *screen);
+#ifdef NOVA_WM_GL_SCANOUT_DIAG
+/* Synchronous positive-capability check for the captured device. */
+bool VgpuGlDiagnosticCaps(int device);
+#endif
 bool VgpuDirectTry(VgpuBlob *src, int w, int h, const VgpuScreen *screen,
                    int x, int y, int dw, int dh, VgpuDirectTicket *ticket);
 VgpuScanoutRetirement VgpuDirectPoll(const VgpuDirectTicket *ticket);

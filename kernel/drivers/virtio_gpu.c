@@ -205,6 +205,7 @@ typedef struct {
     bool   full_answer;                   /* used descriptor names a complete reply header */
     bool   header_only;
     UINT32 answer;                        /* the answer's type, when done */
+    UINT32 answer_bytes;                  /* byte count on the claimed descriptor chain */
     UINT8 *page;
     void  *ext;                           /* a payload (a command stream), freed with the slot */
     size_t ext_pages;
@@ -514,6 +515,7 @@ static void reap(Vgpu *v)
         Slot *sl = &v->slot[i];
         const Hdr *answer = (const Hdr *)(sl->page + SLOT_ANSWER);
         sl->answer = answer->type;
+        sl->answer_bytes = id % 3 == 0 ? bytes : 0;
         sl->full_answer = id % 3 == 0 && bytes >= sizeof(Hdr);
         sl->header_only = sl->full_answer && bytes == sizeof(Hdr);
         bool exact = sl->header_only;
@@ -1337,15 +1339,15 @@ UINT64 Vgpu3dHostVisibleSize(void) { Vgpu *v = dev3d(); return v ? v->shm_size :
 
 /* Wait (sleeping, g_lock not held) until slot @i is answered and free it;
  * copy @alen bytes of the answer to @ans.  The answer's type, 0 if none. */
-static UINT32 slot_wait(Vgpu *v, int i, void *ans, UINT32 alen)
+static UINT32 slot_wait(Vgpu *v, int i, void *ans, UINT32 alen, bool exact)
 {
     UINT64 deadline = sched_tsc_after(100000000ull);   /* 10 s */
     for (int n = 0; ; n++) {
         IrqState s = spin_lock_irqsave(&g_lock);
         reap(v);
         if (v->slot[i].state == SLOT_DONE) {
-            UINT32 t = v->slot[i].answer;
-            if (ans) memcpy(ans, v->slot[i].page + SLOT_ANSWER, alen);
+            UINT32 t = exact && v->slot[i].answer_bytes != alen ? 0 : v->slot[i].answer;
+            if ((!exact || t) && ans) memcpy(ans, v->slot[i].page + SLOT_ANSWER, alen);
             v->slot[i].state = SLOT_FREE;
             spin_unlock_irqrestore(&g_lock, s);
             return t;
@@ -1384,13 +1386,18 @@ static int slot3d(Vgpu *v, UINT32 type, UINT32 ctx, UINT32 len)
 }
 
 /* Send slot @i and wait for its answer */
-static UINT32 call3d(Vgpu *v, int i, UINT32 qlen, UINT32 ext_len, void *ans, UINT32 alen)
+static UINT32 call3d_reply(Vgpu *v, int i, UINT32 qlen, UINT32 ext_len, void *ans, UINT32 alen, bool exact)
 {
     IrqState s = spin_lock_irqsave(&g_lock);
     slot_send(v, i, qlen, ext_len, alen < sizeof(Hdr) ? sizeof(Hdr) : alen);
     spin_unlock_irqrestore(&g_lock, s);
     kick(v);
-    return slot_wait(v, i, ans, alen);
+    return slot_wait(v, i, ans, alen, exact);
+}
+
+static UINT32 call3d(Vgpu *v, int i, UINT32 qlen, UINT32 ext_len, void *ans, UINT32 alen)
+{
+    return call3d_reply(v, i, qlen, ext_len, ans, alen, false);
 }
 
 /* Send slot @i and don't wait (its answer frees it); notify the device
@@ -1410,15 +1417,14 @@ typedef struct __attribute__((packed)) { Hdr h; UINT32 index, pad; } CapsetInfoR
 typedef struct __attribute__((packed)) { Hdr h; UINT32 id, max_version, max_size, pad; } CapsetInfo;
 typedef struct __attribute__((packed)) { Hdr h; UINT32 id, version; } CapsetReq;
 
-int Vgpu3dCapset(UINT32 id, UINT32 version, void *out, UINT32 size)
+static int read_capset(Vgpu *v, UINT32 id, UINT32 version, void *out, UINT32 size, bool exact)
 {
-    Vgpu *v = dev3d();
     if (!v) return -1;
     for (int k = 0; k < v->ncapsets; k++) {
         int i = slot3d(v, CMD_GET_CAPSET_INFO, 0, sizeof(CapsetInfoReq));
         ((CapsetInfoReq *)v->slot[i].page)->index = (UINT32)k;
         CapsetInfo ci;
-        if (call3d(v, i, sizeof(CapsetInfoReq), 0, &ci, sizeof(ci)) != RESP_OK_CAPSET_INFO) return -1;
+        if (call3d_reply(v, i, sizeof(CapsetInfoReq), 0, &ci, sizeof(ci), exact) != RESP_OK_CAPSET_INFO) return -1;
         if (ci.id != id) continue;
         if (version > ci.max_version || ci.max_size > SLOT_ANSWER - sizeof(Hdr)) return -1;
         i = slot3d(v, CMD_GET_CAPSET, 0, sizeof(CapsetReq));
@@ -1427,7 +1433,7 @@ int Vgpu3dCapset(UINT32 id, UINT32 version, void *out, UINT32 size)
         UINT8 *ans = kmalloc(SLOT_ANSWER);
         if (!ans) return -1;
         int n = -1;
-        if (call3d(v, i, sizeof(CapsetReq), 0, ans, sizeof(Hdr) + ci.max_size) == RESP_OK_CAPSET) {
+        if (call3d_reply(v, i, sizeof(CapsetReq), 0, ans, sizeof(Hdr) + ci.max_size, exact) == RESP_OK_CAPSET) {
             n = (int)(ci.max_size < size ? ci.max_size : size);
             memcpy(out, ans + sizeof(Hdr), (size_t)n);
         }
@@ -1436,6 +1442,23 @@ int Vgpu3dCapset(UINT32 id, UINT32 version, void *out, UINT32 size)
     }
     return -1;
 }
+
+int Vgpu3dCapset(UINT32 id, UINT32 version, void *out, UINT32 size)
+{
+    return read_capset(dev3d(), id, version, out, size, false);
+}
+
+#ifdef NOVA_WM_GL_SCANOUT_DIAG
+bool VgpuGlDiagnosticCaps(int device)
+{
+    Vgpu *v = dev_of(device);
+    UINT32 version = 0;
+    /* VirGL2 (ID 2), requesting version 0 as the guest Mesa does. The
+     * positive first word is the renderer's advertised maximum version. */
+    return v && v->has3d && read_capset(v, 2, 0, &version, sizeof(version), true) == sizeof(version) &&
+        version > 0;
+}
+#endif
 
 typedef struct __attribute__((packed)) { Hdr h; UINT32 nlen, context_init; char name[64]; } CtxCreate;
 typedef struct __attribute__((packed)) { Hdr h; UINT32 size, pad; } Submit3d;

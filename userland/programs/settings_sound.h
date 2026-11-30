@@ -9,6 +9,7 @@ typedef struct SoundCollection SoundCollection;
 typedef struct SoundEndpoint SoundEndpoint;
 typedef struct SoundProperties SoundProperties;
 typedef struct SoundVolume SoundVolume;
+__declspec(dllimport) HRESULT WINAPI NovaSetDefaultAudioEndpoint(LPCWSTR endpoint);
 
 struct SoundEnumerator {
     const struct {
@@ -263,12 +264,17 @@ static void sound_click(int x, int y, int width)
     int row_y = y - SETTINGS_SOUND_HEAD - (y >= input ? input : 0);
     if (row_y < 0 || row_y % SETTINGS_SOUND_ROW >= SETTINGS_SOUND_CARD) return;
     unsigned index = (unsigned)row_y / SETTINGS_SOUND_ROW;
-    if (index >= flow->count || !flow->devices[index].adjustable) return;
+    if (index >= flow->count) return;
 
     int track_width = sound_slider_width(width);
     int slider = SettingsSoundSliderX(0, width) + SETTINGS_SOUND_SLIDER - track_width;
     bool toggle_mute = x >= width - 63;
-    if (!toggle_mute && (x < slider - 8 || x > slider + track_width + 8)) return;
+    if (!toggle_mute && (x < slider - 8 || x > slider + track_width + 8)) {
+        if (!flow->devices[index].primary && SUCCEEDED(NovaSetDefaultAudioEndpoint(flow->devices[index].id)))
+            refresh_sound();
+        return;
+    }
+    if (!flow->devices[index].adjustable || track_width <= 0) return;
 
     SoundEndpoint *endpoint = NULL;
     if (FAILED(sound_enum->vt->GetDevice(sound_enum, flow->devices[index].id, &endpoint)) || !endpoint) return;

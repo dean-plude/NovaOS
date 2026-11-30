@@ -2,5 +2,5 @@
   "gui": true,
   "system": true,
   "x86": true,
-  "libs": ["comdlg32", "gdiplus", "shlwapi"]
+  "libs": ["comdlg32", "gdiplus", "mmdevapi", "shlwapi"]
 }

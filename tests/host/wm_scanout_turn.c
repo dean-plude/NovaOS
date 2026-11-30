@@ -28,6 +28,19 @@ static int direct_polls, direct_uploads;
 #ifdef NOVA_WM_GL_SCENE_DIAG
 static ThreadEntry probe;
 static bool gl_capable = true;
+#ifdef NOVA_WM_GL_SOFTWARE_FIRST
+static bool prepared_gl, reject_context, cancel_context;
+
+bool VgpuGlPreparePresenter(const VgpuScreen *out, UINT64 epoch)
+{
+    assert(!locked && epoch == queue_epoch && um_scanout_same_output(out->ram, screen.ram));
+    DesktopLockAlone();
+    assert(!UmScanoutQuiesce(UM_SCANOUT_TRANSITION_TRY));
+    if (cancel_context) assert(UmScanoutQuiesce(UM_SCANOUT_TRANSITION_PROTECTED));
+    DesktopUnlockAlone();
+    return prepared_gl = !reject_context;
+}
+#endif
 static bool scene_active, scene_dirty;
 static int qualifications, visible_scenes, suspensions;
 
@@ -152,6 +165,9 @@ bool VgpuScanoutCapture(VgpuScanoutCheckpoint *checkpoint)
 {
     assert(locked);
     *checkpoint = (VgpuScanoutCheckpoint){ .device = 0, .through = 20, .epoch = queue_epoch };
+#ifdef NOVA_WM_GL_SOFTWARE_FIRST
+    checkpoint->through = 0;
+#endif
     return true;
 }
 bool VgpuRamResetRetired(const VgpuScreen *captured, const VgpuScanoutCheckpoint *frontier,
@@ -167,6 +183,8 @@ VgpuScanoutRetirement VgpuScanoutPoll(const VgpuScanoutCheckpoint *checkpoint)
     assert(!locked && checkpoint->device == 0);
 #ifdef NOVA_WM_SCANOUT_DIAG
     assert(checkpoint->through == (eligible ? 0 : 20));
+#elif defined(NOVA_WM_GL_SOFTWARE_FIRST)
+    assert(checkpoint->through == 0);
 #else
     assert(checkpoint->through == 20);
 #endif
@@ -197,6 +215,8 @@ bool VgpuDirectReady(const VgpuScreen *out)
     assert(locked && um_scanout_same_output(screen.ram, out->ram));
 #ifdef NOVA_WM_SCANOUT_DIAG
     return direct_context;
+#elif defined(NOVA_WM_GL_SOFTWARE_FIRST)
+    return prepared_gl;
 #else
     return true;
 #endif
@@ -292,6 +312,69 @@ static void diagnostic(UmScanoutOwner owner)
 #endif
 
 #ifdef NOVA_WM_GL_SCENE_DIAG
+#ifdef NOVA_WM_GL_SOFTWARE_FIRST
+static int software_first(const char *scenario)
+{
+    bool bad_caps = !strcmp(scenario, "no-cap");
+    reject_context = !strcmp(scenario, "bad-context");
+    cancel_context = !strcmp(scenario, "protected-context");
+    gl_capable = !bad_caps;
+    UmScanoutOwner owner = {.id = 3, .pid = 4, .surface = 5};
+    VgpuSceneOutput output;
+    DesktopLockAlone();
+    assert(!UmScanoutBeforeDirect(&screen, owner));
+    UmScanoutGlDiagnosticCheck(101);
+    assert(probe && !prepared_gl && !UmScanoutArmed());
+    DesktopUnlockAlone();
+    retirement = VGPU_SCANOUT_RETIRED_OK;
+    probe(NULL);
+    DesktopLockAlone();
+    if (bad_caps || reject_context || cancel_context) {
+        assert(!UmScanoutArmed() && !pins && !UmScanoutGlSceneOutput(&output));
+        assert(UmScanoutBeforeDirect(&screen, owner));
+        DesktopUnlockAlone();
+        return 0;
+    }
+    assert(prepared_gl && UmScanoutArmed() && pins == 1);
+    step(VGPU_SCANOUT_RETIRED_OK);
+    assert(!UmScanoutGlSceneOutput(&output) && !UmScanoutBeforeDirect(&screen, owner));
+    UmScanoutCpuDamage(0, 0, 0, 800, 600);
+    delivery = VGPU_FLUSH_PENDING;
+    step(VGPU_SCANOUT_RETIRED_OK);
+    assert(!UmScanoutGlSceneOutput(&output) && !UmScanoutBeforeDirect(&screen, owner));
+    delivery = VGPU_FLUSH_VISIBLE;
+    step(VGPU_SCANOUT_RETIRED_OK);
+    assert(qualifications == 1 && direct_uploads == 0 && !repaints);
+    assert(UmScanoutGlSceneOutput(&output) && !UmScanoutBeforeDirect(&screen, owner));
+
+    UmScanoutCpuDamage(0, 0, 0, 800, 600);
+    UINT64 scene_job = UmScanoutGlSceneSeal();
+    step(VGPU_SCANOUT_RETIRED_OK);
+    assert(UmScanoutGlSceneFinish(scene_job));
+    scene_active = true;
+    UmScanoutGlSceneAccepted();
+    assert(UmScanoutBeforeDirect(&screen, owner));
+    VgpuDirectTicket direct = {.epoch = queue_epoch, .serial = 12, .ram = screen.ram};
+    UmScanoutDirectSubmitted(owner, direct, 30, 40, 50, 60);
+    direct_retirement = VGPU_SCANOUT_RETIRED_OK;
+    step(VGPU_SCANOUT_RETIRED_OK);
+    assert(direct_uploads == 1 && !UmScanoutGlSceneOutput(&output));
+    UmScanoutStopDirect(owner);
+    step(VGPU_SCANOUT_RETIRED_OK);
+    UINT64 bitmap = UmScanoutBitmapTicket();
+    assert(bitmap && repaints == 1);
+    UmScanoutBitmapPresented(bitmap, owner, false);
+    assert(!UmScanoutBeforeCpu() && !UmScanoutGlSceneOutput(&output));
+    UmScanoutBitmapPresented(bitmap, owner, true);
+    assert(UmScanoutBeforeCpu() && !UmScanoutGlSceneOutput(&output));
+    publish_full_frame(owner);
+    assert(qualifications == 2 && UmScanoutGlSceneOutput(&output));
+    assert(UmScanoutQuiesce(UM_SCANOUT_TRANSITION_PROTECTED));
+    assert(!UmScanoutGlSceneOutput(&output) && !UmScanoutBeforeDirect(&screen, owner) && !pins);
+    DesktopUnlockAlone();
+    return 0;
+}
+#else
 static int combined_scene(const char *scenario)
 {
     bool reject_cap = !strcmp(scenario, "no-cap");
@@ -431,10 +514,13 @@ static int combined_scene(const char *scenario)
     return 0;
 }
 #endif
+#endif
 
 int main(int argc, char **argv)
 {
-#ifdef NOVA_WM_GL_SCENE_DIAG
+#ifdef NOVA_WM_GL_SOFTWARE_FIRST
+    return software_first(argc == 2 ? argv[1] : "");
+#elif defined(NOVA_WM_GL_SCENE_DIAG)
     return combined_scene(argc == 2 ? argv[1] : "");
 #endif
 #ifdef NOVA_WM_SCANOUT_DIAG

@@ -182,6 +182,16 @@ After the draw retires, the same client and backing generation must
 publish a fresh full bitmap. A verified full software upload then opens
 a new Ring 3 generation on the same output.
 
+The optional `-DNOVA_WM_GL_SOFTWARE_FIRST=ON` setting starts the combined
+diagnostic without a legacy producer. It requires an empty scanout
+frontier on one owned VirGL primary, positive VirGL2 capability and
+present-context replies, then a full fenced software upload on the same
+binding. For a smoke run, wait for `software-first armed VirGL2`,
+`qualified software upload`, and the first Ring 3 claim. Launch the typed
+`gltest writer kernel-repaint` fixture, wait for direct delivery, then
+press F8 to check that Ring 3 claims a new generation. Win+L uses the
+same protected revocation path.
+
 Press Win+L after the claim. The profile revokes the scene receipt and
 retires submitted transfers before the protected desktop takes over.
 Check `[WM GL SCENE] revoked binding`, the scene release and the

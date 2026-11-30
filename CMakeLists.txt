@@ -34,6 +34,10 @@ option(NOVA_WM_DISPLAY_TEST "Test a compositor display grant on a software displ
 option(NOVA_WM_SCANOUT_DIAG "Diagnose asynchronous software uploads on one owned VirtIO primary" OFF)
 option(NOVA_WM_GL_SCANOUT_DIAG "Diagnose the writer handoff on one owned VirGL primary" OFF)
 option(NOVA_WM_GL_SCENE_DIAG "Diagnose a VirGL writer handoff to the Ring 3 scene" OFF)
+option(NOVA_WM_GL_SOFTWARE_FIRST "Start the combined VirGL diagnostic from a fenced software frame" OFF)
+if(NOVA_WM_GL_SOFTWARE_FIRST AND NOT NOVA_WM_GL_SCENE_DIAG)
+    message(FATAL_ERROR "NOVA_WM_GL_SOFTWARE_FIRST requires NOVA_WM_GL_SCENE_DIAG")
+endif()
 set(nova_wm_scene_default ON)
 if(NOVA_WM_ROLE_TEST OR NOVA_WM_DISPLAY_TEST OR NOVA_WM_SCANOUT_DIAG OR
    NOVA_WM_GL_SCANOUT_DIAG OR NOVA_WM_GL_SCENE_DIAG)
@@ -117,6 +121,7 @@ ExternalProject_Add(kernel_build
         -DNOVA_WM_SCANOUT_DIAG=${NOVA_WM_SCANOUT_DIAG}
         -DNOVA_WM_GL_SCANOUT_DIAG=${NOVA_WM_GL_SCANOUT_DIAG}
         -DNOVA_WM_GL_SCENE_DIAG=${NOVA_WM_GL_SCENE_DIAG}
+        -DNOVA_WM_GL_SOFTWARE_FIRST=${NOVA_WM_GL_SOFTWARE_FIRST}
         -DCMAKE_C_COMPILER=${KERNEL_CC}
         -DCMAKE_ASM_NASM_COMPILER=${NASM_BIN}
         # Pass source root so kernel can find boot_protocol.h

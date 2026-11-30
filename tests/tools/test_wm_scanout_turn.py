@@ -10,6 +10,19 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class WmScanoutTurnTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('cc'), 'host C compiler required')
+    def test_gl_scene_software_first(self):
+        with tempfile.TemporaryDirectory() as d:
+            exe = Path(d) / 'wm_gl_software_first'
+            subprocess.run(['cc', '-O2', '-std=c11', '-ffreestanding', '-Wall', '-Wextra', '-Werror',
+                            '-I', str(ROOT / 'include'), '-DNOVA_WM_SCENE_TEST', '-DNOVA_WM_GL_SCANOUT_DIAG',
+                            '-DNOVA_WM_GL_SCENE_DIAG', '-DNOVA_WM_GL_SOFTWARE_FIRST',
+                            str(ROOT / 'kernel/um/um_scanout_turn.c'),
+                            str(ROOT / 'tests/host/wm_scanout_turn.c'), '-o', str(exe)], check=True)
+            for scenario in ('no-cap', 'bad-context', 'protected-context', 'ready'):
+                with self.subTest(scenario=scenario):
+                    subprocess.run([str(exe), scenario], check=True)
+
+    @unittest.skipUnless(shutil.which('cc'), 'host C compiler required')
     def test_gl_scene_waits_for_receipt_and_revokes_pending_frames(self):
         with tempfile.TemporaryDirectory() as d:
             exe = Path(d) / 'wm_gl_scene'

@@ -540,6 +540,7 @@ target_compile_definitions(kernel_objects PRIVATE
     $<$<BOOL:${NOVA_WM_SCANOUT_DIAG}>:NOVA_WM_SCANOUT_DIAG>
     $<$<BOOL:${NOVA_WM_GL_SCANOUT_DIAG}>:NOVA_WM_GL_SCANOUT_DIAG>
     $<$<BOOL:${NOVA_WM_GL_SCENE_DIAG}>:NOVA_WM_GL_SCENE_DIAG>
+    $<$<BOOL:${NOVA_WM_GL_SOFTWARE_FIRST}>:NOVA_WM_GL_SOFTWARE_FIRST>
     "MBEDTLS_CONFIG_FILE=\"mbedtls_nova_config.h\"")
 target_include_directories(kernel_objects PRIVATE ${KERNEL_INCLUDE_DIRS})
 

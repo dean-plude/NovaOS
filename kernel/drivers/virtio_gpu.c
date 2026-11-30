@@ -1365,20 +1365,26 @@ static UINT32 slot_wait(Vgpu *v, int i, void *ans, UINT32 alen, bool exact)
     }
 }
 
-/* A slot for a 3D request, sleeping while the queue is full (g_lock not
- * held); its page zeroed for @len bytes, the header's type and context set */
+/* Claim and populate one free 3D slot. The caller handles queue pressure. */
+static int slot3d_try(Vgpu *v, UINT32 type, UINT32 ctx, UINT32 len)
+{
+    IrqState s = spin_lock_irqsave(&g_lock);
+    int i = slot_get(v);
+    spin_unlock_irqrestore(&g_lock, s);
+    if (i >= 0) {
+        memset(v->slot[i].page, 0, len);
+        ((Hdr *)v->slot[i].page)->type = type;
+        ((Hdr *)v->slot[i].page)->ctx = ctx;
+    }
+    return i;
+}
+
+/* The ordinary producer waits for a slot without holding g_lock. */
 static int slot3d(Vgpu *v, UINT32 type, UINT32 ctx, UINT32 len)
 {
     for (;;) {
-        IrqState s = spin_lock_irqsave(&g_lock);
-        int i = slot_get(v);
-        spin_unlock_irqrestore(&g_lock, s);
-        if (i >= 0) {
-            memset(v->slot[i].page, 0, len);
-            ((Hdr *)v->slot[i].page)->type = type;
-            ((Hdr *)v->slot[i].page)->ctx = ctx;
-            return i;
-        }
+        int i = slot3d_try(v, type, ctx, len);
+        if (i >= 0) return i;
         kick(v);
         static UINT32 never;
         sched_sleep_until_tsc(&never, sched_tsc_after(2000));
@@ -1420,14 +1426,23 @@ typedef struct __attribute__((packed)) { Hdr h; UINT32 id, version; } CapsetReq;
 static int read_capset(Vgpu *v, UINT32 id, UINT32 version, void *out, UINT32 size, bool exact)
 {
     if (!v) return -1;
+#ifdef NOVA_WM_GL_SOFTWARE_FIRST
+    bool nowait_slot = exact;
+#else
+    const bool nowait_slot = false;
+#endif
     for (int k = 0; k < v->ncapsets; k++) {
-        int i = slot3d(v, CMD_GET_CAPSET_INFO, 0, sizeof(CapsetInfoReq));
+        int i = nowait_slot ? slot3d_try(v, CMD_GET_CAPSET_INFO, 0, sizeof(CapsetInfoReq))
+                           : slot3d(v, CMD_GET_CAPSET_INFO, 0, sizeof(CapsetInfoReq));
+        if (i < 0) return -1;
         ((CapsetInfoReq *)v->slot[i].page)->index = (UINT32)k;
         CapsetInfo ci;
         if (call3d_reply(v, i, sizeof(CapsetInfoReq), 0, &ci, sizeof(ci), exact) != RESP_OK_CAPSET_INFO) return -1;
         if (ci.id != id) continue;
         if (version > ci.max_version || ci.max_size > SLOT_ANSWER - sizeof(Hdr)) return -1;
-        i = slot3d(v, CMD_GET_CAPSET, 0, sizeof(CapsetReq));
+        i = nowait_slot ? slot3d_try(v, CMD_GET_CAPSET, 0, sizeof(CapsetReq))
+                        : slot3d(v, CMD_GET_CAPSET, 0, sizeof(CapsetReq));
+        if (i < 0) return -1;
         ((CapsetReq *)v->slot[i].page)->id = id;
         ((CapsetReq *)v->slot[i].page)->version = version;
         UINT8 *ans = kmalloc(SLOT_ANSWER);
@@ -1463,9 +1478,8 @@ bool VgpuGlDiagnosticCaps(int device)
 typedef struct __attribute__((packed)) { Hdr h; UINT32 nlen, context_init; char name[64]; } CtxCreate;
 typedef struct __attribute__((packed)) { Hdr h; UINT32 size, pad; } Submit3d;
 
-VgpuCtx *VgpuCtxCreate(UINT32 capset, const char *name)
+static VgpuCtx *ctx_create(Vgpu *v, UINT32 capset, const char *name, bool exact)
 {
-    Vgpu *v = dev3d();
     if (!v) return NULL;
     VgpuCtx *c = kzalloc(sizeof(*c));
     if (!c) return NULL;
@@ -1475,16 +1489,23 @@ VgpuCtx *VgpuCtxCreate(UINT32 capset, const char *name)
     c->capset = capset & 0xFF;
     c->epoch = v->scanout_queue.epoch;
     spin_unlock_irqrestore(&g_lock, s);
-    int i = slot3d(v, CMD_CTX_CREATE, c->id, sizeof(CtxCreate));
+    int i = exact ? (c->id ? slot3d_try(v, CMD_CTX_CREATE, c->id, sizeof(CtxCreate)) : -1)
+                  : slot3d(v, CMD_CTX_CREATE, c->id, sizeof(CtxCreate));
+    if (i < 0) { kfree(c); return NULL; }
     CtxCreate *cc = (CtxCreate *)v->slot[i].page;
     cc->context_init = capset & 0xFF;
     for (int k = 0; name && name[k] && k < 63; k++) cc->name[k] = name[k], cc->nlen = (UINT32)k + 1;
-    if (call3d(v, i, sizeof(CtxCreate), 0, NULL, sizeof(Hdr)) != RESP_OK_NODATA) {
+    if (call3d_reply(v, i, sizeof(CtxCreate), 0, NULL, sizeof(Hdr), exact) != RESP_OK_NODATA) {
         kprintf("[VGPU] %s: the card refused a 3D context (capability set %u)\n", v->name, capset);
         kfree(c);
         return NULL;
     }
     return c;
+}
+
+VgpuCtx *VgpuCtxCreate(UINT32 capset, const char *name)
+{
+    return ctx_create(dev3d(), capset, name, false);
 }
 
 static void sync_unref_locked(VgpuSync *y) { if (--y->refs == 0) kfree(y); }
@@ -2393,6 +2414,51 @@ bool VgpuDirectReady(const VgpuScreen *screen)
     spin_unlock_irqrestore(&g_lock, lock);
     return ready;
 }
+
+#ifdef NOVA_WM_GL_SOFTWARE_FIRST
+static bool bootstrap_output(Vgpu *v, const VgpuScreen *screen, UINT64 epoch)
+{
+    return v && v->has3d && dev_of(screen->ram.device) == v && current_ram(screen) &&
+        v->scanout_queue.online && !v->scanout_queue.issued && !v->scanout_queue.wire_wrapped &&
+        v->scanout_queue.epoch == epoch;
+}
+
+bool VgpuGlPreparePresenter(const VgpuScreen *screen, UINT64 epoch)
+{
+    IrqState lock = spin_lock_irqsave(&g_lock);
+    Vgpu *v = dev_of(screen->ram.device);
+    bool available = bootstrap_output(v, screen, epoch) && !g_pctx;
+    spin_unlock_irqrestore(&g_lock, lock);
+    if (!available) return false;
+
+    VgpuCtx *ctx = ctx_create(v, CAPSET_VIRGL2, "NovaOS present", true);
+    if (!ctx) return false;
+    UINT32 sync = VgpuSyncCreate(ctx, 0);
+    lock = spin_lock_irqsave(&g_lock);
+    bool ready = sync && ctx->epoch == epoch && bootstrap_output(v, screen, epoch) && !g_pctx;
+    int retire = -1;
+    if (ready) {
+        g_psync = sync;
+        g_pctx = ctx;
+    } else if (dev_of(screen->ram.device) == v && v->scanout_queue.epoch == ctx->epoch) {
+        retire = slot_get(v);
+        if (retire >= 0) {
+            Slot *slot = &v->slot[retire];
+            *(Hdr *)slot->page = (Hdr){.type = CMD_CTX_DESTROY, .ctx = ctx->id};
+            slot->autofree = true;
+            slot_send(v, retire, sizeof(Hdr), 0, sizeof(Hdr));
+        }
+    }
+    spin_unlock_irqrestore(&g_lock, lock);
+    if (!ready) {
+        if (retire >= 0) kick(v);
+        if (sync) VgpuSyncDestroy(ctx, sync);
+        kfree(ctx->sync);
+        kfree(ctx);
+    }
+    return ready;
+}
+#endif
 
 /* Source ids are never reused. Preparation changes no scanout pixels and
  * can fall back for this frame while the device acknowledges attachment. */

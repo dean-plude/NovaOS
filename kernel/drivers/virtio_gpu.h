@@ -191,6 +191,11 @@ bool VgpuDirectReady(const VgpuScreen *screen);
 /* Synchronous positive-capability check for the captured device. */
 bool VgpuGlDiagnosticCaps(int device);
 #endif
+#ifdef NOVA_WM_GL_SOFTWARE_FIRST
+/* Prepare the initial direct context off DesktopLock. The software-first
+ * caller excludes legacy scanout submissions and physical reset meanwhile. */
+bool VgpuGlPreparePresenter(const VgpuScreen *screen, UINT64 epoch);
+#endif
 bool VgpuDirectTry(VgpuBlob *src, int w, int h, const VgpuScreen *screen,
                    int x, int y, int dw, int dh, VgpuDirectTicket *ticket);
 VgpuScanoutRetirement VgpuDirectPoll(const VgpuDirectTicket *ticket);

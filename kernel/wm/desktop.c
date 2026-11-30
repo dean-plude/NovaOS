@@ -21,6 +21,8 @@
 
 #include "../um/um.h"
 #include "desktop.h"
+#include "dock_view.h"
+#include "shell_style.h"
 #include "logon.h"
 #include "consent.h"
 #include "wallpaper.h"
@@ -86,35 +88,12 @@ static const Theme g_themes[] = {
 static int g_theme = THEME_AURORA;
 #define TH (&g_themes[g_theme])
 
-/* The shell's glass (Start menu, dock, tray): neutral dark acrylic that
- * blurs whatever is behind it, so it sits well on any wallpaper */
-#define GLASS_TINT   GDI_C(0x1C, 0x1C, 0x20)
-#define GLASS_ALPHA  200
-#define GLASS_BLUR   18                 /* logical px */
-#define EDGE_ALPHA   40                 /* white hairline around glass */
-#define SH_TEXT      GDI_C(0xF3, 0xF3, 0xF5)
-#define SH_TEXT2     GDI_C(0xB0, 0xB0, 0xB8)
-#define SH_LINE      GDI_C(0x4E, 0x4E, 0x56)
-#define SH_FIELD     GDI_C(0x16, 0x16, 0x1A)
-#define SH_SELECT    GDI_C(0x40, 0x40, 0x48)
-#define HOVER_ALPHA  26                 /* white wash under the pointer */
-#define TXT_LIGHT    GDI_C(0xFF, 0xFF, 0xFF)
 #define ACCENT       UI_ACCENT
 
 static void glass(GdiRect r, int rad)
 {
-    GdiBackdrop(r, rad, g_theme == THEME_AURORA ? 28 : GLASS_BLUR,
-                g_theme == THEME_AURORA ? GDI_C(19, 25, 42) : GLASS_TINT,
-                g_theme == THEME_AURORA ? 194 : GLASS_ALPHA);
-    GdiRoundBorderAlpha(r, rad, GDI_WHITE, EDGE_ALPHA);
+    ShellGlass(r, rad, DesktopAurora());
 }
-
-/* Dark popups (context menus, tooltips, Alt+Tab), as in Windows 11 */
-#define POP_BG       GDI_C(0x2B, 0x2B, 0x2B)
-#define POP_LINE     GDI_C(0x40, 0x40, 0x40)
-#define POP_HOVER    GDI_C(0x3D, 0x3D, 0x3D)
-#define POP_TEXT     GDI_C(0xF2, 0xF2, 0xF2)
-#define POP_TEXT2    GDI_C(0xA8, 0xA8, 0xA8)
 
 static bool g_ready;
 
@@ -1106,7 +1085,6 @@ static void start_open(bool open)
 /* -----------------------------------------------------------------------
  * Dock
  * ----------------------------------------------------------------------- */
-typedef enum { DK_START, DK_SEARCH, DK_APP, DK_TASK } DockKind;
 typedef struct { DockKind kind; int arg; char tip[WM_TITLE_MAX]; GdiRect r; } DockItem;
 
 static const AppId g_dock_apps[] = {
@@ -1116,9 +1094,6 @@ static const AppId g_dock_apps[] = {
 #define N_DOCK_APPS ((int)(sizeof(g_dock_apps) / sizeof(g_dock_apps[0])))
 #define MAX_TASKS   8
 #define DOCK_ITEM   40                   /* hit target */
-#define DOCK_ICON   28                   /* app tiles; line glyphs are 22 */
-#define DOCK_GLYPH  22
-#define DOCK_GAP    6
 #define DOCK_PAD    10
 #define DOCK_H      56
 #define TRAY_W      176
@@ -1195,14 +1170,7 @@ static void draw_tooltip(int cx, int bottom, const char *text)
 {
     char buf[WM_TITLE_MAX];
     fit_text(text, 300, buf, sizeof(buf), false);
-    int w = GdiTextW(buf) + 20, h = GDI_FONT_H + 12;
-    int x = cx - w / 2;
-    if (x < 4) x = 4;
-    if (x + w > GdiScreenW() - 4) x = GdiScreenW() - 4 - w;
-    GdiRect r = RECT(x, bottom - h, w, h);
-    GdiDropShadow(RECT(r.x, r.y + 2, r.w, r.h), 6, 8, 60);
-    GdiRoundRect(r, 6, POP_BG, POP_LINE);
-    GdiTextT(x + 10, r.y + 6, buf, POP_TEXT);
+    DockPaintTooltip(cx, bottom, GdiScreenW(), buf);
 }
 
 static bool net_up(char *tip, int cap)
@@ -1235,67 +1203,63 @@ static bool dock_hidden(void)
     return f.x <= 0 && f.y <= 0 && f.x + f.w >= GdiScreenW() && f.y + f.h >= GdiScreenH();
 }
 
+static DockRunning draw_dock_asset(void *context, DockKind kind, int arg,
+                                   GdiRect icon, GdiColor color)
+{
+    const WND *active = context;
+    WND *w = NULL;
+    switch (kind) {
+    case DK_START:  AppDrawGlyph(GL_NOVA, icon.x, icon.y, icon.w, color); break;
+    case DK_SEARCH: AppDrawGlyph(GL_SEARCH, icon.x, icon.y, icon.w, color); break;
+    case DK_APP:
+        AppDrawIcon((AppId)arg, icon.x, icon.y, icon.w);
+        w = WmFindApp(arg);
+        break;
+    case DK_TASK:
+        w = WmWindowById(arg);
+        if (w) AppDrawWindowIcon(w, icon.x, icon.y, icon.w);
+        break;
+    }
+    return (DockRunning){ .running = w != NULL, .focused = w && w == active };
+}
+
+static void draw_dock_network(bool up, GdiRect icon, GdiColor color)
+{
+    AppDrawGlyph(up ? GL_NETWORK : GL_NETWORK_OFF, icon.x, icon.y, icon.w, color);
+}
+
 static void draw_dock(void)
 {
     dock_layout();
     GdiRect d = L_dock;
-    GdiDropShadow(RECT(d.x, d.y + 4, d.w, d.h), 16, 14, 60);
-    glass(d, 16);
+    bool aurora = DesktopAurora();
+    DockPaintPanel(d, aurora);
 
     WND *active = WmActiveWindow();
     for (int i = 0; i < g_ndock; i++) {
         DockItem *it = &g_dock[i];
-        GdiRect r = it->r;
-        if (DesktopAurora() && i == g_dock_hover) {
-            r.x -= 2; r.y -= 7; r.w += 4; r.h += 4;
-            GdiDropShadow(r, 10, 8, 70);
-        }
-        bool lit = i == g_dock_hover || (it->kind == DK_START && g_start_open && !g_query_len) ||
-                   (it->kind == DK_SEARCH && g_start_open && g_query_len);
-        if (lit) GdiRoundAlpha(r, 8, GDI_WHITE, HOVER_ALPHA + 8);
+        DockItemVisual item = {
+            .rect = it->r, .kind = it->kind, .arg = it->arg,
+            .lifted = aurora && i == g_dock_hover,
+            .lit = i == g_dock_hover || (it->kind == DK_START && g_start_open && !g_query_len) ||
+                   (it->kind == DK_SEARCH && g_start_open && g_query_len),
+            .separator_after = i == g_ndock_fixed - 1 && g_ndock > g_ndock_fixed,
+        };
+        DockPaintItem(d, &item, ACCENT, draw_dock_asset, active);
 
-        int io = (r.w - DOCK_ICON) / 2, go = (r.w - DOCK_GLYPH) / 2;
-        WND *w = NULL;
-        switch (it->kind) {
-        case DK_START:  AppDrawGlyph(GL_NOVA, r.x + go, r.y + go, DOCK_GLYPH, ACCENT); break;
-        case DK_SEARCH: AppDrawGlyph(GL_SEARCH, r.x + go + 1, r.y + go + 1, DOCK_GLYPH - 2, SH_TEXT); break;
-        case DK_APP:
-            AppDrawIcon((AppId)it->arg, r.x + io, r.y + io, DOCK_ICON);
-            w = WmFindApp(it->arg);
-            break;
-        case DK_TASK:
-            w = WmWindowById(it->arg);
-            if (w) AppDrawWindowIcon(w, r.x + io, r.y + io, DOCK_ICON);
-            break;
-        }
-        /* Running indicator: a pill under the icon, wider when focused */
-        if (w) {
-            bool focused = (w == active);
-            int pw = focused ? 14 : 5;
-            GdiRoundRect(RECT(r.x + (r.w - pw) / 2, r.y + r.h + 1, pw, 3), 1,
-                         focused ? ACCENT : SH_TEXT2, GDI_TRANSPARENT);
-        }
         ActKind k = it->kind == DK_START ? ACT_START : it->kind == DK_SEARCH ? ACT_SEARCH :
                     it->kind == DK_APP ? ACT_APP : ACT_TASK;
         HOT_OV(RECT(it->r.x - DOCK_GAP / 2, d.y, it->r.w + DOCK_GAP, d.h), k, it->arg);
-        if (i == g_ndock_fixed - 1 && g_ndock > g_ndock_fixed)
-            GdiVLine(r.x + r.w + DOCK_GAP / 2 + 6, d.y + 14, d.y + d.h - 14, SH_LINE);
     }
 
     /* The tray: network status and the clock */
     GdiRect t = L_tray;
-    GdiDropShadow(RECT(t.x, t.y + 4, t.w, t.h), 16, 14, 60);
-    glass(t, 16);
+    DockPaintPanel(t, aurora);
     char net_tip[64];
     bool up = net_up(net_tip, sizeof(net_tip));
-    if (g_dock_hover == -3) GdiRoundAlpha(L_net, 8, GDI_WHITE, HOVER_ALPHA + 8);
-    AppDrawGlyph(up ? GL_NETWORK : GL_NETWORK_OFF, L_net.x + (L_net.w - 20) / 2, L_net.y + (L_net.h - 20) / 2,
-                 20, up ? SH_TEXT : SH_TEXT2);
+    DockPaintNetwork(L_net, up, g_dock_hover == -3, draw_dock_network);
     HOT_OV(L_net, ACT_NET, 0);
-    if (g_dock_hover == -2) GdiRoundAlpha(L_clock, 8, GDI_WHITE, HOVER_ALPHA + 8);
-    int right = L_clock.x + L_clock.w - 10;
-    GdiTextBold(right - GdiTextBoldW(g_clock_time), L_clock.y + 5, g_clock_time, SH_TEXT);
-    GdiTextT(right - GdiTextW(g_clock_date), L_clock.y + 23, g_clock_date, SH_TEXT2);
+    DockPaintClock(L_clock, g_clock_time, g_clock_date, g_dock_hover == -2);
     HOT_OV(L_clock, ACT_CLOCK, 0);
 
     /* Tooltip for the hovered item (not while its menu or Start is up) */

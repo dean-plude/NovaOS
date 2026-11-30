@@ -304,6 +304,7 @@ set(KERNEL_C_SOURCES
     wm/platform.c
     wm/scene.c
     wm/desktop.c
+    wm/dock_view.c
     wm/logon.c
     wm/consent.c
     wm/wallpaper.c

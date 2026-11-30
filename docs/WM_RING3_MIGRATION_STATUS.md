@@ -25,7 +25,7 @@ un volume case-sensitive.
 | M4 | In corso | M3. Risorse e painter della shell e delle app, servizi e schermi privilegiati delimitati |
 | M5 | Deleghe di geometria, focus e capture verificate | M2–M4. Geometria, focus, Z-order, routing, relazioni tra finestre e lifetime con una sola autorità |
 | M6 | Profili e prove in corso | M3–M5. Suite di compatibilità, GPU, sessioni, crash e stress confrontate con M0 |
-| M7 | Pendente | M6. Ring 3 predefinito, rimozione del WM legacy ordinario e verifica finale |
+| M7 | Ring 3 predefinito nelle nuove build sui display supportati | Restano il ritiro del renderer ordinario legacy, le UI native residue e il completamento dell’autorità e del percorso GPU |
 
 ## Inventario e ownership
 
@@ -620,3 +620,37 @@ worktree `LuceOS-wm-ring3-scene-test`.
   QMP disconnette durante quit e registra l'errore WAV senza
   perdere i risultati degli altri test
   (`m6-core-warm/`, `m6-input-{reference,candidate}/`).
+
+### Avvio predefinito e verifiche di rendering
+
+- Le nuove configurazioni CMake selezionano la scena Ring 3 sui
+  display supportati. La prima build macOS predefinita ha avviato
+  `nova-wm.exe` e mostrato il desktop, Sistema, Data/ora e lingua,
+  Informazioni e Stampanti. Il replay unico verifica commit e presenza
+  del rendering senza confronti pixel per pixel
+  (`m7-default-first-boot/`, `m7-default-first-smoke/`).
+  Le cache CMake conservano le scelte esplicite. I profili diagnostici
+  continuano a essere isolati.
+- Il collaudo del porting precedente di Benvenuto ha raggiunto ogni
+  pagina ordinaria, compresa l'immissione nella pagina Tastiera, usando
+  il compositor Ring 3. Setup iniziale e ripristino hanno il percorso
+  protetto (`m4-welcome-pages-replay/`).
+- Sul primario VirtIO 2D QEMU ha raggiunto lo stato ACPI S3. Al
+  risveglio la stessa sessione ha ottenuto un nuovo processo WM,
+  il binding 1 → 2 e un nuovo upload confermato. La finestra Win32
+  è tornata visibile (`m6-virtio-2d-suspend-final/`).
+- Il replay mirato appx sul candidato e sul riferimento ha verificato
+  installazione, avvio da Start e disinstallazione da Impostazioni
+  dopo lo spostamento dell'enumerazione prima della navigazione
+  (`m4-installed-apps-{reference,fixed}/`).
+- I broker Win32 risolvono l'identità dello slot e l'ID della
+  finestra senza conservare `GuiWin.wnd`. Il percorso comune di
+  `CTL_PRESENT` conserva la lettura della regione con il lock GUI.
+  Il peer può scegliere il successore di focus al nascondimento
+  che precede `DestroyWindow` x64 e WoW64. La distruzione di
+  risorse e la consegna dei messaggi restano native.
+- Sul profilo opt-in VirGL sono state compilate la riqualifica
+  bidirezionale del writer e la partenza dal primo upload software
+  verificato. Il replay precedente aveva verificato una transizione
+  direct → Ring 3 e Win+L. La partenza software-first e le
+  transizioni successive richiedono ancora lo smoke nel guest.

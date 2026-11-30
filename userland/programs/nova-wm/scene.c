@@ -33,6 +33,7 @@ __declspec(dllimport) long __stdcall NtNovaWmCtl(const NovaWmRequest *, unsigned
 #define ST_NO_MEMORY             ((long)0xC0000017u)
 
 #define WM_DOCK_ICON_PIXELS (4 * NOVA_WM_DOCK_ICON_SIDE * NOVA_WM_DOCK_ICON_SIDE)
+#define WM_DRIVE_PREVIEW_PIXELS (4 * NOVA_WM_EXPLORER_DRIVE_ICON_SIDE * NOVA_WM_EXPLORER_DRIVE_ICON_SIDE)
 #define WM_WORKSPACE_ICON_PIXELS (4 * 48 * 48)
 #define WM_HOME_ICON_PIXELS (4 * NOVA_WM_START_HOME_MAX_ICON * NOVA_WM_START_HOME_MAX_ICON)
 #define WM_START_ICON_PIXELS (4 * NOVA_WM_START_RESULT_ICON_SIDE * NOVA_WM_START_RESULT_ICON_SIDE)
@@ -50,6 +51,8 @@ static struct {
     _Alignas(NovaWmNotepadPaint) UINT32 pixels[NOVA_WM_SURFACE_COPY_MAX / sizeof(UINT32)];
     UINT8 terminal_packet[NOVA_WM_TERMINAL_MAX_BYTES];
     NovaWmExplorerPaint explorer;
+    NovaWmExplorerDrivePreview drive_preview;
+    UINT32 drive_pixels[WM_DRIVE_PREVIEW_PIXELS];
     NovaWmPhotosPaint photos;
     UINT32 explorer_pixels[NOVA_WM_EXPLORER_MAX_ARGB][NOVA_WM_EXPLORER_MAX_ICON_PIXELS];
     UINT8 explorer_slots[NOVA_WM_EXPLORER_MAX_ROWS];
@@ -61,7 +64,7 @@ static struct {
     UINT64 presented_generation, tray_generation, dock_generation, start_generation;
     UINT64 terminal_generation, switcher_generation, home_generation, explorer_generation, settings_generation;
     UINT64 context_menu_generation, photos_generation, portrait_generation;
-    UINT32 presented_count, terminal_bytes, cached_flags, photos_mode;
+    UINT32 presented_count, terminal_bytes, cached_flags, photos_mode, explorer_preview_mode;
     int calendar_year, calendar_month;
     bool disabled, portrait_present;
 } scene;
@@ -296,6 +299,25 @@ static const UINT32 *explorer_row_pixels(void *context, unsigned index)
     return scene.explorer_pixels[scene.explorer_slots[index]];
 }
 
+static long capture_drive_preview(const NovaWmSceneGrant *grant)
+{
+    NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_EXPLORER_DRIVE);
+    long status = NtNovaWmCtl(&r.header, sizeof(r), &scene.drive_preview, sizeof(scene.drive_preview));
+    if (status) return status;
+
+    size_t bytes = ExplorerDrivePreviewAssetBytes(&scene.drive_preview);
+    if (bytes > sizeof(scene.drive_pixels)) return ST_NOT_SUPPORTED;
+    r.header.operation = NOVA_WM_SCENE_EXPLORER_DRIVE_PIXELS;
+    for (size_t offset = 0; offset < bytes; offset += r.bytes) {
+        size_t left = bytes - offset;
+        r.offset = offset;
+        r.bytes = left > NOVA_WM_WALLPAPER_SLICE_MAX ? NOVA_WM_WALLPAPER_SLICE_MAX : left;
+        status = NtNovaWmCtl(&r.header, sizeof(r), (UINT8 *)scene.drive_pixels + offset, r.bytes);
+        if (status) return status;
+    }
+    return 0;
+}
+
 static long capture_explorer(const NovaWmSceneGrant *grant, UINT32 id)
 {
     NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_EXPLORER);
@@ -319,6 +341,7 @@ static long capture_explorer(const NovaWmSceneGrant *grant, UINT32 id)
         if (status) return status;
         scene.explorer_slots[i] = (UINT8)slot++;
     }
+    if (scene.explorer.flags & NOVA_WM_EXPLORER_PREVIEW_DRIVE) return capture_drive_preview(grant);
     return 0;
 }
 
@@ -471,7 +494,11 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
             }
         }
     } else if (explorer) {
-        stats->explorer = ExplorerPaintSnapshot(&scene.explorer, grant->scene, client, explorer_row_pixels, NULL);
+        bool drive = (scene.explorer.flags & NOVA_WM_EXPLORER_PREVIEW_DRIVE) != 0;
+        const UINT32 *pixels = drive && ExplorerDrivePreviewAssetBytes(&scene.drive_preview) ? scene.drive_pixels : NULL;
+        stats->explorer = ExplorerPaintSnapshotWithDrivePreview(&scene.explorer, grant->scene, client,
+                                                               explorer_row_pixels, NULL,
+                                                               drive ? &scene.drive_preview : NULL, pixels);
         if (!stats->explorer) status = ST_NOT_SUPPORTED;
     } else if (settings) {
         NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_SETTINGS_SYSTEM);
@@ -908,6 +935,14 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         fflush(stdout);
         scene.switcher_generation = grant.generation;
     }
+    UINT32 preview = stats.explorer ? scene.explorer.flags &
+                                     (NOVA_WM_EXPLORER_PREVIEW_DRIVE | NOVA_WM_EXPLORER_PREVIEW_EMPTY) : 0;
+    if (preview && (scene.explorer_preview_mode != preview || scene.explorer_generation != grant.generation)) {
+        printf("nova-wm: painted Explorer %s preview in Ring 3, scene %u\n",
+               preview & NOVA_WM_EXPLORER_PREVIEW_DRIVE ? "drive" : "empty", grant.scene);
+        fflush(stdout);
+    }
+    scene.explorer_preview_mode = preview;
     if (stats.explorer && scene.explorer_generation != grant.generation) {
         printf("nova-wm: painted Explorer in Ring 3, %u rows, scene %u\n",
                scene.explorer.row_count, grant.scene);

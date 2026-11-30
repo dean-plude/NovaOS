@@ -19,6 +19,7 @@
 #include "../apps/notepad_snapshot.h"
 #include "../apps/terminal_snapshot.h"
 #include "../apps/explorer_snapshot.h"
+#include "../apps/explorer_view.h"
 #include "../apps/settings_snapshot.h"
 #include "../apps/photos_snapshot.h"
 #include "../hal/display.h"
@@ -42,6 +43,7 @@
 #define ST_NOT_SUPPORTED          0xC00000BBu
 #define ST_RETRY                  0xC000022Du
 
+#define WM_DRIVE_PREVIEW_PIXELS (4 * NOVA_WM_EXPLORER_DRIVE_ICON_SIDE * NOVA_WM_EXPLORER_DRIVE_ICON_SIDE)
 #define WM_WORKSPACE_ICON_PIXELS (4 * 48 * 48)
 #define WM_HOME_ICON_PIXELS (4 * NOVA_WM_START_HOME_MAX_ICON * NOVA_WM_START_HOME_MAX_ICON)
 
@@ -135,6 +137,10 @@ static struct {
     bool copied[NOVA_WM_EXPLORER_MAX_ROWS];
     UINT32 pixels[NOVA_WM_EXPLORER_MAX_ARGB][NOVA_WM_EXPLORER_MAX_ICON_PIXELS];
     UINT32 scratch[NOVA_WM_EXPLORER_MAX_ICON_PIXELS];
+    NovaWmExplorerDrivePreview preview;
+    UINT32 preview_pixels[WM_DRIVE_PREVIEW_PIXELS], preview_scratch[WM_DRIVE_PREVIEW_PIXELS];
+    UINT32 preview_copied;
+    bool preview_sent;
 } g_scene_explorer;
 static struct {
     NovaWmSettingsSystemPaint paint, live;
@@ -1239,6 +1245,32 @@ static bool scene_overlays_match(const NovaWmSceneGrant *grant, UINT32 flags)
     return scene_tray_matches(grant, flags);
 }
 
+static bool capture_drive_preview(const NovaWmSceneGrant *grant, const WND *w)
+{
+    g_scene_explorer.preview_copied = 0;
+    g_scene_explorer.preview_sent = false;
+    if (!(g_scene_explorer.paint.flags & NOVA_WM_EXPLORER_PREVIEW_DRIVE)) return true;
+    if (!ExplorerDescribeDrivePreview(w, grant->scene, grant->mode.scale, &g_scene_explorer.preview))
+        return false;
+    size_t bytes = ExplorerDrivePreviewAssetBytes(&g_scene_explorer.preview);
+    return !bytes || (bytes <= sizeof(g_scene_explorer.preview_pixels) &&
+                     ExplorerCopyDrivePreviewIcon(w, &g_scene_explorer.preview, g_scene_explorer.preview_pixels, bytes));
+}
+
+static bool drive_preview_matches(const NovaWmSceneGrant *grant, const WND *w)
+{
+    if (!(g_scene_explorer.paint.flags & NOVA_WM_EXPLORER_PREVIEW_DRIVE)) return true;
+    NovaWmExplorerDrivePreview live;
+    size_t bytes = ExplorerDrivePreviewAssetBytes(&g_scene_explorer.preview);
+    if (!g_scene_explorer.preview_sent || g_scene_explorer.preview_copied != bytes ||
+        !ExplorerDescribeDrivePreview(w, grant->scene, grant->mode.scale, &live) ||
+        memcmp(&g_scene_explorer.preview, &live, sizeof(live)))
+        return false;
+    return !bytes ||
+           (ExplorerCopyDrivePreviewIcon(w, &g_scene_explorer.preview, g_scene_explorer.preview_scratch, bytes) &&
+            !memcmp(g_scene_explorer.preview_pixels, g_scene_explorer.preview_scratch, bytes));
+}
+
 static UINT64 scene_read_explorer(const NovaWmSceneGrant *grant, UINT32 id, UINT64 reply)
 {
     const WND *w = WmWindowById((int)id);
@@ -1250,7 +1282,8 @@ static UINT64 scene_read_explorer(const NovaWmSceneGrant *grant, UINT32 id, UINT
     UINT32 scale = grant->mode.scale;
     FsLock();
     bkl_acquire();
-    bool valid = ExplorerDescribePaint(w, grant->scene, scale, &g_scene_explorer.paint);
+    bool valid = ExplorerDescribePaint(w, grant->scene, scale, &g_scene_explorer.paint) &&
+                 capture_drive_preview(grant, w);
     for (unsigned i = 0; valid && i < g_scene_explorer.paint.row_count; ++i) {
         if (g_scene_explorer.paint.rows[i].icon.kind != NOVA_WM_ICON_ARGB) continue;
         valid = slot < NOVA_WM_EXPLORER_MAX_ARGB &&
@@ -1285,6 +1318,31 @@ static UINT64 scene_read_explorer_icon(const NovaWmSceneGrant *grant, const Nova
         g_scene_explorer.copied[i] = true;
         --g_scene_explorer.remaining;
     }
+    return 0;
+}
+
+static UINT64 scene_read_explorer_drive(const NovaWmSceneGrant *grant, const NovaWmSceneReadRequest *r, UINT64 reply)
+{
+    if (!same_scene(grant, g_scene_explorer.generation, g_scene_explorer.background, g_scene_explorer.scene) ||
+        !(g_scene_explorer.paint.flags & NOVA_WM_EXPLORER_PREVIEW_DRIVE))
+        return ST_RETRY;
+
+    if (r->header.operation == NOVA_WM_SCENE_EXPLORER_DRIVE) {
+        if (!NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, &g_scene_explorer.preview, sizeof(g_scene_explorer.preview))))
+            return UM_STATUS_ACCESS_VIOLATION;
+        g_scene_explorer.preview_sent = true;
+        g_scene_explorer.preview_copied = 0;
+        return 0;
+    }
+
+    size_t bytes = ExplorerDrivePreviewAssetBytes(&g_scene_explorer.preview);
+    if (!g_scene_explorer.preview_sent || r->offset != g_scene_explorer.preview_copied ||
+        r->offset >= bytes || r->bytes > bytes - r->offset)
+        return ST_RETRY;
+    const UINT8 *pixels = (const UINT8 *)g_scene_explorer.preview_pixels + r->offset;
+    if (!NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, pixels, r->bytes)))
+        return UM_STATUS_ACCESS_VIOLATION;
+    g_scene_explorer.preview_copied += r->bytes;
     return 0;
 }
 
@@ -1420,7 +1478,8 @@ static bool scene_explorer_matches(const NovaWmSceneGrant *grant, const WND *w)
     if (g_scene_explorer.remaining || g_scene_explorer.window != (UINT32)w->id ||
         !same_scene(grant, g_scene_explorer.generation, g_scene_explorer.background, g_scene_explorer.scene) ||
         !ExplorerDescribePaint(w, grant->scene, scale, &g_scene_explorer.live) ||
-        !ExplorerPaintMatches(&g_scene_explorer.paint, &g_scene_explorer.live))
+        !ExplorerPaintMatches(&g_scene_explorer.paint, &g_scene_explorer.live) ||
+        !drive_preview_matches(grant, w))
         return false;
 
     size_t bytes = explorer_icon_bytes(scale);
@@ -1598,7 +1657,7 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
     NovaWmRequest q = request.header;
     if (q.version != NOVA_WM_PROTOCOL_VERSION) return ST_REVISION_MISMATCH;
     if (q.size != size || q.reserved ||
-        q.operation < NOVA_WM_REGISTER || q.operation > NOVA_WM_SCENE_START_AVATAR ||
+        q.operation < NOVA_WM_REGISTER || q.operation > NOVA_WM_SCENE_EXPLORER_DRIVE_PIXELS ||
         (q.operation > NOVA_WM_SCENE_TERMINAL && q.operation < NOVA_WM_SCENE_SWITCHER))
         return ST_INVALID_PARAMETER;
     size_t expected_size = sizeof(q);
@@ -1619,7 +1678,8 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         q.operation == NOVA_WM_SCENE_WORKSPACE || q.operation == NOVA_WM_SCENE_WORKSPACE_ICON ||
         q.operation == NOVA_WM_SCENE_CONTEXT_MENU ||
         q.operation == NOVA_WM_SCENE_PHOTOS || q.operation == NOVA_WM_SCENE_PHOTOS_PIXELS ||
-        q.operation == NOVA_WM_SCENE_START_AVATAR)
+        q.operation == NOVA_WM_SCENE_START_AVATAR ||
+        q.operation == NOVA_WM_SCENE_EXPLORER_DRIVE || q.operation == NOVA_WM_SCENE_EXPLORER_DRIVE_PIXELS)
         expected_size = sizeof(request.read);
     if (q.operation == NOVA_WM_MODAL_APPLY)
         expected_size = sizeof(request.modal);
@@ -1742,6 +1802,17 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         case NOVA_WM_SCENE_PHOTOS_PIXELS:
             if ((request.read.offset >> 32) >= NOVA_WM_PHOTOS_MAX_TILES || !request.read.bytes ||
                 request.read.bytes > NOVA_WM_PHOTOS_SLICE_MAX ||
+                (request.read.offset | request.read.bytes) % sizeof(UINT32))
+                return ST_INVALID_PARAMETER;
+            expected_reply = request.read.bytes;
+            break;
+        case NOVA_WM_SCENE_EXPLORER_DRIVE:
+            if (request.read.bytes || request.read.offset) return ST_INVALID_PARAMETER;
+            expected_reply = sizeof(NovaWmExplorerDrivePreview);
+            break;
+        case NOVA_WM_SCENE_EXPLORER_DRIVE_PIXELS:
+            if (!request.read.bytes || request.read.bytes > NOVA_WM_WALLPAPER_SLICE_MAX ||
+                request.read.offset > sizeof(UINT32) * WM_DRIVE_PREVIEW_PIXELS - request.read.bytes ||
                 (request.read.offset | request.read.bytes) % sizeof(UINT32))
                 return ST_INVALID_PARAMETER;
             expected_reply = request.read.bytes;
@@ -1922,6 +1993,8 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
                     status = scene_read_photos(&grant, (UINT32)request.read.offset, reply);
                 else if (q.operation == NOVA_WM_SCENE_PHOTOS_PIXELS)
                     status = scene_read_photos_pixels(&grant, &request.read, reply);
+                else if (q.operation == NOVA_WM_SCENE_EXPLORER_DRIVE || q.operation == NOVA_WM_SCENE_EXPLORER_DRIVE_PIXELS)
+                    status = scene_read_explorer_drive(&grant, &request.read, reply);
                 else if (q.operation == NOVA_WM_SCENE_EXPLORER)
                     status = scene_read_explorer(&grant, (UINT32)request.read.offset, reply);
                 else if (q.operation == NOVA_WM_SCENE_EXPLORER_ICON)

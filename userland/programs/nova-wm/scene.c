@@ -81,7 +81,7 @@ static struct {
     UINT32 settings_background_theme, settings_background_picture;
     UINT32 store_category, store_rows, display_heads, display_selected;
     INT32 store_position;
-    UINT32 welcome_page, welcome_name_bytes;
+    UINT32 welcome_page, welcome_name_bytes, explorer_count;
     bool welcome_enabled;
     UINT32 presented_count, terminal_bytes, photos_mode, explorer_preview_mode, settings_operation;
     int calendar_year, calendar_month;
@@ -351,9 +351,10 @@ static const UINT32 *explorer_row_pixels(void *context, unsigned index)
     return scene.explorer_pixels[scene.explorer_slots[index]];
 }
 
-static long capture_drive_preview(const NovaWmSceneGrant *grant)
+static long capture_drive_preview(const NovaWmSceneGrant *grant, UINT32 id)
 {
     NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_EXPLORER_DRIVE);
+    r.offset = NovaWmExplorerAssetOffset(id, 0);
     long status = NtNovaWmCtl(&r.header, sizeof(r), &scene.drive_preview, sizeof(scene.drive_preview));
     if (status) return status;
 
@@ -362,8 +363,8 @@ static long capture_drive_preview(const NovaWmSceneGrant *grant)
     r.header.operation = NOVA_WM_SCENE_EXPLORER_DRIVE_PIXELS;
     for (size_t offset = 0; offset < bytes; offset += r.bytes) {
         size_t left = bytes - offset;
-        r.offset = offset;
-        r.bytes = left > NOVA_WM_WALLPAPER_SLICE_MAX ? NOVA_WM_WALLPAPER_SLICE_MAX : left;
+        r.offset = NovaWmExplorerAssetOffset(id, (UINT32)offset);
+        r.bytes = left > NOVA_WM_EXPLORER_DRIVE_ICON_SLICE_MAX ? NOVA_WM_EXPLORER_DRIVE_ICON_SLICE_MAX : left;
         status = NtNovaWmCtl(&r.header, sizeof(r), (UINT8 *)scene.drive_pixels + offset, r.bytes);
         if (status) return status;
     }
@@ -388,22 +389,23 @@ static long capture_explorer(const NovaWmSceneGrant *grant, UINT32 id)
     for (unsigned i = 0; i < scene.explorer.row_count; ++i) {
         if (scene.explorer.rows[i].icon.kind != NOVA_WM_ICON_ARGB) continue;
         if (slot == NOVA_WM_EXPLORER_MAX_ARGB) return ST_NOT_SUPPORTED;
-        r.offset = i;
+        r.offset = NovaWmExplorerAssetOffset(id, i);
         status = NtNovaWmCtl(&r.header, sizeof(r), scene.explorer_pixels[slot], r.bytes);
         if (status) return status;
         scene.explorer_slots[i] = (UINT8)slot++;
     }
-    if (scene.explorer.flags & NOVA_WM_EXPLORER_PREVIEW_DRIVE) return capture_drive_preview(grant);
+    if (scene.explorer.flags & NOVA_WM_EXPLORER_PREVIEW_DRIVE) return capture_drive_preview(grant, id);
     return 0;
 }
 
-static long paint_explorer(const NovaWmSceneGrant *grant, GdiRect client, bool visible)
+static long paint_explorer(const NovaWmSceneGrant *grant, UINT32 id, GdiRect client, bool visible)
 {
     bool drive = (scene.explorer.flags & NOVA_WM_EXPLORER_PREVIEW_DRIVE) != 0;
     bool item = (scene.explorer.flags & NOVA_WM_EXPLORER_PREVIEW_ITEM) != 0;
     UINT8 *item_pixels = NULL;
     if (item) {
         NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_EXPLORER_ITEM);
+        r.offset = NovaWmExplorerAssetOffset(id, 0);
         long status = NtNovaWmCtl(&r.header, sizeof(r), &scene.item_preview, sizeof(scene.item_preview));
         if (status) return status;
         if (scene.item_preview.generation != grant->scene || scene.item_preview.scale != grant->mode.scale)
@@ -417,7 +419,7 @@ static long paint_explorer(const NovaWmSceneGrant *grant, GdiRect client, bool v
         r.header.operation = NOVA_WM_SCENE_EXPLORER_ITEM_PIXELS;
         for (size_t offset = 0; offset < bytes; offset += r.bytes) {
             size_t left = bytes - offset;
-            r.offset = offset;
+            r.offset = NovaWmExplorerAssetOffset(id, (UINT32)offset);
             r.bytes = left > NOVA_WM_EXPLORER_ITEM_SLICE_MAX ? NOVA_WM_EXPLORER_ITEM_SLICE_MAX : left;
             status = NtNovaWmCtl(&r.header, sizeof(r), item_pixels + offset, r.bytes);
             if (status) {
@@ -634,7 +636,8 @@ typedef struct {
     unsigned notepad_count, notepad_bytes;
     unsigned terminal_count, terminal_bytes;
     unsigned settings_operation, display_heads, display_selected, welcome_page, welcome_name_bytes;
-    bool explorer, photos, welcome, welcome_enabled, store;
+    unsigned explorer_count, explorer_rows, explorer_preview, explorer_item;
+    bool photos, welcome, welcome_enabled, store;
 } NativePaintStats;
 
 static void draw_store_icon(void *context, int x, int y, int size)
@@ -756,7 +759,7 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
         if (status) return status;
     }
     if (!GdiInClip(RECT(f.x - 24, f.y - 24, f.w + 48, f.h + 48))) {
-        if (explorer) return paint_explorer(grant, client, false);
+        if (explorer) return paint_explorer(grant, snapshot->native.window, client, false);
         return photos ? paint_photos(grant, snapshot->native.window, client, false) : 0;
     }
     WmFrame frame = {
@@ -858,8 +861,14 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
             }
         }
     } else if (explorer) {
-        status = paint_explorer(grant, client, true);
-        stats->explorer = !status;
+        status = paint_explorer(grant, snapshot->native.window, client, true);
+        if (!status) {
+            ++stats->explorer_count;
+            stats->explorer_rows = scene.explorer.row_count;
+            stats->explorer_preview = scene.explorer.flags & (NOVA_WM_EXPLORER_PREVIEW_DRIVE |
+                                      NOVA_WM_EXPLORER_PREVIEW_EMPTY | NOVA_WM_EXPLORER_PREVIEW_ITEM);
+            stats->explorer_item = scene.item_preview.kind;
+        }
     } else if (settings) {
         status = paint_settings(grant, snapshot, client, stats);
         if (!status) stats->settings_operation = snapshot->native.paint_operation;
@@ -1344,14 +1353,13 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         fflush(stdout);
         scene.switcher_generation = grant.generation;
     }
-    UINT32 explorer_preview = stats.explorer ? scene.explorer.flags & (NOVA_WM_EXPLORER_PREVIEW_DRIVE |
-                                     NOVA_WM_EXPLORER_PREVIEW_EMPTY | NOVA_WM_EXPLORER_PREVIEW_ITEM) : 0;
-    if (explorer_preview & NOVA_WM_EXPLORER_PREVIEW_ITEM) explorer_preview |= scene.item_preview.kind << 16;
+    UINT32 explorer_preview = stats.explorer_preview;
+    if (explorer_preview & NOVA_WM_EXPLORER_PREVIEW_ITEM) explorer_preview |= stats.explorer_item << 16;
     if (explorer_preview && (scene.explorer_preview_mode != explorer_preview || scene.explorer_generation != grant.generation)) {
         const char *kind = "empty";
         if (explorer_preview & NOVA_WM_EXPLORER_PREVIEW_DRIVE) kind = "drive";
         if (explorer_preview & NOVA_WM_EXPLORER_PREVIEW_ITEM) {
-            switch (scene.item_preview.kind) {
+            switch (stats.explorer_item) {
             case NOVA_WM_EXPLORER_ITEM_PNG: kind = "photo"; break;
             case NOVA_WM_EXPLORER_ITEM_FILE: kind = "file"; break;
             case NOVA_WM_EXPLORER_ITEM_ICON: kind = "icon"; break;
@@ -1362,11 +1370,19 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         fflush(stdout);
     }
     scene.explorer_preview_mode = explorer_preview;
-    if (stats.explorer && scene.explorer_generation != grant.generation) {
+    if (stats.explorer_count && scene.explorer_generation != grant.generation) {
         printf("nova-wm: painted Explorer in Ring 3, %u rows, scene %u\n",
-               scene.explorer.row_count, grant.scene);
+               stats.explorer_rows, grant.scene);
         fflush(stdout);
         scene.explorer_generation = grant.generation;
+    }
+    if (!partial && scene.explorer_count != stats.explorer_count) {
+        scene.explorer_count = stats.explorer_count;
+        if (stats.explorer_count > 1) {
+            printf("nova-wm: painted %u Explorer windows in Ring 3, scene %u\n",
+                   stats.explorer_count, grant.scene);
+            fflush(stdout);
+        }
     }
     bool settings_changed = scene.settings_generation != grant.generation ||
                             scene.settings_operation != stats.settings_operation;

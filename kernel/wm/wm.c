@@ -2418,7 +2418,7 @@ _Static_assert(NOVA_WM_SCENE_ICON_SIDE == WM_TITLE_ICON_SIDE, "scene icon size")
 bool WmCanExportSceneFrames(UINT32 session)
 {
     if (!session || session != g_session) return false;
-    unsigned explorers = 0, settings = 0, photos = 0;
+    unsigned settings = 0, photos = 0;
     for (int i = 0; i < WM_MAX_WINDOWS; i++) {
         const WND *w = &g_windows[i];
         if (!shown(w)) continue;
@@ -2429,11 +2429,7 @@ bool WmCanExportSceneFrames(UINT32 session)
         if (w->session == session &&
             (CalendarIsWindow(w) || NotepadIsWindow(w) || TerminalIsWindow(w) ||
              WelcomeIsWindow(w) || StoreIsWindow(w) || PlaceholderIsWindow(w) ||
-             NetworkPromptIsWindow(w))) continue;
-        if (w->session == session && ExplorerIsWindow(w)) {
-            if (++explorers > 1) return false;
-            continue;
-        }
+             NetworkPromptIsWindow(w) || ExplorerIsWindow(w))) continue;
         if (w->session == session && SettingsIsWindow(w)) {
             if (++settings > 1 || !SettingsScenePaintOperation(w)) return false;
             continue;

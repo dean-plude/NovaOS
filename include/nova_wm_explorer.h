@@ -22,6 +22,12 @@
     (4u * 4u * NOVA_WM_EXPLORER_ITEM_IMAGE_WIDTH * NOVA_WM_EXPLORER_ITEM_IMAGE_HEIGHT)
 #define NOVA_WM_EXPLORER_ITEM_SLICE_MAX (64u * 1024u)
 
+/* Explorer asset requests carry the native window and the row or byte offset. */
+static inline uint64_t NovaWmExplorerAssetOffset(uint32_t window, uint32_t offset)
+{
+    return ((uint64_t)window << 32) | offset;
+}
+
 enum {
     NOVA_WM_EXPLORER_AURORA    = 1u << 0,
     NOVA_WM_EXPLORER_ACTIVE    = 1u << 1,

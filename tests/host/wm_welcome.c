@@ -39,10 +39,58 @@ static void native_icon(void *context, int x, int y, int size)
     AppPaintIcon(&icon, pixels, x, y, size);
 }
 
-static const char *test_timezone_row(void *context, unsigned index)
+static const char *test_timezone_row(const void *context, unsigned index)
 {
     const NovaWmWelcomeTimezone *tz = context;
     return tz->rows[index];
+}
+
+static const char *test_keyboard_row(const void *context, unsigned index)
+{
+    const NovaWmWelcomeKeyboard *kbd = context;
+    return kbd->rows[index];
+}
+
+static void assert_stock_pixels(unsigned page, int scale, bool partial, const UINT32 *pixels, size_t count)
+{
+    if (page < NOVA_WM_WELCOME_KEYBOARD) return;
+    /* Stock raster from ff9536cd. Dimensions are icon kind, scale and clip. */
+    static const uint64_t expected[3][2][2][2] = {
+        [NOVA_WM_WELCOME_KEYBOARD - NOVA_WM_WELCOME_KEYBOARD] = {
+            {
+                { UINT64_C(0x875c44406cf1ba9e), UINT64_C(0xe2c8b476755bc0e2) },
+                { UINT64_C(0x364d91fb3e57b4f4), UINT64_C(0xd008d48de202e7d3) },
+            },
+            {
+                { UINT64_C(0xe0c6e5a868ef15bf), UINT64_C(0x40c2eccc1a510aa7) },
+                { UINT64_C(0x386a496e7da7028b), UINT64_C(0xe85e9e69c568b908) },
+            },
+        },
+        [NOVA_WM_WELCOME_DISPLAY - NOVA_WM_WELCOME_KEYBOARD] = {
+            {
+                { UINT64_C(0xd759f56b1c0239fd), UINT64_C(0x9b4646041ec20f4d) },
+                { UINT64_C(0x73629811b5b003f9), UINT64_C(0x4649b5b0db40678e) },
+            },
+            {
+                { UINT64_C(0x2a6fceadd881ff34), UINT64_C(0x118240fabe207bbc) },
+                { UINT64_C(0x7662b1799ac03b92), UINT64_C(0x51b8767629812c21) },
+            },
+        },
+        [NOVA_WM_WELCOME_FINISH - NOVA_WM_WELCOME_KEYBOARD] = {
+            {
+                { UINT64_C(0x53a6ec6c0f10db50), UINT64_C(0xaa267a8080472b36) },
+                { UINT64_C(0x9e42643a77c64978), UINT64_C(0x8e87ece12ee0e07a) },
+            },
+            {
+                { UINT64_C(0x10390e2dd09be9b5), UINT64_C(0x72b42c104e755693) },
+                { UINT64_C(0xf13d0fc4a1da1dab), UINT64_C(0xb2145de702a128a1) },
+            },
+        },
+    };
+    uint64_t hash = UINT64_C(14695981039346656037);
+    for (size_t i = 0; i < count; ++i)
+        hash = (hash ^ pixels[i]) * UINT64_C(1099511628211);
+    assert(hash == expected[page - NOVA_WM_WELCOME_KEYBOARD][argb][scale - 1][partial]);
 }
 
 static void compare_page(unsigned page, const char *name, int scale, bool partial)
@@ -56,16 +104,55 @@ static void compare_page(unsigned page, const char *name, int scale, bool partia
         .count = 2, .selected = 1, .headline = "It is 10:00 there now. Type a city to find its zone.",
         .find = "Rome", .rows = { "(UTC+01:00) Berlin, Rome, Amsterdam", "(UTC+02:00) Athens" },
     };
-    if (timezone)
+    NovaWmWelcomeKeyboard kbd = {
+        .count = 3, .selected = partial ? 0 : 2, .test_count = partial ? 0 : NOVA_WM_WELCOME_KBD_TEST,
+        .rows = { "English (United States)", "French (Switzerland)", "German" },
+    };
+    for (unsigned i = 0; i < NOVA_WM_WELCOME_KBD_TEST; i++)
+        kbd.test[i] = (NovaWmWelcomeGlyph){ .base = 'W' };
+    const NovaWmWelcomeGlyph accented[] = {
+        { 'A', 0xB4 }, { 'a', 0x60 }, { 'o', 0x5E }, { 'c', 0x2C7 }, { 'u', 0xA8 },
+        { 'n', 0x7E }, { 'c', 0xB8 }, { 'a', 0x2DB }, { 'A', 0x2DA }, { 'z', 0x2D9 },
+        { 0 }, { 'i', 0 }, { ' ', 0 }, { 0 }
+    };
+    if (kbd.test_count)
+        memcpy(kbd.test + kbd.test_count - sizeof(accented) / sizeof(accented[0]), accented, sizeof(accented));
+    NovaWmWelcomeDisplay display = {
+        .count = partial ? 0 : 5, .selected = partial ? 0 : 3,
+        .headline = "The display shows 1024 x 768 now. Pick another to try it; it is kept from then on.",
+        .modes = { "800 x 600", "", "1024 x 768", "1280 x 720", "1920 x 1080" },
+    };
+    NovaWmWelcomeFinish finish = { .headline = "You're all set, ABCDEFGHIJKLMNOPQRST" };
+    size_t extra = 0;
+    switch (page) {
+    case NOVA_WM_WELCOME_TIMEZONE:
+        extra = sizeof(tz);
         assert(WelcomeMakeTimezoneSnapshot(client, partial, &tz, generation, (unsigned)scale, export_icon,
                                            packet, sizeof(packet), &bytes));
-    else
+        break;
+    case NOVA_WM_WELCOME_KEYBOARD:
+        extra = sizeof(kbd);
+        assert(WelcomeMakePageSnapshot(client, page, partial, &kbd, generation, (unsigned)scale, export_icon,
+                                       packet, sizeof(packet), &bytes));
+        break;
+    case NOVA_WM_WELCOME_DISPLAY:
+        extra = sizeof(display);
+        assert(WelcomeMakePageSnapshot(client, page, false, &display, generation, (unsigned)scale, export_icon,
+                                       packet, sizeof(packet), &bytes));
+        break;
+    case NOVA_WM_WELCOME_FINISH:
+        extra = sizeof(finish);
+        assert(WelcomeMakePageSnapshot(client, page, false, &finish, generation, (unsigned)scale, export_icon,
+                                       packet, sizeof(packet), &bytes));
+        break;
+    default:
         assert(WelcomeMakePaintSnapshot(client, page, name, length, generation, (unsigned)scale, export_icon,
                                         packet, sizeof(packet), &bytes));
+    }
     NovaWmWelcomePaint wire;
     memcpy(&wire, packet, sizeof(wire));
     unsigned side = NOVA_WM_WELCOME_ICON_SIDE * (unsigned)scale;
-    assert(bytes == sizeof(wire) + (argb ? side * side * sizeof(uint32_t) : 0) + (timezone ? sizeof(tz) : 0));
+    assert(bytes == sizeof(wire) + (argb ? side * side * sizeof(uint32_t) : 0) + extra);
     assert(bytes == WelcomePaintPacketBytes(&wire));
     assert(wire.name_bytes == (page == NOVA_WM_WELCOME_NAME ? length : 0));
 
@@ -85,6 +172,16 @@ static void compare_page(unsigned page, const char *name, int scale, bool partia
     if (timezone) {
         WelcomePaintSidebar(client, page, partial, native_icon, NULL);
         WelcomePaintTimezone(client, partial, tz.headline, tz.find, tz.count, tz.selected, test_timezone_row, &tz);
+    } else if (page == NOVA_WM_WELCOME_KEYBOARD) {
+        WelcomePaintSidebar(client, page, partial, native_icon, NULL);
+        WelcomePaintKeyboard(client, partial, kbd.count, kbd.selected, test_keyboard_row, &kbd,
+                             kbd.test, kbd.test_count);
+    } else if (page == NOVA_WM_WELCOME_DISPLAY) {
+        WelcomePaintSidebar(client, page, false, native_icon, NULL);
+        WelcomePaintDisplay(client, &display);
+    } else if (page == NOVA_WM_WELCOME_FINISH) {
+        WelcomePaintSidebar(client, page, false, native_icon, NULL);
+        WelcomePaintFinish(client, &finish);
     } else {
         WelcomePaintEarly(client, page, false, name, length, native_icon, NULL);
     }
@@ -95,6 +192,7 @@ static void compare_page(unsigned page, const char *name, int scale, bool partia
     GdiFillRect(client, UI_BG);
     assert(WelcomePaintSnapshot(packet, bytes, generation, client));
     assert(memcmp(native, peer, size) == 0);
+    assert_stock_pixels(page, scale, partial, peer, count);
 
     assert(!WelcomePaintSnapshot(packet, bytes - 1, generation, client));
     assert(!WelcomePaintSnapshot(packet, bytes, generation + 1, client));
@@ -109,8 +207,40 @@ static void compare_page(unsigned page, const char *name, int scale, bool partia
         tz.selected = 1;
         memcpy(data, &tz, sizeof(tz));
     }
+    unsigned char *data = packet + bytes - extra;
+    if (page == NOVA_WM_WELCOME_KEYBOARD) {
+        kbd.test_count = NOVA_WM_WELCOME_KBD_TEST + 1;
+        memcpy(data, &kbd, sizeof(kbd));
+        assert(!WelcomePaintSnapshot(packet, bytes, generation, client));
+        kbd.test_count = 1;
+        kbd.test[0] = (NovaWmWelcomeGlyph){ .base = 0xE9 };
+        memcpy(data, &kbd, sizeof(kbd));
+        assert(!WelcomePaintSnapshot(packet, bytes, generation, client));
+        kbd.test[0] = (NovaWmWelcomeGlyph){ .accent = 0xB4 };
+        memcpy(data, &kbd, sizeof(kbd));
+        assert(!WelcomePaintSnapshot(packet, bytes, generation, client));
+        kbd.test_count = 0;
+        kbd.count = NOVA_WM_WELCOME_KBD_ROWS;
+        memcpy(data, &kbd, sizeof(kbd));
+        assert(!WelcomePaintSnapshot(packet, bytes, generation, client));
+    }
+    if (page == NOVA_WM_WELCOME_DISPLAY) {
+        display.count = NOVA_WM_WELCOME_MODE_COUNT + 1;
+        memcpy(data, &display, sizeof(display));
+        assert(!WelcomePaintSnapshot(packet, bytes, generation, client));
+        display.count = 1;
+        display.selected = 1;
+        memset(display.modes[0], 'X', sizeof(display.modes[0]));
+        memcpy(data, &display, sizeof(display));
+        assert(!WelcomePaintSnapshot(packet, bytes, generation, client));
+    }
+    if (page == NOVA_WM_WELCOME_FINISH) {
+        finish.headline[sizeof(finish.headline) - 1] = 'X';
+        memcpy(data, &finish, sizeof(finish));
+        assert(!WelcomePaintSnapshot(packet, bytes, generation, client));
+    }
     const NovaWmWelcomePaint valid = wire;
-    wire.page = 6;
+    wire.page = NOVA_WM_WELCOME_FINISH + 1;
     memcpy(packet, &wire, sizeof(wire));
     assert(!WelcomePaintSnapshot(packet, bytes, generation, client));
     wire = valid;
@@ -135,11 +265,12 @@ static void compare_page(unsigned page, const char *name, int scale, bool partia
 int main(void)
 {
     for (unsigned page = 0; page < 6; page++) {
-        assert(WelcomeSnapshotEligible(page, false, false, false) == (page <= NOVA_WM_WELCOME_TIMEZONE));
+        assert(WelcomeSnapshotEligible(page, false, false, false));
         assert(!WelcomeSnapshotEligible(page, true, false, false));
         assert(WelcomeSnapshotEligible(page, false, true, false) == (page == NOVA_WM_WELCOME_TIMEZONE));
-        assert(!WelcomeSnapshotEligible(page, false, false, true));
+        assert(WelcomeSnapshotEligible(page, false, false, true) == (page == NOVA_WM_WELCOME_KEYBOARD));
     }
+    assert(!WelcomeSnapshotEligible(NOVA_WM_WELCOME_FINISH + 1, false, false, false));
     char trimmed[NOVA_WM_WELCOME_NAME_MAX + 1];
     assert(!WelcomeNameValid("", 0, NULL));
     assert(!WelcomeNameValid("   ", 3, NULL));
@@ -151,11 +282,17 @@ int main(void)
     memset(packet, 0x77, sizeof(packet));
     assert(!WelcomeMakePaintSnapshot(c, NOVA_WM_WELCOME_NAME, "one", 2, generation, 2,
                                      export_icon, packet, sizeof(packet), &written));
-    assert(!WelcomeMakePaintSnapshot(c, 3, "", 0, generation, 2, export_icon, packet,
+    assert(!WelcomeMakePaintSnapshot(c, NOVA_WM_WELCOME_KEYBOARD, "", 0, generation, 2, export_icon, packet,
                                      sizeof(packet), &written));
     assert(!WelcomeMakePaintSnapshot(c, NOVA_WM_WELCOME_INTRO, "", 0, generation, 2,
                                      export_icon, packet, sizeof(NovaWmWelcomePaint) +
                                      NOVA_WM_WELCOME_ICON_MAX_PIXELS * sizeof(uint32_t) - 1, &written));
+    NovaWmWelcomeDisplay display = {0};
+    assert(!WelcomeMakePageSnapshot(c, NOVA_WM_WELCOME_DISPLAY, true, &display, generation, 2,
+                                    export_icon, packet, sizeof(packet), &written));
+    assert(!WelcomeMakePageSnapshot(c, NOVA_WM_WELCOME_DISPLAY, false, &display, generation, 2,
+                                    export_icon, packet, sizeof(NovaWmWelcomePaint) + sizeof(display) +
+                                    NOVA_WM_WELCOME_ICON_MAX_PIXELS * sizeof(uint32_t) - 1, &written));
     assert(written == 91 && packet[0] == 0x77 && packet[sizeof(packet) - 1] == 0x77);
 
     const char *const names[] = { "", "   ", "Nova User  ", "No. ", "ABCDEFGHIJKLMNOPQRST" };
@@ -165,6 +302,12 @@ int main(void)
             compare_page(NOVA_WM_WELCOME_INTRO, "Private Name", scale, false);
             compare_page(NOVA_WM_WELCOME_TIMEZONE, "", scale, false);
             compare_page(NOVA_WM_WELCOME_TIMEZONE, "", scale, true);
+            compare_page(NOVA_WM_WELCOME_KEYBOARD, "", scale, false);
+            compare_page(NOVA_WM_WELCOME_KEYBOARD, "", scale, true);
+            compare_page(NOVA_WM_WELCOME_DISPLAY, "", scale, false);
+            compare_page(NOVA_WM_WELCOME_DISPLAY, "", scale, true);
+            compare_page(NOVA_WM_WELCOME_FINISH, "", scale, false);
+            compare_page(NOVA_WM_WELCOME_FINISH, "", scale, true);
             for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++)
                 compare_page(NOVA_WM_WELCOME_NAME, names[i], scale, i % 2 != 0);
         }

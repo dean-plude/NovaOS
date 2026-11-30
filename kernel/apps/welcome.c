@@ -40,20 +40,16 @@
 #include "../wm/kbdlayout.h"
 
 enum { PG_WELCOME = NOVA_WM_WELCOME_INTRO, PG_NAME = NOVA_WM_WELCOME_NAME,
-       PG_TIMEZONE = NOVA_WM_WELCOME_TIMEZONE, PG_KEYBOARD, PG_DISPLAY, PG_DONE };
+       PG_TIMEZONE = NOVA_WM_WELCOME_TIMEZONE, PG_KEYBOARD = NOVA_WM_WELCOME_KEYBOARD,
+       PG_DISPLAY = NOVA_WM_WELCOME_DISPLAY, PG_DONE = NOVA_WM_WELCOME_FINISH };
 
 #define W        WELCOME_WIDTH
 #define H        WELCOME_HEIGHT
-#define SIDE_W   WELCOME_SIDE_W
-#define PAD      WELCOME_PAD
 #define NAME_MAX ((int)NOVA_WM_WELCOME_NAME_MAX)
-#define CHIP_W   108
-#define CHIP_H   36
-#define CHIP_GAP 8
-#define MAX_MODES 20
-#define ROW_H    26                    /* Time zone: a row of the list */
+#define MAX_MODES ((int)NOVA_WM_WELCOME_MODE_COUNT)
+#define ROW_H    WELCOME_LIST_ROW_H
 #define FIND_MAX ((int)NOVA_WM_WELCOME_TZ_FIND)
-#define TEST_MAX 40                    /* Keyboard: what the test field holds */
+#define TEST_MAX ((int)NOVA_WM_WELCOME_KBD_TEST)
 
 #define OWNER_KEY "Machine\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"
 #define OWNER_KEY_WOW "Machine\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows NT\\CurrentVersion"   /* (32-bit programs' view) */
@@ -123,25 +119,8 @@ bool WelcomeNeeded(void)
 /* ---------------------------------------------------------------------------
  * Layout (client-relative)
  * ------------------------------------------------------------------------- */
-static int     mode_cols(void)   { return (W - SIDE_W - 2 * PAD + CHIP_GAP) / (CHIP_W + CHIP_GAP); }
-static GdiRect r_chip(int i)
-{
-    return RECT(SIDE_W + PAD + (i % mode_cols()) * (CHIP_W + CHIP_GAP),
-                PAD + 96 + (i / mode_cols()) * (CHIP_H + CHIP_GAP), CHIP_W, CHIP_H);
-}
-static GdiRect off(GdiRect r, GdiRect c) { r.x += c.x; r.y += c.y; return r; }
-static GdiRect r_find(void)      { return RECT(SIDE_W + PAD, PAD + 72, W - SIDE_W - 2 * PAD, 32); }
-static int     tz_rows(GdiRect c) { return WelcomeTimezoneList(c).h / ROW_H; }
-static GdiRect r_test(GdiRect c)                /* Keyboard: the field to try the layout in */
-{
-    return RECT(SIDE_W + PAD, WelcomeNextRect(c).y - 16 - 40, W - SIDE_W - 2 * PAD, 40);
-}
-static GdiRect r_klist(GdiRect c)
-{
-    int y = PAD + 72, h = r_test(c).y - 12 - y;
-    return RECT(SIDE_W + PAD, y, W - SIDE_W - 2 * PAD, h - h % ROW_H);
-}
-static int     kbd_rows(GdiRect c) { return r_klist(c).h / ROW_H; }
+static int tz_rows(GdiRect c) { return WelcomeTimezoneList(c).h / ROW_H; }
+static int kbd_rows(GdiRect c) { return WelcomeKeyboardList(c).h / ROW_H; }
 
 static int nmodes(void)
 {
@@ -160,60 +139,55 @@ static int current_mode(void)
 /* ---------------------------------------------------------------------------
  * Painting
  * ------------------------------------------------------------------------- */
-/* Keyboard: the test field's text.  The desktop's font has ASCII only, so
- * an accented letter is drawn as its letter with the accent over (or
- * under) it, and anything else as an empty box.  Returns the x after it;
- * the start scrolls out of a field @w wide */
-static int char_w(UINT16 ch)
+static void welcome_keyboard_test(const Welcome *s, NovaWmWelcomeGlyph *test)
 {
-    UINT16 base, acc;
-    char one[2] = { (char)ch, 0 };
-    if (ch < 0x80) return GdiTextW(one);
-    if (KbdDecompose(ch, &base, &acc)) { one[0] = (char)base; return GdiTextW(one); }
-    return 9;
-}
-
-static void accent(int x, int y, int w, UINT16 acc, GdiColor col)
-{
-    int m = x + w / 2, t = y + 1;                       /* (over a lower-case letter's top) */
-    switch (acc) {
-    case 0xB4:  GdiLine(GDI_PT(m - 1, t + 3), GDI_PT(m + 2, t), 20, col); break;                 /* acute */
-    case 0x60:  GdiLine(GDI_PT(m - 2, t), GDI_PT(m + 1, t + 3), 20, col); break;                 /* grave */
-    case 0x5E:  GdiLine(GDI_PT(m - 3, t + 3), GDI_PT(m, t), 20, col);                            /* circumflex */
-                GdiLine(GDI_PT(m, t), GDI_PT(m + 3, t + 3), 20, col); break;
-    case 0x2C7: GdiLine(GDI_PT(m - 3, t), GDI_PT(m, t + 3), 20, col);                            /* caron */
-                GdiLine(GDI_PT(m, t + 3), GDI_PT(m + 3, t), 20, col); break;
-    case 0xA8:  GdiFillRect(RECT(m - 3, t + 1, 2, 2), col); GdiFillRect(RECT(m + 1, t + 1, 2, 2), col); break;
-    case 0x7E:  GdiLine(GDI_PT(m - 3, t + 3), GDI_PT(m - 1, t + 1), 18, col);                    /* tilde */
-                GdiLine(GDI_PT(m - 1, t + 1), GDI_PT(m + 1, t + 3), 18, col);
-                GdiLine(GDI_PT(m + 1, t + 3), GDI_PT(m + 3, t + 1), 18, col); break;
-    case 0xB8: case 0x2DB:                                                              /* cedilla, ogonek */
-                GdiLine(GDI_PT(m, y + GDI_FONT_H - 3), GDI_PT(m + 1, y + GDI_FONT_H), 20, col); break;
-    case 0x2DA: GdiFillCircle(m, t + 1, 2, col); break;                                 /* ring */
-    default:    GdiFillRect(RECT(m - 1, t + 1, 2, 2), col); break;                     /* dot, macron... */
+    for (int i = 0; i < s->tlen; i++) {
+        UINT16 ch = s->test[i], base, acc;
+        if (ch < 0x80) test[i] = (NovaWmWelcomeGlyph){ .base = ch };
+        else if (KbdDecompose(ch, &base, &acc)) test[i] = (NovaWmWelcomeGlyph){ base, acc };
+        else test[i] = (NovaWmWelcomeGlyph){ 0 };
     }
 }
 
-static int test_text(int x, int y, const UINT16 *t, int n, int w, GdiColor col)
+static const char *native_keyboard_row(const void *context, unsigned index)
 {
-    int first = 0, width = 0;
-    for (int i = 0; i < n; i++) width += char_w(t[i]);
-    while (first < n && width > w) width -= char_w(t[first++]);
-    for (int i = first; i < n; i++) {
-        UINT16 ch = t[i], base, acc;
-        char one[2] = { (char)ch, 0 };
-        int cw = char_w(ch);
-        if (ch < 0x80) GdiTextT(x, y, one, col);
-        else if (KbdDecompose(ch, &base, &acc)) {
-            one[0] = (char)base;
-            GdiTextT(x, y, one, col);
-            accent(x, base >= 'A' && base <= 'Z' ? y - 4 : y, cw, acc, col);
-        } else {
-            GdiRoundBorderAlpha(RECT(x + 1, y + 2, cw - 2, GDI_FONT_H - 4), 1, col, 160);
-        }
-        x += cw;
+    const Welcome *s = context;
+    return KbdName(s->kbd_top + (int)index);
+}
+
+static unsigned welcome_keyboard_rows(const Welcome *s, GdiRect c)
+{
+    int rows = kbd_rows(c), remaining = KbdCount() - s->kbd_top;
+    if (remaining < rows) rows = remaining;
+    return rows > 0 ? (unsigned)rows : 0;
+}
+
+/* Selection is relative to the visible list and zero when off screen. */
+static unsigned visible_selection(int selected, int top, unsigned rows)
+{
+    int row = selected - top;
+    return row >= 0 && (unsigned)row < rows ? (unsigned)row + 1 : 0;
+}
+
+static void welcome_display(const Welcome *s, NovaWmWelcomeDisplay *display)
+{
+    DisplayMode cur = DisplayHeadMode(0);
+    ksnprintf(display->headline, sizeof(display->headline),
+              "The display shows %d x %d now. Pick another to try it; it is kept from then on.", cur.w, cur.h);
+    display->count = (unsigned)nmodes();
+    display->selected = visible_selection(s->mode, 0, display->count);
+    for (unsigned i = 0; i < display->count; i++) {
+        DisplayMode mode;
+        if (DisplayHeadModeAt(0, (int)i, &mode))
+            ksnprintf(display->modes[i], sizeof(display->modes[i]), "%d x %d", mode.w, mode.h);
     }
-    return x;
+}
+
+static void welcome_finish(const Welcome *s, NovaWmWelcomeFinish *finish)
+{
+    char name[NAME_MAX + 1] = "";
+    name_ok(s, name);
+    ksnprintf(finish->headline, sizeof(finish->headline), "You're all set, %s", name);
 }
 
 static void draw_welcome_icon(void *context, int x, int y, int size)
@@ -227,7 +201,7 @@ static void export_welcome_icon(uint32_t scale, NovaWmIconPaint *icon, uint32_t 
     AppDescribeIcon(APP_WELCOME, NOVA_WM_WELCOME_ICON_SIDE, (int)scale, icon, pixels);
 }
 
-static const char *native_timezone_row(void *context, unsigned index)
+static const char *native_timezone_row(const void *context, unsigned index)
 {
     const Welcome *s = context;
     return TzAt(s->tz_top + (int)index)->display;
@@ -259,73 +233,37 @@ static void welcome_paint(WND *w)
         return;
     }
     WelcomePaintSidebar(c, (unsigned)s->page, s->tz_only || s->kbd_only, draw_welcome_icon, NULL);
-    int x = c.x + SIDE_W + PAD, y = c.y + PAD, tw = W - SIDE_W - 2 * PAD;
-    char buf[256], nm[NAME_MAX + 1];
 
     switch (s->page) {
     case PG_TIMEZONE: {
+        char buf[256];
         welcome_timezone_headline(s, buf, sizeof(buf));
-        int rows = welcome_timezone_rows(s, c);
-        int selected = s->tz - s->tz_top + 1;
-        WelcomePaintTimezone(c, s->tz_only, buf, s->find, rows > 0 ? (unsigned)rows : 0,
-                             selected > 0 ? (unsigned)selected : 0, native_timezone_row, s);
+        int visible = welcome_timezone_rows(s, c);
+        unsigned rows = visible > 0 ? (unsigned)visible : 0;
+        WelcomePaintTimezone(c, s->tz_only, buf, s->find, rows,
+                             visible_selection(s->tz, s->tz_top, rows), native_timezone_row, s);
         break; }
 
     case PG_KEYBOARD: {
-        GdiTextLarge(x, y, "Choose your keyboard layout", UI_TEXT);
-        GdiTextT(x, y + 40, "Pick the layout of the keys on your keyboard, then try it in the box below.", UI_TEXT2);
-        GdiRect cl = RECT(0, 0, c.w, c.h), l = off(r_klist(cl), c);
-        GdiRoundRect(l, 6, UI_CARD, GDI_TRANSPARENT);
-        for (int r = 0; r < kbd_rows(cl) && s->kbd_top + r < KbdCount(); r++) {
-            int i = s->kbd_top + r;
-            GdiRect row = RECT(l.x, l.y + r * ROW_H, l.w, ROW_H);
-            if (i == s->kbd) GdiRoundRect(row, 6, UI_ACCENT, GDI_TRANSPARENT);
-            GdiTextT(row.x + 10, row.y + (ROW_H - GDI_FONT_H) / 2, KbdName(i), i == s->kbd ? GDI_WHITE : UI_TEXT);
-        }
-        GdiRect f = off(r_test(cl), c);
-        GdiRoundRect(f, 6, UI_CARD, GDI_TRANSPARENT);
-        GdiRoundBorderAlpha(f, 6, UI_ACCENT, s->tlen ? 200 : 80);
-        int ty = f.y + (f.h - GDI_FONT_H) / 2;
-        if (s->tlen) {
-            int cx = test_text(f.x + 12, ty, s->test, s->tlen, f.w - 24, UI_TEXT);
-            GdiFillRect(RECT(cx + 1, f.y + 8, 2, f.h - 16), UI_ACCENT);
-        } else {
-            GdiTextT(f.x + 12, ty, "Type here to try the layout", UI_TEXT3);
-        }
-        WelcomePaintButton(off(WelcomeNextRect(c), c), s->kbd_only ? "Save" : "Next", true, true);
-        WelcomePaintButton(off(WelcomeBackRect(c), c), s->kbd_only ? "Close" : "Back", false, true);
-        break; }
-
+        NovaWmWelcomeGlyph test[NOVA_WM_WELCOME_KBD_TEST];
+        unsigned rows = welcome_keyboard_rows(s, c);
+        welcome_keyboard_test(s, test);
+        WelcomePaintKeyboard(c, s->kbd_only, rows, visible_selection(s->kbd, s->kbd_top, rows),
+                             native_keyboard_row, s, test, (unsigned)s->tlen);
+        break;
+    }
     case PG_DISPLAY: {
-        DisplayMode cur = DisplayHeadMode(0), m;
-        GdiTextLarge(x, y, "Choose a resolution", UI_TEXT);
-        ksnprintf(buf, sizeof(buf), "The display shows %d x %d now. Pick another to try it; it is kept from then on.",
-                  cur.w, cur.h);
-        WelcomeWrapText(x, y + 40, tw, buf, UI_TEXT2);
-        int n = nmodes();
-        if (!n) WelcomeWrapText(x, y + 96, tw, "This display offers no other modes.", UI_TEXT3);
-        for (int i = 0; i < n; i++) {
-            if (!DisplayHeadModeAt(0, i, &m)) continue;
-            GdiRect r = off(r_chip(i), c);
-            bool on = i == s->mode;
-            GdiRoundRect(r, 6, on ? UI_ACCENT : UI_CARD, GDI_TRANSPARENT);
-            ksnprintf(buf, sizeof(buf), "%d x %d", m.w, m.h);
-            GdiTextCenter(r.x, r.y + (r.h - GDI_FONT_H) / 2, r.w, buf, on ? GDI_WHITE : UI_TEXT);
-        }
-        WelcomePaintButton(off(WelcomeNextRect(c), c), "Next", true, true);
-        WelcomePaintButton(off(WelcomeBackRect(c), c), "Back", false, true);
-        break; }
-
+        NovaWmWelcomeDisplay display = {0};
+        welcome_display(s, &display);
+        WelcomePaintDisplay(c, &display);
+        break;
+    }
     case PG_DONE: {
-        name_ok(s, nm);
-        ksnprintf(buf, sizeof(buf), "You're all set, %s", nm);
-        GdiTextLarge(x, y, buf, UI_TEXT);
-        WelcomeWrapText(x, y + 48, tw, "Your desktop is ready. Programs are in the Start menu and the App Store, and "
-                            "Settings changes the time zone, keyboard, resolution, sound, network and more.",
-             UI_TEXT2);
-        WelcomePaintButton(off(WelcomeNextRect(c), c), "Start", true, true);
-        WelcomePaintButton(off(WelcomeBackRect(c), c), "Back", false, true);
-        break; }
+        NovaWmWelcomeFinish finish = {0};
+        welcome_finish(s, &finish);
+        WelcomePaintFinish(c, &finish);
+        break;
+    }
     }
 }
 
@@ -484,7 +422,7 @@ static void welcome_mouse(WND *w, WmMouseMsg msg, int x, int y)
     GdiRect cl = RECT(0, 0, c.w, c.h);
     if (s->page == PG_DISPLAY && msg == WM_MOUSE_DOWN)
         for (int i = 0; i < nmodes(); i++)
-            if (UiHit(r_chip(i), x, y)) { choose_mode(w, i); return; }
+            if (UiHit(WelcomeModeChip(i), x, y)) { choose_mode(w, i); return; }
     if (s->page == PG_TIMEZONE) {
         GdiRect l = WelcomeTimezoneList(cl);
         if (msg == WM_MOUSE_WHEEL) {
@@ -500,7 +438,7 @@ static void welcome_mouse(WND *w, WmMouseMsg msg, int x, int y)
         }
     }
     if (s->page == PG_KEYBOARD) {
-        GdiRect l = r_klist(cl);
+        GdiRect l = WelcomeKeyboardList(cl);
         if (msg == WM_MOUSE_WHEEL) {
             s->kbd_top -= 3 * WmWheelDelta();
             if (s->kbd_top > KbdCount() - kbd_rows(cl)) s->kbd_top = KbdCount() - kbd_rows(cl);
@@ -574,7 +512,7 @@ static void welcome_key(WND *w, const KeyEvent *k)
         return;
     }
     if (s->page == PG_DISPLAY && k->extended && nmodes()) {
-        int cols = mode_cols(), i = s->mode < 0 ? 0 : s->mode;
+        int cols = WelcomeModeColumns(), i = s->mode < 0 ? 0 : s->mode;
         if (k->scancode == KEY_LEFT)  i--;
         if (k->scancode == KEY_RIGHT) i++;
         if (k->scancode == KEY_UP)    i -= cols;
@@ -656,6 +594,36 @@ bool WelcomeDescribePaint(const WND *w, uint64_t generation, unsigned scale,
         }
         return WelcomeMakeTimezoneSnapshot(client, state->tz_only, &timezone, generation, scale,
                                            export_welcome_icon, dst, capacity, written);
+    }
+    if (state->page == PG_KEYBOARD) {
+        unsigned rows = welcome_keyboard_rows(state, client);
+        if (rows > NOVA_WM_WELCOME_KBD_ROWS || state->tlen < 0 || state->tlen > TEST_MAX)
+            return false;
+        NovaWmWelcomeKeyboard keyboard = {
+            .count = rows, .selected = visible_selection(state->kbd, state->kbd_top, rows),
+            .test_count = (UINT32)state->tlen,
+        };
+        welcome_keyboard_test(state, keyboard.test);
+        for (unsigned i = 0; i < rows; ++i) {
+            const char *name = native_keyboard_row(state, i);
+            size_t bytes = strlen(name);
+            if (bytes >= sizeof(keyboard.rows[i])) return false;
+            memcpy(keyboard.rows[i], name, bytes);
+        }
+        return WelcomeMakePageSnapshot(client, NOVA_WM_WELCOME_KEYBOARD, state->kbd_only,
+                                       &keyboard, generation, scale, export_welcome_icon, dst, capacity, written);
+    }
+    if (state->page == PG_DISPLAY) {
+        NovaWmWelcomeDisplay display = {0};
+        welcome_display(state, &display);
+        return WelcomeMakePageSnapshot(client, NOVA_WM_WELCOME_DISPLAY, false, &display,
+                                       generation, scale, export_welcome_icon, dst, capacity, written);
+    }
+    if (state->page == PG_DONE) {
+        NovaWmWelcomeFinish finish = {0};
+        welcome_finish(state, &finish);
+        return WelcomeMakePageSnapshot(client, NOVA_WM_WELCOME_FINISH, false, &finish,
+                                       generation, scale, export_welcome_icon, dst, capacity, written);
     }
     return WelcomeMakePaintSnapshot(client, (unsigned)state->page, state->name, (unsigned)state->len,
                                     generation, scale, export_welcome_icon, dst, capacity, written);

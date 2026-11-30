@@ -1119,7 +1119,7 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
     if (stats.welcome &&
         (scene.welcome_generation != grant.generation || scene.welcome_page != stats.welcome_page ||
          scene.welcome_name_bytes != stats.welcome_name_bytes || scene.welcome_enabled != stats.welcome_enabled)) {
-        static const char *const pages[] = { "Intro", "Name", "Time zone" };
+        static const char *const pages[] = { "Intro", "Name", "Time zone", "Keyboard", "Display", "Finish" };
         printf("nova-wm: painted Welcome %s in Ring 3, name bytes %u, next %s, scene %u\n",
                pages[stats.welcome_page], stats.welcome_name_bytes,
                stats.welcome_enabled ? "enabled" : "disabled", grant.scene);

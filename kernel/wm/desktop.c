@@ -22,6 +22,7 @@
 #include "../um/um.h"
 #include "desktop.h"
 #include "dock_view.h"
+#include "menu_view.h"
 #include "shell_style.h"
 #include "logon.h"
 #include "consent.h"
@@ -384,8 +385,6 @@ typedef struct {
 } MenuItem;
 
 #define MENU_MAX   10
-#define MENU_W     232
-#define MENU_ROW   32
 static struct {
     bool     open;
     int      x, y;
@@ -412,30 +411,15 @@ static void menu_add(const char *label, MenuAct act, int arg, const char *path, 
 static void draw_menu(void)
 {
     if (!g_menu.open) { L_menu_box = RECT(0, 0, 0, 0); return; }
-    int seps = 0;
-    for (int i = 0; i < g_menu.n; i++) if (g_menu.it[i].sep) seps++;
-    int h = 8 + g_menu.n * MENU_ROW + seps * 9;
-    int x = g_menu.x, y = g_menu.y;
-    if (x + MENU_W > GdiScreenW() - 4) x = GdiScreenW() - 4 - MENU_W;
-    if (y + h > GdiScreenH() - 4) y = y - h;
-    if (y < 4) y = 4;
-    if (x < 4) x = 4;
-    L_menu_box = RECT(x, y, MENU_W, h);
-    GdiDropShadow(RECT(x, y + 3, MENU_W, h), 8, 14, 80);
-    GdiRoundRect(L_menu_box, 8, POP_BG, POP_LINE);
-    HOT_OV(L_menu_box, ACT_SWALLOW, 0);
-    int iy = y + 4;
+    MenuRowVisual items[MENU_MAX];
+    GdiRect rows[MENU_MAX];
     for (int i = 0; i < g_menu.n; i++) {
-        if (g_menu.it[i].sep) {
-            GdiFillRect(RECT(x + 10, iy + 4, MENU_W - 20, 1), POP_LINE);
-            iy += 9;
-        }
-        GdiRect row = RECT(x + 4, iy, MENU_W - 8, MENU_ROW);
-        if (hovered(ACT_MENU, i)) GdiRoundRect(row, 5, POP_HOVER, GDI_TRANSPARENT);
-        GdiTextT(x + 16, iy + (MENU_ROW - GDI_FONT_H) / 2, g_menu.it[i].label, POP_TEXT);
-        HOT_OV(row, ACT_MENU, i);
-        iy += MENU_ROW;
+        items[i] = (MenuRowVisual){ .label = g_menu.it[i].label, .separator = g_menu.it[i].sep,
+                                    .hovered = hovered(ACT_MENU, i) };
     }
+    L_menu_box = ShellPaintMenu(g_menu.x, g_menu.y, GdiScreenW(), GdiScreenH(), items, g_menu.n, rows);
+    HOT_OV(L_menu_box, ACT_SWALLOW, 0);
+    for (int i = 0; i < g_menu.n; i++) HOT_OV(rows[i], ACT_MENU, i);
 }
 
 /* -----------------------------------------------------------------------
@@ -857,8 +841,9 @@ static void open_result(int i)
     }
 }
 
-static void result_icon(int i, int x, int y, int s)
+static void result_icon(int i, GdiRect icon)
 {
+    int x = icon.x, y = icon.y, s = icon.w;
     switch (g_res[i].kind) {
     case R_APP:     AppDrawIcon((AppId)g_res[i].arg, x, y, s); break;
     case R_PROG:    draw_prog_icon(g_res[i].arg, x, y, s); break;
@@ -885,38 +870,26 @@ static void section_title(int x, int y, const char *s)
     GdiTextBold(x, y, s, SH_TEXT);
 }
 
+static void search_glyph(GdiRect icon, GdiColor color)
+{
+    AppDrawGlyph(GL_SEARCH, icon.x, icon.y, icon.w, color);
+}
+
 static void draw_search_box(GdiRect r)
 {
-    GdiRoundRect(r, r.h / 2, SH_FIELD, SH_LINE);
-    AppDrawGlyph(GL_SEARCH, r.x + 12, r.y + (r.h - 16) / 2, 16, SH_TEXT2);
-    int tx = r.x + 36, ty = r.y + (r.h - GDI_FONT_H) / 2;
-    if (g_query_len) {
-        GdiTextT(tx, ty, g_query, SH_TEXT);
-        int cw = GdiTextW(g_query);
-        GdiFillRect(RECT(tx + cw + 1, ty - 1, 2, GDI_FONT_H + 2), ACCENT);   /* caret */
-    } else {
-        GdiFillRect(RECT(tx, ty - 1, 2, GDI_FONT_H + 2), ACCENT);
-        GdiTextT(tx + 6, ty, "Type to search apps, programs, settings and files", SH_TEXT2);
-    }
+    StartPaintSearch(r, g_query_len ? g_query : "", ACCENT, search_glyph);
 }
 
 static void draw_results(int x, int y, int w)
 {
-    if (!g_nres) {
-        section_title(x, y, "No results");
-        GdiTextT(x, y + 24, "Nothing on this PC matches that name.", SH_TEXT2);
-        return;
-    }
-    section_title(x, y, "Best matches");
+    StartPaintResultsHeading(x, y, g_nres != 0);
+    if (!g_nres) return;
     y += 26;
     for (int i = 0; i < g_nres; i++) {
-        GdiRect row = RECT(x - 8, y, w + 16, 46);
-        if (i == g_sel) GdiRoundRect(row, 8, SH_SELECT, SH_LINE);
-        else if (hovered(ACT_RESULT, i)) GdiRoundAlpha(row, 8, GDI_WHITE, HOVER_ALPHA);
-        result_icon(i, x, y + 7, 32);
+        GdiRect row = StartPaintResultRow(x, y, w, i == g_sel, hovered(ACT_RESULT, i), i, result_icon);
         char buf[96];
         fit_text(g_res[i].name, w - 60, buf, sizeof(buf), true);
-        GdiTextBold(x + 44, y + 6, buf, SH_TEXT);
+        StartPaintResultLabel(x, y, buf, true);
         char sub[RAMFS_PATH_MAX + 16];
         if (g_res[i].kind == R_FOLDER || g_res[i].kind == R_FILE || g_res[i].kind == R_PROG)
             ksnprintf(sub, sizeof(sub), "%s  -  %s", g_res[i].kind == R_FILE
@@ -925,11 +898,11 @@ static void draw_results(int x, int y, int w)
         else
             ksnprintf(sub, sizeof(sub), "%s", kind_label(g_res[i].kind));
         fit_text(sub, w - 60, buf, sizeof(buf), false);
-        GdiTextT(x + 44, y + 24, buf, SH_TEXT2);
+        StartPaintResultLabel(x, y, buf, false);
         HOT_OV(row, ACT_RESULT, i);
         y += 48;
     }
-    GdiTextT(x, y + 8, "Enter opens the highlighted item.  Up/Down to choose, Esc to clear.", SH_TEXT2);
+    StartPaintResultsHint(x, y + 8);
 }
 
 static void draw_home(int x, int y, int w, int bottom)
@@ -1754,7 +1727,7 @@ static void run_action(const Hot *h)
         menu_add("Restart", MA_RESTART, 0, NULL, false);
         menu_add("Shut down", MA_SHUTDOWN, 0, NULL, false);
         /* open upwards from the button */
-        g_menu.y = r.y - (8 + g_menu.n * MENU_ROW) - 6;
+        g_menu.y = r.y - (8 + g_menu.n * SHELL_MENU_ROW) - 6;
         break; }
     case ACT_USER: {                        /* Windows 11's account menu: settings, lock, sign out, the other accounts */
         GdiRect r = h->r;
@@ -1772,7 +1745,7 @@ static void run_action(const Hot *h)
                       um_session_signed_in(all[i].rid) ? " (signed in)" : "");
             menu_add(label, MA_SWITCH_USER, (int)all[i].rid, NULL, !seps++);
         }
-        g_menu.y = r.y - (8 + g_menu.n * MENU_ROW + (seps ? 9 : 0)) - 6;
+        g_menu.y = r.y - (8 + g_menu.n * SHELL_MENU_ROW + (seps ? 9 : 0)) - 6;
         break; }
     default: break;
     }
@@ -1846,7 +1819,7 @@ static void desktop_right_press(int x, int y)
     if (g_start_open) start_open(false);
     if ((pt_in(L_dock, x, y) || pt_in(L_tray, x, y)) && !dock_hidden()) {
         if (h) menu_for_dock(h, x, L_dock.y - 6);
-        if (g_menu.open) g_menu.y = L_dock.y - 6 - (8 + g_menu.n * MENU_ROW + 20);
+        if (g_menu.open) g_menu.y = L_dock.y - 6 - (8 + g_menu.n * SHELL_MENU_ROW + 20);
         WmInvalidate();
         return;
     }

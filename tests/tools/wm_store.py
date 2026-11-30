@@ -4,6 +4,7 @@
 import argparse
 from pathlib import Path
 import re
+import time
 
 VIEW = re.compile(r'\[STORE\] view: ([^:\n]+): scrolled (\d+) of (\d+) px, page (\d+); '
                   r'bar:([a-z ]*); list (-?\d+),(-?\d+) (\d+)x(\d+)')
@@ -18,7 +19,7 @@ def capture(args):
 
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    nova = Nova(str(args.image.resolve()), work=str(output), vga=VGA, extra_args=RTC, boot_timeout=360)
+    nova = Nova(str(args.image.resolve()), work=str(output), vga=VGA, extra_args=RTC, boot_timeout=360, net=False)
 
     def view(start, category, position):
         def match(text):
@@ -39,7 +40,20 @@ def capture(args):
         box = (x - 180, y - 56, x + width + bar, y + height)
         nova.move_to(0, 0)
         full = output / f'{name}.png'
-        nova.shot(str(full))
+        if name == 'updates':
+            wait_serial(output, start, 'offline update did not settle', re.compile(r'\[UPDATE\] Failed:').search, 30)
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                nova.shot(str(full))
+                with Image.open(full) as image:
+                    colors = image.convert('RGB').crop(box).getcolors(maxcolors=width * height + 320000)
+                if colors and any(rgb == (255, 138, 128) for _, rgb in colors):
+                    break
+                time.sleep(.3)
+            else:
+                raise AssertionError('offline update error was not rendered')
+        else:
+            nova.shot(str(full))
         if bool(active_claim(serial_text(output))) != (args.presenter == 'ring3'):
             raise AssertionError(f'{name}: unexpected active presenter at capture')
         with Image.open(full) as image:
@@ -80,10 +94,11 @@ def capture(args):
         nova.close()
 
 
-def compare(legacy, ring3):
+def compare(legacy, ring3, updates):
     from PIL import Image, ImageChops
 
-    for name in PHASES:
+    phases = (*PHASES, 'updates') if updates else PHASES
+    for name in phases:
         with Image.open(legacy / f'{name}-client.png') as before, Image.open(ring3 / f'{name}-client.png') as after:
             if before.size != after.size or ImageChops.difference(before, after).getbbox():
                 raise AssertionError(f'{name}: Store client pixels differ')
@@ -101,11 +116,12 @@ def main():
     check = commands.add_parser('compare')
     check.add_argument('legacy', type=Path)
     check.add_argument('ring3', type=Path)
+    check.add_argument('--updates', action='store_true', help='compare the settled offline Updater status')
     args = parser.parse_args()
     if args.command == 'capture':
         capture(args)
     else:
-        compare(args.legacy, args.ring3)
+        compare(args.legacy, args.ring3, args.updates)
 
 
 if __name__ == '__main__':

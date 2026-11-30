@@ -1,0 +1,130 @@
+# VirtIO scanout writer turns
+
+The scene-test build contains a dormant arbiter for one owned RAM-backed
+VirtIO output. Production code has no call to `UmScanoutArm`. Direct arming requires
+an off-screen GDI raster, a usable producer queue on the same adapter and
+a desktop without a live legacy overlay. The arbiter pins the allocation
+and tracks its binding, queue epoch and GUI window backing generation.
+A drain result from an old queue or binding leaves both writers closed.
+[Arbiter](../kernel/um/um_scanout_turn.c)
+
+A direct turn admits a single ordinary GUI owner. CPU repaint or cursor
+requests and GPU stop or owner teardown close direct submission first.
+The drain worker captures the frontier under the desktop lock, then
+polls it with the lock released. A verified failed GPU operation retires
+its writes and still requires software repaint. A timeout or an
+unverified result keeps the output closed and pinned. The worker asks
+for `WM_PAINT` when the window survives. A full `CTL_PRESENT` from the
+same owner and surface, with a ticket sampled after that request,
+permits software writes. Window teardown needs no bitmap. A new GPU turn
+requires a confirmed full software frame.
+[GUI hooks](../kernel/um/um_gui.c)
+
+The WM checks permission before consuming damage or changing cursor
+save-under state. GDI checks before copying scanout or storing cursor
+pixels. Overlay restoration stays disabled during an armed turn, so a
+post-copy damage hook cannot enter the direct writer path. The legacy
+notification worker also avoids touching or flushing an armed output.
+[GDI writes](../kernel/gdi/gdi.c) · [WM pre-write checks](../kernel/wm/wm.c)
+
+The armed software path coalesces screen and cursor damage under the
+desktop lock. A worker verifies the 2D upload outside that lock and admits
+the next direct writer after full software damage has been acknowledged.
+The armed direct path accepts an unbacked typed texture at 1:1 scale on
+the same adapter. It requires an existing live virgl producer context and
+verified source and target attachments. It publishes the draw before the
+GUI call returns to preserve source submission order. The worker verifies
+that fence before posting the RAM write, verifies the RAM write before 2D
+upload, and excludes both writers until delivery or a verified failure.
+A stopped direct writer drains issued work before asking for software
+paint. An unavailable source, busy queue or unsupported frame uses the
+existing GDI fallback. [VirtIO queue](../kernel/drivers/virtio_gpu.c)
+
+## Software upload diagnostic
+
+Build with `-DNOVA_WM_SCANOUT_DIAG=ON` as a standalone profile. It is off
+by default and cannot be combined with the WM role, display or scene
+experiments. The diagnostic requires one active display backed by the
+owned BGRX VirtIO primary and a normal signed-in session. The device may
+advertise additional outputs. The CPU-only profile uses the native
+Homebrew QEMU device configuration
+`-vga none -device virtio-vga,id=gpu,max_outputs=2,xres=1920,yres=1080`.
+Keep one connected head. Direct GPU presentation stays off in this build.
+
+The first locked full software frame must earn exact transfer and flush
+acknowledgements from the existing synchronous path. The diagnostic arms
+once at the end of that compose, after cursor work, and invalidates the
+full background to exercise asynchronous upload. Serial lines beginning
+with `[WM SCANOUT DIAG]` record arming, the first full 2D seal and
+delivery, and protected quiesce. Match the sealed and delivered serial
+for the same frame, check the rendered head via QMP, then issue Win+L and
+check for quiesce completion before the lock screen. Driver delivery
+acknowledgements certify command completion. QMP pixels establish the
+visible result independently.
+
+## Lifecycle handoff
+
+Hotplug, Win+L, user switching, sign-out and UAC retain their pending
+requests while the worker retires direct writes and 2D uploads. The
+requesting path consumes the handoff under the desktop lock. Pending
+protected transitions stop input delivery and release the Ring 3 WM role.
+They skip ordinary bitmap recovery so a stale application cannot hold up
+entry. A synchronous modeset or sleep request can report busy before any
+mutation. Sleep checks again before a raw S0 clear or S3 reset. During a
+verified handoff the arbiter clears the strict overlay, releases its RAM
+pin and queues a legacy redraw.
+[Desktop lifecycle](../kernel/wm/desktop.c) · [Display mode and hotplug](../kernel/hal/display.c) · [Sleep](../kernel/ke/sleep.c)
+
+Arming requires the framebuffer console to have been disabled. The
+boot-to-desktop console switch serializes with existing console writes
+under the print lock. The current callers only disable it. Any new path
+that re-enables the framebuffer console must obtain display ownership.
+[Console output](../kernel/ke/printf.c)
+
+## Observing recovery
+
+The driver records the old output binding, allocation, queue epoch and
+issued frontier only after the device acknowledges status zero. The
+observer also requires the same RAM allocation on the same output with
+a fresh binding and header-only acknowledgements for resource creation,
+backing attach, scanout selection, initial transfer and flush. An
+observed epoch change, a regular modeset, a failed reset or a partial
+restore keeps the turn closed. A matching proof lets the lifecycle
+request release the old pin and commit under the desktop lock.
+[Driver proof](../kernel/drivers/virtio_reset_proof.h) · [Arbiter recovery](../kernel/um/um_scanout_turn.c)
+
+The existing runtime reset occurs in `VgpuResume` after S3. Its caller
+passes through the sleep barrier first, so it cannot recover an already
+failed armed turn. Initial probe resets only a fresh unpublished device.
+There is no existing unlocked live-device reset to reuse. A future
+recovery worker needs a device-wide producer reservation, a bounded
+status-zero poll outside the desktop and GPU locks, and an acknowledged
+display rebind before offering proof to the arbiter. Device contexts
+also need their own invalidation and recovery before they can submit
+again. Ordinary hotplug and modeset continue through their existing
+paths.
+[Driver lifecycle](../kernel/drivers/virtio_gpu.c) · [S3 recovery](../kernel/ke/sleep.c)
+
+## Before activation
+
+- Prepare a live producer context before arming and recover its context
+  and attachment cache after queue reset. The narrow armed producer
+  currently accepts host-only typed 2D textures. Scaling and Venus blob
+  mirroring use the legacy fallback.
+- The protected state stays input-blocked when retirement proof is lost
+  and no acknowledged rebound has been observed. Forced shutdown and
+  restart remain destructive platform paths. Direct low-level resume or
+  raw framebuffer users must use the lifecycle handoff first. The
+  current S3 resume and S0 raw-clear paths run through the sleep check.
+  Hyper-V and WDDM surface migration are outside the VirtIO one-output
+  profile.
+- Verify full software, direct and recovered software pixels on the
+  candidate GPU profile, including pointer movement during upload and a
+  stopped writer during readback. On macOS, UTM's x86_64 QEMU framework
+  exposes `virtio-vga-gl` and its native SPICE GL IOSurface path. A
+  connected UTM window is an independent capture path when headless QMP
+  returns black. First prove a known-color baseline on that frontend,
+  then capture the unscaled guest viewport with
+  `screencapture -l<windowid>` and check deterministic RGB samples. The
+  Homebrew Cocoa build lists software VirtIO devices and can establish a
+  software reference for that comparison.

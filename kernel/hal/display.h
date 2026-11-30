@@ -118,6 +118,10 @@ void DisplayHeadDamage(int head, int x, int y, int w, int h);
  * pages when flipping, a further DISPI adapter's video memory, or a virtio
  * GPU output's picture): where, in @s */
 bool DisplayHeadScreen(int head, VgpuScreen *s);
+#ifdef NOVA_WM_SCANOUT_DIAG
+/* Primary RAM scanout eligible for the one-active-head software diagnostic. */
+bool DisplayDiagnosticRamPrimary(VgpuScreen *screen);
+#endif
 /* That memory changed in a rectangle the display was not told of: show it */
 void DisplayHeadShow(int head, int x, int y, int w, int h);
 /* Called with each rectangle of a head's screen that was drawn, before it

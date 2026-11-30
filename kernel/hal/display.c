@@ -37,6 +37,7 @@
  * built-in driver carries on from there (DisplayWddmOffer/Withdraw).
  */
 
+#include "../um/um_scanout_turn.h"
 #include "display.h"
 #include "wm_scanout.h"
 #include "framebuffer.h"
@@ -44,6 +45,7 @@
 #include "../drivers/virtio_gpu.h"
 #include "../arch/x86_64/cpu.h"
 #include "../ke/printf.h"
+#include "../ke/scheduler.h"
 #include "../fs/recovery.h"
 #include "../lib/string.h"
 #include "../mm/vmm.h"
@@ -440,6 +442,7 @@ typedef struct {
 
 static Head g_head[DISPLAY_MAX_HEADS - 1];
 static int  g_nheads;                     /* further heads in g_head */
+static UINT64 g_vhead_retry[VGPU_MAX_DEVICES];
 static UINT64 g_boot_fb, g_boot_size;
 static bool (*g_hv_set_mode)(int w, int h);   /* DRV_HYPERV */
 
@@ -718,17 +721,29 @@ bool DisplayPoll(UINT32 *removed)
 {
     bool changed = __atomic_exchange_n(&g_wddm.changed, false, __ATOMIC_ACQ_REL);
     *removed = 0;
+    VgpuRamService();
     if (__atomic_load_n(&g_wddm.offer, __ATOMIC_ACQUIRE) && wddm_attach()) changed = true;
+    UINT64 now = sched_ticks();
     for (int dev = 0; dev < VgpuCount(); dev++) {
-        if (!vgpu_usable(dev) || !VgpuChanged(dev)) continue;
+        if (!vgpu_usable(dev) || (!VgpuChanged(dev) && (!g_vhead_retry[dev] || now < g_vhead_retry[dev])))
+            continue;
+        if (!UmScanoutQuiesce(UM_SCANOUT_TRANSITION_DEFER)) {
+            /* VgpuChanged consumed the interrupt. Preserve this request. */
+            g_vhead_retry[dev] = now + 1;
+            continue;
+        }
+        g_vhead_retry[dev] = 0;
         int w[VGPU_MAX_SCANOUTS], h[VGPU_MAX_SCANOUTS];
         UINT32 con = VgpuConnected(dev, w, h);
         /* Monitors unplugged: their heads go (the later ones move up) */
         for (int i = g_nheads - 1; i >= 0; i--) {
             Head *hd = &g_head[i];
             if (hd->regs || hd->vdev != dev || (con & (1u << hd->vscan))) continue;
+            if (!VgpuShow(dev, hd->vscan, 0, 0, false, NULL, NULL)) {
+                g_vhead_retry[dev] = now + 100;
+                continue;
+            }
             kprintf("[DISPLAY] Head %d: %s output %d unplugged\n", i + 1, hd->name, hd->vscan + 1);
-            VgpuShow(dev, hd->vscan, 0, 0, false, NULL, NULL);
             for (int j = i; j < g_nheads - 1; j++) g_head[j] = g_head[j + 1];
             g_nheads--;
             *removed |= 1u << (i + 1);
@@ -760,28 +775,41 @@ void DisplayStats(UINT64 *out)
 
 static Head *head_of(int head);
 
+#ifdef NOVA_WM_SCANOUT_DIAG
+bool DisplayDiagnosticRamPrimary(VgpuScreen *screen)
+{
+    return d.kind == DRV_VIRTIO && d.bgr && !d.flip && d.page == 0 && DisplayHeadCount() == 1 &&
+           VgpuCount() == 1 && !Vgpu3dPresent() && VgpuRamScreen(d.vdev, 0, screen) &&
+           screen->phys == d.vram_phys && screen->stride == d.stride &&
+           screen->stride == d.cur.w && screen->lines == d.cur.h && screen->pages == 1;
+}
+#endif
+
 bool DisplayHeadScreen(int head, VgpuScreen *s)
 {
     if (!Vgpu3dPresent()) return false;
     if (head == 0) {
-        if (d.kind != DRV_BOCHS && d.kind != DRV_VIRTIO) return false;
+        if (d.kind == DRV_VIRTIO) return VgpuRamScreen(d.vdev, 0, s);
+        if (d.kind != DRV_BOCHS) return false;
         s->phys = d.vram_phys;
         s->stride = d.stride;
         s->lines = d.cur.h;
         s->pages = d.kind == DRV_BOCHS && d.flip ? 2 : 1;
         s->front = s->pages > 1 ? d.page : 0;
         s->only = -1;
+        s->ram = (VgpuRamIdentity){0};
         return true;
     }
     Head *h = head_of(head);
     if (!h || !h->vram) return false;
-    /* (a DISPI adapter's video memory, or a virtio output's picture: RAM) */
-    s->phys = h->regs ? h->vram_phys : (UINT64)(uintptr_t)h->vram - PHYSMAP_BASE;
+    if (!h->regs) return VgpuRamScreen(h->vdev, h->vscan, s);
+    s->phys = h->vram_phys;
     s->stride = h->stride;
     s->lines = h->cur.h;
     s->pages = 1;
     s->front = 0;
     s->only = -1;
+    s->ram = (VgpuRamIdentity){0};
     return true;
 }
 
@@ -797,10 +825,18 @@ void DisplayHeadShow(int head, int x, int y, int w, int ht)
 
 void DisplayHeadDamage(int head, int x, int y, int w, int ht)
 {
+    if (UmScanoutArmed()) {
+        UmScanoutCpuDamage(head, x, y, w, ht);
+        return;
+    }
     if (g_damage_hook) g_damage_hook(head, x, y, w, ht);   /* (the overlays go back over it first) */
     if (head == 0) {
-        if (d.kind == DRV_VIRTIO) VgpuFlush(d.vdev, 0, x, y, w, ht);
-        else if (d.kind == DRV_WDDM && g_wddm.drv && w > 0 && ht > 0)
+        if (d.kind == DRV_VIRTIO) {
+#ifdef NOVA_WM_SCANOUT_DIAG
+            if (UmScanoutDiagnosticDamage(x, y, w, ht)) return;
+#endif
+            VgpuFlush(d.vdev, 0, x, y, w, ht);
+        } else if (d.kind == DRV_WDDM && g_wddm.drv && w > 0 && ht > 0)
             g_wddm.drv->present(g_wddm.drv->ctx, g_wddm.shadow, d.stride, x, y, w, ht);
         return;
     }
@@ -874,6 +910,7 @@ bool DisplayHeadSetMode(int head, int w, int ht)
     Head *h = head_of(head);
     if (!h || !DisplayHeadModeSupported(head, w, ht)) return false;
     if (w == h->cur.w && ht == h->cur.h) return true;
+    if (!UmScanoutQuiesce(UM_SCANOUT_TRANSITION_TRY)) return false;
     DisplayMode old = h->cur;
     if (!head_set_mode(h, w, ht, true)) {
         head_set_mode(h, old.w, old.h, true);
@@ -1033,6 +1070,7 @@ bool DisplaySetMode(int w, int h)
 {
     if (!DisplayModeSupported(w, h)) return false;
     if (w == d.cur.w && h == d.cur.h) return true;
+    if (!UmScanoutQuiesce(UM_SCANOUT_TRANSITION_TRY)) return false;
     if (d.kind == DRV_CIRRUS) {
         if (!cirrus_set_mode(w, h)) return false;
         publish_surface();

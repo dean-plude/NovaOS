@@ -32,6 +32,10 @@ set(NOVA_BUILD_TYPE "Debug" CACHE STRING "Build type (Debug/Release)")
 option(NOVA_WM_ROLE_TEST "Launch the experimental desktop control peer" OFF)
 option(NOVA_WM_DISPLAY_TEST "Test a compositor display grant on a software display" OFF)
 option(NOVA_WM_SCENE_TEST "Compose an experimental one-head software desktop in Ring 3" OFF)
+option(NOVA_WM_SCANOUT_DIAG "Diagnose asynchronous software uploads on one owned VirtIO primary" OFF)
+if(NOVA_WM_SCANOUT_DIAG AND (NOVA_WM_ROLE_TEST OR NOVA_WM_DISPLAY_TEST OR NOVA_WM_SCENE_TEST))
+    message(FATAL_ERROR "Choose a single experimental WM profile")
+endif()
 if(NOVA_WM_DISPLAY_TEST AND NOVA_WM_SCENE_TEST)
     message(FATAL_ERROR "Choose a single experimental WM display profile")
 endif()
@@ -93,6 +97,7 @@ ExternalProject_Add(kernel_build
         -DNOVA_WM_ROLE_TEST=${NOVA_WM_ROLE_TEST}
         -DNOVA_WM_DISPLAY_TEST=${NOVA_WM_DISPLAY_TEST}
         -DNOVA_WM_SCENE_TEST=${NOVA_WM_SCENE_TEST}
+        -DNOVA_WM_SCANOUT_DIAG=${NOVA_WM_SCANOUT_DIAG}
         -DCMAKE_C_COMPILER=${KERNEL_CC}
         -DCMAKE_ASM_NASM_COMPILER=${NASM_BIN}
         # Pass source root so kernel can find boot_protocol.h

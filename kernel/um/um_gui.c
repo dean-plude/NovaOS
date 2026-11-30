@@ -16,6 +16,7 @@
  */
 
 #include "um_internal.h"
+#include "um_scanout_turn.h"
 #include "../../include/nova_wm_surface.h"
 #include "../../include/nova_gui_activation.h"
 #include "../../include/nova_gui_visibility.h"
@@ -1120,6 +1121,8 @@ static UINT64 sys_gui_show(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 
 static void overlay_free(GuiWin *g)
 {
+    if (g->proc)
+        UmScanoutOwnerGone((UmScanoutOwner){ g->id, g->proc->pid, g->surface_generation });
     g->ovl_on = false;
     VgpuOverlayDestroy(g->ovl);
     g->ovl = NULL;
@@ -2361,16 +2364,28 @@ static UINT64 xblit(UmProcess *p, UINT64 target, UINT64 ptr)
  * clipping decides) */
 static void present_damage(UINT32 id, UINT64 ptr)
 {
+    UINT64 ticket = UmScanoutBitmapTicket();
     INT32 r[4] = { 0, 0, 0x7FFFFFFF, 0x7FFFFFFF };
-    if (ptr && !NT_SUCCESS(CopyFromUser(r, (const void *)(uintptr_t)ptr, sizeof(r)))) ptr = 0;
+    bool captured = !ptr || NT_SUCCESS(CopyFromUser(r, (const void *)(uintptr_t)ptr, sizeof(r)));
+    if (ticket) DesktopLockAlone();
     IrqState st = spin_lock_irqsave(&g_gui_lock);
     GuiWin *g = win_by_id(id);
     WND *w = g && g->proc == UmCurrent() && !g->host ? g->wnd : NULL;
     int k = g && g->scale > 1 ? g->scale : 1;
     GdiRect cr = w ? WmClientRect(w) : RECT(0, 0, 0, 0);
+    UmScanoutOwner sender = {0};
+    bool full = ticket && captured && w && g->bitmap && r[0] == 0 && r[1] == 0 &&
+                r[2] >= (INT64)g->cw * k && r[3] >= (INT64)g->ch * k;
+    if (full) sender = (UmScanoutOwner){ g->id, g->proc->pid, g->surface_generation };
     spin_unlock_irqrestore(&g_gui_lock, st);
+    if (ticket) {
+        if (full) UmScanoutBitmapPresented(ticket, sender, full);
+        DesktopUnlockAlone();
+    }
     if (!w) { WmInvalidate(); return; }
-    int x0 = r[0] / k, y0 = r[1] / k, x1 = r[2] / k + 1, y1 = r[3] / k + 1;   /* (logical, rounded out) */
+    int x0 = r[0] / k, y0 = r[1] / k;
+    int x1 = r[2] / k >= cr.w ? cr.w : r[2] / k + 1;
+    int y1 = r[3] / k >= cr.h ? cr.h : r[3] / k + 1;
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
     if (x1 > cr.w) x1 = cr.w;
@@ -3059,7 +3074,7 @@ static bool overlay_still(GuiWin *g)
 
 static void gui_damage(int head, int x, int y, int w, int h)
 {
-    if (DesktopLockOwner() != sched_current()) return;
+    if (DesktopLockOwner() != sched_current() || UmScanoutArmed()) return;
     VgpuScreen scr;
     if (!DisplayHeadScreen(head, &scr)) return;
     GdiRect d = RECT(x, y, w, h);
@@ -3084,7 +3099,7 @@ static void gui_damage(int head, int x, int y, int w, int h)
  * the overlays still older there are written into it */
 static void gui_flip(int page)
 {
-    if (DesktopLockOwner() != sched_current()) return;
+    if (DesktopLockOwner() != sched_current() || UmScanoutArmed()) return;
     VgpuScreen scr;
     if (!DisplayHeadScreen(0, &scr)) return;
     scr.only = page;
@@ -3108,6 +3123,7 @@ static KSpinLock  g_shown_lock = KSPINLOCK_INIT;
 static VgpuShown  g_shown;                    /* (w 0: nothing) */
 static VgpuScreen g_shown_scr;
 static int        g_shown_head;
+static bool       g_shown_busy;
 static Thread    *g_shown_thread;
 static volatile UINT32 g_shown_kick;
 
@@ -3122,20 +3138,66 @@ static void shown_thread(void *arg)
         VgpuScreen scr = g_shown_scr;
         int head = g_shown_head;
         g_shown.w = 0;
+        g_shown_busy = sh.w != 0;
         spin_unlock_irqrestore(&g_shown_lock, st);
         if (!sh.w) {
             sched_sleep_until(&g_shown_kick, sched_ticks() + 100);
             continue;
         }
-        if (!VgpuPresentWait(sh.seq)) continue;
-        DesktopLockAlone();
-        if (!UmWmDisplayActive()) {
-            VgpuScreenTouch(&scr, sh.x, sh.y, sh.w, sh.h);
-            DisplayHeadShow(head, sh.x, sh.y, sh.w, sh.h);
+        if (VgpuPresentWait(sh.seq)) {
+            DesktopLockAlone();
+            if (!UmScanoutArmed() && !UmWmDisplayActive()) {
+                VgpuScreenTouch(&scr, sh.x, sh.y, sh.w, sh.h);
+                DisplayHeadShow(head, sh.x, sh.y, sh.w, sh.h);
+            }
+            DesktopUnlockAlone();
         }
-        DesktopUnlockAlone();
+        st = spin_lock_irqsave(&g_shown_lock);
+        g_shown_busy = false;
+        spin_unlock_irqrestore(&g_shown_lock, st);
     }
 }
+
+#if defined(NOVA_WM_SCENE_TEST) || defined(NOVA_WM_SCANOUT_DIAG)
+bool UmGuiScanoutPrepare(void)
+{
+    IrqState st = spin_lock_irqsave(&g_gui_lock);
+    bool clean = true;
+    for (int i = 0; i < GUI_MAX_WINDOWS; i++)
+        if (g_win[i].used && g_win[i].ovl) { clean = false; break; }
+    spin_unlock_irqrestore(&g_gui_lock, st);
+    if (!clean) return false;
+    st = spin_lock_irqsave(&g_shown_lock);
+    clean = !g_shown.w && !g_shown_busy;
+    spin_unlock_irqrestore(&g_shown_lock, st);
+    return clean && (g_shown_thread ||
+           (g_shown_thread = sched_create_thread("present", shown_thread, NULL, PRIO_DESKTOP)));
+}
+
+/* A lifecycle handoff is about to repaint under the legacy rules. */
+void UmGuiScanoutClear(UmScanoutOwner owner)
+{
+    IrqState st = spin_lock_irqsave(&g_gui_lock);
+    GuiWin *g = win_by_id(owner.id);
+    if (g && g->proc && g->proc->pid == owner.pid) g->ovl_on = false;
+    spin_unlock_irqrestore(&g_gui_lock, st);
+}
+
+UmScanoutPaint UmGuiScanoutRepaint(UmScanoutOwner owner)
+{
+    IrqState st = spin_lock_irqsave(&g_gui_lock);
+    GuiWin *g = win_by_id(owner.id);
+    bool present = g && g->proc && g->proc->pid == owner.pid && !g->proc->exited &&
+                   g->wnd && g->wnd->visible && !g->wnd->away && !g->wnd->minimized;
+    bool matches = present && !g->host && g->bitmap && g->surface_generation == owner.surface;
+    if (matches) g->ovl_on = false;
+    spin_unlock_irqrestore(&g_gui_lock, st);
+    if (!present) return UM_SCANOUT_WINDOW_GONE;
+    if (!matches) return UM_SCANOUT_SURFACE_CHANGED;
+    enqueue(g, WM_PAINT, 0, 0, 0, 0);
+    return UM_SCANOUT_PAINT_QUEUED;
+}
+#endif
 
 /* (desktop lock) */
 static void shown_add(int head, const VgpuScreen *scr, const VgpuShown *sh)
@@ -3148,15 +3210,17 @@ static void shown_add(int head, const VgpuScreen *scr, const VgpuShown *sh)
         return;
     }
     IrqState st = spin_lock_irqsave(&g_shown_lock);
-    if (g_shown.w && g_shown_head == head && g_shown_scr.phys == scr->phys && g_shown_scr.stride == scr->stride &&
-        g_shown_scr.lines == scr->lines && g_shown_scr.pages == scr->pages && g_shown_scr.only == scr->only) {
+    if (g_shown.w && g_shown_head == head &&
+        g_shown_scr.phys == scr->phys && g_shown_scr.stride == scr->stride &&
+        g_shown_scr.lines == scr->lines && g_shown_scr.pages == scr->pages &&
+        g_shown_scr.only == scr->only && g_shown_scr.ram.binding == scr->ram.binding) {
         int x0 = g_shown.x < sh->x ? g_shown.x : sh->x, y0 = g_shown.y < sh->y ? g_shown.y : sh->y;
         int x1 = g_shown.x + g_shown.w, y1 = g_shown.y + g_shown.h;
         if (sh->x + sh->w > x1) x1 = sh->x + sh->w;
         if (sh->y + sh->h > y1) y1 = sh->y + sh->h;
         g_shown = (VgpuShown){ sh->seq, x0, y0, x1 - x0, y1 - y0 };
     } else {
-        if (g_shown.w) {                          /* (another screen's: done with first) */
+        if (g_shown.w) {    /* (another screen's: done with first) */
             VgpuShown was = g_shown;
             VgpuScreen ws = g_shown_scr;
             int wh = g_shown_head;
@@ -3187,6 +3251,7 @@ int UmGuiGpuPresent(UmProcess *p, UINT32 hwnd, struct VgpuBlob *src, const struc
     GuiWin *g = win_by_hwnd(hwnd);
     if (g && g->proc == p && g->wnd && w > 0 && h > 0) {
         WmGeometryFence(g->wnd);
+        UmScanoutOwner owner = { g->id, p->pid, g->surface_generation };
         /* Where on the desktop: a frame of logical pixels where the program
          * says; one drawn at its bitmap's scale (a DPI-aware program on a
          * 192 DPI monitor, whose coordinates are not the desktop's) only as
@@ -3195,14 +3260,24 @@ int UmGuiGpuPresent(UmProcess *p, UINT32 hwnd, struct VgpuBlob *src, const struc
         GdiRect cr = WmClientRect(g->wnd), sr;
         GdiRect rr = k == 1 ? RECT(x, y, w, h) : RECT(cr.x, cr.y, w / k, h / k);
         if (g->ovl_off || (k > 1 && (w != g->cw * k || h != g->ch * k)) || !overlay_alone(g, rr, &head, &sr) ||
-            !DisplayHeadScreen(head, &scr)) {
+            !DisplayHeadScreen(head, &scr) || (UmScanoutArmed() && (g->host || head != 0)) ||
+            !UmScanoutBeforeDirect(&scr, owner)) {
+            UmScanoutStopDirect(owner);
             g->ovl_on = false;                    /* (the GDI way from now: its bitmap is current again) */
         } else {
-            if (!g->ovl) g->ovl = VgpuOverlayCreate();
-            VgpuShown sh;
+            bool presented;
             scr.only = scr.front;                 /* (the other page: gui_flip) */
-            if (g->ovl && VgpuOverlayPresent(g->ovl, src, fr, w, h, &scr, sr.x, sr.y, sr.w, sr.h, &sh)) {
-                shown_add(head, &scr, &sh);
+            if (UmScanoutArmed()) {
+                VgpuDirectTicket ticket;
+                presented = !fr && VgpuDirectTry(src, w, h, &scr, sr.x, sr.y, sr.w, sr.h, &ticket);
+                if (presented) UmScanoutDirectSubmitted(owner, ticket, sr.x, sr.y, sr.w, sr.h);
+            } else {
+                if (!g->ovl) g->ovl = VgpuOverlayCreate();
+                VgpuShown sh;
+                presented = g->ovl && VgpuOverlayPresent(g->ovl, src, fr, w, h, &scr, sr.x, sr.y, sr.w, sr.h, &sh);
+                if (presented) shown_add(head, &scr, &sh);
+            }
+            if (presented) {
                 g->ovl_on = true;
                 g->ovl_r = rr;
                 g->ovl_dx = rr.x - cr.x; g->ovl_dy = rr.y - cr.y;
@@ -3210,8 +3285,10 @@ int UmGuiGpuPresent(UmProcess *p, UINT32 hwnd, struct VgpuBlob *src, const struc
                 g->ovl_s = sr;
                 g->ovl_stale = (UINT8)(((1u << scr.pages) - 1) & ~(1u << scr.front));
                 r = 0;
-            } else
+            } else {
+                UmScanoutStopDirect(owner);
                 g->ovl_on = false;
+            }
         }
     }
     DesktopUnlockAlone();
@@ -3235,6 +3312,7 @@ void UmGuiGpuStop(UmProcess *p, UINT32 hwnd)
     DesktopLockAlone();
     GuiWin *g = win_by_hwnd(hwnd);
     if (g && g->proc == p) {
+        UmScanoutStopDirect((UmScanoutOwner){ g->id, p->pid, g->surface_generation });
         g->ovl_off = true;
         if (g->ovl_on) {
             g->ovl_on = false;

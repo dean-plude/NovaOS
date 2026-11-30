@@ -28,6 +28,7 @@
 #include "start_home_view.h"
 #include "switcher_view.h"
 #include "logon.h"
+#include "../um/um_scanout_turn.h"
 #include "consent.h"
 #include "wallpaper.h"
 #include "wallpaper_view.h"
@@ -403,6 +404,7 @@ static void power_shutdown(void)
 /* Sleep (S3): drive C: is saved first, in case the machine never wakes */
 static bool power_sleep(void)
 {
+    if (!UmScanoutQuiesce(UM_SCANOUT_TRANSITION_TRY)) return false;
     UmWmRolePoll(false);
     kprintf("[SHELL] Sleeping\n");
     UmSaveAll();
@@ -1990,6 +1992,7 @@ bool DesktopAvailable(void) { return g_ready; }
 
 static UINT8 g_secure_keys[32];                 /* keys pressed while UAC's prompt showed, by scancode (+128: E0) */
 static UINT8 g_secure_stale[32];                /* of those, the ones held when the prompt now showing opened */
+static UINT8 g_transition_keys[32];             /* keys held during a pending protected transition */
 static UINT32 g_secure_seen;                    /* (the prompt showing at the last key: ConsentSerial) */
 
 bool DesktopOverlayCovers(GdiRect r)
@@ -2075,6 +2078,11 @@ bool DesktopSetHeadMode(int head, int w, int h)
     DesktopLock();
     DisplayMode cur = DisplayHeadMode(head);
     if (cur.w == w && cur.h == h) { DesktopUnlock(); return true; }
+    if (UmScanoutArmed() &&
+        (!DisplayHeadModeSupported(head, w, h) || !UmScanoutQuiesce(UM_SCANOUT_TRANSITION_TRY))) {
+        DesktopUnlock();
+        return false;
+    }
     int ow = GdiScreenW(), oh = GdiScreenH(), os = GdiScale();
     UmWmDisplayReset();
     WmCursorHide();
@@ -2779,7 +2787,8 @@ void DesktopRun(void *arg)
         DesktopLockAlone();
         LogonPoll();
         ConsentPoll();                          /* (a program asking to run as administrator) */
-        UmWmRolePoll(!SetupIsLive() && !RecoverySafeMode() && !LogonActive() && !ConsentActive());
+        UmWmRolePoll(!SetupIsLive() && !RecoverySafeMode() && !LogonActive() && !ConsentActive() &&
+                     !UmScanoutProtecting());
         WmGeometryMaintain();
         if (services && LogonTakeFirstSignIn()) {
             signed_in = true;
@@ -2816,6 +2825,32 @@ void DesktopRun(void *arg)
         bool input = InputPoll(&ev), files = input;
         if (files) FsLock();                    /* (a click may open a file) */
         for (; input; input = InputPoll(&ev)) {
+            bool protecting = UmScanoutProtecting();
+            if (ev.type == INPUT_KEY) {
+                UINT32 kix = (UINT32)(ev.scancode & 0x7F) | (ev.extended ? 0x80u : 0);
+                UINT8 bit = (UINT8)(1u << (kix % 8));
+                if (protecting || (g_transition_keys[kix / 8] & bit)) {
+                    KeyEvent discard;
+                    (void)InputTranslateKey(&ev, &discard);
+                    if (ev.pressed) g_transition_keys[kix / 8] |= bit;
+                    else {
+                        g_transition_keys[kix / 8] &= (UINT8)~bit;
+                        g_secure_keys[kix / 8] &= (UINT8)~bit;
+                        g_secure_stale[kix / 8] &= (UINT8)~bit;
+                        if (ev.extended && ev.scancode == KEY_LWIN) g_win_down = false;
+                    }
+                    continue;
+                }
+            }
+            if (protecting) {
+                if (ev.type == INPUT_MOUSE) {
+                    prev_left = (ev.buttons & MOUSE_LEFT) != 0;
+                    prev_right = (ev.buttons & MOUSE_RIGHT) != 0;
+                    prev_mid = (ev.buttons & MOUSE_MIDDLE) != 0;
+                    prev_side = ev.buttons & (MOUSE_X1 | MOUSE_X2);
+                }
+                continue;
+            }
             WmGeometryFence(NULL);
             if (ev.type == INPUT_MOUSE && (LogonActive() || ConsentActive())) {   /* (signing in, UAC: the mouse is the screen's) */
                 if (ev.absolute) WmCursorMoveAbs(ev.dx, ev.dy);
@@ -2935,6 +2970,10 @@ void DesktopRun(void *arg)
 
 #ifdef NOVA_WM_SCENE_TEST
         UmWmSceneMaintain();
+#endif
+#ifdef NOVA_WM_SCANOUT_DIAG
+        if (!SetupIsLive() && !RecoverySafeMode() && !LogonActive() && !ConsentActive())
+            UmScanoutDiagnosticRequest(um_session_rid());
 #endif
         if (WmNeedsRedraw() && !UmWmDisplayActive()) {
             /* Drawing needs only the desktop lock (built-in apps' painters

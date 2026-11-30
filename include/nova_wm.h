@@ -8,6 +8,15 @@
 #define NOVA_WM_PROTOCOL_VERSION 1
 #define NOVA_WM_WAIT_MAX_MS 1000
 
+#define NOVA_WM_SCENE_ICON_SIDE 16
+#define NOVA_WM_SCENE_ICON_SCALE_MAX 2
+
+enum {
+    NOVA_WM_SCENE_ICON_NONE,          /* frame's accent dot */
+    NOVA_WM_SCENE_ICON_ARGB,          /* device-size straight-alpha 0xAARRGGBB */
+    NOVA_WM_SCENE_ICON_TILE,          /* shared program glyph with icon_tint */
+};
+
 enum {
     NOVA_WM_REGISTER = 1,
     NOVA_WM_WAIT = 2,

@@ -1,12 +1,10 @@
 /* Private frame metadata consumed by the Ring 3 compositor. */
 #pragma once
 
-#include "nova_wm_surface.h"
+#include "nova_wm.h"
 #include "nova_wm_calendar.h"
 
 #define NOVA_WM_SCENE_TITLE_MAX 64
-#define NOVA_WM_SCENE_ICON_SIDE 16
-#define NOVA_WM_SCENE_ICON_SCALE_MAX 2
 
 enum {
     NOVA_WM_SCENE_FRAME_ACTIVE     = 1u << 0,
@@ -32,10 +30,7 @@ enum {
     NOVA_WM_SCENE_FRAME_PLACEHOLDER | NOVA_WM_SCENE_FRAME_NETWORK_PROMPT)
 
 enum {
-    NOVA_WM_SCENE_ICON_NONE,          /* frame's accent dot */
-    NOVA_WM_SCENE_ICON_ARGB,          /* device-size straight-alpha 0xAARRGGBB */
-    NOVA_WM_SCENE_ICON_TILE,          /* shared program glyph with icon_tint */
-    NOVA_WM_SCENE_ICON_CALENDAR,      /* built-in Calendar glyph */
+    NOVA_WM_SCENE_ICON_CALENDAR = NOVA_WM_SCENE_ICON_TILE + 1,      /* built-in Calendar glyph */
     NOVA_WM_SCENE_ICON_NOTEPAD,       /* built-in Notepad glyph */
     NOVA_WM_SCENE_ICON_TERMINAL,      /* built-in Terminal glyph */
     NOVA_WM_SCENE_ICON_EXPLORER,      /* built-in Explorer glyph */

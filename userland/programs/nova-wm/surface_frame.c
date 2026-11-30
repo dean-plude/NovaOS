@@ -16,31 +16,16 @@ static NovaWmRequest header(unsigned operation, uint64_t epoch, unsigned size)
     };
 }
 
-void NovaWmPaintDecorations(const NovaWmSceneFrame *snapshot, WmDrawFrameIcon icon, void *context)
-{
-    WmFrame frame = {
-        .rect = RECT(snapshot->frame.x, snapshot->frame.y, snapshot->frame.w, snapshot->frame.h), .title = snapshot->title, .style = snapshot->style,
-        .accent = snapshot->accent, .client_bg = snapshot->client_bg,
-        .active = (snapshot->flags & NOVA_WM_SCENE_FRAME_ACTIVE) != 0,
-        .acrylic = (snapshot->flags & NOVA_WM_SCENE_FRAME_ACRYLIC) != 0,
-        .maximized = (snapshot->flags & NOVA_WM_SCENE_FRAME_MAXIMIZED) != 0,
-        .fixed_size = (snapshot->flags & NOVA_WM_SCENE_FRAME_FIXED_SIZE) != 0,
-        .popup = (snapshot->flags & NOVA_WM_SCENE_FRAME_POPUP) != 0,
-        .hover = snapshot->hover,
-    };
-    WmDrawFrame(&frame, icon, context);
-}
-
 static bool draw_surface_icon(void *context, int x, int y, int size)
 {
-    const NovaWmSceneFrame *snapshot = context;
-    if (snapshot->icon_kind == NOVA_WM_SCENE_ICON_ARGB) {
-        int side = NOVA_WM_SCENE_ICON_SIDE * snapshot->icon_scale;
+    const NovaWmFrameIcon *icon = context;
+    if (icon->kind == NOVA_WM_SCENE_ICON_ARGB) {
+        int side = NOVA_WM_SCENE_ICON_SIDE * icon->scale;
         GdiDrawImageDevice(x, y, pixels, side, side);
         return true;
     }
-    if (snapshot->icon_kind == NOVA_WM_SCENE_ICON_TILE) {
-        WmDrawProgramIconTile(x, y, size, snapshot->icon_tint);
+    if (icon->kind == NOVA_WM_SCENE_ICON_TILE) {
+        WmDrawProgramIconTile(x, y, size, icon->tint);
         return true;
     }
     return false;
@@ -92,32 +77,30 @@ static long paint_client(uint64_t epoch, const NovaWmSurfaceDesc *surface)
     return 0;
 }
 
-long NovaWmPaintSurfaceFrame(uint64_t epoch, NovaWmSceneFrame *snapshot)
+long NovaWmPaintSurfaceFrame(uint64_t epoch, const WmFrame *decorations, GdiRect client,
+                            const NovaWmSurfaceDesc *surface, NovaWmFrameIcon icon)
 {
-    if (snapshot->flags & NOVA_WM_SCENE_FRAME_NATIVE_MASK)
-        return ST_INVALID_DEVICE_STATE;
-
-    GdiRect frame = RECT(snapshot->frame.x, snapshot->frame.y, snapshot->frame.w, snapshot->frame.h);
+    GdiRect frame = decorations->rect;
     if (!GdiInClip(RECT(frame.x - 24, frame.y - 24, frame.w + 48, frame.h + 48)))
         return 0;
 
-    if (snapshot->icon_kind == NOVA_WM_SCENE_ICON_ARGB) {
-        unsigned scale = snapshot->icon_scale;
+    if (icon.kind == NOVA_WM_SCENE_ICON_ARGB) {
+        unsigned scale = icon.scale;
         if (!scale || scale > NOVA_WM_SCENE_ICON_SCALE_MAX)
             return ST_INVALID_DEVICE_STATE;
         unsigned side = NOVA_WM_SCENE_ICON_SIDE * scale;
         NovaWmCopySurfaceRequest request = {
             .header = header(NOVA_WM_SCENE_ICON, epoch, sizeof(request)),
-            .expected = snapshot->surface,
+            .expected = *surface,
             .slice = {.width = side, .height = side},
         };
         long status = NtNovaWmCtl(&request.header, sizeof(request), pixels, side * side * sizeof(UINT32));
         if (status) return status;
     }
 
-    NovaWmPaintDecorations(snapshot, draw_surface_icon, snapshot);
-    GdiSetClip(RECT(snapshot->client.x, snapshot->client.y, snapshot->client.w, snapshot->client.h));
-    long status = paint_client(epoch, &snapshot->surface);
+    WmDrawFrame(decorations, draw_surface_icon, &icon);
+    GdiSetClip(client);
+    long status = paint_client(epoch, surface);
     GdiResetClip();
     return status;
 }

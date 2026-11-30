@@ -694,9 +694,6 @@ static long paint_settings(const NovaWmSceneGrant *grant, const NovaWmSceneFrame
 
 static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapshot, NativePaintStats *stats)
 {
-    if (!(snapshot->flags & NOVA_WM_SCENE_FRAME_NATIVE_MASK))
-        return NovaWmPaintSurfaceFrame(grant->header.epoch, snapshot);
-
     GdiRect f = RECT(snapshot->frame.x, snapshot->frame.y, snapshot->frame.w, snapshot->frame.h);
     bool explorer = (snapshot->flags & NOVA_WM_SCENE_FRAME_EXPLORER) != 0;
     bool settings = (snapshot->flags & NOVA_WM_SCENE_FRAME_SETTINGS) != 0;
@@ -706,6 +703,22 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
     bool placeholder = (snapshot->flags & NOVA_WM_SCENE_FRAME_PLACEHOLDER) != 0;
     bool network_prompt = (snapshot->flags & NOVA_WM_SCENE_FRAME_NETWORK_PROMPT) != 0;
     GdiRect client = RECT(snapshot->client.x, snapshot->client.y, snapshot->client.w, snapshot->client.h);
+    WmFrame frame = {
+        .rect = f, .title = snapshot->title, .style = snapshot->style,
+        .accent = snapshot->accent, .client_bg = snapshot->client_bg,
+        .active = (snapshot->flags & NOVA_WM_SCENE_FRAME_ACTIVE) != 0,
+        .acrylic = (snapshot->flags & NOVA_WM_SCENE_FRAME_ACRYLIC) != 0,
+        .maximized = (snapshot->flags & NOVA_WM_SCENE_FRAME_MAXIMIZED) != 0,
+        .fixed_size = (snapshot->flags & NOVA_WM_SCENE_FRAME_FIXED_SIZE) != 0,
+        .popup = (snapshot->flags & NOVA_WM_SCENE_FRAME_POPUP) != 0,
+        .hover = snapshot->hover,
+    };
+
+    if (!(snapshot->flags & NOVA_WM_SCENE_FRAME_NATIVE_MASK)) {
+        NovaWmFrameIcon icon = {snapshot->icon_kind, snapshot->icon_scale, snapshot->icon_tint};
+        return NovaWmPaintSurfaceFrame(grant->header.epoch, &frame, client, &snapshot->surface, icon);
+    }
+
     if (explorer) {
         long status = capture_explorer(grant, snapshot->native.window);
         if (status) return status;
@@ -777,7 +790,7 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
         long status = NtNovaWmCtl(&r.header, sizeof(r), scene.pixels, side * side * sizeof(UINT32));
         if (status) return status;
     }
-    NovaWmPaintDecorations(snapshot, draw_icon, snapshot);
+    WmDrawFrame(&frame, draw_icon, snapshot);
 
     GdiSetClip(client);
     long status = 0;
@@ -1230,11 +1243,7 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
     for (unsigned i = 0; i < count; ++i) {
         NovaWmSceneFrame *frame = &scene.frames.frames[i];
         if (frame->flags & NOVA_WM_SCENE_FRAME_CALENDAR) calendar = &frame->calendar.paint;
-        else if (!(frame->flags & (NOVA_WM_SCENE_FRAME_NOTEPAD | NOVA_WM_SCENE_FRAME_TERMINAL |
-                                   NOVA_WM_SCENE_FRAME_EXPLORER | NOVA_WM_SCENE_FRAME_SETTINGS |
-                                   NOVA_WM_SCENE_FRAME_PHOTOS | NOVA_WM_SCENE_FRAME_WELCOME |
-                                   NOVA_WM_SCENE_FRAME_STORE | NOVA_WM_SCENE_FRAME_PLACEHOLDER |
-                                             NOVA_WM_SCENE_FRAME_NETWORK_PROMPT))) ++win32_count;
+        else if (!(frame->flags & NOVA_WM_SCENE_FRAME_NATIVE_MASK)) ++win32_count;
         status = paint_frame(&grant, frame, &stats);
         if (status) {
             scene_recover(&grant, status);

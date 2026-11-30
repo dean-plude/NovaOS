@@ -31,6 +31,7 @@
 #include "consent.h"
 #include "wallpaper.h"
 #include "wallpaper_view.h"
+#include "workspace_view.h"
 #include "../apps/iconset.h"
 #include "../hal/display.h"
 #include "../fs/setup.h"
@@ -67,12 +68,6 @@
 static int g_theme = NOVA_WM_WALLPAPER_AURORA;
 
 #define ACCENT       UI_ACCENT
-
-static void glass(GdiRect r, int rad)
-{
-    ShellGlass(r, rad, DesktopAurora());
-}
-
 
 static bool g_ready;
 
@@ -177,32 +172,47 @@ static const struct {
 #define N_ICONS ((int)(sizeof(g_icons) / sizeof(g_icons[0])) - (SetupIsLive() ? 0 : 1))
 static int g_icon_sel = -1;
 
-static void draw_icon_emblem(int x, int y, int i)
+_Static_assert(sizeof(g_icons) / sizeof(g_icons[0]) == NOVA_WM_WORKSPACE_MAX_BUILTINS,
+               "Desktop built-in icon count");
+
+static FolderKind desktop_folder_kind(unsigned index)
 {
-    /* 48x48 emblem area at (x,y), in the shared icon style */
-    switch (g_icons[i].kind) {
-    case ICON_PC:      AppDrawPcIcon(x, y, 48); break;
-    case ICON_DOCS:    AppDrawFolderKindIcon(FOLDER_DOCUMENTS, x, y, 48); break;
-    case ICON_FOLDER:  AppDrawFolderKindIcon(FOLDER_DOWNLOADS, x, y, 48); break;
-    case ICON_PHOTOS:  AppDrawFolderKindIcon(FOLDER_PICTURES, x, y, 48); break;
-    case ICON_PROJECT: AppDrawFolderKindIcon(FOLDER_PROJECTS, x, y, 48); break;
-    case ICON_APP:     AppDrawIcon((AppId)g_icons[i].app, x + 3, y + 3, 42); break;
-    }
+    static const FolderKind kinds[] = {
+        [ICON_DOCS] = FOLDER_DOCUMENTS, [ICON_FOLDER] = FOLDER_DOWNLOADS,
+        [ICON_PROJECT] = FOLDER_PROJECTS, [ICON_PHOTOS] = FOLDER_PICTURES,
+    };
+    return kinds[g_icons[index].kind];
+}
+
+static void draw_icon_emblem(GdiRect icon, unsigned index)
+{
+    if (g_icons[index].kind == ICON_PC) AppDrawPcIcon(icon.x, icon.y, icon.w);
+    else if (g_icons[index].kind == ICON_APP) AppDrawIcon((AppId)g_icons[index].app, icon.x, icon.y, icon.w);
+    else AppDrawFolderKindIcon(desktop_folder_kind(index), icon.x, icon.y, icon.w);
 }
 
 /* What is in C:\\Desktop (shortcuts installers made, files saved there)
  * follows the built-in icons, rescanned whenever the desktop is drawn */
-#define MAX_DESK_FILES 24
+#define MAX_DESK_FILES NOVA_WM_WORKSPACE_MAX_FILES
 static char g_dfile[MAX_DESK_FILES][RAMFS_PATH_MAX];
 static int g_ndfiles;
 
+static unsigned desktop_file_nodes(RamNode **nodes)
+{
+    unsigned count = 0;
+    RamNode *d = RamfsResolve(NULL, "\\Desktop");
+    for (RamNode *c = d && d->dir ? d->child : NULL; c && count < MAX_DESK_FILES; c = c->next)
+        if (c->name[0] != '.' && strcmp(c->name, "desktop.ini"))
+            nodes[count++] = c;
+    return count;
+}
+
 static void scan_desktop_files(void)
 {
-    g_ndfiles = 0;
-    RamNode *d = RamfsResolve(NULL, "\\Desktop");
-    for (RamNode *c = d && d->dir ? d->child : NULL; c && g_ndfiles < MAX_DESK_FILES; c = c->next)
-        if (c->name[0] != '.' && strcmp(c->name, "desktop.ini"))
-            RamfsPath(c, g_dfile[g_ndfiles++], RAMFS_PATH_MAX);
+    RamNode *nodes[MAX_DESK_FILES];
+    g_ndfiles = (int)desktop_file_nodes(nodes);
+    for (int i = 0; i < g_ndfiles; i++)
+        RamfsPath(nodes[i], g_dfile[i], RAMFS_PATH_MAX);
 }
 
 static UINT64 desktop_files_signature(void)
@@ -224,59 +234,44 @@ static bool aurora_workspace_visible(void)
 
 static void draw_aurora_workspace(void);
 
-static void icon_cell(int i, int *x, int *y)
+static void desktop_file_label(char *name, char label[48])
 {
-    if (aurora_workspace_visible()) {
-        if (i < N_ICONS) { *x = 28; *y = 180 + i * 48; return; }
-        i -= N_ICONS;
-        int rows = (GdiScreenH() - 180 - 84) / 72;
-        if (rows < 1) rows = 1;
-        *x = 184 + (i / rows) * 88;
-        *y = 180 + (i % rows) * 72;
-        return;
-    }
-    int rows = (GdiScreenH() - 24 - 120) / 96;          /* clear of the dock */
-    if (rows < 1) rows = 1;
-    *x = 20 + (i / rows) * 100;
-    *y = 24 + (i % rows) * 96;
+    char *dot = strrchr(name, '.');
+    if (dot && ends_with_ci(dot, ".lnk")) *dot = '\0';
+    fit_text(name, 86, label, 48, false);
 }
 
 static void draw_desktop_icons(void)
 {
     g_hot_bg_n = 0;
     draw_aurora_workspace();
-    FsLock();                                           /* (C:\\Desktop's files; not the labels' shadows) */
+    FsLock();                                           /* (C:\Desktop's files; not the labels' shadows) */
     scan_desktop_files();
     FsUnlock();
-    for (int i = 0; i < N_ICONS + g_ndfiles; i++) {
-        int x, y;
-        icon_cell(i, &x, &y);
-        if (aurora_workspace_visible() && i < N_ICONS) continue;
-        bool compact = aurora_workspace_visible();
-        int emblem = compact ? 32 : 48;
-        GdiRect cell = RECT(x, y - 6, 88, compact ? 68 : 84);
-        if (i == g_icon_sel) GdiRoundAlpha(cell, 6, GDI_WHITE, 38);   /* soft, no outline */
+    bool compact = aurora_workspace_visible();
+    unsigned builtins = (unsigned)N_ICONS;
+    for (unsigned i = compact ? builtins : 0; i < builtins + (unsigned)g_ndfiles; i++) {
+        bool small = i < builtins && g_icons[i].kind == ICON_APP;
+        WorkspaceGridCell cell = WorkspaceGridLayout(compact, GdiScreenH(), builtins, i, small);
+        if ((int)i == g_icon_sel) WorkspacePaintSelection(&cell);
         char label[48];
-        if (i < N_ICONS) {
-            draw_icon_emblem(x + 20, y, i);
+        if (i < builtins) {
+            draw_icon_emblem(cell.icon, i);
             strncpy(label, g_icons[i].label, sizeof(label) - 1);
             label[sizeof(label) - 1] = '\0';
         } else {
             FsLock();
-            RamNode *n = RamfsResolve(NULL, g_dfile[i - N_ICONS]);
-            if (n) AppDrawNodeIcon(n, x + (88 - emblem) / 2, y, emblem);
+            RamNode *n = RamfsResolve(NULL, g_dfile[i - builtins]);
+            if (n) AppDrawNodeIcon(n, cell.icon.x, cell.icon.y, cell.icon.w);
             char name[RAMFS_NAME_MAX];
             if (n) strncpy(name, n->name, sizeof(name) - 1);
             FsUnlock();
             if (!n) continue;
             name[sizeof(name) - 1] = '\0';
-            char *dot = strrchr(name, '.');
-            if (dot && ends_with_ci(dot, ".lnk")) *dot = '\0';   /* shortcuts go by their name */
-            fit_text(name, 86, label, sizeof(label), false);
+            desktop_file_label(name, label);
         }
-        /* a soft blurred shadow keeps labels readable on any wallpaper */
-        GdiTextShadowCenter(x, y + emblem + 6, 88, label, TXT_LIGHT, 205);
-        HOT_BG(cell, ACT_ICON, i);
+        WorkspacePaintLabel(&cell, label);
+        HOT_BG(cell.hit, ACT_ICON, (int)i);
     }
 }
 
@@ -1445,6 +1440,121 @@ bool DesktopCopyWallpaperPixels(const NovaWmWallpaperPaint *expected, size_t off
         RecoverySafeMode() || LogonActive() || ConsentActive())
         return false;
     return WallpaperCopyAdopted(&expected->image, offset, out, bytes);
+}
+
+static bool workspace_snapshot_allowed(void)
+{
+    int w = GdiScreenW(), h = GdiScreenH();
+    return g_ready && w > 0 && w <= 32768 && h > 0 && h <= 32768 &&
+           !RecoverySafeMode() && !LogonActive() && !ConsentActive();
+}
+
+static RamNode *resolve_desktop_node(RamNode *node)
+{
+    char path[RAMFS_PATH_MAX];
+    RamfsPath(node, path, sizeof(path));
+    return RamfsResolve(NULL, path);
+}
+
+static void describe_builtin_grid_icon(unsigned index, int size, int scale,
+                                       NovaWmIconPaint *out, UINT32 *pixels)
+{
+    if (g_icons[index].kind == ICON_PC) AppDescribePcIcon(size, scale, out, pixels);
+    else if (g_icons[index].kind == ICON_APP) AppDescribeIcon((AppId)g_icons[index].app, size, scale, out, pixels);
+    else AppDescribeFolderIcon(desktop_folder_kind(index), size, scale, out, pixels);
+}
+
+bool DesktopDescribeWorkspacePaint(uint32_t scale, NovaWmWorkspacePaint *out)
+{
+    if (!out || !workspace_snapshot_allowed() || (scale != 1 && scale != 2) ||
+        scale != (uint32_t)GdiScale())
+        return false;
+    bool compact = aurora_workspace_visible();
+    RamNode *nodes[MAX_DESK_FILES];
+    unsigned builtins = (unsigned)N_ICONS;
+    unsigned count = builtins + desktop_file_nodes(nodes);
+    *out = (NovaWmWorkspacePaint){
+        .width = GdiScreenW(), .height = GdiScreenH(), .scale = scale,
+        .builtin_count = builtins, .grid_count = count,
+        .flags = compact ? NOVA_WM_WORKSPACE_AURORA : 0,
+    };
+    if (compact) {
+        workspace_text(out);
+        for (unsigned i = 0; i < NOVA_WM_WORKSPACE_CARD_ASSETS; i++)
+            AppDescribeIcon(workspace_card_app(i), WorkspaceAssetSide(out, i), (int)scale, &out->cards[i], NULL);
+    }
+    for (unsigned i = compact ? builtins : 0; i < count; i++) {
+        NovaWmWorkspaceGridIcon *g = &out->grid[i];
+        if ((int)i == g_icon_sel) g->flags |= NOVA_WM_WORKSPACE_GRID_SELECTED;
+        if (i < builtins) {
+            g->flags |= NOVA_WM_WORKSPACE_GRID_PRESENT;
+            if (g_icons[i].kind == ICON_APP) g->flags |= NOVA_WM_WORKSPACE_GRID_SMALL_APP;
+            strncpy(g->label, g_icons[i].label, sizeof(g->label) - 1);
+            int size = WorkspaceAssetSide(out, NOVA_WM_WORKSPACE_CARD_ASSETS + i);
+            describe_builtin_grid_icon(i, size, (int)scale, &g->icon, NULL);
+        } else {
+            RamNode *file = resolve_desktop_node(nodes[i - builtins]);
+            if (!file) continue;
+            g->flags |= NOVA_WM_WORKSPACE_GRID_PRESENT;
+            char name[RAMFS_NAME_MAX];
+            strncpy(name, file->name, sizeof(name) - 1);
+            name[sizeof(name) - 1] = '\0';
+            desktop_file_label(name, g->label);
+            int size = WorkspaceAssetSide(out, NOVA_WM_WORKSPACE_CARD_ASSETS + i);
+            AppDescribeNodeIcon(file, size, (int)scale, &g->icon, NULL);
+        }
+    }
+    return true;
+}
+
+bool DesktopCopyWorkspaceIcon(unsigned asset, uint32_t scale, UINT32 *pixels)
+{
+    if (asset >= NOVA_WM_WORKSPACE_MAX_ASSETS || !pixels || !workspace_snapshot_allowed() ||
+        (scale != 1 && scale != 2) || scale != (uint32_t)GdiScale())
+        return false;
+    bool compact = aurora_workspace_visible();
+    NovaWmIconPaint icon = {0};
+    if (asset < NOVA_WM_WORKSPACE_CARD_ASSETS) {
+        if (!compact) return false;
+        int size = asset < NOVA_WM_WORKSPACE_PINNED ? 20 : 24;
+        AppDescribeIcon(workspace_card_app(asset), size, (int)scale, &icon, pixels);
+    } else {
+        unsigned i = asset - NOVA_WM_WORKSPACE_CARD_ASSETS;
+        unsigned builtins = (unsigned)N_ICONS;
+        if (i < builtins) {
+            if (compact) return false;
+            int size = g_icons[i].kind == ICON_APP ? 42 : 48;
+            describe_builtin_grid_icon(i, size, (int)scale, &icon, pixels);
+        } else {
+            RamNode *nodes[MAX_DESK_FILES];
+            unsigned n = desktop_file_nodes(nodes);
+            if (i - builtins >= n) return false;
+            RamNode *file = resolve_desktop_node(nodes[i - builtins]);
+            if (!file) return false;
+            AppDescribeNodeIcon(file, compact ? 32 : 48, (int)scale, &icon, pixels);
+        }
+    }
+    return icon.kind == NOVA_WM_ICON_ARGB;
+}
+
+bool DesktopCommitWorkspacePaint(void)
+{
+    if (!workspace_snapshot_allowed()) return false;
+    bool compact = aurora_workspace_visible();
+    unsigned builtins = (unsigned)N_ICONS;
+    g_hot_bg_n = 0;
+    if (compact) {
+        unsigned count = WORKSPACE_NAV_COUNT;
+        WorkspaceHits hits = WorkspaceHitLayout(GdiScreenW(), count);
+        register_workspace_hits(&hits, count);
+    }
+    scan_desktop_files();
+    for (unsigned i = compact ? builtins : 0; i < builtins + (unsigned)g_ndfiles; i++) {
+        if (i >= builtins && !RamfsResolve(NULL, g_dfile[i - builtins])) continue;
+        WorkspaceGridCell cell = WorkspaceGridLayout(compact, GdiScreenH(), builtins, i, false);
+        HOT_BG(cell.hit, ACT_ICON, (int)i);
+    }
+    return true;
 }
 
 void DesktopDrawThemePreview(int i, GdiRect r)

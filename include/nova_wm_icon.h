@@ -35,6 +35,7 @@ enum {
     NOVA_WM_ICON_PROGRAM = 3,
     NOVA_WM_ICON_FOLDER = 4,
     NOVA_WM_ICON_FILE = 5,
+    NOVA_WM_ICON_PC = 6,
 };
 
 typedef struct NovaWmIconPaint {

@@ -84,6 +84,7 @@ void AppDescribeNodeIcon(RamNode *node, int size, int scale, NovaWmIconPaint *ou
 void AppDrawNodeIcon(RamNode *f, int x, int y, int size);
 void AppDrawFolderIcon(int x, int y, int size);
 void AppDrawFileIcon(int x, int y, int size);
+void AppDescribePcIcon(int size, int scale, NovaWmIconPaint *out, UINT32 *pixels);
 void AppDrawPcIcon(int x, int y, int size);         /* "This PC" */
 
 /* Special folders (C:\Documents, ...) show their purpose on the folder */

@@ -867,18 +867,19 @@ void AppDrawFileIcon(int x, int y, int s)
     AppPaintIcon(&icon, NULL, x, y, s);
 }
 
-/* Flat monitor: "This PC" */
 void AppDrawPcIcon(int x, int y, int s)
 {
     if (IconDraw(IconSetPc(), x, y, s)) return;
-    int r = s * 8 / 100 + 1;
-    GdiRoundRect(RECT(x + s * 6 / 100, y + s * 12 / 100, s * 88 / 100, s * 60 / 100), r,
-                 GDI_C(0x2A, 0x30, 0x3C), GDI_TRANSPARENT);
-    GdiRoundGradV(RECT(x + s * 10 / 100, y + s * 16 / 100, s * 80 / 100, s * 52 / 100), r > 1 ? r - 1 : 1,
-                  GDI_C(0x6C, 0xB6, 0xFF), GDI_C(0x2F, 0x6B, 0xE8));
-    GdiFillRect(RECT(x + s * 44 / 100, y + s * 72 / 100, s * 12 / 100, s * 10 / 100), GDI_C(0x8A, 0x94, 0xA6));
-    GdiRoundRect(RECT(x + s * 28 / 100, y + s * 80 / 100, s * 44 / 100, s * 7 / 100 + 1), s * 3 / 100 + 1,
-                 GDI_C(0xB4, 0xBC, 0xC8), GDI_TRANSPARENT);
+    NovaWmIconPaint icon = { .kind = NOVA_WM_ICON_PC };
+    AppPaintIcon(&icon, NULL, x, y, s);
+}
+
+void AppDescribePcIcon(int size, int scale, NovaWmIconPaint *out, UINT32 *pixels)
+{
+    if (IconExport(IconSetPc(), size, scale, pixels))
+        *out = (NovaWmIconPaint){ .kind = NOVA_WM_ICON_ARGB };
+    else
+        *out = (NovaWmIconPaint){ .kind = NOVA_WM_ICON_PC };
 }
 
 FolderKind AppFolderKind(const RamNode *d)

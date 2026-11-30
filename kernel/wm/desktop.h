@@ -25,6 +25,7 @@
 #include "../../include/nova_wm_start_search.h"
 #include "../../include/nova_wm_start_home.h"
 #include "../../include/nova_wm_wallpaper.h"
+#include "../../include/nova_wm_workspace.h"
 
 /* Initialize the shell and register its layers with the window manager.
  * Must be called after WmInitialize() and GdiInitialize(). */
@@ -132,6 +133,13 @@ void DesktopOverlayWithReplayedSwitcher(void);
  * broker must bind this to its separate live scene/background lease. */
 bool DesktopDescribeWallpaperPaint(NovaWmWallpaperPaint *out);
 bool DesktopCopyWallpaperPixels(const NovaWmWallpaperPaint *expected, size_t offset, void *out, size_t bytes);
+
+/* Primary-head workspace: call with desktop and filesystem locks held and
+ * a live ordinary scene/session. Capture and icon reads leave hits intact.
+ * Commit only after validating that the same background was accepted. */
+bool DesktopDescribeWorkspacePaint(uint32_t scale, NovaWmWorkspacePaint *out);
+bool DesktopCopyWorkspaceIcon(unsigned asset, uint32_t scale, UINT32 *pixels);
+bool DesktopCommitWorkspacePaint(void);
 
 /* Wallpaper / colour themes (Settings > Personalization) */
 int         DesktopThemeCount(void);

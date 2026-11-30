@@ -320,6 +320,7 @@ set(KERNEL_C_SOURCES
     wm/consent.c
     wm/wallpaper.c
     wm/wallpaper_view.c
+    wm/workspace_view.c
     wm/clipboard.c
     wm/input.c
     wm/kbdlayout.c

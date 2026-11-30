@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay Start Home or Alt+Tab and compare the displayed pixels.
+"""Replay ordinary shell scenes and compare the displayed pixels.
 
 Run capture on the baseline image and on a NOVA_WM_SCENE_TEST image using
 the same NovaOS QEMU profile. Use --ring3 on the latter to require the
@@ -17,7 +17,13 @@ from wm_scene import Nova, build_fixture, diff_rgb, serial_text, wait_serial
 
 VGA = ('-vga', 'none', '-device', 'VGA,vgamem_mb=8,xres=1920,yres=1080')
 RTC = ('-rtc', 'base=2026-11-30T10:00:00,clock=vm')
-PHASES = {'start-home': ('home', 'hover', 'activated'), 'switcher': ('switcher', 'selected')}
+PHASES = {
+    'start-home': ('home', 'hover', 'activated'),
+    'switcher': ('switcher', 'selected'),
+    'backdrop': ('aurora', 'sunset', 'ocean', 'twilight', 'aurora-restored'),
+    'context-menu': ('menu', 'menu-hover', 'theme'),
+}
+BACKDROP_ACK = re.compile(r'nova-wm: painted desktop background in Ring 3, scene \d+').search
 
 
 def start_home(nova, output, ring3):
@@ -87,6 +93,57 @@ def switcher(nova, output, ring3):
     print('PASS Alt+Tab highlighted a card and activated the back client')
 
 
+def desktop_capture(nova, output, name):
+    nova.move_to(0, 0)
+    time.sleep(.95)
+    nova.shot(str(output / f'{name}.png'))
+
+
+def require_picture_changes(output, scene):
+    frames = [Image.open(output / f'{name}.png').convert('RGB') for name in PHASES[scene]]
+    assert all(frame.size == (1920, 1080) for frame in frames)
+    assert all(diff_rgb(a, b, 1).getbbox() for a, b in zip(frames, frames[1:]))
+
+
+def backdrop(nova, output, ring3):
+    if ring3:
+        wait_serial(output, 0, 'initial background ACK missing', BACKDROP_ACK, 75)
+    nova.qmp.key('alt', 'f4')
+    phases = PHASES['backdrop']
+    desktop_capture(nova, output, phases[0])
+    for name in phases[1:]:
+        mark = len(serial_text(output))
+        nova.click(1400, 650, button=2)
+        nova.click(1470, 780)
+        if ring3:
+            wait_serial(output, mark, f'{name}: new background ACK missing', BACKDROP_ACK, 60)
+        desktop_capture(nova, output, name)
+    require_picture_changes(output, 'backdrop')
+    print('PASS Aurora, Sunset, Ocean, Twilight and return to Aurora')
+
+
+def context_menu(nova, output, ring3):
+    nova.qmp.key('alt', 'f4')
+    nova.move_to(0, 0)
+    time.sleep(.7)
+    mark = len(serial_text(output))
+    nova.click(1400, 650, button=2)
+    if ring3:
+        wait_serial(output, mark, 'context menu paint ACK missing',
+                    re.compile(r'painted shell context menu in Ring 3, scene \d+').search, 60)
+    desktop_capture(nova, output, 'menu')
+    nova.move_to(1470, 780)
+    time.sleep(.7)
+    nova.shot(str(output / 'menu-hover.png'))
+    mark = len(serial_text(output))
+    nova.click(1470, 780)
+    if ring3:
+        wait_serial(output, mark, 'context menu click did not change theme', BACKDROP_ACK, 60)
+    desktop_capture(nova, output, 'theme')
+    require_picture_changes(output, 'context-menu')
+    print('PASS context menu, hover and Next wallpaper')
+
+
 def compare(scene, baseline, candidate):
     for phase in PHASES[scene]:
         name = f'{phase}.png'
@@ -120,7 +177,10 @@ def main():
     puts = build_fixture(output) if args.scene == 'switcher' else []
     nova = Nova(str(args.image.resolve()), work=str(output), puts=puts, vga=VGA, extra_args=RTC, boot_timeout=360)
     try:
-        run = start_home if args.scene == 'start-home' else switcher
+        run = {
+            'start-home': start_home, 'switcher': switcher,
+            'backdrop': backdrop, 'context-menu': context_menu,
+        }[args.scene]
         run(nova, output, args.ring3)
     finally:
         nova.close()

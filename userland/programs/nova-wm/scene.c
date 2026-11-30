@@ -655,6 +655,15 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
             else if (!status)
                 status = ST_NOT_SUPPORTED;
         }
+        if (status == ST_DEVICE_NOT_READY) {
+            NovaWmSettingsAboutPaint about;
+            r.header.operation = NOVA_WM_SCENE_SETTINGS_ABOUT;
+            status = NtNovaWmCtl(&r.header, sizeof(r), &about, sizeof(about));
+            if (!status && SettingsPaintAboutSnapshot(&about, grant->scene, client))
+                stats->settings_operation = r.header.operation;
+            else if (!status)
+                status = ST_NOT_SUPPORTED;
+        }
     } else if (welcome) {
         NovaWmWelcomePaint paint;
         memcpy(&paint, scene.welcome_packet, sizeof(paint));
@@ -1136,6 +1145,7 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
     if (stats.settings_operation &&
         (scene.settings_generation != grant.generation || scene.settings_operation != stats.settings_operation)) {
         const char *page = "System";
+        if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_ABOUT) page = "About";
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_DISPLAY) page = "Display";
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_STORAGE) page = "Storage";
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_SOUND) page = "Sound";

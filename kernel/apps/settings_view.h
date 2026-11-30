@@ -108,3 +108,7 @@ bool SettingsPaintSoundSnapshot(const NovaWmSettingsSoundPaint *snapshot, uint64
 int SettingsStorageFill(int width, UINT64 used, UINT64 total);
 int SettingsPaintStorage(const NovaWmSettingsStorageInfo *storage, int x, int y, int width);
 bool SettingsPaintStorageSnapshot(const NovaWmSettingsStoragePaint *snapshot, uint64_t generation, GdiRect client);
+
+#define SETTINGS_ABOUT_BODY_H (40 + 34 + 3 * 50 + 44)
+int SettingsPaintAbout(const char *version, int x, int y, int width);
+bool SettingsPaintAboutSnapshot(const NovaWmSettingsAboutPaint *snapshot, uint64_t generation, GdiRect client);

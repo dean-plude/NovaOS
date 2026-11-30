@@ -33,3 +33,7 @@ bool SettingsDescribeStoragePaint(const struct WND *window, uint64_t generation,
 bool SettingsStoragePaintMatches(const NovaWmSettingsStoragePaint *sealed,
                                   const NovaWmSettingsStoragePaint *live);
 bool SettingsCommitStoragePaint(struct WND *window);
+
+bool SettingsDescribeAboutPaint(const struct WND *window, uint64_t generation, uint32_t scale,
+                                NovaWmSettingsAboutPaint *out);
+bool SettingsCommitAboutPaint(struct WND *window);

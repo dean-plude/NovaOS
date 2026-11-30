@@ -442,3 +442,44 @@ bool SettingsPaintStorageSnapshot(const NovaWmSettingsStoragePaint *p, uint64_t 
     GdiSetClip(saved);
     return true;
 }
+
+int SettingsPaintAbout(const char *version, int x, int y, int w)
+{
+    GdiTextLarge(x, y, "NovaOS", UI_TEXT);             y += 40;
+    GdiTextT(x, y, version, UI_TEXT2); y += 34;
+    SettingsPaintValueRow(x, y, w, "Kernel", "Nova, NT-style syscalls (Win10 1903 ABI)"); y += 50;
+    SettingsPaintValueRow(x, y, w, "Desktop", "Kernel GDI + window manager");            y += 50;
+    SettingsPaintValueRow(x, y, w, "UI font", "Inter 4.1 (SIL OFL 1.1)");                 y += 50;
+    SettingsPaintValueRow(x, y, w, "Monospace font", "Cascadia Mono (SIL OFL 1.1)");
+    return y + 44;
+}
+
+bool SettingsPaintAboutSnapshot(const NovaWmSettingsAboutPaint *p, uint64_t generation, GdiRect c)
+{
+    if (!p || !generation || p->generation != generation || !SettingsClientPaintFits(c) ||
+        p->width != c.w || p->height != c.h ||
+        (p->scale != 1 && p->scale != 2) || p->scale != (uint32_t)GdiScale() ||
+        p->content_pos < 0 || p->content_pos > 32768 || !terminated(p->version, sizeof(p->version)))
+        return false;
+
+    SettingsFrame f = SettingsFrameOf(c);
+    int range = f.py - f.view.y + SETTINGS_ABOUT_BODY_H + 24;
+    if (!valid_navigation(&p->navigation, c, &f) ||
+        !valid_bar(&p->content_bar, range, RECT(c.w - UI_SB_W, f.view.y, UI_SB_W, f.view.h)))
+        return false;
+
+    GdiRect saved = GdiClipRect(), bounds = intersection(saved, c);
+    if (bounds.w <= 0 || bounds.h <= 0) return true;
+    GdiSetClip(bounds);
+    SettingsPaintSidebar(&p->navigation, c, &f);
+    GdiTextLarge(c.x + f.px, c.y + 20, "About", UI_TEXT);
+    GdiRect view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
+    if (GdiInClip(view)) {
+        GdiSetClip(intersection(bounds, view));
+        SettingsPaintAbout(p->version, c.x + f.px, c.y + f.py - p->content_pos, f.pw);
+        GdiSetClip(bounds);
+    }
+    UiPaintScrollbar(&p->content_bar, c);
+    GdiSetClip(saved);
+    return true;
+}

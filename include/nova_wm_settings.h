@@ -122,6 +122,19 @@ _Static_assert(offsetof(NovaWmSettingsStoragePaint, storage) == 776, "WM Setting
 _Static_assert(offsetof(NovaWmSettingsStorageInfo, memory) == 80, "WM Settings Storage PMM observation");
 _Static_assert(sizeof(NovaWmSettingsStoragePaint) == 928, "WM Settings Storage ABI");
 
+typedef struct NovaWmSettingsAboutPaint {
+    uint64_t generation;
+    int32_t width, height;
+    uint32_t scale;
+    int32_t content_pos;
+    NovaWmScrollPaint content_bar;
+    NovaWmSettingsNavigation navigation;
+    char version[96];
+} NovaWmSettingsAboutPaint;
+
+_Static_assert(offsetof(NovaWmSettingsAboutPaint, version) == 776, "WM Settings About layout");
+_Static_assert(sizeof(NovaWmSettingsAboutPaint) == 872, "WM Settings About ABI");
+
 _Static_assert(sizeof(NovaWmSettingsNavRow) == 40, "WM Settings nav row ABI");
 _Static_assert(sizeof(NovaWmSettingsNavigation) == 716, "WM Settings navigation ABI");
 _Static_assert(offsetof(NovaWmSettingsSystemPaint, navigation) == 60, "WM Settings navigation layout");

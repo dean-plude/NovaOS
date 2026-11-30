@@ -1796,17 +1796,16 @@ static void prn_key(Settings *st, const KeyEvent *k)
     }
 }
 
+static void describe_about_version(char version[96])
+{
+    ksnprintf(version, 96, "Version %s  -  a Windows-compatible OS research project", NovaVersion());
+}
+
 static int page_about(int x, int y, int w)
 {
-    GdiTextLarge(x, y, "NovaOS", UI_TEXT);             y += 40;
-    char ver[96];
-    ksnprintf(ver, sizeof(ver), "Version %s  -  a Windows-compatible OS research project", NovaVersion());
-    GdiTextT(x, y, ver, UI_TEXT2); y += 34;
-    SettingsPaintValueRow(x, y, w, "Kernel", "Nova, NT-style syscalls (Win10 1903 ABI)"); y += 50;
-    SettingsPaintValueRow(x, y, w, "Desktop", "Kernel GDI + window manager");            y += 50;
-    SettingsPaintValueRow(x, y, w, "UI font", "Inter 4.1 (SIL OFL 1.1)");                 y += 50;
-    SettingsPaintValueRow(x, y, w, "Monospace font", "Cascadia Mono (SIL OFL 1.1)");
-    return y + 44;
+    char version[96];
+    describe_about_version(version);
+    return SettingsPaintAbout(version, x, y, w);
 }
 
 /* -----------------------------------------------------------------------
@@ -2401,6 +2400,44 @@ bool SettingsCommitStoragePaint(WND *w)
     SettingsFrame f = SettingsFrameOf(c);
     describe_navigation(st, c, &f, &st->nb, NULL);
     int pos = describe_page_scroll(&st->sb, c, &f, SETTINGS_STORAGE_BODY_H, NULL);
+    if (st->sb.pos != pos) WmInvalidate();
+    return true;
+}
+
+static bool about_paint_allowed(const WND *w, GdiRect client)
+{
+    if (!SettingsIsWindow(w) || w->popup || w->owner || w->disabled || !SettingsClientPaintFits(client))
+        return false;
+    const Settings *st = w->user;
+    return st->page == SETTINGS_ABOUT && !st->check;
+}
+
+bool SettingsDescribeAboutPaint(const WND *w, uint64_t generation, uint32_t scale, NovaWmSettingsAboutPaint *out)
+{
+    if (!w || !generation || !out || (scale != 1 && scale != 2) || scale != (uint32_t)GdiScale())
+        return false;
+    GdiRect c = WmClientRect(w);
+    if (!about_paint_allowed(w, c)) return false;
+
+    const Settings *st = w->user;
+    SettingsFrame f = SettingsFrameOf(c);
+    UiScroll nav = st->nb, content = st->sb;
+    *out = (NovaWmSettingsAboutPaint){ .generation = generation, .width = c.w, .height = c.h, .scale = scale };
+    describe_navigation(st, c, &f, &nav, &out->navigation);
+    out->content_pos = describe_page_scroll(&content, c, &f, SETTINGS_ABOUT_BODY_H, &out->content_bar);
+    describe_about_version(out->version);
+    return true;
+}
+
+bool SettingsCommitAboutPaint(WND *w)
+{
+    if (!w) return false;
+    GdiRect c = WmClientRect(w);
+    if (!about_paint_allowed(w, c)) return false;
+    Settings *st = w->user;
+    SettingsFrame f = SettingsFrameOf(c);
+    describe_navigation(st, c, &f, &st->nb, NULL);
+    int pos = describe_page_scroll(&st->sb, c, &f, SETTINGS_ABOUT_BODY_H, NULL);
     if (st->sb.pos != pos) WmInvalidate();
     return true;
 }

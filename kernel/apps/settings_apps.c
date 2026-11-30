@@ -230,8 +230,7 @@ bool AppsPageKey(const KeyEvent *k)
     if (k->scancode == KEY_ENTER && !k->extended && g_ask >= 0) { uninstall(g_ask); return true; }
     if (!k->extended) return false;
     /* Navigation must work before a newly opened page gets its first frame. */
-    if ((k->scancode == KEY_DOWN || k->scancode == KEY_UP) && um_registry_generation() != g_gen)
-        list();
+    if (k->scancode == KEY_DOWN || k->scancode == KEY_UP) refresh_rows();
     if (!g_n) return false;
     if (k->scancode == KEY_DOWN) { g_sel = g_sel + 1 < g_n ? g_sel + 1 : g_n - 1; g_ask = -1; return true; }
     if (k->scancode == KEY_UP && g_sel > 0) { g_sel--; g_ask = -1; return true; }
@@ -256,5 +255,9 @@ bool AppsPageTick(void)
         kprintf("[SETTINGS] Apps: %s %s (%u)\n", g_job_full, status ? "not uninstalled" : "uninstalled", status);
         return true;
     }
-    return um_registry_generation() != g_gen || um_session_rid() != g_rows_rid;
+    if (um_registry_generation() == g_gen && um_session_rid() == g_rows_rid) return false;
+    /* Consume the observed change before queuing a scene. Repeated damage
+     * marks otherwise invalidate that scene while the peer is drawing it. */
+    list();
+    return true;
 }

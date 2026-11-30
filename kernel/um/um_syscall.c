@@ -23,7 +23,9 @@
 #include "../arch/x86_64/cpu.h"
 #include "../arch/x86_64/apic.h"
 #include "../wm/clipboard.h"
+#include "../wm/consent.h"
 #include "../wm/desktop.h"
+#include "../wm/logon.h"
 #include "../apps/apps.h"
 #include "../hal/acpi.h"
 #include "../hal/aml.h"
@@ -34,6 +36,7 @@
 #include "../ke/kpcr.h"
 #include "../ke/idle.h"
 #include "../fs/recovery.h"
+#include "../fs/reset.h"
 #include "../fs/persist.h"
 
 #define ST_SUCCESS                 0x00000000u
@@ -2744,6 +2747,16 @@ void UmClockSet(UINT64 now_100ns)
 static UINT64 sys_shutdown_system(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 {
     (void)a2; (void)a3; (void)a4;
+    if (a1 == 4) {   /* NovaOS's InitiateShutdown reset with personal files retained. */
+        UmProcess *caller = UmCurrent();
+        UINT32 session = um_session_rid();
+        if (!caller || !session || caller->session != session || !um_session_signed_in(session) ||
+            LogonActive() || ConsentActive() || !um_caller_is_admin())
+            return ST_ACCESS_DENIED;
+        if (!ResetRequest()) return ST_NOT_SUPPORTED;
+        DesktopPowerRequest(POWER_RESTART);
+        return ST_SUCCESS;
+    }
     if ((UINT32)a1 > 3) return ST_INVALID_PARAMETER;
     if ((UINT32)a1 == 3 && !RecoveryRequestMenu()) return ST_NOT_SUPPORTED;
     kprintf("[UM] NtShutdownSystem(%s)\n", (UINT32)a1 == 3 ? "reboot to Advanced startup" :

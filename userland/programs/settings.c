@@ -1,5 +1,6 @@
 /* The standalone Settings process owns its pages and Win32 window. */
 #include <windows.h>
+#include <shellapi.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
@@ -159,6 +160,7 @@ static unsigned navigation_pages(SettingsPage pages[SETTINGS_PAGE_COUNT])
 static void change_page(SettingsPage page)
 {
     if (current_page != page) {
+        if (current_page == PAGE_SYSTEM) reset_confirm = false;
         if (current_page == PAGE_PERSONALIZATION) release_pictures();
         if (current_page == PAGE_SOUND) stop_sound();
         if (page == PAGE_PERSONALIZATION) load_personalization();
@@ -385,6 +387,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         InvalidateRect(w, NULL, FALSE);
         break;
     case WM_TIMER:
+        poll_reset();
         if (current_page == PAGE_STORAGE || current_page == PAGE_SYSTEM ||
             (current_page == PAGE_NETWORK && refresh_network()) ||
             (current_page == PAGE_SOUND && refresh_sound()))
@@ -437,6 +440,8 @@ static bool command_page(const char *arg, SettingsPage *page)
 
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--reset-keep-files"))
+        return (int)InitiateShutdownW(NULL, NULL, 0, SHUTDOWN_RESTART | SHUTDOWN_NOVA_RESET_KEEP_FILES, 0);
     SettingsPage initial = PAGE_SYSTEM;
     if (argc > 1 && !command_page(argv[1], &initial)) return 1;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -470,6 +475,7 @@ int main(int argc, char **argv)
     if (heading) DeleteObject(heading);
     release_personalization();
     stop_sound();
+    if (reset_worker) CloseHandle(reset_worker);
     if (network_iphelper) FreeLibrary(network_iphelper);
     return result < 0;
 }

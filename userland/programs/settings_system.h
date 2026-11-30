@@ -13,6 +13,9 @@ static struct {
     char device[64], processor[128], type[80], release[40], abi[80];
 } system_info;
 static bool advanced_startup_failed;
+static bool reset_confirm;
+static HANDLE reset_worker;
+static DWORD reset_error;
 
 static void read_system_strings(void)
 {
@@ -115,6 +118,14 @@ static void recovery_button(GdiRect button, const char *label, bool enabled)
     GdiTextCenter(button.x, button.y + (button.h - GDI_FONT_H) / 2, button.w, label, enabled ? UI_TEXT : UI_TEXT3);
 }
 
+static void poll_reset(void)
+{
+    if (!reset_worker || WaitForSingleObject(reset_worker, 0) == WAIT_TIMEOUT) return;
+    if (!GetExitCodeProcess(reset_worker, &reset_error)) reset_error = GetLastError();
+    CloseHandle(reset_worker);
+    reset_worker = NULL;
+}
+
 static void system_recovery_row(int x, int y, int w, GdiRect button,
                                 const char *label, const char *description, const char *action, bool enabled)
 {
@@ -144,13 +155,26 @@ static void paint_system(int x, int y, int w)
 
     int recovery = y + SETTINGS_REC_DY;
     GdiTextT(x, recovery, "Recovery", UI_TEXT);
-    system_recovery_row(x, recovery + 28, w, r_rec_reset(x, y, w),
-                        "Reset this PC", "Remove apps and settings, keep your files", "Reset PC", false);
+    GdiRect reset = r_rec_reset(x, y, w);
+    if (reset_confirm) {
+        GdiRect cancel = r_rec_cancel(x, y, w);
+        system_recovery_row(x, recovery + 28, w, cancel, "Reset this PC?",
+                            "Apps and settings are removed; your files and accounts stay.", "Cancel", true);
+        GdiRoundRect(reset, 6, UI_ACCENT, GDI_TRANSPARENT);
+        GdiTextCenter(reset.x, reset.y + (reset.h - GDI_FONT_H) / 2, reset.w, "Reset", RGB(0, 0, 0));
+    } else {
+        system_recovery_row(x, recovery + 28, w, reset, "Reset this PC",
+                            "Remove apps and settings, keep your files", "Reset PC", !reset_worker);
+    }
     system_recovery_row(x, recovery + 78, w, r_rec_restart(x, y, w),
                         "Advanced startup", "Restart into safe mode, startup repair or the previous version",
                         "Restart now", true);
     if (advanced_startup_failed)
         GdiTextT(x, recovery + 132, "Advanced startup could not be scheduled.", UI_TEXT2);
+    else if (reset_error && reset_error != ERROR_CANCELLED)
+        GdiTextT(x, recovery + 132, reset_error == ERROR_NOT_SUPPORTED
+                 ? "Drive C: is not kept on a disk: there is nothing to reset."
+                 : "Reset this PC could not be scheduled.", UI_TEXT2);
 }
 
 static void paint_about(int x, int y, int w)
@@ -169,7 +193,32 @@ static void paint_about(int x, int y, int w)
 
 static void system_click(HWND window, const SettingsFrame *frame, int x, int y)
 {
-    if (!inside(r_rec_restart(frame->px, frame->py - content_scroll, frame->pw), x, y)) return;
+    int top = frame->py - content_scroll;
+    if (reset_confirm && inside(r_rec_cancel(frame->px, top, frame->pw), x, y)) {
+        reset_confirm = false;
+        return;
+    }
+    if (inside(r_rec_reset(frame->px, top, frame->pw), x, y)) {
+        if (reset_worker) return;
+        reset_confirm = !reset_confirm;
+        reset_error = ERROR_SUCCESS;
+        if (reset_confirm) return;
+        WCHAR image[MAX_PATH];
+        DWORD length = GetModuleFileNameW(NULL, image, MAX_PATH);
+        if (!length || length >= MAX_PATH) { reset_error = ERROR_FILE_NOT_FOUND; return; }
+        SHELLEXECUTEINFOW launch = {
+            .cbSize = sizeof(launch), .fMask = SEE_MASK_NOCLOSEPROCESS, .hwnd = window,
+            .lpVerb = L"runas", .lpFile = image, .lpParameters = L"--reset-keep-files", .nShow = SW_HIDE,
+        };
+        if (ShellExecuteExW(&launch)) {
+            reset_worker = launch.hProcess;
+            if (!reset_worker) reset_error = ERROR_INVALID_HANDLE;
+        }
+        else reset_error = GetLastError();
+        return;
+    }
+    if (!inside(r_rec_restart(frame->px, top, frame->pw), x, y)) return;
+    reset_confirm = false;
     if (MessageBoxW(window, L"Restart now and open Advanced startup? Save your work before restarting.",
                     L"Advanced startup", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES)
         advanced_startup_failed = InitiateShutdownW(NULL, NULL, 0,

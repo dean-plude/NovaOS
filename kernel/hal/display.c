@@ -727,6 +727,11 @@ bool DisplayPoll(UINT32 *removed)
     for (int dev = 0; dev < VgpuCount(); dev++) {
         if (!vgpu_usable(dev) || (!VgpuChanged(dev) && (!g_vhead_retry[dev] || now < g_vhead_retry[dev])))
             continue;
+        if (!UmScanoutQuiesce(UM_SCANOUT_TRANSITION_DEFER)) {
+            /* VgpuChanged consumed the interrupt. Preserve this request. */
+            g_vhead_retry[dev] = now + 1;
+            continue;
+        }
         g_vhead_retry[dev] = 0;
         int w[VGPU_MAX_SCANOUTS], h[VGPU_MAX_SCANOUTS];
         UINT32 con = VgpuConnected(dev, w, h);
@@ -891,6 +896,7 @@ bool DisplayHeadSetMode(int head, int w, int ht)
     Head *h = head_of(head);
     if (!h || !DisplayHeadModeSupported(head, w, ht)) return false;
     if (w == h->cur.w && ht == h->cur.h) return true;
+    if (!UmScanoutQuiesce(UM_SCANOUT_TRANSITION_TRY)) return false;
     DisplayMode old = h->cur;
     if (!head_set_mode(h, w, ht, true)) {
         head_set_mode(h, old.w, old.h, true);
@@ -1050,6 +1056,7 @@ bool DisplaySetMode(int w, int h)
 {
     if (!DisplayModeSupported(w, h)) return false;
     if (w == d.cur.w && h == d.cur.h) return true;
+    if (!UmScanoutQuiesce(UM_SCANOUT_TRANSITION_TRY)) return false;
     if (d.kind == DRV_CIRRUS) {
         if (!cirrus_set_mode(w, h)) return false;
         publish_surface();

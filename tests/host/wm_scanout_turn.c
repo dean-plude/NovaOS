@@ -13,9 +13,9 @@
 static Thread thread;
 static ThreadEntry worker;
 static jmp_buf yielded;
-static bool locked;
+static bool locked, console, protected_active;
 static UINT64 ticks, queue_epoch = 1;
-static int pins, repaints, invalidates, revokes;
+static int pins, repaints, invalidates, revokes, clears;
 static VgpuScanoutRetirement retirement;
 static VgpuScreen screen = { .stride = 800, .lines = 600,
     .ram = { .allocation = 7, .binding = 11, .device = 0, .output = 0 } };
@@ -44,6 +44,10 @@ void sched_sleep_until(volatile UINT32 *flag, UINT64 deadline)
     longjmp(yielded, 1);
 }
 void bkl_release(void) { assert(!locked); }
+
+bool kprintf_fb_enabled(void) { return console; }
+bool LogonActive(void) { return protected_active; }
+bool ConsentActive(void) { return false; }
 
 bool GdiHasBackBuffer(void) { return true; }
 int DisplayHeadCount(void) { return 1; }
@@ -112,6 +116,7 @@ bool UmWmDisplayActive(void) { return false; }
 void UmWmDisplayReset(void) { assert(locked); revokes++; }
 void WmInvalidateBackground(void) { assert(locked); invalidates++; }
 bool UmGuiScanoutPrepare(void) { assert(locked); return true; }
+void UmGuiScanoutClear(UmScanoutOwner owner) { assert(locked && owner.id == 3); clears++; }
 UmScanoutPaint UmGuiScanoutRepaint(UmScanoutOwner owner)
 {
     assert(locked && owner.id == 3);
@@ -204,11 +209,50 @@ int main(void)
     publish_full_frame(owner);
     assert(UmScanoutDisarm() && pins == 0);
 
+    console = true;
+    assert(!UmScanoutArm() && pins == 0);
+    console = false;
+    protected_active = true;
+    assert(!UmScanoutArm() && pins == 0);
+    protected_active = false;
+
+    assert(UmScanoutArm() && pins == 1);
+    step(VGPU_SCANOUT_RETIRED_OK);
+    publish_full_frame(owner);
+    direct.serial++;
+    UmScanoutDirectSubmitted(owner, direct, 30, 40, 50, 60);
+    assert(!UmScanoutQuiesce(UM_SCANOUT_TRANSITION_TRY));   /* synchronous caller may cancel */
+    assert(!UmScanoutProtecting());
+    assert(!UmScanoutQuiesce(UM_SCANOUT_TRANSITION_PROTECTED));
+    assert(UmScanoutProtecting() && !UmScanoutBeforeCpu());
+    direct_retirement = VGPU_SCANOUT_PENDING;
+    step(VGPU_SCANOUT_RETIRED_OK);
+    assert(!UmScanoutQuiesce(UM_SCANOUT_TRANSITION_PROTECTED) && pins == 1);
+    direct_retirement = VGPU_SCANOUT_RETIRED_OK;
+    step(VGPU_SCANOUT_RETIRED_OK);
+    assert(repaints == 1 && direct_uploads == 1);
+    assert(!UmScanoutBeforeCpu() && !UmScanoutBeforeDirect(&screen, owner));
+    assert(!UmScanoutQuiesce(UM_SCANOUT_TRANSITION_DEFER)); /* hotplug cannot steal protected handoff */
+    assert(UmScanoutQuiesce(UM_SCANOUT_TRANSITION_PROTECTED));
+    assert(!UmScanoutProtecting() && !UmScanoutArmed() && pins == 0 && clears == 1);
+
+    assert(UmScanoutArm() && pins == 1);
+    step(VGPU_SCANOUT_RETIRED_OK);
+    UmScanoutCpuDamage(0, 0, 0, 800, 600);
+    delivery = VGPU_FLUSH_PENDING;
+    step(VGPU_SCANOUT_RETIRED_OK);
+    assert(!UmScanoutQuiesce(UM_SCANOUT_TRANSITION_DEFER));
+    assert(!UmScanoutBeforeCpu() && !UmScanoutProtecting());
+    delivery = VGPU_FLUSH_VISIBLE;
+    step(VGPU_SCANOUT_RETIRED_OK);
+    assert(UmScanoutQuiesce(UM_SCANOUT_TRANSITION_DEFER) && pins == 0);
+
     assert(UmScanoutArm() && pins == 1);
     queue_epoch++;
     step(VGPU_SCANOUT_RETIRED_OK);                   /* stale retirement cannot reopen CPU */
     assert(!UmScanoutBeforeCpu() && !UmScanoutBeforeDirect(&screen, owner));
     assert(!UmScanoutDisarm() && pins == 1);
+    assert(!UmScanoutQuiesce(UM_SCANOUT_TRANSITION_PROTECTED) && pins == 1 && UmScanoutProtecting());
     DesktopUnlockAlone();
     return 0;
 }

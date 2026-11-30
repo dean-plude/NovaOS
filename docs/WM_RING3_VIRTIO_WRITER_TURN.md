@@ -40,17 +40,45 @@ A stopped direct writer drains issued work before asking for software
 paint. An unavailable source, busy queue or unsupported frame uses the
 existing GDI fallback. [VirtIO queue](../kernel/drivers/virtio_gpu.c)
 
+## Lifecycle handoff
+
+Hotplug, Win+L, user switching, sign-out and UAC retain their pending
+requests while the worker retires direct writes and 2D uploads. The
+requesting path consumes the handoff under the desktop lock. Pending
+protected transitions stop input delivery and release the Ring 3 WM role.
+They skip ordinary bitmap recovery so a stale application cannot hold up
+entry. A synchronous modeset or sleep request can report busy before any
+mutation. Sleep checks again before a raw S0 clear or S3 reset. During a
+verified handoff the arbiter clears the strict overlay, releases its RAM
+pin and queues a legacy redraw.
+[Desktop lifecycle](../kernel/wm/desktop.c) · [Display mode and hotplug](../kernel/hal/display.c) · [Sleep](../kernel/ke/sleep.c)
+
+Arming requires the framebuffer console to have been disabled. The
+boot-to-desktop console switch serializes with existing console writes
+under the print lock. The current callers only disable it. Any new path
+that re-enables the framebuffer console must obtain display ownership.
+[Console output](../kernel/ke/printf.c)
+
 ## Before activation
 
 - Prepare a live producer context before arming and recover its context
   and attachment cache after queue reset. The narrow armed producer
   currently accepts host-only typed 2D textures. Scaling and Venus blob
   mirroring use the legacy fallback.
-- Verify guest-visible full software, direct and recovered software
-  pixels on the target GPU profile, including pointer movement during
-  upload and a stopped writer during readback.
-- Mode, hotplug, power, secure-desktop, and raw console paths must reserve
-  the output before changing or writing its backing. The raw framebuffer
-  console bypasses GDI. If verified retirement becomes unavailable,
-  retain the pin until a separately verified output replacement or reset.
-  [Display lifecycle](../kernel/wm/desktop.c) · [Framebuffer console](../kernel/hal/framebuffer.c)
+- The protected state stays input-blocked if retirement proof is lost. A
+  separately confirmed device reset or clean output replacement still
+  needs to release the arbiter in that case. Forced shutdown and restart
+  remain destructive platform paths. Direct low-level resume or raw
+  framebuffer users must use the lifecycle handoff first. The current S3
+  resume and S0 raw-clear paths run through the sleep check. Hyper-V and
+  WDDM surface migration are outside the VirtIO one-output profile.
+- Verify full software, direct and recovered software pixels on the
+  candidate GPU profile, including pointer movement during upload and a
+  stopped writer during readback. On macOS, UTM's x86_64 QEMU framework
+  exposes `virtio-vga-gl` and its native SPICE GL IOSurface path. A
+  connected UTM window is an independent capture path when headless QMP
+  returns black. First prove a known-color baseline on that frontend,
+  then capture the unscaled guest viewport with
+  `screencapture -l<windowid>` and check deterministic RGB samples. The
+  Homebrew Cocoa build lists software VirtIO devices and can establish a
+  software reference for that comparison.

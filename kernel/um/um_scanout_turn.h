@@ -13,6 +13,7 @@ typedef enum {
     UM_SCANOUT_DIRECT,
     UM_SCANOUT_DRAINING,
     UM_SCANOUT_BITMAP,
+    UM_SCANOUT_QUIESCENT,
     UM_SCANOUT_FAILED,
 } UmScanoutPhase;
 
@@ -21,6 +22,12 @@ typedef enum {
     UM_SCANOUT_WINDOW_GONE,
     UM_SCANOUT_SURFACE_CHANGED,
 } UmScanoutPaint;
+
+typedef enum {
+    UM_SCANOUT_TRANSITION_TRY,        /* a synchronous caller may report busy */
+    UM_SCANOUT_TRANSITION_DEFER,      /* caller retains the request for retry */
+    UM_SCANOUT_TRANSITION_PROTECTED,  /* defer and stop ordinary input */
+} UmScanoutTransition;
 
 static inline bool um_scanout_same_owner(UmScanoutOwner a, UmScanoutOwner b)
 {
@@ -54,6 +61,10 @@ static inline bool um_scanout_fresh(UmScanoutPhase phase, UINT64 expected, UINT6
 bool UmScanoutArm(void);
 bool UmScanoutDisarm(void);
 bool UmScanoutArmed(void);
+/* No device wait. A deferring caller must retry under DesktopLock and
+ * commit its transition before releasing that lock. */
+bool UmScanoutQuiesce(UmScanoutTransition transition);
+bool UmScanoutProtecting(void);
 bool UmScanoutBeforeCpu(void);
 bool UmScanoutBeforeCursor(void);
 /* Aggregate software writes until the worker seals and verifies delivery. */
@@ -66,9 +77,12 @@ void UmScanoutOwnerGone(UmScanoutOwner owner);
 UINT64 UmScanoutBitmapTicket(void);
 void UmScanoutBitmapPresented(UINT64 ticket, UmScanoutOwner owner, bool full);
 bool UmGuiScanoutPrepare(void);
+void UmGuiScanoutClear(UmScanoutOwner owner);
 UmScanoutPaint UmGuiScanoutRepaint(UmScanoutOwner owner);
 #else
 static inline bool UmScanoutArmed(void) { return false; }
+static inline bool UmScanoutQuiesce(UmScanoutTransition transition) { (void)transition; return true; }
+static inline bool UmScanoutProtecting(void) { return false; }
 static inline bool UmScanoutBeforeCpu(void) { return true; }
 static inline bool UmScanoutBeforeCursor(void) { return true; }
 static inline void UmScanoutCpuDamage(int head, int x, int y, int w, int h)

@@ -3173,6 +3173,15 @@ bool UmGuiScanoutPrepare(void)
            (g_shown_thread = sched_create_thread("present", shown_thread, NULL, PRIO_DESKTOP)));
 }
 
+/* A lifecycle handoff is about to repaint under the legacy rules. */
+void UmGuiScanoutClear(UmScanoutOwner owner)
+{
+    IrqState st = spin_lock_irqsave(&g_gui_lock);
+    GuiWin *g = win_by_id(owner.id);
+    if (g && g->proc && g->proc->pid == owner.pid) g->ovl_on = false;
+    spin_unlock_irqrestore(&g_gui_lock, st);
+}
+
 UmScanoutPaint UmGuiScanoutRepaint(UmScanoutOwner owner)
 {
     IrqState st = spin_lock_irqsave(&g_gui_lock);

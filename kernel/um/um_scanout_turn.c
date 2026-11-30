@@ -5,6 +5,9 @@
 #include "../ke/scheduler.h"
 #include "../ke/smp.h"
 #include "../wm/wm.h"
+#include "../wm/consent.h"
+#include "../wm/logon.h"
+#include "../ke/printf.h"
 
 #define SCANOUT_DRAIN_TICKS 100
 
@@ -19,7 +22,7 @@ static struct ScanoutTurn {
     VgpuFlushTicket upload;
     GdiRect damage, direct_damage;
     UINT64 upload_deadline;
-    bool software_frame, full_damage, redraw;
+    bool software_frame, full_damage, redraw, closing, protected;
 } g_turn;
 static bool g_armed;
 static UINT64 g_bitmap_ticket;
@@ -115,6 +118,7 @@ static void finish_upload(VgpuFlushTicket ticket, VgpuFlushResult result)
         if (result == VGPU_FLUSH_RETIRED_ERROR && g_turn.phase == UM_SCANOUT_DIRECT) begin_drain();
         return;
     }
+    if (g_turn.closing) return;
     if (result == VGPU_FLUSH_VISIBLE && g_turn.full_damage) g_turn.software_frame = true;
     if (result == VGPU_FLUSH_RETIRED_ERROR) g_turn.software_frame = false;
     g_turn.damage = (GdiRect){0};
@@ -193,6 +197,8 @@ static void scanout_worker(void *context)
                 g_turn.phase = UM_SCANOUT_FAILED;
             } else {
                 g_turn.phase = um_scanout_retired(actual, g_turn.owner.id != 0);
+                if (g_turn.closing && (g_turn.phase == UM_SCANOUT_SOFTWARE || g_turn.phase == UM_SCANOUT_BITMAP))
+                    g_turn.phase = UM_SCANOUT_QUIESCENT;
                 if (g_turn.phase == UM_SCANOUT_SOFTWARE) software_turn();
                 if (g_turn.phase == UM_SCANOUT_BITMAP) {
                     UmScanoutPaint paint = UmGuiScanoutRepaint(g_turn.owner);
@@ -210,6 +216,7 @@ static void scanout_worker(void *context)
 bool UmScanoutArm(void)
 {
     if (!desktop_owned() || UmScanoutArmed() || UmWmDisplayActive() ||
+        kprintf_fb_enabled() || ConsentActive() || LogonActive() ||
         !GdiHasBackBuffer() || DisplayHeadCount() != 1)
         return false;
     VgpuScreen screen;
@@ -232,6 +239,42 @@ bool UmScanoutArm(void)
     return true;
 }
 
+static void release_turn(void)
+{
+    if (g_turn.owner.id) UmGuiScanoutClear(g_turn.owner);
+    VgpuRamUnpin(g_turn.screen.ram);
+    g_turn.phase = UM_SCANOUT_OFF;
+    g_turn.protected = false;
+    __atomic_store_n(&g_bitmap_ticket, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_armed, false, __ATOMIC_RELEASE);
+}
+
+bool UmScanoutProtecting(void)
+{
+    return desktop_owned() && g_turn.protected;
+}
+
+bool UmScanoutQuiesce(UmScanoutTransition transition)
+{
+    if (!UmScanoutArmed()) return true;
+    if (!desktop_owned()) return false;
+    if (transition == UM_SCANOUT_TRANSITION_PROTECTED) g_turn.protected = true;
+    else if (g_turn.protected) return false;
+    if (!writer_current()) return false;
+    if (g_turn.phase == UM_SCANOUT_QUIESCENT || g_turn.phase == UM_SCANOUT_BITMAP ||
+        (g_turn.phase == UM_SCANOUT_SOFTWARE && !g_turn.upload.serial)) {
+        release_turn();
+        WmInvalidateBackground();
+        return true;
+    }
+    if (transition != UM_SCANOUT_TRANSITION_TRY && !g_turn.closing) {
+        g_turn.closing = true;
+        if (g_turn.phase == UM_SCANOUT_SOFTWARE || g_turn.phase == UM_SCANOUT_DIRECT)
+            begin_drain();
+    }
+    return false;
+}
+
 bool UmScanoutDisarm(void)
 {
     if (!desktop_owned()) return false;
@@ -239,9 +282,7 @@ bool UmScanoutDisarm(void)
     if (g_turn.phase == UM_SCANOUT_DIRECT) begin_drain();
     if (g_turn.phase != UM_SCANOUT_SOFTWARE || !g_turn.software_frame ||
         g_turn.damage.w || g_turn.upload.serial || !writer_current()) return false;
-    VgpuRamUnpin(g_turn.screen.ram);
-    g_turn.phase = UM_SCANOUT_OFF;
-    __atomic_store_n(&g_armed, false, __ATOMIC_RELEASE);
+    release_turn();
     return true;
 }
 

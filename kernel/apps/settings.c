@@ -78,7 +78,7 @@ typedef struct {
     char acc_err[96];                /* ... why it was refused */
     char acc_note[96];               /* ... what the last change did */
     bool rec_ask;                    /* System, Recovery: "Reset this PC" waits for its confirmation */
-    char rec_note[96];               /* ... why a button did nothing */
+    char rec_note[NOVA_WM_SETTINGS_RECOVERY_NOTE_MAX];               /* ... why a button did nothing */
     UINT32 prn_gen;                  /* Printers: the registry generation shown */
     bool prn_focus;                  /* ... typing an address to add */
     char prn_text[160];              /* ... the address */
@@ -2150,7 +2150,7 @@ static bool system_paint_allowed(const WND *w, GdiRect client)
     if (!SettingsIsWindow(w) || w->popup || w->owner || w->disabled || !SettingsClientPaintFits(client))
         return false;
     const Settings *st = w->user;
-    return st->page == SETTINGS_SYSTEM && !st->rec_ask && !st->rec_note[0] && !st->check;
+    return st->page == SETTINGS_SYSTEM && !st->check;
 }
 
 static int describe_page_scroll(UiScroll *bar, GdiRect c, const SettingsFrame *f, int body_height, NovaWmScrollPaint *out)
@@ -2175,7 +2175,10 @@ bool SettingsDescribeSystemPaint(const WND *w, uint64_t generation, uint32_t sca
     UiScroll nav = st->nb, content = st->sb;
     *out = (NovaWmSettingsSystemPaint){ .generation = generation, .width = c.w, .height = c.h, .scale = scale };
     describe_navigation(st, c, &f, &nav, &out->navigation);
-    out->content_pos = describe_page_scroll(&content, c, &f, SETTINGS_SYSTEM_BODY_H, &out->content_bar);
+    out->recovery_confirm = st->rec_ask;
+    strncpy(out->recovery_note, st->rec_note, sizeof(out->recovery_note) - 1);
+    out->content_pos = describe_page_scroll(&content, c, &f, SettingsSystemBodyHeight(st->rec_note[0] != 0),
+                                            &out->content_bar);
     describe_system_info(&out->system);
     return true;
 }
@@ -2188,7 +2191,7 @@ bool SettingsCommitSystemPaint(WND *w)
     Settings *st = w->user;
     SettingsFrame f = SettingsFrameOf(c);
     describe_navigation(st, c, &f, &st->nb, NULL);
-    int pos = describe_page_scroll(&st->sb, c, &f, SETTINGS_SYSTEM_BODY_H, NULL);
+    int pos = describe_page_scroll(&st->sb, c, &f, SettingsSystemBodyHeight(st->rec_note[0] != 0), NULL);
     if (st->sb.pos != pos) WmInvalidate();
     return true;
 }

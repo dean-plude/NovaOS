@@ -28,7 +28,10 @@ enum {
 #define SETTINGS_REC_DY 324
 #define SETTINGS_REC_BTN_W 120
 #define SETTINGS_STORAGE_BODY_H (108 + 92)
-#define SETTINGS_SYSTEM_BODY_H (SETTINGS_REC_DY + 28 + 50 + 44)
+static inline int SettingsSystemBodyHeight(bool recovery_note)
+{
+    return SETTINGS_REC_DY + 28 + 50 + (recovery_note ? 54 + GDI_FONT_H : 44);
+}
 
 typedef struct { int side, px, py, pw; GdiRect view; bool slim; } SettingsFrame;
 

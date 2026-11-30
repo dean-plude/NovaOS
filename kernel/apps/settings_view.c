@@ -242,7 +242,8 @@ static bool valid_snapshot(const NovaWmSettingsSystemPaint *p, uint64_t gen, Gdi
         (p->scale != 1 && p->scale != 2) || p->scale != (uint32_t)GdiScale() ||
         p->content_pos < 0 || p->content_pos > 32768 || !valid_navigation(&p->navigation, c, f))
         return false;
-    int range = f->py - f->view.y + SETTINGS_SYSTEM_BODY_H + 24;
+    if (p->recovery_confirm > 1 || !terminated(p->recovery_note, sizeof(p->recovery_note))) return false;
+    int range = f->py - f->view.y + SettingsSystemBodyHeight(p->recovery_note[0] != 0) + 24;
     if (!valid_bar(&p->content_bar, range, RECT(c.w - UI_SB_W, f->view.y, UI_SB_W, f->view.h)))
         return false;
     const NovaWmSettingsSystemInfo *info = &p->system;
@@ -267,7 +268,7 @@ bool SettingsPaintSystemSnapshot(const NovaWmSettingsSystemPaint *p, uint64_t ge
         GdiSetClip(intersection(bounds, view));
         int top = c.y + f.py - p->content_pos;
         SettingsPaintSystemInfo(&p->system, c.x + f.px, top, f.pw);
-        SettingsPaintRecovery(c.x + f.px, top, f.pw, false, "");
+        SettingsPaintRecovery(c.x + f.px, top, f.pw, p->recovery_confirm != 0, p->recovery_note);
         GdiSetClip(bounds);
     }
     UiPaintScrollbar(&p->content_bar, c);

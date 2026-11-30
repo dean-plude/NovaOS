@@ -8,6 +8,7 @@
 #include "nova_wm_wallpaper.h"
 
 #define NOVA_WM_SETTINGS_MAX_NAV 16
+#define NOVA_WM_SETTINGS_RECOVERY_NOTE_MAX 96
 
 typedef struct NovaWmSettingsNavRow {
     uint32_t glyph, current;
@@ -32,6 +33,8 @@ typedef struct NovaWmSettingsSystemPaint {
     int32_t content_pos;      /* position that painted the content before end-of-paint clamping */
     NovaWmScrollPaint content_bar;
     NovaWmSettingsNavigation navigation;
+    uint32_t recovery_confirm;
+    char recovery_note[NOVA_WM_SETTINGS_RECOVERY_NOTE_MAX];
     NovaWmSettingsSystemInfo system;
 } NovaWmSettingsSystemPaint;
 
@@ -343,7 +346,7 @@ _Static_assert(sizeof(NovaWmSettingsIconsPaint) == 13048, "WM Settings Icons ABI
 _Static_assert(sizeof(NovaWmSettingsNavRow) == 40, "WM Settings nav row ABI");
 _Static_assert(sizeof(NovaWmSettingsNavigation) == 716, "WM Settings navigation ABI");
 _Static_assert(offsetof(NovaWmSettingsSystemPaint, navigation) == 60, "WM Settings navigation layout");
-_Static_assert(sizeof(NovaWmSettingsSystemPaint) == 984, "WM Settings System ABI");
+_Static_assert(sizeof(NovaWmSettingsSystemPaint) == 1088, "WM Settings System ABI");
 
 #define NOVA_WM_SETTINGS_PRINTER_ROWS 5
 #define NOVA_WM_SETTINGS_PRINTER_MAX 32

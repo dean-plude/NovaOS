@@ -171,6 +171,7 @@ static int export_title_icon(const WND *w, int scale, UINT32 *pixels, GdiColor *
             return NOVA_WM_SCENE_ICON_ARGB;
         if (w->app == APP_CALENDAR) return NOVA_WM_SCENE_ICON_CALENDAR;
         if (w->app == APP_NOTEPAD) return NOVA_WM_SCENE_ICON_NOTEPAD;
+        if (w->app == APP_TERMINAL) return NOVA_WM_SCENE_ICON_TERMINAL;
         return WM_ICON_UNSUPPORTED;
     }
     if (!w->program[0]) return NOVA_WM_SCENE_ICON_NONE;

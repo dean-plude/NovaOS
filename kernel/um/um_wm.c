@@ -2,6 +2,7 @@
 #include "um_internal.h"
 #include "../../include/nova_wm_scene.h"
 #include "../../include/nova_wm_geometry.h"
+#include "../../include/nova_wm_focus.h"
 #include "../../include/nova_wm_scene_frames.h"
 #include "um_wm_target.h"
 #include "../ke/printf.h"
@@ -9,6 +10,7 @@
 #include "../ke/waitq.h"
 #include "../gdi/raster.h"
 #include "../apps/notepad_snapshot.h"
+#include "../apps/terminal_snapshot.h"
 #include "../hal/display.h"
 #include "../lib/string.h"
 #include "../mm/vmm.h"
@@ -354,13 +356,18 @@ void UmWmGeometrySignal(void)
     waitq_wake(&g_events);
 }
 
-static UINT64 geometry_notice(UINT64 reply)
+static UINT64 authority_notice(UINT64 reply)
 {
     UINT64 epoch = UmWmGeometryRoleEpoch(g_session);
     if (!epoch) return ST_TIMEOUT;
+    UINT16 event = NOVA_WM_EVENT_GEOMETRY_PENDING;
     UINT64 token = WmGeometryNotice(g_session, epoch);
+    if (!token) {
+        event = NOVA_WM_EVENT_FOCUS_PENDING;
+        token = WmFocusNotice(g_session, epoch);
+    }
     if (!token) return ST_TIMEOUT;
-    if (!copy_reply(reply, NOVA_WM_EVENT_GEOMETRY_PENDING, token)) return UM_STATUS_ACCESS_VIOLATION;
+    if (!copy_reply(reply, event, token)) return UM_STATUS_ACCESS_VIOLATION;
     WmGeometryMarkNotice(token);
     return 0;
 }
@@ -378,6 +385,23 @@ static UINT64 geometry_ctl(const NovaWmGeometryApplyRequest *r, UINT64 reply)
     if (!WmGeometryGetIntent(g_session, epoch, token, &intent.state))
         return ST_INVALID_DEVICE_STATE;
     intent.header = make_reply(sizeof(intent), NOVA_WM_EVENT_GEOMETRY_INTENT, token);
+    return NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, &intent, sizeof(intent)))
+           ? 0 : UM_STATUS_ACCESS_VIOLATION;
+}
+
+static UINT64 focus_ctl(const NovaWmFocusApplyRequest *r, UINT64 reply)
+{
+    UINT64 epoch = UmWmGeometryRoleEpoch(g_session);
+    if (!epoch) return ST_ACCESS_DENIED;
+    UINT64 token = r->header.sequence;
+    if (r->header.operation == NOVA_WM_FOCUS_APPLY)
+        return WmFocusApplyDecision(g_session, epoch, token, &r->decision)
+               ? 0 : ST_INVALID_DEVICE_STATE;
+
+    NovaWmFocusIntent intent;
+    if (!WmFocusGetIntent(g_session, epoch, token, &intent.state))
+        return ST_INVALID_DEVICE_STATE;
+    intent.header = make_reply(sizeof(intent), NOVA_WM_EVENT_FOCUS_INTENT, token);
     return NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, &intent, sizeof(intent)))
            ? 0 : UM_STATUS_ACCESS_VIOLATION;
 }
@@ -654,17 +678,23 @@ static UINT64 scene_read_frames(UINT64 reply)
     return status;
 }
 
-static UINT64 scene_read_notepad(const NovaWmSceneGrant *grant, UINT32 id, UINT64 reply)
+static UINT64 scene_read_native(const NovaWmSceneGrant *grant, UINT16 operation, UINT32 id, UINT64 reply)
 {
     const WND *w = WmWindowById((int)id);
-    if (!w || !w->visible || w->minimized || w->away || w->session != g_session || !NotepadIsWindow(w))
+    if (!w || !w->visible || w->minimized || w->away || w->session != g_session)
         return ST_INVALID_DEVICE_STATE;
+    bool terminal = operation == NOVA_WM_SCENE_TERMINAL;
+    if (terminal ? !TerminalIsWindow(w) : !NotepadIsWindow(w)) return ST_INVALID_DEVICE_STATE;
 
-    void *packet = kmalloc(NOVA_WM_NOTEPAD_MAX_BYTES);
+    size_t capacity = terminal ? NOVA_WM_TERMINAL_MAX_BYTES : NOVA_WM_NOTEPAD_MAX_BYTES;
+    void *packet = kmalloc(capacity);
     if (!packet) return ST_NO_MEMORY;
     size_t bytes;
+    bool captured = terminal ?
+        TerminalDescribePaint(w, grant->scene, grant->mode.scale, packet, capacity, &bytes) :
+        NotepadDescribePaint(w, grant->scene, packet, capacity, &bytes);
     UINT64 status = ST_DEVICE_NOT_READY;
-    if (NotepadDescribePaint(w, grant->scene, packet, NOVA_WM_NOTEPAD_MAX_BYTES, &bytes))
+    if (captured)
         status = NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, packet, bytes))
                ? 0 : UM_STATUS_ACCESS_VIOLATION;
     kfree(packet);
@@ -695,16 +725,18 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         NovaWmSceneReadRequest read;
         NovaWmScenePresentRequest present;
         NovaWmGeometryApplyRequest geometry;
+        NovaWmFocusApplyRequest focus;
     } request = {0};
     if (size != sizeof(request.header) && size != sizeof(request.display) &&
         size != sizeof(request.surface) && size != sizeof(request.read) &&
-        size != sizeof(request.present) && size != sizeof(request.geometry)) return ST_INVALID_PARAMETER;
+        size != sizeof(request.present) && size != sizeof(request.geometry) &&
+        size != sizeof(request.focus)) return ST_INVALID_PARAMETER;
     if (!NT_SUCCESS(CopyFromUser(&request, (const void *)(uintptr_t)address, size)))
         return UM_STATUS_ACCESS_VIOLATION;
     NovaWmRequest q = request.header;
     if (q.version != NOVA_WM_PROTOCOL_VERSION) return ST_REVISION_MISMATCH;
     if (q.size != size || q.reserved ||
-        q.operation < NOVA_WM_REGISTER || q.operation > NOVA_WM_SCENE_START_SEARCH_ICON)
+        q.operation < NOVA_WM_REGISTER || q.operation > NOVA_WM_SCENE_TERMINAL)
         return ST_INVALID_PARAMETER;
     size_t expected_size = sizeof(q);
     if (q.operation == NOVA_WM_COPY_SURFACE || q.operation == NOVA_WM_SCENE_ICON)
@@ -714,8 +746,10 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         q.operation == NOVA_WM_SCENE_TRAY || q.operation == NOVA_WM_SCENE_NOTEPAD ||
         q.operation == NOVA_WM_SCENE_DOCK ||
         q.operation == NOVA_WM_SCENE_DOCK_ICON || q.operation == NOVA_WM_SCENE_START_SEARCH ||
-        q.operation == NOVA_WM_SCENE_START_SEARCH_ICON)
+        q.operation == NOVA_WM_SCENE_START_SEARCH_ICON || q.operation == NOVA_WM_SCENE_TERMINAL)
         expected_size = sizeof(request.read);
+    if (q.operation == NOVA_WM_FOCUS_APPLY)
+        expected_size = sizeof(request.focus);
     if (q.operation == NOVA_WM_GEOMETRY_APPLY)
         expected_size = sizeof(request.geometry);
     if (q.operation == NOVA_WM_SCENE_PRESENT)
@@ -727,7 +761,8 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         return ST_INVALID_PARAMETER;
     bool sequence_required = q.operation == NOVA_WM_ACK || q.operation == NOVA_WM_DISPLAY_PRESENT ||
                              q.operation == NOVA_WM_SCENE_PRESENT || q.operation == NOVA_WM_GEOMETRY_GET ||
-                             q.operation == NOVA_WM_GEOMETRY_APPLY;
+                             q.operation == NOVA_WM_GEOMETRY_APPLY || q.operation == NOVA_WM_FOCUS_GET ||
+                             q.operation == NOVA_WM_FOCUS_APPLY;
     if ((q.sequence != 0) != sequence_required) return ST_INVALID_PARAMETER;
     if (q.operation == NOVA_WM_DISPLAY_RELEASE &&
         (request.display.x || request.display.y || request.display.width || request.display.height))
@@ -741,9 +776,11 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
     switch (q.operation) {
         case NOVA_WM_ACK:
         case NOVA_WM_GEOMETRY_APPLY:
+        case NOVA_WM_FOCUS_APPLY:
         case NOVA_WM_DISPLAY_RELEASE: expected_reply = 0; break;
         case NOVA_WM_DISPLAY_ACQUIRE: expected_reply = sizeof(NovaWmDisplayGrant); break;
         case NOVA_WM_LIST_SURFACES: expected_reply = sizeof(NovaWmSurfaceList); break;
+        case NOVA_WM_FOCUS_GET: expected_reply = sizeof(NovaWmFocusIntent); break;
         case NOVA_WM_GEOMETRY_GET: expected_reply = sizeof(NovaWmGeometryIntent); break;
         case NOVA_WM_SCENE_QUERY: expected_reply = sizeof(NovaWmSceneGrant); break;
         case NOVA_WM_SCENE_REDRAW:
@@ -752,9 +789,11 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
             expected_reply = 0;
             break;
         case NOVA_WM_SCENE_NOTEPAD:
+        case NOVA_WM_SCENE_TERMINAL:
             if (request.read.bytes || !request.read.offset || request.read.offset > INT32_MAX)
                 return ST_INVALID_PARAMETER;
-            expected_reply = NOVA_WM_NOTEPAD_MAX_BYTES;
+            expected_reply = q.operation == NOVA_WM_SCENE_TERMINAL ?
+                             NOVA_WM_TERMINAL_MAX_BYTES : NOVA_WM_NOTEPAD_MAX_BYTES;
             break;
         case NOVA_WM_SCENE_START_SEARCH:
             if (request.read.bytes || request.read.offset) return ST_INVALID_PARAMETER;
@@ -842,6 +881,8 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
 #ifdef NOVA_WM_SCENE_TEST
         } else if (q.operation == NOVA_WM_GEOMETRY_GET || q.operation == NOVA_WM_GEOMETRY_APPLY) {
             status = geometry_ctl(&request.geometry, reply);
+        } else if (q.operation == NOVA_WM_FOCUS_GET || q.operation == NOVA_WM_FOCUS_APPLY) {
+            status = focus_ctl(&request.focus, reply);
         } else if (q.operation >= NOVA_WM_SCENE_QUERY) {
             NovaWmSceneGrant grant;
             status = scene_query(&grant);
@@ -858,8 +899,8 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
                     status = scene_read_frames(reply);
                 else if (q.operation == NOVA_WM_SCENE_TRAY)
                     status = scene_read_tray(&grant, reply);
-                else if (q.operation == NOVA_WM_SCENE_NOTEPAD)
-                    status = scene_read_notepad(&grant, (UINT32)request.read.offset, reply);
+                else if (q.operation == NOVA_WM_SCENE_NOTEPAD || q.operation == NOVA_WM_SCENE_TERMINAL)
+                    status = scene_read_native(&grant, q.operation, (UINT32)request.read.offset, reply);
                 else if (q.operation == NOVA_WM_SCENE_START_SEARCH)
                     status = scene_read_start(&grant, reply);
                 else if (q.operation == NOVA_WM_SCENE_START_SEARCH_ICON)
@@ -898,7 +939,7 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
             else g_delivered = true;
         } else {
 #ifdef NOVA_WM_SCENE_TEST
-            status = geometry_notice(reply);
+            status = authority_notice(reply);
 #else
             status = ST_TIMEOUT;
 #endif

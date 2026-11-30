@@ -1,7 +1,10 @@
 /* Shared Settings geometry and stock page paint. */
 #pragma once
 
+#ifndef SETTINGS_RECT
 #include "../gdi/gdi.h"
+#define SETTINGS_RECT RECT
+#endif
 #include "../../include/nova_wm_settings.h"
 
 #define SETTINGS_SIDE_W     200
@@ -44,7 +47,7 @@ static inline SettingsFrame SettingsFrameOf(GdiRect c)
     f.py = SETTINGS_HEAD_H;
     f.pw = c.w - f.side - 56;
     if (f.pw < 160) f.pw = 160;
-    f.view = RECT(f.side, SETTINGS_HEAD_H - 8, c.w - f.side, c.h > SETTINGS_HEAD_H - 8 ? c.h - (SETTINGS_HEAD_H - 8) : 0);
+    f.view = SETTINGS_RECT(f.side, SETTINGS_HEAD_H - 8, c.w - f.side, c.h > SETTINGS_HEAD_H - 8 ? c.h - (SETTINGS_HEAD_H - 8) : 0);
     return f;
 }
 
@@ -87,17 +90,17 @@ static inline int SettingsDisplayModeHeight(int count, int columns)
 
 static inline GdiRect r_rec_reset(int x, int y, int w)
 {
-    return RECT(x + w - 8 - SETTINGS_REC_BTN_W, y + SETTINGS_REC_DY + 28 + 6, SETTINGS_REC_BTN_W, 32);
+    return SETTINGS_RECT(x + w - 8 - SETTINGS_REC_BTN_W, y + SETTINGS_REC_DY + 28 + 6, SETTINGS_REC_BTN_W, 32);
 }
 
 static inline GdiRect r_rec_cancel(int x, int y, int w)
 {
-    return RECT(x + w - 16 - 2 * SETTINGS_REC_BTN_W, y + SETTINGS_REC_DY + 28 + 6, SETTINGS_REC_BTN_W, 32);
+    return SETTINGS_RECT(x + w - 16 - 2 * SETTINGS_REC_BTN_W, y + SETTINGS_REC_DY + 28 + 6, SETTINGS_REC_BTN_W, 32);
 }
 
 static inline GdiRect r_rec_restart(int x, int y, int w)
 {
-    return RECT(x + w - 8 - SETTINGS_REC_BTN_W, y + SETTINGS_REC_DY + 28 + 50 + 6, SETTINGS_REC_BTN_W, 32);
+    return SETTINGS_RECT(x + w - 8 - SETTINGS_REC_BTN_W, y + SETTINGS_REC_DY + 28 + 50 + 6, SETTINGS_REC_BTN_W, 32);
 }
 
 void SettingsPaintValueRow(int x, int y, int w, const char *label, const char *value);

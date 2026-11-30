@@ -1,0 +1,234 @@
+/* The standalone Settings process currently exposes the Storage page. */
+#include <windows.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "native_window_paint.h"
+#define SETTINGS_RECT NATIVE_RECT
+#include "../../kernel/apps/settings_view.h"
+
+static HFONT bold, heading;
+static int content_scroll;
+static bool finding;
+static char query[32];
+
+static GdiRect GdiClipRect(void) { return active_clip; }
+
+static bool GdiInClip(GdiRect rect)
+{
+    return rect.x < active_clip.x + active_clip.w && rect.x + rect.w > active_clip.x &&
+           rect.y < active_clip.y + active_clip.h && rect.y + rect.h > active_clip.y;
+}
+
+static void style_text(HFONT style, int x, int y, const char *text, GdiColor color)
+{
+    HGDIOBJ old = SelectObject(dc, style);
+    GdiTextT(x, y, text, color);
+    SelectObject(dc, old);
+}
+
+static void GdiTextBold(int x, int y, const char *text, GdiColor color)
+{
+    style_text(bold, x, y, text, color);
+}
+
+static void GdiTextLarge(int x, int y, const char *text, GdiColor color)
+{
+    style_text(heading, x, y, text, color);
+}
+
+#define NOVA_GLYPH_WIN32
+#include "../../kernel/apps/glyph_view.h"
+#include "../../kernel/apps/file_browser_glyph_points.h"
+
+static void AppDrawGlyph(Glyph g, int x, int y, int s, GdiColor c)
+{
+    switch (g) {
+#include "../../kernel/apps/file_browser_glyphs.inc"
+    default: break;
+    }
+}
+
+static int scroll_max(int maximum, int page)
+{
+    return maximum > page ? maximum - page : 0;
+}
+
+static void UiPaintScrollbar(const NovaWmScrollPaint *bar, GdiRect c)
+{
+    if (bar->max <= bar->page) return;
+    GdiRect rect = SETTINGS_RECT(c.x + bar->x, c.y + bar->y, bar->width, bar->height);
+    if (rect.h <= 4) return;
+    GdiFillRect(rect, UI_PANEL);
+    int track = rect.h - 4, thumb = MulDiv(track, bar->page, bar->max);
+    if (thumb < 8) thumb = track < 8 ? track : 8;
+    int y = rect.y + 2 + MulDiv(track - thumb, bar->pos, bar->max - bar->page);
+    GdiRoundRect(SETTINGS_RECT(rect.x + 3, y, rect.w - 6, thumb), 3, UI_HOVER, GDI_TRANSPARENT);
+}
+
+#include "../../kernel/apps/settings_navigation.inc"
+#include "../../kernel/apps/settings_storage.inc"
+
+static NovaWmSettingsStorageInfo storage_status(int width)
+{
+    NovaWmSettingsStorageInfo storage = {0};
+    MEMORYSTATUSEX mem = {.dwLength = sizeof(mem)};
+    if (GlobalMemoryStatusEx(&mem) && mem.ullAvailPhys <= mem.ullTotalPhys) {
+        ULONGLONG used = mem.ullTotalPhys - mem.ullAvailPhys;
+        snprintf(storage.memory.text, sizeof(storage.memory.text), "%llu MB used of %llu MB",
+                 used / (1024 * 1024), mem.ullTotalPhys / (1024 * 1024));
+        storage.memory.fill = SettingsStorageFill(width - 32, used, mem.ullTotalPhys);
+    } else strcpy(storage.memory.text, "Memory usage unavailable");
+
+    ULARGE_INTEGER total, free_bytes;
+    if (GetDiskFreeSpaceExW(L"C:\\", NULL, &total, &free_bytes) && free_bytes.QuadPart <= total.QuadPart) {
+        ULONGLONG used = total.QuadPart - free_bytes.QuadPart;
+        snprintf(storage.disk_text, sizeof(storage.disk_text), "%llu MB used of %llu MB",
+                 used / (1024 * 1024), total.QuadPart / (1024 * 1024));
+        storage.disk_fill = SettingsStorageFill(width - 32, used, total.QuadPart);
+    } else strcpy(storage.disk_text, "Disk usage unavailable");
+    return storage;
+}
+
+static bool matches(const char *text, const char *key)
+{
+    size_t length = strlen(key);
+    for (; *text; ++text) if (!strnicmp(text, key, length)) return true;
+    return !length;
+}
+
+static void paint(HWND w)
+{
+    PAINTSTRUCT ps;
+    dc = BeginPaint(w, &ps);
+    update = ps.rcPaint;
+    GdiRect c = client(w);
+    GdiSetClip(c);
+    SetBkMode(dc, TRANSPARENT);
+    HGDIOBJ old = SelectObject(dc, font);
+    GdiFillRect(c, UI_BG);
+    if (SettingsClientPaintFits(c)) {
+        SettingsFrame frame = SettingsFrameOf(c);
+        NovaWmSettingsNavigation nav = { .find = finding };
+        strcpy(nav.query, query);
+        if (matches("storage disk drive space memory ram", query)) {
+            nav.count = 1;
+            nav.rows[0].glyph = GL_FOLDER;
+            nav.rows[0].current = 1;
+            strcpy(nav.rows[0].label, "Storage");
+        }
+        SettingsPaintSidebar(&nav, c, &frame);
+        GdiTextLarge(frame.px, 20, "Storage", UI_TEXT);
+        int maximum = frame.py - frame.view.y + SETTINGS_STORAGE_BODY_H + 24;
+        int last = scroll_max(maximum, frame.view.h);
+        if (content_scroll > last) content_scroll = last;
+        GdiSetClip(frame.view);
+        NovaWmSettingsStorageInfo storage = storage_status(frame.pw);
+        SettingsPaintStorage(&storage, frame.px, frame.py - content_scroll, frame.pw);
+        GdiSetClip(c);
+        NovaWmScrollPaint bar = {
+            .x = c.w - UI_SB_W, .y = frame.view.y, .width = UI_SB_W, .height = frame.view.h,
+            .max = maximum, .page = frame.view.h, .pos = content_scroll,
+        };
+        UiPaintScrollbar(&bar,c);
+    }
+    SelectObject(dc, old);
+    EndPaint(w, &ps);
+}
+
+static void fonts(HWND w)
+{
+    UINT current = GetDpiForWindow(w);
+    dpi = current ? current : 96;
+    if (font) DeleteObject(font);
+    if (bold) DeleteObject(bold);
+    if (heading) DeleteObject(heading);
+    font = CreateFontW(-px(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                       0, 0, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Inter");
+    bold = CreateFontW(-px(13), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                       0, 0, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Inter");
+    heading = CreateFontW(-px(24), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                          0, 0, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Inter");
+}
+
+static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_PAINT: paint(w); return 0;
+    case WM_LBUTTONDOWN: {
+        int x = logical((short)LOWORD(lp)), y = logical((short)HIWORD(lp));
+        SettingsFrame f = SettingsFrameOf(client(w));
+        finding = !f.slim && x > 12 && x < f.side - 12 && y >= SETTINGS_FIND_Y &&
+                  y < SETTINGS_FIND_Y + SETTINGS_FIND_H;
+        if (x < f.side && y >= SettingsNavTop(&f) && y < SettingsNavTop(&f) + SETTINGS_ITEM_H)
+            content_scroll = 0;
+        InvalidateRect(w, NULL, FALSE);
+        return 0;
+    }
+    case WM_CHAR:
+        if (finding) {
+            size_t n = strlen(query);
+            if (wp == '\b' && n) query[n-1] = 0;
+            else if (wp == '\r' || wp == 27) finding = false;
+            else if (wp >= ' ' && wp <= '~' && n + 1 < sizeof(query)) {
+                query[n] = (char)wp;
+                query[n+1] = 0;
+            }
+            InvalidateRect(w, NULL, FALSE);
+        }
+        return 0;
+    case WM_MOUSEWHEEL:
+        content_scroll -= 36 * (short)HIWORD(wp) / WHEEL_DELTA;
+        if (content_scroll < 0) content_scroll = 0;
+        InvalidateRect(w, NULL, FALSE);
+        return 0;
+    case WM_DPICHANGED: {
+        RECT *r = (RECT *)lp;
+        fonts(w);
+        SetWindowPos(w, NULL, r->left, r->top, r->right-r->left, r->bottom-r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        return 0;
+    }
+    case WM_SIZE: InvalidateRect(w, NULL, FALSE); break;
+    case WM_TIMER: InvalidateRect(w, NULL, FALSE); return 0;
+    case WM_DESTROY:
+        KillTimer(w, 1);
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(w, msg, wp, lp);
+}
+
+int main(int argc, char **argv)
+{
+    if (argc > 1 && strcmp(argv[1], "storage") && strcmp(argv[1], "ms-settings:storagesense")) return 1;
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    HINSTANCE instance = GetModuleHandleW(NULL);
+    WNDCLASSW cls = {
+        .lpfnWndProc = window_proc, .hInstance = instance,
+        .hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512)), .lpszClassName = L"NovaSettings",
+    };
+    if (!RegisterClassW(&cls)) return 1;
+    UINT system_dpi = GetDpiForSystem();
+    if (system_dpi) dpi = system_dpi;
+    RECT frame = {0, 0, px(860), px(580)};
+    AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi);
+    HWND w = CreateWindowExW(0, cls.lpszClassName, L"Settings", WS_OVERLAPPEDWINDOW,
+                            CW_USEDEFAULT, CW_USEDEFAULT, frame.right-frame.left, frame.bottom-frame.top,
+                            NULL, NULL, instance, NULL);
+    if (!w) return 1;
+    fonts(w);
+    SetTimer(w, 1, 1000, NULL);
+    ShowWindow(w, SW_SHOW);
+    UpdateWindow(w);
+    MSG msg;
+    BOOL result;
+    while ((result = GetMessageW(&msg, NULL, 0, 0)) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    if (font) DeleteObject(font);
+    if (bold) DeleteObject(bold);
+    if (heading) DeleteObject(heading);
+    return result < 0;
+}

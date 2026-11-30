@@ -485,8 +485,14 @@ worktree `LuceOS-wm-ring3-scene-test`.
   asincrono e il drain prima di Win+L. Il desktop
   coincide fuori dagli orologi. La schermata bloccata
   coincide integralmente (`m6-virtio-2d-active/`,
-  `m6-virtio-2d-reference-lock/`). La serie combinata
-  con il compositor è ancora in verifica.
+  `m6-virtio-2d-reference-lock/`).
+- `53fdd0a8` integra l'arbitraggio dei writer VirtIO, il controllo
+  delle fence, la quarantena su reset non confermato e il profilo
+  diagnostico 2D. Sul candidato combinato sono passati gli stessi 11
+  test Bochs con virgl secondario e il test hotplug stock
+  (`m6-integrated-virgl/`, `m6-integrated-hotplug/`). Il passaggio
+  effettivo dal compositor software al direct present del primario
+  VirtIO 3D richiede una prova dedicata.
 - La suite core sul candidato precedente ha riprodotto
   `cachetest.c:143`: il compositor riavviato dopo UAC
   consuma RAM tra le due letture di memoria libera del
@@ -494,3 +500,9 @@ worktree `LuceOS-wm-ring3-scene-test`.
   riproduce il fallimento con il candidato
   (`m6-core-cache-reference/`, `m6-core-cache-candidate/`).
   La correzione della transizione è in sviluppo.
+- Il replay `005e5521` crea, ridimensiona e distrugge 80 finestre per
+  ABI. Su NovaOS x64 con client x64 e WoW64, i quattro batch per ABI
+  hanno verificato colore delle finestre e ACK con conteggi 1 → 3 → 1,
+  poi 0 al termine (`m6-stress-64/`, `m6-stress-32/`). Il tempo per
+  batch misura il lavoro del client. Il p95 della latenza di
+  presentazione resta da misurare.

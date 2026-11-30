@@ -803,6 +803,15 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
             else if (!status)
                 status = ST_NOT_SUPPORTED;
         }
+        if (status == ST_DEVICE_NOT_READY) {
+            NovaWmSettingsBluetoothPaint bluetooth;
+            r.header.operation = NOVA_WM_SCENE_SETTINGS_BLUETOOTH;
+            status = NtNovaWmCtl(&r.header, sizeof(r), &bluetooth, sizeof(bluetooth));
+            if (!status && SettingsPaintBluetoothSnapshot(&bluetooth, grant->scene, client))
+                stats->settings_operation = r.header.operation;
+            else if (!status)
+                status = ST_NOT_SUPPORTED;
+        }
     } else if (welcome) {
         NovaWmWelcomePaint paint;
         memcpy(&paint, scene.welcome_packet, sizeof(paint));
@@ -1288,6 +1297,7 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_FIREWALL) page = "Firewall";
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_NETWORK) page = "Network";
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_WIFI) page = "Wi-Fi";
+        if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_BLUETOOTH) page = "Bluetooth";
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_PRINTERS) page = "Printers";
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_ABOUT) page = "About";
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_APPS) page = "Apps";

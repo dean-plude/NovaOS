@@ -11,6 +11,29 @@
 #define NOVA_WM_PHOTOS_MAX_SOURCE_BYTES (16u * 1024u * 1024u)
 #define NOVA_WM_PHOTOS_THUMB_SIDE 72u
 
+#define NOVA_WM_PHOTOS_BYTE_OFFSET_BITS 24u
+
+_Static_assert(NOVA_WM_PHOTOS_MAX_SOURCE_BYTES == (1u << NOVA_WM_PHOTOS_BYTE_OFFSET_BITS),
+               "WM Photos asset offset capacity");
+_Static_assert(NOVA_WM_PHOTOS_MAX_TILES <= 256u, "WM Photos asset slot capacity");
+_Static_assert(NOVA_WM_PHOTOS_SLICE_MAX <= NOVA_WM_PHOTOS_MAX_SOURCE_BYTES, "WM Photos slice capacity");
+
+/* Positive native window ID, 8-bit asset slot, 24-bit byte offset. */
+static inline uint64_t NovaWmPhotosAssetOffset(uint32_t window, uint32_t slot, uint32_t offset)
+{
+    return ((uint64_t)window << 32) | (slot << NOVA_WM_PHOTOS_BYTE_OFFSET_BITS) | offset;
+}
+
+static inline uint32_t NovaWmPhotosAssetSlot(uint64_t offset)
+{
+    return (uint32_t)offset >> NOVA_WM_PHOTOS_BYTE_OFFSET_BITS;
+}
+
+static inline uint32_t NovaWmPhotosAssetByteOffset(uint64_t offset)
+{
+    return (uint32_t)offset & (NOVA_WM_PHOTOS_MAX_SOURCE_BYTES - 1);
+}
+
 enum {
     NOVA_WM_PHOTOS_GALLERY = 1,
     NOVA_WM_PHOTOS_FILE = 2,

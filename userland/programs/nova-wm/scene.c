@@ -81,7 +81,7 @@ static struct {
     UINT32 settings_background_theme, settings_background_picture;
     UINT32 store_category, store_rows, display_heads, display_selected;
     INT32 store_position;
-    UINT32 welcome_page, welcome_name_bytes, explorer_count;
+    UINT32 welcome_page, welcome_name_bytes, explorer_count, photos_count;
     bool welcome_enabled;
     UINT32 presented_count, terminal_bytes, photos_mode, explorer_preview_mode, settings_operation;
     int calendar_year, calendar_month;
@@ -472,7 +472,7 @@ static long paint_photos(const NovaWmSceneGrant *grant, UINT32 id, GdiRect clien
         for (size_t offset = 0; offset < sizes[i]; offset += r.bytes) {
             size_t left = sizes[i] - offset;
             r.bytes = left > NOVA_WM_PHOTOS_SLICE_MAX ? NOVA_WM_PHOTOS_SLICE_MAX : left;
-            r.offset = ((UINT64)i << 32) | offset;
+            r.offset = NovaWmPhotosAssetOffset(id, i, (UINT32)offset);
             status = NtNovaWmCtl(&r.header, sizeof(r), pixels + start + offset, r.bytes);
             if (status) break;
         }
@@ -637,7 +637,8 @@ typedef struct {
     unsigned terminal_count, terminal_bytes;
     unsigned settings_operation, display_heads, display_selected, welcome_page, welcome_name_bytes;
     unsigned explorer_count, explorer_rows, explorer_preview, explorer_item;
-    bool photos, welcome, welcome_enabled, store;
+    unsigned photos_count, photos_mode;
+    bool welcome, welcome_enabled, store;
 } NativePaintStats;
 
 static void draw_store_icon(void *context, int x, int y, int size)
@@ -887,7 +888,10 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
         }
     } else if (photos) {
         status = paint_photos(grant, snapshot->native.window, client, true);
-        stats->photos = !status;
+        if (!status) {
+            ++stats->photos_count;
+            stats->photos_mode = scene.photos.mode;
+        }
     } else if (store) {
         stats->store = paint_store(grant, client);
         if (!stats->store) status = ST_NOT_SUPPORTED;
@@ -1443,12 +1447,19 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         scene.welcome_name_bytes = stats.welcome_name_bytes;
         scene.welcome_enabled = stats.welcome_enabled;
     }
-    if (stats.photos && (scene.photos_generation != grant.generation || scene.photos_mode != scene.photos.mode)) {
+    if (stats.photos_count && (scene.photos_generation != grant.generation || scene.photos_mode != stats.photos_mode)) {
         printf("nova-wm: painted Photos %s in Ring 3, scene %u\n",
-               scene.photos.mode == NOVA_WM_PHOTOS_FILE ? "file" : "gallery", grant.scene);
+               stats.photos_mode == NOVA_WM_PHOTOS_FILE ? "file" : "gallery", grant.scene);
         fflush(stdout);
         scene.photos_generation = grant.generation;
-        scene.photos_mode = scene.photos.mode;
+        scene.photos_mode = stats.photos_mode;
+    }
+    if (!partial && scene.photos_count != stats.photos_count) {
+        scene.photos_count = stats.photos_count;
+        if (stats.photos_count > 1) {
+            printf("nova-wm: painted %u Photos windows in Ring 3, scene %u\n", stats.photos_count, grant.scene);
+            fflush(stdout);
+        }
     }
     const NovaWmStorePaint *store = &scene.store.viewport;
     if (stats.store && (scene.store_generation != grant.generation ||

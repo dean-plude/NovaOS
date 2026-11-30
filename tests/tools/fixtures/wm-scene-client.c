@@ -36,6 +36,10 @@ static LRESULT CALLBACK window_message(HWND wnd, UINT message, WPARAM wp, LPARAM
         EndPaint(wnd, &paint);
         return 0;
     }
+    if (message == WM_KEYDOWN && !front && wp == VK_F9) {
+        report("WM scene fixture back received F9");
+        return 0;
+    }
     if (message == WM_KEYDOWN && front && wp == VK_F8 && !repainted) {
         repainted = 1;
         report("WM scene fixture repaint requested");

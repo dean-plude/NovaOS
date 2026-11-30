@@ -170,6 +170,7 @@ static struct {
         NovaWmSettingsPrinterPaint printers;
         NovaWmSettingsNetworkPaint network;
         NovaWmSettingsFirewallPaint firewall;
+        NovaWmSettingsWifiPaint wifi;
         NovaWmSettingsBackgroundPaint personalization;
         NovaWmSettingsAppsPaint apps;
     } paint, live;
@@ -557,6 +558,7 @@ static size_t scene_settings_bytes(UINT32 operation)
     if (operation == NOVA_WM_SCENE_SETTINGS_NETWORK) return sizeof(NovaWmSettingsNetworkPaint);
     if (operation == NOVA_WM_SCENE_SETTINGS_FIREWALL) return sizeof(NovaWmSettingsFirewallPaint);
     if (operation == NOVA_WM_SCENE_SETTINGS_APPS) return sizeof(NovaWmSettingsAppsPaint);
+    if (operation == NOVA_WM_SCENE_SETTINGS_WIFI) return sizeof(NovaWmSettingsWifiPaint);
     if (operation == NOVA_WM_SCENE_SETTINGS_BACKGROUND) return sizeof(NovaWmSettingsBackgroundPaint);
     if (operation == NOVA_WM_SCENE_SETTINGS_DISPLAY) return sizeof(NovaWmSettingsDisplayPaint);
     return sizeof(NovaWmSettingsSystemPaint);
@@ -1778,6 +1780,9 @@ static UINT64 scene_read_settings(const NovaWmSceneGrant *grant, UINT32 id, UINT
         captured = SettingsDescribeFirewallPaint(w, grant->scene, grant->mode.scale, &g_scene_settings.paint.firewall,
                                                  g_scene_settings.firewall_ids);
         break;
+    case NOVA_WM_SCENE_SETTINGS_WIFI:
+        captured = SettingsDescribeWifiPaint(w, grant->scene, grant->mode.scale, &g_scene_settings.paint.wifi);
+        break;
     case NOVA_WM_SCENE_SETTINGS_NETWORK:
         captured = SettingsDescribeNetworkPaint(w, grant->scene, grant->mode.scale, &g_scene_settings.paint.network);
         break;
@@ -1845,6 +1850,9 @@ static bool scene_settings_matches(const NovaWmSceneGrant *grant, const WND *w)
                                              g_scene_settings.firewall_live_ids) &&
                !memcmp(&g_scene_settings.paint.firewall, &g_scene_settings.live.firewall, sizeof(NovaWmSettingsFirewallPaint)) &&
                !memcmp(g_scene_settings.firewall_ids, g_scene_settings.firewall_live_ids, sizeof(SettingsFirewallIds));
+    if (g_scene_settings.operation == NOVA_WM_SCENE_SETTINGS_WIFI)
+        return SettingsDescribeWifiPaint(w, grant->scene, grant->mode.scale, &g_scene_settings.live.wifi) &&
+               !memcmp(&g_scene_settings.paint.wifi, &g_scene_settings.live.wifi, sizeof(NovaWmSettingsWifiPaint));
     if (g_scene_settings.operation == NOVA_WM_SCENE_SETTINGS_NETWORK)
         return SettingsDescribeNetworkPaint(w, grant->scene, grant->mode.scale, &g_scene_settings.live.network) &&
                !memcmp(&g_scene_settings.paint.network, &g_scene_settings.live.network, sizeof(NovaWmSettingsNetworkPaint));
@@ -2079,6 +2087,8 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
                 if (explorer) ExplorerCommitPaint(explorer);
                 if (settings && g_scene_settings.operation == NOVA_WM_SCENE_SETTINGS_FIREWALL)
                     SettingsCommitFirewallPaint(settings, &g_scene_settings.paint.firewall, g_scene_settings.firewall_ids);
+                else if (settings && g_scene_settings.operation == NOVA_WM_SCENE_SETTINGS_WIFI)
+                    SettingsCommitWifiPaint(settings, &g_scene_settings.paint.wifi);
                 else if (settings && g_scene_settings.operation == NOVA_WM_SCENE_SETTINGS_NETWORK)
                     SettingsCommitNetworkPaint(settings, &g_scene_settings.paint.network);
                 else if (settings && g_scene_settings.operation == NOVA_WM_SCENE_SETTINGS_PRINTERS)
@@ -2231,8 +2241,7 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
     if (q.version != NOVA_WM_PROTOCOL_VERSION) return ST_REVISION_MISMATCH;
     if (q.size != size || q.reserved ||
         q.operation < NOVA_WM_REGISTER || q.operation > NOVA_WM_SCENE_SETTINGS_FIREWALL ||
-        (q.operation > NOVA_WM_SCENE_TERMINAL && q.operation < NOVA_WM_SCENE_SWITCHER) ||
-        (q.operation > NOVA_WM_SCENE_SETTINGS_NETWORK && q.operation < NOVA_WM_SCENE_SETTINGS_FIREWALL))
+        (q.operation > NOVA_WM_SCENE_TERMINAL && q.operation < NOVA_WM_SCENE_SWITCHER))
         return ST_INVALID_PARAMETER;
     size_t expected_size = sizeof(q);
     if (q.operation == NOVA_WM_COPY_SURFACE || q.operation == NOVA_WM_SCENE_ICON)
@@ -2254,6 +2263,7 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         q.operation == NOVA_WM_SCENE_SETTINGS_FIREWALL ||
         q.operation == NOVA_WM_SCENE_SETTINGS_PRINTERS || q.operation == NOVA_WM_SCENE_SETTINGS_NETWORK ||
         q.operation == NOVA_WM_SCENE_SETTINGS_APPS || q.operation == NOVA_WM_SCENE_SETTINGS_APPS_ICON ||
+        q.operation == NOVA_WM_SCENE_SETTINGS_WIFI ||
         q.operation == NOVA_WM_SCENE_SETTINGS_BACKGROUND || q.operation == NOVA_WM_SCENE_SETTINGS_BACKGROUND_PIXELS ||
         q.operation == NOVA_WM_SCENE_BACKDROP || q.operation == NOVA_WM_SCENE_WALLPAPER_PIXELS ||
         q.operation == NOVA_WM_SCENE_WORKSPACE || q.operation == NOVA_WM_SCENE_WORKSPACE_ICON ||
@@ -2465,6 +2475,7 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         case NOVA_WM_SCENE_SETTINGS_PRINTERS:
         case NOVA_WM_SCENE_SETTINGS_NETWORK:
         case NOVA_WM_SCENE_SETTINGS_FIREWALL:
+        case NOVA_WM_SCENE_SETTINGS_WIFI:
         case NOVA_WM_SCENE_SETTINGS_STORAGE:
         case NOVA_WM_SCENE_SETTINGS_SOUND:
         case NOVA_WM_SCENE_SETTINGS_BACKGROUND:
@@ -2659,8 +2670,8 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
                          q.operation == NOVA_WM_SCENE_SETTINGS_BACKGROUND ||
                          q.operation == NOVA_WM_SCENE_SETTINGS_TIME_LANGUAGE ||
                          q.operation == NOVA_WM_SCENE_SETTINGS_PRINTERS || q.operation == NOVA_WM_SCENE_SETTINGS_NETWORK ||
-
-                         q.operation == NOVA_WM_SCENE_SETTINGS_APPS || q.operation == NOVA_WM_SCENE_SETTINGS_FIREWALL)
+                         q.operation == NOVA_WM_SCENE_SETTINGS_APPS || q.operation == NOVA_WM_SCENE_SETTINGS_FIREWALL ||
+                         q.operation == NOVA_WM_SCENE_SETTINGS_WIFI)
                     status = scene_read_settings(&grant, (UINT32)request.read.offset, q.operation, reply);
                 else if (q.operation == NOVA_WM_SCENE_START_SEARCH)
                     status = scene_read_start(&grant, reply);

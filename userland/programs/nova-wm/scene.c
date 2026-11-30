@@ -794,6 +794,15 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
             else if (!status)
                 status = ST_NOT_SUPPORTED;
         }
+        if (status == ST_DEVICE_NOT_READY) {
+            NovaWmSettingsWifiPaint wifi;
+            r.header.operation = NOVA_WM_SCENE_SETTINGS_WIFI;
+            status = NtNovaWmCtl(&r.header, sizeof(r), &wifi, sizeof(wifi));
+            if (!status && SettingsPaintWifiSnapshot(&wifi, grant->scene, client))
+                stats->settings_operation = r.header.operation;
+            else if (!status)
+                status = ST_NOT_SUPPORTED;
+        }
     } else if (welcome) {
         NovaWmWelcomePaint paint;
         memcpy(&paint, scene.welcome_packet, sizeof(paint));
@@ -1278,6 +1287,7 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         const char *page = "System";
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_FIREWALL) page = "Firewall";
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_NETWORK) page = "Network";
+        if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_WIFI) page = "Wi-Fi";
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_PRINTERS) page = "Printers";
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_ABOUT) page = "About";
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_APPS) page = "Apps";

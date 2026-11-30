@@ -30,4 +30,6 @@ typedef int (*MsResourceVisitor)(const MsResource *, void *context);
 MsResourceStatus MsResourceOpen(MsResourceFile *, const void *, size_t);
 MsResourceStatus MsResourceEnumerate(const MsResourceFile *, MsResourceVisitor, void *, size_t *count);
 MsResourceStatus MsResourceFind(const MsResourceFile *, const char *type, MsResourceVisitor, void *, size_t *count);
+MsResourceStatus MsResourceFindNamed(const MsResourceFile *, const char *type, const char *name, MsResource *);
+int MsResourceNameEquals(const uint16_t *name, uint16_t length, const char *ascii);
 MsResourceStatus MsResourceVersion(const MsResourceFile *, uint32_t *version);

@@ -90,15 +90,30 @@ MsResourceStatus MsResourceEnumerate(const MsResourceFile *f,MsResourceVisitor v
     }
     if(count)*count=found;return MSR_OK;
 }
-static int same(const uint16_t *s,uint16_t n,const char *a)
+int MsResourceNameEquals(const uint16_t *s,uint16_t n,const char *a)
 {
     size_t z=strlen(a);if(!s||z!=n)return 0;for(size_t i=0;i<z;i++){uint16_t c=s[i];if(c>='a'&&c<='z')c-=32;char d=a[i];if(d>='a'&&d<='z')d-=32;if(c!=(uint8_t)d)return 0;}return 1;
 }
 typedef struct{const char *type;MsResourceVisitor visit;void *ctx;size_t n;} Find;
-static int match(const MsResource *r,void *v){Find *f=v;if(r->type_id==0&&same(r->type_name,r->type_name_len,f->type)){f->n++;return f->visit(r,f->ctx);}return 1;}
+static int match(const MsResource *r,void *v){Find *f=v;if(r->type_id==0&&MsResourceNameEquals(r->type_name,r->type_name_len,f->type)){f->n++;return f->visit(r,f->ctx);}return 1;}
 MsResourceStatus MsResourceFind(const MsResourceFile *f,const char *type,MsResourceVisitor cb,void *ctx,size_t *count)
 {
     if(!type||!cb)return MSR_BAD_ARGUMENT;Find x={type,cb,ctx,0};MsResourceStatus s=MsResourceEnumerate(f,match,&x,0);if(count)*count=x.n;if(s)return s;return x.n?MSR_OK:MSR_NOT_FOUND;
 }
-static int version_cb(const MsResource *r,void *v){uint32_t *out=v;if(r->size<4)return 0;*out=u32(r->data);return 0;}
+static int version_cb(const MsResource *r,void *v){uint32_t *out=v;if(r->size==2)*out=u16(r->data);else if(r->size>=4)*out=u32(r->data);else return 0;return 0;}
 MsResourceStatus MsResourceVersion(const MsResourceFile *f,uint32_t *v){if(!v)return MSR_BAD_ARGUMENT;*v=0;return MsResourceFind(f,"PACKTHEM_VERSION",version_cb,v,0);}
+
+typedef struct { const char *type,*name; MsResource *out; int found; } NamedFind;
+static int named_match(const MsResource *r,void *v)
+{
+    NamedFind *n=v;
+    if(MsResourceNameEquals(r->type_name,r->type_name_len,n->type) &&
+       MsResourceNameEquals(r->name,r->name_len,n->name)) { *n->out=*r;n->found=1;return 0; }
+    return 1;
+}
+MsResourceStatus MsResourceFindNamed(const MsResourceFile *f,const char *type,const char *name,MsResource *out)
+{
+    if(!f||!type||!name||!out)return MSR_BAD_ARGUMENT;
+    NamedFind n={type,name,out,0};MsResourceStatus s=MsResourceEnumerate(f,named_match,&n,0);
+    if(s)return s;return n.found?MSR_OK:MSR_NOT_FOUND;
+}

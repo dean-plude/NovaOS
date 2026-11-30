@@ -71,6 +71,7 @@ typedef struct {
     bool    tar_layer;             /* 7-Zip is taking the .gz layer off */
     /* the Updates page */
     UpdateStatus upd;              /* as last painted */
+    UpdateStatus upd_seen;         /* status most recently invalidated by the tick */
     bool    upd_pressed;
     NetOp  *catalog_op;
     int     catalog_phase, catalog_redirects;
@@ -458,7 +459,7 @@ static void dl_done(Store *s)
 }
 
 static bool unpack_tick(Store *s);
-static bool upd_changed(const Store *s);
+static bool upd_changed(Store *s);
 
 /* The download in flight and 7-Zip's unpacking: true if a row changed */
 static bool dl_tick(Store *s)
@@ -829,13 +830,18 @@ static bool upd_line(const UpdateStatus *u, char *line, int cap)
     return false;
 }
 
-/* The status changed in a way the page shows */
-static bool upd_changed(const Store *s)
+/* Notify the desktop once per visible status change. The painter can be
+ * several turns behind this tick and owns the state used by the button. */
+static bool upd_changed(Store *s)
 {
     UpdateStatus u;
     UpdateGetStatus(&u);
-    return u.state != s->upd.state || u.busy != s->upd.busy || (u.got >> 20) != (s->upd.got >> 20) ||
-           strcmp(u.step, s->upd.step);
+    const UpdateStatus *seen = &s->upd_seen;
+    if (u.state == seen->state && u.busy == seen->busy && (u.got >> 20) == (seen->got >> 20) &&
+        !strcmp(u.step, seen->step))
+        return false;
+    s->upd_seen = u;
+    return true;
 }
 
 static void upd_press(Store *s)

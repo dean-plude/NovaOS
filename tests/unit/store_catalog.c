@@ -17,6 +17,8 @@ static NetOp operation;
 static int releases, requests, response_status = 200;
 static const char *response, *redirect = "";
 static UINT32 response_len;
+static UpdateStatus update_status;
+void UpdateGetStatus(UpdateStatus *out) { *out = update_status; }
 RamNode *RamfsResolve(RamNode *cwd, const char *path)
 {
     (void)cwd;
@@ -94,8 +96,39 @@ static void complete_badges(Store *s, const char *catalog, UINT32 clen, const ch
     response = body; response_len = (UINT32)strlen(body); operation.state = NET_DONE;
     assert(catalog_tick(s)); assert(!s->catalog_op);
 }
+
+static void updates_waiting_for_paint(void)
+{
+    Store store = { .upd = { .state = UPDATE_AVAILABLE } };
+    assert(!upd_changed(&store));
+    update_status = (UpdateStatus){ .state = UPDATE_CHECKING, .busy = true };
+    assert(upd_changed(&store));
+    assert(!upd_changed(&store));
+    update_status = (UpdateStatus){ .state = UPDATE_FAILED };
+    strcpy(update_status.error, "DNS lookup failed");
+    assert(upd_changed(&store));
+    for (int turn = 0; turn < 100; ++turn) assert(!upd_changed(&store));
+    assert(store.upd.state == UPDATE_AVAILABLE && upd_button(&store.upd) == UB_UPDATE);
+
+    update_status = (UpdateStatus){ .state = UPDATE_DOWNLOADING, .busy = true, .got = 1u << 20 };
+    strcpy(update_status.step, "Downloading");
+    assert(upd_changed(&store));
+    update_status.got += 128;
+    assert(!upd_changed(&store));
+    update_status.got = 2u << 20;
+    assert(upd_changed(&store));
+    strcpy(update_status.step, "Checking");
+    assert(upd_changed(&store));
+    assert(!upd_changed(&store));
+    assert(store.upd.state == UPDATE_AVAILABLE && upd_button(&store.upd) == UB_UPDATE);
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--updates")) {
+        updates_waiting_for_paint();
+        return 0;
+    }
     assert(argc >= 2); UINT32 len; char *body = read_file(argv[1], &len);
     if (argc == 3 && !strcmp(argv[2], "badges")) {
         StoreBadges *b = store_badges_parse(body, len);

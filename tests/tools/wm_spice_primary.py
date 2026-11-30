@@ -196,7 +196,10 @@ def replay_writer(args, client, spice_socket, output, serial, emulator, stream):
     start = serial.stat().st_size
     magenta, cyan = (255, 0, 255), (0, 255, 255)
     with frame_probe(client, spice_socket, output, 'direct', '--color', *magenta, 32000) as (_, frame):
-        type_guest(stream, f'{GUEST_WRITER} writer')
+        mode = 'writer kernel-repaint' if args.kernel_repaint else 'writer'
+        # A foreground child's serial report also repaints Terminal and
+        # would legitimately request the CPU writer before direct delivery.
+        type_guest(stream, f'start {GUEST_WRITER} {mode}')
         coords = serial_pattern(serial, emulator, start, WRITER_GEOMETRY)
         sealed = serial_pattern(serial, emulator, start,
                                 r'\[WM GL DIAG\] direct sealed serial (\d+) owner (\d+) '
@@ -212,13 +215,15 @@ def replay_writer(args, client, spice_socket, output, serial, emulator, stream):
     with frame_probe(client, spice_socket, output, 'software', '--color', *cyan, 32000) as (probe, frame):
         wait_file(output / 'software.log', b'GL primary scanout 1920x1080', probe, 10)
         key(stream, 'f8')
-        serial_pattern(serial, emulator, start, r'writer: requested full cyan software repaint')
+        expected = ('writer: stopped direct; waiting for kernel repaint' if args.kernel_repaint
+                    else 'writer: requested full cyan software repaint')
+        serial_pattern(serial, emulator, start, re.escape(expected))
         serial_pattern(serial, emulator, start,
                        rf'\[WM GL DIAG\] drained; fresh bitmap ticket [1-9]\d* owner {sealed[2]}\b')
         serial_pattern(serial, emulator, start, r'\[WM GL DIAG\] full software delivered serial [1-9]\d*; disarmed')
     test_color(frame, geometry, cyan)
     key(stream, 'f9')
-    serial_pattern(serial, emulator, start, r'\[TERM-DONE\]')
+    serial_pattern(serial, emulator, start, r'glwriter\.exe \(PID \d+\) exited with code 0\b')
     print(f'VirGL writer handoff passed with exact magenta and cyan in client {geometry}')
 
 
@@ -309,6 +314,8 @@ def main():
     parser.add_argument('--firmware', type=Path)
     parser.add_argument('--render-bundle', type=Path, help='UTM.app containing the QEMU render-server helper')
     parser.add_argument('--writer-pe', type=Path, help='gltest.exe or gltest32.exe built with the writer subcommand')
+    parser.add_argument('--kernel-repaint', action='store_true',
+                        help='require the kernel to trigger the writer fixture repaint')
     parser.add_argument('--mesa-stage', type=Path, help='optional offline Mesa files for the diagnostic guest')
     args = parser.parse_args()
     if sys.platform != 'darwin':
@@ -317,6 +324,8 @@ def main():
         parser.error('capture requires --qemu, --image and --firmware')
     if args.writer_pe and not args.writer_pe.is_file():
         parser.error('--writer-pe must be a gltest PE executable')
+    if args.kernel_repaint and not args.writer_pe:
+        parser.error('--kernel-repaint requires --writer-pe')
     if args.mesa_stage and (not args.writer_pe or not all(
             (args.mesa_stage / d).is_dir() for d in ('7zip', 'downloads'))):
         parser.error('--mesa-stage requires --writer-pe and a graphics stage with 7zip/ and downloads/')

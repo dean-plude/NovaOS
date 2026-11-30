@@ -39,6 +39,8 @@ bool WallpaperCopyAdopted(const NovaWmWallpaperImage *expected, size_t offset, v
 /* A new picture finished decoding since the last call (the desktop then
  * redraws its background) */
 bool WallpaperChanged(void);
+/* The desktop adopts a completed decode before invalidating its backdrop. */
+void WallpaperAdoptPending(void);
 
 /* The chosen picture's C: path ("\Windows\Web\Wallpaper\Beam.png") */
 const char *WallpaperCurrent(void);

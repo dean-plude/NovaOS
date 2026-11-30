@@ -303,6 +303,7 @@ void WmSetDesktop(WmLayerFn background, WmLayerFn overlay, WmLayerFn secure_over
 void WmInvalidate(void);
 void WmInvalidateRect(GdiRect r);       /* only that part (logical) changed */
 void WmInvalidateBackground(void);
+UINT64 WmBackdropGeneration(void);
 bool WmNeedsRedraw(void);
 
 /* Render one full frame into the back buffer and present it. */

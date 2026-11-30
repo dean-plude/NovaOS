@@ -165,7 +165,20 @@ static GdiRect painted_rect(const WND *w)
  * only its window is redrawn */
 static void dirty_window(const WND *w) { WmInvalidateRect(painted_rect(w)); }
 
-void WmInvalidateBackground(void) { GdiCacheInvalidate(); mark_dirty(); }
+static UINT64 g_backdrop_generation;
+
+void WmInvalidateBackground(void)
+{
+    GdiCacheInvalidate();
+    __atomic_add_fetch(&g_backdrop_generation, 1, __ATOMIC_RELEASE);
+    mark_dirty();
+}
+
+UINT64 WmBackdropGeneration(void)
+{
+    return __atomic_load_n(&g_backdrop_generation, __ATOMIC_ACQUIRE);
+}
+
 bool WmNeedsRedraw(void)          { return __atomic_load_n(&g_dirty_gen, __ATOMIC_ACQUIRE) != g_drawn_gen; }
 
 /* -----------------------------------------------------------------------
@@ -2059,6 +2072,5 @@ void WmDisplayChanged(int old_w, int old_h, int old_s)
             w->wanted.w = 0;                  /* it has its own frame again */
         }
     }
-    GdiCacheInvalidate();
-    mark_dirty();
+    WmInvalidateBackground();
 }

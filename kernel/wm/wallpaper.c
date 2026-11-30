@@ -219,7 +219,7 @@ bool WallpaperChanged(void)
 }
 
 /* Take a picture the thread finished (desktop thread) */
-static void adopt(void)
+void WallpaperAdoptPending(void)
 {
     IrqState st = spin_lock_irqsave(&g_lock);
     UINT32 *px = g_new ? g_new_px : NULL, *old = NULL;
@@ -266,7 +266,7 @@ void WallpaperDrawTheme(unsigned theme, GdiRect r)
     /* Keep adoption on the native Aurora paint path, including previews. */
     if (r.w <= 0 || r.h <= 0) return;
     if (theme == NOVA_WM_WALLPAPER_AURORA) {
-        adopt();
+        WallpaperAdoptPending();
         WallpaperPaintTheme(theme, r, g_px, g_w, g_h);
     } else {
         WallpaperPaintTheme(theme, r, NULL, 0, 0);

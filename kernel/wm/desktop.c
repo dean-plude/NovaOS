@@ -2652,7 +2652,10 @@ void DesktopRun(void *arg)
             FsUnlock();
             if (sig != desk_sig) { desk_sig = sig; WmInvalidateBackground(); }
         }
-        if (WallpaperChanged()) WmInvalidateBackground();   /* (a picture finished decoding) */
+        if (WallpaperChanged()) {
+            WallpaperAdoptPending();
+            WmInvalidateBackground();
+        }
 
         InputEvent ev;
         bool input = InputPoll(&ev), files = input;

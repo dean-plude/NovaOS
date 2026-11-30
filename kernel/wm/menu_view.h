@@ -23,3 +23,13 @@ GdiRect StartPaintResultRow(int x, int y, int w, bool selected, bool hovered,
                             int result, StartDrawResultIcon draw);
 void StartPaintResultLabel(int x, int y, const char *text, bool title);
 void StartPaintResultsHint(int x, int y);
+
+typedef enum { START_HOME_PINNED, START_HOME_PROGRAM, START_HOME_RECENT } StartHomeSection;
+typedef struct { GdiRect hit, icon; } StartHomeTile;
+
+void StartPaintHomeHeading(int x, int y, int w, StartHomeSection section);
+void StartPaintHomeEmptyRecents(int x, int y);
+/* Give the shell the icon and hit bounds after drawing the hover highlight. */
+StartHomeTile StartPaintHomeTile(int x, int y, int w, StartHomeSection section, bool hovered);
+/* Only Recent tiles use a subtitle. */
+void StartPaintHomeLabels(GdiRect hit, StartHomeSection section, const char *name, const char *subtitle);

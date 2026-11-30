@@ -73,3 +73,48 @@ void StartPaintResultsHint(int x, int y)
 {
     GdiTextT(x, y, "Enter opens the highlighted item.  Up/Down to choose, Esc to clear.", SH_TEXT2);
 }
+
+void StartPaintHomeHeading(int x, int y, int w, StartHomeSection section)
+{
+    static const char *const labels[] = {
+        [START_HOME_PINNED] = "Pinned",
+        [START_HOME_PROGRAM] = "Programs",
+        [START_HOME_RECENT] = "Recent",
+    };
+    GdiTextBold(x, y, labels[section], SH_TEXT);
+    if (section == START_HOME_PROGRAM)
+        GdiTextT(x + w - GdiTextW("installed"), y + 1, "installed", SH_TEXT2);
+}
+
+void StartPaintHomeEmptyRecents(int x, int y)
+{
+    GdiTextT(x, y, "Apps, folders and documents you open will show up here.", SH_TEXT2);
+}
+
+StartHomeTile StartPaintHomeTile(int x, int y, int w, StartHomeSection section, bool hovered)
+{
+    StartHomeTile tile;
+    if (section == START_HOME_RECENT) {
+        tile.hit = RECT(x - 6, y - 4, w - 8, 42);
+        tile.icon = RECT(x, y + 2, 30, 30);
+    } else if (section == START_HOME_PINNED) {
+        tile.hit = RECT(x, y - 4, w, 78);
+        tile.icon = RECT(x + (w - 44) / 2, y + 2, 44, 44);
+    } else {
+        tile.hit = RECT(x, y - 4, w, 68);
+        tile.icon = RECT(x + (w - 36) / 2, y + 2, 36, 36);
+    }
+    if (hovered) GdiRoundAlpha(tile.hit, 8, GDI_WHITE, HOVER_ALPHA);
+    return tile;
+}
+
+void StartPaintHomeLabels(GdiRect hit, StartHomeSection section, const char *name, const char *subtitle)
+{
+    if (section == START_HOME_RECENT) {
+        GdiTextT(hit.x + 46, hit.y + 6, name, SH_TEXT);
+        GdiTextT(hit.x + 46, hit.y + 23, subtitle, SH_TEXT2);
+    } else {
+        int y = hit.y + (section == START_HOME_PINNED ? 56 : 46);
+        GdiTextCenter(hit.x, y, hit.w, name, SH_TEXT);
+    }
+}

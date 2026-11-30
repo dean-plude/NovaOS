@@ -865,11 +865,6 @@ static const char *kind_label(ResKind k)
 }
 
 /* ---- drawing ---- */
-static void section_title(int x, int y, const char *s)
-{
-    GdiTextBold(x, y, s, SH_TEXT);
-}
-
 static void search_glyph(GdiRect icon, GdiColor color)
 {
     AppDrawGlyph(GL_SEARCH, icon.x, icon.y, icon.w, color);
@@ -908,16 +903,15 @@ static void draw_results(int x, int y, int w)
 static void draw_home(int x, int y, int w, int bottom)
 {
     /* Pinned */
-    section_title(x, y, "Pinned");
+    StartPaintHomeHeading(x, y, w, START_HOME_PINNED);
     y += 28;
     int col = w / N_PINNED;
     for (int i = 0; i < N_PINNED; i++) {
         int cx = x + i * col;
-        GdiRect cell = RECT(cx, y - 4, col, 78);
-        if (hovered(ACT_APP, g_pinned[i])) GdiRoundAlpha(cell, 8, GDI_WHITE, HOVER_ALPHA);
-        AppDrawIcon(g_pinned[i], cx + (col - 44) / 2, y + 2, 44);
-        GdiTextCenter(cx, y + 52, col, g_pinned_cap[i], SH_TEXT);
-        HOT_OV(cell, ACT_APP, g_pinned[i]);
+        StartHomeTile tile = StartPaintHomeTile(cx, y, col, START_HOME_PINNED, hovered(ACT_APP, g_pinned[i]));
+        AppDrawIcon(g_pinned[i], tile.icon.x, tile.icon.y, tile.icon.w);
+        StartPaintHomeLabels(tile.hit, START_HOME_PINNED, g_pinned_cap[i], NULL);
+        HOT_OV(tile.hit, ACT_APP, g_pinned[i]);
     }
     y += 96;
 
@@ -925,59 +919,56 @@ static void draw_home(int x, int y, int w, int bottom)
     int shown = 0;
     for (int i = 0; i < g_nprogs; i++) if (!g_progs[i].hidden) shown++;
     if (shown) {
-        section_title(x, y, "Programs");
-        GdiTextT(x + w - GdiTextW("installed"), y + 1, "installed", SH_TEXT2);
+        StartPaintHomeHeading(x, y, w, START_HOME_PROGRAM);
         y += 28;
         int per_row = 6, k = 0;
         for (int i = 0; i < g_nprogs && k < 2 * per_row; i++) {
             if (g_progs[i].hidden) continue;
             int cx = x + (k % per_row) * col, cy = y + (k / per_row) * 72;
-            GdiRect cell = RECT(cx, cy - 4, col, 68);
-            if (hovered(ACT_PROG, i)) GdiRoundAlpha(cell, 8, GDI_WHITE, HOVER_ALPHA);
-            draw_prog_icon(i, cx + (col - 36) / 2, cy + 2, 36);
+            StartHomeTile tile = StartPaintHomeTile(cx, cy, col, START_HOME_PROGRAM, hovered(ACT_PROG, i));
+            draw_prog_icon(i, tile.icon.x, tile.icon.y, tile.icon.w);
             char cap[40];
             fit_text(g_progs[i].name, col - 8, cap, sizeof(cap), false);
-            GdiTextCenter(cx, cy + 42, col, cap, SH_TEXT);
-            HOT_OV(cell, ACT_PROG, i);
+            StartPaintHomeLabels(tile.hit, START_HOME_PROGRAM, cap, NULL);
+            HOT_OV(tile.hit, ACT_PROG, i);
             k++;
         }
         y += ((k + per_row - 1) / per_row) * 72 + 14;
     }
 
     /* Recent: apps you opened and documents/folders */
-    section_title(x, y, "Recent");
+    StartPaintHomeHeading(x, y, w, START_HOME_RECENT);
     y += 28;
     AppId apps[4];
     RamNode *files[6];
     int na = AppRecent(apps, 4), nf = AppRecentFiles(files, 6);
     if (!na && !nf) {
-        GdiTextT(x, y, "Apps, folders and documents you open will show up here.", SH_TEXT2);
+        StartPaintHomeEmptyRecents(x, y);
         return;
     }
     int half = w / 2, k = 0;
     for (int i = 0; i < na + nf; i++) {
         int cx = x + (k % 2) * half, cy = y + (k / 2) * 44;
         if (cy + 40 > bottom) break;
-        GdiRect cell = RECT(cx - 6, cy - 4, half - 8, 42);
+        bool app = i < na;
+        ActKind kind = app ? ACT_APP : ACT_RECENT;
+        int arg = app ? apps[i] : i - na;
+        StartHomeTile tile = StartPaintHomeTile(cx, cy, half, START_HOME_RECENT, hovered(kind, arg));
         char name[48], sub[RAMFS_PATH_MAX];
-        if (i < na) {
-            if (hovered(ACT_APP, apps[i])) GdiRoundAlpha(cell, 8, GDI_WHITE, HOVER_ALPHA);
-            AppDrawIcon(apps[i], cx, cy + 2, 30);
+        if (app) {
+            AppDrawIcon(apps[i], tile.icon.x, tile.icon.y, tile.icon.w);
             fit_text(AppGetInfo(apps[i])->name, half - 60, name, sizeof(name), false);
             ksnprintf(sub, sizeof(sub), "App");
-            HOT_OV(cell, ACT_APP, apps[i]);
         } else {
             RamNode *f = files[i - na];
-            if (hovered(ACT_RECENT, i - na)) GdiRoundAlpha(cell, 8, GDI_WHITE, HOVER_ALPHA);
-            AppDrawNodeIcon(f, cx, cy + 2, 30);
+            AppDrawNodeIcon(f, tile.icon.x, tile.icon.y, tile.icon.w);
             fit_text(f->name, half - 60, name, sizeof(name), false);
             char path[RAMFS_PATH_MAX];
             RamfsPath(f->parent ? f->parent : f, path, sizeof(path));
             fit_text(path, half - 60, sub, sizeof(sub), false);
-            HOT_OV(cell, ACT_RECENT, i - na);
         }
-        GdiTextT(cx + 40, cy + 2, name, SH_TEXT);
-        GdiTextT(cx + 40, cy + 19, sub, SH_TEXT2);
+        HOT_OV(tile.hit, kind, arg);
+        StartPaintHomeLabels(tile.hit, START_HOME_RECENT, name, sub);
         k++;
     }
 }

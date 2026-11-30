@@ -4,8 +4,8 @@
 
 #define MENU_W 232
 
-GdiRect ShellPaintMenu(int x, int y, int screen_w, int screen_h,
-                       const MenuRowVisual *items, int count, GdiRect *rows)
+static GdiRect menu_layout(int x, int y, int screen_w, int screen_h,
+                           const MenuRowVisual *items, int count, GdiRect *rows)
 {
     int seps = 0;
     for (int i = 0; i < count; i++) if (items[i].separator) seps++;
@@ -14,22 +14,63 @@ GdiRect ShellPaintMenu(int x, int y, int screen_w, int screen_h,
     if (y + h > screen_h - 4) y = y - h;
     if (y < 4) y = 4;
     if (x < 4) x = 4;
-    GdiRect panel = RECT(x, y, MENU_W, h);
-    GdiDropShadow(RECT(x, y + 3, MENU_W, h), 8, 14, 80);
-    GdiRoundRect(panel, 8, POP_BG, POP_LINE);
+
     int iy = y + 4;
     for (int i = 0; i < count; i++) {
-        if (items[i].separator) {
-            GdiFillRect(RECT(x + 10, iy + 4, MENU_W - 20, 1), POP_LINE);
-            iy += 9;
-        }
-        GdiRect row = RECT(x + 4, iy, MENU_W - 8, SHELL_MENU_ROW);
-        if (items[i].hovered) GdiRoundRect(row, 5, POP_HOVER, GDI_TRANSPARENT);
-        GdiTextT(x + 16, iy + (SHELL_MENU_ROW - GDI_FONT_H) / 2, items[i].label, POP_TEXT);
-        rows[i] = row;
+        if (items[i].separator) iy += 9;
+        rows[i] = RECT(x + 4, iy, MENU_W - 8, SHELL_MENU_ROW);
         iy += SHELL_MENU_ROW;
     }
+    return RECT(x, y, MENU_W, h);
+}
+
+GdiRect ShellPaintMenu(int x, int y, int screen_w, int screen_h,
+                       const MenuRowVisual *items, int count, GdiRect *rows)
+{
+    GdiRect panel = menu_layout(x, y, screen_w, screen_h, items, count, rows);
+    GdiDropShadow(RECT(panel.x, panel.y + 3, panel.w, panel.h), 8, 14, 80);
+    GdiRoundRect(panel, 8, POP_BG, POP_LINE);
+    for (int i = 0; i < count; i++) {
+        GdiRect row = rows[i];
+        if (items[i].separator)
+            GdiFillRect(RECT(panel.x + 10, row.y - 5, panel.w - 20, 1), POP_LINE);
+        if (items[i].hovered) GdiRoundRect(row, 5, POP_HOVER, GDI_TRANSPARENT);
+        GdiTextT(panel.x + 16, row.y + (SHELL_MENU_ROW - GDI_FONT_H) / 2, items[i].label, POP_TEXT);
+    }
     return panel;
+}
+
+static bool menu_label_terminated(const char *label)
+{
+    for (unsigned i = 0; i < NOVA_WM_CONTEXT_MENU_LABEL; ++i)
+        if (!label[i]) return true;
+    return false;
+}
+
+bool ShellReplayContextMenu(const NovaWmContextMenuPaint *p, bool draw,
+                            GdiRect *panel, GdiRect *rows)
+{
+    if (!p || !panel || !rows || p->reserved || !p->count ||
+        p->count > NOVA_WM_CONTEXT_MENU_MAX_ROWS ||
+        p->screen_w <= 0 || p->screen_w > 32768 || p->screen_h <= 0 || p->screen_h > 32768 ||
+        p->x < -32768 || p->x > 32768 || p->y < -32768 || p->y > 32768)
+        return false;
+
+    MenuRowVisual items[NOVA_WM_CONTEXT_MENU_MAX_ROWS];
+    for (unsigned i = 0; i < p->count; ++i) {
+        const NovaWmContextMenuRow *row = &p->rows[i];
+        if (!menu_label_terminated(row->label) ||
+            (row->flags & ~(NOVA_WM_CONTEXT_MENU_SEPARATOR | NOVA_WM_CONTEXT_MENU_HOVERED)))
+            return false;
+        items[i] = (MenuRowVisual){
+            .label = row->label,
+            .separator = (row->flags & NOVA_WM_CONTEXT_MENU_SEPARATOR) != 0,
+            .hovered = (row->flags & NOVA_WM_CONTEXT_MENU_HOVERED) != 0,
+        };
+    }
+    *panel = draw ? ShellPaintMenu(p->x, p->y, p->screen_w, p->screen_h, items, p->count, rows) :
+                    menu_layout(p->x, p->y, p->screen_w, p->screen_h, items, p->count, rows);
+    return true;
 }
 
 void StartPaintSearch(GdiRect r, const char *query, GdiColor accent, StartDrawSearchGlyph draw)

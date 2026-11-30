@@ -2,6 +2,7 @@
 #pragma once
 
 #include "../gdi/gdi.h"
+#include "../../include/nova_wm_context_menu.h"
 
 #define SHELL_MENU_ROW 32
 
@@ -13,6 +14,10 @@ typedef struct {
 /* Return the positioned panel and its row hit rectangles. */
 GdiRect ShellPaintMenu(int x, int y, int screen_w, int screen_h,
                        const MenuRowVisual *items, int count, GdiRect *rows);
+
+/* The shell uses geometry-only replay to keep click targets unchanged. */
+bool ShellReplayContextMenu(const NovaWmContextMenuPaint *paint, bool draw,
+                            GdiRect *panel, GdiRect *rows);
 
 typedef void (*StartDrawSearchGlyph)(GdiRect icon, GdiColor color);
 typedef void (*StartDrawResultIcon)(int result, GdiRect icon);

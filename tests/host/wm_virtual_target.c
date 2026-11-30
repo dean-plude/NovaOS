@@ -222,8 +222,7 @@ static void check_output_eligibility(void)
 
     GdiSetMonitorOrigin(1, -LOGICAL_W, 1);
     assert(GdiDisplayChanged());
-    assert(UmWmTargetSnapshotVirtual(&mode));     /* bounded raster with gaps */
-    assert(!UmWmTargetSnapshotEligible(&mode));
+    assert(UmWmTargetSnapshotEligible(&mode));   /* bounded raster with gaps */
 
     secondary_native_width += 128;               /* aligned target above the byte limit */
     GdiSetMonitorOrigin(1, LOGICAL_W, 0);

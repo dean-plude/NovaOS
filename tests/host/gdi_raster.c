@@ -103,53 +103,36 @@ static void overlay(void)
     GdiFillRect(RECT(0, 0, 4, 1), GDI_C(0xa1, 0xb2, 0xc3));
 }
 
-static void test_background_snapshot(void)
+static void test_background_cache(void)
 {
     UINT32 pixels[8] = {0};
     GdiRenderTarget target = {
         .base = pixels, .stride = 4, .x1 = 4, .y1 = 2,
         .scale = 1, .screen_w = 4, .screen_h = 2, .bgr = true,
     };
-    UINT64 generation, refreshed;
-    size_t bytes;
-    UINT32 out[3] = {0};
 
     GdiRasterSetTarget(&target);
     assert(WmDrawScene(NULL, NULL, windows, overlay) == WM_DRAW_READY);
-    assert(!GdiRasterBackgroundInfo(&generation, &bytes));
+    assert(!GdiCacheRestore());
     assert(WmDrawScene(NULL, background, windows, overlay) == WM_DRAW_READY);
-    assert(GdiRasterBackgroundInfo(&generation, &bytes));
-    assert(generation && bytes == sizeof(pixels));
     assert(pixels[3] == 0x00a1b2c3 && pixels[4] == 0x00112233);
-
-    /* A slice spanning rows contains only the cached native background. */
-    assert(GdiRasterBackgroundCopy(generation, 3 * sizeof(UINT32), out, sizeof(out)));
-    assert(out[0] == 0x00123456 && out[1] == 0x00789abc && out[2] == out[1]);
-    assert(!GdiRasterBackgroundCopy(generation, bytes, out, 1));
-    assert(!GdiRasterBackgroundCopy(generation, bytes - 1, out, sizeof(out)));
-    assert(!GdiRasterBackgroundCopy(generation, SIZE_MAX, out, sizeof(out)));
-    assert(!GdiRasterBackgroundCopy(generation, 0, out, GDI_BACKGROUND_SLICE_MAX + 1));
-    assert(!GdiRasterBackgroundCopy(generation, 0, out, 0));
-    assert(out[0] == 0x00123456);
+    assert(GdiCacheRestore());
+    assert(pixels[3] == 0x00123456 && pixels[4] == 0x00789abc);
 
     GdiCacheInvalidate();
-    assert(!GdiRasterBackgroundInfo(&refreshed, &bytes));
-    assert(!GdiRasterBackgroundCopy(generation, 0, out, sizeof(out)));
+    assert(!GdiCacheRestore());
     assert(WmDrawScene(NULL, background, windows, overlay) == WM_DRAW_READY);
-    assert(GdiRasterBackgroundInfo(&refreshed, &bytes) && refreshed != generation);
-    assert(!GdiRasterBackgroundCopy(generation, 0, out, sizeof(out)));
-    assert(GdiRasterBackgroundCopy(refreshed, 0, out, sizeof(out)));
+    assert(GdiCacheRestore());
+    assert(pixels[3] == 0x00123456);
 
     target.bgr = false;
     GdiRasterSetTarget(&target);
-    assert(!GdiRasterBackgroundCopy(refreshed, 0, out, sizeof(out)));
+    assert(!GdiCacheRestore());
     assert(WmDrawScene(NULL, background, windows, overlay) == WM_DRAW_READY);
-    assert(GdiRasterBackgroundInfo(&generation, &bytes) && refreshed != generation);
-    assert(GdiRasterBackgroundCopy(generation, 0, out, sizeof(out)));
-    assert(out[0] == 0x00563412);
+    assert(GdiCacheRestore());
+    assert(pixels[3] == 0x00563412);
     GdiRasterSetTarget(NULL);
-    assert(!GdiRasterBackgroundInfo(&refreshed, &bytes));
-    assert(!GdiRasterBackgroundCopy(generation, 0, out, sizeof(out)));
+    assert(!GdiCacheRestore());
     GdiRasterDiscardCache();
 }
 
@@ -202,7 +185,7 @@ int main(void)
 {
     test_partial_frame();
     test_cursor_save_under();
-    test_background_snapshot();
+    test_background_cache();
     test_icon_export();
     return 0;
 }

@@ -1,4 +1,5 @@
 #include "um_wm_target.h"
+#include "../../include/nova_wm_backdrop.h"
 #include "../gdi/present.h"
 #include "../gdi/raster.h"
 #include "../hal/display.h"
@@ -103,19 +104,14 @@ bool UmWmTargetSnapshotEligible(NovaWmTargetMode *mode)
         target.screen_width != (UINT32)native0.w || target.screen_height != (UINT32)native0.h)
         return false;
 
-    bool side = secondary.y == 0 && secondary.h == primary.h &&
-                (secondary.x == primary.w || secondary.x == -secondary.w);
-    bool stacked = secondary.x == 0 && secondary.w == primary.w &&
-                   (secondary.y == primary.h || secondary.y == -secondary.h);
-    if (!side && !stacked) return false;
-
-    int x = secondary.x < 0 ? secondary.x : 0;
-    int y = secondary.y < 0 ? secondary.y : 0;
-    INT64 width = (INT64)primary.w + (side ? secondary.w : 0);
-    INT64 height = (INT64)primary.h + (stacked ? secondary.h : 0);
-    if (target.x != (INT64)x * target.scale || target.y != (INT64)y * target.scale ||
-        target.width != width * target.scale || target.height != height * target.scale)
-        return false;
+    NovaWmBackdropPaint layout = {
+        .count = 2, .scale = target.scale,
+        .heads = {
+            {primary.x, primary.y, primary.w, primary.h},
+            {secondary.x, secondary.y, secondary.w, secondary.h},
+        },
+    };
+    if (!NovaWmBackdropFits(&layout, &target)) return false;
 
     *mode = target;
     return true;

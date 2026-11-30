@@ -16,7 +16,7 @@ typedef struct NovaWmBackdropPaint {
 _Static_assert(sizeof(NovaWmBackdropPaint) == 104, "WM backdrop paint ABI");
 
 /* Each logical head maps to an in-bounds region of the unified raster.
- * This profile grants only contiguous, non-overlapping layouts. */
+ * Non-overlapping heads may leave unscanned gaps in the raster. */
 static inline int NovaWmBackdropFits(const NovaWmBackdropPaint *paint,
                                     const NovaWmTargetMode *mode)
 {
@@ -26,9 +26,9 @@ static inline int NovaWmBackdropFits(const NovaWmBackdropPaint *paint,
         paint->heads[0].x || paint->heads[0].y)
         return 0;
 
-    uint64_t area = 0;
     int64_t right = (int64_t)mode->x + mode->width;
     int64_t bottom = (int64_t)mode->y + mode->height;
+    int64_t min_x = right, min_y = bottom, max_x = mode->x, max_y = mode->y;
     for (uint32_t i = 0; i < paint->count; ++i) {
         const NovaWmSceneRect *h = &paint->heads[i];
         int64_t x = (int64_t)h->x * paint->scale, y = (int64_t)h->y * paint->scale;
@@ -41,7 +41,10 @@ static inline int NovaWmBackdropFits(const NovaWmBackdropPaint *paint,
                 (int64_t)h->y < (int64_t)p->y + p->h && (int64_t)p->y < (int64_t)h->y + h->h)
                 return 0;
         }
-        area += (uint64_t)(x1 - x) * (uint64_t)(y1 - y);
+        if (x < min_x) min_x = x;
+        if (y < min_y) min_y = y;
+        if (x1 > max_x) max_x = x1;
+        if (y1 > max_y) max_y = y1;
     }
-    return area == (uint64_t)mode->width * mode->height;
+    return min_x == mode->x && min_y == mode->y && max_x == right && max_y == bottom;
 }

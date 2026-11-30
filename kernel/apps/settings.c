@@ -922,7 +922,10 @@ static bool tick_sound(Settings *st)                          /* a device plugge
 {
     SoundDevs d;
     sound_devs(&d);
-    return sound_sig(&d) != st->sound_sig;
+    UINT32 signature = sound_sig(&d);
+    if (signature == st->sound_sig) return false;
+    st->sound_sig = signature;
+    return true;
 }
 
 static bool tick_wifi(Settings *st)                           /* the first scan; the adapter's state */

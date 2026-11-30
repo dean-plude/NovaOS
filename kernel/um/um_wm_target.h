@@ -13,6 +13,14 @@ typedef struct {
 /* The broker holds DesktopLock while capturing the current one-head target. */
 bool UmWmTargetSnapshot(NovaWmTargetMode *mode);
 
+/* Under DesktopLock, capture the unified raster across the GDI monitors.
+ * This checks geometry and storage. The broker owns output eligibility. */
+bool UmWmTargetSnapshotVirtual(NovaWmTargetMode *mode);
+
+/* Under DesktopLock, check the software output profile and snapshot the
+ * target. The broker separately owns scene authority and generations. */
+bool UmWmTargetSnapshotEligible(NovaWmTargetMode *mode);
+
 /* Copy from the calling process with the desktop lock released. The source
  * spans exactly stride_bytes * height. The caller keeps its pixels stable
  * through submission. Initialize frame to zero before its first use. */

@@ -13,7 +13,7 @@ enum {
 
 typedef struct NovaWmTargetMode {
     int32_t x, y;                /* device origin in the virtual desktop */
-    uint32_t width, height;      /* raster target dimensions in device pixels */
+    uint32_t width, height;      /* virtual raster dimensions at the unified scale */
     uint32_t stride_bytes;
     uint32_t scale;              /* device pixels per logical pixel */
     uint32_t format;

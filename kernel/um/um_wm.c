@@ -368,8 +368,8 @@ static UINT64 geometry_ctl(const NovaWmGeometryApplyRequest *r, UINT64 reply)
 static bool scene_ready(NovaWmTargetMode *mode, UINT64 *background)
 {
     size_t bytes;
-    return g_session && !LogonActive() && !ConsentActive() && DisplayCanTestWmGrant() &&
-           UmWmTargetSnapshot(mode) && GdiRasterBackgroundInfo(background, &bytes) &&
+    return g_session && !LogonActive() && !ConsentActive() &&
+           UmWmTargetSnapshotEligible(mode) && GdiRasterBackgroundInfo(background, &bytes) &&
            bytes == (size_t)mode->stride_bytes * mode->height && WmCanExportSceneFrames(g_session);
 }
 

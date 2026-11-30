@@ -1,6 +1,7 @@
 #include "um_wm_target.h"
 #include "../gdi/present.h"
 #include "../gdi/raster.h"
+#include "../hal/display.h"
 #include "../ke/probe.h"
 #include "../lib/string.h"
 #include "../mm/vmm.h"
@@ -16,7 +17,7 @@ static bool valid_mode(const NovaWmTargetMode *m)
 {
     if (m->scale < 1 || m->scale > GDI_MAX_SCALE ||
         (m->format != NOVA_WM_TARGET_BGRX32 && m->format != NOVA_WM_TARGET_RGBX32) ||
-        !m->width || !m->height || m->width > m->screen_width || m->height > m->screen_height ||
+        !m->width || !m->height || !m->screen_width || !m->screen_height ||
         m->screen_width > INT32_MAX || m->screen_height > INT32_MAX)
         return false;
     if (!m->stride_bytes || m->stride_bytes % sizeof(UINT32) ||
@@ -29,9 +30,9 @@ static bool valid_mode(const NovaWmTargetMode *m)
            m->width % m->scale == 0 && m->height % m->scale == 0;
 }
 
-bool UmWmTargetSnapshot(NovaWmTargetMode *mode)
+bool UmWmTargetSnapshotVirtual(NovaWmTargetMode *mode)
 {
-    if (!GdiRasterReady() || GdiMonitorCount() != 1) return false;
+    if (!GdiRasterReady()) return false;
     const GdiRenderTarget *t = GdiRasterGetTarget();
     if (!t->base || t->direct || t->x1 <= t->x0 || t->y1 <= t->y0 ||
         t->stride <= 0 || (UINT64)t->stride * sizeof(UINT32) > UINT32_MAX ||
@@ -46,6 +47,58 @@ bool UmWmTargetSnapshot(NovaWmTargetMode *mode)
     };
     if (!valid_mode(&snapshot)) return false;
     *mode = snapshot;
+    return true;
+}
+
+bool UmWmTargetSnapshot(NovaWmTargetMode *mode)
+{
+    NovaWmTargetMode snapshot;
+    if (GdiMonitorCount() != 1 || !UmWmTargetSnapshotVirtual(&snapshot) ||
+        snapshot.width > snapshot.screen_width || snapshot.height > snapshot.screen_height)
+        return false;
+    *mode = snapshot;
+    return true;
+}
+
+static bool matches_head(GdiRect logical, int scale, DisplayMode native)
+{
+    return scale >= 1 && scale <= GDI_MAX_SCALE && logical.w > 0 && logical.h > 0 &&
+           (INT64)logical.w * scale == native.w && (INT64)logical.h * scale == native.h;
+}
+
+bool UmWmTargetSnapshotEligible(NovaWmTargetMode *mode)
+{
+    int heads = DisplayHeadCount();
+    if (heads == 1) return DisplayCanTestWmGrant() && UmWmTargetSnapshot(mode);
+    NovaWmTargetMode target;
+    if (heads != 2 || GdiMonitorCount() != heads || !DisplayCanTestWmVirtualGrant() ||
+        !UmWmTargetSnapshotVirtual(&target) || target.format != NOVA_WM_TARGET_BGRX32)
+        return false;
+
+    GdiRect primary = GdiMonitorRect(0), secondary = GdiMonitorRect(1);
+    int s0 = GdiMonitorScale(0), s1 = GdiMonitorScale(1);
+    DisplayMode native0 = DisplayHeadMode(0);
+    if (primary.x || primary.y || !matches_head(primary, s0, native0) ||
+        !matches_head(secondary, s1, DisplayHeadMode(1)) ||
+        target.scale != (UINT32)(s0 > s1 ? s0 : s1) ||
+        target.screen_width != (UINT32)native0.w || target.screen_height != (UINT32)native0.h)
+        return false;
+
+    bool side = secondary.y == 0 && secondary.h == primary.h &&
+                (secondary.x == primary.w || secondary.x == -secondary.w);
+    bool stacked = secondary.x == 0 && secondary.w == primary.w &&
+                   (secondary.y == primary.h || secondary.y == -secondary.h);
+    if (!side && !stacked) return false;
+
+    int x = secondary.x < 0 ? secondary.x : 0;
+    int y = secondary.y < 0 ? secondary.y : 0;
+    INT64 width = (INT64)primary.w + (side ? secondary.w : 0);
+    INT64 height = (INT64)primary.h + (stacked ? secondary.h : 0);
+    if (target.x != (INT64)x * target.scale || target.y != (INT64)y * target.scale ||
+        target.width != width * target.scale || target.height != height * target.scale)
+        return false;
+
+    *mode = target;
     return true;
 }
 
@@ -99,7 +152,7 @@ bool UmWmTargetApply(const UmWmTargetFrame *frame)
 {
     NovaWmTargetMode live;
     TargetRows rows;
-    if (!frame->pixels || !UmWmTargetSnapshot(&live) || memcmp(&live, &frame->mode, sizeof(live)) ||
+    if (!frame->pixels || !UmWmTargetSnapshotVirtual(&live) || memcmp(&live, &frame->mode, sizeof(live)) ||
         !plan_rows(&live, &frame->damage, &rows))
         return false;
 

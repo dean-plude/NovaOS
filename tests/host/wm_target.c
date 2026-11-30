@@ -4,6 +4,7 @@
 #undef __unused
 #undef __used
 #include "../../kernel/gdi/raster.h"
+#include "../../kernel/hal/display.h"
 #include "../../kernel/ke/probe.h"
 #include "../../kernel/um/um_wm_target.h"
 
@@ -11,12 +12,18 @@ enum { STRIDE = 8, ROWS = 4, GREEN = 0x00112233 };
 static UINT32 source[ROWS][STRIDE], back[ROWS][STRIDE];
 static GdiRenderTarget target;
 static GdiRect bounds;
-static bool ready;
+static bool ready, software_vbe;
 static int monitors, bounds_calls, copies, fail_copy, allocations, frees;
 
 bool GdiRasterReady(void) { return ready; }
 int GdiMonitorCount(void) { return monitors; }
 const GdiRenderTarget *GdiRasterGetTarget(void) { return &target; }
+GdiRect GdiMonitorRect(int head) { (void)head; abort(); }
+int GdiMonitorScale(int head) { (void)head; abort(); }
+int DisplayHeadCount(void) { return monitors; }
+bool DisplayCanTestWmGrant(void) { return software_vbe; }
+bool DisplayCanTestWmVirtualGrant(void) { return false; }
+DisplayMode DisplayHeadMode(int head) { (void)head; abort(); }
 
 bool GdiSetBounds(const GdiRect *r)
 {
@@ -59,6 +66,7 @@ static void reset(void)
         .x1 = 2, .y1 = 2, .scale = 2, .screen_w = 7, .screen_h = 5, .bgr = true,
     };
     ready = true;
+    software_vbe = true;
     monitors = 1;
     bounds_calls = copies = fail_copy = allocations = frees = 0;
     for (unsigned y = 0; y < ROWS; y++) {
@@ -82,6 +90,10 @@ static void partial_and_changed_mode(void)
     reset();
     NovaWmTargetMode mode;
     assert(UmWmTargetSnapshot(&mode));
+    assert(UmWmTargetSnapshotEligible(&mode));
+    software_vbe = false;
+    assert(!UmWmTargetSnapshotEligible(&mode));
+    software_vbe = true;
     assert(mode.width == 6 && mode.height == 4 && mode.stride_bytes == STRIDE * sizeof(UINT32));
     assert(mode.screen_width == 7 && mode.screen_height == 5);
     assert(mode.format == NOVA_WM_TARGET_BGRX32 && mode.scale == 2);

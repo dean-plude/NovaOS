@@ -20,6 +20,17 @@ class WmTargetTests(unittest.TestCase):
                            check=True)
             subprocess.run([str(exe)], check=True)
 
+    @unittest.skipUnless(shutil.which('cc'), 'host C compiler required')
+    def test_virtual_mixed_dpi_scanout_matches_legacy(self):
+        with tempfile.TemporaryDirectory() as d:
+            exe = Path(d) / 'wm_virtual_target'
+            sources = ('kernel/um/um_wm_target.c', 'kernel/gdi/gdi.c', 'kernel/gdi/raster.c',
+                       'kernel/gdi/present.c', 'kernel/gdi/font_inter.c',
+                       'tests/host/wm_virtual_target.c')
+            subprocess.run(['cc', '-O2', '-std=c11', '-ffreestanding', '-Wall', '-Wextra', '-Werror',
+                            *(str(ROOT / source) for source in sources), '-o', str(exe)], check=True)
+            subprocess.run([str(exe)], check=True)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -144,7 +144,11 @@ static long paint_client(uint64_t epoch, const NovaWmSurfaceDesc *surface)
         r.slice.height = count * scale;
         long status = NtNovaWmCtl(&r.header, sizeof(r), scene.pixels, row_bytes * r.slice.height);
         if (status) return status;
-        GdiBlitBGRAScaled(RECT(left, y, right - left, count), scene.pixels, width, scale);
+        /* Keep the kernel painter's logical-row boundaries, including
+         * one-pixel rounding at a negative virtual origin. */
+        for (int row = 0; row < count; ++row)
+            GdiBlitBGRAScaled(RECT(left, y + row, right - left, 1),
+                            scene.pixels + (size_t)row * scale * width, width, scale);
         y += count;
     }
     return 0;

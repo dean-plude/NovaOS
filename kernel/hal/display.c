@@ -38,6 +38,7 @@
  */
 
 #include "display.h"
+#include "wm_scanout.h"
 #include "framebuffer.h"
 #include "pci.h"
 #include "../drivers/virtio_gpu.h"
@@ -427,6 +428,7 @@ static bool cirrus_set_mode(int w, int h)
 typedef struct {
     const char      *name;
     volatile UINT16 *regs;                /* DISPI; NULL on a virtio output */
+    bool             secondary_vga;       /* QEMU 1234:1111 display-other */
     int              vdev, vscan;         /* the virtio GPU and its output */
     UINT64           vram_phys, vram_size;
     UINT32          *vram;
@@ -491,6 +493,7 @@ static void heads_probe(const BootFramebuffer *boot)
             continue;
         }
         h->name = pci.class_code == 0x03 && pci.subclass == 0x00 ? "QEMU standard VGA" : "QEMU secondary-vga";
+        h->secondary_vga = pci.class_code == 0x03 && pci.subclass == 0x80;
         h->vram_phys = fb;
         h->vram_size = (UINT64)h->regs[VBE_VIDEO_MEMORY_64K] * 64 * 1024;
         if (!h->vram_size) continue;
@@ -1090,6 +1093,26 @@ bool DisplaySetMode(int w, int h)
 bool DisplayCanFlip(void) { return d.kind == DRV_BOCHS && d.flip; }
 
 bool DisplayCanTestWmGrant(void) { return d.kind == DRV_BOCHS && !Vgpu3dPresent(); }
+
+bool DisplayCanTestWmVirtualGrant(void)
+{
+    if (!DisplayCanTestWmGrant() || g_nheads != 1 || !d.vga || !d.bgr ||
+        d.pci.vendor != 0x1234 || d.pci.device != 0x1111 ||
+        d.page < 0 || d.page > (int)d.flip)
+        return false;
+    const Head *h = &g_head[0];
+    if (!h->secondary_vga || !h->regs || !h->vram) return false;
+
+    WmScanout primary = {
+        .base = d.vram_phys, .bytes = d.vram_size, .width = d.cur.w,
+        .height = d.cur.h, .stride = d.stride, .pages = d.flip ? 2 : 1,
+    };
+    WmScanout secondary = {
+        .base = h->vram_phys, .bytes = h->vram_size, .width = h->cur.w,
+        .height = h->cur.h, .stride = h->stride, .pages = 1,
+    };
+    return WmScanoutPairValid(primary, secondary, PHYSMAP_SIZE);
+}
 
 UINT32 *DisplayBackPage(void)
 {

@@ -81,6 +81,8 @@ bool DisplaySetMode(int w, int h);
 bool    DisplayCanFlip(void);
 /* The diagnostic WM grant drives only the software VBE path. */
 bool    DisplayCanTestWmGrant(void);
+/* Exact two-head QEMU VGA / secondary-vga profile, under DesktopLock. */
+bool    DisplayCanTestWmVirtualGrant(void);
 UINT32 *DisplayBackPage(void);
 void    DisplayFlip(void);
 

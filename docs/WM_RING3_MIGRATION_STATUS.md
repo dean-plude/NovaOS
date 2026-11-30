@@ -172,8 +172,9 @@ I cinque esiti riguardano volume audio, timing di sleep, MIDI x64/x86
 e rilascio della memoria del RAM disk. Il riepilogo automatico si è
 interrotto nel controllo audio finale perché l'header RIFF della
 registrazione aveva le lunghezze a zero. Il file originale e il log
-sono conservati. Il profilo macOS non espone PulseAudio per i test
-microfono. Hotplug VirtIO 2D ha superato 1 test su 1.
+sono conservati. L'analisi WAV con le due lunghezze ripristinate
+nella sola copia è in `core/wav-finalized-postprocess.log`. Il
+profilo macOS non espone PulseAudio per i test microfono. Hotplug VirtIO 2D ha superato 1 test su 1.
 Il profilo GPU, QEMU del bundle UTM con il guest NovaOS x86, ha
 superato 11 dei 23 test selezionati. Sono passati monitor multipli,
 llvmpipe x64/x86 (inclusi i colori), presentazione diretta OpenGL
@@ -249,6 +250,16 @@ con finestre Win32 supportate. Popup, finestre native ancora da
 portare e percorso GPU diretto continuano a usare il renderer
 legacy.
 
+`6e7fcc90` rende ripetibile il test di recupero. QEMU ha verificato
+il passaggio al Terminale nativo e la ripresa in Ring 3, il cambio a
+1024×768 con page flipping, il riavvio del peer con nuovo PID ed
+epoch dopo `taskkill`, la revoca alla comparsa del consenso e al
+blocco di sessione. Le catture verificano i colori del client dopo
+la ripresa e i pixel attesi nelle schermate protette. Riproduzione
+con `python3 tests/tools/wm_recovery.py RING3.img build/wm-recovery`.
+Log del replay eseguito in `build/m3-recovery/run-v3.log` nella
+worktree `LuceOS-wm-ring3-scene-test`.
+
 ## Avanzamento M4 e M5
 
 - `89deb3c8` e `4e434e2c` separano i painter di Calendar e Notepad.
@@ -258,10 +269,24 @@ legacy.
   contestuale, ricerca di Start e tile di Start Home. I replay host
   hanno verificato rispettivamente 72, 72 e 128 frame, incluse le
   aree interattive e l'ordine delle callback.
-- `4b287fb6` abilita uno snapshot senza puntatori per il painter
-  Calendar. Il renderer locale ha prodotto 32 confronti host
-  esatti con ritagli, scale e formati colore diversi. Il suo uso
-  nel PE è in verifica.
+- `4b287fb6` e `434d13ff` spostano il painting di Calendar nel PE
+  usando uno snapshot senza puntatori. QEMU ha confermato due ACK
+  per il calendario aperto a novembre e dopo il passaggio a
+  dicembre. Le catture sono esatte fuori dai tre campi di ora
+  (`m4-calendar-replay/`). Il renderer ha superato anche 32
+  confronti host con ritagli, scale e formati colore diversi.
+- `bdc77d99` e `afeeed44` spostano rete, orologio e tooltip del
+  tray nei fotogrammi completi quando il tray e le altre parti della
+  shell possono essere disegnati in ordine indipendente. Il broker
+  rivalida lo snapshot prima di omettere il tray kernel in quel
+  frame. QEMU ha confermato l'ACK del tray e il replay a 1× con
+  sovrapposizione, spostamento, resize e repaint parziale. Tutti e
+  quattro i frame sono esatti fuori dalle due aree degli orologi
+  (`m4-tray-replay/`).
+- `45e5638a` esporta le righe visibili di Notepad in un pacchetto
+  limitato a 64 KiB e legato alla generazione. I 28 confronti host
+  includono selezione, stato del caret, ritagli e DPI. Il replay
+  nel guest è in corso.
 - `005d1ad7` e `a74e3ad0` estraggono le decisioni di geometria,
   stack, focus di sessione e routing modale. Oltre 51.000 casi di
   geometria e 99.000 scelte di stack corrispondono alle formule e

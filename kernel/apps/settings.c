@@ -3131,6 +3131,7 @@ static bool open_settings_pe(int page)
     static const char *const uri[N_PAGES] = {
         [SETTINGS_SYSTEM] = "system",
         [SETTINGS_DISPLAY] = "display",
+        [SETTINGS_SOUND] = "sound",
         [SETTINGS_PERSONALIZE] = "personalization",
         [SETTINGS_STORAGE] = "storagesense",
         [SETTINGS_NETWORK] = "network",

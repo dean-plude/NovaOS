@@ -280,6 +280,7 @@ static int search_match(LPCWSTR name, LPCWSTR value)
 static const struct { LPCWSTR name, keys, uri; } settings_results[] = {
     {L"System", L"pc processor memory uptime recovery reset advanced startup safe mode", L"ms-settings:system"},
     {L"Display", L"screen resolution scale monitor dpi arrange multiple displays adapter", L"ms-settings:display"},
+    {L"Sound", L"audio playback recording microphone speakers volume mute", L"ms-settings:sound"},
     {L"Network", L"ethernet internet ip dns certificates dhcp gateway adapter connection", L"ms-settings:network"},
     {L"Personalization", L"wallpaper background theme color icons picture", L"ms-settings:personalization"},
     {L"Storage", L"disk drive space memory ram", L"ms-settings:storagesense"},

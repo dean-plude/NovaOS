@@ -2849,8 +2849,9 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
                             !bkl_held() && DesktopLockOwner() != sched_current();
     bool can_wait_position = a2 == CTL_SET_RECT && a3 == 3 && !p->wm_role &&
                              !bkl_held() && DesktopLockOwner() != sched_current();
+    /* The WoW64 thunk preserves the scalar CTL_ACTIVATE hint. */
     bool can_wait_activation = a2 == CTL_ACTIVATE && a3 == NOVA_GUI_ACTIVATE_EXPLICIT &&
-                               !p->wow && !p->wm_role && !bkl_held() && DesktopLockOwner() != sched_current();
+                               !p->wm_role && !bkl_held() && DesktopLockOwner() != sched_current();
     bool can_wait_focus_activation = a2 == CTL_ACTIVATE && a3 == NOVA_GUI_ACTIVATE_FOCUS &&
                                      !p->wm_role && !bkl_held() && DesktopLockOwner() != sched_current();
     /* First-show and destroy hints are scalars in the WoW64 GUI thunk.

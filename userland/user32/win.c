@@ -1549,8 +1549,10 @@ USERAPI BOOL SetForegroundWindow(HWND h)
     if (!w) return FALSE;
     w = top_of(w);
     if (w->kid && (w->style & WS_VISIBLE)) {
+        HWND target = w->h;
         ULONG_PTR hint = (w->exstyle & WS_EX_TOPMOST) ? 0 : NOVA_GUI_ACTIVATE_EXPLICIT;
         NtNovaGuiCtl(w->kid, CTL_ACTIVATE, hint, NULL);
+        if (hint && W_quiet(target) != w) return TRUE;
     }
     top_activated(w, 1);
     return TRUE;

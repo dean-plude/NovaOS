@@ -16,6 +16,7 @@
  */
 
 #include "um_internal.h"
+#include "../../include/nova_wm_surface.h"
 #include "../ke/probe.h"
 #include "../ke/printf.h"
 #include "../mm/vmm.h"
@@ -112,6 +113,7 @@ typedef struct {
     INT32       uc[4];              /* user32's client area: offset in the frame, size (uc[2] 0: unknown) */
     UINT32      flags;              /* GUI_* */
     UINT64      bitmap;             /* user VA of the client bitmap */
+    UINT64      surface_generation; /* desktop lock: backing or bitmap scale identity */
     int         stride;             /* pixels per bitmap row (the largest width) */
     int         maxw, maxh;         /* the largest client area, logical px (pmaxw / scale) */
     int         pmaxw, pmaxh;       /* the bitmap's size in pixels */
@@ -167,6 +169,7 @@ typedef struct {
  * under DesktopLock.  g_guiq wakes programs waiting for messages. */
 static GuiWin g_win[GUI_MAX_WINDOWS];
 static UINT32 g_win_next = 1;
+static UINT64 g_surface_next;      /* desktop lock */
 static KSpinLock g_gui_lock = KSPINLOCK_INIT;
 static WaitQueue g_guiq = WAITQ_INIT;
 static UINT8 g_keydown[256];        /* keys held (auto-repeat sets lParam bit 30) */
@@ -397,6 +400,99 @@ static void gui_paint(WND *w)
     static UINT32 row[GUI_MAX_W * GDI_MAX_SCALE];    /* desktop thread only */
     UINT64 painted = WmPaintClientSurface(&surface, row, ARRAY_LEN(row), gui_read_client_pixels, g);
     if (painted) DisplayStatAdd(DISPLAY_STAT_PAINTED, painted);
+}
+
+/* The desktop lock keeps a client entry live. The process VM lock also
+ * prevents its reservation from being freed or replaced during the copy. */
+static UINT16 gui_bitmap_slot(const GuiWin *g)
+{
+    return (UINT16)(g - g_win + 1);
+}
+
+static UINT64 gui_surface_new_generation(void)
+{
+    if (++g_surface_next == 0) ++g_surface_next;
+    return g_surface_next;
+}
+
+static bool gui_surface_region_owned(const GuiWin *g)
+{
+    UmRegion *r = um_region_find(g->proc, g->bitmap);
+    UINT64 bytes = (UINT64)g->stride * g->pmaxh * sizeof(UINT32);
+    return r && r->base == g->bitmap && r->size == PAGE_ALIGN(bytes) &&
+           r->gui_slot == gui_bitmap_slot(g) && !r->image && !r->placeholder && !r->section;
+}
+
+static bool gui_surface_desc(const WND *w, const GuiWin *g, UINT32 session, NovaWmSurfaceDesc *desc)
+{
+    if (!w || !session || session != um_session_rid() || !g || g->wnd != w ||
+        !g->proc || g->proc->exited || g->proc->kill_pending || g->proc->session != session ||
+        w->session != session || !w->visible || w->minimized || w->away || g->ovl_on ||
+        w->on_paint != gui_paint || w->user != g || !g->id || !g->bitmap || !g->surface_generation)
+        return false;
+
+    int k = g->scale;
+    if ((k != 1 && k != 2) || g->pmaxw <= 0 || g->pmaxw > GUI_MAX_W ||
+        g->pmaxh <= 0 || g->pmaxh > GUI_MAX_H || g->stride < g->pmaxw || g->stride > GUI_MAX_W)
+        return false;
+
+    GdiRect cr = WmClientRect(w);
+    int sx = g->host ? g->src_x : 0, sy = g->host ? g->src_y : 0;
+    int cw = g->cw, ch = g->ch;
+    if (sx < 0 || sy < 0 || sx >= cw || sy >= ch ||
+        sx >= g->pmaxw / k || sy >= g->pmaxh / k)
+        return false;
+    int width = MIN(cr.w, MIN(cw - sx, g->pmaxw / k - sx));
+    int height = MIN(cr.h, MIN(ch - sy, g->pmaxh / k - sy));
+    if (width <= 0 || height <= 0) return false;
+
+    *desc = (NovaWmSurfaceDesc){
+        .generation = g->surface_generation, .id = g->id, .format = NOVA_WM_SURFACE_COLORREF,
+        .x = cr.x, .y = cr.y, .width = (UINT32)width, .height = (UINT32)height,
+        .scale = (UINT32)k, .stride_bytes = (UINT32)g->stride * sizeof(UINT32),
+        .source_x = (UINT32)(sx * k), .source_y = (UINT32)(sy * k),
+    };
+    return true;
+}
+
+bool UmGuiWmDescribeSurface(const WND *w, UINT32 session, NovaWmSurfaceDesc *desc)
+{
+    if (!w || w->on_paint != gui_paint) return false;
+    const GuiWin *g = w->user;
+    NovaWmSurfaceDesc current;
+    if (!gui_surface_desc(w, g, session, &current)) return false;
+
+    um_lock_shared(&g->proc->lock);
+    bool owned = !g->proc->exited && !g->proc->kill_pending && gui_surface_region_owned(g);
+    um_unlock_shared(&g->proc->lock);
+    if (!owned) return false;
+    *desc = current;
+    return true;
+}
+
+bool UmGuiWmCopySurface(UINT32 session, const NovaWmSurfaceDesc *expected,
+                        const NovaWmSurfaceSlice *slice, void *dst, size_t bytes)
+{
+    if (!dst || !NovaWmSurfaceSliceFits(expected, slice, bytes)) return false;
+    IrqState s = spin_lock_irqsave(&g_gui_lock);
+    GuiWin *g = win_by_id(expected->id);
+    spin_unlock_irqrestore(&g_gui_lock, s);
+    NovaWmSurfaceDesc current;
+    if (!g || !gui_surface_desc(g->wnd, g, session, &current) || memcmp(expected, &current, sizeof(current)))
+        return false;
+
+    UmProcess *p = g->proc;
+    size_t row_bytes = (size_t)slice->width * sizeof(UINT32);
+    UINT64 offset = ((UINT64)current.source_y + slice->y) * current.stride_bytes +
+                    ((UINT64)current.source_x + slice->x) * sizeof(UINT32);
+    um_lock_shared(&p->lock);
+    bool ok = !p->exited && !p->kill_pending && gui_surface_region_owned(g);
+    for (UINT32 y = 0; ok && y < slice->height; y++)
+        ok = um_read(p, g->bitmap + offset + (UINT64)y * current.stride_bytes,
+                     (UINT8 *)dst + y * row_bytes, row_bytes);
+    ok = ok && !p->exited && !p->kill_pending;
+    um_unlock_shared(&p->lock);
+    return ok;
 }
 
 /* The foreground process: the one whose window is active (an owned
@@ -731,6 +827,15 @@ static GdiRect frame_for(UINT32 style, GdiRect c)
     return RECT(c.x - b, c.y - top, c.w + 2 * b, c.h + top + b);
 }
 
+/* Process VM lock held, after checking that the range is free. */
+static bool gui_bitmap_commit(UmProcess *p, UINT64 va, UINT64 size, UINT16 slot)
+{
+    UmRegion *r = um_region_add(p, va, size, 0x04, false);
+    if (!r || !um_commit(p, va, size, 0x04)) return false;
+    r->gui_slot = slot;
+    return true;
+}
+
 /* Room for two bitmap pixels per logical pixel (CTL_SET_SCALE 2): a new,
  * larger bitmap (under DesktopLock: gui_paint reads it).  64-bit programs
  * keep the address (each window's slot has GUI_BITMAP_STRIDE bytes). */
@@ -745,22 +850,25 @@ static bool gui_grow_bitmap(GuiWin *g)
     bool ok;
     um_lock_excl(&p->lock);
     UmRegion *r = um_region_find(p, va);
+    bool replaced = !p->wow && r != NULL;
     if (p->wow) {                                     /* elsewhere below 2 GiB, then let the old one go */
         va = um_find_free(p, size, p->lay.alloc_min, p->lay.alloc_max);
-        ok = va && um_is_free(p, va, size) && um_region_add(p, va, size, 0x04, false) && um_commit(p, va, size, 0x04);
+        ok = va && um_is_free(p, va, size) && gui_bitmap_commit(p, va, size, gui_bitmap_slot(g));
         if (ok && r) { um_decommit(p, r->base, r->size); um_region_remove(p, r); }
     } else {
         UINT64 old = r ? r->size : 0;
+        UINT16 old_slot = r ? r->gui_slot : 0;
         if (r) { um_decommit(p, r->base, r->size); um_region_remove(p, r); }
-        ok = size <= GUI_BITMAP_STRIDE && um_is_free(p, va, size) && um_region_add(p, va, size, 0x04, false) &&
-             um_commit(p, va, size, 0x04);
+        ok = size <= GUI_BITMAP_STRIDE && um_is_free(p, va, size) &&
+             gui_bitmap_commit(p, va, size, gui_bitmap_slot(g));
         if (!ok && old) {                             /* (the old one back) */
             UmRegion *n = um_region_find(p, va);
             if (n) um_region_remove(p, n);
-            if (um_region_add(p, va, old, 0x04, false)) um_commit(p, va, old, 0x04);
+            gui_bitmap_commit(p, va, old, old_slot);
         }
     }
     um_unlock_excl(&p->lock);
+    if (ok || replaced) g->surface_generation = gui_surface_new_generation();
     if (!ok) return false;
     g->bitmap = va;
     g->stride = g->pmaxw = pw;
@@ -809,8 +917,7 @@ static UINT64 sys_gui_create(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     UINT64 size = ((UINT64)pmaxw * pmaxh * 4 + 0xFFF) & ~0xFFFULL;
     um_lock_excl(&p->lock);
     if (p->wow) va = um_find_free(p, size, p->lay.alloc_min, p->lay.alloc_max);   /* below 2 GiB */
-    bool ok = va && um_is_free(p, va, size) && um_region_add(p, va, size, 0x04, false) &&
-              um_commit(p, va, size, 0x04);
+    bool ok = va && um_is_free(p, va, size) && gui_bitmap_commit(p, va, size, gui_bitmap_slot(g));
     um_unlock_excl(&p->lock);
     if (!ok) { s = spin_lock_irqsave(&g_gui_lock); g->used = false; spin_unlock_irqrestore(&g_gui_lock, s); return 0; }
 
@@ -819,6 +926,7 @@ static UINT64 sys_gui_create(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 
     DesktopLock();
     g->bitmap = va;
+    g->surface_generation = gui_surface_new_generation();
     g->stride = pmaxw;
     g->maxw = maxw; g->maxh = maxh;
     g->pmaxw = pmaxw; g->pmaxh = pmaxh;
@@ -2578,6 +2686,7 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
             if (k == 2 && !gui_grow_bitmap(g)) k = 1;
             if (k != g->scale) {
                 g->scale = k;
+                g->surface_generation = gui_surface_new_generation();
                 g->maxw = g->pmaxw / k < g->lmaxw ? g->pmaxw / k : g->lmaxw;
                 g->maxh = g->pmaxh / k < g->lmaxh ? g->pmaxh / k : g->lmaxh;
                 if (g->cw > g->maxw) g->cw = g->maxw;

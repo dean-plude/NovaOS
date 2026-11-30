@@ -1044,6 +1044,7 @@ UmRegion *um_region_add(UmProcess *p, UINT64 base, UINT64 size, UINT32 protect, 
     r->protect = protect;
     r->image = image;
     r->placeholder = false;
+    r->gui_slot = 0;
     r->section = NULL;
     return r;
 }

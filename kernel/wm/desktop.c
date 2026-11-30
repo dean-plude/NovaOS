@@ -2782,7 +2782,11 @@ void DesktopRun(void *arg)
         services = true;
     }
     VirtioInputInit();                          /* touch screens (polled here) */
+#ifdef NOVA_WM_SURFACES_ONLY
+    if (!ordinary_user_desktop()) WmComposite();
+#else
     WmComposite();
+#endif
     WmCursorShow(GdiScreenW() / 2, GdiScreenH() / 2);
 
     RtcTime t; rtc_read(&t);
@@ -3024,6 +3028,9 @@ void DesktopRun(void *arg)
         if (WmNeedsRedraw() && !UmWmDisplayActive()
 #ifdef NOVA_WM_SCENE_TEST
             && !UmWmSceneRecovery()
+#endif
+#ifdef NOVA_WM_SURFACES_ONLY
+            && (!ordinary_user_desktop() || !UmWmSceneCanPresentDesktop())
 #endif
         ) {
             /* Drawing needs only the desktop lock (built-in apps' painters

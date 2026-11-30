@@ -345,10 +345,23 @@ bool UmWmRoleCanLaunch(UINT32 session)
            session == g_session && session == um_session_rid();
 }
 
+static void scene_role_lost(void)
+{
+#ifdef NOVA_WM_SCENE_TEST
+    bool presenting_desktop = g_scene_active;
+#ifdef NOVA_WM_SURFACES_ONLY
+    presenting_desktop = presenting_desktop || UmWmSceneCanPresentDesktop();
+#endif
+    if (presenting_desktop && g_session && !LogonActive() && !ConsentActive())
+        g_scene_recovery_session = g_session;
+#endif
+}
+
 void UmWmRoleLaunchFinished(UmProcess *p)
 {
     g_launching = false;
     if (!p) {
+        scene_role_lost();
         g_retry_at = sched_ticks() + WM_RESTART_TICKS;
         return;
     }
@@ -356,14 +369,6 @@ void UmWmRoleLaunchFinished(UmProcess *p)
     if (++g_epoch == 0) ++g_epoch;
     g_sequence = 0;
     g_deadline = sched_ticks() + WM_WATCHDOG_TICKS;
-}
-
-static void scene_role_lost(void)
-{
-#ifdef NOVA_WM_SCENE_TEST
-    if (g_scene_active && g_session && !LogonActive() && !ConsentActive())
-        g_scene_recovery_session = g_session;
-#endif
 }
 
 void UmWmRoleProcessGone(UmProcess *p)
@@ -847,6 +852,16 @@ void UmWmSceneMaintain(void)
     if (g_scene_active && !scene_ready(&mode, &background, &flags))
         UmWmDisplayReset();
 }
+
+#ifdef NOVA_WM_SURFACES_ONLY
+bool UmWmSceneCanPresentDesktop(void)
+{
+    NovaWmTargetMode mode;
+    UINT64 background;
+    UINT32 flags;
+    return scene_ready(&mode, &background, &flags);
+}
+#endif
 
 bool UmWmSceneRecovery(void)
 {

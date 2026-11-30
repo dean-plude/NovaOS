@@ -300,8 +300,13 @@ worktree `LuceOS-wm-ring3-scene-test`.
   nel peer, con verifica degli asset e della scena prima dell'ACK.
   QEMU ha confermato l'apertura di Notepad dal risultato selezionato.
   Ricerca e finestra aperta coincidono fuori dagli orologi
-  (`m4-start-search-replay/`). Il caso con avatar personalizzato
-  segue il percorso nativo.
+  (`m4-start-search-replay/`). `23a08c91` e `269c5078` aggiungono
+  la foto dell'account corrente, con copia limitata e rivalida
+  alla presentazione. A 1× la foto Sunset configurata tramite
+  un programma con manifest UAC coincide in Start Home e nella
+  ricerca, con le sole maschere degli orologi
+  (`m4-start-portrait-reference-ready/`, `m4-start-portrait-replay/`).
+  Il replay ripetibile è `wm_shell.py capture start-portrait` (`55105004`).
 - `2c041a45` e `023a6eda` spostano il viewport del Terminale nel
   peer mediante un pacchetto fino a 256 KiB. L'input e la shell
   rimangono nell'adattatore. Il replay QEMU riporta ACK prima e
@@ -420,6 +425,15 @@ worktree `LuceOS-wm-ring3-scene-test`.
   superiore. Una seconda pressione destra usa il percorso
   nativo dopo un riordino (`m5-modal-replay/`, `84595a27`).
 
+- `f4e0de93` e `a7b60d77` trasferiscono anche l'anteprima di
+  un'unità selezionata in Questo PC. Il broker conferma la
+  lettura integrale dell'icona e rivalida la scena. Entrambe
+  le scale hanno prodotto gli ACK unità → vuoto → unità
+  senza rilascio della scena. Le sei catture coincidono
+  fuori dagli orologi e dalla lettura RAM libera per C:.
+  Il disco fisso di prova D: coincide byte per byte
+  (`m4-explorer-drive-replay/`, `m4-explorer-drive-replay-2x/`).
+
 ## Verifiche di compatibilità successive a M3
 
 - `m4-prep-core/` registra 12 PASS su 13, inclusi GUI, input,
@@ -499,7 +513,14 @@ worktree `LuceOS-wm-ring3-scene-test`.
   test. La prova stock separata passa con la baseline e
   riproduce il fallimento con il candidato
   (`m6-core-cache-reference/`, `m6-core-cache-candidate/`).
-  La correzione della transizione è in sviluppo.
+  `533b1cd8` ritira le autorizzazioni all'ingresso di UAC
+  e conserva il processo già attivo. Le due ripetizioni di
+  cachetest sono passate (`m6-warm-cache-1/`, `m6-warm-cache-2/`).
+  Il replay ha verificato il cambio modalità, il nuovo PID dopo
+  taskkill, lo stesso PID a epoch 2 → 3 dopo UAC, l'ACK aggiornato
+  e la revoca completa a Win+L. Il colore del client al rientro
+  e i campioni protetti di UAC e Win+L coincidono
+  (`m6-warm-recovery-active/`). La nuova suite core è in esecuzione.
 - Il replay `005e5521` crea, ridimensiona e distrugge 80 finestre per
   ABI. Su NovaOS x64 con client x64 e WoW64, i quattro batch per ABI
   hanno verificato colore delle finestre e ACK con conteggi 1 → 3 → 1,

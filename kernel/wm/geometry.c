@@ -68,3 +68,15 @@ GdiRect WmGeometrySnapTarget(GdiRect work, int where)
     if (where == WM_SNAP_LEFT) return RECT(work.x, work.y, half, work.h);
     return RECT(work.x + half, work.y, work.w - half, work.h);
 }
+
+int WmGeometryClientExtent(int requested, int maximum)
+{
+    return requested < 1 ? 1 : requested > maximum ? maximum : requested;
+}
+
+GdiRect WmGeometryClientFrame(UINT32 style, GdiRect c)
+{
+    int top = (style & WS_TITLEBAR) ? WM_TITLEBAR_H : 0;
+    int b = (style & WS_BORDER) ? 1 : 0;
+    return RECT(c.x - b, c.y - top, c.w + 2 * b, c.h + top + b);
+}

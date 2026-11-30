@@ -30,6 +30,7 @@
 #ifdef NOVA_WM_SCENE_TEST
 #include "geometry_txn.h"
 #include "focus_txn.h"
+#include "position_txn.h"
 #include "logon.h"
 #include "consent.h"
 #include "../fs/setup.h"
@@ -476,6 +477,8 @@ static WmGeometryTxn g_geometry;
 static bool g_motion_peer_logged, g_motion_fallback_logged;
 static bool g_focus_pending;
 static NovaWmFocusState g_focus;
+static struct UmGuiPositionCall *g_position_call;
+static NovaWmPositionState g_position;
 
 _Static_assert(NOVA_WM_FOCUS_MAX_SLOTS == WM_MAX_WINDOWS, "Focus snapshot slot count");
 
@@ -483,6 +486,7 @@ static void clear_authority(void)
 {
     WmGeometryTxnClear(&g_geometry);
     g_focus_pending = false;
+    g_position_call = NULL;
 }
 
 
@@ -590,6 +594,80 @@ bool WmFocusApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const Nova
     return true;
 }
 
+bool WmPositionEligibleWindow(const WND *w)
+{
+    if (!w || !shown(w) || w->session != g_session || w->away || w->owner || w->popup || w->disabled ||
+        w->maximized || w->snapped || WmMouseCaptured())
+        return false;
+    for (int i = 0; i < WM_MAX_WINDOWS; i++)
+        if (shown(&g_windows[i]) && g_windows[i].owner == w->id) return false;
+    return true;
+}
+
+static bool position_current(void)
+{
+    return g_position_call && g_geometry.token && ordinary_geometry() &&
+           g_session == g_geometry.session && UmGuiWmPositionMatches(g_position_call, &g_position);
+}
+
+static bool complete_position(const NovaWmPositionDecision *d)
+{
+    struct UmGuiPositionCall *call = g_position_call;
+    UINT64 token = g_geometry.token;
+    UINT32 id = g_position.window;
+    clear_authority();
+    bool ok = UmGuiWmFinishPosition(call, d);
+    if (ok)
+        kprintf("[WM POSITION] %s transaction %llu window %u\n",
+                d ? "peer applied" : "native fallback", (unsigned long long)token, id);
+    return ok;
+}
+
+bool WmPositionOffer(struct UmGuiPositionCall *call, const NovaWmPositionState *s, UINT64 *deadline)
+{
+    if (g_geometry.token || !ordinary_geometry() || !WmPositionCanOffer(s)) return false;
+    UINT64 epoch = UmWmGeometryRoleEpoch(g_session);
+    if (!WmGeometryTxnBegin(&g_geometry, g_session, epoch, WmAnimationTicks(), WM_POSITION_TIMEOUT_TICKS))
+        return false;
+    g_position_call = call;
+    g_position = *s;
+    *deadline = g_geometry.deadline;
+    UmWmGeometrySignal();
+    return true;
+}
+
+bool WmPositionResolve(struct UmGuiPositionCall *call)
+{
+    if (!call || g_position_call != call) return false;
+    complete_position(NULL);
+    return true;
+}
+
+bool WmPositionGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmPositionState *s)
+{
+    if (g_geometry.token != token || !WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()) ||
+        !position_current())
+        return false;
+    *s = g_position;
+    return true;
+}
+
+UINT64 WmPositionNotice(UINT32 session, UINT64 epoch)
+{
+    if (!g_position_call || g_geometry.notified ||
+        !WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()) || !position_current())
+        return 0;
+    return g_geometry.token;
+}
+
+bool WmPositionApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const NovaWmPositionDecision *d)
+{
+    if (g_geometry.token != token || !WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()) ||
+        !position_current() || !WmPositionVerifyDecision(&g_position, d))
+        return false;
+    return complete_position(d);
+}
+
 static NovaWmGeometryRect geometry_rect(GdiRect r)
 {
     return (NovaWmGeometryRect){ r.x, r.y, r.w, r.h };
@@ -653,6 +731,10 @@ static void commit_geometry(WND *w, const NovaWmGeometryDecision *d, NovaWmGeome
 
 void WmGeometryFence(const WND *only)
 {
+    if (g_position_call) {
+        if (!only || (UINT32)only->id == g_position.window) complete_position(NULL);
+        return;
+    }
     if (g_focus_pending) {
         focus_fence();
         return;
@@ -683,7 +765,11 @@ void WmGeometryFence(const WND *only)
 void WmGeometryMaintain(void)
 {
     if (!g_geometry.token) return;
-    if (g_focus_pending ? !focus_current() : !geometry_current()) {
+    if (g_position_call && !position_current()) {
+        complete_position(NULL);
+        return;
+    }
+    if (!g_position_call && (g_focus_pending ? !focus_current() : !geometry_current())) {
         if (g_focus_pending) focus_fence();
         else clear_authority();
         return;
@@ -708,7 +794,7 @@ static bool offer_geometry(WND *w, UINT32 kind, int x, int y)
 
 bool WmGeometryGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmGeometryState *s)
 {
-    if (g_focus_pending || g_geometry.token != token || !WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()) ||
+    if (g_focus_pending || g_position_call || g_geometry.token != token || !WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()) ||
         !geometry_current())
         return false;
     *s = g_geometry.state;
@@ -730,7 +816,7 @@ void WmGeometryMarkNotice(UINT64 token)
 bool WmGeometryApplyDecision(UINT32 session, UINT64 epoch, UINT64 token,
                              const NovaWmGeometryDecision *d)
 {
-    if (g_focus_pending || g_geometry.token != token || !WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()))
+    if (g_focus_pending || g_position_call || g_geometry.token != token || !WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()))
         return false;
     WND *w = geometry_current();
     if (!w || !WmGeometryVerifyDecision(&g_geometry.state, d)) return false;
@@ -840,7 +926,8 @@ void WmSetSession(UINT32 rid)
     UINT32 old = g_session;
     if (old == rid) return;
 #ifdef NOVA_WM_SCENE_TEST
-    clear_authority();
+    if (g_position_call) complete_position(NULL);
+    else clear_authority();
 #endif
     if (!old) {                             /* the first sign-in: what is up already is its */
         g_session = rid;

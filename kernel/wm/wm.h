@@ -22,6 +22,7 @@
 #ifdef NOVA_WM_SCENE_TEST
 #include "../../include/nova_wm_geometry.h"
 #include "../../include/nova_wm_focus.h"
+#include "../../include/nova_wm_position.h"
 #endif
 
 #define WM_MAX_WINDOWS   64
@@ -178,6 +179,13 @@ void WmFocusFence(void);
 UINT64 WmFocusNotice(UINT32 session, UINT64 epoch);
 bool WmFocusGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmFocusState *state);
 bool WmFocusApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const NovaWmFocusDecision *decision);
+struct UmGuiPositionCall;
+bool WmPositionEligibleWindow(const WND *window);
+bool WmPositionOffer(struct UmGuiPositionCall *call, const NovaWmPositionState *state, UINT64 *deadline);
+bool WmPositionResolve(struct UmGuiPositionCall *call);
+UINT64 WmPositionNotice(UINT32 session, UINT64 epoch);
+bool WmPositionGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmPositionState *state);
+bool WmPositionApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const NovaWmPositionDecision *decision);
 #else
 static inline void WmGeometryFence(const WND *window) { (void)window; }
 static inline void WmGeometryMaintain(void) {}

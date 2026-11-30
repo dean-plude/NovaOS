@@ -18,3 +18,7 @@ WmDragGeometry WmGeometryDrag(GdiRect frame, GdiRect work, int x, int y,
 GdiRect WmGeometryResize(GdiRect start, GdiRect work, int edges, int dx, int dy);
 /* For the tile choices. The caller restores the saved frame. */
 GdiRect WmGeometrySnapTarget(GdiRect work, int where);
+
+/* Win32 client placement is expressed in logical pixels at the WM boundary. */
+int WmGeometryClientExtent(int requested, int maximum);
+GdiRect WmGeometryClientFrame(UINT32 style, GdiRect client);

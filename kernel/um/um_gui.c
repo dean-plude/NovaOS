@@ -23,6 +23,9 @@
 #include "../lib/string.h"
 #include "../wm/wm.h"
 #include "../wm/client_surface.h"
+#ifdef NOVA_WM_SCENE_TEST
+#include "../wm/position_txn.h"
+#endif
 #include "../gdi/gdi.h"
 #include "../gdi/syscursor.h"
 #include "../gdi/font.h"
@@ -845,9 +848,7 @@ static void utf16_to_ascii(UmProcess *p, UINT64 va, char *out, int cap)
 /* The frame (outer rectangle) of a window of @style whose client area is @c */
 static GdiRect frame_for(UINT32 style, GdiRect c)
 {
-    int top = (style & WS_TITLEBAR) ? WM_TITLEBAR_H : 0;
-    int b   = (style & WS_BORDER) ? 1 : 0;
-    return RECT(c.x - b, c.y - top, c.w + 2 * b, c.h + top + b);
+    return WmGeometryClientFrame(style, c);
 }
 
 /* Process VM lock held, after checking that the range is free. */
@@ -2432,6 +2433,122 @@ bool UmGuiHotkey(UINT8 sc, bool ext, UINT32 mods, bool repeat)
     return hit;
 }
 
+static void set_top_rect(GuiWin *g, GdiRect frame)
+{
+    WND *w = g->wnd;
+    w->maximized = w->snapped = false;
+    WmSetFrame(w, frame);
+    GdiRect client = WmClientRect(w);
+    g->last_x = client.x;
+    g->last_y = client.y;
+}
+
+static void set_rect_native(GuiWin *g, UINT64 flags, const INT32 in[4])
+{
+    WND *w = g->wnd;
+    GdiRect c = WmClientRect(w);
+    if (flags & 2) {
+        c.w = WmGeometryClientExtent(in[2], g->maxw);
+        c.h = WmGeometryClientExtent(in[3], g->maxh);
+        g->cw = c.w; g->ch = c.h;
+    }
+    GuiWin *eh = embed_host(g);
+    if (eh) {                          /* embedded: a place in the parent from a screen position */
+        if (flags & 1) {
+            GdiRect hc = WmClientRect(eh->wnd);
+            g->rx = in[0] - hc.x - g->pox; g->ry = in[1] - hc.y - g->poy;
+        }
+        embed_place(g);
+        client_pos(g, &g->last_x, &g->last_y);
+        return;
+    }
+    if (flags & 1) { c.x = in[0]; c.y = in[1]; }
+    set_top_rect(g, frame_for(w->style, c));
+}
+
+#ifdef NOVA_WM_SCENE_TEST
+/* The syscall's kernel stack stays live until the lease is consumed.
+ * DesktopLock protects both the lease and the local completion fields. */
+struct UmGuiPositionCall {
+    UmProcess *proc;
+    UINT64 handle;
+    UINT32 window;
+    INT32 in[4];
+    bool done, ok;
+};
+
+static WaitQueue g_position_done = WAITQ_INIT;
+
+static GuiWin *position_window(const struct UmGuiPositionCall *call)
+{
+    if (call->proc->exited || call->proc->kill_pending) return NULL;
+    GuiWin *g = win_lookup(call->proc, call->handle);
+    return g && g->wnd && (UINT32)g->wnd->id == call->window ? g : NULL;
+}
+
+static bool position_snapshot(const struct UmGuiPositionCall *call, NovaWmPositionState *s)
+{
+    const GuiWin *g = position_window(call);
+    if (!g || g->host || !WmPositionEligibleWindow(g->wnd)) return false;
+    const WND *w = g->wnd;
+    NovaWmSurfaceDesc bitmap;
+    if (!UmGuiWmDescribeSurface(w, call->proc->session, &bitmap)) return false;
+    GdiRect frame = w->frame, c = WmClientRect(w);
+    *s = (NovaWmPositionState){
+        .window = (UINT32)w->id, .style = w->style, .bitmap_generation = bitmap.generation,
+        .frame = { frame.x, frame.y, frame.w, frame.h }, .client = { c.x, c.y, c.w, c.h },
+        .request = { call->in[0], call->in[1], call->in[2], call->in[3] },
+        .max_w = g->maxw, .max_h = g->maxh, .bitmap_w = g->cw, .bitmap_h = g->ch,
+    };
+    return true;
+}
+
+bool UmGuiWmPositionMatches(struct UmGuiPositionCall *call, const NovaWmPositionState *expected)
+{
+    NovaWmPositionState current;
+    return position_snapshot(call, &current) && WmPositionSameState(&current, expected);
+}
+
+bool UmGuiWmFinishPosition(struct UmGuiPositionCall *call, const NovaWmPositionDecision *d)
+{
+    GuiWin *g = position_window(call);
+    if (g) {
+        if (d) {
+            g->cw = d->client.w;
+            g->ch = d->client.h;
+            set_top_rect(g, RECT(d->frame.x, d->frame.y, d->frame.w, d->frame.h));
+        } else {
+            set_rect_native(g, 3, call->in);
+        }
+        WmInvalidate();
+        call->ok = true;
+    }
+    call->done = true;
+    waitq_wake(&g_position_done);
+    return call->ok;
+}
+
+static UINT64 wait_position(struct UmGuiPositionCall *call, UINT64 deadline)
+{
+    while (!call->done) {
+        UINT32 wake = waitq_gen(&g_position_done);
+        UINT64 now = sched_ticks();
+        if (now >= deadline || um_stopping()) {
+            WmPositionResolve(call);
+            break;
+        }
+        /* The syscall entered without BKL, and capture dropped both the
+         * GUI spinlock and process VM lock before reaching this point. */
+        DesktopUnlock();
+        waitq_wait(&g_position_done, wake, deadline - now);
+        DesktopLock();
+    }
+    UINT64 result = call->ok ? 1 : 0;
+    DesktopUnlock();
+    return result;
+}
+#endif
+
 static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 {
     UmProcess *p = UmCurrent();
@@ -2651,6 +2768,10 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     UINT64 rv = 0;
     INT32 in[4] = { 0 };
     if (a2 == CTL_SET_RECT && !NT_SUCCESS(CopyFromUser(in, (const void *)(uintptr_t)a4, sizeof(in)))) return 0;
+#ifdef NOVA_WM_SCENE_TEST
+    bool can_wait_position = a2 == CTL_SET_RECT && a3 == 3 && !p->wow && !p->wm_role &&
+                             !bkl_held() && DesktopLockOwner() != sched_current();
+#endif
     DesktopLock();
     GuiWin *g = win_lookup(p, a1);
     WND *w = g ? g->wnd : NULL;
@@ -2672,32 +2793,24 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         }
         case CTL_SET_RECT: {
             WmGeometryFence(w);
-            GdiRect c = WmClientRect(w);
-            if (a3 & 2) {
-                c.w = in[2] < 1 ? 1 : in[2] > g->maxw ? g->maxw : in[2];
-                c.h = in[3] < 1 ? 1 : in[3] > g->maxh ? g->maxh : in[3];
-                g->cw = c.w; g->ch = c.h;
+#ifdef NOVA_WM_SCENE_TEST
+            if (can_wait_position && UmWmGeometryRoleEpoch(w->session)) {
+                struct UmGuiPositionCall call = {
+                    .proc = p, .handle = a1, .window = (UINT32)w->id,
+                    .in = { in[0], in[1], in[2], in[3] },
+                };
+                NovaWmPositionState state;
+                UINT64 deadline;
+                if (position_snapshot(&call, &state) && WmPositionOffer(&call, &state, &deadline))
+                    return wait_position(&call, deadline);
             }
-            GuiWin *eh = embed_host(g);
-            if (eh) {                           /* embedded: a place in the parent (the screen position given) */
-                if (a3 & 1) {
-                    GdiRect hc = WmClientRect(eh->wnd);
-                    g->rx = in[0] - hc.x - g->pox; g->ry = in[1] - hc.y - g->poy;
-                }
-                embed_place(g);
-                client_pos(g, &g->last_x, &g->last_y);
-                rv = 1;
-                break;
-            }
-            if (a3 & 1) { c.x = in[0]; c.y = in[1]; }
-            if (w->maximized || w->snapped) { w->maximized = w->snapped = false; }
-            GdiRect f = frame_for(w->style, c);
-            WmSetFrame(w, f);
-            g->last_x = WmClientRect(w).x; g->last_y = WmClientRect(w).y;
+#endif
+            set_rect_native(g, a3, in);
             rv = 1;
             break;
         }
         case CTL_CAPTURE:
+            WmGeometryFence(w);
             if (a3) WmSetCapture(w);
             else if (WmGetCapture() == w) WmSetCapture(NULL);
             rv = 1;
@@ -2710,6 +2823,7 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
             break;
         }
         case CTL_SET_SCALE: {
+            WmGeometryFence(w);
             int k = a3 >= 2 ? 2 : 1;
             if (k == 2 && !gui_grow_bitmap(g)) k = 1;
             if (k != g->scale) {

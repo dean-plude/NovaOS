@@ -133,6 +133,11 @@ int  UmThreadList(UINT32 pid, UmThreadInfo *out, int max);
 bool UmKillPid(UINT32 pid);
 #ifdef NOVA_WM_SCENE_TEST
 /* Desktop lock held. The role broker returns zero when ineligible. */
+struct UmGuiPositionCall;
+struct NovaWmPositionState;
+struct NovaWmPositionDecision;
+bool UmGuiWmPositionMatches(struct UmGuiPositionCall *call, const struct NovaWmPositionState *expected);
+bool UmGuiWmFinishPosition(struct UmGuiPositionCall *call, const struct NovaWmPositionDecision *decision);
 UINT64 UmWmGeometryRoleEpoch(UINT32 session);
 void UmWmGeometrySignal(void);
 #endif

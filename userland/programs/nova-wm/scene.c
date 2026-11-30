@@ -7,6 +7,7 @@
 #include "../../../kernel/gdi/raster.h"
 #include "../../../kernel/wm/frame.h"
 #include "../../../kernel/wm/dock_view.h"
+#include "../../../kernel/wm/start_search_view.h"
 #include "../../../kernel/apps/calendar_view.h"
 #include "../../../kernel/apps/notepad_view.h"
 
@@ -20,14 +21,16 @@ __declspec(dllimport) long __stdcall NtNovaWmCtl(const NovaWmRequest *, unsigned
 #define ST_NO_MEMORY             ((long)0xC0000017u)
 
 #define WM_DOCK_ICON_PIXELS (4 * NOVA_WM_DOCK_ICON_SIDE * NOVA_WM_DOCK_ICON_SIDE)
+#define WM_START_ICON_PIXELS (4 * NOVA_WM_START_RESULT_ICON_SIDE * NOVA_WM_START_RESULT_ICON_SIDE)
 
 static struct {
     NovaWmSceneFrames frames;
     UINT32 dock_pixels[NOVA_WM_DOCK_MAX_ITEMS][WM_DOCK_ICON_PIXELS];
+    UINT32 start_pixels[NOVA_WM_START_MAX_RESULTS][WM_START_ICON_PIXELS];
     _Alignas(NovaWmNotepadPaint) UINT32 pixels[NOVA_WM_SURFACE_COPY_MAX / sizeof(UINT32)];
     UINT8 *background, *image;
     size_t bytes;
-    UINT64 cached, sequence, presented_generation, tray_generation, dock_generation;
+    UINT64 cached, sequence, presented_generation, tray_generation, dock_generation, start_generation;
     UINT32 presented_count;
     int calendar_year, calendar_month;
     bool disabled;
@@ -232,15 +235,84 @@ static void restore_background(const NovaWmTargetMode *mode, GdiRect damage)
         memcpy(scene.image + row, scene.background + row, length);
 }
 
+static const UINT32 *start_icon_pixels(void *context, unsigned index)
+{
+    (void)context;
+    return scene.start_pixels[index];
+}
+
+static bool valid_start_icon(const NovaWmIconPaint *icon)
+{
+    switch (icon->kind) {
+    case NOVA_WM_ICON_NONE:
+    case NOVA_WM_ICON_ARGB:
+    case NOVA_WM_ICON_FILE:
+        return true;
+    case NOVA_WM_ICON_APP:
+        return icon->app_id < APP_COUNT && memchr(icon->label, 0, sizeof(icon->label));
+    case NOVA_WM_ICON_PROGRAM:
+        return memchr(icon->label, 0, sizeof(icon->label)) != NULL;
+    case NOVA_WM_ICON_FOLDER:
+        return icon->app_id <= FOLDER_PROJECTS;
+    default:
+        return false;
+    }
+}
+
+static bool valid_start_paint(const NovaWmStartSearchPaint *start, const NovaWmTargetMode *mode)
+{
+    if ((mode->scale != 1 && mode->scale != 2) || start->count > NOVA_WM_START_MAX_RESULTS ||
+        start->x < 0 || start->y < 0 || start->width <= 116 || start->height <= 154 ||
+        (UINT64)start->x + start->width > mode->width / mode->scale ||
+        (UINT64)start->y + start->height > mode->height / mode->scale ||
+        (start->flags & ~NOVA_WM_START_AURORA) || start->footer.greeting > NOVA_WM_START_EVENING ||
+        (start->footer.flags & ~(NOVA_WM_START_USER_HOVER | NOVA_WM_START_FILES_HOVER |
+                                 NOVA_WM_START_PREFS_HOVER | NOVA_WM_START_POWER_HOVER)) ||
+        !start->query[0] || !memchr(start->query, 0, sizeof(start->query)) ||
+        !memchr(start->footer.user, 0, sizeof(start->footer.user)) ||
+        !memchr(start->footer.initials, 0, sizeof(start->footer.initials)))
+        return false;
+    for (unsigned i = 0; i < start->count; i++) {
+        const NovaWmStartResultPaint *result = &start->results[i];
+        if ((result->flags & ~(NOVA_WM_START_RESULT_SELECTED | NOVA_WM_START_RESULT_HOVERED)) ||
+            !valid_start_icon(&result->icon) ||
+            !memchr(result->title, 0, sizeof(result->title)) ||
+            !memchr(result->subtitle, 0, sizeof(result->subtitle)))
+            return false;
+    }
+    return true;
+}
+
+static bool paint_start_search(const NovaWmSceneGrant *grant)
+{
+    NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_START_SEARCH);
+    NovaWmStartSearchPaint start;
+    if (NtNovaWmCtl(&r.header, sizeof(r), &start, sizeof(start)) ||
+        !valid_start_paint(&start, &grant->mode))
+        return false;
+
+    unsigned side = NOVA_WM_START_RESULT_ICON_SIDE * grant->mode.scale;
+    r.header.operation = NOVA_WM_SCENE_START_SEARCH_ICON;
+    r.bytes = side * side * sizeof(UINT32);
+    for (unsigned i = 0; i < start.count; ++i) {
+        if (start.results[i].icon.kind != NOVA_WM_ICON_ARGB) continue;
+        r.offset = i;
+        if (NtNovaWmCtl(&r.header, sizeof(r), scene.start_pixels[i], r.bytes)) return false;
+    }
+    StartPaintSearchSnapshot(&start, start_icon_pixels, NULL);
+    return true;
+}
+
 static const UINT32 *dock_icon_pixels(void *context, unsigned index)
 {
     (void)context;
     return scene.dock_pixels[index];
 }
 
-static bool paint_dock(const NovaWmSceneGrant *grant)
+static bool paint_dock(const NovaWmSceneGrant *grant, bool after_start)
 {
     NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_DOCK);
+    if (after_start) r.offset = NOVA_WM_SCENE_DOCK_AFTER_START;
     NovaWmDockPaint dock;
     if (NtNovaWmCtl(&r.header, sizeof(r), &dock, sizeof(dock)) ||
         !dock.count || dock.count > NOVA_WM_DOCK_MAX_ITEMS)
@@ -334,8 +406,12 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
 
     UINT32 overlay_flags = 0;
     if (!partial) {
-        if (paint_dock(&grant)) overlay_flags = NOVA_WM_SCENE_PRESENT_DOCK;
-        else {
+        if (paint_start_search(&grant)) {
+            overlay_flags = NOVA_WM_SCENE_PRESENT_START_SEARCH;
+            if (paint_dock(&grant, true)) overlay_flags |= NOVA_WM_SCENE_PRESENT_DOCK;
+        } else if (paint_dock(&grant, false)) {
+            overlay_flags = NOVA_WM_SCENE_PRESENT_DOCK;
+        } else {
             NovaWmTrayPaint tray;
             r = read_request(&grant, NOVA_WM_SCENE_TRAY);
             if (!NtNovaWmCtl(&r.header, sizeof(r), &tray, sizeof(tray))) {
@@ -361,6 +437,11 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         printf("nova-wm: painted Notepad in Ring 3, %u windows, %u viewport bytes, scene %u\n",
                notepad_count, notepad_bytes, grant.scene);
         fflush(stdout);
+    }
+    if ((overlay_flags & NOVA_WM_SCENE_PRESENT_START_SEARCH) && scene.start_generation != grant.generation) {
+        printf("nova-wm: painted Start search in Ring 3, scene %u\n", grant.scene);
+        fflush(stdout);
+        scene.start_generation = grant.generation;
     }
     if ((overlay_flags & NOVA_WM_SCENE_PRESENT_DOCK) && scene.dock_generation != grant.generation) {
         printf("nova-wm: painted dock and tray in Ring 3, scene %u\n", grant.scene);

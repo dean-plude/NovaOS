@@ -1115,7 +1115,9 @@ UINT32 WmSceneDamage(bool full, GdiRect *damage)
 bool WmPresentScene(UINT32 gen, bool partial, UINT32 replayed)
 {
     GdiResetClip();
-    if (replayed & NOVA_WM_SCENE_PRESENT_DOCK) DesktopOverlayWithReplayedDock();
+    if (replayed & NOVA_WM_SCENE_PRESENT_START_SEARCH)
+        DesktopOverlayWithReplayedStartSearch((replayed & NOVA_WM_SCENE_PRESENT_DOCK) != 0);
+    else if (replayed & NOVA_WM_SCENE_PRESENT_DOCK) DesktopOverlayWithReplayedDock();
     else if (replayed & NOVA_WM_SCENE_PRESENT_TRAY) DesktopOverlayWithReplayedTray();
     else if (g_overlay) g_overlay();
     if (partial && GdiBoundsSpoiled()) {

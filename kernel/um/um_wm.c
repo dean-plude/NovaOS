@@ -73,7 +73,17 @@ static struct {
     NovaWmDockPaint paint;
     UINT64 generation, background;
     UINT32 scene, wanted, copied;
+    bool after_start;
 } g_scene_dock;
+
+#define WM_START_ICON_PIXELS (4 * NOVA_WM_START_RESULT_ICON_SIDE * NOVA_WM_START_RESULT_ICON_SIDE)
+static struct {
+    NovaWmStartSearchPaint paint;
+    UINT64 generation, background;
+    UINT32 scene, wanted, copied;
+    UINT32 pixels[NOVA_WM_START_MAX_RESULTS][WM_START_ICON_PIXELS];
+    UINT32 scratch[WM_START_ICON_PIXELS];
+} g_scene_start;
 #endif
 
 bool UmWmDisplayActive(void)
@@ -104,6 +114,7 @@ void UmWmDisplayReset(void)
     g_scene_blocked = 0;
     g_scene_tray.scene = 0;
     g_scene_dock.scene = 0;
+    g_scene_start.scene = 0;
     if (g_scene_active) {
         kprintf("[WM SCENE] released generation %llu\n", (unsigned long long)(g_scene_generation - 1));
         g_scene_active = false;
@@ -433,18 +444,95 @@ static bool scene_tray_matches(const NovaWmSceneGrant *grant, UINT32 flags)
            DesktopDescribeTrayPaint(&current) && !memcmp(&g_scene_tray.paint, &current, sizeof(current));
 }
 
+static size_t scene_start_icon_bytes(const NovaWmSceneGrant *grant)
+{
+    if (grant->mode.scale != 1 && grant->mode.scale != 2) return 0;
+    UINT32 side = NOVA_WM_START_RESULT_ICON_SIDE * grant->mode.scale;
+    return (size_t)side * side * sizeof(UINT32);
+}
+
+static bool scene_start_complete(const NovaWmSceneGrant *grant)
+{
+    return scene_start_icon_bytes(grant) && !scene_is_partial(grant) &&
+           same_scene(grant, g_scene_start.generation, g_scene_start.background, g_scene_start.scene) &&
+           g_scene_start.copied == g_scene_start.wanted;
+}
+
+static UINT64 scene_read_start(const NovaWmSceneGrant *grant, UINT64 reply)
+{
+    if (scene_is_partial(grant) || !scene_start_icon_bytes(grant)) return ST_DEVICE_NOT_READY;
+    /* Seal all bitmap data on the same filesystem view as the metadata.
+     * Publish a new capture only after both capture and CopyToUser succeed. */
+    g_scene_start.scene = 0;
+    FsLock();
+    bool captured = DesktopDescribeStartSearchPaint(&g_scene_start.paint);
+    UINT32 wanted = 0;
+    for (unsigned i = 0; captured && i < g_scene_start.paint.count; i++) {
+        if (g_scene_start.paint.results[i].icon.kind != NOVA_WM_ICON_ARGB) continue;
+        wanted |= 1u << i;
+        captured = DesktopCopyStartResultIcon(i, grant->mode.scale, g_scene_start.pixels[i]);
+    }
+    FsUnlock();
+    if (!captured) return ST_DEVICE_NOT_READY;
+    if (!NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, &g_scene_start.paint, sizeof(g_scene_start.paint))))
+        return UM_STATUS_ACCESS_VIOLATION;
+    g_scene_start.generation = grant->generation;
+    g_scene_start.background = grant->background;
+    g_scene_start.scene = grant->scene;
+    g_scene_start.wanted = wanted;
+    g_scene_start.copied = 0;
+    return 0;
+}
+
+static UINT64 scene_read_start_icon(const NovaWmSceneGrant *grant, const NovaWmSceneReadRequest *r, UINT64 reply)
+{
+    size_t bytes = scene_start_icon_bytes(grant);
+    if (!bytes || r->bytes != bytes) return ST_INVALID_PARAMETER;
+    UINT32 bit = 1u << r->offset;
+    if (scene_is_partial(grant) || !(g_scene_start.wanted & bit) ||
+        !same_scene(grant, g_scene_start.generation, g_scene_start.background, g_scene_start.scene))
+        return ST_RETRY;
+    if (!NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, g_scene_start.pixels[r->offset], bytes)))
+        return UM_STATUS_ACCESS_VIOLATION;
+    g_scene_start.copied |= bit;
+    return 0;
+}
+
+static bool scene_start_matches(const NovaWmSceneGrant *grant)
+{
+    if (!scene_start_complete(grant)) return false;
+    NovaWmStartSearchPaint current;
+    FsLock();
+    bool matches = DesktopDescribeStartSearchPaint(&current) &&
+                   !memcmp(&g_scene_start.paint, &current, sizeof(current));
+    size_t bytes = scene_start_icon_bytes(grant);
+    for (unsigned i = 0; matches && i < g_scene_start.paint.count; i++) {
+        if (!(g_scene_start.wanted & (1u << i))) continue;
+        matches = DesktopCopyStartResultIcon(i, grant->mode.scale, g_scene_start.scratch) &&
+                  !memcmp(g_scene_start.pixels[i], g_scene_start.scratch, bytes);
+    }
+    FsUnlock();
+    return matches;
+}
+
+static bool describe_dock(NovaWmDockPaint *paint, bool after_start)
+{
+    return after_start ? DesktopDescribeDockPaintAfterStart(paint) : DesktopDescribeDockPaint(paint);
+}
+
 static bool scene_dock_matches(const NovaWmSceneGrant *grant)
 {
     NovaWmDockPaint current;
     return !scene_is_partial(grant) &&
            same_scene(grant, g_scene_dock.generation, g_scene_dock.background, g_scene_dock.scene) &&
-           DesktopDescribeDockPaint(&current) && !memcmp(&g_scene_dock.paint, &current, sizeof(current));
+           describe_dock(&current, g_scene_dock.after_start) && !memcmp(&g_scene_dock.paint, &current, sizeof(current));
 }
 
-static UINT64 scene_read_dock(const NovaWmSceneGrant *grant, UINT64 reply)
+static UINT64 scene_read_dock(const NovaWmSceneGrant *grant, bool after_start, UINT64 reply)
 {
+    if (after_start && !scene_start_complete(grant)) return ST_RETRY;
     NovaWmDockPaint paint;
-    if (scene_is_partial(grant) || !DesktopDescribeDockPaint(&paint)) return ST_DEVICE_NOT_READY;
+    if (scene_is_partial(grant) || !describe_dock(&paint, after_start)) return ST_DEVICE_NOT_READY;
     if (!NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, &paint, sizeof(paint))))
         return UM_STATUS_ACCESS_VIOLATION;
     g_scene_dock.paint = paint;
@@ -452,6 +540,7 @@ static UINT64 scene_read_dock(const NovaWmSceneGrant *grant, UINT64 reply)
     g_scene_dock.background = grant->background;
     g_scene_dock.scene = grant->scene;
     g_scene_dock.wanted = g_scene_dock.copied = 0;
+    g_scene_dock.after_start = after_start;
     for (unsigned i = 0; i < paint.count; i++)
         if (paint.items[i].icon.kind == NOVA_WM_ICON_ARGB) g_scene_dock.wanted |= 1u << i;
     return 0;
@@ -467,7 +556,10 @@ static UINT64 scene_read_dock_icon(const NovaWmSceneGrant *grant, const NovaWmSc
     UINT32 *pixels = kmalloc(r->bytes);
     if (!pixels) return ST_NO_MEMORY;
     UINT64 status = ST_RETRY;
-    if (DesktopCopyDockIcon((unsigned)r->offset, grant->mode.scale, pixels)) {
+    bool captured = g_scene_dock.after_start
+                  ? DesktopCopyDockIconAfterStart((unsigned)r->offset, grant->mode.scale, pixels)
+                  : DesktopCopyDockIcon((unsigned)r->offset, grant->mode.scale, pixels);
+    if (captured) {
         if (NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, pixels, r->bytes))) {
             g_scene_dock.copied |= bit;
             status = 0;
@@ -481,8 +573,11 @@ static UINT64 scene_read_dock_icon(const NovaWmSceneGrant *grant, const NovaWmSc
 
 static bool scene_overlays_match(const NovaWmSceneGrant *grant, UINT32 flags)
 {
+    bool start = (flags & NOVA_WM_SCENE_PRESENT_START_SEARCH) != 0;
+    if (start && !scene_start_matches(grant)) return false;
     if (flags & NOVA_WM_SCENE_PRESENT_DOCK)
-        return g_scene_dock.copied == g_scene_dock.wanted && scene_dock_matches(grant);
+        return start == g_scene_dock.after_start &&
+               g_scene_dock.copied == g_scene_dock.wanted && scene_dock_matches(grant);
     return scene_tray_matches(grant, flags);
 }
 
@@ -609,7 +704,7 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
     NovaWmRequest q = request.header;
     if (q.version != NOVA_WM_PROTOCOL_VERSION) return ST_REVISION_MISMATCH;
     if (q.size != size || q.reserved ||
-        q.operation < NOVA_WM_REGISTER || q.operation > NOVA_WM_SCENE_DOCK_ICON)
+        q.operation < NOVA_WM_REGISTER || q.operation > NOVA_WM_SCENE_START_SEARCH_ICON)
         return ST_INVALID_PARAMETER;
     size_t expected_size = sizeof(q);
     if (q.operation == NOVA_WM_COPY_SURFACE || q.operation == NOVA_WM_SCENE_ICON)
@@ -617,7 +712,9 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
     if (q.operation == NOVA_WM_SCENE_BACKGROUND || q.operation == NOVA_WM_SCENE_FRAMES ||
         q.operation == NOVA_WM_SCENE_REDRAW || q.operation == NOVA_WM_SCENE_DEFER ||
         q.operation == NOVA_WM_SCENE_TRAY || q.operation == NOVA_WM_SCENE_NOTEPAD ||
-        q.operation == NOVA_WM_SCENE_DOCK || q.operation == NOVA_WM_SCENE_DOCK_ICON)
+        q.operation == NOVA_WM_SCENE_DOCK ||
+        q.operation == NOVA_WM_SCENE_DOCK_ICON || q.operation == NOVA_WM_SCENE_START_SEARCH ||
+        q.operation == NOVA_WM_SCENE_START_SEARCH_ICON)
         expected_size = sizeof(request.read);
     if (q.operation == NOVA_WM_GEOMETRY_APPLY)
         expected_size = sizeof(request.geometry);
@@ -635,9 +732,11 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
     if (q.operation == NOVA_WM_DISPLAY_RELEASE &&
         (request.display.x || request.display.y || request.display.width || request.display.height))
         return ST_INVALID_PARAMETER;
-    if (q.operation == NOVA_WM_SCENE_PRESENT && request.present.flags != 0 &&
-        request.present.flags != NOVA_WM_SCENE_PRESENT_TRAY && request.present.flags != NOVA_WM_SCENE_PRESENT_DOCK)
-        return ST_INVALID_PARAMETER;
+    if (q.operation == NOVA_WM_SCENE_PRESENT) {
+        const UINT32 dock_start = NOVA_WM_SCENE_PRESENT_DOCK | NOVA_WM_SCENE_PRESENT_START_SEARCH;
+        if (request.present.flags != NOVA_WM_SCENE_PRESENT_TRAY && (request.present.flags & ~dock_start))
+            return ST_INVALID_PARAMETER;
+    }
     UINT64 expected_reply = sizeof(NovaWmReply);
     switch (q.operation) {
         case NOVA_WM_ACK:
@@ -657,8 +756,21 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
                 return ST_INVALID_PARAMETER;
             expected_reply = NOVA_WM_NOTEPAD_MAX_BYTES;
             break;
-        case NOVA_WM_SCENE_DOCK:
+        case NOVA_WM_SCENE_START_SEARCH:
             if (request.read.bytes || request.read.offset) return ST_INVALID_PARAMETER;
+            expected_reply = sizeof(NovaWmStartSearchPaint);
+            break;
+        case NOVA_WM_SCENE_START_SEARCH_ICON: {
+            const UINT32 icon_bytes = NOVA_WM_START_RESULT_ICON_SIDE * NOVA_WM_START_RESULT_ICON_SIDE * sizeof(UINT32);
+            if (request.read.offset >= NOVA_WM_START_MAX_RESULTS ||
+                (request.read.bytes != icon_bytes && request.read.bytes != 4 * icon_bytes))
+                return ST_INVALID_PARAMETER;
+            expected_reply = request.read.bytes;
+            break;
+        }
+        case NOVA_WM_SCENE_DOCK:
+            if (request.read.bytes || request.read.offset > NOVA_WM_SCENE_DOCK_AFTER_START)
+                return ST_INVALID_PARAMETER;
             expected_reply = sizeof(NovaWmDockPaint);
             break;
         case NOVA_WM_SCENE_DOCK_ICON: {
@@ -748,8 +860,12 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
                     status = scene_read_tray(&grant, reply);
                 else if (q.operation == NOVA_WM_SCENE_NOTEPAD)
                     status = scene_read_notepad(&grant, (UINT32)request.read.offset, reply);
+                else if (q.operation == NOVA_WM_SCENE_START_SEARCH)
+                    status = scene_read_start(&grant, reply);
+                else if (q.operation == NOVA_WM_SCENE_START_SEARCH_ICON)
+                    status = scene_read_start_icon(&grant, &request.read, reply);
                 else if (q.operation == NOVA_WM_SCENE_DOCK)
-                    status = scene_read_dock(&grant, reply);
+                    status = scene_read_dock(&grant, request.read.offset == NOVA_WM_SCENE_DOCK_AFTER_START, reply);
                 else if (q.operation == NOVA_WM_SCENE_DOCK_ICON)
                     status = scene_read_dock_icon(&grant, &request.read, reply);
                 else if (q.operation == NOVA_WM_SCENE_REDRAW)

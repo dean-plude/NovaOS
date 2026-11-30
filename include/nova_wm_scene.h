@@ -33,9 +33,13 @@ typedef struct {
     uint64_t offset;
 } NovaWmSceneReadRequest;
 
+/* NOVA_WM_SCENE_DOCK metadata uses offset 1 only after Start search. */
+#define NOVA_WM_SCENE_DOCK_AFTER_START 1u
+
 enum {
     NOVA_WM_SCENE_PRESENT_TRAY = 1u << 0,
     NOVA_WM_SCENE_PRESENT_DOCK = 1u << 1,
+    NOVA_WM_SCENE_PRESENT_START_SEARCH = 1u << 2,
 };
 
 typedef struct {

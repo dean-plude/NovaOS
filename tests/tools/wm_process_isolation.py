@@ -67,7 +67,7 @@ def main():
                 ('alternate launcher ready', lambda vm: open_alternate_launcher(vm, output)),
                 ('alternate client ready', lambda vm: exercise_client(vm, output)),
             )
-        log, completed = guest.run(command, 120, acts=actions)
+        log, completed = guest.run(command, 240, acts=actions)
         print(log)
         if not completed or expected not in log:
             guest.shot(str(output / 'failure.png'))

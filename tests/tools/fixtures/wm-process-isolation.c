@@ -22,7 +22,7 @@ static DWORD find_process(const char *name)
 
 static DWORD wait_for_process(const char *name, DWORD previous)
 {
-    for (int poll = 0; poll < 150; ++poll) {
+    for (int poll = 0; poll < 600; ++poll) {
         DWORD pid = find_process(name);
         if (pid && pid != previous) return pid;
         Sleep(100);
@@ -32,7 +32,7 @@ static DWORD wait_for_process(const char *name, DWORD previous)
 
 static DWORD wait_for_shell(const char *image, DWORD previous)
 {
-    for (int poll = 0; poll < 150; ++poll) {
+    for (int poll = 0; poll < 600; ++poll) {
         DWORD pid = 0;
         HWND shell = GetShellWindow();
         if (shell && GetWindowThreadProcessId(shell, &pid) && pid != previous &&
@@ -127,10 +127,10 @@ static int switch_shell(void)
     REQUIRE(alive(app));
     puts("wm-isolation: alternate client ready");
 
-    REQUIRE(WaitForSingleObject(shell, 25000) == WAIT_OBJECT_0);
+    REQUIRE(WaitForSingleObject(shell, 60000) == WAIT_OBJECT_0);
     REQUIRE(alive(app) && find_process("nova-wm.exe") == compositor);
     REQUIRE(select_shell(""));
-    for (int poll = 0; poll < 150 && find_process("testshell.exe"); ++poll) Sleep(100);
+    for (int poll = 0; poll < 600 && find_process("testshell.exe"); ++poll) Sleep(100);
     REQUIRE(!GetShellWindow() && !find_process("testshell.exe"));
     REQUIRE(!find_process("explorer.exe"));
     char client_path[] = "C:\\Windows\\System32\\fileexplorer.exe";

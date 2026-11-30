@@ -210,8 +210,8 @@ class Test:
     @acts: (regex, function(nova)) pairs run when the output matches (the
     program asks for something only the test can do).  @boot_expect: regexes
     the whole serial log so far must match (what the kernel logged at boot).
-    @builtin: a Terminal command, not a program (no exit code; the output
-    decides).  @settle: seconds to wait afterwards (NovaOS saves drive C:
+    @builtin: a Terminal command; expected output decides the verdict,
+    including tests for command failures.  @settle: seconds to wait afterwards (NovaOS saves drive C:
     once it has been quiet for a second).  @before: function(nova) run
     before the command is typed (e.g. plug a device in).  @quotes_panic: the
     output may quote a kernel panic's log (a crash report shown), which is
@@ -1338,7 +1338,7 @@ def store_verdict(nova, t, out):
     return (None if good else m.group(1)), out
 
 
-def verdict(t, out, ok, exe):
+def verdict(t, out, ok, exe, command_exit_code=None):
     """Why @t failed, or None"""
     if not ok:
         return f'did not finish in {t.timeout} s'
@@ -1363,6 +1363,8 @@ def verdict(t, out, ok, exe):
         return 'no exit code'
     if code.group(1) != '0':
         return f'exit code {code.group(1)}'
+    if command_exit_code:
+        return f'command exit code {command_exit_code}'
     bad = re.search(r'^(FAIL[^\n]*)', out, re.M) or re.search(r'\b([1-9]\d* failed)', out)
     if bad:
         return bad.group(1)
@@ -1530,10 +1532,10 @@ def run_boot(a, tests, work, label, **nova_args):
             elif t.cut:
                 if t.before:
                     t.before(nova)
-                nova.sr.read_new()
+                nova.begin_command()
                 nova.qmp.type(t.line + '\n')
                 out, end = '', time.time() + t.timeout
-                while not re.search(t.cut, out) and time.time() < end and '[TERM-DONE]' not in out:
+                while not re.search(t.cut, out) and time.time() < end and not nova.command_finished(out):
                     time.sleep(0.25)
                     out += nova.sr.read_new()
                 ok = bool(re.search(t.cut, out))
@@ -1563,7 +1565,8 @@ def run_boot(a, tests, work, label, **nova_args):
                 why, out = store_verdict(nova, t, out)
             else:
                 exe = re.split(r'[\\/]', t.cmd.split()[0])[-1]
-                why = verdict(t, out, ok, exe if exe.lower().endswith('.exe') else exe + '.exe')
+                why = verdict(t, out, ok, exe if exe.lower().endswith('.exe') else exe + '.exe',
+                              nova.command_exit_code)
                 whole = open(nova.serial_path, 'rb').read().decode('latin-1') if t.boot_expect else ''
                 for e in t.boot_expect:
                     if not why and not re.search(e, whole):

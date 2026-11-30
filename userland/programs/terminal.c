@@ -8,6 +8,7 @@
 #include "vterm.h"
 #include "native_window_paint.h"
 #include "../../kernel/apps/terminal_style.h"
+#include "terminal_novarun.h"
 
 __declspec(dllimport) LPWSTR *WINAPI CommandLineToArgvW(LPCWSTR command, int *count);
 __declspec(dllimport) HRESULT WINAPI NovaAdoptPseudoConsole(HANDLE console, HANDLE in, HANDLE out, HPCON *pc);
@@ -304,6 +305,7 @@ static void receive_output(HWND w)
         if (!available) break;
         DWORD request = available < sizeof(data) ? available : sizeof(data);
         if (!ReadFile(console_output, data, request, &bytes, NULL) || !bytes) break;
+        capture_conpty(data, bytes);
         vterm_input_write(term, data, bytes);
         changed = true;
     }

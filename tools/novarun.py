@@ -4,9 +4,9 @@
     tools/novarun.py [options] [--put HOSTDIR=C:\\Dir ...] COMMAND ...
 
 Boots build/nova.img (a throwaway snapshot) with a fresh data disk holding
-the --put trees, opens the Terminal (Win, "terminal", Enter), turns on
-"serial on" and types each COMMAND, waiting for the Terminal's end-of-command
-mark.  Prints each command's output.  A COMMAND of the form
+the --put trees, opens the Terminal (Win, "terminal", Enter), enables its
+test serial capture and types each COMMAND, waiting for completion.
+Prints each command's output.  A COMMAND of the form
 "!shot NAME.png" saves a screenshot, "!wait N" waits N seconds and
 "!keys a b ctrl-c" presses QEMU key names, "!click X Y" clicks at a
 logical screen point (1280x800 at the default mode), "!wheel X Y N" turns
@@ -27,11 +27,15 @@ secondary-vga devices; "!shot NAME.png" then also saves NAME-2.png, ...).
 Other tools (tools/selftest.py) import the Nova class to drive a boot.
 """
 import argparse, json, os, re, shlex, shutil, signal, socket, subprocess, sys, tempfile, time
+import codecs
+import secrets
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OVMF = os.environ.get('NOVARUN_OVMF') or next((
     p for p in ('/usr/share/ovmf/OVMF.fd', '/usr/share/OVMF/OVMF_CODE.fd',
-                '/usr/share/qemu/OVMF.fd') if os.path.exists(p)), None)
+                '/usr/share/qemu/OVMF.fd',
+                '/opt/homebrew/share/qemu/edk2-x86_64-code.fd',
+                '/usr/local/share/qemu/edk2-x86_64-code.fd') if os.path.exists(p)), None)
 
 SHIFTED = {'!': '1', '@': '2', '#': '3', '$': '4', '%': '5', '^': '6', '&': '7', '*': '8',
            '(': '9', ')': '0', '_': 'minus', '+': 'equal', '{': 'bracket_left',
@@ -94,9 +98,56 @@ class Qmp:
 
 
 class Serial:
+    FRAME = re.compile(r'\[UM\] terminal\.exe: NOVARUN-(READY|DATA|DONE) ([0-9a-f]{16})(?: ([0-9a-f]+))?\r?\n')
+    VT_SEQUENCE = re.compile(rb'\x1b(?:\[[0-?]*[ -/]*[@-~]|[\]PX^_][^\x07\x1b]*(?:\x07|\x1b\\)'
+                             rb'|[ -/]*[0-OQ-WY-Z\\\x60-\x7e])')
+
     def __init__(self, path):
         self.path, self.pos = path, 0
         self.watch = None                   # function(text): sees everything read (Nova's UAC answer)
+        self.select_console(None)
+
+    def select_console(self, token):
+        self.token = token
+        self.native_ready = False
+        self.completed = 0
+        self.exit_code = None
+        self.serial_tail = ''
+        self.vt_tail = b''
+        self.console_decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
+
+    def console_text(self, data, final=False):
+        # A debug frame can end inside a control sequence or a UTF-8 scalar.
+        data = self.VT_SEQUENCE.sub(b'', self.vt_tail + data)
+        self.vt_tail = b''
+        escape = data.find(b'\x1b')
+        if escape >= 0:
+            if not final and len(data) - escape <= 4096:
+                self.vt_tail = data[escape:]
+            data = data[:escape]
+        text = self.console_decoder.decode(data.replace(b'\r', b''), final)
+        if final:
+            self.console_decoder.reset()
+        return text
+
+    def decode_frames(self, text):
+        lines = (self.serial_tail + text).split('\n')
+        self.serial_tail = lines.pop()
+        output = []
+        for line in lines:
+            line += '\n'
+            frame = self.FRAME.fullmatch(line)
+            if not frame or frame[2] != self.token:
+                output.append(line)
+            elif frame[1] == 'READY' and frame[3] is None:
+                self.native_ready = True
+            elif self.native_ready and frame[1] == 'DATA' and frame[3] and len(frame[3]) % 2 == 0:
+                output.append(self.console_text(bytes.fromhex(frame[3])))
+            elif self.native_ready and frame[1] == 'DONE' and frame[3] and frame[3].isdigit():
+                output.append(self.console_text(b'', final=True))
+                self.completed += 1
+                self.exit_code = int(frame[3])
+        return ''.join(output)
 
     def read_new(self):
         try:
@@ -109,16 +160,21 @@ class Serial:
         text = d.decode('latin-1')
         if self.watch and text:
             self.watch(text)
-        return text
+        return self.decode_frames(text) if self.token else text
 
     def wait(self, needle, timeout):
-        buf, end = '', time.time() + timeout
-        while time.time() < end:
+        return self.wait_until(lambda text: needle in text, timeout)
+
+    def wait_until(self, predicate, timeout, buf=''):
+        end = time.monotonic() + timeout
+        while True:
             buf += self.read_new()
-            if needle in buf:
+            if predicate(buf):
                 return buf, True
-            time.sleep(0.25)
-        return buf, False
+            left = end - time.monotonic()
+            if left <= 0:
+                return buf, False
+            time.sleep(min(0.25, left))
 
 
 def put_ntfs(path, puts):
@@ -200,6 +256,8 @@ class Nova:
     def __init__(self, img=None, work=None, puts=(), mem=2048, smp=2, data_mb=1024, wav=None,
                  extra_args=(), boot_timeout=300, net=False, keep_data=False, vga=('-vga', 'std'), rec=None, serial_path=None,
                  cpu_flags='', data_fs='fat', open_terminal=True):
+        if not OVMF:
+            raise RuntimeError('UEFI firmware was not found. Set NOVARUN_OVMF to the x86-64 firmware image.')
         # cpu_flags: more CPU features for this boot (",+monitor": tests/selftest/devices/laptop's C-states)
         self.work = work or tempfile.mkdtemp(prefix='novarun')
         # more monitors: QEMU display devices with an id (-device secondary-vga,id=head2), and
@@ -230,6 +288,8 @@ class Nova:
         self.open_terminal = open_terminal
         self.wedged = False                 # set by run(): a program hung and the machine did not answer the keys
         self.stuck = False                  # set by run(): a program hung and Ctrl+C did not bring the Terminal back
+        self.command_exit_code = None       # actual cmd status with the native Terminal
+        self._command_count = 0
         env = None
         if rec:
             audio, env = self.pulse_input(rec)
@@ -268,14 +328,16 @@ class Nova:
 
     def start(self, boot_timeout=300):
         """Wait for the desktop, then open the Terminal mirrored to serial"""
+        self.sr.select_console(None)
         out, ok = self.sr.wait('Entering kernel main loop', boot_timeout)
         self.booted = time.time()           # (the desktop is up: tools/ci/perf.py times the boot to here)
         if not ok:
             raise RuntimeError('NovaOS did not boot:\n' + out[-3000:])
-        if any(a.startswith('usb-kbd') for a in self.extra):
+        usb_ready = '[KBDHID] 0627:0001: keyboard'
+        if any(a.startswith('usb-kbd') for a in self.extra) and usb_ready not in out:
             # (QEMU types on its newest keyboard, the USB one: the keys go
             # nowhere until the keyboard class driver runs it, kernel/nt/kbdhid.c)
-            more, _ = self.sr.wait('[KBDHID] 0627:0001: keyboard', 60)
+            more, _ = self.sr.wait(usb_ready, 60)
             out += more
         self.boot_log = out
         if not self.qmp:
@@ -283,13 +345,50 @@ class Nova:
         if not self.open_terminal:
             return
         time.sleep(2)
+        self.open_mirrored_terminal()
+
+    def open_mirrored_terminal(self):
+        """Launch a Terminal window from Start and enable its output capture."""
         self.qmp.key('meta_l')
         time.sleep(1)
         self.qmp.type('terminal\n')
         time.sleep(3)
+
+        return self.enable_terminal_capture()
+
+    def enable_terminal_capture(self):
+        """Negotiate the serial transport of the currently focused Terminal."""
+        out = self.sr.read_new()
+        self.sr.select_console(secrets.token_hex(8))
+        self.qmp.type(f'serial on {self.sr.token}\n')
+        more, ok = self.sr.wait_until(lambda _: self.sr.native_ready, 8)
+        out += more
+        if not ok:
+            self.sr.select_console(None)
+            self.qmp.type('serial on\n')
+            more, ok = self.sr.wait('[TERM-DONE]', 30)
+            out += more
+        self.begin_command()
+        if not ok:
+            raise RuntimeError('Terminal did not enable serial capture:\n' + out[-3000:])
+        return out.replace('\n[TERM-DONE]\n', '\n')
+
+    def begin_command(self):
         self.sr.read_new()
-        self.qmp.type('serial on\n')
-        self.sr.wait('[TERM-DONE]', 30)
+        self._command_count = self.sr.completed
+        self.command_exit_code = None
+
+    def command_finished(self, text):
+        if self.sr.native_ready:
+            return self.sr.completed > self._command_count
+        return '[TERM-DONE]' in text
+
+    def wait_command(self, timeout, text=''):
+        text, ok = self.sr.wait_until(self.command_finished, timeout, text)
+        if ok and self.sr.native_ready:
+            self.command_exit_code = self.sr.exit_code
+            self._command_count = self.sr.completed
+        return text, ok
 
     def _uac_watch(self, text):
         old = self._uac_tail
@@ -316,26 +415,22 @@ class Nova:
         regex (while the program is still drawing).  @acts: (regex, function)
         pairs; each function is called with this Nova once the output
         matches its regex (a program asking the test to do something)"""
-        self.sr.read_new()
+        self.begin_command()
         self.qmp.type(cmd + '\n')
         got, ok, end = '', False, time.time() + timeout
         pending = list(acts)
         pat = re.compile(shot[0]) if shot else None
-        while (pending or pat) and time.time() < end and '[TERM-DONE]' not in got:
+        while (pending or pat) and time.time() < end and not self.command_finished(got):
             time.sleep(0.25)
             got += self.sr.read_new()
-            if pat and pat.search(got) and '[TERM-DONE]' not in got:
+            if pat and pat.search(got) and not self.command_finished(got):
                 time.sleep(2)
                 self.shot(shot[1])
                 pat = None
             for a in [a for a in pending if re.search(a[0], got)]:
                 pending.remove(a)
                 a[1](self)
-        ok = '[TERM-DONE]' in got
-        if not ok:
-            more, ok = self.sr.wait('[TERM-DONE]', max(1, end - time.time()))
-            got += more
-            ok = '[TERM-DONE]' in got
+        got, ok = self.wait_command(max(0, end - time.time()), got)
         if not ok:
             # Where is everything?  Ctrl+Alt+F12 makes the kernel log every
             # program's threads (a program that ignores Ctrl+C, or answers
@@ -346,12 +441,12 @@ class Nova:
             dump = self.sr.read_new()
             got += dump
             self.qmp.key('ctrl', 'c')
-            more, _ = self.sr.wait('[TERM-DONE]', 20)
+            more, recovered = self.wait_command(20)
             got += more
             # No dump (the desktop thread answers the key) and Ctrl+C did nothing either:
             # the machine is stuck, not the program.  Every test after this one would only
             # wait out its own limit (the graphics job burned its hour that way)
-            self.stuck = '[TERM-DONE]' not in more
+            self.stuck = not recovered
             self.wedged = self.stuck and not dump.strip()
         else:
             self.stuck = self.wedged = False
@@ -548,9 +643,11 @@ def main():
                 continue
             if c.startswith('!done '):      # wait for the running command to end
                 t0 = time.time()
-                got, ok = nova.sr.wait('[TERM-DONE]', float(c[6:]))
+                got, ok = nova.wait_command(float(c[6:]))
                 print(got.replace('\n[TERM-DONE]\n', '').rstrip(), flush=True)
                 print(f'### {"done" if ok else "TIMEOUT"} in {time.time() - t0:.1f}s', flush=True)
+                if ok and nova.command_exit_code is not None:
+                    print(f'### guest exit code {nova.command_exit_code}', flush=True)
                 continue
             if c.startswith('!click '):     # !click X Y: left click at a logical screen point
                 x, y = (int(v) for v in c[7:].split()[:2])
@@ -568,7 +665,7 @@ def main():
                 nova.keys(c[6:])
                 continue
             if c.startswith('!bg '):       # type a command and leave it running
-                nova.sr.read_new()
+                nova.begin_command()
                 print(f'### (running) {c[4:]}', flush=True)
                 nova.qmp.type(c[4:] + '\n')
                 continue
@@ -577,6 +674,8 @@ def main():
             got, ok = nova.run(c, a.timeout)
             print(got, flush=True)
             print(f'### {"done" if ok else "TIMEOUT"} in {time.time() - t0:.1f}s', flush=True)
+            if ok and nova.command_exit_code is not None:
+                print(f'### guest exit code {nova.command_exit_code}', flush=True)
         if a.keep:
             tail = nova.sr.read_new()
             if tail.strip():

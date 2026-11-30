@@ -13,11 +13,14 @@
  * SETLOCAL/ENDLOCAL, delayed expansion (!VAR!), ECHO ON/OFF.
  */
 #include <windows.h>
+#include <shellapi.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
 #include <time.h>
+
+#include "novarun_console.h"
 
 #define LINE_MAX_ 8192
 
@@ -1947,6 +1950,49 @@ static int b_start(const char *a, Io *io)
     return rc;
 }
 
+/* Run an executable inline, using Shell's normal elevation consent and
+ * the current console. Wait for the elevated process's actual result. */
+static int b_sudo(const char *args, Io *io)
+{
+    const char *rest = args;
+    char *program = next_arg(&rest);
+    if (!program) {
+        puts_h(io->err, "Usage: sudo <program> [arguments]\n");
+        return ERROR_INVALID_PARAMETER;
+    }
+
+    char full[MAX_PATH];
+    if (!find_command(program, full) || is_batch(full)) {
+        printf_h(io->err, "The system cannot find the executable %s.\n", program);
+        free(program);
+        return ERROR_FILE_NOT_FOUND;
+    }
+    free(program);
+    while (*rest == ' ' || *rest == '\t') ++rest;
+
+    WCHAR path[MAX_PATH], parameters[LINE_MAX_];
+    if (!MultiByteToWideChar(CP_ACP, 0, full, -1, path, MAX_PATH) ||
+        !MultiByteToWideChar(CP_ACP, 0, rest, -1, parameters, LINE_MAX_)) {
+        puts_h(io->err, "The command line could not be converted.\n");
+        return ERROR_INVALID_PARAMETER;
+    }
+    SHELLEXECUTEINFOW launch = {
+        .cbSize = sizeof(launch),
+        .fMask = SEE_MASK_NOCLOSEPROCESS,
+        .lpVerb = L"runas",
+        .lpFile = path,
+        .lpParameters = parameters,
+        .nShow = SW_SHOWNORMAL,
+    };
+    if (!ShellExecuteExW(&launch)) {
+        DWORD error = GetLastError();
+        if (error == ERROR_CANCELLED) puts_h(io->err, "The operation was canceled by the user.\n");
+        else printf_h(io->err, "The program could not be started (error %lu).\n", (unsigned long)error);
+        return (int)error;
+    }
+    return wait_exit(launch.hProcess);
+}
+
 static int b_call(const char *a, Io *io);
 static int b_help(const char *a, Io *io);
 
@@ -1962,7 +2008,7 @@ static const struct { const char *name; Builtin fn; } g_builtins[] = {
     { "move", b_move }, { "cls", b_cls }, { "pause", b_pause }, { "ver", b_ver }, { "title", b_title },
     { "rem", b_rem }, { "vol", b_vol }, { "path", b_path }, { "prompt", b_prompt }, { "pushd", b_pushd },
     { "popd", b_popd }, { "setlocal", b_setlocal }, { "endlocal", b_endlocal }, { "shift", b_shift },
-    { "goto", b_goto }, { "exit", b_exit }, { "start", b_start }, { "call", b_call }, { "help", b_help },
+    { "goto", b_goto }, { "exit", b_exit }, { "start", b_start }, { "sudo", b_sudo }, { "call", b_call }, { "help", b_help },
     { "date", b_date }, { "time", b_time }, { "color", b_nothing }, { "verify", b_verify },
     { "assoc", b_nothing }, { "ftype", b_nothing }, { "break", b_nothing },
 };
@@ -1974,7 +2020,7 @@ static int b_help(const char *a, Io *io)
     puts_h(io->out, "For more information on a specific command, type the command name.\n");
     static const char *names[] = { "CALL", "CD", "CLS", "COPY", "DEL", "DIR", "ECHO", "ENDLOCAL", "EXIT", "FOR", "GOTO",
                                    "IF", "MD", "MOVE", "PATH", "PAUSE", "POPD", "PROMPT", "PUSHD", "RD", "REM", "REN",
-                                   "SET", "SETLOCAL", "SHIFT", "START", "TITLE", "TYPE", "VER", "VOL" };
+                                   "SET", "SETLOCAL", "SHIFT", "START", "SUDO", "TITLE", "TYPE", "VER", "VOL" };
     for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++) printf_h(io->out, "%s\n", names[i]);
     return 0;
 }
@@ -2579,6 +2625,7 @@ static void interactive(Io *io)
 {
     g_interactive = 1;
     char line[LINE_MAX_];
+    char capture_token[NOVARUN_TOKEN_LENGTH + 1] = {0};
     int first = 1;
     while (!g_exit) {
         if (g_echo) {
@@ -2588,7 +2635,20 @@ static void interactive(Io *io)
         first = 0;
         int n = read_line(io->in, line, sizeof(line));
         if (n < 0) break;
-        run_line(line, io, 0);
+        const char enable[] = "serial on ";
+        if (n == sizeof(enable) - 1 + NOVARUN_TOKEN_LENGTH &&
+            !memcmp(line, enable, sizeof(enable) - 1) &&
+            NovaRunTokenValid(line + sizeof(enable) - 1)) {
+            memcpy(capture_token, line + sizeof(enable) - 1, NOVARUN_TOKEN_LENGTH);
+            printf_h(io->out, NOVARUN_OSC "ready;%s\a", capture_token);
+            continue;
+        }
+        if (capture_token[0]) printf_h(io->out, NOVARUN_OSC "start;%s\a", capture_token);
+        int result = run_line(line, io, 0);
+        if (capture_token[0]) {
+            printf_h(io->out, NOVARUN_OSC "done;%s;%u\a", capture_token,
+                     (unsigned)(g_exit ? g_exit_code : result));
+        }
     }
 }
 

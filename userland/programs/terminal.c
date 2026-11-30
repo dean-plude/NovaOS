@@ -1,4 +1,4 @@
-/* The terminal hosts cmd.exe through Win32 ConPTY and draws its VT grid. */
+/* The terminal hosts console processes through Win32 ConPTY and draws their VT grid. */
 #include <windows.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -8,6 +8,8 @@
 #include "vterm.h"
 #include "native_window_paint.h"
 #include "../../kernel/apps/terminal_style.h"
+
+__declspec(dllimport) LPWSTR *WINAPI CommandLineToArgvW(LPCWSTR command, int *count);
 
 static HPCON console;
 static HANDLE console_input, console_output, child;
@@ -57,8 +59,19 @@ static void close_session(void)
     }
 }
 
-static bool create_process(void)
+static bool create_process(LPWSTR command)
 {
+    WCHAR path[MAX_PATH], line[MAX_PATH + 4];
+    LPCWSTR image = NULL;
+    if (!command) {
+        UINT length = GetSystemDirectoryW(path, MAX_PATH);
+        if (!length || length >= MAX_PATH - 8) return false;
+        wcscat(path, L"\\cmd.exe");
+        swprintf(line, sizeof(line) / sizeof(*line), L"\"%ls\"", path);
+        image = path;
+        command = line;
+    }
+
     SIZE_T bytes = 0;
     InitializeProcThreadAttributeList(NULL, 1, 0, &bytes);
     LPPROC_THREAD_ATTRIBUTE_LIST attr = HeapAlloc(GetProcessHeap(), 0, bytes);
@@ -67,21 +80,15 @@ static bool create_process(void)
     if (InitializeProcThreadAttributeList(attr, 1, 0, &bytes)) {
         if (UpdateProcThreadAttribute(attr, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
                                       console, sizeof(console), NULL, NULL)) {
-            WCHAR path[MAX_PATH], line[MAX_PATH + 4];
-            UINT length = GetSystemDirectoryW(path, MAX_PATH);
-            if (length && length < MAX_PATH - 8) {
-                wcscat(path, L"\\cmd.exe");
-                swprintf(line, sizeof(line)/sizeof(*line), L"\"%ls\"", path);
-                STARTUPINFOEXW startup = {0};
-                startup.StartupInfo.cb = sizeof(startup);
-                startup.lpAttributeList = attr;
-                PROCESS_INFORMATION process = {0};
-                if (CreateProcessW(path, line, NULL, NULL, FALSE, EXTENDED_STARTUPINFO_PRESENT,
-                                   NULL, NULL, &startup.StartupInfo, &process)) {
-                    child = process.hProcess;
-                    CloseHandle(process.hThread);
-                    started = true;
-                }
+            STARTUPINFOEXW startup = {0};
+            startup.StartupInfo.cb = sizeof(startup);
+            startup.lpAttributeList = attr;
+            PROCESS_INFORMATION process = {0};
+            if (CreateProcessW(image, command, NULL, NULL, FALSE, EXTENDED_STARTUPINFO_PRESENT,
+                               NULL, NULL, &startup.StartupInfo, &process)) {
+                child = process.hProcess;
+                CloseHandle(process.hThread);
+                started = true;
             }
         }
         DeleteProcThreadAttributeList(attr);
@@ -219,7 +226,7 @@ static void scroll_view(HWND w, int rows)
     InvalidateRect(w, NULL, FALSE);
 }
 
-static bool open_session(COORD size)
+static bool open_session(COORD size, LPWSTR command)
 {
     history = HeapAlloc(GetProcessHeap(), 0, T_ROWS * sizeof(*history));
     if (!history) return false;
@@ -243,13 +250,28 @@ static bool open_session(COORD size)
                 vterm_screen_set_callbacks(screen, &callbacks, NULL);
                 vterm_screen_enable_altscreen(screen, 1);
                 vterm_screen_reset(screen, 1);
-                opened = create_process();
+                opened = create_process(command);
             }
         }
     }
     release_handle(&read_input);
     release_handle(&write_output);
     if (!opened) close_session();
+    return opened;
+}
+
+static bool open_requested_session(COORD size)
+{
+    int count;
+    LPWSTR *args = CommandLineToArgvW(GetCommandLineW(), &count);
+    if (!args) return false;
+    /* The caller passes one encoded Win32 command-line argument. Removing
+     * that encoding here leaves the child's original quoting intact. */
+    bool opened = false;
+    if (count == 1) opened = open_session(size, NULL);
+    else if (count == 3 && !lstrcmpW(args[1], L"--command") && args[2][0])
+        opened = open_session(size, args[2]);
+    LocalFree(args);
     return opened;
 }
 
@@ -630,7 +652,7 @@ int main(void)
                             NULL, NULL, instance, NULL);
     if (!w) return 1;
     update_font(w);
-    if (!open_session((COORD){80,25}) || !SetTimer(w, 1, 20, NULL)) {
+    if (!open_requested_session((COORD){80,25}) || !SetTimer(w, 1, 20, NULL)) {
         DestroyWindow(w);
         close_session();
         if (font) DeleteObject(font);

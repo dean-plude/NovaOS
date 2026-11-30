@@ -110,24 +110,31 @@ static void taskmgr_launch(void)
 #ifdef NOVA_WM_SURFACES_ONLY
 /* Quote one Windows command-line argument. Backslashes before a quote
  * (including the closing quote of a drive root) need to be doubled. */
-static void append_document_arg(char *command, const char *path)
+static void append_windows_arg(char *command, const char *argument)
 {
     char *out = command + strlen(command);
     *out++ = ' ';
     *out++ = '"';
     for (;;) {
-        const char *slashes = path;
-        while (*path == '\\') ++path;
-        for (const char *backslash = slashes; backslash != path; ++backslash) {
+        const char *slashes = argument;
+        while (*argument == '\\') ++argument;
+        for (const char *backslash = slashes; backslash != argument; ++backslash) {
             *out++ = '\\';
-            if (!*path || *path == '"') *out++ = '\\';
+            if (!*argument || *argument == '"') *out++ = '\\';
         }
-        if (!*path) break;
-        if (*path == '"') *out++ = '\\';
-        *out++ = *path++;
+        if (!*argument) break;
+        if (*argument == '"') *out++ = '\\';
+        *out++ = *argument++;
     }
     *out++ = '"';
     *out = 0;
+}
+
+static bool ordinary_app_session(void)
+{
+    UINT32 session = um_session_rid();
+    return session && um_session_signed_in(session) && !SetupIsLive() && !RecoverySafeMode() &&
+           !LogonActive() && !ConsentActive();
 }
 
 static bool launch_independent_app(AppId id, RamNode *document)
@@ -141,8 +148,7 @@ static bool launch_independent_app(AppId id, RamNode *document)
         [APP_STORE] = "appstore.exe",
         [APP_PHOTOS] = "photos.exe",
     };
-    if (id < 0 || id >= APP_COUNT || !images[id] || !um_session_rid() ||
-        SetupIsLive() || RecoverySafeMode() || LogonActive() || ConsentActive())
+    if (id < 0 || id >= APP_COUNT || !images[id] || !ordinary_app_session())
         return false;
 
     char image[64];
@@ -158,11 +164,42 @@ static bool launch_independent_app(AppId id, RamNode *document)
     if (document) {
         char path[RAMFS_PATH_MAX];
         RamfsPath(document, path, sizeof(path));
-        append_document_arg(command, path);
+        append_windows_arg(command, path);
     }
     RamNode *cwd = document && document->dir ? document : document ? document->parent : exe->parent;
     if (!UmSpawnDetached(exe, command, cwd))
         kprintf("[APPS] Cannot start %s: process creation failed\n", images[id]);
+    return true;
+}
+
+static bool launch_independent_console(const char *command, RamNode *cwd)
+{
+    if (!ordinary_app_session()) return false;
+
+    static const char image[] = "C:\\Windows\\System32\\terminal.exe";
+    static const char prefix[] = "\"C:\\Windows\\System32\\terminal.exe\" --command";
+    RamNode *exe = RamfsResolve(NULL, image);
+    if (!exe || !UmIsGuiProgram(exe)) {
+        kprintf("[APPS] Cannot start terminal.exe: packaged GUI image unavailable\n");
+        return true;
+    }
+
+    size_t length = strlen(command);
+    if (length > (32767 - sizeof(prefix) - 3) / 2) {
+        kprintf("[APPS] Cannot start terminal.exe: command line too long\n");
+        return true;
+    }
+    char *line = kmalloc(sizeof(prefix) + 2 * length + 3);
+    if (!line) {
+        kprintf("[APPS] Cannot start terminal.exe: out of memory\n");
+        return true;
+    }
+    strcpy(line, prefix);
+    append_windows_arg(line, command);
+    if (!cwd || !cwd->dir) cwd = RamfsResolve(NULL, "\\Documents");
+    if (!UmSpawnDetached(exe, line, cwd))
+        kprintf("[APPS] Cannot start terminal.exe: process creation failed\n");
+    kfree(line);
     return true;
 }
 #endif
@@ -467,6 +504,9 @@ static bool run_gui_program(RamNode *exe, const char *cmd, RamNode *cwd)
     if (!UmIsGuiProgram(exe)) return false;
     if (!UmSpawnDetached(exe, cmd, cwd)) {
         kprintf("[APPS] %s: not enough memory to start it\n", exe->name);
+#ifdef NOVA_WM_SURFACES_ONLY
+        if (ordinary_app_session()) return true;
+#endif
         return false;
     }
     kprintf("[APPS] %s: a GUI program, started without a console\n", exe->name);
@@ -488,8 +528,12 @@ static void open_link(RamNode *lnk)
     char cmd[RAMFS_PATH_MAX + sizeof(l.args) + 8];
     ksnprintf(cmd, sizeof(cmd), "\"%s\"%s%s", l.target, l.args[0] ? " " : "", l.args);
     RamNode *dir = resolve_win_path(l.workdir);
-    if (run_gui_program(t, cmd, dir && dir->dir ? dir : t->parent)) return;
-    TerminalRun(cmd, dir && dir->dir ? dir : t->parent);
+    RamNode *cwd = dir && dir->dir ? dir : t->parent;
+    if (run_gui_program(t, cmd, cwd)) return;
+#ifdef NOVA_WM_SURFACES_ONLY
+    if (launch_independent_console(cmd, cwd)) return;
+#endif
+    TerminalRun(cmd, cwd);
 }
 
 void AppOpenFile(RamNode *file)
@@ -679,7 +723,20 @@ void AppRunProgram(RamNode *exe, const char *cmdline)
     ksnprintf(cmd, sizeof(cmd), "\"%s\"", path);
     if (run_gui_program(exe, cmd, exe->parent)) return;
     kprintf("[APPS] %s: a console program, in a Terminal\n", exe->name);
-    TerminalRun(cmdline && *cmdline ? cmdline : exe->name, in_programs(exe) ? NULL : exe->parent);
+    RamNode *cwd = in_programs(exe) ? NULL : exe->parent;
+#ifdef NOVA_WM_SURFACES_ONLY
+    /* Menu labels can omit the extension. Use the resolved path for these
+     * bare launches, including names with spaces. Keep explicit arguments. */
+    char stem[RAMFS_NAME_MAX];
+    strncpy(stem, exe->name, sizeof(stem) - 1);
+    stem[sizeof(stem) - 1] = '\0';
+    char *extension = strrchr(stem, '.');
+    if (extension) *extension = '\0';
+    const char *command = cmdline && *cmdline && !name_is(cmdline, exe->name) && !name_is(cmdline, stem)
+                        ? cmdline : cmd;
+    if (launch_independent_console(command, cwd)) return;
+#endif
+    TerminalRun(cmdline && *cmdline ? cmdline : exe->name, cwd);
 }
 
 WND *AppCreateWindow(AppId id, const char *title, int client_w, int client_h,

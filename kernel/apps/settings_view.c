@@ -683,3 +683,106 @@ bool SettingsPaintAboutSnapshot(const NovaWmSettingsAboutPaint *p, uint64_t gene
     GdiSetClip(saved);
     return true;
 }
+
+static const SettingsTimeFormat g_time_formats[] = {
+    { "en-US", "English (United States)" }, { "en-GB", "English (United Kingdom)" },
+    { "de-DE", "German (Germany)" },        { "fr-FR", "French (France)" },
+    { "es-ES", "Spanish (Spain)" },         { "it-IT", "Italian (Italy)" },
+    { "nl-NL", "Dutch (Netherlands)" },     { "pt-BR", "Portuguese (Brazil)" },
+    { "pl-PL", "Polish (Poland)" },         { "sv-SE", "Swedish (Sweden)" },
+    { "ru-RU", "Russian (Russia)" },        { "tr-TR", "Turkish (Turkey)" },
+    { "ja-JP", "Japanese (Japan)" },        { "zh-CN", "Chinese (China)" },
+    { "ko-KR", "Korean (Korea)" },
+};
+_Static_assert(sizeof(g_time_formats) / sizeof(g_time_formats[0]) == NOVA_WM_SETTINGS_TIME_FORMATS,
+               "Settings time formats capacity");
+
+const SettingsTimeFormat *SettingsTimeFormatAt(unsigned index)
+{
+    return index < NOVA_WM_SETTINGS_TIME_FORMATS ? &g_time_formats[index] : NULL;
+}
+
+int SettingsTimeColumns(int width)
+{
+    int columns = (width + SETTINGS_DISPLAY_CHIP_GAP) /
+                  (SETTINGS_TIME_CHIP_W + SETTINGS_DISPLAY_CHIP_GAP);
+    return columns < 1 ? 1 : columns;
+}
+
+GdiRect SettingsTimeChangeButton(int x, int y, int width)
+{
+    return RECT(x + width - 8 - 96, y + 6, 96, 32);
+}
+
+int SettingsTimeBodyHeight(int width)
+{
+    int columns = SettingsTimeColumns(width);
+    int rows = (NOVA_WM_SETTINGS_TIME_FORMATS + columns - 1) / columns;
+    return SETTINGS_TIME_FORMATS_Y + rows * (SETTINGS_DISPLAY_CHIP_H + SETTINGS_DISPLAY_CHIP_GAP) + 10 + GDI_FONT_H;
+}
+
+static void paint_time_row(int x, int y, int w, const char *label, const char *value)
+{
+    GdiRoundRect(RECT(x, y, w, 44), 6, UI_CARD, GDI_TRANSPARENT);
+    GdiTextT(x + 16, y + 14, label, UI_TEXT);
+    GdiRect button = SettingsTimeChangeButton(x, y, w);
+    GdiTextT(button.x - 16 - GdiTextW(value), y + 14, value, UI_TEXT2);
+    UiPaintButton(button, "Change", false);
+}
+
+int SettingsPaintTimeInfo(const NovaWmSettingsTimeInfo *time, int x, int y, int w)
+{
+    GdiTextBold(x, y, "Region", UI_TEXT);
+    SettingsPaintValueRow(x, y + 26, w, "Regional format", time->regional);
+    GdiTextT(x, y + 76, "Dates, times, numbers and currency in programs started from now on", UI_TEXT2);
+    paint_time_row(x, y + SETTINGS_TIME_ZONE_Y, w, "Time zone", time->zone);
+    paint_time_row(x, y + SETTINGS_TIME_KEYBOARD_Y, w, "Keyboard", time->keyboard);
+    GdiTextBold(x, y + SETTINGS_TIME_FORMATS_Y - 26, "Choose a format", UI_TEXT);
+
+    int columns = SettingsTimeColumns(w);
+    for (int i = 0; i < NOVA_WM_SETTINGS_TIME_FORMATS; ++i) {
+        int cx = x + (i % columns) * (SETTINGS_TIME_CHIP_W + SETTINGS_DISPLAY_CHIP_GAP);
+        int cy = y + SETTINGS_TIME_FORMATS_Y + (i / columns) * (SETTINGS_DISPLAY_CHIP_H + SETTINGS_DISPLAY_CHIP_GAP);
+        bool active = time->active_format == (uint32_t)i + 1;
+        GdiRoundRect(RECT(cx, cy, SETTINGS_TIME_CHIP_W, SETTINGS_DISPLAY_CHIP_H), 6,
+                     active ? UI_ACCENT : UI_CARD, GDI_TRANSPARENT);
+        GdiTextCenter(cx, cy + 8, SETTINGS_TIME_CHIP_W, g_time_formats[i].label, active ? GDI_WHITE : UI_TEXT);
+    }
+    int bottom = y + SettingsTimeBodyHeight(w);
+    GdiTextT(x, bottom - GDI_FONT_H, "Other locales: intl NAME in the Terminal (intl /list shows them)", UI_TEXT2);
+    return bottom;
+}
+
+bool SettingsPaintTimeSnapshot(const NovaWmSettingsTimePaint *p, uint64_t generation, GdiRect c)
+{
+    if (!p || !generation || p->generation != generation || !SettingsClientPaintFits(c) ||
+        p->width != c.w || p->height != c.h ||
+        (p->scale != 1 && p->scale != 2) || p->scale != (uint32_t)GdiScale() ||
+        p->content_pos < 0 || p->content_pos > 32768 ||
+        p->time.active_format > NOVA_WM_SETTINGS_TIME_FORMATS || p->time.reserved ||
+        !p->time.regional[0] || !terminated(p->time.regional, sizeof(p->time.regional)) ||
+        !terminated(p->time.zone, sizeof(p->time.zone)) ||
+        !terminated(p->time.keyboard, sizeof(p->time.keyboard)))
+        return false;
+
+    SettingsFrame f = SettingsFrameOf(c);
+    int range = f.py - f.view.y + SettingsTimeBodyHeight(f.pw) + 24;
+    if (!valid_navigation(&p->navigation, c, &f) ||
+        !valid_bar(&p->content_bar, range, RECT(c.w - UI_SB_W, f.view.y, UI_SB_W, f.view.h)))
+        return false;
+
+    GdiRect saved = GdiClipRect(), bounds = intersection(saved, c);
+    if (bounds.w <= 0 || bounds.h <= 0) return true;
+    GdiSetClip(bounds);
+    SettingsPaintSidebar(&p->navigation, c, &f);
+    GdiTextLarge(c.x + f.px, c.y + 20, "Time & language", UI_TEXT);
+    GdiRect view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
+    if (GdiInClip(view)) {
+        GdiSetClip(intersection(bounds, view));
+        SettingsPaintTimeInfo(&p->time, c.x + f.px, c.y + f.py - p->content_pos, f.pw);
+        GdiSetClip(bounds);
+    }
+    UiPaintScrollbar(&p->content_bar, c);
+    GdiSetClip(saved);
+    return true;
+}

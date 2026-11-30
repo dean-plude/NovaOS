@@ -1119,73 +1119,28 @@ static void personalize_click(Settings *st, int x, int y)
  * (welcome.c); tzutil /s NAME in the Terminal sets it too.  The keyboard
  * row's Change opens its keyboard layout page (wm/kbdlayout.c). */
 #define INTL_KEY "User\\" UM_USER_SID "\\Control Panel\\International"
-#define LOC_CHIP_W 184
-#define TZ_ROW_DY  (26 + 50 + 34)
-#define KBD_ROW_DY (TZ_ROW_DY + 52)
-#define LOCALES_DY (KBD_ROW_DY + 54 + 26)
-#define TZ_BTN_W   96
-static GdiRect r_tz_change(int x, int y, int w) { return RECT(x + w - 8 - TZ_BTN_W, y + TZ_ROW_DY + 6, TZ_BTN_W, 32); }
-static GdiRect r_kbd_change(int x, int y, int w) { return RECT(x + w - 8 - TZ_BTN_W, y + KBD_ROW_DY + 6, TZ_BTN_W, 32); }
-static const struct { const char *name, *label; } g_formats[] = {
-    { "en-US", "English (United States)" }, { "en-GB", "English (United Kingdom)" },
-    { "de-DE", "German (Germany)" },        { "fr-FR", "French (France)" },
-    { "es-ES", "Spanish (Spain)" },         { "it-IT", "Italian (Italy)" },
-    { "nl-NL", "Dutch (Netherlands)" },     { "pt-BR", "Portuguese (Brazil)" },
-    { "pl-PL", "Polish (Poland)" },         { "sv-SE", "Swedish (Sweden)" },
-    { "ru-RU", "Russian (Russia)" },        { "tr-TR", "Turkish (Turkey)" },
-    { "ja-JP", "Japanese (Japan)" },        { "zh-CN", "Chinese (China)" },
-    { "ko-KR", "Korean (Korea)" },
-};
-#define N_FORMATS ((int)(sizeof(g_formats) / sizeof(g_formats[0])))
-
 static void current_locale(char *out, int cap)
 {
     if (!um_registry_get_sz(INTL_KEY, "LocaleName", out, cap) || !out[0]) strcpy(out, "en-US");
 }
 
-static int loc_cols(int w)
+static void describe_time(NovaWmSettingsTimeInfo *out)
 {
-    int n = (w + CHIP_GAP) / (LOC_CHIP_W + CHIP_GAP);
-    return n < 1 ? 1 : n;
-}
-
-static int page_time_language(int x, int y, int w)
-{
-    char cur[32], value[64];
-    current_locale(cur, sizeof(cur));
-    const char *label = cur;
-    for (int i = 0; i < N_FORMATS; i++) if (!strcmp(g_formats[i].name, cur)) label = g_formats[i].label;
-    if (label != cur) ksnprintf(value, sizeof(value), "%s  (%s)", label, cur);
-    else ksnprintf(value, sizeof(value), "%s", cur);
-    int top = y;
-    GdiTextBold(x, y, "Region", UI_TEXT);              y += 26;
-    SettingsPaintValueRow(x, y, w, "Regional format", value);            y += 50;
-    GdiTextT(x, y, "Dates, times, numbers and currency in programs started from now on", UI_TEXT2);
-    GdiRoundRect(RECT(x, top + TZ_ROW_DY, w, 44), 6, UI_CARD, GDI_TRANSPARENT);
-    GdiTextT(x + 16, top + TZ_ROW_DY + 14, "Time zone", UI_TEXT);
-    const char *zone = TzAt(TzCurrent())->display;
-    GdiRect b = r_tz_change(x, top, w);
-    GdiTextT(b.x - 16 - GdiTextW(zone), top + TZ_ROW_DY + 14, zone, UI_TEXT2);
-    UiButton(b, "Change", false);
-    GdiRoundRect(RECT(x, top + KBD_ROW_DY, w, 44), 6, UI_CARD, GDI_TRANSPARENT);
-    GdiTextT(x + 16, top + KBD_ROW_DY + 14, "Keyboard", UI_TEXT);
-    const char *layout = KbdName(KbdCurrent());
-    b = r_kbd_change(x, top, w);
-    GdiTextT(b.x - 16 - GdiTextW(layout), top + KBD_ROW_DY + 14, layout, UI_TEXT2);
-    UiButton(b, "Change", false);
-
-    GdiTextBold(x, top + LOCALES_DY - 26, "Choose a format", UI_TEXT);
-    y = top + LOCALES_DY;
-    int cols = loc_cols(w);
-    for (int i = 0; i < N_FORMATS; i++) {
-        int cx = x + (i % cols) * (LOC_CHIP_W + CHIP_GAP), cy = y + (i / cols) * (CHIP_H + CHIP_GAP);
-        bool on = !strcmp(g_formats[i].name, cur);
-        GdiRoundRect(RECT(cx, cy, LOC_CHIP_W, CHIP_H), 6, on ? UI_ACCENT : UI_CARD, GDI_TRANSPARENT);
-        GdiTextCenter(cx, cy + 8, LOC_CHIP_W, g_formats[i].label, on ? GDI_WHITE : UI_TEXT);
+    *out = (NovaWmSettingsTimeInfo){0};
+    char locale[32];
+    current_locale(locale, sizeof(locale));
+    for (unsigned i = 0; i < NOVA_WM_SETTINGS_TIME_FORMATS; ++i) {
+        const SettingsTimeFormat *format = SettingsTimeFormatAt(i);
+        if (strcmp(format->name, locale)) continue;
+        out->active_format = i + 1;
+        ksnprintf(out->regional, sizeof(out->regional), "%s  (%s)", format->label, locale);
+        break;
     }
-    y += ((N_FORMATS + cols - 1) / cols) * (CHIP_H + CHIP_GAP) + 10;
-    GdiTextT(x, y, "Other locales: intl NAME in the Terminal (intl /list shows them)", UI_TEXT2);
-    return y + GDI_FONT_H;
+    if (!out->active_format)
+        strncpy(out->regional, locale, sizeof(out->regional) - 1);
+    const TzZone *zone = TzAt(TzCurrent());
+    if (zone) strncpy(out->zone, zone->display, sizeof(out->zone) - 1);
+    strncpy(out->keyboard, KbdName(KbdCurrent()), sizeof(out->keyboard) - 1);
 }
 
 static void set_locale(const char *name)
@@ -1796,7 +1751,13 @@ static int paint_sound(Settings *st, GdiRect c, int x, int y, int w)    { (void)
 static int paint_storage(Settings *st, GdiRect c, int x, int y, int w)  { (void)c; (void)st; return page_storage(x, y, w); }
 static int paint_network(Settings *st, GdiRect c, int x, int y, int w)  { (void)c; return page_network(st, x, y, w); }
 static int paint_wifi(Settings *st, GdiRect c, int x, int y, int w)     { (void)c; return page_wifi(st, x, y, w); }
-static int paint_time(Settings *st, GdiRect c, int x, int y, int w)     { (void)c; (void)st; return page_time_language(x, y, w); }
+static int paint_time(Settings *st, GdiRect c, int x, int y, int w)
+{
+    (void)st; (void)c;
+    NovaWmSettingsTimeInfo time;
+    describe_time(&time);
+    return SettingsPaintTimeInfo(&time, x, y, w);
+}
 static int paint_firewall(Settings *st, GdiRect c, int x, int y, int w) { (void)c; (void)st; return FirewallPagePaint(x, y, w); }
 static int paint_bluetooth(Settings *st, GdiRect c, int x, int y, int w) { (void)c; (void)st; return BluetoothPagePaint(x, y, w); }
 static int paint_printers(Settings *st, GdiRect c, int x, int y, int w) { (void)c; return page_printers(st, x, y, w); }
@@ -1893,15 +1854,21 @@ static void mouse_time(Settings *st, GdiRect c, WmMouseMsg msg, int x, int y, in
 {
     (void)st; (void)c;
     if (msg != WM_MOUSE_DOWN) return;
-    /* the time zone's and keyboard's Change, format chips (layout matches page_time_language) */
-    if (UiHit(r_tz_change(px, py, pw), x, y)) { WelcomeTimeZone(); return; }
-    if (UiHit(r_kbd_change(px, py, pw), x, y)) { WelcomeKeyboard(); return; }
-    int cols = loc_cols(pw), ly = py + LOCALES_DY;
+    if (UiHit(SettingsTimeChangeButton(px, py + SETTINGS_TIME_ZONE_Y, pw), x, y)) {
+        WelcomeTimeZone();
+        return;
+    }
+    if (UiHit(SettingsTimeChangeButton(px, py + SETTINGS_TIME_KEYBOARD_Y, pw), x, y)) {
+        WelcomeKeyboard();
+        return;
+    }
+    int cols = SettingsTimeColumns(pw), ly = py + SETTINGS_TIME_FORMATS_Y;
     if (x < px || y < ly) return;
-    int col = (x - px) / (LOC_CHIP_W + CHIP_GAP), r = (y - ly) / (CHIP_H + CHIP_GAP), i = r * cols + col;
-    if (col >= cols || (x - px) % (LOC_CHIP_W + CHIP_GAP) >= LOC_CHIP_W ||
-        (y - ly) % (CHIP_H + CHIP_GAP) >= CHIP_H || i >= N_FORMATS) return;
-    set_locale(g_formats[i].name);
+    int col = (x - px) / (SETTINGS_TIME_CHIP_W + CHIP_GAP), row = (y - ly) / (CHIP_H + CHIP_GAP);
+    if (col >= cols || (x - px) % (SETTINGS_TIME_CHIP_W + CHIP_GAP) >= SETTINGS_TIME_CHIP_W ||
+        (y - ly) % (CHIP_H + CHIP_GAP) >= CHIP_H) return;
+    const SettingsTimeFormat *format = SettingsTimeFormatAt((unsigned)(row * cols + col));
+    if (format) set_locale(format->name);
 }
 
 static void mouse_printers(Settings *st, GdiRect c, WmMouseMsg msg, int x, int y, int px, int py, int pw)
@@ -2513,6 +2480,48 @@ bool SettingsCommitAboutPaint(WND *w)
     SettingsFrame f = SettingsFrameOf(c);
     describe_navigation(st, c, &f, &st->nb, NULL);
     int pos = describe_page_scroll(&st->sb, c, &f, SETTINGS_ABOUT_BODY_H, NULL);
+    if (st->sb.pos != pos) WmInvalidate();
+    return true;
+}
+
+static bool time_paint_allowed(const WND *w, GdiRect client)
+{
+    if (!SettingsIsWindow(w) || w->popup || w->owner || w->disabled || !SettingsClientPaintFits(client))
+        return false;
+    const Settings *st = w->user;
+    return st->page == SETTINGS_TIME_LANGUAGE && !st->check;
+}
+
+bool SettingsDescribeTimePaint(const WND *w, uint64_t generation, uint32_t scale, NovaWmSettingsTimePaint *out)
+{
+    if (!w || !generation || !out || (scale != 1 && scale != 2) || scale != (uint32_t)GdiScale())
+        return false;
+    GdiRect c = WmClientRect(w);
+    if (!time_paint_allowed(w, c)) return false;
+    const Settings *st = w->user;
+    SettingsFrame f = SettingsFrameOf(c);
+    UiScroll nav = st->nb, content = st->sb;
+
+    memset(out, 0, sizeof(*out));
+    out->generation = generation;
+    out->width = c.w;
+    out->height = c.h;
+    out->scale = scale;
+    describe_time(&out->time);
+    describe_navigation(st, c, &f, &nav, &out->navigation);
+    out->content_pos = describe_page_scroll(&content, c, &f, SettingsTimeBodyHeight(f.pw), &out->content_bar);
+    return true;
+}
+
+bool SettingsCommitTimePaint(WND *w)
+{
+    if (!w) return false;
+    GdiRect c = WmClientRect(w);
+    if (!time_paint_allowed(w, c)) return false;
+    Settings *st = w->user;
+    SettingsFrame f = SettingsFrameOf(c);
+    describe_navigation(st, c, &f, &st->nb, NULL);
+    int pos = describe_page_scroll(&st->sb, c, &f, SettingsTimeBodyHeight(f.pw), NULL);
     if (st->sb.pos != pos) WmInvalidate();
     return true;
 }

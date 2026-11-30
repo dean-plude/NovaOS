@@ -44,3 +44,8 @@ bool SettingsCommitBackgroundPaint(struct WND *window, const NovaWmSettingsBackg
 bool SettingsDescribeAboutPaint(const struct WND *window, uint64_t generation, uint32_t scale,
                                 NovaWmSettingsAboutPaint *out);
 bool SettingsCommitAboutPaint(struct WND *window);
+
+/* Time & language exports only currently visible labels and selection. */
+bool SettingsDescribeTimePaint(const struct WND *window, uint64_t generation, uint32_t scale,
+                               NovaWmSettingsTimePaint *out);
+bool SettingsCommitTimePaint(struct WND *window);

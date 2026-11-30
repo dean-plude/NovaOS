@@ -138,3 +138,18 @@ bool SettingsPaintBackgroundSnapshot(const NovaWmSettingsBackgroundPaint *snapsh
 #define SETTINGS_ABOUT_BODY_H (40 + 34 + 3 * 50 + 44)
 int SettingsPaintAbout(const char *version, int x, int y, int width);
 bool SettingsPaintAboutSnapshot(const NovaWmSettingsAboutPaint *snapshot, uint64_t generation, GdiRect client);
+
+enum {
+    SETTINGS_TIME_CHIP_W = 184,
+    SETTINGS_TIME_ZONE_Y = 26 + 50 + 34,
+    SETTINGS_TIME_KEYBOARD_Y = SETTINGS_TIME_ZONE_Y + 52,
+    SETTINGS_TIME_FORMATS_Y = SETTINGS_TIME_KEYBOARD_Y + 54 + 26,
+};
+
+typedef struct { const char *name, *label; } SettingsTimeFormat;
+const SettingsTimeFormat *SettingsTimeFormatAt(unsigned index);
+int SettingsTimeColumns(int width);
+GdiRect SettingsTimeChangeButton(int x, int y, int width);
+int SettingsTimeBodyHeight(int width);
+int SettingsPaintTimeInfo(const NovaWmSettingsTimeInfo *time, int x, int y, int width);
+bool SettingsPaintTimeSnapshot(const NovaWmSettingsTimePaint *snapshot, uint64_t generation, GdiRect client);

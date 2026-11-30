@@ -8,6 +8,8 @@
 Run on macOS with QEMU, OVMF, Pillow and mkfs.fat. The guest is NovaOS.
 Both captures attach the same immutable FAT fixture and use disposable C:
 data disks. Only the time fields and the C: live RAM-free reading may vary.
+Use --selected-ring3 on the Ring 3 capture for builds that replay the selected
+drive preview. By default the selected view must leave replay and draw natively.
 """
 
 import argparse
@@ -24,6 +26,7 @@ from wm_scene import CLAIM, CLOCKS, RELEASE, RTC, VIEWPORTS, Nova, open_frame, s
 LAYOUT = re.compile(r'\[EXPLORER\] This PC: rows 1-(\d+) of (\d+), scrolled 0 px; '
                     r'bars:; list (\d+),(\d+) (\d+)x(\d+)')
 EXPLORER_ACK = re.compile(r'nova-wm: painted Explorer in Ring 3, (\d+) rows, scene (\d+)')
+PREVIEW_ACK = re.compile(r'nova-wm: painted Explorer (drive|empty) preview in Ring 3, scene (\d+)')
 DRIVE = re.compile(r'\[DRIVES\] ([D-Z]): is FAT32 volume "PARITYDISK"')
 PHASES = ('initial-selected', 'unselected', 'selected')
 CLIENT = (1080, 560)
@@ -52,7 +55,7 @@ def create_external_volume(path):
                    check=True, stdout=subprocess.DEVNULL)
 
 
-def capture(image, output, ring3, scale):
+def capture(image, output, ring3, scale, selected_ring3=False):
     if not image.is_file():
         raise FileNotFoundError(image)
     output = output.resolve()
@@ -80,6 +83,21 @@ def capture(image, output, ring3, scale):
             time.sleep(.25)
         raise AssertionError(f'{phase}: expected selection state was not visible')
 
+    last_preview_scene = -1
+
+    def wait_preview(mark, mode):
+        nonlocal last_preview_scene
+
+        def acknowledged(tail):
+            return next((event for event in PREVIEW_ACK.finditer(tail)
+                         if event[1] == mode and int(event[2]) > last_preview_scene), None)
+
+        tail = wait_serial(output, mark, f'{mode} preview Ring 3 ACK missing', acknowledged, 60)
+        scene = int(acknowledged(tail)[2])
+        assert not RELEASE.search(tail), f'{mode} preview deferred to native'
+        last_preview_scene = scene
+        print(f'PASS {mode} preview Ring 3 paint ACK for scene {scene}', flush=True)
+
     try:
         assert f'[GDI] {width}x{height} device, scale {scale}x' in serial_text(output)
         tail = wait_serial(output, 0, 'fixture FAT volume did not mount', DRIVE.search, 45)
@@ -93,16 +111,21 @@ def capture(image, output, ring3, scale):
         time.sleep(.65)
 
         mark = len(serial_text(output))
+        begin = mark
         nova.qmp.key('meta_l', 'e')
         x, y, list_w, _ = read_view(output, mark)
-        if ring3:
+        if selected_ring3:
+            wait_preview(mark, 'drive')
+        elif ring3:
             wait_serial(output, mark, 'initial selected C: preview did not defer to native', RELEASE.search, 45)
         grab('initial-selected', x, y)
         print('PASS Win+E opened This PC with the selected C: preview', flush=True)
 
         mark = len(serial_text(output))
         nova.click(x + list_w // 3, y + 3 * ROW + ROW // 2)
-        if ring3:
+        if selected_ring3:
+            wait_preview(mark, 'empty')
+        elif ring3:
             tail = wait_serial(output, mark, 'unselected This PC peer ACK missing', EXPLORER_ACK.search, 60)
             ack = EXPLORER_ACK.search(tail)
             assert int(ack[1]) == 2, f'peer painted {ack[1]} rows, expected two'
@@ -111,10 +134,16 @@ def capture(image, output, ring3, scale):
 
         mark = len(serial_text(output))
         nova.click(x + 50, y + ROW // 2)
-        if ring3:
+        if selected_ring3:
+            wait_preview(mark, 'drive')
+        elif ring3:
             wait_serial(output, mark, 'selected C: preview did not defer to native', RELEASE.search, 45)
         grab('selected', x, y)
-        print('PASS C: selection restored the native preview', flush=True)
+        if selected_ring3:
+            assert not RELEASE.search(serial_text(output)[begin:]), 'unexpected native release during Explorer replay'
+            print('PASS C: selection restored the Ring 3 preview', flush=True)
+        else:
+            print('PASS C: selection restored the native preview', flush=True)
     finally:
         nova.close()
 
@@ -173,11 +202,14 @@ def main():
     parser.add_argument('source', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--scale', type=int, choices=VIEWPORTS, default=1)
+    parser.add_argument('--selected-ring3', action='store_true', help='require Ring 3 drive preview ACKs')
     args = parser.parse_args()
+    if args.selected_ring3 and args.action != 'ring3':
+        parser.error('--selected-ring3 applies only to the Ring 3 capture')
     if args.action == 'compare':
         compare(args.source, args.output, args.scale)
     else:
-        capture(args.source, args.output, args.action == 'ring3', args.scale)
+        capture(args.source, args.output, args.action == 'ring3', args.scale, args.selected_ring3)
 
 
 if __name__ == '__main__':

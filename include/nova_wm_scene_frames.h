@@ -16,6 +16,7 @@ enum {
     NOVA_WM_SCENE_FRAME_CALENDAR   = 1u << 4,
     NOVA_WM_SCENE_FRAME_NOTEPAD    = 1u << 5,
     NOVA_WM_SCENE_FRAME_TERMINAL   = 1u << 6,
+    NOVA_WM_SCENE_FRAME_EXPLORER   = 1u << 7,
 };
 
 enum {
@@ -25,12 +26,14 @@ enum {
     NOVA_WM_SCENE_ICON_CALENDAR,      /* built-in Calendar glyph */
     NOVA_WM_SCENE_ICON_NOTEPAD,       /* built-in Notepad glyph */
     NOVA_WM_SCENE_ICON_TERMINAL,      /* built-in Terminal glyph */
+    NOVA_WM_SCENE_ICON_EXPLORER,      /* built-in Explorer glyph */
 };
 
 enum {
     NOVA_WM_SCENE_ICON_NATIVE_CALENDAR = 0x100, /* icon request: id is a kernel WND id */
     NOVA_WM_SCENE_ICON_NATIVE_NOTEPAD = 0x101,
     NOVA_WM_SCENE_ICON_NATIVE_TERMINAL = 0x102,
+    NOVA_WM_SCENE_ICON_NATIVE_EXPLORER = 0x103,
 };
 
 typedef struct NovaWmSceneRect {
@@ -46,7 +49,7 @@ typedef struct NovaWmSceneFrame {
         } calendar;
         struct {
             uint32_t window, reserved[11];
-        } native;                 /* Notepad and Terminal have a separate snapshot */
+        } native;                 /* native app with a separate snapshot */
     };
     NovaWmSceneRect frame, client;   /* desktop logical pixels */
     uint32_t style, accent, client_bg, flags, hover;

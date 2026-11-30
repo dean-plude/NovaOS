@@ -174,6 +174,7 @@ static struct {
         NovaWmSettingsWifiPaint wifi;
         NovaWmSettingsBluetoothPaint bluetooth;
         NovaWmSettingsBackgroundPaint personalization;
+        NovaWmSettingsIconsPaint icons;
         NovaWmSettingsAppsPaint apps;
     } paint, live;
     UINT64 generation, background;
@@ -182,17 +183,17 @@ static struct {
     UINT32 apps_icons[NOVA_WM_SETTINGS_APPS_MAX_ROWS][NOVA_WM_SETTINGS_APPS_ICON_PIXELS];
     UINT32 apps_live_icons[NOVA_WM_SETTINGS_APPS_MAX_ROWS][NOVA_WM_SETTINGS_APPS_ICON_PIXELS];
     UINT32 apps_copied;
-    UINT8 *background_pixels;
-    struct { UINT32 offset, bytes, copied; } background_assets[NOVA_WM_SETTINGS_BACKGROUND_MAX_PICTURES + 1];
-    UINT32 background_scratch[NOVA_WM_WALLPAPER_SLICE_MAX / sizeof(UINT32)];
+    UINT8 *asset_pixels;
+    struct { UINT32 offset, bytes, copied; } assets[NOVA_WM_SETTINGS_ICONS_MAX_ASSETS];
+    UINT32 asset_scratch[NOVA_WM_WALLPAPER_SLICE_MAX / sizeof(UINT32)];
     SettingsFirewallIds firewall_ids, firewall_live_ids;
 } g_scene_settings;
 static void scene_discard_settings(void)
 {
     g_scene_settings.scene = 0;
     g_scene_settings.apps_copied = 0;
-    kfree(g_scene_settings.background_pixels);
-    g_scene_settings.background_pixels = NULL;
+    kfree(g_scene_settings.asset_pixels);
+    g_scene_settings.asset_pixels = NULL;
 }
 
 static struct {
@@ -565,6 +566,7 @@ static size_t scene_settings_bytes(UINT32 operation)
     if (operation == NOVA_WM_SCENE_SETTINGS_APPS) return sizeof(NovaWmSettingsAppsPaint);
     if (operation == NOVA_WM_SCENE_SETTINGS_WIFI) return sizeof(NovaWmSettingsWifiPaint);
     if (operation == NOVA_WM_SCENE_SETTINGS_BACKGROUND) return sizeof(NovaWmSettingsBackgroundPaint);
+    if (operation == NOVA_WM_SCENE_SETTINGS_ICONS) return sizeof(NovaWmSettingsIconsPaint);
     if (operation == NOVA_WM_SCENE_SETTINGS_DISPLAY) return sizeof(NovaWmSettingsDisplayPaint);
     return sizeof(NovaWmSettingsSystemPaint);
 }
@@ -1650,25 +1652,25 @@ static bool capture_settings_background(const NovaWmSceneGrant *grant, const WND
         p->pictures > NOVA_WM_SETTINGS_BACKGROUND_MAX_PICTURES)
         return false;
 
-    memset(g_scene_settings.background_assets, 0, sizeof(g_scene_settings.background_assets));
+    memset(g_scene_settings.assets, 0, sizeof(g_scene_settings.assets));
     size_t total = 0;
     for (unsigned i = 0; i <= p->pictures; i++) {
         size_t bytes = SettingsBackgroundAssetBytes(p, i);
         if (bytes > NOVA_WM_SETTINGS_BACKGROUND_MAX_ASSET_BYTES - total) return false;
-        g_scene_settings.background_assets[i].offset = (UINT32)total;
-        g_scene_settings.background_assets[i].bytes = (UINT32)bytes;
+        g_scene_settings.assets[i].offset = (UINT32)total;
+        g_scene_settings.assets[i].bytes = (UINT32)bytes;
         total += bytes;
     }
     if (!total) return true;
-    g_scene_settings.background_pixels = kmalloc(total);
-    if (!g_scene_settings.background_pixels) return false;
+    g_scene_settings.asset_pixels = kmalloc(total);
+    if (!g_scene_settings.asset_pixels) return false;
 
     for (unsigned i = 0; i <= p->pictures; i++) {
-        size_t bytes = g_scene_settings.background_assets[i].bytes;
+        size_t bytes = g_scene_settings.assets[i].bytes;
         for (size_t at = 0; at < bytes;) {
             size_t chunk = bytes - at;
             if (chunk > NOVA_WM_WALLPAPER_SLICE_MAX) chunk = NOVA_WM_WALLPAPER_SLICE_MAX;
-            void *out = g_scene_settings.background_pixels + g_scene_settings.background_assets[i].offset + at;
+            void *out = g_scene_settings.asset_pixels + g_scene_settings.assets[i].offset + at;
             if (!SettingsCopyBackgroundAsset(w, p, i, at, out, chunk)) return false;
             at += chunk;
         }
@@ -1683,16 +1685,16 @@ static UINT64 scene_read_settings_background_pixels(const NovaWmSceneGrant *gran
     UINT32 at = (UINT32)r->offset;
     if (g_scene_settings.operation != NOVA_WM_SCENE_SETTINGS_BACKGROUND ||
         !same_scene(grant, g_scene_settings.generation, g_scene_settings.background, g_scene_settings.scene) ||
-        !g_scene_settings.background_pixels || slot > g_scene_settings.paint.personalization.pictures)
+        !g_scene_settings.asset_pixels || slot > g_scene_settings.paint.personalization.pictures)
         return ST_RETRY;
 
-    UINT32 bytes = g_scene_settings.background_assets[slot].bytes;
-    if (at != g_scene_settings.background_assets[slot].copied || at >= bytes || r->bytes > bytes - at)
+    UINT32 bytes = g_scene_settings.assets[slot].bytes;
+    if (at != g_scene_settings.assets[slot].copied || at >= bytes || r->bytes > bytes - at)
         return ST_RETRY;
-    const void *pixels = g_scene_settings.background_pixels + g_scene_settings.background_assets[slot].offset + at;
+    const void *pixels = g_scene_settings.asset_pixels + g_scene_settings.assets[slot].offset + at;
     if (!NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, pixels, r->bytes)))
         return UM_STATUS_ACCESS_VIOLATION;
-    g_scene_settings.background_assets[slot].copied += r->bytes;
+    g_scene_settings.assets[slot].copied += r->bytes;
     return 0;
 }
 
@@ -1704,14 +1706,14 @@ static bool settings_background_matches(const NovaWmSceneGrant *grant, const WND
         return false;
 
     for (unsigned i = 0; i <= p->pictures; i++) {
-        size_t bytes = g_scene_settings.background_assets[i].bytes;
-        if (g_scene_settings.background_assets[i].copied != bytes) return false;
+        size_t bytes = g_scene_settings.assets[i].bytes;
+        if (g_scene_settings.assets[i].copied != bytes) return false;
         for (size_t at = 0; at < bytes;) {
             size_t chunk = bytes - at;
-            if (chunk > sizeof(g_scene_settings.background_scratch)) chunk = sizeof(g_scene_settings.background_scratch);
-            const void *pixels = g_scene_settings.background_pixels + g_scene_settings.background_assets[i].offset + at;
-            if (!SettingsCopyBackgroundAsset(w, p, i, at, g_scene_settings.background_scratch, chunk) ||
-                memcmp(pixels, g_scene_settings.background_scratch, chunk))
+            if (chunk > sizeof(g_scene_settings.asset_scratch)) chunk = sizeof(g_scene_settings.asset_scratch);
+            const void *pixels = g_scene_settings.asset_pixels + g_scene_settings.assets[i].offset + at;
+            if (!SettingsCopyBackgroundAsset(w, p, i, at, g_scene_settings.asset_scratch, chunk) ||
+                memcmp(pixels, g_scene_settings.asset_scratch, chunk))
                 return false;
             at += chunk;
         }
@@ -1753,9 +1755,77 @@ static bool settings_apps_matches(const NovaWmSceneGrant *grant, const WND *w)
     return true;
 }
 
+static bool capture_settings_icons(const NovaWmSceneGrant *grant, const WND *w)
+{
+    NovaWmSettingsIconsPaint *p = &g_scene_settings.paint.icons;
+    if (!SettingsDescribeIconsPaint(w, grant->scene, grant->mode.scale, p) ||
+        p->sets > NOVA_WM_SETTINGS_ICONS_MAX_SETS)
+        return false;
+
+    memset(g_scene_settings.assets, 0, sizeof(g_scene_settings.assets));
+    unsigned count = p->sets * NOVA_WM_SETTINGS_ICONS_PREVIEWS;
+    size_t total = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        size_t bytes = SettingsIconsAssetBytes(p, i);
+        g_scene_settings.assets[i].offset = (UINT32)total;
+        g_scene_settings.assets[i].bytes = (UINT32)bytes;
+        total += bytes;
+    }
+    if (!total) return true;
+    g_scene_settings.asset_pixels = kmalloc(total);
+    if (!g_scene_settings.asset_pixels) return false;
+    for (unsigned i = 0; i < count; ++i) {
+        size_t bytes = g_scene_settings.assets[i].bytes;
+        if (!bytes) continue;
+        UINT32 *out = (UINT32 *)(g_scene_settings.asset_pixels + g_scene_settings.assets[i].offset);
+        if (!SettingsCopyIconsAsset(w, p, i, out, bytes)) return false;
+    }
+    return true;
+}
+
+static UINT64 scene_read_settings_icons_asset(const NovaWmSceneGrant *grant, const NovaWmSceneReadRequest *r,
+                                              UINT64 reply)
+{
+    if (g_scene_settings.operation != NOVA_WM_SCENE_SETTINGS_ICONS ||
+        !same_scene(grant, g_scene_settings.generation, g_scene_settings.background, g_scene_settings.scene) ||
+        r->offset >= NOVA_WM_SETTINGS_ICONS_MAX_ASSETS || !g_scene_settings.asset_pixels)
+        return ST_RETRY;
+
+    unsigned slot = (unsigned)r->offset;
+    size_t bytes = g_scene_settings.assets[slot].bytes;
+    if (!bytes || bytes != r->bytes || g_scene_settings.assets[slot].copied) return ST_RETRY;
+    const void *pixels = g_scene_settings.asset_pixels + g_scene_settings.assets[slot].offset;
+    if (!NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, pixels, bytes))) return UM_STATUS_ACCESS_VIOLATION;
+    g_scene_settings.assets[slot].copied = (UINT32)bytes;
+    return 0;
+}
+
+static bool settings_icons_matches(const NovaWmSceneGrant *grant, const WND *w)
+{
+    const NovaWmSettingsIconsPaint *p = &g_scene_settings.paint.icons;
+    NovaWmSettingsIconsPaint *live = &g_scene_settings.live.icons;
+    if (!SettingsDescribeIconsPaint(w, grant->scene, grant->mode.scale, live) || memcmp(p, live, sizeof(*p)))
+        return false;
+    for (unsigned i = 0; i < p->sets * NOVA_WM_SETTINGS_ICONS_PREVIEWS; ++i) {
+        size_t bytes = g_scene_settings.assets[i].bytes;
+        if (!bytes) continue;
+        if (g_scene_settings.assets[i].copied != bytes) return false;
+        const void *pixels = g_scene_settings.asset_pixels + g_scene_settings.assets[i].offset;
+        if (!SettingsCopyIconsAsset(w, p, i, g_scene_settings.asset_scratch, bytes) ||
+            memcmp(pixels, g_scene_settings.asset_scratch, bytes))
+            return false;
+    }
+    return true;
+}
+
+static bool scene_settings_stages_assets(UINT32 operation)
+{
+    return operation == NOVA_WM_SCENE_SETTINGS_BACKGROUND || operation == NOVA_WM_SCENE_SETTINGS_ICONS;
+}
+
 static bool scene_settings_uses_files(UINT32 operation)
 {
-    return operation == NOVA_WM_SCENE_SETTINGS_STORAGE || operation == NOVA_WM_SCENE_SETTINGS_BACKGROUND ||
+    return operation == NOVA_WM_SCENE_SETTINGS_STORAGE || scene_settings_stages_assets(operation) ||
            operation == NOVA_WM_SCENE_SETTINGS_APPS || operation == NOVA_WM_SCENE_SETTINGS_FIREWALL;
 }
 
@@ -1802,6 +1872,9 @@ static UINT64 scene_read_settings(const NovaWmSceneGrant *grant, UINT32 id, UINT
         break;
     case NOVA_WM_SCENE_SETTINGS_ABOUT:
         captured = SettingsDescribeAboutPaint(w, grant->scene, grant->mode.scale, &g_scene_settings.paint.about);
+        break;
+    case NOVA_WM_SCENE_SETTINGS_ICONS:
+        captured = capture_settings_icons(grant, w);
         break;
     case NOVA_WM_SCENE_SETTINGS_BACKGROUND:
         captured = capture_settings_background(grant, w);
@@ -1877,6 +1950,8 @@ static bool scene_settings_matches(const NovaWmSceneGrant *grant, const WND *w)
     if (g_scene_settings.operation == NOVA_WM_SCENE_SETTINGS_ABOUT)
         return SettingsDescribeAboutPaint(w, grant->scene, grant->mode.scale, &g_scene_settings.live.about) &&
                !memcmp(&g_scene_settings.paint.about, &g_scene_settings.live.about, sizeof(NovaWmSettingsAboutPaint));
+    if (g_scene_settings.operation == NOVA_WM_SCENE_SETTINGS_ICONS)
+        return settings_icons_matches(grant, w);
     if (g_scene_settings.operation == NOVA_WM_SCENE_SETTINGS_BACKGROUND)
         return settings_background_matches(grant, w);
     if (g_scene_settings.operation == NOVA_WM_SCENE_SETTINGS_STORAGE)
@@ -2051,7 +2126,7 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
     if (!NT_SUCCESS(copied)) {
         DesktopLockAlone();
         if (p == g_owner && r->header.epoch == g_epoch &&
-            g_scene_settings.operation == NOVA_WM_SCENE_SETTINGS_BACKGROUND &&
+            scene_settings_stages_assets(g_scene_settings.operation) &&
             same_scene(&grant, g_scene_settings.generation, g_scene_settings.background, g_scene_settings.scene))
             scene_discard_settings();
         DesktopUnlockAlone();
@@ -2140,6 +2215,8 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
                     SettingsCommitAppsPaint(settings, &g_scene_settings.paint.apps);
                 else if (settings && g_scene_settings.operation == NOVA_WM_SCENE_SETTINGS_ABOUT)
                     SettingsCommitAboutPaint(settings);
+                else if (settings && g_scene_settings.operation == NOVA_WM_SCENE_SETTINGS_ICONS)
+                    SettingsCommitIconsPaint(settings, &g_scene_settings.paint.icons);
                 else if (settings && g_scene_settings.operation == NOVA_WM_SCENE_SETTINGS_BACKGROUND)
                     SettingsCommitBackgroundPaint(settings, &g_scene_settings.paint.personalization);
                 else if (settings && g_scene_settings.operation == NOVA_WM_SCENE_SETTINGS_STORAGE)
@@ -2179,7 +2256,7 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
         }
         if (fs_locked) FsUnlock();
     }
-    if (g_scene_settings.operation == NOVA_WM_SCENE_SETTINGS_BACKGROUND &&
+    if (scene_settings_stages_assets(g_scene_settings.operation) &&
         same_scene(&grant, g_scene_settings.generation, g_scene_settings.background, g_scene_settings.scene))
         scene_discard_settings();
     DesktopUnlockAlone();
@@ -2274,7 +2351,7 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
     if (q.size != size || q.reserved ||
         q.operation == NOVA_WM_SCENE_BACKGROUND_RETIRED || q.operation < NOVA_WM_REGISTER || q.operation > NOVA_WM_SCENE_NETWORK_PROMPT ||
         (q.operation > NOVA_WM_SCENE_TERMINAL && q.operation < NOVA_WM_SCENE_SWITCHER) ||
-        (q.operation > NOVA_WM_SCENE_SETTINGS_ACCOUNTS && q.operation < NOVA_WM_SCENE_PLACEHOLDER))
+        (q.operation > NOVA_WM_SCENE_SETTINGS_ICONS_ASSET && q.operation < NOVA_WM_SCENE_PLACEHOLDER))
         return ST_INVALID_PARAMETER;
     size_t expected_size = sizeof(q);
     if (q.operation == NOVA_WM_COPY_SURFACE || q.operation == NOVA_WM_SCENE_ICON)
@@ -2300,6 +2377,7 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         q.operation == NOVA_WM_SCENE_SETTINGS_ACCOUNTS ||
         q.operation == NOVA_WM_SCENE_SETTINGS_APPS || q.operation == NOVA_WM_SCENE_SETTINGS_APPS_ICON ||
         q.operation == NOVA_WM_SCENE_SETTINGS_WIFI ||
+        q.operation == NOVA_WM_SCENE_SETTINGS_ICONS || q.operation == NOVA_WM_SCENE_SETTINGS_ICONS_ASSET ||
         q.operation == NOVA_WM_SCENE_SETTINGS_BACKGROUND || q.operation == NOVA_WM_SCENE_SETTINGS_BACKGROUND_PIXELS ||
         q.operation == NOVA_WM_SCENE_BACKDROP || q.operation == NOVA_WM_SCENE_WALLPAPER_PIXELS ||
         q.operation == NOVA_WM_SCENE_WORKSPACE || q.operation == NOVA_WM_SCENE_WORKSPACE_ICON ||
@@ -2480,6 +2558,13 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
             expected_reply = request.read.bytes;
             break;
         }
+        case NOVA_WM_SCENE_SETTINGS_ICONS_ASSET:
+            if (request.read.offset >= NOVA_WM_SETTINGS_ICONS_MAX_ASSETS ||
+                (request.read.bytes != NOVA_WM_SETTINGS_ICONS_MAX_BYTES / 4 &&
+                 request.read.bytes != NOVA_WM_SETTINGS_ICONS_MAX_BYTES))
+                return ST_INVALID_PARAMETER;
+            expected_reply = request.read.bytes;
+            break;
         case NOVA_WM_SCENE_SETTINGS_BACKGROUND_PIXELS:
             if ((request.read.offset >> 32) > NOVA_WM_SETTINGS_BACKGROUND_MAX_PICTURES || !request.read.bytes ||
                 request.read.bytes > NOVA_WM_WALLPAPER_SLICE_MAX ||
@@ -2524,6 +2609,7 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         case NOVA_WM_SCENE_SETTINGS_STORAGE:
         case NOVA_WM_SCENE_SETTINGS_SOUND:
         case NOVA_WM_SCENE_SETTINGS_BACKGROUND:
+        case NOVA_WM_SCENE_SETTINGS_ICONS:
             if (request.read.bytes || !request.read.offset || request.read.offset > INT32_MAX)
                 return ST_INVALID_PARAMETER;
             expected_reply = scene_settings_bytes(q.operation);
@@ -2703,12 +2789,14 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
                     status = scene_read_explorer_icon(&grant, &request.read, reply);
                 else if (q.operation == NOVA_WM_SCENE_SETTINGS_APPS_ICON)
                     status = scene_read_settings_apps_icon(&grant, &request.read, reply);
+                else if (q.operation == NOVA_WM_SCENE_SETTINGS_ICONS_ASSET)
+                    status = scene_read_settings_icons_asset(&grant, &request.read, reply);
                 else if (q.operation == NOVA_WM_SCENE_SETTINGS_BACKGROUND_PIXELS)
                     status = scene_read_settings_background_pixels(&grant, &request.read, reply);
                 else if (q.operation == NOVA_WM_SCENE_SETTINGS_SYSTEM || q.operation == NOVA_WM_SCENE_SETTINGS_DISPLAY ||
                          q.operation == NOVA_WM_SCENE_SETTINGS_SOUND ||
                          q.operation == NOVA_WM_SCENE_SETTINGS_STORAGE || q.operation == NOVA_WM_SCENE_SETTINGS_ABOUT ||
-                         q.operation == NOVA_WM_SCENE_SETTINGS_BACKGROUND ||
+                         q.operation == NOVA_WM_SCENE_SETTINGS_BACKGROUND || q.operation == NOVA_WM_SCENE_SETTINGS_ICONS ||
                          q.operation == NOVA_WM_SCENE_SETTINGS_TIME_LANGUAGE ||
                          q.operation == NOVA_WM_SCENE_SETTINGS_PRINTERS || q.operation == NOVA_WM_SCENE_SETTINGS_NETWORK ||
                          q.operation == NOVA_WM_SCENE_SETTINGS_APPS || q.operation == NOVA_WM_SCENE_SETTINGS_FIREWALL ||

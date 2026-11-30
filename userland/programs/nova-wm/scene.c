@@ -63,6 +63,7 @@ static struct {
     UINT32 drive_pixels[WM_DRIVE_PREVIEW_PIXELS];
     NovaWmPhotosPaint photos;
     NovaWmSettingsBackgroundPaint settings_background;
+    NovaWmSettingsIconsPaint settings_icons;
     NovaWmSettingsAppsPaint settings_apps;
     UINT32 settings_apps_icons[NOVA_WM_SETTINGS_APPS_MAX_ROWS][NOVA_WM_SETTINGS_APPS_ICON_PIXELS];
     NovaWmStoreScenePaint store;
@@ -476,7 +477,7 @@ static long paint_photos(const NovaWmSceneGrant *grant, UINT32 id, GdiRect clien
     return status;
 }
 
-static const UINT32 *settings_background_asset(void *context, unsigned slot)
+static const UINT32 *settings_asset_pixels(void *context, unsigned slot)
 {
     const UINT32 *const *assets = context;
     return assets[slot];
@@ -518,7 +519,7 @@ static long paint_settings_background(const NovaWmSceneGrant *grant, UINT32 id, 
             if (status) break;
         }
     }
-    if (!status && !SettingsPaintBackgroundSnapshot(p, grant->scene, client, settings_background_asset, assets))
+    if (!status && !SettingsPaintBackgroundSnapshot(p, grant->scene, client, settings_asset_pixels, assets))
         status = ST_NOT_SUPPORTED;
     free(pixels);
     return status;
@@ -549,6 +550,40 @@ static long paint_settings_apps(const NovaWmSceneGrant *grant, UINT32 id, GdiRec
         if (status) return status;
     }
     return SettingsPaintAppsSnapshot(p, grant->scene, client, settings_apps_icon, NULL) ? 0 : ST_NOT_SUPPORTED;
+}
+
+static long paint_settings_icons(const NovaWmSceneGrant *grant, UINT32 id, GdiRect client)
+{
+    NovaWmSettingsIconsPaint *p = &scene.settings_icons;
+    NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_SETTINGS_ICONS);
+    r.offset = id;
+    long status = NtNovaWmCtl(&r.header, sizeof(r), p, sizeof(*p));
+    if (status) return status;
+    if (p->scale != grant->mode.scale || p->sets > NOVA_WM_SETTINGS_ICONS_MAX_SETS)
+        return ST_NOT_SUPPORTED;
+
+    unsigned count = p->sets * NOVA_WM_SETTINGS_ICONS_PREVIEWS;
+    size_t total = 0;
+    for (unsigned i = 0; i < count; ++i) total += SettingsIconsAssetBytes(p, i);
+    UINT8 *pixels = total ? malloc(total) : NULL;
+    if (total && !pixels) return ST_NO_MEMORY;
+
+    const UINT32 *assets[NOVA_WM_SETTINGS_ICONS_MAX_ASSETS] = {0};
+    size_t offset = 0;
+    r.header.operation = NOVA_WM_SCENE_SETTINGS_ICONS_ASSET;
+    for (unsigned i = 0; i < count; ++i) {
+        r.bytes = (UINT32)SettingsIconsAssetBytes(p, i);
+        if (!r.bytes) continue;
+        r.offset = i;
+        assets[i] = (const UINT32 *)(pixels + offset);
+        status = NtNovaWmCtl(&r.header, sizeof(r), pixels + offset, r.bytes);
+        if (status) break;
+        offset += r.bytes;
+    }
+    if (!status && !SettingsPaintIconsSnapshot(p, grant->scene, client, settings_asset_pixels, assets))
+        status = ST_NOT_SUPPORTED;
+    free(pixels);
+    return status;
 }
 
 typedef struct {
@@ -822,6 +857,10 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
                 stats->settings_operation = r.header.operation;
             else if (!status)
                 status = ST_NOT_SUPPORTED;
+        }
+        if (status == ST_DEVICE_NOT_READY) {
+            status = paint_settings_icons(grant, snapshot->native.window, client);
+            if (!status) stats->settings_operation = NOVA_WM_SCENE_SETTINGS_ICONS;
         }
     } else if (welcome) {
         NovaWmWelcomePaint paint;
@@ -1342,6 +1381,7 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_STORAGE) page = "Storage";
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_SOUND) page = "Sound";
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_BACKGROUND) page = "Background";
+        if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_ICONS) page = "Icons";
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_TIME_LANGUAGE) page = "Time & language";
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_ACCOUNTS) page = "Accounts";
         printf("nova-wm: painted Settings %s in Ring 3, scene %u\n", page, grant.scene);

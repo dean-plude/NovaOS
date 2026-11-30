@@ -42,6 +42,7 @@
 #include "virtio_scanout.h"
 #include "virtio_backing.h"
 #include "virtio_alias.h"
+#include "virtio_flush.h"
 #include "../hal/pci.h"
 #include "../mm/vmm.h"
 #include "../lib/string.h"
@@ -111,6 +112,8 @@
 #define RESP_OK_CAPSET_INFO      0x1102
 #define RESP_OK_CAPSET           0x1103
 #define RESP_OK_MAP_INFO         0x1106
+#define RESP_ERR_UNSPEC          0x1200
+#define RESP_ERR_INVALID_PARAM   0x1205
 #define FORMAT_B8G8R8X8          2         /* bytes B, G, R, X: little-endian XRGB */
 #define FLAG_FENCE               1
 #define FLAG_INFO_RING_IDX       2
@@ -200,7 +203,14 @@ typedef struct {
     VgpuRamIdentity scanout_ram;
     VgpuAliasRequest alias_request;
 } Slot;
-enum { SLOT_FREE, SLOT_BUSY, SLOT_DONE };
+enum { SLOT_FREE, SLOT_BUSY, SLOT_DONE, SLOT_RESERVED };
+
+typedef struct {
+    VgpuFlushTicket ticket;
+    UINT64 transfer_fence, flush_fence;
+    int transfer_slot, flush_slot;
+    VgpuUploadPhase phase;
+} RamUpload;
 
 typedef struct {
     PciDevice        pci;
@@ -219,7 +229,8 @@ typedef struct {
     Out              out[VGPU_MAX_SCANOUTS];
     Out              retired[VGPU_MAX_SCANOUTS];  /* at most one detached or failed allocation per output */
     RamAlias         ram_alias[N_RAM_ALIASES];
-    UINT64           alias_sequence;
+    UINT64           alias_sequence, upload_sequence;
+    RamUpload        upload;
     Slot             slot[N_SLOT];
     int              nslot;
     /* 3D */
@@ -264,11 +275,21 @@ static Out *ram_allocation(VgpuRamIdentity identity)
     return out->lifetime.generation == identity.allocation ? out : NULL;
 }
 
+/* The upload carries its own reader across replacement, independent of
+ * the arbiter's pin. Only a verified response or reset releases it. */
+static void upload_unpin(Vgpu *v)
+{
+    Out *ram = ram_allocation(v->upload.ticket.ram);
+    if (ram) vgpu_backing_unpin(&ram->lifetime.readers);
+}
+
 /* A device reset retires only that device's DMA and aliases. */
 static void ram_confirm_reset(Vgpu *v)
 {
     int writer = writer_index(v);
     if (writer < 0) return;                /* initial probe */
+    if (vgpu_upload_holds_ram(v->upload.phase)) upload_unpin(v);
+    v->upload = (RamUpload){0};
     for (unsigned i = 0; i < N_RAM_ALIASES; i++) {
         kfree(v->ram_alias[i].blob);
         v->ram_alias[i] = (RamAlias){0};
@@ -399,6 +420,23 @@ static bool hw_setup(Vgpu *v)
     return true;
 }
 
+static void upload_reply(Vgpu *v, int slot, const Hdr *answer, bool complete)
+{
+    RamUpload *upload = &v->upload;
+    bool transfer = upload->phase == VGPU_UPLOAD_TRANSFER && slot == upload->transfer_slot;
+    bool flush = upload->phase == VGPU_UPLOAD_FLUSH && slot == upload->flush_slot;
+    if (!transfer && !flush) return;
+    UINT64 fence = transfer ? upload->transfer_fence : upload->flush_fence;
+    bool verified = upload->ticket.epoch == v->scanout_queue.epoch &&
+        vgpu_backing_ack(complete && answer->flags == FLAG_FENCE && !answer->ctx && !answer->ring,
+                         v->scanout_queue.wire_wrapped, fence, answer->fence);
+    upload->phase = vgpu_upload_answer(upload->phase, verified, answer->type == RESP_OK_NODATA,
+        answer->type >= RESP_ERR_UNSPEC && answer->type <= RESP_ERR_INVALID_PARAM);
+    if (transfer && upload->phase != VGPU_UPLOAD_FLUSH_READY)
+        v->slot[upload->flush_slot].state = SLOT_FREE;
+    if (!vgpu_upload_holds_ram(upload->phase)) upload_unpin(v);
+}
+
 /* Collect the answers the card has given; under g_lock */
 static void reap(Vgpu *v)
 {
@@ -413,6 +451,7 @@ static void reap(Vgpu *v)
         const Hdr *answer = (const Hdr *)(sl->page + SLOT_ANSWER);
         sl->answer = answer->type;
         sl->full_answer = id % 3 == 0 && bytes >= sizeof(Hdr);
+        upload_reply(v, i, answer, sl->full_answer && bytes == sizeof(Hdr));
         if (sl->alias_request.serial) {
             VgpuAliasRequest request = sl->alias_request;
             RamAlias *alias = &v->ram_alias[request.index];
@@ -865,6 +904,113 @@ void VgpuFlush(int dev, int scanout, int x, int y, int w, int h)
     IrqState s = spin_lock_irqsave(&g_lock);
     flush_locked(v, scanout, x, y, w, h);
     spin_unlock_irqrestore(&g_lock, s);
+}
+
+VgpuFlushBegin VgpuFlushTry(const VgpuScreen *screen, int x, int y, int w, int h,
+                           VgpuFlushTicket *ticket)
+{
+    if (!screen || !ticket || w <= 0 || h <= 0) return VGPU_FLUSH_DENIED;
+    IrqState flags = spin_lock_irqsave(&g_lock);
+    Out *out = current_ram(screen);
+    if (!out) goto denied;
+    Vgpu *v = g_dev[screen->ram.device];
+    if (!v->scanout_queue.online || v->scanout_queue.wire_wrapped ||
+        v->upload.phase == VGPU_UPLOAD_UNKNOWN || v->upload_sequence == UINT64_MAX)
+        goto denied;
+    if (vgpu_upload_in_flight(v->upload.phase)) goto busy;
+    if (v->fence_seq == UINT64_MAX) goto denied;
+    INT64 right = (INT64)x + w, bottom = (INT64)y + h;
+    if (right > out->w) right = out->w;
+    if (bottom > out->h) bottom = out->h;
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if (right <= x || bottom <= y) goto denied;
+    int transfer = slot_get(v);
+    if (transfer < 0) goto busy;
+    v->slot[transfer].state = SLOT_RESERVED;
+    int flush = slot_get(v);
+    if (flush < 0 || !vgpu_backing_pin(&out->lifetime.readers)) {
+        v->slot[transfer].state = SLOT_FREE;
+        if (flush >= 0) v->slot[flush].state = SLOT_FREE;
+        goto busy;
+    }
+    v->slot[flush].state = SLOT_RESERVED;
+    Rect rect = { (UINT32)x, (UINT32)y, (UINT32)(right - x), (UINT32)(bottom - y) };
+    VgpuFlushTicket token = {v->scanout_queue.epoch, ++v->upload_sequence, screen->ram};
+    Transfer *t = (Transfer *)v->slot[transfer].page;
+    *t = (Transfer){
+        .h = { .type = CMD_TRANSFER_TO_HOST_2D, .flags = FLAG_FENCE },
+        .r = rect, .offset = ((UINT64)y * out->w + x) * 4, .id = out->id
+    };
+    Flush *f = (Flush *)v->slot[flush].page;
+    *f = (Flush){
+        .h = { .type = CMD_RESOURCE_FLUSH, .flags = FLAG_FENCE },
+        .r = rect, .id = out->id
+    };
+    v->upload = (RamUpload){
+        .ticket = token, .transfer_slot = transfer, .flush_slot = flush,
+        .phase = VGPU_UPLOAD_QUEUED,
+    };
+    *ticket = token;
+    spin_unlock_irqrestore(&g_lock, flags);
+    return VGPU_FLUSH_STAGED;
+busy:
+    spin_unlock_irqrestore(&g_lock, flags);
+    return VGPU_FLUSH_BUSY;
+denied:
+    spin_unlock_irqrestore(&g_lock, flags);
+    return VGPU_FLUSH_DENIED;
+}
+
+VgpuFlushResult VgpuFlushPoll(const VgpuFlushTicket *ticket)
+{
+    if (!ticket || !ticket->serial) return VGPU_FLUSH_INVALIDATED;
+    IrqState flags = spin_lock_irqsave(&g_lock);
+    Vgpu *v = dev_of(ticket->ram.device);
+    if (!v || !v->scanout_queue.online || v->scanout_queue.epoch != ticket->epoch)
+        goto invalid;
+    RamUpload *upload = &v->upload;
+    VgpuRamIdentity ram = upload->ticket.ram;
+    if (upload->ticket.serial != ticket->serial || ram.output != ticket->ram.output ||
+        ram.allocation != ticket->ram.allocation || ram.binding != ticket->ram.binding)
+        goto invalid;
+    reap(v);
+    const Out *out = &v->out[ram.output];
+    bool current = vgpu_backing_current(&out->lifetime, out->binding, ram);
+    bool can_post = current && !v->scanout_queue.wire_wrapped && v->fence_seq != UINT64_MAX;
+    if (!can_post && (upload->phase == VGPU_UPLOAD_QUEUED || upload->phase == VGPU_UPLOAD_FLUSH_READY)) {
+        if (upload->phase == VGPU_UPLOAD_QUEUED) v->slot[upload->transfer_slot].state = SLOT_FREE;
+        v->slot[upload->flush_slot].state = SLOT_FREE;
+        upload_unpin(v);
+        upload->phase = VGPU_UPLOAD_ERROR;
+    }
+    if (upload->phase == VGPU_UPLOAD_QUEUED) {
+        int slot = upload->transfer_slot;
+        Transfer *t = (Transfer *)v->slot[slot].page;
+        t->h.fence = upload->transfer_fence = next_wire_fence(v);
+        DisplayStatAdd(DISPLAY_STAT_TO_HOST_2D, (UINT64)t->r.w * t->r.h * 4);
+        v->slot[slot].autofree = true;
+        upload->phase = VGPU_UPLOAD_TRANSFER;
+        slot_send(v, slot, sizeof(Transfer), 0, sizeof(Hdr));
+    } else if (upload->phase == VGPU_UPLOAD_FLUSH_READY) {
+        Slot *slot = &v->slot[upload->flush_slot];
+        ((Flush *)slot->page)->h.fence = upload->flush_fence = next_wire_fence(v);
+        slot->autofree = true;
+        upload->phase = VGPU_UPLOAD_FLUSH;
+        slot_send(v, upload->flush_slot, sizeof(Flush), 0, sizeof(Hdr));
+    }
+    VgpuUploadPhase phase = upload->phase;
+    bool pending = vgpu_upload_in_flight(phase);
+    spin_unlock_irqrestore(&g_lock, flags);
+    if (pending) kick(v);
+    if (!current) return VGPU_FLUSH_INVALIDATED;
+    if (pending) return VGPU_FLUSH_PENDING;
+    if (phase == VGPU_UPLOAD_OK) return VGPU_FLUSH_VISIBLE;
+    if (phase == VGPU_UPLOAD_ERROR) return VGPU_FLUSH_RETIRED_ERROR;
+    return VGPU_FLUSH_UNVERIFIED;
+invalid:
+    spin_unlock_irqrestore(&g_lock, flags);
+    return VGPU_FLUSH_INVALIDATED;
 }
 
 /* A Windows display driver is being installed on the virtio-vga whose

@@ -102,6 +102,25 @@ typedef struct {
     int stride, lines, pages, front, only;
     VgpuRamIdentity ram;                 /* allocation zero for non-RAM outputs */
 } VgpuScreen;
+/* One bounded upload per device. Stage under DesktopLock with both
+ * writers already excluded. Poll outside DesktopLock to post and submit
+ * the flush after the transfer's positive fence. Keep writers excluded
+ * while pending. An unverified result requires device recovery. */
+typedef struct { UINT64 epoch, serial; VgpuRamIdentity ram; } VgpuFlushTicket;
+typedef enum {
+    VGPU_FLUSH_BUSY,
+    VGPU_FLUSH_STAGED,
+    VGPU_FLUSH_DENIED,
+} VgpuFlushBegin;
+typedef enum {
+    VGPU_FLUSH_PENDING,
+    VGPU_FLUSH_VISIBLE,
+    VGPU_FLUSH_RETIRED_ERROR,
+    VGPU_FLUSH_UNVERIFIED,
+    VGPU_FLUSH_INVALIDATED,
+} VgpuFlushResult;
+VgpuFlushBegin VgpuFlushTry(const VgpuScreen *s, int x, int y, int w, int h, VgpuFlushTicket *ticket);
+VgpuFlushResult VgpuFlushPoll(const VgpuFlushTicket *ticket);
 /* Capture under DesktopLock. Pins preserve the allocation across a binding
  * change. Consumers must still verify current output identity before use. */
 bool VgpuRamScreen(int device, int output, VgpuScreen *screen);

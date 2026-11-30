@@ -39,6 +39,7 @@
 #include "activation_txn.h"
 #include "visibility_txn.h"
 #include "modal_txn.h"
+#include "../../include/nova_wm_capture.h"
 #include "../ke/waitq.h"
 #include "logon.h"
 #include "consent.h"
@@ -95,6 +96,11 @@ static int  g_press_part;
 static WND *g_hover;                /* caption button under the pointer */
 static int  g_hover_part;
 static WND *g_grab;                 /* explicit capture (WmSetCapture) */
+#ifdef NOVA_WM_SCENE_TEST
+typedef struct { bool done; } CaptureCompletion;
+static CaptureCompletion *g_capture_waiter;
+static void complete_capture(const NovaWmCaptureDecision *decision);
+#endif
 static WND *g_rcapture;             /* client that received a right/middle press */
 static WND *g_hover_client;         /* hover window the pointer is over */
 static UINT32 g_session;             /* the sign-in on the screen (an account's RID; 0: not yet) */
@@ -414,7 +420,13 @@ void WmSetFrame(WND *w, GdiRect frame)
     mark_dirty();
 }
 
-void WmSetCapture(WND *w) { g_grab = w; }
+void WmSetCapture(WND *w)
+{
+#ifdef NOVA_WM_SCENE_TEST
+    if (g_capture_waiter) complete_capture(NULL);
+#endif
+    g_grab = w;
+}
 WND *WmGetCapture(void)   { return g_grab; }
 int  WmWheelDelta(void)   { return g_wheel; }
 void WmSetButtons(UINT32 b) { g_buttons = b; }
@@ -510,6 +522,8 @@ static VisibilityCompletion *g_visibility_waiter;
 static NovaWmVisibilityState g_visibility;
 static WaitQueue g_visibility_done = WAITQ_INIT;
 static NovaWmModalState g_modal;
+static NovaWmCaptureState g_capture_state;
+static WaitQueue g_capture_done = WAITQ_INIT;
 
 _Static_assert(NOVA_WM_FOCUS_MAX_SLOTS == WM_MAX_WINDOWS, "Focus snapshot slot count");
 
@@ -521,12 +535,108 @@ static void clear_authority(void)
     g_activation_waiter = NULL;
     g_visibility_waiter = NULL;
     g_modal.source = 0;
+    g_capture_waiter = NULL;
 }
 
 
 static bool ordinary_geometry(void)
 {
     return !LogonActive() && !ConsentActive() && !SetupIsLive() && !RecoverySafeMode();
+}
+
+static bool capture_state(const WND *w, bool acquire, NovaWmCaptureState *state)
+{
+    if (!w || !shown(w) || w->session != g_session || w->popup || w->owner || w->disabled ||
+        !UmGuiWmSurfaceEligible(w, g_session))
+        return false;
+    *state = (NovaWmCaptureState){
+        .source = (UINT32)w->id, .previous = g_grab ? (UINT32)g_grab->id : 0, .acquire = acquire,
+    };
+    return true;
+}
+
+static bool capture_current(void)
+{
+    NovaWmCaptureState state;
+    return g_capture_waiter && g_session == g_geometry.session && ordinary_geometry() &&
+           capture_state(by_id((int)g_capture_state.source), g_capture_state.acquire, &state) &&
+           !memcmp(&state, &g_capture_state, sizeof(state));
+}
+
+static void complete_capture(const NovaWmCaptureDecision *decision)
+{
+    CaptureCompletion *waiter = g_capture_waiter;
+    WND *source = by_id((int)g_capture_state.source);
+    bool current_session = g_session == g_geometry.session && ordinary_geometry();
+    UINT64 token = g_geometry.token;
+    clear_authority();
+    if (current_session && source) {
+        if (decision)
+            g_grab = decision->target ? by_id((int)decision->target) : NULL;
+        else if (g_capture_state.acquire)
+            g_grab = source;
+        else if (g_grab == source)
+            g_grab = NULL;
+        kprintf("[WM CAPTURE] %s transaction %llu source %u target %u\n",
+                decision ? "peer applied" : "native fallback", (unsigned long long)token,
+                (UINT32)source->id, g_grab ? (UINT32)g_grab->id : 0);
+    }
+    waiter->done = true;
+    waitq_wake(&g_capture_done);
+}
+
+bool WmTryClientCapture(WND *w, bool acquire)
+{
+    WmGeometryFence(NULL);
+    if (!ordinary_geometry()) return false;
+    UINT64 epoch = UmWmGeometryRoleEpoch(g_session);
+    if (!epoch || !capture_state(w, acquire, &g_capture_state) ||
+        !WmGeometryTxnBegin(&g_geometry, g_session, epoch, WmAnimationTicks(), WM_GEOMETRY_TIMEOUT_TICKS))
+        return false;
+
+    CaptureCompletion waiter = {0};
+    g_capture_waiter = &waiter;
+    UINT64 deadline = g_geometry.deadline;
+    UmWmGeometrySignal();
+    while (!waiter.done) {
+        UINT32 wake = waitq_gen(&g_capture_done);
+        UINT64 now = WmAnimationTicks();
+        if (now >= deadline) {
+            complete_capture(NULL);
+            break;
+        }
+        DesktopUnlock();
+        waitq_wait(&g_capture_done, wake, deadline - now);
+        DesktopLock();
+    }
+    return true;
+}
+
+bool WmCaptureGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmCaptureState *state)
+{
+    if (token != g_geometry.token || !WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()) ||
+        !capture_current())
+        return false;
+    *state = g_capture_state;
+    return true;
+}
+
+UINT64 WmCaptureNotice(UINT32 session, UINT64 epoch)
+{
+    NovaWmCaptureState state;
+    return !g_geometry.notified && WmCaptureGetIntent(session, epoch, g_geometry.token, &state)
+         ? g_geometry.token : 0;
+}
+
+bool WmCaptureApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const NovaWmCaptureDecision *decision)
+{
+    NovaWmCaptureState state;
+    NovaWmCaptureDecision expected;
+    if (!WmCaptureGetIntent(session, epoch, token, &state) || !WmCaptureDecide(&state, &expected) ||
+        decision->source != expected.source || decision->target != expected.target)
+        return false;
+    complete_capture(decision);
+    return true;
 }
 
 static WND *modal_source(UINT32 id)
@@ -918,7 +1028,8 @@ static void focus_fence(void)
 
 void WmFocusFence(void)
 {
-    if (g_visibility_waiter) complete_visibility(NULL);
+    if (g_capture_waiter) complete_capture(NULL);
+    else if (g_visibility_waiter) complete_visibility(NULL);
     else if (g_activation_waiter) complete_activation(NULL);
     else if (g_focus_pending) focus_fence();
     else if (g_modal.source) modal_fence();
@@ -1036,7 +1147,7 @@ static NovaWmGeometryRect geometry_rect(GdiRect r)
 
 static bool geometry_state(const WND *w, UINT32 kind, int x, int y, NovaWmGeometryState *s)
 {
-    if (!w || w->away || w->popup || w->disabled || w->no_activate || !w->active ||
+    if (g_capture_waiter || !w || w->away || w->popup || w->disabled || w->no_activate || !w->active ||
         !tileable(w) || !(w->style & WS_TITLEBAR) || !UmGuiWmSurfaceEligible(w, g_session))
         return false;
     *s = (NovaWmGeometryState){
@@ -1095,6 +1206,10 @@ static void commit_geometry(WND *w, const NovaWmGeometryDecision *d, NovaWmGeome
 
 void WmGeometryFence(const WND *only)
 {
+    if (g_capture_waiter) {
+        complete_capture(NULL);
+        return;
+    }
     if (g_visibility_waiter) {
         complete_visibility(NULL);
         return;
@@ -1141,6 +1256,12 @@ void WmGeometryFence(const WND *only)
 void WmGeometryMaintain(void)
 {
     if (!g_geometry.token) return;
+    UINT64 epoch = UmWmGeometryRoleEpoch(g_session);
+    if (g_capture_waiter) {
+        if (!capture_current() || !WmGeometryTxnLive(&g_geometry, g_session, epoch, WmAnimationTicks()))
+            complete_capture(NULL);
+        return;
+    }
     if (g_visibility_waiter && !visibility_current()) {
         complete_visibility(NULL);
         return;
@@ -1155,7 +1276,6 @@ void WmGeometryMaintain(void)
     }
     if (g_modal.source) {
         NovaWmModalState state;
-        UINT64 epoch = UmWmGeometryRoleEpoch(g_session);
         if (!WmGeometryTxnLive(&g_geometry, g_session, epoch, WmAnimationTicks()) || !modal_current(&state))
             modal_fence();
         return;
@@ -1166,7 +1286,6 @@ void WmGeometryMaintain(void)
         else clear_authority();
         return;
     }
-    UINT64 epoch = UmWmGeometryRoleEpoch(g_session);
     if (!WmGeometryTxnLive(&g_geometry, g_session, epoch, WmAnimationTicks()))
         WmGeometryFence(NULL);
 }
@@ -1355,7 +1474,8 @@ void WmSetSession(UINT32 rid)
     UINT32 old = g_session;
     if (old == rid) return;
 #ifdef NOVA_WM_SCENE_TEST
-    if (g_visibility_waiter) complete_visibility(NULL);
+    if (g_capture_waiter) complete_capture(NULL);
+    else if (g_visibility_waiter) complete_visibility(NULL);
     else if (g_activation_waiter) complete_activation(NULL);
     else if (g_position_call) complete_position(NULL);
     else clear_authority();

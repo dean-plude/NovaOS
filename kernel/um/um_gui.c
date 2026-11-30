@@ -2788,6 +2788,8 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     if (a2 == CTL_SET_RECT && !NT_SUCCESS(CopyFromUser(in, (const void *)(uintptr_t)a4, sizeof(in)))) return 0;
 #ifdef NOVA_WM_SCENE_TEST
     /* WoW64 uses the same lock-free syscall and captured INT32 rectangle. */
+    bool can_wait_capture = a2 == CTL_CAPTURE && a3 <= 1 && !p->wm_role &&
+                            !bkl_held() && DesktopLockOwner() != sched_current();
     bool can_wait_position = a2 == CTL_SET_RECT && a3 == 3 && !p->wm_role &&
                              !bkl_held() && DesktopLockOwner() != sched_current();
     bool can_wait_activation = a2 == CTL_ACTIVATE && a3 == NOVA_GUI_ACTIVATE_EXPLICIT &&
@@ -2833,6 +2835,12 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
             break;
         }
         case CTL_CAPTURE:
+#ifdef NOVA_WM_SCENE_TEST
+            if (can_wait_capture && !g->host && WmTryClientCapture(w, a3 != 0)) {
+                rv = 1;
+                break;
+            }
+#endif
             WmGeometryFence(w);
             if (a3) WmSetCapture(w);
             else if (WmGetCapture() == w) WmSetCapture(NULL);

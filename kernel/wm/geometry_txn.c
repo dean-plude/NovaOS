@@ -19,15 +19,24 @@ static bool valid_rect(NovaWmGeometryRect r)
            r.w > 0 && valid_coord(r.w) && r.h > 0 && valid_coord(r.h);
 }
 
+static bool keyboard_snap(uint32_t kind)
+{
+    return kind >= NOVA_WM_GEOMETRY_SNAP_LEFT && kind <= NOVA_WM_GEOMETRY_SNAP_DOWN;
+}
+
 static bool valid_state(const NovaWmGeometryState *s)
 {
     const NovaWmGeometryRect empty = {0};
     if (!s->window || !valid_rect(s->frame) || !valid_rect(s->restore) || !valid_rect(s->work))
         return false;
-    if (s->kind == NOVA_WM_GEOMETRY_CAPTION)
+    bool keyboard = keyboard_snap(s->kind);
+    if (s->kind == NOVA_WM_GEOMETRY_CAPTION || keyboard)
         return (s->flags == 0 || s->flags == NOVA_WM_GEOMETRY_MAXIMIZED ||
                 s->flags == NOVA_WM_GEOMETRY_SNAPPED) &&
-               !s->edges && same_rect(s->start, empty) && !s->x && !s->y && !s->anchor_x && !s->anchor_y;
+               (s->kind != NOVA_WM_GEOMETRY_SNAP_DOWN || s->flags) &&
+               (!keyboard || s->work.w >= 2) &&
+               (keyboard ? valid_rect(s->start) : same_rect(s->start, empty)) &&
+               !s->edges && !s->x && !s->y && !s->anchor_x && !s->anchor_y;
     if (s->flags || !valid_coord(s->x) || !valid_coord(s->y) ||
         !valid_coord(s->anchor_x) || !valid_coord(s->anchor_y))
         return false;
@@ -58,6 +67,21 @@ bool WmGeometryDecide(const NovaWmGeometryState *s, NovaWmGeometryDecision *d)
     } else if (s->kind == NOVA_WM_GEOMETRY_RESIZE_SAMPLE) {
         frame = WmGeometryResize(gdi_rect(s->start), work, s->edges, s->x - s->anchor_x, s->y - s->anchor_y);
         action = NOVA_WM_GEOMETRY_RESIZE;
+    } else if (keyboard_snap(s->kind)) {
+        if (s->kind == NOVA_WM_GEOMETRY_SNAP_LEFT)
+            snap = (s->flags & NOVA_WM_GEOMETRY_SNAPPED) && s->frame.x > work.x ? WM_SNAP_RESTORE : WM_SNAP_LEFT;
+        else if (s->kind == NOVA_WM_GEOMETRY_SNAP_RIGHT)
+            snap = (s->flags & NOVA_WM_GEOMETRY_SNAPPED) && s->frame.x == work.x ? WM_SNAP_RESTORE : WM_SNAP_RIGHT;
+        else
+            snap = s->kind == NOVA_WM_GEOMETRY_SNAP_UP ? WM_SNAP_MAX : WM_SNAP_RESTORE;
+        if (snap == WM_SNAP_RESTORE) {
+            frame = WmGeometryClampTitle(gdi_rect(s->restore), gdi_rect(s->start));
+            action = NOVA_WM_GEOMETRY_RESTORE;
+        } else if (snap != WM_SNAP_MAX) {
+            frame = WmGeometrySnapTarget(work, snap);
+            action = NOVA_WM_GEOMETRY_TILE;
+        }
+        if (action != NOVA_WM_GEOMETRY_TILE) snap = 0;
     } else if (s->flags & NOVA_WM_GEOMETRY_MAXIMIZED) {
         frame = WmGeometryClampTitle(gdi_rect(s->restore), work);
         action = NOVA_WM_GEOMETRY_RESTORE;
@@ -96,7 +120,8 @@ bool WmGeometryTxnOffer(WmGeometryTxn *txn, const NovaWmGeometryState *s,
                         uint32_t session, uint64_t epoch, uint64_t now)
 {
     if (!valid_state(s)) return false;
-    uint64_t timeout = s->kind == NOVA_WM_GEOMETRY_CAPTION ? WM_GEOMETRY_TIMEOUT_TICKS : WM_GEOMETRY_MOTION_TICKS;
+    uint64_t timeout = s->kind == NOVA_WM_GEOMETRY_CAPTION || keyboard_snap(s->kind)
+                     ? WM_GEOMETRY_TIMEOUT_TICKS : WM_GEOMETRY_MOTION_TICKS;
     if (!WmGeometryTxnBegin(txn, session, epoch, now, timeout)) return false;
     txn->state = *s;
     return true;

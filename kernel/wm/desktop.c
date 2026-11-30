@@ -2640,13 +2640,7 @@ static void desktop_key(const KeyEvent *k)
         g_win_used = true;
         WND *a = WmActiveWindow();
         if (k->extended) {
-            if (a && k->scancode == KEY_LEFT)  WmSnap(a, a->snapped && a->frame.x > WmWorkAreaFor(a->frame).x ? WM_SNAP_RESTORE : WM_SNAP_LEFT);
-            if (a && k->scancode == KEY_RIGHT) WmSnap(a, a->snapped && a->frame.x == WmWorkAreaFor(a->frame).x ? WM_SNAP_RESTORE : WM_SNAP_RIGHT);
-            if (a && k->scancode == KEY_UP)    WmSnap(a, WM_SNAP_MAX);
-            if (a && k->scancode == KEY_DOWN) {
-                if (a->maximized || a->snapped) WmSnap(a, WM_SNAP_RESTORE);
-                else if (a->style & WS_MINMAXBTN) WmMinimize(a);
-            }
+            WmSnapKey(a, k->scancode);
         } else if ((k->ch | 0x20) == 'e') {
             start_open(false);
             AppLaunch(APP_EXPLORER);

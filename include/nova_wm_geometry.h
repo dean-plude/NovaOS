@@ -15,6 +15,10 @@ enum {
     NOVA_WM_GEOMETRY_CAPTION,
     NOVA_WM_GEOMETRY_DRAG_SAMPLE,
     NOVA_WM_GEOMETRY_RESIZE_SAMPLE,
+    NOVA_WM_GEOMETRY_SNAP_LEFT,
+    NOVA_WM_GEOMETRY_SNAP_RIGHT,
+    NOVA_WM_GEOMETRY_SNAP_UP,
+    NOVA_WM_GEOMETRY_SNAP_DOWN,
 };
 
 enum {
@@ -22,6 +26,7 @@ enum {
     NOVA_WM_GEOMETRY_RESTORE = 2,
     NOVA_WM_GEOMETRY_MOVE = 3,
     NOVA_WM_GEOMETRY_RESIZE = 4,
+    NOVA_WM_GEOMETRY_TILE = 5,
 };
 
 typedef struct {
@@ -32,14 +37,14 @@ typedef struct {
     uint32_t window, flags;
     NovaWmGeometryRect frame, restore, work;
     uint32_t kind, edges;
-    NovaWmGeometryRect start;          /* resize's original frame */
+    NovaWmGeometryRect start;          /* original resize frame or restored title's work area */
     int32_t x, y, anchor_x, anchor_y;   /* input coordinate and drag offset / resize origin */
 } NovaWmGeometryState;
 
 typedef struct {
     uint32_t window, action;
     NovaWmGeometryRect frame;
-    uint32_t snap, reserved;           /* WM_SNAP_* preview for MOVE */
+    uint32_t snap, reserved;           /* WM_SNAP_* preview for MOVE or destination for TILE */
 } NovaWmGeometryDecision;
 
 typedef struct {

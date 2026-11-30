@@ -96,6 +96,39 @@ static void equal(GdiRect a, GdiRect b)
     assert(a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h);
 }
 
+static void verify_keyboard_snap(NovaWmGeometryState state)
+{
+    /* A tile uses the current monitor; restore clamps on the former monitor. */
+    state.start = (NovaWmGeometryRect){ -1920, 0, 840, 970 };
+    state.kind = NOVA_WM_GEOMETRY_SNAP_LEFT;
+    NovaWmGeometryDecision decision;
+    assert(WmGeometryDecide(&state, &decision) && decision.action == NOVA_WM_GEOMETRY_TILE);
+    assert(decision.snap == WM_SNAP_LEFT);
+    equal(unpack(decision.frame), RECT(-1080, -70, 540, 730));
+    assert(WmGeometryVerifyDecision(&state, &decision));
+
+    state.kind = NOVA_WM_GEOMETRY_SNAP_RIGHT;
+    assert(WmGeometryDecide(&state, &decision) && decision.action == NOVA_WM_GEOMETRY_TILE);
+    assert(decision.snap == WM_SNAP_RIGHT);
+    equal(unpack(decision.frame), RECT(-540, -70, 541, 730));
+
+    state.flags = NOVA_WM_GEOMETRY_SNAPPED;
+    state.frame = decision.frame;
+    state.kind = NOVA_WM_GEOMETRY_SNAP_LEFT;
+    assert(WmGeometryDecide(&state, &decision) && decision.action == NOVA_WM_GEOMETRY_RESTORE);
+    equal(unpack(decision.frame), RECT(-1560, 0, 500, 340));
+    decision.snap = WM_SNAP_LEFT;
+    assert(!WmGeometryVerifyDecision(&state, &decision));
+
+    state.kind = NOVA_WM_GEOMETRY_SNAP_UP;
+    assert(WmGeometryDecide(&state, &decision) && decision.action == NOVA_WM_GEOMETRY_MAXIMIZE);
+    equal(unpack(decision.frame), unpack(state.work));
+    state.kind = NOVA_WM_GEOMETRY_SNAP_DOWN;
+    assert(WmGeometryDecide(&state, &decision) && decision.action == NOVA_WM_GEOMETRY_RESTORE);
+    state.flags = 0;
+    assert(!WmGeometryDecide(&state, &decision)); /* untiled Win+Down is minimize */
+}
+
 static void verify_motion_sequence(NovaWmGeometryState state, UINT32 kind, bool peer_first)
 {
     const UINT32 session = 7;
@@ -188,6 +221,7 @@ int main(void)
     };
     verify_decisions(state);
     verify_lifecycle(&state);
+    verify_keyboard_snap(state);
     for (int peer = 0; peer <= 1; peer++) {
         verify_motion_sequence(state, NOVA_WM_GEOMETRY_DRAG_SAMPLE, peer);
         verify_motion_sequence(state, NOVA_WM_GEOMETRY_RESIZE_SAMPLE, peer);

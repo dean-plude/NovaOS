@@ -1058,6 +1058,9 @@ static bool geometry_state(const WND *w, UINT32 kind, int x, int y, NovaWmGeomet
         s->edges = g_resize_edges;
         s->anchor_x = g_resize_x;
         s->anchor_y = g_resize_y;
+    } else if (kind >= NOVA_WM_GEOMETRY_SNAP_LEFT && kind <= NOVA_WM_GEOMETRY_SNAP_DOWN) {
+        GdiRect r = w->restore;
+        s->start = geometry_rect(WmWorkAreaFor(RECT(r.x, r.y, r.w, WM_TITLEBAR_H)));
     } else if (w->maximized) {
         basis = RECT(w->restore.x, w->restore.y, w->restore.w, WM_TITLEBAR_H);
     }
@@ -1083,7 +1086,7 @@ static void commit_geometry(WND *w, const NovaWmGeometryDecision *d, NovaWmGeome
     } else if (d->action != NOVA_WM_GEOMETRY_RESIZE) {
         if (!w->maximized && !w->snapped) w->restore = w->frame;
         w->maximized = d->action == NOVA_WM_GEOMETRY_MAXIMIZE;
-        w->snapped = false;
+        w->snapped = d->action == NOVA_WM_GEOMETRY_TILE;
     }
     w->frame = RECT(d->frame.x, d->frame.y, d->frame.w, d->frame.h);
     mark_dirty();
@@ -1214,14 +1217,49 @@ bool WmGeometryApplyDecision(UINT32 session, UINT64 epoch, UINT64 token,
     NovaWmGeometryState state = g_geometry.state;
     clear_authority();
     commit_geometry(w, d, state.work);
-    if (state.kind == NOVA_WM_GEOMETRY_CAPTION || !g_motion_peer_logged) {
-        if (state.kind != NOVA_WM_GEOMETRY_CAPTION) g_motion_peer_logged = true;
+    bool discrete = state.kind == NOVA_WM_GEOMETRY_CAPTION ||
+                    (state.kind >= NOVA_WM_GEOMETRY_SNAP_LEFT && state.kind <= NOVA_WM_GEOMETRY_SNAP_DOWN);
+    if (discrete || !g_motion_peer_logged) {
+        if (!discrete) g_motion_peer_logged = true;
         kprintf("[WM GEOMETRY] peer applied transaction %llu window %u action %u\n",
                 (unsigned long long)token, d->window, d->action);
     }
     return true;
 }
 #endif
+
+void WmSnapKey(WND *w, unsigned scan)
+{
+    if (!w) return;
+#ifdef NOVA_WM_SCENE_TEST
+    WmGeometryFence(NULL);
+    UINT32 kind;
+    switch (scan) {
+        case KEY_LEFT: kind = NOVA_WM_GEOMETRY_SNAP_LEFT; break;
+        case KEY_RIGHT: kind = NOVA_WM_GEOMETRY_SNAP_RIGHT; break;
+        case KEY_UP: kind = NOVA_WM_GEOMETRY_SNAP_UP; break;
+        case KEY_DOWN: kind = NOVA_WM_GEOMETRY_SNAP_DOWN; break;
+        default: return;
+    }
+    if ((scan != KEY_DOWN || w->maximized || w->snapped) && offer_geometry(w, kind, 0, 0))
+        return;
+#endif
+    switch (scan) {
+        case KEY_LEFT:
+            WmSnap(w, w->snapped && w->frame.x > WmWorkAreaFor(w->frame).x ? WM_SNAP_RESTORE : WM_SNAP_LEFT);
+            break;
+        case KEY_RIGHT:
+            WmSnap(w, w->snapped && w->frame.x == WmWorkAreaFor(w->frame).x ? WM_SNAP_RESTORE : WM_SNAP_RIGHT);
+            break;
+        case KEY_UP:
+            WmSnap(w, WM_SNAP_MAX);
+            break;
+        case KEY_DOWN:
+            if (w->maximized || w->snapped) WmSnap(w, WM_SNAP_RESTORE);
+            else if (w->style & WS_MINMAXBTN) WmMinimize(w);
+            break;
+    }
+}
 
 static void caption_maximize(WND *w)
 {

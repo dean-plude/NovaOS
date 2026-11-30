@@ -4,6 +4,7 @@
  */
 #include "u32.h"
 #include "../../include/nova_gui_activation.h"
+#include "../../include/nova_gui_visibility.h"
 
 /* -----------------------------------------------------------------------
  * The lock (recursive; never held while a window procedure runs)
@@ -771,6 +772,8 @@ void top_sync_from_kernel(Wnd *w, int sized)
     embeds_follow();                                        /* (other processes' windows embedded in ours) */
 }
 
+static BOOL show_with_embeds(HWND h, int cmd, int delegate);
+
 /* The heart of SetWindowPos */
 void wnd_set_pos(Wnd *w, HWND after, int x, int y, int cx, int cy, UINT flags)
 {
@@ -823,8 +826,8 @@ void wnd_set_pos(Wnd *w, HWND after, int x, int y, int cx, int cy, UINT flags)
             memset(w->klog, 0xFF, sizeof(w->klog));         /* (send the rectangle again) */
         }
         if (moved || sized || (flags & SWP_FRAMECHANGED)) update_kernel_rect(w);
-        if (flags & SWP_SHOWWINDOW) ShowWindow(w->h, (flags & SWP_NOACTIVATE) ? SW_SHOWNA : SW_SHOW);
-        if (flags & SWP_HIDEWINDOW) ShowWindow(w->h, SW_HIDE);
+        if (flags & SWP_SHOWWINDOW) show_with_embeds(w->h, (flags & SWP_NOACTIVATE) ? SW_SHOWNA : SW_SHOW, 0);
+        if (flags & SWP_HIDEWINDOW) show_with_embeds(w->h, SW_HIDE, 0);
         if (!(flags & SWP_NOZORDER) && !(flags & SWP_NOACTIVATE) && w->kid && (w->style & WS_VISIBLE))
             NtNovaGuiCtl(w->kid, CTL_ACTIVATE, 0, NULL);
         if (flags & SWP_FRAMECHANGED) invalidate_nc(w);
@@ -1235,20 +1238,23 @@ void destroy_children(Wnd *w)
 static void app_activated(int on);
 static void send_activate(Wnd *w, WPARAM wa, HWND prev);
 
-static BOOL show_window(HWND h, int cmd);
+static BOOL show_window(HWND h, int cmd, int delegate);
 
-USERAPI BOOL ShowWindow(HWND h, int cmd)
+static BOOL show_with_embeds(HWND h, int cmd, int delegate)
 {
     if (!W_quiet(h) && hwnd_foreign(h)) return x_show(h, cmd);   /* another process's window: it shows it */
-    BOOL r = show_window(h, cmd);
+    BOOL r = show_window(h, cmd, delegate);
     embeds_follow();
     return r;
 }
 
-static BOOL show_window(HWND h, int cmd)
+USERAPI BOOL ShowWindow(HWND h, int cmd) { return show_with_embeds(h, cmd, 1); }
+
+static BOOL show_window(HWND h, int cmd, int delegate)
 {
     Wnd *w = W(h);
     if (!w) return FALSE;
+    void *hint = delegate && !(w->exstyle & WS_EX_TOPMOST) ? (void *)(ULONG_PTR)NOVA_GUI_SHOW_EXPLICIT : NULL;
     BOOL was = (w->style & WS_VISIBLE) != 0;
     int show = cmd != SW_HIDE;
     if (cmd == SW_SHOWDEFAULT) cmd = SW_SHOWNORMAL;
@@ -1283,7 +1289,7 @@ static BOOL show_window(HWND h, int cmd)
             }
             if (!was || op != 1) {
                 present(w);
-                NtNovaGuiCtl(w->kid, CTL_SHOW, (ULONG_PTR)op, NULL);
+                NtNovaGuiCtl(w->kid, CTL_SHOW, (ULONG_PTR)op, op == 2 && was ? hint : NULL);
                 w->shown_kernel = 1;
                 if (op == 2 || op == 3 || op == 4) top_sync_from_kernel(w, 1);
                 if (op == 1 || op == 3 || op == 4) {
@@ -1309,7 +1315,7 @@ static BOOL show_window(HWND h, int cmd)
             if (!was) invalidate(w, NULL, TRUE, 1), invalidate_nc(w);
         } else if (was) {
             w->style &= ~WS_VISIBLE;
-            if (w->kid) NtNovaGuiCtl(w->kid, CTL_SHOW, 0, NULL);
+            if (w->kid) NtNovaGuiCtl(w->kid, CTL_SHOW, 0, hint);
             w->shown_kernel = 0;
             Wnd *f = W_quiet(g_focus);
             if (f && (f == w || is_child_of(w, f))) g_focus = 0;
@@ -1336,7 +1342,7 @@ static BOOL show_window(HWND h, int cmd)
     return was;
 }
 
-USERAPI BOOL ShowWindowAsync(HWND h, int cmd) { return ShowWindow(h, cmd); }
+USERAPI BOOL ShowWindowAsync(HWND h, int cmd) { return show_with_embeds(h, cmd, 0); }
 USERAPI BOOL ShowOwnedPopups(HWND h, BOOL show) { (void)h; (void)show; return TRUE; }
 
 USERAPI BOOL IsWindowVisible(HWND h)

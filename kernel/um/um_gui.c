@@ -18,6 +18,7 @@
 #include "um_internal.h"
 #include "../../include/nova_wm_surface.h"
 #include "../../include/nova_gui_activation.h"
+#include "../../include/nova_gui_visibility.h"
 #include "../ke/probe.h"
 #include "../ke/printf.h"
 #include "../mm/vmm.h"
@@ -2774,6 +2775,8 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
                              !bkl_held() && DesktopLockOwner() != sched_current();
     bool can_wait_activation = a2 == CTL_ACTIVATE && a3 == NOVA_GUI_ACTIVATE_EXPLICIT &&
                                !p->wow && !p->wm_role && !bkl_held() && DesktopLockOwner() != sched_current();
+    bool can_wait_visibility = a2 == CTL_SHOW && (a3 == 0 || a3 == 2) && a4 == NOVA_GUI_SHOW_EXPLICIT &&
+                               !p->wow && !p->wm_role && !bkl_held() && DesktopLockOwner() != sched_current();
 #endif
     DesktopLock();
     GuiWin *g = win_lookup(p, a1);
@@ -2881,6 +2884,13 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
                 rv = 1;
                 break;
             }
+#ifdef NOVA_WM_SCENE_TEST
+            if (can_wait_visibility &&
+                WmTryClientVisibility(w, a3 == 0 ? NOVA_WM_VISIBILITY_HIDE : NOVA_WM_VISIBILITY_MINIMIZE)) {
+                rv = 1;
+                break;
+            }
+#endif
             switch (a3) {
             case 0: WmShowWindow(w, false); if (WmGetCapture() == w) WmSetCapture(NULL); break;
             case 1: WmShowWindow(w, true); if (!w->no_activate) WmSetActive(w); break;

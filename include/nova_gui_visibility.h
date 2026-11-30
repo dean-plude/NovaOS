@@ -1,0 +1,4 @@
+/* Optional scalar in CTL_SHOW's unused fourth argument. */
+#pragma once
+
+#define NOVA_GUI_SHOW_EXPLICIT 1u

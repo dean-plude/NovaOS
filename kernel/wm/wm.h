@@ -24,6 +24,7 @@
 #include "../../include/nova_wm_focus.h"
 #include "../../include/nova_wm_position.h"
 #include "../../include/nova_wm_activation.h"
+#include "../../include/nova_wm_visibility.h"
 #endif
 
 #define WM_MAX_WINDOWS   64
@@ -192,6 +193,11 @@ bool WmTryClientActivation(WND *window);
 UINT64 WmActivationNotice(UINT32 session, UINT64 epoch);
 bool WmActivationGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmActivationState *state);
 bool WmActivationApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const NovaWmActivationDecision *decision);
+/* Explicit Win32 visibility enters and returns with DesktopLock held. */
+bool WmTryClientVisibility(WND *window, UINT32 action);
+UINT64 WmVisibilityNotice(UINT32 session, UINT64 epoch);
+bool WmVisibilityGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmVisibilityState *state);
+bool WmVisibilityApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const NovaWmVisibilityDecision *decision);
 #else
 static inline void WmGeometryFence(const WND *window) { (void)window; }
 static inline void WmGeometryMaintain(void) {}

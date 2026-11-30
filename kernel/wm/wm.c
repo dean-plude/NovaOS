@@ -34,6 +34,7 @@
 #include "focus_txn.h"
 #include "position_txn.h"
 #include "activation_txn.h"
+#include "visibility_txn.h"
 #include "../ke/waitq.h"
 #include "logon.h"
 #include "consent.h"
@@ -500,6 +501,10 @@ typedef struct { bool done; } ActivationCompletion;
 static ActivationCompletion *g_activation_waiter;
 static NovaWmActivationState g_activation;
 static WaitQueue g_activation_done = WAITQ_INIT;
+typedef struct { bool done; } VisibilityCompletion;
+static VisibilityCompletion *g_visibility_waiter;
+static NovaWmVisibilityState g_visibility;
+static WaitQueue g_visibility_done = WAITQ_INIT;
 
 _Static_assert(NOVA_WM_FOCUS_MAX_SLOTS == WM_MAX_WINDOWS, "Focus snapshot slot count");
 
@@ -509,6 +514,7 @@ static void clear_authority(void)
     g_focus_pending = false;
     g_position_call = NULL;
     g_activation_waiter = NULL;
+    g_visibility_waiter = NULL;
 }
 
 
@@ -662,6 +668,106 @@ static bool focus_state(const WND *source, NovaWmFocusState *s)
     return true;
 }
 
+static bool visibility_state(const WND *w, UINT32 action, NovaWmVisibilityState *s)
+{
+    if (WmMouseCaptured()) return false;
+    *s = (NovaWmVisibilityState){ .action = action };
+    return focus_state(w, &s->focus);
+}
+
+static bool visibility_current(void)
+{
+    NovaWmVisibilityState state;
+    return g_visibility_waiter && g_geometry.token && ordinary_geometry() &&
+           g_session == g_geometry.session &&
+           visibility_state(by_id((int)g_visibility.focus.source), g_visibility.action, &state) &&
+           !memcmp(&state, &g_visibility, sizeof(state));
+}
+
+static void complete_visibility(const NovaWmVisibilityDecision *d)
+{
+    VisibilityCompletion *waiter = g_visibility_waiter;
+    UINT64 token = g_geometry.token;
+    WND *w = by_id((int)g_visibility.focus.source);
+    UINT32 action = g_visibility.action;
+    bool same_session = g_session == g_geometry.session;
+    clear_authority();
+    if (w && same_session) {
+        if (d) {
+            WND *next = d->target ? by_id((int)d->target) : NULL;
+            if (action == NOVA_WM_VISIBILITY_HIDE) {
+                w->visible = false;
+                if (next) WmSetActive(next);
+                mark_dirty();
+            } else {
+                minimize_with_focus(w, next);
+            }
+        } else if (action == NOVA_WM_VISIBILITY_HIDE) {
+            WmShowWindow(w, false);
+        } else {
+            WmMinimize(w);
+        }
+        if (action == NOVA_WM_VISIBILITY_HIDE && WmGetCapture() == w)
+            WmSetCapture(NULL);
+        kprintf("[WM VISIBILITY] %s transaction %llu window %u action %u\n",
+                d ? "peer applied" : "native fallback", (unsigned long long)token, (UINT32)w->id, action);
+    }
+    waiter->done = true;
+    waitq_wake(&g_visibility_done);
+}
+
+bool WmTryClientVisibility(WND *w, UINT32 action)
+{
+    WmGeometryFence(NULL);
+    if (!ordinary_geometry() || (action != NOVA_WM_VISIBILITY_HIDE && action != NOVA_WM_VISIBILITY_MINIMIZE))
+        return false;
+    UINT64 epoch = UmWmGeometryRoleEpoch(g_session);
+    if (!epoch || !visibility_state(w, action, &g_visibility) ||
+        !WmGeometryTxnBegin(&g_geometry, g_session, epoch, WmAnimationTicks(), WM_VISIBILITY_TIMEOUT_TICKS))
+        return false;
+
+    VisibilityCompletion waiter = {0};
+    g_visibility_waiter = &waiter;
+    UINT64 deadline = g_geometry.deadline;
+    UmWmGeometrySignal();
+    while (!waiter.done) {
+        UINT32 wake = waitq_gen(&g_visibility_done);
+        UINT64 now = WmAnimationTicks();
+        if (now >= deadline) {
+            complete_visibility(NULL);
+            break;
+        }
+        DesktopUnlock();
+        waitq_wait(&g_visibility_done, wake, deadline - now);
+        DesktopLock();
+    }
+    return true;
+}
+
+UINT64 WmVisibilityNotice(UINT32 session, UINT64 epoch)
+{
+    return !g_geometry.notified && WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()) &&
+           visibility_current() ? g_geometry.token : 0;
+}
+
+bool WmVisibilityGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmVisibilityState *s)
+{
+    if (g_geometry.token != token || !WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()) ||
+        !visibility_current())
+        return false;
+    *s = g_visibility;
+    return true;
+}
+
+bool WmVisibilityApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const NovaWmVisibilityDecision *d)
+{
+    if (g_geometry.token != token || !WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()) ||
+        !visibility_current() || !WmVisibilityVerifyDecision(&g_visibility, d))
+        return false;
+    complete_visibility(d);
+    return true;
+}
+
 static WND *pending_focus_source(void)
 {
     if (!g_focus_pending || !g_geometry.token || !ordinary_geometry() || g_session != g_geometry.session)
@@ -701,7 +807,8 @@ static void focus_fence(void)
 
 void WmFocusFence(void)
 {
-    if (g_activation_waiter) complete_activation(NULL);
+    if (g_visibility_waiter) complete_visibility(NULL);
+    else if (g_activation_waiter) complete_activation(NULL);
     else if (g_focus_pending) focus_fence();
 }
 
@@ -873,6 +980,10 @@ static void commit_geometry(WND *w, const NovaWmGeometryDecision *d, NovaWmGeome
 
 void WmGeometryFence(const WND *only)
 {
+    if (g_visibility_waiter) {
+        complete_visibility(NULL);
+        return;
+    }
     if (g_activation_waiter) {
         complete_activation(NULL);
         return;
@@ -911,6 +1022,10 @@ void WmGeometryFence(const WND *only)
 void WmGeometryMaintain(void)
 {
     if (!g_geometry.token) return;
+    if (g_visibility_waiter && !visibility_current()) {
+        complete_visibility(NULL);
+        return;
+    }
     if (g_activation_waiter && !activation_current()) {
         complete_activation(NULL);
         return;
@@ -919,7 +1034,8 @@ void WmGeometryMaintain(void)
         complete_position(NULL);
         return;
     }
-    if (!g_activation_waiter && !g_position_call && (g_focus_pending ? !focus_current() : !geometry_current())) {
+    if (!g_visibility_waiter && !g_activation_waiter && !g_position_call &&
+        (g_focus_pending ? !focus_current() : !geometry_current())) {
         if (g_focus_pending) focus_fence();
         else clear_authority();
         return;
@@ -944,7 +1060,7 @@ static bool offer_geometry(WND *w, UINT32 kind, int x, int y)
 
 bool WmGeometryGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmGeometryState *s)
 {
-    if (g_focus_pending || g_position_call || g_activation_waiter || g_geometry.token != token || !WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()) ||
+    if (g_focus_pending || g_position_call || g_activation_waiter || g_visibility_waiter || g_geometry.token != token || !WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()) ||
         !geometry_current())
         return false;
     *s = g_geometry.state;
@@ -966,7 +1082,7 @@ void WmGeometryMarkNotice(UINT64 token)
 bool WmGeometryApplyDecision(UINT32 session, UINT64 epoch, UINT64 token,
                              const NovaWmGeometryDecision *d)
 {
-    if (g_focus_pending || g_position_call || g_activation_waiter || g_geometry.token != token || !WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()))
+    if (g_focus_pending || g_position_call || g_activation_waiter || g_visibility_waiter || g_geometry.token != token || !WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()))
         return false;
     WND *w = geometry_current();
     if (!w || !WmGeometryVerifyDecision(&g_geometry.state, d)) return false;
@@ -1076,7 +1192,8 @@ void WmSetSession(UINT32 rid)
     UINT32 old = g_session;
     if (old == rid) return;
 #ifdef NOVA_WM_SCENE_TEST
-    if (g_activation_waiter) complete_activation(NULL);
+    if (g_visibility_waiter) complete_visibility(NULL);
+    else if (g_activation_waiter) complete_activation(NULL);
     else if (g_position_call) complete_position(NULL);
     else clear_authority();
 #endif

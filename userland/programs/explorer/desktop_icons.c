@@ -475,22 +475,15 @@ static void icon_path(unsigned index, WCHAR path[MAX_PATH])
     else file_path(path, files[index - STOCK_ICONS].name);
 }
 
-static void open_path(LPCWSTR path)
+static void open_path(HWND desktop, LPCWSTR path)
 {
-    DWORD attributes = GetFileAttributesW(path);
-    if (attributes == INVALID_FILE_ATTRIBUTES) return;
-    if (attributes & FILE_ATTRIBUTE_DIRECTORY) start_program(file_explorer, path);
-    else if (ends_with(path, L".lnk")) {
-        SHELLEXECUTEINFOW request = {.cbSize = sizeof(request), .lpVerb = L"open",
-                                   .lpFile = path, .nShow = SW_SHOWNORMAL};
+    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) return;
+    SHELLEXECUTEINFOW request = {.cbSize = sizeof(request), .hwnd = desktop, .lpVerb = L"open",
+                                 .lpFile = path, .lpDirectory = L"C:\\", .nShow = SW_SHOWNORMAL};
+    if (!ShellExecuteExW(&request) && GetLastError() == ERROR_NO_ASSOCIATION) {
+        request.lpVerb = L"edit";
         ShellExecuteExW(&request);
     }
-    else if (ends_with(path, L".exe")) start_program(path, NULL);
-    else if (ends_with(path, L".png") || ends_with(path, L".ico") || ends_with(path, L".cur"))
-        start_program(SYSTEM_PATH L"photos.exe", path);
-    else if (!ends_with(path, L".msi") && !ends_with(path, L".appx") &&
-             !ends_with(path, L".msix"))
-        start_program(SYSTEM_PATH L"notepad.exe", path);
 }
 
 static void open_workspace_row(HWND desktop, unsigned row)
@@ -577,7 +570,7 @@ BOOL ExplorerDesktopIconsClick(HWND desktop, UINT message, LPARAM position)
     if (hit >= 0 && message == WM_LBUTTONDBLCLK) {
         WCHAR path[MAX_PATH];
         icon_path((unsigned)hit, path);
-        open_path(path);
+        open_path(desktop, path);
     }
     return TRUE;
 }
@@ -718,7 +711,7 @@ static void context_action(HWND desktop, UINT command, LPCWSTR path)
     static const WCHAR terminal[] = SYSTEM_PATH L"terminal.exe";
     static const WCHAR settings[] = SYSTEM_PATH L"settings.exe";
     switch (command) {
-    case DESKTOP_MENU_OPEN: open_path(path); break;
+    case DESKTOP_MENU_OPEN: open_path(desktop, path); break;
     case DESKTOP_MENU_ICON_TERMINAL: start_program_at(terminal, NULL, path); break;
     case DESKTOP_MENU_COPY_PATH: copy_path(desktop, path); break;
     case DESKTOP_MENU_TERMINAL: start_program_at(terminal, NULL, L"C:\\Documents"); break;

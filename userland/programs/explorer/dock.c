@@ -33,7 +33,7 @@ static const DockProgram programs[] = {
     {ICON_PATH L"settings.ico", settings_application},
     {ICON_PATH L"calendar.ico", calendar_application},
     {ICON_PATH L"web.ico", L"C:\\Programs\\Mozilla Firefox\\core\\firefox.exe"},
-    {ICON_PATH L"app-store.ico", L"C:\\Windows\\System32\\store.exe"},
+    {ICON_PATH L"app-store.ico", L"C:\\Windows\\System32\\appstore.exe"},
 };
 
 enum { PROGRAMS = sizeof(programs) / sizeof(programs[0]), ITEMS = PROGRAMS + 2, MAX_TASKS = 8 };
@@ -356,13 +356,9 @@ static void paint(HWND window)
 
 static void launch_program(LPCWSTR application)
 {
-    if (GetFileAttributesW(application) == INVALID_FILE_ATTRIBUTES) return;
-    STARTUPINFOW startup = {.cb = sizeof(startup)};
-    PROCESS_INFORMATION process;
-    if (CreateProcessW(application, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process)) {
-        CloseHandle(process.hThread);
-        CloseHandle(process.hProcess);
-    }
+    SHELLEXECUTEINFOW request = {.cbSize = sizeof(request), .hwnd = g_dock,
+                                 .lpVerb = L"open", .lpFile = application, .nShow = SW_SHOWNORMAL};
+    ShellExecuteExW(&request);
 }
 
 static void launch(int index)

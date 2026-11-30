@@ -62,12 +62,15 @@ def replay_switch_shell(guest, output, native_shell):
     )
     if native_shell:
         wait_serial(output, 0, 'native compositor did not present the session', CLAIM.search, 90)
-        guest.qmp.key('meta_l', 's')
+        guest.qmp.key('meta_l')
         time.sleep(1)
         guest.qmp.type('wmisolate\n')
         for marker, action in actions[1:]:
             wait_serial(output, 0, f'{marker} was not reported', lambda log: marker in log, 65)
             action(guest)
+        wait_serial(output, 0, 'File Explorer did not show a window without the shell',
+                    lambda text: 'wm-isolation: PASS File Explorer launch without a shell' in text, 65)
+        guest.shot(str(output / 'without-shell.png'))
         log = wait_serial(output, 0, 'native Explorer was not restored',
                           lambda text: 'wm-isolation: PASS shell replacement' in text, 65)
         log = '\n'.join(line for line in log.splitlines() if 'wm-isolation:' in line)

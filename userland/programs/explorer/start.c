@@ -100,6 +100,61 @@ static void scan_shortcuts(LPCWSTR folder, BOOL allow_subfolder)
     FindClose(entries);
 }
 
+static BOOL registry_text(HKEY key, LPCWSTR subkey, LPCWSTR value, WCHAR text[MAX_PATH])
+{
+    DWORD bytes = MAX_PATH * sizeof(WCHAR);
+    return RegGetValueW(key, subkey, value, RRF_RT_REG_SZ, NULL, text, &bytes) == ERROR_SUCCESS;
+}
+
+static void scan_package_apps(HKEY package)
+{
+    DWORD framework = 0, bytes = sizeof(framework);
+    if (RegGetValueW(package, NULL, L"Framework", RRF_RT_REG_DWORD, NULL, &framework, &bytes) == ERROR_SUCCESS &&
+        framework) return;
+    WCHAR root[MAX_PATH];
+    if (!registry_text(package, NULL, L"PackageRootFolder", root)) return;
+
+    HKEY applications;
+    if (RegOpenKeyExW(package, L"Applications", 0, KEY_READ, &applications) != ERROR_SUCCESS) return;
+    for (DWORD index = 0; program_count < START_PROGRAM_LIMIT; ++index) {
+        WCHAR name[MAX_PATH], executable[MAX_PATH], show[MAX_PATH];
+        DWORD length = MAX_PATH;
+        LONG status = RegEnumKeyExW(applications, index, name, &length, NULL, NULL, NULL, NULL);
+        if (status == ERROR_MORE_DATA) continue;
+        if (status != ERROR_SUCCESS) break;
+        if ((registry_text(applications, name, L"AppListEntry", show) && !lstrcmpiW(show, L"none")) ||
+            !registry_text(applications, name, L"Executable", executable)) continue;
+        StartProgram *program = &programs[program_count];
+        int written = swprintf(program->path, MAX_PATH, L"%ls\\%ls", root, executable);
+        if (written <= 0 || written >= MAX_PATH || !is_program(program->path)) continue;
+        if (!registry_text(applications, name, L"DisplayName", program->name))
+            lstrcpyW(program->name, name);
+        ++program_count;
+    }
+    RegCloseKey(applications);
+}
+
+static void scan_packages(void)
+{
+    static const WCHAR repository[] = L"Software\\Classes\\Local Settings\\Software\\Microsoft"
+                                      L"\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages";
+    HKEY packages;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, repository, 0, KEY_READ, &packages) != ERROR_SUCCESS) return;
+    for (DWORD index = 0; program_count < START_PROGRAM_LIMIT; ++index) {
+        WCHAR name[MAX_PATH];
+        DWORD length = MAX_PATH;
+        LONG status = RegEnumKeyExW(packages, index, name, &length, NULL, NULL, NULL, NULL);
+        if (status == ERROR_MORE_DATA) continue;
+        if (status != ERROR_SUCCESS) break;
+        HKEY package;
+        if (RegOpenKeyExW(packages, name, 0, KEY_READ, &package) == ERROR_SUCCESS) {
+            scan_package_apps(package);
+            RegCloseKey(package);
+        }
+    }
+    RegCloseKey(packages);
+}
+
 static void scan_programs(void)
 {
     static const WCHAR program_folder[] = L"C:\\Programs\\";
@@ -111,6 +166,7 @@ static void scan_programs(void)
         int written = swprintf(shortcuts, MAX_PATH, L"%ls\\Start Menu\\Programs", appdata);
         if (written > 0 && written < MAX_PATH) scan_shortcuts(shortcuts, TRUE);
     }
+    scan_packages();
     if (program_count == START_PROGRAM_LIMIT) return;
     HANDLE entries = FindFirstFileW(L"C:\\Programs\\*", &entry);
     if (entries == INVALID_HANDLE_VALUE) return;

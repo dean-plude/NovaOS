@@ -17,6 +17,22 @@ static void trace(const char *format, ...)
 }
 #define printf(...) trace(__VA_ARGS__)
 #define puts(text) trace("%s\n", text)
+
+static BOOL CALLBACK another_process_window(HWND window, LPARAM target)
+{
+    DWORD pid = 0;
+    GetWindowThreadProcessId(window, &pid);
+    return pid != (DWORD)target || !IsWindowVisible(window);
+}
+
+static BOOL wait_for_window(DWORD pid)
+{
+    for (int poll = 0; poll < 100; ++poll) {
+        if (!EnumWindows(another_process_window, pid)) return TRUE;
+        Sleep(100);
+    }
+    return FALSE;
+}
 #endif
 
 static DWORD find_process(const char *name)
@@ -160,7 +176,13 @@ static int switch_shell(void)
     REQUIRE(alive(shell_free_app) && GetProcessId(shell_free_app) != client);
     REQUIRE(wait_for_process("fileexplorer.exe", 0) == GetProcessId(shell_free_app));
     REQUIRE(!GetShellWindow() && find_process("nova-wm.exe") == compositor);
+#ifdef NOVA_NATIVE_SHELL_REPLAY
+    REQUIRE(wait_for_window(GetProcessId(shell_free_app)));
+#endif
     puts("wm-isolation: PASS File Explorer launch without a shell");
+#ifdef NOVA_NATIVE_SHELL_REPLAY
+    Sleep(3000);
+#endif
     REQUIRE(select_shell("explorer.exe"));
     REQUIRE(wait_for_shell("explorer.exe", explorer));
     REQUIRE(alive(app) && find_process("nova-wm.exe") == compositor);

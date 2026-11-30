@@ -2546,6 +2546,56 @@ bool SettingsCommitNetworkPaint(WND *w, const NovaWmSettingsNetworkPaint *p)
     return true;
 }
 
+static bool apps_paint_allowed(const WND *w, GdiRect client)
+{
+    if (!SettingsIsWindow(w) || w->popup || w->owner || w->disabled || !SettingsClientPaintFits(client))
+        return false;
+    const Settings *st = w->user;
+    return st->page == SETTINGS_APPS && !st->check;
+}
+
+bool SettingsDescribeAppsPaint(const WND *w, uint64_t generation, uint32_t scale,
+                               NovaWmSettingsAppsPaint *out,
+                               uint32_t icons[][NOVA_WM_SETTINGS_APPS_ICON_PIXELS])
+{
+    if (!w || !generation || !out || !icons || (scale != 1 && scale != 2) || scale != (uint32_t)GdiScale())
+        return false;
+    GdiRect c = WmClientRect(w);
+    if (!apps_paint_allowed(w, c)) return false;
+    const Settings *st = w->user;
+    SettingsFrame f = SettingsFrameOf(c);
+    UiScroll nav = st->nb, content = st->sb;
+
+    memset(out, 0, sizeof(*out));
+    out->generation = generation;
+    out->width = c.w;
+    out->height = c.h;
+    out->scale = scale;
+    if (!AppsPageDescribe(&out->apps)) return false;
+    describe_navigation(st, c, &f, &nav, &out->navigation);
+    int height = SettingsAppsBodyHeight(out->apps.total, out->apps.note_present);
+    out->content_pos = describe_page_scroll(&content, c, &f, height, &out->content_bar);
+    int top = f.view.y - f.py + out->content_pos, bottom = top + f.view.h;
+    SettingsAppsVisibleRows(out->apps.total, top, bottom, &out->apps.first, &out->apps.count);
+    if (!SettingsAppsNoteVisible(out->apps.total, top, bottom))
+        memset(out->apps.note, 0, sizeof(out->apps.note));
+    return AppsPageDescribeRows(&out->apps, scale, icons);
+}
+
+bool SettingsCommitAppsPaint(WND *w, const NovaWmSettingsAppsPaint *p)
+{
+    if (!w || !p) return false;
+    GdiRect c = WmClientRect(w);
+    if (!apps_paint_allowed(w, c)) return false;
+    Settings *st = w->user;
+    SettingsFrame f = SettingsFrameOf(c);
+    describe_navigation(st, c, &f, &st->nb, NULL);
+    int height = SettingsAppsBodyHeight(p->apps.total, p->apps.note_present);
+    int pos = describe_page_scroll(&st->sb, c, &f, height, NULL);
+    if (st->sb.pos != pos) WmInvalidate();
+    return true;
+}
+
 static void set_mouse(WND *w, WmMouseMsg msg, int x, int y)
 {
     Settings *st = w->user;

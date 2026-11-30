@@ -57,3 +57,12 @@ bool SettingsCommitPrintersPaint(struct WND *window, const NovaWmSettingsPrinter
 bool SettingsDescribeNetworkPaint(const struct WND *window, uint64_t generation, uint32_t scale,
                                    NovaWmSettingsNetworkPaint *out);
 bool SettingsCommitNetworkPaint(struct WND *window, const NovaWmSettingsNetworkPaint *snapshot);
+
+/* The active window and its account are checked in the scene broker. Capture under FS and BKL. */
+bool SettingsDescribeAppsPaint(const struct WND *window, uint64_t generation, uint32_t scale,
+                               NovaWmSettingsAppsPaint *out,
+                               uint32_t icons[][NOVA_WM_SETTINGS_APPS_ICON_PIXELS]);
+bool SettingsCommitAppsPaint(struct WND *window, const NovaWmSettingsAppsPaint *paint);
+bool AppsPageDescribe(NovaWmSettingsAppsBody *out);
+bool AppsPageDescribeRows(NovaWmSettingsAppsBody *out, uint32_t scale,
+                          uint32_t icons[][NOVA_WM_SETTINGS_APPS_ICON_PIXELS]);

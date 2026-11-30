@@ -993,3 +993,164 @@ bool SettingsPaintNetworkSnapshot(const NovaWmSettingsNetworkPaint *p, uint64_t 
     GdiSetClip(saved);
     return true;
 }
+
+GdiRect SettingsAppsUninstallButton(int x, int y, int w, int row)
+{
+    return RECT(x + w - 16 - 104, y + row * SETTINGS_APPS_ROW_H + 14, 104, 32);
+}
+
+GdiRect SettingsAppsCancelButton(int x, int y, int w, int row)
+{
+    return RECT(x + w - 16 - 104 - 10 - 88, y + row * SETTINGS_APPS_ROW_H + 14, 88, 32);
+}
+
+static int apps_note_y(unsigned total)
+{
+    return SETTINGS_APPS_INTRO_H + (total ? (int)total * SETTINGS_APPS_ROW_H : SETTINGS_APPS_NOTE_H);
+}
+
+int SettingsAppsBodyHeight(unsigned total, bool note)
+{
+    return apps_note_y(total) + (note ? SETTINGS_APPS_NOTE_H : 0);
+}
+
+void SettingsAppsVisibleRows(unsigned total, int top, int bottom, UINT32 *first, UINT32 *count)
+{
+    unsigned begin = 0;
+    for (; begin < total; ++begin)
+        if (SETTINGS_APPS_INTRO_H + (int)(begin + 1) * SETTINGS_APPS_ROW_H - 8 > top) break;
+    unsigned end = begin;
+    for (; end < total; ++end)
+        if (SETTINGS_APPS_INTRO_H + (int)end * SETTINGS_APPS_ROW_H >= bottom) break;
+    *first = begin;
+    *count = end - begin;
+}
+
+bool SettingsAppsNoteVisible(unsigned total, int top, int bottom)
+{
+    int y = apps_note_y(total);
+    return y < bottom && y + SETTINGS_APPS_NOTE_H > top;
+}
+
+void SettingsPaintAppsIntro(int x, int y)
+{
+    GdiTextT(x, y, "Apps installed from app packages (.msix, .appx) for this account.", UI_TEXT2);
+}
+
+void SettingsPaintAppsRow(const NovaWmSettingsAppsRow *row, int x, int y, int w, int index,
+                          void (*icon)(void *, int, int), void *context)
+{
+    int ry = y + index * SETTINGS_APPS_ROW_H;
+    GdiRoundRect(RECT(x, ry, w, SETTINGS_APPS_ROW_H - 8), 8,
+                 row->flags & NOVA_WM_SETTINGS_APP_SELECTED ? UI_HOVER : UI_CARD, GDI_TRANSPARENT);
+    icon(context, x + 14, ry + 12);
+    GdiTextBold(x + 58, ry + 10, row->name, UI_TEXT);
+    bool confirm = !!(row->flags & NOVA_WM_SETTINGS_APP_CONFIRM);
+    GdiTextT(x + 58, ry + 32, confirm ? "This app and its info will be uninstalled." : row->detail, UI_TEXT2);
+    if (row->flags & NOVA_WM_SETTINGS_APP_RUNNING) return;
+    if (confirm) UiPaintButton(SettingsAppsCancelButton(x, y, w, index), "Cancel", false);
+    UiPaintButton(SettingsAppsUninstallButton(x, y, w, index), "Uninstall", confirm);
+}
+
+int SettingsPaintAppsFooter(unsigned total, const char *note, int x, int y)
+{
+    int bottom = y + apps_note_y(total);
+    if (!total) GdiTextT(x, y + SETTINGS_APPS_INTRO_H + 8, "No apps are installed from packages.", UI_TEXT2);
+    if (note[0]) {
+        GdiTextT(x, bottom + 8, note, UI_TEXT2);
+        bottom += SETTINGS_APPS_NOTE_H;
+    }
+    return bottom;
+}
+
+size_t SettingsAppsAssetBytes(const NovaWmSettingsAppsPaint *p, unsigned slot)
+{
+    if (!p || (p->scale != 1 && p->scale != 2) ||
+        slot >= p->apps.count || slot >= NOVA_WM_SETTINGS_APPS_MAX_ROWS ||
+        p->apps.rows[slot].icon.kind != NOVA_WM_ICON_ARGB)
+        return 0;
+    size_t side = NOVA_WM_SETTINGS_APPS_ICON_SIDE * p->scale;
+    return side * side * sizeof(UINT32);
+}
+
+static bool valid_apps_icon(const NovaWmIconPaint *icon)
+{
+    if (icon->kind > NOVA_WM_ICON_PC) return false;
+    if (icon->kind == NOVA_WM_ICON_FOLDER) return icon->app_id <= FOLDER_PROJECTS;
+    if (icon->kind == NOVA_WM_ICON_APP && icon->app_id >= APP_COUNT) return false;
+    return terminated(icon->label, sizeof(icon->label));
+}
+
+static bool valid_apps_snapshot(const NovaWmSettingsAppsPaint *p, uint64_t gen, GdiRect c,
+                                const SettingsFrame *f)
+{
+    if (!p || !gen || p->generation != gen || p->width != c.w || p->height != c.h ||
+        (p->scale != 1 && p->scale != 2) || p->scale != (uint32_t)GdiScale() ||
+        p->content_pos < 0 || p->content_pos > 32768 ||
+        p->apps.total > NOVA_WM_SETTINGS_APPS_MAX_ROWS || p->apps.note_present > 1 ||
+        !terminated(p->apps.note, sizeof(p->apps.note)))
+        return false;
+    const NovaWmSettingsAppsBody *apps = &p->apps;
+    int top = f->view.y - f->py + p->content_pos, bottom = top + f->view.h;
+    UINT32 first, count;
+    SettingsAppsVisibleRows(apps->total, top, bottom, &first, &count);
+    bool note_visible = apps->note_present && SettingsAppsNoteVisible(apps->total, top, bottom);
+    if (apps->first != first || apps->count != count || note_visible != (apps->note[0] != '\0')) return false;
+    for (unsigned i = 0; i < count; ++i) {
+        const NovaWmSettingsAppsRow *r = &apps->rows[i];
+        if ((r->flags & ~(NOVA_WM_SETTINGS_APP_SELECTED | NOVA_WM_SETTINGS_APP_CONFIRM |
+                          NOVA_WM_SETTINGS_APP_RUNNING)) || !valid_apps_icon(&r->icon) ||
+            !terminated(r->name, sizeof(r->name)) || !terminated(r->detail, sizeof(r->detail)))
+            return false;
+    }
+    int range = f->py - f->view.y + SettingsAppsBodyHeight(apps->total, apps->note_present) + 24;
+    return valid_navigation(&p->navigation, c, f) &&
+           valid_bar(&p->content_bar, range, RECT(c.w - UI_SB_W, f->view.y, UI_SB_W, f->view.h));
+}
+
+typedef struct {
+    const NovaWmIconPaint *icon;
+    const UINT32 *pixels;
+} AppsSnapshotIcon;
+
+static void paint_apps_icon(void *context, int x, int y)
+{
+    const AppsSnapshotIcon *asset = context;
+    if (asset->icon->kind == NOVA_WM_ICON_NONE) AppDrawGlyph(GL_WINDOWS, x + 4, y + 4, 24, UI_TEXT2);
+    else AppPaintIcon(asset->icon, asset->pixels, x, y, NOVA_WM_SETTINGS_APPS_ICON_SIDE);
+}
+
+bool SettingsPaintAppsSnapshot(const NovaWmSettingsAppsPaint *p, uint64_t generation, GdiRect c,
+                               const UINT32 *(*pixels)(void *, unsigned), void *context)
+{
+    if (!SettingsClientPaintFits(c)) return false;
+    SettingsFrame f = SettingsFrameOf(c);
+    if (!valid_apps_snapshot(p, generation, c, &f)) return false;
+
+    const UINT32 *images[NOVA_WM_SETTINGS_APPS_MAX_ROWS] = {0};
+    for (unsigned i = 0; i < p->apps.count; ++i)
+        if (SettingsAppsAssetBytes(p, i) && (!pixels || !(images[i] = pixels(context, i)))) return false;
+
+    GdiRect saved = GdiClipRect(), bounds = intersection(saved, c);
+    if (bounds.w <= 0 || bounds.h <= 0) return true;
+    GdiSetClip(bounds);
+    SettingsPaintSidebar(&p->navigation, c, &f);
+    GdiTextLarge(c.x + f.px, c.y + 20, "Apps", UI_TEXT);
+    GdiRect view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
+    if (GdiInClip(view)) {
+        GdiSetClip(intersection(bounds, view));
+        int x = c.x + f.px, y = c.y + f.py - p->content_pos;
+        SettingsPaintAppsIntro(x, y);
+        for (unsigned i = 0; i < p->apps.count; ++i) {
+            const NovaWmSettingsAppsRow *r = &p->apps.rows[i];
+            AppsSnapshotIcon icon = {&r->icon, images[i]};
+            SettingsPaintAppsRow(r, x, y + SETTINGS_APPS_INTRO_H, f.pw, (int)(p->apps.first + i),
+                                paint_apps_icon, &icon);
+        }
+        SettingsPaintAppsFooter(p->apps.total, p->apps.note, x, y);
+        GdiSetClip(bounds);
+    }
+    UiPaintScrollbar(&p->content_bar, c);
+    GdiSetClip(saved);
+    return true;
+}

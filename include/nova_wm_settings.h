@@ -188,6 +188,42 @@ typedef struct NovaWmSettingsTimePaint {
 _Static_assert(offsetof(NovaWmSettingsTimePaint, time) == 776, "WM Settings Time & language layout");
 _Static_assert(sizeof(NovaWmSettingsTimePaint) == 976, "WM Settings Time & language ABI");
 
+#define NOVA_WM_SETTINGS_APPS_MAX_ROWS 32
+#define NOVA_WM_SETTINGS_APPS_ICON_SIDE 32
+#define NOVA_WM_SETTINGS_APPS_ICON_PIXELS (4 * NOVA_WM_SETTINGS_APPS_ICON_SIDE * NOVA_WM_SETTINGS_APPS_ICON_SIDE)
+
+enum {
+    NOVA_WM_SETTINGS_APP_SELECTED = 1,
+    NOVA_WM_SETTINGS_APP_CONFIRM = 2,
+    NOVA_WM_SETTINGS_APP_RUNNING = 4,
+};
+
+typedef struct {
+    uint32_t flags;
+    NovaWmIconPaint icon;
+    char name[64], detail[120];
+} NovaWmSettingsAppsRow;
+
+typedef struct {
+    uint32_t total, first, count, note_present;
+    char note[160];
+    NovaWmSettingsAppsRow rows[NOVA_WM_SETTINGS_APPS_MAX_ROWS];
+} NovaWmSettingsAppsBody;
+
+typedef struct {
+    uint64_t generation;
+    int32_t width, height;
+    uint32_t scale;
+    int32_t content_pos;
+    NovaWmScrollPaint content_bar;
+    NovaWmSettingsNavigation navigation;
+    NovaWmSettingsAppsBody apps;
+} NovaWmSettingsAppsPaint;
+
+_Static_assert(sizeof(NovaWmSettingsAppsRow) == 204, "WM Apps row ABI");
+_Static_assert(offsetof(NovaWmSettingsAppsPaint, apps) == 776, "WM Settings Apps layout");
+_Static_assert(sizeof(NovaWmSettingsAppsPaint) == 7480, "WM Settings Apps ABI");
+
 _Static_assert(sizeof(NovaWmSettingsNavRow) == 40, "WM Settings nav row ABI");
 _Static_assert(sizeof(NovaWmSettingsNavigation) == 716, "WM Settings navigation ABI");
 _Static_assert(offsetof(NovaWmSettingsSystemPaint, navigation) == 60, "WM Settings navigation layout");

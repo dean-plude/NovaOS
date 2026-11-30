@@ -174,3 +174,19 @@ const char *SettingsNetworkFieldLabel(int field);
 int SettingsNetworkBodyHeight(const NovaWmSettingsNetworkInfo *network);
 int SettingsPaintNetwork(const NovaWmSettingsNetworkInfo *network, int x, int y, int w);
 bool SettingsPaintNetworkSnapshot(const NovaWmSettingsNetworkPaint *snapshot, uint64_t generation, GdiRect client);
+
+/* Settings Apps body uses the existing list, which starts 32 points down. */
+enum { SETTINGS_APPS_INTRO_H = 32, SETTINGS_APPS_ROW_H = 64, SETTINGS_APPS_NOTE_H = 40 };
+
+GdiRect SettingsAppsUninstallButton(int x, int y, int w, int row);
+GdiRect SettingsAppsCancelButton(int x, int y, int w, int row);
+int SettingsAppsBodyHeight(unsigned total, bool note);
+void SettingsAppsVisibleRows(unsigned total, int top, int bottom, UINT32 *first, UINT32 *count);
+bool SettingsAppsNoteVisible(unsigned total, int top, int bottom);
+void SettingsPaintAppsIntro(int x, int y);
+void SettingsPaintAppsRow(const NovaWmSettingsAppsRow *row, int x, int y, int w, int index,
+                          void (*icon)(void *, int, int), void *context);
+int SettingsPaintAppsFooter(unsigned total, const char *note, int x, int y);
+size_t SettingsAppsAssetBytes(const NovaWmSettingsAppsPaint *snapshot, unsigned slot);
+bool SettingsPaintAppsSnapshot(const NovaWmSettingsAppsPaint *snapshot, uint64_t generation, GdiRect client,
+                               const UINT32 *(*pixels)(void *, unsigned), void *context);

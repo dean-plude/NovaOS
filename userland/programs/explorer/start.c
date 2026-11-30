@@ -337,7 +337,7 @@ static void launch_result(HWND hwnd, StartResult result)
 {
     switch (result.kind) {
     case RESULT_APP: launch_app(hwnd, result.index); break;
-    case RESULT_SETTING: launch_with_parameters(hwnd, apps[3].executable, settings_results[result.index].uri); break;
+    case RESULT_SETTING: launch_with_parameters(hwnd, settings_results[result.index].uri, NULL); break;
     case RESULT_FILE: launch_user_item(hwnd, file_results[result.index].path); break;
     }
 }

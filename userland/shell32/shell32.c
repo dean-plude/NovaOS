@@ -446,7 +446,8 @@ static int execute(LPCWSTR verb, LPCWSTR file, LPCWSTR params, LPCWSTR dir, HAND
         if (link_dir[0]) dir = link_dir;
     }
     int o = 0;
-    DWORD attributes = GetFileAttributesW(file);
+    BOOL settings = starts_with(file, "ms-settings:");
+    DWORD attributes = settings ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(file);
     BOOL browser = starts_with(file, "http://") || starts_with(file, "https://") ||
                    ((ends_with(file, ".html") || ends_with(file, ".htm")) &&
                     attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY));
@@ -455,7 +456,10 @@ static int execute(LPCWSTR verb, LPCWSTR file, LPCWSTR params, LPCWSTR dir, HAND
         if (!length || length >= MAX_PATH) return 31;
         file = absolute;
     }
-    if (browser) {
+    if (settings) {
+        wcopy(prog, L"C:\\Windows\\System32\\settings.exe");
+        argument = file;
+    } else if (browser) {
         u2w("C:\\Programs\\Mozilla Firefox\\core\\firefox.exe", prog, MAX_PATH);
         if (GetFileAttributesW(prog) == INVALID_FILE_ATTRIBUTES)
             u2w("C:\\Programs\\NetSurf\\netsurf.exe", prog, MAX_PATH);

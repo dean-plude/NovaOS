@@ -76,7 +76,7 @@ def replay(image, output, binary):
         wait_windows(mark, 2)
 
         transactions = []
-        for phase, key, action in (('hide', 'f6', 1), ('minimize', 'f8', 2), ('setpos', 'f10', None)):
+        for phase, key, action in (('hide', 'f6', 1), ('minimize', 'f8', 2), ('setpos', 'f11', None)):
             if transactions:
                 mark = len(serial_text(output))
                 nova.qmp.key('f7')

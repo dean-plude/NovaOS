@@ -90,7 +90,7 @@ static LRESULT CALLBACK window_message(HWND wnd, UINT message, WPARAM wp, LPARAM
         else fail("minimize");
         return 0;
     }
-    if (message == WM_KEYDOWN && wp == VK_F10 && steps == 2) {
+    if (message == WM_KEYDOWN && wp == VK_F11 && steps == 2) {
         if (wnd == source) remove_foreground("setpos", SETPOS_HIDE);
         else fail("setpos");
         return 0;

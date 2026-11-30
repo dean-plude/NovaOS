@@ -355,7 +355,8 @@ static HRESULT load_sprite(const ThemePart *part, const RECT *bounds, BOOL glyph
     int count = value(part, TMT_IMAGECOUNT, TMT_INT, 1);
     int layout = value(part, TMT_IMAGELAYOUT, TMT_ENUM, 0);
     int axis = layout == 1 ? width(&rect) : height(&rect);
-    if (count < 1 || (layout != 0 && layout != 1) || axis % count != 0 || axis < count) return E_FAIL;
+    if (count < 1 || (layout != 0 && layout != 1) || axis < count) return E_FAIL;
+    /* A strip can end with padding after its equal-sized state frames. */
     int index = lower(higher(part->state, 1), count) - 1;
     int frame = axis / count;
     if (layout == 1) {

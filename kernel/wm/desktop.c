@@ -1393,14 +1393,6 @@ static void describe_switcher(NovaWmSwitcherPaint *out)
     }
 }
 
-bool DesktopDescribeSwitcherPaint(NovaWmSwitcherPaint *out)
-{
-    if (!g_ready || !g_switch.on || GdiMonitorCount() != 1 || LogonActive() || ConsentActive())
-        return false;
-    describe_switcher(out);
-    return true;
-}
-
 static void draw_switcher_icon(void *context, uint32_t window_id, GdiRect icon)
 {
     (void)context;

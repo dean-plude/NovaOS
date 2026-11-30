@@ -113,11 +113,6 @@ bool DesktopCopyStartResultIcon(unsigned index, int scale, UINT32 *pixels);
 bool DesktopDescribeDockPaintAfterStart(NovaWmDockPaint *out);
 bool DesktopCopyDockIconAfterStart(unsigned index, int scale, UINT32 *pixels);
 
-/* Capture the visible ordinary Alt+Tab overlay under the desktop lock and
- * the primary target's logical DPI. Replay after the other shell overlays.
- * On failure, the output is untouched. */
-bool DesktopDescribeSwitcherPaint(NovaWmSwitcherPaint *out);
-
 /* Alt+Tab on the ordinary overlay, paired with the dock that precedes it.
  * Capture and copy with the desktop and filesystem locks held. */
 bool DesktopDescribeSwitcherScenePaint(NovaWmSwitcherScenePaint *out);

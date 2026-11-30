@@ -189,6 +189,43 @@ def check_presenter(presenter, log, phase, scale):
         raise AssertionError(f'{phase}: unexpected presenter mode: {claim.group()}')
 
 
+def capture_snap_preview(nova, output, presenter, scale):
+    point = (35 * scale, 700 * scale)
+    nova.shot(str(output / 'before-snap.png'))
+    before = open_frame(output / 'before-snap.png', scale).getpixel(point)
+    nova.move_to(630, 355)
+    nova.hmp('mouse_button 1')
+    try:
+        mark = len(serial_text(output))
+        nova.move_to(1, 355)
+        if presenter == 'ring3':
+            ack = re.compile(r'nova-wm: snap preview painted in Ring 3, scene \d+')
+            wait_serial(output, mark, 'snap preview ACK missing', ack.search, 60)
+        path = output / 'snap-preview.png'
+        deadline = time.monotonic() + 20
+        previous = None
+        while time.monotonic() < deadline:
+            nova.shot(str(path))
+            image = open_frame(path, scale)
+            if image.getpixel(point) != before:
+                if previous is not None and diff_rgb(previous, image, scale).getbbox() is None:
+                    break
+                previous = image
+            time.sleep(.35)
+        else:
+            raise AssertionError('snap preview pixels did not settle')
+        after_drag = len(serial_text(output))
+    finally:
+        nova.hmp('mouse_button 0')
+
+    if presenter == 'ring3':
+        ack = re.compile(r'nova-wm: snap preview cleared in Ring 3, scene \d+')
+        wait_serial(output, after_drag, 'clear of snap preview was not acknowledged', ack.search, 60)
+        if RELEASE.search(serial_text(output)[mark:]):
+            raise AssertionError('snap preview interrupted the presenter')
+    print('snap preview: stable drawn pixels and mouse released', flush=True)
+
+
 def capture(args):
     if not args.image.is_file():
         raise FileNotFoundError(args.image)
@@ -271,11 +308,13 @@ def capture(args):
                         raise AssertionError(f'{phase}: popup switched to native composition')
                 capture_frame(nova, output, phase, scale)
                 check_presenter(args.presenter, serial_text(output), phase, scale)
+        if args.snap_preview:
+            capture_snap_preview(nova, output, args.presenter, scale)
     finally:
         nova.close()
 
 
-def compare(expected, actual, scale, popup=False):
+def compare(expected, actual, scale, popup=False, snap_preview=False):
     mismatches = []
     phases = (*SAMPLES, *POPUP_SAMPLES) if popup else SAMPLES
     for phase in phases:
@@ -299,6 +338,13 @@ def compare(expected, actual, scale, popup=False):
         raise AssertionError(f'RGB parity failed for {", ".join(mismatches)}')
     for output in (expected, actual):
         verify_repaint(output, scale)
+    if snap_preview:
+        a, b = (open_frame(path / 'snap-preview.png', scale) for path in (expected, actual))
+        difference = diff_rgb(a, b, scale)
+        if difference.getbbox():
+            difference.save(actual / 'snap-preview-diff.png')
+            raise AssertionError(f'snap preview RGB differs at {difference.getbbox()}')
+        print('snap preview: exact RGB outside the two clock masks')
 
 
 def main():
@@ -317,15 +363,17 @@ def main():
     run.add_argument('--require-terminal-release', action='store_true',
                      help='require a release message while Nova opens the native Terminal')
     run.add_argument('--popup', action='store_true', help='include an owned Win32 popup and its dismissal')
+    run.add_argument('--snap-preview', action='store_true', help='include a held window drag at the left edge')
     check = actions.add_parser('compare', parents=[viewport], help='compare the captured full RGB scenes')
     check.add_argument('legacy', type=Path)
     check.add_argument('ring3', type=Path)
     check.add_argument('--popup', action='store_true')
+    check.add_argument('--snap-preview', action='store_true')
     args = parser.parse_args()
     if args.action == 'capture':
         capture(args)
     else:
-        compare(args.legacy, args.ring3, args.scale, args.popup)
+        compare(args.legacy, args.ring3, args.scale, args.popup, args.snap_preview)
 
 
 if __name__ == '__main__':

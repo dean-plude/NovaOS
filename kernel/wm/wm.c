@@ -2511,13 +2511,36 @@ void WmSceneCommit(UINT32 gen)
 }
 #endif
 
+#ifdef NOVA_WM_SURFACES_ONLY
+bool WmOrdinaryDesktop(void)
+{
+    UINT32 session = um_session_rid();
+    return session && um_session_signed_in(session) && ordinary_geometry();
+}
+
+bool WmKernelCompositionAllowed(void)
+{
+    /* A protected scanout transition owns visibility, including the handoff
+     * to the protected desktop. Do not start a legacy frame while it drains. */
+    if (UmScanoutProtecting()) return false;
+    if (!WmOrdinaryDesktop()) return true;
+    /* Keep compatibility for modes and scenes without a verified surface
+     * contract. A compatible desktop is always drawn by the Ring 3 owner. */
+    return !UmWmSceneCanPresentDesktop();
+}
+#endif
+
 /* Draws the frame: only what changed since the last one when that is a
  * part of the screen (most frames: a program drew in its window), so the
  * windows elsewhere, their painters and the backdrop blurs under them
  * cost nothing; the whole screen otherwise */
 void WmComposite(void)
 {
-    if (!g_ready || UmWmDisplayActive() || !UmScanoutBeforeCpu()) return;
+    if (!g_ready || UmWmDisplayActive()) return;
+#ifdef NOVA_WM_SURFACES_ONLY
+    if (!WmKernelCompositionAllowed()) return;
+#endif
+    if (!UmScanoutBeforeCpu()) return;
     IrqState st = spin_lock_irqsave(&g_damage_lock);
     UINT32 gen = __atomic_load_n(&g_dirty_gen, __ATOMIC_ACQUIRE);
     GdiRect part = g_damage;

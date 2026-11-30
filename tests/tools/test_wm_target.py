@@ -28,6 +28,7 @@ class WmTargetTests(unittest.TestCase):
                        'kernel/gdi/present.c', 'kernel/gdi/font_inter.c',
                        'tests/host/wm_virtual_target.c')
             subprocess.run(['cc', '-O2', '-std=c11', '-ffreestanding', '-Wall', '-Wextra', '-Werror',
+                            '-DNOVA_WM_SCENE_TEST',
                             *(str(ROOT / source) for source in sources), '-o', str(exe)], check=True)
             subprocess.run([str(exe)], check=True)
 

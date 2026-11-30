@@ -352,6 +352,10 @@ void WmInvalidateRect(GdiRect r);       /* only that part (logical) changed */
 void WmInvalidateBackground(void);
 UINT64 WmBackdropGeneration(void);
 bool WmNeedsRedraw(void);
+#ifdef NOVA_WM_SURFACES_ONLY
+bool WmOrdinaryDesktop(void);
+bool WmKernelCompositionAllowed(void);
+#endif
 
 /* Render one full frame into the back buffer and present it. */
 void WmComposite(void);

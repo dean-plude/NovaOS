@@ -26,6 +26,8 @@ static UINT32 *source;
 static size_t source_bytes;
 static int front, damage_calls[2];
 static bool software_pair = true;
+static bool cpu_allowed = true;
+static bool secondary_presented = true;
 static int head_count = 2;
 static int secondary_native_width = LOGICAL_W * SCALE, secondary_native_height = LOGICAL_H * SCALE;
 
@@ -38,8 +40,14 @@ void fb_get_raw(FbRawSurface *out)
 }
 
 int DisplayHeadCount(void) { return head_count; }
-bool DisplayCanPresentWmScene(void) { abort(); }
-bool DisplayCanTestWmVirtualGrant(void) { return software_pair; }
+bool DisplayCanPresentWmScene(void) { return software_pair; }
+bool UmScanoutBeforeCpu(void) { return cpu_allowed; }
+bool DisplaySceneRamPrimary(VgpuSceneOutput *output) { (void)output; abort(); }
+bool DisplaySceneRamDamage(const VgpuSceneOutput *output, int x, int y, int w, int h)
+{
+    (void)output; (void)x; (void)y; (void)w; (void)h;
+    abort();
+}
 DisplayMode DisplayHeadMode(int head)
 {
     if (head == 0) return (DisplayMode){ LOGICAL_W, LOGICAL_H };
@@ -60,6 +68,13 @@ void DisplayHeadDamage(int head, int x, int y, int w, int h)
     assert(x >= 0 && y >= 0 && w > 0 && h > 0);
     assert(x + w <= LOGICAL_W * scale && y + h <= LOGICAL_H * scale);
     damage_calls[head]++;
+}
+
+bool DisplaySceneSoftwareDamage(int head, int x, int y, int w, int h)
+{
+    if (head == 1 && !secondary_presented) return false;
+    DisplayHeadDamage(head, x, y, w, h);
+    return true;
 }
 
 bool DisplayCanFlip(void) { return true; }
@@ -143,7 +158,8 @@ static void frame(const NovaWmTargetMode *mode, GdiRect area, UINT32 color, bool
     GdiRect damage = GdiRasterFrameBounds();
     assert(damage.x == area.x * SCALE && damage.y == area.y * SCALE);
     assert(damage.w == w && damage.h == h);
-    GdiPresent();
+    if (staged) assert(GdiPresentScene(NULL));
+    else GdiPresent();
     GdiFlip();
 }
 
@@ -212,7 +228,18 @@ static void check_output_eligibility(void)
 
     software_pair = false;
     assert(!UmWmTargetSnapshotEligible(&mode));
+    assert(!GdiPresentScene(NULL));
+    assert(damage_calls[0] == 0 && damage_calls[1] == 0);
     software_pair = true;
+    cpu_allowed = false;
+    assert(!GdiPresentScene(NULL));
+    assert(damage_calls[0] == 0 && damage_calls[1] == 0);
+    cpu_allowed = true;
+    assert(GdiSetBounds(NULL));
+    secondary_presented = false;
+    assert(!GdiPresentScene(NULL));
+    assert(damage_calls[0] == 1 && damage_calls[1] == 0);
+    secondary_presented = true;
     head_count = 3;
     assert(!UmWmTargetSnapshotEligible(&mode));
     head_count = 2;

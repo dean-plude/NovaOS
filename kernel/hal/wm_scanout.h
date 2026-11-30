@@ -1,4 +1,4 @@
-/* Range checks for Bochs software scanouts. */
+/* Range checks for software scanouts. */
 #pragma once
 #include "../include/types.h"
 
@@ -17,10 +17,15 @@ static inline UINT64 wm_scanout_bytes(WmScanout scanout)
     return (UINT64)scanout.height * scanout.stride * sizeof(UINT32) * scanout.pages;
 }
 
+static inline bool WmScanoutValid(WmScanout scanout, UINT64 limit)
+{
+    UINT64 used = wm_scanout_bytes(scanout);
+    return used && scanout.base < limit && used <= limit - scanout.base;
+}
+
 static inline bool WmScanoutPairValid(WmScanout primary, WmScanout secondary, UINT64 primary_limit)
 {
-    UINT64 used = wm_scanout_bytes(primary);
-    return used && primary.base < primary_limit && used <= primary_limit - primary.base &&
+    return WmScanoutValid(primary, primary_limit) &&
            secondary.pages == 1 && wm_scanout_bytes(secondary) &&
            (primary.base + primary.bytes <= secondary.base || secondary.base + secondary.bytes <= primary.base);
 }

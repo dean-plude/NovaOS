@@ -22,7 +22,6 @@ GdiRect GdiMonitorRect(int head) { (void)head; abort(); }
 int GdiMonitorScale(int head) { (void)head; abort(); }
 int DisplayHeadCount(void) { return monitors; }
 bool DisplayCanPresentWmScene(void) { return software_vbe; }
-bool DisplayCanTestWmVirtualGrant(void) { return false; }
 DisplayMode DisplayHeadMode(int head) { (void)head; abort(); }
 
 bool GdiSetBounds(const GdiRect *r)

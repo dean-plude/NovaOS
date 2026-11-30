@@ -1196,19 +1196,10 @@ static bool net_up(char *tip, int cap)
     return false;
 }
 
-#ifdef NOVA_WM_SURFACES_ONLY
-static bool ordinary_user_desktop(void)
-{
-    UINT32 session = um_session_rid();
-    return session && um_session_signed_in(session) && !SetupIsLive() && !RecoverySafeMode() &&
-           !LogonActive() && !ConsentActive() && !UmScanoutProtecting();
-}
-#endif
-
 static bool external_shell(void)
 {
 #ifdef NOVA_WM_SURFACES_ONLY
-    if (ordinary_user_desktop()) return true;
+    if (WmOrdinaryDesktop() && !UmScanoutProtecting()) return true;
 #endif
     return UmDesktopShellDisabled() || UmDesktopShellVisible();
 }
@@ -1633,7 +1624,7 @@ static void draw_safe_mode(void)
 static void shell_background(void)
 {
 #ifdef NOVA_WM_SURFACES_ONLY
-    if (ordinary_user_desktop()) {
+    if (WmOrdinaryDesktop()) {
         GdiFillRect(GdiVirtualRect(), 0);
         return;
     }
@@ -2783,7 +2774,7 @@ void DesktopRun(void *arg)
     }
     VirtioInputInit();                          /* touch screens (polled here) */
 #ifdef NOVA_WM_SURFACES_ONLY
-    if (!ordinary_user_desktop()) WmComposite();
+    if (!WmOrdinaryDesktop()) WmComposite();
 #else
     WmComposite();
 #endif
@@ -3030,7 +3021,7 @@ void DesktopRun(void *arg)
             && !UmWmSceneRecovery()
 #endif
 #ifdef NOVA_WM_SURFACES_ONLY
-            && (!ordinary_user_desktop() || !UmWmSceneCanPresentDesktop())
+            && WmKernelCompositionAllowed()
 #endif
         ) {
             /* Drawing needs only the desktop lock (built-in apps' painters

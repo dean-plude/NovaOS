@@ -92,7 +92,7 @@ bool UmWmTargetSnapshotEligible(NovaWmTargetMode *mode)
     }
     NovaWmTargetMode target;
     if (heads < 2 || heads > NOVA_WM_BACKDROP_MAX_HEADS || GdiMonitorCount() != heads ||
-        !DisplayCanTestWmVirtualGrant() || !UmWmTargetSnapshotVirtual(&target) ||
+        !DisplayCanPresentWmScene() || !UmWmTargetSnapshotVirtual(&target) ||
         target.format != NOVA_WM_TARGET_BGRX32)
         return false;
 

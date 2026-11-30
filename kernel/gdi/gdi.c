@@ -294,18 +294,27 @@ static GdiRect copy_monitor(const Monitor *m, const GdiRenderTarget *target,
     return RECT(sx0, sy0, sx1 - sx0, sy1 - sy0);
 }
 
-static void present_monitor(int head, const Monitor *m, const GdiRenderTarget *target,
-                            UINT32 *dst, int dstride, int x0, int y0, int x1, int y1)
+static bool present_monitor(int head, const Monitor *m, const GdiRenderTarget *target,
+                            UINT32 *dst, int dstride, int x0, int y0, int x1, int y1, bool scene)
 {
     GdiRect r = copy_monitor(m, target, dst, dstride, x0, y0, x1, y1);
-    if (r.w) DisplayHeadDamage(head, r.x, r.y, r.w, r.h);
+    if (!r.w) return true;
+#ifdef NOVA_WM_SCENE_TEST
+    if (scene) return DisplaySceneSoftwareDamage(head, r.x, r.y, r.w, r.h);
+#else
+    (void)scene;
+#endif
+    DisplayHeadDamage(head, r.x, r.y, r.w, r.h);
+    return true;
 }
 
 /* Shows the bounds (GdiSetBounds) of the frame */
-void GdiPresent(void)
+static bool present_frame(bool scene)
 {
     const GdiRenderTarget *target = GdiRasterGetTarget();
-    if (!GdiRasterReady() || target->direct || !UmScanoutBeforeCpu()) return;
+    if (!GdiRasterReady()) return false;
+    if (target->direct) return true;
+    if (!UmScanoutBeforeCpu()) return false;
     GdiRect frame = GdiRasterFrameBounds();
     int x0 = frame.x, y0 = frame.y, x1 = frame.x + frame.w, y1 = frame.y + frame.h;
     /* With page flipping the frame goes to the page off screen, which is
@@ -322,23 +331,26 @@ void GdiPresent(void)
             x1 = imax(x1, px1); y1 = imax(y1, py1);
         }
     }
-    if (x1 <= x0 || y1 <= y0) return;
-    present_monitor(0, &g_mon[0], target, g.vram, g.vstride, x0, y0, x1, y1);
+    if (x1 <= x0 || y1 <= y0) return true;
+    if (!present_monitor(0, &g_mon[0], target, g.vram, g.vstride, x0, y0, x1, y1, scene))
+        return false;
     for (int i = 1; i < g_nmon; i++) {
         int stride;
         UINT32 *v = DisplayHeadSurface(i, &stride);
-        if (v) present_monitor(i, &g_mon[i], target, v, stride, x0, y0, x1, y1);
+        if (!v && scene) return false;
+        if (v && !present_monitor(i, &g_mon[i], target, v, stride, x0, y0, x1, y1, scene))
+            return false;
     }
+    return true;
 }
+
+void GdiPresent(void) { present_frame(false); }
 
 #ifdef NOVA_WM_SCENE_TEST
 bool GdiPresentScene(const VgpuSceneOutput *expected)
 {
-    if (!expected) {
-        if (!DisplayCanPresentWmScene()) return false;
-        GdiPresent();
-        return true;
-    }
+    if (!expected)
+        return DisplayCanPresentWmScene() && !GdiRasterGetTarget()->direct && present_frame(true);
 
     VgpuSceneOutput output;
     const GdiRenderTarget *target = GdiRasterGetTarget();

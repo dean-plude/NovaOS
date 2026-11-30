@@ -81,10 +81,8 @@ bool DisplaySetMode(int w, int h);
 bool    DisplayCanFlip(void);
 /* The diagnostic WM grant drives only the software VBE path. */
 bool    DisplayCanTestWmGrant(void);
-/* Copy-only presentation on a bounded software primary, without a VRAM grant. */
+/* Copy-only presentation on bounded software scanouts, under the desktop lock. */
 bool    DisplayCanPresentWmScene(void);
-/* Exact two-head QEMU VGA / secondary-vga profile, under DesktopLock. */
-bool    DisplayCanTestWmVirtualGrant(void);
 UINT32 *DisplayBackPage(void);
 void    DisplayFlip(void);
 
@@ -124,6 +122,7 @@ bool DisplayHeadScreen(int head, VgpuScreen *s);
 /* Verified desktop-scene software output under DesktopLock. */
 bool DisplaySceneRamPrimary(VgpuSceneOutput *output);
 bool DisplaySceneRamDamage(const VgpuSceneOutput *output, int x, int y, int w, int h);
+bool DisplaySceneSoftwareDamage(int head, int x, int y, int w, int h);
 #endif
 #ifdef NOVA_WM_SCANOUT_DIAG
 /* Primary RAM scanout eligible for the one-active-head software diagnostic. */

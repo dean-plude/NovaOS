@@ -8,10 +8,13 @@ static DWORD find_process(const char *name)
 {
     HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snapshot == INVALID_HANDLE_VALUE) return 0;
-    PROCESSENTRY32 info = { .dwSize = sizeof(info) };
+    WCHAR image[MAX_PATH];
+    int count = MultiByteToWideChar(CP_ACP, 0, name, -1, image, MAX_PATH);
+    PROCESSENTRY32W info = { .dwSize = sizeof(info) };
     DWORD pid = 0;
-    for (BOOL next = Process32First(snapshot, &info); next; next = Process32Next(snapshot, &info)) {
-        if (lstrcmpiA(info.szExeFile, name) == 0) {
+    for (BOOL next = count && Process32FirstW(snapshot, &info); next;
+         next = Process32NextW(snapshot, &info)) {
+        if (lstrcmpiW(info.szExeFile, image) == 0) {
             pid = info.th32ProcessID;
             break;
         }
@@ -111,7 +114,9 @@ static int switch_shell(void)
     DWORD compositor = wait_for_process("nova-wm.exe", 0);
     HANDLE shell = NULL, app = NULL, shell_free_app = NULL;
     int result = 1;
-    REQUIRE(explorer && compositor);
+    printf("wm-isolation: initial Explorer PID %lu, compositor PID %lu\n", explorer, compositor);
+    REQUIRE(explorer);
+    REQUIRE(compositor);
     puts("wm-isolation: hide the transitional Terminal window");
     Sleep(2500);
     REQUIRE(select_shell("testshell.exe"));

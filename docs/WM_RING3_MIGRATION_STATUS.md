@@ -654,3 +654,28 @@ worktree `LuceOS-wm-ring3-scene-test`.
   verificato. Il replay precedente aveva verificato una transizione
   direct → Ring 3 e Win+L. La partenza software-first e le
   transizioni successive richiedono ancora lo smoke nel guest.
+
+- Le prove di rendering sulla build predefinita hanno mostrato
+  Rete, Wi-Fi, Firewall e App in Ring 3. La correzione della pagina App
+  consuma una variazione dell'elenco prima di marcare il frame e
+  instrada direttamente ogni pagina alla sua operazione di pittura
+  (`m7-default-latest-smoke/`, `m7-clean-backdrop-default-smoke/`,
+  `m7-render-integration-smoke/`). Il primo smoke Bluetooth ha
+  incontrato un'altra invalidazione ripetuta, corretta nella revisione
+  successiva, ancora da osservare nel guest.
+- Il renderer della scena ha acquisito le anteprime ordinarie di
+  Esplora file, i ritratti e i moduli Account, le Icone di
+  Personalizzazione e la disposizione degli schermi. Le scelte e le
+  operazioni privilegiate restano nei broker che ne validano lo stato.
+- Il peer produce lo sfondo dai dati dell'immagine e del tema.
+  Per le immagini trasparenti, il desktop usa una base nera
+  deterministica. Il broker ha ritirato l'esportazione del
+  framebuffer dello sfondo nativo. I nuovi frame completi devono
+  includere gli overlay visibili prima di essere ammessi.
+- L'avvio VirGL software-first ha qualificato il binding con un
+  upload completo e ha presentato il desktop del peer su SPICE a
+  1920×1080. Il seriale conferma l'assenza di scritture legacy del
+  writer diretto prima della qualificazione
+  (`m7-virgl-software-first-smoke/`). Questa prova usa il profilo
+  opt-in. L'attivazione nel percorso predefinito è stata integrata
+  successivamente e richiede la sua prova nel guest.

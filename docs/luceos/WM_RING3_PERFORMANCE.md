@@ -57,12 +57,12 @@ private pages. The legacy copy backend remains the fallback.
 
 Host validation: 27 `test_wm_*.py` tests passed; `test_gdi_raster.py`,
 `test_wm_surface_protocol.py`, and `test_wm_client_surface.py` passed;
-the four `test_msstyles.py` tests passed, with the fixture-dependent test skipped because
-`NOVA_MSSTYLES_FIXTURE` was not set. A build was attempted with the existing
-`build/m8/image` configuration and failed in the pre-existing uncommitted
-`tools/kmdf/inc/telemetry/MicrosoftTelemetry.h` self-include (recursive
-`weakreference.h` inclusion); it did not reach a meaningful full-image
-validation. The M9.0 and callback ownership units, plus the RO view enforcement
+the four `test_msstyles.py` tests passed, with the fixture-dependent test
+skipped because `NOVA_MSSTYLES_FIXTURE` was not set. A build was attempted
+with the existing `build/m8/image` configuration and failed in the userland
+XAML build: Xcode Clang and MinGW headers conflict, and the generated
+`weakreference.h` include resolves recursively. It did not reach a meaningful
+full-image validation. The M9.0 and callback ownership units, plus the RO view enforcement
 changes in `um.c`, `um_thread.c`, and `um_syscall.c`, passed direct syntax-only
 compilation with the configured Nova ELF compiler; `git diff --check` passed.
 No QEMU boot,

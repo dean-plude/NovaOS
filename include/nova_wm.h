@@ -158,10 +158,10 @@ typedef struct NovaWmCopySurfaceRequest {
     NovaWmSurfaceSlice slice;
 } NovaWmCopySurfaceRequest;
 
-_Static_assert(sizeof(NovaWmSurfaceList) == 3112, "WM surface list ABI");
+_Static_assert(sizeof(NovaWmSurfaceList) == 3624, "WM surface list ABI");
 _Static_assert(offsetof(NovaWmSurfaceList, surfaces) == 40, "WM surface list prefix ABI");
-_Static_assert(sizeof(NovaWmCopySurfaceRequest) == 96, "WM surface copy request ABI");
-_Static_assert(offsetof(NovaWmCopySurfaceRequest, slice) == 80, "WM surface copy slice ABI");
+_Static_assert(sizeof(NovaWmCopySurfaceRequest) == 104, "WM surface copy request ABI");
+_Static_assert(offsetof(NovaWmCopySurfaceRequest, slice) == 88, "WM surface copy slice ABI");
 _Static_assert(sizeof(NovaWmDisplayGrant) == 88, "WM display grant ABI");
 _Static_assert(sizeof(NovaWmDisplayRequest) == 64, "WM display request ABI");
 _Static_assert(offsetof(NovaWmDisplayGrant, address) == 48, "WM display address ABI");

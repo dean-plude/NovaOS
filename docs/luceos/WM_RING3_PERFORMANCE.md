@@ -27,15 +27,15 @@ observations, not runtime measurements.
 | M9.1 Theme quick wins | Reuse the pre-existing single-entry HTHEME cache keyed by theme generation and DPI; retain monotonically growing DIB dimensions and now validate the actual combined allocation against the existing 16 Mi-pixel cap. | Partial: source-level fix only; no runtime warm-up or visual-parity verification yet. |
 | M9.2 Copy scratch | One bounded scratch buffer is lazily allocated and reused for serialized surface-copy requests. | Partial: code review only; the buffer is kernel-lifetime because compositor teardown is outside the desktop lock. |
 | M9.3 Shared surfaces | Fixed `um_map_frames_view()` callback ownership and added permission ceilings to RO frame views: `NtProtectVirtualMemory` cannot add write access, and `um_write()` rejects kernel-mediated writes to them. | NO-GO: current GUI bitmap pages are private lazy-committed pages. Kernel-owned backing and broker leases remain unimplemented; runtime security coverage is still required. |
-| M9.4–M9.5 | Not implemented. | NO-GO pending M9.0 and safe shared input/output buffer contracts. |
+| M9.4 Content serial | Added `content_serial` to the versioned surface descriptor; `CTL_PRESENT` and successful front-buffer `CTL_XBLIT` writes advance it. | Partial: GPU fallback and other producer mutation paths still need audit; cache invalidation and damage association are not implemented. |
+| M9.5 Shared output | Not implemented. | NO-GO pending safe output buffer ownership, sealing, and buffer age tracking. |
 | M9.6 Event scheduling | Added a coalesced `SCENE_DIRTY` wake on scene invalidation, reports each dirty generation once, and changed the compositor wait from 20 ms to the one-second protocol maximum. | Partial: the one-second timeout remains to detect theme changes because theme publication has no explicit compositor notification; no QEMU idle/wakeup or stress verification yet. |
 | M9.7–M9.11 | Not implemented. | NO-GO pending measured M9.0 results and correct scene/output contracts. |
 
 ## M9.3 audit findings
 
-- The current surface descriptor carries only a backing generation, not a
-  content serial; protocol version 2 adds the scene-dirty event but still has
-  no acquire/map/lease opcodes.
+- The surface descriptor now distinguishes backing generation from content
+  serial. Protocol version 2 still has no acquire/map/lease opcodes.
 - GUI bitmap storage uses ordinary `um_commit()` pages. Resize/decommit can
   release those frames, so mapping producer PTE frames into the compositor
   would not establish safe ownership.

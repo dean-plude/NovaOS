@@ -14,7 +14,7 @@ typedef struct {
     NovaWmSceneFrame frames[NOVA_WM_SCENE_MAX_FRAMES];
 } NovaWmSceneFrames;
 
-_Static_assert(sizeof(NovaWmSceneFrames) == 11320, "WM scene list ABI");
+_Static_assert(sizeof(NovaWmSceneFrames) == 11832, "WM scene list ABI");
 
 enum {
     NOVA_WM_SCENE_BACKDROP_REPLAY = 1u << 0, /* transitional painted snapshots */

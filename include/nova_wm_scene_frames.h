@@ -74,5 +74,5 @@ typedef struct NovaWmSceneFrame {
     char title[NOVA_WM_SCENE_TITLE_MAX];
 } NovaWmSceneFrame;
 
-_Static_assert(sizeof(NovaWmSceneFrame) == 176, "WM scene frame ABI");
-_Static_assert(offsetof(NovaWmSceneFrame, title) == 112, "WM scene frame title ABI");
+_Static_assert(sizeof(NovaWmSceneFrame) == 184, "WM scene frame ABI");
+_Static_assert(offsetof(NovaWmSceneFrame, title) == 120, "WM scene frame title ABI");

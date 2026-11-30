@@ -129,6 +129,7 @@ typedef struct {
     UINT32      flags;              /* GUI_* */
     UINT64      bitmap;             /* user VA of the client bitmap */
     UINT64      surface_generation; /* desktop lock: backing or bitmap scale identity */
+    UINT64      surface_content_serial; /* published pixel version within this backing */
     int         stride;             /* pixels per bitmap row (the largest width) */
     int         maxw, maxh;         /* the largest client area, logical px (pmaxw / scale) */
     int         pmaxw, pmaxh;       /* the bitmap's size in pixels */
@@ -513,6 +514,7 @@ static bool gui_surface_desc(const WND *w, const GuiWin *g, UINT32 session,
         .scale = (UINT32)k, .stride_bytes = (UINT32)g->stride * sizeof(UINT32),
         .source_x = area.w ? (UINT32)(surface.src_x * k) : 0,
         .source_y = area.h ? (UINT32)(surface.src_y * k) : 0,
+        .content_serial = __atomic_load_n(&g->surface_content_serial, __ATOMIC_ACQUIRE),
     };
     return true;
 }
@@ -1003,6 +1005,17 @@ static bool gui_bitmap_commit(UmProcess *p, UINT64 va, UINT64 size, UINT16 slot)
     return true;
 }
 
+static void gui_surface_content_published(GuiWin *g)
+{
+    UINT64 serial = __atomic_add_fetch(&g->surface_content_serial, 1, __ATOMIC_ACQ_REL);
+    if (!serial) __atomic_add_fetch(&g->surface_content_serial, 1, __ATOMIC_ACQ_REL);
+}
+
+static void gui_surface_content_reset(GuiWin *g)
+{
+    __atomic_store_n(&g->surface_content_serial, 1, __ATOMIC_RELEASE);
+}
+
 /* Room for two bitmap pixels per logical pixel (CTL_SET_SCALE 2): a new,
  * larger bitmap (under DesktopLock: gui_paint reads it).  64-bit programs
  * keep the address (each window's slot has GUI_BITMAP_STRIDE bytes). */
@@ -1035,7 +1048,10 @@ static bool gui_grow_bitmap(GuiWin *g)
         }
     }
     um_unlock_excl(&p->lock);
-    if (ok || replaced) g->surface_generation = gui_surface_new_generation();
+    if (ok || replaced) {
+        g->surface_generation = gui_surface_new_generation();
+        gui_surface_content_reset(g);
+    }
     if (!ok) return false;
     g->bitmap = va;
     g->stride = g->pmaxw = pw;
@@ -1103,6 +1119,7 @@ static UINT64 sys_gui_create(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     DesktopLock();
     g->bitmap = va;
     g->surface_generation = gui_surface_new_generation();
+    gui_surface_content_reset(g);
     g->stride = pmaxw;
     g->maxw = maxw; g->maxh = maxh;
     g->pmaxw = pmaxw; g->pmaxh = pmaxh;
@@ -2525,20 +2542,25 @@ static UINT64 xblit(UmProcess *p, UINT64 target, UINT64 ptr)
         if (y < 0) { sy = -y; h += y; y = 0; }
         if (ox + x + w > g->pmaxw) w = g->pmaxw - ox - x;
         if (oy + y + h > g->pmaxh) h = g->pmaxh - oy - y;
+        bool wrote = false;
         for (int r = 0; r < h && w > 0; r++) {
             UINT64 src = b.buf + ((UINT64)(sy + r) * (UINT64)b.stride + (UINT64)sx) * 4;
             UINT64 dst = g->bitmap + ((UINT64)(oy + y + r) * g->stride + (UINT64)(ox + x)) * 4;
             UINT64 bk = g->back ? g->back + ((UINT64)(oy + y + r) * (UINT64)g->back_stride + (UINT64)(ox + x)) * 4 : 0;
             if (!(b.dir & 1)) {
-                if (!um_read(p, src, row, (UINT64)w * 4)) break;
-                um_write(g->proc, dst, row, (UINT64)w * 4);
+                if (!um_read(p, src, row, (UINT64)w * 4) ||
+                    !um_write(g->proc, dst, row, (UINT64)w * 4)) break;
+                wrote = true;
                 if (bk) um_write(g->proc, bk, row, (UINT64)w * 4);
             } else {
                 if (!um_read(g->proc, bk ? bk : dst, row, (UINT64)w * 4) || !um_write(p, src, row, (UINT64)w * 4)) break;
             }
         }
         rv = 1;
-        if (!(b.dir & 1)) WmInvalidate();
+        if (!(b.dir & 1)) {
+            if (wrote) gui_surface_content_published(g);
+            WmInvalidate();
+        }
     }
     DesktopUnlock();
     kfree(row);
@@ -2559,6 +2581,8 @@ static void present_damage(UINT32 id, UINT64 ptr)
     GuiWin *g = win_by_id(id);
     GdiRect cr;
     bool present = g && g->proc == UmCurrent() && !g->host && WmPresentClientRect(g->window, &cr);
+    if (captured && g && g->proc == UmCurrent() && !g->host && g->bitmap)
+        gui_surface_content_published(g);
     int k = g && g->scale > 1 ? g->scale : 1;
     UmScanoutOwner sender = {0};
     bool full = ticket && captured && present && g->bitmap && r[0] == 0 && r[1] == 0 &&
@@ -3328,6 +3352,7 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
             if (k != g->scale) {
                 g->scale = k;
                 g->surface_generation = gui_surface_new_generation();
+                gui_surface_content_reset(g);
                 g->maxw = g->pmaxw / k < g->lmaxw ? g->pmaxw / k : g->lmaxw;
                 g->maxh = g->pmaxh / k < g->lmaxh ? g->pmaxh / k : g->lmaxh;
                 if (g->cw > g->maxw) g->cw = g->maxw;

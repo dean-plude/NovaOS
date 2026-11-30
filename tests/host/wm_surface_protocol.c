@@ -1,5 +1,6 @@
 #include <assert.h>
 #include "../../include/nova_wm_surface.h"
+#include "../../include/nova_wm_scene.h"
 
 int main(void)
 {
@@ -7,7 +8,7 @@ int main(void)
         .generation = 0x100000001ULL, .id = 17, .format = NOVA_WM_SURFACE_COLORREF,
         .x = -80, .y = -40, .width = 128, .height = 32,
         .scale = 2, .stride_bytes = 1104,
-        .source_x = 12, .source_y = 2,
+        .source_x = 12, .source_y = 2, .content_serial = 1,
     };
     NovaWmSurfaceSlice s = { .width = 256, .height = 64 };
     assert(NovaWmSurfaceSliceFits(&desc, &s, NOVA_WM_SURFACE_COPY_MAX));
@@ -42,6 +43,12 @@ int main(void)
     changed = desc;
     changed.generation = 0;
     assert(!NovaWmSurfaceSliceFits(&changed, &s, 4));
+    changed = desc;
+    changed.content_serial = 0;
+    assert(!NovaWmSurfaceSliceFits(&changed, &s, 4));
+    changed = desc;
+    changed.content_serial++;
+    assert(NovaWmSurfaceSliceFits(&changed, &s, 4));
     changed = desc;
     changed.width = changed.height = 0;
     changed.source_x = changed.source_y = 0;

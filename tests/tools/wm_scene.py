@@ -166,17 +166,17 @@ def active_claim(log, start=0):
     return None
 
 
-def composed_both(log):
+def composed_both(log, start):
     claim = active_claim(log)
-    return claim is not None and COMPOSED.search(log, claim.end()) is not None
+    return claim and COMPOSED.search(log, max(start, claim.end()))
 
 
-def check_presenter(presenter, log, start, phase, scale):
+def check_presenter(presenter, log, phase, scale):
     if presenter == 'legacy':
         if CLAIM.search(log):
             raise AssertionError('legacy image unexpectedly used a Ring 3 presenter')
         return
-    claim = active_claim(log, start)
+    claim = active_claim(log)
     if not claim:
         raise AssertionError(f'{phase}: Ring 3 did not hold the scene')
     if tuple(map(int, claim.groups())) != (*VIEWPORTS[scale], scale):
@@ -201,10 +201,10 @@ def capture(args):
             raise AssertionError(f'guest did not select {mode}')
         if args.require_terminal_release and not RELEASE.search(serial_text(output)):
             raise AssertionError('opening the native Terminal did not log a scene release')
+        start = len(serial_text(output))
         log, ok = nova.run(r'start C:\Tests\wmscene64.exe pair', 35)
         if not ok:
             raise RuntimeError(f'fixture launcher did not complete\n{log}')
-        start = len(serial_text(output))
         nova.qmp.key('alt', 'f4')
         nova.move_to(0, 0)
         tail = wait_serial(
@@ -214,22 +214,21 @@ def capture(args):
         if set(CLIENT.findall(tail)) != {'32', '64'}:
             raise AssertionError('missing x64 or WoW64 x86 process start')
         if args.presenter == 'ring3':
-            tail = wait_serial(
-                output, start, 'Ring 3 did not claim and compose both clients after Terminal closed',
-                composed_both,
+            log = wait_serial(
+                output, 0, 'Ring 3 did not compose both clients with an active claim',
+                lambda log: composed_both(log, start),
             )
-            claim = active_claim(tail)
-            print(claim.group(), flush=True)
-            print(COMPOSED.search(tail, claim.end()).group(), flush=True)
+            print(active_claim(log).group(), flush=True)
+            print(composed_both(log, start).group(), flush=True)
         capture_frame(nova, output, 'two-clients', scale)
-        check_presenter(args.presenter, serial_text(output), start, 'two-clients', scale)
+        check_presenter(args.presenter, serial_text(output), 'two-clients', scale)
         for key, phase in (('f6', 'moved'), ('f7', 'resized')):
             mark = len(serial_text(output))
             nova.qmp.key(key)
             wait_serial(output, mark, f'fixture did not report {phase}',
                         lambda text: f'WM scene fixture {phase}' in text)
             capture_frame(nova, output, phase, scale)
-            check_presenter(args.presenter, serial_text(output), start, phase, scale)
+            check_presenter(args.presenter, serial_text(output), phase, scale)
         mark = len(serial_text(output))
         nova.qmp.key('f8')
         requested = 'WM scene fixture repaint requested'
@@ -242,7 +241,7 @@ def capture(args):
                                lambda text: requested in text and
                                PARTIAL.search(text, text.index(requested)))
             print(PARTIAL.search(tail, tail.index(requested)).group(), flush=True)
-        check_presenter(args.presenter, serial_text(output), start, 'repainted', scale)
+        check_presenter(args.presenter, serial_text(output), 'repainted', scale)
         if args.virtio_2d and args.presenter == 'ring3':
             receipts = list(VIRTIO_RECEIPT.finditer(serial_text(output)))
             if {event[1] for event in receipts} != {'full', 'partial'}:

@@ -125,7 +125,7 @@ UXAPI void WINAPI SetThemeAppProperties(DWORD flags)
     ThemeSessionRelease();
 }
 
-static HTHEME open_theme(HWND window, LPCWSTR classes, DWORD flags, UINT dpi)
+static HTHEME open_theme(HWND window, LPCWSTR classes, DWORD flags, UINT dpi, BOOL associate)
 {
     if (!classes || !*classes || !dpi || (flags & ~(OTD_FORCE_RECT_SIZING | OTD_NONCLIENT))) {
         SetLastError(ERROR_INVALID_PARAMETER);
@@ -148,8 +148,9 @@ static HTHEME open_theme(HWND window, LPCWSTR classes, DWORD flags, UINT dpi)
             if (h) {
                 if (!++last_token) ++last_token;
                 token = (HTHEME)last_token;
-                if (window) detach_window_handles(window);
-                *h = (ThemeHandle){handles, token, window, view->generation, cls, dpi, flags};
+                HWND owner = associate ? window : NULL;
+                if (owner) detach_window_handles(owner);
+                *h = (ThemeHandle){handles, token, owner, view->generation, cls, dpi, flags};
                 handles = h;
             } else error = ERROR_NOT_ENOUGH_MEMORY;
         }
@@ -162,7 +163,7 @@ static HTHEME open_theme(HWND window, LPCWSTR classes, DWORD flags, UINT dpi)
 UXAPI HTHEME WINAPI OpenThemeDataEx(HWND window, LPCWSTR classes, DWORD flags)
 {
     UINT dpi = window ? GetDpiForWindow(window) : GetDpiForSystem();
-    return open_theme(window, classes, flags, dpi ? dpi : 96);
+    return open_theme(window, classes, flags, dpi ? dpi : 96, TRUE);
 }
 
 UXAPI HTHEME WINAPI OpenThemeData(HWND window, LPCWSTR classes)
@@ -172,7 +173,13 @@ UXAPI HTHEME WINAPI OpenThemeData(HWND window, LPCWSTR classes)
 
 UXAPI HTHEME WINAPI OpenThemeDataForDpi(HWND window, LPCWSTR classes, UINT dpi)
 {
-    return open_theme(window, classes, 0, dpi);
+    return open_theme(window, classes, 0, dpi, TRUE);
+}
+
+UXAPI HTHEME WINAPI NovaOpenControlThemeData(HWND window, LPCWSTR classes, DWORD flags)
+{
+    UINT dpi = window ? GetDpiForWindow(window) : GetDpiForSystem();
+    return open_theme(window, classes, flags, dpi ? dpi : 96, FALSE);
 }
 
 UXAPI HTHEME WINAPI GetWindowTheme(HWND window)

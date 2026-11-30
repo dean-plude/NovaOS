@@ -14,6 +14,8 @@ diagnostic image, also pass --writer-pe /path/to/gltest.exe or gltest32.exe.
 Add --ring3-handoff for the combined GL scene diagnostic image. It builds the
 ordinary client with the matching MinGW compiler and checks Win+L on the same
 SPICE connection.
+Use --native-writer on a dedicated Ring 3 compositor image to start the
+writer from the desktop shell without installing Mesa or opening Terminal.
 The runner uses Mesa 3D installed in the image, or installs it offline from
 --mesa-stage DIR prepared by tools/ci/stage-graphics.sh. Pillow reads the PPMs.
 Use --build-only to link the native probe without booting NovaOS.
@@ -40,6 +42,7 @@ PROFILE = 'virtio-vga-gl,id=gpu,blob=on,hostmem=1G,max_outputs=2,xres=1920,yres=
 WIDTH, HEIGHT = 1920, 1080
 Q35_CPU = 'qemu64,+rdtscp,+ssse3,+sse4.1,+sse4.2,+popcnt,+xsave,+xsaveopt,+avx,+f16c'
 GUEST_WRITER = r'C:\Tests\glwriter.exe'
+GUEST_NATIVE_WRITER = r'C:\Programs\m7directprobe.exe'
 GUEST_SCENE = r'C:\Tests\wmrecover.exe'
 WARM_GEOMETRY = re.compile(r'present: quadrants at (-?\d+) (-?\d+) (\d+) (\d+)')
 WRITER_GEOMETRY = re.compile(r'writer: magenta submitted at (-?\d+) (-?\d+) (\d+) (\d+)')
@@ -167,9 +170,8 @@ def type_guest(stream, command):
 
 
 @contextmanager
-def writer_observer(client, spice_socket, output, ring3):
+def writer_observer(client, spice_socket, output, mode):
     log = output / 'spice-writer.log'
-    mode = '--writer-scene-sequence' if ring3 else '--writer-sequence'
     with log.open('wb') as capture_log:
         proc = subprocess.Popen([str(client), str(spice_socket), str(WIDTH), str(HEIGHT),
                                  str(output), mode],
@@ -301,7 +303,8 @@ def replay_writer(args, client, spice_socket, output, serial, emulator, stream):
 
     # Keep the same connection throughout. SPICE may send copies of the
     # same Unix descriptor, whose IOSurface identifier is read only once.
-    with writer_observer(client, spice_socket, output, args.ring3_handoff) as observer:
+    capture_mode = '--writer-scene-sequence' if args.ring3_handoff else '--writer-sequence'
+    with writer_observer(client, spice_socket, output, capture_mode) as observer:
         start = serial.stat().st_size
         type_guest(stream, f'{GUEST_WRITER} present')
         geometry = serial_pattern(serial, emulator, start, WARM_GEOMETRY)
@@ -351,6 +354,35 @@ def replay_writer(args, client, spice_socket, output, serial, emulator, stream):
     print(f'VirGL writer handoff passed with exact magenta and cyan in client {geometry}')
 
 
+def replay_native_writer(client, spice_socket, output, serial, emulator, stream):
+    initial = serial_pattern(serial, emulator, 0, CLAIM)
+    pid, generation, width, height, scale = map(int, initial.groups())
+    if (width, height, scale) != (WIDTH, HEIGHT, 1):
+        raise AssertionError('unexpected native compositor viewport')
+    composed = (rf'nova-wm\.exe \(PID {pid}, detached\): nova-wm: composed '
+                r'(?:[3-9]|[1-9]\d+) USER surfaces in Ring 3')
+    serial_pattern(serial, emulator, 0, composed)
+    with writer_observer(client, spice_socket, output, '--writer-native-sequence') as observer:
+        start = serial.stat().st_size
+        key(stream, 'meta_l')
+        time.sleep(1)
+        type_guest(stream, 'm7directprobe')
+        geometry = tuple(map(int, serial_pattern(serial, emulator, start, WRITER_GEOMETRY).groups()))
+        serial_pattern(serial, emulator, start, rf'\[WM SCENE\] released generation {generation}\b')
+        serial_pattern(serial, emulator, start, r'\[WM GL DIAG\] direct delivered serial [1-9]\d*')
+        test_color(writer_frame(observer, output, 'direct'), geometry, (255, 0, 255))
+
+        start = serial.stat().st_size
+        key(stream, 'f8')
+        serial_pattern(serial, emulator, start, r'\[WM GL DIAG\] drained; fresh bitmap ticket [1-9]\d*')
+        test_color(writer_frame(observer, output, 'software'), geometry, (0, 255, 255))
+        resumed = serial_pattern(serial, emulator, start, CLAIM)
+        if int(resumed[1]) != pid or int(resumed[2]) <= generation:
+            raise AssertionError('the native compositor did not reclaim the scanout in a new generation')
+        serial_pattern(serial, emulator, start + resumed.end(), composed)
+    print(f'PASS native VirGL direct and software handoff, compositor PID {pid}, generation {resumed[2]}')
+
+
 def capture(args, client, output):
     if any(',' in str(p) for p in (args.image, args.firmware, output)):
         raise ValueError('image and firmware paths must fit a QEMU drive argument')
@@ -370,6 +402,13 @@ def capture(args, client, output):
             puts = [(str(args.writer_pe.resolve()), GUEST_WRITER)]
             if args.ring3_handoff:
                 puts.append((str(build_scene_client(output, args.writer_pe)), GUEST_SCENE))
+            if args.native_writer:
+                binary = output / 'm7directprobe.exe'
+                source = Path(__file__).with_name('fixtures') / 'wm-native-gpu-writer.c'
+                subprocess.run(['x86_64-w64-mingw32-gcc', '-std=c11', '-O2', '-Wall',
+                                '-Wextra', '-Werror', '-mwindows', str(source), '-o', str(binary)],
+                               check=True)
+                puts.append((str(binary), GUEST_NATIVE_WRITER))
             if args.mesa_stage:
                 puts += [(str(args.mesa_stage / '7zip'), r'C:\Programs\7-Zip'),
                          (str(args.mesa_stage / 'downloads'), r'C:\Downloads')]
@@ -389,7 +428,7 @@ def capture(args, client, output):
             try:
                 wait_file(serial, b'has 2 outputs: the primary monitor is its output 1', emulator, 180)
                 wait_file(serial, b'Desktop event loop started', emulator, 180)
-                if args.software_first_smoke:
+                if args.software_first_smoke or args.native_writer:
                     wait_file(serial, b'software-first armed VirGL2', emulator, 90)
                     wait_file(serial, b'[WM GL SCENE] first exact scene upload verified', emulator, 90)
                     wait_file(serial, b'[WM SCENE] Ring 3 presenter PID', emulator, 90)
@@ -400,7 +439,10 @@ def capture(args, client, output):
                         with monitor.makefile('rwb') as stream:
                             stream.readline()
                             qmp(stream, 'qmp_capabilities')
-                            replay_writer(args, client, spice_socket, output, serial, emulator, stream)
+                            if args.native_writer:
+                                replay_native_writer(client, spice_socket, output, serial, emulator, stream)
+                            else:
+                                replay_writer(args, client, spice_socket, output, serial, emulator, stream)
                             qmp(stream, 'quit')
                     return
                 with (output / 'capture.log').open('wb') as capture_log:
@@ -457,6 +499,8 @@ def main():
                         help='require the kernel to trigger the writer fixture repaint')
     parser.add_argument('--ring3-handoff', action='store_true',
                         help='extend the writer replay with the qualified Ring 3 scene and Win+L')
+    parser.add_argument('--native-writer', action='store_true',
+                        help='test direct presentation and return to the dedicated compositor')
     parser.add_argument('--software-first-smoke', action='store_true',
                         help='capture a Ring 3 desktop booted from software on a VirGL primary')
     parser.add_argument('--lock-smoke', action='store_true',
@@ -475,6 +519,9 @@ def main():
         parser.error('--lock-smoke requires --software-first-smoke')
     if (args.kernel_repaint or args.ring3_handoff) and not args.writer_pe:
         parser.error('--kernel-repaint and --ring3-handoff require --writer-pe')
+    if args.native_writer and (not args.writer_pe or args.ring3_handoff or
+                               args.kernel_repaint or args.mesa_stage):
+        parser.error('--native-writer requires --writer-pe on the dedicated compositor image')
     if args.mesa_stage and (not args.writer_pe or not all(
             (args.mesa_stage / d).is_dir() for d in ('7zip', 'downloads'))):
         parser.error('--mesa-stage requires --writer-pe and a graphics stage with 7zip/ and downloads/')

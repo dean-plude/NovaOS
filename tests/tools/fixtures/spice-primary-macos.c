@@ -302,7 +302,7 @@ int main(int argc, char **argv)
     if ((argc != 5 && argc != 6 && argc != 10 && argc != 11) || argv[1][0] != '/' || lstat(argv[1], &socket_info) ||
         !S_ISSOCK(socket_info.st_mode) || socket_info.st_uid != getuid()) {
         fprintf(stderr, "Usage: %s OWNED_UNIX_SOCKET WIDTH HEIGHT NEW.ppm "
-                        "[--desktop | --desktop-lock | --pixel X Y R G B | --color R G B COUNT | --writer-sequence | --writer-scene-sequence]\n",
+                        "[--desktop | --desktop-lock | --pixel X Y R G B | --color R G B COUNT | --writer-sequence | --writer-scene-sequence | --writer-native-sequence]\n",
                         argv[0]);
         return 2;
     }
@@ -312,9 +312,11 @@ int main(int argc, char **argv)
         capture.desktop = strcmp(argv[5], "--desktop") == 0;
         capture.desktop_lock = strcmp(argv[5], "--desktop-lock") == 0;
         capture.ring3_sequence = strcmp(argv[5], "--writer-scene-sequence") == 0;
-        if ((capture.ring3_sequence || capture.desktop_lock) &&
+        bool native_writer = strcmp(argv[5], "--writer-native-sequence") == 0;
+        if ((capture.ring3_sequence || native_writer || capture.desktop_lock) &&
             (capture.width != 1920 || capture.height != 1080)) return 2;
-        capture.writer_sequence = capture.ring3_sequence || strcmp(argv[5], "--writer-sequence") == 0;
+        capture.writer_sequence = capture.ring3_sequence || native_writer || strcmp(argv[5], "--writer-sequence") == 0;
+        if (native_writer) capture.writer_step = 1;
         if (!capture.desktop && !capture.desktop_lock && !capture.writer_sequence) return 2;
     }
     if (argc == 10 && (strcmp(argv[5], "--color") || !parse_color(&capture, argv + 6))) return 2;

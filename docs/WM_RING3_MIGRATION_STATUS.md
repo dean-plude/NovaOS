@@ -344,6 +344,24 @@ worktree `LuceOS-wm-ring3-scene-test`.
   coincidono fuori dagli orologi (`m4-backdrop-replay/`).
   Gli sfondi con trasparenza conservano la composizione
   nativa perché campionano il framebuffer precedente.
+- `4afaead9` e `0102331f` spostano i menu contestuali
+  ordinari nel PE insieme al dock sottostante. Il menu
+  aperto, l'hover e il tema scelto dal menu coincidono
+  fuori dagli orologi (`m4-context-menu-replay/`).
+- `93e7cfe0`, `026aac8a` e `c0a9fa28` migrano
+  Foto con asset privati fino a 16 MiB per viewport.
+  `Sunset.png` e il ritorno alla galleria producono
+  gli stessi pixel nel client a 1× e 2×. Nell'intero
+  schermo solo i campi dinamici degli orologi variano
+  durante la vista del file a 2×
+  (`photos/runtime.md`, `20f4b6a4`).
+- `77a7d6a9` e `6a944fdf` portano Questo PC senza
+  selezione. Il replay mostra due dischi, verifica l'ACK
+  dopo il clic nell'area vuota e il percorso nativo
+  quando C: viene selezionato. Il disco FAT di prova in
+  sola lettura conserva gli stessi valori e gli stessi
+  pixel. Il confronto maschera solo il valore dinamico
+  della RAM libera di C: e gli orologi (`c984ed58`).
 - `005d1ad7` e `a74e3ad0` estraggono le decisioni di geometria,
   stack, focus di sessione e routing modale. Oltre 51.000 casi di
   geometria e 99.000 scelte di stack corrispondono alle formule e
@@ -389,6 +407,18 @@ worktree `LuceOS-wm-ring3-scene-test`.
   e tasti raggiunti dalla finestra successiva. `SWP_HIDEWINDOW`
   resta sincrono nel percorso nativo (`m5-visibility-replay-f11/`,
   `d3a26669`, `91cd365f`).
+
+- `b8c937ae` estende il piazzamento sincrono a WoW64.
+  Il token arriva prima del ritorno Win32 sulla finestra
+  visibile. Con la finestra nascosta il commit rimane
+  nativo. Entrambe le varianti restituiscono subito le
+  coordinate attese (`m5-position-wow-replay/`, `8e9b8655`).
+- `f14f893d` e `82dce429` delegano la scelta della
+  finestra modale quando si preme il tasto sinistro sulla
+  cornice disabilitata del proprietario. Il test verifica
+  il commit e la consegna del tasto alla finestra posseduta
+  superiore. Una seconda pressione destra usa il percorso
+  nativo dopo un riordino (`m5-modal-replay/`, `84595a27`).
 
 ## Verifiche di compatibilità successive a M3
 
@@ -442,3 +472,25 @@ worktree `LuceOS-wm-ring3-scene-test`.
   (`m6-virtio-2d-visibility/`). Questa evidenza riguarda
   il percorso 2D. Il profilo virgl con scanout primario
   resta da verificare visivamente.
+
+- `56628c1e` distingue i limiti logici del primario
+  da quelli del raster virtuale. La prova a due monitor
+  confronta su entrambi i monitor il desktop, Start Home e
+  la ricerca. Il peer invia gli ACK di Start e le sei
+  catture coincidono fuori dagli orologi (`48f5a6eb`,
+  `m6-multimon-shell-replay/`).
+- Il profilo diagnostico isolato `7d03d5e1` ha armato
+  un solo output RAM VirtIO 2D. QEMU ha osservato la
+  pubblicazione e il completamento dello stesso upload
+  asincrono e il drain prima di Win+L. Il desktop
+  coincide fuori dagli orologi. La schermata bloccata
+  coincide integralmente (`m6-virtio-2d-active/`,
+  `m6-virtio-2d-reference-lock/`). La serie combinata
+  con il compositor è ancora in verifica.
+- La suite core sul candidato precedente ha riprodotto
+  `cachetest.c:143`: il compositor riavviato dopo UAC
+  consuma RAM tra le due letture di memoria libera del
+  test. La prova stock separata passa con la baseline e
+  riproduce il fallimento con il candidato
+  (`m6-core-cache-reference/`, `m6-core-cache-candidate/`).
+  La correzione della transizione è in sviluppo.

@@ -15,7 +15,19 @@ static VTerm *term;
 static VTermScreen *screen;
 static COORD dimensions;
 static int cell_width;
-static bool cursor_visible = true;
+static bool cursor_visible = true, alternate_screen;
+static int suppressed_character;
+static int history_start, history_count, scroll_back;
+
+typedef struct {
+    int columns;
+    VTermScreenCell cells[T_COLS];
+} HistoryLine;
+static HistoryLine *history;
+
+typedef struct { int row, col; } TextPoint;
+static TextPoint anchor, selection_end;
+static bool selecting;
 static WCHAR lead_surrogate;
 
 static void release_handle(HANDLE *handle)
@@ -37,6 +49,10 @@ static void close_session(void)
         vterm_free(term);
         term = NULL;
         screen = NULL;
+    }
+    if (history) {
+        HeapFree(GetProcessHeap(), 0, history);
+        history = NULL;
     }
 }
 
@@ -84,11 +100,128 @@ static int property(VTermProp prop, VTermValue *value, void *unused)
 {
     (void)unused;
     if (prop == VTERM_PROP_CURSORVISIBLE) cursor_visible = value->boolean != 0;
+    if (prop == VTERM_PROP_ALTSCREEN) {
+        alternate_screen = value->boolean != 0;
+        scroll_back = 0;
+        anchor = selection_end;
+    }
     return 1;
+}
+
+static int clamp(int value, int minimum, int maximum)
+{
+    return value < minimum ? minimum : value > maximum ? maximum : value;
+}
+
+static void reset_selection(void)
+{
+    anchor = selection_end;
+    selecting = false;
+}
+
+static VTermScreenCell blank_cell(void)
+{
+    VTermScreenCell cell = {.width = 1};
+    vterm_color_rgb(&cell.fg, GetRValue(T_FG), GetGValue(T_FG), GetBValue(T_FG));
+    vterm_color_rgb(&cell.bg, GetRValue(T_BG), GetGValue(T_BG), GetBValue(T_BG));
+    cell.fg.type |= VTERM_COLOR_DEFAULT_FG;
+    cell.bg.type |= VTERM_COLOR_DEFAULT_BG;
+    return cell;
+}
+
+static int push_line(int columns, const VTermScreenCell *cells, void *unused)
+{
+    (void)unused;
+    if (history_count == T_ROWS) {
+        history_start = (history_start + 1) % T_ROWS;
+        --history_count;
+    }
+    HistoryLine *line = &history[(history_start + history_count) % T_ROWS];
+    line->columns = clamp(columns, 0, T_COLS);
+    memcpy(line->cells, cells, (size_t)line->columns * sizeof(*cells));
+    ++history_count;
+    if (scroll_back) scroll_back = clamp(scroll_back + 1, 0, history_count);
+    reset_selection();
+    return 1;
+}
+
+static int pop_line(int columns, VTermScreenCell *cells, void *unused)
+{
+    (void)unused;
+    if (!history_count) return 0;
+    const HistoryLine *line = &history[(history_start + --history_count) % T_ROWS];
+    VTermScreenCell blank = blank_cell();
+    for (int c = 0; c < columns;) {
+        VTermScreenCell cell = c < line->columns ? line->cells[c] : blank;
+        if (cell.width < 1 || cell.width > columns - c) cell = blank;
+        cells[c] = cell;
+        if (cell.width == 2) cells[c + 1] = (VTermScreenCell){0};
+        c += cell.width;
+    }
+    if (scroll_back > history_count) scroll_back = history_count;
+    reset_selection();
+    return 1;
+}
+
+static int clear_history(void *unused)
+{
+    (void)unused;
+    history_start = history_count = scroll_back = 0;
+    reset_selection();
+    return 1;
+}
+
+static int first_row(void)
+{
+    return alternate_screen ? 0 : history_count - scroll_back;
+}
+
+static int total_rows(void)
+{
+    return (alternate_screen ? 0 : history_count) + dimensions.Y;
+}
+
+static VTermScreenCell cell_at(int row, int col)
+{
+    if (row < 0 || row >= total_rows() || col < 0 || col >= dimensions.X) return blank_cell();
+    if (!alternate_screen) {
+        if (row < history_count) {
+            const HistoryLine *line = &history[(history_start + row) % T_ROWS];
+            return col < line->columns ? line->cells[col] : blank_cell();
+        }
+        row -= history_count;
+    }
+    VTermScreenCell cell;
+    return vterm_screen_get_cell(screen, (VTermPos){row, col}, &cell) ? cell : blank_cell();
+}
+
+static bool point_before(TextPoint first, TextPoint second)
+{
+    return first.row < second.row || (first.row == second.row && first.col < second.col);
+}
+
+static bool selection_bounds(TextPoint *first, TextPoint *end)
+{
+    if (point_before(anchor, selection_end)) {
+        *first = anchor;
+        *end = selection_end;
+        return true;
+    }
+    *first = selection_end;
+    *end = anchor;
+    return point_before(*first, *end);
+}
+
+static void scroll_view(HWND w, int rows)
+{
+    if (!alternate_screen) scroll_back = clamp(scroll_back + rows, 0, history_count);
+    InvalidateRect(w, NULL, FALSE);
 }
 
 static bool open_session(COORD size)
 {
+    history = HeapAlloc(GetProcessHeap(), 0, T_ROWS * sizeof(*history));
+    if (!history) return false;
     HANDLE read_input = NULL, write_output = NULL;
     SECURITY_ATTRIBUTES attr = {sizeof(attr), NULL, FALSE};
     bool opened = false;
@@ -98,7 +231,10 @@ static bool open_session(COORD size)
         dimensions = size;
         term = vterm_new(size.Y, size.X);
         if (term) {
-            static const VTermScreenCallbacks callbacks = {.settermprop = property};
+            static const VTermScreenCallbacks callbacks = {
+                .settermprop = property, .sb_pushline = push_line,
+                .sb_popline = pop_line, .sb_clear = clear_history,
+            };
             vterm_set_utf8(term, 1);
             vterm_output_set_callback(term, write_input, NULL);
             screen = vterm_obtain_screen(term);
@@ -154,6 +290,7 @@ static void resize_terminal(HWND w)
     if (ResizePseudoConsole(console, size) == S_OK) {
         vterm_set_size(term, size.Y, size.X);
         dimensions = size;
+        reset_selection();
         InvalidateRect(w, NULL, FALSE);
     }
 }
@@ -207,13 +344,23 @@ static void draw_screen(HWND w)
     HGDIOBJ old = SelectObject(dc, font);
     SetBkMode(dc, TRANSPARENT);
     int x0 = px(T_PAD);
+    TextPoint first, end;
+    bool selection = selection_bounds(&first, &end);
+    int viewport = first_row();
     for (int row = 0; row < dimensions.Y; ++row) {
         int y = px(T_PAD + row * T_LINE_H);
         for (int col = 0; col < dimensions.X; ++col) {
-            VTermScreenCell cell;
-            if (!vterm_screen_get_cell(screen, (VTermPos){row,col}, &cell) || !cell.width) continue;
+            int line = viewport + row;
+            VTermScreenCell cell = cell_at(line, col);
+            if (!cell.width || cell.chars[0] == UINT32_MAX) continue;
             COLORREF fg = cell_color(cell.fg, true), bg = cell_color(cell.bg, false);
             if (cell.attrs.reverse) { COLORREF swap = fg; fg = bg; bg = swap; }
+            TextPoint here = {line, col}, next = {line, col + cell.width};
+            if (selection && point_before(first, next) && point_before(here, end)) {
+                bg = RGB((GetRValue(bg) * 165 + 76 * 90) / 255,
+                         (GetGValue(bg) * 165 + 194 * 90) / 255,
+                         (GetBValue(bg) * 165 + 255 * 90) / 255);
+            }
             int x = x0 + col * cell_width;
             if (bg != T_BG) {
                 RECT rect = {x,y,x + cell.width * cell_width,y + px(T_LINE_H)};
@@ -230,7 +377,7 @@ static void draw_screen(HWND w)
             }
         }
     }
-    if (cursor_visible && GetActiveWindow() == w) {
+    if (!scroll_back && cursor_visible && GetActiveWindow() == w) {
         VTermPos cursor;
         vterm_state_get_cursorpos(vterm_obtain_state(term), &cursor);
         int x = x0 + cursor.col * cell_width, y = px(T_PAD + cursor.row * T_LINE_H + 15);
@@ -238,8 +385,120 @@ static void draw_screen(HWND w)
         HBRUSH brush = CreateSolidBrush(T_FG);
         if (brush) { FillRect(dc, &rect, brush); DeleteObject(brush); }
     }
+    if (scroll_back) {
+        SetTextColor(dc, RGB(0x80, 0x80, 0x80));
+        static const WCHAR indicator[] = L"(scrolled back)";
+        TextOutW(dc, x0, px(T_PAD), indicator, sizeof(indicator) / sizeof(*indicator) - 1);
+    }
     SelectObject(dc, old);
     EndPaint(w, &ps);
+}
+
+static bool copy_selection(HWND w)
+{
+    TextPoint first, end;
+    if (!selection_bounds(&first, &end) || !OpenClipboard(w)) return false;
+    SIZE_T capacity = (SIZE_T)(end.row - first.row + 1) *
+                     (dimensions.X * VTERM_MAX_CHARS_PER_CELL * 2 + 2) + 1;
+    HGLOBAL data = GlobalAlloc(GMEM_MOVEABLE, capacity * sizeof(WCHAR));
+    WCHAR *text = data ? GlobalLock(data) : NULL;
+    bool copied = false;
+    if (text) {
+        SIZE_T length = 0;
+        for (int row = first.row; row <= end.row; ++row) {
+            int a = row == first.row ? first.col : 0;
+            int b = row == end.row ? end.col : dimensions.X;
+            while (b > a && !cell_at(row, b - 1).chars[0]) --b;
+            for (int col = a; col < b; ++col) {
+                VTermScreenCell cell = cell_at(row, col);
+                if (!cell.width || cell.chars[0] == UINT32_MAX) continue;
+                if (!cell.chars[0]) text[length++] = ' ';
+                for (unsigned i = 0; i < VTERM_MAX_CHARS_PER_CELL && cell.chars[i]; ++i)
+                    length += append_char(text + length, cell.chars[i]);
+            }
+            if (row < end.row) { text[length++] = '\r'; text[length++] = '\n'; }
+        }
+        text[length] = 0;
+        GlobalUnlock(data);
+        copied = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, data);
+    }
+    if (data && !copied) GlobalFree(data);
+    CloseClipboard();
+    if (copied) reset_selection();
+    InvalidateRect(w, NULL, FALSE);
+    return copied;
+}
+
+static void paste(HWND w)
+{
+    if (!OpenClipboard(w)) return;
+    HGLOBAL data = GetClipboardData(CF_UNICODETEXT);
+    const WCHAR *text = data ? GlobalLock(data) : NULL;
+    WCHAR input[8192];
+    SIZE_T count = 0;
+    if (text) {
+        SIZE_T capacity = GlobalSize(data) / sizeof(*text);
+        while (count < capacity && count < sizeof(input) / sizeof(*input) && text[count]) {
+            input[count] = text[count];
+            ++count;
+        }
+        GlobalUnlock(data);
+    }
+    CloseClipboard();
+    reset_selection();
+    scroll_back = 0;
+    if (count) vterm_keyboard_start_paste(term);
+    for (SIZE_T i = 0; i < count; ++i) {
+        uint32_t c = input[i];
+        if (c == '\r' && i + 1 < count && input[i + 1] == '\n') continue;
+        if (c == '\r' || c == '\n') {
+            vterm_keyboard_key(term, VTERM_KEY_ENTER, VTERM_MOD_NONE);
+            continue;
+        }
+        if (c == '\t') c = ' ';
+        if (c < ' ') continue;
+        if (c >= 0xd800 && c <= 0xdbff && i + 1 < count && input[i + 1] >= 0xdc00 && input[i + 1] <= 0xdfff)
+            c = 0x10000 + ((c - 0xd800) << 10) + (input[++i] - 0xdc00);
+        else if (c >= 0xd800 && c <= 0xdfff) c = 0xfffd;
+        vterm_keyboard_unichar(term, c, VTERM_MOD_NONE);
+    }
+    if (count) vterm_keyboard_end_paste(term);
+    InvalidateRect(w, NULL, FALSE);
+}
+
+static void mouse(HWND w, UINT msg, LPARAM point)
+{
+    if (!term || !cell_width) return;
+    int x = (short)LOWORD(point), y = (short)HIWORD(point);
+    TextPoint here = {
+        first_row() + clamp((logical(y) - T_PAD) / T_LINE_H, 0, dimensions.Y - 1),
+        clamp((x - px(T_PAD) + cell_width / 2) / cell_width, 0, dimensions.X),
+    };
+    if (msg == WM_LBUTTONDOWN) {
+        selecting = true;
+        anchor = selection_end = here;
+        SetCapture(w);
+    } else if (msg == WM_LBUTTONDBLCLK) {
+        selecting = false;
+        selection_end = anchor = here;
+        while (anchor.col > 0) {
+            uint32_t before = cell_at(here.row, anchor.col - 1).chars[0];
+            if (!before || before == ' ') break;
+            --anchor.col;
+        }
+        while (selection_end.col < dimensions.X) {
+            uint32_t at = cell_at(here.row, selection_end.col).chars[0];
+            if (!at || at == ' ') break;
+            ++selection_end.col;
+        }
+    } else if (selecting) {
+        selection_end = here;
+    }
+    if (msg == WM_LBUTTONUP) {
+        selecting = false;
+        if (GetCapture() == w) ReleaseCapture();
+    }
+    InvalidateRect(w, NULL, FALSE);
 }
 
 static bool send_key(WPARAM key)
@@ -281,10 +540,57 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     switch (msg) {
     case WM_PAINT: draw_screen(w); return 0;
     case WM_TIMER: receive_output(w); return 0;
-    case WM_KEYDOWN:
-        if (send_key(wp)) return 0;
+    case WM_KEYDOWN: {
+        suppressed_character = 0;
+        bool control = GetKeyState(VK_CONTROL) < 0;
+        bool shift = GetKeyState(VK_SHIFT) < 0;
+        if (term && control && wp == 'C') {
+            bool copied = copy_selection(w);
+            if (copied || shift) {
+                suppressed_character = 3;
+                return 0;
+            }
+        }
+        if (term && ((control && wp == 'V') || (shift && wp == VK_INSERT))) {
+            paste(w);
+            suppressed_character = 22;
+            return 0;
+        }
+        if (!alternate_screen && (wp == VK_PRIOR || wp == VK_NEXT) &&
+            (scroll_back || shift || wp == VK_PRIOR)) {
+            scroll_view(w, (wp == VK_PRIOR ? 1 : -1) * dimensions.Y);
+            return 0;
+        }
+        if (send_key(wp)) {
+            if (scroll_back) scroll_view(w, -scroll_back);
+            reset_selection();
+            return 0;
+        }
         break;
-    case WM_CHAR: send_character(wp); return 0;
+    }
+    case WM_CHAR:
+        if (!suppressed_character || wp != (WPARAM)suppressed_character) {
+            if (scroll_back) scroll_view(w, -scroll_back);
+            reset_selection();
+            send_character(wp);
+        }
+        suppressed_character = 0;
+        return 0;
+    case WM_MOUSEWHEEL:
+        scroll_view(w, 3 * (short)HIWORD(wp) / WHEEL_DELTA);
+        return 0;
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK:
+    case WM_LBUTTONUP:
+    case WM_MOUSEMOVE:
+        mouse(w, msg, lp);
+        return 0;
+    case WM_RBUTTONUP:
+        if (term && !copy_selection(w)) paste(w);
+        return 0;
+    case WM_CAPTURECHANGED:
+        selecting = false;
+        return 0;
     case WM_DPICHANGED: {
         RECT *r = (RECT *)lp;
         update_font(w);
@@ -306,6 +612,7 @@ int main(void)
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     HINSTANCE instance = GetModuleHandleW(NULL);
     WNDCLASSW cls = {
+        .style = CS_DBLCLKS,
         .lpfnWndProc = window_proc, .hInstance = instance,
         .hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512)), .lpszClassName = L"NovaTerminal",
     };

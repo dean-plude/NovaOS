@@ -129,7 +129,7 @@ def replay(nova, dest, terminal_in_ring3, suspend_only=False, virtio_2d=False):
         upload = r'\[WM VIRTIO\] full transfer and flush verified epoch (\d+) allocation \d+ binding (\d+)'
         previous_upload = list(re.finditer(upload, log()))[-1] if virtio_2d else None
         mark = len(log())
-        nova.qmp.type('sleep\n')
+        nova.qmp.type('sleeptest\n')
         _, sleep = wait(r'\[SHELL\] Sleeping', mark)
         release = re.search(RELEASE, log()[mark:sleep])
         assert release and int(release[1]) >= generation, 'scene was not revoked before sleep'
@@ -148,6 +148,7 @@ def replay(nova, dest, terminal_in_ring3, suspend_only=False, virtio_2d=False):
         replacement, new_session, new_epoch = map(int, successor.groups())
         assert replacement != pid and new_session == session and new_epoch > epoch, successor.group()
         wait(rf'\[WM ROLE\] control acknowledged epoch {new_epoch} sequence 1\b', after)
+        wait(r'\[UM\] sleeptest\.exe \(PID \d+\) exited', awake)
         mark = len(log())
         nova.qmp.key('alt', 'f4')
         pending_scene(mark, BOOT_MODE, 'after-suspend', replacement, generation, already_active=True)

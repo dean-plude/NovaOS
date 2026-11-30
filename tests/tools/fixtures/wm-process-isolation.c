@@ -109,7 +109,7 @@ static int switch_shell(void)
 {
     DWORD explorer = wait_for_shell("explorer.exe", 0);
     DWORD compositor = wait_for_process("nova-wm.exe", 0);
-    HANDLE shell = NULL, app = NULL;
+    HANDLE shell = NULL, app = NULL, shell_free_app = NULL;
     int result = 1;
     REQUIRE(explorer && compositor);
     REQUIRE(select_shell("testshell.exe"));
@@ -127,6 +127,15 @@ static int switch_shell(void)
 
     REQUIRE(WaitForSingleObject(shell, 25000) == WAIT_OBJECT_0);
     REQUIRE(alive(app) && find_process("nova-wm.exe") == compositor);
+    REQUIRE(select_shell(""));
+    for (int poll = 0; poll < 150 && find_process("testshell.exe"); ++poll) Sleep(100);
+    REQUIRE(!GetShellWindow() && !find_process("testshell.exe"));
+    REQUIRE(!find_process("explorer.exe"));
+    char client_path[] = "C:\\Windows\\System32\\winhello.exe";
+    shell_free_app = launch(client_path);
+    REQUIRE(alive(shell_free_app) && GetProcessId(shell_free_app) != client);
+    REQUIRE(!GetShellWindow() && find_process("nova-wm.exe") == compositor);
+    puts("wm-isolation: PASS Win32 launch without a shell");
     REQUIRE(select_shell("explorer.exe"));
     REQUIRE(wait_for_shell("explorer.exe", explorer));
     REQUIRE(alive(app) && find_process("nova-wm.exe") == compositor);
@@ -136,6 +145,10 @@ done:
     if (result) select_shell("explorer.exe");
     if (shell) CloseHandle(shell);
     if (app) CloseHandle(app);
+    if (shell_free_app) {
+        if (alive(shell_free_app)) TerminateProcess(shell_free_app, 1);
+        CloseHandle(shell_free_app);
+    }
     return result;
 }
 

@@ -1671,6 +1671,8 @@ bool WmPresentScene(UINT32 gen, bool partial, UINT32 replayed)
     GdiResetClip();
     if (replayed & NOVA_WM_SCENE_PRESENT_SWITCHER)
         DesktopOverlayWithReplayedSwitcher();
+    else if (replayed & NOVA_WM_SCENE_PRESENT_CONTEXT_MENU)
+        DesktopOverlayWithReplayedContextMenu();
     else if (replayed & (NOVA_WM_SCENE_PRESENT_START_SEARCH | NOVA_WM_SCENE_PRESENT_START_HOME))
         DesktopOverlayWithReplayedStart((replayed & NOVA_WM_SCENE_PRESENT_DOCK) != 0);
     else if (replayed & NOVA_WM_SCENE_PRESENT_DOCK) DesktopOverlayWithReplayedDock();

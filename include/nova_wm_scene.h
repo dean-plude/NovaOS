@@ -39,6 +39,7 @@ typedef struct {
 /* NOVA_WM_SCENE_DOCK metadata uses these offsets only for paired replay. */
 #define NOVA_WM_SCENE_DOCK_AFTER_START 1u
 #define NOVA_WM_SCENE_DOCK_BEFORE_SWITCHER 2u
+#define NOVA_WM_SCENE_DOCK_BEFORE_CONTEXT_MENU 3u
 
 enum {
     NOVA_WM_SCENE_PRESENT_TRAY = 1u << 0,
@@ -46,6 +47,7 @@ enum {
     NOVA_WM_SCENE_PRESENT_START_SEARCH = 1u << 2,
     NOVA_WM_SCENE_PRESENT_SWITCHER = 1u << 3,
     NOVA_WM_SCENE_PRESENT_START_HOME = 1u << 4,
+    NOVA_WM_SCENE_PRESENT_CONTEXT_MENU = 1u << 5,
 };
 
 typedef struct {

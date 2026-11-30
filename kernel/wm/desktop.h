@@ -21,6 +21,7 @@
 #include "../include/types.h"
 #include "../gdi/gdi.h"
 #include "../../include/nova_wm_dock.h"
+#include "../../include/nova_wm_context_menu.h"
 #include "../../include/nova_wm_switcher.h"
 #include "../../include/nova_wm_start_search.h"
 #include "../../include/nova_wm_start_home.h"
@@ -128,6 +129,10 @@ bool DesktopCopySwitcherIcon(unsigned index, int scale, UINT32 *pixels);
 bool DesktopDescribeDockPaintBeforeSwitcher(NovaWmDockPaint *out);
 bool DesktopCopyDockIconBeforeSwitcher(unsigned index, int scale, UINT32 *pixels);
 void DesktopOverlayWithReplayedSwitcher(void);
+void DesktopOverlayWithReplayedContextMenu(void);
+bool DesktopDescribeContextMenuPaint(NovaWmContextMenuPaint *out);
+bool DesktopDescribeDockPaintBeforeContextMenu(NovaWmDockPaint *out);
+bool DesktopCopyDockIconBeforeContextMenu(unsigned index, int scale, UINT32 *pixels);
 
 /* Read-only ordinary wallpaper source, with the desktop lock held. A
  * broker must bind this to its separate live scene/background lease. */

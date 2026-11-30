@@ -7,6 +7,7 @@
 #include "../../../include/nova_wm_backdrop.h"
 #include "../../../kernel/gdi/raster.h"
 #include "../../../kernel/wm/frame.h"
+#include "../../../kernel/wm/menu_view.h"
 #include "../../../kernel/wm/wallpaper_view.h"
 #include "../../../kernel/wm/workspace_view.h"
 #include "../../../kernel/wm/dock_view.h"
@@ -54,6 +55,7 @@ static struct {
     UINT64 cached, cached_generation, backdrop_generation, sequence;
     UINT64 presented_generation, tray_generation, dock_generation, start_generation;
     UINT64 terminal_generation, switcher_generation, home_generation, explorer_generation, settings_generation;
+    UINT64 context_menu_generation;
     UINT32 presented_count, terminal_bytes, cached_flags;
     int calendar_year, calendar_month;
     bool disabled;
@@ -654,6 +656,19 @@ static bool paint_dock_and_switcher(const NovaWmSceneGrant *grant)
     return true;
 }
 
+static bool paint_dock_and_context_menu(const NovaWmSceneGrant *grant)
+{
+    NovaWmContextMenuPaint snapshot;
+    NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_CONTEXT_MENU);
+    GdiRect panel, rows[NOVA_WM_CONTEXT_MENU_MAX_ROWS];
+    if (NtNovaWmCtl(&r.header, sizeof(r), &snapshot, sizeof(snapshot)) ||
+        !ShellReplayContextMenu(&snapshot, false, &panel, rows) ||
+        !paint_dock(grant, NOVA_WM_SCENE_DOCK_BEFORE_CONTEXT_MENU))
+        return false;
+
+    return ShellReplayContextMenu(&snapshot, true, &panel, rows);
+}
+
 static void change_render_state(const NovaWmSceneGrant *grant, unsigned operation)
 {
     NovaWmSceneReadRequest r = read_request(grant, operation);
@@ -745,6 +760,8 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
             overlay_flags = NOVA_WM_SCENE_PRESENT_START_HOME;
         } else if (paint_dock_and_switcher(&grant)) {
             overlay_flags = NOVA_WM_SCENE_PRESENT_DOCK | NOVA_WM_SCENE_PRESENT_SWITCHER;
+        } else if (paint_dock_and_context_menu(&grant)) {
+            overlay_flags = NOVA_WM_SCENE_PRESENT_DOCK | NOVA_WM_SCENE_PRESENT_CONTEXT_MENU;
         } else if (paint_dock(&grant, 0)) {
             overlay_flags = NOVA_WM_SCENE_PRESENT_DOCK;
         } else {
@@ -813,6 +830,11 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         printf("nova-wm: painted Start Home in Ring 3, scene %u\n", grant.scene);
         fflush(stdout);
         scene.home_generation = grant.generation;
+    }
+    if ((overlay_flags & NOVA_WM_SCENE_PRESENT_CONTEXT_MENU) && scene.context_menu_generation != grant.generation) {
+        printf("nova-wm: painted shell context menu in Ring 3, scene %u\n", grant.scene);
+        fflush(stdout);
+        scene.context_menu_generation = grant.generation;
     }
     if ((overlay_flags & NOVA_WM_SCENE_PRESENT_DOCK) && scene.dock_generation != grant.generation) {
         printf("nova-wm: painted dock and tray in Ring 3, scene %u\n", grant.scene);

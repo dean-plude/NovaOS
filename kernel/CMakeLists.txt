@@ -431,6 +431,7 @@ add_custom_command(
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/switcher_view.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/menu_view.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/menu_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_context_menu.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/start_search_view.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/start_search_view.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/start_home_view.c"

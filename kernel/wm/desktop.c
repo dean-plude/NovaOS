@@ -305,7 +305,7 @@ typedef struct {
     bool    sep;               /* separator line above */
 } MenuItem;
 
-#define MENU_MAX   10
+#define MENU_MAX   NOVA_WM_CONTEXT_MENU_MAX_ROWS
 static struct {
     bool     open;
     int      x, y;
@@ -329,16 +329,28 @@ static void menu_add(const char *label, MenuAct act, int arg, const char *path, 
     m->sep = sep;
 }
 
-static void draw_menu(void)
+static void describe_context_menu(NovaWmContextMenuPaint *out)
 {
-    if (!g_menu.open) { L_menu_box = RECT(0, 0, 0, 0); return; }
-    MenuRowVisual items[MENU_MAX];
-    GdiRect rows[MENU_MAX];
-    for (int i = 0; i < g_menu.n; i++) {
-        items[i] = (MenuRowVisual){ .label = g_menu.it[i].label, .separator = g_menu.it[i].sep,
-                                    .hovered = hovered(ACT_MENU, i) };
+    *out = (NovaWmContextMenuPaint){
+        .x = g_menu.x, .y = g_menu.y, .screen_w = GdiScreenW(), .screen_h = GdiScreenH(),
+        .count = (UINT32)g_menu.n,
+    };
+    for (int i = 0; i < g_menu.n; ++i) {
+        NovaWmContextMenuRow *row = &out->rows[i];
+        strncpy(row->label, g_menu.it[i].label, sizeof(row->label) - 1);
+        if (g_menu.it[i].sep) row->flags |= NOVA_WM_CONTEXT_MENU_SEPARATOR;
+        if (hovered(ACT_MENU, i)) row->flags |= NOVA_WM_CONTEXT_MENU_HOVERED;
     }
-    L_menu_box = ShellPaintMenu(g_menu.x, g_menu.y, GdiScreenW(), GdiScreenH(), items, g_menu.n, rows);
+}
+
+static void draw_menu(bool replayed)
+{
+    L_menu_box = RECT(0, 0, 0, 0);
+    if (!g_menu.open) return;
+    NovaWmContextMenuPaint menu;
+    GdiRect rows[MENU_MAX];
+    describe_context_menu(&menu);
+    if (!ShellReplayContextMenu(&menu, !replayed, &L_menu_box, rows)) return;
     HOT_OV(L_menu_box, ACT_SWALLOW, 0);
     for (int i = 0; i < g_menu.n; i++) HOT_OV(rows[i], ACT_MENU, i);
 }
@@ -1592,7 +1604,8 @@ static void shell_background(void)
     draw_desktop_icons();
 }
 
-static void shell_overlay_common(DockPaintMode mode, bool start_replayed, bool switcher_replayed)
+static void shell_overlay_common(DockPaintMode mode, bool start_replayed, bool switcher_replayed,
+                                 bool context_menu_replayed)
 {
     g_hot_ov_n = 0;
     bool files = g_start_open;                          /* (programs' icons, search results) */
@@ -1600,33 +1613,52 @@ static void shell_overlay_common(DockPaintMode mode, bool start_replayed, bool s
     draw_start_menu(start_replayed);
     if (files) FsUnlock();
     if (!dock_hidden()) draw_dock(mode);
-    draw_menu();
+    draw_menu(context_menu_replayed);
     if (!switcher_replayed) draw_switcher();
 }
 
 static void shell_overlay(void)
 {
-    shell_overlay_common(DOCK_PAINT_NATIVE, false, false);
+    shell_overlay_common(DOCK_PAINT_NATIVE, false, false, false);
 }
 
 void DesktopOverlayWithReplayedTray(void)
 {
-    shell_overlay_common(DOCK_TRAY_REPLAYED, false, false);
+    shell_overlay_common(DOCK_TRAY_REPLAYED, false, false, false);
 }
 
 void DesktopOverlayWithReplayedDock(void)
 {
-    shell_overlay_common(DOCK_REPLAYED, false, false);
+    shell_overlay_common(DOCK_REPLAYED, false, false, false);
 }
 
 void DesktopOverlayWithReplayedStart(bool dock_replayed)
 {
-    shell_overlay_common(dock_replayed ? DOCK_REPLAYED : DOCK_PAINT_NATIVE, true, false);
+    shell_overlay_common(dock_replayed ? DOCK_REPLAYED : DOCK_PAINT_NATIVE, true, false, false);
 }
 
 void DesktopOverlayWithReplayedSwitcher(void)
 {
-    shell_overlay_common(DOCK_REPLAYED, false, true);
+    shell_overlay_common(DOCK_REPLAYED, false, true, false);
+}
+
+void DesktopOverlayWithReplayedContextMenu(void)
+{
+    shell_overlay_common(DOCK_REPLAYED, false, false, true);
+}
+
+static bool context_menu_scene_allowed(void)
+{
+    return g_ready && g_menu.open && g_menu.n > 0 && !g_switch.on && !g_start_open &&
+           !LogonActive() && !ConsentActive() && !RecoverySafeMode() && GdiMonitorCount() == 1 &&
+           !dock_hidden() && GdiScreenW() > 0 && GdiScreenH() >= DOCK_H + 12;
+}
+
+bool DesktopDescribeContextMenuPaint(NovaWmContextMenuPaint *out)
+{
+    if (!context_menu_scene_allowed()) return false;
+    describe_context_menu(out);
+    return true;
 }
 
 static bool overlay_replay_allowed(void)
@@ -1783,11 +1815,13 @@ bool DesktopCopyStartHomeIcon(unsigned index, int scale, UINT32 *pixels)
     return home.copied;
 }
 
-typedef enum { DOCK_SCENE_ORDINARY, DOCK_SCENE_AFTER_START, DOCK_SCENE_BEFORE_SWITCHER } DockSceneOrder;
+typedef enum { DOCK_SCENE_ORDINARY, DOCK_SCENE_AFTER_START, DOCK_SCENE_BEFORE_SWITCHER,
+               DOCK_SCENE_BEFORE_CONTEXT_MENU } DockSceneOrder;
 
 static bool dock_snapshot_allowed(int sw, int sh, DockSceneOrder order)
 {
     if (order == DOCK_SCENE_BEFORE_SWITCHER) return switcher_scene_allowed();
+    if (order == DOCK_SCENE_BEFORE_CONTEXT_MENU) return context_menu_scene_allowed();
     if (!ordinary_overlay_replay_allowed() || sw <= 0 || sh < DOCK_H + 12 || dock_hidden())
         return false;
     return order == DOCK_SCENE_AFTER_START ? start_snapshot_allowed(start_panel(sw), true) : !g_start_open;
@@ -1867,6 +1901,11 @@ bool DesktopDescribeDockPaintBeforeSwitcher(NovaWmDockPaint *out)
     return describe_dock_paint(out, DOCK_SCENE_BEFORE_SWITCHER);
 }
 
+bool DesktopDescribeDockPaintBeforeContextMenu(NovaWmDockPaint *out)
+{
+    return describe_dock_paint(out, DOCK_SCENE_BEFORE_CONTEXT_MENU);
+}
+
 static bool copy_dock_icon(unsigned index, int scale, UINT32 *pixels, DockSceneOrder order)
 {
     int sw = GdiScreenW(), sh = GdiScreenH();
@@ -1894,6 +1933,11 @@ bool DesktopCopyDockIconAfterStart(unsigned index, int scale, UINT32 *pixels)
 bool DesktopCopyDockIconBeforeSwitcher(unsigned index, int scale, UINT32 *pixels)
 {
     return copy_dock_icon(index, scale, pixels, DOCK_SCENE_BEFORE_SWITCHER);
+}
+
+bool DesktopCopyDockIconBeforeContextMenu(unsigned index, int scale, UINT32 *pixels)
+{
+    return copy_dock_icon(index, scale, pixels, DOCK_SCENE_BEFORE_CONTEXT_MENU);
 }
 
 bool DesktopDescribeTrayPaint(NovaWmTrayPaint *out)

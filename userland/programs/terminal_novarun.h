@@ -1,14 +1,14 @@
 #ifndef TERMINAL_NOVARUN_H
 #define TERMINAL_NOVARUN_H
 
-#include "novarun_console.h"
+#include "../../include/nova_novarun_console.h"
 
 static char capture_token[NOVARUN_TOKEN_LENGTH + 1];
 static char capture_osc[sizeof(NOVARUN_OSC) + NOVARUN_TOKEN_LENGTH + 20];
 static size_t capture_osc_size;
 static unsigned char capture_output[100];
 static size_t capture_output_size;
-static bool capture_active;
+static bool capture_active, capture_repainting;
 
 static void capture_flush(void)
 {
@@ -27,7 +27,7 @@ static void capture_flush(void)
 
 static void capture_byte(char ch)
 {
-    if (!capture_active) return;
+    if (!capture_active || capture_repainting) return;
     capture_output[capture_output_size++] = (unsigned char)ch;
     if (capture_output_size == sizeof(capture_output)) capture_flush();
 }
@@ -37,17 +37,24 @@ static bool capture_marker(void)
     char message[64];
     char *frame = capture_osc + sizeof(NOVARUN_OSC) - 1;
     capture_osc[capture_osc_size - 1] = 0;             /* BEL */
-    if (!strncmp(frame, "ready;", 6) &&
-        strlen(frame + 6) == NOVARUN_TOKEN_LENGTH && NovaRunTokenValid(frame + 6)) {
+    size_t ready_length = sizeof(NOVARUN_READY) - 1;
+    if (!strncmp(frame, NOVARUN_READY, ready_length) &&
+        strlen(frame + ready_length) == NOVARUN_TOKEN_LENGTH && NovaRunTokenValid(frame + ready_length)) {
         capture_flush();
         capture_active = false;
-        memcpy(capture_token, frame + 6, sizeof(capture_token));
+        capture_repainting = false;
+        memcpy(capture_token, frame + ready_length, sizeof(capture_token));
         snprintf(message, sizeof(message), "NOVARUN-READY %s", capture_token);
         OutputDebugStringA(message);
         return true;
     }
     if (!capture_token[0]) return false;
+    if (!strcmp(frame, NOVARUN_REPAINT_BEGIN) || !strcmp(frame, NOVARUN_REPAINT_END)) {
+        capture_repainting = !strcmp(frame, NOVARUN_REPAINT_BEGIN);
+        return true;
+    }
     if (!strncmp(frame, "start;", 6) && !strcmp(frame + 6, capture_token)) {
+        capture_repainting = false;
         capture_active = true;
         return true;
     }
@@ -59,6 +66,7 @@ static bool capture_marker(void)
     if (!length || length > 10 || status[length]) return false;
     capture_flush();
     capture_active = false;
+    capture_repainting = false;
     snprintf(message, sizeof(message), "NOVARUN-DONE %s %s", capture_token, status);
     OutputDebugStringA(message);
     return true;
@@ -77,7 +85,7 @@ static void capture_conpty(const char *data, size_t bytes)
         }
         bool prefix_mismatch = capture_osc_size < sizeof(prefix) - 1 &&
                                ch != prefix[capture_osc_size];
-        if (prefix_mismatch || capture_osc_size == sizeof(capture_osc)) {
+        if (prefix_mismatch || (capture_osc_size && ch == '\x1b') || capture_osc_size == sizeof(capture_osc)) {
             for (size_t j = 0; j < capture_osc_size; ++j) capture_byte(capture_osc[j]);
             capture_osc_size = 0;
             if (ch != '\x1b') {

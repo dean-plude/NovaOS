@@ -24,6 +24,7 @@
 #include "../ke/printf.h"
 #include "../mm/vmm.h"
 #include "../lib/string.h"
+#include "../../include/nova_novarun_console.h"
 #include "vterm.h"
 
 #define OUT_SIZE  (64 * 1024)
@@ -79,6 +80,7 @@ struct UmConsole {
     bool            vt_in_cr;                /* (its last byte was CR: a LF after it is not another Enter) */
     bool            out_cr;                  /* the last byte written out was CR */
     bool            desktop_hosted;          /* broker-created, medium-integrity host */
+    bool            test_capture;            /* the native test cmd enabled ConPTY diagnostics */
 };
 
 static int console_write_locked(UmConsole *c, const char *data, int len);
@@ -382,6 +384,11 @@ static int cell_utf8(const UmConsoleCell *row, UINT32 x, UINT32 cols, char *out)
  * attributes and cursor put back */
 static void screen_render_rows(UmConsole *c, UmConsoleScreen *s, UINT32 top, UINT32 bottom, bool clear)
 {
+    /* A test transcript needs application writes, not previously visible
+     * cells resent by SetConsoleActiveScreenBuffer, resizing or cell edits. */
+    static const char repaint_begin[] = NOVARUN_OSC NOVARUN_REPAINT_BEGIN "\a";
+    static const char repaint_end[] = NOVARUN_OSC NOVARUN_REPAINT_END "\a";
+    if (c->test_capture) console_write_locked(c, repaint_begin, sizeof(repaint_begin) - 1);
     char seq[64];
     int n;
     if (clear) {
@@ -412,6 +419,7 @@ static void screen_render_rows(UmConsole *c, UmConsoleScreen *s, UINT32 top, UIN
     n += ksnprintf(seq + n, sizeof(seq) - (size_t)n, "\x1b[%u;%uH", s->cursor_y + 1, s->cursor_x + 1);
     screen_feed(c, s, seq, n);
     s->attr = attr;
+    if (c->test_capture) console_write_locked(c, repaint_end, sizeof(repaint_end) - 1);
 }
 
 static void screen_render(UmConsole *c, UmConsoleScreen *s)
@@ -580,6 +588,11 @@ int um_console_write_screen(UmConsole *c, UINT32 id, const char *data, int len)
     screen0_follow(c);
     UmConsoleScreen *s = console_screen(c, id);
     if (!s) { um_unlock(&c->out_lock); return 0; }
+    static const char ready[] = NOVARUN_OSC NOVARUN_READY;
+    if (!c->test_capture && id == c->active_screen && c->out_ob &&
+        len == sizeof(ready) + NOVARUN_TOKEN_LENGTH && data[len - 1] == '\a' &&
+        !memcmp(data, ready, sizeof(ready) - 1) && NovaRunTokenValid(data + sizeof(ready) - 1))
+        c->test_capture = true;
     int done = screen_feed(c, s, data, len);
     um_unlock(&c->out_lock);
     return done;

@@ -2,6 +2,7 @@
 #include "dock.h"
 #include "preview.h"
 #include "icon_set.h"
+#include "launch_directory.h"
 #include "wallpaper.h"
 #include <shellapi.h>
 #include <string.h>
@@ -361,6 +362,8 @@ static void launch_program(LPCWSTR application)
 {
     SHELLEXECUTEINFOW request = {.cbSize = sizeof(request), .hwnd = g_dock,
                                  .lpVerb = L"open", .lpFile = application, .nShow = SW_SHOWNORMAL};
+    WCHAR directory[MAX_PATH];
+    ExplorerSetLaunchDirectory(&request, directory);
     ShellExecuteExW(&request);
 }
 

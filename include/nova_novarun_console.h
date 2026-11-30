@@ -6,6 +6,9 @@
  * serial capture to the cmd instance opened by the runner. */
 #define NOVARUN_OSC "\x1b]777;novarun;"
 #define NOVARUN_TOKEN_LENGTH 16
+#define NOVARUN_READY "ready;"
+#define NOVARUN_REPAINT_BEGIN "repaint;begin"
+#define NOVARUN_REPAINT_END "repaint;end"
 
 static int NovaRunTokenValid(const char *token)
 {

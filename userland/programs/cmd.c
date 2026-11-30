@@ -20,7 +20,8 @@
 #include <ctype.h>
 #include <time.h>
 
-#include "novarun_console.h"
+#include "crash_report.h"
+#include "../../include/nova_novarun_console.h"
 
 #define LINE_MAX_ 8192
 
@@ -2083,6 +2084,8 @@ static int run_command_text(const char *text, Io *io)
         }
         return run_batch(full, rest, io);
     }
+    FILETIME launch;
+    GetSystemTimeAsFileTime(&launch);
     HANDLE proc = spawn(full, text, io);
     if (!proc) {
         DWORD e = GetLastError();
@@ -2091,7 +2094,19 @@ static int run_command_text(const char *text, Io *io)
         set_error(9009);
         return 9009;
     }
+    DWORD pid = GetProcessId(proc);
     int rc = wait_exit(proc);
+    if (pid && ((DWORD)rc & 0xFFFF0000u) == 0xC0000000u) {
+        /* Process signaling precedes the desktop worker saving its report. */
+        WIN32_FIND_DATAA report;
+        for (unsigned attempt = 0; attempt < 20; ++attempt) {
+            if (newest_crash_report(pid, &launch, &report)) {
+                printf_h(io->err, "Crash report: " CRASH_REPORT_DIR "%s\n", report.cFileName);
+                break;
+            }
+            Sleep(50);
+        }
+    }
     set_error(rc);
     return rc;
 }
@@ -2640,7 +2655,7 @@ static void interactive(Io *io)
             !memcmp(line, enable, sizeof(enable) - 1) &&
             NovaRunTokenValid(line + sizeof(enable) - 1)) {
             memcpy(capture_token, line + sizeof(enable) - 1, NOVARUN_TOKEN_LENGTH);
-            printf_h(io->out, NOVARUN_OSC "ready;%s\a", capture_token);
+            printf_h(io->out, NOVARUN_OSC NOVARUN_READY "%s\a", capture_token);
             continue;
         }
         if (capture_token[0]) printf_h(io->out, NOVARUN_OSC "start;%s\a", capture_token);

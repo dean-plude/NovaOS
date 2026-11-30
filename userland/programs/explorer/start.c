@@ -2,6 +2,7 @@
 #include "start.h"
 #include "preview.h"
 #include "icon_set.h"
+#include "launch_directory.h"
 #include "wallpaper.h"
 #include "../native_account_picture.h"
 #include <lmaccess.h>
@@ -31,11 +32,12 @@
 
 typedef struct {
     const WCHAR *name, *executable, *icon;
+    const WCHAR *search_alias;
 } StartApp;
 
 static const StartApp apps[] = {
     {L"Terminal", SYSTEM_DIR L"terminal.exe", ICON_DIR L"terminal.ico"},
-    {L"Files", SYSTEM_DIR L"fileexplorer.exe", ICON_DIR L"file-explorer.ico"},
+    {L"Files", SYSTEM_DIR L"fileexplorer.exe", ICON_DIR L"file-explorer.ico", L"File Explorer"},
     {L"Notepad", SYSTEM_DIR L"notepad.exe", ICON_DIR L"notepad.ico"},
     {L"Settings", SYSTEM_DIR L"settings.exe", ICON_DIR L"settings.ico"},
     {L"Calendar", SYSTEM_DIR L"calendar.exe", ICON_DIR L"calendar.ico"},
@@ -350,9 +352,12 @@ static unsigned search_results(StartResult results[RESULT_LIMIT])
 {
     unsigned count = 0;
     for (int quality = 0; quality < 3; ++quality)
-        for (unsigned i = 0; i < APP_COUNT; ++i)
-            if (installed[i] && search_match(apps[i].name, query) == quality)
-                results[count++] = (StartResult){RESULT_APP, i};
+        for (unsigned i = 0; i < APP_COUNT; ++i) {
+            if (!installed[i]) continue;
+            int match = search_match(apps[i].name, query);
+            if (match < 0 && apps[i].search_alias) match = search_match(apps[i].search_alias, query);
+            if (match == quality) results[count++] = (StartResult){RESULT_APP, i};
+        }
 
     for (int quality = 0; quality < 3; ++quality)
         for (unsigned i = 0; i < program_count; ++i)
@@ -374,6 +379,8 @@ static void launch_with_parameters(HWND hwnd, LPCWSTR executable, LPCWSTR parame
 {
     SHELLEXECUTEINFOW request = {.cbSize = sizeof(request), .hwnd = hwnd, .lpVerb = L"open",
                                 .lpFile = executable, .lpParameters = parameters, .nShow = SW_SHOWNORMAL};
+    WCHAR directory[MAX_PATH];
+    ExplorerSetLaunchDirectory(&request, directory);
     if (ShellExecuteExW(&request))
         ShowWindow(hwnd, SW_HIDE);
 }

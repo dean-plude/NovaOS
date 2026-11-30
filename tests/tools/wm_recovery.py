@@ -35,7 +35,7 @@ BOOT_MODE = (1920, 1080)
 NEW_MODE = (1024, 768)
 
 
-def replay(nova, dest, terminal_in_ring3):
+def replay(nova, dest, terminal_in_ring3, suspend_only=False, virtio_2d=False):
     serial = dest / 'serial.log'
 
     def log():
@@ -124,6 +124,41 @@ def replay(nova, dest, terminal_in_ring3):
     wait('wmrecover: painted', mark)
     _, generation = pending_scene(mark, BOOT_MODE, 'initial-scene', pid, already_active=terminal_in_ring3)
 
+    if suspend_only:
+        open_terminal(BOOT_MODE, generation, 'terminal-before-suspend')
+        upload = r'\[WM VIRTIO\] full transfer and flush verified epoch (\d+) allocation \d+ binding (\d+)'
+        previous_upload = list(re.finditer(upload, log()))[-1] if virtio_2d else None
+        mark = len(log())
+        nova.qmp.type('sleep\n')
+        _, sleep = wait(r'\[SHELL\] Sleeping', mark)
+        release = re.search(RELEASE, log()[mark:sleep])
+        assert release and int(release[1]) >= generation, 'scene was not revoked before sleep'
+        assert not re.search(CLAIM, log()[mark:]), 'peer claimed during entry to sleep'
+        deadline = time.monotonic() + 60
+        while nova.status() != 'suspended':
+            if time.monotonic() >= deadline:
+                raise AssertionError('QEMU did not enter suspended state')
+            time.sleep(.25)
+        response = nova.qmp.cmd('system_wakeup')
+        assert 'return' in response, response
+        _, awake = wait(r'\[SLEEP\] Woke up', sleep, 90)
+        assert not re.search(CLAIM, log()[sleep:awake]), 'peer claimed while suspended'
+        wait(rf'\[WM ROLE\] released PID {pid} epoch {epoch}\b', mark)
+        successor, after = wait(REGISTER, awake)
+        replacement, new_session, new_epoch = map(int, successor.groups())
+        assert replacement != pid and new_session == session and new_epoch > epoch, successor.group()
+        wait(rf'\[WM ROLE\] control acknowledged epoch {new_epoch} sequence 1\b', after)
+        mark = len(log())
+        nova.qmp.key('alt', 'f4')
+        pending_scene(mark, BOOT_MODE, 'after-suspend', replacement, generation, already_active=True)
+        if previous_upload:
+            resumed_upload, _ = wait(upload, awake)
+            assert int(resumed_upload[1]) > int(previous_upload[1]), resumed_upload.group()
+            assert int(resumed_upload[2]) != int(previous_upload[2]), resumed_upload.group()
+            print(f'PASS new VirtIO output epoch and binding: {resumed_upload.group()}', flush=True)
+        print(f'PASS ACPI S3 on the same session, renewed role epoch {epoch} -> {new_epoch}', flush=True)
+        return
+
     open_terminal(BOOT_MODE, generation, 'native-terminal')
     mark = len(log())
     nova.qmp.key('alt', 'f4')
@@ -199,7 +234,10 @@ def main():
     parser.add_argument('--virtio-2d', action='store_true', help='use an owned primary VirtIO 2D scanout')
     parser.add_argument('--terminal-in-ring3', action='store_true',
                         help='check the Terminal snapshot path on M4 and later images')
+    parser.add_argument('--suspend-only', action='store_true', help='check the ACPI S3 handoff and wake')
     args = parser.parse_args()
+    if args.suspend_only and not args.terminal_in_ring3:
+        parser.error('--suspend-only requires --terminal-in-ring3')
     if not args.image.is_file():
         parser.error(f'image does not exist: {args.image}')
     output = args.output.resolve()
@@ -216,7 +254,7 @@ def main():
                 extra_args=('-rtc', 'base=2026-11-30T10:00:00,clock=vm'), boot_timeout=360, net=False)
     nova.uac_auto = False
     try:
-        replay(nova, output, args.terminal_in_ring3)
+        replay(nova, output, args.terminal_in_ring3, args.suspend_only, args.virtio_2d)
     except Exception:
         try:
             nova.shot(str(output / 'failure.png'))

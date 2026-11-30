@@ -34,6 +34,7 @@ static bool update_known, update_request_failed;
 static unsigned displayed_update_button, update_pressed;
 static unsigned installing;
 static unsigned downloading;
+static WCHAR pending_install[STORE_INSTALL_NAME_CAP];
 static struct {
     char text[96];
     bool failed;
@@ -43,6 +44,9 @@ static struct {
 #define DOWNLOAD_TIMER 3
 #define UPDATE_TIMER 4
 #define ICON_SET_TIMER 5
+#define INSTALL_REQUEST (WM_APP + 2)
+
+__declspec(dllimport) LPWSTR *WINAPI CommandLineToArgvW(LPCWSTR command, int *count);
 
 #ifdef _WIN64
 #define NATIVE_SYSTEM L"C:\\Windows\\System32\\"
@@ -245,6 +249,13 @@ static void poll_refresh(HWND w)
         break;
     }
     strcpy(message, status);
+    char trace[160];
+    snprintf(trace, sizeof(trace), "[STORE] Catalog: %s\n", status);
+    OutputDebugStringA(trace);
+    if ((result == STORE_REFRESH_OK || result == STORE_REFRESH_BADGES_KEPT) && catalog) {
+        snprintf(trace, sizeof(trace), "[STORE] Catalog: now %d apps\n", catalog->count);
+        OutputDebugStringA(trace);
+    }
     InvalidateRect(w, NULL, FALSE);
 }
 
@@ -263,6 +274,13 @@ static void set_row_result(unsigned index, const char *text, bool failed)
 {
     snprintf(row_result[index].text, sizeof(row_result[index].text), "%s", text);
     row_result[index].failed = failed;
+}
+
+static void report_result(unsigned index, const char *result)
+{
+    char line[256];
+    snprintf(line, sizeof(line), "[STORE] %s: %s\n", catalog->apps[index].name, result);
+    OutputDebugStringA(line);
 }
 
 static HANDLE spawn_download_helper(unsigned index, const WCHAR *filename, HANDLE cancel)
@@ -332,18 +350,30 @@ static void poll_download(HWND w)
     download_process = download_cancel = NULL;
     KillTimer(w, DOWNLOAD_TIMER);
     switch (result) {
-    case STORE_DOWNLOAD_OK:
+    case STORE_DOWNLOAD_OK: {
         set_row_result(downloading, "Downloaded to C:\\Downloads", false);
+        char path[MAX_PATH], result_text[64] = "Downloaded";
+        WIN32_FILE_ATTRIBUTE_DATA data;
+        if (store_downloaded(&catalog->apps[downloading], path) &&
+            GetFileAttributesExA(path, GetFileExInfoStandard, &data)) {
+            ULONGLONG bytes = ((ULONGLONG)data.nFileSizeHigh << 32) | data.nFileSizeLow;
+            snprintf(result_text, sizeof(result_text), "Downloaded %.1f MB", (double)bytes / (1024 * 1024));
+        }
+        report_result(downloading, result_text);
         rebuild_rows();
         break;
+    }
     case STORE_DOWNLOAD_CANCELLED:
         set_row_result(downloading, "", false);
+        report_result(downloading, "Download cancelled");
         break;
     case STORE_DOWNLOAD_TOO_LARGE:
         set_row_result(downloading, "Too large for this build (limit 1024 MB)", true);
+        report_result(downloading, "Download too large");
         break;
     default:
         set_row_result(downloading, "Download failed", true);
+        report_result(downloading, "Download failed");
         break;
     }
     InvalidateRect(w, NULL, FALSE);
@@ -402,8 +432,30 @@ static void poll_install(HWND w)
     KillTimer(w, INSTALL_TIMER);
     bool success = !code || code == 1641 || code == 3010;
     set_row_result(installing, success ? "" : "Installation failed", !success);
+    report_result(installing, success ? "Installed" : "Installation failed");
     rebuild_rows();
     InvalidateRect(w, NULL, FALSE);
+}
+
+static BOOL request_install(HWND w, LPCWSTR name)
+{
+    if (!catalog || refresh_process || install_process || download_process) return FALSE;
+    for (int i = 0; i < catalog->count; ++i) {
+        const StoreApp *app = &catalog->apps[i];
+        WCHAR candidate[STORE_INSTALL_NAME_CAP];
+        if (!MultiByteToWideChar(CP_UTF8, 0, app->name, -1, candidate, ARRAYSIZE(candidate)) ||
+            lstrcmpiW(candidate, name)) continue;
+        char path[MAX_PATH];
+        unsigned action = row_button((unsigned)i, path);
+        if (action == BTN_GET) start_download(w, (unsigned)i);
+        else if (action == BTN_INSTALL) start_install(w, (unsigned)i, path);
+        else report_result((unsigned)i, action == BTN_RUN ? "Downloaded already" : "Installed already");
+        if (action == BTN_GET && !download_process) report_result((unsigned)i, "Could not start the download");
+        if (action == BTN_INSTALL && !install_process) report_result((unsigned)i, "Could not start the installer");
+        InvalidateRect(w, NULL, FALSE);
+        return TRUE;
+    }
+    return FALSE;
 }
 
 static void read_row(void *unused, unsigned index, StoreRowView *row)
@@ -738,6 +790,27 @@ static void fonts(HWND w)
 static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
+    case WM_COPYDATA: {
+        const COPYDATASTRUCT *data = (const COPYDATASTRUCT *)lp;
+        if (!data || data->dwData != STORE_COPY_INSTALL_NAME || !data->lpData ||
+            data->cbData < 2 * sizeof(WCHAR) || data->cbData % sizeof(WCHAR) ||
+            data->cbData > STORE_INSTALL_NAME_CAP * sizeof(WCHAR)) return FALSE;
+        const WCHAR *name = data->lpData;
+        unsigned length = data->cbData / sizeof(WCHAR);
+        if (name[length - 1] || wcsnlen(name, length) != length - 1 || pending_install[0]) return FALSE;
+        memcpy(pending_install, name, data->cbData);
+        if (!PostMessageW(w, INSTALL_REQUEST, 0, 0)) {
+            pending_install[0] = 0;
+            return FALSE;
+        }
+        return TRUE;
+    }
+    case INSTALL_REQUEST:
+        if (pending_install[0]) {
+            request_install(w, pending_install);
+            pending_install[0] = 0;
+        }
+        return 0;
     case STORE_WM_COMMAND:
         if (wp == STORE_REFRESH) {
             refresh_catalog(w);
@@ -855,7 +928,8 @@ int main(int argc, char **argv)
         return update_control(NOVA_UPDATE_STAGE, NULL) ? 0 : 1;
     bool updates = argc == 2 && !strcmp(argv[1], "--updates");
     bool refresh = argc == 2 && !strcmp(argv[1], "--refresh");
-    bool background = refresh || (argc == 2 && !strcmp(argv[1], "--background"));
+    bool install = argc == 3 && !strcmp(argv[1], "--install");
+    bool background = refresh || install || (argc == 2 && !strcmp(argv[1], "--background"));
     load_catalog();
     rebuild_rows();
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -883,6 +957,16 @@ int main(int argc, char **argv)
     if (updates) select_category(w, CAT_UPDATES);
     ShowWindow(w, background ? SW_SHOWNOACTIVATE : SW_SHOW);
     if (refresh) refresh_catalog(w);
+    if (install) {
+        int count;
+        LPWSTR *args = CommandLineToArgvW(GetCommandLineW(), &count);
+        BOOL accepted = args && count == 3 && request_install(w, args[2]);
+        if (args) LocalFree(args);
+        if (!accepted) {
+            DestroyWindow(w);
+            return 1;
+        }
+    }
     UpdateWindow(w);
     MSG msg;
     BOOL result;

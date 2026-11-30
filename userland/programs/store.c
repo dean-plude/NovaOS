@@ -47,11 +47,8 @@ static HWND store_window(void)
     return window;
 }
 
-static BOOL start_store(LPCWSTR mode)
+static BOOL start_store_process(WCHAR *command)
 {
-    WCHAR command[48] = L"appstore.exe";
-    wcscat(command, mode);
-
     STARTUPINFOW startup = { .cb = sizeof(startup) };
     PROCESS_INFORMATION child;
     if (!CreateProcessW(NATIVE_SYSTEM L"appstore.exe", command, NULL, NULL, FALSE, 0, NULL, NULL,
@@ -59,6 +56,13 @@ static BOOL start_store(LPCWSTR mode)
     CloseHandle(child.hThread);
     CloseHandle(child.hProcess);
     return TRUE;
+}
+
+static BOOL start_store(LPCWSTR mode)
+{
+    WCHAR command[48] = L"appstore.exe";
+    wcscat(command, mode);
+    return start_store_process(command);
 }
 
 static int control_store(enum StoreCommand action)
@@ -79,7 +83,7 @@ static int control_store(enum StoreCommand action)
         return 1;
     }
 
-    if (action == STORE_REFRESH) puts("Catalog refresh requested.");
+    if (action == STORE_REFRESH) puts("Refreshing catalog...");
     else if (action == STORE_UPDATES) puts("Opened the App Store's updates.");
     else if (action == STORE_OPEN) puts("Opened the App Store.");
     else puts("Closed the App Store.");
@@ -91,7 +95,7 @@ static int install_store(int count, WCHAR **args)
     size_t length = 0;
     for (int i = 0; i < count; ++i)
         length += wcslen(args[i]) + (i != 0);
-    if (length == 0 || length >= 32767) {
+    if (length == 0 || length >= STORE_INSTALL_NAME_CAP) {
         fputs("Specify a valid App Store package name.\n", stderr);
         return 1;
     }
@@ -107,7 +111,18 @@ static int install_store(int count, WCHAR **args)
     }
     *out = 0;
 
-    static const WCHAR prefix[] = L"winget.exe install --source novaos --exact --name ";
+    HWND window = store_window();
+    if (window) {
+        COPYDATASTRUCT request = {STORE_COPY_INSTALL_NAME, (DWORD)((length + 1) * sizeof(*name)), name};
+        DWORD_PTR result = 0;
+        BOOL sent = SendMessageTimeoutW(window, WM_COPYDATA, 0, (LPARAM)&request, SMTO_ABORTIFHUNG, 30000, &result);
+        free(name);
+        if (sent && result) return 0;
+        fputs("The App Store did not accept the installation request.\n", stderr);
+        return 1;
+    }
+
+    static const WCHAR prefix[] = L"appstore.exe --install ";
     WCHAR *command = malloc((ARRAYSIZE(prefix) + 2 * length + 2) * sizeof(*command));
     if (!command) {
         free(name);
@@ -116,7 +131,7 @@ static int install_store(int count, WCHAR **args)
     memcpy(command, prefix, sizeof(prefix));
     out = command + ARRAYSIZE(prefix) - 1;
     *out++ = L'"';
-    /* Preserve literal quotes and preceding backslashes as one winget argument. */
+    /* Preserve literal quotes and preceding backslashes as one argument. */
     for (WCHAR *arg = name; *arg;) {
         size_t slashes = 0;
         while (*arg == L'\\') {
@@ -135,28 +150,11 @@ static int install_store(int count, WCHAR **args)
     *out = 0;
     free(name);
 
-    if (!store_window()) start_store(L" --background");  /* Keep the console active during installation. */
-    STARTUPINFOW startup = {
-        .cb = sizeof(startup),
-        .dwFlags = STARTF_USESTDHANDLES,
-        .hStdInput = GetStdHandle(STD_INPUT_HANDLE),
-        .hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE),
-        .hStdError = GetStdHandle(STD_ERROR_HANDLE),
-    };
-    PROCESS_INFORMATION child;
-    BOOL started = CreateProcessW(NATIVE_SYSTEM L"winget.exe", command, NULL, NULL, FALSE, 0, NULL,
-                                  NULL, &startup, &child);
+    BOOL started = start_store_process(command);
     free(command);
-    if (!started) {
-        fputs("Could not start winget.\n", stderr);
-        return 1;
-    }
-    CloseHandle(child.hThread);
-    DWORD code = 1;
-    if (WaitForSingleObject(child.hProcess, INFINITE) == WAIT_OBJECT_0)
-        GetExitCodeProcess(child.hProcess, &code);
-    CloseHandle(child.hProcess);
-    return (int)code;
+    if (started) return 0;
+    fputs("Could not open the App Store.\n", stderr);
+    return 1;
 }
 
 int main(void)

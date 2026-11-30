@@ -348,9 +348,12 @@ class Nova:
     def start(self, boot_timeout=300):
         """Wait for the desktop, then open the Terminal mirrored to serial"""
         self.sr.select_console(None)
-        out, ok = self.sr.wait('Entering kernel main loop', boot_timeout)
+        marker = 'Entering kernel main loop'
+        out, _ = self.sr.wait_until(lambda text: marker in text or self.q.poll() is not None, boot_timeout)
         self.booted = time.time()           # (the desktop is up: tools/ci/perf.py times the boot to here)
-        if not ok:
+        if marker not in out:
+            if self.q.poll() is not None:
+                raise RuntimeError(f'QEMU exited during boot with status {self.q.returncode}:\n' + out[-3000:])
             raise RuntimeError('NovaOS did not boot:\n' + out[-3000:])
         usb_ready = '[KBDHID] 0627:0001: keyboard'
         if any(a.startswith('usb-kbd') for a in self.extra) and usb_ready not in out:
@@ -521,12 +524,26 @@ class Nova:
         """A screenshot of the primary display at @path; with more monitors,
         each further one's at PATH-2.png, PATH-3.png, ... (an output with no
         monitor on it has none)"""
-        r = self.qmp.cmd('screendump', filename=os.path.abspath(path), format='png')
+        def capture(path, **head):
+            r = self.qmp.cmd('screendump', filename=os.path.abspath(path), format='png', **head)
+            if 'error' not in r or sys.platform != 'darwin' or not shutil.which('sips'):
+                return r
+            # Some macOS QEMU distributions only support raw PPM screenshots.
+            with tempfile.TemporaryDirectory(prefix='novarun-shot') as tmp:
+                ppm = os.path.join(tmp, 'frame.ppm')
+                fallback = self.qmp.cmd('screendump', filename=ppm, **head)
+                if 'error' in fallback:
+                    return r
+                subprocess.run(['sips', '-s', 'format', 'png', ppm, '--out', os.path.abspath(path)],
+                               check=True, stdout=subprocess.DEVNULL)
+                return fallback
+
+        r = capture(path)
         if 'error' in r:
             raise RuntimeError(f"screendump: {r['error'].get('desc', r['error'])}")
         for i, (dev, head) in enumerate(self.heads):
-            self.qmp.cmd('screendump', filename=os.path.abspath(re.sub(r'(\.png)?$', f'-{i + 2}.png', path, count=1)),
-                         format='png', device=dev, **({'head': head} if head else {}))
+            name = re.sub(r'(\.png)?$', f'-{i + 2}.png', path, count=1)
+            capture(name, device=dev, **({'head': head} if head else {}))
 
     def hmp(self, line):
         """A QEMU monitor command (e.g. "o /b 0xe8 1": write an I/O port)"""

@@ -1331,6 +1331,8 @@ def store_verdict(nova, t, out):
     """Wait for the App Store's outcome line for @t; (why it failed or None, the log).
     It must say "Installed", or match @t.expect[0] when there is one ("Downloaded"
     for a program that runs from C:\\Downloads)"""
+    if nova.command_exit_code:
+        return f'App Store command exit code {nova.command_exit_code}', out
     pat = re.compile(r'\[STORE\] ' + re.escape(t.store) + r': ([^\n]*)')
     end = time.time() + t.timeout
     while not pat.search(out) and time.time() < end and nova.q.poll() is None:

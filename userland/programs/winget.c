@@ -447,6 +447,7 @@ static char g_http_error[160];
 typedef struct {
     HANDLE cancel;
     bool too_large;
+    char host[256];
 } StoreDownload;
 
 /* GET (or POST @body) @url; the body goes into @out, or into @file with
@@ -468,6 +469,7 @@ static DWORD http(const char *url, const char *body, Buf *out, HANDLE file, uint
     if (!g_session || !WinHttpCrackUrl(w, 0, 0, &uc)) { snprintf(g_http_error, sizeof(g_http_error), "bad address"); goto out; }
     if (transfer) {
         if (WaitForSingleObject(transfer->cancel, 0) != WAIT_TIMEOUT) goto out;
+        WideCharToMultiByte(CP_UTF8, 0, host, -1, transfer->host, sizeof(transfer->host), NULL, NULL);
         WinHttpSetTimeouts(g_session, 10000, 10000, 10000, 10000);
     }
     wcsncat(path, extra, 2047 - wcslen(path));
@@ -1475,6 +1477,13 @@ static StoreDownloadResult download_store(const char *index, const char *name, H
             break;
         }
         if (attempt == 3 || (response && response != 429 && response < 500)) break;
+        char trace[720], why[300];
+        const char *host = transfer.host[0] ? transfer.host : "server";
+        if (response) snprintf(why, sizeof(why), "%s replied %lu", host, (unsigned long)response);
+        else scopy(why, sizeof(why), g_http_error[0] ? g_http_error : "no connection");
+        snprintf(trace, sizeof(trace), "[STORE] Download of %s from %s (attempt %u of 3) failed: %s; trying again\n",
+                 app->name, host, attempt, why);
+        OutputDebugStringA(trace);
         if (WaitForSingleObject(cancel, attempt * 1000) == WAIT_OBJECT_0) {
             result = STORE_DOWNLOAD_CANCELLED;
             break;

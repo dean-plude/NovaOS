@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""QMP parity for ordinary Welcome and its unsupported-page fallback.
+"""QMP parity for ordinary Welcome.
 
     python3 tests/tools/wm_welcome.py capture legacy LEGACY.img build/welcome-legacy
     python3 tests/tools/wm_welcome.py capture ring3 SCENE.img build/welcome-ring3
     python3 tests/tools/wm_welcome.py compare build/welcome-legacy build/welcome-ring3
 
 Use matched normal-session images. The replay exits without finishing
-the wizard, so the user name and system settings are never saved.
+the wizard, so it leaves the user name unchanged. With --all-pages it
+accepts the current time zone to reach the remaining pages.
 """
 
 import argparse
@@ -19,7 +20,7 @@ from wm_scene import (
 )
 
 VGA = ('-vga', 'none', '-device', 'VGA,vgamem_mb=8,xres=1920,yres=1080')
-ACK = re.compile(r'nova-wm: painted Welcome (Intro|Name|Time zone) in Ring 3, name bytes (\d+), '
+ACK = re.compile(r'nova-wm: painted Welcome (Intro|Name|Time zone|Keyboard|Display|Finish) in Ring 3, name bytes (\d+), '
                  r'next (enabled|disabled), scene (\d+)')
 PANEL = (32, 32, 32)
 ACCENT = (76, 194, 255)
@@ -31,9 +32,17 @@ PHASES = {
     'name-dot': (1, False),
     'name-valid': (1, True),
     'time-zone-native': (2, True),
+    'keyboard': (3, True),
+    'keyboard-typed': (3, True),
+    'display': (4, True),
+    'finish': (5, True),
+    'time-zone-returned': (2, True),
     'name-returned': (1, True),
     'intro-returned': (0, True),
 }
+
+
+LATER_PHASES = {'keyboard', 'keyboard-typed', 'display', 'finish', 'time-zone-returned'}
 
 
 def welcome_panel(image):
@@ -87,7 +96,7 @@ def committed(log, since, page, name_bytes, enabled):
 
 def frame(nova, output, presenter, phase, since, name_bytes=None, *, timezone_ring3=False):
     page_index, enabled = PHASES[phase]
-    page = ('Intro', 'Name', 'Time zone' if timezone_ring3 else None)[page_index]
+    page = ('Intro', 'Name', 'Time zone' if timezone_ring3 else None, 'Keyboard', 'Display', 'Finish')[page_index]
     if presenter == 'ring3':
         if page:
             wait_serial(output, 0, f'{phase}: no current Welcome paint ACK',
@@ -162,7 +171,42 @@ def capture(args):
         since = len(serial_text(output))
         nova.qmp.key('ret')
         wait_serial(output, since, 'Time zone page did not open', lambda log: '[WELCOME] Page 3' in log)
-        frame(nova, output, args.presenter, 'time-zone-native', since, timezone_ring3=args.timezone_ring3)
+        timezone_ring3 = args.timezone_ring3 or args.all_pages
+        frame(nova, output, args.presenter, 'time-zone-native', since, timezone_ring3=timezone_ring3)
+
+        if args.all_pages:
+            since = len(serial_text(output))
+            nova.qmp.key('ret')
+            wait_serial(output, since, 'Keyboard page did not open', lambda log: '[WELCOME] Page 4' in log)
+            frame(nova, output, args.presenter, 'keyboard', since)
+            typed = len(serial_text(output))
+            nova.qmp.type('123')
+            wait_serial(output, typed, 'Keyboard test characters were not delivered',
+                        lambda log: '[WELCOME] Typed "123"' in log)
+            frame(nova, output, args.presenter, 'keyboard-typed', since)
+            before, after = (open_frame(output / f'{phase}.png', 1) for phase in ('keyboard', 'keyboard-typed'))
+            x, y = welcome_panel(before)
+            if diff_rgb(before, after, 1).crop((x, y, x + 720, y + 480)).getbbox() is None:
+                raise AssertionError('Keyboard test characters did not change the client pixels')
+
+            for phase, page in (('display', 5), ('finish', 6)):
+                since = len(serial_text(output))
+                nova.qmp.key('ret')
+                wait_serial(output, since, f'{phase} page did not open',
+                            lambda log: f'[WELCOME] Page {page}' in log)
+                frame(nova, output, args.presenter, phase, since)
+
+            for page in ('Display', 'Keyboard', 'Time zone'):
+                since = len(serial_text(output))
+                nova.qmp.key('esc')
+                if args.presenter == 'ring3':
+                    wait_serial(output, 0, f'{page} was not repainted after Back',
+                                lambda log: committed(log, since, page, 0, True))
+                else:
+                    time.sleep(0.45)
+            frame(nova, output, args.presenter, 'time-zone-returned', since, 0, timezone_ring3=True)
+            if RELEASE.search(serial_text(output)[typed:]):
+                raise AssertionError('later Welcome pages released the Ring 3 scene')
 
         since = len(serial_text(output))
         nova.qmp.key('esc')
@@ -179,6 +223,8 @@ def capture(args):
 
 def compare(args):
     for phase in PHASES:
+        if phase in LATER_PHASES and not args.all_pages:
+            continue
         legacy, ring3 = (open_frame(directory / f'{phase}.png', 1) for directory in (args.legacy, args.ring3))
         if not phase_matches(legacy, phase) or not phase_matches(ring3, phase):
             raise AssertionError(f'{phase}: not the expected Welcome phase')
@@ -186,7 +232,7 @@ def compare(args):
         if origin != welcome_panel(ring3):
             raise AssertionError(f'{phase}: Welcome client moved between images')
         diff = diff_rgb(legacy, ring3, 1)
-        if phase == 'time-zone-native':
+        if phase in ('time-zone-native', 'time-zone-returned'):
             x, y = origin
             # Time zone's live local-time sentence can cross a minute while capturing.
             diff.paste((0, 0, 0), (x + 228, y + 68, x + 720, y + 85))
@@ -214,6 +260,8 @@ def main():
     check = commands.add_parser('compare')
     check.add_argument('legacy', type=Path)
     check.add_argument('ring3', type=Path)
+    for command in (record, check):
+        command.add_argument('--all-pages', action='store_true')
     args = parser.parse_args()
     (capture if args.command == 'capture' else compare)(args)
 

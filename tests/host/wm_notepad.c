@@ -78,16 +78,18 @@ static void reference_paint(const NotepadModel *n, GdiRect c, bool active, const
 
 static void reference_icon(int x, int y, int size)
 {
-    static const int path[][2] = { {28,16}, {56,16}, {72,32}, {72,84}, {28,84}, {28,16} };
+    static const int path[][2] = { {28,16}, {28,84}, {72,84}, {72,32}, {56,16}, {28,16} };
     static const int fold[][2] = { {56,16}, {56,32}, {72,32} };
+    static const int l1[][2] = { {40,52}, {60,52} }, l2[][2] = { {40,66}, {60,66} };
+    const int (*paths[])[2] = {path, fold, l1, l2};
+    const int counts[] = {6, 3, 2, 2};
     GdiRoundGradV(RECT(x, y, size, size), size * 22 / 100,
                   GDI_C(0x62, 0xA4, 0xFF), GDI_C(0x2A, 0x64, 0xE0));
     int stroke = size * 16 * 8 / 100;
     if (stroke < 22) stroke = 22;
-    for (int group = 0; group < 2; group++) {
-        const int (*points)[2] = group ? fold : path;
-        int count = group ? 3 : 6;
-        for (int i = 0; i + 1 < count; i++) {
+    for (size_t group = 0; group < sizeof(counts) / sizeof(counts[0]); group++) {
+        const int (*points)[2] = paths[group];
+        for (int i = 0; i + 1 < counts[group]; i++) {
             GdiPoint a = { x * 16 + size * 16 * points[i][0] / 100, y * 16 + size * 16 * points[i][1] / 100 };
             GdiPoint b = { x * 16 + size * 16 * points[i+1][0] / 100, y * 16 + size * 16 * points[i+1][1] / 100 };
             GdiLine(a, b, stroke, GDI_WHITE);

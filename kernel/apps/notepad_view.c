@@ -253,12 +253,14 @@ void NotepadDrawIcon(int x, int y, int size)
     GdiPoint tl = icon_point(x, y, size, 28, 16), shoulder = icon_point(x, y, size, 56, 16);
     GdiPoint corner = icon_point(x, y, size, 72, 32), br = icon_point(x, y, size, 72, 84);
     GdiPoint bl = icon_point(x, y, size, 28, 84);
-    GdiLine(tl, shoulder, stroke, GDI_WHITE);
-    GdiLine(shoulder, corner, stroke, GDI_WHITE);
-    GdiLine(corner, br, stroke, GDI_WHITE);
-    GdiLine(br, bl, stroke, GDI_WHITE);
-    GdiLine(bl, tl, stroke, GDI_WHITE);
+    GdiLine(tl, bl, stroke, GDI_WHITE);
+    GdiLine(bl, br, stroke, GDI_WHITE);
+    GdiLine(br, corner, stroke, GDI_WHITE);
+    GdiLine(corner, shoulder, stroke, GDI_WHITE);
+    GdiLine(shoulder, tl, stroke, GDI_WHITE);
     GdiPoint fold = icon_point(x, y, size, 56, 32);
     GdiLine(shoulder, fold, stroke, GDI_WHITE);
     GdiLine(fold, corner, stroke, GDI_WHITE);
+    GdiLine(icon_point(x, y, size, 40, 52), icon_point(x, y, size, 60, 52), stroke, GDI_WHITE);
+    GdiLine(icon_point(x, y, size, 40, 66), icon_point(x, y, size, 60, 66), stroke, GDI_WHITE);
 }

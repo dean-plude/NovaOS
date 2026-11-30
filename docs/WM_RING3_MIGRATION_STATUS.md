@@ -22,9 +22,9 @@ un volume case-sensitive.
 | M1 | Renderer comune integrato | Parità QMP rilevata nelle quattro scene di riferimento. Restano le verifiche del profilo a più monitor e il confronto con la suite completa |
 | M2 | Gate del grant superato | PE in Ring 3, grant dedicato e scrittura autorizzata verificati in QEMU. Il desktop di default usa ancora il WM legacy |
 | M3 | Gate software superato nel profilo VGA a un monitor | Scene Win32 x64/x86 sovrapposte, spostate e ridimensionate a 1×/2×. Aggiornamento parziale a 2× con ACK e parità QMP |
-| M4 | In corso | M3. Risorse e painter della shell e delle app, servizi e schermi privilegiati delimitati |
+| M4 | Shell e app native ordinarie renderizzate dal processo WM | Restano casi limite che richiamano il compositor di compatibilità e UI di setup/recovery delimitate |
 | M5 | Deleghe di geometria, focus e capture verificate | M2–M4. Geometria, focus, Z-order, routing, relazioni tra finestre e lifetime con una sola autorità |
-| M6 | Profili e prove in corso | M3–M5. Suite di compatibilità, GPU, sessioni, crash e stress confrontate con M0 |
+| M6 | VGA, VirtIO 2D e avvio VirGL verificati | Restano transizioni GPU e configurazioni di uscita con percorso nativo |
 | M7 | Ring 3 predefinito nelle nuove build sui display supportati | Restano il ritiro del renderer ordinario legacy, le UI native residue e il completamento dell’autorità e del percorso GPU |
 
 ## Inventario e ownership
@@ -649,20 +649,14 @@ worktree `LuceOS-wm-ring3-scene-test`.
   Il peer può scegliere il successore di focus al nascondimento
   che precede `DestroyWindow` x64 e WoW64. La distruzione di
   risorse e la consegna dei messaggi restano native.
-- Sul profilo opt-in VirGL sono state compilate la riqualifica
-  bidirezionale del writer e la partenza dal primo upload software
-  verificato. Il replay precedente aveva verificato una transizione
-  direct → Ring 3 e Win+L. La partenza software-first e le
-  transizioni successive richiedono ancora lo smoke nel guest.
-
 - Le prove di rendering sulla build predefinita hanno mostrato
   Rete, Wi-Fi, Firewall e App in Ring 3. La correzione della pagina App
   consuma una variazione dell'elenco prima di marcare il frame e
   instrada direttamente ogni pagina alla sua operazione di pittura
   (`m7-default-latest-smoke/`, `m7-clean-backdrop-default-smoke/`,
-  `m7-render-integration-smoke/`). Il primo smoke Bluetooth ha
-  incontrato un'altra invalidazione ripetuta, corretta nella revisione
-  successiva, ancora da osservare nel guest.
+  `m7-render-integration-smoke/`). Una build successiva ha mostrato
+  anche Bluetooth dopo la correzione dell'invalidazione ripetuta e
+  Account con gli asset dedicati (`m7-ordinary-closure-smoke/`).
 - Il renderer della scena ha acquisito le anteprime ordinarie di
   Esplora file, i ritratti e i moduli Account, le Icone di
   Personalizzazione e la disposizione degli schermi. Le scelte e le
@@ -672,10 +666,25 @@ worktree `LuceOS-wm-ring3-scene-test`.
   deterministica. Il broker ha ritirato l'esportazione del
   framebuffer dello sfondo nativo. I nuovi frame completi devono
   includere gli overlay visibili prima di essere ammessi.
-- L'avvio VirGL software-first ha qualificato il binding con un
-  upload completo e ha presentato il desktop del peer su SPICE a
-  1920×1080. Il seriale conferma l'assenza di scritture legacy del
-  writer diretto prima della qualificazione
-  (`m7-virgl-software-first-smoke/`). Questa prova usa il profilo
-  opt-in. L'attivazione nel percorso predefinito è stata integrata
-  successivamente e richiede la sua prova nel guest.
+- Nel profilo predefinito compilato su macOS (`09d0cc31`), VirGL
+  ha qualificato il binding prima di scritture del writer legacy e
+  ha confermato il primo frame software del PID 100 in Ring 3.
+  Il desktop è visibile via SPICE a 1920×1080
+  (`m7-virgl-default-smoke/primary-gl.ppm`). Il codice successivo
+  consente di riprendere sullo stesso binding dopo lo sblocco
+  quando la coda GPU è invariata e la fence precedente risulta ritirata.
+  L'esercizio mirato sul modello host è riuscito. Un nuovo binding
+  dopo un cambio d'uscita mantiene il percorso nativo.
+- Il peer decide l'ordine di ripristino per Win+D e la prima
+  attivazione passa dal broker anche per WoW64. Le scene complete
+  già accettate ricostruiscono solo le aree interattive della
+  shell nel kernel. Impostazioni può disegnare conferma e avvisi
+  di ripristino con il painter Ring 3, con il riavvio e il reset
+  effettivo gestiti nel kernel. Photos mantiene nella scena
+  anche le righe parzialmente visibili della galleria.
+- La perdita del peer attivo avvia una schermata di ripristino
+  dedicata. La transizione conserva la sessione e il processo WM
+  sostitutivo deve presentare un frame completo. I percorsi
+  bootstrap, consenso e login mantengono le proprie transizioni.
+  Il compositor legacy è ancora usato quando la scena ordinaria
+  o l'uscita richiedono compatibilità.

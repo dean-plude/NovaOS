@@ -44,7 +44,7 @@ if(NOVA_WM_ROLE_TEST OR NOVA_WM_DISPLAY_TEST OR NOVA_WM_SCANOUT_DIAG OR
     set(nova_wm_scene_default OFF)
 endif()
 option(NOVA_WM_SCENE_TEST "Compose the ordinary desktop in Ring 3 when the output is eligible" ${nova_wm_scene_default})
-option(NOVA_WM_SURFACES_ONLY "Build nova-wm.exe without transitional painter replay" OFF)
+option(NOVA_WM_SURFACES_ONLY "Build nova-wm.exe without transitional painter replay" ${NOVA_WM_SCENE_TEST})
 unset(nova_wm_scene_default)
 if(NOVA_WM_GL_SCENE_DIAG)
     if(NOVA_WM_ROLE_TEST OR NOVA_WM_DISPLAY_TEST OR NOVA_WM_SCENE_TEST OR

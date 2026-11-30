@@ -280,7 +280,9 @@ Ogni fase deve compilare e avviarsi da sola. Patch piccole, testate, reviewable;
 
 ### 8.1 Strategia di commutazione
 
-Prima della M7 è ammesso un flag privato di boot/build per scegliere legacy o Ring 3, **proposto** (non esistente): `wm=legacy` / `wm=ring3`. Nella stessa sessione non devono mai presentare contemporaneamente sullo stesso display. Testare entrambe le configurazioni; tutte le modifiche comuni devono preservare la baseline.
+Le nuove build standard selezionano `NOVA_WM_SCENE_TEST=ON` e `NOVA_WM_SURFACES_ONLY=ON`. Il PE dedicato interpreta superfici USER e metadati generici. `-DNOVA_WM_SURFACES_ONLY=OFF` seleziona esplicitamente il profilo di transizione con replay dei painter. `-DNOVA_WM_SCENE_TEST=OFF` mantiene disponibile la baseline Ring 0 nelle configurazioni diagnostiche. Una cache CMake esistente conserva le opzioni già selezionate. Il broker serializza la proprietà della presentazione per sessione e display.
+
+La build usata dai job CI esistenti seleziona esplicitamente il profilo di transizione, richiesto dal protocollo seriale del relativo Terminale. La suite core completa e la pubblicazione automatica usano ancora quell'immagine, mentre i replay del compositor dedicato agiscono sulle finestre native.
 
 Per evitare due codebase, estrarre il nucleo condiviso e compilare/adattare la stessa logica. Il flag non deve diventare una soluzione permanente. Se il WM fallisce, il kernel revoca il ruolo e recupera una console o un percorso recovery noto; durante la transizione può ripristinare la modalità legacy solo dopo revoca completa. A fine milestone non riattivare un secondo desktop normale in kernel come fallback silenzioso.
 
@@ -305,7 +307,7 @@ Durante la transizione documentare eventuali limiti del recupero. Il gate M7 ric
 - Shell, tema, compositor e applicazioni hanno confini indipendenti. Il futuro motore MSStyles+ sarà condiviso fra shell e app. Aqua Shell, Global AppMenu, menu bar, Dock di Aqua, Launchpad, Control Center e nuovi temi sono fuori perimetro di M7.
 - Il gate esegue una seconda shell contenente soltanto desktop e launcher. La prova avvia la shell minima al posto di Explorer, apre app Win32 ed esercita finestre, input e focus. Termina poi la shell minima e ripristina Explorer nella stessa sessione. Verifica la continuità dei PID del compositor e delle app, il rendering, il file manager indipendente e l'avvio di un'app mentre la shell è assente.
 
-Nel profilo `NOVA_WM_SURFACES_ONLY`, l'assenza della shell non cambia il contratto di composizione. Il compositor continua a ricevere superfici USER e presenta uno sfondo neutro fino alla pubblicazione di una superficie desktop. Le schermate protette, il setup e il recupero conservano i propri percorsi.
+Nel profilo `NOVA_WM_SURFACES_ONLY`, il compositor continua a ricevere superfici USER anche con la shell assente. Presenta uno sfondo neutro fino alla pubblicazione di una superficie desktop. Le schermate protette, il setup e il recupero conservano i propri percorsi. I target di presentazione non idonei e le finestre senza superfici USER possono ancora attivare il renderer di compatibilità. Il loro ritiro dal percorso ordinario resta parte del gate M7.
 
 La scoperta di finestre e processi avviene attraverso `EnumWindows` e `GetWindowThreadProcessId`. Il broker valida la sessione e la proprietà degli HWND pubblicati. App e shell leggono il foreground con `GetForegroundWindow`. Per attivare un HWND esterno, il broker verifica l'autorità del chiamante. Il clic sulle AppBar concede al thread proprietario un'autorizzazione breve e monouso. Il compositor non partecipa a queste decisioni.
 
@@ -361,7 +363,7 @@ Eseguire inoltre l'intera suite core e le suite grafiche pertinenti disponibili 
 
 ### 9.3 Parità visiva e performance
 
-Per scene deterministiche puntare al confronto pixel-esatto, senza tolleranza generalizzata. Dove esiste variabilità già nella baseline, definire esplicitamente regioni e tolleranze misurate prima delle modifiche, conservando immagini e diff. Il test deve catturare l'output mostrato (QMP screendump o percorso equivalente), non soltanto il backbuffer che il programma afferma di aver presentato.
+Verificare il rendering presentato e le interazioni nei replay concordati. Per le prove di danno, revoca e passaggio tra presenter, usare i campioni RGB deterministici previsti dalle fixture. Conservare schermate e log dell'output mostrato tramite QMP, SPICE o un percorso equivalente.
 
 Ispirandosi al damage verifier di SaunaOS, mantenere un full reference render opzionale solo per test: stessa scena, stessi asset, stessi contenuti e timestamp congelati; disabilitare soltanto il percorso parziale. Confrontare risultato e regioni danneggiate. Non costruire un secondo compositor produttivo.
 

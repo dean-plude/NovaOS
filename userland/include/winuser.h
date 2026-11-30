@@ -594,6 +594,7 @@ typedef struct tagCLIENTCREATESTRUCT { HANDLE hWindowMenu; UINT idFirstChild; } 
 #define WA_CLICKACTIVE 2
 #define MA_ACTIVATE 1
 #define MA_NOACTIVATE 3
+#define MA_NOACTIVATEANDEAT 4
 /* WM_SIZE */
 #define SIZE_RESTORED  0
 #define SIZE_MINIMIZED 1
@@ -1800,7 +1801,9 @@ USERAPI void keybd_event(BYTE vk, BYTE sc, DWORD flags, ULONG_PTR extra);
 USERAPI void mouse_event(DWORD flags, DWORD dx, DWORD dy, DWORD data, ULONG_PTR extra);
 USERAPI BOOL BlockInput(BOOL block);
 USERAPI BOOL GetLastInputInfo(void *lii);
+#define MOD_ALT       0x0001
 #define MOD_CONTROL   0x0002
+#define MOD_SHIFT     0x0004
 #define MOD_WIN       0x0008
 #define MOD_NOREPEAT  0x4000
 USERAPI BOOL RegisterHotKey(HWND h, int id, UINT mods, UINT vk);
@@ -2230,6 +2233,13 @@ USERAPI BOOL AllowSetForegroundWindow(DWORD pid);
 USERAPI BOOL LockSetForegroundWindow(UINT code);
 USERAPI void SwitchToThisWindow(HWND h, BOOL alt);
 USERAPI HWND GetShellWindow(void);
+typedef struct tagALTTABINFO {
+    DWORD cbSize;
+    int cItems, cColumns, cRows, iColFocus, iRowFocus, cxItem, cyItem;
+    POINT ptStart;
+} ALTTABINFO, *PALTTABINFO, *LPALTTABINFO;
+USERAPI BOOL GetAltTabInfoW(HWND hwnd, int item, PALTTABINFO info, LPWSTR text, UINT chars);
+USERAPI BOOL GetAltTabInfoA(HWND hwnd, int item, PALTTABINFO info, LPSTR text, UINT chars);
 USERAPI BOOL SetShellWindow(HWND hwnd);
 /* NovaOS USER extension for additional top-level desktop surfaces. */
 USERAPI BOOL RegisterDesktopWindow(HWND hwnd);

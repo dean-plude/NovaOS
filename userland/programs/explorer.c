@@ -4,6 +4,7 @@
 #include "explorer/dock.h"
 #include "explorer/start.h"
 #include "explorer/desktop_icons.h"
+#include "explorer/task_switcher.h"
 
 enum { OPEN_FILE_EXPLORER_HOTKEY = 0x4e45 };
 static BOOL files_hotkey_registered;
@@ -28,6 +29,7 @@ static void refresh_desktop(HWND desktop)
     ExplorerDesktopIconsRefresh(desktop);
     ExplorerDockRefresh(desktop, ExplorerStartToggle);
     ExplorerStartRefresh(desktop);
+    ExplorerTaskSwitcherRefresh(desktop);
 }
 
 static LRESULT CALLBACK ShellWindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -37,6 +39,7 @@ static LRESULT CALLBACK ShellWindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         return 0;
     }
     if (msg == WM_HOTKEY && ExplorerStartHotkey(hwnd, wp)) return 0;
+    if (ExplorerTaskSwitcherMessage(hwnd, msg, wp)) return 0;
     if (msg == WM_PAINT && ExplorerWallpaperPaint(hwnd)) return 0;
     if (msg == WM_TIMER && wp == EXPLORER_DESKTOP_ICONS_TIMER) {
         ExplorerDesktopIconsTick(hwnd);
@@ -51,9 +54,13 @@ static LRESULT CALLBACK ShellWindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         refresh_desktop(hwnd);
         return 0;
     }
-    if (msg == WM_SHOWWINDOW && !wp) release_files_hotkey(hwnd);
+    if (msg == WM_SHOWWINDOW && !wp) {
+        release_files_hotkey(hwnd);
+        ExplorerTaskSwitcherRelease(hwnd);
+    }
     if (msg == WM_DESTROY) {
         release_files_hotkey(hwnd);
+        ExplorerTaskSwitcherRelease(hwnd);
         ExplorerDesktopIconsRelease(hwnd);
         ExplorerStartRelease(hwnd);
         ExplorerDockRelease();

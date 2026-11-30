@@ -115,6 +115,8 @@ bool DesktopCopyDockIconAfterStart(unsigned index, int scale, UINT32 *pixels);
 
 /* Alt+Tab on the ordinary overlay, paired with the dock that precedes it.
  * Capture and copy with the desktop and filesystem locks held. */
+struct NovaGuiTaskSwitch;
+bool DesktopTaskSwitchState(UINT32 session, struct NovaGuiTaskSwitch *out);
 bool DesktopDescribeSwitcherScenePaint(NovaWmSwitcherScenePaint *out);
 bool DesktopCopySwitcherIcon(unsigned index, int scale, UINT32 *pixels);
 bool DesktopDescribeDockPaintBeforeSwitcher(NovaWmDockPaint *out);

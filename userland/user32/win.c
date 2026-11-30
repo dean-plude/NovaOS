@@ -8,6 +8,7 @@
 #include "../../include/nova_gui_appbar.h"
 #include "../../include/nova_gui_visibility.h"
 #include "../../include/nova_gui_windows.h"
+#include "../../include/nova_shell_switcher_geometry.h"
 
 /* -----------------------------------------------------------------------
  * The lock (recursive; never held while a window procedure runs)
@@ -1510,6 +1511,53 @@ USERAPI HWND GetActiveWindow(void) { return W_quiet(g_active) ? g_active : 0; }
 USERAPI HWND GetForegroundWindow(void)
 {
     return (HWND)(ULONG_PTR)NtNovaGuiCtl(0, NOVA_GUI_CTL_FOREGROUND_WINDOW, 0, NULL);
+}
+
+/* Explorer and alternate shells can query the broker's exact HWND order. */
+USERAPI BOOL NovaGetTaskSwitchState(NovaGuiTaskSwitch *state)
+{
+    return state && NtNovaGuiCtl(0, NOVA_GUI_CTL_TASK_SWITCH, 0, state) != 0;
+}
+
+USERAPI BOOL GetAltTabInfoW(HWND hwnd, int item, PALTTABINFO info, LPWSTR text, UINT chars)
+{
+    if (!info || info->cbSize != sizeof(*info) || item < -1 || (text && !chars)) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    NovaGuiTaskSwitch state;
+    if (hwnd || !NovaGetTaskSwitchState(&state)) {
+        SetLastError(ERROR_INVALID_WINDOW_HANDLE);
+        return FALSE;
+    }
+    if (item >= (int)state.count) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    NovaTaskSwitchLayout layout = NovaTaskSwitchLayoutFor(GetSystemMetrics(SM_CXSCREEN),
+                                                           GetSystemMetrics(SM_CYSCREEN), (int)state.count);
+    *info = (ALTTABINFO){sizeof(*info), state.count, layout.columns, layout.rows,
+                        state.selected % layout.columns, state.selected / layout.columns, 48, 48,
+                        {layout.x + 20 + (SWITCHER_CARD_WIDTH - 48) / 2, layout.y + 42}};
+    if (text && item >= 0) {
+        WCHAR title[NOVA_GUI_TASK_TITLE] = {0};
+        MultiByteToWideChar(CP_UTF8, 0, state.items[item].title, -1, title, NOVA_GUI_TASK_TITLE);
+        lstrcpynW(text, title, (int)(chars < NOVA_GUI_TASK_TITLE ? chars : NOVA_GUI_TASK_TITLE));
+    }
+    return TRUE;
+}
+
+USERAPI BOOL GetAltTabInfoA(HWND hwnd, int item, PALTTABINFO info, LPSTR text, UINT chars)
+{
+    WCHAR wide[NOVA_GUI_TASK_TITLE];
+    if (text && !chars) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!GetAltTabInfoW(hwnd, item, info, text ? wide : NULL, NOVA_GUI_TASK_TITLE)) return FALSE;
+    if (text && item >= 0) {
+        char title[3 * NOVA_GUI_TASK_TITLE] = {0};
+        WideCharToMultiByte(CP_ACP, 0, wide, -1, title, sizeof(title), NULL, NULL);
+        lstrcpynA(text, title, (int)(chars < sizeof(title) ? chars : sizeof(title)));
+    }
+    return TRUE;
 }
 
 /* The desktop activated or deactivated a top-level window */

@@ -4,7 +4,8 @@
   "libs": ["gdiplus", "shell32"],
   "headers": [
     "include/nova_desktop_icon_layout.h", "include/nova_desktop_workspace_layout.h",
-    "include/nova_wallpaper_theme.h", "include/nova_shell_dock_geometry.h"
+    "include/nova_wallpaper_theme.h", "include/nova_shell_dock_geometry.h",
+    "include/nova_gui_windows.h", "include/nova_shell_switcher_geometry.h"
   ],
-  "sources": ["userland/programs/explorer/wallpaper.c", "userland/programs/explorer/dock.c", "userland/programs/explorer/start.c", "userland/programs/explorer/desktop_icons.c"]
+  "sources": ["userland/programs/explorer/wallpaper.c", "userland/programs/explorer/dock.c", "userland/programs/explorer/start.c", "userland/programs/explorer/desktop_icons.c", "userland/programs/explorer/task_switcher.c"]
 }

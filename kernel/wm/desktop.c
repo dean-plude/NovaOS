@@ -24,6 +24,7 @@
 #include "desktop.h"
 #include "dock_view.h"
 #include "../../include/nova_shell_dock_geometry.h"
+#include "../../include/nova_gui_windows.h"
 #include "menu_view.h"
 #include "shell_style.h"
 #include "start_search_view.h"
@@ -1349,16 +1350,20 @@ static void dock_task_click(int id)
 /* -----------------------------------------------------------------------
  * Alt+Tab
  * ----------------------------------------------------------------------- */
-static struct { bool on; int n, sel; int ids[WM_MAX_WINDOWS]; } g_switch;
+static struct { bool on; UINT32 session; int n, sel; int ids[WM_MAX_WINDOWS]; } g_switch;
 
 static void switch_begin(bool backwards)
 {
     WND *wins[WM_MAX_WINDOWS];
     int n = WmListWindows(wins, WM_MAX_WINDOWS);
-    if (!n) return;
-    g_switch.n = n;
-    for (int i = 0; i < n; i++) g_switch.ids[i] = wins[i]->id;
-    g_switch.sel = n > 1 ? (backwards ? n - 1 : 1) : 0;
+    g_switch.session = um_session_rid();
+    g_switch.n = 0;
+    for (int i = 0; i < n; i++) {
+        if (!wins[i]->away && wins[i]->session == g_switch.session)
+            g_switch.ids[g_switch.n++] = wins[i]->id;
+    }
+    if (!g_switch.n) return;
+    g_switch.sel = g_switch.n > 1 ? (backwards ? g_switch.n - 1 : 1) : 0;
     g_switch.on = true;
     WmInvalidate();
 }
@@ -1374,14 +1379,33 @@ static void switch_end(bool commit)
 {
     if (!g_switch.on) return;
     g_switch.on = false;
-    if (commit) {
+    if (commit && g_switch.session == um_session_rid()) {
         WND *w = WmWindowById(g_switch.ids[g_switch.sel]);
-        if (w) WmShellActivate(w);
+        if (w && !w->away && w->session == g_switch.session) WmShellActivate(w);
     }
+    if (external_shell() && !LogonActive() && !ConsentActive())
+        UmGuiHotkey(KEY_TAB, false, 1, false);
     WmInvalidate();
 }
 
 _Static_assert(WM_MAX_WINDOWS <= NOVA_WM_SWITCHER_MAX_CARDS, "Switcher snapshot capacity");
+_Static_assert(WM_MAX_WINDOWS <= NOVA_GUI_WINDOW_LIMIT, "USER task list capacity");
+
+bool DesktopTaskSwitchState(UINT32 session, NovaGuiTaskSwitch *out)
+{
+    if (!g_switch.on || g_switch.session != session) return false;
+    out->count = (UINT32)g_switch.n;
+    out->selected = (UINT32)g_switch.sel;
+    for (int i = 0; i < g_switch.n; ++i) {
+        const WND *w = WmWindowById(g_switch.ids[i]);
+        if (!w || w->away || w->session != session) continue;
+        NovaGuiTaskItem *item = &out->items[i];
+        item->hwnd = UmGuiTaskHwnd(w, session);
+        item->flags = NOVA_GUI_TASK_PRESENT | (w->minimized ? NOVA_GUI_TASK_MINIMIZED : 0);
+        strncpy(item->title, w->title, sizeof(item->title) - 1);
+    }
+    return true;
+}
 
 static void describe_switcher(NovaWmSwitcherPaint *out)
 {
@@ -2596,6 +2620,8 @@ static void desktop_key(const KeyEvent *k)
     if (k->alt && k->scancode == KEY_TAB && !k->extended) {
         if (!g_switch.on) { g_menu.open = false; start_open(false); switch_begin(k->shift); }
         else switch_step(k->shift);
+        if (g_switch.on && external_shell())
+            UmGuiHotkey(k->scancode, false, 1 | (k->shift ? 4 : 0), repeat);
         return;
     }
     if (g_switch.on) {
@@ -2781,6 +2807,8 @@ void DesktopRun(void *arg)
         LogonPoll();
         ConsentPoll();                          /* (a program asking to run as administrator) */
         bool desktop_available = !SetupIsLive() && !RecoverySafeMode() && !LogonActive() && !UmScanoutProtecting();
+        if (g_switch.on && (!desktop_available || ConsentActive() || g_switch.session != um_session_rid()))
+            switch_end(false);
         UmWmRolePoll(desktop_available);
         UmDesktopShellPoll(desktop_available);
         bool active_external = external_shell();

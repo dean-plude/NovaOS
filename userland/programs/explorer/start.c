@@ -806,6 +806,11 @@ void ExplorerStartToggle(HWND desktop)
     else ExplorerStartOpen(desktop);
 }
 
+void ExplorerStartDismiss(void)
+{
+    if (popup && IsWindowVisible(popup)) ShowWindow(popup, SW_HIDE);
+}
+
 void ExplorerStartRefresh(HWND desktop)
 {
     if (preview_enabled(desktop)) {

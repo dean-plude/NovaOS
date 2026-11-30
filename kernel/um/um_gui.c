@@ -188,6 +188,11 @@ static UINT64 g_surface_next;      /* desktop lock */
 static KSpinLock g_gui_lock = KSPINLOCK_INIT;
 static WaitQueue g_guiq = WAITQ_INIT;
 static UINT8 g_keydown[256];        /* keys held (auto-repeat sets lParam bit 30) */
+
+static bool shell_hotkey(UINT32 vk, UINT32 mods)
+{
+    return (vk == GUI_VK_LWIN && !mods) || (vk == 0x09 && (mods == 1 || mods == 5)); /* VK_TAB */
+}
 /* A non-activating AppBar can pass the foreground to a window selected by
  * the user. Only the broker's button routing can create this one-shot grant. */
 static struct {
@@ -2550,7 +2555,7 @@ static UINT64 hotkey_ctl(UmProcess *p, UINT64 h, UINT64 arg, UINT64 ptr)
     } else {
         const GuiWin *g = win_of_handle(p, h);
         UINT32 mods = (UINT32)in[1] & 0x400F, vk = (UINT32)in[2] & 0xFF;
-        if (!g || (vk == GUI_VK_LWIN && !(mods & 0xF) && (!g->hwnd || g->hwnd != p->shell_hwnd))) {
+        if (!g || (shell_hotkey(vk, mods & 0xF) && (!g->hwnd || g->hwnd != p->shell_hwnd))) {
             spin_unlock_irqrestore(&g_gui_lock, s);
             return 0;
         }
@@ -2580,7 +2585,7 @@ bool UmGuiHotkey(UINT8 sc, bool ext, UINT32 mods, bool repeat)
 {
     UINT32 vk = UmScancodeToVk(sc, ext) & 0xFF;
     if (!vk) return false;
-    bool shell_key = vk == GUI_VK_LWIN && !mods;
+    bool shell_key = shell_hotkey(vk, mods);
     UmProcess *shell = shell_key ? UmDesktopShell() : NULL;
     bool hit = false;
     UINT32 tid = 0;
@@ -2590,6 +2595,7 @@ bool UmGuiHotkey(UINT8 sc, bool ext, UINT32 mods, bool repeat)
         if (shell_key && g_hotkey[i].proc != shell) continue;
         GuiWin *g = win_of_handle(g_hotkey[i].proc, g_hotkey[i].win);
         if (!g) { g_hotkey[i].used = false; continue; }      /* its window is gone */
+        if (shell_key && g->hwnd != shell->shell_hwnd) continue;
         hit = true;
         if (repeat && (g_hotkey[i].mods & 0x4000)) break;    /* MOD_NOREPEAT: taken, not sent again */
         enqueue_locked(g, 0x0312 /* WM_HOTKEY */, (UINT64)(INT64)g_hotkey[i].id, (UINT64)(mods | vk << 16), 0, 0);
@@ -2861,6 +2867,23 @@ static UINT32 foreground_window_ctl(UmProcess *caller)
     return hwnd;
 }
 
+/* DesktopLock pins the task's reciprocal WND/USER mapping. */
+UINT32 UmGuiTaskHwnd(const WND *w, UINT32 session)
+{
+    const GuiWin *g = w && w->on_paint == gui_paint ? w->user : NULL;
+    return g && g->proc && !g->proc->exited && g->proc->session == session && !g->host && gui_window(g) == w
+           ? g->hwnd : 0;
+}
+
+static bool task_switch_ctl(UmProcess *caller, UINT64 ptr)
+{
+    NovaGuiTaskSwitch state = {0};
+    DesktopLock();
+    bool available = interactive_desktop(caller) && DesktopTaskSwitchState(caller->session, &state);
+    DesktopUnlock();
+    return available && NT_SUCCESS(CopyToUser((void *)(uintptr_t)ptr, &state, sizeof(state)));
+}
+
 static UINT64 window_owner_ctl(UmProcess *caller, UINT32 hwnd, UINT64 ptr)
 {
     UINT32 owner = 0;
@@ -2938,6 +2961,8 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         return !a1 && a3 && a3 <= UINT32_MAX && !a4 && set_foreground_window_ctl(p, (UINT32)a3);
     if (a2 == NOVA_GUI_CTL_WINDOW_OWNER)
         return !a1 && a3 && a3 <= UINT32_MAX && window_owner_ctl(p, (UINT32)a3, a4);
+    if (a2 == NOVA_GUI_CTL_TASK_SWITCH)
+        return !a1 && !a3 && task_switch_ctl(p, a4);
     if (a2 == NOVA_GUI_CTL_APPBAR) return appbar_ctl(p, a1, a3, a4);
     if (a2 == NOVA_GUI_CTL_SHELL_WINDOW) return a4 ? 0 : shell_window_ctl(p, a1, a3);
     if (a2 == CTL_CURSOR) {

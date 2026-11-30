@@ -3,8 +3,7 @@
 
 #include "../gdi/gdi.h"
 #include "../../include/nova_wm_switcher.h"
-
-#define SWITCHER_CARD_WIDTH 168
+#include "../../include/nova_shell_switcher_geometry.h"
 
 typedef void (*SwitcherDrawIcon)(void *context, uint32_t window_id, GdiRect icon);
 

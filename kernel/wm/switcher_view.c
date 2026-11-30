@@ -3,8 +3,8 @@
 #include "shell_style.h"
 
 #define CARD_W SWITCHER_CARD_WIDTH
-#define CARD_H 132
-#define CARD_GAP 12
+#define CARD_H SWITCHER_CARD_HEIGHT
+#define CARD_GAP SWITCHER_CARD_GAP
 #define CARD_ICON NOVA_WM_SWITCHER_ICON_SIDE
 
 void SwitcherPaint(const NovaWmSwitcherPaint *snapshot, SwitcherDrawIcon draw, void *context)
@@ -12,14 +12,8 @@ void SwitcherPaint(const NovaWmSwitcherPaint *snapshot, SwitcherDrawIcon draw, v
     if (!snapshot->count || snapshot->count > NOVA_WM_SWITCHER_MAX_CARDS) return;
 
     int n = (int)snapshot->count;
-    int per_row = (snapshot->screen_width - 80) / (CARD_W + CARD_GAP);
-    if (per_row < 1) per_row = 1;
-    int cols = n < per_row ? n : per_row;
-    int rows = (n + per_row - 1) / per_row;
-    int pw = cols * (CARD_W + CARD_GAP) + CARD_GAP + 16;
-    int ph = rows * (CARD_H + CARD_GAP) + CARD_GAP + 16;
-    int px = (snapshot->screen_width - pw) / 2;
-    int py = (snapshot->screen_height - ph) / 2 - 40;
+    NovaTaskSwitchLayout layout = NovaTaskSwitchLayoutFor(snapshot->screen_width, snapshot->screen_height, n);
+    int per_row = layout.columns, pw = layout.w, ph = layout.h, px = layout.x, py = layout.y;
     GdiDropShadow(RECT(px, py + 4, pw, ph), 12, 20, 90);
     GdiRoundRect(RECT(px, py, pw, ph), 12, GDI_C(0x20, 0x20, 0x20), POP_LINE);
 

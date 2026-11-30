@@ -233,6 +233,7 @@ UINT32     UmScancodeToVk(UINT8 sc, bool ext);
  * sent WM_HOTKEY and the key goes no further); @mods MOD_ALT 1, MOD_CONTROL
  * 2, MOD_SHIFT 4, MOD_WIN 8 */
 bool       UmGuiHotkey(UINT8 sc, bool ext, UINT32 mods, bool repeat);
+UINT32     UmGuiTaskHwnd(const struct WND *window, UINT32 session);
 
 /* -----------------------------------------------------------------------
  * Hooks for the architecture code (interrupts disabled)

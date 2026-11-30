@@ -674,7 +674,11 @@ worktree `LuceOS-wm-ring3-scene-test`.
   consente di riprendere sullo stesso binding dopo lo sblocco
   quando la coda GPU è invariata e la fence precedente risulta ritirata.
   L'esercizio mirato sul modello host è riuscito. Un nuovo binding
-  dopo un cambio d'uscita mantiene il percorso nativo.
+  dopo un cambio d'uscita mantiene il percorso nativo. Per
+  riqualificare un nuovo binding VirGL serve una ricevuta del
+  driver che colleghi il ritiro della vecchia allocazione al
+  SET_SCANOUT confermato della nuova. Il flush attuale avviene
+  prima della pubblicazione della nuova allocazione.
 - Il peer decide l'ordine di ripristino per Win+D e la prima
   attivazione passa dal broker anche per WoW64. Le scene complete
   già accettate ricostruiscono solo le aree interattive della
@@ -694,8 +698,11 @@ worktree `LuceOS-wm-ring3-scene-test`.
 - Le scene software accettano fino a quattro uscite Bochs
   con regioni fisiche disgiunte. Il broker confronta le modalità
   fisiche e i rettangoli logici di tutte le uscite prima di
-  applicare un frame. Esplora file conserva un contratto e
-  risorse limitate per finestra nella stessa scena.
+  applicare un frame. Esplora file e Foto conservano un
+  contratto e risorse limitate per finestra nella stessa scena.
+  Per Foto il budget complessivo degli asset resta 16 MiB.
+  Il doppio clic sulla barra del titolo usa la stessa delega
+  di massimizzazione o ripristino delle finestre Win32 ordinarie.
 - Restano policy di lifecycle e delle relazioni fra finestre nel
   kernel, con percorsi di compatibilità per scene e uscite ancora
   fuori dal contratto Ring 3. La rimozione di questi percorsi

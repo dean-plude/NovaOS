@@ -18,12 +18,12 @@ un volume case-sensitive.
 
 | Fase | Stato | Dipendenza o criterio di uscita |
 | --- | --- | --- |
-| M0 | Build e boot macOS PASS, suite in corso | Build della revisione esatta, boot, suite, screenshot, misure e profili grafici riproducibili |
+| M0 | Baseline macOS registrata | Build esatta, boot e screenshot riprodotti. Il report conserva i fallimenti core e i limiti dei profili grafica e audio |
 | M1 | Renderer comune integrato | Parità QMP rilevata nelle quattro scene di riferimento. Restano le verifiche del profilo a più monitor e il confronto con la suite completa |
 | M2 | Gate del grant superato | PE in Ring 3, grant dedicato e scrittura autorizzata verificati in QEMU. Il desktop di default usa ancora il WM legacy |
-| M3 | Profilo software in verifica | M1–M2. Scene e superfici reali, composizione Ring 3, damage, un presenter e pixel parity |
-| M4 | Pendente | M3. Risorse e painter della shell e delle app, servizi e schermi privilegiati delimitati |
-| M5 | Pendente | M2–M4. Geometria, focus, Z-order, routing, relazioni tra finestre e lifetime con una sola autorità |
+| M3 | Gate software superato nel profilo VGA a un monitor | Scene Win32 x64/x86 sovrapposte, spostate e ridimensionate a 1×/2×. Aggiornamento parziale a 2× con ACK e parità QMP |
+| M4 | In corso | M3. Risorse e painter della shell e delle app, servizi e schermi privilegiati delimitati |
+| M5 | Policy comune integrata | M2–M4. Geometria, focus, Z-order, routing, relazioni tra finestre e lifetime con una sola autorità |
 | M6 | Pendente | M3–M5. Suite di compatibilità, GPU, sessioni, crash e stress confrontate con M0 |
 | M7 | Pendente | M6. Ring 3 predefinito, rimozione del WM legacy ordinario e verifica finale |
 
@@ -167,8 +167,13 @@ nella singola esecuzione. `capture-scenes.py` usa il normale harness
 dell'orologio circoscritte nel profilo 1920×1080, coordinate
 `(26,63)-(150,86)` e `(1823,1023)-(1897,1037)`.
 
-La suite core completa è in corso. La configurazione core macOS non
-espone PulseAudio in QEMU. Hotplug VirtIO 2D ha superato 1 test su 1.
+La suite core ha prodotto 252 PASS e 5 FAIL sul commit di riferimento.
+I cinque esiti riguardano volume audio, timing di sleep, MIDI x64/x86
+e rilascio della memoria del RAM disk. Il riepilogo automatico si è
+interrotto nel controllo audio finale perché l'header RIFF della
+registrazione aveva le lunghezze a zero. Il file originale e il log
+sono conservati. Il profilo macOS non espone PulseAudio per i test
+microfono. Hotplug VirtIO 2D ha superato 1 test su 1.
 Il profilo GPU, QEMU del bundle UTM con il guest NovaOS x86, ha
 superato 11 dei 23 test selezionati. Sono passati monitor multipli,
 llvmpipe x64/x86 (inclusi i colori), presentazione diretta OpenGL
@@ -207,20 +212,58 @@ x86. I confronti pixel M1 misurano le build Ring 0.
 | `f067e09e` | Avvio di `nova-wm.exe` dal kernel e controllo privato `NtNovaWmCtl` | `m2-role/run.log`. Registrazione Ring 3, handshake in epoch 1, accesso negato alla stessa immagine avviata dal Terminale. Il nuovo PID registra epoch 2 dopo la terminazione forzata |
 | `1d72a83b` | Grant di staging software da 32×32 pixel | `m2-display/run.log`. QMP verifica tutti i pixel RGBW a 2× e a 1× dopo il modeset, sequenza obsoleta e metadati invalidi rifiutati, revoca al cambio modalità, al crash e alla schermata di blocco |
 | `cbcc4caa` | Rasterizzazione del pattern nel PE con il renderer condiviso | `pe-raster/run.log`. Ripetuti gli stessi confronti e i controlli di revoca con la build macOS del PE |
-| `95beac88`, `af2a5702` | Snapshot limitato dei bitmap client per M3 | Trasporto con generazione, sessione, stride e ritaglio verificati. Build macOS PASS. Replay WinHello in QEMU in corso |
+| `95beac88`, `af2a5702` | Snapshot limitato dei bitmap client per M3 | Trasporto con generazione, sessione, stride e ritaglio verificati. Build macOS PASS. `m2-surfaces-replay/run.log` riporta quattro pixel COLORREF esatti di WinHello, richiesta ordinaria negata, generazione e slice invalidi rifiutati e revoca dopo la chiusura |
 
 In M2 il grant è riservato alla configurazione
 `NOVA_WM_DISPLAY_TEST=ON`. Il kernel conserva scanout, modeset
 e revoca. L'unico mapping di prova contiene il pattern del peer.
 
-## Verifiche M3 in corso
+## Checkpoint M3
 
-La baseline di confronto include due processi Win32 indipendenti, uno
-x64 e uno WoW64 x86, con finestre sovrapposte. La cattura con VGA
-1920×1080 conferma quattro campioni colore RGB esatti
-(`two-client-fixture/original/`). Il profilo sperimentale M3 usa lo
-sfondo salvato prima delle finestre, gli snapshot dei bitmap e le cornici
-rasterizzate dal PE. Il kernel conserva temporaneamente l'autorità
-sulle finestre, gli overlay ordinari della shell, il cursore e lo scanout.
-Il profilo usa un solo monitor software. La build e la verifica della
-parità tra i due profili sono in corso.
+`1bc34855` introduce la composizione della scena in `nova-wm.exe`
+con `NOVA_WM_SCENE_TEST=ON`. Il peer ripristina lo sfondo salvato
+prima delle finestre e rasterizza in ordine di pila cornici, icone e
+bitmap. Il kernel verifica la sessione, il processo, le generazioni
+della scena e della modalità, l'intervallo di danno e la sequenza
+prima di copiare il risultato in scanout. La copia prende in carico
+soltanto le righe danneggiate. Il kernel conserva l'autorità sulle
+finestre, la shell, la composizione del cursore e i driver display.
+L'apertura del Terminale nativo ha restituito il display al WM
+legacy. Alla chiusura il peer ha acquisito un nuovo grant.
+
+`5a6c3f0f` aggiunge il replay con QEMU e il confronto RGB. Usa due
+PE Win32 indipendenti, uno x64 e uno WoW64 x86, e lo stesso harness
+NovaOS per le due immagini. Il log esige un ACK per una scena di
+entrambe le finestre e per il repaint parziale. Risultati osservati:
+
+| Profilo | Scene | Risultato |
+| --- | --- | --- |
+| 1920×1080, 1× | Sovrapposizione, spostamento, ridimensionamento | 0 differenze fuori dalle due aree degli orologi. Confronto con baseline originale e build legacy dello stesso codice. Log in `m3-scene-replay/` |
+| 2560×1600, 2× | Stesse tre scene e aggiornamento di un rettangolo da 32×24 pixel logici | 0 differenze fuori dalle due aree degli orologi. ACK parziale confermato. I pixel fuori da rettangolo e orologi sono identici al frame precedente. Log in `m3-scene-repaint-2x/` |
+
+Le regioni mascherate sono i glifi dell'orologio di Aurora e del
+tray. A 2× sono `(57,130)-(275,166)` e `(2383,1490)-(2503,1510)`.
+Il formato ABI è privato. Il preset normale continua a usare il WM
+legacy. Il profilo sperimentale copre una VGA software a un monitor
+con finestre Win32 supportate. Popup, finestre native ancora da
+portare e percorso GPU diretto continuano a usare il renderer
+legacy.
+
+## Avanzamento M4 e M5
+
+- `89deb3c8` e `4e434e2c` separano i painter di Calendar e Notepad.
+  I confronti host a 1× e 2× danno 36 frame Calendar e 40 frame Notepad
+  pixel-esatti.
+- `5b2cb186`, `54c76866` e `ba1b8429` separano dock, tray, menu
+  contestuale, ricerca di Start e tile di Start Home. I replay host
+  hanno verificato rispettivamente 72, 72 e 128 frame, incluse le
+  aree interattive e l'ordine delle callback.
+- `4b287fb6` abilita uno snapshot senza puntatori per il painter
+  Calendar. Il renderer locale ha prodotto 32 confronti host
+  esatti con ritagli, scale e formati colore diversi. Il suo uso
+  nel PE è in verifica.
+- `005d1ad7` e `a74e3ad0` estraggono le decisioni di geometria,
+  stack, focus di sessione e routing modale. Oltre 51.000 casi di
+  geometria e 99.000 scelte di stack corrispondono alle formule e
+  ai selettori precedenti. Le mutazioni restano nell'unico WM
+  autorevole in Ring 0.

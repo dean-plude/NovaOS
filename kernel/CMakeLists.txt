@@ -333,6 +333,7 @@ set(KERNEL_C_SOURCES
     apps/notepad.c
     apps/notepad_view.c
     apps/settings.c
+    apps/settings_view.c
     apps/netsh_fw.c
     apps/settings_firewall.c
     apps/settings_bluetooth.c

@@ -1,0 +1,64 @@
+/* Shared Settings geometry and stock System/Home paint. */
+#pragma once
+
+#include "../gdi/gdi.h"
+#include "../../include/nova_wm_settings.h"
+
+#define SETTINGS_SIDE_W     200
+#define SETTINGS_SIDE_SLIM  56
+#define SETTINGS_SLIM_BELOW 680
+#define SETTINGS_ITEM_H     36
+#define SETTINGS_HEAD_H     72
+#define SETTINGS_FIND_Y     58
+#define SETTINGS_FIND_H     32
+
+#define SETTINGS_REC_DY 324
+#define SETTINGS_REC_BTN_W 120
+#define SETTINGS_SYSTEM_BODY_H (SETTINGS_REC_DY + 28 + 50 + 44)
+
+typedef struct { int side, px, py, pw; GdiRect view; bool slim; } SettingsFrame;
+
+static inline SettingsFrame SettingsFrameOf(GdiRect c)
+{
+    SettingsFrame f;
+    f.slim = c.w < SETTINGS_SLIM_BELOW;
+    f.side = f.slim ? SETTINGS_SIDE_SLIM : SETTINGS_SIDE_W;
+    f.px = f.side + 28;
+    f.py = SETTINGS_HEAD_H;
+    f.pw = c.w - f.side - 56;
+    if (f.pw < 160) f.pw = 160;
+    f.view = RECT(f.side, SETTINGS_HEAD_H - 8, c.w - f.side, c.h > SETTINGS_HEAD_H - 8 ? c.h - (SETTINGS_HEAD_H - 8) : 0);
+    return f;
+}
+
+static inline int SettingsNavTop(const SettingsFrame *f)
+{
+    return f->slim ? 12 : SETTINGS_FIND_Y + SETTINGS_FIND_H + 14;
+}
+
+static inline bool SettingsSystemClientFits(GdiRect c)
+{
+    return c.x >= -32768 && c.x <= 32768 && c.y >= -32768 && c.y <= 32768 &&
+           c.w >= 220 && c.w <= 32768 && c.h > SETTINGS_FIND_Y + SETTINGS_FIND_H + 14 && c.h <= 32768;
+}
+
+static inline GdiRect r_rec_reset(int x, int y, int w)
+{
+    return RECT(x + w - 8 - SETTINGS_REC_BTN_W, y + SETTINGS_REC_DY + 28 + 6, SETTINGS_REC_BTN_W, 32);
+}
+
+static inline GdiRect r_rec_cancel(int x, int y, int w)
+{
+    return RECT(x + w - 16 - 2 * SETTINGS_REC_BTN_W, y + SETTINGS_REC_DY + 28 + 6, SETTINGS_REC_BTN_W, 32);
+}
+
+static inline GdiRect r_rec_restart(int x, int y, int w)
+{
+    return RECT(x + w - 8 - SETTINGS_REC_BTN_W, y + SETTINGS_REC_DY + 28 + 50 + 6, SETTINGS_REC_BTN_W, 32);
+}
+
+void SettingsPaintValueRow(int x, int y, int w, const char *label, const char *value);
+void SettingsPaintSystemInfo(const NovaWmSettingsSystemInfo *info, int x, int y, int w);
+int SettingsPaintRecovery(int x, int y, int w, bool confirm, const char *note);
+void SettingsPaintSidebar(const NovaWmSettingsNavigation *nav, GdiRect client, const SettingsFrame *frame);
+bool SettingsPaintSystemSnapshot(const NovaWmSettingsSystemPaint *snapshot, uint64_t generation, GdiRect client);

@@ -16,6 +16,8 @@
  */
 
 #include "apps.h"
+#include "settings_snapshot.h"
+#include "settings_view.h"
 #include "../lib/string.h"
 #include "../mm/vmm.h"
 #include "../mm/pmm.h"
@@ -35,14 +37,6 @@
 #include "../wm/wallpaper.h"
 #include "../ke/scheduler.h"
 #include "iconset.h"
-
-#define SIDE_W     200
-#define SIDE_SLIM  56                /* the sidebar with glyphs only (a window narrower than SLIM_BELOW) */
-#define SLIM_BELOW 680
-#define ITEM_H     36
-#define HEAD_H     72                /* the page's title: its content starts this far down */
-#define FIND_Y     58                /* the search box, in the sidebar */
-#define FIND_H     32
 
 /* Personalization's clickable parts, recorded as they are drawn (client
  * coordinates) */
@@ -111,14 +105,6 @@ typedef struct {
     bool check_close;                /* ... the check opened the window (it closes it again) */
 } Settings;
 
-/* A labelled row inside a card: "Label ........ value" */
-static void row(int x, int y, int w, const char *label, const char *value)
-{
-    GdiRoundRect(RECT(x, y, w, 44), 6, UI_CARD, GDI_TRANSPARENT);
-    GdiTextT(x + 16, y + 14, label, UI_TEXT);
-    GdiTextT(x + w - 16 - GdiTextW(value), y + 14, value, UI_TEXT2);
-}
-
 static void bar(int x, int y, int w, UINT64 used, UINT64 total)
 {
     GdiRoundRect(RECT(x, y, w, 8), 4, UI_HOVER, GDI_TRANSPARENT);
@@ -134,67 +120,16 @@ static void ramdisk_usage(RamNode *d, UINT64 *bytes, int *files)
     }
 }
 
-static int page_system(int x, int y, int w)
+static void describe_system_info(NovaWmSettingsSystemInfo *info)
 {
-    char cpu[64], up[32], mem[48];
-    AppCpuName(cpu, sizeof(cpu));
-    AppUptime(up, sizeof(up));
+    *info = (NovaWmSettingsSystemInfo){0};
+    AppCpuName(info->cpu, sizeof(info->cpu));
+    AppUptime(info->uptime, sizeof(info->uptime));
     uint64_t total, free_p, used;
     pmm_stats(&total, &free_p, &used);
-    ksnprintf(mem, sizeof(mem), "%u MB (%u MB in use)",
+    ksnprintf(info->memory, sizeof(info->memory), "%u MB (%u MB in use)",
               (unsigned)(total * 4 / 1024), (unsigned)(used * 4 / 1024));
-
-    GdiRoundRect(RECT(x, y, w, 96), 8, UI_CARD, GDI_TRANSPARENT);
-    GdiRoundGradV(RECT(x + 20, y + 20, 88, 56), 6, GDI_C(0x3A, 0x8A, 0xF0), GDI_C(0x2A, 0xC8, 0xC8));
-    GdiTextLarge(x + 128, y + 20, "NOVA-PC", UI_TEXT);
-    char ver[64];
-    ksnprintf(ver, sizeof(ver), "NovaOS %s  -  desktop", NovaVersion());
-    GdiTextT(x + 128, y + 54, ver, UI_TEXT2);
-    y += 112;
-    row(x, y, w, "Processor", cpu);           y += 50;
-    row(x, y, w, "Installed memory", mem);    y += 50;
-    row(x, y, w, "System type", "64-bit operating system, x64 processor"); y += 50;
-    row(x, y, w, "Uptime", up);
-    return y + 44;
-}
-
-/* System's Recovery, REC_DY below the page's top (set_mouse finds its
- * buttons with the same numbers): Reset this PC (keeping your files,
- * fs/reset.h) and Advanced startup (the boot loader's menu, fs/recovery.h),
- * as in Windows' Settings > System > Recovery */
-#define REC_DY 324
-#define REC_BTN_W 120
-
-static GdiRect r_rec_reset(int x, int y, int w)   { return RECT(x + w - 8 - REC_BTN_W, y + REC_DY + 28 + 6, REC_BTN_W, 32); }
-static GdiRect r_rec_cancel(int x, int y, int w)  { return RECT(x + w - 16 - 2 * REC_BTN_W, y + REC_DY + 28 + 6, REC_BTN_W, 32); }
-static GdiRect r_rec_restart(int x, int y, int w) { return RECT(x + w - 8 - REC_BTN_W, y + REC_DY + 28 + 50 + 6, REC_BTN_W, 32); }
-
-static void rec_row(int x, int y, int w, const char *label, const char *about, int buttons)
-{
-    GdiRoundRect(RECT(x, y, w, 44), 6, UI_CARD, GDI_TRANSPARENT);
-    GdiTextT(x + 16, y + 14, label, UI_TEXT);
-    int ax = x + 16 + GdiTextW(label) + 16;
-    if (ax + GdiTextW(about) < x + w - 16 - buttons * (REC_BTN_W + 8)) GdiTextT(ax, y + 14, about, UI_TEXT2);
-}
-
-static int page_recovery(Settings *st, int x, int y, int w)
-{
-    int ry = y + REC_DY;
-    GdiTextT(x, ry, "Recovery", UI_TEXT);
-    ry += 28;
-    if (st->rec_ask) {
-        rec_row(x, ry, w, "Reset this PC?", "Apps and settings are removed; your files and accounts stay.", 2);
-        UiButton(r_rec_cancel(x, y, w), "Cancel", false);
-        UiButton(r_rec_reset(x, y, w), "Reset", true);
-    } else {
-        rec_row(x, ry, w, "Reset this PC", "Remove apps and settings, keep your files", 1);
-        UiButton(r_rec_reset(x, y, w), "Reset PC", false);
-    }
-    ry += 50;
-    rec_row(x, ry, w, "Advanced startup", "Restart into safe mode, startup repair or the previous version", 1);
-    UiButton(r_rec_restart(x, y, w), "Restart now", false);
-    if (st->rec_note[0]) { GdiTextT(x, ry + 54, st->rec_note, UI_TEXT2); return ry + 54 + GDI_FONT_H; }
-    return ry + 44;
+    ksnprintf(info->version, sizeof(info->version), "NovaOS %s  -  desktop", NovaVersion());
 }
 
 static void recovery_click(Settings *st, int x, int y, int px, int py, int pw)
@@ -293,14 +228,14 @@ static int page_display(Settings *st, int x, int y, int w)
         GdiTextBold(x, y, s1, UI_TEXT);              y += 26;
         ksnprintf(res, sizeof(res), "%d x %d, %d%%, at (%d, %d) - %s", cur.w, cur.h, GdiMonitorScale(mon) * 100,
                   m.x, m.y, DisplayHeadName(mon) ? DisplayHeadName(mon) : "");
-        row(x, y, w, "Resolution", res);
+        SettingsPaintValueRow(x, y, w, "Resolution", res);
     } else {
         int s = GdiScale();
         ksnprintf(res, sizeof(res), "%d x %d", cur.w, cur.h);
         ksnprintf(scale, sizeof(scale), "%d%% (desktop %d x %d)", s * 100, GdiScreenW(), GdiScreenH());
         GdiTextBold(x, y, "Scale & layout", UI_TEXT);   y += 26;
-        row(x, y, w, "Display resolution", res);         y += 50;
-        row(x, y, w, "Scale", scale);
+        SettingsPaintValueRow(x, y, w, "Display resolution", res);         y += 50;
+        SettingsPaintValueRow(x, y, w, "Scale", scale);
     }
 
     GdiTextBold(x, top + modes_dy() - 26, "Resolution", UI_TEXT);
@@ -330,9 +265,9 @@ static int page_display(Settings *st, int x, int y, int w)
     }
 
     GdiTextBold(x, y, "Display adapter", UI_TEXT);   y += 26;
-    row(x, y, w, "Driver", DisplayDriverName());     y += 50;
-    if (DisplayAdapterName()) { row(x, y, w, "Adapter", DisplayAdapterName()); y += 50; }
-    row(x, y, w, "Presentation", DisplayCanFlip() ? "Back buffer, page flipping" : "Back buffer, copied to the screen");
+    SettingsPaintValueRow(x, y, w, "Driver", DisplayDriverName());     y += 50;
+    if (DisplayAdapterName()) { SettingsPaintValueRow(x, y, w, "Adapter", DisplayAdapterName()); y += 50; }
+    SettingsPaintValueRow(x, y, w, "Presentation", DisplayCanFlip() ? "Back buffer, page flipping" : "Back buffer, copied to the screen");
     return y + 44;
 }
 
@@ -456,11 +391,11 @@ static int page_sound(Settings *st, int x, int y, int w)
     st->sound_sig = sound_sig(&d);
     GdiTextBold(x, y, "Output: choose where to play sound", UI_TEXT);
     for (int i = 0; i < d.nout; i++) sound_row(x, y + SOUND_HEAD + i * SOUND_ROW, w, &d.out[i]);
-    if (!d.nout) row(x, y + SOUND_HEAD, w, "No output devices found", "");
+    if (!d.nout) SettingsPaintValueRow(x, y + SOUND_HEAD, w, "No output devices found", "");
     int iy = y + sound_in_dy(&d);
     GdiTextBold(x, iy, "Input: choose a device for speaking or recording", UI_TEXT);
     for (int i = 0; i < d.nin; i++) sound_row(x, iy + SOUND_HEAD + i * SOUND_ROW, w, &d.in[i]);
-    if (!d.nin) row(x, iy + SOUND_HEAD, w, "No input devices found", "");
+    if (!d.nin) SettingsPaintValueRow(x, iy + SOUND_HEAD, w, "No input devices found", "");
     return iy + SOUND_HEAD + (d.nin ? d.nin : 1) * SOUND_ROW;
 }
 
@@ -681,15 +616,15 @@ static int page_network(Settings *st, int x, int y, int w)
 
     ksnprintf(mac, sizeof(mac), "%02X-%02X-%02X-%02X-%02X-%02X", ns.mac[0], ns.mac[1],
               ns.mac[2], ns.mac[3], ns.mac[4], ns.mac[5]);
-    row(x, y, w, "Adapter", ns.adapter);          y += 50;
-    row(x, y, w, "Physical address (MAC)", mac);  y += 50;
+    SettingsPaintValueRow(x, y, w, "Adapter", ns.adapter);          y += 50;
+    SettingsPaintValueRow(x, y, w, "Physical address (MAC)", mac);  y += 50;
     for (int i = 0; i < ns.ip6_count; i++) {                  /* the DHCPv6 lease (RFC 8415) */
         if (!ns.ip6_dhcp[i]) continue;
         NetIp a6 = { .v6 = true };
         char text[48];
         memcpy(a6.a, ns.ip6[i], 16);
         NetFormatAddr(&a6, text, sizeof(text));
-        row(x, y, w, "IPv6 address (DHCPv6)", text); y += 50;
+        SettingsPaintValueRow(x, y, w, "IPv6 address (DHCPv6)", text); y += 50;
     }
     if (ns.dhcp6) {
         char lease[64];
@@ -698,9 +633,9 @@ static int page_network(Settings *st, int x, int y, int w)
             UINT32 left = ns.dhcp6_valid > ns.dhcp6_age ? ns.dhcp6_valid - ns.dhcp6_age : 0;
             ksnprintf(lease, sizeof(lease), "Expires in %u min %u s (renewed before then)", (unsigned)(left / 60), (unsigned)(left % 60));
         }
-        row(x, y, w, "DHCPv6 lease", lease); y += 50;
+        SettingsPaintValueRow(x, y, w, "DHCPv6 lease", lease); y += 50;
     }
-    if (ns.dns_suffix[0]) { row(x, y, w, "DNS suffix search list", ns.dns_suffix); y += 50; }
+    if (ns.dns_suffix[0]) { SettingsPaintValueRow(x, y, w, "DNS suffix search list", ns.dns_suffix); y += 50; }
     if (!ns.configured) return y - 6;
     NetFormatIp(ns.ip, ip, sizeof(ip));
     NetFormatIp(ns.mask, mask, sizeof(mask));
@@ -712,15 +647,15 @@ static int page_network(Settings *st, int x, int y, int w)
         strcat(dns, ", ");
         strcat(dns, d2);
     }
-    row(x, y, w, ns.manual_ip ? "IPv4 address (manual)" : "IPv4 address (DHCP)", ip);  y += 50;
-    row(x, y, w, "Subnet mask", mask);            y += 50;
-    row(x, y, w, "Default gateway", ns.gw ? gw : "None"); y += 50;
-    row(x, y, w, ns.manual_dns ? "DNS servers (manual)" : "DNS servers", dns); y += 50;
+    SettingsPaintValueRow(x, y, w, ns.manual_ip ? "IPv4 address (manual)" : "IPv4 address (DHCP)", ip);  y += 50;
+    SettingsPaintValueRow(x, y, w, "Subnet mask", mask);            y += 50;
+    SettingsPaintValueRow(x, y, w, "Default gateway", ns.gw ? gw : "None"); y += 50;
+    SettingsPaintValueRow(x, y, w, ns.manual_dns ? "DNS servers (manual)" : "DNS servers", dns); y += 50;
     char roots[48];
     int imported, n = NetRootCount(&imported);
     if (imported) ksnprintf(roots, sizeof(roots), "%d (%d imported)", n, imported);
     else          ksnprintf(roots, sizeof(roots), "%d (Mozilla CA list)", n);
-    row(x, y, w, "Trusted root certificates (HTTPS)", roots);
+    SettingsPaintValueRow(x, y, w, "Trusted root certificates (HTTPS)", roots);
     return y + 44;
 }
 
@@ -1320,7 +1255,7 @@ static int page_time_language(int x, int y, int w)
     else ksnprintf(value, sizeof(value), "%s", cur);
     int top = y;
     GdiTextBold(x, y, "Region", UI_TEXT);              y += 26;
-    row(x, y, w, "Regional format", value);            y += 50;
+    SettingsPaintValueRow(x, y, w, "Regional format", value);            y += 50;
     GdiTextT(x, y, "Dates, times, numbers and currency in programs started from now on", UI_TEXT2);
     GdiRoundRect(RECT(x, top + TZ_ROW_DY, w, 44), 6, UI_CARD, GDI_TRANSPARENT);
     GdiTextT(x + 16, top + TZ_ROW_DY + 14, "Time zone", UI_TEXT);
@@ -1918,10 +1853,10 @@ static int page_about(int x, int y, int w)
     char ver[96];
     ksnprintf(ver, sizeof(ver), "Version %s  -  a Windows-compatible OS research project", NovaVersion());
     GdiTextT(x, y, ver, UI_TEXT2); y += 34;
-    row(x, y, w, "Kernel", "Nova, NT-style syscalls (Win10 1903 ABI)"); y += 50;
-    row(x, y, w, "Desktop", "Kernel GDI + window manager");            y += 50;
-    row(x, y, w, "UI font", "Inter 4.1 (SIL OFL 1.1)");                 y += 50;
-    row(x, y, w, "Monospace font", "Cascadia Mono (SIL OFL 1.1)");
+    SettingsPaintValueRow(x, y, w, "Kernel", "Nova, NT-style syscalls (Win10 1903 ABI)"); y += 50;
+    SettingsPaintValueRow(x, y, w, "Desktop", "Kernel GDI + window manager");            y += 50;
+    SettingsPaintValueRow(x, y, w, "UI font", "Inter 4.1 (SIL OFL 1.1)");                 y += 50;
+    SettingsPaintValueRow(x, y, w, "Monospace font", "Cascadia Mono (SIL OFL 1.1)");
     return y + 44;
 }
 
@@ -1948,8 +1883,10 @@ typedef struct {
 static int paint_system(Settings *st, GdiRect c, int x, int y, int w)
 {
     (void)c;
-    page_system(x, y, w);
-    return page_recovery(st, x, y, w);
+    NovaWmSettingsSystemInfo info;
+    describe_system_info(&info);
+    SettingsPaintSystemInfo(&info, x, y, w);
+    return SettingsPaintRecovery(x, y, w, st->rec_ask, st->rec_note);
 }
 static int paint_display(Settings *st, GdiRect c, int x, int y, int w)  { (void)c; return page_display(st, x, y, w); }
 static int paint_sound(Settings *st, GdiRect c, int x, int y, int w)    { (void)c; return page_sound(st, x, y, w); }
@@ -2207,25 +2144,6 @@ static int page_by_uri(const char *uri)
     return -1;
 }
 
-/* The frame's parts, client-relative: the sidebar's width, the page's
- * origin and width, and the view its content scrolls in */
-typedef struct { int side, px, py, pw; GdiRect view; bool slim; } Frame;
-
-static Frame frame_of(GdiRect c)
-{
-    Frame f;
-    f.slim = c.w < SLIM_BELOW;
-    f.side = f.slim ? SIDE_SLIM : SIDE_W;
-    f.px = f.side + 28;
-    f.py = HEAD_H;
-    f.pw = c.w - f.side - 56;
-    if (f.pw < 160) f.pw = 160;                               /* (narrower: cut at the right, not squeezed) */
-    f.view = RECT(f.side, HEAD_H - 8, c.w - f.side, c.h > HEAD_H - 8 ? c.h - (HEAD_H - 8) : 0);
-    return f;
-}
-
-static int nav_top(const Frame *f) { return f->slim ? 12 : FIND_Y + FIND_H + 14; }
-
 /* Go to @page: what the page had open (forms, typed text, a pending
  * Reset) is closed, the content scrolls to its top */
 static void go(Settings *st, int page, bool log)
@@ -2249,47 +2167,43 @@ static void go(Settings *st, int page, bool log)
     if (log) kprintf("[SETTINGS] Page: %s\n", g_pages[page].name);
 }
 
-static void sidebar(Settings *st, GdiRect c, const Frame *f)
+_Static_assert(N_PAGES <= NOVA_WM_SETTINGS_MAX_NAV, "Settings navigation capacity");
+
+static void describe_navigation(const Settings *st, GdiRect c, const SettingsFrame *f,
+                                UiScroll *bar, NovaWmSettingsNavigation *out)
 {
-    GdiFillRect(RECT(c.x, c.y, f->side, c.h), UI_PANEL);
-    GdiFillRect(RECT(c.x + f->side - 1, c.y, 1, c.h), UI_LINE);
-    if (!f->slim) {
-        GdiTextLarge(c.x + 20, c.y + 16, "Settings", UI_TEXT);
-        GdiRect b = RECT(c.x + 12, c.y + FIND_Y, f->side - 24, FIND_H);  /* the search box */
-        GdiRoundRect(b, 6, UI_BG, GDI_TRANSPARENT);
-        GdiRoundBorderAlpha(b, 6, st->find ? UI_ACCENT : GDI_WHITE, st->find ? 200 : 30);
-        AppDrawGlyph(GL_SEARCH, b.x + b.w - 26, b.y + 8, 16, UI_TEXT2);
-        int ty = b.y + (b.h - GDI_FONT_H) / 2;
-        if (st->query[0] || st->find) GdiTextT(b.x + 10, ty, st->query, UI_TEXT);
-        else GdiTextT(b.x + 10, ty, "Find a setting", UI_TEXT3);
-        if (st->find) GdiFillRect(RECT(b.x + 10 + GdiTextW(st->query) + 1, b.y + 7, 2, b.h - 14), UI_ACCENT);
+    int vis[N_PAGES], n = nav_list(st, vis), top = SettingsNavTop(f);
+    UiScrollSet(bar, n * SETTINGS_ITEM_H + 8, c.h - top);
+    GdiRect r = RECT(f->side - 1 - UI_SB_W, top, UI_SB_W, c.h - top);
+    if (!out) {
+        UiScrollDescribe(bar, r, NULL);
+        return;
     }
-    int vis[N_PAGES], n = nav_list(st, vis), top = nav_top(f);
-    UiScrollSet(&st->nb, n * ITEM_H + 8, c.h - top);
-    GdiRect old = GdiClipRect(), list = RECT(c.x, c.y + top, f->side - 1, c.h - top);
-    if (GdiInClip(list)) {
-        GdiSetClip(list);
-        for (int i = 0; i < n; i++) {
-            int p = vis[i], y = c.y + top + i * ITEM_H - st->nb.pos;
-            bool on = p == st->page;
-            if (on) {
-                GdiRoundRect(RECT(c.x + 8, y, f->side - 16, ITEM_H - 4), 4, UI_HOVER, GDI_TRANSPARENT);
-                GdiRoundRect(RECT(c.x + 8, y + 9, 3, 14), 1, UI_ACCENT, GDI_TRANSPARENT);
-            }
-            AppDrawGlyph(g_pages[p].glyph, f->slim ? c.x + (f->side - 16) / 2 : c.x + 22, y + 8, 16, on ? UI_TEXT : UI_TEXT2);
-            if (!f->slim) GdiTextT(c.x + 48, y + 8, g_pages[p].name, on ? UI_TEXT : UI_TEXT2);
-        }
-        if (!n) GdiTextT(c.x + 20, c.y + top + 8, "No results", UI_TEXT3);
-        GdiSetClip(old);
+
+    *out = (NovaWmSettingsNavigation){ .count = (uint32_t)n, .find = st->find };
+    strncpy(out->query, st->query, sizeof(out->query) - 1);
+    for (int i = 0; i < n; i++) {
+        int page = vis[i];
+        NovaWmSettingsNavRow *row = &out->rows[i];
+        row->glyph = (uint32_t)g_pages[page].glyph;
+        row->current = page == st->page;
+        strncpy(row->label, g_pages[page].name, sizeof(row->label) - 1);
     }
-    UiScrollDraw(&st->nb, RECT(f->side - 1 - UI_SB_W, top, UI_SB_W, c.h - top), c);
+    UiScrollDescribe(bar, r, &out->bar);
+}
+
+static void sidebar(Settings *st, GdiRect c, const SettingsFrame *f)
+{
+    NovaWmSettingsNavigation nav;
+    describe_navigation(st, c, f, &st->nb, &nav);
+    SettingsPaintSidebar(&nav, c, f);
 }
 
 static void set_paint(WND *w)
 {
     Settings *st = w->user;
     GdiRect c = WmClientRect(w);
-    Frame f = frame_of(c);
+    SettingsFrame f = SettingsFrameOf(c);
     if (st->page < 0 || st->page >= N_PAGES) st->page = SETTINGS_SYSTEM;
     const SetPage *pg = &g_pages[st->page];
 
@@ -2313,12 +2227,65 @@ static void set_paint(WND *w)
     if (st->check) { st->check_drawn = st->check; st->check_bottom = bottom - top; }
 }
 
+bool SettingsIsWindow(const WND *w)
+{
+    return w && w->app == APP_SETTINGS && w->on_paint == set_paint && w->user;
+}
+
+static bool system_paint_allowed(const WND *w, GdiRect client)
+{
+    if (!SettingsIsWindow(w) || w->popup || w->owner || w->disabled || !SettingsSystemClientFits(client))
+        return false;
+    const Settings *st = w->user;
+    return st->page == SETTINGS_SYSTEM && !st->rec_ask && !st->rec_note[0] && !st->check;
+}
+
+static int describe_system_scroll(UiScroll *bar, GdiRect c, const SettingsFrame *f, NovaWmScrollPaint *out)
+{
+    UiScrollSet(bar, bar->max, f->view.h);
+    int pos = bar->pos;
+    int height = f->py - f->view.y + SETTINGS_SYSTEM_BODY_H + 24;
+    UiScrollSet(bar, height, f->view.h);
+    UiScrollDescribe(bar, RECT(c.w - UI_SB_W, f->view.y, UI_SB_W, f->view.h), out);
+    return pos;
+}
+
+bool SettingsDescribeSystemPaint(const WND *w, uint64_t generation, uint32_t scale, NovaWmSettingsSystemPaint *out)
+{
+    if (!w || !generation || !out || (scale != 1 && scale != 2) || scale != (uint32_t)GdiScale())
+        return false;
+    GdiRect c = WmClientRect(w);
+    if (!system_paint_allowed(w, c)) return false;
+
+    const Settings *st = w->user;
+    SettingsFrame f = SettingsFrameOf(c);
+    UiScroll nav = st->nb, content = st->sb;
+    *out = (NovaWmSettingsSystemPaint){ .generation = generation, .width = c.w, .height = c.h, .scale = scale };
+    describe_navigation(st, c, &f, &nav, &out->navigation);
+    out->content_pos = describe_system_scroll(&content, c, &f, &out->content_bar);
+    describe_system_info(&out->system);
+    return true;
+}
+
+bool SettingsCommitSystemPaint(WND *w)
+{
+    if (!w) return false;
+    GdiRect c = WmClientRect(w);
+    if (!system_paint_allowed(w, c)) return false;
+    Settings *st = w->user;
+    SettingsFrame f = SettingsFrameOf(c);
+    describe_navigation(st, c, &f, &st->nb, NULL);
+    int pos = describe_system_scroll(&st->sb, c, &f, NULL);
+    if (st->sb.pos != pos) WmInvalidate();
+    return true;
+}
+
 static void set_mouse(WND *w, WmMouseMsg msg, int x, int y)
 {
     Settings *st = w->user;
     if (st->check) return;
     GdiRect c = WmClientRect(w);
-    Frame f = frame_of(c);
+    SettingsFrame f = SettingsFrameOf(c);
     if (UiScrollMouse(&st->sb, msg, x, y) || UiScrollMouse(&st->nb, msg, x, y)) return;
     const SetPage *pg = &g_pages[st->page];
     if (msg == WM_MOUSE_WHEEL) {
@@ -2335,10 +2302,10 @@ static void set_mouse(WND *w, WmMouseMsg msg, int x, int y)
         return;
     }
     if (msg != WM_MOUSE_DOWN) return;
-    if (!f.slim && UiHit(RECT(12, FIND_Y, f.side - 24, FIND_H), x, y)) { st->find = true; return; }
+    if (!f.slim && UiHit(RECT(12, SETTINGS_FIND_Y, f.side - 24, SETTINGS_FIND_H), x, y)) { st->find = true; return; }
     st->find = false;
-    int vis[N_PAGES], n = nav_list(st, vis), top = nav_top(&f);
-    int i = (y - top + st->nb.pos) / ITEM_H;
+    int vis[N_PAGES], n = nav_list(st, vis), top = SettingsNavTop(&f);
+    int i = (y - top + st->nb.pos) / SETTINGS_ITEM_H;
     if (y < top || i < 0 || i >= n) return;
     st->query[0] = '\0';
     go(st, vis[i], true);
@@ -2378,7 +2345,7 @@ static void set_key(WND *w, const KeyEvent *k)
     Settings *st = w->user;
     if (!k->pressed || st->check) return;
     if (st->find) { find_key(st, k); return; }
-    Frame f = frame_of(WmClientRect(w));
+    SettingsFrame f = SettingsFrameOf(WmClientRect(w));
     if (k->ctrl && !k->alt && !k->extended && k->scancode == 0x21 && !f.slim) { st->find = true; return; }   /* Ctrl+F */
     const SetPage *pg = &g_pages[st->page];
     if (pg->key && pg->key(st, k)) return;
@@ -2519,11 +2486,11 @@ static bool check_step(WND *w, Settings *st)
     int k = st->check;
     if (st->check_drawn != k) return true;                    /* (not drawn yet) */
     GdiRect c = WmClientRect(w);
-    Frame f = frame_of(c);
+    SettingsFrame f = SettingsFrameOf(c);
     bool end = (k - 1) % 2;
     if (!end) {
         check_result(st, st->check_bottom > GDI_FONT_H, "nothing drawn", k);
-        check_result(st, f.slim == (c.w < SLIM_BELOW), "wrong sidebar", k);
+        check_result(st, f.slim == (c.w < SETTINGS_SLIM_BELOW), "wrong sidebar", k);
     } else {
         /* scrolled to the end: the content's bottom is in view */
         int seen = st->sb.pos + st->sb.page;

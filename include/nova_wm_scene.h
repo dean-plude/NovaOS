@@ -24,7 +24,8 @@ typedef struct {
     NovaWmTargetMode mode;
     uint32_t scene;
     NovaWmTargetDamage damage;
-    uint32_t flags, reserved;
+    uint32_t flags;
+    uint16_t primary_width, primary_height; /* logical pixels at primary origin (0, 0) */
 } NovaWmSceneGrant;
 
 typedef struct {

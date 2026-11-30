@@ -110,6 +110,7 @@ static long paint_backdrop(const NovaWmSceneGrant *grant)
     long status = NtNovaWmCtl(&r.header, sizeof(r), &backdrop, sizeof(backdrop));
     if (status) return status;
     if (!NovaWmBackdropFits(&backdrop, &grant->mode) ||
+        backdrop.heads[0].w != grant->primary_width || backdrop.heads[0].h != grant->primary_height ||
         backdrop.wallpaper.image.bytes > NOVA_WM_WALLPAPER_MAX_BYTES)
         return ST_NOT_SUPPORTED;
 
@@ -513,12 +514,12 @@ static bool valid_overlay_icon(const NovaWmIconPaint *icon)
     }
 }
 
-static bool valid_start_paint(const NovaWmStartSearchPaint *start, const NovaWmTargetMode *mode)
+static bool valid_start_paint(const NovaWmStartSearchPaint *start, const NovaWmSceneGrant *grant)
 {
-    if ((mode->scale != 1 && mode->scale != 2) || start->count > NOVA_WM_START_MAX_RESULTS ||
+    if ((grant->mode.scale != 1 && grant->mode.scale != 2) || start->count > NOVA_WM_START_MAX_RESULTS ||
         start->x < 0 || start->y < 0 || start->width <= 116 || start->height <= 154 ||
-        (UINT64)start->x + start->width > mode->width / mode->scale ||
-        (UINT64)start->y + start->height > mode->height / mode->scale ||
+        (UINT64)start->x + start->width > grant->primary_width ||
+        (UINT64)start->y + start->height > grant->primary_height ||
         (start->flags & ~NOVA_WM_START_AURORA) || start->footer.greeting > NOVA_WM_START_EVENING ||
         (start->footer.flags & ~(NOVA_WM_START_USER_HOVER | NOVA_WM_START_FILES_HOVER |
                                  NOVA_WM_START_PREFS_HOVER | NOVA_WM_START_POWER_HOVER)) ||
@@ -542,7 +543,7 @@ static bool paint_start_search(const NovaWmSceneGrant *grant)
     NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_START_SEARCH);
     NovaWmStartSearchPaint start;
     if (NtNovaWmCtl(&r.header, sizeof(r), &start, sizeof(start)) ||
-        !valid_start_paint(&start, &grant->mode))
+        !valid_start_paint(&start, grant))
         return false;
 
     unsigned side = NOVA_WM_START_RESULT_ICON_SIDE * grant->mode.scale;
@@ -563,12 +564,12 @@ static const UINT32 *home_icon_pixels(void *context, unsigned index)
     return scene.home_pixels[scene.home_slots[index]];
 }
 
-static bool valid_home_paint(const NovaWmStartHomePaint *paint, const NovaWmTargetMode *mode)
+static bool valid_home_paint(const NovaWmStartHomePaint *paint, const NovaWmSceneGrant *grant)
 {
-    if ((mode->scale != 1 && mode->scale != 2) || paint->count > NOVA_WM_START_HOME_MAX_ITEMS ||
+    if ((grant->mode.scale != 1 && grant->mode.scale != 2) || paint->count > NOVA_WM_START_HOME_MAX_ITEMS ||
         paint->x < 0 || paint->y < 0 || paint->width <= 116 || paint->height <= 154 ||
-        (UINT64)paint->x + paint->width > mode->width / mode->scale ||
-        (UINT64)paint->y + paint->height > mode->height / mode->scale ||
+        (UINT64)paint->x + paint->width > grant->primary_width ||
+        (UINT64)paint->y + paint->height > grant->primary_height ||
         (paint->flags & ~(NOVA_WM_START_AURORA | NOVA_WM_START_HOME_EMPTY_RECENTS)) ||
         paint->footer.greeting > NOVA_WM_START_EVENING ||
         (paint->footer.flags & ~(NOVA_WM_START_USER_HOVER | NOVA_WM_START_FILES_HOVER |
@@ -596,7 +597,7 @@ static bool paint_start_home(const NovaWmSceneGrant *grant)
     NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_START_HOME);
     NovaWmStartHomePaint paint;
     if (NtNovaWmCtl(&r.header, sizeof(r), &paint, sizeof(paint)) ||
-        !valid_home_paint(&paint, &grant->mode))
+        !valid_home_paint(&paint, grant))
         return false;
 
     unsigned slot = 0;
@@ -627,7 +628,7 @@ static bool paint_dock(const NovaWmSceneGrant *grant, UINT32 order)
     r.offset = order;
     NovaWmDockPaint dock;
     if (NtNovaWmCtl(&r.header, sizeof(r), &dock, sizeof(dock)) ||
-        !dock.count || dock.count > NOVA_WM_DOCK_MAX_ITEMS)
+        !dock.count || dock.count > NOVA_WM_DOCK_MAX_ITEMS || dock.tray.screen_width != grant->primary_width)
         return false;
     if (grant->mode.scale != 1 && grant->mode.scale != 2) return false;
 
@@ -643,14 +644,14 @@ static bool paint_dock(const NovaWmSceneGrant *grant, UINT32 order)
     return true;
 }
 
-static bool valid_switcher_paint(const NovaWmSwitcherScenePaint *snapshot, const NovaWmTargetMode *mode)
+static bool valid_switcher_paint(const NovaWmSwitcherScenePaint *snapshot, const NovaWmSceneGrant *grant)
 {
     const NovaWmSwitcherPaint *paint = &snapshot->paint;
-    if ((mode->scale != 1 && mode->scale != 2) ||
+    if ((grant->mode.scale != 1 && grant->mode.scale != 2) ||
         !paint->count || paint->count > NOVA_WM_SWITCHER_MAX_CARDS || paint->selected >= paint->count ||
         paint->screen_width <= 0 || paint->screen_height <= 0 ||
-        (UINT32)paint->screen_width != mode->width / mode->scale ||
-        (UINT32)paint->screen_height != mode->height / mode->scale)
+        (UINT32)paint->screen_width != grant->primary_width ||
+        (UINT32)paint->screen_height != grant->primary_height)
         return false;
     unsigned bitmaps = 0;
     for (unsigned i = 0; i < paint->count; i++) {
@@ -691,7 +692,7 @@ static bool paint_dock_and_switcher(const NovaWmSceneGrant *grant)
     NovaWmSwitcherScenePaint snapshot;
     NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_SWITCHER);
     if (NtNovaWmCtl(&r.header, sizeof(r), &snapshot, sizeof(snapshot)) ||
-        !valid_switcher_paint(&snapshot, &grant->mode))
+        !valid_switcher_paint(&snapshot, grant))
         return false;
 
     unsigned side = NOVA_WM_SWITCHER_ICON_SIDE * grant->mode.scale;
@@ -718,6 +719,7 @@ static bool paint_dock_and_context_menu(const NovaWmSceneGrant *grant)
     NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_CONTEXT_MENU);
     GdiRect panel, rows[NOVA_WM_CONTEXT_MENU_MAX_ROWS];
     if (NtNovaWmCtl(&r.header, sizeof(r), &snapshot, sizeof(snapshot)) ||
+        snapshot.screen_w != grant->primary_width || snapshot.screen_h != grant->primary_height ||
         !ShellReplayContextMenu(&snapshot, false, &panel, rows) ||
         !paint_dock(grant, NOVA_WM_SCENE_DOCK_BEFORE_CONTEXT_MENU))
         return false;
@@ -744,12 +746,17 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
     NovaWmSceneGrant grant;
     long status = NtNovaWmCtl(&query, sizeof(query), &grant, sizeof(grant));
     if (status == ST_NOT_SUPPORTED) scene.disabled = true;
-    if (status || grant.reserved || (grant.flags & ~NOVA_WM_SCENE_BACKDROP_REPLAY) ||
+    if (status || !grant.primary_width || !grant.primary_height ||
+        (grant.flags & ~NOVA_WM_SCENE_BACKDROP_REPLAY) ||
         !valid_reply(&grant.header, NOVA_WM_EVENT_SCENE_GRANT, sizeof(grant), epoch, session))
         return;
 
     const NovaWmTargetMode *m = &grant.mode;
-    if (!m->stride_bytes || m->height > NOVA_WM_TARGET_MAX_BYTES / m->stride_bytes) return;
+    if ((m->scale != 1 && m->scale != 2) || !m->stride_bytes ||
+        m->height > NOVA_WM_TARGET_MAX_BYTES / m->stride_bytes ||
+        (UINT32)grant.primary_width * m->scale > m->width ||
+        (UINT32)grant.primary_height * m->scale > m->height)
+        return;
     size_t bytes = (size_t)m->stride_bytes * m->height;
     status = capture_background(&grant, bytes);
     if (status) {

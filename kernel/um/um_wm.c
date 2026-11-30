@@ -603,6 +603,8 @@ void UmWmSceneMaintain(void)
 static UINT64 scene_query(NovaWmSceneGrant *grant)
 {
     if (!scene_ready(&grant->mode, &grant->background, &grant->flags)) return ST_DEVICE_NOT_READY;
+    int w = GdiScreenW(), h = GdiScreenH();
+    if (w <= 0 || h <= 0 || w > UINT16_MAX || h > UINT16_MAX) return ST_DEVICE_NOT_READY;
     GdiRect part;
     bool refresh = grant->flags != g_scene_background_flags || grant->background != g_scene_background;
     grant->scene = WmSceneDamage(!g_scene_active || refresh, &part);
@@ -611,7 +613,8 @@ static UINT64 scene_query(NovaWmSceneGrant *grant)
     grant->header = make_reply(sizeof(*grant), NOVA_WM_EVENT_SCENE_GRANT, 0);
     grant->generation = g_scene_generation;
     grant->damage = (NovaWmTargetDamage){part.x, part.y, part.w, part.h};
-    grant->reserved = 0;
+    grant->primary_width = (UINT16)w;
+    grant->primary_height = (UINT16)h;
     return 0;
 }
 

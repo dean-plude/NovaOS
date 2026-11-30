@@ -1650,7 +1650,7 @@ void DesktopOverlayWithReplayedContextMenu(void)
 static bool context_menu_scene_allowed(void)
 {
     return g_ready && g_menu.open && g_menu.n > 0 && !g_switch.on && !g_start_open &&
-           !LogonActive() && !ConsentActive() && !RecoverySafeMode() && GdiMonitorCount() == 1 &&
+           !LogonActive() && !ConsentActive() && !RecoverySafeMode() && GdiMonitorCount() > 0 &&
            !dock_hidden() && GdiScreenW() > 0 && GdiScreenH() >= DOCK_H + 12;
 }
 
@@ -1664,7 +1664,7 @@ bool DesktopDescribeContextMenuPaint(NovaWmContextMenuPaint *out)
 static bool overlay_replay_allowed(void)
 {
     return g_ready && !g_menu.open && !LogonActive() && !ConsentActive() &&
-           !RecoverySafeMode() && GdiMonitorCount() == 1;
+           !RecoverySafeMode() && GdiMonitorCount() > 0;
 }
 
 static bool ordinary_overlay_replay_allowed(void)

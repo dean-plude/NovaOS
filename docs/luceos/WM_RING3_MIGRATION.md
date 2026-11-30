@@ -308,6 +308,10 @@ Nel profilo `NOVA_WM_SURFACES_ONLY`, l'assenza della shell non cambia il contrat
 
 La scoperta di finestre e processi avviene attraverso `EnumWindows` e `GetWindowThreadProcessId`. Il broker valida la sessione e la proprietà degli HWND pubblicati. App e shell leggono il foreground con `GetForegroundWindow`. Per attivare un HWND esterno, il broker verifica l'autorità del chiamante. Il clic sulle AppBar concede al thread proprietario un'autorizzazione breve e monouso. Il compositor non partecipa a queste decisioni.
 
+Ogni monitor può avere una superficie della shell. `SetShellWindow` identifica la radice e l'estensione USER32 `RegisterDesktopWindow` registra gli HWND di sfondo aggiuntivi. Il broker riserva il backing entro i limiti di una singola superficie agli HWND della shell attiva. La durata della registrazione coincide con quella dell'HWND.
+
+La pagina Schermo usa `ChangeDisplaySettingsExW` per disposizione e modalità. NovaOS estende questa API con una richiesta `DM_LOGPIXELS` separata per la scala. USER32 inoltra la richiesta al broker, che valida la sessione, applica il valore e pubblica le notifiche DPI. [ChangeDisplaySettingsExW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-changedisplaysettingsexw)
+
 | Test obbligatorio | Esito richiesto |
 | --- | --- |
 | Terminare Explorer e riavviarlo | Il compositor e le app conservano i rispettivi PID e rimangono operativi. Start, dock e desktop tornano utilizzabili nella stessa sessione senza riavviare il sistema. |

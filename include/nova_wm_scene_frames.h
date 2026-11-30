@@ -19,6 +19,7 @@ enum {
     NOVA_WM_SCENE_FRAME_EXPLORER   = 1u << 7,
     NOVA_WM_SCENE_FRAME_SETTINGS   = 1u << 8,
     NOVA_WM_SCENE_FRAME_PHOTOS     = 1u << 9,
+    NOVA_WM_SCENE_FRAME_WELCOME    = 1u << 10,
 };
 
 enum {
@@ -31,6 +32,7 @@ enum {
     NOVA_WM_SCENE_ICON_EXPLORER,      /* built-in Explorer glyph */
     NOVA_WM_SCENE_ICON_SETTINGS,      /* built-in Settings glyph */
     NOVA_WM_SCENE_ICON_PHOTOS,        /* built-in Photos glyph */
+    NOVA_WM_SCENE_ICON_WELCOME,       /* built-in Welcome glyph */
 };
 
 enum {
@@ -40,6 +42,7 @@ enum {
     NOVA_WM_SCENE_ICON_NATIVE_EXPLORER = 0x103,
     NOVA_WM_SCENE_ICON_NATIVE_SETTINGS = 0x104,
     NOVA_WM_SCENE_ICON_NATIVE_PHOTOS = 0x105,
+    NOVA_WM_SCENE_ICON_NATIVE_WELCOME = 0x106,
 };
 
 typedef struct NovaWmSceneRect {

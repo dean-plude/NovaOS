@@ -176,6 +176,7 @@ static int export_title_icon(const WND *w, int scale, UINT32 *pixels, GdiColor *
         if (w->app == APP_EXPLORER) return NOVA_WM_SCENE_ICON_EXPLORER;
         if (w->app == APP_SETTINGS) return NOVA_WM_SCENE_ICON_SETTINGS;
         if (w->app == APP_PHOTOS) return NOVA_WM_SCENE_ICON_PHOTOS;
+        if (w->app == APP_WELCOME) return NOVA_WM_SCENE_ICON_WELCOME;
         return WM_ICON_UNSUPPORTED;
     }
     if (!w->program[0]) return NOVA_WM_SCENE_ICON_NONE;

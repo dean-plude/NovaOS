@@ -20,6 +20,7 @@
 #include "../../../kernel/apps/explorer_view.h"
 #include "../../../kernel/apps/settings_view.h"
 #include "../../../kernel/apps/photos_view.h"
+#include "../../../kernel/apps/welcome_view.h"
 #include "../../../kernel/apps/icon_view.h"
 
 __declspec(dllimport) long __stdcall NtNovaWmCtl(const NovaWmRequest *, unsigned long,
@@ -51,6 +52,7 @@ static struct {
     UINT8 switcher_slots[NOVA_WM_SWITCHER_MAX_CARDS];
     _Alignas(NovaWmNotepadPaint) UINT32 pixels[NOVA_WM_SURFACE_COPY_MAX / sizeof(UINT32)];
     UINT8 terminal_packet[NOVA_WM_TERMINAL_MAX_BYTES];
+    _Alignas(UINT32) UINT8 welcome_packet[NOVA_WM_WELCOME_MAX_BYTES];
     NovaWmExplorerPaint explorer;
     NovaWmExplorerDrivePreview drive_preview;
     UINT32 drive_pixels[WM_DRIVE_PREVIEW_PIXELS];
@@ -64,7 +66,9 @@ static struct {
     UINT64 cached, cached_generation, backdrop_generation, sequence;
     UINT64 presented_generation, tray_generation, dock_generation, start_generation;
     UINT64 terminal_generation, switcher_generation, home_generation, explorer_generation, settings_generation;
-    UINT64 context_menu_generation, photos_generation, portrait_generation;
+    UINT64 context_menu_generation, photos_generation, portrait_generation, welcome_generation;
+    UINT32 welcome_page, welcome_name_bytes;
+    bool welcome_enabled;
     UINT32 presented_count, terminal_bytes, cached_flags, photos_mode, explorer_preview_mode, settings_operation;
     int calendar_year, calendar_month;
     bool disabled, portrait_present;
@@ -92,7 +96,18 @@ int NovaWmSceneRejectOrdinary(void)
     NovaWmRequest r = header(NOVA_WM_SCENE_QUERY, 1, sizeof(r));
     NovaWmSceneGrant reply = {0};
     long status = NtNovaWmCtl(&r, sizeof(r), &reply, sizeof(reply));
-    return status == ST_ACCESS_DENIED && !reply.header.size;
+    if (status != ST_ACCESS_DENIED || reply.header.size) return 0;
+
+    NovaWmSceneReadRequest welcome = {
+        .header = header(NOVA_WM_SCENE_WELCOME, 1, sizeof(welcome)),
+        .generation = 1, .background = 1, .scene = 1, .offset = 1,
+    };
+    memset(scene.welcome_packet, 0xa5, sizeof(scene.welcome_packet));
+    status = NtNovaWmCtl(&welcome.header, sizeof(welcome), scene.welcome_packet, sizeof(scene.welcome_packet));
+    if (status != ST_ACCESS_DENIED) return 0;
+    for (size_t i = 0; i < sizeof(scene.welcome_packet); i++)
+        if (scene.welcome_packet[i] != 0xa5) return 0;
+    return 1;
 }
 
 static NovaWmSceneReadRequest read_request(const NovaWmSceneGrant *grant, unsigned operation)
@@ -228,12 +243,14 @@ static bool draw_icon(void *context, int x, int y, int size)
         return true;
     }
     if (frame->icon_kind == NOVA_WM_SCENE_ICON_TERMINAL || frame->icon_kind == NOVA_WM_SCENE_ICON_EXPLORER ||
-        frame->icon_kind == NOVA_WM_SCENE_ICON_SETTINGS || frame->icon_kind == NOVA_WM_SCENE_ICON_PHOTOS) {
+        frame->icon_kind == NOVA_WM_SCENE_ICON_SETTINGS || frame->icon_kind == NOVA_WM_SCENE_ICON_PHOTOS ||
+        frame->icon_kind == NOVA_WM_SCENE_ICON_WELCOME) {
         NovaWmIconPaint app = {
             .kind = NOVA_WM_ICON_APP,
             .app_id = frame->icon_kind == NOVA_WM_SCENE_ICON_EXPLORER ? APP_EXPLORER :
                       frame->icon_kind == NOVA_WM_SCENE_ICON_SETTINGS ? APP_SETTINGS :
-                      frame->icon_kind == NOVA_WM_SCENE_ICON_PHOTOS ? APP_PHOTOS : APP_TERMINAL,
+                      frame->icon_kind == NOVA_WM_SCENE_ICON_PHOTOS ? APP_PHOTOS :
+                      frame->icon_kind == NOVA_WM_SCENE_ICON_WELCOME ? APP_WELCOME : APP_TERMINAL,
         };
         AppPaintIcon(&app, NULL, x, y, size);
         return true;
@@ -393,8 +410,8 @@ static long paint_photos(const NovaWmSceneGrant *grant, UINT32 id, GdiRect clien
 typedef struct {
     unsigned notepad_count, notepad_bytes;
     unsigned terminal_count, terminal_bytes;
-    unsigned settings_operation;
-    bool explorer, photos;
+    unsigned settings_operation, welcome_page, welcome_name_bytes;
+    bool explorer, photos, welcome, welcome_enabled;
 } NativePaintStats;
 
 static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapshot, NativePaintStats *stats)
@@ -403,9 +420,16 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
     bool explorer = (snapshot->flags & NOVA_WM_SCENE_FRAME_EXPLORER) != 0;
     bool settings = (snapshot->flags & NOVA_WM_SCENE_FRAME_SETTINGS) != 0;
     bool photos = (snapshot->flags & NOVA_WM_SCENE_FRAME_PHOTOS) != 0;
+    bool welcome = (snapshot->flags & NOVA_WM_SCENE_FRAME_WELCOME) != 0;
     GdiRect client = RECT(snapshot->client.x, snapshot->client.y, snapshot->client.w, snapshot->client.h);
     if (explorer) {
         long status = capture_explorer(grant, snapshot->native.window);
+        if (status) return status;
+    }
+    if (welcome) {
+        NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_WELCOME);
+        r.offset = snapshot->native.window;
+        long status = NtNovaWmCtl(&r.header, sizeof(r), scene.welcome_packet, sizeof(scene.welcome_packet));
         if (status) return status;
     }
     if (!GdiInClip(RECT(f.x - 24, f.y - 24, f.w + 48, f.h + 48)))
@@ -452,6 +476,10 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
         else if (photos)
             r.expected = (NovaWmSurfaceDesc){
                 .id = snapshot->native.window, .format = NOVA_WM_SCENE_ICON_NATIVE_PHOTOS,
+            };
+        else if (welcome)
+            r.expected = (NovaWmSurfaceDesc){
+                .id = snapshot->native.window, .format = NOVA_WM_SCENE_ICON_NATIVE_WELCOME,
             };
         else
             r.expected = snapshot->surface;
@@ -520,6 +548,20 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
                 stats->settings_operation = r.header.operation;
             else if (!status)
                 status = ST_NOT_SUPPORTED;
+        }
+    } else if (welcome) {
+        NovaWmWelcomePaint paint;
+        memcpy(&paint, scene.welcome_packet, sizeof(paint));
+        size_t side = NOVA_WM_WELCOME_ICON_SIDE * grant->mode.scale;
+        size_t bytes = sizeof(paint) + (paint.icon.kind == NOVA_WM_ICON_ARGB ? side * side * sizeof(UINT32) : 0);
+        if (!WelcomePaintSnapshot(scene.welcome_packet, bytes, grant->scene, client)) {
+            status = ST_NOT_SUPPORTED;
+        } else {
+            stats->welcome = true;
+            stats->welcome_page = paint.page;
+            stats->welcome_name_bytes = paint.name_bytes;
+            stats->welcome_enabled = paint.page == NOVA_WM_WELCOME_INTRO ||
+                                     WelcomeNameValid(paint.name, paint.name_bytes, NULL);
         }
     } else if (photos) {
         status = paint_photos(grant, snapshot->native.window, client, true);
@@ -852,7 +894,7 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
     bool partial = (UINT64)grant.damage.width * m->scale != m->width ||
                    (UINT64)grant.damage.height * m->scale != m->height;
     for (unsigned i = 0; partial && i < count; ++i) {
-        if (!(scene.frames.frames[i].flags & NOVA_WM_SCENE_FRAME_SETTINGS)) continue;
+        if (!(scene.frames.frames[i].flags & (NOVA_WM_SCENE_FRAME_SETTINGS | NOVA_WM_SCENE_FRAME_WELCOME))) continue;
         change_render_state(&grant, NOVA_WM_SCENE_REDRAW);
         return;
     }
@@ -875,7 +917,7 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         if (frame->flags & NOVA_WM_SCENE_FRAME_CALENDAR) calendar = &frame->calendar.paint;
         else if (!(frame->flags & (NOVA_WM_SCENE_FRAME_NOTEPAD | NOVA_WM_SCENE_FRAME_TERMINAL |
                                    NOVA_WM_SCENE_FRAME_EXPLORER | NOVA_WM_SCENE_FRAME_SETTINGS |
-                                   NOVA_WM_SCENE_FRAME_PHOTOS))) ++win32_count;
+                                   NOVA_WM_SCENE_FRAME_PHOTOS | NOVA_WM_SCENE_FRAME_WELCOME))) ++win32_count;
         status = paint_frame(&grant, frame, &stats);
         if (status) {
             scene_recover(&grant, status);
@@ -969,6 +1011,18 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         scene.settings_generation = grant.generation;
     }
     scene.settings_operation = stats.settings_operation;
+    if (stats.welcome &&
+        (scene.welcome_generation != grant.generation || scene.welcome_page != stats.welcome_page ||
+         scene.welcome_name_bytes != stats.welcome_name_bytes || scene.welcome_enabled != stats.welcome_enabled)) {
+        printf("nova-wm: painted Welcome %s in Ring 3, name bytes %u, next %s, scene %u\n",
+               stats.welcome_page == NOVA_WM_WELCOME_INTRO ? "Intro" : "Name", stats.welcome_name_bytes,
+               stats.welcome_enabled ? "enabled" : "disabled", grant.scene);
+        fflush(stdout);
+        scene.welcome_generation = grant.generation;
+        scene.welcome_page = stats.welcome_page;
+        scene.welcome_name_bytes = stats.welcome_name_bytes;
+        scene.welcome_enabled = stats.welcome_enabled;
+    }
     if (stats.photos && (scene.photos_generation != grant.generation || scene.photos_mode != scene.photos.mode)) {
         printf("nova-wm: painted Photos %s in Ring 3, scene %u\n",
                scene.photos.mode == NOVA_WM_PHOTOS_FILE ? "file" : "gallery", grant.scene);

@@ -365,8 +365,7 @@ const UINT32 *WallpaperThumb(RamNode *f)
     for (i = 0; i < g_nthumbs; i++) if (!strcmp(g_thumbs[i].path, p)) break;
     if (i < g_nthumbs && (g_thumbs[i].size != f->size || g_thumbs[i].mtime != f->mtime) &&
         (g_thumbs[i].px || g_thumbs[i].failed)) {
-        /* (the file changed: make it again; only the desktop thread, this
-         * one, draws thumbnails) */
+        /* The desktop lock protects users of the old thumbnail. */
         stale = g_thumbs[i].px;
         g_thumbs[i].px = NULL;
         g_thumbs[i].failed = false;

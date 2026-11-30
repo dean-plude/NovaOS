@@ -58,10 +58,10 @@ static struct {
     UINT64 cached, cached_generation, backdrop_generation, sequence;
     UINT64 presented_generation, tray_generation, dock_generation, start_generation;
     UINT64 terminal_generation, switcher_generation, home_generation, explorer_generation, settings_generation;
-    UINT64 context_menu_generation, photos_generation;
+    UINT64 context_menu_generation, photos_generation, portrait_generation;
     UINT32 presented_count, terminal_bytes, cached_flags, photos_mode;
     int calendar_year, calendar_month;
-    bool disabled;
+    bool disabled, portrait_present;
 } scene;
 
 static NovaWmRequest header(unsigned operation, uint64_t epoch, unsigned size)
@@ -573,6 +573,7 @@ static bool paint_start_search(const NovaWmSceneGrant *grant)
     if (!capture_start_avatar(grant, &start.footer)) return false;
     const UINT32 *picture = (start.footer.flags & NOVA_WM_START_ACCOUNT_PICTURE) ? scene.avatar : NULL;
     StartPaintSearchSnapshot(&start, start_icon_pixels, NULL, picture);
+    scene.portrait_present = picture != NULL;
     return true;
 }
 
@@ -634,6 +635,7 @@ static bool paint_start_home(const NovaWmSceneGrant *grant)
     if (!capture_start_avatar(grant, &paint.footer)) return false;
     const UINT32 *picture = (paint.footer.flags & NOVA_WM_START_ACCOUNT_PICTURE) ? scene.avatar : NULL;
     StartPaintHomeSnapshot(&paint, home_icon_pixels, NULL, picture);
+    scene.portrait_present = picture != NULL;
     return true;
 }
 
@@ -836,6 +838,7 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         return;
     }
 
+    scene.portrait_present = false;
     UINT32 overlay_flags = 0;
     if (!partial) {
         if (paint_start_search(&grant)) {
@@ -922,6 +925,11 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         printf("nova-wm: painted Start Home in Ring 3, scene %u\n", grant.scene);
         fflush(stdout);
         scene.home_generation = grant.generation;
+    }
+    if (scene.portrait_present && scene.portrait_generation != grant.generation) {
+        printf("nova-wm: painted Start account thumbnail in Ring 3, scene %u\n", grant.scene);
+        fflush(stdout);
+        scene.portrait_generation = grant.generation;
     }
     if ((overlay_flags & NOVA_WM_SCENE_PRESENT_CONTEXT_MENU) && scene.context_menu_generation != grant.generation) {
         printf("nova-wm: painted shell context menu in Ring 3, scene %u\n", grant.scene);

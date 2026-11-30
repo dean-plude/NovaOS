@@ -1024,6 +1024,7 @@ static const UINT32 *start_account_picture(void)
 
 bool DesktopCopyStartAccountPicture(UINT32 *pixels)
 {
+    if (!g_start_open || LogonActive() || ConsentActive()) return false;
     const UINT32 *picture = start_account_picture();
     if (!picture) return false;
     if (pixels) memcpy(pixels, picture, NOVA_WM_WALLPAPER_THUMB_PIXELS * sizeof(UINT32));
@@ -1716,11 +1717,8 @@ bool DesktopCopySwitcherIcon(unsigned index, int scale, UINT32 *pixels)
 
 static bool start_snapshot_allowed(GdiRect panel, bool search)
 {
-    if (!ordinary_overlay_replay_allowed() || !g_start_open || (g_query_len != 0) != search ||
-        panel.w <= 116 || panel.h <= 154)
-        return false;
-
-    return true;
+    return ordinary_overlay_replay_allowed() && g_start_open && (g_query_len != 0) == search &&
+           panel.w > 116 && panel.h > 154;
 }
 
 static void describe_result_icon(int i, int scale, NovaWmIconPaint *out, UINT32 *pixels)

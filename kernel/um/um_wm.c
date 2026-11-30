@@ -55,6 +55,13 @@
 #define WM_WORKSPACE_ICON_PIXELS (4 * 48 * 48)
 #define WM_HOME_ICON_PIXELS (4 * NOVA_WM_START_HOME_MAX_ICON * NOVA_WM_START_HOME_MAX_ICON)
 
+/* surface_ctl() runs under DesktopLockAlone(), so one bounded scratch buffer
+ * can serve the single authorized compositor request at a time. It is kept
+ * for the kernel lifetime: the WM may be restarted while UmWmRoleProcessGone()
+ * runs outside DesktopLock. Bytes are copied to user only after a complete,
+ * successful surface read has overwritten the whole requested range. */
+static UINT8 *g_surface_copy_scratch;
+
 #define WM_HEARTBEAT_TICKS 500
 #define WM_WATCHDOG_TICKS 3000
 #define WM_RESTART_TICKS 100
@@ -570,14 +577,18 @@ static UINT64 surface_ctl(const NovaWmCopySurfaceRequest *r, UINT64 reply, size_
     if (LogonActive() || ConsentActive()) return ST_ACCESS_DENIED;
     if (r->header.operation == NOVA_WM_LIST_SURFACES) return surface_list(reply);
 
-    void *pixels = kmalloc(bytes);
-    if (!pixels) return ST_NO_MEMORY;
+    if (!bytes || bytes > NOVA_WM_SURFACE_COPY_MAX) return ST_INVALID_PARAMETER;
+    if (!g_surface_copy_scratch) {
+        g_surface_copy_scratch = kmalloc(NOVA_WM_SURFACE_COPY_MAX);
+        if (!g_surface_copy_scratch) return ST_NO_MEMORY;
+    }
     UINT64 status;
-    if (!UmGuiWmCopySurface(g_session, &r->expected, &r->slice, pixels, bytes))
+    if (!UmGuiWmCopySurface(g_session, &r->expected, &r->slice,
+                            g_surface_copy_scratch, bytes))
         status = ST_INVALID_DEVICE_STATE;
     else
-        status = NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, pixels, bytes)) ? 0 : UM_STATUS_ACCESS_VIOLATION;
-    kfree(pixels);
+        status = NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, g_surface_copy_scratch, bytes))
+               ? 0 : UM_STATUS_ACCESS_VIOLATION;
     return status;
 }
 

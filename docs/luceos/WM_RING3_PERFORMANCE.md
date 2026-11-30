@@ -1,0 +1,64 @@
+# M9 — Compositor Performance, Shared Surfaces & Frame Scheduling
+
+Status: in progress. This document records observed source behavior and verified
+work only; it is not a completion claim for M9.
+
+## Baseline and scope
+
+Implementation branch: `performance/wm-ring3`, based on local HEAD
+`8048b5b5` (the checkout was already two commits ahead of `origin/main`). The
+user's pre-existing worktree edits were preserved. No reproducible frame-time,
+damage-to-present, or memory baseline has been collected yet, so M9.0 remains
+NO-GO and no before/after performance claim is made.
+
+The software scene path currently reads client pixels with repeated
+`NOVA_WM_COPY_SURFACE` requests, capped at 64 KiB each. `surface_ctl()` allocates
+and frees a temporary kernel buffer for each request. The compositor allocates
+its output image with `malloc()` when the target size changes and submits its
+address for kernel staging. The main loop waits for 20 ms while the scene path
+is enabled. Dirty damage is represented by one rectangle. These are source
+observations, not runtime measurements.
+
+## Patchsets and gates
+
+| Sub-milestone | Work recorded | Gate |
+| --- | --- | --- |
+| M9.0 Instrumentation | Baseline not yet measured. Existing `DisplayStatAdd()` counters are the intended instrumentation path. | NO-GO: collect reproducible median/p95/p99, transfer bytes, memory, and presentation latency before/after. |
+| M9.1 Theme quick wins | Reuse the pre-existing single-entry HTHEME cache keyed by theme generation and DPI; retain monotonically growing DIB dimensions and now validate the actual combined allocation against the existing 16 Mi-pixel cap. | Partial: source-level fix only; no runtime warm-up or visual-parity verification yet. |
+| M9.2 Copy scratch | One bounded scratch buffer is lazily allocated and reused for serialized surface-copy requests. | Partial: code review only; the buffer is kernel-lifetime because compositor teardown is outside the desktop lock. |
+| M9.3 Shared surfaces | Not implemented. | NO-GO: current GUI bitmap pages are private lazy-committed pages. Safe mapping needs kernel-owned backing, a broker lease, RO protection enforcement, and a consistent mapping callback reference contract. |
+| M9.4–M9.11 | Not implemented. | NO-GO pending M9.0 and safe M9.3/M9.5 contracts. |
+
+## M9.3 audit findings
+
+- The current surface descriptor carries only a backing generation, not a
+  content serial; the protocol is version 1 and has no acquire/map/lease opcodes.
+- GUI bitmap storage uses ordinary `um_commit()` pages. Resize/decommit can
+  release those frames, so mapping producer PTE frames into the compositor
+  would not establish safe ownership.
+- `um_map_frames_view()` does not consume its release callback context on
+  allocation failures before the section object exists, but does consume it
+  after later mapping failures. This must be made unambiguous before using it
+  for backing references.
+- `NtProtectVirtualMemory` currently lacks an immutable per-region permission
+  check for such a mapping; a read-only surface contract must enforce that.
+- The renderer's existing copy path preserves tight stride and the special
+  1× source on a 2× raster with negative virtual origins. Any replacement must
+  preserve both behaviors and legacy publication semantics.
+
+These are blocking safety prerequisites, not reasons to alias the existing
+private pages. The legacy copy backend remains the fallback.
+
+## Validation and limitations
+
+Host validation: 27 `test_wm_*.py` tests passed; the four `test_msstyles.py`
+tests passed, with the fixture-dependent test skipped because
+`NOVA_MSSTYLES_FIXTURE` was not set. A build was attempted with the existing
+`build/m8/image` configuration and failed in the pre-existing uncommitted
+`tools/kmdf/inc/telemetry/MicrosoftTelemetry.h` self-include (recursive
+`weakreference.h` inclusion); it did not reach a meaningful validation of
+these changes. No QEMU boot, pixel-reference comparison, x86/x64 runtime
+matrix, fault injection, or performance sampling has been completed for this
+branch. Those results remain open. The first implementation blocks are deliberately narrow;
+the shared-surface, output-pool, event scheduling, regional damage, occlusion,
+backdrop dependencies, VirGL partial composition, and SIMD gates remain open.

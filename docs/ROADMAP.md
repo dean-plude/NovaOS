@@ -200,6 +200,14 @@ item ends when a named program or test demonstrates it.
   GPU into a swap chain of its own on the window, whose frames the host
   writes into the screen, embedded windows included (`dcomptest direct`);
   see [DirectComposition on the GPU](HISTORY.md#directcomposition-composited-on-the-gpu).
+- **Ring 3 compositor performance (M9)**: consolidate the existing software
+  compositor before adding graphics features. Measure the baseline, remove
+  avoidable surface and output copies with kernel-owned shared buffers, move
+  scene scheduling to events, and reduce redraw work with bounded damage
+  regions and conservative occlusion. Preserve Win32/WoW64, display security,
+  acrylic output, and VirGL writer ordering. Track verified gates and open
+  safety prerequisites in
+  [the M9 implementation report](luceos/WM_RING3_PERFORMANCE.md).
 - ~~NetSurf: SVG; redrawing pages a script changes after layout.~~ Done
   (Phase 19.8): SVG images (`<img>`, `<object>`, CSS backgrounds, `.svg`
   pages) and `<svg>` elements written inline in HTML drawn anti-aliased,

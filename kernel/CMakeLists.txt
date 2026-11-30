@@ -465,9 +465,11 @@ add_custom_command(
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_wallpaper.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_workspace.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_desktop_icon_layout.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_desktop_workspace_layout.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_shell_dock_geometry.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/wallpaper_view.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/wallpaper_view.h"
-            "${CMAKE_CURRENT_SOURCE_DIR}/wm/aurora.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wallpaper_theme.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/workspace_view.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/workspace_view.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_start_home.h"
@@ -563,6 +565,7 @@ target_compile_definitions(kernel_objects PRIVATE
     $<$<BOOL:${NOVA_WM_ROLE_TEST}>:NOVA_WM_ROLE_TEST>
     $<$<BOOL:${NOVA_WM_DISPLAY_TEST}>:NOVA_WM_DISPLAY_TEST>
     $<$<BOOL:${NOVA_WM_SCENE_TEST}>:NOVA_WM_SCENE_TEST>
+    $<$<BOOL:${NOVA_WM_SURFACES_ONLY}>:NOVA_WM_SURFACES_ONLY>
     $<$<BOOL:${NOVA_WM_SCANOUT_DIAG}>:NOVA_WM_SCANOUT_DIAG>
     $<$<BOOL:${NOVA_WM_GL_SCANOUT_DIAG}>:NOVA_WM_GL_SCANOUT_DIAG>
     $<$<BOOL:${NOVA_WM_GL_SCENE_DIAG}>:NOVA_WM_GL_SCENE_DIAG>

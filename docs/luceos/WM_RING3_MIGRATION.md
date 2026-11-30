@@ -304,6 +304,10 @@ Durante la transizione documentare eventuali limiti del recupero. Il gate M7 ric
 - Shell, tema, compositor e applicazioni hanno confini indipendenti. Il futuro motore MSStyles+ sarà condiviso fra shell e app. Aqua Shell, Global AppMenu, menu bar, Dock di Aqua, Launchpad, Control Center e nuovi temi sono fuori perimetro di M7.
 - Il gate esegue una seconda shell contenente soltanto desktop e launcher. La prova avvia la shell minima al posto di Explorer, apre app Win32 ed esercita finestre, input e focus. Termina poi la shell minima e ripristina Explorer nella stessa sessione. Verifica la continuità dei PID del compositor e delle app, il rendering, il file manager indipendente e l'avvio di un'app mentre la shell è assente.
 
+Nel profilo `NOVA_WM_SURFACES_ONLY`, l'assenza della shell non cambia il contratto di composizione. Il compositor continua a ricevere superfici USER e presenta uno sfondo neutro fino alla pubblicazione di una superficie desktop. Le schermate protette, il setup e il recupero conservano i propri percorsi.
+
+La scoperta di finestre e processi avviene attraverso `EnumWindows` e `GetWindowThreadProcessId`. Il broker valida la sessione e la proprietà degli HWND pubblicati. App e shell leggono il foreground con `GetForegroundWindow`. Per attivare un HWND esterno, il broker verifica l'autorità del chiamante. Il clic sulle AppBar concede al thread proprietario un'autorizzazione breve e monouso. Il compositor non partecipa a queste decisioni.
+
 | Test obbligatorio | Esito richiesto |
 | --- | --- |
 | Terminare Explorer e riavviarlo | Il compositor e le app conservano i rispettivi PID e rimangono operativi. Start, dock e desktop tornano utilizzabili nella stessa sessione senza riavviare il sistema. |

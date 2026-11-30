@@ -1,6 +1,8 @@
 /* Explorer owns the bitmap and renders it into its USER32 client surface. */
 #include "wallpaper.h"
+#include "preview.h"
 #include "desktop_icons.h"
+#include "../../../include/nova_wallpaper_theme.h"
 
 #include <limits.h>
 #include <stdint.h>
@@ -8,6 +10,8 @@
 typedef struct GpImage GpImage;
 typedef struct GpGraphics GpGraphics;
 typedef struct GpBrush GpBrush;
+typedef struct { INT X, Y; } GpPoint;
+typedef struct { INT X, Y, Width, Height; } GpRect;
 typedef struct {
     UINT32 GdiplusVersion;
     void *DebugEventCallback;
@@ -26,21 +30,29 @@ GDIP INT WINAPI GdipDeleteGraphics(GpGraphics *);
 GDIP INT WINAPI GdipSetClipRectI(GpGraphics *, INT, INT, INT, INT, INT);
 GDIP INT WINAPI GdipDrawImageRectI(GpGraphics *, GpImage *, INT, INT, INT, INT);
 GDIP INT WINAPI GdipCreateSolidFill(DWORD, GpBrush **);
+GDIP INT WINAPI GdipSetSolidFillColor(GpBrush *, DWORD);
+GDIP INT WINAPI GdipCreateLineBrushFromRectI(const GpRect *, DWORD, DWORD, INT, INT, GpBrush **);
+GDIP INT WINAPI GdipFillEllipseI(GpGraphics *, GpBrush *, INT, INT, INT, INT);
+GDIP INT WINAPI GdipFillPolygonI(GpGraphics *, GpBrush *, const GpPoint *, INT, INT);
 GDIP INT WINAPI GdipFillRectangleI(GpGraphics *, GpBrush *, INT, INT, INT, INT);
 GDIP INT WINAPI GdipDeleteBrush(GpBrush *);
 
-static const WCHAR personalization[] = L"Software\\NovaOS\\Personalization";
 static const WCHAR default_wallpaper[] = L"C:\\Windows\\Web\\Wallpaper\\Aurora-Sunrise.png";
 
 static ULONG_PTR g_gdiplus;
 static GpImage *g_wallpaper;
 static UINT g_width, g_height;
+static unsigned g_theme = NOVA_WM_WALLPAPER_AURORA;
 
 enum {
     WALLPAPER_MONITORS = 4,
     WALLPAPER_SURFACE_WIDTH = 2560,
     WALLPAPER_SURFACE_HEIGHT = 1600,
+    WAVE_SAMPLE_STEP = 8,
     GDIP_CLIP_REPLACE = 0,
+    GDIP_LINEAR_VERTICAL = 1,
+    GDIP_WRAP_TILE = 0,
+    GDIP_FILL_ALTERNATE = 0,
 };
 
 typedef struct {
@@ -52,19 +64,22 @@ typedef struct {
 
 static WallpaperLayout g_layout;
 
-static BOOL preview_enabled(void)
+static unsigned desktop_theme(void)
 {
-    DWORD enabled = 0, bytes = sizeof(enabled);
-    if (RegGetValueW(HKEY_CURRENT_USER, personalization, L"ExplorerWallpaperPreview",
-                     RRF_RT_REG_DWORD, NULL, &enabled, &bytes) != ERROR_SUCCESS || enabled != 1)
-        return FALSE;
+    char name[32] = {0};
+    DWORD bytes = sizeof(name);
+    if (RegGetValueA(HKEY_CURRENT_USER, "Software\\NovaOS\\Personalization", "Theme",
+                     RRF_RT_REG_SZ, NULL, name, &bytes) == ERROR_SUCCESS) {
+        name[sizeof(name) - 1] = '\0';
+        for (unsigned theme = 0; theme < NOVA_WM_WALLPAPER_THEME_COUNT; ++theme)
+            if (!lstrcmpiA(name, nova_wallpaper_themes[theme].name)) return theme;
+    }
+    return NOVA_WM_WALLPAPER_AURORA;
+}
 
-    WCHAR theme[32];
-    bytes = sizeof(theme);
-    LSTATUS result = RegGetValueW(HKEY_CURRENT_USER, personalization, L"Theme",
-                                 RRF_RT_REG_SZ, NULL, theme, &bytes);
-    return result == ERROR_FILE_NOT_FOUND ||
-           (result == ERROR_SUCCESS && !lstrcmpiW(theme, L"Aurora"));
+BOOL ExplorerWallpaperIsAurora(void)
+{
+    return g_theme == NOVA_WM_WALLPAPER_AURORA;
 }
 
 static GpImage *load_picture(const WCHAR *path, UINT *width, UINT *height)
@@ -129,75 +144,137 @@ static BOOL preview_layout(HWND desktop, WallpaperLayout *layout)
 void ExplorerWallpaperRefresh(HWND desktop)
 {
     WallpaperLayout layout = {0};
-    if (preview_enabled() && preview_layout(desktop, &layout)) {
+    if (ExplorerPreviewEnabled(L"ExplorerWallpaperPreview") && preview_layout(desktop, &layout)) {
         const RECT *bounds = &layout.bounds;
         int width = bounds->right - bounds->left, height = bounds->bottom - bounds->top;
-        if (!g_gdiplus) {
-            GdiplusStartupInput input = {.GdiplusVersion = 1};
-            if (GdiplusStartup(&g_gdiplus, &input, NULL) != 0) return;
-        }
-        UINT picture_width, picture_height;
-        GpImage *image = load_wallpaper(&picture_width, &picture_height);
-        if (image && SetWindowPos(desktop, NULL, bounds->left, bounds->top,
-                                  width, height, SWP_NOACTIVATE | SWP_NOZORDER)) {
+        if (SetWindowPos(desktop, NULL, bounds->left, bounds->top, width, height,
+                         SWP_NOACTIVATE | SWP_NOZORDER)) {
+            if (!g_gdiplus) {
+                GdiplusStartupInput input = {.GdiplusVersion = 1};
+                if (GdiplusStartup(&g_gdiplus, &input, NULL) != 0) g_gdiplus = 0;
+            }
             if (g_wallpaper) GdipDisposeImage(g_wallpaper);
-            g_wallpaper = image;
-            g_width = picture_width;
-            g_height = picture_height;
+            g_theme = desktop_theme();
+            g_wallpaper = g_gdiplus && ExplorerWallpaperIsAurora() ?
+                load_wallpaper(&g_width, &g_height) : NULL;
             g_layout = layout;
             ShowWindow(desktop, SW_SHOWNOACTIVATE);
             InvalidateRect(desktop, NULL, FALSE);
             return;
         }
-        if (image) GdipDisposeImage(image);
     }
     if (IsWindowVisible(desktop)) ShowWindow(desktop, SW_HIDE);
     ExplorerWallpaperRelease();
 }
 
-static void paint_monitor(GpGraphics *graphics, GpBrush *shade, RECT monitor, const RECT *dirty)
+typedef struct {
+    GpGraphics *graphics;
+    GpBrush *solid;
+} WallpaperDrawing;
+
+static DWORD argb(uint32_t color, unsigned opacity)
 {
-    RECT clip;
-    if (!IntersectRect(&clip, &monitor, dirty)) return;
+    return (opacity << 24) | (GetRValue(color) << 16) | (GetGValue(color) << 8) | GetBValue(color);
+}
 
-    int width = monitor.right - monitor.left, height = monitor.bottom - monitor.top;
-    int64_t drawn_width = width, drawn_height = height;
-    /* WallpaperPaintCover's centered cover geometry in the monitor's own bounds. */
-    if ((int64_t)g_width * height > (int64_t)g_height * width)
-        drawn_width = (int64_t)g_width * height / g_height;
+static void paint_gradient(void *context, NovaWallpaperRect r, uint32_t top, uint32_t bottom)
+{
+    WallpaperDrawing *draw = context;
+    if (r.w <= 0 || r.h <= 0) return;
+
+    GpRect bounds = {r.x, r.y, r.w, r.h};
+    GpBrush *gradient = NULL;
+    if (!GdipCreateLineBrushFromRectI(&bounds, argb(top, 255), argb(bottom, 255),
+                                      GDIP_LINEAR_VERTICAL, GDIP_WRAP_TILE, &gradient)) {
+        GdipFillRectangleI(draw->graphics, gradient, r.x, r.y, r.w, r.h);
+        GdipDeleteBrush(gradient);
+    }
+}
+
+static void paint_fill(void *context, NovaWallpaperRect r, uint32_t color, unsigned opacity)
+{
+    WallpaperDrawing *draw = context;
+    GdipSetSolidFillColor(draw->solid, argb(color, opacity));
+    GdipFillRectangleI(draw->graphics, draw->solid, r.x, r.y, r.w, r.h);
+}
+
+static void paint_circle(void *context, int cx, int cy, int radius, uint32_t color)
+{
+    WallpaperDrawing *draw = context;
+    GdipSetSolidFillColor(draw->solid, argb(color, 255));
+    GdipFillEllipseI(draw->graphics, draw->solid, cx - radius, cy - radius, radius * 2, radius * 2);
+}
+
+static BOOL paint_picture(GpGraphics *graphics, NovaWallpaperRect r)
+{
+    if (!g_wallpaper) return FALSE;
+    int64_t width = r.w, height = r.h;
+    if ((int64_t)g_width * r.h > (int64_t)g_height * r.w)
+        width = (int64_t)g_width * r.h / g_height;
     else
-        drawn_height = (int64_t)g_height * width / g_width;
-    if (drawn_width > INT_MAX || drawn_height > INT_MAX) return;
+        height = (int64_t)g_height * r.w / g_width;
+    if (width > INT_MAX || height > INT_MAX) return FALSE;
 
-    if (GdipSetClipRectI(graphics, clip.left, clip.top, clip.right - clip.left,
-                        clip.bottom - clip.top, GDIP_CLIP_REPLACE) != 0)
-        return;
-    int dw = (int)drawn_width, dh = (int)drawn_height;
-    GdipDrawImageRectI(graphics, g_wallpaper, monitor.left - (dw - width) / 2,
-                       monitor.top - (dh - height) / 2, dw, dh);
-    if (shade) GdipFillRectangleI(graphics, shade, monitor.left, monitor.top, width, height);
+    int dw = (int)width, dh = (int)height;
+    return !GdipDrawImageRectI(graphics, g_wallpaper, r.x - (dw - r.w) / 2, r.y - (dh - r.h) / 2, dw, dh);
+}
+
+static void paint_waves(WallpaperDrawing *draw, NovaWallpaperRect r, int logical_left)
+{
+    const NovaWallpaperTheme *theme = &nova_wallpaper_themes[g_theme];
+    paint_gradient(draw, r, theme->sky_top, theme->sky_mid);
+
+    NovaWallpaperWaveBounds bounds = {r.w, r.h, r.y};
+    GpPoint points[WALLPAPER_SURFACE_WIDTH / WAVE_SAMPLE_STEP + 4];
+    for (unsigned layer = 0; layer < sizeof(theme->wave) / sizeof(theme->wave[0]); ++layer) {
+        int count = 0;
+        for (int x = 0; x < r.w; x += WAVE_SAMPLE_STEP)
+            points[count++] = (GpPoint){r.x + x, NovaWallpaperWaveTop(bounds, layer, (logical_left + x) * 256) / 256};
+        points[count++] = (GpPoint){r.x + r.w, NovaWallpaperWaveTop(bounds, layer, (logical_left + r.w) * 256) / 256};
+        points[count++] = (GpPoint){r.x + r.w, r.y + r.h};
+        points[count++] = (GpPoint){r.x, r.y + r.h};
+        GdipSetSolidFillColor(draw->solid, argb(theme->wave[layer], 255));
+        GdipFillPolygonI(draw->graphics, draw->solid, points, count, GDIP_FILL_ALTERNATE);
+    }
+}
+
+static void paint_monitor(WallpaperDrawing *draw, RECT monitor, const RECT *dirty)
+{
+    int logical_left = monitor.left;
+    OffsetRect(&monitor, -g_layout.bounds.left, -g_layout.bounds.top);
+    RECT clip;
+    if (!IntersectRect(&clip, &monitor, dirty) ||
+        GdipSetClipRectI(draw->graphics, clip.left, clip.top, clip.right - clip.left,
+                        clip.bottom - clip.top, GDIP_CLIP_REPLACE) != 0) return;
+
+    NovaWallpaperRect r = {monitor.left, monitor.top, monitor.right - monitor.left, monitor.bottom - monitor.top};
+    if (ExplorerWallpaperIsAurora()) {
+        if (!paint_picture(draw->graphics, r)) {
+            const NovaWallpaperDrawing recipe = {draw, paint_gradient, paint_fill, paint_circle};
+            NovaWallpaperDrawAurora(r, &recipe);
+        }
+        paint_fill(draw, r, NOVA_WALLPAPER_AURORA_SHADE, NOVA_WALLPAPER_AURORA_SHADE_OPACITY);
+    } else {
+        paint_waves(draw, r, logical_left);
+    }
 }
 
 BOOL ExplorerWallpaperPaint(HWND desktop)
 {
-    if (!g_wallpaper) return FALSE;
+    if (!g_layout.count) return FALSE;
 
     PAINTSTRUCT paint;
     HDC hdc = BeginPaint(desktop, &paint);
     if (!hdc) return FALSE;
     FillRect(hdc, &paint.rcPaint, (HBRUSH)GetStockObject(BLACK_BRUSH));
-    GpGraphics *graphics = NULL;
-    if (GdipCreateFromHDC(hdc, &graphics) == 0) {
-        GpBrush *shade = NULL;
-        /* Existing Aurora overlay, straight-alpha ARGB. */
-        GdipCreateSolidFill(0x30070b18, &shade);
-        for (unsigned i = 0; i < g_layout.count; ++i) {
-            RECT monitor = g_layout.monitors[i];
-            OffsetRect(&monitor, -g_layout.bounds.left, -g_layout.bounds.top);
-            paint_monitor(graphics, shade, monitor, &paint.rcPaint);
+    WallpaperDrawing drawing = {0};
+    if (g_gdiplus && !GdipCreateFromHDC(hdc, &drawing.graphics)) {
+        if (!GdipCreateSolidFill(0, &drawing.solid)) {
+            for (unsigned i = 0; i < g_layout.count; ++i)
+                paint_monitor(&drawing, g_layout.monitors[i], &paint.rcPaint);
+            GdipDeleteBrush(drawing.solid);
         }
-        if (shade) GdipDeleteBrush(shade);
-        GdipDeleteGraphics(graphics);
+        GdipDeleteGraphics(drawing.graphics);
     }
     ExplorerDesktopIconsPaint(desktop, hdc);
     EndPaint(desktop, &paint);

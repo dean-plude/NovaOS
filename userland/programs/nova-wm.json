@@ -1,5 +1,6 @@
 {
   "system": true,
+  "headers": ["include/nova_desktop_workspace_layout.h", "include/nova_wallpaper_theme.h"],
   "sources": [
     "userland/programs/nova-wm/raster_memory.c",
     "kernel/gdi/raster.c",

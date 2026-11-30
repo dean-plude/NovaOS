@@ -1195,17 +1195,29 @@ static bool net_up(char *tip, int cap)
     return false;
 }
 
+#ifdef NOVA_WM_SURFACES_ONLY
+static bool ordinary_user_desktop(void)
+{
+    UINT32 session = um_session_rid();
+    return session && um_session_signed_in(session) && !SetupIsLive() && !RecoverySafeMode() &&
+           !LogonActive() && !ConsentActive() && !UmScanoutProtecting();
+}
+#endif
+
+static bool external_shell(void)
+{
+#ifdef NOVA_WM_SURFACES_ONLY
+    if (ordinary_user_desktop()) return true;
+#endif
+    return UmDesktopShellDisabled() || UmDesktopShellVisible();
+}
+
 /* Whether the dock (and the tray beside it) steps aside for a full-screen
  * program: the active window covers the whole primary display, as a game
  * in full-screen mode does (SDL's borderless full-screen window, or a
  * captionless window the size of the screen).  Windows' taskbar does the
  * same.  It comes back when the program goes to a window, loses the focus
  * or Start opens (the Windows key). */
-static bool external_shell(void)
-{
-    return UmDesktopShellDisabled() || UmDesktopShellVisible();
-}
-
 static bool dock_hidden(void)
 {
     if (external_shell()) return true;
@@ -1596,6 +1608,12 @@ static void draw_safe_mode(void)
 
 static void shell_background(void)
 {
+#ifdef NOVA_WM_SURFACES_ONLY
+    if (ordinary_user_desktop()) {
+        GdiFillRect(GdiVirtualRect(), 0);
+        return;
+    }
+#endif
     if (RecoverySafeMode()) draw_safe_mode();
     else WallpaperDrawTheme((unsigned)g_theme, RECT(0, 0, GdiScreenW(), GdiScreenH()), true);
     for (int i = 1; i < GdiMonitorCount(); i++)        /* the other monitors: wallpaper only */
@@ -2561,7 +2579,10 @@ static void desktop_key(const KeyEvent *k)
     if (!k->pressed) {
         if (win_key) {
             g_win_down = false;
-            if (!g_win_used) { g_menu.open = false; DesktopToggleStart(); }
+            if (!g_win_used && !UmGuiHotkey(k->scancode, k->extended, 0, false)) {
+                g_menu.open = false;
+                DesktopToggleStart();
+            }
             return;
         }
         if (k->scancode == KEY_ALT && g_switch.on) { switch_end(true); return; }

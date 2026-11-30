@@ -820,16 +820,21 @@ static bool scene_describe_backdrop(const NovaWmTargetMode *mode, NovaWmBackdrop
 
 static bool scene_ready(NovaWmTargetMode *mode, UINT64 *background, UINT32 *flags)
 {
-    if (!g_session || LogonActive() || ConsentActive() ||
-        !UmWmTargetSnapshotEligible(mode) || !WmCanExportSceneFrames(g_session))
+    if (!g_session || LogonActive() || ConsentActive() || !UmWmTargetSnapshotEligible(mode))
         return false;
 
     *flags = NOVA_WM_SCENE_SURFACES_ONLY;
+#ifdef NOVA_WM_SURFACES_ONLY
+    /* A desktop without a shell still has a canonical composition target. */
+    if (UmScanoutProtecting() || !WmCanExportSurfaceFrames(g_session)) return false;
+#else
+    if (!WmCanExportSceneFrames(g_session)) return false;
     if ((!UmDesktopShellVisible() && !UmDesktopShellDisabled()) || !WmCanExportSurfaceFrames(g_session)) {
         NovaWmBackdropPaint layout;
         if (!scene_describe_backdrop(mode, &layout)) return false;
         *flags = NOVA_WM_SCENE_BACKDROP_REPLAY;
     }
+#endif
     *background = WmBackdropGeneration();
     return *background != 0;
 }

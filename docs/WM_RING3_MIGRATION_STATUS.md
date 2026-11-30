@@ -43,7 +43,7 @@ un volume case-sensitive.
 | Verificare shell e app | Import e comportamento runtime attestano l'uso effettivo delle API Win32 canoniche e della pubblicazione ordinaria delle superfici. |
 | Eseguire nuovamente parità e regressione | Rieseguire tutti i test di parità e regressione applicabili, inclusi i percorsi GPU, WoW64, multi-monitor, DPI e secure desktop. Registrare artefatti e risultati nel ledger. |
 
-Stato a questo checkpoint. I commit del compositor monolitico sono nella base `7463b167`. Avvio, rendering e riavvio di quel compositor documentano la fase intermedia. La nuova separazione per processo e i test di isolamento restano aperti. La specifica è versionata nel branch di integrazione. [Specifica M7](luceos/WM_RING3_MIGRATION.md)
+I commit del compositor monolitico sono nella base `7463b167`. Avvio, rendering e riavvio di quel compositor documentano la fase intermedia. La Definition of Done completa resta aperta sul checkout principale `main`. [Specifica M7](luceos/WM_RING3_MIGRATION.md)
 
 ## Estrazione modulare in corso
 
@@ -63,7 +63,9 @@ Stato a questo checkpoint. I commit del compositor monolitico sono nella base `7
 - La build macOS `4bdf46c9` include le app PE e le anteprime della shell. Gli import dei PE di Explorer, shell minima, Notepad, File Explorer, Photos, Terminal, Settings e App Store superano `tests/tools/wm_pe_boundary.py`. `4b1ea6be` rende disponibile Cascadia Mono in GDI32, usando il font di riferimento del renderer legacy.
 - L'isolamento è verificato sulla build macOS `4bdf46c9`. Notepad, Photos e Settings hanno PID distinti. La prova ha scritto valori diversi allo stesso indirizzo virtuale in due processi. Explorer è ripartito da PID 104 a 224. Il compositor è ripartito da PID 108 a 232 e ha pubblicato i frame delle finestre sopravvissute. La terminazione individuale delle app ha preservato shell, compositor e app rimanenti. Il replay inietta l'arresto dalla console diagnostica, mantenendo la protezione contro la terminazione da un processo ordinario. Artefatti in `m7-process-isolation-supervised/`.
 - `4ae86864` porta scrollback e selezione con clipboard Win32 nel Terminale PE. `738e6570` estrae Calendar riutilizzando la geometria e il painter del mese, con clock e finestre Win32. `8036e727` estende l'anteprima Aurora di Explorer a più monitor entro i limiti correnti delle superfici USER. Start e dock usano il monitor primario (`e7d689a1`). Questi blocchi sono compilati su macOS e attendono la verifica visiva integrata.
-- La suite core e il replay della shell con il PE compositore dedicato sono in corso.
+- Il replay della shell minima è passato anche con il PE dedicato. La sostituzione ha preservato il PID del compositor e delle app e ha aperto il file manager a shell disattivata. Artefatti in `m7-surface-only-switch-smoke/`.
+- `071eae9f` ripristina aggiornamento del catalogo, risoluzione di percorsi con wildcard e installazione da pacchetto già scaricato in App Store PE. Nel guest macOS sono verificati l'avvio di Notepad da un percorso wildcard, il rifiuto del canale HTTP sia x64 sia WoW64 e il token elevato del setup x64 dopo il consenso UAC. Artefatti in `m7-appstore-installed-package/`.
+- La cache macOS è stata recuperata in `LuceOS/build/wm-baseline/`. La suite core riparte dall'immagine precedente preservata. I nuovi test devono essere eseguiti sull'immagine che contiene i PE aggiornati.
 - Rimangono aperti la shell Explorer completa, le app residue, il ritiro dei painter, l'isolamento runtime completo, la parità e la regressione.
 
 ## Milestone e dipendenze
@@ -122,11 +124,10 @@ esterni principali includono `kernel/apps`, `kernel/fs/{drives,reset}.c`,
 
 ## Evidenze M0
 
-I riferimenti agli artefatti in `build/wm-baseline/` descrivono le
-esecuzioni precedenti al consolidamento. Il worktree è stato spostato
-nel Cestino e macOS ha negato l'accesso al suo cache di build. Il codice
-e il ledger sono su `main`. Una nuova build completa richiede il
-ripristino dei prerequisiti macOS nel checkout principale.
+La cache di build e le evidenze sono state recuperate dal Cestino in
+`LuceOS/build/wm-baseline/`. Il mirror case-sensitive e gli strumenti
+macOS si trovano sotto `build/`. Il codice versionato e il ledger sono
+nel checkout principale su `main`.
 
 ### Build e suite host
 

@@ -1,9 +1,12 @@
 /* Desktop icons are painted into Explorer's desktop HWND after the wallpaper. */
 #include "desktop_icons.h"
+#include "preview.h"
+#include "start.h"
+#include "wallpaper.h"
 #include <shellapi.h>
 #include <string.h>
 #include "../../../include/nova_desktop_icon_layout.h"
-#include "../../../include/nova_wm_workspace.h"
+#include "../../../include/nova_desktop_workspace_layout.h"
 
 typedef struct GpGraphics GpGraphics;
 typedef struct GpPath GpPath;
@@ -24,6 +27,7 @@ GDIP INT WINAPI GdipDeleteBrush(GpBrush *brush);
 #define SYSTEM_PATH L"C:\\Windows\\System32\\"
 static const WCHAR desktop_directory[] = L"C:\\Desktop\\";
 static const WCHAR file_explorer[] = SYSTEM_PATH L"fileexplorer.exe";
+static const WCHAR firefox[] = L"C:\\Programs\\Mozilla Firefox\\core\\firefox.exe";
 
 typedef struct {
     LPCWSTR label, icon, target;
@@ -36,10 +40,30 @@ static const StockIcon stock[] = {
     {L"Downloads", ICON_PATH L"folder-downloads.ico", L"C:\\Downloads", FALSE},
     {L"Pictures", ICON_PATH L"folder-pictures.ico", L"C:\\Pictures", FALSE},
     {L"Projects", ICON_PATH L"folder-projects.ico", L"C:\\Projects", FALSE},
-    {L"Firefox", ICON_PATH L"web.ico", L"C:\\Programs\\Mozilla Firefox\\core\\firefox.exe", TRUE},
+    {L"Firefox", ICON_PATH L"web.ico", firefox, TRUE},
+};
+
+enum { HOME_ROW, APPS_ROW, CREATE_ROW, EXPLORE_ROW, NOTES_ROW, CALENDAR_ROW,
+       PHOTOS_ROW, TERMINAL_ROW, SETTINGS_ROW };
+static const struct { LPCWSTR label, icon, program; } workspace_nav[] = {
+    [HOME_ROW] = {L"Home", ICON_PATH L"folder.ico", file_explorer},
+    [APPS_ROW] = {L"Apps", NULL, NULL},
+    [CREATE_ROW] = {L"Create", NULL, SYSTEM_PATH L"notepad.exe"},
+    [EXPLORE_ROW] = {L"Explore", ICON_PATH L"web.ico", firefox},
+    [NOTES_ROW] = {L"Notes", ICON_PATH L"notepad.ico", SYSTEM_PATH L"notepad.exe"},
+    [CALENDAR_ROW] = {L"Calendar", ICON_PATH L"calendar.ico", SYSTEM_PATH L"calendar.exe"},
+    [PHOTOS_ROW] = {L"Photos", ICON_PATH L"photos.ico", SYSTEM_PATH L"photos.exe"},
+    [TERMINAL_ROW] = {L"Terminal", ICON_PATH L"terminal.ico", SYSTEM_PATH L"terminal.exe"},
+    [SETTINGS_ROW] = {L"Settings", ICON_PATH L"settings.ico", SYSTEM_PATH L"settings.exe"},
+};
+static const struct { LPCWSTR label; unsigned row; } workspace_shortcuts[] = {
+    {L"Browse your files", HOME_ROW}, {L"Write a note", NOTES_ROW}, {L"Explore the web", EXPLORE_ROW},
 };
 
 enum { STOCK_ICONS = sizeof(stock) / sizeof(stock[0]), FILE_ICONS = NOVA_WM_WORKSPACE_MAX_FILES };
+enum { WORKSPACE_ROWS = sizeof(workspace_nav) / sizeof(workspace_nav[0]) };
+_Static_assert(sizeof(workspace_shortcuts) / sizeof(workspace_shortcuts[0]) == NOVA_WM_WORKSPACE_SHORTCUTS,
+               "Workspace shortcut count");
 typedef struct {
     WCHAR name[MAX_PATH];
     DWORD attributes;
@@ -51,13 +75,44 @@ static HICON file_icons[FILE_ICONS], stock_icons[STOCK_ICONS];
 static unsigned file_count;
 static BOOL running;
 static int selected = -1;
+static HICON workspace_icons[WORKSPACE_ROWS], workspace_logo;
+static HFONT workspace_clock_font, workspace_heading_font;
+static unsigned workspace_selected;
+static SYSTEMTIME workspace_time;
+static WCHAR workspace_user[64], workspace_initials[3];
 
-static BOOL enabled(void)
+static void load_workspace(void)
 {
-    DWORD value, size = sizeof(value);
-    return RegGetValueW(HKEY_CURRENT_USER, L"Software\\NovaOS\\Personalization",
-                        L"ExplorerDesktopIconsPreview", RRF_RT_REG_DWORD, NULL, &value, &size)
-           == ERROR_SUCCESS && value == 1;
+    for (unsigned i = 0; i < WORKSPACE_ROWS; ++i)
+        if (workspace_nav[i].icon)
+            workspace_icons[i] = LoadImageW(NULL, workspace_nav[i].icon, IMAGE_ICON, 24, 24, LR_LOADFROMFILE);
+    workspace_logo = LoadImageW(NULL, L"C:\\Pictures\\Nova.ico", IMAGE_ICON, 24, 24, LR_LOADFROMFILE);
+    workspace_clock_font = CreateFontW(-30, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                                       DEFAULT_CHARSET, 0, 0, 0, 0, L"Segoe UI");
+    workspace_heading_font = CreateFontW(-16, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+                                         DEFAULT_CHARSET, 0, 0, 0, 0, L"Segoe UI");
+    DWORD length = sizeof(workspace_user) / sizeof(workspace_user[0]);
+    if (!GetUserNameW(workspace_user, &length)) lstrcpyW(workspace_user, L"User");
+    unsigned n = 0;
+    for (const WCHAR *p = workspace_user; *p && n < 2; ++p)
+        if (*p != L' ' && (p == workspace_user || p[-1] == L' ')) workspace_initials[n++] = *p;
+    workspace_initials[n] = 0;
+    CharUpperBuffW(workspace_initials, n);
+}
+
+static void free_workspace(void)
+{
+    for (unsigned i = 0; i < WORKSPACE_ROWS; ++i) {
+        if (workspace_icons[i]) DestroyIcon(workspace_icons[i]);
+        workspace_icons[i] = NULL;
+    }
+    if (workspace_logo) DestroyIcon(workspace_logo);
+    if (workspace_clock_font) DeleteObject(workspace_clock_font);
+    if (workspace_heading_font) DeleteObject(workspace_heading_font);
+    workspace_logo = NULL;
+    workspace_clock_font = workspace_heading_font = NULL;
+    workspace_selected = HOME_ROW;
+    memset(&workspace_time, 0, sizeof(workspace_time));
 }
 
 static BOOL ends_with(LPCWSTR value, LPCWSTR suffix)
@@ -83,6 +138,13 @@ static void file_path(WCHAR path[MAX_PATH], LPCWSTR name)
 void ExplorerDesktopIconsTick(HWND desktop)
 {
     if (!running) return;
+    SYSTEMTIME now;
+    GetLocalTime(&now);
+    if (now.wMinute != workspace_time.wMinute || now.wHour != workspace_time.wHour ||
+        now.wDay != workspace_time.wDay || now.wMonth != workspace_time.wMonth || now.wYear != workspace_time.wYear) {
+        workspace_time = now;
+        if (ExplorerWallpaperIsAurora()) InvalidateRect(desktop, NULL, FALSE);
+    }
     DesktopFile snapshot[FILE_ICONS] = {0};
     unsigned count = 0;
     WIN32_FIND_DATAW entry;
@@ -120,13 +182,14 @@ void ExplorerDesktopIconsTick(HWND desktop)
 
 void ExplorerDesktopIconsRefresh(HWND desktop)
 {
-    if (!IsWindowVisible(desktop) || !enabled()) {
+    if (!IsWindowVisible(desktop) || !ExplorerPreviewEnabled(L"ExplorerDesktopIconsPreview")) {
         ExplorerDesktopIconsRelease(desktop);
         return;
     }
     if (!running) {
         for (unsigned i = 0; i < STOCK_ICONS; ++i)
             stock_icons[i] = LoadImageW(NULL, stock[i].icon, IMAGE_ICON, 48, 48, LR_LOADFROMFILE);
+        load_workspace();
         running = TRUE;
         SetTimer(desktop, EXPLORER_DESKTOP_ICONS_TIMER, 500, NULL);
     }
@@ -143,6 +206,7 @@ void ExplorerDesktopIconsRelease(HWND desktop)
         stock_icons[i] = NULL;
     }
     drop_file_icons();
+    free_workspace();
     file_count = 0;
     selected = -1;
     running = FALSE;
@@ -162,9 +226,7 @@ static BOOL primary_rect(HWND desktop, RECT *r)
 
 static BOOL compact_layout(const RECT *r)
 {
-    /* The wallpaper preview displays only Aurora; its larger layout keeps the
-     * built-ins in workspace navigation and draws just the desktop files grid. */
-    return r->right - r->left >= 900 && r->bottom - r->top >= 640;
+    return ExplorerWallpaperIsAurora() && r->right - r->left >= 900 && r->bottom - r->top >= 640;
 }
 
 static NovaDesktopIconCell cell_at(const RECT *r, unsigned index)
@@ -179,22 +241,159 @@ static NovaDesktopIconCell cell_at(const RECT *r, unsigned index)
     return cell;
 }
 
-static void draw_selection(HDC dc, const RECT *r)
+static void fill_rounded(GpGraphics *graphics, RECT r, int diameter, DWORD argb)
 {
-    enum { DIAMETER = 12 };
-    GpGraphics *graphics = NULL;
     GpPath *path = NULL;
     GpBrush *brush = NULL;
-    if (GdipCreateFromHDC(dc, &graphics) == 0 && GdipCreatePath(0, &path) == 0 &&
-        GdipAddPathArcI(path, r->right - DIAMETER, r->top, DIAMETER, DIAMETER, 270, 90) == 0 &&
-        GdipAddPathArcI(path, r->right - DIAMETER, r->bottom - DIAMETER, DIAMETER, DIAMETER, 0, 90) == 0 &&
-        GdipAddPathArcI(path, r->left, r->bottom - DIAMETER, DIAMETER, DIAMETER, 90, 90) == 0 &&
-        GdipAddPathArcI(path, r->left, r->top, DIAMETER, DIAMETER, 180, 90) == 0 &&
-        GdipClosePathFigure(path) == 0 && GdipCreateSolidFill(0x26ffffff, &brush) == 0)
+    if (graphics && GdipCreatePath(0, &path) == 0 &&
+        GdipAddPathArcI(path, r.right - diameter, r.top, diameter, diameter, 270, 90) == 0 &&
+        GdipAddPathArcI(path, r.right - diameter, r.bottom - diameter, diameter, diameter, 0, 90) == 0 &&
+        GdipAddPathArcI(path, r.left, r.bottom - diameter, diameter, diameter, 90, 90) == 0 &&
+        GdipAddPathArcI(path, r.left, r.top, diameter, diameter, 180, 90) == 0 &&
+        GdipClosePathFigure(path) == 0 && GdipCreateSolidFill(argb, &brush) == 0)
         GdipFillPath(graphics, brush, path);
     if (brush) GdipDeleteBrush(brush);
     if (path) GdipDeletePath(path);
-    if (graphics) GdipDeleteGraphics(graphics);
+}
+
+static RECT workspace_rect(const RECT *monitor, NovaDesktopWorkspaceRect rect)
+{
+    int x = monitor->left + rect.x, y = monitor->top + rect.y;
+    return (RECT){x, y, x + rect.w, y + rect.h};
+}
+
+static RECT box(int x, int y, int w, int h)
+{
+    return (RECT){x, y, x + w, y + h};
+}
+
+static void glass(GpGraphics *graphics, RECT r, int diameter)
+{
+    RECT shadow = r;
+    OffsetRect(&shadow, 0, 4);
+    fill_rounded(graphics, shadow, diameter, 0x38000000);
+    fill_rounded(graphics, r, diameter, 0x28ffffff);
+    InflateRect(&r, -1, -1);
+    fill_rounded(graphics, r, diameter - 2, 0xc213192a);
+}
+
+static void workspace_label(HDC dc, RECT r, LPCWSTR text, BOOL muted, BOOL centered, HFONT font)
+{
+    HGDIOBJ old_font = font ? SelectObject(dc, font) : NULL;
+    SetTextColor(dc, muted ? RGB(176, 176, 184) : RGB(243, 243, 245));
+    DrawTextW(dc, text, -1, &r, DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX |
+              (centered ? DT_CENTER : DT_LEFT));
+    if (old_font) SelectObject(dc, old_font);
+}
+
+static void workspace_icon(HDC dc, HICON icon, int x, int y, int side)
+{
+    if (icon) DrawIconEx(dc, x, y, icon, side, side, 0, NULL, DI_NORMAL);
+}
+
+static void paint_calendar(HDC dc, GpGraphics *graphics, RECT r)
+{
+    glass(graphics, r, 32);
+    WCHAR month[48] = {0};
+    GetDateFormatW(0x0409, 0, &workspace_time, L"MMMM yyyy", month, 48);
+    workspace_label(dc, box(r.left + 16, r.top + 18, 200, 24), month, FALSE, FALSE, workspace_heading_font);
+    static const WCHAR weekdays[] = L"SMTWTFS";
+    for (int col = 0; col < 7; ++col) {
+        WCHAR weekday[] = {weekdays[col], 0};
+        workspace_label(dc, box(r.left + 12 + col * 30, r.top + 50, 30, 20), weekday, TRUE, TRUE, NULL);
+    }
+    static const unsigned month_days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    unsigned month_index = workspace_time.wMonth;
+    if (!month_index || month_index > 12) return;
+    unsigned days = month_days[month_index - 1], year = workspace_time.wYear;
+    if (month_index == 2 && year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)) ++days;
+    unsigned first = (8 + workspace_time.wDayOfWeek - workspace_time.wDay % 7) % 7;
+    for (unsigned day = 1; day <= days; ++day) {
+        unsigned cell = first + day - 1;
+        int x = r.left + 12 + (int)(cell % 7) * 30, y = r.top + 74 + (int)(cell / 7) * 23;
+        if (day == workspace_time.wDay) fill_rounded(graphics, box(x + 3, y - 3, 24, 22), 22, 0xff4cc2ff);
+        WCHAR date[] = {(WCHAR)(L'0' + day / 10), (WCHAR)(L'0' + day % 10), 0};
+        workspace_label(dc, box(x, y, 30, 20), day >= 10 ? date : date + 1, FALSE, TRUE, NULL);
+    }
+}
+
+static void paint_workspace(HDC dc, GpGraphics *graphics, const RECT *monitor)
+{
+    int x = monitor->left, y = monitor->top;
+    NovaDesktopWorkspaceHits layout = NovaDesktopWorkspaceLayout(monitor->right - x, WORKSPACE_ROWS);
+    WCHAR time[20] = {0}, date[48] = {0}, greeting[96];
+    GetTimeFormatW(0x0409, 0, &workspace_time, L"h:mm tt", time, 20);
+    GetDateFormatW(0x0409, 0, &workspace_time, L"ddd, MMM d, yyyy", date, 48);
+    lstrcpyW(greeting, workspace_time.wHour < 12 ? L"Good morning, " :
+                       workspace_time.wHour < 18 ? L"Good afternoon, " : L"Good evening, ");
+    lstrcatW(greeting, workspace_user);
+
+    workspace_icon(dc, workspace_logo, x + 26, y + 22, 24);
+    workspace_label(dc, box(x + 62, y + 27, 130, 24), L"N O V A O S", FALSE, FALSE, workspace_heading_font);
+    workspace_label(dc, box(x + 28, y + 60, 170, 38), time, FALSE, FALSE, workspace_clock_font);
+    workspace_label(dc, box(x + 28, y + 97, 175, 24), date, FALSE, FALSE, NULL);
+    workspace_label(dc, box(x + 28, y + 122, 185, 20), L"A brighter tomorrow lives", TRUE, FALSE, NULL);
+    workspace_label(dc, box(x + 28, y + 140, 185, 20), L"in your next idea.", TRUE, FALSE, NULL);
+
+    RECT search = workspace_rect(monitor, layout.search);
+    glass(graphics, search, 40);
+    HPEN pen = CreatePen(PS_SOLID, 1, RGB(243, 243, 245));
+    if (pen) {
+        HGDIOBJ old_pen = SelectObject(dc, pen), old_brush = SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
+        Ellipse(dc, search.left + 15, search.top + 12, search.left + 26, search.top + 23);
+        MoveToEx(dc, search.left + 24, search.top + 21, NULL);
+        LineTo(dc, search.left + 30, search.top + 27);
+        SelectObject(dc, old_brush);
+        SelectObject(dc, old_pen);
+        DeleteObject(pen);
+    }
+    workspace_label(dc, box(search.left + 40, search.top + 12, 235, 20),
+                    L"Search apps, files and settings", FALSE, FALSE, NULL);
+    fill_rounded(graphics, box(search.right - 74, search.top + 8, 62, 24), 12, 0x18ffffff);
+    workspace_label(dc, box(search.right - 74, search.top + 12, 62, 20), L"Ctrl + K", TRUE, TRUE, NULL);
+
+    glass(graphics, box(x + 16, y + 164, 160, WORKSPACE_ROWS * 32 + 60), 32);
+    for (unsigned i = 0; i < WORKSPACE_ROWS; ++i) {
+        RECT row = workspace_rect(monitor, layout.nav[i]);
+        if (i == NOTES_ROW || i == SETTINGS_ROW) {
+            int offset = i == NOTES_ROW ? 24 : 10;
+            RECT line = box(x + 28, row.top - offset, 136, 1);
+            FillRect(dc, &line, GetStockObject(GRAY_BRUSH));
+            if (i == NOTES_ROW)
+                workspace_label(dc, box(x + 30, row.top - 19, 112, 20), L"Pinned", TRUE, FALSE, NULL);
+        }
+        if (i == workspace_selected) {
+            fill_rounded(graphics, row, 16, 0x1effffff);
+            fill_rounded(graphics, box(row.left, row.top + 7, 2, 16), 2, 0xff4cc2ff);
+        }
+        if (i == APPS_ROW || i == CREATE_ROW)
+            workspace_label(dc, box(x + 32, row.top + 6, 20, 20), i == APPS_ROW ? L"\x229e" : L"+",
+                            i != workspace_selected, TRUE, workspace_heading_font);
+        else
+            workspace_icon(dc, workspace_icons[i], x + 32, row.top + 5, 20);
+        workspace_label(dc, box(x + 62, row.top + 7, 103, 22), workspace_nav[i].label, FALSE, FALSE, NULL);
+    }
+
+    RECT account = workspace_rect(monitor, layout.account);
+    workspace_label(dc, box(account.left + 10, account.top + 10, 126, 20), workspace_user, FALSE, FALSE, NULL);
+    fill_rounded(graphics, box(account.right - 28, account.top + 4, 28, 28), 28, 0xff435288);
+    workspace_label(dc, box(account.right - 28, account.top + 10, 28, 20), workspace_initials, FALSE, TRUE, NULL);
+    RECT calendar = workspace_rect(monitor, layout.calendar);
+    paint_calendar(dc, graphics, calendar);
+
+    x = calendar.left;
+    glass(graphics, box(x, y + 324, 232, 228), 32);
+    workspace_icon(dc, workspace_logo, x + 16, y + 340, 20);
+    workspace_label(dc, box(x + 46, y + 342, 170, 24), L"Your workspace", FALSE, FALSE, workspace_heading_font);
+    workspace_label(dc, box(x + 16, y + 370, 200, 20), greeting, FALSE, FALSE, NULL);
+    workspace_label(dc, box(x + 16, y + 388, 200, 20), L"What would you like to do?", TRUE, FALSE, NULL);
+    for (unsigned i = 0; i < NOVA_WM_WORKSPACE_SHORTCUTS; ++i) {
+        RECT button = workspace_rect(monitor, layout.shortcuts[i]);
+        fill_rounded(graphics, button, 16, 0x22ffffff);
+        workspace_icon(dc, workspace_icons[workspace_shortcuts[i].row], button.left + 8, button.top + 6, 24);
+        workspace_label(dc, box(button.left + 42, button.top + 10, 160, 20),
+                        workspace_shortcuts[i].label, FALSE, FALSE, NULL);
+    }
 }
 
 void ExplorerDesktopIconsPaint(HWND desktop, HDC dc)
@@ -203,10 +402,14 @@ void ExplorerDesktopIconsPaint(HWND desktop, HDC dc)
     if (!running || !primary_rect(desktop, &monitor)) return;
     int old_mode = SetBkMode(dc, TRANSPARENT);
     COLORREF old_color = GetTextColor(dc);
-    for (unsigned i = compact_layout(&monitor) ? STOCK_ICONS : 0; i < STOCK_ICONS + file_count; ++i) {
+    GpGraphics *graphics = NULL;
+    GdipCreateFromHDC(dc, &graphics);
+    BOOL compact = compact_layout(&monitor);
+    if (compact) paint_workspace(dc, graphics, &monitor);
+    for (unsigned i = compact ? STOCK_ICONS : 0; i < STOCK_ICONS + file_count; ++i) {
         NovaDesktopIconCell cell = cell_at(&monitor, i);
         RECT hit = {cell.x, cell.y, cell.x + NOVA_DESKTOP_ICON_CELL_WIDTH, cell.y + cell.height};
-        if ((int)i == selected) draw_selection(dc, &hit);
+        if ((int)i == selected) fill_rounded(graphics, hit, 12, 0x26ffffff);
         HICON icon = i < STOCK_ICONS ? stock_icons[i] : file_icons[i - STOCK_ICONS];
         if (icon)
             DrawIconEx(dc, cell.icon_x, cell.icon_y, icon, cell.icon_side, cell.icon_side, 0, NULL, DI_NORMAL);
@@ -223,6 +426,7 @@ void ExplorerDesktopIconsPaint(HWND desktop, HDC dc)
         SetTextColor(dc, RGB(255, 255, 255));
         DrawTextW(dc, label, length, &text, format);
     }
+    if (graphics) GdipDeleteGraphics(graphics);
     SetTextColor(dc, old_color);
     SetBkMode(dc, old_mode);
 }
@@ -268,12 +472,67 @@ static void open_icon(unsigned index)
     DWORD attributes = GetFileAttributesW(path);
     if (attributes == INVALID_FILE_ATTRIBUTES) return;
     if (attributes & FILE_ATTRIBUTE_DIRECTORY) start_program(file_explorer, path);
+    else if (ends_with(path, L".lnk")) {
+        SHELLEXECUTEINFOW request = {.cbSize = sizeof(request), .lpVerb = L"open",
+                                   .lpFile = path, .nShow = SW_SHOWNORMAL};
+        ShellExecuteExW(&request);
+    }
     else if (ends_with(path, L".exe")) start_program(path, NULL);
     else if (ends_with(path, L".png") || ends_with(path, L".ico") || ends_with(path, L".cur"))
         start_program(SYSTEM_PATH L"photos.exe", path);
-    else if (!ends_with(path, L".lnk") && !ends_with(path, L".msi") && !ends_with(path, L".appx") &&
+    else if (!ends_with(path, L".msi") && !ends_with(path, L".appx") &&
              !ends_with(path, L".msix"))
         start_program(SYSTEM_PATH L"notepad.exe", path);
+}
+
+static void open_workspace_row(HWND desktop, unsigned row)
+{
+    if (row == APPS_ROW) {
+        ExplorerStartOpen(desktop);
+        return;
+    }
+    LPCWSTR program = workspace_nav[row].program;
+    if (row == EXPLORE_ROW && GetFileAttributesW(program) == INVALID_FILE_ATTRIBUTES)
+        program = L"C:\\Programs\\NetSurf\\netsurf.exe";
+    start_program(program, NULL);
+}
+
+static BOOL workspace_click(HWND desktop, const RECT *monitor, POINT point, UINT message)
+{
+    NovaDesktopWorkspaceHits layout = NovaDesktopWorkspaceLayout(monitor->right - monitor->left, WORKSPACE_ROWS);
+    RECT r = workspace_rect(monitor, layout.search);
+    if (PtInRect(&r, point)) {
+        if (message == WM_LBUTTONDOWN) ExplorerStartOpen(desktop);
+        return TRUE;
+    }
+    for (unsigned i = 0; i < WORKSPACE_ROWS; ++i) {
+        r = workspace_rect(monitor, layout.nav[i]);
+        if (!PtInRect(&r, point)) continue;
+        if (message == WM_LBUTTONDOWN) {
+            workspace_selected = i;
+            InvalidateRect(desktop, NULL, FALSE);
+            open_workspace_row(desktop, i);
+        }
+        return TRUE;
+    }
+    r = workspace_rect(monitor, layout.account);
+    if (PtInRect(&r, point)) {
+        if (message == WM_LBUTTONDOWN) open_workspace_row(desktop, SETTINGS_ROW);
+        return TRUE;
+    }
+    r = workspace_rect(monitor, layout.calendar);
+    if (PtInRect(&r, point)) {
+        if (message == WM_LBUTTONDOWN) open_workspace_row(desktop, CALENDAR_ROW);
+        return TRUE;
+    }
+    for (unsigned i = 0; i < NOVA_WM_WORKSPACE_SHORTCUTS; ++i) {
+        r = workspace_rect(monitor, layout.shortcuts[i]);
+        if (PtInRect(&r, point)) {
+            if (message == WM_LBUTTONDOWN) open_workspace_row(desktop, workspace_shortcuts[i].row);
+            return TRUE;
+        }
+    }
+    return FALSE;
 }
 
 BOOL ExplorerDesktopIconsClick(HWND desktop, UINT message, LPARAM position)
@@ -283,11 +542,13 @@ BOOL ExplorerDesktopIconsClick(HWND desktop, UINT message, LPARAM position)
     if (!primary_rect(desktop, &monitor)) return FALSE;
     POINT point = {(short)LOWORD(position), (short)HIWORD(position)};
     int hit = -1;
-    for (unsigned i = compact_layout(&monitor) ? STOCK_ICONS : 0; i < STOCK_ICONS + file_count; ++i) {
+    BOOL compact = compact_layout(&monitor);
+    for (unsigned i = compact ? STOCK_ICONS : 0; i < STOCK_ICONS + file_count; ++i) {
         NovaDesktopIconCell cell = cell_at(&monitor, i);
         RECT rect = {cell.x, cell.y, cell.x + NOVA_DESKTOP_ICON_CELL_WIDTH, cell.y + cell.height};
         if (PtInRect(&rect, point)) { hit = (int)i; break; }
     }
+    if (hit < 0 && compact && workspace_click(desktop, &monitor, point, message)) return TRUE;
     if (selected != hit) {
         selected = hit;
         InvalidateRect(desktop, NULL, FALSE);

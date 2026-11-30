@@ -1,27 +1,28 @@
 /* Exact Aurora cards and desktop icon grid, with resolved text and assets. */
 #include "workspace_view.h"
 #include "../../include/nova_desktop_icon_layout.h"
+#include "../../include/nova_desktop_workspace_layout.h"
 #include "shell_style.h"
 #include "../apps/icon_view.h"
 #include "../apps/palette.h"
 
+static GdiRect workspace_rect(NovaDesktopWorkspaceRect r)
+{
+    return RECT(r.x, r.y, r.w, r.h);
+}
+
 WorkspaceHits WorkspaceHitLayout(int width, unsigned nav_count)
 {
-    int search_w = width >= 1200 ? 520 : 380;
+    NovaDesktopWorkspaceHits layout = NovaDesktopWorkspaceLayout(width, nav_count);
     WorkspaceHits hits = {
-        .search = RECT((width - search_w) / 2, 18, search_w, 40),
-        .account = RECT(width - 176, 18, 164, 36),
-        .calendar = RECT(width - 252, 80, 232, 228),
+        .search = workspace_rect(layout.search),
+        .account = workspace_rect(layout.account),
+        .calendar = workspace_rect(layout.calendar),
     };
-    int y = 176;
-    for (unsigned i = 0; i < nav_count; i++) {
-        if (i == 4) y += 24;
-        if (i == 8) y += 12;
-        hits.nav[i] = RECT(24, y, 144, 30);
-        y += 32;
-    }
+    for (unsigned i = 0; i < nav_count; i++)
+        hits.nav[i] = workspace_rect(layout.nav[i]);
     for (unsigned i = 0; i < NOVA_WM_WORKSPACE_SHORTCUTS; i++)
-        hits.shortcuts[i] = RECT(width - 240, 416 + (int)i * 40, 208, 36);
+        hits.shortcuts[i] = workspace_rect(layout.shortcuts[i]);
     return hits;
 }
 

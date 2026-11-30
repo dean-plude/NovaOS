@@ -17,6 +17,12 @@
 #include "../um/um.h"
 #include "../gdi/icon.h"
 #include "glyph_view.h"
+#ifdef NOVA_WM_SURFACES_ONLY
+#include "../fs/recovery.h"
+#include "../fs/setup.h"
+#include "../wm/consent.h"
+#include "../wm/logon.h"
+#endif
 
 static const AppInfo g_apps[APP_COUNT] = {
     [APP_TERMINAL]    = { "Terminal",               ">_", GDI_C(0x1E,0x1E,0x1E), true,  true  },
@@ -101,10 +107,89 @@ static void taskmgr_launch(void)
         kprintf("[APPS] Cannot start Task Manager: %s\n", exe ? "out of memory" : "not installed");
 }
 
+#ifdef NOVA_WM_SURFACES_ONLY
+/* Quote one Windows command-line argument. Backslashes before a quote
+ * (including the closing quote of a drive root) need to be doubled. */
+static void append_document_arg(char *command, const char *path)
+{
+    char *out = command + strlen(command);
+    *out++ = ' ';
+    *out++ = '"';
+    for (;;) {
+        const char *slashes = path;
+        while (*path == '\\') ++path;
+        for (const char *backslash = slashes; backslash != path; ++backslash) {
+            *out++ = '\\';
+            if (!*path || *path == '"') *out++ = '\\';
+        }
+        if (!*path) break;
+        if (*path == '"') *out++ = '\\';
+        *out++ = *path++;
+    }
+    *out++ = '"';
+    *out = 0;
+}
+
+static bool launch_independent_app(AppId id, RamNode *document)
+{
+    static const char *const images[APP_COUNT] = {
+        [APP_TERMINAL] = "terminal.exe",
+        [APP_EXPLORER] = "fileexplorer.exe",
+        [APP_NOTEPAD] = "notepad.exe",
+        [APP_SETTINGS] = "settings.exe",
+        [APP_CALENDAR] = "calendar.exe",
+        [APP_STORE] = "appstore.exe",
+        [APP_PHOTOS] = "photos.exe",
+    };
+    if (id < 0 || id >= APP_COUNT || !images[id] || !um_session_rid() ||
+        SetupIsLive() || RecoverySafeMode() || LogonActive() || ConsentActive())
+        return false;
+
+    char image[64];
+    ksnprintf(image, sizeof(image), "C:\\Windows\\System32\\%s", images[id]);
+    RamNode *exe = RamfsResolve(NULL, image);
+    if (!exe || !UmIsGuiProgram(exe)) {
+        kprintf("[APPS] Cannot start %s: packaged GUI image unavailable\n", images[id]);
+        return true;
+    }
+
+    char command[sizeof(image) + 2 * RAMFS_PATH_MAX + 5];
+    ksnprintf(command, sizeof(command), "\"%s\"", image);
+    if (document) {
+        char path[RAMFS_PATH_MAX];
+        RamfsPath(document, path, sizeof(path));
+        append_document_arg(command, path);
+    }
+    RamNode *cwd = document && document->dir ? document : document ? document->parent : exe->parent;
+    if (!UmSpawnDetached(exe, command, cwd))
+        kprintf("[APPS] Cannot start %s: process creation failed\n", images[id]);
+    return true;
+}
+#endif
+
+static void open_notepad(RamNode *file)
+{
+#ifdef NOVA_WM_SURFACES_ONLY
+    if (launch_independent_app(APP_NOTEPAD, file)) return;
+#endif
+    NotepadOpen(file);
+}
+
+static void open_photos(RamNode *file)
+{
+#ifdef NOVA_WM_SURFACES_ONLY
+    if (launch_independent_app(APP_PHOTOS, file)) return;
+#endif
+    PhotosOpen(file);
+}
+
 void AppLaunch(AppId id)
 {
     const AppInfo *a = AppGetInfo(id);
     note_recent(id);
+#ifdef NOVA_WM_SURFACES_ONLY
+    if (launch_independent_app(id, NULL)) return;
+#endif
     if (!a->multi) {
         WND *w = WmFindApp(id);
         if (w) { WmSetActive(w); return; }
@@ -229,6 +314,9 @@ int AppRecentFiles(RamNode **out, int max)
 void AppOpenFolder(RamNode *dir)
 {
     if (dir) AppNoteRecentFile(dir);
+#ifdef NOVA_WM_SURFACES_ONLY
+    if (launch_independent_app(APP_EXPLORER, dir)) return;
+#endif
     ExplorerOpen(dir);
 }
 
@@ -390,7 +478,7 @@ static bool run_gui_program(RamNode *exe, const char *cmd, RamNode *cwd)
 static void open_link(RamNode *lnk)
 {
     AppLink l;
-    if (!AppLinkRead(lnk, &l)) { NotepadOpen(lnk); return; }
+    if (!AppLinkRead(lnk, &l)) { open_notepad(lnk); return; }
     RamNode *t = resolve_win_path(l.target);
     if (!t) { kprintf("[APPS] %s: the shortcut's target %s is missing\n", lnk->name, l.target); return; }
     if (t->dir) { AppOpenFolder(t); return; }
@@ -406,14 +494,14 @@ static void open_link(RamNode *lnk)
 
 void AppOpenFile(RamNode *file)
 {
-    if (!file) { NotepadOpen(NULL); return; }
+    if (!file) { open_notepad(NULL); return; }
     AppNoteRecentFile(file);
     switch (file_type(file)) {
     case FT_LINK:
         open_link(file);
         break;
     case FT_ICON: case FT_CURSOR: case FT_PNG:
-        PhotosOpen(file);
+        open_photos(file);
         break;
     case FT_EXE:
         AppRunProgram(file, file->name);
@@ -425,7 +513,7 @@ void AppOpenFile(RamNode *file)
         AppRunAppx(file);
         break;
     default:
-        NotepadOpen(file);
+        open_notepad(file);
         break;
     }
 }

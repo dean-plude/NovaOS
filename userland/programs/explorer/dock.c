@@ -1,13 +1,25 @@
 /* Explorer's dock owns an ordinary Win32 surface and its app-bar reservation. */
 #include "dock.h"
+#include "preview.h"
+#include "wallpaper.h"
 #include <shellapi.h>
+#include <string.h>
+#include <winsock2.h>
 #include "../../../include/nova_shell_dock_geometry.h"
 
 #define DOCK_APPBAR (WM_APP + 8)
 #define DOCK_ICON 28
+#define DOCK_REFRESH_TIMER 1
+#define PROCESS_QUERY_LIMITED_INFORMATION 0x1000
 #define ICON_PATH L"C:\\Windows\\Web\\Icons\\Beam\\"
 
+__declspec(dllimport) BOOL WINAPI QueryFullProcessImageNameW(HANDLE, DWORD, LPWSTR, PDWORD);
+
 static const WCHAR dock_class[] = L"NovaExplorerDock";
+static const WCHAR tray_class[] = L"NovaExplorerTray";
+static const WCHAR tip_class[] = L"NovaExplorerTrayTip";
+static const WCHAR settings_application[] = L"C:\\Windows\\System32\\settings.exe";
+static const WCHAR calendar_application[] = L"C:\\Windows\\System32\\calendar.exe";
 
 typedef struct {
     LPCWSTR icon;
@@ -18,26 +30,231 @@ static const DockProgram programs[] = {
     {ICON_PATH L"terminal.ico", L"C:\\Windows\\System32\\terminal.exe"},
     {ICON_PATH L"file-explorer.ico", L"C:\\Windows\\System32\\fileexplorer.exe"},
     {ICON_PATH L"notepad.ico", L"C:\\Windows\\System32\\notepad.exe"},
-    {ICON_PATH L"settings.ico", L"C:\\Windows\\System32\\settings.exe"},
-    {ICON_PATH L"calendar.ico", L"C:\\Windows\\System32\\calendar.exe"},
+    {ICON_PATH L"settings.ico", settings_application},
+    {ICON_PATH L"calendar.ico", calendar_application},
     {ICON_PATH L"web.ico", L"C:\\Programs\\Mozilla Firefox\\core\\firefox.exe"},
     {ICON_PATH L"app-store.ico", L"C:\\Windows\\System32\\store.exe"},
 };
 
-enum { PROGRAMS = sizeof(programs) / sizeof(programs[0]), ITEMS = PROGRAMS + 2 };
-static HICON icons[PROGRAMS];
-static HWND g_dock, g_desktop;
+enum { PROGRAMS = sizeof(programs) / sizeof(programs[0]), ITEMS = PROGRAMS + 2, MAX_TASKS = 8 };
+
+typedef struct {
+    HWND window;
+    DWORD pid;
+    HICON icon;
+} DockTask;
+
+typedef struct {
+    HWND pinned[PROGRAMS];
+    BOOL retained[MAX_TASKS];
+    DockTask added[MAX_TASKS];
+    unsigned count;
+} DockScan;
+
+static HICON icons[PROGRAMS], generic_icon;
+static HWND g_pinned[PROGRAMS], g_foreground;
+static DockTask g_tasks[MAX_TASKS];
+static unsigned g_task_count, g_shown_tasks;
+static HWND g_dock, g_desktop, g_tray, g_tray_tip;
 static void (*g_toggle_start)(HWND);
 static BOOL g_registered;
 static int g_hover = -1;
 static NovaWmTrayRect g_panel;
 
-static BOOL enabled(void)
+typedef enum { TRAY_NONE, TRAY_NETWORK, TRAY_CLOCK } TrayItem;
+static TrayItem g_tray_hover;
+static WCHAR g_tray_time[16], g_tray_date[16], g_tray_long_date[64], g_tray_network[64];
+static BOOL g_tray_connected;
+static HFONT g_clock_bold;
+
+/* The prefix of the Win32 IP_ADAPTER_ADDRESSES_LH and its unicast entry. */
+typedef struct TrayUnicast {
+    ULONGLONG alignment;
+    struct TrayUnicast *next;
+    struct sockaddr *address;
+    int address_length;
+} TrayUnicast;
+
+typedef struct TrayAdapter {
+    ULONGLONG alignment;
+    struct TrayAdapter *next;
+    char *name;
+    TrayUnicast *unicast;
+    void *anycast, *multicast, *dns;
+    WCHAR *dns_suffix, *description, *friendly_name;
+    BYTE physical_address[8];
+    ULONG physical_address_length, flags, mtu, type;
+    int oper_status;
+} TrayAdapter;
+
+typedef ULONG (WINAPI *GetAdaptersAddressesFn)(ULONG, ULONG, PVOID, PVOID, PULONG);
+static HMODULE g_iphelper;
+static GetAdaptersAddressesFn g_get_adapters;
+
+static BOOL scan_network(WCHAR text[64])
 {
-    DWORD value, bytes = sizeof(value);
-    return RegGetValueW(HKEY_CURRENT_USER, L"Software\\NovaOS\\Personalization",
-                        L"ExplorerDockPreview", RRF_RT_REG_DWORD, NULL, &value, &bytes)
-           == ERROR_SUCCESS && value == 1;
+    lstrcpyW(text, L"No network adapter");
+    if (!g_get_adapters) return FALSE;
+    union { ULONGLONG alignment; BYTE bytes[1024]; } initial;
+    void *buffer = initial.bytes;
+    ULONG size = sizeof(initial);
+    ULONG error = g_get_adapters(AF_INET, 0, NULL, buffer, &size);
+    if (error == ERROR_BUFFER_OVERFLOW) {
+        buffer = HeapAlloc(GetProcessHeap(), 0, size);
+        if (!buffer) return FALSE;
+        error = g_get_adapters(AF_INET, 0, NULL, buffer, &size);
+    }
+
+    BOOL connected = FALSE, link = FALSE;
+    if (error == ERROR_SUCCESS) {
+        lstrcpyW(text, L"Ethernet: cable unplugged");
+        for (const TrayAdapter *adapter = buffer; adapter && !connected; adapter = adapter->next) {
+            if (adapter->type == 24 || adapter->oper_status != 1) continue;  /* skip loopback and link down */
+            link = TRUE;
+            for (const TrayUnicast *ip = adapter->unicast; ip; ip = ip->next) {
+                if (!ip->address || ip->address_length < (int)sizeof(struct sockaddr_in) ||
+                    ip->address->sa_family != AF_INET) continue;
+                const struct sockaddr_in *address = (const struct sockaddr_in *)ip->address;
+                if (!address->sin_addr.s_addr) continue;
+                WCHAR number[16];
+                lstrcpyW(text, L"Ethernet: connected");
+                if (InetNtopW(AF_INET, &address->sin_addr, number, 16)) {
+                    lstrcatW(text, L" (");
+                    lstrcatW(text, number);
+                    lstrcatW(text, L")");
+                }
+                connected = TRUE;
+                break;
+            }
+        }
+        if (!connected && link) lstrcpyW(text, L"Ethernet: getting an address...");
+    }
+    if (buffer != initial.bytes) HeapFree(GetProcessHeap(), 0, buffer);
+    return connected;
+}
+
+static BOOL refresh_tray(void)
+{
+    SYSTEMTIME now;
+    GetLocalTime(&now);
+    WCHAR time[16] = {0}, date[16] = {0}, long_date[64] = {0}, network[64];
+    GetTimeFormatW(0x0409, 0, &now, L"h:mm tt", time, 16);
+    GetDateFormatW(0x0409, 0, &now, L"MM/dd/yyyy", date, 16);
+    GetDateFormatW(0x0409, 0, &now, L"dddd, MMMM d, yyyy", long_date, 64);
+    BOOL connected = scan_network(network);
+    if (connected == g_tray_connected && !lstrcmpW(time, g_tray_time) && !lstrcmpW(date, g_tray_date) &&
+        !lstrcmpW(long_date, g_tray_long_date) && !lstrcmpW(network, g_tray_network)) return FALSE;
+    g_tray_connected = connected;
+    lstrcpyW(g_tray_time, time);
+    lstrcpyW(g_tray_date, date);
+    lstrcpyW(g_tray_long_date, long_date);
+    lstrcpyW(g_tray_network, network);
+    return TRUE;
+}
+
+static RECT tray_item(TrayItem item)
+{
+    if (item == TRAY_NETWORK) return (RECT){6, 8, 46, NOVA_DOCK_HEIGHT - 8};
+    return (RECT){50, 6, NOVA_DOCK_TRAY_WIDTH - 6, NOVA_DOCK_HEIGHT - 6};
+}
+
+static TrayItem tray_item_at(LPARAM lp)
+{
+    POINT cursor = {(short)LOWORD(lp), (short)HIWORD(lp)};
+    RECT network = tray_item(TRAY_NETWORK), clock = tray_item(TRAY_CLOCK);
+    if (PtInRect(&network, cursor)) return TRAY_NETWORK;
+    if (PtInRect(&clock, cursor)) return TRAY_CLOCK;
+    return TRAY_NONE;
+}
+
+static LPCWSTR image_name(LPCWSTR image)
+{
+    LPCWSTR name = image;
+    for (const WCHAR *p = image; *p; ++p)
+        if (*p == L'\\' || *p == L'/') name = p + 1;
+    return name;
+}
+
+static int pinned_program(LPCWSTR image)
+{
+    LPCWSTR name = image_name(image);
+    if (!lstrcmpiW(name, L"netsurf.exe")) name = L"firefox.exe";
+    for (int i = 0; i < PROGRAMS; ++i)
+        if (!lstrcmpiW(name, image_name(programs[i].application))) return i;
+    return -1;
+}
+
+static BOOL CALLBACK discover_window(HWND window, LPARAM data)
+{
+    DockScan *scan = (DockScan *)data;
+    DWORD pid;
+    if (!GetWindowThreadProcessId(window, &pid) || pid == GetCurrentProcessId() ||
+        (!IsWindowVisible(window) && !IsIconic(window))) return TRUE;
+
+    for (unsigned i = 0; i < g_task_count; ++i) {
+        if (g_tasks[i].window == window && g_tasks[i].pid == pid) {
+            scan->retained[i] = TRUE;
+            return TRUE;
+        }
+    }
+
+    WCHAR image[MAX_PATH];
+    DWORD chars = MAX_PATH;
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    BOOL known = process && QueryFullProcessImageNameW(process, 0, image, &chars);
+    if (process) CloseHandle(process);
+
+    int pinned = known ? pinned_program(image) : -1;
+    if (pinned >= 0) {
+        if (!scan->pinned[pinned]) scan->pinned[pinned] = window;
+    } else if (scan->count < MAX_TASKS) {
+        SHFILEINFOW info;
+        HICON icon = known && SHGetFileInfoW(image, 0, &info, sizeof(info), SHGFI_ICON) ? info.hIcon : NULL;
+        scan->added[scan->count++] = (DockTask){window, pid, icon};
+    }
+    return TRUE;
+}
+
+static BOOL refresh_tasks(void)
+{
+    DockScan scan = {0};
+    if (!EnumWindows(discover_window, (LPARAM)&scan)) {
+        for (unsigned i = 0; i < scan.count; ++i)
+            if (scan.added[i].icon) DestroyIcon(scan.added[i].icon);
+        return FALSE;
+    }
+
+    /* Keep windows in discovery order even when the foreground changes. */
+    BOOL changed = memcmp(g_pinned, scan.pinned, sizeof(g_pinned)) != 0;
+    memcpy(g_pinned, scan.pinned, sizeof(g_pinned));
+    unsigned count = 0;
+    for (unsigned i = 0; i < g_task_count; ++i) {
+        if (scan.retained[i]) g_tasks[count++] = g_tasks[i];
+        else {
+            if (g_tasks[i].icon) DestroyIcon(g_tasks[i].icon);
+            changed = TRUE;
+        }
+    }
+    for (unsigned i = 0; i < scan.count; ++i) {
+        if (count < MAX_TASKS) {
+            g_tasks[count++] = scan.added[i];
+            changed = TRUE;
+        } else if (scan.added[i].icon) DestroyIcon(scan.added[i].icon);
+    }
+    g_task_count = count;
+    HWND foreground = GetForegroundWindow();
+    if (foreground != g_foreground) {
+        g_foreground = foreground;
+        changed = TRUE;
+    }
+    return changed;
+}
+
+static HWND item_window(int index)
+{
+    if (index < 2) return NULL;
+    if (index < ITEMS) return g_pinned[index - 2];
+    return g_tasks[index - ITEMS].window;
 }
 
 static RECT item_rect(int index)
@@ -50,7 +267,7 @@ static RECT item_rect(int index)
 static int item_at(LPARAM lp)
 {
     POINT cursor = {(short)LOWORD(lp), (short)HIWORD(lp)};
-    for (int i = 0; i < ITEMS; ++i) {
+    for (int i = 0; i < ITEMS + (int)g_shown_tasks; ++i) {
         RECT item = item_rect(i);
         if (PtInRect(&item, cursor)) return i;
     }
@@ -95,30 +312,50 @@ static void paint(HWND window)
     GetClientRect(window, &client);
     HBRUSH background = CreateSolidBrush(RGB(19, 25, 42));
     HBRUSH hover = CreateSolidBrush(RGB(55, 60, 74));
+    HBRUSH running = CreateSolidBrush(RGB(0xB0, 0xB0, 0xB8));
+    HBRUSH focused = CreateSolidBrush(RGB(0x4C, 0xC2, 0xFF));
     if (background) {
         FillRect(dc, &client, background);
         DeleteObject(background);
     }
-    for (int i = 0; i < ITEMS; ++i) {
+    for (int i = 0; i < ITEMS + (int)g_shown_tasks; ++i) {
         RECT item = item_rect(i);
         if (i == g_hover && hover) FillRect(dc, &item, hover);
         if (i < 2) glyph(dc, item, i == 0);
-        else if (icons[i - 2])
-            DrawIconEx(dc, (item.left + item.right - DOCK_ICON) / 2,
-                       (item.top + item.bottom - DOCK_ICON) / 2, icons[i - 2],
-                       DOCK_ICON, DOCK_ICON, 0, NULL, DI_NORMAL);
+        else {
+            HICON icon = i < ITEMS ? icons[i - 2] : g_tasks[i - ITEMS].icon;
+            if (!icon) icon = generic_icon;
+            if (icon)
+                DrawIconEx(dc, (item.left + item.right - DOCK_ICON) / 2,
+                           (item.top + item.bottom - DOCK_ICON) / 2, icon,
+                           DOCK_ICON, DOCK_ICON, 0, NULL, DI_NORMAL);
+            HWND window = item_window(i);
+            if (window) {
+                BOOL active = window == g_foreground;
+                int width = active ? 14 : 5, x = (item.left + item.right - width) / 2;
+                RECT dot = {x, item.bottom + 1, x + width, item.bottom + 4};
+                HBRUSH brush = active ? focused : running;
+                if (brush) FillRect(dc, &dot, brush);
+            }
+        }
+        if (i == ITEMS - 1 && g_shown_tasks) {
+            int x = item.right + NOVA_DOCK_GAP / 2 + 6;
+            RECT separator = {x, 14, x + 1, NOVA_DOCK_HEIGHT - 14};
+            HBRUSH line = CreateSolidBrush(RGB(0x4E, 0x4E, 0x56));
+            if (line) {
+                FillRect(dc, &separator, line);
+                DeleteObject(line);
+            }
+        }
     }
+    if (focused) DeleteObject(focused);
+    if (running) DeleteObject(running);
     if (hover) DeleteObject(hover);
     EndPaint(window, &ps);
 }
 
-static void launch(int index)
+static void launch_program(LPCWSTR application)
 {
-    if (index < 2) {
-        if (index >= 0 && g_toggle_start) g_toggle_start(g_desktop);
-        return;
-    }
-    LPCWSTR application = programs[index - 2].application;
     if (GetFileAttributesW(application) == INVALID_FILE_ATTRIBUTES) return;
     STARTUPINFOW startup = {.cb = sizeof(startup)};
     PROCESS_INFORMATION process;
@@ -128,6 +365,198 @@ static void launch(int index)
     }
 }
 
+static void launch(int index)
+{
+    if (index < 2) {
+        if (index >= 0 && g_toggle_start) g_toggle_start(g_desktop);
+        return;
+    }
+    HWND window = item_window(index);
+    if (window && (IsWindowVisible(window) || IsIconic(window))) {
+        if (window == GetForegroundWindow() && !IsIconic(window))
+            ShowWindowAsync(window, SW_MINIMIZE);
+        else
+            SetForegroundWindow(window);
+        return;
+    }
+    if (index >= ITEMS) return;
+
+    launch_program(programs[index - 2].application);
+}
+
+static void solid_fill(HDC dc, const RECT *rect, COLORREF color)
+{
+    HBRUSH brush = CreateSolidBrush(color);
+    if (brush) {
+        FillRect(dc, rect, brush);
+        DeleteObject(brush);
+    }
+}
+
+static void draw_network(HDC dc, RECT item)
+{
+    int x = (item.left + item.right - 20) / 2, y = (item.top + item.bottom - 20) / 2;
+    COLORREF color = g_tray_connected ? RGB(243, 243, 245) : RGB(176, 176, 184);
+    HPEN pen = CreatePen(PS_SOLID, 1, color);
+    if (!pen) return;
+    HGDIOBJ old_pen = SelectObject(dc, pen), old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    Ellipse(dc, x + 3, y + 3, x + 17, y + 17);
+    Ellipse(dc, x + 7, y + 3, x + 13, y + 17);
+    MoveToEx(dc, x + 3, y + 10, NULL);
+    LineTo(dc, x + 17, y + 10);
+    if (!g_tray_connected) {
+        MoveToEx(dc, x + 3, y + 17, NULL);
+        LineTo(dc, x + 17, y + 3);
+    }
+    SelectObject(dc, old_brush);
+    SelectObject(dc, old_pen);
+    DeleteObject(pen);
+}
+
+static void paint_tray(HWND window)
+{
+    PAINTSTRUCT paint;
+    HDC dc = BeginPaint(window, &paint);
+    if (!dc) return;
+    RECT client;
+    GetClientRect(window, &client);
+    solid_fill(dc, &client, ExplorerWallpaperIsAurora() ? RGB(19, 25, 42) : RGB(28, 28, 32));
+    if (g_tray_hover != TRAY_NONE) {
+        RECT hover = tray_item(g_tray_hover);
+        solid_fill(dc, &hover, RGB(55, 60, 74));
+    }
+    draw_network(dc, tray_item(TRAY_NETWORK));
+    RECT clock = tray_item(TRAY_CLOCK);
+    RECT time = {clock.left, clock.top + 5, clock.right - 10, clock.top + 24};
+    RECT date = {clock.left, clock.top + 23, clock.right - 10, clock.bottom};
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB(243, 243, 245));
+    HGDIOBJ old = g_clock_bold ? SelectObject(dc, g_clock_bold) : NULL;
+    DrawTextW(dc, g_tray_time, -1, &time, DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX);
+    if (old) SelectObject(dc, old);
+    SetTextColor(dc, RGB(176, 176, 184));
+    DrawTextW(dc, g_tray_date, -1, &date, DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX);
+    EndPaint(window, &paint);
+}
+
+static LPCWSTR tray_tip_text(void)
+{
+    return g_tray_hover == TRAY_CLOCK ? g_tray_long_date : g_tray_network;
+}
+
+static void update_tray_tip(void)
+{
+    if (!g_tray_tip) return;
+    if (g_tray_hover == TRAY_NONE || !IsWindowVisible(g_tray)) {
+        ShowWindow(g_tray_tip, SW_HIDE);
+        return;
+    }
+    LPCWSTR text = tray_tip_text();
+    SIZE measured = {0};
+    HDC dc = GetDC(g_tray);
+    if (dc) {
+        GetTextExtentPoint32W(dc, text, lstrlenW(text), &measured);
+        ReleaseDC(g_tray, dc);
+    }
+    MONITORINFO primary = {.cbSize = sizeof(primary)};
+    if (!GetMonitorInfoW(MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY), &primary)) return;
+    RECT tray, item = tray_item(g_tray_hover);
+    if (!GetWindowRect(g_tray, &tray)) return;
+    int width = measured.cx + 20, height = 28;
+    int x = tray.left + (item.left + item.right - width) / 2;
+    if (x < primary.rcMonitor.left + 4) x = primary.rcMonitor.left + 4;
+    if (x + width > primary.rcMonitor.right - 4) x = primary.rcMonitor.right - width - 4;
+    SetWindowPos(g_tray_tip, HWND_TOPMOST, x, tray.top - 8 - height, width, height,
+                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    InvalidateRect(g_tray_tip, NULL, FALSE);
+}
+
+static LRESULT CALLBACK TrayTipProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (msg == WM_NCHITTEST) return HTTRANSPARENT;
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT paint;
+        HDC dc = BeginPaint(window, &paint);
+        if (dc) {
+            RECT client;
+            GetClientRect(window, &client);
+            solid_fill(dc, &client, RGB(43, 43, 43));
+            InflateRect(&client, -10, 0);
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, RGB(242, 242, 242));
+            DrawTextW(dc, tray_tip_text(), -1, &client,
+                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+            EndPaint(window, &paint);
+        }
+        return 0;
+    }
+    return DefWindowProcW(window, msg, wp, lp);
+}
+
+static LRESULT CALLBACK TrayProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_PAINT:
+        paint_tray(window);
+        return 0;
+    case WM_MOUSEMOVE: {
+        TRACKMOUSEEVENT tracking = {sizeof(tracking), TME_LEAVE, window, 0};
+        TrackMouseEvent(&tracking);
+        TrayItem item = tray_item_at(lp);
+        if (g_tray_hover == item) return 0;
+        g_tray_hover = item;
+        break;
+    }
+    case WM_MOUSELEAVE:
+        g_tray_hover = TRAY_NONE;
+        break;
+    case WM_LBUTTONUP: {
+        TrayItem item = tray_item_at(lp);
+        g_tray_hover = TRAY_NONE;
+        /* Settings currently opens its default page; the native network page follows separately. */
+        if (item != TRAY_NONE) launch_program(item == TRAY_CLOCK ? calendar_application : settings_application);
+        break;
+    }
+    default:
+        return DefWindowProcW(window, msg, wp, lp);
+    }
+    InvalidateRect(window, NULL, FALSE);
+    update_tray_tip();
+    return 0;
+}
+
+static void create_tray(HINSTANCE instance)
+{
+    if (g_tray) return;
+    static ATOM tray_atom, tip_atom;
+    WNDCLASSW cls = {.hInstance = instance, .hCursor = LoadCursorA(NULL, IDC_ARROW)};
+    if (!tray_atom) {
+        cls.lpfnWndProc = TrayProc;
+        cls.lpszClassName = tray_class;
+        tray_atom = RegisterClassW(&cls);
+    }
+    if (!tray_atom) return;
+    DWORD style = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
+    g_tray = CreateWindowExW(style, tray_class, L"System Tray", WS_POPUP, 0, 0, 1, 1,
+                             g_dock, NULL, instance, NULL);
+    if (!g_tray) return;
+
+    if (!tip_atom) {
+        cls.lpfnWndProc = TrayTipProc;
+        cls.lpszClassName = tip_class;
+        tip_atom = RegisterClassW(&cls);
+    }
+    if (tip_atom)
+        g_tray_tip = CreateWindowExW(style, tip_class, L"", WS_POPUP, 0, 0, 1, 1,
+                                     g_tray, NULL, instance, NULL);
+    g_clock_bold = CreateFontW(-13, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+                              DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Inter");
+    g_iphelper = LoadLibraryW(L"C:\\Windows\\System32\\iphlpapi.dll");
+    if (g_iphelper)
+        g_get_adapters = (GetAdaptersAddressesFn)GetProcAddress(g_iphelper, "GetAdaptersAddresses");
+    refresh_tray();
+}
+
 static BOOL place(HWND window)
 {
     HMONITOR monitor = MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY);
@@ -135,8 +564,17 @@ static BOOL place(HWND window)
     if (!GetMonitorInfoW(monitor, &info)) return FALSE;
     RECT area = info.rcMonitor;
     int width = area.right - area.left, height = area.bottom - area.top;
-    NovaWmTrayRect panel = NovaDockPanel(width, height, ITEMS, FALSE);
+    int tray_x = width - NOVA_DOCK_TRAY_WIDTH - NOVA_DOCK_SCREEN_MARGIN;
+    unsigned tasks = g_task_count;
+    NovaWmTrayRect panel = NovaDockPanel(width, height, ITEMS + (int)tasks, tasks != 0);
+    int panel_limit = g_tray ? tray_x - NOVA_DOCK_SCREEN_MARGIN : width;
+    while (tasks && panel.x + panel.w > panel_limit) {
+        --tasks;
+        panel = NovaDockPanel(width, height, ITEMS + (int)tasks, tasks != 0);
+    }
     if (panel.x + panel.w > width || panel.y < NOVA_DOCK_WORK_GAP) return FALSE;
+    g_shown_tasks = tasks;
+    if (g_hover >= ITEMS + (int)tasks) g_hover = -1;
 
     APPBARDATA bar = {sizeof(bar), window, DOCK_APPBAR, ABE_BOTTOM, area, 0};
     bar.rc.top = bar.rc.bottom - (NOVA_DOCK_HEIGHT + NOVA_DOCK_SCREEN_MARGIN + NOVA_DOCK_WORK_GAP);
@@ -144,8 +582,20 @@ static BOOL place(HWND window)
     panel.x += area.left;
     panel.y = bar.rc.top + NOVA_DOCK_WORK_GAP;
     g_panel = panel;
-    return SetWindowPos(window, HWND_TOPMOST, panel.x, panel.y, panel.w, panel.h,
-                        SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    if (!SetWindowPos(window, HWND_TOPMOST, panel.x, panel.y, panel.w, panel.h,
+                      SWP_NOACTIVATE | SWP_SHOWWINDOW)) return FALSE;
+    if (g_tray) {
+        g_tray_hover = TRAY_NONE;
+        update_tray_tip();
+        if (panel.x + panel.w > area.left + panel_limit)
+            ShowWindow(g_tray, SW_HIDE);
+        else {
+            SetWindowPos(g_tray, HWND_TOPMOST, area.left + tray_x, panel.y, NOVA_DOCK_TRAY_WIDTH, NOVA_DOCK_HEIGHT,
+                         SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            InvalidateRect(g_tray, NULL, FALSE);
+        }
+    }
+    return TRUE;
 }
 
 static LRESULT CALLBACK DockProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
@@ -154,6 +604,20 @@ static LRESULT CALLBACK DockProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
     case WM_PAINT:
         paint(window);
         return 0;
+    case WM_TIMER:
+        if (wp == DOCK_REFRESH_TIMER) {
+            unsigned previous = g_task_count;
+            if (refresh_tasks()) {
+                if (previous != g_task_count && !place(window)) ExplorerDockRelease();
+                else InvalidateRect(window, NULL, FALSE);
+            }
+            if (g_tray && refresh_tray()) {
+                InvalidateRect(g_tray, NULL, FALSE);
+                update_tray_tip();
+            }
+            return 0;
+        }
+        break;
     case WM_DISPLAYCHANGE:
     case DOCK_APPBAR:
         if (msg == WM_DISPLAYCHANGE || wp == ABN_POSCHANGED)
@@ -177,29 +641,30 @@ static LRESULT CALLBACK DockProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
         launch(item_at(lp));
         return 0;
     case WM_DESTROY: {
+        KillTimer(window, DOCK_REFRESH_TIMER);
         APPBARDATA bar = {sizeof(bar), window, DOCK_APPBAR, ABE_BOTTOM, {0}, 0};
         SHAppBarMessage(ABM_REMOVE, &bar);
         if (g_dock == window) g_dock = NULL;
         return 0;
     }
-    default:
-        return DefWindowProcW(window, msg, wp, lp);
     }
+    return DefWindowProcW(window, msg, wp, lp);
 }
 
 void ExplorerDockRefresh(HWND desktop, void (*toggle_start)(HWND))
 {
     g_desktop = desktop;
     g_toggle_start = toggle_start;
-    if (!IsWindowVisible(desktop) || !enabled()) {
+    if (!IsWindowVisible(desktop) || !ExplorerPreviewEnabled(L"ExplorerDockPreview")) {
         ExplorerDockRelease();
         return;
     }
+    HINSTANCE instance = GetModuleHandleW(NULL);
     if (g_dock) {
+        create_tray(instance);
         if (!place(g_dock)) ExplorerDockRelease();
         return;
     }
-    HINSTANCE instance = GetModuleHandleW(NULL);
     WNDCLASSW cls = {
         .lpfnWndProc = DockProc, .hInstance = instance, .lpszClassName = dock_class,
         .hCursor = LoadCursorA(NULL, IDC_ARROW),
@@ -210,19 +675,43 @@ void ExplorerDockRefresh(HWND desktop, void (*toggle_start)(HWND))
     }
     for (unsigned i = 0; i < PROGRAMS; ++i)
         icons[i] = LoadImageW(NULL, programs[i].icon, IMAGE_ICON, DOCK_ICON, DOCK_ICON, LR_LOADFROMFILE);
+    generic_icon = LoadImageW(NULL, ICON_PATH L"file.ico", IMAGE_ICON, DOCK_ICON, DOCK_ICON, LR_LOADFROMFILE);
+    refresh_tasks();
     g_dock = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
                             dock_class, L"Dock", WS_POPUP, 0, 0, 1, 1, NULL, NULL, instance, NULL);
     if (g_dock) {
         APPBARDATA bar = {sizeof(bar), g_dock, DOCK_APPBAR, ABE_BOTTOM, {0}, 0};
-        if (SHAppBarMessage(ABM_NEW, &bar) && place(g_dock)) return;
+        if (SHAppBarMessage(ABM_NEW, &bar)) {
+            create_tray(instance);
+            if (place(g_dock)) {
+                SetTimer(g_dock, DOCK_REFRESH_TIMER, 500, NULL);
+                return;
+            }
+        }
     }
     ExplorerDockRelease();
 }
 
 void ExplorerDockRelease(void)
 {
+    if (g_tray_tip) DestroyWindow(g_tray_tip);
+    if (g_tray) DestroyWindow(g_tray);
+    g_tray_tip = g_tray = NULL;
+    g_tray_hover = TRAY_NONE;
+    if (g_clock_bold) DeleteObject(g_clock_bold);
+    g_clock_bold = NULL;
+    if (g_iphelper) FreeLibrary(g_iphelper);
+    g_iphelper = NULL;
+    g_get_adapters = NULL;
     if (g_dock) DestroyWindow(g_dock);
     g_hover = -1;
+    for (unsigned i = 0; i < g_task_count; ++i)
+        if (g_tasks[i].icon) DestroyIcon(g_tasks[i].icon);
+    g_task_count = g_shown_tasks = 0;
+    memset(g_pinned, 0, sizeof(g_pinned));
+    g_foreground = NULL;
+    if (generic_icon) DestroyIcon(generic_icon);
+    generic_icon = NULL;
     for (unsigned i = 0; i < PROGRAMS; ++i) {
         if (icons[i]) DestroyIcon(icons[i]);
         icons[i] = NULL;

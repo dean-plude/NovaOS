@@ -122,6 +122,7 @@ def cflags():
 #             and for a C++ program "force_include" (headers each file
 #             starts with, as Visual Studio's /FI), also from the
 #             repository root
+#   headers   additional repository-relative header dependencies for sources
 #   cflags    for a C++ program on the standard library: more compiler
 #             flags for it and its sources (e.g. a -D its tests build with)
 import json
@@ -205,7 +206,8 @@ wm_program = PROGRAMS['nova-wm']
 wm_source_set = 'surface_sources' if '--wm-surfaces-only' in sys.argv[1:] else 'migration_sources'
 wm_program['sources'] += wm_program[wm_source_set]
 if wm_source_set == 'surface_sources':
-    wm_program['profile_cflags'] = ['-DNOVA_WM_SURFACES_ONLY']
+    for program in ('nova-wm', 'explorer'):
+        PROGRAMS[program]['profile_cflags'] = ['-DNOVA_WM_SURFACES_ONLY']
 HOOKS = {n: load_hook(n, m['hook']) for n, m in DLLS.items() if m['hook']}
 XAML = load_hook('windows_ui_xaml', os.path.join(HERE, 'windows_ui_xaml', 'build.py'))
 for _p in PROGRAMS.values():                  # a program on XAML's sources is on the STL
@@ -561,7 +563,9 @@ def build_pass(arch, all_tasks):
             srcs = [f for g in prog.get('sources', []) for f in sorted(glob.glob(os.path.join(top, g), recursive=True))]
             if srcs:
                 headers = [h for d in {os.path.dirname(f) for f in srcs} for h in glob.glob(os.path.join(d, '*.h'))]
-                objs += compile_many(srcs, odir, f'prog_{name}_', cflags() + inc, headers)
+                headers += [os.path.join(top, h) for h in prog.get('headers', [])]
+                prefix = f'prog_{name}_surfaces_' if prog.get('profile_cflags') else f'prog_{name}_'
+                objs += compile_many(srcs, odir, prefix, cflags() + inc, headers)
         res = []                                  # NAME.rc: resources (e.g. the icon)
         rc = os.path.join(progdir, name + '.rc')
         if os.path.exists(rc):

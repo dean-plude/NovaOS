@@ -463,6 +463,7 @@ void WmToggleMaximize(WND *w)
 
 #ifdef NOVA_WM_SCENE_TEST
 static WmGeometryTxn g_geometry;
+static bool g_motion_peer_logged, g_motion_fallback_logged;
 
 static bool ordinary_geometry(void)
 {
@@ -474,20 +475,35 @@ static NovaWmGeometryRect geometry_rect(GdiRect r)
     return (NovaWmGeometryRect){ r.x, r.y, r.w, r.h };
 }
 
-static bool geometry_state(const WND *w, NovaWmGeometryState *s)
+static bool geometry_state(const WND *w, UINT32 kind, int x, int y, NovaWmGeometryState *s)
 {
     if (!w || w->away || w->popup || w->disabled || w->no_activate || !w->active ||
         !tileable(w) || !(w->style & WS_TITLEBAR) || !UmGuiWmSurfaceEligible(w, g_session))
         return false;
-    GdiRect basis = w->maximized ?
-        RECT(w->restore.x, w->restore.y, w->restore.w, WM_TITLEBAR_H) : w->frame;
     *s = (NovaWmGeometryState){
-        .window = (UINT32)w->id,
+        .window = (UINT32)w->id, .kind = kind,
         .flags = (w->maximized ? NOVA_WM_GEOMETRY_MAXIMIZED : 0) |
                  (w->snapped ? NOVA_WM_GEOMETRY_SNAPPED : 0),
         .frame = geometry_rect(w->frame), .restore = geometry_rect(w->restore),
-        .work = geometry_rect(WmWorkAreaFor(basis)),
+        .x = x, .y = y,
     };
+    GdiRect basis = w->frame;
+    if (kind == NOVA_WM_GEOMETRY_DRAG_SAMPLE) {
+        if (g_drag != w) return false;
+        basis = RECT(x, y, 1, 1);
+        s->anchor_x = g_drag_dx;
+        s->anchor_y = g_drag_dy;
+    } else if (kind == NOVA_WM_GEOMETRY_RESIZE_SAMPLE) {
+        if (g_resize != w) return false;
+        basis = g_resize_start;
+        s->start = geometry_rect(basis);
+        s->edges = g_resize_edges;
+        s->anchor_x = g_resize_x;
+        s->anchor_y = g_resize_y;
+    } else if (w->maximized) {
+        basis = RECT(w->restore.x, w->restore.y, w->restore.w, WM_TITLEBAR_H);
+    }
+    s->work = geometry_rect(WmWorkAreaFor(basis));
     return true;
 }
 
@@ -495,8 +511,24 @@ static WND *geometry_current(void)
 {
     if (!g_geometry.token || !ordinary_geometry() || g_session != g_geometry.session) return NULL;
     WND *w = by_id((int)g_geometry.state.window);
+    const NovaWmGeometryState *old = &g_geometry.state;
     NovaWmGeometryState state;
-    return geometry_state(w, &state) && WmGeometryTxnSameState(&g_geometry, g_session, &state) ? w : NULL;
+    return geometry_state(w, old->kind, old->x, old->y, &state) &&
+           WmGeometryTxnSameState(&g_geometry, g_session, &state) ? w : NULL;
+}
+
+static void commit_geometry(WND *w, const NovaWmGeometryDecision *d, NovaWmGeometryRect work)
+{
+    if (d->action == NOVA_WM_GEOMETRY_MOVE) {
+        g_snap_work = RECT(work.x, work.y, work.w, work.h);
+        g_snap_zone = d->snap;
+    } else if (d->action != NOVA_WM_GEOMETRY_RESIZE) {
+        if (!w->maximized && !w->snapped) w->restore = w->frame;
+        w->maximized = d->action == NOVA_WM_GEOMETRY_MAXIMIZE;
+        w->snapped = false;
+    }
+    w->frame = RECT(d->frame.x, d->frame.y, d->frame.w, d->frame.h);
+    mark_dirty();
 }
 
 void WmGeometryFence(const WND *only)
@@ -504,11 +536,23 @@ void WmGeometryFence(const WND *only)
     if (!g_geometry.token || (only && (UINT32)only->id != g_geometry.state.window)) return;
     WND *w = geometry_current();
     UINT64 token = g_geometry.token;
+    NovaWmGeometryState state = g_geometry.state;
     WmGeometryTxnClear(&g_geometry);
-    if (w) {
+    if (!w) return;
+    if (state.kind == NOVA_WM_GEOMETRY_CAPTION) {
         WmToggleMaximize(w);
         kprintf("[WM GEOMETRY] native fallback transaction %llu window %u\n",
                 (unsigned long long)token, (UINT32)w->id);
+        return;
+    }
+    NovaWmGeometryDecision d;
+    if (WmGeometryDecide(&state, &d)) {
+        commit_geometry(w, &d, state.work);
+        if (!g_motion_fallback_logged) {
+            g_motion_fallback_logged = true;
+            kprintf("[WM GEOMETRY] native motion fallback transaction %llu window %u action %u\n",
+                    (unsigned long long)token, d.window, d.action);
+        }
     }
 }
 
@@ -524,13 +568,13 @@ void WmGeometryMaintain(void)
         WmGeometryFence(NULL);
 }
 
-static bool offer_geometry(WND *w)
+static bool offer_geometry(WND *w, UINT32 kind, int x, int y)
 {
     if (!ordinary_geometry()) return false;
     UINT64 epoch = UmWmGeometryRoleEpoch(g_session);
     if (!epoch) return false;
     NovaWmGeometryState state;
-    if (!geometry_state(w, &state) ||
+    if (!geometry_state(w, kind, x, y, &state) ||
         !WmGeometryTxnOffer(&g_geometry, &state, g_session, epoch, WmAnimationTicks()))
         return false;
     UmWmGeometrySignal();
@@ -566,14 +610,14 @@ bool WmGeometryApplyDecision(UINT32 session, UINT64 epoch, UINT64 token,
     WND *w = geometry_current();
     if (!w || !WmGeometryVerifyDecision(&g_geometry.state, d)) return false;
 
+    NovaWmGeometryState state = g_geometry.state;
     WmGeometryTxnClear(&g_geometry);
-    if (!w->maximized && !w->snapped) w->restore = w->frame;
-    w->frame = RECT(d->frame.x, d->frame.y, d->frame.w, d->frame.h);
-    w->maximized = d->action == NOVA_WM_GEOMETRY_MAXIMIZE;
-    w->snapped = false;
-    mark_dirty();
-    kprintf("[WM GEOMETRY] peer applied transaction %llu window %u action %u\n",
-            (unsigned long long)token, d->window, d->action);
+    commit_geometry(w, d, state.work);
+    if (state.kind == NOVA_WM_GEOMETRY_CAPTION || !g_motion_peer_logged) {
+        if (state.kind != NOVA_WM_GEOMETRY_CAPTION) g_motion_peer_logged = true;
+        kprintf("[WM GEOMETRY] peer applied transaction %llu window %u action %u\n",
+                (unsigned long long)token, d->window, d->action);
+    }
     return true;
 }
 #endif
@@ -581,7 +625,7 @@ bool WmGeometryApplyDecision(UINT32 session, UINT64 epoch, UINT64 token,
 static void caption_maximize(WND *w)
 {
 #ifdef NOVA_WM_SCENE_TEST
-    if (offer_geometry(w)) return;
+    if (offer_geometry(w, NOVA_WM_GEOMETRY_CAPTION, 0, 0)) return;
 #endif
     WmToggleMaximize(w);
 }
@@ -887,12 +931,18 @@ bool WmMouseButton(int x, int y, WmMouseMsg msg)
             w->maximized = w->snapped = false;
             w->frame = WmGeometryRestoreDrag(w->frame, w->restore, x);
         }
+#ifdef NOVA_WM_SCENE_TEST
+        g_motion_peer_logged = g_motion_fallback_logged = false;
+#endif
         g_drag    = w;
         g_drag_dx = x - w->frame.x;
         g_drag_dy = y - w->frame.y;
         g_snap_zone = 0;
         break;
     case HT_RESIZE:
+#ifdef NOVA_WM_SCENE_TEST
+        g_motion_peer_logged = g_motion_fallback_logged = false;
+#endif
         g_resize = w;
         g_resize_edges = g_hit_edges;
         g_resize_start = w->frame;
@@ -913,10 +963,16 @@ bool WmMouseButton(int x, int y, WmMouseMsg msg)
     return true;
 }
 
-void WmMouseMove(int x, int y)
+static void mouse_move(int x, int y, bool delegate)
 {
     WmGeometryFence(NULL);
+#ifndef NOVA_WM_SCENE_TEST
+    (void)delegate;
+#endif
     if (g_drag) {
+#ifdef NOVA_WM_SCENE_TEST
+        if (delegate && offer_geometry(g_drag, NOVA_WM_GEOMETRY_DRAG_SAMPLE, x, y)) return;
+#endif
         /* The window goes with the pointer onto whichever monitor it is on */
         GdiRect a = work_at(x, y);
         WmDragGeometry drag = WmGeometryDrag(g_drag->frame, a, x, y,
@@ -928,6 +984,9 @@ void WmMouseMove(int x, int y)
         return;
     }
     if (g_resize) {
+#ifdef NOVA_WM_SCENE_TEST
+        if (delegate && offer_geometry(g_resize, NOVA_WM_GEOMETRY_RESIZE_SAMPLE, x, y)) return;
+#endif
         GdiRect work = WmWorkAreaFor(g_resize_start);
         g_resize->frame = WmGeometryResize(g_resize_start, work, g_resize_edges,
                                            x - g_resize_x, y - g_resize_y);
@@ -954,6 +1013,13 @@ void WmMouseMove(int x, int y)
         g_hover_part = part;
         mark_dirty();
     }
+}
+
+void WmMouseMove(int x, int y) { mouse_move(x, y, false); }
+
+void WmMouseMovePhysical(int x, int y, bool delegate_geometry)
+{
+    mouse_move(x, y, delegate_geometry);
 }
 
 bool WmMouseCaptured(void) { return g_drag || g_resize || g_capture || g_press || g_grab || g_rcapture; }

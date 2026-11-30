@@ -2590,15 +2590,18 @@ void DesktopRun(void *arg)
                 prev_right = (ev.buttons & MOUSE_RIGHT) != 0;
                 prev_mid = (ev.buttons & MOUSE_MIDDLE) != 0;
             } else if (ev.type == INPUT_MOUSE) {
+                bool delegate_motion = !ev.from_pen && ev.buttons == MOUSE_LEFT &&
+                                       prev_left && !prev_right && !prev_mid && !prev_side &&
+                                       !ev.dz && !ev.dw;
                 raw_mouse(&ev);
                 UmSetInputPen(ev.from_pen ? pen_serial : 0);    /* (programs get WM_POINTER* for a pen's) */
                 if (ev.absolute) {
                     WmCursorMoveAbs(ev.dx, ev.dy);
-                    WmMouseMove(WmCursorX(), WmCursorY());
+                    WmMouseMovePhysical(WmCursorX(), WmCursorY(), delegate_motion);
                     desktop_hover(WmCursorX(), WmCursorY());
                 } else if (ev.dx || ev.dy) {
                     WmCursorMoveBy(ev.dx, ev.dy);
-                    WmMouseMove(WmCursorX(), WmCursorY());
+                    WmMouseMovePhysical(WmCursorX(), WmCursorY(), delegate_motion);
                     desktop_hover(WmCursorX(), WmCursorY());
                 }
                 bool left = (ev.buttons & MOUSE_LEFT) != 0;

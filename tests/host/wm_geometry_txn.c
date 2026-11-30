@@ -4,6 +4,7 @@
 #undef __unused
 #undef __used
 #include "../../kernel/wm/geometry_txn.h"
+#include "../../kernel/wm/geometry.h"
 
 static void verify_decisions(NovaWmGeometryState state)
 {
@@ -80,6 +81,105 @@ static void verify_lifecycle(const NovaWmGeometryState *state)
     assert(WmGeometryTxnOffer(&txn, state, 7, epoch + 1, 12) && txn.token == 1);
 }
 
+static GdiRect unpack(NovaWmGeometryRect r)
+{
+    return RECT(r.x, r.y, r.w, r.h);
+}
+
+static NovaWmGeometryRect pack(GdiRect r)
+{
+    return (NovaWmGeometryRect){ r.x, r.y, r.w, r.h };
+}
+
+static void equal(GdiRect a, GdiRect b)
+{
+    assert(a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h);
+}
+
+static void verify_motion_sequence(NovaWmGeometryState state, UINT32 kind, bool peer_first)
+{
+    const UINT32 session = 7;
+    const UINT64 epoch = UINT64_C(0x100001234);
+    GdiRect work = unpack(state.work), base = unpack(state.frame);
+    state.kind = kind;
+    state.x = work.x + 105;
+    state.y = work.y + 170;
+    if (kind == NOVA_WM_GEOMETRY_DRAG_SAMPLE) {
+        state.anchor_x = 45;
+        state.anchor_y = 13;
+    } else {
+        state.start = state.frame;
+        state.edges = WM_EDGE_R | WM_EDGE_B;
+        state.anchor_x = base.x + base.w;
+        state.anchor_y = base.y + base.h;
+    }
+
+    WmGeometryTxn txn = {0};
+    assert(WmGeometryTxnOffer(&txn, &state, session, epoch, 4));
+    UINT64 previous_token = txn.token;
+    assert(!WmGeometryTxnOffer(&txn, &state, session, epoch, 5));
+    assert(WmGeometryTxnSameState(&txn, session, &state));
+    assert(WmGeometryTxnLive(&txn, session, epoch, 5) == true);
+    assert(WmGeometryTxnLive(&txn, session, epoch, 6) == false);
+
+    NovaWmGeometryState changed = state;
+    changed.anchor_x++;
+    assert(!WmGeometryTxnSameState(&txn, session, &changed));
+    changed = state;
+    changed.start.y++;
+    assert(!WmGeometryTxnSameState(&txn, session, &changed));
+    changed = state;
+    changed.edges ^= WM_EDGE_T;
+    assert(!WmGeometryTxnSameState(&txn, session, &changed));
+
+    NovaWmGeometryDecision proposal;
+    assert(WmGeometryDecide(&state, &proposal));
+    assert(WmGeometryVerifyDecision(&state, &proposal));
+    proposal.reserved = 1;
+    assert(!WmGeometryVerifyDecision(&state, &proposal));
+    proposal.reserved = 0;
+    proposal.snap ^= WM_SNAP_RIGHT;
+    assert(!WmGeometryVerifyDecision(&state, &proposal));
+    proposal.snap ^= WM_SNAP_RIGHT;
+
+    /* Either the peer commits sample A before the next record, or its
+     * fence commits A through the same policy before routing the record.
+     * The mixed move/release record B then uses synchronous geometry. */
+    UINT64 resolve = peer_first ? 5 : 6;
+    assert(WmGeometryTxnLive(&txn, session, epoch, resolve) == peer_first);
+    WmGeometryTxnClear(&txn);
+    GdiRect a = unpack(proposal.frame);
+    int release_x = work.x + 1, release_y = work.y + 180;
+    GdiRect final, reference;
+    if (kind == NOVA_WM_GEOMETRY_DRAG_SAMPLE) {
+        assert(proposal.action == NOVA_WM_GEOMETRY_MOVE);
+        WmDragGeometry first = WmGeometryDrag(base, work, state.x, state.y, state.anchor_x, state.anchor_y, true);
+        equal(a, first.frame);
+        assert(proposal.snap == (UINT32)first.snap);
+        WmDragGeometry release = WmGeometryDrag(a, work, release_x, release_y, state.anchor_x, state.anchor_y, true);
+        WmDragGeometry immediate = WmGeometryDrag(first.frame, work, release_x, release_y,
+                                                   state.anchor_x, state.anchor_y, true);
+        equal(release.frame, immediate.frame);
+        assert(release.snap == immediate.snap && release.snap == WM_SNAP_LEFT);
+        final = WmGeometrySnapTarget(work, release.snap);
+        reference = WmGeometrySnapTarget(work, immediate.snap);
+    } else {
+        assert(proposal.action == NOVA_WM_GEOMETRY_RESIZE && proposal.snap == 0);
+        GdiRect first = WmGeometryResize(base, work, state.edges, state.x - state.anchor_x, state.y - state.anchor_y);
+        equal(a, first);
+        final = WmGeometryResize(unpack(state.start), work, state.edges,
+                                   release_x - state.anchor_x, release_y - state.anchor_y);
+        reference = WmGeometryResize(base, work, state.edges, release_x - state.anchor_x, release_y - state.anchor_y);
+    }
+    equal(final, reference);
+    assert(!WmGeometryTxnLive(&txn, session, epoch, 7));
+    assert(!WmGeometryTxnSameState(&txn, session, &state));
+
+    state.frame = pack(final);
+    assert(WmGeometryTxnOffer(&txn, &state, session, epoch, 8));
+    assert(txn.token != previous_token);   /* a late A cannot be the new gesture */
+}
+
 int main(void)
 {
     NovaWmGeometryState state = {
@@ -88,5 +188,9 @@ int main(void)
     };
     verify_decisions(state);
     verify_lifecycle(&state);
+    for (int peer = 0; peer <= 1; peer++) {
+        verify_motion_sequence(state, NOVA_WM_GEOMETRY_DRAG_SAMPLE, peer);
+        verify_motion_sequence(state, NOVA_WM_GEOMETRY_RESIZE_SAMPLE, peer);
+    }
     return 0;
 }

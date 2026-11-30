@@ -162,7 +162,7 @@ void WmMinimize(WND *w);
 void WmRequestClose(WND *w);
 void WmToggleMaximize(WND *w);
 
-/* Resolve pending caption geometry before an ordered ordinary operation.
+/* Resolve pending geometry before an ordered ordinary operation.
  * A NULL window fences any pending operation. Desktop lock held. */
 #ifdef NOVA_WM_SCENE_TEST
 void WmGeometryFence(const WND *window);
@@ -251,6 +251,9 @@ GdiRect WmWorkAreaFor(GdiRect r);
 bool WmMouseButton(int x, int y, WmMouseMsg msg);
 /* Mouse moved to (x, y): drags, hover highlights, captured client moves. */
 void WmMouseMove(int x, int y);
+/* Ordinary hardware movement. Only a pure left-button motion record can
+ * opt into asynchronous drag or resize geometry. */
+void WmMouseMovePhysical(int x, int y, bool delegate_geometry);
 /* Right/middle/side button or wheel (@msg: WM_MOUSE_R*, M*, X* with @dz
  * the side button, WHEEL or HWHEEL with @dz notches) for a window that
  * takes them; false if none did (the desktop's own menus then). */

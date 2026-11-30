@@ -1,10 +1,11 @@
-/* One outstanding caption-button decision, owned by the desktop lock. */
+/* One outstanding ordinary geometry decision, owned by the desktop lock. */
 #pragma once
 
 #include <stdbool.h>
 #include "../../include/nova_wm_geometry.h"
 
 #define WM_GEOMETRY_TIMEOUT_TICKS 10
+#define WM_GEOMETRY_MOTION_TICKS 2
 
 typedef struct {
     uint64_t serial, token, epoch, deadline;

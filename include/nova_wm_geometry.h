@@ -1,4 +1,4 @@
-/* Private caption-button geometry transaction. */
+/* Private ordinary window geometry transaction. */
 #pragma once
 
 #include "nova_wm.h"
@@ -12,8 +12,16 @@ enum {
 };
 
 enum {
+    NOVA_WM_GEOMETRY_CAPTION,
+    NOVA_WM_GEOMETRY_DRAG_SAMPLE,
+    NOVA_WM_GEOMETRY_RESIZE_SAMPLE,
+};
+
+enum {
     NOVA_WM_GEOMETRY_MAXIMIZE = 1,
     NOVA_WM_GEOMETRY_RESTORE = 2,
+    NOVA_WM_GEOMETRY_MOVE = 3,
+    NOVA_WM_GEOMETRY_RESIZE = 4,
 };
 
 typedef struct {
@@ -23,11 +31,15 @@ typedef struct {
 typedef struct {
     uint32_t window, flags;
     NovaWmGeometryRect frame, restore, work;
+    uint32_t kind, edges;
+    NovaWmGeometryRect start;          /* resize's original frame */
+    int32_t x, y, anchor_x, anchor_y;   /* input coordinate and drag offset / resize origin */
 } NovaWmGeometryState;
 
 typedef struct {
     uint32_t window, action;
     NovaWmGeometryRect frame;
+    uint32_t snap, reserved;           /* WM_SNAP_* preview for MOVE */
 } NovaWmGeometryDecision;
 
 typedef struct {
@@ -40,6 +52,6 @@ typedef struct {
     NovaWmGeometryDecision decision;
 } NovaWmGeometryApplyRequest;
 
-_Static_assert(sizeof(NovaWmGeometryState) == 56, "WM geometry state ABI");
-_Static_assert(sizeof(NovaWmGeometryIntent) == 88, "WM geometry intent ABI");
-_Static_assert(sizeof(NovaWmGeometryApplyRequest) == 56, "WM geometry decision ABI");
+_Static_assert(sizeof(NovaWmGeometryState) == 96, "WM geometry state ABI");
+_Static_assert(sizeof(NovaWmGeometryIntent) == 128, "WM geometry intent ABI");
+_Static_assert(sizeof(NovaWmGeometryApplyRequest) == 64, "WM geometry decision ABI");

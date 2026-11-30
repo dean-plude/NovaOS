@@ -5,7 +5,7 @@
 #include <string.h>
 
 #ifdef NOVA_NATIVE_SHELL_REPLAY
-#define TEST_EXECUTABLE "C:\\Programs\\wmmulti.exe"
+#define TEST_EXECUTABLE "C:\\Desktop\\wmmulti.exe"
 static void trace(const char *format, ...)
 {
     char text[256];

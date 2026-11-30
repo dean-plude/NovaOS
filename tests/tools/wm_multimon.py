@@ -47,18 +47,22 @@ def capture(args):
     flags = [f'-DNOVA_NATIVE_SHELL_REPLAY="{layout}"', '-mwindows'] if native else []
     subprocess.run(['x86_64-w64-mingw32-gcc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
                     *flags, str(source), '-o', str(binary), '-luser32', '-lgdi32'], check=True)
-    destination = r'C:\Programs\wmmulti.exe' if native else r'C:\Tests\wmmulti.exe'
+    destination = r'C:\Desktop\wmmulti.exe' if native else r'C:\Tests\wmmulti.exe'
     nova = Nova(str(args.image.resolve()), work=str(out), vga=VGA, extra_args=SECONDARY + RTC,
                 puts=[(str(binary), destination)], boot_timeout=360, open_terminal=not native)
     try:
         if native:
-            wait_serial(out, 0, 'Explorer did not start', lambda text: 'Started explorer.exe' in text, 90)
+            ready = re.compile(r'nova-wm: composed (?:[2-9]|[1-9]\d+) USER surfaces in Ring 3')
+            wait_serial(out, 0, 'Explorer desktop surfaces were not presented', ready.search, 90)
         start = len(serial_text(out))
         if native:
-            time.sleep(2)
-            nova.qmp.key('meta_l')
-            time.sleep(1)
-            nova.qmp.type('wmmulti\n')
+            # First compact-layout desktop file, published through Explorer.
+            nova.move_to(228, 199)
+            for _ in range(2):
+                nova.hmp('mouse_button 1')
+                time.sleep(.05)
+                nova.hmp('mouse_button 0')
+                time.sleep(.1)
         else:
             log, ok = nova.run(fr'start C:\Tests\wmmulti.exe {layout}', 25)
             if not ok:

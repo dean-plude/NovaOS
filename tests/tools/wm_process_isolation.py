@@ -62,6 +62,8 @@ def replay_switch_shell(guest, output, native_shell):
     )
     if native_shell:
         wait_serial(output, 0, 'native compositor did not present the session', CLAIM.search, 90)
+        ready = re.compile(r'nova-wm: composed (?:[3-9]|[1-9]\d+) USER surfaces in Ring 3')
+        wait_serial(output, 0, 'Explorer desktop and bars were not presented', ready.search, 90)
         guest.qmp.key('meta_l')
         time.sleep(1)
         guest.qmp.type('wmisolate\n')
@@ -143,6 +145,9 @@ def main():
             replay_switch_shell(guest, output, args.native_shell)
         else:
             replay_process_lifetime(guest, output)
+    except (RuntimeError, AssertionError):
+        guest.shot(str(output / 'failure.png'))
+        raise
     finally:
         guest.close()
 

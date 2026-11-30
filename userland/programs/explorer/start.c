@@ -499,7 +499,7 @@ void ExplorerStartOpen(HWND desktop)
         };
         if (!window_class_atom) window_class_atom = RegisterClassW(&window_class);
         if (!window_class_atom) return;
-        popup = CreateWindowExW(WS_EX_TOOLWINDOW, start_class, L"Start", WS_POPUP,
+        popup = CreateWindowExW(0, start_class, L"Start", WS_POPUP,
                                x, y, width, height, desktop, NULL, instance, NULL);
         if (!popup) return;
     }

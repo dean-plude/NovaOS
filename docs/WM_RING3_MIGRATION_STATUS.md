@@ -14,6 +14,28 @@ diversi. Sul volume APFS locale insensibile al case, anche un worktree nuovo
 mostra questa modifica. Per la build di M0 si usa l'archivio Git estratto su
 un volume case-sensitive.
 
+## Definition of Done aggiornata di M7
+
+1. `nova-wm.exe` è un processo PE Ring 3 dedicato alla composizione. La sua build esclude la logica e i painter di Start, Explorer, Settings, Photos, Notepad, Terminal e App Store. Un solo compositor attivo per sessione gestisce composizione, clipping, decorazioni di sistema, dirty regions e presentazione.
+2. Un vero `explorer.exe` PE nativo Ring 3 possiede shell, desktop, wallpaper, icone, menu Start, dock e relative interazioni. Il suo lifecycle è indipendente dal compositor e dalle applicazioni.
+3. Le applicazioni native ordinarie sono eseguibili PE Ring 3 indipendenti, con PID, address space, finestre, message loop e lifecycle propri. La shell e le app usano USER32, GDI32, COMCTL32, GDI+ e Direct2D dove appropriato. Le funzionalità mancanti si aggiungono alle API esistenti. I produttori pubblicano le superfici attraverso il contratto di composizione condiviso. Il compositor consuma superfici, danno e metadati validati senza invocare callback di painting delle app.
+4. Il sottosistema USER e il broker GUI del kernel conservano l'autorità canonica sugli HWND, i controlli di sicurezza, le code dei messaggi, l'ownership delle superfici e l'isolamento. Le decisioni del compositor riguardano la composizione. Le responsabilità proprie di Win32k restano nel sottosistema USER.
+5. UI, temi, geometrie, interazioni e funzionalità mantengono la parità visiva e funzionale. Restano operativi DirectComposition, DXGI, presentazione GPU diretta, WoW64, multi-monitor, DPI e secure desktop.
+6. Il compositor ordinario Ring 0 e i bridge temporanei vengono ritirati progressivamente. Il kernel conserva i meccanismi privilegiati e i percorsi delimitati di bootstrap, sicurezza e recupero. L'attuale PE monolitico è una fase intermedia. I 14 commit già realizzati e il codice funzionante restano in cronologia e vengono riutilizzati nei rispettivi processi.
+7. Estrazione delle app, shell e contratti di composizione procedono in parallelo con interfacce condivise coordinate e commit funzionali verificati. L'integrazione avviene su macOS e il gate M7 precede l'avvio di M8.
+
+| Test obbligatorio | Esito richiesto |
+| --- | --- |
+| Terminare Explorer e riavviarlo | Il compositor e le app conservano i rispettivi PID e rimangono operativi. Start, dock e desktop tornano utilizzabili nella stessa sessione senza riavviare il sistema. |
+| Terminare Photos, Settings e Notepad, uno per volta | Il desktop e le altre app rimangono utilizzabili. Si revocano solo le risorse del processo terminato. |
+| Terminare e riavviare il compositor | Le app mantengono i PID e le finestre. Le superfici vengono preservate o ristabilite correttamente e riprendono a essere presentate. |
+| Aprire due applicazioni native | Due PID e address space distinti, con HWND associati ai rispettivi processi e message loop indipendenti. |
+| Ispezionare la build del compositor | Il grafo di compilazione e di link esclude i painter e la logica delle app e della shell. |
+| Verificare shell e app | Import e comportamento runtime attestano l'uso effettivo delle API Win32 canoniche e della pubblicazione ordinaria delle superfici. |
+| Eseguire nuovamente parità e regressione | Rieseguire tutti i test di parità e regressione applicabili, inclusi i percorsi GPU, WoW64, multi-monitor, DPI e secure desktop. Registrare artefatti e risultati nel ledger. |
+
+Stato a questo checkpoint. I commit del compositor monolitico sono nella base `7463b167`. Avvio, rendering e riavvio di quel compositor documentano la fase intermedia. La nuova separazione per processo e i test di isolamento restano aperti. La specifica è versionata nel branch di integrazione. [Specifica M7](luceos/WM_RING3_MIGRATION.md)
+
 ## Milestone e dipendenze
 
 | Fase | Stato | Dipendenza o criterio di uscita |
@@ -25,7 +47,7 @@ un volume case-sensitive.
 | M4 | Shell e app native ordinarie renderizzate dal processo WM | Restano casi limite che richiamano il compositor di compatibilità e UI di setup/recovery delimitate |
 | M5 | Policy ordinarie di geometria, attivazione e focus delegate per Win32 x64/x86 e finestre native ammesse | Restano lifecycle, relazioni speciali e altri stati di input mantenuti dal broker del kernel |
 | M6 | VGA, VirtIO 2D e avvio VirGL verificati | Restano transizioni GPU e configurazioni di uscita con percorso nativo |
-| M7 | Avvio normale Ring 3 verificato su VGA e VirGL, con ripresa dopo crash | Il renderer kernel resta percorso di compatibilità e per le scene/uscite non ammesse. Il suo ritiro ordinario e la policy WM autorevole completa sono aperti |
+| M7 | Compositor Ring 3 monolitico verificato su VGA e VirGL come tappa intermedia | Aperte separazione di Explorer e app, dipendenze del compositor, isolamento, parità, regressione e ritiro del compositor ordinario Ring 0 |
 
 ## Inventario e ownership
 

@@ -890,7 +890,7 @@ static void describe_header(const Store *s, UiScroll *bar, const UpdateStatus *u
     };
     UiScrollDescribe(bar, StoreBarRect(c), &h->bar);
     ksnprintf(h->count_text, sizeof(h->count_text), "%u app%s", count, count == 1 ? "" : "s");
-    memcpy(h->catalog_status, s->catalog_msg, sizeof(h->catalog_status));
+    ksnprintf(h->catalog_status, sizeof(h->catalog_status), "%s", s->catalog_msg);
     if (g_store_badges)
         ksnprintf(h->nightly, sizeof(h->nightly), "Nightly %s", g_store_badges->date);
     if (s->cat != CAT_UPDATES) return;
@@ -949,9 +949,10 @@ static bool copy_row(const StoreRowView *view, NovaWmStoreRow *row)
 #undef COPY
 }
 
-bool StoreDescribePaint(const WND *window, UINT64 generation, NovaWmStorePaint *p)
+bool StoreDescribeScenePaint(const WND *window, UINT64 generation, UINT32 scale,
+                             NovaWmStoreScenePaint *snapshot, UpdateStatus *update)
 {
-    if (!StoreIsWindow(window) || !generation) return false;
+    if (!StoreIsWindow(window) || !generation || (scale != 1 && scale != 2)) return false;
     const Store *s = window->user;
     GdiRect c = WmClientRect(window);
     if (c.w <= STORE_SIDE || c.h <= STORE_HEAD) return false;
@@ -959,11 +960,11 @@ bool StoreDescribePaint(const WND *window, UINT64 generation, NovaWmStorePaint *
     unsigned count = (unsigned)visible(s, rows.indices);
     UiScroll bar = s->bar;
     set_bar_for(&bar, c, (int)count);
-    UpdateStatus update;
-    if (s->cat == CAT_UPDATES) UpdateGetStatus(&update);
+    if (s->cat == CAT_UPDATES) UpdateGetStatus(update);
 
-    memset(p, 0, sizeof(*p));
-    describe_header(s, &bar, &update, c, count, &p->header);
+    memset(snapshot, 0, sizeof(*snapshot));
+    NovaWmStorePaint *p = &snapshot->viewport;
+    describe_header(s, &bar, update, c, count, &p->header);
     GdiRect list = StoreListRect(c, UiScrollNeeded(&bar));
     for (unsigned i = 0; i < count; i++) {
         int y = StoreRowY(list, (int)i, bar.pos);
@@ -975,8 +976,20 @@ bool StoreDescribePaint(const WND *window, UINT64 generation, NovaWmStorePaint *
         if (!copy_row(&row, &p->rows[p->row_count])) return false;
         p->row_count++;
     }
+    snapshot->scale = scale;
+    AppDescribeIcon(APP_STORE, NOVA_WM_STORE_ICON_SIDE, (int)scale, &snapshot->icon, snapshot->pixels);
     p->generation = generation;
     return true;
+}
+
+void StoreCommitPaint(WND *window, const NovaWmStorePaint *p, const UpdateStatus *update)
+{
+    Store *s = window->user;
+    GdiRect c = WmClientRect(window);
+    set_bar_for(&s->bar, c, (int)p->header.count);
+    UiScrollDescribe(&s->bar, StoreBarRect(c), NULL);
+    if (s->cat == CAT_UPDATES) s->upd = *update;
+    log_view(s, c);
 }
 
 /* -----------------------------------------------------------------------

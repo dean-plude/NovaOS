@@ -21,6 +21,7 @@
 #include "../../../kernel/apps/settings_view.h"
 #include "../../../kernel/apps/photos_view.h"
 #include "../../../kernel/apps/welcome_view.h"
+#include "../../../kernel/apps/store_view.h"
 #include "../../../kernel/apps/icon_view.h"
 
 __declspec(dllimport) long __stdcall NtNovaWmCtl(const NovaWmRequest *, unsigned long,
@@ -58,6 +59,7 @@ static struct {
     NovaWmExplorerItemPreview item_preview;
     UINT32 drive_pixels[WM_DRIVE_PREVIEW_PIXELS];
     NovaWmPhotosPaint photos;
+    NovaWmStoreScenePaint store;
     UINT32 explorer_pixels[NOVA_WM_EXPLORER_MAX_ARGB][NOVA_WM_EXPLORER_MAX_ICON_PIXELS];
     UINT8 explorer_slots[NOVA_WM_EXPLORER_MAX_ROWS];
     UINT8 *background, *image;
@@ -68,6 +70,9 @@ static struct {
     UINT64 presented_generation, tray_generation, dock_generation, start_generation;
     UINT64 terminal_generation, switcher_generation, home_generation, explorer_generation, settings_generation;
     UINT64 context_menu_generation, photos_generation, portrait_generation, welcome_generation;
+    UINT64 store_generation;
+    UINT32 store_category, store_rows;
+    INT32 store_position;
     UINT32 welcome_page, welcome_name_bytes;
     bool welcome_enabled;
     UINT32 presented_count, terminal_bytes, cached_flags, photos_mode, explorer_preview_mode, settings_operation;
@@ -108,6 +113,13 @@ int NovaWmSceneRejectOrdinary(void)
     if (status != ST_ACCESS_DENIED) return 0;
     for (size_t i = 0; i < sizeof(scene.welcome_packet); i++)
         if (scene.welcome_packet[i] != 0xa5) return 0;
+    welcome.header.operation = NOVA_WM_SCENE_STORE;
+    UINT8 *store = (UINT8 *)&scene.store;
+    memset(store, 0xa5, sizeof(scene.store));
+    status = NtNovaWmCtl(&welcome.header, sizeof(welcome), store, sizeof(scene.store));
+    if (status != ST_ACCESS_DENIED) return 0;
+    for (size_t i = 0; i < sizeof(scene.store); i++)
+        if (store[i] != 0xa5) return 0;
     return 1;
 }
 
@@ -245,13 +257,14 @@ static bool draw_icon(void *context, int x, int y, int size)
     }
     if (frame->icon_kind == NOVA_WM_SCENE_ICON_TERMINAL || frame->icon_kind == NOVA_WM_SCENE_ICON_EXPLORER ||
         frame->icon_kind == NOVA_WM_SCENE_ICON_SETTINGS || frame->icon_kind == NOVA_WM_SCENE_ICON_PHOTOS ||
-        frame->icon_kind == NOVA_WM_SCENE_ICON_WELCOME) {
+        frame->icon_kind == NOVA_WM_SCENE_ICON_WELCOME || frame->icon_kind == NOVA_WM_SCENE_ICON_STORE) {
         NovaWmIconPaint app = {
             .kind = NOVA_WM_ICON_APP,
             .app_id = frame->icon_kind == NOVA_WM_SCENE_ICON_EXPLORER ? APP_EXPLORER :
                       frame->icon_kind == NOVA_WM_SCENE_ICON_SETTINGS ? APP_SETTINGS :
                       frame->icon_kind == NOVA_WM_SCENE_ICON_PHOTOS ? APP_PHOTOS :
-                      frame->icon_kind == NOVA_WM_SCENE_ICON_WELCOME ? APP_WELCOME : APP_TERMINAL,
+                      frame->icon_kind == NOVA_WM_SCENE_ICON_WELCOME ? APP_WELCOME :
+                      frame->icon_kind == NOVA_WM_SCENE_ICON_STORE ? APP_STORE : APP_TERMINAL,
         };
         AppPaintIcon(&app, NULL, x, y, size);
         return true;
@@ -453,8 +466,24 @@ typedef struct {
     unsigned notepad_count, notepad_bytes;
     unsigned terminal_count, terminal_bytes;
     unsigned settings_operation, welcome_page, welcome_name_bytes;
-    bool explorer, photos, welcome, welcome_enabled;
+    bool explorer, photos, welcome, welcome_enabled, store;
 } NativePaintStats;
+
+static void draw_store_icon(void *context, int x, int y, int size)
+{
+    const NovaWmStoreScenePaint *paint = context;
+    AppPaintIcon(&paint->icon, paint->pixels, x, y, size);
+}
+
+static bool paint_store(const NovaWmSceneGrant *grant, GdiRect client)
+{
+    const NovaWmStoreScenePaint *paint = &scene.store;
+    if (paint->reserved || paint->scale != grant->mode.scale ||
+        (paint->icon.kind != NOVA_WM_ICON_ARGB &&
+         (paint->icon.kind != NOVA_WM_ICON_APP || paint->icon.app_id != APP_STORE)))
+        return false;
+    return StorePaintSnapshot(&paint->viewport, grant->scene, client, draw_store_icon, &scene.store);
+}
 
 static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapshot, NativePaintStats *stats)
 {
@@ -463,6 +492,7 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
     bool settings = (snapshot->flags & NOVA_WM_SCENE_FRAME_SETTINGS) != 0;
     bool photos = (snapshot->flags & NOVA_WM_SCENE_FRAME_PHOTOS) != 0;
     bool welcome = (snapshot->flags & NOVA_WM_SCENE_FRAME_WELCOME) != 0;
+    bool store = (snapshot->flags & NOVA_WM_SCENE_FRAME_STORE) != 0;
     GdiRect client = RECT(snapshot->client.x, snapshot->client.y, snapshot->client.w, snapshot->client.h);
     if (explorer) {
         long status = capture_explorer(grant, snapshot->native.window);
@@ -472,6 +502,12 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
         NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_WELCOME);
         r.offset = snapshot->native.window;
         long status = NtNovaWmCtl(&r.header, sizeof(r), scene.welcome_packet, sizeof(scene.welcome_packet));
+        if (status) return status;
+    }
+    if (store) {
+        NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_STORE);
+        r.offset = snapshot->native.window;
+        long status = NtNovaWmCtl(&r.header, sizeof(r), &scene.store, sizeof(scene.store));
         if (status) return status;
     }
     if (!GdiInClip(RECT(f.x - 24, f.y - 24, f.w + 48, f.h + 48))) {
@@ -525,6 +561,10 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
         else if (welcome)
             r.expected = (NovaWmSurfaceDesc){
                 .id = snapshot->native.window, .format = NOVA_WM_SCENE_ICON_NATIVE_WELCOME,
+            };
+        else if (store)
+            r.expected = (NovaWmSurfaceDesc){
+                .id = snapshot->native.window, .format = NOVA_WM_SCENE_ICON_NATIVE_STORE,
             };
         else
             r.expected = snapshot->surface;
@@ -607,6 +647,9 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
     } else if (photos) {
         status = paint_photos(grant, snapshot->native.window, client, true);
         stats->photos = !status;
+    } else if (store) {
+        stats->store = paint_store(grant, client);
+        if (!stats->store) status = ST_NOT_SUPPORTED;
     } else {
         status = paint_client(epoch, &snapshot->surface);
     }
@@ -935,7 +978,8 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
     bool partial = (UINT64)grant.damage.width * m->scale != m->width ||
                    (UINT64)grant.damage.height * m->scale != m->height;
     for (unsigned i = 0; partial && i < count; ++i) {
-        if (!(scene.frames.frames[i].flags & (NOVA_WM_SCENE_FRAME_SETTINGS | NOVA_WM_SCENE_FRAME_WELCOME))) continue;
+        if (!(scene.frames.frames[i].flags & (NOVA_WM_SCENE_FRAME_SETTINGS | NOVA_WM_SCENE_FRAME_WELCOME |
+                                             NOVA_WM_SCENE_FRAME_STORE))) continue;
         change_render_state(&grant, NOVA_WM_SCENE_REDRAW);
         return;
     }
@@ -958,7 +1002,8 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         if (frame->flags & NOVA_WM_SCENE_FRAME_CALENDAR) calendar = &frame->calendar.paint;
         else if (!(frame->flags & (NOVA_WM_SCENE_FRAME_NOTEPAD | NOVA_WM_SCENE_FRAME_TERMINAL |
                                    NOVA_WM_SCENE_FRAME_EXPLORER | NOVA_WM_SCENE_FRAME_SETTINGS |
-                                   NOVA_WM_SCENE_FRAME_PHOTOS | NOVA_WM_SCENE_FRAME_WELCOME))) ++win32_count;
+                                   NOVA_WM_SCENE_FRAME_PHOTOS | NOVA_WM_SCENE_FRAME_WELCOME |
+                                   NOVA_WM_SCENE_FRAME_STORE))) ++win32_count;
         status = paint_frame(&grant, frame, &stats);
         if (status) {
             scene_recover(&grant, status);
@@ -1074,6 +1119,17 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         fflush(stdout);
         scene.photos_generation = grant.generation;
         scene.photos_mode = scene.photos.mode;
+    }
+    const NovaWmStorePaint *store = &scene.store.viewport;
+    if (stats.store && (scene.store_generation != grant.generation ||
+        scene.store_category != store->header.category || scene.store_position != store->header.bar.pos ||
+        scene.store_rows != store->row_count)) {
+        printf("nova-wm: painted App Store %s in Ring 3, scroll %d, %u rows, scene %u\n",
+               StoreCategoryNames[store->header.category], store->header.bar.pos, store->row_count, grant.scene);
+        scene.store_generation = grant.generation;
+        scene.store_category = store->header.category;
+        scene.store_position = store->header.bar.pos;
+        scene.store_rows = store->row_count;
     }
     if ((overlay_flags & NOVA_WM_SCENE_PRESENT_START_SEARCH) && scene.start_generation != grant.generation) {
         printf("nova-wm: painted Start search in Ring 3, scene %u\n", grant.scene);

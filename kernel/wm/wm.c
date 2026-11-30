@@ -27,6 +27,7 @@
 #include "../apps/settings_snapshot.h"
 #include "../apps/photos_snapshot.h"
 #include "../apps/welcome_snapshot.h"
+#include "../apps/store_snapshot.h"
 #include "../gdi/gdi.h"
 #include "../gdi/syscursor.h"
 #include "../lib/string.h"
@@ -2115,7 +2116,8 @@ bool WmCanExportSceneFrames(UINT32 session)
             continue;
         }
         if (w->session == session &&
-            (CalendarIsWindow(w) || NotepadIsWindow(w) || TerminalIsWindow(w) || WelcomeIsWindow(w))) continue;
+            (CalendarIsWindow(w) || NotepadIsWindow(w) || TerminalIsWindow(w) ||
+             WelcomeIsWindow(w) || StoreIsWindow(w))) continue;
         if (w->session == session && ExplorerIsWindow(w)) {
             if (++explorers > 1) return false;
             continue;
@@ -2159,6 +2161,7 @@ bool WmExportSceneFrames(UINT32 session, NovaWmSceneFrame frames[WM_MAX_WINDOWS]
         bool calendar = CalendarIsWindow(w), notepad = NotepadIsWindow(w);
         bool terminal = TerminalIsWindow(w), explorer = ExplorerIsWindow(w);
         bool settings = SettingsIsWindow(w), photos = PhotosIsWindow(w), welcome = WelcomeIsWindow(w);
+        bool store = StoreIsWindow(w);
         GdiColor tint;
         int icon = export_frame_icon(w, scale, NULL, &tint);
         if (icon == WM_ICON_UNSUPPORTED) return false;
@@ -2178,6 +2181,7 @@ bool WmExportSceneFrames(UINT32 session, NovaWmSceneFrame frames[WM_MAX_WINDOWS]
                      (settings ? NOVA_WM_SCENE_FRAME_SETTINGS : 0) |
                      (photos ? NOVA_WM_SCENE_FRAME_PHOTOS : 0) |
                      (welcome ? NOVA_WM_SCENE_FRAME_WELCOME : 0) |
+                     (store ? NOVA_WM_SCENE_FRAME_STORE : 0) |
                      (frame.popup ? NOVA_WM_SCENE_FRAME_POPUP : 0),
             .hover = frame.hover,
             .icon_scale = icon == NOVA_WM_SCENE_ICON_ARGB ? (UINT32)scale : 0,
@@ -2186,7 +2190,7 @@ bool WmExportSceneFrames(UINT32 session, NovaWmSceneFrame frames[WM_MAX_WINDOWS]
         if (calendar) {
             if (!CalendarDescribePaint(w, &frames[i].calendar.paint)) return false;
             frames[i].calendar.window = (UINT32)w->id;
-        } else if (notepad || terminal || explorer || settings || photos || welcome) {
+        } else if (notepad || terminal || explorer || settings || photos || welcome || store) {
             frames[i].native.window = (UINT32)w->id;
         } else if (!UmGuiWmDescribeSurface(w, session, &frames[i].surface)) {
             return false;
@@ -2212,7 +2216,8 @@ bool WmExportSceneFrameIcon(UINT32 session, const NovaWmSurfaceDesc *surface,
     bool settings = surface->format == NOVA_WM_SCENE_ICON_NATIVE_SETTINGS;
     bool photos = surface->format == NOVA_WM_SCENE_ICON_NATIVE_PHOTOS;
     bool welcome = surface->format == NOVA_WM_SCENE_ICON_NATIVE_WELCOME;
-    if (calendar || notepad || terminal || explorer || settings || photos || welcome) {
+    bool store = surface->format == NOVA_WM_SCENE_ICON_NATIVE_STORE;
+    if (calendar || notepad || terminal || explorer || settings || photos || welcome || store) {
         NovaWmSurfaceDesc identity = {.id = surface->id, .format = surface->format};
         if (!identity.id || identity.id > INT32_MAX || memcmp(&identity, surface, sizeof(identity)))
             return false;
@@ -2221,7 +2226,7 @@ bool WmExportSceneFrameIcon(UINT32 session, const NovaWmSurfaceDesc *surface,
         if ((calendar && !CalendarIsWindow(w)) || (notepad && !NotepadIsWindow(w)) ||
             (terminal && !TerminalIsWindow(w)) || (explorer && !ExplorerIsWindow(w)) ||
             (settings && !SettingsIsWindow(w)) || (photos && !PhotosIsWindow(w)) ||
-            (welcome && !WelcomeIsWindow(w))) return false;
+            (welcome && !WelcomeIsWindow(w)) || (store && !StoreIsWindow(w))) return false;
     } else {
         w = UmGuiWmFindSurface(session, surface);
     }

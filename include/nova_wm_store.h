@@ -2,9 +2,12 @@
 #pragma once
 
 #include "nova_wm_scroll.h"
+#include "nova_wm_icon.h"
 
 #define NOVA_WM_STORE_ROWS 32
 #define NOVA_WM_STORE_MAX_APPS 256
+#define NOVA_WM_STORE_ICON_SIDE 28
+#define NOVA_WM_STORE_ICON_PIXELS (4 * NOVA_WM_STORE_ICON_SIDE * NOVA_WM_STORE_ICON_SIDE)
 
 enum {
     CAT_ALL, CAT_UTILITIES, CAT_INTERNET, CAT_MEDIA, CAT_GRAPHICS, CAT_OFFICE,
@@ -41,6 +44,14 @@ typedef struct {
     uint32_t reserved;
 } NovaWmStorePaint;
 
+typedef struct {
+    NovaWmStorePaint viewport;
+    NovaWmIconPaint icon;
+    uint32_t scale, reserved;
+    uint32_t pixels[NOVA_WM_STORE_ICON_PIXELS];
+} NovaWmStoreScenePaint;
+
 _Static_assert(sizeof(NovaWmStoreHeader) == 1172, "Store header ABI");
 _Static_assert(sizeof(NovaWmStoreRow) == 656, "Store row ABI");
 _Static_assert(sizeof(NovaWmStorePaint) == 22184, "Store viewport ABI");
+_Static_assert(sizeof(NovaWmStoreScenePaint) == 34752, "Store scene viewport ABI");

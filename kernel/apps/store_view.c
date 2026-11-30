@@ -106,7 +106,7 @@ void StorePaintView(const NovaWmStoreHeader *h, GdiRect c, StoreReadRow read_row
                     StoreDrawIcon icon, void *icon_context)
 {
     GdiFillRect(RECT(c.x, c.y, STORE_SIDE, c.h), UI_PANEL);
-    icon(icon_context, c.x + 14, c.y + 12, 28);
+    icon(icon_context, c.x + 14, c.y + 12, NOVA_WM_STORE_ICON_SIDE);
     GdiTextBold(c.x + 52, c.y + 18, "App Store", UI_TEXT);
     for (int i = 0; i < CAT_COUNT; i++) {
         GdiRect r = StoreCategoryRect(i);

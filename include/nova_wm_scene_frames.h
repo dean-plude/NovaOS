@@ -20,6 +20,7 @@ enum {
     NOVA_WM_SCENE_FRAME_SETTINGS   = 1u << 8,
     NOVA_WM_SCENE_FRAME_PHOTOS     = 1u << 9,
     NOVA_WM_SCENE_FRAME_WELCOME    = 1u << 10,
+    NOVA_WM_SCENE_FRAME_STORE      = 1u << 11,
     NOVA_WM_SCENE_FRAME_POPUP      = 1u << 12,
 };
 
@@ -34,6 +35,7 @@ enum {
     NOVA_WM_SCENE_ICON_SETTINGS,      /* built-in Settings glyph */
     NOVA_WM_SCENE_ICON_PHOTOS,        /* built-in Photos glyph */
     NOVA_WM_SCENE_ICON_WELCOME,       /* built-in Welcome glyph */
+    NOVA_WM_SCENE_ICON_STORE,         /* built-in App Store glyph */
 };
 
 enum {
@@ -44,6 +46,7 @@ enum {
     NOVA_WM_SCENE_ICON_NATIVE_SETTINGS = 0x104,
     NOVA_WM_SCENE_ICON_NATIVE_PHOTOS = 0x105,
     NOVA_WM_SCENE_ICON_NATIVE_WELCOME = 0x106,
+    NOVA_WM_SCENE_ICON_NATIVE_STORE = 0x107,
 };
 
 typedef struct NovaWmSceneRect {

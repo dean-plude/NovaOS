@@ -16,6 +16,7 @@
     "kernel/apps/calendar_view.c",
     "kernel/apps/notepad_view.c",
     "kernel/apps/welcome_view.c",
+    "kernel/apps/store_view.c",
     "kernel/apps/terminal_view.c",
     "kernel/apps/explorer_view.c",
     "kernel/apps/settings_view.c",

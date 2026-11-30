@@ -125,6 +125,23 @@ def report_image(path):
         return nonblack
 
 
+def capture_lock(probe, output, stream, serial, emulator):
+    log = output / 'capture.log'
+    wait_file(log, b'Saved full desktop', probe, 45)
+    start = serial.stat().st_size
+    key(stream, 'meta_l', 'l')
+    released = serial_pattern(serial, emulator, start, RELEASE)
+    locked = serial_pattern(serial, emulator, start, r'\[LOGON\] Lock screen')
+    if released.start() >= locked.start():
+        raise AssertionError('the compositor release did not precede secure desktop presentation')
+    if probe.wait(timeout=80):
+        raise RuntimeError(f'SPICE lock capture failed; see {log}')
+    test_scene_box(output / 'locked.ppm', LOCK_BOX, LOCK_COLOR)
+    if CLAIM.search(serial.read_bytes()[start:].decode('latin1')):
+        raise AssertionError('Ring 3 claimed the protected desktop')
+    print('PASS Win+L released Ring 3 presentation and displayed the secure desktop')
+
+
 def serial_pattern(path, emulator, offset, pattern, timeout=45):
     deadline = time.monotonic() + timeout
     while emulator.poll() is None and time.monotonic() < deadline:
@@ -387,8 +404,13 @@ def capture(args, client, output):
                             qmp(stream, 'quit')
                     return
                 with (output / 'capture.log').open('wb') as capture_log:
+                    desktop = ['--desktop'] if args.software_first_smoke else []
+                    target = output / 'primary-gl.ppm'
+                    if args.lock_smoke:
+                        desktop = ['--desktop-lock']
+                        target = output
                     probe = subprocess.Popen([str(client), str(spice_socket), str(WIDTH), str(HEIGHT),
-                                              str(output / 'primary-gl.ppm')],
+                                              str(target), *desktop],
                                              stdout=capture_log, stderr=subprocess.STDOUT)
                     try:
                         wait_file(output / 'capture.log', b'GL primary scanout 1920x1080', probe, 30)
@@ -405,7 +427,9 @@ def capture(args, client, output):
                                 if probe.poll() is None:
                                     qmp(stream, 'send-key', keys=[{'type': 'qcode', 'data': 'meta_l'}],
                                         **{'hold-time': 80})
-                                if probe.wait(timeout=50):
+                                if args.lock_smoke:
+                                    capture_lock(probe, output, stream, serial, emulator)
+                                elif probe.wait(timeout=50):
                                     raise RuntimeError('primary GL capture failed; see capture.log')
                                 qmp(stream, 'quit')
                     finally:
@@ -435,6 +459,8 @@ def main():
                         help='extend the writer replay with the qualified Ring 3 scene and Win+L')
     parser.add_argument('--software-first-smoke', action='store_true',
                         help='capture a Ring 3 desktop booted from software on a VirGL primary')
+    parser.add_argument('--lock-smoke', action='store_true',
+                        help='also verify the transition to the secure desktop')
     parser.add_argument('--mesa-stage', type=Path, help='optional offline Mesa files for the diagnostic guest')
     args = parser.parse_args()
     if sys.platform != 'darwin':
@@ -445,6 +471,8 @@ def main():
         parser.error('--writer-pe must be a gltest PE executable')
     if args.software_first_smoke and args.writer_pe:
         parser.error('--software-first-smoke does not use a writer fixture')
+    if args.lock_smoke and not args.software_first_smoke:
+        parser.error('--lock-smoke requires --software-first-smoke')
     if (args.kernel_repaint or args.ring3_handoff) and not args.writer_pe:
         parser.error('--kernel-repaint and --ring3-handoff require --writer-pe')
     if args.mesa_stage and (not args.writer_pe or not all(

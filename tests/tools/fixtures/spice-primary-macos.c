@@ -52,7 +52,7 @@ typedef struct {
     uint32_t min_color_pixels;
     uint8_t sample_rgb[3];
     unsigned scanouts, draws, writer_step;
-    bool writer_sequence, ring3_sequence;
+    bool writer_sequence, ring3_sequence, desktop, desktop_lock, desktop_saved;
     uint8_t *rgb;
     size_t rgb_bytes;
     const char *out;
@@ -179,6 +179,32 @@ static void save_writer_frame(Capture *capture)
     }
 }
 
+static void save_desktop_lock_frame(Capture *capture, size_t nonblack)
+{
+    const char *name = "primary-gl.ppm";
+    if (!capture->desktop_saved) {
+        if (nonblack < (size_t)capture->width * capture->height / 2) return;
+    } else {
+        static const uint8_t accent[] = {0, 90, 158};
+        size_t offset = ((size_t)490 * capture->width + 991) * 3;
+        if (memcmp(capture->rgb + offset, accent, sizeof(accent))) return;
+        name = "locked.ppm";
+    }
+    char path[PATH_MAX];
+    int length = snprintf(path, sizeof(path), "%s/%s", capture->out, name);
+    if (length < 0 || (size_t)length >= sizeof(path) || !write_frame(capture, path)) {
+        g_main_loop_quit(capture->loop);
+        return;
+    }
+    if (capture->desktop_saved) {
+        capture->saved = true;
+        g_main_loop_quit(capture->loop);
+    } else {
+        capture->desktop_saved = true;
+        fprintf(stderr, "Saved full desktop\n");
+    }
+}
+
 static void draw(Channel *channel, uint32_t x, uint32_t y, uint32_t w, uint32_t h, Capture *capture)
 {
     (void)x; (void)y; (void)w; (void)h;
@@ -190,6 +216,11 @@ static void draw(Channel *channel, uint32_t x, uint32_t y, uint32_t w, uint32_t 
      * Parsing failures or a black frame must also release the draw. */
     spice_display_channel_gl_draw_done(channel);
     if (nonblack <= 1024) return;
+    if (capture->desktop_lock) {
+        save_desktop_lock_frame(capture, nonblack);
+        return;
+    }
+    if (capture->desktop && nonblack < (size_t)capture->width * capture->height / 2) return;
     if (capture->writer_sequence) {
         if (!capture->saved) save_writer_frame(capture);
         return;
@@ -271,17 +302,20 @@ int main(int argc, char **argv)
     if ((argc != 5 && argc != 6 && argc != 10 && argc != 11) || argv[1][0] != '/' || lstat(argv[1], &socket_info) ||
         !S_ISSOCK(socket_info.st_mode) || socket_info.st_uid != getuid()) {
         fprintf(stderr, "Usage: %s OWNED_UNIX_SOCKET WIDTH HEIGHT NEW.ppm "
-                        "[--pixel X Y R G B | --color R G B COUNT | --writer-sequence | --writer-scene-sequence]\n",
+                        "[--desktop | --desktop-lock | --pixel X Y R G B | --color R G B COUNT | --writer-sequence | --writer-scene-sequence]\n",
                         argv[0]);
         return 2;
     }
     Capture capture = { .width = dimension(argv[2]), .height = dimension(argv[3]), .out = argv[4] };
     if (!capture.width || !capture.height) return 2;
     if (argc == 6) {
+        capture.desktop = strcmp(argv[5], "--desktop") == 0;
+        capture.desktop_lock = strcmp(argv[5], "--desktop-lock") == 0;
         capture.ring3_sequence = strcmp(argv[5], "--writer-scene-sequence") == 0;
-        if (capture.ring3_sequence && (capture.width != 1920 || capture.height != 1080)) return 2;
-        if (!capture.ring3_sequence && strcmp(argv[5], "--writer-sequence")) return 2;
-        capture.writer_sequence = true;
+        if ((capture.ring3_sequence || capture.desktop_lock) &&
+            (capture.width != 1920 || capture.height != 1080)) return 2;
+        capture.writer_sequence = capture.ring3_sequence || strcmp(argv[5], "--writer-sequence") == 0;
+        if (!capture.desktop && !capture.desktop_lock && !capture.writer_sequence) return 2;
     }
     if (argc == 10 && (strcmp(argv[5], "--color") || !parse_color(&capture, argv + 6))) return 2;
     if (argc == 11 && (strcmp(argv[5], "--pixel") || !parse_sample(&capture, argv + 6))) return 2;
@@ -293,15 +327,22 @@ int main(int argc, char **argv)
     g_object_set(session, "unix-path", argv[1], NULL);
     g_signal_connect_data(session, "channel-new", (Callback)channel_opened, &capture, NULL, 0);
     if (spice_session_connect(session)) {
-        unsigned timer = g_timeout_add_seconds(capture.ring3_sequence ? 240 : capture.writer_sequence ? 150 : 45,
+        unsigned timer = g_timeout_add_seconds(capture.ring3_sequence ? 240 : capture.writer_sequence ? 150 :
+                                               capture.desktop_lock ? 70 : 45,
                                                timeout, &capture);
         g_main_loop_run(capture.loop);
         if (!capture.timed_out) g_source_remove(timer);
         spice_session_disconnect(session);
     }
-    if (!capture.saved)
+    if (!capture.saved) {
         fprintf(stderr, "No complete primary capture in %u scanouts, %u draws, %u saved phases\n",
                 capture.scanouts, capture.draws, capture.writer_step);
+        if (capture.desktop_saved) {
+            char path[PATH_MAX];
+            int length = snprintf(path, sizeof(path), "%s/last-frame.ppm", capture.out);
+            if (length > 0 && (size_t)length < sizeof(path)) write_frame(&capture, path);
+        }
+    }
     if (capture.surface) CFRelease(capture.surface);
     g_object_unref(session);
     g_main_loop_unref(capture.loop);

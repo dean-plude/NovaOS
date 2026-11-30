@@ -246,6 +246,7 @@ set(KERNEL_C_SOURCES
     nt/ci.c
     nt/cng.c
     nt/ci_roots.c
+    nt/diagnostics.c
     nt/dma.c
     nt/dxgkrnl.c
     nt/etw.c
@@ -430,6 +431,8 @@ add_custom_command(
             "${CMAKE_CURRENT_SOURCE_DIR}/ke/syscall.h"
     DEPENDS ${USERLAND_DEPS}
             "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/cascadia/CascadiaMono-Regular.ttf"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_hardware_diagnostics.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../userland/programs/hardware_diagnostics.manifest"
             ${VTERM_SOURCES}
             "${VTERM_DIR}/include/vterm.h"
             "${VTERM_DIR}/include/vterm_keycodes.h"

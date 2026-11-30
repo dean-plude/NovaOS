@@ -22,12 +22,7 @@
 #include "../ke/scheduler.h"
 #include "../net/net.h"
 #include "../nt/wlan.h"
-#include "../drivers/usb.h"
-#include "../drivers/virtio_input.h"
-#include "../drivers/hda.h"
-#include "../drivers/sof.h"
-#include "../drivers/i2chid.h"
-#include "../hal/gpio.h"
+#include "../nt/diagnostics.h"
 #include "../um/um.h"
 #include "../fs/persist.h"
 #include "../hal/serial.h"
@@ -715,40 +710,21 @@ static void cmd_devices(Term *t)
             n, with, bridges, without);
 }
 
-/* usbcheck: the USB HID report parser on devices QEMU doesn't have
- * (media keys, five-button mice with a horizontal wheel, pens with tilt),
- * and the virtio-input pen and tablet decoding */
-static void usbcheck_say(void *ctx, const char *line) { tprint((Term *)ctx, line); }
+static void diagnostic_line(void *ctx, const char *line) { tprint((Term *)ctx, line); }
 
 static void cmd_usbcheck(Term *t)
 {
-    int failed = UsbHidSelfCheck(usbcheck_say, t);
-    int vfailed = VirtioInputSelfCheck(usbcheck_say, t);
-    failed = failed < 0 || vfailed < 0 ? -1 : failed + vfailed;
-    tprintf(t, "usbcheck: %s, %d failed", failed ? "done" : "all passed", failed < 0 ? 1 : failed);
+    if (HardwareDiagnosticsRun(NOVA_HWDIAG_USB, diagnostic_line, t) < 0)
+        terr(t, "A hardware diagnostic is already running.");
 }
 
-/* hwcheck: the drivers for the reference laptop's devices QEMU can't
- * show (Phase 21.4), against modelled devices: the HD Audio controller
- * matching and a Realtek ALC257 codec with its headphone jack, the audio
- * DSP's boot (NHLT, SOF firmware, IPC4) on a modelled DSP, and an I2C-HID
- * touchpad; then what the real DSP did at boot.  hwcheck mic [sleep]:
- * SofModelMicrophones, SofModelSleep */
 static void cmd_hwcheck(Term *t, const char *a1, const char *a2)
 {
-    if (a1 && is(a1, "mic")) {                      /* the modelled DSP live, as a recording device */
-        bool sleep = a2 && is(a2, "sleep");
-        int failed = sleep ? SofModelSleep(usbcheck_say, t) : SofModelMicrophones(usbcheck_say, t);
-        tprintf(t, "hwcheck mic%s: %s, %d failed", sleep ? " sleep" : "", failed ? "done" : "all passed", failed);
-        return;
-    }
-    int failed = HdaSelfCheck(usbcheck_say, t);
-    int sfailed = SofSelfCheck(usbcheck_say, t);
-    int ifailed = I2cHidSelfCheck(usbcheck_say, t);
-    failed = failed < 0 || sfailed < 0 || ifailed < 0 ? -1 : failed + sfailed + ifailed;
-    tprintf(t, "     audio DSP on this machine: %s", SofStatus());
-    tprintf(t, "     GPIO controller on this machine: %s", GpioStatus());
-    tprintf(t, "hwcheck: %s, %d failed", failed ? "done" : "all passed", failed < 0 ? 1 : failed);
+    uint32_t operation = NOVA_HWDIAG_HARDWARE;
+    if (a1 && is(a1, "mic"))
+        operation = a2 && is(a2, "sleep") ? NOVA_HWDIAG_MICROPHONES_SLEEP : NOVA_HWDIAG_MICROPHONES;
+    if (HardwareDiagnosticsRun(operation, diagnostic_line, t) < 0)
+        terr(t, "A hardware diagnostic is already running.");
 }
 
 static const char *life_str(UINT32 s, char *buf, int cap)

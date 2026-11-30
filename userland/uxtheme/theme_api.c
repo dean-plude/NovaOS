@@ -203,12 +203,13 @@ UXAPI HRESULT WINAPI CloseThemeData(HTHEME token)
     ThemeHandle **slot = &handles;
     while (*slot && (*slot)->token != token) slot = &(*slot)->next;
     ThemeHandle *h = *slot;
-    if (h) {
+    BOOL found = h != NULL;
+    if (found) {
         *slot = h->next;
         HeapFree(GetProcessHeap(), 0, h);
     }
     ThemeSessionRelease();
-    return h ? S_OK : E_HANDLE;
+    return found ? S_OK : E_HANDLE;
 }
 
 UXAPI HRESULT WINAPI SetWindowTheme(HWND window, LPCWSTR app, LPCWSTR classes)
@@ -468,7 +469,7 @@ static BOOL resource_font(const uint8_t *bytes, uint16_t length, LOGFONTW *font)
         ++i;
     }
     if (!points) return FALSE;
-    font->lfHeight = -((points * 96 + 36) / 72);
+    font->lfHeight = -(LONG)((points * 96 + 36) / 72);
     font->lfWeight = FW_NORMAL;
     font->lfCharSet = DEFAULT_CHARSET;
     while (i < length) {

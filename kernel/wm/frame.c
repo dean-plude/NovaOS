@@ -189,11 +189,12 @@ void WmDrawFrameWithPainter(const WmFrame *w, WmDrawFrameIcon icon, void *contex
     else GdiRoundRect(f, rad, w->client_bg, GDI_TRANSPARENT);
 
     if (w->style & WS_TITLEBAR) {
-        int title_width = f.w;
+        int title_width = f.w, classic_title_width = f.w;
         static const int buttons[] = {HT_CLOSE, HT_MAX, HT_MIN};
         for (unsigned i = 0; i < sizeof(buttons) / sizeof(*buttons); ++i) {
             if (WmFrameHasButton(w->style, w->fixed_size, buttons[i])) {
                 GdiRect b = WmFrameButtonRect(f, w->style, w->fixed_size, buttons[i]);
+                classic_title_width -= b.w;
                 if (b.x - f.x < title_width) title_width = b.x - f.x;
             }
         }
@@ -201,6 +202,7 @@ void WmDrawFrameWithPainter(const WmFrame *w, WmDrawFrameIcon icon, void *contex
         bool themed = painter && painter->caption(paint_context, w,
                                                    RECT(f.x, f.y, f.w, WM_TITLEBAR_H), text);
         if (!themed) {
+            title_width = classic_title_width;
             /* Title strip with rounded top corners and a square bottom */
             GdiRoundRect(RECT(f.x, f.y, f.w, WM_TITLEBAR_H + rad), rad, title_bg,
                          GDI_TRANSPARENT);

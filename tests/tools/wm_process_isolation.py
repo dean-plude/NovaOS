@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Replay the M7 process lifetime checks on a modular NovaOS image."""
 import argparse
+import re
 from pathlib import Path
 import subprocess
 import time
@@ -22,6 +23,11 @@ def visible_pixel(guest, screenshot, color, timeout=12):
                         return x, y
         time.sleep(.25)
     raise AssertionError(f'color {color} was not presented in {screenshot}')
+
+
+def open_alternate_launcher(guest, output):
+    visible_pixel(guest, output / 'alternate-desktop.png', (18, 62, 74))
+    guest.click(85, 73)
 
 
 def exercise_client(guest, output):
@@ -58,7 +64,7 @@ def main():
             expected = 'wm-isolation: PASS shell replacement'
             actions = (
                 ('hide the transitional Terminal window', lambda vm: vm.qmp.key('meta_l', 'd')),
-                ('alternate launcher ready', lambda vm: vm.click(85, 73)),
+                ('alternate launcher ready', lambda vm: open_alternate_launcher(vm, output)),
                 ('alternate client ready', lambda vm: exercise_client(vm, output)),
             )
         log, completed = guest.run(command, 120, acts=actions)
@@ -66,6 +72,11 @@ def main():
         if not completed or expected not in log:
             guest.shot(str(output / 'failure.png'))
             raise AssertionError('M7 process isolation replay did not complete')
+        if args.switch_shell:
+            serial = (output / 'serial.log').read_text(encoding='latin1')
+            if not re.search(r'nova-wm: composed (?:[3-9]|[1-9]\d+) USER surfaces in Ring 3', serial):
+                raise AssertionError('no acknowledged generic frame with desktop, launcher and client')
+            guest.shot(str(output / 'explorer-restored.png'))
     finally:
         guest.close()
 

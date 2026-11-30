@@ -86,9 +86,8 @@ static void scan_recent(void)
     for (unsigned i = 0; i < recent_count; ++i) recent[i].icon = path_icon(recent[i].target);
 }
 
-static void launch_recent(HWND window, unsigned index)
+static void launch_user_item(HWND window, LPCWSTR path)
 {
-    LPCWSTR path = recent[index].target;
     DWORD attributes = GetFileAttributesW(path);
     if (attributes == INVALID_FILE_ATTRIBUTES) return;
     SHELLEXECUTEINFOW open = {.cbSize = sizeof(open), .hwnd = window, .lpVerb = L"open",

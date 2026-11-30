@@ -43,7 +43,6 @@ static const StartApp apps[] = {
     {L"Disk Management", SYSTEM_DIR L"diskmgmt.exe", NULL},
 };
 #define APP_COUNT (sizeof(apps) / sizeof(apps[0]))
-#define RESULT_LIMIT (APP_COUNT + START_PROGRAM_LIMIT)
 
 typedef struct {
     WCHAR name[MAX_PATH];
@@ -61,6 +60,7 @@ static StartProgram programs[START_PROGRAM_LIMIT];
 static unsigned program_count;
 static unsigned home_program_count, home_programs[START_HOME_PROGRAM_LIMIT];
 static HICON home_program_icons[START_HOME_PROGRAM_LIMIT];
+static HICON search_folder_icon, search_file_icon;
 static int home_hover = -1;
 static WCHAR query[START_QUERY_CAPACITY];
 static unsigned query_length, selected;
@@ -262,39 +262,92 @@ static LPCWSTR result_name(unsigned app)
     return app < APP_COUNT ? apps[app].name : programs[app - APP_COUNT].name;
 }
 
-static unsigned search_results(unsigned results[RESULT_LIMIT])
+static int search_match(LPCWSTR name, LPCWSTR value)
+{
+    int length = lstrlenW(name), wanted = lstrlenW(value);
+    if (!wanted) return -1;
+    for (int at = 0; at <= length - wanted; ++at) {
+        if (CompareStringOrdinal(name + at, wanted, value, wanted, TRUE) != CSTR_EQUAL) continue;
+        if (!at) return 0;
+        WCHAR before = name[at - 1];
+        return (before == L' ' || before == L'-' || before == L'_' || before == L'.') ? 1 : 2;
+    }
+    return -1;
+}
+
+#include "start_search_files.h"
+
+static const struct { LPCWSTR name, keys, uri; } settings_results[] = {
+    {L"System", L"pc processor memory uptime recovery reset advanced startup safe mode", L"ms-settings:system"},
+    {L"Display", L"screen resolution scale monitor dpi arrange multiple displays adapter", L"ms-settings:display"},
+    {L"Network", L"ethernet internet ip dns certificates dhcp gateway adapter connection", L"ms-settings:network"},
+    {L"Personalization", L"wallpaper background theme color icons picture", L"ms-settings:personalization"},
+    {L"Storage", L"disk drive space memory ram", L"ms-settings:storagesense"},
+    {L"About", L"version build kernel fonts licence", L"ms-settings:about"},
+};
+
+enum { START_SETTING_COUNT = sizeof(settings_results) / sizeof(settings_results[0]) };
+#define RESULT_LIMIT (APP_COUNT + START_PROGRAM_LIMIT + START_SETTING_COUNT + START_FILE_RESULTS)
+
+typedef enum { RESULT_APP, RESULT_SETTING, RESULT_FILE } ResultKind;
+typedef struct { ResultKind kind; unsigned index; } StartResult;
+
+static unsigned search_results(StartResult results[RESULT_LIMIT])
 {
     unsigned count = 0;
-    for (unsigned i = 0; i < APP_COUNT + program_count; ++i) {
-        if (i < APP_COUNT && !installed[i]) continue;
-        LPCWSTR name = result_name(i);
-        int length = lstrlenW(name);
-        if ((unsigned)length < query_length) continue;
-        for (unsigned p = 0; p <= (unsigned)length - query_length; ++p) {
-            if (CompareStringOrdinal(name + p, (int)query_length, query,
-                                     (int)query_length, TRUE) == CSTR_EQUAL) {
-                results[count++] = i;
-                break;
-            }
+    for (int quality = 0; quality < 3; ++quality)
+        for (unsigned i = 0; i < APP_COUNT; ++i)
+            if (installed[i] && search_match(apps[i].name, query) == quality)
+                results[count++] = (StartResult){RESULT_APP, i};
+
+    for (int quality = 0; quality < 3; ++quality)
+        for (unsigned i = 0; i < program_count; ++i)
+            if (search_match(programs[i].name, query) == quality)
+                results[count++] = (StartResult){RESULT_APP, APP_COUNT + i};
+
+    for (int quality = 0; quality < 3; ++quality)
+        for (unsigned i = 0; i < START_SETTING_COUNT; ++i) {
+            int match = search_match(settings_results[i].name, query);
+            if (match < 0 && search_match(settings_results[i].keys, query) >= 0) match = 2;
+            if (match == quality) results[count++] = (StartResult){RESULT_SETTING, i};
         }
-    }
+    for (unsigned i = 0; i < file_result_count; ++i)
+        results[count++] = (StartResult){RESULT_FILE, i};
     return count;
+}
+
+static void launch_with_parameters(HWND hwnd, LPCWSTR executable, LPCWSTR parameters)
+{
+    SHELLEXECUTEINFOW request = {.cbSize = sizeof(request), .hwnd = hwnd, .lpVerb = L"open",
+                                .lpFile = executable, .lpParameters = parameters, .nShow = SW_SHOWNORMAL};
+    if (ShellExecuteExW(&request))
+        ShowWindow(hwnd, SW_HIDE);
 }
 
 static void launch_app(HWND hwnd, unsigned app)
 {
     if (app >= APP_COUNT + program_count || (app < APP_COUNT && !installed[app])) return;
-    LPCWSTR executable = app < APP_COUNT ? apps[app].executable : programs[app - APP_COUNT].path;
-    SHELLEXECUTEINFOW request = {.cbSize = sizeof(request), .hwnd = hwnd, .lpVerb = L"open",
-                                .lpFile = executable, .nShow = SW_SHOWNORMAL};
-    if (ShellExecuteExW(&request))
-        ShowWindow(hwnd, SW_HIDE);
+    launch_with_parameters(hwnd, app < APP_COUNT ? apps[app].executable : programs[app - APP_COUNT].path, NULL);
+}
+
+static void launch_result(HWND hwnd, StartResult result)
+{
+    switch (result.kind) {
+    case RESULT_APP: launch_app(hwnd, result.index); break;
+    case RESULT_SETTING: launch_with_parameters(hwnd, apps[3].executable, settings_results[result.index].uri); break;
+    case RESULT_FILE: launch_user_item(hwnd, file_results[result.index].path); break;
+    }
+}
+
+static unsigned visible_result_rows(const RECT *client)
+{
+    int available = client->bottom - START_FOOTER_HEIGHT - START_RESULTS_TOP;
+    return available > 0 ? (unsigned)available / START_ROW_HEIGHT : 0;
 }
 
 static unsigned first_result(const RECT *client)
 {
-    int available = client->bottom - START_FOOTER_HEIGHT - START_RESULTS_TOP;
-    unsigned rows = available > 0 ? available / START_ROW_HEIGHT : 0;
+    unsigned rows = visible_result_rows(client);
     return rows && selected >= rows ? selected - rows + 1 : 0;
 }
 
@@ -545,23 +598,39 @@ static void paint_start(HWND hwnd)
     if (!query_length) {
         paint_home(dc, &client);
     } else {
-        unsigned results[RESULT_LIMIT];
+        StartResult results[RESULT_LIMIT];
         unsigned count = search_results(results);
         SetTextColor(dc, RGB(243, 243, 245));
-        if (!count) TextOutW(dc, START_PADDING, 82, L"No results", 10);
-        else TextOutW(dc, START_PADDING, 82, L"Best matches", 12);
+        LPCWSTR heading = count ? L"Best matches" : file_query || file_search_pending ? L"Searching files..." : L"No results";
+        TextOutW(dc, START_PADDING, 82, heading, lstrlenW(heading));
         unsigned first = first_result(&client);
         for (unsigned i = first; i < count; ++i) {
             int y = START_RESULTS_TOP + (int)(i - first) * START_ROW_HEIGHT;
             if (y + START_ROW_HEIGHT > client.bottom - START_FOOTER_HEIGHT) break;
             RECT row = {START_PADDING - 8, y, client.right - START_PADDING + 8, y + 46};
             if (i == selected) fill(dc, row, RGB(64, 64, 72));
-            unsigned app = results[i];
-            if (app < APP_COUNT && icons[app])
-                DrawIconEx(dc, START_PADDING, y + 7, icons[app], 32, 32, 0, NULL, DI_NORMAL);
-            LPCWSTR name = result_name(app);
-            RECT label = {START_PADDING + 44, y + 6, row.right, row.bottom};
-            DrawTextW(dc, name, -1, &label, DT_SINGLELINE | DT_END_ELLIPSIS);
+            StartResult result = results[i];
+            unsigned index = result.index;
+            HICON icon = search_file_icon;
+            LPCWSTR name, detail;
+            if (result.kind == RESULT_SETTING) {
+                name = settings_results[index].name;
+                detail = L"Settings";
+                icon = icons[3];
+            } else if (result.kind == RESULT_FILE) {
+                detail = file_results[index].path;
+                name = path_name(detail);
+                if (file_results[index].directory) icon = search_folder_icon;
+            } else {
+                name = result_name(index);
+                detail = index < APP_COUNT ? L"App" : programs[index - APP_COUNT].path;
+                if (index < APP_COUNT && icons[index]) icon = icons[index];
+            }
+            if (icon) DrawIconEx(dc, START_PADDING, y + 7, icon, 32, 32, 0, NULL, DI_NORMAL);
+            RECT label = {START_PADDING + 44, y + 5, row.right - 8, y + 24};
+            RECT subtitle = {label.left, y + 24, label.right, row.bottom};
+            home_label(dc, label, name, DT_LEFT, FALSE);
+            home_label(dc, subtitle, detail, DT_LEFT, TRUE);
         }
     }
     paint_footer(dc, &client);
@@ -577,7 +646,17 @@ static LRESULT CALLBACK StartWindowProc(HWND hwnd, UINT message, WPARAM wp, LPAR
     case WM_ACTIVATE:
         if (LOWORD(wp) == WA_INACTIVE && IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_HIDE);
         return 0;
+    case WM_SHOWWINDOW:
+        if (!wp) reset_file_search(hwnd, FALSE);
+        break;
+    case WM_TIMER:
+        if (wp == START_FILE_SEARCH_TIMER) {
+            poll_file_search(hwnd);
+            return 0;
+        }
+        break;
     case WM_NCDESTROY:
+        destroy_file_search(hwnd);
         if (popup == hwnd) popup = NULL;
         break;
     case WM_MOUSEMOVE: {
@@ -600,7 +679,7 @@ static LRESULT CALLBACK StartWindowProc(HWND hwnd, UINT message, WPARAM wp, LPAR
         }
         return 0;
     case WM_KEYDOWN: {
-        unsigned results[RESULT_LIMIT];
+        StartResult results[RESULT_LIMIT];
         unsigned count = query_length ? search_results(results) : 0;
         if (wp == VK_ESCAPE) {
             if (!query_length) ShowWindow(hwnd, SW_HIDE);
@@ -608,9 +687,10 @@ static LRESULT CALLBACK StartWindowProc(HWND hwnd, UINT message, WPARAM wp, LPAR
                 query[0] = 0;
                 query_length = 0;
                 selected = 0;
+                reset_file_search(hwnd, FALSE);
             }
         } else if (wp == VK_RETURN && selected < count) {
-            launch_app(hwnd, results[selected]);
+            launch_result(hwnd, results[selected]);
         } else if (wp == VK_UP && selected) {
             --selected;
         } else if (wp == VK_DOWN && selected + 1 < count) {
@@ -627,9 +707,10 @@ static LRESULT CALLBACK StartWindowProc(HWND hwnd, UINT message, WPARAM wp, LPAR
         } else if (wp >= 32 && wp < 0x10000 && query_length + 1 < START_QUERY_CAPACITY) {
             query[query_length++] = (WCHAR)wp;
             query[query_length] = 0;
-        }
+        } else return 0;
         selected = 0;
         home_hover = -1;
+        reset_file_search(hwnd, query_length != 0);
         InvalidateRect(hwnd, NULL, FALSE);
         return 0;
     case WM_LBUTTONUP: {
@@ -656,14 +737,15 @@ static LRESULT CALLBACK StartWindowProc(HWND hwnd, UINT message, WPARAM wp, LPAR
                 if (app < START_PINNED_COUNT) launch_app(hwnd, app);
             } else {
                 int tile = home_tile_at(layout, (POINT){x, y});
-                if (tile >= START_HOME_PROGRAM_LIMIT) launch_recent(hwnd, (unsigned)(tile - START_HOME_PROGRAM_LIMIT));
+                if (tile >= START_HOME_PROGRAM_LIMIT) launch_user_item(hwnd, recent[tile - START_HOME_PROGRAM_LIMIT].target);
                 else if (tile >= 0) launch_app(hwnd, home_programs[tile]);
             }
         } else if (x >= START_PADDING && x < client.right - START_PADDING && y >= START_RESULTS_TOP) {
-            unsigned results[RESULT_LIMIT];
+            StartResult results[RESULT_LIMIT];
             unsigned count = search_results(results);
-            unsigned item = first_result(&client) + (y - START_RESULTS_TOP) / START_ROW_HEIGHT;
-            if (item < count) launch_app(hwnd, results[item]);
+            unsigned row = (y - START_RESULTS_TOP) / START_ROW_HEIGHT;
+            unsigned item = first_result(&client) + row;
+            if (row < visible_result_rows(&client) && item < count) launch_result(hwnd, results[item]);
         }
         return 0;
     }
@@ -703,8 +785,11 @@ void ExplorerStartOpen(HWND desktop)
         if (!icons[i] && apps[i].icon)
             icons[i] = LoadImageW(NULL, apps[i].icon, IMAGE_ICON, 44, 44, LR_LOADFROMFILE);
     }
+    if (!search_folder_icon) search_folder_icon = LoadImageW(NULL, ICON_DIR L"folder.ico", IMAGE_ICON, 32, 32, LR_LOADFROMFILE);
+    if (!search_file_icon) search_file_icon = LoadImageW(NULL, ICON_DIR L"file.ico", IMAGE_ICON, 32, 32, LR_LOADFROMFILE);
     scan_home_programs();
     scan_recent();
+    reset_file_search(popup, FALSE);
     query[0] = 0;
     query_length = 0;
     selected = 0;
@@ -763,6 +848,9 @@ void ExplorerStartRelease(HWND desktop)
     popup = NULL;
     free_home_programs();
     free_recent();
+    if (search_folder_icon) DestroyIcon(search_folder_icon);
+    if (search_file_icon) DestroyIcon(search_file_icon);
+    search_folder_icon = search_file_icon = NULL;
     for (unsigned i = 0; i < APP_COUNT; ++i) {
         if (icons[i]) DestroyIcon(icons[i]);
         icons[i] = NULL;

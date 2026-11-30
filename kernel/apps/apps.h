@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include "../../include/nova_wm_simple_native.h"
 #include "../include/types.h"
 #include "../gdi/gdi.h"
 #include "../wm/wm.h"
@@ -219,6 +220,9 @@ void CalendarOpen(void);
  * pictures in C:\Pictures */
 void PhotosOpen(RamNode *file);
 void PlaceholderOpen(AppId id);
+bool PlaceholderIsWindow(const WND *w);
+bool NetworkPromptIsWindow(const WND *w);
+bool NetworkPromptDescribe(const WND *w, NovaWmNetworkPromptPaint *out);
 /* App Store: a catalog of open-source Windows programs to download and run */
 void StoreOpen(void);
 /* Get or install the App Store program called @name, as its button would;

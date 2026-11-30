@@ -5,6 +5,7 @@
 #include <string.h>
 #include "../../../include/nova_wm_scene.h"
 #include "../../../include/nova_wm_backdrop.h"
+#include "../../../include/nova_wm_simple_native.h"
 #include "../../../kernel/gdi/raster.h"
 #include "../../../kernel/wm/frame.h"
 #include "../../../kernel/wm/menu_view.h"
@@ -23,6 +24,7 @@
 #include "../../../kernel/apps/welcome_view.h"
 #include "../../../kernel/apps/store_view.h"
 #include "../../../kernel/apps/icon_view.h"
+#include "../../../kernel/apps/simple_native_view.h"
 
 __declspec(dllimport) long __stdcall NtNovaWmCtl(const NovaWmRequest *, unsigned long,
                                                 void *, unsigned long);
@@ -43,6 +45,7 @@ __declspec(dllimport) long __stdcall NtNovaWmCtl(const NovaWmRequest *, unsigned
 
 static struct {
     NovaWmSceneFrames frames;
+    NovaWmPlaceholderPaint placeholder;
     UINT32 dock_pixels[NOVA_WM_DOCK_MAX_ITEMS][WM_DOCK_ICON_PIXELS];
     UINT32 start_pixels[NOVA_WM_START_MAX_RESULTS][WM_START_ICON_PIXELS];
     UINT32 home_pixels[NOVA_WM_START_HOME_MAX_ARGB][WM_HOME_ICON_PIXELS];
@@ -586,6 +589,8 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
     bool photos = (snapshot->flags & NOVA_WM_SCENE_FRAME_PHOTOS) != 0;
     bool welcome = (snapshot->flags & NOVA_WM_SCENE_FRAME_WELCOME) != 0;
     bool store = (snapshot->flags & NOVA_WM_SCENE_FRAME_STORE) != 0;
+    bool placeholder = (snapshot->flags & NOVA_WM_SCENE_FRAME_PLACEHOLDER) != 0;
+    bool network_prompt = (snapshot->flags & NOVA_WM_SCENE_FRAME_NETWORK_PROMPT) != 0;
     GdiRect client = RECT(snapshot->client.x, snapshot->client.y, snapshot->client.w, snapshot->client.h);
     if (explorer) {
         long status = capture_explorer(grant, snapshot->native.window);
@@ -658,6 +663,10 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
         else if (store)
             r.expected = (NovaWmSurfaceDesc){
                 .id = snapshot->native.window, .format = NOVA_WM_SCENE_ICON_NATIVE_STORE,
+            };
+        else if (placeholder)
+            r.expected = (NovaWmSurfaceDesc){
+                .id = snapshot->native.window, .format = NOVA_WM_SCENE_ICON_NATIVE_PLACEHOLDER,
             };
         else
             r.expected = snapshot->surface;
@@ -831,6 +840,30 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
     } else if (store) {
         stats->store = paint_store(grant, client);
         if (!stats->store) status = ST_NOT_SUPPORTED;
+    } else if (placeholder) {
+        NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_PLACEHOLDER);
+        r.offset = snapshot->native.window;
+        NovaWmPlaceholderPaint *p = &scene.placeholder;
+        status = NtNovaWmCtl(&r.header, sizeof(r), p, sizeof(*p));
+        if (!status) {
+            if (p->icon.kind != NOVA_WM_ICON_ARGB && p->icon.kind != NOVA_WM_ICON_APP) {
+                status = ST_NOT_SUPPORTED;
+            } else {
+                AppPaintIcon(&p->icon, p->pixels, client.x + 24, client.y + 24, NOVA_WM_PLACEHOLDER_ICON_SIDE);
+                PaintPlaceholderText(client, snapshot->title);
+            }
+        }
+    } else if (network_prompt) {
+        NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_NETWORK_PROMPT);
+        r.offset = snapshot->native.window;
+        NovaWmNetworkPromptPaint prompt;
+        status = NtNovaWmCtl(&r.header, sizeof(r), &prompt, sizeof(prompt));
+        if (!status) {
+            if (!memchr(prompt.network, 0, sizeof(prompt.network)))
+                status = ST_NOT_SUPPORTED;
+            else
+                PaintNetworkPrompt(client, prompt.network);
+        }
     } else {
         status = paint_client(epoch, &snapshot->surface);
     }
@@ -1169,7 +1202,8 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
                    (UINT64)grant.damage.height * m->scale != m->height;
     for (unsigned i = 0; partial && i < count; ++i) {
         if (!(scene.frames.frames[i].flags & (NOVA_WM_SCENE_FRAME_SETTINGS | NOVA_WM_SCENE_FRAME_WELCOME |
-                                             NOVA_WM_SCENE_FRAME_STORE))) continue;
+                                             NOVA_WM_SCENE_FRAME_STORE | NOVA_WM_SCENE_FRAME_PLACEHOLDER |
+                                             NOVA_WM_SCENE_FRAME_NETWORK_PROMPT))) continue;
         change_render_state(&grant, NOVA_WM_SCENE_REDRAW);
         return;
     }
@@ -1193,7 +1227,8 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         else if (!(frame->flags & (NOVA_WM_SCENE_FRAME_NOTEPAD | NOVA_WM_SCENE_FRAME_TERMINAL |
                                    NOVA_WM_SCENE_FRAME_EXPLORER | NOVA_WM_SCENE_FRAME_SETTINGS |
                                    NOVA_WM_SCENE_FRAME_PHOTOS | NOVA_WM_SCENE_FRAME_WELCOME |
-                                   NOVA_WM_SCENE_FRAME_STORE))) ++win32_count;
+                                   NOVA_WM_SCENE_FRAME_STORE | NOVA_WM_SCENE_FRAME_PLACEHOLDER |
+                                             NOVA_WM_SCENE_FRAME_NETWORK_PROMPT))) ++win32_count;
         status = paint_frame(&grant, frame, &stats);
         if (status) {
             scene_recover(&grant, status);

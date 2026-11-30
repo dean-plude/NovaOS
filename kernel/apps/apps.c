@@ -5,6 +5,7 @@
 
 #include "apps.h"
 #include "ui_button.h"
+#include "simple_native_view.h"
 #include "ui_scroll_view.h"
 #include "iconset.h"
 #include "../lib/string.h"
@@ -1001,28 +1002,23 @@ void AppDescribeNodeIcon(RamNode *node, int size, int scale, NovaWmIconPaint *ou
 #define PH_W 440
 #define PH_H 170
 
-static GdiRect ph_ok(const WND *w)
-{
-    GdiRect c = WmClientRect(w);
-    return RECT(c.x + c.w - 112, c.y + c.h - 48, 96, 32);
-}
-
 static void ph_paint(WND *w)
 {
     GdiRect c = WmClientRect(w);
     AppId id = (AppId)w->app;
-    AppDrawIcon(id, c.x + 24, c.y + 24, 48);
-    GdiTextBold(c.x + 92, c.y + 26, AppGetInfo(id)->name, UI_TEXT);
-    GdiTextT(c.x + 92, c.y + 48, "isn't available on NovaOS yet.", UI_TEXT2);
-    GdiTextT(c.x + 92, c.y + 70, "NovaOS runs Windows programs from C:\\Programs,", UI_TEXT3);
-    GdiTextT(c.x + 92, c.y + 88, "but this one isn't installed.", UI_TEXT3);
-    UiButton(ph_ok(w), "OK", true);
+    AppDrawIcon(id, c.x + 24, c.y + 24, NOVA_WM_PLACEHOLDER_ICON_SIDE);
+    PaintPlaceholderText(c, AppGetInfo(id)->name);
+}
+
+bool PlaceholderIsWindow(const WND *w)
+{
+    return w && w->on_paint == ph_paint && w->app >= 0 && w->app < APP_COUNT;
 }
 
 static void ph_mouse(WND *w, WmMouseMsg msg, int x, int y)
 {
     GdiRect c = WmClientRect(w);
-    if (msg == WM_MOUSE_UP && UiHit(ph_ok(w), x + c.x, y + c.y))
+    if (msg == WM_MOUSE_UP && UiHit(PlaceholderOk(c), x + c.x, y + c.y))
         WmDestroyWindow(w);
 }
 

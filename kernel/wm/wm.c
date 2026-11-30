@@ -20,6 +20,7 @@
 #include "desktop.h"
 #include "../um/um.h"
 #include "../um/um_scanout_turn.h"
+#include "../apps/apps.h"
 #include "../apps/calendar_snapshot.h"
 #include "../apps/notepad_snapshot.h"
 #include "../apps/terminal_snapshot.h"
@@ -2221,7 +2222,8 @@ bool WmCanExportSceneFrames(UINT32 session)
         }
         if (w->session == session &&
             (CalendarIsWindow(w) || NotepadIsWindow(w) || TerminalIsWindow(w) ||
-             WelcomeIsWindow(w) || StoreIsWindow(w))) continue;
+             WelcomeIsWindow(w) || StoreIsWindow(w) || PlaceholderIsWindow(w) ||
+             NetworkPromptIsWindow(w))) continue;
         if (w->session == session && ExplorerIsWindow(w)) {
             if (++explorers > 1) return false;
             continue;
@@ -2265,7 +2267,8 @@ bool WmExportSceneFrames(UINT32 session, NovaWmSceneFrame frames[WM_MAX_WINDOWS]
         bool calendar = CalendarIsWindow(w), notepad = NotepadIsWindow(w);
         bool terminal = TerminalIsWindow(w), explorer = ExplorerIsWindow(w);
         bool settings = SettingsIsWindow(w), photos = PhotosIsWindow(w), welcome = WelcomeIsWindow(w);
-        bool store = StoreIsWindow(w);
+        bool store = StoreIsWindow(w), placeholder = PlaceholderIsWindow(w);
+        bool network_prompt = NetworkPromptIsWindow(w);
         GdiColor tint;
         int icon = export_frame_icon(w, scale, NULL, &tint);
         if (icon == WM_ICON_UNSUPPORTED) return false;
@@ -2286,6 +2289,8 @@ bool WmExportSceneFrames(UINT32 session, NovaWmSceneFrame frames[WM_MAX_WINDOWS]
                      (photos ? NOVA_WM_SCENE_FRAME_PHOTOS : 0) |
                      (welcome ? NOVA_WM_SCENE_FRAME_WELCOME : 0) |
                      (store ? NOVA_WM_SCENE_FRAME_STORE : 0) |
+                     (placeholder ? NOVA_WM_SCENE_FRAME_PLACEHOLDER : 0) |
+                     (network_prompt ? NOVA_WM_SCENE_FRAME_NETWORK_PROMPT : 0) |
                      (frame.popup ? NOVA_WM_SCENE_FRAME_POPUP : 0),
             .hover = frame.hover,
             .icon_scale = icon == NOVA_WM_SCENE_ICON_ARGB ? (UINT32)scale : 0,
@@ -2294,7 +2299,7 @@ bool WmExportSceneFrames(UINT32 session, NovaWmSceneFrame frames[WM_MAX_WINDOWS]
         if (calendar) {
             if (!CalendarDescribePaint(w, &frames[i].calendar.paint)) return false;
             frames[i].calendar.window = (UINT32)w->id;
-        } else if (notepad || terminal || explorer || settings || photos || welcome || store) {
+        } else if (notepad || terminal || explorer || settings || photos || welcome || store || placeholder || network_prompt) {
             frames[i].native.window = (UINT32)w->id;
         } else if (!UmGuiWmDescribeSurface(w, session, &frames[i].surface)) {
             return false;
@@ -2321,7 +2326,8 @@ bool WmExportSceneFrameIcon(UINT32 session, const NovaWmSurfaceDesc *surface,
     bool photos = surface->format == NOVA_WM_SCENE_ICON_NATIVE_PHOTOS;
     bool welcome = surface->format == NOVA_WM_SCENE_ICON_NATIVE_WELCOME;
     bool store = surface->format == NOVA_WM_SCENE_ICON_NATIVE_STORE;
-    if (calendar || notepad || terminal || explorer || settings || photos || welcome || store) {
+    bool placeholder = surface->format == NOVA_WM_SCENE_ICON_NATIVE_PLACEHOLDER;
+    if (calendar || notepad || terminal || explorer || settings || photos || welcome || store || placeholder) {
         NovaWmSurfaceDesc identity = {.id = surface->id, .format = surface->format};
         if (!identity.id || identity.id > INT32_MAX || memcmp(&identity, surface, sizeof(identity)))
             return false;
@@ -2330,7 +2336,8 @@ bool WmExportSceneFrameIcon(UINT32 session, const NovaWmSurfaceDesc *surface,
         if ((calendar && !CalendarIsWindow(w)) || (notepad && !NotepadIsWindow(w)) ||
             (terminal && !TerminalIsWindow(w)) || (explorer && !ExplorerIsWindow(w)) ||
             (settings && !SettingsIsWindow(w)) || (photos && !PhotosIsWindow(w)) ||
-            (welcome && !WelcomeIsWindow(w)) || (store && !StoreIsWindow(w))) return false;
+            (welcome && !WelcomeIsWindow(w)) || (store && !StoreIsWindow(w)) ||
+            (placeholder && !PlaceholderIsWindow(w))) return false;
     } else {
         w = UmGuiWmFindSurface(session, surface);
     }

@@ -22,6 +22,7 @@
 #include "apps.h"
 #include "settings_snapshot.h"
 #include "settings_view.h"
+#include "simple_native_view.h"
 #include "../lib/string.h"
 #include "../ke/printf.h"
 #include "../ke/scheduler.h"
@@ -192,22 +193,25 @@ bool FirewallPageTick(void)
 static WND *g_prompt;
 static UINT64 g_prompt_until;
 
-static GdiRect r_yes(GdiRect c) { return RECT(c.x + 16, c.y + c.h - 44, (c.w - 40) / 2, 30); }
-static GdiRect r_no(GdiRect c)  { return RECT(c.x + 24 + (c.w - 40) / 2, c.y + c.h - 44, (c.w - 40) / 2, 30); }
-
 static void prompt_paint(WND *w)
 {
-    GdiRect c = WmClientRect(w);
-    NovaFwNetwork net;
+    NovaWmNetworkPromptPaint paint;
+    if (NetworkPromptDescribe(w, &paint)) PaintNetworkPrompt(WmClientRect(w), paint.network);
+}
+
+bool NetworkPromptIsWindow(const WND *w)
+{
+    return w && w == g_prompt && w->on_paint == prompt_paint;
+}
+
+bool NetworkPromptDescribe(const WND *w, NovaWmNetworkPromptPaint *out)
+{
+    if (!NetworkPromptIsWindow(w) || !out) return false;
+    NovaFwNetwork net = {0};
     FwGetNetwork(&net);
-    GdiTextBold(c.x + 16, c.y + 12, net.name[0] ? net.name : "Network", UI_TEXT);
-    GdiTextT(c.x + 16, c.y + 38, "Do you want to allow your PC to be", UI_TEXT);
-    GdiTextT(c.x + 16, c.y + 56, "discoverable by other PCs and devices", UI_TEXT);
-    GdiTextT(c.x + 16, c.y + 74, "on this network?", UI_TEXT);
-    GdiTextT(c.x + 16, c.y + 98, "Yes on your home and work networks,", UI_TEXT3);
-    GdiTextT(c.x + 16, c.y + 114, "not on public ones.", UI_TEXT3);
-    UiButton(r_yes(c), "Yes", true);
-    UiButton(r_no(c), "No", false);
+    *out = (NovaWmNetworkPromptPaint){0};
+    strncpy(out->network, net.name, sizeof(out->network) - 1);
+    return true;
 }
 
 static void prompt_answer(int category)
@@ -225,8 +229,8 @@ static void prompt_mouse(WND *w, WmMouseMsg msg, int x, int y)
     if (msg != WM_MOUSE_DOWN) return;
     GdiRect c = WmClientRect(w);
     c.x = c.y = 0;
-    if (UiHit(r_yes(c), x, y)) prompt_answer(1);
-    else if (UiHit(r_no(c), x, y)) prompt_answer(0);
+    if (UiHit(NetworkPromptYes(c), x, y)) prompt_answer(1);
+    else if (UiHit(NetworkPromptNo(c), x, y)) prompt_answer(0);
 }
 
 static bool prompt_tick(WND *w)

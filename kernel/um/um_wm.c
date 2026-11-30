@@ -19,6 +19,7 @@
 #include "../ke/smp.h"
 #include "../ke/waitq.h"
 #include "../gdi/raster.h"
+#include "../apps/apps.h"
 #include "../apps/notepad_snapshot.h"
 #include "../apps/terminal_snapshot.h"
 #include "../apps/explorer_snapshot.h"
@@ -1926,6 +1927,34 @@ static bool scene_welcome_matches(const NovaWmSceneGrant *grant, const WND *w)
            bytes == g_scene_welcome.bytes && !memcmp(g_scene_welcome.paint, g_scene_welcome.live, bytes);
 }
 
+static UINT64 scene_read_simple_native(UINT32 operation, UINT32 id, UINT64 reply)
+{
+    const WND *w = WmWindowById((int)id);
+    if (!w || !w->visible || w->minimized || w->away || w->session != g_session)
+        return ST_INVALID_DEVICE_STATE;
+    if (operation == NOVA_WM_SCENE_NETWORK_PROMPT) {
+        NovaWmNetworkPromptPaint prompt;
+        if (!NetworkPromptDescribe(w, &prompt)) return ST_INVALID_DEVICE_STATE;
+        return NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, &prompt, sizeof(prompt)))
+               ? 0 : UM_STATUS_ACCESS_VIOLATION;
+    }
+
+    if (!PlaceholderIsWindow(w)) return ST_INVALID_DEVICE_STATE;
+    UINT32 scale = GdiScale();
+    if (scale != 1 && scale != 2) return ST_DEVICE_NOT_READY;
+    NovaWmPlaceholderPaint *paint = kzalloc(sizeof(*paint));
+    if (!paint) return ST_NO_MEMORY;
+    FsLock();
+    bkl_acquire();
+    AppDescribeIcon((AppId)w->app, NOVA_WM_PLACEHOLDER_ICON_SIDE, (int)scale, &paint->icon, paint->pixels);
+    bkl_release();
+    FsUnlock();
+    UINT64 status = NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, paint, sizeof(*paint)))
+                    ? 0 : UM_STATUS_ACCESS_VIOLATION;
+    kfree(paint);
+    return status;
+}
+
 static UINT64 scene_read_store(const NovaWmSceneGrant *grant, UINT32 id, UINT64 reply)
 {
     const WND *w = WmWindowById((int)id);
@@ -2251,8 +2280,9 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
     NovaWmRequest q = request.header;
     if (q.version != NOVA_WM_PROTOCOL_VERSION) return ST_REVISION_MISMATCH;
     if (q.size != size || q.reserved ||
-        q.operation < NOVA_WM_REGISTER || q.operation > NOVA_WM_SCENE_SETTINGS_BLUETOOTH ||
-        (q.operation > NOVA_WM_SCENE_TERMINAL && q.operation < NOVA_WM_SCENE_SWITCHER))
+        q.operation < NOVA_WM_REGISTER || q.operation > NOVA_WM_SCENE_NETWORK_PROMPT ||
+        (q.operation > NOVA_WM_SCENE_TERMINAL && q.operation < NOVA_WM_SCENE_SWITCHER) ||
+        (q.operation > NOVA_WM_SCENE_SETTINGS_BLUETOOTH && q.operation < NOVA_WM_SCENE_PLACEHOLDER))
         return ST_INVALID_PARAMETER;
     size_t expected_size = sizeof(q);
     if (q.operation == NOVA_WM_COPY_SURFACE || q.operation == NOVA_WM_SCENE_ICON)
@@ -2261,6 +2291,7 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         q.operation == NOVA_WM_SCENE_REDRAW || q.operation == NOVA_WM_SCENE_DEFER ||
         q.operation == NOVA_WM_SCENE_TRAY || q.operation == NOVA_WM_SCENE_NOTEPAD ||
         q.operation == NOVA_WM_SCENE_WELCOME || q.operation == NOVA_WM_SCENE_STORE ||
+        q.operation == NOVA_WM_SCENE_PLACEHOLDER || q.operation == NOVA_WM_SCENE_NETWORK_PROMPT ||
         q.operation == NOVA_WM_SCENE_DOCK ||
         q.operation == NOVA_WM_SCENE_DOCK_ICON || q.operation == NOVA_WM_SCENE_START_SEARCH ||
         q.operation == NOVA_WM_SCENE_START_SEARCH_ICON || q.operation == NOVA_WM_SCENE_TERMINAL ||
@@ -2363,6 +2394,13 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
             if (request.read.bytes || !request.read.offset || request.read.offset > INT32_MAX)
                 return ST_INVALID_PARAMETER;
             expected_reply = NOVA_WM_WELCOME_MAX_BYTES;
+            break;
+        case NOVA_WM_SCENE_PLACEHOLDER:
+        case NOVA_WM_SCENE_NETWORK_PROMPT:
+            if (request.read.bytes || !request.read.offset || request.read.offset > INT32_MAX)
+                return ST_INVALID_PARAMETER;
+            expected_reply = q.operation == NOVA_WM_SCENE_PLACEHOLDER
+                           ? sizeof(NovaWmPlaceholderPaint) : sizeof(NovaWmNetworkPromptPaint);
             break;
         case NOVA_WM_SCENE_STORE:
             if (request.read.bytes || !request.read.offset || request.read.offset > INT32_MAX)
@@ -2652,6 +2690,8 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
                     status = scene_read_native(&grant, q.operation, (UINT32)request.read.offset, reply);
                 else if (q.operation == NOVA_WM_SCENE_WELCOME)
                     status = scene_read_welcome(&grant, (UINT32)request.read.offset, reply);
+                else if (q.operation == NOVA_WM_SCENE_PLACEHOLDER || q.operation == NOVA_WM_SCENE_NETWORK_PROMPT)
+                    status = scene_read_simple_native(q.operation, (UINT32)request.read.offset, reply);
                 else if (q.operation == NOVA_WM_SCENE_STORE)
                     status = scene_read_store(&grant, (UINT32)request.read.offset, reply);
                 else if (q.operation == NOVA_WM_SCENE_START_AVATAR)

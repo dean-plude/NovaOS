@@ -20,6 +20,17 @@ typedef struct { DWORD dwSize, dwFlags; RECT rcClip; } DTBGOPTS;
 #define DTBG_COMPUTINGREGION 0x0010
 #define DTBG_MIRRORDC 0x0020
 #define DTBG_NOMIRROR 0x0040
+#define HTTB_BACKGROUNDSEG         0x0000
+#define HTTB_FIXEDBORDER           0x0002
+#define HTTB_CAPTION               0x0004
+#define HTTB_RESIZINGBORDER_LEFT   0x0010
+#define HTTB_RESIZINGBORDER_TOP    0x0020
+#define HTTB_RESIZINGBORDER_RIGHT  0x0040
+#define HTTB_RESIZINGBORDER_BOTTOM 0x0080
+#define HTTB_RESIZINGBORDER       (HTTB_RESIZINGBORDER_LEFT | HTTB_RESIZINGBORDER_TOP | \
+                                   HTTB_RESIZINGBORDER_RIGHT | HTTB_RESIZINGBORDER_BOTTOM)
+#define HTTB_SIZINGTEMPLATE        0x0100
+#define HTTB_SYSTEMSIZINGMARGINS   0x0200
 #define OTD_FORCE_RECT_SIZING 1
 #define OTD_NONCLIENT 2
 #define STAP_ALLOW_NONCLIENT 1
@@ -73,6 +84,8 @@ UXAPI HRESULT WINAPI DrawThemeTextEx(HTHEME, HDC, int, int, LPCWSTR, int, DWORD,
 UXAPI HRESULT WINAPI GetThemeBackgroundContentRect(HTHEME, HDC, int, int, const RECT *, RECT *);
 UXAPI HRESULT WINAPI GetThemeBackgroundExtent(HTHEME, HDC, int, int, const RECT *, RECT *);
 UXAPI HRESULT WINAPI GetThemeBackgroundRegion(HTHEME, HDC, int, int, const RECT *, HRGN *);
+UXAPI HRESULT WINAPI HitTestThemeBackground(HTHEME, HDC, int, int, DWORD, const RECT *,
+                                            HRGN, POINT, WORD *);
 UXAPI HRESULT WINAPI GetThemePartSize(HTHEME, HDC, int, int, const RECT *, THEMESIZE, SIZE *);
 UXAPI HRESULT WINAPI GetThemeTextExtent(HTHEME, HDC, int, int, LPCWSTR, int, DWORD, const RECT *, RECT *);
 UXAPI HRESULT WINAPI GetThemeTextMetrics(HTHEME, HDC, int, int, TEXTMETRICW *);

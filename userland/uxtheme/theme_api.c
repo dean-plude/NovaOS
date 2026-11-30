@@ -3,8 +3,6 @@
 #include "theme_session.h"
 #include <string.h>
 
-GDIAPI BOOL PtInRegion(HRGN region, int x, int y);
-
 #define PROPERTY_MISSING HRESULT_FROM_WIN32(ERROR_NOT_FOUND)
 #define WRONG_TYPE HRESULT_FROM_WIN32(1804) /* ERROR_INVALID_DATATYPE */
 #define THEME_DISABLED HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED)
@@ -615,31 +613,6 @@ UXAPI HRESULT WINAPI GetThemeBackgroundExtent(HTHEME h, HDC dc, int part, int st
                                               const RECT *in, RECT *out)
 {
     return content_rect(h, dc, part, state, in, out, -1);
-}
-
-UXAPI HRESULT WINAPI GetThemeBackgroundRegion(HTHEME h, HDC dc, int part, int state,
-                                              const RECT *r, HRGN *out)
-{
-    (void)dc;
-    if (!r || !out) return E_INVALIDARG;
-    SIZE size;
-    HRESULT result = GetThemePartSize(h, dc, part, state, r, TS_DRAW, &size);
-    if (FAILED(result)) return result;
-    if (IsThemeBackgroundPartiallyTransparent(h, part, state)) return E_NOTIMPL;
-    *out = CreateRectRgn(r->left, r->top, r->right, r->bottom);
-    return *out ? S_OK : E_OUTOFMEMORY;
-}
-
-UXAPI HRESULT WINAPI HitTestThemeBackground(HTHEME h, HDC dc, int part, int state, DWORD options,
-                                            const RECT *r, HRGN region, POINT p, WORD *out)
-{
-    if (!r || !out) return E_INVALIDARG;
-    SIZE size;
-    HRESULT result = GetThemePartSize(h, dc, part, state, r, TS_DRAW, &size);
-    if (FAILED(result)) return result;
-    if (options) return E_NOTIMPL;
-    *out = PtInRect(r, p) && (!region || PtInRegion(region, p.x, p.y)) ? HTCLIENT : HTNOWHERE;
-    return S_OK;
 }
 
 static HRESULT draw_text(HTHEME token, HDC dc, int part, int state, LPCWSTR text,

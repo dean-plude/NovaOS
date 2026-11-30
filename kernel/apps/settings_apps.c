@@ -9,9 +9,8 @@
  * button.  Framework packages are left out, as Windows' list leaves them
  * out (they go when nothing uses them; appx refuses to remove one that a
  * package still needs).  Uninstall asks first ("Uninstall" again, or
- * Cancel), then runs "appx remove <full name>" as Windows' deployment
- * service removes a package: as the system, so without UAC's prompt
- * (UmSpawnElevated, as the App Store's installers run).  The keyboard
+ * Cancel), then runs "appx remove-user <full name>" for the signed-in
+ * user. Its shared machine staging stays available to other users. The keyboard
  * works it too: Up and Down choose an app, Delete asks to uninstall it,
  * Enter confirms and Esc cancels.  Each step is logged as "[SETTINGS]
  * Apps: ...", which the core suite's packaged-apps check
@@ -113,7 +112,7 @@ static void refresh_rows(void)
     if (um_registry_generation() != g_gen || um_session_rid() != g_rows_rid) list();
 }
 
-/* Run "appx remove" for row @i */
+/* Deregister the exact package for the account on the screen. */
 static void uninstall(int i)
 {
     g_ask = -1;
@@ -122,8 +121,8 @@ static void uninstall(int i)
     RamNode *appx = RamfsResolve(NULL, "\\Windows\\System32\\appx.exe");
     char cmd[200], err[160];
     if (!appx) { ksnprintf(g_note, sizeof(g_note), "The package installer (appx.exe) is missing."); return; }
-    ksnprintf(cmd, sizeof(cmd), "appx remove %s", g_rows[i].full);
-    g_job = UmSpawnElevated(appx, cmd, appx->parent, NULL, err, sizeof(err));
+    ksnprintf(cmd, sizeof(cmd), "appx remove-user %s", g_rows[i].full);
+    g_job = UmSpawn(appx, cmd, appx->parent, NULL, err, sizeof(err));
     if (!g_job) {
         ksnprintf(g_note, sizeof(g_note), "%s could not be uninstalled: %s", g_rows[i].name, err);
         kprintf("[SETTINGS] Apps: %s could not be uninstalled: %s\n", g_rows[i].full, err);

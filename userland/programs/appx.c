@@ -6,6 +6,7 @@
  *   appx [install] PACKAGE.msix [-AllowUnsigned]
  *   appx list
  *   appx remove NAME | FAMILY | FULLNAME
+ *   appx remove-user FULLNAME
  *   appx start AUMID | NAME [ARGUMENTS...] [-Wait]
  *
  * A package is a zip (zip64 too) with its manifest (AppxManifest.xml), its
@@ -67,9 +68,10 @@
  * A framework package (<Framework>true</Framework>) is installed the same
  * way; it has no applications, and it is not removed while a package that
  * depends on it is installed.
- * Installing and removing write C:\Programs and HKLM, so they need an
- * administrator (Windows' deployment service does that as the system for
- * any user; NovaOS has no such service yet).
+ * Installing and machine-wide removal write C:\Programs and HKLM and
+ * need an administrator. Per-user removal only unregisters the exact
+ * package for the account in the process token. Machine staging and the
+ * shared dependency graph remain available to other accounts.
  * A package's full name and family name are made as Windows makes them:
  * Name_Version_Architecture_ResourceId_PublisherId, the publisher id being
  * the first 64 bits of the SHA-256 of the publisher's name (UTF-16) in
@@ -102,6 +104,7 @@ __declspec(dllimport) LPWSTR *WINAPI CommandLineToArgvW(LPCWSTR cmd, int *argc);
 __declspec(dllimport) LONG WINAPI BCryptOpenAlgorithmProvider(void **alg, LPCWSTR id, LPCWSTR impl, ULONG flags);
 __declspec(dllimport) LONG WINAPI BCryptCloseAlgorithmProvider(void *alg, ULONG flags);
 __declspec(dllimport) LONG WINAPI BCryptHash(void *alg, PUCHAR secret, ULONG slen, PUCHAR in, ULONG n, PUCHAR out, ULONG olen);
+__declspec(dllimport) LONG WINAPI PackageFamilyNameFromFullName(PCWSTR full, UINT32 *length, PWSTR out);
 
 #define REPO_KEY L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository"
 #define CLASSES_KEY L"Software\\Classes\\ActivatableClasses\\Package"
@@ -952,6 +955,90 @@ static HKEY machine_key(const WCHAR *kind, const WCHAR *name, const WCHAR *sub, 
     return h;
 }
 
+/* Use the SID carried by the process token. Do not accept a user hive,
+ * file path, or a fallback account from the command line. */
+static LSTATUS remove_user_hive(HKEY *out)
+{
+    HANDLE token;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return GetLastError();
+    union {
+        TOKEN_USER user;
+        BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    } info;
+    DWORD bytes;
+    BOOL valid = GetTokenInformation(token, TokenUser, &info, sizeof(info), &bytes);
+    DWORD error = valid ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(token);
+    if (error) return error;
+    LPWSTR sid;
+    if (!ConvertSidToStringSidW(info.user.User.Sid, &sid)) return GetLastError();
+    LSTATUS status = RegOpenKeyExW(HKEY_USERS, sid, 0, KEY_READ | KEY_WRITE, out);
+    LocalFree(sid);
+    return status;
+}
+
+static LSTATUS remove_user_key(HKEY user, const WCHAR *key)
+{
+    LSTATUS status = RegDeleteTreeW(user, key);
+    return status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND ? ERROR_SUCCESS : status;
+}
+
+static LSTATUS remove_user_package(HKEY user, const WCHAR *full, const WCHAR *family)
+{
+    WCHAR package[600], found[MAX_PATH], expected[MAX_PATH];
+    if (!package_folder(full, expected)) return ERROR_INVALID_PARAMETER;
+    swprintf(package, ARRAYSIZE(package), L"%ls\\Packages\\%ls", REPO_KEY, full);
+    DWORD size = sizeof(found);
+    LSTATUS status = RegGetValueW(user, package, L"PackageRootFolder", RRF_RT_REG_SZ, NULL, found, &size);
+    if (status) return status;
+    if (_wcsicmp(found, expected)) return ERROR_INVALID_DATA;
+
+    /* The per-user repository is writable. Accept only an exact package
+     * independently recorded in the machine repository. Its framework
+     * packages use the administrator's deployment command. */
+    HKEY machine = machine_key(L"Packages", full, NULL, 0);
+    if (!machine) return ERROR_FILE_NOT_FOUND;
+    DWORD framework = 0;
+    size = sizeof(framework);
+    status = RegGetValueW(machine, NULL, L"Framework", RRF_RT_REG_DWORD, NULL, &framework, &size);
+    BOOL registered = get_str(machine, L"Path", found, ARRAYSIZE(found));
+    RegCloseKey(machine);
+    if (status) return status;
+    if (framework) return ERROR_ACCESS_DENIED;
+    if (!registered || _wcsicmp(found, expected)) return ERROR_INVALID_DATA;
+
+    /* Keep the main entry until the secondary registrations are gone.
+     * An interrupted removal can retry the same exact identity. */
+    WCHAR key[700];
+    swprintf(key, ARRAYSIZE(key), L"%ls\\%ls", CLASSES_KEY, full);
+    status = remove_user_key(user, key);
+    if (status) return status;
+    swprintf(key, ARRAYSIZE(key), L"%ls\\Families\\%ls\\%ls", REPO_KEY, family, full);
+    status = remove_user_key(user, key);
+    if (status) return status;
+    swprintf(key, ARRAYSIZE(key), L"%ls\\Families\\%ls", REPO_KEY, family);
+    RegDeleteKeyW(user, key);                      /* keep the family if it has other members */
+    return remove_user_key(user, package);
+}
+
+static int remove_user_command(const WCHAR *full)
+{
+    WCHAR family[300];
+    UINT32 size = ARRAYSIZE(family);
+    if (!package_full_name(full) || PackageFamilyNameFromFullName(full, &size, family))
+        return ERROR_INVALID_PARAMETER;
+    HKEY user;
+    LSTATUS status = remove_user_hive(&user);
+    if (!status) {
+        status = remove_user_package(user, full, family);
+        RegCloseKey(user);
+    }
+    if (status) printf("appx: %ls: could not unregister the package for this user (error %lu)\n",
+                       full, (unsigned long)status);
+    else printf("Unregistered %ls for this user\n", full);
+    return (int)status;
+}
+
 static void machine_forget(const WCHAR *full)
 {
     WCHAR k[700], fam[300], have[300];
@@ -1361,6 +1448,7 @@ static int usage(void)
     printf("usage: appx [install] PACKAGE.msix [-AllowUnsigned]\n"
            "       appx list\n"
            "       appx remove NAME | FAMILY | FULLNAME\n"
+           "       appx remove-user FULLNAME\n"
            "       appx start AUMID | NAME [ARGUMENTS...] [-Wait]\n");
     return 2;
 }
@@ -1378,6 +1466,8 @@ int main(void)
         r = 0;
     } else if (!_wcsicmp(cmd, L"remove") && argc == 3)
         r = remove_cmd(argv[2]);
+    else if (!_wcsicmp(cmd, L"remove-user"))
+        r = argc == 3 ? remove_user_command(argv[2]) : ERROR_INVALID_PARAMETER;
     else if (!_wcsicmp(cmd, L"start") && argc >= 3) {
         WCHAR args[2048] = L"";
         int wait = 0;

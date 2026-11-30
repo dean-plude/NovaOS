@@ -4,7 +4,6 @@
 #include "palette.h"
 #include "ui_scroll_view.h"
 #include "ui_button.h"
-#include "../gdi/image_view.h"
 
 void ExplorerPaintCommand(GdiRect r, Glyph glyph, const char *label, bool enabled)
 {
@@ -53,7 +52,8 @@ void ExplorerPaintPreviewHint(GdiRect pane)
 
 GdiRect ExplorerPaintPreviewCard(GdiRect pane)
 {
-    GdiRect image = RECT(pane.x + 16, pane.y + 52, pane.w - 32, 126);
+    GdiRect image = RECT(pane.x + 16, pane.y + 52, NOVA_WM_EXPLORER_ITEM_IMAGE_WIDTH,
+                         NOVA_WM_EXPLORER_ITEM_IMAGE_HEIGHT);
     GdiRoundAlpha(image, 10, GDI_WHITE, 12);
     return image;
 }
@@ -331,18 +331,29 @@ static bool valid_drive_preview(const NovaWmExplorerPaint *p, const NovaWmExplor
     return preview->icon.kind == NOVA_WM_ICON_FOLDER && preview->icon.app_id <= FOLDER_PROJECTS && !pixels;
 }
 
+static bool preview_is_image(const NovaWmExplorerItemPreview *item)
+{
+    return item->kind == NOVA_WM_EXPLORER_ITEM_PNG || item->kind == NOVA_WM_EXPLORER_ITEM_ICON;
+}
+
 size_t ExplorerItemPreviewAssetBytes(const NovaWmExplorerItemPreview *item)
 {
     if (!item || (item->scale != 1 && item->scale != 2)) return 0;
-    if (item->kind == NOVA_WM_EXPLORER_ITEM_FOLDER && item->icon.kind == NOVA_WM_ICON_ARGB) {
-        size_t side = NOVA_WM_EXPLORER_DRIVE_ICON_SIDE * item->scale;
+    if (item->icon.kind == NOVA_WM_ICON_ARGB) {
+        size_t side;
+        if (item->kind == NOVA_WM_EXPLORER_ITEM_FOLDER) side = NOVA_WM_EXPLORER_DRIVE_ICON_SIDE;
+        else if (item->kind == NOVA_WM_EXPLORER_ITEM_FILE) side = NOVA_WM_EXPLORER_ITEM_FILE_ICON_SIDE;
+        else return 0;
+        side *= item->scale;
         return side * side * sizeof(UINT32);
     }
-    if (item->kind != NOVA_WM_EXPLORER_ITEM_PNG || item->source_width > NOVA_WM_EXPLORER_ITEM_SOURCE_SIDE ||
-        item->source_height > NOVA_WM_EXPLORER_ITEM_SOURCE_SIDE)
+    if (!preview_is_image(item) || item->icon.kind != NOVA_WM_ICON_NONE ||
+        !item->image_width || !item->image_height ||
+        item->image_width > NOVA_WM_EXPLORER_ITEM_IMAGE_WIDTH * item->scale ||
+        item->image_height > NOVA_WM_EXPLORER_ITEM_IMAGE_HEIGHT * item->scale ||
+        item->image_width % item->scale || item->image_height % item->scale)
         return 0;
-    size_t bytes = (size_t)item->source_width * item->source_height * sizeof(UINT32);
-    return bytes <= NOVA_WM_EXPLORER_ITEM_SOURCE_BYTES ? bytes : 0;
+    return (size_t)item->image_width * item->image_height * sizeof(UINT32);
 }
 
 static bool same_name(const char *a, const char *b)
@@ -367,11 +378,19 @@ static bool valid_item_preview(const NovaWmExplorerPaint *p, const NovaWmExplore
     if ((visible ? slot : -1) != p->selected_row || (visible && !same_name(p->rows[slot].name, item->name)))
         return false;
 
-    if (item->kind == NOVA_WM_EXPLORER_ITEM_PNG)
-        return item->icon.kind == NOVA_WM_ICON_NONE && same_name(item->type, "PNG image") &&
+    if (item->kind != NOVA_WM_EXPLORER_ITEM_FOLDER && visible &&
+        !same_name(p->rows[slot].type, item->type))
+        return false;
+    if (preview_is_image(item)) {
+        bool png = item->kind == NOVA_WM_EXPLORER_ITEM_PNG;
+        return png == same_name(item->type, "PNG image") && (!png || item->dimensions[0]) &&
                ExplorerItemPreviewAssetBytes(item) && pixels;
-    if (item->kind != NOVA_WM_EXPLORER_ITEM_FOLDER || !same_name(item->type, "Folder") ||
-        item->source_width || item->source_height || item->dimensions[0])
+    }
+    if (item->image_width || item->image_height || item->dimensions[0]) return false;
+    if (item->kind == NOVA_WM_EXPLORER_ITEM_FILE)
+        return item->icon.kind == NOVA_WM_ICON_ARGB ? pixels != NULL :
+               item->icon.kind == NOVA_WM_ICON_FILE && !pixels;
+    if (item->kind != NOVA_WM_EXPLORER_ITEM_FOLDER || !same_name(item->type, "Folder"))
         return false;
     if (item->icon.kind == NOVA_WM_ICON_ARGB) return pixels != NULL;
     return item->icon.kind == NOVA_WM_ICON_FOLDER && item->icon.app_id <= FOLDER_PROJECTS && !pixels;
@@ -403,17 +422,19 @@ bool ExplorerPaintSnapshotWithPreviews(const NovaWmExplorerPaint *p, uint64_t ge
         clip(bounds, pane);
         ExplorerPaintPreviewBase(pane);
         if (preview) {
-            int side = NOVA_WM_EXPLORER_DRIVE_ICON_SIDE;
             GdiRect image = ExplorerPaintPreviewCard(pane);
-            AppPaintIcon(&preview->icon, preview_pixels, image.x + (image.w - side) / 2, image.y + 26, side);
+            GdiRect mark = ExplorerPreviewIconRect(image, true);
+            AppPaintIcon(&preview->icon, preview_pixels, mark.x, mark.y, mark.w);
             ExplorerPaintPreviewDetails(pane, c, preview->name, "Folder", preview->items, NULL);
         } else if (item) {
             GdiRect image = ExplorerPaintPreviewCard(pane);
-            if (item->kind == NOVA_WM_EXPLORER_ITEM_FOLDER) {
-                int side = NOVA_WM_EXPLORER_DRIVE_ICON_SIDE;
-                AppPaintIcon(&item->icon, item_pixels, image.x + (image.w - side) / 2, image.y + 26, side);
+            if (preview_is_image(item)) {
+                int w = (int)(item->image_width / item->scale), h = (int)(item->image_height / item->scale);
+                GdiDrawImageDevice(image.x + (image.w - w) / 2, image.y + (image.h - h) / 2, item_pixels,
+                                   (int)item->image_width, (int)item->image_height);
             } else {
-                GdiPaintImageFit(image, item_pixels, (int)item->source_width, (int)item->source_height);
+                GdiRect mark = ExplorerPreviewIconRect(image, item->kind == NOVA_WM_EXPLORER_ITEM_FOLDER);
+                AppPaintIcon(&item->icon, item_pixels, mark.x, mark.y, mark.w);
             }
             ExplorerPaintPreviewDetails(pane, c, item->name, item->type, item->size, item->dimensions);
         } else {

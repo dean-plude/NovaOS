@@ -19,6 +19,8 @@
 #include "apps.h"
 #include "explorer_snapshot.h"
 #include "explorer_view.h"
+#include "../gdi/image_view.h"
+#include "../gdi/raster.h"
 #include "../lib/string.h"
 #include "../mm/vmm.h"
 #include "../ke/printf.h"
@@ -571,11 +573,6 @@ bool ExplorerIsWindow(const WND *w)
     return w && w->app == APP_EXPLORER && w->on_paint == exp_paint && w->user;
 }
 
-static bool preview_item_supported(const RamNode *item)
-{
-    return item->dir || !strcmp(AppFileTypeName(item), "PNG image");
-}
-
 static bool snapshot_layout(const WND *w, Explorer *copy, GdiRect c, Layout *out)
 {
     if (!ExplorerIsWindow(w) || w->popup || w->owner || w->disabled ||
@@ -583,10 +580,9 @@ static bool snapshot_layout(const WND *w, Explorer *copy, GdiRect c, Layout *out
         return false;
     const Explorer *e = w->user;
     if (e->dir && RamfsDetached(e->dir)) return false;
-    if (preview_width(c)) {
+    if (!e->dir && preview_width(c)) {
         RamNode *selected = row_at(e, e->sel);
-        if (selected && (e->dir ? !preview_item_supported(selected)
-                                : !selected->dir || selected->parent || RamfsDetached(selected)))
+        if (selected && (!selected->dir || selected->parent || RamfsDetached(selected)))
             return false;
     }
     *copy = *e;
@@ -748,8 +744,13 @@ bool ExplorerCopyDrivePreviewIcon(const WND *w, const NovaWmExplorerDrivePreview
            !memcmp(preview, &live, sizeof(live));
 }
 
+typedef struct {
+    const IconImage *image;
+    FolderKind folder;
+} ItemPreviewAsset;
+
 static bool describe_item_preview(const WND *w, uint64_t generation, uint32_t scale,
-                                  NovaWmExplorerItemPreview *out, UINT32 *folder_pixels, const UINT32 **photo)
+                                  NovaWmExplorerItemPreview *out, ItemPreviewAsset *asset)
 {
     if (!w || !out || !generation || (scale != 1 && scale != 2) || scale != (uint32_t)GdiScale())
         return false;
@@ -769,50 +770,65 @@ static bool describe_item_preview(const WND *w, uint64_t generation, uint32_t sc
         out->kind = NOVA_WM_EXPLORER_ITEM_FOLDER;
         strcpy(out->type, "Folder");
         ksnprintf(out->size, sizeof(out->size), "%d items", RamfsCount(item));
-        AppDescribeFolderIcon(AppFolderKind(item), NOVA_WM_EXPLORER_DRIVE_ICON_SIDE, (int)scale, &out->icon, folder_pixels);
+        FolderKind folder = AppFolderKind(item);
+        AppDescribeFolderIcon(folder, NOVA_WM_EXPLORER_DRIVE_ICON_SIDE, (int)scale, &out->icon, NULL);
+        if (asset) asset->folder = folder;
         return true;
     }
 
-    GdiIcon *icon = AppFileIcon(item);
-    if (!IconDecode(icon, 0) || !icon->img[0].png) return false;
-    const IconImage *image = &icon->img[0];
-    out->kind = NOVA_WM_EXPLORER_ITEM_PNG;
-    out->source_width = (uint32_t)image->pw;
-    out->source_height = (uint32_t)image->ph;
-    if (!ExplorerItemPreviewAssetBytes(out)) return false;
-    strcpy(out->type, AppFileTypeName(item));
+    strncpy(out->type, AppFileTypeName(item), sizeof(out->type) - 1);
     AppFormatSize(item->size, out->size, sizeof(out->size));
-    ksnprintf(out->dimensions, sizeof(out->dimensions), "%d x %d pixels", image->pw, image->ph);
-    if (photo) *photo = image->px;
-    return true;
+    GdiIcon *icon = AppFileIcon(item);
+    if (!IconDecode(icon, 0)) {
+        out->kind = NOVA_WM_EXPLORER_ITEM_FILE;
+        AppDescribeFileIcon(NOVA_WM_EXPLORER_ITEM_FILE_ICON_SIDE, (int)scale, &out->icon, NULL);
+        return true;
+    }
+
+    const IconImage *image = &icon->img[0];
+    GdiRect card = RECT(0, 0, NOVA_WM_EXPLORER_ITEM_IMAGE_WIDTH, NOVA_WM_EXPLORER_ITEM_IMAGE_HEIGHT);
+    GdiRect fitted = GdiImageFitRect(card, (int)scale, image->pw, image->ph);
+    out->kind = !strcmp(out->type, "PNG image") ? NOVA_WM_EXPLORER_ITEM_PNG : NOVA_WM_EXPLORER_ITEM_ICON;
+    out->image_width = (uint32_t)fitted.w * scale;
+    out->image_height = (uint32_t)fitted.h * scale;
+    if (image->png)
+        ksnprintf(out->dimensions, sizeof(out->dimensions), "%d x %d pixels", image->pw, image->ph);
+    if (asset) asset->image = image;
+    return ExplorerItemPreviewAssetBytes(out) != 0;
 }
 
 bool ExplorerDescribeItemPreview(const WND *w, uint64_t generation, uint32_t scale, NovaWmExplorerItemPreview *out)
 {
-    return describe_item_preview(w, generation, scale, out, NULL, NULL);
+    return describe_item_preview(w, generation, scale, out, NULL);
 }
 
 bool ExplorerCopyItemPreviewAsset(const WND *w, const NovaWmExplorerItemPreview *p, UINT32 *pixels, size_t bytes)
 {
     if (!pixels || !bytes || bytes != ExplorerItemPreviewAssetBytes(p)) return false;
     NovaWmExplorerItemPreview live;
-    const UINT32 *photo = NULL;
-    UINT32 *folder = p->kind == NOVA_WM_EXPLORER_ITEM_FOLDER ? pixels : NULL;
-    if (!describe_item_preview(w, p->generation, p->scale, &live, folder, &photo) || memcmp(p, &live, sizeof(live)))
+    ItemPreviewAsset asset = {0};
+    if (!describe_item_preview(w, p->generation, p->scale, &live, &asset) || memcmp(p, &live, sizeof(live)))
         return false;
-    if (photo) memcpy(pixels, photo, bytes);
-    return true;
+    if (asset.image) {
+        const IconImage *source = asset.image;
+        int width = (int)p->image_width, height = (int)p->image_height;
+        if (width == source->pw && height == source->ph)
+            memcpy(pixels, source->px, bytes);
+        else
+            GdiResampleImage(pixels, width, width, height, source->px, source->pw, source->ph);
+        return true;
+    }
+    NovaWmIconPaint icon;
+    if (p->kind == NOVA_WM_EXPLORER_ITEM_FOLDER)
+        AppDescribeFolderIcon(asset.folder, NOVA_WM_EXPLORER_DRIVE_ICON_SIDE, (int)p->scale, &icon, pixels);
+    else
+        AppDescribeFileIcon(NOVA_WM_EXPLORER_ITEM_FILE_ICON_SIDE, (int)p->scale, &icon, pixels);
+    return !memcmp(&icon, &p->icon, sizeof(icon));
 }
 
 bool ExplorerItemPreviewAssetMatches(const WND *w, const NovaWmExplorerItemPreview *p, const UINT32 *pixels, size_t bytes)
 {
     if (!pixels || !bytes || bytes != ExplorerItemPreviewAssetBytes(p)) return false;
-    if (p->kind == NOVA_WM_EXPLORER_ITEM_PNG) {
-        NovaWmExplorerItemPreview live;
-        const UINT32 *photo = NULL;
-        return describe_item_preview(w, p->generation, p->scale, &live, NULL, &photo) && photo &&
-               !memcmp(p, &live, sizeof(live)) && !memcmp(pixels, photo, bytes);
-    }
     UINT32 *scratch = kmalloc(bytes);
     if (!scratch) return false;
     bool same = ExplorerCopyItemPreviewAsset(w, p, scratch, bytes) && !memcmp(pixels, scratch, bytes);

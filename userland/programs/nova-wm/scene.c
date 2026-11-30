@@ -1315,8 +1315,14 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
     if (explorer_preview && (scene.explorer_preview_mode != explorer_preview || scene.explorer_generation != grant.generation)) {
         const char *kind = "empty";
         if (explorer_preview & NOVA_WM_EXPLORER_PREVIEW_DRIVE) kind = "drive";
-        if (explorer_preview & NOVA_WM_EXPLORER_PREVIEW_ITEM)
-            kind = scene.item_preview.kind == NOVA_WM_EXPLORER_ITEM_PNG ? "photo" : "folder";
+        if (explorer_preview & NOVA_WM_EXPLORER_PREVIEW_ITEM) {
+            switch (scene.item_preview.kind) {
+            case NOVA_WM_EXPLORER_ITEM_PNG: kind = "photo"; break;
+            case NOVA_WM_EXPLORER_ITEM_FILE: kind = "file"; break;
+            case NOVA_WM_EXPLORER_ITEM_ICON: kind = "icon"; break;
+            default: kind = "folder"; break;
+            }
+        }
         printf("nova-wm: painted Explorer %s preview in Ring 3, scene %u\n", kind, grant.scene);
         fflush(stdout);
     }

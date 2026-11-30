@@ -13,7 +13,7 @@
 #define COLS_W   250
 #define LIST_MIN_W (48 + 200 + COLS_W)
 #define CRUMB_CHEVRON 18
-#define EXPLORER_PREVIEW_W 220
+#define EXPLORER_PREVIEW_W (NOVA_WM_EXPLORER_ITEM_IMAGE_WIDTH + 32)
 
 static inline GdiRect r_back(void)         { return RECT(8, 8, 32, 32); }
 static inline GdiRect r_up(void)           { return RECT(42, 8, 32, 32); }
@@ -62,6 +62,12 @@ static inline bool ExplorerSidebarLabelsFit(GdiRect c, int place_count, int scro
 {
     return place_count <= NOVA_WM_EXPLORER_PLACE_COUNT ||
            TB_H + 16 + (place_count - 1) * SIDE_ROW - scroll + 7 + GDI_FONT_H <= c.h;
+}
+
+static inline GdiRect ExplorerPreviewIconRect(GdiRect image, bool folder)
+{
+    int side = folder ? NOVA_WM_EXPLORER_DRIVE_ICON_SIDE : NOVA_WM_EXPLORER_ITEM_FILE_ICON_SIDE;
+    return RECT(image.x + (image.w - side) / 2, image.y + (folder ? 26 : 30), side, side);
 }
 
 int ExplorerCrumbFirst(GdiRect bar, const char *const *labels, int count);

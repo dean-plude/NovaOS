@@ -15,8 +15,11 @@
 #define NOVA_WM_EXPLORER_DRIVE_ICON_SIDE 72
 #define NOVA_WM_EXPLORER_DRIVE_ICON_MAX_BYTES (4u * 4u * NOVA_WM_EXPLORER_DRIVE_ICON_SIDE * NOVA_WM_EXPLORER_DRIVE_ICON_SIDE)
 #define NOVA_WM_EXPLORER_DRIVE_ICON_SLICE_MAX (64u * 1024u)
-#define NOVA_WM_EXPLORER_ITEM_SOURCE_SIDE 4096u
-#define NOVA_WM_EXPLORER_ITEM_SOURCE_BYTES (16u * 1024u * 1024u)
+#define NOVA_WM_EXPLORER_ITEM_FILE_ICON_SIDE 64
+#define NOVA_WM_EXPLORER_ITEM_IMAGE_WIDTH 188
+#define NOVA_WM_EXPLORER_ITEM_IMAGE_HEIGHT 126
+#define NOVA_WM_EXPLORER_ITEM_MAX_BYTES \
+    (4u * 4u * NOVA_WM_EXPLORER_ITEM_IMAGE_WIDTH * NOVA_WM_EXPLORER_ITEM_IMAGE_HEIGHT)
 #define NOVA_WM_EXPLORER_ITEM_SLICE_MAX (64u * 1024u)
 
 enum {
@@ -68,13 +71,16 @@ typedef struct NovaWmExplorerDrivePreview {
 enum {
     NOVA_WM_EXPLORER_ITEM_FOLDER = 1,
     NOVA_WM_EXPLORER_ITEM_PNG = 2,
+    NOVA_WM_EXPLORER_ITEM_FILE = 3,
+    NOVA_WM_EXPLORER_ITEM_ICON = 4,
 };
 
 /* A directory item can be selected even while its row is scrolled out.
- * Folder icons use 72px logical assets; PNGs carry original decoded ARGB. */
+ * Folder and generic icons use logical square assets. Decoded file images
+ * carry a straight-alpha ARGB rectangle already fitted at the device scale. */
 typedef struct NovaWmExplorerItemPreview {
     uint64_t generation;
-    uint32_t scale, item_index, kind, source_width, source_height, reserved;
+    uint32_t scale, item_index, kind, image_width, image_height, reserved;
     NovaWmIconPaint icon;
     char name[NOVA_WM_EXPLORER_NAME_CAP], type[32], size[32], dimensions[40];
 } NovaWmExplorerItemPreview;

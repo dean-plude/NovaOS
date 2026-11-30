@@ -7,7 +7,6 @@ static void draw_preview(Explorer *e, GdiRect c)
     GdiRect pane = off(ExplorerPreviewRect(c), c);
     GdiSetClip(pane);
     ExplorerPaintPreviewBase(pane);
-    int x = pane.x + 16, width = pane.w - 32;
     RamNode *file = row_at(e, e->sel);
     if (!file) {
         ExplorerPaintPreviewHint(pane);
@@ -17,9 +16,9 @@ static void draw_preview(Explorer *e, GdiRect c)
     GdiRect image = ExplorerPaintPreviewCard(pane);
     GdiIcon *icon = !file->dir ? AppFileIcon(file) : NULL;
     if (!IconDrawFit(icon, 0, image)) {
-        int side = NOVA_WM_EXPLORER_DRIVE_ICON_SIDE;
-        if (file->dir) AppDrawFolderKindIcon(AppFolderKind(file), x + (width - side) / 2, image.y + 26, side);
-        else AppDrawFileIcon(x + (width - 64) / 2, image.y + 30, 64);
+        GdiRect mark = ExplorerPreviewIconRect(image, file->dir);
+        if (file->dir) AppDrawFolderKindIcon(AppFolderKind(file), mark.x, mark.y, mark.w);
+        else AppDrawFileIcon(mark.x, mark.y, mark.w);
     }
     char size[32], dimensions[40] = {0};
     if (file->dir) ksnprintf(size, sizeof(size), "%d items", RamfsCount(file));

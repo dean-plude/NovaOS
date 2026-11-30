@@ -2566,7 +2566,7 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
             break;
         case NOVA_WM_SCENE_EXPLORER_ITEM_PIXELS:
             if (!request.read.bytes || request.read.bytes > NOVA_WM_EXPLORER_ITEM_SLICE_MAX ||
-                request.read.offset > NOVA_WM_EXPLORER_ITEM_SOURCE_BYTES - request.read.bytes ||
+                request.read.offset > NOVA_WM_EXPLORER_ITEM_MAX_BYTES - request.read.bytes ||
                 (request.read.offset | request.read.bytes) % sizeof(UINT32))
                 return ST_INVALID_PARAMETER;
             expected_reply = request.read.bytes;

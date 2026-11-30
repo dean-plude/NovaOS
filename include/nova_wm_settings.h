@@ -2,6 +2,7 @@
 #pragma once
 
 #include <stddef.h>
+#include "nova_wm.h"
 #include "nova_wm_icon.h"
 #include "nova_wm_scroll.h"
 #include "nova_wm_wallpaper.h"
@@ -455,3 +456,25 @@ typedef struct {
 
 _Static_assert(offsetof(NovaWmSettingsAccountsPaint, accounts) == 776, "WM Settings Accounts layout");
 _Static_assert(sizeof(NovaWmSettingsAccountsPaint) == 3728, "WM Settings Accounts ABI");
+
+static inline size_t NovaWmSettingsPaintBytes(uint32_t operation)
+{
+    switch (operation) {
+    case NOVA_WM_SCENE_SETTINGS_SYSTEM: return sizeof(NovaWmSettingsSystemPaint);
+    case NOVA_WM_SCENE_SETTINGS_DISPLAY: return sizeof(NovaWmSettingsDisplayPaint);
+    case NOVA_WM_SCENE_SETTINGS_SOUND: return sizeof(NovaWmSettingsSoundPaint);
+    case NOVA_WM_SCENE_SETTINGS_STORAGE: return sizeof(NovaWmSettingsStoragePaint);
+    case NOVA_WM_SCENE_SETTINGS_BACKGROUND: return sizeof(NovaWmSettingsBackgroundPaint);
+    case NOVA_WM_SCENE_SETTINGS_ICONS: return sizeof(NovaWmSettingsIconsPaint);
+    case NOVA_WM_SCENE_SETTINGS_TIME_LANGUAGE: return sizeof(NovaWmSettingsTimePaint);
+    case NOVA_WM_SCENE_SETTINGS_ABOUT: return sizeof(NovaWmSettingsAboutPaint);
+    case NOVA_WM_SCENE_SETTINGS_APPS: return sizeof(NovaWmSettingsAppsPaint);
+    case NOVA_WM_SCENE_SETTINGS_PRINTERS: return sizeof(NovaWmSettingsPrinterPaint);
+    case NOVA_WM_SCENE_SETTINGS_NETWORK: return sizeof(NovaWmSettingsNetworkPaint);
+    case NOVA_WM_SCENE_SETTINGS_WIFI: return sizeof(NovaWmSettingsWifiPaint);
+    case NOVA_WM_SCENE_SETTINGS_FIREWALL: return sizeof(NovaWmSettingsFirewallPaint);
+    case NOVA_WM_SCENE_SETTINGS_BLUETOOTH: return sizeof(NovaWmSettingsBluetoothPaint);
+    case NOVA_WM_SCENE_SETTINGS_ACCOUNTS: return sizeof(NovaWmSettingsAccountsPaint);
+    default: return 0;
+    }
+}

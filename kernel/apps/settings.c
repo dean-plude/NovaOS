@@ -2068,6 +2068,31 @@ bool SettingsIsWindow(const WND *w)
     return w && w->app == APP_SETTINGS && w->on_paint == set_paint && w->user;
 }
 
+uint32_t SettingsScenePaintOperation(const WND *w)
+{
+    if (!SettingsIsWindow(w)) return 0;
+    const Settings *st = w->user;
+    if (st->check) return 0;
+    switch (st->page) {
+    case SETTINGS_PERSONALIZE:
+        return st->ptab ? NOVA_WM_SCENE_SETTINGS_ICONS : NOVA_WM_SCENE_SETTINGS_BACKGROUND;
+    case SETTINGS_SYSTEM: return NOVA_WM_SCENE_SETTINGS_SYSTEM;
+    case SETTINGS_DISPLAY: return NOVA_WM_SCENE_SETTINGS_DISPLAY;
+    case SETTINGS_SOUND: return NOVA_WM_SCENE_SETTINGS_SOUND;
+    case SETTINGS_STORAGE: return NOVA_WM_SCENE_SETTINGS_STORAGE;
+    case SETTINGS_TIME_LANGUAGE: return NOVA_WM_SCENE_SETTINGS_TIME_LANGUAGE;
+    case SETTINGS_ABOUT: return NOVA_WM_SCENE_SETTINGS_ABOUT;
+    case SETTINGS_APPS: return NOVA_WM_SCENE_SETTINGS_APPS;
+    case SETTINGS_PRINTERS: return NOVA_WM_SCENE_SETTINGS_PRINTERS;
+    case SETTINGS_NETWORK: return NOVA_WM_SCENE_SETTINGS_NETWORK;
+    case SETTINGS_WIFI: return NOVA_WM_SCENE_SETTINGS_WIFI;
+    case SETTINGS_FIREWALL: return NOVA_WM_SCENE_SETTINGS_FIREWALL;
+    case SETTINGS_BLUETOOTH: return NOVA_WM_SCENE_SETTINGS_BLUETOOTH;
+    case SETTINGS_ACCOUNTS: return NOVA_WM_SCENE_SETTINGS_ACCOUNTS;
+    default: return 0;
+    }
+}
+
 static bool system_paint_allowed(const WND *w, GdiRect client)
 {
     if (!SettingsIsWindow(w) || w->popup || w->owner || w->disabled || !SettingsClientPaintFits(client))

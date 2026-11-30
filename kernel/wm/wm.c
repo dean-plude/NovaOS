@@ -2246,7 +2246,7 @@ bool WmCanExportSceneFrames(UINT32 session)
             continue;
         }
         if (w->session == session && SettingsIsWindow(w)) {
-            if (++settings > 1) return false;
+            if (++settings > 1 || !SettingsScenePaintOperation(w)) return false;
             continue;
         }
         if (w->session == session && PhotosIsWindow(w)) {
@@ -2318,6 +2318,7 @@ bool WmExportSceneFrames(UINT32 session, NovaWmSceneFrame frames[WM_MAX_WINDOWS]
             frames[i].calendar.window = (UINT32)w->id;
         } else if (notepad || terminal || explorer || settings || photos || welcome || store || placeholder || network_prompt) {
             frames[i].native.window = (UINT32)w->id;
+            if (settings) frames[i].native.paint_operation = SettingsScenePaintOperation(w);
         } else if (!UmGuiWmDescribeSurface(w, session, &frames[i].surface)) {
             return false;
         }

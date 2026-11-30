@@ -10,6 +10,7 @@ struct WND;
  * big kernel locks. Full viewport only: native scrollbar bookkeeping can
  * legitimately change when the page falls outside a partial draw. */
 bool SettingsIsWindow(const struct WND *window);
+uint32_t SettingsScenePaintOperation(const struct WND *window);
 bool SettingsDescribeSystemPaint(const struct WND *window, uint64_t generation, uint32_t scale,
                                  NovaWmSettingsSystemPaint *out);
 bool SettingsCommitSystemPaint(struct WND *window);

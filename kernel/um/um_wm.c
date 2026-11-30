@@ -552,25 +552,6 @@ static bool wm_peer_identity(const UmProcess *p)
            p->session == g_session && p->session == um_session_rid();
 }
 
-static size_t scene_settings_bytes(UINT32 operation)
-{
-    if (operation == NOVA_WM_SCENE_SETTINGS_SOUND) return sizeof(NovaWmSettingsSoundPaint);
-    if (operation == NOVA_WM_SCENE_SETTINGS_STORAGE) return sizeof(NovaWmSettingsStoragePaint);
-    if (operation == NOVA_WM_SCENE_SETTINGS_TIME_LANGUAGE) return sizeof(NovaWmSettingsTimePaint);
-    if (operation == NOVA_WM_SCENE_SETTINGS_ABOUT) return sizeof(NovaWmSettingsAboutPaint);
-    if (operation == NOVA_WM_SCENE_SETTINGS_PRINTERS) return sizeof(NovaWmSettingsPrinterPaint);
-    if (operation == NOVA_WM_SCENE_SETTINGS_NETWORK) return sizeof(NovaWmSettingsNetworkPaint);
-    if (operation == NOVA_WM_SCENE_SETTINGS_FIREWALL) return sizeof(NovaWmSettingsFirewallPaint);
-    if (operation == NOVA_WM_SCENE_SETTINGS_ACCOUNTS) return sizeof(NovaWmSettingsAccountsPaint);
-    if (operation == NOVA_WM_SCENE_SETTINGS_BLUETOOTH) return sizeof(NovaWmSettingsBluetoothPaint);
-    if (operation == NOVA_WM_SCENE_SETTINGS_APPS) return sizeof(NovaWmSettingsAppsPaint);
-    if (operation == NOVA_WM_SCENE_SETTINGS_WIFI) return sizeof(NovaWmSettingsWifiPaint);
-    if (operation == NOVA_WM_SCENE_SETTINGS_BACKGROUND) return sizeof(NovaWmSettingsBackgroundPaint);
-    if (operation == NOVA_WM_SCENE_SETTINGS_ICONS) return sizeof(NovaWmSettingsIconsPaint);
-    if (operation == NOVA_WM_SCENE_SETTINGS_DISPLAY) return sizeof(NovaWmSettingsDisplayPaint);
-    return sizeof(NovaWmSettingsSystemPaint);
-}
-
 #ifdef NOVA_WM_SCENE_TEST
 static bool wm_is_owner(const UmProcess *p)
 {
@@ -1835,9 +1816,10 @@ static UINT64 scene_read_settings(const NovaWmSceneGrant *grant, UINT32 id, UINT
     if (!SettingsIsWindow(w) || !w->visible || w->minimized || w->away || w->session != g_session ||
         scene_is_partial(grant))
         return ST_INVALID_DEVICE_STATE;
+    if (SettingsScenePaintOperation(w) != operation) return ST_RETRY;
 
     scene_discard_settings();
-    size_t bytes = scene_settings_bytes(operation);
+    size_t bytes = NovaWmSettingsPaintBytes(operation);
     bool files = scene_settings_uses_files(operation);
     if (files) FsLock();
     bkl_acquire();
@@ -2612,7 +2594,7 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         case NOVA_WM_SCENE_SETTINGS_ICONS:
             if (request.read.bytes || !request.read.offset || request.read.offset > INT32_MAX)
                 return ST_INVALID_PARAMETER;
-            expected_reply = scene_settings_bytes(q.operation);
+            expected_reply = NovaWmSettingsPaintBytes(q.operation);
             break;
         case NOVA_WM_SCENE_START_SEARCH:
             if (request.read.bytes || request.read.offset) return ST_INVALID_PARAMETER;

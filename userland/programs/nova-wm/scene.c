@@ -609,6 +609,79 @@ static bool paint_store(const NovaWmSceneGrant *grant, GdiRect client)
     return StorePaintSnapshot(&paint->viewport, grant->scene, client, draw_store_icon, &scene.store);
 }
 
+static long paint_settings(const NovaWmSceneGrant *grant, const NovaWmSceneFrame *frame, GdiRect client)
+{
+    UINT32 operation = frame->native.paint_operation;
+    UINT32 window = frame->native.window;
+    switch (operation) {
+    case NOVA_WM_SCENE_SETTINGS_APPS: return paint_settings_apps(grant, window, client);
+    case NOVA_WM_SCENE_SETTINGS_BACKGROUND: return paint_settings_background(grant, window, client);
+    case NOVA_WM_SCENE_SETTINGS_ICONS: return paint_settings_icons(grant, window, client);
+    }
+    union {
+        NovaWmSettingsSystemPaint system;
+        NovaWmSettingsDisplayPaint display;
+        NovaWmSettingsSoundPaint sound;
+        NovaWmSettingsStoragePaint storage;
+        NovaWmSettingsTimePaint time;
+        NovaWmSettingsAboutPaint about;
+        NovaWmSettingsPrinterPaint printers;
+        NovaWmSettingsNetworkPaint network;
+        NovaWmSettingsWifiPaint wifi;
+        NovaWmSettingsFirewallPaint firewall;
+        NovaWmSettingsBluetoothPaint bluetooth;
+        NovaWmSettingsAccountsPaint accounts;
+    } paint;
+    size_t bytes = NovaWmSettingsPaintBytes(operation);
+    if (!bytes || bytes > sizeof(paint)) return ST_NOT_SUPPORTED;
+    NovaWmSceneReadRequest r = read_request(grant, operation);
+    r.offset = window;
+    long status = NtNovaWmCtl(&r.header, sizeof(r), &paint, (unsigned long)bytes);
+    if (status) return status;
+
+    bool rendered;
+    switch (operation) {
+    case NOVA_WM_SCENE_SETTINGS_SYSTEM:
+        rendered = SettingsPaintSystemSnapshot(&paint.system, grant->scene, client);
+        break;
+    case NOVA_WM_SCENE_SETTINGS_DISPLAY:
+        rendered = SettingsPaintDisplaySnapshot(&paint.display, grant->scene, client);
+        break;
+    case NOVA_WM_SCENE_SETTINGS_SOUND:
+        rendered = SettingsPaintSoundSnapshot(&paint.sound, grant->scene, client);
+        break;
+    case NOVA_WM_SCENE_SETTINGS_STORAGE:
+        rendered = SettingsPaintStorageSnapshot(&paint.storage, grant->scene, client);
+        break;
+    case NOVA_WM_SCENE_SETTINGS_TIME_LANGUAGE:
+        rendered = SettingsPaintTimeSnapshot(&paint.time, grant->scene, client);
+        break;
+    case NOVA_WM_SCENE_SETTINGS_ABOUT:
+        rendered = SettingsPaintAboutSnapshot(&paint.about, grant->scene, client);
+        break;
+    case NOVA_WM_SCENE_SETTINGS_PRINTERS:
+        rendered = SettingsPaintPrintersSnapshot(&paint.printers, grant->scene, client);
+        break;
+    case NOVA_WM_SCENE_SETTINGS_NETWORK:
+        rendered = SettingsPaintNetworkSnapshot(&paint.network, grant->scene, client);
+        break;
+    case NOVA_WM_SCENE_SETTINGS_WIFI:
+        rendered = SettingsPaintWifiSnapshot(&paint.wifi, grant->scene, client);
+        break;
+    case NOVA_WM_SCENE_SETTINGS_FIREWALL:
+        rendered = SettingsPaintFirewallSnapshot(&paint.firewall, grant->scene, client);
+        break;
+    case NOVA_WM_SCENE_SETTINGS_BLUETOOTH:
+        rendered = SettingsPaintBluetoothSnapshot(&paint.bluetooth, grant->scene, client);
+        break;
+    case NOVA_WM_SCENE_SETTINGS_ACCOUNTS:
+        rendered = SettingsPaintAccountsSnapshot(&paint.accounts, grant->scene, client);
+        break;
+    default: return ST_NOT_SUPPORTED;
+    }
+    return rendered ? 0 : ST_NOT_SUPPORTED;
+}
+
 static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapshot, NativePaintStats *stats)
 {
     GdiRect f = RECT(snapshot->frame.x, snapshot->frame.y, snapshot->frame.w, snapshot->frame.h);
@@ -742,126 +815,8 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
         status = paint_explorer(grant, client, true);
         stats->explorer = !status;
     } else if (settings) {
-        NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_SETTINGS_SYSTEM);
-        r.offset = snapshot->native.window;
-        NovaWmSettingsSystemPaint system;
-        status = NtNovaWmCtl(&r.header, sizeof(r), &system, sizeof(system));
-        if (!status) {
-            if (SettingsPaintSystemSnapshot(&system, grant->scene, client))
-                stats->settings_operation = r.header.operation;
-            else
-                status = ST_NOT_SUPPORTED;
-        } else if (status == ST_DEVICE_NOT_READY) {
-            NovaWmSettingsDisplayPaint display;
-            r.header.operation = NOVA_WM_SCENE_SETTINGS_DISPLAY;
-            status = NtNovaWmCtl(&r.header, sizeof(r), &display, sizeof(display));
-            if (!status && SettingsPaintDisplaySnapshot(&display, grant->scene, client))
-                stats->settings_operation = r.header.operation;
-            else if (!status)
-                status = ST_NOT_SUPPORTED;
-        }
-        if (status == ST_DEVICE_NOT_READY) {
-            NovaWmSettingsSoundPaint sound;
-            r.header.operation = NOVA_WM_SCENE_SETTINGS_SOUND;
-            status = NtNovaWmCtl(&r.header, sizeof(r), &sound, sizeof(sound));
-            if (!status && SettingsPaintSoundSnapshot(&sound, grant->scene, client))
-                stats->settings_operation = r.header.operation;
-            else if (!status)
-                status = ST_NOT_SUPPORTED;
-        }
-        if (status == ST_DEVICE_NOT_READY) {
-            NovaWmSettingsStoragePaint storage;
-            r.header.operation = NOVA_WM_SCENE_SETTINGS_STORAGE;
-            status = NtNovaWmCtl(&r.header, sizeof(r), &storage, sizeof(storage));
-            if (!status && SettingsPaintStorageSnapshot(&storage, grant->scene, client))
-                stats->settings_operation = r.header.operation;
-            else if (!status)
-                status = ST_NOT_SUPPORTED;
-        }
-        if (status == ST_DEVICE_NOT_READY) {
-            NovaWmSettingsAboutPaint about;
-            r.header.operation = NOVA_WM_SCENE_SETTINGS_ABOUT;
-            status = NtNovaWmCtl(&r.header, sizeof(r), &about, sizeof(about));
-            if (!status && SettingsPaintAboutSnapshot(&about, grant->scene, client))
-                stats->settings_operation = r.header.operation;
-            else if (!status)
-                status = ST_NOT_SUPPORTED;
-        }
-        if (status == ST_DEVICE_NOT_READY) {
-            status = paint_settings_background(grant, snapshot->native.window, client);
-            if (!status) stats->settings_operation = NOVA_WM_SCENE_SETTINGS_BACKGROUND;
-        }
-        if (status == ST_DEVICE_NOT_READY) {
-            NovaWmSettingsTimePaint time;
-            r.header.operation = NOVA_WM_SCENE_SETTINGS_TIME_LANGUAGE;
-            status = NtNovaWmCtl(&r.header, sizeof(r), &time, sizeof(time));
-            if (!status && SettingsPaintTimeSnapshot(&time, grant->scene, client))
-                stats->settings_operation = r.header.operation;
-            else if (!status)
-                status = ST_NOT_SUPPORTED;
-        }
-        if (status == ST_DEVICE_NOT_READY) {
-            NovaWmSettingsPrinterPaint printers;
-            r.header.operation = NOVA_WM_SCENE_SETTINGS_PRINTERS;
-            status = NtNovaWmCtl(&r.header, sizeof(r), &printers, sizeof(printers));
-            if (!status && SettingsPaintPrintersSnapshot(&printers, grant->scene, client))
-                stats->settings_operation = r.header.operation;
-            else if (!status)
-                status = ST_NOT_SUPPORTED;
-        }
-        if (status == ST_DEVICE_NOT_READY) {
-            NovaWmSettingsNetworkPaint network;
-            r.header.operation = NOVA_WM_SCENE_SETTINGS_NETWORK;
-            status = NtNovaWmCtl(&r.header, sizeof(r), &network, sizeof(network));
-            if (!status && SettingsPaintNetworkSnapshot(&network, grant->scene, client))
-                stats->settings_operation = r.header.operation;
-            else if (!status)
-                status = ST_NOT_SUPPORTED;
-        }
-        if (status == ST_DEVICE_NOT_READY) {
-            status = paint_settings_apps(grant, snapshot->native.window, client);
-            if (!status) stats->settings_operation = NOVA_WM_SCENE_SETTINGS_APPS;
-        }
-        if (status == ST_DEVICE_NOT_READY) {
-            NovaWmSettingsFirewallPaint firewall;
-            r.header.operation = NOVA_WM_SCENE_SETTINGS_FIREWALL;
-            status = NtNovaWmCtl(&r.header, sizeof(r), &firewall, sizeof(firewall));
-            if (!status && SettingsPaintFirewallSnapshot(&firewall, grant->scene, client))
-                stats->settings_operation = r.header.operation;
-            else if (!status)
-                status = ST_NOT_SUPPORTED;
-        }
-        if (status == ST_DEVICE_NOT_READY) {
-            NovaWmSettingsWifiPaint wifi;
-            r.header.operation = NOVA_WM_SCENE_SETTINGS_WIFI;
-            status = NtNovaWmCtl(&r.header, sizeof(r), &wifi, sizeof(wifi));
-            if (!status && SettingsPaintWifiSnapshot(&wifi, grant->scene, client))
-                stats->settings_operation = r.header.operation;
-            else if (!status)
-                status = ST_NOT_SUPPORTED;
-        }
-        if (status == ST_DEVICE_NOT_READY) {
-            NovaWmSettingsBluetoothPaint bluetooth;
-            r.header.operation = NOVA_WM_SCENE_SETTINGS_BLUETOOTH;
-            status = NtNovaWmCtl(&r.header, sizeof(r), &bluetooth, sizeof(bluetooth));
-            if (!status && SettingsPaintBluetoothSnapshot(&bluetooth, grant->scene, client))
-                stats->settings_operation = r.header.operation;
-            else if (!status)
-                status = ST_NOT_SUPPORTED;
-        }
-        if (status == ST_DEVICE_NOT_READY) {
-            NovaWmSettingsAccountsPaint accounts;
-            r.header.operation = NOVA_WM_SCENE_SETTINGS_ACCOUNTS;
-            status = NtNovaWmCtl(&r.header, sizeof(r), &accounts, sizeof(accounts));
-            if (!status && SettingsPaintAccountsSnapshot(&accounts, grant->scene, client))
-                stats->settings_operation = r.header.operation;
-            else if (!status)
-                status = ST_NOT_SUPPORTED;
-        }
-        if (status == ST_DEVICE_NOT_READY) {
-            status = paint_settings_icons(grant, snapshot->native.window, client);
-            if (!status) stats->settings_operation = NOVA_WM_SCENE_SETTINGS_ICONS;
-        }
+        status = paint_settings(grant, snapshot, client);
+        if (!status) stats->settings_operation = snapshot->native.paint_operation;
     } else if (welcome) {
         NovaWmWelcomePaint paint;
         memcpy(&paint, scene.welcome_packet, sizeof(paint));

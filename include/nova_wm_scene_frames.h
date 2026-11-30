@@ -64,7 +64,7 @@ typedef struct NovaWmSceneFrame {
             uint32_t window, reserved[3];
         } calendar;
         struct {
-            uint32_t window, reserved[11];
+            uint32_t window, paint_operation, reserved[10];
         } native;                 /* native app with a separate snapshot */
     };
     NovaWmSceneRect frame, client;   /* desktop logical pixels */

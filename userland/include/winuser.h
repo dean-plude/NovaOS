@@ -1800,6 +1800,7 @@ USERAPI void keybd_event(BYTE vk, BYTE sc, DWORD flags, ULONG_PTR extra);
 USERAPI void mouse_event(DWORD flags, DWORD dx, DWORD dy, DWORD data, ULONG_PTR extra);
 USERAPI BOOL BlockInput(BOOL block);
 USERAPI BOOL GetLastInputInfo(void *lii);
+#define MOD_CONTROL   0x0002
 #define MOD_WIN       0x0008
 #define MOD_NOREPEAT  0x4000
 USERAPI BOOL RegisterHotKey(HWND h, int id, UINT mods, UINT vk);

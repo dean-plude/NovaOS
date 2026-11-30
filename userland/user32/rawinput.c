@@ -275,7 +275,8 @@ static RAWINPUTDEVICE *reg_for(DWORD usage)
  * RIM_INPUTSINK), or NULL when it is not wanted */
 static HWND target_of(const RAWINPUTDEVICE *r, WPARAM *code)
 {
-    HWND fg = GetForegroundWindow();                /* (this process's, if it is in front) */
+    HWND fg = GetForegroundWindow();
+    if (!W_quiet(fg)) fg = NULL;                    /* input goes to this process's window */
     if (r->hwndTarget) {
         if (!IsWindow(r->hwndTarget)) return NULL;
         if (fg) { *code = RIM_INPUT; return r->hwndTarget; }

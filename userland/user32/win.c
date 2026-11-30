@@ -7,6 +7,7 @@
 #include "../../include/nova_gui_shell.h"
 #include "../../include/nova_gui_appbar.h"
 #include "../../include/nova_gui_visibility.h"
+#include "../../include/nova_gui_windows.h"
 
 /* -----------------------------------------------------------------------
  * The lock (recursive; never held while a window procedure runs)
@@ -1506,7 +1507,10 @@ USERAPI HWND SetFocus(HWND h)
 
 USERAPI HWND GetFocus(void) { return W_quiet(g_focus) ? g_focus : 0; }
 USERAPI HWND GetActiveWindow(void) { return W_quiet(g_active) ? g_active : 0; }
-USERAPI HWND GetForegroundWindow(void) { return W_quiet(g_active) ? g_active : 0; }
+USERAPI HWND GetForegroundWindow(void)
+{
+    return (HWND)(ULONG_PTR)NtNovaGuiCtl(0, NOVA_GUI_CTL_FOREGROUND_WINDOW, 0, NULL);
+}
 
 /* The desktop activated or deactivated a top-level window */
 /* The window that stopped being active in the last second, when none of
@@ -1547,8 +1551,13 @@ void top_activated(Wnd *w, int active)
 
 USERAPI BOOL SetForegroundWindow(HWND h)
 {
-    Wnd *w = W(h);
-    if (!w) return FALSE;
+    Wnd *w = W_quiet(h);
+    if (!w) {
+        if (hwnd_foreign(h))
+            return NtNovaGuiCtl(0, NOVA_GUI_CTL_SET_FOREGROUND_WINDOW, (ULONG_PTR)h, NULL) != 0;
+        SetLastError(ERROR_INVALID_WINDOW_HANDLE);
+        return FALSE;
+    }
     w = top_of(w);
     if (w->kid && (w->style & WS_VISIBLE)) {
         HWND target = w->h;
@@ -1796,10 +1805,27 @@ USERAPI BOOL EnumChildWindows(HWND hp, WNDENUMPROC fn, LPARAM lp)
 
 USERAPI BOOL EnumWindows(WNDENUMPROC fn, LPARAM lp)
 {
+    NovaGuiWindows snapshot;
+    BOOL have_snapshot = NtNovaGuiCtl(0, NOVA_GUI_CTL_ENUM_WINDOWS, 0, &snapshot) != 0;
     HWND list[512];
     int n = 0;
-    for (Wnd *c = desktop()->child; c && n < 512; c = c->next) list[n++] = c->h;
-    for (int i = 0; i < n; i++) if (W_quiet(list[i]) && !fn(list[i], lp)) break;
+    LOCK();
+    for (Wnd *c = desktop()->child; c && n < 512; c = c->next)
+        if (!c->foreign_parent && !(c->flags & (WF_MESSAGE_ONLY | WF_DESTROYING)))
+            list[n++] = c->h;
+    UNLOCK();
+    for (int i = 0; i < n; i++) {
+        Wnd *w = W_quiet(list[i]);
+        if (w && !w->parent && !w->foreign_parent && !(w->flags & WF_DESTROYING) &&
+            !fn(list[i], lp)) return FALSE;
+    }
+    if (have_snapshot) {
+        for (UINT i = 0; i < snapshot.count && i < NOVA_GUI_WINDOW_LIMIT; ++i) {
+            HWND h = (HWND)(ULONG_PTR)snapshot.hwnd[i];
+            if (hwnd_foreign(h) && NtNovaGuiCtl(0, NOVA_GUI_CTL_ENUM_WINDOWS, (ULONG_PTR)h, NULL) &&
+                !fn(h, lp)) return FALSE;
+        }
+    }
     return TRUE;
 }
 

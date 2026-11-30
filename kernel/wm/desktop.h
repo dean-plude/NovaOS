@@ -116,6 +116,14 @@ void DesktopOverlayWithReplayedStartSearch(bool dock_replayed);
  * On failure, the output is untouched. */
 bool DesktopDescribeSwitcherPaint(NovaWmSwitcherPaint *out);
 
+/* Alt+Tab on the ordinary overlay, paired with the dock that precedes it.
+ * Capture and copy with the desktop and filesystem locks held. */
+bool DesktopDescribeSwitcherScenePaint(NovaWmSwitcherScenePaint *out);
+bool DesktopCopySwitcherIcon(unsigned index, int scale, UINT32 *pixels);
+bool DesktopDescribeDockPaintBeforeSwitcher(NovaWmDockPaint *out);
+bool DesktopCopyDockIconBeforeSwitcher(unsigned index, int scale, UINT32 *pixels);
+void DesktopOverlayWithReplayedSwitcher(void);
+
 /* Wallpaper / colour themes (Settings > Personalization) */
 int         DesktopThemeCount(void);
 const char *DesktopThemeName(int i);

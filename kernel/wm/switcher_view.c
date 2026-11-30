@@ -5,7 +5,7 @@
 #define CARD_W SWITCHER_CARD_WIDTH
 #define CARD_H 132
 #define CARD_GAP 12
-#define CARD_ICON 48
+#define CARD_ICON NOVA_WM_SWITCHER_ICON_SIDE
 
 void SwitcherPaint(const NovaWmSwitcherPaint *snapshot, SwitcherDrawIcon draw, void *context)
 {

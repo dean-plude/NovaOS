@@ -8,6 +8,8 @@
 #include "../../../kernel/wm/frame.h"
 #include "../../../kernel/wm/dock_view.h"
 #include "../../../kernel/wm/start_search_view.h"
+#include "../../../kernel/wm/switcher_view.h"
+#include "../../../kernel/apps/icon_view.h"
 #include "../../../kernel/apps/calendar_view.h"
 #include "../../../kernel/apps/notepad_view.h"
 #include "../../../kernel/apps/terminal_view.h"
@@ -29,12 +31,14 @@ static struct {
     NovaWmSceneFrames frames;
     UINT32 dock_pixels[NOVA_WM_DOCK_MAX_ITEMS][WM_DOCK_ICON_PIXELS];
     UINT32 start_pixels[NOVA_WM_START_MAX_RESULTS][WM_START_ICON_PIXELS];
+    UINT32 switcher_pixels[NOVA_WM_SWITCHER_MAX_BITMAPS][NOVA_WM_SWITCHER_BITMAP_PIXELS];
+    UINT8 switcher_slots[NOVA_WM_SWITCHER_MAX_CARDS];
     _Alignas(NovaWmNotepadPaint) UINT32 pixels[NOVA_WM_SURFACE_COPY_MAX / sizeof(UINT32)];
     UINT8 terminal_packet[NOVA_WM_TERMINAL_MAX_BYTES];
     UINT8 *background, *image;
     size_t bytes;
     UINT64 cached, sequence, presented_generation, tray_generation, dock_generation, start_generation;
-    UINT64 terminal_generation;
+    UINT64 terminal_generation, switcher_generation;
     UINT32 presented_count, terminal_bytes;
     int calendar_year, calendar_month;
     bool disabled;
@@ -274,7 +278,7 @@ static const UINT32 *start_icon_pixels(void *context, unsigned index)
     return scene.start_pixels[index];
 }
 
-static bool valid_start_icon(const NovaWmIconPaint *icon)
+static bool valid_overlay_icon(const NovaWmIconPaint *icon)
 {
     switch (icon->kind) {
     case NOVA_WM_ICON_NONE:
@@ -308,7 +312,7 @@ static bool valid_start_paint(const NovaWmStartSearchPaint *start, const NovaWmT
     for (unsigned i = 0; i < start->count; i++) {
         const NovaWmStartResultPaint *result = &start->results[i];
         if ((result->flags & ~(NOVA_WM_START_RESULT_SELECTED | NOVA_WM_START_RESULT_HOVERED)) ||
-            !valid_start_icon(&result->icon) ||
+            !valid_overlay_icon(&result->icon) ||
             !memchr(result->title, 0, sizeof(result->title)) ||
             !memchr(result->subtitle, 0, sizeof(result->subtitle)))
             return false;
@@ -342,10 +346,10 @@ static const UINT32 *dock_icon_pixels(void *context, unsigned index)
     return scene.dock_pixels[index];
 }
 
-static bool paint_dock(const NovaWmSceneGrant *grant, bool after_start)
+static bool paint_dock(const NovaWmSceneGrant *grant, UINT32 order)
 {
     NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_DOCK);
-    if (after_start) r.offset = NOVA_WM_SCENE_DOCK_AFTER_START;
+    r.offset = order;
     NovaWmDockPaint dock;
     if (NtNovaWmCtl(&r.header, sizeof(r), &dock, sizeof(dock)) ||
         !dock.count || dock.count > NOVA_WM_DOCK_MAX_ITEMS)
@@ -361,6 +365,75 @@ static bool paint_dock(const NovaWmSceneGrant *grant, bool after_start)
         if (NtNovaWmCtl(&r.header, sizeof(r), scene.dock_pixels[i], r.bytes)) return false;
     }
     DockPaintSnapshot(&dock, dock_icon_pixels, NULL);
+    return true;
+}
+
+static bool valid_switcher_paint(const NovaWmSwitcherScenePaint *snapshot, const NovaWmTargetMode *mode)
+{
+    const NovaWmSwitcherPaint *paint = &snapshot->paint;
+    if ((mode->scale != 1 && mode->scale != 2) ||
+        !paint->count || paint->count > NOVA_WM_SWITCHER_MAX_CARDS || paint->selected >= paint->count ||
+        paint->screen_width <= 0 || paint->screen_height <= 0 ||
+        (UINT32)paint->screen_width != mode->width / mode->scale ||
+        (UINT32)paint->screen_height != mode->height / mode->scale)
+        return false;
+    unsigned bitmaps = 0;
+    for (unsigned i = 0; i < paint->count; i++) {
+        const NovaWmSwitcherCard *card = &paint->cards[i];
+        const NovaWmIconPaint *icon = &snapshot->icons[i];
+        if (!card->window_id) {
+            if (card->flags || card->title[0] || icon->kind != NOVA_WM_ICON_NONE) return false;
+            continue;
+        }
+        if ((card->flags & ~NOVA_WM_SWITCHER_MINIMIZED) ||
+            !memchr(card->title, 0, sizeof(card->title)) ||
+            icon->kind < NOVA_WM_ICON_ARGB || icon->kind > NOVA_WM_ICON_PROGRAM ||
+            !valid_overlay_icon(icon))
+            return false;
+        for (unsigned j = 0; j < i; j++)
+            if (paint->cards[j].window_id == card->window_id) return false;
+        if (icon->kind == NOVA_WM_ICON_ARGB && ++bitmaps > NOVA_WM_SWITCHER_MAX_BITMAPS)
+            return false;
+    }
+    return true;
+}
+
+static void paint_switcher_icon(void *context, UINT32 window_id, GdiRect rect)
+{
+    const NovaWmSwitcherScenePaint *snapshot = context;
+    for (unsigned i = 0; i < snapshot->paint.count; i++) {
+        if (snapshot->paint.cards[i].window_id != window_id) continue;
+        const NovaWmIconPaint *icon = &snapshot->icons[i];
+        const UINT32 *pixels = icon->kind == NOVA_WM_ICON_ARGB ?
+                               scene.switcher_pixels[scene.switcher_slots[i]] : NULL;
+        AppPaintIcon(icon, pixels, rect.x, rect.y, rect.w);
+        return;
+    }
+}
+
+static bool paint_dock_and_switcher(const NovaWmSceneGrant *grant)
+{
+    NovaWmSwitcherScenePaint snapshot;
+    NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_SWITCHER);
+    if (NtNovaWmCtl(&r.header, sizeof(r), &snapshot, sizeof(snapshot)) ||
+        !valid_switcher_paint(&snapshot, &grant->mode))
+        return false;
+
+    unsigned side = NOVA_WM_SWITCHER_ICON_SIDE * grant->mode.scale;
+    r.header.operation = NOVA_WM_SCENE_SWITCHER_ICON;
+    r.bytes = side * side * sizeof(UINT32);
+    unsigned slot = 0;
+    for (unsigned i = 0; i < snapshot.paint.count; i++) {
+        if (snapshot.icons[i].kind != NOVA_WM_ICON_ARGB) continue;
+        r.offset = i;
+        if (NtNovaWmCtl(&r.header, sizeof(r), scene.switcher_pixels[slot], r.bytes)) return false;
+        scene.switcher_slots[i] = (UINT8)slot++;
+    }
+
+    /* Native ordering is dock/tray, then Alt+Tab. Neither phase paints
+     * until all the assets it needs are locally available. */
+    if (!paint_dock(grant, NOVA_WM_SCENE_DOCK_BEFORE_SWITCHER)) return false;
+    SwitcherPaint(&snapshot.paint, paint_switcher_icon, &snapshot);
     return true;
 }
 
@@ -442,8 +515,10 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
     if (!partial) {
         if (paint_start_search(&grant)) {
             overlay_flags = NOVA_WM_SCENE_PRESENT_START_SEARCH;
-            if (paint_dock(&grant, true)) overlay_flags |= NOVA_WM_SCENE_PRESENT_DOCK;
-        } else if (paint_dock(&grant, false)) {
+            if (paint_dock(&grant, NOVA_WM_SCENE_DOCK_AFTER_START)) overlay_flags |= NOVA_WM_SCENE_PRESENT_DOCK;
+        } else if (paint_dock_and_switcher(&grant)) {
+            overlay_flags = NOVA_WM_SCENE_PRESENT_DOCK | NOVA_WM_SCENE_PRESENT_SWITCHER;
+        } else if (paint_dock(&grant, 0)) {
             overlay_flags = NOVA_WM_SCENE_PRESENT_DOCK;
         } else {
             NovaWmTrayPaint tray;
@@ -479,6 +554,11 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         fflush(stdout);
         scene.terminal_generation = grant.generation;
         scene.terminal_bytes = stats.terminal_bytes;
+    }
+    if ((overlay_flags & NOVA_WM_SCENE_PRESENT_SWITCHER) && scene.switcher_generation != grant.generation) {
+        printf("nova-wm: painted Alt+Tab in Ring 3, scene %u\n", grant.scene);
+        fflush(stdout);
+        scene.switcher_generation = grant.generation;
     }
     if ((overlay_flags & NOVA_WM_SCENE_PRESENT_START_SEARCH) && scene.start_generation != grant.generation) {
         printf("nova-wm: painted Start search in Ring 3, scene %u\n", grant.scene);

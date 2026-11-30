@@ -1487,7 +1487,7 @@ static void shell_background(void)
     draw_desktop_icons();
 }
 
-static void shell_overlay_common(DockPaintMode mode, bool start_replayed)
+static void shell_overlay_common(DockPaintMode mode, bool start_replayed, bool switcher_replayed)
 {
     g_hot_ov_n = 0;
     bool files = g_start_open;                          /* (programs' icons, search results) */
@@ -1496,33 +1496,75 @@ static void shell_overlay_common(DockPaintMode mode, bool start_replayed)
     if (files) FsUnlock();
     if (!dock_hidden()) draw_dock(mode);
     draw_menu();
-    draw_switcher();
+    if (!switcher_replayed) draw_switcher();
 }
 
 static void shell_overlay(void)
 {
-    shell_overlay_common(DOCK_PAINT_NATIVE, false);
+    shell_overlay_common(DOCK_PAINT_NATIVE, false, false);
 }
 
 void DesktopOverlayWithReplayedTray(void)
 {
-    shell_overlay_common(DOCK_TRAY_REPLAYED, false);
+    shell_overlay_common(DOCK_TRAY_REPLAYED, false, false);
 }
 
 void DesktopOverlayWithReplayedDock(void)
 {
-    shell_overlay_common(DOCK_REPLAYED, false);
+    shell_overlay_common(DOCK_REPLAYED, false, false);
 }
 
 void DesktopOverlayWithReplayedStartSearch(bool dock_replayed)
 {
-    shell_overlay_common(dock_replayed ? DOCK_REPLAYED : DOCK_PAINT_NATIVE, true);
+    shell_overlay_common(dock_replayed ? DOCK_REPLAYED : DOCK_PAINT_NATIVE, true, false);
+}
+
+void DesktopOverlayWithReplayedSwitcher(void)
+{
+    shell_overlay_common(DOCK_REPLAYED, false, true);
+}
+
+static bool overlay_replay_allowed(void)
+{
+    return g_ready && !g_menu.open && !LogonActive() && !ConsentActive() &&
+           !RecoverySafeMode() && GdiMonitorCount() == 1;
 }
 
 static bool ordinary_overlay_replay_allowed(void)
 {
-    return g_ready && !g_menu.open && !g_switch.on && !LogonActive() && !ConsentActive() &&
-           !RecoverySafeMode() && GdiMonitorCount() == 1;
+    return !g_switch.on && overlay_replay_allowed();
+}
+
+static bool switcher_scene_allowed(void)
+{
+    return overlay_replay_allowed() && g_switch.on && !g_start_open &&
+           !dock_hidden() && GdiScreenW() > 0 && GdiScreenH() >= DOCK_H + 12;
+}
+
+bool DesktopDescribeSwitcherScenePaint(NovaWmSwitcherScenePaint *out)
+{
+    if (!switcher_scene_allowed()) return false;
+    describe_switcher(&out->paint);
+    memset(out->icons, 0, sizeof(out->icons));
+    for (unsigned i = 0; i < out->paint.count; i++) {
+        uint32_t id = out->paint.cards[i].window_id;
+        if (!id) continue;
+        const WND *window = WmWindowById((int)id);
+        if (window)
+            AppDescribeWindowIcon(window, NOVA_WM_SWITCHER_ICON_SIDE, GdiScale(), &out->icons[i], NULL);
+    }
+    return true;
+}
+
+bool DesktopCopySwitcherIcon(unsigned index, int scale, UINT32 *pixels)
+{
+    if (!pixels || scale != GdiScale() || !switcher_scene_allowed() || index >= (unsigned)g_switch.n)
+        return false;
+    const WND *window = WmWindowById(g_switch.ids[index]);
+    if (!window) return false;
+    NovaWmIconPaint icon;
+    AppDescribeWindowIcon(window, NOVA_WM_SWITCHER_ICON_SIDE, scale, &icon, pixels);
+    return icon.kind == NOVA_WM_ICON_ARGB;
 }
 
 static bool start_search_snapshot_allowed(GdiRect panel)
@@ -1604,11 +1646,14 @@ bool DesktopCopyStartResultIcon(unsigned index, int scale, UINT32 *pixels)
     return icon.kind == NOVA_WM_ICON_ARGB;
 }
 
-static bool dock_snapshot_allowed(int sw, int sh, bool after_start)
+typedef enum { DOCK_SCENE_ORDINARY, DOCK_SCENE_AFTER_START, DOCK_SCENE_BEFORE_SWITCHER } DockSceneOrder;
+
+static bool dock_snapshot_allowed(int sw, int sh, DockSceneOrder order)
 {
+    if (order == DOCK_SCENE_BEFORE_SWITCHER) return switcher_scene_allowed();
     if (!ordinary_overlay_replay_allowed() || sw <= 0 || sh < DOCK_H + 12 || dock_hidden())
         return false;
-    return after_start ? start_search_snapshot_allowed(start_panel(sw)) : !g_start_open;
+    return order == DOCK_SCENE_AFTER_START ? start_search_snapshot_allowed(start_panel(sw)) : !g_start_open;
 }
 
 static DockRunning describe_dock_asset(const DockItem *item, const WND *active, int scale,
@@ -1632,10 +1677,10 @@ static DockRunning describe_dock_asset(const DockItem *item, const WND *active, 
     return (DockRunning){ .running = window != NULL, .focused = window && window == active };
 }
 
-static bool describe_dock_paint(NovaWmDockPaint *out, bool after_start)
+static bool describe_dock_paint(NovaWmDockPaint *out, DockSceneOrder order)
 {
     int sw = GdiScreenW(), sh = GdiScreenH();
-    if (!dock_snapshot_allowed(sw, sh, after_start)) return false;
+    if (!dock_snapshot_allowed(sw, sh, order)) return false;
 
     DesktopDockLayout layout;
     build_dock_layout(&layout, sw, sh);
@@ -1672,18 +1717,23 @@ static bool describe_dock_paint(NovaWmDockPaint *out, bool after_start)
 
 bool DesktopDescribeDockPaint(NovaWmDockPaint *out)
 {
-    return describe_dock_paint(out, false);
+    return describe_dock_paint(out, DOCK_SCENE_ORDINARY);
 }
 
 bool DesktopDescribeDockPaintAfterStart(NovaWmDockPaint *out)
 {
-    return describe_dock_paint(out, true);
+    return describe_dock_paint(out, DOCK_SCENE_AFTER_START);
 }
 
-static bool copy_dock_icon(unsigned index, int scale, UINT32 *pixels, bool after_start)
+bool DesktopDescribeDockPaintBeforeSwitcher(NovaWmDockPaint *out)
+{
+    return describe_dock_paint(out, DOCK_SCENE_BEFORE_SWITCHER);
+}
+
+static bool copy_dock_icon(unsigned index, int scale, UINT32 *pixels, DockSceneOrder order)
 {
     int sw = GdiScreenW(), sh = GdiScreenH();
-    if (!pixels || scale != GdiScale() || !dock_snapshot_allowed(sw, sh, after_start)) return false;
+    if (!pixels || scale != GdiScale() || !dock_snapshot_allowed(sw, sh, order)) return false;
 
     DesktopDockLayout layout;
     build_dock_layout(&layout, sw, sh);
@@ -1696,18 +1746,23 @@ static bool copy_dock_icon(unsigned index, int scale, UINT32 *pixels, bool after
 
 bool DesktopCopyDockIcon(unsigned index, int scale, UINT32 *pixels)
 {
-    return copy_dock_icon(index, scale, pixels, false);
+    return copy_dock_icon(index, scale, pixels, DOCK_SCENE_ORDINARY);
 }
 
 bool DesktopCopyDockIconAfterStart(unsigned index, int scale, UINT32 *pixels)
 {
-    return copy_dock_icon(index, scale, pixels, true);
+    return copy_dock_icon(index, scale, pixels, DOCK_SCENE_AFTER_START);
+}
+
+bool DesktopCopyDockIconBeforeSwitcher(unsigned index, int scale, UINT32 *pixels)
+{
+    return copy_dock_icon(index, scale, pixels, DOCK_SCENE_BEFORE_SWITCHER);
 }
 
 bool DesktopDescribeTrayPaint(NovaWmTrayPaint *out)
 {
     int sw = GdiScreenW(), sh = GdiScreenH();
-    if (g_dock_hover >= 0 || !dock_snapshot_allowed(sw, sh, false)) return false;
+    if (g_dock_hover >= 0 || !dock_snapshot_allowed(sw, sh, DOCK_SCENE_ORDINARY)) return false;
     TrayLayout layout = tray_layout(sw, sh);
     int ids[WM_MAX_WINDOWS];
     int tasks = dock_task_ids(ids);

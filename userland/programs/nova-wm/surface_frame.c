@@ -67,11 +67,15 @@ static long paint_client(uint64_t epoch, const NovaWmSurfaceDesc *surface)
             return ST_INVALID_DEVICE_STATE;
         long status = NtNovaWmCtl(&r.header, sizeof(r), pixels, bytes);
         if (status) return status;
-        /* Keep the kernel painter's logical-row boundaries, including
-         * one-pixel rounding at a negative virtual origin. */
-        for (int row = 0; row < count; ++row)
-            GdiBlitBGRAScaled(RECT(left, y + row, right - left, 1),
-                            pixels + (size_t)row * scale * width, width, scale);
+        if (scale == GdiScale() || scale > 1 || y >= 0) {
+            GdiBlitBGRAScaled(RECT(left, y, right - left, count), pixels, width, scale);
+        } else {
+            /* Preserve logical-row clipping when scaling a 1x source
+             * on a 2x target with a negative virtual origin. */
+            for (int row = 0; row < count; ++row)
+                GdiBlitBGRAScaled(RECT(left, y + row, right - left, 1),
+                                pixels + (size_t)row * width, width, scale);
+        }
         y += count;
     }
     return 0;

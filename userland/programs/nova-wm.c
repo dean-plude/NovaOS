@@ -607,7 +607,7 @@ int main(void)
     DWORD session = reply.session;
     for (;;) {
         request.operation = NOVA_WM_WAIT;
-        request.wait_ms = NovaWmSceneEnabled() ? 50 : NOVA_WM_WAIT_MAX_MS;
+        request.wait_ms = NovaWmSceneEnabled() ? 20 : NOVA_WM_WAIT_MAX_MS;
         request.sequence = 0;
         status = ctl(&request, &reply);
         if (status == ST_DEVICE_NOT_READY) continue;   /* consent WAIT expired without any reply */

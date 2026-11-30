@@ -213,8 +213,16 @@ void WmDrawFrame(const WmFrame *w, WmDrawFrameIcon icon, void *context)
 
     /* A light hairline edge: separates the window from dark wallpapers
      * and from windows behind it */
-    if ((w->style & WS_BORDER) && !w->maximized)
-        GdiRoundBorderAlpha(f, rad, GDI_WHITE, w->active ? 40 : 24);
+    if ((w->style & WS_BORDER) && !w->maximized) {
+        /* Captioned frames use the caption palette on all four edges.
+         * The application's client background may be white even when it
+         * paints dark content, and must not show through the nonclient rim. */
+        int highlight = w->active ? 40 : 24;
+        if ((w->style & WS_TITLEBAR) && !acrylic)
+            GdiRoundBorderAlpha(f, rad, GdiLerp(title_bg, GDI_WHITE, highlight), 255);
+        else
+            GdiRoundBorderAlpha(f, rad, GDI_WHITE, highlight);
+    }
 }
 
 void WmDrawWindowGlyph(int x, int y, int size, GdiColor color)

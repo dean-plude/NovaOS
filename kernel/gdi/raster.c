@@ -382,6 +382,23 @@ void GdiBlitBGRA(GdiRect dst, const UINT32 *src, int src_stride)
 void GdiBlitBGRAScaled(GdiRect dst, const UINT32 *src, int src_stride, int k)
 {
     if (!g.ready || !src || k < 1) return;
+    if (k == g.target.scale) {
+        int ox = dst.x * k, oy = dst.y * k;
+        int x0 = imax(ox, g.cx0), x1 = imin(ox + dst.w * k, g.cx1);
+        int y0 = imax(oy, g.cy0), y1 = imin(oy + dst.h * k, g.cy1);
+        if (x1 <= x0 || y1 <= y0) return;
+        for (int y = y0; y < y1; y++) {
+            const UINT32 *row = src + (size_t)(y - oy) * src_stride + (x0 - ox);
+            UINT32 *out = g.buf + (INT64)y * g.target.stride + x0;
+            if (g.target.bgr) {
+                for (int x = 0; x < x1 - x0; x++)
+                    out[x] = ((row[x] & 0xFF) << 16) | (row[x] & 0xFF00) | ((row[x] >> 16) & 0xFF);
+            } else {
+                for (int x = 0; x < x1 - x0; x++) out[x] = row[x] & 0xFFFFFF;
+            }
+        }
+        return;
+    }
     if (k > 1) {                                /* device px (x, y) shows source px (x, y) * k / s */
         int sc = g.target.scale, ox = dst.x * sc, oy = dst.y * sc;
         int x0 = imax(ox, g.cx0), y0 = imax(oy, g.cy0);

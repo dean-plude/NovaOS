@@ -148,10 +148,12 @@ NTSTATUS UmWmTargetStage(const NovaWmTargetMode *mode, const NovaWmTargetDamage 
     UINT8 *pixels = kmalloc(rows.bytes);
     if (!pixels) return STATUS_NO_MEMORY;
 
-    for (int y = 0; y < rows.height; y++) {
+    int chunks = rows.pitch == rows.row_bytes ? 1 : rows.height;
+    size_t chunk_bytes = chunks == 1 ? rows.bytes : rows.row_bytes;
+    for (int y = 0; y < chunks; y++) {
         UINT64 address = source + rows.offset + (size_t)y * rows.pitch;
         NTSTATUS status = CopyFromUser(pixels + (size_t)y * rows.row_bytes,
-                                       (const void *)(uintptr_t)address, rows.row_bytes);
+                                      (const void *)(uintptr_t)address, chunk_bytes);
         if (!NT_SUCCESS(status)) {
             kfree(pixels);
             return status;

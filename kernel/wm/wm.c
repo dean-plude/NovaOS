@@ -248,6 +248,20 @@ static GdiRect painted_rect(const WND *w)
  * only its window is redrawn */
 static void dirty_window(const WND *w) { WmInvalidateRect(painted_rect(w)); }
 
+static void dirty_motion(const WND *w, GdiRect old_frame, GdiRect old_preview)
+{
+    GdiRect frame = painted_rect(w);
+    if (memcmp(&old_frame, &frame, sizeof(frame))) {
+        WmInvalidateRect(old_frame);
+        WmInvalidateRect(frame);
+    }
+    GdiRect preview = WmSnapPreview();
+    if (memcmp(&old_preview, &preview, sizeof(preview))) {
+        WmInvalidateRect(old_preview);
+        WmInvalidateRect(preview);
+    }
+}
+
 static UINT64 g_backdrop_generation;
 
 void WmInvalidateBackground(void)
@@ -1489,6 +1503,8 @@ static WND *geometry_current(void)
 
 static void commit_geometry(WND *w, const NovaWmGeometryDecision *d, NovaWmGeometryRect work)
 {
+    bool motion = d->action == NOVA_WM_GEOMETRY_MOVE || d->action == NOVA_WM_GEOMETRY_RESIZE;
+    GdiRect old_frame = painted_rect(w), old_preview = WmSnapPreview();
     if (d->action == NOVA_WM_GEOMETRY_MOVE) {
         g_snap_work = RECT(work.x, work.y, work.w, work.h);
         g_snap_zone = d->snap;
@@ -1498,7 +1514,8 @@ static void commit_geometry(WND *w, const NovaWmGeometryDecision *d, NovaWmGeome
         w->snapped = d->action == NOVA_WM_GEOMETRY_TILE;
     }
     w->frame = RECT(d->frame.x, d->frame.y, d->frame.w, d->frame.h);
-    mark_dirty();
+    if (motion) dirty_motion(w, old_frame, old_preview);
+    else mark_dirty();
 }
 
 void WmGeometryFence(const WND *only)
@@ -2233,10 +2250,11 @@ static void mouse_move(int x, int y, bool delegate)
         GdiRect a = work_at(x, y);
         WmDragGeometry drag = WmGeometryDrag(g_drag->frame, a, x, y,
                                              g_drag_dx, g_drag_dy, tileable(g_drag));
+        GdiRect old_frame = painted_rect(g_drag), old_preview = WmSnapPreview();
         g_drag->frame = drag.frame;
         g_snap_work = a;
         g_snap_zone = drag.snap;
-        mark_dirty();
+        dirty_motion(g_drag, old_frame, old_preview);
         return;
     }
     if (g_resize) {
@@ -2244,9 +2262,10 @@ static void mouse_move(int x, int y, bool delegate)
         if (delegate && offer_geometry(g_resize, NOVA_WM_GEOMETRY_RESIZE_SAMPLE, x, y)) return;
 #endif
         GdiRect work = WmWorkAreaFor(g_resize_start);
+        GdiRect old_frame = painted_rect(g_resize);
         g_resize->frame = WmGeometryResize(g_resize_start, work, g_resize_edges,
                                            x - g_resize_x, y - g_resize_y);
-        mark_dirty();
+        dirty_motion(g_resize, old_frame, RECT(0, 0, 0, 0));
         return;
     }
     if (g_grab) { to_client(g_grab, WM_MOUSE_MOVE, x, y); return; }

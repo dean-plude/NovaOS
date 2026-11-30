@@ -65,6 +65,18 @@ Il codice dei cinque stream risiede nello stesso checkout. Le compilazioni si es
 
 Il replay mirato su `nova-m7-abd4.img` passa 9 prove su 10, inclusi `proctest`, console x64 e WoW64, report di crash e Settings. Rimane il difetto XAML delle notifiche e del rendering del testo. Il confronto visivo con `ed7fc701` a 1920×1080 è in `m7-shell-preview-integration/m7-visual-comparison/summary.png`. Mostra differenze nelle icone di Start, nella posizione iniziale delle finestre e nella ricerca di File Explorer. Il checkpoint include la correzione della ricerca. Le suite complete, la parità residua e il ritiro del renderer ordinario restano aperti.
 
+### Bordi delle finestre e aggiornamento della scena
+
+La prova manuale di `ff6c4139` a 1920×1080 mostra il colore chiaro
+del client sui bordi laterali e inferiori di File Explorer e Calendar.
+Il bordo delle finestre con barra del titolo usa ora la palette della
+barra del titolo. Durante trascinamento e ridimensionamento si invalida
+l'area occupata dalla finestra e dalla sua ombra prima e dopo lo
+spostamento, insieme alle variazioni dell'anteprima di aggancio. Il
+compositor controlla il danno ogni 20 ms anziché 50 ms quando non
+riceve altri eventi. Il raster a scala uguale evita il ricampionamento
+e il broker copia in blocco quando l'area trasferita è contigua.
+
 ## Estrazione modulare in corso
 
 - `0f48101f` e `8d334d9b` separano la composizione delle superfici USER dalla riproduzione dei painter transitori e dalle loro strutture. La build predefinita conserva ancora la riproduzione durante il porting.

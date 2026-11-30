@@ -2110,7 +2110,10 @@ bool WmCanExportSceneFrames(UINT32 session)
     for (int i = 0; i < WM_MAX_WINDOWS; i++) {
         const WND *w = &g_windows[i];
         if (!shown(w)) continue;
-        if (w->popup) return false;
+        if (w->popup) {
+            if (!UmGuiWmSurfaceEligible(w, session)) return false;
+            continue;
+        }
         if (w->session == session &&
             (CalendarIsWindow(w) || NotepadIsWindow(w) || TerminalIsWindow(w) || WelcomeIsWindow(w))) continue;
         if (w->session == session && ExplorerIsWindow(w)) {
@@ -2174,7 +2177,8 @@ bool WmExportSceneFrames(UINT32 session, NovaWmSceneFrame frames[WM_MAX_WINDOWS]
                      (explorer ? NOVA_WM_SCENE_FRAME_EXPLORER : 0) |
                      (settings ? NOVA_WM_SCENE_FRAME_SETTINGS : 0) |
                      (photos ? NOVA_WM_SCENE_FRAME_PHOTOS : 0) |
-                     (welcome ? NOVA_WM_SCENE_FRAME_WELCOME : 0),
+                     (welcome ? NOVA_WM_SCENE_FRAME_WELCOME : 0) |
+                     (frame.popup ? NOVA_WM_SCENE_FRAME_POPUP : 0),
             .hover = frame.hover,
             .icon_scale = icon == NOVA_WM_SCENE_ICON_ARGB ? (UINT32)scale : 0,
             .icon_kind = icon, .icon_tint = tint,

@@ -20,6 +20,7 @@ enum {
     NOVA_WM_SCENE_FRAME_SETTINGS   = 1u << 8,
     NOVA_WM_SCENE_FRAME_PHOTOS     = 1u << 9,
     NOVA_WM_SCENE_FRAME_WELCOME    = 1u << 10,
+    NOVA_WM_SCENE_FRAME_POPUP      = 1u << 12,
 };
 
 enum {

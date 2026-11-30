@@ -485,6 +485,7 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
         .acrylic = (snapshot->flags & NOVA_WM_SCENE_FRAME_ACRYLIC) != 0,
         .maximized = (snapshot->flags & NOVA_WM_SCENE_FRAME_MAXIMIZED) != 0,
         .fixed_size = (snapshot->flags & NOVA_WM_SCENE_FRAME_FIXED_SIZE) != 0,
+        .popup = (snapshot->flags & NOVA_WM_SCENE_FRAME_POPUP) != 0,
         .hover = snapshot->hover,
     };
     uint64_t epoch = grant->header.epoch;

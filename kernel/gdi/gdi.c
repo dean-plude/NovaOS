@@ -17,6 +17,7 @@
 
 #include "gdi.h"
 #include "font.h"
+#include "present.h"
 #include "../lib/string.h"
 #include "../mm/vmm.h"
 #include "../ke/printf.h"
@@ -475,22 +476,9 @@ static void present_monitor(int head, const Monitor *m, UINT32 *dst, int dstride
     int sx1 = imin((x1 - ox + k - 1) / k, m->dw), sy1 = imin((y1 - oy + k - 1) / k, m->dh);
     if (x1 <= ox || y1 <= oy || sx1 <= sx0 || sy1 <= sy0) return;
     const UINT32 *src = g.buf + (INT64)oy * g.bstride + ox;
-    if (k == 1) {
-        for (int y = sy0; y < sy1; y++)
-            memcpy(dst + (size_t)y * dstride + sx0, src + (INT64)y * g.bstride + sx0,
-                   (size_t)(sx1 - sx0) * sizeof(UINT32));
-    } else {
-        /* Half the scale: the average of each 2x2 block */
-        for (int y = sy0; y < sy1; y++) {
-            const UINT32 *a = src + (INT64)(2 * y) * g.bstride + 2 * sx0, *b = a + g.bstride;
-            UINT32 *o = dst + (size_t)y * dstride;
-            for (int x = sx0; x < sx1; x++, a += 2, b += 2) {
-                UINT32 rb = (a[0] & 0xFF00FF) + (a[1] & 0xFF00FF) + (b[0] & 0xFF00FF) + (b[1] & 0xFF00FF);
-                UINT32 gg = (a[0] & 0x00FF00) + (a[1] & 0x00FF00) + (b[0] & 0x00FF00) + (b[1] & 0x00FF00);
-                o[x] = (((rb + 0x020002) >> 2) & 0xFF00FF) | (((gg + 0x000200) >> 2) & 0x00FF00);
-            }
-        }
-    }
+    GdiCopyPixels(dst + (size_t)sy0 * dstride + sx0, dstride,
+                  src + (INT64)(k * sy0) * g.bstride + k * sx0, g.bstride,
+                  sx1 - sx0, sy1 - sy0, k);
     DisplayStatAdd(DISPLAY_STAT_SCREEN, (UINT64)(sx1 - sx0) * (sy1 - sy0) * 4);
     DisplayHeadDamage(head, sx0, sy0, sx1 - sx0, sy1 - sy0);
 }

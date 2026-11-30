@@ -289,6 +289,7 @@ set(KERNEL_C_SOURCES
     fs/ramfs.c
     fs/fsec.c
     gdi/gdi.c
+    gdi/present.c
     gdi/syscursor.c
     gdi/memory.c
     gdi/png.c

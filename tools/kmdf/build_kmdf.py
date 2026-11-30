@@ -63,7 +63,7 @@ KMDF_HEADERS = '1.33'          # publicinc/wdf/kmdf/<this>: the DDI list the sou
 SAMPLES_REPO = 'https://github.com/microsoft/Windows-driver-samples.git'
 VHID_COMMIT = '2dc3fd3a0cc84a2933f2194e7ec0871584979071'
 VHID_DIR = 'hid/vhidmini2'     # (with the samples' LICENSE, all that is fetched)
-MINGW = '/usr/share/mingw-w64/include'
+MINGW = os.environ.get('NOVA_MINGW_INCLUDE') or '/usr/share/mingw-w64/include'
 
 # mingw-w64's wdm.h follows the Windows 7 WDK.  Where the framework needs a
 # later version of a structure it already defines (adding fields cannot be

@@ -433,6 +433,7 @@ add_custom_command(
             "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/cascadia/CascadiaMono-Regular.ttf"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_hardware_diagnostics.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../userland/programs/hardware_diagnostics.manifest"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../userland/programs/themetest.manifest"
             ${VTERM_SOURCES}
             "${VTERM_DIR}/include/vterm.h"
             "${VTERM_DIR}/include/vterm_keycodes.h"

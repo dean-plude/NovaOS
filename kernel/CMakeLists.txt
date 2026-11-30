@@ -522,6 +522,7 @@ add_custom_command(
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_printers.inc"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_firewall.inc"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_bluetooth.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_wifi.inc"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/bluetooth_glyph.inc"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/printer_glyph.inc"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_photos.h"

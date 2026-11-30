@@ -2,5 +2,5 @@
   "gui": true,
   "system": true,
   "x86": true,
-  "libs": ["bthprops", "comdlg32", "gdiplus", "mmdevapi", "shlwapi", "winspool"]
+  "libs": ["bthprops", "comdlg32", "gdiplus", "mmdevapi", "shlwapi", "winspool", "wlanapi"]
 }

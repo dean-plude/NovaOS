@@ -73,6 +73,10 @@ void AppDrawWindowIcon(const WND *w, int x, int y, int size);
  * a (size * scale)-square buffer, or NULL to query only the asset kind. */
 void AppDescribeIcon(AppId id, int size, int scale, NovaWmIconPaint *out, UINT32 *pixels);
 void AppDescribeWindowIcon(const WND *w, int size, int scale, NovaWmIconPaint *out, UINT32 *pixels);
+void AppDescribeProgramIcon(const char *name, int size, int scale, NovaWmIconPaint *out, UINT32 *pixels);
+void AppDescribeFolderIcon(FolderKind kind, int size, int scale, NovaWmIconPaint *out, UINT32 *pixels);
+/* The caller holds the filesystem lock for a node and its shortcut target. */
+void AppDescribeNodeIcon(RamNode *node, int size, int scale, NovaWmIconPaint *out, UINT32 *pixels);
 /* A file's or folder's icon: .ico files show themselves, programs their
  * own icon, PNG pictures a thumbnail; others a generic icon */
 void AppDrawNodeIcon(RamNode *f, int x, int y, int size);
@@ -81,8 +85,6 @@ void AppDrawFileIcon(int x, int y, int size);
 void AppDrawPcIcon(int x, int y, int size);         /* "This PC" */
 
 /* Special folders (C:\Documents, ...) show their purpose on the folder */
-typedef enum { FOLDER_PLAIN, FOLDER_DOCUMENTS, FOLDER_DOWNLOADS, FOLDER_PICTURES,
-               FOLDER_PROJECTS } FolderKind;
 FolderKind AppFolderKind(const RamNode *dir);
 void AppDrawFolderKindIcon(FolderKind k, int x, int y, int size);
 

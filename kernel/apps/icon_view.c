@@ -219,6 +219,42 @@ static void paint_builtin(const NovaWmIconPaint *icon, int x, int y, int s)
     }
 }
 
+/* Flat folder: a darker back with its tab, a lighter front */
+static void paint_folder(FolderKind k, int x, int y, int s)
+{
+    int r = s * 8 / 100 + 1;
+    GdiRoundRect(RECT(x + s * 6 / 100, y + s * 16 / 100, s * 40 / 100, s * 24 / 100), r,
+                 GDI_C(0xE3, 0x9E, 0x21), GDI_TRANSPARENT);
+    GdiRoundRect(RECT(x + s * 6 / 100, y + s * 24 / 100, s * 88 / 100, s * 60 / 100), r,
+                 GDI_C(0xE3, 0x9E, 0x21), GDI_TRANSPARENT);
+    GdiRoundGradV(RECT(x + s * 6 / 100, y + s * 32 / 100, s * 88 / 100, s * 52 / 100), r,
+                  GDI_C(0xFF, 0xD6, 0x62), GDI_C(0xF7, 0xB9, 0x3A));
+    if (k == FOLDER_PLAIN || s < 28) return;
+    /* the folder's purpose, as a glyph on its front */
+    static const Glyph gl[] = { GL_FOLDER, GL_DOCUMENTS, GL_DOWNLOADS, GL_PICTURES, GL_CODE };
+    int e = s * 36 / 100;
+    AppDrawGlyph(gl[k], x + (s - e) / 2, y + s * 40 / 100, e, GDI_C(0xB0, 0x6E, 0x0C));
+}
+
+/* Flat document: a white page with a folded corner */
+static void paint_file(int x, int y, int s)
+{
+    GdiPoint page[5] = { pt(x, y, s, 20, 6), pt(x, y, s, 60, 6), pt(x, y, s, 80, 26),
+                         pt(x, y, s, 80, 94), pt(x, y, s, 20, 94) };
+    GdiFillPolygon(page, 5, GDI_C(0xC4, 0xCA, 0xD4));
+    int in = s >= 24 ? 16 * 1 : 8;               /* 1 px (1/2 px when tiny) border */
+    GdiPoint inner[5] = { { page[0].x + in, page[0].y + in }, { page[1].x - in / 2, page[1].y + in },
+                          { page[2].x - in, page[2].y + in / 2 }, { page[3].x - in, page[3].y - in },
+                          { page[4].x + in, page[4].y - in } };
+    GdiFillPolygon(inner, 5, GDI_C(0xFA, 0xFB, 0xFD));
+    GdiPoint fold[3] = { pt(x, y, s, 60, 6), pt(x, y, s, 60, 26), pt(x, y, s, 80, 26) };
+    GdiFillPolygon(fold, 3, GDI_C(0xDD, 0xE2, 0xEA));
+    if (s >= 20)
+        for (int i = 0; i < 3; i++)
+            GdiLine(pt(x, y, s, 32, 46 + i * 14), pt(x, y, s, i == 2 ? 56 : 68, 46 + i * 14),
+                    s * 16 * 5 / 100 < 16 ? 16 : s * 16 * 5 / 100, GDI_C(0x9A, 0xA6, 0xB8));
+}
+
 void AppPaintIcon(const NovaWmIconPaint *icon, const UINT32 *pixels, int x, int y, int size)
 {
     switch (icon->kind) {
@@ -238,6 +274,13 @@ void AppPaintIcon(const NovaWmIconPaint *icon, const UINT32 *pixels, int x, int 
         tile(x, y, size, lighten(icon->color, 50), icon->color);
         GdiTextBold(x + (size - GdiTextBoldW(icon->label)) / 2,
                     y + (size - GDI_FONT_H) / 2, icon->label, GDI_WHITE);
+        break;
+    case NOVA_WM_ICON_FOLDER:
+        if (icon->app_id <= FOLDER_PROJECTS)
+            paint_folder((FolderKind)icon->app_id, x, y, size);
+        break;
+    case NOVA_WM_ICON_FILE:
+        paint_file(x, y, size);
         break;
     }
 }

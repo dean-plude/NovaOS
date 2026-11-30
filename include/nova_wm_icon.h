@@ -23,16 +23,23 @@ typedef enum {
     GL_POWER = 18, GL_SPEAKER = 19, GL_PRINTER = 20, GL_SHIELD = 21, GL_BLUETOOTH = 22,
 } Glyph;
 
+typedef enum {
+    FOLDER_PLAIN = 0, FOLDER_DOCUMENTS = 1, FOLDER_DOWNLOADS = 2,
+    FOLDER_PICTURES = 3, FOLDER_PROJECTS = 4,
+} FolderKind;
+
 enum {
     NOVA_WM_ICON_NONE = 0,
     NOVA_WM_ICON_ARGB = 1,
     NOVA_WM_ICON_APP = 2,
     NOVA_WM_ICON_PROGRAM = 3,
+    NOVA_WM_ICON_FOLDER = 4,
+    NOVA_WM_ICON_FILE = 5,
 };
 
 typedef struct NovaWmIconPaint {
     uint32_t kind;
-    uint32_t app_id;      /* APP artwork */
+    uint32_t app_id;      /* AppId or FolderKind, according to kind */
     uint32_t color;       /* fallback tile color, 0x00BBGGRR */
     char label[4];        /* fallback app label or program initial, NUL-terminated */
 } NovaWmIconPaint;

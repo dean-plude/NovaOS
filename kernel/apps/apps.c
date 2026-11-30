@@ -875,44 +875,20 @@ void AppDescribeIcon(AppId id, int size, int scale, NovaWmIconPaint *out, UINT32
     describe_builtin_icon(id, out);
 }
 
-/* Flat folder: a darker back with its tab, a lighter front */
 void AppDrawFolderKindIcon(FolderKind k, int x, int y, int s)
 {
     if (IconDraw(IconSetFolder(k), x, y, s)) return;
-    int r = s * 8 / 100 + 1;
-    GdiRoundRect(RECT(x + s * 6 / 100, y + s * 16 / 100, s * 40 / 100, s * 24 / 100), r,
-                 GDI_C(0xE3, 0x9E, 0x21), GDI_TRANSPARENT);
-    GdiRoundRect(RECT(x + s * 6 / 100, y + s * 24 / 100, s * 88 / 100, s * 60 / 100), r,
-                 GDI_C(0xE3, 0x9E, 0x21), GDI_TRANSPARENT);
-    GdiRoundGradV(RECT(x + s * 6 / 100, y + s * 32 / 100, s * 88 / 100, s * 52 / 100), r,
-                  GDI_C(0xFF, 0xD6, 0x62), GDI_C(0xF7, 0xB9, 0x3A));
-    if (k == FOLDER_PLAIN || s < 28) return;
-    /* the folder's purpose, as a glyph on its front */
-    static const Glyph gl[] = { GL_FOLDER, GL_DOCUMENTS, GL_DOWNLOADS, GL_PICTURES, GL_CODE };
-    int e = s * 36 / 100;
-    AppDrawGlyph(gl[k], x + (s - e) / 2, y + s * 40 / 100, e, GDI_C(0xB0, 0x6E, 0x0C));
+    NovaWmIconPaint icon = { .kind = NOVA_WM_ICON_FOLDER, .app_id = (uint32_t)k };
+    AppPaintIcon(&icon, NULL, x, y, s);
 }
 
 void AppDrawFolderIcon(int x, int y, int s) { AppDrawFolderKindIcon(FOLDER_PLAIN, x, y, s); }
 
-/* Flat document: a white page with a folded corner */
 void AppDrawFileIcon(int x, int y, int s)
 {
     if (IconDraw(IconSetFile(), x, y, s)) return;
-    GdiPoint page[5] = { pt(x, y, s, 20, 6), pt(x, y, s, 60, 6), pt(x, y, s, 80, 26),
-                         pt(x, y, s, 80, 94), pt(x, y, s, 20, 94) };
-    GdiFillPolygon(page, 5, GDI_C(0xC4, 0xCA, 0xD4));
-    int in = s >= 24 ? 16 * 1 : 8;               /* 1 px (1/2 px when tiny) border */
-    GdiPoint inner[5] = { { page[0].x + in, page[0].y + in }, { page[1].x - in / 2, page[1].y + in },
-                          { page[2].x - in, page[2].y + in / 2 }, { page[3].x - in, page[3].y - in },
-                          { page[4].x + in, page[4].y - in } };
-    GdiFillPolygon(inner, 5, GDI_C(0xFA, 0xFB, 0xFD));
-    GdiPoint fold[3] = { pt(x, y, s, 60, 6), pt(x, y, s, 60, 26), pt(x, y, s, 80, 26) };
-    GdiFillPolygon(fold, 3, GDI_C(0xDD, 0xE2, 0xEA));
-    if (s >= 20)
-        for (int i = 0; i < 3; i++)
-            GdiLine(pt(x, y, s, 32, 46 + i * 14), pt(x, y, s, i == 2 ? 56 : 68, 46 + i * 14),
-                    s * 16 * 5 / 100 < 16 ? 16 : s * 16 * 5 / 100, GDI_C(0x9A, 0xA6, 0xB8));
+    NovaWmIconPaint icon = { .kind = NOVA_WM_ICON_FILE };
+    AppPaintIcon(&icon, NULL, x, y, s);
 }
 
 /* Flat monitor: "This PC" */
@@ -975,14 +951,8 @@ void AppDrawProgramIcon(const char *name, int x, int y, int s)
     AppPaintIcon(&icon, NULL, x, y, s);
 }
 
-void AppDescribeWindowIcon(const WND *w, int size, int scale, NovaWmIconPaint *out, UINT32 *pixels)
+void AppDescribeProgramIcon(const char *name, int size, int scale, NovaWmIconPaint *out, UINT32 *pixels)
 {
-    if (w->app >= 0) {
-        AppDescribeIcon((AppId)w->app, size, scale, out, pixels);
-        return;
-    }
-
-    const char *name = w->program[0] ? w->program : w->title;
     FsLock();
     bool exported = IconExport(AppProgramIcon(name), size, scale, pixels);
     FsUnlock();
@@ -991,6 +961,52 @@ void AppDescribeWindowIcon(const WND *w, int size, int scale, NovaWmIconPaint *o
         return;
     }
     describe_program_fallback(name, out);
+}
+
+void AppDescribeWindowIcon(const WND *w, int size, int scale, NovaWmIconPaint *out, UINT32 *pixels)
+{
+    if (w->app >= 0)
+        AppDescribeIcon((AppId)w->app, size, scale, out, pixels);
+    else
+        AppDescribeProgramIcon(w->program[0] ? w->program : w->title, size, scale, out, pixels);
+}
+
+void AppDescribeFolderIcon(FolderKind kind, int size, int scale, NovaWmIconPaint *out, UINT32 *pixels)
+{
+    if (IconExport(IconSetFolder(kind), size, scale, pixels))
+        *out = (NovaWmIconPaint){ .kind = NOVA_WM_ICON_ARGB };
+    else
+        *out = (NovaWmIconPaint){ .kind = NOVA_WM_ICON_FOLDER, .app_id = (uint32_t)kind };
+}
+
+void AppDescribeNodeIcon(RamNode *node, int size, int scale, NovaWmIconPaint *out, UINT32 *pixels)
+{
+    if (!node) {
+        *out = (NovaWmIconPaint){0};
+        return;
+    }
+    if (node->dir) {
+        AppDescribeFolderIcon(AppFolderKind(node), size, scale, out, pixels);
+        return;
+    }
+
+    FileType type = file_type(node);
+    if (type == FT_LINK) {
+        RamNode *target = AppLinkTarget(node);
+        if (target && target != node && file_type(target) != FT_LINK) {
+            AppDescribeNodeIcon(target, size, scale, out, pixels);
+            return;
+        }
+    }
+    if (IconExport(AppFileIcon(node), size, scale, pixels)) {
+        *out = (NovaWmIconPaint){ .kind = NOVA_WM_ICON_ARGB };
+    } else if (type == FT_EXE) {
+        AppDescribeProgramIcon(node->name, size, scale, out, pixels);
+    } else if (IconExport(IconSetFile(), size, scale, pixels)) {
+        *out = (NovaWmIconPaint){ .kind = NOVA_WM_ICON_ARGB };
+    } else {
+        *out = (NovaWmIconPaint){ .kind = NOVA_WM_ICON_FILE };
+    }
 }
 
 /* -----------------------------------------------------------------------

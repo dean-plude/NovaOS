@@ -29,3 +29,68 @@ static bool NetParseUrl(const char *url, char *host, int host_cap, UINT16 *port,
     return true;
 }
 #include "../../kernel/apps/store_catalog.h"
+
+/* Keep the same prefix and recursive directory patterns as the stock Store.
+ * The result is a concrete file path suitable for CreateProcess. */
+static bool store_find_file(const char *base, const char *pattern, char found[MAX_PATH], unsigned depth)
+{
+    pattern += strspn(pattern, "\\/");
+    if (!*pattern) {
+        DWORD attrs = GetFileAttributesA(base);
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY)) return false;
+        strcpy(found, base);
+        return true;
+    }
+    size_t length = strcspn(pattern, "\\/");
+    const char *rest = pattern + length;
+    bool recursive = length == 2 && !strncmp(pattern, "**", 2);
+    char path[MAX_PATH];
+    if (pattern[length - 1] != '*') {
+        int n = snprintf(path, sizeof(path), "%s\\%.*s", base, (int)length, pattern);
+        return n >= 0 && n < (int)sizeof(path) && store_find_file(path, rest, found, depth);
+    }
+    if (recursive && store_find_file(base, rest, found, depth)) return true;
+    if (depth >= 6) return false;
+    int n = snprintf(path, sizeof(path), "%s\\*", base);
+    if (n < 0 || n >= (int)sizeof(path)) return false;
+    WIN32_FIND_DATAA entry;
+    HANDLE search = FindFirstFileA(path, &entry);
+    if (search == INVALID_HANDLE_VALUE) return false;
+    bool resolved = false;
+    do {
+        if (!(entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+            (entry.dwFileAttributes & 0x400 /* FILE_ATTRIBUTE_REPARSE_POINT */) ||
+            !strcmp(entry.cFileName, ".") || !strcmp(entry.cFileName, "..")) continue;
+        if (!recursive && _strnicmp(entry.cFileName, pattern, length - 1)) continue;
+        n = snprintf(path, sizeof(path), "%s\\%s", base, entry.cFileName);
+        if (n >= 0 && n < (int)sizeof(path))
+            resolved = store_find_file(path, recursive ? pattern : rest, found, depth + 1);
+    } while (!resolved && FindNextFileA(search, &entry));
+    FindClose(search);
+    return resolved;
+}
+
+static bool store_downloaded(const StoreApp *app, char path[MAX_PATH])
+{
+    return store_find_file("C:\\Downloads", app->file, path, 0);
+}
+
+static bool store_installed(const StoreApp *app, char path[MAX_PATH])
+{
+    char fallback[MAX_PATH];
+    if (!path) path = fallback;
+    if (app->exe) {
+        const char *base = strspn(app->exe, "\\/") ? "C:" : "C:\\Programs";
+        return store_find_file(base, app->exe, path, 0);
+    }
+    return app->kind == KIND_PORTABLE && store_downloaded(app, path);
+}
+
+typedef enum {
+    STORE_REFRESH_OK,
+    STORE_REFRESH_BADGES_KEPT,
+    STORE_REFRESH_FAILED,
+    STORE_REFRESH_BAD_URL,
+    STORE_REFRESH_BAD_JSON,
+    STORE_REFRESH_WRITE_FAILED,
+} StoreRefreshResult;

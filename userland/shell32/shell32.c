@@ -478,17 +478,11 @@ SHSTDAPI_(HINSTANCE) ShellExecuteA(HWND hwnd, LPCSTR verb, LPCSTR file, LPCSTR p
     return ShellExecuteW(hwnd, verb ? v : 0, f, params ? p : 0, dir ? d : 0, show);
 }
 
-typedef struct {
-    DWORD cbSize; ULONG fMask; HWND hwnd; LPCWSTR lpVerb, lpFile, lpParameters, lpDirectory; int nShow;
-    HINSTANCE hInstApp; void *lpIDList; LPCWSTR lpClass; HANDLE hkeyClass; DWORD dwHotKey;
-    HANDLE hIcon; HANDLE hProcess;
-} SHELLEXECUTEINFOW;
-
 SHSTDAPI_(BOOL) ShellExecuteExW(SHELLEXECUTEINFOW *info)
 {
     WCHAR path[MAX_PATH];
     LPCWSTR file = info->lpFile;
-    if ((info->fMask & 0x04 /* SEE_MASK_IDLIST */) && info->lpIDList && SHGetPathFromIDListW(info->lpIDList, path)) file = path;
+    if ((info->fMask & SEE_MASK_IDLIST) && info->lpIDList && SHGetPathFromIDListW(info->lpIDList, path)) file = path;
     HANDLE proc = 0;
     int e = execute(info->lpVerb, file ? file : (const WCHAR[]){ 0 }, info->lpParameters, info->lpDirectory, &proc);
     info->hInstApp = (HINSTANCE)(ULONG_PTR)(e == ERROR_CANCELLED ? 5 : e ? e : 42);
@@ -497,7 +491,7 @@ SHSTDAPI_(BOOL) ShellExecuteExW(SHELLEXECUTEINFOW *info)
                      e == ERROR_CANCELLED ? ERROR_CANCELLED : ERROR_ACCESS_DENIED);
         return FALSE;
     }
-    if (info->fMask & 0x40 /* SEE_MASK_NOCLOSEPROCESS */) info->hProcess = proc;
+    if (info->fMask & SEE_MASK_NOCLOSEPROCESS) info->hProcess = proc;
     else if (proc) CloseHandle(proc);
     return TRUE;
 }

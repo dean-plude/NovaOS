@@ -1,9 +1,11 @@
-/* Standalone catalog reader and launcher for installed Store applications. */
+/* App Store owns the catalog view and delegates its network refresh to winget. */
 #include <windows.h>
+#include <shellapi.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 #include "native_window_paint.h"
 #include "store_catalog_win32.h"
@@ -18,6 +20,21 @@ static unsigned category, visible_count;
 static int scroll;
 static unsigned visible[STORE_MAX_APPS];
 static char message[96];
+static HANDLE refresh_process;
+static HANDLE install_process;
+static unsigned installing;
+static struct {
+    char text[96];
+    bool failed;
+} row_result[STORE_MAX_APPS];
+#define REFRESH_TIMER 1
+#define INSTALL_TIMER 2
+
+#ifdef _WIN64
+#define NATIVE_SYSTEM L"C:\\Windows\\System32\\"
+#else
+#define NATIVE_SYSTEM L"C:\\Windows\\Sysnative\\"
+#endif
 
 BOOL WINAPI GradientFill(HDC, void *, ULONG, void *, ULONG, ULONG);
 
@@ -145,24 +162,6 @@ static void load_catalog(void)
     }
 }
 
-static bool installed_path(const StoreApp *app, char path[MAX_PATH])
-{
-    int length;
-    if (app->exe) {
-        /* Wildcard archive paths still use the built-in Store's resolver. */
-        if (strpbrk(app->exe, "*?"))
-            return false;
-        length = snprintf(path, MAX_PATH, "%s%s", app->exe[0] == '\\' ? "C:" : "C:\\Programs\\", app->exe);
-    } else if (app->kind == KIND_PORTABLE) {
-        length = snprintf(path, MAX_PATH, "C:\\Downloads\\%s", app->file);
-    } else
-        return false;
-    if (length < 0 || length >= MAX_PATH)
-        return false;
-    DWORD attrs = GetFileAttributesA(path);
-    return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
-}
-
 static void rebuild_rows(void)
 {
     visible_count = 0;
@@ -172,17 +171,150 @@ static void rebuild_rows(void)
         const StoreApp *app = &catalog->apps[i];
         char path[MAX_PATH];
         if (category == CAT_ALL || category == (unsigned)app->category ||
-            (category == CAT_INSTALLED && installed_path(app, path)))
+            (category == CAT_INSTALLED &&
+             (store_installed(app, path) || (app->kind == KIND_PORTABLE && store_downloaded(app, path)))))
             visible[visible_count++] = (unsigned)i;
     }
+}
+
+static void refresh_catalog(HWND w)
+{
+    if (refresh_process) return;
+    if (install_process) {
+        strcpy(message, "Finish the app operation first");
+        InvalidateRect(w, NULL, FALSE);
+        return;
+    }
+    STARTUPINFOW startup = { .cb = sizeof(startup) };
+    PROCESS_INFORMATION process;
+    WCHAR args[] = L"winget.exe --refresh-store-catalog";
+    if (!SetTimer(w, REFRESH_TIMER, 100, NULL)) {
+        strcpy(message, "Could not start catalog refresh");
+    } else if (CreateProcessW(NATIVE_SYSTEM L"winget.exe", args, NULL, NULL, FALSE, CREATE_NO_WINDOW,
+                              NULL, NULL, &startup, &process)) {
+        CloseHandle(process.hThread);
+        refresh_process = process.hProcess;
+        strcpy(message, "Refreshing catalog...");
+    } else {
+        KillTimer(w, REFRESH_TIMER);
+        strcpy(message, "Could not start catalog refresh");
+    }
+    InvalidateRect(w, NULL, FALSE);
+}
+
+static void poll_refresh(HWND w)
+{
+    if (!refresh_process || WaitForSingleObject(refresh_process, 0) == WAIT_TIMEOUT) return;
+    DWORD result = STORE_REFRESH_FAILED;
+    GetExitCodeProcess(refresh_process, &result);
+    CloseHandle(refresh_process);
+    refresh_process = NULL;
+    KillTimer(w, REFRESH_TIMER);
+    const char *status = "Refresh failed; keeping catalog";
+    switch (result) {
+    case STORE_REFRESH_OK:
+    case STORE_REFRESH_BADGES_KEPT:
+        load_catalog();
+        rebuild_rows();
+        memset(row_result, 0, sizeof(row_result));
+        scroll = 0;
+        status = result == STORE_REFRESH_OK ? "Catalog and badges updated" : "Catalog updated; badges kept";
+        break;
+    case STORE_REFRESH_BAD_URL:
+        status = "Catalog URL must use HTTPS";
+        break;
+    case STORE_REFRESH_BAD_JSON:
+        status = "Invalid JSON; keeping catalog";
+        break;
+    case STORE_REFRESH_WRITE_FAILED:
+        status = "Could not save; keeping catalog";
+        break;
+    }
+    strcpy(message, status);
+    InvalidateRect(w, NULL, FALSE);
+}
+
+static unsigned row_button(unsigned index, char path[MAX_PATH])
+{
+    const StoreApp *app = &catalog->apps[index];
+    if (install_process && installing == index && app->kind == KIND_ARCHIVE) return BTN_NONE;
+    if (app->exe && store_installed(app, path))
+        return app->category == CAT_RUNTIMES ? BTN_NONE : BTN_OPEN;
+    if (store_downloaded(app, path)) return app->kind == KIND_PORTABLE ? BTN_RUN : BTN_INSTALL;
+    return BTN_GET;
+}
+
+static void set_row_result(unsigned index, const char *text, bool failed)
+{
+    snprintf(row_result[index].text, sizeof(row_result[index].text), "%s", text);
+    row_result[index].failed = failed;
+}
+
+static void start_install(HWND w, unsigned index, const char *file)
+{
+    if (install_process) {
+        set_row_result(index, "Another app is being installed", true);
+        return;
+    }
+    const StoreApp *app = &catalog->apps[index];
+    WCHAR path[MAX_PATH], parameters[MAX_PATH + 40];
+    const WCHAR *program = path, *args = NULL;
+    if (!MultiByteToWideChar(CP_UTF8, 0, file, -1, path, ARRAYSIZE(path))) return;
+    size_t length = strlen(file);
+    if (app->kind == KIND_ARCHIVE) {
+        WCHAR filename[MAX_PATH];
+        if (!MultiByteToWideChar(CP_UTF8, 0, app->file, -1, filename, ARRAYSIZE(filename))) return;
+        program = NATIVE_SYSTEM L"winget.exe";
+        swprintf(parameters, ARRAYSIZE(parameters), L"--install-cached-store %u \"%ls\"", index, filename);
+        args = parameters;
+    } else if (length >= 4 && !_stricmp(file + length - 4, ".msi")) {
+        program = NATIVE_SYSTEM L"msiexec.exe";
+        swprintf(parameters, ARRAYSIZE(parameters), L"/i \"%ls\"", path);
+        args = parameters;
+    }
+    if (!SetTimer(w, INSTALL_TIMER, 100, NULL)) {
+        set_row_result(index, "Could not start the installer", true);
+        return;
+    }
+    SHELLEXECUTEINFOW launch = {
+        .cbSize = sizeof(launch), .fMask = SEE_MASK_NOCLOSEPROCESS, .hwnd = w,
+        .lpVerb = L"runas", .lpFile = program, .lpParameters = args, .lpDirectory = L"C:\\Downloads",
+        .nShow = SW_SHOWNORMAL,
+    };
+    if (!ShellExecuteExW(&launch) || !launch.hProcess) {
+        DWORD error = GetLastError();
+        KillTimer(w, INSTALL_TIMER);
+        set_row_result(index, error == ERROR_CANCELLED ? "" : "Could not start the installer",
+                       error != ERROR_CANCELLED);
+        return;
+    }
+    install_process = launch.hProcess;
+    installing = index;
+    set_row_result(index, app->kind == KIND_ARCHIVE ? "Unpacking with 7-Zip..." : "Installing...", false);
+}
+
+static void poll_install(HWND w)
+{
+    if (!install_process || WaitForSingleObject(install_process, 0) == WAIT_TIMEOUT) return;
+    DWORD code = 1;
+    GetExitCodeProcess(install_process, &code);
+    CloseHandle(install_process);
+    install_process = NULL;
+    KillTimer(w, INSTALL_TIMER);
+    bool success = !code || code == 1641 || code == 3010;
+    set_row_result(installing, success ? "" : "Installation failed", !success);
+    rebuild_rows();
+    InvalidateRect(w, NULL, FALSE);
 }
 
 static void read_row(void *unused, unsigned index, StoreRowView *row)
 {
     (void)unused;
-    const StoreApp *app = &catalog->apps[visible[index]];
+    unsigned ordinal = visible[index];
+    const StoreApp *app = &catalog->apps[ordinal];
     char path[MAX_PATH];
-    bool installed = installed_path(app, path);
+    unsigned button = row_button(ordinal, path);
+    bool busy = install_process && installing == ordinal;
     const StoreBadge *badge = store_badge(badges, app->name);
     static char badge_label[48], status[96];
     if (!badge)
@@ -193,7 +325,9 @@ static void read_row(void *unused, unsigned index, StoreRowView *row)
         snprintf(badge_label, sizeof(badge_label), "Verified: %s", badge->rating);
     else
         strcpy(badge_label, "Verified");
-    if (installed)
+    if (row_result[ordinal].text[0])
+        snprintf(status, sizeof(status), "%s", row_result[ordinal].text);
+    else if (button == BTN_OPEN || (button == BTN_NONE && !busy))
         snprintf(status, sizeof(status), "Installed  -  %s", app->note);
     else if (app->size_mb)
         snprintf(status, sizeof(status), "%u MB  -  %s", app->size_mb, app->note);
@@ -201,8 +335,10 @@ static void read_row(void *unused, unsigned index, StoreRowView *row)
         snprintf(status, sizeof(status), "%s", app->note);
     *row = (StoreRowView){
         .color = app->color,
-        .button = installed ? BTN_OPEN : BTN_NONE,
-        .flags = (installed ? 0 : STORE_ROW_READ_ONLY) |
+        .button = button,
+        .flags = (button == BTN_GET ? STORE_ROW_READ_ONLY : 0) |
+                 (busy && app->kind == KIND_ARCHIVE ? STORE_ROW_UNPACKING : 0) |
+                 (row_result[ordinal].failed ? STORE_ROW_BAD_STATUS : 0) |
                  (badge && badge->result == BADGE_PASSED ? STORE_ROW_BADGE_PASSED : 0),
         .name = app->name,
         .publisher = app->publisher,
@@ -237,7 +373,10 @@ static void paint(HWND w)
     GdiSetClip(c);
     GdiFillRect(c, UI_BG);
     if (c.w >= 500 && c.h > STORE_HEAD) {
-        NovaWmStoreHeader header = {.category = category, .count = visible_count};
+        NovaWmStoreHeader header = {
+            .category = category, .count = visible_count,
+            .flags = refresh_process ? STORE_REFRESHING : 0,
+        };
         snprintf(header.catalog_status, sizeof(header.catalog_status), "%s", message);
         snprintf(header.count_text, sizeof(header.count_text), "%u app%s", visible_count,
                  visible_count == 1 ? "" : "s");
@@ -267,8 +406,7 @@ static void click(HWND w, int x, int y)
 {
     GdiRect c = client(w);
     if (hit(StoreRefreshRect(c), x, y)) {
-        load_catalog();
-        rebuild_rows();
+        refresh_catalog(w);
     } else if (hit(StoreCategoryRect(CAT_UPDATES), x, y)) {
         strcpy(message, "Updates use the built-in Store");
     } else if (x < STORE_SIDE) {
@@ -286,18 +424,23 @@ static void click(HWND w, int x, int y)
             unsigned index = (unsigned)(offset / STORE_ROW);
             if (index < visible_count &&
                 hit(StoreButtonRect(list, StoreRowY(list, (int)index, scroll)), x, y)) {
-                const StoreApp *app = &catalog->apps[visible[index]];
+                unsigned ordinal = visible[index];
                 char path[MAX_PATH];
-                if (installed_path(app, path)) {
-                    STARTUPINFOA startup = {.cb = sizeof(startup)};
-                    PROCESS_INFORMATION process;
-                    char args[MAX_PATH + 4];
-                    snprintf(args, sizeof(args), "\"%s\"", path);
-                    if (CreateProcessA(path, args, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process)) {
-                        CloseHandle(process.hThread);
-                        CloseHandle(process.hProcess);
-                    } else
-                        strcpy(message, "Could not open the app");
+                unsigned button = row_button(ordinal, path);
+                if (refresh_process) set_row_result(ordinal, "Wait for catalog refresh", false);
+                else if (button == BTN_INSTALL && !(install_process && installing == ordinal))
+                    start_install(w, ordinal, path);
+                else if (button == BTN_OPEN || button == BTN_RUN) {
+                    WCHAR executable[MAX_PATH], folder[MAX_PATH];
+                    if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, executable, ARRAYSIZE(executable))) return;
+                    *strrchr(path, '\\') = 0;
+                    if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, folder, ARRAYSIZE(folder))) return;
+                    SHELLEXECUTEINFOW launch = {
+                        .cbSize = sizeof(launch), .hwnd = w, .lpVerb = L"open", .lpFile = executable,
+                        .lpDirectory = folder, .nShow = SW_SHOWNORMAL,
+                    };
+                    bool opened = ShellExecuteExW(&launch);
+                    set_row_result(ordinal, opened ? "" : "Could not open the app", !opened);
                 }
             }
         }
@@ -334,9 +477,17 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_KEYDOWN:
         if (wp == VK_F5) {
-            load_catalog();
-            rebuild_rows();
-            InvalidateRect(w, NULL, FALSE);
+            refresh_catalog(w);
+            return 0;
+        }
+        break;
+    case WM_TIMER:
+        if (wp == REFRESH_TIMER) {
+            poll_refresh(w);
+            return 0;
+        }
+        if (wp == INSTALL_TIMER) {
+            poll_install(w);
             return 0;
         }
         break;
@@ -357,6 +508,16 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         InvalidateRect(w, NULL, FALSE);
         break;
     case WM_DESTROY:
+        if (refresh_process) {
+            CloseHandle(refresh_process);
+            refresh_process = NULL;
+            KillTimer(w, REFRESH_TIMER);
+        }
+        if (install_process) {
+            CloseHandle(install_process);
+            install_process = NULL;
+            KillTimer(w, INSTALL_TIMER);
+        }
         PostQuitMessage(0);
         return 0;
     }

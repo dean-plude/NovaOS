@@ -13,6 +13,25 @@ SHAPI BOOL  WINAPI DragQueryPoint(HDROP drop, POINT *pt);
 SHAPI void  WINAPI DragFinish(HDROP drop);
 #define DragQueryFile DragQueryFileW
 
+typedef struct _SHELLEXECUTEINFOW {
+    DWORD cbSize;
+    ULONG fMask;
+    HWND hwnd;
+    LPCWSTR lpVerb, lpFile, lpParameters, lpDirectory;
+    int nShow;
+    HINSTANCE hInstApp;
+    void *lpIDList;
+    LPCWSTR lpClass;
+    HKEY hkeyClass;
+    DWORD dwHotKey;
+    union { HANDLE hIcon; HANDLE hMonitor; };
+    HANDLE hProcess;
+} SHELLEXECUTEINFOW, *LPSHELLEXECUTEINFOW;
+
+#define SEE_MASK_IDLIST         0x00000004
+#define SEE_MASK_NOCLOSEPROCESS 0x00000040
+SHAPI BOOL WINAPI ShellExecuteExW(LPSHELLEXECUTEINFOW info);
+
 /* Desktop app bars. The native structure follows the caller's pointer size. */
 typedef struct _AppBarData {
     DWORD cbSize;

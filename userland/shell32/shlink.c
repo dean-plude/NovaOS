@@ -298,9 +298,9 @@ static BOOL linkinfo_path(const BYTE *text, DWORD bytes, BOOL wide, WCHAR *path,
     return FALSE;
 }
 
-static HRESULT link_load(Link *l, const WCHAR *file)
+static HRESULT link_load_shared(Link *l, const WCHAR *file, DWORD sharing)
 {
-    HANDLE h = CreateFileW(file, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+    HANDLE h = CreateFileW(file, GENERIC_READ, sharing, 0, OPEN_EXISTING, 0, 0);
     if (h == INVALID_HANDLE_VALUE) return HR_WIN32(GetLastError());
     DWORD size = GetFileSize(h, 0), got = 0;
     if (size < 0x4C || size > 1024 * 1024) { CloseHandle(h); return E_FAIL_; }
@@ -355,6 +355,11 @@ malformed:
     HeapFree(GetProcessHeap(), 0, buf);
     l->path[0] = 0;
     return E_FAIL_;
+}
+
+static HRESULT link_load(Link *l, const WCHAR *file)
+{
+    return link_load_shared(l, file, FILE_SHARE_READ);
 }
 
 SHAPI void WINAPI SHAddToRecentDocs(UINT flags, LPCVOID item)
@@ -630,8 +635,9 @@ static HRESULT STDMETHODCALLTYPE pf_classid(void *t, CLSID *c)
 static HRESULT STDMETHODCALLTYPE pf_isdirty(void *t) { return LINK(t)->dirty ? S_OK_ : S_FALSE_; }
 static HRESULT STDMETHODCALLTYPE pf_load(void *t, LPCOLESTR file, DWORD mode)
 {
-    (void)mode;
-    return file ? link_load(LINK(t), file) : E_INVALIDARG_;
+    DWORD sharing = (mode & 0x70) == 0x40 /* STGM_SHARE_DENY_NONE */ ?
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE : FILE_SHARE_READ;
+    return file ? link_load_shared(LINK(t), file, sharing) : E_INVALIDARG_;
 }
 static HRESULT STDMETHODCALLTYPE pf_save(void *t, LPCOLESTR file, BOOL remember)
 {

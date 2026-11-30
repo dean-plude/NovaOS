@@ -55,6 +55,7 @@ static struct {
     _Alignas(UINT32) UINT8 welcome_packet[NOVA_WM_WELCOME_MAX_BYTES];
     NovaWmExplorerPaint explorer;
     NovaWmExplorerDrivePreview drive_preview;
+    NovaWmExplorerItemPreview item_preview;
     UINT32 drive_pixels[WM_DRIVE_PREVIEW_PIXELS];
     NovaWmPhotosPaint photos;
     UINT32 explorer_pixels[NOVA_WM_EXPLORER_MAX_ARGB][NOVA_WM_EXPLORER_MAX_ICON_PIXELS];
@@ -363,6 +364,47 @@ static long capture_explorer(const NovaWmSceneGrant *grant, UINT32 id)
     return 0;
 }
 
+static long paint_explorer(const NovaWmSceneGrant *grant, GdiRect client, bool visible)
+{
+    bool drive = (scene.explorer.flags & NOVA_WM_EXPLORER_PREVIEW_DRIVE) != 0;
+    bool item = (scene.explorer.flags & NOVA_WM_EXPLORER_PREVIEW_ITEM) != 0;
+    UINT8 *item_pixels = NULL;
+    if (item) {
+        NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_EXPLORER_ITEM);
+        long status = NtNovaWmCtl(&r.header, sizeof(r), &scene.item_preview, sizeof(scene.item_preview));
+        if (status) return status;
+        if (scene.item_preview.generation != grant->scene || scene.item_preview.scale != grant->mode.scale)
+            return ST_NOT_SUPPORTED;
+
+        size_t bytes = ExplorerItemPreviewAssetBytes(&scene.item_preview);
+        if (bytes) {
+            item_pixels = malloc(bytes);
+            if (!item_pixels) return ST_NO_MEMORY;
+        }
+        r.header.operation = NOVA_WM_SCENE_EXPLORER_ITEM_PIXELS;
+        for (size_t offset = 0; offset < bytes; offset += r.bytes) {
+            size_t left = bytes - offset;
+            r.offset = offset;
+            r.bytes = left > NOVA_WM_EXPLORER_ITEM_SLICE_MAX ? NOVA_WM_EXPLORER_ITEM_SLICE_MAX : left;
+            status = NtNovaWmCtl(&r.header, sizeof(r), item_pixels + offset, r.bytes);
+            if (status) {
+                free(item_pixels);
+                return status;
+            }
+        }
+    }
+
+    const UINT32 *drive_pixels = drive && ExplorerDrivePreviewAssetBytes(&scene.drive_preview) ? scene.drive_pixels : NULL;
+    GdiRect saved = GdiClipRect();
+    if (!visible) GdiSetClip(RECT(0, 0, 0, 0));
+    bool valid = ExplorerPaintSnapshotWithPreviews(&scene.explorer, grant->scene, client, explorer_row_pixels, NULL,
+                                                   drive ? &scene.drive_preview : NULL, drive_pixels,
+                                                   item ? &scene.item_preview : NULL, (const UINT32 *)item_pixels);
+    if (!visible) GdiSetClip(saved);
+    free(item_pixels);
+    return valid ? 0 : ST_NOT_SUPPORTED;
+}
+
 static const UINT32 *photos_asset(void *context, unsigned slot)
 {
     const UINT32 *const *assets = context;
@@ -432,8 +474,10 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
         long status = NtNovaWmCtl(&r.header, sizeof(r), scene.welcome_packet, sizeof(scene.welcome_packet));
         if (status) return status;
     }
-    if (!GdiInClip(RECT(f.x - 24, f.y - 24, f.w + 48, f.h + 48)))
+    if (!GdiInClip(RECT(f.x - 24, f.y - 24, f.w + 48, f.h + 48))) {
+        if (explorer) return paint_explorer(grant, client, false);
         return photos ? paint_photos(grant, snapshot->native.window, client, false) : 0;
+    }
     WmFrame frame = {
         .rect = f, .title = snapshot->title, .style = snapshot->style,
         .accent = snapshot->accent, .client_bg = snapshot->client_bg,
@@ -524,12 +568,8 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
             }
         }
     } else if (explorer) {
-        bool drive = (scene.explorer.flags & NOVA_WM_EXPLORER_PREVIEW_DRIVE) != 0;
-        const UINT32 *pixels = drive && ExplorerDrivePreviewAssetBytes(&scene.drive_preview) ? scene.drive_pixels : NULL;
-        stats->explorer = ExplorerPaintSnapshotWithDrivePreview(&scene.explorer, grant->scene, client,
-                                                               explorer_row_pixels, NULL,
-                                                               drive ? &scene.drive_preview : NULL, pixels);
-        if (!stats->explorer) status = ST_NOT_SUPPORTED;
+        status = paint_explorer(grant, client, true);
+        stats->explorer = !status;
     } else if (settings) {
         NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_SETTINGS_SYSTEM);
         r.offset = snapshot->native.window;
@@ -989,11 +1029,15 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         fflush(stdout);
         scene.switcher_generation = grant.generation;
     }
-    UINT32 preview = stats.explorer ? scene.explorer.flags &
-                                     (NOVA_WM_EXPLORER_PREVIEW_DRIVE | NOVA_WM_EXPLORER_PREVIEW_EMPTY) : 0;
+    UINT32 preview = stats.explorer ? scene.explorer.flags & (NOVA_WM_EXPLORER_PREVIEW_DRIVE |
+                                     NOVA_WM_EXPLORER_PREVIEW_EMPTY | NOVA_WM_EXPLORER_PREVIEW_ITEM) : 0;
+    if (preview & NOVA_WM_EXPLORER_PREVIEW_ITEM) preview |= scene.item_preview.kind << 16;
     if (preview && (scene.explorer_preview_mode != preview || scene.explorer_generation != grant.generation)) {
-        printf("nova-wm: painted Explorer %s preview in Ring 3, scene %u\n",
-               preview & NOVA_WM_EXPLORER_PREVIEW_DRIVE ? "drive" : "empty", grant.scene);
+        const char *kind = "empty";
+        if (preview & NOVA_WM_EXPLORER_PREVIEW_DRIVE) kind = "drive";
+        if (preview & NOVA_WM_EXPLORER_PREVIEW_ITEM)
+            kind = scene.item_preview.kind == NOVA_WM_EXPLORER_ITEM_PNG ? "photo" : "folder";
+        printf("nova-wm: painted Explorer %s preview in Ring 3, scene %u\n", kind, grant.scene);
         fflush(stdout);
     }
     scene.explorer_preview_mode = preview;

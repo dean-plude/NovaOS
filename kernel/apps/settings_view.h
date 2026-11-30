@@ -212,13 +212,35 @@ int SettingsPrinterBodyHeight(const NovaWmSettingsPrinterInfo *printers);
 int SettingsPaintPrinters(const NovaWmSettingsPrinterInfo *printers, int x, int y, int w);
 bool SettingsPaintPrintersSnapshot(const NovaWmSettingsPrinterPaint *snapshot, uint64_t generation, GdiRect client);
 
-GdiRect SettingsNetworkEdit(int x, int y, int w);
-GdiRect SettingsNetworkChip(int x, int y, int index);
-bool SettingsNetworkFieldShown(bool manual, int field);
-GdiRect SettingsNetworkBox(bool manual, int x, int y, int w, int field);
-GdiRect SettingsNetworkSave(bool manual, int x, int y);
-GdiRect SettingsNetworkCancel(bool manual, int x, int y);
-const char *SettingsNetworkFieldLabel(int field);
+#define SETTINGS_NET_FIELDS  NOVA_WM_SETTINGS_NETWORK_FIELDS
+#define SETTINGS_NET_CHIP_W  168
+#define SETTINGS_NET_BOX_W   200
+static inline GdiRect SettingsNetworkEdit(int x, int y, int w) { return SETTINGS_RECT(x + w - 16 - 96, y + 20, 96, 32); }
+static inline GdiRect SettingsNetworkChip(int x, int y, int i) { return SETTINGS_RECT(x + i * (SETTINGS_NET_CHIP_W + SETTINGS_DISPLAY_CHIP_GAP), y + 88 + 26, SETTINGS_NET_CHIP_W, SETTINGS_DISPLAY_CHIP_H); }
+/* field @f's row (manual: all five; automatic: the two DNS servers only) */
+static inline bool SettingsNetworkFieldShown(bool manual, int f) { return manual || f >= 3; }
+static inline int SettingsNetworkRowY(bool manual, int y, int f)
+{
+    int r = 0;
+    for (int i = 0; i < f; i++) r += SettingsNetworkFieldShown(manual, i);
+    return y + 88 + 26 + SETTINGS_DISPLAY_CHIP_H + 16 + r * 50;
+}
+static inline GdiRect SettingsNetworkBox(bool manual, int x, int y, int w, int f)
+{
+    return SETTINGS_RECT(x + w - 16 - SETTINGS_NET_BOX_W, SettingsNetworkRowY(manual, y, f) + 6, SETTINGS_NET_BOX_W, 32);
+}
+static inline int SettingsNetworkEndY(bool manual, int y) { return SettingsNetworkRowY(manual, y, SETTINGS_NET_FIELDS); }
+static inline GdiRect SettingsNetworkSave(bool manual, int x, int y)   { return SETTINGS_RECT(x, SettingsNetworkEndY(manual, y) + 28, 100, 32); }
+static inline GdiRect SettingsNetworkCancel(bool manual, int x, int y) { return SETTINGS_RECT(x + 112, SettingsNetworkEndY(manual, y) + 28, 100, 32); }
+
+static inline const char *SettingsNetworkFieldLabel(int field)
+{
+    static const char *const labels[SETTINGS_NET_FIELDS] = {
+        "IP address", "Subnet mask", "Gateway", "Preferred DNS", "Alternate DNS"
+    };
+    return labels[field];
+}
+
 int SettingsNetworkBodyHeight(const NovaWmSettingsNetworkInfo *network);
 int SettingsPaintNetwork(const NovaWmSettingsNetworkInfo *network, int x, int y, int w);
 bool SettingsPaintNetworkSnapshot(const NovaWmSettingsNetworkPaint *snapshot, uint64_t generation, GdiRect client);

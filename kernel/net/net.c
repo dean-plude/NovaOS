@@ -22,6 +22,11 @@
 #include "../lib/string.h"
 #include "../arch/x86_64/cpu.h"
 #include "../um/um.h"
+#include "../um/um_internal.h"
+#include "../nt/ntapi.h"
+#include "../wm/consent.h"
+#include "../wm/logon.h"
+#include "../../include/nova_tcpip_config.h"
 #include "mbedtls/sha1.h"
 
 #include "lwip/init.h"
@@ -1230,23 +1235,28 @@ static void put_ip(const char *name, UINT32 ip_be)
     um_registry_set_sz(TCPIP_KEY, name, s);
 }
 
+static const char *normalize_config(NetConfig *n)
+{
+    if (n->manual_ip) {
+        if (!n->ip || (n->ip & 0xFF) == 127 || (n->ip & 0xF0) >= 0xE0) return "The IP address is not valid.";
+        if (!mask_ok(n->mask)) return "The subnet mask is not valid.";
+        if ((n->ip & ~n->mask) == 0 || (n->ip | n->mask) == 0xFFFFFFFFu)
+            return "The IP address is the subnet's own address or its broadcast address.";
+        if (n->gw && ((n->gw ^ n->ip) & n->mask)) return "The gateway is not in the address's subnet.";
+        if (n->gw == n->ip) return "The gateway is the address itself.";
+    } else {
+        n->ip = n->mask = n->gw = 0;
+    }
+    if (n->manual_dns && !n->dns[0]) { n->dns[0] = n->dns[1]; n->dns[1] = 0; }
+    if (!n->dns[0]) n->manual_dns = false;
+    if (!n->manual_dns) n->dns[0] = n->dns[1] = 0;
+    return NULL;
+}
+
 bool NetSetConfig(const NetConfig *c, char *err, int cap)
 {
     NetConfig n = *c;
-    const char *bad = NULL;
-    if (n.manual_ip) {
-        if (!n.ip || (n.ip & 0xFF) == 127 || (n.ip & 0xF0) >= 0xE0) bad = "The IP address is not valid.";
-        else if (!mask_ok(n.mask)) bad = "The subnet mask is not valid.";
-        else if ((n.ip & ~n.mask) == 0 || (n.ip | n.mask) == 0xFFFFFFFFu)
-            bad = "The IP address is the subnet's own address or its broadcast address.";
-        else if (n.gw && ((n.gw ^ n.ip) & n.mask)) bad = "The gateway is not in the address's subnet.";
-        else if (n.gw == n.ip) bad = "The gateway is the address itself.";
-    } else {
-        n.ip = n.mask = n.gw = 0;
-    }
-    if (!bad && n.manual_dns && !n.dns[0]) { n.dns[0] = n.dns[1]; n.dns[1] = 0; }
-    if (!bad && n.manual_dns && !n.dns[0]) n.manual_dns = false;   /* both blank: automatic */
-    if (!n.manual_dns) n.dns[0] = n.dns[1] = 0;
+    const char *bad = normalize_config(&n);
     if (bad) {
         if (err && cap) ksnprintf(err, cap, "%s", bad);
         return false;
@@ -1273,6 +1283,114 @@ bool NetSetConfig(const NetConfig *c, char *err, int cap)
     um_registry_set_sz(TCPIP_KEY, "NameServer", d);
     if (err && cap) err[0] = '\0';
     return true;
+}
+
+static NT_DRIVER_OBJECT g_tcpip_driver;
+static NtDriver g_tcpip_transport = { .obj = &g_tcpip_driver, .started = true };
+
+/* The network service owns config validation, live reconfiguration and
+ * persistence. None of those operations depend on a desktop process. */
+static NT_STATUS tcpip_control(NT_IRP *irp, const NT_IO_STACK_LOCATION *stack)
+{
+    const UmProcess *caller = UmCurrent();
+    if (!caller || !caller->session || caller->session != um_session_rid() ||
+        LogonActive() || ConsentActive()) return STATUS_ACCESS_DENIED;
+
+    UINT32 input = stack->Parameters.DeviceIoControl.InputBufferLength;
+    UINT32 output = stack->Parameters.DeviceIoControl.OutputBufferLength;
+    UINT32 code = stack->Parameters.DeviceIoControl.IoControlCode;
+    void *buffer = irp->AssociatedIrp.SystemBuffer;
+    if (code == NOVA_TCPIP_QUERY) {
+        if (input || output != sizeof(NovaTcpipStatus) || !buffer) return STATUS_INVALID_PARAMETER;
+        net_lock();
+        if (g_nic == &g_none || !g_nic->present()) {
+            net_unlock();
+            return NT_STATUS_DEVICE_NOT_READY;
+        }
+        *(NovaTcpipStatus *)buffer = (NovaTcpipStatus){
+            .saved = {
+                .manual_ip = g_cfg.manual_ip, .ip = g_cfg.ip, .mask = g_cfg.mask,
+                .gateway = g_cfg.gw, .dns = {g_cfg.dns[0], g_cfg.dns[1]},
+            },
+            .live_ip = ip4_addr_get_u32(netif_ip4_addr(&g_netif)),
+            .live_mask = ip4_addr_get_u32(netif_ip4_netmask(&g_netif)),
+            .live_gateway = ip4_addr_get_u32(netif_ip4_gw(&g_netif)),
+        };
+        net_unlock();
+        irp->IoStatus.Information = sizeof(NovaTcpipStatus);
+        return STATUS_SUCCESS;
+    }
+    if (code != NOVA_TCPIP_VALIDATE && code != NOVA_TCPIP_APPLY) return STATUS_INVALID_DEVICE_REQUEST;
+    if (!buffer || input != sizeof(NovaTcpipSettings) ||
+        output != (code == NOVA_TCPIP_VALIDATE ? sizeof(NovaTcpipValidation) : 0))
+        return STATUS_INVALID_PARAMETER;
+    const NovaTcpipSettings *requested = buffer;
+    if (requested->manual_ip > 1) return STATUS_INVALID_PARAMETER;
+    NetConfig config = {
+        .manual_ip = requested->manual_ip, .ip = requested->ip, .mask = requested->mask,
+        .gw = requested->gateway, .manual_dns = requested->dns[0] || requested->dns[1],
+        .dns = {requested->dns[0], requested->dns[1]},
+    };
+    if (code == NOVA_TCPIP_VALIDATE) {
+        const char *bad = normalize_config(&config);
+        NovaTcpipValidation *result = buffer;
+        *result = (NovaTcpipValidation){0};
+        if (bad) ksnprintf(result->error, sizeof(result->error), "%s", bad);
+        irp->IoStatus.Information = sizeof(*result);
+        return STATUS_SUCCESS;
+    }
+    if (!um_caller_is_admin()) return STATUS_ACCESS_DENIED;
+    if (g_nic == &g_none || !g_nic->present()) return NT_STATUS_DEVICE_NOT_READY;
+    return NetSetConfig(&config, NULL, 0) ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+}
+
+static NT_API NT_STATUS tcpip_dispatch(NT_DEVICE_OBJECT *device, NT_IRP *irp)
+{
+    (void)device;
+    const NT_IO_STACK_LOCATION *stack = NtIrpCurrentStack(irp);
+    NT_STATUS status = STATUS_INVALID_DEVICE_REQUEST;
+    irp->IoStatus.Information = 0;
+    switch (stack->MajorFunction) {
+    case NT_IRP_MJ_CREATE:
+    case NT_IRP_MJ_CLEANUP:
+    case NT_IRP_MJ_CLOSE:
+        status = STATUS_SUCCESS;
+        break;
+    case NT_IRP_MJ_DEVICE_CONTROL:
+        DesktopLock();
+        status = tcpip_control(irp, stack);
+        DesktopUnlock();
+        break;
+    }
+    irp->IoStatus.Status = status;
+    nt_IofCompleteRequest(irp, 0);
+    return status;
+}
+
+void NetConfigDeviceInit(void)
+{
+    static NT_WCHAR nt_path[] = u"\\Device\\NovaTcpip";
+    static NT_WCHAR dos_path[] = u"\\DosDevices\\NovaTcpip";
+    NT_UNICODE_STRING name = { sizeof(nt_path) - sizeof(NT_WCHAR), sizeof(nt_path), nt_path };
+    NT_UNICODE_STRING link = { sizeof(dos_path) - sizeof(NT_WCHAR), sizeof(dos_path), dos_path };
+    NT_DEVICE_OBJECT *device;
+    g_tcpip_driver.Type = 4;
+    g_tcpip_driver.Size = sizeof(g_tcpip_driver);
+    if (!NT_SUCCESS(nt_IoCreateDevice(&g_tcpip_driver, 0, &name, NT_FILE_DEVICE_UNKNOWN, 0, 0, &device))) {
+        kprintf("[NET] Could not register the TCP/IP settings device\n");
+        return;
+    }
+    if (!NT_SUCCESS(nt_IoCreateSymbolicLink(&link, &name))) {
+        nt_IoDeleteDevice(device);
+        kprintf("[NET] Could not publish the TCP/IP settings device name\n");
+        return;
+    }
+    NtIoAddDriver(&g_tcpip_transport);
+    g_tcpip_driver.MajorFunction[NT_IRP_MJ_CREATE] = tcpip_dispatch;
+    g_tcpip_driver.MajorFunction[NT_IRP_MJ_CLEANUP] = tcpip_dispatch;
+    g_tcpip_driver.MajorFunction[NT_IRP_MJ_CLOSE] = tcpip_dispatch;
+    g_tcpip_driver.MajorFunction[NT_IRP_MJ_DEVICE_CONTROL] = tcpip_dispatch;
+    device->Flags &= ~NT_DO_DEVICE_INITIALIZING;
 }
 
 static UINT32 get_ip(const char *name)

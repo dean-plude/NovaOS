@@ -103,6 +103,7 @@ typedef struct {
 void NetGetConfig(NetConfig *c);
 bool NetSetConfig(const NetConfig *c, char *err, int cap);
 void NetRestoreConfig(void);
+void NetConfigDeviceInit(void);
 
 /* -----------------------------------------------------------------------
  * Asynchronous operations

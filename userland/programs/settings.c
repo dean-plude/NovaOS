@@ -1,4 +1,5 @@
 /* The standalone Settings process owns its pages and Win32 window. */
+#include <winsock2.h>
 #include <windows.h>
 #include <shellapi.h>
 #include <stdbool.h>
@@ -163,6 +164,10 @@ static void change_page(SettingsPage page)
         if (current_page == PAGE_SYSTEM) reset_confirm = false;
         if (current_page == PAGE_PERSONALIZATION) release_pictures();
         if (current_page == PAGE_SOUND) stop_sound();
+        if (current_page == PAGE_NETWORK && !ethernet.applying) {
+            ethernet.editing = false;
+            ethernet.error[0] = 0;
+        }
         if (page == PAGE_PERSONALIZATION) load_personalization();
         if (page == PAGE_DISPLAY) refresh_display();
         if (page == PAGE_NETWORK) {
@@ -307,6 +312,8 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             display_mouse_down(w, f.px, f.py - content_scroll, f.pw, x, y);
         } else if (current_page == PAGE_SOUND && inside(f.view, x, y)) {
             sound_click(x - f.px, y - f.py + content_scroll, f.pw);
+        } else if (current_page == PAGE_NETWORK && inside(f.view, x, y)) {
+            ethernet_click(w, f.px, f.py - content_scroll, f.pw, x, y);
         }
         InvalidateRect(w, NULL, FALSE);
         return 0;
@@ -338,6 +345,12 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     case WM_CAPTURECHANGED:
         cancel_display_drag(w);
         break;
+    case WM_KEYDOWN:
+        if (!finding && current_page == PAGE_NETWORK && ethernet_key(w, wp)) {
+            InvalidateRect(w, NULL, FALSE);
+            return 0;
+        }
+        break;
     case WM_CHAR:
         if (finding) {
             size_t n = strlen(query);
@@ -347,6 +360,8 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
                 query[n] = (char)wp;
                 query[n+1] = 0;
             }
+            InvalidateRect(w, NULL, FALSE);
+        } else if (current_page == PAGE_NETWORK && ethernet_char(wp)) {
             InvalidateRect(w, NULL, FALSE);
         }
         return 0;
@@ -386,13 +401,16 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         cancel_display_drag(w);
         InvalidateRect(w, NULL, FALSE);
         break;
-    case WM_TIMER:
+    case WM_TIMER: {
         poll_reset();
+        bool applied = ethernet_poll();
+        bool network_changed = current_page == PAGE_NETWORK && refresh_network();
         if (current_page == PAGE_STORAGE || current_page == PAGE_SYSTEM ||
-            (current_page == PAGE_NETWORK && refresh_network()) ||
+            (current_page == PAGE_NETWORK && (network_changed || applied)) ||
             (current_page == PAGE_SOUND && refresh_sound()))
             InvalidateRect(w, NULL, FALSE);
         return 0;
+    }
     case WM_DESTROY:
         KillTimer(w, 1);
         PostQuitMessage(0);
@@ -440,6 +458,7 @@ static bool command_page(const char *arg, SettingsPage *page)
 
 int main(int argc, char **argv)
 {
+    if (argc > 1 && !strcmp(argv[1], "--apply-ethernet")) return ethernet_apply_command(argc, argv);
     if (argc == 2 && !strcmp(argv[1], "--reset-keep-files"))
         return (int)InitiateShutdownW(NULL, NULL, 0, SHUTDOWN_RESTART | SHUTDOWN_NOVA_RESET_KEEP_FILES, 0);
     SettingsPage initial = PAGE_SYSTEM;
@@ -475,6 +494,7 @@ int main(int argc, char **argv)
     if (heading) DeleteObject(heading);
     release_personalization();
     stop_sound();
+    if (ethernet.applying) CloseHandle(ethernet.applying);
     if (reset_worker) CloseHandle(reset_worker);
     if (network_iphelper) FreeLibrary(network_iphelper);
     return result < 0;

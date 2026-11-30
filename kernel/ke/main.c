@@ -426,6 +426,7 @@ void __attribute__((noreturn)) KiSystemStartup(const BootInfo *info_phys)
     UpdateBootProgress("the disks");
     if (!NetInitialize())
         kprintf("[NET] No network (no supported adapter)\n");
+    NetConfigDeviceInit();
     AudioInit();                          /* HD Audio and the system mixer */
     UpdateBootProgress("the network and sound");
 

@@ -827,32 +827,6 @@ bool SettingsPaintPrintersSnapshot(const NovaWmSettingsPrinterPaint *p, uint64_t
     return true;
 }
 
-#define NET_FIELDS  NOVA_WM_SETTINGS_NETWORK_FIELDS
-#define NET_CHIP_W  168
-#define NET_BOX_W   200
-static const char *const g_net_labels[NET_FIELDS] = {
-    "IP address", "Subnet mask", "Gateway", "Preferred DNS", "Alternate DNS"
-};
-GdiRect SettingsNetworkEdit(int x, int y, int w) { return RECT(x + w - 16 - 96, y + 20, 96, 32); }
-GdiRect SettingsNetworkChip(int x, int y, int i) { return RECT(x + i * (NET_CHIP_W + SETTINGS_DISPLAY_CHIP_GAP), y + 88 + 26, NET_CHIP_W, SETTINGS_DISPLAY_CHIP_H); }
-/* field @f's row (manual: all five; automatic: the two DNS servers only) */
-bool SettingsNetworkFieldShown(bool manual, int f) { return manual || f >= 3; }
-static int net_row_y(bool manual, int y, int f)
-{
-    int r = 0;
-    for (int i = 0; i < f; i++) r += SettingsNetworkFieldShown(manual, i);
-    return y + 88 + 26 + SETTINGS_DISPLAY_CHIP_H + 16 + r * 50;
-}
-GdiRect SettingsNetworkBox(bool manual, int x, int y, int w, int f)
-{
-    return RECT(x + w - 16 - NET_BOX_W, net_row_y(manual, y, f) + 6, NET_BOX_W, 32);
-}
-static int net_end_y(bool manual, int y) { return net_row_y(manual, y, NET_FIELDS); }
-GdiRect SettingsNetworkSave(bool manual, int x, int y)   { return RECT(x, net_end_y(manual, y) + 28, 100, 32); }
-GdiRect SettingsNetworkCancel(bool manual, int x, int y) { return RECT(x + 112, net_end_y(manual, y) + 28, 100, 32); }
-
-const char *SettingsNetworkFieldLabel(int field) { return g_net_labels[field]; }
-
 static int net_form(const NovaWmSettingsNetworkInfo *p, int x, int y, int w)
 {
     GdiTextBold(x, y + 88, "IP assignment", UI_TEXT);
@@ -862,11 +836,11 @@ static int net_form(const NovaWmSettingsNetworkInfo *p, int x, int y, int w)
         GdiRoundRect(r, 6, on ? UI_ACCENT : UI_CARD, GDI_TRANSPARENT);
         GdiTextCenter(r.x, r.y + 8, r.w, i ? "Manual" : "Automatic (DHCP)", on ? GDI_WHITE : UI_TEXT);
     }
-    for (int f = 0; f < NET_FIELDS; f++) {
+    for (int f = 0; f < SETTINGS_NET_FIELDS; f++) {
         if (!SettingsNetworkFieldShown(p->manual, f)) continue;
-        int ry = net_row_y(p->manual, y, f);
+        int ry = SettingsNetworkRowY(p->manual, y, f);
         GdiRoundRect(RECT(x, ry, w, 44), 6, UI_CARD, GDI_TRANSPARENT);
-        GdiTextT(x + 16, ry + 14, g_net_labels[f], UI_TEXT);
+        GdiTextT(x + 16, ry + 14, SettingsNetworkFieldLabel(f), UI_TEXT);
         GdiRect b = SettingsNetworkBox(p->manual, x, y, w, f);
         GdiRoundRect(b, 6, UI_BG, GDI_TRANSPARENT);
         GdiRoundBorderAlpha(b, 6, f == (int)p->focus ? UI_ACCENT : GDI_WHITE, f == (int)p->focus ? 200 : 30);
@@ -874,7 +848,7 @@ static int net_form(const NovaWmSettingsNetworkInfo *p, int x, int y, int w)
         if (f == (int)p->focus)                                            /* the caret */
             GdiFillRect(RECT(b.x + 10 + GdiTextW(p->fields[f]) + 1, b.y + 7, 2, b.h - 14), UI_ACCENT);
     }
-    int ey = net_end_y(p->manual, y);
+    int ey = SettingsNetworkEndY(p->manual, y);
     GdiTextT(x, ey, p->manual ? "Leave the DNS servers blank for none." :
                                      "Leave the DNS servers blank to get them from DHCP.", UI_TEXT2);
     UiPaintButton(SettingsNetworkSave(p->manual, x, y), "Save", true);
@@ -887,7 +861,7 @@ static int net_form(const NovaWmSettingsNetworkInfo *p, int x, int y, int w)
 int SettingsNetworkBodyHeight(const NovaWmSettingsNetworkInfo *p)
 {
     if (p->state == NOVA_WM_NET_ABSENT) return 88 + GDI_FONT_H;
-    if (p->editing) return net_end_y(p->manual, 0) + 60;
+    if (p->editing) return SettingsNetworkEndY(p->manual, 0) + 60;
     return 88 + (int)p->count * 50 - 6;
 }
 

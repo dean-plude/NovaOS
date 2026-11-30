@@ -1,7 +1,11 @@
-/* The Settings process reads Ethernet status through IP Helper. */
+/* IP Helper provides status. The TCP/IP service owns live and saved settings. */
 #pragma once
 
-#include <winsock2.h>
+#include <shellapi.h>
+#include <stdlib.h>
+#include <wchar.h>
+#include <ws2tcpip.h>
+#include "../../include/nova_tcpip_config.h"
 
 typedef struct {
     struct sockaddr *address;
@@ -72,6 +76,180 @@ static NetworkPage network;
 static HMODULE network_iphelper;
 static ReadAdapters network_read_adapters;
 static int network_root_count = -1;
+static struct {
+    bool editing, manual;
+    int focus;
+    char fields[SETTINGS_NET_FIELDS][16];
+    char error[96];
+    HANDLE applying;
+} ethernet;
+
+static DWORD ethernet_control(DWORD operation, void *input, DWORD input_size,
+                              void *output, DWORD output_size)
+{
+    HANDLE device = CreateFileW(NOVA_TCPIP_DEVICE, GENERIC_READ | GENERIC_WRITE,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (device == INVALID_HANDLE_VALUE) return GetLastError();
+    DWORD size;
+    BOOL ok = DeviceIoControl(device, operation, input, input_size, output, output_size, &size, NULL);
+    DWORD error = !ok ? GetLastError() : size != output_size ? ERROR_INVALID_DATA : ERROR_SUCCESS;
+    CloseHandle(device);
+    return error;
+}
+
+static int ethernet_apply_command(int argc, char **argv)
+{
+    if (argc != 2 + 1 + SETTINGS_NET_FIELDS) return ERROR_INVALID_PARAMETER;
+    uint32_t values[1 + SETTINGS_NET_FIELDS];
+    for (unsigned i = 0; i < ARRAYSIZE(values); i++) {
+        const char *arg = argv[i + 2];
+        if (strlen(arg) != 8 || strspn(arg, "0123456789abcdef") != 8) return ERROR_INVALID_PARAMETER;
+        values[i] = (uint32_t)strtoul(arg, NULL, 16);
+    }
+    NovaTcpipSettings request = {
+        .manual_ip = values[0], .ip = values[1], .mask = values[2], .gateway = values[3],
+        .dns = {values[4], values[5]},
+    };
+    return (int)ethernet_control(NOVA_TCPIP_APPLY, &request, sizeof(request), NULL, 0);
+}
+
+static void ethernet_begin(void)
+{
+    NovaTcpipStatus status;
+    if (ethernet_control(NOVA_TCPIP_QUERY, NULL, 0, &status, sizeof(status))) {
+        strcpy(ethernet.error, "Ethernet settings are unavailable.");
+        return;
+    }
+    ethernet.editing = true;
+    ethernet.manual = status.saved.manual_ip != 0;
+    ethernet.focus = ethernet.manual ? 0 : 3;
+    ethernet.error[0] = 0;
+    const uint32_t addresses[] = {
+        ethernet.manual ? status.saved.ip : status.live_ip,
+        ethernet.manual ? status.saved.mask : status.live_mask,
+        ethernet.manual ? status.saved.gateway : status.live_gateway,
+        status.saved.dns[0], status.saved.dns[1],
+    };
+    for (unsigned i = 0; i < ARRAYSIZE(addresses); i++) {
+        ethernet.fields[i][0] = 0;
+        if (addresses[i]) inet_ntop(AF_INET, &addresses[i], ethernet.fields[i], sizeof(ethernet.fields[i]));
+    }
+}
+
+static void ethernet_save(HWND owner)
+{
+    uint32_t ip[SETTINGS_NET_FIELDS] = {0};
+    for (int i = 0; i < SETTINGS_NET_FIELDS; i++) {
+        if (!SettingsNetworkFieldShown(ethernet.manual, i) || !ethernet.fields[i][0]) continue;
+        if (inet_pton(AF_INET, ethernet.fields[i], &ip[i]) != 1) {
+            snprintf(ethernet.error, sizeof(ethernet.error), "The %s is not a valid IPv4 address.",
+                     SettingsNetworkFieldLabel(i));
+            ethernet.focus = i;
+            return;
+        }
+    }
+    NovaTcpipSettings request = {
+        .manual_ip = ethernet.manual, .ip = ip[0], .mask = ip[1], .gateway = ip[2], .dns = {ip[3], ip[4]},
+    };
+    NovaTcpipValidation check;
+    DWORD error = ethernet_control(NOVA_TCPIP_VALIDATE, &request, sizeof(request), &check, sizeof(check));
+    if (error) {
+        strcpy(ethernet.error, "Ethernet settings are unavailable.");
+        return;
+    }
+    if (check.error[0]) {
+        snprintf(ethernet.error, sizeof(ethernet.error), "%s", check.error);
+        return;
+    }
+    ethernet.error[0] = 0;
+    error = ethernet_control(NOVA_TCPIP_APPLY, &request, sizeof(request), NULL, 0);
+    if (!error) {
+        ethernet.editing = false;
+        return;
+    }
+    if (error != ERROR_ACCESS_DENIED) {
+        strcpy(ethernet.error, "Ethernet settings could not be applied.");
+        return;
+    }
+
+    WCHAR image[MAX_PATH], args[96];
+    DWORD length = GetModuleFileNameW(NULL, image, ARRAYSIZE(image));
+    swprintf(args, ARRAYSIZE(args), L"--apply-ethernet %08lx %08lx %08lx %08lx %08lx %08lx",
+             (unsigned long)request.manual_ip, (unsigned long)ip[0], (unsigned long)ip[1],
+             (unsigned long)ip[2], (unsigned long)ip[3], (unsigned long)ip[4]);
+    SHELLEXECUTEINFOW launch = {
+        .cbSize = sizeof(launch), .fMask = SEE_MASK_NOCLOSEPROCESS, .hwnd = owner,
+        .lpVerb = L"runas", .lpFile = image, .lpParameters = args, .nShow = SW_HIDE,
+    };
+    if (length && length < ARRAYSIZE(image) && ShellExecuteExW(&launch) && launch.hProcess)
+        ethernet.applying = launch.hProcess;
+    else if (!length || length >= ARRAYSIZE(image) || GetLastError() != ERROR_CANCELLED)
+        strcpy(ethernet.error, "Ethernet settings could not be applied.");
+}
+
+static bool ethernet_poll(void)
+{
+    if (!ethernet.applying || WaitForSingleObject(ethernet.applying, 0) == WAIT_TIMEOUT) return false;
+    DWORD result;
+    if (GetExitCodeProcess(ethernet.applying, &result) && !result) ethernet.editing = false;
+    else strcpy(ethernet.error, "Ethernet settings could not be applied.");
+    CloseHandle(ethernet.applying);
+    ethernet.applying = NULL;
+    return true;
+}
+
+static void ethernet_click(HWND owner, int x, int y, int w, int mx, int my)
+{
+    if (ethernet.applying) return;
+    if (!ethernet.editing) {
+        if (!network.unavailable && network.state != NOVA_WM_NET_ABSENT &&
+            inside(SettingsNetworkEdit(x, y, w), mx, my)) ethernet_begin();
+        return;
+    }
+    for (int i = 0; i < 2; i++) {
+        if (!inside(SettingsNetworkChip(x, y, i), mx, my)) continue;
+        ethernet.manual = i == 1;
+        if (!SettingsNetworkFieldShown(ethernet.manual, ethernet.focus)) ethernet.focus = 3;
+        return;
+    }
+    for (int i = 0; i < SETTINGS_NET_FIELDS; i++) {
+        if (SettingsNetworkFieldShown(ethernet.manual, i) &&
+            inside(SettingsNetworkBox(ethernet.manual, x, y, w, i), mx, my)) {
+            ethernet.focus = i;
+            return;
+        }
+    }
+    if (inside(SettingsNetworkSave(ethernet.manual, x, y), mx, my)) ethernet_save(owner);
+    else if (inside(SettingsNetworkCancel(ethernet.manual, x, y), mx, my)) ethernet.editing = false;
+}
+
+static bool ethernet_key(HWND owner, WPARAM key)
+{
+    if (!ethernet.editing || ethernet.applying) return false;
+    if (key == VK_ESCAPE) ethernet.editing = false;
+    else if (key == VK_RETURN) ethernet_save(owner);
+    else if (key == VK_TAB || key == VK_UP || key == VK_DOWN) {
+        int direction = (key == VK_UP || (key == VK_TAB && GetKeyState(VK_SHIFT) < 0)) ? -1 : 1;
+        do {
+            ethernet.focus = (ethernet.focus + direction + SETTINGS_NET_FIELDS) % SETTINGS_NET_FIELDS;
+        } while (!SettingsNetworkFieldShown(ethernet.manual, ethernet.focus));
+    } else return false;
+    return true;
+}
+
+static bool ethernet_char(WPARAM ch)
+{
+    if (!ethernet.editing || ethernet.applying) return false;
+    char *input = ethernet.fields[ethernet.focus];
+    size_t length = strlen(input);
+    if (ch == '\b' && length) input[length - 1] = 0;
+    else if (((ch >= '0' && ch <= '9') || ch == '.') && length + 1 < sizeof(ethernet.fields[0])) {
+        input[length] = (char)ch;
+        input[length + 1] = 0;
+    } else return false;
+    ethernet.error[0] = 0;
+    return true;
+}
 
 static int read_network_roots(void)
 {
@@ -234,7 +412,48 @@ static bool refresh_network(void)
 
 static int network_height(void)
 {
+    if (ethernet.editing) return SettingsNetworkEndY(ethernet.manual, 0) + 60;
     return 88 + (network.count ? (int)network.count * 50 - 6 : GDI_FONT_H);
+}
+
+static void paint_ethernet_button(GdiRect r, const char *label, bool primary)
+{
+    GdiRoundRect(r, 6, primary ? UI_ACCENT : UI_CARD, GDI_TRANSPARENT);
+    if (!primary) GdiRoundBorderAlpha(r, 6, GDI_WHITE, 18);
+    GdiTextCenter(r.x, r.y + (r.h - GDI_FONT_H) / 2, r.w, label, primary ? RGB(0, 0, 0) : UI_TEXT);
+}
+
+static void paint_ethernet_form(int x, int y, int w)
+{
+    GdiTextBold(x, y + 88, "IP assignment", UI_TEXT);
+    for (int i = 0; i < 2; i++) {
+        GdiRect chip = SettingsNetworkChip(x, y, i);
+        bool selected = ethernet.manual == (i == 1);
+        GdiRoundRect(chip, 6, selected ? UI_ACCENT : UI_CARD, GDI_TRANSPARENT);
+        GdiTextCenter(chip.x, chip.y + 8, chip.w, i ? "Manual" : "Automatic (DHCP)",
+                      selected ? GDI_WHITE : UI_TEXT);
+    }
+    for (int i = 0; i < SETTINGS_NET_FIELDS; i++) {
+        if (!SettingsNetworkFieldShown(ethernet.manual, i)) continue;
+        int row = SettingsNetworkRowY(ethernet.manual, y, i);
+        GdiRoundRect(SETTINGS_RECT(x, row, w, 44), 6, UI_CARD, GDI_TRANSPARENT);
+        GdiTextT(x + 16, row + 14, SettingsNetworkFieldLabel(i), UI_TEXT);
+        GdiRect box = SettingsNetworkBox(ethernet.manual, x, y, w, i);
+        GdiRoundRect(box, 6, UI_BG, GDI_TRANSPARENT);
+        bool focused = i == ethernet.focus;
+        GdiRoundBorderAlpha(box, 6, focused ? UI_ACCENT : GDI_WHITE, focused ? 200 : 30);
+        GdiTextT(box.x + 10, box.y + (box.h - GDI_FONT_H) / 2, ethernet.fields[i], UI_TEXT);
+        if (focused)
+            GdiFillRect(SETTINGS_RECT(box.x + 11 + GdiTextW(ethernet.fields[i]), box.y + 7, 2, box.h - 14),
+                        UI_ACCENT);
+    }
+    int end = SettingsNetworkEndY(ethernet.manual, y);
+    GdiTextT(x, end, ethernet.manual ? "Leave the DNS servers blank for none." :
+                                      "Leave the DNS servers blank to get them from DHCP.", UI_TEXT2);
+    paint_ethernet_button(SettingsNetworkSave(ethernet.manual, x, y), "Save", true);
+    paint_ethernet_button(SettingsNetworkCancel(ethernet.manual, x, y), "Cancel", false);
+    if (ethernet.applying) GdiTextT(x + 228, end + 36, "Applying Ethernet settings...", UI_TEXT2);
+    else if (ethernet.error[0]) GdiTextT(x + 228, end + 36, ethernet.error, RGB(224, 96, 96));
 }
 
 static void paint_network(int x, int y, int w)
@@ -255,11 +474,12 @@ static void paint_network(int x, int y, int w)
         return;
     }
 
-    /* IP Helper on NovaOS exposes adapter status and read-only address data. */
-    GdiRect edit = SETTINGS_RECT(x + w - 16 - 96, y + 20, 96, 32);
-    GdiRoundRect(edit, 6, UI_CARD, GDI_TRANSPARENT);
-    GdiRoundBorderAlpha(edit, 6, GDI_WHITE, 18);
-    GdiTextCenter(edit.x, edit.y + 8, edit.w, "Edit", UI_TEXT3);
+    if (ethernet.editing) {
+        paint_ethernet_form(x, y, w);
+        return;
+    }
+    paint_ethernet_button(SettingsNetworkEdit(x, y, w), "Edit", false);
+    if (ethernet.error[0]) GdiTextT(x + 16, y + 76, ethernet.error, RGB(224, 96, 96));
     for (unsigned i = 0; i < network.count; ++i) {
         int row = y + 88 + (int)i * 50;
         int split = w / 2;

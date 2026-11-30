@@ -351,6 +351,7 @@ set(KERNEL_C_SOURCES
     apps/store.c
     apps/setup.c
     apps/welcome.c
+    apps/welcome_view.c
     lib/string.c
 )
 
@@ -422,6 +423,9 @@ add_custom_command(
             "${CMAKE_CURRENT_SOURCE_DIR}/ke/syscall.h"
     DEPENDS ${USERLAND_DEPS}
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_calendar.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_welcome.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/welcome_view.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/welcome_view.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_notepad.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/notepad_view.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/notepad_view.h"

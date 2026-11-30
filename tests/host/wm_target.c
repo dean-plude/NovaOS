@@ -21,7 +21,7 @@ const GdiRenderTarget *GdiRasterGetTarget(void) { return &target; }
 GdiRect GdiMonitorRect(int head) { (void)head; abort(); }
 int GdiMonitorScale(int head) { (void)head; abort(); }
 int DisplayHeadCount(void) { return monitors; }
-bool DisplayCanTestWmGrant(void) { return software_vbe; }
+bool DisplayCanPresentWmScene(void) { return software_vbe; }
 bool DisplayCanTestWmVirtualGrant(void) { return false; }
 DisplayMode DisplayHeadMode(int head) { (void)head; abort(); }
 

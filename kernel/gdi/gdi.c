@@ -335,7 +335,7 @@ void GdiPresent(void)
 bool GdiPresentScene(const VgpuSceneOutput *expected)
 {
     if (!expected) {
-        if (!DisplayCanTestWmGrant()) return false;
+        if (!DisplayCanPresentWmScene()) return false;
         GdiPresent();
         return true;
     }

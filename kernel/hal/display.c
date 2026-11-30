@@ -1178,6 +1178,14 @@ bool DisplayCanFlip(void) { return d.kind == DRV_BOCHS && d.flip; }
 
 bool DisplayCanTestWmGrant(void) { return d.kind == DRV_BOCHS && !Vgpu3dPresent(); }
 
+bool DisplayCanPresentWmScene(void)
+{
+    if (d.kind != DRV_BOCHS && d.kind != DRV_GOP && d.kind != DRV_CIRRUS) return false;
+    if (!d.vram_phys || d.cur.w <= 0 || d.cur.h <= 0 || d.stride < d.cur.w || Vgpu3dPresent())
+        return false;
+    return (UINT64)d.cur.h <= d.vram_size / sizeof(UINT32) / (UINT64)d.stride;
+}
+
 bool DisplayCanTestWmVirtualGrant(void)
 {
     if (!DisplayCanTestWmGrant() || g_nheads != 1 || !d.vga || !d.bgr ||

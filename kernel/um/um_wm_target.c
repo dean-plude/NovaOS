@@ -75,7 +75,7 @@ bool UmWmTargetSnapshotEligible(NovaWmTargetMode *mode)
 #endif
     if (heads == 1) {
 #ifndef NOVA_WM_GL_SCENE_DIAG
-        if (DisplayCanTestWmGrant()) return UmWmTargetSnapshot(mode);
+        if (DisplayCanPresentWmScene()) return UmWmTargetSnapshot(mode);
 #endif
 #ifdef NOVA_WM_SCENE_TEST
         VgpuSceneOutput output;

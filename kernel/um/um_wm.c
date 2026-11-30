@@ -2099,7 +2099,7 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
     VgpuSceneOutput output;
     DesktopLockAlone();
     bool allowed = wm_is_owner(p) && g_registered && r->header.epoch == g_epoch;
-    bool ram_output = !DisplayCanTestWmGrant();
+    bool ram_output = !DisplayCanPresentWmScene();
     bool current = allowed && !scene_query(&grant) && scene_frame_matches(&grant, r) &&
                    (!ram_output || DisplaySceneRamPrimary(&output));
     DesktopUnlockAlone();

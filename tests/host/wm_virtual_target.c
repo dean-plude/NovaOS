@@ -38,7 +38,7 @@ void fb_get_raw(FbRawSurface *out)
 }
 
 int DisplayHeadCount(void) { return head_count; }
-bool DisplayCanTestWmGrant(void) { abort(); }
+bool DisplayCanPresentWmScene(void) { abort(); }
 bool DisplayCanTestWmVirtualGrant(void) { return software_pair; }
 DisplayMode DisplayHeadMode(int head)
 {

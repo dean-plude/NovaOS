@@ -8,6 +8,7 @@
 #define GLASS_TINT   GDI_C(0x1C, 0x1C, 0x20)
 #define GLASS_ALPHA  200
 #define GLASS_BLUR   18                 /* logical px */
+#define GLASS_AURORA_BLUR 28
 #define EDGE_ALPHA   40                 /* white hairline around glass */
 #define SH_TEXT      GDI_C(0xF3, 0xF3, 0xF5)
 #define SH_TEXT2     GDI_C(0xB0, 0xB0, 0xB8)
@@ -19,7 +20,7 @@
 
 static inline void ShellGlass(GdiRect r, int rad, bool aurora)
 {
-    GdiBackdrop(r, rad, aurora ? 28 : GLASS_BLUR,
+    GdiBackdrop(r, rad, aurora ? GLASS_AURORA_BLUR : GLASS_BLUR,
                 aurora ? GDI_C(19, 25, 42) : GLASS_TINT,
                 aurora ? 194 : GLASS_ALPHA);
     GdiRoundBorderAlpha(r, rad, GDI_WHITE, EDGE_ALPHA);

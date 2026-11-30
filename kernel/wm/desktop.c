@@ -1067,6 +1067,41 @@ static int      g_ndock, g_ndock_fixed;
 static GdiRect  L_dock, L_tray, L_clock, L_net;
 static int      g_dock_hover = -1;       /* index into g_dock, -2 = clock, -3 = network */
 
+typedef struct { GdiRect panel, network, clock; } TrayLayout;
+
+static TrayLayout tray_layout(int sw, int sh)
+{
+    int y = sh - DOCK_H - 12;
+    GdiRect panel = RECT(sw - TRAY_W - 12, y, TRAY_W, DOCK_H);
+    GdiRect net = RECT(panel.x + 6, y + 8, 40, DOCK_H - 16);
+    int clock_x = net.x + net.w + 4;
+    return (TrayLayout){ panel, net, RECT(clock_x, y + 6, panel.x + panel.w - 6 - clock_x, DOCK_H - 12) };
+}
+
+static GdiRect dock_panel(int sw, TrayLayout tray, int count, bool has_tasks)
+{
+    int sep = has_tasks ? 13 : 0;
+    int dw = 2 * DOCK_PAD + count * DOCK_ITEM + (count - 1) * DOCK_GAP + sep;
+    int dx = (sw - dw) / 2;
+    if (dx + dw > tray.panel.x - 12) dx = tray.panel.x - 12 - dw;   /* narrow screens */
+    if (dx < 12) dx = 12;
+    return RECT(dx, tray.panel.y, dw, DOCK_H);
+}
+
+static int dock_task_ids(int ids[WM_MAX_WINDOWS])
+{
+    WND *wins[WM_MAX_WINDOWS];
+    int n = WmListWindows(wins, WM_MAX_WINDOWS);
+    /* stable order: by id (creation) */
+    int k = 0;
+    for (int i = 0; i < n; i++) {             /* windows without a pinned dock app */
+        bool pinned = false;
+        for (int j = 0; j < N_DOCK_APPS; j++) if (wins[i]->app == (int)g_dock_apps[j]) pinned = true;
+        if (!pinned) ids[k++] = wins[i]->id;
+    }
+    return k;
+}
+
 /* The dock's items: fixed ones, then a button per program window that
  * has no dock icon of its own */
 static void dock_layout(void)
@@ -1082,15 +1117,8 @@ static void dock_layout(void)
         d->tip[sizeof(d->tip) - 1] = '\0';
     }
     g_ndock_fixed = g_ndock;
-    WND *wins[WM_MAX_WINDOWS];
-    int n = WmListWindows(wins, WM_MAX_WINDOWS);
-    /* stable order: by id (creation) */
-    int ids[WM_MAX_WINDOWS], k = 0;
-    for (int i = 0; i < n; i++) {             /* windows without a pinned dock app */
-        bool pinned = false;
-        for (int j = 0; j < N_DOCK_APPS; j++) if (wins[i]->app == (int)g_dock_apps[j]) pinned = true;
-        if (!pinned) ids[k++] = wins[i]->id;
-    }
+    int ids[WM_MAX_WINDOWS];
+    int k = dock_task_ids(ids);
     for (int i = 1; i < k; i++) for (int j = i; j > 0 && ids[j - 1] > ids[j]; j--) {
         int t = ids[j]; ids[j] = ids[j - 1]; ids[j - 1] = t;
     }
@@ -1103,23 +1131,19 @@ static void dock_layout(void)
         d->tip[sizeof(d->tip) - 1] = '\0';
     }
 
-    /* The dock (launchers and windows) is centred; the tray (network,
-     * clock) is its own glass block at the right edge */
-    int sw = GdiScreenW(), sh = GdiScreenH();
-    int sep = g_ndock > g_ndock_fixed ? 13 : 0;
-    int dw = 2 * DOCK_PAD + g_ndock * DOCK_ITEM + (g_ndock - 1) * DOCK_GAP + sep;
-    int y = sh - DOCK_H - 12;
-    L_tray = RECT(sw - TRAY_W - 12, y, TRAY_W, DOCK_H);
-    int dx = (sw - dw) / 2;
-    if (dx + dw > L_tray.x - 12) dx = L_tray.x - 12 - dw;   /* narrow screens */
-    if (dx < 12) dx = 12;
-    L_dock = RECT(dx, y, dw, DOCK_H);
+    /* The dock is centred. The tray is its own glass block at the right edge. */
+    int sw = GdiScreenW();
+    TrayLayout tray = tray_layout(sw, GdiScreenH());
+    bool has_tasks = g_ndock > g_ndock_fixed;
+    int sep = has_tasks ? 13 : 0;
+    L_dock = dock_panel(sw, tray, g_ndock, has_tasks);
+    L_tray = tray.panel;
+    L_net = tray.network;
+    L_clock = tray.clock;
     for (int i = 0; i < g_ndock; i++) {
         int x = L_dock.x + DOCK_PAD + i * (DOCK_ITEM + DOCK_GAP) + (i >= g_ndock_fixed ? sep : 0);
-        g_dock[i].r = RECT(x, y + (DOCK_H - DOCK_ITEM) / 2 - 2, DOCK_ITEM, DOCK_ITEM);
+        g_dock[i].r = RECT(x, L_dock.y + (DOCK_H - DOCK_ITEM) / 2 - 2, DOCK_ITEM, DOCK_ITEM);
     }
-    L_net = RECT(L_tray.x + 6, y + 8, 40, DOCK_H - 16);
-    L_clock = RECT(L_net.x + L_net.w + 4, y + 6, L_tray.x + L_tray.w - 6 - (L_net.x + L_net.w + 4), DOCK_H - 12);
 }
 
 /* Live clock strings, refreshed from the RTC each minute. */
@@ -1187,12 +1211,39 @@ static DockRunning draw_dock_asset(void *context, DockKind kind, int arg,
     return (DockRunning){ .running = w != NULL, .focused = w && w == active };
 }
 
-static void draw_dock_network(bool up, GdiRect icon, GdiColor color)
+static NovaWmTrayRect tray_snapshot_rect(GdiRect r)
 {
-    AppDrawGlyph(up ? GL_NETWORK : GL_NETWORK_OFF, icon.x, icon.y, icon.w, color);
+    return (NovaWmTrayRect){ r.x, r.y, r.w, r.h };
 }
 
-static void draw_dock(void)
+static void describe_tray(TrayLayout layout, int sw, NovaWmTrayPaint *out)
+{
+    *out = (NovaWmTrayPaint){
+        .panel = tray_snapshot_rect(layout.panel),
+        .network = tray_snapshot_rect(layout.network),
+        .clock = tray_snapshot_rect(layout.clock),
+        .flags = DesktopAurora() ? NOVA_WM_TRAY_AURORA : 0,
+        .screen_width = sw,
+    };
+    strncpy(out->time, g_clock_time, sizeof(out->time) - 1);
+    strncpy(out->date, g_clock_date, sizeof(out->date) - 1);
+
+    char net_tip[64];
+    if (net_up(net_tip, sizeof(net_tip))) out->flags |= NOVA_WM_TRAY_NETWORK_UP;
+    if (g_dock_hover == -3) out->flags |= NOVA_WM_TRAY_NETWORK_HOVER;
+    if (g_dock_hover == -2) out->flags |= NOVA_WM_TRAY_CLOCK_HOVER;
+
+    if (!g_menu.open && (g_dock_hover == -3 || g_dock_hover == -2)) {
+        bool clock = g_dock_hover == -2;
+        GdiRect anchor = clock ? layout.clock : layout.network;
+        out->flags |= NOVA_WM_TRAY_TOOLTIP;
+        out->tooltip_center = anchor.x + anchor.w / 2;
+        out->tooltip_bottom = layout.panel.y - 8;
+        fit_text(clock ? g_clock_long : net_tip, 300, out->tooltip, sizeof(out->tooltip), false);
+    }
+}
+
+static void draw_dock(bool tray_replayed)
 {
     dock_layout();
     GdiRect d = L_dock;
@@ -1216,26 +1267,18 @@ static void draw_dock(void)
         HOT_OV(RECT(it->r.x - DOCK_GAP / 2, d.y, it->r.w + DOCK_GAP, d.h), k, it->arg);
     }
 
-    /* The tray: network status and the clock */
-    GdiRect t = L_tray;
-    DockPaintPanel(t, aurora);
-    char net_tip[64];
-    bool up = net_up(net_tip, sizeof(net_tip));
-    DockPaintNetwork(L_net, up, g_dock_hover == -3, draw_dock_network);
+    if (!tray_replayed) {
+        NovaWmTrayPaint tray;
+        describe_tray((TrayLayout){ L_tray, L_net, L_clock }, GdiScreenW(), &tray);
+        DockPaintTray(&tray);
+    }
     HOT_OV(L_net, ACT_NET, 0);
-    DockPaintClock(L_clock, g_clock_time, g_clock_date, g_dock_hover == -2);
     HOT_OV(L_clock, ACT_CLOCK, 0);
 
-    /* Tooltip for the hovered item (not while its menu or Start is up) */
-    if (!g_menu.open) {
-        if (g_dock_hover >= 0 && g_dock_hover < g_ndock && !(g_start_open && g_dock_hover < 2)) {
-            GdiRect r = g_dock[g_dock_hover].r;
-            draw_tooltip(r.x + r.w / 2, d.y - 8, g_dock[g_dock_hover].tip);
-        } else if (g_dock_hover == -2) {
-            draw_tooltip(L_clock.x + L_clock.w / 2, t.y - 8, g_clock_long);
-        } else if (g_dock_hover == -3) {
-            draw_tooltip(L_net.x + L_net.w / 2, t.y - 8, net_tip);
-        }
+    if (!g_menu.open && g_dock_hover >= 0 && g_dock_hover < g_ndock &&
+        !(g_start_open && g_dock_hover < 2)) {
+        GdiRect r = g_dock[g_dock_hover].r;
+        draw_tooltip(r.x + r.w / 2, d.y - 8, g_dock[g_dock_hover].tip);
     }
 }
 
@@ -1375,16 +1418,47 @@ static void shell_background(void)
     draw_desktop_icons();
 }
 
-static void shell_overlay(void)
+static void shell_overlay_common(bool tray_replayed)
 {
     g_hot_ov_n = 0;
     bool files = g_start_open;                          /* (programs' icons, search results) */
     if (files) FsLock();
     draw_start_menu();
     if (files) FsUnlock();
-    if (!dock_hidden()) draw_dock();
+    if (!dock_hidden()) draw_dock(tray_replayed);
     draw_menu();
     draw_switcher();
+}
+
+static void shell_overlay(void)
+{
+    shell_overlay_common(false);
+}
+
+void DesktopOverlayWithReplayedTray(void)
+{
+    shell_overlay_common(true);
+}
+
+bool DesktopDescribeTrayPaint(NovaWmTrayPaint *out)
+{
+    if (!g_ready || g_start_open || g_menu.open || g_switch.on || LogonActive() || ConsentActive() ||
+        g_dock_hover >= 0 || GdiMonitorCount() != 1 || dock_hidden())
+        return false;
+
+    int sw = GdiScreenW(), sh = GdiScreenH();
+    if (sw <= 0 || sh < DOCK_H + 12) return false;
+    TrayLayout layout = tray_layout(sw, sh);
+    int ids[WM_MAX_WINDOWS];
+    int tasks = dock_task_ids(ids);
+    if (tasks > MAX_TASKS) tasks = MAX_TASKS;
+    GdiRect dock = dock_panel(sw, layout, 2 + N_DOCK_APPS + tasks, tasks > 0);
+
+    NovaWmTrayPaint tray;
+    describe_tray(layout, sw, &tray);
+    if (!DockCanPaintTrayFirst(dock, &tray)) return false;
+    *out = tray;
+    return true;
 }
 
 static void shell_secure_overlay(void)

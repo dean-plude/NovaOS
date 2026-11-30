@@ -2,6 +2,7 @@
 #pragma once
 
 #include "../gdi/gdi.h"
+#include "../../include/nova_wm_tray.h"
 
 #define DOCK_GAP 6
 
@@ -17,11 +18,13 @@ typedef struct {
 typedef struct { bool running, focused; } DockRunning;
 typedef DockRunning (*DockDrawAsset)(void *context, DockKind kind, int arg,
                                      GdiRect icon, GdiColor color);
-typedef void (*DockDrawNetwork)(bool up, GdiRect icon, GdiColor color);
 
 void DockPaintPanel(GdiRect panel, bool aurora);
 void DockPaintItem(GdiRect panel, const DockItemVisual *item, GdiColor accent,
                    DockDrawAsset draw, void *context);
-void DockPaintNetwork(GdiRect rect, bool up, bool lit, DockDrawNetwork draw);
-void DockPaintClock(GdiRect rect, const char *time, const char *date, bool lit);
 void DockPaintTooltip(int cx, int bottom, int screen_width, const char *text);
+/* Replays the ordinary tray after all windows on the primary target. */
+void DockPaintTray(const NovaWmTrayPaint *tray);
+/* An early tray must neither sample dock pixels nor affect the dock's
+ * shadow or acrylic backdrop. The caller checks all other overlays. */
+bool DockCanPaintTrayFirst(GdiRect dock, const NovaWmTrayPaint *tray);

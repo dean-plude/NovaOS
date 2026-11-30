@@ -20,6 +20,7 @@
 
 #include "../include/types.h"
 #include "../gdi/gdi.h"
+#include "../../include/nova_wm_tray.h"
 
 /* Initialize the shell and register its layers with the window manager.
  * Must be called after WmInitialize() and GdiInitialize(). */
@@ -79,6 +80,15 @@ bool DesktopAvailable(void);
 /* The shell may draw over @r (logical): the Start menu, a menu or Alt+Tab
  * is open, or @r reaches the dock (or its tooltips).  Desktop lock. */
 bool DesktopOverlayCovers(GdiRect r);
+
+/* Read the tray without mutating shell layout or input state. False means
+ * the ordinary overlay must still paint its tray in legacy order.
+ * Call with the desktop lock and the primary target's logical DPI.
+ * On failure, the output is untouched. */
+bool DesktopDescribeTrayPaint(NovaWmTrayPaint *out);
+/* The ordinary overlay, with tray hit regions registered in legacy order.
+ * Only for a validated frame that already painted the same tray snapshot. */
+void DesktopOverlayWithReplayedTray(void);
 
 /* Wallpaper / colour themes (Settings > Personalization) */
 int         DesktopThemeCount(void);

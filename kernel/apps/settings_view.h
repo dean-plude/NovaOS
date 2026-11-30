@@ -191,6 +191,14 @@ size_t SettingsAppsAssetBytes(const NovaWmSettingsAppsPaint *snapshot, unsigned 
 bool SettingsPaintAppsSnapshot(const NovaWmSettingsAppsPaint *snapshot, uint64_t generation, GdiRect client,
                                const UINT32 *(*pixels)(void *, unsigned), void *context);
 
+enum { SETTINGS_BLUETOOTH_ROW_H = 56, SETTINGS_BLUETOOTH_BUTTON_Y = 8 };
+GdiRect SettingsBluetoothAdd(int x, int y, int w);
+GdiRect SettingsBluetoothButton(int x, int y, int w);
+int SettingsBluetoothRowY(unsigned paired, unsigned index);
+int SettingsBluetoothBodyHeight(const NovaWmSettingsBluetoothInfo *bluetooth);
+int SettingsPaintBluetooth(const NovaWmSettingsBluetoothInfo *bluetooth, int x, int y, int w);
+bool SettingsPaintBluetoothSnapshot(const NovaWmSettingsBluetoothPaint *snapshot, uint64_t generation, GdiRect client);
+
 GdiRect SettingsFirewallCategory(int x, int y, int w, int category);
 GdiRect SettingsFirewallProfileToggle(int x, int y, int w, int profile);
 GdiRect SettingsFirewallRuleToggle(int x, int y, int w, int rule);

@@ -67,6 +67,12 @@ bool AppsPageDescribe(NovaWmSettingsAppsBody *out);
 bool AppsPageDescribeRows(NovaWmSettingsAppsBody *out, uint32_t scale,
                           uint32_t icons[][NOVA_WM_SETTINGS_APPS_ICON_PIXELS]);
 
+void BluetoothPageDescribe(NovaWmSettingsBluetoothInfo *out);
+void BluetoothPageCommit(const NovaWmSettingsBluetoothInfo *paint);
+bool SettingsDescribeBluetoothPaint(const struct WND *window, uint64_t generation, uint32_t scale,
+                                    NovaWmSettingsBluetoothPaint *out);
+bool SettingsCommitBluetoothPaint(struct WND *window, const NovaWmSettingsBluetoothPaint *paint);
+
 typedef char SettingsFirewallIds[NOVA_WM_SETTINGS_FIREWALL_RULES][NOVA_WM_SETTINGS_FIREWALL_ID_BYTES];
 void FirewallPageDescribe(NovaWmSettingsFirewallInfo *info, SettingsFirewallIds ids);
 void FirewallPageCommit(unsigned count, const SettingsFirewallIds ids);

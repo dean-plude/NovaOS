@@ -16,17 +16,13 @@
  */
 
 #include "apps.h"
+#include "settings_snapshot.h"
+#include "settings_view.h"
 #include "../lib/string.h"
 #include "../ke/printf.h"
 #include "../nt/bthport.h"
 
-#define CARD_H   72
-#define HEAD_GAP 16
-#define TITLE_H  28
-#define ROW_H    56
-#define MAX_SHOWN 16
-
-static BthDevView g_dev[MAX_SHOWN];
+static BthDevView g_dev[NOVA_WM_SETTINGS_BLUETOOTH_MAX_ROWS];
 static int  g_n, g_paired;              /* the devices shown; how many of them are paired */
 static bool g_radio;                    /* a radio is up */
 static BthRadioView g_rv;
@@ -36,13 +32,13 @@ static char g_job_name[64];             /* ... the device it is about */
 static UINT64 g_sel;                    /* the device chosen (its address), or 0 */
 static char g_note[160];                /* what the last job did, when it failed */
 static UINT32 g_sig;                    /* what was shown, as last drawn */
-static int  g_dy[MAX_SHOWN];            /* each row's top, from the page's (as drawn) */
-static int  g_add_dy, g_btn_dy = -1;    /* "Add device"'s top; the chosen row's button's (-1: none) */
+static int  g_dy[NOVA_WM_SETTINGS_BLUETOOTH_MAX_ROWS];            /* each row's top, from the page's (as drawn) */
+static int g_btn_dy = -1;              /* the chosen row's button (-1: none) */
 
 static void refresh(void)
 {
     g_radio = BthViewRadio(&g_rv);
-    g_n = g_radio ? BthViewDevices(g_dev, MAX_SHOWN) : 0;
+    g_n = g_radio ? BthViewDevices(g_dev, NOVA_WM_SETTINGS_BLUETOOTH_MAX_ROWS) : 0;
     g_paired = 0;
     for (int i = 0; i < g_n; i++) g_paired += g_dev[i].paired;
 }
@@ -131,86 +127,70 @@ static UINT32 view_sig(void)
     return h;
 }
 
-static GdiRect r_add(int x, int y, int w) { return RECT(x + w - 16 - 120, y + 20, 120, 32); }
-static GdiRect r_btn(int x, int y, int w) { return RECT(x + w - 16 - 136, y, 136, 32); }
-
-static int row(int x, int y, int w, int i)
+void BluetoothPageDescribe(NovaWmSettingsBluetoothInfo *p)
 {
-    const BthDevView *d = &g_dev[i];
-    bool sel = g_sel && d->addr == g_sel;
-    char name[64], line[128];
-    dev_name(d, name, sizeof(name));
-    g_dy[i] = y;
-    GdiRoundRect(RECT(x, y, w, ROW_H - 8), 8, sel ? UI_HOVER : UI_CARD, GDI_TRANSPARENT);
-    AppDrawGlyph(GL_BLUETOOTH, x + 14, y + 12, 22, d->connected ? UI_ACCENT : UI_TEXT2);
-    GdiTextBold(x + 52, y + 6, name, UI_TEXT);
-    const char *state = g_job && g_job != BTH_JOB_SCAN && !strcmp(g_job_name, name)
-                        ? (g_job == BTH_JOB_PAIR ? "Pairing..." : "Removing...")
-                        : d->connected ? "Connected" : d->paired ? "Paired" : "Not paired";
-    ksnprintf(line, sizeof(line), "%s  -  %s%s", dev_kind(d->cod), state,
-              d->paired && d->audio ? "  -  Audio" : d->paired && d->hid ? "  -  Input" : "");
-    GdiTextT(x + 52, y + 26, line, UI_TEXT2);
-    if (sel && !g_job) {
-        g_btn_dy = y + 8;
-        UiButton(r_btn(x, y + 8, w), d->paired ? "Remove device" : "Pair", !d->paired);
+    refresh();
+    memset(p, 0, sizeof(*p));
+    if (!g_radio) {
+        strcpy(p->state, "No Bluetooth radio found");
+        return;
     }
-    return y + ROW_H;
+
+    p->flags = NOVA_WM_BLUETOOTH_RADIO;
+    if (g_scanned) p->flags |= NOVA_WM_BLUETOOTH_SCANNED;
+    if (g_job == BTH_JOB_SCAN) p->flags |= NOVA_WM_BLUETOOTH_SEARCHING;
+    p->count = (unsigned)g_n;
+    p->paired = (unsigned)g_paired;
+    strcpy(p->note, g_note);
+    ksnprintf(p->state, sizeof(p->state), "On  -  %s as \"%s\" (%s)",
+              g_rv.discoverable ? "Discoverable" : "Connectable", g_rv.name, g_rv.addr);
+
+    for (int i = 0; i < g_n; ++i) {
+        const BthDevView *d = &g_dev[i];
+        NovaWmSettingsBluetoothRow *r = &p->rows[i];
+        bool selected = g_sel && d->addr == g_sel;
+        dev_name(d, r->name, sizeof(r->name));
+        if (selected) r->flags |= NOVA_WM_BLUETOOTH_ROW_SELECTED;
+        if (d->connected) r->flags |= NOVA_WM_BLUETOOTH_ROW_CONNECTED;
+        const char *state = g_job && g_job != BTH_JOB_SCAN && !strcmp(g_job_name, r->name)
+                            ? (g_job == BTH_JOB_PAIR ? "Pairing..." : "Removing...")
+                            : d->connected ? "Connected" : d->paired ? "Paired" : "Not paired";
+        ksnprintf(r->detail, sizeof(r->detail), "%s  -  %s%s", dev_kind(d->cod), state,
+                  d->paired && d->audio ? "  -  Audio" : d->paired && d->hid ? "  -  Input" : "");
+        if (selected && !g_job)
+            r->button = d->paired ? NOVA_WM_BLUETOOTH_BUTTON_REMOVE : NOVA_WM_BLUETOOTH_BUTTON_PAIR;
+    }
+}
+
+void BluetoothPageCommit(const NovaWmSettingsBluetoothInfo *p)
+{
+    g_sig = view_sig();
+    g_btn_dy = -1;
+    for (unsigned i = 0; i < p->count; ++i) {
+        g_dy[i] = SettingsBluetoothRowY(p->paired, i);
+        if (p->rows[i].button) g_btn_dy = g_dy[i] + SETTINGS_BLUETOOTH_BUTTON_Y;
+    }
 }
 
 int BluetoothPagePaint(int x, int y, int w)
 {
-    refresh();
-    g_sig = view_sig();
-    int y0 = y;
-    g_btn_dy = -1;
-    GdiRoundRect(RECT(x, y, w, CARD_H), 8, UI_CARD, GDI_TRANSPARENT);
-    AppDrawGlyph(GL_BLUETOOTH, x + 14, y + 14, 22, g_radio ? UI_ACCENT : UI_TEXT3);
-    GdiTextBold(x + 46, y + 14, "Bluetooth", UI_TEXT);
-    char state[128];
-    if (!g_radio) strcpy(state, "No Bluetooth radio found");
-    else ksnprintf(state, sizeof(state), "On  -  %s as \"%s\" (%s)", g_rv.discoverable ? "Discoverable" : "Connectable",
-                   g_rv.name, g_rv.addr);
-    GdiColor dot = g_radio ? GDI_C(0x2E, 0xB8, 0x5C) : GDI_C(0xD0, 0x40, 0x40);
-    GdiRoundRect(RECT(x + 46, y + 44, 10, 10), 5, dot, GDI_TRANSPARENT);
-    GdiTextT(x + 64, y + 40, state, UI_TEXT2);
-    if (!g_radio) {
-        GdiTextT(x, y + CARD_H + HEAD_GAP, "Bluetooth needs a radio with a Windows driver, such as Intel's from the "
-                                           "Update Catalog (Device Manager lists the devices found).", UI_TEXT2);
-        return y + CARD_H + HEAD_GAP + GDI_FONT_H;
-    }
-    g_add_dy = 20;
-    UiButton(r_add(x, y, w), g_job == BTH_JOB_SCAN ? "Searching..." : "Add device", true);
-    y += CARD_H + HEAD_GAP;
-    GdiTextBold(x, y, "Paired devices", UI_TEXT);
-    y += TITLE_H;
-    if (!g_paired) { GdiTextT(x + 16, y, "No devices paired yet.", UI_TEXT2); y += TITLE_H; }
-    for (int i = 0; i < g_paired; i++) y = row(x, y, w, i);
-    y += 8;
-    GdiTextBold(x, y, "Devices in range", UI_TEXT);
-    y += TITLE_H;
-    if (g_n == g_paired) {
-        GdiTextT(x + 16, y, g_job == BTH_JOB_SCAN || !g_scanned ? "Looking for devices..."
-                            : "No other devices found. Make sure yours is on and ready to pair, then Add device.", UI_TEXT2);
-        y += TITLE_H;
-    }
-    for (int i = g_paired; i < g_n; i++) y = row(x, y, w, i);
-    if (g_note[0]) { GdiTextT(x, y + 4, g_note, GDI_C(0xE0, 0x60, 0x60)); y += 28; }
-    for (int i = 0; i < g_n; i++) g_dy[i] -= y0;
-    if (g_btn_dy >= 0) g_btn_dy -= y0;
-    return y;
+    NovaWmSettingsBluetoothInfo p;
+    BluetoothPageDescribe(&p);
+    BluetoothPageCommit(&p);
+    return SettingsPaintBluetooth(&p, x, y, w);
 }
 
 bool BluetoothPageMouse(int px, int py, int pw, int x, int y)
 {
     if (!g_radio) return false;
-    if (UiHit(r_add(px, py, pw), x, y)) { scan(); return true; }
+    if (UiHit(SettingsBluetoothAdd(px, py, pw), x, y)) { scan(); return true; }
     int s = sel_index();
-    if (s >= 0 && g_btn_dy >= 0 && UiHit(r_btn(px, py + g_btn_dy, pw), x, y)) {
+    if (s >= 0 && g_btn_dy >= 0 && UiHit(SettingsBluetoothButton(px, py + g_btn_dy, pw), x, y)) {
         if (g_dev[s].paired) remove_chosen(); else pair_chosen();
         return true;
     }
     for (int i = 0; i < g_n; i++)
-        if (UiHit(RECT(px, py + g_dy[i], pw, ROW_H - 8), x, y)) {
+        if (UiHit(RECT(px, py + g_dy[i], pw, SETTINGS_BLUETOOTH_ROW_H - 8), x, y)) {
             g_sel = g_sel == g_dev[i].addr ? 0 : g_dev[i].addr;
             g_note[0] = '\0';
             return true;

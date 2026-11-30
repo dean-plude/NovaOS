@@ -224,6 +224,44 @@ _Static_assert(sizeof(NovaWmSettingsAppsRow) == 204, "WM Apps row ABI");
 _Static_assert(offsetof(NovaWmSettingsAppsPaint, apps) == 776, "WM Settings Apps layout");
 _Static_assert(sizeof(NovaWmSettingsAppsPaint) == 7480, "WM Settings Apps ABI");
 
+#define NOVA_WM_SETTINGS_BLUETOOTH_MAX_ROWS 16
+
+enum {
+    NOVA_WM_BLUETOOTH_RADIO = 1,
+    NOVA_WM_BLUETOOTH_SCANNED = 2,
+    NOVA_WM_BLUETOOTH_SEARCHING = 4,
+    NOVA_WM_BLUETOOTH_ROW_SELECTED = 1,
+    NOVA_WM_BLUETOOTH_ROW_CONNECTED = 2,
+    NOVA_WM_BLUETOOTH_BUTTON_NONE = 0,
+    NOVA_WM_BLUETOOTH_BUTTON_PAIR = 1,
+    NOVA_WM_BLUETOOTH_BUTTON_REMOVE = 2,
+};
+
+typedef struct {
+    uint32_t flags, button;
+    char name[64], detail[128];
+} NovaWmSettingsBluetoothRow;
+
+typedef struct {
+    uint32_t flags, count, paired, reserved;
+    char state[128], note[160];
+    NovaWmSettingsBluetoothRow rows[NOVA_WM_SETTINGS_BLUETOOTH_MAX_ROWS];
+} NovaWmSettingsBluetoothInfo;
+
+typedef struct {
+    uint64_t generation;
+    int32_t width, height;
+    uint32_t scale;
+    int32_t content_pos;
+    NovaWmScrollPaint content_bar;
+    NovaWmSettingsNavigation navigation;
+    NovaWmSettingsBluetoothInfo bluetooth;
+} NovaWmSettingsBluetoothPaint;
+
+_Static_assert(sizeof(NovaWmSettingsBluetoothRow) == 200, "WM Bluetooth row ABI");
+_Static_assert(offsetof(NovaWmSettingsBluetoothPaint, bluetooth) == 776, "WM Settings Bluetooth layout");
+_Static_assert(sizeof(NovaWmSettingsBluetoothPaint) == 4280, "WM Settings Bluetooth ABI");
+
 #define NOVA_WM_SETTINGS_WIFI_MAX_ROWS 6
 
 enum {

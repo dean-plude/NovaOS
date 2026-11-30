@@ -2548,6 +2548,52 @@ bool SettingsCommitAppsPaint(WND *w, const NovaWmSettingsAppsPaint *p)
     return true;
 }
 
+static bool bluetooth_paint_allowed(const WND *w, GdiRect client)
+{
+    if (!SettingsIsWindow(w) || w->popup || w->owner || w->disabled || !SettingsClientPaintFits(client))
+        return false;
+    const Settings *st = w->user;
+    return st->page == SETTINGS_BLUETOOTH && !st->check;
+}
+
+bool SettingsDescribeBluetoothPaint(const WND *w, uint64_t generation, uint32_t scale,
+                                    NovaWmSettingsBluetoothPaint *out)
+{
+    if (!w || !generation || !out || (scale != 1 && scale != 2) || scale != (uint32_t)GdiScale())
+        return false;
+    GdiRect c = WmClientRect(w);
+    if (!bluetooth_paint_allowed(w, c)) return false;
+    const Settings *st = w->user;
+    SettingsFrame f = SettingsFrameOf(c);
+    UiScroll nav = st->nb, content = st->sb;
+
+    memset(out, 0, sizeof(*out));
+    out->generation = generation;
+    out->width = c.w;
+    out->height = c.h;
+    out->scale = scale;
+    BluetoothPageDescribe(&out->bluetooth);
+    describe_navigation(st, c, &f, &nav, &out->navigation);
+    int height = SettingsBluetoothBodyHeight(&out->bluetooth);
+    out->content_pos = describe_page_scroll(&content, c, &f, height, &out->content_bar);
+    return true;
+}
+
+bool SettingsCommitBluetoothPaint(WND *w, const NovaWmSettingsBluetoothPaint *p)
+{
+    if (!w || !p) return false;
+    GdiRect c = WmClientRect(w);
+    if (!bluetooth_paint_allowed(w, c)) return false;
+    Settings *st = w->user;
+    SettingsFrame f = SettingsFrameOf(c);
+    BluetoothPageCommit(&p->bluetooth);
+    describe_navigation(st, c, &f, &st->nb, NULL);
+    int height = SettingsBluetoothBodyHeight(&p->bluetooth);
+    int pos = describe_page_scroll(&st->sb, c, &f, height, NULL);
+    if (st->sb.pos != pos) WmInvalidate();
+    return true;
+}
+
 static bool firewall_paint_allowed(const WND *w, GdiRect client)
 {
     if (!SettingsIsWindow(w) || w->popup || w->owner || w->disabled || !SettingsClientPaintFits(client))

@@ -322,6 +322,7 @@ set(KERNEL_C_SOURCES
     apps/apps.c
     apps/icon_view.c
     apps/terminal.c
+    apps/terminal_view.c
     apps/explorer.c
     apps/notepad.c
     apps/notepad_view.c

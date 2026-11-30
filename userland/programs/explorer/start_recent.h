@@ -88,36 +88,7 @@ static void scan_recent(void)
 
 static void launch_user_item(HWND window, LPCWSTR path)
 {
-    DWORD attributes = GetFileAttributesW(path);
-    if (attributes == INVALID_FILE_ATTRIBUTES) return;
     SHELLEXECUTEINFOW open = {.cbSize = sizeof(open), .hwnd = window, .lpVerb = L"open",
                              .lpFile = path, .nShow = SW_SHOWNORMAL};
-    if (ShellExecuteExW(&open)) {
-        ShowWindow(window, SW_HIDE);
-        return;
-    }
-    LPCWSTR handler;
-    if (attributes & FILE_ATTRIBUTE_DIRECTORY) handler = apps[1].executable;
-    else if (ends_with(path, L".png") || ends_with(path, L".ico") || ends_with(path, L".cur"))
-        handler = SYSTEM_DIR L"photos.exe";
-    else if (ends_with(path, L".txt") || ends_with(path, L".md") || ends_with(path, L".log") ||
-             ends_with(path, L".ini") || ends_with(path, L".c") || ends_with(path, L".h"))
-        handler = apps[2].executable;
-    else return;
-
-    /* Quote one argument, including any backslashes immediately before its closing quote. */
-    WCHAR argument[2 * MAX_PATH + 2];
-    LPCWSTR first = path;
-    WCHAR *end = argument;
-    *end++ = L'"';
-    for (; *path; ++path) {
-        if (*path == L'"') return;
-        *end++ = *path;
-    }
-    for (; path > first && path[-1] == L'\\'; --path) *end++ = L'\\';
-    *end++ = L'"';
-    *end = 0;
-    open.lpFile = handler;
-    open.lpParameters = argument;
     if (ShellExecuteExW(&open)) ShowWindow(window, SW_HIDE);
 }

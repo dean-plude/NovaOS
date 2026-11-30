@@ -399,6 +399,24 @@ static DWORD token_dword(ULONG cls, DWORD dflt)
     return v;
 }
 
+static int append_quoted(WCHAR *line, int offset, int capacity, LPCWSTR argument)
+{
+    if (offset + 2 >= capacity) return -1;
+    line[offset++] = L'"';
+    while (*argument) {
+        int slashes = 0;
+        while (*argument == L'\\') { ++slashes; ++argument; }
+        if (!*argument || *argument == L'"') slashes *= 2;
+        if (*argument == L'"') ++slashes;
+        if (slashes >= capacity - offset - 2) return -1;
+        while (slashes-- > 0) line[offset++] = L'\\';
+        if (*argument) line[offset++] = *argument++;
+    }
+    line[offset++] = L'"';
+    line[offset] = 0;
+    return offset;
+}
+
 /* Run @file (a program, or a web address in the browser); 0, an SE_ERR_*
  * code, or ERROR_CANCELLED (No at UAC's prompt).
  * The "runas" verb runs it as administrator, as Windows' AppInfo service
@@ -409,6 +427,10 @@ static int execute(LPCWSTR verb, LPCWSTR file, LPCWSTR params, LPCWSTR dir, HAND
 {
     WCHAR cmd[2048], prog[MAX_PATH];
     WCHAR target[MAX_PATH], link_args[1800], link_dir[MAX_PATH];
+    WCHAR absolute[MAX_PATH];
+    WCHAR package_command[2 * MAX_PATH + 80];
+    LPCWSTR argument = NULL, option = NULL;
+    BOOL install = FALSE;
     BOOL linked = ends_with(file, ".lnk");
     if (linked) {
         if (!shell_link_command(file, target, link_args, 1800, link_dir) || ends_with(target, ".lnk"))
@@ -424,49 +446,73 @@ static int execute(LPCWSTR verb, LPCWSTR file, LPCWSTR params, LPCWSTR dir, HAND
         if (link_dir[0]) dir = link_dir;
     }
     int o = 0;
+    DWORD attributes = GetFileAttributesW(file);
     BOOL browser = starts_with(file, "http://") || starts_with(file, "https://") ||
                    ((ends_with(file, ".html") || ends_with(file, ".htm")) &&
-                    GetFileAttributesW(file) != INVALID_FILE_ATTRIBUTES);
+                    attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY));
+    if (attributes != INVALID_FILE_ATTRIBUTES) {
+        DWORD length = GetFullPathNameW(file, MAX_PATH, absolute, NULL);
+        if (!length || length >= MAX_PATH) return 31;
+        file = absolute;
+    }
     if (browser) {
         u2w("C:\\Programs\\Mozilla Firefox\\core\\firefox.exe", prog, MAX_PATH);
         if (GetFileAttributesW(prog) == INVALID_FILE_ATTRIBUTES)
             u2w("C:\\Programs\\NetSurf\\netsurf.exe", prog, MAX_PATH);
         if (GetFileAttributesW(prog) == INVALID_FILE_ATTRIBUTES) return 31;   /* SE_ERR_NOASSOC */
-        params = file;
-    } else if (ends_with(file, ".exe") || ends_with(file, ".com") || !wlen(file) ||
-               GetFileAttributesW(file) == INVALID_FILE_ATTRIBUTES) {
+        for (LPCWSTR p = file; *p; ++p) if (*p == L'"') return 31;
+        argument = file;
+    } else if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        wcopy(prog, L"C:\\Windows\\System32\\fileexplorer.exe");
+        argument = file;
+    } else if (ends_with(file, ".exe") || ends_with(file, ".com") || attributes == INVALID_FILE_ATTRIBUTES) {
         if (wlen(file) >= MAX_PATH) return 2;
         wcopy(prog, file);                                  /* a program (searched like CreateProcess) */
+    } else if ((verb && !lstrcmpiW(verb, L"edit")) || ends_with(file, ".txt") || ends_with(file, ".md") || ends_with(file, ".log") ||
+               ends_with(file, ".ini") || ends_with(file, ".c") || ends_with(file, ".h")) {
+        wcopy(prog, L"C:\\Windows\\System32\\notepad.exe");
+        argument = file;
+    } else if (ends_with(file, ".png") || ends_with(file, ".ico") || ends_with(file, ".cur")) {
+        wcopy(prog, L"C:\\Windows\\System32\\photos.exe");
+        argument = file;
+    } else if (ends_with(file, ".msi")) {
+        wcopy(prog, L"C:\\Windows\\System32\\msiexec.exe");
+        argument = file;
+        option = L" /i";
+        install = TRUE;
+    } else if (ends_with(file, ".appx") || ends_with(file, ".msix")) {
+        wcopy(prog, L"C:\\Windows\\System32\\terminal.exe");
+        wcopy(package_command, L"C:\\Windows\\System32\\appx.exe install ");
+        if (append_quoted(package_command, wlen(package_command), sizeof(package_command) / sizeof(WCHAR), file) < 0)
+            return 31;
+        argument = package_command;
+        option = L" --command";
+        install = TRUE;
     } else {
         return 31;                                          /* documents: no associations are registered */
     }
     cmd[o++] = '"';
     for (const WCHAR *c = prog; *c && o < 1500; c++) cmd[o++] = *c;
     cmd[o++] = '"';
-    if (params && *params) {
-        cmd[o++] = ' ';
-        if (browser) {
-            /* One argument even when a local HTML path contains spaces.
-             * Reject embedded quotes and oversize input rather than launch
-             * a truncated URL or append unintended browser switches. */
-            if (wlen(params) > (unsigned)(2040 - o - 2)) return 31;
-            cmd[o++] = '"';
-            for (const WCHAR *c = params; *c; c++) {
-                if (*c == '"') return 31;
-                cmd[o++] = *c;
-            }
-            cmd[o++] = '"';
-        } else {
-            if (linked && wlen(params) > 2040 - o) return 5;
-            for (const WCHAR *c = params; *c && o < 2040; c++) cmd[o++] = *c;
+    if (argument) {
+        if (option) {
+            wcopy(cmd + o, option);
+            o += wlen(option);
         }
+        cmd[o++] = ' ';
+        o = append_quoted(cmd, o, sizeof(cmd) / sizeof(WCHAR), argument);
+        if (o < 0) return 31;
+    } else if (params && *params) {
+        cmd[o++] = ' ';
+        if (linked && wlen(params) > 2040 - o) return 5;
+        for (const WCHAR *c = params; *c && o < 2040; c++) cmd[o++] = *c;
     }
     cmd[o] = 0;
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     for (unsigned i = 0; i < sizeof(si); i++) ((BYTE *)&si)[i] = 0;
     si.cb = sizeof(si);
-    BOOL elevate = verb && !lstrcmpiW(verb, L"runas") && !token_dword(20 /* TokenElevation */, 0);
+    BOOL elevate = (install || (verb && !lstrcmpiW(verb, L"runas"))) && !token_dword(20 /* TokenElevation */, 0);
     if (!CreateProcessW(0, cmd, 0, 0, FALSE, elevate ? CREATE_SUSPENDED : 0, 0, dir, &si, &pi)) {
         DWORD e = GetLastError();
         if (e == ERROR_ELEVATION_REQUIRED) return ERROR_CANCELLED;   /* (No at the prompt its manifest raised) */
@@ -515,7 +561,7 @@ SHSTDAPI_(BOOL) ShellExecuteExW(SHELLEXECUTEINFOW *info)
     int e = execute(info->lpVerb, file ? file : (const WCHAR[]){ 0 }, info->lpParameters, info->lpDirectory, &proc);
     info->hInstApp = (HINSTANCE)(ULONG_PTR)(e == ERROR_CANCELLED ? 5 : e ? e : 42);
     if (e) {
-        SetLastError(e == 31 ? 1155 /* ERROR_NO_ASSOCIATION */ : e == 2 ? ERROR_FILE_NOT_FOUND : e == 3 ? ERROR_PATH_NOT_FOUND :
+        SetLastError(e == 31 ? ERROR_NO_ASSOCIATION : e == 2 ? ERROR_FILE_NOT_FOUND : e == 3 ? ERROR_PATH_NOT_FOUND :
                      e == ERROR_CANCELLED ? ERROR_CANCELLED : ERROR_ACCESS_DENIED);
         return FALSE;
     }

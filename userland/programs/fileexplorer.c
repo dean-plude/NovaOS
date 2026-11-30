@@ -10,7 +10,6 @@
 #include "fileexplorer/preview.h"
 #include "../../include/nova_wm_explorer.h"
 
-HINSTANCE WINAPI ShellExecuteW(HWND, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, INT);
 LPWSTR *WINAPI CommandLineToArgvW(LPCWSTR, int *);
 
 #include "native_window_paint.h"
@@ -286,11 +285,19 @@ static void open_item(HWND w)
 {
     WCHAR path[MAX_PATH];
     if (!selected_path(path)) return;
-    if (directory.entries[selection].attributes & FILE_ATTRIBUTE_DIRECTORY) navigate(w, path, true);
-    else if ((INT_PTR)ShellExecuteW(w, L"open", path, NULL, directory.path, SW_SHOWNORMAL) <= 32) {
-        strcpy(status, "Could not open the file");
-        InvalidateRect(w, NULL, FALSE);
+    if (directory.entries[selection].attributes & FILE_ATTRIBUTE_DIRECTORY) {
+        navigate(w, path, true);
+        return;
     }
+    SHELLEXECUTEINFOW open = {.cbSize = sizeof(open), .hwnd = w, .lpVerb = L"open", .lpFile = path,
+                             .lpDirectory = directory.path, .nShow = SW_SHOWNORMAL};
+    if (ShellExecuteExW(&open) || GetLastError() == ERROR_CANCELLED) return;
+    if (GetLastError() == ERROR_NO_ASSOCIATION) {
+        open.lpVerb = L"edit";
+        if (ShellExecuteExW(&open)) return;
+    }
+    strcpy(status, "Could not open the file");
+    InvalidateRect(w, NULL, FALSE);
 }
 
 static void create_item(HWND w, bool folder)

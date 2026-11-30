@@ -172,7 +172,7 @@ static bool launch_independent_app(AppId id, RamNode *document)
     return true;
 }
 
-static bool launch_independent_console(const char *command, RamNode *cwd)
+static bool launch_independent_console(const char *command, RamNode *cwd, bool elevated)
 {
     if (!ordinary_app_session()) return false;
 
@@ -197,7 +197,8 @@ static bool launch_independent_console(const char *command, RamNode *cwd)
     strcpy(line, prefix);
     append_windows_arg(line, command);
     if (!cwd || !cwd->dir) cwd = RamfsResolve(NULL, "\\Documents");
-    if (!UmSpawnDetached(exe, line, cwd))
+    bool started = elevated ? UmSpawnDetachedElevated(exe, line, cwd) : UmSpawnDetached(exe, line, cwd);
+    if (!started)
         kprintf("[APPS] Cannot start terminal.exe: process creation failed\n");
     kfree(line);
     return true;
@@ -704,8 +705,12 @@ bool AppRunMsi(RamNode *msi)
 bool AppRunAppx(RamNode *pkg)
 {
     if (!pkg || !RamfsResolve(NULL, "\\Windows\\System32\\appx.exe")) return false;
-    char path[RAMFS_PATH_MAX], cmd[RAMFS_PATH_MAX + 32];
+    char path[RAMFS_PATH_MAX], cmd[RAMFS_PATH_MAX + 56];
     RamfsPath(pkg, path, sizeof(path));
+#ifdef NOVA_WM_SURFACES_ONLY
+    ksnprintf(cmd, sizeof(cmd), "C:\\Windows\\System32\\appx.exe install \"%s\"", path);
+    if (launch_independent_console(cmd, pkg->parent, true)) return true;
+#endif
     ksnprintf(cmd, sizeof(cmd), "sudo appx install \"%s\"", path);
     TerminalRun(cmd, pkg->parent);
     return true;
@@ -734,7 +739,7 @@ void AppRunProgram(RamNode *exe, const char *cmdline)
     if (extension) *extension = '\0';
     const char *command = cmdline && *cmdline && !name_is(cmdline, exe->name) && !name_is(cmdline, stem)
                         ? cmdline : cmd;
-    if (launch_independent_console(command, cwd)) return;
+    if (launch_independent_console(command, cwd, false)) return;
 #endif
     TerminalRun(cmdline && *cmdline ? cmdline : exe->name, cwd);
 }

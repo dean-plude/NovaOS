@@ -1,5 +1,6 @@
 /* Desktop window decorations, independent of window ownership and input. */
 #include "frame.h"
+#include "geometry.h"
 #include "../apps/glyph_view.h"
 
 /* Windows 11 dark palette */
@@ -27,6 +28,51 @@ GdiRect WmFrameButtonRect(GdiRect f, UINT32 style, bool fixed_size, int part)
 {
     int slot = (part == HT_CLOSE) ? 1 : (part == HT_MAX) ? 2 : WmFrameHasButton(style, fixed_size, HT_MAX) ? 3 : 2;
     return RECT(f.x + f.w - slot * BTN_W, f.y, BTN_W, WM_TITLEBAR_H);
+}
+
+#define EDGE_OUT 4
+#define EDGE_GRAB 6
+
+static bool resizable(UINT32 style, bool fixed_size, bool maximized)
+{
+    return (style & WS_MINMAXBTN) && !fixed_size && !maximized;
+}
+
+GdiRect WmFrameHitBounds(GdiRect f, UINT32 style, bool fixed_size, bool maximized)
+{
+    if (resizable(style, fixed_size, maximized)) {
+        f.x -= EDGE_OUT;
+        f.y -= EDGE_OUT;
+        f.w += 2 * EDGE_OUT;
+        f.h += 2 * EDGE_OUT;
+    }
+    return f;
+}
+
+int WmFrameHitPart(GdiRect f, UINT32 style, bool fixed_size, bool maximized, int x, int y, int *edges)
+{
+    *edges = 0;
+    GdiRect bounds = WmFrameHitBounds(f, style, fixed_size, maximized);
+    if (x < bounds.x || x >= bounds.x + bounds.w || y < bounds.y || y >= bounds.y + bounds.h)
+        return HT_NONE;
+    if (resizable(style, fixed_size, maximized)) {
+        if (x < f.x + EDGE_GRAB)        *edges |= WM_EDGE_L;
+        if (x >= f.x + f.w - EDGE_GRAB) *edges |= WM_EDGE_R;
+        if (y < f.y + EDGE_OUT)         *edges |= WM_EDGE_T;
+        if (y >= f.y + f.h - EDGE_GRAB) *edges |= WM_EDGE_B;
+        if (*edges) return HT_RESIZE;
+    }
+    if (!(style & WS_TITLEBAR) || y >= f.y + WM_TITLEBAR_H) return HT_CLIENT;
+
+    static const int buttons[] = { HT_CLOSE, HT_MAX, HT_MIN };
+    for (unsigned i = 0; i < sizeof(buttons) / sizeof(buttons[0]); ++i) {
+        int part = buttons[i];
+        if (WmFrameHasButton(style, fixed_size, part)) {
+            GdiRect b = WmFrameButtonRect(f, style, fixed_size, part);
+            if (x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h) return part;
+        }
+    }
+    return HT_CAPTION;
 }
 
 static void draw_button(const WmFrame *w, int part, GdiColor title_bg, GdiColor fg)

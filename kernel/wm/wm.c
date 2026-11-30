@@ -77,10 +77,6 @@ static GdiRect    g_work;
 static WmIconFn   g_icon_fn;
 static WmExportIconFn g_export_icon;
 
-/* Resize edges (HT_RESIZE) */
-#define EDGE_OUT    4               /* resize band outside the frame */
-#define EDGE_GRAB   6               /* px inside the frame that grab an edge */
-
 static WND *g_drag;                 /* window being dragged by its title */
 static int  g_drag_dx, g_drag_dy;   /* cursor offset from frame origin */
 static int  g_snap_zone;            /* WM_SNAP_* the drag would tile to (0: none) */
@@ -1548,61 +1544,20 @@ void WmSetDesktop(WmLayerFn background, WmLayerFn overlay, WmLayerFn secure_over
 /* -----------------------------------------------------------------------
  * Hit testing
  * ----------------------------------------------------------------------- */
-static bool has_button(const WND *w, int part)
-{
-    return WmFrameHasButton(w->style, w->fixed_size, part);
-}
-
-static GdiRect button_rect(const WND *w, int part)
-{
-    return WmFrameButtonRect(w->frame, w->style, w->fixed_size, part);
-}
-
-static bool resizable(const WND *w)
-{
-    return tileable(w) && !w->maximized;
-}
-
 static WND *hit(int x, int y, int *part)
 {
     WND *best = NULL;
     for (int i = 0; i < WM_MAX_WINDOWS; i++) {
         WND *w = &g_windows[i];
         if (!shown(w)) continue;
-        GdiRect f = w->frame;
-        if (resizable(w))                   /* grab band reaches outside the frame */
-            f = RECT(f.x - EDGE_OUT, f.y - EDGE_OUT, f.w + 2 * EDGE_OUT, f.h + 2 * EDGE_OUT);
-        if (!pt_in(f, x, y)) continue;
+        GdiRect bounds = WmFrameHitBounds(w->frame, w->style, w->fixed_size, w->maximized);
+        if (!pt_in(bounds, x, y)) continue;
         if (!best || zkey(w) > zkey(best)) best = w;
     }
     *part = HT_NONE;
     g_hit_edges = 0;
-    if (!best) return NULL;
-    if (resizable(best)) {
-        GdiRect f = best->frame;
-        int e = 0;
-        if (x < f.x + EDGE_GRAB)            e |= WM_EDGE_L;
-        if (x >= f.x + f.w - EDGE_GRAB)     e |= WM_EDGE_R;
-        if (y < f.y + 4)                    e |= WM_EDGE_T;
-        if (y >= f.y + f.h - EDGE_GRAB)     e |= WM_EDGE_B;
-        if (e) {
-            g_hit_edges = e;
-            *part = HT_RESIZE;
-            return best;
-        }
-    }
-    if ((best->style & WS_TITLEBAR) && y < best->frame.y + WM_TITLEBAR_H) {
-        static const int btns[3] = { HT_CLOSE, HT_MAX, HT_MIN };
-        for (int b = 0; b < 3; b++) {
-            if (has_button(best, btns[b]) && pt_in(button_rect(best, btns[b]), x, y)) {
-                *part = btns[b];
-                return best;
-            }
-        }
-        *part = HT_CAPTION;
-    } else {
-        *part = HT_CLIENT;
-    }
+    if (best)
+        *part = WmFrameHitPart(best->frame, best->style, best->fixed_size, best->maximized, x, y, &g_hit_edges);
     return best;
 }
 

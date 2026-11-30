@@ -1,5 +1,6 @@
 /* Desktop icons are painted into Explorer's desktop HWND after the wallpaper. */
 #include "desktop_icons.h"
+#include "icon_set.h"
 #include "preview.h"
 #include "start.h"
 #include "wallpaper.h"
@@ -73,6 +74,7 @@ typedef struct {
 
 static DesktopFile files[FILE_ICONS];
 static HICON file_icons[FILE_ICONS], stock_icons[STOCK_ICONS];
+static WCHAR desktop_icon_set[MAX_PATH];
 static unsigned file_count;
 static BOOL running;
 static int selected = -1;
@@ -82,11 +84,21 @@ static unsigned workspace_selected;
 static SYSTEMTIME workspace_time;
 static WCHAR workspace_user[64], workspace_initials[3];
 
+static void load_desktop_stock_icons(void)
+{
+    for (unsigned i = 0; i < STOCK_ICONS; ++i) {
+        if (stock_icons[i]) DestroyIcon(stock_icons[i]);
+        stock_icons[i] = ShellIconSetStock(desktop_icon_set, stock[i].icon, 48);
+    }
+    for (unsigned i = 0; i < WORKSPACE_ROWS; ++i) {
+        if (workspace_icons[i]) DestroyIcon(workspace_icons[i]);
+        workspace_icons[i] = workspace_nav[i].icon ?
+            ShellIconSetStock(desktop_icon_set, workspace_nav[i].icon, 24) : NULL;
+    }
+}
+
 static void load_workspace(void)
 {
-    for (unsigned i = 0; i < WORKSPACE_ROWS; ++i)
-        if (workspace_nav[i].icon)
-            workspace_icons[i] = LoadImageW(NULL, workspace_nav[i].icon, IMAGE_ICON, 24, 24, LR_LOADFROMFILE);
     workspace_logo = LoadImageW(NULL, L"C:\\Pictures\\Nova.ico", IMAGE_ICON, 24, 24, LR_LOADFROMFILE);
     workspace_clock_font = CreateFontW(-30, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                                        DEFAULT_CHARSET, 0, 0, 0, 0, L"Segoe UI");
@@ -136,6 +148,27 @@ static void file_path(WCHAR path[MAX_PATH], LPCWSTR name)
     lstrcatW(path, name);
 }
 
+static void load_desktop_file_icons(void)
+{
+    BOOL themed = lstrcmpiW(desktop_icon_set, L"Beam") != 0;
+    for (unsigned i = 0; i < file_count; ++i) {
+        if (themed) {
+            if (files[i].attributes & FILE_ATTRIBUTE_DIRECTORY)
+                file_icons[i] = ShellIconSetStock(desktop_icon_set, ICON_PATH L"folder.ico", 48);
+            else if (!ends_with(files[i].name, L".exe") && !ends_with(files[i].name, L".dll") &&
+                     !ends_with(files[i].name, L".ico") && !ends_with(files[i].name, L".cur") &&
+                     !ends_with(files[i].name, L".png") && !ends_with(files[i].name, L".lnk"))
+                file_icons[i] = ShellIconSetStock(desktop_icon_set, ICON_PATH L"file.ico", 48);
+        }
+        if (!file_icons[i]) {
+            WCHAR path[MAX_PATH];
+            file_path(path, files[i].name);
+            SHFILEINFOW info;
+            if (SHGetFileInfoW(path, 0, &info, sizeof(info), SHGFI_ICON)) file_icons[i] = info.hIcon;
+        }
+    }
+}
+
 void ExplorerDesktopIconsTick(HWND desktop)
 {
     if (!running) return;
@@ -172,12 +205,7 @@ void ExplorerDesktopIconsTick(HWND desktop)
     drop_file_icons();
     memcpy(files, snapshot, count * sizeof(*files));
     file_count = count;
-    for (unsigned i = 0; i < count; ++i) {
-        WCHAR path[MAX_PATH];
-        file_path(path, files[i].name);
-        SHFILEINFOW info;
-        if (SHGetFileInfoW(path, 0, &info, sizeof(info), SHGFI_ICON)) file_icons[i] = info.hIcon;
-    }
+    load_desktop_file_icons();
     InvalidateRect(desktop, NULL, FALSE);
 }
 
@@ -187,12 +215,15 @@ void ExplorerDesktopIconsRefresh(HWND desktop)
         ExplorerDesktopIconsRelease(desktop);
         return;
     }
+    BOOL changed = ShellIconSetTrack(desktop_icon_set);
+    if (!running || changed) load_desktop_stock_icons();
     if (!running) {
-        for (unsigned i = 0; i < STOCK_ICONS; ++i)
-            stock_icons[i] = LoadImageW(NULL, stock[i].icon, IMAGE_ICON, 48, 48, LR_LOADFROMFILE);
         load_workspace();
         running = TRUE;
         SetTimer(desktop, EXPLORER_DESKTOP_ICONS_TIMER, 500, NULL);
+    } else if (changed) {
+        drop_file_icons();
+        load_desktop_file_icons();
     }
     ExplorerDesktopIconsTick(desktop);
     InvalidateRect(desktop, NULL, FALSE);

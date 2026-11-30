@@ -1,6 +1,7 @@
 /* Explorer's dock owns an ordinary Win32 surface and its app-bar reservation. */
 #include "dock.h"
 #include "preview.h"
+#include "icon_set.h"
 #include "wallpaper.h"
 #include <shellapi.h>
 #include <string.h>
@@ -52,6 +53,7 @@ typedef struct {
 } DockScan;
 
 static HICON icons[PROGRAMS], generic_icon;
+static WCHAR dock_icon_set[MAX_PATH];
 static HWND g_pinned[PROGRAMS], g_foreground;
 static DockTask g_tasks[MAX_TASKS];
 static unsigned g_task_count, g_shown_tasks;
@@ -669,6 +671,24 @@ static LRESULT CALLBACK DockProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcW(window, msg, wp, lp);
 }
 
+static void clear_dock_icons(void)
+{
+    if (generic_icon) DestroyIcon(generic_icon);
+    generic_icon = NULL;
+    for (unsigned i = 0; i < PROGRAMS; ++i) {
+        if (icons[i]) DestroyIcon(icons[i]);
+        icons[i] = NULL;
+    }
+}
+
+static void load_dock_icons(void)
+{
+    clear_dock_icons();
+    for (unsigned i = 0; i < PROGRAMS; ++i)
+        icons[i] = ShellIconSetStock(dock_icon_set, programs[i].icon, DOCK_ICON);
+    generic_icon = ShellIconSetStock(dock_icon_set, ICON_PATH L"file.ico", DOCK_ICON);
+}
+
 void ExplorerDockRefresh(HWND desktop, void (*toggle_start)(HWND))
 {
     g_desktop = desktop;
@@ -677,8 +697,13 @@ void ExplorerDockRefresh(HWND desktop, void (*toggle_start)(HWND))
         ExplorerDockRelease();
         return;
     }
+    BOOL changed = ShellIconSetTrack(dock_icon_set);
     HINSTANCE instance = GetModuleHandleW(NULL);
     if (g_dock) {
+        if (changed) {
+            load_dock_icons();
+            InvalidateRect(g_dock, NULL, FALSE);
+        }
         create_tray(instance);
         if (!place(g_dock)) ExplorerDockRelease();
         return;
@@ -691,9 +716,7 @@ void ExplorerDockRefresh(HWND desktop, void (*toggle_start)(HWND))
         if (!RegisterClassW(&cls)) return;
         g_registered = TRUE;
     }
-    for (unsigned i = 0; i < PROGRAMS; ++i)
-        icons[i] = LoadImageW(NULL, programs[i].icon, IMAGE_ICON, DOCK_ICON, DOCK_ICON, LR_LOADFROMFILE);
-    generic_icon = LoadImageW(NULL, ICON_PATH L"file.ico", IMAGE_ICON, DOCK_ICON, DOCK_ICON, LR_LOADFROMFILE);
+    load_dock_icons();
     refresh_tasks();
     g_dock = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
                             dock_class, L"Dock", WS_POPUP, 0, 0, 1, 1, NULL, NULL, instance, NULL);
@@ -728,10 +751,5 @@ void ExplorerDockRelease(void)
     g_task_count = g_shown_tasks = 0;
     memset(g_pinned, 0, sizeof(g_pinned));
     g_foreground = NULL;
-    if (generic_icon) DestroyIcon(generic_icon);
-    generic_icon = NULL;
-    for (unsigned i = 0; i < PROGRAMS; ++i) {
-        if (icons[i]) DestroyIcon(icons[i]);
-        icons[i] = NULL;
-    }
+    clear_dock_icons();
 }

@@ -1,7 +1,9 @@
 /* Shared scrollbar geometry and draw-only view. */
 #pragma once
 
+#ifndef NOVA_UI_SCROLL_WIN32
 #include "../gdi/gdi.h"
+#endif
 #include "../../include/nova_wm_scroll.h"
 
 typedef struct { int len, a, t0, t1, th0, th1; } UiScrollGeometry;

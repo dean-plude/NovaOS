@@ -14,7 +14,7 @@ typedef struct {
 } ExplorerPreview;
 
 bool ExplorerPreviewIsAurora(void);
-void ExplorerPreviewLoad(ExplorerPreview *preview, const ExplorerEntry *entry, LPCWSTR path);
+void ExplorerPreviewLoad(ExplorerPreview *preview, const ExplorerEntry *entry, LPCWSTR path, LPCWSTR pack);
 bool ExplorerPreviewDraw(const ExplorerPreview *preview, HDC dc, RECT card, RECT mark);
 void ExplorerPreviewClear(ExplorerPreview *preview);
 void ExplorerPreviewShutdown(ExplorerPreview *preview);

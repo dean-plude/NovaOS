@@ -1,5 +1,6 @@
 /* Preview assets are decoded and owned by File Explorer. */
 #include "preview.h"
+#include "icons.h"
 #include <shellapi.h>
 #include <stdio.h>
 #include <wchar.h>
@@ -150,7 +151,7 @@ void ExplorerPreviewClear(ExplorerPreview *preview)
     *preview = (ExplorerPreview){0};
 }
 
-void ExplorerPreviewLoad(ExplorerPreview *preview, const ExplorerEntry *entry, LPCWSTR path)
+void ExplorerPreviewLoad(ExplorerPreview *preview, const ExplorerEntry *entry, LPCWSTR path, LPCWSTR pack)
 {
     ExplorerPreviewClear(preview);
     LPCWSTR extension = file_extension(path);
@@ -164,10 +165,7 @@ void ExplorerPreviewLoad(ExplorerPreview *preview, const ExplorerEntry *entry, L
         else if (!lstrcmpiW(extension, L".ico")) read_icon(preview, path, false);
         else if (!lstrcmpiW(extension, L".cur")) read_icon(preview, path, true);
     }
-    if (!preview->image && !preview->icon) {
-        SHFILEINFOW icon;
-        if (SHGetFileInfoW(path, 0, &icon, sizeof(icon), SHGFI_ICON)) preview->icon = icon.hIcon;
-    }
+    if (!preview->image && !preview->icon) preview->icon = ExplorerFileIcon(path, entry->attributes, pack, 96);
 }
 
 bool ExplorerPreviewDraw(const ExplorerPreview *preview, HDC dc, RECT card, RECT mark)

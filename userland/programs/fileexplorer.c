@@ -7,7 +7,9 @@
 #include <shellapi.h>
 
 #include "fileexplorer/directory.h"
+#include "fileexplorer/icons.h"
 #include "fileexplorer/preview.h"
+#include "explorer/icon_set.h"
 #include "../../include/nova_wm_explorer.h"
 
 LPWSTR *WINAPI CommandLineToArgvW(LPCWSTR, int *);
@@ -26,6 +28,12 @@ static ExplorerPreview preview;
 static int preview_selection = -1;
 static HFONT bold;
 static bool aurora;
+static WCHAR file_icon_pack[MAX_PATH];
+static struct {
+    SIZE_T entry;
+    HICON icon;
+    bool resolved;
+} row_icons[NOVA_WM_EXPLORER_MAX_ROWS];
 
 static bool selected_path(WCHAR path[MAX_PATH]);
 #define NOVA_GLYPH_WIN32
@@ -40,10 +48,40 @@ static void AppDrawGlyph(Glyph g, int x, int y, int s, GdiColor c)
     }
 }
 
-static void AppPaintIcon(const NovaWmIconPaint *icon, const UINT32 *argb, int x, int y, int side)
+static void clear_row_icons(void)
+{
+    for (unsigned i = 0; i < ARRAYSIZE(row_icons); ++i)
+        if (row_icons[i].icon) DestroyIcon(row_icons[i].icon);
+    memset(row_icons, 0, sizeof(row_icons));
+}
+
+static bool refresh_file_icons(void)
+{
+    if (!ShellIconSetTrack(file_icon_pack)) return false;
+    clear_row_icons();
+    preview_selection = -1;
+    return true;
+}
+
+static void paint_row_icon(unsigned index, const NovaWmIconPaint *fallback, const UINT32 *argb,
+                           int x, int y, int side)
 {
     (void)argb;
-    AppDrawGlyph(icon->kind == NOVA_WM_ICON_FOLDER ? GL_FOLDER : GL_FILE, x, y, side, UI_TEXT2);
+    SIZE_T entry = (SIZE_T)first + index;
+    unsigned slot = (unsigned)(entry % ARRAYSIZE(row_icons));
+    if (!row_icons[slot].resolved || row_icons[slot].entry != entry) {
+        if (row_icons[slot].icon) DestroyIcon(row_icons[slot].icon);
+        row_icons[slot].icon = NULL;
+        row_icons[slot].entry = entry;
+        row_icons[slot].resolved = true;
+        WCHAR path[MAX_PATH];
+        if (entry < directory.count && ExplorerJoinPath(path, directory.path, directory.entries[entry].name))
+            row_icons[slot].icon = ExplorerFileIcon(path, directory.entries[entry].attributes, file_icon_pack, px(side));
+    }
+    if (row_icons[slot].icon)
+        DrawIconEx(dc, px(x), px(y), row_icons[slot].icon, px(side), px(side), 0, NULL, DI_NORMAL);
+    else
+        AppDrawGlyph(fallback->kind == NOVA_WM_ICON_FOLDER ? GL_FOLDER : GL_FILE, x, y, side, UI_TEXT2);
 }
 
 static void UiPaintScrollbar(const NovaWmScrollPaint *bar, GdiRect c)
@@ -59,7 +97,9 @@ static void UiPaintScrollbar(const NovaWmScrollPaint *bar, GdiRect c)
     GdiRoundRect(EXPLORER_RECT(rect.x + 3, y, rect.w - 6, thumb), 3, UI_HOVER, GDI_TRANSPARENT);
 }
 
+#define EXPLORER_DRAW_ROW_ICON paint_row_icon
 #include "../../kernel/apps/explorer_chrome.inc"
+#undef EXPLORER_DRAW_ROW_ICON
 
 static const struct { const char *name; const WCHAR *path; Glyph glyph; } places[] = {
     {"This PC", L"", GL_PC}, {"Documents", L"C:\\Documents", GL_DOCUMENTS},
@@ -185,7 +225,7 @@ static void paint_preview(GdiRect c)
         bool folder = (entry->attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
         if (preview_selection != selection) {
             WCHAR path[MAX_PATH];
-            if (selected_path(path)) ExplorerPreviewLoad(&preview, entry, path);
+            if (selected_path(path)) ExplorerPreviewLoad(&preview, entry, path, file_icon_pack);
             else ExplorerPreviewClear(&preview);
             preview_selection = selection;
         }
@@ -255,6 +295,7 @@ static bool navigate(HWND w, const WCHAR *path, bool remember)
         SHAddToRecentDocs(SHARD_PATHW, directory.path);
     first = 0;
     selection = directory.count ? 0 : -1;
+    clear_row_icons();
     preview_selection = -1;
     ExplorerPreviewClear(&preview);
     status[0] = 0;
@@ -487,6 +528,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         break;
     case WM_DPICHANGED: {
         RECT *r = (RECT *)lp;
+        clear_row_icons();
         fonts(w);
         SetWindowPos(w, NULL, r->left, r->top, r->right-r->left, r->bottom-r->top, SWP_NOZORDER | SWP_NOACTIVATE);
         return 0;
@@ -497,9 +539,14 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     case WM_SETTINGCHANGE:
     case WM_ACTIVATE:
         aurora = ExplorerPreviewIsAurora();
+        refresh_file_icons();
         InvalidateRect(w, NULL, FALSE);
         break;
+    case WM_TIMER:
+        if (wp == 1 && refresh_file_icons()) InvalidateRect(w, NULL, FALSE);
+        return 0;
     case WM_DESTROY:
+        KillTimer(w, 1);
         PostQuitMessage(0);
         return 0;
     }
@@ -516,6 +563,7 @@ int main(void)
     if (directory.path[0]) SHAddToRecentDocs(SHARD_PATHW, directory.path);
     selection = directory.count ? 0 : -1;
     aurora = ExplorerPreviewIsAurora();
+    refresh_file_icons();
 
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     HINSTANCE instance = GetModuleHandleW(NULL);
@@ -540,6 +588,7 @@ int main(void)
                             NULL, NULL, instance, NULL);
     if (!w) return 1;
     fonts(w);
+    SetTimer(w, 1, 1000, NULL);
     ShowWindow(w, SW_SHOW);
     UpdateWindow(w);
     MSG msg;
@@ -550,6 +599,7 @@ int main(void)
     }
     if (font) DeleteObject(font);
     if (bold) DeleteObject(bold);
+    clear_row_icons();
     ExplorerPreviewShutdown(&preview);
     ExplorerFreeDirectory(&directory);
     return result < 0;

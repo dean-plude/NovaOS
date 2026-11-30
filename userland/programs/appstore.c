@@ -8,6 +8,7 @@
 #include <wchar.h>
 
 #include "native_window_paint.h"
+#include "explorer/icon_set.h"
 #include "store_catalog_win32.h"
 #include "store_command.h"
 #include "../../include/nova_update_device.h"
@@ -18,6 +19,8 @@ static StoreCatalog *catalog;
 static StoreBadges *badges;
 static HFONT bold, heading;
 static HICON store_icon;
+static WCHAR icon_set[MAX_PATH] = L"Beam";
+static int icon_size;
 static unsigned category, visible_count;
 static int scroll;
 static unsigned visible[STORE_MAX_APPS];
@@ -39,6 +42,7 @@ static struct {
 #define INSTALL_TIMER 2
 #define DOWNLOAD_TIMER 3
 #define UPDATE_TIMER 4
+#define ICON_SET_TIMER 5
 
 #ifdef _WIN64
 #define NATIVE_SYSTEM L"C:\\Windows\\System32\\"
@@ -450,6 +454,18 @@ static void draw_icon(void *unused, int x, int y, int size)
         DrawIconEx(dc, px(x), px(y), store_icon, px(size), px(size), 0, NULL, DI_NORMAL);
 }
 
+static bool refresh_store_icon(void)
+{
+    int size = px(NOVA_WM_STORE_ICON_SIDE);
+    if (!ShellIconSetTrack(icon_set) && size == icon_size) return false;
+    icon_size = size;
+    HICON icon = ShellIconSetStock(icon_set, SHELL_ICON_BEAM_DIR L"\\app-store.ico", size);
+    if (!icon) return false;
+    if (store_icon) DestroyIcon(store_icon);
+    store_icon = icon;
+    return true;
+}
+
 static int maximum(GdiRect c)
 {
     int last = (int)visible_count * STORE_ROW + 12 - (c.h - STORE_HEAD);
@@ -606,6 +622,7 @@ static void describe_system_update(NovaWmStoreHeader *header)
 
 static void paint(HWND w)
 {
+    refresh_store_icon();
     PAINTSTRUCT ps;
     dc = BeginPaint(w, &ps);
     update = ps.rcPaint;
@@ -764,7 +781,14 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         break;
+    case WM_SETTINGCHANGE:
+        if (refresh_store_icon()) InvalidateRect(w, NULL, FALSE);
+        break;
     case WM_TIMER:
+        if (wp == ICON_SET_TIMER) {
+            if (refresh_store_icon()) InvalidateRect(w, NULL, FALSE);
+            return 0;
+        }
         if (wp == REFRESH_TIMER) {
             poll_refresh(w);
             return 0;
@@ -817,6 +841,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             KillTimer(w, DOWNLOAD_TIMER);
         }
         KillTimer(w, UPDATE_TIMER);
+        KillTimer(w, ICON_SET_TIMER);
         if (stage_process) CloseHandle(stage_process);
         PostQuitMessage(0);
         return 0;
@@ -854,8 +879,7 @@ int main(int argc, char **argv)
     if (!w)
         return 1;
     fonts(w);
-    store_icon = (HICON)LoadImageW(NULL, L"C:\\Windows\\Web\\Icons\\Beam\\app-store.ico", IMAGE_ICON, 0, 0,
-                                   LR_LOADFROMFILE);
+    SetTimer(w, ICON_SET_TIMER, 1000, NULL);
     if (updates) select_category(w, CAT_UPDATES);
     ShowWindow(w, background ? SW_SHOWNOACTIVATE : SW_SHOW);
     if (refresh) refresh_catalog(w);

@@ -373,10 +373,8 @@ static void background_card(GdiRect card, bool selected)
     if (selected) GdiRoundBorderAlpha(card, 8, UI_ACCENT, 255);
 }
 
-static void paint_personalization(SettingsBackgroundLayout a, GdiRect tab)
+static void paint_personalization(SettingsBackgroundLayout a)
 {
-    GdiRoundRect(tab, 6, UI_ACCENT, GDI_TRANSPARENT);
-    GdiTextCenter(tab.x, tab.y + 8, tab.w, "Background", GDI_WHITE);
     GdiTextBold(a.x, a.theme_y, "Theme", UI_TEXT);
 
     BackgroundPreview preview = {0};

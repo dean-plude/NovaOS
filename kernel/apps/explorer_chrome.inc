@@ -114,6 +114,11 @@ static void paint_sidebar(const NovaWmExplorerPaint *p, GdiRect c, GdiRect bound
     UiPaintScrollbar(bar, c);
 }
 
+#ifndef EXPLORER_DRAW_ROW_ICON
+#define EXPLORER_DRAW_ROW_ICON(index, icon, argb, x, y, side) AppPaintIcon(icon, argb, x, y, side)
+#define EXPLORER_DEFAULT_ROW_ICON
+#endif
+
 static void paint_rows(const NovaWmExplorerPaint *p, GdiRect c, GdiRect bounds,
                        const UINT32 *const *argb)
 {
@@ -141,7 +146,7 @@ static void paint_rows(const NovaWmExplorerPaint *p, GdiRect c, GdiRect bounds,
             GdiRoundRect(EXPLORER_RECT(lx + 6, y + 1, p->column_width - 12, ROW_H - 2), 4,
                          p->flags & NOVA_WM_EXPLORER_ACTIVE ? UI_SELECT : UI_HOVER, GDI_TRANSPARENT);
         if (drives) AppDrawGlyph(GL_PC, lx + 20, y + 6, 16, UI_TEXT);
-        else AppPaintIcon(&row->icon, argb[i], lx + 18, y + 4, NOVA_WM_EXPLORER_ROW_ICON_SIDE);
+        else EXPLORER_DRAW_ROW_ICON(i, &row->icon, argb[i], lx + 18, y + 4, NOVA_WM_EXPLORER_ROW_ICON_SIDE);
         clip(bounds, EXPLORER_RECT(list.x, list.y, name_width, list.h));
         GdiTextT(lx + 48, y + 6, row->name, UI_TEXT);
         clip(bounds, list);
@@ -155,3 +160,8 @@ static void paint_rows(const NovaWmExplorerPaint *p, GdiRect c, GdiRect bounds,
     if (vb->max > vb->page && hb->max > hb->page)
         GdiFillRect(EXPLORER_RECT(list.x + list.w, list.y + list.h, UI_SB_W, UI_SB_W), UI_PANEL);
 }
+
+#ifdef EXPLORER_DEFAULT_ROW_ICON
+#undef EXPLORER_DEFAULT_ROW_ICON
+#undef EXPLORER_DRAW_ROW_ICON
+#endif

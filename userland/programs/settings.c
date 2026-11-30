@@ -12,14 +12,20 @@
 #include "../../kernel/apps/settings_view.h"
 
 static HFONT bold, heading;
-static int content_scroll;
+static int content_scroll, navigation_scroll;
+static struct {
+    int *position;
+    unsigned part;
+    int grab, x, y;
+} scroll_drag;
 static bool finding;
 static char query[32];
 typedef enum {
-    PAGE_STORAGE, PAGE_PERSONALIZATION, PAGE_DISPLAY, PAGE_NETWORK, PAGE_SYSTEM, PAGE_ABOUT,
-    PAGE_SOUND, PAGE_TIME_LANGUAGE, PAGE_PRINTERS, PAGE_FIREWALL, PAGE_BLUETOOTH, PAGE_WIFI, SETTINGS_PAGE_COUNT,
+    PAGE_SYSTEM, PAGE_BLUETOOTH, PAGE_DISPLAY, PAGE_SOUND, PAGE_PERSONALIZATION, PAGE_APPS,
+    PAGE_STORAGE, PAGE_NETWORK, PAGE_WIFI, PAGE_FIREWALL, PAGE_ACCOUNTS, PAGE_TIME_LANGUAGE,
+    PAGE_PRINTERS, PAGE_ABOUT, SETTINGS_PAGE_COUNT,
 } SettingsPage;
-static SettingsPage current_page;
+static SettingsPage current_page = SETTINGS_PAGE_COUNT;
 
 static GdiRect GdiClipRect(void) { return active_clip; }
 
@@ -69,22 +75,31 @@ static void AppDrawGlyph(Glyph g, int x, int y, int s, GdiColor c)
     }
 }
 
-static int scroll_max(int maximum, int page)
+static void GdiFillPolygon(const POINT *points, int count, GdiColor color)
 {
-    return maximum > page ? maximum - page : 0;
+    POINT triangle[3];
+    if (count != ARRAYSIZE(triangle)) return;
+    for (unsigned i = 0; i < ARRAYSIZE(triangle); ++i)
+        triangle[i] = (POINT){px(points[i].x), px(points[i].y)};
+    HBRUSH brush = CreateSolidBrush(color);
+    if (!brush) return;
+    HGDIOBJ old_brush = SelectObject(dc, brush), old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
+    Polygon(dc, triangle, count);
+    SelectObject(dc, old_pen);
+    SelectObject(dc, old_brush);
+    DeleteObject(brush);
 }
 
-static void UiPaintScrollbar(const NovaWmScrollPaint *bar, GdiRect c)
-{
-    if (bar->max <= bar->page) return;
-    GdiRect rect = SETTINGS_RECT(c.x + bar->x, c.y + bar->y, bar->width, bar->height);
-    if (rect.h <= 4) return;
-    GdiFillRect(rect, UI_PANEL);
-    int track = rect.h - 4, thumb = MulDiv(track, bar->page, bar->max);
-    if (thumb < 8) thumb = track < 8 ? track : 8;
-    int y = rect.y + 2 + MulDiv(track - thumb, bar->pos, bar->max - bar->page);
-    GdiRoundRect(SETTINGS_RECT(rect.x + 3, y, rect.w - 6, thumb), 3, UI_HOVER, GDI_TRANSPARENT);
-}
+#define NOVA_UI_SCROLL_WIN32
+#define RECT SETTINGS_RECT
+#define GdiPoint POINT
+#define GDI_PT(x, y) ((POINT){(x), (y)})
+#include "../../kernel/apps/ui_scroll_view.h"
+#include "../../kernel/apps/ui_scroll_view.inc"
+#undef GDI_PT
+#undef GdiPoint
+#undef RECT
+#undef NOVA_UI_SCROLL_WIN32
 
 #include "../../kernel/apps/settings_navigation.inc"
 #include "../../kernel/apps/settings_storage.inc"
@@ -112,7 +127,10 @@ static void settings_draw_column(GdiRect r, const char *text, GdiColor color, UI
 #include "settings_sound.h"
 #include "settings_time.h"
 #include "settings_printers.h"
+#include "settings_icons.h"
 #include "settings_firewall.h"
+#include "settings_apps.h"
+#include "settings_accounts.h"
 
 static NovaWmSettingsStorageInfo storage_status(int width)
 {
@@ -135,43 +153,48 @@ static NovaWmSettingsStorageInfo storage_status(int width)
     return storage;
 }
 
-static bool matches(const char *text, const char *key)
+static bool matches(const char *text, const char *key, size_t length)
 {
-    size_t length = strlen(key);
     for (; *text; ++text) if (!strnicmp(text, key, length)) return true;
-    return !length;
+    return false;
 }
 
-static const char *page_title(SettingsPage page)
+static const struct { const char *title, *keywords; Glyph glyph; } page_navigation[SETTINGS_PAGE_COUNT] = {
+    [PAGE_SYSTEM] = {"System", "about pc processor memory uptime recovery reset advanced startup safe mode", GL_PC},
+    [PAGE_BLUETOOTH] = {"Bluetooth & devices", "pair pairing mouse keyboard headset headphones wireless add remove", GL_BLUETOOTH},
+    [PAGE_DISPLAY] = {"Display", "screen resolution scale monitor dpi arrange multiple displays adapter", GL_WINDOWS},
+    [PAGE_SOUND] = {"Sound", "audio speakers headphones headset microphone output input device usb volume", GL_SPEAKER},
+    [PAGE_PERSONALIZATION] = {"Personalization", "wallpaper background theme colors icons icon set picture", GL_PICTURES},
+    [PAGE_APPS] = {"Apps", "installed uninstall remove programs packages msix appx store features", GL_CODE},
+    [PAGE_STORAGE] = {"Storage", "disk drive space memory ram", GL_FOLDER},
+    [PAGE_NETWORK] = {"Network", "ethernet internet ip dns certificates dhcp gateway adapter", GL_NETWORK},
+    [PAGE_WIFI] = {"Wi-Fi", "wifi wireless wlan networks ssid connect join", GL_NETWORK},
+    [PAGE_FIREWALL] = {"Firewall", "network security protection public private profile allow app port rule", GL_SHIELD},
+    [PAGE_ACCOUNTS] = {"Accounts", "users user add other family password sign in picture administrator switch", GL_PERSON},
+    [PAGE_TIME_LANGUAGE] = {"Time & language", "region regional format locale date number currency zone keyboard layout", GL_GEAR},
+    [PAGE_PRINTERS] = {"Printers", "printing printer scanner ipp default add network", GL_PRINTER},
+    [PAGE_ABOUT] = {"About", "version build kernel fonts licence", GL_NOVA},
+};
+
+static bool matches_navigation(SettingsPage page)
 {
-    static const char *const titles[] = {
-        "Storage", "Personalization", "Display", "Network", "System", "About", "Sound", "Time & language",
-        "Printers", "Firewall", "Bluetooth & devices", "Wi-Fi",
-    };
-    return titles[page];
+    const char *word = query;
+    while (*word) {
+        while (*word == ' ') ++word;
+        size_t length = strcspn(word, " ");
+        if (!length) break;
+        if (!matches(page_navigation[page].title, word, length) &&
+            !matches(page_navigation[page].keywords, word, length)) return false;
+        word += length;
+    }
+    return true;
 }
 
 static unsigned navigation_pages(SettingsPage pages[SETTINGS_PAGE_COUNT])
 {
     unsigned count = 0;
-    if (matches("system about pc processor memory uptime recovery reset advanced startup safe mode", query))
-        pages[count++] = PAGE_SYSTEM;
-    if (matches("display screen resolution scale monitor dpi arrange multiple displays adapter", query))
-        pages[count++] = PAGE_DISPLAY;
-    if (matches("sound audio speakers headphones headset microphone output input device usb volume", query))
-        pages[count++] = PAGE_SOUND;
-    if (matches("bluetooth connecteddevices devices pairing paired", query)) pages[count++] = PAGE_BLUETOOTH;
-    if (matches("network ethernet adapter internet connection address dhcp dns", query))
-        pages[count++] = PAGE_NETWORK;
-    if (matches("wi-fi wifi wireless wlan networks ssid connect join", query)) pages[count++] = PAGE_WIFI;
-    if (matches("firewall network protection public private domain security", query)) pages[count++] = PAGE_FIREWALL;
-    if (matches("personalization background color colors theme themes picture wallpaper", query))
-        pages[count++] = PAGE_PERSONALIZATION;
-    if (matches("storage disk drive space memory ram", query)) pages[count++] = PAGE_STORAGE;
-    if (matches("time language region regional format locale date number currency zone keyboard layout", query))
-        pages[count++] = PAGE_TIME_LANGUAGE;
-    if (matches("printers printing printer scanner ipp default add network", query)) pages[count++] = PAGE_PRINTERS;
-    if (matches("about version build kernel fonts licence", query)) pages[count++] = PAGE_ABOUT;
+    for (SettingsPage page = PAGE_SYSTEM; page < SETTINGS_PAGE_COUNT; ++page)
+        if (matches_navigation(page)) pages[count++] = page;
     return count;
 }
 
@@ -180,14 +203,22 @@ static void change_page(HWND w, SettingsPage page)
     if (current_page != page) {
         if (current_page == PAGE_SYSTEM) reset_confirm = false;
         if (current_page == PAGE_PRINTERS) printers.focused = 0;
-        if (current_page == PAGE_PERSONALIZATION) release_pictures();
+        if (current_page == PAGE_PERSONALIZATION) {
+            release_pictures();
+            release_icon_packs();
+        }
         if (current_page == PAGE_SOUND) stop_sound();
         if (current_page == PAGE_WIFI) wifi_leave();
+        if (current_page == PAGE_ACCOUNTS) account_leave();
+        if (current_page == PAGE_APPS) installed_apps.confirm[0] = 0;
         if (current_page == PAGE_NETWORK && !ethernet.applying) {
             ethernet.editing = false;
             ethernet.error[0] = 0;
         }
-        if (page == PAGE_PERSONALIZATION) load_personalization();
+        if (page == PAGE_PERSONALIZATION) {
+            load_personalization();
+            if (personalization_icons) load_icon_packs();
+        }
         if (page == PAGE_DISPLAY) refresh_display();
         if (page == PAGE_NETWORK) {
             start_network();
@@ -196,6 +227,8 @@ static void change_page(HWND w, SettingsPage page)
         if (page == PAGE_FIREWALL) refresh_firewall();
         if (page == PAGE_BLUETOOTH) bluetooth_enter();
         if (page == PAGE_WIFI) wifi_open(w);
+        if (page == PAGE_ACCOUNTS) account_read();
+        if (page == PAGE_APPS) refresh_installed_apps();
         if (page == PAGE_SYSTEM || page == PAGE_ABOUT) read_system_strings();
         if (page == PAGE_SOUND) {
             start_sound();
@@ -204,13 +237,17 @@ static void change_page(HWND w, SettingsPage page)
     }
     current_page = page;
     content_scroll = 0;
+    char page_message[80];
+    snprintf(page_message, sizeof(page_message), "[SETTINGS] Page: %s\n", page_navigation[page].title);
+    OutputDebugStringA(page_message);
 }
 
 static int content_maximum(const SettingsFrame *frame)
 {
     int bottom = frame->py + SETTINGS_STORAGE_BODY_H;
     if (current_page == PAGE_PERSONALIZATION)
-        bottom = SettingsBackgroundLayoutOf(frame->px, frame->py, frame->pw, picture_count, 1).bottom;
+        bottom = personalization_icons ? frame->py + icons_body_height() :
+                 SettingsBackgroundLayoutOf(frame->px, frame->py, frame->pw, picture_count, 1).bottom;
     if (current_page == PAGE_DISPLAY) bottom = frame->py + display_height(frame->pw);
     if (current_page == PAGE_NETWORK) bottom = frame->py + network_height();
     if (current_page == PAGE_SYSTEM) bottom = frame->py + SettingsSystemBodyHeight(advanced_startup_failed);
@@ -221,12 +258,125 @@ static int content_maximum(const SettingsFrame *frame)
     if (current_page == PAGE_FIREWALL) bottom = frame->py + (firewall_available ? SettingsFirewallBodyHeight(&firewall) : 44);
     if (current_page == PAGE_BLUETOOTH) bottom = frame->py + bluetooth_height();
     if (current_page == PAGE_WIFI) bottom = frame->py + SettingsWifiBodyHeight(&wifi.view);
+    if (current_page == PAGE_ACCOUNTS)
+        bottom = frame->py + SettingsAccountsBodyHeight(&accounts.view, frame->pw);
+    if (current_page == PAGE_APPS)
+        bottom = frame->py + SettingsAppsBodyHeight(installed_apps.count, installed_apps.note[0] != 0);
     return bottom + 24 - frame->view.y;
+}
+
+static NovaWmScrollPaint scroll_bar(GdiRect c, const SettingsFrame *f, int *position)
+{
+    NovaWmScrollPaint bar = {.width = UI_SB_W, .flags = NOVA_WM_SCROLL_VERTICAL};
+    if (position == &content_scroll) {
+        bar.x = c.w - UI_SB_W;
+        bar.y = f->view.y;
+        bar.max = content_maximum(f);
+    } else {
+        SettingsPage pages[SETTINGS_PAGE_COUNT];
+        bar.x = f->side - 1 - UI_SB_W;
+        bar.y = SettingsNavTop(f);
+        bar.max = (int)navigation_pages(pages) * SETTINGS_ITEM_H + 8;
+    }
+    bar.page = bar.height = c.h > bar.y ? c.h - bar.y : 1;
+    int limit = UiScrollMaxPosition(bar.max, bar.page);
+    if (*position > limit) *position = limit;
+    if (*position < 0) *position = 0;
+    bar.pos = *position;
+    if (position == scroll_drag.position) bar.held = scroll_drag.part;
+    return bar;
+}
+
+static GdiRect scroll_rect(NovaWmScrollPaint bar)
+{
+    return SETTINGS_RECT(bar.x, bar.y, bar.width, bar.height);
+}
+
+static unsigned scroll_part(NovaWmScrollPaint bar, int x, int y)
+{
+    if (bar.max <= bar.page || !inside(scroll_rect(bar), x, y)) return UI_SB_NONE;
+    UiScrollGeometry geo = UiScrollGeometryFor(scroll_rect(bar), true, bar.max, bar.page, bar.pos);
+    int at = y - bar.y;
+    if (at < geo.t0) return UI_SB_UP;
+    if (at >= geo.t1) return UI_SB_DOWN;
+    if (at < geo.th0) return UI_SB_PAGEUP;
+    if (at >= geo.th1) return UI_SB_PAGEDOWN;
+    return UI_SB_THUMB;
+}
+
+static void scroll_step(int *position, NovaWmScrollPaint bar, unsigned part)
+{
+    if (part == UI_SB_UP) *position -= 48;
+    if (part == UI_SB_DOWN) *position += 48;
+    if (part == UI_SB_PAGEUP) *position -= bar.page;
+    if (part == UI_SB_PAGEDOWN) *position += bar.page;
+}
+
+static bool begin_scroll(HWND w, GdiRect c, const SettingsFrame *f, int x, int y)
+{
+    int *position = x < f->side ? &navigation_scroll : &content_scroll;
+    NovaWmScrollPaint bar = scroll_bar(c, f, position);
+    unsigned part = scroll_part(bar, x, y);
+    if (!part) return false;
+    scroll_drag.position = position;
+    scroll_drag.part = part;
+    scroll_drag.x = x;
+    scroll_drag.y = y;
+    SetCapture(w);
+    if (part == UI_SB_THUMB) {
+        UiScrollGeometry geo = UiScrollGeometryFor(scroll_rect(bar), true, bar.max, bar.page, bar.pos);
+        scroll_drag.grab = y - bar.y - geo.th0;
+    } else {
+        scroll_step(position, bar, part);
+        SetTimer(w, 2, 430, NULL);
+    }
+    InvalidateRect(w, NULL, FALSE);
+    return true;
+}
+
+static void stop_scroll(HWND w)
+{
+    if (!scroll_drag.position) return;
+    scroll_drag.position = NULL;
+    KillTimer(w, 2);
+    if (GetCapture() == w) ReleaseCapture();
+    InvalidateRect(w, NULL, FALSE);
+}
+
+static void move_scroll(HWND w, int x, int y)
+{
+    scroll_drag.x = x;
+    scroll_drag.y = y;
+    if (scroll_drag.part != UI_SB_THUMB) return;
+    GdiRect c = client(w);
+    SettingsFrame f = SettingsFrameOf(c);
+    NovaWmScrollPaint bar = scroll_bar(c, &f, scroll_drag.position);
+    UiScrollGeometry geo = UiScrollGeometryFor(scroll_rect(bar), true, bar.max, bar.page, bar.pos);
+    int track = geo.t1 - geo.t0 - (geo.th1 - geo.th0);
+    if (track > 0) {
+        *scroll_drag.position = MulDiv(y - bar.y - scroll_drag.grab - geo.t0,
+                                      UiScrollMaxPosition(bar.max, bar.page), track);
+        InvalidateRect(w, NULL, FALSE);
+    }
 }
 
 static void personalization_click(HWND w, const SettingsFrame *f, int x, int y)
 {
     int top = f->py - content_scroll;
+    for (unsigned i = 0; i < 2; ++i) {
+        if (!inside(SettingsPersonalizationTabRect(f->px, top, i), x, y)) continue;
+        if (personalization_icons != (i != 0)) {
+            personalization_icons = i != 0;
+            if (personalization_icons) load_icon_packs();
+            else release_icon_packs();
+            content_scroll = 0;
+        }
+        return;
+    }
+    if (personalization_icons) {
+        personalization_icons_click(w, f->px, top, f->pw, x, y);
+        return;
+    }
     SettingsBackgroundLayout a = SettingsBackgroundLayoutOf(f->px, top, f->pw, picture_count, 1);
     for (unsigned i = 0; i < NOVA_WM_WALLPAPER_THEME_COUNT; ++i) {
         if (!inside(SettingsBackgroundThemeRect(&a, i), x, y)) continue;
@@ -258,28 +408,26 @@ static void paint(HWND w)
         SettingsFrame frame = SettingsFrameOf(c);
         NovaWmSettingsNavigation nav = { .find = finding };
         strcpy(nav.query, query);
-        static const Glyph glyphs[] = {
-            GL_FOLDER, GL_PICTURES, GL_WINDOWS, GL_NETWORK, GL_PC, GL_NOVA, GL_SPEAKER, GL_GEAR, GL_PRINTER, GL_SHIELD,
-            GL_BLUETOOTH, GL_NETWORK,
-        };
         SettingsPage pages[SETTINGS_PAGE_COUNT];
         nav.count = navigation_pages(pages);
+        nav.bar = scroll_bar(c, &frame, &navigation_scroll);
         for (unsigned i = 0; i < nav.count; ++i) {
-            nav.rows[i].glyph = glyphs[pages[i]];
+            nav.rows[i].glyph = page_navigation[pages[i]].glyph;
             nav.rows[i].current = pages[i] == current_page;
-            strcpy(nav.rows[i].label, page_title(pages[i]));
+            strcpy(nav.rows[i].label, page_navigation[pages[i]].title);
         }
         SettingsPaintSidebar(&nav, c, &frame);
-        GdiTextLarge(frame.px, 20, page_title(current_page), UI_TEXT);
+        GdiTextLarge(frame.px, 20, page_navigation[current_page].title, UI_TEXT);
         if (current_page == PAGE_PRINTERS) refresh_printers();
-        int maximum = content_maximum(&frame);
-        int last = scroll_max(maximum, frame.view.h);
-        if (content_scroll > last) content_scroll = last;
+        NovaWmScrollPaint bar = scroll_bar(c, &frame, &content_scroll);
         GdiSetClip(frame.view);
         int top = frame.py - content_scroll;
         if (current_page == PAGE_PERSONALIZATION) {
-            SettingsBackgroundLayout layout = SettingsBackgroundLayoutOf(frame.px, top, frame.pw, picture_count, 1);
-            paint_personalization(layout, SettingsPersonalizationTabRect(frame.px, top, 0));
+            for (unsigned i = 0; i < 2; ++i)
+                SettingsPaintPersonalizationTab(SettingsPersonalizationTabRect(frame.px, top, i),
+                                                i, personalization_icons == (i != 0));
+            if (personalization_icons) paint_personalization_icons(frame.px, top, frame.pw);
+            else paint_personalization(SettingsBackgroundLayoutOf(frame.px, top, frame.pw, picture_count, 1));
         } else if (current_page == PAGE_DISPLAY) {
             paint_display(frame.px, top, frame.pw);
         } else if (current_page == PAGE_NETWORK) {
@@ -301,15 +449,15 @@ static void paint(HWND w)
             bluetooth_paint(frame.px, top, frame.pw);
         } else if (current_page == PAGE_WIFI) {
             SettingsPaintWifi(&wifi.view, frame.px, top, frame.pw);
+        } else if (current_page == PAGE_ACCOUNTS) {
+            account_paint(frame.px, top, frame.pw);
+        } else if (current_page == PAGE_APPS) {
+            paint_installed_apps(frame.px, top, frame.pw);
         } else {
             NovaWmSettingsStorageInfo storage = storage_status(frame.pw);
             SettingsPaintStorage(&storage, frame.px, top, frame.pw);
         }
         GdiSetClip(c);
-        NovaWmScrollPaint bar = {
-            .x = c.w - UI_SB_W, .y = frame.view.y, .width = UI_SB_W, .height = frame.view.h,
-            .max = maximum, .page = frame.view.h, .pos = content_scroll,
-        };
         UiPaintScrollbar(&bar,c);
     }
     SelectObject(dc, old);
@@ -331,22 +479,75 @@ static void fonts(HWND w)
                           0, 0, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Inter");
 }
 
+static bool navigation_key(HWND w, WPARAM key)
+{
+    GdiRect c = client(w);
+    SettingsFrame frame = SettingsFrameOf(c);
+    if (finding) {
+        if (key == VK_ESCAPE || key == VK_TAB || key == VK_RETURN ||
+            key == VK_UP || key == VK_DOWN) {
+            SettingsPage pages[SETTINGS_PAGE_COUNT];
+            unsigned count = navigation_pages(pages);
+            int selected = -1;
+            for (unsigned i = 0; i < count; ++i)
+                if (pages[i] == current_page) selected = (int)i;
+            if (count && key == VK_RETURN) change_page(w, pages[selected < 0 ? 0 : selected]);
+            if (key == VK_UP || key == VK_DOWN) {
+                if (!count) return true;
+                if (key == VK_UP) selected = selected > 0 ? selected - 1 : 0;
+                if (key == VK_DOWN && selected + 1 < (int)count) ++selected;
+                change_page(w, pages[selected]);
+                return true;
+            }
+            finding = false;
+            query[0] = 0;
+            navigation_scroll = 0;
+            return true;
+        }
+        return false;
+    }
+    if (key == 'F' && !frame.slim && !accounts.elevated_form &&
+        GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0) {
+        finding = true;
+        return true;
+    }
+    if (!accounts.elevated_form && key == VK_UP && current_page > PAGE_SYSTEM) {
+        change_page(w, current_page - 1);
+        return true;
+    }
+    if (!accounts.elevated_form && key == VK_DOWN && current_page < PAGE_ABOUT) {
+        change_page(w, current_page + 1);
+        return true;
+    }
+    NovaWmScrollPaint bar = scroll_bar(c, &frame, &content_scroll);
+    if (key == VK_PRIOR) content_scroll -= bar.page > 48 ? bar.page - 48 : bar.page;
+    else if (key == VK_NEXT) content_scroll += bar.page > 48 ? bar.page - 48 : bar.page;
+    else if (key == VK_HOME) content_scroll = 0;
+    else if (key == VK_END) content_scroll = UiScrollMaxPosition(bar.max, bar.page);
+    else return false;
+    return true;
+}
+
 static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
     case WM_PAINT: paint(w); return 0;
     case WM_LBUTTONDOWN: {
         int x = logical((short)LOWORD(lp)), y = logical((short)HIWORD(lp));
-        SettingsFrame f = SettingsFrameOf(client(w));
+        GdiRect c = client(w);
+        SettingsFrame f = SettingsFrameOf(c);
+        if (accounts.elevated_form && !inside(f.view, x, y)) return 0;
+        if (begin_scroll(w, c, &f, x, y)) return 0;
         finding = !f.slim && x > 12 && x < f.side - 12 && y >= SETTINGS_FIND_Y &&
                   y < SETTINGS_FIND_Y + SETTINGS_FIND_H;
         if (x >= 0 && x < f.side && y >= SettingsNavTop(&f)) {
             SettingsPage pages[SETTINGS_PAGE_COUNT];
             unsigned count = navigation_pages(pages);
-            unsigned row = (unsigned)(y - SettingsNavTop(&f)) / SETTINGS_ITEM_H;
+            unsigned row = (unsigned)(y - SettingsNavTop(&f) + navigation_scroll) / SETTINGS_ITEM_H;
             if (row < count) {
                 cancel_display_drag(w);
                 change_page(w, pages[row]);
+                query[0] = 0;
             }
         } else if (current_page == PAGE_PERSONALIZATION && inside(f.view, x, y)) {
             personalization_click(w, &f, x, y);
@@ -366,11 +567,19 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             bluetooth_mouse(f.px, f.py - content_scroll, f.pw, x, y);
         } else if (current_page == PAGE_WIFI && inside(f.view, x, y)) {
             wifi_click(f.px, f.py - content_scroll, f.pw, x, y);
+        } else if (current_page == PAGE_ACCOUNTS && inside(f.view, x, y)) {
+            account_click(w, x, y);
+        } else if (current_page == PAGE_APPS && inside(f.view, x, y)) {
+            installed_apps_click(f.px, f.py - content_scroll, f.pw, x, y);
         }
         InvalidateRect(w, NULL, FALSE);
         return 0;
     }
     case WM_MOUSEMOVE:
+        if (scroll_drag.position) {
+            move_scroll(w, logical((short)LOWORD(lp)), logical((short)HIWORD(lp)));
+            return 0;
+        }
         if (display_drag.active) {
             display_drag.x = logical((short)LOWORD(lp)) - display_drag.offset_x;
             display_drag.y = logical((short)HIWORD(lp)) - display_drag.offset_y;
@@ -379,6 +588,10 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         }
         break;
     case WM_LBUTTONUP:
+        if (scroll_drag.position) {
+            stop_scroll(w);
+            return 0;
+        }
         if (display_drag.active) {
             SettingsFrame f = SettingsFrameOf(client(w));
             display_mouse_up(w, f.px, f.py - content_scroll, f.pw,
@@ -395,12 +608,19 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         break;
     case WM_CANCELMODE:
     case WM_CAPTURECHANGED:
+        stop_scroll(w);
         cancel_display_drag(w);
         break;
     case WM_KEYDOWN:
         if (!finding && ((current_page == PAGE_NETWORK && ethernet_key(w, wp)) ||
                          (current_page == PAGE_BLUETOOTH && bluetooth_key(wp)) ||
-                         (current_page == PAGE_WIFI && wifi_key(wp)))) {
+                         (current_page == PAGE_WIFI && wifi_key(wp)) ||
+                         (current_page == PAGE_ACCOUNTS && account_key(w, wp)) ||
+                         (current_page == PAGE_APPS && installed_apps_key(wp)))) {
+            InvalidateRect(w, NULL, FALSE);
+            return 0;
+        }
+        if (navigation_key(w, wp)) {
             InvalidateRect(w, NULL, FALSE);
             return 0;
         }
@@ -409,11 +629,11 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         if (finding) {
             size_t n = strlen(query);
             if (wp == '\b' && n) query[n-1] = 0;
-            else if (wp == '\r' || wp == 27) finding = false;
             else if (wp >= ' ' && wp <= '~' && n + 1 < sizeof(query)) {
                 query[n] = (char)wp;
                 query[n+1] = 0;
             }
+            navigation_scroll = 0;
             InvalidateRect(w, NULL, FALSE);
         } else if (current_page == PAGE_NETWORK && ethernet_char(wp)) {
             InvalidateRect(w, NULL, FALSE);
@@ -421,14 +641,21 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             InvalidateRect(w, NULL, FALSE);
         } else if (current_page == PAGE_WIFI && wifi_char(wp)) {
             InvalidateRect(w, NULL, FALSE);
+        } else if (current_page == PAGE_ACCOUNTS && account_char(wp)) {
+            InvalidateRect(w, NULL, FALSE);
         }
         return 0;
-    case WM_MOUSEWHEEL:
+    case WM_MOUSEWHEEL: {
+        POINT p = {(short)LOWORD(lp), (short)HIWORD(lp)};
+        ScreenToClient(w, &p);
+        SettingsFrame frame = SettingsFrameOf(client(w));
+        int *position = logical(p.x) < frame.side && !accounts.elevated_form ?
+                        &navigation_scroll : &content_scroll;
         cancel_display_drag(w);
-        content_scroll -= 36 * (short)HIWORD(wp) / WHEEL_DELTA;
-        if (content_scroll < 0) content_scroll = 0;
+        *position -= 48 * (short)HIWORD(wp) / WHEEL_DELTA;
         InvalidateRect(w, NULL, FALSE);
         return 0;
+    }
     case WM_SETTINGCHANGE:
         if (current_page == PAGE_PERSONALIZATION) {
             load_personalization();
@@ -460,19 +687,35 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         InvalidateRect(w, NULL, FALSE);
         break;
     case WM_TIMER: {
+        if (wp == 2) {
+            if (scroll_drag.position) {
+                GdiRect c = client(w);
+                SettingsFrame f = SettingsFrameOf(c);
+                NovaWmScrollPaint bar = scroll_bar(c, &f, scroll_drag.position);
+                if (scroll_part(bar, scroll_drag.x, scroll_drag.y) == scroll_drag.part) {
+                    scroll_step(scroll_drag.position, bar, scroll_drag.part);
+                    InvalidateRect(w, NULL, FALSE);
+                }
+                SetTimer(w, 2, 62, NULL);
+            }
+            return 0;
+        }
+        poll_icon_install(w);
         poll_reset();
         printer_poll();
         bool applied = ethernet_poll();
         bool firewall_applied = firewall_poll();
         bool bluetooth_changed = bluetooth_tick(current_page == PAGE_BLUETOOTH);
         bool wifi_changed = current_page == PAGE_WIFI && wifi_tick();
+        bool accounts_changed = current_page == PAGE_ACCOUNTS && account_tick();
+        bool apps_changed = poll_installed_apps(current_page == PAGE_APPS);
         bool network_changed = current_page == PAGE_NETWORK && refresh_network();
         bool firewall_changed = current_page == PAGE_FIREWALL && refresh_firewall();
         if (current_page == PAGE_STORAGE || current_page == PAGE_SYSTEM || current_page == PAGE_TIME_LANGUAGE ||
             current_page == PAGE_PRINTERS ||
             (current_page == PAGE_FIREWALL && (firewall_changed || firewall_applied)) ||
             (current_page == PAGE_BLUETOOTH && bluetooth_changed) ||
-            wifi_changed ||
+            wifi_changed || accounts_changed || apps_changed ||
             (current_page == PAGE_NETWORK && (network_changed || applied)) ||
             (current_page == PAGE_SOUND && refresh_sound()))
             InvalidateRect(w, NULL, FALSE);
@@ -483,7 +726,10 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_DESTROY:
         KillTimer(w, 1);
+        stop_scroll(w);
         wifi_close();
+        account_close();
+        if (installed_apps.job) CloseHandle(installed_apps.job);
         PostQuitMessage(0);
         return 0;
     }
@@ -495,6 +741,15 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 static bool command_page(const char *arg, SettingsPage *page)
 {
     if (!strnicmp(arg, "ms-settings:", 12)) arg += 12;
+    if (!stricmp(arg, "accounts") || !stricmp(arg, "yourinfo") || !stricmp(arg, "otherusers") ||
+        !stricmp(arg, "signinoptions") || !stricmp(arg, "accounts-add")) {
+        *page = PAGE_ACCOUNTS;
+        return true;
+    }
+    if (!stricmp(arg, "appsfeatures") || !stricmp(arg, "installed-apps") || !stricmp(arg, "appsforwebsites")) {
+        *page = PAGE_APPS;
+        return true;
+    }
     if (!*arg || !stricmp(arg, "system") || !stricmp(arg, "recovery")) {
         *page = PAGE_SYSTEM;
         return true;
@@ -507,7 +762,7 @@ static bool command_page(const char *arg, SettingsPage *page)
         *page = PAGE_PRINTERS;
         return true;
     }
-    if (!stricmp(arg, "bluetooth") || !stricmp(arg, "connecteddevices")) {
+    if (!stricmp(arg, "bluetooth") || !stricmp(arg, "connecteddevices") || !stricmp(arg, "devices")) {
         *page = PAGE_BLUETOOTH;
         return true;
     }
@@ -525,7 +780,7 @@ static bool command_page(const char *arg, SettingsPage *page)
         *page = PAGE_TIME_LANGUAGE;
         return true;
     }
-    if (!stricmp(arg, "storage") || !stricmp(arg, "storagesense")) {
+    if (!stricmp(arg, "storage") || !stricmp(arg, "storagesense") || !stricmp(arg, "savelocations")) {
         *page = PAGE_STORAGE;
         return true;
     }
@@ -554,6 +809,7 @@ static bool command_page(const char *arg, SettingsPage *page)
 int main(int argc, char **argv)
 {
     if (argc == 3 && !strcmp(argv[1], "--accept-network-discovery")) return discovery_apply_command(argv[2]);
+    if (argc == 3 && !strcmp(argv[1], "--install-icon-set")) return icon_install_command();
     if (argc == 3 && !strcmp(argv[1], "--printer-add")) return (int)add_printer(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "--printer-remove")) return (int)remove_printer();
     if (argc > 1 && !strcmp(argv[1], "--apply-ethernet")) return ethernet_apply_command(argc, argv);
@@ -562,7 +818,18 @@ int main(int argc, char **argv)
         return (int)InitiateShutdownW(NULL, NULL, 0, SHUTDOWN_RESTART | SHUTDOWN_NOVA_RESET_KEEP_FILES, 0);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     SettingsPage initial = PAGE_SYSTEM;
-    if (argc == 2 && !stricmp(argv[1], "ms-settings:network-tray")) {
+    unsigned account_admin_form = NOVA_WM_ACCOUNTS_OVERVIEW;
+    DWORD account_rid = 0;
+    if (argc == 2 && !strcmp(argv[1], "--admin-account-add")) {
+        account_admin_form = NOVA_WM_ACCOUNTS_ADD;
+        initial = PAGE_ACCOUNTS;
+    } else if (argc == 3 && (!strcmp(argv[1], "--admin-account-remove") || !strcmp(argv[1], "--admin-account-type"))) {
+        char *end;
+        account_rid = (DWORD)strtoul(argv[2], &end, 10);
+        if (!account_rid || *end) return ERROR_INVALID_PARAMETER;
+        account_admin_form = !strcmp(argv[1], "--admin-account-type") ? NOVA_WM_ACCOUNTS_TYPE : NOVA_WM_ACCOUNTS_REMOVE;
+        initial = PAGE_ACCOUNTS;
+    } else if (argc == 2 && !stricmp(argv[1], "ms-settings:network-tray")) {
         if (show_discovery_prompt()) return 0;
         initial = PAGE_NETWORK;
     } else if (argc > 1 && !command_page(argv[1], &initial)) return 1;
@@ -582,8 +849,14 @@ int main(int argc, char **argv)
     if (!w) return 1;
     fonts(w);
     change_page(w, initial);
+    if (account_admin_form != NOVA_WM_ACCOUNTS_OVERVIEW && !account_begin_admin(account_admin_form, account_rid)) {
+        DestroyWindow(w);
+        return ERROR_ACCESS_DENIED;
+    }
     SetTimer(w, 1, 1000, NULL);
     ShowWindow(w, SW_SHOW);
+    if (argc == 2 && !stricmp(argv[1], "ms-settings:accounts-add") && accounts.manage)
+        account_launch(w, NOVA_WM_ACCOUNTS_ADD, 0);
     UpdateWindow(w);
     MSG msg;
     BOOL result;
@@ -595,6 +868,8 @@ int main(int argc, char **argv)
     if (bold) DeleteObject(bold);
     if (heading) DeleteObject(heading);
     release_personalization();
+    release_icon_packs();
+    if (icon_install_worker) CloseHandle(icon_install_worker);
     stop_sound();
     if (ethernet.applying) CloseHandle(ethernet.applying);
     if (reset_worker) CloseHandle(reset_worker);
@@ -602,5 +877,5 @@ int main(int argc, char **argv)
     if (firewall_worker) CloseHandle(firewall_worker);
     if (bluetooth_worker) CloseHandle(bluetooth_worker);
     if (network_iphelper) FreeLibrary(network_iphelper);
-    return result < 0;
+    return result < 0 ? 1 : (int)accounts.exit_code;
 }

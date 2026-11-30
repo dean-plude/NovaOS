@@ -1,7 +1,9 @@
 /* Explorer-owned Start preview. The compositor sees an ordinary popup HWND. */
 #include "start.h"
 #include "preview.h"
+#include "icon_set.h"
 #include "wallpaper.h"
+#include <objbase.h>
 #include <shellapi.h>
 #include <winsec.h>
 #include <string.h>
@@ -47,14 +49,30 @@ static const StartApp apps[] = {
 typedef struct {
     WCHAR name[MAX_PATH];
     WCHAR path[MAX_PATH];
+    WCHAR aumid[MAX_PATH], logo[MAX_PATH];
+    HICON package_icon;
+    BOOL icon_loaded;
     BOOL hidden;
 } StartProgram;
+
+WINBASEAPI LONG WINAPI PackageFamilyNameFromFullName(PCWSTR full, UINT32 *length, PWSTR family);
+
+typedef struct ApplicationActivationManager ApplicationActivationManager;
+typedef struct {
+    HRESULT (STDMETHODCALLTYPE *QueryInterface)(ApplicationActivationManager *, REFIID, void **);
+    ULONG (STDMETHODCALLTYPE *AddRef)(ApplicationActivationManager *);
+    ULONG (STDMETHODCALLTYPE *Release)(ApplicationActivationManager *);
+    HRESULT (STDMETHODCALLTYPE *ActivateApplication)(ApplicationActivationManager *, LPCWSTR, LPCWSTR,
+                                                      DWORD, DWORD *);
+} ApplicationActivationManagerVtable;
+struct ApplicationActivationManager { const ApplicationActivationManagerVtable *lpVtbl; };
 
 static const WCHAR start_class[] = L"NovaExplorerStart";
 static HWND popup;
 static BOOL hotkey_registered, shell_key_registered, search_key_registered;
 static ATOM window_class_atom;
 static HICON icons[APP_COUNT];
+static WCHAR start_icon_set[MAX_PATH];
 static BOOL installed[APP_COUNT];
 static StartProgram programs[START_PROGRAM_LIMIT];
 static unsigned program_count;
@@ -124,16 +142,19 @@ static void scan_shortcuts(LPCWSTR folder, BOOL allow_subfolder)
 static BOOL registry_text(HKEY key, LPCWSTR subkey, LPCWSTR value, WCHAR text[MAX_PATH])
 {
     DWORD bytes = MAX_PATH * sizeof(WCHAR);
-    return RegGetValueW(key, subkey, value, RRF_RT_REG_SZ, NULL, text, &bytes) == ERROR_SUCCESS;
+    return RegGetValueW(key, subkey, value, RRF_RT_REG_SZ | RRF_ZEROONFAILURE, NULL, text, &bytes) == ERROR_SUCCESS;
 }
 
-static void scan_package_apps(HKEY package)
+static void scan_package_apps(HKEY package, LPCWSTR full)
 {
     DWORD framework = 0, bytes = sizeof(framework);
     if (RegGetValueW(package, NULL, L"Framework", RRF_RT_REG_DWORD, NULL, &framework, &bytes) == ERROR_SUCCESS &&
         framework) return;
     WCHAR root[MAX_PATH];
     if (!registry_text(package, NULL, L"PackageRootFolder", root)) return;
+    WCHAR family[MAX_PATH];
+    UINT32 family_length = ARRAYSIZE(family);
+    if (PackageFamilyNameFromFullName(full, &family_length, family) != ERROR_SUCCESS) return;
 
     HKEY applications;
     if (RegOpenKeyExW(package, L"Applications", 0, KEY_READ, &applications) != ERROR_SUCCESS) return;
@@ -148,8 +169,15 @@ static void scan_package_apps(HKEY package)
         StartProgram *program = &programs[program_count];
         int written = swprintf(program->path, MAX_PATH, L"%ls\\%ls", root, executable);
         if (written <= 0 || written >= MAX_PATH || !is_program(program->path)) continue;
+        written = swprintf(program->aumid, MAX_PATH, L"%ls!%ls", family, name);
+        if (written <= 0 || written >= MAX_PATH) {
+            program->aumid[0] = 0;
+            continue;
+        }
         if (!registry_text(applications, name, L"DisplayName", program->name))
             lstrcpyW(program->name, name);
+        if (!registry_text(applications, name, L"Logo", program->logo))
+            registry_text(package, NULL, L"Logo", program->logo);
         program->hidden = FALSE;
         ++program_count;
     }
@@ -170,7 +198,7 @@ static void scan_packages(void)
         if (status != ERROR_SUCCESS) break;
         HKEY package;
         if (RegOpenKeyExW(packages, name, 0, KEY_READ, &package) == ERROR_SUCCESS) {
-            scan_package_apps(package);
+            scan_package_apps(package, name);
             RegCloseKey(package);
         }
     }
@@ -181,6 +209,10 @@ static void scan_programs(unsigned *registered_count)
 {
     static const WCHAR program_folder[] = L"C:\\Programs\\";
     WIN32_FIND_DATAW entry;
+    for (unsigned i = 0; i < program_count; ++i) {
+        if (programs[i].package_icon) DestroyIcon(programs[i].package_icon);
+        programs[i] = (StartProgram){0};
+    }
     program_count = 0;
     WCHAR appdata[MAX_PATH], shortcuts[MAX_PATH];
     DWORD length = GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH);
@@ -222,6 +254,15 @@ static HICON path_icon(LPCWSTR path)
 {
     SHFILEINFOW info;
     return SHGetFileInfoW(path, 0, &info, sizeof(info), SHGFI_ICON) ? info.hIcon : NULL;
+}
+
+static HICON package_icon(StartProgram *program)
+{
+    if (!program->icon_loaded) {
+        program->icon_loaded = TRUE;
+        if (program->logo[0]) program->package_icon = ShellIconSetFile(program->logo, 40);
+    }
+    return program->package_icon;
 }
 
 static void free_home_programs(void)
@@ -290,6 +331,7 @@ static const struct { LPCWSTR name, keys, uri; } settings_results[] = {
     {L"Wi-Fi", L"wifi wireless wlan networks ssid", L"ms-settings:network-wifi"},
     {L"Firewall", L"firewall security public private profile allow rule", L"ms-settings:network-firewall"},
     {L"Bluetooth", L"bluetooth pairing nearby wireless devices", L"ms-settings:bluetooth"},
+    {L"Apps", L"appsfeatures installed-apps appsforwebsites", L"ms-settings:appsfeatures"},
 };
 
 enum { START_SETTING_COUNT = sizeof(settings_results) / sizeof(settings_results[0]) };
@@ -330,10 +372,33 @@ static void launch_with_parameters(HWND hwnd, LPCWSTR executable, LPCWSTR parame
         ShowWindow(hwnd, SW_HIDE);
 }
 
+static BOOL activate_package(LPCWSTR aumid)
+{
+    static const CLSID clsid = {0x45BA127D, 0x10A8, 0x46EA, {0x8A, 0xB7, 0x56, 0xEA, 0x90, 0x78, 0x94, 0x3C}};
+    static const IID iid = {0x2E941141, 0x7F97, 0x4756, {0xBA, 0x1D, 0x9D, 0xEC, 0xDE, 0x89, 0x4A, 0x3D}};
+    HRESULT initialized = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    if (FAILED(initialized) && initialized != RPC_E_CHANGED_MODE) return FALSE;
+    ApplicationActivationManager *manager = NULL;
+    HRESULT status = CoCreateInstance(&clsid, NULL, CLSCTX_INPROC_SERVER, &iid, (void **)&manager);
+    DWORD pid = 0;
+    if (SUCCEEDED(status) && manager) {
+        status = manager->lpVtbl->ActivateApplication(manager, aumid, NULL, 0, &pid);
+        manager->lpVtbl->Release(manager);
+    }
+    if (SUCCEEDED(initialized)) CoUninitialize();
+    return SUCCEEDED(status) && pid;
+}
+
 static void launch_app(HWND hwnd, unsigned app)
 {
     if (app >= APP_COUNT + program_count || (app < APP_COUNT && !installed[app])) return;
-    launch_with_parameters(hwnd, app < APP_COUNT ? apps[app].executable : programs[app - APP_COUNT].path, NULL);
+    if (app < APP_COUNT) {
+        launch_with_parameters(hwnd, apps[app].executable, NULL);
+        return;
+    }
+    StartProgram *program = &programs[app - APP_COUNT];
+    if (!program->aumid[0]) launch_with_parameters(hwnd, program->path, NULL);
+    else if (activate_package(program->aumid)) ShowWindow(hwnd, SW_HIDE);
 }
 
 static void launch_result(HWND hwnd, StartResult result)
@@ -547,7 +612,9 @@ static void paint_home(HDC dc, const RECT *client)
         for (unsigned i = 0; i < layout.programs; ++i) {
             RECT tile = home_program_rect(layout, i);
             if ((int)i == home_hover) fill(dc, tile, RGB(55, 60, 74));
-            HICON icon = home_program_icons[i];
+            unsigned app = home_programs[i];
+            HICON icon = app < APP_COUNT ? NULL : package_icon(&programs[app - APP_COUNT]);
+            if (!icon) icon = home_program_icons[i];
             if (icon) DrawIconEx(dc, tile.left + (layout.column - 36) / 2, tile.top + 6,
                                  icon, 36, 36, 0, NULL, DI_NORMAL);
             RECT label = {tile.left + 4, tile.top + 46, tile.right - 4, tile.bottom};
@@ -629,8 +696,15 @@ static void paint_start(HWND hwnd)
                 if (file_results[index].directory) icon = search_folder_icon;
             } else {
                 name = result_name(index);
-                detail = index < APP_COUNT ? L"App" : programs[index - APP_COUNT].path;
-                if (index < APP_COUNT && icons[index]) icon = icons[index];
+                if (index < APP_COUNT) {
+                    detail = L"App";
+                    if (icons[index]) icon = icons[index];
+                } else {
+                    StartProgram *program = &programs[index - APP_COUNT];
+                    detail = program->aumid[0] ? L"Packaged app" : program->path;
+                    HICON logo = package_icon(program);
+                    if (logo) icon = logo;
+                }
             }
             if (icon) DrawIconEx(dc, START_PADDING, y + 7, icon, 32, 32, 0, NULL, DI_NORMAL);
             RECT label = {START_PADDING + 44, y + 5, row.right - 8, y + 24};
@@ -759,6 +833,26 @@ static LRESULT CALLBACK StartWindowProc(HWND hwnd, UINT message, WPARAM wp, LPAR
     return DefWindowProcW(hwnd, message, wp, lp);
 }
 
+static void clear_start_icons(void)
+{
+    if (search_folder_icon) DestroyIcon(search_folder_icon);
+    if (search_file_icon) DestroyIcon(search_file_icon);
+    search_folder_icon = search_file_icon = NULL;
+    for (unsigned i = 0; i < APP_COUNT; ++i) {
+        if (icons[i]) DestroyIcon(icons[i]);
+        icons[i] = NULL;
+    }
+}
+
+static void load_start_icons(void)
+{
+    if (ShellIconSetTrack(start_icon_set)) clear_start_icons();
+    for (unsigned i = 0; i < APP_COUNT; ++i)
+        if (!icons[i] && apps[i].icon) icons[i] = ShellIconSetStock(start_icon_set, apps[i].icon, 44);
+    if (!search_folder_icon) search_folder_icon = ShellIconSetStock(start_icon_set, ICON_DIR L"folder.ico", 32);
+    if (!search_file_icon) search_file_icon = ShellIconSetStock(start_icon_set, ICON_DIR L"file.ico", 32);
+}
+
 void ExplorerStartOpen(HWND desktop)
 {
     if (!preview_enabled(desktop) || (popup && IsWindowVisible(popup))) return;
@@ -786,13 +880,8 @@ void ExplorerStartOpen(HWND desktop)
                                x, y, width, height, desktop, NULL, instance, NULL);
         if (!popup) return;
     }
-    for (unsigned i = 0; i < APP_COUNT; ++i) {
-        installed[i] = is_program(apps[i].executable);
-        if (!icons[i] && apps[i].icon)
-            icons[i] = LoadImageW(NULL, apps[i].icon, IMAGE_ICON, 44, 44, LR_LOADFROMFILE);
-    }
-    if (!search_folder_icon) search_folder_icon = LoadImageW(NULL, ICON_DIR L"folder.ico", IMAGE_ICON, 32, 32, LR_LOADFROMFILE);
-    if (!search_file_icon) search_file_icon = LoadImageW(NULL, ICON_DIR L"file.ico", IMAGE_ICON, 32, 32, LR_LOADFROMFILE);
+    for (unsigned i = 0; i < APP_COUNT; ++i) installed[i] = is_program(apps[i].executable);
+    load_start_icons();
     scan_home_programs();
     scan_recent();
     reset_file_search(popup, FALSE);
@@ -819,6 +908,10 @@ void ExplorerStartDismiss(void)
 void ExplorerStartRefresh(HWND desktop)
 {
     if (preview_enabled(desktop)) {
+        if (popup && IsWindowVisible(popup)) {
+            load_start_icons();
+            InvalidateRect(popup, NULL, FALSE);
+        }
         if (!hotkey_registered)
             hotkey_registered = RegisterHotKey(desktop, START_HOTKEY, MOD_WIN | MOD_NOREPEAT, 'S');
         if (!shell_key_registered)
@@ -859,11 +952,5 @@ void ExplorerStartRelease(HWND desktop)
     popup = NULL;
     free_home_programs();
     free_recent();
-    if (search_folder_icon) DestroyIcon(search_folder_icon);
-    if (search_file_icon) DestroyIcon(search_file_icon);
-    search_folder_icon = search_file_icon = NULL;
-    for (unsigned i = 0; i < APP_COUNT; ++i) {
-        if (icons[i]) DestroyIcon(icons[i]);
-        icons[i] = NULL;
-    }
+    clear_start_icons();
 }

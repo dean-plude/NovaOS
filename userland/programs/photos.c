@@ -7,6 +7,7 @@
 #include <shellapi.h>
 
 #include "native_window_paint.h"
+#include "explorer/icon_set.h"
 #include "fileexplorer/directory.h"
 
 #define PHOTOS_RECT NATIVE_RECT
@@ -55,6 +56,10 @@ static const WCHAR *const pictures_folder = L"C:\\Pictures";
 static Picture selected;
 static int selected_index = -1, gallery_top;
 static struct { SIZE_T index; bool valid; Picture picture; } thumbs[32];
+static WCHAR icon_set[MAX_PATH] = L"Beam";
+static HICON gallery_icon;
+static int gallery_icon_size;
+enum { GALLERY_ICON_TIMER = 1 };
 
 static bool suffix(const WCHAR *name, const WCHAR *extension)
 {
@@ -145,6 +150,18 @@ static const Picture *thumbnail(SIZE_T index)
     return &thumbs[slot].picture;
 }
 
+static bool refresh_gallery_icon(void)
+{
+    int size = px(NOVA_WM_PHOTOS_THUMB_SIDE);
+    if (!ShellIconSetTrack(icon_set) && size == gallery_icon_size) return false;
+    gallery_icon_size = size;
+    HICON icon = ShellIconSetStock(icon_set, SHELL_ICON_BEAM_DIR L"\\file.ico", size);
+    if (!icon) return false;
+    if (gallery_icon) DestroyIcon(gallery_icon);
+    gallery_icon = icon;
+    return true;
+}
+
 static void draw_picture(const Picture *p, GdiRect area, bool enlarge)
 {
     if (!p->width || !p->height || area.w <= 0 || area.h <= 0) return;
@@ -197,11 +214,22 @@ static void paint(HWND w)
         int columns = PhotosColumns(c);
         SIZE_T first = (SIZE_T)gallery_top * columns;
         SIZE_T visible = (SIZE_T)PhotosGalleryRows(area) * columns;
+        bool icon_checked = false;
         for (SIZE_T i = first; i < gallery.count && i - first < visible; ++i) {
             GdiRect tile = PhotosTile(area, (int)((i-first)/columns), (int)((i-first)%columns));
             PhotosPaintTile(tile);
             int thumb = NOVA_WM_PHOTOS_THUMB_SIDE;
-            draw_picture(thumbnail(i), PHOTOS_RECT(tile.x + (tile.w-thumb)/2, tile.y + 12, thumb, thumb), false);
+            GdiRect image = PHOTOS_RECT(tile.x + (tile.w - thumb) / 2, tile.y + 12, thumb, thumb);
+            const Picture *picture = thumbnail(i);
+            if (picture->width && picture->height) draw_picture(picture, image, false);
+            else {
+                if (!icon_checked) {
+                    refresh_gallery_icon();
+                    icon_checked = true;
+                }
+                if (gallery_icon)
+                    DrawIconEx(dc, px(image.x), px(image.y), gallery_icon, px(thumb), px(thumb), 0, NULL, DI_NORMAL);
+            }
             name_utf8(title, sizeof(title), gallery.entries[i].name);
             PhotosPaintTileLabel(tile, title);
         }
@@ -310,8 +338,17 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         SetWindowPos(w, NULL, r->left, r->top, r->right-r->left, r->bottom-r->top, SWP_NOZORDER | SWP_NOACTIVATE);
         return 0;
     }
+    case WM_SETTINGCHANGE:
+        if (selected_index < 0 && gallery_icon && refresh_gallery_icon()) InvalidateRect(w, NULL, FALSE);
+        break;
+    case WM_TIMER:
+        if (wp == GALLERY_ICON_TIMER) {
+            if (selected_index < 0 && gallery_icon && refresh_gallery_icon()) InvalidateRect(w, NULL, FALSE);
+            return 0;
+        }
+        break;
     case WM_SIZE: InvalidateRect(w, NULL, FALSE); break;
-    case WM_DESTROY: PostQuitMessage(0); return 0;
+    case WM_DESTROY: KillTimer(w, GALLERY_ICON_TIMER); PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(w, msg, wp, lp);
 }
@@ -359,6 +396,7 @@ int main(void)
                             NULL, NULL, instance, NULL);
     if (!w) return 1;
     fonts(w);
+    SetTimer(w, GALLERY_ICON_TIMER, 1000, NULL);
     select_picture(w, initial);
     ShowWindow(w, SW_SHOW);
     UpdateWindow(w);
@@ -369,6 +407,7 @@ int main(void)
         DispatchMessageW(&msg);
     }
     if (font) DeleteObject(font);
+    if (gallery_icon) DestroyIcon(gallery_icon);
     dispose(&selected);
     for (unsigned i = 0; i < sizeof(thumbs)/sizeof(*thumbs); ++i) dispose(&thumbs[i].picture);
     ExplorerFreeDirectory(&gallery);

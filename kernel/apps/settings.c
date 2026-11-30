@@ -3139,17 +3139,21 @@ static bool open_settings_pe(int page)
         [SETTINGS_TIME_LANGUAGE] = "dateandtime",
         [SETTINGS_PRINTERS] = "printers",
         [SETTINGS_WIFI] = "network-wifi",
+        [SETTINGS_APPS] = "appsfeatures",
         [SETTINGS_FIREWALL] = "network-firewall",
         [SETTINGS_BLUETOOTH] = "bluetooth",
+        [SETTINGS_ACCOUNTS] = "accounts",
     };
-    if (page < 0 || page >= N_PAGES || !uri[page] || !um_session_rid() ||
+    const char *target = page == SETTINGS_ACCOUNTS_ADD ? "accounts-add" :
+                         page >= 0 && page < N_PAGES ? uri[page] : NULL;
+    if (!target || !um_session_rid() ||
         SetupIsLive() || RecoverySafeMode() || LogonActive() || ConsentActive()) return false;
 
     RamNode *image = RamfsResolve(NULL, "\\Windows\\System32\\settings.exe");
     char command[96];
-    ksnprintf(command, sizeof(command), "settings.exe ms-settings:%s", uri[page]);
+    ksnprintf(command, sizeof(command), "settings.exe ms-settings:%s", target);
     if (!image || !UmIsGuiProgram(image) || !UmSpawnDetached(image, command, image->parent))
-        kprintf("[SETTINGS] Cannot launch native page %s\n", uri[page]);
+        kprintf("[SETTINGS] Cannot launch native page %s\n", target);
     return true;
 }
 #endif

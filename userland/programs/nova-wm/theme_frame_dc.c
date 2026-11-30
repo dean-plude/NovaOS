@@ -5,6 +5,9 @@ static HDC dc;
 static HBITMAP image;
 static uint32_t *bits;
 static int capacity_x, capacity_y;
+static void *cached_theme;
+static unsigned cached_dpi;
+static uint64_t cached_generation;
 
 uint64_t NovaWmThemeGeneration(void)
 {
@@ -14,12 +17,25 @@ uint64_t NovaWmThemeGeneration(void)
 void *NovaWmOpenFrameTheme(unsigned dpi)
 {
     /* The compositor has no USER window from which UXTheme could infer DPI. */
-    return OpenThemeDataForDpi(NULL, L"WINDOW", dpi);
+    uint64_t generation = NovaThemeGeneration();
+    if (cached_theme && (cached_dpi != dpi || cached_generation != generation)) {
+        CloseThemeData(cached_theme);
+        cached_theme = NULL;
+    }
+    if (!cached_theme) {
+        cached_theme = OpenThemeDataForDpi(NULL, L"WINDOW", dpi);
+        if (cached_theme) {
+            cached_dpi = dpi;
+            cached_generation = generation;
+        }
+    }
+    return cached_theme;
 }
 
 void NovaWmCloseFrameTheme(void *theme)
 {
-    CloseThemeData(theme);
+    /* The compositor reuses one handle for the current theme generation/DPI. */
+    (void)theme;
 }
 
 uint32_t *NovaWmFrameDib(int width, int height, int *stride)
@@ -29,10 +45,12 @@ uint32_t *NovaWmFrameDib(int width, int height, int *stride)
     if (!dc) dc = CreateCompatibleDC(NULL);
     if (!dc) return NULL;
     if (width > capacity_x || height > capacity_y) {
+        int next_x = width > capacity_x ? width : capacity_x;
+        int next_y = height > capacity_y ? height : capacity_y;
         BITMAPINFO info = {0};
         info.bmiHeader.biSize = sizeof(info.bmiHeader);
-        info.bmiHeader.biWidth = width;
-        info.bmiHeader.biHeight = -height;
+        info.bmiHeader.biWidth = next_x;
+        info.bmiHeader.biHeight = -next_y;
         info.bmiHeader.biPlanes = 1;
         info.bmiHeader.biBitCount = 32;
         void *pixels = NULL;
@@ -49,8 +67,8 @@ uint32_t *NovaWmFrameDib(int width, int height, int *stride)
         if (image) DeleteObject(image);
         image = replacement;
         bits = pixels;
-        capacity_x = width;
-        capacity_y = height;
+        capacity_x = next_x;
+        capacity_y = next_y;
     }
     *stride = capacity_x;
     return bits;

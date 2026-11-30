@@ -121,10 +121,30 @@ static int display_footer_offset(int width)
            SettingsDisplayModeHeight(display_page.mode_count, SettingsDisplayColumns(width));
 }
 
+static bool display_has_dpi_choices(void)
+{
+    const DisplayPage *page = &display_page;
+    /* Compare the physical mode with the desktop-logical monitor width.
+     * Effective DPI may already be 96 even when the screen is at 2x. */
+    int width = page->screens[page->selected].w;
+    return page->count && page->effective_dpi && width > 0 && page->current.dmPelsWidth >= 2ull * (unsigned)width;
+}
+
+static int display_dpi_height(void)
+{
+    return 26 + SETTINGS_DISPLAY_CHIP_H + SETTINGS_DISPLAY_CHIP_GAP + 18;
+}
+
+static GdiRect display_dpi_chip(int x, int footer, int index)
+{
+    return NATIVE_RECT(x + index * (SETTINGS_DISPLAY_CHIP_W + SETTINGS_DISPLAY_CHIP_GAP),
+                       footer + 26, SETTINGS_DISPLAY_CHIP_W, SETTINGS_DISPLAY_CHIP_H);
+}
+
 static int display_height(int width)
 {
     if (!display_page.count) return 50;
-    return display_footer_offset(width) + (display_page.effective_dpi ? 76 : 0) +
+    return display_footer_offset(width) + (display_has_dpi_choices() ? display_dpi_height() : 0) +
            (display_page.adapter[0] ? 76 : 0);
 }
 
@@ -211,12 +231,16 @@ static void paint_display(int x, int y, int width)
     }
 
     int footer = y + display_footer_offset(width);
-    if (page->effective_dpi) {
-        char label[32];
-        snprintf(label, sizeof(label), "%u (%u%%)", page->effective_dpi, page->effective_dpi * 100 / 96);
+    if (display_has_dpi_choices()) {
         GdiTextBold(x, footer, "DPI for DPI-aware apps", UI_TEXT);
-        display_row(x, footer + 26, width, "Current DPI", label);
-        footer += 76;
+        static const char *const labels[] = { "96 (100%)", "192 (200%)" };
+        for (int i = 0; i < 2; ++i) {
+            GdiRect chip = display_dpi_chip(x, footer, i);
+            bool active = page->effective_dpi == (unsigned)(96 * (i + 1));
+            GdiRoundRect(chip, 6, active ? UI_ACCENT : UI_CARD, GDI_TRANSPARENT);
+            GdiTextCenter(chip.x, chip.y + 8, chip.w, labels[i], UI_TEXT);
+        }
+        footer += display_dpi_height();
     }
     if (page->adapter[0]) {
         GdiTextBold(x, footer, "Display adapter", UI_TEXT);
@@ -266,6 +290,14 @@ static void display_mouse_down(HWND window, int left, int top, int width, int x,
                          .dmPelsWidth = page->modes[i].dmPelsWidth, .dmPelsHeight = page->modes[i].dmPelsHeight};
         if (mode.dmPelsWidth != page->current.dmPelsWidth || mode.dmPelsHeight != page->current.dmPelsHeight)
             apply_display(window, &mode);
+        return;
+    }
+    if (!display_has_dpi_choices()) return;
+    int footer = top + display_footer_offset(width);
+    for (int i = 0; i < 2; ++i) {
+        if (!inside(display_dpi_chip(left, footer, i), x, y)) continue;
+        DEVMODEW mode = {.dmSize = sizeof(mode), .dmFields = DM_LOGPIXELS, .dmLogPixels = 96 * (i + 1)};
+        if (page->effective_dpi != mode.dmLogPixels) apply_display(window, &mode);
         return;
     }
 }

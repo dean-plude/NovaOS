@@ -1730,15 +1730,27 @@ static UINT64 head_set(UmProcess *p, UINT64 ptr)
     return DISP_CHANGE_SUCCESSFUL;
 }
 
+static bool interactive_desktop(const UmProcess *caller);
+
 static UINT64 dpi_set(UINT64 ptr)
 {
     INT32 in[3];
     if (!NT_SUCCESS(CopyFromUser(in, (const void *)(uintptr_t)ptr, sizeof(in)))) return (UINT64)(INT64)DISP_CHANGE_FAILED;
-    if (in[0] < 0 || in[0] >= DisplayHeadCount()) return (UINT64)(INT64)DISP_CHANGE_FAILED;
-    if (in[1] && in[1] != 96 && in[1] != 192) return (UINT64)(INT64)DISP_CHANGE_BADMODE;
-    if ((UINT32)in[2] & CDS_TEST) return DISP_CHANGE_SUCCESSFUL;
-    DesktopSetMonitorDpi(in[0], in[1] ? in[1] : 96, ((UINT32)in[2] & CDS_UPDATEREGISTRY) != 0);
-    return DISP_CHANGE_SUCCESSFUL;
+    const UmProcess *caller = UmCurrent();
+    INT64 result = DISP_CHANGE_FAILED;
+    DesktopLock();
+    if (caller && interactive_desktop(caller) && in[0] >= 0 && in[0] < DisplayHeadCount()) {
+        if (in[1] && in[1] != 96 && in[1] != 192) {
+            result = DISP_CHANGE_BADMODE;
+        } else {
+            UINT32 flags = (UINT32)in[2];
+            if (!(flags & CDS_TEST))
+                DesktopSetMonitorDpi(in[0], in[1] ? in[1] : 96, (flags & CDS_UPDATEREGISTRY) != 0);
+            result = DISP_CHANGE_SUCCESSFUL;
+        }
+    }
+    DesktopUnlock();
+    return (UINT64)result;
 }
 
 void UmGuiDpiChanged(void)

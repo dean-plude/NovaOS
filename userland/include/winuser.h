@@ -1946,6 +1946,7 @@ typedef struct {
     DWORD dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2,
           dmPanningWidth, dmPanningHeight;
 } DEVMODEA, *PDEVMODEA, *LPDEVMODEA;
+#define DM_LOGPIXELS           0x00020000
 #define DM_BITSPERPEL          0x00040000
 #define DM_PELSWIDTH           0x00080000
 #define DM_PELSHEIGHT          0x00100000
@@ -1960,6 +1961,7 @@ typedef struct {
 #define DISP_CHANGE_SUCCESSFUL 0
 #define DISP_CHANGE_FAILED     (-1)
 #define DISP_CHANGE_BADMODE    (-2)
+#define DISP_CHANGE_BADFLAGS   (-4)
 #define DISP_CHANGE_BADPARAM   (-5)
 #ifndef WM_DISPLAYCHANGE
 #define WM_DISPLAYCHANGE       0x007E

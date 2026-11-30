@@ -153,11 +153,15 @@ def main():
                         help='launch the replay through native Explorer Start')
     parser.add_argument('--kernel', type=Path,
                         help='matching kernel ELF with symbols for the native lifetime watchdog replay')
+    parser.add_argument('--installed-shell', type=Path,
+                        help='test the alternate shell PE installed in C:\\Programs')
     args = parser.parse_args()
     if args.native_shell and not args.switch_shell and not args.kernel:
         parser.error('native process lifetime replay requires --kernel')
     if args.kernel and (args.switch_shell or not args.native_shell or not args.kernel.is_file()):
         parser.error('--kernel requires a kernel ELF and native process lifetime mode')
+    if args.installed_shell and (not args.switch_shell or not args.native_shell or not args.installed_shell.is_file()):
+        parser.error('--installed-shell requires a shell PE and native shell replacement mode')
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     fixture = Path(__file__).with_name('fixtures') / 'wm-process-isolation.c'
@@ -166,18 +170,23 @@ def main():
     if args.native_shell:
         replay = 'SHELL' if args.switch_shell else 'PROCESS'
         native_flags = [f'-DNOVA_NATIVE_{replay}_REPLAY', '-mwindows']
+    if args.installed_shell:
+        native_flags.append('-DNOVA_INSTALLED_SHELL_REPLAY')
     subprocess.run(['x86_64-w64-mingw32-gcc', '-std=c11', '-Wall', '-Wextra', '-Werror',
                     '-O2', *native_flags, str(fixture), '-o', str(executable), '-luser32',
                     '-ladvapi32'], check=True)
     vga = ('-vga', 'none', '-device', 'VGA,vgamem_mb=8,xres=1920,yres=1080')
     destination = r'C:\Programs\wmisolate.exe' if args.native_shell else r'C:\Tests\wmisolate.exe'
+    puts = [(str(executable), destination)]
+    if args.installed_shell:
+        puts.append((str(args.installed_shell.resolve()), r'C:\Programs\Alternative Shell\testshell.exe'))
     with tempfile.TemporaryDirectory(prefix='nova-isolation-', dir='/tmp') as debug_dir:
         debugger = Path(debug_dir) / 'gdb.sock' if args.kernel else None
         extra = ('-chardev', f'socket,path={debugger},server=on,wait=off,id=wmdebug',
                  '-gdb', 'chardev:wmdebug') if debugger else ()
         guest = Nova(str(args.image.resolve()), work=str(output), vga=vga,
                      extra_args=RTC + extra, boot_timeout=360, open_terminal=not args.native_shell,
-                     puts=[(str(executable), destination)])
+                     puts=puts)
         try:
             if args.switch_shell:
                 replay_switch_shell(guest, output, args.native_shell)

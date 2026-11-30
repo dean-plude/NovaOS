@@ -3039,6 +3039,11 @@ UmProcess *um_spawn_image(RamNode *exe, RamNode *cwd, UmConsole *con, bool yield
         kprintf("[UAC] %s looks like an installer (no requested execution level in its manifest)\n", exe->name);
     }
     if (level == UM_EXEC_HIGHEST && !um_token_split(p->token)) level = UM_EXEC_AS_INVOKER;
+    if (elevate == UM_ELEVATE_DISALLOW && (level != UM_EXEC_AS_INVOKER || um_token_integrity(p->token) != 0x2000)) {
+        destroy(p);
+        ksnprintf(err, err_cap, "The desktop shell must run at ordinary user integrity.");
+        return NULL;
+    }
     if (elevate == UM_ELEVATE_ASK && p->token && !um_token_elevated(p->token)) level = UM_EXEC_REQUIRE_ADMIN;
     if (elevate == UM_ELEVATE_SILENT && level == UM_EXEC_AS_INVOKER && p->token && !um_token_elevated(p->token))
         level = UM_EXEC_REQUIRE_ADMIN;                       /* (asked by nobody: below) */
@@ -3478,12 +3483,22 @@ static bool g_shell_launching;
 static UINT64 g_shell_retry, g_shell_deadline, g_shell_poll_at;
 static UINT32 g_shell_selection_session;
 static bool g_shell_fallback;
-static char g_shell_selected[sizeof(((UmProcess *)0)->name)];
+static char g_shell_selected[RAMFS_PATH_MAX];
+static char g_shell_command[RAMFS_PATH_MAX + 2];
 static const char g_shell_default[] = "explorer.exe";
 
 static const char *shell_selected_image(void)
 {
     return g_shell_fallback ? g_shell_default : g_shell_selected;
+}
+
+static void shell_selected_command(char command[sizeof(g_shell_command)])
+{
+    const char *image = shell_selected_image();
+    if (image[0] && image[1] == ':')
+        ksnprintf(command, sizeof(g_shell_command), "\"%s\"", image);
+    else
+        strcpy(command, image);
 }
 
 static bool shell_session_available(UINT32 session)
@@ -3530,15 +3545,20 @@ static void spawn_run(UmSpawnJob *j, bool yield)
 {
     /* (services.exe: as administrator, nobody asked, as Windows' runs as
      * the system; it writes the services' state in HKLM) */
-    UmProcess *p = um_spawn_image(j->exe, j->cwd, j->con, yield,
-                                  j->service ? UM_ELEVATE_SILENT : j->elevate ? UM_ELEVATE_ASK : UM_ELEVATE_MANIFEST,
+    int elevation = j->service ? UM_ELEVATE_SILENT : j->elevate ? UM_ELEVATE_ASK : UM_ELEVATE_MANIFEST;
+    if (j->desktop_role == DESKTOP_ROLE_SHELL) elevation = UM_ELEVATE_DISALLOW;
+    UmProcess *p = um_spawn_image(j->exe, j->cwd, j->con, yield, elevation,
                                   j->err, sizeof(j->err));
     if (p && j->service) p->session = 0;
+    bool selected_shell = false;
+    if (j->desktop_role == DESKTOP_ROLE_SHELL) {
+        char command[sizeof(g_shell_command)];
+        shell_selected_command(command);
+        selected_shell = shell_session_available(j->desktop_session) && !strcmp(j->cmdline, command);
+    }
     if (p && j->desktop_role != DESKTOP_ROLE_NONE) {
         UINT32 session = j->desktop_session;
-        bool allowed = j->desktop_role == DESKTOP_ROLE_WM ?
-                       UmWmRoleCanLaunch(session) :
-                       shell_session_available(session) && !strcmp(j->cmdline, shell_selected_image());
+        bool allowed = j->desktop_role == DESKTOP_ROLE_WM ? UmWmRoleCanLaunch(session) : selected_shell;
         if (p->wow || p->session != session || !allowed) {
             destroy(p);
             p = NULL;
@@ -3554,6 +3574,8 @@ static void spawn_run(UmSpawnJob *j, bool yield)
     if (j->desktop_role == DESKTOP_ROLE_SHELL) {
         g_shell_launching = false;
         g_shell = p;
+        if (p) strcpy(g_shell_command, j->cmdline);
+        else if (selected_shell) g_shell_fallback = true;
         g_shell_deadline = sched_ticks() + 500;
         g_shell_retry = sched_ticks() + 100;
     }
@@ -3656,13 +3678,14 @@ static RamNode *packaged_desktop_image(const char *path)
     return ok ? exe : NULL;
 }
 
-static bool spawn_desktop_role(const char *path, const char *name, UINT32 session, DesktopRole role)
+static bool spawn_desktop_role(const char *path, const char *command, UINT32 session, DesktopRole role)
 {
     FsLock();
-    RamNode *exe = packaged_desktop_image(path);
+    RamNode *exe = path[1] == ':' && role == DESKTOP_ROLE_SHELL
+                   ? RamfsResolve(NULL, path) : packaged_desktop_image(path);
     bool ok = exe != NULL;
     if (ok && role == DESKTOP_ROLE_SHELL) ok = UmIsGuiProgram(exe);
-    if (ok) ok = spawn_start(exe, name, exe->parent, NULL, true, false, false, session, role) != NULL;
+    if (ok) ok = spawn_start(exe, command, exe->parent, NULL, true, false, false, session, role) != NULL;
     FsUnlock();
     return ok;
 }
@@ -3723,6 +3746,19 @@ bool UmSpawnWmRole(UINT32 session)
     return spawn_desktop_role("\\Windows\\System32\\nova-wm.exe", "nova-wm.exe", session, DESKTOP_ROLE_WM);
 }
 
+static bool valid_installed_shell_path(const char *path)
+{
+    static const char programs[] = "c:\\programs\\";
+    if (strncmp(path, programs, sizeof(programs) - 1)) return false;
+    for (const char *first = path + sizeof(programs) - 1; ; ) {
+        const char *end = strchr(first, '\\');
+        const char *last = end ? end : first + strlen(first);
+        if (last == first || *first == ' ' || last[-1] == ' ' || last[-1] == '.') return false;
+        if (!end) return true;
+        first = end + 1;
+    }
+}
+
 static void read_shell_selection(UINT32 session, char out[sizeof(g_shell_selected)])
 {
     char sid[64], key[128];
@@ -3733,15 +3769,19 @@ static void read_shell_selection(UINT32 session, char out[sizeof(g_shell_selecte
     int bytes = um_registry_get_value(key, "Shell", &type, value, sizeof(value));
     if (bytes > 0 && bytes <= (int)sizeof(value) && !(bytes % 2) && type == 1) {
         int n = bytes / 2 - 1, i;
+        bool installed = n > 1 && value[1] == ':';
         for (i = 0; i < n; ++i) {
             UINT16 c = value[i];
             if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
             if ((c < 'a' || c > 'z') && (c < '0' || c > '9') &&
-                c != '-' && c != '_' && c != '.') break;
+                c != '-' && c != '_' && c != '.' &&
+                !(installed && (c == '\\' || c == ' ' || (c == ':' && i == 1)))) break;
             out[i] = (char)c;
         }
         out[i] = 0;
-        if (i == n && !value[n] && (!n || (n > 4 && !strcmp(out + n - 4, ".exe")))) return;
+        if (i == n && !value[n] &&
+            (!n || (n > 4 && !strcmp(out + n - 4, ".exe") &&
+             (installed ? valid_installed_shell_path(out) : n < (int)sizeof(((UmProcess *)0)->name))))) return;
     }
     strcpy(out, g_shell_default);
 }
@@ -3763,11 +3803,13 @@ void UmDesktopShellPoll(bool available)
         g_shell_poll_at = now + 50;
     }
 
+    char command[sizeof(g_shell_command)];
+    shell_selected_command(command);
     if (g_shell) {
         if (!g_shell->exited && !g_shell->kill_pending &&
             (!um_session_signed_in(g_shell->session) ||
              (ordinary && (g_shell->session != session ||
-                          strcmp(g_shell->name, shell_selected_image()))))) {
+                          strcmp(g_shell_command, command))))) {
             UmKill(g_shell, 0);
         } else if (ordinary && !g_shell->exited && !g_shell->kill_pending &&
                    !g_shell->shell_hwnd && now >= g_shell_deadline) {
@@ -3779,10 +3821,11 @@ void UmDesktopShellPoll(bool available)
     if (!ordinary || !g_shell_selected[0] || g_shell_launching || now < g_shell_retry) return;
 
     const char *image = shell_selected_image();
-    char path[96];
-    ksnprintf(path, sizeof(path), "\\Windows\\System32\\%s", image);
+    char path[sizeof(g_shell_selected)];
+    if (image[1] == ':') strcpy(path, image);
+    else ksnprintf(path, sizeof(path), "\\Windows\\System32\\%s", image);
     g_shell_launching = true;
-    if (!spawn_desktop_role(path, image, session, DESKTOP_ROLE_SHELL)) {
+    if (!spawn_desktop_role(path, command, session, DESKTOP_ROLE_SHELL)) {
         g_shell_launching = false;
         g_shell_fallback = true;
         g_shell_retry = now + 100;

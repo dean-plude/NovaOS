@@ -513,9 +513,9 @@ UmProcess *um_spawn_ex(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsol
                        const UmSpawnOpts *o, char *err, int err_cap);
 /* um_spawn_ex in two steps: map the images (with @yield, the desktop lock
  * is let go meanwhile; see um.c), then finish under the caller's locks */
-/* @elevate: UM_ELEVATE_MANIFEST as the program's manifest asks, UM_ELEVATE_ASK
- * UAC's prompt as for requireAdministrator, UM_ELEVATE_SILENT as administrator without asking */
-enum { UM_ELEVATE_MANIFEST, UM_ELEVATE_ASK, UM_ELEVATE_SILENT };
+/* @elevate: UM_ELEVATE_MANIFEST follows the manifest, UM_ELEVATE_ASK shows UAC,
+ * UM_ELEVATE_SILENT starts as administrator and UM_ELEVATE_DISALLOW requires a medium token. */
+enum { UM_ELEVATE_MANIFEST, UM_ELEVATE_ASK, UM_ELEVATE_SILENT, UM_ELEVATE_DISALLOW };
 UmProcess *um_spawn_image(RamNode *exe, RamNode *cwd, UmConsole *con, bool yield, int elevate, char *err, int err_cap);
 #ifdef NOVA_WM_SURFACES_ONLY
 void um_discard_spawn_image(UmProcess *p);

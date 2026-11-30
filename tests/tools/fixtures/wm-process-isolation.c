@@ -152,7 +152,14 @@ static int switch_shell(void)
     puts("wm-isolation: hide the transitional Terminal window");
     Sleep(2500);
 #endif
+#ifdef NOVA_INSTALLED_SHELL_REPLAY
+    REQUIRE(select_shell("C:\\Programs\\..\\Windows\\System32\\testshell.exe"));
+    Sleep(1500);
+    REQUIRE(find_process("explorer.exe") == explorer && !find_process("testshell.exe"));
+    REQUIRE(select_shell("C:\\Programs\\Alternative Shell\\testshell.exe"));
+#else
     REQUIRE(select_shell("testshell.exe"));
+#endif
     DWORD replacement = wait_for_shell("testshell.exe", explorer);
     REQUIRE(replacement && find_process("nova-wm.exe") == compositor);
     shell = OpenProcess(SYNCHRONIZE, FALSE, replacement);

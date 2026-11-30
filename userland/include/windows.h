@@ -281,6 +281,7 @@ typedef struct _STARTUPINFOA {
 #define ERROR_ELEVATION_REQUIRED 740
 #define ERROR_NO_ASSOCIATION     1155
 #define ERROR_CANCELLED          1223
+#define ERROR_BUSY                 170
 #define ERROR_DEVICE_IN_USE      2404
 
 #define LOWORD(l) ((WORD)((DWORD_PTR)(l) & 0xFFFF))

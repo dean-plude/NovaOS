@@ -17,7 +17,7 @@ static bool finding;
 static char query[32];
 typedef enum {
     PAGE_STORAGE, PAGE_PERSONALIZATION, PAGE_DISPLAY, PAGE_NETWORK, PAGE_SYSTEM, PAGE_ABOUT,
-    PAGE_SOUND, PAGE_TIME_LANGUAGE, PAGE_PRINTERS, PAGE_FIREWALL, SETTINGS_PAGE_COUNT,
+    PAGE_SOUND, PAGE_TIME_LANGUAGE, PAGE_PRINTERS, PAGE_FIREWALL, PAGE_BLUETOOTH, SETTINGS_PAGE_COUNT,
 } SettingsPage;
 static SettingsPage current_page;
 
@@ -55,6 +55,7 @@ static void AppDrawGlyph(Glyph g, int x, int y, int s, GdiColor c)
     switch (g) {
 #include "../../kernel/apps/file_browser_glyphs.inc"
 #include "../../kernel/apps/printer_glyph.inc"
+#include "../../kernel/apps/bluetooth_glyph.inc"
     case GL_SPEAKER: {
         static const P body[] = {{12,38}, {28,38}, {48,20}, {48,80}, {28,62}, {12,62}};
         static const P inner[] = {{60,38}, {66,50}, {60,62}};
@@ -105,6 +106,7 @@ static void settings_draw_column(GdiRect r, const char *text, GdiColor color, UI
 
 #include "settings_display.h"
 #include "settings_network.h"
+#include "settings_bluetooth.h"
 #include "settings_system.h"
 #include "settings_sound.h"
 #include "settings_time.h"
@@ -142,7 +144,8 @@ static bool matches(const char *text, const char *key)
 static const char *page_title(SettingsPage page)
 {
     static const char *const titles[] = {
-        "Storage", "Personalization", "Display", "Network", "System", "About", "Sound", "Time & language", "Printers", "Firewall",
+        "Storage", "Personalization", "Display", "Network", "System", "About", "Sound", "Time & language",
+        "Printers", "Firewall", "Bluetooth & devices",
     };
     return titles[page];
 }
@@ -156,6 +159,7 @@ static unsigned navigation_pages(SettingsPage pages[SETTINGS_PAGE_COUNT])
         pages[count++] = PAGE_DISPLAY;
     if (matches("sound audio speakers headphones headset microphone output input device usb volume", query))
         pages[count++] = PAGE_SOUND;
+    if (matches("bluetooth connecteddevices devices pairing paired", query)) pages[count++] = PAGE_BLUETOOTH;
     if (matches("network ethernet adapter internet connection address dhcp dns", query))
         pages[count++] = PAGE_NETWORK;
     if (matches("firewall network protection public private domain security", query)) pages[count++] = PAGE_FIREWALL;
@@ -187,6 +191,7 @@ static void change_page(SettingsPage page)
             refresh_network();
         }
         if (page == PAGE_FIREWALL) refresh_firewall();
+        if (page == PAGE_BLUETOOTH) bluetooth_enter();
         if (page == PAGE_SYSTEM || page == PAGE_ABOUT) read_system_strings();
         if (page == PAGE_SOUND) {
             start_sound();
@@ -210,6 +215,7 @@ static int content_maximum(const SettingsFrame *frame)
     if (current_page == PAGE_TIME_LANGUAGE) bottom = frame->py + SettingsTimeBodyHeight(frame->pw);
     if (current_page == PAGE_PRINTERS) bottom = frame->py + SettingsPrinterBodyHeight(&printers);
     if (current_page == PAGE_FIREWALL) bottom = frame->py + (firewall_available ? SettingsFirewallBodyHeight(&firewall) : 44);
+    if (current_page == PAGE_BLUETOOTH) bottom = frame->py + bluetooth_height();
     return bottom + 24 - frame->view.y;
 }
 
@@ -249,6 +255,7 @@ static void paint(HWND w)
         strcpy(nav.query, query);
         static const Glyph glyphs[] = {
             GL_FOLDER, GL_PICTURES, GL_WINDOWS, GL_NETWORK, GL_PC, GL_NOVA, GL_SPEAKER, GL_GEAR, GL_PRINTER, GL_SHIELD,
+            GL_BLUETOOTH,
         };
         SettingsPage pages[SETTINGS_PAGE_COUNT];
         nav.count = navigation_pages(pages);
@@ -285,6 +292,8 @@ static void paint(HWND w)
         } else if (current_page == PAGE_FIREWALL) {
             if (firewall_available) SettingsPaintFirewall(&firewall, frame.px, top, frame.pw);
             else GdiTextT(frame.px, top, "Firewall settings are unavailable.", UI_TEXT2);
+        } else if (current_page == PAGE_BLUETOOTH) {
+            bluetooth_paint(frame.px, top, frame.pw);
         } else {
             NovaWmSettingsStorageInfo storage = storage_status(frame.pw);
             SettingsPaintStorage(&storage, frame.px, top, frame.pw);
@@ -346,6 +355,8 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             printers_click(w, f.px, f.py - content_scroll, f.pw, x, y);
         } else if (current_page == PAGE_FIREWALL && inside(f.view, x, y)) {
             firewall_click(w, f.px, f.py - content_scroll, f.pw, x, y);
+        } else if (current_page == PAGE_BLUETOOTH && inside(f.view, x, y)) {
+            bluetooth_mouse(f.px, f.py - content_scroll, f.pw, x, y);
         }
         InvalidateRect(w, NULL, FALSE);
         return 0;
@@ -378,7 +389,8 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         cancel_display_drag(w);
         break;
     case WM_KEYDOWN:
-        if (!finding && current_page == PAGE_NETWORK && ethernet_key(w, wp)) {
+        if (!finding && ((current_page == PAGE_NETWORK && ethernet_key(w, wp)) ||
+                         (current_page == PAGE_BLUETOOTH && bluetooth_key(wp)))) {
             InvalidateRect(w, NULL, FALSE);
             return 0;
         }
@@ -440,11 +452,13 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         printer_poll();
         bool applied = ethernet_poll();
         bool firewall_applied = firewall_poll();
+        bool bluetooth_changed = bluetooth_tick(current_page == PAGE_BLUETOOTH);
         bool network_changed = current_page == PAGE_NETWORK && refresh_network();
         bool firewall_changed = current_page == PAGE_FIREWALL && refresh_firewall();
         if (current_page == PAGE_STORAGE || current_page == PAGE_SYSTEM || current_page == PAGE_TIME_LANGUAGE ||
             current_page == PAGE_PRINTERS ||
             (current_page == PAGE_FIREWALL && (firewall_changed || firewall_applied)) ||
+            (current_page == PAGE_BLUETOOTH && bluetooth_changed) ||
             (current_page == PAGE_NETWORK && (network_changed || applied)) ||
             (current_page == PAGE_SOUND && refresh_sound()))
             InvalidateRect(w, NULL, FALSE);
@@ -473,6 +487,10 @@ static bool command_page(const char *arg, SettingsPage *page)
     }
     if (!stricmp(arg, "printers")) {
         *page = PAGE_PRINTERS;
+        return true;
+    }
+    if (!stricmp(arg, "bluetooth") || !stricmp(arg, "connecteddevices")) {
+        *page = PAGE_BLUETOOTH;
         return true;
     }
     if (!stricmp(arg, "firewall") || !stricmp(arg, "network-firewall") || !stricmp(arg, "windowsdefender")) {
@@ -559,6 +577,7 @@ int main(int argc, char **argv)
     if (reset_worker) CloseHandle(reset_worker);
     if (printer_worker) CloseHandle(printer_worker);
     if (firewall_worker) CloseHandle(firewall_worker);
+    if (bluetooth_worker) CloseHandle(bluetooth_worker);
     if (network_iphelper) FreeLibrary(network_iphelper);
     return result < 0;
 }

@@ -103,6 +103,10 @@ static bool g_scene_recovery_drawn;
 static UINT64 g_scene_generation = 1, g_scene_background, g_scene_sequence;
 static UINT32 g_scene_flags;
 static UINT32 g_scene_blocked;
+/* Last dirty generation reported to the compositor. A generation is reported
+ * once even if output is temporarily unavailable; a later invalidation or
+ * the bounded watchdog wait provides the next retry opportunity. */
+static volatile UINT32 g_scene_notified_generation;
 static struct {
     NovaWmDockPaint paint;
     UINT64 generation, background;
@@ -290,6 +294,7 @@ static void reset_scene(bool redraw)
     if (++g_scene_generation == 0) ++g_scene_generation;
     g_scene_sequence = 0;
     g_scene_blocked = 0;
+    __atomic_store_n(&g_scene_notified_generation, 0, __ATOMIC_RELEASE);
     g_scene_recovery_drawn = false;
     g_scene_dock.scene = 0;
     g_scene_home.scene = 0;
@@ -3127,6 +3132,23 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         } else {
 #ifdef NOVA_WM_SCENE_TEST
             status = authority_notice(reply);
+            if (status == ST_TIMEOUT && q.operation == NOVA_WM_WAIT &&
+                g_registered && !LogonActive() && !ConsentActive()) {
+                GdiRect ignored;
+                UINT32 dirty = WmSceneDamage(false, &ignored);
+                UINT32 notified = __atomic_load_n(&g_scene_notified_generation, __ATOMIC_ACQUIRE);
+                if (dirty && dirty != notified &&
+                    __atomic_compare_exchange_n(&g_scene_notified_generation, &notified, dirty,
+                                                false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                    if (copy_reply(reply, NOVA_WM_EVENT_SCENE_DIRTY, dirty)) {
+                        status = 0;
+                    } else {
+                        __atomic_compare_exchange_n(&g_scene_notified_generation, &dirty, notified,
+                                                    false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+                        status = UM_STATUS_ACCESS_VIOLATION;
+                    }
+                }
+            }
 #else
             status = ST_TIMEOUT;
 #endif

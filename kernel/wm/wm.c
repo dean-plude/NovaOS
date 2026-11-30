@@ -75,6 +75,10 @@ static inline void mark_dirty(void)
     g_damage_all = true;
     __atomic_add_fetch(&g_dirty_gen, 1, __ATOMIC_RELEASE);
     spin_unlock_irqrestore(&g_damage_lock, st);
+#ifdef NOVA_WM_SCENE_TEST
+    /* Wake a registered Ring 3 compositor after publishing the generation. */
+    UmWmGeometrySignal();
+#endif
 }
 static GdiRect    g_work;
 static UINT64     g_appbar_order;
@@ -236,6 +240,9 @@ void WmInvalidateRect(GdiRect r)
     }
     __atomic_add_fetch(&g_dirty_gen, 1, __ATOMIC_RELEASE);
     spin_unlock_irqrestore(&g_damage_lock, st);
+#ifdef NOVA_WM_SCENE_TEST
+    UmWmGeometrySignal();
+#endif
 }
 /* A window's frame with room for its drop shadow (draw_window) */
 static GdiRect painted_rect(const WND *w)

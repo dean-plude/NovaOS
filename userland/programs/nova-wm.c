@@ -607,7 +607,10 @@ int main(void)
     DWORD session = reply.session;
     for (;;) {
         request.operation = NOVA_WM_WAIT;
-        request.wait_ms = NovaWmSceneEnabled() ? 20 : NOVA_WM_WAIT_MAX_MS;
+        /* Scene damage wakes this wait. The one-second timeout is a bounded
+         * fallback for theme generation changes until theme publication has
+         * an explicit compositor notification. */
+        request.wait_ms = NOVA_WM_WAIT_MAX_MS;
         request.sequence = 0;
         status = ctl(&request, &reply);
         if (status == ST_DEVICE_NOT_READY) continue;   /* consent WAIT expired without any reply */
@@ -631,6 +634,10 @@ int main(void)
             continue;
         }
         if (reply.epoch != request.epoch) return 1;
+        if (reply.event == NOVA_WM_EVENT_SCENE_DIRTY) {
+            NovaWmSceneStep(request.epoch, session);
+            continue;
+        }
 #ifndef NOVA_WM_SURFACES_ONLY
         if (reply.event == NOVA_WM_EVENT_GEOMETRY_PENDING) {
             if (!geometry_step(&reply)) return 1;

@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include "nova_wm_surface.h"
 
-#define NOVA_WM_PROTOCOL_VERSION 1
+#define NOVA_WM_PROTOCOL_VERSION 2
 #define NOVA_WM_WAIT_MAX_MS 1000
 
 #define NOVA_WM_SCENE_ICON_SIDE 16
@@ -91,6 +91,7 @@ enum {
     NOVA_WM_EVENT_SCENE_GRANT = 4,
     NOVA_WM_EVENT_SCENE_ACK = 5,
     NOVA_WM_EVENT_SCENE_FRAMES = 6,
+    NOVA_WM_EVENT_SCENE_DIRTY = 7, /* coalesced wake: compose the current scene */
     NOVA_WM_EVENT_SURFACE_LIST = 4,
     NOVA_WM_EVENT_CONSENT_REJOIN = 20,
 };

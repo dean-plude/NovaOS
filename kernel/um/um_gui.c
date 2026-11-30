@@ -2993,7 +2993,7 @@ static void shown_thread(void *arg)
             sched_sleep_until(&g_shown_kick, sched_ticks() + 100);
             continue;
         }
-        VgpuPresentWait(sh.seq);
+        if (!VgpuPresentWait(sh.seq)) continue;
         DesktopLockAlone();
         if (!UmWmDisplayActive()) {
             VgpuScreenTouch(&scr, sh.x, sh.y, sh.w, sh.h);
@@ -3008,7 +3008,7 @@ static void shown_add(int head, const VgpuScreen *scr, const VgpuShown *sh)
 {
     if (sh->w <= 0 || sh->h <= 0) return;
     if (!g_shown_thread && !(g_shown_thread = sched_create_thread("present", shown_thread, NULL, PRIO_DESKTOP))) {
-        VgpuPresentWait(sh->seq);                 /* (no thread: here and now) */
+        if (!VgpuPresentWait(sh->seq)) return;    /* (no thread: here and now) */
         VgpuScreenTouch(scr, sh->x, sh->y, sh->w, sh->h);
         DisplayHeadShow(head, sh->x, sh->y, sh->w, sh->h);
         return;
@@ -3027,9 +3027,10 @@ static void shown_add(int head, const VgpuScreen *scr, const VgpuShown *sh)
             VgpuScreen ws = g_shown_scr;
             int wh = g_shown_head;
             spin_unlock_irqrestore(&g_shown_lock, st);
-            VgpuPresentWait(was.seq);
-            VgpuScreenTouch(&ws, was.x, was.y, was.w, was.h);
-            DisplayHeadShow(wh, was.x, was.y, was.w, was.h);
+            if (VgpuPresentWait(was.seq)) {
+                VgpuScreenTouch(&ws, was.x, was.y, was.w, was.h);
+                DisplayHeadShow(wh, was.x, was.y, was.w, was.h);
+            }
             st = spin_lock_irqsave(&g_shown_lock);
         }
         g_shown = *sh;

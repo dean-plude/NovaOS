@@ -5,6 +5,7 @@
  * accelerators
  */
 #include "u32.h"
+#include <nova_control_theme.h>
 
 #define MENU_MAGIC 0x4D454E55u
 
@@ -604,6 +605,8 @@ void menu_bar_draw(Wnd *w, HDC dc, const RECT *r)
     Menu *m = M(w->menu);
     fill_rect(dc, r, 0xFFFFFF);
     if (!m) return;
+    HANDLE theme = control_theme_open_nc(w->h, L"MENU");
+    BOOL themed_bar = control_theme_background(theme, dc, MENU_BARBACKGROUND, g_active == w->h ? 1 : 2, r);
     int k = dpi_k(w);
     bar_layout(m, r->right - r->left, k);
     HGDIOBJ of = SelectObject(dc, menu_font(k));
@@ -614,13 +617,20 @@ void menu_bar_draw(Wnd *w, HDC dc, const RECT *r)
         RECT ir = it->rc;
         OffsetRect(&ir, r->left, r->top);
         if (it->type & MFT_SEPARATOR) continue;
-        if (active && T.bar_sel == i) fill_rect(dc, &ir, T.bar_open ? 0xF7E4CC : 0xFBF1E5);
-        SetTextColor(dc, (it->state & (MFS_GRAYED | MF_DISABLED)) ? sys_color(COLOR_GRAYTEXT) : sys_color(COLOR_MENUTEXT));
+        int selected = active && T.bar_sel == i;
+        int disabled = (it->state & (MFS_GRAYED | MF_DISABLED)) != 0;
+        int state = !selected ? MBI_NORMAL : T.bar_open ? MBI_PUSHED : MBI_HOT;
+        if (disabled) state += MBI_DISABLED - MBI_NORMAL;
+        if (!control_theme_background(theme, dc, MENU_BARITEM, state, &ir) && selected)
+            fill_rect(dc, &ir, T.bar_open ? 0xF7E4CC : 0xFBF1E5);
+        COLORREF text = disabled ? sys_color(COLOR_GRAYTEXT) : sys_color(COLOR_MENUTEXT);
+        SetTextColor(dc, control_theme_color(theme, MENU_BARITEM, state, TMT_TEXTCOLOR, text));
         DrawTextW(dc, it->text ? it->text : L"", -1, &ir, DT_SINGLELINE | DT_CENTER | DT_VCENTER | (active ? 0 : DT_HIDEPREFIX));
     }
     RECT line = { r->left, r->bottom - k, r->right, r->bottom };
-    fill_rect(dc, &line, 0xF0F0F0);
+    if (!themed_bar) fill_rect(dc, &line, 0xF0F0F0);
     SelectObject(dc, of);
+    control_theme_close(theme);
 }
 
 /* The bar item at a screen point (-1: none) */
@@ -757,7 +767,12 @@ static void popup_paint(Menu *m, HDC dc, Wnd *owner)
     RECT all = { 0, 0, m->w, m->h };
     int k = m->k > 1 ? m->k : 1;
     fill_rect(dc, &all, 0xF2F2F2);
-    for (int i = 0; i < k; i++) { frame_rect(dc, &all, 0xCCCCCC); InflateRect(&all, -1, -1); }
+    HANDLE theme = control_theme_open_nc(m->wnd, L"MENU");
+    control_theme_background(theme, dc, MENU_POPUPBACKGROUND, 0, &all);
+    if (!control_theme_background(theme, dc, MENU_POPUPBORDERS, 0, &all))
+        for (int i = 0; i < k; i++) { frame_rect(dc, &all, 0xCCCCCC); InflateRect(&all, -1, -1); }
+    RECT gutter = { POPUP_BORDER * k, POPUP_BORDER * k, (POPUP_BORDER + CHECK_COL) * k, m->h - POPUP_BORDER * k };
+    control_theme_background(theme, dc, MENU_POPUPGUTTER, 0, &gutter);
     HGDIOBJ of = SelectObject(dc, menu_font(k));
     SetBkMode(dc, TRANSPARENT);
     for (int i = 0; i < m->n; i++) {
@@ -766,7 +781,7 @@ static void popup_paint(Menu *m, HDC dc, Wnd *owner)
         int dis = (it->state & (MFS_GRAYED | MF_DISABLED)) != 0;
         if (it->type & MFT_SEPARATOR) {
             RECT l = { r.left + CHECK_COL * k, r.top + 4 * k, r.right - 2 * k, r.top + 5 * k };
-            fill_rect(dc, &l, 0xD7D7D7);
+            if (!control_theme_background(theme, dc, MENU_POPUPSEPARATOR, 0, &l)) fill_rect(dc, &l, 0xD7D7D7);
             continue;
         }
         if (it->type & MFT_OWNERDRAW) {
@@ -778,17 +793,23 @@ static void popup_paint(Menu *m, HDC dc, Wnd *owner)
             if (owner) send_msg(owner, WM_DRAWITEM, 0, (LPARAM)&di);
             continue;
         }
-        if (i == m->sel) {
+        int state = i == m->sel ? MPI_HOT : MPI_NORMAL;
+        if (dis) state += MPI_DISABLED - MPI_NORMAL;
+        if (!control_theme_background(theme, dc, MENU_POPUPITEM, state, &r) && i == m->sel) {
             RECT hr = r;
             InflateRect(&hr, -2 * k, 0);
             fill_rect(dc, &hr, dis ? 0xE6E6E6 : 0xF7E4CC);
         }
-        COLORREF tc = dis ? 0x6D6D6D : 0x000000;
+        COLORREF tc = control_theme_color(theme, MENU_POPUPITEM, state, TMT_TEXTCOLOR, dis ? 0x6D6D6D : 0x000000);
         SetTextColor(dc, tc);
         if (it->state & MFS_CHECKED) {
             RECT cr = { r.left + 6 * k, r.top + (r.bottom - r.top - 14 * k) / 2, r.left + 20 * k, 0 };
             cr.bottom = cr.top + 14 * k;
-            if (it->type & MFT_RADIOCHECK) {
+            int bullet = (it->type & MFT_RADIOCHECK) != 0;
+            control_theme_background(theme, dc, MENU_POPUPCHECKBACKGROUND, dis ? 1 : 2, &cr);
+            if (control_theme_background(theme, dc, MENU_POPUPCHECK, 1 + dis + bullet * 2, &cr)) {
+                /* The visual style supplied the complete check or radio glyph. */
+            } else if (bullet) {
                 RECT d = { cr.left + 4 * k, cr.top + 4 * k, cr.left + 10 * k, cr.top + 10 * k };
                 HBRUSH b = CreateSolidBrush(tc);
                 HGDIOBJ ob = SelectObject(dc, b), op = SelectObject(dc, GetStockObject(NULL_PEN));
@@ -821,10 +842,18 @@ static void popup_paint(Menu *m, HDC dc, Wnd *owner)
         if (bf) SelectObject(dc, bf);
         if (it->sub) {
             RECT ar = { r.right - ARROW_COL * k, r.top, r.right - 6 * k, r.bottom };
-            draw_arrow(dc, &ar, 3, tc);
+            SIZE size;
+            if (control_theme_size(theme, dc, MENU_POPUPSUBMENU, dis ? 2 : 1, &size) &&
+                size.cx <= ar.right - ar.left && size.cy <= ar.bottom - ar.top) {
+                ar.left = ar.right - size.cx;
+                ar.top = r.top + (r.bottom - r.top - size.cy) / 2;
+                ar.bottom = ar.top + size.cy;
+            }
+            if (!control_theme_background(theme, dc, MENU_POPUPSUBMENU, dis ? 2 : 1, &ar)) draw_arrow(dc, &ar, 3, tc);
         }
     }
     SelectObject(dc, of);
+    control_theme_close(theme);
 }
 
 LRESULT CALLBACK MenuWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)

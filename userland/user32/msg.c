@@ -169,6 +169,7 @@ static LRESULT call_conv(Wnd *w, WNDPROC proc, int wide, HWND h, UINT msg, WPARA
 LRESULT call_proc(Wnd *w, WNDPROC proc, int wide, HWND h, UINT msg, WPARAM wp, LPARAM lp, int from_wide)
 {
     if (!proc) return 0;
+    if (msg == WM_THEMECHANGED && w && proc == w->proc) theme_window_changed(w);
     HANDLE saved = NULL;
     if (!dpi_enter(w, &saved)) return call_conv(w, proc, wide, h, msg, wp, lp, from_wide);
     LRESULT r = call_conv(w, proc, wide, h, msg, wp, lp, from_wide);
@@ -1208,6 +1209,13 @@ USERAPI BOOL TranslateMessage(const MSG *m)
 }
 USERAPI BOOL TranslateMessageEx(const MSG *m, UINT f) { (void)f; return TranslateMessage(m); }
 
+static BOOL CALLBACK post_child_theme_change(HWND child, LPARAM unused)
+{
+    (void)unused;
+    PostMessageW(child, WM_THEMECHANGED, 0, 0);
+    return TRUE;
+}
+
 static LRESULT dispatch(const MSG *m, int wide)
 {
     if ((m->message == WM_TIMER || m->message == WM_SYSTIMER) && m->lParam) {
@@ -1218,6 +1226,8 @@ static LRESULT dispatch(const MSG *m, int wide)
     }
     Wnd *w = W_quiet(m->hwnd);
     if (!w) return 0;
+    if (m->message == WM_THEMECHANGED && !w->parent)
+        EnumChildWindows(w->h, post_child_theme_change, 0);
     if (m->message == WM_PAINT) {
         TQ *q = my_tq();
         int before = q ? q->paints : 0;

@@ -122,6 +122,7 @@ typedef struct ScrollBar {
     int shown, disabled;            /* shown: the style bit decides for window scroll bars */
     int arrows;                     /* ESB_* */
     int tracking;                   /* the thumb is being dragged (to `track`) */
+    int hot;
 } ScrollBar;
 
 struct Wnd {
@@ -273,6 +274,10 @@ HDC   wnd_dc(Wnd *w, int client, int clip_children);       /* a DC on the window
 void  release_dc(HDC dc);
 void  dcs_follow(Wnd *top);                               /* kept DCs onto the window's bitmap as it is now */
 void  nc_paint(Wnd *w);
+BOOL  edit_theme_border(Wnd *w, HDC dc, const RECT *r, int thickness);
+BOOL  listbox_theme_border(Wnd *w, HDC dc, const RECT *r, int thickness);
+void  theme_window_destroyed(HWND hwnd);
+void  theme_window_changed(Wnd *w);
 void  paint_drop_kept(Wnd *w);
 LRESULT cbt_hook(int code, WPARAM wp, LPARAM lp);   /* WH_CBT (msg.c) */
 void  scroll_bits(Wnd *w, int dx, int dy, const RECT *area);
@@ -325,6 +330,7 @@ int    cb_is_string_msg(Wnd *w, UINT msg);
 
 /* scroll bars (scroll.c) */
 void   sb_draw(Wnd *w, HDC dc, int bar, const RECT *r, int vert);
+void   sb_hover(Wnd *w, int bar, const POINT *pt);
 void   sb_nc_rects(Wnd *w, RECT *h, RECT *v, RECT *corner);  /* window coordinates */
 void   sb_track(Wnd *w, int bar, POINT pt);                    /* pt: screen */
 int    sb_width(void);

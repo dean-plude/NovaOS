@@ -4,6 +4,7 @@
  * window of the ComboLBox class that holds the mouse while it is open.
  */
 #include "u32.h"
+#include <nova_control_theme.h>
 
 #define CBI_CANCEL (WM_USER + 0x7F01)
 #define CBI_CHOOSE (WM_USER + 0x7F02)
@@ -188,6 +189,9 @@ static void paint(Wnd *w, Cb *c, HDC dc)
     int disabled = (w->style & WS_DISABLED) != 0, k = dpi_k(w);
     HGDIOBJ of = SelectObject(dc, cfont(w));
     SetBkMode(dc, TRANSPARENT);
+    BOOL owner_draw = (w->style & (CBS_OWNERDRAWFIXED | CBS_OWNERDRAWVARIABLE)) != 0;
+    HANDLE theme = owner_draw ? NULL : control_theme_open(w->h, L"COMBOBOX");
+    int state = disabled ? PBS_DISABLED : c->pressed || c->dropped ? PBS_PRESSED : c->hot ? PBS_HOT : PBS_NORMAL;
     if (CBTYPE(w) == CBS_DROPDOWNLIST) {
         COLORREF fill = 0xE1E1E1, border = 0xADADAD;
         if (disabled) { fill = 0xCCCCCC; border = 0xBFBFBF; }
@@ -195,12 +199,15 @@ static void paint(Wnd *w, Cb *c, HDC dc)
         else if (c->hot) { fill = 0xFBF1E5; border = 0xD77800; }
         else if (c->focus) border = 0xD77800;
         fill_rect(dc, &f, fill);
-        RECT fr = f;
-        for (int n = 0; n < k; n++) { frame_rect(dc, &fr, border); InflateRect(&fr, -1, -1); }
+        BOOL themed = control_theme_background(theme, dc, CP_READONLY, state, &f);
+        if (!themed) {
+            RECT fr = f;
+            for (int n = 0; n < k; n++) { frame_rect(dc, &fr, border); InflateRect(&fr, -1, -1); }
+        }
         RECT tr = f;
         tr.left += 3 * k; tr.top += 2 * k; tr.bottom -= 2 * k; tr.right -= btn_w(w);
         int i = (int)lb(c, LB_GETCURSEL, 0, 0);
-        if (w->style & (CBS_OWNERDRAWFIXED | CBS_OWNERDRAWVARIABLE)) {
+        if (owner_draw) {
             DRAWITEMSTRUCT di;
             memset(&di, 0, sizeof(di));
             di.CtlType = ODT_COMBOBOX; di.CtlID = (UINT)w->id; di.itemID = (UINT)i; di.itemAction = ODA_DRAWENTIRE;
@@ -213,7 +220,10 @@ static void paint(Wnd *w, Cb *c, HDC dc)
                 RECT hr = tr;
                 fill_rect(dc, &hr, sys_color(COLOR_HIGHLIGHT));
                 SetTextColor(dc, sys_color(COLOR_HIGHLIGHTTEXT));
-            } else SetTextColor(dc, disabled ? sys_color(COLOR_GRAYTEXT) : sys_color(COLOR_BTNTEXT));
+            } else {
+                COLORREF text = disabled ? sys_color(COLOR_GRAYTEXT) : sys_color(COLOR_BTNTEXT);
+                SetTextColor(dc, themed ? control_theme_color(theme, CP_READONLY, state, TMT_TEXTCOLOR, text) : text);
+            }
             if (i >= 0) {
                 WCHAR buf[512];
                 buf[0] = 0;
@@ -225,25 +235,33 @@ static void paint(Wnd *w, Cb *c, HDC dc)
         }
         RECT b;
         button_rect(w, c, &b);
-        draw_arrow(dc, &b, 1, disabled ? sys_color(COLOR_GRAYTEXT) : 0x606060);
+        if (!control_theme_background(theme, dc, CP_DROPDOWNBUTTONRIGHT, state, &b) &&
+            !control_theme_background(theme, dc, CP_DROPDOWNBUTTON, state, &b))
+            draw_arrow(dc, &b, 1, disabled ? sys_color(COLOR_GRAYTEXT) : 0x606060);
     } else if (CBTYPE(w) == CBS_DROPDOWN) {
         HBRUSH bg = ctl_color(w, WM_CTLCOLOREDIT, dc);
         FillRect(dc, &f, bg);
         RECT fr = f;
-        for (int n = 0; n < k; n++) { frame_rect(dc, &fr, disabled ? 0xBFBFBF : (c->hot || c->focus) ? 0xD77800 : 0x7A7A7A); InflateRect(&fr, -1, -1); }
+        int border_state = disabled ? 4 : c->focus ? 3 : c->hot ? 2 : 1;
+        if (!control_theme_background(theme, dc, CP_BORDER, border_state, &fr))
+            for (int n = 0; n < k; n++) { frame_rect(dc, &fr, disabled ? 0xBFBFBF : (c->hot || c->focus) ? 0xD77800 : 0x7A7A7A); InflateRect(&fr, -1, -1); }
         RECT b;
         button_rect(w, c, &b);
         InflateRect(&b, 0, -k);
         b.right -= k;
         COLORREF bf = c->pressed || c->dropped ? 0xF7E4CC : c->hot ? 0xFBF1E5 : 0;
-        if (bf && !disabled) fill_rect(dc, &b, bf);
-        draw_arrow(dc, &b, 1, disabled ? sys_color(COLOR_GRAYTEXT) : 0x606060);
+        if (!control_theme_background(theme, dc, CP_DROPDOWNBUTTONRIGHT, state, &b) &&
+            !control_theme_background(theme, dc, CP_DROPDOWNBUTTON, state, &b)) {
+            if (bf && !disabled) fill_rect(dc, &b, bf);
+            draw_arrow(dc, &b, 1, disabled ? sys_color(COLOR_GRAYTEXT) : 0x606060);
+        }
     } else {
         HBRUSH bg = ctl_color(w, WM_CTLCOLOREDIT, dc);
         FillRect(dc, &f, bg);
         RECT fr = f;
         for (int n = 0; n < k; n++) { frame_rect(dc, &fr, 0x7A7A7A); InflateRect(&fr, -1, -1); }
     }
+    control_theme_close(theme);
     SelectObject(dc, of);
 }
 

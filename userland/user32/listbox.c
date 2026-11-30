@@ -4,6 +4,7 @@
  * items, scrolling
  */
 #include "u32.h"
+#include <nova_control_theme.h>
 
 typedef struct { WCHAR *s; ULONG_PTR data; int sel; int h; } Item;
 
@@ -12,7 +13,7 @@ typedef struct {
     int   n, cap;
     int   top, caret, anchor, cursel;
     int   ih;                       /* item height */
-    int   focus, tracking, moved;
+    int   focus, tracking, moved, hot;
     int   xoff, hext;
     int   colw;
     Wnd  *combo;                    /* the combo box this is the list of */
@@ -240,7 +241,20 @@ static void click_select(Wnd *w, LB *l, int i, UINT keys, int drag)
 /* -----------------------------------------------------------------------
  * Painting
  * ----------------------------------------------------------------------- */
-static void draw_item(Wnd *w, LB *l, HDC dc, int i, RECT *r)
+BOOL listbox_theme_border(Wnd *w, HDC dc, const RECT *outer, int thickness)
+{
+    LB *l = lb_of(w);
+    if (!l || (w->style & (LBS_OWNERDRAWFIXED | LBS_OWNERDRAWVARIABLE))) return FALSE;
+    HANDLE theme = control_theme_open(l->combo ? l->combo->h : w->h, L"LISTBOX");
+    int part = w->style & WS_VSCROLL ? (w->style & WS_HSCROLL ? LBCP_BORDER_HVSCROLL : LBCP_BORDER_VSCROLL)
+                                    : w->style & WS_HSCROLL ? LBCP_BORDER_HSCROLL : LBCP_BORDER_NOSCROLL;
+    int state = w->style & WS_DISABLED ? 4 : l->focus ? 2 : l->hot >= 0 ? 3 : 1;
+    BOOL drawn = control_theme_border(theme, dc, part, state, outer, thickness);
+    control_theme_close(theme);
+    return drawn;
+}
+
+static void draw_item(Wnd *w, LB *l, HDC dc, HANDLE theme, int i, RECT *r)
 {
     int sel = l->it[i].sel;
     int focus = l->focus && i == l->caret;
@@ -258,7 +272,11 @@ static void draw_item(Wnd *w, LB *l, HDC dc, int i, RECT *r)
         return;
     }
     COLORREF tc = GetTextColor(dc);
-    if (sel) {
+    int state = i == l->hot ? (sel ? LBPSI_HOTSELECTED : LBPSI_HOT)
+                            : sel ? (l->focus || l->combo ? LBPSI_SELECTED : LBPSI_SELECTEDNOTFOCUS) : 0;
+    BOOL themed = state && control_theme_background(theme, dc, LBCP_ITEM, state, r);
+    if (themed) SetTextColor(dc, control_theme_color(theme, LBCP_ITEM, state, TMT_TEXTCOLOR, tc));
+    else if (sel) {
         fill_rect(dc, r, sys_color(COLOR_HIGHLIGHT));
         SetTextColor(dc, sys_color(COLOR_HIGHLIGHTTEXT));
     }
@@ -279,13 +297,16 @@ static void paint(Wnd *w, LB *l, HDC dc)
     FillRect(dc, &c, bg);
     HGDIOBJ of = SelectObject(dc, lfont(l->combo ? l->combo : w));
     SetBkMode(dc, TRANSPARENT);
+    HANDLE theme = (w->style & (LBS_OWNERDRAWFIXED | LBS_OWNERDRAWVARIABLE)) ? NULL
+                   : control_theme_open(l->combo ? l->combo->h : w->h, L"LISTBOX");
     int y = 0;
     for (int i = l->top; i < l->n && y < c.bottom; i++) {
         int ih = l->it[i].h ? l->it[i].h : l->ih;
         RECT r = { 0, y, c.right, y + ih };
-        draw_item(w, l, dc, i, &r);
+        draw_item(w, l, dc, theme, i, &r);
         y += ih;
     }
+    control_theme_close(theme);
     SelectObject(dc, of);
 }
 
@@ -376,7 +397,7 @@ static LRESULT lb_proc(Wnd *w, HWND h, UINT msg, WPARAM wp, LPARAM lp, int combo
         l = calloc(1, sizeof(LB));
         if (!l) return FALSE;
         w->ctl = l;
-        l->cursel = -1;
+        l->cursel = l->hot = -1;
         if (combo_list) {
             CREATESTRUCTW *cs = (CREATESTRUCTW *)lp;
             l->combo = cs ? W_quiet((HWND)cs->lpCreateParams) : NULL;
@@ -407,9 +428,9 @@ static LRESULT lb_proc(Wnd *w, HWND h, UINT msg, WPARAM wp, LPARAM lp, int combo
     case WM_GETFONT: return (LRESULT)w->font;
     case WM_SETREDRAW: l->no_redraw = !wp; if (wp) { update_sb(w, l); invalidate(w, NULL, TRUE, 0); } return 0;
     case WM_GETDLGCODE: return DLGC_WANTARROWS | DLGC_WANTCHARS;
-    case WM_SETFOCUS: l->focus = 1; redraw(w, l); notify(w, l, LBN_SETFOCUS); return 0;
-    case WM_KILLFOCUS: l->focus = 0; redraw(w, l); notify(w, l, LBN_KILLFOCUS); return 0;
-    case WM_ENABLE: redraw(w, l); return 0;
+    case WM_SETFOCUS: l->focus = 1; redraw(w, l); invalidate_nc(w); notify(w, l, LBN_SETFOCUS); return 0;
+    case WM_KILLFOCUS: l->focus = 0; redraw(w, l); invalidate_nc(w); notify(w, l, LBN_KILLFOCUS); return 0;
+    case WM_ENABLE: redraw(w, l); invalidate_nc(w); return 0;
     case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: {
         int x = (short)LOWORD(lp), y = (short)HIWORD(lp), out;
         int i = item_at(w, l, x, y, &out);
@@ -433,8 +454,17 @@ static LRESULT lb_proc(Wnd *w, HWND h, UINT msg, WPARAM wp, LPARAM lp, int combo
     }
     case WM_MOUSEMOVE: {
         int x = (short)LOWORD(lp), y = (short)HIWORD(lp), out;
+        int i = item_at(w, l, x, y, &out);
+        if ((out ? -1 : i) != l->hot) {
+            if (l->hot < 0 && !out && i >= 0) {
+                TRACKMOUSEEVENT track = { sizeof(track), TME_LEAVE, h, 0 };
+                TrackMouseEvent(&track);
+            }
+            l->hot = out ? -1 : i;
+            redraw(w, l);
+            invalidate_nc(w);
+        }
         if (combo_list) {
-            int i = item_at(w, l, x, y, &out);
             if (!out && i >= 0 && i != l->cursel) { set_cursel(w, l, i); l->moved = 1; }
             if (!out) l->moved = 1;
             if (out && l->tracking && (y < 0 || y >= client_h(w))) {           /* dragging past the ends: scroll */
@@ -444,13 +474,13 @@ static LRESULT lb_proc(Wnd *w, HWND h, UINT msg, WPARAM wp, LPARAM lp, int combo
             return 0;
         }
         if (!l->tracking) return 0;
-        int i = item_at(w, l, x, y, &out);
         if (y < 0 && l->top > 0) i = l->top - 1;
         else if (y >= client_h(w) && l->top + page(w, l) < l->n) i = l->top + page(w, l);
         if (i >= 0 && i < l->n && (w->style & LBS_MULTIPLESEL) == 0 && i != (multi(w) ? l->caret : l->cursel))
             click_select(w, l, i, (UINT)wp, 1);
         return 0;
     }
+    case WM_MOUSELEAVE: l->hot = -1; redraw(w, l); invalidate_nc(w); return 0;
     case WM_LBUTTONUP: {
         if (combo_list) {
             int x = (short)LOWORD(lp), y = (short)HIWORD(lp), out;

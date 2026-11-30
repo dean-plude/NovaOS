@@ -1176,6 +1176,7 @@ static void destroy_tree(Wnd *w)
     if (g_capture == h) { g_capture = 0; g_capture_nc = 0; }
     if (g_active == h) g_active = 0;
     send_msg(w, WM_NCDESTROY, 0, 0);
+    theme_window_destroyed(h);
     LOCK();
     unlink_wnd(w);
     UNLOCK();

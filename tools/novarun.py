@@ -472,12 +472,21 @@ class Nova:
     def close(self, keep=True):
         if (self.wav or self.rec or '-audiodev' in self.extra) and self.qmp and self.q.poll() is None:
             # quit cleanly: QEMU finishes the WAV header
+            self.qmp.s.settimeout(3)
             try:
                 self.qmp.cmd('quit')
+            except (OSError, ValueError):
+                pass                   # QMP can disconnect before acknowledging quit
+            try:
                 self.q.wait(timeout=10)
-            except Exception:
-                pass
-        self.q.kill()
+            except subprocess.TimeoutExpired:
+                self.q.terminate()
+                try:
+                    self.q.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+        if self.q.poll() is None:
+            self.q.kill()
         self.q.wait()
         self.stop_pulse()
         if not keep:

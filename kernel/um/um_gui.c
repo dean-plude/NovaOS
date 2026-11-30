@@ -3119,7 +3119,7 @@ static bool overlay_alone(GuiWin *g, const WND *w, GdiRect r, int *head, GdiRect
 {
     if (!w || !g->proc || g->proc->exited) return false;
     if (UmWmDisplayActive()) {
-#ifdef NOVA_WM_GL_SCENE_DIAG
+#ifdef NOVA_WM_SCENE_TEST
         if (!UmScanoutGlSceneCanYield()) return false;
 #else
         return false;

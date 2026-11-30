@@ -103,10 +103,12 @@ static inline void UmScanoutBitmapPresented(UINT64 ticket, UmScanoutOwner owner,
 
 #ifdef NOVA_WM_GL_SCANOUT_DIAG
 void UmScanoutGlDiagnosticLegacy(const VgpuScreen *screen);
-void UmScanoutGlDiagnosticCheck(UINT32 session);
+#endif
+#ifdef NOVA_WM_GL_PROBE
+void UmScanoutGlPresenterCheck(UINT32 session);
 #endif
 
-#ifdef NOVA_WM_GL_SCENE_DIAG
+#ifdef NOVA_WM_SCENE_TEST
 bool UmScanoutGlSceneOutput(VgpuSceneOutput *output);
 bool UmScanoutGlSceneCanStage(void);
 void UmScanoutGlSceneAccepted(void);

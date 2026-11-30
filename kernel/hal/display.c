@@ -792,8 +792,8 @@ bool DisplayDiagnosticRamPrimary(VgpuScreen *screen)
 }
 #endif
 
-#ifdef NOVA_WM_GL_SCANOUT_DIAG
-bool DisplayDiagnosticGlPrimary(VgpuScreen *screen)
+#ifdef NOVA_WM_GL_PROBE
+bool DisplayGlWriterPrimary(VgpuScreen *screen)
 {
     return ram_primary(screen, true);
 }
@@ -809,6 +809,9 @@ bool DisplaySceneRamPrimary(VgpuSceneOutput *output)
     (void)output;
     return false;
 #else
+#ifdef NOVA_WM_GL_RUNTIME
+    if (Vgpu3dPresent()) return UmScanoutGlSceneOutput(output);
+#endif
     VgpuScreen screen;
     return !UmScanoutArmed() && !kprintf_fb_enabled() && ram_primary(&screen, false) &&
            VgpuSceneCapture(&screen, output);
@@ -817,7 +820,7 @@ bool DisplaySceneRamPrimary(VgpuSceneOutput *output)
 
 bool DisplaySceneRamDamage(const VgpuSceneOutput *output, int x, int y, int w, int h)
 {
-#ifdef NOVA_WM_GL_SCENE_DIAG
+    if (!output->fenced) return VgpuSceneUpload(output, x, y, w, h);
     VgpuSceneOutput current;
     if (!UmScanoutGlSceneOutput(&current) || current.epoch != output->epoch ||
         !um_scanout_same_output(current.screen.ram, output->screen.ram) ||
@@ -825,9 +828,6 @@ bool DisplaySceneRamDamage(const VgpuSceneOutput *output, int x, int y, int w, i
         return false;
     UmScanoutCpuDamage(0, x, y, w, h);
     return true;
-#else
-    return VgpuSceneUpload(output, x, y, w, h);
-#endif
 }
 #endif
 

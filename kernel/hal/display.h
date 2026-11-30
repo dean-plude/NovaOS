@@ -121,7 +121,7 @@ void DisplayHeadDamage(int head, int x, int y, int w, int h);
  * GPU output's picture): where, in @s */
 bool DisplayHeadScreen(int head, VgpuScreen *s);
 #ifdef NOVA_WM_SCENE_TEST
-/* Synchronous desktop-scene software output under DesktopLock. */
+/* Verified desktop-scene software output under DesktopLock. */
 bool DisplaySceneRamPrimary(VgpuSceneOutput *output);
 bool DisplaySceneRamDamage(const VgpuSceneOutput *output, int x, int y, int w, int h);
 #endif
@@ -129,8 +129,8 @@ bool DisplaySceneRamDamage(const VgpuSceneOutput *output, int x, int y, int w, i
 /* Primary RAM scanout eligible for the one-active-head software diagnostic. */
 bool DisplayDiagnosticRamPrimary(VgpuScreen *screen);
 #endif
-#ifdef NOVA_WM_GL_SCANOUT_DIAG
-bool DisplayDiagnosticGlPrimary(VgpuScreen *screen);
+#ifdef NOVA_WM_GL_PROBE
+bool DisplayGlWriterPrimary(VgpuScreen *screen);
 #endif
 /* That memory changed in a rectangle the display was not told of: show it */
 void DisplayHeadShow(int head, int x, int y, int w, int h);

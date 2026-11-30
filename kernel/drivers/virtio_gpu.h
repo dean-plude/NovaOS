@@ -148,7 +148,11 @@ typedef struct { UINT64 epoch, through; int device; } VgpuScanoutCheckpoint;
 #ifdef NOVA_WM_SCENE_TEST
 /* A software scene uses the live RAM allocation, binding and queue epoch.
  * A checked upload never transfers authority or maps RAM into the peer. */
-typedef struct VgpuSceneOutput { VgpuScreen screen; UINT64 epoch; } VgpuSceneOutput;
+typedef struct VgpuSceneOutput {
+    VgpuScreen screen;
+    UINT64 epoch;
+    bool fenced;                         /* serialized VirGL software writer */
+} VgpuSceneOutput;
 bool VgpuSceneCapture(const VgpuScreen *screen, VgpuSceneOutput *output);
 bool VgpuSceneUpload(const VgpuSceneOutput *output, int x, int y, int w, int h);
 #endif
@@ -187,11 +191,20 @@ typedef struct VgpuFrame { UINT32 format, stride; UINT64 offset; } VgpuFrame;
  * device, under DesktopLock. Poll outside it to verify and queue readback. */
 typedef struct { UINT64 epoch, serial; VgpuRamIdentity ram; } VgpuDirectTicket;
 bool VgpuDirectReady(const VgpuScreen *screen);
-#ifdef NOVA_WM_GL_SCANOUT_DIAG
-/* Synchronous positive-capability check for the captured device. */
-bool VgpuGlDiagnosticCaps(int device);
+#if defined(NOVA_WM_SCENE_TEST) && !defined(NOVA_WM_GL_SCANOUT_DIAG) && !defined(NOVA_WM_SCANOUT_DIAG)
+#define NOVA_WM_GL_RUNTIME
 #endif
-#ifdef NOVA_WM_GL_SOFTWARE_FIRST
+#if defined(NOVA_WM_GL_RUNTIME) || defined(NOVA_WM_GL_SOFTWARE_FIRST)
+#define NOVA_WM_GL_BOOTSTRAP
+#endif
+#if defined(NOVA_WM_GL_RUNTIME) || defined(NOVA_WM_GL_SCANOUT_DIAG)
+#define NOVA_WM_GL_PROBE
+#endif
+#ifdef NOVA_WM_GL_PROBE
+/* Synchronous positive-capability check for the captured device. */
+bool VgpuGlPresenterCaps(int device);
+#endif
+#ifdef NOVA_WM_GL_BOOTSTRAP
 /* Prepare the initial direct context off DesktopLock. The software-first
  * caller excludes legacy scanout submissions and physical reset meanwhile. */
 bool VgpuGlPreparePresenter(const VgpuScreen *screen, UINT64 epoch);

@@ -1426,7 +1426,7 @@ typedef struct __attribute__((packed)) { Hdr h; UINT32 id, version; } CapsetReq;
 static int read_capset(Vgpu *v, UINT32 id, UINT32 version, void *out, UINT32 size, bool exact)
 {
     if (!v) return -1;
-#ifdef NOVA_WM_GL_SOFTWARE_FIRST
+#ifdef NOVA_WM_GL_BOOTSTRAP
     bool nowait_slot = exact;
 #else
     const bool nowait_slot = false;
@@ -1440,13 +1440,16 @@ static int read_capset(Vgpu *v, UINT32 id, UINT32 version, void *out, UINT32 siz
         if (call3d_reply(v, i, sizeof(CapsetInfoReq), 0, &ci, sizeof(ci), exact) != RESP_OK_CAPSET_INFO) return -1;
         if (ci.id != id) continue;
         if (version > ci.max_version || ci.max_size > SLOT_ANSWER - sizeof(Hdr)) return -1;
-        i = nowait_slot ? slot3d_try(v, CMD_GET_CAPSET, 0, sizeof(CapsetReq))
-                        : slot3d(v, CMD_GET_CAPSET, 0, sizeof(CapsetReq));
-        if (i < 0) return -1;
-        ((CapsetReq *)v->slot[i].page)->id = id;
-        ((CapsetReq *)v->slot[i].page)->version = version;
         UINT8 *ans = kmalloc(SLOT_ANSWER);
         if (!ans) return -1;
+        i = nowait_slot ? slot3d_try(v, CMD_GET_CAPSET, 0, sizeof(CapsetReq))
+                        : slot3d(v, CMD_GET_CAPSET, 0, sizeof(CapsetReq));
+        if (i < 0) {
+            kfree(ans);
+            return -1;
+        }
+        ((CapsetReq *)v->slot[i].page)->id = id;
+        ((CapsetReq *)v->slot[i].page)->version = version;
         int n = -1;
         if (call3d_reply(v, i, sizeof(CapsetReq), 0, ans, sizeof(Hdr) + ci.max_size, exact) == RESP_OK_CAPSET) {
             n = (int)(ci.max_size < size ? ci.max_size : size);
@@ -1463,8 +1466,8 @@ int Vgpu3dCapset(UINT32 id, UINT32 version, void *out, UINT32 size)
     return read_capset(dev3d(), id, version, out, size, false);
 }
 
-#ifdef NOVA_WM_GL_SCANOUT_DIAG
-bool VgpuGlDiagnosticCaps(int device)
+#ifdef NOVA_WM_GL_PROBE
+bool VgpuGlPresenterCaps(int device)
 {
     Vgpu *v = dev_of(device);
     UINT32 version = 0;
@@ -2415,7 +2418,7 @@ bool VgpuDirectReady(const VgpuScreen *screen)
     return ready;
 }
 
-#ifdef NOVA_WM_GL_SOFTWARE_FIRST
+#ifdef NOVA_WM_GL_BOOTSTRAP
 static bool bootstrap_output(Vgpu *v, const VgpuScreen *screen, UINT64 epoch)
 {
     return v && v->has3d && dev_of(screen->ram.device) == v && current_ram(screen) &&

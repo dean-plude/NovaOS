@@ -2967,9 +2967,9 @@ void DesktopRun(void *arg)
 #ifdef NOVA_WM_SCENE_TEST
         UmWmSceneMaintain();
 #endif
-#ifdef NOVA_WM_GL_SCANOUT_DIAG
+#ifdef NOVA_WM_GL_PROBE
         if (!SetupIsLive() && !RecoverySafeMode() && !LogonActive() && !ConsentActive())
-            UmScanoutGlDiagnosticCheck(um_session_rid());
+            UmScanoutGlPresenterCheck(um_session_rid());
 #endif
 #ifdef NOVA_WM_SCANOUT_DIAG
         if (!SetupIsLive() && !RecoverySafeMode() && !LogonActive() && !ConsentActive())

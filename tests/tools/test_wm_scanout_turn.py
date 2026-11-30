@@ -43,11 +43,17 @@ class WmScanoutTurnTests(unittest.TestCase):
                 with self.subTest(profile=profile):
                     exe = Path(d) / 'wm_scanout_turn'
                     subprocess.run(['cc', '-O2', '-std=c11', '-ffreestanding', '-Wall', '-Wextra', '-Werror',
-                                    f'-D{profile}', str(ROOT / 'kernel/um/um_scanout_turn.c'),
+                                    '-I', str(ROOT / 'include'), f'-D{profile}',
+                                    str(ROOT / 'kernel/um/um_scanout_turn.c'),
                                     str(ROOT / 'tests/host/wm_scanout_turn.c'), '-o', str(exe)], check=True)
                     subprocess.run([str(exe)], check=True)
                     if profile == 'NOVA_WM_SCANOUT_DIAG':
                         subprocess.run([str(exe), 'reject'], check=True)
+                    else:
+                        for scenario in ('no-cap', 'bad-context', 'protected-context', 'ready',
+                                         'native-recovery'):
+                            with self.subTest(scenario=scenario):
+                                subprocess.run([str(exe), scenario], check=True)
 
 
 if __name__ == '__main__':

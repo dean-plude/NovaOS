@@ -1,7 +1,7 @@
 #include "um_scanout_turn.h"
 #include "um.h"
 #include "../gdi/gdi.h"
-#ifdef NOVA_WM_GL_SCANOUT_DIAG
+#ifdef NOVA_WM_GL_PROBE
 #include "../fs/recovery.h"
 #include "../fs/setup.h"
 #endif
@@ -43,17 +43,17 @@ static struct {
 } g_diagnostic;
 #endif
 
-#ifdef NOVA_WM_GL_SCANOUT_DIAG
+#if defined(NOVA_WM_GL_PROBE) || defined(NOVA_WM_SCENE_TEST)
 static struct {
     UINT32 session;
     VgpuScreen screen;
     VgpuScanoutCheckpoint frontier;
     UmScanoutOwner direct_owner;
     bool probing, complete, ready, submitted, delivered, bitmap;
-#ifdef NOVA_WM_GL_SOFTWARE_FIRST
+#ifdef NOVA_WM_GL_BOOTSTRAP
     bool preparing, cancelled, bootstrap;
 #endif
-#ifdef NOVA_WM_GL_SCENE_DIAG
+#ifdef NOVA_WM_SCENE_TEST
     VgpuFlushTicket qualification;
     UINT64 frame_job, next_job;
     VgpuFlushResult frame_result;
@@ -79,8 +79,8 @@ static bool turn_screen(bool cpu_only, VgpuScreen *screen)
 #else
     (void)cpu_only;
 #endif
-#ifdef NOVA_WM_GL_SCANOUT_DIAG
-    return DisplayDiagnosticGlPrimary(screen);
+#ifdef NOVA_WM_GL_PROBE
+    return DisplayGlWriterPrimary(screen);
 #else
     return DisplayHeadCount() == 1 && DisplayHeadScreen(0, screen);
 #endif
@@ -176,7 +176,7 @@ static void finish_upload(VgpuFlushTicket ticket, VgpuFlushResult result)
     }
     g_turn.upload = (VgpuFlushTicket){0};
     if (g_turn.direct.serial) {
-#ifdef NOVA_WM_GL_SCANOUT_DIAG
+#ifdef NOVA_WM_GL_PROBE
         if (result == VGPU_FLUSH_VISIBLE && !g_gl.delivered) {
             g_gl.delivered = true;
             g_gl.direct_owner = g_turn.owner;
@@ -188,14 +188,14 @@ static void finish_upload(VgpuFlushTicket ticket, VgpuFlushResult result)
         return;
     }
     bool visible_full = result == VGPU_FLUSH_VISIBLE && g_turn.full_damage;
-#ifdef NOVA_WM_GL_SCENE_DIAG
+#ifdef NOVA_WM_SCENE_TEST
     if (g_gl.frame_job)
         g_gl.frame_result = visible_full ? VGPU_FLUSH_VISIBLE : VGPU_FLUSH_RETIRED_ERROR;
 #endif
     if (g_turn.closing) return;
     if (visible_full) {
         g_turn.software_frame = true;
-#ifdef NOVA_WM_GL_SCANOUT_DIAG
+#ifdef NOVA_WM_GL_PROBE
         if (!g_gl.ready) {
             g_gl.ready = true;
             kprintf("[WM GL DIAG] software ready serial %llu\n", ticket.serial);
@@ -208,12 +208,12 @@ static void finish_upload(VgpuFlushTicket ticket, VgpuFlushResult result)
         }
 #endif
     }
-#ifdef NOVA_WM_GL_SCENE_DIAG
+#ifdef NOVA_WM_SCENE_TEST
     bool raster_proof = g_gl.delivered && g_gl.bitmap;
-#ifdef NOVA_WM_GL_SOFTWARE_FIRST
+#ifdef NOVA_WM_GL_BOOTSTRAP
     raster_proof |= g_gl.bootstrap && !g_gl.qualification.serial;
 #endif
-    if (!g_gl.frame_job && visible_full && raster_proof && !g_gl.revoked &&
+    if (g_gl.session && !g_gl.frame_job && visible_full && raster_proof && !g_gl.revoked &&
         (!g_gl.qualification.serial || g_gl.suspended) && !g_turn.protected && ticket.epoch == g_turn.frontier.epoch &&
         um_scanout_same_output(ticket.ram, g_turn.screen.ram)) {
         g_gl.qualification = ticket;
@@ -228,6 +228,11 @@ static void finish_upload(VgpuFlushTicket ticket, VgpuFlushResult result)
     g_turn.full_damage = false;
     if (g_turn.redraw || result == VGPU_FLUSH_RETIRED_ERROR) WmInvalidateBackground();
     g_turn.redraw = false;
+#ifdef NOVA_WM_GL_RUNTIME
+    /* A recovered native full frame retires a revoked runtime writer. */
+    if (visible_full && g_gl.revoked && !g_gl.frame_job && !g_turn.protected && UmScanoutDisarm())
+        kprintf("[WM GL SCENE] native software delivery restored; writer released\n");
+#endif
 #if defined(NOVA_WM_GL_SCANOUT_DIAG) && !defined(NOVA_WM_GL_SCENE_DIAG)
     if (result == VGPU_FLUSH_VISIBLE && g_turn.software_frame && g_gl.delivered &&
         g_gl.bitmap && UmScanoutDisarm())
@@ -363,7 +368,7 @@ bool UmScanoutArm(void)
     return arm_turn(false, NULL, 0);
 }
 
-#if defined(NOVA_WM_SCANOUT_DIAG) || defined(NOVA_WM_GL_SCANOUT_DIAG)
+#if defined(NOVA_WM_SCANOUT_DIAG) || defined(NOVA_WM_GL_PROBE)
 static bool normal_session(UINT32 session)
 {
     return desktop_owned() && session && session == um_session_rid() &&
@@ -376,16 +381,17 @@ static bool diagnostic_session(UINT32 session)
 }
 #endif
 
-#ifdef NOVA_WM_GL_SCENE_DIAG
+#ifdef NOVA_WM_SCENE_TEST
 bool UmScanoutGlSceneOutput(VgpuSceneOutput *output)
 {
     if (!normal_session(g_gl.session) || SetupIsLive() || RecoverySafeMode()) return false;
     VgpuFlushTicket proof = g_gl.qualification;
     if (!proof.serial || g_gl.revoked || g_gl.suspended || !UmScanoutArmed() || g_turn.phase != UM_SCANOUT_SOFTWARE ||
         g_turn.protected || g_turn.closing || !writer_current() ||
-        proof.epoch != g_turn.frontier.epoch || !um_scanout_same_output(proof.ram, g_turn.screen.ram))
+        proof.epoch != g_turn.frontier.epoch || !um_scanout_same_output(proof.ram, g_turn.screen.ram) ||
+        !VgpuDirectReady(&g_turn.screen))
         return false;
-    *output = (VgpuSceneOutput){ .epoch = proof.epoch, .screen = g_turn.screen };
+    *output = (VgpuSceneOutput){ .epoch = proof.epoch, .screen = g_turn.screen, .fenced = true };
     return true;
 }
 
@@ -460,19 +466,20 @@ bool UmScanoutGlSceneRevoke(void)
 }
 #endif
 
-#ifdef NOVA_WM_GL_SCANOUT_DIAG
-/* Exactly one device is permitted by DisplayDiagnosticGlPrimary. Bind its
+#ifdef NOVA_WM_GL_PROBE
+/* Exactly one device is permitted by DisplayGlWriterPrimary. Bind its
  * acknowledged capability and old write frontier to the captured output. */
 static bool gl_identity(const VgpuScreen *expected, VgpuScanoutCheckpoint *frontier)
 {
     VgpuScreen live;
-    return DisplayDiagnosticGlPrimary(&live) && um_scanout_same_output(live.ram, expected->ram) &&
-#ifndef NOVA_WM_GL_SOFTWARE_FIRST
+    return DisplayGlWriterPrimary(&live) && um_scanout_same_output(live.ram, expected->ram) &&
+#ifndef NOVA_WM_GL_BOOTSTRAP
         VgpuDirectReady(&live) &&
 #endif
         VgpuScanoutCapture(frontier) && frontier->device == live.ram.device;
 }
 
+#ifdef NOVA_WM_GL_SCANOUT_DIAG
 void UmScanoutGlDiagnosticLegacy(const VgpuScreen *screen)
 {
     UINT32 session = um_session_rid();
@@ -486,8 +493,9 @@ void UmScanoutGlDiagnosticLegacy(const VgpuScreen *screen)
     g_gl.screen = *screen;
     g_gl.frontier = frontier;
 }
+#endif
 
-#ifdef NOVA_WM_GL_SOFTWARE_FIRST
+#ifdef NOVA_WM_GL_BOOTSTRAP
 static bool gl_bootstrap_context(const VgpuScanoutCheckpoint *frontier)
 {
     DesktopLockAlone();
@@ -511,7 +519,7 @@ static void gl_probe(void *unused)
     DesktopUnlockAlone();
 
     /* The round trip may block, so run it outside DesktopLock. */
-    bool capable = VgpuGlDiagnosticCaps(frontier.device);
+    bool capable = VgpuGlPresenterCaps(frontier.device);
     VgpuScanoutRetirement retired = VGPU_SCANOUT_UNVERIFIED;
     if (capable) {
         UINT64 deadline = sched_ticks() + SCANOUT_DRAIN_TICKS;
@@ -521,7 +529,7 @@ static void gl_probe(void *unused)
         } while (retired == VGPU_SCANOUT_PENDING && sched_ticks() < deadline);
     }
 
-#ifdef NOVA_WM_GL_SOFTWARE_FIRST
+#ifdef NOVA_WM_GL_BOOTSTRAP
     bool prepared = retired == VGPU_SCANOUT_RETIRED_OK && gl_bootstrap_context(&frontier);
 #endif
     DesktopLockAlone();
@@ -530,12 +538,12 @@ static void gl_probe(void *unused)
         diagnostic_session(g_gl.session) &&
         gl_identity(&g_gl.screen, &live) && live.epoch == frontier.epoch &&
         live.through == frontier.through &&
-#ifdef NOVA_WM_GL_SOFTWARE_FIRST
+#ifdef NOVA_WM_GL_BOOTSTRAP
         prepared && !g_gl.cancelled &&
 #endif
         UmScanoutArm();
     g_gl.complete = true;
-#ifdef NOVA_WM_GL_SOFTWARE_FIRST
+#ifdef NOVA_WM_GL_BOOTSTRAP
     g_gl.preparing = false;
     g_gl.bootstrap = armed;
     if (armed)
@@ -553,18 +561,20 @@ static void gl_probe(void *unused)
     bkl_acquire();
 }
 
-void UmScanoutGlDiagnosticCheck(UINT32 session)
+void UmScanoutGlPresenterCheck(UINT32 session)
 {
     if (g_gl.probing || g_gl.complete || !diagnostic_session(session)) return;
     if (!Vgpu3dPresent()) {
+#ifdef NOVA_WM_GL_SCANOUT_DIAG
         g_gl.complete = true;
         kprintf("[WM GL DIAG] refused arm; no 3D capability\n");
+#endif
         return;
     }
     VgpuScanoutCheckpoint frontier;
-#ifdef NOVA_WM_GL_SOFTWARE_FIRST
+#ifdef NOVA_WM_GL_BOOTSTRAP
     VgpuScreen screen;
-    if (!GdiHasBackBuffer() || !DisplayDiagnosticGlPrimary(&screen) ||
+    if (!GdiHasBackBuffer() || !DisplayGlWriterPrimary(&screen) ||
         !gl_identity(&screen, &frontier) || frontier.through) {
         g_gl.complete = true;
         kprintf("[WM GL SCENE] software-first refused output or nonempty frontier\n");
@@ -642,7 +652,7 @@ static void release_turn(void)
     VgpuRamUnpin(g_turn.screen.ram);
     g_turn.phase = UM_SCANOUT_OFF;
     g_turn.protected = false;
-#ifdef NOVA_WM_GL_SCENE_DIAG
+#ifdef NOVA_WM_SCENE_TEST
     g_gl.frame_job = 0;
 #endif
     __atomic_store_n(&g_bitmap_ticket, 0, __ATOMIC_RELEASE);
@@ -666,7 +676,7 @@ static bool reset_retired(void)
 bool UmScanoutQuiesce(UmScanoutTransition transition)
 {
     if (!UmScanoutArmed()) {
-#ifdef NOVA_WM_GL_SOFTWARE_FIRST
+#ifdef NOVA_WM_GL_BOOTSTRAP
         if (desktop_owned() && g_gl.probing && !g_gl.complete) {
             if (transition == UM_SCANOUT_TRANSITION_PROTECTED) g_gl.cancelled = true;
             else if (g_gl.preparing) return false;
@@ -675,8 +685,13 @@ bool UmScanoutQuiesce(UmScanoutTransition transition)
         return true;
     }
     if (!desktop_owned()) return false;
-#ifdef NOVA_WM_GL_SCENE_DIAG
-    if (g_gl.qualification.serial && !g_gl.revoked) UmWmDisplayReset();
+#ifdef NOVA_WM_SCENE_TEST
+    if (g_gl.qualification.serial && !g_gl.revoked) {
+        UmWmDisplayReset();
+#ifdef NOVA_WM_GL_RUNTIME
+        UmScanoutGlSceneRevoke();
+#endif
+    }
 #endif
     if (transition == UM_SCANOUT_TRANSITION_PROTECTED) {
         g_turn.protected = true;
@@ -724,7 +739,7 @@ bool UmScanoutBeforeCpu(void)
 {
     if (!UmScanoutArmed()) return true;
     if (!desktop_owned()) return false;
-#ifdef NOVA_WM_GL_SCENE_DIAG
+#ifdef NOVA_WM_SCENE_TEST
     if (g_gl.frame_job) return false;
 #endif
     if (g_turn.phase == UM_SCANOUT_DIRECT) begin_drain();
@@ -768,7 +783,14 @@ bool UmScanoutBeforeDirect(const VgpuScreen *screen, UmScanoutOwner owner)
 #ifdef NOVA_WM_GL_SOFTWARE_FIRST
     if (!g_gl.complete) return false;
 #endif
-#ifdef NOVA_WM_GL_SCENE_DIAG
+#ifdef NOVA_WM_GL_RUNTIME
+    if (um_scanout_same_output(g_gl.screen.ram, screen->ram) &&
+        ((g_gl.probing && !g_gl.complete) || ConsentActive() || LogonActive()))
+        return false;
+    if (UmScanoutArmed() && (g_gl.revoked || g_gl.frame_job ||
+        (UmWmDisplayActive() && g_turn.phase != UM_SCANOUT_DIRECT && !UmScanoutGlSceneCanYield())))
+        return false;
+#elif defined(NOVA_WM_GL_SCENE_DIAG)
     if (g_gl.revoked || (g_gl.qualification.serial &&
         g_turn.phase != UM_SCANOUT_DIRECT && !UmScanoutGlSceneCanYield())) return false;
 #endif
@@ -787,7 +809,7 @@ void UmScanoutDirectSubmitted(UmScanoutOwner owner, VgpuDirectTicket ticket, int
     if (g_turn.phase == UM_SCANOUT_SOFTWARE) {
         g_turn.phase = UM_SCANOUT_DIRECT;
         g_turn.owner = owner;
-#ifdef NOVA_WM_GL_SCENE_DIAG
+#ifdef NOVA_WM_SCENE_TEST
         if (g_gl.qualification.serial) {
             g_gl.suspended = true;
             g_gl.scene_accepted = g_gl.reported = false;
@@ -803,7 +825,7 @@ void UmScanoutDirectSubmitted(UmScanoutOwner owner, VgpuDirectTicket ticket, int
     g_turn.direct = ticket;
     g_turn.direct_damage = (GdiRect){x, y, w, h};
     g_turn.upload_deadline = sched_ticks() + SCANOUT_DRAIN_TICKS;
-#ifdef NOVA_WM_GL_SCANOUT_DIAG
+#ifdef NOVA_WM_GL_PROBE
     if (!g_gl.submitted) {
         g_gl.submitted = true;
         kprintf("[WM GL DIAG] direct sealed serial %llu owner %u %dx%d at %d,%d\n",
@@ -843,7 +865,7 @@ void UmScanoutBitmapPresented(UINT64 ticket, UmScanoutOwner owner, bool full)
 {
     if (desktop_owned() && writer_current() &&
         um_scanout_fresh(g_turn.phase, UmScanoutBitmapTicket(), ticket, g_turn.owner, owner, full)) {
-#ifdef NOVA_WM_GL_SCANOUT_DIAG
+#ifdef NOVA_WM_GL_PROBE
         if (g_gl.delivered && !g_gl.bitmap && um_scanout_same_owner(g_gl.direct_owner, owner)) {
             g_gl.bitmap = true;
             kprintf("[WM GL DIAG] drained; fresh bitmap ticket %llu owner %u\n", ticket, owner.id);

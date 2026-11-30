@@ -273,14 +273,12 @@ static void reset_scene(bool redraw)
     }
 }
 
-#ifdef NOVA_WM_GL_SCENE_DIAG
 void UmWmDisplaySuspend(void)
 {
     /* Retire the old peer generation. The direct writer owns the screen
      * now, so native painting is requested only when it drains. */
     reset_scene(false);
 }
-#endif
 #endif
 
 void UmWmDisplayReset(void)
@@ -793,9 +791,10 @@ static UINT64 scene_query(NovaWmSceneGrant *grant)
         scene_discard_settings();
     if (!grant->scene) return ST_TIMEOUT;
     if (grant->scene == g_scene_blocked) return ST_DEVICE_NOT_READY;
-#ifdef NOVA_WM_GL_SCENE_DIAG
-    part = GdiVirtualRect();
-#endif
+    /* VirGL's writer turn requires one confirmed full upload per accepted scene. */
+    VgpuSceneOutput output;
+    if (!DisplayCanPresentWmScene() && DisplaySceneRamPrimary(&output) && output.fenced)
+        part = GdiVirtualRect();
     grant->header = make_reply(sizeof(*grant), NOVA_WM_EVENT_SCENE_GRANT, 0);
     grant->generation = g_scene_generation;
     grant->flags = NOVA_WM_SCENE_BACKDROP_REPLAY;
@@ -2128,6 +2127,7 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
     bool current = allowed && !scene_query(&grant) && scene_frame_matches(&grant, r) &&
                    (!ram_output || DisplaySceneRamPrimary(&output));
     bool complete = current && (scene_is_partial(&grant) ? !r->flags : DesktopSceneOverlayComplete(r->flags));
+    bool fenced = current && ram_output && output.fenced;
     DesktopUnlockAlone();
     if (!allowed) return ST_ACCESS_DENIED;
     if (!current) return ST_RETRY;
@@ -2150,9 +2150,7 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
     if (!wm_is_owner(p) || !g_registered || r->header.epoch != g_epoch)
         status = ST_ACCESS_DENIED;
     else if (!scene_query(&live) && live.flags == grant.flags &&
-#ifdef NOVA_WM_GL_SCENE_DIAG
-             UmScanoutGlSceneCanStage() &&
-#endif
+             (!fenced || UmScanoutGlSceneCanStage()) &&
              scene_frame_matches(&live, r) && scene_overlays_match(&live, r->flags)) {
         WND *explorer, *settings, *photos, *welcome, *store;
         scene_native_windows(&explorer, &settings, &photos, &welcome, &store);
@@ -2168,7 +2166,6 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
             presented = WmPresentScene(grant.scene, scene_is_partial(&live), r->flags,
                                        ram_output ? &output : NULL);
         }
-#ifdef NOVA_WM_GL_SCENE_DIAG
         if (presented == WM_SCENE_STAGED) {
             UINT64 job = UmScanoutGlSceneSeal();
             if (fs_locked) FsUnlock();
@@ -2200,8 +2197,10 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
                 if (presented != WM_SCENE_PRESENTED) WmInvalidateBackground();
             }
         }
-#endif
         if (presented == WM_SCENE_DISPLAY_FAILED) {
+#ifdef NOVA_WM_GL_RUNTIME
+            if (fenced) UmScanoutGlSceneRevoke();
+#endif
             UmWmDisplayReset();
             WmInvalidateBackground();
             GdiRect ignored;
@@ -2262,9 +2261,7 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
             g_scene_sequence = r->header.sequence;
             status = copy_reply(reply, NOVA_WM_EVENT_SCENE_ACK, g_scene_sequence)
                    ? 0 : UM_STATUS_ACCESS_VIOLATION;
-#ifdef NOVA_WM_GL_SCENE_DIAG
-            if (!status) UmScanoutGlSceneAccepted();
-#endif
+            if (!status && fenced) UmScanoutGlSceneAccepted();
         }
         if (fs_locked) FsUnlock();
     }

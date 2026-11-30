@@ -2188,13 +2188,9 @@ WmScenePresentation WmPresentScene(UINT32 gen, bool partial, UINT32 replayed,
     cursor_after_present();
     GdiFlip();
 
-#ifdef NOVA_WM_GL_SCENE_DIAG
-    (void)gen;
-    return WM_SCENE_STAGED;
-#else
+    if (output && output->fenced) return WM_SCENE_STAGED;
     WmSceneCommit(gen);
     return WM_SCENE_PRESENTED;
-#endif
 }
 
 void WmSceneCommit(UINT32 gen)

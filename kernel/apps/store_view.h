@@ -1,7 +1,10 @@
 #pragma once
 
 #include "../../include/nova_wm_store.h"
+#ifndef STORE_RECT
 #include "../gdi/gdi.h"
+#define STORE_RECT RECT
+#endif
 
 enum { STORE_SIDE = 180, STORE_HEAD = 56, STORE_ROW = 84 };
 extern const char *const StoreCategoryNames[CAT_COUNT];
@@ -17,6 +20,8 @@ bool StoreRowIntersects(GdiRect list, int y);
 
 /* Native text borrows the current catalog under the desktop/files locks.
  * Packet replay points at owned, validated strings in the copied viewport. */
+enum { STORE_ROW_READ_ONLY = 1u << 31 };
+
 typedef struct {
     uint32_t color, button, flags;
     const char *name, *publisher, *summary, *label, *badge, *status;

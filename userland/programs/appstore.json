@@ -1,0 +1,6 @@
+{
+  "gui": true,
+  "system": true,
+  "x86": true,
+  "libs": ["msimg32"]
+}

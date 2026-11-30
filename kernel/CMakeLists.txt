@@ -438,6 +438,8 @@ add_custom_command(
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_store.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/store_view.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/store_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/store_chrome.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/store_catalog.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_notepad.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/notepad_view.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/notepad_view.h"

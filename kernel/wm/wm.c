@@ -23,6 +23,7 @@
 #include "../apps/notepad_snapshot.h"
 #include "../apps/terminal_snapshot.h"
 #include "../apps/explorer_snapshot.h"
+#include "../apps/settings_snapshot.h"
 #include "../gdi/gdi.h"
 #include "../gdi/syscursor.h"
 #include "../lib/string.h"
@@ -1617,7 +1618,7 @@ _Static_assert(NOVA_WM_SCENE_ICON_SIDE == WM_TITLE_ICON_SIDE, "scene icon size")
 bool WmCanExportSceneFrames(UINT32 session)
 {
     if (!session || session != g_session || (g_drag && g_snap_zone)) return false;
-    unsigned explorers = 0;
+    unsigned explorers = 0, settings = 0;
     for (int i = 0; i < WM_MAX_WINDOWS; i++) {
         const WND *w = &g_windows[i];
         if (!shown(w)) continue;
@@ -1626,6 +1627,10 @@ bool WmCanExportSceneFrames(UINT32 session)
             (CalendarIsWindow(w) || NotepadIsWindow(w) || TerminalIsWindow(w))) continue;
         if (w->session == session && ExplorerIsWindow(w)) {
             if (++explorers > 1) return false;
+            continue;
+        }
+        if (w->session == session && SettingsIsWindow(w)) {
+            if (++settings > 1) return false;
             continue;
         }
         if (!UmGuiWmSurfaceEligible(w, session)) return false;
@@ -1658,6 +1663,7 @@ bool WmExportSceneFrames(UINT32 session, NovaWmSceneFrame frames[WM_MAX_WINDOWS]
         const WND *w = order[i];
         bool calendar = CalendarIsWindow(w), notepad = NotepadIsWindow(w);
         bool terminal = TerminalIsWindow(w), explorer = ExplorerIsWindow(w);
+        bool settings = SettingsIsWindow(w);
         GdiColor tint;
         int icon = export_frame_icon(w, scale, NULL, &tint);
         if (icon == WM_ICON_UNSUPPORTED) return false;
@@ -1673,7 +1679,8 @@ bool WmExportSceneFrames(UINT32 session, NovaWmSceneFrame frames[WM_MAX_WINDOWS]
                      (calendar ? NOVA_WM_SCENE_FRAME_CALENDAR : 0) |
                      (notepad ? NOVA_WM_SCENE_FRAME_NOTEPAD : 0) |
                      (terminal ? NOVA_WM_SCENE_FRAME_TERMINAL : 0) |
-                     (explorer ? NOVA_WM_SCENE_FRAME_EXPLORER : 0),
+                     (explorer ? NOVA_WM_SCENE_FRAME_EXPLORER : 0) |
+                     (settings ? NOVA_WM_SCENE_FRAME_SETTINGS : 0),
             .hover = frame.hover,
             .icon_scale = icon == NOVA_WM_SCENE_ICON_ARGB ? (UINT32)scale : 0,
             .icon_kind = icon, .icon_tint = tint,
@@ -1681,7 +1688,7 @@ bool WmExportSceneFrames(UINT32 session, NovaWmSceneFrame frames[WM_MAX_WINDOWS]
         if (calendar) {
             if (!CalendarDescribePaint(w, &frames[i].calendar.paint)) return false;
             frames[i].calendar.window = (UINT32)w->id;
-        } else if (notepad || terminal || explorer) {
+        } else if (notepad || terminal || explorer || settings) {
             frames[i].native.window = (UINT32)w->id;
         } else if (!UmGuiWmDescribeSurface(w, session, &frames[i].surface)) {
             return false;
@@ -1704,14 +1711,16 @@ bool WmExportSceneFrameIcon(UINT32 session, const NovaWmSurfaceDesc *surface,
     bool notepad = surface->format == NOVA_WM_SCENE_ICON_NATIVE_NOTEPAD;
     bool terminal = surface->format == NOVA_WM_SCENE_ICON_NATIVE_TERMINAL;
     bool explorer = surface->format == NOVA_WM_SCENE_ICON_NATIVE_EXPLORER;
-    if (calendar || notepad || terminal || explorer) {
+    bool settings = surface->format == NOVA_WM_SCENE_ICON_NATIVE_SETTINGS;
+    if (calendar || notepad || terminal || explorer || settings) {
         NovaWmSurfaceDesc identity = {.id = surface->id, .format = surface->format};
         if (!identity.id || identity.id > INT32_MAX || memcmp(&identity, surface, sizeof(identity)))
             return false;
         w = by_id((int)identity.id);
         if (!w || !shown(w) || w->session != session) return false;
         if ((calendar && !CalendarIsWindow(w)) || (notepad && !NotepadIsWindow(w)) ||
-            (terminal && !TerminalIsWindow(w)) || (explorer && !ExplorerIsWindow(w))) return false;
+            (terminal && !TerminalIsWindow(w)) || (explorer && !ExplorerIsWindow(w)) ||
+            (settings && !SettingsIsWindow(w))) return false;
     } else {
         w = UmGuiWmFindSurface(session, surface);
     }

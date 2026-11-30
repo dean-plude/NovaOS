@@ -14,6 +14,7 @@
 #include "../../../kernel/apps/notepad_view.h"
 #include "../../../kernel/apps/terminal_view.h"
 #include "../../../kernel/apps/explorer_view.h"
+#include "../../../kernel/apps/settings_view.h"
 #include "../../../kernel/apps/icon_view.h"
 
 __declspec(dllimport) long __stdcall NtNovaWmCtl(const NovaWmRequest *, unsigned long,
@@ -46,6 +47,7 @@ static struct {
     size_t bytes;
     UINT64 cached, sequence, presented_generation, tray_generation, dock_generation, start_generation;
     UINT64 terminal_generation, switcher_generation, home_generation, explorer_generation;
+    UINT64 settings_generation;
     UINT32 presented_count, terminal_bytes;
     int calendar_year, calendar_month;
     bool disabled;
@@ -119,10 +121,12 @@ static bool draw_icon(void *context, int x, int y, int size)
         GdiDrawImageDevice(x, y, scene.pixels, side, side);
         return true;
     }
-    if (frame->icon_kind == NOVA_WM_SCENE_ICON_TERMINAL || frame->icon_kind == NOVA_WM_SCENE_ICON_EXPLORER) {
+    if (frame->icon_kind == NOVA_WM_SCENE_ICON_TERMINAL || frame->icon_kind == NOVA_WM_SCENE_ICON_EXPLORER ||
+        frame->icon_kind == NOVA_WM_SCENE_ICON_SETTINGS) {
         NovaWmIconPaint app = {
             .kind = NOVA_WM_ICON_APP,
-            .app_id = frame->icon_kind == NOVA_WM_SCENE_ICON_EXPLORER ? APP_EXPLORER : APP_TERMINAL,
+            .app_id = frame->icon_kind == NOVA_WM_SCENE_ICON_EXPLORER ? APP_EXPLORER :
+                      frame->icon_kind == NOVA_WM_SCENE_ICON_SETTINGS ? APP_SETTINGS : APP_TERMINAL,
         };
         AppPaintIcon(&app, NULL, x, y, size);
         return true;
@@ -218,13 +222,14 @@ static long capture_explorer(const NovaWmSceneGrant *grant, UINT32 id)
 typedef struct {
     unsigned notepad_count, notepad_bytes;
     unsigned terminal_count, terminal_bytes;
-    bool explorer;
+    bool explorer, settings;
 } NativePaintStats;
 
 static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapshot, NativePaintStats *stats)
 {
     GdiRect f = RECT(snapshot->frame.x, snapshot->frame.y, snapshot->frame.w, snapshot->frame.h);
     bool explorer = (snapshot->flags & NOVA_WM_SCENE_FRAME_EXPLORER) != 0;
+    bool settings = (snapshot->flags & NOVA_WM_SCENE_FRAME_SETTINGS) != 0;
     if (explorer) {
         long status = capture_explorer(grant, snapshot->native.window);
         if (status) return status;
@@ -264,6 +269,10 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
         else if (explorer)
             r.expected = (NovaWmSurfaceDesc){
                 .id = snapshot->native.window, .format = NOVA_WM_SCENE_ICON_NATIVE_EXPLORER,
+            };
+        else if (settings)
+            r.expected = (NovaWmSurfaceDesc){
+                .id = snapshot->native.window, .format = NOVA_WM_SCENE_ICON_NATIVE_SETTINGS,
             };
         else
             r.expected = snapshot->surface;
@@ -311,6 +320,15 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
     } else if (explorer) {
         stats->explorer = ExplorerPaintSnapshot(&scene.explorer, grant->scene, client, explorer_row_pixels, NULL);
         if (!stats->explorer) status = ST_NOT_SUPPORTED;
+    } else if (settings) {
+        NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_SETTINGS_SYSTEM);
+        r.offset = snapshot->native.window;
+        NovaWmSettingsSystemPaint paint;
+        status = NtNovaWmCtl(&r.header, sizeof(r), &paint, sizeof(paint));
+        if (!status) {
+            stats->settings = SettingsPaintSystemSnapshot(&paint, grant->scene, client);
+            if (!stats->settings) status = ST_NOT_SUPPORTED;
+        }
     } else {
         status = paint_client(epoch, &snapshot->surface);
     }
@@ -594,6 +612,13 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         !valid_reply(&scene.frames.header, NOVA_WM_EVENT_SCENE_FRAMES, list_bytes, epoch, session))
         return;
 
+    bool partial = (UINT64)grant.damage.width * m->scale != m->width ||
+                   (UINT64)grant.damage.height * m->scale != m->height;
+    for (unsigned i = 0; partial && i < count; ++i) {
+        if (!(scene.frames.frames[i].flags & NOVA_WM_SCENE_FRAME_SETTINGS)) continue;
+        change_render_state(&grant, NOVA_WM_SCENE_REDRAW);
+        return;
+    }
     GdiRenderTarget target = {
         .base = (UINT32 *)scene.image, .stride = m->stride_bytes / sizeof(UINT32),
         .x0 = m->x, .y0 = m->y, .x1 = m->x + (int)m->width, .y1 = m->y + (int)m->height,
@@ -612,14 +637,13 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         NovaWmSceneFrame *frame = &scene.frames.frames[i];
         if (frame->flags & NOVA_WM_SCENE_FRAME_CALENDAR) calendar = &frame->calendar.paint;
         else if (!(frame->flags & (NOVA_WM_SCENE_FRAME_NOTEPAD | NOVA_WM_SCENE_FRAME_TERMINAL |
-                                   NOVA_WM_SCENE_FRAME_EXPLORER))) ++win32_count;
+                                   NOVA_WM_SCENE_FRAME_EXPLORER | NOVA_WM_SCENE_FRAME_SETTINGS))) ++win32_count;
         status = paint_frame(&grant, frame, &stats);
         if (status) {
             scene_recover(&grant, status);
             return;
         }
     }
-    bool partial = (UINT64)damage.w * m->scale != m->width || (UINT64)damage.h * m->scale != m->height;
     if (partial && GdiBoundsSpoiled()) {
         change_render_state(&grant, NOVA_WM_SCENE_REDRAW);
         return;
@@ -681,6 +705,11 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
                scene.explorer.row_count, grant.scene);
         fflush(stdout);
         scene.explorer_generation = grant.generation;
+    }
+    if (stats.settings && scene.settings_generation != grant.generation) {
+        printf("nova-wm: painted Settings System in Ring 3, scene %u\n", grant.scene);
+        fflush(stdout);
+        scene.settings_generation = grant.generation;
     }
     if ((overlay_flags & NOVA_WM_SCENE_PRESENT_START_SEARCH) && scene.start_generation != grant.generation) {
         printf("nova-wm: painted Start search in Ring 3, scene %u\n", grant.scene);

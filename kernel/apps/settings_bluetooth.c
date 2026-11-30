@@ -31,7 +31,7 @@ static int  g_job;                      /* the job running (BTH_JOB_*), or 0 */
 static char g_job_name[64];             /* ... the device it is about */
 static UINT64 g_sel;                    /* the device chosen (its address), or 0 */
 static char g_note[160];                /* what the last job did, when it failed */
-static UINT32 g_sig;                    /* what was shown, as last drawn */
+static UINT32 g_sig;                    /* most recently observed radio and device state */
 static int  g_dy[NOVA_WM_SETTINGS_BLUETOOTH_MAX_ROWS];            /* each row's top, from the page's (as drawn) */
 static int g_btn_dy = -1;              /* the chosen row's button (-1: none) */
 
@@ -219,7 +219,10 @@ bool BluetoothPageTick(void)
     bool changed = poll();
     refresh();
     if (g_radio && !g_scanned && !g_job) scan();
-    return changed || view_sig() != g_sig;
+    UINT32 signature = view_sig();
+    changed |= signature != g_sig;
+    g_sig = signature;
+    return changed;
 }
 
 void BluetoothPageReset(void)

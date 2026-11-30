@@ -1259,8 +1259,9 @@ static void acc_buttons(Settings *st, GdiRect c, int x, int y, const char *ok)
 static void acc_chips(Settings *st, GdiRect c, int x, int y)
 {
     static const char *const kinds[2] = { "Standard user", "Administrator" };
+    enum { ACCOUNT_CHIP_W = 168 };
     for (int i = 0; i < 2; i++) {
-        GdiRect r = RECT(x + i * (NET_CHIP_W + CHIP_GAP), y, NET_CHIP_W, CHIP_H);
+        GdiRect r = RECT(x + i * (ACCOUNT_CHIP_W + CHIP_GAP), y, ACCOUNT_CHIP_W, CHIP_H);
         bool on = st->acc_admin == (i == 1);
         GdiRoundRect(r, 6, on ? UI_ACCENT : UI_CARD, GDI_TRANSPARENT);
         GdiTextCenter(r.x, r.y + 8, r.w, kinds[i], on ? GDI_WHITE : UI_TEXT);

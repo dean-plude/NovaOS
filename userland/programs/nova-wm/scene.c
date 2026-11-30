@@ -1250,6 +1250,7 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
             if (paint_dock(&grant, NOVA_WM_SCENE_DOCK_AFTER_START)) overlay_flags |= NOVA_WM_SCENE_PRESENT_DOCK;
         } else if (paint_start_home(&grant)) {
             overlay_flags = NOVA_WM_SCENE_PRESENT_START_HOME;
+            if (paint_dock(&grant, NOVA_WM_SCENE_DOCK_AFTER_START)) overlay_flags |= NOVA_WM_SCENE_PRESENT_DOCK;
         } else if (paint_dock_and_switcher(&grant)) {
             overlay_flags = NOVA_WM_SCENE_PRESENT_DOCK | NOVA_WM_SCENE_PRESENT_SWITCHER;
         } else if (paint_dock_and_context_menu(&grant)) {

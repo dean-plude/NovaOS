@@ -33,7 +33,6 @@
 void DesktopInitialize(void);
 
 /* Render exactly one composited frame (wallpaper + windows + shell). */
-void DesktopRender(void);
 
 /* Window-manager + shell event loop; runs as the 'desktop' kernel thread.
  * Polls PS/2 input, drives the cursor, and recomposites on change. */

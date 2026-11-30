@@ -1828,7 +1828,7 @@ static bool dock_snapshot_allowed(int sw, int sh, DockSceneOrder order)
     if (order == DOCK_SCENE_BEFORE_CONTEXT_MENU) return context_menu_scene_allowed();
     if (!ordinary_overlay_replay_allowed() || sw <= 0 || sh < DOCK_H + 12 || dock_hidden())
         return false;
-    return order == DOCK_SCENE_AFTER_START ? start_snapshot_allowed(start_panel(sw), true) : !g_start_open;
+    return order == DOCK_SCENE_AFTER_START ? start_snapshot_allowed(start_panel(sw), g_query_len != 0) : !g_start_open;
 }
 
 static DockRunning describe_dock_asset(const DockItem *item, const WND *active, int scale,
@@ -3006,11 +3006,4 @@ void DesktopRun(void *arg)
          * work from busy CPUs meanwhile. */
         sched_sleep_tick();
     }
-}
-
-void DesktopRender(void)
-{
-    if (!g_ready) return;
-    update_clock();
-    WmComposite();
 }

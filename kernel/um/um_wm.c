@@ -1210,12 +1210,14 @@ static bool scene_paired_dock_assets_match(const NovaWmSceneGrant *grant)
     return true;
 }
 
+static bool scene_home_matches(const NovaWmSceneGrant *grant);
+
 static UINT64 scene_read_dock(const NovaWmSceneGrant *grant, UINT32 order, UINT64 reply)
 {
     bool paired = dock_order_seals_assets(order);
     if ((order == NOVA_WM_SCENE_DOCK_BEFORE_SWITCHER && !scene_switcher_complete(grant)) ||
         (order == NOVA_WM_SCENE_DOCK_BEFORE_CONTEXT_MENU && !context_menu_matches(grant)) ||
-        (order == NOVA_WM_SCENE_DOCK_AFTER_START && !scene_start_complete(grant)))
+        (order == NOVA_WM_SCENE_DOCK_AFTER_START && !scene_start_complete(grant) && !scene_home_matches(grant)))
         return ST_RETRY;
     if (scene_is_partial(grant) || !scene_dock_icon_bytes(grant)) return ST_DEVICE_NOT_READY;
 
@@ -1351,7 +1353,8 @@ static bool scene_home_matches(const NovaWmSceneGrant *grant)
 
 static bool scene_overlays_match(const NovaWmSceneGrant *grant, UINT32 flags)
 {
-    if (flags & NOVA_WM_SCENE_PRESENT_START_HOME) return scene_home_matches(grant);
+    bool home = (flags & NOVA_WM_SCENE_PRESENT_START_HOME) != 0;
+    if (home && !scene_home_matches(grant)) return false;
     if (flags & (NOVA_WM_SCENE_PRESENT_SWITCHER | NOVA_WM_SCENE_PRESENT_CONTEXT_MENU)) {
         bool menu = (flags & NOVA_WM_SCENE_PRESENT_CONTEXT_MENU) != 0;
         UINT32 order = menu ? NOVA_WM_SCENE_DOCK_BEFORE_CONTEXT_MENU : NOVA_WM_SCENE_DOCK_BEFORE_SWITCHER;
@@ -1366,9 +1369,9 @@ static bool scene_overlays_match(const NovaWmSceneGrant *grant, UINT32 flags)
     bool start = (flags & NOVA_WM_SCENE_PRESENT_START_SEARCH) != 0;
     if (start && !scene_start_matches(grant)) return false;
     if (flags & NOVA_WM_SCENE_PRESENT_DOCK)
-        return g_scene_dock.order == (start ? NOVA_WM_SCENE_DOCK_AFTER_START : 0) &&
+        return g_scene_dock.order == ((home || start) ? NOVA_WM_SCENE_DOCK_AFTER_START : 0) &&
                g_scene_dock.copied == g_scene_dock.wanted && scene_dock_matches(grant);
-    return scene_tray_matches(grant, flags);
+    return home || scene_tray_matches(grant, flags);
 }
 
 static bool capture_drive_preview(const NovaWmSceneGrant *grant, const WND *w)
@@ -2408,11 +2411,13 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         return ST_INVALID_PARAMETER;
     if (q.operation == NOVA_WM_SCENE_PRESENT) {
         const UINT32 dock_start = NOVA_WM_SCENE_PRESENT_DOCK | NOVA_WM_SCENE_PRESENT_START_SEARCH;
+        const UINT32 dock_home = NOVA_WM_SCENE_PRESENT_DOCK | NOVA_WM_SCENE_PRESENT_START_HOME;
         const UINT32 dock_switcher = NOVA_WM_SCENE_PRESENT_DOCK | NOVA_WM_SCENE_PRESENT_SWITCHER;
         const UINT32 dock_menu = NOVA_WM_SCENE_PRESENT_DOCK | NOVA_WM_SCENE_PRESENT_CONTEXT_MENU;
         if (request.present.flags != NOVA_WM_SCENE_PRESENT_TRAY && request.present.flags != dock_switcher &&
             request.present.flags != dock_menu &&
-            request.present.flags != NOVA_WM_SCENE_PRESENT_START_HOME && (request.present.flags & ~dock_start))
+            request.present.flags != NOVA_WM_SCENE_PRESENT_START_HOME && request.present.flags != dock_home &&
+            (request.present.flags & ~dock_start))
             return ST_INVALID_PARAMETER;
     }
     UINT64 expected_reply = sizeof(NovaWmReply);

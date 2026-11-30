@@ -301,6 +301,7 @@ set(KERNEL_C_SOURCES
     wm/wm.c
     wm/frame.c
     wm/geometry.c
+    wm/stack_policy.c
     wm/client_surface.c
     wm/platform.c
     wm/scene.c

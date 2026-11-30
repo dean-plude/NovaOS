@@ -15,6 +15,7 @@
 #include "wm.h"
 #include "frame.h"
 #include "platform.h"
+#include "stack_policy.h"
 #include "desktop.h"
 #include "../um/um.h"
 #include "../gdi/gdi.h"
@@ -48,7 +49,6 @@ static inline void mark_dirty(void)
     __atomic_add_fetch(&g_dirty_gen, 1, __ATOMIC_RELEASE);
     spin_unlock_irqrestore(&g_damage_lock, st);
 }
-static struct WND *by_id(int id);
 static GdiRect    g_work;
 static WmIconFn   g_icon_fn;
 static WmExportIconFn g_export_icon;
@@ -160,7 +160,7 @@ static bool shown(const WND *w)
 }
 
 /* Stacking: popups above every normal window, then by z */
-static long long zkey(const WND *w) { return (w->popup ? (1LL << 40) : 0) + w->z; }
+static INT64 zkey(const WND *w) { return WmStackKey(w->popup, w->z); }
 
 bool WmRectUncovered(const WND *w, GdiRect r)
 {
@@ -174,29 +174,40 @@ bool WmRectUncovered(const WND *w, GdiRect r)
     return true;
 }
 
-/* Topmost shown window, optionally excluding one */
-static WND *topmost(const WND *except)
+static void stack_snapshot(WmStackSlot slots[WM_MAX_WINDOWS])
 {
-    WND *best = NULL;
     for (int i = 0; i < WM_MAX_WINDOWS; i++) {
-        WND *w = &g_windows[i];
-        if (w == except || !shown(w) || w->popup) continue;
-        if (!best || w->z > best->z) best = w;
+        const WND *w = &g_windows[i];
+        slots[i] = (WmStackSlot){
+            .id = w->id, .owner = w->owner, .z = w->z,
+            .flags = (g_used[i] ? WM_STACK_USED : 0) |
+                     (w->visible ? WM_STACK_VISIBLE : 0) |
+                     (w->minimized ? WM_STACK_MINIMIZED : 0) |
+                     (w->popup ? WM_STACK_POPUP : 0) |
+                     (w->no_activate ? WM_STACK_NO_ACTIVATE : 0) |
+                     (w->disabled ? WM_STACK_DISABLED : 0),
+        };
     }
-    return best;
 }
 
-/* The window the focus falls to when the active one goes: the topmost
- * one that takes the focus (not a notice such as the network prompt) */
-static WND *next_focus(const WND *except)
+static WND *stack_window(int slot)
 {
-    WND *best = NULL;
-    for (int i = 0; i < WM_MAX_WINDOWS; i++) {
-        WND *w = &g_windows[i];
-        if (w == except || !shown(w) || w->popup || w->no_activate) continue;
-        if (!best || w->z > best->z) best = w;
-    }
-    return best;
+    return slot < 0 ? NULL : &g_windows[slot];
+}
+
+static WND *topmost(void)
+{
+    WmStackSlot slots[WM_MAX_WINDOWS];
+    stack_snapshot(slots);
+    return stack_window(WmStackTop(slots, WM_MAX_WINDOWS));
+}
+
+static WND *focus_after_removal(const WND *gone, int owner)
+{
+    WmStackSlot slots[WM_MAX_WINDOWS];
+    stack_snapshot(slots);
+    int removed = gone ? (int)(gone - g_windows) : -1;
+    return stack_window(WmStackFocusAfterRemoval(slots, WM_MAX_WINDOWS, removed, owner));
 }
 
 WND *WmCreateWindow(const char *title, GdiRect frame, UINT32 style,
@@ -254,11 +265,9 @@ void WmSetTitle(WND *w, const char *title)
 
 /* The active window (@gone) closed or hid: its owner takes the focus (a
  * closed dialog gives it back), or else the topmost other window */
-static WND *by_id(int id);
 static void activate_next(const WND *gone, int owner)
 {
-    WND *o = owner ? by_id(owner) : NULL;
-    WND *next = o && o != gone && shown(o) && !o->disabled ? o : next_focus(gone);
+    WND *next = focus_after_removal(gone, owner);
     if (next) WmSetActive(next);
 }
 
@@ -348,16 +357,10 @@ void WmKeepAbove(WND *w, const WND *owner)
  * (a modal dialog is up) the topmost enabled window it owns */
 static WND *input_target(WND *w)
 {
-    for (int depth = 0; w && w->disabled && depth < 8; depth++) {
-        WND *best = NULL;
-        for (int j = 0; j < WM_MAX_WINDOWS; j++) {
-            WND *o = &g_windows[j];
-            if (g_used[j] && o->owner == w->id && shown(o) && !o->popup && (!best || o->z > best->z)) best = o;
-        }
-        if (!best) return NULL;
-        w = best;
-    }
-    return w;
+    if (!w || !w->disabled) return w;
+    WmStackSlot slots[WM_MAX_WINDOWS];
+    stack_snapshot(slots);
+    return stack_window(WmStackModalTarget(slots, WM_MAX_WINDOWS, (int)(w - g_windows)));
 }
 
 void WmSetFrame(WND *w, GdiRect frame)
@@ -394,7 +397,7 @@ void WmMinimize(WND *w)
     if (!w) return;
     w->minimized = true;
     w->active    = false;
-    WND *next = next_focus(w);
+    WND *next = focus_after_removal(w, 0);
     if (next) WmSetActive(next);
     mark_dirty();
 }
@@ -546,8 +549,9 @@ void WmSetSession(UINT32 rid)
     }
     for (int i = 0; i < SESSION_SLOTS; i++)
         if (g_sess_focus[i].rid == rid) { focus = g_sess_focus[i].active; g_sess_focus[i].rid = 0; }
-    WND *f = focus ? by_id(focus) : NULL;
-    if (!f || !shown(f)) f = next_focus(NULL);
+    WmStackSlot slots[WM_MAX_WINDOWS];
+    stack_snapshot(slots);
+    WND *f = stack_window(WmStackRestoreFocus(slots, WM_MAX_WINDOWS, focus));
     if (f) WmSetActive(f);
     else for (int i = 0; i < WM_MAX_WINDOWS; i++) if (g_used[i]) g_windows[i].active = false;
     if (old) kprintf("[WM] Sign-in %u on the screen: %d windows back, %d put away\n", rid, shown_n, away_n);
@@ -722,7 +726,7 @@ bool WmMouseButton(int x, int y, WmMouseMsg msg)
         mark_dirty();
         return true;
     }
-    if (!w->no_activate && (!w->active || topmost(NULL) != w)) WmSetActive(w);
+    if (!w->no_activate && (!w->active || topmost() != w)) WmSetActive(w);
 
     switch (part) {
     case HT_CAPTION:
@@ -821,7 +825,7 @@ bool WmMouseOther(int x, int y, WmMouseMsg msg, int dz)
         if (msg != WM_MOUSE_WHEEL && msg != WM_MOUSE_HWHEEL) { WND *t = input_target(w); if (t) WmSetActive(t); }
         return true;
     }
-    if ((msg == WM_MOUSE_RDOWN || msg == WM_MOUSE_MDOWN) && !w->no_activate && (!w->active || topmost(NULL) != w))
+    if ((msg == WM_MOUSE_RDOWN || msg == WM_MOUSE_MDOWN) && !w->no_activate && (!w->active || topmost() != w))
         WmSetActive(w);
     if (msg == WM_MOUSE_RDOWN || msg == WM_MOUSE_MDOWN) g_rcapture = w;
     to_client(w, msg, x, y);

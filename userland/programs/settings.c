@@ -20,6 +20,10 @@ static struct {
 } scroll_drag;
 static bool finding;
 static char query[32];
+static struct {
+    bool active, drawn, content_drawn;
+    NovaWmScrollPaint bar;
+} paint_check;
 typedef enum {
     PAGE_SYSTEM, PAGE_BLUETOOTH, PAGE_DISPLAY, PAGE_SOUND, PAGE_PERSONALIZATION, PAGE_APPS,
     PAGE_STORAGE, PAGE_NETWORK, PAGE_WIFI, PAGE_FIREWALL, PAGE_ACCOUNTS, PAGE_TIME_LANGUAGE,
@@ -176,9 +180,8 @@ static const struct { const char *title, *keywords; Glyph glyph; } page_navigati
     [PAGE_ABOUT] = {"About", "version build kernel fonts licence", GL_NOVA},
 };
 
-static bool matches_navigation(SettingsPage page)
+static bool matches_navigation(SettingsPage page, const char *word)
 {
-    const char *word = query;
     while (*word) {
         while (*word == ' ') ++word;
         size_t length = strcspn(word, " ");
@@ -194,7 +197,7 @@ static unsigned navigation_pages(SettingsPage pages[SETTINGS_PAGE_COUNT])
 {
     unsigned count = 0;
     for (SettingsPage page = PAGE_SYSTEM; page < SETTINGS_PAGE_COUNT; ++page)
-        if (matches_navigation(page)) pages[count++] = page;
+        if (matches_navigation(page, query)) pages[count++] = page;
     return count;
 }
 
@@ -456,6 +459,24 @@ static void paint(HWND w)
         } else {
             NovaWmSettingsStorageInfo storage = storage_status(frame.pw);
             SettingsPaintStorage(&storage, frame.px, top, frame.pw);
+        }
+        if (paint_check.active) {
+            paint_check.drawn = true;
+            paint_check.bar = bar;
+            /* Sample the page body while its paint DC still owns the surface. */
+            if (!bar.pos) {
+                int bottom = min(frame.py + 120, frame.view.y + frame.view.h);
+                int right = frame.px + min(frame.pw, 160);
+                for (int y = frame.py; y < bottom && !paint_check.content_drawn; y += 4) {
+                    for (int x = frame.px; x < right; x += 4) {
+                        COLORREF pixel = GetPixel(dc, px(x), px(y));
+                        if (pixel != (COLORREF)-1 && pixel != UI_BG) {
+                            paint_check.content_drawn = true;
+                            break;
+                        }
+                    }
+                }
+            }
         }
         GdiSetClip(c);
         UiPaintScrollbar(&bar,c);
@@ -806,6 +827,74 @@ static bool command_page(const char *arg, SettingsPage *page)
     return false;
 }
 
+static void check_paint(HWND w)
+{
+    paint_check.drawn = paint_check.content_drawn = false;
+    InvalidateRect(w, NULL, FALSE);
+    UpdateWindow(w);
+}
+
+static void check_result(unsigned counts[2], bool ok, SettingsPage page, GdiRect size, const char *assertion)
+{
+    counts[ok ? 0 : 1]++;
+    if (ok) return;
+    char line[160];
+    snprintf(line, sizeof(line), "[SETTINGS] check: FAILED %s at %d x %d: %s\n",
+             page_navigation[page].title, size.w, size.h, assertion);
+    OutputDebugStringA(line);
+}
+
+static int run_paint_check(HWND w)
+{
+    static const char *const uris[SETTINGS_PAGE_COUNT] = {
+        [PAGE_SYSTEM] = "ms-settings:system", [PAGE_BLUETOOTH] = "ms-settings:bluetooth",
+        [PAGE_DISPLAY] = "ms-settings:display", [PAGE_SOUND] = "ms-settings:sound",
+        [PAGE_PERSONALIZATION] = "ms-settings:personalization", [PAGE_APPS] = "ms-settings:appsfeatures",
+        [PAGE_STORAGE] = "ms-settings:storage", [PAGE_NETWORK] = "ms-settings:network",
+        [PAGE_WIFI] = "ms-settings:network-wifi", [PAGE_FIREWALL] = "ms-settings:firewall",
+        [PAGE_ACCOUNTS] = "ms-settings:accounts", [PAGE_TIME_LANGUAGE] = "ms-settings:dateandtime",
+        [PAGE_PRINTERS] = "ms-settings:printers", [PAGE_ABOUT] = "ms-settings:about",
+    };
+    static const GdiRect sizes[] = {{0, 0, 400, 300}, {0, 0, 860, 580}, {0, 0, 1200, 720}};
+    unsigned counts[2] = {0, 0};
+    paint_check.active = true;
+    for (unsigned i = 0; i < ARRAYSIZE(sizes); ++i) {
+        GdiRect target = sizes[i];
+        RECT outer = {0, 0, px(target.w), px(target.h)};
+        BOOL adjusted = AdjustWindowRectExForDpi(&outer, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi);
+        BOOL resized = adjusted && SetWindowPos(w, NULL, 0, 0, outer.right - outer.left, outer.bottom - outer.top,
+                                               SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        GdiRect size = client(w);
+        check_result(counts, resized && size.w == target.w && size.h == target.h,
+                     PAGE_SYSTEM, target, "client size was not applied");
+        for (SettingsPage page = PAGE_SYSTEM; page < SETTINGS_PAGE_COUNT; ++page) {
+            if (!i) {
+                SettingsPage found = SETTINGS_PAGE_COUNT;
+                check_result(counts, command_page(uris[page], &found) && found == page,
+                             page, target, "not found by its ms-settings: name");
+                check_result(counts, matches_navigation(page, page_navigation[page].title),
+                             page, target, "not found by searching for its name");
+            }
+            change_page(w, page);
+            check_paint(w);
+            check_result(counts, paint_check.drawn && paint_check.content_drawn,
+                         page, target, "nothing drawn in the page body");
+            check_result(counts, SettingsFrameOf(size).slim == (target.w < SETTINGS_SLIM_BELOW),
+                         page, target, "wrong sidebar");
+            navigation_key(w, VK_END);
+            check_paint(w);
+            NovaWmScrollPaint bar = paint_check.bar;
+            check_result(counts, paint_check.drawn && bar.pos + bar.page >= bar.max,
+                         page, target, "its end cannot be scrolled into view");
+        }
+    }
+    paint_check.active = false;
+    char line[96];
+    snprintf(line, sizeof(line), "settings check: %u passed, %u failed\n", counts[0], counts[1]);
+    OutputDebugStringA(line);
+    return counts[1] != 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 3 && !strcmp(argv[1], "--accept-network-discovery")) return discovery_apply_command(argv[2]);
@@ -818,6 +907,7 @@ int main(int argc, char **argv)
         return (int)InitiateShutdownW(NULL, NULL, 0, SHUTDOWN_RESTART | SHUTDOWN_NOVA_RESET_KEEP_FILES, 0);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     SettingsPage initial = PAGE_SYSTEM;
+    bool check = argc == 2 && !strcmp(argv[1], "check");
     unsigned account_admin_form = NOVA_WM_ACCOUNTS_OVERVIEW;
     DWORD account_rid = 0;
     if (argc == 2 && !strcmp(argv[1], "--admin-account-add")) {
@@ -832,7 +922,7 @@ int main(int argc, char **argv)
     } else if (argc == 2 && !stricmp(argv[1], "ms-settings:network-tray")) {
         if (show_discovery_prompt()) return 0;
         initial = PAGE_NETWORK;
-    } else if (argc > 1 && !command_page(argv[1], &initial)) return 1;
+    } else if (argc > 1 && !check && !command_page(argv[1], &initial)) return 1;
     HINSTANCE instance = GetModuleHandleW(NULL);
     WNDCLASSW cls = {
         .lpfnWndProc = window_proc, .hInstance = instance,
@@ -858,6 +948,12 @@ int main(int argc, char **argv)
     if (argc == 2 && !stricmp(argv[1], "ms-settings:accounts-add") && accounts.manage)
         account_launch(w, NOVA_WM_ACCOUNTS_ADD, 0);
     UpdateWindow(w);
+    int check_exit = 0;
+    if (check) {
+        check_exit = run_paint_check(w);
+        change_page(w, PAGE_SYSTEM);
+        DestroyWindow(w);
+    }
     MSG msg;
     BOOL result;
     while ((result = GetMessageW(&msg, NULL, 0, 0)) > 0) {
@@ -877,5 +973,5 @@ int main(int argc, char **argv)
     if (firewall_worker) CloseHandle(firewall_worker);
     if (bluetooth_worker) CloseHandle(bluetooth_worker);
     if (network_iphelper) FreeLibrary(network_iphelper);
-    return result < 0 ? 1 : (int)accounts.exit_code;
+    return result < 0 ? 1 : check ? check_exit : (int)accounts.exit_code;
 }

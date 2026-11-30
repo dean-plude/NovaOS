@@ -57,6 +57,8 @@ Il codice dei cinque stream risiede nello stesso checkout. Le compilazioni si es
 | D | Lifetime della registrazione e del payload AppX condiviso tra utenti, installazione e aggiornamento, parità delle app native. |
 | E | Confronto individuale degli esiti core, parità con la baseline e replay delle suite sul candidato finale. |
 
+`settings check` verifica le 14 pagine con `WM_PAINT` e GDI32 alle tre dimensioni previste dalla suite. Controlla contenuto dipinto, sidebar, fine dello scroll, URI e ricerca. Su `nova-m7-b.img` con i PE della prova inseriti nel disco dati i replay x64 e WoW64 riportano entrambi 157 controlli superati. Artefatti in `m7-shell-preview-integration/settings-check/run.log`.
+
 ## Estrazione modulare in corso
 
 - `0f48101f` e `8d334d9b` separano la composizione delle superfici USER dalla riproduzione dei painter transitori e dalle loro strutture. La build predefinita conserva ancora la riproduzione durante il porting.

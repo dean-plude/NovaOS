@@ -23,7 +23,7 @@ un volume case-sensitive.
 | M2 | Gate del grant superato | PE in Ring 3, grant dedicato e scrittura autorizzata verificati in QEMU. Il desktop di default usa ancora il WM legacy |
 | M3 | Gate software superato nel profilo VGA a un monitor | Scene Win32 x64/x86 sovrapposte, spostate e ridimensionate a 1×/2×. Aggiornamento parziale a 2× con ACK e parità QMP |
 | M4 | In corso | M3. Risorse e painter della shell e delle app, servizi e schermi privilegiati delimitati |
-| M5 | Prima delega di geometria verificata | M2–M4. Geometria, focus, Z-order, routing, relazioni tra finestre e lifetime con una sola autorità |
+| M5 | Deleghe di geometria, focus e capture verificate | M2–M4. Geometria, focus, Z-order, routing, relazioni tra finestre e lifetime con una sola autorità |
 | M6 | Profili e prove in corso | M3–M5. Suite di compatibilità, GPU, sessioni, crash e stress confrontate con M0 |
 | M7 | Pendente | M6. Ring 3 predefinito, rimozione del WM legacy ordinario e verifica finale |
 
@@ -434,6 +434,29 @@ worktree `LuceOS-wm-ring3-scene-test`.
   Il disco fisso di prova D: coincide byte per byte
   (`m4-explorer-drive-replay/`, `m4-explorer-drive-replay-2x/`).
 
+- `7f76f3bf`, `7758e8c9` e `17bb9a15` spostano il painter
+  di Impostazioni Display per il singolo monitor. A 1× e 2× il
+  replay System → Display → System ha ricevuto tre ACK senza
+  rilasciare la scena. Display coincide fuori dagli orologi.
+  System richiede anche maschere per uso della RAM e uptime.
+  Il fix del limite degli opcode ha corretto il rilascio
+  osservato nel primo candidato (`settings-display/runtime.md`).
+- `43d05f88` e `da915126` portano Intro e Nome di Welcome
+  quando l'app è aperta dalla sessione normale. Otto frame
+  verificano nome iniziale, vuoto, punto finale, nome valido,
+  navigazione e ritorno. Tutti coincidono fuori dagli orologi.
+  La pagina Fuso orario usa il renderer nativo e il peer riprende
+  al ritorno. Primo avvio e installer continuano sul percorso
+  privilegiato (`m4-welcome-reference/`, `m4-welcome-replay/`).
+- `a0f3f1d9` delega Win+frecce. Il peer ha confermato sei decisioni
+  di affiancamento, massimizzazione e ripristino. Il replay
+  verifica la metà corretta e il ritorno ai pixel iniziali
+  (`m5-keyboard-snap-display/`). `108bd45a` delega
+  SetCapture e ReleaseCapture per finestre ordinarie. Client
+  x64 e x86 hanno ricevuto il clic fuori dalla propria finestra
+  mentre tenevano la capture, e il click è tornato al client sotto
+  il puntatore al rilascio (`m5-pointer-capture-replay/`).
+
 ## Verifiche di compatibilità successive a M3
 
 - `m4-prep-core/` registra 12 PASS su 13, inclusi GUI, input,
@@ -527,3 +550,20 @@ worktree `LuceOS-wm-ring3-scene-test`.
   poi 0 al termine (`m6-stress-64/`, `m6-stress-32/`). Il tempo per
   batch misura il lavoro del client. Il p95 della latenza di
   presentazione resta da misurare.
+
+- `7531b623` abilita il compositor sul primario RAM VirtIO 2D
+  in modalità scena. Due processi x64/x86 hanno confermato scene
+  complete e parziali, con risposte esatte TRANSFER e FLUSH
+  e quattro catture identiche fuori dagli orologi
+  (`m6-virtio-2d-{scene-reference,full-replay}/`). Il replay di
+  recupero ha osservato la sostituzione del binding 1 → 2 dopo
+  modeset a 1024×768. Sono passati il restart, UAC e Win+L
+  (`m6-virtio-2d-recovery/`).
+- `f833f29f` aggiunge una cattura macOS via SPICE/IOSurface del
+  primario VirtIO 3D. Sullo stesso avvio della baseline,
+  QMP restituisce nero e il canale GL 0 contiene il desktop
+  completo a 1920×1080, con 288.305 colori RGB distinti.
+  La cattura legge l'IOSurface prima di confermare il draw
+  (`LuceOS/build/m6-spice-primary-probe/`).
+  Il confronto della migrazione su questo percorso resta aperto.
+  [Architettura grafica di UTM](https://github.com/utmapp/UTM/blob/main/Documentation/Graphics.md)

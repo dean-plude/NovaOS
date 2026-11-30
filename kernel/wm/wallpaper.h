@@ -31,11 +31,10 @@
 /* At startup: the saved choice, decoded before the first frame */
 void WallpaperInit(void);
 /* Exact native theme paint. Aurora adopts a completed decode as before. */
-void WallpaperDrawTheme(unsigned theme, GdiRect r);
+void WallpaperDrawTheme(unsigned theme, GdiRect r, bool desktop);
 /* Read-only adopted image, under the desktop lock. No pending decode is
  * adopted and no background generation is changed by these calls. */
 /* A translucent picture blends with the existing native target. */
-bool WallpaperAdoptedOpaque(void);
 bool WallpaperDescribeAdopted(NovaWmWallpaperImage *out);
 bool WallpaperCopyAdopted(const NovaWmWallpaperImage *expected, size_t offset, void *out, size_t bytes);
 /* A new picture finished decoding since the last call (the desktop then

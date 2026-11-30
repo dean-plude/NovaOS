@@ -1450,7 +1450,6 @@ static void load_theme(void)
 bool DesktopDescribeWallpaperPaint(NovaWmWallpaperPaint *out)
 {
     if (!out || !g_ready || RecoverySafeMode() || LogonActive() || ConsentActive()) return false;
-    if (g_theme == NOVA_WM_WALLPAPER_AURORA && !WallpaperAdoptedOpaque()) return false;
     *out = (NovaWmWallpaperPaint){ .theme = (uint32_t)g_theme };
     if (g_theme == NOVA_WM_WALLPAPER_AURORA)
         WallpaperDescribeAdopted(&out->image);
@@ -1584,7 +1583,7 @@ bool DesktopCommitWorkspacePaint(void)
 void DesktopDrawThemePreview(int i, GdiRect r)
 {
     if (i < 0 || i >= NOVA_WM_WALLPAPER_THEME_COUNT) return;
-    WallpaperDrawTheme((unsigned)i, r);
+    WallpaperDrawTheme((unsigned)i, r, false);
     WallpaperPaintPreviewDock(r);
 }
 
@@ -1607,9 +1606,9 @@ static void draw_safe_mode(void)
 static void shell_background(void)
 {
     if (RecoverySafeMode()) draw_safe_mode();
-    else WallpaperDrawTheme((unsigned)g_theme, RECT(0, 0, GdiScreenW(), GdiScreenH()));
+    else WallpaperDrawTheme((unsigned)g_theme, RECT(0, 0, GdiScreenW(), GdiScreenH()), true);
     for (int i = 1; i < GdiMonitorCount(); i++)        /* the other monitors: wallpaper only */
-        WallpaperDrawTheme((unsigned)g_theme, GdiMonitorRect(i));
+        WallpaperDrawTheme((unsigned)g_theme, GdiMonitorRect(i), true);
     draw_desktop_icons();
 }
 

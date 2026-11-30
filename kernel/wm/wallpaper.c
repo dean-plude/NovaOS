@@ -259,8 +259,6 @@ bool WallpaperAdoptionPending(void)
 _Static_assert(PNG_MAX_DIM == NOVA_WM_WALLPAPER_MAX_DIM, "Wallpaper decoder dimension");
 _Static_assert(PNG_MAX_PIXELS * sizeof(UINT32) == NOVA_WM_WALLPAPER_MAX_BYTES, "Wallpaper decoder bytes");
 
-bool WallpaperAdoptedOpaque(void) { return g_opaque; }
-
 bool WallpaperDescribeAdopted(NovaWmWallpaperImage *out)
 {
     if (!out || !g_px) return false;
@@ -285,12 +283,13 @@ bool WallpaperCopyAdopted(const NovaWmWallpaperImage *expected, size_t offset, v
     return true;
 }
 
-void WallpaperDrawTheme(unsigned theme, GdiRect r)
+void WallpaperDrawTheme(unsigned theme, GdiRect r, bool desktop)
 {
     /* Keep adoption on the native Aurora paint path, including previews. */
     if (r.w <= 0 || r.h <= 0) return;
     if (theme == NOVA_WM_WALLPAPER_AURORA) {
         WallpaperAdoptPending();
+        if (desktop && !g_opaque) GdiFillRect(r, 0);
         WallpaperPaintTheme(theme, r, g_px, g_w, g_h);
     } else {
         WallpaperPaintTheme(theme, r, NULL, 0, 0);

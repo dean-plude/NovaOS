@@ -82,7 +82,7 @@ static struct {
     INT32 store_position;
     UINT32 welcome_page, welcome_name_bytes;
     bool welcome_enabled;
-    UINT32 presented_count, terminal_bytes, cached_flags, photos_mode, explorer_preview_mode, settings_operation;
+    UINT32 presented_count, terminal_bytes, photos_mode, explorer_preview_mode, settings_operation;
     int calendar_year, calendar_month;
     bool disabled, portrait_present, snap_preview;
 } scene;
@@ -244,26 +244,12 @@ static long capture_background(const NovaWmSceneGrant *grant, size_t bytes)
         if (!scene.background || !scene.image) return ST_NO_MEMORY;
         scene.bytes = bytes;
     }
-    if (scene.cached == grant->background && scene.cached_generation == grant->generation &&
-        scene.cached_flags == grant->flags)
+    if (scene.cached == grant->background && scene.cached_generation == grant->generation)
         return 0;
     scene.cached = 0;
-
-    if (grant->flags & NOVA_WM_SCENE_BACKDROP_REPLAY) {
-        long status = paint_backdrop(grant);
-        if (status) return status;
-    } else {
-        NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_BACKGROUND);
-        for (size_t offset = 0; offset < bytes; offset += r.bytes) {
-            size_t left = bytes - offset;
-            r.bytes = left > NOVA_WM_SURFACE_COPY_MAX ? NOVA_WM_SURFACE_COPY_MAX : left;
-            r.offset = offset;
-            long status = NtNovaWmCtl(&r.header, sizeof(r), scene.background + offset, r.bytes);
-            if (status) return status;
-        }
-    }
+    long status = paint_backdrop(grant);
+    if (status) return status;
     scene.cached_generation = grant->generation;
-    scene.cached_flags = grant->flags;
     scene.cached = grant->background;
     return 0;
 }
@@ -1159,7 +1145,7 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
     long status = NtNovaWmCtl(&query, sizeof(query), &grant, sizeof(grant));
     if (status == ST_NOT_SUPPORTED) scene.disabled = true;
     if (status || !grant.primary_width || !grant.primary_height ||
-        (grant.flags & ~NOVA_WM_SCENE_BACKDROP_REPLAY) ||
+        grant.flags != NOVA_WM_SCENE_BACKDROP_REPLAY ||
         !valid_reply(&grant.header, NOVA_WM_EVENT_SCENE_GRANT, sizeof(grant), epoch, session))
         return;
 

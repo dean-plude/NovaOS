@@ -27,9 +27,6 @@ void GdiRasterDiscardCache(void);      /* before replacing the back buffer */
  * starting at target (x0, y0). Capture the generation with the target mode.
  * Every slice must match that generation. The destination is kernel scratch.
  * The broker authorizes access and checks the generation again at present. */
-#define GDI_BACKGROUND_SLICE_MAX (64u * 1024u)
-bool GdiRasterBackgroundInfo(UINT64 *generation, size_t *bytes);
-bool GdiRasterBackgroundCopy(UINT64 generation, size_t offset, void *dst, size_t bytes);
 
 /* Resample straight-alpha pixels with the same rounding as GdiDrawImage.
  * Source and destination are distinct and have positive dimensions. */

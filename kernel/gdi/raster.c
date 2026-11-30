@@ -21,7 +21,6 @@ static struct {
     bool    outside;              /* a backdrop wanted pixels outside the bounds */
     UINT32 *cache;                /* saved copy of the back buffer */
     size_t  cache_bytes;
-    UINT64  cache_generation;
     bool    cache_valid;
     bool    ready;
 } g;
@@ -205,7 +204,6 @@ bool GdiCacheSave(void)
         g.cache_bytes = bytes;
     }
     __builtin_memcpy(g.cache, g.target.base, bytes);
-    if (++g.cache_generation == 0) ++g.cache_generation;
     g.cache_valid = true;
     return true;
 }
@@ -225,24 +223,6 @@ bool GdiCacheRestore(void)
 }
 
 void GdiCacheInvalidate(void) { g.cache_valid = false; }
-
-bool GdiRasterBackgroundInfo(UINT64 *generation, size_t *bytes)
-{
-    if (!g.cache_valid) return false;
-    *generation = g.cache_generation;
-    *bytes = g.cache_bytes;
-    return true;
-}
-
-bool GdiRasterBackgroundCopy(UINT64 generation, size_t offset, void *dst, size_t bytes)
-{
-    if (!g.cache_valid || generation != g.cache_generation ||
-        !bytes || bytes > GDI_BACKGROUND_SLICE_MAX ||
-        offset > g.cache_bytes || bytes > g.cache_bytes - offset)
-        return false;
-    __builtin_memcpy(dst, (const UINT8 *)g.cache + offset, bytes);
-    return true;
-}
 
 int GdiScale(void) { return g.ready ? g.target.scale : 1; }
 

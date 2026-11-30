@@ -91,7 +91,6 @@ static void display_view_released(void *ctx) { (void)ctx; }
 #ifdef NOVA_WM_SCENE_TEST
 static bool g_scene_active;
 static UINT64 g_scene_generation = 1, g_scene_background, g_scene_sequence;
-static UINT32 g_scene_background_flags;
 static UINT32 g_scene_blocked;
 static struct {
     NovaWmTrayPaint paint;
@@ -776,45 +775,36 @@ static bool scene_describe_backdrop(const NovaWmTargetMode *mode, NovaWmBackdrop
     return NovaWmBackdropFits(out, mode);
 }
 
-static bool scene_ready(NovaWmTargetMode *mode, UINT64 *background, UINT32 *flags)
+static bool scene_ready(NovaWmTargetMode *mode, UINT64 *background)
 {
     if (!g_session || LogonActive() || ConsentActive() ||
         !UmWmTargetSnapshotEligible(mode) || !WmCanExportSceneFrames(g_session))
         return false;
 
     NovaWmBackdropPaint layout;
-    if (scene_describe_backdrop(mode, &layout)) {
-        *background = WmBackdropGeneration();
-        *flags = NOVA_WM_SCENE_BACKDROP_REPLAY;
-        return *background != 0;
-    }
-
-    size_t bytes;
-    *flags = 0;
-    return GdiRasterBackgroundInfo(background, &bytes) &&
-           bytes == (size_t)mode->stride_bytes * mode->height;
+    if (!scene_describe_backdrop(mode, &layout)) return false;
+    *background = WmBackdropGeneration();
+    return *background != 0;
 }
 
 void UmWmSceneMaintain(void)
 {
     NovaWmTargetMode mode;
     UINT64 background;
-    UINT32 flags;
-    if (g_scene_active && (!scene_ready(&mode, &background, &flags) ||
-        flags != g_scene_background_flags || (!flags && background != g_scene_background)))
+    if (g_scene_active && !scene_ready(&mode, &background))
         UmWmDisplayReset();
 }
 
 static UINT64 scene_query(NovaWmSceneGrant *grant)
 {
-    if (!scene_ready(&grant->mode, &grant->background, &grant->flags)) {
+    if (!scene_ready(&grant->mode, &grant->background)) {
         scene_discard_settings();
         return ST_DEVICE_NOT_READY;
     }
     int w = GdiScreenW(), h = GdiScreenH();
     if (w <= 0 || h <= 0 || w > UINT16_MAX || h > UINT16_MAX) return ST_DEVICE_NOT_READY;
     GdiRect part;
-    bool refresh = grant->flags != g_scene_background_flags || grant->background != g_scene_background;
+    bool refresh = grant->background != g_scene_background;
     grant->scene = WmSceneDamage(!g_scene_active || refresh, &part);
     if (g_scene_settings.scene &&
         (!grant->scene || g_scene_settings.scene != grant->scene ||
@@ -827,6 +817,7 @@ static UINT64 scene_query(NovaWmSceneGrant *grant)
 #endif
     grant->header = make_reply(sizeof(*grant), NOVA_WM_EVENT_SCENE_GRANT, 0);
     grant->generation = g_scene_generation;
+    grant->flags = NOVA_WM_SCENE_BACKDROP_REPLAY;
     grant->damage = (NovaWmTargetDamage){part.x, part.y, part.w, part.h};
     grant->primary_width = (UINT16)w;
     grant->primary_height = (UINT16)h;
@@ -2064,9 +2055,7 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
              scene_frame_matches(&live, r) && scene_overlays_match(&live, r->flags)) {
         WND *explorer, *settings, *photos, *welcome, *store;
         scene_native_windows(&explorer, &settings, &photos, &welcome, &store);
-        bool backdrop = (live.flags & NOVA_WM_SCENE_BACKDROP_REPLAY) &&
-                        (!g_scene_active || live.background != g_scene_background ||
-                         live.flags != g_scene_background_flags);
+        bool backdrop = !g_scene_active || live.background != g_scene_background;
         bool fs_locked = explorer || photos || store || backdrop ||
                          (settings && scene_settings_uses_files(g_scene_settings.operation));
         if (fs_locked) FsLock();
@@ -2165,7 +2154,6 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
             g_scene_active = true;
             g_warmed = true;
             g_scene_background = grant.background;
-            g_scene_background_flags = grant.flags;
             g_scene_sequence = r->header.sequence;
             status = copy_reply(reply, NOVA_WM_EVENT_SCENE_ACK, g_scene_sequence)
                    ? 0 : UM_STATUS_ACCESS_VIOLATION;
@@ -2180,18 +2168,6 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
         scene_discard_settings();
     DesktopUnlockAlone();
     UmWmTargetDiscard(&frame);
-    return status;
-}
-
-static UINT64 scene_read_background(const NovaWmSceneReadRequest *r, UINT64 reply)
-{
-    void *pixels = kmalloc(r->bytes);
-    if (!pixels) return ST_NO_MEMORY;
-    UINT64 status = ST_RETRY;
-    if (GdiRasterBackgroundCopy(r->background, r->offset, pixels, r->bytes))
-        status = NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, pixels, r->bytes))
-               ? 0 : UM_STATUS_ACCESS_VIOLATION;
-    kfree(pixels);
     return status;
 }
 
@@ -2280,14 +2256,14 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
     NovaWmRequest q = request.header;
     if (q.version != NOVA_WM_PROTOCOL_VERSION) return ST_REVISION_MISMATCH;
     if (q.size != size || q.reserved ||
-        q.operation < NOVA_WM_REGISTER || q.operation > NOVA_WM_SCENE_NETWORK_PROMPT ||
+        q.operation == NOVA_WM_SCENE_BACKGROUND_RETIRED || q.operation < NOVA_WM_REGISTER || q.operation > NOVA_WM_SCENE_NETWORK_PROMPT ||
         (q.operation > NOVA_WM_SCENE_TERMINAL && q.operation < NOVA_WM_SCENE_SWITCHER) ||
         (q.operation > NOVA_WM_SCENE_SETTINGS_BLUETOOTH && q.operation < NOVA_WM_SCENE_PLACEHOLDER))
         return ST_INVALID_PARAMETER;
     size_t expected_size = sizeof(q);
     if (q.operation == NOVA_WM_COPY_SURFACE || q.operation == NOVA_WM_SCENE_ICON)
         expected_size = sizeof(request.surface);
-    if (q.operation == NOVA_WM_SCENE_BACKGROUND || q.operation == NOVA_WM_SCENE_FRAMES ||
+    if (q.operation == NOVA_WM_SCENE_FRAMES ||
         q.operation == NOVA_WM_SCENE_REDRAW || q.operation == NOVA_WM_SCENE_DEFER ||
         q.operation == NOVA_WM_SCENE_TRAY || q.operation == NOVA_WM_SCENE_NOTEPAD ||
         q.operation == NOVA_WM_SCENE_WELCOME || q.operation == NOVA_WM_SCENE_STORE ||
@@ -2579,12 +2555,6 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
             if (request.read.bytes || request.read.offset) return ST_INVALID_PARAMETER;
             expected_reply = sizeof(NovaWmSceneFrames);
             break;
-        case NOVA_WM_SCENE_BACKGROUND:
-            if (!request.read.bytes || request.read.bytes > GDI_BACKGROUND_SLICE_MAX ||
-                request.read.offset > NOVA_WM_TARGET_MAX_BYTES - request.read.bytes)
-                return ST_INVALID_PARAMETER;
-            expected_reply = request.read.bytes;
-            break;
         case NOVA_WM_SCENE_ICON: {
             NovaWmSurfaceSlice r = request.surface.slice;
             if (r.x || r.y || r.width != r.height ||
@@ -2747,8 +2717,7 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
                     UmWmDisplayReset();
                     g_scene_blocked = WmSceneDamage(true, &ignored);
                 } else
-                    status = (grant.flags & NOVA_WM_SCENE_BACKDROP_REPLAY) ? ST_NOT_SUPPORTED :
-                             scene_read_background(&request.read, reply);
+                    status = ST_NOT_SUPPORTED;
             }
 #endif
         } else if (q.operation == NOVA_WM_LIST_SURFACES || q.operation == NOVA_WM_COPY_SURFACE) {

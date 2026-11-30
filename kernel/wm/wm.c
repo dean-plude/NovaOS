@@ -222,6 +222,19 @@ bool WmRectUncovered(const WND *w, GdiRect r)
     return true;
 }
 
+typedef enum { NATIVE_SCENE_NONE, NATIVE_SCENE_APP, NATIVE_SCENE_SETTINGS, NATIVE_SCENE_PROMPT } NativeSceneKind;
+
+static NativeSceneKind native_scene_kind(const WND *w, UINT32 session)
+{
+    if (w->session != session || w->popup) return NATIVE_SCENE_NONE;
+    if (CalendarIsWindow(w) || NotepadIsWindow(w) || TerminalIsWindow(w) ||
+        WelcomeIsWindow(w) || StoreIsWindow(w) || ExplorerIsWindow(w) || PhotosIsWindow(w))
+        return NATIVE_SCENE_APP;
+    if (SettingsIsWindow(w) && SettingsScenePaintOperation(w)) return NATIVE_SCENE_SETTINGS;
+    if (PlaceholderIsWindow(w) || NetworkPromptIsWindow(w)) return NATIVE_SCENE_PROMPT;
+    return NATIVE_SCENE_NONE;
+}
+
 static void stack_snapshot(WmStackSlot slots[WM_MAX_WINDOWS])
 {
     for (int i = 0; i < WM_MAX_WINDOWS; i++) {
@@ -521,12 +534,12 @@ static bool g_focus_pending;
 static NovaWmFocusState g_focus;
 static struct UmGuiPositionCall *g_position_call;
 static NovaWmPositionState g_position;
-typedef enum { ACTIVATE_SHOWN, ACTIVATE_FIRST_SHOW, ACTIVATE_SHELL_RESTORE } ActivationKind;
+typedef enum { ACTIVATE_SHOWN, ACTIVATE_FIRST_SHOW, ACTIVATE_SHELL_SHOWN, ACTIVATE_SHELL_RESTORE } ActivationKind;
 typedef struct { bool done; ActivationKind kind; } ActivationCompletion;
 static ActivationCompletion *g_activation_waiter;
 static NovaWmActivationState g_activation;
 static WaitQueue g_activation_done = WAITQ_INIT;
-typedef struct { bool done; } VisibilityCompletion;
+typedef struct { bool done, allow_native; } VisibilityCompletion;
 static VisibilityCompletion *g_visibility_waiter;
 static NovaWmVisibilityState g_visibility;
 static WaitQueue g_visibility_done = WAITQ_INIT;
@@ -557,6 +570,26 @@ static void clear_authority(void)
 static bool ordinary_geometry(void)
 {
     return !LogonActive() && !ConsentActive() && !SetupIsLive() && !RecoverySafeMode();
+}
+
+/* Native callbacks still supply the frame lifecycle. Only admitted ordinary
+ * scene roots can use the peer's geometry or focus plan. */
+static bool native_policy_window(const WND *w)
+{
+    if (w->away || w->owner || w->disabled || w->no_activate || !(w->style & WS_TITLEBAR) ||
+        UmScanoutProtecting())
+        return false;
+    NativeSceneKind kind = native_scene_kind(w, g_session);
+    if (kind != NATIVE_SCENE_APP && kind != NATIVE_SCENE_SETTINGS) return false;
+    for (int i = 0; i < WM_MAX_WINDOWS; i++) {
+        const WND *other = &g_windows[i];
+        if (!g_used[i] || other == w) continue;
+        if (other->owner == w->id) return false;
+        if (shown(other) && (other->popup || other->disabled ||
+            (kind == NATIVE_SCENE_SETTINGS && SettingsIsWindow(other))))
+            return false;
+    }
+    return true;
 }
 
 static bool capture_state(const WND *w, bool acquire, NovaWmCaptureState *state)
@@ -877,16 +910,17 @@ static bool activation_state(const WND *w, ActivationKind kind, NovaWmActivation
     if (!w || w->session != g_session || w->away || w->popup || w->no_activate ||
         w->disabled || WmMouseCaptured())
         return false;
-    if (kind != ACTIVATE_SHOWN && (w->owner || w->active || !(w->style & WS_TITLEBAR)))
+    if ((kind == ACTIVATE_FIRST_SHOW || kind == ACTIVATE_SHELL_RESTORE) &&
+        (w->owner || w->active || !(w->style & WS_TITLEBAR)))
         return false;
     if (kind == ACTIVATE_FIRST_SHOW) {
         if (!UmGuiWmFirstShowEligible(w, g_session)) return false;
     } else if (kind == ACTIVATE_SHELL_RESTORE) {
         if (!w->visible || !w->minimized ||
-            (!UmGuiWmRestoreEligible(w, g_session) &&
-             !CalendarIsWindow(w) && !NotepadIsWindow(w) && !TerminalIsWindow(w)))
+            (!UmGuiWmRestoreEligible(w, g_session) && !native_policy_window(w)))
             return false;
-    } else if (!shown(w) || !UmGuiWmSurfaceEligible(w, g_session)) {
+    } else if (!shown(w) || (!UmGuiWmSurfaceEligible(w, g_session) &&
+                            (kind != ACTIVATE_SHELL_SHOWN || !native_policy_window(w)))) {
         return false;
     }
     const WND *active = WmActiveWindow();
@@ -1026,17 +1060,18 @@ bool WmActivationApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const
     return true;
 }
 
-static bool focus_source(const WND *w, bool requires_minimize)
+static bool focus_source(const WND *w, bool requires_minimize, bool allow_native)
 {
     return w && shown(w) && w->session == g_session && !w->away && !w->no_activate &&
            !w->popup && !w->owner && !w->disabled && WmActiveWindow() == w &&
            (!requires_minimize || WmFrameHasButton(w->style, w->fixed_size, HT_MIN)) &&
-           UmGuiWmSurfaceEligible(w, g_session);
+           (UmGuiWmSurfaceEligible(w, g_session) ||
+            (allow_native && !WmMouseCaptured() && native_policy_window(w)));
 }
 
-static bool focus_state(const WND *source, bool requires_minimize, NovaWmFocusState *s)
+static bool focus_state(const WND *source, bool requires_minimize, bool allow_native, NovaWmFocusState *s)
 {
-    if (!focus_source(source, requires_minimize)) return false;
+    if (!focus_source(source, requires_minimize, allow_native)) return false;
     *s = (NovaWmFocusState){ .source = (UINT32)source->id, .count = WM_MAX_WINDOWS };
     for (int i = 0; i < WM_MAX_WINDOWS; i++) {
         const WND *w = &g_windows[i];
@@ -1053,11 +1088,11 @@ static bool focus_state(const WND *source, bool requires_minimize, NovaWmFocusSt
     return true;
 }
 
-static bool visibility_state(const WND *w, UINT32 action, NovaWmVisibilityState *s)
+static bool visibility_state(const WND *w, UINT32 action, bool allow_native, NovaWmVisibilityState *s)
 {
     if (WmMouseCaptured()) return false;
     *s = (NovaWmVisibilityState){ .action = action };
-    return focus_state(w, action != NOVA_WM_VISIBILITY_DESTROY_HIDE, &s->focus);
+    return focus_state(w, action != NOVA_WM_VISIBILITY_DESTROY_HIDE, allow_native, &s->focus);
 }
 
 static bool visibility_current(void)
@@ -1065,7 +1100,8 @@ static bool visibility_current(void)
     NovaWmVisibilityState state;
     return g_visibility_waiter && g_geometry.token && ordinary_geometry() &&
            g_session == g_geometry.session &&
-           visibility_state(by_id((int)g_visibility.focus.source), g_visibility.action, &state) &&
+           visibility_state(by_id((int)g_visibility.focus.source), g_visibility.action,
+                            g_visibility_waiter->allow_native, &state) &&
            !memcmp(&state, &g_visibility, sizeof(state));
 }
 
@@ -1102,17 +1138,17 @@ static void complete_visibility(const NovaWmVisibilityDecision *d)
     waitq_wake(&g_visibility_done);
 }
 
-static bool offer_visibility(WND *w, UINT32 action, VisibilityCompletion *waiter)
+static bool offer_visibility(WND *w, UINT32 action, bool allow_native, VisibilityCompletion *waiter)
 {
     WmGeometryFence(NULL);
     if (!ordinary_geometry() || !WmVisibilityActionValid(action))
         return false;
     UINT64 epoch = UmWmGeometryRoleEpoch(g_session);
-    if (!epoch || !visibility_state(w, action, &g_visibility) ||
+    if (!epoch || !visibility_state(w, action, allow_native, &g_visibility) ||
         !WmGeometryTxnBegin(&g_geometry, g_session, epoch, WmAnimationTicks(), WM_VISIBILITY_TIMEOUT_TICKS))
         return false;
 
-    *waiter = (VisibilityCompletion){0};
+    *waiter = (VisibilityCompletion){ .allow_native = allow_native };
     g_visibility_waiter = waiter;
     UmWmGeometrySignal();
     return true;
@@ -1121,7 +1157,7 @@ static bool offer_visibility(WND *w, UINT32 action, VisibilityCompletion *waiter
 bool WmTryClientVisibility(WND *w, UINT32 action)
 {
     VisibilityCompletion waiter;
-    if (!offer_visibility(w, action, &waiter)) return false;
+    if (!offer_visibility(w, action, false, &waiter)) return false;
     UINT64 deadline = g_geometry.deadline;
     while (!waiter.done) {
         UINT32 wake = waitq_gen(&g_visibility_done);
@@ -1166,20 +1202,20 @@ static WND *pending_focus_source(void)
     if (!g_focus_pending || !g_geometry.token || !ordinary_geometry() || g_session != g_geometry.session)
         return NULL;
     WND *w = by_id((int)g_focus.source);
-    return focus_source(w, true) ? w : NULL;
+    return focus_source(w, true, true) ? w : NULL;
 }
 
 static bool focus_current(void)
 {
     NovaWmFocusState state;
-    return focus_state(pending_focus_source(), true, &state) && !memcmp(&state, &g_focus, sizeof(state));
+    return focus_state(pending_focus_source(), true, true, &state) && !memcmp(&state, &g_focus, sizeof(state));
 }
 
 static bool offer_focus(WND *w)
 {
     if (!ordinary_geometry()) return false;
     UINT64 epoch = UmWmGeometryRoleEpoch(g_session);
-    if (!epoch || g_geometry.token || !focus_state(w, true, &g_focus) ||
+    if (!epoch || g_geometry.token || !focus_state(w, true, true, &g_focus) ||
         !WmGeometryTxnBegin(&g_geometry, g_session, epoch, WmAnimationTicks(), WM_GEOMETRY_TIMEOUT_TICKS))
         return false;
     g_focus_pending = true;
@@ -1322,8 +1358,14 @@ static NovaWmGeometryRect geometry_rect(GdiRect r)
 static bool geometry_state(const WND *w, UINT32 kind, int x, int y, NovaWmGeometryState *s)
 {
     if (g_click_source || g_capture_waiter || !w || w->away || w->popup || w->disabled || w->no_activate || !w->active ||
-        !tileable(w) || !(w->style & WS_TITLEBAR) || !UmGuiWmSurfaceEligible(w, g_session))
+        !tileable(w) || !(w->style & WS_TITLEBAR))
         return false;
+    if (!UmGuiWmSurfaceEligible(w, g_session)) {
+        bool motion = kind == NOVA_WM_GEOMETRY_DRAG_SAMPLE || kind == NOVA_WM_GEOMETRY_RESIZE_SAMPLE;
+        if (!shown(w) || !native_policy_window(w) ||
+            (motion ? g_grab || g_capture || g_rcapture || g_press : WmMouseCaptured()))
+            return false;
+    }
     *s = (NovaWmGeometryState){
         .window = (UINT32)w->id, .kind = kind,
         .flags = (w->maximized ? NOVA_WM_GEOMETRY_MAXIMIZED : 0) |
@@ -1571,7 +1613,13 @@ void WmSnapKey(WND *w, unsigned scan)
             break;
         case KEY_DOWN:
             if (w->maximized || w->snapped) WmSnap(w, WM_SNAP_RESTORE);
-            else if (w->style & WS_MINMAXBTN) WmMinimize(w);
+            else if (w->style & WS_MINMAXBTN) {
+#ifdef NOVA_WM_SCENE_TEST
+                if (native_policy_window(w)) WmShellMinimize(w);
+                else
+#endif
+                    WmMinimize(w);
+            }
             break;
     }
 }
@@ -1630,7 +1678,7 @@ void WmShellActivate(WND *w)
 {
 #ifdef NOVA_WM_SCENE_TEST
     static ActivationCompletion completion;
-    ActivationKind kind = w && w->minimized ? ACTIVATE_SHELL_RESTORE : ACTIVATE_SHOWN;
+    ActivationKind kind = w && w->minimized ? ACTIVATE_SHELL_RESTORE : ACTIVATE_SHELL_SHOWN;
     if (offer_activation(w, kind, &completion)) return;
 #endif
     WmSetActive(w);
@@ -1640,7 +1688,7 @@ void WmShellMinimize(WND *w)
 {
 #ifdef NOVA_WM_SCENE_TEST
     static VisibilityCompletion completion;
-    if (offer_visibility(w, NOVA_WM_VISIBILITY_MINIMIZE, &completion)) return;
+    if (offer_visibility(w, NOVA_WM_VISIBILITY_MINIMIZE, true, &completion)) return;
 #endif
     WmMinimize(w);
 }
@@ -2436,16 +2484,9 @@ bool WmCanExportSceneFrames(UINT32 session)
     for (int i = 0; i < WM_MAX_WINDOWS; i++) {
         const WND *w = &g_windows[i];
         if (!shown(w)) continue;
-        if (w->popup) {
-            if (!UmGuiWmSurfaceEligible(w, session)) return false;
-            continue;
-        }
-        if (w->session == session &&
-            (CalendarIsWindow(w) || NotepadIsWindow(w) || TerminalIsWindow(w) ||
-             WelcomeIsWindow(w) || StoreIsWindow(w) || PlaceholderIsWindow(w) ||
-             NetworkPromptIsWindow(w) || ExplorerIsWindow(w) || PhotosIsWindow(w))) continue;
-        if (w->session == session && SettingsIsWindow(w)) {
-            if (++settings > 1 || !SettingsScenePaintOperation(w)) return false;
+        NativeSceneKind kind = native_scene_kind(w, session);
+        if (kind != NATIVE_SCENE_NONE) {
+            if (kind == NATIVE_SCENE_SETTINGS && ++settings > 1) return false;
             continue;
         }
         if (!UmGuiWmSurfaceEligible(w, session)) return false;

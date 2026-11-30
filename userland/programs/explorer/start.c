@@ -207,7 +207,7 @@ void ExplorerStartToggle(HWND desktop)
     }
 
     MONITORINFO monitor = {.cbSize = sizeof(monitor)};
-    if (!GetMonitorInfoW(MonitorFromWindow(desktop, MONITOR_DEFAULTTOPRIMARY), &monitor)) return;
+    if (!GetMonitorInfoW(MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY), &monitor)) return;
     int width = monitor.rcMonitor.right - monitor.rcMonitor.left - 40;
     int height = monitor.rcWork.bottom - monitor.rcWork.top - 24;
     if (width > START_WIDTH) width = START_WIDTH;

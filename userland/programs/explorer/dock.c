@@ -130,7 +130,7 @@ static void launch(int index)
 
 static BOOL place(HWND window)
 {
-    HMONITOR monitor = MonitorFromWindow(g_desktop, MONITOR_DEFAULTTOPRIMARY);
+    HMONITOR monitor = MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO info = {.cbSize = sizeof(info)};
     if (!GetMonitorInfoW(monitor, &info)) return FALSE;
     RECT area = info.rcMonitor;

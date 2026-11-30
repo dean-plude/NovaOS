@@ -19,6 +19,8 @@ typedef void (*StartDrawResultIcon)(int result, GdiRect icon);
 
 void StartPaintSearch(GdiRect rect, const char *query, GdiColor accent, StartDrawSearchGlyph draw);
 void StartPaintResultsHeading(int x, int y, bool have_results);
+GdiRect StartResultRowRect(int x, int y, int w);
+void StartPaintResultBackground(GdiRect row, bool selected, bool hovered);
 GdiRect StartPaintResultRow(int x, int y, int w, bool selected, bool hovered,
                             int result, StartDrawResultIcon draw);
 void StartPaintResultLabel(int x, int y, const char *text, bool title);

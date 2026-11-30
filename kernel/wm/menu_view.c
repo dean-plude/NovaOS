@@ -53,12 +53,22 @@ void StartPaintResultsHeading(int x, int y, bool have_results)
     if (!have_results) GdiTextT(x, y + 24, "Nothing on this PC matches that name.", SH_TEXT2);
 }
 
+GdiRect StartResultRowRect(int x, int y, int w)
+{
+    return RECT(x - 8, y, w + 16, 46);
+}
+
+void StartPaintResultBackground(GdiRect row, bool selected, bool hovered)
+{
+    if (selected) GdiRoundRect(row, 8, SH_SELECT, SH_LINE);
+    else if (hovered) GdiRoundAlpha(row, 8, GDI_WHITE, HOVER_ALPHA);
+}
+
 GdiRect StartPaintResultRow(int x, int y, int w, bool selected, bool hovered,
                             int result, StartDrawResultIcon draw)
 {
-    GdiRect row = RECT(x - 8, y, w + 16, 46);
-    if (selected) GdiRoundRect(row, 8, SH_SELECT, SH_LINE);
-    else if (hovered) GdiRoundAlpha(row, 8, GDI_WHITE, HOVER_ALPHA);
+    GdiRect row = StartResultRowRect(x, y, w);
+    StartPaintResultBackground(row, selected, hovered);
     draw(result, RECT(x, y + 7, 32, 32));
     return row;
 }

@@ -311,6 +311,7 @@ set(KERNEL_C_SOURCES
     wm/dock_snapshot_view.c
     wm/switcher_view.c
     wm/menu_view.c
+    wm/start_search_view.c
     wm/logon.c
     wm/consent.c
     wm/wallpaper.c

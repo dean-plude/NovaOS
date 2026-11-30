@@ -24,6 +24,7 @@
 #include "dock_view.h"
 #include "menu_view.h"
 #include "shell_style.h"
+#include "start_search_view.h"
 #include "switcher_view.h"
 #include "logon.h"
 #include "consent.h"
@@ -96,6 +97,7 @@ static void glass(GdiRect r, int rad)
 {
     ShellGlass(r, rad, DesktopAurora());
 }
+
 
 static bool g_ready;
 
@@ -666,13 +668,23 @@ static void scan_packages(void)
     }
 }
 
-static void draw_prog_icon(int i, int x, int y, int s)
+static RamNode *prog_icon_node(int i)
 {
     RamNode *logo = g_progs[i].logo[0] ? RamfsResolve(NULL, g_progs[i].logo) : NULL;
-    if (logo && !logo->dir) { AppDrawNodeIcon(logo, x, y, s); return; }   /* a packaged app's tile logo */
-    RamNode *n = g_progs[i].link ? RamfsResolve(NULL, g_progs[i].path) : NULL;
-    if (n) AppDrawNodeIcon(n, x, y, s);
-    else AppDrawProgramIcon(g_progs[i].path[0] ? g_progs[i].path : g_progs[i].name, x, y, s);
+    if (logo && !logo->dir) return logo;      /* a packaged app's tile logo */
+    return g_progs[i].link ? RamfsResolve(NULL, g_progs[i].path) : NULL;
+}
+
+static const char *prog_icon_name(int i)
+{
+    return g_progs[i].path[0] ? g_progs[i].path : g_progs[i].name;
+}
+
+static void draw_prog_icon(int i, int x, int y, int s)
+{
+    RamNode *node = prog_icon_node(i);
+    if (node) AppDrawNodeIcon(node, x, y, s);
+    else AppDrawProgramIcon(prog_icon_name(i), x, y, s);
 }
 
 /* Programs in C:\Windows\System32 the Start menu lists by name, as
@@ -742,7 +754,7 @@ static void launch_program(int i)
 
 /* ---- search ---- */
 typedef enum { R_APP, R_PROG, R_SETTING, R_FOLDER, R_FILE } ResKind;
-#define MAX_RESULTS 9
+#define MAX_RESULTS NOVA_WM_START_MAX_RESULTS
 static struct {
     ResKind kind;
     int     arg;                       /* app id / program index / settings page */
@@ -876,29 +888,40 @@ static void draw_search_box(GdiRect r)
     StartPaintSearch(r, g_query_len ? g_query : "", ACCENT, search_glyph);
 }
 
-static void draw_results(int x, int y, int w)
+static void describe_result_labels(int i, int w, char title[96], char subtitle[96])
 {
-    StartPaintResultsHeading(x, y, g_nres != 0);
+    fit_text(g_res[i].name, w - 60, title, 96, true);
+    char sub[RAMFS_PATH_MAX + 16];
+    if (g_res[i].kind == R_FOLDER || g_res[i].kind == R_FILE || g_res[i].kind == R_PROG)
+        ksnprintf(sub, sizeof(sub), "%s  -  %s", g_res[i].kind == R_FILE
+                  ? AppFileTypeName(RamfsResolve(NULL, g_res[i].sub)) : kind_label(g_res[i].kind),
+                  g_res[i].sub);
+    else
+        ksnprintf(sub, sizeof(sub), "%s", kind_label(g_res[i].kind));
+    fit_text(sub, w - 60, subtitle, 96, false);
+}
+
+static void draw_results(GdiRect body, bool replayed)
+{
+    int x = body.x, y = body.y;
+    if (!replayed) StartPaintResultsHeading(x, y, g_nres != 0);
     if (!g_nres) return;
     y += 26;
     for (int i = 0; i < g_nres; i++) {
-        GdiRect row = StartPaintResultRow(x, y, w, i == g_sel, hovered(ACT_RESULT, i), i, result_icon);
-        char buf[96];
-        fit_text(g_res[i].name, w - 60, buf, sizeof(buf), true);
-        StartPaintResultLabel(x, y, buf, true);
-        char sub[RAMFS_PATH_MAX + 16];
-        if (g_res[i].kind == R_FOLDER || g_res[i].kind == R_FILE || g_res[i].kind == R_PROG)
-            ksnprintf(sub, sizeof(sub), "%s  -  %s", g_res[i].kind == R_FILE
-                      ? AppFileTypeName(RamfsResolve(NULL, g_res[i].sub)) : kind_label(g_res[i].kind),
-                      g_res[i].sub);
-        else
-            ksnprintf(sub, sizeof(sub), "%s", kind_label(g_res[i].kind));
-        fit_text(sub, w - 60, buf, sizeof(buf), false);
-        StartPaintResultLabel(x, y, buf, false);
+        GdiRect row;
+        if (replayed) {
+            row = StartResultRowRect(x, y, body.w);
+        } else {
+            row = StartPaintResultRow(x, y, body.w, i == g_sel, hovered(ACT_RESULT, i), i, result_icon);
+            char title[96], subtitle[96];
+            describe_result_labels(i, body.w, title, subtitle);
+            StartPaintResultLabel(x, y, title, true);
+            StartPaintResultLabel(x, y, subtitle, false);
+        }
         HOT_OV(row, ACT_RESULT, i);
         y += 48;
     }
-    StartPaintResultsHint(x, y + 8);
+    if (!replayed) StartPaintResultsHint(x, y + 8);
 }
 
 static void draw_home(int x, int y, int w, int bottom)
@@ -974,64 +997,68 @@ static void draw_home(int x, int y, int w, int bottom)
     }
 }
 
-static void draw_start_menu(void)
+static GdiRect start_panel(int sw)
 {
-    if (!g_start_open) { L_start = RECT(0, 0, 0, 0); return; }
-    int sw = GdiScreenW();
     GdiRect work = WmWorkArea();
     int mw = 640; if (mw > sw - 40) mw = sw - 40;
     int mh = 620; if (mh > work.h - 24) mh = work.h - 24;
     int mx = (sw - mw) / 2;
     int my = work.y + work.h - mh - 4;
     if (my < 12) my = 12;
-    L_start = RECT(mx, my, mw, mh);
+    return RECT(mx, my, mw, mh);
+}
 
-    GdiDropShadow(RECT(mx, my + 6, mw, mh), 16, 22, 80);
-    glass(L_start, 16);
-    HOT_OV(L_start, ACT_SWALLOW, 0);
+static const struct { ActKind kind; int arg; uint32_t hover; } start_controls[] = {
+    { ACT_APP, APP_EXPLORER, NOVA_WM_START_FILES_HOVER },
+    { ACT_APP, APP_SETTINGS, NOVA_WM_START_PREFS_HOVER },
+    { ACT_POWER, 0, NOVA_WM_START_POWER_HOVER },
+};
 
-    int pad = 28, cx = mx + pad, cw = mw - 2 * pad;
-    draw_search_box(RECT(cx, my + 22, cw, 38));
-
-    int body_y = my + 22 + 38 + 22, bottom = my + mh - 72;
-    if (g_query_len) draw_results(cx, body_y, cw);
-    else             draw_home(cx, body_y, cw, bottom);
-
-    /* User / power bar */
-    int by = my + mh - 62;
-    GdiFillRect(RECT(mx + 1, by, mw - 2, 1), SH_LINE);
+static void describe_start_footer(NovaWmStartFooterPaint *footer)
+{
+    *footer = (NovaWmStartFooterPaint){0};
     RtcTime t;
     TzLocalNow(&t);
-    const char *greet = t.hour < 12 ? "Good morning" : t.hour < 18 ? "Good afternoon" : "Good evening";
-    char user[32], initials[3] = "";
-    AppUserName(user, sizeof(user));              /* the name given at first boot */
-    for (int i = 0, n = 0; user[i] && n < 2; i++) {   /* "Dean Plude": "DP" */
+    footer->greeting = t.hour < 12 ? NOVA_WM_START_MORNING :
+                       t.hour < 18 ? NOVA_WM_START_AFTERNOON : NOVA_WM_START_EVENING;
+    AppUserName(footer->user, sizeof(footer->user));
+    for (int i = 0, n = 0; footer->user[i] && n < 2; i++) {
+        const char *user = footer->user;
         if (user[i] == ' ' || (i && user[i - 1] != ' ')) continue;
-        initials[n++] = user[i] >= 'a' && user[i] <= 'z' ? (char)(user[i] - 32) : user[i];
-        initials[n] = '\0';
+        footer->initials[n++] = user[i] >= 'a' && user[i] <= 'z' ? (char)(user[i] - 32) : user[i];
     }
-    GdiRect ub = RECT(cx - 6, by + 8, 46 + 12 + GdiTextW(greet) + 60, 46);   /* the account button: its menu */
-    if (hovered(ACT_USER, 0)) GdiRoundAlpha(ub, 8, GDI_WHITE, HOVER_ALPHA);
-    HOT_OV(ub, ACT_USER, 0);
-    char pic[96];
-    RamNode *pf = um_account_picture(um_session_rid(), pic, sizeof(pic)) ? RamfsResolve(NULL, pic + 2) : NULL;
-    if (!pf || pf->dir || !WallpaperDrawThumb(pf, RECT(cx + 1, by + 14, 34, 34))) {   /* (its picture: Settings, Accounts) */
-        GdiFillCircle(cx + 18, by + 31, 17, GDI_C(0x6A, 0x4A, 0xC8));
-        GdiTextCenter(cx + 1, by + 24, 36, initials, GDI_WHITE);
-    }
-    GdiTextT(cx + 46, by + 14, greet, SH_TEXT2);
-    GdiTextBold(cx + 46, by + 31, user, SH_TEXT);
+    if (hovered(ACT_USER, 0)) footer->flags |= NOVA_WM_START_USER_HOVER;
+    for (int i = 0; i < 3; i++)
+        if (hovered(start_controls[i].kind, start_controls[i].arg))
+            footer->flags |= start_controls[i].hover;
+}
 
-    /* Files, Settings and power: line glyphs, 20px in 36px targets */
-    static const struct { Glyph g; ActKind k; int arg; } foot[] = {
-        { GL_FOLDER, ACT_APP, APP_EXPLORER }, { GL_GEAR, ACT_APP, APP_SETTINGS }, { GL_POWER, ACT_POWER, 0 },
-    };
-    for (int i = 0; i < 3; i++) {
-        GdiRect b = RECT(mx + mw - pad - 36 - (2 - i) * 44, by + 13, 36, 36);
-        if (hovered(foot[i].k, foot[i].arg)) GdiRoundAlpha(b, 8, GDI_WHITE, HOVER_ALPHA);
-        AppDrawGlyph(foot[i].g, b.x + 8, b.y + 8, 20, SH_TEXT);
-        HOT_OV(b, foot[i].k, foot[i].arg);
-    }
+static bool draw_start_account_picture(GdiRect bounds)
+{
+    char pic[96];
+    RamNode *node = um_account_picture(um_session_rid(), pic, sizeof(pic)) ? RamfsResolve(NULL, pic + 2) : NULL;
+    return node && !node->dir && WallpaperDrawThumb(node, bounds);
+}
+
+static void draw_start_menu(bool replayed)
+{
+    if (!g_start_open) { L_start = RECT(0, 0, 0, 0); return; }
+    L_start = start_panel(GdiScreenW());
+    if (!replayed) StartPaintPanel(L_start, DesktopAurora());
+    HOT_OV(L_start, ACT_SWALLOW, 0);
+
+    StartSearchLayout layout = StartSearchLayoutFor(L_start);
+    if (!replayed) draw_search_box(layout.search);
+    if (g_query_len) draw_results(layout.body, replayed);
+    else draw_home(layout.body.x, layout.body.y, layout.body.w, layout.body.y + layout.body.h);
+
+    NovaWmStartFooterPaint footer;
+    describe_start_footer(&footer);
+    StartFooterHits hits = StartFooterLayoutFor(L_start, &footer);
+    if (!replayed) StartPaintFooter(L_start, &footer, &hits, draw_start_account_picture);
+    HOT_OV(hits.user, ACT_USER, 0);
+    for (int i = 0; i < 3; i++)
+        HOT_OV(hits.controls[i], start_controls[i].kind, start_controls[i].arg);
 }
 
 static void start_open(bool open)
@@ -1460,12 +1487,12 @@ static void shell_background(void)
     draw_desktop_icons();
 }
 
-static void shell_overlay_common(DockPaintMode mode)
+static void shell_overlay_common(DockPaintMode mode, bool start_replayed)
 {
     g_hot_ov_n = 0;
     bool files = g_start_open;                          /* (programs' icons, search results) */
     if (files) FsLock();
-    draw_start_menu();
+    draw_start_menu(start_replayed);
     if (files) FsUnlock();
     if (!dock_hidden()) draw_dock(mode);
     draw_menu();
@@ -1474,24 +1501,114 @@ static void shell_overlay_common(DockPaintMode mode)
 
 static void shell_overlay(void)
 {
-    shell_overlay_common(DOCK_PAINT_NATIVE);
+    shell_overlay_common(DOCK_PAINT_NATIVE, false);
 }
 
 void DesktopOverlayWithReplayedTray(void)
 {
-    shell_overlay_common(DOCK_TRAY_REPLAYED);
+    shell_overlay_common(DOCK_TRAY_REPLAYED, false);
 }
 
 void DesktopOverlayWithReplayedDock(void)
 {
-    shell_overlay_common(DOCK_REPLAYED);
+    shell_overlay_common(DOCK_REPLAYED, false);
 }
 
-static bool dock_snapshot_allowed(int sw, int sh)
+void DesktopOverlayWithReplayedStartSearch(bool dock_replayed)
 {
-    return g_ready && !g_start_open && !g_menu.open && !g_switch.on &&
-           !LogonActive() && !ConsentActive() && GdiMonitorCount() == 1 &&
-           sw > 0 && sh >= DOCK_H + 12 && !dock_hidden();
+    shell_overlay_common(dock_replayed ? DOCK_REPLAYED : DOCK_PAINT_NATIVE, true);
+}
+
+static bool ordinary_overlay_replay_allowed(void)
+{
+    return g_ready && !g_menu.open && !g_switch.on && !LogonActive() && !ConsentActive() &&
+           !RecoverySafeMode() && GdiMonitorCount() == 1;
+}
+
+static bool start_search_snapshot_allowed(GdiRect panel)
+{
+    if (!ordinary_overlay_replay_allowed() || !g_start_open || !g_query_len ||
+        panel.w <= 116 || panel.h <= 154)
+        return false;
+
+    /* Wallpaper thumbnails are asynchronous. Keep the full Start overlay in
+     * the kernel when the user configured a photo, even while it loads. */
+    char picture[96];
+    return !um_account_picture(um_session_rid(), picture, sizeof(picture));
+}
+
+static void describe_result_icon(int i, int scale, NovaWmIconPaint *out, UINT32 *pixels)
+{
+    int size = NOVA_WM_START_RESULT_ICON_SIDE;
+    switch (g_res[i].kind) {
+    case R_APP:
+        AppDescribeIcon((AppId)g_res[i].arg, size, scale, out, pixels);
+        break;
+    case R_PROG: {
+        int index = g_res[i].arg;
+        RamNode *node = prog_icon_node(index);
+        if (node) AppDescribeNodeIcon(node, size, scale, out, pixels);
+        else AppDescribeProgramIcon(prog_icon_name(index), size, scale, out, pixels);
+        break;
+    }
+    case R_SETTING:
+        AppDescribeIcon(APP_SETTINGS, size, scale, out, pixels);
+        break;
+    case R_FOLDER:
+        AppDescribeFolderIcon(FOLDER_PLAIN, size, scale, out, pixels);
+        break;
+    case R_FILE:
+        AppDescribeNodeIcon(RamfsResolve(NULL, g_res[i].sub), size, scale, out, pixels);
+        break;
+    }
+}
+
+bool DesktopDescribeStartSearchPaint(NovaWmStartSearchPaint *out)
+{
+    GdiRect panel = start_panel(GdiScreenW());
+    if (!start_search_snapshot_allowed(panel)) return false;
+
+    *out = (NovaWmStartSearchPaint){
+        .x = panel.x, .y = panel.y, .width = panel.w, .height = panel.h,
+        .count = (uint32_t)g_nres,
+        .accent = ACCENT,
+        .flags = DesktopAurora() ? NOVA_WM_START_AURORA : 0,
+    };
+    strncpy(out->query, g_query, sizeof(out->query) - 1);
+    describe_start_footer(&out->footer);
+
+    StartSearchLayout layout = StartSearchLayoutFor(panel);
+    int scale = GdiScale();
+    FsLock();
+    for (int i = 0; i < g_nres; i++) {
+        NovaWmStartResultPaint *result = &out->results[i];
+        if (i == g_sel) result->flags |= NOVA_WM_START_RESULT_SELECTED;
+        if (hovered(ACT_RESULT, i)) result->flags |= NOVA_WM_START_RESULT_HOVERED;
+        describe_result_icon(i, scale, &result->icon, NULL);
+        describe_result_labels(i, layout.body.w, result->title, result->subtitle);
+    }
+    FsUnlock();
+    return true;
+}
+
+bool DesktopCopyStartResultIcon(unsigned index, int scale, UINT32 *pixels)
+{
+    if (!pixels || scale != GdiScale() || index >= (unsigned)g_nres ||
+        !start_search_snapshot_allowed(start_panel(GdiScreenW())))
+        return false;
+
+    NovaWmIconPaint icon = {0};
+    FsLock();
+    describe_result_icon((int)index, scale, &icon, pixels);
+    FsUnlock();
+    return icon.kind == NOVA_WM_ICON_ARGB;
+}
+
+static bool dock_snapshot_allowed(int sw, int sh, bool after_start)
+{
+    if (!ordinary_overlay_replay_allowed() || sw <= 0 || sh < DOCK_H + 12 || dock_hidden())
+        return false;
+    return after_start ? start_search_snapshot_allowed(start_panel(sw)) : !g_start_open;
 }
 
 static DockRunning describe_dock_asset(const DockItem *item, const WND *active, int scale,
@@ -1515,10 +1632,10 @@ static DockRunning describe_dock_asset(const DockItem *item, const WND *active, 
     return (DockRunning){ .running = window != NULL, .focused = window && window == active };
 }
 
-bool DesktopDescribeDockPaint(NovaWmDockPaint *out)
+static bool describe_dock_paint(NovaWmDockPaint *out, bool after_start)
 {
     int sw = GdiScreenW(), sh = GdiScreenH();
-    if (!dock_snapshot_allowed(sw, sh)) return false;
+    if (!dock_snapshot_allowed(sw, sh, after_start)) return false;
 
     DesktopDockLayout layout;
     build_dock_layout(&layout, sw, sh);
@@ -1553,10 +1670,20 @@ bool DesktopDescribeDockPaint(NovaWmDockPaint *out)
     return true;
 }
 
-bool DesktopCopyDockIcon(unsigned index, int scale, UINT32 *pixels)
+bool DesktopDescribeDockPaint(NovaWmDockPaint *out)
+{
+    return describe_dock_paint(out, false);
+}
+
+bool DesktopDescribeDockPaintAfterStart(NovaWmDockPaint *out)
+{
+    return describe_dock_paint(out, true);
+}
+
+static bool copy_dock_icon(unsigned index, int scale, UINT32 *pixels, bool after_start)
 {
     int sw = GdiScreenW(), sh = GdiScreenH();
-    if (!pixels || scale != GdiScale() || !dock_snapshot_allowed(sw, sh)) return false;
+    if (!pixels || scale != GdiScale() || !dock_snapshot_allowed(sw, sh, after_start)) return false;
 
     DesktopDockLayout layout;
     build_dock_layout(&layout, sw, sh);
@@ -1567,10 +1694,20 @@ bool DesktopCopyDockIcon(unsigned index, int scale, UINT32 *pixels)
     return icon.kind == NOVA_WM_ICON_ARGB;
 }
 
+bool DesktopCopyDockIcon(unsigned index, int scale, UINT32 *pixels)
+{
+    return copy_dock_icon(index, scale, pixels, false);
+}
+
+bool DesktopCopyDockIconAfterStart(unsigned index, int scale, UINT32 *pixels)
+{
+    return copy_dock_icon(index, scale, pixels, true);
+}
+
 bool DesktopDescribeTrayPaint(NovaWmTrayPaint *out)
 {
     int sw = GdiScreenW(), sh = GdiScreenH();
-    if (g_dock_hover >= 0 || !dock_snapshot_allowed(sw, sh)) return false;
+    if (g_dock_hover >= 0 || !dock_snapshot_allowed(sw, sh, false)) return false;
     TrayLayout layout = tray_layout(sw, sh);
     int ids[WM_MAX_WINDOWS];
     int tasks = dock_task_ids(ids);

@@ -22,6 +22,7 @@
 #include "../gdi/gdi.h"
 #include "../../include/nova_wm_dock.h"
 #include "../../include/nova_wm_switcher.h"
+#include "../../include/nova_wm_start_search.h"
 
 /* Initialize the shell and register its layers with the window manager.
  * Must be called after WmInitialize() and GdiInitialize(). */
@@ -99,6 +100,16 @@ bool DesktopDescribeDockPaint(NovaWmDockPaint *out);
 bool DesktopCopyDockIcon(unsigned index, int scale, UINT32 *pixels);
 /* Invoke for a validated frame after the whole dock and tray were replayed. */
 void DesktopOverlayWithReplayedDock(void);
+
+/* Capture ordinary search and its initials-avatar footer under the desktop
+ * lock and primary raster scale. An installed avatar keeps Start native. */
+bool DesktopDescribeStartSearchPaint(NovaWmStartSearchPaint *out);
+bool DesktopCopyStartResultIcon(unsigned index, int scale, UINT32 *pixels);
+/* A paired dock snapshot can only follow a validated Start search replay.
+ * Its item ARGB copy has the same scene-lease requirements as the dock. */
+bool DesktopDescribeDockPaintAfterStart(NovaWmDockPaint *out);
+bool DesktopCopyDockIconAfterStart(unsigned index, int scale, UINT32 *pixels);
+void DesktopOverlayWithReplayedStartSearch(bool dock_replayed);
 
 /* Capture the visible ordinary Alt+Tab overlay under the desktop lock and
  * the primary target's logical DPI. Replay after the other shell overlays.

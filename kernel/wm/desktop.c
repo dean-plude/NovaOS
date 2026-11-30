@@ -2872,7 +2872,7 @@ void DesktopRun(void *arg)
                                y - last_py <= 4 && last_py - y <= 4;
                     last_press = dbl ? 0 : now;     /* no triple-click */
                     last_px = x; last_py = y;
-                    desktop_press(x, y, dbl, plain_left && !dbl);
+                    desktop_press(x, y, dbl, plain_left);
                 } else if (!left && prev_left) {
                     WmMouseButton(x, y, WM_MOUSE_UP, plain_release);
                 }

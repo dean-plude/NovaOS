@@ -1584,6 +1584,16 @@ static void caption_maximize(WND *w)
     WmToggleMaximize(w);
 }
 
+#ifdef NOVA_WM_SCENE_TEST
+static bool can_delegate_caption_double_click(const WND *w)
+{
+    if (w->owner || WmMouseCaptured()) return false;
+    for (int i = 0; i < WM_MAX_WINDOWS; i++)
+        if (g_used[i] && g_windows[i].owner == w->id) return false;
+    return true;
+}
+#endif
+
 static void caption_minimize(WND *w)
 {
 #ifdef NOVA_WM_SCENE_TEST
@@ -2038,7 +2048,11 @@ bool WmMouseButton(int x, int y, WmMouseMsg msg, bool delegate)
     switch (part) {
     case HT_CAPTION:
         if (msg == WM_MOUSE_DBLCLK && tileable(w)) {
-            WmToggleMaximize(w);
+#ifdef NOVA_WM_SCENE_TEST
+            if (delegate && can_delegate_caption_double_click(w)) caption_maximize(w);
+            else
+#endif
+                WmToggleMaximize(w);
             break;
         }
         if (w->maximized || w->snapped) {

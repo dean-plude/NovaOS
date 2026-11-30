@@ -108,6 +108,22 @@ void         VgpuOverlayDestroy(VgpuOverlay *o);
 typedef struct { UINT64 seq; int x, y, w, h; } VgpuShown;
 bool         VgpuPresentWait(UINT64 seq);
 void         VgpuScreenTouch(const VgpuScreen *s, int x, int y, int w, int h);
+
+/* An opaque frontier for all scanout writes submitted on the direct
+ * presentation device in one control queue epoch. */
+typedef struct { UINT64 epoch, through; int device; } VgpuScanoutCheckpoint;
+typedef enum {
+    VGPU_SCANOUT_PENDING,
+    VGPU_SCANOUT_RETIRED_OK,
+    VGPU_SCANOUT_RETIRED_ERROR,     /* all writes retired, but a request or batch failed */
+    VGPU_SCANOUT_UNVERIFIED,        /* completion identity was lost or was malformed */
+    VGPU_SCANOUT_INVALIDATED,       /* the captured queue epoch is unavailable */
+} VgpuScanoutRetirement;
+/* Capture under DesktopLock after excluding new producers. Poll in a
+ * worker without DesktopLock. Pending work is notified after g_lock is
+ * released. Retirement does not certify the output identity or its pixels. */
+bool VgpuScanoutCapture(VgpuScanoutCheckpoint *checkpoint);
+VgpuScanoutRetirement VgpuScanoutPoll(const VgpuScanoutCheckpoint *checkpoint);
 /* A frame in a blob's memory (Venus's linear images, which the host can
  * neither draw from nor read into the screen in Venus's context): virgl's
  * @format (B8G8R8A8, B8G8R8X8 or R8G8B8A8), rows of @stride bytes from @offset.  The

@@ -189,7 +189,7 @@ gate on it.  --summary appends a Markdown table (GitHub's step summary).
 import argparse, copy, os, re, shutil, socket, struct, subprocess, sys, tempfile, time, wave
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from novarun import Nova, ROOT, qemu_binary
+from novarun import Nova, ROOT, has_capture_audio, qemu_binary
 import wavcheck
 
 
@@ -1459,9 +1459,9 @@ def main():
         tables += ['-acpitable', f'file={aml}']
     wav = os.path.join(a.out, 'sound.wav') if a.suite == 'core' else None
     rec, results = None, []
-    if a.suite == 'core' and not shutil.which('pulseaudio'):
-        print('PulseAudio is not installed: the tests that record cannot run', flush=True)
-        results = [(t.name, 'needs PulseAudio on the host (novarun --rec)', 0, '') for t in tests
+    if a.suite == 'core' and not has_capture_audio():
+        print('No host audio capture backend: the microphone tests cannot run', flush=True)
+        results = [(t.name, 'needs PulseAudio or macOS QEMU D-Bus audio (novarun --rec)', 0, '') for t in tests
                    if getattr(t.check, 'needs_mic', False)]
         tests = [t for t in tests if not getattr(t.check, 'needs_mic', False)]
     elif a.suite == 'core':                                 # the microphone's tone

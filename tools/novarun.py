@@ -30,6 +30,8 @@ import argparse, json, os, re, shlex, shutil, signal, socket, subprocess, sys, t
 import codecs
 import secrets
 
+import qemu_audio
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OVMF = os.environ.get('NOVARUN_OVMF') or next((
     p for p in ('/usr/share/ovmf/OVMF.fd', '/usr/share/OVMF/OVMF_CODE.fd',
@@ -233,6 +235,10 @@ def qemu_binary():
     return os.environ.get('NOVARUN_QEMU', 'qemu-system-x86_64')
 
 
+def has_capture_audio():
+    return bool(shutil.which('pulseaudio')) or qemu_audio.available(qemu_binary())
+
+
 def display_args(args):
     """QEMU's -display: none, but a GPU with 3D (virtio-vga-gl, virtio-gpu-gl-pci)
     needs an OpenGL display; on a host without a screen that is SDL on Xvfb
@@ -290,8 +296,12 @@ class Nova:
         self.stuck = False                  # set by run(): a program hung and Ctrl+C did not bring the Terminal back
         self.command_exit_code = None       # actual cmd status with the native Terminal
         self._command_count = 0
+        self.dbus_audio = None
         env = None
-        if rec:
+        if rec and qemu_audio.available(qemu_binary()):
+            self.dbus_audio = qemu_audio.DbusAudio(self.work, rec, wav)
+            audio, env = self.dbus_audio.args(), self.dbus_audio.env
+        elif rec:
             audio, env = self.pulse_input(rec)
         elif wav:
             audio = ['-audiodev', f'wav,id=snd0,path={os.path.abspath(wav)},out.frequency=48000',
@@ -299,7 +309,7 @@ class Nova:
         else:
             audio = []
         self.launched = time.time()
-        self.q = subprocess.Popen([qemu_binary(), '-machine', 'q35'] + accel_args() + ['-cpu', 'qemu64,+rdtscp,+ssse3,+sse4.1,+sse4.2,+popcnt,+xsave,+xsaveopt,+avx,+f16c' + cpu_flags,
+        qemu_args = ([qemu_binary(), '-machine', 'q35'] + accel_args() + ['-cpu', 'qemu64,+rdtscp,+ssse3,+sse4.1,+sse4.2,+popcnt,+xsave,+xsaveopt,+avx,+f16c' + cpu_flags,
                                    '-m', str(mem), '-smp', str(smp),
                                    '-drive', f'if=pflash,format=raw,readonly=on,file={OVMF}',
                                    *([] if img is False else      # img=False: no boot disk (the boot device is in extra_args)
@@ -311,13 +321,22 @@ class Nova:
                                    '-monitor', f'unix:{mon},server,nowait'] +      # (tools/ci/host_watch.py asks it about a hang)
                                   audio +
                                   (['-s'] if os.environ.get('NOVARUN_GDB') else []) +   # gdb server on :1234
-                                  list(extra_args), env=env)
+                                  list(extra_args))
+        try:
+            self.q = subprocess.Popen(qemu_args, env=env)
+        except OSError:
+            self.stop_pulse()
+            if self.dbus_audio:
+                self.dbus_audio.close()
+            raise
         # UAC's consent prompt (kernel/wm/consent.c): a program asking to run
         # as administrator is let, as the person at the keyboard would
         # (Alt+Y), unless a test answers it itself (uac_auto False)
         self.uac_auto = True
         self._uac_tail = ''
         try:
+            if self.dbus_audio:
+                self.dbus_audio.start()
             self.sr = Serial(self.serial_path)
             self.sr.watch = self._uac_watch
             self.sock = sock
@@ -587,6 +606,8 @@ class Nova:
             self.q.kill()
         self.q.wait()
         self.stop_pulse()
+        if self.dbus_audio:
+            self.dbus_audio.close()
         if not keep:
             shutil.rmtree(self.work, ignore_errors=True)
 
@@ -608,7 +629,7 @@ def main():
     ap.add_argument('--keep')
     ap.add_argument('--img', default=os.path.join(ROOT, 'build', 'nova.img'))
     ap.add_argument('--wav')
-    ap.add_argument('--rec', help='a WAV the guest\'s microphone hears (needs PulseAudio)')
+    ap.add_argument('--rec', help='WAV for the guest microphone (PulseAudio or QEMU D-Bus audio on macOS)')
     ap.add_argument('--net', action='store_true', help='a network card on QEMU user networking (the host is 10.0.2.2)')
     ap.add_argument('--display', default='std',
                     help='the display adapter: a -vga name (std, cirrus, vmware, qxl, virtio) or a -device name (bochs-display)')

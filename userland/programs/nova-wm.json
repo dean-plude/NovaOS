@@ -9,6 +9,7 @@
     "kernel/wm/geometry_txn.c",
     "kernel/wm/focus_txn.c",
     "kernel/wm/position_txn.c",
+    "kernel/wm/activation_txn.c",
     "kernel/wm/stack_policy.c",
     "kernel/apps/calendar_view.c",
     "kernel/apps/notepad_view.c",

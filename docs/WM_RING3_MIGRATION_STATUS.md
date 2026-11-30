@@ -682,9 +682,21 @@ worktree `LuceOS-wm-ring3-scene-test`.
   di ripristino con il painter Ring 3, con il riavvio e il reset
   effettivo gestiti nel kernel. Photos mantiene nella scena
   anche le righe parzialmente visibili della galleria.
-- La perdita del peer attivo avvia una schermata di ripristino
-  dedicata. La transizione conserva la sessione e il processo WM
-  sostitutivo deve presentare un frame completo. I percorsi
-  bootstrap, consenso e login mantengono le proprie transizioni.
-  Il compositor legacy è ancora usato quando la scena ordinaria
-  o l'uscita richiedono compatibilità.
+- La build macOS `c632d3b7` ha mostrato Start Home in Ring 3 su
+  VGA. Dopo la terminazione del PID 100 è apparsa la schermata
+  di recupero. Il PID 184 ha confermato un nuovo frame completo
+  nella sessione 1001 (`m7-native-recovery-smoke/`).
+  Bootstrap, consenso e login mantengono i propri percorsi.
+- `SetFocus` può delegare la promozione di un top-level ordinario
+  su x64 e WoW64. WoW64 può usare la delega di foreground.
+  Da Alt+Tab e dal dock la delega copre anche il ripristino
+  delle finestre minimizzate ordinarie supportate.
+- Le scene software accettano fino a quattro uscite Bochs
+  con regioni fisiche disgiunte. Il broker confronta le modalità
+  fisiche e i rettangoli logici di tutte le uscite prima di
+  applicare un frame. Esplora file conserva un contratto e
+  risorse limitate per finestra nella stessa scena.
+- Restano policy di lifecycle e delle relazioni fra finestre nel
+  kernel, con percorsi di compatibilità per scene e uscite ancora
+  fuori dal contratto Ring 3. La rimozione di questi percorsi
+  ordinari è il criterio ancora aperto per M7.

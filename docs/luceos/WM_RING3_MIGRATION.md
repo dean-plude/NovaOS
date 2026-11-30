@@ -289,12 +289,20 @@ Durante la transizione documentare eventuali limiti del recupero. Il gate M7 ric
 ### 8.2 Definition of Done vincolante di M7
 
 1. `nova-wm.exe` è un processo PE Ring 3 dedicato alla composizione. La sua build esclude la logica e i painter di Start, Explorer, Settings, Photos, Notepad, Terminal e App Store. Un solo compositor attivo per sessione gestisce composizione, clipping, decorazioni di sistema, dirty regions e presentazione.
-2. Un vero `explorer.exe` PE nativo Ring 3 possiede shell, desktop, wallpaper, icone, menu Start, dock e relative interazioni. Il suo lifecycle è indipendente dal compositor e dalle applicazioni.
+2. La shell predefinita `explorer.exe`, un PE nativo Ring 3 sostituibile, possiede desktop, wallpaper, icone, menu Start, dock e relative interazioni. Il suo lifecycle è indipendente dal compositor e dalle applicazioni.
 3. Le applicazioni native ordinarie sono eseguibili PE Ring 3 indipendenti, con PID, address space, finestre, message loop e lifecycle propri. La shell e le app usano USER32, GDI32, COMCTL32, GDI+ e Direct2D dove appropriato. Le funzionalità mancanti si aggiungono alle API esistenti. I produttori pubblicano le superfici attraverso il contratto di composizione condiviso. Il compositor consuma superfici, danno e metadati validati senza invocare callback di painting delle app.
 4. Il sottosistema USER e il broker GUI del kernel conservano l'autorità canonica sugli HWND, i controlli di sicurezza, le code dei messaggi, l'ownership delle superfici e l'isolamento. Le decisioni del compositor riguardano la composizione. Le responsabilità proprie di Win32k restano nel sottosistema USER.
 5. UI, temi, geometrie, interazioni e funzionalità mantengono la parità visiva e funzionale. Restano operativi DirectComposition, DXGI, presentazione GPU diretta, WoW64, multi-monitor, DPI e secure desktop.
 6. Il compositor ordinario Ring 0 e i bridge temporanei vengono ritirati progressivamente. Il kernel conserva i meccanismi privilegiati e i percorsi delimitati di bootstrap, sicurezza e recupero. L'attuale PE monolitico è una fase intermedia. I 14 commit già realizzati e il codice funzionante restano in cronologia e vengono riutilizzati nei rispettivi processi.
 7. Estrazione delle app, shell e contratti di composizione procedono in parallelo con interfacce condivise coordinate e commit funzionali verificati. L'integrazione avviene su macOS e il gate M7 precede l'avvio di M8.
+
+### Shell sostituibile
+
+- Il compositor conosce superfici, Z-order applicato al rendering, composizione, clipping, decorazioni di sistema, invalidazione, effetti e presentazione. Start, taskbar, Dock, Launchpad e AppMenu sono contenuti della shell.
+- La sessione avvia una shell Ring 3 configurabile. `explorer.exe` è la scelta predefinita e usa le API Win32 canoniche. La sessione ammette shell indipendenti di terze parti e, in milestone future, `aquashell.exe`. Avvio e vita delle app e del compositor sono indipendenti dalla presenza, terminazione, sostituzione o ripartenza della shell.
+- Il file manager è avviabile con qualsiasi shell e anche in sua assenza. Il broker USER valida sessione, ownership e durata delle registrazioni generiche di superfici desktop, finestre di sistema, aree riservate per monitor, popup e overlay. Le shell usano le API Windows comuni, tra cui AppBar per le riserve di area applicabili.
+- Shell, tema, compositor e applicazioni hanno confini indipendenti. Il futuro motore MSStyles+ sarà condiviso fra shell e app. Aqua Shell, Global AppMenu, menu bar, Dock di Aqua, Launchpad, Control Center e nuovi temi sono fuori perimetro di M7.
+- Il gate esegue una seconda shell contenente soltanto desktop e launcher. La prova avvia la shell minima al posto di Explorer, apre app Win32 ed esercita finestre, input e focus. Termina poi la shell minima e ripristina Explorer nella stessa sessione. Verifica la continuità dei PID del compositor e delle app, il rendering, il file manager indipendente e l'avvio di un'app mentre la shell è assente.
 
 | Test obbligatorio | Esito richiesto |
 | --- | --- |

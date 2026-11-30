@@ -212,6 +212,8 @@ int main(int argc, char **argv)
     CloseHandle(compositor);
     compositor = OpenProcess(stop_access, FALSE, replacement_compositor);
     REQUIRE(alive(compositor));
+    /* Keep the existing client windows alive while the host checks the new frame. */
+    Sleep(8000);
 
     for (int i = 0; i < 3; ++i) {
         REQUIRE(terminate(apps[i]));

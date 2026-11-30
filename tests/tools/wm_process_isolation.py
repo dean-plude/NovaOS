@@ -8,7 +8,7 @@ import time
 
 from PIL import Image
 
-from wm_scene import Nova, RTC
+from wm_scene import Nova, RTC, wait_serial
 
 
 def visible_pixel(guest, screenshot, color, timeout=12):
@@ -38,6 +38,22 @@ def exercise_client(guest, output):
     guest.qmp.key('alt', 'f4')
 
 
+def capture_restored_surfaces(guest, output):
+    serial = output / 'serial.log'
+    match = re.search(r'wm-isolation: PASS compositor \d+ restarted as (\d+)',
+                      serial.read_text(encoding='latin1'))
+    if not match:
+        raise AssertionError('replacement compositor PID was not recorded')
+    pid = match[1]
+    frame = re.compile(
+        rf'Ring 3 presenter PID {pid}\b[\s\S]*'
+        rf'PID {pid}[^\n]*composed (?:[3-9]|[1-9]\d+) (?:Win32 windows|USER surfaces)'
+    )
+    wait_serial(output, 0, 'replacement compositor never published the surviving windows',
+                frame.search, 15)
+    guest.shot(str(output / 'restored-surfaces.png'))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('image', type=Path)
@@ -57,7 +73,8 @@ def main():
                  puts=[(str(executable), r'C:\Tests\wmisolate.exe')])
     try:
         command = r'C:\Tests\wmisolate.exe'
-        actions = ()
+        actions = ((r'PASS compositor \d+ restarted as \d+',
+                    lambda vm: capture_restored_surfaces(vm, output)),)
         expected = 'wm-isolation: PASS process lifetime'
         if args.switch_shell:
             command += ' --switch-shell'

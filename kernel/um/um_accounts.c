@@ -695,6 +695,7 @@ static UINT32 elevate_child(UINT64 h)
     if (!c || c == me) { if (c && ob) um_ob_unref(ob); return 0xC0000008u; }     /* STATUS_INVALID_HANDLE */
     UINT32 st = ST_SUCCESS;
     if (c->parent_pid != me->pid || c->exited) st = ST_ACCESS_DENIED;          /* (only a child of its own, not yet ended) */
+    if (um_console_desktop_hosted(c->con)) st = ST_ACCESS_DENIED;             /* already exposed to a medium host */
     char path[RAMFS_PATH_MAX + 64];
     path[0] = 0;
     if (!st) {

@@ -436,6 +436,8 @@ UINT32     um_console_cursor(UmConsole *c, UINT32 op, UINT32 value, UINT32 *resu
 void       um_console_set_output_object(UmConsole *c, UmObject *o);
 void       um_console_end_output(UmConsole *c);
 bool       um_console_output_ended(UmConsole *c);
+void       um_console_set_desktop_hosted(UmConsole *c);
+bool       um_console_desktop_hosted(const UmConsole *c);
 int        um_console_write_screen(UmConsole *c, UINT32 screen, const char *data, int len);
 UINT32     um_console_screen_create(UmConsole *c, UINT32 *screen);
 void       um_console_screen_ref(UmConsole *c, UINT32 screen);

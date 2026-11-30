@@ -78,6 +78,7 @@ struct UmConsole {
     UINT8           vt_in_n;
     bool            vt_in_cr;                /* (its last byte was CR: a LF after it is not another Enter) */
     bool            out_cr;                  /* the last byte written out was CR */
+    bool            desktop_hosted;          /* broker-created, medium-integrity host */
 };
 
 static int console_write_locked(UmConsole *c, const char *data, int len);
@@ -539,6 +540,16 @@ void um_console_end_output(UmConsole *c)
 bool um_console_output_ended(UmConsole *c)
 {
     return __atomic_load_n(&c->out_ended, __ATOMIC_ACQUIRE);
+}
+
+void um_console_set_desktop_hosted(UmConsole *c)
+{
+    c->desktop_hosted = true;               /* before the console is published */
+}
+
+bool um_console_desktop_hosted(const UmConsole *c)
+{
+    return c && c->desktop_hosted;
 }
 
 /* Program → Terminal */

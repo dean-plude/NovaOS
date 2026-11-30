@@ -505,6 +505,10 @@ UINT32 um_set_process_token(UmProcess *p, UINT64 buf, UINT64 len)
     UmObject *t = um_handle_object(me, h, UO_TOKEN);
     if (!t) return ST_INVALID_HANDLE;
     if (((const UmToken *)t->ptr)->type != 1) { um_ob_unref(t); return ST_BAD_TOKEN_TYPE; }
+    if (um_console_desktop_hosted(p->con) && um_token_integrity(t) > 0x2000) {
+        um_ob_unref(t);
+        return ST_ACCESS_DENIED;
+    }
     IrqState s = ob_lock();
     UmObject *old = p->token;
     p->token = t;                                              /* (takes our reference) */

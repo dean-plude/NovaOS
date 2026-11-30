@@ -2552,10 +2552,12 @@ static UINT64 sys_nova_create_process(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4
         }
     }
 #ifdef NOVA_WM_SURFACES_ONLY
-    if (!st && delegate_console) {
+    bool redirected_elevated = !st && um_console_desktop_hosted(con) && !c->con &&
+                               um_pe_subsystem(exe) == 3;
+    if (!st && (delegate_console || redirected_elevated)) {
         /* After UAC, an administrator console stays in the privileged
          * host. A normal Terminal must never read or drive it. */
-        if (!um_can_spawn_console_host(c) || !um_can_spawn_console_host(p)) {
+        if (redirected_elevated || !um_can_spawn_console_host(c) || !um_can_spawn_console_host(p)) {
             bkl_acquire();
             con_wnd = TerminalConsoleNew(image, cwd, &con);
             bkl_release();
@@ -2563,7 +2565,10 @@ static UINT64 sys_nova_create_process(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4
             else st = ST_NO_MEMORY;
         } else {
             delegated = new_pseudo_console(80, 25);
-            if (delegated) host = um_spawn_console_host(delegated, c->session, err, sizeof(err));
+            if (delegated) {
+                um_console_set_desktop_hosted((UmConsole *)delegated->ptr);
+                host = um_spawn_console_host(delegated, c->session, err, sizeof(err));
+            }
             if (host) {
                 c->con = um_console_ref((UmConsole *)delegated->ptr);
                 c->owns_console_host = true;

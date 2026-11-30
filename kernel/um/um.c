@@ -3063,6 +3063,10 @@ UmProcess *um_spawn_image(RamNode *exe, RamNode *cwd, UmConsole *con, bool yield
         um_ob_unref(old);
         kprintf("[UM] %s runs as administrator (%s)\n", exe->name, elevate == UM_ELEVATE_ASK ? "sudo" : "its manifest asks to");
     }
+    if (um_console_desktop_hosted(p->con) && um_token_integrity(p->token) > 0x2000) {
+        UmConsoleRelease(p->con);
+        p->con = NULL;        /* a medium host may not drive an elevated process */
+    }
     /* NORMAL_PRIORITY_CLASS, or an IDLE or BELOW_NORMAL creator's class,
      * as on Windows (CreateProcess's *_PRIORITY_CLASS flags set it after) */
     p->prio_class = 2;
@@ -3666,7 +3670,7 @@ static bool spawn_desktop_role(const char *path, const char *name, UINT32 sessio
 #ifdef NOVA_WM_SURFACES_ONLY
 bool um_can_spawn_console_host(UmProcess *p)
 {
-    return p && p->token && !um_token_elevated(p->token) && shell_session_available(p->session) &&
+    return p && p->token && um_token_integrity(p->token) == 0x2000 && shell_session_available(p->session) &&
            !SetupIsLive() && !RecoverySafeMode() && !UmScanoutProtecting();
 }
 

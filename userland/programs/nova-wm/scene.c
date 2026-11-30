@@ -129,6 +129,13 @@ int NovaWmSceneRejectOrdinary(void)
     if (status != ST_ACCESS_DENIED) return 0;
     for (size_t i = 0; i < sizeof(sound); i++)
         if (sound[i] != 0xa5) return 0;
+    welcome.header.operation = NOVA_WM_SCENE_SETTINGS_TIME_LANGUAGE;
+    UINT8 time[sizeof(NovaWmSettingsTimePaint)];
+    memset(time, 0xa5, sizeof(time));
+    status = NtNovaWmCtl(&welcome.header, sizeof(welcome), time, sizeof(time));
+    if (status != ST_ACCESS_DENIED) return 0;
+    for (size_t i = 0; i < sizeof(time); i++)
+        if (time[i] != 0xa5) return 0;
     return 1;
 }
 
@@ -718,6 +725,15 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
             status = paint_settings_background(grant, snapshot->native.window, client);
             if (!status) stats->settings_operation = NOVA_WM_SCENE_SETTINGS_BACKGROUND;
         }
+        if (status == ST_DEVICE_NOT_READY) {
+            NovaWmSettingsTimePaint time;
+            r.header.operation = NOVA_WM_SCENE_SETTINGS_TIME_LANGUAGE;
+            status = NtNovaWmCtl(&r.header, sizeof(r), &time, sizeof(time));
+            if (!status && SettingsPaintTimeSnapshot(&time, grant->scene, client))
+                stats->settings_operation = r.header.operation;
+            else if (!status)
+                status = ST_NOT_SUPPORTED;
+        }
     } else if (welcome) {
         NovaWmWelcomePaint paint;
         memcpy(&paint, scene.welcome_packet, sizeof(paint));
@@ -1205,6 +1221,7 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_STORAGE) page = "Storage";
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_SOUND) page = "Sound";
         if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_BACKGROUND) page = "Background";
+        if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_TIME_LANGUAGE) page = "Time & language";
         printf("nova-wm: painted Settings %s in Ring 3, scene %u\n", page, grant.scene);
         fflush(stdout);
         scene.settings_generation = grant.generation;

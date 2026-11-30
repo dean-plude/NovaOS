@@ -868,3 +868,128 @@ bool SettingsPaintPrintersSnapshot(const NovaWmSettingsPrinterPaint *p, uint64_t
     GdiSetClip(saved);
     return true;
 }
+
+#define NET_FIELDS  NOVA_WM_SETTINGS_NETWORK_FIELDS
+#define NET_CHIP_W  168
+#define NET_BOX_W   200
+static const char *const g_net_labels[NET_FIELDS] = {
+    "IP address", "Subnet mask", "Gateway", "Preferred DNS", "Alternate DNS"
+};
+GdiRect SettingsNetworkEdit(int x, int y, int w) { return RECT(x + w - 16 - 96, y + 20, 96, 32); }
+GdiRect SettingsNetworkChip(int x, int y, int i) { return RECT(x + i * (NET_CHIP_W + SETTINGS_DISPLAY_CHIP_GAP), y + 88 + 26, NET_CHIP_W, SETTINGS_DISPLAY_CHIP_H); }
+/* field @f's row (manual: all five; automatic: the two DNS servers only) */
+bool SettingsNetworkFieldShown(bool manual, int f) { return manual || f >= 3; }
+static int net_row_y(bool manual, int y, int f)
+{
+    int r = 0;
+    for (int i = 0; i < f; i++) r += SettingsNetworkFieldShown(manual, i);
+    return y + 88 + 26 + SETTINGS_DISPLAY_CHIP_H + 16 + r * 50;
+}
+GdiRect SettingsNetworkBox(bool manual, int x, int y, int w, int f)
+{
+    return RECT(x + w - 16 - NET_BOX_W, net_row_y(manual, y, f) + 6, NET_BOX_W, 32);
+}
+static int net_end_y(bool manual, int y) { return net_row_y(manual, y, NET_FIELDS); }
+GdiRect SettingsNetworkSave(bool manual, int x, int y)   { return RECT(x, net_end_y(manual, y) + 28, 100, 32); }
+GdiRect SettingsNetworkCancel(bool manual, int x, int y) { return RECT(x + 112, net_end_y(manual, y) + 28, 100, 32); }
+
+const char *SettingsNetworkFieldLabel(int field) { return g_net_labels[field]; }
+
+static int net_form(const NovaWmSettingsNetworkInfo *p, int x, int y, int w)
+{
+    GdiTextBold(x, y + 88, "IP assignment", UI_TEXT);
+    for (int i = 0; i < 2; i++) {
+        GdiRect r = SettingsNetworkChip(x, y, i);
+        bool on = p->manual == (i == 1);
+        GdiRoundRect(r, 6, on ? UI_ACCENT : UI_CARD, GDI_TRANSPARENT);
+        GdiTextCenter(r.x, r.y + 8, r.w, i ? "Manual" : "Automatic (DHCP)", on ? GDI_WHITE : UI_TEXT);
+    }
+    for (int f = 0; f < NET_FIELDS; f++) {
+        if (!SettingsNetworkFieldShown(p->manual, f)) continue;
+        int ry = net_row_y(p->manual, y, f);
+        GdiRoundRect(RECT(x, ry, w, 44), 6, UI_CARD, GDI_TRANSPARENT);
+        GdiTextT(x + 16, ry + 14, g_net_labels[f], UI_TEXT);
+        GdiRect b = SettingsNetworkBox(p->manual, x, y, w, f);
+        GdiRoundRect(b, 6, UI_BG, GDI_TRANSPARENT);
+        GdiRoundBorderAlpha(b, 6, f == (int)p->focus ? UI_ACCENT : GDI_WHITE, f == (int)p->focus ? 200 : 30);
+        GdiTextT(b.x + 10, b.y + (b.h - GDI_FONT_H) / 2, p->fields[f], UI_TEXT);
+        if (f == (int)p->focus)                                            /* the caret */
+            GdiFillRect(RECT(b.x + 10 + GdiTextW(p->fields[f]) + 1, b.y + 7, 2, b.h - 14), UI_ACCENT);
+    }
+    int ey = net_end_y(p->manual, y);
+    GdiTextT(x, ey, p->manual ? "Leave the DNS servers blank for none." :
+                                     "Leave the DNS servers blank to get them from DHCP.", UI_TEXT2);
+    UiPaintButton(SettingsNetworkSave(p->manual, x, y), "Save", true);
+    UiPaintButton(SettingsNetworkCancel(p->manual, x, y), "Cancel", false);
+    if (p->error[0]) GdiTextT(x + 228, ey + 36, p->error, GDI_C(0xE0, 0x60, 0x60));
+    return ey + 28 + 32;
+}
+
+
+int SettingsNetworkBodyHeight(const NovaWmSettingsNetworkInfo *p)
+{
+    if (p->state == NOVA_WM_NET_ABSENT) return 88 + GDI_FONT_H;
+    if (p->editing) return net_end_y(p->manual, 0) + 60;
+    return 88 + (int)p->count * 50 - 6;
+}
+
+int SettingsPaintNetwork(const NovaWmSettingsNetworkInfo *p, int x, int y, int w)
+{
+    static const char *const states[] = {
+        "No network adapter found", "Disconnected (no link)", "Connecting (waiting for DHCP)...",
+        "Connected (IPv6, DHCPv6)", "Connected",
+    };
+    static const GdiColor dots[] = { GDI_C(0xD0, 0x40, 0x40), GDI_C(0xE8, 0xA8, 0x20), GDI_C(0x2E, 0xB8, 0x5C) };
+    GdiRoundRect(RECT(x, y, w, 72), 8, UI_CARD, GDI_TRANSPARENT);
+    GdiTextBold(x + 16, y + 14, "Ethernet", UI_TEXT);
+    GdiRoundRect(RECT(x + 16, y + 44, 10, 10), 5, dots[p->dot], GDI_TRANSPARENT);
+    GdiTextT(x + 34, y + 40, states[p->state], UI_TEXT2);
+    if (p->state == NOVA_WM_NET_ABSENT) {
+        GdiTextT(x, y + 88, "Plug in a network cable, or add a network adapter (Device Manager lists the ones found).",
+                 UI_TEXT2);
+    } else if (p->editing) {
+        return net_form(p, x, y, w);
+    } else {
+        UiPaintButton(SettingsNetworkEdit(x, y, w), "Edit", false);
+        for (unsigned i = 0; i < p->count; ++i)
+            SettingsPaintValueRow(x, y + 88 + (int)i * 50, w, p->rows[i].label, p->rows[i].value);
+    }
+    return y + SettingsNetworkBodyHeight(p);
+}
+
+bool SettingsPaintNetworkSnapshot(const NovaWmSettingsNetworkPaint *p, uint64_t generation, GdiRect c)
+{
+    if (!p || !generation || p->generation != generation || !SettingsClientPaintFits(c) ||
+        p->width != c.w || p->height != c.h ||
+        (p->scale != 1 && p->scale != 2) || p->scale != (uint32_t)GdiScale() ||
+        p->content_pos < 0 || p->content_pos > 32768 || p->network.state > NOVA_WM_NET_READY ||
+        p->network.count > NOVA_WM_SETTINGS_NETWORK_ROWS || p->network.dot > 2 ||
+        p->network.editing > 1 || p->network.manual > 1 || p->network.focus >= NOVA_WM_SETTINGS_NETWORK_FIELDS ||
+        !terminated(p->network.error, sizeof(p->network.error)))
+        return false;
+    for (unsigned i = 0; i < NOVA_WM_SETTINGS_NETWORK_FIELDS; ++i)
+        if (!terminated(p->network.fields[i], sizeof(p->network.fields[i]))) return false;
+    for (unsigned i = 0; i < p->network.count; ++i)
+        if (!terminated(p->network.rows[i].label, sizeof(p->network.rows[i].label)) ||
+            !terminated(p->network.rows[i].value, sizeof(p->network.rows[i].value))) return false;
+
+    SettingsFrame f = SettingsFrameOf(c);
+    int range = f.py - f.view.y + SettingsNetworkBodyHeight(&p->network) + 24;
+    if (!valid_navigation(&p->navigation, c, &f) ||
+        !valid_bar(&p->content_bar, range, RECT(c.w - UI_SB_W, f.view.y, UI_SB_W, f.view.h))) return false;
+
+    GdiRect saved = GdiClipRect(), bounds = intersection(saved, c);
+    if (bounds.w <= 0 || bounds.h <= 0) return true;
+    GdiSetClip(bounds);
+    SettingsPaintSidebar(&p->navigation, c, &f);
+    GdiTextLarge(c.x + f.px, c.y + 20, "Network", UI_TEXT);
+    GdiRect view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
+    if (GdiInClip(view)) {
+        GdiSetClip(intersection(bounds, view));
+        SettingsPaintNetwork(&p->network, c.x + f.px, c.y + f.py - p->content_pos, f.pw);
+        GdiSetClip(bounds);
+    }
+    UiPaintScrollbar(&p->content_bar, c);
+    GdiSetClip(saved);
+    return true;
+}

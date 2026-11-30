@@ -402,59 +402,7 @@ static int page_storage(int x, int y, int w)
 
 /* Network: the Edit button on the Ethernet card, and the IP settings form
  * (layout shared by set_paint + set_mouse) */
-#define NET_FIELDS  5
-#define NET_CHIP_W  168
-#define NET_BOX_W   200
-static const char *const g_net_labels[NET_FIELDS] = {
-    "IP address", "Subnet mask", "Gateway", "Preferred DNS", "Alternate DNS"
-};
-static GdiRect r_net_edit(int x, int y, int w) { return RECT(x + w - 16 - 96, y + 20, 96, 32); }
-static GdiRect r_net_chip(int x, int y, int i) { return RECT(x + i * (NET_CHIP_W + CHIP_GAP), y + 88 + 26, NET_CHIP_W, CHIP_H); }
-/* field @f's row (manual: all five; automatic: the two DNS servers only) */
-static bool net_shown(const Settings *st, int f) { return st->net_manual || f >= 3; }
-static int net_row_y(const Settings *st, int y, int f)
-{
-    int r = 0;
-    for (int i = 0; i < f; i++) r += net_shown(st, i);
-    return y + 88 + 26 + CHIP_H + 16 + r * 50;
-}
-static GdiRect r_net_box(const Settings *st, int x, int y, int w, int f)
-{
-    return RECT(x + w - 16 - NET_BOX_W, net_row_y(st, y, f) + 6, NET_BOX_W, 32);
-}
-static int net_end_y(const Settings *st, int y) { return net_row_y(st, y, NET_FIELDS); }
-static GdiRect r_net_save(const Settings *st, int x, int y)   { return RECT(x, net_end_y(st, y) + 28, 100, 32); }
-static GdiRect r_net_cancel(const Settings *st, int x, int y) { return RECT(x + 112, net_end_y(st, y) + 28, 100, 32); }
-
-static int net_form(Settings *st, int x, int y, int w)
-{
-    GdiTextBold(x, y + 88, "IP assignment", UI_TEXT);
-    for (int i = 0; i < 2; i++) {
-        GdiRect r = r_net_chip(x, y, i);
-        bool on = st->net_manual == (i == 1);
-        GdiRoundRect(r, 6, on ? UI_ACCENT : UI_CARD, GDI_TRANSPARENT);
-        GdiTextCenter(r.x, r.y + 8, r.w, i ? "Manual" : "Automatic (DHCP)", on ? GDI_WHITE : UI_TEXT);
-    }
-    for (int f = 0; f < NET_FIELDS; f++) {
-        if (!net_shown(st, f)) continue;
-        int ry = net_row_y(st, y, f);
-        GdiRoundRect(RECT(x, ry, w, 44), 6, UI_CARD, GDI_TRANSPARENT);
-        GdiTextT(x + 16, ry + 14, g_net_labels[f], UI_TEXT);
-        GdiRect b = r_net_box(st, x, y, w, f);
-        GdiRoundRect(b, 6, UI_BG, GDI_TRANSPARENT);
-        GdiRoundBorderAlpha(b, 6, f == st->net_focus ? UI_ACCENT : GDI_WHITE, f == st->net_focus ? 200 : 30);
-        GdiTextT(b.x + 10, b.y + (b.h - GDI_FONT_H) / 2, st->net_text[f], UI_TEXT);
-        if (f == st->net_focus)                                            /* the caret */
-            GdiFillRect(RECT(b.x + 10 + GdiTextW(st->net_text[f]) + 1, b.y + 7, 2, b.h - 14), UI_ACCENT);
-    }
-    int ey = net_end_y(st, y);
-    GdiTextT(x, ey, st->net_manual ? "Leave the DNS servers blank for none." :
-                                     "Leave the DNS servers blank to get them from DHCP.", UI_TEXT2);
-    UiButton(r_net_save(st, x, y), "Save", true);
-    UiButton(r_net_cancel(st, x, y), "Cancel", false);
-    if (st->net_err[0]) GdiTextT(x + 228, ey + 36, st->net_err, GDI_C(0xE0, 0x60, 0x60));
-    return ey + 28 + 32;
-}
+#define NET_FIELDS NOVA_WM_SETTINGS_NETWORK_FIELDS
 
 static void net_begin_edit(Settings *st)
 {
@@ -480,9 +428,9 @@ static void net_save(Settings *st)
     NetConfig c = { 0 };
     UINT32 v[NET_FIELDS] = { 0 };
     for (int f = 0; f < NET_FIELDS; f++) {
-        if (!net_shown(st, f) || !st->net_text[f][0]) continue;
+        if (!SettingsNetworkFieldShown(st->net_manual, f) || !st->net_text[f][0]) continue;
         if (!NetParseIp(st->net_text[f], &v[f])) {
-            ksnprintf(st->net_err, sizeof(st->net_err), "The %s is not a valid IPv4 address.", g_net_labels[f]);
+            ksnprintf(st->net_err, sizeof(st->net_err), "The %s is not a valid IPv4 address.", SettingsNetworkFieldLabel(f));
             st->net_focus = f;
             return;
         }
@@ -499,19 +447,19 @@ static bool net_mouse(Settings *st, int x, int y, int w, int mx, int my)
     if (!st->net_edit) {
         NetStatus ns;
         NetGetStatus(&ns);
-        if (ns.present && UiHit(r_net_edit(x, y, w), mx, my)) { net_begin_edit(st); return true; }
+        if (ns.present && UiHit(SettingsNetworkEdit(x, y, w), mx, my)) { net_begin_edit(st); return true; }
         return false;
     }
     for (int i = 0; i < 2; i++)
-        if (UiHit(r_net_chip(x, y, i), mx, my)) {
+        if (UiHit(SettingsNetworkChip(x, y, i), mx, my)) {
             st->net_manual = i == 1;
-            if (!net_shown(st, st->net_focus)) st->net_focus = 3;
+            if (!SettingsNetworkFieldShown(st->net_manual, st->net_focus)) st->net_focus = 3;
             return true;
         }
     for (int f = 0; f < NET_FIELDS; f++)
-        if (net_shown(st, f) && UiHit(r_net_box(st, x, y, w, f), mx, my)) { st->net_focus = f; return true; }
-    if (UiHit(r_net_save(st, x, y), mx, my)) { net_save(st); return true; }
-    if (UiHit(r_net_cancel(st, x, y), mx, my)) { st->net_edit = false; return true; }
+        if (SettingsNetworkFieldShown(st->net_manual, f) && UiHit(SettingsNetworkBox(st->net_manual, x, y, w, f), mx, my)) { st->net_focus = f; return true; }
+    if (UiHit(SettingsNetworkSave(st->net_manual, x, y), mx, my)) { net_save(st); return true; }
+    if (UiHit(SettingsNetworkCancel(st->net_manual, x, y), mx, my)) { st->net_edit = false; return true; }
     return false;
 }
 
@@ -521,7 +469,7 @@ static void net_key(Settings *st, const KeyEvent *k)
     if (k->scancode == KEY_ENTER && !k->extended) { net_save(st); return; }
     if (k->scancode == KEY_TAB || (k->extended && (k->scancode == KEY_UP || k->scancode == KEY_DOWN))) {
         int d = (k->scancode == KEY_UP || (k->scancode == KEY_TAB && k->shift)) ? -1 : 1, f = st->net_focus;
-        do f = (f + d + NET_FIELDS) % NET_FIELDS; while (!net_shown(st, f));
+        do f = (f + d + NET_FIELDS) % NET_FIELDS; while (!SettingsNetworkFieldShown(st->net_manual, f));
         st->net_focus = f;
         return;
     }
@@ -534,43 +482,44 @@ static void net_key(Settings *st, const KeyEvent *k)
     }
 }
 
-static int page_network(Settings *st, int x, int y, int w)
+_Static_assert(NET_IP6_MAX + 9 <= NOVA_WM_SETTINGS_NETWORK_ROWS, "Network visible row capacity");
+
+static void network_row(NovaWmSettingsNetworkInfo *out, const char *label, const char *value)
+{
+    NovaWmSettingsNetworkRow *row = &out->rows[out->count++];
+    strncpy(row->label, label, sizeof(row->label) - 1);
+    strncpy(row->value, value, sizeof(row->value) - 1);
+}
+
+static void describe_network(const Settings *st, NovaWmSettingsNetworkInfo *out)
 {
     NetStatus ns;
     NetGetStatus(&ns);
-    char mac[24], ip[20], mask[20], gw[20], dns[48], d2[20];
-    int top = y;
-
-    GdiRoundRect(RECT(x, y, w, 72), 8, UI_CARD, GDI_TRANSPARENT);
-    GdiTextBold(x + 16, y + 14, "Ethernet", UI_TEXT);
-    const char *state = !ns.present ? "No network adapter found" :
-                        !ns.link ? "Disconnected (no link)" :
-                        !ns.configured && ns.dhcp6 ? "Connected (IPv6, DHCPv6)" :
-                        !ns.configured ? "Connecting (waiting for DHCP)..." : "Connected";
-    GdiColor dot = ns.configured || ns.dhcp6 ? GDI_C(0x2E, 0xB8, 0x5C) :
-                   ns.link ? GDI_C(0xE8, 0xA8, 0x20) : GDI_C(0xD0, 0x40, 0x40);
-    GdiRoundRect(RECT(x + 16, y + 44, 10, 10), 5, dot, GDI_TRANSPARENT);
-    GdiTextT(x + 34, y + 40, state, UI_TEXT2);
-    if (ns.present && !st->net_edit) UiButton(r_net_edit(x, y, w), "Edit", false);
-    if (ns.present && st->net_edit) return net_form(st, x, top, w);
-    y += 88;
-    if (!ns.present) {
-        GdiTextT(x, y, "Plug in a network cable, or add a network adapter (Device Manager lists the ones found).",
-                 UI_TEXT2);
-        return y + GDI_FONT_H;
+    memset(out, 0, sizeof(*out));
+    out->state = !ns.present ? NOVA_WM_NET_ABSENT : !ns.link ? NOVA_WM_NET_DOWN :
+                 ns.configured ? NOVA_WM_NET_READY : ns.dhcp6 ? NOVA_WM_NET_IPV6 : NOVA_WM_NET_WAITING;
+    out->dot = ns.configured || ns.dhcp6 ? 2 : ns.link ? 1 : 0;
+    if (!ns.present) return;
+    if (st->net_edit) {
+        out->editing = true;
+        out->manual = st->net_manual;
+        out->focus = st->net_focus;
+        memcpy(out->fields, st->net_text, sizeof(out->fields));
+        strncpy(out->error, st->net_err, sizeof(out->error) - 1);
+        return;
     }
-
+    char mac[24], ip[20], mask[20], gw[20], dns[48], d2[20];
     ksnprintf(mac, sizeof(mac), "%02X-%02X-%02X-%02X-%02X-%02X", ns.mac[0], ns.mac[1],
               ns.mac[2], ns.mac[3], ns.mac[4], ns.mac[5]);
-    SettingsPaintValueRow(x, y, w, "Adapter", ns.adapter);          y += 50;
-    SettingsPaintValueRow(x, y, w, "Physical address (MAC)", mac);  y += 50;
+    network_row(out, "Adapter", ns.adapter);
+    network_row(out, "Physical address (MAC)", mac);
     for (int i = 0; i < ns.ip6_count; i++) {                  /* the DHCPv6 lease (RFC 8415) */
         if (!ns.ip6_dhcp[i]) continue;
         NetIp a6 = { .v6 = true };
         char text[48];
         memcpy(a6.a, ns.ip6[i], 16);
         NetFormatAddr(&a6, text, sizeof(text));
-        SettingsPaintValueRow(x, y, w, "IPv6 address (DHCPv6)", text); y += 50;
+        network_row(out, "IPv6 address (DHCPv6)", text);
     }
     if (ns.dhcp6) {
         char lease[64];
@@ -579,10 +528,10 @@ static int page_network(Settings *st, int x, int y, int w)
             UINT32 left = ns.dhcp6_valid > ns.dhcp6_age ? ns.dhcp6_valid - ns.dhcp6_age : 0;
             ksnprintf(lease, sizeof(lease), "Expires in %u min %u s (renewed before then)", (unsigned)(left / 60), (unsigned)(left % 60));
         }
-        SettingsPaintValueRow(x, y, w, "DHCPv6 lease", lease); y += 50;
+        network_row(out, "DHCPv6 lease", lease);
     }
-    if (ns.dns_suffix[0]) { SettingsPaintValueRow(x, y, w, "DNS suffix search list", ns.dns_suffix); y += 50; }
-    if (!ns.configured) return y - 6;
+    if (ns.dns_suffix[0]) { network_row(out, "DNS suffix search list", ns.dns_suffix); }
+    if (!ns.configured) return;
     NetFormatIp(ns.ip, ip, sizeof(ip));
     NetFormatIp(ns.mask, mask, sizeof(mask));
     NetFormatIp(ns.gw, gw, sizeof(gw));
@@ -593,16 +542,22 @@ static int page_network(Settings *st, int x, int y, int w)
         strcat(dns, ", ");
         strcat(dns, d2);
     }
-    SettingsPaintValueRow(x, y, w, ns.manual_ip ? "IPv4 address (manual)" : "IPv4 address (DHCP)", ip);  y += 50;
-    SettingsPaintValueRow(x, y, w, "Subnet mask", mask);            y += 50;
-    SettingsPaintValueRow(x, y, w, "Default gateway", ns.gw ? gw : "None"); y += 50;
-    SettingsPaintValueRow(x, y, w, ns.manual_dns ? "DNS servers (manual)" : "DNS servers", dns); y += 50;
+    network_row(out, ns.manual_ip ? "IPv4 address (manual)" : "IPv4 address (DHCP)", ip);
+    network_row(out, "Subnet mask", mask);
+    network_row(out, "Default gateway", ns.gw ? gw : "None");
+    network_row(out, ns.manual_dns ? "DNS servers (manual)" : "DNS servers", dns);
     char roots[48];
     int imported, n = NetRootCount(&imported);
     if (imported) ksnprintf(roots, sizeof(roots), "%d (%d imported)", n, imported);
     else          ksnprintf(roots, sizeof(roots), "%d (Mozilla CA list)", n);
-    SettingsPaintValueRow(x, y, w, "Trusted root certificates (HTTPS)", roots);
-    return y + 44;
+    network_row(out, "Trusted root certificates (HTTPS)", roots);
+}
+
+static int page_network(Settings *st, int x, int y, int w)
+{
+    NovaWmSettingsNetworkInfo network;
+    describe_network(st, &network);
+    return SettingsPaintNetwork(&network, x, y, w);
 }
 
 /* Wi-Fi: the adapter's state, the networks its last scan heard (a scan
@@ -2548,6 +2503,45 @@ bool SettingsCommitPrintersPaint(WND *w, const NovaWmSettingsPrinterPaint *p)
     describe_navigation(st, c, &f, &st->nb, NULL);
     int pos = describe_page_scroll(&st->sb, c, &f, SettingsPrinterBodyHeight(&p->printers), NULL);
     st->prn_gen = um_registry_generation();
+    if (st->sb.pos != pos) WmInvalidate();
+    return true;
+}
+
+static bool network_paint_allowed(const WND *w, GdiRect client)
+{
+    if (!SettingsIsWindow(w) || w->popup || w->owner || w->disabled || !SettingsClientPaintFits(client))
+        return false;
+    const Settings *st = w->user;
+    return st->page == SETTINGS_NETWORK && !st->check;
+}
+
+bool SettingsDescribeNetworkPaint(const WND *w, uint64_t generation, uint32_t scale,
+                                   NovaWmSettingsNetworkPaint *out)
+{
+    if (!w || !generation || !out || (scale != 1 && scale != 2) || scale != (uint32_t)GdiScale())
+        return false;
+    GdiRect c = WmClientRect(w);
+    if (!network_paint_allowed(w, c)) return false;
+    const Settings *st = w->user;
+    SettingsFrame f = SettingsFrameOf(c);
+    UiScroll nav = st->nb, content = st->sb;
+    *out = (NovaWmSettingsNetworkPaint){ .generation = generation, .width = c.w, .height = c.h, .scale = scale };
+    describe_network(st, &out->network);
+    describe_navigation(st, c, &f, &nav, &out->navigation);
+    int height = SettingsNetworkBodyHeight(&out->network);
+    out->content_pos = describe_page_scroll(&content, c, &f, height, &out->content_bar);
+    return true;
+}
+
+bool SettingsCommitNetworkPaint(WND *w, const NovaWmSettingsNetworkPaint *p)
+{
+    if (!w || !p) return false;
+    GdiRect c = WmClientRect(w);
+    if (!network_paint_allowed(w, c)) return false;
+    Settings *st = w->user;
+    SettingsFrame f = SettingsFrameOf(c);
+    describe_navigation(st, c, &f, &st->nb, NULL);
+    int pos = describe_page_scroll(&st->sb, c, &f, SettingsNetworkBodyHeight(&p->network), NULL);
     if (st->sb.pos != pos) WmInvalidate();
     return true;
 }

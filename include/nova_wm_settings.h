@@ -219,3 +219,33 @@ typedef struct {
 
 _Static_assert(offsetof(NovaWmSettingsPrinterPaint, printers) == 776, "WM Settings Printers layout");
 _Static_assert(sizeof(NovaWmSettingsPrinterPaint) == 3264, "WM Settings Printers ABI");
+
+#define NOVA_WM_SETTINGS_NETWORK_FIELDS 5
+#define NOVA_WM_SETTINGS_NETWORK_ROWS 20
+
+enum {
+    NOVA_WM_NET_ABSENT, NOVA_WM_NET_DOWN, NOVA_WM_NET_WAITING, NOVA_WM_NET_IPV6, NOVA_WM_NET_READY,
+};
+
+typedef struct {
+    char label[40], value[128];
+} NovaWmSettingsNetworkRow;
+
+typedef struct {
+    uint32_t state, dot, editing, manual, focus, count;
+    char fields[NOVA_WM_SETTINGS_NETWORK_FIELDS][16], error[96];
+    NovaWmSettingsNetworkRow rows[NOVA_WM_SETTINGS_NETWORK_ROWS];
+} NovaWmSettingsNetworkInfo;
+
+typedef struct {
+    uint64_t generation;
+    int32_t width, height;
+    uint32_t scale;
+    int32_t content_pos;
+    NovaWmScrollPaint content_bar;
+    NovaWmSettingsNavigation navigation;
+    NovaWmSettingsNetworkInfo network;
+} NovaWmSettingsNetworkPaint;
+
+_Static_assert(offsetof(NovaWmSettingsNetworkPaint, network) == 776, "WM Settings Network layout");
+_Static_assert(sizeof(NovaWmSettingsNetworkPaint) == 4336, "WM Settings Network ABI");

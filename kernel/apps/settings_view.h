@@ -163,3 +163,14 @@ GdiRect SettingsPrinterAdd(int x, int form_y, int w);
 int SettingsPrinterBodyHeight(const NovaWmSettingsPrinterInfo *printers);
 int SettingsPaintPrinters(const NovaWmSettingsPrinterInfo *printers, int x, int y, int w);
 bool SettingsPaintPrintersSnapshot(const NovaWmSettingsPrinterPaint *snapshot, uint64_t generation, GdiRect client);
+
+GdiRect SettingsNetworkEdit(int x, int y, int w);
+GdiRect SettingsNetworkChip(int x, int y, int index);
+bool SettingsNetworkFieldShown(bool manual, int field);
+GdiRect SettingsNetworkBox(bool manual, int x, int y, int w, int field);
+GdiRect SettingsNetworkSave(bool manual, int x, int y);
+GdiRect SettingsNetworkCancel(bool manual, int x, int y);
+const char *SettingsNetworkFieldLabel(int field);
+int SettingsNetworkBodyHeight(const NovaWmSettingsNetworkInfo *network);
+int SettingsPaintNetwork(const NovaWmSettingsNetworkInfo *network, int x, int y, int w);
+bool SettingsPaintNetworkSnapshot(const NovaWmSettingsNetworkPaint *snapshot, uint64_t generation, GdiRect client);

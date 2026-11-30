@@ -168,6 +168,7 @@ static struct {
         NovaWmSettingsTimePaint time;
         NovaWmSettingsAboutPaint about;
         NovaWmSettingsPrinterPaint printers;
+        NovaWmSettingsNetworkPaint network;
         NovaWmSettingsBackgroundPaint personalization;
     } paint, live;
     UINT64 generation, background;
@@ -546,6 +547,7 @@ static size_t scene_settings_bytes(UINT32 operation)
     if (operation == NOVA_WM_SCENE_SETTINGS_TIME_LANGUAGE) return sizeof(NovaWmSettingsTimePaint);
     if (operation == NOVA_WM_SCENE_SETTINGS_ABOUT) return sizeof(NovaWmSettingsAboutPaint);
     if (operation == NOVA_WM_SCENE_SETTINGS_PRINTERS) return sizeof(NovaWmSettingsPrinterPaint);
+    if (operation == NOVA_WM_SCENE_SETTINGS_NETWORK) return sizeof(NovaWmSettingsNetworkPaint);
     if (operation == NOVA_WM_SCENE_SETTINGS_BACKGROUND) return sizeof(NovaWmSettingsBackgroundPaint);
     if (operation == NOVA_WM_SCENE_SETTINGS_DISPLAY) return sizeof(NovaWmSettingsDisplayPaint);
     return sizeof(NovaWmSettingsSystemPaint);
@@ -1728,6 +1730,9 @@ static UINT64 scene_read_settings(const NovaWmSceneGrant *grant, UINT32 id, UINT
     bkl_acquire();
     bool captured;
     switch (operation) {
+    case NOVA_WM_SCENE_SETTINGS_NETWORK:
+        captured = SettingsDescribeNetworkPaint(w, grant->scene, grant->mode.scale, &g_scene_settings.paint.network);
+        break;
     case NOVA_WM_SCENE_SETTINGS_PRINTERS:
         captured = SettingsDescribePrintersPaint(w, grant->scene, grant->mode.scale, &g_scene_settings.paint.printers);
         break;
@@ -1781,6 +1786,9 @@ static bool scene_settings_matches(const NovaWmSceneGrant *grant, const WND *w)
         return SettingsDescribeTimePaint(w, grant->scene, grant->mode.scale, &g_scene_settings.live.time) &&
                !memcmp(&g_scene_settings.paint.time, &g_scene_settings.live.time,
                        sizeof(g_scene_settings.paint.time));
+    if (g_scene_settings.operation == NOVA_WM_SCENE_SETTINGS_NETWORK)
+        return SettingsDescribeNetworkPaint(w, grant->scene, grant->mode.scale, &g_scene_settings.live.network) &&
+               !memcmp(&g_scene_settings.paint.network, &g_scene_settings.live.network, sizeof(NovaWmSettingsNetworkPaint));
     if (g_scene_settings.operation == NOVA_WM_SCENE_SETTINGS_PRINTERS)
         return SettingsDescribePrintersPaint(w, grant->scene, grant->mode.scale, &g_scene_settings.live.printers) &&
                !memcmp(&g_scene_settings.paint.printers, &g_scene_settings.live.printers, sizeof(NovaWmSettingsPrinterPaint));
@@ -2010,7 +2018,9 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
             if (explorer || settings || photos || store) {
                 bkl_acquire();
                 if (explorer) ExplorerCommitPaint(explorer);
-                if (settings && g_scene_settings.operation == NOVA_WM_SCENE_SETTINGS_PRINTERS)
+                if (settings && g_scene_settings.operation == NOVA_WM_SCENE_SETTINGS_NETWORK)
+                    SettingsCommitNetworkPaint(settings, &g_scene_settings.paint.network);
+                else if (settings && g_scene_settings.operation == NOVA_WM_SCENE_SETTINGS_PRINTERS)
                     SettingsCommitPrintersPaint(settings, &g_scene_settings.paint.printers);
                 else if (settings && g_scene_settings.operation == NOVA_WM_SCENE_SETTINGS_ABOUT)
                     SettingsCommitAboutPaint(settings);
@@ -2157,7 +2167,7 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
     NovaWmRequest q = request.header;
     if (q.version != NOVA_WM_PROTOCOL_VERSION) return ST_REVISION_MISMATCH;
     if (q.size != size || q.reserved ||
-        q.operation < NOVA_WM_REGISTER || q.operation > NOVA_WM_SCENE_SETTINGS_PRINTERS ||
+        q.operation < NOVA_WM_REGISTER || q.operation > NOVA_WM_SCENE_SETTINGS_NETWORK ||
         (q.operation > NOVA_WM_SCENE_TERMINAL && q.operation < NOVA_WM_SCENE_SWITCHER) ||
         (q.operation > NOVA_WM_SCENE_SETTINGS_ABOUT && q.operation < NOVA_WM_SCENE_SETTINGS_PRINTERS))
         return ST_INVALID_PARAMETER;
@@ -2178,7 +2188,7 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         q.operation == NOVA_WM_SCENE_SETTINGS_SYSTEM || q.operation == NOVA_WM_SCENE_SETTINGS_DISPLAY ||
         q.operation == NOVA_WM_SCENE_SETTINGS_SOUND || q.operation == NOVA_WM_SCENE_SETTINGS_STORAGE ||
         q.operation == NOVA_WM_SCENE_SETTINGS_TIME_LANGUAGE || q.operation == NOVA_WM_SCENE_SETTINGS_ABOUT ||
-        q.operation == NOVA_WM_SCENE_SETTINGS_PRINTERS ||
+        q.operation == NOVA_WM_SCENE_SETTINGS_PRINTERS || q.operation == NOVA_WM_SCENE_SETTINGS_NETWORK ||
         q.operation == NOVA_WM_SCENE_SETTINGS_BACKGROUND || q.operation == NOVA_WM_SCENE_SETTINGS_BACKGROUND_PIXELS ||
         q.operation == NOVA_WM_SCENE_BACKDROP || q.operation == NOVA_WM_SCENE_WALLPAPER_PIXELS ||
         q.operation == NOVA_WM_SCENE_WORKSPACE || q.operation == NOVA_WM_SCENE_WORKSPACE_ICON ||
@@ -2379,6 +2389,7 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         case NOVA_WM_SCENE_SETTINGS_TIME_LANGUAGE:
         case NOVA_WM_SCENE_SETTINGS_ABOUT:
         case NOVA_WM_SCENE_SETTINGS_PRINTERS:
+        case NOVA_WM_SCENE_SETTINGS_NETWORK:
         case NOVA_WM_SCENE_SETTINGS_STORAGE:
         case NOVA_WM_SCENE_SETTINGS_SOUND:
         case NOVA_WM_SCENE_SETTINGS_BACKGROUND:
@@ -2569,7 +2580,8 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
                          q.operation == NOVA_WM_SCENE_SETTINGS_SOUND ||
                          q.operation == NOVA_WM_SCENE_SETTINGS_STORAGE || q.operation == NOVA_WM_SCENE_SETTINGS_ABOUT ||
                          q.operation == NOVA_WM_SCENE_SETTINGS_BACKGROUND ||
-                         q.operation == NOVA_WM_SCENE_SETTINGS_TIME_LANGUAGE || q.operation == NOVA_WM_SCENE_SETTINGS_PRINTERS)
+                         q.operation == NOVA_WM_SCENE_SETTINGS_TIME_LANGUAGE ||
+                         q.operation == NOVA_WM_SCENE_SETTINGS_PRINTERS || q.operation == NOVA_WM_SCENE_SETTINGS_NETWORK)
                     status = scene_read_settings(&grant, (UINT32)request.read.offset, q.operation, reply);
                 else if (q.operation == NOVA_WM_SCENE_START_SEARCH)
                     status = scene_read_start(&grant, reply);

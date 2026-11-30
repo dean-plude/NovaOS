@@ -25,6 +25,7 @@
 static char    g_path[RAMFS_PATH_MAX] = WALLPAPER_DEFAULT;
 static UINT32 *g_px;
 static int     g_w, g_h;
+static bool    g_opaque = true;
 static UINT64  g_adoption;                /* adopted decoded source, desktop lock */
 
 /* Work for the "wallpaper" thread and what it hands back, under g_lock */
@@ -32,6 +33,7 @@ static KSpinLock g_lock;
 static char    g_want[RAMFS_PATH_MAX];    /* a picture to decode ("" none) */
 static UINT32 *g_new_px;                  /* ... decoded, for the desktop to take */
 static int     g_new_w, g_new_h;
+static bool    g_new_opaque;
 static bool    g_new;
 static volatile bool g_running;           /* the thread is running */
 static volatile bool g_changed;
@@ -74,6 +76,14 @@ static bool decode(const char *path, UINT32 **px, int *w, int *h)
     GdiFree(copy);
     if (!ok) kprintf("[WALLPAPER] %s: not a picture NovaOS can show\n", path);
     return ok;
+}
+
+static bool opaque_image(const UINT32 *pixels, int width, int height)
+{
+    size_t count = (size_t)width * height;
+    for (size_t i = 0; i < count; ++i)
+        if ((pixels[i] >> 24) != 255) return false;
+    return true;
 }
 
 /* @px (w x h) shrunk into a THUMB_W x THUMB_H picture, its middle cut to that shape */
@@ -133,9 +143,12 @@ static void worker(void *arg)
             UINT32 *px;
             int w, h;
             if (decode(path, &px, &w, &h)) {
+                bool opaque = opaque_image(px, w, h);
                 st = spin_lock_irqsave(&g_lock);
                 UINT32 *old = g_new ? g_new_px : NULL;
-                g_new_px = px; g_new_w = w; g_new_h = h; g_new = true;
+                g_new_px = px; g_new_w = w; g_new_h = h;
+                g_new_opaque = opaque;
+                g_new = true;
                 spin_unlock_irqrestore(&g_lock, st);
                 kfree(old);
                 g_changed = true;
@@ -226,6 +239,7 @@ void WallpaperAdoptPending(void)
     if (g_new) {
         old = g_px;
         g_px = g_new_px; g_w = g_new_w; g_h = g_new_h;
+        g_opaque = g_new_opaque;
         advance_adoption();
         g_new = false;
         g_new_px = NULL;
@@ -236,6 +250,8 @@ void WallpaperAdoptPending(void)
 
 _Static_assert(PNG_MAX_DIM == NOVA_WM_WALLPAPER_MAX_DIM, "Wallpaper decoder dimension");
 _Static_assert(PNG_MAX_PIXELS * sizeof(UINT32) == NOVA_WM_WALLPAPER_MAX_BYTES, "Wallpaper decoder bytes");
+
+bool WallpaperAdoptedOpaque(void) { return g_opaque; }
 
 bool WallpaperDescribeAdopted(NovaWmWallpaperImage *out)
 {

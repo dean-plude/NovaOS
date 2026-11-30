@@ -1427,6 +1427,7 @@ static void load_theme(void)
 bool DesktopDescribeWallpaperPaint(NovaWmWallpaperPaint *out)
 {
     if (!out || !g_ready || RecoverySafeMode() || LogonActive() || ConsentActive()) return false;
+    if (g_theme == NOVA_WM_WALLPAPER_AURORA && !WallpaperAdoptedOpaque()) return false;
     *out = (NovaWmWallpaperPaint){ .theme = (uint32_t)g_theme };
     if (g_theme == NOVA_WM_WALLPAPER_AURORA)
         WallpaperDescribeAdopted(&out->image);

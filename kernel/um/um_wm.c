@@ -253,29 +253,82 @@ static UINT64 display_ctl(UmProcess *p, const NovaWmDisplayRequest *r, UINT64 re
 #endif
 }
 
+_Static_assert(NOVA_WM_SURFACE_LIMIT == WM_MAX_WINDOWS, "surface list fits the WM window table");
+
+static UINT64 surface_list(UINT64 reply)
+{
+    WND *order[WM_MAX_WINDOWS];
+    int count = WmListPaintOrder(order);
+    NovaWmSurfaceList list;
+    list.count = 0;
+    list.reserved = 0;
+    for (int i = 0; i < count; i++) {
+        if (UmGuiWmDescribeSurface(order[i], g_session, &list.surfaces[list.count]))
+            list.count++;
+    }
+    size_t size = offsetof(NovaWmSurfaceList, surfaces) + list.count * sizeof(list.surfaces[0]);
+    list.header = make_reply((UINT32)size, NOVA_WM_EVENT_SURFACE_LIST, 0);
+    return NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, &list, size)) ? 0 : UM_STATUS_ACCESS_VIOLATION;
+}
+
+static UINT64 surface_ctl(const NovaWmCopySurfaceRequest *r, UINT64 reply, size_t bytes)
+{
+    if (LogonActive() || ConsentActive()) return ST_ACCESS_DENIED;
+    if (r->header.operation == NOVA_WM_LIST_SURFACES) return surface_list(reply);
+
+    void *pixels = kmalloc(bytes);
+    if (!pixels) return ST_NO_MEMORY;
+    UINT64 status;
+    if (!UmGuiWmCopySurface(g_session, &r->expected, &r->slice, pixels, bytes))
+        status = ST_INVALID_DEVICE_STATE;
+    else
+        status = NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, pixels, bytes)) ? 0 : UM_STATUS_ACCESS_VIOLATION;
+    kfree(pixels);
+    return status;
+}
+
 static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply_size)
 {
     UmProcess *p = UmCurrent();
     if (!p || p->wow || !p->wm_role) return ST_ACCESS_DENIED;
-    NovaWmDisplayRequest request = {0};
-    if (size != sizeof(request.header) && size != sizeof(request)) return ST_INVALID_PARAMETER;
+    union {
+        NovaWmRequest header;
+        NovaWmDisplayRequest display;
+        NovaWmCopySurfaceRequest surface;
+    } request = {0};
+    if (size != sizeof(request.header) && size != sizeof(request.display) &&
+        size != sizeof(request.surface)) return ST_INVALID_PARAMETER;
     if (!NT_SUCCESS(CopyFromUser(&request, (const void *)(uintptr_t)address, size)))
         return UM_STATUS_ACCESS_VIOLATION;
     NovaWmRequest q = request.header;
     if (q.version != NOVA_WM_PROTOCOL_VERSION) return ST_REVISION_MISMATCH;
     if (q.size != size || q.reserved ||
-        q.operation < NOVA_WM_REGISTER || q.operation > NOVA_WM_DISPLAY_RELEASE)
+        q.operation < NOVA_WM_REGISTER || q.operation > NOVA_WM_COPY_SURFACE)
         return ST_INVALID_PARAMETER;
-    bool extended = q.operation == NOVA_WM_DISPLAY_PRESENT || q.operation == NOVA_WM_DISPLAY_RELEASE;
-    if (size != (extended ? sizeof(request) : sizeof(q))) return ST_INVALID_PARAMETER;
+    size_t expected_size = sizeof(q);
+    if (q.operation == NOVA_WM_COPY_SURFACE) expected_size = sizeof(request.surface);
+    if (q.operation == NOVA_WM_DISPLAY_PRESENT || q.operation == NOVA_WM_DISPLAY_RELEASE)
+        expected_size = sizeof(request.display);
+    if (size != expected_size) return ST_INVALID_PARAMETER;
     if (q.wait_ms > NOVA_WM_WAIT_MAX_MS || (q.operation != NOVA_WM_WAIT && q.wait_ms))
         return ST_INVALID_PARAMETER;
     bool sequence_required = q.operation == NOVA_WM_ACK || q.operation == NOVA_WM_DISPLAY_PRESENT;
     if ((q.sequence != 0) != sequence_required) return ST_INVALID_PARAMETER;
-    if (q.operation == NOVA_WM_DISPLAY_RELEASE && (request.x || request.y || request.width || request.height))
+    if (q.operation == NOVA_WM_DISPLAY_RELEASE &&
+        (request.display.x || request.display.y || request.display.width || request.display.height))
         return ST_INVALID_PARAMETER;
-    UINT64 expected_reply = q.operation == NOVA_WM_DISPLAY_ACQUIRE ? sizeof(NovaWmDisplayGrant) : sizeof(NovaWmReply);
-    if (q.operation == NOVA_WM_ACK || q.operation == NOVA_WM_DISPLAY_RELEASE) expected_reply = 0;
+    UINT64 expected_reply = sizeof(NovaWmReply);
+    switch (q.operation) {
+        case NOVA_WM_ACK:
+        case NOVA_WM_DISPLAY_RELEASE: expected_reply = 0; break;
+        case NOVA_WM_DISPLAY_ACQUIRE: expected_reply = sizeof(NovaWmDisplayGrant); break;
+        case NOVA_WM_LIST_SURFACES: expected_reply = sizeof(NovaWmSurfaceList); break;
+        case NOVA_WM_COPY_SURFACE:
+            if (!NovaWmSurfaceSliceFits(&request.surface.expected, &request.surface.slice, reply_size))
+                return ST_INVALID_PARAMETER;
+            expected_reply = reply_size;
+            break;
+    }
     if (reply_size != expected_reply || (!reply) != (!expected_reply)) return ST_INVALID_PARAMETER;
     if (q.operation == NOVA_WM_REGISTER ? q.epoch != 0 : q.epoch == 0)
         return ST_INVALID_PARAMETER;
@@ -301,8 +354,10 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
             }
         } else if (!g_registered || q.epoch != g_epoch) {
             status = ST_INVALID_DEVICE_STATE;
+        } else if (q.operation == NOVA_WM_LIST_SURFACES || q.operation == NOVA_WM_COPY_SURFACE) {
+            status = surface_ctl(&request.surface, reply, reply_size);
         } else if (q.operation >= NOVA_WM_DISPLAY_ACQUIRE) {
-            status = display_ctl(p, &request, reply);
+            status = display_ctl(p, &request.display, reply);
         } else if (q.operation == NOVA_WM_ACK) {
             if (!g_delivered || q.sequence != g_pending) status = ST_INVALID_DEVICE_STATE;
             else {

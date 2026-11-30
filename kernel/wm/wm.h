@@ -180,6 +180,8 @@ WND *WmFindApp(int app);
 int  WmWindowCount(void);
 /* Windows (minimized ones too), topmost first; returns how many (<= max). */
 int  WmListWindows(WND **out, int max);
+/* Visible windows in paint order, including popups. Desktop lock held. */
+int  WmListPaintOrder(WND *order[WM_MAX_WINDOWS]);
 
 /* Tile a window: WM_SNAP_LEFT/RIGHT (half the work area), WM_SNAP_MAX,
  * or WM_SNAP_RESTORE (back to its normal size and place). */

@@ -991,10 +991,9 @@ void WmComposite(void)
     WmFrameProfile(t0, all, spoiled);
 }
 
-static void draw_windows(bool partial)
+int WmListPaintOrder(WND *order[WM_MAX_WINDOWS])
 {
     /* Windows, ascending z-order */
-    WND *order[WM_MAX_WINDOWS];
     int  n = 0;
     for (int i = 0; i < WM_MAX_WINDOWS; i++) {
         if (!shown(&g_windows[i])) continue;
@@ -1006,6 +1005,13 @@ static void draw_windows(bool partial)
         }
         order[j] = w;
     }
+    return n;
+}
+
+static void draw_windows(bool partial)
+{
+    WND *order[WM_MAX_WINDOWS];
+    int n = WmListPaintOrder(order);
     for (int i = 0; i < n; i++)
         if (!partial || GdiInClip(painted_rect(order[i]))) draw_window(order[i]);
 

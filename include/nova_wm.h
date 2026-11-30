@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "nova_wm_surface.h"
 
 #define NOVA_WM_PROTOCOL_VERSION 1
 #define NOVA_WM_WAIT_MAX_MS 1000
@@ -14,6 +15,8 @@ enum {
     NOVA_WM_DISPLAY_ACQUIRE = 4,
     NOVA_WM_DISPLAY_PRESENT = 5,
     NOVA_WM_DISPLAY_RELEASE = 6,
+    NOVA_WM_LIST_SURFACES = 7,
+    NOVA_WM_COPY_SURFACE = 8,
 };
 
 enum {
@@ -21,6 +24,7 @@ enum {
     NOVA_WM_EVENT_PING = 1,
     NOVA_WM_EVENT_DISPLAY_GRANT = 2,
     NOVA_WM_EVENT_DISPLAY_ACK = 3,
+    NOVA_WM_EVENT_SURFACE_LIST = 4,
 };
 
 typedef struct NovaWmRequest {
@@ -68,6 +72,27 @@ typedef struct NovaWmDisplayRequest {
     uint32_t width, height;
 } NovaWmDisplayRequest;
 
+#define NOVA_WM_SURFACE_LIMIT 64
+
+/* LIST needs space for this entire structure. It returns the populated
+ * prefix of header.size bytes, with surfaces ordered back to front. */
+typedef struct NovaWmSurfaceList {
+    NovaWmReply header;
+    uint32_t count, reserved;
+    NovaWmSurfaceDesc surfaces[NOVA_WM_SURFACE_LIMIT];
+} NovaWmSurfaceList;
+
+/* COPY returns the tightly packed bytes of the requested slice. */
+typedef struct NovaWmCopySurfaceRequest {
+    NovaWmRequest header;
+    NovaWmSurfaceDesc expected;
+    NovaWmSurfaceSlice slice;
+} NovaWmCopySurfaceRequest;
+
+_Static_assert(sizeof(NovaWmSurfaceList) == 3112, "WM surface list ABI");
+_Static_assert(offsetof(NovaWmSurfaceList, surfaces) == 40, "WM surface list prefix ABI");
+_Static_assert(sizeof(NovaWmCopySurfaceRequest) == 96, "WM surface copy request ABI");
+_Static_assert(offsetof(NovaWmCopySurfaceRequest, slice) == 80, "WM surface copy slice ABI");
 _Static_assert(sizeof(NovaWmDisplayGrant) == 88, "WM display grant ABI");
 _Static_assert(sizeof(NovaWmDisplayRequest) == 64, "WM display request ABI");
 _Static_assert(offsetof(NovaWmDisplayGrant, address) == 48, "WM display address ABI");

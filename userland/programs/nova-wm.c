@@ -1,5 +1,6 @@
 /* Control peer for the kernel-launched WM process. */
 #include <stdio.h>
+#include <string.h>
 #include <winternl.h>
 #include <windows.h>
 #include "../../include/nova_wm.h"
@@ -184,6 +185,128 @@ static int display_step(uint64_t epoch, uint32_t session)
     return 1;
 }
 
+static NovaWmRequest surface_list_request(uint64_t epoch)
+{
+    return (NovaWmRequest){
+        .size = sizeof(NovaWmRequest), .version = NOVA_WM_PROTOCOL_VERSION,
+        .operation = NOVA_WM_LIST_SURFACES, .epoch = epoch,
+    };
+}
+
+static NovaWmCopySurfaceRequest surface_copy_request(uint64_t epoch)
+{
+    return (NovaWmCopySurfaceRequest){
+        .header = {
+            .size = sizeof(NovaWmCopySurfaceRequest), .version = NOVA_WM_PROTOCOL_VERSION,
+            .operation = NOVA_WM_COPY_SURFACE, .epoch = epoch,
+        },
+    };
+}
+
+static LONG copy_surface(const NovaWmCopySurfaceRequest *r, void *pixels, ULONG bytes)
+{
+    return NtNovaWmCtl(&r->header, sizeof(*r), pixels, bytes);
+}
+
+static int nonowner_surface_checks(void)
+{
+    NovaWmRequest list_request = surface_list_request(1);
+    NovaWmSurfaceList list;
+    list.header.size = UINT32_C(0xdeadbeef);
+    if (NtNovaWmCtl(&list_request, sizeof(list_request), &list, sizeof(list)) != ST_ACCESS_DENIED ||
+        list.header.size != UINT32_C(0xdeadbeef))
+        return 0;
+
+    NovaWmCopySurfaceRequest r = surface_copy_request(1);
+    r.expected = (NovaWmSurfaceDesc){
+        .generation = 1, .id = 1, .format = NOVA_WM_SURFACE_COLORREF,
+        .width = 1, .height = 1, .scale = 1, .stride_bytes = 4,
+    };
+    r.slice.width = r.slice.height = 1;
+    uint32_t pixel = UINT32_C(0xdeadbeef);
+    if (copy_surface(&r, &pixel, sizeof(pixel)) != ST_ACCESS_DENIED || pixel != UINT32_C(0xdeadbeef))
+        return 0;
+
+    puts("nova-wm: ordinary launch denied surface list and copy");
+    return 1;
+}
+
+static int surface_bad_copy_checks(NovaWmCopySurfaceRequest r)
+{
+    static const uint32_t sentinel[] = { 0xdeadbeef, 0xdeadbeef, 0xdeadbeef, 0xdeadbeef };
+    uint32_t output[4];
+    memcpy(output, sentinel, sizeof(output));
+    r.expected.generation ^= UINT64_C(0x8000000000000000);
+    if (!r.expected.generation) r.expected.generation = 1;
+    if (copy_surface(&r, output, sizeof(output)) != ST_INVALID_DEVICE_STATE ||
+        memcmp(output, sentinel, sizeof(output)))
+        return 0;
+    r.slice.x = UINT32_MAX;
+    if (copy_surface(&r, output, sizeof(output)) != ST_INVALID_PARAMETER ||
+        memcmp(output, sentinel, sizeof(output)))
+        return 0;
+    puts("nova-wm: stale surface generation and out-of-bounds slice rejected");
+    return 1;
+}
+
+static int surface_step(uint64_t epoch, uint32_t session)
+{
+    static NovaWmCopySurfaceRequest accepted;
+    static int retired_checked;
+    if (retired_checked) return 1;
+
+    NovaWmSurfaceList list;
+    NovaWmRequest request = surface_list_request(epoch);
+    LONG status = NtNovaWmCtl(&request, sizeof(request), &list, sizeof(list));
+    if (status == ST_ACCESS_DENIED) return 1;
+    if (status || list.header.version != NOVA_WM_PROTOCOL_VERSION ||
+        list.header.event != NOVA_WM_EVENT_SURFACE_LIST || list.header.epoch != epoch ||
+        list.header.session != session || list.header.sequence || list.header.reserved ||
+        list.reserved || list.count > NOVA_WM_SURFACE_LIMIT ||
+        list.header.size != offsetof(NovaWmSurfaceList, surfaces) + list.count * sizeof(list.surfaces[0]))
+        return 0;
+
+    if (accepted.expected.id) {
+        for (uint32_t i = 0; i < list.count; i++)
+            if (!memcmp(&list.surfaces[i], &accepted.expected, sizeof(accepted.expected))) return 1;
+        static const uint32_t sentinel[] = { 0xdeadbeef, 0xdeadbeef, 0xdeadbeef, 0xdeadbeef };
+        uint32_t output[4];
+        memcpy(output, sentinel, sizeof(output));
+        status = copy_surface(&accepted, output, sizeof(output));
+        if (status == ST_ACCESS_DENIED) return 1;
+        if (status != ST_INVALID_DEVICE_STATE || memcmp(output, sentinel, sizeof(output))) return 0;
+        puts("nova-wm: previous surface no longer exposed and old copy rejected");
+        fflush(stdout);
+        retired_checked = 1;
+        return 1;
+    }
+
+    /* Try the frontmost exposed window first. A newly created bitmap can
+     * still be zero before its first WM_PAINT; wait for drawn pixels. */
+    for (uint32_t i = list.count; i > 0; i--) {
+        NovaWmCopySurfaceRequest r = surface_copy_request(epoch);
+        r.expected = list.surfaces[i - 1];
+        /* Keep the sample below WinHello's header during its periodic repaint. */
+        uint32_t y = r.expected.height > 50 ? 48 * r.expected.scale : 4;
+        r.slice = (NovaWmSurfaceSlice){ .x = 4, .y = y, .width = 2, .height = 2 };
+        uint32_t pixels[4];
+        if (!NovaWmSurfaceSliceFits(&r.expected, &r.slice, sizeof(pixels))) continue;
+        status = copy_surface(&r, pixels, sizeof(pixels));
+        if (status == ST_ACCESS_DENIED) return 1;
+        if (status == ST_INVALID_DEVICE_STATE) continue;    /* changed after LIST */
+        if (status) return 0;
+        if (!(pixels[0] | pixels[1] | pixels[2] | pixels[3])) continue;
+        if (!surface_bad_copy_checks(r)) return 0;
+        accepted = r;
+        printf("nova-wm: copied Win32 bitmap %u generation %llu sample %08x %08x %08x %08x\n",
+               r.expected.id, (unsigned long long)r.expected.generation,
+               pixels[0], pixels[1], pixels[2], pixels[3]);
+        fflush(stdout);
+        break;
+    }
+    return 1;
+}
+
 int main(void)
 {
     NovaWmRequest request = {
@@ -205,6 +328,7 @@ int main(void)
         probe.header.operation = NOVA_WM_DISPLAY_RELEASE;
         probe.header.sequence = probe.width = probe.height = 0;
         if (NtNovaWmCtl(&probe.header, sizeof(probe), NULL, 0) != ST_ACCESS_DENIED) return 1;
+        if (!nonowner_surface_checks()) return 1;
         puts("nova-wm: ordinary launch has no compositor role");
         return 0;
     }
@@ -226,6 +350,10 @@ int main(void)
         request.wait_ms = 0;
         request.sequence = reply.sequence;
         if (ctl(&request, NULL)) return 1;
+        if (!surface_step(request.epoch, session)) {
+            puts("nova-wm: client surface test failed");
+            return 1;
+        }
         if (!display_step(request.epoch, session)) {
             puts("nova-wm: display grant test failed");
             return 1;

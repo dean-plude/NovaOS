@@ -44,6 +44,7 @@
 #include <GL/gl.h>
 #include <GL/glext.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <math.h>
 #include <string.h>
 #include <cpuid.h>
@@ -398,6 +399,138 @@ static int present_test(void)
     return fail != 0;
 }
 
+/* A controlled direct writer followed by a GDI repaint of the same window.
+ * The host waits for the delivered direct frame before sending F8. */
+enum {
+    WRITER_W = 256, WRITER_H = 192,
+    GPU_OPEN = 2, GPU_SUBMIT = 3, GPU_FREE = 6, GPU_SYNC_CREATE = 7,
+    GPU_WAIT = 10, GPU_RESOURCE_CREATE = 11, GPU_PRESENT = 13, GPU_STOP = 15,
+    VIRGL2 = 2, VIRGL_TEXTURE_2D = 2, VIRGL_BGRA8 = 1, VIRGL_RENDER_TARGET = 1u << 1,
+    VIRGL_CREATE_OBJECT = 1, VIRGL_OBJECT_SURFACE = 8,
+    VIRGL_SET_FRAMEBUFFER = 5, VIRGL_CLEAR = 7, PIPE_CLEAR_COLOR0 = 1u << 2
+};
+
+#define VIRGL_PACKET(command, object, words) ((command) | ((object) << 8) | ((words) << 16))
+
+typedef struct {
+    uint32_t params[10], resource, pad;
+    uint64_t bytes;
+} WriterResource;
+typedef struct {
+    uint64_t stream;
+    uint32_t bytes, ring, count, pad;
+    uint64_t syncs, values;
+} WriterSubmit;
+typedef struct {
+    uint32_t count, any;
+    uint64_t timeout_ns, syncs, values;
+} WriterWait;
+typedef struct {
+    uint32_t hwnd, flags;
+    int32_t x, y, w, h;
+} WriterPresent;
+
+_Static_assert(sizeof(WriterResource) == 56 && sizeof(WriterSubmit) == 40 &&
+               sizeof(WriterWait) == 32 && sizeof(WriterPresent) == 24, "GPU wire sizes");
+
+static PFN_NtNovaGpuCtl writer_ctl;
+static BOOL writer_repaint, writer_close;
+
+static LRESULT CALLBACK writer_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
+{
+    if (msg == WM_ERASEBKGND) return 1;
+    if (msg == WM_CLOSE || (msg == WM_KEYDOWN && wparam == VK_F9)) {
+        writer_close = TRUE;
+        return 0;
+    }
+    if (msg == WM_KEYDOWN && wparam == VK_F8 && !writer_repaint) {
+        writer_ctl(0, GPU_STOP, (ULONG_PTR)hwnd, NULL);
+        writer_repaint = TRUE;
+        InvalidateRect(hwnd, NULL, FALSE);
+        printf("writer: requested full cyan software repaint\n");
+        return 0;
+    }
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT paint;
+        HDC dc = BeginPaint(hwnd, &paint);
+        HBRUSH brush = writer_repaint ? CreateSolidBrush(RGB(0, 255, 255)) :
+                                        (HBRUSH)GetStockObject(BLACK_BRUSH);
+        FillRect(dc, &paint.rcPaint, brush);
+        if (writer_repaint) DeleteObject(brush);
+        EndPaint(hwnd, &paint);
+        return 0;
+    }
+    return DefWindowProcA(hwnd, msg, wparam, lparam);
+}
+
+static BOOL writer_render(INT_PTR context, uint32_t texture)
+{
+    const uint32_t surface = 1, one = 0x3f800000;  /* IEEE-754 1.0f */
+    const uint32_t stream[] = {
+        VIRGL_PACKET(VIRGL_CREATE_OBJECT, VIRGL_OBJECT_SURFACE, 5), surface, texture, VIRGL_BGRA8, 0, 0,
+        VIRGL_PACKET(VIRGL_SET_FRAMEBUFFER, 0, 3), 1, 0, surface,
+        VIRGL_PACKET(VIRGL_CLEAR, 0, 8), PIPE_CLEAR_COLOR0, one, 0, one, one, 0, 0, 0
+    };
+    LONG_PTR timeline = writer_ctl(context, GPU_SYNC_CREATE, 0, NULL);
+    if (timeline <= 0) return FALSE;
+    const uint32_t sync = (uint32_t)timeline;
+    const uint64_t value = 1;
+    WriterSubmit submit = { (uintptr_t)stream, sizeof(stream), 0, 1, 0, (uintptr_t)&sync, (uintptr_t)&value };
+    WriterWait wait = { 1, 0, 3000000000ull, (uintptr_t)&sync, (uintptr_t)&value };
+    return writer_ctl(context, GPU_SUBMIT, 0, &submit) == 0 && writer_ctl(context, GPU_WAIT, 0, &wait) == 0;
+}
+
+static int writer_test(void)
+{
+    writer_ctl = (PFN_NtNovaGpuCtl)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtNovaGpuCtl");
+    INT_PTR context = writer_ctl ? writer_ctl(0, GPU_OPEN, VIRGL2, NULL) : 0;
+    if (context <= 0) { printf("writer: VirGL2 context failed\n"); return 1; }
+    WriterResource resource = { .params = {
+        VIRGL_TEXTURE_2D, VIRGL_BGRA8, VIRGL_RENDER_TARGET, WRITER_W, WRITER_H, 1, 1, 0, 0, 0
+    } }; /* A typed host texture with byte count 0 owns no guest backing. */
+    LONG_PTR key = writer_ctl(context, GPU_RESOURCE_CREATE, 0, &resource);
+    HWND hwnd = NULL;
+    int result = 1;
+    if (key > 0 && resource.resource && writer_render(context, resource.resource)) {
+        HINSTANCE instance = GetModuleHandleA(NULL);
+        WNDCLASSA window_class = { .lpfnWndProc = writer_proc, .hInstance = instance,
+                                   .lpszClassName = "gltest-writer" };
+        RegisterClassA(&window_class);
+        RECT rect = {0, 0, WRITER_W, WRITER_H};
+        AdjustWindowRect(&rect, WS_OVERLAPPEDWINDOW, FALSE);
+        hwnd = CreateWindowA(window_class.lpszClassName, "VirGL writer QA",
+                             WS_OVERLAPPEDWINDOW | WS_VISIBLE, 100, 100,
+                             rect.right - rect.left, rect.bottom - rect.top, NULL, NULL, instance, NULL);
+        POINT origin = {0, 0};
+        if (hwnd && ClientToScreen(hwnd, &origin)) {
+            pointer_away();
+            WriterPresent present = { (uint32_t)(uintptr_t)hwnd, 0, origin.x, origin.y, WRITER_W, WRITER_H };
+            DWORD start = GetTickCount();
+            while (!writer_close && !writer_repaint && GetTickCount() - start < 10000) {
+                pump();
+                if (writer_close || writer_repaint) break;
+                if (writer_ctl(context, GPU_PRESENT, (ULONG_PTR)key, &present) == 0) {
+                    printf("writer: magenta submitted at %ld %ld %d %d; F8 repaints, F9 exits\n",
+                           origin.x, origin.y, WRITER_W, WRITER_H);
+                    result = 0;
+                    break;
+                }
+                Sleep(15);  /* allow acknowledged source and target attachment */
+            }
+            start = GetTickCount();
+            while (!result && !writer_close && GetTickCount() - start < 30000) {
+                pump();
+                Sleep(15);
+            }
+        }
+    }
+    if (hwnd) DestroyWindow(hwnd);
+    if (key > 0) writer_ctl(context, GPU_FREE, (ULONG_PTR)key, NULL);
+    CloseHandle((HANDLE)context);
+    if (result) printf("writer: no accepted typed direct frame\n");
+    return result;
+}
+
 /* ---- direct presentation on the monitors -------------------------------- */
 static BOOL CALLBACK monitor_n(HMONITOR m, HDC dc, LPRECT r, LPARAM l)
 {
@@ -587,6 +720,7 @@ static int colors_test(void)
 int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
+    if (argc > 1 && !strcmp(argv[1], "writer")) return writer_test();
     if (argc > 1 && (!strcmp(argv[1], "fpsrun") || !strcmp(argv[1], "fps") || !strcmp(argv[1], "colors") ||
                      !strcmp(argv[1], "present") || !strcmp(argv[1], "monitors"))) {
         WNDCLASSA wc = { CS_OWNDC, proc, 0, 0, GetModuleHandleA(NULL), 0, LoadCursor(NULL, IDC_ARROW), 0, 0, "gltest" };

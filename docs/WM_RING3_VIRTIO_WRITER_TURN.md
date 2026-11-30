@@ -125,6 +125,34 @@ again. Ordinary hotplug and modeset continue through their existing
 paths.
 [Driver lifecycle](../kernel/drivers/virtio_gpu.c) · [S3 recovery](../kernel/ke/sleep.c)
 
+## VirGL writer diagnostic
+
+Build with `-DNOVA_WM_GL_SCANOUT_DIAG=ON` as its own experimental
+profile. Use one active RAM primary on macOS UTM-derived QEMU with
+`virtio-vga-gl,id=gpu,blob=on,hostmem=1G,max_outputs=2,xres=1920,yres=1080`
+and a private Unix SPICE GL socket. In the normal signed-in desktop, run
+`gltest present` and let it close its warmup window. Check its legacy
+direct counters and, if capturing the warmup, the four quadrant colors.
+
+The diagnostic observes an accepted legacy write on that output, waits
+for the legacy overlay and notification worker to clear, and checks exact
+VirGL2 capability replies and retirement of the captured write frontier
+outside the desktop lock. It arms only after the signed-in session, output
+binding, queue epoch and frontier are checked again. A software-only device
+reports `[WM GL DIAG] refused arm; no 3D capability`.
+
+Wait for `[WM GL DIAG] software ready serial`, then run `gltest writer`
+or `gltest32 writer`. It presents one host-only VirGL texture with a
+solid magenta client area. Observe `direct sealed serial` and
+`direct delivered serial` for that write and sample the magenta RGB
+pixels well within the client rectangle reported by the fixture. Capture
+through the primary SPICE GL channel without moving the pointer or
+changing focus. Send F8, then check `drained; fresh bitmap ticket` for
+the same owner and `full software delivered serial` followed by disarm.
+Sample cyan pixels in the same rectangle and press F9 to exit. A fresh boot
+is required for the other PE architecture. This profile resumes legacy
+software presentation after the successful handoff.
+
 ## Before activation
 
 - Prepare a live producer context before arming and recover its context

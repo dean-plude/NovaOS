@@ -128,8 +128,14 @@ class CIRebuildTests(unittest.TestCase):
             root = Path(d)
             for name in manifest.FILES:
                 (root / name).write_bytes(name.encode())
-            manifest.stamp(root, 'commit-a')
-            manifest.verify(root, 'commit-a')
+            cache = root / 'CMakeCache.txt'
+            cache.write_text('NOVA_WM_SCENE_TEST:BOOL=ON\nNOVA_WM_SURFACES_ONLY:BOOL=ON\n')
+            with self.assertRaises(ValueError):
+                manifest.stamp(root, 'commit-a', 'transitional')
+            manifest.stamp(root, 'commit-a', 'dedicated')
+            manifest.verify(root, 'commit-a', 'dedicated')
+            with self.assertRaises(ValueError):
+                manifest.verify(root, 'commit-a', 'transitional')
             with self.assertRaises(ValueError):
                 manifest.verify(root, 'commit-b')
             (root / 'nova.img').write_bytes(b'corrupt')
@@ -138,6 +144,11 @@ class CIRebuildTests(unittest.TestCase):
             (root / 'nova.img').unlink()
             with self.assertRaises(FileNotFoundError):
                 manifest.verify(root, 'commit-a')
+            manifest.verify(root, 'commit-a', 'dedicated', ('nova.iso', 'kernel.elf', 'bootx64.efi'))
+            with cache.open('a') as f:
+                f.write('NOVA_WM_ROLE_TEST:BOOL=ON\n')
+            with self.assertRaises(ValueError):
+                manifest.stamp(root, 'commit-a', 'dedicated')
 
     def test_kvm_probe_requires_supported_api_and_actual_vm(self):
         with tempfile.NamedTemporaryFile() as f:

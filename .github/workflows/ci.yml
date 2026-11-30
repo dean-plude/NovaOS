@@ -87,10 +87,13 @@ jobs:
         path: build
     - name: Verify tested image
       id: verify
-      run: python3 tools/ci/image_manifest.py verify --sha "$GITHUB_SHA"
+      run: python3 tools/ci/image_manifest.py verify --sha "$GITHUB_SHA" --profile transitional
     - name: Run regressions
-      run: python3 tools/selftest.py --suite "$SUITE" --img build/nova.img --out "selftest-$SUITE" --junit "selftest-$SUITE/junit.xml"
-        ${SHARD:+--shard "$SHARD/$SHARDS"} --summary "$GITHUB_STEP_SUMMARY"
+      run: |
+        mkdir -p "selftest-$SUITE"
+        cp build/ci-image.json "selftest-$SUITE/"
+        python3 tools/selftest.py --suite "$SUITE" --img build/nova.img --out "selftest-$SUITE" \
+          --junit "selftest-$SUITE/junit.xml" ${SHARD:+--shard "$SHARD/$SHARDS"} --summary "$GITHUB_STEP_SUMMARY"
     - name: Keep selftest-${{ matrix.suite }}
       uses: actions/upload-artifact@v4
       if: always()
@@ -101,8 +104,11 @@ jobs:
         retention-days: 14
     - name: Compatibility smoke
       if: always() && matrix.suite == 'core' && steps.verify.outcome == 'success'
-      run: python3 tools/compat_smoke.py --img build/nova.img --out compat-smoke-out --junit compat-smoke-out/junit.xml
-        --summary "$GITHUB_STEP_SUMMARY"
+      run: |
+        mkdir -p compat-smoke-out
+        cp build/ci-image.json compat-smoke-out/
+        python3 tools/compat_smoke.py --img build/nova.img --out compat-smoke-out --junit compat-smoke-out/junit.xml \
+          --summary "$GITHUB_STEP_SUMMARY"
     - name: Keep compat-smoke-out
       uses: actions/upload-artifact@v4
       if: always() && matrix.suite == 'core'
@@ -168,7 +174,7 @@ jobs:
         name: nova-image
         path: build
     - name: Verify tested image
-      run: python3 tools/ci/image_manifest.py verify --sha "$GITHUB_SHA"
+      run: python3 tools/ci/image_manifest.py verify --sha "$GITHUB_SHA" --profile transitional
     - name: Cache the Mesa, DXVK and 7-Zip downloads
       uses: actions/cache@v4
       with:
@@ -222,6 +228,7 @@ jobs:
         export NOVARUN_QEMU="$HOME/qv/bin/qemu-system-x86_64" LD_LIBRARY_PATH="$HOME/qv/lib/x86_64-linux-gnu"
         # what the host side was doing when a test hangs (tools/ci/host_watch.py)
         mkdir -p graphics-out
+        cp build/ci-image.json graphics-out/
         export VIRGL_LOG_LEVEL=debug VIRGL_LOG_FILE="$PWD/graphics-out/virglrenderer-%PID%.log"
         python3 tools/ci/host_watch.py graphics-out &
         # the host's CPU time in each turn of gltest fps (tools/ci/host_profile.py)
@@ -267,6 +274,11 @@ jobs:
       with:
         name: nova-boot
         path: boot
+    - name: Verify the tested release files
+      run: |
+        cmp ci-image.json boot/ci-image.json
+        python3 tools/ci/image_manifest.py verify --directory . --sha "$GITHUB_SHA" --profile transitional --file nova.iso
+        python3 tools/ci/image_manifest.py verify --directory boot --sha "$GITHUB_SHA" --profile transitional --file kernel.elf --file bootx64.efi
     - name: Make the update channel of this build
       env:
         NOVAOS_UPDATE_SIGNING_KEY: ${{ secrets.NOVAOS_UPDATE_SIGNING_KEY }}

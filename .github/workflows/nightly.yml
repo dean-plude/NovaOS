@@ -94,7 +94,7 @@ jobs:
         name: nova-image
         path: build
     - name: Verify tested image
-      run: python3 tools/ci/image_manifest.py verify --sha "$GITHUB_SHA"
+      run: python3 tools/ci/image_manifest.py verify --sha "$GITHUB_SHA" --profile transitional
     - name: Program download cache
       uses: actions/cache@v4
       with:
@@ -124,8 +124,11 @@ jobs:
     - name: Run the programs
       env:
         CORPUS_LOCAL_DOWNLOADS: corpus-local
-      run: python3 tools/appcorpus.py --img build/nova.img --only "$CORPUS_APP" --cache appcorpus-cache --out appcorpus-out
-        --summary appcorpus-out/table.md
+      run: |
+        mkdir -p appcorpus-out
+        cp build/ci-image.json appcorpus-out/
+        python3 tools/appcorpus.py --img build/nova.img --only "$CORPUS_APP" --cache appcorpus-cache --out appcorpus-out \
+          --summary appcorpus-out/table.md
     - name: Show program outcome
       run: if [ -f appcorpus-out/table.md ]; then cat appcorpus-out/table.md >> "$GITHUB_STEP_SUMMARY"; else echo
         "Program did not produce a report." >> "$GITHUB_STEP_SUMMARY"; fi
@@ -159,10 +162,11 @@ jobs:
         name: nova-image
         path: build
     - name: Verify tested image
-      run: python3 tools/ci/image_manifest.py verify --sha "$GITHUB_SHA"
+      run: python3 tools/ci/image_manifest.py verify --sha "$GITHUB_SHA" --profile transitional
     - name: Run SMP stress
       run: |-
         mkdir -p smp-out
+        cp build/ci-image.json smp-out/
         python3 tools/novarun.py --img build/nova.img --smp 4 --keep smp-out --timeout 900 'smpstress scaling 0' | tee smp-out/smpstress.log
         python3 tools/ci/check-smpstress.py smp-out/smpstress.log
     - name: Keep smp-out
@@ -170,7 +174,9 @@ jobs:
       if: always()
       with:
         name: smp-out
-        path: smp-out/*.log
+        path: |-
+          smp-out/*.log
+          smp-out/ci-image.json
         if-no-files-found: ignore
         retention-days: 14
   corpus-result:

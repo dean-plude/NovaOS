@@ -75,7 +75,7 @@ jobs:
           exit 1
         }
         scripts/create-iso.sh build/nova.iso build/bootx64.efi build/kernel.elf
-        python3 tools/ci/image_manifest.py stamp --sha "$GITHUB_SHA"
+        python3 tools/ci/image_manifest.py stamp --sha "$GITHUB_SHA" --profile transitional
         kill "$watch" 2>/dev/null || true
         ccache -s
     - name: Save compiler cache
@@ -101,7 +101,9 @@ jobs:
       uses: actions/upload-artifact@v4
       with:
         name: nova-iso
-        path: build/nova.iso
+        path: |-
+          build/nova.iso
+          build/ci-image.json
         if-no-files-found: error
         retention-days: 14
     - name: Keep nova-boot
@@ -111,6 +113,7 @@ jobs:
         path: |-
           build/kernel.elf
           build/bootx64.efi
+          build/ci-image.json
         if-no-files-found: error
         retention-days: 14
     - name: Keep build-diagnostics

@@ -90,6 +90,12 @@ jobs:
           name: nova-boot
           path: boot
 
+      - name: Verify the tested release files
+        run: |
+          cmp dist/ci-image.json boot/ci-image.json
+          python3 tools/ci/image_manifest.py verify --directory dist --sha "$GITHUB_SHA" --profile transitional --file nova.iso
+          python3 tools/ci/image_manifest.py verify --directory boot --sha "$GITHUB_SHA" --profile transitional --file kernel.elf --file bootx64.efi
+
       - name: Make the update channel, checksums and notes
         env:
           VERSION: ${{ needs.version.outputs.version }}

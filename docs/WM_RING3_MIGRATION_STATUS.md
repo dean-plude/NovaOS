@@ -45,6 +45,18 @@ un volume case-sensitive.
 
 I commit del compositor monolitico sono nella base `7463b167`. Avvio, rendering e riavvio di quel compositor documentano la fase intermedia. La Definition of Done completa resta aperta sul checkout principale `main`. [Specifica M7](luceos/WM_RING3_MIGRATION.md)
 
+### Ripresa da `d5aec842`
+
+Il codice dei cinque stream risiede nello stesso checkout. Le compilazioni si eseguono sul Mac e QEMU avvia il solo guest NovaOS per i replay.
+
+| Stream | Perimetro ancora aperto |
+| --- | --- |
+| A | Target di presentazione e finestre che impediscono la pubblicazione delle superfici USER. Verifica del ritiro del renderer ordinario senza perdere il supporto display. |
+| B | Verifica del trasporto Win32 dalla shell nativa, delle dipendenze dai comandi diagnostici legacy e delle suite complete. |
+| C | I manifest CI associano commit, profilo e digest ai report e ai file pubblicati. Il passaggio dei job al profilo dedicato dipende dal trasporto B. |
+| D | Lifetime della registrazione e del payload AppX condiviso tra utenti, installazione e aggiornamento, parità delle app native. |
+| E | Confronto individuale degli esiti core, parità con la baseline e replay delle suite sul candidato finale. |
+
 ## Estrazione modulare in corso
 
 - `0f48101f` e `8d334d9b` separano la composizione delle superfici USER dalla riproduzione dei painter transitori e dalle loro strutture. La build predefinita conserva ancora la riproduzione durante il porting.

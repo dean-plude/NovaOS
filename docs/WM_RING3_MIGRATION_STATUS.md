@@ -318,6 +318,32 @@ worktree `LuceOS-wm-ring3-scene-test`.
   sono esatte fuori dagli orologi (`m4-start-home-replay/`,
   `m4-start-home-reference/`). Il test ripetibile per Start e
   Alt+Tab è `tests/tools/wm_shell.py` (`c1c92c8f`).
+- `dd61243d`, `206b9a91` e `562c3c53` spostano la vista
+  Dettagli di Esplora file con viewport e asset limitati.
+  Una verifica infruttuosa ha rilevato che il tentativo di
+  catturare Alt+Tab azzerava la validazione di Esplora file.
+  Il replay corretto conferma che l'anteprima Aurora a
+  dimensione predefinita resta nativa. Dopo il resize di
+  System32 a 888×560, il peer completa il frame e riceve
+  l'ACK. Quattro catture con rotella, End e Home coincidono
+  fuori dagli orologi (`m4-explorer-corrected/`).
+- `ab3ef1ca`, `32a49abf`, `e918e30c` e `63ce69c4`
+  condividono il raster di Impostazioni > Sistema. QEMU
+  conferma l'ACK iniziale, il percorso nativo per Schermo
+  e il ritorno al peer per Sistema. Le tre catture rispettano
+  la parità fuori dagli orologi e dai soli valori dinamici
+  della RAM in uso e del tempo di attività
+  (`m4-settings-replay/`).
+- `e3107d0b` fino a `35bd6fd8` spostano la composizione
+  dello sfondo ordinario e delle icone della scrivania nel
+  PE. Il broker lega texture, icone e layout dei monitor
+  alla revisione indipendente dello sfondo. L'adattatore
+  conserva i click target e i percorsi. Il replay QEMU
+  ha verificato i quattro temi e il ritorno ad Aurora
+  tramite l'azione del menu. Tutte e cinque le catture
+  coincidono fuori dagli orologi (`m4-backdrop-replay/`).
+  Gli sfondi con trasparenza conservano la composizione
+  nativa perché campionano il framebuffer precedente.
 - `005d1ad7` e `a74e3ad0` estraggono le decisioni di geometria,
   stack, focus di sessione e routing modale. Oltre 51.000 casi di
   geometria e 99.000 scelte di stack corrispondono alle formule e
@@ -349,6 +375,20 @@ worktree `LuceOS-wm-ring3-scene-test`.
   registrate nel kernel. La finestra nascosta segue il percorso
   nativo e restituisce le coordinate corrette nello stesso
   test (`m5-position-replay/`, `4552d4ed`).
+
+- `ea676d9b` e `2804dfaa` delegano l'ordine di salita
+  delle finestre ordinarie idonee per le attivazioni
+  Win32 esplicite. Nel replay la transazione precede
+  il ritorno di `SetForegroundWindow`. Fuoco, ordine nella
+  zona di sovrapposizione e input sono quelli attesi.
+  `BringWindowToTop` con cattura mouse usa il commit
+  sincrono nativo (`m5-activation-replay/`, `bdc59aee`).
+- `3b65d941` e `911ff7e6` delegano `ShowWindow(SW_HIDE)`
+  e la minimizzazione idonea. Il replay verifica token
+  distinti, flags letti dal kernel prima di altri eventi
+  e tasti raggiunti dalla finestra successiva. `SWP_HIDEWINDOW`
+  resta sincrono nel percorso nativo (`m5-visibility-replay-f11/`,
+  `d3a26669`, `91cd365f`).
 
 ## Verifiche di compatibilità successive a M3
 
@@ -394,3 +434,11 @@ worktree `LuceOS-wm-ring3-scene-test`.
   monitor. I risultati visuali di questo profilo restano aperti.
   Log in `m6-virtio-primary-baseline/`,
   `m6-virtio-primary-control/` e `m6-virtio-capture-probe/`.
+
+- Nel profilo separato VirtIO 2D, QEMU Homebrew su macOS
+  cattura il vero output primario a 1920×1080. Il pixel
+  (960, 540) vale RGB (100, 93, 115) sia con la cattura
+  predefinita sia con `device=gpu,head=0`
+  (`m6-virtio-2d-visibility/`). Questa evidenza riguarda
+  il percorso 2D. Il profilo virgl con scanout primario
+  resta da verificare visivamente.

@@ -18,6 +18,7 @@
 #include "../gdi/icon.h"
 #include "glyph_view.h"
 #ifdef NOVA_WM_SURFACES_ONLY
+#include "../gdi/raster.h"
 #include "../fs/recovery.h"
 #include "../fs/setup.h"
 #include "../wm/consent.h"
@@ -289,11 +290,33 @@ static bool title_icon(const WND *w, int x, int y, int size)
     return true;
 }
 
+#ifdef NOVA_WM_SURFACES_ONLY
+static void paint_stock_title_icon(const void *context, int size)
+{
+    AppPaintIcon(context, NULL, 0, 0, size);
+}
+
+static void export_stock_title_icon(AppId app, int scale, UINT32 *pixels)
+{
+    enum { MAX_SIDE = WM_TITLE_ICON_SIDE * NOVA_WM_SCENE_ICON_SCALE_MAX };
+    UINT32 matte[MAX_SIDE * MAX_SIDE];
+    NovaWmIconPaint icon;
+    AppDescribeBuiltinIcon(app, &icon);
+    GdiRasterCaptureIcon(pixels, matte, WM_TITLE_ICON_SIDE, scale, paint_stock_title_icon, &icon);
+}
+#endif
+
 static int export_title_icon(const WND *w, int scale, UINT32 *pixels, GdiColor *tint)
 {
     if (w->app >= 0) {
         if (IconExport(IconSetApp((AppId)w->app), WM_TITLE_ICON_SIDE, scale, pixels))
             return NOVA_WM_SCENE_ICON_ARGB;
+#ifdef NOVA_WM_SURFACES_ONLY
+        if (w->presents) {
+            if (pixels) export_stock_title_icon((AppId)w->app, scale, pixels);
+            return NOVA_WM_SCENE_ICON_ARGB;
+        }
+#endif
         if (w->app == APP_CALENDAR) return NOVA_WM_SCENE_ICON_CALENDAR;
         if (w->app == APP_NOTEPAD) return NOVA_WM_SCENE_ICON_NOTEPAD;
         if (w->app == APP_TERMINAL) return NOVA_WM_SCENE_ICON_TERMINAL;

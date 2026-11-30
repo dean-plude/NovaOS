@@ -2408,7 +2408,7 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
             WmInvalidateBackground();
             GdiRect ignored;
             g_scene_blocked = WmSceneDamage(true, &ignored);
-            kprintf("[WM VIRTIO] scene upload unconfirmed, returning to native composition\n");
+            kprintf("[WM SCENE] display completion unconfirmed; released presenter generation\n");
             status = ST_DEVICE_NOT_READY;
         } else if (presented == WM_SCENE_PRESENTED) {
             if (backdrop) DesktopCommitWorkspacePaint();

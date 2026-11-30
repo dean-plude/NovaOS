@@ -955,9 +955,10 @@ static bool disp_set_mode(void *ctx, int w, int h)
     return ok;
 }
 
-static void disp_present(void *ctx, const UINT32 *px, int stride, int x, int y, int w, int h)
+static bool disp_present(void *ctx, const UINT32 *px, int stride, int x, int y, int w, int h)
 {
     DxgkAdapter *a = ctx;
+    bool completed = false;
     lock(a);
     if (a->started && a->shown) {
         DXGK_RECT r = { x, y, x + w, y + h };
@@ -970,9 +971,13 @@ static void disp_present(void *ctx, const UINT32 *px, int stride, int x, int y, 
         p.NumDirtyRects = 1;
         p.pDirtyRect = &r;
         NT_STATUS st = a->drv->ddi.DxgkDdiPresentDisplayOnly(a->ctx, &p);
-        if (!NT_SUCCESS_(st)) kprintf("[DXGK] %s: DxgkDdiPresentDisplayOnly failed (0x%08x)\n", a->drv->service, (UINT32)st);
+        completed = st == NT_STATUS_SUCCESS;
+        if (!completed)
+            kprintf("[DXGK] %s: DxgkDdiPresentDisplayOnly did not complete (0x%08x)\n",
+                    a->drv->service, (UINT32)st);
     }
     unlock(a);
+    return completed;
 }
 
 /* The driver's modes: what it puts in source 0's mode set for a VidPN

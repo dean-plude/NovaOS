@@ -23,6 +23,12 @@ bool GdiRasterReady(void);
 GdiRect GdiRasterFrameBounds(void);    /* device pixels */
 void GdiRasterDiscardCache(void);      /* before replacing the back buffer */
 
+/* Capture vector artwork as straight-alpha ARGB without changing the current
+ * target. Both buffers have (size * scale)^2 pixels. The callback draws at
+ * (0, 0) in logical pixels and uses source-over blending. */
+void GdiRasterCaptureIcon(UINT32 *argb, UINT32 *matte, int size, int scale,
+                          void (*paint)(const void *context, int size), const void *context);
+
 /* Under DesktopLock, read the saved full background as tight native pixels,
  * starting at target (x0, y0). Capture the generation with the target mode.
  * Every slice must match that generation. The destination is kernel scratch.

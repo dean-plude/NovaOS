@@ -181,11 +181,57 @@ static void test_icon_export(void)
     GdiRasterSetTarget(NULL);
 }
 
+static void paint_test_icon(const void *context, int size)
+{
+    const GdiColor *colors = context;
+    GdiRoundGradV(RECT(0, 0, size, size), 4, colors[0], colors[1]);
+    GdiFillCircle(7, 7, 3, GDI_WHITE);
+}
+
+static void test_icon_capture(void)
+{
+    enum { SIZE = NOVA_WM_SCENE_ICON_SIDE, MAX = SIZE * 2 };
+    UINT32 direct[MAX * MAX], replay[MAX * MAX], icon[MAX * MAX], matte[MAX * MAX];
+    const GdiColor colors[] = {GDI_C(0x4e, 0xd0, 0x8e), GDI_C(0x16, 0x84, 0x52)};
+    for (int scale = 1; scale <= 2; scale++) {
+        int side = SIZE * scale;
+        size_t count = (size_t)side * side;
+        for (size_t i = 0; i < count; i++)
+            direct[i] = replay[i] = ((UINT32)i * 0x070907u) & 0x00ffffffu;
+        GdiRenderTarget target = {
+            .base = direct, .stride = side, .x1 = side, .y1 = side, .scale = scale,
+            .screen_w = side, .screen_h = side, .bgr = false,
+        };
+        GdiRasterSetTarget(&target);
+        assert(GdiCacheSave());
+        GdiSetClip(RECT(1, 0, SIZE - 2, SIZE));
+        GdiRasterCaptureIcon(icon, matte, SIZE, scale, paint_test_icon, colors);
+        assert(GdiRasterReady() && GdiRasterGetTarget()->base == direct);
+        GdiRect clip = GdiClipRect();
+        assert(clip.x == 1 && clip.y == 0 && clip.w == SIZE - 2 && clip.h == SIZE);
+        assert(GdiCacheRestore() && !memcmp(direct, replay, count * sizeof(*direct)));
+        assert(icon[0] == 0 && icon[(side / 2) * side + side / 2] >> 24 == 255);
+        paint_test_icon(colors, SIZE);
+        target.base = replay;
+        GdiRasterSetTarget(&target);
+        GdiSetClip(RECT(1, 0, SIZE - 2, SIZE));
+        GdiDrawImageDevice(0, 0, icon, side, side);
+        for (size_t i = 0; i < count; i++)
+            for (unsigned shift = 0; shift < 24; shift += 8) {
+                int a = (int)(direct[i] >> shift & 255), b = (int)(replay[i] >> shift & 255);
+                assert(abs(a - b) <= 2);
+            }
+    }
+    GdiRasterDiscardCache();
+    GdiRasterSetTarget(NULL);
+}
+
 int main(void)
 {
     test_partial_frame();
     test_cursor_save_under();
     test_background_cache();
     test_icon_export();
+    test_icon_capture();
     return 0;
 }

@@ -869,26 +869,32 @@ void DisplayHeadShow(int head, int x, int y, int w, int ht)
     if (h && !h->regs) VgpuFlush(h->vdev, h->vscan, x, y, w, ht);
 }
 
-void DisplayHeadDamage(int head, int x, int y, int w, int ht)
+static bool head_damage(int head, int x, int y, int w, int ht)
 {
     if (UmScanoutArmed()) {
         UmScanoutCpuDamage(head, x, y, w, ht);
-        return;
+        return false;
     }
     if (g_damage_hook) g_damage_hook(head, x, y, w, ht);   /* (the overlays go back over it first) */
     if (head == 0) {
         if (d.kind == DRV_VIRTIO) {
 #ifdef NOVA_WM_SCANOUT_DIAG
-            if (UmScanoutDiagnosticDamage(x, y, w, ht)) return;
+            if (UmScanoutDiagnosticDamage(x, y, w, ht)) return true;
 #endif
             VgpuFlush(d.vdev, 0, x, y, w, ht);
-        } else if (d.kind == DRV_WDDM && g_wddm.drv && w > 0 && ht > 0)
-            g_wddm.drv->present(g_wddm.drv->ctx, g_wddm.shadow, d.stride, x, y, w, ht);
-        return;
+        } else if (d.kind == DRV_WDDM) {
+            return g_wddm.drv && w > 0 && ht > 0 &&
+                   g_wddm.drv->present(g_wddm.drv->ctx, g_wddm.shadow, d.stride, x, y, w, ht);
+        }
+        return true;
     }
-    if (head < 1 || head > g_nheads || g_head[head - 1].regs) return;
-    VgpuFlush(g_head[head - 1].vdev, g_head[head - 1].vscan, x, y, w, ht);
+    const Head *h = head_of(head);
+    if (!h) return false;
+    if (!h->regs) VgpuFlush(h->vdev, h->vscan, x, y, w, ht);
+    return true;
 }
+
+void DisplayHeadDamage(int head, int x, int y, int w, int ht) { head_damage(head, x, y, w, ht); }
 
 #ifdef NOVA_WM_SCENE_TEST
 bool DisplaySceneSoftwareDamage(int head, int x, int y, int w, int h)
@@ -899,10 +905,8 @@ bool DisplaySceneSoftwareDamage(int head, int x, int y, int w, int h)
     if (x < 0 || y < 0 || w <= 0 || h <= 0 || x >= mode.w || y >= mode.h ||
         w > mode.w - x || h > mode.h - y)
         return false;
-    if (head == 0 ? d.kind != DRV_VIRTIO : secondary->regs != NULL) {
-        DisplayHeadDamage(head, x, y, w, h);
-        return true;
-    }
+    if (head == 0 ? d.kind != DRV_VIRTIO : secondary->regs != NULL)
+        return head_damage(head, x, y, w, h);
 
     /* A RAM head is visible only after both transfer and flush completed
      * on its current binding. The ordinary driver notification is void. */

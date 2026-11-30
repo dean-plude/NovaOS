@@ -166,15 +166,16 @@ bool DisplayPoll(UINT32 *removed);
  * modes the driver's source mode set holds and the mode it shows; the
  * desktop loop hands it the screen (DisplayPoll says the display changed)
  * and from then on head 0 is a picture in memory whose drawn rectangles
- * go to @present, and DisplaySetMode asks @set_mode.  Withdraw (with the
- * desktop lock held, the driver no longer presenting) gives the screen
- * back to the built-in driver in the mode the driver left, @left.
+ * go to @present, which reports synchronous completion. DisplaySetMode asks
+ * @set_mode. Withdraw (with the desktop lock held and presentation stopped)
+ * gives the screen back to the built-in driver in the mode the driver left,
+ * @left.
  * ----------------------------------------------------------------------- */
 typedef struct {
     const char *name;                     /* the driver's service ("WddmDod") */
     void       *ctx;
     bool (*set_mode)(void *ctx, int w, int h);
-    void (*present)(void *ctx, const UINT32 *px, int stride, int x, int y, int w, int h);
+    bool (*present)(void *ctx, const UINT32 *px, int stride, int x, int y, int w, int h);
 } DisplayWddm;
 
 void DisplayWddmOffer(const DisplayWddm *drv, const DisplayMode *modes, int n, DisplayMode cur);

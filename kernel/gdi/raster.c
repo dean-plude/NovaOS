@@ -59,6 +59,46 @@ void GdiRasterDiscardCache(void)
     GdiCacheInvalidate();
 }
 
+void GdiRasterCaptureIcon(UINT32 *argb, UINT32 *matte, int size, int scale,
+                          void (*paint)(const void *context, int size), const void *context)
+{
+    int side = size * scale;
+    size_t count = (size_t)side * side;
+    __typeof__(g) saved = g;
+    g = (__typeof__(g)){0};
+    GdiRenderTarget target = {
+        .base = argb, .stride = side, .x1 = side, .y1 = side, .scale = scale,
+        .screen_w = side, .screen_h = side, .bgr = true,
+    };
+    for (size_t i = 0; i < count; i++) {
+        argb[i] = 0;
+        matte[i] = 0x00ffffff;
+    }
+    GdiRasterSetTarget(&target);
+    paint(context, size);
+    target.base = matte;
+    GdiRasterSetTarget(&target);
+    paint(context, size);
+    GdiRasterDiscardCache();
+    g = saved;
+
+    /* White minus black gives the uncovered fraction of a pixel. Recover
+     * the unassociated color from the black pass for GdiDrawImageDevice. */
+    for (size_t i = 0; i < count; i++) {
+        UINT32 dark = argb[i], light = matte[i];
+        unsigned dark_sum = (dark >> 16 & 255) + (dark >> 8 & 255) + (dark & 255);
+        unsigned light_sum = (light >> 16 & 255) + (light >> 8 & 255) + (light & 255);
+        unsigned alpha = 255 - (light_sum > dark_sum ? (light_sum - dark_sum + 1) / 3 : 0);
+        UINT32 pixel = alpha << 24;
+        if (alpha)
+            for (unsigned shift = 0; shift < 24; shift += 8) {
+                unsigned channel = ((dark >> shift & 255) * 255 + alpha / 2) / alpha;
+                pixel |= MIN(channel, 255u) << shift;
+            }
+        argb[i] = pixel;
+    }
+}
+
 static inline int imin(int a, int b) { return a < b ? a : b; }
 static inline int imax(int a, int b) { return a > b ? a : b; }
 static inline int iabs(int a)        { return a < 0 ? -a : a; }

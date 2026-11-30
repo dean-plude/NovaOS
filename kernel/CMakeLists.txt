@@ -449,6 +449,7 @@ add_custom_command(
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/store_chrome.inc"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/store_catalog.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_notepad.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_novarun_console.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/notepad_view.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/notepad_view.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/notepad_model.h"

@@ -318,6 +318,7 @@ set(KERNEL_C_SOURCES
     wm/kbdlayout.c
     wm/tablet.c
     apps/apps.c
+    apps/icon_view.c
     apps/terminal.c
     apps/explorer.c
     apps/notepad.c

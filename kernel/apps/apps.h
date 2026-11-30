@@ -14,26 +14,7 @@
 #include "../wm/wm.h"
 #include "../fs/ramfs.h"
 #include "../gdi/icon.h"
-
-typedef enum {
-    /* Built in */
-    APP_TERMINAL, APP_EXPLORER, APP_NOTEPAD, APP_SETTINGS, APP_CALENDAR,
-    /* A Windows program: C:\Programs\NetSurf\netsurf.exe */
-    APP_NETSURF,
-    /* Photos, and the App Store (downloads open-source Windows programs) */
-    APP_STORE, APP_PHOTOS,
-    /* The installer: puts NovaOS on a disk */
-    APP_SETUP,
-    /* The first-boot setup of an installed system: name, display */
-    APP_WELCOME,
-    /* Placeholders for apps NovaOS cannot run yet */ APP_XBOX, APP_SKYPE, APP_PHOTOSHOP,
-    APP_ILLUSTRATOR, APP_CLIPCHAMP, APP_VSTUDIO, APP_PAINT, APP_TIPS,
-    APP_POWERPOINT, APP_BLENDER, APP_BING, APP_SOLITAIRE, APP_TODO,
-    APP_FIREFOX,
-    /* A Windows program: C:\Windows\System32\taskmgr.exe (Ctrl+Shift+Esc) */
-    APP_TASKMGR,
-    APP_COUNT
-} AppId;
+#include "icon_view.h"
 
 typedef struct {
     const char *name;        /* display name */
@@ -88,6 +69,10 @@ void AppDrawIcon(AppId id, int x, int y, int size);
 void AppDrawProgramIcon(const char *name, int x, int y, int size);
 /* A window's icon: its app's, or its program's */
 void AppDrawWindowIcon(const WND *w, int x, int y, int size);
+/* Resolve the same asset for the caller's render scale. For ARGB, supply
+ * a (size * scale)-square buffer, or NULL to query only the asset kind. */
+void AppDescribeIcon(AppId id, int size, int scale, NovaWmIconPaint *out, UINT32 *pixels);
+void AppDescribeWindowIcon(const WND *w, int size, int scale, NovaWmIconPaint *out, UINT32 *pixels);
 /* A file's or folder's icon: .ico files show themselves, programs their
  * own icon, PNG pictures a thumbnail; others a generic icon */
 void AppDrawNodeIcon(RamNode *f, int x, int y, int size);
@@ -100,15 +85,6 @@ typedef enum { FOLDER_PLAIN, FOLDER_DOCUMENTS, FOLDER_DOWNLOADS, FOLDER_PICTURES
                FOLDER_PROJECTS } FolderKind;
 FolderKind AppFolderKind(const RamNode *dir);
 void AppDrawFolderKindIcon(FolderKind k, int x, int y, int size);
-
-/* Single-colour line glyphs (sidebars, toolbars, the tray), in the same
- * line weight as the app icons */
-typedef enum {
-    GL_PC, GL_DOCUMENTS, GL_DOWNLOADS, GL_PICTURES, GL_PERSON, GL_CODE, GL_WINDOWS,
-    GL_FOLDER, GL_FILE, GL_PLUS, GL_SEARCH, GL_NETWORK, GL_NETWORK_OFF, GL_CHEVRON,
-    GL_BACK, GL_UP, GL_NOVA, GL_GEAR, GL_POWER, GL_SPEAKER, GL_PRINTER, GL_SHIELD, GL_BLUETOOTH,
-} Glyph;
-void AppDrawGlyph(Glyph g, int x, int y, int size, GdiColor c);
 
 /* The decoded icon of an .ico/.cur/.png/.exe/.dll file (cached; NULL if it
  * has none), and of a program by name as for AppDrawProgramIcon */

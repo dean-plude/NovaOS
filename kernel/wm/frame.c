@@ -1,5 +1,6 @@
 /* Desktop window decorations, independent of window ownership and input. */
 #include "frame.h"
+#include "../apps/glyph_view.h"
 
 /* Windows 11 dark palette */
 /* The title bar is a step darker than toolbars (0x20) and content (0x27),
@@ -118,25 +119,10 @@ void WmDrawFrame(const WmFrame *w, WmDrawFrameIcon icon, void *context)
 
 void WmDrawWindowGlyph(int x, int y, int size, GdiColor color)
 {
-    int stroke = size * 16 * 8 / 100;
-    if (stroke < 22) stroke = 22;
-    int left = x * 16 + size * 16 * 14 / 100;
-    int right = x * 16 + size * 16 * 86 / 100;
-    int upper = y * 16 + size * 16 * 22 / 100;
-    int lower = y * 16 + size * 16 * 78 / 100;
-    int bar = y * 16 + size * 16 * 38 / 100;
-    GdiPoint tl = { left, upper }, tr = { right, upper };
-    GdiPoint br = { right, lower }, bl = { left, lower };
-    GdiLine(tl, tr, stroke, color);
-    GdiLine(tr, br, stroke, color);
-    GdiLine(br, bl, stroke, color);
-    GdiLine(bl, tl, stroke, color);
-    GdiLine((GdiPoint){ left, bar }, (GdiPoint){ right, bar }, stroke, color);
+    GlyphDrawWindow(x, y, size, color);
 }
 
 void WmDrawProgramIconTile(int x, int y, int size, GdiColor tint)
 {
-    GdiColor top = GdiLerp(tint, GDI_WHITE, 50);
-    GdiRoundGradV(RECT(x, y, size, size), size * 22 / 100, top, tint);
-    WmDrawWindowGlyph(x + size / 6, y + size / 6, size - size / 3, GDI_WHITE);
+    GlyphDrawProgramTile(x, y, size, tint);
 }

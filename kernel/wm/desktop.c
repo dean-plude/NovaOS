@@ -2971,6 +2971,10 @@ void DesktopRun(void *arg)
 #ifdef NOVA_WM_SCENE_TEST
         UmWmSceneMaintain();
 #endif
+#ifdef NOVA_WM_SCANOUT_DIAG
+        if (!SetupIsLive() && !RecoverySafeMode() && !LogonActive() && !ConsentActive())
+            UmScanoutDiagnosticRequest(um_session_rid());
+#endif
         if (WmNeedsRedraw() && !UmWmDisplayActive()) {
             /* Drawing needs only the desktop lock (built-in apps' painters
              * take the big one back, see WND.paint_lock_free): the other

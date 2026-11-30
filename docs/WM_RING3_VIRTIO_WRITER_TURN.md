@@ -1,7 +1,7 @@
 # VirtIO scanout writer turns
 
 The scene-test build contains a dormant arbiter for one owned RAM-backed
-VirtIO output. Production code has no call to `UmScanoutArm`. Arming requires
+VirtIO output. Production code has no call to `UmScanoutArm`. Direct arming requires
 an off-screen GDI raster, a usable producer queue on the same adapter and
 a desktop without a live legacy overlay. The arbiter pins the allocation
 and tracks its binding, queue epoch and GUI window backing generation.
@@ -39,6 +39,28 @@ upload, and excludes both writers until delivery or a verified failure.
 A stopped direct writer drains issued work before asking for software
 paint. An unavailable source, busy queue or unsupported frame uses the
 existing GDI fallback. [VirtIO queue](../kernel/drivers/virtio_gpu.c)
+
+## Software upload diagnostic
+
+Build with `-DNOVA_WM_SCANOUT_DIAG=ON` as a standalone profile. It is off
+by default and cannot be combined with the WM role, display or scene
+experiments. The diagnostic requires one active display backed by the
+owned BGRX VirtIO primary and a normal signed-in session. The device may
+advertise additional outputs. The CPU-only profile uses the native
+Homebrew QEMU device configuration
+`-vga none -device virtio-vga,id=gpu,max_outputs=2,xres=1920,yres=1080`.
+Keep one connected head. Direct GPU presentation stays off in this build.
+
+The first locked full software frame must earn exact transfer and flush
+acknowledgements from the existing synchronous path. The diagnostic arms
+once at the end of that compose, after cursor work, and invalidates the
+full background to exercise asynchronous upload. Serial lines beginning
+with `[WM SCANOUT DIAG]` record arming, the first full 2D seal and
+delivery, and protected quiesce. Match the sealed and delivered serial
+for the same frame, check the rendered head via QMP, then issue Win+L and
+check for quiesce completion before the lock screen. Driver delivery
+acknowledgements certify command completion. QMP pixels establish the
+visible result independently.
 
 ## Lifecycle handoff
 

@@ -843,6 +843,33 @@ bool VgpuRamResetRetired(const VgpuScreen *captured, const VgpuScanoutCheckpoint
     return retired;
 }
 
+#ifdef NOVA_WM_SCANOUT_DIAG
+bool VgpuRamQueueCapture(const VgpuScreen *screen, VgpuScanoutCheckpoint *checkpoint)
+{
+    IrqState flags = spin_lock_irqsave(&g_lock);
+    Out *out = current_ram(screen);
+    Vgpu *v = out ? g_dev[screen->ram.device] : NULL;
+    bool current = v && !v->has3d && v->scanout_queue.online && !v->scanout_queue.wire_wrapped &&
+        out->binding_epoch == v->scanout_queue.epoch;
+    if (current) *checkpoint = (VgpuScanoutCheckpoint){
+        v->scanout_queue.epoch, v->scanout_queue.issued, screen->ram.device,
+    };
+    spin_unlock_irqrestore(&g_lock, flags);
+    return current;
+}
+
+bool VgpuRamFlushBaseline(const VgpuScreen *screen)
+{
+    IrqState flags = spin_lock_irqsave(&g_lock);
+    Out *out = current_ram(screen);
+    bool acknowledged = false;
+    if (out) flush_locked(g_dev[screen->ram.device], screen->ram.output, 0, 0,
+                          out->w, out->h, &acknowledged);
+    spin_unlock_irqrestore(&g_lock, flags);
+    return acknowledged;
+}
+#endif
+
 bool VgpuRamScreen(int device, int output, VgpuScreen *screen)
 {
     IrqState flags = spin_lock_irqsave(&g_lock);

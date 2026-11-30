@@ -22,12 +22,22 @@ static struct ScanoutTurn {
     VgpuFlushTicket upload;
     GdiRect damage, direct_damage;
     UINT64 upload_deadline;
-    bool software_frame, full_damage, redraw, closing, protected;
+    bool software_frame, full_damage, redraw, closing, protected, cpu_only;
 } g_turn;
 static bool g_armed;
 static UINT64 g_bitmap_ticket;
 static UINT32 g_kick;
 static Thread *g_worker;
+
+#ifdef NOVA_WM_SCANOUT_DIAG
+static struct {
+    UINT32 session;
+    VgpuScreen screen;
+    VgpuScanoutCheckpoint frontier;
+    bool requested, observing, acknowledged, complete;
+    bool sealed, delivered, protected_requested;
+} g_diagnostic;
+#endif
 
 bool UmScanoutArmed(void)
 {
@@ -39,18 +49,40 @@ static bool desktop_owned(void)
     return DesktopLockOwner() == sched_current();
 }
 
-static bool output_current(void)
+static bool turn_screen(bool cpu_only, VgpuScreen *screen)
+{
+#ifdef NOVA_WM_SCANOUT_DIAG
+    if (cpu_only) return DisplayDiagnosticRamPrimary(screen);
+#else
+    (void)cpu_only;
+#endif
+    return DisplayHeadCount() == 1 && DisplayHeadScreen(0, screen);
+}
+
+static bool capture_turn(bool cpu_only, const VgpuScreen *screen, VgpuScanoutCheckpoint *frontier)
+{
+#ifdef NOVA_WM_SCANOUT_DIAG
+    if (cpu_only) return VgpuRamQueueCapture(screen, frontier);
+#else
+    (void)cpu_only;
+    (void)screen;
+#endif
+    return VgpuScanoutCapture(frontier);
+}
+
+static bool capture_live(VgpuScanoutCheckpoint *frontier)
 {
     VgpuScreen live;
-    return DisplayHeadCount() == 1 && DisplayHeadScreen(0, &live) &&
-           um_scanout_same_output(g_turn.screen.ram, live.ram);
+    return turn_screen(g_turn.cpu_only, &live) &&
+        um_scanout_same_output(g_turn.screen.ram, live.ram) &&
+        capture_turn(g_turn.cpu_only, &live, frontier) &&
+        frontier->device == g_turn.frontier.device && frontier->epoch == g_turn.frontier.epoch;
 }
 
 static bool writer_current(void)
 {
     VgpuScanoutCheckpoint live;
-    return output_current() && VgpuScanoutCapture(&live) && live.device == g_turn.frontier.device &&
-           live.epoch == g_turn.frontier.epoch;
+    return capture_live(&live);
 }
 
 static void wake_worker(void)
@@ -63,10 +95,7 @@ static void begin_drain(void)
 {
     g_turn.phase = UM_SCANOUT_FAILED;
     VgpuScanoutCheckpoint frontier;
-    if (g_turn.serial == UINT64_MAX || !output_current() ||
-        !VgpuScanoutCapture(&frontier) || frontier.device != g_turn.frontier.device ||
-        frontier.epoch != g_turn.frontier.epoch)
-        return;
+    if (g_turn.serial == UINT64_MAX || !capture_live(&frontier)) return;
     g_turn.frontier = frontier;
     ++g_turn.serial;
     g_turn.deadline = sched_ticks() + SCANOUT_DRAIN_TICKS;
@@ -96,6 +125,12 @@ static VgpuFlushTicket stage_upload(void)
     GdiRect d = g_turn.damage;
     VgpuFlushBegin begin = VgpuFlushTry(&g_turn.screen, d.x, d.y, d.w, d.h, &g_turn.upload);
     if (begin == VGPU_FLUSH_DENIED) g_turn.phase = UM_SCANOUT_FAILED;
+#ifdef NOVA_WM_SCANOUT_DIAG
+    if (begin == VGPU_FLUSH_STAGED && g_turn.cpu_only && g_turn.full_damage && !g_diagnostic.sealed) {
+        g_diagnostic.sealed = true;
+        kprintf("[WM SCANOUT DIAG] full 2D sealed serial %llu %dx%d\n", g_turn.upload.serial, d.w, d.h);
+    }
+#endif
     return g_turn.upload;
 }
 
@@ -119,7 +154,15 @@ static void finish_upload(VgpuFlushTicket ticket, VgpuFlushResult result)
         return;
     }
     if (g_turn.closing) return;
-    if (result == VGPU_FLUSH_VISIBLE && g_turn.full_damage) g_turn.software_frame = true;
+    if (result == VGPU_FLUSH_VISIBLE && g_turn.full_damage) {
+        g_turn.software_frame = true;
+#ifdef NOVA_WM_SCANOUT_DIAG
+        if (g_turn.cpu_only && !g_diagnostic.delivered) {
+            g_diagnostic.delivered = true;
+            kprintf("[WM SCANOUT DIAG] full 2D delivered serial %llu\n", ticket.serial);
+        }
+#endif
+    }
     if (result == VGPU_FLUSH_RETIRED_ERROR) g_turn.software_frame = false;
     g_turn.damage = (GdiRect){0};
     g_turn.full_damage = false;
@@ -213,7 +256,7 @@ static void scanout_worker(void *context)
     }
 }
 
-bool UmScanoutArm(void)
+static bool arm_turn(bool cpu_only, const VgpuScreen *expected, UINT64 expected_epoch)
 {
     if (!desktop_owned() || UmScanoutArmed() || UmWmDisplayActive() ||
         kprintf_fb_enabled() || ConsentActive() || LogonActive() ||
@@ -221,14 +264,21 @@ bool UmScanoutArm(void)
         return false;
     VgpuScreen screen;
     VgpuScanoutCheckpoint frontier;
-    if (!DisplayHeadScreen(0, &screen) || !screen.ram.allocation || !VgpuDirectReady(&screen) ||
-        !VgpuScanoutCapture(&frontier) || frontier.device != screen.ram.device ||
-        !UmGuiScanoutPrepare())
+    if (!turn_screen(cpu_only, &screen) || !screen.ram.allocation ||
+        !capture_turn(cpu_only, &screen, &frontier) || frontier.device != screen.ram.device)
         return false;
+    if (cpu_only) {
+        if (!expected || !um_scanout_same_output(screen.ram, expected->ram) ||
+            frontier.epoch != expected_epoch) return false;
+    } else if (!VgpuDirectReady(&screen) || !UmGuiScanoutPrepare()) {
+        return false;
+    }
     if (!g_worker && !(g_worker = sched_create_thread("scanout drain", scanout_worker, NULL, PRIO_DESKTOP)))
         return false;
     if (!VgpuRamPin(&screen)) return false;
-    g_turn = (struct ScanoutTurn){ .screen = screen, .frontier = frontier, .serial = g_turn.serial };
+    g_turn = (struct ScanoutTurn){
+        .screen = screen, .frontier = frontier, .serial = g_turn.serial, .cpu_only = cpu_only,
+    };
     begin_drain();
     if (g_turn.phase == UM_SCANOUT_FAILED) {
         VgpuRamUnpin(screen.ram);
@@ -238,6 +288,70 @@ bool UmScanoutArm(void)
     __atomic_store_n(&g_armed, true, __ATOMIC_RELEASE);
     return true;
 }
+
+bool UmScanoutArm(void)
+{
+    return arm_turn(false, NULL, 0);
+}
+
+#ifdef NOVA_WM_SCANOUT_DIAG
+static bool diagnostic_session(UINT32 session)
+{
+    return desktop_owned() && session && session == um_session_rid() &&
+        um_session_signed_in(session) && !ConsentActive() && !LogonActive() &&
+        !UmWmDisplayActive() && !kprintf_fb_enabled();
+}
+
+void UmScanoutDiagnosticRequest(UINT32 session)
+{
+    if (!desktop_owned() || g_diagnostic.requested || g_diagnostic.complete ||
+        !diagnostic_session(session)) return;
+    VgpuScreen screen;
+    VgpuScanoutCheckpoint frontier;
+    if (!GdiHasBackBuffer() || !DisplayDiagnosticRamPrimary(&screen) ||
+        !VgpuRamQueueCapture(&screen, &frontier)) return;
+    g_diagnostic.requested = true;
+    g_diagnostic.session = session;
+    g_diagnostic.screen = screen;
+    g_diagnostic.frontier = frontier;
+    WmInvalidateBackground();
+}
+
+void UmScanoutDiagnosticBegin(void)
+{
+    if (desktop_owned() && g_diagnostic.requested && diagnostic_session(g_diagnostic.session))
+        g_diagnostic.observing = true;
+}
+
+bool UmScanoutDiagnosticDamage(int x, int y, int w, int h)
+{
+    if (!desktop_owned() || !g_diagnostic.observing || x || y || w != g_diagnostic.screen.stride ||
+        h != g_diagnostic.screen.lines) return false;
+    VgpuScreen live;
+    VgpuScanoutCheckpoint frontier;
+    if (!DisplayDiagnosticRamPrimary(&live) || !um_scanout_same_output(g_diagnostic.screen.ram, live.ram) ||
+        !VgpuRamQueueCapture(&live, &frontier) || frontier.epoch != g_diagnostic.frontier.epoch)
+        return false;
+    g_diagnostic.acknowledged = VgpuRamFlushBaseline(&live);
+    return true;
+}
+
+void UmScanoutDiagnosticEnd(void)
+{
+    if (!desktop_owned() || !g_diagnostic.observing) return;
+    g_diagnostic.observing = false;
+    g_diagnostic.requested = false;
+    g_diagnostic.complete = true;
+    if (!g_diagnostic.acknowledged || !diagnostic_session(g_diagnostic.session) ||
+        !arm_turn(true, &g_diagnostic.screen, g_diagnostic.frontier.epoch)) {
+        kprintf("[WM SCANOUT DIAG] baseline or arm rejected\n");
+        return;
+    }
+    kprintf("[WM SCANOUT DIAG] armed CPU only, device %d output %d epoch %llu allocation %llu binding %llu %dx%d\n",
+            g_turn.screen.ram.device, g_turn.screen.ram.output, g_turn.frontier.epoch, g_turn.screen.ram.allocation,
+            g_turn.screen.ram.binding, g_turn.screen.stride, g_turn.screen.lines);
+}
+#endif
 
 static void release_turn(void)
 {
@@ -259,7 +373,7 @@ bool UmScanoutProtecting(void)
 static bool reset_retired(void)
 {
     VgpuScreen current;
-    return DisplayHeadCount() == 1 && DisplayHeadScreen(0, &current) &&
+    return turn_screen(g_turn.cpu_only, &current) &&
         VgpuRamResetRetired(&g_turn.screen, &g_turn.frontier, &current);
 }
 
@@ -267,13 +381,25 @@ bool UmScanoutQuiesce(UmScanoutTransition transition)
 {
     if (!UmScanoutArmed()) return true;
     if (!desktop_owned()) return false;
-    if (transition == UM_SCANOUT_TRANSITION_PROTECTED) g_turn.protected = true;
-    else if (g_turn.protected) return false;
+    if (transition == UM_SCANOUT_TRANSITION_PROTECTED) {
+        g_turn.protected = true;
+#ifdef NOVA_WM_SCANOUT_DIAG
+        if (g_turn.cpu_only && !g_diagnostic.protected_requested) {
+            g_diagnostic.protected_requested = true;
+            kprintf("[WM SCANOUT DIAG] protected quiesce requested\n");
+        }
+#endif
+    } else if (g_turn.protected) {
+        return false;
+    }
     bool quiet = writer_current()
         ? g_turn.phase == UM_SCANOUT_QUIESCENT || g_turn.phase == UM_SCANOUT_BITMAP ||
           (g_turn.phase == UM_SCANOUT_SOFTWARE && !g_turn.upload.serial)
         : reset_retired();
     if (quiet) {
+#ifdef NOVA_WM_SCANOUT_DIAG
+        if (g_turn.cpu_only && g_turn.protected) kprintf("[WM SCANOUT DIAG] protected quiesce complete\n");
+#endif
         release_turn();
         WmInvalidateBackground();
         return true;
@@ -340,7 +466,7 @@ void UmScanoutCpuDamage(int head, int x, int y, int w, int h)
 bool UmScanoutBeforeDirect(const VgpuScreen *screen, UmScanoutOwner owner)
 {
     if (!UmScanoutArmed()) return true;
-    if (!desktop_owned() || !owner.id || !owner.surface ||
+    if (g_turn.cpu_only || !desktop_owned() || !owner.id || !owner.surface ||
         !um_scanout_same_output(g_turn.screen.ram, screen->ram) || !writer_current())
         return false;
     if (g_turn.direct.serial || g_turn.upload.serial) return false;

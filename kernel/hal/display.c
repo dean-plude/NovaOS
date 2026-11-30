@@ -775,6 +775,16 @@ void DisplayStats(UINT64 *out)
 
 static Head *head_of(int head);
 
+#ifdef NOVA_WM_SCANOUT_DIAG
+bool DisplayDiagnosticRamPrimary(VgpuScreen *screen)
+{
+    return d.kind == DRV_VIRTIO && d.bgr && !d.flip && d.page == 0 && DisplayHeadCount() == 1 &&
+           VgpuCount() == 1 && !Vgpu3dPresent() && VgpuRamScreen(d.vdev, 0, screen) &&
+           screen->phys == d.vram_phys && screen->stride == d.stride &&
+           screen->stride == d.cur.w && screen->lines == d.cur.h && screen->pages == 1;
+}
+#endif
+
 bool DisplayHeadScreen(int head, VgpuScreen *s)
 {
     if (!Vgpu3dPresent()) return false;
@@ -821,8 +831,12 @@ void DisplayHeadDamage(int head, int x, int y, int w, int ht)
     }
     if (g_damage_hook) g_damage_hook(head, x, y, w, ht);   /* (the overlays go back over it first) */
     if (head == 0) {
-        if (d.kind == DRV_VIRTIO) VgpuFlush(d.vdev, 0, x, y, w, ht);
-        else if (d.kind == DRV_WDDM && g_wddm.drv && w > 0 && ht > 0)
+        if (d.kind == DRV_VIRTIO) {
+#ifdef NOVA_WM_SCANOUT_DIAG
+            if (UmScanoutDiagnosticDamage(x, y, w, ht)) return;
+#endif
+            VgpuFlush(d.vdev, 0, x, y, w, ht);
+        } else if (d.kind == DRV_WDDM && g_wddm.drv && w > 0 && ht > 0)
             g_wddm.drv->present(g_wddm.drv->ctx, g_wddm.shadow, d.stride, x, y, w, ht);
         return;
     }

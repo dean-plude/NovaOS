@@ -3157,7 +3157,7 @@ static void shown_thread(void *arg)
     }
 }
 
-#ifdef NOVA_WM_SCENE_TEST
+#if defined(NOVA_WM_SCENE_TEST) || defined(NOVA_WM_SCANOUT_DIAG)
 bool UmGuiScanoutPrepare(void)
 {
     IrqState st = spin_lock_irqsave(&g_gui_lock);

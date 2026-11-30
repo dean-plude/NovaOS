@@ -1906,10 +1906,16 @@ static bool compose(const GdiRect *part, UINT32 gen)
      * leaves the rest of the screen as it is, so the pointer is taken off
      * it first (its save-under puts back what it covered) */
     if (part) WmCursorHide();
+#ifdef NOVA_WM_SCANOUT_DIAG
+    if (!part) UmScanoutDiagnosticBegin();
+#endif
     GdiPresent();
     cursor_after_present();
     GdiFlip();
     g_drawn_gen = gen;
+#ifdef NOVA_WM_SCANOUT_DIAG
+    if (!part) UmScanoutDiagnosticEnd();
+#endif
     return true;
 }
 

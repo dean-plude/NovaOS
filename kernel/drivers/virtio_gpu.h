@@ -156,6 +156,12 @@ typedef enum {
  * worker without DesktopLock. Pending work is notified after g_lock is
  * released. Retirement does not certify the output identity or its pixels. */
 bool VgpuScanoutCapture(VgpuScanoutCheckpoint *checkpoint);
+#ifdef NOVA_WM_SCANOUT_DIAG
+/* Snapshot this owned 2D queue without a 3D producer context. */
+bool VgpuRamQueueCapture(const VgpuScreen *screen, VgpuScanoutCheckpoint *checkpoint);
+/* Run the existing synchronous full upload and observe its exact ACKs. */
+bool VgpuRamFlushBaseline(const VgpuScreen *screen);
+#endif
 VgpuScanoutRetirement VgpuScanoutPoll(const VgpuScanoutCheckpoint *checkpoint);
 /* Observe a confirmed reset and acknowledged rebind of the same RAM
  * allocation. Hold DesktopLock and supply the exact pinned capture and

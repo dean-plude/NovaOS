@@ -1,5 +1,6 @@
 #include <assert.h>
 #include <setjmp.h>
+#include <string.h>
 
 #undef __unused
 #undef __used
@@ -23,6 +24,43 @@ static VgpuFlushResult delivery;
 static UINT64 upload_serial;
 static VgpuScanoutRetirement direct_retirement;
 static int direct_polls, direct_uploads;
+
+#ifdef NOVA_WM_SCANOUT_DIAG
+static bool eligible, signed_in, baseline_ack = true, direct_context = true;
+static int baselines, arm_logs, seal_logs, delivery_logs, protected_logs;
+
+void kprintf(const char *fmt, ...)
+{
+    if (strstr(fmt, "armed CPU only")) arm_logs++;
+    if (strstr(fmt, "full 2D sealed")) seal_logs++;
+    if (strstr(fmt, "full 2D delivered")) delivery_logs++;
+    if (strstr(fmt, "protected quiesce")) protected_logs++;
+}
+
+UINT32 um_session_rid(void) { return 101; }
+bool um_session_signed_in(UINT32 session) { return session == um_session_rid() && signed_in; }
+
+bool DisplayDiagnosticRamPrimary(VgpuScreen *out)
+{
+    assert(locked);
+    if (eligible) *out = screen;
+    return eligible;
+}
+
+bool VgpuRamQueueCapture(const VgpuScreen *out, VgpuScanoutCheckpoint *checkpoint)
+{
+    assert(locked && um_scanout_same_output(screen.ram, out->ram));
+    *checkpoint = (VgpuScanoutCheckpoint){ .device = 0, .epoch = queue_epoch };
+    return true;
+}
+
+bool VgpuRamFlushBaseline(const VgpuScreen *out)
+{
+    assert(locked && um_scanout_same_output(screen.ram, out->ram));
+    baselines++;
+    return baseline_ack;
+}
+#endif
 
 Thread *sched_current(void) { return &thread; }
 Thread *DesktopLockOwner(void) { return locked ? &thread : NULL; }
@@ -84,7 +122,12 @@ bool VgpuRamResetRetired(const VgpuScreen *captured, const VgpuScanoutCheckpoint
 
 VgpuScanoutRetirement VgpuScanoutPoll(const VgpuScanoutCheckpoint *checkpoint)
 {
-    assert(!locked && checkpoint->device == 0 && checkpoint->through == 20);
+    assert(!locked && checkpoint->device == 0);
+#ifdef NOVA_WM_SCANOUT_DIAG
+    assert(checkpoint->through == (eligible ? 0 : 20));
+#else
+    assert(checkpoint->through == 20);
+#endif
     return retirement;
 }
 VgpuFlushBegin VgpuFlushTry(const VgpuScreen *out, int x, int y, int w, int h, VgpuFlushTicket *ticket)
@@ -110,7 +153,11 @@ VgpuFlushResult VgpuFlushPoll(const VgpuFlushTicket *ticket)
 bool VgpuDirectReady(const VgpuScreen *out)
 {
     assert(locked && um_scanout_same_output(screen.ram, out->ram));
+#ifdef NOVA_WM_SCANOUT_DIAG
+    return direct_context;
+#else
     return true;
+#endif
 }
 
 VgpuScanoutRetirement VgpuDirectPoll(const VgpuDirectTicket *ticket)
@@ -155,8 +202,54 @@ static void publish_full_frame(UmScanoutOwner owner)
     assert(UmScanoutBeforeCpu());
 }
 
-int main(void)
+#ifdef NOVA_WM_SCANOUT_DIAG
+static void diagnostic(UmScanoutOwner owner)
 {
+    assert(locked && !UmScanoutArmed());
+    eligible = true;
+    direct_context = false;
+    UmScanoutDiagnosticRequest(101);
+    UmScanoutDiagnosticBegin();
+    assert(!UmScanoutDiagnosticDamage(0, 0, 800, 600)); /* unsigned session */
+    UmScanoutDiagnosticEnd();
+    signed_in = true;
+    UmScanoutDiagnosticRequest(101);
+    UmScanoutDiagnosticBegin();
+    assert(!UmScanoutDiagnosticDamage(0, 0, 100, 100)); /* partial damage */
+    assert(UmScanoutDiagnosticDamage(0, 0, 800, 600));
+    assert(baselines == 1 && !UmScanoutArmed());       /* remaining cursor work */
+    UmScanoutDiagnosticEnd();
+    assert(UmScanoutArmed() && pins == 1 && arm_logs == 1);
+    step(VGPU_SCANOUT_RETIRED_OK);
+    publish_full_frame(owner);
+    assert(seal_logs == 1 && delivery_logs == 1);
+    assert(!UmScanoutBeforeDirect(&screen, owner));   /* even after full delivery */
+    assert(UmScanoutQuiesce(UM_SCANOUT_TRANSITION_PROTECTED));
+    assert(protected_logs == 2 && pins == 0);
+    UmScanoutDiagnosticRequest(101);
+    UmScanoutDiagnosticBegin();
+    assert(!UmScanoutDiagnosticDamage(0, 0, 800, 600)); /* one shot */
+}
+#endif
+
+int main(int argc, char **argv)
+{
+#ifdef NOVA_WM_SCANOUT_DIAG
+    if (argc == 2 && !strcmp(argv[1], "reject")) {
+        DesktopLockAlone();
+        eligible = signed_in = true;
+        baseline_ack = false;
+        UmScanoutDiagnosticRequest(101);
+        UmScanoutDiagnosticBegin();
+        assert(UmScanoutDiagnosticDamage(0, 0, 800, 600));
+        UmScanoutDiagnosticEnd();
+        assert(!UmScanoutArmed() && !pins && !arm_logs && baselines == 1);
+        DesktopUnlockAlone();
+        return 0;
+    }
+#else
+    (void)argc; (void)argv;
+#endif
     UmScanoutOwner owner = { .id = 3, .pid = 4, .surface = 5 };
     UmScanoutOwner replaced_surface = { .id = 3, .pid = 4, .surface = 6 };
     assert(um_scanout_retired(VGPU_SCANOUT_UNVERIFIED, true) == UM_SCANOUT_FAILED);
@@ -267,6 +360,9 @@ int main(void)
     assert(!UmScanoutQuiesce(UM_SCANOUT_TRANSITION_TRY));      /* protected request retains handoff */
     assert(UmScanoutQuiesce(UM_SCANOUT_TRANSITION_PROTECTED) && pins == 0);
     assert(!UmScanoutProtecting() && !UmScanoutArmed());
+#ifdef NOVA_WM_SCANOUT_DIAG
+    diagnostic(owner);
+#endif
     DesktopUnlockAlone();
     return 0;
 }

@@ -112,6 +112,10 @@ static const struct in6_addr in6addr_loopback = IN6ADDR_LOOPBACK_INIT;
 #define IPV6_UNICAST_HOPS 4
 #define INET6_ADDRSTRLEN 65
 typedef struct sockaddr SOCKADDR, *PSOCKADDR, *LPSOCKADDR;
+typedef struct _SOCKET_ADDRESS {
+    LPSOCKADDR lpSockaddr;
+    INT iSockaddrLength;
+} SOCKET_ADDRESS, *PSOCKET_ADDRESS, *LPSOCKET_ADDRESS;
 typedef struct sockaddr_in SOCKADDR_IN, *PSOCKADDR_IN;
 typedef int socklen_t;
 

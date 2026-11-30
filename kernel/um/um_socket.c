@@ -18,6 +18,7 @@
 #include "../net/net.h"
 #include "../net/net_internal.h"
 #include "../net/wfp.h"
+#include "../nt/wlan.h"
 #include "../wm/logon.h"
 #include "../wm/consent.h"
 
@@ -220,7 +221,7 @@ static UINT64 tcp_table(UINT64 max, UINT64 out)
  *   and hnetcfg.dll's calls (userland/include/novafw.h, net/wfp.c, net/firewall.c) */
 /* NtNovaSockCtl op 16 (userland/iphlpapi/iphlpapi.c reads the same layout) */
 typedef struct {
-    UINT32 flags;                       /* bit 0 configured, 1 link, 2 present, 3 IPv4 by DHCP */
+    UINT32 flags;                       /* bit 0 configured, 1 link, 2 present, 3 IPv4 by DHCP, 4 Wi-Fi */
     UINT32 if_index;
     UINT8  mac[6], ip6_count, dns_count;
     UINT32 ip, mask, gw;                /* network byte order */
@@ -243,7 +244,8 @@ static UINT64 adapter_info(UINT64 out)
     NetGetStatus(&st);
     NetAdapterInfo a;
     memset(&a, 0, sizeof(a));
-    a.flags = (st.configured ? 1u : 0u) | (st.link ? 2u : 0u) | (st.present ? 4u : 0u) | (st.manual_ip ? 0u : 8u);
+    a.flags = (st.configured ? 1u : 0u) | (st.link ? 2u : 0u) | (st.present ? 4u : 0u) |
+              (st.manual_ip ? 0u : 8u) | (WlanCarriesNet() ? 16u : 0u);
     a.if_index = st.if_index;
     memcpy(a.mac, st.mac, 6);
     a.ip = st.ip; a.mask = st.mask; a.gw = st.gw;

@@ -935,7 +935,9 @@ int NetDhcp6Release(void)
     bool had = d && dhcp6_bound(d);
     UINT32 before = d ? d->releases : 0;
     dhcp6_release(&g_netif);
-    int r = !had ? -1 : (dhcp6_wait(released, before, 2000) && d->releases != before) ? 1 : 0;
+    bool reply = had && dhcp6_wait(released, before, 2000);
+    d = netif_dhcp6_data(&g_netif);
+    int r = !had ? -1 : (reply && d && d->releases != before) ? 1 : 0;
     dhcp6_announce();
     net_unlock();
     return r;
@@ -1287,14 +1289,52 @@ bool NetSetConfig(const NetConfig *c, char *err, int cap)
 
 static NT_DRIVER_OBJECT g_tcpip_driver;
 static NtDriver g_tcpip_transport = { .obj = &g_tcpip_driver, .started = true };
+static UINT32 g_dhcp6_command;
+
+static bool tcpip_interactive_session(void)
+{
+    const UmProcess *caller = UmCurrent();
+    return caller && caller->session && caller->session == um_session_rid() && !LogonActive() && !ConsentActive();
+}
+
+static NT_STATUS tcpip_dhcp6_control(NT_IRP *irp, const NT_IO_STACK_LOCATION *stack)
+{
+    UINT32 code = stack->Parameters.DeviceIoControl.IoControlCode;
+    UINT32 output = stack->Parameters.DeviceIoControl.OutputBufferLength;
+    void *buffer = irp->AssociatedIrp.SystemBuffer;
+    if (stack->Parameters.DeviceIoControl.InputBufferLength || !buffer) return STATUS_INVALID_PARAMETER;
+
+    DesktopLock();
+    bool allowed = tcpip_interactive_session() && um_caller_rid() == um_session_rid();
+    DesktopUnlock();
+    if (!allowed) return STATUS_ACCESS_DENIED;
+
+    if (code == NOVA_TCPIP_DHCP6_QUERY) {
+        if (output != sizeof(NovaTcpipDhcp6Lease)) return STATUS_INVALID_PARAMETER;
+        NetStatus state;
+        NetGetStatus(&state);
+        UINT32 remaining = state.dhcp6_valid;
+        if (remaining != UINT32_MAX) remaining = remaining > state.dhcp6_age ? remaining - state.dhcp6_age : 0;
+        *(NovaTcpipDhcp6Lease *)buffer = (NovaTcpipDhcp6Lease){
+            .bound = state.dhcp6, .remaining = remaining, .t1 = state.dhcp6_t1, .t2 = state.dhcp6_t2,
+        };
+    } else {
+        if (output != sizeof(INT32)) return STATUS_INVALID_PARAMETER;
+        if (__atomic_exchange_n(&g_dhcp6_command, 1, __ATOMIC_ACQUIRE)) return NT_STATUS_DEVICE_BUSY;
+        /* Network waits can take seconds. The desktop and other network
+         * clients keep running while the existing DHCP client waits. */
+        *(INT32 *)buffer = code == NOVA_TCPIP_DHCP6_RELEASE ? NetDhcp6Release() : NetDhcp6Renew();
+        __atomic_store_n(&g_dhcp6_command, 0, __ATOMIC_RELEASE);
+    }
+    irp->IoStatus.Information = output;
+    return STATUS_SUCCESS;
+}
 
 /* The network service owns config validation, live reconfiguration and
  * persistence. None of those operations depend on a desktop process. */
 static NT_STATUS tcpip_control(NT_IRP *irp, const NT_IO_STACK_LOCATION *stack)
 {
-    const UmProcess *caller = UmCurrent();
-    if (!caller || !caller->session || caller->session != um_session_rid() ||
-        LogonActive() || ConsentActive()) return STATUS_ACCESS_DENIED;
+    if (!tcpip_interactive_session()) return STATUS_ACCESS_DENIED;
 
     UINT32 input = stack->Parameters.DeviceIoControl.InputBufferLength;
     UINT32 output = stack->Parameters.DeviceIoControl.OutputBufferLength;
@@ -1356,11 +1396,17 @@ static NT_API NT_STATUS tcpip_dispatch(NT_DEVICE_OBJECT *device, NT_IRP *irp)
     case NT_IRP_MJ_CLOSE:
         status = STATUS_SUCCESS;
         break;
-    case NT_IRP_MJ_DEVICE_CONTROL:
-        DesktopLock();
-        status = tcpip_control(irp, stack);
-        DesktopUnlock();
+    case NT_IRP_MJ_DEVICE_CONTROL: {
+        UINT32 code = stack->Parameters.DeviceIoControl.IoControlCode;
+        if (code == NOVA_TCPIP_DHCP6_QUERY || code == NOVA_TCPIP_DHCP6_RELEASE || code == NOVA_TCPIP_DHCP6_RENEW)
+            status = tcpip_dhcp6_control(irp, stack);
+        else {
+            DesktopLock();
+            status = tcpip_control(irp, stack);
+            DesktopUnlock();
+        }
         break;
+    }
     }
     irp->IoStatus.Status = status;
     nt_IofCompleteRequest(irp, 0);

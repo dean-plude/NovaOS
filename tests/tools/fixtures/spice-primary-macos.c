@@ -45,7 +45,9 @@ typedef struct {
     MainLoop *loop;
     IOSurfaceRef surface;
     uint32_t width, height;
-    bool top_down, saved, timed_out;
+    bool top_down, saved, timed_out, sample;
+    uint32_t sample_x, sample_y;
+    uint8_t sample_rgb[3];
     unsigned scanouts, draws;
     uint8_t *rgb;
     size_t rgb_bytes;
@@ -134,6 +136,10 @@ static void draw(Channel *channel, uint32_t x, uint32_t y, uint32_t w, uint32_t 
      * Parsing failures or a black frame must also release the draw. */
     spice_display_channel_gl_draw_done(channel);
     if (nonblack <= 1024) return;
+    if (capture->sample) {
+        size_t offset = ((size_t)capture->sample_y * capture->width + capture->sample_x) * 3;
+        if (memcmp(capture->rgb + offset, capture->sample_rgb, sizeof(capture->sample_rgb))) return;
+    }
     capture->saved = write_frame(capture);
     if (capture->saved)
         fprintf(stderr, "Saved primary GL frame with %zu nonblack pixels\n", nonblack);
@@ -167,16 +173,34 @@ static uint32_t dimension(const char *str)
     return value && value <= 4096 && !*end ? (uint32_t)value : 0;
 }
 
+static bool parse_sample(Capture *capture, char **arguments)
+{
+    uint32_t max[] = {capture->width - 1, capture->height - 1, 255, 255, 255};
+    uint32_t value[5];
+    for (unsigned i = 0; i < 5; ++i) {
+        char *end;
+        unsigned long n = strtoul(arguments[i], &end, 10);
+        if (end == arguments[i] || *end || n > max[i]) return false;
+        value[i] = (uint32_t)n;
+    }
+    capture->sample = true;
+    capture->sample_x = value[0];
+    capture->sample_y = value[1];
+    for (unsigned i = 0; i < 3; ++i) capture->sample_rgb[i] = (uint8_t)value[i + 2];
+    return true;
+}
+
 int main(int argc, char **argv)
 {
     struct stat socket_info;
-    if (argc != 5 || argv[1][0] != '/' || lstat(argv[1], &socket_info) ||
+    if ((argc != 5 && argc != 11) || argv[1][0] != '/' || lstat(argv[1], &socket_info) ||
         !S_ISSOCK(socket_info.st_mode) || socket_info.st_uid != getuid()) {
-        fprintf(stderr, "Usage: %s OWNED_UNIX_SOCKET WIDTH HEIGHT NEW.ppm\n", argv[0]);
+        fprintf(stderr, "Usage: %s OWNED_UNIX_SOCKET WIDTH HEIGHT NEW.ppm [--pixel X Y R G B]\n", argv[0]);
         return 2;
     }
     Capture capture = { .width = dimension(argv[2]), .height = dimension(argv[3]), .out = argv[4] };
     if (!capture.width || !capture.height) return 2;
+    if (argc == 11 && (strcmp(argv[5], "--pixel") || !parse_sample(&capture, argv + 6))) return 2;
     capture.rgb_bytes = (size_t)capture.width * capture.height * 3;
     capture.rgb = malloc(capture.rgb_bytes);
     if (!capture.rgb) return 1;

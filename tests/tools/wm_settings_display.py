@@ -21,11 +21,11 @@ from PIL import ImageChops
 
 from wm_scene import CLAIM, CLOCKS, RELEASE, RTC, VIEWPORTS, Nova, open_frame, serial_text, wait_serial
 
-ACK = re.compile(r'nova-wm: painted Settings (System|Display|Sound) in Ring 3, scene (\d+)')
+ACK = re.compile(r'nova-wm: painted Settings (System|Display|Sound|Storage) in Ring 3, scene (\d+)')
 CLIENT_W, CLIENT_H = 860, 580
 PANEL_W, NAV_TOP, ITEM_H = 200, 104, 36
 DIVIDER, PANEL, ACCENT = (58, 58, 58), (32, 32, 32), (76, 194, 255)
-PAGE_INDEX = {'System': 0, 'Display': 2, 'Sound': 3}
+PAGE_INDEX = {'System': 0, 'Display': 2, 'Sound': 3, 'Storage': 6}
 SOUND_AUDIO = ('-audiodev', 'none,id=wm_audio',
                '-device', 'intel-hda', '-device', 'hda-micro,audiodev=wm_audio')
 
@@ -139,33 +139,42 @@ def compare(legacy, peer, scale, selected='Display'):
         diff = ImageChops.difference(a, b)
         for clock in CLOCKS[scale]:
             diff.paste((0, 0, 0), clock)
+        end = x + CLIENT_W - 28 - 16
+        readings = ()
         if page == 'System':
-            end = x + CLIENT_W - 28 - 16
             readings = ((end - 190, y + 246, end + 1, y + 266),
                         (end - 130, y + 346, end + 1, y + 366))
-            for reading in readings:
-                diff.paste((0, 0, 0), tuple(v * scale for v in reading))
+        elif page == 'Storage':
+            start = x + PANEL_W + 28 + 16
+            readings = ((start - 1, y + 109, start + 210, y + 128),
+                        (start, y + 138, end, y + 146))
+        for reading in readings:
+            diff.paste((0, 0, 0), tuple(v * scale for v in reading))
         if box := diff.getbbox():
             diff.save(peer / f'{phase}-diff.png')
             raise AssertionError(f'{phase} RGB differs outside documented observations at {box}')
         print(f'PASS {phase}: exact RGB outside documented observations', flush=True)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def main(page="Display", description=__doc__):
+    parser = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('action', choices=('legacy', 'ring3', 'compare'))
     parser.add_argument('source', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--scale', type=int, choices=VIEWPORTS, default=1)
     parser.add_argument('--display-ring3', action='store_true', help='require Display to stay in Ring 3')
-    parser.add_argument('--page', choices=('Display', 'Sound'), default='Display')
+    parser.add_argument('--storage-ring3', action='store_true', help='require Storage to stay in Ring 3')
+    parser.add_argument('--page', choices=tuple(PAGE_INDEX)[1:], default=page)
     args = parser.parse_args()
     if args.display_ring3 and (args.action != 'ring3' or args.page != 'Display'):
         parser.error('--display-ring3 applies only to the Ring 3 Display capture')
+    if args.storage_ring3 and (args.action != 'ring3' or args.page != 'Storage'):
+        parser.error('--storage-ring3 applies only to the Ring 3 Storage capture')
     if args.action == 'compare':
         compare(args.source, args.output, args.scale, args.page)
     else:
-        capture(args.source, args.output, args.action == 'ring3', args.scale, args.display_ring3, args.page)
+        capture(args.source, args.output, args.action == 'ring3', args.scale,
+                args.display_ring3 or args.storage_ring3, args.page)
 
 
 if __name__ == '__main__':

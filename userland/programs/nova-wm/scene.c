@@ -27,6 +27,7 @@ __declspec(dllimport) long __stdcall NtNovaWmCtl(const NovaWmRequest *, unsigned
 
 #define ST_ACCESS_DENIED         ((long)0xC0000022u)
 #define ST_INVALID_DEVICE_STATE  ((long)0xC0000184u)
+#define ST_DEVICE_NOT_READY      ((long)0xC00000A3u)
 #define ST_NOT_SUPPORTED         ((long)0xC00000BBu)
 #define ST_RETRY                 ((long)0xC000022Du)
 #define ST_REVISION_MISMATCH     ((long)0xC0000059u)
@@ -64,7 +65,7 @@ static struct {
     UINT64 presented_generation, tray_generation, dock_generation, start_generation;
     UINT64 terminal_generation, switcher_generation, home_generation, explorer_generation, settings_generation;
     UINT64 context_menu_generation, photos_generation, portrait_generation;
-    UINT32 presented_count, terminal_bytes, cached_flags, photos_mode, explorer_preview_mode;
+    UINT32 presented_count, terminal_bytes, cached_flags, photos_mode, explorer_preview_mode, settings_operation;
     int calendar_year, calendar_month;
     bool disabled, portrait_present;
 } scene;
@@ -392,7 +393,8 @@ static long paint_photos(const NovaWmSceneGrant *grant, UINT32 id, GdiRect clien
 typedef struct {
     unsigned notepad_count, notepad_bytes;
     unsigned terminal_count, terminal_bytes;
-    bool explorer, settings, photos;
+    unsigned settings_operation;
+    bool explorer, photos;
 } NativePaintStats;
 
 static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapshot, NativePaintStats *stats)
@@ -503,11 +505,21 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
     } else if (settings) {
         NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_SETTINGS_SYSTEM);
         r.offset = snapshot->native.window;
-        NovaWmSettingsSystemPaint paint;
-        status = NtNovaWmCtl(&r.header, sizeof(r), &paint, sizeof(paint));
+        NovaWmSettingsSystemPaint system;
+        status = NtNovaWmCtl(&r.header, sizeof(r), &system, sizeof(system));
         if (!status) {
-            stats->settings = SettingsPaintSystemSnapshot(&paint, grant->scene, client);
-            if (!stats->settings) status = ST_NOT_SUPPORTED;
+            if (SettingsPaintSystemSnapshot(&system, grant->scene, client))
+                stats->settings_operation = r.header.operation;
+            else
+                status = ST_NOT_SUPPORTED;
+        } else if (status == ST_DEVICE_NOT_READY) {
+            NovaWmSettingsDisplayPaint display;
+            r.header.operation = NOVA_WM_SCENE_SETTINGS_DISPLAY;
+            status = NtNovaWmCtl(&r.header, sizeof(r), &display, sizeof(display));
+            if (!status && SettingsPaintDisplaySnapshot(&display, grant->scene, client))
+                stats->settings_operation = r.header.operation;
+            else if (!status)
+                status = ST_NOT_SUPPORTED;
         }
     } else if (photos) {
         status = paint_photos(grant, snapshot->native.window, client, true);
@@ -949,11 +961,14 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         fflush(stdout);
         scene.explorer_generation = grant.generation;
     }
-    if (stats.settings && scene.settings_generation != grant.generation) {
-        printf("nova-wm: painted Settings System in Ring 3, scene %u\n", grant.scene);
+    if (stats.settings_operation &&
+        (scene.settings_generation != grant.generation || scene.settings_operation != stats.settings_operation)) {
+        printf("nova-wm: painted Settings %s in Ring 3, scene %u\n",
+               stats.settings_operation == NOVA_WM_SCENE_SETTINGS_DISPLAY ? "Display" : "System", grant.scene);
         fflush(stdout);
         scene.settings_generation = grant.generation;
     }
+    scene.settings_operation = stats.settings_operation;
     if (stats.photos && (scene.photos_generation != grant.generation || scene.photos_mode != scene.photos.mode)) {
         printf("nova-wm: painted Photos %s in Ring 3, scene %u\n",
                scene.photos.mode == NOVA_WM_PHOTOS_FILE ? "file" : "gallery", grant.scene);

@@ -17,23 +17,16 @@
  */
 
 #include "apps.h"
+#include "explorer_snapshot.h"
+#include "explorer_view.h"
 #include "../lib/string.h"
 #include "../mm/vmm.h"
 #include "../ke/printf.h"
 #include "../wm/clipboard.h"
 #include "../wm/desktop.h"
 
-#define TB_H     48          /* command bar */
-#define SIDE_W   184
-#define HDR_H    28          /* column header */
-#define ROW_H    28
-#define STATUS_H 26
 #define HIST_MAX 16
-
-#define CRUMB_MAX 12
-#define SIDE_ROW 32
-#define COLS_W   250         /* the Size and Type columns, at the right */
-#define LIST_MIN_W (48 + 200 + COLS_W)   /* narrower than this, the list scrolls sideways */
+#define CRUMB_MAX NOVA_WM_EXPLORER_MAX_CRUMBS
 #define WHEEL_ROWS 3         /* rows a wheel notch scrolls (Windows' default) */
 #define PREVIEW_W 220
 
@@ -67,19 +60,11 @@ static const struct { const char *label; const char *path; Glyph glyph; } g_plac
 /* -----------------------------------------------------------------------
  * Layout (client-relative)
  * ----------------------------------------------------------------------- */
-static GdiRect r_back(void)       { return RECT(8, 8, 32, 32); }
-static GdiRect r_up(void)         { return RECT(42, 8, 32, 32); }
-static GdiRect r_newdir(GdiRect c)  { return RECT(c.w - 196, 8, 92, 32); }
-static GdiRect r_newfile(GdiRect c) { return RECT(c.w - 98, 8, 88, 32); }
-static GdiRect r_copy(GdiRect c)    { return RECT(c.w - 372, 8, 84, 32); }
-static GdiRect r_paste(GdiRect c)   { return RECT(c.w - 284, 8, 84, 32); }
-static GdiRect r_crumbs(GdiRect c)  { return RECT(84, 8, c.w - 84 - 382, 32); }
 static int preview_width(GdiRect c)
 {
     return DesktopAurora() && c.w >= SIDE_W + LIST_MIN_W + PREVIEW_W && c.h >= 400 ? PREVIEW_W : 0;
 }
 static GdiRect r_list(GdiRect c) { return RECT(SIDE_W, TB_H + HDR_H, c.w - SIDE_W - preview_width(c), c.h - TB_H - HDR_H - STATUS_H); }
-static GdiRect r_side(GdiRect c) { return RECT(0, TB_H, SIDE_W - 1, c.h - TB_H); }
 static GdiRect r_preview(GdiRect c) { return RECT(c.w - PREVIEW_W, TB_H, PREVIEW_W, c.h - TB_H - STATUS_H); }
 static GdiRect r_preview_open(GdiRect c) { return RECT(c.w - PREVIEW_W + 16, c.h - STATUS_H - 48, 76, 32); }
 static GdiRect r_preview_copy(GdiRect c) { return RECT(c.w - PREVIEW_W + 100, c.h - STATUS_H - 48, 104, 32); }
@@ -142,6 +127,7 @@ typedef struct {
     int     vis;             /* whole rows in it */
     int     cw;              /* the columns' width (wider than the view: scrolls sideways) */
     int     n;               /* rows */
+    int     drives;          /* the sidebar has these after the standard places */
 } Layout;
 
 /* The view for client @c, with the bars' ranges set: each bar is shown
@@ -166,10 +152,10 @@ static Layout layout(Explorer *e, GdiRect c)
     UiScrollSet(&e->hbar, L.cw, L.list.w);
 
     char letters[26];
-    int nd = sidebar_drives(letters);
+    L.drives = sidebar_drives(letters);
     e->sbar.vert = true;
     e->sbar.line = SIDE_ROW;
-    UiScrollSet(&e->sbar, 8 + N_PLACES * SIDE_ROW + (nd ? 8 + nd * SIDE_ROW : 0) + 8, r_side(c).h);
+    UiScrollSet(&e->sbar, 8 + N_PLACES * SIDE_ROW + (L.drives ? 8 + L.drives * SIDE_ROW : 0) + 8, r_side(c).h);
     return L;
 }
 
@@ -354,69 +340,68 @@ static void clip_paste(Explorer *e)
 /* -----------------------------------------------------------------------
  * Drawing
  * ----------------------------------------------------------------------- */
-/* A command-bar button: a glyph, and a label if there is one */
-static void cmd_button(GdiRect r, Glyph g, const char *label, bool enabled)
-{
-    GdiColor fg = enabled ? UI_TEXT : UI_TEXT3;
-    if (label) {
-        GdiRoundRect(r, 6, UI_CARD, GDI_TRANSPARENT);
-        GdiRoundBorderAlpha(r, 6, GDI_WHITE, 18);
-        AppDrawGlyph(g, r.x + 10, r.y + (r.h - 14) / 2, 14, fg);
-        GdiTextT(r.x + 30, r.y + (r.h - GDI_FONT_H) / 2, label, fg);
-    } else {
-        AppDrawGlyph(g, r.x + (r.w - 16) / 2, r.y + (r.h - 16) / 2, 16, fg);
-    }
-}
+typedef struct {
+    const char *labels[CRUMB_MAX];
+    RamNode *dirs[CRUMB_MAX];
+    char drive_label[80];
+    int count;
+} ExplorerCrumbs;
 
-/* This PC > Local Disk (C:) > Documents > ...: each part navigates; when
- * the path is too long the leading parts collapse to "..." */
-static void draw_crumbs(Explorer *e, GdiRect bar, GdiRect c)
+static void collect_crumbs(const Explorer *e, ExplorerCrumbs *crumbs)
 {
-    GdiRoundRect(bar, 6, UI_CARD, GDI_TRANSPARENT);
-    GdiRoundBorderAlpha(bar, 6, GDI_WHITE, 18);
-    const char *label[CRUMB_MAX];
-    RamNode *dir[CRUMB_MAX];
+    const char **label = crumbs->labels;
+    RamNode **dir = crumbs->dirs;
     RamNode *chain[CRUMB_MAX];
     int depth = 0;
     RamNode *top = e->dir;
     for (RamNode *d = e->dir; d && d->parent && depth < CRUMB_MAX - 2; d = d->parent) { chain[depth++] = d; top = d->parent; }
     int n = 0;
-    static char drive_label[80];
     label[n] = "This PC";         dir[n++] = NULL;
     if (top) {
-        drive_name(top, drive_label, sizeof(drive_label));
-        label[n] = drive_label;   dir[n++] = top;
+        drive_name(top, crumbs->drive_label, sizeof(crumbs->drive_label));
+        label[n] = crumbs->drive_label;   dir[n++] = top;
     }
     for (int i = depth - 1; i >= 0; i--) { label[n] = chain[i]->name; dir[n++] = chain[i]; }
 
-    int chev = 18, avail = bar.w - 20;
-    int first = 0;
-    for (;;) {                                  /* drop leading parts until it fits */
-        int wsum = first ? GdiTextW("...") + chev : 0;
-        for (int i = first; i < n; i++) wsum += GdiTextW(label[i]) + (i + 1 < n ? chev : 0);
-        if (wsum <= avail || first >= n - 1) break;
-        first++;
+    crumbs->count = n;
+}
+
+static void register_crumbs(Explorer *e, const ExplorerCrumbs *crumbs, int first, GdiRect bar, GdiRect c)
+{
+    int x = ExplorerCrumbStartX(bar, first != 0);
+    e->ncrumb = 0;
+    for (int i = first; i < crumbs->count; i++) {
+        int tw = GdiTextW(crumbs->labels[i]);
+        e->crumb_r[e->ncrumb] = RECT(x - 4 - c.x, bar.y - c.y, tw + 8, bar.h);
+        e->crumb_dir[e->ncrumb++] = crumbs->dirs[i];
+        x += tw + CRUMB_CHEVRON;
     }
+}
+
+/* A clickable breadcrumb bar, with ellipsis for the leading path. */
+static void draw_crumbs(Explorer *e, GdiRect bar, GdiRect c)
+{
+    GdiRoundRect(bar, 6, UI_CARD, GDI_TRANSPARENT);
+    GdiRoundBorderAlpha(bar, 6, GDI_WHITE, 18);
+    ExplorerCrumbs crumbs;
+    collect_crumbs(e, &crumbs);
+    int first = ExplorerCrumbFirst(bar, crumbs.labels, crumbs.count);
+    register_crumbs(e, &crumbs, first, bar, c);
     GdiSetClip(RECT(bar.x + 4, bar.y, bar.w - 8, bar.h));
     int x = bar.x + 10, ty = bar.y + (bar.h - GDI_FONT_H) / 2;
-    e->ncrumb = 0;
     if (first) {
         GdiTextT(x, ty, "...", UI_TEXT2);
         x += GdiTextW("...");
         AppDrawGlyph(GL_CHEVRON, x + 4, bar.y + (bar.h - 10) / 2, 10, UI_TEXT3);
-        x += chev;
+        x += CRUMB_CHEVRON;
     }
-    for (int i = first; i < n; i++) {
-        int tw = GdiTextW(label[i]);
-        GdiTextT(x, ty, label[i], i == n - 1 ? UI_TEXT : UI_TEXT2);
-        if (e->ncrumb < CRUMB_MAX) {
-            e->crumb_r[e->ncrumb] = RECT(x - 4 - c.x, bar.y - c.y, tw + 8, bar.h);
-            e->crumb_dir[e->ncrumb++] = dir[i];
-        }
-        x += tw;
-        if (i + 1 < n) {
+    for (int i = first; i < crumbs.count; i++) {
+        const char *label = crumbs.labels[i];
+        GdiTextT(x, ty, label, i == crumbs.count - 1 ? UI_TEXT : UI_TEXT2);
+        x += GdiTextW(label);
+        if (i + 1 < crumbs.count) {
             AppDrawGlyph(GL_CHEVRON, x + 4, bar.y + (bar.h - 10) / 2, 10, UI_TEXT3);
-            x += chev;
+            x += CRUMB_CHEVRON;
         }
     }
     GdiSetClip(c);
@@ -431,8 +416,6 @@ static void row_icon(RamNode *f, int x, int y)
     else if (!strcmp(AppFileTypeName(f), "Application")) AppDrawProgramIcon(f->name, x, y, 20);
     else                                   AppDrawFileIcon(x, y, 20);
 }
-
-static GdiRect off(GdiRect r, GdiRect c) { return RECT(r.x + c.x, r.y + c.y, r.w, r.h); }
 
 #include "explorer_preview.h"
 
@@ -452,13 +435,13 @@ static void exp_paint(WND *w)
         GdiAlphaFill(RECT(c.x, c.y, c.w, TB_H), GDI_C(23, 28, 44), 160);
     } else GdiFillRect(RECT(c.x, c.y, c.w, TB_H), UI_PANEL);
     GdiFillRect(RECT(c.x, c.y + TB_H - 1, c.w, 1), UI_LINE);
-    cmd_button(off(r_back(), c), GL_BACK, NULL, e->back_n > 0);
-    cmd_button(off(r_up(), c), GL_UP, NULL, e->dir != NULL);
+    ExplorerPaintCommand(off(r_back(), c), GL_BACK, NULL, e->back_n > 0);
+    ExplorerPaintCommand(off(r_up(), c), GL_UP, NULL, e->dir != NULL);
     draw_crumbs(e, off(r_crumbs(c), c), c);
-    cmd_button(off(r_copy(c), c), GL_FILE, "Copy", e->dir && e->sel >= 0);
-    cmd_button(off(r_paste(c), c), GL_FILE, "Paste", e->dir && ClipList((ClipEntry[1]){ { 0 } }, 1) > 0);
-    cmd_button(off(r_newdir(c), c), GL_PLUS, "Folder", e->dir != NULL);
-    cmd_button(off(r_newfile(c), c), GL_PLUS, "File", e->dir != NULL);
+    ExplorerPaintCommand(off(r_copy(c), c), GL_FILE, "Copy", e->dir && e->sel >= 0);
+    ExplorerPaintCommand(off(r_paste(c), c), GL_FILE, "Paste", e->dir && ClipList((ClipEntry[1]){ { 0 } }, 1) > 0);
+    ExplorerPaintCommand(off(r_newdir(c), c), GL_PLUS, "Folder", e->dir != NULL);
+    ExplorerPaintCommand(off(r_newfile(c), c), GL_PLUS, "File", e->dir != NULL);
 
     Layout L = layout(e, c);
 
@@ -579,6 +562,156 @@ static void exp_paint(WND *w)
     GdiTextT(c.x + SIDE_W + 12, c.y + c.h - STATUS_H + 5, st, UI_TEXT2);
     if (e->status[0]) GdiTextT(c.x + SIDE_W + 110, c.y + c.h - STATUS_H + 5, e->status, UI_TEXT3);
     log_view(w, e, &L);
+}
+
+_Static_assert(N_PLACES == NOVA_WM_EXPLORER_PLACE_COUNT, "Explorer places ABI");
+_Static_assert(RAMFS_NAME_MAX == NOVA_WM_EXPLORER_NAME_CAP, "Explorer name capacity");
+
+bool ExplorerIsWindow(const WND *w)
+{
+    return w && w->app == APP_EXPLORER && w->on_paint == exp_paint && w->user;
+}
+
+static bool directory_layout(const WND *w, Explorer *copy, GdiRect c, Layout *out)
+{
+    if (!ExplorerIsWindow(w) || w->popup || w->owner || w->disabled ||
+        !ExplorerDirectoryDimensionsFit(c) || preview_width(c))
+        return false;
+    const Explorer *e = w->user;
+    if (!e->dir || RamfsDetached(e->dir)) return false;
+    *copy = *e;
+    *out = layout(copy, c);
+    int rows = out->n - copy->vbar.pos;
+    if (rows > out->vis + 1) rows = out->vis + 1;
+    return rows <= NOVA_WM_EXPLORER_MAX_ROWS &&
+           ExplorerSidebarLabelsFit(c, N_PLACES + out->drives, copy->sbar.pos);
+}
+
+static void describe_bars(Explorer *e, GdiRect c, const Layout *l, NovaWmScrollPaint *bars)
+{
+    GdiRect full = r_list(c);
+    UiScrollDescribe(&e->vbar, RECT(full.x + full.w - UI_SB_W, full.y, UI_SB_W, l->list.h),
+                     bars ? &bars[NOVA_WM_EXPLORER_VERTICAL] : NULL);
+    UiScrollDescribe(&e->hbar, RECT(full.x, full.y + full.h - UI_SB_W, l->list.w, UI_SB_W),
+                     bars ? &bars[NOVA_WM_EXPLORER_HORIZONTAL] : NULL);
+    UiScrollDescribe(&e->sbar, RECT(SIDE_W - 1 - UI_SB_W, TB_H, UI_SB_W, r_side(c).h),
+                     bars ? &bars[NOVA_WM_EXPLORER_SIDEBAR] : NULL);
+}
+
+static void describe_row_icon(RamNode *f, uint32_t scale, NovaWmIconPaint *out, UINT32 *pixels)
+{
+    int size = NOVA_WM_EXPLORER_ROW_ICON_SIDE;
+    if (f->dir) {
+        AppDescribeFolderIcon(AppFolderKind(f), size, (int)scale, out, pixels);
+    } else if (IconExport(AppFileIcon(f), size, (int)scale, pixels)) {
+        *out = (NovaWmIconPaint){ .kind = NOVA_WM_ICON_ARGB };
+    } else if (!strcmp(AppFileTypeName(f), "Application")) {
+        AppDescribeProgramIcon(f->name, size, (int)scale, out, pixels);
+    } else {
+        AppDescribeFileIcon(size, (int)scale, out, pixels);
+    }
+}
+
+static void describe_places(const Explorer *e, NovaWmExplorerPaint *out)
+{
+    for (int i = 0; i < N_PLACES; i++) {
+        const char *path = g_places[i].path;
+        NovaWmExplorerPlace *place = &out->places[out->place_count++];
+        place->glyph = (uint32_t)g_places[i].glyph;
+        place->current = path && RamfsResolve(NULL, path) == e->dir;
+        strncpy(place->label, g_places[i].label, sizeof(place->label) - 1);
+    }
+    char letters[26];
+    int n = sidebar_drives(letters);
+    for (int i = 0; i < n; i++) {
+        RamNode *root = RamfsDriveRoot(letters[i]);
+        NovaWmExplorerPlace *place = &out->places[out->place_count++];
+        place->glyph = GL_PC;
+        place->current = root && root == e->dir;
+        drive_name(root, place->label, sizeof(place->label));
+    }
+}
+
+bool ExplorerDescribePaint(const WND *w, uint64_t generation, uint32_t scale, NovaWmExplorerPaint *out)
+{
+    if (!w || !generation || !out || (scale != 1 && scale != 2) || scale != (uint32_t)GdiScale())
+        return false;
+    GdiRect c = WmClientRect(w);
+    Explorer view;
+    Layout l;
+    if (!directory_layout(w, &view, c, &l)) return false;
+
+    memset(out, 0, sizeof(*out));
+    out->generation = generation;
+    out->width = c.w; out->height = c.h;
+    out->list_width = l.list.w; out->list_height = l.list.h; out->column_width = l.cw;
+    out->scale = scale;
+    out->selected_row = -1;
+    if (DesktopAurora()) out->flags |= NOVA_WM_EXPLORER_AURORA;
+    if (w->active) out->flags |= NOVA_WM_EXPLORER_ACTIVE;
+    if (view.back_n) out->flags |= NOVA_WM_EXPLORER_BACK;
+    if (view.sel >= 0) out->flags |= NOVA_WM_EXPLORER_COPY;
+    if (ClipList((ClipEntry[1]){{0}}, 1) > 0) out->flags |= NOVA_WM_EXPLORER_PASTE;
+
+    ExplorerCrumbs crumbs;
+    collect_crumbs(&view, &crumbs);
+    int first = ExplorerCrumbFirst(off(r_crumbs(c), c), crumbs.labels, crumbs.count);
+    if (first) out->flags |= NOVA_WM_EXPLORER_ELLIPSIS;
+    for (int i = first; i < crumbs.count; i++)
+        strncpy(out->crumbs[out->crumb_count++], crumbs.labels[i], NOVA_WM_EXPLORER_NAME_CAP - 1);
+    describe_places(&view, out);
+    describe_bars(&view, c, &l, out->bars);
+
+    int top = view.vbar.pos;
+    RamNode *node = child_at(view.dir, top);
+    for (int i = top; node && i - top <= l.vis; node = node->next, i++) {
+        if (out->row_count == NOVA_WM_EXPLORER_MAX_ROWS) return false;
+        if (i == view.sel) out->selected_row = (int32_t)out->row_count;
+        NovaWmExplorerRow *row = &out->rows[out->row_count++];
+        strncpy(row->name, node->name, sizeof(row->name) - 1);
+        if (!node->dir) AppFormatSize(node->size, row->size, sizeof(row->size));
+        strncpy(row->type, AppFileTypeName(node), sizeof(row->type) - 1);
+        describe_row_icon(node, scale, &row->icon, NULL);
+    }
+    ksnprintf(out->item_count, sizeof(out->item_count), "%d item%s", l.n, l.n == 1 ? "" : "s");
+    strncpy(out->status, view.status, sizeof(out->status) - 1);
+    return true;
+}
+
+bool ExplorerCopyRowIcon(const WND *w, uint32_t scale, unsigned index, UINT32 *pixels)
+{
+    if (!w || !pixels || (scale != 1 && scale != 2) || scale != (uint32_t)GdiScale())
+        return false;
+    GdiRect c = WmClientRect(w);
+    Explorer view;
+    Layout l;
+    if (index >= NOVA_WM_EXPLORER_MAX_ROWS || !directory_layout(w, &view, c, &l) || index > (unsigned)l.vis) return false;
+    RamNode *node = child_at(view.dir, view.vbar.pos + (int)index);
+    if (!node) return false;
+    NovaWmIconPaint icon;
+    describe_row_icon(node, scale, &icon, pixels);
+    return icon.kind == NOVA_WM_ICON_ARGB;
+}
+
+bool ExplorerCommitPaint(WND *w)
+{
+    if (!w) return false;
+    GdiRect c = WmClientRect(w);
+    Explorer view;
+    Layout l;
+    if (!directory_layout(w, &view, c, &l)) return false;
+    describe_bars(&view, c, &l, NULL);
+    Explorer *e = w->user;
+    e->vbar = view.vbar;
+    e->hbar = view.hbar;
+    e->sbar = view.sbar;
+    ExplorerCrumbs crumbs;
+    collect_crumbs(e, &crumbs);
+    GdiRect r = off(r_crumbs(c), c);
+    int first = ExplorerCrumbFirst(r, crumbs.labels, crumbs.count);
+    register_crumbs(e, &crumbs, first, r, c);
+    log_view(w, e, &l);
+    return true;
 }
 
 /* -----------------------------------------------------------------------

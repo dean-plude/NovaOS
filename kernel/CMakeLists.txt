@@ -324,10 +324,12 @@ set(KERNEL_C_SOURCES
     wm/kbdlayout.c
     wm/tablet.c
     apps/apps.c
+    apps/ui_scroll_view.c
     apps/icon_view.c
     apps/terminal.c
     apps/terminal_view.c
     apps/explorer.c
+    apps/explorer_view.c
     apps/notepad.c
     apps/notepad_view.c
     apps/settings.c

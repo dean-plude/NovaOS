@@ -15,6 +15,7 @@
 #include "../fs/ramfs.h"
 #include "../gdi/icon.h"
 #include "icon_view.h"
+#include "../../include/nova_wm_scroll.h"
 
 typedef struct {
     const char *name;        /* display name */
@@ -74,6 +75,7 @@ void AppDrawWindowIcon(const WND *w, int x, int y, int size);
 void AppDescribeIcon(AppId id, int size, int scale, NovaWmIconPaint *out, UINT32 *pixels);
 void AppDescribeWindowIcon(const WND *w, int size, int scale, NovaWmIconPaint *out, UINT32 *pixels);
 void AppDescribeProgramIcon(const char *name, int size, int scale, NovaWmIconPaint *out, UINT32 *pixels);
+void AppDescribeFileIcon(int size, int scale, NovaWmIconPaint *out, UINT32 *pixels);
 void AppDescribeFolderIcon(FolderKind kind, int size, int scale, NovaWmIconPaint *out, UINT32 *pixels);
 /* The caller holds the filesystem lock for a node and its shortcut target. */
 void AppDescribeNodeIcon(RamNode *node, int size, int scale, NovaWmIconPaint *out, UINT32 *pixels);
@@ -108,7 +110,6 @@ void UiButton(GdiRect r, const char *label, bool primary);
  * range and draws it in on_paint, passes presses, moves and releases to
  * UiScrollMouse and calls UiScrollTick from on_tick (held arrows and the
  * held trough repeat). */
-#define UI_SB_W 17                        /* thickness (user32's SM_CXVSCROLL) */
 typedef struct {
     int     max, page, pos;               /* units 0..max-1; page of them shown */
     int     line;                         /* units an arrow click moves */
@@ -119,7 +120,6 @@ typedef struct {
     int     px, py;                       /* the pointer while held */
     UINT64  next;                         /* the next repeat (scheduler ticks) */
 } UiScroll;
-enum { UI_SB_NONE, UI_SB_UP, UI_SB_PAGEUP, UI_SB_THUMB, UI_SB_PAGEDOWN, UI_SB_DOWN };
 
 /* The range: @max units, @page of them in view; pos is kept inside it */
 void UiScrollSet(UiScroll *s, int max, int page);
@@ -128,6 +128,8 @@ void UiScrollTo(UiScroll *s, int pos);     /* clamped to 0..max-page */
 /* Draw it at @r (client-relative) in client @c; an unneeded bar is not
  * drawn and takes no input */
 void UiScrollDraw(UiScroll *s, GdiRect r, GdiRect c);
+/* Set native input bounds and optionally capture draw-only state. */
+void UiScrollDescribe(UiScroll *s, GdiRect r, NovaWmScrollPaint *out);
 /* A mouse event at client (x, y): true if the bar took it (a press on it,
  * or a move or release while it is held) */
 bool UiScrollMouse(UiScroll *s, WmMouseMsg msg, int x, int y);

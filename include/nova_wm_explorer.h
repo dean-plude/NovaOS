@@ -1,0 +1,50 @@
+/* Private fixed-width directory-details view for one compositor scene. */
+#pragma once
+
+#include "nova_wm_icon.h"
+#include "nova_wm_scroll.h"
+
+#define NOVA_WM_EXPLORER_MAX_ROWS 128
+#define NOVA_WM_EXPLORER_MAX_CRUMBS 12
+#define NOVA_WM_EXPLORER_PLACE_COUNT 7
+#define NOVA_WM_EXPLORER_MAX_SIDEBAR (NOVA_WM_EXPLORER_PLACE_COUNT + 23)
+#define NOVA_WM_EXPLORER_ROW_ICON_SIDE 20
+#define NOVA_WM_EXPLORER_NAME_CAP 256
+
+enum {
+    NOVA_WM_EXPLORER_AURORA    = 1u << 0,
+    NOVA_WM_EXPLORER_ACTIVE    = 1u << 1,
+    NOVA_WM_EXPLORER_BACK      = 1u << 2,
+    NOVA_WM_EXPLORER_COPY      = 1u << 3,
+    NOVA_WM_EXPLORER_PASTE     = 1u << 4,
+    NOVA_WM_EXPLORER_ELLIPSIS  = 1u << 5,
+};
+
+enum { NOVA_WM_EXPLORER_VERTICAL, NOVA_WM_EXPLORER_HORIZONTAL, NOVA_WM_EXPLORER_SIDEBAR };
+
+typedef struct NovaWmExplorerRow {
+    NovaWmIconPaint icon;
+    char name[NOVA_WM_EXPLORER_NAME_CAP], size[24], type[32];
+} NovaWmExplorerRow;
+
+typedef struct NovaWmExplorerPlace {
+    uint32_t glyph, current;
+    char label[80];
+} NovaWmExplorerPlace;
+
+typedef struct NovaWmExplorerPaint {
+    uint64_t generation;
+    int32_t width, height, list_width, list_height, column_width;
+    uint32_t scale, flags, row_count, crumb_count, place_count;
+    int32_t selected_row; /* index in rows, -1 if outside the viewport */
+    char item_count[48], status[80];
+    NovaWmScrollPaint bars[3];
+    char crumbs[NOVA_WM_EXPLORER_MAX_CRUMBS][NOVA_WM_EXPLORER_NAME_CAP];
+    NovaWmExplorerPlace places[NOVA_WM_EXPLORER_MAX_SIDEBAR];
+    NovaWmExplorerRow rows[NOVA_WM_EXPLORER_MAX_ROWS];
+} NovaWmExplorerPaint;
+
+_Static_assert(sizeof(NovaWmExplorerRow) == 328, "WM Explorer row ABI");
+_Static_assert(sizeof(NovaWmExplorerPlace) == 88, "WM Explorer place ABI");
+_Static_assert(offsetof(NovaWmExplorerPaint, rows) == 6000, "WM Explorer rows layout");
+_Static_assert(sizeof(NovaWmExplorerPaint) == 47984, "WM Explorer paint ABI");

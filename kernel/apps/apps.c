@@ -165,9 +165,11 @@ static bool title_icon(const WND *w, int x, int y, int size)
 
 static int export_title_icon(const WND *w, int scale, UINT32 *pixels, GdiColor *tint)
 {
-    if (w->app >= 0)
-        return IconExport(IconSetApp((AppId)w->app), WM_TITLE_ICON_SIDE, scale, pixels) ?
-               NOVA_WM_SCENE_ICON_ARGB : WM_ICON_UNSUPPORTED;
+    if (w->app >= 0) {
+        if (IconExport(IconSetApp((AppId)w->app), WM_TITLE_ICON_SIDE, scale, pixels))
+            return NOVA_WM_SCENE_ICON_ARGB;
+        return w->app == APP_CALENDAR ? NOVA_WM_SCENE_ICON_CALENDAR : WM_ICON_UNSUPPORTED;
+    }
     if (!w->program[0]) return NOVA_WM_SCENE_ICON_NONE;
 
     FsLock();

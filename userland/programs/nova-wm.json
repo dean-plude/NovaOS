@@ -5,6 +5,7 @@
     "kernel/gdi/raster.c",
     "kernel/gdi/font_inter.c",
     "kernel/wm/frame.c",
+    "kernel/apps/calendar_view.c",
     "userland/programs/nova-wm/scene.c"
   ]
 }

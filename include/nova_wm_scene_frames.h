@@ -2,6 +2,7 @@
 #pragma once
 
 #include "nova_wm_surface.h"
+#include "nova_wm_calendar.h"
 
 #define NOVA_WM_SCENE_TITLE_MAX 64
 #define NOVA_WM_SCENE_ICON_SIDE 16
@@ -12,12 +13,18 @@ enum {
     NOVA_WM_SCENE_FRAME_ACRYLIC    = 1u << 1,
     NOVA_WM_SCENE_FRAME_MAXIMIZED  = 1u << 2,
     NOVA_WM_SCENE_FRAME_FIXED_SIZE = 1u << 3,
+    NOVA_WM_SCENE_FRAME_CALENDAR   = 1u << 4,
 };
 
 enum {
     NOVA_WM_SCENE_ICON_NONE,          /* frame's accent dot */
     NOVA_WM_SCENE_ICON_ARGB,          /* device-size straight-alpha 0xAARRGGBB */
     NOVA_WM_SCENE_ICON_TILE,          /* shared program glyph with icon_tint */
+    NOVA_WM_SCENE_ICON_CALENDAR,      /* built-in Calendar glyph */
+};
+
+enum {
+    NOVA_WM_SCENE_ICON_NATIVE_CALENDAR = 0x100, /* icon request: id is a kernel WND id */
 };
 
 typedef struct NovaWmSceneRect {
@@ -25,7 +32,13 @@ typedef struct NovaWmSceneRect {
 } NovaWmSceneRect;
 
 typedef struct NovaWmSceneFrame {
-    NovaWmSurfaceDesc surface;
+    union {
+        NovaWmSurfaceDesc surface;
+        struct {
+            NovaWmCalendarPaint paint;
+            uint32_t window, reserved[3];
+        } calendar;
+    };
     NovaWmSceneRect frame, client;   /* desktop logical pixels */
     uint32_t style, accent, client_bg, flags, hover;
     uint32_t icon_scale, icon_kind, icon_tint;

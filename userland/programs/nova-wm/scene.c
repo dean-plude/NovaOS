@@ -6,6 +6,7 @@
 #include "../../../include/nova_wm_scene.h"
 #include "../../../kernel/gdi/raster.h"
 #include "../../../kernel/wm/frame.h"
+#include "../../../kernel/apps/calendar_view.h"
 
 __declspec(dllimport) long __stdcall NtNovaWmCtl(const NovaWmRequest *, unsigned long,
                                                 void *, unsigned long);
@@ -23,7 +24,8 @@ static struct {
     size_t bytes;
     UINT64 cached, sequence, presented_generation;
     UINT32 presented_count;
-    bool disabled, partial_logged;
+    int calendar_year, calendar_month;
+    bool disabled;
 } scene;
 
 static NovaWmRequest header(unsigned operation, uint64_t epoch, unsigned size)
@@ -94,6 +96,10 @@ static bool draw_icon(void *context, int x, int y, int size)
         GdiDrawImageDevice(x, y, scene.pixels, side, side);
         return true;
     }
+    if (frame->icon_kind == NOVA_WM_SCENE_ICON_CALENDAR) {
+        CalendarDrawIcon(x, y, size);
+        return true;
+    }
     if (frame->icon_kind == NOVA_WM_SCENE_ICON_TILE) {
         WmDrawProgramIconTile(x, y, size, frame->icon_tint);
         return true;
@@ -151,10 +157,14 @@ static long paint_frame(uint64_t epoch, NovaWmSceneFrame *snapshot)
         .fixed_size = (snapshot->flags & NOVA_WM_SCENE_FRAME_FIXED_SIZE) != 0,
         .hover = snapshot->hover,
     };
+    bool calendar = (snapshot->flags & NOVA_WM_SCENE_FRAME_CALENDAR) != 0;
     if (snapshot->icon_kind == NOVA_WM_SCENE_ICON_ARGB) {
         unsigned side = NOVA_WM_SCENE_ICON_SIDE * snapshot->icon_scale;
         NovaWmCopySurfaceRequest r = {
-            .header = header(NOVA_WM_SCENE_ICON, epoch, sizeof(r)), .expected = snapshot->surface,
+            .header = header(NOVA_WM_SCENE_ICON, epoch, sizeof(r)),
+            .expected = calendar ? (NovaWmSurfaceDesc){
+                .id = snapshot->calendar.window, .format = NOVA_WM_SCENE_ICON_NATIVE_CALENDAR,
+            } : snapshot->surface,
             .slice = {.width = side, .height = side},
         };
         long status = NtNovaWmCtl(&r.header, sizeof(r), scene.pixels, side * side * sizeof(UINT32));
@@ -162,8 +172,14 @@ static long paint_frame(uint64_t epoch, NovaWmSceneFrame *snapshot)
     }
     WmDrawFrame(&frame, draw_icon, snapshot);
 
-    GdiSetClip(RECT(snapshot->client.x, snapshot->client.y, snapshot->client.w, snapshot->client.h));
-    long status = paint_client(epoch, &snapshot->surface);
+    GdiRect client = RECT(snapshot->client.x, snapshot->client.y, snapshot->client.w, snapshot->client.h);
+    GdiSetClip(client);
+    long status = 0;
+    if (calendar) {
+        if (!CalendarPaintSnapshot(&snapshot->calendar.paint, client, snprintf)) status = ST_NOT_SUPPORTED;
+    } else {
+        status = paint_client(epoch, &snapshot->surface);
+    }
     GdiResetClip();
     return status;
 }
@@ -232,8 +248,13 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
     if (!GdiSetBounds(&damage)) return;
     restore_background(m, damage);
 
+    unsigned win32_count = 0;
+    const NovaWmCalendarPaint *calendar = NULL;
     for (unsigned i = 0; i < count; ++i) {
-        status = paint_frame(epoch, &scene.frames.frames[i]);
+        NovaWmSceneFrame *frame = &scene.frames.frames[i];
+        if (frame->flags & NOVA_WM_SCENE_FRAME_CALENDAR) calendar = &frame->calendar.paint;
+        else ++win32_count;
+        status = paint_frame(epoch, frame);
         if (status) {
             scene_recover(&grant, status);
             return;
@@ -256,12 +277,19 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
     if (status || !valid_reply(&ack, NOVA_WM_EVENT_SCENE_ACK, sizeof(ack), epoch, session) ||
         ack.sequence != submit.header.sequence)
         return;
-    if (scene.presented_count != count || scene.presented_generation != grant.generation ||
-        (partial && !scene.partial_logged)) {
-        printf("nova-wm: composed %u Win32 windows, %s, scene %u\n", count, partial ? "partial" : "full", grant.scene);
+    if (calendar && (scene.calendar_year != calendar->view_year || scene.calendar_month != calendar->view_month ||
+        scene.presented_generation != grant.generation)) {
+        printf("nova-wm: painted Calendar in Ring 3, %04d-%02d, scene %u\n",
+               calendar->view_year, calendar->view_month, grant.scene);
         fflush(stdout);
-        scene.presented_count = count;
+    }
+    scene.calendar_year = calendar ? calendar->view_year : 0;
+    scene.calendar_month = calendar ? calendar->view_month : 0;
+    if (partial || scene.presented_count != win32_count || scene.presented_generation != grant.generation) {
+        printf("nova-wm: composed %u Win32 windows, %s, scene %u\n",
+               win32_count, partial ? "partial" : "full", grant.scene);
+        fflush(stdout);
+        scene.presented_count = win32_count;
         scene.presented_generation = grant.generation;
-        scene.partial_logged |= partial;
     }
 }

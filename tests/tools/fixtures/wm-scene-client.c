@@ -36,6 +36,19 @@ static LRESULT CALLBACK window_message(HWND wnd, UINT message, WPARAM wp, LPARAM
         EndPaint(wnd, &paint);
         return 0;
     }
+    if (message == WM_KEYDOWN && wp == VK_F4) {
+        SetCapture(wnd);
+        if (GetCapture() == wnd) report("WM scene fixture capture acquired");
+        return 0;
+    }
+    if (message == WM_KEYDOWN && wp == VK_F5) {
+        if (ReleaseCapture() && !GetCapture()) report("WM scene fixture capture released");
+        return 0;
+    }
+    if (message == WM_LBUTTONDOWN) {
+        report(front ? "WM scene fixture front received left down" : "WM scene fixture back received left down");
+        return 0;
+    }
     if (message == WM_KEYDOWN && !front && wp == VK_F9) {
         report("WM scene fixture back received F9");
         return 0;

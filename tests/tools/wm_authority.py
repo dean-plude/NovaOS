@@ -36,7 +36,41 @@ def decision(output, start, pattern, match):
     return wanted(log)
 
 
-def replay(nova, out, keyboard_snap):
+def verify_capture(nova, out):
+    capture_event = re.compile(r'\[WM CAPTURE\] peer applied transaction (\d+) source (\d+) target (\d+)')
+
+    def shortcut(key, acquired):
+        mark = len(serial_text(out))
+        nova.qmp.key(key)
+        action = 'acquired' if acquired else 'released'
+        wait_serial(out, mark, f'client did not report capture {action}',
+                    lambda text: f'WM scene fixture capture {action}' in text)
+        return decision(out, mark, capture_event,
+                        lambda event: event[2] == event[3] if acquired else event[3] == '0')
+
+    def mouse(point, expected):
+        mark = len(serial_text(out))
+        nova.click(*point)
+        wait_serial(out, mark, f'{expected} did not receive the mouse button',
+                    lambda text: f'WM scene fixture {expected} received left down' in text)
+
+    acquire_front = shortcut('f4', True)
+    mouse((285, 250), 'front')
+    release_front = shortcut('f5', False)
+    mouse((285, 250), 'back')
+    acquire_back = shortcut('f4', True)
+    mouse((850, 420), 'back')
+    release_back = shortcut('f5', False)
+    mouse((850, 420), 'front')
+    assert acquire_front[2] == release_front[2] and acquire_back[2] == release_back[2]
+    assert acquire_front[2] != acquire_back[2]
+    tokens = [int(event[1]) for event in (acquire_front, release_front, acquire_back, release_back)]
+    assert tokens == sorted(set(tokens))
+    nova.move_to(0, 0)
+    print('SetCapture and ReleaseCapture: ordered Win32 x86/x64 decisions and out-of-client mouse routing', flush=True)
+
+
+def replay(nova, out, keyboard_snap, pointer_capture):
     log, ok = nova.run(r'C:\Windows\System32\nova-wm.exe', 35)
     if not ok or 'ordinary launch has no compositor role' not in log:
         raise AssertionError('ordinary caller did not receive the expected role denial')
@@ -48,6 +82,9 @@ def replay(nova, out, keyboard_snap):
                 re.compile(r'nova-wm: composed 2 Win32 windows, full').search, 60)
     nova.move_to(0, 0)
     initial = capture(nova, out, 'initial', [((590, 410), FRONT)])
+    if pointer_capture:
+        verify_capture(nova, out)
+        capture(nova, out, 'after-pointer-capture', [((590, 410), FRONT)], initial)
 
     if keyboard_snap:
         def shortcut(key, action, phase, samples, restored=False):
@@ -135,13 +172,14 @@ def main():
     parser.add_argument('image', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--keyboard-snap', action='store_true')
+    parser.add_argument('--pointer-capture', action='store_true')
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
     nova = Nova(str(args.image.resolve()), work=str(out), puts=build_fixture(out), vga=VGA,
                 extra_args=RTC, boot_timeout=360)
     try:
-        replay(nova, out, args.keyboard_snap)
+        replay(nova, out, args.keyboard_snap, args.pointer_capture)
     finally:
         nova.close()
 

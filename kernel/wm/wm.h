@@ -15,6 +15,7 @@
 #include "../gdi/gdi.h"
 #include "input.h"
 #include "frame.h"
+#include "scene.h"
 
 #define WM_MAX_WINDOWS   64
 #define WM_TITLE_MAX     64
@@ -236,7 +237,6 @@ bool WmKey(const KeyEvent *k);
 /* -----------------------------------------------------------------------
  * Composition
  * ----------------------------------------------------------------------- */
-typedef void (*WmLayerFn)(void);
 
 /* The desktop shell draws the background (wallpaper, icons: cached
  * between frames) and the overlay (dock, Start menu: always on top). */

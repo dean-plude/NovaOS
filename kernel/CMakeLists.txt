@@ -299,6 +299,7 @@ set(KERNEL_C_SOURCES
     wm/wm.c
     wm/frame.c
     wm/platform.c
+    wm/scene.c
     wm/desktop.c
     wm/logon.c
     wm/consent.c

@@ -991,20 +991,9 @@ void WmComposite(void)
     WmFrameProfile(t0, all, spoiled);
 }
 
-/* Draws and shows the frame, or only @part of it; false when that part
- * cannot be drawn alone (WmComposite then draws the whole) */
-static bool compose(const GdiRect *part, UINT32 gen)
+static void draw_windows(bool partial)
 {
-    if (!GdiSetBounds(part)) { g_drawn_gen = gen; return true; }   /* (off screen) */
-
-    /* 1. Desktop background (wallpaper + icons), cached between frames */
-    if (!GdiCacheRestore()) {
-        if (part) return false;                  /* (the cache is made from a whole frame) */
-        if (g_background) g_background();
-        GdiCacheSave();
-    }
-
-    /* 2. Windows, ascending z-order */
+    /* Windows, ascending z-order */
     WND *order[WM_MAX_WINDOWS];
     int  n = 0;
     for (int i = 0; i < WM_MAX_WINDOWS; i++) {
@@ -1018,7 +1007,7 @@ static bool compose(const GdiRect *part, UINT32 gen)
         order[j] = w;
     }
     for (int i = 0; i < n; i++)
-        if (!part || GdiInClip(painted_rect(order[i]))) draw_window(order[i]);
+        if (!partial || GdiInClip(painted_rect(order[i]))) draw_window(order[i]);
 
     /* Where a window being dragged to a screen edge would be tiled */
     if (g_drag && g_snap_zone) {
@@ -1029,14 +1018,20 @@ static bool compose(const GdiRect *part, UINT32 gen)
         GdiRoundAlpha(p, 10, GDI_C(0x9A, 0xC8, 0xF0), 70);
         GdiRoundRect(p, 10, GDI_TRANSPARENT, GDI_C(0xC8, 0xE4, 0xFF));
     }
+}
 
-    /* 3. Overlay (dock, Start menu) */
-    GdiResetClip();
-    if (g_overlay) g_overlay();
+/* Draws and displays a frame. A spoiled partial redraw is retried in full
+ * before presenting, so the old frame and its cursor stay on screen. */
+static bool compose(const GdiRect *part, UINT32 gen)
+{
+    WmDrawResult result = WmDrawScene(part, g_background, draw_windows, g_overlay);
+    if (result == WM_DRAW_RETRY_FULL) return false;
+    if (result == WM_DRAW_OFFSCREEN) {
+        g_drawn_gen = gen;
+        return true;
+    }
 
-    if (part && GdiBoundsSpoiled()) return false;
-
-    /* 4. Show the finished frame, with the pointer drawn over it.  A part
+    /* Show the finished frame, with the pointer drawn over it.  A part
      * leaves the rest of the screen as it is, so the pointer is taken off
      * it first (its save-under puts back what it covered) */
     if (part) WmCursorHide();

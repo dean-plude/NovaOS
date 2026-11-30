@@ -56,6 +56,7 @@ static HWND g_pinned[PROGRAMS], g_foreground;
 static DockTask g_tasks[MAX_TASKS];
 static unsigned g_task_count, g_shown_tasks;
 static HWND g_dock, g_desktop, g_tray, g_tray_tip;
+static BOOL g_fullscreen;
 static void (*g_toggle_start)(HWND);
 static BOOL g_registered;
 static int g_hover = -1;
@@ -583,6 +584,7 @@ static BOOL place(HWND window)
     panel.x += area.left;
     panel.y = bar.rc.top + NOVA_DOCK_WORK_GAP;
     g_panel = panel;
+    if (g_fullscreen) return TRUE;
     if (!SetWindowPos(window, HWND_TOPMOST, panel.x, panel.y, panel.w, panel.h,
                       SWP_NOACTIVATE | SWP_SHOWWINDOW)) return FALSE;
     if (g_tray) {
@@ -621,8 +623,20 @@ static LRESULT CALLBACK DockProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
         break;
     case WM_DISPLAYCHANGE:
     case DOCK_APPBAR:
-        if (msg == WM_DISPLAYCHANGE || wp == ABN_POSCHANGED)
+        if (msg == DOCK_APPBAR && wp == ABN_FULLSCREENAPP && g_fullscreen != (lp != 0)) {
+            g_fullscreen = lp != 0;
+            if (g_fullscreen) {
+                g_hover = -1;
+                g_tray_hover = TRAY_NONE;
+                update_tray_tip();
+                if (g_tray) ShowWindow(g_tray, SW_HIDE);
+                ShowWindow(window, SW_HIDE);
+            } else if (!place(window)) {
+                ExplorerDockRelease();
+            }
+        } else if (msg == WM_DISPLAYCHANGE || wp == ABN_POSCHANGED) {
             if (!place(window)) ExplorerDockRelease();
+        }
         return 0;
     case WM_MOUSEMOVE: {
         TRACKMOUSEEVENT tracking = {sizeof(tracking), TME_LEAVE, window, 0};
@@ -645,7 +659,10 @@ static LRESULT CALLBACK DockProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
         KillTimer(window, DOCK_REFRESH_TIMER);
         APPBARDATA bar = {sizeof(bar), window, DOCK_APPBAR, ABE_BOTTOM, {0}, 0};
         SHAppBarMessage(ABM_REMOVE, &bar);
-        if (g_dock == window) g_dock = NULL;
+        if (g_dock == window) {
+            g_dock = NULL;
+            g_fullscreen = FALSE;
+        }
         return 0;
     }
     }

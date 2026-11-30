@@ -122,6 +122,7 @@ typedef struct {
     UINT32      tid;                /* the thread whose queue gets its messages */
     WmWindowRef window;             /* bound under DesktopLock and g_gui_lock */
     UINT32      appbar_callback;    /* APPBARDATA.uCallbackMessage under DesktopLock */
+    bool        appbar_fullscreen;  /* most recent ABN_FULLSCREENAPP queued for this bar */
     UINT32      id;                 /* handle value the program sees */
     UINT32      hwnd;               /* user32's HWND for it (CTL_SET_HWND), seen by other processes */
     INT32       uc[4];              /* user32's client area: offset in the frame, size (uc[2] 0: unknown) */
@@ -601,11 +602,45 @@ bool UmGuiWmCopySurface(UINT32 session, const NovaWmSurfaceDesc *expected,
  * Explorer) or the desktop itself is active.  Desktop thread, DesktopLock held: called
  * every pass of its loop (each tick), so it follows every way the active
  * window changes (a click, Alt+Tab, a window closed or minimized). */
-static UmProcess *active_process(void)
+static UmProcess *active_process(WND *w)
 {
-    WND *w = WmActiveWindow();
     if (w && w->on_paint == gui_paint && w->user) return ((GuiWin *)w->user)->proc;
     return TerminalProgram(w);                  /* a console program while its Terminal is active */
+}
+
+/* Match the foreground in desktop logical coordinates, independently of
+ * the compositor and of which shell owns the session. DesktopLock held. */
+static void appbar_follow_fullscreen(const WND *active)
+{
+    UINT32 session = um_session_rid();
+    if (!session || LogonActive() || ConsentActive()) return;
+    if (active && (active->session != session || active->away || active->desktop_surface))
+        active = NULL;
+    for (int i = 0; i < GUI_MAX_WINDOWS; ++i) {
+        GuiWin *g = &g_win[i];
+        if (!g->used || !g->appbar_callback || !g->proc || g->proc->session != session ||
+            g->proc->exited || g->proc->kill_pending) continue;
+        const WND *bar = gui_window(g);
+        if (!bar || bar->away) continue;
+        bool fullscreen = false;
+        if (active && active != bar) {
+            int head = GdiMonitorNearest(bar->appbar_order ? bar->appbar_monitor : bar->frame);
+            GdiRect monitor = GdiMonitorRect(head), frame = active->frame;
+            fullscreen = frame.x <= monitor.x && frame.y <= monitor.y &&
+                         (INT64)frame.x + frame.w >= (INT64)monitor.x + monitor.w &&
+                         (INT64)frame.y + frame.h >= (INT64)monitor.y + monitor.h;
+        }
+        if (fullscreen == g->appbar_fullscreen) continue;
+        IrqState irq = spin_lock_irqsave(&g_gui_lock);
+        bool queued = g->head - g->tail < GUI_QUEUE;
+        if (queued) {
+            enqueue_locked(g, WM_NOVA_APPBAR, NOVA_APPBAR_NOTIFY_FULLSCREENAPP,
+                           packxy(g->appbar_callback, fullscreen), 0, 0);
+            g->appbar_fullscreen = fullscreen;
+        }
+        spin_unlock_irqrestore(&g_gui_lock, irq);
+        if (queued) gui_wake(g->tid, WM_NOVA_APPBAR);
+    }
 }
 
 static UINT32 g_clip_pid;                       /* the process whose ClipCursor holds (0: none) */
@@ -619,7 +654,9 @@ static void clip_follow(UmProcess *p)
 
 void UmUpdateForeground(void)
 {
-    UmProcess *p = active_process();
+    WND *active = WmActiveWindow();
+    appbar_follow_fullscreen(active);
+    UmProcess *p = active_process(active);
     clip_follow(p);
     if (p && (p->exited || p->prio_class == 1 /* PROCESS_PRIORITY_CLASS_IDLE */)) p = NULL;
     if (sched_foreground() != p) sched_set_foreground(p);
@@ -1244,7 +1281,7 @@ static void notify_appbars(UINT32 session, const GuiWin *except)
         GuiWin *g = &g_win[i];
         if (g != except && g->used && g->appbar_callback && g->proc &&
             !g->proc->exited && !g->proc->kill_pending && g->proc->session == session)
-            enqueue(g, WM_NOVA_APPBAR, 1, g->appbar_callback, 0, 0);
+            enqueue(g, WM_NOVA_APPBAR, NOVA_APPBAR_NOTIFY_POSCHANGED, g->appbar_callback, 0, 0);
     }
 }
 
@@ -1790,7 +1827,7 @@ void UmGuiDisplayChanged(int w, int h)
         if (!g->used || !g->proc) continue;
         enqueue_locked(g, WM_DISPLAYCHANGE, 32, packxy(w, h), 0, 0);
         if (g->appbar_callback)
-            enqueue_locked(g, WM_NOVA_APPBAR, 1, g->appbar_callback, 0, 0);
+            enqueue_locked(g, WM_NOVA_APPBAR, NOVA_APPBAR_NOTIFY_POSCHANGED, g->appbar_callback, 0, 0);
     }
     spin_unlock_irqrestore(&g_gui_lock, s);
     gui_wake(0, WM_DISPLAYCHANGE);
@@ -1875,7 +1912,7 @@ static UINT64 cursor_set_pos(UmProcess *p, UINT64 ptr)
     if (!NT_SUCCESS(CopyFromUser(c, (const void *)(uintptr_t)ptr, sizeof(c)))) return 0;
     DesktopLock();
     WmFocusFence();
-    UmProcess *a = active_process();
+    UmProcess *a = active_process(WmActiveWindow());
     clip_follow(a);                             /* (the desktop's tick may not have seen a change yet) */
     bool ok = a == p && !p->exited;
     if (ok) {
@@ -1894,7 +1931,7 @@ static UINT64 cursor_clip(UmProcess *p, UINT64 arg, UINT64 ptr)
     UINT64 ok = 1;
     DesktopLock();
     WmFocusFence();
-    clip_follow(active_process());
+    clip_follow(active_process(WmActiveWindow()));
     if (arg == 2) {
         GdiRect c;
         ok = WmCursorClipRect(&c);
@@ -1902,8 +1939,8 @@ static UINT64 cursor_clip(UmProcess *p, UINT64 arg, UINT64 ptr)
     } else if (arg == 0) {
         /* Its own confinement, or the foreground's: let go (another
          * process's, from the background: nothing to do) */
-        if (p->pid == g_clip_pid || active_process() == p) { g_clip_pid = 0; WmCursorClip(NULL); }
-    } else if (active_process() != p || p->exited) {
+        if (p->pid == g_clip_pid || active_process(WmActiveWindow()) == p) { g_clip_pid = 0; WmCursorClip(NULL); }
+    } else if (active_process(WmActiveWindow()) != p || p->exited) {
         ok = 0;
     } else {
         /* Kept to the desktop (a rectangle off it confines to the nearest edge) */
@@ -2780,6 +2817,7 @@ static UINT64 appbar_ctl(UmProcess *p, UINT64 kid, UINT64 op, UINT64 ptr)
     if (op == NOVA_APPBAR_NEW) {
         if (!g->appbar_callback && req.callback >= 0x0400 && req.callback <= 0xffff) {
             g->appbar_callback = req.callback;
+            g->appbar_fullscreen = false;
             result = 1;
         }
         goto done;

@@ -920,10 +920,11 @@ static void from_kernel_(Wnd *top, const MSG *kmsg, UINT32 pen)
         break;
     case WM_PAINT: case WM_TIMER: break;
     case WM_NOVA_REPAINT_CLIENT: invalidate(top, NULL, FALSE, 1); break;
-    case WM_NOVA_APPBAR:
-        if ((UINT_PTR)km->lParam >= WM_USER && (UINT_PTR)km->lParam <= 0xffff)
-            PostMessageW(top->h, (UINT)km->lParam, km->wParam, 0);
+    case WM_NOVA_APPBAR: {
+        UINT callback = LOWORD(km->lParam);
+        if (callback >= WM_USER) PostMessageW(top->h, callback, km->wParam, HIWORD(km->lParam));
         break;
+    }
     case WM_MOUSELEAVE: leave_check(NULL, GetTickCount()); pointer_left(top); break;
     case WM_NOVA_DROP: drop_from_kernel(top, km); break;
     case WM_NOVA_EMBED: embed_notified(top, (HWND)km->wParam); break;

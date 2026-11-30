@@ -64,6 +64,7 @@ typedef struct _AppBarData {
 #define ABE_RIGHT  2
 #define ABE_BOTTOM 3
 #define ABN_POSCHANGED 0x00000001
+#define ABN_FULLSCREENAPP 0x00000002
 
 SHAPI UINT_PTR WINAPI SHAppBarMessage(DWORD message, PAPPBARDATA data);
 

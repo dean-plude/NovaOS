@@ -10,10 +10,11 @@
 typedef struct {
     NovaWmReply header;
     uint32_t count, reserved;
+    NovaWmSceneRect snap_preview;
     NovaWmSceneFrame frames[NOVA_WM_SCENE_MAX_FRAMES];
 } NovaWmSceneFrames;
 
-_Static_assert(sizeof(NovaWmSceneFrames) == 11304, "WM scene list ABI");
+_Static_assert(sizeof(NovaWmSceneFrames) == 11320, "WM scene list ABI");
 
 enum { NOVA_WM_SCENE_BACKDROP_REPLAY = 1u << 0 };
 

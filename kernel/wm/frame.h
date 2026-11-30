@@ -33,6 +33,7 @@ bool WmFrameHasButton(UINT32 style, bool fixed_size, int part);
 GdiRect WmFrameButtonRect(GdiRect rect, UINT32 style, bool fixed_size, int part);
 GdiRect WmFrameHitBounds(GdiRect frame, UINT32 style, bool fixed_size, bool maximized);
 int WmFrameHitPart(GdiRect frame, UINT32 style, bool fixed_size, bool maximized, int x, int y, int *edges);
+void WmDrawSnapPreview(GdiRect preview);
 void WmDrawFrame(const WmFrame *frame, WmDrawFrameIcon icon, void *context);
 
 void WmDrawWindowGlyph(int x, int y, int size, GdiColor color);

@@ -1816,6 +1816,8 @@ static UINT64 scene_read_frames(UINT64 reply)
     if (WmExportSceneFrames(g_session, list->frames, &list->count)) {
         size_t size = offsetof(NovaWmSceneFrames, frames) + list->count * sizeof(list->frames[0]);
         list->reserved = 0;
+        GdiRect preview = WmSnapPreview();
+        list->snap_preview = (NovaWmSceneRect){ preview.x, preview.y, preview.w, preview.h };
         list->header = make_reply((UINT32)size, NOVA_WM_EVENT_SCENE_FRAMES, 0);
         status = NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, list, size))
                ? 0 : UM_STATUS_ACCESS_VIOLATION;

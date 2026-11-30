@@ -77,7 +77,7 @@ static struct {
     bool welcome_enabled;
     UINT32 presented_count, terminal_bytes, cached_flags, photos_mode, explorer_preview_mode, settings_operation;
     int calendar_year, calendar_month;
-    bool disabled, portrait_present;
+    bool disabled, portrait_present, snap_preview;
 } scene;
 
 static NovaWmRequest header(unsigned operation, uint64_t epoch, unsigned size)
@@ -970,10 +970,19 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
 
     unsigned count = scene.frames.count;
     unsigned list_bytes = offsetof(NovaWmSceneFrames, frames) + count * sizeof(scene.frames.frames[0]);
-    if (count > NOVA_WM_SCENE_MAX_FRAMES ||
+    if (count > NOVA_WM_SCENE_MAX_FRAMES || scene.frames.reserved ||
         !valid_reply(&scene.frames.header, NOVA_WM_EVENT_SCENE_FRAMES, list_bytes, epoch, session))
         return;
 
+    const NovaWmSceneRect *preview = &scene.frames.snap_preview;
+    bool snap_preview = preview->w > 0 && preview->h > 0;
+    if (snap_preview && ((int64_t)preview->x * m->scale < m->x ||
+        (int64_t)preview->y * m->scale < m->y ||
+        ((int64_t)preview->x + preview->w) * m->scale > (int64_t)m->x + m->width ||
+        ((int64_t)preview->y + preview->h) * m->scale > (int64_t)m->y + m->height)) {
+        scene_recover(&grant, ST_NOT_SUPPORTED);
+        return;
+    }
     bool partial = (UINT64)grant.damage.width * m->scale != m->width ||
                    (UINT64)grant.damage.height * m->scale != m->height;
     for (unsigned i = 0; partial && i < count; ++i) {
@@ -1009,6 +1018,7 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
             return;
         }
     }
+    if (snap_preview) WmDrawSnapPreview(RECT(preview->x, preview->y, preview->w, preview->h));
     if (partial && GdiBoundsSpoiled()) {
         change_render_state(&grant, NOVA_WM_SCENE_REDRAW);
         return;
@@ -1055,6 +1065,12 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         printf("nova-wm: painted desktop background in Ring 3, scene %u\n", grant.scene);
         fflush(stdout);
         scene.backdrop_generation = grant.background;
+    }
+    if (snap_preview != scene.snap_preview) {
+        printf("nova-wm: snap preview %s in Ring 3, scene %u\n",
+               snap_preview ? "painted" : "cleared", grant.scene);
+        fflush(stdout);
+        scene.snap_preview = snap_preview;
     }
     if (stats.notepad_count) {
         printf("nova-wm: painted Notepad in Ring 3, %u windows, %u viewport bytes, scene %u\n",

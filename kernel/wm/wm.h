@@ -255,6 +255,7 @@ bool WmExportSceneFrameIcon(UINT32 session, const NovaWmSurfaceDesc *surface,
  * or WM_SNAP_RESTORE (back to its normal size and place). */
 void WmSnap(WND *w, int where);
 void WmSnapKey(WND *w, unsigned scan);
+GdiRect WmSnapPreview(void);
 /* Win+D: minimize every window, or bring back the ones it minimized. */
 void WmShowDesktopToggle(void);
 /* The topmost shown window at (x, y), or NULL; *caption tells whether the

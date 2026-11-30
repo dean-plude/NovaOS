@@ -142,6 +142,13 @@ static void draw_button(const WmFrame *w, int part, GdiColor title_bg, GdiColor 
     }
 }
 
+void WmDrawSnapPreview(GdiRect preview)
+{
+    if (preview.w <= 0 || preview.h <= 0) return;
+    GdiRoundAlpha(preview, 10, GDI_C(0x9A, 0xC8, 0xF0), 70);
+    GdiRoundRect(preview, 10, GDI_TRANSPARENT, GDI_C(0xC8, 0xE4, 0xFF));
+}
+
 void WmDrawFrame(const WmFrame *w, WmDrawFrameIcon icon, void *context)
 {
     GdiRect f   = w->rect;

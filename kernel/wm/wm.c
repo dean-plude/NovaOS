@@ -2106,7 +2106,7 @@ _Static_assert(NOVA_WM_SCENE_ICON_SIDE == WM_TITLE_ICON_SIDE, "scene icon size")
 
 bool WmCanExportSceneFrames(UINT32 session)
 {
-    if (!session || session != g_session || (g_drag && g_snap_zone)) return false;
+    if (!session || session != g_session) return false;
     unsigned explorers = 0, settings = 0, photos = 0;
     for (int i = 0; i < WM_MAX_WINDOWS; i++) {
         const WND *w = &g_windows[i];
@@ -2234,6 +2234,13 @@ bool WmExportSceneFrameIcon(UINT32 session, const NovaWmSurfaceDesc *surface,
     return w && export_frame_icon(w, scale, pixels, &tint) == NOVA_WM_SCENE_ICON_ARGB;
 }
 
+GdiRect WmSnapPreview(void)
+{
+    if (!g_drag || !g_snap_zone) return RECT(0, 0, 0, 0);
+    GdiRect p = WmGeometrySnapTarget(g_snap_work, g_snap_zone);
+    return RECT(p.x + 8, p.y + 8, p.w - 16, p.h - 16);
+}
+
 static void draw_windows(bool partial)
 {
     WND *order[WM_MAX_WINDOWS];
@@ -2242,12 +2249,7 @@ static void draw_windows(bool partial)
         if (!partial || GdiInClip(painted_rect(order[i]))) draw_window(order[i]);
 
     /* Where a window being dragged to a screen edge would be tiled */
-    if (g_drag && g_snap_zone) {
-        GdiRect p = WmGeometrySnapTarget(g_snap_work, g_snap_zone);
-        p = RECT(p.x + 8, p.y + 8, p.w - 16, p.h - 16);
-        GdiRoundAlpha(p, 10, GDI_C(0x9A, 0xC8, 0xF0), 70);
-        GdiRoundRect(p, 10, GDI_TRANSPARENT, GDI_C(0xC8, 0xE4, 0xFF));
-    }
+    WmDrawSnapPreview(WmSnapPreview());
 }
 
 static void draw_overlays(void)

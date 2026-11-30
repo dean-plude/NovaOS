@@ -1,7 +1,9 @@
 /* Calendar state and painter, independent of the window and the clock source. */
 #pragma once
 
+#ifndef CALENDAR_WIN32
 #include "../gdi/gdi.h"
+#endif
 #include "../../include/nova_wm_calendar.h"
 
 enum {

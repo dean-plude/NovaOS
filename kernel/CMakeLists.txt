@@ -480,6 +480,7 @@ add_custom_command(
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/shell_style.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/calendar_view.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/calendar_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/calendar_month.inc"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/palette.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_surface.h"

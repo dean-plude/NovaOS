@@ -204,6 +204,8 @@ PROGRAMS = load_programs()
 wm_program = PROGRAMS['nova-wm']
 wm_source_set = 'surface_sources' if '--wm-surfaces-only' in sys.argv[1:] else 'migration_sources'
 wm_program['sources'] += wm_program[wm_source_set]
+if wm_source_set == 'surface_sources':
+    wm_program['profile_cflags'] = ['-DNOVA_WM_SURFACES_ONLY']
 HOOKS = {n: load_hook(n, m['hook']) for n, m in DLLS.items() if m['hook']}
 XAML = load_hook('windows_ui_xaml', os.path.join(HERE, 'windows_ui_xaml', 'build.py'))
 for _p in PROGRAMS.values():                  # a program on XAML's sources is on the STL
@@ -554,7 +556,7 @@ def build_pass(arch, all_tasks):
                  '-c', os.path.join(progdir, src), '-o', obj])
         else:                                     # C (with a vendored C library's files, if any)
             top = os.path.dirname(HERE)
-            inc = [f for d in prog.get('include', []) for f in ('-I', os.path.join(top, d))]
+            inc = [f for d in prog.get('include', []) for f in ('-I', os.path.join(top, d))] + prog.get('profile_cflags', [])
             cc(os.path.join(progdir, src), obj, inc)
             srcs = [f for g in prog.get('sources', []) for f in sorted(glob.glob(os.path.join(top, g), recursive=True))]
             if srcs:

@@ -4,6 +4,7 @@
 #include <winternl.h>
 #include <windows.h>
 #include "../../include/nova_wm.h"
+#ifndef NOVA_WM_SURFACES_ONLY
 #include "../../include/nova_wm_geometry.h"
 #include "../../include/nova_wm_focus.h"
 #include "../../kernel/wm/focus_txn.h"
@@ -16,6 +17,7 @@
 #include "../../include/nova_wm_show_desktop.h"
 #include "../../kernel/wm/geometry_txn.h"
 #include "nova-wm/render.h"
+#endif
 #include "nova-wm/scene.h"
 
 __declspec(dllimport) LONG NTAPI NtNovaWmCtl(const NovaWmRequest *, ULONG, void *, ULONG);
@@ -28,14 +30,15 @@ __declspec(dllimport) LONG NTAPI NtNovaWmCtl(const NovaWmRequest *, ULONG, void 
 #define ST_NOT_SUPPORTED        ((LONG)0xC00000BBu)
 #define ST_ACCESS_VIOLATION     ((LONG)0xC0000005u)
 
-static NovaWmDisplayGrant display;
-static uint64_t frame_sequence;
-static int display_disabled, display_checks_done;
-
 static LONG ctl(NovaWmRequest *request, NovaWmReply *reply)
 {
     return NtNovaWmCtl(request, sizeof(*request), reply, reply ? sizeof(*reply) : 0);
 }
+
+#ifndef NOVA_WM_SURFACES_ONLY
+static NovaWmDisplayGrant display;
+static uint64_t frame_sequence;
+static int display_disabled, display_checks_done;
 
 static NovaWmRequest display_acquire_request(uint64_t epoch)
 {
@@ -197,6 +200,8 @@ static int display_step(uint64_t epoch, uint32_t session)
     return 1;
 }
 
+#endif
+
 static NovaWmRequest surface_list_request(uint64_t epoch)
 {
     return (NovaWmRequest){
@@ -244,6 +249,7 @@ static int nonowner_surface_checks(void)
 }
 
 /* -1 if consent retired the current epoch between proof calls. */
+#ifndef NOVA_WM_SURFACES_ONLY
 static int surface_bad_copy_checks(NovaWmCopySurfaceRequest r)
 {
     static const uint32_t sentinel[] = { 0xdeadbeef, 0xdeadbeef, 0xdeadbeef, 0xdeadbeef };
@@ -564,6 +570,8 @@ static int geometry_denies_ordinary(void)
     return NtNovaWmCtl(&proof.header, sizeof(proof), NULL, 0) == ST_ACCESS_DENIED;
 }
 
+#endif
+
 int main(void)
 {
     NovaWmRequest request = {
@@ -572,6 +580,7 @@ int main(void)
     NovaWmReply reply;
     LONG status = ctl(&request, &reply);
     if (status == ST_ACCESS_DENIED) {
+#ifndef NOVA_WM_SURFACES_ONLY
         NovaWmRequest acquire = display_acquire_request(1);
         if (NtNovaWmCtl(&acquire, sizeof(acquire), &display, sizeof(display)) != ST_ACCESS_DENIED) return 1;
         NovaWmDisplayRequest probe = {
@@ -585,8 +594,9 @@ int main(void)
         probe.header.operation = NOVA_WM_DISPLAY_RELEASE;
         probe.header.sequence = probe.width = probe.height = 0;
         if (NtNovaWmCtl(&probe.header, sizeof(probe), NULL, 0) != ST_ACCESS_DENIED) return 1;
-        if (!nonowner_surface_checks() || !NovaWmSceneRejectOrdinary() ||
-            !geometry_denies_ordinary() || !focus_denies_ordinary()) return 1;
+        if (!geometry_denies_ordinary() || !focus_denies_ordinary()) return 1;
+#endif
+        if (!nonowner_surface_checks() || !NovaWmSceneRejectOrdinary()) return 1;
         puts("nova-wm: ordinary launch has no compositor role");
         return 0;
     }
@@ -621,6 +631,7 @@ int main(void)
             continue;
         }
         if (reply.epoch != request.epoch) return 1;
+#ifndef NOVA_WM_SURFACES_ONLY
         if (reply.event == NOVA_WM_EVENT_GEOMETRY_PENDING) {
             if (!geometry_step(&reply)) return 1;
             NovaWmSceneStep(request.epoch, session);
@@ -666,6 +677,7 @@ int main(void)
             NovaWmSceneStep(request.epoch, session);
             continue;
         }
+#endif
         if (reply.event != NOVA_WM_EVENT_PING) return 1;
         request.operation = NOVA_WM_ACK;
         request.wait_ms = 0;
@@ -674,6 +686,7 @@ int main(void)
         if (status == ST_ACCESS_DENIED) continue;   /* consent retired this heartbeat */
         if (status) return 1;
         NovaWmSceneStep(request.epoch, session);
+#ifndef NOVA_WM_SURFACES_ONLY
         if (!surface_step(request.epoch, session)) {
             puts("nova-wm: client surface test failed");
             return 1;
@@ -682,5 +695,6 @@ int main(void)
             puts("nova-wm: display grant test failed");
             return 1;
         }
+#endif
     }
 }

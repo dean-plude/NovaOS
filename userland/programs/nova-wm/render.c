@@ -1,12 +1,6 @@
 #include "render.h"
 
-#include <stdlib.h>
-#include "../../../kernel/gdi/memory.h"
 #include "../../../kernel/gdi/raster.h"
-
-void *GdiAlloc(size_t size)     { return malloc(size); }
-void *GdiAllocZero(size_t size) { return calloc(1, size); }
-void  GdiFree(void *memory)    { free(memory); }
 
 void NovaWmPaintTestFrame(uint32_t *pixels)
 {

@@ -1,11 +1,16 @@
 {
   "system": true,
   "sources": [
-    "userland/programs/nova-wm/render.c",
+    "userland/programs/nova-wm/raster_memory.c",
     "kernel/gdi/raster.c",
     "kernel/gdi/font_inter.c",
     "kernel/wm/frame.c",
     "kernel/wm/geometry.c",
+    "userland/programs/nova-wm/surface_frame.c",
+    "userland/programs/nova-wm/surface_scene.c"
+  ],
+  "migration_sources": [
+    "userland/programs/nova-wm/render.c",
     "kernel/wm/geometry_txn.c",
     "kernel/wm/focus_txn.c",
     "kernel/wm/position_txn.c",
@@ -14,10 +19,6 @@
     "kernel/wm/modal_txn.c",
     "kernel/wm/stack_policy.c",
     "kernel/wm/show_desktop.c",
-    "userland/programs/nova-wm/surface_frame.c",
-    "userland/programs/nova-wm/surface_scene.c"
-  ],
-  "migration_sources": [
     "kernel/apps/calendar_view.c",
     "kernel/apps/notepad_view.c",
     "kernel/apps/welcome_view.c",

@@ -597,7 +597,7 @@ static bool wm_is_owner(const UmProcess *p)
 UINT64 UmWmGeometryRoleEpoch(UINT32 session)
 {
     if (!g_owner || !wm_is_owner(g_owner) || !g_registered || session != g_session ||
-        !g_scene_active)
+        !g_scene_active || g_scene_flags == NOVA_WM_SCENE_SURFACES_ONLY)
         return 0;
     return g_epoch;
 }

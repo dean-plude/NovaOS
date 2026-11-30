@@ -1,4 +1,4 @@
-/* The standalone Settings process currently exposes the Storage page. */
+/* The standalone Settings process owns Storage and desktop backgrounds. */
 #include <windows.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -12,6 +12,8 @@ static HFONT bold, heading;
 static int content_scroll;
 static bool finding;
 static char query[32];
+typedef enum { PAGE_STORAGE, PAGE_PERSONALIZATION } SettingsPage;
+static SettingsPage current_page;
 
 static GdiRect GdiClipRect(void) { return active_clip; }
 
@@ -69,6 +71,7 @@ static void UiPaintScrollbar(const NovaWmScrollPaint *bar, GdiRect c)
 
 #include "../../kernel/apps/settings_navigation.inc"
 #include "../../kernel/apps/settings_storage.inc"
+#include "settings_personalization.h"
 
 static NovaWmSettingsStorageInfo storage_status(int width)
 {
@@ -98,6 +101,63 @@ static bool matches(const char *text, const char *key)
     return !length;
 }
 
+static const char *page_title(SettingsPage page)
+{
+    return page == PAGE_PERSONALIZATION ? "Personalization" : "Storage";
+}
+
+static unsigned navigation_pages(SettingsPage pages[2])
+{
+    unsigned count = 0;
+    if (matches("storage disk drive space memory ram", query)) pages[count++] = PAGE_STORAGE;
+    if (matches("personalization background color colors theme themes picture wallpaper", query))
+        pages[count++] = PAGE_PERSONALIZATION;
+    return count;
+}
+
+static void change_page(SettingsPage page)
+{
+    if (current_page != page) {
+        if (page == PAGE_PERSONALIZATION) load_personalization();
+        else release_pictures();
+    }
+    current_page = page;
+    content_scroll = 0;
+}
+
+static bool inside(GdiRect r, int x, int y)
+{
+    return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+}
+
+static int content_maximum(const SettingsFrame *frame)
+{
+    int bottom = frame->py + SETTINGS_STORAGE_BODY_H;
+    if (current_page == PAGE_PERSONALIZATION)
+        bottom = SettingsBackgroundLayoutOf(frame->px, frame->py, frame->pw, picture_count, 1).bottom;
+    return bottom + 24 - frame->view.y;
+}
+
+static void personalization_click(HWND w, const SettingsFrame *f, int x, int y)
+{
+    int top = f->py - content_scroll;
+    SettingsBackgroundLayout a = SettingsBackgroundLayoutOf(f->px, top, f->pw, picture_count, 1);
+    for (unsigned i = 0; i < NOVA_WM_WALLPAPER_THEME_COUNT; ++i) {
+        if (!inside(SettingsBackgroundThemeRect(&a, i), x, y)) continue;
+        if (!apply_personalization(w, i, NULL))
+            MessageBoxW(w, L"The desktop theme could not be changed.", L"Personalization", MB_OK | MB_ICONWARNING);
+        return;
+    }
+    for (unsigned i = 0; i < picture_count; ++i) {
+        if (!inside(SettingsBackgroundPictureRect(&a, i), x, y)) continue;
+        if (!apply_personalization(w, NOVA_WM_WALLPAPER_AURORA, pictures[i].path))
+            MessageBoxW(w, L"This picture could not be set as the desktop background.",
+                        L"Personalization", MB_OK | MB_ICONWARNING);
+        return;
+    }
+    if (inside(SettingsBackgroundAddButton(a.x, a.add_y + 26, a.w), x, y)) add_picture(w);
+}
+
 static void paint(HWND w)
 {
     PAINTSTRUCT ps;
@@ -112,20 +172,27 @@ static void paint(HWND w)
         SettingsFrame frame = SettingsFrameOf(c);
         NovaWmSettingsNavigation nav = { .find = finding };
         strcpy(nav.query, query);
-        if (matches("storage disk drive space memory ram", query)) {
-            nav.count = 1;
-            nav.rows[0].glyph = GL_FOLDER;
-            nav.rows[0].current = 1;
-            strcpy(nav.rows[0].label, "Storage");
+        SettingsPage pages[2];
+        nav.count = navigation_pages(pages);
+        for (unsigned i = 0; i < nav.count; ++i) {
+            nav.rows[i].glyph = pages[i] == PAGE_PERSONALIZATION ? GL_PICTURES : GL_FOLDER;
+            nav.rows[i].current = pages[i] == current_page;
+            strcpy(nav.rows[i].label, page_title(pages[i]));
         }
         SettingsPaintSidebar(&nav, c, &frame);
-        GdiTextLarge(frame.px, 20, "Storage", UI_TEXT);
-        int maximum = frame.py - frame.view.y + SETTINGS_STORAGE_BODY_H + 24;
+        GdiTextLarge(frame.px, 20, page_title(current_page), UI_TEXT);
+        int maximum = content_maximum(&frame);
         int last = scroll_max(maximum, frame.view.h);
         if (content_scroll > last) content_scroll = last;
         GdiSetClip(frame.view);
-        NovaWmSettingsStorageInfo storage = storage_status(frame.pw);
-        SettingsPaintStorage(&storage, frame.px, frame.py - content_scroll, frame.pw);
+        int top = frame.py - content_scroll;
+        if (current_page == PAGE_PERSONALIZATION) {
+            SettingsBackgroundLayout layout = SettingsBackgroundLayoutOf(frame.px, top, frame.pw, picture_count, 1);
+            paint_personalization(layout, SettingsPersonalizationTabRect(frame.px, top, 0));
+        } else {
+            NovaWmSettingsStorageInfo storage = storage_status(frame.pw);
+            SettingsPaintStorage(&storage, frame.px, top, frame.pw);
+        }
         GdiSetClip(c);
         NovaWmScrollPaint bar = {
             .x = c.w - UI_SB_W, .y = frame.view.y, .width = UI_SB_W, .height = frame.view.h,
@@ -161,8 +228,14 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         SettingsFrame f = SettingsFrameOf(client(w));
         finding = !f.slim && x > 12 && x < f.side - 12 && y >= SETTINGS_FIND_Y &&
                   y < SETTINGS_FIND_Y + SETTINGS_FIND_H;
-        if (x < f.side && y >= SettingsNavTop(&f) && y < SettingsNavTop(&f) + SETTINGS_ITEM_H)
-            content_scroll = 0;
+        if (x >= 0 && x < f.side && y >= SettingsNavTop(&f)) {
+            SettingsPage pages[2];
+            unsigned count = navigation_pages(pages);
+            unsigned row = (unsigned)(y - SettingsNavTop(&f)) / SETTINGS_ITEM_H;
+            if (row < count) change_page(pages[row]);
+        } else if (current_page == PAGE_PERSONALIZATION && inside(f.view, x, y)) {
+            personalization_click(w, &f, x, y);
+        }
         InvalidateRect(w, NULL, FALSE);
         return 0;
     }
@@ -183,6 +256,12 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         if (content_scroll < 0) content_scroll = 0;
         InvalidateRect(w, NULL, FALSE);
         return 0;
+    case WM_SETTINGCHANGE:
+        if (current_page == PAGE_PERSONALIZATION) {
+            load_personalization();
+            InvalidateRect(w, NULL, FALSE);
+        }
+        return 0;
     case WM_DPICHANGED: {
         RECT *r = (RECT *)lp;
         fonts(w);
@@ -190,7 +269,9 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
     case WM_SIZE: InvalidateRect(w, NULL, FALSE); break;
-    case WM_TIMER: InvalidateRect(w, NULL, FALSE); return 0;
+    case WM_TIMER:
+        if (current_page == PAGE_STORAGE) InvalidateRect(w, NULL, FALSE);
+        return 0;
     case WM_DESTROY:
         KillTimer(w, 1);
         PostQuitMessage(0);
@@ -199,9 +280,26 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcW(w, msg, wp, lp);
 }
 
+static bool command_page(const char *arg, SettingsPage *page)
+{
+    if (!strnicmp(arg, "ms-settings:", 12)) arg += 12;
+    if (!stricmp(arg, "storage") || !stricmp(arg, "storagesense")) {
+        *page = PAGE_STORAGE;
+        return true;
+    }
+    if (!stricmp(arg, "personalization") || !stricmp(arg, "personalization-background") ||
+        !stricmp(arg, "personalization-colors") || !stricmp(arg, "background") ||
+        !stricmp(arg, "colors") || !stricmp(arg, "themes")) {
+        *page = PAGE_PERSONALIZATION;
+        return true;
+    }
+    return false;
+}
+
 int main(int argc, char **argv)
 {
-    if (argc > 1 && strcmp(argv[1], "storage") && strcmp(argv[1], "ms-settings:storagesense")) return 1;
+    SettingsPage initial = PAGE_STORAGE;
+    if (argc > 1 && !command_page(argv[1], &initial)) return 1;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     HINSTANCE instance = GetModuleHandleW(NULL);
     WNDCLASSW cls = {
@@ -218,6 +316,7 @@ int main(int argc, char **argv)
                             NULL, NULL, instance, NULL);
     if (!w) return 1;
     fonts(w);
+    change_page(initial);
     SetTimer(w, 1, 1000, NULL);
     ShowWindow(w, SW_SHOW);
     UpdateWindow(w);
@@ -230,5 +329,6 @@ int main(int argc, char **argv)
     if (font) DeleteObject(font);
     if (bold) DeleteObject(bold);
     if (heading) DeleteObject(heading);
+    release_personalization();
     return result < 0;
 }

@@ -438,42 +438,6 @@ bool SettingsPaintStorageSnapshot(const NovaWmSettingsStoragePaint *p, uint64_t 
     return true;
 }
 
-SettingsBackgroundLayout SettingsBackgroundLayoutOf(int x, int y, int w, unsigned pictures, unsigned candidates)
-{
-    int cols = w / 180 > 4 ? w / 180 : 4;
-    int pw = (w - (cols - 1) * 12) / cols;
-    int ph = pw * 9 / 16;
-    int theme_y = y + SETTINGS_DISPLAY_CHIP_H + 16;
-    int picture_y = theme_y + 26 + SETTINGS_THEME_CARD_H + 30 + 22 + 26;
-    int rows = ((int)pictures + cols - 1) / cols;
-    int add_y = picture_y + rows * (ph + 42) + (pictures ? 0 : 26) + 10;
-    int bottom = add_y + 26 + (candidates ? (int)candidates * SETTINGS_BACKGROUND_ADD_ROW_H : 26);
-    return (SettingsBackgroundLayout){x, w, theme_y, picture_y, add_y, bottom, cols, pw, ph};
-}
-
-GdiRect SettingsPersonalizationTabRect(int x, int y, unsigned tab)
-{
-    return RECT(x + (int)tab * 128, y, 120, SETTINGS_DISPLAY_CHIP_H);
-}
-
-GdiRect SettingsBackgroundThemeRect(const SettingsBackgroundLayout *a, unsigned theme)
-{
-    int cw = (a->w - (NOVA_WM_WALLPAPER_THEME_COUNT - 1) * 12) / NOVA_WM_WALLPAPER_THEME_COUNT;
-    return RECT(a->x + (int)theme * (cw + 12), a->theme_y + 26, cw, SETTINGS_THEME_CARD_H + 30);
-}
-
-GdiRect SettingsBackgroundPictureRect(const SettingsBackgroundLayout *a, unsigned index)
-{
-    return RECT(a->x + ((int)index % a->cols) * (a->picture_w + 12),
-                a->picture_y + ((int)index / a->cols) * (a->picture_h + 42),
-                a->picture_w, a->picture_h + 30);
-}
-
-GdiRect SettingsBackgroundAddButton(int x, int y, int w)
-{
-    return RECT(x + w - 8 - 80, y + 4, 80, SETTINGS_BACKGROUND_ADD_ROW_H - 14);
-}
-
 void SettingsPaintPersonalizationTab(GdiRect r, unsigned index, bool active)
 {
     GdiRoundRect(r, 6, active ? UI_ACCENT : UI_CARD, GDI_TRANSPARENT);

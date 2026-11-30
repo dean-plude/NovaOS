@@ -438,12 +438,13 @@ static BOOL writer_repaint, writer_close;
 
 static LRESULT CALLBACK writer_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 {
+    BOOL keydown = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
     if (msg == WM_ERASEBKGND) return 1;
-    if (msg == WM_CLOSE || (msg == WM_KEYDOWN && wparam == VK_F9)) {
+    if (msg == WM_CLOSE || (keydown && wparam == VK_F9)) {
         writer_close = TRUE;
         return 0;
     }
-    if (msg == WM_KEYDOWN && wparam == VK_F8 && !writer_repaint) {
+    if (keydown && wparam == VK_F8 && !writer_repaint) {
         writer_ctl(0, GPU_STOP, (ULONG_PTR)hwnd, NULL);
         writer_repaint = TRUE;
         InvalidateRect(hwnd, NULL, FALSE);

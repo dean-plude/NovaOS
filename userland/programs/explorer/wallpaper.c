@@ -22,6 +22,7 @@ GDIP INT WINAPI GdipGetImageWidth(GpImage *, UINT *);
 GDIP INT WINAPI GdipGetImageHeight(GpImage *, UINT *);
 GDIP INT WINAPI GdipCreateFromHDC(HDC, GpGraphics **);
 GDIP INT WINAPI GdipDeleteGraphics(GpGraphics *);
+GDIP INT WINAPI GdipSetClipRectI(GpGraphics *, INT, INT, INT, INT, INT);
 GDIP INT WINAPI GdipDrawImageRectI(GpGraphics *, GpImage *, INT, INT, INT, INT);
 GDIP INT WINAPI GdipCreateSolidFill(DWORD, GpBrush **);
 GDIP INT WINAPI GdipFillRectangleI(GpGraphics *, GpBrush *, INT, INT, INT, INT);
@@ -33,6 +34,22 @@ static const WCHAR default_wallpaper[] = L"C:\\Windows\\Web\\Wallpaper\\Aurora-S
 static ULONG_PTR g_gdiplus;
 static GpImage *g_wallpaper;
 static UINT g_width, g_height;
+
+enum {
+    WALLPAPER_MONITORS = 4,
+    WALLPAPER_SURFACE_WIDTH = 2560,
+    WALLPAPER_SURFACE_HEIGHT = 1600,
+    GDIP_CLIP_REPLACE = 0,
+};
+
+typedef struct {
+    RECT bounds;
+    RECT monitors[WALLPAPER_MONITORS];
+    unsigned count;
+    BOOL invalid;
+} WallpaperLayout;
+
+static WallpaperLayout g_layout;
 
 static BOOL preview_enabled(void)
 {
@@ -74,37 +91,59 @@ static GpImage *load_wallpaper(UINT *width, UINT *height)
     return load_picture(default_wallpaper, width, height);
 }
 
-static BOOL preview_dimensions(int *width, int *height)
+static BOOL CALLBACK collect_monitor(HMONITOR monitor, HDC dc, LPRECT rect, LPARAM context)
 {
-    if (GetSystemMetrics(SM_CMONITORS) != 1) return FALSE;
-    *width = GetSystemMetrics(SM_CXSCREEN);
-    *height = GetSystemMetrics(SM_CYSCREEN);
-    /* The desktop preview uses one HWND. The GUI broker caps each backing
-     * surface at 2560x1600 device pixels. */
-    HDC screen = GetDC(NULL);
-    if (!screen) return FALSE;
-    int device_width = GetDeviceCaps(screen, HORZRES);
-    int device_height = GetDeviceCaps(screen, VERTRES);
-    ReleaseDC(NULL, screen);
-    return *width > 0 && *height > 0 && *width <= 2560 && *height <= 1600 &&
-           device_width > 0 && device_height > 0 && device_width <= 2560 && device_height <= 1600;
+    (void)dc;
+    (void)rect;
+    WallpaperLayout *layout = (WallpaperLayout *)context;
+    MONITORINFO info = {.cbSize = sizeof(info)};
+    if (layout->count == WALLPAPER_MONITORS || !GetMonitorInfoW(monitor, &info) ||
+        IsRectEmpty(&info.rcMonitor)) {
+        layout->invalid = TRUE;
+        return FALSE;
+    }
+    if (layout->count) UnionRect(&layout->bounds, &layout->bounds, &info.rcMonitor);
+    else layout->bounds = info.rcMonitor;
+    layout->monitors[layout->count++] = info.rcMonitor;
+    return TRUE;
+}
+
+static BOOL preview_layout(HWND desktop, WallpaperLayout *layout)
+{
+    /* Explorer's DPI-unaware HWND uses desktop-logical coordinates. USER
+     * and the compositor scale its surface independently on each output. */
+    HANDLE awareness = GetWindowDpiAwarenessContext(desktop);
+    if (!AreDpiAwarenessContextsEqual(awareness, DPI_AWARENESS_CONTEXT_UNAWARE) ||
+        !EnumDisplayMonitors(NULL, NULL, collect_monitor, (LPARAM)layout) ||
+        layout->invalid || !layout->count)
+        return FALSE;
+
+    int64_t width = (int64_t)layout->bounds.right - layout->bounds.left;
+    int64_t height = (int64_t)layout->bounds.bottom - layout->bounds.top;
+    /* All monitors share one HWND's backing bitmap during the preview. */
+    return width > 0 && width <= WALLPAPER_SURFACE_WIDTH &&
+           height > 0 && height <= WALLPAPER_SURFACE_HEIGHT;
 }
 
 void ExplorerWallpaperRefresh(HWND desktop)
 {
-    int width, height;
-    if (preview_enabled() && preview_dimensions(&width, &height)) {
+    WallpaperLayout layout = {0};
+    if (preview_enabled() && preview_layout(desktop, &layout)) {
+        const RECT *bounds = &layout.bounds;
+        int width = bounds->right - bounds->left, height = bounds->bottom - bounds->top;
         if (!g_gdiplus) {
             GdiplusStartupInput input = {.GdiplusVersion = 1};
             if (GdiplusStartup(&g_gdiplus, &input, NULL) != 0) return;
         }
         UINT picture_width, picture_height;
         GpImage *image = load_wallpaper(&picture_width, &picture_height);
-        if (image && SetWindowPos(desktop, NULL, 0, 0, width, height, SWP_NOACTIVATE | SWP_NOZORDER)) {
+        if (image && SetWindowPos(desktop, NULL, bounds->left, bounds->top,
+                                  width, height, SWP_NOACTIVATE | SWP_NOZORDER)) {
             if (g_wallpaper) GdipDisposeImage(g_wallpaper);
             g_wallpaper = image;
             g_width = picture_width;
             g_height = picture_height;
+            g_layout = layout;
             ShowWindow(desktop, SW_SHOWNOACTIVATE);
             InvalidateRect(desktop, NULL, FALSE);
             return;
@@ -115,6 +154,29 @@ void ExplorerWallpaperRefresh(HWND desktop)
     ExplorerWallpaperRelease();
 }
 
+static void paint_monitor(GpGraphics *graphics, GpBrush *shade, RECT monitor, const RECT *dirty)
+{
+    RECT clip;
+    if (!IntersectRect(&clip, &monitor, dirty)) return;
+
+    int width = monitor.right - monitor.left, height = monitor.bottom - monitor.top;
+    int64_t drawn_width = width, drawn_height = height;
+    /* WallpaperPaintCover's centered cover geometry in the monitor's own bounds. */
+    if ((int64_t)g_width * height > (int64_t)g_height * width)
+        drawn_width = (int64_t)g_width * height / g_height;
+    else
+        drawn_height = (int64_t)g_height * width / g_width;
+    if (drawn_width > INT_MAX || drawn_height > INT_MAX) return;
+
+    if (GdipSetClipRectI(graphics, clip.left, clip.top, clip.right - clip.left,
+                        clip.bottom - clip.top, GDIP_CLIP_REPLACE) != 0)
+        return;
+    int dw = (int)drawn_width, dh = (int)drawn_height;
+    GdipDrawImageRectI(graphics, g_wallpaper, monitor.left - (dw - width) / 2,
+                       monitor.top - (dh - height) / 2, dw, dh);
+    if (shade) GdipFillRectangleI(graphics, shade, monitor.left, monitor.top, width, height);
+}
+
 BOOL ExplorerWallpaperPaint(HWND desktop)
 {
     if (!g_wallpaper) return FALSE;
@@ -122,30 +184,19 @@ BOOL ExplorerWallpaperPaint(HWND desktop)
     PAINTSTRUCT paint;
     HDC hdc = BeginPaint(desktop, &paint);
     if (!hdc) return FALSE;
-    RECT client;
-    if (GetClientRect(desktop, &client) && client.right > 0 && client.bottom > 0) {
-        int width = client.right, height = client.bottom;
-        int64_t drawn_width = width, drawn_height = height;
-        /* WallpaperPaintCover's centered cover geometry in logical units. */
-        if ((int64_t)g_width * height > (int64_t)g_height * width)
-            drawn_width = (int64_t)g_width * height / g_height;
-        else
-            drawn_height = (int64_t)g_height * width / g_width;
-
-        FillRect(hdc, &client, (HBRUSH)GetStockObject(BLACK_BRUSH));
-        GpGraphics *graphics = NULL;
-        if (drawn_width <= INT_MAX && drawn_height <= INT_MAX &&
-            GdipCreateFromHDC(hdc, &graphics) == 0) {
-            int dw = (int)drawn_width, dh = (int)drawn_height;
-            GdipDrawImageRectI(graphics, g_wallpaper, -(dw - width) / 2, -(dh - height) / 2, dw, dh);
-            GpBrush *shade = NULL;
-            /* Existing Aurora overlay, straight-alpha ARGB. */
-            if (GdipCreateSolidFill(0x30070b18, &shade) == 0) {
-                GdipFillRectangleI(graphics, shade, 0, 0, width, height);
-                GdipDeleteBrush(shade);
-            }
-            GdipDeleteGraphics(graphics);
+    FillRect(hdc, &paint.rcPaint, (HBRUSH)GetStockObject(BLACK_BRUSH));
+    GpGraphics *graphics = NULL;
+    if (GdipCreateFromHDC(hdc, &graphics) == 0) {
+        GpBrush *shade = NULL;
+        /* Existing Aurora overlay, straight-alpha ARGB. */
+        GdipCreateSolidFill(0x30070b18, &shade);
+        for (unsigned i = 0; i < g_layout.count; ++i) {
+            RECT monitor = g_layout.monitors[i];
+            OffsetRect(&monitor, -g_layout.bounds.left, -g_layout.bounds.top);
+            paint_monitor(graphics, shade, monitor, &paint.rcPaint);
         }
+        if (shade) GdipDeleteBrush(shade);
+        GdipDeleteGraphics(graphics);
     }
     EndPaint(desktop, &paint);
     return TRUE;
@@ -155,6 +206,7 @@ void ExplorerWallpaperRelease(void)
 {
     if (g_wallpaper) GdipDisposeImage(g_wallpaper);
     g_wallpaper = NULL;
+    g_layout.count = 0;
     if (g_gdiplus) GdiplusShutdown(g_gdiplus);
     g_gdiplus = 0;
 }

@@ -23,8 +23,8 @@ un volume case-sensitive.
 | M2 | Gate del grant superato | PE in Ring 3, grant dedicato e scrittura autorizzata verificati in QEMU. Il desktop di default usa ancora il WM legacy |
 | M3 | Gate software superato nel profilo VGA a un monitor | Scene Win32 x64/x86 sovrapposte, spostate e ridimensionate a 1×/2×. Aggiornamento parziale a 2× con ACK e parità QMP |
 | M4 | In corso | M3. Risorse e painter della shell e delle app, servizi e schermi privilegiati delimitati |
-| M5 | Policy comune integrata | M2–M4. Geometria, focus, Z-order, routing, relazioni tra finestre e lifetime con una sola autorità |
-| M6 | Pendente | M3–M5. Suite di compatibilità, GPU, sessioni, crash e stress confrontate con M0 |
+| M5 | Prima delega di geometria verificata | M2–M4. Geometria, focus, Z-order, routing, relazioni tra finestre e lifetime con una sola autorità |
+| M6 | Profili e prove in corso | M3–M5. Suite di compatibilità, GPU, sessioni, crash e stress confrontate con M0 |
 | M7 | Pendente | M6. Ring 3 predefinito, rimozione del WM legacy ordinario e verifica finale |
 
 ## Inventario e ownership
@@ -283,12 +283,44 @@ worktree `LuceOS-wm-ring3-scene-test`.
   sovrapposizione, spostamento, resize e repaint parziale. Tutti e
   quattro i frame sono esatti fuori dalle due aree degli orologi
   (`m4-tray-replay/`).
-- `45e5638a` esporta le righe visibili di Notepad in un pacchetto
-  limitato a 64 KiB e legato alla generazione. I 28 confronti host
-  includono selezione, stato del caret, ritagli e DPI. Il replay
-  nel guest è in corso.
+- `45e5638a` e `a6c8dc8d` trasferiscono le righe visibili di
+  Notepad in un pacchetto limitato a 64 KiB e legato alla
+  generazione. Il primo confronto QMP ha rilevato 128 pixel
+  discordanti nelle icone. `b82a3e6c` ripristina i due tratti
+  mancanti. Il replay corretto verifica ACK e parità RGB per
+  documento vuoto, testo su due righe e selezione, fuori dagli
+  orologi (`m4-notepad-corrected/`). I test host coprono anche
+  scroll, stato del caret, ritagli, DPI e pacchetti invalidi.
+- `959a1bd9`, `18af6755` e `b9854b2f` aggiungono snapshot
+  Alt+Tab, icone risolte e dock completo. Gli asset ARGB conservano
+  il campionamento e l'alpha del painter GDI. L'ACK runtime del
+  dock completo è in verifica.
 - `005d1ad7` e `a74e3ad0` estraggono le decisioni di geometria,
   stack, focus di sessione e routing modale. Oltre 51.000 casi di
   geometria e 99.000 scelte di stack corrispondono alle formule e
-  ai selettori precedenti. Le mutazioni restano nell'unico WM
-  autorevole in Ring 0.
+  ai selettori precedenti.
+- `aaabdafa` delega il clic sul pulsante Massimizza/Ripristina
+  delle finestre Win32 ordinarie al peer. QEMU ha verificato due
+  decisioni distinte, la modifica visiva delle dimensioni e il
+  ripristino pixel-esatto della scena, fuori dagli orologi. Il
+  kernel valida sessione, epoch, geometria precedente e token.
+  Il fallback usa la stessa transazione e il test host verifica
+  scadenza, invalidazione e replay. Il test nel guest del
+  particolare fallback per sospensione del thread non è concluso.
+  Gli altri percorsi di input e mutazione restano in Ring 0.
+
+## Verifiche di compatibilità successive a M3
+
+- `m4-prep-core/` registra 12 PASS su 13, inclusi GUI, input,
+  DPI, thread delle finestre, DComp su x64/x86, account e Settings.
+  Il primo `uactest` si è fermato a una richiesta di credenziali
+  con Enter ripetuto. Il replay isolato con gli stessi assert e
+  invio QEMU dei tasti distanziato a 140 ms ha superato il test
+  completo (`m4-uac-replay/`).
+- Il profilo virgl su macOS ha ripetuto i 11 test che erano passati
+  sulla baseline, inclusi occlusione e ritorno al direct present
+  x64/x86, colore llvmpipe e monitor multipli (`m4-gpu-check/`).
+  In quel profilo il driver e il presenter GPU sono kernel.
+  OpenGL 2.1 e il rifiuto del blob Venus restano limiti del profilo
+  host registrati in M0.
+

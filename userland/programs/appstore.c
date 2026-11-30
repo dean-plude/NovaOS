@@ -22,13 +22,16 @@ static unsigned visible[STORE_MAX_APPS];
 static char message[96];
 static HANDLE refresh_process;
 static HANDLE install_process;
+static HANDLE download_process, download_cancel;
 static unsigned installing;
+static unsigned downloading;
 static struct {
     char text[96];
     bool failed;
 } row_result[STORE_MAX_APPS];
 #define REFRESH_TIMER 1
 #define INSTALL_TIMER 2
+#define DOWNLOAD_TIMER 3
 
 #ifdef _WIN64
 #define NATIVE_SYSTEM L"C:\\Windows\\System32\\"
@@ -180,7 +183,7 @@ static void rebuild_rows(void)
 static void refresh_catalog(HWND w)
 {
     if (refresh_process) return;
-    if (install_process) {
+    if (install_process || download_process) {
         strcpy(message, "Finish the app operation first");
         InvalidateRect(w, NULL, FALSE);
         return;
@@ -237,6 +240,7 @@ static void poll_refresh(HWND w)
 static unsigned row_button(unsigned index, char path[MAX_PATH])
 {
     const StoreApp *app = &catalog->apps[index];
+    if (download_process && downloading == index) return BTN_CANCEL;
     if (install_process && installing == index && app->kind == KIND_ARCHIVE) return BTN_NONE;
     if (app->exe && store_installed(app, path))
         return app->category == CAT_RUNTIMES ? BTN_NONE : BTN_OPEN;
@@ -248,6 +252,90 @@ static void set_row_result(unsigned index, const char *text, bool failed)
 {
     snprintf(row_result[index].text, sizeof(row_result[index].text), "%s", text);
     row_result[index].failed = failed;
+}
+
+static HANDLE spawn_download_helper(unsigned index, const WCHAR *filename, HANDLE cancel)
+{
+    SIZE_T bytes = 0;
+    InitializeProcThreadAttributeList(NULL, 1, 0, &bytes);
+    LPPROC_THREAD_ATTRIBUTE_LIST attributes = HeapAlloc(GetProcessHeap(), 0, bytes);
+    if (!attributes) return NULL;
+    HANDLE child = NULL;
+    if (InitializeProcThreadAttributeList(attributes, 1, 0, &bytes)) {
+        WCHAR command[MAX_PATH + 64];
+        int count = swprintf(command, ARRAYSIZE(command), L"winget.exe --download-store %u \"%ls\" %llu",
+                             index, filename, (unsigned long long)(ULONG_PTR)cancel);
+        STARTUPINFOEXW startup = {0};
+        startup.StartupInfo.cb = sizeof(startup);
+        startup.lpAttributeList = attributes;
+        PROCESS_INFORMATION process;
+        if (count > 0 && (size_t)count < ARRAYSIZE(command) &&
+            UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                      &cancel, sizeof(cancel), NULL, NULL) &&
+            CreateProcessW(NATIVE_SYSTEM L"winget.exe", command, NULL, NULL, TRUE,
+                           CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, NULL, NULL,
+                           &startup.StartupInfo, &process)) {
+            CloseHandle(process.hThread);
+            child = process.hProcess;
+        }
+        DeleteProcThreadAttributeList(attributes);
+    }
+    HeapFree(GetProcessHeap(), 0, attributes);
+    return child;
+}
+
+static void start_download(HWND w, unsigned index)
+{
+    if (download_process) {
+        set_row_result(index, "Another download is in progress", true);
+        return;
+    }
+    WCHAR name[MAX_PATH];
+    if (!MultiByteToWideChar(CP_UTF8, 0, catalog->apps[index].file, -1, name, ARRAYSIZE(name)) ||
+        !SetTimer(w, DOWNLOAD_TIMER, 100, NULL)) {
+        set_row_result(index, "Could not start the download", true);
+        return;
+    }
+    SECURITY_ATTRIBUTES security = { .nLength = sizeof(security), .bInheritHandle = TRUE };
+    HANDLE cancel = CreateEventW(&security, TRUE, FALSE, NULL);
+    HANDLE child = cancel ? spawn_download_helper(index, name, cancel) : NULL;
+    if (!child) {
+        if (cancel) CloseHandle(cancel);
+        KillTimer(w, DOWNLOAD_TIMER);
+        set_row_result(index, "Could not start the download", true);
+        return;
+    }
+    download_cancel = cancel;
+    download_process = child;
+    downloading = index;
+    set_row_result(index, "Downloading...", false);
+}
+
+static void poll_download(HWND w)
+{
+    if (!download_process || WaitForSingleObject(download_process, 0) == WAIT_TIMEOUT) return;
+    DWORD result = STORE_DOWNLOAD_FAILED;
+    GetExitCodeProcess(download_process, &result);
+    CloseHandle(download_process);
+    CloseHandle(download_cancel);
+    download_process = download_cancel = NULL;
+    KillTimer(w, DOWNLOAD_TIMER);
+    switch (result) {
+    case STORE_DOWNLOAD_OK:
+        set_row_result(downloading, "Downloaded to C:\\Downloads", false);
+        rebuild_rows();
+        break;
+    case STORE_DOWNLOAD_CANCELLED:
+        set_row_result(downloading, "", false);
+        break;
+    case STORE_DOWNLOAD_TOO_LARGE:
+        set_row_result(downloading, "Too large for this build (limit 1024 MB)", true);
+        break;
+    default:
+        set_row_result(downloading, "Download failed", true);
+        break;
+    }
+    InvalidateRect(w, NULL, FALSE);
 }
 
 static void start_install(HWND w, unsigned index, const char *file)
@@ -336,8 +424,7 @@ static void read_row(void *unused, unsigned index, StoreRowView *row)
     *row = (StoreRowView){
         .color = app->color,
         .button = button,
-        .flags = (button == BTN_GET ? STORE_ROW_READ_ONLY : 0) |
-                 (busy && app->kind == KIND_ARCHIVE ? STORE_ROW_UNPACKING : 0) |
+        .flags = (busy && app->kind == KIND_ARCHIVE ? STORE_ROW_UNPACKING : 0) |
                  (row_result[ordinal].failed ? STORE_ROW_BAD_STATUS : 0) |
                  (badge && badge->result == BADGE_PASSED ? STORE_ROW_BADGE_PASSED : 0),
         .name = app->name,
@@ -428,6 +515,9 @@ static void click(HWND w, int x, int y)
                 char path[MAX_PATH];
                 unsigned button = row_button(ordinal, path);
                 if (refresh_process) set_row_result(ordinal, "Wait for catalog refresh", false);
+                else if (button == BTN_GET) start_download(w, ordinal);
+                else if (button == BTN_CANCEL && SetEvent(download_cancel))
+                    set_row_result(ordinal, "Cancelling...", false);
                 else if (button == BTN_INSTALL && !(install_process && installing == ordinal))
                     start_install(w, ordinal, path);
                 else if (button == BTN_OPEN || button == BTN_RUN) {
@@ -490,6 +580,10 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             poll_install(w);
             return 0;
         }
+        if (wp == DOWNLOAD_TIMER) {
+            poll_download(w);
+            return 0;
+        }
         break;
     case WM_MOUSEWHEEL:
         scroll -= 3 * STORE_ROW * (short)HIWORD(wp) / WHEEL_DELTA;
@@ -517,6 +611,12 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             CloseHandle(install_process);
             install_process = NULL;
             KillTimer(w, INSTALL_TIMER);
+        }
+        if (download_process) {
+            SetEvent(download_cancel);
+            CloseHandle(download_cancel);
+            CloseHandle(download_process);
+            KillTimer(w, DOWNLOAD_TIMER);
         }
         PostQuitMessage(0);
         return 0;

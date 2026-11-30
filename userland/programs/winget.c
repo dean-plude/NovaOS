@@ -444,9 +444,15 @@ static WCHAR *wide(const char *s)
 static HINTERNET g_session;
 static char g_http_error[160];
 
+typedef struct {
+    HANDLE cancel;
+    bool too_large;
+} StoreDownload;
+
 /* GET (or POST @body) @url; the body goes into @out, or into @file with
  * its SHA-256 in @sha.  Returns the HTTP status, 0 if the request failed */
-static DWORD http(const char *url, const char *body, Buf *out, HANDLE file, uint8_t sha[32], bool progress)
+static DWORD http(const char *url, const char *body, Buf *out, HANDLE file, uint8_t sha[32], bool progress,
+                  StoreDownload *transfer)
 {
     g_http_error[0] = 0;
     if (!g_session) g_session = WinHttpOpen(L"winget-cli WindowsPackageManager/" WINGET_VERSION " NovaOS",
@@ -460,6 +466,10 @@ static DWORD http(const char *url, const char *body, Buf *out, HANDLE file, uint
     DWORD status = 0;
     HINTERNET c = NULL, r = NULL;
     if (!g_session || !WinHttpCrackUrl(w, 0, 0, &uc)) { snprintf(g_http_error, sizeof(g_http_error), "bad address"); goto out; }
+    if (transfer) {
+        if (WaitForSingleObject(transfer->cancel, 0) != WAIT_TIMEOUT) goto out;
+        WinHttpSetTimeouts(g_session, 10000, 10000, 10000, 10000);
+    }
     wcsncat(path, extra, 2047 - wcslen(path));
     c = WinHttpConnect(g_session, host, uc.nPort, 0);
     r = c ? WinHttpOpenRequest(c, body ? L"POST" : L"GET", path, 0, 0, 0,
@@ -476,11 +486,16 @@ static DWORD http(const char *url, const char *body, Buf *out, HANDLE file, uint
     DWORD total = 0;
     n = sizeof(total);
     WinHttpQueryHeaders(r, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER, 0, &total, &n, 0);
+    if (transfer && status == 200 && total > STORE_DOWNLOAD_LIMIT) {
+        transfer->too_large = true;
+        status = 0;
+        goto out;
+    }
     NovaHash h;
     nova_hash_init(&h, NOVA_SHA256);
     static char chunk[64 * 1024];
     UINT64 got = 0, shown = 0;
-    for (;;) {
+    while (!transfer || WaitForSingleObject(transfer->cancel, 0) == WAIT_TIMEOUT) {
         DWORD avail = 0, read = 0;
         if (!WinHttpQueryDataAvailable(r, &avail)) { status = 0; snprintf(g_http_error, sizeof(g_http_error), "connection lost"); break; }
         if (!avail) break;
@@ -488,6 +503,11 @@ static DWORD http(const char *url, const char *body, Buf *out, HANDLE file, uint
         if (!WinHttpReadData(r, chunk, avail, &read)) { status = 0; snprintf(g_http_error, sizeof(g_http_error), "connection lost"); break; }
         if (!read) break;
         got += read;
+        if (transfer && status == 200 && got > STORE_DOWNLOAD_LIMIT) {
+            transfer->too_large = true;
+            status = 0;
+            break;
+        }
         if (out && out->download_limit && got > out->download_limit) {
             status = 0;
             scopy(g_http_error, sizeof(g_http_error), "response too large");
@@ -506,6 +526,8 @@ static DWORD http(const char *url, const char *body, Buf *out, HANDLE file, uint
             }
         } else if (out && got <= 16u * 1024 * 1024) buf_add(out, chunk, read);
     }
+    if (transfer && status == 200 &&
+        (!got || (total && got != total) || WaitForSingleObject(transfer->cancel, 0) != WAIT_TIMEOUT)) status = 0;
     if (status == 200 && file && sha) nova_hash_final(&h, sha);
     if (progress && status == 200 && file) printf("  %.1f MB downloaded\n", got / 1048576.0);
 out:
@@ -518,7 +540,7 @@ out:
 static Node *fetch_doc(const char *url, const char *body, bool yaml, DWORD *status)
 {
     Buf b = {0};
-    *status = http(url, body, &b, NULL, NULL, false);
+    *status = http(url, body, &b, NULL, NULL, false, NULL);
     Node *n = NULL;
     if (*status == 200 && b.data) n = yaml ? yaml_parse(b.data, b.len) : json_parse(b.data, b.len);
     free(b.data);
@@ -1305,7 +1327,7 @@ static int download(const Installer *in, const char *path, bool check)
     HANDLE f = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
     if (f == INVALID_HANDLE_VALUE) { printf("Could not create %s\n", path); return (int)E_DOWNLOAD_FAILED; }
     uint8_t sha[32];
-    DWORD st = http(in->url, NULL, NULL, f, sha, true);
+    DWORD st = http(in->url, NULL, NULL, f, sha, true, NULL);
     CloseHandle(f);
     if (st != 200) {
         if (st) printf("Download failed: the server replied %lu\n", st);
@@ -1394,20 +1416,72 @@ static int install_store(Package *p, Record *r, bool download_missing)
     return 0;
 }
 
-/* App Store requests the existing unpack path after the user selects Install. */
-static int install_cached_store(const char *index, const char *file)
+/* Re-read the catalog and verify that the selected row still names this file. */
+static int selected_store_entry(const char *index, const char *file)
 {
     char *tail;
     unsigned long entry = strtoul(index, &tail, 10);
-    if (tail == index || *tail || *index == '-') return (int)E_INVALID_ARGS;
+    if (tail == index || *tail || *index == '-') return -1;
     load_catalog();
-    if (!g_cat || entry >= (unsigned long)g_cat->count) return (int)E_INVALID_ARGS;
-    const StoreApp *app = &g_cat->apps[entry];
-    if (app->kind != KIND_ARCHIVE || strcmp(app->file, file)) return (int)E_INVALID_ARGS;
+    if (!g_cat || entry >= (unsigned long)g_cat->count || strcmp(g_cat->apps[entry].file, file)) return -1;
+    return (int)entry;
+}
+
+/* App Store requests the existing unpack path after the user selects Install. */
+static int install_cached_store(const char *index, const char *file)
+{
+    int entry = selected_store_entry(index, file);
+    if (entry < 0 || g_cat->apps[entry].kind != KIND_ARCHIVE) return (int)E_INVALID_ARGS;
     Package package;
-    from_store(&package, (int)entry);
+    from_store(&package, entry);
     Record record = {0};
     return install_store(&package, &record, false);
+}
+
+static StoreDownloadResult download_store(const char *index, const char *name, HANDLE cancel)
+{
+    DWORD state = WaitForSingleObject(cancel, 0);
+    if (state != WAIT_TIMEOUT) return state == WAIT_OBJECT_0 ? STORE_DOWNLOAD_CANCELLED : STORE_DOWNLOAD_FAILED;
+    int entry = selected_store_entry(index, name);
+    if (entry < 0) return STORE_DOWNLOAD_FAILED;
+    const StoreApp *app = &g_cat->apps[entry];
+    if (app->size_mb > STORE_DOWNLOAD_LIMIT / (1024u * 1024u)) return STORE_DOWNLOAD_TOO_LARGE;
+    char target[MAX_PATH];
+    if (store_downloaded(app, target)) return STORE_DOWNLOAD_OK;
+    static const char directory[] = "C:\\Downloads";
+    int length = snprintf(target, sizeof(target), "%s\\%s", directory, app->file);
+    if (length < 0 || length >= sizeof(target)) return STORE_DOWNLOAD_FAILED;
+    CreateDirectoryA(directory, NULL);
+    char temporary[MAX_PATH];
+    if (!GetTempFileNameA(directory, "app", 0, temporary)) return STORE_DOWNLOAD_FAILED;
+    StoreDownload transfer = { .cancel = cancel };
+    StoreDownloadResult result = STORE_DOWNLOAD_FAILED;
+    for (unsigned attempt = 1; attempt <= 3; ++attempt) {
+        HANDLE file = CreateFileA(temporary, GENERIC_WRITE, 0, NULL, TRUNCATE_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (file == INVALID_HANDLE_VALUE) break;
+        DWORD response = http(app->url, NULL, NULL, file, NULL, false, &transfer);
+        bool closed = CloseHandle(file);
+        if (WaitForSingleObject(cancel, 0) == WAIT_OBJECT_0) {
+            result = STORE_DOWNLOAD_CANCELLED;
+            break;
+        }
+        if (transfer.too_large) {
+            result = STORE_DOWNLOAD_TOO_LARGE;
+            break;
+        }
+        if (response == 200 && closed) {
+            if (MoveFileExA(temporary, target, 0)) return STORE_DOWNLOAD_OK;
+            if (store_downloaded(app, target)) result = STORE_DOWNLOAD_OK;
+            break;
+        }
+        if (attempt == 3 || (response && response != 429 && response < 500)) break;
+        if (WaitForSingleObject(cancel, attempt * 1000) == WAIT_OBJECT_0) {
+            result = STORE_DOWNLOAD_CANCELLED;
+            break;
+        }
+    }
+    DeleteFileA(temporary);
+    return result;
 }
 
 /* A portable program: C:\Programs\<command>\<command>.exe, so the
@@ -2089,7 +2163,7 @@ static StoreRefreshResult refresh_store_catalog(void)
     }
     if (!sc_url(url)) return STORE_REFRESH_BAD_URL;
     Buf b = { .download_limit = STORE_JSON_MAX };
-    DWORD st = http(url, NULL, &b, NULL, NULL, false);
+    DWORD st = http(url, NULL, &b, NULL, NULL, false, NULL);
     StoreCatalog *catalog = st == 200 ? store_catalog_parse(b.data, (UINT32)b.len) : NULL;
     if (!catalog) {
         free(b.data);
@@ -2101,7 +2175,7 @@ static StoreRefreshResult refresh_store_catalog(void)
     if (!saved) return STORE_REFRESH_WRITE_FAILED;
 
     b = (Buf){ .download_limit = STORE_BADGES_MAX };
-    st = http(STORE_BADGES_URL, NULL, &b, NULL, NULL, false);
+    st = http(STORE_BADGES_URL, NULL, &b, NULL, NULL, false, NULL);
     StoreBadges *fresh = st == 200 ? store_badges_parse(b.data, (UINT32)b.len) : NULL;
     saved = fresh && store_cache("C:" STORE_BADGES_PATH, &b);
     free(fresh);
@@ -2257,6 +2331,12 @@ int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "--refresh-store-catalog")) return refresh_store_catalog();
     if (argc == 4 && !strcmp(argv[1], "--install-cached-store")) return install_cached_store(argv[2], argv[3]);
+    if (argc == 5 && !strcmp(argv[1], "--download-store")) {
+        char *end;
+        ULONG_PTR handle = (ULONG_PTR)strtoull(argv[4], &end, 10);
+        if (end == argv[4] || *end || !handle) return STORE_DOWNLOAD_FAILED;
+        return download_store(argv[2], argv[3], (HANDLE)handle);
+    }
     load_sources();
     if (argc < 2 || ieq(argv[1], "-?") || ieq(argv[1], "--help") || ieq(argv[1], "help")) { usage(); return 0; }
     const char *c = argv[1];

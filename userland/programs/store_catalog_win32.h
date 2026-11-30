@@ -94,3 +94,11 @@ typedef enum {
     STORE_REFRESH_BAD_JSON,
     STORE_REFRESH_WRITE_FAILED,
 } StoreRefreshResult;
+
+#define STORE_DOWNLOAD_LIMIT (1024u * 1024u * 1024u)
+typedef enum {
+    STORE_DOWNLOAD_OK,
+    STORE_DOWNLOAD_FAILED,
+    STORE_DOWNLOAD_CANCELLED,
+    STORE_DOWNLOAD_TOO_LARGE,
+} StoreDownloadResult;

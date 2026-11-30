@@ -176,7 +176,11 @@ bool AppsPageKey(const KeyEvent *k)
 {
     if (k->scancode == KEY_ESC && g_ask >= 0) { g_ask = -1; return true; }
     if (k->scancode == KEY_ENTER && !k->extended && g_ask >= 0) { uninstall(g_ask); return true; }
-    if (!k->extended || !g_n) return false;
+    if (!k->extended) return false;
+    /* Navigation must work before a newly opened page gets its first frame. */
+    if ((k->scancode == KEY_DOWN || k->scancode == KEY_UP) && um_registry_generation() != g_gen)
+        list();
+    if (!g_n) return false;
     if (k->scancode == KEY_DOWN) { g_sel = g_sel + 1 < g_n ? g_sel + 1 : g_n - 1; g_ask = -1; return true; }
     if (k->scancode == KEY_UP && g_sel > 0) { g_sel--; g_ask = -1; return true; }
     if (k->scancode == KEY_DELETE && g_sel >= 0) {

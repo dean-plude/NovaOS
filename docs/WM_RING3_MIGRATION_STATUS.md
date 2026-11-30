@@ -296,6 +296,18 @@ worktree `LuceOS-wm-ring3-scene-test`.
   il campionamento e l'alpha del painter GDI. Il peer ha inviato
   l'ACK del dock completo. Le quattro scene del replay a 1×
   coincidono fuori dagli orologi (`m4-dock-replay/`).
+- `20b2e023` disegna la ricerca di Start e il footer a iniziali
+  nel peer, con verifica degli asset e della scena prima dell'ACK.
+  QEMU ha confermato l'apertura di Notepad dal risultato selezionato.
+  Ricerca e finestra aperta coincidono fuori dagli orologi
+  (`m4-start-search-replay/`). Start Home e il caso con avatar
+  personalizzato seguono ancora il percorso nativo.
+- `2c041a45` e `023a6eda` spostano il viewport del Terminale nel
+  peer mediante un pacchetto fino a 256 KiB. L'input e la shell
+  rimangono nell'adattatore. Il replay QEMU riporta ACK prima e
+  dopo `echo`, `[TERM-DONE]` invariato e due immagini esatte
+  fuori dagli orologi (`m4-terminal-replay/`). I 48 confronti
+  host verificano anche selezione, libvterm, scala e clipping.
 - `005d1ad7` e `a74e3ad0` estraggono le decisioni di geometria,
   stack, focus di sessione e routing modale. Oltre 51.000 casi di
   geometria e 99.000 scelte di stack corrispondono alle formule e
@@ -308,7 +320,15 @@ worktree `LuceOS-wm-ring3-scene-test`.
   Il fallback usa la stessa transazione e il test host verifica
   scadenza, invalidazione e replay. Il test nel guest del
   particolare fallback per sospensione del thread non è concluso.
-  Gli altri percorsi di input e mutazione restano in Ring 0.
+- `8b800ad9` riusa la stessa transazione per campioni di drag e
+  ridimensionamento dalla cornice. QEMU ha attestato decisioni
+  distinte e coordinate con pixel corretti (`m5-motion-replay/`).
+- `25a4bef7` e `023a6eda` delegano il successore del focus al
+  clic su Minimizza. Il peer sceglie da uno snapshot dello stack.
+  QEMU ha osservato la minimizzazione della finestra 3, l'attivazione
+  della 2 e la consegna del tasto F9 alla finestra 2
+  (`m5-focus-replay/`). Le altre mutazioni Win32, il routing
+  generale e lo stato persistente del WM restano in Ring 0.
 
 ## Verifiche di compatibilità successive a M3
 
@@ -332,3 +352,13 @@ worktree `LuceOS-wm-ring3-scene-test`.
   composto sul buffer 2560×3200 a 2×. I due screenshot coincidono
   pixel per pixel fuori dagli orologi del primario
   (`m6-multimon-replay/`). Il test ripetibile è in `19f7df3a`.
+
+- Il profilo con due uscite VirtIO annunciate usa realmente la
+  RAM scanout VirtIO come primario. I test di present x64/x86
+  riportano esito applicativo positivo, ma QMP cattura nero
+  sia sulla baseline sia sul candidato. Anche `screendump` con
+  `device=gpu,head=0` cattura nero sulla baseline a desktop
+  attivo. L'uscita 1 indica invece la schermata di attesa del
+  monitor. I risultati visuali di questo profilo restano aperti.
+  Log in `m6-virtio-primary-baseline/`,
+  `m6-virtio-primary-control/` e `m6-virtio-capture-probe/`.

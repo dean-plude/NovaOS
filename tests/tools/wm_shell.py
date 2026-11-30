@@ -9,6 +9,7 @@ compositor's acknowledgement before comparing the resulting directories.
 import argparse
 from pathlib import Path
 import re
+import subprocess
 import time
 
 from PIL import Image
@@ -19,6 +20,7 @@ VGA = ('-vga', 'none', '-device', 'VGA,vgamem_mb=8,xres=1920,yres=1080')
 RTC = ('-rtc', 'base=2026-11-30T10:00:00,clock=vm')
 PHASES = {
     'start-home': ('home', 'hover', 'activated'),
+    'start-portrait': ('home', 'search'),
     'switcher': ('switcher', 'selected'),
     'backdrop': ('aurora', 'sunset', 'ocean', 'twilight', 'aurora-restored'),
     'context-menu': ('menu', 'menu-hover', 'theme'),
@@ -54,6 +56,57 @@ def start_home(nova, output, ring3):
     assert all(frame.size == (1920, 1080) for frame in frames)
     assert all(diff_rgb(a, b, 1).getbbox() for a, b in zip(frames, frames[1:]))
     print('PASS Start Home, pin hover and Notepad activation')
+
+
+def build_portrait_fixture(output):
+    source = Path(__file__).with_name('fixtures') / 'wm-start-portrait.c'
+    programs = Path(__file__).resolve().parents[2] / 'userland' / 'programs'
+    resource = output / 'wm-start-portrait.res'
+    binary = output / 'setportrait.exe'
+    subprocess.run(['x86_64-w64-mingw32-windres', '-O', 'coff',
+                    'cachetest.rc', str(resource)], cwd=programs, check=True)
+    subprocess.run(['x86_64-w64-mingw32-gcc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+                    str(source), str(resource), '-ladvapi32', '-o', str(binary)], check=True)
+    return [(str(binary), r'C:\Tests\setportrait.exe')]
+
+
+def start_portrait(nova, output, ring3):
+    result, done = nova.run(r'C:\Tests\setportrait.exe', 75)
+    assert done and 'portrait registry result: 0' in result, result
+    key = r'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\S-1-5-21-1000-2000-3000-1001'
+    result, done = nova.run(f'reg query "{key}" /v Image192', 60)
+    assert done and r'C:\Pictures\Sunset.png'.lower() in result.lower(), result
+
+    nova.qmp.key('alt', 'f4')
+    nova.move_to(0, 0)
+    mark = len(serial_text(output))
+    nova.qmp.key('meta_l')
+    if ring3:
+        wait_serial(output, mark, 'account thumbnail paint ACK missing',
+                    re.compile(r'painted Start account thumbnail in Ring 3, scene \d+').search, 60)
+    else:
+        # Legacy Start updates the footer on repaint after loading the image.
+        time.sleep(3)
+        nova.qmp.key('meta_l')
+        time.sleep(1)
+        nova.qmp.key('meta_l')
+    time.sleep(2)
+    nova.shot(str(output / 'home.png'))
+
+    mark = len(serial_text(output))
+    nova.qmp.type('notepad')
+    if ring3:
+        wait_serial(output, mark, 'Start search paint ACK missing',
+                    re.compile(r'painted Start search in Ring 3, scene \d+').search, 60)
+    time.sleep(1)
+    nova.shot(str(output / 'search.png'))
+    for phase in PHASES['start-portrait']:
+        with Image.open(output / f'{phase}.png') as raw:
+            frame = raw.convert('RGB')
+        colors = frame.crop((669, 952, 703, 986)).getcolors(maxcolors=34 * 34)
+        assert frame.size == (1920, 1080)
+        assert colors and len(colors) > 100 and frame.getpixel((686, 969)) != (106, 74, 200), phase
+    print('PASS configured stock photo in Start Home and search')
 
 
 def switcher(nova, output, ring3):
@@ -174,12 +227,14 @@ def main():
 
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    puts = build_fixture(output) if args.scene == 'switcher' else []
+    builders = {'switcher': build_fixture, 'start-portrait': build_portrait_fixture}
+    builder = builders.get(args.scene)
+    puts = builder(output) if builder else []
     nova = Nova(str(args.image.resolve()), work=str(output), puts=puts, vga=VGA, extra_args=RTC, boot_timeout=360)
     try:
         run = {
             'start-home': start_home, 'switcher': switcher,
-            'backdrop': backdrop, 'context-menu': context_menu,
+            'backdrop': backdrop, 'context-menu': context_menu, 'start-portrait': start_portrait,
         }[args.scene]
         run(nova, output, args.ring3)
     finally:

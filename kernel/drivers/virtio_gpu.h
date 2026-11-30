@@ -96,7 +96,20 @@ void      VgpuDump(void);
  * XRGB) from physical address @phys, page @front on screen; the host
  * writes every page, or only page @only when that is not -1.  An overlay
  * holds the resource a window showed last. */
-typedef struct { UINT64 phys; int stride, lines, pages, front, only; } VgpuScreen;
+typedef struct { UINT64 allocation, binding; int device, output; } VgpuRamIdentity;
+typedef struct {
+    UINT64 phys;
+    int stride, lines, pages, front, only;
+    VgpuRamIdentity ram;                 /* allocation zero for non-RAM outputs */
+} VgpuScreen;
+/* Capture under DesktopLock. Pins preserve the allocation across a binding
+ * change. Consumers must still verify current output identity before use. */
+bool VgpuRamScreen(int device, int output, VgpuScreen *screen);
+bool VgpuRamPin(const VgpuScreen *screen);
+void VgpuRamUnpin(VgpuRamIdentity identity);
+/* Try to reclaim the single retired backing for this output. A failed
+ * detach or a legacy 3D alias needs a confirmed reset of its device. */
+void VgpuRamCollect(int device, int output);
 typedef struct VgpuOverlay VgpuOverlay;
 VgpuOverlay *VgpuOverlayCreate(void);
 void         VgpuOverlayDestroy(VgpuOverlay *o);

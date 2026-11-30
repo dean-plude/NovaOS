@@ -40,6 +40,7 @@
 
 #include "virtio_gpu.h"
 #include "virtio_scanout.h"
+#include "virtio_backing.h"
 #include "../hal/pci.h"
 #include "../mm/vmm.h"
 #include "../lib/string.h"
@@ -159,6 +160,8 @@ typedef struct {
     int      w, h;
     UINT32   id;                          /* its resource */
     size_t   pages;
+    UINT64   binding;                     /* changes even when resume reuses RAM */
+    VgpuBackingLifetime lifetime;
 } Out;
 
 typedef struct VgpuSync {
@@ -176,12 +179,14 @@ typedef struct {
 typedef struct {
     UINT8  state;                         /* SLOT_FREE, _BUSY (on the queue), _DONE */
     bool   autofree;                      /* nobody waits: free it when it comes back */
+    bool   full_answer;                   /* used descriptor names a complete reply header */
     UINT32 answer;                        /* the answer's type, when done */
     UINT8 *page;
     void  *ext;                           /* a payload (a command stream), freed with the slot */
     size_t ext_pages;
     Fence *fence;
     VgpuScanoutWrite scanout_write;
+    VgpuRamIdentity scanout_ram;
 } Slot;
 enum { SLOT_FREE, SLOT_BUSY, SLOT_DONE };
 
@@ -200,6 +205,7 @@ typedef struct {
     int              nscan;
     UINT32           next_id;
     Out              out[VGPU_MAX_SCANOUTS];
+    Out              retired[VGPU_MAX_SCANOUTS];  /* at most one detached or failed allocation per output */
     Slot             slot[N_SLOT];
     int              nslot;
     /* 3D */
@@ -218,6 +224,41 @@ typedef struct {
 static Vgpu      *g_dev[VGPU_MAX_DEVICES];
 static int        g_ndev;
 static KSpinLock  g_lock = KSPINLOCK_INIT;
+static UINT64     g_backing_sequence;
+
+static int writer_index(const Vgpu *v)
+{
+    for (int i = 0; i < g_ndev; i++) if (g_dev[i] == v) return i;
+    return -1;
+}
+
+/* Under g_lock. A generation follows the allocation into the retired slot. */
+static Out *ram_allocation(VgpuRamIdentity identity)
+{
+    if (!identity.allocation || identity.device < 0 || identity.device >= g_ndev ||
+        identity.output < 0 || identity.output >= VGPU_MAX_SCANOUTS)
+        return NULL;
+    Vgpu *owner = g_dev[identity.device];
+    Out *out = &owner->out[identity.output];
+    if (out->lifetime.generation == identity.allocation) return out;
+    out = &owner->retired[identity.output];
+    return out->lifetime.generation == identity.allocation ? out : NULL;
+}
+
+/* A device reset retires only that device's DMA and aliases. */
+static void ram_confirm_reset(Vgpu *v)
+{
+    int writer = writer_index(v);
+    if (writer < 0) return;                /* initial probe */
+    for (int i = 0; i < g_ndev; i++) {
+        Vgpu *owner = g_dev[i];
+        for (int j = 0; j < owner->nscan; j++) {
+            vgpu_backing_reset(&owner->out[j].lifetime, writer, false);
+            vgpu_backing_reset(&owner->retired[j].lifetime, writer, owner == v);
+            if (owner == v) owner->out[j].binding = 0;
+        }
+    }
+}
 
 /* Under g_lock: the legacy fence path continues, but wrapped wire
  * identities can no longer certify scanout retirement in this epoch. */
@@ -302,6 +343,7 @@ static bool queue_setup(Vgpu *v)
         sl->state = SLOT_FREE;
         sl->fence = NULL;                                    /* (its timelines never advance: leaked) */
         sl->scanout_write = (VgpuScanoutWrite){0};
+        sl->scanout_ram = (VgpuRamIdentity){0};
     }
     c16(v, C_QENABLE, 1);
     return true;
@@ -312,6 +354,8 @@ static bool hw_setup(Vgpu *v)
     vgpu_scanout_reset(&v->scanout_queue);
     c8(v, C_STATUS, 0);
     for (int i = 0; i < 100000 && r8(v, C_STATUS); i++) pause_cpu();
+    if (r8(v, C_STATUS)) return false;
+    ram_confirm_reset(v);
     c8(v, C_STATUS, S_ACK);
     c8(v, C_STATUS, S_ACK | S_DRIVER);
     c32(v, C_DFSELECT, 1);
@@ -344,10 +388,19 @@ static void reap(Vgpu *v)
         Slot *sl = &v->slot[i];
         const Hdr *answer = (const Hdr *)(sl->page + SLOT_ANSWER);
         sl->answer = answer->type;
-        if (sl->scanout_write.issue)
+        sl->full_answer = id % 3 == 0 && bytes >= sizeof(Hdr);
+        if (sl->scanout_write.issue) {
+            bool fenced = sl->full_answer && (answer->flags & FLAG_FENCE);
+            Out *ram = ram_allocation(sl->scanout_ram);
+            int writer = ram ? writer_index(v) : -1;
+            if (writer >= 0)
+                vgpu_backing_reply(&ram->lifetime, writer,
+                                   vgpu_backing_ack(fenced, v->scanout_queue.wire_wrapped,
+                                                    sl->scanout_write.fence, answer->fence));
             vgpu_scanout_answer(&v->scanout_queue, &sl->scanout_write,
-                                 id % 3 == 0 && bytes >= sizeof(Hdr) && (answer->flags & FLAG_FENCE),
-                                 answer->fence, sl->answer == RESP_OK_NODATA);
+                                 fenced, answer->fence, sl->answer == RESP_OK_NODATA);
+            sl->scanout_ram = (VgpuRamIdentity){0};
+        }
         if (sl->fence) {
             Fence *f = sl->fence;
             for (int k = 0; k < f->n; k++) {
@@ -372,6 +425,7 @@ static int slot_get(Vgpu *v)
                 if (!v->slot[i].page) return -1;
                 v->slot[i].state = SLOT_BUSY;               /* (claimed; queued by slot_send) */
                 v->slot[i].autofree = false;
+                v->slot[i].full_answer = false;
                 v->slot[i].fence = NULL;
                 v->slot[i].ext = NULL;
                 return i;
@@ -436,7 +490,7 @@ static UINT32 slot_spin(Vgpu *v, int i)
 /* Send @n requests (request i at buf + i * 1024, its answer at
  * buf + 512 + i * 1024, @rlen[i] bytes) and wait for the answers; under
  * g_lock.  True when every answer is one of the OK ones. */
-static bool submit(Vgpu *v, int n, const UINT32 *qlen, const UINT32 *rlen)
+static bool submit(Vgpu *v, int n, const UINT32 *qlen, const UINT32 *rlen, bool exact_empty)
 {
     int id[2];
     for (int i = 0; i < n; i++) {
@@ -455,7 +509,9 @@ static bool submit(Vgpu *v, int n, const UINT32 *qlen, const UINT32 *rlen)
     for (int i = 0; i < n; i++) {
         UINT32 t = slot_spin(v, id[i]);
         memcpy(v->buf + 512 + i * 1024, v->slot[id[i]].page + SLOT_ANSWER, rlen[i] < 512 ? rlen[i] : 512);
-        if (t != RESP_OK_NODATA && t != RESP_OK_DISPLAY_INFO) {
+        bool accepted = exact_empty ? t == RESP_OK_NODATA && v->slot[id[i]].full_answer
+                                    : t == RESP_OK_NODATA || t == RESP_OK_DISPLAY_INFO;
+        if (!accepted) {
             kprintf("[VGPU] %s: command %x answered %x\n", v->name, ((Hdr *)(v->buf + i * 1024))->type, t);
             ok = false;
         }
@@ -471,10 +527,10 @@ static void *req(Vgpu *v, int i, UINT32 type, UINT32 len)
     return p;
 }
 
-static bool cmd(Vgpu *v, UINT32 len)
+static bool cmd_nodata(Vgpu *v, UINT32 len)
 {
     UINT32 rl = sizeof(Hdr);
-    return submit(v, 1, &len, &rl);
+    return submit(v, 1, &len, &rl, true);
 }
 
 /* GET_DISPLAY_INFO into buf + 512; under g_lock */
@@ -482,7 +538,7 @@ static const DisplayInfo *display_info(Vgpu *v)
 {
     req(v, 0, CMD_GET_DISPLAY_INFO, sizeof(Hdr));
     UINT32 ql = sizeof(Hdr), rl = sizeof(DisplayInfo);
-    if (!submit(v, 1, &ql, &rl)) return NULL;
+    if (!submit(v, 1, &ql, &rl, false)) return NULL;
     return (const DisplayInfo *)(v->buf + 512);
 }
 
@@ -492,25 +548,25 @@ static bool show_locked(Vgpu *v, int scanout, Out *o)
     o->id = ++v->next_id;
     Create2D *c = req(v, 0, CMD_RESOURCE_CREATE_2D, sizeof(Create2D));
     c->id = o->id; c->format = FORMAT_B8G8R8X8; c->w = (UINT32)o->w; c->h2 = (UINT32)o->h;
-    if (!cmd(v, sizeof(Create2D))) return false;
+    if (!cmd_nodata(v, sizeof(Create2D))) return false;
     Attach *a = req(v, 0, CMD_ATTACH_BACKING, sizeof(Attach));
     a->id = o->id; a->n = 1;
     a->e[0].addr = phys(o->px); a->e[0].len = (UINT32)((size_t)o->w * o->h * 4);
-    if (!cmd(v, sizeof(Attach))) return false;
+    if (!cmd_nodata(v, sizeof(Attach))) return false;
     SetScanout *s = req(v, 0, CMD_SET_SCANOUT, sizeof(SetScanout));
     s->r = (Rect){ 0, 0, (UINT32)o->w, (UINT32)o->h }; s->scanout = (UINT32)scanout; s->id = o->id;
-    return cmd(v, sizeof(SetScanout));
+    return cmd_nodata(v, sizeof(SetScanout));
 }
 
-static void unref_locked(Vgpu *v, UINT32 id)
+static bool unref_locked(Vgpu *v, UINT32 id)
 {
-    if (!id) return;
+    if (!id) return true;
     Unref *u = req(v, 0, CMD_DETACH_BACKING, sizeof(Unref));
     u->id = id;
-    cmd(v, sizeof(Unref));
+    bool detached = cmd_nodata(v, sizeof(Unref));
     u = req(v, 0, CMD_RESOURCE_UNREF, sizeof(Unref));
     u->id = id;
-    cmd(v, sizeof(Unref));
+    return cmd_nodata(v, sizeof(Unref)) && detached;
 }
 
 static void flush_locked(Vgpu *v, int scanout, int x, int y, int w, int h)
@@ -529,7 +585,7 @@ static void flush_locked(Vgpu *v, int scanout, int x, int y, int w, int h)
     Flush *f = req(v, 1, CMD_RESOURCE_FLUSH, sizeof(Flush));
     f->r = r; f->id = o->id;
     UINT32 ql[2] = { sizeof(Transfer), sizeof(Flush) }, rl[2] = { sizeof(Hdr), sizeof(Hdr) };
-    submit(v, 2, ql, rl);
+    submit(v, 2, ql, rl, false);
 }
 
 static void probe(const PciDevice *pci)
@@ -581,6 +637,91 @@ int VgpuCount(void) { return g_ndev; }
 
 static Vgpu *dev_of(int dev) { return dev >= 0 && dev < g_ndev && !g_dev[dev]->gone ? g_dev[dev] : NULL; }
 
+/* Under g_lock. Old descriptors can still name a pinned allocation, but
+ * only the current binding can start new CPU or GPU access. */
+static Out *current_ram(const VgpuScreen *screen)
+{
+    VgpuRamIdentity identity = screen->ram;
+    Vgpu *v = dev_of(identity.device);
+    if (!v || identity.output < 0 || identity.output >= v->nscan) return NULL;
+    Out *o = &v->out[identity.output];
+    if (!o->px || !vgpu_backing_current(&o->lifetime, o->binding, identity) || screen->phys != phys(o->px) ||
+        screen->stride != o->w || screen->lines != o->h || screen->pages != 1 ||
+        screen->front != 0 || (screen->only != -1 && screen->only != 0))
+        return NULL;
+    return o;
+}
+
+static VgpuScreen ram_screen(int device, int output, const Out *o)
+{
+    return (VgpuScreen){
+        .phys = phys(o->px), .stride = o->w, .lines = o->h, .pages = 1, .only = -1,
+        .ram = { .allocation = o->lifetime.generation, .binding = o->binding,
+                 .device = device, .output = output },
+    };
+}
+
+bool VgpuRamScreen(int device, int output, VgpuScreen *screen)
+{
+    IrqState flags = spin_lock_irqsave(&g_lock);
+    Vgpu *v = dev_of(device);
+    const Out *o = v && output >= 0 && output < v->nscan ? &v->out[output] : NULL;
+    bool ready = o && o->px && o->binding;
+    if (ready) *screen = ram_screen(device, output, o);
+    spin_unlock_irqrestore(&g_lock, flags);
+    return ready;
+}
+
+bool VgpuRamPin(const VgpuScreen *screen)
+{
+    IrqState flags = spin_lock_irqsave(&g_lock);
+    Out *o = current_ram(screen);
+    bool pinned = o && vgpu_backing_pin(&o->lifetime.readers);
+    spin_unlock_irqrestore(&g_lock, flags);
+    return pinned;
+}
+
+void VgpuRamUnpin(VgpuRamIdentity identity)
+{
+    IrqState flags = spin_lock_irqsave(&g_lock);
+    Out *o = ram_allocation(identity);
+    if (o) vgpu_backing_unpin(&o->lifetime.readers);
+    spin_unlock_irqrestore(&g_lock, flags);
+}
+
+void VgpuRamCollect(int device, int output)
+{
+    Out reclaimed = {0};
+    IrqState flags = spin_lock_irqsave(&g_lock);
+    Vgpu *v = dev_of(device);
+    if (v && output >= 0 && output < v->nscan) {
+        Out *old = &v->retired[output];
+        if (vgpu_backing_reclaimable(&old->lifetime)) {
+            reclaimed = *old;
+            *old = (Out){0};
+        }
+    }
+    spin_unlock_irqrestore(&g_lock, flags);
+    if (reclaimed.px) kernel_free_pages(reclaimed.px, reclaimed.pages);
+}
+
+/* The legacy 3D detach is asynchronous. Keep these aliases until the
+ * producer acknowledges a reset, even if its last write has retired. */
+static bool ram_alias(Vgpu *producer, const VgpuScreen *screen, UINT64 *epoch)
+{
+    IrqState flags = spin_lock_irqsave(&g_lock);
+    *epoch = producer->scanout_queue.epoch;
+    bool valid = true;
+    if (screen->ram.allocation) {
+        Out *o = current_ram(screen);
+        int writer = writer_index(producer);
+        valid = o && writer >= 0;
+        if (valid) o->lifetime.aliases |= 1u << writer;
+    }
+    spin_unlock_irqrestore(&g_lock, flags);
+    return valid;
+}
+
 const char *VgpuName(int dev) { Vgpu *v = dev_of(dev); return v ? v->name : NULL; }
 int  VgpuScanouts(int dev)    { Vgpu *v = dev_of(dev); return v ? v->nscan : 0; }
 bool VgpuIsAt(int dev, UINT64 fb) { Vgpu *v = dev_of(dev); return v && v->fb && v->fb == fb; }
@@ -614,21 +755,44 @@ bool VgpuShow(int dev, int scanout, int w, int h, bool keep, UINT32 **pixels, in
 {
     Vgpu *v = dev_of(dev);
     if (!v || scanout < 0 || scanout >= v->nscan) return false;
-    Out *o = &v->out[scanout], old = *o, nu = { 0 };
+    VgpuRamCollect(dev, scanout);
+    IrqState s = spin_lock_irqsave(&g_lock);
+    Out *o = &v->out[scanout], *retired = &v->retired[scanout];
+    Out old = *o, nu = {0};
+    bool busy = retired->px || (keep && vgpu_backing_writing(&old.lifetime));
+    spin_unlock_irqrestore(&g_lock, s);
+    if (busy) return false;
+
     if (w > 0 && h > 0) {
+        UINT64 bytes = vgpu_backing_bytes(w, h);
+        if (!bytes) return false;
         nu.w = w; nu.h = h;
-        nu.pages = ((size_t)w * h * 4 + PAGE_SIZE - 1) / PAGE_SIZE;
+        nu.pages = (bytes + PAGE_SIZE - 1) / PAGE_SIZE;
         nu.px = kernel_alloc_pages(nu.pages);
         if (!nu.px) {
             kprintf("[VGPU] %s: no memory for a %dx%d picture on output %d\n", v->name, w, h, scanout + 1);
             return false;
         }
         memset(nu.px, 0, nu.pages * PAGE_SIZE);
-        if (keep && old.px)
+        if (keep && old.px) {
+            VgpuScreen prior = ram_screen(dev, scanout, &old);
+            if (!VgpuRamPin(&prior)) {
+                kernel_free_pages(nu.px, nu.pages);
+                return false;
+            }
             for (int y = 0; y < h && y < old.h; y++)
                 memcpy(nu.px + (size_t)y * w, old.px + (size_t)y * old.w, (size_t)(w < old.w ? w : old.w) * 4);
+            VgpuRamUnpin(prior.ram);
+        }
     }
-    IrqState s = spin_lock_irqsave(&g_lock);
+    s = spin_lock_irqsave(&g_lock);
+    if (v->gone || retired->px || o->lifetime.generation != old.lifetime.generation ||
+        o->binding != old.binding || (nu.px && !(nu.binding = vgpu_backing_next(&g_backing_sequence)))) {
+        spin_unlock_irqrestore(&g_lock, s);
+        if (nu.px) kernel_free_pages(nu.px, nu.pages);
+        return false;
+    }
+    nu.lifetime.generation = nu.binding;
     bool ok;
     if (nu.px) {
         ok = show_locked(v, scanout, &nu);
@@ -636,16 +800,21 @@ bool VgpuShow(int dev, int scanout, int w, int h, bool keep, UINT32 **pixels, in
     } else {
         SetScanout *so = req(v, 0, CMD_SET_SCANOUT, sizeof(SetScanout));
         so->scanout = (UINT32)scanout;                       /* resource 0: off */
-        ok = cmd(v, sizeof(SetScanout));
+        ok = cmd_nodata(v, sizeof(SetScanout));
     }
-    if (ok) { unref_locked(v, old.id); *o = nu; }
-    else unref_locked(v, nu.id);
+    if (ok) {
+        if (o->px) {
+            o->lifetime.detached = unref_locked(v, o->id);
+            *retired = *o;
+        }
+        *o = nu;
+    } else if (nu.px) {
+        nu.lifetime.detached = unref_locked(v, nu.id);
+        *retired = nu;
+    }
     spin_unlock_irqrestore(&g_lock, s);
-    if (!ok) {
-        if (nu.px) kernel_free_pages(nu.px, nu.pages);
-        return false;
-    }
-    if (old.px) kernel_free_pages(old.px, old.pages);
+    VgpuRamCollect(dev, scanout);
+    if (!ok) return false;
     if (pixels) *pixels = nu.px;
     if (stride) *stride = nu.w;
     return true;
@@ -670,12 +839,13 @@ bool VgpuRelease(UINT64 fb)
         Vgpu *v = g_dev[d];
         if (v->fb != fb) continue;
         if (v->gone) return true;
-        if (v->has3d) return false;
-        for (int i = 0; i < v->nscan; i++)
-            if (v->out[i].px) return false;               /* (showing a picture on one of its outputs) */
         IrqState s = spin_lock_irqsave(&g_lock);
-        v->gone = true;
+        bool retain = v->has3d;
+        for (int i = 0; i < v->nscan; i++)
+            retain |= v->out[i].px || v->retired[i].px;
+        if (!retain) v->gone = true;
         spin_unlock_irqrestore(&g_lock, s);
+        if (retain) return false;
         kprintf("[VGPU] %s: left to a Windows display driver\n", v->name);
         return true;
     }
@@ -692,11 +862,16 @@ void VgpuResume(void)
         for (int i = 0; ok && i < v->nscan; i++) {
             Out *o = &v->out[i];
             if (!o->px) continue;
-            if (show_locked(v, i, o)) flush_locked(v, i, 0, 0, o->w, o->h);
+            if (show_locked(v, i, o)) {
+                o->binding = vgpu_backing_next(&g_backing_sequence);
+                flush_locked(v, i, 0, 0, o->w, o->h);
+            }
         }
         spin_unlock_irqrestore(&g_lock, s);
         kprintf("[VGPU] %s %s after sleep\n", v->name, ok ? "set up again" : "didn't come back");
     }
+    for (int d = 0; d < g_ndev; d++)
+        for (int i = 0; i < g_dev[d]->nscan; i++) VgpuRamCollect(d, i);
 }
 
 /* -----------------------------------------------------------------------
@@ -724,7 +899,7 @@ struct VgpuBlob {
     /* Direct presentation lends a resource the screen's rows as its memory
      * (overlay_read) and leaves them until something else reads it back
      * (lent_len 0: its own pages); lending held while changed */
-    UINT64  lent_at, lent_len;
+    UINT64  lent_at, lent_len, lent_binding, lent_epoch;
     volatile int lending;
     /* Direct presentation of a frame in a blob (VgpuFrame): the present
      * context's texture over the blob's host-visible memory (NULL: none) */
@@ -735,7 +910,8 @@ struct VgpuBlob {
 #define XFER_QUIET  2                     /* no notification: a later one sends it */
 #define XFER_SCANOUT 4                    /* a write to kernel-owned scanout backing */
 static bool VgpuTransfer3dEx(VgpuCtx *c, VgpuBlob *b, bool to_host, const UINT32 *box, UINT64 offset, UINT32 level,
-                             UINT32 stride, UINT32 layer_stride, UINT32 sync, UINT64 value, int how);
+                             UINT32 stride, UINT32 layer_stride, UINT32 sync, UINT64 value, int how,
+                             const VgpuScreen *screen);
 
 static Vgpu *dev3d(void)
 {
@@ -1120,17 +1296,19 @@ static void post_detach(Vgpu *v, UINT32 res);
 bool VgpuTransfer3d(VgpuCtx *c, VgpuBlob *b, bool to_host, const UINT32 *box, UINT64 offset, UINT32 level,
                     UINT32 stride, UINT32 layer_stride, UINT32 sync, UINT64 value)
 {
-    if (!b->frames) return VgpuTransfer3dEx(c, b, to_host, box, offset, level, stride, layer_stride, sync, value, XFER_COUNT);
+    if (!b->frames)
+        return VgpuTransfer3dEx(c, b, to_host, box, offset, level, stride, layer_stride, sync, value, XFER_COUNT, NULL);
     blob_lend_lock(b);
     bool ok = blob_restore(b) &&
-              VgpuTransfer3dEx(c, b, to_host, box, offset, level, stride, layer_stride, sync, value, XFER_COUNT);
+              VgpuTransfer3dEx(c, b, to_host, box, offset, level, stride, layer_stride, sync, value, XFER_COUNT, NULL);
     blob_lend_unlock(b);
     return ok;
 }
 
 /* The same; @how: XFER_* */
 static bool VgpuTransfer3dEx(VgpuCtx *c, VgpuBlob *b, bool to_host, const UINT32 *box, UINT64 offset, UINT32 level,
-                             UINT32 stride, UINT32 layer_stride, UINT32 sync, UINT64 value, int how)
+                             UINT32 stride, UINT32 layer_stride, UINT32 sync, UINT64 value, int how,
+                             const VgpuScreen *screen)
 {
     Vgpu *v = c->v;
     bool ok;
@@ -1148,6 +1326,17 @@ static bool VgpuTransfer3dEx(VgpuCtx *c, VgpuBlob *b, bool to_host, const UINT32
     bool scanout = !to_host && (how & XFER_SCANOUT);
     if (f || scanout) q->h.flags = FLAG_FENCE | FLAG_INFO_RING_IDX;
     IrqState s = spin_lock_irqsave(&g_lock);
+    if (scanout && screen->ram.allocation) {
+        Out *o = current_ram(screen);
+        int writer = writer_index(v);
+        if (!o || writer < 0 || !vgpu_backing_pin(&o->lifetime.writes[writer])) {
+            v->slot[i].state = SLOT_FREE;
+            spin_unlock_irqrestore(&g_lock, s);
+            fence_drop(f);
+            return false;
+        }
+        v->slot[i].scanout_ram = screen->ram;
+    }
     if (f || scanout) q->h.fence = next_wire_fence(v);
     if (scanout) v->slot[i].scanout_write = vgpu_scanout_issue(&v->scanout_queue, q->h.fence);
     v->slot[i].fence = f;
@@ -1395,7 +1584,7 @@ static int      g_pnext;
 /* The screens: a texture over each one's memory (and format), the last
  * few used (a monitor each, and a second format) */
 #define N_SCREENS           4
-static struct { VgpuBlob *b; VgpuScreen s; UINT32 fmt; UINT64 used; } g_pscreen[N_SCREENS];
+static struct { VgpuBlob *b; VgpuScreen s; UINT32 fmt; UINT64 used, epoch; } g_pscreen[N_SCREENS];
 static UINT64   g_pscreen_use;
 
 bool VgpuScanoutCapture(VgpuScanoutCheckpoint *checkpoint)
@@ -1472,14 +1661,16 @@ static void present_attach(Vgpu *v, UINT32 res)
  * its format */
 static VgpuBlob *screen_res(Vgpu *v, const VgpuScreen *s, UINT32 fmt, UINT32 *fmt_out)
 {
-    (void)v;
+    UINT64 epoch;
+    if (!ram_alias(v, s, &epoch)) return NULL;
     if (fmt != FORMAT_B8G8R8A8) fmt = FORMAT_B8G8R8X8;
     *fmt_out = fmt;
     int slot = 0;
     for (int i = 0; i < N_SCREENS; i++) {
         const VgpuScreen *c = &g_pscreen[i].s;
         if (g_pscreen[i].b && c->phys == s->phys && c->stride == s->stride && c->lines == s->lines &&
-            c->pages == s->pages && g_pscreen[i].fmt == fmt) {
+            c->pages == s->pages && c->ram.binding == s->ram.binding &&
+            g_pscreen[i].epoch == epoch && g_pscreen[i].fmt == fmt) {
             g_pscreen[i].used = ++g_pscreen_use;
             return g_pscreen[i].b;
         }
@@ -1505,6 +1696,7 @@ static VgpuBlob *screen_res(Vgpu *v, const VgpuScreen *s, UINT32 fmt, UINT32 *fm
     g_pscreen[slot].b = b;
     g_pscreen[slot].s = *s;
     g_pscreen[slot].fmt = fmt;
+    g_pscreen[slot].epoch = epoch;
     g_pscreen[slot].used = ++g_pscreen_use;
     return b;
 }
@@ -1554,6 +1746,14 @@ bool VgpuPresentWait(UINT64 seq)
 void VgpuScreenTouch(const VgpuScreen *s, int x, int y, int w, int h)
 {
     if (w <= 0 || h <= 0) return;
+    bool ram = s->ram.allocation != 0;
+    if (ram) {
+        if (!VgpuRamPin(s)) return;
+        if (x < 0 || y < 0 || x > s->stride - w || y > s->lines - h) {
+            VgpuRamUnpin(s->ram);
+            return;
+        }
+    }
     for (int pg = 0; pg < s->pages; pg++)
         for (int r = 0; r < h && (s->only < 0 || pg == s->only); r++) {
             volatile UINT32 *row = (volatile UINT32 *)(PHYSMAP_BASE + s->phys) +
@@ -1561,6 +1761,7 @@ void VgpuScreenTouch(const VgpuScreen *s, int x, int y, int w, int h)
             for (int c = 0; c < w; c += 1024) row[c] = row[c];
             row[w - 1] = row[w - 1];
         }
+    if (ram) VgpuRamUnpin(s->ram);
 }
 
 /* The same as a plain copy, for resources of one format (the host copies
@@ -1608,7 +1809,7 @@ static bool blob_restore(VgpuBlob *b)
     if (!pl) return false;
     post_detach(b->v, b->res);
     post_attach(b->v, b->res, pl, pages, n);
-    b->lent_at = b->lent_len = 0;
+    b->lent_at = b->lent_len = b->lent_binding = b->lent_epoch = 0;
     return true;
 }
 
@@ -1623,6 +1824,8 @@ static bool blob_restore(VgpuBlob *b)
 static bool overlay_read(Vgpu *v, VgpuBlob *src, const VgpuScreen *s, int x, int y, int dx, int dy, int w, int h,
                          int first, int last)
 {
+    UINT64 epoch;
+    if (!ram_alias(v, s, &epoch)) return false;
     present_attach(v, src->res);
     blob_lend_lock(src);
     for (int pg = first; pg <= last; pg++) {
@@ -1630,7 +1833,8 @@ static bool overlay_read(Vgpu *v, VgpuBlob *src, const VgpuScreen *s, int x, int
         UINT64 end = s->phys + ((UINT64)(dy + pg * s->lines + h - 1) * s->stride + dx + w) * 4;
         UINT64 base = start & ~(UINT64)(PAGE_SIZE - 1);
         UINT64 e[2] = { base, (end - base + PAGE_SIZE - 1) & ~(UINT64)(PAGE_SIZE - 1) };
-        if (src->lent_at != e[0] || src->lent_len != e[1]) {
+        if (src->lent_at != e[0] || src->lent_len != e[1] ||
+            src->lent_binding != s->ram.binding || src->lent_epoch != epoch) {
             size_t pages;
             void *pl = payload(e, 16, &pages);
             if (!pl) {
@@ -1642,11 +1846,13 @@ static bool overlay_read(Vgpu *v, VgpuBlob *src, const VgpuScreen *s, int x, int
             post_attach(v, src->res, pl, pages, 1);
             src->lent_at = e[0];
             src->lent_len = e[1];
+            src->lent_binding = s->ram.binding;
+            src->lent_epoch = epoch;
         }
         UINT32 box[6] = { (UINT32)x, (UINT32)y, 0, (UINT32)w, (UINT32)h, 1 };
         if (!VgpuTransfer3dEx(g_pctx, src, false, box, start - base, 0, (UINT32)s->stride * 4, 0,
                              pg == last ? g_psync : 0, pg == last ? g_pseq + 1 : 0,
-                             XFER_QUIET | XFER_SCANOUT)) {
+                             XFER_QUIET | XFER_SCANOUT, s)) {
             if (pg > first) scanout_partial_submit();
             blob_lend_unlock(src);
             return false;
@@ -1664,7 +1870,7 @@ static bool overlay_read(Vgpu *v, VgpuBlob *src, const VgpuScreen *s, int x, int
 static bool overlay_write(Vgpu *v, VgpuOverlay *o, const VgpuScreen *s, int x, int y, int dx, int dy, int w, int h,
                           VgpuShown *shown)
 {
-    if (!o->src) return false;
+    if (!o->src || (s->ram.allocation && g_pctx->v != v)) return false;
     bool scaled = o->dw != o->w || o->dh != o->h;
     bool read = !scaled && o->src->frames &&
                 (o->src->format == FORMAT_B8G8R8A8 || o->src->format == FORMAT_B8G8R8X8);
@@ -1716,7 +1922,7 @@ static bool overlay_write(Vgpu *v, VgpuOverlay *o, const VgpuScreen *s, int x, i
         UINT32 row = (UINT32)(dy + pg * s->lines);
         UINT32 box[6] = { (UINT32)dx, row, 0, (UINT32)w, (UINT32)h, 1 };
         if (!VgpuTransfer3dEx(g_pctx, scr, false, box, ((UINT64)row * s->stride + dx) * 4, 0, (UINT32)s->stride * 4, 0,
-                              pg == last ? g_psync : 0, pg == last ? g_pseq + 1 : 0, XFER_SCANOUT)) {
+                              pg == last ? g_psync : 0, pg == last ? g_pseq + 1 : 0, XFER_SCANOUT, s)) {
             if (pg > first) scanout_partial_submit();
             return false;
         }
@@ -1775,7 +1981,8 @@ static VgpuBlob *blob_mirror(Vgpu *v, VgpuBlob *b, const VgpuFrame *fr, int w, i
         b->mirror = m = nm;
     }
     UINT32 box[6] = { 0, 0, 0, (UINT32)w, (UINT32)h, 1 };
-    if (!VgpuTransfer3dEx(g_pctx, m, true, box, fr->offset, 0, fr->stride, 0, 0, 0, XFER_QUIET)) return NULL;
+    if (!VgpuTransfer3dEx(g_pctx, m, true, box, fr->offset, 0, fr->stride, 0, 0, 0, XFER_QUIET, NULL))
+        return NULL;
     return m;
 }
 

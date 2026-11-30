@@ -12,7 +12,7 @@ class VirtioScanoutTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('cc'), 'host C compiler required')
     def test_fence_results_and_queue_epochs(self):
         with tempfile.TemporaryDirectory() as d:
-            for name in ('virtio_scanout', 'virtio_flush', 'virtio_direct'):
+            for name in ('virtio_scanout', 'virtio_flush', 'virtio_direct', 'virtio_reset_proof'):
                 with self.subTest(name=name):
                     exe = Path(d) / name
                     subprocess.run(['cc', '-std=c11', '-ffreestanding', '-Wall', '-Wextra', '-Werror',

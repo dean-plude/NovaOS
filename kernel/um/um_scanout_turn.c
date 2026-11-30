@@ -254,15 +254,26 @@ bool UmScanoutProtecting(void)
     return desktop_owned() && g_turn.protected;
 }
 
+/* A new binding is only safe if the driver proves which old queue and
+ * allocation it retired and that the current frame backing was restored. */
+static bool reset_retired(void)
+{
+    VgpuScreen current;
+    return DisplayHeadCount() == 1 && DisplayHeadScreen(0, &current) &&
+        VgpuRamResetRetired(&g_turn.screen, &g_turn.frontier, &current);
+}
+
 bool UmScanoutQuiesce(UmScanoutTransition transition)
 {
     if (!UmScanoutArmed()) return true;
     if (!desktop_owned()) return false;
     if (transition == UM_SCANOUT_TRANSITION_PROTECTED) g_turn.protected = true;
     else if (g_turn.protected) return false;
-    if (!writer_current()) return false;
-    if (g_turn.phase == UM_SCANOUT_QUIESCENT || g_turn.phase == UM_SCANOUT_BITMAP ||
-        (g_turn.phase == UM_SCANOUT_SOFTWARE && !g_turn.upload.serial)) {
+    bool quiet = writer_current()
+        ? g_turn.phase == UM_SCANOUT_QUIESCENT || g_turn.phase == UM_SCANOUT_BITMAP ||
+          (g_turn.phase == UM_SCANOUT_SOFTWARE && !g_turn.upload.serial)
+        : reset_retired();
+    if (quiet) {
         release_turn();
         WmInvalidateBackground();
         return true;

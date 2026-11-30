@@ -157,6 +157,11 @@ typedef enum {
  * released. Retirement does not certify the output identity or its pixels. */
 bool VgpuScanoutCapture(VgpuScanoutCheckpoint *checkpoint);
 VgpuScanoutRetirement VgpuScanoutPoll(const VgpuScanoutCheckpoint *checkpoint);
+/* Observe a confirmed reset and acknowledged rebind of the same RAM
+ * allocation. Hold DesktopLock and supply the exact pinned capture and
+ * current display snapshot. Does not reset or wait on the device. */
+bool VgpuRamResetRetired(const VgpuScreen *captured, const VgpuScanoutCheckpoint *frontier,
+                         const VgpuScreen *current);
 /* A frame in a blob's memory (Venus's linear images, which the host can
  * neither draw from nor read into the screen in Venus's context): virgl's
  * @format (B8G8R8A8, B8G8R8X8 or R8G8B8A8), rows of @stride bytes from @offset.  The

@@ -44,6 +44,7 @@
 #include "virtio_alias.h"
 #include "virtio_flush.h"
 #include "virtio_direct.h"
+#include "virtio_reset_proof.h"
 #include "../hal/pci.h"
 #include "../mm/vmm.h"
 #include "../lib/string.h"
@@ -166,6 +167,8 @@ typedef struct {
     UINT32   id;                          /* its resource */
     size_t   pages;
     UINT64   binding;                     /* changes even when resume reuses RAM */
+    UINT64   binding_epoch;
+    VgpuRamResetStamp reset;
     VgpuBackingLifetime lifetime;
 } Out;
 
@@ -195,6 +198,7 @@ typedef struct {
     UINT8  state;                         /* SLOT_FREE, _BUSY (on the queue), _DONE */
     bool   autofree;                      /* nobody waits: free it when it comes back */
     bool   full_answer;                   /* used descriptor names a complete reply header */
+    bool   header_only;
     UINT32 answer;                        /* the answer's type, when done */
     UINT8 *page;
     void  *ext;                           /* a payload (a command stream), freed with the slot */
@@ -309,7 +313,7 @@ static void upload_unpin(Vgpu *v)
 static void direct_reset(Vgpu *v);
 
 /* A device reset retires only that device's DMA and aliases. */
-static void ram_confirm_reset(Vgpu *v)
+static void ram_confirm_reset(Vgpu *v, const VgpuScanoutQueue *prior)
 {
     int writer = writer_index(v);
     if (writer < 0) return;                /* initial probe */
@@ -325,7 +329,12 @@ static void ram_confirm_reset(Vgpu *v)
         for (int j = 0; j < owner->nscan; j++) {
             vgpu_backing_reset(&owner->out[j].lifetime, writer, false);
             vgpu_backing_reset(&owner->retired[j].lifetime, writer, owner == v);
-            if (owner == v) owner->out[j].binding = 0;
+            if (owner == v) {
+                Out *out = &owner->out[j];
+                out->reset = vgpu_stamp_reset(prior, out->lifetime.generation, out->binding, out->binding_epoch);
+                out->binding = 0;
+                out->binding_epoch = 0;
+            }
         }
     }
 }
@@ -423,11 +432,12 @@ static bool queue_setup(Vgpu *v)
 
 static bool hw_setup(Vgpu *v)
 {
+    VgpuScanoutQueue prior = v->scanout_queue;
     vgpu_scanout_reset(&v->scanout_queue);
     c8(v, C_STATUS, 0);
     for (int i = 0; i < 100000 && r8(v, C_STATUS); i++) pause_cpu();
     if (r8(v, C_STATUS)) return false;
-    ram_confirm_reset(v);
+    ram_confirm_reset(v, &prior);
     c8(v, C_STATUS, S_ACK);
     c8(v, C_STATUS, S_ACK | S_DRIVER);
     c32(v, C_DFSELECT, 1);
@@ -500,7 +510,8 @@ static void reap(Vgpu *v)
         const Hdr *answer = (const Hdr *)(sl->page + SLOT_ANSWER);
         sl->answer = answer->type;
         sl->full_answer = id % 3 == 0 && bytes >= sizeof(Hdr);
-        bool exact = sl->full_answer && bytes == sizeof(Hdr);
+        sl->header_only = sl->full_answer && bytes == sizeof(Hdr);
+        bool exact = sl->header_only;
         upload_reply(v, i, answer, exact);
         direct_reply(v, i, answer, exact);
         direct_source_reply(v, sl, answer, exact);
@@ -560,6 +571,7 @@ static int slot_get(Vgpu *v)
                 v->slot[i].state = SLOT_BUSY;               /* (claimed; queued by slot_send) */
                 v->slot[i].autofree = false;
                 v->slot[i].full_answer = false;
+                v->slot[i].header_only = false;
                 v->slot[i].alias_request = (VgpuAliasRequest){0};
                 v->slot[i].direct_source = 0;
                 v->slot[i].fence = NULL;
@@ -626,8 +638,9 @@ static UINT32 slot_spin(Vgpu *v, int i)
 /* Send @n requests (request i at buf + i * 1024, its answer at
  * buf + 512 + i * 1024, @rlen[i] bytes) and wait for the answers; under
  * g_lock.  True when every answer is one of the OK ones. */
-static bool submit(Vgpu *v, int n, const UINT32 *qlen, const UINT32 *rlen, bool exact_empty)
+static bool submit(Vgpu *v, int n, const UINT32 *qlen, const UINT32 *rlen, bool exact_empty, bool *header_ack)
 {
+    if (header_ack) *header_ack = false;
     int id[2];
     for (int i = 0; i < n; i++) {
         id[i] = slot_get(v);
@@ -641,10 +654,15 @@ static bool submit(Vgpu *v, int n, const UINT32 *qlen, const UINT32 *rlen, bool 
         slot_send(v, id[i], qlen[i], 0, rlen[i]);
     }
     kick(v);
-    bool ok = true;
+    bool ok = true, all_headers = true;
     for (int i = 0; i < n; i++) {
         UINT32 t = slot_spin(v, id[i]);
         memcpy(v->buf + 512 + i * 1024, v->slot[id[i]].page + SLOT_ANSWER, rlen[i] < 512 ? rlen[i] : 512);
+        if (header_ack) {
+            const Hdr *answer = (const Hdr *)(v->slot[id[i]].page + SLOT_ANSWER);
+            all_headers &= t == RESP_OK_NODATA && v->slot[id[i]].header_only &&
+                           !answer->flags && !answer->fence && !answer->ctx && !answer->ring;
+        }
         bool accepted = exact_empty ? t == RESP_OK_NODATA && v->slot[id[i]].full_answer
                                     : t == RESP_OK_NODATA || t == RESP_OK_DISPLAY_INFO;
         if (!accepted) {
@@ -652,6 +670,7 @@ static bool submit(Vgpu *v, int n, const UINT32 *qlen, const UINT32 *rlen, bool 
             ok = false;
         }
     }
+    if (header_ack) *header_ack = all_headers;
     return ok;
 }
 
@@ -663,10 +682,15 @@ static void *req(Vgpu *v, int i, UINT32 type, UINT32 len)
     return p;
 }
 
-static bool cmd_nodata(Vgpu *v, UINT32 len)
+static bool cmd_nodata_ack(Vgpu *v, UINT32 len, bool *ack)
 {
     UINT32 rl = sizeof(Hdr);
-    return submit(v, 1, &len, &rl, true);
+    return submit(v, 1, &len, &rl, true, ack);
+}
+
+static bool cmd_nodata(Vgpu *v, UINT32 len)
+{
+    return cmd_nodata_ack(v, len, NULL);
 }
 
 /* GET_DISPLAY_INFO into buf + 512; under g_lock */
@@ -674,25 +698,29 @@ static const DisplayInfo *display_info(Vgpu *v)
 {
     req(v, 0, CMD_GET_DISPLAY_INFO, sizeof(Hdr));
     UINT32 ql = sizeof(Hdr), rl = sizeof(DisplayInfo);
-    if (!submit(v, 1, &ql, &rl, false)) return NULL;
+    if (!submit(v, 1, &ql, &rl, false, NULL)) return NULL;
     return (const DisplayInfo *)(v->buf + 512);
 }
 
 /* Make a resource for @o's picture and show it on @scanout; under g_lock */
-static bool show_locked(Vgpu *v, int scanout, Out *o)
+static bool show_locked(Vgpu *v, int scanout, Out *o, bool *rebound_ack)
 {
+    bool create_ack, attach_ack, scanout_ack;
+    if (rebound_ack) *rebound_ack = false;
     o->id = next_resource_id(v);
     if (!o->id) return false;
     Create2D *c = req(v, 0, CMD_RESOURCE_CREATE_2D, sizeof(Create2D));
     c->id = o->id; c->format = FORMAT_B8G8R8X8; c->w = (UINT32)o->w; c->h2 = (UINT32)o->h;
-    if (!cmd_nodata(v, sizeof(Create2D))) return false;
+    if (!cmd_nodata_ack(v, sizeof(Create2D), rebound_ack ? &create_ack : NULL)) return false;
     Attach *a = req(v, 0, CMD_ATTACH_BACKING, sizeof(Attach));
     a->id = o->id; a->n = 1;
     a->e[0].addr = phys(o->px); a->e[0].len = (UINT32)((size_t)o->w * o->h * 4);
-    if (!cmd_nodata(v, sizeof(Attach))) return false;
+    if (!cmd_nodata_ack(v, sizeof(Attach), rebound_ack ? &attach_ack : NULL)) return false;
     SetScanout *s = req(v, 0, CMD_SET_SCANOUT, sizeof(SetScanout));
     s->r = (Rect){ 0, 0, (UINT32)o->w, (UINT32)o->h }; s->scanout = (UINT32)scanout; s->id = o->id;
-    return cmd_nodata(v, sizeof(SetScanout));
+    bool ok = cmd_nodata_ack(v, sizeof(SetScanout), rebound_ack ? &scanout_ack : NULL);
+    if (rebound_ack) *rebound_ack = create_ack && attach_ack && scanout_ack;
+    return ok;
 }
 
 static bool unref_locked(Vgpu *v, UINT32 id)
@@ -706,8 +734,9 @@ static bool unref_locked(Vgpu *v, UINT32 id)
     return cmd_nodata(v, sizeof(Unref)) && detached;
 }
 
-static void flush_locked(Vgpu *v, int scanout, int x, int y, int w, int h)
+static void flush_locked(Vgpu *v, int scanout, int x, int y, int w, int h, bool *ack)
 {
+    if (ack) *ack = false;
     Out *o = &v->out[scanout];
     if (!o->px) return;
     if (x < 0) { w += x; x = 0; }
@@ -722,7 +751,7 @@ static void flush_locked(Vgpu *v, int scanout, int x, int y, int w, int h)
     Flush *f = req(v, 1, CMD_RESOURCE_FLUSH, sizeof(Flush));
     f->r = r; f->id = o->id;
     UINT32 ql[2] = { sizeof(Transfer), sizeof(Flush) }, rl[2] = { sizeof(Hdr), sizeof(Hdr) };
-    submit(v, 2, ql, rl, false);
+    submit(v, 2, ql, rl, false, ack);
 }
 
 static void probe(const PciDevice *pci)
@@ -796,6 +825,22 @@ static VgpuScreen ram_screen(int device, int output, const Out *o)
         .ram = { .allocation = o->lifetime.generation, .binding = o->binding,
                  .device = device, .output = output },
     };
+}
+
+bool VgpuRamResetRetired(const VgpuScreen *captured, const VgpuScanoutCheckpoint *frontier,
+                         const VgpuScreen *current)
+{
+    if (!captured || !frontier || !current || captured->phys != current->phys ||
+        captured->stride != current->stride || captured->lines != current->lines)
+        return false;
+    IrqState flags = spin_lock_irqsave(&g_lock);
+    Out *out = current_ram(current);
+    Vgpu *v = out ? g_dev[current->ram.device] : NULL;
+    bool retired = v && v->scanout_queue.online && out->binding_epoch == v->scanout_queue.epoch &&
+        !vgpu_upload_holds_ram(v->upload.phase) &&
+        vgpu_reset_releases(&out->reset, captured->ram, frontier, current->ram, out->binding_epoch, &out->lifetime);
+    spin_unlock_irqrestore(&g_lock, flags);
+    return retired;
 }
 
 bool VgpuRamScreen(int device, int output, VgpuScreen *screen)
@@ -923,10 +968,11 @@ bool VgpuShow(int dev, int scanout, int w, int h, bool keep, UINT32 **pixels, in
         return false;
     }
     nu.lifetime.generation = nu.binding;
+    nu.binding_epoch = v->scanout_queue.epoch;
     bool ok;
     if (nu.px) {
-        ok = show_locked(v, scanout, &nu);
-        if (ok) flush_locked(v, scanout, 0, 0, w, h);
+        ok = show_locked(v, scanout, &nu, NULL);
+        if (ok) flush_locked(v, scanout, 0, 0, w, h, NULL);
     } else {
         SetScanout *so = req(v, 0, CMD_SET_SCANOUT, sizeof(SetScanout));
         so->scanout = (UINT32)scanout;                       /* resource 0: off */
@@ -955,7 +1001,7 @@ void VgpuFlush(int dev, int scanout, int x, int y, int w, int h)
     Vgpu *v = dev_of(dev);
     if (!v || scanout < 0 || scanout >= v->nscan || !v->out[scanout].px) return;
     IrqState s = spin_lock_irqsave(&g_lock);
-    flush_locked(v, scanout, x, y, w, h);
+    flush_locked(v, scanout, x, y, w, h, NULL);
     spin_unlock_irqrestore(&g_lock, s);
 }
 
@@ -1099,9 +1145,13 @@ void VgpuResume(void)
         for (int i = 0; ok && i < v->nscan; i++) {
             Out *o = &v->out[i];
             if (!o->px) continue;
-            if (show_locked(v, i, o)) {
+            bool rebound_ack;
+            if (show_locked(v, i, o, &rebound_ack)) {
                 o->binding = vgpu_backing_next(&g_backing_sequence);
-                flush_locked(v, i, 0, 0, o->w, o->h);
+                o->binding_epoch = v->scanout_queue.epoch;
+                bool upload_ack;
+                flush_locked(v, i, 0, 0, o->w, o->h, &upload_ack);
+                o->reset.rebound = rebound_ack && upload_ack;
             }
         }
         spin_unlock_irqrestore(&g_lock, s);

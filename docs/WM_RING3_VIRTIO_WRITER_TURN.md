@@ -59,19 +59,43 @@ under the print lock. The current callers only disable it. Any new path
 that re-enables the framebuffer console must obtain display ownership.
 [Console output](../kernel/ke/printf.c)
 
+## Observing recovery
+
+The driver records the old output binding, allocation, queue epoch and
+issued frontier only after the device acknowledges status zero. The
+observer also requires the same RAM allocation on the same output with
+a fresh binding and header-only acknowledgements for resource creation,
+backing attach, scanout selection, initial transfer and flush. An
+observed epoch change, a regular modeset, a failed reset or a partial
+restore keeps the turn closed. A matching proof lets the lifecycle
+request release the old pin and commit under the desktop lock.
+[Driver proof](../kernel/drivers/virtio_reset_proof.h) · [Arbiter recovery](../kernel/um/um_scanout_turn.c)
+
+The existing runtime reset occurs in `VgpuResume` after S3. Its caller
+passes through the sleep barrier first, so it cannot recover an already
+failed armed turn. Initial probe resets only a fresh unpublished device.
+There is no existing unlocked live-device reset to reuse. A future
+recovery worker needs a device-wide producer reservation, a bounded
+status-zero poll outside the desktop and GPU locks, and an acknowledged
+display rebind before offering proof to the arbiter. Device contexts
+also need their own invalidation and recovery before they can submit
+again. Ordinary hotplug and modeset continue through their existing
+paths.
+[Driver lifecycle](../kernel/drivers/virtio_gpu.c) · [S3 recovery](../kernel/ke/sleep.c)
+
 ## Before activation
 
 - Prepare a live producer context before arming and recover its context
   and attachment cache after queue reset. The narrow armed producer
   currently accepts host-only typed 2D textures. Scaling and Venus blob
   mirroring use the legacy fallback.
-- The protected state stays input-blocked if retirement proof is lost. A
-  separately confirmed device reset or clean output replacement still
-  needs to release the arbiter in that case. Forced shutdown and restart
-  remain destructive platform paths. Direct low-level resume or raw
-  framebuffer users must use the lifecycle handoff first. The current S3
-  resume and S0 raw-clear paths run through the sleep check. Hyper-V and
-  WDDM surface migration are outside the VirtIO one-output profile.
+- The protected state stays input-blocked when retirement proof is lost
+  and no acknowledged rebound has been observed. Forced shutdown and
+  restart remain destructive platform paths. Direct low-level resume or
+  raw framebuffer users must use the lifecycle handoff first. The
+  current S3 resume and S0 raw-clear paths run through the sleep check.
+  Hyper-V and WDDM surface migration are outside the VirtIO one-output
+  profile.
 - Verify full software, direct and recovered software pixels on the
   candidate GPU profile, including pointer movement during upload and a
   stopped writer during readback. On macOS, UTM's x86_64 QEMU framework

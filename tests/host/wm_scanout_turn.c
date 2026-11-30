@@ -13,7 +13,7 @@
 static Thread thread;
 static ThreadEntry worker;
 static jmp_buf yielded;
-static bool locked, console, protected_active;
+static bool locked, console, protected_active, reset_proof;
 static UINT64 ticks, queue_epoch = 1;
 static int pins, repaints, invalidates, revokes, clears;
 static VgpuScanoutRetirement retirement;
@@ -74,6 +74,14 @@ bool VgpuScanoutCapture(VgpuScanoutCheckpoint *checkpoint)
     *checkpoint = (VgpuScanoutCheckpoint){ .device = 0, .through = 20, .epoch = queue_epoch };
     return true;
 }
+bool VgpuRamResetRetired(const VgpuScreen *captured, const VgpuScanoutCheckpoint *frontier,
+                         const VgpuScreen *current)
+{
+    assert(locked && captured->ram.allocation == current->ram.allocation);
+    return reset_proof && frontier->epoch < queue_epoch &&
+           captured->ram.binding < current->ram.binding;
+}
+
 VgpuScanoutRetirement VgpuScanoutPoll(const VgpuScanoutCheckpoint *checkpoint)
 {
     assert(!locked && checkpoint->device == 0 && checkpoint->through == 20);
@@ -253,6 +261,12 @@ int main(void)
     assert(!UmScanoutBeforeCpu() && !UmScanoutBeforeDirect(&screen, owner));
     assert(!UmScanoutDisarm() && pins == 1);
     assert(!UmScanoutQuiesce(UM_SCANOUT_TRANSITION_PROTECTED) && pins == 1 && UmScanoutProtecting());
+    reset_proof = true;
+    assert(!UmScanoutQuiesce(UM_SCANOUT_TRANSITION_PROTECTED)); /* unchanged binding */
+    screen.ram.binding++;
+    assert(!UmScanoutQuiesce(UM_SCANOUT_TRANSITION_TRY));      /* protected request retains handoff */
+    assert(UmScanoutQuiesce(UM_SCANOUT_TRANSITION_PROTECTED) && pins == 0);
+    assert(!UmScanoutProtecting() && !UmScanoutArmed());
     DesktopUnlockAlone();
     return 0;
 }

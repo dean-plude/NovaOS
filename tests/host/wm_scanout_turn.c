@@ -14,7 +14,7 @@
 static Thread thread;
 static ThreadEntry worker;
 static jmp_buf yielded;
-static bool locked, console, protected_active, reset_proof;
+static bool locked, console, protected_active, reset_proof, repaint_queue_full;
 static UINT64 ticks, queue_epoch = 1;
 static int pins, repaints, invalidates, revokes, clears;
 static VgpuScanoutRetirement retirement;
@@ -172,10 +172,12 @@ void UmWmDisplayReset(void) { assert(locked); revokes++; }
 void WmInvalidateBackground(void) { assert(locked); invalidates++; }
 bool UmGuiScanoutPrepare(void) { assert(locked); return true; }
 void UmGuiScanoutClear(UmScanoutOwner owner) { assert(locked && owner.id == 3); clears++; }
-UmScanoutPaint UmGuiScanoutRepaint(UmScanoutOwner owner)
+UmScanoutPaint UmGuiScanoutRepaint(UmScanoutOwner owner, UINT64 ticket)
 {
-    assert(locked && owner.id == 3);
+    assert(locked && owner.id == 3 && ticket && !UmScanoutBitmapTicket());
+    if (repaint_queue_full) return UM_SCANOUT_PAINT_BUSY;
     repaints++;
+    UmScanoutBitmapQueued(ticket);
     return UM_SCANOUT_PAINT_QUEUED;
 }
 
@@ -285,6 +287,10 @@ int main(int argc, char **argv)
 
     assert(!UmScanoutBeforeCpu());
     assert(!UmScanoutBeforeDirect(&screen, owner));
+    repaint_queue_full = true;
+    step(VGPU_SCANOUT_RETIRED_OK);
+    assert(!UmScanoutBitmapTicket() && repaints == 0 && !UmScanoutBeforeCpu());
+    repaint_queue_full = false;
     step(VGPU_SCANOUT_RETIRED_ERROR);                /* DMA is quiet, bitmap still stale */
     UINT64 ticket = UmScanoutBitmapTicket();
     assert(ticket && repaints == 1 && !UmScanoutBeforeCpu());

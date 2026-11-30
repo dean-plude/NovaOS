@@ -434,7 +434,7 @@ _Static_assert(sizeof(WriterResource) == 56 && sizeof(WriterSubmit) == 40 &&
                sizeof(WriterWait) == 32 && sizeof(WriterPresent) == 24, "GPU wire sizes");
 
 static PFN_NtNovaGpuCtl writer_ctl;
-static BOOL writer_repaint, writer_close;
+static BOOL writer_repaint, writer_close, writer_kernel_repaint;
 
 static LRESULT CALLBACK writer_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 {
@@ -445,10 +445,11 @@ static LRESULT CALLBACK writer_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         return 0;
     }
     if (keydown && wparam == VK_F8 && !writer_repaint) {
-        writer_ctl(0, GPU_STOP, (ULONG_PTR)hwnd, NULL);
         writer_repaint = TRUE;
-        InvalidateRect(hwnd, NULL, FALSE);
-        printf("writer: requested full cyan software repaint\n");
+        writer_ctl(0, GPU_STOP, (ULONG_PTR)hwnd, NULL);
+        if (!writer_kernel_repaint) InvalidateRect(hwnd, NULL, FALSE);
+        puts(writer_kernel_repaint ? "writer: stopped direct; waiting for kernel repaint" :
+                                      "writer: requested full cyan software repaint");
         return 0;
     }
     if (msg == WM_PAINT) {
@@ -481,8 +482,9 @@ static BOOL writer_render(INT_PTR context, uint32_t texture)
     return writer_ctl(context, GPU_SUBMIT, 0, &submit) == 0 && writer_ctl(context, GPU_WAIT, 0, &wait) == 0;
 }
 
-static int writer_test(void)
+static int writer_test(BOOL kernel_repaint)
 {
+    writer_kernel_repaint = kernel_repaint;
     writer_ctl = (PFN_NtNovaGpuCtl)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtNovaGpuCtl");
     INT_PTR context = writer_ctl ? writer_ctl(0, GPU_OPEN, VIRGL2, NULL) : 0;
     if (context <= 0) { printf("writer: VirGL2 context failed\n"); return 1; }
@@ -525,7 +527,7 @@ static int writer_test(void)
                 DWORD now = GetTickCount();
                 /* The drain may finish after the first WM_PAINT. Keep
                  * publishing a full bitmap while the host observes cyan. */
-                if (writer_repaint && now - last_repaint >= 250) {
+                if (writer_repaint && !writer_kernel_repaint && now - last_repaint >= 250) {
                     InvalidateRect(hwnd, NULL, FALSE);
                     last_repaint = now;
                 }
@@ -729,7 +731,8 @@ static int colors_test(void)
 int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
-    if (argc > 1 && !strcmp(argv[1], "writer")) return writer_test();
+    if (argc > 1 && !strcmp(argv[1], "writer"))
+        return writer_test(argc > 2 && !strcmp(argv[2], "kernel-repaint"));
     if (argc > 1 && (!strcmp(argv[1], "fpsrun") || !strcmp(argv[1], "fps") || !strcmp(argv[1], "colors") ||
                      !strcmp(argv[1], "present") || !strcmp(argv[1], "monitors"))) {
         WNDCLASSA wc = { CS_OWNDC, proc, 0, 0, GetModuleHandleA(NULL), 0, LoadCursor(NULL, IDC_ARROW), 0, 0, "gltest" };

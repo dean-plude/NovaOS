@@ -19,6 +19,7 @@ typedef enum {
 
 typedef enum {
     UM_SCANOUT_PAINT_QUEUED,
+    UM_SCANOUT_PAINT_BUSY,
     UM_SCANOUT_WINDOW_GONE,
     UM_SCANOUT_SURFACE_CHANGED,
 } UmScanoutPaint;
@@ -75,10 +76,12 @@ void UmScanoutStopDirect(UmScanoutOwner owner);
 void UmScanoutOwnerGone(UmScanoutOwner owner);
 /* Sample at CTL_PRESENT entry, before capture or the desktop lock. */
 UINT64 UmScanoutBitmapTicket(void);
+/* Publish while the queued repaint is still protected by the GUI lock. */
+void UmScanoutBitmapQueued(UINT64 ticket);
 void UmScanoutBitmapPresented(UINT64 ticket, UmScanoutOwner owner, bool full);
 bool UmGuiScanoutPrepare(void);
 void UmGuiScanoutClear(UmScanoutOwner owner);
-UmScanoutPaint UmGuiScanoutRepaint(UmScanoutOwner owner);
+UmScanoutPaint UmGuiScanoutRepaint(UmScanoutOwner owner, UINT64 ticket);
 #else
 static inline bool UmScanoutArmed(void) { return false; }
 static inline bool UmScanoutQuiesce(UmScanoutTransition transition) { (void)transition; return true; }

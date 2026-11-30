@@ -269,6 +269,7 @@ static void scanout_worker(void *context)
             continue;
         }
         VgpuScanoutRetirement actual = VgpuScanoutPoll(&frontier);
+        bool retry_paint = false;
         DesktopLockAlone();
         if (g_turn.phase == UM_SCANOUT_DRAINING && g_turn.serial == serial) {
             if (!writer_current() ||
@@ -280,15 +281,18 @@ static void scanout_worker(void *context)
                     g_turn.phase = UM_SCANOUT_QUIESCENT;
                 if (g_turn.phase == UM_SCANOUT_SOFTWARE) software_turn();
                 if (g_turn.phase == UM_SCANOUT_BITMAP) {
-                    UmScanoutPaint paint = UmGuiScanoutRepaint(g_turn.owner);
+                    UmScanoutPaint paint = UmGuiScanoutRepaint(g_turn.owner, serial);
                     if (paint == UM_SCANOUT_WINDOW_GONE) software_turn();
                     else if (paint == UM_SCANOUT_SURFACE_CHANGED) g_turn.phase = UM_SCANOUT_FAILED;
-                    else __atomic_store_n(&g_bitmap_ticket, serial, __ATOMIC_RELEASE);
+                    else if (paint == UM_SCANOUT_PAINT_BUSY) {
+                        retry_paint = sched_ticks() < g_turn.deadline;
+                        g_turn.phase = retry_paint ? UM_SCANOUT_DRAINING : UM_SCANOUT_FAILED;
+                    }
                 }
             }
         }
         DesktopUnlockAlone();
-        if (actual == VGPU_SCANOUT_PENDING) sched_sleep_until(&g_kick, sched_ticks() + 1);
+        if (actual == VGPU_SCANOUT_PENDING || retry_paint) sched_sleep_until(&g_kick, sched_ticks() + 1);
     }
 }
 
@@ -628,6 +632,11 @@ void UmScanoutOwnerGone(UmScanoutOwner owner)
 UINT64 UmScanoutBitmapTicket(void)
 {
     return __atomic_load_n(&g_bitmap_ticket, __ATOMIC_ACQUIRE);
+}
+
+void UmScanoutBitmapQueued(UINT64 ticket)
+{
+    __atomic_store_n(&g_bitmap_ticket, ticket, __ATOMIC_RELEASE);
 }
 
 void UmScanoutBitmapPresented(UINT64 ticket, UmScanoutOwner owner, bool full)

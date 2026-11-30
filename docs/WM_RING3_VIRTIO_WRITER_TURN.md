@@ -13,8 +13,9 @@ requests and GPU stop or owner teardown close direct submission first.
 The drain worker captures the frontier under the desktop lock, then
 polls it with the lock released. A verified failed GPU operation retires
 its writes and still requires software repaint. A timeout or an
-unverified result keeps the output closed and pinned. The worker asks
-for `WM_PAINT` when the window survives. A full `CTL_PRESENT` from the
+unverified result keeps the output closed and pinned. The worker tells
+user32 to invalidate the surviving window's full client, which schedules
+its ordinary `WM_PAINT`. A full `CTL_PRESENT` from the
 same owner and surface, with a ticket sampled after that request,
 permits software writes. Window teardown needs no bitmap. A new GPU turn
 requires a confirmed full software frame.
@@ -152,6 +153,10 @@ the same owner and `full software delivered serial` followed by disarm.
 Sample cyan pixels in the same rectangle and press F9 to exit. A fresh boot
 is required for the other PE architecture. This profile resumes legacy
 software presentation after the successful handoff.
+
+Pass `kernel-repaint` after `writer` to make F8 stop the writer without
+an application invalidation. This checks that the kernel's private
+request reaches user32 and schedules the full repaint.
 
 ## Before activation
 

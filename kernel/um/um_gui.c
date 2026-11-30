@@ -19,6 +19,7 @@
 #include "um_scanout_turn.h"
 #include "../../include/nova_wm_surface.h"
 #include "../../include/nova_gui_activation.h"
+#include "../../include/nova_gui_repaint.h"
 #include "../../include/nova_gui_visibility.h"
 #include "../ke/probe.h"
 #include "../ke/printf.h"
@@ -3191,19 +3192,30 @@ void UmGuiScanoutClear(UmScanoutOwner owner)
     spin_unlock_irqrestore(&g_gui_lock, st);
 }
 
-UmScanoutPaint UmGuiScanoutRepaint(UmScanoutOwner owner)
+UmScanoutPaint UmGuiScanoutRepaint(UmScanoutOwner owner, UINT64 ticket)
 {
     IrqState st = spin_lock_irqsave(&g_gui_lock);
     GuiWin *g = win_by_id(owner.id);
     bool present = g && g->proc && g->proc->pid == owner.pid && !g->proc->exited &&
                    g->wnd && g->wnd->visible && !g->wnd->away && !g->wnd->minimized;
-    bool matches = present && !g->host && g->bitmap && g->surface_generation == owner.surface;
-    if (matches) g->ovl_on = false;
+    UmScanoutPaint result = UM_SCANOUT_WINDOW_GONE;
+    UINT32 tid = 0;
+    if (present) {
+        if (g->host || !g->bitmap || g->surface_generation != owner.surface) {
+            result = UM_SCANOUT_SURFACE_CHANGED;
+        } else if (g->head - g->tail >= GUI_QUEUE) {
+            result = UM_SCANOUT_PAINT_BUSY;
+        } else {
+            g->ovl_on = false;
+            enqueue_locked(g, WM_NOVA_REPAINT_CLIENT, 0, 0, 0, 0);
+            UmScanoutBitmapQueued(ticket);
+            tid = g->tid;
+            result = UM_SCANOUT_PAINT_QUEUED;
+        }
+    }
     spin_unlock_irqrestore(&g_gui_lock, st);
-    if (!present) return UM_SCANOUT_WINDOW_GONE;
-    if (!matches) return UM_SCANOUT_SURFACE_CHANGED;
-    enqueue(g, WM_PAINT, 0, 0, 0, 0);
-    return UM_SCANOUT_PAINT_QUEUED;
+    if (tid) gui_wake(tid, WM_NOVA_REPAINT_CLIENT);
+    return result;
 }
 #endif
 

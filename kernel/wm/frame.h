@@ -4,6 +4,7 @@
 #include "../gdi/gdi.h"
 
 #define WM_TITLEBAR_H    32
+#define WM_TITLE_ICON_SIDE 16
 
 /* Window styles */
 #define WS_TITLEBAR   (1u << 0)   /* title bar (drag handle) */
@@ -30,3 +31,7 @@ typedef bool (*WmDrawFrameIcon)(void *context, int x, int y, int size);
 bool WmFrameHasButton(UINT32 style, bool fixed_size, int part);
 GdiRect WmFrameButtonRect(GdiRect rect, UINT32 style, bool fixed_size, int part);
 void WmDrawFrame(const WmFrame *frame, WmDrawFrameIcon icon, void *context);
+
+void WmDrawWindowGlyph(int x, int y, int size, GdiColor color);
+/* App tile with the window glyph, used for programs without a title icon. */
+void WmDrawProgramIconTile(int x, int y, int size, GdiColor tint);

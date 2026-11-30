@@ -16,6 +16,7 @@
 #include "input.h"
 #include "frame.h"
 #include "scene.h"
+#include "../../include/nova_wm_scene_frames.h"
 
 #define WM_MAX_WINDOWS   64
 #define WM_TITLE_MAX     64
@@ -182,6 +183,13 @@ int  WmWindowCount(void);
 int  WmListWindows(WND **out, int max);
 /* Visible windows in paint order, including popups. Desktop lock held. */
 int  WmListPaintOrder(WND *order[WM_MAX_WINDOWS]);
+/* Under the desktop lock. The export functions also need the big kernel
+ * lock for icon resolution. A failed export must be discarded entirely. */
+bool WmCanExportSceneFrames(UINT32 session);
+bool WmExportSceneFrames(UINT32 session, NovaWmSceneFrame frames[WM_MAX_WINDOWS], UINT32 *count);
+bool WmExportSceneFrameIcon(UINT32 session, const NovaWmSurfaceDesc *surface,
+                            UINT32 scale, void *pixels, size_t bytes);
+
 
 /* Tile a window: WM_SNAP_LEFT/RIGHT (half the work area), WM_SNAP_MAX,
  * or WM_SNAP_RESTORE (back to its normal size and place). */
@@ -199,7 +207,11 @@ WND *WmWindowById(int id);
  * false if the window has none, and it then shows a dot in its accent
  * colour. */
 typedef bool (*WmIconFn)(const WND *w, int x, int y, int size);
-void WmSetIconPainter(WmIconFn fn);
+/* Return a NOVA_WM_SCENE_ICON_* kind or WM_ICON_UNSUPPORTED. NULL pixels
+ * queries the representation; otherwise pixels must fit the device icon. */
+enum { WM_ICON_UNSUPPORTED = -1 };
+typedef int (*WmExportIconFn)(const WND *w, int scale, UINT32 *pixels, GdiColor *tint);
+void WmSetIconPainter(WmIconFn fn, WmExportIconFn export_fn);
 
 /* Area windows may occupy on the primary monitor (the screen minus the
  * dock). */
@@ -242,7 +254,7 @@ bool WmKey(const KeyEvent *k);
 
 /* The desktop shell draws the background (wallpaper, icons: cached
  * between frames) and the overlay (dock, Start menu: always on top). */
-void WmSetDesktop(WmLayerFn background, WmLayerFn overlay);
+void WmSetDesktop(WmLayerFn background, WmLayerFn overlay, WmLayerFn secure_overlay);
 
 /* Mark the scene as needing a redraw / the background as changed. */
 void WmInvalidate(void);
@@ -252,6 +264,10 @@ bool WmNeedsRedraw(void);
 
 /* Render one full frame into the back buffer and present it. */
 void WmComposite(void);
+#ifdef NOVA_WM_SCENE_TEST
+UINT32 WmSceneDamage(bool full, GdiRect *damage);
+bool WmPresentScene(UINT32 gen, bool partial);
+#endif
 
 /* -----------------------------------------------------------------------
  * Software mouse cursor (drawn directly to the screen with save-under, so

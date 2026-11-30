@@ -5,6 +5,7 @@
 #include <windows.h>
 #include "../../include/nova_wm.h"
 #include "nova-wm/render.h"
+#include "nova-wm/scene.h"
 
 __declspec(dllimport) LONG NTAPI NtNovaWmCtl(const NovaWmRequest *, ULONG, void *, ULONG);
 
@@ -328,7 +329,7 @@ int main(void)
         probe.header.operation = NOVA_WM_DISPLAY_RELEASE;
         probe.header.sequence = probe.width = probe.height = 0;
         if (NtNovaWmCtl(&probe.header, sizeof(probe), NULL, 0) != ST_ACCESS_DENIED) return 1;
-        if (!nonowner_surface_checks()) return 1;
+        if (!nonowner_surface_checks() || !NovaWmSceneRejectOrdinary()) return 1;
         puts("nova-wm: ordinary launch has no compositor role");
         return 0;
     }
@@ -339,10 +340,13 @@ int main(void)
     DWORD session = reply.session;
     for (;;) {
         request.operation = NOVA_WM_WAIT;
-        request.wait_ms = NOVA_WM_WAIT_MAX_MS;
+        request.wait_ms = NovaWmSceneEnabled() ? 50 : NOVA_WM_WAIT_MAX_MS;
         request.sequence = 0;
         status = ctl(&request, &reply);
-        if (status == ST_TIMEOUT) continue;
+        if (status == ST_TIMEOUT) {
+            NovaWmSceneStep(request.epoch, session);
+            continue;
+        }
         if (status || reply.size != sizeof(reply) || reply.version != NOVA_WM_PROTOCOL_VERSION ||
             reply.event != NOVA_WM_EVENT_PING || reply.epoch != request.epoch ||
             reply.session != session || !reply.sequence || reply.reserved) return 1;
@@ -350,6 +354,7 @@ int main(void)
         request.wait_ms = 0;
         request.sequence = reply.sequence;
         if (ctl(&request, NULL)) return 1;
+        NovaWmSceneStep(request.epoch, session);
         if (!surface_step(request.epoch, session)) {
             puts("nova-wm: client surface test failed");
             return 1;

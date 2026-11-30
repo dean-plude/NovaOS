@@ -23,6 +23,18 @@ bool GdiRasterReady(void);
 GdiRect GdiRasterFrameBounds(void);    /* device pixels */
 void GdiRasterDiscardCache(void);      /* before replacing the back buffer */
 
+/* Under DesktopLock, read the saved full background as tight native pixels,
+ * starting at target (x0, y0). Capture the generation with the target mode.
+ * Every slice must match that generation. The destination is kernel scratch.
+ * The broker authorizes access and checks the generation again at present. */
+#define GDI_BACKGROUND_SLICE_MAX (64u * 1024u)
+bool GdiRasterBackgroundInfo(UINT64 *generation, size_t *bytes);
+bool GdiRasterBackgroundCopy(UINT64 generation, size_t offset, void *dst, size_t bytes);
+
+/* Resample straight-alpha pixels with the same rounding as GdiDrawImage.
+ * Source and destination are distinct and have positive dimensions. */
+void GdiResampleImage(UINT32 *dst, int stride, int dw, int dh, const UINT32 *src, int sw, int sh);
+
 typedef struct { UINT32 *pixels; int stride, w, h, scale; } GdiCursorTarget;
 
 #define GDI_CURSOR_BUFFER_SIDE (GDI_CURSOR_MAX * GDI_MAX_SCALE)

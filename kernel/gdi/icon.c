@@ -3,6 +3,7 @@
  */
 
 #include "icon.h"
+#include "raster.h"
 #include "png.h"
 #include "../lib/string.h"
 #include "memory.h"
@@ -167,18 +168,41 @@ static IconImage *pick(GdiIcon *ic, int target)
     return NULL;
 }
 
-bool IconDraw(GdiIcon *ic, int x, int y, int size)
+static GdiRect image_box(const IconImage *im, int size)
 {
-    if (!ic || size <= 0) return false;
-    IconImage *im = pick(ic, size * GdiScale());
-    if (!im) return false;
-    /* keep the aspect ratio (icons are square; pictures need not be) */
+    /* Keep the aspect ratio (icons are square; pictures need not be). */
     int w = size, h = size;
     if (im->pw > im->ph) h = size * im->ph / im->pw;
     else if (im->ph > im->pw) w = size * im->pw / im->ph;
     if (w < 1) w = 1;
     if (h < 1) h = 1;
-    GdiDrawImage(RECT(x + (size - w) / 2, y + (size - h) / 2, w, h), im->px, im->pw, im->ph);
+    return RECT((size - w) / 2, (size - h) / 2, w, h);
+}
+
+bool IconDraw(GdiIcon *ic, int x, int y, int size)
+{
+    if (!ic || size <= 0) return false;
+    IconImage *im = pick(ic, size * GdiScale());
+    if (!im) return false;
+    GdiRect box = image_box(im, size);
+    box.x += x;
+    box.y += y;
+    GdiDrawImage(box, im->px, im->pw, im->ph);
+    return true;
+}
+
+bool IconExport(GdiIcon *ic, int size, int scale, UINT32 *pixels)
+{
+    if (!ic || size <= 0 || scale <= 0) return false;
+    int side = size * scale;
+    IconImage *im = pick(ic, side);
+    if (!im) return false;
+    if (pixels) {
+        GdiRect box = image_box(im, size);
+        memset(pixels, 0, (size_t)side * side * sizeof(*pixels));
+        GdiResampleImage(pixels + box.y * scale * side + box.x * scale, side,
+                         box.w * scale, box.h * scale, im->px, im->pw, im->ph);
+    }
     return true;
 }
 

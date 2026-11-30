@@ -20,6 +20,8 @@ static struct {
     int     kx0, ky0, kx1, ky1;   /* what this frame redraws (GdiSetBounds) */
     bool    outside;              /* a backdrop wanted pixels outside the bounds */
     UINT32 *cache;                /* saved copy of the back buffer */
+    size_t  cache_bytes;
+    UINT64  cache_generation;
     bool    cache_valid;
     bool    ready;
 } g;
@@ -28,6 +30,7 @@ void GdiRasterSetTarget(const GdiRenderTarget *target)
 {
     if (!target) {
         g.ready = false;
+        GdiCacheInvalidate();
         return;
     }
     g.target = *target;
@@ -36,7 +39,7 @@ void GdiRasterSetTarget(const GdiRenderTarget *target)
     g.ky0 = target->y0;
     g.kx1 = target->x1;
     g.ky1 = target->y1;
-    g.cache_valid = false;
+    GdiCacheInvalidate();
     GdiResetClip();
     g.ready = true;
 }
@@ -53,7 +56,8 @@ void GdiRasterDiscardCache(void)
 {
     GdiFree(g.cache);
     g.cache = NULL;
-    g.cache_valid = false;
+    g.cache_bytes = 0;
+    GdiCacheInvalidate();
 }
 
 static inline int imin(int a, int b) { return a < b ? a : b; }
@@ -179,19 +183,29 @@ bool GdiInClip(GdiRect r)
            r.y * s < g.cy1 && (r.y + r.h) * s > g.cy0;
 }
 
-static size_t buf_bytes(void)
+static bool full_frame(void)
 {
-    return (size_t)(g.target.x1 - g.target.x0) * (g.target.y1 - g.target.y0) * sizeof(UINT32);
+    return g.kx0 == g.target.x0 && g.ky0 == g.target.y0 &&
+           g.kx1 == g.target.x1 && g.ky1 == g.target.y1;
 }
 
 bool GdiCacheSave(void)
 {
-    if (!g.ready || g.target.direct) return false;
+    if (!g.ready || g.target.direct || !g.target.base || !full_frame()) return false;
+    INT64 width = (INT64)g.target.x1 - g.target.x0;
+    INT64 height = (INT64)g.target.y1 - g.target.y0;
+    if (width <= 0 || width != g.target.stride || height <= 0 ||
+        (UINT64)height > SIZE_MAX / sizeof(UINT32) / (UINT64)width)
+        return false;
+    size_t bytes = (size_t)width * (size_t)height * sizeof(UINT32);
+    if (g.cache_bytes != bytes) GdiRasterDiscardCache();
     if (!g.cache) {
-        g.cache = GdiAlloc(buf_bytes());
+        g.cache = GdiAlloc(bytes);
         if (!g.cache) return false;
+        g.cache_bytes = bytes;
     }
-    __builtin_memcpy(g.cache, g.target.base, buf_bytes());
+    __builtin_memcpy(g.cache, g.target.base, bytes);
+    if (++g.cache_generation == 0) ++g.cache_generation;
     g.cache_valid = true;
     return true;
 }
@@ -199,8 +213,8 @@ bool GdiCacheSave(void)
 bool GdiCacheRestore(void)
 {
     if (!g.cache_valid) return false;
-    if (g.kx0 == g.target.x0 && g.ky0 == g.target.y0 && g.kx1 == g.target.x1 && g.ky1 == g.target.y1) {
-        __builtin_memcpy(g.target.base, g.cache, buf_bytes());
+    if (full_frame()) {
+        __builtin_memcpy(g.target.base, g.cache, g.cache_bytes);
         return true;
     }
     for (int y = g.ky0; y < g.ky1; y++) {             /* only what the frame redraws */
@@ -211,6 +225,24 @@ bool GdiCacheRestore(void)
 }
 
 void GdiCacheInvalidate(void) { g.cache_valid = false; }
+
+bool GdiRasterBackgroundInfo(UINT64 *generation, size_t *bytes)
+{
+    if (!g.cache_valid) return false;
+    *generation = g.cache_generation;
+    *bytes = g.cache_bytes;
+    return true;
+}
+
+bool GdiRasterBackgroundCopy(UINT64 generation, size_t offset, void *dst, size_t bytes)
+{
+    if (!g.cache_valid || generation != g.cache_generation ||
+        !bytes || bytes > GDI_BACKGROUND_SLICE_MAX ||
+        offset > g.cache_bytes || bytes > g.cache_bytes - offset)
+        return false;
+    __builtin_memcpy(dst, (const UINT8 *)g.cache + offset, bytes);
+    return true;
+}
 
 int GdiScale(void) { return g.ready ? g.target.scale : 1; }
 
@@ -366,57 +398,68 @@ static inline void put_argb(int x, int y, UINT32 a, UINT32 r, UINT32 gg, UINT32 
     *p = a >= 255 ? n : blend(*p, n, a);
 }
 
+static inline __attribute__((always_inline)) UINT32 sample_argb(const UINT32 *px, int sw, int sh, int dw, int dh, int ox, int oy)
+{
+    bool box = sw >= dw && sh >= dh;              /* shrinking: average; else bilinear */
+    UINT64 sa = 0, sr = 0, sg = 0, sb = 0, wsum = 0;
+    if (box) {
+        int sx0 = ox * sw / dw, sx1 = ((ox + 1) * sw + dw - 1) / dw;
+        int sy0 = oy * sh / dh, sy1 = ((oy + 1) * sh + dh - 1) / dh;
+        if (sx1 > sw) sx1 = sw;
+        if (sy1 > sh) sy1 = sh;
+        for (int yy = sy0; yy < sy1; yy++)
+            for (int xx = sx0; xx < sx1; xx++) {
+                UINT32 v = px[(size_t)yy * sw + xx], a = v >> 24;
+                sa += a;
+                sr += (UINT64)(v >> 16 & 0xFF) * a;
+                sg += (UINT64)(v >> 8 & 0xFF) * a;
+                sb += (UINT64)(v & 0xFF) * a;
+                wsum++;
+            }
+        if (!wsum || !sa) return 0;
+        return (UINT32)(sa / wsum) << 24 | (UINT32)(sr / sa) << 16 |
+               (UINT32)(sg / sa) << 8 | (UINT32)(sb / sa);
+    } else {
+        /* sample centre in source pixels, 8.8 fixed point */
+        int fx = (int)(((INT64)(2 * ox + 1) * sw * 128) / dw) - 128;
+        int fy = (int)(((INT64)(2 * oy + 1) * sh * 128) / dh) - 128;
+        if (fx < 0) fx = 0;
+        if (fy < 0) fy = 0;
+        int ix = fx >> 8, iy = fy >> 8, tx = fx & 255, ty = fy & 255;
+        for (int k = 0; k < 4; k++) {
+            int xx = imin(ix + (k & 1), sw - 1), yy = imin(iy + (k >> 1), sh - 1);
+            UINT32 w = (UINT32)((k & 1) ? tx : 256 - tx) * (UINT32)((k >> 1) ? ty : 256 - ty);
+            UINT32 v = px[(size_t)yy * sw + xx];
+            UINT64 wa = (UINT64)w * (v >> 24);
+            sa += wa;
+            sr += wa * (v >> 16 & 0xFF);
+            sg += wa * (v >> 8 & 0xFF);
+            sb += wa * (v & 0xFF);
+        }
+        if (!sa) return 0;
+        return (UINT32)(sa >> 16) << 24 | (UINT32)(sr / sa) << 16 |
+               (UINT32)(sg / sa) << 8 | (UINT32)(sb / sa);
+    }
+}
+
+void GdiResampleImage(UINT32 *dst, int stride, int dw, int dh, const UINT32 *src, int sw, int sh)
+{
+    for (int y = 0; y < dh; y++)
+        for (int x = 0; x < dw; x++)
+            dst[(size_t)y * stride + x] = sample_argb(src, sw, sh, dw, dh, x, y);
+}
+
 void GdiDrawImage(GdiRect dst, const UINT32 *px, int sw, int sh)
 {
     if (!g.ready || !px || sw <= 0 || sh <= 0 || dst.w <= 0 || dst.h <= 0) return;
     int s = g.target.scale, ox0 = dst.x * s, oy0 = dst.y * s, dw = dst.w * s, dh = dst.h * s;
     int x0 = imax(ox0, g.cx0), x1 = imin(ox0 + dw, g.cx1);
     int y0 = imax(oy0, g.cy0), y1 = imin(oy0 + dh, g.cy1);
-    bool box = sw >= dw && sh >= dh;              /* shrinking: average; else bilinear */
-
-    for (int y = y0; y < y1; y++) {
-        int oy = y - oy0;
+    for (int y = y0; y < y1; y++)
         for (int x = x0; x < x1; x++) {
-            int ox = x - ox0;
-            UINT64 sa = 0, sr = 0, sg = 0, sb = 0, wsum = 0;
-            if (box) {
-                int sx0 = ox * sw / dw, sx1 = ((ox + 1) * sw + dw - 1) / dw;
-                int sy0 = oy * sh / dh, sy1 = ((oy + 1) * sh + dh - 1) / dh;
-                if (sx1 > sw) sx1 = sw;
-                if (sy1 > sh) sy1 = sh;
-                for (int yy = sy0; yy < sy1; yy++)
-                    for (int xx = sx0; xx < sx1; xx++) {
-                        UINT32 v = px[(size_t)yy * sw + xx], a = v >> 24;
-                        sa += a;
-                        sr += (UINT64)(v >> 16 & 0xFF) * a;
-                        sg += (UINT64)(v >> 8 & 0xFF) * a;
-                        sb += (UINT64)(v & 0xFF) * a;
-                        wsum++;
-                    }
-                if (!wsum || !sa) continue;
-                put_argb(x, y, (UINT32)(sa / wsum), (UINT32)(sr / sa), (UINT32)(sg / sa), (UINT32)(sb / sa));
-            } else {
-                /* sample centre in source pixels, 8.8 fixed point */
-                int fx = (int)(((INT64)(2 * ox + 1) * sw * 128) / dw) - 128;
-                int fy = (int)(((INT64)(2 * oy + 1) * sh * 128) / dh) - 128;
-                if (fx < 0) fx = 0;
-                if (fy < 0) fy = 0;
-                int ix = fx >> 8, iy = fy >> 8, tx = fx & 255, ty = fy & 255;
-                for (int k = 0; k < 4; k++) {
-                    int xx = imin(ix + (k & 1), sw - 1), yy = imin(iy + (k >> 1), sh - 1);
-                    UINT32 w = (UINT32)((k & 1) ? tx : 256 - tx) * (UINT32)((k >> 1) ? ty : 256 - ty);
-                    UINT32 v = px[(size_t)yy * sw + xx];
-                    UINT64 wa = (UINT64)w * (v >> 24);
-                    sa += wa;
-                    sr += wa * (v >> 16 & 0xFF);
-                    sg += wa * (v >> 8 & 0xFF);
-                    sb += wa * (v & 0xFF);
-                }
-                if (!sa) continue;
-                put_argb(x, y, (UINT32)(sa >> 16), (UINT32)(sr / sa), (UINT32)(sg / sa), (UINT32)(sb / sa));
-            }
+            UINT32 v = sample_argb(px, sw, sh, dw, dh, x - ox0, y - oy0);
+            put_argb(x, y, v >> 24, v >> 16 & 0xFF, v >> 8 & 0xFF, v & 0xFF);
         }
-    }
 }
 
 void GdiDrawImageDevice(int lx, int ly, const UINT32 *px, int w, int h)

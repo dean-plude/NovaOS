@@ -587,13 +587,10 @@ UINT64     um_section_frames(UmProcess *p, const PADDR *frames, UINT64 n, UINT64
                              void (*release)(void *), void *ctx);
 void       um_gui_syscalls_init(void);
 void       um_gui_process_gone(UmProcess *p);   /* destroy the process's windows */
-struct WND;
-struct NovaWmSurfaceDesc;
 struct NovaWmSurfaceSlice;
 /* Desktop lock held, no process VM lock held. Destinations are kernel buffers.
  * The broker authenticates the peer and excludes the protected desktop. If a
  * copy fails, discard the buffer rather than publishing a partial slice. */
-bool UmGuiWmDescribeSurface(const struct WND *w, UINT32 session, struct NovaWmSurfaceDesc *desc);
 bool UmGuiWmCopySurface(UINT32 session, const struct NovaWmSurfaceDesc *expected,
                         const struct NovaWmSurfaceSlice *slice, void *dst, size_t bytes);
 

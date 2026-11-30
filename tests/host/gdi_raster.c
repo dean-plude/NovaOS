@@ -1,12 +1,16 @@
 #include <assert.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* The hosted system headers may define the same attribute macros. */
 #undef __unused
 #undef __used
 
+#include "../../include/nova_wm_scene_frames.h"
+#include "../../kernel/gdi/icon.h"
 #include "../../kernel/gdi/memory.h"
 #include "../../kernel/gdi/raster.h"
+#include "../../kernel/wm/scene.h"
 
 void *GdiAlloc(size_t size) { return malloc(size); }
 void *GdiAllocZero(size_t size) { return calloc(1, size); }
@@ -82,9 +86,123 @@ static void test_cursor_save_under(void)
     GdiRasterSetTarget(NULL);
 }
 
+static void background(void)
+{
+    GdiFillRect(RECT(0, 0, 4, 2), GDI_C(0x12, 0x34, 0x56));
+    GdiFillRect(RECT(0, 1, 4, 1), GDI_C(0x78, 0x9a, 0xbc));
+}
+
+static void windows(bool partial)
+{
+    assert(!partial);
+    GdiFillRect(RECT(0, 0, 2, 2), GDI_C(0x11, 0x22, 0x33));
+}
+
+static void overlay(void)
+{
+    GdiFillRect(RECT(0, 0, 4, 1), GDI_C(0xa1, 0xb2, 0xc3));
+}
+
+static void test_background_snapshot(void)
+{
+    UINT32 pixels[8] = {0};
+    GdiRenderTarget target = {
+        .base = pixels, .stride = 4, .x1 = 4, .y1 = 2,
+        .scale = 1, .screen_w = 4, .screen_h = 2, .bgr = true,
+    };
+    UINT64 generation, refreshed;
+    size_t bytes;
+    UINT32 out[3] = {0};
+
+    GdiRasterSetTarget(&target);
+    assert(WmDrawScene(NULL, NULL, windows, overlay) == WM_DRAW_READY);
+    assert(!GdiRasterBackgroundInfo(&generation, &bytes));
+    assert(WmDrawScene(NULL, background, windows, overlay) == WM_DRAW_READY);
+    assert(GdiRasterBackgroundInfo(&generation, &bytes));
+    assert(generation && bytes == sizeof(pixels));
+    assert(pixels[3] == 0x00a1b2c3 && pixels[4] == 0x00112233);
+
+    /* A slice spanning rows contains only the cached native background. */
+    assert(GdiRasterBackgroundCopy(generation, 3 * sizeof(UINT32), out, sizeof(out)));
+    assert(out[0] == 0x00123456 && out[1] == 0x00789abc && out[2] == out[1]);
+    assert(!GdiRasterBackgroundCopy(generation, bytes, out, 1));
+    assert(!GdiRasterBackgroundCopy(generation, bytes - 1, out, sizeof(out)));
+    assert(!GdiRasterBackgroundCopy(generation, SIZE_MAX, out, sizeof(out)));
+    assert(!GdiRasterBackgroundCopy(generation, 0, out, GDI_BACKGROUND_SLICE_MAX + 1));
+    assert(!GdiRasterBackgroundCopy(generation, 0, out, 0));
+    assert(out[0] == 0x00123456);
+
+    GdiCacheInvalidate();
+    assert(!GdiRasterBackgroundInfo(&refreshed, &bytes));
+    assert(!GdiRasterBackgroundCopy(generation, 0, out, sizeof(out)));
+    assert(WmDrawScene(NULL, background, windows, overlay) == WM_DRAW_READY);
+    assert(GdiRasterBackgroundInfo(&refreshed, &bytes) && refreshed != generation);
+    assert(!GdiRasterBackgroundCopy(generation, 0, out, sizeof(out)));
+    assert(GdiRasterBackgroundCopy(refreshed, 0, out, sizeof(out)));
+
+    target.bgr = false;
+    GdiRasterSetTarget(&target);
+    assert(!GdiRasterBackgroundCopy(refreshed, 0, out, sizeof(out)));
+    assert(WmDrawScene(NULL, background, windows, overlay) == WM_DRAW_READY);
+    assert(GdiRasterBackgroundInfo(&generation, &bytes) && refreshed != generation);
+    assert(GdiRasterBackgroundCopy(generation, 0, out, sizeof(out)));
+    assert(out[0] == 0x00563412);
+    GdiRasterSetTarget(NULL);
+    assert(!GdiRasterBackgroundInfo(&refreshed, &bytes));
+    assert(!GdiRasterBackgroundCopy(generation, 0, out, sizeof(out)));
+    GdiRasterDiscardCache();
+}
+
+static void test_icon_export(void)
+{
+    enum { SIDE = NOVA_WM_SCENE_ICON_SIDE, MAX = 2 * SIDE };
+    UINT32 large[48 * 40], small[4 * 6];
+    UINT32 icon[MAX * MAX], direct[MAX * MAX], exported[MAX * MAX];
+    /* Vary straight alpha and channels independently. Both images are
+     * nonsquare, exercising transparent padding in device icon buffers. */
+    for (size_t i = 0; i < sizeof(large) / sizeof(*large); i++)
+        large[i] = (UINT32)i * 0x01030d23u;
+    for (size_t i = 0; i < sizeof(small) / sizeof(*small); i++)
+        small[i] = (UINT32)i * 0x0b191723u;
+    GdiIcon decoded[] = {
+        { .n = 1, .img = {{ .w = 48, .h = 40, .px = large, .pw = 48, .ph = 40 }} },
+        { .n = 1, .img = {{ .w = 4, .h = 6, .px = small, .pw = 4, .ph = 6 }} },
+    };
+
+    for (int i = 0; i < 2; i++) {
+        for (int scale = 1; scale <= 2; scale++) {
+            int side = SIDE * scale;
+            GdiRasterSetTarget(NULL);
+            assert(IconExport(&decoded[i], SIDE, scale, icon));
+            assert(!GdiRasterReady());
+            /* Draw over unrelated colors to catch premultiplied alpha
+             * and compositing against a fixed background before export. */
+            for (int bgr = 0; bgr <= 1; bgr++) {
+                for (int j = 0; j < side * side; j++)
+                    direct[j] = exported[j] = ((UINT32)j * 0x070907u) & 0x00ffffffu;
+                GdiRenderTarget target = {
+                    .base = direct, .stride = side, .x1 = side, .y1 = side,
+                    .scale = scale, .screen_w = side, .screen_h = side, .bgr = bgr,
+                };
+                GdiRasterSetTarget(&target);
+                GdiSetClip(RECT(1, 2, 13, 10));
+                assert(IconDraw(&decoded[i], 0, 0, SIDE));
+                target.base = exported;
+                GdiRasterSetTarget(&target);
+                GdiSetClip(RECT(1, 2, 13, 10));
+                GdiDrawImageDevice(0, 0, icon, side, side);
+                assert(!memcmp(direct, exported, (size_t)side * side * sizeof(*direct)));
+            }
+        }
+    }
+    GdiRasterSetTarget(NULL);
+}
+
 int main(void)
 {
     test_partial_frame();
     test_cursor_save_under();
+    test_background_snapshot();
+    test_icon_export();
     return 0;
 }

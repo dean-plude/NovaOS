@@ -455,6 +455,12 @@ static bool gui_surface_desc(const WND *w, const GuiWin *g, UINT32 session, Nova
     return true;
 }
 
+bool UmGuiWmSurfaceEligible(const WND *w, UINT32 session)
+{
+    NovaWmSurfaceDesc desc;
+    return w && w->on_paint == gui_paint && gui_surface_desc(w, w->user, session, &desc);
+}
+
 bool UmGuiWmDescribeSurface(const WND *w, UINT32 session, NovaWmSurfaceDesc *desc)
 {
     if (!w || w->on_paint != gui_paint) return false;
@@ -470,13 +476,29 @@ bool UmGuiWmDescribeSurface(const WND *w, UINT32 session, NovaWmSurfaceDesc *des
     return true;
 }
 
+static GuiWin *gui_surface_by_id(UINT32 id)
+{
+    IrqState s = spin_lock_irqsave(&g_gui_lock);
+    GuiWin *g = win_by_id(id);
+    spin_unlock_irqrestore(&g_gui_lock, s);
+    return g;
+}
+
+const WND *UmGuiWmFindSurface(UINT32 session, const NovaWmSurfaceDesc *expected)
+{
+    GuiWin *g = gui_surface_by_id(expected->id);
+    NovaWmSurfaceDesc current;
+    if (!g || !UmGuiWmDescribeSurface(g->wnd, session, &current) ||
+        memcmp(expected, &current, sizeof(current)))
+        return NULL;
+    return g->wnd;
+}
+
 bool UmGuiWmCopySurface(UINT32 session, const NovaWmSurfaceDesc *expected,
                         const NovaWmSurfaceSlice *slice, void *dst, size_t bytes)
 {
     if (!dst || !NovaWmSurfaceSliceFits(expected, slice, bytes)) return false;
-    IrqState s = spin_lock_irqsave(&g_gui_lock);
-    GuiWin *g = win_by_id(expected->id);
-    spin_unlock_irqrestore(&g_gui_lock, s);
+    GuiWin *g = gui_surface_by_id(expected->id);
     NovaWmSurfaceDesc current;
     if (!g || !gui_surface_desc(g->wnd, g, session, &current) || memcmp(expected, &current, sizeof(current)))
         return false;

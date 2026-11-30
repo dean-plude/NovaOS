@@ -153,6 +153,8 @@ bool AppByName(const char *name, AppId *out)
     return false;
 }
 
+static GdiColor program_icon_tint(const char *name);
+
 static bool title_icon(const WND *w, int x, int y, int size)
 {
     if (w->app < 0 && !w->program[0]) return false;
@@ -160,9 +162,24 @@ static bool title_icon(const WND *w, int x, int y, int size)
     return true;
 }
 
+static int export_title_icon(const WND *w, int scale, UINT32 *pixels, GdiColor *tint)
+{
+    if (w->app >= 0)
+        return IconExport(IconSetApp((AppId)w->app), WM_TITLE_ICON_SIDE, scale, pixels) ?
+               NOVA_WM_SCENE_ICON_ARGB : WM_ICON_UNSUPPORTED;
+    if (!w->program[0]) return NOVA_WM_SCENE_ICON_NONE;
+
+    FsLock();
+    bool exported = IconExport(AppProgramIcon(w->program), WM_TITLE_ICON_SIDE, scale, pixels);
+    FsUnlock();
+    if (exported) return NOVA_WM_SCENE_ICON_ARGB;
+    *tint = program_icon_tint(w->program);
+    return NOVA_WM_SCENE_ICON_TILE;
+}
+
 void AppInit(void)
 {
-    WmSetIconPainter(title_icon);
+    WmSetIconPainter(title_icon, export_title_icon);
 }
 
 /* -----------------------------------------------------------------------
@@ -937,10 +954,9 @@ void AppDrawGlyph(Glyph g, int x, int y, int s, GdiColor c)
         static const P sl[] = { {56,22}, {44,78} };
         poly(l, 3, false, x, y, s, c); poly(r, 3, false, x, y, s, c); poly(sl, 2, false, x, y, s, c);
         break; }
-    case GL_WINDOWS: {
-        static const P fr[] = { {14,22}, {86,22}, {86,78}, {14,78} }, bar[] = { {14,38}, {86,38} };
-        poly(fr, 4, true, x, y, s, c); poly(bar, 2, false, x, y, s, c);
-        break; }
+    case GL_WINDOWS:
+        WmDrawWindowGlyph(x, y, s, c);
+        break;
     case GL_FOLDER:
         poly(G_FOLDER, 6, true, x, y, s, c);
         break;
@@ -1183,15 +1199,8 @@ FolderKind AppFolderKind(const RamNode *d)
     return FOLDER_PLAIN;
 }
 
-/* A window with a coloured title strip and the program's initial */
-void AppDrawProgramIcon(const char *name, int x, int y, int s)
+static GdiColor program_icon_tint(const char *name)
 {
-    FsLock();                                   /* (finds the program's file; the desktop draws without it) */
-    bool drawn = IconDraw(AppProgramIcon(name), x, y, s);
-    FsUnlock();
-    if (drawn) return;
-    /* A program without an icon: a tile in a colour picked from its name,
-     * with its initial (or, when tiny, a window glyph) */
     static const GdiColor tint[] = {
         GDI_C(0x3A, 0x7B, 0xD5), GDI_C(0x2E, 0xA0, 0x6A), GDI_C(0xC8, 0x5A, 0x3A),
         GDI_C(0x8A, 0x4A, 0xC8), GDI_C(0x1E, 0x9A, 0xA8), GDI_C(0xB8, 0x8A, 0x1E),
@@ -1199,15 +1208,25 @@ void AppDrawProgramIcon(const char *name, int x, int y, int s)
     unsigned h = 0;
     const char *nm = name && strrchr(name, '\\') ? strrchr(name, '\\') + 1 : name;
     for (const char *p = nm; p && *p && *p != '.'; p++) h = h * 31 + (unsigned char)(*p | 0x20);
-    GdiColor c = tint[h % (sizeof(tint) / sizeof(tint[0]))];
-    tile(x, y, s, lighten(c, 50), c);
-    if (s >= 24) {
-        const char *base = name && strrchr(name, '\\') ? strrchr(name, '\\') + 1 : name;
-        char initial[2] = { base && base[0] ? (char)(base[0] & ~0x20) : '?', 0 };
-        GdiTextBold(x + (s - GdiTextBoldW(initial)) / 2, y + (s - GDI_FONT_H) / 2, initial, GDI_WHITE);
-    } else {
-        AppDrawGlyph(GL_WINDOWS, x + s / 6, y + s / 6, s - s / 3, GDI_WHITE);
+    return tint[h % (sizeof(tint) / sizeof(tint[0]))];
+}
+
+/* A window with a coloured title strip and the program's initial */
+void AppDrawProgramIcon(const char *name, int x, int y, int s)
+{
+    FsLock();                                   /* (finds the program's file; the desktop draws without it) */
+    bool drawn = IconDraw(AppProgramIcon(name), x, y, s);
+    FsUnlock();
+    if (drawn) return;
+    GdiColor c = program_icon_tint(name);
+    if (s < 24) {
+        WmDrawProgramIconTile(x, y, s, c);
+        return;
     }
+    tile(x, y, s, lighten(c, 50), c);
+    const char *base = name && strrchr(name, '\\') ? strrchr(name, '\\') + 1 : name;
+    char initial[2] = { base && base[0] ? (char)(base[0] & ~0x20) : '?', 0 };
+    GdiTextBold(x + (s - GdiTextBoldW(initial)) / 2, y + (s - GDI_FONT_H) / 2, initial, GDI_WHITE);
 }
 
 /* -----------------------------------------------------------------------

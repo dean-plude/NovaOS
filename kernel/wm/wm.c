@@ -30,7 +30,7 @@ static bool       g_used[WM_MAX_WINDOWS];
 static int        g_next_id = 1;
 static int        g_next_z  = 1;
 static WmLayerFn  g_background;
-static WmLayerFn  g_overlay;
+static WmLayerFn  g_overlay, g_secure_overlay;
 static bool       g_ready;
 /* Redraw needed while the two differ: invalidations bump g_dirty_gen (from
  * any thread, even while a frame is being drawn: that frame may predate
@@ -51,6 +51,7 @@ static inline void mark_dirty(void)
 static struct WND *by_id(int id);
 static GdiRect    g_work;
 static WmIconFn   g_icon_fn;
+static WmExportIconFn g_export_icon;
 
 /* Resize edges (HT_RESIZE) */
 enum { EDGE_L = 1, EDGE_R = 2, EDGE_T = 4, EDGE_B = 8 };
@@ -93,6 +94,7 @@ void WmInitialize(void)
     g_next_z  = 1;
     g_background = NULL;
     g_overlay    = NULL;
+    g_secure_overlay = NULL;
     g_work  = RECT(0, 0, GdiScreenW(), GdiScreenH());
     g_ready = true;
     mark_dirty();
@@ -100,7 +102,11 @@ void WmInitialize(void)
             WM_MAX_WINDOWS);
 }
 
-void WmSetIconPainter(WmIconFn fn) { g_icon_fn = fn; }
+void WmSetIconPainter(WmIconFn fn, WmExportIconFn export_fn)
+{
+    g_icon_fn = fn;
+    g_export_icon = export_fn;
+}
 void WmSetWorkArea(GdiRect r) { g_work = r; }
 GdiRect WmWorkArea(void)      { return g_work; }
 
@@ -574,10 +580,11 @@ int WmWindowCount(void)
     return n;
 }
 
-void WmSetDesktop(WmLayerFn background, WmLayerFn overlay)
+void WmSetDesktop(WmLayerFn background, WmLayerFn overlay, WmLayerFn secure_overlay)
 {
     g_background = background;
     g_overlay    = overlay;
+    g_secure_overlay = secure_overlay;
     WmInvalidateBackground();
 }
 
@@ -912,15 +919,20 @@ static bool draw_frame_icon(void *context, int x, int y, int size)
     return g_icon_fn && g_icon_fn(context, x, y, size);
 }
 
-static void draw_window(WND *w)
+static WmFrame window_frame(const WND *w)
 {
-    WmFrame frame = {
+    return (WmFrame){
         .rect = w->frame, .title = w->title, .style = w->style,
         .accent = w->accent, .client_bg = w->client_bg,
         .active = w->active, .acrylic = w->acrylic && DesktopAurora(),
         .maximized = w->maximized, .fixed_size = w->fixed_size,
         .popup = w->popup, .hover = g_hover == w ? g_hover_part : HT_NONE,
     };
+}
+
+static void draw_window(WND *w)
+{
+    WmFrame frame = window_frame(w);
     WmDrawFrame(&frame, draw_frame_icon, w);
 
     if (w->on_paint) {
@@ -963,6 +975,57 @@ static GdiRect with_backdrops(GdiRect r)
     }
     return r;
 }
+
+#ifdef NOVA_WM_SCENE_TEST
+UINT32 WmSceneDamage(bool full, GdiRect *damage)
+{
+    IrqState irq = spin_lock_irqsave(&g_damage_lock);
+    UINT32 gen = __atomic_load_n(&g_dirty_gen, __ATOMIC_ACQUIRE);
+    GdiRect part = g_damage;
+    bool all = full || g_damage_all;
+    spin_unlock_irqrestore(&g_damage_lock, irq);
+    if (!full && gen == g_drawn_gen) return 0;
+
+    GdiRect screen = GdiVirtualRect();
+    if (!all) {
+        part = with_backdrops(part);
+        int x = part.x > screen.x ? part.x : screen.x;
+        int y = part.y > screen.y ? part.y : screen.y;
+        int right = part.x + part.w < screen.x + screen.w ? part.x + part.w : screen.x + screen.w;
+        int bottom = part.y + part.h < screen.y + screen.h ? part.y + part.h : screen.y + screen.h;
+        part = RECT(x, y, right - x, bottom - y);
+        all = part.w <= 0 || part.h <= 0 ||
+              (INT64)part.w * part.h * 2 > (INT64)screen.w * screen.h;
+    }
+    *damage = all ? screen : part;
+    return gen;
+}
+
+bool WmPresentScene(UINT32 gen, bool partial)
+{
+    GdiResetClip();
+    if (g_overlay) g_overlay();
+    if (partial && GdiBoundsSpoiled()) {
+        /* The next request must cover the backdrop outside this damage. */
+        mark_dirty();
+        return false;
+    }
+
+    if (partial) WmCursorHide();
+    GdiPresent();
+    cursor_after_present();
+    GdiFlip();
+
+    IrqState irq = spin_lock_irqsave(&g_damage_lock);
+    g_drawn_gen = gen;
+    if (gen == __atomic_load_n(&g_dirty_gen, __ATOMIC_RELAXED)) {
+        g_damage = RECT(0, 0, 0, 0);
+        g_damage_all = false;
+    }
+    spin_unlock_irqrestore(&g_damage_lock, irq);
+    return true;
+}
+#endif
 
 /* Draws the frame: only what changed since the last one when that is a
  * part of the screen (most frames: a program drew in its window), so the
@@ -1008,6 +1071,79 @@ int WmListPaintOrder(WND *order[WM_MAX_WINDOWS])
     return n;
 }
 
+_Static_assert(NOVA_WM_SCENE_TITLE_MAX == WM_TITLE_MAX, "scene title capacity");
+_Static_assert(NOVA_WM_SCENE_ICON_SIDE == WM_TITLE_ICON_SIDE, "scene icon size");
+
+bool WmCanExportSceneFrames(UINT32 session)
+{
+    if (!session || session != g_session || (g_drag && g_snap_zone)) return false;
+    for (int i = 0; i < WM_MAX_WINDOWS; i++) {
+        const WND *w = &g_windows[i];
+        if (shown(w) && (w->popup || !UmGuiWmSurfaceEligible(w, session))) return false;
+    }
+    return true;
+}
+
+static NovaWmSceneRect wire_rect(GdiRect r)
+{
+    return (NovaWmSceneRect){ r.x, r.y, r.w, r.h };
+}
+
+static int export_frame_icon(const WND *w, UINT32 scale, UINT32 *pixels, GdiColor *tint)
+{
+    *tint = 0;
+    if (!(w->style & WS_TITLEBAR) || !g_icon_fn) return NOVA_WM_SCENE_ICON_NONE;
+    return g_export_icon ? g_export_icon(w, scale, pixels, tint) : WM_ICON_UNSUPPORTED;
+}
+
+bool WmExportSceneFrames(UINT32 session, NovaWmSceneFrame frames[WM_MAX_WINDOWS], UINT32 *count)
+{
+    *count = 0;
+    if (!WmCanExportSceneFrames(session)) return false;
+    int scale = GdiScale();
+    if (scale < 1 || scale > NOVA_WM_SCENE_ICON_SCALE_MAX) return false;
+
+    WND *order[WM_MAX_WINDOWS];
+    int n = WmListPaintOrder(order);
+    for (int i = 0; i < n; i++) {
+        const WND *w = order[i];
+        NovaWmSurfaceDesc surface;
+        if (!UmGuiWmDescribeSurface(w, session, &surface)) return false;
+        GdiColor tint;
+        int icon = export_frame_icon(w, scale, NULL, &tint);
+        if (icon == WM_ICON_UNSUPPORTED) return false;
+
+        WmFrame frame = window_frame(w);
+        frames[i] = (NovaWmSceneFrame){
+            .surface = surface,
+            .frame = wire_rect(frame.rect), .client = wire_rect(WmClientRect(w)),
+            .style = frame.style, .accent = frame.accent, .client_bg = frame.client_bg,
+            .flags = (frame.active ? NOVA_WM_SCENE_FRAME_ACTIVE : 0) |
+                     (frame.acrylic ? NOVA_WM_SCENE_FRAME_ACRYLIC : 0) |
+                     (frame.maximized ? NOVA_WM_SCENE_FRAME_MAXIMIZED : 0) |
+                     (frame.fixed_size ? NOVA_WM_SCENE_FRAME_FIXED_SIZE : 0),
+            .hover = frame.hover,
+            .icon_scale = icon == NOVA_WM_SCENE_ICON_ARGB ? (UINT32)scale : 0,
+            .icon_kind = icon, .icon_tint = tint,
+        };
+        strncpy(frames[i].title, frame.title, sizeof(frames[i].title) - 1);
+    }
+    *count = n;
+    return true;
+}
+
+bool WmExportSceneFrameIcon(UINT32 session, const NovaWmSurfaceDesc *surface,
+                            UINT32 scale, void *pixels, size_t bytes)
+{
+    if (!pixels || scale < 1 || scale > NOVA_WM_SCENE_ICON_SCALE_MAX ||
+        scale != (UINT32)GdiScale() || !WmCanExportSceneFrames(session)) return false;
+    size_t side = NOVA_WM_SCENE_ICON_SIDE * scale;
+    if (bytes != side * side * sizeof(UINT32)) return false;
+    const WND *w = UmGuiWmFindSurface(session, surface);
+    GdiColor tint;
+    return w && export_frame_icon(w, scale, pixels, &tint) == NOVA_WM_SCENE_ICON_ARGB;
+}
+
 static void draw_windows(bool partial)
 {
     WND *order[WM_MAX_WINDOWS];
@@ -1026,11 +1162,17 @@ static void draw_windows(bool partial)
     }
 }
 
+static void draw_overlays(void)
+{
+    if (g_overlay) g_overlay();
+    if (g_secure_overlay) g_secure_overlay();
+}
+
 /* Draws and displays a frame. A spoiled partial redraw is retried in full
  * before presenting, so the old frame and its cursor stay on screen. */
 static bool compose(const GdiRect *part, UINT32 gen)
 {
-    WmDrawResult result = WmDrawScene(part, g_background, draw_windows, g_overlay);
+    WmDrawResult result = WmDrawScene(part, g_background, draw_windows, draw_overlays);
     if (result == WM_DRAW_RETRY_FULL) return false;
     if (result == WM_DRAW_OFFSCREEN) {
         g_drawn_gen = gen;
@@ -1196,7 +1338,9 @@ static void cursor_show_dev(int dx, int dy)
     g_cx = dx;
     g_cy = dy;
     g_cursor_started = true;
-    if (UmWmDisplayActive()) return;          /* the test grant owns the software scanout */
+#ifdef NOVA_WM_DISPLAY_TEST
+    if (UmWmDisplayActive()) return;          /* the test grant hides the system cursor */
+#endif
     cursor_draw_here();
     g_cursor_shown = true;
 }

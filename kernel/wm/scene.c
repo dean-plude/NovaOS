@@ -8,8 +8,10 @@ WmDrawResult WmDrawScene(const GdiRect *damage, WmLayerFn background,
 
     if (!GdiCacheRestore()) {
         if (damage) return WM_DRAW_RETRY_FULL;
-        if (background) background();
-        GdiCacheSave();
+        if (background) {
+            background();
+            GdiCacheSave();
+        }
     }
 
     windows(damage != NULL);

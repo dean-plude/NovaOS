@@ -1,10 +1,12 @@
 /* Kernel-issued authority, the desktop control queue and its test display grant. */
 #include "um_internal.h"
-#include "../../include/nova_wm.h"
+#include "../../include/nova_wm_scene.h"
+#include "../../include/nova_wm_scene_frames.h"
+#include "um_wm_target.h"
 #include "../ke/printf.h"
 #include "../ke/probe.h"
 #include "../ke/waitq.h"
-#include "../gdi/gdi.h"
+#include "../gdi/raster.h"
 #include "../hal/display.h"
 #include "../lib/string.h"
 #include "../mm/vmm.h"
@@ -20,6 +22,7 @@
 #define ST_NO_MEMORY              0xC0000017u
 #define ST_DEVICE_NOT_READY       0xC00000A3u
 #define ST_NOT_SUPPORTED          0xC00000BBu
+#define ST_RETRY                  0xC000022Du
 
 #define WM_HEARTBEAT_TICKS 500
 #define WM_WATCHDOG_TICKS 3000
@@ -53,10 +56,18 @@ static struct {
 static void display_view_released(void *ctx) { (void)ctx; }
 #endif
 
+#ifdef NOVA_WM_SCENE_TEST
+static bool g_scene_active;
+static UINT64 g_scene_generation = 1, g_scene_background, g_scene_sequence;
+static UINT32 g_scene_blocked;
+#endif
+
 bool UmWmDisplayActive(void)
 {
 #ifdef NOVA_WM_DISPLAY_TEST
     return g_display.pixels != NULL;
+#elif defined(NOVA_WM_SCENE_TEST)
+    return g_scene_active;
 #else
     return false;
 #endif
@@ -73,6 +84,15 @@ void UmWmDisplayReset(void)
     memset(&g_display, 0, sizeof(g_display));
     WmInvalidateBackground();
     WmInvalidate();
+#elif defined(NOVA_WM_SCENE_TEST)
+    if (++g_scene_generation == 0) ++g_scene_generation;
+    g_scene_sequence = 0;
+    g_scene_blocked = 0;
+    if (g_scene_active) {
+        kprintf("[WM SCENE] released generation %llu\n", (unsigned long long)(g_scene_generation - 1));
+        g_scene_active = false;
+        WmInvalidate();
+    }
 #endif
 }
 
@@ -287,6 +307,134 @@ static UINT64 surface_ctl(const NovaWmCopySurfaceRequest *r, UINT64 reply, size_
     return status;
 }
 
+static bool wm_is_owner(const UmProcess *p)
+{
+    return g_owner == p && !g_revoked && !p->exited && !p->kill_pending &&
+           p->session == g_session && p->session == um_session_rid();
+}
+
+#ifdef NOVA_WM_SCENE_TEST
+static bool scene_ready(NovaWmTargetMode *mode, UINT64 *background)
+{
+    size_t bytes;
+    return g_session && !LogonActive() && !ConsentActive() && DisplayCanTestWmGrant() &&
+           UmWmTargetSnapshot(mode) && GdiRasterBackgroundInfo(background, &bytes) &&
+           bytes == (size_t)mode->stride_bytes * mode->height && WmCanExportSceneFrames(g_session);
+}
+
+void UmWmSceneMaintain(void)
+{
+    NovaWmTargetMode mode;
+    UINT64 background;
+    if (g_scene_active && (!scene_ready(&mode, &background) || background != g_scene_background))
+        UmWmDisplayReset();
+}
+
+static UINT64 scene_query(NovaWmSceneGrant *grant)
+{
+    if (!scene_ready(&grant->mode, &grant->background)) return ST_DEVICE_NOT_READY;
+    GdiRect part;
+    grant->scene = WmSceneDamage(!g_scene_active, &part);
+    if (!grant->scene) return ST_TIMEOUT;
+    if (grant->scene == g_scene_blocked) return ST_DEVICE_NOT_READY;
+    grant->header = make_reply(sizeof(*grant), NOVA_WM_EVENT_SCENE_GRANT, 0);
+    grant->generation = g_scene_generation;
+    grant->damage = (NovaWmTargetDamage){part.x, part.y, part.w, part.h};
+    return 0;
+}
+
+static bool same_scene(const NovaWmSceneGrant *grant, UINT64 generation, UINT64 background, UINT32 scene)
+{
+    return grant->generation == generation && grant->background == background && grant->scene == scene;
+}
+
+static bool scene_frame_matches(const NovaWmSceneGrant *grant, const NovaWmScenePresentRequest *r)
+{
+    return same_scene(grant, r->generation, r->background, r->scene) &&
+           !memcmp(&grant->damage, &r->damage, sizeof(r->damage)) &&
+           r->header.sequence > g_scene_sequence;
+}
+
+static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UINT64 reply)
+{
+    NovaWmSceneGrant grant, live;
+    DesktopLockAlone();
+    bool allowed = wm_is_owner(p) && g_registered && r->header.epoch == g_epoch &&
+                   !LogonActive() && !ConsentActive();
+    bool current = allowed && !scene_query(&grant) && scene_frame_matches(&grant, r);
+    DesktopUnlockAlone();
+    if (!allowed) return ST_ACCESS_DENIED;
+    if (!current) return ST_RETRY;
+
+    UmWmTargetFrame frame = {0};
+    NTSTATUS copied = UmWmTargetStage(&grant.mode, &r->damage, r->address, r->bytes, &frame);
+    if (!NT_SUCCESS(copied)) return copied;
+
+    DesktopLockAlone();
+    UINT64 status = ST_RETRY;
+    if (!wm_is_owner(p) || !g_registered || r->header.epoch != g_epoch || LogonActive() || ConsentActive())
+        status = ST_ACCESS_DENIED;
+    else if (!scene_query(&live) && scene_frame_matches(&live, r) && UmWmTargetApply(&frame)) {
+        bool partial = (UINT64)r->damage.width * live.mode.scale != live.mode.width ||
+                       (UINT64)r->damage.height * live.mode.scale != live.mode.height;
+        if (WmPresentScene(grant.scene, partial)) {
+            if (!g_scene_active)
+                kprintf("[WM SCENE] Ring 3 presenter PID %u generation %llu %ux%u scale %u\n",
+                        p->pid, (unsigned long long)grant.generation,
+                        live.mode.width, live.mode.height, live.mode.scale);
+            g_scene_active = true;
+            g_scene_background = grant.background;
+            g_scene_sequence = r->header.sequence;
+            status = copy_reply(reply, NOVA_WM_EVENT_SCENE_ACK, g_scene_sequence)
+                   ? 0 : UM_STATUS_ACCESS_VIOLATION;
+        }
+    }
+    DesktopUnlockAlone();
+    UmWmTargetDiscard(&frame);
+    return status;
+}
+
+static UINT64 scene_read_background(const NovaWmSceneReadRequest *r, UINT64 reply)
+{
+    void *pixels = kmalloc(r->bytes);
+    if (!pixels) return ST_NO_MEMORY;
+    UINT64 status = ST_RETRY;
+    if (GdiRasterBackgroundCopy(r->background, r->offset, pixels, r->bytes))
+        status = NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, pixels, r->bytes))
+               ? 0 : UM_STATUS_ACCESS_VIOLATION;
+    kfree(pixels);
+    return status;
+}
+
+static UINT64 scene_read_frames(UINT64 reply)
+{
+    NovaWmSceneFrames *list = kmalloc(sizeof(*list));
+    if (!list) return ST_NO_MEMORY;
+    UINT64 status = ST_DEVICE_NOT_READY;
+    if (WmExportSceneFrames(g_session, list->frames, &list->count)) {
+        size_t size = offsetof(NovaWmSceneFrames, frames) + list->count * sizeof(list->frames[0]);
+        list->reserved = 0;
+        list->header = make_reply((UINT32)size, NOVA_WM_EVENT_SCENE_FRAMES, 0);
+        status = NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, list, size))
+               ? 0 : UM_STATUS_ACCESS_VIOLATION;
+    }
+    kfree(list);
+    return status;
+}
+
+static UINT64 scene_read_icon(const NovaWmCopySurfaceRequest *r, UINT64 reply, size_t bytes)
+{
+    void *pixels = kmalloc(bytes);
+    if (!pixels) return ST_NO_MEMORY;
+    UINT64 status = ST_RETRY;
+    if (WmExportSceneFrameIcon(g_session, &r->expected, r->slice.width / NOVA_WM_SCENE_ICON_SIDE, pixels, bytes))
+        status = NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, pixels, bytes))
+               ? 0 : UM_STATUS_ACCESS_VIOLATION;
+    kfree(pixels);
+    return status;
+}
+#endif
+
 static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply_size)
 {
     UmProcess *p = UmCurrent();
@@ -295,27 +443,39 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         NovaWmRequest header;
         NovaWmDisplayRequest display;
         NovaWmCopySurfaceRequest surface;
+        NovaWmSceneReadRequest read;
+        NovaWmScenePresentRequest present;
     } request = {0};
     if (size != sizeof(request.header) && size != sizeof(request.display) &&
-        size != sizeof(request.surface)) return ST_INVALID_PARAMETER;
+        size != sizeof(request.surface) && size != sizeof(request.read) &&
+        size != sizeof(request.present)) return ST_INVALID_PARAMETER;
     if (!NT_SUCCESS(CopyFromUser(&request, (const void *)(uintptr_t)address, size)))
         return UM_STATUS_ACCESS_VIOLATION;
     NovaWmRequest q = request.header;
     if (q.version != NOVA_WM_PROTOCOL_VERSION) return ST_REVISION_MISMATCH;
     if (q.size != size || q.reserved ||
-        q.operation < NOVA_WM_REGISTER || q.operation > NOVA_WM_COPY_SURFACE)
+        q.operation < NOVA_WM_REGISTER || q.operation > NOVA_WM_SCENE_DEFER)
         return ST_INVALID_PARAMETER;
     size_t expected_size = sizeof(q);
-    if (q.operation == NOVA_WM_COPY_SURFACE) expected_size = sizeof(request.surface);
+    if (q.operation == NOVA_WM_COPY_SURFACE || q.operation == NOVA_WM_SCENE_ICON)
+        expected_size = sizeof(request.surface);
+    if (q.operation == NOVA_WM_SCENE_BACKGROUND || q.operation == NOVA_WM_SCENE_FRAMES ||
+        q.operation == NOVA_WM_SCENE_REDRAW || q.operation == NOVA_WM_SCENE_DEFER)
+        expected_size = sizeof(request.read);
+    if (q.operation == NOVA_WM_SCENE_PRESENT)
+        expected_size = sizeof(request.present);
     if (q.operation == NOVA_WM_DISPLAY_PRESENT || q.operation == NOVA_WM_DISPLAY_RELEASE)
         expected_size = sizeof(request.display);
     if (size != expected_size) return ST_INVALID_PARAMETER;
     if (q.wait_ms > NOVA_WM_WAIT_MAX_MS || (q.operation != NOVA_WM_WAIT && q.wait_ms))
         return ST_INVALID_PARAMETER;
-    bool sequence_required = q.operation == NOVA_WM_ACK || q.operation == NOVA_WM_DISPLAY_PRESENT;
+    bool sequence_required = q.operation == NOVA_WM_ACK || q.operation == NOVA_WM_DISPLAY_PRESENT ||
+                             q.operation == NOVA_WM_SCENE_PRESENT;
     if ((q.sequence != 0) != sequence_required) return ST_INVALID_PARAMETER;
     if (q.operation == NOVA_WM_DISPLAY_RELEASE &&
         (request.display.x || request.display.y || request.display.width || request.display.height))
+        return ST_INVALID_PARAMETER;
+    if (q.operation == NOVA_WM_SCENE_PRESENT && request.present.reserved)
         return ST_INVALID_PARAMETER;
     UINT64 expected_reply = sizeof(NovaWmReply);
     switch (q.operation) {
@@ -323,6 +483,30 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         case NOVA_WM_DISPLAY_RELEASE: expected_reply = 0; break;
         case NOVA_WM_DISPLAY_ACQUIRE: expected_reply = sizeof(NovaWmDisplayGrant); break;
         case NOVA_WM_LIST_SURFACES: expected_reply = sizeof(NovaWmSurfaceList); break;
+        case NOVA_WM_SCENE_QUERY: expected_reply = sizeof(NovaWmSceneGrant); break;
+        case NOVA_WM_SCENE_REDRAW:
+        case NOVA_WM_SCENE_DEFER:
+            if (request.read.bytes || request.read.offset) return ST_INVALID_PARAMETER;
+            expected_reply = 0;
+            break;
+        case NOVA_WM_SCENE_FRAMES:
+            if (request.read.bytes || request.read.offset) return ST_INVALID_PARAMETER;
+            expected_reply = sizeof(NovaWmSceneFrames);
+            break;
+        case NOVA_WM_SCENE_BACKGROUND:
+            if (!request.read.bytes || request.read.bytes > GDI_BACKGROUND_SLICE_MAX ||
+                request.read.offset > NOVA_WM_TARGET_MAX_BYTES - request.read.bytes)
+                return ST_INVALID_PARAMETER;
+            expected_reply = request.read.bytes;
+            break;
+        case NOVA_WM_SCENE_ICON: {
+            NovaWmSurfaceSlice r = request.surface.slice;
+            if (r.x || r.y || r.width != r.height ||
+                (r.width != NOVA_WM_SCENE_ICON_SIDE && r.width != NOVA_WM_SCENE_ICON_SIDE * 2))
+                return ST_INVALID_PARAMETER;
+            expected_reply = r.width * r.height * sizeof(UINT32);
+            break;
+        }
         case NOVA_WM_COPY_SURFACE:
             if (!NovaWmSurfaceSliceFits(&request.surface.expected, &request.surface.slice, reply_size))
                 return ST_INVALID_PARAMETER;
@@ -333,12 +517,17 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
     if (q.operation == NOVA_WM_REGISTER ? q.epoch != 0 : q.epoch == 0)
         return ST_INVALID_PARAMETER;
 
+#ifdef NOVA_WM_SCENE_TEST
+    if (q.operation == NOVA_WM_SCENE_PRESENT) return scene_present(p, &request.present, reply);
+#else
+    if (q.operation >= NOVA_WM_SCENE_QUERY) return ST_NOT_SUPPORTED;
+#endif
+
     UINT64 until = sched_ticks() + (q.wait_ms + 9) / 10;
     for (;;) {
         UINT32 wake = waitq_gen(&g_events);
         DesktopLockAlone();
-        if (g_owner != p || g_revoked || p->exited || p->kill_pending ||
-            p->session != g_session || p->session != um_session_rid()) {
+        if (!wm_is_owner(p)) {
             DesktopUnlockAlone();
             return ST_ACCESS_DENIED;
         }
@@ -354,9 +543,34 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
             }
         } else if (!g_registered || q.epoch != g_epoch) {
             status = ST_INVALID_DEVICE_STATE;
+#ifdef NOVA_WM_SCENE_TEST
+        } else if (q.operation >= NOVA_WM_SCENE_QUERY) {
+            NovaWmSceneGrant grant;
+            status = scene_query(&grant);
+            if (LogonActive() || ConsentActive()) status = ST_ACCESS_DENIED;
+            if (!status) {
+                if (q.operation == NOVA_WM_SCENE_QUERY)
+                    status = NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, &grant, sizeof(grant)))
+                           ? 0 : UM_STATUS_ACCESS_VIOLATION;
+                else if (q.operation == NOVA_WM_SCENE_ICON)
+                    status = scene_read_icon(&request.surface, reply, reply_size);
+                else if (!same_scene(&grant, request.read.generation, request.read.background, request.read.scene))
+                    status = ST_RETRY;
+                else if (q.operation == NOVA_WM_SCENE_FRAMES)
+                    status = scene_read_frames(reply);
+                else if (q.operation == NOVA_WM_SCENE_REDRAW)
+                    WmInvalidate();
+                else if (q.operation == NOVA_WM_SCENE_DEFER) {
+                    GdiRect ignored;
+                    UmWmDisplayReset();
+                    g_scene_blocked = WmSceneDamage(true, &ignored);
+                } else
+                    status = scene_read_background(&request.read, reply);
+            }
+#endif
         } else if (q.operation == NOVA_WM_LIST_SURFACES || q.operation == NOVA_WM_COPY_SURFACE) {
             status = surface_ctl(&request.surface, reply, reply_size);
-        } else if (q.operation >= NOVA_WM_DISPLAY_ACQUIRE) {
+        } else if (q.operation >= NOVA_WM_DISPLAY_ACQUIRE && q.operation <= NOVA_WM_DISPLAY_RELEASE) {
             status = display_ctl(p, &request.display, reply);
         } else if (q.operation == NOVA_WM_ACK) {
             if (!g_delivered || q.sequence != g_pending) status = ST_INVALID_DEVICE_STATE;

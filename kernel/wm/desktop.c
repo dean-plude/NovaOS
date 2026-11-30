@@ -1457,6 +1457,10 @@ static void shell_overlay(void)
     if (!dock_hidden()) draw_dock();
     draw_menu();
     draw_switcher();
+}
+
+static void shell_secure_overlay(void)
+{
     LogonDraw();                                        /* (the sign-in or lock screen: over everything) */
     ConsentDraw();                                      /* (UAC's prompt: over everything too) */
 }
@@ -1475,7 +1479,7 @@ void DesktopInitialize(void)
     g_start_open = false;
     dock_layout();
     WmSetWorkArea(RECT(0, 0, GdiScreenW(), L_dock.y - 8));
-    WmSetDesktop(shell_background, shell_overlay);
+    WmSetDesktop(shell_background, shell_overlay, shell_secure_overlay);
     AppInit();
     load_theme();
     WallpaperInit();
@@ -2422,6 +2426,9 @@ void DesktopRun(void *arg)
             else WmInvalidate();
         }
 
+#ifdef NOVA_WM_SCENE_TEST
+        UmWmSceneMaintain();
+#endif
         if (WmNeedsRedraw() && !UmWmDisplayActive()) {
             /* Drawing needs only the desktop lock (built-in apps' painters
              * take the big one back, see WND.paint_lock_free): the other

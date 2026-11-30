@@ -3,29 +3,66 @@
 import argparse
 from pathlib import Path
 import subprocess
+import time
+
+from PIL import Image
 
 from wm_scene import Nova, RTC
+
+
+def visible_pixel(guest, screenshot, color, timeout=12):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        guest.shot(str(screenshot))
+        with Image.open(screenshot) as image:
+            rgb = image.convert('RGB')
+            for y in range(0, rgb.height, 3):
+                for x in range(0, rgb.width, 3):
+                    if rgb.getpixel((x, y)) == color:
+                        return x, y
+        time.sleep(.25)
+    raise AssertionError(f'color {color} was not presented in {screenshot}')
+
+
+def exercise_client(guest, output):
+    x, y = visible_pixel(guest, output / 'alternate-client.png', (0, 120, 212))
+    guest.click(x + 24, y + 125)
+    visible_pixel(guest, output / 'alternate-input.png', (255, 192, 48))
+    guest.click(105, 29)
+    guest.qmp.key('alt', 'f4')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('image', type=Path)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--switch-shell', action='store_true',
+                        help='exercise the alternate launcher and restore Explorer')
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     fixture = Path(__file__).with_name('fixtures') / 'wm-process-isolation.c'
     executable = output / 'wmisolate.exe'
     subprocess.run(['x86_64-w64-mingw32-gcc', '-std=c11', '-Wall', '-Wextra', '-Werror',
-                    '-O2', str(fixture), '-o', str(executable), '-luser32'], check=True)
+                    '-O2', str(fixture), '-o', str(executable), '-luser32', '-ladvapi32'], check=True)
     vga = ('-vga', 'none', '-device', 'VGA,vgamem_mb=8,xres=1920,yres=1080')
     guest = Nova(str(args.image.resolve()), work=str(output), vga=vga,
                  extra_args=RTC, boot_timeout=360,
                  puts=[(str(executable), r'C:\Tests\wmisolate.exe')])
     try:
-        log, completed = guest.run(r'C:\Tests\wmisolate.exe', 120)
+        command = r'C:\Tests\wmisolate.exe'
+        actions = ()
+        expected = 'wm-isolation: PASS process lifetime'
+        if args.switch_shell:
+            command += ' --switch-shell'
+            expected = 'wm-isolation: PASS shell replacement'
+            actions = (
+                ('alternate launcher ready', lambda vm: vm.click(85, 73)),
+                ('alternate client ready', lambda vm: exercise_client(vm, output)),
+            )
+        log, completed = guest.run(command, 120, acts=actions)
         print(log)
-        if not completed or 'wm-isolation: PASS process lifetime' not in log:
+        if not completed or expected not in log:
             guest.shot(str(output / 'failure.png'))
             raise AssertionError('M7 process isolation replay did not complete')
     finally:

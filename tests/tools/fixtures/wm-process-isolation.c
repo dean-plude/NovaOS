@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <tlhelp32.h>
 #include <stdio.h>
+#include <string.h>
 
 static DWORD find_process(const char *name)
 {
@@ -29,13 +30,13 @@ static DWORD wait_for_process(const char *name, DWORD previous)
     return 0;
 }
 
-static DWORD wait_for_shell(DWORD previous)
+static DWORD wait_for_shell(const char *image, DWORD previous)
 {
     for (int poll = 0; poll < 150; ++poll) {
         DWORD pid = 0;
         HWND shell = GetShellWindow();
         if (shell && GetWindowThreadProcessId(shell, &pid) && pid != previous &&
-            pid == find_process("explorer.exe")) return pid;
+            pid == find_process(image)) return pid;
         Sleep(100);
     }
     return 0;
@@ -88,7 +89,57 @@ static BOOL distinct_address_spaces(HANDLE a, HANDLE b)
     } \
 } while (0)
 
-int main(void)
+static BOOL select_shell(const char *image)
+{
+    HKEY key;
+    LONG status = RegCreateKeyExA(HKEY_CURRENT_USER, "Software\\NovaOS\\Desktop",
+                                  0, NULL, 0, KEY_SET_VALUE, NULL, &key, NULL);
+    if (status != ERROR_SUCCESS) {
+        SetLastError((DWORD)status);
+        return FALSE;
+    }
+    status = RegSetValueExA(key, "Shell", 0, REG_SZ, (const BYTE *)image,
+                            (DWORD)strlen(image) + 1);
+    RegCloseKey(key);
+    SetLastError((DWORD)status);
+    return status == ERROR_SUCCESS;
+}
+
+static int switch_shell(void)
+{
+    DWORD explorer = wait_for_shell("explorer.exe", 0);
+    DWORD compositor = wait_for_process("nova-wm.exe", 0);
+    HANDLE shell = NULL, app = NULL;
+    int result = 1;
+    REQUIRE(explorer && compositor);
+    REQUIRE(select_shell("testshell.exe"));
+    DWORD replacement = wait_for_shell("testshell.exe", explorer);
+    REQUIRE(replacement && find_process("nova-wm.exe") == compositor);
+    shell = OpenProcess(SYNCHRONIZE, FALSE, replacement);
+    REQUIRE(alive(shell));
+    puts("wm-isolation: alternate launcher ready");
+
+    DWORD client = wait_for_process("winhello.exe", 0);
+    REQUIRE(client && client != replacement);
+    app = OpenProcess(SYNCHRONIZE, FALSE, client);
+    REQUIRE(alive(app));
+    puts("wm-isolation: alternate client ready");
+
+    REQUIRE(WaitForSingleObject(shell, 25000) == WAIT_OBJECT_0);
+    REQUIRE(alive(app) && find_process("nova-wm.exe") == compositor);
+    REQUIRE(select_shell("explorer.exe"));
+    REQUIRE(wait_for_shell("explorer.exe", explorer));
+    REQUIRE(alive(app) && find_process("nova-wm.exe") == compositor);
+    puts("wm-isolation: PASS shell replacement");
+    result = 0;
+done:
+    if (result) select_shell("explorer.exe");
+    if (shell) CloseHandle(shell);
+    if (app) CloseHandle(app);
+    return result;
+}
+
+int main(int argc, char **argv)
 {
     const DWORD stop_access = PROCESS_TERMINATE | SYNCHRONIZE;
     const char *names[] = { "notepad.exe", "photos.exe", "settings.exe" };
@@ -102,7 +153,8 @@ int main(void)
     int result = 1;
 
     setvbuf(stdout, NULL, _IONBF, 0);
-    shell_pid = wait_for_shell(0);
+    if (argc == 2 && !strcmp(argv[1], "--switch-shell")) return switch_shell();
+    shell_pid = wait_for_shell("explorer.exe", 0);
     REQUIRE(shell_pid);
     compositor_pid = wait_for_process("nova-wm.exe", 0);
     REQUIRE(compositor_pid && compositor_pid != shell_pid);
@@ -122,7 +174,7 @@ int main(void)
     puts("wm-isolation: PASS native PIDs and separate address spaces");
 
     REQUIRE(terminate(shell));
-    DWORD replacement_shell = wait_for_shell(shell_pid);
+    DWORD replacement_shell = wait_for_shell("explorer.exe", shell_pid);
     REQUIRE(replacement_shell && alive(compositor));
     for (int i = 0; i < 3; ++i) REQUIRE(alive(apps[i]));
     printf("wm-isolation: PASS Explorer %lu restarted as %lu\n", shell_pid, replacement_shell);

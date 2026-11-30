@@ -72,19 +72,20 @@ def replay(nova, dest, terminal_in_ring3):
         got = [(box, screen.crop(box).getextrema()) for box, _ in pixels]
         raise AssertionError(f'{name}: size {screen.size}, samples {got}')
 
-    def pending_scene(start, mode, name, pid=None, previous_generation=0):
+    def pending_scene(start, mode, name, pid=None, previous_generation=0, *, already_active=False):
         deadline = time.monotonic() + 60
+        event_start = 0 if already_active else start
         while time.monotonic() < deadline:
             current = log()
-            events = list(SCENE_EVENT.finditer(current, start))
+            events = list(SCENE_EVENT.finditer(current, event_start))
             if events and events[-1][1] is not None:
                 claim = events[-1]
                 owner, generation, w, h, scale = map(int, claim.groups()[:5])
-                composition = re.search(COMPOSE, current[claim.end():])
+                composition = re.search(COMPOSE, current[max(start, claim.end()):])
                 if composition and (w, h, scale) == (*mode, 1) and generation > previous_generation:
                     assert pid is None or pid == owner, claim.group()
                     screenshot(name, mode, [(CLIENT_BOX, CLIENT_RGB)])
-                    latest = list(SCENE_EVENT.finditer(log(), start))[-1]
+                    latest = list(SCENE_EVENT.finditer(log(), event_start))[-1]
                     if latest.group() == claim.group():
                         print(f'PASS {name}: {claim.group()}, {composition.group()}, exact client RGB', flush=True)
                         return owner, generation
@@ -116,12 +117,12 @@ def replay(nova, dest, terminal_in_ring3):
 
     registered, _ = wait(REGISTER)
     pid, session, epoch = map(int, registered.groups())
-    run(r'start C:\Tests\wmrecover.exe')
     mark = len(log())
+    run(r'start C:\Tests\wmrecover.exe')
     nova.qmp.key('alt', 'f4')
     nova.move_to(0, 0)
     wait('wmrecover: painted', mark)
-    _, generation = pending_scene(mark, BOOT_MODE, 'initial-scene', pid)
+    _, generation = pending_scene(mark, BOOT_MODE, 'initial-scene', pid, already_active=terminal_in_ring3)
 
     open_terminal(BOOT_MODE, generation, 'native-terminal')
     mark = len(log())

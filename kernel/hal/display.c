@@ -1188,22 +1188,27 @@ bool DisplayCanPresentWmScene(void)
 
 bool DisplayCanTestWmVirtualGrant(void)
 {
-    if (!DisplayCanTestWmGrant() || g_nheads != 1 || !d.vga || !d.bgr ||
+    if (!DisplayCanTestWmGrant() || !g_nheads || !d.vga || !d.bgr ||
         d.pci.vendor != 0x1234 || d.pci.device != 0x1111 ||
         d.page < 0 || d.page > (int)d.flip)
         return false;
-    const Head *h = &g_head[0];
-    if (!h->secondary_vga || !h->regs || !h->vram) return false;
 
-    WmScanout primary = {
+    WmScanout scanouts[DISPLAY_MAX_HEADS] = {{
         .base = d.vram_phys, .bytes = d.vram_size, .width = d.cur.w,
         .height = d.cur.h, .stride = d.stride, .pages = d.flip ? 2 : 1,
-    };
-    WmScanout secondary = {
-        .base = h->vram_phys, .bytes = h->vram_size, .width = h->cur.w,
-        .height = h->cur.h, .stride = h->stride, .pages = 1,
-    };
-    return WmScanoutPairValid(primary, secondary, PHYSMAP_SIZE);
+    }};
+    for (int i = 0; i < g_nheads; ++i) {
+        const Head *h = &g_head[i];
+        if (!h->secondary_vga || !h->regs || !h->vram) return false;
+        scanouts[i + 1] = (WmScanout){
+            .base = h->vram_phys, .bytes = h->vram_size, .width = h->cur.w,
+            .height = h->cur.h, .stride = h->stride, .pages = 1,
+        };
+        for (int j = 0; j <= i; ++j)
+            if (!WmScanoutPairValid(scanouts[j], scanouts[i + 1], j ? UINT64_MAX : PHYSMAP_SIZE))
+                return false;
+    }
+    return true;
 }
 
 UINT32 *DisplayBackPage(void)

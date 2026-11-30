@@ -91,26 +91,24 @@ bool UmWmTargetSnapshotEligible(NovaWmTargetMode *mode)
         return false;
     }
     NovaWmTargetMode target;
-    if (heads != 2 || GdiMonitorCount() != heads || !DisplayCanTestWmVirtualGrant() ||
-        !UmWmTargetSnapshotVirtual(&target) || target.format != NOVA_WM_TARGET_BGRX32)
+    if (heads < 2 || heads > NOVA_WM_BACKDROP_MAX_HEADS || GdiMonitorCount() != heads ||
+        !DisplayCanTestWmVirtualGrant() || !UmWmTargetSnapshotVirtual(&target) ||
+        target.format != NOVA_WM_TARGET_BGRX32)
         return false;
 
-    GdiRect primary = GdiMonitorRect(0), secondary = GdiMonitorRect(1);
-    int s0 = GdiMonitorScale(0), s1 = GdiMonitorScale(1);
-    DisplayMode native0 = DisplayHeadMode(0);
-    if (primary.x || primary.y || !matches_head(primary, s0, native0) ||
-        !matches_head(secondary, s1, DisplayHeadMode(1)) ||
-        target.scale != (UINT32)(s0 > s1 ? s0 : s1) ||
-        target.screen_width != (UINT32)native0.w || target.screen_height != (UINT32)native0.h)
+    DisplayMode primary = DisplayHeadMode(0);
+    if (target.screen_width != (UINT32)primary.w || target.screen_height != (UINT32)primary.h)
         return false;
-
-    NovaWmBackdropPaint layout = {
-        .count = 2, .scale = target.scale,
-        .heads = {
-            {primary.x, primary.y, primary.w, primary.h},
-            {secondary.x, secondary.y, secondary.w, secondary.h},
-        },
-    };
+    NovaWmBackdropPaint layout = { .count = (UINT32)heads, .scale = target.scale };
+    int max_scale = 1;
+    for (int i = 0; i < heads; ++i) {
+        GdiRect head = GdiMonitorRect(i);
+        int scale = GdiMonitorScale(i);
+        if (!matches_head(head, scale, DisplayHeadMode(i))) return false;
+        if (scale > max_scale) max_scale = scale;
+        layout.heads[i] = (NovaWmSceneRect){head.x, head.y, head.w, head.h};
+    }
+    if (target.scale != (UINT32)max_scale) return false;
     if (!NovaWmBackdropFits(&layout, &target)) return false;
 
     *mode = target;

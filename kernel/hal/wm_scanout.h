@@ -1,4 +1,4 @@
-/* Range checks for the two-head Bochs software lease. */
+/* Range checks for Bochs software scanouts. */
 #pragma once
 #include "../include/types.h"
 

@@ -532,7 +532,7 @@ static void open_link(RamNode *lnk)
     RamNode *cwd = dir && dir->dir ? dir : t->parent;
     if (run_gui_program(t, cmd, cwd)) return;
 #ifdef NOVA_WM_SURFACES_ONLY
-    if (launch_independent_console(cmd, cwd)) return;
+    if (launch_independent_console(cmd, cwd, false)) return;
 #endif
     TerminalRun(cmd, cwd);
 }

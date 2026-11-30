@@ -40,15 +40,11 @@
 #include "../drivers/nvme.h"
 #include "vterm.h"
 
-#define T_COLS   160
-#define T_ROWS   400
+#include "terminal_style.h"
+
 #define T_HIST   16
 #define T_INPUT_MAX 8191                 /* characters in a typed command line (cmd.exe's longest) */
-#define T_PAD    10
-#define T_LINE_H 18
 
-#define T_BG      GDI_C(0x0C, 0x0C, 0x0C)
-#define T_FG      GDI_C(0xCC, 0xCC, 0xCC)
 #define T_DIM     GDI_C(0x80, 0x80, 0x80)
 #define T_ERR     GDI_C(0xF1, 0x4C, 0x4C)
 #define T_PROMPT  GDI_C(0x4C, 0xC2, 0xFF)

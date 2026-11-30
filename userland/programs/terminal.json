@@ -1,0 +1,7 @@
+{
+  "gui": true,
+  "system": true,
+  "x86": true,
+  "include": ["third_party/libvterm/include"],
+  "sources": ["third_party/libvterm/src/*.c"]
+}

@@ -428,6 +428,9 @@ add_custom_command(
             ${USERLAND_WM_FLAGS} "${CMAKE_CURRENT_BINARY_DIR}/userland" "${USERLAND_C}"
             "${CMAKE_CURRENT_SOURCE_DIR}/ke/syscall.h"
     DEPENDS ${USERLAND_DEPS}
+            ${VTERM_SOURCES}
+            "${VTERM_DIR}/include/vterm.h"
+            "${VTERM_DIR}/include/vterm_keycodes.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_calendar.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_welcome.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/welcome_view.c"
@@ -489,6 +492,7 @@ add_custom_command(
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_terminal.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/terminal_view.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/terminal_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/terminal_style.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_explorer.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_scroll.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/file_browser_glyph_points.h"

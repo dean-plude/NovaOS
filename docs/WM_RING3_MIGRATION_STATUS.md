@@ -44,6 +44,13 @@ un volume case-sensitive.
 
 Stato a questo checkpoint. I commit del compositor monolitico sono nella base `7463b167`. Avvio, rendering e riavvio di quel compositor documentano la fase intermedia. La nuova separazione per processo e i test di isolamento restano aperti. La specifica è versionata nel branch di integrazione. [Specifica M7](luceos/WM_RING3_MIGRATION.md)
 
+## Estrazione modulare in corso
+
+- `0f48101f` e `8d334d9b` separano la composizione delle superfici USER dalla riproduzione dei painter transitori e dalle loro strutture. La build predefinita conserva ancora la riproduzione durante il porting.
+- `ad256b24` aggiunge Notepad PE x64 e x86. Usa finestre e message loop USER32, disegna con GDI32 e riutilizza modello del documento e geometrie esistenti. L'eseguibile è stato compilato su macOS. La parità nel guest e il passaggio dei punti di avvio restano aperti.
+- `c330a348` aggiunge la shell minima con superficie desktop e launcher Win32. Il replay verifica PID, address space, riavvio e sostituzione della shell in `tests/tools/wm_process_isolation.py`. La compilazione del PE e della fixture non sostituisce il gate runtime.
+- La scelta della shell è responsabilità dell'avvio di sessione. Il compositor riceve superfici USER e metadati generici. Il file manager ha un percorso di avvio indipendente. Apertura delle app a shell assente, riserve AppBar, ritiro dei painter, test runtime completi e parità restano da verificare.
+
 ## Milestone e dipendenze
 
 | Fase | Stato | Dipendenza o criterio di uscita |
@@ -722,7 +729,9 @@ worktree `LuceOS-wm-ring3-scene-test`.
   nella sessione 1001 (`m7-native-recovery-smoke/`). La build
   `fa1879e7` aggiunge il rendering multi-monitor e multi-finestra
   e la delega delle policy ordinarie delle app native.
-  Il suo smoke QEMU è in corso.
+  Il replay su tre monitor software ha confermato Start,
+  due finestre Esplora file, due finestre Foto e ripresa del
+  compositor. Artefatti in `m7-final-render-smoke/`.
   Bootstrap, consenso e login mantengono i propri percorsi.
 - `SetFocus` può delegare la promozione di un top-level ordinario
   su x64 e WoW64. WoW64 può usare la delega di foreground.

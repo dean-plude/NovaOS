@@ -162,14 +162,13 @@ done:
 
 int main(int argc, char **argv)
 {
-    const DWORD stop_access = PROCESS_TERMINATE | SYNCHRONIZE;
     const char *names[] = { "notepad.exe", "photos.exe", "settings.exe" };
     char paths[][64] = {
         "C:\\Windows\\System32\\notepad.exe",
         "C:\\Windows\\System32\\photos.exe",
         "C:\\Windows\\System32\\settings.exe",
     };
-    HANDLE apps[3] = { NULL }, shell = NULL, compositor = NULL;
+    HANDLE apps[3] = { NULL };
     DWORD ids[3], shell_pid, compositor_pid;
     int result = 1;
 
@@ -179,9 +178,6 @@ int main(int argc, char **argv)
     REQUIRE(shell_pid);
     compositor_pid = wait_for_process("nova-wm.exe", 0);
     REQUIRE(compositor_pid && compositor_pid != shell_pid);
-    shell = OpenProcess(stop_access, FALSE, shell_pid);
-    compositor = OpenProcess(stop_access, FALSE, compositor_pid);
-    REQUIRE(alive(shell) && alive(compositor));
 
     for (int i = 0; i < 3; ++i) {
         apps[i] = launch(paths[i]);
@@ -194,30 +190,28 @@ int main(int argc, char **argv)
     REQUIRE(distinct_address_spaces(apps[0], apps[1]));
     puts("wm-isolation: PASS native PIDs and separate address spaces");
 
-    REQUIRE(terminate(shell));
+    printf("wm-isolation: terminate Explorer PID %lu\n", shell_pid);
+    fflush(stdout);
     DWORD replacement_shell = wait_for_shell("explorer.exe", shell_pid);
-    REQUIRE(replacement_shell && alive(compositor));
+    REQUIRE(replacement_shell && find_process("nova-wm.exe") == compositor_pid);
     for (int i = 0; i < 3; ++i) REQUIRE(alive(apps[i]));
     printf("wm-isolation: PASS Explorer %lu restarted as %lu\n", shell_pid, replacement_shell);
-    CloseHandle(shell);
-    shell = OpenProcess(stop_access, FALSE, replacement_shell);
-    REQUIRE(alive(shell));
 
-    REQUIRE(terminate(compositor));
+    printf("wm-isolation: terminate compositor PID %lu\n", compositor_pid);
+    fflush(stdout);
     DWORD replacement_compositor = wait_for_process("nova-wm.exe", compositor_pid);
-    REQUIRE(replacement_compositor && alive(shell));
+    REQUIRE(replacement_compositor && find_process("explorer.exe") == replacement_shell);
     for (int i = 0; i < 3; ++i) REQUIRE(alive(apps[i]));
     printf("wm-isolation: PASS compositor %lu restarted as %lu\n",
            compositor_pid, replacement_compositor);
-    CloseHandle(compositor);
-    compositor = OpenProcess(stop_access, FALSE, replacement_compositor);
-    REQUIRE(alive(compositor));
+    fflush(stdout);
     /* Keep the existing client windows alive while the host checks the new frame. */
     Sleep(8000);
 
     for (int i = 0; i < 3; ++i) {
         REQUIRE(terminate(apps[i]));
-        REQUIRE(alive(shell) && alive(compositor));
+        REQUIRE(find_process("explorer.exe") == replacement_shell);
+        REQUIRE(find_process("nova-wm.exe") == replacement_compositor);
         for (int j = i + 1; j < 3; ++j) REQUIRE(alive(apps[j]));
         printf("wm-isolation: PASS termination of %s preserved shell and compositor\n", names[i]);
     }
@@ -230,7 +224,5 @@ done:
             CloseHandle(apps[i]);
         }
     }
-    if (shell) CloseHandle(shell);
-    if (compositor) CloseHandle(compositor);
     return result;
 }

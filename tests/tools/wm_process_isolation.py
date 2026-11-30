@@ -54,6 +54,50 @@ def capture_restored_surfaces(guest, output):
     guest.shot(str(output / 'restored-surfaces.png'))
 
 
+def replay_switch_shell(guest, output):
+    actions = (
+        ('hide the transitional Terminal window', lambda vm: vm.qmp.key('meta_l', 'd')),
+        ('alternate launcher ready', lambda vm: open_alternate_launcher(vm, output)),
+        ('alternate client ready', lambda vm: exercise_client(vm, output)),
+    )
+    log, completed = guest.run(r'C:\Tests\wmisolate.exe --switch-shell', 240, acts=actions)
+    print(log)
+    if not completed or 'wm-isolation: PASS shell replacement' not in log:
+        guest.shot(str(output / 'failure.png'))
+        raise AssertionError('M7 shell replacement replay did not complete')
+    serial = (output / 'serial.log').read_text(encoding='latin1')
+    if not re.search(r'nova-wm: composed (?:[3-9]|[1-9]\d+) USER surfaces in Ring 3', serial):
+        raise AssertionError('no acknowledged generic frame with desktop, launcher and client')
+    guest.shot(str(output / 'explorer-restored.png'))
+
+
+def terminate_from_console(guest, pid):
+    # The compositor is intentionally protected against ordinary OpenProcess
+    # termination. Use the guest's existing privileged diagnostic command.
+    guest.qmp.key('meta_l')
+    time.sleep(1)
+    guest.qmp.type('terminal\n')
+    time.sleep(2)
+    guest.run('serial on', 15)
+    log, completed = guest.run(f'taskkill /pid {pid}', 20)
+    if not completed or 'Sent termination signal' not in log:
+        raise AssertionError(f'could not terminate PID {pid} from the diagnostic console: {log}')
+
+
+def replay_process_lifetime(guest, output):
+    guest.run(r'start C:\Tests\wmisolate.exe', 20)
+    for role in ('Explorer', 'compositor'):
+        marker = re.compile(rf'wm-isolation: terminate {role} PID (\d+)')
+        log = wait_serial(output, 0, f'no termination request for {role}', marker.search, 60)
+        terminate_from_console(guest, marker.search(log)[1])
+    marker = re.compile(r'wm-isolation: PASS compositor \d+ restarted as \d+')
+    wait_serial(output, 0, 'compositor did not restart with live clients', marker.search, 45)
+    capture_restored_surfaces(guest, output)
+    log = wait_serial(output, 0, 'process lifetime replay did not complete',
+                      lambda text: 'wm-isolation: PASS process lifetime' in text, 45)
+    print('\n'.join(line for line in log.splitlines() if 'wm-isolation:' in line))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('image', type=Path)
@@ -72,28 +116,10 @@ def main():
                  extra_args=RTC, boot_timeout=360,
                  puts=[(str(executable), r'C:\Tests\wmisolate.exe')])
     try:
-        command = r'C:\Tests\wmisolate.exe'
-        actions = ((r'PASS compositor \d+ restarted as \d+',
-                    lambda vm: capture_restored_surfaces(vm, output)),)
-        expected = 'wm-isolation: PASS process lifetime'
         if args.switch_shell:
-            command += ' --switch-shell'
-            expected = 'wm-isolation: PASS shell replacement'
-            actions = (
-                ('hide the transitional Terminal window', lambda vm: vm.qmp.key('meta_l', 'd')),
-                ('alternate launcher ready', lambda vm: open_alternate_launcher(vm, output)),
-                ('alternate client ready', lambda vm: exercise_client(vm, output)),
-            )
-        log, completed = guest.run(command, 240, acts=actions)
-        print(log)
-        if not completed or expected not in log:
-            guest.shot(str(output / 'failure.png'))
-            raise AssertionError('M7 process isolation replay did not complete')
-        if args.switch_shell:
-            serial = (output / 'serial.log').read_text(encoding='latin1')
-            if not re.search(r'nova-wm: composed (?:[3-9]|[1-9]\d+) USER surfaces in Ring 3', serial):
-                raise AssertionError('no acknowledged generic frame with desktop, launcher and client')
-            guest.shot(str(output / 'explorer-restored.png'))
+            replay_switch_shell(guest, output)
+        else:
+            replay_process_lifetime(guest, output)
     finally:
         guest.close()
 

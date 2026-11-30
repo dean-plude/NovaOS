@@ -349,6 +349,7 @@ set(KERNEL_C_SOURCES
     apps/photos.c
     apps/photos_view.c
     apps/store.c
+    apps/store_view.c
     apps/setup.c
     apps/welcome.c
     apps/welcome_view.c

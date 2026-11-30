@@ -90,9 +90,9 @@ bool DesktopOverlayCovers(GdiRect r);
  * the ordinary overlay must still paint its tray in legacy order.
  * Call with the desktop lock and the primary target's logical DPI.
  * On failure, the output is untouched. */
-/* The ordinary overlay, with tray hit regions registered in legacy order.
- * Only for a validated frame that already painted the same tray snapshot. */
 bool DesktopSceneOverlayComplete(UINT32 flags);
+/* Register hit regions after validation of the complete replayed overlay. */
+void DesktopCommitSceneOverlay(void);
 
 /* Read the ordinary dock without mutating hit or layout state, with the
  * desktop lock and primary raster scale. False leaves the output untouched. */
@@ -100,8 +100,6 @@ bool DesktopDescribeDockPaint(NovaWmDockPaint *out);
 /* The caller validates the same scene lease and provides a square buffer
  * of (NOVA_WM_DOCK_ICON_SIDE * scale) device pixels. */
 bool DesktopCopyDockIcon(unsigned index, int scale, UINT32 *pixels);
-/* Invoke for a validated frame after the whole dock and tray were replayed. */
-void DesktopOverlayWithReplayedDock(void);
 
 /* Capture ordinary search and its initials-avatar footer under the desktop
  * lock and primary raster scale. An installed avatar keeps Start native. */
@@ -114,7 +112,6 @@ bool DesktopCopyStartResultIcon(unsigned index, int scale, UINT32 *pixels);
  * Its item ARGB copy has the same scene-lease requirements as the dock. */
 bool DesktopDescribeDockPaintAfterStart(NovaWmDockPaint *out);
 bool DesktopCopyDockIconAfterStart(unsigned index, int scale, UINT32 *pixels);
-void DesktopOverlayWithReplayedStart(void);
 
 /* Capture the visible ordinary Alt+Tab overlay under the desktop lock and
  * the primary target's logical DPI. Replay after the other shell overlays.
@@ -127,8 +124,6 @@ bool DesktopDescribeSwitcherScenePaint(NovaWmSwitcherScenePaint *out);
 bool DesktopCopySwitcherIcon(unsigned index, int scale, UINT32 *pixels);
 bool DesktopDescribeDockPaintBeforeSwitcher(NovaWmDockPaint *out);
 bool DesktopCopyDockIconBeforeSwitcher(unsigned index, int scale, UINT32 *pixels);
-void DesktopOverlayWithReplayedSwitcher(void);
-void DesktopOverlayWithReplayedContextMenu(void);
 bool DesktopDescribeContextMenuPaint(NovaWmContextMenuPaint *out);
 bool DesktopDescribeDockPaintBeforeContextMenu(NovaWmDockPaint *out);
 bool DesktopCopyDockIconBeforeContextMenu(unsigned index, int scale, UINT32 *pixels);

@@ -2302,20 +2302,12 @@ UINT32 WmSceneDamage(bool full, GdiRect *damage)
     return gen;
 }
 
-WmScenePresentation WmPresentScene(UINT32 gen, bool partial, UINT32 replayed,
+WmScenePresentation WmPresentScene(UINT32 gen, bool partial,
                                    const VgpuSceneOutput *output)
 {
     if (!UmScanoutBeforeCpu()) return WM_SCENE_RETRY;
     GdiResetClip();
-    if (!partial) {
-        if (replayed & NOVA_WM_SCENE_PRESENT_SWITCHER)
-            DesktopOverlayWithReplayedSwitcher();
-        else if (replayed & NOVA_WM_SCENE_PRESENT_CONTEXT_MENU)
-            DesktopOverlayWithReplayedContextMenu();
-        else if (replayed & (NOVA_WM_SCENE_PRESENT_START_SEARCH | NOVA_WM_SCENE_PRESENT_START_HOME))
-            DesktopOverlayWithReplayedStart();
-        else DesktopOverlayWithReplayedDock();
-    }
+    if (!partial) DesktopCommitSceneOverlay();
     if (partial && GdiBoundsSpoiled()) {
         /* The next request must cover the backdrop outside this damage. */
         mark_dirty();

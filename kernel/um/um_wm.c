@@ -2185,7 +2185,7 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
         if (backdrop && !scene_backdrop_matches(&live)) {
             status = ST_REVISION_MISMATCH;
         } else if (native_matches && UmWmTargetApply(&frame)) {
-            presented = WmPresentScene(grant.scene, scene_is_partial(&live), r->flags,
+            presented = WmPresentScene(grant.scene, scene_is_partial(&live),
                                        ram_output ? &output : NULL);
         }
         if (presented == WM_SCENE_STAGED) {

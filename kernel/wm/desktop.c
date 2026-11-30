@@ -1613,22 +1613,16 @@ static void shell_background(void)
     draw_desktop_icons();
 }
 
-static void shell_overlay_common(DockPaintMode mode, bool start_replayed, bool switcher_replayed,
-                                 bool context_menu_replayed)
-{
-    g_hot_ov_n = 0;
-    bool files = g_start_open;                          /* (programs' icons, search results) */
-    if (files) FsLock();
-    draw_start_menu(start_replayed);
-    if (files) FsUnlock();
-    if (!dock_hidden()) draw_dock(mode);
-    draw_menu(context_menu_replayed);
-    if (!switcher_replayed) draw_switcher();
-}
-
 static void shell_overlay(void)
 {
-    shell_overlay_common(DOCK_PAINT_NATIVE, false, false, false);
+    g_hot_ov_n = 0;
+    bool files = g_start_open;
+    if (files) FsLock();
+    draw_start_menu(false);
+    if (files) FsUnlock();
+    if (!dock_hidden()) draw_dock(DOCK_PAINT_NATIVE);
+    draw_menu(false);
+    draw_switcher();
 }
 
 bool DesktopSceneOverlayComplete(UINT32 flags)
@@ -1640,24 +1634,15 @@ bool DesktopSceneOverlayComplete(UINT32 flags)
            (!g_switch.on || (flags & NOVA_WM_SCENE_PRESENT_SWITCHER));
 }
 
-void DesktopOverlayWithReplayedDock(void)
+void DesktopCommitSceneOverlay(void)
 {
-    shell_overlay_common(DOCK_REPLAYED, false, false, false);
-}
-
-void DesktopOverlayWithReplayedStart(void)
-{
-    shell_overlay_common(DOCK_REPLAYED, true, false, false);
-}
-
-void DesktopOverlayWithReplayedSwitcher(void)
-{
-    shell_overlay_common(DOCK_REPLAYED, false, true, false);
-}
-
-void DesktopOverlayWithReplayedContextMenu(void)
-{
-    shell_overlay_common(DOCK_REPLAYED, false, false, true);
+    g_hot_ov_n = 0;
+    bool files = g_start_open;
+    if (files) FsLock();
+    draw_start_menu(true);
+    if (files) FsUnlock();
+    if (!dock_hidden()) draw_dock(DOCK_REPLAYED);
+    draw_menu(true);
 }
 
 static bool context_menu_scene_allowed(void)

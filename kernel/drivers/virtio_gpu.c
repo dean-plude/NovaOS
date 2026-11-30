@@ -41,6 +41,7 @@
 #include "virtio_gpu.h"
 #include "virtio_scanout.h"
 #include "virtio_backing.h"
+#include "virtio_alias.h"
 #include "../hal/pci.h"
 #include "../mm/vmm.h"
 #include "../lib/string.h"
@@ -164,6 +165,16 @@ typedef struct {
     VgpuBackingLifetime lifetime;
 } Out;
 
+#define N_RAM_ALIASES 8
+typedef struct {
+    VgpuRamIdentity identity;
+    UINT64 serial, epoch, phys;
+    VgpuBlob *blob;                         /* owned host-only texture */
+    UINT32 resource, bytes, format, width, height, context;
+    VgpuAliasPhase phase;
+    bool held;
+} RamAlias;
+
 typedef struct VgpuSync {
     volatile UINT64 value;
     int             refs;                 /* the context's table, and each fence naming it */
@@ -187,6 +198,7 @@ typedef struct {
     Fence *fence;
     VgpuScanoutWrite scanout_write;
     VgpuRamIdentity scanout_ram;
+    VgpuAliasRequest alias_request;
 } Slot;
 enum { SLOT_FREE, SLOT_BUSY, SLOT_DONE };
 
@@ -206,6 +218,8 @@ typedef struct {
     UINT32           next_id;
     Out              out[VGPU_MAX_SCANOUTS];
     Out              retired[VGPU_MAX_SCANOUTS];  /* at most one detached or failed allocation per output */
+    RamAlias         ram_alias[N_RAM_ALIASES];
+    UINT64           alias_sequence;
     Slot             slot[N_SLOT];
     int              nslot;
     /* 3D */
@@ -225,6 +239,11 @@ static Vgpu      *g_dev[VGPU_MAX_DEVICES];
 static int        g_ndev;
 static KSpinLock  g_lock = KSPINLOCK_INIT;
 static UINT64     g_backing_sequence;
+
+static UINT32 next_resource_id(Vgpu *v)
+{
+    return v->next_id == UINT32_MAX ? 0 : ++v->next_id;
+}
 
 static int writer_index(const Vgpu *v)
 {
@@ -250,6 +269,10 @@ static void ram_confirm_reset(Vgpu *v)
 {
     int writer = writer_index(v);
     if (writer < 0) return;                /* initial probe */
+    for (unsigned i = 0; i < N_RAM_ALIASES; i++) {
+        kfree(v->ram_alias[i].blob);
+        v->ram_alias[i] = (RamAlias){0};
+    }
     for (int i = 0; i < g_ndev; i++) {
         Vgpu *owner = g_dev[i];
         for (int j = 0; j < owner->nscan; j++) {
@@ -344,6 +367,7 @@ static bool queue_setup(Vgpu *v)
         sl->fence = NULL;                                    /* (its timelines never advance: leaked) */
         sl->scanout_write = (VgpuScanoutWrite){0};
         sl->scanout_ram = (VgpuRamIdentity){0};
+        sl->alias_request = (VgpuAliasRequest){0};
     }
     c16(v, C_QENABLE, 1);
     return true;
@@ -389,6 +413,25 @@ static void reap(Vgpu *v)
         const Hdr *answer = (const Hdr *)(sl->page + SLOT_ANSWER);
         sl->answer = answer->type;
         sl->full_answer = id % 3 == 0 && bytes >= sizeof(Hdr);
+        if (sl->alias_request.serial) {
+            VgpuAliasRequest request = sl->alias_request;
+            RamAlias *alias = &v->ram_alias[request.index];
+            VgpuAliasPhase phase = vgpu_alias_answer(
+                alias->phase, request, alias->serial, alias->epoch,
+                sl->answer == RESP_OK_NODATA &&
+                vgpu_backing_ack(sl->full_answer && (answer->flags & FLAG_FENCE),
+                                 v->scanout_queue.wire_wrapped, request.fence, answer->fence));
+            if (phase == VGPU_ALIAS_FREE && alias->phase != VGPU_ALIAS_FREE) {
+                Out *ram = alias->held ? ram_allocation(alias->identity) : NULL;
+                int writer = ram ? writer_index(v) : -1;
+                if (writer >= 0) vgpu_backing_unpin(&ram->lifetime.aliases[writer]);
+                kfree(alias->blob);
+                *alias = (RamAlias){0};
+            } else {
+                alias->phase = phase;
+            }
+            sl->alias_request = (VgpuAliasRequest){0};
+        }
         if (sl->scanout_write.issue) {
             bool fenced = sl->full_answer && (answer->flags & FLAG_FENCE);
             Out *ram = ram_allocation(sl->scanout_ram);
@@ -426,6 +469,7 @@ static int slot_get(Vgpu *v)
                 v->slot[i].state = SLOT_BUSY;               /* (claimed; queued by slot_send) */
                 v->slot[i].autofree = false;
                 v->slot[i].full_answer = false;
+                v->slot[i].alias_request = (VgpuAliasRequest){0};
                 v->slot[i].fence = NULL;
                 v->slot[i].ext = NULL;
                 return i;
@@ -545,7 +589,8 @@ static const DisplayInfo *display_info(Vgpu *v)
 /* Make a resource for @o's picture and show it on @scanout; under g_lock */
 static bool show_locked(Vgpu *v, int scanout, Out *o)
 {
-    o->id = ++v->next_id;
+    o->id = next_resource_id(v);
+    if (!o->id) return false;
     Create2D *c = req(v, 0, CMD_RESOURCE_CREATE_2D, sizeof(Create2D));
     c->id = o->id; c->format = FORMAT_B8G8R8X8; c->w = (UINT32)o->w; c->h2 = (UINT32)o->h;
     if (!cmd_nodata(v, sizeof(Create2D))) return false;
@@ -707,19 +752,12 @@ void VgpuRamCollect(int device, int output)
 
 /* The legacy 3D detach is asynchronous. Keep these aliases until the
  * producer acknowledges a reset, even if its last write has retired. */
-static bool ram_alias(Vgpu *producer, const VgpuScreen *screen, UINT64 *epoch)
+static UINT64 queue_epoch(Vgpu *producer)
 {
     IrqState flags = spin_lock_irqsave(&g_lock);
-    *epoch = producer->scanout_queue.epoch;
-    bool valid = true;
-    if (screen->ram.allocation) {
-        Out *o = current_ram(screen);
-        int writer = writer_index(producer);
-        valid = o && writer >= 0;
-        if (valid) o->lifetime.aliases |= 1u << writer;
-    }
+    UINT64 epoch = producer->scanout_queue.epoch;
     spin_unlock_irqrestore(&g_lock, flags);
-    return valid;
+    return epoch;
 }
 
 const char *VgpuName(int dev) { Vgpu *v = dev_of(dev); return v ? v->name : NULL; }
@@ -1163,8 +1201,9 @@ VgpuBlob *VgpuBlobCreate(VgpuCtx *c, UINT32 blob_mem, UINT32 flags, UINT64 blob_
     b->size = (size + PAGE_SIZE - 1) & ~(UINT64)(PAGE_SIZE - 1);
     b->shm_off = -1;
     IrqState s = spin_lock_irqsave(&g_lock);
-    b->res = ++v->next_id;
+    b->res = next_resource_id(v);
     spin_unlock_irqrestore(&g_lock, s);
+    if (!b->res) { kfree(b); return NULL; }
     int i = slot3d(v, CMD_RESOURCE_CREATE_BLOB, c->id, sizeof(CreateBlob));
     CreateBlob *q = (CreateBlob *)v->slot[i].page;
     q->res = b->res;
@@ -1229,8 +1268,9 @@ VgpuBlob *VgpuRes3dCreate(VgpuCtx *c, const UINT32 *p, PADDR *frames, UINT64 nfr
     b->shm_off = -1;
     b->size = nframes * PAGE_SIZE;
     IrqState s = spin_lock_irqsave(&g_lock);
-    b->res = ++v->next_id;
+    b->res = next_resource_id(v);
     spin_unlock_irqrestore(&g_lock, s);
+    if (!b->res) { kfree(b); return NULL; }
     int i = slot3d(v, CMD_RESOURCE_CREATE_3D, c->id, sizeof(Create3d));
     Create3d *q = (Create3d *)v->slot[i].page;
     q->res = b->res;
@@ -1655,16 +1695,176 @@ static void present_attach(Vgpu *v, UINT32 res)
     g_pattached[g_pnext++ % N_ATTACHED] = res;
 }
 
+
+/* Under g_lock, identify the still-current output for this alias. */
+static Out *alias_current(const RamAlias *alias)
+{
+    Out *ram = ram_allocation(alias->identity);
+    if (!ram || ram != &g_dev[alias->identity.device]->out[alias->identity.output] ||
+        !vgpu_backing_current(&ram->lifetime, ram->binding, alias->identity))
+        return NULL;
+    return ram;
+}
+
+/* Publish one control command without waiting for a slot or its answer. */
+static bool alias_post(Vgpu *v, unsigned index, UINT32 type, VgpuAliasPhase phase, Out *ram)
+{
+    if (v->scanout_queue.wire_wrapped) return false;
+    RamAlias *alias = &v->ram_alias[index];
+    int i = slot_get(v);
+    if (i < 0) return false;
+    Slot *slot = &v->slot[i];
+    UINT64 fence = next_wire_fence(v);
+    int writer = writer_index(v);
+    if (!fence || (type == CMD_ATTACH_BACKING &&
+                   (writer < 0 || !vgpu_backing_pin(&ram->lifetime.aliases[writer])))) {
+        slot->state = SLOT_FREE;
+        alias->phase = VGPU_ALIAS_QUARANTINED;
+        return false;
+    }
+
+    UINT32 len;
+    switch (type) {
+    case CMD_RESOURCE_CREATE_3D: {
+        len = sizeof(Create3d);
+        Create3d *r = (Create3d *)slot->page;
+        *r = (Create3d){ .h.ctx = alias->context, .res = alias->resource,
+            .target = TEXTURE_2D, .format = alias->format, .bind = BIND_RENDER_TARGET | BIND_SAMPLER_VIEW,
+            .width = alias->width, .height = alias->height, .depth = 1, .array_size = 1 };
+        break;
+    }
+    case CMD_CTX_ATTACH_RESOURCE: {
+        len = sizeof(CtxResource);
+        CtxResource *r = (CtxResource *)slot->page;
+        *r = (CtxResource){ .h.ctx = alias->context, .res = alias->resource };
+        break;
+    }
+    case CMD_ATTACH_BACKING: {
+        len = sizeof(Attach);
+        Attach *r = (Attach *)slot->page;
+        *r = (Attach){ .id = alias->resource, .n = 1,
+                       .e = {{ .addr = alias->phys, .len = alias->bytes }} };
+        alias->held = true;
+        break;
+    }
+    default: {
+        len = sizeof(Unref);
+        Unref *r = (Unref *)slot->page;
+        *r = (Unref){ .id = alias->resource };
+        break;
+    }
+    }
+
+    Hdr *request = (Hdr *)slot->page;
+    request->type = type;
+    request->flags = FLAG_FENCE;
+    request->fence = fence;
+    slot->alias_request = (VgpuAliasRequest){ alias->serial, alias->epoch, fence, index };
+    slot->autofree = true;
+    alias->phase = phase;
+    slot_send(v, i, len, 0, sizeof(Hdr));
+    return true;
+}
+
+/* Only a current binding may acquire an alias. After the output switches,
+ * the last write must retire before the former alias is detached. Both
+ * detach and unref acknowledgements are required before releasing RAM. */
+static bool alias_step(Vgpu *v, unsigned index)
+{
+    RamAlias *alias = &v->ram_alias[index];
+    Out *current = alias_current(alias);
+    Out *old = alias->phase == VGPU_ALIAS_ATTACHED && !current ? ram_allocation(alias->identity) : NULL;
+    bool drained = old && !vgpu_backing_writing(&old->lifetime);
+    switch (vgpu_alias_action(alias->phase, current != NULL, drained)) {
+    case VGPU_ALIAS_DROP_UNUSED:
+        kfree(alias->blob);
+        *alias = (RamAlias){0};
+        return false;
+    case VGPU_ALIAS_CREATE:
+        return alias_post(v, index, CMD_RESOURCE_CREATE_3D, VGPU_ALIAS_CREATING, NULL);
+    case VGPU_ALIAS_BIND:
+        return alias_post(v, index, CMD_CTX_ATTACH_RESOURCE, VGPU_ALIAS_BINDING, NULL);
+    case VGPU_ALIAS_ATTACH:
+        return alias_post(v, index, CMD_ATTACH_BACKING, VGPU_ALIAS_ATTACHING, current);
+    case VGPU_ALIAS_DETACH:
+        return alias_post(v, index, CMD_DETACH_BACKING, VGPU_ALIAS_DETACHING, NULL);
+    case VGPU_ALIAS_UNREF:
+        return alias_post(v, index, CMD_RESOURCE_UNREF, VGPU_ALIAS_UNREFING, NULL);
+    default:
+        return false;
+    }
+}
+
+void VgpuRamService(void)
+{
+    UINT32 notify = 0;
+    IrqState flags = spin_lock_irqsave(&g_lock);
+    for (int dev = 0; dev < g_ndev; dev++) {
+        Vgpu *v = g_dev[dev];
+        if (v->gone || !v->has3d || !v->scanout_queue.online) continue;
+        reap(v);
+        if (v->scanout_queue.wire_wrapped) continue;
+        for (unsigned i = 0; i < N_RAM_ALIASES; i++)
+            if (v->ram_alias[i].phase && alias_step(v, i)) notify |= 1u << dev;
+    }
+    spin_unlock_irqrestore(&g_lock, flags);
+    for (int dev = 0; dev < g_ndev; dev++)
+        if (notify & (1u << dev)) kick(g_dev[dev]);
+}
+
+static VgpuBlob *managed_screen_res(Vgpu *v, const VgpuScreen *screen, UINT32 format)
+{
+    IrqState flags = spin_lock_irqsave(&g_lock);
+    Out *ram = current_ram(screen);
+    VgpuBlob *blob = NULL;
+    bool notify = false;
+    if (!ram || !v->scanout_queue.online || v->scanout_queue.wire_wrapped) goto done;
+
+    reap(v);
+    int free_index = -1;
+    for (unsigned i = 0; i < N_RAM_ALIASES; i++) {
+        RamAlias *alias = &v->ram_alias[i];
+        if (alias->phase == VGPU_ALIAS_FREE) {
+            if (free_index < 0) free_index = (int)i;
+            continue;
+        }
+        if (alias->identity.binding != screen->ram.binding || alias->format != format) continue;
+        if (alias->phase == VGPU_ALIAS_ATTACHED) blob = alias->blob;
+        else notify = alias_step(v, i);
+        goto done;
+    }
+    if (free_index < 0) goto done;
+
+    UINT64 serial = vgpu_backing_next(&v->alias_sequence);
+    UINT32 resource = next_resource_id(v);
+    VgpuBlob *texture = serial && resource ? kzalloc(sizeof(*texture)) : NULL;
+    if (!texture) goto done;
+    *texture = (VgpuBlob){ .v = v, .refs = 1, .res = resource, .shm_off = -1,
+                           .format = format, .width = ram->w, .height = ram->h };
+    v->ram_alias[free_index] = (RamAlias){
+        .identity = screen->ram, .serial = serial, .epoch = v->scanout_queue.epoch,
+        .phys = screen->phys, .blob = texture, .resource = resource,
+        .bytes = (UINT32)(ram->pages * PAGE_SIZE), .format = format,
+        .width = (UINT32)ram->w, .height = (UINT32)ram->h, .context = g_pctx->id,
+        .phase = VGPU_ALIAS_NEW,
+    };
+    notify = alias_step(v, (unsigned)free_index);
+done:
+    spin_unlock_irqrestore(&g_lock, flags);
+    if (notify) kick(v);
+    return blob;
+}
+
 /* A texture whose guest memory is @s's (every page), made once per screen
  * and format: frames of @fmt are copied into it as they are when the screen
  * holds their bytes as it is (B, G, R and then alpha or nothing); *fmt_out
  * its format */
 static VgpuBlob *screen_res(Vgpu *v, const VgpuScreen *s, UINT32 fmt, UINT32 *fmt_out)
 {
-    UINT64 epoch;
-    if (!ram_alias(v, s, &epoch)) return NULL;
     if (fmt != FORMAT_B8G8R8A8) fmt = FORMAT_B8G8R8X8;
     *fmt_out = fmt;
+    if (s->ram.allocation) return managed_screen_res(v, s, fmt);
+    UINT64 epoch = queue_epoch(v);
     int slot = 0;
     for (int i = 0; i < N_SCREENS; i++) {
         const VgpuScreen *c = &g_pscreen[i].s;
@@ -1824,8 +2024,7 @@ static bool blob_restore(VgpuBlob *b)
 static bool overlay_read(Vgpu *v, VgpuBlob *src, const VgpuScreen *s, int x, int y, int dx, int dy, int w, int h,
                          int first, int last)
 {
-    UINT64 epoch;
-    if (!ram_alias(v, s, &epoch)) return false;
+    UINT64 epoch = queue_epoch(v);
     present_attach(v, src->res);
     blob_lend_lock(src);
     for (int pg = first; pg <= last; pg++) {
@@ -1872,7 +2071,9 @@ static bool overlay_write(Vgpu *v, VgpuOverlay *o, const VgpuScreen *s, int x, i
 {
     if (!o->src || (s->ram.allocation && g_pctx->v != v)) return false;
     bool scaled = o->dw != o->w || o->dh != o->h;
-    bool read = !scaled && o->src->frames &&
+    /* A dedicated texture lets retirement detach one old RAM binding without
+     * touching the application's resource or its later presentations. */
+    bool read = !s->ram.allocation && !scaled && o->src->frames &&
                 (o->src->format == FORMAT_B8G8R8A8 || o->src->format == FORMAT_B8G8R8X8);
     UINT32 sfmt = 0;
     VgpuBlob *scr = read ? NULL : screen_res(v, s, o->src->format, &sfmt);

@@ -35,7 +35,8 @@ static void reply_and_alias_lifetime(void)
     VgpuScanoutQueue queue = {0};
     vgpu_scanout_reset(&queue);
     vgpu_scanout_online(&queue);
-    backing.aliases = 3;
+    backing.aliases[0] = 1;
+    backing.aliases[1] = 1;
 
     /* One producer queued two writes, the other submitted a partial prefix. */
     assert(vgpu_backing_pin(&backing.writes[0]));
@@ -59,7 +60,7 @@ static void reply_and_alias_lifetime(void)
     vgpu_backing_reply(&backing, 0, vgpu_backing_ack(true, false, 41, 41));
     assert(backing.writes[0] == 1);
     vgpu_backing_reset(&backing, 1, false);
-    assert(backing.aliases == 1 && backing.writes[0] == 1);
+    assert(backing.aliases[0] == 1 && !backing.aliases[1] && backing.writes[0] == 1);
     vgpu_backing_reset(&backing, 0, false);
     assert(vgpu_backing_reclaimable(&backing));
 }

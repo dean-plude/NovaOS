@@ -107,8 +107,9 @@ typedef struct {
 bool VgpuRamScreen(int device, int output, VgpuScreen *screen);
 bool VgpuRamPin(const VgpuScreen *screen);
 void VgpuRamUnpin(VgpuRamIdentity identity);
-/* Try to reclaim the single retired backing for this output. A failed
- * detach or a legacy 3D alias needs a confirmed reset of its device. */
+/* Poll and enqueue 3D alias transitions without waiting for the device.
+ * Reclaim after the synchronous 2D detach and outstanding 3D proof. */
+void VgpuRamService(void);
 void VgpuRamCollect(int device, int output);
 typedef struct VgpuOverlay VgpuOverlay;
 VgpuOverlay *VgpuOverlayCreate(void);

@@ -720,6 +720,7 @@ bool DisplayPoll(UINT32 *removed)
 {
     bool changed = __atomic_exchange_n(&g_wddm.changed, false, __ATOMIC_ACQ_REL);
     *removed = 0;
+    VgpuRamService();
     if (__atomic_load_n(&g_wddm.offer, __ATOMIC_ACQUIRE) && wddm_attach()) changed = true;
     UINT64 now = sched_ticks();
     for (int dev = 0; dev < VgpuCount(); dev++) {

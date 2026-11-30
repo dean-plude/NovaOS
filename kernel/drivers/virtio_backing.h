@@ -8,7 +8,7 @@ typedef struct {
     UINT64 generation;
     UINT32 readers;
     UINT32 writes[VGPU_MAX_DEVICES];
-    UINT32 aliases;
+    UINT32 aliases[VGPU_MAX_DEVICES];
     bool detached;
 } VgpuBackingLifetime;
 
@@ -55,7 +55,7 @@ static inline void vgpu_backing_reply(VgpuBackingLifetime *backing, unsigned wri
 static inline void vgpu_backing_reset(VgpuBackingLifetime *backing, unsigned writer, bool owner)
 {
     backing->writes[writer] = 0;
-    backing->aliases &= ~(1u << writer);
+    backing->aliases[writer] = 0;
     if (owner) backing->detached = true;
 }
 
@@ -68,6 +68,10 @@ static inline bool vgpu_backing_writing(const VgpuBackingLifetime *backing)
 
 static inline bool vgpu_backing_reclaimable(const VgpuBackingLifetime *backing)
 {
-    return backing->generation && backing->detached && !backing->readers &&
-           !backing->aliases && !vgpu_backing_writing(backing);
+    if (!backing->generation || !backing->detached || backing->readers ||
+        vgpu_backing_writing(backing))
+        return false;
+    for (unsigned i = 0; i < VGPU_MAX_DEVICES; i++)
+        if (backing->aliases[i]) return false;
+    return true;
 }

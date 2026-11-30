@@ -75,6 +75,32 @@ int WmFrameHitPart(GdiRect f, UINT32 style, bool fixed_size, bool maximized, int
     return HT_CAPTION;
 }
 
+bool WmDecideClientClick(const NovaWmClickState *s, NovaWmClickDecision *decision)
+{
+    if (!s->count || s->count > NOVA_WM_HIT_MAX_WINDOWS || s->reserved)
+        return false;
+    for (unsigned i = s->count; i; --i) {
+        const NovaWmHitWindow *w = &s->windows[i - 1];
+        NovaWmGeometryRect f = w->frame;
+        const int32_t limit = INT32_MAX / 4;
+        if (!w->id || w->id > INT32_MAX || w->reserved ||
+            (w->flags & ~(NOVA_WM_HIT_FIXED | NOVA_WM_HIT_MAXIMIZED)) ||
+            f.x < -limit || f.x > limit || f.y < -limit || f.y > limit ||
+            f.w <= 0 || f.w > limit || f.h <= 0 || f.h > limit)
+            return false;
+        int edges;
+        int hit = WmFrameHitPart(RECT(f.x, f.y, f.w, f.h), w->style,
+                                 w->flags & NOVA_WM_HIT_FIXED, w->flags & NOVA_WM_HIT_MAXIMIZED,
+                                 s->x, s->y, &edges);
+        if (hit == HT_CLIENT) {
+            *decision = (NovaWmClickDecision){ .target = w->id };
+            return true;
+        }
+        if (hit != HT_NONE) return false;
+    }
+    return false;
+}
+
 static void draw_button(const WmFrame *w, int part, GdiColor title_bg, GdiColor fg)
 {
     GdiRect b = WmFrameButtonRect(w->rect, w->style, w->fixed_size, part);

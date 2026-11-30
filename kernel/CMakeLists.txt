@@ -508,6 +508,7 @@ add_custom_command(
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/modal_txn.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/modal_txn.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_capture.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_click.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/stack_policy.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/stack_policy.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/frame.c"

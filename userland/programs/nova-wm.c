@@ -12,6 +12,7 @@
 #include "../../kernel/wm/visibility_txn.h"
 #include "../../kernel/wm/modal_txn.h"
 #include "../../include/nova_wm_capture.h"
+#include "../../include/nova_wm_click.h"
 #include "../../kernel/wm/geometry_txn.h"
 #include "nova-wm/render.h"
 #include "nova-wm/scene.h"
@@ -436,6 +437,29 @@ static int capture_step(const NovaWmReply *notice)
     return !status || status == ST_ACCESS_DENIED || status == ST_INVALID_DEVICE_STATE;
 }
 
+static int click_step(const NovaWmReply *notice)
+{
+    NovaWmRequest query = {
+        .size = sizeof(query), .version = NOVA_WM_PROTOCOL_VERSION, .operation = NOVA_WM_CLICK_GET,
+        .epoch = notice->epoch, .sequence = notice->sequence,
+    };
+    NovaWmClickIntent intent;
+    LONG status = NtNovaWmCtl(&query, sizeof(query), &intent, sizeof(intent));
+    if (status == ST_ACCESS_DENIED || status == ST_INVALID_DEVICE_STATE) return 1;
+    if (status || intent.header.size != sizeof(intent) || intent.header.version != NOVA_WM_PROTOCOL_VERSION ||
+        intent.header.event != NOVA_WM_EVENT_CLICK_INTENT || intent.header.reserved ||
+        intent.header.epoch != notice->epoch || intent.header.sequence != notice->sequence ||
+        intent.header.session != notice->session)
+        return 0;
+
+    NovaWmClickApplyRequest apply = {.header = query};
+    apply.header.size = sizeof(apply);
+    apply.header.operation = NOVA_WM_CLICK_APPLY;
+    if (!WmDecideClientClick(&intent.state, &apply.decision)) return 1;
+    status = NtNovaWmCtl(&apply.header, sizeof(apply), NULL, 0);
+    return !status || status == ST_ACCESS_DENIED || status == ST_INVALID_DEVICE_STATE;
+}
+
 static int visibility_step(const NovaWmReply *notice)
 {
     NovaWmRequest query = {
@@ -595,6 +619,11 @@ int main(void)
         }
         if (reply.event == NOVA_WM_EVENT_CAPTURE_PENDING) {
             if (!capture_step(&reply)) return 1;
+            NovaWmSceneStep(request.epoch, session);
+            continue;
+        }
+        if (reply.event == NOVA_WM_EVENT_CLICK_PENDING) {
+            if (!click_step(&reply)) return 1;
             NovaWmSceneStep(request.epoch, session);
             continue;
         }

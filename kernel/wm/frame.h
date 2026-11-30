@@ -2,6 +2,7 @@
 #pragma once
 
 #include "../gdi/gdi.h"
+#include "../../include/nova_wm_click.h"
 
 #define WM_TITLEBAR_H    32
 #define WM_TITLE_ICON_SIDE 16

@@ -205,6 +205,9 @@ bool WmTryClientCapture(WND *w, bool acquire);
 UINT64 WmCaptureNotice(UINT32 session, UINT64 epoch);
 bool WmCaptureGetIntent(UINT32 session, UINT64 epoch, UINT64 token, struct NovaWmCaptureState *state);
 bool WmCaptureApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const struct NovaWmCaptureDecision *decision);
+UINT64 WmClickNotice(UINT32 session, UINT64 epoch);
+bool WmClickGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmClickState *state);
+bool WmClickApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const NovaWmClickDecision *decision);
 UINT64 WmModalNotice(UINT32 session, UINT64 epoch);
 bool WmModalGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmModalState *state);
 bool WmModalApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const NovaWmModalDecision *decision);
@@ -286,7 +289,7 @@ GdiRect WmWorkAreaFor(GdiRect r);
 
 /* Mouse press/release/double-click at screen (x, y).  Returns true if a
  * window took it (the desktop should then ignore it). */
-bool WmMouseButton(int x, int y, WmMouseMsg msg, bool delegate_modal);
+bool WmMouseButton(int x, int y, WmMouseMsg msg, bool delegate_press);
 /* Mouse moved to (x, y): drags, hover highlights, captured client moves. */
 void WmMouseMove(int x, int y);
 /* Ordinary hardware movement. Only a pure left-button motion record can

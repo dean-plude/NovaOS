@@ -2328,7 +2328,7 @@ static void run_action(const Hot *h)
 
 /* Handle a left press (or double-click) at (x, y), in stacking order:
  * menus, Start, dock, windows, then the desktop itself. */
-static void desktop_press(int x, int y, bool dbl, bool delegate_modal)
+static void desktop_press(int x, int y, bool dbl, bool delegate_press)
 {
     if (WmGetCapture()) {                  /* a program is tracking the mouse (its menu is open) */
         WmMouseButton(x, y, dbl ? WM_MOUSE_DBLCLK : WM_MOUSE_DOWN, false);
@@ -2366,7 +2366,7 @@ static void desktop_press(int x, int y, bool dbl, bool delegate_modal)
         start_open(false);
         return;
     }
-    if (WmMouseButton(x, y, dbl ? WM_MOUSE_DBLCLK : WM_MOUSE_DOWN, delegate_modal))
+    if (WmMouseButton(x, y, dbl ? WM_MOUSE_DBLCLK : WM_MOUSE_DOWN, delegate_press))
         return;
 
     const Hot *ic = hot_find(g_hot_bg, g_hot_bg_n, x, y);

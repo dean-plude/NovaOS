@@ -21,13 +21,21 @@ from PIL import ImageChops
 
 from wm_scene import CLAIM, CLOCKS, RELEASE, RTC, VIEWPORTS, Nova, open_frame, serial_text, wait_serial
 
-ACK = re.compile(r'nova-wm: painted Settings (System|Display|Sound|Storage) in Ring 3, scene (\d+)')
+ACK = re.compile(r'nova-wm: painted Settings (System|Display|Sound|Storage|About) in Ring 3, scene (\d+)')
 CLIENT_W, CLIENT_H = 860, 580
 PANEL_W, NAV_TOP, ITEM_H = 200, 104, 36
 DIVIDER, PANEL, ACCENT = (58, 58, 58), (32, 32, 32), (76, 194, 255)
-PAGE_INDEX = {'System': 0, 'Display': 2, 'Sound': 3, 'Storage': 6}
+PAGE_INDEX = {'System': 0, 'Display': 2, 'Sound': 3, 'Storage': 6, 'About': 13}
 SOUND_AUDIO = ('-audiodev', 'none,id=wm_audio',
                '-device', 'intel-hda', '-device', 'hda-micro,audiodev=wm_audio')
+
+
+def navigation_y(page):
+    y = NAV_TOP + PAGE_INDEX[page] * ITEM_H + 14
+    if page == 'About':
+        nav_height = (PAGE_INDEX[page] + 1) * ITEM_H + 8
+        y -= nav_height - (CLIENT_H - NAV_TOP)
+    return y
 
 
 def client_position(frame, page, scale):
@@ -43,7 +51,7 @@ def client_position(frame, page, scale):
                 continue
             if not all(pixels[divider_x, y + dy * scale] == DIVIDER for dy in range(CLIENT_H)):
                 continue
-            selected = y + (NAV_TOP + PAGE_INDEX[page] * ITEM_H + 14) * scale
+            selected = y + navigation_y(page) * scale
             if pixels[x + 9 * scale, selected] == ACCENT:
                 return x // scale, y // scale
     return None
@@ -59,7 +67,7 @@ def capture(image, output, ring3, scale, display_ring3, page='Display'):
     extra = [*RTC, *SOUND_AUDIO] if page == 'Sound' else RTC
     nova = Nova(str(image.resolve()), work=str(output), vga=vga, extra_args=extra, boot_timeout=360)
     last_scene = -1
-    peer_page = display_ring3 or page == 'Sound'
+    peer_page = display_ring3 or page in ('Sound', 'About')
 
     def acknowledged(mark, page):
         nonlocal last_scene
@@ -104,8 +112,10 @@ def capture(image, output, ring3, scale, display_ring3, page='Display'):
             acknowledged(mark, 'System')
         x, y = grab('system', 'System')
 
+        if page == 'About':
+            nova.wheel(x + 100, y + 250, 3)
         page_mark = len(serial_text(output))
-        nova.click(x + 100, y + NAV_TOP + PAGE_INDEX[page] * ITEM_H + 14)
+        nova.click(x + 100, y + navigation_y(page))
         wait_serial(output, page_mark, f'Settings did not open {page}',
                     lambda s: f'[SETTINGS] Page: {page}' in s, 30)
         if ring3:
@@ -116,8 +126,10 @@ def capture(image, output, ring3, scale, display_ring3, page='Display'):
                 print(f'PASS {page} released to the native presenter', flush=True)
         assert grab(page.lower(), page) == (x, y)
 
+        if page == 'About':
+            nova.wheel(x + 100, y + 250, -3)
         mark = len(serial_text(output))
-        nova.click(x + 100, y + NAV_TOP + PAGE_INDEX['System'] * ITEM_H + 14)
+        nova.click(x + 100, y + navigation_y('System'))
         wait_serial(output, mark, 'Settings did not return to System',
                     lambda s: '[SETTINGS] Page: System' in s, 30)
         if ring3:

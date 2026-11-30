@@ -641,7 +641,6 @@ static UINT64 scene_read_switcher(const NovaWmSceneGrant *grant, UINT64 reply)
 {
     if (scene_is_partial(grant) || !scene_switcher_icon_bytes(grant)) return ST_DEVICE_NOT_READY;
     g_scene_switcher.scene = 0;
-    g_scene_explorer.scene = 0;
     FsLock();
     bool captured = DesktopDescribeSwitcherScenePaint(&g_scene_switcher.paint);
     UINT64 wanted = 0;

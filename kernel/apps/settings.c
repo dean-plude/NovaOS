@@ -282,33 +282,20 @@ static void snap_place(int mon, int *px, int *py)
     *px = bx; *py = by;
 }
 
-/* Sound: the outputs, then the inputs, one row each (the default one's
- * circle filled); clicking a row makes that device the default, as
- * Windows' "Choose where to play sound" does.  Programs that chose a
- * device keep it.  Each row has the device's own volume slider at its
- * right (clicking the slider sets that device's level, as each device's
- * slider in Windows' Sound settings does).  The choice and the levels are
- * kept across restarts (drivers/audio.c).  Rows are SOUND_ROW apart;
- * sound_rows() places them for set_paint and set_mouse alike. */
-#define SOUND_ROW    50
-#define SOUND_HEAD   26
-#define SOUND_GAP    16
-#define SOUND_SLIDER 160                 /* the slider's track, ending 72 px from the row's right */
+/* The native device sample serves input, repaint detection and draw capture.
+ * Only its visible labels and volume state are shared with the painter. */
+typedef struct {
+    AudioDevice out[NOVA_WM_SETTINGS_SOUND_DEVICES], in[NOVA_WM_SETTINGS_SOUND_DEVICES];
+    int nout, nin;
+} SoundDevs;
 
-static int slider_x(int x, int w) { return x + w - 72 - SOUND_SLIDER; }
-
-typedef struct { AudioDevice out[8], in[8]; int nout, nin; } SoundDevs;
+_Static_assert(sizeof(((AudioDevice){0}).name) == sizeof(((NovaWmSettingsSoundDevice){0}).name),
+               "Sound snapshot preserves complete device labels");
 
 static void sound_devs(SoundDevs *d)
 {
-    d->nout = AudioDevices(false, d->out, 8);
-    d->nin = AudioDevices(true, d->in, 8);
-}
-
-/* The top of the input heading, below the outputs (page coordinates) */
-static int sound_in_dy(const SoundDevs *d)
-{
-    return SOUND_HEAD + (d->nout ? d->nout : 1) * SOUND_ROW + SOUND_GAP;
+    d->nout = AudioDevices(false, d->out, NOVA_WM_SETTINGS_SOUND_DEVICES);
+    d->nin = AudioDevices(true, d->in, NOVA_WM_SETTINGS_SOUND_DEVICES);
 }
 
 static UINT32 sound_sig(const SoundDevs *d)
@@ -321,34 +308,30 @@ static UINT32 sound_sig(const SoundDevs *d)
     return sig;
 }
 
-static void sound_row(int x, int y, int w, const AudioDevice *a)
+static void describe_sound_device(const AudioDevice *a, NovaWmSettingsSoundDevice *out)
 {
-    GdiRoundRect(RECT(x, y, w, 44), 6, UI_CARD, GDI_TRANSPARENT);
-    GdiRoundRect(RECT(x + 16, y + 14, 16, 16), 8, a->is_default ? UI_ACCENT : UI_LINE, GDI_TRANSPARENT);
-    GdiRoundRect(RECT(x + 18, y + 16, 12, 12), 6, UI_CARD, GDI_TRANSPARENT);
-    if (a->is_default) GdiRoundRect(RECT(x + 20, y + 18, 8, 8), 4, UI_ACCENT, GDI_TRANSPARENT);
-    GdiTextT(x + 44, y + 14, a->name, UI_TEXT);
-    int sx = slider_x(x, w), fill = (int)((UINT64)SOUND_SLIDER * a->volume / 65536);
-    int lx = sx - 20 - GdiTextW("Default");                   /* (left out where a long name reaches it) */
-    if (a->is_default && lx >= x + 44 + GdiTextW(a->name) + 16) GdiTextT(lx, y + 14, "Default", UI_TEXT2);
-    GdiRoundRect(RECT(sx, y + 20, SOUND_SLIDER, 4), 2, UI_LINE, GDI_TRANSPARENT);
-    if (fill > 0) GdiRoundRect(RECT(sx, y + 20, fill, 4), 2, a->mute ? UI_TEXT2 : UI_ACCENT, GDI_TRANSPARENT);
-    GdiRoundRect(RECT(sx + fill - 7, y + 15, 14, 14), 7, a->mute ? UI_TEXT2 : UI_ACCENT, GDI_TRANSPARENT);
-    char pct[16];
-    if (a->mute) strcpy(pct, "Muted");
-    else ksnprintf(pct, sizeof(pct), "%u%%", (unsigned)((a->volume * 100ull + 32768) / 65536));
-    GdiTextT(x + w - 16 - GdiTextW(pct), y + 14, pct, UI_TEXT2);
+    out->volume = a->volume;
+    out->flags = (a->is_default ? NOVA_WM_SETTINGS_SOUND_DEFAULT : 0) |
+                 (a->mute ? NOVA_WM_SETTINGS_SOUND_MUTED : 0);
+    strncpy(out->name, a->name, sizeof(out->name) - 1);
+}
+
+static void describe_sound(const SoundDevs *d, NovaWmSettingsSoundInfo *out)
+{
+    *out = (NovaWmSettingsSoundInfo){ .output_count = (UINT32)d->nout, .input_count = (UINT32)d->nin };
+    for (int i = 0; i < d->nout; i++) describe_sound_device(&d->out[i], &out->output[i]);
+    for (int i = 0; i < d->nin; i++) describe_sound_device(&d->in[i], &out->input[i]);
 }
 
 /* A click at @dx on a row of device @a: on its slider, set its volume
  * there; elsewhere, make it the default */
 static void sound_row_click(bool capture, const AudioDevice *a, int dx, int w)
 {
-    int sx = slider_x(0, w);
-    if (dx >= sx - 8 && dx <= sx + SOUND_SLIDER + 8) {
+    int sx = SettingsSoundSliderX(0, w);
+    if (dx >= sx - 8 && dx <= sx + SETTINGS_SOUND_SLIDER + 8) {
         int v = dx - sx;
-        v = v < 0 ? 0 : v > SOUND_SLIDER ? SOUND_SLIDER : v;
-        UINT32 vol = (UINT32)((UINT64)v * 65536 / SOUND_SLIDER);
+        v = v < 0 ? 0 : v > SETTINGS_SOUND_SLIDER ? SETTINGS_SOUND_SLIDER : v;
+        UINT32 vol = (UINT32)((UINT64)v * 65536 / SETTINGS_SOUND_SLIDER);
         AudioSetMaster(capture, a->id, vol, vol, false);
         kprintf("[SETTINGS] %s volume %u%%\n", a->name, (unsigned)((vol * 100ull + 32768) / 65536));
         return;
@@ -358,17 +341,12 @@ static void sound_row_click(bool capture, const AudioDevice *a, int dx, int w)
 
 static int page_sound(Settings *st, int x, int y, int w)
 {
-    SoundDevs d;
-    sound_devs(&d);
-    st->sound_sig = sound_sig(&d);
-    GdiTextBold(x, y, "Output: choose where to play sound", UI_TEXT);
-    for (int i = 0; i < d.nout; i++) sound_row(x, y + SOUND_HEAD + i * SOUND_ROW, w, &d.out[i]);
-    if (!d.nout) SettingsPaintValueRow(x, y + SOUND_HEAD, w, "No output devices found", "");
-    int iy = y + sound_in_dy(&d);
-    GdiTextBold(x, iy, "Input: choose a device for speaking or recording", UI_TEXT);
-    for (int i = 0; i < d.nin; i++) sound_row(x, iy + SOUND_HEAD + i * SOUND_ROW, w, &d.in[i]);
-    if (!d.nin) SettingsPaintValueRow(x, iy + SOUND_HEAD, w, "No input devices found", "");
-    return iy + SOUND_HEAD + (d.nin ? d.nin : 1) * SOUND_ROW;
+    SoundDevs devices;
+    sound_devs(&devices);
+    st->sound_sig = sound_sig(&devices);
+    NovaWmSettingsSoundInfo visible;
+    describe_sound(&devices, &visible);
+    return SettingsPaintSoundInfo(&visible, x, y, w);
 }
 
 /* A click on the Sound page at page coordinates (@dx, @dy) below its top */
@@ -377,14 +355,14 @@ static void sound_click(int dx, int dy, int w)
     SoundDevs d;
     sound_devs(&d);
     if (dx < 0 || dx >= w) return;
-    int r = (dy - SOUND_HEAD) / SOUND_ROW;
-    if (dy >= SOUND_HEAD && (dy - SOUND_HEAD) % SOUND_ROW < 44 && r < d.nout) {
+    int r = (dy - SETTINGS_SOUND_HEAD) / SETTINGS_SOUND_ROW;
+    if (dy >= SETTINGS_SOUND_HEAD && (dy - SETTINGS_SOUND_HEAD) % SETTINGS_SOUND_ROW < SETTINGS_SOUND_CARD && r < d.nout) {
         sound_row_click(false, &d.out[r], dx, w);
         return;
     }
-    int iy = dy - sound_in_dy(&d) - SOUND_HEAD;
-    r = iy / SOUND_ROW;
-    if (iy >= 0 && iy % SOUND_ROW < 44 && r < d.nin) sound_row_click(true, &d.in[r], dx, w);
+    int iy = dy - SettingsSoundInputY(d.nout) - SETTINGS_SOUND_HEAD;
+    r = iy / SETTINGS_SOUND_ROW;
+    if (iy >= 0 && iy % SETTINGS_SOUND_ROW < SETTINGS_SOUND_CARD && r < d.nin) sound_row_click(true, &d.in[r], dx, w);
 }
 
 static int page_storage(int x, int y, int w)
@@ -2326,6 +2304,55 @@ bool SettingsCommitDisplayPaint(WND *w)
     SettingsFrame f = SettingsFrameOf(c);
     describe_navigation(st, c, &f, &st->nb, NULL);
     int pos = describe_page_scroll(&st->sb, c, &f, SettingsDisplayBodyHeight(&display, f.pw), NULL);
+    if (st->sb.pos != pos) WmInvalidate();
+    return true;
+}
+
+static bool sound_paint_allowed(const WND *w, GdiRect client)
+{
+    if (!SettingsIsWindow(w) || w->popup || w->owner || w->disabled || !SettingsClientPaintFits(client))
+        return false;
+    const Settings *st = w->user;
+    return st->page == SETTINGS_SOUND && !st->check;
+}
+
+bool SettingsDescribeSoundPaint(const WND *w, uint64_t generation, uint32_t scale,
+                                NovaWmSettingsSoundPaint *out, uint32_t *device_signature)
+{
+    if (!w || !generation || !out || (scale != 1 && scale != 2) || scale != (uint32_t)GdiScale())
+        return false;
+    GdiRect c = WmClientRect(w);
+    if (!sound_paint_allowed(w, c)) return false;
+
+    const Settings *st = w->user;
+    SettingsFrame f = SettingsFrameOf(c);
+    UiScroll nav = st->nb, content = st->sb;
+    SoundDevs devices;
+    sound_devs(&devices);
+    *out = (NovaWmSettingsSoundPaint){ .generation = generation, .width = c.w, .height = c.h, .scale = scale };
+    describe_sound(&devices, &out->sound);
+    describe_navigation(st, c, &f, &nav, &out->navigation);
+    int height = SettingsSoundBodyHeight(&out->sound);
+    out->content_pos = describe_page_scroll(&content, c, &f, height, &out->content_bar);
+    if (device_signature) *device_signature = sound_sig(&devices);
+    return true;
+}
+
+bool SettingsCommitSoundPaint(WND *w, const NovaWmSettingsSoundPaint *p, uint32_t device_signature)
+{
+    if (!w || !p || !p->generation) return false;
+    GdiRect c = WmClientRect(w);
+    if (!sound_paint_allowed(w, c) || p->width != c.w || p->height != c.h ||
+        p->scale != (uint32_t)GdiScale() ||
+        p->sound.output_count > NOVA_WM_SETTINGS_SOUND_DEVICES ||
+        p->sound.input_count > NOVA_WM_SETTINGS_SOUND_DEVICES)
+        return false;
+
+    Settings *st = w->user;
+    SettingsFrame f = SettingsFrameOf(c);
+    describe_navigation(st, c, &f, &st->nb, NULL);
+    int pos = describe_page_scroll(&st->sb, c, &f, SettingsSoundBodyHeight(&p->sound), NULL);
+    st->sound_sig = device_signature;
     if (st->sb.pos != pos) WmInvalidate();
     return true;
 }

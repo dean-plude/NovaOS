@@ -19,3 +19,9 @@ bool SettingsCommitSystemPaint(struct WND *window);
 bool SettingsDescribeDisplayPaint(const struct WND *window, uint64_t generation, uint32_t scale,
                                   NovaWmSettingsDisplayPaint *out);
 bool SettingsCommitDisplayPaint(struct WND *window);
+
+/* The optional private signature covers the sampled native device identities.
+ * Only visible names and slider state appear in the compositor packet. */
+bool SettingsDescribeSoundPaint(const struct WND *window, uint64_t generation, uint32_t scale,
+                                NovaWmSettingsSoundPaint *out, uint32_t *device_signature);
+bool SettingsCommitSoundPaint(struct WND *window, const NovaWmSettingsSoundPaint *paint, uint32_t device_signature);

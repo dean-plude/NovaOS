@@ -61,6 +61,37 @@ typedef struct NovaWmSettingsDisplayPaint {
     NovaWmSettingsDisplayInfo display;
 } NovaWmSettingsDisplayPaint;
 
+#define NOVA_WM_SETTINGS_SOUND_DEVICES 8
+enum {
+    NOVA_WM_SETTINGS_SOUND_DEFAULT = 1u << 0,
+    NOVA_WM_SETTINGS_SOUND_MUTED = 1u << 1,
+};
+
+typedef struct {
+    uint32_t volume, flags;
+    char name[96];
+} NovaWmSettingsSoundDevice;
+
+typedef struct {
+    uint32_t output_count, input_count;
+    NovaWmSettingsSoundDevice output[NOVA_WM_SETTINGS_SOUND_DEVICES];
+    NovaWmSettingsSoundDevice input[NOVA_WM_SETTINGS_SOUND_DEVICES];
+} NovaWmSettingsSoundInfo;
+
+typedef struct {
+    uint64_t generation;
+    int32_t width, height;
+    uint32_t scale;
+    int32_t content_pos;
+    NovaWmScrollPaint content_bar;
+    NovaWmSettingsNavigation navigation;
+    NovaWmSettingsSoundInfo sound;
+} NovaWmSettingsSoundPaint;
+
+_Static_assert(sizeof(NovaWmSettingsSoundDevice) == 104, "WM Sound device ABI");
+_Static_assert(offsetof(NovaWmSettingsSoundPaint, sound) == 776, "WM Settings Sound layout");
+_Static_assert(sizeof(NovaWmSettingsSoundPaint) == 2448, "WM Settings Sound ABI");
+
 _Static_assert(sizeof(NovaWmSettingsResolution) == 36, "WM Settings resolution ABI");
 _Static_assert(offsetof(NovaWmSettingsDisplayPaint, display) == 776, "WM Settings Display layout");
 _Static_assert(sizeof(NovaWmSettingsDisplayPaint) == 2248, "WM Settings Display ABI");

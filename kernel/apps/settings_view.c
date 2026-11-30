@@ -11,6 +11,59 @@ void SettingsPaintValueRow(int x, int y, int w, const char *label, const char *v
     GdiTextT(x + w - 16 - GdiTextW(value), y + 14, value, UI_TEXT2);
 }
 
+static const char *sound_percent(uint32_t volume, char text[16])
+{
+    unsigned percent = (unsigned)((volume * UINT64_C(100) + 32768) / 65536);
+    char *p = text + 16;
+    *--p = 0;
+    *--p = '%';
+    do {
+        *--p = (char)('0' + percent % 10);
+        percent /= 10;
+    } while (percent);
+    return p;
+}
+
+static void paint_sound_row(int x, int y, int w, const NovaWmSettingsSoundDevice *a)
+{
+    bool primary = a->flags & NOVA_WM_SETTINGS_SOUND_DEFAULT;
+    GdiColor slider = a->flags & NOVA_WM_SETTINGS_SOUND_MUTED ? UI_TEXT2 : UI_ACCENT;
+    GdiRoundRect(RECT(x, y, w, SETTINGS_SOUND_CARD), 6, UI_CARD, GDI_TRANSPARENT);
+    GdiRoundRect(RECT(x + 16, y + 14, 16, 16), 8, primary ? UI_ACCENT : UI_LINE, GDI_TRANSPARENT);
+    GdiRoundRect(RECT(x + 18, y + 16, 12, 12), 6, UI_CARD, GDI_TRANSPARENT);
+    if (primary) GdiRoundRect(RECT(x + 20, y + 18, 8, 8), 4, UI_ACCENT, GDI_TRANSPARENT);
+    GdiTextT(x + 44, y + 14, a->name, UI_TEXT);
+    int sx = SettingsSoundSliderX(x, w), fill = (int)((UINT64)SETTINGS_SOUND_SLIDER * a->volume / 65536);
+    int lx = sx - 20 - GdiTextW("Default");
+    if (primary && lx >= x + 44 + GdiTextW(a->name) + 16) GdiTextT(lx, y + 14, "Default", UI_TEXT2);
+    GdiRoundRect(RECT(sx, y + 20, SETTINGS_SOUND_SLIDER, 4), 2, UI_LINE, GDI_TRANSPARENT);
+    if (fill > 0) GdiRoundRect(RECT(sx, y + 20, fill, 4), 2, slider, GDI_TRANSPARENT);
+    GdiRoundRect(RECT(sx + fill - 7, y + 15, 14, 14), 7, slider, GDI_TRANSPARENT);
+    char percent[16];
+    const char *label = a->flags & NOVA_WM_SETTINGS_SOUND_MUTED ? "Muted" : sound_percent(a->volume, percent);
+    GdiTextT(x + w - 16 - GdiTextW(label), y + 14, label, UI_TEXT2);
+}
+
+int SettingsSoundBodyHeight(const NovaWmSettingsSoundInfo *a)
+{
+    return SettingsSoundInputY((int)a->output_count) + SETTINGS_SOUND_HEAD +
+           (a->input_count ? (int)a->input_count : 1) * SETTINGS_SOUND_ROW;
+}
+
+int SettingsPaintSoundInfo(const NovaWmSettingsSoundInfo *a, int x, int y, int w)
+{
+    GdiTextBold(x, y, "Output: choose where to play sound", UI_TEXT);
+    for (unsigned i = 0; i < a->output_count; ++i)
+        paint_sound_row(x, y + SETTINGS_SOUND_HEAD + (int)i * SETTINGS_SOUND_ROW, w, &a->output[i]);
+    if (!a->output_count) SettingsPaintValueRow(x, y + SETTINGS_SOUND_HEAD, w, "No output devices found", "");
+    int iy = y + SettingsSoundInputY((int)a->output_count);
+    GdiTextBold(x, iy, "Input: choose a device for speaking or recording", UI_TEXT);
+    for (unsigned i = 0; i < a->input_count; ++i)
+        paint_sound_row(x, iy + SETTINGS_SOUND_HEAD + (int)i * SETTINGS_SOUND_ROW, w, &a->input[i]);
+    if (!a->input_count) SettingsPaintValueRow(x, iy + SETTINGS_SOUND_HEAD, w, "No input devices found", "");
+    return y + SettingsSoundBodyHeight(a);
+}
+
 void SettingsPaintDisplayOverview(int x, int y, int w, const char *resolution, const char *scale)
 {
     GdiTextBold(x, y, "Scale & layout", UI_TEXT);
@@ -275,6 +328,50 @@ bool SettingsPaintDisplaySnapshot(const NovaWmSettingsDisplayPaint *p, uint64_t 
     if (GdiInClip(view)) {
         GdiSetClip(intersection(bounds, view));
         paint_display(&p->display, c.x + f.px, c.y + f.py - p->content_pos, f.pw);
+        GdiSetClip(bounds);
+    }
+    UiPaintScrollbar(&p->content_bar, c);
+    GdiSetClip(saved);
+    return true;
+}
+
+static bool valid_sound_devices(const NovaWmSettingsSoundDevice *devices, unsigned count)
+{
+    if (count > NOVA_WM_SETTINGS_SOUND_DEVICES) return false;
+    for (unsigned i = 0; i < count; ++i) {
+        const NovaWmSettingsSoundDevice *a = &devices[i];
+        if (a->volume > 65536 || (a->flags & ~(NOVA_WM_SETTINGS_SOUND_DEFAULT | NOVA_WM_SETTINGS_SOUND_MUTED)) ||
+            !terminated(a->name, sizeof(a->name)))
+            return false;
+    }
+    return true;
+}
+
+bool SettingsPaintSoundSnapshot(const NovaWmSettingsSoundPaint *p, uint64_t generation, GdiRect c)
+{
+    if (!p || !generation || p->generation != generation || !SettingsClientPaintFits(c) ||
+        p->width != c.w || p->height != c.h ||
+        (p->scale != 1 && p->scale != 2) || p->scale != (uint32_t)GdiScale() ||
+        p->content_pos < 0 || p->content_pos > 32768 ||
+        !valid_sound_devices(p->sound.output, p->sound.output_count) ||
+        !valid_sound_devices(p->sound.input, p->sound.input_count))
+        return false;
+
+    SettingsFrame f = SettingsFrameOf(c);
+    int range = f.py - f.view.y + SettingsSoundBodyHeight(&p->sound) + 24;
+    if (!valid_navigation(&p->navigation, c, &f) ||
+        !valid_bar(&p->content_bar, range, RECT(c.w - UI_SB_W, f.view.y, UI_SB_W, f.view.h)))
+        return false;
+
+    GdiRect saved = GdiClipRect(), bounds = intersection(saved, c);
+    if (bounds.w <= 0 || bounds.h <= 0) return true;
+    GdiSetClip(bounds);
+    SettingsPaintSidebar(&p->navigation, c, &f);
+    GdiTextLarge(c.x + f.px, c.y + 20, "Sound", UI_TEXT);
+    GdiRect view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
+    if (GdiInClip(view)) {
+        GdiSetClip(intersection(bounds, view));
+        SettingsPaintSoundInfo(&p->sound, c.x + f.px, c.y + f.py - p->content_pos, f.pw);
         GdiSetClip(bounds);
     }
     UiPaintScrollbar(&p->content_bar, c);

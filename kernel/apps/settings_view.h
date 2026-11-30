@@ -17,6 +17,11 @@
 #define SETTINGS_DISPLAY_CHIP_GAP 8
 #define SETTINGS_DISPLAY_MODE_Y (26 + 50 + 50 + 26)
 
+enum {
+    SETTINGS_SOUND_ROW = 50, SETTINGS_SOUND_HEAD = 26, SETTINGS_SOUND_GAP = 16,
+    SETTINGS_SOUND_SLIDER = 160, SETTINGS_SOUND_CARD = 44,
+};
+
 #define SETTINGS_REC_DY 324
 #define SETTINGS_REC_BTN_W 120
 #define SETTINGS_SYSTEM_BODY_H (SETTINGS_REC_DY + 28 + 50 + 44)
@@ -45,6 +50,16 @@ static inline bool SettingsClientPaintFits(GdiRect c)
 {
     return c.x >= -32768 && c.x <= 32768 && c.y >= -32768 && c.y <= 32768 &&
            c.w >= 220 && c.w <= 32768 && c.h > SETTINGS_FIND_Y + SETTINGS_FIND_H + 14 && c.h <= 32768;
+}
+
+static inline int SettingsSoundSliderX(int x, int width)
+{
+    return x + width - 72 - SETTINGS_SOUND_SLIDER;
+}
+
+static inline int SettingsSoundInputY(int outputs)
+{
+    return SETTINGS_SOUND_HEAD + (outputs ? outputs : 1) * SETTINGS_SOUND_ROW + SETTINGS_SOUND_GAP;
 }
 
 static inline int SettingsDisplayColumns(int width)
@@ -84,3 +99,6 @@ void SettingsPaintDisplayChip(int x, int y, const char *text, bool active);
 int SettingsPaintDisplayFooter(int x, int y, int w, int dpi, const char *driver, const char *adapter, bool flip);
 int SettingsDisplayBodyHeight(const NovaWmSettingsDisplayInfo *display, int width);
 bool SettingsPaintDisplaySnapshot(const NovaWmSettingsDisplayPaint *snapshot, uint64_t generation, GdiRect client);
+int SettingsSoundBodyHeight(const NovaWmSettingsSoundInfo *sound);
+int SettingsPaintSoundInfo(const NovaWmSettingsSoundInfo *sound, int x, int y, int width);
+bool SettingsPaintSoundSnapshot(const NovaWmSettingsSoundPaint *snapshot, uint64_t generation, GdiRect client);

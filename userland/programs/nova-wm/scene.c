@@ -633,15 +633,14 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
     } else if (welcome) {
         NovaWmWelcomePaint paint;
         memcpy(&paint, scene.welcome_packet, sizeof(paint));
-        size_t side = NOVA_WM_WELCOME_ICON_SIDE * grant->mode.scale;
-        size_t bytes = sizeof(paint) + (paint.icon.kind == NOVA_WM_ICON_ARGB ? side * side * sizeof(UINT32) : 0);
+        size_t bytes = WelcomePaintPacketBytes(&paint);
         if (!WelcomePaintSnapshot(scene.welcome_packet, bytes, grant->scene, client)) {
             status = ST_NOT_SUPPORTED;
         } else {
             stats->welcome = true;
             stats->welcome_page = paint.page;
             stats->welcome_name_bytes = paint.name_bytes;
-            stats->welcome_enabled = paint.page == NOVA_WM_WELCOME_INTRO ||
+            stats->welcome_enabled = paint.page != NOVA_WM_WELCOME_NAME ||
                                      WelcomeNameValid(paint.name, paint.name_bytes, NULL);
         }
     } else if (photos) {
@@ -1104,8 +1103,9 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
     if (stats.welcome &&
         (scene.welcome_generation != grant.generation || scene.welcome_page != stats.welcome_page ||
          scene.welcome_name_bytes != stats.welcome_name_bytes || scene.welcome_enabled != stats.welcome_enabled)) {
+        static const char *const pages[] = { "Intro", "Name", "Time zone" };
         printf("nova-wm: painted Welcome %s in Ring 3, name bytes %u, next %s, scene %u\n",
-               stats.welcome_page == NOVA_WM_WELCOME_INTRO ? "Intro" : "Name", stats.welcome_name_bytes,
+               pages[stats.welcome_page], stats.welcome_name_bytes,
                stats.welcome_enabled ? "enabled" : "disabled", grant.scene);
         fflush(stdout);
         scene.welcome_generation = grant.generation;

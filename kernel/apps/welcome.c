@@ -40,7 +40,7 @@
 #include "../wm/kbdlayout.h"
 
 enum { PG_WELCOME = NOVA_WM_WELCOME_INTRO, PG_NAME = NOVA_WM_WELCOME_NAME,
-       PG_TIMEZONE, PG_KEYBOARD, PG_DISPLAY, PG_DONE };
+       PG_TIMEZONE = NOVA_WM_WELCOME_TIMEZONE, PG_KEYBOARD, PG_DISPLAY, PG_DONE };
 
 #define W        WELCOME_WIDTH
 #define H        WELCOME_HEIGHT
@@ -52,7 +52,7 @@ enum { PG_WELCOME = NOVA_WM_WELCOME_INTRO, PG_NAME = NOVA_WM_WELCOME_NAME,
 #define CHIP_GAP 8
 #define MAX_MODES 20
 #define ROW_H    26                    /* Time zone: a row of the list */
-#define FIND_MAX 24
+#define FIND_MAX ((int)NOVA_WM_WELCOME_TZ_FIND)
 #define TEST_MAX 40                    /* Keyboard: what the test field holds */
 
 #define OWNER_KEY "Machine\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"
@@ -131,12 +131,7 @@ static GdiRect r_chip(int i)
 }
 static GdiRect off(GdiRect r, GdiRect c) { r.x += c.x; r.y += c.y; return r; }
 static GdiRect r_find(void)      { return RECT(SIDE_W + PAD, PAD + 72, W - SIDE_W - 2 * PAD, 32); }
-static GdiRect r_list(GdiRect c)                /* c: the client size */
-{
-    int y = PAD + 72 + 32 + 8, h = WelcomeNextRect(c).y - 12 - y;
-    return RECT(SIDE_W + PAD, y, W - SIDE_W - 2 * PAD, h - h % ROW_H);
-}
-static int     tz_rows(GdiRect c) { return r_list(c).h / ROW_H; }
+static int     tz_rows(GdiRect c) { return WelcomeTimezoneList(c).h / ROW_H; }
 static GdiRect r_test(GdiRect c)                /* Keyboard: the field to try the layout in */
 {
     return RECT(SIDE_W + PAD, WelcomeNextRect(c).y - 16 - 40, W - SIDE_W - 2 * PAD, 40);
@@ -232,6 +227,28 @@ static void export_welcome_icon(uint32_t scale, NovaWmIconPaint *icon, uint32_t 
     AppDescribeIcon(APP_WELCOME, NOVA_WM_WELCOME_ICON_SIDE, (int)scale, icon, pixels);
 }
 
+static const char *native_timezone_row(void *context, unsigned index)
+{
+    const Welcome *s = context;
+    return TzAt(s->tz_top + (int)index)->display;
+}
+
+static int welcome_timezone_rows(const Welcome *s, GdiRect c)
+{
+    int rows = tz_rows(c);
+    int remaining = TzCount() - s->tz_top;
+    return rows < remaining ? rows : remaining;
+}
+
+static void welcome_timezone_headline(const Welcome *s, char *out, size_t bytes)
+{
+    RtcTime t;
+    bool dst;
+    TzZoneLocalNow(s->tz, &t, &dst);
+    ksnprintf(out, bytes, "It is %u:%02u there now%s. Type a city to find its zone.",
+              t.hour, t.minute, dst ? " (daylight saving time)" : "");
+}
+
 static void welcome_paint(WND *w)
 {
     Welcome *s = w->user;
@@ -247,32 +264,11 @@ static void welcome_paint(WND *w)
 
     switch (s->page) {
     case PG_TIMEZONE: {
-        RtcTime t;
-        bool dst;
-        TzZoneLocalNow(s->tz, &t, &dst);
-        GdiTextLarge(x, y, "Choose your time zone", UI_TEXT);
-        ksnprintf(buf, sizeof(buf), "It is %u:%02u there now%s. Type a city to find its zone.",
-                  t.hour, t.minute, dst ? " (daylight saving time)" : "");
-        GdiTextT(x, y + 40, buf, UI_TEXT2);
-        GdiRect f = off(r_find(), c);
-        GdiRoundRect(f, 6, UI_CARD, GDI_TRANSPARENT);
-        GdiRoundBorderAlpha(f, 6, UI_ACCENT, s->flen ? 200 : 80);
-        if (s->flen) {
-            GdiTextT(f.x + 12, f.y + (f.h - GDI_FONT_H) / 2, s->find, UI_TEXT);
-            GdiFillRect(RECT(f.x + 12 + GdiTextW(s->find) + 1, f.y + 8, 2, f.h - 16), UI_ACCENT);
-        } else {
-            GdiTextT(f.x + 12, f.y + (f.h - GDI_FONT_H) / 2, "Find a city", UI_TEXT3);
-        }
-        GdiRect cl = RECT(0, 0, c.w, c.h), l = off(r_list(cl), c);
-        GdiRoundRect(l, 6, UI_CARD, GDI_TRANSPARENT);
-        for (int r = 0; r < tz_rows(cl) && s->tz_top + r < TzCount(); r++) {
-            int i = s->tz_top + r;
-            GdiRect row = RECT(l.x, l.y + r * ROW_H, l.w, ROW_H);
-            if (i == s->tz) GdiRoundRect(row, 6, UI_ACCENT, GDI_TRANSPARENT);
-            GdiTextT(row.x + 10, row.y + (ROW_H - GDI_FONT_H) / 2, TzAt(i)->display, i == s->tz ? GDI_WHITE : UI_TEXT);
-        }
-        WelcomePaintButton(off(WelcomeNextRect(c), c), s->tz_only ? "Save" : "Next", true, true);
-        WelcomePaintButton(off(WelcomeBackRect(c), c), s->tz_only ? "Cancel" : "Back", false, true);
+        welcome_timezone_headline(s, buf, sizeof(buf));
+        int rows = welcome_timezone_rows(s, c);
+        int selected = s->tz - s->tz_top + 1;
+        WelcomePaintTimezone(c, s->tz_only, buf, s->find, rows > 0 ? (unsigned)rows : 0,
+                             selected > 0 ? (unsigned)selected : 0, native_timezone_row, s);
         break; }
 
     case PG_KEYBOARD: {
@@ -490,7 +486,7 @@ static void welcome_mouse(WND *w, WmMouseMsg msg, int x, int y)
         for (int i = 0; i < nmodes(); i++)
             if (UiHit(r_chip(i), x, y)) { choose_mode(w, i); return; }
     if (s->page == PG_TIMEZONE) {
-        GdiRect l = r_list(cl);
+        GdiRect l = WelcomeTimezoneList(cl);
         if (msg == WM_MOUSE_WHEEL) {
             s->tz_top -= 3 * WmWheelDelta();
             if (s->tz_top > TzCount() - tz_rows(cl)) s->tz_top = TzCount() - tz_rows(cl);
@@ -641,9 +637,28 @@ bool WelcomeDescribePaint(const WND *w, uint64_t generation, unsigned scale,
 {
     if (!WelcomeIsWindow(w)) return false;
     const Welcome *state = w->user;
-    return WelcomeMakePaintSnapshot(WmClientRect(w), (unsigned)state->page, state->name,
-                                    (unsigned)state->len, generation, scale, export_welcome_icon,
-                                    dst, capacity, written);
+    GdiRect client = WmClientRect(w);
+    if (state->page == PG_TIMEZONE) {
+        int rows = welcome_timezone_rows(state, client);
+        if (rows < 0 || rows > (int)NOVA_WM_WELCOME_TZ_ROWS ||
+            state->flen < 0 || state->flen > FIND_MAX)
+            return false;
+        NovaWmWelcomeTimezone timezone = { .count = (UINT32)rows };
+        int selected = state->tz - state->tz_top + 1;
+        if (selected > 0 && selected <= rows) timezone.selected = (UINT32)selected;
+        welcome_timezone_headline(state, timezone.headline, sizeof(timezone.headline));
+        memcpy(timezone.find, state->find, (size_t)state->flen);
+        for (int i = 0; i < rows; ++i) {
+            const char *name = native_timezone_row(w->user, (unsigned)i);
+            size_t bytes = strlen(name);
+            if (bytes >= sizeof(timezone.rows[i])) return false;
+            memcpy(timezone.rows[i], name, bytes);
+        }
+        return WelcomeMakeTimezoneSnapshot(client, state->tz_only, &timezone, generation, scale,
+                                           export_welcome_icon, dst, capacity, written);
+    }
+    return WelcomeMakePaintSnapshot(client, (unsigned)state->page, state->name, (unsigned)state->len,
+                                    generation, scale, export_welcome_icon, dst, capacity, written);
 }
 
 void WelcomeOpen(void)      { welcome_open(false, false, false); }

@@ -19,7 +19,7 @@ from wm_scene import (
 )
 
 VGA = ('-vga', 'none', '-device', 'VGA,vgamem_mb=8,xres=1920,yres=1080')
-ACK = re.compile(r'nova-wm: painted Welcome (Intro|Name) in Ring 3, name bytes (\d+), '
+ACK = re.compile(r'nova-wm: painted Welcome (Intro|Name|Time zone) in Ring 3, name bytes (\d+), '
                  r'next (enabled|disabled), scene (\d+)')
 PANEL = (32, 32, 32)
 ACCENT = (76, 194, 255)
@@ -85,9 +85,9 @@ def committed(log, since, page, name_bytes, enabled):
             (enabled is None or (latest[3] == 'enabled') == enabled))
 
 
-def frame(nova, output, presenter, phase, since, name_bytes=None):
+def frame(nova, output, presenter, phase, since, name_bytes=None, *, timezone_ring3=False):
     page_index, enabled = PHASES[phase]
-    page = ('Intro', 'Name', None)[page_index]
+    page = ('Intro', 'Name', 'Time zone' if timezone_ring3 else None)[page_index]
     if presenter == 'ring3':
         if page:
             wait_serial(output, 0, f'{phase}: no current Welcome paint ACK',
@@ -162,7 +162,7 @@ def capture(args):
         since = len(serial_text(output))
         nova.qmp.key('ret')
         wait_serial(output, since, 'Time zone page did not open', lambda log: '[WELCOME] Page 3' in log)
-        frame(nova, output, args.presenter, 'time-zone-native', since)
+        frame(nova, output, args.presenter, 'time-zone-native', since, timezone_ring3=args.timezone_ring3)
 
         since = len(serial_text(output))
         nova.qmp.key('esc')
@@ -210,6 +210,7 @@ def main():
     record.add_argument('presenter', choices=('legacy', 'ring3'))
     record.add_argument('image', type=Path)
     record.add_argument('output', type=Path)
+    record.add_argument('--timezone-ring3', action='store_true')
     check = commands.add_parser('compare')
     check.add_argument('legacy', type=Path)
     check.add_argument('ring3', type=Path)

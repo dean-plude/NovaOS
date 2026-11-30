@@ -19,7 +19,7 @@ un volume case-sensitive.
 | Fase | Stato | Dipendenza o criterio di uscita |
 | --- | --- | --- |
 | M0 | Build e boot macOS PASS, suite in corso | Build della revisione esatta, boot, suite, screenshot, misure e profili grafici riproducibili |
-| M1 | In corso | Scanout e allocazione decoder integrati. Restano target raster, servizi e verifiche complessive |
+| M1 | In corso | Raster, composizione, cornici e servizi integrati. Restano le verifiche finali e l’adattatore dei client |
 | M2 | Sviluppo isolato | M1. PE avviato con identità legata all’oggetto processo, IPC, grant, revoca e rundown verificati |
 | M3 | Pendente | M1–M2. Scene e superfici reali, composizione Ring 3, damage, un presenter e pixel parity |
 | M4 | Pendente | M3. Risorse e painter della shell e delle app, servizi e schermi privilegiati delimitati |
@@ -167,12 +167,21 @@ nella singola esecuzione. `capture-scenes.py` usa il normale harness
 dell'orologio circoscritte nel profilo 1920×1080, coordinate
 `(26,63)-(150,86)` e `(1823,1023)-(1897,1037)`.
 
-La suite core, lo smoke hotplug VirtIO 2D e la suite GPU sono in corso.
-La configurazione core macOS non espone PulseAudio in QEMU. Il profilo
-GPU usa il QEMU del bundle UTM con lo stesso guest NovaOS x86. Ha
-raggiunto il desktop su entrambi i monitor e completato le installazioni
-Mesa, DXVK e Venus della suite. Evidenze in `core/`, `monitors/` e
-`gpu/`.
+La suite core completa è in corso. La configurazione core macOS non
+espone PulseAudio in QEMU. Hotplug VirtIO 2D ha superato 1 test su 1.
+Il profilo GPU, QEMU del bundle UTM con il guest NovaOS x86, ha
+superato 11 dei 23 test selezionati. Sono passati monitor multipli,
+llvmpipe x64/x86 (inclusi i colori), presentazione diretta OpenGL
+x64/x86 e ritorno al fallback con occlusione. I quattro campioni RGB
+delle finestre nel percorso diretto sono esatti. I test virgl generali
+falliscono il requisito GL ≥ 3.0 su questo backend GL 2.1. Venus
+rifiuta l'allocazione del primo blob host 3D sulla baseline e lo fa
+anche dopo aver caricato le librerie Vulkan del bundle. Le prove
+DXVK/DComp hardware falliscono di conseguenza. Nel profilo software
+separato, `d3dtest` x64/x86 riporta 17 pass e 0 fallimenti interni
+con llvmpipe. Il verdict upstream di quei due casi richiede Venus.
+Passano inoltre i quattro casi D3D9 e shared texture via DXVK software.
+I report sono in `core/`, `monitors/` e `gpu/`.
 
 ## Checkpoint M1
 
@@ -180,13 +189,18 @@ Mesa, DXVK e Venus della suite. Evidenze in `core/`, `monitors/` e
 | --- | --- | --- |
 | `c8ea50da` | Risorse raster, allocator per PNG e ICO | Build kernel e immagine macOS PASS. 5 test di decodifica e asset PASS. PNG compilato come COFF x64. Quattro scene QMP identiche salvo le cifre dell'orologio |
 | `b199e783` | Scanout, copia 1× e media 2× dei pixel | Build incrementale macOS da baseline PASS. Test host di copia parziale e ASan/UBSan PASS. Quattro scene QMP identiche salvo le cifre dell'orologio |
-| In verifica | Renderer delle cornici e relativo hit test | Build combinata su macOS PASS. Verifica QMP in corso con l'immagine `frames/nova.img` |
-| Attivo, ramo isolato | Raster GDI, target RAM e adattatore HAL | Conserva ritagli, cache, sfocatura, cursore e ordine delle pagine. Dipende dall'allocator M1 |
-| Attivo, ramo isolato | Broker M2, avvio PE e rundown | Contratto preliminare `NtNovaWmCtl` 0x022C a layout fisso. Identità legata all'oggetto processo prima dell'avvio del primo thread. Nessun grant display integrato |
+| `8933cdf8` | Cornici, decorazioni e geometria comune al hit test | Build macOS, COFF x64 e quattro scene QMP PASS |
+| `fd7b47e9` | Servizi di painting, timer e snapshot file | Build macOS e quattro scene QMP PASS |
+| `dcca0476` | Raster GDI, target RAM e adattatore HAL | Build macOS, COFF x64, host e ASan/UBSan PASS. Il confronto host produce 208.954.025 byte identici con origine negativa, DPI misti, redraw parziale, cache e cursore. Quattro scene QMP PASS |
+| `f0e8d155` | Sequenza delle operazioni di composizione | Build incrementale macOS, COFF x64 e quattro scene QMP PASS |
+| Attivo, ramo isolato | Painter del bitmap Win32 | Stessi ritagli, righe, stride, offset di embedding e scala dell'originale. Consumo futuri snapshot M3 |
+| `79f95fd58`, ramo isolato | Broker M2, avvio PE e rundown | Contratto privato `NtNovaWmCtl` 0x022C, prefissi fissi da 32 byte. Identità legata all'oggetto processo. Build opt-in macOS PASS. Verifica QEMU in corso. Il grant display è in sviluppo separato |
 
-Nessuna ABI Windows o syscall modificata dai commit M1 integrati. M0
-resta aperta per la convalida della baseline; il lavoro M1 e M2
-procede per blocchi separati. I risultati pixel indicati confrontano
+Nessuna ABI Windows o syscall modificata dai commit M1 integrati.
+I nove self-test core mirati del raster integrato sono passati,
+inclusi GUI, input, DPI, thread delle finestre x64, DComp x64,
+account, UAC e Settings. M0 resta aperta fino alla fine della suite
+core. Il lavoro M1 e M2 procede per blocchi separati. I risultati pixel indicati confrontano
 due build Ring 0. La prova Ring 3 sarà eseguibile dopo M3.
 
 ### Prossimi task eseguibili

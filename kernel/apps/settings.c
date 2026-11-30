@@ -2458,6 +2458,7 @@ bool SettingsCommitBackgroundPaint(WND *w, const NovaWmSettingsBackgroundPaint *
     if (pos != p->content_pos) return false;
 
     GdiRect saved = GdiClipRect(), view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
+    GdiResetClip();
     if (GdiInClip(view)) {
         GdiSetClip(view);
         st->nhits = 0;
@@ -2470,8 +2471,8 @@ bool SettingsCommitBackgroundPaint(WND *w, const NovaWmSettingsBackgroundPaint *
         for (unsigned i = 0; i < nc; i++)
             hit(st, SettingsBackgroundAddButton(x, a.add_y + 26 + (int)i * ADD_ROW_H, f.pw),
                 c, PH_ADD_PICTURE, 0, cand[i]);
-        GdiSetClip(saved);
     }
+    GdiSetClip(saved);
     describe_navigation(st, c, &f, &st->nb, NULL);
     st->sb = content;
     if (st->sb.pos != pos) WmInvalidate();

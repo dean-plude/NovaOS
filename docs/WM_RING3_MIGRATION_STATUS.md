@@ -23,9 +23,9 @@ un volume case-sensitive.
 | M2 | Gate del grant superato | PE in Ring 3, grant dedicato e scrittura autorizzata verificati in QEMU. Il desktop di default usa ancora il WM legacy |
 | M3 | Gate software superato nel profilo VGA a un monitor | Scene Win32 x64/x86 sovrapposte, spostate e ridimensionate a 1×/2×. Aggiornamento parziale a 2× con ACK e parità QMP |
 | M4 | Shell e app native ordinarie renderizzate dal processo WM | Restano casi limite che richiamano il compositor di compatibilità e UI di setup/recovery delimitate |
-| M5 | Deleghe di geometria, focus e capture verificate | M2–M4. Geometria, focus, Z-order, routing, relazioni tra finestre e lifetime con una sola autorità |
+| M5 | Policy ordinarie di geometria, attivazione e focus delegate per Win32 x64/x86 e finestre native ammesse | Restano lifecycle, relazioni speciali e altri stati di input mantenuti dal broker del kernel |
 | M6 | VGA, VirtIO 2D e avvio VirGL verificati | Restano transizioni GPU e configurazioni di uscita con percorso nativo |
-| M7 | Ring 3 predefinito nelle nuove build sui display supportati | Restano il ritiro del renderer ordinario legacy, le UI native residue e il completamento dell’autorità e del percorso GPU |
+| M7 | Avvio normale Ring 3 verificato su VGA e VirGL, con ripresa dopo crash | Il renderer kernel resta percorso di compatibilità e per le scene/uscite non ammesse. Il suo ritiro ordinario e la policy WM autorevole completa sono aperti |
 
 ## Inventario e ownership
 
@@ -689,7 +689,10 @@ worktree `LuceOS-wm-ring3-scene-test`.
 - La build macOS `c632d3b7` ha mostrato Start Home in Ring 3 su
   VGA. Dopo la terminazione del PID 100 è apparsa la schermata
   di recupero. Il PID 184 ha confermato un nuovo frame completo
-  nella sessione 1001 (`m7-native-recovery-smoke/`).
+  nella sessione 1001 (`m7-native-recovery-smoke/`). La build
+  `fa1879e7` aggiunge il rendering multi-monitor e multi-finestra
+  e la delega delle policy ordinarie delle app native.
+  Il suo smoke QEMU è in corso.
   Bootstrap, consenso e login mantengono i propri percorsi.
 - `SetFocus` può delegare la promozione di un top-level ordinario
   su x64 e WoW64. WoW64 può usare la delega di foreground.

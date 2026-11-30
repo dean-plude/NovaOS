@@ -170,12 +170,16 @@ def replay_writer(args, client, spice_socket, output, serial, emulator, stream):
     type_guest(stream, 'serial on')
     serial_pattern(serial, emulator, start, r'\[TERM-DONE\]')
     if args.mesa_stage:
-        start = serial.stat().st_size
-        type_guest(stream, 'store install Mesa 3D')
-        result = serial_pattern(serial, emulator, start, r'\[STORE\] Mesa 3D: ([^\r\n]+)', 1200)
-        if not result[1].startswith('Installed'):
-            raise RuntimeError(result[0])
-        serial_pattern(serial, emulator, start, r'\[TERM-DONE\]')
+        # The stock Venus bundle also contains the separate VirGL WGL
+        # libraries. The Mesa 3D bundle only installs the software ICD.
+        for package in ('Mesa 3D', 'Venus'):
+            start = serial.stat().st_size
+            type_guest(stream, f'store install {package}')
+            result = serial_pattern(serial, emulator, start,
+                                    rf'\[STORE\] {re.escape(package)}: ([^\r\n]+)', 1200)
+            if not result[1].startswith('Installed'):
+                raise RuntimeError(result[0])
+            serial_pattern(serial, emulator, start, r'\[TERM-DONE\]')
 
     start = serial.stat().st_size
     # Stock presents the red quadrant for six seconds after reporting geometry.

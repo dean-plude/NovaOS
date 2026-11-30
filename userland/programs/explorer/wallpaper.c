@@ -1,4 +1,4 @@
-/* Explorer owns the bitmap and renders it into its USER32 client surface. */
+/* Explorer paints each monitor into its own USER32 desktop window. */
 #include "wallpaper.h"
 #include "preview.h"
 #include "desktop_icons.h"
@@ -49,6 +49,8 @@ enum {
     WALLPAPER_SURFACE_WIDTH = 2560,
     WALLPAPER_SURFACE_HEIGHT = 1600,
     WAVE_SAMPLE_STEP = 8,
+    WALLPAPER_SECONDARIES = WALLPAPER_MONITORS - 1,
+    WALLPAPER_DEVICE_NAME = sizeof(((MONITORINFOEXW *)0)->szDevice) / sizeof(WCHAR),
     GDIP_CLIP_REPLACE = 0,
     GDIP_LINEAR_VERTICAL = 1,
     GDIP_WRAP_TILE = 0,
@@ -57,12 +59,33 @@ enum {
 
 typedef struct {
     RECT bounds;
-    RECT monitors[WALLPAPER_MONITORS];
+    WCHAR device[WALLPAPER_DEVICE_NAME];
+    BOOL primary;
+} WallpaperMonitor;
+
+typedef struct {
+    WallpaperMonitor monitors[WALLPAPER_MONITORS];
     unsigned count;
-    BOOL invalid;
 } WallpaperLayout;
 
-static WallpaperLayout g_layout;
+typedef struct {
+    HWND window;
+    WCHAR device[WALLPAPER_DEVICE_NAME];
+} WallpaperOutput;
+
+static const WCHAR wallpaper_class[] = L"NovaExplorerWallpaper";
+static HWND g_primary;
+static WallpaperOutput g_outputs[WALLPAPER_SECONDARIES];
+static ATOM g_class;
+
+static BOOL paint_desktop(HWND window, BOOL primary);
+
+static LRESULT CALLBACK secondary_proc(HWND window, UINT message, WPARAM wp, LPARAM lp)
+{
+    if (message == WM_PAINT && paint_desktop(window, FALSE)) return 0;
+    if (message == WM_CLOSE) return 0;
+    return DefWindowProcW(window, message, wp, lp);
+}
 
 static unsigned desktop_theme(void)
 {
@@ -112,59 +135,143 @@ static BOOL CALLBACK collect_monitor(HMONITOR monitor, HDC dc, LPRECT rect, LPAR
     (void)dc;
     (void)rect;
     WallpaperLayout *layout = (WallpaperLayout *)context;
-    MONITORINFO info = {.cbSize = sizeof(info)};
-    if (layout->count == WALLPAPER_MONITORS || !GetMonitorInfoW(monitor, &info) ||
-        IsRectEmpty(&info.rcMonitor)) {
-        layout->invalid = TRUE;
-        return FALSE;
-    }
-    if (layout->count) UnionRect(&layout->bounds, &layout->bounds, &info.rcMonitor);
-    else layout->bounds = info.rcMonitor;
-    layout->monitors[layout->count++] = info.rcMonitor;
+    if (layout->count == WALLPAPER_MONITORS) return FALSE;
+    MONITORINFOEXW info = {.cbSize = sizeof(info)};
+    if (!GetMonitorInfoW(monitor, &info) || IsRectEmpty(&info.rcMonitor)) return TRUE;
+
+    WallpaperMonitor *output = &layout->monitors[layout->count++];
+    output->bounds = info.rcMonitor;
+    output->primary = (info.dwFlags & MONITORINFOF_PRIMARY) != 0;
+    lstrcpyW(output->device, info.szDevice);
     return TRUE;
 }
 
-static BOOL preview_layout(HWND desktop, WallpaperLayout *layout)
+static BOOL output_fits(const RECT *bounds)
 {
-    /* Explorer's DPI-unaware HWND uses desktop-logical coordinates. USER
-     * and the compositor scale its surface independently on each output. */
-    HANDLE awareness = GetWindowDpiAwarenessContext(desktop);
-    if (!AreDpiAwarenessContextsEqual(awareness, DPI_AWARENESS_CONTEXT_UNAWARE) ||
-        !EnumDisplayMonitors(NULL, NULL, collect_monitor, (LPARAM)layout) ||
-        layout->invalid || !layout->count)
-        return FALSE;
-
-    int64_t width = (int64_t)layout->bounds.right - layout->bounds.left;
-    int64_t height = (int64_t)layout->bounds.bottom - layout->bounds.top;
-    /* All monitors share one HWND's backing bitmap during the preview. */
+    int64_t width = (int64_t)bounds->right - bounds->left;
+    int64_t height = (int64_t)bounds->bottom - bounds->top;
+    /* This is the USER backing-store limit for one HWND. */
     return width > 0 && width <= WALLPAPER_SURFACE_WIDTH &&
            height > 0 && height <= WALLPAPER_SURFACE_HEIGHT;
+}
+
+static const WallpaperMonitor *primary_output(const WallpaperLayout *layout)
+{
+    for (unsigned i = 0; i < layout->count; ++i) {
+        const WallpaperMonitor *monitor = &layout->monitors[i];
+        if (monitor->primary && output_fits(&monitor->bounds)) return monitor;
+    }
+    return NULL;
+}
+
+static WallpaperOutput *find_output(LPCWSTR device)
+{
+    for (unsigned i = 0; i < WALLPAPER_SECONDARIES; ++i)
+        if (g_outputs[i].window && !lstrcmpiW(g_outputs[i].device, device)) return &g_outputs[i];
+    return NULL;
+}
+
+static void destroy_output(WallpaperOutput *output)
+{
+    HWND window = output->window;
+    *output = (WallpaperOutput){0};
+    if (window) DestroyWindow(window);
+}
+
+static HWND create_output(const RECT *bounds)
+{
+    HINSTANCE instance = GetModuleHandleW(NULL);
+    if (!g_class) {
+        WNDCLASSW cls = {
+            .lpfnWndProc = secondary_proc, .hInstance = instance, .lpszClassName = wallpaper_class,
+        };
+        g_class = RegisterClassW(&cls);
+        if (!g_class) return NULL;
+    }
+    HWND window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wallpaper_class, NULL,
+                                  WS_POPUP, bounds->left, bounds->top,
+                                  bounds->right - bounds->left, bounds->bottom - bounds->top,
+                                  NULL, NULL, instance, NULL);
+    if (window && !RegisterDesktopWindow(window)) {
+        DestroyWindow(window);
+        return NULL;
+    }
+    return window;
+}
+
+static BOOL place_output(HWND window, const RECT *bounds)
+{
+    RECT current;
+    if (GetWindowRect(window, &current) && EqualRect(&current, bounds)) return TRUE;
+    return SetWindowPos(window, NULL, bounds->left, bounds->top,
+                        bounds->right - bounds->left, bounds->bottom - bounds->top,
+                        SWP_NOACTIVATE | SWP_NOZORDER);
+}
+
+static void refresh_secondaries(const WallpaperLayout *layout)
+{
+    for (unsigned i = 0; i < WALLPAPER_SECONDARIES; ++i) {
+        WallpaperOutput *output = &g_outputs[i];
+        if (!output->window) continue;
+        BOOL keep = FALSE;
+        for (unsigned j = 0; j < layout->count; ++j) {
+            const WallpaperMonitor *monitor = &layout->monitors[j];
+            if (!monitor->primary && output_fits(&monitor->bounds) &&
+                !lstrcmpiW(monitor->device, output->device)) keep = TRUE;
+        }
+        if (!keep || !IsWindow(output->window)) destroy_output(output);
+    }
+
+    for (unsigned i = 0; i < layout->count; ++i) {
+        const WallpaperMonitor *monitor = &layout->monitors[i];
+        if (monitor->primary || !output_fits(&monitor->bounds)) continue;
+        WallpaperOutput *output = find_output(monitor->device);
+        if (output) {
+            if (!place_output(output->window, &monitor->bounds)) {
+                destroy_output(output);
+                continue;
+            }
+        } else {
+            for (unsigned slot = 0; slot < WALLPAPER_SECONDARIES; ++slot)
+                if (!g_outputs[slot].window) { output = &g_outputs[slot]; break; }
+            if (!output) continue;
+            output->window = create_output(&monitor->bounds);
+            if (!output->window) continue;
+            lstrcpyW(output->device, monitor->device);
+        }
+        if (!IsWindowVisible(output->window)) ShowWindow(output->window, SW_SHOWNOACTIVATE);
+        InvalidateRect(output->window, NULL, FALSE);
+    }
 }
 
 void ExplorerWallpaperRefresh(HWND desktop)
 {
     WallpaperLayout layout = {0};
-    if (ExplorerPreviewEnabled(L"ExplorerWallpaperPreview") && preview_layout(desktop, &layout)) {
-        const RECT *bounds = &layout.bounds;
-        int width = bounds->right - bounds->left, height = bounds->bottom - bounds->top;
-        if (SetWindowPos(desktop, NULL, bounds->left, bounds->top, width, height,
-                         SWP_NOACTIVATE | SWP_NOZORDER)) {
-            if (!g_gdiplus) {
-                GdiplusStartupInput input = {.GdiplusVersion = 1};
-                if (GdiplusStartup(&g_gdiplus, &input, NULL) != 0) g_gdiplus = 0;
-            }
-            if (g_wallpaper) GdipDisposeImage(g_wallpaper);
-            g_theme = desktop_theme();
-            g_wallpaper = g_gdiplus && ExplorerWallpaperIsAurora() ?
-                load_wallpaper(&g_width, &g_height) : NULL;
-            g_layout = layout;
-            ShowWindow(desktop, SW_SHOWNOACTIVATE);
-            InvalidateRect(desktop, NULL, FALSE);
-            return;
-        }
+    const WallpaperMonitor *primary = NULL;
+    HANDLE awareness = GetWindowDpiAwarenessContext(desktop);
+    if (ExplorerPreviewEnabled(L"ExplorerWallpaperPreview") &&
+        AreDpiAwarenessContextsEqual(awareness, DPI_AWARENESS_CONTEXT_UNAWARE) &&
+        EnumDisplayMonitors(NULL, NULL, collect_monitor, (LPARAM)&layout))
+        primary = primary_output(&layout);
+
+    if (!primary || !place_output(desktop, &primary->bounds)) {
+        if (IsWindowVisible(desktop)) ShowWindow(desktop, SW_HIDE);
+        ExplorerWallpaperRelease();
+        return;
     }
-    if (IsWindowVisible(desktop)) ShowWindow(desktop, SW_HIDE);
-    ExplorerWallpaperRelease();
+
+    if (!g_gdiplus) {
+        GdiplusStartupInput input = {.GdiplusVersion = 1};
+        if (GdiplusStartup(&g_gdiplus, &input, NULL) != 0) g_gdiplus = 0;
+    }
+    if (g_wallpaper) GdipDisposeImage(g_wallpaper);
+    g_theme = desktop_theme();
+    g_wallpaper = g_gdiplus && ExplorerWallpaperIsAurora() ?
+        load_wallpaper(&g_width, &g_height) : NULL;
+    g_primary = desktop;
+    if (!IsWindowVisible(desktop)) ShowWindow(desktop, SW_SHOWNOACTIVATE);
+    InvalidateRect(desktop, NULL, FALSE);
+    refresh_secondaries(&layout);
 }
 
 typedef struct {
@@ -226,9 +333,12 @@ static void paint_waves(WallpaperDrawing *draw, NovaWallpaperRect r, int logical
 
     NovaWallpaperWaveBounds bounds = {r.w, r.h, r.y};
     GpPoint points[WALLPAPER_SURFACE_WIDTH / WAVE_SAMPLE_STEP + 4];
+    int step = WAVE_SAMPLE_STEP;
+    if (r.w > WALLPAPER_SURFACE_WIDTH)
+        step = (r.w - 1) / (WALLPAPER_SURFACE_WIDTH / WAVE_SAMPLE_STEP) + 1;
     for (unsigned layer = 0; layer < sizeof(theme->wave) / sizeof(theme->wave[0]); ++layer) {
         int count = 0;
-        for (int x = 0; x < r.w; x += WAVE_SAMPLE_STEP)
+        for (int x = 0; x < r.w; x += step)
             points[count++] = (GpPoint){r.x + x, NovaWallpaperWaveTop(bounds, layer, (logical_left + x) * 256) / 256};
         points[count++] = (GpPoint){r.x + r.w, NovaWallpaperWaveTop(bounds, layer, (logical_left + r.w) * 256) / 256};
         points[count++] = (GpPoint){r.x + r.w, r.y + r.h};
@@ -238,16 +348,14 @@ static void paint_waves(WallpaperDrawing *draw, NovaWallpaperRect r, int logical
     }
 }
 
-static void paint_monitor(WallpaperDrawing *draw, RECT monitor, const RECT *dirty)
+static void paint_monitor(WallpaperDrawing *draw, const RECT *client, const RECT *dirty, int logical_left)
 {
-    int logical_left = monitor.left;
-    OffsetRect(&monitor, -g_layout.bounds.left, -g_layout.bounds.top);
     RECT clip;
-    if (!IntersectRect(&clip, &monitor, dirty) ||
+    if (!IntersectRect(&clip, client, dirty) ||
         GdipSetClipRectI(draw->graphics, clip.left, clip.top, clip.right - clip.left,
                         clip.bottom - clip.top, GDIP_CLIP_REPLACE) != 0) return;
 
-    NovaWallpaperRect r = {monitor.left, monitor.top, monitor.right - monitor.left, monitor.bottom - monitor.top};
+    NovaWallpaperRect r = {client->left, client->top, client->right - client->left, client->bottom - client->top};
     if (ExplorerWallpaperIsAurora()) {
         if (!paint_picture(draw->graphics, r)) {
             const NovaWallpaperDrawing recipe = {draw, paint_gradient, paint_fill, paint_circle};
@@ -259,33 +367,40 @@ static void paint_monitor(WallpaperDrawing *draw, RECT monitor, const RECT *dirt
     }
 }
 
-BOOL ExplorerWallpaperPaint(HWND desktop)
+static BOOL paint_desktop(HWND window, BOOL primary)
 {
-    if (!g_layout.count) return FALSE;
-
     PAINTSTRUCT paint;
-    HDC hdc = BeginPaint(desktop, &paint);
+    HDC hdc = BeginPaint(window, &paint);
     if (!hdc) return FALSE;
     FillRect(hdc, &paint.rcPaint, (HBRUSH)GetStockObject(BLACK_BRUSH));
+
+    RECT client;
+    POINT origin = {0};
     WallpaperDrawing drawing = {0};
-    if (g_gdiplus && !GdipCreateFromHDC(hdc, &drawing.graphics)) {
+    if (g_gdiplus && GetClientRect(window, &client) &&
+        ClientToScreen(window, &origin) && !GdipCreateFromHDC(hdc, &drawing.graphics)) {
         if (!GdipCreateSolidFill(0, &drawing.solid)) {
-            for (unsigned i = 0; i < g_layout.count; ++i)
-                paint_monitor(&drawing, g_layout.monitors[i], &paint.rcPaint);
+            paint_monitor(&drawing, &client, &paint.rcPaint, origin.x);
             GdipDeleteBrush(drawing.solid);
         }
         GdipDeleteGraphics(drawing.graphics);
     }
-    ExplorerDesktopIconsPaint(desktop, hdc);
-    EndPaint(desktop, &paint);
+    if (primary) ExplorerDesktopIconsPaint(window, hdc);
+    EndPaint(window, &paint);
     return TRUE;
+}
+
+BOOL ExplorerWallpaperPaint(HWND desktop)
+{
+    return desktop == g_primary && paint_desktop(desktop, TRUE);
 }
 
 void ExplorerWallpaperRelease(void)
 {
+    g_primary = NULL;
+    for (unsigned i = 0; i < WALLPAPER_SECONDARIES; ++i) destroy_output(&g_outputs[i]);
     if (g_wallpaper) GdipDisposeImage(g_wallpaper);
     g_wallpaper = NULL;
-    g_layout.count = 0;
     if (g_gdiplus) GdiplusShutdown(g_gdiplus);
     g_gdiplus = 0;
 }

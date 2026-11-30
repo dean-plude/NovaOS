@@ -864,7 +864,7 @@ void wnd_set_pos(Wnd *w, HWND after, int x, int y, int cx, int cy, UINT flags)
  * The desktop's window for a top-level window: made when it is first
  * shown (hidden helper windows never need one)
  * ----------------------------------------------------------------------- */
-static int kernel_window(Wnd *w)
+static int kernel_window(Wnd *w, UINT32 flags)
 {
     if (w->kid) return 1;
     GuiCreate gc;
@@ -873,7 +873,7 @@ static int kernel_window(Wnd *w)
     bitmap_rect(w, &b);
     gc.x = b.left; gc.y = b.top; gc.w = b.right - b.left; gc.h = b.bottom - b.top;
     gc.title = (UINT64)(ULONG_PTR)(w->text ? w->text : L"");
-    gc.flags = GUI_HIDDEN | GUI_HOVER;
+    gc.flags = GUI_HIDDEN | GUI_HOVER | flags;
     if (dpi_wnd_aware(w)) {                                 /* logical pixels for the desktop */
         INT32 l[4];
         dpi_to_kernel(w, &b, l);
@@ -890,7 +890,7 @@ static int kernel_window(Wnd *w)
     }
     if (w->exstyle & WS_EX_NOACTIVATE) gc.flags |= GUI_NOACTIVATE;
     Wnd *o = w->owner ? top_of(w->owner) : NULL;
-    if (o && !o->kid && o != w) kernel_window(o);
+    if (o && !o->kid && o != w) kernel_window(o, 0);
     gc.owner = o ? o->kid : 0;
     if (!NtNovaGuiCreate(&gc) || !gc.hwnd) return 0;
     w->kid = (UINT32)gc.hwnd;
@@ -927,7 +927,7 @@ static int kernel_window(Wnd *w)
     return 1;
 }
 
-int ensure_kernel_window(Wnd *w) { return kernel_window(w); }
+int ensure_kernel_window(Wnd *w) { return kernel_window(w, 0); }
 
 /* A back buffer to draw into (before the window is shown too) */
 int ensure_back(Wnd *t)
@@ -1283,7 +1283,7 @@ static BOOL show_window(HWND h, int cmd, int delegate)
         if (show) {
             w->style |= WS_VISIBLE;
             BOOL first_show = !w->kid;
-            if (!kernel_window(w)) return was;
+            if (!kernel_window(w, 0)) return was;
             int op;
             switch (cmd) {
             case SW_SHOWMINIMIZED: case SW_MINIMIZE: case SW_SHOWMINNOACTIVE: case SW_FORCEMINIMIZE: op = 2; break;
@@ -1609,7 +1609,7 @@ USERAPI BOOL NovaAppBarCall(HWND h, DWORD op, UINT edge, UINT callback, RECT *re
     u32_lock();
     Wnd *w = W_quiet(h);
     BOOL ok = w && w != desktop() && top_of(w) == w && !w->owner &&
-              (w->kid || (op == NOVA_APPBAR_NEW && kernel_window(w))) &&
+              (w->kid || (op == NOVA_APPBAR_NEW && kernel_window(w, 0))) &&
               NtNovaGuiCtl(w->kid, NOVA_GUI_CTL_APPBAR, op, &req);
     u32_unlock();
     if (ok && (op == NOVA_APPBAR_QUERYPOS || op == NOVA_APPBAR_SETPOS)) {
@@ -1621,18 +1621,30 @@ USERAPI BOOL NovaAppBarCall(HWND h, DWORD op, UINT edge, UINT callback, RECT *re
 
 USERAPI HWND GetShellWindow(void)
 {
-    return (HWND)(ULONG_PTR)NtNovaGuiCtl(0, NOVA_GUI_CTL_SHELL_WINDOW, 0, NULL);
+    return (HWND)(ULONG_PTR)NtNovaGuiCtl(0, NOVA_GUI_CTL_SHELL_WINDOW, NOVA_GUI_SHELL_GET, NULL);
+}
+
+static BOOL publish_desktop_window(HWND h, UINT operation)
+{
+    u32_lock();
+    Wnd *w = W_quiet(h);
+    BOOL ok = w && w != desktop() && top_of(w) == w && !w->owner && !w->foreign_parent &&
+              !(w->flags & (WF_MESSAGE_ONLY | WF_DESTROYING)) &&
+              kernel_window(w, NOVA_GUI_DESKTOP_BACKING) &&
+              NtNovaGuiCtl(w->kid, NOVA_GUI_CTL_SHELL_WINDOW, operation, NULL);
+    u32_unlock();
+    if (!ok) SetLastError(ERROR_ACCESS_DENIED);
+    return ok;
 }
 
 USERAPI BOOL SetShellWindow(HWND h)
 {
-    u32_lock();
-    Wnd *w = W_quiet(h);
-    BOOL ok = w && w != desktop() && top_of(w) == w && !w->owner && kernel_window(w) &&
-              NtNovaGuiCtl(w->kid, NOVA_GUI_CTL_SHELL_WINDOW, 1, NULL);
-    u32_unlock();
-    if (!ok) SetLastError(ERROR_ACCESS_DENIED);
-    return ok;
+    return publish_desktop_window(h, NOVA_GUI_SHELL_SET);
+}
+
+USERAPI BOOL RegisterDesktopWindow(HWND h)
+{
+    return publish_desktop_window(h, NOVA_GUI_SHELL_ADD_DESKTOP);
 }
 
 USERAPI HWND GetParent(HWND h)

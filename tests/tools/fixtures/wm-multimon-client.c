@@ -1,7 +1,24 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+
+#ifdef NOVA_NATIVE_SHELL_REPLAY
+#define TEST_EXECUTABLE "C:\\Programs\\wmmulti.exe"
+static void trace(const char *format, ...)
+{
+    char text[256];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(text, sizeof(text), format, args);
+    va_end(args);
+    OutputDebugStringA(text);
+}
+#define printf(...) trace(__VA_ARGS__)
+#else
+#define TEST_EXECUTABLE "C:\\Tests\\wmmulti.exe"
+#endif
 
 static COLORREF color;
 
@@ -33,9 +50,13 @@ static int launch(char *args)
 
 int main(int argc, char **argv)
 {
-    if (argc != 2) return 1;
-    BOOL left = !strcmp(argv[1], "pair-left") || !strcmp(argv[1], "secondary-left");
-    if (!strcmp(argv[1], "pair") || (left && !strcmp(argv[1], "pair-left"))) {
+    const char *phase = argc == 2 ? argv[1] : NULL;
+#ifdef NOVA_NATIVE_SHELL_REPLAY
+    if (!phase) phase = NOVA_NATIVE_SHELL_REPLAY;
+#endif
+    if (!phase) return 1;
+    BOOL left = !strcmp(phase, "pair-left") || !strcmp(phase, "secondary-left");
+    if (!strcmp(phase, "pair") || !strcmp(phase, "pair-left")) {
         DEVMODEA primary = {
             .dmSize = sizeof(primary), .dmFields = DM_PELSWIDTH | DM_PELSHEIGHT,
             .dmPelsWidth = 1280, .dmPelsHeight = 800,
@@ -55,13 +76,13 @@ int main(int argc, char **argv)
         fflush(stdout);
         if (code != DISP_CHANGE_SUCCESSFUL) return 1;
         Sleep(4000);
-        char start[] = "C:\\Tests\\wmmulti.exe primary";
-        char above[] = "C:\\Tests\\wmmulti.exe secondary";
-        char beside[] = "C:\\Tests\\wmmulti.exe secondary-left";
+        char start[] = TEST_EXECUTABLE " primary";
+        char above[] = TEST_EXECUTABLE " secondary";
+        char beside[] = TEST_EXECUTABLE " secondary-left";
         return launch(start) && launch(left ? beside : above) ? 0 : 1;
     }
-    int primary = !strcmp(argv[1], "primary");
-    if (!primary && !left && strcmp(argv[1], "secondary")) return 1;
+    int primary = !strcmp(phase, "primary");
+    if (!primary && !left && strcmp(phase, "secondary")) return 1;
     int x = left ? -1040 : 240;
     int y = primary || left ? 155 : -645;
     color = primary ? RGB(155, 65, 180) : RGB(45, 168, 92);
@@ -79,7 +100,7 @@ int main(int argc, char **argv)
     UpdateWindow(wnd);
     RECT r;
     if (!GetWindowRect(wnd, &r) || r.left != x || r.top != y) return 1;
-    printf("WM monitors fixture %s painted at %ld,%ld\n", argv[1], (long)r.left, (long)r.top);
+    printf("WM monitors fixture %s painted at %ld,%ld\n", phase, (long)r.left, (long)r.top);
     fflush(stdout);
     MSG msg;
     while (GetMessageA(&msg, NULL, 0, 0) > 0) {

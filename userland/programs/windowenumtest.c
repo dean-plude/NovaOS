@@ -38,10 +38,27 @@ static BOOL CALLBACK find_process_window(HWND hwnd, LPARAM cookie)
     return TRUE;
 }
 
+static BOOL ordinary_process_cannot_register_desktop(void)
+{
+    WNDCLASSW cls = {.lpfnWndProc = DefWindowProcW, .lpszClassName = window_class};
+    if (!RegisterClassW(&cls)) return FALSE;
+    HWND window = CreateWindowExW(WS_EX_NOACTIVATE, window_class, L"", WS_POPUP,
+                                  0, 0, 1, 1, NULL, NULL, NULL, NULL);
+    if (!window) return FALSE;
+    HWND shell = GetShellWindow();
+    BOOL denied = !RegisterDesktopWindow(window) && GetShellWindow() == shell;
+    DestroyWindow(window);
+    return denied;
+}
+
 int main(int argc, char **argv)
 {
     (void)argv;
     if (argc > 1) return child();
+    if (!ordinary_process_cannot_register_desktop()) {
+        puts("windowenumtest: ordinary process unexpectedly registered as desktop");
+        return 1;
+    }
 
     char self[MAX_PATH], command[MAX_PATH + 16];
     STARTUPINFOA startup = {.cb = sizeof(startup)};

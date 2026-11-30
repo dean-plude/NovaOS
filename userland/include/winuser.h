@@ -2229,6 +2229,8 @@ USERAPI BOOL LockSetForegroundWindow(UINT code);
 USERAPI void SwitchToThisWindow(HWND h, BOOL alt);
 USERAPI HWND GetShellWindow(void);
 USERAPI BOOL SetShellWindow(HWND hwnd);
+/* NovaOS USER extension for additional top-level desktop surfaces. */
+USERAPI BOOL RegisterDesktopWindow(HWND hwnd);
 USERAPI HWND GetTopWindow(HWND h);
 USERAPI HWND GetNextWindow(HWND h, UINT cmd);
 USERAPI HWND GetLastActivePopup(HWND h);

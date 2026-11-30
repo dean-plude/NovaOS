@@ -1005,10 +1005,19 @@ static UINT64 sys_gui_create(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     GuiCreate gc;
     if (!NT_SUCCESS(CopyFromUser(&gc, (const void *)(uintptr_t)a1, sizeof(gc)))) return 0;
     int maxw = GdiScreenW(), maxh = GdiScreenH();
-    for (int i = 1; i < GdiMonitorCount(); i++) {     /* as large as the largest monitor */
-        GdiRect m = GdiMonitorRect(i);
-        if (m.w > maxw) maxw = m.w;
-        if (m.h > maxh) maxh = m.h;
+    if (gc.flags & NOVA_GUI_DESKTOP_BACKING) {
+        DesktopLock();
+        bool shell = UmDesktopShell() == p;
+        DesktopUnlock();
+        if (!shell || gc.owner || !(gc.flags & (GUI_POPUP | GUI_NOFRAME))) return 0;
+        maxw = GUI_MAX_W;
+        maxh = GUI_MAX_H;
+    } else {
+        for (int i = 1; i < GdiMonitorCount(); i++) {     /* as large as the largest monitor */
+            GdiRect m = GdiMonitorRect(i);
+            if (m.w > maxw) maxw = m.w;
+            if (m.h > maxh) maxh = m.h;
+        }
     }
     if (maxw > GUI_MAX_W) maxw = GUI_MAX_W;
     if (maxh > GUI_MAX_H) maxh = GUI_MAX_H;
@@ -2703,9 +2712,10 @@ bool UmDesktopShellVisible(void)
     return w && w->visible && !w->minimized && !w->away;
 }
 
-static UINT64 shell_window_ctl(UmProcess *caller, UINT64 kid, UINT64 set)
+static UINT64 shell_window_ctl(UmProcess *caller, UINT64 kid, UINT64 operation)
 {
-    if (kid > UINT32_MAX || set > 1 || (!set && kid)) return 0;
+    if (kid > UINT32_MAX || operation > NOVA_GUI_SHELL_ADD_DESKTOP ||
+        (operation == NOVA_GUI_SHELL_GET && kid)) return 0;
 
     DesktopLock();
     UmProcess *shell = UmDesktopShell();
@@ -2713,16 +2723,20 @@ static UINT64 shell_window_ctl(UmProcess *caller, UINT64 kid, UINT64 set)
     if (shell && shell->session == caller->session) {
         GuiWin *current = win_by_hwnd(shell->shell_hwnd);
         if (!current || current->proc != shell) shell->shell_hwnd = 0;
-        if (!set) {
+        if (operation == NOVA_GUI_SHELL_GET) {
             result = shell->shell_hwnd;
         } else if (caller == shell) {
             GuiWin *candidate = win_lookup(caller, kid);
-            WND *w = candidate ? gui_window(candidate) : NULL;
+            WND *w = gui_window(candidate);
+            bool primary = operation == NOVA_GUI_SHELL_SET;
             if (w && candidate->hwnd && !candidate->host && !w->owner && !(w->style & WS_TITLEBAR) &&
-                !candidate->appbar_callback && (!shell->shell_hwnd || shell->shell_hwnd == candidate->hwnd)) {
+                !candidate->appbar_callback &&
+                (primary ? !shell->shell_hwnd || shell->shell_hwnd == candidate->hwnd : shell->shell_hwnd != 0)) {
                 WmSetDesktopSurface(w);
-                shell->shell_hwnd = candidate->hwnd;
-                shell->shell_registered = true;
+                if (primary) {
+                    shell->shell_hwnd = candidate->hwnd;
+                    shell->shell_registered = true;
+                }
                 result = 1;
             }
         }

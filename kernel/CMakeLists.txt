@@ -529,6 +529,7 @@ add_custom_command(
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_activation.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_gui_activation.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_gui_windows.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_gui_shell.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/activation_txn.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/activation_txn.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_visibility.h"

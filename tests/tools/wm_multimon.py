@@ -21,6 +21,7 @@ SCREENS = {
 CLOCKS = ((26, 63, 150, 86), (1183, 743, 1257, 757))
 CLAIM = re.compile(r'\[WM SCENE\] Ring 3 presenter PID \d+ generation \d+ (?:2560x3200|5120x1600) scale 2')
 COMPOSED = re.compile(r'nova-wm: composed 2 Win32 windows, (?:full|partial), scene \d+')
+NATIVE_COMPOSED = re.compile(r'nova-wm: composed (?:[4-9]|[1-9]\d+) USER surfaces in Ring 3')
 VGA = ('-vga', 'none', '-device', 'VGA,vgamem_mb=16,xres=1280,yres=800')
 SECONDARY = ('-device', 'secondary-vga,id=head2,vgamem_mb=16,xres=2560,yres=1600')
 
@@ -41,26 +42,39 @@ def capture(args):
     out.mkdir(parents=True, exist_ok=True)
     source = Path(__file__).with_name('fixtures') / 'wm-multimon-client.c'
     binary = out / 'wmmulti.exe'
+    layout = 'pair-left' if args.left else 'pair'
+    native = args.presenter == 'native'
+    flags = [f'-DNOVA_NATIVE_SHELL_REPLAY="{layout}"', '-mwindows'] if native else []
     subprocess.run(['x86_64-w64-mingw32-gcc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
-                    str(source), '-o', str(binary), '-luser32', '-lgdi32'], check=True)
+                    *flags, str(source), '-o', str(binary), '-luser32', '-lgdi32'], check=True)
+    destination = r'C:\Programs\wmmulti.exe' if native else r'C:\Tests\wmmulti.exe'
     nova = Nova(str(args.image.resolve()), work=str(out), vga=VGA, extra_args=SECONDARY + RTC,
-                puts=[(str(binary), r'C:\Tests\wmmulti.exe')], boot_timeout=360)
+                puts=[(str(binary), destination)], boot_timeout=360, open_terminal=not native)
     try:
+        if native:
+            wait_serial(out, 0, 'Explorer did not start', lambda text: 'Started explorer.exe' in text, 90)
         start = len(serial_text(out))
-        layout = 'pair-left' if args.left else 'pair'
-        log, ok = nova.run(fr'start C:\Tests\wmmulti.exe {layout}', 25)
-        if not ok:
-            raise RuntimeError(log)
+        if native:
+            time.sleep(2)
+            nova.qmp.key('meta_l')
+            time.sleep(1)
+            nova.qmp.type('wmmulti\n')
+        else:
+            log, ok = nova.run(fr'start C:\Tests\wmmulti.exe {layout}', 25)
+            if not ok:
+                raise RuntimeError(log)
         wait_serial(out, start, 'secondary modeset missing',
                     lambda text: 'WM monitors fixture ChangeDisplaySettingsEx: 0' in text)
-        nova.qmp.key('alt', 'f4')
+        if not native:
+            nova.qmp.key('alt', 'f4')
         head = 'secondary-left painted at -1040,155' if args.left else 'secondary painted at 240,-645'
         wait_serial(out, start, 'expected both Win32 clients on their own heads',
                     lambda text: 'primary painted at 240,155' in text and head in text)
-        if args.presenter == 'ring3':
+        if args.presenter in ('ring3', 'native'):
             def composed(text):
                 extent = '5120x1600' if args.left else '2560x3200'
-                return any(extent in claim.group() and COMPOSED.search(text, claim.end())
+                marker = NATIVE_COMPOSED if native else COMPOSED
+                return any(extent in claim.group() and marker.search(text, claim.end())
                            for claim in CLAIM.finditer(text))
             wait_serial(out, start, 'missing two-head Ring 3 ACK', composed, 60)
             print('Ring 3 acknowledged both Win32 clients on the unified 2× raster')
@@ -70,8 +84,10 @@ def capture(args):
         time.sleep(1.5)
         nova.shot(str(out / PRIMARY))
         for name in SCREENS:
-            checked_screen(out, name)
-            print(f'{name}: matched mode and exact client RGB')
+            frame = checked_screen(out, name)
+            if native and frame.crop((10, 10, 20, 20)).getbbox() is None:
+                raise AssertionError(f'{name}: no desktop wallpaper behind the Win32 client')
+            print(f'{name}: matched mode and visible Win32 client')
         if args.shell:
             for name, key, text in (
                 ('home', lambda: nova.qmp.key('meta_l'), 'Start Home'),
@@ -116,7 +132,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subcommands = parser.add_subparsers(dest='command', required=True)
     record = subcommands.add_parser('capture')
-    record.add_argument('presenter', choices=('legacy', 'ring3'))
+    record.add_argument('presenter', choices=('legacy', 'ring3', 'native'))
     record.add_argument('image', type=Path)
     record.add_argument('output', type=Path)
     record.add_argument('--shell', action='store_true', help='capture Start Home and search on both heads')

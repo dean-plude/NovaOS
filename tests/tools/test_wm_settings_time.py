@@ -11,7 +11,8 @@ ROOT = Path(__file__).resolve().parents[2]
 class WmSettingsTimeTests(unittest.TestCase):
     def test_time_language_pixels(self):
         sources = ('kernel/apps/settings_view.c', 'kernel/apps/icon_view.c', 'kernel/apps/calendar_view.c',
-                   'kernel/apps/ui_scroll_view.c', 'kernel/gdi/raster.c', 'kernel/gdi/font_inter.c',
+                   'kernel/apps/ui_scroll_view.c', 'kernel/wm/wallpaper_view.c',
+                   'kernel/gdi/raster.c', 'kernel/gdi/font_inter.c',
                    'tests/host/wm_settings_time.c')
         with tempfile.TemporaryDirectory() as temporary:
             binary = Path(temporary) / 'wm_settings_time'

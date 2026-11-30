@@ -53,7 +53,8 @@ class WmScanoutTurnTests(unittest.TestCase):
                         for scenario in ('no-cap', 'bad-context', 'protected-context', 'ready',
                                          'native-recovery', 'resume', 'resume-legacy-write',
                                          'resume-rebound', 'resume-unverified', 'resume-owned',
-                                         'resume-other-account'):
+                                         'resume-other-account', 'late-upload',
+                                         'late-upload-unverified', 'late-upload-expired'):
                             with self.subTest(scenario=scenario):
                                 subprocess.run([str(exe), scenario], check=True)
 

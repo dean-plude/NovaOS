@@ -441,6 +441,31 @@ static int software_first(const char *scenario)
     UmScanoutCpuDamage(0, 0, 0, 800, 600);
     UINT64 scene_job = UmScanoutGlSceneSeal();
 #ifdef NOVA_WM_GL_RUNTIME
+    if (!strncmp(scenario, "late-upload", 11)) {
+        delivery = VGPU_FLUSH_PENDING;
+        step(VGPU_SCANOUT_RETIRED_OK);
+        ticks += 101;
+        step(VGPU_SCANOUT_RETIRED_OK);
+        assert(!UmScanoutGlSceneFinish(scene_job) && !visible_scenes);
+        assert(!UmScanoutBeforeCpu() && !UmScanoutBeforeDirect(&screen, owner));
+
+        bool unverified = !strcmp(scenario, "late-upload-unverified");
+        bool expired = !strcmp(scenario, "late-upload-expired");
+        if (expired) ticks += 201;
+        delivery = unverified ? VGPU_FLUSH_UNVERIFIED : VGPU_FLUSH_VISIBLE;
+        step(VGPU_SCANOUT_RETIRED_OK);
+        assert(!UmScanoutGlSceneOutput(&output) && !visible_scenes);
+        assert(!UmScanoutBeforeDirect(&screen, owner) && pins);
+        if (unverified || expired) {
+            assert(!UmScanoutBeforeCpu());
+        } else {
+            assert(UmScanoutBeforeCpu());
+            publish_full_frame(owner);
+            assert(!UmScanoutArmed() && !pins && UmScanoutBeforeDirect(&screen, owner));
+        }
+        DesktopUnlockAlone();
+        return 0;
+    }
     if (!strcmp(scenario, "native-recovery")) {
         delivery = VGPU_FLUSH_RETIRED_ERROR;
         step(VGPU_SCANOUT_RETIRED_OK);

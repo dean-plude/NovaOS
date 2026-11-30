@@ -14,6 +14,10 @@
 #include "../ke/printf.h"
 
 #define SCANOUT_DRAIN_TICKS 100
+#ifdef NOVA_WM_GL_RUNTIME
+#define SCANOUT_LATE_UPLOAD_TICKS 200
+#define SCANOUT_LATE_POLL_TICKS 5
+#endif
 
 /* Everything except the observer flags is serialized by DesktopLock. */
 static struct ScanoutTurn {
@@ -26,6 +30,9 @@ static struct ScanoutTurn {
     VgpuFlushTicket upload;
     GdiRect damage, direct_damage;
     UINT64 upload_deadline;
+#ifdef NOVA_WM_GL_RUNTIME
+    UINT64 late_upload_deadline;
+#endif
     bool software_frame, full_damage, redraw, closing, protected, cpu_only;
 } g_turn;
 static bool g_armed;
@@ -164,12 +171,56 @@ static VgpuFlushTicket stage_upload(void)
     return g_turn.upload;
 }
 
+static void fail_upload_wait(void)
+{
+#ifdef NOVA_WM_GL_RUNTIME
+    /* Only the driver can retire this exact submitted ticket. A late
+     * receipt may release native drawing, but cannot accept the scene. */
+    if (g_turn.upload.serial && !g_turn.direct.serial && !g_turn.owner.id &&
+        g_gl.session && (g_gl.bootstrap || g_gl.qualification.serial)) {
+        g_turn.late_upload_deadline = sched_ticks() + SCANOUT_LATE_UPLOAD_TICKS;
+        wake_worker();
+    }
+#endif
+    g_turn.phase = UM_SCANOUT_FAILED;
+}
+
+#ifdef NOVA_WM_GL_RUNTIME
+static void finish_late_upload(VgpuFlushResult result)
+{
+    if (!g_turn.late_upload_deadline) return;
+    if (result == VGPU_FLUSH_PENDING && writer_current()) return;
+    g_turn.late_upload_deadline = 0;
+    if ((result != VGPU_FLUSH_VISIBLE && result != VGPU_FLUSH_RETIRED_ERROR) || !writer_current()) return;
+
+    UmScanoutGlSceneRevoke();
+    g_gl.revoked = true;
+    g_gl.bootstrap = false;
+    if (g_gl.frame_job) g_gl.frame_result = VGPU_FLUSH_RETIRED_ERROR;
+    g_turn.upload = (VgpuFlushTicket){0};
+    g_turn.damage = (GdiRect){0};
+    g_turn.full_damage = g_turn.software_frame = g_turn.redraw = false;
+    g_turn.phase = g_turn.closing ? UM_SCANOUT_QUIESCENT : UM_SCANOUT_SOFTWARE;
+    kprintf("[WM GL SCENE] late upload retired; awaiting native software frame\n");
+    WmInvalidateBackground();
+}
+#endif
+
 static void finish_upload(VgpuFlushTicket ticket, VgpuFlushResult result)
 {
-    if (g_turn.upload.serial != ticket.serial || g_turn.phase == UM_SCANOUT_FAILED) return;
-    if (!writer_current() ||
-        (result == VGPU_FLUSH_PENDING && sched_ticks() >= g_turn.upload_deadline)) {
+    if (g_turn.upload.serial != ticket.serial) return;
+    if (g_turn.phase == UM_SCANOUT_FAILED) {
+#ifdef NOVA_WM_GL_RUNTIME
+        finish_late_upload(result);
+#endif
+        return;
+    }
+    if (!writer_current()) {
         g_turn.phase = UM_SCANOUT_FAILED;
+        return;
+    }
+    if (result == VGPU_FLUSH_PENDING && sched_ticks() >= g_turn.upload_deadline) {
+        fail_upload_wait();
         return;
     }
     if (result == VGPU_FLUSH_PENDING) return;
@@ -275,10 +326,21 @@ static void scanout_worker(void *context)
         VgpuScanoutCheckpoint frontier = g_turn.frontier;
         VgpuFlushTicket upload = {0};
         VgpuDirectTicket direct = {0};
+        UINT64 upload_delay = 1;
         if (g_turn.phase != UM_SCANOUT_FAILED) {
             upload = g_turn.upload.serial ? g_turn.upload : stage_upload();
             direct = g_turn.direct;
         }
+#ifdef NOVA_WM_GL_RUNTIME
+        else if (g_turn.late_upload_deadline) {
+            if (sched_ticks() < g_turn.late_upload_deadline) {
+                upload = g_turn.upload;
+                upload_delay = SCANOUT_LATE_POLL_TICKS;
+            } else {
+                g_turn.late_upload_deadline = 0;
+            }
+        }
+#endif
         bool waiting_to_stage = g_turn.phase == UM_SCANOUT_SOFTWARE && g_turn.damage.w;
         DesktopUnlockAlone();
 
@@ -287,7 +349,7 @@ static void scanout_worker(void *context)
             DesktopLockAlone();
             finish_upload(upload, result);
             DesktopUnlockAlone();
-            if (result == VGPU_FLUSH_PENDING) sched_sleep_until(&g_kick, sched_ticks() + 1);
+            if (result == VGPU_FLUSH_PENDING) sched_sleep_until(&g_kick, sched_ticks() + upload_delay);
             continue;
         }
 
@@ -445,7 +507,7 @@ bool UmScanoutGlSceneFinish(UINT64 job)
     VgpuSceneOutput output;
     bool visible = g_gl.frame_result == VGPU_FLUSH_VISIBLE && UmScanoutGlSceneOutput(&output);
     if (g_gl.frame_result == VGPU_FLUSH_PENDING && g_turn.phase == UM_SCANOUT_SOFTWARE && !g_gl.revoked)
-        g_turn.phase = UM_SCANOUT_FAILED;
+        fail_upload_wait();
     g_gl.frame_job = 0;
     if (visible && !g_gl.reported) {
         g_gl.reported = true;

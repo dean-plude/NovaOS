@@ -24,7 +24,10 @@ int main(void)
     };
     GdiRasterSetTarget(&target);
     assert(GdiSetBounds(&c));
-    for (unsigned page = NOVA_WM_ACCOUNTS_OVERVIEW; page <= NOVA_WM_ACCOUNTS_REMOVE; ++page) {
+    static UINT32 thumb[NOVA_WM_SETTINGS_ACCOUNT_ASSET_BYTES / sizeof(UINT32)];
+    for (size_t i = 0; i < sizeof(thumb) / sizeof(thumb[0]); ++i) thumb[i] = 0xFFAF305A;
+    const UINT32 *pictures[NOVA_WM_SETTINGS_ACCOUNT_ASSETS] = {thumb};
+    for (unsigned page = NOVA_WM_ACCOUNTS_OVERVIEW; page <= NOVA_WM_ACCOUNTS_PICTURES; ++page) {
         for (int i = 0; i < pixels; ++i) bitmap[i] = 0;
         GdiSetClip(c);
         NovaWmSettingsAccountsPaint p = {
@@ -36,20 +39,31 @@ int main(void)
             .page = c.h - SettingsNavTop(&f), .flags = NOVA_WM_SCROLL_VERTICAL};
         if (page == NOVA_WM_ACCOUNTS_OVERVIEW) {
             p.accounts.admin = 1;
+            p.accounts.images = 1;
             p.accounts.count = 1;
             p.accounts.current = (NovaWmSettingsAccountRow){'D', "Desktop user", "Local account"};
             p.accounts.others[0] = (NovaWmSettingsAccountRow){'T', "Test account", "Standard user"};
         } else if (page == NOVA_WM_ACCOUNTS_TYPE || page == NOVA_WM_ACCOUNTS_REMOVE) {
             p.accounts.current = (NovaWmSettingsAccountRow){'T', "Manage test account", ""};
+        } else if (page == NOVA_WM_ACCOUNTS_PICTURES) {
+            p.accounts.count = 1;
+            p.accounts.images = 1;
+            p.accounts.picture_selection = 1;
+            p.accounts.current.initial = 'D';
         } else {
             p.accounts.fields = page == NOVA_WM_ACCOUNTS_ADD ? 7 : 6;
             p.accounts.focus = 1;
             p.accounts.dots[1] = NOVA_WM_SETTINGS_PASSWORD_DOTS;
         }
-        p.content_bar = (NovaWmScrollPaint){.max = f.py - f.view.y + SettingsAccountsBodyHeight(&p.accounts) + 24,
+        p.content_bar = (NovaWmScrollPaint){.max = f.py - f.view.y + SettingsAccountsBodyHeight(&p.accounts, f.pw) + 24,
             .page = f.view.h, .flags = NOVA_WM_SCROLL_VERTICAL};
         assert(p.content_bar.max <= p.content_bar.page);
-        assert(SettingsPaintAccountsSnapshot(&p, 12, c));
+        assert(SettingsPaintAccountsSnapshot(&p, 12, c, pictures));
+        if (p.accounts.images) {
+            assert(!SettingsPaintAccountsSnapshot(&p, 12, c, NULL));
+            GdiRect image = SettingsAccountsImageRect(&p.accounts, 0, f.px, f.py, f.pw);
+            assert(bitmap[(image.y + image.h / 2) * c.w + image.x + image.w / 2] == GDI_C(0xAF, 0x30, 0x5A));
+        }
         size_t drawn = 0;
         for (int y = f.view.y; y < c.h; ++y)
             for (int x = f.px; x < c.w; ++x)
@@ -57,7 +71,7 @@ int main(void)
         assert(drawn > 10000);
         if (page == NOVA_WM_ACCOUNTS_ADD || page == NOVA_WM_ACCOUNTS_PASSWORD) {
             p.accounts.dots[1]++;
-            assert(!SettingsPaintAccountsSnapshot(&p, 12, c));
+            assert(!SettingsPaintAccountsSnapshot(&p, 12, c, pictures));
         }
     }
     GdiRasterSetTarget(NULL);

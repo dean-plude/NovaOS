@@ -1655,8 +1655,30 @@ static void accounts_initial(int x, int y, int size, uint32_t initial)
     else GdiTextCenter(x, y + (size - GDI_FONT_H) / 2, size, text, GDI_WHITE);
 }
 
-int SettingsAccountsBodyHeight(const NovaWmSettingsAccountsInfo *p)
+static int picture_columns(int width)
 {
+    int columns = (width + 12) / 100;
+    return columns > 0 ? columns : 1;
+}
+
+static GdiRect picture_tile(unsigned index, int x, int y, int width)
+{
+    unsigned cols = (unsigned)picture_columns(width);
+    return RECT(x + (int)(index % cols) * 100, y + 52 + (int)(index / cols) * 100, 88, 88);
+}
+
+GdiRect SettingsAccountsImageRect(const NovaWmSettingsAccountsInfo *p, unsigned slot, int x, int y, int width)
+{
+    if (p->page == NOVA_WM_ACCOUNTS_PICTURES) return picture_tile(slot + 1, x, y, width);
+    if (p->page != NOVA_WM_ACCOUNTS_OVERVIEW) return (GdiRect){0};
+    if (!slot) return RECT(x + 20, y + 20, 64, 64);
+    return RECT(x + 14, y + 118 + (p->note[0] ? 24 : 0) + 26 + 58 + (int)(slot - 1) * 60 + 9, 36, 36);
+}
+
+int SettingsAccountsBodyHeight(const NovaWmSettingsAccountsInfo *p, int width)
+{
+    if (p->page == NOVA_WM_ACCOUNTS_PICTURES)
+        return 52 + ((int)p->count / picture_columns(width) + 1) * 100 + 8 + 32;
     int error = p->note[0] ? 12 + GDI_FONT_H : 0;
     if (p->page == NOVA_WM_ACCOUNTS_TYPE) return 32 + 32 + 48 + 32 + error;
     if (p->page == NOVA_WM_ACCOUNTS_REMOVE) return 92 + 32 + error;
@@ -1750,17 +1772,56 @@ static void accounts_form(const NovaWmSettingsAccountsInfo *p, int x, int y, int
     accounts_submit_buttons(p, x, end + 30, add ? "Create" : "Save", paint, hit, context);
 }
 
-int SettingsAccountsBody(const NovaWmSettingsAccountsInfo *p, int x, int y, int w,
-                         bool paint, SettingsAccountHit hit, void *context)
+static bool paint_account_image(GdiRect r, const UINT32 *const *pictures, unsigned slot, int width)
 {
-    int bottom = y + SettingsAccountsBodyHeight(p);
+    if (!pictures || !pictures[slot]) return false;
+    WallpaperPaintCover(r, pictures[slot], width, NOVA_WM_WALLPAPER_THUMB_HEIGHT);
+    return true;
+}
+
+static void accounts_pictures(const NovaWmSettingsAccountsInfo *p, int x, int y, int w, int bottom,
+                              bool paint, SettingsAccountHit hit, void *context, const UINT32 *const *pictures, int source_width)
+{
+    GdiRect none = picture_tile(0, x, y, w);
+    if (paint) {
+        GdiTextBold(x, y, "Choose your picture", UI_TEXT);
+        GdiTextT(x, y + 22, "PNG pictures in C:\\Windows\\Web\\Wallpaper (add more in Personalization)", UI_TEXT2);
+        GdiRoundRect(none, 8, UI_CARD, GDI_TRANSPARENT);
+        GdiFillCircle(none.x + 44, none.y + 38, 26, UI_ACCENT_BG);
+        char ini[2] = {(char)p->current.initial, 0};
+        GdiTextCenter(none.x, none.y + 30, none.w, ini, GDI_WHITE);
+        GdiTextCenter(none.x, none.y + 68, none.w, "None", UI_TEXT2);
+        if (!p->picture_selection) GdiRoundBorderAlpha(none, 8, UI_ACCENT, 255);
+    }
+    if (hit) hit(context, none, SETTINGS_ACCOUNT_PICTURE_NONE, 0);
+    for (unsigned i = 0; i < p->count; ++i) {
+        GdiRect r = SettingsAccountsImageRect(p, i, x, y, w);
+        if (paint) {
+            if (!paint_account_image(r, pictures, i, source_width)) GdiRoundRect(r, 8, UI_HOVER, GDI_TRANSPARENT);
+            if (p->picture_selection == i + 1) GdiRoundBorderAlpha(r, 8, UI_ACCENT, 255);
+        }
+        if (hit) hit(context, r, SETTINGS_ACCOUNT_PICTURE_CHOICE, i);
+    }
+    accounts_button(RECT(x, bottom - 32, 100, 32), "Cancel", false, paint, hit, context,
+                    SETTINGS_ACCOUNT_CANCEL, 0);
+}
+
+int SettingsAccountsBody(const NovaWmSettingsAccountsInfo *p, int x, int y, int w,
+                         bool paint, SettingsAccountHit hit, void *context, const UINT32 *const *pictures, int source_width)
+{
+    int bottom = y + SettingsAccountsBodyHeight(p, w);
+    if (p->page == NOVA_WM_ACCOUNTS_PICTURES) {
+        accounts_pictures(p, x, y, w, bottom, paint, hit, context, pictures, source_width);
+        return bottom;
+    }
     if (p->page != NOVA_WM_ACCOUNTS_OVERVIEW) {
         accounts_form(p, x, y, w, paint, hit, context);
         return bottom;
     }
     if (paint) {
         GdiRoundRect(RECT(x, y, w, 104), 8, UI_CARD, GDI_TRANSPARENT);
-        accounts_initial(x + 20, y + 20, 64, p->current.initial);
+        if (!paint_account_image(RECT(x + 20, y + 20, 64, 64), pictures, 0, source_width))
+            accounts_initial(x + 20, y + 20, 64, p->current.initial);
         GdiTextLarge(x + 104, y + 20, p->current.name, UI_TEXT);
         GdiTextT(x + 104, y + 58, p->current.status, UI_TEXT2);
     }
@@ -1791,7 +1852,8 @@ int SettingsAccountsBody(const NovaWmSettingsAccountsInfo *p, int x, int y, int 
         const NovaWmSettingsAccountRow *a = &p->others[i];
         if (paint) {
             GdiRoundRect(RECT(x, y, w, 54), 6, UI_CARD, GDI_TRANSPARENT);
-            accounts_initial(x + 14, y + 9, 36, a->initial);
+            if (!paint_account_image(RECT(x + 14, y + 9, 36, 36), pictures, i + 1, source_width))
+                accounts_initial(x + 14, y + 9, 36, a->initial);
             GdiTextT(x + 62, y + 8, a->name, UI_TEXT);
             GdiTextT(x + 62, y + 28, a->status, UI_TEXT2);
         }
@@ -1812,16 +1874,26 @@ static bool valid_account_row(const NovaWmSettingsAccountRow *p)
            terminated(p->status, sizeof(p->status));
 }
 
-bool SettingsPaintAccountsSnapshot(const NovaWmSettingsAccountsPaint *p, uint64_t generation, GdiRect c)
+bool SettingsPaintAccountsSnapshot(const NovaWmSettingsAccountsPaint *p, uint64_t generation, GdiRect c,
+                                   const UINT32 *const *pictures)
 {
     if (!p || !generation || p->generation != generation || p->reserved[0] || p->reserved[1] ||
         !SettingsClientPaintFits(c) ||
         p->width != c.w || p->height != c.h || p->scale != (uint32_t)GdiScale() ||
         (p->scale != 1 && p->scale != 2) || p->content_pos < 0 || p->content_pos > 32768) return false;
     const NovaWmSettingsAccountsInfo *a = &p->accounts;
-    if (a->page > NOVA_WM_ACCOUNTS_REMOVE || a->admin > 1 || a->password > 1 ||
-        a->count > NOVA_WM_SETTINGS_ACCOUNT_ROWS || !terminated(a->note, sizeof(a->note))) return false;
-    if (a->page == NOVA_WM_ACCOUNTS_OVERVIEW) {
+    if (a->page > NOVA_WM_ACCOUNTS_PICTURES || a->admin > 1 || a->password > 1 ||
+        a->count > NOVA_WM_SETTINGS_ACCOUNT_ASSETS || !terminated(a->note, sizeof(a->note))) return false;
+    if (a->page == NOVA_WM_ACCOUNTS_OVERVIEW && a->count > NOVA_WM_SETTINGS_ACCOUNT_ROWS) return false;
+    unsigned slots = a->page == NOVA_WM_ACCOUNTS_PICTURES ? a->count :
+                     a->page == NOVA_WM_ACCOUNTS_OVERVIEW ? a->count + 1 : 0;
+    if ((a->images >> slots) || (a->images && !pictures)) return false;
+    for (unsigned i = 0; i < slots; i++)
+        if ((a->images & (UINT32_C(1) << i)) && !pictures[i]) return false;
+    if (a->page == NOVA_WM_ACCOUNTS_PICTURES) {
+        if (a->current.initial > UINT8_MAX ||
+            (a->picture_selection != UINT32_MAX && a->picture_selection > a->count)) return false;
+    } else if (a->page == NOVA_WM_ACCOUNTS_OVERVIEW) {
         if (!valid_account_row(&a->current)) return false;
         for (unsigned i = 0; i < a->count; i++)
             if (!valid_account_row(&a->others[i])) return false;
@@ -1837,7 +1909,7 @@ bool SettingsPaintAccountsSnapshot(const NovaWmSettingsAccountsPaint *p, uint64_
             if (a->dots[i] > NOVA_WM_SETTINGS_PASSWORD_DOTS) return false;
     }
     SettingsFrame f = SettingsFrameOf(c);
-    int range = f.py - f.view.y + SettingsAccountsBodyHeight(a) + 24;
+    int range = f.py - f.view.y + SettingsAccountsBodyHeight(a, f.pw) + 24;
     if (!valid_navigation(&p->navigation, c, &f) ||
         !valid_bar(&p->content_bar, range, RECT(c.w - UI_SB_W, f.view.y, UI_SB_W, f.view.h))) return false;
     GdiRect saved = GdiClipRect(), bounds = intersection(saved, c);
@@ -1848,7 +1920,7 @@ bool SettingsPaintAccountsSnapshot(const NovaWmSettingsAccountsPaint *p, uint64_
     GdiRect view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
     if (GdiInClip(view)) {
         GdiSetClip(intersection(bounds, view));
-        SettingsAccountsBody(a, c.x + f.px, c.y + f.py - p->content_pos, f.pw, true, NULL, NULL);
+        SettingsAccountsBody(a, c.x + f.px, c.y + f.py - p->content_pos, f.pw, true, NULL, NULL, pictures, NOVA_WM_WALLPAPER_THUMB_HEIGHT);
         GdiSetClip(bounds);
     }
     UiPaintScrollbar(&p->content_bar, c);

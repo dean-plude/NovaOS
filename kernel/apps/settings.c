@@ -1306,13 +1306,41 @@ static void describe_account_row(const UmAccount *a, NovaWmSettingsAccountRow *r
                   um_session_signed_in(a->rid) ? "  -  Signed in" : "");
 }
 
-static bool describe_accounts(const Settings *st, NovaWmSettingsAccountsInfo *p, SettingsAccountIds ids)
+static RamNode *account_picture_node(UINT32 rid)
+{
+    char picture[96];
+    RamNode *node = um_account_picture(rid, picture, sizeof(picture)) ? RamfsResolve(NULL, picture + 2) : NULL;
+    return node && !node->dir ? node : NULL;
+}
+
+static bool describe_accounts(const Settings *st, NovaWmSettingsAccountsInfo *p, SettingsAccountIds ids,
+                              RamNode *nodes[NOVA_WM_SETTINGS_ACCOUNT_ASSETS])
 {
     UmAccount me;
     if (!acc_me(&me)) return false;
     memset(p, 0, sizeof(*p));
     memset(ids, 0, sizeof(SettingsAccountIds));
+    memset(nodes, 0, sizeof(*nodes) * NOVA_WM_SETTINGS_ACCOUNT_ASSETS);
     ids[0] = me.rid;
+    if (st->acc_form == ACC_PICTURE) {
+        if (st->acc_rid != me.rid) return false;
+        p->page = NOVA_WM_ACCOUNTS_PICTURES;
+        describe_account_row(&me, &p->current, true);
+        p->count = WallpaperList(nodes, NOVA_WM_SETTINGS_ACCOUNT_ASSETS);
+        char configured[96];
+        if (um_account_picture(me.rid, configured, sizeof(configured))) {
+            p->picture_selection = UINT32_MAX;
+            for (unsigned i = 0; i < p->count; i++) {
+                char path[RAMFS_PATH_MAX];
+                RamfsPath(nodes[i], path, sizeof(path));
+                if (!strcmp(path, configured)) {
+                    p->picture_selection = i + 1;
+                    break;
+                }
+            }
+        }
+        return true;
+    }
     if (st->acc_form == ACC_TYPE || st->acc_form == ACC_REMOVE) {
         UmAccount target;
         if (!(me.flags & UM_ACCT_ADMIN) || !um_account_get(st->acc_rid, &target)) return false;
@@ -1352,8 +1380,7 @@ static bool describe_accounts(const Settings *st, NovaWmSettingsAccountsInfo *p,
         return true;
     }
 
-    char picture[96];
-    if (um_account_picture(me.rid, picture, sizeof(picture))) return false;
+    nodes[0] = account_picture_node(me.rid);
     p->admin = !!(me.flags & UM_ACCT_ADMIN);
     p->password = me.password;
     strncpy(p->note, st->acc_note, sizeof(p->note) - 1);
@@ -1362,14 +1389,20 @@ static bool describe_accounts(const Settings *st, NovaWmSettingsAccountsInfo *p,
     int count = um_accounts_list(all, NOVA_WM_SETTINGS_ACCOUNT_ROWS);
     for (int i = 0; i < count; ++i) {
         if (all[i].rid == me.rid) continue;
-        if (um_account_picture(all[i].rid, picture, sizeof(picture))) return false;
         describe_account_row(&all[i], &p->others[p->count], false);
-        ids[++p->count] = all[i].rid;
+        ++p->count;
+        ids[p->count] = all[i].rid;
+        nodes[p->count] = account_picture_node(all[i].rid);
     }
     return true;
 }
 
-typedef struct { Settings *settings; GdiRect client; const uint32_t *ids; } AccountsHitContext;
+typedef struct {
+    Settings *settings;
+    GdiRect client;
+    const uint32_t *ids;
+    RamNode *const *nodes;
+} AccountsHitContext;
 
 static void accounts_hit(void *context, GdiRect box, enum SettingsAccountAction action, unsigned index)
 {
@@ -1378,13 +1411,15 @@ static void accounts_hit(void *context, GdiRect box, enum SettingsAccountAction 
         [SETTINGS_ACCOUNT_PICTURE] = AH_PICTURE, [SETTINGS_ACCOUNT_TYPE] = AH_TYPE,
         [SETTINGS_ACCOUNT_REMOVE] = AH_REMOVE, [SETTINGS_ACCOUNT_FIELD] = AH_FIELD,
         [SETTINGS_ACCOUNT_CHIP] = AH_CHIP, [SETTINGS_ACCOUNT_OK] = AH_OK, [SETTINGS_ACCOUNT_CANCEL] = AH_CANCEL,
+        [SETTINGS_ACCOUNT_PICTURE_NONE] = AH_PIC_NONE, [SETTINGS_ACCOUNT_PICTURE_CHOICE] = AH_PIC,
     };
     AccountsHitContext *ctx = context;
     unsigned target = index;
     if (action == SETTINGS_ACCOUNT_PASSWORD || action == SETTINGS_ACCOUNT_PICTURE ||
         action == SETTINGS_ACCOUNT_TYPE || action == SETTINGS_ACCOUNT_REMOVE)
         target = ctx->ids[index];
-    hit(ctx->settings, box, ctx->client, kinds[action], (int)target, NULL);
+    RamNode *node = action == SETTINGS_ACCOUNT_PICTURE_CHOICE ? ctx->nodes[index] : NULL;
+    hit(ctx->settings, box, ctx->client, kinds[action], (int)target, node);
 }
 
 static int page_accounts(Settings *st, GdiRect c, int x, int y, int w)
@@ -1392,9 +1427,15 @@ static int page_accounts(Settings *st, GdiRect c, int x, int y, int w)
     st->nhits = 0;
     NovaWmSettingsAccountsInfo info;
     SettingsAccountIds ids;
-    if (describe_accounts(st, &info, ids)) {
-        AccountsHitContext ctx = {st, c, ids};
-        return SettingsAccountsBody(&info, x, y, w, true, accounts_hit, &ctx);
+    RamNode *nodes[NOVA_WM_SETTINGS_ACCOUNT_ASSETS];
+    if (describe_accounts(st, &info, ids, nodes)) {
+        const UINT32 *images[NOVA_WM_SETTINGS_ACCOUNT_ASSETS] = {0};
+        for (unsigned i = 0; i < NOVA_WM_SETTINGS_ACCOUNT_ASSETS; ++i) {
+            GdiRect r = SettingsAccountsImageRect(&info, i, x, y, w);
+            if (nodes[i] && GdiInClip(r)) images[i] = WallpaperThumb(nodes[i]);
+        }
+        AccountsHitContext ctx = {st, c, ids, nodes};
+        return SettingsAccountsBody(&info, x, y, w, true, accounts_hit, &ctx, images, NOVA_WM_WALLPAPER_THUMB_WIDTH);
     }
     if (st->acc_form) return acc_form(st, c, x, y, w);
     UmAccount me;
@@ -2926,7 +2967,8 @@ static bool accounts_paint_allowed(const WND *w, GdiRect client)
 }
 
 bool SettingsDescribeAccountsPaint(const WND *w, uint64_t generation, uint32_t scale,
-                                    NovaWmSettingsAccountsPaint *out, SettingsAccountIds ids)
+                                    NovaWmSettingsAccountsPaint *out, SettingsAccountIds ids, SettingsAccountPaths paths,
+                                    const UINT32 *pictures[NOVA_WM_SETTINGS_ACCOUNT_ASSETS])
 {
     if (!w || !generation || !out || (scale != 1 && scale != 2) || scale != (uint32_t)GdiScale())
         return false;
@@ -2936,14 +2978,29 @@ bool SettingsDescribeAccountsPaint(const WND *w, uint64_t generation, uint32_t s
     SettingsFrame f = SettingsFrameOf(c);
     UiScroll nav = st->nb, content = st->sb;
     memset(out, 0, sizeof(*out));
-    if (!describe_accounts(st, &out->accounts, ids)) return false;
+    RamNode *nodes[NOVA_WM_SETTINGS_ACCOUNT_ASSETS];
+    if (!describe_accounts(st, &out->accounts, ids, nodes)) return false;
     out->generation = generation;
     out->width = c.w;
     out->height = c.h;
     out->scale = scale;
     describe_navigation(st, c, &f, &nav, &out->navigation);
-    out->content_pos = describe_page_scroll(&content, c, &f, SettingsAccountsBodyHeight(&out->accounts),
+    out->content_pos = describe_page_scroll(&content, c, &f, SettingsAccountsBodyHeight(&out->accounts, f.pw),
                                            &out->content_bar);
+    memset(paths, 0, sizeof(SettingsAccountPaths));
+    memset(pictures, 0, sizeof(*pictures) * NOVA_WM_SETTINGS_ACCOUNT_ASSETS);
+    GdiRect view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
+    GdiRect screen = GdiVirtualRect();
+    for (unsigned i = 0; i < NOVA_WM_SETTINGS_ACCOUNT_ASSETS; i++) {
+        if (!nodes[i]) continue;
+        if (out->accounts.page == NOVA_WM_ACCOUNTS_PICTURES) RamfsPath(nodes[i], paths[i], sizeof(paths[i]));
+        GdiRect r = SettingsAccountsImageRect(&out->accounts, i, c.x + f.px, c.y + f.py - out->content_pos, f.pw);
+        if (r.x >= view.x + view.w || r.x + r.w <= view.x || r.y >= view.y + view.h || r.y + r.h <= view.y ||
+            r.x >= screen.x + screen.w || r.x + r.w <= screen.x || r.y >= screen.y + screen.h ||
+            r.y + r.h <= screen.y) continue;
+        pictures[i] = WallpaperThumb(nodes[i]);
+        if (pictures[i]) out->accounts.images |= UINT32_C(1) << i;
+    }
     return true;
 }
 
@@ -2956,16 +3013,19 @@ bool SettingsCommitAccountsPaint(WND *w, const NovaWmSettingsAccountsPaint *p, c
     Settings *st = w->user;
     SettingsFrame f = SettingsFrameOf(c);
     UiScroll content = st->sb;
-    int pos = describe_page_scroll(&content, c, &f, SettingsAccountsBodyHeight(&p->accounts), NULL);
+    int pos = describe_page_scroll(&content, c, &f, SettingsAccountsBodyHeight(&p->accounts, f.pw), NULL);
     if (pos != p->content_pos) return false;
-    AccountsHitContext ctx = {st, c, ids};
+    RamNode *nodes[NOVA_WM_SETTINGS_ACCOUNT_ASSETS] = {0};
+    if (p->accounts.page == NOVA_WM_ACCOUNTS_PICTURES &&
+        (unsigned)WallpaperList(nodes, NOVA_WM_SETTINGS_ACCOUNT_ASSETS) != p->accounts.count) return false;
+    AccountsHitContext ctx = {st, c, ids, nodes};
     GdiRect saved = GdiClipRect();
     GdiRect view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
     st->nhits = 0;
     GdiResetClip();
     if (GdiInClip(view)) {
         GdiSetClip(view);
-        SettingsAccountsBody(&p->accounts, c.x + f.px, c.y + f.py - pos, f.pw, false, accounts_hit, &ctx);
+        SettingsAccountsBody(&p->accounts, c.x + f.px, c.y + f.py - pos, f.pw, false, accounts_hit, &ctx, NULL, 0);
     }
     GdiSetClip(saved);
     describe_navigation(st, c, &f, &st->nb, NULL);

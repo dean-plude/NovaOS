@@ -237,12 +237,15 @@ enum SettingsAccountAction {
     SETTINGS_ACCOUNT_ADD, SETTINGS_ACCOUNT_PASSWORD, SETTINGS_ACCOUNT_PICTURE,
     SETTINGS_ACCOUNT_TYPE, SETTINGS_ACCOUNT_REMOVE, SETTINGS_ACCOUNT_FIELD,
     SETTINGS_ACCOUNT_CHIP, SETTINGS_ACCOUNT_OK, SETTINGS_ACCOUNT_CANCEL,
+    SETTINGS_ACCOUNT_PICTURE_NONE, SETTINGS_ACCOUNT_PICTURE_CHOICE,
 };
 typedef void (*SettingsAccountHit)(void *context, GdiRect box, enum SettingsAccountAction action, unsigned index);
 int SettingsAccountsBody(const NovaWmSettingsAccountsInfo *info, int x, int y, int width,
-                         bool paint, SettingsAccountHit hit, void *context);
-int SettingsAccountsBodyHeight(const NovaWmSettingsAccountsInfo *info);
-bool SettingsPaintAccountsSnapshot(const NovaWmSettingsAccountsPaint *snapshot, uint64_t generation, GdiRect client);
+                         bool paint, SettingsAccountHit hit, void *context, const UINT32 *const *pictures, int source_width);
+int SettingsAccountsBodyHeight(const NovaWmSettingsAccountsInfo *info, int width);
+GdiRect SettingsAccountsImageRect(const NovaWmSettingsAccountsInfo *info, unsigned slot, int x, int y, int width);
+bool SettingsPaintAccountsSnapshot(const NovaWmSettingsAccountsPaint *snapshot, uint64_t generation, GdiRect client,
+                                   const UINT32 *const *pictures);
 
 GdiRect SettingsIconsCardRect(int x, int y, int w, unsigned index);
 GdiRect SettingsIconsPreviewRect(GdiRect card, unsigned index);

@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include "../../include/nova_wm_settings.h"
+#include "../fs/ramfs.h"
 
 struct WND;
 
@@ -88,8 +89,10 @@ bool SettingsCommitWifiPaint(struct WND *window, const NovaWmSettingsWifiPaint *
 
 /* Native hit targets are checked separately and never enter the compositor packet. */
 typedef uint32_t SettingsAccountIds[NOVA_WM_SETTINGS_ACCOUNT_ROWS + 1];
+typedef char SettingsAccountPaths[NOVA_WM_SETTINGS_ACCOUNT_ASSETS][RAMFS_PATH_MAX];
 bool SettingsDescribeAccountsPaint(const struct WND *window, uint64_t generation, uint32_t scale,
-                                    NovaWmSettingsAccountsPaint *out, SettingsAccountIds ids);
+                                    NovaWmSettingsAccountsPaint *out, SettingsAccountIds ids, SettingsAccountPaths paths,
+                                    const uint32_t *pictures[NOVA_WM_SETTINGS_ACCOUNT_ASSETS]);
 bool SettingsCommitAccountsPaint(struct WND *window, const NovaWmSettingsAccountsPaint *snapshot,
                                   const SettingsAccountIds ids);
 

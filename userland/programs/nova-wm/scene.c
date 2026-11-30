@@ -149,7 +149,12 @@ int NovaWmSceneRejectOrdinary(void)
     if (status != ST_ACCESS_DENIED) return 0;
     for (size_t i = 0; i < sizeof(accounts); i++)
         if (accounts[i] != 0xa5) return 0;
-    return 1;
+    welcome.header.operation = NOVA_WM_SCENE_SETTINGS_ACCOUNTS_ASSET;
+    welcome.offset = 0;
+    welcome.bytes = sizeof(UINT32);
+    UINT32 account_pixel = UINT32_C(0xa5a5a5a5);
+    status = NtNovaWmCtl(&welcome.header, sizeof(welcome), &account_pixel, sizeof(account_pixel));
+    return status == ST_ACCESS_DENIED && account_pixel == UINT32_C(0xa5a5a5a5);
 }
 
 static NovaWmSceneReadRequest read_request(const NovaWmSceneGrant *grant, unsigned operation)
@@ -525,6 +530,45 @@ static long paint_settings_background(const NovaWmSceneGrant *grant, UINT32 id, 
     return status;
 }
 
+static long paint_settings_accounts(const NovaWmSceneGrant *grant, UINT32 id, GdiRect client)
+{
+    NovaWmSettingsAccountsPaint paint;
+    NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_SETTINGS_ACCOUNTS);
+    r.offset = id;
+    long status = NtNovaWmCtl(&r.header, sizeof(r), &paint, sizeof(paint));
+    if (status) return status;
+
+    UINT32 mask = paint.accounts.images;
+    if (mask >> NOVA_WM_SETTINGS_ACCOUNT_ASSETS) return ST_NOT_SUPPORTED;
+    const size_t bytes = NOVA_WM_SETTINGS_ACCOUNT_ASSET_BYTES;
+    size_t total = 0;
+    for (unsigned i = 0; i < NOVA_WM_SETTINGS_ACCOUNT_ASSETS; ++i)
+        if (mask & (UINT32_C(1) << i)) total += bytes;
+    UINT8 *pixels = total ? malloc(total) : NULL;
+    if (total && !pixels) return ST_NO_MEMORY;
+
+    const UINT32 *assets[NOVA_WM_SETTINGS_ACCOUNT_ASSETS] = {0};
+    size_t next = 0;
+    r.header.operation = NOVA_WM_SCENE_SETTINGS_ACCOUNTS_ASSET;
+    for (unsigned i = 0; !status && i < NOVA_WM_SETTINGS_ACCOUNT_ASSETS; ++i) {
+        if (!(mask & (UINT32_C(1) << i))) continue;
+        UINT8 *dst = pixels + next;
+        assets[i] = (const UINT32 *)dst;
+        next += bytes;
+        for (size_t offset = 0; offset < bytes; offset += r.bytes) {
+            size_t left = bytes - offset;
+            r.bytes = left > NOVA_WM_WALLPAPER_SLICE_MAX ? NOVA_WM_WALLPAPER_SLICE_MAX : left;
+            r.offset = ((UINT64)i << 32) | offset;
+            status = NtNovaWmCtl(&r.header, sizeof(r), dst + offset, r.bytes);
+            if (status) break;
+        }
+    }
+    if (!status && !SettingsPaintAccountsSnapshot(&paint, grant->scene, client, assets))
+        status = ST_NOT_SUPPORTED;
+    free(pixels);
+    return status;
+}
+
 static const UINT32 *settings_apps_icon(void *context, unsigned slot)
 {
     (void)context;
@@ -618,6 +662,7 @@ static long paint_settings(const NovaWmSceneGrant *grant, const NovaWmSceneFrame
     case NOVA_WM_SCENE_SETTINGS_APPS: return paint_settings_apps(grant, window, client);
     case NOVA_WM_SCENE_SETTINGS_BACKGROUND: return paint_settings_background(grant, window, client);
     case NOVA_WM_SCENE_SETTINGS_ICONS: return paint_settings_icons(grant, window, client);
+    case NOVA_WM_SCENE_SETTINGS_ACCOUNTS: return paint_settings_accounts(grant, window, client);
     }
     union {
         NovaWmSettingsSystemPaint system;
@@ -631,7 +676,6 @@ static long paint_settings(const NovaWmSceneGrant *grant, const NovaWmSceneFrame
         NovaWmSettingsWifiPaint wifi;
         NovaWmSettingsFirewallPaint firewall;
         NovaWmSettingsBluetoothPaint bluetooth;
-        NovaWmSettingsAccountsPaint accounts;
     } paint;
     size_t bytes = NovaWmSettingsPaintBytes(operation);
     if (!bytes || bytes > sizeof(paint)) return ST_NOT_SUPPORTED;
@@ -678,9 +722,6 @@ static long paint_settings(const NovaWmSceneGrant *grant, const NovaWmSceneFrame
         break;
     case NOVA_WM_SCENE_SETTINGS_BLUETOOTH:
         rendered = SettingsPaintBluetoothSnapshot(&paint.bluetooth, grant->scene, client);
-        break;
-    case NOVA_WM_SCENE_SETTINGS_ACCOUNTS:
-        rendered = SettingsPaintAccountsSnapshot(&paint.accounts, grant->scene, client);
         break;
     default: return ST_NOT_SUPPORTED;
     }

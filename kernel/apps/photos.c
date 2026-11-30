@@ -91,7 +91,7 @@ static RamNode *next_tile(Gallery *g, GdiRect *tile)
         if (!is_picture(node)) continue;
         int index = g->index++, row = index / g->cols - g->top;
         if (row < 0) continue;
-        if (g->area.h < 16 || row > (g->area.h - 16) / PHOTOS_TILE) break;
+        if (row >= PhotosGalleryRows(g->area)) break;
         *tile = PhotosTile(g->area, row, index % g->cols);
         return node;
     }
@@ -146,9 +146,7 @@ static void paint_gallery(Photos *ph, GdiRect c)
     while ((node = next_tile(&g, &tile))) {
         PhotosPaintTile(tile);
         AppDrawNodeIcon(node, tile.x + (tile.w - thumb) / 2, tile.y + 12, thumb);
-        GdiSetClip(PhotosTileLabel(tile));
         PhotosPaintTileLabel(tile, node->name);
-        GdiSetClip(g.area);
     }
     if (!g.index) PhotosPaintGalleryEmpty(g.area);
     GdiSetClip(c);
@@ -220,7 +218,7 @@ static bool describe_gallery(const Photos *ph, GdiRect c, NovaWmPhotosPaint *out
     GdiRect tile;
     RamNode *node;
     while ((node = next_tile(&g, &tile))) {
-        if (out->gallery.tiles == NOVA_WM_PHOTOS_MAX_TILES || !PhotosGalleryLabelFits(tile, g.area))
+        if (out->gallery.tiles == NOVA_WM_PHOTOS_MAX_TILES)
             return false;
         NovaWmPhotosTile *entry = &out->gallery.tile[out->gallery.tiles++];
         strcpy(entry->name, node->name);

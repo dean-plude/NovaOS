@@ -19,6 +19,11 @@ static inline int PhotosColumns(GdiRect c)
     int cols = (c.w - 16) / PHOTOS_TILE;
     return cols > 0 ? cols : 1;
 }
+static inline int PhotosGalleryRows(GdiRect area)
+{
+    int remaining = area.h - 16;
+    return remaining > 0 ? 1 + (remaining - 1) / PHOTOS_TILE : 0;
+}
 static inline GdiRect PhotosTile(GdiRect area, int row, int col)
 {
     return RECT(area.x + 16 + col * PHOTOS_TILE, area.y + 16 + row * PHOTOS_TILE,
@@ -38,7 +43,6 @@ static inline GdiRect PhotosStripArea(GdiRect c)
 }
 
 bool PhotosDimensionsFit(GdiRect client, bool strip);
-bool PhotosGalleryLabelFits(GdiRect tile, GdiRect area);
 size_t PhotosAssetBytes(const NovaWmPhotosPaint *snapshot, unsigned slot);
 
 typedef const UINT32 *(*PhotosGetPixels)(void *context, unsigned slot);

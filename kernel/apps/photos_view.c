@@ -19,12 +19,6 @@ bool PhotosDimensionsFit(GdiRect c, bool strip)
            c.h > PHOTOS_TOOLBAR + (strip ? PHOTOS_STRIP : 0) + 32;
 }
 
-bool PhotosGalleryLabelFits(GdiRect tile, GdiRect area)
-{
-    GdiRect label = PhotosTileLabel(tile);
-    return label.x + label.w <= area.x + area.w && label.y + label.h <= area.y + area.h;
-}
-
 static void arrow(GdiRect b, bool right)
 {
     int cx = b.x + b.w / 2, cy = b.y + b.h / 2, d = right ? 1 : -1;
@@ -67,7 +61,12 @@ void PhotosPaintTile(GdiRect tile)
 
 void PhotosPaintTileLabel(GdiRect tile, const char *name)
 {
+    GdiRect saved = GdiClipRect();
+    GdiRect label = intersect(PhotosTileLabel(tile), saved);
+    if (label.w <= 0 || label.h <= 0) return;
+    GdiSetClip(label);
     GdiTextCenter(tile.x, tile.y + THUMB + 22, tile.w, name, UI_TEXT2);
+    GdiSetClip(saved);
 }
 
 void PhotosPaintChecker(GdiRect r)
@@ -169,9 +168,7 @@ static void paint_gallery(const NovaWmPhotosPaint *s, GdiRect c, GdiRect clip, c
         const NovaWmPhotosTile *entry = &s->gallery.tile[i];
         PhotosPaintTile(tile);
         AppPaintIcon(&entry->icon, assets[i], tile.x + (tile.w - THUMB) / 2, tile.y + 12, THUMB);
-        GdiSetClip(intersect(PhotosTileLabel(tile), clip));
         PhotosPaintTileLabel(tile, entry->name);
-        GdiSetClip(intersect(area, clip));
     }
     if (s->gallery.empty) PhotosPaintGalleryEmpty(area);
 }
@@ -210,14 +207,13 @@ bool PhotosPaintSnapshot(const NovaWmPhotosPaint *s, uint64_t generation, GdiRec
     unsigned count;
     if (s->mode == NOVA_WM_PHOTOS_GALLERY) {
         count = s->gallery.tiles;
-        if (count > NOVA_WM_PHOTOS_MAX_TILES || s->gallery.empty > 1 || (count && s->gallery.empty))
+        unsigned visible_slots = (unsigned)(PhotosColumns(c) * PhotosGalleryRows(PhotosGalleryArea(c)));
+        if (count > NOVA_WM_PHOTOS_MAX_TILES || count > visible_slots ||
+            s->gallery.empty > 1 || (count && s->gallery.empty))
             return false;
-        int cols = PhotosColumns(c);
-        GdiRect area = PhotosGalleryArea(c);
         for (unsigned i = 0; i < count; i++) {
             const NovaWmPhotosTile *tile = &s->gallery.tile[i];
-            if (!PhotosGalleryLabelFits(PhotosTile(area, (int)i / cols, (int)i % cols), area) ||
-                !terminated(tile->name, sizeof(tile->name)) || !icon_valid(&tile->icon))
+            if (!terminated(tile->name, sizeof(tile->name)) || !icon_valid(&tile->icon))
                 return false;
         }
     } else if (s->mode == NOVA_WM_PHOTOS_FILE) {

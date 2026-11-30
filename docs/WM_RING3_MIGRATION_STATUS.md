@@ -122,9 +122,11 @@ esterni principali includono `kernel/apps`, `kernel/fs/{drives,reset}.c`,
 
 ## Evidenze M0
 
-Gli artefatti e il volume case-sensitive già usato per la build
-macOS sono accessibili da `build/wm-baseline/` nel checkout principale
-tramite un collegamento locale alla directory di build esistente.
+I riferimenti agli artefatti in `build/wm-baseline/` descrivono le
+esecuzioni precedenti al consolidamento. Il worktree è stato spostato
+nel Cestino e macOS ha negato l'accesso al suo cache di build. Il codice
+e il ledger sono su `main`. Una nuova build completa richiede il
+ripristino dei prerequisiti macOS nel checkout principale.
 
 ### Build e suite host
 

@@ -56,10 +56,6 @@ void AppDrawGlyph(Glyph g, int x, int y, int s, GdiColor c)
         static const P rune[] = { {28,30}, {72,70}, {50,90}, {50,10}, {72,30}, {28,70} };
         poly(rune, 6, false, x, y, s, c);
         break; }
-    case GL_SHIELD: {                           /* the firewall: a shield */
-        static const P sh[] = { {50,6}, {88,20}, {84,58}, {50,94}, {16,58}, {12,20} };
-        poly(sh, 6, true, x, y, s, c);
-        break; }
     case GL_NOVA: {                             /* NovaOS: a four-pointed star */
         GdiPoint st[8] = { pt(x, y, s, 50, 4), pt(x, y, s, 60, 40), pt(x, y, s, 96, 50), pt(x, y, s, 60, 60),
                            pt(x, y, s, 50, 96), pt(x, y, s, 40, 60), pt(x, y, s, 4, 50), pt(x, y, s, 40, 40) };

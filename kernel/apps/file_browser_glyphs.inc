@@ -1,4 +1,8 @@
 /* Desktop outline glyphs used by File Explorer. */
+    case GL_SHIELD: {
+        static const P shield[] = { {50,6}, {88,20}, {84,58}, {50,94}, {16,58}, {12,20} };
+        poly(shield, 6, true, x, y, s, c);
+        break; }
     case GL_PC: {
         static const P scr[] = { {12,20}, {88,20}, {88,66}, {12,66} };
         static const P stand[] = { {50,66}, {50,80} }, base[] = { {32,82}, {68,82} };

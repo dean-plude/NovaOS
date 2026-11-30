@@ -17,7 +17,7 @@ static bool finding;
 static char query[32];
 typedef enum {
     PAGE_STORAGE, PAGE_PERSONALIZATION, PAGE_DISPLAY, PAGE_NETWORK, PAGE_SYSTEM, PAGE_ABOUT,
-    PAGE_SOUND, PAGE_TIME_LANGUAGE, PAGE_PRINTERS, SETTINGS_PAGE_COUNT,
+    PAGE_SOUND, PAGE_TIME_LANGUAGE, PAGE_PRINTERS, PAGE_FIREWALL, SETTINGS_PAGE_COUNT,
 } SettingsPage;
 static SettingsPage current_page;
 
@@ -109,6 +109,7 @@ static void settings_draw_column(GdiRect r, const char *text, GdiColor color, UI
 #include "settings_sound.h"
 #include "settings_time.h"
 #include "settings_printers.h"
+#include "settings_firewall.h"
 
 static NovaWmSettingsStorageInfo storage_status(int width)
 {
@@ -141,7 +142,7 @@ static bool matches(const char *text, const char *key)
 static const char *page_title(SettingsPage page)
 {
     static const char *const titles[] = {
-        "Storage", "Personalization", "Display", "Network", "System", "About", "Sound", "Time & language", "Printers",
+        "Storage", "Personalization", "Display", "Network", "System", "About", "Sound", "Time & language", "Printers", "Firewall",
     };
     return titles[page];
 }
@@ -157,6 +158,7 @@ static unsigned navigation_pages(SettingsPage pages[SETTINGS_PAGE_COUNT])
         pages[count++] = PAGE_SOUND;
     if (matches("network ethernet adapter internet connection address dhcp dns", query))
         pages[count++] = PAGE_NETWORK;
+    if (matches("firewall network protection public private domain security", query)) pages[count++] = PAGE_FIREWALL;
     if (matches("personalization background color colors theme themes picture wallpaper", query))
         pages[count++] = PAGE_PERSONALIZATION;
     if (matches("storage disk drive space memory ram", query)) pages[count++] = PAGE_STORAGE;
@@ -184,6 +186,7 @@ static void change_page(SettingsPage page)
             start_network();
             refresh_network();
         }
+        if (page == PAGE_FIREWALL) refresh_firewall();
         if (page == PAGE_SYSTEM || page == PAGE_ABOUT) read_system_strings();
         if (page == PAGE_SOUND) {
             start_sound();
@@ -206,6 +209,7 @@ static int content_maximum(const SettingsFrame *frame)
     if (current_page == PAGE_SOUND) bottom = frame->py + sound_height();
     if (current_page == PAGE_TIME_LANGUAGE) bottom = frame->py + SettingsTimeBodyHeight(frame->pw);
     if (current_page == PAGE_PRINTERS) bottom = frame->py + SettingsPrinterBodyHeight(&printers);
+    if (current_page == PAGE_FIREWALL) bottom = frame->py + (firewall_available ? SettingsFirewallBodyHeight(&firewall) : 44);
     return bottom + 24 - frame->view.y;
 }
 
@@ -244,7 +248,7 @@ static void paint(HWND w)
         NovaWmSettingsNavigation nav = { .find = finding };
         strcpy(nav.query, query);
         static const Glyph glyphs[] = {
-            GL_FOLDER, GL_PICTURES, GL_WINDOWS, GL_NETWORK, GL_PC, GL_NOVA, GL_SPEAKER, GL_GEAR, GL_PRINTER,
+            GL_FOLDER, GL_PICTURES, GL_WINDOWS, GL_NETWORK, GL_PC, GL_NOVA, GL_SPEAKER, GL_GEAR, GL_PRINTER, GL_SHIELD,
         };
         SettingsPage pages[SETTINGS_PAGE_COUNT];
         nav.count = navigation_pages(pages);
@@ -278,6 +282,9 @@ static void paint(HWND w)
             paint_time_language(frame.px, top, frame.pw);
         } else if (current_page == PAGE_PRINTERS) {
             SettingsPaintPrinters(&printers, frame.px, top, frame.pw);
+        } else if (current_page == PAGE_FIREWALL) {
+            if (firewall_available) SettingsPaintFirewall(&firewall, frame.px, top, frame.pw);
+            else GdiTextT(frame.px, top, "Firewall settings are unavailable.", UI_TEXT2);
         } else {
             NovaWmSettingsStorageInfo storage = storage_status(frame.pw);
             SettingsPaintStorage(&storage, frame.px, top, frame.pw);
@@ -337,6 +344,8 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             time_language_click(w, f.px, f.py - content_scroll, f.pw, x, y);
         } else if (current_page == PAGE_PRINTERS && inside(f.view, x, y)) {
             printers_click(w, f.px, f.py - content_scroll, f.pw, x, y);
+        } else if (current_page == PAGE_FIREWALL && inside(f.view, x, y)) {
+            firewall_click(w, f.px, f.py - content_scroll, f.pw, x, y);
         }
         InvalidateRect(w, NULL, FALSE);
         return 0;
@@ -430,9 +439,12 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         poll_reset();
         printer_poll();
         bool applied = ethernet_poll();
+        bool firewall_applied = firewall_poll();
         bool network_changed = current_page == PAGE_NETWORK && refresh_network();
+        bool firewall_changed = current_page == PAGE_FIREWALL && refresh_firewall();
         if (current_page == PAGE_STORAGE || current_page == PAGE_SYSTEM || current_page == PAGE_TIME_LANGUAGE ||
             current_page == PAGE_PRINTERS ||
+            (current_page == PAGE_FIREWALL && (firewall_changed || firewall_applied)) ||
             (current_page == PAGE_NETWORK && (network_changed || applied)) ||
             (current_page == PAGE_SOUND && refresh_sound()))
             InvalidateRect(w, NULL, FALSE);
@@ -461,6 +473,10 @@ static bool command_page(const char *arg, SettingsPage *page)
     }
     if (!stricmp(arg, "printers")) {
         *page = PAGE_PRINTERS;
+        return true;
+    }
+    if (!stricmp(arg, "firewall") || !stricmp(arg, "network-firewall") || !stricmp(arg, "windowsdefender")) {
+        *page = PAGE_FIREWALL;
         return true;
     }
     if (!stricmp(arg, "dateandtime") || !stricmp(arg, "regionformatting") ||
@@ -500,6 +516,7 @@ int main(int argc, char **argv)
     if (argc == 3 && !strcmp(argv[1], "--printer-add")) return (int)add_printer(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "--printer-remove")) return (int)remove_printer();
     if (argc > 1 && !strcmp(argv[1], "--apply-ethernet")) return ethernet_apply_command(argc, argv);
+    if (argc > 1 && !strcmp(argv[1], "--firewall-change")) return firewall_apply_command(argc, argv);
     if (argc == 2 && !strcmp(argv[1], "--reset-keep-files"))
         return (int)InitiateShutdownW(NULL, NULL, 0, SHUTDOWN_RESTART | SHUTDOWN_NOVA_RESET_KEEP_FILES, 0);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -541,6 +558,7 @@ int main(int argc, char **argv)
     if (ethernet.applying) CloseHandle(ethernet.applying);
     if (reset_worker) CloseHandle(reset_worker);
     if (printer_worker) CloseHandle(printer_worker);
+    if (firewall_worker) CloseHandle(firewall_worker);
     if (network_iphelper) FreeLibrary(network_iphelper);
     return result < 0;
 }

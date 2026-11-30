@@ -1713,6 +1713,27 @@ WND *WmWindowById(int id)
     return NULL;
 }
 
+WmWindowRef WmReferenceWindow(const WND *w)
+{
+    return (WmWindowRef){ .slot = (unsigned)(w - g_windows), .id = w->id };
+}
+
+WND *WmResolveWindow(WmWindowRef ref)
+{
+    if (ref.slot >= WM_MAX_WINDOWS || !ref.id || !g_used[ref.slot] ||
+        g_windows[ref.slot].id != ref.id)
+        return NULL;
+    return &g_windows[ref.slot];
+}
+
+bool WmPresentClientRect(WmWindowRef ref, GdiRect *rect)
+{
+    const WND *w = WmResolveWindow(ref);
+    if (!w) return false;
+    *rect = WmClientRect(w);
+    return true;
+}
+
 /* -----------------------------------------------------------------------
  * Input routing
  * ----------------------------------------------------------------------- */

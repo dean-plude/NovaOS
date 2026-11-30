@@ -264,6 +264,14 @@ WND *WmWindowAt(int x, int y, bool *caption);
 /* A window by id (NULL if it is gone). */
 WND *WmWindowById(int id);
 
+/* A live slot and its WM ID. Borrowed windows are valid under DesktopLock. */
+typedef struct { unsigned slot; int id; } WmWindowRef;
+WmWindowRef WmReferenceWindow(const WND *w);
+WND *WmResolveWindow(WmWindowRef ref);
+/* For ordinary Present: the caller holds the GUI lock pinning this binding's
+ * lifetime. Copy the best-effort damage geometry without taking DesktopLock. */
+bool WmPresentClientRect(WmWindowRef ref, GdiRect *rect);
+
 /* Draws a window's icon in its title bar (set by the app layer); returns
  * false if the window has none, and it then shows a dot in its accent
  * colour. */

@@ -103,6 +103,9 @@ static CaptureCompletion *g_capture_waiter;
 static UINT32 g_click_source;
 static void complete_capture(const NovaWmCaptureDecision *decision);
 static void complete_click(const NovaWmClickDecision *decision);
+static bool g_show_desktop_pending;
+static void complete_show_desktop(const NovaWmShowDesktopDecision *decision);
+static bool show_desktop_current(NovaWmShowDesktopState *state);
 #endif
 static WND *g_rcapture;             /* client that received a right/middle press */
 static WND *g_hover_client;         /* hover window the pointer is over */
@@ -426,6 +429,7 @@ void WmSetFrame(WND *w, GdiRect frame)
 void WmSetCapture(WND *w)
 {
 #ifdef NOVA_WM_SCENE_TEST
+    if (g_show_desktop_pending) complete_show_desktop(NULL);
     if (g_click_source) complete_click(NULL);
     if (g_capture_waiter) complete_capture(NULL);
 #endif
@@ -545,6 +549,7 @@ static void clear_authority(void)
     g_modal.source = 0;
     g_capture_waiter = NULL;
     g_click_source = 0;
+    g_show_desktop_pending = false;
 }
 
 
@@ -1177,7 +1182,8 @@ static void focus_fence(void)
 
 void WmFocusFence(void)
 {
-    if (g_click_source) complete_click(NULL);
+    if (g_show_desktop_pending) complete_show_desktop(NULL);
+    else if (g_click_source) complete_click(NULL);
     else if (g_capture_waiter) complete_capture(NULL);
     else if (g_visibility_waiter) complete_visibility(NULL);
     else if (g_activation_waiter) complete_activation(NULL);
@@ -1356,6 +1362,10 @@ static void commit_geometry(WND *w, const NovaWmGeometryDecision *d, NovaWmGeome
 
 void WmGeometryFence(const WND *only)
 {
+    if (g_show_desktop_pending) {
+        complete_show_desktop(NULL);
+        return;
+    }
     if (g_click_source) {
         complete_click(NULL);
         return;
@@ -1411,6 +1421,13 @@ void WmGeometryMaintain(void)
 {
     if (!g_geometry.token) return;
     UINT64 epoch = UmWmGeometryRoleEpoch(g_session);
+    if (g_show_desktop_pending) {
+        NovaWmShowDesktopState state;
+        if (!WmGeometryTxnLive(&g_geometry, g_session, epoch, WmAnimationTicks()) ||
+            !show_desktop_current(&state))
+            complete_show_desktop(NULL);
+        return;
+    }
     if (g_click_source) {
         NovaWmClickState state;
         if (!click_current(&state) || !WmGeometryTxnLive(&g_geometry, g_session, epoch, WmAnimationTicks()))
@@ -1466,7 +1483,7 @@ static bool offer_geometry(WND *w, UINT32 kind, int x, int y)
 bool WmGeometryGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmGeometryState *s)
 {
     if (g_focus_pending || g_position_call || g_activation_waiter || g_visibility_waiter || g_modal.source ||
-        g_geometry.token != token || !WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()) ||
+        g_show_desktop_pending || g_geometry.token != token || !WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()) ||
         !geometry_current())
         return false;
     *s = g_geometry.state;
@@ -1489,7 +1506,7 @@ bool WmGeometryApplyDecision(UINT32 session, UINT64 epoch, UINT64 token,
                              const NovaWmGeometryDecision *d)
 {
     if (g_focus_pending || g_position_call || g_activation_waiter || g_visibility_waiter || g_modal.source ||
-        g_geometry.token != token || !WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()))
+        g_show_desktop_pending || g_geometry.token != token || !WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()))
         return false;
     WND *w = geometry_current();
     if (!w || !WmGeometryVerifyDecision(&g_geometry.state, d)) return false;
@@ -1576,6 +1593,10 @@ int WmListWindows(WND **out, int max)
 /* Win+D: windows minimized by the last "show desktop", by id */
 static int g_desk_ids[WM_MAX_WINDOWS];
 static int g_desk_n;
+#ifdef NOVA_WM_SCENE_TEST
+static UINT32 g_desk_history_session;
+static NovaWmShowDesktopState g_show_desktop;
+#endif
 
 void WmShellActivate(WND *w)
 {
@@ -1595,9 +1616,11 @@ void WmShellMinimize(WND *w)
     WmMinimize(w);
 }
 
-void WmShowDesktopToggle(void)
+static void show_desktop_native(void)
 {
-    WmGeometryFence(NULL);
+#ifdef NOVA_WM_SCENE_TEST
+    g_desk_history_session = 0;
+#endif
     bool any = false;
     for (int i = 0; i < WM_MAX_WINDOWS; i++) if (shown(&g_windows[i])) any = true;
     if (any) {
@@ -1617,6 +1640,121 @@ void WmShowDesktopToggle(void)
         g_desk_n = 0;
     }
     mark_dirty();
+}
+
+#ifdef NOVA_WM_SCENE_TEST
+_Static_assert(WM_MAX_WINDOWS <= 64, "Show desktop live history mask");
+
+static bool show_desktop_window(const WND *w)
+{
+    if (w->session != g_session || w->away || w->popup || w->owner || w->disabled || w->no_activate)
+        return false;
+    for (int i = 0; i < WM_MAX_WINDOWS; i++)
+        if (g_used[i] && g_windows[i].owner == w->id) return false;
+    return true;
+}
+
+static bool show_desktop_state(NovaWmShowDesktopState *s)
+{
+    if (!ordinary_geometry() || UmScanoutProtecting() || WmMouseCaptured() || !WmCanExportSceneFrames(g_session))
+        return false;
+    *s = (NovaWmShowDesktopState){0};
+    for (int i = 0; i < WM_MAX_WINDOWS; i++) {
+        const WND *w = &g_windows[i];
+        if (!shown(w)) continue;
+        if (!show_desktop_window(w)) return false;
+        s->shown[s->shown_count++] = (NovaWmDesktopWindow){ (UINT32)w->id, w->z };
+    }
+    if (s->shown_count) return true;
+    if (!g_desk_n || g_desk_history_session != g_session) return false;
+
+    s->saved_count = (UINT32)g_desk_n;
+    for (int i = 0; i < g_desk_n; i++) {
+        s->saved[i] = (UINT32)g_desk_ids[i];
+        const WND *w = by_id(g_desk_ids[i]);
+        if (!w) continue;
+        if (!show_desktop_window(w) || !w->visible || !w->minimized) return false;
+        s->live_saved |= UINT64_C(1) << i;
+    }
+    return true;
+}
+
+static bool show_desktop_current(NovaWmShowDesktopState *state)
+{
+    return g_show_desktop_pending && g_session == g_geometry.session && show_desktop_state(state) &&
+           !memcmp(state, &g_show_desktop, sizeof(*state));
+}
+
+static void complete_show_desktop(const NovaWmShowDesktopDecision *d)
+{
+    bool ordinary = g_session == g_geometry.session && ordinary_geometry() && !UmScanoutProtecting();
+    UINT64 token = g_geometry.token;
+    clear_authority();
+    if (!ordinary) return;
+    if (!d) {
+        show_desktop_native();
+        kprintf("[WM SHOW DESKTOP] native fallback transaction %llu\n", (unsigned long long)token);
+        return;
+    }
+
+    g_desk_n = 0;
+    g_desk_history_session = 0;
+    if (d->action == NOVA_WM_SHOW_DESKTOP_HIDE) {
+        g_desk_history_session = g_session;
+        for (unsigned i = 0; i < d->count; i++) {
+            WND *w = by_id((int)d->ids[i]);
+            g_desk_ids[g_desk_n++] = w->id;
+            w->minimized = true;
+            w->active = false;
+        }
+    } else {
+        for (unsigned i = 0; i < d->count; i++)
+            WmSetActive(by_id((int)d->ids[i]));
+    }
+    mark_dirty();
+    kprintf("[WM SHOW DESKTOP] peer applied transaction %llu action %u windows %u\n",
+            (unsigned long long)token, d->action, d->count);
+}
+
+bool WmShowDesktopGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmShowDesktopState *state)
+{
+    return token == g_geometry.token &&
+           WmGeometryTxnLive(&g_geometry, session, epoch, WmAnimationTicks()) && show_desktop_current(state);
+}
+
+UINT64 WmShowDesktopNotice(UINT32 session, UINT64 epoch)
+{
+    NovaWmShowDesktopState state;
+    return !g_geometry.notified && WmShowDesktopGetIntent(session, epoch, g_geometry.token, &state)
+         ? g_geometry.token : 0;
+}
+
+bool WmShowDesktopApplyDecision(UINT32 session, UINT64 epoch, UINT64 token,
+                                const NovaWmShowDesktopDecision *decision)
+{
+    NovaWmShowDesktopState state;
+    NovaWmShowDesktopDecision expected;
+    if (!WmShowDesktopGetIntent(session, epoch, token, &state) ||
+        !WmShowDesktopDecide(&state, &expected) || memcmp(decision, &expected, sizeof(expected)))
+        return false;
+    complete_show_desktop(decision);
+    return true;
+}
+#endif
+
+void WmShowDesktopToggle(void)
+{
+    WmGeometryFence(NULL);
+#ifdef NOVA_WM_SCENE_TEST
+    UINT64 epoch = UmWmGeometryRoleEpoch(g_session);
+    if (epoch && !g_geometry.token && show_desktop_state(&g_show_desktop) &&
+        WmGeometryTxnBegin(&g_geometry, g_session, epoch, WmAnimationTicks(), WM_GEOMETRY_TIMEOUT_TICKS)) {
+        g_show_desktop_pending = true;
+        UmWmGeometrySignal();
+        return;
+    }
+#endif
+    show_desktop_native();
 }
 
 GdiRect WmClientRect(const WND *w)
@@ -1652,7 +1790,8 @@ void WmSetSession(UINT32 rid)
     UINT32 old = g_session;
     if (old == rid) return;
 #ifdef NOVA_WM_SCENE_TEST
-    if (g_click_source) complete_click(NULL);
+    if (g_show_desktop_pending) clear_authority();
+    else if (g_click_source) complete_click(NULL);
     else if (g_capture_waiter) complete_capture(NULL);
     else if (g_visibility_waiter) complete_visibility(NULL);
     else if (g_activation_waiter) complete_activation(NULL);

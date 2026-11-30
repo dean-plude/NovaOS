@@ -304,6 +304,7 @@ set(KERNEL_C_SOURCES
     wm/geometry.c
     $<$<BOOL:${NOVA_WM_SCENE_TEST}>:wm/geometry_txn.c>
     wm/stack_policy.c
+    $<$<BOOL:${NOVA_WM_SCENE_TEST}>:wm/show_desktop.c>
     $<$<BOOL:${NOVA_WM_SCENE_TEST}>:wm/focus_txn.c>
     $<$<BOOL:${NOVA_WM_SCENE_TEST}>:wm/position_txn.c>
     $<$<BOOL:${NOVA_WM_SCENE_TEST}>:wm/activation_txn.c>
@@ -513,6 +514,8 @@ add_custom_command(
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/modal_txn.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_capture.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_click.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/show_desktop.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_show_desktop.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/stack_policy.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/stack_policy.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/frame.c"

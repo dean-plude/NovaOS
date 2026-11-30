@@ -26,6 +26,7 @@
 #include "../../include/nova_wm_activation.h"
 #include "../../include/nova_wm_visibility.h"
 #include "../../include/nova_wm_modal.h"
+#include "../../include/nova_wm_show_desktop.h"
 #endif
 
 #define WM_MAX_WINDOWS   64
@@ -208,6 +209,10 @@ bool WmCaptureApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const st
 UINT64 WmClickNotice(UINT32 session, UINT64 epoch);
 bool WmClickGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmClickState *state);
 bool WmClickApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const NovaWmClickDecision *decision);
+UINT64 WmShowDesktopNotice(UINT32 session, UINT64 epoch);
+bool WmShowDesktopGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmShowDesktopState *state);
+bool WmShowDesktopApplyDecision(UINT32 session, UINT64 epoch, UINT64 token,
+                                const NovaWmShowDesktopDecision *decision);
 UINT64 WmModalNotice(UINT32 session, UINT64 epoch);
 bool WmModalGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmModalState *state);
 bool WmModalApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const NovaWmModalDecision *decision);

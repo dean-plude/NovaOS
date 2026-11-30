@@ -13,6 +13,7 @@
     "kernel/wm/visibility_txn.c",
     "kernel/wm/modal_txn.c",
     "kernel/wm/stack_policy.c",
+    "kernel/wm/show_desktop.c",
     "kernel/apps/calendar_view.c",
     "kernel/apps/notepad_view.c",
     "kernel/apps/welcome_view.c",

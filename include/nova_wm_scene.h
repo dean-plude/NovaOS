@@ -33,7 +33,10 @@ typedef struct {
     uint64_t offset;
 } NovaWmSceneReadRequest;
 
-enum { NOVA_WM_SCENE_PRESENT_TRAY = 1u << 0 };
+enum {
+    NOVA_WM_SCENE_PRESENT_TRAY = 1u << 0,
+    NOVA_WM_SCENE_PRESENT_DOCK = 1u << 1,
+};
 
 typedef struct {
     NovaWmRequest header;

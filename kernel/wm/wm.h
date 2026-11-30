@@ -285,7 +285,7 @@ bool WmNeedsRedraw(void);
 void WmComposite(void);
 #ifdef NOVA_WM_SCENE_TEST
 UINT32 WmSceneDamage(bool full, GdiRect *damage);
-bool WmPresentScene(UINT32 gen, bool partial, bool tray_replayed);
+bool WmPresentScene(UINT32 gen, bool partial, UINT32 replayed);
 #endif
 
 /* -----------------------------------------------------------------------

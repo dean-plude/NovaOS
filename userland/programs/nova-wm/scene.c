@@ -19,12 +19,15 @@ __declspec(dllimport) long __stdcall NtNovaWmCtl(const NovaWmRequest *, unsigned
 #define ST_RETRY                 ((long)0xC000022Du)
 #define ST_NO_MEMORY             ((long)0xC0000017u)
 
+#define WM_DOCK_ICON_PIXELS (4 * NOVA_WM_DOCK_ICON_SIDE * NOVA_WM_DOCK_ICON_SIDE)
+
 static struct {
     NovaWmSceneFrames frames;
+    UINT32 dock_pixels[NOVA_WM_DOCK_MAX_ITEMS][WM_DOCK_ICON_PIXELS];
     _Alignas(NovaWmNotepadPaint) UINT32 pixels[NOVA_WM_SURFACE_COPY_MAX / sizeof(UINT32)];
     UINT8 *background, *image;
     size_t bytes;
-    UINT64 cached, sequence, presented_generation, tray_generation;
+    UINT64 cached, sequence, presented_generation, tray_generation, dock_generation;
     UINT32 presented_count;
     int calendar_year, calendar_month;
     bool disabled;
@@ -229,6 +232,33 @@ static void restore_background(const NovaWmTargetMode *mode, GdiRect damage)
         memcpy(scene.image + row, scene.background + row, length);
 }
 
+static const UINT32 *dock_icon_pixels(void *context, unsigned index)
+{
+    (void)context;
+    return scene.dock_pixels[index];
+}
+
+static bool paint_dock(const NovaWmSceneGrant *grant)
+{
+    NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_DOCK);
+    NovaWmDockPaint dock;
+    if (NtNovaWmCtl(&r.header, sizeof(r), &dock, sizeof(dock)) ||
+        !dock.count || dock.count > NOVA_WM_DOCK_MAX_ITEMS)
+        return false;
+    if (grant->mode.scale != 1 && grant->mode.scale != 2) return false;
+
+    unsigned side = NOVA_WM_DOCK_ICON_SIDE * grant->mode.scale;
+    r.header.operation = NOVA_WM_SCENE_DOCK_ICON;
+    r.bytes = side * side * sizeof(UINT32);
+    for (unsigned i = 0; i < dock.count; ++i) {
+        if (dock.items[i].icon.kind != NOVA_WM_ICON_ARGB) continue;
+        r.offset = i;
+        if (NtNovaWmCtl(&r.header, sizeof(r), scene.dock_pixels[i], r.bytes)) return false;
+    }
+    DockPaintSnapshot(&dock, dock_icon_pixels, NULL);
+    return true;
+}
+
 static void change_render_state(const NovaWmSceneGrant *grant, unsigned operation)
 {
     NovaWmSceneReadRequest r = read_request(grant, operation);
@@ -302,20 +332,23 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         return;
     }
 
-    bool tray_replayed = false;
+    UINT32 overlay_flags = 0;
     if (!partial) {
-        NovaWmTrayPaint tray;
-        r = read_request(&grant, NOVA_WM_SCENE_TRAY);
-        if (!NtNovaWmCtl(&r.header, sizeof(r), &tray, sizeof(tray))) {
-            DockPaintTray(&tray);
-            tray_replayed = true;
+        if (paint_dock(&grant)) overlay_flags = NOVA_WM_SCENE_PRESENT_DOCK;
+        else {
+            NovaWmTrayPaint tray;
+            r = read_request(&grant, NOVA_WM_SCENE_TRAY);
+            if (!NtNovaWmCtl(&r.header, sizeof(r), &tray, sizeof(tray))) {
+                DockPaintTray(&tray);
+                overlay_flags = NOVA_WM_SCENE_PRESENT_TRAY;
+            }
         }
     }
 
     NovaWmScenePresentRequest submit = {
         .header = header(NOVA_WM_SCENE_PRESENT, epoch, sizeof(submit)),
         .generation = grant.generation, .background = grant.background, .scene = grant.scene,
-        .flags = tray_replayed ? NOVA_WM_SCENE_PRESENT_TRAY : 0,
+        .flags = overlay_flags,
         .address = (uint64_t)(uintptr_t)scene.image, .bytes = bytes, .damage = grant.damage,
     };
     submit.header.sequence = ++scene.sequence;
@@ -329,7 +362,12 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
                notepad_count, notepad_bytes, grant.scene);
         fflush(stdout);
     }
-    if (tray_replayed && scene.tray_generation != grant.generation) {
+    if ((overlay_flags & NOVA_WM_SCENE_PRESENT_DOCK) && scene.dock_generation != grant.generation) {
+        printf("nova-wm: painted dock and tray in Ring 3, scene %u\n", grant.scene);
+        fflush(stdout);
+        scene.dock_generation = grant.generation;
+    }
+    if ((overlay_flags & NOVA_WM_SCENE_PRESENT_TRAY) && scene.tray_generation != grant.generation) {
         printf("nova-wm: painted network and clock tray in Ring 3, scene %u\n", grant.scene);
         fflush(stdout);
         scene.tray_generation = grant.generation;

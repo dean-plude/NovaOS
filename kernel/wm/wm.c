@@ -13,6 +13,7 @@
 
 #include "../ke/spinlock.h"
 #include "wm.h"
+#include "../../include/nova_wm_scene.h"
 #include "frame.h"
 #include "platform.h"
 #include "stack_policy.h"
@@ -1111,10 +1112,11 @@ UINT32 WmSceneDamage(bool full, GdiRect *damage)
     return gen;
 }
 
-bool WmPresentScene(UINT32 gen, bool partial, bool tray_replayed)
+bool WmPresentScene(UINT32 gen, bool partial, UINT32 replayed)
 {
     GdiResetClip();
-    if (tray_replayed) DesktopOverlayWithReplayedTray();
+    if (replayed & NOVA_WM_SCENE_PRESENT_DOCK) DesktopOverlayWithReplayedDock();
+    else if (replayed & NOVA_WM_SCENE_PRESENT_TRAY) DesktopOverlayWithReplayedTray();
     else if (g_overlay) g_overlay();
     if (partial && GdiBoundsSpoiled()) {
         /* The next request must cover the backdrop outside this damage. */

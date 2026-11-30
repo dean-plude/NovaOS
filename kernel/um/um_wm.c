@@ -983,7 +983,8 @@ static bool scene_settings_matches(const NovaWmSceneGrant *grant, const WND *w)
     return !scene_is_partial(grant) && g_scene_settings.window == (UINT32)w->id &&
            same_scene(grant, g_scene_settings.generation, g_scene_settings.background, g_scene_settings.scene) &&
            SettingsDescribeSystemPaint(w, grant->scene, grant->mode.scale, &g_scene_settings.live) &&
-           !memcmp(&g_scene_settings.paint, &g_scene_settings.live, sizeof(g_scene_settings.paint));
+           /* Uptime and memory usage are readings frozen at capture time. */
+           !memcmp(&g_scene_settings.paint, &g_scene_settings.live, offsetof(NovaWmSettingsSystemPaint, system));
 }
 
 static bool scene_explorer_matches(const NovaWmSceneGrant *grant, const WND *w)

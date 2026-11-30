@@ -21,11 +21,11 @@ from PIL import ImageChops
 
 from wm_scene import CLAIM, CLOCKS, RELEASE, RTC, VIEWPORTS, Nova, open_frame, serial_text, wait_serial
 
-ACK = re.compile(r'nova-wm: painted Settings (System|Display|Sound|Storage|About) in Ring 3, scene (\d+)')
+ACK = re.compile(r'nova-wm: painted Settings (System|Display|Sound|Storage|About|Time & language) in Ring 3, scene (\d+)')
 CLIENT_W, CLIENT_H = 860, 580
 PANEL_W, NAV_TOP, ITEM_H = 200, 104, 36
 DIVIDER, PANEL, ACCENT = (58, 58, 58), (32, 32, 32), (76, 194, 255)
-PAGE_INDEX = {'System': 0, 'Display': 2, 'Sound': 3, 'Storage': 6, 'About': 13}
+PAGE_INDEX = {'System': 0, 'Display': 2, 'Sound': 3, 'Storage': 6, 'Time & language': 11, 'About': 13}
 SOUND_AUDIO = ('-audiodev', 'none,id=wm_audio',
                '-device', 'intel-hda', '-device', 'hda-micro,audiodev=wm_audio')
 
@@ -67,7 +67,7 @@ def capture(image, output, ring3, scale, display_ring3, page='Display'):
     extra = [*RTC, *SOUND_AUDIO] if page == 'Sound' else RTC
     nova = Nova(str(image.resolve()), work=str(output), vga=vga, extra_args=extra, boot_timeout=360)
     last_scene = -1
-    peer_page = display_ring3 or page in ('Sound', 'About')
+    peer_page = display_ring3 or page in ('Sound', 'About', 'Time & language')
 
     def acknowledged(mark, page):
         nonlocal last_scene
@@ -79,14 +79,15 @@ def capture(image, output, ring3, scale, display_ring3, page='Display'):
         last_scene = int(event(tail)[2])
         print(f'PASS Settings {page} ACK for scene {last_scene}', flush=True)
 
-    def grab(phase, page):
+    def grab(phase, page, sample=None):
         nova.move_to(0, 0)
         path = output / f'{phase}.png'
         deadline = time.monotonic() + 25
         while time.monotonic() < deadline:
             nova.shot(str(path))
-            pos = client_position(open_frame(path, scale), page, scale)
-            if pos:
+            image = open_frame(path, scale)
+            pos = client_position(image, page, scale)
+            if pos and (sample is None or image.getpixel(tuple((p + d) * scale for p, d in zip(pos, sample))) == ACCENT):
                 print(f'PASS {phase}: Settings {page} client at {pos}', flush=True)
                 return pos
             time.sleep(.25)
@@ -125,6 +126,14 @@ def capture(image, output, ring3, scale, display_ring3, page='Display'):
                 wait_serial(output, page_mark, f'{page} did not defer to native', RELEASE.search, 60)
                 print(f'PASS {page} released to the native presenter', flush=True)
         assert grab(page.lower(), page) == (x, y)
+        if page == 'Time & language':
+            # The second format chip selects en-GB in the stock registry.
+            chip = (PANEL_W + 28 + 184 + 8 + 12, 72 + 242 + 6)
+            changed = len(serial_text(output))
+            nova.click(x + chip[0], y + chip[1])
+            wait_serial(output, changed, 'regional format change was not applied',
+                        lambda s: any('en-GB' in line for line in s.splitlines() if 'intl.exe' in line), 30)
+            assert grab('time-format-changed', page, chip) == (x, y)
 
         if page == 'About':
             nova.wheel(x + 100, y + 250, -3)
@@ -143,7 +152,11 @@ def capture(image, output, ring3, scale, display_ring3, page='Display'):
 
 
 def compare(legacy, peer, scale, selected='Display'):
-    for phase, page in (('system', 'System'), (selected.lower(), selected), ('returned', 'System')):
+    phases = [('system', 'System'), (selected.lower(), selected)]
+    if selected == 'Time & language':
+        phases.append(('time-format-changed', selected))
+    phases.append(('returned', 'System'))
+    for phase, page in phases:
         a, b = [open_frame(d / f'{phase}.png', scale) for d in (legacy, peer)]
         pos = client_position(a, page, scale)
         assert pos and pos == client_position(b, page, scale), f'{phase} window geometry differs'

@@ -70,7 +70,30 @@ def verify_capture(nova, out):
     print('SetCapture and ReleaseCapture: ordered Win32 x86/x64 decisions and out-of-client mouse routing', flush=True)
 
 
-def replay(nova, out, keyboard_snap, pointer_capture):
+def verify_client_hit(nova, out):
+    hit = re.compile(r'\[WM CLICK\] peer applied transaction (\d+) target (\d+)')
+
+    def press(x, y, expected):
+        nova.move_to(x, y)
+        time.sleep(0.4)
+        mark = len(serial_text(out))
+        nova.hmp('mouse_button 1')
+        try:
+            event = decision(out, mark, hit, lambda record: int(record[2]) > 0)
+            wait_serial(out, mark, f'{expected} did not receive the mouse button',
+                        lambda text: f'WM scene fixture {expected} received left down' in text)
+        finally:
+            nova.hmp('mouse_button 0')
+        return event
+
+    back = press(285, 250, 'back')
+    front = press(850, 420, 'front')
+    assert int(front[1]) > int(back[1]) and front[2] != back[2]
+    nova.move_to(0, 0)
+    print('Ordinary hit test: ordered peer decisions and mouse delivery to both client ABIs', flush=True)
+
+
+def replay(nova, out, keyboard_snap, pointer_capture, client_hit):
     log, ok = nova.run(r'C:\Windows\System32\nova-wm.exe', 35)
     if not ok or 'ordinary launch has no compositor role' not in log:
         raise AssertionError('ordinary caller did not receive the expected role denial')
@@ -85,6 +108,9 @@ def replay(nova, out, keyboard_snap, pointer_capture):
     if pointer_capture:
         verify_capture(nova, out)
         capture(nova, out, 'after-pointer-capture', [((590, 410), FRONT)], initial)
+    if client_hit:
+        verify_client_hit(nova, out)
+        capture(nova, out, 'after-client-hit', [((590, 410), FRONT)], initial)
 
     if keyboard_snap:
         def shortcut(key, action, phase, samples, restored=False):
@@ -173,13 +199,14 @@ def main():
     parser.add_argument('output', type=Path)
     parser.add_argument('--keyboard-snap', action='store_true')
     parser.add_argument('--pointer-capture', action='store_true')
+    parser.add_argument('--client-hit', action='store_true')
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
     nova = Nova(str(args.image.resolve()), work=str(out), puts=build_fixture(out), vga=VGA,
                 extra_args=RTC, boot_timeout=360)
     try:
-        replay(nova, out, args.keyboard_snap, args.pointer_capture)
+        replay(nova, out, args.keyboard_snap, args.pointer_capture, args.client_hit)
     finally:
         nova.close()
 

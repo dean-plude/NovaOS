@@ -15,6 +15,7 @@ static VTerm *term;
 static VTermScreen *screen;
 static COORD dimensions;
 static int cell_width;
+static HFONT ui_font;
 static bool cursor_visible = true, alternate_screen;
 static int suppressed_character;
 static int history_start, history_count, scroll_back;
@@ -300,8 +301,11 @@ static void update_font(HWND w)
     UINT current = GetDpiForWindow(w);
     dpi = current ? current : 96;
     if (font) DeleteObject(font);
+    if (ui_font) DeleteObject(ui_font);
     font = CreateFontW(-px(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                        0, 0, ANTIALIASED_QUALITY, FIXED_PITCH, L"Cascadia Mono");
+    ui_font = CreateFontW(-px(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                         0, 0, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Inter");
     cell_width = px(8);
     HDC measure = GetDC(w);
     if (measure) {
@@ -386,9 +390,9 @@ static void draw_screen(HWND w)
         if (brush) { FillRect(dc, &rect, brush); DeleteObject(brush); }
     }
     if (scroll_back) {
-        SetTextColor(dc, RGB(0x80, 0x80, 0x80));
-        static const WCHAR indicator[] = L"(scrolled back)";
-        TextOutW(dc, x0, px(T_PAD), indicator, sizeof(indicator) / sizeof(*indicator) - 1);
+        if (ui_font) SelectObject(dc, ui_font);
+        GdiTextT(client(w).w - T_SCROLLBACK_LABEL_RIGHT, T_SCROLLBACK_LABEL_TOP,
+                 "(scrolled back)", T_DIM);
     }
     SelectObject(dc, old);
     EndPaint(w, &ps);
@@ -630,6 +634,7 @@ int main(void)
         DestroyWindow(w);
         close_session();
         if (font) DeleteObject(font);
+        if (ui_font) DeleteObject(ui_font);
         return 1;
     }
     resize_terminal(w);
@@ -643,5 +648,6 @@ int main(void)
     }
     close_session();
     if (font) DeleteObject(font);
+    if (ui_font) DeleteObject(ui_font);
     return result < 0;
 }

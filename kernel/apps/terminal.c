@@ -45,7 +45,6 @@
 #define T_HIST   16
 #define T_INPUT_MAX 8191                 /* characters in a typed command line (cmd.exe's longest) */
 
-#define T_DIM     GDI_C(0x80, 0x80, 0x80)
 #define T_ERR     GDI_C(0xF1, 0x4C, 0x4C)
 #define T_PROMPT  GDI_C(0x4C, 0xC2, 0xFF)
 
@@ -2836,7 +2835,8 @@ static void paint_viewport(TerminalViewport *out, Term *t)
     }
     if (t->scroll) {
         NovaWmTerminalOp op = {
-            .x = c.w - 120, .y = 6, .color = T_DIM, .kind = NOVA_WM_TERMINAL_SCROLLBACK,
+            .x = c.w - T_SCROLLBACK_LABEL_RIGHT, .y = T_SCROLLBACK_LABEL_TOP,
+            .color = T_DIM, .kind = NOVA_WM_TERMINAL_SCROLLBACK,
         };
         paint_op(out, &op, NULL);
     }

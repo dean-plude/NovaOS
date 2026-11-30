@@ -122,19 +122,25 @@ def type_guest(stream, command):
 
 
 @contextmanager
-def frame_probe(client, spice_socket, output, phase, *filter_args):
-    frame = output / f'{phase}.ppm'
-    log = output / f'{phase}.log'
+def writer_observer(client, spice_socket, output):
+    log = output / 'spice-writer.log'
     with log.open('wb') as capture_log:
         proc = subprocess.Popen([str(client), str(spice_socket), str(WIDTH), str(HEIGHT),
-                                 str(frame), *map(str, filter_args)],
+                                 str(output), '--writer-sequence'],
                                 stdout=capture_log, stderr=subprocess.STDOUT)
         try:
-            yield proc, frame
-            if proc.wait(timeout=50):
-                raise RuntimeError(f'{phase} SPICE capture failed; see {log}')
+            wait_file(log, b'GL primary scanout 1920x1080', proc, 20)
+            yield proc, log
+            if proc.wait(timeout=5):
+                raise RuntimeError(f'SPICE writer capture failed; see {log}')
         finally:
             stop(proc)
+
+
+def writer_frame(observer, output, phase):
+    proc, log = observer
+    wait_file(log, f'Saved phase {phase}'.encode(), proc, 30)
+    return output / f'{phase}.ppm'
 
 
 def test_color(frame, geometry, color):
@@ -181,21 +187,20 @@ def replay_writer(args, client, spice_socket, output, serial, emulator, stream):
                 raise RuntimeError(result[0])
             serial_pattern(serial, emulator, start, r'\[TERM-DONE\]')
 
-    start = serial.stat().st_size
-    # Stock presents the red quadrant for six seconds after reporting geometry.
-    with frame_probe(client, spice_socket, output, 'legacy', '--color', 255, 0, 0, 8000) as (_, frame):
+    # Keep the same connection throughout. SPICE may send copies of the
+    # same Unix descriptor, whose IOSurface identifier is read only once.
+    with writer_observer(client, spice_socket, output) as observer:
+        start = serial.stat().st_size
         type_guest(stream, f'{GUEST_WRITER} present')
         geometry = serial_pattern(serial, emulator, start, WARM_GEOMETRY)
-    test_legacy(frame, tuple(map(int, geometry.groups())))
-    serial_pattern(serial, emulator, start, r'gltest present: \d+ passed, 0 failed')
-    serial_pattern(serial, emulator, start, r'\[TERM-DONE\]')
-    serial_pattern(serial, emulator, start, r'\[WM GL DIAG\] legacy direct submitted epoch \d+ frontier [1-9]\d*')
-    serial_pattern(serial, emulator, start, r'\[WM GL DIAG\] armed VirGL2 epoch \d+ retired frontier [1-9]\d*')
-    serial_pattern(serial, emulator, start, r'\[WM GL DIAG\] software ready serial \d+')
+        test_legacy(writer_frame(observer, output, 'legacy'), tuple(map(int, geometry.groups())))
+        serial_pattern(serial, emulator, start, r'gltest present: \d+ passed, 0 failed')
+        serial_pattern(serial, emulator, start, r'\[TERM-DONE\]')
+        serial_pattern(serial, emulator, start, r'\[WM GL DIAG\] legacy direct submitted epoch \d+ frontier [1-9]\d*')
+        serial_pattern(serial, emulator, start, r'\[WM GL DIAG\] armed VirGL2 epoch \d+ retired frontier [1-9]\d*')
+        serial_pattern(serial, emulator, start, r'\[WM GL DIAG\] software ready serial \d+')
 
-    start = serial.stat().st_size
-    magenta, cyan = (255, 0, 255), (0, 255, 255)
-    with frame_probe(client, spice_socket, output, 'direct', '--color', *magenta, 32000) as (_, frame):
+        start = serial.stat().st_size
         mode = 'writer kernel-repaint' if args.kernel_repaint else 'writer'
         # A foreground child's serial report also repaints Terminal and
         # would legitimately request the CPU writer before direct delivery.
@@ -206,14 +211,12 @@ def replay_writer(args, client, spice_socket, output, serial, emulator, stream):
                                 r'(\d+)x(\d+) at (-?\d+),(-?\d+)')
         serial_pattern(serial, emulator, start,
                        rf'\[WM GL DIAG\] direct delivered serial {sealed[1]} upload [1-9]\d*')
-    geometry = tuple(map(int, coords.groups()))
-    if geometry != tuple(map(int, (sealed[5], sealed[6], sealed[3], sealed[4]))):
-        raise AssertionError('the acknowledged VirtIO writer and guest reported different geometry')
-    test_color(frame, geometry, magenta)
+        geometry = tuple(map(int, coords.groups()))
+        if geometry != tuple(map(int, (sealed[5], sealed[6], sealed[3], sealed[4]))):
+            raise AssertionError('the acknowledged VirtIO writer and guest reported different geometry')
+        test_color(writer_frame(observer, output, 'direct'), geometry, (255, 0, 255))
 
-    start = serial.stat().st_size
-    with frame_probe(client, spice_socket, output, 'software', '--color', *cyan, 32000) as (probe, frame):
-        wait_file(output / 'software.log', b'GL primary scanout 1920x1080', probe, 10)
+        start = serial.stat().st_size
         key(stream, 'f8')
         expected = ('writer: stopped direct; waiting for kernel repaint' if args.kernel_repaint
                     else 'writer: requested full cyan software repaint')
@@ -221,7 +224,7 @@ def replay_writer(args, client, spice_socket, output, serial, emulator, stream):
         serial_pattern(serial, emulator, start,
                        rf'\[WM GL DIAG\] drained; fresh bitmap ticket [1-9]\d* owner {sealed[2]}\b')
         serial_pattern(serial, emulator, start, r'\[WM GL DIAG\] full software delivered serial [1-9]\d*; disarmed')
-    test_color(frame, geometry, cyan)
+        test_color(writer_frame(observer, output, 'software'), geometry, (0, 255, 255))
     key(stream, 'f9')
     serial_pattern(serial, emulator, start, r'glwriter\.exe \(PID \d+\) exited with code 0\b')
     print(f'VirGL writer handoff passed with exact magenta and cyan in client {geometry}')

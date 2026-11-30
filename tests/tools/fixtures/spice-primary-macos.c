@@ -2,6 +2,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOSurface/IOSurface.h>
 #include <stdbool.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,42 +45,48 @@ extern int g_source_remove(unsigned);
 typedef struct {
     MainLoop *loop;
     IOSurfaceRef surface;
+    IOSurfaceID surface_id;
     uint32_t width, height;
     bool top_down, saved, timed_out, sample;
     uint32_t sample_x, sample_y;
     uint32_t min_color_pixels;
     uint8_t sample_rgb[3];
-    unsigned scanouts, draws;
+    unsigned scanouts, draws, writer_step;
+    bool writer_sequence;
     uint8_t *rgb;
     size_t rgb_bytes;
     const char *out;
 } Capture;
 
+static void acquire_scanout(Channel *channel, Capture *capture)
+{
+    const Scanout *scanout = spice_display_channel_get_gl_scanout(channel);
+    if (!scanout || scanout->fd < 0 || scanout->width != capture->width || scanout->height != capture->height)
+        return;
+    if (!capture->surface_id) {
+        struct pollfd fd = { .fd = scanout->fd, .events = POLLIN };
+        IOSurfaceID id = 0;
+        if (poll(&fd, 1, 0) != 1 || !(fd.revents & POLLIN) ||
+            fd.revents & (POLLHUP | POLLERR | POLLNVAL) || read(fd.fd, &id, sizeof(id)) != sizeof(id))
+            return;
+        capture->surface_id = id;
+    }
+    capture->surface = IOSurfaceLookup(capture->surface_id);
+    capture->top_down = scanout->y0top != 0;
+}
+
 static void scanout_changed(Channel *channel, void *spec, Capture *capture)
 {
     (void)spec;
-    if (capture->surface) {
-        CFRelease(capture->surface);
-        capture->surface = NULL;
-    }
+    if (capture->surface) CFRelease(capture->surface);
+    capture->surface = NULL;
+    capture->surface_id = 0;
     const Scanout *scanout = spice_display_channel_get_gl_scanout(channel);
     if (!scanout || scanout->fd < 0) return;
     capture->scanouts++;
     fprintf(stderr, "GL primary scanout %ux%u stride %u fourcc %08x y0top %d\n",
             scanout->width, scanout->height, scanout->stride, scanout->fourcc, scanout->y0top);
-    if (scanout->width != capture->width || scanout->height != capture->height) return;
-
-    struct pollfd fd = { .fd = scanout->fd, .events = POLLIN };
-    IOSurfaceID id = 0;
-    if (poll(&fd, 1, 0) != 1 || !(fd.revents & POLLIN) ||
-        fd.revents & (POLLHUP | POLLERR | POLLNVAL) ||
-        read(fd.fd, &id, sizeof(id)) != sizeof(id)) {
-        fprintf(stderr, "No live IOSurface token on GL descriptor (events %x)\n", fd.revents);
-        return;
-    }
-    capture->surface = IOSurfaceLookup(id);
-    capture->top_down = scanout->y0top != 0;
-    if (!capture->surface) fprintf(stderr, "IOSurface lookup failed for the primary scanout\n");
+    acquire_scanout(channel, capture);
 }
 
 static size_t copy_nonblack(Capture *capture)
@@ -116,41 +123,72 @@ static size_t copy_nonblack(Capture *capture)
     return nonblack;
 }
 
-static bool write_frame(const Capture *capture)
+static bool write_frame(const Capture *capture, const char *path)
 {
-    FILE *file = fopen(capture->out, "wbx");
+    FILE *file = fopen(path, "wbx");
     if (!file) { perror("output"); return false; }
     bool ok = fprintf(file, "P6\n%u %u\n255\n", capture->width, capture->height) > 0 &&
         fwrite(capture->rgb, 1, capture->rgb_bytes, file) == capture->rgb_bytes;
     if (fclose(file) != 0) ok = false;
-    if (!ok) unlink(capture->out);
+    if (!ok) unlink(path);
     return ok;
+}
+
+static const struct {
+    const char *phase;
+    uint8_t color[3];
+    uint32_t pixels;
+} writer_frames[] = {
+    { "legacy", {255, 0, 0}, 8000 },
+    { "direct", {255, 0, 255}, 32000 },
+    { "software", {0, 255, 255}, 32000 },
+};
+
+static bool has_color(const Capture *capture, const uint8_t color[3], uint32_t minimum)
+{
+    for (size_t offset = 0; offset < capture->rgb_bytes; offset += 3)
+        if (!memcmp(capture->rgb + offset, color, 3) && --minimum == 0) return true;
+    return false;
+}
+
+static void save_writer_frame(Capture *capture)
+{
+    unsigned step = capture->writer_step;
+    if (!has_color(capture, writer_frames[step].color, writer_frames[step].pixels)) return;
+    char path[PATH_MAX];
+    int bytes = snprintf(path, sizeof(path), "%s/%s.ppm", capture->out, writer_frames[step].phase);
+    if (bytes < 0 || (size_t)bytes >= sizeof(path) || !write_frame(capture, path)) {
+        g_main_loop_quit(capture->loop);
+        return;
+    }
+    fprintf(stderr, "Saved phase %s\n", writer_frames[step].phase);
+    if (++capture->writer_step == sizeof(writer_frames) / sizeof(writer_frames[0])) {
+        capture->saved = true;
+        g_main_loop_quit(capture->loop);
+    }
 }
 
 static void draw(Channel *channel, uint32_t x, uint32_t y, uint32_t w, uint32_t h, Capture *capture)
 {
     (void)x; (void)y; (void)w; (void)h;
     capture->draws++;
+    if (!capture->surface) acquire_scanout(channel, capture);
     size_t nonblack = !capture->saved ? copy_nonblack(capture) : 0;
 
     /* Acknowledge the producer after unlocking and copying the IOSurface.
      * Parsing failures or a black frame must also release the draw. */
     spice_display_channel_gl_draw_done(channel);
     if (nonblack <= 1024) return;
+    if (capture->writer_sequence) {
+        if (!capture->saved) save_writer_frame(capture);
+        return;
+    }
     if (capture->sample) {
         size_t offset = ((size_t)capture->sample_y * capture->width + capture->sample_x) * 3;
         if (memcmp(capture->rgb + offset, capture->sample_rgb, sizeof(capture->sample_rgb))) return;
     }
-    if (capture->min_color_pixels) {
-        uint32_t matching = 0;
-        for (size_t offset = 0; offset < capture->rgb_bytes; offset += 3) {
-            if (!memcmp(capture->rgb + offset, capture->sample_rgb, sizeof(capture->sample_rgb)))
-                ++matching;
-            if (matching == capture->min_color_pixels) break;
-        }
-        if (matching < capture->min_color_pixels) return;
-    }
-    capture->saved = write_frame(capture);
+    if (capture->min_color_pixels && !has_color(capture, capture->sample_rgb, capture->min_color_pixels)) return;
+    capture->saved = write_frame(capture, capture->out);
     if (capture->saved)
         fprintf(stderr, "Saved primary GL frame with %zu nonblack pixels\n", nonblack);
     g_main_loop_quit(capture->loop);
@@ -219,14 +257,18 @@ static bool parse_color(Capture *capture, char **arguments)
 int main(int argc, char **argv)
 {
     struct stat socket_info;
-    if ((argc != 5 && argc != 10 && argc != 11) || argv[1][0] != '/' || lstat(argv[1], &socket_info) ||
+    if ((argc != 5 && argc != 6 && argc != 10 && argc != 11) || argv[1][0] != '/' || lstat(argv[1], &socket_info) ||
         !S_ISSOCK(socket_info.st_mode) || socket_info.st_uid != getuid()) {
         fprintf(stderr, "Usage: %s OWNED_UNIX_SOCKET WIDTH HEIGHT NEW.ppm "
-                        "[--pixel X Y R G B | --color R G B COUNT]\n", argv[0]);
+                        "[--pixel X Y R G B | --color R G B COUNT | --writer-sequence]\n", argv[0]);
         return 2;
     }
     Capture capture = { .width = dimension(argv[2]), .height = dimension(argv[3]), .out = argv[4] };
     if (!capture.width || !capture.height) return 2;
+    if (argc == 6) {
+        if (strcmp(argv[5], "--writer-sequence")) return 2;
+        capture.writer_sequence = true;
+    }
     if (argc == 10 && (strcmp(argv[5], "--color") || !parse_color(&capture, argv + 6))) return 2;
     if (argc == 11 && (strcmp(argv[5], "--pixel") || !parse_sample(&capture, argv + 6))) return 2;
     capture.rgb_bytes = (size_t)capture.width * capture.height * 3;
@@ -237,13 +279,14 @@ int main(int argc, char **argv)
     g_object_set(session, "unix-path", argv[1], NULL);
     g_signal_connect_data(session, "channel-new", (Callback)channel_opened, &capture, NULL, 0);
     if (spice_session_connect(session)) {
-        unsigned timer = g_timeout_add_seconds(45, timeout, &capture);
+        unsigned timer = g_timeout_add_seconds(capture.writer_sequence ? 150 : 45, timeout, &capture);
         g_main_loop_run(capture.loop);
         if (!capture.timed_out) g_source_remove(timer);
         spice_session_disconnect(session);
     }
     if (!capture.saved)
-        fprintf(stderr, "No nonblack primary frame from %u scanouts and %u draws\n", capture.scanouts, capture.draws);
+        fprintf(stderr, "No complete primary capture in %u scanouts, %u draws, %u saved phases\n",
+                capture.scanouts, capture.draws, capture.writer_step);
     if (capture.surface) CFRelease(capture.surface);
     g_object_unref(session);
     g_main_loop_unref(capture.loop);

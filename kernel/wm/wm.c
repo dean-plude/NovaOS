@@ -525,6 +525,7 @@ static NovaWmModalState g_modal;
 static NovaWmCaptureState g_capture_state;
 static NovaWmClickState g_click;
 static void client_press(WND *w, WmMouseMsg msg, int x, int y);
+static void client_other_press(WND *w, WmMouseMsg msg, int x, int y);
 static WaitQueue g_capture_done = WAITQ_INIT;
 
 _Static_assert(NOVA_WM_FOCUS_MAX_SLOTS == WM_MAX_WINDOWS, "Focus snapshot slot count");
@@ -642,12 +643,12 @@ bool WmCaptureApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const No
     return true;
 }
 
-static bool click_describe(int x, int y, NovaWmClickState *state)
+static bool click_describe(int x, int y, UINT32 button, NovaWmClickState *state)
 {
     WND *windows[WM_MAX_WINDOWS];
     _Static_assert(NOVA_WM_HIT_MAX_WINDOWS == WM_MAX_WINDOWS, "click snapshot capacity");
     int count = WmListPaintOrder(windows);
-    *state = (NovaWmClickState){ .x = x, .y = y, .count = count };
+    *state = (NovaWmClickState){ .x = x, .y = y, .count = count, .button = button };
     for (int i = 0; i < count; ++i) {
         const WND *w = windows[i];
         if (w->away || w->session != g_session || w->popup) return false;
@@ -656,29 +657,39 @@ static bool click_describe(int x, int y, NovaWmClickState *state)
             .frame = { f.x, f.y, f.w, f.h }, .id = (UINT32)w->id, .style = w->style,
             .flags = (w->fixed_size ? NOVA_WM_HIT_FIXED : 0) | (w->maximized ? NOVA_WM_HIT_MAXIMIZED : 0),
         };
+        if (button == NOVA_WM_CLICK_RIGHT && w->rbutton)
+            state->windows[i].flags |= NOVA_WM_HIT_RIGHT_ENABLED;
     }
     return count > 0;
 }
 
-static bool click_eligible(const WND *w)
+static bool click_eligible(const WND *w, UINT32 button)
 {
-    return w && shown(w) && w->session == g_session && !w->away && !w->disabled &&
-           !w->popup && !w->owner && w->on_mouse && UmGuiWmSurfaceEligible(w, g_session);
+    if (!w || !shown(w) || w->session != g_session || w->away || w->disabled ||
+        w->popup || w->owner || !w->on_mouse || !UmGuiWmSurfaceEligible(w, g_session))
+        return false;
+    if (button == NOVA_WM_CLICK_LEFT) return true;
+    if (!w->rbutton || w->no_activate) return false;
+    /* Raising a window that owns another window has its own stack policy. */
+    for (int i = 0; i < WM_MAX_WINDOWS; i++)
+        if (g_used[i] && g_windows[i].owner == w->id) return false;
+    return true;
 }
 
 static bool click_current(NovaWmClickState *state)
 {
     return g_click_source && g_session == g_geometry.session && ordinary_geometry() && !WmMouseCaptured() &&
-           click_eligible(by_id((int)g_click_source)) && click_describe(g_click.x, g_click.y, state) &&
+           click_eligible(by_id((int)g_click_source), g_click.button) &&
+           click_describe(g_click.x, g_click.y, g_click.button, state) &&
            !memcmp(state, &g_click, sizeof(*state));
 }
 
-static bool offer_client_press(WND *w, int x, int y)
+static bool offer_client_press(WND *w, int x, int y, UINT32 button)
 {
-    if (!ordinary_geometry() || g_geometry.token || WmMouseCaptured() || !click_eligible(w))
+    if (!ordinary_geometry() || g_geometry.token || WmMouseCaptured() || !click_eligible(w, button))
         return false;
     UINT64 epoch = UmWmGeometryRoleEpoch(g_session);
-    if (!epoch || !click_describe(x, y, &g_click) ||
+    if (!epoch || !click_describe(x, y, button, &g_click) ||
         !WmGeometryTxnBegin(&g_geometry, g_session, epoch, WmAnimationTicks(), WM_GEOMETRY_TIMEOUT_TICKS))
         return false;
     g_click_source = (UINT32)w->id;
@@ -691,11 +702,18 @@ static void complete_click(bool peer)
     WND *w = g_session == g_geometry.session && ordinary_geometry() ? by_id((int)g_click_source) : NULL;
     UINT64 token = g_geometry.token;
     clear_authority();
-    if (click_eligible(w) && !WmMouseCaptured()) {
+    if (click_eligible(w, g_click.button) && !WmMouseCaptured()) {
         UINT32 target = (UINT32)w->id;
-        client_press(w, WM_MOUSE_DOWN, g_click.x, g_click.y);
-        kprintf("[WM CLICK] %s transaction %llu target %u\n",
-                peer ? "peer applied" : "native fallback", (unsigned long long)token, target);
+        const char *result = peer ? "peer applied" : "native fallback";
+        if (g_click.button == NOVA_WM_CLICK_RIGHT) {
+            client_other_press(w, WM_MOUSE_RDOWN, g_click.x, g_click.y);
+            kprintf("[WM RIGHT CLICK] %s transaction %llu target %u\n", result,
+                    (unsigned long long)token, target);
+        } else {
+            client_press(w, WM_MOUSE_DOWN, g_click.x, g_click.y);
+            kprintf("[WM CLICK] %s transaction %llu target %u\n", result,
+                    (unsigned long long)token, target);
+        }
     }
 }
 
@@ -716,8 +734,9 @@ bool WmClickApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const Nova
 {
     NovaWmClickState state;
     NovaWmClickDecision expected;
-    if (d->reserved || !WmClickGetIntent(session, epoch, token, &state) ||
-        !WmDecideClientClick(&state, &expected) || d->target != expected.target || d->target != g_click_source)
+    if (!WmClickGetIntent(session, epoch, token, &state) ||
+        !WmDecideClientClick(&state, &expected) || d->button != expected.button ||
+        d->target != expected.target || d->target != g_click_source)
         return false;
     complete_click(true);
     return true;
@@ -1761,7 +1780,7 @@ bool WmMouseButton(int x, int y, WmMouseMsg msg, bool delegate_press)
     }
     if (part == HT_CLIENT) {
 #ifdef NOVA_WM_SCENE_TEST
-        if (delegate_press && msg == WM_MOUSE_DOWN && offer_client_press(w, x, y)) return true;
+        if (delegate_press && msg == WM_MOUSE_DOWN && offer_client_press(w, x, y, NOVA_WM_CLICK_LEFT)) return true;
 #endif
         client_press(w, msg, x, y);
         return true;
@@ -1867,9 +1886,19 @@ void WmMouseMovePhysical(int x, int y, bool delegate_geometry)
 
 bool WmMouseCaptured(void) { return g_drag || g_resize || g_capture || g_press || g_grab || g_rcapture; }
 
-bool WmMouseOther(int x, int y, WmMouseMsg msg, int dz)
+static void client_other_press(WND *w, WmMouseMsg msg, int x, int y)
+{
+    if (!w->no_activate && (!w->active || topmost() != w)) WmSetActive(w);
+    g_rcapture = w;
+    to_client(w, msg, x, y);
+}
+
+static bool mouse_other(int x, int y, WmMouseMsg msg, int dz, bool delegate_right)
 {
     WmGeometryFence(NULL);
+#ifndef NOVA_WM_SCENE_TEST
+    (void)delegate_right;
+#endif
     g_wheel = dz;
     if (g_grab) { to_client(g_grab, msg, x, y); return true; }
     if ((msg == WM_MOUSE_RUP || msg == WM_MOUSE_MUP) && g_rcapture) {
@@ -1885,11 +1914,27 @@ bool WmMouseOther(int x, int y, WmMouseMsg msg, int dz)
         if (msg != WM_MOUSE_WHEEL && msg != WM_MOUSE_HWHEEL) { WND *t = input_target(w); if (t) WmSetActive(t); }
         return true;
     }
-    if ((msg == WM_MOUSE_RDOWN || msg == WM_MOUSE_MDOWN) && !w->no_activate && (!w->active || topmost() != w))
-        WmSetActive(w);
-    if (msg == WM_MOUSE_RDOWN || msg == WM_MOUSE_MDOWN) g_rcapture = w;
-    to_client(w, msg, x, y);
+    if (msg == WM_MOUSE_RDOWN || msg == WM_MOUSE_MDOWN) {
+#ifdef NOVA_WM_SCENE_TEST
+        if (delegate_right && msg == WM_MOUSE_RDOWN &&
+            offer_client_press(w, x, y, NOVA_WM_CLICK_RIGHT))
+            return true;
+#endif
+        client_other_press(w, msg, x, y);
+    } else {
+        to_client(w, msg, x, y);
+    }
     return true;
+}
+
+bool WmMouseOther(int x, int y, WmMouseMsg msg, int dz)
+{
+    return mouse_other(x, y, msg, dz, false);
+}
+
+bool WmMouseRightPress(int x, int y, bool delegate)
+{
+    return mouse_other(x, y, WM_MOUSE_RDOWN, 0, delegate);
 }
 
 static void cursor_animate(void);

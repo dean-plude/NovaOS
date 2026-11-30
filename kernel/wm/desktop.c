@@ -2870,6 +2870,10 @@ void DesktopRun(void *arg)
             } else if (ev.type == INPUT_MOUSE) {
                 bool plain_left = !ev.from_pen && ev.buttons == MOUSE_LEFT &&
                                   !prev_right && !prev_mid && !prev_side && !ev.dz && !ev.dw;
+                /* A standalone press can defer to the peer at the end of this record.
+                 * The next input fences it before updating buttons or sending release. */
+                bool plain_right = !ev.from_pen && ev.buttons == MOUSE_RIGHT &&
+                                   !prev_left && !prev_mid && !prev_side && !ev.dz && !ev.dw;
                 bool delegate_motion = plain_left && prev_left;
                 raw_mouse(&ev);
                 UmSetInputPen(ev.from_pen ? pen_serial : 0);    /* (programs get WM_POINTER* for a pen's) */
@@ -2908,7 +2912,8 @@ void DesktopRun(void *arg)
                 } else if (!left && prev_left) {
                     WmMouseButton(x, y, WM_MOUSE_UP, false);
                 }
-                if (right && !prev_right && !left && !WmMouseOther(x, y, WM_MOUSE_RDOWN, 0)) desktop_right_press(x, y);
+                if (right && !prev_right && !left && !WmMouseRightPress(x, y, plain_right))
+                    desktop_right_press(x, y);
                 if (!right && prev_right) WmMouseOther(x, y, WM_MOUSE_RUP, 0);
                 prev_left = left;
                 prev_right = right;

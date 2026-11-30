@@ -77,14 +77,16 @@ int WmFrameHitPart(GdiRect f, UINT32 style, bool fixed_size, bool maximized, int
 
 bool WmDecideClientClick(const NovaWmClickState *s, NovaWmClickDecision *decision)
 {
-    if (!s->count || s->count > NOVA_WM_HIT_MAX_WINDOWS || s->reserved)
+    if (!s->count || s->count > NOVA_WM_HIT_MAX_WINDOWS || s->button > NOVA_WM_CLICK_RIGHT)
         return false;
+    uint32_t flags = NOVA_WM_HIT_FIXED | NOVA_WM_HIT_MAXIMIZED;
+    if (s->button == NOVA_WM_CLICK_RIGHT) flags |= NOVA_WM_HIT_RIGHT_ENABLED;
     for (unsigned i = s->count; i; --i) {
         const NovaWmHitWindow *w = &s->windows[i - 1];
         NovaWmGeometryRect f = w->frame;
         const int32_t limit = INT32_MAX / 4;
         if (!w->id || w->id > INT32_MAX || w->reserved ||
-            (w->flags & ~(NOVA_WM_HIT_FIXED | NOVA_WM_HIT_MAXIMIZED)) ||
+            (w->flags & ~flags) ||
             f.x < -limit || f.x > limit || f.y < -limit || f.y > limit ||
             f.w <= 0 || f.w > limit || f.h <= 0 || f.h > limit)
             return false;
@@ -93,7 +95,9 @@ bool WmDecideClientClick(const NovaWmClickState *s, NovaWmClickDecision *decisio
                                  w->flags & NOVA_WM_HIT_FIXED, w->flags & NOVA_WM_HIT_MAXIMIZED,
                                  s->x, s->y, &edges);
         if (hit == HT_CLIENT) {
-            *decision = (NovaWmClickDecision){ .target = w->id };
+            if (s->button == NOVA_WM_CLICK_RIGHT && !(w->flags & NOVA_WM_HIT_RIGHT_ENABLED))
+                return false;
+            *decision = (NovaWmClickDecision){ .target = w->id, .button = s->button };
             return true;
         }
         if (hit != HT_NONE) return false;

@@ -300,6 +300,7 @@ void WmMouseMovePhysical(int x, int y, bool delegate_geometry);
  * the side button, WHEEL or HWHEEL with @dz notches) for a window that
  * takes them; false if none did (the desktop's own menus then). */
 bool WmMouseOther(int x, int y, WmMouseMsg msg, int dz);
+bool WmMouseRightPress(int x, int y, bool delegate);
 int  WmWheelDelta(void);
 /* The buttons held (bit 0 left, 1 right, 2 middle, 3 back, 4 forward), kept by the desktop */
 void   WmSetButtons(UINT32 b);

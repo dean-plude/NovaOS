@@ -93,7 +93,56 @@ def verify_client_hit(nova, out):
     print('Ordinary hit test: ordered peer decisions and mouse delivery to both client ABIs', flush=True)
 
 
-def replay(nova, out, keyboard_snap, pointer_capture, client_hit):
+def verify_right_hit(nova, out):
+    hit = re.compile(r'\[WM RIGHT CLICK\] peer applied transaction (\d+) target (\d+)')
+    x64 = (285, 250)
+    wow64 = (850, 420)
+
+    def verify_press(start, end, receiver, peer):
+        nova.move_to(*start)
+        mark = len(serial_text(out))
+
+        def notified(event):
+            marker = f'WM scene fixture {receiver} received {event}'
+            return wait_serial(out, mark, f'{receiver} did not receive {event}', lambda text: marker in text)
+
+        nova.hmp('mouse_button 2')
+        try:
+            event = decision(out, mark, hit, lambda record: int(record[2]) > 0) if peer else None
+            notified('right down')
+            nova.move_to(*end)
+        finally:
+            nova.hmp('mouse_button 0')
+        notified('right up')
+        nova.qmp.key('f11')
+        completed = notified('F11')
+        messages = re.findall(r'WM scene fixture (front|back) received (right down|right up|F11)', completed)
+        assert messages == [(receiver, 'right down'), (receiver, 'right up'), (receiver, 'F11')]
+        assert 'invalid right button mask' not in completed
+        assert len(hit.findall(completed)) == int(peer)
+        return event
+
+    back = verify_press(x64, wow64, 'back', True)
+    front = verify_press(wow64, x64, 'front', True)
+    assert int(front[1]) > int(back[1]) and front[2] != back[2]
+
+    mark = len(serial_text(out))
+    nova.qmp.key('f4')
+    wait_serial(out, mark, 'front did not acquire explicit capture',
+                lambda text: 'WM scene fixture capture acquired' in text)
+    try:
+        verify_press(x64, wow64, 'front', False)
+    finally:
+        mark = len(serial_text(out))
+        nova.qmp.key('f5')
+        wait_serial(out, mark, 'front did not release explicit capture',
+                    lambda text: 'WM scene fixture capture released' in text)
+    nova.move_to(0, 0)
+    print('Right press: ordered x64/WoW64 peer decisions, captured release, keyboard focus and native explicit capture',
+          flush=True)
+
+
+def replay(nova, out, keyboard_snap, pointer_capture, client_hit, right_hit):
     log, ok = nova.run(r'C:\Windows\System32\nova-wm.exe', 35)
     if not ok or 'ordinary launch has no compositor role' not in log:
         raise AssertionError('ordinary caller did not receive the expected role denial')
@@ -111,6 +160,10 @@ def replay(nova, out, keyboard_snap, pointer_capture, client_hit):
     if client_hit:
         verify_client_hit(nova, out)
         capture(nova, out, 'after-client-hit', [((590, 410), FRONT)], initial)
+
+    if right_hit:
+        verify_right_hit(nova, out)
+        capture(nova, out, 'after-right-hit', [((590, 410), FRONT)], initial)
 
     if keyboard_snap:
         def shortcut(key, action, phase, samples, restored=False):
@@ -200,13 +253,14 @@ def main():
     parser.add_argument('--keyboard-snap', action='store_true')
     parser.add_argument('--pointer-capture', action='store_true')
     parser.add_argument('--client-hit', action='store_true')
+    parser.add_argument('--right-hit', action='store_true')
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
     nova = Nova(str(args.image.resolve()), work=str(out), puts=build_fixture(out), vga=VGA,
                 extra_args=RTC, boot_timeout=360)
     try:
-        replay(nova, out, args.keyboard_snap, args.pointer_capture, args.client_hit)
+        replay(nova, out, args.keyboard_snap, args.pointer_capture, args.client_hit, args.right_hit)
     finally:
         nova.close()
 

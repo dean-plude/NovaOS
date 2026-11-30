@@ -77,6 +77,20 @@ static LRESULT CALLBACK window_message(HWND wnd, UINT message, WPARAM wp, LPARAM
         report(front ? "WM scene fixture front received left down" : "WM scene fixture back received left down");
         return 0;
     }
+    if (message == WM_RBUTTONDOWN || message == WM_RBUTTONUP) {
+        if (((wp & MK_RBUTTON) != 0) != (message == WM_RBUTTONDOWN)) {
+            report("WM scene fixture invalid right button mask");
+        } else if (message == WM_RBUTTONDOWN) {
+            report(front ? "WM scene fixture front received right down" : "WM scene fixture back received right down");
+        } else {
+            report(front ? "WM scene fixture front received right up" : "WM scene fixture back received right up");
+        }
+        return 0;
+    }
+    if (message == WM_KEYDOWN && wp == VK_F11) {
+        report(front ? "WM scene fixture front received F11" : "WM scene fixture back received F11");
+        return 0;
+    }
     if (message == WM_KEYDOWN && !front && wp == VK_F9) {
         report("WM scene fixture back received F9");
         return 0;

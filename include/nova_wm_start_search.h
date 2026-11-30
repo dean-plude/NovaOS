@@ -17,6 +17,7 @@ enum {
     NOVA_WM_START_FILES_HOVER = 1u << 1,
     NOVA_WM_START_PREFS_HOVER = 1u << 2,
     NOVA_WM_START_POWER_HOVER = 1u << 3,
+    NOVA_WM_START_ACCOUNT_PICTURE = 1u << 4,
 };
 
 enum {

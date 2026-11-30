@@ -17,8 +17,8 @@
 
 #define DESKTOP_KEY  "User\\" UM_USER_SID "\\Control Panel\\Desktop"
 #define FILE_MAX     (32u << 20)          /* bigger PNGs are not decoded */
-#define THUMB_W      192
-#define THUMB_H      108
+#define THUMB_W      NOVA_WM_WALLPAPER_THUMB_WIDTH
+#define THUMB_H      NOVA_WM_WALLPAPER_THUMB_HEIGHT
 #define THUMBS_MAX   64
 
 /* The picture the desktop draws (desktop thread) */
@@ -353,7 +353,7 @@ bool WallpaperInstall(RamNode *src, char *path, int cap)
 /* -----------------------------------------------------------------------
  * Thumbnails
  * ----------------------------------------------------------------------- */
-bool WallpaperDrawThumb(RamNode *f, GdiRect r)
+const UINT32 *WallpaperThumb(RamNode *f)
 {
     char path[RAMFS_PATH_MAX];
     RamfsPath(f, path, sizeof(path));             /* "C:\..." */
@@ -384,6 +384,12 @@ bool WallpaperDrawThumb(RamNode *f, GdiRect r)
     spin_unlock_irqrestore(&g_lock, st);
     kfree(stale);
     if (queued) kick();
+    return px;
+}
+
+bool WallpaperDrawThumb(RamNode *f, GdiRect r)
+{
+    const UINT32 *px = WallpaperThumb(f);
     if (!px) return false;
     WallpaperPaintCover(r, px, THUMB_W, THUMB_H);
     return true;

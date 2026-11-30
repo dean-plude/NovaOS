@@ -107,6 +107,7 @@ void DesktopOverlayWithReplayedDock(void);
 
 /* Capture ordinary search and its initials-avatar footer under the desktop
  * lock and primary raster scale. An installed avatar keeps Start native. */
+bool DesktopCopyStartAccountPicture(UINT32 *pixels);
 bool DesktopDescribeStartSearchPaint(NovaWmStartSearchPaint *out);
 bool DesktopDescribeStartHomePaint(NovaWmStartHomePaint *out);
 bool DesktopCopyStartHomeIcon(unsigned index, int scale, UINT32 *pixels);

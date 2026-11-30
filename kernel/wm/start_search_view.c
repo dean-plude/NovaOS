@@ -3,6 +3,7 @@
 #include "../apps/icon_view.h"
 #include "menu_view.h"
 #include "shell_style.h"
+#include "wallpaper_view.h"
 
 #define START_PAD 28
 
@@ -41,13 +42,16 @@ StartFooterHits StartFooterLayoutFor(GdiRect panel, const NovaWmStartFooterPaint
 }
 
 void StartPaintFooter(GdiRect panel, const NovaWmStartFooterPaint *footer, const StartFooterHits *hits,
-                     StartDrawAccountPicture picture)
+                     const UINT32 *picture)
 {
     int by = panel.y + panel.h - 62;
     int cx = panel.x + START_PAD;
     GdiFillRect(RECT(panel.x + 1, by, panel.w - 2, 1), SH_LINE);
     if (footer->flags & NOVA_WM_START_USER_HOVER) GdiRoundAlpha(hits->user, 8, GDI_WHITE, HOVER_ALPHA);
-    if (!picture || !picture(RECT(cx + 1, by + 14, 34, 34))) {
+    if (picture) {
+        WallpaperPaintCover(RECT(cx + 1, by + 14, 34, 34), picture,
+                            NOVA_WM_WALLPAPER_THUMB_WIDTH, NOVA_WM_WALLPAPER_THUMB_HEIGHT);
+    } else {
         GdiFillCircle(cx + 18, by + 31, 17, GDI_C(0x6A, 0x4A, 0xC8));
         GdiTextCenter(cx + 1, by + 24, 36, footer->initials, GDI_WHITE);
     }
@@ -70,7 +74,8 @@ static void search_glyph(GdiRect icon, GdiColor color)
     AppDrawGlyph(GL_SEARCH, icon.x, icon.y, icon.w, color);
 }
 
-void StartPaintSearchSnapshot(const NovaWmStartSearchPaint *snapshot, StartGetIconPixels pixels, void *context)
+void StartPaintSearchSnapshot(const NovaWmStartSearchPaint *snapshot, StartGetIconPixels pixels, void *context,
+                              const UINT32 *picture)
 {
     if (snapshot->count > NOVA_WM_START_MAX_RESULTS) return;
 
@@ -96,5 +101,5 @@ void StartPaintSearchSnapshot(const NovaWmStartSearchPaint *snapshot, StartGetIc
         StartPaintResultsHint(x, y + 8);
     }
     StartFooterHits hits = StartFooterLayoutFor(panel, &snapshot->footer);
-    StartPaintFooter(panel, &snapshot->footer, &hits, NULL);
+    StartPaintFooter(panel, &snapshot->footer, &hits, picture);
 }

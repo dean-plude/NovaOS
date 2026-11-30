@@ -162,6 +162,13 @@ static void scene_discard_photos(void)
     g_scene_photos.pixels = NULL;
 }
 
+static struct {
+    UINT64 generation, background;
+    UINT32 scene, copied;
+    UINT32 pixels[NOVA_WM_WALLPAPER_THUMB_PIXELS];
+    UINT32 scratch[NOVA_WM_WALLPAPER_THUMB_PIXELS];
+} g_scene_avatar;
+
 #endif
 
 bool UmWmDisplayActive(void)
@@ -193,6 +200,7 @@ void UmWmDisplayReset(void)
     g_scene_tray.scene = 0;
     g_scene_dock.scene = 0;
     g_scene_home.scene = 0;
+    g_scene_avatar.scene = 0;
     g_scene_start.scene = 0;
     g_scene_switcher.scene = 0;
     g_scene_context_menu.scene = 0;
@@ -798,6 +806,39 @@ static bool scene_start_complete(const NovaWmSceneGrant *grant)
            g_scene_start.copied == g_scene_start.wanted;
 }
 
+static bool scene_seal_avatar(const NovaWmSceneGrant *grant, const NovaWmStartFooterPaint *footer)
+{
+    if (!(footer->flags & NOVA_WM_START_ACCOUNT_PICTURE)) return true;
+    g_scene_avatar.scene = 0;
+    if (!DesktopCopyStartAccountPicture(g_scene_avatar.pixels)) return false;
+    g_scene_avatar.generation = grant->generation;
+    g_scene_avatar.background = grant->background;
+    g_scene_avatar.scene = grant->scene;
+    g_scene_avatar.copied = 0;
+    return true;
+}
+
+static UINT64 scene_read_avatar(const NovaWmSceneGrant *grant, const NovaWmSceneReadRequest *r, UINT64 reply)
+{
+    if (scene_is_partial(grant) || r->offset != g_scene_avatar.copied ||
+        !same_scene(grant, g_scene_avatar.generation, g_scene_avatar.background, g_scene_avatar.scene))
+        return ST_RETRY;
+    const UINT8 *source = (const UINT8 *)g_scene_avatar.pixels + r->offset;
+    if (!NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, source, r->bytes)))
+        return UM_STATUS_ACCESS_VIOLATION;
+    g_scene_avatar.copied += r->bytes;
+    return 0;
+}
+
+static bool scene_avatar_matches(const NovaWmSceneGrant *grant, const NovaWmStartFooterPaint *footer)
+{
+    if (!(footer->flags & NOVA_WM_START_ACCOUNT_PICTURE)) return true;
+    return same_scene(grant, g_scene_avatar.generation, g_scene_avatar.background, g_scene_avatar.scene) &&
+           g_scene_avatar.copied == sizeof(g_scene_avatar.pixels) &&
+           DesktopCopyStartAccountPicture(g_scene_avatar.scratch) &&
+           !memcmp(g_scene_avatar.pixels, g_scene_avatar.scratch, sizeof(g_scene_avatar.pixels));
+}
+
 static UINT64 scene_read_start(const NovaWmSceneGrant *grant, UINT64 reply)
 {
     if (scene_is_partial(grant) || !scene_start_icon_bytes(grant)) return ST_DEVICE_NOT_READY;
@@ -805,7 +846,8 @@ static UINT64 scene_read_start(const NovaWmSceneGrant *grant, UINT64 reply)
      * Publish a new capture only after both capture and CopyToUser succeed. */
     g_scene_start.scene = 0;
     FsLock();
-    bool captured = DesktopDescribeStartSearchPaint(&g_scene_start.paint);
+    bool captured = DesktopDescribeStartSearchPaint(&g_scene_start.paint) &&
+                    scene_seal_avatar(grant, &g_scene_start.paint.footer);
     UINT32 wanted = 0;
     for (unsigned i = 0; captured && i < g_scene_start.paint.count; i++) {
         if (g_scene_start.paint.results[i].icon.kind != NOVA_WM_ICON_ARGB) continue;
@@ -844,7 +886,8 @@ static bool scene_start_matches(const NovaWmSceneGrant *grant)
     NovaWmStartSearchPaint current;
     FsLock();
     bool matches = DesktopDescribeStartSearchPaint(&current) &&
-                   !memcmp(&g_scene_start.paint, &current, sizeof(current));
+                   !memcmp(&g_scene_start.paint, &current, sizeof(current)) &&
+                   scene_avatar_matches(grant, &g_scene_start.paint.footer);
     size_t bytes = scene_start_icon_bytes(grant);
     for (unsigned i = 0; matches && i < g_scene_start.paint.count; i++) {
         if (!(g_scene_start.wanted & (1u << i))) continue;
@@ -1079,7 +1122,8 @@ static UINT64 scene_read_home(const NovaWmSceneGrant *grant, UINT64 reply)
     g_scene_home.scene = 0;
     UINT64 status = ST_DEVICE_NOT_READY;
     FsLock();
-    bool valid = DesktopDescribeStartHomePaint(&g_scene_home.paint);
+    bool valid = DesktopDescribeStartHomePaint(&g_scene_home.paint) &&
+                 scene_seal_avatar(grant, &g_scene_home.paint.footer);
     unsigned slots = 0;
     UINT32 wanted = 0;
     for (unsigned i = 0; valid && i < g_scene_home.paint.count; ++i) {
@@ -1131,7 +1175,8 @@ static bool scene_home_matches(const NovaWmSceneGrant *grant)
 
     FsLock();
     bool valid = DesktopDescribeStartHomePaint(&g_scene_home.live) &&
-                 !memcmp(&g_scene_home.paint, &g_scene_home.live, sizeof(g_scene_home.paint));
+                 !memcmp(&g_scene_home.paint, &g_scene_home.live, sizeof(g_scene_home.paint)) &&
+                 scene_avatar_matches(grant, &g_scene_home.paint.footer);
     for (unsigned i = 0; valid && i < g_scene_home.paint.count; ++i) {
         if (!(g_scene_home.wanted & (1u << i))) continue;
         valid = DesktopCopyStartHomeIcon(i, grant->mode.scale, g_scene_home.scratch) &&
@@ -1523,7 +1568,7 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
     NovaWmRequest q = request.header;
     if (q.version != NOVA_WM_PROTOCOL_VERSION) return ST_REVISION_MISMATCH;
     if (q.size != size || q.reserved ||
-        q.operation < NOVA_WM_REGISTER || q.operation > NOVA_WM_MODAL_APPLY ||
+        q.operation < NOVA_WM_REGISTER || q.operation > NOVA_WM_SCENE_START_AVATAR ||
         (q.operation > NOVA_WM_SCENE_TERMINAL && q.operation < NOVA_WM_SCENE_SWITCHER))
         return ST_INVALID_PARAMETER;
     size_t expected_size = sizeof(q);
@@ -1543,7 +1588,8 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         q.operation == NOVA_WM_SCENE_BACKDROP || q.operation == NOVA_WM_SCENE_WALLPAPER_PIXELS ||
         q.operation == NOVA_WM_SCENE_WORKSPACE || q.operation == NOVA_WM_SCENE_WORKSPACE_ICON ||
         q.operation == NOVA_WM_SCENE_CONTEXT_MENU ||
-        q.operation == NOVA_WM_SCENE_PHOTOS || q.operation == NOVA_WM_SCENE_PHOTOS_PIXELS)
+        q.operation == NOVA_WM_SCENE_PHOTOS || q.operation == NOVA_WM_SCENE_PHOTOS_PIXELS ||
+        q.operation == NOVA_WM_SCENE_START_AVATAR)
         expected_size = sizeof(request.read);
     if (q.operation == NOVA_WM_MODAL_APPLY)
         expected_size = sizeof(request.modal);
@@ -1639,6 +1685,15 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
             if (request.read.bytes || request.read.offset) return ST_INVALID_PARAMETER;
             expected_reply = sizeof(NovaWmContextMenuPaint);
             break;
+        case NOVA_WM_SCENE_START_AVATAR: {
+            const size_t bytes = NOVA_WM_WALLPAPER_THUMB_PIXELS * sizeof(UINT32);
+            if (!request.read.bytes || request.read.bytes > NOVA_WM_WALLPAPER_SLICE_MAX ||
+                request.read.offset > bytes - request.read.bytes ||
+                (request.read.offset | request.read.bytes) % sizeof(UINT32))
+                return ST_INVALID_PARAMETER;
+            expected_reply = request.read.bytes;
+            break;
+        }
         case NOVA_WM_SCENE_START_HOME:
             if (request.read.bytes || request.read.offset) return ST_INVALID_PARAMETER;
             expected_reply = sizeof(NovaWmStartHomePaint);
@@ -1810,6 +1865,8 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
                     status = scene_read_tray(&grant, reply);
                 else if (q.operation == NOVA_WM_SCENE_NOTEPAD || q.operation == NOVA_WM_SCENE_TERMINAL)
                     status = scene_read_native(&grant, q.operation, (UINT32)request.read.offset, reply);
+                else if (q.operation == NOVA_WM_SCENE_START_AVATAR)
+                    status = scene_read_avatar(&grant, &request.read, reply);
                 else if (q.operation == NOVA_WM_SCENE_START_HOME)
                     status = scene_read_home(&grant, reply);
                 else if (q.operation == NOVA_WM_SCENE_START_HOME_ICON)

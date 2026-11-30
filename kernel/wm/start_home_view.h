@@ -5,4 +5,5 @@
 #include "../../include/nova_wm_start_home.h"
 
 unsigned StartHomeIconSide(unsigned section);
-void StartPaintHomeSnapshot(const NovaWmStartHomePaint *snapshot, StartGetIconPixels pixels, void *context);
+void StartPaintHomeSnapshot(const NovaWmStartHomePaint *snapshot, StartGetIconPixels pixels, void *context,
+                            const UINT32 *picture);

@@ -18,7 +18,8 @@ static void draw_search_glyph(GdiRect icon, GdiColor color)
     AppDrawGlyph(GL_SEARCH, icon.x, icon.y, icon.w, color);
 }
 
-void StartPaintHomeSnapshot(const NovaWmStartHomePaint *paint, StartGetIconPixels pixels, void *context)
+void StartPaintHomeSnapshot(const NovaWmStartHomePaint *paint, StartGetIconPixels pixels, void *context,
+                            const UINT32 *picture)
 {
     if (paint->count > NOVA_WM_START_HOME_MAX_ITEMS) return;
     GdiRect panel = RECT(paint->x, paint->y, paint->width, paint->height);
@@ -44,5 +45,5 @@ void StartPaintHomeSnapshot(const NovaWmStartHomePaint *paint, StartGetIconPixel
         }
     }
     StartFooterHits hits = StartFooterLayoutFor(panel, &paint->footer);
-    StartPaintFooter(panel, &paint->footer, &hits, NULL);
+    StartPaintFooter(panel, &paint->footer, &hits, picture);
 }

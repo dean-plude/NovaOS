@@ -44,6 +44,7 @@ static struct {
     UINT32 home_pixels[NOVA_WM_START_HOME_MAX_ARGB][WM_HOME_ICON_PIXELS];
     UINT8 home_slots[NOVA_WM_START_HOME_MAX_ITEMS];
     UINT32 workspace_pixels[NOVA_WM_WORKSPACE_MAX_ASSETS][WM_WORKSPACE_ICON_PIXELS];
+    UINT32 avatar[NOVA_WM_WALLPAPER_THUMB_PIXELS];
     UINT32 switcher_pixels[NOVA_WM_SWITCHER_MAX_BITMAPS][NOVA_WM_SWITCHER_BITMAP_PIXELS];
     UINT8 switcher_slots[NOVA_WM_SWITCHER_MAX_CARDS];
     _Alignas(NovaWmNotepadPaint) UINT32 pixels[NOVA_WM_SURFACE_COPY_MAX / sizeof(UINT32)];
@@ -522,7 +523,8 @@ static bool valid_start_paint(const NovaWmStartSearchPaint *start, const NovaWmS
         (UINT64)start->y + start->height > grant->primary_height ||
         (start->flags & ~NOVA_WM_START_AURORA) || start->footer.greeting > NOVA_WM_START_EVENING ||
         (start->footer.flags & ~(NOVA_WM_START_USER_HOVER | NOVA_WM_START_FILES_HOVER |
-                                 NOVA_WM_START_PREFS_HOVER | NOVA_WM_START_POWER_HOVER)) ||
+                                 NOVA_WM_START_PREFS_HOVER | NOVA_WM_START_POWER_HOVER |
+                                  NOVA_WM_START_ACCOUNT_PICTURE)) ||
         !start->query[0] || !memchr(start->query, 0, sizeof(start->query)) ||
         !memchr(start->footer.user, 0, sizeof(start->footer.user)) ||
         !memchr(start->footer.initials, 0, sizeof(start->footer.initials)))
@@ -533,6 +535,20 @@ static bool valid_start_paint(const NovaWmStartSearchPaint *start, const NovaWmS
             !valid_overlay_icon(&result->icon) ||
             !memchr(result->title, 0, sizeof(result->title)) ||
             !memchr(result->subtitle, 0, sizeof(result->subtitle)))
+            return false;
+    }
+    return true;
+}
+
+static bool capture_start_avatar(const NovaWmSceneGrant *grant, const NovaWmStartFooterPaint *footer)
+{
+    if (!(footer->flags & NOVA_WM_START_ACCOUNT_PICTURE)) return true;
+    NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_START_AVATAR);
+    for (size_t offset = 0; offset < sizeof(scene.avatar); offset += r.bytes) {
+        size_t left = sizeof(scene.avatar) - offset;
+        r.bytes = left > NOVA_WM_WALLPAPER_SLICE_MAX ? NOVA_WM_WALLPAPER_SLICE_MAX : left;
+        r.offset = offset;
+        if (NtNovaWmCtl(&r.header, sizeof(r), (UINT8 *)scene.avatar + offset, r.bytes))
             return false;
     }
     return true;
@@ -554,7 +570,9 @@ static bool paint_start_search(const NovaWmSceneGrant *grant)
         r.offset = i;
         if (NtNovaWmCtl(&r.header, sizeof(r), scene.start_pixels[i], r.bytes)) return false;
     }
-    StartPaintSearchSnapshot(&start, start_icon_pixels, NULL);
+    if (!capture_start_avatar(grant, &start.footer)) return false;
+    const UINT32 *picture = (start.footer.flags & NOVA_WM_START_ACCOUNT_PICTURE) ? scene.avatar : NULL;
+    StartPaintSearchSnapshot(&start, start_icon_pixels, NULL, picture);
     return true;
 }
 
@@ -573,7 +591,8 @@ static bool valid_home_paint(const NovaWmStartHomePaint *paint, const NovaWmScen
         (paint->flags & ~(NOVA_WM_START_AURORA | NOVA_WM_START_HOME_EMPTY_RECENTS)) ||
         paint->footer.greeting > NOVA_WM_START_EVENING ||
         (paint->footer.flags & ~(NOVA_WM_START_USER_HOVER | NOVA_WM_START_FILES_HOVER |
-                                  NOVA_WM_START_PREFS_HOVER | NOVA_WM_START_POWER_HOVER)) ||
+                                  NOVA_WM_START_PREFS_HOVER | NOVA_WM_START_POWER_HOVER |
+                                  NOVA_WM_START_ACCOUNT_PICTURE)) ||
         !memchr(paint->footer.user, 0, sizeof(paint->footer.user)) ||
         !memchr(paint->footer.initials, 0, sizeof(paint->footer.initials)))
         return false;
@@ -612,7 +631,9 @@ static bool paint_start_home(const NovaWmSceneGrant *grant)
         if (NtNovaWmCtl(&r.header, sizeof(r), scene.home_pixels[slot], r.bytes)) return false;
         scene.home_slots[i] = (UINT8)slot++;
     }
-    StartPaintHomeSnapshot(&paint, home_icon_pixels, NULL);
+    if (!capture_start_avatar(grant, &paint.footer)) return false;
+    const UINT32 *picture = (paint.footer.flags & NOVA_WM_START_ACCOUNT_PICTURE) ? scene.avatar : NULL;
+    StartPaintHomeSnapshot(&paint, home_icon_pixels, NULL, picture);
     return true;
 }
 

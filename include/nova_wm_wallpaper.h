@@ -15,6 +15,9 @@ enum {
 #define NOVA_WM_WALLPAPER_MAX_DIM 4096u
 #define NOVA_WM_WALLPAPER_MAX_BYTES (16u * 1024u * 1024u)
 #define NOVA_WM_WALLPAPER_SLICE_MAX (64u * 1024u)
+#define NOVA_WM_WALLPAPER_THUMB_WIDTH 192
+#define NOVA_WM_WALLPAPER_THUMB_HEIGHT 108
+#define NOVA_WM_WALLPAPER_THUMB_PIXELS (NOVA_WM_WALLPAPER_THUMB_WIDTH * NOVA_WM_WALLPAPER_THUMB_HEIGHT)
 
 /* Nonzero adoption ID identifies an immutable, tightly packed image of
  * straight-alpha 0xAARRGGBB pixels, independent of scene/cache generation.

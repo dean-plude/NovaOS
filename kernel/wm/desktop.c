@@ -1015,11 +1015,19 @@ static void describe_start_footer(NovaWmStartFooterPaint *footer)
             footer->flags |= start_controls[i].hover;
 }
 
-static bool draw_start_account_picture(GdiRect bounds)
+static const UINT32 *start_account_picture(void)
 {
     char pic[96];
     RamNode *node = um_account_picture(um_session_rid(), pic, sizeof(pic)) ? RamfsResolve(NULL, pic + 2) : NULL;
-    return node && !node->dir && WallpaperDrawThumb(node, bounds);
+    return node && !node->dir ? WallpaperThumb(node) : NULL;
+}
+
+bool DesktopCopyStartAccountPicture(UINT32 *pixels)
+{
+    const UINT32 *picture = start_account_picture();
+    if (!picture) return false;
+    if (pixels) memcpy(pixels, picture, NOVA_WM_WALLPAPER_THUMB_PIXELS * sizeof(UINT32));
+    return true;
 }
 
 static void draw_start_menu(bool replayed)
@@ -1040,7 +1048,7 @@ static void draw_start_menu(bool replayed)
     NovaWmStartFooterPaint footer;
     describe_start_footer(&footer);
     StartFooterHits hits = StartFooterLayoutFor(L_start, &footer);
-    if (!replayed) StartPaintFooter(L_start, &footer, &hits, draw_start_account_picture);
+    if (!replayed) StartPaintFooter(L_start, &footer, &hits, start_account_picture());
     HOT_OV(hits.user, ACT_USER, 0);
     for (int i = 0; i < 3; i++)
         HOT_OV(hits.controls[i], start_controls[i].kind, start_controls[i].arg);
@@ -1712,10 +1720,7 @@ static bool start_snapshot_allowed(GdiRect panel, bool search)
         panel.w <= 116 || panel.h <= 154)
         return false;
 
-    /* Wallpaper thumbnails are asynchronous. Keep the full Start overlay in
-     * the kernel when the user configured a photo, even while it loads. */
-    char picture[96];
-    return !um_account_picture(um_session_rid(), picture, sizeof(picture));
+    return true;
 }
 
 static void describe_result_icon(int i, int scale, NovaWmIconPaint *out, UINT32 *pixels)
@@ -1757,6 +1762,7 @@ bool DesktopDescribeStartSearchPaint(NovaWmStartSearchPaint *out)
     };
     strncpy(out->query, g_query, sizeof(out->query) - 1);
     describe_start_footer(&out->footer);
+    if (start_account_picture()) out->footer.flags |= NOVA_WM_START_ACCOUNT_PICTURE;
 
     StartSearchLayout layout = StartSearchLayoutFor(panel);
     int scale = GdiScale();
@@ -1797,6 +1803,7 @@ bool DesktopDescribeStartHomePaint(NovaWmStartHomePaint *paint)
     paint->accent = ACCENT;
     if (DesktopAurora()) paint->flags = NOVA_WM_START_AURORA;
     describe_start_footer(&paint->footer);
+    if (start_account_picture()) paint->footer.flags |= NOVA_WM_START_ACCOUNT_PICTURE;
     HomeTraversal home = {.paint = paint};
     FsLock();
     draw_home(StartSearchLayoutFor(panel).body, &home);
@@ -2778,6 +2785,7 @@ void DesktopRun(void *arg)
     bool   pen_near = false;                    /* ... said it was in range */
 
     UINT64 last_desk_check = 0;
+    UINT32 last_start_photo_gen = WallpaperThumbsGen();
     UINT64 desk_sig = 0;
     bool   signed_in = false;                   /* the first sign-in happened */
     for (;;) {
@@ -2815,6 +2823,11 @@ void DesktopRun(void *arg)
             UINT64 sig = desktop_files_signature();
             FsUnlock();
             if (sig != desk_sig) { desk_sig = sig; WmInvalidateBackground(); }
+        }
+        UINT32 start_photo_gen = WallpaperThumbsGen();
+        if (last_start_photo_gen != start_photo_gen) {
+            last_start_photo_gen = start_photo_gen;
+            if (g_start_open) WmInvalidate();
         }
         if (WallpaperChanged()) {
             WallpaperAdoptPending();

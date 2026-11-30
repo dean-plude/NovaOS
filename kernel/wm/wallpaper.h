@@ -63,5 +63,7 @@ bool WallpaperInstall(RamNode *src, char *path, int cap);
 /* Draw @f's thumbnail in @r (cropped), or false while it is being made
  * (it is queued).  File-system lock held. */
 bool WallpaperDrawThumb(RamNode *f, GdiRect r);
+/* Borrow ready thumbnail pixels under the desktop and filesystem locks. */
+const UINT32 *WallpaperThumb(RamNode *f);
 /* Changes each time a thumbnail is ready (Settings repaints) */
 UINT32 WallpaperThumbsGen(void);

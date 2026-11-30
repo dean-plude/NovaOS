@@ -437,6 +437,7 @@ typedef struct tagCLIENTCREATESTRUCT { HANDLE hWindowMenu; UINT idFirstChild; } 
 #define WM_CLEAR           0x0303
 #define WM_UNDO            0x0304
 #define WM_THEMECHANGED    0x031A
+#define WM_HOTKEY          0x0312
 #define WM_PRINTCLIENT     0x0318
 #define WM_APP             0x8000
 
@@ -1799,6 +1800,8 @@ USERAPI void keybd_event(BYTE vk, BYTE sc, DWORD flags, ULONG_PTR extra);
 USERAPI void mouse_event(DWORD flags, DWORD dx, DWORD dy, DWORD data, ULONG_PTR extra);
 USERAPI BOOL BlockInput(BOOL block);
 USERAPI BOOL GetLastInputInfo(void *lii);
+#define MOD_WIN       0x0008
+#define MOD_NOREPEAT  0x4000
 USERAPI BOOL RegisterHotKey(HWND h, int id, UINT mods, UINT vk);
 USERAPI BOOL UnregisterHotKey(HWND h, int id);
 USERAPI BOOL SetDoubleClickTime(UINT ms);

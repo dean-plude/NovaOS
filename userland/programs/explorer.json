@@ -2,5 +2,5 @@
   "gui": true,
   "system": true,
   "libs": ["gdiplus", "shell32"],
-  "sources": ["userland/programs/explorer/wallpaper.c", "userland/programs/explorer/dock.c"]
+  "sources": ["userland/programs/explorer/wallpaper.c", "userland/programs/explorer/dock.c", "userland/programs/explorer/start.c"]
 }

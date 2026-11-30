@@ -2,16 +2,20 @@
 #include <windows.h>
 #include "explorer/wallpaper.h"
 #include "explorer/dock.h"
+#include "explorer/start.h"
 
 static LRESULT CALLBACK ShellWindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
+    if (msg == WM_HOTKEY && ExplorerStartHotkey(hwnd, wp)) return 0;
     if (msg == WM_PAINT && ExplorerWallpaperPaint(hwnd)) return 0;
     if (msg == WM_DISPLAYCHANGE || msg == WM_SETTINGCHANGE) {
         ExplorerWallpaperRefresh(hwnd);
-        ExplorerDockRefresh(hwnd, NULL);
+        ExplorerDockRefresh(hwnd, ExplorerStartToggle);
+        ExplorerStartRefresh(hwnd);
         return 0;
     }
     if (msg == WM_DESTROY) {
+        ExplorerStartRelease(hwnd);
         ExplorerDockRelease();
         ExplorerWallpaperRelease();
         PostQuitMessage(0);
@@ -40,7 +44,8 @@ int main(void)
     }
 
     ExplorerWallpaperRefresh(root);
-    ExplorerDockRefresh(root, NULL);
+    ExplorerDockRefresh(root, ExplorerStartToggle);
+    ExplorerStartRefresh(root);
     MSG msg;
     BOOL result;
     while ((result = GetMessageW(&msg, NULL, 0, 0)) > 0) {

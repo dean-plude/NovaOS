@@ -18,6 +18,9 @@ name: Nightly app corpus
     - tests/appcorpus/**
     - tests/reference/**
     - tools/appcorpus.py
+    - tools/novarun.py
+    - tools/selftest.py
+    - tools/qemu_audio.py
     - tools/download_cache.py
     - kernel/apps/store.c
     - kernel/apps/store_catalog.h
@@ -94,7 +97,7 @@ jobs:
         name: nova-image
         path: build
     - name: Verify tested image
-      run: python3 tools/ci/image_manifest.py verify --sha "$GITHUB_SHA" --profile transitional
+      run: python3 tools/ci/image_manifest.py verify --sha "$GITHUB_SHA" --profile dedicated
     - name: Program download cache
       uses: actions/cache@v4
       with:
@@ -162,7 +165,7 @@ jobs:
         name: nova-image
         path: build
     - name: Verify tested image
-      run: python3 tools/ci/image_manifest.py verify --sha "$GITHUB_SHA" --profile transitional
+      run: python3 tools/ci/image_manifest.py verify --sha "$GITHUB_SHA" --profile dedicated
     - name: Run SMP stress
       run: |-
         mkdir -p smp-out

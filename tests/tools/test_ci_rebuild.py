@@ -45,6 +45,7 @@ class CIRebuildTests(unittest.TestCase):
                 self.assertTrue(plan.scope(event, paths)['code'])
             for path in ('.github/workflows/nightly.yml', 'userland/store/catalog.json',
                          'tests/reference/Firefox.png', 'tools/bundle_firefox.py',
+                         'tools/novarun.py', 'tools/selftest.py', 'tools/qemu_audio.py',
                          'kernel/apps/store.c', 'tests/appcorpus/010-ripgrep.py'):
                 self.assertTrue(plan.scope(event, [path])['corpus'])
             for path in ('kernel/ke/sched.c', 'tools/ci/plan.py', '.github/workflows/ci.yml',
@@ -198,7 +199,9 @@ class CIRebuildTests(unittest.TestCase):
             self.assertEqual(jobs['build']['uses'], './.github/workflows/build.yml')
             for name in prerequisites[2:] + (['graphics-test'] if workflow is ci else []):
                 steps = jobs[name]['steps']
-                self.assertTrue(any('image_manifest.py verify' in s.get('run', '') for s in steps))
+                verifiers = [s['run'] for s in steps if 'image_manifest.py verify' in s.get('run', '')]
+                self.assertTrue(verifiers)
+                self.assertTrue(all('--profile dedicated' in run for run in verifiers))
                 self.assertFalse(any('make -C build' in s.get('run', '') for s in steps))
                 self.assertFalse(any(s.get('continue-on-error') for s in steps))
         self.assertFalse(ci['jobs']['boot-test']['strategy']['fail-fast'])
@@ -211,6 +214,9 @@ class CIRebuildTests(unittest.TestCase):
         steps = [s.get('run', '') for s in ci['jobs']['boot-test']['steps']]
         self.assertTrue(any('compat_smoke.py --img' in r for r in steps))
         self.assertTrue(any('tools/ci/perf.py --img' in r for r in steps))
+        build_script = next(s['run'] for s in build['jobs']['image']['steps'] if s.get('name') == 'Build NovaOS')
+        self.assertNotIn('-DNOVA_WM_SURFACES_ONLY=', build_script)
+        self.assertIn('image_manifest.py stamp --sha "$GITHUB_SHA" --profile dedicated', build_script)
         artifacts = [s['with']['name'] for s in build['jobs']['image']['steps'] if s.get('uses') == 'actions/upload-artifact@v4']
         self.assertIn('nova-iso', artifacts); self.assertIn('nova-boot', artifacts)
         self.assertIn('merge_group', ci['on']); self.assertIn('workflow_call', ci['on'])

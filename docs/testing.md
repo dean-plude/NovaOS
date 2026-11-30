@@ -21,9 +21,11 @@ with OVMF in separate jobs:
 | OS tests (devices 1/3, 2/3, 3/3) | `--suite devices --shard I/3`: one boot per device or machine, a third of the boots in each job so the whole suite stays well under the 60-minute limit ([below](#the-devices-suite)) |
 | Graphics tests (OpenGL, Direct3D) | `--suite graphics`: Direct2D, DirectWrite, OpenGL, Direct3D 9/11/12, DirectComposition on Mesa, DXVK, VKD3D-Proton and Venus ([ci.md](ci.md#what-the-network-and-graphics-suites-run)) |
 
-The existing suite drivers use the transitional Terminal's serial protocol.
-Their build selects `-DNOVA_WM_SURFACES_ONLY=OFF` explicitly. The dedicated
-profile is exercised by the native desktop replays recorded in the
+CI, nightly and release use the dedicated Ring 3 desktop selected by a
+fresh local build. They verify the image manifest against the exact commit
+and profile. The suite driver negotiates serial capture with the Win32
+Terminal over ConPTY and accepts the legacy protocol for historical baseline
+images. Desktop replays and current coverage are recorded in the
 [Ring 3 migration status](WM_RING3_MIGRATION_STATUS.md).
 
 **Build and boot-test** passes when the build and every OS test job

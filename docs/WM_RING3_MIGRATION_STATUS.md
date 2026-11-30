@@ -52,8 +52,8 @@ Il codice dei cinque stream risiede nello stesso checkout. Le compilazioni si es
 | Stream | Perimetro ancora aperto |
 | --- | --- |
 | A | Target di presentazione e finestre che impediscono la pubblicazione delle superfici USER. Verifica del ritiro del renderer ordinario senza perdere il supporto display. |
-| B | Verifica del trasporto Win32 dalla shell nativa, delle dipendenze dai comandi diagnostici legacy e delle suite complete. |
-| C | I manifest CI associano commit, profilo e digest ai report e ai file pubblicati. Il passaggio dei job al profilo dedicato dipende dal trasporto B. |
+| B | `dbfa097d` porta il trasporto dei test su Terminal Win32 e ConPTY. L'immagine `nova-m7-b.img` verifica output, stato di uscita, timeout recuperabile, riavvio e programmi di console x64 e WoW64. Restano i comandi diagnostici legacy e le suite complete. |
+| C | CI, nightly e release selezionano lo stesso profilo dedicato delle build locali nuove. Il manifest verifica commit, profilo e digest dei file testati e pubblicati. Rimane il gate integrale sul candidato finale. |
 | D | Lifetime della registrazione e del payload AppX condiviso tra utenti, installazione e aggiornamento, parità delle app native. |
 | E | Confronto individuale degli esiti core, parità con la baseline e replay delle suite sul candidato finale. |
 

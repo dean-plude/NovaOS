@@ -60,8 +60,7 @@ jobs:
       if: inputs.release
     - name: Build NovaOS
       run: |-
-        # The existing regression jobs drive the transitional Terminal's serial protocol.
-        cmake -S . -B build -G "Unix Makefiles" -DNOVA_WM_SURFACES_ONLY=OFF
+        cmake -S . -B build -G "Unix Makefiles"
         # kernel_build's output goes to its log files, so every 10 minutes
         # name the compiles that have run longest (a stuck one shows here)
         ( while sleep 600; do
@@ -75,7 +74,7 @@ jobs:
           exit 1
         }
         scripts/create-iso.sh build/nova.iso build/bootx64.efi build/kernel.elf
-        python3 tools/ci/image_manifest.py stamp --sha "$GITHUB_SHA" --profile transitional
+        python3 tools/ci/image_manifest.py stamp --sha "$GITHUB_SHA" --profile dedicated
         kill "$watch" 2>/dev/null || true
         ccache -s
     - name: Save compiler cache

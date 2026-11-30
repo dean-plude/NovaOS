@@ -15,6 +15,8 @@ typedef struct {
 
 _Static_assert(sizeof(NovaWmSceneFrames) == 11304, "WM scene list ABI");
 
+enum { NOVA_WM_SCENE_BACKDROP_REPLAY = 1u << 0 };
+
 typedef struct {
     NovaWmReply header;
     uint64_t generation;
@@ -22,6 +24,7 @@ typedef struct {
     NovaWmTargetMode mode;
     uint32_t scene;
     NovaWmTargetDamage damage;
+    uint32_t flags, reserved;
 } NovaWmSceneGrant;
 
 typedef struct {
@@ -56,7 +59,7 @@ typedef struct {
     NovaWmTargetDamage damage;
 } NovaWmScenePresentRequest;
 
-_Static_assert(sizeof(NovaWmSceneGrant) == 104, "WM scene grant ABI");
+_Static_assert(sizeof(NovaWmSceneGrant) == 112, "WM scene grant ABI");
 _Static_assert(sizeof(NovaWmSceneReadRequest) == 64, "WM scene read ABI");
 _Static_assert(sizeof(NovaWmScenePresentRequest) == 88, "WM scene present ABI");
 _Static_assert(offsetof(NovaWmScenePresentRequest, address) == 56, "WM scene source ABI");

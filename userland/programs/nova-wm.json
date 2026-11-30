@@ -22,6 +22,8 @@
     "kernel/wm/menu_view.c",
     "kernel/wm/start_search_view.c",
     "kernel/wm/start_home_view.c",
+    "kernel/wm/wallpaper_view.c",
+    "kernel/wm/workspace_view.c",
     "kernel/wm/switcher_view.c",
     "kernel/apps/icon_view.c",
     "userland/programs/nova-wm/scene.c"

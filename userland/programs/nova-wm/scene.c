@@ -4,8 +4,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../../../include/nova_wm_scene.h"
+#include "../../../include/nova_wm_backdrop.h"
 #include "../../../kernel/gdi/raster.h"
 #include "../../../kernel/wm/frame.h"
+#include "../../../kernel/wm/wallpaper_view.h"
+#include "../../../kernel/wm/workspace_view.h"
 #include "../../../kernel/wm/dock_view.h"
 #include "../../../kernel/wm/start_search_view.h"
 #include "../../../kernel/wm/start_home_view.h"
@@ -24,9 +27,11 @@ __declspec(dllimport) long __stdcall NtNovaWmCtl(const NovaWmRequest *, unsigned
 #define ST_INVALID_DEVICE_STATE  ((long)0xC0000184u)
 #define ST_NOT_SUPPORTED         ((long)0xC00000BBu)
 #define ST_RETRY                 ((long)0xC000022Du)
+#define ST_REVISION_MISMATCH     ((long)0xC0000059u)
 #define ST_NO_MEMORY             ((long)0xC0000017u)
 
 #define WM_DOCK_ICON_PIXELS (4 * NOVA_WM_DOCK_ICON_SIDE * NOVA_WM_DOCK_ICON_SIDE)
+#define WM_WORKSPACE_ICON_PIXELS (4 * 48 * 48)
 #define WM_HOME_ICON_PIXELS (4 * NOVA_WM_START_HOME_MAX_ICON * NOVA_WM_START_HOME_MAX_ICON)
 #define WM_START_ICON_PIXELS (4 * NOVA_WM_START_RESULT_ICON_SIDE * NOVA_WM_START_RESULT_ICON_SIDE)
 
@@ -36,6 +41,7 @@ static struct {
     UINT32 start_pixels[NOVA_WM_START_MAX_RESULTS][WM_START_ICON_PIXELS];
     UINT32 home_pixels[NOVA_WM_START_HOME_MAX_ARGB][WM_HOME_ICON_PIXELS];
     UINT8 home_slots[NOVA_WM_START_HOME_MAX_ITEMS];
+    UINT32 workspace_pixels[NOVA_WM_WORKSPACE_MAX_ASSETS][WM_WORKSPACE_ICON_PIXELS];
     UINT32 switcher_pixels[NOVA_WM_SWITCHER_MAX_BITMAPS][NOVA_WM_SWITCHER_BITMAP_PIXELS];
     UINT8 switcher_slots[NOVA_WM_SWITCHER_MAX_CARDS];
     _Alignas(NovaWmNotepadPaint) UINT32 pixels[NOVA_WM_SURFACE_COPY_MAX / sizeof(UINT32)];
@@ -45,10 +51,10 @@ static struct {
     UINT8 explorer_slots[NOVA_WM_EXPLORER_MAX_ROWS];
     UINT8 *background, *image;
     size_t bytes;
-    UINT64 cached, sequence, presented_generation, tray_generation, dock_generation, start_generation;
-    UINT64 terminal_generation, switcher_generation, home_generation, explorer_generation;
-    UINT64 settings_generation;
-    UINT32 presented_count, terminal_bytes;
+    UINT64 cached, cached_generation, backdrop_generation, sequence;
+    UINT64 presented_generation, tray_generation, dock_generation, start_generation;
+    UINT64 terminal_generation, switcher_generation, home_generation, explorer_generation, settings_generation;
+    UINT32 presented_count, terminal_bytes, cached_flags;
     int calendar_year, calendar_month;
     bool disabled;
 } scene;
@@ -86,6 +92,77 @@ static NovaWmSceneReadRequest read_request(const NovaWmSceneGrant *grant, unsign
     };
 }
 
+static const UINT32 *workspace_pixels(void *context, unsigned slot)
+{
+    (void)context;
+    return scene.workspace_pixels[slot];
+}
+
+static long paint_backdrop(const NovaWmSceneGrant *grant)
+{
+    NovaWmBackdropPaint backdrop;
+    NovaWmWorkspacePaint workspace;
+    NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_BACKDROP);
+    long status = NtNovaWmCtl(&r.header, sizeof(r), &backdrop, sizeof(backdrop));
+    if (status) return status;
+    if (!NovaWmBackdropFits(&backdrop, &grant->mode) ||
+        backdrop.wallpaper.image.bytes > NOVA_WM_WALLPAPER_MAX_BYTES)
+        return ST_NOT_SUPPORTED;
+
+    size_t bytes = backdrop.wallpaper.image.bytes;
+    UINT32 *pixels = bytes ? malloc(bytes) : NULL;
+    if (bytes && !pixels) return ST_NO_MEMORY;
+    r.header.operation = NOVA_WM_SCENE_WALLPAPER_PIXELS;
+    for (size_t offset = 0; offset < bytes; offset += r.bytes) {
+        size_t left = bytes - offset;
+        r.offset = offset;
+        r.bytes = left > NOVA_WM_WALLPAPER_SLICE_MAX ? NOVA_WM_WALLPAPER_SLICE_MAX : left;
+        status = NtNovaWmCtl(&r.header, sizeof(r), (UINT8 *)pixels + offset, r.bytes);
+        if (status) break;
+    }
+
+    const NovaWmTargetMode *m = &grant->mode;
+    GdiRenderTarget target = {
+        .base = (UINT32 *)scene.background, .stride = m->stride_bytes / sizeof(UINT32),
+        .x0 = m->x, .y0 = m->y, .x1 = m->x + (int)m->width, .y1 = m->y + (int)m->height,
+        .scale = m->scale, .screen_w = m->screen_width, .screen_h = m->screen_height,
+        .bgr = m->format == NOVA_WM_TARGET_BGRX32,
+    };
+    if (!status) {
+        GdiRasterSetTarget(&target);
+        if (!GdiSetBounds(NULL)) status = ST_NOT_SUPPORTED;
+    }
+    if (!status) {
+        /* Match a fresh kernel back buffer, including transparent source pixels. */
+        memset(scene.background, 0, scene.bytes);
+        for (unsigned i = 0; i < backdrop.count; ++i) {
+            NovaWmSceneRect h = backdrop.heads[i];
+            if (!WallpaperPaintSnapshot(&backdrop.wallpaper, RECT(h.x, h.y, h.w, h.h), pixels, bytes)) {
+                status = ST_NOT_SUPPORTED;
+                break;
+            }
+        }
+    }
+    free(pixels);
+    if (status) return status;
+
+    r = read_request(grant, NOVA_WM_SCENE_WORKSPACE);
+    status = NtNovaWmCtl(&r.header, sizeof(r), &workspace, sizeof(workspace));
+    if (status) return status;
+    r.header.operation = NOVA_WM_SCENE_WORKSPACE_ICON;
+    for (unsigned i = 0; i < NOVA_WM_WORKSPACE_MAX_ASSETS; ++i) {
+        const NovaWmIconPaint *icon = WorkspaceAsset(&workspace, i);
+        if (!icon || icon->kind != NOVA_WM_ICON_ARGB) continue;
+        unsigned side = WorkspaceAssetSide(&workspace, i) * m->scale;
+        if (!side || side > 2 * 48) return ST_NOT_SUPPORTED;
+        r.offset = i;
+        r.bytes = side * side * sizeof(UINT32);
+        status = NtNovaWmCtl(&r.header, sizeof(r), scene.workspace_pixels[i], r.bytes);
+        if (status) return status;
+    }
+    return WorkspacePaintSnapshot(&workspace, workspace_pixels, NULL) ? 0 : ST_NOT_SUPPORTED;
+}
+
 static long capture_background(const NovaWmSceneGrant *grant, size_t bytes)
 {
     if (scene.bytes != bytes) {
@@ -98,17 +175,26 @@ static long capture_background(const NovaWmSceneGrant *grant, size_t bytes)
         if (!scene.background || !scene.image) return ST_NO_MEMORY;
         scene.bytes = bytes;
     }
-    if (scene.cached == grant->background) return 0;
+    if (scene.cached == grant->background && scene.cached_generation == grant->generation &&
+        scene.cached_flags == grant->flags)
+        return 0;
     scene.cached = 0;
 
-    NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_BACKGROUND);
-    for (size_t offset = 0; offset < bytes; offset += r.bytes) {
-        size_t left = bytes - offset;
-        r.bytes = left > NOVA_WM_SURFACE_COPY_MAX ? NOVA_WM_SURFACE_COPY_MAX : left;
-        r.offset = offset;
-        long status = NtNovaWmCtl(&r.header, sizeof(r), scene.background + offset, r.bytes);
+    if (grant->flags & NOVA_WM_SCENE_BACKDROP_REPLAY) {
+        long status = paint_backdrop(grant);
         if (status) return status;
+    } else {
+        NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_BACKGROUND);
+        for (size_t offset = 0; offset < bytes; offset += r.bytes) {
+            size_t left = bytes - offset;
+            r.bytes = left > NOVA_WM_SURFACE_COPY_MAX ? NOVA_WM_SURFACE_COPY_MAX : left;
+            r.offset = offset;
+            long status = NtNovaWmCtl(&r.header, sizeof(r), scene.background + offset, r.bytes);
+            if (status) return status;
+        }
     }
+    scene.cached_generation = grant->generation;
+    scene.cached_flags = grant->flags;
     scene.cached = grant->background;
     return 0;
 }
@@ -587,7 +673,8 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
     NovaWmSceneGrant grant;
     long status = NtNovaWmCtl(&query, sizeof(query), &grant, sizeof(grant));
     if (status == ST_NOT_SUPPORTED) scene.disabled = true;
-    if (status || !valid_reply(&grant.header, NOVA_WM_EVENT_SCENE_GRANT, sizeof(grant), epoch, session))
+    if (status || grant.reserved || (grant.flags & ~NOVA_WM_SCENE_BACKDROP_REPLAY) ||
+        !valid_reply(&grant.header, NOVA_WM_EVENT_SCENE_GRANT, sizeof(grant), epoch, session))
         return;
 
     const NovaWmTargetMode *m = &grant.mode;
@@ -679,9 +766,15 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
     submit.header.sequence = ++scene.sequence;
     NovaWmReply ack;
     status = NtNovaWmCtl(&submit.header, sizeof(submit), &ack, sizeof(ack));
+    if (status == ST_REVISION_MISMATCH) scene.cached = 0;
     if (status || !valid_reply(&ack, NOVA_WM_EVENT_SCENE_ACK, sizeof(ack), epoch, session) ||
         ack.sequence != submit.header.sequence)
         return;
+    if ((grant.flags & NOVA_WM_SCENE_BACKDROP_REPLAY) && scene.backdrop_generation != grant.background) {
+        printf("nova-wm: painted desktop background in Ring 3, scene %u\n", grant.scene);
+        fflush(stdout);
+        scene.backdrop_generation = grant.background;
+    }
     if (stats.notepad_count) {
         printf("nova-wm: painted Notepad in Ring 3, %u windows, %u viewport bytes, scene %u\n",
                stats.notepad_count, stats.notepad_bytes, grant.scene);

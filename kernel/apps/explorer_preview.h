@@ -17,19 +17,15 @@ static void preview_text(int x, int y, int width, const char *text, bool bold)
     else GdiTextT(x, y, label, UI_TEXT2);
 }
 
-static void draw_preview(WND *w, Explorer *e, GdiRect c)
+static void draw_preview(Explorer *e, GdiRect c)
 {
-    GdiRect pane = off(r_preview(c), c);
+    GdiRect pane = off(ExplorerPreviewRect(c), c);
     GdiSetClip(pane);
-    GdiAlphaFill(pane, GDI_C(23, 28, 44), 135);
-    GdiAlphaFill(RECT(pane.x, pane.y, 1, pane.h), GDI_WHITE, 30);
+    ExplorerPaintPreviewBase(pane);
     int x = pane.x + 16, y = pane.y + 18, width = pane.w - 32;
-    GdiTextBold(x, y, "Preview", UI_TEXT);
     RamNode *file = row_at(e, e->sel);
     if (!file) {
-        AppDrawGlyph(GL_FILE, x + (width - 48) / 2, y + 56, 48, UI_TEXT3);
-        GdiTextCenter(x, y + 134, width, "Select an item", UI_TEXT2);
-        GdiTextCenter(x, y + 154, width, "to see its details.", UI_TEXT3);
+        ExplorerPaintPreviewHint(pane);
         GdiSetClip(c);
         return;
     }

@@ -13,6 +13,7 @@
 #define COLS_W   250
 #define LIST_MIN_W (48 + 200 + COLS_W)
 #define CRUMB_CHEVRON 18
+#define EXPLORER_PREVIEW_W 220
 
 static inline GdiRect r_back(void)         { return RECT(8, 8, 32, 32); }
 static inline GdiRect r_up(void)           { return RECT(42, 8, 32, 32); }
@@ -22,6 +23,26 @@ static inline GdiRect r_copy(GdiRect c)    { return RECT(c.w - 372, 8, 84, 32); 
 static inline GdiRect r_paste(GdiRect c)   { return RECT(c.w - 284, 8, 84, 32); }
 static inline GdiRect r_crumbs(GdiRect c)  { return RECT(84, 8, c.w - 84 - 382, 32); }
 static inline GdiRect r_side(GdiRect c)    { return RECT(0, TB_H, SIDE_W - 1, c.h - TB_H); }
+
+static inline int ExplorerPreviewWidth(GdiRect c, bool aurora)
+{
+    return aurora && c.w >= SIDE_W + LIST_MIN_W + EXPLORER_PREVIEW_W && c.h >= 400 ? EXPLORER_PREVIEW_W : 0;
+}
+
+static inline GdiRect ExplorerListViewport(GdiRect full, int rows)
+{
+    bool vertical = false, horizontal = false;
+    for (int pass = 0; pass < 2; pass++) {
+        horizontal = LIST_MIN_W > full.w - (vertical ? UI_SB_W : 0);
+        vertical = rows > (full.h - (horizontal ? UI_SB_W : 0)) / ROW_H;
+    }
+    return RECT(full.x, full.y, full.w - (vertical ? UI_SB_W : 0), full.h - (horizontal ? UI_SB_W : 0));
+}
+
+static inline GdiRect ExplorerPreviewRect(GdiRect c)
+{
+    return RECT(c.w - EXPLORER_PREVIEW_W, TB_H, EXPLORER_PREVIEW_W, c.h - TB_H - STATUS_H);
+}
 
 static inline GdiRect off(GdiRect r, GdiRect c)
 {
@@ -43,3 +64,5 @@ static inline bool ExplorerSidebarLabelsFit(GdiRect c, int place_count, int scro
 int ExplorerCrumbFirst(GdiRect bar, const char *const *labels, int count);
 int ExplorerCrumbStartX(GdiRect bar, bool ellipsis);
 void ExplorerPaintCommand(GdiRect r, Glyph glyph, const char *label, bool enabled);
+void ExplorerPaintPreviewBase(GdiRect pane);
+void ExplorerPaintPreviewHint(GdiRect pane);

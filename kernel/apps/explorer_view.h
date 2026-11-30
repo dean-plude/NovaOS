@@ -1,4 +1,4 @@
-/* Exact ordinary Explorer directory renderer. */
+/* Exact ordinary Explorer renderer. */
 #pragma once
 
 #include "explorer_layout.h"

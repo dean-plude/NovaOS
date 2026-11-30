@@ -28,7 +28,6 @@
 #define HIST_MAX 16
 #define CRUMB_MAX NOVA_WM_EXPLORER_MAX_CRUMBS
 #define WHEEL_ROWS 3         /* rows a wheel notch scrolls (Windows' default) */
-#define PREVIEW_W 220
 
 typedef struct {
     RamNode *dir;            /* NULL: This PC */
@@ -62,12 +61,11 @@ static const struct { const char *label; const char *path; Glyph glyph; } g_plac
  * ----------------------------------------------------------------------- */
 static int preview_width(GdiRect c)
 {
-    return DesktopAurora() && c.w >= SIDE_W + LIST_MIN_W + PREVIEW_W && c.h >= 400 ? PREVIEW_W : 0;
+    return ExplorerPreviewWidth(c, DesktopAurora());
 }
 static GdiRect r_list(GdiRect c) { return RECT(SIDE_W, TB_H + HDR_H, c.w - SIDE_W - preview_width(c), c.h - TB_H - HDR_H - STATUS_H); }
-static GdiRect r_preview(GdiRect c) { return RECT(c.w - PREVIEW_W, TB_H, PREVIEW_W, c.h - TB_H - STATUS_H); }
-static GdiRect r_preview_open(GdiRect c) { return RECT(c.w - PREVIEW_W + 16, c.h - STATUS_H - 48, 76, 32); }
-static GdiRect r_preview_copy(GdiRect c) { return RECT(c.w - PREVIEW_W + 100, c.h - STATUS_H - 48, 104, 32); }
+static GdiRect r_preview_open(GdiRect c) { return RECT(c.w - EXPLORER_PREVIEW_W + 16, c.h - STATUS_H - 48, 76, 32); }
+static GdiRect r_preview_copy(GdiRect c) { return RECT(c.w - EXPLORER_PREVIEW_W + 100, c.h - STATUS_H - 48, 104, 32); }
 
 /* "USB DRIVE (E:)": a drive's name, from its root */
 static void drive_name(RamNode *root, char *buf, int cap)
@@ -76,6 +74,19 @@ static void drive_name(RamNode *root, char *buf, int cap)
     char letter = RamfsDriveLetter(root);
     if (letter == 'C' || !RamfsDriveInfo(root, &label, NULL, NULL)) { ksnprintf(buf, cap, "Local Disk (C:)"); return; }
     ksnprintf(buf, cap, "%s (%c:)", label && *label ? label : "Local Disk", letter);
+}
+
+typedef struct {
+    char name[80], available[24], capacity[24];
+} DriveColumns;
+
+static void describe_drive(RamNode *root, DriveColumns *out)
+{
+    UINT64 total, free;
+    drive_name(root, out->name, sizeof(out->name));
+    AppDriveSpace(root, &total, &free);
+    AppFormatSize(free, out->available, sizeof(out->available));
+    AppFormatSize(total, out->capacity, sizeof(out->capacity));
 }
 
 /* The drives after the places in the sidebar: D: to Z: as they are now */
@@ -135,14 +146,8 @@ typedef struct {
 static Layout layout(Explorer *e, GdiRect c)
 {
     Layout L;
-    GdiRect lr = r_list(c);
     L.n = rows_of(e);
-    bool vb = false, hb = false;
-    for (int pass = 0; pass < 2; pass++) {
-        hb = LIST_MIN_W > lr.w - (vb ? UI_SB_W : 0);
-        vb = L.n > (lr.h - (hb ? UI_SB_W : 0)) / ROW_H;
-    }
-    L.list = RECT(lr.x, lr.y, lr.w - (vb ? UI_SB_W : 0), lr.h - (hb ? UI_SB_W : 0));
+    L.list = ExplorerListViewport(r_list(c), L.n);
     L.vis = L.list.h / ROW_H < 1 ? 1 : L.list.h / ROW_H;
     L.cw = L.list.w > LIST_MIN_W ? L.list.w : LIST_MIN_W;
     e->vbar.vert = true;
@@ -512,17 +517,13 @@ static void exp_paint(WND *w)
             GdiRoundRect(RECT(lx + 6, y + 1, L.cw - 12, ROW_H - 2), 4,
                          w->active ? UI_SELECT : UI_HOVER, GDI_TRANSPARENT);
         AppDrawGlyph(GL_PC, lx + 20, y + 6, 16, UI_TEXT);
-        char dn[80], fs[24], ts[24];
-        UINT64 total, free;
-        drive_name(roots[i], dn, sizeof(dn));
-        AppDriveSpace(roots[i], &total, &free);
-        AppFormatSize(free, fs, sizeof(fs));
-        AppFormatSize(total, ts, sizeof(ts));
+        DriveColumns drive;
+        describe_drive(roots[i], &drive);
         GdiSetClip(RECT(lr.x, lr.y, name_w, lr.h));
-        GdiTextT(lx + 48, y + 6, dn, UI_TEXT);
+        GdiTextT(lx + 48, y + 6, drive.name, UI_TEXT);
         GdiSetClip(lr);
-        GdiTextT(size_x, y + 6, fs, UI_TEXT2);
-        GdiTextT(type_x, y + 6, ts, UI_TEXT2);
+        GdiTextT(size_x, y + 6, drive.available, UI_TEXT2);
+        GdiTextT(type_x, y + 6, drive.capacity, UI_TEXT2);
     }
     for (RamNode *f = e->dir ? e->dir->child : NULL; f; f = f->next, idx++) {
         n++;
@@ -552,7 +553,7 @@ static void exp_paint(WND *w)
     if (UiScrollNeeded(&e->vbar) && UiScrollNeeded(&e->hbar))
         GdiFillRect(RECT(c.x + full.x + L.list.w, c.y + full.y + L.list.h, UI_SB_W, UI_SB_W), UI_PANEL);
 
-    if (preview_width(c)) draw_preview(w, e, c);
+    if (preview_width(c)) draw_preview(e, c);
 
     /* Status bar */
     GdiFillRect(RECT(c.x + SIDE_W, c.y + c.h - STATUS_H, c.w - SIDE_W, STATUS_H), UI_PANEL);
@@ -572,13 +573,14 @@ bool ExplorerIsWindow(const WND *w)
     return w && w->app == APP_EXPLORER && w->on_paint == exp_paint && w->user;
 }
 
-static bool directory_layout(const WND *w, Explorer *copy, GdiRect c, Layout *out)
+static bool snapshot_layout(const WND *w, Explorer *copy, GdiRect c, Layout *out)
 {
     if (!ExplorerIsWindow(w) || w->popup || w->owner || w->disabled ||
-        !ExplorerDirectoryDimensionsFit(c) || preview_width(c))
+        !ExplorerDirectoryDimensionsFit(c))
         return false;
     const Explorer *e = w->user;
-    if (!e->dir || RamfsDetached(e->dir)) return false;
+    if (e->dir && RamfsDetached(e->dir)) return false;
+    if (preview_width(c) && (e->dir || row_at(e, e->sel))) return false;
     *copy = *e;
     *out = layout(copy, c);
     int rows = out->n - copy->vbar.pos;
@@ -618,7 +620,7 @@ static void describe_places(const Explorer *e, NovaWmExplorerPaint *out)
         const char *path = g_places[i].path;
         NovaWmExplorerPlace *place = &out->places[out->place_count++];
         place->glyph = (uint32_t)g_places[i].glyph;
-        place->current = path && RamfsResolve(NULL, path) == e->dir;
+        place->current = path ? e->dir && RamfsResolve(NULL, path) == e->dir : !e->dir;
         strncpy(place->label, g_places[i].label, sizeof(place->label) - 1);
     }
     char letters[26];
@@ -639,7 +641,7 @@ bool ExplorerDescribePaint(const WND *w, uint64_t generation, uint32_t scale, No
     GdiRect c = WmClientRect(w);
     Explorer view;
     Layout l;
-    if (!directory_layout(w, &view, c, &l)) return false;
+    if (!snapshot_layout(w, &view, c, &l)) return false;
 
     memset(out, 0, sizeof(*out));
     out->generation = generation;
@@ -650,8 +652,13 @@ bool ExplorerDescribePaint(const WND *w, uint64_t generation, uint32_t scale, No
     if (DesktopAurora()) out->flags |= NOVA_WM_EXPLORER_AURORA;
     if (w->active) out->flags |= NOVA_WM_EXPLORER_ACTIVE;
     if (view.back_n) out->flags |= NOVA_WM_EXPLORER_BACK;
-    if (view.sel >= 0) out->flags |= NOVA_WM_EXPLORER_COPY;
-    if (ClipList((ClipEntry[1]){{0}}, 1) > 0) out->flags |= NOVA_WM_EXPLORER_PASTE;
+    if (view.dir) {
+        if (view.sel >= 0) out->flags |= NOVA_WM_EXPLORER_COPY;
+        if (ClipList((ClipEntry[1]){{0}}, 1) > 0) out->flags |= NOVA_WM_EXPLORER_PASTE;
+    } else {
+        out->flags |= NOVA_WM_EXPLORER_THIS_PC;
+        if (preview_width(c)) out->flags |= NOVA_WM_EXPLORER_PREVIEW_EMPTY;
+    }
 
     ExplorerCrumbs crumbs;
     collect_crumbs(&view, &crumbs);
@@ -663,19 +670,48 @@ bool ExplorerDescribePaint(const WND *w, uint64_t generation, uint32_t scale, No
     describe_bars(&view, c, &l, out->bars);
 
     int top = view.vbar.pos;
-    RamNode *node = child_at(view.dir, top);
-    for (int i = top; node && i - top <= l.vis; node = node->next, i++) {
-        if (out->row_count == NOVA_WM_EXPLORER_MAX_ROWS) return false;
-        if (i == view.sel) out->selected_row = (int32_t)out->row_count;
-        NovaWmExplorerRow *row = &out->rows[out->row_count++];
-        strncpy(row->name, node->name, sizeof(row->name) - 1);
-        if (!node->dir) AppFormatSize(node->size, row->size, sizeof(row->size));
-        strncpy(row->type, AppFileTypeName(node), sizeof(row->type) - 1);
-        describe_row_icon(node, scale, &row->icon, NULL);
+    if (view.dir) {
+        RamNode *node = child_at(view.dir, top);
+        for (int i = top; node && i - top <= l.vis; node = node->next, i++) {
+            if (out->row_count == NOVA_WM_EXPLORER_MAX_ROWS) return false;
+            if (i == view.sel) out->selected_row = (int32_t)out->row_count;
+            NovaWmExplorerRow *row = &out->rows[out->row_count++];
+            strncpy(row->name, node->name, sizeof(row->name) - 1);
+            if (!node->dir) AppFormatSize(node->size, row->size, sizeof(row->size));
+            strncpy(row->type, AppFileTypeName(node), sizeof(row->type) - 1);
+            describe_row_icon(node, scale, &row->icon, NULL);
+        }
+    } else {
+        RamNode *roots[27];
+        int count = pc_drives(roots);
+        for (int i = top; i < count && i - top <= l.vis; i++) {
+            if (i == view.sel) out->selected_row = (int32_t)out->row_count;
+            NovaWmExplorerRow *row = &out->rows[out->row_count++];
+            DriveColumns drive;
+            describe_drive(roots[i], &drive);
+            strcpy(row->name, drive.name);
+            strcpy(row->size, drive.available);
+            strcpy(row->type, drive.capacity);
+        }
     }
     ksnprintf(out->item_count, sizeof(out->item_count), "%d item%s", l.n, l.n == 1 ? "" : "s");
     strncpy(out->status, view.status, sizeof(out->status) - 1);
     return true;
+}
+
+bool ExplorerPaintMatches(const NovaWmExplorerPaint *sealed, const NovaWmExplorerPaint *live)
+{
+    if (!sealed || !live) return false;
+    if (!(sealed->flags & NOVA_WM_EXPLORER_THIS_PC) || !sealed->row_count ||
+        sealed->bars[NOVA_WM_EXPLORER_VERTICAL].pos != 0)
+        return !memcmp(sealed, live, sizeof(*sealed));
+
+    /* Only the first drive's free RAM is affected by compositor staging.
+     * Comparing both spans still validates the flags, view, and drive order. */
+    size_t before = offsetof(NovaWmExplorerPaint, rows) + offsetof(NovaWmExplorerRow, size);
+    size_t after = before + sizeof(sealed->rows[0].size);
+    return !memcmp(sealed, live, before) &&
+           !memcmp((const UINT8 *)sealed + after, (const UINT8 *)live + after, sizeof(*sealed) - after);
 }
 
 bool ExplorerCopyRowIcon(const WND *w, uint32_t scale, unsigned index, UINT32 *pixels)
@@ -685,7 +721,9 @@ bool ExplorerCopyRowIcon(const WND *w, uint32_t scale, unsigned index, UINT32 *p
     GdiRect c = WmClientRect(w);
     Explorer view;
     Layout l;
-    if (index >= NOVA_WM_EXPLORER_MAX_ROWS || !directory_layout(w, &view, c, &l) || index > (unsigned)l.vis) return false;
+    if (index >= NOVA_WM_EXPLORER_MAX_ROWS || !snapshot_layout(w, &view, c, &l) || !view.dir ||
+        index > (unsigned)l.vis)
+        return false;
     RamNode *node = child_at(view.dir, view.vbar.pos + (int)index);
     if (!node) return false;
     NovaWmIconPaint icon;
@@ -699,7 +737,7 @@ bool ExplorerCommitPaint(WND *w)
     GdiRect c = WmClientRect(w);
     Explorer view;
     Layout l;
-    if (!directory_layout(w, &view, c, &l)) return false;
+    if (!snapshot_layout(w, &view, c, &l)) return false;
     describe_bars(&view, c, &l, NULL);
     Explorer *e = w->user;
     e->vbar = view.vbar;

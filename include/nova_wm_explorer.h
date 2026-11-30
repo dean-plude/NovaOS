@@ -1,4 +1,4 @@
-/* Private fixed-width directory-details view for one compositor scene. */
+/* Private fixed-width Explorer view for one compositor scene. */
 #pragma once
 
 #include "nova_wm_icon.h"
@@ -20,12 +20,15 @@ enum {
     NOVA_WM_EXPLORER_COPY      = 1u << 3,
     NOVA_WM_EXPLORER_PASTE     = 1u << 4,
     NOVA_WM_EXPLORER_ELLIPSIS  = 1u << 5,
+    NOVA_WM_EXPLORER_THIS_PC   = 1u << 6,
+    NOVA_WM_EXPLORER_PREVIEW_EMPTY = 1u << 7,
 };
 
 enum { NOVA_WM_EXPLORER_VERTICAL, NOVA_WM_EXPLORER_HORIZONTAL, NOVA_WM_EXPLORER_SIDEBAR };
 
 typedef struct NovaWmExplorerRow {
     NovaWmIconPaint icon;
+    /* Drive rows use no icon asset and carry the label, free space and total. */
     char name[NOVA_WM_EXPLORER_NAME_CAP], size[24], type[32];
 } NovaWmExplorerRow;
 

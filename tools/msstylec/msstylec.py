@@ -3,8 +3,13 @@
 import argparse
 import hashlib
 import json
+import os
+import re
+import shutil
 import struct
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -129,6 +134,87 @@ def encode_source(src, mode=None, accent="default", source_dir=Path(".")):
     return bytes(headers)
 
 
+def msstyleinfo(file, verbose=False, color=None, size=None):
+    selectors = [x for x in (color, size) if x]
+    configured = os.environ.get("MSSTYLEINFO")
+    candidates = [Path(configured)] if configured else []
+    candidates.append(Path(__file__).resolve().parents[2] / "build/msstyleinfo")
+    for candidate in candidates:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return subprocess.run([str(candidate), *(["-v"] if verbose else []), str(file), *selectors],
+                                  check=True, capture_output=True, text=True).stdout
+    cc = shutil.which(os.environ.get("CC", "cc"))
+    if not cc:
+        raise ValueError("msstyleinfo executable not found; build tools/msstyleinfo or set MSSTYLEINFO")
+    root = Path(__file__).resolve().parents[2]
+    model = root / "userland/uxtheme"
+    with tempfile.TemporaryDirectory() as td:
+        cli = Path(td) / "msstyleinfo"
+        subprocess.run([cc, "-std=c11", "-I", str(model), str(model / "msstyles_resource.c"),
+                        str(model / "theme_model.c"), str(root / "userland/programs/msstyleinfo.c"),
+                        "-o", str(cli)], check=True, capture_output=True, text=True)
+        return subprocess.run([str(cli), *(["-v"] if verbose else []), str(file), *selectors],
+                              check=True, capture_output=True, text=True).stdout
+
+
+def extract_resources(path, destination):
+    """Extract resources from a PE already accepted by msstyleinfo."""
+    data = Path(path).read_bytes()
+    def need(off, size):
+        if off < 0 or size < 0 or off + size > len(data):
+            raise ValueError("resource offset is outside the PE file")
+    need(0, 64)
+    if data[:2] != b"MZ": raise ValueError("not a PE file")
+    pe=struct.unpack_from("<I",data,0x3c)[0]; need(pe,24)
+    if data[pe:pe+4] != b"PE\0\0": raise ValueError("invalid PE signature")
+    sections=struct.unpack_from("<H",data,pe+6)[0]; optional_size=struct.unpack_from("<H",data,pe+20)[0]
+    opt=pe+24; need(opt,optional_size); magic=struct.unpack_from("<H",data,opt)[0]
+    directory=opt+(112 if magic==0x20b else 96 if magic==0x10b else 0)
+    if not directory: raise ValueError("unsupported PE optional header")
+    rva,rsize=struct.unpack_from("<II",data,directory+16); sec=opt+optional_size; need(sec,sections*40)
+    def file_offset(address,length):
+        for i in range(sections):
+            sh=sec+i*40; virtual_size,va,raw_size,raw=struct.unpack_from("<IIII",data,sh+8); span=max(virtual_size,raw_size)
+            if va<=address and address-va<span:
+                delta=address-va
+                if delta+length>raw_size: break
+                need(raw+delta,length); return raw+delta
+        raise ValueError("resource RVA is outside PE sections")
+    base=file_offset(rva,rsize); leaves=[]
+    def key(value):
+        if not value&0x80000000: return str(value)
+        rel=value&0x7fffffff; need(base+rel,2); count=struct.unpack_from("<H",data,base+rel)[0]
+        need(base+rel+2,count*2); return data[base+rel+2:base+rel+2+count*2].decode("utf-16le")
+    def entries(rel,depth):
+        if depth>2: raise ValueError("resource directory nesting exceeds the supported PE shape")
+        need(base+rel,16); named,numeric=struct.unpack_from("<HH",data,base+rel+12); count=named+numeric
+        need(base+rel+16,count*8); result=[]
+        for i in range(count):
+            k,child=struct.unpack_from("<II",data,base+rel+16+i*8); result.append((key(k),child))
+        return result
+    def walk(rel,depth,chain):
+        for k,child in entries(rel,depth):
+            if depth<2:
+                if not child&0x80000000: raise ValueError("resource directory child is not a directory")
+                walk(child&0x7fffffff,depth+1,chain+[k])
+            else:
+                if child&0x80000000 or len(chain)!=2: raise ValueError("invalid resource data leaf")
+                need(base+child,16); payload_rva,size,codepage,_=struct.unpack_from("<IIII",data,base+child)
+                po=file_offset(payload_rva,size)
+                leaves.append({"type":chain[0],"name":chain[1],"language":k,"codepage":codepage,"data":data[po:po+size]})
+    walk(0,0,[])
+    out=Path(destination); out.mkdir(parents=True,exist_ok=True); manifest=[]
+    leaves.sort(key=lambda x:(x["type"].casefold(),x["name"].casefold(),x["language"]))
+    for index,item in enumerate(leaves):
+        identity=f"{item['type']}\0{item['name']}\0{item['language']}".encode("utf-8")
+        filename=f"{index:05d}-{hashlib.sha256(identity).hexdigest()[:16]}.bin"
+        (out/filename).write_bytes(item["data"])
+        manifest.append({"type":item["type"],"name":item["name"],"language":item["language"],"codepage":item["codepage"],"size":len(item["data"]),"file":filename})
+    manifest.sort(key=lambda x:(x["type"].casefold(),x["name"].casefold(),x["language"]))
+    (out/"resources.json").write_text(json.dumps({"format":"luceos-msstyles-extract-v1","resources":manifest},indent=2)+"\n")
+    return len(manifest)
+
+
 def main():
     ap=argparse.ArgumentParser(prog="msstylec"); sub=ap.add_subparsers(dest="cmd",required=True)
     for cmd in ("build","validate","preview"):
@@ -141,15 +227,30 @@ def main():
     try:
         if a.cmd in ("build","validate","preview"):
             source=Path(a.source); src=json.loads(source.read_text()); binary=encode_source(src, getattr(a,"variant",None), getattr(a,"accent","default"), source.parent)
-            if a.cmd=="build":
+            if a.cmd=="preview": raise ValueError("preview requires the LuceOS runtime gallery; not implemented")
+            elif a.cmd=="build":
                 if not a.output: raise ValueError("build requires -o output.msstyles")
                 Path(a.output).write_bytes(binary); print(f"wrote {a.output} ({len(binary)} bytes, sha256={hashlib.sha256(binary).hexdigest()})")
-            elif a.cmd=="preview": raise ValueError("preview requires the LuceOS runtime gallery; not implemented")
             else: print(f"valid source: {len(src['classes'])} classes, {len(src['variants'])} variants; serialized PE size {len(binary)}")
-        elif a.cmd=="inspect": raise ValueError("use msstyleinfo for validated inspection: msstyleinfo file.msstyles")
-        elif a.cmd=="coverage": raise ValueError("coverage requires the class/part/state support manifest; not implemented")
-        else: raise ValueError("extract is not implemented")
-    except (OSError, ValueError, KeyError, TypeError, struct.error) as e:
+        elif a.cmd=="inspect": print(msstyleinfo(a.file, True), end="")
+        elif a.cmd=="coverage":
+            msstyleinfo(a.file)
+            out = ["# In-file data only; renderer/test support is not implied.", "color_variant,class,part,state,property,type,asset_id"]
+            for color in ("NormalColor", "DarkColor", "HighContrast", "OtherColor"):
+                try: details = msstyleinfo(a.file, True, color, "NormalSize")
+                except subprocess.CalledProcessError: continue
+                for line in details.splitlines():
+                    m = re.match(r"variant class=(\d+) part=(\d+) state=(\d+) prop=(\d+) type=(\d+)(?:.*? resource=(\d+))?", line)
+                    if m: out.append(",".join([color] + [m.group(i) or "" for i in range(1, 7)]))
+            report = "\n".join(out) + "\n"
+            if a.output: Path(a.output).write_text(report)
+            else: print(report, end="")
+        else:
+            if not a.output: raise ValueError("extract requires -o output-directory")
+            msstyleinfo(a.file)
+            count=extract_resources(a.file,a.output)
+            print(f"extracted {count} resource leaves to {a.output}")
+    except (OSError, ValueError, KeyError, TypeError, struct.error, subprocess.CalledProcessError) as e:
         print(f"msstylec: {e}",file=sys.stderr); return 2
     return 0
 if __name__=="__main__": raise SystemExit(main())

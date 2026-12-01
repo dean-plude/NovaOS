@@ -42,7 +42,31 @@ UXAPI HRESULT WINAPI EnableThemeDialogTexture(HWND w, DWORD flags) { (void)w; (v
 UXAPI HRESULT WINAPI DrawThemeEdge(HTHEME t, HDC dc, int part, int state, const RECT *r, UINT edge, UINT flags, RECT *content)
 { (void)t; (void)part; (void)state; (void)content; return DrawEdge(dc, (RECT *)r, edge, flags) ? S_OK : E_HANDLE_; }
 UXAPI HRESULT WINAPI DrawThemeIcon(HTHEME t, HDC dc, int part, int state, const RECT *r, HANDLE il, int i)
-{ (void)t; (void)dc; (void)part; (void)state; (void)r; (void)il; (void)i; return E_HANDLE_; }
+{
+    typedef BOOL (WINAPI *ImageListGetIconSizeFn)(HANDLE, int *, int *);
+    typedef BOOL (WINAPI *ImageListDrawFn)(HANDLE, int, HDC, int, int, UINT);
+    if (!t || !dc || !r || !il || i < 0 || r->right < r->left || r->bottom < r->top)
+        return E_INVALIDARG_;
+    if (!IsThemePartDefined(t, part, state)) return E_HANDLE_;
+
+    /* A HIMAGELIST is owned by COMCTL32. Resolve its exported drawing API at
+     * runtime to avoid a static UXTheme <-> COMCTL32 import cycle. */
+    HMODULE comctl = GetModuleHandleW(L"comctl32.dll");
+    ImageListGetIconSizeFn get_size = comctl ? (void *)GetProcAddress(comctl, "ImageList_GetIconSize") : NULL;
+    ImageListDrawFn draw = comctl ? (void *)GetProcAddress(comctl, "ImageList_Draw") : NULL;
+    if (!get_size || !draw) return E_HANDLE_;
+    int width = 0, height = 0;
+    if (!get_size(il, &width, &height) || width <= 0 || height <= 0) return E_HANDLE_;
+
+    int x = r->left + ((r->right - r->left) - width) / 2;
+    int y = r->top + ((r->bottom - r->top) - height) / 2;
+    int saved = SaveDC(dc);
+    if (!saved) return E_HANDLE_;
+    IntersectClipRect(dc, r->left, r->top, r->right, r->bottom);
+    BOOL painted = draw(il, i, dc, x, y, 0x00000001u /* ILD_TRANSPARENT */);
+    RestoreDC(dc, saved);
+    return painted ? S_OK : E_HANDLE_;
+}
 
 /* Paint the corresponding parent area in child-DC coordinates. */
 UXAPI HRESULT WINAPI DrawThemeParentBackgroundEx(HWND w, HDC dc, DWORD flags, const RECT *r)

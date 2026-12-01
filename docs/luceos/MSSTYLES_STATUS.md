@@ -1,5 +1,13 @@
 # Stato di M8 — Visual Styles binari
 
+## Audit del checkout integrato `fdcceecb` (2026-12-01)
+
+Il checkout attuale è `main` a `fdcceecb8d7a8ba4b660b45be83f37eda4ddc66d`, un commit avanti a `origin/main`; le modifiche locali preesistenti sono state preservate. La fixture Aero 11 24H2 resta a SHA-256 `41dccfde125e68a229faa9413d6d19b3a0b26a17c472553ed1251cdabd3ea19a`. I companion MUI esistono, ma il renderer non li carica. Non sono disponibili metadati verificati per build/UBR, provenienza e firma, né un oracolo Windows.
+
+Verifiche host rieseguite su questo HEAD: `test_msstyles.py` con la fixture originale (4 test), `test_msstylec.py` (3), `test_wm_click.py` (1), `tools/build_userland.py --check` e `make -C tools/msstyleinfo`: tutte passate. Sono controlli host e non chiudono il gate guest/API. Sanitizer non rieseguiti. La configurazione CMake esistente in `build/` è Debug, Unix Makefiles, `NOVA_WM_SCENE_TEST=ON` e `NOVA_WM_SURFACES_ONLY=ON`; nessuna riconfigurazione o build completa è stata avviata.
+
+La revisione corrente del documento M7 continua a lasciare aperti lifecycle e relazioni ordinarie fra finestre nel kernel e percorsi di compatibilità fuori dal contratto Ring 3. M8 non può quindi dichiarare superato il prerequisito. Il precedente file della fixture iniziale con hash `7688fe0d...` non è presente nell'area locale individuata; la fixture 24H2 è presente e non è stata modificata. Il ledger dettagliato, inclusi i limiti delle verifiche, è in [`M8_COMPLETION_LEDGER.md`](M8_COMPLETION_LEDGER.md).
+
 Baseline del lavoro su `main` `0eddbb71`, con il reader PE già presente e il compositor Ring 3 derivato da M7. La build di verifica usa `NOVA_WM_SCENE_TEST=ON` e `NOVA_WM_SURFACES_ONLY=ON`.
 
 ## Fixture e inventario

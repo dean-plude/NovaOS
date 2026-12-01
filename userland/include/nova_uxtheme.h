@@ -20,6 +20,9 @@ typedef struct { DWORD dwSize, dwFlags; RECT rcClip; } DTBGOPTS;
 #define DTBG_COMPUTINGREGION 0x0010
 #define DTBG_MIRRORDC 0x0020
 #define DTBG_NOMIRROR 0x0040
+#define DTPB_WINDOWDC 0x0001
+#define DTPB_USECTLCOLORSTATIC 0x0002
+#define DTPB_USEERASEBKGND 0x0004
 #define HTTB_BACKGROUNDSEG         0x0000
 #define HTTB_FIXEDBORDER           0x0002
 #define HTTB_CAPTION               0x0004
@@ -79,6 +82,8 @@ UXAPI BOOL WINAPI IsThemePartDefined(HTHEME, int, int);
 UXAPI BOOL WINAPI IsThemeBackgroundPartiallyTransparent(HTHEME, int, int);
 UXAPI HRESULT WINAPI DrawThemeBackground(HTHEME, HDC, int, int, const RECT *, const RECT *);
 UXAPI HRESULT WINAPI DrawThemeBackgroundEx(HTHEME, HDC, int, int, const RECT *, const DTBGOPTS *);
+UXAPI HRESULT WINAPI DrawThemeParentBackground(HWND, HDC, const RECT *);
+UXAPI HRESULT WINAPI DrawThemeParentBackgroundEx(HWND, HDC, DWORD, const RECT *);
 UXAPI HRESULT WINAPI DrawThemeText(HTHEME, HDC, int, int, LPCWSTR, int, DWORD, DWORD, const RECT *);
 UXAPI HRESULT WINAPI DrawThemeTextEx(HTHEME, HDC, int, int, LPCWSTR, int, DWORD, RECT *, const DTTOPTS *);
 UXAPI HRESULT WINAPI GetThemeBackgroundContentRect(HTHEME, HDC, int, int, const RECT *, RECT *);

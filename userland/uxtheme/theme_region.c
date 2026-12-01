@@ -248,7 +248,9 @@ UXAPI HRESULT WINAPI HitTestThemeBackground(HTHEME theme, HDC dc, int part, int 
     const DWORD valid = HTTB_FIXEDBORDER | HTTB_CAPTION | HTTB_RESIZINGBORDER |
                         HTTB_SIZINGTEMPLATE | HTTB_SYSTEMSIZINGMARGINS;
     if (options & ~valid) return E_INVALIDARG;
-    if (options & HTTB_SIZINGTEMPLATE) return E_NOTIMPL;
+    /* A sizing template uses the theme's own sizing margins. If callers set
+     * both mutually-exclusive margin modes, the template takes precedence. */
+    if (options & HTTB_SIZINGTEMPLATE) options &= ~HTTB_SYSTEMSIZINGMARGINS;
     if (region) {
         RECT actual;
         if (!GetRgnBox(region, &actual)) return E_HANDLE;

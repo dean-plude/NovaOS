@@ -1,6 +1,6 @@
 # Stato di M8 — Visual Styles binari
 
-## Audit del checkout integrato `fdcceecb` (2026-12-01)
+## Baseline audit storico `fdcceecb` (2026-12-01)
 
 Il checkout attuale è `main` a `fdcceecb8d7a8ba4b660b45be83f37eda4ddc66d`, un commit avanti a `origin/main`; le modifiche locali preesistenti sono state preservate. La fixture Aero 11 24H2 resta a SHA-256 `41dccfde125e68a229faa9413d6d19b3a0b26a17c472553ed1251cdabd3ea19a`. I companion MUI esistono, ma il renderer non li carica. Non sono disponibili metadati verificati per build/UBR, provenienza e firma, né un oracolo Windows.
 
@@ -19,6 +19,10 @@ La build incrementale completa via `scripts/build-macos.sh --jobs 8` è riuscita
 La prova QEMU aggiornata, con immagine `build/nova.img` e copia di lavoro separata dei dati, ha passato x64 e WoW64: rendering del tema originale, fallback Classic, rifiuto del file malformato, cambio visivo con fixture sintetica, propagazione del cambio tra processi e persistenza dopo reboot. I probe DIB BUTTON/WINDOW caption/close hanno disegnato 12/12 casi per ABI alle quattro DPI richieste. Il caso base `LISTVIEW` part 1/state 3 resta assente e usa fallback. Log e schermate sono locali in `build/m8/evidence-rerun-master-dpi/`; il confronto Windows e la geometria WM multi-monitor/per-DPI restano aperti.
 
 La regressione `test_msstyles_standard_frame.py` passa sulla fixture Windows originale e sul log QEMU: i quattro ID Aqua `0x7f01–0x7f04` non si risolvono su WINDOW caption attiva/inattiva, le query runtime restituiscono not-found e il WM applica le metriche standard di fallback. Questa evidenza riguarda la fixture originale testata e non sostituisce la verifica Windows di hit testing.
+
+Il checkpoint più recente aggiunge la gestione di rettangolo, flag, origini DC e ripristino DC per `DrawThemeParentBackground[Ex]`; `HTTB_SIZINGTEMPLATE` seleziona i margini di ridimensionamento del tema e prevale sui margini di sistema. I test wrapper host, la build incrementale e il rerun QEMU con reboot passano. Restano aperti il confronto con Windows, la semantica completa delle API UXTheme, `DrawThemeIcon`, glifi di font e la verifica runtime specifica dell'hit-test sizing-template.
+
+L'ultima build ha prodotto `build/nova.img` SHA-256 `9c5558b1fed64d9b72c62dffc1f9eaf97d53b6e5bcadddffa4c058dc45752acc`. Il rerun QEMU su fixture originale ha ripassato rendering x64/WoW64, invalid fallback, cambio live, DPI API 96/120/144/192 e persistenza Aero dopo reboot. La gallery continua a mostrare il fallback del solo campione base `LISTVIEW` part 1/state 3; la matrice non misura geometria monitor DPI né parità Windows.
 
 Baseline del lavoro su `main` `0eddbb71`, con il reader PE già presente e il compositor Ring 3 derivato da M7. La build di verifica usa `NOVA_WM_SCENE_TEST=ON` e `NOVA_WM_SURFACES_ONLY=ON`.
 

@@ -14,6 +14,9 @@
 
 #define PRF_CLIENT_ 4
 #define OBJ_FONT_   6
+#define DTPB_WINDOWDC_ 0x00000001u
+#define DTPB_USECTLCOLORSTATIC_ 0x00000002u
+#define DTPB_USEERASEBKGND_ 0x00000004u
 
 /* Internal typed accessors resolve only the theme's global SysMetrics class. */
 HRESULT UxthemeGetSysInt(HTHEME theme, int id, int *out);
@@ -41,23 +44,63 @@ UXAPI HRESULT WINAPI DrawThemeEdge(HTHEME t, HDC dc, int part, int state, const 
 UXAPI HRESULT WINAPI DrawThemeIcon(HTHEME t, HDC dc, int part, int state, const RECT *r, HANDLE il, int i)
 { (void)t; (void)dc; (void)part; (void)state; (void)r; (void)il; (void)i; return E_HANDLE_; }
 
-/* The parent's background behind a control: ask the parent to paint it */
-UXAPI HRESULT WINAPI DrawThemeParentBackground(HWND w, HDC dc, const RECT *r)
+/* Paint the corresponding parent area in child-DC coordinates. */
+UXAPI HRESULT WINAPI DrawThemeParentBackgroundEx(HWND w, HDC dc, DWORD flags, const RECT *r)
 {
-    (void)r;
+    const DWORD valid = DTPB_WINDOWDC_ | DTPB_USECTLCOLORSTATIC_ | DTPB_USEERASEBKGND_;
+    if (!w || !dc || (flags & ~valid)) return E_INVALIDARG_;
     HWND parent = GetParent(w);
-    if (!parent) return S_OK;
+    if (!parent) return S_FALSE;
+
+    RECT area;
+    if (r) area = *r;
+    else if (!GetClientRect(w, &area)) return E_HANDLE_;
+    if (area.right <= area.left || area.bottom <= area.top) return S_OK;
+
+    RECT dc_area = area;
     POINT pt = { 0, 0 };
-    MapWindowPoints(w, parent, &pt, 1);
+    if (flags & DTPB_WINDOWDC_) {
+        RECT wr;
+        POINT client_origin = { 0, 0 };
+        if (!GetWindowRect(w, &wr)) return E_HANDLE_;
+        MapWindowPoints(w, NULL, &client_origin, 1);
+        dc_area.left += client_origin.x - wr.left;
+        dc_area.right += client_origin.x - wr.left;
+        dc_area.top += client_origin.y - wr.top;
+        dc_area.bottom += client_origin.y - wr.top;
+        pt.x = wr.left;
+        pt.y = wr.top;
+        MapWindowPoints(NULL, parent, &pt, 1);
+    } else MapWindowPoints(w, parent, &pt, 1);
+
+    int saved = SaveDC(dc);
+    if (!saved) return E_HANDLE_;
+    IntersectClipRect(dc, dc_area.left, dc_area.top, dc_area.right, dc_area.bottom);
+
+    if (flags & DTPB_USECTLCOLORSTATIC_) {
+        HBRUSH brush = (HBRUSH)SendMessageW(parent, WM_CTLCOLORSTATIC,
+                                             (WPARAM)dc, (LPARAM)w);
+        if (!brush) brush = GetSysColorBrush(COLOR_BTNFACE);
+        FillRect(dc, &dc_area, brush);
+    }
+
     POINT old;
     OffsetViewportOrgEx(dc, -pt.x, -pt.y, &old);
-    SendMessageW(parent, WM_ERASEBKGND, (WPARAM)dc, 0);
-    SendMessageW(parent, WM_PRINTCLIENT, (WPARAM)dc, PRF_CLIENT_);
+    LRESULT erased = 0;
+    if (!(flags & (DTPB_USECTLCOLORSTATIC_ | DTPB_USEERASEBKGND_)))
+        erased = SendMessageW(parent, WM_ERASEBKGND, (WPARAM)dc, 0);
+    else if (flags & DTPB_USEERASEBKGND_)
+        erased = SendMessageW(parent, WM_ERASEBKGND, (WPARAM)dc, 0);
+    LRESULT printed = 0;
+    if (!(flags & DTPB_USEERASEBKGND_) || !erased)
+        printed = SendMessageW(parent, WM_PRINTCLIENT, (WPARAM)dc, PRF_CLIENT_);
     SetViewportOrgEx(dc, old.x, old.y, NULL);
+    RestoreDC(dc, saved);
+    if (flags == 0 && !printed) return S_FALSE;
     return S_OK;
 }
-UXAPI HRESULT WINAPI DrawThemeParentBackgroundEx(HWND w, HDC dc, DWORD flags, const RECT *r)
-{ (void)flags; return DrawThemeParentBackground(w, dc, r); }
+UXAPI HRESULT WINAPI DrawThemeParentBackground(HWND w, HDC dc, const RECT *r)
+{ return DrawThemeParentBackgroundEx(w, dc, 0, r); }
 
 UXAPI HRESULT WINAPI GetThemeSysFont(HTHEME t, int id, LOGFONTW *lf)
 {

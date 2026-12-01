@@ -40,7 +40,7 @@ fixtures and build evidence remain outside Git.
 | M8-A-01 | A | TESTED | `283b41f5` | Empty `STRINGTABLE` values now remain present empty strings instead of being mistaken for missing resources. Regression distinguishes empty entry from absent entry; sanitizer flags can be supplied through `CC`. |
 | M8-B-01 | B | TESTED | `59d2cfd8` | `GetThemeSysInt`/`GetThemeSysBool` resolve typed values only from global `globals` SysMetrics, validate output/type and do not read caller-class part/state zero. Focused wrapper test and agent-reported x64/x86 syntax builds passed. |
 | M8-F-01 | F | TESTED | `32d94c0f` | `themetest` probes `OpenThemeDataForDpi` and logs BUTTON plus WINDOW caption/close query/render results for 96, 120, 144 and 192 DPI. Syntax checks pass x64/x86; QEMU rendered all 12 samples per ABI. Windows comparison and per-monitor WM geometry remain open. |
-| M8-E-01 | E | TESTED | current regression-test commit | The original standard fixture has no Aqua private frame properties at WINDOW caption state 1/2. QEMU returns `E_PROP_ID_UNSUPPORTED`/not-found for each query and accepts the baseline metrics. Hit-test parity across real Windows remains open. |
+| M8-E-01 | E | TESTED | `e6e7f201` | The original standard fixture has no Aqua private frame properties at WINDOW caption state 1/2. QEMU returns not-found for each query and accepts the baseline metrics. Hit-test parity across real Windows remains open. |
 
 No Windows VM/oracle is available in the recorded evidence, so Windows HRESULT
 and pixel comparisons remain unverified. A targeted ASan+UBSan `msstyleinfo`

@@ -3,33 +3,75 @@
  * icons, focus rectangles, and the system colors and fonts
  */
 #include "u32.h"
+#include <nova_theme_palette.h>
 
 /* -----------------------------------------------------------------------
  * System colors (Windows 10's)
  * ----------------------------------------------------------------------- */
-static COLORREF g_sys_colors[31] = {
+static COLORREF g_sys_colors[NOVA_THEME_SYSTEM_COLOR_COUNT] = {
     0xC8C8C8, 0x000000, 0xD1B499, 0xDBCDBF, 0xF0F0F0, 0xFFFFFF, 0x646464, 0x000000, 0x000000, 0x000000,
     0xB4B4B4, 0xFCF7F4, 0xABABAB, 0xD77800, 0xFFFFFF, 0xF0F0F0, 0xA0A0A0, 0x6D6D6D, 0x000000, 0x544E43,
     0xFFFFFF, 0x696969, 0xE3E3E3, 0x000000, 0xE1FFFF, 0x000000, 0xCC6600, 0xEAD1B9, 0xF2E4D7, 0xFF9933, 0xF0F0F0 };
-static HBRUSH g_sys_brushes[31];
+static HBRUSH g_sys_brushes[NOVA_THEME_SYSTEM_COLOR_COUNT];
+static COLORREF g_theme_colors[NOVA_THEME_SYSTEM_COLOR_COUNT];
+static DWORD g_theme_color_mask;
+static SRWLOCK g_color_lock = SRWLOCK_INIT;
 
-COLORREF sys_color(int i) { return i >= 0 && i < 31 ? g_sys_colors[i] : 0; }
+static COLORREF palette_color(int i)
+{
+    return (g_theme_color_mask & (1u << i)) ? g_theme_colors[i] : g_sys_colors[i];
+}
+
+static void reset_sys_brush(int i)
+{
+    if (g_sys_brushes[i]) {
+        DeleteObject(g_sys_brushes[i]);
+        g_sys_brushes[i] = NULL;
+    }
+}
+
+COLORREF sys_color(int i)
+{
+    if (i < 0 || i >= NOVA_THEME_SYSTEM_COLOR_COUNT) return 0;
+    AcquireSRWLockShared(&g_color_lock);
+    COLORREF color = palette_color(i);
+    ReleaseSRWLockShared(&g_color_lock);
+    return color;
+}
 
 HBRUSH sys_brush(int i)
 {
-    if (i < 0 || i >= 31) return 0;
-    if (!g_sys_brushes[i]) g_sys_brushes[i] = CreateSolidBrush(g_sys_colors[i]);
-    return g_sys_brushes[i];
+    if (i < 0 || i >= NOVA_THEME_SYSTEM_COLOR_COUNT) return NULL;
+    AcquireSRWLockExclusive(&g_color_lock);
+    if (!g_sys_brushes[i]) g_sys_brushes[i] = CreateSolidBrush(palette_color(i));
+    HBRUSH brush = g_sys_brushes[i];
+    ReleaseSRWLockExclusive(&g_color_lock);
+    return brush;
+}
+
+USERAPI void NovaSetThemeSystemColors(DWORD mask, const COLORREF *colors)
+{
+    AcquireSRWLockExclusive(&g_color_lock);
+    for (int i = 0; i < NOVA_THEME_SYSTEM_COLOR_COUNT; ++i) {
+        COLORREF next = (mask & (1u << i)) ? colors[i] : g_sys_colors[i];
+        if (next != palette_color(i)) reset_sys_brush(i);
+        g_theme_colors[i] = next;
+    }
+    g_theme_color_mask = mask;
+    ReleaseSRWLockExclusive(&g_color_lock);
 }
 
 USERAPI DWORD GetSysColor(int i) { return sys_color(i); }
 USERAPI HBRUSH GetSysColorBrush(int i) { return sys_brush(i); }
 USERAPI BOOL SetSysColors(int n, const INT *idx, const COLORREF *c)
 {
-    for (int i = 0; i < n; i++) if (idx[i] >= 0 && idx[i] < 31) {
+    AcquireSRWLockExclusive(&g_color_lock);
+    for (int i = 0; i < n; i++) if (idx[i] >= 0 && idx[i] < NOVA_THEME_SYSTEM_COLOR_COUNT) {
         g_sys_colors[idx[i]] = c[i];
-        if (g_sys_brushes[idx[i]]) { DeleteObject(g_sys_brushes[idx[i]]); g_sys_brushes[idx[i]] = 0; }
+        g_theme_color_mask &= ~(1u << idx[i]);
+        reset_sys_brush(idx[i]);
     }
+    ReleaseSRWLockExclusive(&g_color_lock);
     return TRUE;
 }
 

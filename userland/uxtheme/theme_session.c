@@ -1,5 +1,6 @@
 #define UXAPI __declspec(dllexport)
 #include <nova_theme.h>
+#include <nova_theme_palette.h>
 #include "theme_session.h"
 #include <string.h>
 
@@ -103,6 +104,23 @@ static void install_snapshot(const ThemeSettings *settings, ThemeSnapshot *snap)
     *snap = (ThemeSnapshot){0};
     current.view.generation = settings->generation;
     current.view.path = current_settings.path;
+
+    enum { TMT_COLOR = 204, TMT_SCROLLBAR = 1601 };
+    COLORREF colors[NOVA_THEME_SYSTEM_COLOR_COUNT] = {0};
+    DWORD mask = 0;
+    int cls = MsThemeClass(current.view.model, (const uint16_t *)L"SysMetrics");
+    if (cls >= 0) {
+        for (int i = 0; i < ARRAYSIZE(colors); ++i) {
+            MsProperty color;
+            if (MsThemeResolve(current.view.model, cls, 0, 0, TMT_SCROLLBAR + i,
+                               &color, NULL) &&
+                color.type == TMT_COLOR && color.data && color.size == sizeof(COLORREF)) {
+                colors[i] = MsThemeReadU32(color.data) & 0x00ffffff;
+                mask |= 1u << i;
+            }
+        }
+    }
+    NovaSetThemeSystemColors(mask, colors);
 }
 
 static void refresh(BOOL force)

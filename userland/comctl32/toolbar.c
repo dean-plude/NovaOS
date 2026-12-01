@@ -356,14 +356,11 @@ static void paint(HWND h, TB *s, HDC dc)
     GetClientRect(h, &c);
     DWORD st = style_of(h);
     HANDLE theme = control_theme_open(h, L"TOOLBAR");
-    if (!(st & TBSTYLE_TRANSPARENT)) {
-        NMCUSTOMDRAW cd;
-        memset(&cd, 0, sizeof(cd));
-        cd.dwDrawStage = CDDS_PREPAINT; cd.hdc = dc; cd.rc = c;
-        cc_fill(dc, &c, GetSysColor(COLOR_BTNFACE));
-    } else {
-        cc_fill(dc, &c, GetSysColor(COLOR_BTNFACE));
-    }
+    cc_fill(dc, &c, GetSysColor(COLOR_BTNFACE));
+    /* The toolbar surface lives at the class level (part and state zero).
+     * TP_BUTTON only describes the individual buttons. */
+    if (!(st & TBSTYLE_TRANSPARENT))
+        control_theme_background(theme, dc, 0, 0, &c);
     if (!(st & CCS_NODIVIDER)) { RECT d = { 0, 0, c.right, 1 }; cc_fill(dc, &d, RGB(225, 225, 225)); }
     HGDIOBJ of = SelectObject(dc, s->font ? s->font : cc_font_for(h));
     SetBkMode(dc, TRANSPARENT);

@@ -143,11 +143,17 @@ static void verify_theme(HWND window)
                 snprintf(label, sizeof(label), "BUTTON dpi=%u", dpis[i]);
                 if (verify_part(window, dc, pixels, L"BUTTON", label, 1, 1, dpis[i]))
                     ++dpi_rasterized;
+                snprintf(label, sizeof(label), "WINDOW caption dpi=%u", dpis[i]);
+                if (verify_part(window, dc, pixels, L"WINDOW", label, 1, 1, dpis[i]))
+                    ++dpi_rasterized;
+                snprintf(label, sizeof(label), "WINDOW close dpi=%u", dpis[i]);
+                if (verify_part(window, dc, pixels, L"WINDOW", label, 18, 1, dpis[i]))
+                    ++dpi_rasterized;
             }
             SelectObject(dc, old);
-            snprintf(message, sizeof(message), "themetest DPI x%u  |  BUTTON samples painted %u/%u\n",
+            snprintf(message, sizeof(message), "themetest DPI x%u  |  samples painted %u/%u\n",
                      (unsigned)(sizeof(void *) * 8), dpi_rasterized,
-                     (unsigned)(sizeof(dpis) / sizeof(dpis[0])));
+                     (unsigned)(3 * sizeof(dpis) / sizeof(dpis[0])));
             log_message(message);
         }
     }

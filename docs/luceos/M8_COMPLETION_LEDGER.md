@@ -8,10 +8,10 @@ fixtures and build evidence remain outside Git.
 
 | ID | Stream | State | Commit | Files / evidence | Result and limits |
 | --- | --- | --- | --- | --- | --- |
-| M8.0-01 | Coordinator | PASS | `fdcceecb8d7a8ba4b660b45be83f37eda4ddc66d` | `git status`, `git branch`, `git log` | Branch `main`, one commit ahead of `origin/main`. User changes exist in `scripts/run-qemu.sh`, `themes/aqua/theme.json`, `tools/build_netsurf.py`, `tools/build_userland.py`, KMDF headers, XAML build scripts, `userland/user32/button.c`, plus untracked `Dockerfile` and `docs/luceos/M9_M10_THEME_MANAGER.md`; all preserved. This HEAD is newer than the reference revision in the request. |
+| M8.0-01 | Coordinator | PASS | current branch `master`, base `fdcceecb8d7a8ba4b660b45be83f37eda4ddc66d` | `git status`, `git branch`, `git log` | Work now proceeds on local `master` tracking `origin/main`; no M8 topic branch remains. The supplied working tree changes were merged into the checkpoint and preserved. Current uncommitted user work is limited to `kernel/wm/frame.c`, `userland/programs/nova-wm/theme_frame_dc.c`, and `userland/uxtheme/theme_draw.c`; the only files staged by the current QA commit are the gallery and ledger/status docs. |
 | M8.0-02 | Coordinator | PASS | same | `build/CMakeCache.txt` | Existing stable `build/`, Unix Makefiles, Debug, `NOVA_WM_SCENE_TEST=ON`, `NOVA_WM_SURFACES_ONLY=ON`. No reconfiguration or clean build performed. |
-| M8.0-03 | Coordinator | PASS | same | Host tools | macOS 26.3 arm64, CMake 4.4.4, Apple Clang 21.0.0, Python 3.11.3, QEMU 11.1.3. Docker CLI is present. `scripts/build-macos.sh` already exists and uses persistent `build/` and cache directories; it was inspected, not run. |
-| M8.0-04 | Coordinator | PASS | same | `build/m8/evidence/aero11-24H2/aero11-24H2/aero.msstyles` | Fixture exists, PE32+ x86-64, 1,491,088 bytes; SHA-256 `41dccfde125e68a229faa9413d6d19b3a0b26a17c472553ed1251cdabd3ea19a`, matching the documented archive fixture. Companion MUI files are present. No Windows version/UBR, edition, source provenance, signing verification, or Windows oracle metadata were found in the local record. Fixture was not modified. |
+| M8.0-03 | Coordinator | PASS | same | Host tools and `scripts/build-macos.sh` | macOS 26.3 arm64, CMake 4.4.4, Apple Clang 21.0.0, Python 3.11.3, QEMU 11.1.3. Docker CLI/server available. Existing script and persistent cache used for successful incremental builds; no `--clean`. |
+| M8.0-04 | Coordinator | PASS | same | `/Users/lvx/Downloads/aero.msstyles`; `build/m8/evidence/aero11-24H2/aero11-24H2/aero.msstyles` | Both fixtures are present and unchanged. Initial PE32+ x86-64 fixture is 1,491,088 bytes; SHA-256 `7688fe0d80089f04eba381ecd853ab84b00dbd7e5d1d42b7ec724a3ba2332010`. Guest copy hash matches. 24H2 fixture has SHA-256 `41dccfde125e68a229faa9413d6d19b3a0b26a17c472553ed1251cdabd3ea19a`; companion MUI files exist. Windows build/UBR, edition, verified source provenance and signature remain unavailable. Neither fixture was modified. |
 | M8.0-05 | Coordinator | PASS | same | `build/m8/evidence/synthetic.msstyles`, `invalid.msstyles` | Local synthetic and malformed fixtures exist; hashes recorded during audit: `2537f05c749dd88fb7ef1f9128496df937617fbf48d1dd273f0b4108e5cc1a26` and `6a66537dba58df8463adba87629707ef515f69b0c1ae4fd889322e685f0922cb`. |
 | M8.0-06 | Coordinator | BLOCKED | same | `docs/WM_RING3_MIGRATION_STATUS.md`, especially Definition of Done and final M7 notes | M7 is formally open: lifecycle/window relationships remain in the kernel and ordinary compatibility paths remain outside the Ring 3 contract. Its required replaceable-shell lifecycle and full regression matrix are not demonstrated on this checkout. The M8 architecture spec says to suspend dependent M8 changes until M7 closes. Independent host parser and tooling checks continue; no M7 or M8 gate claim is made. |
 
@@ -29,6 +29,8 @@ fixtures and build evidence remain outside Git.
 | M8-HOST-08 | A | PASS | `CC='clang -fsanitize=address,undefined -fno-omit-frame-pointer' NOVA_MSSTYLES_FIXTURE=build/m8/evidence/aero11-24H2/aero11-24H2/aero.msstyles python3 tests/tools/test_msstyles.py` | 4 parser/model tests passed with ASan+UBSan, including the original fixture. |
 | M8-HOST-09 | B | PASS | `python3 tests/tools/test_uxtheme_sysprops.py` | Compiled wrapper regression passed for valid, failed, and null-output cases. |
 | M8-HOST-10 | F | PASS | x64 and x86 `clang -fsyntax-only` checks of `userland/programs/themetest.c` | New DPI probe compiles for both ABI targets; it has not yet been run in the guest. |
+| M8-HOST-11 | Coordinator | PASS | `scripts/build-macos.sh --jobs 8` | Incremental kernel, userland, bootloader and disk image build passed after correcting a missing closing brace in the pre-existing dirty caption-image diagnostic in `theme_draw.c`. One earlier retry exposed that syntax error. Cache report on the successful retry: 236/238 cacheable calls hit (99.16%), 2 misses. No clean/reconfiguration. The current uncommitted frame/renderer edits were preserved and included in that build. |
+| M8-GUEST-01 | F/E | PASS | `python3 build/m8/evidence-rerun-master-dpi/run-gallery.py --boot build/nova.img --reboot` | On the original 7688 fixture, QEMU passed x64 and WoW64 rendering, malformed candidate rejection (`0x8007000D`) without replacing Aero, synthetic theme visual change, cross-process Classic switch, caption raster change, and Aero persistence after reboot. DIB probes painted 33/34 samples per ABI; the missing sample is base `LISTVIEW` part 1/state 3. `BUTTON`, `WINDOW` caption and close probes each painted 12/12 target-DPI samples across 96/120/144/192 for both ABIs. This checks `OpenThemeDataForDpi` rendering, not monitor geometry or Windows parity. Evidence and screenshots are local under `build/m8/evidence-rerun-master-dpi/`; boot image SHA-256 `50a6c206926f9b80d1e6aac32e5e2ec511d103fd6cd3159483c3a27629f52e81`. |
 
 ## Functional checkpoints on `main`
 
@@ -36,14 +38,15 @@ fixtures and build evidence remain outside Git.
 | --- | --- | --- | --- | --- |
 | M8-A-01 | A | TESTED | `283b41f5` | Empty `STRINGTABLE` values now remain present empty strings instead of being mistaken for missing resources. Regression distinguishes empty entry from absent entry; sanitizer flags can be supplied through `CC`. |
 | M8-B-01 | B | TESTED | `59d2cfd8` | `GetThemeSysInt`/`GetThemeSysBool` resolve typed values only from global `globals` SysMetrics, validate output/type and do not read caller-class part/state zero. Focused wrapper test and agent-reported x64/x86 syntax builds passed. |
-| M8-F-01 | F | IMPLEMENTED | pending | `themetest` now probes `OpenThemeDataForDpi` and logs query/render results for 96, 120, 144 and 192 DPI, alongside the existing class/state corpus. Syntax checked for x64/x86; guest execution and Windows comparison remain open. |
+| M8-F-01 | F | TESTED | current QA commit | `themetest` probes `OpenThemeDataForDpi` and logs BUTTON plus WINDOW caption/close query/render results for 96, 120, 144 and 192 DPI. Syntax checks pass x64/x86; QEMU rendered all 12 samples per ABI. Windows comparison and per-monitor WM geometry remain open. |
 
 No Windows VM/oracle is available in the recorded evidence, so Windows HRESULT
 and pixel comparisons remain unverified. A targeted ASan+UBSan `msstyleinfo`
 build was run against the original fixture and malformed generated inputs; the
-macOS runtime does not support LeakSanitizer's `detect_leaks=1` option. No full
-build was started; the existing build configuration and user-owned changes
-were left intact.
+macOS runtime does not support LeakSanitizer's `detect_leaks=1` option. A full
+incremental build and QEMU gallery/reboot test were subsequently run; details
+are in the host and guest rows above. Build artifacts, caches, data images and
+fixture files remain local and uncleaned.
 
 ## Gate matrix
 
@@ -54,8 +57,8 @@ were left intact.
 | M8-G-03 | A | IN_PROGRESS | Empty strings and one sanitizer path are covered. Complete modern PE/resource and resolver corpus, including localized companion resource behavior and remaining sanitizer/fuzz coverage. |
 | M8-G-04 | B | IN_PROGRESS | Global system int/bool paths implemented. Full required UXTheme export/API semantics, sizing-template and font glyph behavior, colors/fonts, concurrent generation/lifetime and Windows comparison remain. |
 | M8-G-05 | C/D | BLOCKED | Continue control state coverage, Explorer ListView host/runtime probe. Classic/v6 activation semantics require activation-context and loader support outside COMCTL32; no manifest oracle is available. |
-| M8-G-06 | E | IN_PROGRESS | WINDOW state/DPI/monitor coverage, geometry and hit-test parity, secure desktop, fallback and restart behavior remain; DPI gallery probes are implemented but not run. |
-| M8-G-07 | F | BLOCKED | Windows x64 and WoW64 oracle matrix, DPI 96/120/144/192 and guest matrix; M7 regressions. |
+| M8-G-06 | E | IN_PROGRESS | WINDOW caption/close render probes and BUTTON probes pass in QEMU at target DPI values. Per-monitor WM geometry/hit-test matrix, scaling changes, multi-monitor, resize/snap/fullscreen, secure desktop and recovery remain. |
+| M8-G-07 | F | IN_PROGRESS | QEMU x64/WoW64, DPI API probes, live switch, malformed fallback, reboot persistence and synthetic difference pass. Windows differential corpus, secure desktop/session isolation and M7 regression matrix remain. |
 | G-MSSTYLE-ORIGINAL | All | BLOCKED | Must remain open until M7, fixture provenance, Windows differential corpus, required x64/x86/DPI/session/security tests and all required component rows pass. |
 
 ## Read-only stream audits
@@ -64,15 +67,15 @@ were left intact.
 | --- | --- | --- | --- |
 | M8-AUDIT-UX | B | IN_PROGRESS | `GetThemeSysInt` and `GetThemeSysBool` are implemented against global SysMetrics in `59d2cfd8`. `DrawThemeIcon` is unimplemented; `HTTB_SIZINGTEMPLATE` returns `E_NOTIMPL` (`theme_region.c`). Parent-background clipping/flags, `GetThemePropertyOrigin` HRESULT behavior and unsupported `DrawThemeTextEx` flags have no Windows differential tests. Handle path is generation-associated, but lifetime semantics are not certified against Windows. |
 | M8-AUDIT-CTRL | C/D | BLOCKED | Theme drawing is wired into the listed USER32 and COMCTL32 controls, with classic fallbacks. Activation-context selection is blocked outside COMCTL32: `kernel32/extra.c` does not maintain a per-thread current context or resolve manifest sections, loader parses only requested execution level, and COMCTL32 has one DLL identity. Global-forcing v6 would change legacy behavior. ListView's unqualified `LISTVIEW` relies on the existing `SetWindowTheme(hwnd, L"Explorer", L"ListView")` namespace override; direct Explorer-host execution remains required. |
-| M8-AUDIT-CTRL-TEST | F | IN_PROGRESS | `themetest.c` | DPI probes were added, but class/state interaction coverage and Windows API/pixel comparisons remain unexecuted. |
-| M8-AUDIT-QA | F | BLOCKED | Existing QEMU evidence covers some x64/x86, switch and reboot scenarios, but not the Windows oracle, pinned fixture metadata, full required DPI matrix, or M7 gate. The original fixture hash `7688fe0d...` is not present locally. |
+| M8-AUDIT-CTRL-TEST | F | IN_PROGRESS | `themetest.c` and local `build/m8/evidence-rerun-master-dpi/` | x64/WoW64 class probes, target-DPI BUTTON/WINDOW probes, live switch, invalid fallback, synthetic rendering and reboot persistence now pass QEMU. Interactive control state comparison and Windows oracle remain open. |
+| M8-AUDIT-QA | F | BLOCKED | The 7688 fixture is present at `/Users/lvx/Downloads/aero.msstyles`, and both fixture hashes remained stable. QEMU coverage expanded, but Windows build/UBR/signature provenance, Windows API/pixel reference, secure desktop and M7 gate remain unavailable/open. |
 
 ## Next actions
 
 1. Implement more independently verifiable UXTheme behavior and tests; tie
    HRESULT choices to documented contracts.
-2. Build the new x64/x86 themetest gallery, run available QEMU DPI profiles,
-   and preserve existing evidence.
+2. Keep the new x64/x86 themetest gallery and QEMU DPI evidence; extend the
+   WM geometry/per-monitor tests with the existing guest runner.
 3. Continue M7 lifecycle work where a narrow fix is possible; kernel policy and
    activation-context/loader gaps remain separate blockers.
 4. Obtain an authorized Windows reference environment with pinned metadata

@@ -8,7 +8,15 @@ Verifiche host rieseguite su questo HEAD: `test_msstyles.py` con la fixture orig
 
 I checkpoint funzionali `283b41f5` e `59d2cfd8` sono integrati su `main`: il parser distingue le stringhe vuote dalle risorse assenti; `GetThemeSysInt` e `GetThemeSysBool` leggono proprietà tipizzate dalla classe globale SysMetrics. La selezione COMCTL32 classica/v6 rimane bloccata dalla mancanza di activation context e redirezione manifest in kernel32/loader; non è stata forzata una selezione globale. La gallery ora prepara i probe DPI richiesti, in attesa di build guest e confronto.
 
-La revisione corrente del documento M7 continua a lasciare aperti lifecycle e relazioni ordinarie fra finestre nel kernel e percorsi di compatibilità fuori dal contratto Ring 3. M8 non può quindi dichiarare superato il prerequisito. Il precedente file della fixture iniziale con hash `7688fe0d...` non è presente nell'area locale individuata; la fixture 24H2 è presente e non è stata modificata. Il ledger dettagliato, inclusi i limiti delle verifiche, è in [`M8_COMPLETION_LEDGER.md`](M8_COMPLETION_LEDGER.md).
+La revisione corrente del documento M7 continua a lasciare aperti lifecycle e relazioni ordinarie fra finestre nel kernel e percorsi di compatibilità fuori dal contratto Ring 3. M8 non può quindi dichiarare superato il prerequisito. La fixture iniziale con hash `7688fe0d...` è stata poi ritrovata in `/Users/lvx/Downloads/aero.msstyles`; il digest corrisponde e la copia guest conserva lo stesso hash. Anche la fixture 24H2 è presente e immutata. Il ledger dettagliato, inclusi i limiti delle verifiche, è in [`M8_COMPLETION_LEDGER.md`](M8_COMPLETION_LEDGER.md).
+
+## Prosecuzione su `master` — 2026-12-01
+
+Il lavoro è stato riportato sul branch locale `master` (tracking `origin/main`), senza push. Sono integrati i checkpoint `283b41f5` e `59d2cfd8` per stringhe vuote MSStyles e system metrics UXTheme. La gallery ora interroga `OpenThemeDataForDpi` per BUTTON e WINDOW caption/close a 96, 120, 144 e 192 DPI.
+
+La build incrementale completa via `scripts/build-macos.sh --jobs 8` è riuscita. Una prima ripetizione aveva esposto una parentesi di chiusura mancante nel blocco diagnostico locale di `theme_draw.c`; corretta la sintassi, la build kernel/userland/bootloader/immagine è passata con 236/238 cacheable calls hit. Le modifiche locali a `kernel/wm/frame.c`, `userland/programs/nova-wm/theme_frame_dc.c` e la diagnostica in `userland/uxtheme/theme_draw.c` sono state preservate; non sono incluse nel commit QA.
+
+La prova QEMU aggiornata, con immagine `build/nova.img` e copia di lavoro separata dei dati, ha passato x64 e WoW64: rendering del tema originale, fallback Classic, rifiuto del file malformato, cambio visivo con fixture sintetica, propagazione del cambio tra processi e persistenza dopo reboot. I probe DIB BUTTON/WINDOW caption/close hanno disegnato 12/12 casi per ABI alle quattro DPI richieste. Il caso base `LISTVIEW` part 1/state 3 resta assente e usa fallback. Log e schermate sono locali in `build/m8/evidence-rerun-master-dpi/`; il confronto Windows e la geometria WM multi-monitor/per-DPI restano aperti.
 
 Baseline del lavoro su `main` `0eddbb71`, con il reader PE già presente e il compositor Ring 3 derivato da M7. La build di verifica usa `NOVA_WM_SCENE_TEST=ON` e `NOVA_WM_SURFACES_ONLY=ON`.
 

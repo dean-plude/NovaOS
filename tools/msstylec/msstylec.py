@@ -37,6 +37,8 @@ def prop_record(p):
         payload = struct.pack("<4i", *value)
     elif kind == "position":
         payload = struct.pack("<2i", *value)
+    elif kind == "filename" and isinstance(value, dict) and "resource" in value:
+        rid, payload = int(value["resource"]), b""
     elif kind in ("string", "filename"):
         payload = u16s(value)
     elif kind in ("stream", "diskstream"):

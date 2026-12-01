@@ -1,5 +1,13 @@
 #include "theme_frame_dc.h"
 #include <nova_theme.h>
+#include "../../../include/nova_wm.h"
+#include <stdio.h>
+
+__declspec(dllimport) long __stdcall NtNovaWmCtl(const NovaWmRequest *, unsigned long,
+                                                void *, unsigned long);
+
+enum { AQUA_FRAME_METRICS = 0x7f01, AQUA_FRAME_LAYOUT = 0x7f02,
+       AQUA_CORNER_RADIUS = 0x7f03, AQUA_TITLE_ALIGNMENT = 0x7f04 };
 
 static HDC dc;
 static HBITMAP image;
@@ -8,10 +16,70 @@ static int capacity_x, capacity_y;
 static void *cached_theme;
 static unsigned cached_dpi;
 static uint64_t cached_generation;
+static uint64_t metrics_epoch, metrics_generation;
+static bool metrics_logged;
+static uint32_t frame_parts_logged;
 
 uint64_t NovaWmThemeGeneration(void)
 {
     return NovaThemeGeneration();
+}
+
+void NovaWmSyncFrameMetrics(uint64_t epoch, unsigned dpi)
+{
+    uint64_t generation = NovaThemeGeneration();
+    if (metrics_epoch == epoch && metrics_generation == generation) return;
+    NovaWmFrameMetricsRequest request = {
+        .header = {.size = sizeof(request), .version = NOVA_WM_PROTOCOL_VERSION,
+                   .operation = NOVA_WM_FRAME_METRICS_APPLY, .epoch = epoch},
+        .caption_height = 32, .button_width = 46, .button_height = 32,
+        .button_gap = 0, .button_inset = 0, .button_side = 0,
+        .title_alignment = 0, .corner_radius = 8,
+    };
+    HTHEME theme = (HTHEME)NovaWmOpenFrameTheme(dpi);
+    if (theme) {
+        RECT metrics;
+        POINT layout;
+        int radius, alignment;
+        HRESULT hr_metrics = GetThemeRect(theme, 1, 1, AQUA_FRAME_METRICS, &metrics);
+        HRESULT hr_layout = GetThemePosition(theme, 1, 1, AQUA_FRAME_LAYOUT, &layout);
+        HRESULT hr_radius = GetThemeMetric(theme, NULL, 1, 1, AQUA_CORNER_RADIUS, &radius);
+        HRESULT hr_alignment = GetThemeEnumValue(theme, 1, 1, AQUA_TITLE_ALIGNMENT, &alignment);
+        if (!metrics_logged) {
+            printf("nova-wm: theme frame metric HRESULTs %08lx %08lx %08lx %08lx\n",
+                   (unsigned long)hr_metrics, (unsigned long)hr_layout,
+                   (unsigned long)hr_radius, (unsigned long)hr_alignment);
+            fflush(stdout);
+            metrics_logged = true;
+        }
+        if (SUCCEEDED(hr_metrics) && SUCCEEDED(hr_layout) &&
+            SUCCEEDED(hr_radius) && SUCCEEDED(hr_alignment)) {
+            /* WM geometry is in logical pixels; only the Ring 3 drawing
+             * target and theme bitmaps are device-scaled. */
+            request.caption_height = metrics.left;
+            request.button_width = metrics.top;
+            request.button_height = metrics.right;
+            request.button_gap = metrics.bottom;
+            request.button_inset = layout.x;
+            request.button_side = layout.y;
+            request.title_alignment = alignment;
+            request.corner_radius = (radius * 96 + (int)dpi / 2) / (int)dpi;
+            printf("nova-wm: frame metrics caption=%d button=%dx%d gap=%d inset=%d side=%d align=%d radius=%d dpi=%u\n",
+                   request.caption_height, request.button_width, request.button_height,
+                   request.button_gap, request.button_inset, request.button_side,
+                   request.title_alignment, request.corner_radius, dpi);
+            fflush(stdout);
+        }
+    }
+    long status = NtNovaWmCtl(&request.header, sizeof(request), NULL, 0);
+    {
+        printf("nova-wm: frame metric apply status %08lx\n", (unsigned long)status);
+        fflush(stdout);
+    }
+    if (!status) {
+        metrics_epoch = epoch;
+        metrics_generation = generation;
+    }
 }
 
 void *NovaWmOpenFrameTheme(unsigned dpi)
@@ -82,16 +150,36 @@ bool NovaWmDrawFrameDib(void *theme, int part, int state, NovaThemeRect bounds,
     IntersectClipRect(dc, 0, 0, width, height);
     RECT rect = {bounds.left, bounds.top, bounds.right, bounds.bottom};
     HRESULT r = DrawThemeBackground(theme, dc, part, state, &rect, NULL);
+    if (part > 0 && part < 32 && !(frame_parts_logged & (1u << part))) {
+        frame_parts_logged |= 1u << part;
+        printf("nova-wm: frame draw part=%d state=%d hr=%08lx bounds=%d,%d-%d,%d\n",
+               part, state, (unsigned long)r, rect.left, rect.top, rect.right, rect.bottom);
+        fflush(stdout);
+    }
     if (r == S_OK && title && *title && text.right > text.left) {
         WCHAR label[256];
         int n = MultiByteToWideChar(CP_UTF8, 0, title, -1, label, ARRAYSIZE(label));
         if (n) {
             RECT area = {text.left, text.top, text.right, text.bottom};
+            LOGFONTW title_lf = {0};
+            title_lf.lfHeight = -(int)((13u * cached_dpi + 48u) / 96u);
+            title_lf.lfWeight = 600;
+            title_lf.lfCharSet = DEFAULT_CHARSET;
+            lstrcpyW(title_lf.lfFaceName, L"Segoe UI");
+            HFONT title_font = CreateFontIndirectW(&title_lf);
+            HGDIOBJ previous_font = title_font ? SelectObject(dc, title_font) : NULL;
+            int alignment = 0;
             UINT format = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX;
+            if (SUCCEEDED(GetThemeEnumValue(theme, part, state, AQUA_TITLE_ALIGNMENT, &alignment)) && alignment == 1)
+                format = (format & ~DT_LEFT) | DT_CENTER;
             if ((int)lstrlenW(label)) {
-                SetTextColor(dc, GetSysColor(COLOR_CAPTIONTEXT));
+                COLORREF color = GetSysColor(COLOR_CAPTIONTEXT);
+                GetThemeColor(theme, part, state, 3803, &color);
+                SetTextColor(dc, color);
                 r = DrawThemeText(theme, dc, part, state, label, n - 1, format, 0, &area);
             }
+            if (previous_font) SelectObject(dc, previous_font);
+            if (title_font) DeleteObject(title_font);
         }
     }
     RestoreDC(dc, saved);

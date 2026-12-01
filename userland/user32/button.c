@@ -63,10 +63,19 @@ static void draw_label(HDC dc, Wnd *w, RECT *r, UINT align, int multiline_defaul
         else d.top = r->top + (r->bottom - r->top - h) / 2;
         DrawTextW(dc, t, -1, &d, fmt | DT_WORDBREAK);
     } else {
-        UINT v = DT_VCENTER;
-        if ((s & BS_VCENTER) == BS_TOP) v = DT_TOP;
-        else if ((s & BS_VCENTER) == BS_BOTTOM) v = DT_BOTTOM;
-        DrawTextW(dc, t, -1, r, fmt | DT_SINGLELINE | v | DT_END_ELLIPSIS);
+        /* Measure the actual single-line layout and place that line inside
+         * the theme content rect. DT_VCENTER alone was offset by themed
+         * content insets in the control's device-scaled client coordinates. */
+        RECT measured = *r;
+        measured.bottom = measured.top;
+        DrawTextW(dc, t, -1, &measured, fmt | DT_SINGLELINE | DT_CALCRECT | DT_END_ELLIPSIS);
+        int height = measured.bottom - measured.top;
+        RECT line = *r;
+        if ((s & BS_VCENTER) == BS_TOP) { /* top aligned */ }
+        else if ((s & BS_VCENTER) == BS_BOTTOM) line.top = r->bottom - height;
+        else line.top = r->top + (r->bottom - r->top - height) / 2;
+        line.bottom = line.top + height;
+        DrawTextW(dc, t, -1, &line, fmt | DT_SINGLELINE | DT_TOP | DT_END_ELLIPSIS);
     }
 }
 
@@ -118,7 +127,8 @@ static void paint(Wnd *w, HDC dc)
         if (themed) control_theme_content(theme, dc, BP_PUSHBUTTON, state, &r, &tr);
         if (w->style & (BS_ICON | BS_BITMAP)) draw_image(dc, w, b, &r);
         else draw_label(dc, w, &tr, text_align(w, DT_CENTER), 0);
-        if (themed && b->focus && !disabled) draw_focus(dc, &tr);
+        /* Push buttons expose focus through PBS_DEFAULTED; the theme owns
+         * that ring so USER32 must not overlay its XOR classic rectangle. */
         control_theme_close(theme);
         SelectObject(dc, of);
         return;

@@ -13,7 +13,7 @@ class WmClickTests(unittest.TestCase):
     def test_hit_order(self):
         with tempfile.TemporaryDirectory() as directory:
             exe = Path(directory) / 'wm_click'
-            sources = ('kernel/wm/frame.c', 'kernel/gdi/raster.c', 'kernel/gdi/font_inter.c',
+            sources = ('kernel/wm/frame.c', 'kernel/wm/geometry.c', 'kernel/gdi/raster.c', 'kernel/gdi/font_inter.c',
                        'tests/host/wm_click.c')
             subprocess.run(['cc', '-std=c11', '-ffreestanding', '-Wall', '-Wextra', '-Werror',
                             *(str(ROOT / source) for source in sources), '-o', str(exe)], check=True)

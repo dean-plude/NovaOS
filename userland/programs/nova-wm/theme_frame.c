@@ -54,6 +54,17 @@ static bool draw_part(FrameTheme *theme, int part, int state, GdiRect bounds,
     }
     if (!NovaWmDrawFrameDib(theme->theme, part, state, translate(bounds, clip, scale),
                             width, height, title, translate(text, clip, scale))) return false;
+    /* UXTheme draws into a Win32 DIB (AARRGGBB), while the kernel blitter's
+     * BGRA input is swapped for the physical BGR framebuffer. Counter-swap
+     * here so traffic-light PNGs retain their intended red/yellow/green. */
+    if (target->bgr) {
+        for (int y = 0; y < height; ++y) {
+            UINT32 *row = dib + (size_t)y * stride;
+            for (int x = 0; x < width; ++x)
+                row[x] = (row[x] & 0xFF00FF00u) | ((row[x] & 0x00FF0000u) >> 16) |
+                         ((row[x] & 0x000000FFu) << 16);
+        }
+    }
     GdiBlitBGRAScaled(clip, dib, stride, scale);
     return true;
 }
@@ -78,13 +89,19 @@ static bool border(void *context, const WmFrame *frame)
     FrameTheme *style = context;
     GdiRect r = frame->rect, c = style->client;
     int state = frame->active ? 1 : 2;
-    int y = c.y, bottom = r.y + r.h;
-    GdiRect left = RECT(r.x, y, c.x - r.x, bottom - y);
-    GdiRect right = RECT(c.x + c.w, y, r.x + r.w - c.x - c.w, bottom - y);
-    GdiRect foot = RECT(c.x, c.y + c.h, c.w, bottom - c.y - c.h);
-    return draw_part(style, WP_FRAMELEFT, state, left, NULL, (GdiRect){0}) &&
-           draw_part(style, WP_FRAMERIGHT, state, right, NULL, (GdiRect){0}) &&
-           draw_part(style, WP_FRAMEBOTTOM, state, foot, NULL, (GdiRect){0});
+    int bottom = r.y + r.h;
+    int radius = frame->maximized || frame->popup ? 0 : frame->metrics.corner_radius;
+    int side_bottom = bottom - radius;
+    GdiRect left = RECT(r.x, c.y, c.x - r.x, side_bottom - c.y);
+    GdiRect right = RECT(c.x + c.w, c.y, r.x + r.w - c.x - c.w, side_bottom - c.y);
+    int foot_height = bottom - (c.y + c.h);
+    GdiRect foot = RECT(r.x + radius, bottom - foot_height, r.w - 2 * radius, foot_height);
+    bool drawn = draw_part(style, WP_FRAMELEFT, state, left, NULL, (GdiRect){0}) &&
+                 draw_part(style, WP_FRAMERIGHT, state, right, NULL, (GdiRect){0}) &&
+                 draw_part(style, WP_FRAMEBOTTOM, state, foot, NULL, (GdiRect){0});
+    /* Rounded base fill is drawn before the client surface. Stop the themed
+     * rails at the lower arc and let the frame's rounded outline finish it. */
+    return drawn && radius == 0;
 }
 
 void NovaWmDrawFrame(const WmFrame *frame, GdiRect client, WmDrawFrameIcon icon, void *context)

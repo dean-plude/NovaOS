@@ -14,7 +14,33 @@
 #define CLOSE_HOVER     GDI_C(0xC4, 0x2B, 0x1C)
 
 #define CORNER   8
-#define BTN_W    46
+#define DEFAULT_BUTTON_W 46
+
+static WmFrameMetrics frame_metrics = {
+    WM_TITLEBAR_H, DEFAULT_BUTTON_W, WM_TITLEBAR_H, 0, 0,
+    WM_FRAME_BUTTONS_RIGHT, WM_FRAME_TITLE_LEFT, CORNER,
+};
+
+static const WmFrameMetrics default_metrics = {
+    WM_TITLEBAR_H, DEFAULT_BUTTON_W, WM_TITLEBAR_H, 0, 0,
+    WM_FRAME_BUTTONS_RIGHT, WM_FRAME_TITLE_LEFT, CORNER,
+};
+
+WmFrameMetrics WmFrameGetMetrics(void) { return frame_metrics; }
+int WmFrameCaptionHeight(void) { return frame_metrics.caption_height; }
+
+bool WmFrameSetMetrics(const WmFrameMetrics *m)
+{
+    if (!m || m->caption_height < 16 || m->caption_height > 128 ||
+        m->button_width < 12 || m->button_width > 96 ||
+        m->button_height < 12 || m->button_height > m->caption_height ||
+        m->button_gap < 0 || m->button_gap > 32 || m->button_inset < 0 || m->button_inset > 128 ||
+        (m->button_side != WM_FRAME_BUTTONS_RIGHT && m->button_side != WM_FRAME_BUTTONS_LEFT) ||
+        (m->title_alignment != WM_FRAME_TITLE_LEFT && m->title_alignment != WM_FRAME_TITLE_CENTER) ||
+        m->corner_radius < 0 || m->corner_radius > 32) return false;
+    frame_metrics = *m;
+    return true;
+}
 
 bool WmFrameHasButton(UINT32 style, bool fixed_size, int part)
 {
@@ -24,10 +50,32 @@ bool WmFrameHasButton(UINT32 style, bool fixed_size, int part)
     return (style & WS_MINMAXBTN) != 0;
 }
 
+GdiRect WmFrameButtonRectWithMetrics(GdiRect f, UINT32 style, bool fixed_size, int part,
+                                     const WmFrameMetrics *requested)
+{
+    const WmFrameMetrics *m = requested && requested->caption_height ? requested : &default_metrics;
+    int slot;
+    if (m->button_side == WM_FRAME_BUTTONS_LEFT) {
+        static const int order[] = {HT_CLOSE, HT_MIN, HT_MAX};
+        slot = 0;
+        for (unsigned i = 0; i < sizeof(order) / sizeof(order[0]); ++i) {
+            if (order[i] == part) break;
+            if (WmFrameHasButton(style, fixed_size, order[i])) ++slot;
+        }
+        return RECT(f.x + m->button_inset + slot * (m->button_width + m->button_gap),
+                    f.y + (m->caption_height - m->button_height) / 2,
+                    m->button_width, m->button_height);
+    }
+    slot = (part == HT_CLOSE) ? 1 : (part == HT_MAX) ? 2 :
+           WmFrameHasButton(style, fixed_size, HT_MAX) ? 3 : 2;
+    return RECT(f.x + f.w - slot * m->button_width,
+                f.y + (m->caption_height - m->button_height) / 2,
+                m->button_width, m->button_height);
+}
+
 GdiRect WmFrameButtonRect(GdiRect f, UINT32 style, bool fixed_size, int part)
 {
-    int slot = (part == HT_CLOSE) ? 1 : (part == HT_MAX) ? 2 : WmFrameHasButton(style, fixed_size, HT_MAX) ? 3 : 2;
-    return RECT(f.x + f.w - slot * BTN_W, f.y, BTN_W, WM_TITLEBAR_H);
+    return WmFrameButtonRectWithMetrics(f, style, fixed_size, part, &frame_metrics);
 }
 
 #define EDGE_OUT 4
@@ -49,8 +97,10 @@ GdiRect WmFrameHitBounds(GdiRect f, UINT32 style, bool fixed_size, bool maximize
     return f;
 }
 
-int WmFrameHitPart(GdiRect f, UINT32 style, bool fixed_size, bool maximized, int x, int y, int *edges)
+int WmFrameHitPartWithMetrics(GdiRect f, UINT32 style, bool fixed_size, bool maximized,
+                              int x, int y, int *edges, const WmFrameMetrics *requested)
 {
+    const WmFrameMetrics *m = requested && requested->caption_height ? requested : &frame_metrics;
     *edges = 0;
     GdiRect bounds = WmFrameHitBounds(f, style, fixed_size, maximized);
     if (x < bounds.x || x >= bounds.x + bounds.w || y < bounds.y || y >= bounds.y + bounds.h)
@@ -62,17 +112,23 @@ int WmFrameHitPart(GdiRect f, UINT32 style, bool fixed_size, bool maximized, int
         if (y >= f.y + f.h - EDGE_GRAB) *edges |= WM_EDGE_B;
         if (*edges) return HT_RESIZE;
     }
-    if (!(style & WS_TITLEBAR) || y >= f.y + WM_TITLEBAR_H) return HT_CLIENT;
+    if (!(style & WS_TITLEBAR) || y >= f.y + m->caption_height) return HT_CLIENT;
 
     static const int buttons[] = { HT_CLOSE, HT_MAX, HT_MIN };
     for (unsigned i = 0; i < sizeof(buttons) / sizeof(buttons[0]); ++i) {
         int part = buttons[i];
         if (WmFrameHasButton(style, fixed_size, part)) {
-            GdiRect b = WmFrameButtonRect(f, style, fixed_size, part);
+            GdiRect b = WmFrameButtonRectWithMetrics(f, style, fixed_size, part, m);
             if (x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h) return part;
         }
     }
     return HT_CAPTION;
+}
+
+int WmFrameHitPart(GdiRect f, UINT32 style, bool fixed_size, bool maximized,
+                   int x, int y, int *edges)
+{
+    return WmFrameHitPartWithMetrics(f, style, fixed_size, maximized, x, y, edges, &frame_metrics);
 }
 
 bool WmDecideClientClick(const NovaWmClickState *s, NovaWmClickDecision *decision)
@@ -124,7 +180,8 @@ bool WmDecideClientClick(const NovaWmClickState *s, NovaWmClickDecision *decisio
 
 static void draw_button(const WmFrame *w, int part, GdiColor title_bg, GdiColor fg)
 {
-    GdiRect b = WmFrameButtonRect(w->rect, w->style, w->fixed_size, part);
+    const WmFrameMetrics *metrics = w->metrics.caption_height ? &w->metrics : &default_metrics;
+    GdiRect b = WmFrameButtonRectWithMetrics(w->rect, w->style, w->fixed_size, part, metrics);
     int rad = w->acrylic ? 16 : CORNER;
     bool hot = w->hover == part;
     GdiColor bg = title_bg;
@@ -175,7 +232,8 @@ void WmDrawFrameWithPainter(const WmFrame *w, WmDrawFrameIcon icon, void *contex
 {
     GdiRect f   = w->rect;
     bool acrylic = w->acrylic;
-    int     rad = w->maximized || w->popup ? 0 : acrylic ? 16 : CORNER;
+    const WmFrameMetrics *metrics = w->metrics.caption_height ? &w->metrics : &default_metrics;
+    int     rad = w->maximized || w->popup ? 0 : acrylic ? 16 : metrics->corner_radius;
     GdiColor title_bg = w->active ? TITLE_ACTIVE : TITLE_INACTIVE;
     GdiColor title_fg = w->active ? TEXT_ACTIVE  : TEXT_INACTIVE;
     if (acrylic) title_bg = w->active ? GDI_C(25, 32, 54) : GDI_C(19, 25, 42);
@@ -193,38 +251,56 @@ void WmDrawFrameWithPainter(const WmFrame *w, WmDrawFrameIcon icon, void *contex
         static const int buttons[] = {HT_CLOSE, HT_MAX, HT_MIN};
         for (unsigned i = 0; i < sizeof(buttons) / sizeof(*buttons); ++i) {
             if (WmFrameHasButton(w->style, w->fixed_size, buttons[i])) {
-                GdiRect b = WmFrameButtonRect(f, w->style, w->fixed_size, buttons[i]);
+                GdiRect b = WmFrameButtonRectWithMetrics(f, w->style, w->fixed_size, buttons[i], metrics);
                 classic_title_width -= b.w;
-                if (b.x - f.x < title_width) title_width = b.x - f.x;
+                if (metrics->button_side == WM_FRAME_BUTTONS_LEFT) {
+                    int right = b.x + b.w + metrics->button_gap;
+                    if (right > classic_title_width - f.x) classic_title_width = right - f.x;
+                } else if (b.x - f.x < title_width) title_width = b.x - f.x;
             }
         }
-        GdiRect text = RECT(f.x + 34, f.y, title_width - 34, WM_TITLEBAR_H);
+        GdiRect text = RECT(f.x + 34, f.y, title_width - 34, metrics->caption_height);
+        if (metrics->button_side == WM_FRAME_BUTTONS_LEFT) {
+            int buttons_right = f.x + metrics->button_inset;
+            for (unsigned i = 0; i < sizeof(buttons) / sizeof(buttons[0]); ++i) {
+                if (!WmFrameHasButton(w->style, w->fixed_size, buttons[i])) continue;
+                GdiRect b = WmFrameButtonRectWithMetrics(f, w->style, w->fixed_size, buttons[i], metrics);
+                if (b.x + b.w > buttons_right) buttons_right = b.x + b.w;
+            }
+            int safe_left = buttons_right + metrics->button_gap;
+            int safe_right = f.x + f.w - metrics->button_gap;
+            text = RECT(safe_left, f.y, safe_right - safe_left, metrics->caption_height);
+            if (metrics->title_alignment == WM_FRAME_TITLE_CENTER) {
+                int width = safe_right - safe_left;
+                text = RECT(safe_left, f.y, width, metrics->caption_height);
+            }
+        }
         bool themed = painter && painter->caption(paint_context, w,
-                                                   RECT(f.x, f.y, f.w, WM_TITLEBAR_H), text);
+                                                   RECT(f.x, f.y, f.w, metrics->caption_height), text);
         if (!themed) {
             title_width = classic_title_width;
             /* Title strip with rounded top corners and a square bottom */
-            GdiRoundRect(RECT(f.x, f.y, f.w, WM_TITLEBAR_H + rad), rad, title_bg,
+            GdiRoundRect(RECT(f.x, f.y, f.w, metrics->caption_height + rad), rad, title_bg,
                          GDI_TRANSPARENT);
-            GdiFillRect(RECT(f.x, f.y + WM_TITLEBAR_H, f.w, rad), w->client_bg);
+            GdiFillRect(RECT(f.x, f.y + metrics->caption_height, f.w, rad), w->client_bg);
         }
 
-        GdiSetClip(RECT(f.x, f.y, title_width, WM_TITLEBAR_H));
-        if (!icon || !icon(context, f.x + 10, f.y + 8, WM_TITLE_ICON_SIDE))
+        GdiSetClip(RECT(f.x, f.y, title_width, metrics->caption_height));
+        if (!themed && (!icon || !icon(context, f.x + 10, f.y + 8, WM_TITLE_ICON_SIDE)))
             GdiFillCircle(f.x + 17, f.y + 15, 4, w->accent);
         if (!themed)
-            GdiTextT(f.x + 34, f.y + (WM_TITLEBAR_H - GDI_FONT_H) / 2, w->title, title_fg);
+            GdiTextT(f.x + 34, f.y + (metrics->caption_height - GDI_FONT_H) / 2, w->title, title_fg);
         GdiResetClip();
 
         for (unsigned i = 0; i < sizeof(buttons) / sizeof(*buttons); ++i) {
             int part = buttons[i];
             if (!WmFrameHasButton(w->style, w->fixed_size, part)) continue;
-            GdiRect b = WmFrameButtonRect(f, w->style, w->fixed_size, part);
+            GdiRect b = WmFrameButtonRectWithMetrics(f, w->style, w->fixed_size, part, metrics);
             if (!themed || !painter->button(paint_context, w, part, b))
                 draw_button(w, part, title_bg, title_fg);
         }
         if (!themed)
-            GdiAlphaFill(RECT(f.x, f.y + WM_TITLEBAR_H - 1, f.w, 1), GDI_WHITE, 20);
+            GdiAlphaFill(RECT(f.x, f.y + metrics->caption_height - 1, f.w, 1), GDI_WHITE, 20);
     }
 
     /* A light hairline edge: separates the window from dark wallpapers

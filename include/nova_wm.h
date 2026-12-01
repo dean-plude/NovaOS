@@ -81,6 +81,7 @@ enum {
     NOVA_WM_SCENE_SETTINGS_ACCOUNTS_ASSET = 82,
     NOVA_WM_SCENE_PLACEHOLDER = 83,
     NOVA_WM_SCENE_NETWORK_PROMPT = 84,
+    NOVA_WM_FRAME_METRICS_APPLY = 87,
 };
 
 enum {
@@ -105,6 +106,13 @@ typedef struct NovaWmRequest {
     uint32_t wait_ms;
     uint32_t reserved;
 } NovaWmRequest;
+
+/* Theme supplied logical metrics shared by frame layout and hit testing. */
+typedef struct NovaWmFrameMetricsRequest {
+    NovaWmRequest header;
+    int32_t caption_height, button_width, button_height, button_gap, button_inset;
+    int32_t button_side, title_alignment, corner_radius;
+} NovaWmFrameMetricsRequest;
 
 typedef struct NovaWmReply {
     uint32_t size;

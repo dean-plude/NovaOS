@@ -39,6 +39,7 @@
 #include "../../include/nova_wm_dock.h"
 #include "../wm/logon.h"
 #include "../wm/wm.h"
+#include "../wm/frame.h"
 #include "../wm/workspace_view.h"
 
 #define ST_ACCESS_DENIED          0xC0000022u
@@ -2585,6 +2586,7 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         NovaWmCaptureApplyRequest capture;
         NovaWmClickApplyRequest click;
         NovaWmShowDesktopApplyRequest show_desktop;
+        NovaWmFrameMetricsRequest frame_metrics;
     } request = {0};
     if (size != sizeof(request.header) && size != sizeof(request.display) &&
         size != sizeof(request.surface) && size != sizeof(request.read) &&
@@ -2592,14 +2594,16 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         size != sizeof(request.focus) && size != sizeof(request.position) &&
         size != sizeof(request.activation) && size != sizeof(request.visibility) &&
         size != sizeof(request.modal) && size != sizeof(request.capture) &&
-        size != sizeof(request.click) && size != sizeof(request.show_desktop)) return ST_INVALID_PARAMETER;
+        size != sizeof(request.click) && size != sizeof(request.show_desktop) &&
+        size != sizeof(request.frame_metrics)) return ST_INVALID_PARAMETER;
     if (!NT_SUCCESS(CopyFromUser(&request, (const void *)(uintptr_t)address, size)))
         return UM_STATUS_ACCESS_VIOLATION;
     NovaWmRequest q = request.header;
     if (q.version != NOVA_WM_PROTOCOL_VERSION) return ST_REVISION_MISMATCH;
     if (q.size != size || q.reserved ||
         q.operation == NOVA_WM_SCENE_BACKGROUND_RETIRED || q.operation == NOVA_WM_SCENE_TRAY_RETIRED ||
-        q.operation < NOVA_WM_REGISTER || q.operation > NOVA_WM_SHOW_DESKTOP_APPLY ||
+        q.operation < NOVA_WM_REGISTER ||
+        (q.operation > NOVA_WM_SHOW_DESKTOP_APPLY && q.operation != NOVA_WM_FRAME_METRICS_APPLY) ||
         (q.operation > NOVA_WM_SCENE_TERMINAL && q.operation < NOVA_WM_SCENE_SWITCHER))
         return ST_INVALID_PARAMETER;
     size_t expected_size = sizeof(q);
@@ -2644,6 +2648,8 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         expected_size = sizeof(request.click);
     if (q.operation == NOVA_WM_SHOW_DESKTOP_APPLY)
         expected_size = sizeof(request.show_desktop);
+    if (q.operation == NOVA_WM_FRAME_METRICS_APPLY)
+        expected_size = sizeof(request.frame_metrics);
     if (q.operation == NOVA_WM_VISIBILITY_APPLY)
         expected_size = sizeof(request.visibility);
     if (q.operation == NOVA_WM_ACTIVATION_APPLY)
@@ -2699,6 +2705,7 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         case NOVA_WM_CAPTURE_APPLY:
         case NOVA_WM_CLICK_APPLY:
         case NOVA_WM_SHOW_DESKTOP_APPLY:
+        case NOVA_WM_FRAME_METRICS_APPLY:
         case NOVA_WM_DISPLAY_RELEASE: expected_reply = 0; break;
         case NOVA_WM_DISPLAY_ACQUIRE: expected_reply = sizeof(NovaWmDisplayGrant); break;
         case NOVA_WM_LIST_SURFACES: expected_reply = sizeof(NovaWmSurfaceList); break;
@@ -2948,7 +2955,8 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
 #ifdef NOVA_WM_SCENE_TEST
     if (q.operation == NOVA_WM_SCENE_PRESENT) return scene_present(p, &request.present, reply);
 #else
-    if (q.operation >= NOVA_WM_SCENE_QUERY) return ST_NOT_SUPPORTED;
+    if (q.operation >= NOVA_WM_SCENE_QUERY && q.operation != NOVA_WM_FRAME_METRICS_APPLY)
+        return ST_NOT_SUPPORTED;
 #endif
 
     UINT64 until = sched_ticks() + (q.wait_ms + 9) / 10;
@@ -2988,6 +2996,15 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
             }
         } else if (!g_registered || q.epoch != g_epoch) {
             status = ST_INVALID_DEVICE_STATE;
+        } else if (q.operation == NOVA_WM_FRAME_METRICS_APPLY) {
+            WmFrameMetrics metrics = {
+                request.frame_metrics.caption_height, request.frame_metrics.button_width,
+                request.frame_metrics.button_height, request.frame_metrics.button_gap,
+                request.frame_metrics.button_inset, request.frame_metrics.button_side,
+                request.frame_metrics.title_alignment, request.frame_metrics.corner_radius,
+            };
+            if (!WmFrameSetMetrics(&metrics)) status = ST_INVALID_PARAMETER;
+            else WmInvalidate();
 #ifdef NOVA_WM_SCENE_TEST
         } else if (q.operation == NOVA_WM_GEOMETRY_GET || q.operation == NOVA_WM_GEOMETRY_APPLY) {
             status = geometry_ctl(&request.geometry, reply);

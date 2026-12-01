@@ -186,6 +186,24 @@ add_custom_target(copy_bootloader ALL DEPENDS "${CMAKE_BINARY_DIR}/bootx64.efi")
 #                             wallpapers, icon sets, pictures)
 # -------------------------------------------------------------------------
 
+# Aqua is built from its declarative source and staged as an installable
+# visual style. The normal boot-files path then installs it under C:\Windows.
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+file(GLOB AQUA_THEME_ASSETS CONFIGURE_DEPENDS
+    "${CMAKE_SOURCE_DIR}/themes/aqua/assets/generated/*.png")
+set(AQUA_THEME_FILE "${CMAKE_SOURCE_DIR}/userland/files/Windows/Resources/Themes/Aqua/Aqua.msstyles")
+add_custom_command(
+    OUTPUT "${AQUA_THEME_FILE}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_SOURCE_DIR}/userland/files/Windows/Resources/Themes/Aqua"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/msstylec/msstylec.py" build
+            "${CMAKE_SOURCE_DIR}/themes/aqua/theme.json" -o "${AQUA_THEME_FILE}"
+    DEPENDS "${CMAKE_SOURCE_DIR}/tools/msstylec/msstylec.py"
+            "${CMAKE_SOURCE_DIR}/themes/aqua/theme.json" ${AQUA_THEME_ASSETS}
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    COMMENT "Compiling and staging the Aqua visual style"
+    VERBATIM)
+add_custom_target(aqua_msstyles ALL DEPENDS "${AQUA_THEME_FILE}")
+
 find_program(DD_BIN dd)
 find_program(MKDOSFS_BIN NAMES mkdosfs mkfs.fat)
 find_program(MTOOLS_MCOPY NAMES mcopy)
@@ -214,6 +232,7 @@ if(DD_BIN AND MKDOSFS_BIN AND MTOOLS_MCOPY)
         DEPENDS "${DISK_IMG}"
     )
     add_dependencies(disk_image copy_kernel copy_bootloader)
+    add_dependencies(disk_image aqua_msstyles)
 
     message(STATUS "Disk image target: enabled (mtools found)")
 else()

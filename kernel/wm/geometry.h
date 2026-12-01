@@ -12,9 +12,13 @@ typedef struct {
 } WmDragGeometry;
 
 GdiRect WmGeometryClampTitle(GdiRect frame, GdiRect work);
+GdiRect WmGeometryClampTitleForHeight(GdiRect frame, GdiRect work, int caption_height);
 GdiRect WmGeometryRestoreDrag(GdiRect frame, GdiRect restore, int pointer_x);
 WmDragGeometry WmGeometryDrag(GdiRect frame, GdiRect work, int x, int y,
                               int offset_x, int offset_y, bool tileable);
+WmDragGeometry WmGeometryDragForHeight(GdiRect frame, GdiRect work, int x, int y,
+                                       int offset_x, int offset_y, bool tileable,
+                                       int caption_height);
 GdiRect WmGeometryResize(GdiRect start, GdiRect work, int edges, int dx, int dy);
 /* For the tile choices. The caller restores the saved frame. */
 GdiRect WmGeometrySnapTarget(GdiRect work, int where);

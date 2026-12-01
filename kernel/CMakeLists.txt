@@ -621,23 +621,20 @@ add_custom_target(asm_objects DEPENDS ${ASM_OBJECTS})
 # Link
 # -------------------------------------------------------------------------
 
-# Build the linker flags
-set(KERNEL_LINK_FLAGS
+if(IS_CLANG)
+    # Clang's bare ELF driver can delegate linking to the host GCC, which
+    # cannot link x86-64 on an ARM host. Use the ELF linker directly.
+    find_program(KERNEL_LINKER NAMES ld.lld REQUIRED)
+    set(KERNEL_LINK_FLAGS -m elf_x86_64)
+else()
+    set(KERNEL_LINKER "${CMAKE_C_COMPILER}")
+    set(KERNEL_LINK_FLAGS -nostdlib -no-pie)
+endif()
+list(APPEND KERNEL_LINK_FLAGS
     -T "${CMAKE_CURRENT_SOURCE_DIR}/linker.ld"
-    -nostdlib
     -static
-    -no-pie
     -z max-page-size=0x1000
 )
-
-if(IS_CLANG)
-    list(APPEND KERNEL_LINK_FLAGS
-        -target x86_64-unknown-none-elf
-    )
-endif()
-
-# Convert to string for use in custom command
-string(JOIN " " KERNEL_LINK_FLAGS_STR ${KERNEL_LINK_FLAGS})
 
 # Archive C objects into a static library so the linker gets one argument
 add_library(kernel_c_lib STATIC $<TARGET_OBJECTS:kernel_objects>)
@@ -655,7 +652,7 @@ set(KSYMS_S "${CMAKE_CURRENT_BINARY_DIR}/ksyms.S")
 set(KSYMS_O "${CMAKE_CURRENT_BINARY_DIR}/ksyms.o")
 add_custom_command(
     OUTPUT  "${CMAKE_CURRENT_BINARY_DIR}/kernel.elf"
-    COMMAND ${CMAKE_C_COMPILER}
+    COMMAND "${KERNEL_LINKER}"
             ${KERNEL_LINK_FLAGS}
             -o "${CMAKE_CURRENT_BINARY_DIR}/kernel_nosyms.elf"
             ${ASM_OBJECTS}
@@ -664,7 +661,7 @@ add_custom_command(
             "${CMAKE_CURRENT_BINARY_DIR}/kernel_nosyms.elf" "${KSYMS_S}"
     COMMAND ${CMAKE_C_COMPILER} $<$<BOOL:${IS_CLANG}>:-target> $<$<BOOL:${IS_CLANG}>:x86_64-unknown-none-elf>
             -c "${KSYMS_S}" -o "${KSYMS_O}"
-    COMMAND ${CMAKE_C_COMPILER}
+    COMMAND "${KERNEL_LINKER}"
             ${KERNEL_LINK_FLAGS}
             -o "${CMAKE_CURRENT_BINARY_DIR}/kernel.elf"
             ${ASM_OBJECTS}
@@ -675,6 +672,7 @@ add_custom_command(
     DEPENDS
             ${ASM_OBJECTS}
             kernel_c_lib
+            "${KERNEL_LINKER}"
             "${CMAKE_CURRENT_SOURCE_DIR}/linker.ld"
             "${CMAKE_CURRENT_SOURCE_DIR}/../tools/mkksyms.py"
     COMMENT "Linking kernel.elf (twice: the second with its symbol table)"

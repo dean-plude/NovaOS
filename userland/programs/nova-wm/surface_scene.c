@@ -40,6 +40,7 @@ static NovaWmSceneReadRequest read_request(const NovaWmSceneGrant *grant, unsign
 long NovaWmSceneQuery(uint64_t epoch, uint32_t session, NovaWmSceneGrant *grant)
 {
     static uint64_t generation, last_epoch;
+    NovaWmSyncFrameMetrics(epoch, 96 * GdiScale());
     if (session) {
         uint64_t current = NovaWmThemeGeneration();
         if (last_epoch != epoch || generation != current) {
@@ -144,6 +145,11 @@ WmFrame NovaWmFrameFromScene(const NovaWmSceneFrame *snapshot)
         .popup = (snapshot->flags & NOVA_WM_SCENE_FRAME_POPUP) != 0,
         .hover = snapshot->hover,
         .caption_pressed = (snapshot->flags & NOVA_WM_SCENE_FRAME_CAPTION_PRESSED) != 0,
+        .metrics = {
+            snapshot->caption_height, snapshot->button_width, snapshot->button_height,
+            snapshot->button_gap, snapshot->button_inset, snapshot->button_side,
+            snapshot->title_alignment, snapshot->corner_radius,
+        },
     };
 
 }

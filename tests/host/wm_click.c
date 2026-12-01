@@ -4,6 +4,7 @@
 #undef __unused
 #undef __used
 #include "../../kernel/wm/frame.h"
+#include "../../kernel/wm/geometry.h"
 
 void *GdiAlloc(size_t bytes) { return malloc(bytes); }
 void *GdiAllocZero(size_t bytes) { return calloc(1, bytes); }
@@ -42,6 +43,29 @@ static void check_close_release(void)
     assert(!WmDecideClientClick(&state, &decision));  /* no armed window */
 }
 
+static void check_theme_frame_metrics(void)
+{
+    GdiRect frame = RECT(100, 100, 500, 300);
+    WmFrameMetrics metrics = {46, 16, 16, 8, 12,
+                             WM_FRAME_BUTTONS_LEFT, WM_FRAME_TITLE_CENTER, 12};
+    assert(WmFrameSetMetrics(&metrics));
+    GdiRect close = WmFrameButtonRect(frame, WS_OVERLAPPED, false, HT_CLOSE);
+    GdiRect min = WmFrameButtonRect(frame, WS_OVERLAPPED, false, HT_MIN);
+    GdiRect max = WmFrameButtonRect(frame, WS_OVERLAPPED, false, HT_MAX);
+    assert(close.x == 112 && min.x == 136 && max.x == 160);
+    assert(close.y == 115 && close.w == 16 && close.h == 16);
+    int edges;
+    assert(WmFrameHitPart(frame, WS_OVERLAPPED, false, false, close.x + 8, close.y + 8, &edges) == HT_CLOSE);
+    assert(WmFrameHitPart(frame, WS_OVERLAPPED, false, false, min.x + 8, min.y + 8, &edges) == HT_MIN);
+    assert(WmFrameHitPart(frame, WS_OVERLAPPED, false, false, max.x + 8, max.y + 8, &edges) == HT_MAX);
+    GdiRect only_minmax = WmFrameButtonRect(frame, WS_TITLEBAR | WS_MINMAXBTN, false, HT_MIN);
+    assert(only_minmax.x == 112);  /* no empty close-button slot */
+    assert(WmGeometryClientFrame(WS_TITLEBAR, RECT(140, 180, 400, 200)).y == 134);
+    WmFrameMetrics defaults = {WM_TITLEBAR_H, 46, WM_TITLEBAR_H, 0, 0,
+                               WM_FRAME_BUTTONS_RIGHT, WM_FRAME_TITLE_LEFT, 8};
+    assert(WmFrameSetMetrics(&defaults));
+}
+
 int main(void)
 {
     NovaWmClickState state = {
@@ -78,5 +102,6 @@ int main(void)
     assert(WmDecideClientClick(&state, &result));
     assert(result.target == 5 && result.action == NOVA_WM_CLICK_LEFT);
     check_close_release();
+    check_theme_frame_metrics();
     return 0;
 }

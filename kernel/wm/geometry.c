@@ -5,9 +5,14 @@
 
 GdiRect WmGeometryClampTitle(GdiRect frame, GdiRect work)
 {
+    return WmGeometryClampTitleForHeight(frame, work, WM_TITLEBAR_H);
+}
+
+GdiRect WmGeometryClampTitleForHeight(GdiRect frame, GdiRect work, int caption_height)
+{
     const int keep = 120;                       /* keep enough of the title bar to grab */
     if (frame.y < work.y) frame.y = work.y;
-    if (frame.y > work.y + work.h - WM_TITLEBAR_H) frame.y = work.y + work.h - WM_TITLEBAR_H;
+    if (frame.y > work.y + work.h - caption_height) frame.y = work.y + work.h - caption_height;
     if (frame.x + frame.w < work.x + keep) frame.x = work.x + keep - frame.w;
     if (frame.x > work.x + work.w - keep) frame.x = work.x + work.w - keep;
     return frame;
@@ -23,6 +28,13 @@ GdiRect WmGeometryRestoreDrag(GdiRect frame, GdiRect restore, int pointer_x)
 WmDragGeometry WmGeometryDrag(GdiRect frame, GdiRect work, int x, int y,
                               int offset_x, int offset_y, bool tileable)
 {
+    return WmGeometryDragForHeight(frame, work, x, y, offset_x, offset_y, tileable, WM_TITLEBAR_H);
+}
+
+WmDragGeometry WmGeometryDragForHeight(GdiRect frame, GdiRect work, int x, int y,
+                                       int offset_x, int offset_y, bool tileable,
+                                       int caption_height)
+{
     frame.x = x - offset_x;
     frame.y = y - offset_y;
     int snap = WM_SNAP_RESTORE;
@@ -31,7 +43,7 @@ WmDragGeometry WmGeometryDrag(GdiRect frame, GdiRect work, int x, int y,
         else if (x <= work.x + 1) snap = WM_SNAP_LEFT;
         else if (x >= work.x + work.w - 2) snap = WM_SNAP_RIGHT;
     }
-    return (WmDragGeometry){ WmGeometryClampTitle(frame, work), snap };
+    return (WmDragGeometry){ WmGeometryClampTitleForHeight(frame, work, caption_height), snap };
 }
 
 GdiRect WmGeometryResize(GdiRect f, GdiRect work, int edges, int dx, int dy)
@@ -76,7 +88,7 @@ int WmGeometryClientExtent(int requested, int maximum)
 
 GdiRect WmGeometryClientFrame(UINT32 style, GdiRect c)
 {
-    int top = (style & WS_TITLEBAR) ? WM_TITLEBAR_H : 0;
+    int top = (style & WS_TITLEBAR) ? WmFrameCaptionHeight() : 0;
     int b = (style & WS_BORDER) ? 1 : 0;
     return RECT(c.x - b, c.y - top, c.w + 2 * b, c.h + top + b);
 }

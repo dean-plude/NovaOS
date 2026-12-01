@@ -28,7 +28,14 @@ class CompilerTests(unittest.TestCase):
             result = subprocess.run([str(cli), str(a), "DarkColor", "NormalSize"],
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("classes=3", result.stdout)
+            self.assertIn("classes=17", result.stdout)
+            source = __import__("json").loads((ROOT / "themes/aqua/theme.json").read_text())
+            self.assertEqual(source["classes"], [
+                "documentation", "globals", "BUTTON", "WINDOW", "EDIT", "COMBOBOX",
+                "LISTBOX", "SCROLLBAR", "PROGRESS", "TAB", "TOOLTIP", "TRACKBAR",
+                "HEADER", "TOOLBAR", "LISTVIEW", "TREEVIEW", "STATUS",
+            ])
+            self.assertEqual(len([a for a in source["assets"] if "caption-" in a["path"]]), 44)
 
     def test_independent_source_builds(self):
         with tempfile.TemporaryDirectory() as td:

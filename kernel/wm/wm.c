@@ -1490,9 +1490,9 @@ static bool geometry_state(const WND *w, UINT32 kind, int x, int y, NovaWmGeomet
         s->anchor_y = g_resize_y;
     } else if (kind >= NOVA_WM_GEOMETRY_SNAP_LEFT && kind <= NOVA_WM_GEOMETRY_SNAP_DOWN) {
         GdiRect r = w->restore;
-        s->start = geometry_rect(WmWorkAreaFor(RECT(r.x, r.y, r.w, WM_TITLEBAR_H)));
+        s->start = geometry_rect(WmWorkAreaFor(RECT(r.x, r.y, r.w, WmFrameCaptionHeight())));
     } else if (w->maximized) {
-        basis = RECT(w->restore.x, w->restore.y, w->restore.w, WM_TITLEBAR_H);
+        basis = RECT(w->restore.x, w->restore.y, w->restore.w, WmFrameCaptionHeight());
     }
     s->work = geometry_rect(WmWorkAreaFor(basis));
     return true;
@@ -1942,7 +1942,7 @@ void WmShowDesktopToggle(void)
 GdiRect WmClientRect(const WND *w)
 {
     GdiRect r = w->frame;
-    int top = (w->style & WS_TITLEBAR) ? WM_TITLEBAR_H : 0;
+    int top = (w->style & WS_TITLEBAR) ? WmFrameCaptionHeight() : 0;
     int b   = (w->style & WS_BORDER) && !w->maximized ? 1 : 0;
     return RECT(r.x + b, r.y + top, r.w - 2 * b, r.h - top - b);
 }
@@ -2060,8 +2060,11 @@ static WND *hit(int x, int y, int *part)
     }
     *part = HT_NONE;
     g_hit_edges = 0;
-    if (best)
-        *part = WmFrameHitPart(best->frame, best->style, best->fixed_size, best->maximized, x, y, &g_hit_edges);
+    if (best) {
+        WmFrameMetrics metrics = WmFrameGetMetrics();
+        *part = WmFrameHitPartWithMetrics(best->frame, best->style, best->fixed_size,
+                                          best->maximized, x, y, &g_hit_edges, &metrics);
+    }
     return best;
 }
 
@@ -2124,8 +2127,8 @@ static void client_press(WND *w, WmMouseMsg msg, int x, int y)
 static void clamp_to_work(WND *w)
 {
     GdiRect f = w->frame;
-    GdiRect work = WmWorkAreaFor(RECT(f.x, f.y, f.w, WM_TITLEBAR_H));
-    w->frame = WmGeometryClampTitle(f, work);
+    GdiRect work = WmWorkAreaFor(RECT(f.x, f.y, f.w, WmFrameCaptionHeight()));
+    w->frame = WmGeometryClampTitleForHeight(f, work, WmFrameCaptionHeight());
 }
 
 bool WmMouseButton(int x, int y, WmMouseMsg msg, bool delegate)
@@ -2255,8 +2258,8 @@ static void mouse_move(int x, int y, bool delegate)
 #endif
         /* The window goes with the pointer onto whichever monitor it is on */
         GdiRect a = work_at(x, y);
-        WmDragGeometry drag = WmGeometryDrag(g_drag->frame, a, x, y,
-                                             g_drag_dx, g_drag_dy, tileable(g_drag));
+        WmDragGeometry drag = WmGeometryDragForHeight(g_drag->frame, a, x, y,
+                                             g_drag_dx, g_drag_dy, tileable(g_drag), WmFrameCaptionHeight());
         GdiRect old_frame = painted_rect(g_drag), old_preview = WmSnapPreview();
         g_drag->frame = drag.frame;
         g_snap_work = a;
@@ -2413,6 +2416,7 @@ static WmFrame window_frame(const WND *w)
         .maximized = w->maximized, .fixed_size = w->fixed_size,
         .popup = w->popup, .hover = g_hover == w ? g_hover_part : HT_NONE,
         .caption_pressed = g_press == w && g_hover == w && g_press_part == g_hover_part,
+        .metrics = WmFrameGetMetrics(),
     };
 }
 
@@ -2690,6 +2694,14 @@ bool WmExportSceneFrames(UINT32 session, NovaWmSceneFrame frames[WM_MAX_WINDOWS]
             .hover = frame.hover,
             .icon_scale = icon == NOVA_WM_SCENE_ICON_ARGB ? (UINT32)scale : 0,
             .icon_kind = icon, .icon_tint = tint,
+            .caption_height = frame.metrics.caption_height,
+            .button_width = frame.metrics.button_width,
+            .button_height = frame.metrics.button_height,
+            .button_gap = frame.metrics.button_gap,
+            .button_inset = frame.metrics.button_inset,
+            .button_side = frame.metrics.button_side,
+            .title_alignment = frame.metrics.title_alignment,
+            .corner_radius = frame.metrics.corner_radius,
         };
         if (calendar) {
             if (!CalendarDescribePaint(w, &frames[i].calendar.paint)) return false;
@@ -3074,7 +3086,7 @@ void WmDisplayChanged(int old_w, int old_h, int old_s)
         }
         if (w->frame.x + w->frame.w > a.x + a.w) w->frame.x = a.x + a.w - w->frame.w;
         if (w->frame.x < a.x) w->frame.x = a.x;
-        if (!w->popup) w->frame = WmGeometryClampTitle(w->frame, a);
+        if (!w->popup) w->frame = WmGeometryClampTitleForHeight(w->frame, a, WmFrameCaptionHeight());
         if (memcmp(&w->frame, &before, sizeof(GdiRect))) {
             if (!w->wanted.w) w->wanted = before;
             w->shrunk = w->frame;

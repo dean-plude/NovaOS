@@ -381,7 +381,9 @@ void sb_track(Wnd *w, int bar, POINT pt)
     int grab = (vert ? pt.y - r.top : pt.x - r.left) - g.th0;
     g_press_wnd = w; g_press_bar = bar; g_press_part = part;
     s->track = s->pos;
-    s->tracking = 1;
+    /* Only a thumb drag owns a temporary position. Page and line
+     * scrolling must paint the position set by the application's handler. */
+    s->tracking = part == P_THUMB;
     SetCapture(h);
     redraw_bar(w, bar);
     if (part != P_THUMB) send_scroll(w, bar, codes[part], 0);
@@ -395,12 +397,11 @@ void sb_track(Wnd *w, int bar, POINT pt)
         }
         if (!W_quiet(h)) break;
         if (m.message == WM_QUIT) { PostQuitMessage((int)m.wParam); break; }
-        if (m.message >= WM_MOUSEFIRST && m.message <= WM_MOUSELAST && m.hwnd == h) {
+        if ((m.message == WM_MOUSEMOVE || m.message == WM_LBUTTONUP) && m.hwnd == h) {
             cur.x = (short)LOWORD(m.lParam); cur.y = (short)HIWORD(m.lParam);
             ClientToScreen(h, &cur);
             if (m.message == WM_LBUTTONUP) break;
             if (m.message == WM_MOUSEMOVE && part == P_THUMB) {
-                int len = vert ? r.bottom - r.top : r.right - r.left;
                 int track = g.t1 - g.t0, tl = g.th1 - g.th0;
                 int p = (vert ? cur.y - r.top : cur.x - r.left) - grab - g.t0;
                 int mp = max_pos(s);
@@ -410,7 +411,6 @@ void sb_track(Wnd *w, int bar, POINT pt)
                 /* far outside: back to where it started */
                 int far = vert ? (cur.x < r.left - 140 || cur.x > r.right + 140) : (cur.y < r.top - 140 || cur.y > r.bottom + 140);
                 if (far) np = s->pos;
-                (void)len;
                 if (np != s->track) {
                     s->track = np;
                     send_scroll(w, bar, SB_THUMBTRACK, np);
@@ -418,9 +418,7 @@ void sb_track(Wnd *w, int bar, POINT pt)
                     redraw_bar(w, bar);
                 }
             }
-            continue;
-        }
-        if (m.message && m.message != WM_TIMER) {
+        } else if (m.message && m.message != WM_TIMER) {
             if (m.message >= WM_KEYFIRST && m.message <= WM_KEYLAST) {
                 if (m.message == WM_KEYDOWN && m.wParam == VK_ESCAPE) break;
                 continue;
@@ -428,8 +426,7 @@ void sb_track(Wnd *w, int bar, POINT pt)
             DispatchMessageW(&m);
         }
         if (part != P_THUMB && GetTickCount64() >= next) {
-            Geo g2;
-            int now = part_at(w, bar, cur, &g2);
+            int now = part_at(w, bar, cur, NULL);
             if (now == part) send_scroll(w, bar, codes[part], 0);
             next = GetTickCount64() + 50;
             if (!W_quiet(h)) break;
@@ -438,8 +435,10 @@ void sb_track(Wnd *w, int bar, POINT pt)
     if (W_quiet(h)) {
         if (part == P_THUMB) send_scroll(w, bar, SB_THUMBPOSITION, s->track);
         if (W_quiet(h)) send_scroll(w, bar, SB_ENDSCROLL, 0);
-        s = bar_of(w, bar);
-        if (s && W_quiet(h)) s->tracking = 0;
+        if (W_quiet(h)) {
+            s = bar_of(w, bar);
+            if (s) s->tracking = 0;
+        }
     }
     g_press_wnd = NULL; g_press_part = P_NONE;
     if (GetCapture() == h) ReleaseCapture();

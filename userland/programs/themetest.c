@@ -329,7 +329,9 @@ static void update_tip(HWND owner, BOOL visible)
 static HWND make_gallery(HWND window)
 {
     add_menu(window);
-    path_edit = child(window, L"EDIT", L"C:\\Tests\\aero.msstyles", WS_TABSTOP | ES_AUTOHSCROLL,
+    WCHAR current_path[MAX_PATH] = {0};
+    GetCurrentThemeName(current_path, MAX_PATH, NULL, 0, NULL, 0);
+    path_edit = child(window, L"EDIT", current_path, WS_TABSTOP | ES_AUTOHSCROLL,
                       WS_EX_CLIENTEDGE, 16, 13, 484, 24, 0);
     child(window, L"BUTTON", L"Apply theme", WS_TABSTOP | BS_DEFPUSHBUTTON, 0, 510, 11, 92, 28, ID_APPLY);
     child(window, L"BUTTON", L"Classic", WS_TABSTOP | BS_PUSHBUTTON, 0, 610, 11, 90, 28, ID_CLASSIC);
@@ -364,8 +366,9 @@ static HWND make_gallery(HWND window)
     SendMessageW(combo, CB_SETCURSEL, 0, 0);
 
     HWND scroll = child(window, L"SCROLLBAR", NULL, WS_TABSTOP | SBS_HORZ, 0, 16, 266, 317, 19, ID_SCROLL);
-    SetScrollRange(scroll, SB_CTL, 0, 100, FALSE);
-    SetScrollPos(scroll, SB_CTL, 35, TRUE);
+    SCROLLINFO scroll_info = {.cbSize = sizeof(scroll_info), .fMask = SIF_RANGE | SIF_PAGE | SIF_POS,
+                              .nMin = 0, .nMax = 100, .nPage = 10, .nPos = 35};
+    SetScrollInfo(scroll, SB_CTL, &scroll_info, TRUE);
 
     HWND tabs = child(window, WC_TABCONTROLW, NULL, WS_TABSTOP, 0, 16, 302, 317, 108, 0);
     LPCWSTR tab_titles[] = {L"First tab", L"Selected tab", L"Third tab"};
@@ -454,14 +457,17 @@ static LRESULT CALLBACK gallery_proc(HWND window, UINT msg, WPARAM wparam, LPARA
     case WM_HSCROLL:
         if ((HWND)lparam && (HWND)lparam != track) {
             HWND scroll = (HWND)lparam;
-            int pos = GetScrollPos(scroll, SB_CTL);
+            SCROLLINFO info = {.cbSize = sizeof(info), .fMask = SIF_POS | SIF_PAGE | SIF_TRACKPOS};
+            if (!GetScrollInfo(scroll, SB_CTL, &info)) return 0;
+            int pos = info.nPos;
             switch (LOWORD(wparam)) {
             case SB_LINELEFT: --pos; break;
             case SB_LINERIGHT: ++pos; break;
-            case SB_PAGELEFT: pos -= 10; break;
-            case SB_PAGERIGHT: pos += 10; break;
-            case SB_THUMBTRACK:
+            case SB_PAGELEFT: pos -= info.nPage ? (int)info.nPage : 1; break;
+            case SB_PAGERIGHT: pos += info.nPage ? (int)info.nPage : 1; break;
+            case SB_THUMBTRACK: pos = info.nTrackPos; break;
             case SB_THUMBPOSITION: pos = HIWORD(wparam); break;
+            default: return 0;
             }
             SetScrollPos(scroll, SB_CTL, pos, TRUE);
         }

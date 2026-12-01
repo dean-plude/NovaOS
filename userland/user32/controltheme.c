@@ -25,6 +25,8 @@ static BOOL CALLBACK load_theme_api(PINIT_ONCE once, PVOID parameter, PVOID *con
     theme_api.color = (void *)GetProcAddress(dll, "GetThemeColor");
     theme_api.size = (void *)GetProcAddress(dll, "GetThemePartSize");
     theme_api.content = (void *)GetProcAddress(dll, "GetThemeBackgroundContentRect");
+    theme_api.transparent = (void *)GetProcAddress(dll, "IsThemeBackgroundPartiallyTransparent");
+    theme_api.parent_background = (void *)GetProcAddress(dll, "DrawThemeParentBackgroundEx");
     theme_available = theme_api.open && theme_api.close && theme_api.background &&
                       theme_api.color && theme_api.size && theme_api.content;
     return TRUE;

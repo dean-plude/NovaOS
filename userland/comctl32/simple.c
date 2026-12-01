@@ -11,6 +11,16 @@ static HFONT wfont(HWND h, HFONT f) { (void)h; return f ? f : cc_font_for(h); }
  * ======================================================================= */
 typedef struct { int lo, hi, pos, step, marquee, mpos, state; COLORREF bar, bk; } Prog;
 
+static BOOL prog_track_background(HWND h, HANDLE theme, HDC dc, int part, int state,
+                                  const RECT *bounds)
+{
+    const NovaControlThemeApi *api = NovaControlTheme();
+    if (!api) return FALSE;
+    if (api->transparent && api->parent_background && api->transparent(theme, part, state))
+        api->parent_background(h, dc, DTPB_USEERASEBKGND, bounds);
+    return SUCCEEDED(api->background(theme, dc, part, state, bounds, NULL));
+}
+
 static void prog_paint(HWND h, Prog *p, HDC dc)
 {
     RECT r;
@@ -18,17 +28,23 @@ static void prog_paint(HWND h, Prog *p, HDC dc)
     DWORD st = (DWORD)GetWindowLongW(h, GWL_STYLE);
     int vert = (st & PBS_VERTICAL) != 0;
     HANDLE theme = control_theme_open(h, L"PROGRESS");
-    cc_fill(dc, &r, p->bk != CLR_DEFAULT ? p->bk : 0xE6E6E6);
+    cc_fill(dc, &r, p->bk != CLR_DEFAULT ? p->bk : GetSysColor(COLOR_BTNFACE));
     int part = vert ? PP_TRANSPARENTBARVERT : PP_TRANSPARENTBAR;
-    BOOL themed_bar = p->bk == CLR_DEFAULT && control_theme_background(theme, dc, part, 1, &r);
-    if (!themed_bar && p->bk == CLR_DEFAULT) {
-        part = vert ? PP_BARVERT : PP_BAR;
-        themed_bar = control_theme_background(theme, dc, part, 0, &r);
+    int track_state = 1;
+    BOOL themed_bar = FALSE;
+    if (theme && p->bk == CLR_DEFAULT) {
+        themed_bar = prog_track_background(h, theme, dc, part, track_state, &r);
+        if (!themed_bar) {
+            part = vert ? PP_BARVERT : PP_BAR;
+            track_state = 0;
+            themed_bar = prog_track_background(h, theme, dc, part, track_state, &r);
+        }
     }
-    if (!themed_bar && !(st & WS_BORDER) && !(GetWindowLongW(h, GWL_EXSTYLE) & (WS_EX_CLIENTEDGE | WS_EX_STATICEDGE))) cc_frame(dc, &r, 0xBCBCBC);
+    if (!themed_bar && !(st & WS_BORDER) && !(GetWindowLongW(h, GWL_EXSTYLE) & (WS_EX_CLIENTEDGE | WS_EX_STATICEDGE)))
+        cc_frame(dc, &r, GetSysColor(COLOR_3DSHADOW));
     RECT in = r;
     InflateRect(&in, -cc_k(h), -cc_k(h));
-    if (themed_bar) control_theme_content(theme, dc, part, part >= PP_TRANSPARENTBAR ? 1 : 0, &r, &in);
+    if (themed_bar) control_theme_content(theme, dc, part, track_state, &r, &in);
     COLORREF bar = p->bar != CLR_DEFAULT ? p->bar : p->state == PBST_ERROR ? 0x2B26E6 : p->state == PBST_PAUSED ? 0x00B6DA : 0x25B006;
     int len = vert ? in.bottom - in.top : in.right - in.left;
     if (len <= 0) { control_theme_close(theme); return; }
@@ -139,16 +155,26 @@ static void stat_paint(HWND h, Stat *s, HDC dc)
     GetClientRect(h, &c);
     int k = cc_k(h);
     HANDLE theme = control_theme_open(h, L"STATUS");
-    cc_fill(dc, &c, 0xF0F0F0);
-    RECT top = { c.left, c.top, c.right, c.top + k };
-    cc_fill(dc, &top, 0xDADADA);
+    enum { TMT_FILLCOLOR = 3802 };
+    COLORREF background = control_theme_color(theme, SP_PANE, 0, TMT_FILLCOLOR,
+                                              GetSysColor(COLOR_BTNFACE));
+    background = control_theme_color(theme, 0, 0, TMT_FILLCOLOR, background);
+    cc_fill(dc, &c, background);
+    /* Part zero paints the bar. SP_PANE can contain only a separator. */
+    if (theme) {
+        control_theme_background(theme, dc, 0, 0, &c);
+    } else {
+        RECT top = { c.left, c.top, c.right, c.top + k };
+        cc_fill(dc, &top, GetSysColor(COLOR_3DLIGHT));
+    }
     HGDIOBJ of = SelectObject(dc, wfont(h, s->font));
     SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, GetSysColor(COLOR_BTNTEXT));
+    COLORREF bar_text = control_theme_color(theme, 0, 0, TMT_TEXTCOLOR, GetSysColor(COLOR_BTNTEXT));
+    COLORREF pane_text = control_theme_color(theme, SP_PANE, 0, TMT_TEXTCOLOR, bar_text);
+    SetTextColor(dc, pane_text);
     if (s->simple) {
         RECT r = c;
         control_theme_background(theme, dc, SP_PANE, 0, &r);
-        SetTextColor(dc, control_theme_color(theme, SP_PANE, 0, TMT_TEXTCOLOR, GetSysColor(COLOR_BTNTEXT)));
         r.left += 6 * k;
         DrawTextW(dc, s->stext ? s->stext : L"", -1, &r, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
     } else {
@@ -157,9 +183,9 @@ static void stat_paint(HWND h, Stat *s, HDC dc)
             stat_part_rect(h, s, i, &r);
             BOOL themed = !(s->flags[i] & (SBT_NOBORDERS | SBT_OWNERDRAW)) &&
                 control_theme_background(theme, dc, SP_PANE, 0, &r);
-            if (!themed && i + 1 < s->n && !(s->flags[i] & SBT_NOBORDERS)) { RECT sep = { r.right - k, r.top + 3 * k, r.right, r.bottom - 3 * k }; cc_fill(dc, &sep, 0xC8C8C8); }
-            SetTextColor(dc, themed ? control_theme_color(theme, SP_PANE, 0, TMT_TEXTCOLOR, GetSysColor(COLOR_BTNTEXT))
-                                    : GetSysColor(COLOR_BTNTEXT));
+            if (!themed && i + 1 < s->n && !(s->flags[i] & SBT_NOBORDERS)) { RECT sep = { r.right - k, r.top + 3 * k, r.right, r.bottom - 3 * k }; cc_fill(dc, &sep, GetSysColor(COLOR_3DSHADOW)); }
+            /* Owner-drawn panes can change the DC's text color. */
+            SetTextColor(dc, pane_text);
             RECT t = r;
             t.left += 6 * k;
             t.right -= 4 * k;
@@ -472,7 +498,7 @@ LRESULT CALLBACK UpDownProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 /* =======================================================================
  * Trackbar
  * ======================================================================= */
-typedef struct { int lo, hi, pos, page, line, drag, focus, hot; } TB;
+typedef struct { int lo, hi, pos, page, line, drag, grab, focus, hot; } TB;
 
 static void tb_geo(HWND h, TB *t, RECT *chan, RECT *thumb)
 {
@@ -497,11 +523,23 @@ static void tb_set(HWND h, TB *t, int pos, int code)
 {
     if (pos < t->lo) pos = t->lo;
     if (pos > t->hi) pos = t->hi;
-    if (pos == t->pos && code != TB_ENDTRACK) return;
+    if (pos == t->pos && code != TB_THUMBPOSITION && code != TB_ENDTRACK) return;
     t->pos = pos;
     InvalidateRect(h, NULL, TRUE);
     if (code >= 0)
         SendMessageW(GetParent(h), (GetWindowLongW(h, GWL_STYLE) & TBS_VERT) ? WM_VSCROLL : WM_HSCROLL, MAKEWPARAM(code, (WORD)pos), (LPARAM)h);
+}
+
+static void tb_drag_to(HWND h, TB *t, LPARAM lp, const RECT *chan)
+{
+    BOOL vert = (GetWindowLongW(h, GWL_STYLE) & TBS_VERT) != 0;
+    int start = vert ? chan->top : chan->left;
+    int len = (vert ? chan->bottom : chan->right) - start;
+    int p = (vert ? (short)HIWORD(lp) : (short)LOWORD(lp)) - start - t->grab;
+    if (len <= 0 || t->hi <= t->lo) return;
+    p = MAX(0, MIN(p, len));
+    long long range = (long long)t->hi - t->lo;
+    tb_set(h, t, (int)(t->lo + (p * range + len / 2) / len), TB_THUMBTRACK);
 }
 
 LRESULT CALLBACK TrackbarProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
@@ -544,13 +582,23 @@ LRESULT CALLBACK TrackbarProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_GETDLGCODE: return DLGC_WANTARROWS;
     case WM_SETFOCUS: case WM_KILLFOCUS: t->focus = msg == WM_SETFOCUS; InvalidateRect(h, NULL, FALSE); return 0;
-    case WM_LBUTTONDOWN: {
+    case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: {
         SetFocus(h);
+        if (ctl_get(h) != t) return 0;
         RECT chan, thumb;
         tb_geo(h, t, &chan, &thumb);
         POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
-        if (PtInRect(&thumb, pt)) { t->drag = 1; SetCapture(h); InvalidateRect(h, NULL, FALSE); return 0; }
         int vert = (GetWindowLongW(h, GWL_STYLE) & TBS_VERT) != 0;
+        if (PtInRect(&thumb, pt)) {
+            t->grab = vert ? pt.y - (thumb.top + thumb.bottom) / 2 :
+                             pt.x - (thumb.left + thumb.right) / 2;
+            SetCapture(h);
+            if (ctl_get(h) == t && GetCapture() == h) {
+                t->drag = 1;
+                InvalidateRect(h, NULL, FALSE);
+            }
+            return 0;
+        }
         int before = vert ? pt.y < thumb.top : pt.x < thumb.left;
         tb_set(h, t, t->pos + (before ? -t->page : t->page), before ? TB_PAGEUP : TB_PAGEDOWN);
         tb_set(h, t, t->pos, TB_ENDTRACK);
@@ -566,22 +614,24 @@ LRESULT CALLBACK TrackbarProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             t->hot = hot;
             InvalidateRect(h, &thumb, FALSE);
         }
-        if (t->drag) {
-            int vert = (GetWindowLongW(h, GWL_STYLE) & TBS_VERT) != 0;
-            int p = vert ? (short)HIWORD(lp) - chan.top : (short)LOWORD(lp) - chan.left;
-            int len = vert ? chan.bottom - chan.top : chan.right - chan.left;
-            if (len > 0) tb_set(h, t, t->lo + (int)((long long)p * (t->hi - t->lo) / len), TB_THUMBTRACK);
-        }
+        if (t->drag && GetCapture() == h) tb_drag_to(h, t, lp, &chan);
         return 0;
     }
     case WM_MOUSELEAVE: t->hot = 0; InvalidateRect(h, NULL, FALSE); return 0;
     case WM_ENABLE: InvalidateRect(h, NULL, FALSE); return 0;
-    case WM_LBUTTONUP: case WM_CAPTURECHANGED:
+    case WM_LBUTTONUP: case WM_CAPTURECHANGED: case WM_CANCELMODE:
         if (t->drag) {
+            if (msg == WM_LBUTTONUP && GetCapture() == h) {
+                RECT chan, thumb;
+                tb_geo(h, t, &chan, &thumb);
+                tb_drag_to(h, t, lp, &chan);
+                if (ctl_get(h) != t || !t->drag) return 0;
+            }
             t->drag = 0;
             if (GetCapture() == h) ReleaseCapture();
-            tb_set(h, t, t->pos, TB_THUMBPOSITION);
-            tb_set(h, t, t->pos, TB_ENDTRACK);
+            if (ctl_get(h) == t && msg == WM_LBUTTONUP)
+                tb_set(h, t, t->pos, TB_THUMBPOSITION);
+            if (ctl_get(h) == t) tb_set(h, t, t->pos, TB_ENDTRACK);
         }
         return 0;
     case WM_KEYDOWN: {

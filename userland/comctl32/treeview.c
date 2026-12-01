@@ -701,21 +701,30 @@ static void draw_button(HDC dc, const RECT *r, BOOL expanded, BOOL hot, int s)
     }
 }
 
-static void paint_item(HWND h, TV *s, HDC dc, HANDLE theme, TItem *it, BOOL want_item, BOOL focus)
+static void paint_item(HWND h, TV *s, HDC dc, HANDLE theme, HANDLE explorer_theme,
+                       TItem *it, BOOL want_item, BOOL focus)
 {
     Parts p;
     if (!parts(h, s, it, &p)) return;
     DWORD st = style_of(h);
-    RECT c;
-    GetClientRect(h, &c);
     BOOL sel = it == s->sel || (it->state & TVIS_SELECTED);
     BOOL show_sel = sel && (focus || (st & TVS_SHOWSELALWAYS) || s->edit);
     BOOL drop = it == s->drop || (it->state & TVIS_DROPHILITED);
-    COLORREF text = c_text(s), textbk = CLR_NONE;
     BOOL hot = it == s->hot;
     int state = !IsWindowEnabled(h) ? ITEM_DISABLED : (show_sel || drop) ? (hot ? ITEM_HOTSELECTED :
                 (focus || drop) ? ITEM_SELECTED : ITEM_SELECTEDNOTFOCUS) : hot ? ITEM_HOT : ITEM_NORMAL;
-    if (s->text == CLR_DEFAULT) text = control_theme_color(theme, TVP_TREEITEM, state, TMT_TEXTCOLOR, text);
+    /* Modern styles can put row states in Explorer::TreeView while
+     * leaving the expand/collapse glyphs in the base TreeView class. */
+    HANDLE row_theme = theme;
+    SIZE size;
+    if (explorer_theme && state != ITEM_NORMAL &&
+        !control_theme_size(theme, dc, TVP_TREEITEM, state, &size) &&
+        control_theme_size(explorer_theme, dc, TVP_TREEITEM, state, &size))
+        row_theme = explorer_theme;
+
+    COLORREF text = c_text(s), textbk = CLR_NONE;
+    if (s->text == CLR_DEFAULT)
+        text = control_theme_color(row_theme, TVP_TREEITEM, state, TMT_TEXTCOLOR, text);
     NMTVCUSTOMDRAW cd;
     if (want_item) {
         memset(&cd, 0, sizeof(cd));
@@ -739,7 +748,7 @@ static void paint_item(HWND h, TV *s, HDC dc, HANDLE theme, TItem *it, BOOL want
     COLORREF selbg = focus ? RGB(204, 232, 255) : RGB(217, 217, 217);
     if (textbk != CLR_NONE && !show_sel && !drop) cc_fill(dc, &selr, textbk);
     BOOL themed = (textbk == CLR_NONE || show_sel || drop) &&
-                  control_theme_background(theme, dc, TVP_TREEITEM, state, &selr);
+                  control_theme_background(row_theme, dc, TVP_TREEITEM, state, &selr);
     if (!themed && (show_sel || drop)) cc_fill(dc, &selr, drop ? RGB(204, 232, 255) : selbg);
     /* lines */
     if (st & TVS_HASLINES) {
@@ -838,6 +847,7 @@ static void paint(HWND h, TV *s, HDC dc, const RECT *upd)
     if (IntersectRect(&fill, &c, upd)) cc_fill(dc, &fill, c_bk(s));
     if (!(pre & CDRF_SKIPDEFAULT)) {
         HANDLE theme = control_theme_open(h, L"TREEVIEW");
+        HANDLE explorer_theme = control_theme_open(h, L"Explorer::TreeView");
         BOOL focus = GetFocus() == h;
         BOOL want_item = (pre & CDRF_NOTIFYITEMDRAW) != 0;
         int rh = row_h(s);
@@ -845,8 +855,9 @@ static void paint(HWND h, TV *s, HDC dc, const RECT *upd)
         if (last > s->nvis - 1) last = s->nvis - 1;
         for (int i = first; i <= last; i++) {
             SelectObject(dc, s->font ? s->font : cc_font_for(h));
-            paint_item(h, s, dc, theme, s->vis[i], want_item, focus);
+            paint_item(h, s, dc, theme, explorer_theme, s->vis[i], want_item, focus);
         }
+        control_theme_close(explorer_theme);
         control_theme_close(theme);
         if (pre & CDRF_NOTIFYPOSTPAINT) { cd.nmcd.dwDrawStage = CDDS_POSTPAINT; cc_notify(h, NM_CUSTOMDRAW, &cd.nmcd.hdr); }
     }

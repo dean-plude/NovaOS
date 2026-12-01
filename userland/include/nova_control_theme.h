@@ -9,6 +9,8 @@ typedef struct {
     HRESULT (WINAPI *color)(HANDLE, int, int, int, COLORREF *);
     HRESULT (WINAPI *size)(HANDLE, HDC, int, int, const RECT *, THEMESIZE, SIZE *);
     HRESULT (WINAPI *content)(HANDLE, HDC, int, int, const RECT *, RECT *);
+    BOOL (WINAPI *transparent)(HTHEME, int, int);
+    HRESULT (WINAPI *parent_background)(HWND, HDC, DWORD, const RECT *);
 } NovaControlThemeApi;
 
 USERAPI const NovaControlThemeApi *NovaControlTheme(void);

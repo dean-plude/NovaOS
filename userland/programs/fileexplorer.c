@@ -14,6 +14,7 @@
 
 LPWSTR *WINAPI CommandLineToArgvW(LPCWSTR, int *);
 
+#define NOVA_NATIVE_SYSTEM_PALETTE
 #include "native_window_paint.h"
 #define EXPLORER_RECT NATIVE_RECT
 #include "../../kernel/apps/explorer_layout.h"
@@ -142,7 +143,6 @@ static void prepare_view(HWND w, GdiRect c)
 {
     memset(&view, 0, sizeof(view));
     view.flags = directory.path[0] ? 0 : NOVA_WM_EXPLORER_THIS_PC;
-    if (aurora) view.flags |= NOVA_WM_EXPLORER_AURORA;
     if (GetActiveWindow() == w) view.flags |= NOVA_WM_EXPLORER_ACTIVE;
     if (history_count) view.flags |= NOVA_WM_EXPLORER_BACK;
     if (selection >= 0 && directory.path[0]) view.flags |= NOVA_WM_EXPLORER_COPY;
@@ -204,15 +204,16 @@ static void preview_button(GdiRect r, const char *label, bool primary)
 {
     GdiRoundRect(r, 6, primary ? UI_ACCENT : UI_CARD, GDI_TRANSPARENT);
     if (!primary) GdiRoundBorderAlpha(r, 6, GDI_WHITE, 18);
-    GdiTextCenter(r.x, r.y + (r.h - GDI_FONT_H) / 2, r.w, label, primary ? RGB(0, 0, 0) : UI_TEXT);
+    GdiTextCenter(r.x, r.y + (r.h - GDI_FONT_H) / 2, r.w, label,
+                  primary ? GetSysColor(COLOR_HIGHLIGHTTEXT) : UI_TEXT);
 }
 
 static void paint_preview(GdiRect c)
 {
     GdiRect pane = ExplorerPreviewRect(c);
     GdiSetClip(pane);
-    GdiAlphaFill(pane, RGB(23, 28, 44), 135);
-    GdiAlphaFill(EXPLORER_RECT(pane.x, pane.y, 1, pane.h), GDI_WHITE, 30);
+    GdiFillRect(pane, UI_PANEL);
+    GdiFillRect(EXPLORER_RECT(pane.x, pane.y, 1, pane.h), UI_LINE);
 
     int x = pane.x + 16, y = pane.y + 18, width = pane.w - 32;
     preview_text(EXPLORER_RECT(x, y, width, 20), L"Preview", true);
@@ -231,7 +232,7 @@ static void paint_preview(GdiRect c)
         }
         GdiRect card = EXPLORER_RECT(x, pane.y + 52, NOVA_WM_EXPLORER_ITEM_IMAGE_WIDTH,
                                     NOVA_WM_EXPLORER_ITEM_IMAGE_HEIGHT);
-        GdiRoundRect(card, 10, RGB(49, 51, 58), GDI_TRANSPARENT);
+        GdiRoundRect(card, 10, UI_CARD, GDI_TRANSPARENT);
         GdiRect mark = ExplorerPreviewIconRect(card, folder);
         if (!ExplorerPreviewDraw(&preview, dc, bounds(card), bounds(mark)))
             AppDrawGlyph(folder ? GL_FOLDER : GL_FILE, mark.x, mark.y, mark.w, UI_TEXT2);
@@ -493,6 +494,10 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     switch (msg) {
     case WM_PAINT:
         paint(w);
+        return 0;
+    case WM_THEMECHANGED:
+    case WM_SYSCOLORCHANGE:
+        InvalidateRect(w, NULL, FALSE);
         return 0;
     case WM_LBUTTONDOWN:
     case WM_LBUTTONDBLCLK:

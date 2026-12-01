@@ -1239,7 +1239,7 @@ static void paint(HWND h, LV *s, HDC dc, const RECT *upd)
         }
         control_theme_close(theme);
         if (v == LVS_REPORT && (s->ex & LVS_EX_GRIDLINES)) {
-            COLORREF gl = RGB(240, 240, 240);
+            COLORREF gl = GetSysColor(COLOR_3DLIGHT);
             int x = -s->sx;
             int *o = col_order(s);
             for (int p = 0; o && p < s->ncol; p++) { x += s->col[o[p]].cx; RECT r = { x - 1, top.top, x, c.bottom }; cc_fill(dc, &r, gl); }

@@ -8,6 +8,25 @@ typedef COLORREF GdiColor;
 #define GDI_FONT_H 16
 #define GDI_WHITE RGB(255,255,255)
 #define GDI_TRANSPARENT 0
+#ifdef NOVA_NATIVE_SYSTEM_PALETTE
+static GdiColor GdiMixColor(GdiColor base, GdiColor tint, int opacity)
+{
+    int rest = 255 - opacity;
+    return RGB((GetRValue(base) * rest + GetRValue(tint) * opacity) / 255,
+               (GetGValue(base) * rest + GetGValue(tint) * opacity) / 255,
+               (GetBValue(base) * rest + GetBValue(tint) * opacity) / 255);
+}
+#define UI_BG GetSysColor(COLOR_WINDOW)
+#define UI_PANEL GetSysColor(COLOR_BTNFACE)
+#define UI_CARD UI_BG
+#define UI_TEXT GetSysColor(COLOR_WINDOWTEXT)
+#define UI_TEXT2 GdiMixColor(UI_TEXT, UI_BG, 55)
+#define UI_TEXT3 GdiMixColor(UI_TEXT, UI_BG, 100)
+#define UI_HOVER GdiMixColor(UI_PANEL, UI_TEXT, 30)
+#define UI_SELECT GdiMixColor(UI_BG, UI_ACCENT, 65)
+#define UI_LINE GdiMixColor(UI_PANEL, UI_TEXT, 50)
+#define UI_ACCENT GetSysColor(COLOR_HIGHLIGHT)
+#else
 #define UI_BG RGB(39,39,39)
 #define UI_PANEL RGB(32,32,32)
 #define UI_CARD RGB(47,47,47)
@@ -18,6 +37,7 @@ typedef COLORREF GdiColor;
 #define UI_TEXT2 RGB(197,197,197)
 #define UI_TEXT3 RGB(138,138,138)
 #define UI_ACCENT RGB(76,194,255)
+#endif
 
 static UINT dpi = 96;
 static HDC dc;

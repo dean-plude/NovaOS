@@ -9,7 +9,8 @@
 #   - QEMU monitor on stdio (Ctrl+A C to switch, Ctrl+A X to quit)
 #   - Optionally starts GDB stub on port 1234 (--gdb flag)
 #   - 2048 MiB RAM by default (override with NOVA_RAM_MB)
-#   - VGA display + serial for dual output
+#   - Resizable VGA window and serial output
+#   - Absolute USB pointer that can move out of the window freely
 #
 # GDB usage (when --gdb is passed):
 #   gdb kernel.elf
@@ -90,7 +91,16 @@ QEMU_ARGS=(
     -serial stdio
     -vga std
     -nic none
+    -device qemu-xhci,id=xhci
+    -device usb-tablet,bus=xhci.0
 )
+
+# Fit the guest framebuffer as the host window is resized.
+if [ "$(uname)" = Darwin ]; then
+    QEMU_ARGS+=( -display cocoa,zoom-to-fit=on,full-grab=off )
+elif qemu-system-x86_64 -display help | awk '$1 == "gtk" { found = 1 } END { exit !found }'; then
+    QEMU_ARGS+=( -display gtk,zoom-to-fit=on,grab-on-hover=off )
+fi
 
 # Sound: an Intel HD Audio card.  NOVA_AUDIO picks QEMU's audio backend
 # ("pa", "pipewire", "alsa", "none", or "wav,path=out.wav" to record);

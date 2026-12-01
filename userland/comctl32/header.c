@@ -194,9 +194,16 @@ static void paint(HWND h, Hdr *s, HDC dc)
     GetClientRect(h, &c);
     HGDIOBJ of = SelectObject(dc, s->font ? s->font : cc_font_for(h));
     SetBkMode(dc, TRANSPARENT);
-    COLORREF face = RGB(255, 255, 255), line = RGB(229, 229, 229), text = RGB(76, 96, 122);
     DWORD style = GetWindowLongW(h, GWL_STYLE);
     HANDLE theme = control_theme_open(h, L"HEADER");
+    enum { TMT_BORDERCOLOR = 3801, TMT_FILLCOLOR = 3802 };
+    COLORREF face = control_theme_color(theme, HP_HEADERITEM, HIS_NORMAL, TMT_FILLCOLOR,
+                                       GetSysColor(COLOR_WINDOW));
+    COLORREF line = control_theme_color(theme, HP_HEADERITEM, HIS_NORMAL, TMT_BORDERCOLOR,
+                                       GetSysColor(COLOR_3DLIGHT));
+    COLORREF text = GetSysColor(COLOR_WINDOWTEXT);
+    cc_fill(dc, &c, face);
+    BOOL themed_bar = control_theme_background(theme, dc, 0, 0, &c);
     int *o = order_list(s);
     int x = 0, k = cc_k(h);
     for (int p = 0; o && p < s->n; p++) {
@@ -205,8 +212,8 @@ static void paint(HWND h, Hdr *s, HDC dc)
         x = r.right;
         if (r.right <= r.left) continue;
         COLORREF bg = face;
-        if ((style & HDS_BUTTONS) && s->pressed == o[p]) bg = RGB(188, 220, 244);
-        else if ((style & HDS_BUTTONS) && s->hot == o[p]) bg = RGB(217, 235, 249);
+        if ((style & HDS_BUTTONS) && s->pressed == o[p]) bg = GetSysColor(COLOR_3DSHADOW);
+        else if ((style & HDS_BUTTONS) && s->hot == o[p]) bg = GetSysColor(COLOR_BTNFACE);
         int state = !(style & HDS_BUTTONS) || !IsWindowEnabled(h) ? HIS_NORMAL :
                     s->pressed == o[p] ? HIS_PRESSED : s->hot == o[p] ? HIS_HOT : HIS_NORMAL;
         if (it->fmt & (HDF_SORTUP | HDF_SORTDOWN)) state += HIS_SORTEDNORMAL - HIS_NORMAL;
@@ -215,6 +222,8 @@ static void paint(HWND h, Hdr *s, HDC dc)
             cc_fill(dc, &r, bg);
             RECT d = { r.right - k, r.top + 3 * k, r.right, r.bottom - 3 * k };
             cc_fill(dc, &d, line);
+            RECT b = {r.left, r.bottom - k, r.right, r.bottom};
+            cc_fill(dc, &b, line);
         }
         RECT t = { r.left + 6 * k, r.top, r.right - 6 * k, r.bottom };
         if (s->pressed == o[p]) OffsetRect(&t, k, k);
@@ -230,9 +239,9 @@ static void paint(HWND h, Hdr *s, HDC dc)
             RECT a = { (r.left + r.right) / 2 - 5 * k, r.top, (r.left + r.right) / 2 + 5 * k, r.top + 7 * k };
             int sort = (it->fmt & HDF_SORTUP) ? 1 : 2;
             if (!control_theme_background(theme, dc, HP_HEADERSORTARROW, sort, &a))
-                cc_arrow(dc, &a, sort - 1, RGB(150, 160, 175));
+                cc_arrow(dc, &a, sort - 1, GetSysColor(COLOR_GRAYTEXT));
         }
-        SetTextColor(dc, themed ? control_theme_color(theme, HP_HEADERITEM, state, TMT_TEXTCOLOR, text) : text);
+        SetTextColor(dc, control_theme_color(theme, HP_HEADERITEM, state, TMT_TEXTCOLOR, text));
         if (it->text && it->text != LPSTR_TEXTCALLBACKW) {
             UINT fl = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX;
             int j = it->fmt & HDF_JUSTIFYMASK;
@@ -241,9 +250,10 @@ static void paint(HWND h, Hdr *s, HDC dc)
         }
     }
     free(o);
-    if (x < c.right) { RECT r = { x, 0, c.right, c.bottom }; cc_fill(dc, &r, face); }
-    RECT b = { 0, c.bottom - k, c.right, c.bottom };
-    cc_fill(dc, &b, line);
+    if (!themed_bar && x < c.right) {
+        RECT b = {x, c.bottom - k, c.right, c.bottom};
+        cc_fill(dc, &b, line);
+    }
     control_theme_close(theme);
     SelectObject(dc, of);
 }

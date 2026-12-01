@@ -25,11 +25,14 @@ fixtures and build evidence remain outside Git.
 | M8-HOST-04 | Coordinator | PASS | `python3 tools/build_userland.py --check` | ABI generation check: 2275 types match, 0 differ; 140 DLL and 222 program manifests valid. |
 | M8-HOST-05 | A | PASS | `make -C tools/msstyleinfo` | Existing target up to date. |
 | M8-HOST-06 | Coordinator | PASS | `git diff --check` | No whitespace errors in current worktree changes. |
+| M8-HOST-07 | A | PASS | `cc -std=c11 -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -Wall -Wextra -Werror -I userland/uxtheme userland/uxtheme/msstyles_resource.c userland/uxtheme/theme_model.c userland/programs/msstyleinfo.c -o /tmp/msstyleinfo-m8-sanitized`; run against the original fixture and four generated malformed inputs | Apple Clang ASan+UBSan accepted the original fixture and rejected legacy marker, inheritance cycle, malformed variant map, and truncated PE without sanitizer diagnostics. Fixture SHA-256 remained unchanged. `ASAN_OPTIONS=detect_leaks=1` is unsupported by this macOS sanitizer runtime; leak detection was not verified. |
 
-Sanitizer configurations were not run in this audit. No Windows VM/oracle is
-available in the recorded evidence, so Windows HRESULT and pixel comparisons
-remain unverified. No full build was started; the existing build configuration
-and user-owned changes were left intact.
+No Windows VM/oracle is available in the recorded evidence, so Windows HRESULT
+and pixel comparisons remain unverified. A targeted ASan+UBSan `msstyleinfo`
+build was run against the original fixture and malformed generated inputs; the
+macOS runtime does not support LeakSanitizer's `detect_leaks=1` option. No full
+build was started; the existing build configuration and user-owned changes
+were left intact.
 
 ## Gate matrix
 

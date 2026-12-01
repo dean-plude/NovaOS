@@ -12,7 +12,7 @@ La revisione corrente del documento M7 continua a lasciare aperti lifecycle e re
 
 ## Prosecuzione su `master` — 2026-12-01
 
-Il lavoro è stato riportato sul branch locale `master` (tracking `origin/main`), senza push. Sono integrati i checkpoint `283b41f5` e `59d2cfd8` per stringhe vuote MSStyles e system metrics UXTheme. La gallery ora interroga `OpenThemeDataForDpi` per BUTTON e WINDOW caption/close a 96, 120, 144 e 192 DPI.
+Il lavoro è sul branch locale `master` (tracking `origin/main`), senza push. I checkpoint `283b41f5` e `59d2cfd8` coprono stringhe vuote MSStyles e system metrics UXTheme; `32d94c0f` aggiunge i probe DPI della gallery. `themetest` interroga `OpenThemeDataForDpi` per BUTTON e WINDOW caption/close a 96, 120, 144 e 192 DPI.
 
 La build incrementale completa via `scripts/build-macos.sh --jobs 8` è riuscita. Una prima ripetizione aveva esposto una parentesi di chiusura mancante nel blocco diagnostico locale di `theme_draw.c`; corretta la sintassi, la build kernel/userland/bootloader/immagine è passata con 236/238 cacheable calls hit. Le modifiche locali a `kernel/wm/frame.c`, `userland/programs/nova-wm/theme_frame_dc.c` e la diagnostica in `userland/uxtheme/theme_draw.c` sono state preservate; non sono incluse nel commit QA.
 

@@ -63,9 +63,9 @@ static void draw_label(HDC dc, Wnd *w, RECT *r, UINT align, int multiline_defaul
         else d.top = r->top + (r->bottom - r->top - h) / 2;
         DrawTextW(dc, t, -1, &d, fmt | DT_WORDBREAK);
     } else {
-        /* Measure the actual single-line layout and place that line inside
-         * the theme content rect. DT_VCENTER alone was offset by themed
-         * content insets in the control's device-scaled client coordinates. */
+        /* Measure the line and place it in the themed content rect. The
+         * bundled font's visible glyph box sits below its line-box center,
+         * so apply a DPI-scaled optical correction after centering. */
         RECT measured = *r;
         measured.bottom = measured.top;
         DrawTextW(dc, t, -1, &measured, fmt | DT_SINGLELINE | DT_CALCRECT | DT_END_ELLIPSIS);
@@ -74,6 +74,8 @@ static void draw_label(HDC dc, Wnd *w, RECT *r, UINT align, int multiline_defaul
         if ((s & BS_VCENTER) == BS_TOP) { /* top aligned */ }
         else if ((s & BS_VCENTER) == BS_BOTTOM) line.top = r->bottom - height;
         else line.top = r->top + (r->bottom - r->top - height) / 2;
+        if ((s & BS_VCENTER) != BS_TOP && (s & BS_VCENTER) != BS_BOTTOM)
+            line.top -= 3 * dpi_k(w);
         line.bottom = line.top + height;
         DrawTextW(dc, t, -1, &line, fmt | DT_SINGLELINE | DT_TOP | DT_END_ELLIPSIS);
     }

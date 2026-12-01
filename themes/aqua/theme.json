@@ -1,18 +1,19 @@
 {
   "format": "luceos-msstyles-source-v1",
   "metadata": {"name": "Aqua", "author": "LuceOS contributors", "version": "0.1.0", "reference": "WhiteSur GTK Theme, Big Sur defaults"},
+  "tokens": {"accent": {"default": "#0860F2", "blue": "#2E7CF7", "purple": "#9A57A3", "pink": "#E55E9C", "red": "#ED5F5D", "orange": "#E9873A", "yellow": "#F3BA4B", "green": "#79B757", "graphite": "#8C8C8C"}},
   "classes": ["documentation", "globals", "BUTTON"],
   "bases": [-1],
   "variants": [
     {"name": "AquaLight", "size": "NormalSize", "color": "NormalColor", "properties": [
-      {"class": 2, "part": 1, "state": 0, "property": 3803, "type": "color", "value": "0xf4f4f6"},
-      {"class": 2, "part": 1, "state": 1, "property": 3803, "type": "color", "value": "0xe8e8ec"},
-      {"class": 2, "part": 1, "state": 2, "property": 3803, "type": "color", "value": "0x0a84ff"}
+      {"class": 2, "part": 1, "state": 0, "property": 3803, "type": "color", "value": "0x00363636"},
+      {"class": 2, "part": 1, "state": 1, "property": 3803, "type": "color", "value": "0x00363636"},
+      {"class": 2, "part": 1, "state": 2, "property": 3803, "type": "color", "value": "$accent"}
     ]},
     {"name": "AquaDark", "size": "NormalSize", "color": "DarkColor", "properties": [
-      {"class": 2, "part": 1, "state": 0, "property": 3803, "type": "color", "value": "0x343438"},
-      {"class": 2, "part": 1, "state": 1, "property": 3803, "type": "color", "value": "0x46464c"},
-      {"class": 2, "part": 1, "state": 2, "property": 3803, "type": "color", "value": "0x0a84ff"}
+      {"class": 2, "part": 1, "state": 0, "property": 3803, "type": "color", "value": "0x00dadada"},
+      {"class": 2, "part": 1, "state": 1, "property": 3803, "type": "color", "value": "0x00dadada"},
+      {"class": 2, "part": 1, "state": 2, "property": 3803, "type": "color", "value": "$accent"}
     ]}
   ]
 }

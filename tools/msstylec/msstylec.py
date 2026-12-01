@@ -43,10 +43,21 @@ def prop_record(p):
                        len(payload)) + payload + bytes(-len(payload) % 8)
 
 
-def encode_source(src):
+ACCENT_NAMES = ("default", "blue", "purple", "pink", "red", "orange", "yellow", "green", "graphite")
+
+
+def encode_source(src, mode=None, accent="default", source_dir=Path(".")):
     if src.get("format") != "luceos-msstyles-source-v1":
         raise ValueError("format must be luceos-msstyles-source-v1")
     classes = src["classes"]
+    accent_tokens = src.get("tokens", {}).get("accent", {})
+    if accent not in accent_tokens:
+        raise ValueError(f"missing accent token {accent!r}")
+    hexcolor = accent_tokens[accent].lstrip("#")
+    if len(hexcolor) != 6:
+        raise ValueError("accent tokens must use #RRGGBB")
+    r, g, b = (int(hexcolor[i:i + 2], 16) for i in (0, 2, 4))
+    accent_value = f"0x00{b:02x}{g:02x}{r:02x}"
     if len(classes) < 2 or classes[0].lower() != "documentation" or classes[1].lower() != "globals":
         raise ValueError("classes must begin with documentation and globals")
     cmap = b"".join((c.encode("utf-16le") + b"\0\0").ljust(align(len(c.encode("utf-16le") + b"\0\0"), 8), b"\0") for c in classes)
@@ -57,14 +68,19 @@ def encode_source(src):
     variants = src["variants"]
     vmap, resources, variant_names = bytearray(), {}, set()
     for v in variants:
+        if mode and mode.lower() not in v["name"].lower():
+            continue
         name, size, color = v["name"], v.get("size", "NormalSize"), v.get("color", "NormalColor")
         if name in variant_names: raise ValueError("duplicate variant name")
         variant_names.add(name)
         for s in (name, size, color):
             data = struct.pack("<I", len(s) + 1) + u16s(s)
             vmap.extend(data + bytes(-len(data) % 4))
-        records = [prop_record(p) for p in v.get("properties", [])]
-        keys = [(int(p["class"]), int(p.get("part", 0)), int(p.get("state", 0)), int(p["property"])) for p in v.get("properties", [])]
+        properties = json.loads(json.dumps(v.get("properties", [])))
+        for p in properties:
+            if p.get("value") == "$accent": p["value"] = accent_value
+        records = [prop_record(p) for p in properties]
+        keys = [(int(p["class"]), int(p.get("part", 0)), int(p.get("state", 0)), int(p["property"])) for p in properties]
         if keys != sorted(keys) or len(keys) != len(set(keys)):
             raise ValueError(f"{name}: properties must be unique and sorted by class/part/state/property")
         resources.setdefault("VARIANT", {})[name] = b"".join(records)
@@ -72,7 +88,8 @@ def encode_source(src):
                       "VMAP": {"VMAP": bytes(vmap)},
                       "PACKTHEM_VERSION": {1: struct.pack("<H", 4)}})
     for asset in src.get("assets", []):
-        data = Path(asset["path"]).read_bytes()
+        asset_path = Path(asset["path"])
+        data = (asset_path if asset_path.is_absolute() else source_dir / asset_path).read_bytes()
         resources.setdefault(asset.get("kind", "IMAGE"), {})[int(asset["id"])] = data
     # Named resources are emitted in the PE's resource directory; numeric asset IDs remain numeric.
     tree = bytearray()
@@ -110,12 +127,14 @@ def main():
     ap=argparse.ArgumentParser(prog="msstylec"); sub=ap.add_subparsers(dest="cmd",required=True)
     for cmd in ("build","validate","preview"):
         p=sub.add_parser(cmd); p.add_argument("source"); p.add_argument("-o","--output")
+        if cmd == "build":
+            p.add_argument("--variant", choices=("light", "dark")); p.add_argument("--accent", choices=ACCENT_NAMES, default="default")
     for cmd in ("inspect","coverage","extract"):
         p=sub.add_parser(cmd); p.add_argument("file"); p.add_argument("-o","--output")
     a=ap.parse_args()
     try:
         if a.cmd in ("build","validate","preview"):
-            source=Path(a.source); src=json.loads(source.read_text()); binary=encode_source(src)
+            source=Path(a.source); src=json.loads(source.read_text()); binary=encode_source(src, getattr(a,"variant",None), getattr(a,"accent","default"), source.parent)
             if a.cmd=="build":
                 if not a.output: raise ValueError("build requires -o output.msstyles")
                 Path(a.output).write_bytes(binary); print(f"wrote {a.output} ({len(binary)} bytes, sha256={hashlib.sha256(binary).hexdigest()})")

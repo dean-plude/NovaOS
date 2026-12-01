@@ -11,7 +11,8 @@ enum {
 };
 
 typedef struct {
-    void *theme;
+    void *theme, *dwm;
+    bool dwm_caption;
     GdiRect client;
 } FrameTheme;
 
@@ -29,9 +30,10 @@ static NovaThemeRect translate(GdiRect bounds, GdiRect clip, int scale)
     return (NovaThemeRect){x, y, x + bounds.w * scale, y + bounds.h * scale};
 }
 
-static bool draw_part(FrameTheme *theme, int part, int state, GdiRect bounds,
+static bool draw_part(void *theme, bool dwm, int part, int state, int glyph, GdiRect bounds,
                       const char *title, GdiRect text)
 {
+    if (!theme) return false;
     if (bounds.w <= 0 || bounds.h <= 0) return true;
     const GdiRenderTarget *target = GdiRasterGetTarget();
     int scale = target->scale;
@@ -52,8 +54,13 @@ static bool draw_part(FrameTheme *theme, int part, int state, GdiRect bounds,
                 dest[x] = ((row[x] & 0xFF) << 16) | (row[x] & 0xFF00) | ((row[x] >> 16) & 0xFF);
         } else memcpy(dest, row, (size_t)width * sizeof(*dest));
     }
-    if (!NovaWmDrawFrameDib(theme->theme, part, state, translate(bounds, clip, scale),
-                            width, height, title, translate(text, clip, scale))) return false;
+    NovaThemeRect destination = translate(bounds, clip, scale);
+    NovaThemeRect label = translate(text, clip, scale);
+    bool drawn = dwm ? NovaWmDrawDwmFrameDib(theme, part, state, glyph, destination,
+                                            width, height, title, label)
+                     : NovaWmDrawFrameDib(theme, part, state, destination,
+                                          width, height, title, label);
+    if (!drawn) return false;
     /* UXTheme draws into a Win32 DIB (AARRGGBB), while the kernel blitter's
      * BGRA input is swapped for the physical BGR framebuffer. Counter-swap
      * here so traffic-light PNGs retain their intended red/yellow/green. */
@@ -71,17 +78,37 @@ static bool draw_part(FrameTheme *theme, int part, int state, GdiRect bounds,
 
 static bool caption(void *context, const WmFrame *frame, GdiRect bounds, GdiRect text)
 {
+    FrameTheme *style = context;
+    int state = frame->active ? 1 : 2;
+    int dwm_part = frame->maximized ? DWM_TOPFRAME_NO_SHADOW : DWM_TOPFRAME;
+    style->dwm_caption = draw_part(style->dwm, true, dwm_part, state, 0,
+                                   bounds, frame->title, text);
+    if (!style->dwm_caption && frame->maximized)
+        style->dwm_caption = draw_part(style->dwm, true, DWM_TOPFRAME, state, 0,
+                                       bounds, frame->title, text);
+    if (style->dwm_caption) return true;
     int part = frame->maximized ? WP_MAXCAPTION : WP_CAPTION;
-    return draw_part(context, part, frame->active ? 1 : 2, bounds, frame->title, text);
+    return draw_part(style->theme, false, part, state, 0, bounds, frame->title, text);
 }
 
 static bool button(void *context, const WmFrame *frame, int hit, GdiRect bounds)
 {
+    FrameTheme *style = context;
+    int interaction = frame->hover == hit ? (frame->caption_pressed ? 3 : 2) : 1;
+    if (style->dwm_caption) {
+        int plate = hit == HT_CLOSE ? (frame->active ? DWM_CLOSE_ACTIVE : DWM_CLOSE_INACTIVE)
+                                    : (frame->active ? DWM_BUTTON_ACTIVE : DWM_BUTTON_INACTIVE);
+        int glyph = hit == HT_CLOSE ? DWM_CLOSE_GLYPH96 : hit == HT_MIN ? DWM_MIN_GLYPH96 :
+                    frame->maximized ? DWM_RESTORE_GLYPH96 : DWM_MAX_GLYPH96;
+        int dpi = 96 * GdiScale();
+        int variant = dpi >= 192 ? 3 : dpi >= 144 ? 2 : dpi >= 120 ? 1 : 0;
+        return draw_part(style->dwm, true, plate, interaction, glyph + variant,
+                         bounds, NULL, (GdiRect){0});
+    }
     int part = hit == HT_CLOSE ? WP_CLOSEBUTTON : hit == HT_MIN ? WP_MINBUTTON :
                frame->maximized ? WP_RESTOREBUTTON : WP_MAXBUTTON;
-    int state = frame->active ? 1 : 5;
-    if (frame->hover == hit) state += frame->caption_pressed ? 2 : 1;
-    return draw_part(context, part, state, bounds, NULL, (GdiRect){0});
+    int state = (frame->active ? 0 : 4) + interaction;
+    return draw_part(style->theme, false, part, state, 0, bounds, NULL, (GdiRect){0});
 }
 
 static bool border(void *context, const WmFrame *frame)
@@ -96,9 +123,14 @@ static bool border(void *context, const WmFrame *frame)
     GdiRect right = RECT(c.x + c.w, c.y, r.x + r.w - c.x - c.w, side_bottom - c.y);
     int foot_height = bottom - (c.y + c.h);
     GdiRect foot = RECT(r.x + radius, bottom - foot_height, r.w - 2 * radius, foot_height);
-    bool drawn = draw_part(style, WP_FRAMELEFT, state, left, NULL, (GdiRect){0}) &&
-                 draw_part(style, WP_FRAMERIGHT, state, right, NULL, (GdiRect){0}) &&
-                 draw_part(style, WP_FRAMEBOTTOM, state, foot, NULL, (GdiRect){0});
+    bool dwm = style->dwm_caption;
+    void *theme = dwm ? style->dwm : style->theme;
+    bool drawn = draw_part(theme, dwm, dwm ? DWM_LEFTFRAME : WP_FRAMELEFT,
+                           state, 0, left, NULL, (GdiRect){0}) &&
+                 draw_part(theme, dwm, dwm ? DWM_RIGHTFRAME : WP_FRAMERIGHT,
+                           state, 0, right, NULL, (GdiRect){0}) &&
+                 draw_part(theme, dwm, dwm ? DWM_BOTTOMFRAME : WP_FRAMEBOTTOM,
+                           state, 0, foot, NULL, (GdiRect){0});
     /* Rounded base fill is drawn before the client surface. Stop the themed
      * rails at the lower arc and let the frame's rounded outline finish it. */
     return drawn && radius == 0;
@@ -108,8 +140,10 @@ void NovaWmDrawFrame(const WmFrame *frame, GdiRect client, WmDrawFrameIcon icon,
 {
     static const WmFramePainter painter = {caption, button, border};
     FrameTheme style = {.client = client};
-    if (!frame->acrylic && (frame->style & WS_TITLEBAR))
+    if (!frame->acrylic && (frame->style & WS_TITLEBAR)) {
         style.theme = NovaWmOpenFrameTheme(96 * GdiScale());
-    WmDrawFrameWithPainter(frame, icon, context, style.theme ? &painter : NULL, &style);
+        style.dwm = NovaWmOpenDwmFrameTheme(96 * GdiScale());
+    }
+    WmDrawFrameWithPainter(frame, icon, context, (style.dwm || style.theme) ? &painter : NULL, &style);
     if (style.theme) NovaWmCloseFrameTheme(style.theme);
 }

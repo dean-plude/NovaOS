@@ -8,13 +8,17 @@ __declspec(dllimport) long __stdcall NtNovaWmCtl(const NovaWmRequest *, unsigned
 
 enum { AQUA_FRAME_METRICS = 0x7f01, AQUA_FRAME_LAYOUT = 0x7f02,
        AQUA_CORNER_RADIUS = 0x7f03, AQUA_TITLE_ALIGNMENT = 0x7f04 };
-enum { TMT_CAPTIONMARGINS = 3603 };
+enum {
+    TMT_DWM_OPACITY = 2430, TMT_DWM_COLORIZATIONCOLOR = 2431,
+    TMT_CAPTIONMARGINS = 3603, TMT_ATLASRECT = 8002,
+};
 
 static HDC dc;
 static HBITMAP image;
 static uint32_t *bits;
 static int capacity_x, capacity_y;
-static void *cached_theme;
+static HTHEME cached_theme, cached_dwm;
+static bool frame_themes_ready;
 static unsigned cached_dpi;
 static uint64_t cached_generation;
 static uint64_t metrics_epoch, metrics_generation;
@@ -125,18 +129,35 @@ void *NovaWmOpenFrameTheme(unsigned dpi)
 {
     /* The compositor has no USER window from which UXTheme could infer DPI. */
     uint64_t generation = NovaThemeGeneration();
-    if (cached_theme && (cached_dpi != dpi || cached_generation != generation)) {
-        CloseThemeData(cached_theme);
-        cached_theme = NULL;
-    }
-    if (!cached_theme) {
+    if (!frame_themes_ready || cached_dpi != dpi || cached_generation != generation) {
+        if (cached_theme) CloseThemeData(cached_theme);
+        if (cached_dwm) CloseThemeData(cached_dwm);
         cached_theme = OpenThemeDataForDpi(NULL, L"WINDOW", dpi);
-        if (cached_theme) {
-            cached_dpi = dpi;
-            cached_generation = generation;
+        cached_dwm = NULL;
+        RECT metrics, atlas;
+        int opacity;
+        SIZE size;
+        if (!cached_theme || FAILED(GetThemeRect(cached_theme, 1, 1, AQUA_FRAME_METRICS, &metrics))) {
+            HTHEME dwm = OpenThemeDataForDpi(NULL, L"DWMWindow", dpi);
+            /* Identify the modern atlas layout. Older versions give part 46
+             * a different meaning. Validate that the selected atlas decodes. */
+            if (dwm && SUCCEEDED(GetThemeRect(dwm, DWM_TOPFRAME, 1, TMT_ATLASRECT, &atlas)) &&
+                SUCCEEDED(GetThemeInt(dwm, DWM_TOPFRAME, 1, TMT_DWM_OPACITY, &opacity)) &&
+                SUCCEEDED(GetThemePartSize(dwm, NULL, DWM_TOPFRAME, 1, NULL, TS_TRUE, &size)))
+                cached_dwm = dwm;
+            else if (dwm) CloseThemeData(dwm);
         }
+        cached_dpi = dpi;
+        cached_generation = generation;
+        frame_themes_ready = true;
     }
     return cached_theme;
+}
+
+void *NovaWmOpenDwmFrameTheme(unsigned dpi)
+{
+    NovaWmOpenFrameTheme(dpi);
+    return cached_dwm;
 }
 
 void NovaWmCloseFrameTheme(void *theme)
@@ -181,14 +202,48 @@ uint32_t *NovaWmFrameDib(int width, int height, int *stride)
     return bits;
 }
 
-bool NovaWmDrawFrameDib(void *theme, int part, int state, NovaThemeRect bounds,
-                        int width, int height, const char *title, NovaThemeRect text)
+static bool draw_frame_dib(HTHEME theme, int part, int state, bool dwm, int glyph,
+                           NovaThemeRect bounds, int width, int height,
+                           const char *title, NovaThemeRect text)
 {
     int saved = SaveDC(dc);
     if (!saved) return false;
     IntersectClipRect(dc, 0, 0, width, height);
     RECT rect = {bounds.left, bounds.top, bounds.right, bounds.bottom};
-    HRESULT r = DrawThemeBackground(theme, dc, part, state, &rect, NULL);
+    bool caption = dwm && (part == DWM_TOPFRAME || part == DWM_TOPFRAME_NO_SHADOW);
+    int opacity = 100;
+    if (caption) {
+        int tint = 0;
+        GetThemeInt(theme, DWM_TOPFRAME, state, TMT_DWM_OPACITY, &opacity);
+        GetThemeInt(theme, DWM_TOPFRAME, state, TMT_DWM_COLORIZATIONCOLOR, &tint);
+        COLORREF color = tint ? RGB((tint >> 16) & 255, (tint >> 8) & 255, tint & 255)
+                             : GetSysColor(COLOR_BTNFACE);
+        HBRUSH brush = CreateSolidBrush(color);
+        if (!brush || !FillRect(dc, &rect, brush)) {
+            if (brush) DeleteObject(brush);
+            RestoreDC(dc, saved);
+            return false;
+        }
+        DeleteObject(brush);
+    }
+    HRESULT r = caption && opacity == 0 ? S_OK :
+                DrawThemeBackground(theme, dc, part, state, &rect, NULL);
+    if (SUCCEEDED(r) && glyph) {
+        SIZE size;
+        r = GetThemePartSize(theme, dc, glyph, state, NULL, TS_TRUE, &size);
+        if (SUCCEEDED(r)) {
+            /* The selected glyph entry already contains device pixels for
+             * its own DPI. Recover the atlas frame size before centering. */
+            UINT glyph_dpi = cached_dpi >= 192 ? 192 : cached_dpi >= 144 ? 144 :
+                             cached_dpi >= 120 ? 120 : 96;
+            int w = (int)(((int64_t)size.cx * 96 + glyph_dpi / 2) / glyph_dpi);
+            int h = (int)(((int64_t)size.cy * 96 + glyph_dpi / 2) / glyph_dpi);
+            int x = rect.left + (rect.right - rect.left - w) / 2;
+            int y = rect.top + (rect.bottom - rect.top - h) / 2;
+            RECT area = {x, y, x + w, y + h};
+            r = DrawThemeBackground(theme, dc, glyph, state, &area, &rect);
+        }
+    }
     if (part > 0 && part < 32 && !(frame_parts_logged & (1u << part))) {
         frame_parts_logged |= 1u << part;
         printf("nova-wm: frame draw part=%d state=%d hr=%08lx bounds=%d,%d-%d,%d\n",
@@ -212,8 +267,8 @@ bool NovaWmDrawFrameDib(void *theme, int part, int state, NovaThemeRect bounds,
             if (SUCCEEDED(GetThemeEnumValue(theme, part, state, AQUA_TITLE_ALIGNMENT, &alignment)) && alignment == 1)
                 format = (format & ~DT_LEFT) | DT_CENTER;
             if ((int)lstrlenW(label)) {
-                COLORREF color = GetSysColor(COLOR_CAPTIONTEXT);
-                GetThemeColor(theme, part, state, 3803, &color);
+                COLORREF color = GetSysColor(state == 2 ? COLOR_INACTIVECAPTIONTEXT : COLOR_CAPTIONTEXT);
+                GetThemeColor(theme, caption ? DWM_TOPFRAME : part, state, 3803, &color);
                 SetTextColor(dc, color);
                 r = DrawThemeText(theme, dc, part, state, label, n - 1, format, 0, &area);
             }
@@ -223,4 +278,17 @@ bool NovaWmDrawFrameDib(void *theme, int part, int state, NovaThemeRect bounds,
     }
     RestoreDC(dc, saved);
     return r == S_OK;
+}
+
+bool NovaWmDrawFrameDib(void *theme, int part, int state, NovaThemeRect bounds,
+                        int width, int height, const char *title, NovaThemeRect text)
+{
+    return draw_frame_dib(theme, part, state, false, 0, bounds, width, height, title, text);
+}
+
+bool NovaWmDrawDwmFrameDib(void *theme, int part, int state, int glyph,
+                           NovaThemeRect bounds, int width, int height,
+                           const char *title, NovaThemeRect text)
+{
+    return draw_frame_dib(theme, part, state, true, glyph, bounds, width, height, title, text);
 }

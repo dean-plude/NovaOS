@@ -329,7 +329,9 @@ static void update_tip(HWND owner, BOOL visible)
 static HWND make_gallery(HWND window)
 {
     add_menu(window);
-    path_edit = child(window, L"EDIT", L"C:\\Tests\\aero.msstyles", WS_TABSTOP | ES_AUTOHSCROLL,
+    WCHAR current_path[MAX_PATH] = {0};
+    GetCurrentThemeName(current_path, MAX_PATH, NULL, 0, NULL, 0);
+    path_edit = child(window, L"EDIT", current_path, WS_TABSTOP | ES_AUTOHSCROLL,
                       WS_EX_CLIENTEDGE, 16, 13, 484, 24, 0);
     child(window, L"BUTTON", L"Apply theme", WS_TABSTOP | BS_DEFPUSHBUTTON, 0, 510, 11, 92, 28, ID_APPLY);
     child(window, L"BUTTON", L"Classic", WS_TABSTOP | BS_PUSHBUTTON, 0, 610, 11, 90, 28, ID_CLASSIC);

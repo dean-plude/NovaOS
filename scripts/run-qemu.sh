@@ -8,7 +8,7 @@
 #   - Serial output to stdio (so you can see kernel debug messages)
 #   - QEMU monitor on stdio (Ctrl+A C to switch, Ctrl+A X to quit)
 #   - Optionally starts GDB stub on port 1234 (--gdb flag)
-#   - 256 MiB RAM (enough for Phase 1)
+#   - 2048 MiB RAM by default (override with NOVA_RAM_MB)
 #   - VGA display + serial for dual output
 #
 # GDB usage (when --gdb is passed):
@@ -39,6 +39,12 @@ else
     OVMF_VARS="/usr/share/OVMF/OVMF_VARS.fd"
 fi
 GDB_MODE=0
+RAM_MB="${NOVA_RAM_MB:-2048}"
+
+if ! [[ "$RAM_MB" =~ ^[0-9]+$ ]] || (( RAM_MB < 1024 )); then
+    echo "ERROR: NOVA_RAM_MB must be an integer of at least 1024 (current: $RAM_MB)." >&2
+    exit 1
+fi
 
 # Parse remaining args
 for arg in "${@:4}"; do
@@ -77,7 +83,7 @@ fi
 QEMU_ARGS=(
     -machine q35
     -cpu qemu64,+rdtscp,+xsave,+xsaveopt,+avx,+f16c
-    -m 256M
+    -m "${RAM_MB}M"
     -smp 4
     -drive "if=pflash,format=raw,readonly=on,file=${OVMF_CODE}"
     -drive "format=raw,file=${DISK_IMG}"
@@ -135,7 +141,7 @@ fi
 echo "Starting NovaOS..."
 echo "  Disk:  $DISK_IMG"
 echo "  OVMF:  $OVMF_CODE"
-echo "  RAM:   256 MiB"
+echo "  RAM:   ${RAM_MB} MiB"
 echo "  GDB:   $([ $GDB_MODE = 1 ] && echo 'port 1234' || echo 'disabled')"
 echo ""
 echo "Serial output (COM1) follows. Press Ctrl+C to quit."

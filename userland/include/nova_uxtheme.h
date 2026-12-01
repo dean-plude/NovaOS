@@ -82,6 +82,7 @@ UXAPI BOOL WINAPI IsThemePartDefined(HTHEME, int, int);
 UXAPI BOOL WINAPI IsThemeBackgroundPartiallyTransparent(HTHEME, int, int);
 UXAPI HRESULT WINAPI DrawThemeBackground(HTHEME, HDC, int, int, const RECT *, const RECT *);
 UXAPI HRESULT WINAPI DrawThemeBackgroundEx(HTHEME, HDC, int, int, const RECT *, const DTBGOPTS *);
+UXAPI HRESULT WINAPI DrawThemeIcon(HTHEME, HDC, int, int, const RECT *, HANDLE, int);
 UXAPI HRESULT WINAPI DrawThemeParentBackground(HWND, HDC, const RECT *);
 UXAPI HRESULT WINAPI DrawThemeParentBackgroundEx(HWND, HDC, DWORD, const RECT *);
 UXAPI HRESULT WINAPI DrawThemeText(HTHEME, HDC, int, int, LPCWSTR, int, DWORD, DWORD, const RECT *);

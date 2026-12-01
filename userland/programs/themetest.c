@@ -3,6 +3,7 @@
 #include <commctrl.h>
 #include <nova_uxtheme.h>
 #include <stdio.h>
+#include <string.h>
 #include <wchar.h>
 
 __declspec(dllimport) LPWSTR *WINAPI CommandLineToArgvW(LPCWSTR, int *);
@@ -74,6 +75,49 @@ static DWORD verify_part(HWND window, HDC dc, DWORD *pixels, LPCWSTR class_name,
     return SUCCEEDED(draw) ? changed : 0;
 }
 
+static void verify_theme_icon(HWND window, HDC dc, DWORD *pixels)
+{
+    char message[128];
+    DWORD source_pixels[16 * 16];
+    for (unsigned i = 0; i < ARRAYSIZE(source_pixels); ++i) source_pixels[i] = 0xff28a0e8;
+    BITMAPINFO info = {0};
+    info.bmiHeader.biSize = sizeof(info.bmiHeader);
+    info.bmiHeader.biWidth = 16;
+    info.bmiHeader.biHeight = -16;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    void *bits = NULL;
+    HBITMAP image = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, NULL, 0);
+    HIMAGELIST list = ImageList_Create(16, 16, ILC_COLOR32, 1, 1);
+    int index = -1;
+    if (image && bits && list) {
+        DWORD *dib_pixels = (DWORD *)bits;
+        for (unsigned i = 0; i < ARRAYSIZE(source_pixels); ++i)
+            dib_pixels[i] = source_pixels[i];
+        index = ImageList_Add(list, image, NULL);
+    }
+    for (unsigned i = 0; i < DIB_WIDTH * DIB_HEIGHT; ++i) pixels[i] = 0xffc7ad93;
+    RECT rect = {30, 6, 82, 22};
+    HTHEME theme = OpenThemeData(window, L"BUTTON");
+    HRESULT draw = theme && index >= 0
+                 ? DrawThemeIcon(theme, dc, 1, 1, &rect, list, index) : E_HANDLE;
+    GdiFlush();
+    unsigned inside = 0, outside = 0;
+    for (int y = 0; y < DIB_HEIGHT; ++y) for (int x = 0; x < DIB_WIDTH; ++x) {
+        DWORD pixel = pixels[y * DIB_WIDTH + x] & 0x00ffffff;
+        if (x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom) {
+            if (pixel != 0x00c7ad93) ++inside;
+        } else if (pixel != 0x00c7ad93) ++outside;
+    }
+    snprintf(message, sizeof(message), "themetest DrawThemeIcon hr=%08lx inside=%u outside=%u\n",
+             (unsigned long)draw, inside, outside);
+    log_message(message);
+    if (theme) CloseThemeData(theme);
+    if (list) ImageList_Destroy(list);
+    if (image) DeleteObject(image);
+}
+
 static void verify_theme(HWND window)
 {
     static const struct {
@@ -132,6 +176,7 @@ static void verify_theme(HWND window)
     if (bitmap && pixels) {
         HGDIOBJ old = SelectObject(dc, bitmap);
         if (old && old != (HGDIOBJ)(INT_PTR)-1) {
+            if (IsThemeActive()) verify_theme_icon(window, dc, pixels);
             for (unsigned i = 0; i < sizeof(samples) / sizeof(samples[0]); ++i) {
                 if (verify_part(window, dc, pixels, samples[i].class_name, samples[i].label,
                                 samples[i].part, samples[i].state, 0)) ++rasterized;

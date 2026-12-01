@@ -700,7 +700,7 @@ def fold(out, dirs):
             os.makedirs(os.path.dirname(p), exist_ok=True)
             # NovaOS's own headers by name, so their #include_next goes on
             # to the header they extend
-            text = ('#include <%s>\n' % target[1]) if target[0] == INC else \
+            text = ('#include_next <%s>\n' % target[1]) if target[0] == INC else \
                 '#include "%s"\n' % os.path.abspath(os.path.join(*target))
             if not os.path.exists(p) or open(p).read() != text:
                 open(p, 'w').write(text)
@@ -765,8 +765,7 @@ def library(b, odir):
                 objs += built
         _core_objs.extend(windows_faces(b, odir))
         for out, members in ((lib, objs), (core_lib, _core_objs)):
-            if not os.path.exists(out) or any(os.path.getmtime(o) > os.path.getmtime(out) for o in members):
-                b.run(['lld-link', '/lib', f'/out:{out}'] + members)
+            b.run(['lld-link', '/lib', f'/out:{out}'] + members)
     return lib, core_lib
 
 
@@ -2023,8 +2022,7 @@ def test_stubs(b, odir):
         core_objs = [o for o in core_objs if os.path.basename(o)[len('xamlstub_'):-4] + '.cpp' not in CORE_STUB_RENAMES] + \
             core_variants
         for out, members in ((lib, objs), (core_lib, core_objs)):
-            if not os.path.exists(out) or any(os.path.getmtime(o) > os.path.getmtime(out) for o in members):
-                b.run(['lld-link', '/lib', f'/out:{out}'] + members)
+            b.run(['lld-link', '/lib', f'/out:{out}'] + members)
     return lib, core_lib
 
 

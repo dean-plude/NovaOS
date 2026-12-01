@@ -1,1 +1,1 @@
-#include "MicrosoftTelemetry.h"
+#pragma once

@@ -195,11 +195,12 @@ def llvm_rc():
             return 'llvm-rc' + v
     raise SystemExit('llvm-rc not found (install llvm: sudo apt install llvm)')
 
-def plan(out):
+def plan(out, *, track_headers=True):
     """Everything to compile into @out: ([(source, object, flags)], [object]);
     each goes to compile_one()."""
     global EPOCH
-    EPOCH = header_epoch()
+    if track_headers:
+        EPOCH = header_epoch()
     objdir = os.path.join(out, 'nsobj')
     os.makedirs(objdir, exist_ok=True)
     jobs, objs = [], []
@@ -229,7 +230,7 @@ def build(out, ul):
         report(list(ex.map(compile_one, jobs)))
     return link(out, ul, objs)
 
-def link(out, ul, objs):
+def link(out, ul, objs, *, cached_link=None):
     """Link the compiled @objs into netsurf.exe (build()'s second half)."""
     exe = os.path.join(out, 'netsurf.exe')
     libs = [os.path.join(ul, n + '.lib') for n in ('msvcrt', 'kernel32', 'ntdll', 'ws2_32', 'user32', 'gdi32')]
@@ -247,10 +248,14 @@ def link(out, ul, objs):
     cmd = ['lld-link', '/subsystem:console', '/entry:mainCRTStartup', '/nodefaultlib', '/stack:8388608',
            f'/out:{exe}', os.path.join(ul, 'crt0.obj'), os.path.join(ul, 'tlssup.obj'),
            '@' + rsp, res] + libs
-    r = subprocess.run(cmd, capture_output=True, text=True)
-    if r.returncode:
-        sys.stderr.write(r.stdout + r.stderr)
-        raise SystemExit(1)
+    if cached_link is None:
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode:
+            sys.stderr.write(r.stdout + r.stderr)
+            raise SystemExit(1)
+    else:
+        cached_link(cmd, [*objs, rsp, res, *libs, os.path.join(ul, 'crt0.obj'),
+                         os.path.join(ul, 'tlssup.obj')], [exe])
     print(f'netsurf: {exe} ({os.path.getsize(exe) // 1024} KB, {len(objs)} objects)')
     return [(INSTALL_DIR + '\\netsurf.exe', exe)] + resources(out)
 

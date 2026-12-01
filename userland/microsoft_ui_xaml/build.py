@@ -474,7 +474,9 @@ def fold(out, dirs, srcdirs):
             # (by its own name when it goes on with #include_next, which
             # needs it found through the include path)
             path = os.path.join(*target)
-            texts[s] = ('#include <%s>\n' % target[1]) if '#include_next' in open(path, errors='replace').read() \
+            target_text = open(path, errors='replace').read()
+            needs_next = '#include_next' in target_text or (target[1] != s and target[1].lower() == s.lower())
+            texts[s] = ('#include_next <%s>\n' % target[1]) if needs_next \
                 else '#include "%s"\n' % path
     for s in has:
         if os.path.exists(os.path.join(dirs[-1], s.replace('\\', '/'))):
@@ -548,9 +550,8 @@ def objs(b, odir):
         pch = os.path.join(odir, 'muxc_pch.pch')
         headers = [os.path.join(gen, 'projection.stamp'), os.path.abspath(__file__)] + \
             [os.path.join(r, x) for r, _, fs in os.walk(INC) for x in fs]
-        newest = max(os.path.getmtime(h) for h in headers + [os.path.join(DEV, 'dll', 'pch.h')])
-        if not os.path.exists(pch) or os.path.getmtime(pch) < newest:
-            b.run(['clang++'] + f + ['-x', 'c++-header', os.path.join(DEV, 'dll', 'pch.h'), '-o', pch])
+        b.compile_object(os.path.join(DEV, 'dll', 'pch.h'), pch, f + ['-x', 'c++-header'],
+                         headers, compiler='clang++', pch=True)
         f = f + ['-include-pch', pch]
         allsrc = [os.path.join(gendir, os.path.basename(s)) if os.path.dirname(s) == os.path.join(DEV, 'Generated') else s
                   for s in srcs] + [os.path.join(gen, 'module.g.cpp'), meta, os.path.join(HERE, 'src', 'nova.cpp')]

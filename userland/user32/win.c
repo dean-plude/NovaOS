@@ -3,6 +3,7 @@
  * windows, positions, visibility, focus and activation
  */
 #include "u32.h"
+#include <nova_control_theme.h>
 #include "../../include/nova_gui_activation.h"
 #include "../../include/nova_gui_shell.h"
 #include "../../include/nova_gui_appbar.h"
@@ -1059,6 +1060,7 @@ static HWND create_window(DWORD ex, WClass *cls, LPCWSTR title, DWORD style, int
 
     /* The menu bar */
     if (!parent && !message_only) {
+        NovaControlTheme();  /* Load the palette before WM_CREATE and the first paint. */
         if (menu) w->menu = menu;
         else if (cls->menu) w->menu = LoadMenuW(cls->inst ? cls->inst : inst, cls->menu);
         w->id = (LONG_PTR)w->menu;

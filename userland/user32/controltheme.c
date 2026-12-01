@@ -16,6 +16,8 @@ static BOOL CALLBACK load_theme_api(PINIT_ONCE once, PVOID parameter, PVOID *con
     memcpy(path + length, library, sizeof library);
     HMODULE dll = LoadLibraryW(path);
     if (!dll) return TRUE;
+    void (WINAPI *refresh)(void) = (void *)GetProcAddress(dll, "NovaThemeRefresh");
+    if (refresh) refresh();
     theme_api.open = (void *)GetProcAddress(dll, "NovaOpenControlThemeData");
     if (!theme_api.open) theme_api.open = (void *)GetProcAddress(dll, "OpenThemeDataEx");
     theme_api.close = (void *)GetProcAddress(dll, "CloseThemeData");

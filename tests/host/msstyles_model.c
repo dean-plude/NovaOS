@@ -60,7 +60,9 @@ int main(int argc, char **argv)
     uint16_t length;
     assert(MsThemeStringResource(primary, 1, &string, &length));
     assert(length == 4 && !memcmp(string, "T\0e\0s\0t\0", 8));
-    assert(!MsThemeStringResource(primary, 2, &string, &length));
+    assert(MsThemeStringResource(primary, 2, &string, &length));
+    assert(string && length == 0);
+    assert(!MsThemeStringResource(primary, 17, &string, &length));
 
     MsThemeClose(other);
     MsThemeClose(primary);

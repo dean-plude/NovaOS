@@ -598,7 +598,8 @@ int MsThemeStringResource(const MsTheme *theme, uint32_t id, const uint8_t **byt
         offset += 2;
         if ((uint32_t)units * 2 > strings.size - offset) return 0;
         if (i == id % 16) {
-            if (!units || !utf16_valid(strings.data + offset, units)) return 0;
+            /* A zero-length STRINGTABLE entry is a present empty string. */
+            if (units && !utf16_valid(strings.data + offset, units)) return 0;
             *bytes = strings.data + offset;
             *length = units;
             return 1;

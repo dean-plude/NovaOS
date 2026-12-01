@@ -4,6 +4,7 @@ from pathlib import Path
 import os
 import re
 import shutil
+import shlex
 import struct
 import subprocess
 import tempfile
@@ -127,7 +128,7 @@ class MsStylesTests(unittest.TestCase):
         cls.workdir = Path(working.name)
         cls.cli = cls.workdir / "msstyleinfo"
         cls.probe = cls.workdir / "msstyles_probe"
-        common = ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(MODEL),
+        common = shlex.split(os.environ.get("CC", "cc")) + ["-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(MODEL),
                   str(MODEL / "msstyles_resource.c"), str(MODEL / "theme_model.c")]
         subprocess.run(common + [str(ROOT / "userland/programs/msstyleinfo.c"), "-o", str(cls.cli)],
                        check=True)

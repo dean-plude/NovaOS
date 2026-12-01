@@ -51,13 +51,15 @@ def encode_source(src, mode=None, accent="default", source_dir=Path(".")):
         raise ValueError("format must be luceos-msstyles-source-v1")
     classes = src["classes"]
     accent_tokens = src.get("tokens", {}).get("accent", {})
-    if accent not in accent_tokens:
+    if accent_tokens and accent not in accent_tokens:
         raise ValueError(f"missing accent token {accent!r}")
-    hexcolor = accent_tokens[accent].lstrip("#")
-    if len(hexcolor) != 6:
-        raise ValueError("accent tokens must use #RRGGBB")
-    r, g, b = (int(hexcolor[i:i + 2], 16) for i in (0, 2, 4))
-    accent_value = f"0x00{b:02x}{g:02x}{r:02x}"
+    accent_value = None
+    if accent_tokens:
+        hexcolor = accent_tokens[accent].lstrip("#")
+        if len(hexcolor) != 6:
+            raise ValueError("accent tokens must use #RRGGBB")
+        r, g, b = (int(hexcolor[i:i + 2], 16) for i in (0, 2, 4))
+        accent_value = f"0x00{b:02x}{g:02x}{r:02x}"
     if len(classes) < 2 or classes[0].lower() != "documentation" or classes[1].lower() != "globals":
         raise ValueError("classes must begin with documentation and globals")
     cmap = b"".join((c.encode("utf-16le") + b"\0\0").ljust(align(len(c.encode("utf-16le") + b"\0\0"), 8), b"\0") for c in classes)
@@ -78,12 +80,16 @@ def encode_source(src, mode=None, accent="default", source_dir=Path(".")):
             vmap.extend(data + bytes(-len(data) % 4))
         properties = json.loads(json.dumps(v.get("properties", [])))
         for p in properties:
-            if p.get("value") == "$accent": p["value"] = accent_value
+            if p.get("value") == "$accent":
+                if accent_value is None: raise ValueError("$accent used without a source accent token palette")
+                p["value"] = accent_value
         records = [prop_record(p) for p in properties]
         keys = [(int(p["class"]), int(p.get("part", 0)), int(p.get("state", 0)), int(p["property"])) for p in properties]
         if keys != sorted(keys) or len(keys) != len(set(keys)):
             raise ValueError(f"{name}: properties must be unique and sorted by class/part/state/property")
         resources.setdefault("VARIANT", {})[name] = b"".join(records)
+    if not variant_names:
+        raise ValueError(f"no source variant matched {mode!r}")
     resources.update({"CMAP": {"CMAP": cmap}, "BCMAP": {"BCMAP": bcmap},
                       "VMAP": {"VMAP": bytes(vmap)},
                       "PACKTHEM_VERSION": {1: struct.pack("<H", 4)}})

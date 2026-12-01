@@ -110,7 +110,7 @@ typedef struct NovaWmRequest {
 /* Theme supplied logical metrics shared by frame layout and hit testing. */
 typedef struct NovaWmFrameMetricsRequest {
     NovaWmRequest header;
-    int32_t caption_height, button_width, button_height, button_gap, button_inset;
+    int32_t caption_height, button_width, close_button_width, button_height, button_gap, button_inset;
     int32_t button_side, title_alignment, corner_radius;
 } NovaWmFrameMetricsRequest;
 

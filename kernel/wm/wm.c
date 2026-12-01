@@ -2696,6 +2696,7 @@ bool WmExportSceneFrames(UINT32 session, NovaWmSceneFrame frames[WM_MAX_WINDOWS]
             .icon_kind = icon, .icon_tint = tint,
             .caption_height = frame.metrics.caption_height,
             .button_width = frame.metrics.button_width,
+            .close_button_width = frame.metrics.close_button_width,
             .button_height = frame.metrics.button_height,
             .button_gap = frame.metrics.button_gap,
             .button_inset = frame.metrics.button_inset,

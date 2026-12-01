@@ -20,7 +20,7 @@ enum { HT_NONE, HT_CLIENT, HT_CAPTION, HT_MIN, HT_MAX, HT_CLOSE, HT_RESIZE };
 
 typedef struct {
     int32_t caption_height;
-    int32_t button_width, button_height, button_gap, button_inset;
+    int32_t button_width, close_button_width, button_height, button_gap, button_inset;
     int32_t button_side, title_alignment, corner_radius;
 } WmFrameMetrics;
 

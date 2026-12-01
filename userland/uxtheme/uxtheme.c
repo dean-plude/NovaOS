@@ -15,6 +15,10 @@
 #define PRF_CLIENT_ 4
 #define OBJ_FONT_   6
 
+/* Internal typed accessors resolve only the theme's global SysMetrics class. */
+HRESULT UxthemeGetSysInt(HTHEME theme, int id, int *out);
+HRESULT UxthemeGetSysBool(HTHEME theme, int id, BOOL *out);
+
 UXAPI BOOL WINAPI IsCompositionActive(void) { return FALSE; }
 UXAPI BOOL WINAPI IsThemeDialogTextureEnabled(HWND w) { (void)w; return FALSE; }
 
@@ -65,8 +69,15 @@ UXAPI HRESULT WINAPI GetThemeSysFont(HTHEME t, int id, LOGFONTW *lf)
 UXAPI COLORREF WINAPI GetThemeSysColor(HTHEME t, int id) { (void)t; return GetSysColor(id); }
 UXAPI HBRUSH WINAPI GetThemeSysColorBrush(HTHEME t, int id) { (void)t; return GetSysColorBrush(id); }
 UXAPI int WINAPI GetThemeSysSize(HTHEME t, int id) { (void)t; return GetSystemMetrics(id); }
-UXAPI BOOL WINAPI GetThemeSysBool(HTHEME t, int id) { (void)t; (void)id; return FALSE; }
-UXAPI HRESULT WINAPI GetThemeSysInt(HTHEME t, int id, int *v) { (void)t; (void)id; (void)v; return E_HANDLE_; }
+UXAPI BOOL WINAPI GetThemeSysBool(HTHEME t, int id)
+{
+    BOOL value = FALSE;
+    return SUCCEEDED(UxthemeGetSysBool(t, id, &value)) ? value : FALSE;
+}
+UXAPI HRESULT WINAPI GetThemeSysInt(HTHEME t, int id, int *v)
+{
+    return UxthemeGetSysInt(t, id, v);
+}
 UXAPI HRESULT WINAPI GetThemeTransitionDuration(HTHEME t, int part, int from, int to, int prop, DWORD *ms)
 { (void)t; (void)part; (void)from; (void)to; (void)prop; if (ms) *ms = 0; return E_HANDLE_; }
 

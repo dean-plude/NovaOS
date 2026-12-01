@@ -444,6 +444,45 @@ UXAPI HRESULT WINAPI GetThemePropertyOrigin(HTHEME token, int part, int state, i
     return r;
 }
 
+/* System properties live in the global SysMetrics class, independently of
+ * the class associated with this HTHEME. Keep these helpers internal to
+ * UXTheme rather than resolving part/state zero on the caller's class. */
+static HRESULT get_system_scalar(HTHEME token, int id, DWORD type, void *out)
+{
+    if (!out) return E_POINTER;
+    if (id <= 0) return E_INVALIDARG;
+    const ThemeSession *view = ThemeSessionAcquire();
+    ThemeHandle *h = find_handle(view, token);
+    HRESULT r = E_HANDLE;
+    if (h) {
+        static const uint16_t globals[] = {'g','l','o','b','a','l','s',0};
+        int cls = MsThemeClass(view->model, globals);
+        MsProperty p;
+        if (cls < 0 || !MsThemeResolve(view->model, cls, 0, 0, id, &p, NULL))
+            r = PROPERTY_MISSING;
+        else if (p.type != type) r = WRONG_TYPE;
+        else if (!p.data || p.size < sizeof(uint32_t)) r = PROPERTY_MISSING;
+        else {
+            uint32_t value = MsThemeReadU32(p.data);
+            if (type == TYPE_BOOL) value = !!value;
+            memcpy(out, &value, sizeof(value));
+            r = S_OK;
+        }
+    }
+    ThemeSessionRelease();
+    return r;
+}
+
+HRESULT UxthemeGetSysInt(HTHEME token, int id, int *out)
+{
+    return get_system_scalar(token, id, TYPE_INT, out);
+}
+
+HRESULT UxthemeGetSysBool(HTHEME token, int id, BOOL *out)
+{
+    return get_system_scalar(token, id, TYPE_BOOL, out);
+}
+
 static BOOL resource_font(const uint8_t *bytes, uint16_t length, LOGFONTW *font)
 {
     /* Text font resources store a family and a point size followed by

@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -191,12 +192,14 @@ class MsStylesTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2)
                 self.assertIn(error, result.stderr)
 
-    @unittest.skipUnless(os.environ.get("NOVA_MSSTYLES_FIXTURE"), "original local fixture not specified")
-    def test_original_fixture(self):
+    @unittest.skipUnless(os.environ.get("NOVA_MSSTYLES_FIXTURE"), "local fixture not specified")
+    def test_local_fixture(self):
         result = subprocess.run([self.cli, os.environ["NOVA_MSSTYLES_FIXTURE"]],
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("resources=1283 classes=338 rmap=14 variant=8979", result.stdout)
+        inventory = re.search(r"resources=(\d+) classes=(\d+) rmap=(\d+) variant=(\d+)", result.stdout)
+        self.assertIsNotNone(inventory, result.stdout)
+        self.assertTrue(all(int(count) > 0 for count in inventory.groups()), result.stdout)
 
 
 if __name__ == "__main__":

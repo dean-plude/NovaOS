@@ -128,9 +128,12 @@ bool SettingsPaintStorageSnapshot(const NovaWmSettingsStoragePaint *snapshot, ui
 
 #define SETTINGS_THEME_CARD_H 96
 #define SETTINGS_BACKGROUND_ADD_ROW_H 44
+#define SETTINGS_VISUAL_STYLE_BROWSE_W 126
+#define SETTINGS_VISUAL_STYLE_TOGGLE_W 96
+#define SETTINGS_VISUAL_STYLE_BUTTON_H 32
 
 typedef struct SettingsBackgroundLayout {
-    int x, w, theme_y, picture_y, add_y, bottom, cols, picture_w, picture_h;
+    int x, w, visual_style_y, theme_y, picture_y, add_y, bottom, cols, picture_w, picture_h;
 } SettingsBackgroundLayout;
 
 typedef const UINT32 *(*SettingsGetBackgroundPixels)(void *context, unsigned slot);
@@ -140,12 +143,29 @@ static inline SettingsBackgroundLayout SettingsBackgroundLayoutOf(int x, int y, 
     int cols = w / 180 > 4 ? w / 180 : 4;
     int pw = (w - (cols - 1) * 12) / cols;
     int ph = pw * 9 / 16;
-    int theme_y = y + SETTINGS_DISPLAY_CHIP_H + 16;
+    int visual_style_y = y + SETTINGS_DISPLAY_CHIP_H + 16;
+    int theme_y = visual_style_y + 100;
     int picture_y = theme_y + 26 + SETTINGS_THEME_CARD_H + 30 + 22 + 26;
     int rows = ((int)pictures + cols - 1) / cols;
     int add_y = picture_y + rows * (ph + 42) + (pictures ? 0 : 26) + 10;
     int bottom = add_y + 26 + (candidates ? (int)candidates * SETTINGS_BACKGROUND_ADD_ROW_H : 26);
-    return (SettingsBackgroundLayout){x, w, theme_y, picture_y, add_y, bottom, cols, pw, ph};
+    return (SettingsBackgroundLayout){x, w, visual_style_y, theme_y, picture_y, add_y, bottom,
+                                     cols, pw, ph};
+}
+
+static inline GdiRect SettingsVisualStyleToggleButton(const SettingsBackgroundLayout *a)
+{
+    return SETTINGS_RECT(a->x + a->w - SETTINGS_VISUAL_STYLE_TOGGLE_W,
+                         a->visual_style_y + 52,
+                         SETTINGS_VISUAL_STYLE_TOGGLE_W, SETTINGS_VISUAL_STYLE_BUTTON_H);
+}
+
+static inline GdiRect SettingsVisualStyleBrowseButton(const SettingsBackgroundLayout *a)
+{
+    return SETTINGS_RECT(a->x + a->w - SETTINGS_VISUAL_STYLE_TOGGLE_W - 8 -
+                         SETTINGS_VISUAL_STYLE_BROWSE_W,
+                         a->visual_style_y + 52,
+                         SETTINGS_VISUAL_STYLE_BROWSE_W, SETTINGS_VISUAL_STYLE_BUTTON_H);
 }
 
 static inline GdiRect SettingsPersonalizationTabRect(int x, int y, unsigned tab)

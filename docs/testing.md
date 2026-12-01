@@ -99,9 +99,10 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   in a console window and through a pseudo console gives the same
   cells), `conptytest` (a terminal host types into, resizes and exits an
   interactive `cmd.exe` through `CreatePseudoConsole`), `guitest auto`,
-  `inputtest` (side buttons, horizontal wheel, volume keys), `usbcheck`
-  (media keys, AC Pan, pen pressure, tilt and twist, virtio pens and
-  tablets), `anitest` (animated cursors and program pointers),
+  `nova-wm.exe` denies role registration when launched from the
+  Terminal, `inputtest` (side buttons, horizontal wheel, volume keys),
+  `usbcheck` (media keys, AC Pan, pen pressure, tilt and twist, virtio
+  pens and tablets), `anitest` (animated cursors and program pointers),
   `cursortest` (system pointers, SetSystemCursor, cursors at the display
   scale), `bmpcurtest` (1-, 4-, 8- and 16-bit DIB sections, cursors from
   bitmaps with alpha or monochrome masks), `pentest` (a pen as
@@ -119,8 +120,11 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   process see; user32's controls, menus, scroll bars, dialogs, metrics
   and fonts at 192 DPI; per-thread awareness contexts; controls and
   dialogs rescaled when a window's DPI changes, comctl32 at 192 DPI, and
-  coordinates converted between awareness contexts), `disptest`,
-  `icutest` (ICU and locales, 64- and 32-bit), `apiinfotest`
+  coordinates converted between awareness contexts), `appbartest`
+  (canonical app-bar registration, stacked work-area reservations,
+  notifications and HWND cleanup), `windowenumtest` (USER32 enumeration
+  across desktop processes), `disptest`, `icutest` (ICU and locales, 64-
+  and 32-bit), `apiinfotest`
   (Windows.Foundation.Metadata.ApiInformation: API contracts, types,
   members; 64- and 32-bit), `comptest` (Windows.UI.Composition: visuals,
   colour, surface and linear gradient brushes, a desktop window target,

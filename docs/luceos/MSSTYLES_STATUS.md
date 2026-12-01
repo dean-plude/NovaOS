@@ -4,7 +4,9 @@ Baseline del lavoro su `main` `0eddbb71`, con il reader PE già presente e il co
 
 ## Fixture e inventario
 
-La fixture fornita è un PE32+ x64 di 1.491.088 byte. Il suo SHA-256 è `7688fe0d80089f04eba381ecd853ab84b00dbd7e5d1d42b7ec724a3ba2332010`. L'analisi host ha rilevato `PACKTHEM_VERSION=4`, la variante `Normal` / `NormalColor` / `NormalSize`, 338 classi, 8.979 record della variante, 14 record `RMAP`, 1.267 risorse `IMAGE` e 3 `STREAM`. Revisione Windows, UBR e lingua non sono stati forniti. La fixture e gli screenshot che ne contengono le risorse risiedono nell'area locale di test.
+La fixture singola iniziale è un PE32+ x64 di 1.491.088 byte. Il suo SHA-256 è `7688fe0d80089f04eba381ecd853ab84b00dbd7e5d1d42b7ec724a3ba2332010`. L'analisi host ha rilevato `PACKTHEM_VERSION=4`, la variante `Normal` / `NormalColor` / `NormalSize`, 338 classi, 8.979 record della variante, 14 record `RMAP`, 1.267 risorse `IMAGE` e 3 `STREAM`. Revisione Windows, UBR e lingua non sono stati forniti. La fixture e gli screenshot che ne contengono le risorse risiedono nell'area locale di test.
+
+L'archivio completo `aero11-24H2.7z` aggiunto successivamente contiene un altro `aero.msstyles` PE32+ di 1.491.088 byte, `aero11-24H2.theme`, `aero.msstyles.mui`, `aerolite.msstyles.mui`, `shellstyle.dll`, `shellstyle.dll.mui` e `ThemeTool.exe`. Il suo `.theme` seleziona `NormalColor` / `NormalSize`, indica `SystemMode=Dark` e `AppMode=Dark`, e punta a `Themes\aero11-24H2\aero.msstyles`. Il digest del `.msstyles` è `41dccfde125e68a229faa9413d6d19b3a0b26a17c472553ed1251cdabd3ea19a`, diverso dalla fixture iniziale. Il parser host rileva `PACKTHEM_VERSION=4`, 338 classi, 8.993 record della variante e 1.287 risorse totali. Tutti i file estratti restano in `build/m8/evidence/aero11-24H2/`; la verifica guest e gli screenshot M8 precedenti usano la fixture singola iniziale, non questa variante.
 
 ## Implementazione
 
@@ -14,6 +16,7 @@ La fixture fornita è un PE32+ x64 di 1.491.088 byte. Il suo SHA-256 è `7688fe0
 | UXTheme e GDI | Handle associati alla generazione, query tipizzate, override HWND, dimensioni e testo. Il renderer decodifica PNG/BMP e stream con atlas, seleziona sprite e DPI, usa clipping, alpha e nine-slice tramite GDI. |
 | Controlli | USER32 usa UXTheme per pulsanti, edit, combo, listbox, scrollbar e menu. COMCTL32 usa lo stesso renderer per ListView, TreeView, TabControl, ProgressBar, TrackBar, Toolbar, Header, StatusBar, UpDown e Tooltip. I tooltip supportano tracking esplicito, hover e callback ANSI e Unicode. |
 | Attivazione | `NovaApplyTheme` convalida i byte prima della pubblicazione. Il Registry per utente conserva percorso, digest, variante e generazione. I consumer mantengono il proprio snapshot e le finestre ricevono `WM_THEMECHANGED`. |
+| Impostazioni | Personalizzazione mostra la selezione attiva tramite `GetCurrentThemeName`, apre un file `.msstyles`, passa al classico e riattiva l’ultimo tema. Il percorso dell’ultimo file scelto è salvato nelle preferenze personali dell’utente. |
 | Decorazioni | Il compositor disegna le parti `WINDOW` nelle aree di caption, bottoni e bordi definite dalla geometria M7, scalando gli asset con il target. Le parti senza disegno disponibile usano il percorso classico. |
 
 ## Verifiche eseguite
@@ -23,8 +26,10 @@ La fixture fornita è un PE32+ x64 di 1.491.088 byte. Il suo SHA-256 è `7688fe0
 | Build macOS | Kernel e immagine avviabile prodotti con LLVM 18, userland x64 e WoW64. I sorgenti del motore e dei consumer corrispondono a `37139c5a`. Per la generazione dell’immagine è inclusa anche la correzione di build `0f97fe72`. |
 | QEMU 11.1.3, compositor Ring 3 | Avvio alla risoluzione di 1920 × 1080 e scala 1. La gallery e Notepad mostrano decorazioni `WINDOW` della fixture. La caption della stessa finestra cambia raster passando al classico. |
 | Fixture originale, x64 e WoW64 | 21 su 22 prove DIB hanno modificato pixel. `LISTVIEW` parte 1, stato 3, è assente nella classe base e usa il fallback. La variante con namespace `Explorer::ListView` contiene quella parte. |
+| Archivio Aero 11 24H2 | Inventario host completato e quattro test modello passati con la nuova fixture. Quattro test passano anche con la fixture iniziale. La verifica visuale nel guest resta da eseguire su questa variante. |
 | Persistenza dopo riavvio | Con la stessa unità dati e un nuovo processo compositor Ring 3, la gallery x64 aperta senza parametri ha riutilizzato Aero e ridisegnato 21 parti su 22. |
 | Cambio dal vivo | Applicazione del tema originale, sostituzione con una fixture sintetica differente, riapplicazione di Aero e passaggio al classico. Il tema malformato ha restituito `0x8007000D` lasciando attivo Aero. La disattivazione da WoW64 ha notificato anche il processo x64 già aperto. Il classico ha prodotto zero disegni DIB tematici. |
+| Impostazioni x64 e WoW64 | `settings.exe` compilato e collegato per entrambe le architetture. In QEMU il controllo interno ha superato 157 verifiche e la pagina Personalizzazione con il dialogo di scelta `.msstyles` è stata acquisita. L'applicazione del file dal dialogo resta da verificare. |
 
 Le catture a pieno schermo e i log QEMU sono in `build/m8/evidence/`. `desktop-aero.png` mostra la caption attiva di Notepad e quella inattiva della gallery. `gallery-x64-aero.png`, `gallery-x86-aero.png`, `gallery-x86-classic.png` e `gallery-aero-after-reboot.png` documentano i due ABI, il fallback e la persistenza. `qemu-gallery.log` e `serial.log` contengono le prove per classe, parte e stato. Il digest dell’originale e quello della copia sul disco dati coincidevano anche dopo l’arresto di QEMU. I file originali e le catture restano locali.
 
@@ -34,10 +39,11 @@ Sul Mac, eseguire le prove del modello con `NOVA_MSSTYLES_FIXTURE=/percorso/aero
 
 ## Build e limiti
 
-- Quattro test host sono passati su macOS con ASan e UBSan e `NOVA_MSSTYLES_FIXTURE` impostata sul file originale. Coprono fixture sintetiche PE32/PE32+, varianti, ereditarietà, framing, risorse malformate e inventario originale. L'hash coincide prima e dopo l'esecuzione.
+- Quattro test host sono passati su macOS con ASan e UBSan e `NOVA_MSSTYLES_FIXTURE` impostata sul file originale. Coprono fixture sintetiche PE32/PE32+, varianti, ereditarietà, framing, risorse malformate e inventario originale. Sulla variante Aero 11 24H2 e sulla fixture iniziale sono passati anche i quattro test host senza sanitizer. Il controllo dell'inventario locale accetta conteggi specifici per ciascuna variante.
 - Compilazione e linking COFF di UXTheme, USER32, COMCTL32, `msstyleinfo` e `themetest` per x64 e x86. Il controllo dei manifest di build è passato.
 - La build macOS parte da un export di `main` `37139c5a` su APFS case-sensitive. Questo preserva i nomi distinti richiesti dagli include WinUI e KMDF e lascia intatte le modifiche locali. KMDF e UMDF usano `NOVA_MINGW_INCLUDE`. Per i sorgenti WinUI invariati sono stati riusati oggetti della build macOS precedente. La configurazione locale di verifica esclude NetSurf e usa il payload DOS precompilato della baseline tramite `NOVA_MSDOS_PAYLOAD`.
-- Il file fornito contiene riferimenti a stringhe e font che non risiedono nel PE. Le query restituiscono l'assenza del dato e, durante il paint, GDI può usare il font del DC. Non è stato fornito il companion `.mui`.
+- Il renderer non carica ancora i companion `.mui` né interpreta il file `.theme` dell'archivio. Le stringhe e i font esterni non disponibili dalle query possono ancora ricadere sul font del DC.
+- Il gate `G-MSSTYLE-ORIGINAL` resta aperto: il pacchetto allegato è etichettato 24H2, ma non include i metadati UBR/firma richiesti e qui non è disponibile un oracolo Windows per confrontare HRESULT e pixel. La seconda variante 24H2 ha inventario e test host, non una prova guest.
 - La redirezione fra COMCTL32 classica e v6 tramite activation context resta limitata all’implementazione preesistente del loader.
 - `HTTB_SIZINGTEMPLATE`, i glifi da font e le opzioni avanzate di compositing del testo restano fuori dalla compatibilità verificata.
 - La geometria delle decorazioni usa le stesse dimensioni e aree di hit test del window manager. Il gate comparativo `G-MSSTYLE-ORIGINAL` resta aperto per l’oracolo Windows, la parità e le configurazioni DPI oltre la scala verificata in QEMU.

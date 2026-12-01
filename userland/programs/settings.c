@@ -381,6 +381,14 @@ static void personalization_click(HWND w, const SettingsFrame *f, int x, int y)
         return;
     }
     SettingsBackgroundLayout a = SettingsBackgroundLayoutOf(f->px, top, f->pw, picture_count, 1);
+    if (inside(SettingsVisualStyleBrowseButton(&a), x, y)) {
+        choose_visual_style(w);
+        return;
+    }
+    if (inside(SettingsVisualStyleToggleButton(&a), x, y)) {
+        toggle_visual_style(w);
+        return;
+    }
     for (unsigned i = 0; i < NOVA_WM_WALLPAPER_THEME_COUNT; ++i) {
         if (!inside(SettingsBackgroundThemeRect(&a, i), x, y)) continue;
         if (!apply_personalization(w, i, NULL))
@@ -685,6 +693,12 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         if (current_page == PAGE_DISPLAY) {
             cancel_display_drag(w);
             refresh_display();
+            InvalidateRect(w, NULL, FALSE);
+        }
+        return 0;
+    case WM_THEMECHANGED:
+        if (current_page == PAGE_PERSONALIZATION) {
+            load_visual_style_selection();
             InvalidateRect(w, NULL, FALSE);
         }
         return 0;

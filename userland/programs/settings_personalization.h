@@ -2,6 +2,7 @@
 #pragma once
 
 #include "../../include/nova_wallpaper_theme.h"
+#include "../../include/nova_theme.h"
 
 typedef struct GpImage GpImage;
 typedef struct GpGraphics GpGraphics;
@@ -87,7 +88,63 @@ static BackgroundPicture pictures[NOVA_WM_SETTINGS_BACKGROUND_MAX_PICTURES];
 static unsigned picture_count;
 static unsigned selected_theme;
 static WCHAR selected_picture[MAX_PATH];
+static WCHAR last_visual_style[MAX_PATH];
+static char visual_style_label[MAX_PATH];
+static bool visual_style_enabled;
 static ULONG_PTR gdiplus;
+static LPCWSTR picture_basename(LPCWSTR path);
+
+static void visual_style_name(LPCWSTR path, char *out, size_t out_size)
+{
+    char full[MAX_PATH * 4];
+    if (!WideCharToMultiByte(CP_UTF8, 0, path, -1, full, sizeof(full), NULL, NULL)) {
+        snprintf(out, out_size, "Installed visual style");
+        return;
+    }
+    char *file = strrchr(full, '\\');
+    if (!file) file = strrchr(full, '/');
+    char *folder = NULL;
+    if (file) {
+        *file++ = 0;
+        char *separator = strrchr(full, '\\');
+        if (!separator) separator = strrchr(full, '/');
+        folder = separator ? separator + 1 : full;
+    }
+    if (folder && *folder)
+        snprintf(out, out_size, "%.96s\\%.96s", folder, file);
+    else
+        snprintf(out, out_size, "%.192s", file ? file : full);
+}
+
+static void load_visual_style_selection(void)
+{
+    WCHAR path[MAX_PATH] = {0};
+    visual_style_label[0] = 0;
+    visual_style_enabled = FALSE;
+    if (SUCCEEDED(GetCurrentThemeName(path, MAX_PATH, NULL, 0, NULL, 0)) && path[0]) {
+        visual_style_enabled = TRUE;
+        lstrcpynW(last_visual_style, path, MAX_PATH);
+        RegSetKeyValueW(HKEY_CURRENT_USER, personalization_key, L"VisualStyle",
+                        REG_SZ, last_visual_style,
+                        (lstrlenW(last_visual_style) + 1) * sizeof(WCHAR));
+    } else {
+        DWORD bytes = sizeof(last_visual_style);
+        if (RegGetValueW(HKEY_CURRENT_USER, personalization_key, L"VisualStyle", RRF_RT_REG_SZ,
+                         NULL, last_visual_style, &bytes) != ERROR_SUCCESS)
+            last_visual_style[0] = 0;
+        last_visual_style[MAX_PATH - 1] = 0;
+    }
+    if (!visual_style_enabled) lstrcpynW(path, last_visual_style, MAX_PATH);
+    if (!path[0]) {
+        strcpy(visual_style_label, "Classic");
+        return;
+    }
+
+    char name[196];
+    visual_style_name(path, name, sizeof(name));
+    if (visual_style_enabled) snprintf(visual_style_label, sizeof(visual_style_label), "%s", name);
+    else snprintf(visual_style_label, sizeof(visual_style_label), "Classic (last used: %s)", name);
+}
 
 static void release_pictures(void)
 {
@@ -135,6 +192,7 @@ static bool wallpaper_path(WCHAR path[MAX_PATH], LPCWSTR filename)
 static void load_personalization(void)
 {
     release_pictures();
+    load_visual_style_selection();
     if (!gdiplus) {
         const GdiplusStartupInput input = {.version = 1};
         if (GdiplusStartup(&gdiplus, &input, NULL) != 0) gdiplus = 0;
@@ -252,6 +310,42 @@ static void add_picture(HWND window)
         return;
     }
     load_personalization();
+}
+
+static void choose_visual_style(HWND window)
+{
+    WCHAR source[MAX_PATH] = {0};
+    OPENFILENAMEW dialog = {
+        .lStructSize = sizeof(dialog), .hwndOwner = window,
+        .lpstrFilter = L"Windows visual styles (*.msstyles)\0*.msstyles\0All files (*.*)\0*.*\0\0",
+        .nFilterIndex = 1, .lpstrFile = source, .nMaxFile = MAX_PATH,
+        .lpstrInitialDir = L"C:\\Windows\\Resources\\Themes",
+        .lpstrTitle = L"Choose a Windows visual style", .lpstrDefExt = L"msstyles",
+        .Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST,
+    };
+    if (!GetOpenFileNameW(&dialog)) return;
+    HRESULT result = NovaApplyTheme(source, NULL, NULL);
+    if (FAILED(result)) {
+        MessageBoxW(window, L"This visual style could not be loaded. The current selection is unchanged.",
+                    L"Personalization", MB_OK | MB_ICONWARNING);
+        return;
+    }
+    load_visual_style_selection();
+    InvalidateRect(window, NULL, FALSE);
+}
+
+static void toggle_visual_style(HWND window)
+{
+    HRESULT result = EnableTheming(!visual_style_enabled);
+    if (FAILED(result)) {
+        MessageBoxW(window, visual_style_enabled ?
+                    L"The classic visual style could not be selected." :
+                    L"The previous visual style could not be enabled. Choose a .msstyles file first.",
+                    L"Personalization", MB_OK | MB_ICONWARNING);
+        return;
+    }
+    load_visual_style_selection();
+    InvalidateRect(window, NULL, FALSE);
 }
 
 static DWORD preview_argb(uint32_t color, unsigned opacity)
@@ -375,6 +469,17 @@ static void background_card(GdiRect card, bool selected)
 
 static void paint_personalization(SettingsBackgroundLayout a)
 {
+    GdiTextBold(a.x, a.visual_style_y, "Windows visual style", UI_TEXT);
+    GdiTextT(a.x, a.visual_style_y + 30, visual_style_label, UI_TEXT2);
+    GdiRect browse = SettingsVisualStyleBrowseButton(&a);
+    GdiRoundRect(browse, 6, UI_ACCENT, GDI_TRANSPARENT);
+    GdiTextCenter(browse.x, browse.y + 7, browse.w, "Browse...", UI_BG);
+    GdiRect toggle = SettingsVisualStyleToggleButton(&a);
+    GdiRoundRect(toggle, 6, UI_CARD, GDI_TRANSPARENT);
+    GdiRoundBorderAlpha(toggle, 6, UI_LINE, 255);
+    GdiTextCenter(toggle.x, toggle.y + 7, toggle.w,
+                  visual_style_enabled ? "Classic" : "Enable", UI_TEXT);
+
     GdiTextBold(a.x, a.theme_y, "Theme", UI_TEXT);
 
     BackgroundPreview preview = {0};

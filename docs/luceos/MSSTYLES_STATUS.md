@@ -18,6 +18,8 @@ La build incrementale completa via `scripts/build-macos.sh --jobs 8` è riuscita
 
 La prova QEMU aggiornata, con immagine `build/nova.img` e copia di lavoro separata dei dati, ha passato x64 e WoW64: rendering del tema originale, fallback Classic, rifiuto del file malformato, cambio visivo con fixture sintetica, propagazione del cambio tra processi e persistenza dopo reboot. I probe DIB BUTTON/WINDOW caption/close hanno disegnato 12/12 casi per ABI alle quattro DPI richieste. Il caso base `LISTVIEW` part 1/state 3 resta assente e usa fallback. Log e schermate sono locali in `build/m8/evidence-rerun-master-dpi/`; il confronto Windows e la geometria WM multi-monitor/per-DPI restano aperti.
 
+La regressione `test_msstyles_standard_frame.py` passa sulla fixture Windows originale e sul log QEMU: i quattro ID Aqua `0x7f01–0x7f04` non si risolvono su WINDOW caption attiva/inattiva, le query runtime restituiscono not-found e il WM applica le metriche standard di fallback. Questa evidenza riguarda la fixture originale testata e non sostituisce la verifica Windows di hit testing.
+
 Baseline del lavoro su `main` `0eddbb71`, con il reader PE già presente e il compositor Ring 3 derivato da M7. La build di verifica usa `NOVA_WM_SCENE_TEST=ON` e `NOVA_WM_SURFACES_ONLY=ON`.
 
 ## Fixture e inventario

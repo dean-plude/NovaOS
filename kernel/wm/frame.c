@@ -15,14 +15,15 @@
 
 #define CORNER   8
 #define DEFAULT_BUTTON_W 46
+#define DEFAULT_BUTTON_H WM_TITLEBAR_H
 
 static WmFrameMetrics frame_metrics = {
-    WM_TITLEBAR_H, DEFAULT_BUTTON_W, WM_TITLEBAR_H, 0, 0,
+    WM_TITLEBAR_H, DEFAULT_BUTTON_W, 0, DEFAULT_BUTTON_H, 0, 0,
     WM_FRAME_BUTTONS_RIGHT, WM_FRAME_TITLE_LEFT, CORNER,
 };
 
 static const WmFrameMetrics default_metrics = {
-    WM_TITLEBAR_H, DEFAULT_BUTTON_W, WM_TITLEBAR_H, 0, 0,
+    WM_TITLEBAR_H, DEFAULT_BUTTON_W, 0, DEFAULT_BUTTON_H, 0, 0,
     WM_FRAME_BUTTONS_RIGHT, WM_FRAME_TITLE_LEFT, CORNER,
 };
 
@@ -33,6 +34,7 @@ bool WmFrameSetMetrics(const WmFrameMetrics *m)
 {
     if (!m || m->caption_height < 16 || m->caption_height > 128 ||
         m->button_width < 12 || m->button_width > 96 ||
+        (m->close_button_width && (m->close_button_width < 12 || m->close_button_width > 96)) ||
         m->button_height < 12 || m->button_height > m->caption_height ||
         m->button_gap < 0 || m->button_gap > 32 || m->button_inset < 0 || m->button_inset > 128 ||
         (m->button_side != WM_FRAME_BUTTONS_RIGHT && m->button_side != WM_FRAME_BUTTONS_LEFT) ||
@@ -54,23 +56,34 @@ GdiRect WmFrameButtonRectWithMetrics(GdiRect f, UINT32 style, bool fixed_size, i
                                      const WmFrameMetrics *requested)
 {
     const WmFrameMetrics *m = requested && requested->caption_height ? requested : &default_metrics;
-    int slot;
+    int close_width = m->close_button_width ? m->close_button_width : m->button_width;
     if (m->button_side == WM_FRAME_BUTTONS_LEFT) {
         static const int order[] = {HT_CLOSE, HT_MIN, HT_MAX};
-        slot = 0;
+        int x = f.x + m->button_inset;
         for (unsigned i = 0; i < sizeof(order) / sizeof(order[0]); ++i) {
-            if (order[i] == part) break;
-            if (WmFrameHasButton(style, fixed_size, order[i])) ++slot;
+            int current = order[i];
+            if (!WmFrameHasButton(style, fixed_size, current)) continue;
+            int width = current == HT_CLOSE ? close_width : m->button_width;
+            if (current == part)
+                return RECT(x, f.y + (m->caption_height - m->button_height) / 2,
+                            width, m->button_height);
+            x += width + m->button_gap;
         }
-        return RECT(f.x + m->button_inset + slot * (m->button_width + m->button_gap),
-                    f.y + (m->caption_height - m->button_height) / 2,
-                    m->button_width, m->button_height);
+        return RECT(0, 0, 0, 0);
     }
-    slot = (part == HT_CLOSE) ? 1 : (part == HT_MAX) ? 2 :
-           WmFrameHasButton(style, fixed_size, HT_MAX) ? 3 : 2;
-    return RECT(f.x + f.w - slot * m->button_width,
-                f.y + (m->caption_height - m->button_height) / 2,
-                m->button_width, m->button_height);
+    static const int order[] = {HT_CLOSE, HT_MAX, HT_MIN};
+    int right = f.x + f.w - m->button_inset;
+    for (unsigned i = 0; i < sizeof(order) / sizeof(order[0]); ++i) {
+        int current = order[i];
+        if (!WmFrameHasButton(style, fixed_size, current)) continue;
+        int width = current == HT_CLOSE ? close_width : m->button_width;
+        right -= width;
+        if (current == part)
+            return RECT(right, f.y + (m->caption_height - m->button_height) / 2,
+                        width, m->button_height);
+        right -= m->button_gap;
+    }
+    return RECT(0, 0, 0, 0);
 }
 
 GdiRect WmFrameButtonRect(GdiRect f, UINT32 style, bool fixed_size, int part)

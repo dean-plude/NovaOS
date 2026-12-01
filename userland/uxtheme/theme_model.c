@@ -317,7 +317,7 @@ static int payload_valid(const uint8_t *data, uint32_t size, uint32_t type)
         return size >= 2 && !(size & 1) && !le16(data + size - 2) &&
                utf16_valid(data, size / 2 - 1);
     case TMT_INTLIST:
-        return size >= 4 && !(size & 3) && MsThemeReadU32(data) <= size / 4 - 1;
+        return !size || (!(size & 3) && MsThemeReadU32(data) <= size / 4 - 1);
     default:
         return 1;    /* Unknown records have already passed framing validation. */
     }
@@ -334,6 +334,54 @@ static int compare_keys(const uint8_t *record, int cls, int part, int state, int
     return 0;
 }
 
+static int compare_property_records(const uint8_t *a, const uint8_t *b)
+{
+    int a_cls = MsThemeReadI32(a + 8), b_cls = MsThemeReadI32(b + 8);
+    int a_part = MsThemeReadI32(a + 12), b_part = MsThemeReadI32(b + 12);
+    int a_state = MsThemeReadI32(a + 16), b_state = MsThemeReadI32(b + 16);
+    int a_prop = MsThemeReadI32(a), b_prop = MsThemeReadI32(b);
+    int a_fields[] = {a_cls, a_part, a_state, a_prop};
+    int b_fields[] = {b_cls, b_part, b_state, b_prop};
+    for (unsigned i = 0; i < 4; ++i) {
+        if (a_fields[i] != b_fields[i]) return a_fields[i] < b_fields[i] ? -1 : 1;
+    }
+    return 0;
+}
+
+static int sort_property_offsets(PropertyTable *table)
+{
+    if (table->count < 2) return 1;
+    uint32_t *scratch = allocate(table->count * sizeof(*scratch));
+    if (!scratch) return 0;
+
+    uint32_t *source = table->offsets, *destination = scratch;
+    for (uint32_t width = 1; width < table->count; width *= 2) {
+        for (uint32_t start = 0; start < table->count; start += width * 2) {
+            uint32_t middle = start + width;
+            uint32_t end = middle + width;
+            if (middle > table->count) middle = table->count;
+            if (end > table->count) end = table->count;
+            uint32_t left = start, right = middle, out = start;
+            while (left < middle && right < end) {
+                const uint8_t *a = table->base + source[left];
+                const uint8_t *b = table->base + source[right];
+                destination[out++] = compare_property_records(a, b) <= 0
+                                   ? source[left++] : source[right++];
+            }
+            while (left < middle) destination[out++] = source[left++];
+            while (right < end) destination[out++] = source[right++];
+        }
+        uint32_t *swap = source;
+        source = destination;
+        destination = swap;
+        if (width > table->count / 2) break;
+    }
+    if (source != table->offsets)
+        memcpy(table->offsets, source, table->count * sizeof(*source));
+    release(scratch);
+    return 1;
+}
+
 static int read_properties(const MsTheme *theme, const MsResource *map, PropertyTable *out)
 {
     uint32_t capacity = map->size / PROPERTY_HEADER_SIZE;
@@ -343,7 +391,6 @@ static int read_properties(const MsTheme *theme, const MsResource *map, Property
     if (!out->offsets) return 0;
 
     uint32_t offset = 0;
-    const uint8_t *previous = NULL;
     while (offset < map->size) {
         if (map->size - offset < PROPERTY_HEADER_SIZE) return 0;
         const uint8_t *record = map->data + offset;
@@ -355,26 +402,23 @@ static int read_properties(const MsTheme *theme, const MsResource *map, Property
         uint32_t id = MsThemeReadU32(record + 20);
         uint32_t size = MsThemeReadU32(record + 28);
         uint32_t next = offset + PROPERTY_HEADER_SIZE;
-        if (prop <= 0 || !type || cls < 0 || cls >= theme->class_count || part < 0 || state < 0 ||
-            size > MAX_THEME_BYTES || (previous && compare_keys(previous, cls, part, state, prop) > 0))
+        if (!prop || prop < -1 || !type || cls < 0 || cls >= theme->class_count || part < 0 || state < 0 ||
+            size > MAX_THEME_BYTES)
             return 0;
 
-        if (id) {
-            if ((type == TMT_FILENAME && !asset(&theme->image, id)) ||
-                (type == TMT_DISKSTREAM && !asset(&theme->stream, id)) ||
-                (type == TMT_STREAM && !asset(&theme->stream, id)))
-                return 0;
-        } else {
+        /* Some distributable styles retain property records for assets they
+         * removed from the PE. Keep those records: MsThemeResource resolves
+         * the reference lazily, so drawing can fall back when it is absent. */
+        if (!id) {
             uint32_t padded = (size + 7) & ~UINT32_C(7);
             if (padded > map->size - next || !payload_valid(map->data + next, size, type))
                 return 0;
             next += padded;
         }
-        out->offsets[out->count++] = offset;
+        if (prop > 0) out->offsets[out->count++] = offset;
         offset = next;
-        previous = record;
     }
-    return 1;
+    return sort_property_offsets(out);
 }
 
 static int validate_resource(const MsResource *resource, void *context)

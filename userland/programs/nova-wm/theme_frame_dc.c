@@ -8,6 +8,7 @@ __declspec(dllimport) long __stdcall NtNovaWmCtl(const NovaWmRequest *, unsigned
 
 enum { AQUA_FRAME_METRICS = 0x7f01, AQUA_FRAME_LAYOUT = 0x7f02,
        AQUA_CORNER_RADIUS = 0x7f03, AQUA_TITLE_ALIGNMENT = 0x7f04 };
+enum { TMT_CAPTIONMARGINS = 3603 };
 
 static HDC dc;
 static HBITMAP image;
@@ -19,6 +20,11 @@ static uint64_t cached_generation;
 static uint64_t metrics_epoch, metrics_generation;
 static bool metrics_logged;
 static uint32_t frame_parts_logged;
+
+static int logical_metric(int device_pixels, unsigned dpi)
+{
+    return dpi ? (int)(((int64_t)device_pixels * 96 + dpi / 2) / dpi) : device_pixels;
+}
 
 uint64_t NovaWmThemeGeneration(void)
 {
@@ -32,8 +38,8 @@ void NovaWmSyncFrameMetrics(uint64_t epoch, unsigned dpi)
     NovaWmFrameMetricsRequest request = {
         .header = {.size = sizeof(request), .version = NOVA_WM_PROTOCOL_VERSION,
                    .operation = NOVA_WM_FRAME_METRICS_APPLY, .epoch = epoch},
-        .caption_height = 32, .button_width = 46, .button_height = 32,
-        .button_gap = 0, .button_inset = 0, .button_side = 0,
+        .caption_height = 32, .button_width = 46, .close_button_width = 0,
+        .button_height = 32, .button_gap = 0, .button_inset = 0, .button_side = 0,
         .title_alignment = 0, .corner_radius = 8,
     };
     HTHEME theme = (HTHEME)NovaWmOpenFrameTheme(dpi);
@@ -58,6 +64,7 @@ void NovaWmSyncFrameMetrics(uint64_t epoch, unsigned dpi)
              * target and theme bitmaps are device-scaled. */
             request.caption_height = metrics.left;
             request.button_width = metrics.top;
+            request.close_button_width = request.button_width;
             request.button_height = metrics.right;
             request.button_gap = metrics.bottom;
             request.button_inset = layout.x;
@@ -69,6 +76,38 @@ void NovaWmSyncFrameMetrics(uint64_t epoch, unsigned dpi)
                    request.button_gap, request.button_inset, request.button_side,
                    request.title_alignment, request.corner_radius, dpi);
             fflush(stdout);
+        } else {
+            /* Stock MSStyles describe WINDOW geometry through their caption
+             * and button parts. Read those sizes instead of substituting
+             * Aqua-specific frame dimensions. */
+            SIZE caption_size = {0}, min_size = {0}, max_size = {0}, close_size = {0};
+            RECT caption_bounds;
+            HRESULT hr_caption = GetThemePartSize(theme, NULL, 1, 1, NULL, TS_TRUE, &caption_size);
+            if (SUCCEEDED(hr_caption) && caption_size.cx > 0 && caption_size.cy > 0) {
+                caption_bounds = (RECT){0, 0, caption_size.cx, caption_size.cy};
+                HRESULT hr_min = GetThemePartSize(theme, NULL, 15, 1, &caption_bounds, TS_TRUE, &min_size);
+                HRESULT hr_max = GetThemePartSize(theme, NULL, 17, 1, &caption_bounds, TS_TRUE, &max_size);
+                HRESULT hr_close = GetThemePartSize(theme, NULL, 18, 1, &caption_bounds, TS_TRUE, &close_size);
+                if (SUCCEEDED(hr_min) && SUCCEEDED(hr_max) && SUCCEEDED(hr_close)) {
+                    request.caption_height = logical_metric(caption_size.cy, dpi);
+                    request.button_width = logical_metric(min_size.cx > max_size.cx ?
+                                                          min_size.cx : max_size.cx, dpi);
+                    request.close_button_width = logical_metric(close_size.cx, dpi);
+                    int height = min_size.cy > max_size.cy ? min_size.cy : max_size.cy;
+                    if (close_size.cy > height) height = close_size.cy;
+                    request.button_height = logical_metric(height, dpi);
+                    if (request.button_height > request.caption_height)
+                        request.button_height = request.caption_height;
+                    MARGINS caption_margins = {0};
+                    if (SUCCEEDED(GetThemeMargins(theme, NULL, 1, 1, TMT_CAPTIONMARGINS,
+                                                  NULL, &caption_margins)))
+                        request.button_inset = logical_metric(caption_margins.cxRightWidth, dpi);
+                    printf("nova-wm: standard frame metrics caption=%d button=%d close=%d height=%d gap=%d inset=%d dpi=%u\n",
+                           request.caption_height, request.button_width, request.close_button_width,
+                           request.button_height, request.button_gap, request.button_inset, dpi);
+                    fflush(stdout);
+                }
+            }
         }
     }
     long status = NtNovaWmCtl(&request.header, sizeof(request), NULL, 0);

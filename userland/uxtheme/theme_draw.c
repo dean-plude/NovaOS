@@ -296,9 +296,15 @@ static ImageChoice choose_image(const ThemePart *part, const RECT *bounds, BOOL 
     static const int min_size[] = {3404, 3405, 3406, 3407, 3408, 3410, 3411};
     ImageChoice base = {resource_id(part, glyph ? TMT_GLYPHIMAGEFILE : TMT_IMAGEFILE, TMT_FILENAME), 96};
     int glyph_type = value(part, TMT_GLYPHTYPE, TMT_ENUM, GLYPH_NONE);
-    if (!glyph && base.id && glyph_type == GLYPH_IMAGE) return base;
+    if (glyph && base.id) return base;
+    /* A number of Windows styles keep the button plate in IMAGEFILE and put
+     * its DPI glyphs in IMAGEFILE1..7. Do not select one of those glyphs as
+     * the plate when the part declares a separate image glyph. */
+    if (!glyph && base.id && glyph_type == GLYPH_IMAGE &&
+        !resource_id(part, TMT_GLYPHIMAGEFILE, TMT_FILENAME)) return base;
     int selection = value(part, TMT_IMAGESELECTTYPE, TMT_ENUM, SELECT_NONE);
     ImageChoice selected = {0, 96}, first = {0, 96};
+    int64_t selected_area = -1;
     for (unsigned i = 0; i < ARRAYSIZE(images); ++i) {
         uint32_t id = resource_id(part, images[i], TMT_FILENAME);
         if (!id) continue;
@@ -308,8 +314,22 @@ static ImageChoice choose_image(const ThemePart *part, const RECT *bounds, BOOL 
         if (selection == SELECT_DPI && dpi > 0 && dpi <= (int)part->dpi) selected = current;
         if (selection == SELECT_SIZE && bounds) {
             SIZE minimum;
-            if ((dimensions(part, min_size[i], &minimum) || image_dimensions(part, id, &minimum)) &&
-                width(bounds) >= minimum.cx && height(bounds) >= minimum.cy) selected = current;
+            BOOL have_minimum = dimensions(part, min_size[i], &minimum);
+            if (have_minimum) {
+                minimum.cx = scaled(minimum.cx, part->dpi, 96);
+                minimum.cy = scaled(minimum.cy, part->dpi, 96);
+            } else if (image_dimensions(part, id, &minimum)) {
+                minimum.cx = scaled(minimum.cx, part->dpi, current.dpi);
+                minimum.cy = scaled(minimum.cy, part->dpi, current.dpi);
+                have_minimum = TRUE;
+            }
+            if (have_minimum && width(bounds) >= minimum.cx && height(bounds) >= minimum.cy) {
+                int64_t area = (int64_t)minimum.cx * minimum.cy;
+                if (area > selected_area) {
+                    selected = current;
+                    selected_area = area;
+                }
+            }
         }
     }
     if (selected.id) return selected;
@@ -402,7 +422,14 @@ static SIZE desired_size(const ThemePart *part, const Sprite *sprite, int sizing
         }
     } else if (bounds) {
         int w = width(bounds), h = height(bounds);
-        if (value(part, TMT_UNIFORMSIZING, TMT_BOOL, FALSE)) {
+        /* In a split image, IMAGEFILE is a stretchable plate. Its strip
+         * can be only a few pixels wide. Apply uniform sizing to the glyph
+         * instead of preserving the aspect ratio of that strip. */
+        BOOL split_image = sizing == SIZING_STRETCH &&
+            value(part, TMT_GLYPHTYPE, TMT_ENUM, GLYPH_NONE) == GLYPH_IMAGE &&
+            resource_id(part, TMT_IMAGEFILE, TMT_FILENAME) &&
+            !resource_id(part, TMT_GLYPHIMAGEFILE, TMT_FILENAME);
+        if (!split_image && value(part, TMT_UNIFORMSIZING, TMT_BOOL, FALSE)) {
             if (w * result.cy < h * result.cx) h = scaled(result.cy, w, result.cx);
             else w = scaled(result.cx, h, result.cy);
         }
@@ -602,6 +629,12 @@ static HRESULT paint_borderfill(const ThemePart *part, HDC dc, const RECT *rect,
     return gradient(part, dc, &inside, mode == FILL_VERTGRADIENT);
 }
 
+static SIZE glyph_size(const ThemePart *part, const Sprite *sprite)
+{
+    return (SIZE){higher(1, scaled(width(&sprite->source), part->dpi, sprite->dpi)),
+                  higher(1, scaled(height(&sprite->source), part->dpi, sprite->dpi))};
+}
+
 static HRESULT paint_image(const ThemePart *part, const Sprite *sprite, HDC dc,
                            const RECT *clip, const RECT *bounds, int sizing, BOOL glyph)
 {
@@ -612,9 +645,15 @@ static HRESULT paint_image(const ThemePart *part, const Sprite *sprite, HDC dc,
         DeleteDC(source);
         return E_FAIL;
     }
-    SIZE size = glyph ? (SIZE){lower(width(bounds), width(&sprite->source)),
-                               lower(height(bounds), height(&sprite->source))}
+    SIZE size = glyph ? glyph_size(part, sprite)
                       : desired_size(part, sprite, sizing, bounds);
+    if (glyph && (size.cx > width(bounds) || size.cy > height(bounds))) {
+        int w = width(bounds), h = height(bounds);
+        if ((int64_t)w * size.cy < (int64_t)h * size.cx)
+            size = (SIZE){w, higher(1, scaled(size.cy, w, size.cx))};
+        else
+            size = (SIZE){higher(1, scaled(size.cx, h, size.cy)), h};
+    }
     RECT dst = aligned_rect(part, bounds, size);
     BOOL painted;
     if (sizing == SIZING_TRUE) {
@@ -699,6 +738,28 @@ HRESULT MsThemeDrawBackground(MsThemeDrawCache *cache, const MsTheme *theme, int
     return hr;
 }
 
+static void include_glyph_size(ThemePart *part, const RECT *bounds, SIZE *size)
+{
+    if (value(part, TMT_GLYPHTYPE, TMT_ENUM, GLYPH_NONE) != GLYPH_IMAGE) return;
+    Sprite glyph;
+    if (FAILED(load_sprite(part, bounds, TRUE, 0, &glyph))) return;
+
+    SIZE extent = glyph_size(part, &glyph);
+    if (!value(part, TMT_GLYPHONLY, TMT_BOOL, FALSE)) {
+        MsProperty margins;
+        if (property(part, TMT_SIZINGMARGINS, TMT_MARGINS, &margins) &&
+            margins.data && margins.size >= 16) {
+            int left = lower(DRAW_LIMIT, higher(0, MsThemeReadI32(margins.data)));
+            int right = lower(DRAW_LIMIT, higher(0, MsThemeReadI32(margins.data + 4)));
+            /* The top and bottom slices already belong to the plate's
+             * natural height. The glyph is drawn over them. */
+            extent.cx += scaled(left + right, part->dpi, 96);
+        }
+    }
+    size->cx = higher(size->cx, extent.cx);
+    size->cy = higher(size->cy, extent.cy);
+}
+
 HRESULT MsThemeDrawPartSize(MsThemeDrawCache *cache, const MsTheme *theme, int cls,
                             UINT dpi, int part, int state, const RECT *bounds,
                             THEMESIZE kind, SIZE *size, BOOL force_stretch)
@@ -721,6 +782,10 @@ HRESULT MsThemeDrawPartSize(MsThemeDrawCache *cache, const MsTheme *theme, int c
     SIZE minimum;
     if (kind == TS_MIN && dimensions(&part_info, TMT_MINSIZE, &minimum)) {
         *size = (SIZE){scaled(minimum.cx, dpi, 96), scaled(minimum.cy, dpi, 96)};
+        AcquireSRWLockExclusive(&part_info.cache->lock);
+        include_glyph_size(&part_info, bounds, size);
+        ReleaseSRWLockExclusive(&part_info.cache->lock);
+        clear_cache(&temporary);
         return S_OK;
     }
     AcquireSRWLockExclusive(&part_info.cache->lock);
@@ -729,7 +794,9 @@ HRESULT MsThemeDrawPartSize(MsThemeDrawCache *cache, const MsTheme *theme, int c
     if (SUCCEEDED(hr)) {
         int sizing = force_stretch ? SIZING_STRETCH : value(&part_info, TMT_SIZINGTYPE, TMT_ENUM, SIZING_STRETCH);
         *size = kind == TS_DRAW ? desired_size(&part_info, &sprite, sizing, bounds)
-                                 : (SIZE){width(&sprite.source), height(&sprite.source)};
+              : (SIZE){scaled(width(&sprite.source), dpi, sprite.dpi),
+                       scaled(height(&sprite.source), dpi, sprite.dpi)};
+        if (kind != TS_DRAW) include_glyph_size(&part_info, bounds, size);
     }
     ReleaseSRWLockExclusive(&part_info.cache->lock);
     clear_cache(&temporary);

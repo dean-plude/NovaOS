@@ -2999,7 +2999,8 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         } else if (q.operation == NOVA_WM_FRAME_METRICS_APPLY) {
             WmFrameMetrics metrics = {
                 request.frame_metrics.caption_height, request.frame_metrics.button_width,
-                request.frame_metrics.button_height, request.frame_metrics.button_gap,
+                request.frame_metrics.close_button_width, request.frame_metrics.button_height,
+                request.frame_metrics.button_gap,
                 request.frame_metrics.button_inset, request.frame_metrics.button_side,
                 request.frame_metrics.title_alignment, request.frame_metrics.corner_radius,
             };

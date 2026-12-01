@@ -71,11 +71,11 @@ typedef struct NovaWmSceneFrame {
     NovaWmSceneRect frame, client;   /* desktop logical pixels */
     uint32_t style, accent, client_bg, flags, hover;
     uint32_t icon_scale, icon_kind, icon_tint;
-    int32_t caption_height, button_width, button_height, button_gap, button_inset;
+    int32_t caption_height, button_width, close_button_width, button_height, button_gap, button_inset;
     uint32_t button_side, title_alignment;
     int32_t corner_radius;
     char title[NOVA_WM_SCENE_TITLE_MAX];
 } NovaWmSceneFrame;
 
-_Static_assert(sizeof(NovaWmSceneFrame) == 216, "WM scene frame ABI");
-_Static_assert(offsetof(NovaWmSceneFrame, title) == 152, "WM scene frame title ABI");
+_Static_assert(sizeof(NovaWmSceneFrame) == 224, "WM scene frame ABI");
+_Static_assert(offsetof(NovaWmSceneFrame, title) == 156, "WM scene frame title ABI");

@@ -4,7 +4,8 @@
  * inline, over the counted-buffer routines it does have
  */
 #pragma once
-#include_next <ntstrsafe.h>
+/* The case overlay can resolve ntstrsafe.h back to this wrapper. */
+#include <ddk/ntstrsafe.h>
 
 #ifndef NTSTRSAFE_UNICODE_STRING_MAX_CCH
 #define NTSTRSAFE_UNICODE_STRING_MAX_CCH 32767

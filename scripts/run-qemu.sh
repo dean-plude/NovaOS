@@ -19,9 +19,25 @@
 
 set -euo pipefail
 
-DISK_IMG="${1:-nova.img}"
-OVMF_CODE="${2:-/usr/share/OVMF/OVMF_CODE.fd}"
-OVMF_VARS="${3:-/usr/share/OVMF/OVMF_VARS.fd}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+DISK_IMG="${1:-$ROOT_DIR/build/nova.img}"
+
+# Debian and Homebrew package the same firmware under different names.
+if [ -n "${2:-}" ]; then
+    OVMF_CODE="$2"
+elif [ "$(uname)" = Darwin ] && command -v brew >/dev/null 2>&1; then
+    OVMF_CODE="$(brew --prefix qemu)/share/qemu/edk2-x86_64-code.fd"
+else
+    OVMF_CODE="/usr/share/OVMF/OVMF_CODE.fd"
+fi
+if [ -n "${3:-}" ]; then
+    OVMF_VARS="$3"
+elif [ "$(uname)" = Darwin ] && command -v brew >/dev/null 2>&1; then
+    OVMF_VARS="$(brew --prefix qemu)/share/qemu/edk2-i386-vars.fd"
+else
+    OVMF_VARS="/usr/share/OVMF/OVMF_VARS.fd"
+fi
 GDB_MODE=0
 
 # Parse remaining args
@@ -43,14 +59,14 @@ fi
 
 if [ ! -f "$DISK_IMG" ]; then
     echo "ERROR: Disk image not found: $DISK_IMG"
-    echo "Run 'cmake --build .' to build first."
+    echo "Build it with: cmake --build '$ROOT_DIR/build'"
     exit 1
 fi
 
 if [ ! -f "$OVMF_CODE" ]; then
     echo "ERROR: OVMF firmware not found: $OVMF_CODE"
-    echo "Install: sudo apt install ovmf"
-    echo "Then set OVMF path: cmake -DOVMF_CODE=/path/to/OVMF_CODE.fd .."
+    echo "Install OVMF (Linux: sudo apt install ovmf; macOS: brew install qemu),"
+    echo "or pass its path as the second argument."
     exit 1
 fi
 

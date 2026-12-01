@@ -125,8 +125,7 @@ def static_lib(b, odir):
     lib = os.path.join(odir, 'msvcprt_static.lib')
     with STATIC_LIB:
         objs = compile_stl(b, odir, IMPLIB, 'msvcprt_')
-        if not os.path.exists(lib) or any(os.path.getmtime(o) > os.path.getmtime(lib) for o in objs):
-            b.run(['lld-link', '/lib', f'/out:{lib}'] + objs)
+        b.run(['lld-link', '/lib', f'/out:{lib}'] + objs)
     return lib
 
 

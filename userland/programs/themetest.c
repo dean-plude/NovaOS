@@ -29,7 +29,7 @@ static void log_message(const char *text)
 }
 
 static DWORD verify_part(HWND window, HDC dc, DWORD *pixels, LPCWSTR class_name,
-                         const char *label, int part, int state)
+                         const char *label, int part, int state, UINT dpi)
 {
     char message[240];
     RECT rect = {0, 0, DIB_WIDTH, DIB_HEIGHT};
@@ -43,7 +43,8 @@ static DWORD verify_part(HWND window, HDC dc, DWORD *pixels, LPCWSTR class_name,
     int image_count = 0;
     PROPERTYORIGIN origin = PO_NOTFOUND;
     BOOL defined = FALSE;
-    HTHEME theme = OpenThemeData(window, class_name);
+    HTHEME theme = dpi ? OpenThemeDataForDpi(window, class_name, dpi)
+                       : OpenThemeData(window, class_name);
     if (theme) {
         defined = IsThemePartDefined(theme, part, 0);
         color_result = GetThemeColor(theme, part, state, TMT_TEXTCOLOR_ID, &color);
@@ -133,9 +134,21 @@ static void verify_theme(HWND window)
         if (old && old != (HGDIOBJ)(INT_PTR)-1) {
             for (unsigned i = 0; i < sizeof(samples) / sizeof(samples[0]); ++i) {
                 if (verify_part(window, dc, pixels, samples[i].class_name, samples[i].label,
-                                samples[i].part, samples[i].state)) ++rasterized;
+                                samples[i].part, samples[i].state, 0)) ++rasterized;
+            }
+            static const UINT dpis[] = {96, 120, 144, 192};
+            unsigned dpi_rasterized = 0;
+            for (unsigned i = 0; i < sizeof(dpis) / sizeof(dpis[0]); ++i) {
+                char label[48];
+                snprintf(label, sizeof(label), "BUTTON dpi=%u", dpis[i]);
+                if (verify_part(window, dc, pixels, L"BUTTON", label, 1, 1, dpis[i]))
+                    ++dpi_rasterized;
             }
             SelectObject(dc, old);
+            snprintf(message, sizeof(message), "themetest DPI x%u  |  BUTTON samples painted %u/%u\n",
+                     (unsigned)(sizeof(void *) * 8), dpi_rasterized,
+                     (unsigned)(sizeof(dpis) / sizeof(dpis[0])));
+            log_message(message);
         }
     }
     if (bitmap) DeleteObject(bitmap);

@@ -83,8 +83,8 @@ static DWORD choose_effect(DWORD keys, DWORD offered)
         if (available & DROPEFFECT_MOVE) return DROPEFFECT_MOVE;
         return DROPEFFECT_NONE;
     }
-    if (offered & DROPEFFECT_COPY) return DROPEFFECT_COPY;
     if (offered & DROPEFFECT_MOVE) return DROPEFFECT_MOVE;
+    if (offered & DROPEFFECT_COPY) return DROPEFFECT_COPY;
     return DROPEFFECT_NONE;
 }
 

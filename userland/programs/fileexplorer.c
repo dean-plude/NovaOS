@@ -125,6 +125,7 @@ static UINT dpi = 96;
 static HFONT font;
 static HFONT navigation_font;
 static HFONT navigation_heading_font;
+static HFONT view_switch_font;
 static BOOL fonts(HWND w);
 static bool navigate(HWND w, const WCHAR *path, bool remember);
 static BOOL breadcrumb_navigate(void *context, LPCWSTR path);
@@ -2513,19 +2514,23 @@ static BOOL create_view_switch_bar(HWND w)
         0, 0, 0, 0, w, NULL, GetModuleHandleW(NULL), NULL);
     if (!view_switch_bar) return FALSE;
     SendMessageW(view_switch_bar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
-    static const WCHAR labels[] = L"List\0Details\0";
+    /* These two footer actions are icon-only in Explorer.  Segoe UI Symbol
+     * provides the compact native list glyphs without painting in Explorer. */
+    static const WCHAR labels[] = L"\x2630\0\x2637\0";
     int first = (int)SendMessageW(view_switch_bar, TB_ADDSTRINGW, 0, (LPARAM)labels);
     if (first < 0) return FALSE;
     TBBUTTON buttons[2] = {
         {.iBitmap = I_IMAGENONE, .idCommand = CMD_EXPLORER_VIEW_LIST,
-         .fsState = TBSTATE_ENABLED, .fsStyle = BTNS_BUTTON | BTNS_AUTOSIZE | BTNS_SHOWTEXT | BTNS_CHECKGROUP,
+         .fsState = TBSTATE_ENABLED, .fsStyle = BTNS_BUTTON | BTNS_SHOWTEXT | BTNS_CHECKGROUP,
          .iString = first},
         {.iBitmap = I_IMAGENONE, .idCommand = CMD_EXPLORER_VIEW_DETAILS,
-         .fsState = TBSTATE_ENABLED, .fsStyle = BTNS_BUTTON | BTNS_AUTOSIZE | BTNS_SHOWTEXT | BTNS_CHECKGROUP,
+         .fsState = TBSTATE_ENABLED, .fsStyle = BTNS_BUTTON | BTNS_SHOWTEXT | BTNS_CHECKGROUP,
          .iString = first + 1},
     };
     if (!SendMessageW(view_switch_bar, TB_ADDBUTTONSW, ARRAYSIZE(buttons), (LPARAM)buttons))
         return FALSE;
+    SendMessageW(view_switch_bar, TB_SETBUTTONSIZE, 0,
+                 MAKELONG(px(40), px(32)));
     SendMessageW(view_switch_bar, TB_GETMAXSIZE, 0, (LPARAM)&view_switch_size);
     view_switch_size.cx += px(8);
     SendMessageW(view_switch_bar, TB_CHECKBUTTON, CMD_EXPLORER_VIEW_DETAILS, TRUE);
@@ -2682,6 +2687,8 @@ static BOOL fonts(HWND w)
     if (font) DeleteObject(font);
     if (navigation_font) DeleteObject(navigation_font);
     navigation_font = NULL;
+    if (view_switch_font) DeleteObject(view_switch_font);
+    view_switch_font = NULL;
     font = CreateFontW(-px(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0,
                        ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Inter");
     if (file_list) SendMessageW(file_list, WM_SETFONT, (WPARAM)font, TRUE);
@@ -2718,11 +2725,16 @@ static BOOL fonts(HWND w)
                      (WPARAM)(navigation_font ? navigation_font : font), TRUE);
     if (breadcrumb) ExplorerBreadcrumbSetFont(breadcrumb, font);
     if (view_switch_bar) {
-        SendMessageW(view_switch_bar, WM_SETFONT, (WPARAM)font, TRUE);
+        view_switch_font = CreateFontW(-px(16), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                                       DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY,
+                                       DEFAULT_PITCH, L"Segoe UI Symbol");
+        SendMessageW(view_switch_bar, WM_SETFONT,
+                     (WPARAM)(view_switch_font ? view_switch_font : font), TRUE);
+        SendMessageW(view_switch_bar, TB_SETBUTTONSIZE, 0,
+                     MAKELONG(px(40), px(32)));
         SIZE ideal = {0};
         SendMessageW(view_switch_bar, TB_GETMAXSIZE, 0, (LPARAM)&ideal);
         view_switch_size = ideal;
-        view_switch_size.cx += px(8);
     }
     if (tabs) ExplorerTabsSetFont(tabs, font);
     return font != NULL;

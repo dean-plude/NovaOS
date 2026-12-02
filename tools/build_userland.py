@@ -21,6 +21,9 @@ Compiles, with clang --target=x86_64-pc-windows-msvc and lld-link:
 and writes GENERATED_C: every file pulled in with .incbin plus a table the
 kernel uses to install them on drive C: at boot.  Set NOVA_NO_NETSURF=1 to
 leave the browser out (it is most of the build time and image size).
+With --program-only NAME, only the x64 program and its declared DLL/startup
+dependencies are built; GENERATED_C is still required for CLI compatibility
+but is not read or rewritten.
 """
 import fcntl, functools, glob, hashlib, os, re, shutil, subprocess, sys, tempfile, threading, time, types
 

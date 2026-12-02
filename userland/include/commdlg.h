@@ -47,6 +47,9 @@ typedef struct {
     DWORD dwReserved, FlagsEx;
 } OPENFILENAMEA, *LPOPENFILENAMEA;
 
+#define OPENFILENAME_SIZE_VERSION_400 \
+    ((DWORD)__builtin_offsetof(OPENFILENAMEW, pvReserved))
+
 /* 32-bit Windows packs these structures to 1 byte (PRINTDLG is 66 bytes there) */
 #ifndef _WIN64
 #pragma pack(push, 1)

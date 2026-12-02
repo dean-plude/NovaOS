@@ -12,6 +12,7 @@
 #include <propsys.h>
 #include <propkey.h>
 #include <commctrl.h>
+#include <commdlg.h>
 #include <shellapi.h>
 
 /* Statically imported from testdll.dll */
@@ -31,6 +32,30 @@ static void shell_file_type_name(void)
         &info, sizeof(info), SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES);
     CHECK(result != 0);
     CHECK(!lstrcmpW(info.szTypeName, L"Text Document"));
+}
+
+static void common_dialog_public_abi(void)
+{
+    HMODULE module = LoadLibraryW(L"comdlg32.dll");
+    CHECK(module != NULL);
+    if (!module) return;
+    typedef BOOL (WINAPI *GetOpenFileNameWProc)(LPOPENFILENAMEW);
+    typedef DWORD (WINAPI *CommDlgExtendedErrorProc)(void);
+    GetOpenFileNameWProc open_dialog = (GetOpenFileNameWProc)GetProcAddress(module, "GetOpenFileNameW");
+    CommDlgExtendedErrorProc extended_error =
+        (CommDlgExtendedErrorProc)GetProcAddress(module, "CommDlgExtendedError");
+    CHECK(open_dialog != NULL);
+    CHECK(extended_error != NULL);
+    if (open_dialog && extended_error) {
+        OPENFILENAMEW input = {0};
+        WCHAR output[MAX_PATH] = {0};
+        input.lStructSize = 1; /* Reject before reading fields beyond the legacy ABI prefix. */
+        input.lpstrFile = output;
+        input.nMaxFile = ARRAYSIZE(output);
+        CHECK(!open_dialog(&input));
+        CHECK(extended_error() == CDERR_STRUCTSIZE);
+    }
+    FreeLibrary(module);
 }
 
 static volatile int tls_ok;
@@ -1572,6 +1597,7 @@ int main(int argc, char **argv)
     ordinals();
     imagelist_stream();
     shell_file_type_name();
+    common_dialog_public_abi();
     shell_folders();
     shell_file_operations();
     shell_recent_docs_path_formats();

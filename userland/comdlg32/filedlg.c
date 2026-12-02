@@ -823,6 +823,17 @@ void fd_close(FileDlg *d, int code) { if (d->hwnd) EndDialog(d->hwnd, code); }
  * ----------------------------------------------------------------------- */
 typedef OPENFILENAMEW OPENFILENAMEW_;
 typedef OPENFILENAMEA OPENFILENAMEA_;
+#if defined(_WIN64)
+_Static_assert(__builtin_offsetof(OPENFILENAMEW_, pvReserved) == 136,
+               "OPENFILENAMEW ABI prefix changed");
+_Static_assert(__builtin_offsetof(OPENFILENAMEA_, pvReserved) == 136,
+               "OPENFILENAMEA ABI prefix changed");
+#else
+_Static_assert(__builtin_offsetof(OPENFILENAMEW_, pvReserved) == 76,
+               "OPENFILENAMEW ABI prefix changed");
+_Static_assert(__builtin_offsetof(OPENFILENAMEA_, pvReserved) == 76,
+               "OPENFILENAMEA ABI prefix changed");
+#endif
 
 #define OFN_READONLY_          OFN_READONLY
 #define OFN_OVERWRITEPROMPT_   OFN_OVERWRITEPROMPT
@@ -838,12 +849,39 @@ typedef OPENFILENAMEA OPENFILENAMEA_;
 #define CDERR_STRUCTSIZE_      0x0001
 #define FNERR_BUFFERTOOSMALL_  0x3003
 
+static BOOL copy_initial_file_name(WCHAR *destination, size_t capacity,
+                                   LPCWSTR source, DWORD source_capacity)
+{
+    if (!destination || !capacity || !source || !source_capacity) return FALSE;
+    size_t limit = capacity - 1;
+    if (limit > source_capacity) limit = source_capacity;
+    size_t length = 0;
+    while (length < limit && source[length]) {
+        destination[length] = source[length];
+        ++length;
+    }
+    destination[length] = 0;
+    /* A non-terminated input buffer is invalid, rather than a path prefix. */
+    return length < source_capacity && (length < limit || !source[length]);
+}
+
+static BOOL convert_initial_file_name(WCHAR *destination, DWORD capacity,
+                                      LPCSTR source, DWORD source_capacity)
+{
+    if (!destination || !capacity || !source || !source_capacity) return FALSE;
+    DWORD length = 0;
+    while (length < source_capacity && source[length]) ++length;
+    if (length == source_capacity || length >= capacity || length >= INT_MAX) return FALSE;
+    return MultiByteToWideChar(CP_ACP, 0, source, (int)length + 1,
+                               destination, (int)capacity) != 0;
+}
+
 CDAPI DWORD WINAPI CommDlgExtendedError(void) { return g_error; }
 
 static BOOL file_dialog(OPENFILENAMEW_ *o, BOOL save)
 {
     g_error = 0;
-    if (!o || o->lStructSize < 76 /* the oldest OPENFILENAME */) { g_error = CDERR_STRUCTSIZE_; return FALSE; }
+    if (!o || o->lStructSize < OPENFILENAME_SIZE_VERSION_400) { g_error = CDERR_STRUCTSIZE_; return FALSE; }
     if (!o->lpstrFile || !o->nMaxFile) { g_error = CDERR_INITIALIZATION_; return FALSE; }
 
     FileDlg *d = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *d);
@@ -872,7 +910,12 @@ static BOOL file_dialog(OPENFILENAMEW_ *o, BOOL save)
 
     /* the file box: a name, or a path whose folder is where to start */
     WCHAR init[MAX_PATH];
-    wcopy(init, o->lpstrFile, MAX_PATH);
+    if (!copy_initial_file_name(init, ARRAYSIZE(init), o->lpstrFile, o->nMaxFile)) {
+        HeapFree(GetProcessHeap(), 0, f);
+        HeapFree(GetProcessHeap(), 0, d);
+        g_error = CDERR_INITIALIZATION_;
+        return FALSE;
+    }
     if (init[0] && !has_wild(init)) {
         const WCHAR *l = leaf(init);
         if (l != init) {
@@ -982,7 +1025,7 @@ static WCHAR *a2w(const char *s)
 static BOOL file_dialog_a(OPENFILENAMEA_ *o, BOOL save)
 {
     g_error = 0;
-    if (!o || o->lStructSize < 76) { g_error = CDERR_STRUCTSIZE_; return FALSE; }
+    if (!o || o->lStructSize < OPENFILENAME_SIZE_VERSION_400) { g_error = CDERR_STRUCTSIZE_; return FALSE; }
     if (!o->lpstrFile || !o->nMaxFile) { g_error = CDERR_INITIALIZATION_; return FALSE; }
     OPENFILENAMEW_ w = { 0 };
     w.lStructSize = sizeof w;
@@ -990,18 +1033,24 @@ static BOOL file_dialog_a(OPENFILENAMEA_ *o, BOOL save)
     w.hInstance = o->hInstance;
     w.lpstrFilter = multi_a2w(o->lpstrFilter);
     w.nFilterIndex = o->nFilterIndex;
-    DWORD cap = o->nMaxFile < 32768 ? 32768 : o->nMaxFile;
+    DWORD cap = FD_NAMES + MAX_PATH + 2;
     w.lpstrFile = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(WCHAR) * cap);
     w.nMaxFile = cap;
-    if (w.lpstrFile) MultiByteToWideChar(CP_ACP, 0, o->lpstrFile, -1, w.lpstrFile, (int)cap);
-    WCHAR title[MAX_PATH];
+    BOOL input_ok = w.lpstrFile && convert_initial_file_name(w.lpstrFile, cap,
+                                                              o->lpstrFile, o->nMaxFile);
+    WCHAR title[MAX_PATH] = {0};
     if (o->lpstrFileTitle) { w.lpstrFileTitle = title; w.nMaxFileTitle = MAX_PATH; }
     w.lpstrInitialDir = a2w(o->lpstrInitialDir);
     w.lpstrTitle = a2w(o->lpstrTitle);
     w.Flags = o->Flags;
     w.lpstrDefExt = a2w(o->lpstrDefExt);
 
-    BOOL ok = w.lpstrFile && file_dialog(&w, save);
+    BOOL conversion_failed = (o->lpstrFilter && !w.lpstrFilter) ||
+                             (o->lpstrInitialDir && !w.lpstrInitialDir) ||
+                             (o->lpstrTitle && !w.lpstrTitle) ||
+                             (o->lpstrDefExt && !w.lpstrDefExt);
+    BOOL ok = input_ok && !conversion_failed && file_dialog(&w, save);
+    if (!input_ok || conversion_failed) g_error = CDERR_INITIALIZATION_;
     if (ok) {
         /* the result: one path or a NUL-separated list */
         int n = 0;
@@ -1020,8 +1069,12 @@ static BOOL file_dialog_a(OPENFILENAMEA_ *o, BOOL save)
             WideCharToMultiByte(CP_ACP, 0, w.lpstrFile, n, o->lpstrFile, (int)o->nMaxFile, 0, 0);
             o->nFileOffset = (WORD)WideCharToMultiByte(CP_ACP, 0, w.lpstrFile, w.nFileOffset, 0, 0, 0, 0);
             o->nFileExtension = w.nFileExtension ? (WORD)WideCharToMultiByte(CP_ACP, 0, w.lpstrFile, w.nFileExtension, 0, 0, 0, 0) : 0;
-            if (o->lpstrFileTitle && o->nMaxFileTitle)
-                WideCharToMultiByte(CP_ACP, 0, title, -1, o->lpstrFileTitle, (int)o->nMaxFileTitle, 0, 0);
+            if (o->lpstrFileTitle && o->nMaxFileTitle) {
+                int title_capacity = o->nMaxFileTitle > INT_MAX ? INT_MAX : (int)o->nMaxFileTitle;
+                if (!WideCharToMultiByte(CP_ACP, 0, title, -1, o->lpstrFileTitle,
+                                         title_capacity, 0, 0))
+                    o->lpstrFileTitle[0] = 0;
+            }
             o->nFilterIndex = w.nFilterIndex;
             o->Flags = w.Flags;
         }

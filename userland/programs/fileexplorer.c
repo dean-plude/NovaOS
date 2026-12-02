@@ -77,6 +77,10 @@ static HIMAGELIST command_images;
 static HWND address_bar;
 static BOOL address_edit_mode;
 static BOOL shell_operation_cancelled;
+static HWND navigation_background;
+static HWND navigation_quick_heading;
+static HWND navigation_network_heading;
+static HWND navigation_separator;
 static HWND navigation_tree;
 static HWND file_list;
 static ExplorerDropTarget *file_drop_target;
@@ -120,6 +124,7 @@ static int preview_selection = -1;
 static UINT dpi = 96;
 static HFONT font;
 static HFONT navigation_font;
+static HFONT navigation_heading_font;
 static BOOL fonts(HWND w);
 static bool navigate(HWND w, const WCHAR *path, bool remember);
 static BOOL breadcrumb_navigate(void *context, LPCWSTR path);
@@ -1012,6 +1017,11 @@ static LRESULT CALLBACK navigation_keys(HWND h, UINT message, WPARAM wp, LPARAM 
 
 static BOOL create_navigation_tree(HWND w)
 {
+    navigation_background = CreateWindowExW(0, L"STATIC", L"",
+                                             WS_CHILD | WS_VISIBLE,
+                                             0, 0, 0, 0, w, NULL,
+                                             GetModuleHandleW(NULL), NULL);
+    if (!navigation_background) return FALSE;
     navigation_tree = CreateWindowExW(0, WC_TREEVIEWW, NULL,
                                       WS_CHILD | WS_VISIBLE | WS_TABSTOP | TVS_SHOWSELALWAYS,
                                       0, 0, 0, 0, w, (HMENU)(INT_PTR)101,
@@ -1049,7 +1059,7 @@ static BOOL create_navigation_tree(HWND w)
     for (unsigned i = 0; i < ARRAYSIZE(navigation_entries); ++i) {
         const ExplorerNavigationItem *entry = &navigation_entries[i];
         WCHAR label[64];
-        wcscpy(label, entry->label);
+        wcscpy(label, entry->route == NAV_HEADER ? L"" : entry->label);
         TVINSERTSTRUCTW insert;
         memset(&insert, 0, sizeof(insert));
         insert.hParent = TVI_ROOT;
@@ -1078,6 +1088,17 @@ static BOOL create_navigation_tree(HWND w)
     SendMessageW(navigation_tree, TVM_SETITEMHEIGHT, px(52), 0);
     SendMessageW(navigation_tree, TVM_SETBKCOLOR, 0, RGB(243, 243, 243));
     SendMessageW(navigation_tree, TVM_SETTEXTCOLOR, 0, RGB(35, 35, 35));
+    navigation_quick_heading = CreateWindowExW(0, L"STATIC", L"Quick access",
+        WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE, 0, 0, 0, 0, w, NULL,
+        GetModuleHandleW(NULL), NULL);
+    navigation_network_heading = CreateWindowExW(0, L"STATIC", L"Network",
+        WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE, 0, 0, 0, 0, w, NULL,
+        GetModuleHandleW(NULL), NULL);
+    navigation_separator = CreateWindowExW(0, L"STATIC", L"",
+        WS_CHILD | WS_VISIBLE | SS_ETCHEDHORZ, 0, 0, 0, 0, w, NULL,
+        GetModuleHandleW(NULL), NULL);
+    if (!navigation_quick_heading || !navigation_network_heading || !navigation_separator)
+        return FALSE;
     sync_navigation_selection();
     return TRUE;
 }
@@ -1779,6 +1800,9 @@ static void layout_file_list(HWND w)
                          ? content_height - navigation_top_inset : 0,
                      SWP_NOZORDER | SWP_NOACTIVATE);
     }
+    if (navigation_background)
+        SetWindowPos(navigation_background, HWND_BOTTOM, 0, content_y, side_width,
+                     content_height, SWP_NOACTIVATE);
     if (file_list) {
         int list_inset = px(23), list_top_inset = px(13);
         SendMessageW(file_list, LVM_SETBKCOLOR, 0, RGB(250, 250, 250));
@@ -1788,6 +1812,26 @@ static void layout_file_list(HWND w)
                      content_height > list_top_inset ? content_height - list_top_inset : 0,
                      SWP_NOZORDER | SWP_NOACTIVATE);
     }
+    int navigation_inset = px(24);
+    int navigation_top_inset = px(11);
+    int navigation_row_height = px(34);
+    int navigation_top = content_y + navigation_top_inset;
+    int heading_x = px(26);
+    int heading_width = side_width > heading_x + px(12)
+                            ? side_width - heading_x - px(12) : 0;
+    if (navigation_quick_heading)
+        SetWindowPos(navigation_quick_heading, NULL, heading_x,
+                     navigation_top + 2 * navigation_row_height, heading_width,
+                     navigation_row_height, SWP_NOZORDER | SWP_NOACTIVATE);
+    if (navigation_network_heading)
+        SetWindowPos(navigation_network_heading, NULL, heading_x,
+                     navigation_top + 12 * navigation_row_height, heading_width,
+                     navigation_row_height, SWP_NOZORDER | SWP_NOACTIVATE);
+    if (navigation_separator)
+        SetWindowPos(navigation_separator, NULL, px(12),
+                     navigation_top + 9 * navigation_row_height + navigation_row_height / 2,
+                     side_width > px(24) ? side_width - px(24) : 0, px(1),
+                     SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 static void scale_file_list_columns(void)
@@ -2646,6 +2690,16 @@ static BOOL fonts(HWND w)
     if (command_end_bar) SendMessageW(command_end_bar, WM_SETFONT, (WPARAM)font, TRUE);
     if (address_bar) SendMessageW(address_bar, WM_SETFONT, (WPARAM)font, TRUE);
     if (search_bar) SendMessageW(search_bar, WM_SETFONT, (WPARAM)font, TRUE);
+    if (navigation_heading_font) DeleteObject(navigation_heading_font);
+    navigation_heading_font = CreateFontW(-px(13), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+                                           DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY,
+                                           DEFAULT_PITCH, L"Inter");
+    if (navigation_quick_heading)
+        SendMessageW(navigation_quick_heading, WM_SETFONT,
+                     (WPARAM)(navigation_heading_font ? navigation_heading_font : font), TRUE);
+    if (navigation_network_heading)
+        SendMessageW(navigation_network_heading, WM_SETFONT,
+                     (WPARAM)(navigation_heading_font ? navigation_heading_font : font), TRUE);
     navigation_font = CreateFontW(-px(20), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                                   DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY,
                                   DEFAULT_PITCH, L"Segoe UI Symbol");
@@ -2829,6 +2883,14 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         if ((HWND)lp == command_band) {
             SetBkColor((HDC)wp, RGB(243, 243, 243));
             return (LRESULT)command_band_brush;
+        }
+        if ((HWND)lp == navigation_background ||
+            (HWND)lp == navigation_quick_heading ||
+            (HWND)lp == navigation_network_heading) {
+            SetBkColor((HDC)wp, GetSysColor(COLOR_3DFACE));
+            if ((HWND)lp != navigation_background)
+                SetTextColor((HDC)wp, RGB(100, 100, 100));
+            return (LRESULT)GetSysColorBrush(COLOR_3DFACE);
         }
         break;
     case WM_COMMAND:

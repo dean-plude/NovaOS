@@ -1,4 +1,5 @@
 #include "search.h"
+#include <shellapi.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
@@ -37,6 +38,31 @@ static BOOL name_matches(LPCWSTR name, LPCWSTR query)
             return TRUE;
     }
     return FALSE;
+}
+
+typedef enum {
+    SEARCH_MATCH_NAME_PATH,
+    SEARCH_MATCH_NAME,
+    SEARCH_MATCH_PATH,
+    SEARCH_MATCH_TYPE
+} SearchMatchMode;
+
+static BOOL query_matches(SearchMatchMode mode, LPCWSTR term, LPCWSTR name,
+                          LPCWSTR path, const WIN32_FIND_DATAW *data)
+{
+    if (mode == SEARCH_MATCH_NAME) return name_matches(name, term);
+    if (mode == SEARCH_MATCH_PATH) return name_matches(path, term);
+    if (mode == SEARCH_MATCH_TYPE) {
+        if (data->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+            return name_matches(L"File folder", term);
+        const WCHAR *extension = wcsrchr(name, L'.');
+        if (extension && name_matches(extension, term)) return TRUE;
+        SHFILEINFOW info = {0};
+        return SHGetFileInfoW(path, data->dwFileAttributes, &info, sizeof(info),
+                              SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES) &&
+               info.szTypeName[0] && name_matches(info.szTypeName, term);
+    }
+    return name_matches(name, term) || name_matches(path, term);
 }
 
 static BOOL push_folder(FolderStack *stack, LPCWSTR path, unsigned depth)
@@ -117,6 +143,23 @@ static BOOL search_run(ExplorerSearch *search, LPCWSTR root, LPCWSTR query,
         return FALSE;
     }
 
+    SearchMatchMode match_mode = SEARCH_MATCH_NAME_PATH;
+    LPCWSTR term = query;
+    if (wcslen(query) >= 5 && CompareStringOrdinal(query, 5, L"type:", 5, TRUE) == CSTR_EQUAL) {
+        match_mode = SEARCH_MATCH_TYPE;
+        term += 5;
+    } else if (wcslen(query) >= 5 && CompareStringOrdinal(query, 5, L"path:", 5, TRUE) == CSTR_EQUAL) {
+        match_mode = SEARCH_MATCH_PATH;
+        term += 5;
+    } else if (wcslen(query) >= 5 && CompareStringOrdinal(query, 5, L"name:", 5, TRUE) == CSTR_EQUAL) {
+        match_mode = SEARCH_MATCH_NAME;
+        term += 5;
+    }
+    if (!*term) {
+        search->error = ERROR_INVALID_PARAMETER;
+        return FALSE;
+    }
+
     WCHAR full_root[MAX_PATH];
     DWORD length = GetFullPathNameW(root, MAX_PATH, full_root, NULL);
     if (!length || length >= MAX_PATH) {
@@ -171,8 +214,8 @@ static BOOL search_run(ExplorerSearch *search, LPCWSTR root, LPCWSTR query,
                                                     data.cFileName);
             if (!has_result_path) {
                 remember_error(search, ERROR_FILENAME_EXCED_RANGE);
-            } else if (name_matches(data.cFileName, query) ||
-                       name_matches(result_path, query)) {
+            } else if (query_matches(match_mode, term, data.cFileName,
+                                     result_path, &data)) {
                 if (search->count >= EXPLORER_SEARCH_MAX_RESULTS) {
                     search->truncated = TRUE;
                     break;

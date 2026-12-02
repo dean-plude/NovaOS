@@ -29,8 +29,9 @@ typedef BOOL (*ExplorerSearchResultCallback)(void *context,
                                              DWORD *callback_error);
 
 /* Initialize search to zero before first use. Search recursively by case-insensitive
- * name or full-path substring. When include_hidden is FALSE, entries marked hidden or system are
- * omitted and hidden/system directories are not traversed. Reparse-point directories
+ * name or full-path substring, or use type:, path:, and name: prefixes to scope
+ * the query. When include_hidden is FALSE, hidden/system entries and directories are omitted.
+ * Reparse-point directories
  * are not followed. Call ExplorerFreeSearch before reusing or discarding results.
  * cancel may point to a volatile flag updated by another thread. */
 BOOL ExplorerSearchRun(ExplorerSearch *search, LPCWSTR root, LPCWSTR query,

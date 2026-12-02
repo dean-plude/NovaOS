@@ -83,8 +83,11 @@ typedef struct ExplorerSearchJob {
     HWND window;
     volatile BOOL cancel;
     WCHAR root[MAX_PATH];
+    WCHAR active_root[MAX_PATH];
     WCHAR query[MAX_PATH];
     BOOL include_hidden;
+    SIZE_T posted_count;
+    BOOL result_limit_reached;
     ExplorerSearch result;
     HANDLE thread;
     BOOL succeeded;
@@ -2018,7 +2021,12 @@ static BOOL post_search_result(void *context, const ExplorerSearchResult *result
         *callback_error = ERROR_CANCELLED;
         return FALSE;
     }
-    if (!job->include_hidden && search_result_is_hidden(result, job->root)) return TRUE;
+    if (job->posted_count >= EXPLORER_SEARCH_MAX_RESULTS) {
+        job->result_limit_reached = TRUE;
+        *callback_error = ERROR_MORE_DATA;
+        return FALSE;
+    }
+    if (!job->include_hidden && search_result_is_hidden(result, job->active_root)) return TRUE;
     ExplorerSearchResult *copy = HeapAlloc(GetProcessHeap(), 0, sizeof(*copy));
     if (!copy) {
         *callback_error = ERROR_NOT_ENOUGH_MEMORY;
@@ -2030,15 +2038,49 @@ static BOOL post_search_result(void *context, const ExplorerSearchResult *result
         *callback_error = ERROR_INVALID_WINDOW_HANDLE;
         return FALSE;
     }
+    ++job->posted_count;
     return TRUE;
 }
 
 static DWORD WINAPI search_worker(LPVOID parameter)
 {
     ExplorerSearchJob *job = parameter;
-    job->succeeded = ExplorerSearchRunStreaming(&job->result, job->root, job->query,
-                                                job->include_hidden, &job->cancel,
-                                                post_search_result, job);
+    if (!lstrcmpW(job->root, L"*")) {
+        WCHAR drives[512] = {0};
+        DWORD length = GetLogicalDriveStringsW(ARRAYSIZE(drives), drives);
+        if (!length || length >= ARRAYSIZE(drives)) {
+            job->result.error = GetLastError();
+            if (!job->result.error) job->result.error = ERROR_PATH_NOT_FOUND;
+        } else {
+            for (LPCWSTR drive = drives; *drive && !job->cancel; drive += wcslen(drive) + 1) {
+                lstrcpynW(job->active_root, drive, MAX_PATH);
+                ExplorerSearch part = {0};
+                BOOL ok = ExplorerSearchRunStreaming(&part, drive, job->query,
+                    job->include_hidden, &job->cancel, post_search_result, job);
+                job->succeeded |= ok;
+                job->result.visited += part.visited;
+                job->result.truncated |= part.truncated;
+                if (part.error && part.error != ERROR_MORE_DATA &&
+                    !job->result.error) job->result.error = part.error;
+                if (job->result_limit_reached) {
+                    job->result.truncated = TRUE;
+                    break;
+                }
+                if (part.cancelled) job->result.cancelled = TRUE;
+                ExplorerFreeSearch(&part);
+            }
+        }
+    } else {
+        lstrcpynW(job->active_root, job->root, MAX_PATH);
+        job->succeeded = ExplorerSearchRunStreaming(&job->result, job->root, job->query,
+            job->include_hidden, &job->cancel, post_search_result, job);
+        if (job->result_limit_reached) {
+            job->result.truncated = TRUE;
+            job->result.error = ERROR_SUCCESS;
+            job->result.cancelled = FALSE;
+        }
+    }
+    if (job->cancel) job->result.cancelled = TRUE;
     PostMessageW(job->window, WM_EXPLORER_SEARCH_DONE, 0, (LPARAM)job);
     return 0;
 }
@@ -2119,9 +2161,8 @@ static void start_search(HWND w)
         lstrcpynW(root, last_search_root, MAX_PATH);
     } else if (!home_view && !search_view && directory.path[0]) {
         lstrcpynW(root, directory.path, MAX_PATH);
-    } else if (!home_view && !search_view && !directory.path[0] &&
-               directory.count && directory.entries && directory.entries[0].name[0]) {
-        lstrcpynW(root, directory.entries[0].name, MAX_PATH);
+    } else if (!home_view && !search_view && !directory.path[0]) {
+        lstrcpynW(root, L"*", MAX_PATH); /* Search every mounted logical volume. */
     }
     if (active_search) {
         active_search->cancel = TRUE;
@@ -2161,9 +2202,28 @@ static void finish_search(HWND w, ExplorerSearchJob *job)
         search_results.visited = job->result.visited;
         search_results.error = job->result.error;
         search_results.truncated = job->result.truncated;
+        WCHAR selected_path[MAX_PATH] = L"";
+        if (selection >= 0 && (SIZE_T)selection < search_results.count)
+            lstrcpynW(selected_path, search_results.results[selection].path, MAX_PATH);
+        for (SIZE_T i = 1; i < search_results.count; ++i) {
+            ExplorerSearchResult value = search_results.results[i];
+            SIZE_T j = i;
+            while (j && compare_search_result(&search_results.results[j - 1], &value,
+                                               sort_mode, sort_descending) > 0) {
+                search_results.results[j] = search_results.results[j - 1];
+                --j;
+            }
+            search_results.results[j] = value;
+        }
         search_view = TRUE;
+        selection = -1;
+        if (selected_path[0]) for (SIZE_T i = 0; i < search_results.count; ++i)
+            if (CompareStringOrdinal(selected_path, -1, search_results.results[i].path,
+                                     -1, TRUE) == CSTR_EQUAL) {
+                selection = (int)i;
+                break;
+            }
         if (selection < 0 && search_results.count) selection = 0;
-        if (!search_results.count) selection = -1;
         preview_selection = -1;
         populate_search_list();
         ExplorerStatusSetItemCount(&status_bar, search_results.count);

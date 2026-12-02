@@ -790,6 +790,7 @@ typedef struct tagNMTVGETINFOTIPW { NMHDR hdr; LPWSTR pszText; int cchTextMax; H
 #define TreeView_GetNextItem(h, i, c) ((HTREEITEM)SendMessageW((h), TVM_GETNEXTITEM, (WPARAM)(c), (LPARAM)(i)))
 #define TreeView_GetChild(h, i) TreeView_GetNextItem(h, i, TVGN_CHILD)
 #define TreeView_GetNextSibling(h, i) TreeView_GetNextItem(h, i, TVGN_NEXT)
+#define TreeView_GetNextSelected(h, i) TreeView_GetNextItem(h, i, TVGN_NEXTSELECTED)
 #define TreeView_GetParent(h, i) TreeView_GetNextItem(h, i, TVGN_PARENT)
 #define TreeView_GetRoot(h) TreeView_GetNextItem(h, NULL, TVGN_ROOT)
 #define TreeView_GetSelection(h) TreeView_GetNextItem(h, NULL, TVGN_CARET)

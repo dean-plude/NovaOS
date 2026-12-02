@@ -656,7 +656,25 @@ static TItem *next_item(HWND h, TV *s, UINT code, HTREEITEM hi)
     case TVGN_LASTVISIBLE: { int vis = rows_visible(h, s); int i = MIN(s->nvis - 1, s->top + vis - 1); return i >= 0 ? s->vis[i] : NULL; }
     case TVGN_DROPHILITE: return s->drop;
     case TVGN_CARET: return s->sel;
-    case TVGN_NEXTSELECTED: return NULL;
+    case TVGN_NEXTSELECTED: {
+        /* Walk the full tree in preorder; unlike NEXTVISIBLE, this relation
+         * also includes selected items below collapsed ancestors. */
+        if (hi == TVI_ROOT) it = NULL;
+        else if (hi && !it) return NULL;
+        TItem *node = s->root.first;
+        BOOL after = it == NULL;
+        while (node) {
+            if (after && node != it && (node->state & TVIS_SELECTED)) return node;
+            if (node == it) after = TRUE;
+            if (node->first) {
+                node = node->first;
+                continue;
+            }
+            while (node && node != &s->root && !node->next) node = node->parent;
+            node = node && node != &s->root ? node->next : NULL;
+        }
+        return NULL;
+    }
     }
     return NULL;
 }

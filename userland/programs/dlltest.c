@@ -856,6 +856,8 @@ static void treeview_ctrl_navigation_scroll(void)
         }
         CHECK(SendMessageW(tree, TVM_SELECTITEM, TVGN_CARET, (LPARAM)items[20]));
         HTREEITEM caret = (HTREEITEM)SendMessageW(tree, TVM_GETNEXTITEM, TVGN_CARET, 0);
+        CHECK(TreeView_GetNextSelected(tree, NULL) == caret);
+        CHECK(TreeView_GetNextSelected(tree, caret) == NULL);
         HTREEITEM top = (HTREEITEM)SendMessageW(tree, TVM_GETNEXTITEM, TVGN_FIRSTVISIBLE, 0);
         CHECK(caret == items[20] && top && top != items[0]);
 

@@ -45,7 +45,7 @@ No visual details are inferred from the unavailable prototype.
 | Directory model | Real `FindFirstFileW` enumeration, drive enumeration, directory-first sorting | Preserve working code; test filesystem edge cases before expanding. |
 | Icons and previews | Existing Shell icon set and preview helpers | Audit provider behavior and resource lifetime against observed requirements. |
 | Toolbar | COMCTL32 Toolbar implementation exists | Audit native messages, state, dropdown, overflow, keyboard and accessibility behavior. |
-| ListView / TreeView / TabControl | ListView and TreeView implementations exist; no TabControl implementation was found in the initial file listing | Compare against oracle and Windows contracts; extend shared control only for observed needs. |
+| ListView / TreeView / TabControl | All three controls are implemented (`listview.c`, `treeview.c`, and TabProc in `simple.c`) | ListView source includes owner-data, view, column, sort and edit-label paths; TreeView includes callback child enumeration and expansion notifications. TabControl stores image-list indices but current paint path draws text only, and its tab storage is capped at 64. Verify behavior against oracle and Windows contracts before selecting extensions. |
 | Shell namespace / file operations | Shell32 folder, browse, shell item and icon sources exist; app currently uses filesystem APIs and clipboard directly | Audit API coverage; connect observed flows through appropriate system services. |
 | Theme and DPI | App handles theme/system color and DPI messages; uses custom colors and GDI rendering | Migrate visual rendering to shared controls and theme APIs; verify DPI behavior. |
 
@@ -62,6 +62,17 @@ Verification performed: `python3 tools/build_userland.py --check` accepted all
 140 DLL and 222 program manifests and found no ABI generation drift;
 `scripts/build-macos.sh` completed its incremental build; `git diff --check`
 reported no whitespace errors. The host browser/oracle remains unavailable.
+
+## Shared-control source audit
+
+The initial `rg --files` pass missed TabControl because it is implemented in
+`comctl32/simple.c`, not a separately named tab source. The targeted source
+review found native ListView and TreeView handlers for several of the expected
+Windows message families. This is an inventory of code paths, not a claim that
+the contracts pass. TabControl currently retains image indices but the paint
+routine shown in `simple.c` renders labels without those images; storage is a
+fixed 64 entries. Whether either limitation affects Explorer is pending the
+oracle inventory.
 
 ## Work sequence
 

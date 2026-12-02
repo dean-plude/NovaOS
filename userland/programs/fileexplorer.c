@@ -3,6 +3,7 @@
 #include <objbase.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <limits.h>
 #include <string.h>
 #include <wchar.h>
@@ -1533,7 +1534,9 @@ static void layout_preview_panel(HWND w)
             EXPLORER_COMMAND_HEIGHT + 18;
     int width = preview_width - 32;
     if (width < 1) width = 1;
-    int status_height = view_switch_size.cy ? logical(view_switch_size.cy) : 24;
+    /* Match the fixed Explorer footer band; toolbar ideal size includes its
+     * internal padding and made this panel extend too far above the footer. */
+    int status_height = 28;
     int buttons_y = client_height - status_height - 38;
     /* At short window heights keep the image and all Details fields above
      * the footer instead of letting the fixed-height panel overlap it. */
@@ -2159,9 +2162,11 @@ static void start_search(HWND w)
     if (GetWindowTextW(search_bar, query, ARRAYSIZE(query)) != length) return;
     if (search_view && last_search_root[0]) {
         lstrcpynW(root, last_search_root, MAX_PATH);
-    } else if (!home_view && !search_view && directory.path[0]) {
+    } else if (home_view) {
+        lstrcpynW(root, L"*", MAX_PATH); /* Home search spans all mounted volumes. */
+    } else if (!search_view && directory.path[0]) {
         lstrcpynW(root, directory.path, MAX_PATH);
-    } else if (!home_view && !search_view && !directory.path[0]) {
+    } else if (!search_view && !directory.path[0]) {
         lstrcpynW(root, L"*", MAX_PATH); /* Search every mounted logical volume. */
     }
     if (active_search) {
@@ -2341,15 +2346,10 @@ static void layout_file_list(HWND w)
     ExplorerStatusLayout(&status_bar, status_width, height, dpi);
     if (status_bar.window) {
         RECT status_rect;
-        GetWindowRect(status_bar.window, &status_rect);
-        MapWindowPoints(NULL, w, (POINT *)&status_rect, 2);
-        int native_status_height = status_rect.bottom - status_rect.top;
-        if (native_status_height < px(28)) native_status_height = px(28);
-        /* The native status bar defines the footer height. The view toolbar
-         * used to inflate this band to TB_GETMAXSIZE (including toolbar
-         * padding), which made the footer visibly taller than Explorer's.
-         * Keep the two view buttons centered in the standard-height band. */
-        int status_height = native_status_height;
+        /* The oracle footer is a fixed-height band. Do not reuse the status
+         * control's previous bounds here: native controls can report a larger
+         * ideal height after a resize and permanently inflate the footer. */
+        int status_height = px(28);
         if (status_height > height) status_height = height;
         int status_top_local = height - status_height;
         SetWindowPos(status_bar.window, HWND_TOP, status_x, status_top_local,

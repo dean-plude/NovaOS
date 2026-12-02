@@ -12,6 +12,7 @@
  */
 #define NOVA_BUILD_SHELL32
 #include <windows.h>
+#include <shobjidl.h>
 
 #define E_NOTIMPL_     ((HRESULT)0x80004001L)
 #define E_NOINTERFACE_ ((HRESULT)0x80004002L)
@@ -44,6 +45,8 @@ typedef struct { WORD cb; BYTE abID[1]; } ItemId;
 typedef struct { UINT uType; union { LPWSTR pOleStr; UINT uOffset; char cStr[MAX_PATH]; }; } StrRet;
 
 LPVOID sh_pidl_from_path(const WCHAR *path);            /* shell32.c */
+HRESULT shell_context_menu_create(UINT count, LPCWSTR const *paths,
+                                   REFIID iid, void **out); /* contextmenu.c */
 
 static const GUID IID_IUnknown_ = { 0x00000000, 0x0000, 0x0000, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
 static const GUID IID_IShellFolder_ = { 0x000214E6, 0x0000, 0x0000, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
@@ -357,11 +360,60 @@ static HRESULT WINAPI f_attrs(Folder *f, UINT n, const void **items, ULONG *inou
     return S_OK;
 }
 
+static BOOL path_is_child(LPCWSTR parent, LPCWSTR path)
+{
+    if (!parent || !path || !*path) return FALSE;
+    if (!*parent) return glen(path) == 3 && path[1] == L':' && path[2] == L'\\';
+    int parent_length = glen(parent);
+    while (parent_length > 3 && parent[parent_length - 1] == L'\\') --parent_length;
+    if (CompareStringOrdinal(parent, parent_length, path, parent_length, TRUE) != CSTR_EQUAL)
+        return FALSE;
+    int path_length = glen(path);
+    int leaf = parent_length;
+    if (parent_length == 3 && parent[1] == L':') {
+        if (path_length <= parent_length) return FALSE;
+    } else {
+        if (path_length <= parent_length || path[parent_length] != L'\\') return FALSE;
+        leaf++;
+    }
+    if (leaf >= path_length) return FALSE;
+    for (int i = leaf; i < path_length; ++i)
+        if (path[i] == L'\\' || path[i] == L'/') return FALSE;
+    return TRUE;
+}
+
 static HRESULT WINAPI f_uiobj(Folder *f, HWND w, UINT n, const void **items, REFIID iid, UINT *res, void **out)
 {
-    (void)f; (void)w; (void)n; (void)items; (void)iid; (void)res;
-    if (out) *out = NULL;
-    return E_NOTIMPL_;
+    (void)w; (void)res;
+    if (!out) return E_POINTER_;
+    *out = NULL;
+    static const GUID IID_IContextMenu_ = {0x000214e4, 0x0000, 0x0000,
+                                          {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
+    if (!same_guid(iid, &IID_IContextMenu_)) return E_NOINTERFACE_;
+    if (!n || !items) return E_INVALIDARG_;
+    if ((SIZE_T)n > SIZE_MAX / (MAX_PATH * sizeof(WCHAR)) ||
+        (SIZE_T)n > SIZE_MAX / sizeof(LPCWSTR)) return E_OUTOFMEMORY_;
+    WCHAR (*paths)[MAX_PATH] = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                                        (SIZE_T)n * sizeof(*paths));
+    LPCWSTR *pointers = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)n * sizeof(*pointers));
+    if (!paths || !pointers) {
+        if (paths) HeapFree(GetProcessHeap(), 0, paths);
+        if (pointers) HeapFree(GetProcessHeap(), 0, pointers);
+        return E_OUTOFMEMORY_;
+    }
+    HRESULT hr = S_OK;
+    for (UINT i = 0; i < n; ++i) {
+        pidl_path(items[i], paths[i]);
+        if (!path_is_child(f->path, paths[i]) || item_attrs(paths[i]) == 0) {
+            hr = E_INVALIDARG_;
+            break;
+        }
+        pointers[i] = paths[i];
+    }
+    if (SUCCEEDED(hr)) hr = shell_context_menu_create(n, pointers, iid, out);
+    HeapFree(GetProcessHeap(), 0, paths);
+    HeapFree(GetProcessHeap(), 0, pointers);
+    return hr;
 }
 
 static HRESULT WINAPI f_name(Folder *f, const void *pidl, DWORD flags, StrRet *out)

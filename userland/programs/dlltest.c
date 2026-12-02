@@ -14,6 +14,7 @@
 #include <commctrl.h>
 #include <commdlg.h>
 #include <shellapi.h>
+#include <shobjidl.h>
 
 /* Statically imported from testdll.dll */
 __declspec(dllimport) int testdll_add(int a, int b);
@@ -259,6 +260,92 @@ static BOOL shell_link_contains_path(const WCHAR *shortcut, LPCWSTR target)
     for (SIZE_T i = 0; i + length <= size; ++i)
         if (!memcmp(bytes + i, needle, length)) return TRUE;
     return FALSE;
+}
+
+/* IContextMenu is acquired through IShellFolder::GetUIObjectOf, returns
+   canonical verbs, and copies a real filesystem selection as CF_HDROP. */
+static void shell_context_menu_copy(void)
+{
+    typedef HRESULT (WINAPI *GetDesktopFolderFn)(void **);
+    typedef HRESULT (WINAPI *BindToParentFn)(const void *, REFIID, void **, const void **);
+    typedef HRESULT (WINAPI *ParseNameFn)(void *, HWND, void *, LPWSTR, ULONG *, void **, ULONG *);
+    typedef HRESULT (WINAPI *GetUIObjectOfFn)(void *, HWND, UINT, const void **, REFIID,
+                                               UINT *, void **);
+    typedef ULONG (WINAPI *ReleaseFn)(void *);
+    HMODULE shell = LoadLibraryW(L"shell32.dll");
+    CHECK(shell != NULL);
+    if (!shell) return;
+    GetDesktopFolderFn get_desktop = (GetDesktopFolderFn)GetProcAddress(shell, "SHGetDesktopFolder");
+    BindToParentFn bind_parent = (BindToParentFn)GetProcAddress(shell, "SHBindToParent");
+    CHECK(get_desktop && bind_parent);
+    if (!get_desktop || !bind_parent) { FreeLibrary(shell); return; }
+
+    const WCHAR tests[] = L"C:\\Tests";
+    BOOL tests_created = CreateDirectoryW(tests, NULL);
+    CHECK(tests_created || GetLastError() == ERROR_ALREADY_EXISTS);
+    WCHAR path[MAX_PATH];
+    swprintf(path, MAX_PATH, L"%ls\\ContextMenu-%lu-%lu.txt", tests,
+             GetCurrentProcessId(), GetTickCount());
+    BOOL created = write_shell_test_file(path, "context menu fixture");
+    CHECK(created);
+    if (!created) goto cleanup;
+
+    static const GUID iid_folder = {0x000214e6, 0x0000, 0x0000,
+                                    {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
+    void *desktop = NULL, *pidl = NULL, *parent = NULL, *context = NULL;
+    const void *last = NULL;
+    ULONG eaten = 0, attributes = 0xffffffffu;
+    WCHAR display_path[MAX_PATH];
+    lstrcpynW(display_path, path, MAX_PATH);
+    CHECK(get_desktop(&desktop) == S_OK && desktop);
+    if (!desktop) goto release_objects;
+    CHECK(((ParseNameFn)VT(desktop, 3))(desktop, NULL, NULL, display_path,
+          &eaten, &pidl, &attributes) == S_OK && pidl);
+    if (!pidl) goto release_objects;
+    CHECK(bind_parent(pidl, &iid_folder, &parent, &last) == S_OK && parent && last);
+    if (!parent || !last) goto release_objects;
+
+    static const GUID iid_context_menu = {0x000214e4, 0x0000, 0x0000,
+                                          {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
+    const void *selection[] = {last};
+    CHECK(((GetUIObjectOfFn)VT(parent, 10))(parent, NULL, 1, selection,
+          &iid_context_menu, NULL, &context) == S_OK && context);
+    if (!context) goto release_objects;
+    HMENU menu = CreatePopupMenu();
+    CHECK(menu != NULL);
+    if (menu) {
+        HRESULT count = ((HRESULT (WINAPI *)(void *, HMENU, UINT, UINT, UINT, UINT))VT(context, 3))
+            (context, menu, 0, 40, 41, CMF_NORMAL);
+        CHECK(count == 2 && GetMenuItemCount(menu) == 2);
+        WCHAR first[32] = L"", second[32] = L"";
+        CHECK(GetMenuStringW(menu, 0, first, ARRAYSIZE(first), MF_BYPOSITION) > 0 &&
+              !lstrcmpW(first, L"Open"));
+        CHECK(GetMenuStringW(menu, 1, second, ARRAYSIZE(second), MF_BYPOSITION) > 0 &&
+              !lstrcmpW(second, L"Copy"));
+        char verb[16] = {0};
+        CHECK(((HRESULT (WINAPI *)(void *, UINT_PTR, UINT, UINT *, LPSTR, UINT))VT(context, 5))
+            (context, 1, GCS_VERBA, NULL, verb, sizeof(verb)) == S_OK && !strcmp(verb, "copy"));
+        CMINVOKECOMMANDINFO invoke = {.cbSize = sizeof(invoke), .lpVerb = MAKEINTRESOURCEA(1)};
+        CHECK(((HRESULT (WINAPI *)(void *, LPCMINVOKECOMMANDINFO))VT(context, 4))
+            (context, &invoke) == S_OK);
+        CHECK(OpenClipboard(NULL));
+        HDROP drop = (HDROP)GetClipboardData(CF_HDROP);
+        WCHAR copied[MAX_PATH] = L"";
+        CHECK(drop && DragQueryFileW(drop, 0, copied, ARRAYSIZE(copied)) != 0 &&
+              !lstrcmpiW(copied, path) && DragQueryFileW(drop, (UINT)-1, NULL, 0) == 1);
+        CloseClipboard();
+        DestroyMenu(menu);
+    }
+
+release_objects:
+    if (context) ((ReleaseFn)VT(context, 2))(context);
+    if (parent) ((ReleaseFn)VT(parent, 2))(parent);
+    if (desktop) ((ReleaseFn)VT(desktop, 2))(desktop);
+    if (pidl) CoTaskMemFree(pidl);
+cleanup:
+    if (created) DeleteFileW(path);
+    if (tests_created) RemoveDirectoryW(tests);
+    FreeLibrary(shell);
 }
 
 static void shell_recent_docs_path_formats(void)
@@ -1599,6 +1686,7 @@ int main(int argc, char **argv)
     shell_file_type_name();
     common_dialog_public_abi();
     shell_folders();
+    shell_context_menu_copy();
     shell_file_operations();
     shell_recent_docs_path_formats();
     toolbar_button_width();

@@ -1,8 +1,11 @@
 # Native File Explorer migration
 
 Status: native-control migration implemented; build/runtime and oracle parity
-verification remain open. Host Safari loaded `http://localhost:8000/` on
-2026-12-02 and the initial Home view and several menus were inspected.
+verification remain open. On 2026-12-02 host Safari loaded
+`http://localhost:8000/`; source for the browser prototype was also audited.
+The prototype is a simulated desktop and IndexedDB/localStorage VFS, so its
+labels do not establish real filesystem, Shell namespace, cloud, or recovery
+behavior. Flow and visual parity remain open.
 
 ## Repository baseline
 
@@ -33,7 +36,8 @@ verification remain open. Host Safari loaded `http://localhost:8000/` on
 | ID | Reference | Status | Evidence / next action |
 | --- | --- | --- | --- |
 | ORACLE-01 | `http://localhost:8000/` initial window | TESTED | Host Safari loaded the desktop, which has an Explorer icon. Opening it shows Home, OneDrive, Quick Access, Desktop/Downloads/Documents/Pictures, This PC/Local Disk (C:)/Network, five Recent rows, an item count, two Home tabs and a New tab button, search, and the New/Cut/Copy/Paste/Rename/Delete/Sort/View/Details/More command bar. The five Recent entries are fixture data shown by the oracle, not real filesystem evidence or data to ship in LuceOS. |
-| ORACLE-02 | Interactions, menus, resize, views, search, preview, themes | IN_PROGRESS | New, Sort, View and More menus were inspected; More contains duplicate Select all entries, Open Terminal and Options. Options opens a display-name dialog containing “Utente” with Cancel/OK. Search results, selected-item details, resize/window states and themes remain unobserved. |
+| ORACLE-02 | Source-level prototype flow inventory | TESTED | `app.js` implements a browser VFS persisted in IndexedDB/localStorage, seeded demonstration data, Home/Recent and Quick Access, This PC, empty OneDrive, virtual Recycle Bin listing, CRUD, import, text editing, image-tab opening, simulated opening for other files, tabs/history, search, sorting, view modes, drag/drop folder moves, context menus and keyboard shortcuts. The VFS is not real host storage. `restore()` exists but has no UI call site; the delete prompt promises restoration, while the More options context command reports that the classic menu is unavailable. These prototype limitations are recorded as oracle limits, not native requirements. |
+| ORACLE-03 | Visuals, complete interactions, screenshot/revision baseline | IN_PROGRESS | `styles.css` describes a browser-drawn simulated desktop/taskbar and centered/resizable Explorer window with custom SVG icons, tabs, breadcrumb address, search, commandbar, sidebar, content views, statusbar, dialogs and metadata-only Details pane. Source inspection does not verify actual interaction states, themes, DPI, or visual match to native LuceOS. No durable screenshot or prototype revision has been recorded. |
 | ORACLE-03 | Screenshot/revision baseline | IN_PROGRESS | The UI was inspected in host Safari on 2026-12-02. A screenshot was viewed during inspection but has not been saved as a durable artifact; the prototype revision has not been recorded. |
 
 ## Initial component audit
@@ -46,7 +50,7 @@ verification remain open. Host Safari loaded `http://localhost:8000/` on
 | Toolbar | COMCTL32 Toolbar implementation exists | Audit native messages, state, dropdown, overflow, keyboard and accessibility behavior. |
 | ListView / TreeView / TabControl | All three controls are implemented (`listview.c`, `treeview.c`, and TabProc in `simple.c`) | ListView source includes owner-data, view, column, sort and edit-label paths; TreeView includes callback child enumeration and expansion notifications. TabControl image-list rendering, dynamic item storage, and independent selection/focus state are implemented; verify behavior against oracle and Windows contracts. |
 | Shell namespace / file operations | Shell32 folder, browse, shell item and icon sources exist; app currently uses filesystem APIs and clipboard directly | Audit API coverage; connect observed flows through appropriate system services. |
-| Theme and DPI | App handles theme/system color and DPI messages; uses custom colors and GDI rendering | Migrate visual rendering to shared controls and theme APIs; verify DPI behavior. |
+| Theme and DPI | App handles theme/system color and DPI messages; system child controls provide chrome, rows, status, and preview presentation | Native live theme/DPI behavior and visual parity with the browser prototype remain unverified. |
 
 ## Implemented checkpoint
 
@@ -179,12 +183,17 @@ review found native ListView and TreeView handlers for several of the expected
 Windows message families. This is an inventory of code paths, not a claim that
 the contracts pass. TabControl paints stored image-list indices with their
 labels and now grows its item storage dynamically. Whether Explorer requires
-tabs, and their exact appearance and behavior, remains pending the oracle
-inventory.
+tabs, and their exact appearance and behavior, remains pending interaction
+and visual comparison. The source inventory confirms that the browser's
+apparent Recycle Bin restore promise has no restore UI call site, general file
+opening is simulated, OneDrive is an empty sign-in message, and the context
+menu's classic-options action is unavailable; these demos do not define native
+capabilities.
 
 ## Work sequence
 
-1. Freeze the external prototype baseline and interaction inventory.
+1. Record the prototype's source-level feature and visual baseline, then
+   capture durable screenshots and exercise its interactions.
 2. Map each observed element to canonical Win32 controls/services and record
    gaps in the completion ledger.
 3. Implement and independently verify reusable system components.
@@ -192,5 +201,6 @@ inventory.
 5. Run native build/runtime checks and compare screenshots and functional
    flows against the frozen baseline.
 
-The oracle access block affects visual and behavior-specific work. Independent
-repository audit and bounded native/API work can continue meanwhile.
+The prototype is available and its source-level baseline is recorded. Runtime
+behavior, durable screenshot comparison, theme/DPI behavior, and end-to-end
+native parity remain open; source inspection alone does not establish them.

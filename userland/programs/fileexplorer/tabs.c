@@ -8,8 +8,9 @@
 #define EXPLORER_TAB_LIMIT 128
 #define EXPLORER_TAB_HISTORY 32
 #define EXPLORER_TAB_LABEL 80
-#define EXPLORER_TAB_MIN_WIDTH 150
+#define EXPLORER_TAB_MIN_WIDTH 168
 #define EXPLORER_TAB_BUTTON_WIDTH 24
+#define EXPLORER_TAB_STRIP_INSET 11
 
 typedef struct ExplorerTabState {
     WCHAR path[MAX_PATH];
@@ -232,8 +233,11 @@ void ExplorerTabsLayout(ExplorerTabs *tabs, int x, int y, int width, int height)
     int button_width = MulDiv(EXPLORER_TAB_BUTTON_WIDTH, dpi, 96);
     int button_height = MulDiv(24, dpi, 96);
     /* Leave the same generous breathing room as Explorer's new-tab button. */
-    int gap = MulDiv(28, dpi, 96);
-    SetWindowPos(tabs->control, NULL, x, y, width, height,
+    int strip_inset = MulDiv(EXPLORER_TAB_STRIP_INSET, dpi, 96);
+    int tab_x = x + strip_inset;
+    int tab_width = width > strip_inset ? width - strip_inset : 0;
+    int gap = MulDiv(9, dpi, 96);
+    SetWindowPos(tabs->control, NULL, tab_x, y, tab_width, height,
                  SWP_NOZORDER | SWP_NOACTIVATE);
 
     RECT last_tab = {0};
@@ -245,14 +249,14 @@ void ExplorerTabsLayout(ExplorerTabs *tabs, int x, int y, int width, int height)
         SendMessageW(tabs->control, TCM_GETITEMRECT, selected, (LPARAM)&selected_tab);
     int close_width = MulDiv(20, dpi, 96);
     int close_height = MulDiv(20, dpi, 96);
-    int close_x = x + selected_tab.right - close_width - MulDiv(3, dpi, 96);
+    int close_x = tab_x + selected_tab.right - close_width - MulDiv(3, dpi, 96);
     int close_y = y + (height - close_height) / 2;
     SetWindowPos(tabs->close_button, HWND_TOP, close_x, close_y, close_width, close_height,
                  SWP_NOACTIVATE | SWP_SHOWWINDOW);
 
-    int add_x = x + last_tab.right + gap;
+    int add_x = tab_x + last_tab.right + gap;
     int add_y = y + (height - button_height) / 2;
-    if (add_x + button_width <= x + width) {
+    if (add_x + button_width <= tab_x + tab_width) {
         SetWindowPos(tabs->add_button, HWND_TOP, add_x, add_y, button_width, button_height,
                      SWP_NOACTIVATE | SWP_SHOWWINDOW);
     } else {

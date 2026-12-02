@@ -88,10 +88,11 @@ static DWORD choose_effect(DWORD keys, DWORD offered)
     return DROPEFFECT_NONE;
 }
 
-static BOOL destination_is_available(ExplorerDropTarget *target)
+static BOOL destination_is_available(ExplorerDropTarget *target, POINTL point)
 {
     WCHAR path[MAX_PATH];
-    if (!target->get_destination || !target->get_destination(target->context, path) || !path[0])
+    if (!target->get_destination ||
+        !target->get_destination(target->context, point, path) || !path[0])
         return FALSE;
     DWORD attributes = GetFileAttributesW(path);
     return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
@@ -105,7 +106,7 @@ static HRESULT STDMETHODCALLTYPE drop_enter(IDropTarget *iface, IDataObject *dat
     DWORD offered = *effect;
     *effect = DROPEFFECT_NONE;
     ExplorerDropTarget *target = target_from_interface(iface);
-    if (!is_file_drop(data) || !destination_is_available(target)) return S_OK;
+    if (!is_file_drop(data) || !destination_is_available(target, point)) return S_OK;
     *effect = choose_effect(keys, offered);
     return S_OK;
 }
@@ -115,7 +116,7 @@ static HRESULT STDMETHODCALLTYPE drop_over(IDropTarget *iface, DWORD keys, POINT
 {
     (void)point;
     if (!effect) return E_POINTER;
-    *effect = destination_is_available(target_from_interface(iface))
+    *effect = destination_is_available(target_from_interface(iface), point)
                   ? choose_effect(keys, *effect)
                   : DROPEFFECT_NONE;
     return S_OK;
@@ -169,7 +170,7 @@ static HRESULT STDMETHODCALLTYPE drop_perform(IDropTarget *iface, IDataObject *d
     DWORD chosen = choose_effect(keys, offered);
     WCHAR destination[MAX_PATH] = {0};
     if (!chosen || !is_file_drop(data) || !target->get_destination ||
-        !target->get_destination(target->context, destination) || !destination[0])
+        !target->get_destination(target->context, point, destination) || !destination[0])
         return S_OK;
 
     FORMATETC format = {

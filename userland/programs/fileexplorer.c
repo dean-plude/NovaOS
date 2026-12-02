@@ -103,12 +103,29 @@ static UINT dpi = 96;
 static HFONT font;
 static BOOL fonts(HWND w);
 static bool navigate(HWND w, const WCHAR *path, bool remember);
+static bool selected_path_at(int row, WCHAR path[MAX_PATH]);
 static void set_status(const char *text);
 
-static BOOL drop_destination(void *context, WCHAR path[MAX_PATH])
+static BOOL drop_destination(void *context, POINTL point, WCHAR path[MAX_PATH])
 {
     HWND owner = (HWND)context;
     if (!IsWindow(owner) || home_view || search_view || !directory.path[0]) return FALSE;
+    POINT local = {.x = point.x, .y = point.y};
+    if (ScreenToClient(file_list, &local)) {
+        LVHITTESTINFO hit = {.pt = local};
+        int row = (int)SendMessageW(file_list, LVM_HITTEST, 0, (LPARAM)&hit);
+        WCHAR candidate[MAX_PATH];
+        if (row >= 0 && selected_path_at(row, candidate)) {
+            DWORD attributes = home_view ? recent_items.entries[row].attributes :
+                               search_view ? search_results.results[row].entry.attributes :
+                                             directory.entries[row].attributes;
+            if (attributes & FILE_ATTRIBUTE_DIRECTORY) {
+                DWORD actual = GetFileAttributesW(candidate);
+                if (actual != INVALID_FILE_ATTRIBUTES && (actual & FILE_ATTRIBUTE_DIRECTORY))
+                    return lstrcpynW(path, candidate, MAX_PATH) != NULL;
+            }
+        }
+    }
     return lstrcpynW(path, directory.path, MAX_PATH) != NULL;
 }
 
@@ -140,7 +157,6 @@ static RECT client(HWND window)
 }
 
 static bool selected_path(WCHAR path[MAX_PATH]);
-static bool selected_path_at(int row, WCHAR path[MAX_PATH]);
 static BOOL collect_selected_paths(WCHAR (**paths)[MAX_PATH], UINT *count);
 static int focused_or_selected_row(void);
 static void populate_file_list(void);

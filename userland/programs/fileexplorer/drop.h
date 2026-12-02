@@ -6,7 +6,7 @@
 
 typedef struct ExplorerDropTarget ExplorerDropTarget;
 
-typedef BOOL (*ExplorerDropGetDestination)(void *context, WCHAR path[MAX_PATH]);
+typedef BOOL (*ExplorerDropGetDestination)(void *context, POINTL point, WCHAR path[MAX_PATH]);
 typedef void (*ExplorerDropCompleted)(void *context, BOOL succeeded, UINT item_count,
                                       DWORD error);
 

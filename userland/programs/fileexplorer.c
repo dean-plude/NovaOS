@@ -119,6 +119,8 @@ static HWND navigation_separator;
 static HWND navigation_tree;
 static HWND navigation_system_tree;
 static HWND file_list;
+static HWND owner_data_file_list;
+static HWND materialized_file_list;
 static ExplorerDropTarget *file_drop_target;
 static HWND preview_heading;
 static HWND preview_bitmap;
@@ -1198,16 +1200,23 @@ static int compare_search_result(const ExplorerSearchResult *left,
 static void set_list_style(HWND w, int style, int size)
 {
     if (!file_list) return;
-    BOOL want_owner_data = style != LV_VIEW_TILE;
-    BOOL have_owner_data = file_list_uses_owner_data();
-    /* Tile view is not supported by the owner-data ListView contract because
-     * its content metadata is stored per item. Switch modes before changing
-     * the style, then let the ordinary item path populate Tile rows. */
-    if (have_owner_data != want_owner_data) {
-        if (have_owner_data) SendMessageW(file_list, LVM_SETITEMCOUNT, 0, 0);
-        else SendMessageW(file_list, LVM_DELETEALLITEMS, 0, 0);
+    BOOL want_tile = style == LV_VIEW_TILE;
+    if (tile_view != want_tile) {
+        /* LVS_OWNERDATA is fixed when a ListView is created. Tile view needs
+         * per-item metadata, so keep it on a separate materialized control. */
+        ExplorerDropDestroy(file_drop_target);
+        file_drop_target = NULL;
+        ShowWindow(file_list, SW_HIDE);
+        file_list = want_tile ? materialized_file_list : owner_data_file_list;
+        if (!file_list) {
+            file_list = want_tile ? owner_data_file_list : materialized_file_list;
+            ShowWindow(file_list, SW_SHOW);
+            return;
+        }
+        ShowWindow(file_list, SW_SHOW);
+        file_drop_target = ExplorerDropCreate(file_list, drop_destination, drop_completed, w);
     }
-    tile_view = style == LV_VIEW_TILE;
+    tile_view = want_tile;
     list_style = tile_view ? LVS_ICON : style;
     icon_size = size;
     column_details = tile_view || style == LVS_REPORT;
@@ -1217,15 +1226,6 @@ static void set_list_style(HWND w, int style, int size)
         SendMessageW(view_switch_bar, TB_CHECKBUTTON, CMD_EXPLORER_VIEW_DETAILS,
                      style == LVS_REPORT);
     }
-    LONG_PTR window_style = GetWindowLongPtrW(file_list, GWL_STYLE);
-    if (want_owner_data) window_style |= LVS_OWNERDATA;
-    else window_style &= ~LVS_OWNERDATA;
-    /* The reference Details view is a headerless Name/Type listing. Sorting
-     * stays available through the Sort command menu. */
-    window_style |= LVS_NOCOLUMNHEADER;
-    SetWindowLongPtrW(file_list, GWL_STYLE, window_style);
-    SetWindowPos(file_list, NULL, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     scale_file_list_columns();
     int view = tile_view ? LV_VIEW_TILE :
                style == LVS_REPORT ? LV_VIEW_DETAILS :
@@ -3760,22 +3760,29 @@ static void open_new_explorer_window(void)
 
 static BOOL create_file_list(HWND w)
 {
-    file_list = CreateWindowExW(0, WC_LISTVIEWW, NULL,
-                                WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT |
-                                    LVS_NOCOLUMNHEADER | LVS_SHOWSELALWAYS | LVS_OWNERDATA,
-                                0, 0, 0, 0, w, (HMENU)(INT_PTR)100, GetModuleHandleW(NULL), NULL);
-    if (!file_list) return FALSE;
-    SetWindowSubclass(file_list, file_list_keys, 1, (DWORD_PTR)w);
-    SendMessageW(file_list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0,
-                 LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP);
+    owner_data_file_list = CreateWindowExW(0, WC_LISTVIEWW, NULL,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_NOCOLUMNHEADER |
+            LVS_SHOWSELALWAYS | LVS_OWNERDATA,
+        0, 0, 0, 0, w, (HMENU)(INT_PTR)100, GetModuleHandleW(NULL), NULL);
+    materialized_file_list = CreateWindowExW(0, WC_LISTVIEWW, NULL,
+        WS_CHILD | WS_TABSTOP | LVS_ICON | LVS_NOCOLUMNHEADER | LVS_SHOWSELALWAYS,
+        0, 0, 0, 0, w, (HMENU)(INT_PTR)103, GetModuleHandleW(NULL), NULL);
+    if (!owner_data_file_list || !materialized_file_list) return FALSE;
+    file_list = owner_data_file_list;
+    HWND controls[] = {owner_data_file_list, materialized_file_list};
+    for (unsigned c = 0; c < ARRAYSIZE(controls); ++c) {
+        SetWindowSubclass(controls[c], file_list_keys, 1, (DWORD_PTR)w);
+        SendMessageW(controls[c], LVM_SETEXTENDEDLISTVIEWSTYLE, 0,
+                     LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP);
+    }
     const WCHAR *labels[] = {L"Name", L"Type", L"Date modified", L"Size"};
     const int widths[] = {300, 150, 150, 110};
-    for (int i = 0; i < ARRAYSIZE(labels); ++i) {
-        LVCOLUMNW column = {.mask = LVCF_TEXT | LVCF_WIDTH, .cx = px(widths[i]), .pszText = (LPWSTR)labels[i]};
-        if (SendMessageW(file_list, LVM_INSERTCOLUMNW, i, (LPARAM)&column) < 0) {
-            DestroyWindow(file_list);
-            file_list = NULL;
-            return FALSE;
+    for (unsigned c = 0; c < ARRAYSIZE(controls); ++c) {
+        for (int i = 0; i < ARRAYSIZE(labels); ++i) {
+            LVCOLUMNW column = {.mask = LVCF_TEXT | LVCF_WIDTH,
+                                .cx = px(widths[i]), .pszText = (LPWSTR)labels[i]};
+            if (SendMessageW(controls[c], LVM_INSERTCOLUMNW, i, (LPARAM)&column) < 0)
+                return FALSE;
         }
     }
     scale_file_list_columns();
@@ -4303,9 +4310,10 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         field_brush = NULL;
         if (navigation_images) ImageList_Destroy(navigation_images);
         navigation_images = NULL;
-        if (file_list) {
-            SendMessageW(file_list, LVM_SETIMAGELIST, LVSIL_SMALL, 0);
-            SendMessageW(file_list, LVM_SETIMAGELIST, LVSIL_NORMAL, 0);
+        HWND lists[] = {owner_data_file_list, materialized_file_list};
+        for (unsigned i = 0; i < ARRAYSIZE(lists); ++i) if (lists[i]) {
+            SendMessageW(lists[i], LVM_SETIMAGELIST, LVSIL_SMALL, 0);
+            SendMessageW(lists[i], LVM_SETIMAGELIST, LVSIL_NORMAL, 0);
         }
         if (file_images) { ImageList_Destroy(file_images); file_images = NULL; }
         if (file_large_images) { ImageList_Destroy(file_large_images); file_large_images = NULL; }

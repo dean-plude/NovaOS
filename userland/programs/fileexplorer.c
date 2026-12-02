@@ -116,7 +116,7 @@ static BOOL home_view;
 static BOOL search_view;
 static BOOL show_hidden;
 static BOOL show_details;
-static BOOL column_details;
+static BOOL column_details = TRUE;
 static BOOL home_sort_override;
 static int list_style = LVS_REPORT;
 static int icon_size = 16;
@@ -897,8 +897,9 @@ static void set_list_style(HWND w, int style, int size)
                      style == LVS_REPORT);
     }
     LONG_PTR window_style = GetWindowLongPtrW(file_list, GWL_STYLE);
-    if (column_details) window_style &= ~LVS_NOCOLUMNHEADER;
-    else window_style |= LVS_NOCOLUMNHEADER;
+    /* The reference Details view is a headerless Name/Type listing. Sorting
+     * stays available through the Sort command menu. */
+    window_style |= LVS_NOCOLUMNHEADER;
     SetWindowLongPtrW(file_list, GWL_STYLE, window_style);
     SetWindowPos(file_list, NULL, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
@@ -1465,7 +1466,7 @@ static void install_image_lists(BOOL recent)
 static void populate_file_list(void)
 {
     if (!file_list) return;
-    static const WCHAR *detail_labels[] = {L"Name", L"Date modified", L"Type", L"Size"};
+    static const WCHAR *detail_labels[] = {L"Name", L"Type", L"Date modified", L"Size"};
     static const WCHAR *compact_labels[] = {L"Name", L"Type", L"Date modified", L"Size"};
     const WCHAR **labels = column_details ? detail_labels : compact_labels;
     for (int i = 0; i < 4; ++i) {
@@ -1485,11 +1486,11 @@ static void populate_file_list(void)
         format_modified_time(&entry->last_write, modified, ARRAYSIZE(modified));
         if (column_details) {
             item.iSubItem = 1;
-            item.pszText = modified;
+            item.pszText = entry->type_name;
             SendMessageW(file_list, LVM_SETITEMTEXTW, i, (LPARAM)&item);
 
             item.iSubItem = 2;
-            item.pszText = entry->type_name;
+            item.pszText = modified;
             SendMessageW(file_list, LVM_SETITEMTEXTW, i, (LPARAM)&item);
         } else {
             item.iSubItem = 1;
@@ -1917,7 +1918,7 @@ static void layout_file_list(HWND w)
 
 static void scale_file_list_columns(void)
 {
-    static const int detail_widths[] = {231, 150, 150, 110};
+    static const int detail_widths[] = {123, 150, 0, 0};
     static const int compact_widths[] = {150, 170, 0, 0};
     const int *widths = column_details ? detail_widths : compact_widths;
     if (!file_list) return;
@@ -3193,8 +3194,8 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
                 else return 0; /* Search Location is descriptive, not a sort key. */
             } else {
                 if (column->iSubItem == 0) mode = EXPLORER_SORT_NAME;
-                else if (column->iSubItem == 1) mode = EXPLORER_SORT_DATE_MODIFIED;
-                else if (column->iSubItem == 2) mode = EXPLORER_SORT_TYPE;
+                else if (column->iSubItem == 1) mode = EXPLORER_SORT_TYPE;
+                else if (column->iSubItem == 2) mode = EXPLORER_SORT_DATE_MODIFIED;
                 else if (column->iSubItem == 3) mode = EXPLORER_SORT_SIZE;
                 else return 0;
             }

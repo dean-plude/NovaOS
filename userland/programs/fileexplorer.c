@@ -2902,8 +2902,6 @@ static BOOL create_search_bar(HWND w)
                                  0, 0, 0, 0, w, (HMENU)(INT_PTR)CMD_EXPLORER_SEARCH,
                                  GetModuleHandleW(NULL), NULL);
     if (!search_bar) return FALSE;
-    SendMessageW(search_bar, EM_SETMARGINS, EC_LEFTMARGIN,
-                 MAKELONG(px(34), 0));
     SetWindowSubclass(search_bar, search_bar_keys, 3, (DWORD_PTR)w);
     SendMessageW(search_bar, EM_SETCUEBANNER, TRUE, (LPARAM)L"Search");
     SHSTOCKICONINFO icon_info = {.cbSize = sizeof(icon_info)};
@@ -2948,7 +2946,14 @@ static BOOL fonts(HWND w)
     if (command_bar) SendMessageW(command_bar, WM_SETFONT, (WPARAM)font, TRUE);
     if (command_end_bar) SendMessageW(command_end_bar, WM_SETFONT, (WPARAM)font, TRUE);
     if (address_bar) SendMessageW(address_bar, WM_SETFONT, (WPARAM)font, TRUE);
-    if (search_bar) SendMessageW(search_bar, WM_SETFONT, (WPARAM)font, TRUE);
+    if (search_bar) {
+        SendMessageW(search_bar, WM_SETFONT, (WPARAM)font, TRUE);
+        /* EDIT resets its margins while installing a new font. Reapply the
+         * inset after every theme/DPI font refresh so the magnifier and cue
+         * text stay separated. */
+        SendMessageW(search_bar, EM_SETMARGINS, EC_LEFTMARGIN,
+                     MAKELONG(px(34), 0));
+    }
     if (navigation_heading_font) DeleteObject(navigation_heading_font);
     navigation_heading_font = CreateFontW(-px(13), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
                                            DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY,

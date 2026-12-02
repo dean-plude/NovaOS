@@ -466,7 +466,8 @@ static void show_properties_dialog(HWND owner)
 static BOOL show_recycle_shell_menu(HWND owner, BOOL root)
 {
     UINT count = 0;
-    BOOL invoked = FALSE, prepared = FALSE, shown = FALSE;
+    BOOL attempted = FALSE, prepared = FALSE, shown = FALSE;
+    HRESULT invoke_result = E_FAIL;
     ExplorerShellFolder *folder = NULL;
     IContextMenu *context = NULL;
     HMENU menu = NULL;
@@ -533,18 +534,28 @@ static BOOL show_recycle_shell_menu(HWND owner, BOOL root)
                                 L"Empty Recycle Bin", MB_YESNO | MB_ICONWARNING |
                                 MB_DEFBUTTON2) == IDYES;
     if (command && confirmed) {
+        attempted = TRUE;
         CMINVOKECOMMANDINFO invoke = {0};
         invoke.cbSize = sizeof(invoke);
         invoke.hwnd = owner;
         invoke.lpVerb = (LPCSTR)(UINT_PTR)(command - 1);
         invoke.nShow = SW_SHOWNORMAL;
-        invoked = SUCCEEDED(context->lpVtbl->InvokeCommand(context, &invoke));
+        invoke_result = context->lpVtbl->InvokeCommand(context, &invoke);
     }
 menu_done:
     if (menu) DestroyMenu(menu);
     if (context) context->lpVtbl->Release(context);
     if (folder) ((ULONG (STDMETHODCALLTYPE *)(ExplorerShellFolder *))folder->lpVtbl[2])(folder);
-    if (invoked) show_recycle_bin(owner);
+    if (attempted) {
+        if (!show_recycle_bin(owner)) {
+            set_status("Shell operation completed, but Recycle Bin could not be refreshed");
+        } else if (FAILED(invoke_result)) {
+            set_status(root ? "Could not empty Recycle Bin" :
+                              "Some selected items could not be restored");
+        } else {
+            set_status(root ? "Recycle Bin emptied" : "Selected items restored");
+        }
+    }
 done:
     if (pidls) {
         UINT pidl_count = count ? count : (root ? 1u : 0u);

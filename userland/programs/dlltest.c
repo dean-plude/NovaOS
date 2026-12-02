@@ -1974,14 +1974,16 @@ static void shell_recycle_bin_contract(void)
           !lstrcmpW(collision_original, collision_source));
     BOOL replacement_written = write_shell_test_file(collision_source, "existing replacement");
     CHECK(replacement_written);
+    WCHAR collision_renamed[MAX_PATH];
+    swprintf(collision_renamed, MAX_PATH, L"%ls\\collision (2).txt", root);
     HRESULT collision_restore = Shell32RecycleRestore(collision_id, NULL);
-    CHECK(FAILED(collision_restore) &&
-          shell_test_file_matches(collision_source, "existing replacement"));
+    CHECK(collision_restore == S_OK &&
+          shell_test_file_matches(collision_source, "existing replacement") &&
+          shell_test_file_matches(collision_renamed, "recycled original"));
     info = (SHQUERYRBINFO){ .cbSize = sizeof(info) };
-    CHECK(SHQueryRecycleBinW(L"C:\\", &info) == S_OK && info.i64NumItems == 1);
+    CHECK(SHQueryRecycleBinW(L"C:\\", &info) == S_OK && info.i64NumItems == 0);
     CHECK(DeleteFileW(collision_source));
-    CHECK(Shell32RecycleRestore(collision_id, NULL) == S_OK &&
-          shell_test_file_matches(collision_source, "recycled original"));
+    CHECK(DeleteFileW(collision_renamed));
 
     WCHAR empty_source[MAX_PATH], empty_from[MAX_PATH + 2] = {0};
     swprintf(empty_source, MAX_PATH, L"%ls\\empty-me.txt", root);

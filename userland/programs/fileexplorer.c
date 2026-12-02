@@ -24,6 +24,14 @@
 #include "fileexplorer/search.h"
 #include "fileexplorer/drop.h"
 
+#define SHELL32_RECYCLE_ID_CAP 40
+HRESULT WINAPI Shell32RecycleQuery(LPCWSTR volume_root, BOOL all_volumes, UINT index,
+                                   WCHAR entry_id[SHELL32_RECYCLE_ID_CAP],
+                                   WCHAR display_name[MAX_PATH], WCHAR original_path[MAX_PATH],
+                                   ULONGLONG *bytes, DWORD *attributes);
+HRESULT WINAPI Shell32RecycleRestore(LPCWSTR entry_id, LPCWSTR destination_override);
+HRESULT WINAPI Shell32RecyclePayloadPath(LPCWSTR entry_id, WCHAR path[MAX_PATH]);
+
 LPWSTR *WINAPI CommandLineToArgvW(LPCWSTR, int *);
 HRESULT WINAPI SHParseDisplayName(LPCWSTR, void *, void **, DWORD, DWORD *);
 HRESULT WINAPI SHBindToParent(const void *, REFIID, void **, const void **);
@@ -49,6 +57,7 @@ static const GUID IID_EXPLORER_SHELL_FOLDER = {0x000214e6, 0x0000, 0x0000,
 #define EXPLORER_NAV_COMMAND_GAP 15
 #define EXPLORER_PREVIEW_MIN_HEIGHT 540
 #define EXPLORER_CONTENT_BACKGROUND RGB(250, 250, 250)
+#define EXPLORER_SELECTION_LIMIT 512u
 static HWND options_edit;
 static BOOL options_saved;
 static WCHAR options_value[128];
@@ -61,6 +70,16 @@ static ExplorerBreadcrumb *breadcrumb;
 static ExplorerStatusBar status_bar;
 static ExplorerHome recent_items;
 static ExplorerSearch search_results;
+typedef struct ExplorerRecycleEntry {
+    WCHAR id[SHELL32_RECYCLE_ID_CAP];
+    WCHAR name[MAX_PATH];
+    WCHAR original_path[MAX_PATH];
+    ULONGLONG bytes;
+    DWORD attributes;
+} ExplorerRecycleEntry;
+static ExplorerRecycleEntry *recycle_entries;
+static SIZE_T recycle_count;
+static BOOL recycle_view;
 typedef struct ExplorerSearchJob {
     HWND window;
     volatile BOOL cancel;
@@ -133,6 +152,7 @@ static int icon_size = 16;
 static WCHAR startup_tab_path[MAX_PATH];
 
 #define EXPLORER_HOME_PATH L"::{HOME}"
+#define EXPLORER_RECYCLE_PATH L"::{645FF040-5081-101B-9F08-00AA002F954E}"
 static ExplorerPreview preview;
 static int preview_selection = -1;
 static UINT dpi = 96;
@@ -148,7 +168,7 @@ static void set_status(const char *text);
 static BOOL drop_destination(void *context, POINTL point, WCHAR path[MAX_PATH])
 {
     HWND owner = (HWND)context;
-    if (!IsWindow(owner) || home_view || search_view || !directory.path[0]) return FALSE;
+    if (!IsWindow(owner) || home_view || search_view || recycle_view || !directory.path[0]) return FALSE;
     POINT local = {.x = point.x, .y = point.y};
     if (ScreenToClient(file_list, &local)) {
         LVHITTESTINFO hit = {.pt = local};
@@ -200,6 +220,7 @@ static BOOL collect_selected_paths(WCHAR (**paths)[MAX_PATH], UINT *count);
 static int focused_or_selected_row(void);
 static void populate_file_list(void);
 static void populate_home_list(void);
+static void populate_recycle_list(void);
 static void sync_navigation_selection(void);
 static void layout_file_list(HWND w);
 static void layout_preview_panel(HWND w);
@@ -207,7 +228,11 @@ static void scale_file_list_columns(void);
 static void update_preview_panel(HWND w);
 static void update_command_bar(void);
 static void refresh_directory(HWND w);
+static void size_text(WCHAR *text, int capacity, ULONGLONG bytes);
 static BOOL show_home(HWND w);
+static BOOL show_recycle_bin(HWND w);
+static void restore_selected_recycle_items(HWND w);
+static void empty_recycle_bin(HWND w, BOOL confirm);
 static void start_search(HWND w);
 static void cancel_search(HWND w);
 static void populate_search_list(void);
@@ -222,7 +247,8 @@ static int compare_recent_result(const ExplorerRecentEntry *left,
                                  ExplorerSortMode mode, BOOL descending);
 static SIZE_T active_item_count(void)
 {
-    return search_view ? search_results.count : home_view ? recent_items.count : directory.count;
+    return search_view ? search_results.count : recycle_view ? recycle_count :
+           home_view ? recent_items.count : directory.count;
 }
 
 enum { OPTIONS_EDIT_ID = 1, OPTIONS_OK_ID = 2, OPTIONS_CANCEL_ID = 3 };
@@ -437,8 +463,104 @@ static void show_properties_dialog(HWND owner)
                             owner, properties_dialog_proc, (LPARAM)&properties);
 }
 
+static BOOL show_recycle_shell_menu(HWND owner, BOOL root)
+{
+    UINT count = 0;
+    BOOL invoked = FALSE, prepared = FALSE, shown = FALSE;
+    ExplorerShellFolder *folder = NULL;
+    IContextMenu *context = NULL;
+    HMENU menu = NULL;
+    int rows[EXPLORER_SELECTION_LIMIT];
+    if (!root) {
+        int row = -1;
+        while ((row = (int)SendMessageW(file_list, LVM_GETNEXTITEM, (WPARAM)row,
+                                        LVNI_SELECTED)) >= 0) {
+            if ((SIZE_T)row >= recycle_count || count >= ARRAYSIZE(rows)) return FALSE;
+            rows[count++] = row;
+        }
+        if (!count) return FALSE;
+    }
+    void **pidls = NULL;
+    const void **last_items = NULL;
+    if (count) {
+        pidls = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, count * sizeof(*pidls));
+        last_items = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, count * sizeof(*last_items));
+        if (!pidls || !last_items) goto done;
+        for (UINT i = 0; i < count; ++i) {
+            WCHAR parsing_name[MAX_PATH];
+            swprintf(parsing_name, ARRAYSIZE(parsing_name), L"%ls\\%ls",
+                     EXPLORER_RECYCLE_PATH, recycle_entries[rows[i]].id);
+            if (FAILED(SHParseDisplayName(parsing_name, NULL, &pidls[i], 0, NULL)) || !pidls[i])
+                goto done;
+        }
+        for (UINT i = 1; i < count; ++i) {
+            const BYTE *item = pidls[i];
+            const BYTE *last = NULL;
+            while (*(const WORD *)item) { last = item; item += *(const WORD *)item; }
+            if (!last) goto done;
+            last_items[i] = last;
+        }
+    } else {
+        pidls = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*pidls));
+        last_items = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*last_items));
+        if (!pidls || !last_items || FAILED(SHParseDisplayName(EXPLORER_RECYCLE_PATH, NULL,
+                                                                &pidls[0], 0, NULL)) || !pidls[0])
+            goto done;
+        const BYTE *item = pidls[0];
+        const BYTE *last = NULL;
+        while (*(const WORD *)item) { last = item; item += *(const WORD *)item; }
+        if (!last) goto done;
+        last_items[0] = last;
+        count = 1;
+    }
+    prepared = SUCCEEDED(SHBindToParent(pidls[0], &IID_EXPLORER_SHELL_FOLDER,
+                                         (void **)&folder, &last_items[0])) && folder;
+    if (!prepared) goto menu_done;
+    ExplorerGetUIObjectOf get_ui = (ExplorerGetUIObjectOf)folder->lpVtbl[10];
+    if (FAILED(get_ui(folder, owner, count, last_items, &IID_IContextMenu, NULL,
+                      (void **)&context)) || !context) goto menu_done;
+    menu = CreatePopupMenu();
+    if (!menu || FAILED(context->lpVtbl->QueryContextMenu(context, menu, 0, 1, 0x7fff,
+                                                           CMF_NORMAL))) goto menu_done;
+    shown = TRUE;
+    POINT point;
+    GetCursorPos(&point);
+    UINT command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                                  point.x, point.y, 0, owner, NULL);
+    BOOL confirmed = TRUE;
+    if (command && root)
+        confirmed = MessageBoxW(owner, L"Permanently delete all items in the Recycle Bin?",
+                                L"Empty Recycle Bin", MB_YESNO | MB_ICONWARNING |
+                                MB_DEFBUTTON2) == IDYES;
+    if (command && confirmed) {
+        CMINVOKECOMMANDINFO invoke = {0};
+        invoke.cbSize = sizeof(invoke);
+        invoke.hwnd = owner;
+        invoke.lpVerb = (LPCSTR)(UINT_PTR)(command - 1);
+        invoke.nShow = SW_SHOWNORMAL;
+        invoked = SUCCEEDED(context->lpVtbl->InvokeCommand(context, &invoke));
+    }
+menu_done:
+    if (menu) DestroyMenu(menu);
+    if (context) context->lpVtbl->Release(context);
+    if (folder) ((ULONG (STDMETHODCALLTYPE *)(ExplorerShellFolder *))folder->lpVtbl[2])(folder);
+    if (invoked) show_recycle_bin(owner);
+done:
+    if (pidls) {
+        UINT pidl_count = count ? count : (root ? 1u : 0u);
+        for (UINT i = 0; i < pidl_count; ++i) if (pidls[i]) LocalFree(pidls[i]);
+        HeapFree(GetProcessHeap(), 0, pidls);
+    }
+    if (last_items) HeapFree(GetProcessHeap(), 0, last_items);
+    return shown && prepared;
+}
+
 static void show_shell_context_menu(HWND owner)
 {
+    if (recycle_view) {
+        if (!show_recycle_shell_menu(owner, FALSE)) set_status("Could not open Recycle Bin menu");
+        return;
+    }
     WCHAR (*paths)[MAX_PATH] = NULL;
     UINT count = 0;
     if (!collect_selected_paths(&paths, &count)) {
@@ -518,6 +640,11 @@ done:
 
 static void show_shell_background_menu(HWND owner)
 {
+    if (recycle_view) {
+        if (!show_recycle_shell_menu(owner, TRUE))
+            set_status("Could not open Recycle Bin menu");
+        return;
+    }
     if (home_view || search_view) return;
     void *pidl = NULL;
     ExplorerShellFolder *desktop = NULL, *folder = NULL;
@@ -753,6 +880,8 @@ enum {
     CMD_EXPLORER_SELECT_ALL = 2501,
     CMD_EXPLORER_OPEN_TERMINAL,
     CMD_EXPLORER_OPTIONS,
+    CMD_EXPLORER_RECYCLE_RESTORE = 2510,
+    CMD_EXPLORER_RECYCLE_EMPTY,
 };
 
 #define WM_EXPLORER_GOTO_ADDRESS (WM_APP + 17)
@@ -779,28 +908,29 @@ static void update_command_bar(void)
     SendMessageW(navigation_bar, TB_ENABLEBUTTON, CMD_EXPLORER_FORWARD,
                  MAKELONG(ExplorerTabsCanForward(tabs), 0));
     SendMessageW(navigation_bar, TB_ENABLEBUTTON, CMD_EXPLORER_UP,
-                 MAKELONG(!home_view && !search_view && directory.path[0] &&
-                          directory.path[1] == L':' && directory.path[3] != 0, 0));
+                 MAKELONG(recycle_view || (!home_view && !search_view && directory.path[0] &&
+                          directory.path[1] == L':' && directory.path[3] != 0), 0));
     SendMessageW(navigation_bar, TB_ENABLEBUTTON, CMD_EXPLORER_REFRESH, MAKELONG(TRUE, 0));
     SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_COPY,
-                 MAKELONG(has_selected_path, 0));
+                 MAKELONG(has_selected_path && !recycle_view, 0));
+    BOOL filesystem_view = !home_view && !search_view && !recycle_view && directory.path[0];
     SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_CUT,
-                 MAKELONG(has_selected_path, 0));
+                 MAKELONG(has_selected_path && !recycle_view, 0));
     SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_RENAME,
-                 MAKELONG(has_selected_path && second_selected < 0, 0));
+                 MAKELONG(has_selected_path && !recycle_view && second_selected < 0, 0));
     SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_DELETE,
-                 MAKELONG(has_selected_path, 0));
+                 MAKELONG(has_selected_path && !recycle_view, 0));
     SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_PASTE,
-                 MAKELONG(!home_view && !search_view && directory.path[0] != 0 &&
+                 MAKELONG(filesystem_view &&
                           IsClipboardFormatAvailable(CF_HDROP), 0));
     SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_NEW_FOLDER,
-                 MAKELONG(!home_view && !search_view && directory.path[0] != 0, 0));
+                 MAKELONG(filesystem_view, 0));
     SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_NEW_FILE,
-                 MAKELONG(!home_view && !search_view && directory.path[0] != 0, 0));
+                 MAKELONG(filesystem_view, 0));
     SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_IMPORT,
-                 MAKELONG(!home_view && !search_view && directory.path[0] != 0, 0));
+                 MAKELONG(filesystem_view, 0));
     SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_NEW_MENU,
-                 MAKELONG(!home_view && !search_view && directory.path[0] != 0, 0));
+                 MAKELONG(filesystem_view, 0));
     SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_MORE, MAKELONG(TRUE, 0));
 }
 
@@ -815,19 +945,28 @@ static UINT show_popup(HWND owner, HWND toolbar, int command)
         AppendMenuW(menu, MF_STRING, CMD_EXPLORER_IMPORT, L"Import file…");
     } else if (command == CMD_EXPLORER_SORT) {
         AppendMenuW(menu, MF_STRING, CMD_EXPLORER_SORT_NAME, L"Name");
-        AppendMenuW(menu, MF_STRING, CMD_EXPLORER_SORT_DATE, L"Date modified");
+        if (!recycle_view)
+            AppendMenuW(menu, MF_STRING, CMD_EXPLORER_SORT_DATE, L"Date modified");
         AppendMenuW(menu, MF_STRING, CMD_EXPLORER_SORT_TYPE, L"Type");
         AppendMenuW(menu, MF_STRING, CMD_EXPLORER_SORT_SIZE, L"Size");
+        UINT current_sort = CMD_EXPLORER_SORT_NAME + sort_mode;
+        if (recycle_view && sort_mode == EXPLORER_SORT_DATE_MODIFIED)
+            current_sort = CMD_EXPLORER_SORT_NAME;
         CheckMenuRadioItem(menu, CMD_EXPLORER_SORT_NAME, CMD_EXPLORER_SORT_SIZE,
-                           CMD_EXPLORER_SORT_NAME + sort_mode, MF_BYCOMMAND);
+                           current_sort, MF_BYCOMMAND);
         AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
         AppendMenuW(menu, MF_STRING | (sort_descending ? MF_CHECKED : 0),
                     CMD_EXPLORER_SORT_DESC, L"Reverse order");
     } else if (command == CMD_EXPLORER_MORE) {
         AppendMenuW(menu, MF_STRING, CMD_EXPLORER_SELECT_ALL, L"Select all");
-        AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
-        AppendMenuW(menu, MF_STRING, CMD_EXPLORER_OPEN_TERMINAL, L"Open Terminal");
-        AppendMenuW(menu, MF_STRING, CMD_EXPLORER_OPTIONS, L"Options");
+        if (recycle_view) {
+            AppendMenuW(menu, MF_STRING, CMD_EXPLORER_RECYCLE_RESTORE, L"Restore selected items");
+            AppendMenuW(menu, MF_STRING, CMD_EXPLORER_RECYCLE_EMPTY, L"Empty Recycle Bin");
+        } else {
+            AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+            AppendMenuW(menu, MF_STRING, CMD_EXPLORER_OPEN_TERMINAL, L"Open Terminal");
+            AppendMenuW(menu, MF_STRING, CMD_EXPLORER_OPTIONS, L"Options");
+        }
     } else {
         AppendMenuW(menu, MF_STRING, CMD_EXPLORER_VIEW_XLARGE, L"Extra large icons");
         AppendMenuW(menu, MF_STRING, CMD_EXPLORER_VIEW_LARGE, L"Large icons");
@@ -862,6 +1001,32 @@ static void apply_sort(HWND w, ExplorerSortMode mode, BOOL descending)
 {
     sort_mode = mode;
     sort_descending = descending;
+    if (recycle_view) {
+        for (SIZE_T i = 1; i < recycle_count; ++i) {
+            ExplorerRecycleEntry value = recycle_entries[i];
+            SIZE_T j = i;
+            while (j) {
+                ExplorerRecycleEntry *left = &recycle_entries[j - 1];
+                int order;
+                if (mode == EXPLORER_SORT_SIZE)
+                    order = left->bytes < value.bytes ? -1 : left->bytes > value.bytes ? 1 : 0;
+                else if (mode == EXPLORER_SORT_TYPE) {
+                    LPCWSTR a = wcsrchr(left->original_path, L'.');
+                    LPCWSTR b = wcsrchr(value.original_path, L'.');
+                    order = CompareStringOrdinal(a ? a : L"", -1, b ? b : L"", -1, TRUE) - CSTR_EQUAL;
+                } else order = CompareStringOrdinal(left->name, -1, value.name, -1, TRUE) - CSTR_EQUAL;
+                if (order && descending) order = -order;
+                if (order <= 0) break;
+                recycle_entries[j] = recycle_entries[j - 1];
+                --j;
+            }
+            recycle_entries[j] = value;
+        }
+        selection = -1;
+        populate_recycle_list();
+        update_command_bar();
+        return;
+    }
     if (search_view) {
         WCHAR selected[MAX_PATH] = L"";
         if (!selected_path(selected)) selected[0] = 0;
@@ -997,6 +1162,8 @@ static void set_list_style(HWND w, int style, int size)
 static void handle_popup_command(HWND w, UINT command)
 {
     switch (command) {
+    case CMD_EXPLORER_RECYCLE_RESTORE: restore_selected_recycle_items(w); break;
+    case CMD_EXPLORER_RECYCLE_EMPTY: empty_recycle_bin(w, TRUE); break;
     case CMD_EXPLORER_NEW_FOLDER: create_item(w, TRUE); break;
     case CMD_EXPLORER_NEW_FILE: create_item(w, FALSE); break;
     case CMD_EXPLORER_IMPORT: import_file(w); break;
@@ -1044,7 +1211,7 @@ static void handle_popup_command(HWND w, UINT command)
     }
 }
 enum { NAV_HEADER = 0, NAV_HOME = 1, NAV_ONEDRIVE, NAV_FOLDER_BASE = 10,
-       NAV_THIS_PC = 20, NAV_LOCAL_DISK, NAV_NETWORK };
+       NAV_THIS_PC = 20, NAV_LOCAL_DISK, NAV_RECYCLE_BIN, NAV_NETWORK };
 enum { QUICK_DESKTOP, QUICK_DOWNLOADS, QUICK_DOCUMENTS, QUICK_PICTURES, QUICK_MUSIC, QUICK_VIDEOS };
 static const struct { const WCHAR *label; const WCHAR *path; } quick_places[] = {
     {L"Desktop", L"C:\\Desktop"}, {L"Downloads", L"C:\\Downloads"},
@@ -1070,6 +1237,7 @@ static const ExplorerNavigationItem navigation_entries[] = {
     {L"", NAV_HEADER, -1},
     {L"This PC", NAV_THIS_PC, SIID_DRIVEFIXED},
     {L"Local Disk (C:)", NAV_LOCAL_DISK, SIID_DRIVEFIXED},
+    {L"Recycle Bin", NAV_RECYCLE_BIN, SIID_RECYCLER},
     {L"Network", NAV_HEADER, -1},
     {L"Network", NAV_NETWORK, SIID_MYNETWORK},
 };
@@ -1237,6 +1405,13 @@ static BOOL create_navigation_tree(HWND w)
 static void sync_navigation_selection(void)
 {
     if (!navigation_tree || !navigation_system_tree) return;
+    if (recycle_view) {
+        updating_navigation_selection = TRUE;
+        TreeView_SelectItem(navigation_tree, NULL);
+        TreeView_SelectItem(navigation_system_tree, navigation_items[12]);
+        updating_navigation_selection = FALSE;
+        return;
+    }
     if (home_view) {
         updating_navigation_selection = TRUE;
         TreeView_SelectItem(navigation_tree, navigation_items[0]);
@@ -1249,12 +1424,13 @@ static void sync_navigation_selection(void)
         LPCWSTR path = NULL;
         if (entry->route == NAV_THIS_PC) path = L"";
         else if (entry->route == NAV_LOCAL_DISK) path = L"C:\\";
+        else if (entry->route == NAV_RECYCLE_BIN && recycle_view) path = EXPLORER_RECYCLE_PATH;
         else if (entry->route >= NAV_FOLDER_BASE && entry->route < NAV_FOLDER_BASE + ARRAYSIZE(quick_places))
             path = quick_paths[entry->route - NAV_FOLDER_BASE];
         if (navigation_items[i] && path &&
             CompareStringOrdinal(directory.path, -1, path, -1, TRUE) == CSTR_EQUAL) {
             updating_navigation_selection = TRUE;
-            HWND tree = i < 9 ? navigation_tree : navigation_system_tree;
+        HWND tree = i < 9 ? navigation_tree : navigation_system_tree;
             TreeView_SelectItem(i < 9 ? navigation_system_tree : navigation_tree, NULL);
             TreeView_SelectItem(tree, navigation_items[i]);
             updating_navigation_selection = FALSE;
@@ -1396,8 +1572,15 @@ static void update_preview_panel(HWND w)
     }
 
     ExplorerEntry recent_entry = {0};
+    ExplorerEntry recycled_entry = {0};
     const ExplorerEntry *entry;
-    if (search_view) {
+    if (recycle_view) {
+        ExplorerRecycleEntry *recycled = &recycle_entries[selection];
+        lstrcpynW(recycled_entry.name, recycled->name, MAX_PATH);
+        recycled_entry.bytes = recycled->bytes;
+        recycled_entry.attributes = recycled->attributes;
+        entry = &recycled_entry;
+    } else if (search_view) {
         entry = &search_results.results[selection].entry;
     } else if (home_view) {
         ExplorerRecentEntry *recent = &recent_items.entries[selection];
@@ -1414,7 +1597,10 @@ static void update_preview_panel(HWND w)
     BOOL refresh = preview_selection != selection;
     if (refresh) {
         WCHAR path[MAX_PATH];
-        if (selected_path(path)) ExplorerPreviewLoad(&preview, entry, path);
+        if (recycle_view && SUCCEEDED(Shell32RecyclePayloadPath(
+                recycle_entries[selection].id, path)))
+            ExplorerPreviewLoad(&preview, entry, path);
+        else if (selected_path(path)) ExplorerPreviewLoad(&preview, entry, path);
         else ExplorerPreviewClear(&preview);
         preview_selection = selection;
     }
@@ -1472,11 +1658,31 @@ static void update_preview_panel(HWND w)
     }
     SetWindowTextW(preview_prompt, L"");
     EnableWindow(preview_open_button, TRUE);
-    EnableWindow(preview_copy_button, TRUE);
+    EnableWindow(preview_copy_button, !recycle_view);
     if (refresh || preview.bitmap_window != preview_bitmap || preview.icon_window != preview_icon ||
         preview.type_window != preview_type || preview.size_window != preview_size ||
         ExplorerPreviewPresentationStale(&preview, preview_bitmap))
         ExplorerPreviewPresent(&preview, preview_bitmap, preview_icon, preview_type, preview_size);
+    if (recycle_view) {
+        ExplorerRecycleEntry *recycled = &recycle_entries[selection];
+        SHFILEINFOW info = {0};
+        WCHAR type[80] = L"File";
+        if (SHGetFileInfoW(recycled->original_path, recycled->attributes, &info, sizeof(info),
+                           SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES) && info.szTypeName[0])
+            lstrcpynW(type, info.szTypeName, ARRAYSIZE(type));
+        WCHAR line[MAX_PATH + 24], size[48];
+        swprintf(line, ARRAYSIZE(line), L"Original location: %ls", recycled->original_path);
+        size_text(size, ARRAYSIZE(size), recycled->bytes);
+        SetWindowTextW(preview_name, recycled->name);
+        SetWindowTextW(preview_type, type);
+        SetWindowTextW(preview_size, size);
+        SetWindowTextW(preview_path, line);
+        SetWindowTextW(preview_modified, L"Deleted item");
+        SetWindowTextW(preview_attributes, L"");
+        SetWindowTextW(preview_open_button, L"Restore");
+    } else {
+        SetWindowTextW(preview_open_button, L"Open");
+    }
     ShowWindow(preview_prompt, SW_HIDE);
 }
 
@@ -1511,11 +1717,15 @@ static HIMAGELIST build_image_list(int source, int size)
 {
     HIMAGELIST images = ImageList_Create(px(size), px(size), ILC_COLOR32 | ILC_MASK, 0, 16);
     if (!images) return NULL;
-    SIZE_T count = source == 2 ? search_results.count : source == 1 ? recent_items.count : directory.count;
+    SIZE_T count = source == 3 ? recycle_count : source == 2 ? search_results.count :
+                   source == 1 ? recent_items.count : directory.count;
     for (SIZE_T i = 0; i < count; ++i) {
         WCHAR path[MAX_PATH];
         DWORD attributes;
-        if (source == 2) {
+        if (source == 3) {
+            lstrcpynW(path, recycle_entries[i].original_path, MAX_PATH);
+            attributes = recycle_entries[i].attributes;
+        } else if (source == 2) {
             lstrcpynW(path, search_results.results[i].path, MAX_PATH);
             attributes = search_results.results[i].entry.attributes;
         } else if (source == 1) {
@@ -1538,7 +1748,7 @@ static HIMAGELIST build_image_list(int source, int size)
 
 static void install_image_lists(BOOL recent)
 {
-    int source = search_view ? 2 : recent ? 1 : 0;
+    int source = recycle_view ? 3 : search_view ? 2 : recent ? 1 : 0;
     HIMAGELIST small = build_image_list(source, 16);
     HIMAGELIST large = build_image_list(source, icon_size);
     HIMAGELIST old_small = (HIMAGELIST)SendMessageW(file_list, LVM_SETIMAGELIST,
@@ -1554,6 +1764,10 @@ static void install_image_lists(BOOL recent)
 static void populate_file_list(void)
 {
     if (!file_list) return;
+    if (recycle_view) {
+        populate_recycle_list();
+        return;
+    }
     static const WCHAR *detail_labels[] = {L"Name", L"Type", L"Date modified", L"Size"};
     static const WCHAR *compact_labels[] = {L"Name", L"Type", L"Date modified", L"Size"};
     const WCHAR **labels = column_details ? detail_labels : compact_labels;
@@ -1602,6 +1816,47 @@ static void populate_file_list(void)
     }
     if (selection >= 0 && (SIZE_T)selection < directory.count) {
         LVITEMW state = {.state = LVIS_SELECTED | LVIS_FOCUSED, .stateMask = LVIS_SELECTED | LVIS_FOCUSED};
+        SendMessageW(file_list, LVM_SETITEMSTATE, selection, (LPARAM)&state);
+        SendMessageW(file_list, LVM_ENSUREVISIBLE, selection, FALSE);
+    }
+}
+
+static void populate_recycle_list(void)
+{
+    if (!file_list) return;
+    static const WCHAR *labels[] = {L"Name", L"Original location", L"Size", L"Type"};
+    for (int i = 0; i < ARRAYSIZE(labels); ++i) {
+        LVCOLUMNW column = {.mask = LVCF_TEXT, .pszText = (LPWSTR)labels[i]};
+        SendMessageW(file_list, LVM_SETCOLUMNW, i, (LPARAM)&column);
+    }
+    SendMessageW(file_list, LVM_DELETEALLITEMS, 0, 0);
+    install_image_lists(FALSE);
+    BOOL images_ready = file_images != NULL;
+    for (SIZE_T i = 0; i < recycle_count && i <= INT_MAX; ++i) {
+        ExplorerRecycleEntry *entry = &recycle_entries[i];
+        LVITEMW item = {.mask = LVIF_TEXT | (images_ready ? LVIF_IMAGE : 0), .iItem = (int)i,
+                        .pszText = entry->name, .iImage = images_ready ? (int)i : -1};
+        if (SendMessageW(file_list, LVM_INSERTITEMW, 0, (LPARAM)&item) < 0) break;
+        item.iSubItem = 1;
+        item.pszText = entry->original_path;
+        SendMessageW(file_list, LVM_SETITEMTEXTW, i, (LPARAM)&item);
+        WCHAR size[48];
+        size_text(size, ARRAYSIZE(size), entry->bytes);
+        item.iSubItem = 2;
+        item.pszText = size;
+        SendMessageW(file_list, LVM_SETITEMTEXTW, i, (LPARAM)&item);
+        SHFILEINFOW info = {0};
+        WCHAR type[80] = L"File";
+        if (SHGetFileInfoW(entry->original_path, entry->attributes, &info, sizeof(info),
+                           SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES) && info.szTypeName[0])
+            lstrcpynW(type, info.szTypeName, ARRAYSIZE(type));
+        item.iSubItem = 3;
+        item.pszText = type;
+        SendMessageW(file_list, LVM_SETITEMTEXTW, i, (LPARAM)&item);
+    }
+    if (selection >= 0 && (SIZE_T)selection < recycle_count) {
+        LVITEMW state = {.state = LVIS_SELECTED | LVIS_FOCUSED,
+                         .stateMask = LVIS_SELECTED | LVIS_FOCUSED};
         SendMessageW(file_list, LVM_SETITEMSTATE, selection, (LPARAM)&state);
         SendMessageW(file_list, LVM_ENSUREVISIBLE, selection, FALSE);
     }
@@ -1737,6 +1992,10 @@ static BOOL launch_search(HWND w, LPCWSTR root, LPCWSTR query)
 
 static void start_search(HWND w)
 {
+    if (recycle_view) {
+        set_status("Search is not available in Recycle Bin");
+        return;
+    }
     if (!search_bar) return;
     int length = GetWindowTextLengthW(search_bar);
     if (length <= 0 || length >= MAX_PATH) {
@@ -2012,7 +2271,7 @@ static void layout_file_list(HWND w)
                      navigation_row_height, SWP_NOZORDER | SWP_NOACTIVATE);
     if (navigation_network_heading)
         SetWindowPos(navigation_network_heading, NULL, heading_x,
-                     system_navigation_top + 2 * navigation_row_height + px(5), heading_width,
+                     system_navigation_top + 3 * navigation_row_height + px(5), heading_width,
                      navigation_row_height, SWP_NOZORDER | SWP_NOACTIVATE);
     if (navigation_separator)
         SetWindowPos(navigation_separator, NULL, px(12),
@@ -2052,6 +2311,7 @@ static void filter_hidden_entries(void)
 
 static LPCWSTR current_location_label(void)
 {
+    if (recycle_view) return L"Recycle Bin";
     if (home_view) return L"Home";
     if (!directory.path[0]) return L"This PC";
     for (unsigned i = 0; i < ARRAYSIZE(quick_places); ++i)
@@ -2089,6 +2349,7 @@ static BOOL show_directory(HWND w, const WCHAR *path)
     }
     cancel_search(w);
     if (search_bar) SetWindowTextW(search_bar, L"");
+    recycle_view = FALSE;
     home_view = FALSE;
     filter_hidden_entries();
     ExplorerSortDirectory(&directory, sort_mode, sort_descending);
@@ -2124,6 +2385,7 @@ static BOOL show_home(HWND w)
     }
     cancel_search(w);
     if (search_bar) SetWindowTextW(search_bar, L"");
+    recycle_view = FALSE;
     if (home_sort_override) {
         for (SIZE_T i = 1; i < recent_items.count; ++i) {
             ExplorerRecentEntry value = recent_items.entries[i];
@@ -2155,8 +2417,137 @@ static BOOL show_home(HWND w)
     return TRUE;
 }
 
+static BOOL load_recycle_entries(void)
+{
+    ExplorerRecycleEntry *loaded = NULL;
+    SIZE_T count = 0, capacity = 0;
+    for (UINT index = 0; index < 65536; ++index) {
+        ExplorerRecycleEntry entry = {0};
+        HRESULT hr = Shell32RecycleQuery(NULL, TRUE, index, entry.id, entry.name,
+                                         entry.original_path, &entry.bytes,
+                                         &entry.attributes);
+        if (FAILED(hr)) {
+            if (HRESULT_CODE(hr) != ERROR_NO_MORE_FILES) {
+                if (loaded) HeapFree(GetProcessHeap(), 0, loaded);
+                SetLastError(HRESULT_CODE(hr));
+                return FALSE;
+            }
+            break;
+        }
+        if (count == capacity) {
+            SIZE_T next = capacity ? capacity * 2 : 16;
+            if (next > 65536 || next > SIZE_MAX / sizeof(*loaded)) {
+                if (loaded) HeapFree(GetProcessHeap(), 0, loaded);
+                SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+                return FALSE;
+            }
+            ExplorerRecycleEntry *grown = loaded
+                ? HeapReAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, loaded, next * sizeof(*loaded))
+                : HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, next * sizeof(*loaded));
+            if (!grown) {
+                if (loaded) HeapFree(GetProcessHeap(), 0, loaded);
+                SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+                return FALSE;
+            }
+            loaded = grown;
+            capacity = next;
+        }
+        loaded[count++] = entry;
+    }
+    if (recycle_entries) HeapFree(GetProcessHeap(), 0, recycle_entries);
+    recycle_entries = loaded;
+    recycle_count = count;
+    return TRUE;
+}
+
+static BOOL show_recycle_bin(HWND w)
+{
+    if (!load_recycle_entries()) {
+        char message[96];
+        snprintf(message, sizeof(message), "Could not read Recycle Bin (error %lu)",
+                 (unsigned long)GetLastError());
+        set_status(message);
+        return FALSE;
+    }
+    cancel_search(w);
+    if (search_bar) SetWindowTextW(search_bar, L"");
+    home_view = FALSE;
+    recycle_view = TRUE;
+    selection = -1;
+    preview_selection = -1;
+    ExplorerPreviewClear(&preview);
+    populate_recycle_list();
+    layout_file_list(w);
+    set_status("");
+    ExplorerStatusSetItemCount(&status_bar, recycle_count);
+    if (address_bar) SetWindowTextW(address_bar, L"Recycle Bin");
+    if (breadcrumb) ExplorerBreadcrumbSetPath(breadcrumb, EXPLORER_RECYCLE_PATH);
+    address_edit_mode = FALSE;
+    if (address_bar) ShowWindow(address_bar, SW_HIDE);
+    if (breadcrumb) ShowWindow(ExplorerBreadcrumbWindow(breadcrumb), SW_SHOW);
+    update_window_title(w);
+    sync_navigation_selection();
+    update_preview_panel(w);
+    update_command_bar();
+    return TRUE;
+}
+
+static void restore_selected_recycle_items(HWND w)
+{
+    if (!recycle_view || !file_list) return;
+    UINT restored = 0, failed = 0;
+    int row = -1;
+    while ((row = (int)SendMessageW(file_list, LVM_GETNEXTITEM, (WPARAM)row,
+                                    LVNI_SELECTED)) >= 0) {
+        if ((SIZE_T)row >= recycle_count) { ++failed; continue; }
+        HRESULT hr = Shell32RecycleRestore(recycle_entries[row].id, NULL);
+        if (SUCCEEDED(hr)) ++restored;
+        else ++failed;
+    }
+    if (!restored && !failed) return;
+    show_recycle_bin(w);
+    if (failed) set_status(restored ? "Some items could not be restored" :
+                                     "Could not restore the selected items");
+    else {
+        char message[64];
+        snprintf(message, sizeof(message), "Restored %u item%s", restored,
+                 restored == 1 ? "" : "s");
+        set_status(message);
+    }
+}
+
+static void restore_recycle_row(HWND w, int row)
+{
+    if (!recycle_view || row < 0 || (SIZE_T)row >= recycle_count) return;
+    HRESULT hr = Shell32RecycleRestore(recycle_entries[row].id, NULL);
+    if (FAILED(hr)) {
+        set_status("Could not restore the selected item");
+        return;
+    }
+    show_recycle_bin(w);
+    set_status("Item restored");
+}
+
+static void empty_recycle_bin(HWND w, BOOL confirm)
+{
+    if (confirm && MessageBoxW(w, L"Permanently delete all items in the Recycle Bin?",
+                               L"Empty Recycle Bin", MB_YESNO | MB_ICONWARNING |
+                               MB_DEFBUTTON2) != IDYES) return;
+    HRESULT hr = SHEmptyRecycleBinW(w, NULL, SHERB_NOCONFIRMATION);
+    if (FAILED(hr)) {
+        set_status("Could not empty Recycle Bin");
+        return;
+    }
+    show_recycle_bin(w);
+    set_status("Recycle Bin emptied");
+}
+
 static void refresh_directory(HWND w)
 {
+    if (recycle_view) {
+        show_recycle_bin(w);
+        return;
+    }
     if (search_view) {
         start_search(w);
         return;
@@ -2199,6 +2590,8 @@ static BOOL tab_navigate(void *context, LPCWSTR path)
 {
     if (CompareStringOrdinal(path, -1, EXPLORER_HOME_PATH, -1, TRUE) == CSTR_EQUAL)
         return show_home((HWND)context);
+    if (CompareStringOrdinal(path, -1, EXPLORER_RECYCLE_PATH, -1, TRUE) == CSTR_EQUAL)
+        return show_recycle_bin((HWND)context);
     return show_directory((HWND)context, path);
 }
 
@@ -2209,7 +2602,11 @@ static BOOL breadcrumb_navigate(void *context, LPCWSTR path)
 
 static bool navigate(HWND w, const WCHAR *path, bool remember)
 {
-    BOOL result = remember ? ExplorerTabsNavigate(tabs, path) : show_directory(w, path);
+    BOOL result;
+    if (remember) result = ExplorerTabsNavigate(tabs, path);
+    else if (CompareStringOrdinal(path, -1, EXPLORER_RECYCLE_PATH, -1, TRUE) == CSTR_EQUAL)
+        result = show_recycle_bin(w);
+    else result = show_directory(w, path);
     update_command_bar();
     return result != FALSE;
 }
@@ -2230,6 +2627,10 @@ static void forward(HWND w)
 
 static void up(HWND w)
 {
+    if (recycle_view) {
+        navigate(w, L"", true);
+        return;
+    }
     if (home_view) {
         if (search_view) show_home(w);
         else navigate(w, L"", true);
@@ -2250,6 +2651,7 @@ static bool selected_path(WCHAR path[MAX_PATH])
 static bool selected_path_at(int row, WCHAR path[MAX_PATH])
 {
     if (row < 0) return false;
+    if (recycle_view) return false;
     if (search_view)
         return (SIZE_T)row < search_results.count &&
                lstrcpynW(path, search_results.results[row].path, MAX_PATH) != NULL;
@@ -2259,8 +2661,6 @@ static bool selected_path_at(int row, WCHAR path[MAX_PATH])
     return (SIZE_T)row < directory.count &&
            ExplorerJoinPath(path, directory.path, directory.entries[row].name);
 }
-
-#define EXPLORER_SELECTION_LIMIT 512u
 
 static int focused_or_selected_row(void)
 {
@@ -2311,6 +2711,10 @@ static BOOL collect_selected_paths(WCHAR (**paths)[MAX_PATH], UINT *count)
 static void open_item(HWND w)
 {
     int row = focused_or_selected_row();
+    if (recycle_view) {
+        restore_recycle_row(w, row);
+        return;
+    }
     WCHAR path[MAX_PATH];
     if (!selected_path_at(row, path)) return;
     DWORD attributes = search_view ? search_results.results[row].entry.attributes :
@@ -2334,7 +2738,7 @@ static void open_item(HWND w)
 
 static void create_item(HWND w, bool folder)
 {
-    if (home_view || search_view || !directory.path[0]) return;
+    if (home_view || search_view || recycle_view || !directory.path[0]) return;
     const WCHAR *base = folder ? L"New folder" : L"New Text Document";
     const WCHAR *extension = folder ? L"" : L".txt";
     WCHAR name[MAX_PATH], path[MAX_PATH];
@@ -2371,6 +2775,7 @@ static void create_item(HWND w, bool folder)
 
 static void copy_item(HWND w, bool cut)
 {
+    if (recycle_view) return;
     WCHAR (*paths)[MAX_PATH] = NULL;
     UINT count = 0;
     if (!collect_selected_paths(&paths, &count)) return;
@@ -2455,6 +2860,7 @@ static void copy_path(HWND w)
 
 static void paste_files(HWND w)
 {
+    if (recycle_view || home_view || search_view || !directory.path[0]) return;
     if (home_view || search_view || !directory.path[0] || !OpenClipboard(w)) return;
     HDROP files = (HDROP)GetClipboardData(CF_HDROP);
     unsigned count = files ? DragQueryFileW(files, (UINT)-1, NULL, 0) : 0;
@@ -2520,6 +2926,7 @@ static void paste_files(HWND w)
 
 static void import_file(HWND w)
 {
+    if (recycle_view || home_view || search_view || !directory.path[0]) return;
     if (home_view || search_view || !directory.path[0]) return;
     /* SHFileOperation needs a double-NUL source list. Keep two spare WCHARs
      * even when the file picker accepts the longest MAX_PATH-sized string. */
@@ -2778,8 +3185,11 @@ static void navigate_address(HWND w)
             SetWindowTextW(address_bar, directory.path[0] ? directory.path : L"This PC");
         return;
     }
+    if (CompareStringOrdinal(path, -1, L"Recycle Bin", -1, TRUE) == CSTR_EQUAL)
+        lstrcpynW(path, EXPLORER_RECYCLE_PATH, ARRAYSIZE(path));
     if (CompareStringOrdinal(path, -1, L"This PC", -1, TRUE) == CSTR_EQUAL) path[0] = 0;
-    if (!home_view && CompareStringOrdinal(path, -1, directory.path, -1, TRUE) == CSTR_EQUAL) {
+    if (!home_view && !recycle_view &&
+        CompareStringOrdinal(path, -1, directory.path, -1, TRUE) == CSTR_EQUAL) {
         SetWindowTextW(address_bar, directory.path[0] ? directory.path : L"This PC");
         address_edit_mode = FALSE;
         ShowWindow(address_bar, SW_HIDE);
@@ -2817,7 +3227,7 @@ static LRESULT CALLBACK address_bar_keys(HWND h, UINT msg, WPARAM wp, LPARAM lp,
 static void begin_address_edit(HWND w)
 {
     if (!address_bar) return;
-    LPCWSTR location = home_view ? L"Home" :
+    LPCWSTR location = recycle_view ? L"Recycle Bin" : home_view ? L"Home" :
                        directory.path[0] ? directory.path : L"This PC";
     SetWindowTextW(address_bar, location);
     address_edit_mode = TRUE;
@@ -3277,6 +3687,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
                 else if (encoded == NAV_ONEDRIVE) set_status("OneDrive is not configured");
                 else if (encoded == NAV_THIS_PC) navigate(w, L"", true);
                 else if (encoded == NAV_LOCAL_DISK) navigate(w, L"C:\\", true);
+                else if (encoded == NAV_RECYCLE_BIN) navigate(w, EXPLORER_RECYCLE_PATH, true);
                 else if (encoded == NAV_NETWORK) set_status("No network locations are available");
                 else if (encoded >= NAV_FOLDER_BASE &&
                          encoded < NAV_FOLDER_BASE + ARRAYSIZE(quick_places))
@@ -3314,7 +3725,12 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         if (header->code == LVN_COLUMNCLICK) {
             NMLISTVIEW *column = (NMLISTVIEW *)lp;
             ExplorerSortMode mode;
-            if (home_view) {
+            if (recycle_view) {
+                if (column->iSubItem == 0) mode = EXPLORER_SORT_NAME;
+                else if (column->iSubItem == 2) mode = EXPLORER_SORT_SIZE;
+                else if (column->iSubItem == 3) mode = EXPLORER_SORT_TYPE;
+                else return 0;
+            } else if (home_view) {
                 if (column->iSubItem == 0) mode = EXPLORER_SORT_NAME;
                 else if (column->iSubItem == 2) mode = EXPLORER_SORT_DATE_MODIFIED;
                 else if (column->iSubItem == 3) mode = EXPLORER_SORT_TYPE;
@@ -3539,6 +3955,11 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         if (explorer_icon_small) DestroyIcon(explorer_icon_small);
         explorer_icon_big = explorer_icon_small = NULL;
         ExplorerFreeSearch(&search_results);
+        if (recycle_entries) {
+            HeapFree(GetProcessHeap(), 0, recycle_entries);
+            recycle_entries = NULL;
+            recycle_count = 0;
+        }
         PostQuitMessage(0);
         return 0;
     }
@@ -3552,8 +3973,13 @@ int main(void)
     bool has_argument = argv && argc > 1;
     bool loaded;
     if (has_argument) {
-        loaded = ExplorerReadDirectory(&directory, argv[1]);
-        if (loaded) lstrcpynW(startup_tab_path, directory.path, MAX_PATH);
+        if (CompareStringOrdinal(argv[1], -1, EXPLORER_RECYCLE_PATH, -1, TRUE) == CSTR_EQUAL) {
+            lstrcpynW(startup_tab_path, EXPLORER_RECYCLE_PATH, MAX_PATH);
+            loaded = TRUE;
+        } else {
+            loaded = ExplorerReadDirectory(&directory, argv[1]);
+            if (loaded) lstrcpynW(startup_tab_path, directory.path, MAX_PATH);
+        }
     } else {
         loaded = SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_DESKTOPDIRECTORY, NULL, 0,
                                              startup_tab_path)) &&

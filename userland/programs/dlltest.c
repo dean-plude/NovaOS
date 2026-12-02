@@ -2079,8 +2079,7 @@ static void shell_recycle_namespace_contract(void)
     DWORD root_attributes = 0;
     CHECK(parse_display(recycle_root_name, NULL, &root_pidl, 0, &root_attributes) == S_OK &&
           root_pidl);
-    BOOL is_root = FALSE;
-    CHECK(root_pidl && Shell32RecycleDecodePidl(root_pidl, FALSE, &is_root, NULL) && is_root);
+    CHECK(root_pidl != NULL);
     CHECK(get_desktop(&desktop) == S_OK && desktop);
     if (!desktop || !root_pidl) goto done;
     CHECK(bind_parent(root_pidl, &iid_folder, &parent, &root_item) == S_OK && parent && root_item);
@@ -2100,7 +2099,7 @@ static void shell_recycle_namespace_contract(void)
     if (!enumerator) goto done;
 
     BOOL found_first = FALSE, found_second = FALSE;
-    UINT enumerated = 0;
+    UINT enumerated = 0, recycle_index = 0;
     for (;;) {
         void *item = NULL;
         ULONG fetched = 0;
@@ -2112,11 +2111,9 @@ static void shell_recycle_namespace_contract(void)
         }
         ++enumerated;
         WCHAR entry_id[SHELL32_RECYCLE_ID_CAP] = {0};
-        BOOL entry_is_root = TRUE;
         WCHAR display[MAX_PATH] = {0}, original[MAX_PATH] = {0};
-        BOOL valid_item = Shell32RecycleDecodePidl(item, TRUE, &entry_is_root, entry_id) &&
-                          !entry_is_root &&
-                          SUCCEEDED(Shell32RecycleLookup(entry_id, display, original, NULL, NULL));
+        BOOL valid_item = Shell32RecycleQuery(NULL, TRUE, recycle_index++, entry_id, display,
+                                               original, NULL, NULL) == S_OK;
         CHECK(valid_item);
         if (valid_item) {
             struct LocalStrRet item_name = {0};

@@ -55,6 +55,9 @@ static BOOL label_for_path(LPCWSTR path, WCHAR label[EXPLORER_TAB_LABEL])
 {
     LPCWSTR name = path;
     if (CompareStringOrdinal(path, -1, L"::{HOME}", -1, TRUE) == CSTR_EQUAL) name = L"Home";
+    else if (CompareStringOrdinal(path, -1,
+             L"::{645FF040-5081-101B-9F08-00AA002F954E}", -1, TRUE) == CSTR_EQUAL)
+        name = L"Recycle Bin";
     else if (!*path) name = L"This PC";
     else {
         LPCWSTR slash = wcsrchr(path, L'\\');

@@ -87,6 +87,13 @@ static BOOL parse_path(LPCWSTR path, ExplorerBreadcrumbSegment **out_segments, u
         *out_count = count;
         return TRUE;
     }
+    if (CompareStringOrdinal(path, -1,
+            L"::{645FF040-5081-101B-9F08-00AA002F954E}", -1, TRUE) == CSTR_EQUAL) {
+        if (!add_segment(segments, &count, path, L"Recycle Bin")) goto invalid;
+        *out_segments = segments;
+        *out_count = count;
+        return TRUE;
+    }
 
     if (((path[0] >= L'A' && path[0] <= L'Z') || (path[0] >= L'a' && path[0] <= L'z')) &&
         path[1] == L':' && (path[2] == L'\\' || path[2] == L'/')) {

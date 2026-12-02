@@ -520,12 +520,13 @@ static BOOL invoke_shell_verb(HWND owner, LPCWSTR verb)
             memcpy(cursor, paths[i], (length + 1) * sizeof(WCHAR));
             cursor += length + 1;
         }
-        const WCHAR *question = count == 1 ? L"Delete this item permanently?" :
-                                            L"Delete all selected items permanently?";
+        const WCHAR *question = count == 1 ? L"Move this item to the Recycle Bin?" :
+                                            L"Move all selected items to the Recycle Bin?";
         if (MessageBoxW(owner, question, L"Confirm delete",
                         MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES) {
             SHFILEOPSTRUCTW operation = {.hwnd = owner, .wFunc = FO_DELETE,
-                                         .pFrom = from, .fFlags = FOF_NOCONFIRMATION};
+                                         .pFrom = from,
+                                         .fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION};
             invoked = SHFileOperationW(&operation) == 0 && !operation.fAnyOperationsAborted;
         } else {
             invoked = TRUE; /* Cancellation is a completed user choice. */

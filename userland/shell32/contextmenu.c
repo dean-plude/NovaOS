@@ -67,7 +67,18 @@ static HRESULT STDMETHODCALLTYPE context_query_menu(IContextMenu *iface, HMENU t
     /* A failed/empty query must not leave command IDs from an older menu live. */
     menu->command_count = 0;
     if (!target) return E_INVALIDARG_;
-    if (flags & (CMF_DEFAULTONLY | CMF_NOVERBS)) return S_OK;
+    if (flags & CMF_NOVERBS) return S_OK;
+    if (flags & CMF_DEFAULTONLY) {
+        /* Open is the default verb for one filesystem item. There is no
+         * meaningful single default when this menu represents a selection. */
+        if (menu->item_count != 1 || last < first ||
+            first == UINT_MAX || index == UINT_MAX)
+            return S_OK;
+        if (!InsertMenuW(target, index, MF_BYPOSITION | MF_STRING, first, L"Open"))
+            return HR_WIN32(GetLastError());
+        menu->command_count = 1;
+        return 1;
+    }
     if (last < first) return S_OK;
     UINT needed = (menu->item_count == 1 ? 2u : 1u) +
                   (menu->allow_destructive ? (menu->item_count == 1 ? 2u : 1u) : 0u);

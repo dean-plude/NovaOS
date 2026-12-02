@@ -3272,7 +3272,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             int row = (int)SendMessageW(file_list, LVM_HITTEST, 0, (LPARAM)&hit);
             if (row < 0) {
                 show_shell_background_menu(w);
-                return 0;
+                return 1; /* The menu was handled; suppress ListView's WM_CONTEXTMENU fallback. */
             }
             BOOL was_selected = (SendMessageW(file_list, LVM_GETITEMSTATE, row,
                                                LVIS_SELECTED) & LVIS_SELECTED) != 0;
@@ -3285,7 +3285,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             selection = focused_or_selected_row();
             update_command_bar();
             show_shell_context_menu(w);
-            return 0;
+            return 1;
         }
         if (header->code == LVN_ITEMCHANGED) {
             NMLISTVIEW *change = (NMLISTVIEW *)lp;

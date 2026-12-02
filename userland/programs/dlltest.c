@@ -1140,6 +1140,11 @@ static void treeview_fullrow_selection_outline(void)
     FreeLibrary(comctl);
 }
 
+static int listview_ownerdata_display_notifications;
+static int listview_ownerdata_display_index;
+static int listview_ownerdata_display_subitem;
+static LRESULT CALLBACK listview_ownerdata_test_parent(HWND h, UINT msg, WPARAM wp, LPARAM lp);
+
 static void listview_ownerdata_count(void)
 {
     HMODULE comctl = LoadLibraryA("comctl32.dll");
@@ -1148,11 +1153,20 @@ static void listview_ownerdata_count(void)
     CHECK(init != NULL);
     if (!init) { if (comctl) FreeLibrary(comctl); return; }
     init();
-    HWND list = CreateWindowExW(0, WC_LISTVIEWW, NULL,
+    WNDCLASSW cls = {0};
+    cls.lpfnWndProc = listview_ownerdata_test_parent;
+    cls.hInstance = GetModuleHandleW(NULL);
+    cls.lpszClassName = L"dlltest_listview_ownerdata_parent";
+    RegisterClassW(&cls);
+    HWND parent = CreateWindowExW(0, cls.lpszClassName, L"", WS_POPUP | WS_VISIBLE,
+                                  0, 0, 340, 200, GetDesktopWindow(), NULL,
+                                  cls.hInstance, NULL);
+    CHECK(parent != NULL);
+    HWND list = parent ? CreateWindowExW(0, WC_LISTVIEWW, NULL,
                                 WS_CHILD | WS_VISIBLE | LVS_NOSCROLL | LVS_REPORT |
                                     LVS_OWNERDATA | LVS_NOCOLUMNHEADER,
-                                0, 0, 320, 180, GetDesktopWindow(), NULL,
-                                GetModuleHandleW(NULL), NULL);
+                                0, 0, 320, 180, parent, NULL,
+                                cls.hInstance, NULL) : NULL;
     CHECK(list != NULL);
     if (list) {
         UpdateWindow(list);
@@ -1163,8 +1177,19 @@ static void listview_ownerdata_count(void)
         CHECK(SendMessageW(list, LVM_SETITEMCOUNT, 256, 0));
         CHECK(SendMessageW(list, LVM_GETITEMCOUNT, 0, 0) == 256);
         CHECK(GetUpdateRect(list, NULL, FALSE));
+        listview_ownerdata_display_notifications = 0;
+        listview_ownerdata_display_index = listview_ownerdata_display_subitem = -1;
+        WCHAR row_text[32] = {0};
+        LVITEMW row = {.iSubItem = 0, .pszText = row_text,
+                       .cchTextMax = ARRAYSIZE(row_text)};
+        CHECK(SendMessageW(list, LVM_GETITEMTEXTW, 23, (LPARAM)&row) == 11 &&
+              !lstrcmpW(row_text, L"Virtual row"));
+        CHECK(listview_ownerdata_display_notifications > 0 &&
+              listview_ownerdata_display_index == 23 &&
+              listview_ownerdata_display_subitem == 0);
         DestroyWindow(list);
     }
+    if (parent) DestroyWindow(parent);
     FreeLibrary(comctl);
 }
 
@@ -1312,6 +1337,26 @@ static LRESULT CALLBACK listview_header_test_parent(HWND h, UINT msg, WPARAM wp,
     }
     if (msg == WM_NOTIFYFORMAT && lp == NF_QUERY)
         return listview_test_notify_format ? NFR_ANSI : NFR_UNICODE;
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+static LRESULT CALLBACK listview_ownerdata_test_parent(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    (void)wp;
+    if (msg == WM_NOTIFY && lp) {
+        NMHDR *header = (NMHDR *)lp;
+        if (header->code == LVN_GETDISPINFOW) {
+            NMLVDISPINFOW *notify = (NMLVDISPINFOW *)lp;
+            listview_ownerdata_display_notifications++;
+            listview_ownerdata_display_index = notify->item.iItem;
+            listview_ownerdata_display_subitem = notify->item.iSubItem;
+            if ((notify->item.mask & LVIF_TEXT) && notify->item.pszText &&
+                notify->item.cchTextMax > 0)
+                lstrcpynW(notify->item.pszText, L"Virtual row", notify->item.cchTextMax);
+            if (notify->item.mask & LVIF_IMAGE) notify->item.iImage = 0;
+            return 0;
+        }
+    }
     return DefWindowProcW(h, msg, wp, lp);
 }
 

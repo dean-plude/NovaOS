@@ -706,8 +706,6 @@ static void update_command_bar(void)
     SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_NEW_MENU,
                  MAKELONG(!home_view && !search_view && directory.path[0] != 0, 0));
     SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_MORE, MAKELONG(TRUE, 0));
-    if (command_end_bar)
-        SendMessageW(command_end_bar, TB_CHECKBUTTON, CMD_EXPLORER_VIEW_PANE, show_details);
 }
 
 static UINT show_popup(HWND owner, HWND toolbar, int command)
@@ -2399,12 +2397,12 @@ static BOOL create_command_end_bar(HWND w)
         0, 0, 0, 0, w, NULL, GetModuleHandleW(NULL), NULL);
     if (!command_end_bar) return FALSE;
     SendMessageW(command_end_bar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
-    static const WCHAR labels[] = L"Details\0More\0";
+    static const WCHAR labels[] = L"Details\0…\0";
     int first = (int)SendMessageW(command_end_bar, TB_ADDSTRINGW, 0, (LPARAM)labels);
     if (first < 0) return FALSE;
     TBBUTTON buttons[2] = {
-        {.iBitmap = I_IMAGENONE, .idCommand = CMD_EXPLORER_VIEW_PANE,
-         .fsState = TBSTATE_ENABLED, .fsStyle = BTNS_BUTTON | BTNS_AUTOSIZE | BTNS_SHOWTEXT | BTNS_CHECK,
+        {.iBitmap = I_IMAGENONE, .idCommand = CMD_EXPLORER_VIEW_DETAILS,
+         .fsState = TBSTATE_ENABLED, .fsStyle = BTNS_BUTTON | BTNS_AUTOSIZE | BTNS_SHOWTEXT | BTNS_DROPDOWN,
          .iString = first},
         {.iBitmap = I_IMAGENONE, .idCommand = CMD_EXPLORER_MORE,
          .fsState = TBSTATE_ENABLED, .fsStyle = BTNS_BUTTON | BTNS_AUTOSIZE | BTNS_SHOWTEXT | BTNS_DROPDOWN,

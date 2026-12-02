@@ -382,10 +382,11 @@ static void shell_context_menu_actions(void)
                                           {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
     /* CreateViewObject exposes a distinct context menu for empty folder space. */
     WCHAR background_path[MAX_PATH];
-    swprintf(background_path, MAX_PATH, L"%ls\Background-%lu-%lu", tests,
+    swprintf(background_path, MAX_PATH, L"%ls\\Background-%lu-%lu", tests,
              GetCurrentProcessId(), GetTickCount());
-    CHECK(CreateDirectoryW(background_path, NULL));
-    if (GetFileAttributesW(background_path) != INVALID_FILE_ATTRIBUTES) {
+    BOOL background_created = CreateDirectoryW(background_path, NULL);
+    CHECK(background_created);
+    if (background_created) {
         WCHAR parse_background[MAX_PATH];
         lstrcpynW(parse_background, background_path, MAX_PATH);
         void *background_pidl = NULL, *background_folder = NULL, *background_menu = NULL;

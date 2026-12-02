@@ -11,6 +11,7 @@
 
 #define NOVA_BUILD_SHELL32
 #include <windows.h>
+#include <stddef.h>
 #include <commctrl.h>
 #include <shellapi.h>
 #include "../../include/nova_gui_appbar.h"
@@ -903,19 +904,31 @@ SHSTDAPI_(DWORD_PTR) SHGetFileInfoW(LPCWSTR path, DWORD attrs, SHFILEINFOW *info
     return r;
 }
 
-typedef struct { HICON hIcon; int iIcon; DWORD dwAttributes; char szDisplayName[MAX_PATH]; char szTypeName[80]; } SHFILEINFOA;
+static BOOL file_info_field_fits(UINT bytes, SIZE_T offset, SIZE_T field_size)
+{
+    return offset <= bytes && field_size <= (SIZE_T)bytes - offset;
+}
+
 SHSTDAPI_(DWORD_PTR) SHGetFileInfoA(LPCSTR path, DWORD attrs, SHFILEINFOA *info, UINT n, UINT flags)
 {
-    (void)n;
     WCHAR w[MAX_PATH];
     LPCWSTR p = (LPCWSTR)path;
     if (!(flags & 0x8) && path) { MultiByteToWideChar(CP_ACP, 0, path, -1, w, MAX_PATH); p = w; }
-    SHFILEINFOW wi;
+    SHFILEINFOW wi = {0};
     DWORD_PTR r = SHGetFileInfoW(p, attrs, info ? &wi : NULL, sizeof(wi), flags);
     if (r && info) {
-        info->hIcon = wi.hIcon; info->iIcon = wi.iIcon; info->dwAttributes = wi.dwAttributes;
-        WideCharToMultiByte(CP_ACP, 0, wi.szDisplayName, -1, info->szDisplayName, MAX_PATH, NULL, NULL);
-        WideCharToMultiByte(CP_ACP, 0, wi.szTypeName, -1, info->szTypeName, 80, NULL, NULL);
+        if (file_info_field_fits(n, offsetof(SHFILEINFOA, hIcon), sizeof(info->hIcon)))
+            info->hIcon = wi.hIcon;
+        if (file_info_field_fits(n, offsetof(SHFILEINFOA, iIcon), sizeof(info->iIcon)))
+            info->iIcon = wi.iIcon;
+        if (file_info_field_fits(n, offsetof(SHFILEINFOA, dwAttributes), sizeof(info->dwAttributes)))
+            info->dwAttributes = wi.dwAttributes;
+        if (file_info_field_fits(n, offsetof(SHFILEINFOA, szDisplayName), sizeof(info->szDisplayName)))
+            WideCharToMultiByte(CP_ACP, 0, wi.szDisplayName, -1, info->szDisplayName,
+                                sizeof(info->szDisplayName), NULL, NULL);
+        if (file_info_field_fits(n, offsetof(SHFILEINFOA, szTypeName), sizeof(info->szTypeName)))
+            WideCharToMultiByte(CP_ACP, 0, wi.szTypeName, -1, info->szTypeName,
+                                sizeof(info->szTypeName), NULL, NULL);
     }
     return r;
 }

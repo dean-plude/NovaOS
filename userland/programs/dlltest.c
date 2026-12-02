@@ -35,6 +35,21 @@ static void shell_file_type_name(void)
     CHECK(!lstrcmpW(info.szTypeName, L"Text Document"));
 }
 
+static void shell_file_info_a_short_size(void)
+{
+    struct {
+        SHFILEINFOA info;
+        BYTE guard[16];
+    } storage;
+    memset(&storage, 0xA5, sizeof(storage));
+    DWORD_PTR result = SHGetFileInfoA("C:\\nonexistent\\probe.txt", FILE_ATTRIBUTE_NORMAL,
+        &storage.info, sizeof(HICON), SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES);
+    CHECK(result != 0);
+    const BYTE *bytes = (const BYTE *)&storage;
+    for (SIZE_T i = sizeof(HICON); i < sizeof(storage); ++i)
+        CHECK(bytes[i] == 0xA5);
+}
+
 static void common_dialog_public_abi(void)
 {
     HMODULE module = LoadLibraryW(L"comdlg32.dll");
@@ -1696,6 +1711,7 @@ int main(int argc, char **argv)
     ordinals();
     imagelist_stream();
     shell_file_type_name();
+    shell_file_info_a_short_size();
     common_dialog_public_abi();
     shell_folders();
     shell_context_menu_actions();

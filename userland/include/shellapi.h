@@ -125,6 +125,13 @@ typedef struct _SHFILEINFOW {
     WCHAR szDisplayName[MAX_PATH];
     WCHAR szTypeName[80];
 } SHFILEINFOW;
+typedef struct _SHFILEINFOA {
+    HICON hIcon;
+    int iIcon;
+    DWORD dwAttributes;
+    char szDisplayName[MAX_PATH];
+    char szTypeName[80];
+} SHFILEINFOA;
 
 #define SHGFI_ICON 0x00000100
 #define SHGFI_LARGEICON 0x00000000
@@ -132,6 +139,7 @@ typedef struct _SHFILEINFOW {
 #define SHGFI_USEFILEATTRIBUTES 0x00000010
 #define SHGFI_TYPENAME 0x00000400
 SHAPI DWORD_PTR WINAPI SHGetFileInfoW(LPCWSTR path, DWORD attributes, SHFILEINFOW *info, UINT size, UINT flags);
+SHAPI DWORD_PTR WINAPI SHGetFileInfoA(LPCSTR path, DWORD attributes, SHFILEINFOA *info, UINT size, UINT flags);
 
 /* Filesystem property-store requests use the canonical Shell entry point. */
 typedef enum _GETPROPERTYSTOREFLAGS {

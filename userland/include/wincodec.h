@@ -17,7 +17,7 @@ typedef struct tagPROPVARIANT {
     WORD    wReserved1, wReserved2, wReserved3;
     union {
         CHAR cVal; UCHAR bVal; SHORT iVal; USHORT uiVal; LONG lVal; ULONG ulVal; INT intVal; UINT uintVal;
-        LARGE_INTEGER hVal; ULARGE_INTEGER uhVal; float fltVal; double dblVal;
+        LARGE_INTEGER hVal; ULARGE_INTEGER uhVal; FILETIME filetime; float fltVal; double dblVal;
         CLSID *puuid; LPSTR pszVal; LPWSTR pwszVal; IUnknown *punkVal;
         struct { ULONG cElems; UCHAR *pElems; } caub;
         struct { ULONG cbSize; BYTE *pBlobData; } blob;

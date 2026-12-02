@@ -9,6 +9,8 @@
 #include <objbase.h>
 #include <mfobjects.h>
 #include <propkeydef.h>
+#include <propsys.h>
+#include <propkey.h>
 #include <commctrl.h>
 #include <shellapi.h>
 
@@ -1222,10 +1224,80 @@ static void property_store(void)
         CHECK(cache->lpVtbl->GetState(cache, &missing_key, &state) == E_INVALIDARG && state == -1);
         PROPVARIANT missing_cached = {0};
         CHECK(cache->lpVtbl->GetValueAndState(cache, &missing_key, &missing_cached, &state) == E_INVALIDARG);
+        CHECK(cache->lpVtbl->SetState(cache, &key, 3 /* PSC_READONLY */) == S_OK);
+        CHECK(store->lpVtbl->SetValue(store, &key, &value) == E_ACCESSDENIED);
         cache->lpVtbl->Release(cache);
     }
     store->lpVtbl->Release(store);
     FreeLibrary(propsys);
+}
+
+static void shell_file_property_store(void)
+{
+    static const GUID iid_store = { 0x886d8eeb, 0x8cf2, 0x4446, { 0x8d, 0x02, 0xcd, 0xba, 0x1d, 0xbd, 0xcf, 0x99 } };
+    const WCHAR folder[] = L"C:\\Tests";
+    BOOL folder_created = CreateDirectoryW(folder, NULL);
+    CHECK(folder_created || GetLastError() == ERROR_ALREADY_EXISTS);
+    WCHAR path[MAX_PATH];
+    swprintf(path, ARRAYSIZE(path), L"%ls\\property-%lu-%lu.txt", folder,
+             GetCurrentProcessId(), GetTickCount());
+    BOOL created = write_shell_test_file(path, "property store fixture");
+    CHECK(created);
+    if (!created) goto cleanup;
+
+    IPropertyStore *store = NULL;
+    CHECK(SHGetPropertyStoreFromParsingName(path, NULL, GPS_DEFAULT, &iid_store,
+                                            (void **)&store) == S_OK && store != NULL);
+    if (!store) goto cleanup;
+
+    PROPVARIANT value = {0};
+    CHECK(store->lpVtbl->GetValue(store, &PKEY_ItemNameDisplay, &value) == S_OK &&
+          value.vt == VT_LPWSTR && !lstrcmpW(value.pwszVal, wcsrchr(path, L'\\') + 1));
+    PropVariantClear(&value);
+    CHECK(store->lpVtbl->GetValue(store, &PKEY_ItemPathDisplay, &value) == S_OK &&
+          value.vt == VT_LPWSTR && !lstrcmpiW(value.pwszVal, path));
+    PropVariantClear(&value);
+    CHECK(store->lpVtbl->GetValue(store, &PKEY_ItemTypeText, &value) == S_OK &&
+          value.vt == VT_LPWSTR && !lstrcmpW(value.pwszVal, L"Text Document"));
+    PropVariantClear(&value);
+    CHECK(store->lpVtbl->GetValue(store, &PKEY_Size, &value) == S_OK &&
+          value.vt == VT_UI8 && value.uhVal.QuadPart == strlen("property store fixture"));
+    PropVariantClear(&value);
+    CHECK(store->lpVtbl->GetValue(store, &PKEY_DateModified, &value) == S_OK &&
+          value.vt == VT_FILETIME &&
+          value.hVal.QuadPart != 0);
+    PropVariantClear(&value);
+    CHECK(store->lpVtbl->GetValue(store, &PKEY_Attributes, &value) == S_OK &&
+          value.vt == VT_UI4 && !(value.ulVal & FILE_ATTRIBUTE_DIRECTORY));
+    PropVariantClear(&value);
+    value.vt = VT_UI8;
+    value.uhVal.QuadPart = 1;
+    CHECK(store->lpVtbl->SetValue(store, &PKEY_Size, &value) == E_ACCESSDENIED);
+    PropVariantClear(&value);
+    CHECK(store->lpVtbl->GetValue(store, &PKEY_Size, &value) == S_OK &&
+          value.vt == VT_UI8 && value.uhVal.QuadPart == strlen("property store fixture"));
+    PropVariantClear(&value);
+    IPropertyStoreCache *cache = NULL;
+    CHECK(store->lpVtbl->QueryInterface(store, &IID_IPropertyStoreCache,
+                                        (void **)&cache) == S_OK && cache != NULL);
+    if (cache) {
+        PSC_STATE state = PSC_NORMAL;
+        CHECK(cache->lpVtbl->GetState(cache, &PKEY_Size, &state) == S_OK &&
+              state == PSC_READONLY);
+        cache->lpVtbl->Release(cache);
+    }
+    store->lpVtbl->Release(store);
+
+    store = NULL;
+    CHECK(SHGetPropertyStoreFromParsingName(L"C:\\Tests\\does-not-exist.txt", NULL,
+        GPS_DEFAULT, &iid_store, (void **)&store) == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND));
+    CHECK(store == NULL);
+    CHECK(SHGetPropertyStoreFromParsingName(path, NULL, GPS_READWRITE,
+        &iid_store, (void **)&store) == E_NOTIMPL);
+    CHECK(store == NULL);
+cleanup:
+    if (created) DeleteFileW(path);
+    if (folder_created) RemoveDirectoryW(folder);
 }
 
 static void clipboard_contract(void)
@@ -1522,6 +1594,7 @@ int main(int argc, char **argv)
     monitor_info_contract();
     dsa_set_index_contract();
     property_store();
+    shell_file_property_store();
     clipboard_contract();
     ole_format_enumerator();
     shell_image_list_selector();

@@ -196,6 +196,10 @@ static HRESULT STDMETHODCALLTYPE st_setvs(Store *s, const PROPERTYKEY *k, const 
     if (!k || !v) return E_POINTER;
     EnterCriticalSection(&s->lock);
     Prop *p = find(s, k);
+    if (p && p->state == 3 /* PSC_READONLY */) {
+        LeaveCriticalSection(&s->lock);
+        return E_ACCESSDENIED;
+    }
     PROPVARIANT copy;
     ZeroMemory(&copy, sizeof(copy));
     HRESULT hr = PropVariantCopy(&copy, v);

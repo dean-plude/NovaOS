@@ -10,6 +10,9 @@
 #define NOVA_BUILD_SHELL32
 #include <windows.h>
 #include <objbase.h>
+#include <shellapi.h>
+#include <propsys.h>
+#include <propkey.h>
 
 #define S_OK_          ((HRESULT)0)
 #define S_FALSE_       ((HRESULT)1)
@@ -533,12 +536,85 @@ SHSTDAPI_(HRESULT) SHCreateShellItemArray(LPCITEMIDLIST parent, void *folder, UI
     return SHCreateShellItemArrayFromIDLists(n, children, out);
 }
 
-/* property stores (System.* properties of a file): not kept */
-SHSTDAPI_(HRESULT) SHGetPropertyStoreFromParsingName(LPCWSTR path, void *bc, int flags, REFIID iid, void **out)
+static HRESULT set_property_string(IPropertyStore *store, REFPROPERTYKEY key, LPCWSTR text)
 {
-    (void)path; (void)bc; (void)flags; (void)iid;
-    if (out) *out = NULL;
-    return E_NOTIMPL;
+    PROPVARIANT value = { .vt = VT_LPWSTR, .pwszVal = (LPWSTR)text };
+    return store->lpVtbl->SetValue(store, key, &value);
+}
+
+/* A filesystem item exposes the same basic properties through the standard
+ * Shell IPropertyStore API used by Details panes and property consumers. */
+SHSTDAPI_(HRESULT) SHGetPropertyStoreFromParsingName(LPCWSTR path, void *bc,
+                                                      GETPROPERTYSTOREFLAGS flags,
+                                                      REFIID iid, void **out)
+{
+    (void)bc;
+    if (!out) return E_POINTER_;
+    *out = NULL;
+    if (!path || !*path || !iid || ((DWORD)flags & ~GPS_MASK_VALID)) return E_INVALIDARG_;
+    if ((DWORD)flags & ~(GPS_FASTPROPERTIESONLY | GPS_BESTEFFORT)) return E_NOTIMPL_;
+
+    WCHAR full_path[MAX_PATH];
+    DWORD length = GetFullPathNameW(path, ARRAYSIZE(full_path), full_path, NULL);
+    if (!length || length >= ARRAYSIZE(full_path))
+        return length >= ARRAYSIZE(full_path) ? HR_WIN32(ERROR_FILENAME_EXCED_RANGE)
+                                               : HR_WIN32(GetLastError());
+
+    WIN32_FILE_ATTRIBUTE_DATA data;
+    if (!GetFileAttributesExW(full_path, GetFileExInfoStandard, &data))
+        return HR_WIN32(GetLastError());
+
+    IPropertyStore *store = NULL;
+    HRESULT hr = PSCreateMemoryPropertyStore(&IID_IPropertyStore, (void **)&store);
+    if (FAILED(hr) || !store) return FAILED(hr) ? hr : E_FAIL_;
+
+    size_t full_length = wlen(full_path);
+    while (full_length > 3 && (full_path[full_length - 1] == L'\\' ||
+                               full_path[full_length - 1] == L'/'))
+        full_path[--full_length] = 0;
+    const WCHAR *leaf = full_path;
+    for (const WCHAR *p = full_path; *p; ++p)
+        if (*p == L'\\' || *p == L'/') leaf = p + 1;
+    if (!*leaf) leaf = full_path; /* drive root */
+
+    SHFILEINFOW info = {0};
+    SHGetFileInfoW(full_path, data.dwFileAttributes, &info, sizeof(info),
+                   SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES);
+    LPCWSTR type_name = info.szTypeName[0] ? info.szTypeName :
+        ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? L"File folder" : L"File");
+    hr = set_property_string(store, &PKEY_ItemNameDisplay, leaf);
+    if (SUCCEEDED(hr)) hr = set_property_string(store, &PKEY_ItemPathDisplay, full_path);
+    if (SUCCEEDED(hr)) hr = set_property_string(store, &PKEY_ItemTypeText, type_name);
+
+    PROPVARIANT value = { .vt = VT_UI8 };
+    value.uhVal.QuadPart = ((ULONGLONG)data.nFileSizeHigh << 32) | data.nFileSizeLow;
+    if (SUCCEEDED(hr)) hr = store->lpVtbl->SetValue(store, &PKEY_Size, &value);
+    ZeroMemory(&value, sizeof(value));
+    value.vt = VT_FILETIME;
+    value.filetime = data.ftLastWriteTime;
+    if (SUCCEEDED(hr)) hr = store->lpVtbl->SetValue(store, &PKEY_DateModified, &value);
+    ZeroMemory(&value, sizeof(value));
+    value.vt = VT_UI4;
+    value.ulVal = data.dwFileAttributes;
+    if (SUCCEEDED(hr)) hr = store->lpVtbl->SetValue(store, &PKEY_Attributes, &value);
+
+    if (SUCCEEDED(hr)) {
+        IPropertyStoreCache *cache = NULL;
+        hr = store->lpVtbl->QueryInterface(store, &IID_IPropertyStoreCache,
+                                           (void **)&cache);
+        if (SUCCEEDED(hr) && cache) {
+            const PROPERTYKEY *keys[] = {&PKEY_ItemNameDisplay, &PKEY_ItemPathDisplay,
+                &PKEY_ItemTypeText, &PKEY_Size, &PKEY_DateModified, &PKEY_Attributes};
+            for (unsigned i = 0; i < ARRAYSIZE(keys) && SUCCEEDED(hr); ++i)
+                hr = cache->lpVtbl->SetState(cache, keys[i], PSC_READONLY);
+            cache->lpVtbl->Release(cache);
+        } else if (SUCCEEDED(hr)) {
+            hr = E_NOINTERFACE_;
+        }
+    }
+    if (SUCCEEDED(hr)) hr = store->lpVtbl->QueryInterface(store, iid, out);
+    store->lpVtbl->Release(store);
+    return hr;
 }
 
 /* the shell's context menu for items of a folder: no handlers to fill one */

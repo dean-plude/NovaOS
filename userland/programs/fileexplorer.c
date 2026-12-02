@@ -156,6 +156,7 @@ static BOOL column_details = TRUE;
 static BOOL home_sort_override;
 static int list_style = LVS_REPORT;
 static int icon_size = 16;
+static BOOL tile_view;
 static WCHAR startup_tab_path[MAX_PATH];
 
 #define EXPLORER_HOME_PATH L"::{HOME}"
@@ -916,6 +917,7 @@ enum {
     CMD_EXPLORER_VIEW_DETAILS,
     CMD_EXPLORER_VIEW_PANE,
     CMD_EXPLORER_VIEW_HIDDEN,
+    CMD_EXPLORER_VIEW_CONTENT,
     CMD_EXPLORER_SELECT_ALL = 2501,
     CMD_EXPLORER_OPEN_TERMINAL,
     CMD_EXPLORER_OPTIONS,
@@ -1014,13 +1016,15 @@ static UINT show_popup(HWND owner, HWND toolbar, int command)
         AppendMenuW(menu, MF_STRING, CMD_EXPLORER_VIEW_SMALL, L"Small icons");
         AppendMenuW(menu, MF_STRING, CMD_EXPLORER_VIEW_LIST, L"List");
         AppendMenuW(menu, MF_STRING, CMD_EXPLORER_VIEW_DETAILS, L"Details");
-        UINT current = list_style == LVS_REPORT ? CMD_EXPLORER_VIEW_DETAILS :
+        AppendMenuW(menu, MF_STRING, CMD_EXPLORER_VIEW_CONTENT, L"Content");
+        UINT current = tile_view ? CMD_EXPLORER_VIEW_CONTENT :
+                       list_style == LVS_REPORT ? CMD_EXPLORER_VIEW_DETAILS :
                        list_style == LVS_LIST ? CMD_EXPLORER_VIEW_LIST :
                        list_style == LVS_SMALLICON ? CMD_EXPLORER_VIEW_SMALL :
                        icon_size >= 64 ? CMD_EXPLORER_VIEW_XLARGE :
                        icon_size >= 48 ? CMD_EXPLORER_VIEW_LARGE :
                        icon_size >= 32 ? CMD_EXPLORER_VIEW_MEDIUM : CMD_EXPLORER_VIEW_SMALL;
-        CheckMenuRadioItem(menu, CMD_EXPLORER_VIEW_XLARGE, CMD_EXPLORER_VIEW_DETAILS,
+        CheckMenuRadioItem(menu, CMD_EXPLORER_VIEW_XLARGE, CMD_EXPLORER_VIEW_CONTENT,
                            current, MF_BYCOMMAND);
         AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
         AppendMenuW(menu, MF_STRING | (show_details ? MF_CHECKED : 0),
@@ -1173,9 +1177,10 @@ static int compare_search_result(const ExplorerSearchResult *left,
 static void set_list_style(HWND w, int style, int size)
 {
     if (!file_list) return;
-    list_style = style;
+    tile_view = style == LV_VIEW_TILE;
+    list_style = tile_view ? LVS_ICON : style;
     icon_size = size;
-    column_details = style == LVS_REPORT;
+    column_details = tile_view || style == LVS_REPORT;
     if (view_switch_bar) {
         SendMessageW(view_switch_bar, TB_CHECKBUTTON, CMD_EXPLORER_VIEW_LIST,
                      style == LVS_LIST || style == LVS_SMALLICON);
@@ -1190,7 +1195,8 @@ static void set_list_style(HWND w, int style, int size)
     SetWindowPos(file_list, NULL, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     scale_file_list_columns();
-    int view = style == LVS_REPORT ? LV_VIEW_DETAILS :
+    int view = tile_view ? LV_VIEW_TILE :
+               style == LVS_REPORT ? LV_VIEW_DETAILS :
                style == LVS_LIST ? LV_VIEW_LIST :
                style == LVS_SMALLICON ? LV_VIEW_SMALLICON : LV_VIEW_ICON;
     SendMessageW(file_list, LVM_SETVIEW, view, 0);
@@ -1220,6 +1226,7 @@ static void handle_popup_command(HWND w, UINT command)
     case CMD_EXPLORER_VIEW_SMALL: set_list_style(w, LVS_SMALLICON, 16); break;
     case CMD_EXPLORER_VIEW_LIST: set_list_style(w, LVS_LIST, 16); break;
     case CMD_EXPLORER_VIEW_DETAILS: set_list_style(w, LVS_REPORT, 16); break;
+    case CMD_EXPLORER_VIEW_CONTENT: set_list_style(w, LV_VIEW_TILE, 48); break;
     case CMD_EXPLORER_VIEW_PANE:
         show_details = !show_details;
         layout_file_list(w);

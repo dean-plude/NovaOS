@@ -7,7 +7,10 @@
 #include <wchar.h>
 #include <windows.h>
 #include <objbase.h>
+#include <mfobjects.h>
+#include <propkeydef.h>
 #include <commctrl.h>
+#include <shellapi.h>
 
 /* Statically imported from testdll.dll */
 __declspec(dllimport) int testdll_add(int a, int b);
@@ -104,6 +107,10 @@ typedef HRESULT (WINAPI *EnumFn)(void *, HWND, DWORD, void **);
 typedef HRESULT (WINAPI *BindFn)(void *, const void *, void *, REFIID, void **);
 typedef HRESULT (WINAPI *NameFn)(void *, const void *, DWORD, void *);
 typedef HRESULT (WINAPI *NextFn)(void *, ULONG, void **, ULONG *);
+typedef HRESULT (WINAPI *SkipFn)(void *, ULONG);
+typedef HRESULT (WINAPI *ResetFn)(void *);
+typedef HRESULT (WINAPI *CloneFn)(void *, void **);
+typedef BOOL (WINAPI *PathFn)(const void *, LPWSTR);
 typedef ULONG (WINAPI *RelFn)(void *);
 #define VT(o, i) ((*(void ***)(o))[i])
 static void shell_folders(void)
@@ -122,6 +129,44 @@ static void shell_folders(void)
     CHECK(pidl && ((BindFn)VT(top, 5))(top, pidl, NULL, &iid_folder, &win) == S_OK && win);
     BOOL system32 = FALSE;
     if (win && ((EnumFn)VT(win, 4))(win, NULL, 0x20 | 0x40, &en) == S_OK && en) {
+        /* IEnumIDList::Clone starts at the same cursor as its source. */
+        void *copy = NULL, *first = NULL, *copied_first = NULL;
+        ULONG first_got = 0, copied_got = 0;
+        PathFn path_from_id = (PathFn)GetProcAddress(LoadLibraryA("shell32.dll"), "SHGetPathFromIDListW");
+        CHECK(((CloneFn)VT(en, 6))(en, &copy) == S_OK && copy);
+        CHECK(copy && ((NextFn)VT(en, 3))(en, 1, &first, &first_got) == S_OK && first_got == 1);
+        CHECK(copy && ((NextFn)VT(copy, 3))(copy, 1, &copied_first, &copied_got) == S_OK && copied_got == 1);
+        WCHAR first_path[MAX_PATH], copied_path[MAX_PATH];
+        CHECK(first && copied_first && path_from_id && path_from_id(first, first_path) &&
+              path_from_id(copied_first, copied_path) && !lstrcmpiW(first_path, copied_path));
+        if (first) CoTaskMemFree(first);
+        if (copied_first) CoTaskMemFree(copied_first);
+        if (copy) ((RelFn)VT(copy, 2))(copy);
+        CHECK(((ResetFn)VT(en, 5))(en) == S_OK);
+
+        /* Next(0) succeeds, and Skip distinguishes exact exhaustion from a short skip. */
+        void *probe = NULL;
+        CHECK(((EnumFn)VT(win, 4))(win, NULL, 0x20 | 0x40, &probe) == S_OK && probe);
+        ULONG item_count = 0;
+        if (probe) {
+            void *item = NULL;
+            ULONG got = 0;
+            ULONG zero_got = 99;
+            CHECK(((NextFn)VT(probe, 3))(probe, 0, NULL, &zero_got) == S_OK && zero_got == 0);
+            while (((NextFn)VT(probe, 3))(probe, 1, &item, &got) == S_OK && got == 1) {
+                ++item_count;
+                CoTaskMemFree(item);
+            }
+            CHECK(item_count > 0);
+            CHECK(((ResetFn)VT(probe, 5))(probe) == S_OK);
+            CHECK(((SkipFn)VT(probe, 4))(probe, 0xFFFFFFFFu) == S_FALSE);
+            CHECK(((ResetFn)VT(probe, 5))(probe) == S_OK);
+            CHECK(((SkipFn)VT(probe, 4))(probe, item_count) == S_OK);
+            item = NULL; got = 99;
+            CHECK(((NextFn)VT(probe, 3))(probe, 1, &item, &got) == S_FALSE && got == 0);
+            CHECK(((SkipFn)VT(probe, 4))(probe, 1) == S_FALSE);
+            ((RelFn)VT(probe, 2))(probe);
+        }
         void *item;
         ULONG got;
         while (((NextFn)VT(en, 3))(en, 1, &item, &got) == S_OK && got == 1) {
@@ -137,6 +182,881 @@ static void shell_folders(void)
     if (win) ((RelFn)VT(win, 2))(win);
     CoTaskMemFree(pidl);
     ((RelFn)VT(top, 2))(top);
+}
+
+static BOOL write_shell_test_file(const WCHAR *path, const char *text)
+{
+    HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) return FALSE;
+    DWORD written = 0, length = (DWORD)strlen(text);
+    BOOL ok = WriteFile(file, text, length, &written, NULL) && written == length;
+    CloseHandle(file);
+    return ok;
+}
+
+static BOOL shell_test_file_matches(const WCHAR *path, const char *expected)
+{
+    HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) return FALSE;
+    char actual[64] = {0};
+    DWORD read = 0;
+    BOOL ok = ReadFile(file, actual, sizeof(actual) - 1, &read, NULL) &&
+              read == strlen(expected) && !memcmp(actual, expected, read);
+    CloseHandle(file);
+    return ok;
+}
+
+/* Copy and delete actual nested filesystem fixtures through Shell32's public API. */
+static void shell_file_operations(void)
+{
+    WIN32_FILE_ATTRIBUTE_DATA attribute_data;
+    SetLastError(0);
+    CHECK(!GetFileAttributesExW(NULL, GetFileExInfoStandard, &attribute_data) &&
+          GetLastError() == ERROR_INVALID_PARAMETER);
+    CHECK(!GetFileAttributesExW(L"C:\\Documents", (GET_FILEEX_INFO_LEVELS)1, &attribute_data) &&
+          GetLastError() == ERROR_INVALID_PARAMETER);
+    const WCHAR tests[] = L"C:\\Tests";
+    BOOL tests_created = CreateDirectoryW(tests, NULL);
+    if (!tests_created && GetLastError() != ERROR_ALREADY_EXISTS) {
+        CHECK(FALSE);
+        return;
+    }
+    WCHAR root[MAX_PATH], source[MAX_PATH], nested[MAX_PATH], empty[MAX_PATH];
+    WCHAR destination[MAX_PATH], copied[MAX_PATH], payload[MAX_PATH], copied_payload[MAX_PATH];
+    WCHAR payload2[MAX_PATH], multi_dest1[MAX_PATH], multi_dest2[MAX_PATH], short_dest[MAX_PATH];
+    WCHAR multi_dest1_a_w[MAX_PATH], multi_dest2_a_w[MAX_PATH];
+    swprintf(root, MAX_PATH, L"C:\\Tests\\SHFO-%lu-%lu", GetCurrentProcessId(), GetTickCount());
+    swprintf(source, MAX_PATH, L"%ls\\source", root);
+    swprintf(nested, MAX_PATH, L"%ls\\nested", source);
+    swprintf(empty, MAX_PATH, L"%ls\\empty", nested);
+    swprintf(destination, MAX_PATH, L"%ls\\destination", root);
+    swprintf(copied, MAX_PATH, L"%ls\\source", destination);
+    swprintf(payload, MAX_PATH, L"%ls\\payload.txt", source);
+    swprintf(copied_payload, MAX_PATH, L"%ls\\payload.txt", copied);
+    swprintf(payload2, MAX_PATH, L"%ls\\payload2.txt", source);
+    swprintf(multi_dest1, MAX_PATH, L"%ls\\mapped1.txt", destination);
+    swprintf(multi_dest2, MAX_PATH, L"%ls\\mapped2.txt", destination);
+    swprintf(short_dest, MAX_PATH, L"%ls\\short-list.txt", destination);
+    swprintf(multi_dest1_a_w, MAX_PATH, L"%ls\\mappedA1.txt", destination);
+    swprintf(multi_dest2_a_w, MAX_PATH, L"%ls\\mappedA2.txt", destination);
+
+    BOOL root_owned = CreateDirectoryW(root, NULL);
+    BOOL fixture = root_owned && CreateDirectoryW(source, NULL) &&
+                   CreateDirectoryW(nested, NULL) && CreateDirectoryW(empty, NULL) &&
+                   CreateDirectoryW(destination, NULL) &&
+                   write_shell_test_file(payload, "shell operation payload") &&
+                   write_shell_test_file(payload2, "second mapped payload");
+    CHECK(fixture);
+    if (!fixture) goto cleanup;
+
+    WCHAR from[MAX_PATH + 2] = {0}, to[MAX_PATH + 2] = {0};
+    WCHAR recursive_target[MAX_PATH], recursive_to[MAX_PATH + 2] = {0};
+    swprintf(recursive_target, MAX_PATH, L"%ls\\inside", source);
+    lstrcpyW(from, source);
+    lstrcpyW(recursive_to, recursive_target);
+    SHFILEOPSTRUCTW recursive_copy = {0};
+    recursive_copy.wFunc = FO_COPY;
+    recursive_copy.pFrom = from;
+    recursive_copy.pTo = recursive_to;
+    recursive_copy.fFlags = FOF_NOCONFIRMATION | FOF_NOERRORUI;
+    CHECK(SHFileOperationW(&recursive_copy) != 0 &&
+          GetFileAttributesW(recursive_target) == INVALID_FILE_ATTRIBUTES);
+
+    lstrcpyW(from, source);
+    lstrcpyW(to, destination);
+    SHFILEOPSTRUCTW copy = {0};
+    copy.wFunc = FO_COPY;
+    copy.pFrom = from;
+    copy.pTo = to;
+    copy.fFlags = FOF_NOCONFIRMATION | FOF_NOERRORUI;
+    int result = SHFileOperationW(&copy);
+    CHECK(result == 0 && !copy.fAnyOperationsAborted);
+    WCHAR copied_empty[MAX_PATH];
+    swprintf(copied_empty, MAX_PATH, L"%ls\\nested\\empty", copied);
+    DWORD copied_empty_attrs = GetFileAttributesW(copied_empty);
+    CHECK(copied_empty_attrs != INVALID_FILE_ATTRIBUTES &&
+          (copied_empty_attrs & FILE_ATTRIBUTE_DIRECTORY));
+    CHECK(shell_test_file_matches(copied_payload, "shell operation payload"));
+
+    /* The ANSI entry point must perform a real file copy and deletion too. */
+    char payload_a[MAX_PATH], destination_a[MAX_PATH], copied_a[MAX_PATH];
+    /* Use the actual unique wide fixture names rather than a second tick sample. */
+    WideCharToMultiByte(CP_UTF8, 0, payload, -1, payload_a, sizeof(payload_a), NULL, NULL);
+    WideCharToMultiByte(CP_UTF8, 0, destination, -1, destination_a, sizeof(destination_a), NULL, NULL);
+    snprintf(copied_a, sizeof(copied_a), "%s\\payload.txt", destination_a);
+    char from_a[MAX_PATH + 2] = {0}, to_a[MAX_PATH + 2];
+    lstrcpyA(from_a, payload_a);
+    /* SHFILEOPSTRUCTA.pTo is a normal single-NUL path unless
+       FOF_MULTIDESTFILES is set; trailing nonzero bytes catch over-scanning. */
+    memset(to_a, 0x7f, sizeof(to_a));
+    lstrcpyA(to_a, destination_a);
+    SHFILEOPSTRUCTA copy_a = {0};
+    copy_a.wFunc = FO_COPY;
+    copy_a.pFrom = from_a;
+    copy_a.pTo = to_a;
+    copy_a.fFlags = FOF_NOCONFIRMATION | FOF_NOERRORUI;
+    result = SHFileOperationA(&copy_a);
+    CHECK(result == 0 && !copy_a.fAnyOperationsAborted);
+    WCHAR copied_a_w[MAX_PATH];
+    MultiByteToWideChar(CP_UTF8, 0, copied_a, -1, copied_a_w, MAX_PATH);
+    CHECK(shell_test_file_matches(copied_a_w, "shell operation payload"));
+
+    /* With FOF_MULTIDESTFILES, each source maps to its own complete target
+       path. Test both entry points and verify they do not append source names. */
+    WCHAR multi_from[(MAX_PATH + 1) * 2] = {0};
+    WCHAR multi_to[(MAX_PATH + 1) * 2] = {0};
+    lstrcpyW(multi_from, payload);
+    lstrcpyW(multi_from + wcslen(payload) + 1, payload2);
+    lstrcpyW(multi_to, multi_dest1);
+    lstrcpyW(multi_to + wcslen(multi_dest1) + 1, multi_dest2);
+    SHFILEOPSTRUCTW multi_copy = {0};
+    multi_copy.wFunc = FO_COPY;
+    multi_copy.pFrom = multi_from;
+    multi_copy.pTo = multi_to;
+    multi_copy.fFlags = FOF_MULTIDESTFILES | FOF_NOCONFIRMATION | FOF_NOERRORUI;
+    result = SHFileOperationW(&multi_copy);
+    CHECK(result == 0 && !multi_copy.fAnyOperationsAborted &&
+          shell_test_file_matches(multi_dest1, "shell operation payload") &&
+          shell_test_file_matches(multi_dest2, "second mapped payload"));
+
+    WCHAR short_to[MAX_PATH + 2] = {0};
+    lstrcpyW(short_to, short_dest);
+    SHFILEOPSTRUCTW short_multi_copy = {0};
+    short_multi_copy.wFunc = FO_COPY;
+    short_multi_copy.pFrom = multi_from;
+    short_multi_copy.pTo = short_to;
+    short_multi_copy.fFlags = FOF_MULTIDESTFILES | FOF_NOCONFIRMATION | FOF_NOERRORUI;
+    CHECK(SHFileOperationW(&short_multi_copy) != 0 &&
+          GetFileAttributesW(short_dest) == INVALID_FILE_ATTRIBUTES);
+
+    char payload2_a[MAX_PATH], multi_dest1_a[MAX_PATH], multi_dest2_a[MAX_PATH];
+    WideCharToMultiByte(CP_UTF8, 0, payload2, -1, payload2_a, sizeof(payload2_a), NULL, NULL);
+    WideCharToMultiByte(CP_UTF8, 0, multi_dest1_a_w, -1, multi_dest1_a, sizeof(multi_dest1_a), NULL, NULL);
+    WideCharToMultiByte(CP_UTF8, 0, multi_dest2_a_w, -1, multi_dest2_a, sizeof(multi_dest2_a), NULL, NULL);
+    char multi_from_a[(MAX_PATH + 1) * 2] = {0};
+    char multi_to_a[(MAX_PATH + 1) * 2] = {0};
+    lstrcpyA(multi_from_a, payload_a);
+    lstrcpyA(multi_from_a + strlen(payload_a) + 1, payload2_a);
+    lstrcpyA(multi_to_a, multi_dest1_a);
+    lstrcpyA(multi_to_a + strlen(multi_dest1_a) + 1, multi_dest2_a);
+    SHFILEOPSTRUCTA multi_copy_a = {0};
+    multi_copy_a.wFunc = FO_COPY;
+    multi_copy_a.pFrom = multi_from_a;
+    multi_copy_a.pTo = multi_to_a;
+    multi_copy_a.fFlags = FOF_MULTIDESTFILES | FOF_NOCONFIRMATION | FOF_NOERRORUI;
+    result = SHFileOperationA(&multi_copy_a);
+    CHECK(result == 0 && !multi_copy_a.fAnyOperationsAborted &&
+          shell_test_file_matches(multi_dest1_a_w, "shell operation payload") &&
+          shell_test_file_matches(multi_dest2_a_w, "second mapped payload"));
+
+    char copied_list_a[MAX_PATH + 2] = {0};
+    lstrcpyA(copied_list_a, copied_a);
+    SHFILEOPSTRUCTA delete_a = {0};
+    delete_a.wFunc = FO_DELETE;
+    delete_a.pFrom = copied_list_a;
+    delete_a.fFlags = FOF_NOCONFIRMATION | FOF_NOERRORUI;
+    result = SHFileOperationA(&delete_a);
+    CHECK(result == 0 && !delete_a.fAnyOperationsAborted &&
+          GetFileAttributesW(copied_a_w) == INVALID_FILE_ATTRIBUTES);
+
+    WCHAR move_from[MAX_PATH + 2] = {0};
+    lstrcpyW(move_from, payload);
+    SHFILEOPSTRUCTW move = {0};
+    move.wFunc = FO_MOVE;
+    move.pFrom = move_from;
+    move.pTo = to;
+    move.fFlags = FOF_NOERRORUI;
+    result = SHFileOperationW(&move);
+    WCHAR moved_payload[MAX_PATH];
+    swprintf(moved_payload, MAX_PATH, L"%ls\\payload.txt", destination);
+    CHECK(result == 0 && !move.fAnyOperationsAborted &&
+          GetFileAttributesW(payload) == INVALID_FILE_ATTRIBUTES &&
+          shell_test_file_matches(moved_payload, "shell operation payload"));
+
+    /* Missing paths must fail instead of reporting a successful partial operation. */
+    WCHAR missing[MAX_PATH + 2] = L"C:\\Tests\\SHFO-missing\\nope.txt";
+    SHFILEOPSTRUCTW bad_copy = {0};
+    bad_copy.wFunc = FO_COPY;
+    bad_copy.pFrom = missing;
+    bad_copy.pTo = to;
+    bad_copy.fFlags = FOF_NOCONFIRMATION | FOF_NOERRORUI;
+    CHECK(SHFileOperationW(&bad_copy) != 0);
+    SHFILEOPSTRUCTW bad_delete = {0};
+    bad_delete.wFunc = FO_DELETE;
+    bad_delete.pFrom = missing;
+    bad_delete.fFlags = FOF_NOCONFIRMATION | FOF_NOERRORUI;
+    CHECK(SHFileOperationW(&bad_delete) != 0);
+
+cleanup:
+    /* Exercise recursive delete on a tree that includes an empty subdirectory. */
+    if (root_owned && GetFileAttributesW(root) != INVALID_FILE_ATTRIBUTES) {
+        WCHAR root_list[MAX_PATH + 2] = {0};
+        lstrcpyW(root_list, root);
+        SHFILEOPSTRUCTW del = {0};
+        del.wFunc = FO_DELETE;
+        del.pFrom = root_list;
+        del.fFlags = FOF_NOCONFIRMATION | FOF_NOERRORUI;
+        CHECK(SHFileOperationW(&del) == 0 && !del.fAnyOperationsAborted);
+        CHECK(GetFileAttributesW(root) == INVALID_FILE_ATTRIBUTES);
+    }
+    if (tests_created) RemoveDirectoryW(tests);
+}
+
+static void toolbar_button_width(void)
+{
+    HMODULE comctl = LoadLibraryA("comctl32.dll");
+    typedef void (WINAPI *InitCommonControlsFn)(void);
+    InitCommonControlsFn init = comctl ? (InitCommonControlsFn)GetProcAddress(comctl, "InitCommonControls") : NULL;
+    CHECK(init != NULL);
+    if (!init) { if (comctl) FreeLibrary(comctl); return; }
+    init();
+    HWND toolbar = CreateWindowExW(0, TOOLBARCLASSNAMEW, NULL,
+                                   WS_CHILD | TBSTYLE_LIST, 0, 0, 240, 32,
+                                   GetDesktopWindow(), NULL, GetModuleHandleW(NULL), NULL);
+    CHECK(toolbar != NULL);
+    if (!toolbar) { FreeLibrary(comctl); return; }
+    CHECK(SendMessageW(toolbar, TB_GETUNICODEFORMAT, 0, 0));
+    CHECK(SendMessageW(toolbar, TB_SETUNICODEFORMAT, FALSE, 0));
+    CHECK(!SendMessageW(toolbar, TB_GETUNICODEFORMAT, 0, 0));
+    CHECK(!SendMessageW(toolbar, TB_SETUNICODEFORMAT, TRUE, 0));
+    CHECK(SendMessageW(toolbar, TB_GETUNICODEFORMAT, 0, 0));
+    TBBUTTON button = { .iBitmap = -1, .idCommand = 7, .fsState = TBSTATE_ENABLED,
+                        .fsStyle = BTNS_BUTTON, .iString = -1 };
+    CHECK(SendMessageW(toolbar, TB_ADDBUTTONSW, 1, (LPARAM)&button));
+    CHECK(SendMessageW(toolbar, TB_SETBUTTONWIDTH, 0, MAKELONG(80, 100)));
+    RECT item = {0};
+    CHECK(SendMessageW(toolbar, TB_GETITEMRECT, 0, (LPARAM)&item) &&
+          item.right - item.left >= 80 && item.right - item.left <= 100);
+    CHECK(!SendMessageW(toolbar, TB_SETBUTTONWIDTH, 1, MAKELONG(80, 100)));
+    CHECK(!SendMessageW(toolbar, TB_SETBUTTONWIDTH, 0, MAKELONG(101, 100)));
+    CHECK(SendMessageW(toolbar, TB_SETBUTTONWIDTH, 0, MAKELONG(0, 0)));
+    CHECK(SendMessageW(toolbar, TB_GETITEMRECT, 0, (LPARAM)&item) &&
+          item.right - item.left > 0 && item.right - item.left < 80);
+    DestroyWindow(toolbar);
+    FreeLibrary(comctl);
+}
+
+static void tab_capacity(void)
+{
+    HMODULE comctl = LoadLibraryA("comctl32.dll");
+    typedef void (WINAPI *InitCommonControlsFn)(void);
+    InitCommonControlsFn init = comctl ? (InitCommonControlsFn)GetProcAddress(comctl, "InitCommonControls") : NULL;
+    CHECK(init != NULL);
+    if (!init) { if (comctl) FreeLibrary(comctl); return; }
+    init();
+    HWND tabs = CreateWindowExW(0, WC_TABCONTROLW, NULL, WS_CHILD,
+                                0, 0, 480, 32, GetDesktopWindow(), NULL,
+                                GetModuleHandleW(NULL), NULL);
+    CHECK(tabs != NULL);
+    if (tabs) {
+        for (int i = 0; i < 96; ++i) {
+            WCHAR caption[24];
+            swprintf(caption, ARRAYSIZE(caption), L"Tab %d", i);
+            TCITEMW item = {.mask = TCIF_TEXT | TCIF_PARAM, .pszText = caption,
+                            .lParam = (LPARAM)(i + 1000)};
+            CHECK(SendMessageW(tabs, TCM_INSERTITEMW, (WPARAM)i, (LPARAM)&item) == i);
+        }
+        CHECK(SendMessageW(tabs, TCM_GETITEMCOUNT, 0, 0) == 96);
+        CHECK(SendMessageW(tabs, TCM_GETCURSEL, 0, 0) == 0);
+        CHECK(SendMessageW(tabs, TCM_GETCURFOCUS, 0, 0) == 0);
+        CHECK(SendMessageW(tabs, TCM_SETCURSEL, 2, 0) == 0);
+        CHECK(SendMessageW(tabs, TCM_SETCURFOCUS, 73, 0) == 0);
+        CHECK(SendMessageW(tabs, TCM_GETCURSEL, 0, 0) == 2 &&
+              SendMessageW(tabs, TCM_GETCURFOCUS, 0, 0) == 73);
+        SendMessageW(tabs, TCM_SETCURFOCUS, 96, 0);
+        CHECK(SendMessageW(tabs, TCM_GETCURSEL, 0, 0) == 2 &&
+              SendMessageW(tabs, TCM_GETCURFOCUS, 0, 0) == 73);
+        WCHAR actual[24] = {0};
+        TCITEMW item = {.mask = TCIF_TEXT | TCIF_PARAM, .pszText = actual,
+                        .cchTextMax = ARRAYSIZE(actual)};
+        CHECK(SendMessageW(tabs, TCM_GETITEMW, 73, (LPARAM)&item));
+        CHECK(!lstrcmpW(actual, L"Tab 73") && item.lParam == 1073);
+        CHECK(SendMessageW(tabs, TCM_DELETEALLITEMS, 0, 0));
+        CHECK(SendMessageW(tabs, TCM_GETITEMCOUNT, 0, 0) == 0);
+        CHECK(SendMessageW(tabs, TCM_GETCURFOCUS, 0, 0) == -1);
+        DestroyWindow(tabs);
+    }
+    FreeLibrary(comctl);
+}
+
+static void treeview_extended_style(void)
+{
+    HMODULE comctl = LoadLibraryA("comctl32.dll");
+    typedef void (WINAPI *InitCommonControlsFn)(void);
+    InitCommonControlsFn init = comctl ? (InitCommonControlsFn)GetProcAddress(comctl, "InitCommonControls") : NULL;
+    CHECK(init != NULL);
+    if (!init) { if (comctl) FreeLibrary(comctl); return; }
+    init();
+    HWND tree = CreateWindowExW(0, WC_TREEVIEWW, NULL,
+                                WS_CHILD | TVS_HASBUTTONS, 0, 0, 180, 160,
+                                GetDesktopWindow(), NULL, GetModuleHandleW(NULL), NULL);
+    CHECK(tree != NULL);
+    if (tree) {
+        CHECK(SendMessageW(tree, TVM_SETEXTENDEDSTYLE, TVS_EX_AUTOHSCROLL,
+                           TVS_EX_AUTOHSCROLL) == 0);
+        CHECK(SendMessageW(tree, TVM_SETEXTENDEDSTYLE, TVS_EX_AUTOHSCROLL, 0) == TVS_EX_AUTOHSCROLL);
+        DestroyWindow(tree);
+    }
+    FreeLibrary(comctl);
+}
+
+static void listview_ownerdata_count(void)
+{
+    HMODULE comctl = LoadLibraryA("comctl32.dll");
+    typedef void (WINAPI *InitCommonControlsFn)(void);
+    InitCommonControlsFn init = comctl ? (InitCommonControlsFn)GetProcAddress(comctl, "InitCommonControls") : NULL;
+    CHECK(init != NULL);
+    if (!init) { if (comctl) FreeLibrary(comctl); return; }
+    init();
+    HWND list = CreateWindowExW(0, WC_LISTVIEWW, NULL,
+                                WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_OWNERDATA,
+                                0, 0, 320, 180, GetDesktopWindow(), NULL,
+                                GetModuleHandleW(NULL), NULL);
+    CHECK(list != NULL);
+    if (list) {
+        UpdateWindow(list);
+        ValidateRect(list, NULL);
+        CHECK(SendMessageW(list, LVM_SETITEMCOUNT, 128, LVSICF_NOINVALIDATEALL));
+        CHECK(SendMessageW(list, LVM_GETITEMCOUNT, 0, 0) == 128);
+        CHECK(!GetUpdateRect(list, NULL, FALSE));
+        CHECK(SendMessageW(list, LVM_SETITEMCOUNT, 256, 0));
+        CHECK(SendMessageW(list, LVM_GETITEMCOUNT, 0, 0) == 256);
+        CHECK(GetUpdateRect(list, NULL, FALSE));
+        DestroyWindow(list);
+    }
+    FreeLibrary(comctl);
+}
+
+static void imagelist_resize_contract(void)
+{
+    HIMAGELIST images = ImageList_Create(16, 16, ILC_COLOR32 | ILC_MASK, 1, 1);
+    CHECK(images != NULL);
+    if (!images) return;
+    HICON icon = LoadIconW(NULL, (LPCWSTR)(UINT_PTR)32512);
+    CHECK(icon != NULL && ImageList_ReplaceIcon(images, -1, icon) == 0);
+    CHECK(!ImageList_SetIconSize(images, 0, 16));
+    CHECK(ImageList_GetImageCount(images) == 1);
+    int cx = 0, cy = 0;
+    CHECK(ImageList_GetIconSize(images, &cx, &cy) && cx == 16 && cy == 16);
+    CHECK(ImageList_SetIconSize(images, 24, 20));
+    CHECK(ImageList_GetImageCount(images) == 0);
+    CHECK(ImageList_GetIconSize(images, &cx, &cy) && cx == 24 && cy == 20);
+    ImageList_Destroy(images);
+}
+
+static int header_click_ansi, header_click_wide, header_changing_ansi, header_changed_ansi;
+static LRESULT CALLBACK header_test_parent(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    (void)wp;
+    if (msg == WM_NOTIFY && lp) {
+        NMHDR *header = (NMHDR *)lp;
+        if (header->code == HDN_ITEMCLICKA) {
+            NMHEADERA *notify = (NMHEADERA *)lp;
+            header_click_ansi += notify->iItem == 0 && notify->pitem == NULL;
+            return 0;
+        }
+        if (header->code == HDN_ITEMCLICKW) {
+            NMHEADERW *notify = (NMHEADERW *)lp;
+            header_click_wide += notify->iItem == 0 && notify->pitem == NULL;
+            return 0;
+        }
+        if (header->code == HDN_ITEMCHANGINGA) {
+            NMHEADERA *notify = (NMHEADERA *)lp;
+            if (notify->iItem == 0 && notify->pitem &&
+                (notify->pitem->mask & (HDI_WIDTH | HDI_TEXT)) == (HDI_WIDTH | HDI_TEXT) &&
+                notify->pitem->pszText && !lstrcmpA(notify->pitem->pszText, "Column A")) {
+                header_changing_ansi++;
+                notify->pitem->cxy = 123;
+                lstrcpyA(notify->pitem->pszText, "Renamed");
+            }
+            return 0;
+        }
+        if (header->code == HDN_ITEMCHANGEDA) {
+            NMHEADERA *notify = (NMHEADERA *)lp;
+            header_changed_ansi += notify->pitem && notify->pitem->cxy == 123;
+            return 0;
+        }
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+static void header_unicode_format(void)
+{
+    HMODULE comctl = LoadLibraryA("comctl32.dll");
+    typedef void (WINAPI *InitCommonControlsFn)(void);
+    InitCommonControlsFn init = comctl ? (InitCommonControlsFn)GetProcAddress(comctl, "InitCommonControls") : NULL;
+    CHECK(init != NULL);
+    if (!init) { if (comctl) FreeLibrary(comctl); return; }
+    init();
+    HWND header = CreateWindowExW(0, WC_HEADERW, NULL, WS_CHILD,
+                                  0, 0, 200, 24, GetDesktopWindow(), NULL,
+                                  GetModuleHandleW(NULL), NULL);
+    CHECK(header != NULL);
+    if (header) {
+        CHECK(SendMessageW(header, HDM_GETUNICODEFORMAT, 0, 0));
+        CHECK(SendMessageW(header, HDM_SETUNICODEFORMAT, FALSE, 0));
+        CHECK(!SendMessageW(header, HDM_GETUNICODEFORMAT, 0, 0));
+        CHECK(!SendMessageW(header, HDM_SETUNICODEFORMAT, TRUE, 0));
+        CHECK(SendMessageW(header, HDM_GETUNICODEFORMAT, 0, 0));
+        DestroyWindow(header);
+    }
+    FreeLibrary(comctl);
+}
+
+static void header_ansi_notifications(void)
+{
+    HMODULE comctl = LoadLibraryA("comctl32.dll");
+    typedef void (WINAPI *InitCommonControlsFn)(void);
+    InitCommonControlsFn init = comctl ? (InitCommonControlsFn)GetProcAddress(comctl, "InitCommonControls") : NULL;
+    CHECK(init != NULL);
+    if (!init) { if (comctl) FreeLibrary(comctl); return; }
+    init();
+    WNDCLASSW cls = {0};
+    cls.lpfnWndProc = header_test_parent;
+    cls.hInstance = GetModuleHandleW(NULL);
+    cls.lpszClassName = L"dlltest_header_parent";
+    RegisterClassW(&cls);
+    HWND parent = CreateWindowExW(0, cls.lpszClassName, L"", WS_POPUP,
+                                  0, 0, 240, 80, GetDesktopWindow(), NULL,
+                                  cls.hInstance, NULL);
+    HWND header = parent ? CreateWindowExW(0, WC_HEADERW, NULL,
+                                           WS_CHILD | HDS_BUTTONS, 0, 0, 200, 24,
+                                           parent, NULL, cls.hInstance, NULL) : NULL;
+    CHECK(parent && header);
+    if (header) {
+        HDITEMW item = {.mask = HDI_WIDTH | HDI_TEXT, .cxy = 100, .pszText = L"Column"};
+        CHECK(SendMessageW(header, HDM_INSERTITEMW, 0, (LPARAM)&item) == 0);
+        header_click_ansi = header_click_wide = 0;
+        SendMessageW(header, HDM_SETUNICODEFORMAT, FALSE, 0);
+        SendMessageW(header, WM_LBUTTONDOWN, 0, MAKELPARAM(20, 10));
+        SendMessageW(header, WM_LBUTTONUP, 0, MAKELPARAM(20, 10));
+        CHECK(header_click_ansi == 1 && header_click_wide == 0);
+        SendMessageW(header, HDM_SETUNICODEFORMAT, TRUE, 0);
+        SendMessageW(header, WM_LBUTTONDOWN, 0, MAKELPARAM(20, 10));
+        SendMessageW(header, WM_LBUTTONUP, 0, MAKELPARAM(20, 10));
+        CHECK(header_click_ansi == 1 && header_click_wide == 1);
+        SendMessageW(header, HDM_SETUNICODEFORMAT, FALSE, 0);
+        HDITEMA update = {.mask = HDI_WIDTH | HDI_TEXT, .cxy = 110, .pszText = "Column A"};
+        header_changing_ansi = header_changed_ansi = 0;
+        CHECK(SendMessageW(header, HDM_SETITEMA, 0, (LPARAM)&update));
+        HDITEMW actual = {.mask = HDI_WIDTH};
+        CHECK(SendMessageW(header, HDM_GETITEMW, 0, (LPARAM)&actual) && actual.cxy == 123);
+        CHECK(header_changing_ansi == 1 && header_changed_ansi == 1);
+        WCHAR actual_text[32] = {0};
+        actual = (HDITEMW){.mask = HDI_TEXT, .pszText = actual_text,
+                           .cchTextMax = ARRAYSIZE(actual_text)};
+        CHECK(SendMessageW(header, HDM_GETITEMW, 0, (LPARAM)&actual) &&
+              !lstrcmpW(actual_text, L"Renamed"));
+        CHAR actual_ansi_text[5] = {'x', 'x', 'x', 'x', 'x'};
+        HDITEMA actual_ansi = {.mask = HDI_WIDTH | HDI_TEXT, .pszText = actual_ansi_text,
+                               .cchTextMax = ARRAYSIZE(actual_ansi_text)};
+        CHECK(SendMessageW(header, HDM_GETITEMA, 0, (LPARAM)&actual_ansi) &&
+              actual_ansi.cxy == 123 && !lstrcmpA(actual_ansi_text, "Rena") &&
+              actual_ansi_text[4] == 0);
+        DestroyWindow(header);
+    }
+    if (parent) DestroyWindow(parent);
+    UnregisterClassW(cls.lpszClassName, cls.hInstance);
+    FreeLibrary(comctl);
+}
+
+static void comboex_unicode_format(void)
+{
+    HMODULE comctl = LoadLibraryA("comctl32.dll");
+    typedef void (WINAPI *InitCommonControlsFn)(void);
+    InitCommonControlsFn init = comctl ? (InitCommonControlsFn)GetProcAddress(comctl, "InitCommonControls") : NULL;
+    CHECK(init != NULL);
+    if (!init) { if (comctl) FreeLibrary(comctl); return; }
+    init();
+    HWND combo = CreateWindowExW(0, WC_COMBOBOXEXW, NULL, WS_CHILD | CBS_DROPDOWN,
+                                 0, 0, 220, 100, GetDesktopWindow(), NULL,
+                                 GetModuleHandleW(NULL), NULL);
+    CHECK(combo != NULL);
+    if (combo) {
+        CHECK(SendMessageW(combo, CBEM_GETUNICODEFORMAT, 0, 0));
+        CHECK(SendMessageW(combo, CBEM_SETUNICODEFORMAT, FALSE, 0));
+        CHECK(!SendMessageW(combo, CBEM_GETUNICODEFORMAT, 0, 0));
+        CHECK(!SendMessageW(combo, CBEM_SETUNICODEFORMAT, TRUE, 0));
+        CHECK(SendMessageW(combo, CBEM_GETUNICODEFORMAT, 0, 0));
+        DestroyWindow(combo);
+    }
+    FreeLibrary(comctl);
+}
+
+static int comboex_ansi_display, comboex_ansi_insert, comboex_ansi_delete, comboex_ansi_end;
+static LRESULT CALLBACK comboex_test_parent(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    (void)wp;
+    if (msg == WM_NOTIFY && lp) {
+        NMHDR *header = (NMHDR *)lp;
+        if (header->code == CBEN_GETDISPINFOA) {
+            NMCOMBOBOXEXA *notify = (NMCOMBOBOXEXA *)lp;
+            comboex_ansi_display++;
+            if ((notify->ceItem.mask & CBEIF_TEXT) && notify->ceItem.pszText &&
+                notify->ceItem.cchTextMax > 0)
+                lstrcpynA(notify->ceItem.pszText, "ANSI callback", notify->ceItem.cchTextMax);
+            return 0;
+        }
+        if (header->code == CBEN_INSERTITEM) {
+            comboex_ansi_insert += ((NMCOMBOBOXEXA *)lp)->ceItem.iItem == 0;
+            return 0;
+        }
+        if (header->code == CBEN_DELETEITEM) {
+            comboex_ansi_delete += ((NMCOMBOBOXEXA *)lp)->ceItem.iItem == 0;
+            return 0;
+        }
+        if (header->code == CBEN_ENDEDITA) {
+            NMCBEENDEDITA *notify = (NMCBEENDEDITA *)lp;
+            comboex_ansi_end += notify->iWhy == CBENF_RETURN;
+            return 0;
+        }
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+static void comboex_ansi_notifications(void)
+{
+    HMODULE comctl = LoadLibraryA("comctl32.dll");
+    typedef void (WINAPI *InitCommonControlsFn)(void);
+    InitCommonControlsFn init = comctl ? (InitCommonControlsFn)GetProcAddress(comctl, "InitCommonControls") : NULL;
+    CHECK(init != NULL);
+    if (!init) { if (comctl) FreeLibrary(comctl); return; }
+    init();
+    WNDCLASSW cls = {0};
+    cls.lpfnWndProc = comboex_test_parent;
+    cls.hInstance = GetModuleHandleW(NULL);
+    cls.lpszClassName = L"dlltest_comboex_parent";
+    RegisterClassW(&cls);
+    HWND parent = CreateWindowExW(0, cls.lpszClassName, L"", WS_POPUP,
+                                  0, 0, 240, 100, GetDesktopWindow(), NULL,
+                                  cls.hInstance, NULL);
+    HWND combo = parent ? CreateWindowExW(0, WC_COMBOBOXEXW, NULL,
+                                          WS_CHILD | CBS_DROPDOWN, 0, 0, 220, 100,
+                                          parent, NULL, cls.hInstance, NULL) : NULL;
+    CHECK(parent && combo);
+    if (combo) {
+        comboex_ansi_display = comboex_ansi_insert = comboex_ansi_delete = comboex_ansi_end = 0;
+        SendMessageW(combo, CBEM_SETUNICODEFORMAT, FALSE, 0);
+        COMBOBOXEXITEMW item = { .mask = CBEIF_TEXT, .iItem = 0, .pszText = LPSTR_TEXTCALLBACKW };
+        CHECK(SendMessageW(combo, CBEM_INSERTITEMW, 0, (LPARAM)&item) == 0);
+        CHECK(comboex_ansi_display == 1 && comboex_ansi_insert == 1);
+        HWND child = (HWND)SendMessageW(combo, CBEM_GETCOMBOCONTROL, 0, 0);
+        WCHAR caption[64] = {0};
+        CHECK(child && SendMessageW(child, CB_GETLBTEXT, 0, (LPARAM)caption) > 0 &&
+              !lstrcmpW(caption, L"ANSI callback"));
+        HWND edit = (HWND)SendMessageW(combo, CBEM_GETEDITCONTROL, 0, 0);
+        CHECK(edit != NULL);
+        if (edit) {
+            SendMessageW(edit, WM_SETFOCUS, 0, 0);
+            SendMessageW(edit, WM_KEYDOWN, VK_RETURN, 0);
+        }
+        CHECK(comboex_ansi_end == 1);
+        CHECK(SendMessageW(combo, CBEM_DELETEITEM, 0, 0) == 0 && comboex_ansi_delete == 1);
+        DestroyWindow(combo);
+    }
+    if (parent) DestroyWindow(parent);
+    UnregisterClassW(cls.lpszClassName, cls.hInstance);
+    FreeLibrary(comctl);
+}
+
+static void shell_item_enum_pointers(void)
+{
+    typedef void * (WINAPI *CreatePidlFn)(LPCWSTR);
+    typedef void (WINAPI *FreePidlFn)(void *);
+    typedef HRESULT (WINAPI *CreateArrayFn)(UINT, const void **, void **);
+    HMODULE shell = LoadLibraryA("shell32.dll");
+    CreatePidlFn create_pidl = shell ? (CreatePidlFn)GetProcAddress(shell, "ILCreateFromPathW") : NULL;
+    FreePidlFn free_pidl = shell ? (FreePidlFn)GetProcAddress(shell, "ILFree") : NULL;
+    CreateArrayFn create_array = shell ? (CreateArrayFn)GetProcAddress(shell, "SHCreateShellItemArrayFromIDLists") : NULL;
+    CHECK(create_pidl && free_pidl && create_array);
+    if (!create_pidl || !free_pidl || !create_array) { if (shell) FreeLibrary(shell); return; }
+    void *pidl = create_pidl(L"C:\\Documents");
+    CHECK(pidl != NULL);
+    if (!pidl) { FreeLibrary(shell); return; }
+    const void *pidls[] = { pidl };
+    void *array = NULL;
+    CHECK(create_array(1, pidls, &array) == S_OK && array != NULL);
+    free_pidl(pidl);
+    if (array) {
+        typedef HRESULT (STDMETHODCALLTYPE *GetEnumFn)(void *, void **);
+        typedef HRESULT (STDMETHODCALLTYPE *NextFn)(void *, ULONG, void **, ULONG *);
+        void *enumerator = NULL;
+        CHECK(((GetEnumFn)(*(void ***)array)[9])(array, &enumerator) == S_OK && enumerator != NULL);
+        if (enumerator) {
+            NextFn next = (NextFn)(*(void ***)enumerator)[3];
+            void *items[2] = {0};
+            ULONG fetched = 0;
+            CHECK(next(enumerator, 1, NULL, &fetched) == E_POINTER);
+            CHECK(next(enumerator, 2, items, NULL) == E_POINTER);
+            void *item = NULL;
+            CHECK(next(enumerator, 1, &item, NULL) == S_OK && item != NULL);
+            if (item) ((ULONG (STDMETHODCALLTYPE *)(void *))(*(void ***)item)[2])(item);
+            ((ULONG (STDMETHODCALLTYPE *)(void *))(*(void ***)enumerator)[2])(enumerator);
+        }
+        ((ULONG (STDMETHODCALLTYPE *)(void *))(*(void ***)array)[2])(array);
+    }
+    FreeLibrary(shell);
+}
+
+static void taskbar_initialization_contract(void)
+{
+    static const GUID clsid_taskbar = { 0x56FDF344, 0xFD6D, 0x11D0, { 0x95, 0x8A, 0x00, 0x60, 0x97, 0xC9, 0xA0, 0x90 } };
+    static const GUID iid_taskbar = { 0x56FDF342, 0xFD6D, 0x11D0, { 0x95, 0x8A, 0x00, 0x60, 0x97, 0xC9, 0xA0, 0x90 } };
+    HRESULT init = CoInitialize(NULL);
+    CHECK(SUCCEEDED(init));
+    if (FAILED(init)) return;
+    void *taskbar = NULL;
+    HRESULT hr = CoCreateInstance(&clsid_taskbar, NULL, CLSCTX_INPROC_SERVER, &iid_taskbar, &taskbar);
+    CHECK(hr == S_OK && taskbar != NULL);
+    if (taskbar) {
+        HRESULT (STDMETHODCALLTYPE *method1)(void *) = (void *)((void ***)taskbar)[0][3];
+        HRESULT (STDMETHODCALLTYPE *method2)(void *, HWND) = (void *)((void ***)taskbar)[0][4];
+        CHECK(method2(taskbar, GetDesktopWindow()) == E_FAIL);
+        CHECK(method1(taskbar) == S_OK);
+        CHECK(method2(taskbar, GetDesktopWindow()) == S_OK);
+        ((ULONG (STDMETHODCALLTYPE *)(void *))((void ***)taskbar)[0][2])(taskbar);
+    }
+    CoUninitialize();
+}
+
+static void get_char_width_contract(void)
+{
+    HDC dc = GetDC(GetDesktopWindow());
+    CHECK(dc != NULL);
+    if (!dc) return;
+    int width = 0;
+    CHECK(GetCharWidth32W(dc, L'A', L'A', &width));
+    CHECK(!GetCharWidth32W(dc, L'A', L'A', NULL));
+    CHECK(!GetCharWidth32W(dc, L'B', L'A', &width));
+    POINT points[4] = {{0, 0}, {1, 1}, {2, 1}, {3, 0}};
+    CHECK(!PolyBezier(dc, NULL, 4));
+    CHECK(!PolyBezier(dc, points, 3));
+    CHECK(!PolyBezierTo(dc, NULL, 3));
+    CHECK(!PolyBezierTo(dc, points, 4));
+    ReleaseDC(GetDesktopWindow(), dc);
+
+    RGNDATA malformed = {0};
+    malformed.rdh.dwSize = sizeof(RGNDATAHEADER) + sizeof(RECT);
+    malformed.rdh.nCount = 1;
+    CHECK(ExtCreateRegion(NULL, sizeof(RGNDATAHEADER), &malformed) == NULL);
+}
+
+static void extended_key_mapping(void)
+{
+    UINT right_control = MapVirtualKeyExW(VK_RCONTROL, MAPVK_VK_TO_VSC_EX, NULL);
+    CHECK((right_control & 0xFFFF) == 0xE01D);
+    CHECK(MapVirtualKeyExW(0xE01D, MAPVK_VSC_TO_VK_EX, NULL) == VK_RCONTROL);
+    UINT right_alt = MapVirtualKeyExW(VK_RMENU, MAPVK_VK_TO_VSC_EX, NULL);
+    CHECK((right_alt & 0xFFFF) == 0xE038);
+    CHECK(MapVirtualKeyExW(0xE038, MAPVK_VSC_TO_VK_EX, NULL) == VK_RMENU);
+}
+
+static void monitor_info_contract(void)
+{
+    HMONITOR monitor = MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    CHECK(monitor != NULL);
+    if (!monitor) return;
+
+    MONITORINFO info = {.cbSize = sizeof(info)};
+    CHECK(GetMonitorInfoW(monitor, &info));
+    info.cbSize = sizeof(info);
+    CHECK(GetMonitorInfoA(monitor, &info));
+
+    MONITORINFOEXW wide = {.cbSize = sizeof(wide)};
+    CHECK(GetMonitorInfoW(monitor, &wide));
+    MONITORINFOEXA ansi = {.cbSize = sizeof(ansi)};
+    CHECK(GetMonitorInfoA(monitor, &ansi));
+
+    memset(&info, 0xA5, sizeof(info));
+    info.cbSize = sizeof(info) - 1;
+    MONITORINFO before = info;
+    CHECK(!GetMonitorInfoW(monitor, &info) && !memcmp(&info, &before, sizeof(info)));
+    info.cbSize = sizeof(info) + 1;
+    before = info;
+    CHECK(!GetMonitorInfoW(monitor, &info) && !memcmp(&info, &before, sizeof(info)));
+
+    memset(&info, 0x5A, sizeof(info));
+    info.cbSize = sizeof(info) - 1;
+    before = info;
+    CHECK(!GetMonitorInfoA(monitor, &info) && !memcmp(&info, &before, sizeof(info)));
+    info.cbSize = sizeof(info) + 1;
+    before = info;
+    CHECK(!GetMonitorInfoA(monitor, &info) && !memcmp(&info, &before, sizeof(info)));
+}
+
+static void dsa_set_index_contract(void)
+{
+    HMODULE comctl = LoadLibraryA("comctl32.dll");
+    typedef void * (WINAPI *CreateFn)(int, int);
+    typedef int (WINAPI *InsertFn)(void *, int, const void *);
+    typedef BOOL (WINAPI *SetFn)(void *, int, const void *);
+    typedef BOOL (WINAPI *DestroyFn)(void *);
+    CreateFn create = comctl ? (CreateFn)GetProcAddress(comctl, "DSA_Create") : NULL;
+    InsertFn insert = comctl ? (InsertFn)GetProcAddress(comctl, "DSA_InsertItem") : NULL;
+    SetFn set = comctl ? (SetFn)GetProcAddress(comctl, "DSA_SetItem") : NULL;
+    DestroyFn destroy = comctl ? (DestroyFn)GetProcAddress(comctl, "DSA_Destroy") : NULL;
+    CHECK(create && insert && set && destroy);
+    if (!create || !insert || !set || !destroy) { if (comctl) FreeLibrary(comctl); return; }
+    void *array = create(sizeof(DWORD), 2);
+    CHECK(array != NULL);
+    if (array) {
+        DWORD first = 10, replacement = 20;
+        CHECK(!set(array, 0, &replacement));
+        CHECK(insert(array, 0, &first) == 0);
+        CHECK(set(array, 0, &replacement));
+        CHECK(!set(array, 1, &first));
+        destroy(array);
+    }
+    FreeLibrary(comctl);
+}
+
+typedef struct TestPropertyStore TestPropertyStore;
+typedef struct {
+    HRESULT (STDMETHODCALLTYPE *QueryInterface)(TestPropertyStore *, REFIID, void **);
+    ULONG (STDMETHODCALLTYPE *AddRef)(TestPropertyStore *);
+    ULONG (STDMETHODCALLTYPE *Release)(TestPropertyStore *);
+    HRESULT (STDMETHODCALLTYPE *GetCount)(TestPropertyStore *, DWORD *);
+    HRESULT (STDMETHODCALLTYPE *GetAt)(TestPropertyStore *, DWORD, PROPERTYKEY *);
+    HRESULT (STDMETHODCALLTYPE *GetValue)(TestPropertyStore *, const PROPERTYKEY *, PROPVARIANT *);
+    HRESULT (STDMETHODCALLTYPE *SetValue)(TestPropertyStore *, const PROPERTYKEY *, const PROPVARIANT *);
+    HRESULT (STDMETHODCALLTYPE *Commit)(TestPropertyStore *);
+    HRESULT (STDMETHODCALLTYPE *GetState)(TestPropertyStore *, const PROPERTYKEY *, int *);
+    HRESULT (STDMETHODCALLTYPE *GetValueAndState)(TestPropertyStore *, const PROPERTYKEY *, PROPVARIANT *, int *);
+    HRESULT (STDMETHODCALLTYPE *SetState)(TestPropertyStore *, const PROPERTYKEY *, int);
+    HRESULT (STDMETHODCALLTYPE *SetValueAndState)(TestPropertyStore *, const PROPERTYKEY *, const PROPVARIANT *, int);
+} TestPropertyStoreVtbl;
+struct TestPropertyStore { const TestPropertyStoreVtbl *lpVtbl; };
+
+static void property_store(void)
+{
+    static const GUID iid_store = { 0x886d8eeb, 0x8cf2, 0x4446, { 0x8d, 0x02, 0xcd, 0xba, 0x1d, 0xbd, 0xcf, 0x99 } };
+    static const GUID iid_cache = { 0x3017056d, 0x9a91, 0x4e90, { 0x93, 0x7d, 0x74, 0x6c, 0x72, 0xab, 0xbf, 0x4f } };
+    typedef HRESULT (WINAPI *CreateStoreFn)(REFIID, void **);
+    HMODULE propsys = LoadLibraryA("propsys.dll");
+    CreateStoreFn create = propsys ? (CreateStoreFn)GetProcAddress(propsys, "PSCreateMemoryPropertyStore") : NULL;
+    CHECK(create != NULL);
+    if (!create) { if (propsys) FreeLibrary(propsys); return; }
+    TestPropertyStore *store = NULL;
+    CHECK(create(&iid_store, (void **)&store) == S_OK && store != NULL);
+    if (!store) { FreeLibrary(propsys); return; }
+
+    PROPERTYKEY key = { { 0x70e2d563, 0x8f11, 0x4d83, { 0x92, 0x31, 0x55, 0xa2, 0x41, 0x4c, 0x73, 0x10 } }, 17 };
+    PROPVARIANT value = { .vt = VT_UI4, .ulVal = 0x1234abcd };
+    CHECK(store->lpVtbl->SetValue(store, &key, &value) == S_OK);
+    CHECK(store->lpVtbl->Commit(store) == S_OK);
+    DWORD count = 0;
+    PROPERTYKEY actual = {0};
+    PROPVARIANT read = {0};
+    CHECK(store->lpVtbl->GetCount(store, &count) == S_OK && count == 1);
+    CHECK(store->lpVtbl->GetAt(store, 0, &actual) == S_OK &&
+          actual.pid == key.pid && IsEqualGUID(&actual.fmtid, &key.fmtid));
+    CHECK(store->lpVtbl->GetValue(store, &key, &read) == S_OK &&
+          read.vt == VT_UI4 && read.ulVal == value.ulVal);
+    PROPERTYKEY missing_key = key;
+    ++missing_key.pid;
+    PROPVARIANT absent = {0};
+    CHECK(store->lpVtbl->GetValue(store, &missing_key, &absent) == S_OK && absent.vt == VT_EMPTY);
+
+    TestPropertyStore *cache = NULL;
+    CHECK(store->lpVtbl->QueryInterface(store, &iid_cache, (void **)&cache) == S_OK && cache);
+    if (cache) {
+        int state = -1;
+        PROPVARIANT cached = {0};
+        CHECK(cache->lpVtbl->SetValueAndState(cache, &key, &value, 2) == S_OK);
+        CHECK(cache->lpVtbl->GetState(cache, &key, &state) == S_OK && state == 2);
+        CHECK(cache->lpVtbl->GetValueAndState(cache, &key, &cached, &state) == S_OK &&
+              state == 2 && cached.vt == VT_UI4 && cached.ulVal == value.ulVal);
+        state = -1;
+        CHECK(cache->lpVtbl->GetState(cache, &missing_key, &state) == E_INVALIDARG && state == -1);
+        PROPVARIANT missing_cached = {0};
+        CHECK(cache->lpVtbl->GetValueAndState(cache, &missing_key, &missing_cached, &state) == E_INVALIDARG);
+        cache->lpVtbl->Release(cache);
+    }
+    store->lpVtbl->Release(store);
+    FreeLibrary(propsys);
+}
+
+static void clipboard_contract(void)
+{
+    SetLastError(0);
+    CHECK(SetClipboardData(CF_TEXT, NULL) == NULL);
+    CHECK(GetLastError() == 1418 /* ERROR_CLIPBOARD_NOT_OPEN */);
+}
+
+static void ole_format_enumerator(void)
+{
+    HRESULT ole_init = OleInitialize(NULL);
+    CHECK(SUCCEEDED(ole_init));
+    if (FAILED(ole_init)) return;
+    BOOL opened = OpenClipboard(NULL);
+    CHECK(opened);
+    if (!opened) { OleUninitialize(); return; }
+    if (!IsClipboardFormatAvailable(CF_TEXT)) {
+        HGLOBAL data = GlobalAlloc(GMEM_MOVEABLE, 2);
+        char *text = data ? GlobalLock(data) : NULL;
+        if (text) { text[0] = 'x'; text[1] = 0; GlobalUnlock(data); }
+        BOOL stored = data && text && EmptyClipboard() && SetClipboardData(CF_TEXT, data);
+        CHECK(stored);
+        if (!stored && data) GlobalFree(data);
+    }
+    CloseClipboard();
+    IDataObject *object = NULL;
+    CHECK(OleGetClipboard(&object) == S_OK && object != NULL);
+    if (!object) { OleUninitialize(); return; }
+    IEnumFORMATETC *formats = NULL;
+    CHECK(object->lpVtbl->EnumFormatEtc(object, DATADIR_GET, &formats) == S_OK && formats != NULL);
+    object->lpVtbl->Release(object);
+    if (formats) {
+        ULONG fetched = 0;
+        FORMATETC values[2] = {0};
+        CHECK(formats->lpVtbl->Next(formats, 1, NULL, &fetched) == E_POINTER);
+        CHECK(formats->lpVtbl->Next(formats, 2, values, NULL) == E_POINTER);
+        CHECK(formats->lpVtbl->Next(formats, 1, values, NULL) == S_OK);
+        CHECK(formats->lpVtbl->Clone(formats, NULL) == E_POINTER);
+        formats->lpVtbl->Release(formats);
+    }
+    OleUninitialize();
+}
+
+static void shell_image_list_selector(void)
+{
+    static const GUID unsupported = { 0x7d2a3e64, 0x9d87, 0x4c18, { 0xb9, 0x6a, 0x04, 0x42, 0x92, 0x11, 0x7e, 0x03 } };
+    typedef HRESULT (WINAPI *GetImageListFn)(int, REFIID, void **);
+    HMODULE shell = LoadLibraryA("shell32.dll");
+    GetImageListFn get_list = shell ? (GetImageListFn)GetProcAddress(shell, "SHGetImageList") : NULL;
+    CHECK(get_list != NULL);
+    if (!get_list) { if (shell) FreeLibrary(shell); return; }
+    CHECK(get_list(0, &unsupported, NULL) == E_POINTER);
+    void *list = (void *)1;
+    CHECK(get_list(-1, &unsupported, &list) == E_INVALIDARG && list == NULL);
+    list = (void *)1;
+    CHECK(get_list(5, &unsupported, &list) == E_INVALIDARG && list == NULL);
+    CHECK(get_list(0, &unsupported, &list) == E_NOINTERFACE && list == NULL);
+    FreeLibrary(shell);
+}
+
+static void file_dialog_filter_contract(void)
+{
+    static const GUID clsid_open = { 0xDC1C5A9C, 0xE88A, 0x4DDE, { 0xA5, 0xA1, 0x60, 0xF8, 0x2A, 0x20, 0xAE, 0xF7 } };
+    static const GUID iid_open = { 0xD57C7288, 0xD4AD, 0x4768, { 0xBE, 0x02, 0x9D, 0x96, 0x95, 0x32, 0xD9, 0x60 } };
+    typedef struct { LPCWSTR name, spec; } FilterSpec;
+    typedef HRESULT (STDMETHODCALLTYPE *SetTypesFn)(void *, UINT, const FilterSpec *);
+    HRESULT init = CoInitialize(NULL);
+    CHECK(SUCCEEDED(init));
+    if (FAILED(init)) return;
+    void *dialog = NULL;
+    HRESULT hr = CoCreateInstance(&clsid_open, NULL, CLSCTX_INPROC_SERVER, &iid_open, &dialog);
+    CHECK(hr == S_OK && dialog != NULL);
+    if (dialog) {
+        SetTypesFn set_types = (SetTypesFn)(*(void ***)dialog)[4];
+        FilterSpec invalid = { NULL, L"*.txt" };
+        CHECK(set_types(dialog, 1, &invalid) == E_INVALIDARG);
+        FilterSpec valid = { L"Text documents", L"*.txt" };
+        CHECK(set_types(dialog, 1, &valid) == S_OK);
+        ((ULONG (STDMETHODCALLTYPE *)(void *))(*(void ***)dialog)[2])(dialog);
+    }
+    CoUninitialize();
 }
 
 /* A DLL the program imports refuses to load (its DllMain returns FALSE):
@@ -329,6 +1249,27 @@ int main(int argc, char **argv)
     ordinals();
     imagelist_stream();
     shell_folders();
+    shell_file_operations();
+    toolbar_button_width();
+    tab_capacity();
+    treeview_extended_style();
+    listview_ownerdata_count();
+    imagelist_resize_contract();
+    header_unicode_format();
+    header_ansi_notifications();
+    comboex_unicode_format();
+    comboex_ansi_notifications();
+    shell_item_enum_pointers();
+    taskbar_initialization_contract();
+    get_char_width_contract();
+    extended_key_mapping();
+    monitor_info_contract();
+    dsa_set_index_contract();
+    property_store();
+    clipboard_contract();
+    ole_format_enumerator();
+    shell_image_list_selector();
+    file_dialog_filter_contract();
     refused_start();
     libreoffice();
     delay_loads();

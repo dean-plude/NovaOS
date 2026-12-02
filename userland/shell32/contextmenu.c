@@ -316,20 +316,10 @@ static WCHAR *file_operation_list(ShellContextMenu *menu)
 
 static HRESULT invoke_delete(ShellContextMenu *menu, HWND owner, BOOL no_ui)
 {
-    WCHAR question[MAX_PATH + 128];
-    if (!no_ui) {
-        if (menu->item_count == 1)
-            wsprintfW(question, L"Delete this item permanently?\n\n%ls", menu->paths[0]);
-        else
-            wsprintfW(question, L"Delete %u selected items permanently?", menu->item_count);
-        if (MessageBoxW(owner, question, L"Confirm delete",
-                        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES)
-            return E_ABORT_;
-    }
     WCHAR *from = file_operation_list(menu);
     if (!from) return E_OUTOFMEMORY_;
     SHFILEOPSTRUCTW op = { .hwnd = owner, .wFunc = FO_DELETE, .pFrom = from,
-                           .fFlags = FOF_NOCONFIRMATION };
+                           .fFlags = FOF_ALLOWUNDO | (no_ui ? FOF_NOERRORUI : 0) };
     int error = SHFileOperationW(&op);
     HeapFree(GetProcessHeap(), 0, from);
     if (op.fAnyOperationsAborted) return E_ABORT_;

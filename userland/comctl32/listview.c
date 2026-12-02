@@ -1111,7 +1111,9 @@ static void paint_item(HWND h, LV *s, HDC dc, HANDLE theme, int i, BOOL want_ite
         if (cd.clrTextBk != CLR_DEFAULT && cd.clrTextBk != c_bk(s)) textbk = cd.clrTextBk;
         want_sub = (r & CDRF_NOTIFYSUBITEMDRAW) && v == LVS_REPORT;
     }
-    COLORREF selbg = has_focus ? RGB(204, 232, 255) : RGB(217, 217, 217);
+    /* Match TreeView's always-visible selection with the default light-theme
+     * accent, rather than switching selected rows to gray on focus changes. */
+    COLORREF selbg = RGB(204, 232, 255);
     RECT selr;
     if (v == LVS_REPORT) {
         selr = (s->ex & LVS_EX_FULLROWSELECT) ? bounds : label;

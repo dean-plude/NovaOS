@@ -150,10 +150,10 @@ static void draw(Canvas *c, int kind)
     case IC_MENU: {
         /* Four thin rows matching the Details command glyph in Explorer. */
         const DWORD ink = 0xFF303236u;
-        fill(c, 1, 3, 15, 4, ink);
-        fill(c, 1, 6, 15, 7, ink);
-        fill(c, 1, 9, 15, 10, ink);
-        fill(c, 1, 12, 15, 13, ink);
+        fill(c, 2, 3, 13, 4, ink);
+        fill(c, 2, 6, 13, 7, ink);
+        fill(c, 2, 9, 13, 10, ink);
+        fill(c, 2, 12, 13, 13, ink);
         break;
     }
     case IC_EXE:

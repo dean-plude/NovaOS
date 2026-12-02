@@ -2618,11 +2618,12 @@ static void refresh_system_surface_colors(HWND owner)
         SendMessageW(navigation_system_tree, TVM_SETTEXTCOLOR, 0, text);
         InvalidateRect(navigation_system_tree, NULL, TRUE);
     }
-    if (file_list) {
-        SendMessageW(file_list, LVM_SETBKCOLOR, 0, window);
-        SendMessageW(file_list, LVM_SETTEXTBKCOLOR, 0, window);
-        SendMessageW(file_list, LVM_SETTEXTCOLOR, 0, text);
-        InvalidateRect(file_list, NULL, TRUE);
+    HWND file_lists[] = {owner_data_file_list, materialized_file_list};
+    for (unsigned i = 0; i < ARRAYSIZE(file_lists); ++i) if (file_lists[i]) {
+        SendMessageW(file_lists[i], LVM_SETBKCOLOR, 0, window);
+        SendMessageW(file_lists[i], LVM_SETTEXTBKCOLOR, 0, window);
+        SendMessageW(file_lists[i], LVM_SETTEXTCOLOR, 0, text);
+        InvalidateRect(file_lists[i], NULL, TRUE);
     }
     if (navigation_background) InvalidateRect(navigation_background, NULL, TRUE);
     if (navigation_quick_heading) InvalidateRect(navigation_quick_heading, NULL, TRUE);
@@ -3688,7 +3689,9 @@ static BOOL fonts(HWND w)
     navigation_font = NULL;
     font = CreateFontW(-px(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0,
                        ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Inter");
-    if (file_list) SendMessageW(file_list, WM_SETFONT, (WPARAM)font, TRUE);
+    HWND file_lists[] = {owner_data_file_list, materialized_file_list};
+    for (unsigned i = 0; i < ARRAYSIZE(file_lists); ++i)
+        if (file_lists[i]) SendMessageW(file_lists[i], WM_SETFONT, (WPARAM)font, TRUE);
     if (navigation_tree) {
         SendMessageW(navigation_tree, WM_SETFONT, (WPARAM)font, TRUE);
         /* WM_SETFONT recalculates the TreeView default row height. Restore
@@ -3824,8 +3827,13 @@ static BOOL create_file_list(HWND w)
     HWND controls[] = {owner_data_file_list, materialized_file_list};
     for (unsigned c = 0; c < ARRAYSIZE(controls); ++c) {
         SetWindowSubclass(controls[c], file_list_keys, 1, (DWORD_PTR)w);
+        if (font) SendMessageW(controls[c], WM_SETFONT, (WPARAM)font, TRUE);
         SendMessageW(controls[c], LVM_SETEXTENDEDLISTVIEWSTYLE, 0,
                      LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP);
+        COLORREF window_color = GetSysColor(COLOR_WINDOW);
+        SendMessageW(controls[c], LVM_SETBKCOLOR, 0, window_color);
+        SendMessageW(controls[c], LVM_SETTEXTBKCOLOR, 0, window_color);
+        SendMessageW(controls[c], LVM_SETTEXTCOLOR, 0, GetSysColor(COLOR_WINDOWTEXT));
     }
     const WCHAR *labels[] = {L"Name", L"Type", L"Date modified", L"Size"};
     const int widths[] = {300, 150, 150, 110};

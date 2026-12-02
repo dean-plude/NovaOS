@@ -1048,8 +1048,7 @@ static BOOL create_navigation_tree(HWND w)
         memset(&insert, 0, sizeof(insert));
         insert.hParent = TVI_ROOT;
         insert.hInsertAfter = TVI_LAST;
-        insert.item.mask = TVIF_TEXT | TVIF_PARAM;
-        if (navigation_image_indices[i] >= 0) insert.item.mask |= TVIF_IMAGE | TVIF_SELECTEDIMAGE;
+        insert.item.mask = TVIF_TEXT | TVIF_PARAM | TVIF_IMAGE | TVIF_SELECTEDIMAGE;
         insert.item.pszText = label;
         insert.item.lParam = entry->route;
         insert.item.iImage = navigation_image_indices[i];
@@ -2323,7 +2322,7 @@ static BOOL create_command_bar(HWND w)
     if (!command_bar) return FALSE;
     SendMessageW(command_bar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
     static const WCHAR labels[] =
-        L"New\0✂  Cut\0▢  Copy\0▣  Paste\0✎  Rename\0▤  Delete\0Sort\0View\0";
+        L"New\0Cut\0Copy\0Paste\0Rename\0Delete\0Sort\0View\0";
     int first_string = (int)SendMessageW(command_bar, TB_ADDSTRINGW, 0, (LPARAM)labels);
     if (first_string < 0) {
         DestroyWindow(command_bar);
@@ -2389,7 +2388,7 @@ static BOOL create_command_end_bar(HWND w)
         0, 0, 0, 0, w, NULL, GetModuleHandleW(NULL), NULL);
     if (!command_end_bar) return FALSE;
     SendMessageW(command_end_bar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
-    static const WCHAR labels[] = L"≡  Details\0···\0";
+    static const WCHAR labels[] = L"Details\0More\0";
     int first = (int)SendMessageW(command_end_bar, TB_ADDSTRINGW, 0, (LPARAM)labels);
     if (first < 0) return FALSE;
     TBBUTTON buttons[2] = {
@@ -2413,7 +2412,7 @@ static BOOL create_view_switch_bar(HWND w)
         0, 0, 0, 0, w, NULL, GetModuleHandleW(NULL), NULL);
     if (!view_switch_bar) return FALSE;
     SendMessageW(view_switch_bar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
-    static const WCHAR labels[] = L"≡\0☷\0";
+    static const WCHAR labels[] = L"List\0Details\0";
     int first = (int)SendMessageW(view_switch_bar, TB_ADDSTRINGW, 0, (LPARAM)labels);
     if (first < 0) return FALSE;
     TBBUTTON buttons[2] = {

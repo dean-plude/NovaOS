@@ -161,7 +161,8 @@ ExplorerTabs *ExplorerTabsCreate(HWND parent, HINSTANCE instance, LPCWSTR initia
     tabs->current = -1;
 
     tabs->control = CreateWindowExW(0, WC_TABCONTROLW, NULL,
-                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | TCS_FOCUSNEVER,
+                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS |
+                                        TCS_FOCUSNEVER,
                                     0, 0, 0, 0, parent, NULL, instance, NULL);
     UINT dpi = GetDpiForWindow(parent);
     if (!dpi) dpi = 96;

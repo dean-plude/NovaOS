@@ -1764,20 +1764,25 @@ static void layout_file_list(HWND w)
     int address_left = navigation_width + px(8);
     int address_right = search_visible ? width - search_width - px(8) : width - px(8);
     if (address_right < address_left) address_right = address_left;
+    /* Center the 34px address/search controls in the 44px navigation band.
+     * The old +7 inset left only 3px below the controls (versus 7px above),
+     * which made the breadcrumb look visibly low. */
+    int address_height = px(34);
+    int address_top = navigation_y + (navigation_height - address_height) / 2;
     if (breadcrumb)
-        ExplorerBreadcrumbLayout(breadcrumb, address_left, navigation_y + px(7),
-                                 address_right - address_left, px(34));
+        ExplorerBreadcrumbLayout(breadcrumb, address_left, address_top,
+                                 address_right - address_left, address_height);
     if (address_bar)
-        SetWindowPos(address_bar, NULL, address_left, navigation_y + px(7),
-                     address_right - address_left, px(34), SWP_NOZORDER | SWP_NOACTIVATE);
+        SetWindowPos(address_bar, NULL, address_left, address_top,
+                     address_right - address_left, address_height, SWP_NOZORDER | SWP_NOACTIVATE);
     if (address_bar) ShowWindow(address_bar, address_edit_mode ? SW_SHOW : SW_HIDE);
     if (breadcrumb)
         ShowWindow(ExplorerBreadcrumbWindow(breadcrumb), address_edit_mode ? SW_HIDE : SW_SHOW);
     if (search_bar) {
         ShowWindow(search_bar, search_visible ? SW_SHOW : SW_HIDE);
         if (search_visible)
-            SetWindowPos(search_bar, NULL, width - search_width, navigation_y + px(7),
-                         search_width - px(24), px(34), SWP_NOZORDER | SWP_NOACTIVATE);
+            SetWindowPos(search_bar, NULL, width - search_width, address_top,
+                         search_width - px(24), address_height, SWP_NOZORDER | SWP_NOACTIVATE);
     }
     if (command_band)
         SetWindowPos(command_band, NULL, 0, command_y, width, command_height,

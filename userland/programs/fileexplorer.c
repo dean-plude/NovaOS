@@ -114,6 +114,7 @@ static int focused_or_selected_row(void);
 static void populate_file_list(void);
 static void populate_home_list(void);
 static void sync_navigation_selection(void);
+static void layout_file_list(HWND w);
 static void layout_preview_panel(HWND w);
 static void update_preview_panel(HWND w);
 static void update_command_bar(void);
@@ -2109,13 +2110,16 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             ScreenToClient(file_list, &local);
             LVHITTESTINFO hit = {0};
             hit.pt = local;
-            int row = ListView_HitTest(file_list, &hit);
+            int row = (int)SendMessageW(file_list, LVM_HITTEST, 0, (LPARAM)&hit);
             if (row < 0) return 0;
             BOOL was_selected = (SendMessageW(file_list, LVM_GETITEMSTATE, row,
                                                LVIS_SELECTED) & LVIS_SELECTED) != 0;
-            if (!was_selected) ListView_SetItemState(file_list, -1, 0, LVIS_SELECTED);
-            ListView_SetItemState(file_list, row, LVIS_SELECTED | LVIS_FOCUSED,
-                                  LVIS_SELECTED | LVIS_FOCUSED);
+            LVITEMW item_state = {.stateMask = LVIS_SELECTED | LVIS_FOCUSED,
+                                  .state = LVIS_SELECTED | LVIS_FOCUSED};
+            if (!was_selected) {
+                SendMessageW(file_list, LVM_SETITEMSTATE, (WPARAM)-1, (LPARAM)&item_state);
+            }
+            SendMessageW(file_list, LVM_SETITEMSTATE, (WPARAM)row, (LPARAM)&item_state);
             selection = focused_or_selected_row();
             update_command_bar();
             show_shell_context_menu(w);

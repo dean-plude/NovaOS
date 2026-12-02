@@ -37,6 +37,8 @@ static const GUID IID_EXPLORER_SHELL_FOLDER = {0x000214e6, 0x0000, 0x0000,
 static HWND options_edit;
 static BOOL options_saved;
 static WCHAR options_value[128];
+static WINDOWPLACEMENT saved_fullscreen_placement;
+static BOOL fullscreen_maximized;
 
 static ExplorerDirectory directory;
 static ExplorerTabs *tabs;
@@ -890,6 +892,15 @@ static void resolve_quick_paths(void)
 static HTREEITEM navigation_items[ARRAYSIZE(places)];
 static bool updating_navigation_selection;
 
+static LRESULT CALLBACK navigation_keys(HWND h, UINT message, WPARAM wp, LPARAM lp,
+                                         UINT_PTR subclass, DWORD_PTR parent)
+{
+    (void)subclass;
+    if (message == WM_KEYDOWN && wp == VK_F11)
+        return SendMessageW((HWND)parent, message, wp, lp);
+    return DefSubclassProc(h, message, wp, lp);
+}
+
 static BOOL create_navigation_tree(HWND w)
 {
     navigation_tree = CreateWindowExW(WS_EX_CLIENTEDGE, WC_TREEVIEWW, NULL,
@@ -898,6 +909,7 @@ static BOOL create_navigation_tree(HWND w)
                                       0, 0, 0, 0, w, (HMENU)(INT_PTR)101,
                                       GetModuleHandleW(NULL), NULL);
     if (!navigation_tree) return FALSE;
+    SetWindowSubclass(navigation_tree, navigation_keys, 4, (DWORD_PTR)w);
 
     for (unsigned i = 0; i < ARRAYSIZE(places); ++i) {
         if (i > 1) {
@@ -2193,6 +2205,8 @@ static LRESULT CALLBACK address_bar_keys(HWND h, UINT msg, WPARAM wp, LPARAM lp,
     }
     if (msg == WM_KEYDOWN && wp == VK_TAB && GetKeyState(VK_CONTROL) < 0)
         return SendMessageW((HWND)parent, msg, wp, lp);
+    if (msg == WM_KEYDOWN && wp == VK_F11)
+        return SendMessageW((HWND)parent, msg, wp, lp);
     return DefSubclassProc(h, msg, wp, lp);
 }
 
@@ -2211,6 +2225,8 @@ static LRESULT CALLBACK search_bar_keys(HWND h, UINT msg, WPARAM wp, LPARAM lp,
         return 0;
     }
     if (msg == WM_KEYDOWN && wp == VK_TAB && GetKeyState(VK_CONTROL) < 0)
+        return SendMessageW((HWND)parent, msg, wp, lp);
+    if (msg == WM_KEYDOWN && wp == VK_F11)
         return SendMessageW((HWND)parent, msg, wp, lp);
     return DefSubclassProc(h, msg, wp, lp);
 }
@@ -2272,7 +2288,8 @@ static LRESULT CALLBACK file_list_keys(HWND h, UINT msg, WPARAM wp, LPARAM lp,
             (control && (wp == 'A' || wp == 'F' || wp == 'L' || wp == 'T' || wp == 'W')) ||
             (control && wp == VK_TAB) ||
             (alt && (wp == VK_LEFT || wp == VK_RIGHT)) || wp == VK_BACK ||
-            wp == VK_RETURN || wp == VK_F5 || wp == VK_F2 || wp == VK_DELETE)
+            wp == VK_RETURN || wp == VK_F5 || wp == VK_F2 || wp == VK_DELETE ||
+            wp == VK_F11)
             return SendMessageW((HWND)parent, msg, wp, lp);
     }
     return DefSubclassProc(h, msg, wp, lp);
@@ -2292,6 +2309,20 @@ static BOOL select_next_tab(HWND owner)
                           .code = TCN_SELCHANGE};
     SendMessageW(owner, WM_NOTIFY, notification.idFrom, (LPARAM)&notification);
     return TRUE;
+}
+
+static void toggle_fullscreen_maximize(HWND window)
+{
+    if (!fullscreen_maximized) {
+        WINDOWPLACEMENT placement = {.length = sizeof(placement)};
+        if (!GetWindowPlacement(window, &placement)) return;
+        saved_fullscreen_placement = placement;
+        placement.showCmd = SW_SHOWMAXIMIZED;
+        if (SetWindowPlacement(window, &placement)) fullscreen_maximized = TRUE;
+        return;
+    }
+    if (SetWindowPlacement(window, &saved_fullscreen_placement))
+        fullscreen_maximized = FALSE;
 }
 
 static BOOL create_file_list(HWND w)
@@ -2514,6 +2545,10 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_SYSKEYDOWN:
     case WM_KEYDOWN:
+        if (wp == VK_F11) {
+            toggle_fullscreen_maximize(w);
+            return 0;
+        }
         if (GetKeyState(VK_CONTROL) < 0 && wp == VK_TAB) {
             select_next_tab(w);
             return 0;

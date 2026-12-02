@@ -32,7 +32,9 @@ static LPCWSTR file_extension(LPCWSTR path)
 static const char *preview_type(LPCWSTR extension)
 {
     static const struct { LPCWSTR extension; const char *type; } types[] = {
-        {L".png", "PNG image"}, {L".ico", "Icon"}, {L".cur", "Cursor"}, {L".exe", "Application"},
+        {L".png", "PNG image"}, {L".jpg", "JPEG image"}, {L".jpeg", "JPEG image"},
+        {L".jpe", "JPEG image"}, {L".jfif", "JPEG image"}, {L".bmp", "Bitmap image"},
+        {L".gif", "GIF image"}, {L".ico", "Icon"}, {L".cur", "Cursor"}, {L".exe", "Application"},
         {L".com", "Application"}, {L".dll", "Application extension"},
         {L".msi", "Windows Installer Package"}, {L".msix", "App Package"}, {L".appx", "App Package"},
         {L".lnk", "Shortcut"}, {L".txt", "Text Document"}, {L".md", "Text Document"},
@@ -81,7 +83,7 @@ static void file_size(ExplorerPreview *preview, ULONGLONG bytes)
     snprintf(preview->size, sizeof(preview->size), "%llu.%llu %s", tenths / 10, tenths % 10, units[unit]);
 }
 
-static void read_png(ExplorerPreview *preview, LPCWSTR path)
+static void read_image(ExplorerPreview *preview, LPCWSTR path)
 {
     if (!gdiplus) {
         const GdiplusStartupInput input = {.version = 1};
@@ -193,7 +195,10 @@ void ExplorerPreviewLoad(ExplorerPreview *preview, const ExplorerEntry *entry, L
     } else {
         preview->type = preview_type(extension);
         file_size(preview, entry->bytes);
-        if (!lstrcmpiW(extension, L".png")) read_png(preview, path);
+        if (!lstrcmpiW(extension, L".png") || !lstrcmpiW(extension, L".jpg") ||
+            !lstrcmpiW(extension, L".jpeg") || !lstrcmpiW(extension, L".jpe") ||
+            !lstrcmpiW(extension, L".jfif") || !lstrcmpiW(extension, L".bmp") ||
+            !lstrcmpiW(extension, L".gif")) read_image(preview, path);
         else if (!lstrcmpiW(extension, L".ico")) read_icon(preview, path, false);
         else if (!lstrcmpiW(extension, L".cur")) read_icon(preview, path, true);
     }

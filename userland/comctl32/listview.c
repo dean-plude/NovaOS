@@ -41,6 +41,7 @@ typedef struct {
     int n, cap;
     BYTE *osel;                         /* LVS_OWNERDATA: the selection, one byte per item */
     int ocap;
+    BOOL suppress_invalidate;
     LCol *col;
     int ncol, ccap;
     HIMAGELIST il[3];                   /* normal, small, state */
@@ -410,7 +411,7 @@ static void place_header(HWND h, LV *s)
     SetWindowPos(s->hdr, NULL, -s->sx, wp.y, MAX(c.right, total_width(s)) + s->sx, wp.cy, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
 
-static void update_scroll(HWND h, LV *s)
+static void update_scroll_ex(HWND h, LV *s, BOOL redraw)
 {
     if (style_of(h) & LVS_NOSCROLL) return;
     RECT c;
@@ -424,38 +425,44 @@ static void update_scroll(HWND h, LV *s)
         int vis = rows_visible(h, s);
         if (s->top > MAX(0, s->n - vis)) s->top = MAX(0, s->n - vis);
         si.nMax = s->n - 1; si.nPage = (UINT)vis; si.nPos = s->top;
-        SetScrollInfo(h, SB_VERT, &si, TRUE);
+        SetScrollInfo(h, SB_VERT, &si, redraw);
         client(h, &c);
         int tw = total_width(s);
         if (s->sx > MAX(0, tw - c.right)) s->sx = MAX(0, tw - c.right);
         si.nMax = tw - 1; si.nPage = (UINT)c.right; si.nPos = s->sx;
-        SetScrollInfo(h, SB_HORZ, &si, TRUE);
+        SetScrollInfo(h, SB_HORZ, &si, redraw);
         place_header(h, s);
         break;
     }
     case LVS_LIST: {
-        SetScrollInfo(h, SB_VERT, &none, TRUE);
+        SetScrollInfo(h, SB_VERT, &none, redraw);
         int cols = (s->n + g.per - 1) / g.per, vis = MAX(1, c.right / g.cw);
         if (s->top > MAX(0, cols - vis)) s->top = MAX(0, cols - vis);
         si.nMax = cols - 1; si.nPage = (UINT)vis; si.nPos = s->top;
-        SetScrollInfo(h, SB_HORZ, &si, TRUE);
+        SetScrollInfo(h, SB_HORZ, &si, redraw);
         grid(h, s, &g);                           /* a scroll bar changes the rows per column */
         place_header(h, s);
         break;
     }
     default: {
-        SetScrollInfo(h, SB_HORZ, &none, TRUE);
+        SetScrollInfo(h, SB_HORZ, &none, redraw);
         int total = ((s->n + g.per - 1) / g.per) * g.ch;
         if (s->sy > MAX(0, total - c.bottom)) s->sy = MAX(0, total - c.bottom);
         si.nMax = total - 1; si.nPage = (UINT)c.bottom; si.nPos = s->sy;
-        SetScrollInfo(h, SB_VERT, &si, TRUE);
+        SetScrollInfo(h, SB_VERT, &si, redraw);
         place_header(h, s);
         break;
     }
     }
 }
 
-static void refresh(HWND h, LV *s) { update_scroll(h, s); InvalidateRect(h, NULL, TRUE); }
+static void update_scroll(HWND h, LV *s) { update_scroll_ex(h, s, !s->suppress_invalidate); }
+
+static void refresh(HWND h, LV *s)
+{
+    update_scroll(h, s);
+    if (!s->suppress_invalidate) InvalidateRect(h, NULL, TRUE);
+}
 
 static void scroll_to(HWND h, LV *s, int bar, int pos)
 {
@@ -1573,7 +1580,9 @@ static LRESULT header_notify(HWND h, LV *s, NMHDR *nm)
     case HDN_ITEMCHANGEDW:
         if (hn->iItem >= 0 && hn->iItem < s->ncol && hn->pitem && (hn->pitem->mask & HDI_WIDTH)) {
             s->col[hn->iItem].cx = hn->pitem->cxy;
+            s->suppress_invalidate = (lp & LVSICF_NOINVALIDATEALL) != 0;
             update_scroll(h, s);
+            s->suppress_invalidate = FALSE;
             InvalidateRect(h, NULL, TRUE);
         }
         return r;

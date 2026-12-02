@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build NovaOS's Windows userland and embed it into the kernel.
 
-    tools/build_userland.py [--jobs N] [--wm-surfaces-only] OUT_DIR GENERATED_C KERNEL_SYSCALL_H
+    tools/build_userland.py [--jobs N] [--wm-surfaces-only] [--program-only NAME] OUT_DIR GENERATED_C KERNEL_SYSCALL_H
     tools/build_userland.py --check      (load the DLL and program manifests only)
 
 Independent DLLs, programs and objects build concurrently: at most N
@@ -31,8 +31,8 @@ import bundle_mesa
 
 HERE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'userland')
 def parse_args(argv):
-    """(positional arguments, --check, jobs)"""
-    pos, jobs, it = [], os.cpu_count() or 4, iter(argv)
+    """(positional arguments, --check, jobs, optional single program)"""
+    pos, jobs, program_only, it = [], os.cpu_count() or 4, None, iter(argv)
     for a in it:
         if a in ('--jobs', '-j'):
             a = '--jobs=' + next(it, '')
@@ -42,11 +42,15 @@ def parse_args(argv):
             if not a[7:].isdigit() or int(a[7:]) < 1:
                 raise SystemExit('--jobs takes a number of at least 1')
             jobs = int(a[7:])
+        elif a == '--program-only':
+            program_only = next(it, '')
+            if not program_only:
+                raise SystemExit('--program-only requires a program name')
         elif a not in ('--check', '--wm-surfaces-only'):
             pos.append(a)
-    return pos, '--check' in argv, jobs
+    return pos, '--check' in argv, jobs, program_only
 
-ARGS, CHECK, JOBS = parse_args(sys.argv[1:])
+ARGS, CHECK, JOBS, PROGRAM_ONLY = parse_args(sys.argv[1:])
 if CHECK:
     out = gen_c = syscall_h = inc_gen = None
 else:
@@ -803,7 +807,8 @@ def build_pass(arch, all_tasks):
 
 placed = Collected('placed')      # (start, end, name) of each DLL linked by the running task
 built = Collected('built')
-passes = ['x64'] + (['x86'] if os.environ.get('NOVA_NO_WOW64') != '1' else [])   # x86: 32-bit programs, the same userland
+passes = (['x64'] if PROGRAM_ONLY else ['x64'] +
+          (['x86'] if os.environ.get('NOVA_NO_WOW64') != '1' else []))   # x86: 32-bit programs, the same userland
 all_tasks = {}
 records = [build_pass(a, all_tasks) for a in passes]
 
@@ -825,6 +830,25 @@ if os.environ.get('NOVA_NO_NETSURF') != '1':
     all_tasks['netsurf:link'] = (
         [f'netsurf:cc:{i}' for i in range(len(ns_jobs))] + ['x64:crt0', 'x64:tlssup'] +
         [f'x64:dll:{n}' for n in ('msvcrt', 'kernel32', 'ntdll', 'ws2_32', 'user32', 'gdi32')], ns_link)
+
+if PROGRAM_ONLY:
+    target = f'x64:exe:{PROGRAM_ONLY}'
+    if target not in all_tasks:
+        raise SystemExit(f'no x64 program named {PROGRAM_ONLY!r}')
+    required = set()
+    def include_dependencies(key):
+        if key in required:
+            return
+        required.add(key)
+        for dependency in all_tasks[key][0]:
+            include_dependencies(dependency)
+    include_dependencies(target)
+    results = run_tasks({key: task for key, task in all_tasks.items() if key in required})
+    exe = os.path.join(out, PROGRAM_ONLY + '.exe')
+    if not os.path.isfile(exe):
+        raise SystemExit(f'program build did not produce {exe}')
+    print(f'userland: built {PROGRAM_ONLY} only: {exe}')
+    raise SystemExit(0)
 
 results = run_tasks(all_tasks)    # (the x64 pass first: its tasks start first)
 for record in records:

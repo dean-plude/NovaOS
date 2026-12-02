@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <shobjidl.h>
+#include <limits.h>
 
 #define E_NOINTERFACE_ ((HRESULT)0x80004002L)
 #define E_POINTER_     ((HRESULT)0x80004003L)

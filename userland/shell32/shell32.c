@@ -656,11 +656,21 @@ static BOOL path_is_same_or_child(const WCHAR *parent, const WCHAR *candidate)
            full_candidate[parent_length] == L'\\';
 }
 
-static BOOL copy_tree(const WCHAR *from, const WCHAR *to)
+static BOOL rename_on_collision(const WCHAR *path, WCHAR result[MAX_PATH]);
+
+static BOOL copy_tree(const WCHAR *from, const WCHAR *to, BOOL replace_existing,
+                      BOOL rename_collision)
 {
     DWORD a = GetFileAttributesW(from);
     if (a == INVALID_FILE_ATTRIBUTES) return FALSE;
-    if (!(a & FILE_ATTRIBUTE_DIRECTORY)) return CopyFileW(from, to, FALSE);
+    if (!(a & FILE_ATTRIBUTE_DIRECTORY)) {
+        WCHAR renamed[MAX_PATH];
+        if (rename_collision && GetFileAttributesW(to) != INVALID_FILE_ATTRIBUTES) {
+            if (!rename_on_collision(to, renamed)) return FALSE;
+            to = renamed;
+        }
+        return CopyFileW(from, to, !replace_existing);
+    }
     /* This runtime cannot recreate a directory reparse point as a link.  Treat
        it as an unsupported leaf instead of enumerating through its target. */
     if (a & FILE_ATTRIBUTE_REPARSE_POINT) {
@@ -691,11 +701,53 @@ static BOOL copy_tree(const WCHAR *from, const WCHAR *to)
         if (n + 1 + fl >= MAX_PATH || tn + 1 + fl >= MAX_PATH) { ok = FALSE; continue; }
         wcopy(s, from); s[n] = '\\'; wcopy(s + n + 1, fd.cFileName);
         wcopy(d, to); d[tn] = '\\'; wcopy(d + tn + 1, fd.cFileName);
-        if (!copy_tree(s, d)) ok = FALSE;
+        if (!copy_tree(s, d, replace_existing, rename_collision)) ok = FALSE;
     } while (FindNextFileW(h, &fd));
     DWORD error = GetLastError();
     FindClose(h);
     return ok && error == ERROR_NO_MORE_FILES;
+}
+
+/* Return a deterministic unused sibling name for FOF_RENAMEONCOLLISION. */
+static BOOL rename_on_collision(const WCHAR *path, WCHAR result[MAX_PATH])
+{
+    int length = wlen(path);
+    if (length <= 0 || length >= MAX_PATH) return FALSE;
+    int leaf = 0;
+    for (int i = 0; i < length; ++i)
+        if (path[i] == L'\\' || path[i] == L'/') leaf = i + 1;
+    int dot = length;
+    for (int i = leaf; i < length; ++i)
+        if (path[i] == L'.') dot = i;
+    if (dot == leaf) dot = length; /* A leading dot is part of the stem. */
+    int suffix = length - dot;
+    for (unsigned index = 2; index < 10000; ++index) {
+        WCHAR number[16];
+        int digits = wsprintfW(number, L" (%u)", index);
+        if (digits <= 0 || leaf + (dot - leaf) + digits + suffix >= MAX_PATH) {
+            SetLastError(ERROR_FILENAME_EXCED_RANGE);
+            return FALSE;
+        }
+        wcopy(result, path);
+        result[dot] = 0;
+        wcopy(result + dot, number);
+        wcopy(result + dot + digits, path + dot);
+        DWORD attrs = GetFileAttributesW(result);
+        if (attrs == INVALID_FILE_ATTRIBUTES) {
+            DWORD error = GetLastError();
+            if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return TRUE;
+            return FALSE;
+        }
+    }
+    SetLastError(ERROR_FILE_EXISTS);
+    return FALSE;
+}
+
+static int file_operation_error(SHFILEOPSTRUCTW *op, DWORD error)
+{
+    if (op->fFlags & (FOF_NOERRORUI | FOF_NOCONFIRMATION))
+        op->fAnyOperationsAborted = TRUE;
+    return error ? (int)error : 0x7C; /* DE_INVALIDFILES */
 }
 
 /* FO_MOVE 1, FO_COPY 2, FO_DELETE 3, FO_RENAME 4; the lists are double-NUL-terminated */
@@ -736,16 +788,29 @@ SHSTDAPI_(int) SHFileOperationW(SHFILEOPSTRUCTW *op)
                 if (dl && dest[dl - 1] != '\\') dest[dl++] = '\\';
                 wcopy(dest + dl, name);
             }
+            if ((op->fFlags & FOF_RENAMEONCOLLISION) &&
+                GetFileAttributesW(dest) != INVALID_FILE_ATTRIBUTES) {
+                WCHAR renamed[MAX_PATH];
+                if (!rename_on_collision(dest, renamed))
+                    return file_operation_error(op, GetLastError());
+                wcopy(dest, renamed);
+            }
             if (multi_dest) to += wlen(to) + 1;
         }
         BOOL ok;
         switch (op->wFunc) {
-        case 1: case 4: ok = MoveFileExW(from, dest, 2 | ((op->fFlags & 0x10 /* FOF_NOCONFIRMATION */) ? 1 : 0)); break;
-        case 2: ok = copy_tree(from, dest); break;
+        case 1: case 4:
+            ok = MoveFileExW(from, dest, MOVEFILE_COPY_ALLOWED |
+                             ((op->fFlags & FOF_NOCONFIRMATION) ? MOVEFILE_REPLACE_EXISTING : 0));
+            break;
+        case 2:
+            ok = copy_tree(from, dest, (op->fFlags & FOF_NOCONFIRMATION) != 0,
+                           (op->fFlags & FOF_RENAMEONCOLLISION) != 0);
+            break;
         case 3: ok = delete_tree(from); break;
         default: return ERROR_INVALID_PARAMETER;
         }
-        if (!ok) return (int)GetLastError() ? (int)GetLastError() : 0x7C;
+        if (!ok) return file_operation_error(op, GetLastError());
     }
     return 0;
 }

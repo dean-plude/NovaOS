@@ -397,6 +397,28 @@ static void shell_file_operations(void)
           shell_test_file_matches(multi_dest1, "shell operation payload") &&
           shell_test_file_matches(multi_dest2, "second mapped payload"));
 
+    /* A collision fails cleanly by default and marks a silent failure as
+       aborted. FOF_RENAMEONCOLLISION preserves both real files. */
+    WCHAR collision_from[MAX_PATH + 2] = {0}, collision_to[MAX_PATH + 2] = {0};
+    lstrcpyW(collision_from, payload);
+    lstrcpyW(collision_to, multi_dest1);
+    SHFILEOPSTRUCTW collision_copy = {0};
+    collision_copy.wFunc = FO_COPY;
+    collision_copy.pFrom = collision_from;
+    collision_copy.pTo = collision_to;
+    collision_copy.fFlags = FOF_NOERRORUI;
+    result = SHFileOperationW(&collision_copy);
+    CHECK(result != 0 && collision_copy.fAnyOperationsAborted &&
+          shell_test_file_matches(multi_dest1, "shell operation payload"));
+
+    WCHAR collision_renamed[MAX_PATH];
+    swprintf(collision_renamed, MAX_PATH, L"%ls\\mapped1 (2).txt", destination);
+    collision_copy.fFlags = FOF_NOERRORUI | FOF_RENAMEONCOLLISION;
+    result = SHFileOperationW(&collision_copy);
+    CHECK(result == 0 && !collision_copy.fAnyOperationsAborted &&
+          shell_test_file_matches(multi_dest1, "shell operation payload") &&
+          shell_test_file_matches(collision_renamed, "shell operation payload"));
+
     WCHAR short_to[MAX_PATH + 2] = {0};
     lstrcpyW(short_to, short_dest);
     SHFILEOPSTRUCTW short_multi_copy = {0};
@@ -458,12 +480,12 @@ static void shell_file_operations(void)
     bad_copy.pFrom = missing;
     bad_copy.pTo = to;
     bad_copy.fFlags = FOF_NOCONFIRMATION | FOF_NOERRORUI;
-    CHECK(SHFileOperationW(&bad_copy) != 0);
+    CHECK(SHFileOperationW(&bad_copy) != 0 && bad_copy.fAnyOperationsAborted);
     SHFILEOPSTRUCTW bad_delete = {0};
     bad_delete.wFunc = FO_DELETE;
     bad_delete.pFrom = missing;
     bad_delete.fFlags = FOF_NOCONFIRMATION | FOF_NOERRORUI;
-    CHECK(SHFileOperationW(&bad_delete) != 0);
+    CHECK(SHFileOperationW(&bad_delete) != 0 && bad_delete.fAnyOperationsAborted);
 
 cleanup:
     /* Exercise recursive delete on a tree that includes an empty subdirectory. */

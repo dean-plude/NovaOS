@@ -47,6 +47,7 @@ static const GUID IID_EXPLORER_SHELL_FOLDER = {0x000214e6, 0x0000, 0x0000,
 #define EXPLORER_TABS_TOP_GAP 15
 #define EXPLORER_TABS_NAV_GAP 5
 #define EXPLORER_NAV_COMMAND_GAP 15
+#define EXPLORER_PREVIEW_MIN_HEIGHT 540
 static HWND options_edit;
 static BOOL options_saved;
 static WCHAR options_value[128];
@@ -1289,7 +1290,8 @@ static void layout_preview_panel(HWND w)
     int client_width = logical(c.right);
     int client_height = logical(c.bottom);
     int preview_width = client_width >= 700 ? 220 : 0;
-    BOOL visible = preview_width != 0 && show_details;
+    BOOL visible = preview_width != 0 && show_details &&
+                   client_height >= EXPLORER_PREVIEW_MIN_HEIGHT;
     if (!visible) {
         HWND controls[] = {preview_heading, preview_bitmap, preview_icon, preview_name, preview_type,
                            preview_size, preview_dimensions, preview_prompt, preview_open_button,
@@ -1833,7 +1835,8 @@ static void layout_file_list(HWND w)
     int navigation_y = tabs_top + tabs_height + px(EXPLORER_TABS_NAV_GAP);
     int command_y = navigation_y + navigation_height + px(EXPLORER_NAV_COMMAND_GAP);
     int navigation_width = px(200), search_width = px(272), side_width = px(258);
-    int preview_width = show_details && width >= px(900) ? px(220) : 0;
+    int preview_width = show_details && width >= px(900) &&
+                        logical(height) >= EXPLORER_PREVIEW_MIN_HEIGHT ? px(220) : 0;
     int status_top = height;
     int tabs_inset = px(8);
     ExplorerTabsLayout(tabs, tabs_inset, tabs_top, width - tabs_inset, tabs_height);

@@ -25,6 +25,7 @@ LPWSTR *WINAPI CommandLineToArgvW(LPCWSTR, int *);
 static ExplorerDirectory directory;
 static HWND command_bar;
 static HWND address_bar;
+static HWND navigation_tree;
 static HWND file_list;
 static HIMAGELIST file_images;
 static NovaWmExplorerPaint view;
@@ -47,6 +48,7 @@ static struct {
 
 static bool selected_path(WCHAR path[MAX_PATH]);
 static void populate_file_list(void);
+static void sync_navigation_selection(void);
 
 enum {
     CMD_EXPLORER_BACK = 2001,
@@ -150,6 +152,66 @@ static const struct { const char *name; const WCHAR *path; Glyph glyph; } places
     {"Windows", L"C:\\Windows", GL_WINDOWS},
 };
 
+static HTREEITEM navigation_items[ARRAYSIZE(places)];
+static bool updating_navigation_selection;
+
+static BOOL create_navigation_tree(HWND w)
+{
+    navigation_tree = CreateWindowExW(WS_EX_CLIENTEDGE, WC_TREEVIEWW, NULL,
+                                      WS_CHILD | WS_VISIBLE | WS_TABSTOP | TVS_HASBUTTONS |
+                                          TVS_LINESATROOT | TVS_SHOWSELALWAYS,
+                                      0, 0, 0, 0, w, (HMENU)(INT_PTR)101,
+                                      GetModuleHandleW(NULL), NULL);
+    if (!navigation_tree) return FALSE;
+
+    for (unsigned i = 0; i < ARRAYSIZE(places); ++i) {
+        if (i) {
+            DWORD attributes = GetFileAttributesW(places[i].path);
+            if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        }
+        WCHAR label[64];
+        if (!MultiByteToWideChar(CP_UTF8, 0, places[i].name, -1, label, ARRAYSIZE(label)))
+            continue;
+        TVINSERTSTRUCTW insert;
+        memset(&insert, 0, sizeof(insert));
+        insert.hParent = i ? navigation_items[0] : TVI_ROOT;
+        insert.hInsertAfter = TVI_LAST;
+        insert.item.mask = TVIF_TEXT | TVIF_PARAM;
+        insert.item.pszText = label;
+        insert.item.lParam = (LPARAM)i + 1;
+        navigation_items[i] = (HTREEITEM)SendMessageW(navigation_tree, TVM_INSERTITEMW, 0,
+                                                       (LPARAM)&insert);
+        if (!navigation_items[i]) {
+            DestroyWindow(navigation_tree);
+            navigation_tree = NULL;
+            memset(navigation_items, 0, sizeof(navigation_items));
+            return FALSE;
+        }
+    }
+    updating_navigation_selection = TRUE;
+    if (navigation_items[0]) TreeView_Expand(navigation_tree, navigation_items[0], TVE_EXPAND);
+    updating_navigation_selection = FALSE;
+    sync_navigation_selection();
+    return TRUE;
+}
+
+static void sync_navigation_selection(void)
+{
+    if (!navigation_tree) return;
+    for (unsigned i = 0; i < ARRAYSIZE(places); ++i) {
+        if (navigation_items[i] &&
+            CompareStringOrdinal(directory.path, -1, places[i].path, -1, TRUE) == CSTR_EQUAL) {
+            updating_navigation_selection = TRUE;
+            TreeView_SelectItem(navigation_tree, navigation_items[i]);
+            updating_navigation_selection = FALSE;
+            return;
+        }
+    }
+    updating_navigation_selection = TRUE;
+    TreeView_SelectItem(navigation_tree, NULL);
+    updating_navigation_selection = FALSE;
+}
+
 static void name_utf8(char *text, size_t capacity, const WCHAR *wide)
 {
     if (!WideCharToMultiByte(CP_UTF8, 0, wide, -1, text, (int)capacity, NULL, NULL))
@@ -249,6 +311,12 @@ static void layout_file_list(HWND w)
         SetWindowPos(address_bar, NULL, px(address_x), px(8),
                      px(c.w > address_x + 8 ? c.w - address_x - 8 : 0), px(32),
                      SWP_NOZORDER | SWP_NOACTIVATE);
+    if (navigation_tree) {
+        int height = c.h - TB_H - STATUS_H;
+        if (height < 0) height = 0;
+        SetWindowPos(navigation_tree, NULL, 0, px(TB_H), px(SIDE_W), px(height),
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+    }
     if (!file_list) return;
     int preview_width = ExplorerPreviewWidth(c, aurora);
     int width = c.w - SIDE_W - preview_width;
@@ -402,7 +470,6 @@ static void paint(HWND w)
     GdiFillRect(c, UI_BG);
     if (ExplorerDirectoryDimensionsFit(c)) {
         prepare_view(w, c);
-        paint_sidebar(&view, c, c);
         if (ExplorerPreviewWidth(c, aurora)) paint_preview(c);
         int y = c.h - STATUS_H;
         GdiFillRect(EXPLORER_RECT(SIDE_W, y, c.w - SIDE_W, STATUS_H), UI_PANEL);
@@ -421,6 +488,7 @@ static bool navigate(HWND w, const WCHAR *path, bool remember)
     if (!ExplorerReadDirectory(&directory, path)) {
         snprintf(status, sizeof(status), "Could not open the folder (error %lu)",
                  (unsigned long)directory.error);
+        sync_navigation_selection();
         InvalidateRect(w, NULL, FALSE);
         return false;
     }
@@ -443,6 +511,7 @@ static bool navigate(HWND w, const WCHAR *path, bool remember)
     ExplorerPreviewClear(&preview);
     status[0] = 0;
     if (address_bar) SetWindowTextW(address_bar, directory.path[0] ? directory.path : L"This PC");
+    sync_navigation_selection();
     update_command_bar();
     InvalidateRect(w, NULL, FALSE);
     return true;
@@ -681,16 +750,6 @@ static bool hit(GdiRect r, int x, int y)
     return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
 }
 
-static void mouse(HWND w, LPARAM point)
-{
-    int x = logical((short)LOWORD(point)), y = logical((short)HIWORD(point));
-    if (x < SIDE_W && y >= TB_H + 8) {
-        unsigned index = (unsigned)(y - TB_H - 8) / SIDE_ROW;
-        if (index < sizeof(places)/sizeof(*places)) navigate(w, places[index].path, true);
-        return;
-    }
-}
-
 static BOOL create_command_bar(HWND w)
 {
     command_bar = CreateWindowExW(0, TOOLBARCLASSNAMEW, NULL,
@@ -784,6 +843,7 @@ static void fonts(HWND w)
     bold = CreateFontW(-px(13), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0,
                        ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Inter");
     if (file_list) SendMessageW(file_list, WM_SETFONT, (WPARAM)font, TRUE);
+    if (navigation_tree) SendMessageW(navigation_tree, WM_SETFONT, (WPARAM)font, TRUE);
 }
 
 static LRESULT CALLBACK file_list_keys(HWND h, UINT msg, WPARAM wp, LPARAM lp,
@@ -836,7 +896,16 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             command_bar = NULL;
             return -1;
         }
+        if (!create_navigation_tree(w)) {
+            DestroyWindow(address_bar);
+            address_bar = NULL;
+            DestroyWindow(command_bar);
+            command_bar = NULL;
+            return -1;
+        }
         if (!create_file_list(w)) {
+            DestroyWindow(navigation_tree);
+            navigation_tree = NULL;
             DestroyWindow(address_bar);
             address_bar = NULL;
             DestroyWindow(command_bar);
@@ -865,7 +934,20 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_NOTIFY: {
         NMHDR *header = (NMHDR *)lp;
-        if (!header || header->hwndFrom != file_list) break;
+        if (!header) break;
+        if (header->hwndFrom == navigation_tree) {
+            if (header->code == TVN_SELCHANGEDW && !updating_navigation_selection) {
+                NMTREEVIEWW *change = (NMTREEVIEWW *)lp;
+                LPARAM encoded = change->itemNew.lParam;
+                if (encoded > 0) {
+                    unsigned index = (unsigned)(encoded - 1);
+                    if (index < ARRAYSIZE(places)) navigate(w, places[index].path, true);
+                }
+                return 0;
+            }
+            break;
+        }
+        if (header->hwndFrom != file_list) break;
         if (header->code == LVN_ITEMCHANGED) {
             NMLISTVIEW *change = (NMLISTVIEW *)lp;
             if (change->iItem >= 0 && (change->uChanged & LVIF_STATE)) {
@@ -896,10 +978,6 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         InvalidateRect(w, NULL, FALSE);
         return result;
     }
-    case WM_LBUTTONDOWN:
-    case WM_LBUTTONDBLCLK:
-        mouse(w, lp);
-        return 0;
     case WM_LBUTTONUP: {
         GdiRect c = client(w);
         if (!ExplorerPreviewWidth(c, aurora) || selection < 0) break;

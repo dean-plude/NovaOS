@@ -8,6 +8,7 @@ typedef struct {
     HWND window;
     UINT dpi;
     int item_part_width;
+    int actions_part_width;
 } ExplorerStatusBar;
 
 BOOL ExplorerStatusCreate(ExplorerStatusBar *status, HWND parent, int control_id, HFONT font);

@@ -58,6 +58,14 @@ static BOOL add_segment(ExplorerBreadcrumbSegment *segments, unsigned *count,
     return TRUE;
 }
 
+static BOOL is_filesystem_path(LPCWSTR path)
+{
+    if (!path || !path[0]) return FALSE;
+    if (((path[0] >= L'A' && path[0] <= L'Z') || (path[0] >= L'a' && path[0] <= L'z')) &&
+        path[1] == L':' && (path[2] == L'\\' || path[2] == L'/')) return TRUE;
+    return path[0] == L'\\' && path[1] == L'\\';
+}
+
 static BOOL parse_path(LPCWSTR path, ExplorerBreadcrumbSegment **out_segments, unsigned *out_count)
 {
     *out_segments = NULL;
@@ -82,7 +90,7 @@ static BOOL parse_path(LPCWSTR path, ExplorerBreadcrumbSegment **out_segments, u
     if (((path[0] >= L'A' && path[0] <= L'Z') || (path[0] >= L'a' && path[0] <= L'z')) &&
         path[1] == L':' && (path[2] == L'\\' || path[2] == L'/')) {
         WCHAR prefix[4] = {path[0], L':', L'\\', 0};
-        if (!add_segment(segments, &count, prefix, prefix)) goto invalid;
+        if (!add_segment(segments, &count, prefix, L"This PC")) goto invalid;
         size_t position = 3;
         while (position < length) {
             while (position < length && (path[position] == L'\\' || path[position] == L'/')) ++position;
@@ -168,7 +176,8 @@ static BOOL rebuild_buttons(ExplorerBreadcrumb *breadcrumb,
         buttons[i].iBitmap = I_IMAGENONE;
         buttons[i].idCommand = EXPLORER_BREADCRUMB_COMMAND_BASE + (int)i;
         buttons[i].fsState = TBSTATE_ENABLED;
-        buttons[i].fsStyle = BTNS_DROPDOWN | BTNS_AUTOSIZE | BTNS_SHOWTEXT;
+        buttons[i].fsStyle = BTNS_AUTOSIZE | BTNS_SHOWTEXT;
+        if (is_filesystem_path(segments[i].path)) buttons[i].fsStyle |= BTNS_DROPDOWN;
         buttons[i].iString = first_string + (int)i;
     }
     if (ok) ok = SendMessageW(breadcrumb->toolbar, TB_ADDBUTTONSW, count, (LPARAM)buttons) != 0;
@@ -195,8 +204,9 @@ ExplorerBreadcrumb *ExplorerBreadcrumbCreate(HWND parent, HINSTANCE instance,
     breadcrumb->navigate = navigate;
     breadcrumb->context = context;
     InitCommonControls();
-    breadcrumb->toolbar = CreateWindowExW(0, TOOLBARCLASSNAMEW, NULL,
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | TBSTYLE_FLAT | TBSTYLE_LIST | TBSTYLE_TOOLTIPS,
+    breadcrumb->toolbar = CreateWindowExW(WS_EX_CLIENTEDGE, TOOLBARCLASSNAMEW, NULL,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | CCS_NORESIZE | CCS_NOPARENTALIGN |
+            CCS_NODIVIDER | TBSTYLE_FLAT | TBSTYLE_LIST | TBSTYLE_TOOLTIPS,
         0, 0, 0, 0, parent, NULL, instance, NULL);
     if (!breadcrumb->toolbar) {
         ExplorerBreadcrumbDestroy(breadcrumb);

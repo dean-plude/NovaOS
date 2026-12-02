@@ -17,6 +17,7 @@ BOOL ExplorerStatusCreate(ExplorerStatusBar *status, HWND parent, int control_id
     status->dpi = GetDpiForWindow(parent);
     if (!status->dpi) status->dpi = 96;
     status->item_part_width = MulDiv(150, status->dpi, 96);
+    status->actions_part_width = MulDiv(100, status->dpi, 96);
     return TRUE;
 }
 
@@ -25,6 +26,7 @@ void ExplorerStatusLayout(ExplorerStatusBar *status, int client_width, int clien
     if (!status || !status->window || !IsWindow(status->window)) return;
     status->dpi = dpi ? dpi : 96;
     status->item_part_width = MulDiv(150, status->dpi, 96);
+    status->actions_part_width = MulDiv(100, status->dpi, 96);
     if (client_width >= 0 && status->item_part_width > client_width)
         status->item_part_width = client_width;
     RECT bounds;
@@ -36,7 +38,9 @@ void ExplorerStatusLayout(ExplorerStatusBar *status, int client_width, int clien
     SetWindowPos(status->window, NULL, 0, client_height - height,
                  client_width > 0 ? client_width : 0, height,
                  SWP_NOZORDER | SWP_NOACTIVATE);
-    int parts[] = {status->item_part_width, -1};
+    int actions_left = client_width - status->actions_part_width;
+    if (actions_left < status->item_part_width) actions_left = status->item_part_width;
+    int parts[] = {status->item_part_width, actions_left, -1};
     SendMessageW(status->window, SB_SETPARTS, ARRAYSIZE(parts), (LPARAM)parts);
 }
 

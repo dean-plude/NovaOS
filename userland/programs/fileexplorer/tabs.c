@@ -1,6 +1,7 @@
 #include "tabs.h"
 
 #include <limits.h>
+#include <shellapi.h>
 #include <string.h>
 #include <wchar.h>
 
@@ -22,6 +23,7 @@ struct ExplorerTabs {
     HWND control;
     HWND add_button;
     HWND close_button;
+    HIMAGELIST images;
     HINSTANCE instance;
     ExplorerTabState *items;
     unsigned count;
@@ -59,8 +61,10 @@ static BOOL label_for_path(LPCWSTR path, WCHAR label[EXPLORER_TAB_LABEL])
         else if (colon && colon[1]) name = colon + 1;
     }
     size_t length = wcslen(name);
-    if (length >= EXPLORER_TAB_LABEL) length = EXPLORER_TAB_LABEL - 1;
-    memcpy(label, name, (length + 1) * sizeof(*label));
+    if (length + 7 >= EXPLORER_TAB_LABEL) length = EXPLORER_TAB_LABEL - 8;
+    memcpy(label, name, length * sizeof(*label));
+    for (size_t i = 0; i < 6; ++i) label[length + i] = L' ';
+    label[length + 6] = 0;
     return TRUE;
 }
 
@@ -69,7 +73,8 @@ static BOOL set_label(ExplorerTabs *tabs, unsigned index)
     if (index >= tabs->count) return FALSE;
     WCHAR label[EXPLORER_TAB_LABEL];
     if (!label_for_path(tabs->items[index].path, label)) return FALSE;
-    TCITEMW item = {.mask = TCIF_TEXT, .pszText = label};
+    TCITEMW item = {.mask = TCIF_TEXT | (tabs->images ? TCIF_IMAGE : 0),
+                    .pszText = label, .iImage = 0};
     return (BOOL)SendMessageW(tabs->control, TCM_SETITEMW, index, (LPARAM)&item);
 }
 
@@ -120,7 +125,8 @@ static BOOL add_tab(ExplorerTabs *tabs, LPCWSTR path, BOOL activate)
     unsigned index = tabs->count;
     WCHAR label[EXPLORER_TAB_LABEL];
     if (!label_for_path(path, label)) return FALSE;
-    TCITEMW control_item = {.mask = TCIF_TEXT, .pszText = label};
+    TCITEMW control_item = {.mask = TCIF_TEXT | (tabs->images ? TCIF_IMAGE : 0),
+                            .pszText = label, .iImage = 0};
     LRESULT inserted = SendMessageW(tabs->control, TCM_INSERTITEMW, index, (LPARAM)&control_item);
     if (inserted < 0) return FALSE;
     tabs->items[index] = item;
@@ -157,12 +163,28 @@ ExplorerTabs *ExplorerTabsCreate(HWND parent, HINSTANCE instance, LPCWSTR initia
     tabs->control = CreateWindowExW(0, WC_TABCONTROLW, NULL,
                                     WS_CHILD | WS_VISIBLE | WS_TABSTOP | TCS_FOCUSNEVER,
                                     0, 0, 0, 0, parent, NULL, instance, NULL);
+    UINT dpi = GetDpiForWindow(parent);
+    if (!dpi) dpi = 96;
+    tabs->images = ImageList_Create(MulDiv(16, dpi, 96), MulDiv(16, dpi, 96),
+                                   ILC_COLOR32 | ILC_MASK, 1, 0);
+    if (tabs->images) {
+        SHSTOCKICONINFO icon = {.cbSize = sizeof(icon)};
+        if (SUCCEEDED(SHGetStockIconInfo(SIID_FOLDER, SHGSI_ICON | SHGSI_SMALLICON, &icon)) &&
+            icon.hIcon) {
+            ImageList_AddIcon(tabs->images, icon.hIcon);
+            DestroyIcon(icon.hIcon);
+            SendMessageW(tabs->control, TCM_SETIMAGELIST, 0, (LPARAM)tabs->images);
+        } else {
+            ImageList_Destroy(tabs->images);
+            tabs->images = NULL;
+        }
+    }
     tabs->add_button = CreateWindowExW(0, L"BUTTON", L"+",
-                                       WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                                       WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON | BS_FLAT,
                                        0, 0, 0, 0, parent,
                                        (HMENU)(INT_PTR)EXPLORER_TABS_ID_ADD, instance, NULL);
     tabs->close_button = CreateWindowExW(0, L"BUTTON", L"x",
-                                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON | BS_FLAT,
                                          0, 0, 0, 0, parent,
                                          (HMENU)(INT_PTR)EXPLORER_TABS_ID_CLOSE, instance, NULL);
     if (!tabs->control || !tabs->add_button || !tabs->close_button || !add_tab(tabs, initial_path, TRUE)) {
@@ -178,6 +200,7 @@ void ExplorerTabsDestroy(ExplorerTabs *tabs)
     if (tabs->control && IsWindow(tabs->control)) DestroyWindow(tabs->control);
     if (tabs->add_button && IsWindow(tabs->add_button)) DestroyWindow(tabs->add_button);
     if (tabs->close_button && IsWindow(tabs->close_button)) DestroyWindow(tabs->close_button);
+    if (tabs->images) ImageList_Destroy(tabs->images);
     if (tabs->items) HeapFree(GetProcessHeap(), 0, tabs->items);
     HeapFree(GetProcessHeap(), 0, tabs);
 }

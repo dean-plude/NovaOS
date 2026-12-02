@@ -358,8 +358,10 @@ static HRESULT STDMETHODCALLTYPE formats_next(IEnumFORMATETC *iface, ULONG reque
 static HRESULT STDMETHODCALLTYPE formats_skip(IEnumFORMATETC *iface, ULONG count)
 {
     ExplorerDropFormats *state = (ExplorerDropFormats *)iface;
-    if (!state->exhausted && count) state->exhausted = TRUE;
-    return count == 0 || count == 1 ? S_OK : S_FALSE;
+    if (!count) return S_OK;
+    if (state->exhausted) return S_FALSE;
+    state->exhausted = TRUE;
+    return count == 1 ? S_OK : S_FALSE;
 }
 
 static HRESULT STDMETHODCALLTYPE formats_reset(IEnumFORMATETC *iface)

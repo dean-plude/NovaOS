@@ -21,11 +21,38 @@ void ExplorerParentPath(WCHAR path[MAX_PATH])
 {
     if (!path) return;
     size_t size = wcslen(path);
+    while (size > 3 && path[size - 1] == L'\\') --size;
+
+    /* A UNC share has no lexical parent on the filesystem.  Walking one
+     * level above it would manufacture an invalid \\server path. */
+    size_t server_start = 2;
+    bool unc_path = size >= 3 && path[0] == L'\\' && path[1] == L'\\' &&
+                    path[2] != L'.';
+    if (unc_path && path[2] == L'?') {
+        unc_path = size >= 8 && path[3] == L'\\' && path[7] == L'\\' &&
+                   CompareStringOrdinal(path + 4, 3, L"UNC", 3, TRUE) == CSTR_EQUAL;
+        if (unc_path) server_start = 8;
+    }
+    if (unc_path) {
+        size_t server_end = server_start;
+        while (server_end < size && path[server_end] != L'\\') ++server_end;
+        if (server_end == size) {
+            path[0] = 0;
+            return;
+        }
+        size_t share_start = server_end + 1;
+        bool share_root = share_start < size;
+        for (size_t i = share_start; share_root && i < size; ++i)
+            if (path[i] == L'\\') share_root = false;
+        if (share_root) {
+            path[0] = 0;
+            return;
+        }
+    }
     if (size <= 3) {
         path[0] = 0;
         return;
     }
-    while (size > 3 && path[size - 1] == L'\\') --size;
     while (size > 3 && path[size - 1] != L'\\') --size;
     path[size > 3 ? size - 1 : size] = 0;
 }

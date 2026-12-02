@@ -2063,6 +2063,7 @@ static void shell_recycle_namespace_contract(void)
     }
 
     WCHAR root[MAX_PATH], profile[MAX_PATH], first_source[MAX_PATH], second_source[MAX_PATH];
+    WCHAR renamed_second[MAX_PATH];
     WCHAR first_from[MAX_PATH + 2] = {0}, second_from[MAX_PATH + 2] = {0};
     WCHAR previous_local[MAX_PATH] = {0};
     DWORD previous_length = GetEnvironmentVariableW(L"LOCALAPPDATA", previous_local,
@@ -2080,6 +2081,7 @@ static void shell_recycle_namespace_contract(void)
     swprintf(profile, ARRAYSIZE(profile), L"%ls\\profile", root);
     swprintf(first_source, ARRAYSIZE(first_source), L"%ls\\restore-via-menu.txt", root);
     swprintf(second_source, ARRAYSIZE(second_source), L"%ls\\empty-via-menu.txt", root);
+    swprintf(renamed_second, ARRAYSIZE(renamed_second), L"%ls\\empty-via-menu (2).txt", root);
     SHFILEOPSTRUCTW cleanup = {.wFunc = FO_DELETE, .pFrom = root,
                                .fFlags = FOF_NOCONFIRMATION | FOF_NOERRORUI};
     SHFileOperationW(&cleanup);
@@ -2171,8 +2173,8 @@ static void shell_recycle_namespace_contract(void)
     if (!item_pidl[0] || !item_pidl[1]) goto done;
 
     /* Restore a multi-selection where the first original path is free and the
-       second one collides. The shell menu must restore the first item, fail on
-       the second, and leave the colliding entry in the Bin. */
+       second one collides. Shell restore must preserve the replacement and
+       restore the deleted payload beside it using the deterministic suffix. */
     const void *selection[] = {item_pidl[0], item_pidl[1]};
     GetUIObjectOfFn get_ui_object = (GetUIObjectOfFn)VT(recycle_folder, 10);
     CHECK(get_ui_object(recycle_folder, NULL, ARRAYSIZE(selection), selection,
@@ -2197,15 +2199,13 @@ static void shell_recycle_namespace_contract(void)
     CHECK(write_shell_test_file(second_source, "existing replacement"));
     HRESULT multi_restore = ((IContextMenu *)restore_context)->lpVtbl->InvokeCommand(
         (IContextMenu *)restore_context, &restore_invoke);
-    CHECK(FAILED(multi_restore));
+    CHECK(multi_restore == S_OK);
     CHECK(shell_test_file_matches(first_source, "namespace restore"));
     CHECK(shell_test_file_matches(second_source, "existing replacement"));
+    CHECK(shell_test_file_matches(renamed_second, "namespace empty"));
     WCHAR remaining_id[SHELL32_RECYCLE_ID_CAP] = {0};
     WCHAR remaining_name[MAX_PATH] = {0}, remaining_original[MAX_PATH] = {0};
     CHECK(Shell32RecycleQuery(NULL, TRUE, 0, remaining_id, remaining_name,
-                              remaining_original, NULL, NULL) == S_OK &&
-          !lstrcmpW(remaining_original, second_source));
-    CHECK(Shell32RecycleQuery(NULL, TRUE, 1, remaining_id, remaining_name,
                               remaining_original, NULL, NULL) ==
           HRESULT_FROM_WIN32(ERROR_NO_MORE_FILES));
 
@@ -2230,11 +2230,13 @@ static void shell_recycle_namespace_contract(void)
         .fMask = CMIC_MASK_FLAG_NO_UI, .hwnd = GetDesktopWindow()};
     CHECK(((IContextMenu *)empty_context)->lpVtbl->InvokeCommand(
               (IContextMenu *)empty_context, &empty_invoke) == S_OK &&
-          shell_test_file_matches(second_source, "existing replacement"));
+          shell_test_file_matches(second_source, "existing replacement") &&
+          shell_test_file_matches(renamed_second, "namespace empty"));
     SHQUERYRBINFO remaining = {.cbSize = sizeof(remaining)};
     CHECK(SHQueryRecycleBinW(L"C:\\", &remaining) == S_OK &&
           remaining.i64NumItems == 0 && remaining.i64Size == 0);
     CHECK(DeleteFileW(second_source));
+    CHECK(DeleteFileW(renamed_second));
 
 done:
     if (restore_menu) DestroyMenu(restore_menu);

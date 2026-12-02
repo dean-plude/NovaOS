@@ -220,6 +220,136 @@ static void run_options_dialog(HWND owner)
     if (options_saved) set_status("Display name saved");
 }
 
+typedef struct ExplorerPropertiesDialog {
+    WCHAR name[MAX_PATH];
+    WCHAR type[96];
+    WCHAR path[MAX_PATH];
+    WCHAR size[96];
+    WCHAR modified[96];
+    WCHAR attributes[96];
+} ExplorerPropertiesDialog;
+
+static WORD *properties_dialog_word(WORD *cursor, WORD value)
+{
+    *cursor++ = value;
+    return cursor;
+}
+
+static WORD *properties_dialog_text(WORD *cursor, LPCWSTR value)
+{
+    while (*value) *cursor++ = *value++;
+    *cursor++ = 0;
+    return cursor;
+}
+
+static HWND properties_dialog_label(HWND dialog, int y, LPCWSTR label)
+{
+    HWND control = CreateWindowExW(0, L"STATIC", label, WS_CHILD | WS_VISIBLE | SS_LEFT,
+                                   12, y, 500, 20, dialog, NULL,
+                                   GetModuleHandleW(NULL), NULL);
+    if (control && font) SendMessageW(control, WM_SETFONT, (WPARAM)font, TRUE);
+    return control;
+}
+
+static INT_PTR CALLBACK properties_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM lp)
+{
+    ExplorerPropertiesDialog *properties = (ExplorerPropertiesDialog *)GetWindowLongPtrW(
+        dialog, DWLP_USER);
+    if (message == WM_INITDIALOG) {
+        properties = (ExplorerPropertiesDialog *)lp;
+        SetWindowLongPtrW(dialog, DWLP_USER, (LONG_PTR)properties);
+        SetWindowTextW(dialog, L"Properties");
+        WCHAR line[MAX_PATH + 112];
+        swprintf(line, ARRAYSIZE(line), L"Name: %ls", properties->name);
+        properties_dialog_label(dialog, 12, line);
+        swprintf(line, ARRAYSIZE(line), L"Type: %ls", properties->type);
+        properties_dialog_label(dialog, 38, line);
+        swprintf(line, ARRAYSIZE(line), L"Location: %ls", properties->path);
+        properties_dialog_label(dialog, 64, line);
+        swprintf(line, ARRAYSIZE(line), L"Size: %ls", properties->size);
+        properties_dialog_label(dialog, 90, line);
+        swprintf(line, ARRAYSIZE(line), L"Date modified: %ls", properties->modified);
+        properties_dialog_label(dialog, 116, line);
+        swprintf(line, ARRAYSIZE(line), L"Attributes: %ls", properties->attributes);
+        properties_dialog_label(dialog, 142, line);
+        HWND ok = CreateWindowExW(0, L"BUTTON", L"OK",
+                                  WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+                                  432, 178, 72, 26, dialog, (HMENU)(INT_PTR)IDOK,
+                                  GetModuleHandleW(NULL), NULL);
+        if (ok && font) SendMessageW(ok, WM_SETFONT, (WPARAM)font, TRUE);
+        if (ok) SetFocus(ok);
+        return FALSE;
+    }
+    if (message == WM_COMMAND && (LOWORD(wp) == IDOK || LOWORD(wp) == IDCANCEL)) {
+        EndDialog(dialog, LOWORD(wp));
+        return TRUE;
+    }
+    if (message == WM_CLOSE) {
+        EndDialog(dialog, IDCANCEL);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static void properties_get_text(IPropertyStore *store, REFPROPERTYKEY key,
+                                WCHAR *output, UINT capacity)
+{
+    PROPVARIANT value = {0};
+    output[0] = 0;
+    if (SUCCEEDED(store->lpVtbl->GetValue(store, key, &value))) {
+        PropVariantToString(&value, output, capacity);
+        PropVariantClear(&value);
+    }
+}
+
+static void show_properties_dialog(HWND owner)
+{
+    ExplorerPropertiesDialog properties = {0};
+    if (!selected_path(properties.path)) {
+        set_status("Select an item to view its properties");
+        return;
+    }
+    IPropertyStore *store = NULL;
+    if (FAILED(SHGetPropertyStoreFromParsingName(properties.path, NULL, GPS_DEFAULT,
+                                                  &IID_IPropertyStore, (void **)&store)) || !store) {
+        set_status("Could not read item properties");
+        return;
+    }
+    properties_get_text(store, &PKEY_ItemNameDisplay, properties.name, ARRAYSIZE(properties.name));
+    properties_get_text(store, &PKEY_ItemTypeText, properties.type, ARRAYSIZE(properties.type));
+    properties_get_text(store, &PKEY_Size, properties.size, ARRAYSIZE(properties.size));
+    properties_get_text(store, &PKEY_DateModified, properties.modified, ARRAYSIZE(properties.modified));
+    properties_get_text(store, &PKEY_Attributes, properties.attributes,
+                        ARRAYSIZE(properties.attributes));
+    store->lpVtbl->Release(store);
+    if (!properties.name[0]) {
+        LPCWSTR leaf = wcsrchr(properties.path, L'\\');
+        lstrcpynW(properties.name, leaf ? leaf + 1 : properties.path, ARRAYSIZE(properties.name));
+    }
+    if (!properties.type[0]) lstrcpynW(properties.type, L"File", ARRAYSIZE(properties.type));
+    if (!properties.size[0]) lstrcpynW(properties.size, L"Not available", ARRAYSIZE(properties.size));
+    if (!properties.modified[0])
+        lstrcpynW(properties.modified, L"Not available", ARRAYSIZE(properties.modified));
+    if (!properties.attributes[0])
+        lstrcpynW(properties.attributes, L"Not available", ARRAYSIZE(properties.attributes));
+
+    union { DWORD align; BYTE bytes[128]; } storage;
+    BYTE *cursor = storage.bytes;
+    DLGTEMPLATE header = {WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME |
+                              DS_SETFONT | DS_CENTER,
+                          0, 0, 10, 10, 340, 220};
+    memcpy(cursor, &header, sizeof(header));
+    cursor += sizeof(header);
+    WORD *text = (WORD *)cursor;
+    text = properties_dialog_word(text, 0); /* menu */
+    text = properties_dialog_word(text, 0); /* default dialog class */
+    text = properties_dialog_text(text, L"Properties");
+    text = properties_dialog_word(text, 9); /* font size */
+    properties_dialog_text(text, L"Segoe UI");
+    DialogBoxIndirectParamW(GetModuleHandleW(NULL), (LPCDLGTEMPLATEW)storage.bytes,
+                            owner, properties_dialog_proc, (LPARAM)&properties);
+}
+
 static void show_shell_context_menu(HWND owner)
 {
     WCHAR (*paths)[MAX_PATH] = NULL;
@@ -1998,6 +2128,8 @@ static LRESULT CALLBACK address_bar_keys(HWND h, UINT msg, WPARAM wp, LPARAM lp,
         SendMessageW((HWND)parent, WM_EXPLORER_GOTO_ADDRESS, 0, 0);
         return 0;
     }
+    if (msg == WM_KEYDOWN && wp == VK_TAB && GetKeyState(VK_CONTROL) < 0)
+        return SendMessageW((HWND)parent, msg, wp, lp);
     return DefSubclassProc(h, msg, wp, lp);
 }
 
@@ -2015,6 +2147,8 @@ static LRESULT CALLBACK search_bar_keys(HWND h, UINT msg, WPARAM wp, LPARAM lp,
         SendMessageW((HWND)parent, WM_EXPLORER_SEARCH_START, 0, 0);
         return 0;
     }
+    if (msg == WM_KEYDOWN && wp == VK_TAB && GetKeyState(VK_CONTROL) < 0)
+        return SendMessageW((HWND)parent, msg, wp, lp);
     return DefSubclassProc(h, msg, wp, lp);
 }
 
@@ -2073,11 +2207,28 @@ static LRESULT CALLBACK file_list_keys(HWND h, UINT msg, WPARAM wp, LPARAM lp,
         bool alt = GetKeyState(VK_MENU) < 0;
         if ((control && (wp == 'C' || wp == 'X' || wp == 'V')) ||
             (control && (wp == 'A' || wp == 'F' || wp == 'L' || wp == 'T' || wp == 'W')) ||
+            (control && wp == VK_TAB) ||
             (alt && (wp == VK_LEFT || wp == VK_RIGHT)) || wp == VK_BACK ||
             wp == VK_RETURN || wp == VK_F5 || wp == VK_F2 || wp == VK_DELETE)
             return SendMessageW((HWND)parent, msg, wp, lp);
     }
     return DefSubclassProc(h, msg, wp, lp);
+}
+
+static BOOL select_next_tab(HWND owner)
+{
+    HWND control = ExplorerTabsWindow(tabs);
+    if (!control) return FALSE;
+    int count = (int)SendMessageW(control, TCM_GETITEMCOUNT, 0, 0);
+    int current = (int)SendMessageW(control, TCM_GETCURSEL, 0, 0);
+    if (count < 2 || current < 0 || current >= count) return TRUE;
+    int next = (current + 1) % count;
+    SendMessageW(control, TCM_SETCURSEL, (WPARAM)next, 0);
+    NMHDR notification = {.hwndFrom = control,
+                          .idFrom = (UINT_PTR)GetDlgCtrlID(control),
+                          .code = TCN_SELCHANGE};
+    SendMessageW(owner, WM_NOTIFY, notification.idFrom, (LPARAM)&notification);
+    return TRUE;
 }
 
 static BOOL create_file_list(HWND w)
@@ -2276,6 +2427,10 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_SYSKEYDOWN:
     case WM_KEYDOWN:
+        if (GetKeyState(VK_CONTROL) < 0 && wp == VK_TAB) {
+            select_next_tab(w);
+            return 0;
+        }
         if (GetKeyState(VK_CONTROL) < 0 && wp == 'T') {
             ExplorerTabsHandleCommand(tabs, EXPLORER_TABS_ID_ADD);
             return 0;
@@ -2314,6 +2469,10 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             else if (home_view) populate_home_list();
             else if (search_view) start_search(w);
             else refresh_directory(w);
+            return 0;
+        }
+        if (GetKeyState(VK_MENU) < 0 && wp == VK_RETURN) {
+            show_properties_dialog(w);
             return 0;
         }
         if (GetKeyState(VK_MENU) < 0 && wp == VK_LEFT) { back(w); return 0; }

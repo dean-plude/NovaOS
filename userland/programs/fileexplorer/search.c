@@ -61,29 +61,35 @@ static BOOL push_folder(FolderStack *stack, LPCWSTR path, unsigned depth)
 
 static void remember_error(ExplorerSearch *search, DWORD error);
 
-static BOOL append_result(ExplorerSearch *search, LPCWSTR folder,
-                          const WIN32_FIND_DATAW *data)
+static BOOL make_result(ExplorerSearchResult *result, LPCWSTR folder,
+                        const WIN32_FIND_DATAW *data)
 {
-    if (search->count >= EXPLORER_SEARCH_MAX_RESULTS) {
-        search->truncated = TRUE;
-        return FALSE;
-    }
-    if (search->count >= SIZE_MAX / sizeof(*search->results)) return FALSE;
-    ExplorerSearchResult *results = realloc(search->results,
-        (search->count + 1) * sizeof(*search->results));
-    if (!results) return FALSE;
-    search->results = results;
-    ExplorerSearchResult *result = &search->results[search->count];
     memset(result, 0, sizeof(*result));
-    if (!ExplorerJoinPath(result->path, folder, data->cFileName)) {
-        remember_error(search, ERROR_FILENAME_EXCED_RANGE);
-        return FALSE;
-    }
+    if (!ExplorerJoinPath(result->path, folder, data->cFileName)) return FALSE;
     wcscpy(result->entry.name, data->cFileName);
     result->entry.attributes = data->dwFileAttributes;
     result->entry.bytes = ((ULONGLONG)data->nFileSizeHigh << 32) | data->nFileSizeLow;
     result->entry.last_write = data->ftLastWriteTime;
-    ++search->count;
+    return TRUE;
+}
+
+static BOOL accumulate_result(void *context, const ExplorerSearchResult *result,
+                              DWORD *callback_error)
+{
+    ExplorerSearch *search = context;
+    if (!search || !result || !callback_error) return FALSE;
+    if (search->count >= SIZE_MAX / sizeof(*search->results)) {
+        *callback_error = ERROR_NOT_ENOUGH_MEMORY;
+        return FALSE;
+    }
+    ExplorerSearchResult *results = realloc(search->results,
+        (search->count + 1) * sizeof(*search->results));
+    if (!results) {
+        *callback_error = ERROR_NOT_ENOUGH_MEMORY;
+        return FALSE;
+    }
+    search->results = results;
+    search->results[search->count] = *result;
     return TRUE;
 }
 
@@ -100,12 +106,13 @@ void ExplorerFreeSearch(ExplorerSearch *search)
     memset(search, 0, sizeof(*search));
 }
 
-BOOL ExplorerSearchRun(ExplorerSearch *search, LPCWSTR root, LPCWSTR query,
-                       BOOL include_hidden, const volatile BOOL *cancel)
+static BOOL search_run(ExplorerSearch *search, LPCWSTR root, LPCWSTR query,
+                       BOOL include_hidden, const volatile BOOL *cancel,
+                       ExplorerSearchResultCallback callback, void *context)
 {
     if (!search) return FALSE;
     ExplorerFreeSearch(search);
-    if (!root || !*root || !query || !*query) {
+    if (!root || !*root || !query || !*query || !callback) {
         search->error = ERROR_INVALID_PARAMETER;
         return FALSE;
     }
@@ -128,7 +135,8 @@ BOOL ExplorerSearchRun(ExplorerSearch *search, LPCWSTR root, LPCWSTR query,
         return FALSE;
     }
     BOOL root_read = TRUE;
-    while (folders.count && !cancelled(search, cancel)) {
+    BOOL stop_traversal = FALSE;
+    while (folders.count && !cancelled(search, cancel) && !stop_traversal) {
         SearchFolder folder = folders.items[--folders.count];
         WCHAR pattern[MAX_PATH];
         if (!ExplorerJoinPath(pattern, folder.path, L"*")) {
@@ -163,11 +171,30 @@ BOOL ExplorerSearchRun(ExplorerSearch *search, LPCWSTR root, LPCWSTR query,
                                                     data.cFileName);
             if (!has_result_path) {
                 remember_error(search, ERROR_FILENAME_EXCED_RANGE);
-            } else if ((name_matches(data.cFileName, query) ||
-                        name_matches(result_path, query)) &&
-                !append_result(search, folder.path, &data)) {
-                if (!search->truncated) remember_error(search, ERROR_NOT_ENOUGH_MEMORY);
-                break;
+            } else if (name_matches(data.cFileName, query) ||
+                       name_matches(result_path, query)) {
+                if (search->count >= EXPLORER_SEARCH_MAX_RESULTS) {
+                    search->truncated = TRUE;
+                    break;
+                }
+                ExplorerSearchResult result;
+                if (!make_result(&result, folder.path, &data)) {
+                    remember_error(search, ERROR_FILENAME_EXCED_RANGE);
+                    continue;
+                }
+                DWORD callback_error = ERROR_SUCCESS;
+                if (!callback(context, &result, &callback_error)) {
+                    if (callback_error != ERROR_SUCCESS) {
+                        remember_error(search, callback_error);
+                    } else {
+                        search->cancelled = TRUE;
+                        if (search->error == ERROR_SUCCESS)
+                            search->error = ERROR_CANCELLED;
+                    }
+                    stop_traversal = TRUE;
+                    break;
+                }
+                ++search->count;
             }
             if (is_directory && !(data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
                 if (folder.depth >= EXPLORER_SEARCH_MAX_DEPTH) {
@@ -183,12 +210,27 @@ BOOL ExplorerSearchRun(ExplorerSearch *search, LPCWSTR root, LPCWSTR query,
 
         DWORD scan_error = GetLastError();
         FindClose(iterator);
-        if (!cancelled(search, cancel) && !search->truncated && scan_error != ERROR_NO_MORE_FILES)
+        if (!cancelled(search, cancel) && !stop_traversal && !search->truncated &&
+            scan_error != ERROR_NO_MORE_FILES)
             remember_error(search, scan_error);
-        if (search->truncated) break;
+        if (search->truncated || stop_traversal) break;
     }
     free(folders.items);
     if (cancel && *cancel) search->cancelled = TRUE;
     if (search->cancelled && search->error == ERROR_SUCCESS) search->error = ERROR_CANCELLED;
     return root_read;
+}
+
+BOOL ExplorerSearchRunStreaming(ExplorerSearch *search, LPCWSTR root, LPCWSTR query,
+                                BOOL include_hidden, const volatile BOOL *cancel,
+                                ExplorerSearchResultCallback callback, void *context)
+{
+    return search_run(search, root, query, include_hidden, cancel, callback, context);
+}
+
+BOOL ExplorerSearchRun(ExplorerSearch *search, LPCWSTR root, LPCWSTR query,
+                       BOOL include_hidden, const volatile BOOL *cancel)
+{
+    return search_run(search, root, query, include_hidden, cancel,
+                      accumulate_result, search);
 }

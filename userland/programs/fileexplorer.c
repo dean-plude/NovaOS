@@ -24,6 +24,7 @@ LPWSTR *WINAPI CommandLineToArgvW(LPCWSTR, int *);
 
 static ExplorerDirectory directory;
 static HWND command_bar;
+static HWND address_bar;
 static HWND file_list;
 static HIMAGELIST file_images;
 static NovaWmExplorerPaint view;
@@ -55,7 +56,10 @@ enum {
     CMD_EXPLORER_PASTE,
     CMD_EXPLORER_NEW_FOLDER,
     CMD_EXPLORER_NEW_FILE,
+    CMD_EXPLORER_ADDRESS,
 };
+
+#define WM_EXPLORER_GOTO_ADDRESS (WM_APP + 17)
 
 static void update_command_bar(void)
 {
@@ -236,8 +240,14 @@ static void select_file_row(int row)
 static void layout_file_list(HWND w)
 {
     GdiRect c = client(w);
+    int toolbar_width = c.w * 2 / 3;
+    int address_x = toolbar_width + 8;
     if (command_bar)
-        SetWindowPos(command_bar, NULL, 0, 0, px(c.w), px(TB_H),
+        SetWindowPos(command_bar, NULL, 0, 0, px(toolbar_width), px(TB_H),
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+    if (address_bar)
+        SetWindowPos(address_bar, NULL, px(address_x), px(8),
+                     px(c.w > address_x + 8 ? c.w - address_x - 8 : 0), px(32),
                      SWP_NOZORDER | SWP_NOACTIVATE);
     if (!file_list) return;
     int preview_width = ExplorerPreviewWidth(c, aurora);
@@ -432,6 +442,7 @@ static bool navigate(HWND w, const WCHAR *path, bool remember)
     preview_selection = -1;
     ExplorerPreviewClear(&preview);
     status[0] = 0;
+    if (address_bar) SetWindowTextW(address_bar, directory.path[0] ? directory.path : L"This PC");
     update_command_bar();
     InvalidateRect(w, NULL, FALSE);
     return true;
@@ -717,6 +728,51 @@ static BOOL create_command_bar(HWND w)
     return TRUE;
 }
 
+static void navigate_address(HWND w)
+{
+    if (!address_bar) return;
+    int length = GetWindowTextLengthW(address_bar);
+    WCHAR path[MAX_PATH];
+    if (length < 0 || length >= MAX_PATH ||
+        GetWindowTextW(address_bar, path, ARRAYSIZE(path)) != length) {
+        snprintf(status, sizeof(status), "The path is too long");
+        SetWindowTextW(address_bar, directory.path[0] ? directory.path : L"This PC");
+        InvalidateRect(w, NULL, FALSE);
+        return;
+    }
+    if (CompareStringOrdinal(path, -1, L"This PC", -1, TRUE) == CSTR_EQUAL) path[0] = 0;
+    if (CompareStringOrdinal(path, -1, directory.path, -1, TRUE) == CSTR_EQUAL) {
+        SetWindowTextW(address_bar, directory.path[0] ? directory.path : L"This PC");
+        return;
+    }
+    if (!navigate(w, path, true))
+        SetWindowTextW(address_bar, directory.path[0] ? directory.path : L"This PC");
+}
+
+static LRESULT CALLBACK address_bar_keys(HWND h, UINT msg, WPARAM wp, LPARAM lp,
+                                         UINT_PTR subclass, DWORD_PTR parent)
+{
+    (void)lp;
+    (void)subclass;
+    if (msg == WM_KEYDOWN && wp == VK_RETURN) {
+        SendMessageW((HWND)parent, WM_EXPLORER_GOTO_ADDRESS, 0, 0);
+        return 0;
+    }
+    return DefSubclassProc(h, msg, wp, lp);
+}
+
+static BOOL create_address_bar(HWND w)
+{
+    address_bar = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT",
+                                  directory.path[0] ? directory.path : L"This PC",
+                                  WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+                                  0, 0, 0, 0, w, (HMENU)(INT_PTR)CMD_EXPLORER_ADDRESS,
+                                  GetModuleHandleW(NULL), NULL);
+    if (!address_bar) return FALSE;
+    SetWindowSubclass(address_bar, address_bar_keys, 2, (DWORD_PTR)w);
+    return TRUE;
+}
+
 static void fonts(HWND w)
 {
     UINT current = GetDpiForWindow(w);
@@ -775,13 +831,24 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     switch (msg) {
     case WM_CREATE:
         if (!create_command_bar(w)) return -1;
+        if (!create_address_bar(w)) {
+            DestroyWindow(command_bar);
+            command_bar = NULL;
+            return -1;
+        }
         if (!create_file_list(w)) {
+            DestroyWindow(address_bar);
+            address_bar = NULL;
             DestroyWindow(command_bar);
             command_bar = NULL;
             return -1;
         }
         return 0;
     case WM_COMMAND:
+        if (LOWORD(wp) == CMD_EXPLORER_ADDRESS) {
+            if (HIWORD(wp) == EN_KILLFOCUS) navigate_address(w);
+            return 0;
+        }
         switch (LOWORD(wp)) {
         case CMD_EXPLORER_BACK: back(w); break;
         case CMD_EXPLORER_FORWARD: forward(w); break;
@@ -792,6 +859,9 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         case CMD_EXPLORER_NEW_FILE: create_item(w, false); break;
         default: break;
         }
+        return 0;
+    case WM_EXPLORER_GOTO_ADDRESS:
+        navigate_address(w);
         return 0;
     case WM_NOTIFY: {
         NMHDR *header = (NMHDR *)lp;

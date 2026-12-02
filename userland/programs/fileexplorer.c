@@ -1907,7 +1907,7 @@ static void layout_file_list(HWND w)
 
 static void scale_file_list_columns(void)
 {
-    static const int detail_widths[] = {300, 150, 150, 110};
+    static const int detail_widths[] = {246, 150, 150, 110};
     static const int compact_widths[] = {150, 170, 0, 0};
     const int *widths = column_details ? detail_widths : compact_widths;
     if (!file_list) return;
@@ -2504,7 +2504,7 @@ static BOOL create_command_bar(HWND w)
         static const struct { int command; SHSTOCKICONID icon; } stock_icons[] = {
             {CMD_EXPLORER_RENAME, SIID_RENAME},
             {CMD_EXPLORER_DELETE, SIID_DELETE},
-            {CMD_EXPLORER_NEW_MENU, SIID_FOLDER},
+            {CMD_EXPLORER_NEW_MENU, SIID_NOVA_PLUS},
         };
         for (unsigned i = 0; i < ARRAYSIZE(stock_icons); ++i) {
             SHSTOCKICONINFO info = {.cbSize = sizeof(info)};
@@ -2633,7 +2633,7 @@ static BOOL create_view_switch_bar(HWND w)
     if (!SendMessageW(view_switch_bar, TB_ADDBUTTONSW, ARRAYSIZE(buttons), (LPARAM)buttons))
         return FALSE;
     SendMessageW(view_switch_bar, TB_SETBUTTONSIZE, 0,
-                 MAKELONG(px(27), px(25)));
+                 MAKELONG(px(29), px(29)));
     SendMessageW(view_switch_bar, TB_GETMAXSIZE, 0, (LPARAM)&view_switch_size);
     view_switch_size.cx += px(8);
     SendMessageW(view_switch_bar, TB_CHECKBUTTON, CMD_EXPLORER_VIEW_DETAILS, TRUE);

@@ -13,7 +13,7 @@
 enum { IC_FILE, IC_FOLDER, IC_FOLDER_OPEN, IC_EXE, IC_TEXT, IC_ARCHIVE, IC_IMAGE, IC_DLL, IC_DRIVE,
        IC_RENAME, IC_HOME, IC_CLOUD,
        IC_DESKTOP, IC_DELETE, IC_RECYCLE, IC_RECYCLE_FULL, IC_NETWORK,
-       IC_VIEW_LIST, IC_VIEW_DETAILS, IC_MORE, IC_MENU, IC_DOWNLOAD, IC_COUNT };
+       IC_VIEW_LIST, IC_VIEW_DETAILS, IC_MORE, IC_MENU, IC_DOWNLOAD, IC_PLUS, IC_COUNT };
 
 static HIMAGELIST g_list[2];            /* large, small */
 
@@ -163,6 +163,12 @@ static void draw(Canvas *c, int kind)
         fill(c, 9, 7, 12, 10, blue);
         fill(c, 6, 9, 10, 11, blue);
         fill(c, 2, 12, 14, 14, blue);
+        break;
+    }
+    case IC_PLUS: {
+        const DWORD ink = 0xFF303236u;
+        fill(c, 7, 2, 9, 14, ink);
+        fill(c, 2, 7, 14, 9, ink);
         break;
     }
     case IC_EXE:
@@ -328,6 +334,7 @@ int sys_stock_icon_index(SHSTOCKICONID id)
     case SIID_NOVA_DOWNLOAD: return IC_DOWNLOAD;
     case SIID_NOVA_DOCUMENT: return IC_TEXT;
     case SIID_NOVA_PICTURE: return IC_IMAGE;
+    case SIID_NOVA_PLUS: return IC_PLUS;
     default: return -1;
     }
 }

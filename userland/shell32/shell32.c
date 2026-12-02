@@ -766,6 +766,13 @@ SHSTDAPI_(int) SHFileOperationW(SHFILEOPSTRUCTW *op)
     if (!op) return ERROR_INVALID_PARAMETER;
     op->fAnyOperationsAborted = FALSE;
     if (!op->pFrom || !*op->pFrom) return 0x7C;             /* DE_INVALIDFILES */
+    /* FOF_ALLOWUNDO promises a recoverable Recycle Bin operation. LuceOS
+       has no recycle store or restore namespace, so fail before touching any
+       source instead of silently turning an undoable delete into permanent loss. */
+    if (op->fFlags & FOF_ALLOWUNDO) {
+        op->fAnyOperationsAborted = TRUE;
+        return ERROR_NOT_SUPPORTED;
+    }
     const WCHAR *to = op->pTo;
     const BOOL multi_dest = (op->fFlags & 0x0001 /* FOF_MULTIDESTFILES */) != 0;
     if (multi_dest && op->wFunc != 3 /* FO_DELETE */) {

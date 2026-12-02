@@ -2205,8 +2205,11 @@ static void shell_recycle_namespace_contract(void)
     CHECK(shell_test_file_matches(renamed_second, "namespace empty"));
     WCHAR remaining_id[SHELL32_RECYCLE_ID_CAP] = {0};
     WCHAR remaining_name[MAX_PATH] = {0}, remaining_original[MAX_PATH] = {0};
+    ULONGLONG remaining_bytes = 0;
+    DWORD remaining_attributes = 0;
     CHECK(Shell32RecycleQuery(NULL, TRUE, 0, remaining_id, remaining_name,
-                              remaining_original, NULL, NULL) ==
+                              remaining_original, &remaining_bytes,
+                              &remaining_attributes) ==
           HRESULT_FROM_WIN32(ERROR_NO_MORE_FILES));
 
     const void *root_selection[] = {root_item};

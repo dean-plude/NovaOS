@@ -1011,8 +1011,10 @@ static void apply_sort(HWND w, ExplorerSortMode mode, BOOL descending)
                 if (mode == EXPLORER_SORT_SIZE)
                     order = left->bytes < value.bytes ? -1 : left->bytes > value.bytes ? 1 : 0;
                 else if (mode == EXPLORER_SORT_TYPE) {
-                    LPCWSTR a = wcsrchr(left->original_path, L'.');
-                    LPCWSTR b = wcsrchr(value.original_path, L'.');
+                    LPCWSTR a = wcsrchr(left->original_path, L'\\');
+                    LPCWSTR b = wcsrchr(value.original_path, L'\\');
+                    a = wcsrchr(a ? a + 1 : left->original_path, L'.');
+                    b = wcsrchr(b ? b + 1 : value.original_path, L'.');
                     order = CompareStringOrdinal(a ? a : L"", -1, b ? b : L"", -1, TRUE) - CSTR_EQUAL;
                 } else order = CompareStringOrdinal(left->name, -1, value.name, -1, TRUE) - CSTR_EQUAL;
                 if (order && descending) order = -order;
@@ -1408,7 +1410,13 @@ static void sync_navigation_selection(void)
     if (recycle_view) {
         updating_navigation_selection = TRUE;
         TreeView_SelectItem(navigation_tree, NULL);
-        TreeView_SelectItem(navigation_system_tree, navigation_items[12]);
+        HTREEITEM item = NULL;
+        for (unsigned i = 0; i < ARRAYSIZE(navigation_entries); ++i)
+            if (navigation_entries[i].route == NAV_RECYCLE_BIN) {
+                item = navigation_items[i];
+                break;
+            }
+        TreeView_SelectItem(navigation_system_tree, item);
         updating_navigation_selection = FALSE;
         return;
     }
@@ -2505,7 +2513,10 @@ static void restore_selected_recycle_items(HWND w)
         else ++failed;
     }
     if (!restored && !failed) return;
-    show_recycle_bin(w);
+    if (!show_recycle_bin(w)) {
+        set_status("Items restored, but the Recycle Bin view could not be refreshed");
+        return;
+    }
     if (failed) set_status(restored ? "Some items could not be restored" :
                                      "Could not restore the selected items");
     else {
@@ -2524,7 +2535,10 @@ static void restore_recycle_row(HWND w, int row)
         set_status("Could not restore the selected item");
         return;
     }
-    show_recycle_bin(w);
+    if (!show_recycle_bin(w)) {
+        set_status("Item restored, but the Recycle Bin view could not be refreshed");
+        return;
+    }
     set_status("Item restored");
 }
 
@@ -2538,7 +2552,10 @@ static void empty_recycle_bin(HWND w, BOOL confirm)
         set_status("Could not empty Recycle Bin");
         return;
     }
-    show_recycle_bin(w);
+    if (!show_recycle_bin(w)) {
+        set_status("Recycle Bin emptied, but the view could not be refreshed");
+        return;
+    }
     set_status("Recycle Bin emptied");
 }
 
@@ -3684,11 +3701,17 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
                 NMTREEVIEWW *change = (NMTREEVIEWW *)lp;
                 LPARAM encoded = change->itemNew.lParam;
                 if (encoded == NAV_HOME) navigate(w, EXPLORER_HOME_PATH, true);
-                else if (encoded == NAV_ONEDRIVE) set_status("OneDrive is not configured");
+                else if (encoded == NAV_ONEDRIVE) {
+                    set_status("OneDrive is not configured");
+                    sync_navigation_selection();
+                }
                 else if (encoded == NAV_THIS_PC) navigate(w, L"", true);
                 else if (encoded == NAV_LOCAL_DISK) navigate(w, L"C:\\", true);
                 else if (encoded == NAV_RECYCLE_BIN) navigate(w, EXPLORER_RECYCLE_PATH, true);
-                else if (encoded == NAV_NETWORK) set_status("No network locations are available");
+                else if (encoded == NAV_NETWORK) {
+                    set_status("No network locations are available");
+                    sync_navigation_selection();
+                }
                 else if (encoded >= NAV_FOLDER_BASE &&
                          encoded < NAV_FOLDER_BASE + ARRAYSIZE(quick_places))
                     navigate(w, quick_paths[encoded - NAV_FOLDER_BASE], true);

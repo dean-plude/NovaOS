@@ -1956,6 +1956,33 @@ static void shell_recycle_bin_contract(void)
     CHECK(query_result == S_OK &&
           info.i64NumItems == 0 && info.i64Size == 0);
 
+    WCHAR collision_source[MAX_PATH], collision_from[MAX_PATH + 2] = {0};
+    WCHAR collision_id[SHELL32_RECYCLE_ID_CAP] = {0};
+    WCHAR collision_name[MAX_PATH] = {0}, collision_original[MAX_PATH] = {0};
+    ULONGLONG collision_bytes = 0;
+    DWORD collision_attributes = 0;
+    swprintf(collision_source, MAX_PATH, L"%ls\\collision.txt", root);
+    BOOL collision_fixture = write_shell_test_file(collision_source, "recycled original");
+    CHECK(collision_fixture);
+    lstrcpynW(collision_from, collision_source, ARRAYSIZE(collision_from));
+    recycle.pFrom = collision_from;
+    CHECK(SHFileOperationW(&recycle) == 0 && !recycle.fAnyOperationsAborted &&
+          GetFileAttributesW(collision_source) == INVALID_FILE_ATTRIBUTES);
+    CHECK(Shell32RecycleQuery(L"C:\\", FALSE, 0, collision_id, collision_name,
+                              collision_original, &collision_bytes,
+                              &collision_attributes) == S_OK &&
+          !lstrcmpW(collision_original, collision_source));
+    BOOL replacement_written = write_shell_test_file(collision_source, "existing replacement");
+    CHECK(replacement_written);
+    HRESULT collision_restore = Shell32RecycleRestore(collision_id, NULL);
+    CHECK(FAILED(collision_restore) &&
+          shell_test_file_matches(collision_source, "existing replacement"));
+    info = (SHQUERYRBINFO){ .cbSize = sizeof(info) };
+    CHECK(SHQueryRecycleBinW(L"C:\\", &info) == S_OK && info.i64NumItems == 1);
+    CHECK(DeleteFileW(collision_source));
+    CHECK(Shell32RecycleRestore(collision_id, NULL) == S_OK &&
+          shell_test_file_matches(collision_source, "recycled original"));
+
     WCHAR empty_source[MAX_PATH], empty_from[MAX_PATH + 2] = {0};
     swprintf(empty_source, MAX_PATH, L"%ls\\empty-me.txt", root);
     BOOL empty_fixture = write_shell_test_file(empty_source, "empty fixture");
@@ -2112,8 +2139,10 @@ static void shell_recycle_namespace_contract(void)
         ++enumerated;
         WCHAR entry_id[SHELL32_RECYCLE_ID_CAP] = {0};
         WCHAR display[MAX_PATH] = {0}, original[MAX_PATH] = {0};
+        ULONGLONG item_bytes = 0;
+        DWORD item_attributes = 0;
         BOOL valid_item = Shell32RecycleQuery(NULL, TRUE, recycle_index++, entry_id, display,
-                                               original, NULL, NULL) == S_OK;
+                                               original, &item_bytes, &item_attributes) == S_OK;
         CHECK(valid_item);
         if (valid_item) {
             struct LocalStrRet item_name = {0};

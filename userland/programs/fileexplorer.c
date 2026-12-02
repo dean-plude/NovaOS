@@ -504,17 +504,22 @@ done:
 
 static void show_shell_background_menu(HWND owner)
 {
-    if (home_view || search_view || !directory.path[0]) return;
+    if (home_view || search_view) return;
     void *pidl = NULL;
     ExplorerShellFolder *desktop = NULL, *folder = NULL;
     IContextMenu *context = NULL;
     HMENU menu = NULL;
-    if (FAILED(SHParseDisplayName(directory.path, NULL, &pidl, 0, NULL)) || !pidl) goto done;
     if (FAILED(SHGetDesktopFolder((void **)&desktop)) || !desktop) goto done;
     static const GUID iid_folder = {0x000214e6, 0x0000, 0x0000,
         {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
-    ExplorerBindToObject bind = (ExplorerBindToObject)desktop->lpVtbl[5];
-    if (FAILED(bind(desktop, pidl, NULL, &iid_folder, (void **)&folder)) || !folder) goto done;
+    if (directory.path[0]) {
+        if (FAILED(SHParseDisplayName(directory.path, NULL, &pidl, 0, NULL)) || !pidl) goto done;
+        ExplorerBindToObject bind = (ExplorerBindToObject)desktop->lpVtbl[5];
+        if (FAILED(bind(desktop, pidl, NULL, &iid_folder, (void **)&folder)) || !folder) goto done;
+    } else {
+        folder = desktop;
+        ((ULONG (STDMETHODCALLTYPE *)(ExplorerShellFolder *))desktop->lpVtbl[1])(desktop);
+    }
     ExplorerCreateViewObject create_view = (ExplorerCreateViewObject)folder->lpVtbl[8];
     if (FAILED(create_view(folder, owner, &IID_IContextMenu, (void **)&context)) || !context)
         goto done;

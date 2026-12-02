@@ -380,6 +380,26 @@ static void shell_context_menu_actions(void)
 
     static const GUID iid_context_menu = {0x000214e4, 0x0000, 0x0000,
                                           {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
+    void *root_context = NULL;
+    CHECK(((CreateViewObjectFn)VT(desktop, 8))(desktop, NULL, &iid_context_menu,
+                                               &root_context) == S_OK && root_context);
+    if (root_context) {
+        HMENU root_popup = CreatePopupMenu();
+        CHECK(root_popup != NULL);
+        if (root_popup) {
+            HRESULT root_count = ((HRESULT (WINAPI *)(void *, HMENU, UINT, UINT,
+                UINT, UINT))VT(root_context, 3))(root_context, root_popup, 0, 1, 2, CMF_NORMAL);
+            WCHAR root_label[32] = L"";
+            CHECK(root_count == 1 && GetMenuItemCount(root_popup) == 1);
+            CHECK(GetMenuStringW(root_popup, 0, root_label, ARRAYSIZE(root_label),
+                MF_BYPOSITION) > 0 && !lstrcmpW(root_label, L"Refresh"));
+            CMINVOKECOMMANDINFO root_invoke = {.cbSize = sizeof(root_invoke)};
+            CHECK(((HRESULT (WINAPI *)(void *, LPCMINVOKECOMMANDINFO))VT(root_context, 4))
+                (root_context, &root_invoke) == S_OK);
+            DestroyMenu(root_popup);
+        }
+        ((ULONG (WINAPI *)(void *))VT(root_context, 2))(root_context);
+    }
     /* CreateViewObject exposes a distinct context menu for empty folder space. */
     WCHAR background_path[MAX_PATH];
     swprintf(background_path, MAX_PATH, L"%ls\\Background-%lu-%lu", tests,

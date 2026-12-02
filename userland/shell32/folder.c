@@ -485,7 +485,7 @@ static HRESULT WINAPI f_view(Folder *f, HWND w, REFIID iid, void **out)
                                           {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
     if (!out) return E_POINTER_;
     if (!same_guid(iid, &IID_IContextMenu_)) return E_NOINTERFACE_;
-    if (f->kind != FOLDER_FILESYSTEM || !f->path[0]) return E_NOTIMPL_;
+    if (f->kind != FOLDER_FILESYSTEM) return E_NOTIMPL_;
     return shell_context_background_create(f->path, iid, out);
 }
 

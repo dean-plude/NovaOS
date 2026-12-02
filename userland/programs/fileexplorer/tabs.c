@@ -7,7 +7,7 @@
 #define EXPLORER_TAB_LIMIT 128
 #define EXPLORER_TAB_HISTORY 32
 #define EXPLORER_TAB_LABEL 80
-#define EXPLORER_TAB_BUTTON_WIDTH 36
+#define EXPLORER_TAB_BUTTON_WIDTH 24
 
 typedef struct ExplorerTabState {
     WCHAR path[MAX_PATH];
@@ -27,6 +27,7 @@ struct ExplorerTabs {
     unsigned count;
     unsigned capacity;
     int current;
+    int layout_x, layout_y, layout_width, layout_height;
     ExplorerTabNavigateFn navigate;
     void *context;
 };
@@ -136,6 +137,8 @@ static BOOL add_tab(ExplorerTabs *tabs, LPCWSTR path, BOOL activate)
             return FALSE;
         }
     }
+    ExplorerTabsLayout(tabs, tabs->layout_x, tabs->layout_y,
+                       tabs->layout_width, tabs->layout_height);
     return TRUE;
 }
 
@@ -184,29 +187,41 @@ void ExplorerTabsLayout(ExplorerTabs *tabs, int x, int y, int width, int height)
     if (!tabs) return;
     if (width < 0) width = 0;
     if (height < 0) height = 0;
+    tabs->layout_x = x;
+    tabs->layout_y = y;
+    tabs->layout_width = width;
+    tabs->layout_height = height;
     UINT dpi = GetDpiForWindow(tabs->parent);
     if (!dpi) dpi = 96;
     int button_width = MulDiv(EXPLORER_TAB_BUTTON_WIDTH, dpi, 96);
     int button_height = MulDiv(28, dpi, 96);
     int gap = MulDiv(4, dpi, 96);
-    int controls_width = button_width * 2 + gap;
     SetWindowPos(tabs->control, NULL, x, y, width, height,
                  SWP_NOZORDER | SWP_NOACTIVATE);
 
     RECT last_tab = {0};
     if (tabs->count)
         SendMessageW(tabs->control, TCM_GETITEMRECT, tabs->count - 1, (LPARAM)&last_tab);
-    int actions_x = x + last_tab.right + gap;
-    int max_actions_x = x + width - controls_width;
-    if (actions_x > max_actions_x) actions_x = max_actions_x;
-    if (actions_x < x) actions_x = x;
-    int actions_y = y + (height - button_height) / 2;
-    SetWindowPos(tabs->add_button, NULL, actions_x, actions_y, button_width, button_height,
-                 SWP_NOZORDER | SWP_NOACTIVATE);
-    SetWindowPos(tabs->close_button, NULL, actions_x + button_width, actions_y,
-                 button_width, button_height,
-                 SWP_NOZORDER | SWP_NOACTIVATE);
-    EnableWindow(tabs->close_button, tabs->count > 1);
+    int selected = tabs->current >= 0 ? tabs->current : 0;
+    RECT selected_tab = {0};
+    if (tabs->count)
+        SendMessageW(tabs->control, TCM_GETITEMRECT, selected, (LPARAM)&selected_tab);
+    int close_width = MulDiv(20, dpi, 96);
+    int close_height = MulDiv(20, dpi, 96);
+    int close_x = x + selected_tab.right - close_width - MulDiv(3, dpi, 96);
+    int close_y = y + (height - close_height) / 2;
+    SetWindowPos(tabs->close_button, HWND_TOP, close_x, close_y, close_width, close_height,
+                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+
+    int add_x = x + last_tab.right + gap;
+    int add_y = y + (height - button_height) / 2;
+    if (add_x + button_width <= x + width) {
+        SetWindowPos(tabs->add_button, HWND_TOP, add_x, add_y, button_width, button_height,
+                     SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    } else {
+        ShowWindow(tabs->add_button, SW_HIDE);
+    }
+    EnableWindow(tabs->close_button, tabs->count != 0);
 }
 
 void ExplorerTabsSetFont(ExplorerTabs *tabs, HFONT font)
@@ -248,6 +263,8 @@ BOOL ExplorerTabsNavigate(ExplorerTabs *tabs, LPCWSTR path)
         set_label(tabs, tabs->current);
         return FALSE;
     }
+    ExplorerTabsLayout(tabs, tabs->layout_x, tabs->layout_y,
+                       tabs->layout_width, tabs->layout_height);
     return TRUE;
 }
 
@@ -310,6 +327,8 @@ BOOL ExplorerTabsHandleNotify(ExplorerTabs *tabs, const NMHDR *header)
         if (previous >= 0 && (unsigned)previous < tabs->count)
             SendMessageW(tabs->control, TCM_SETCURSEL, previous, 0);
     }
+    ExplorerTabsLayout(tabs, tabs->layout_x, tabs->layout_y,
+                       tabs->layout_width, tabs->layout_height);
     return TRUE;
 }
 
@@ -353,6 +372,7 @@ BOOL ExplorerTabsHandleCommand(ExplorerTabs *tabs, int command_id)
     --tabs->count;
     tabs->current = next > (int)index ? next - 1 : next;
     SendMessageW(tabs->control, TCM_SETCURSEL, tabs->current, 0);
-    EnableWindow(tabs->close_button, tabs->count > 1);
+    ExplorerTabsLayout(tabs, tabs->layout_x, tabs->layout_y,
+                       tabs->layout_width, tabs->layout_height);
     return TRUE;
 }

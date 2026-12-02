@@ -1578,7 +1578,7 @@ static LRESULT header_notify(HWND h, LV *s, NMHDR *nm)
             InvalidateRect(h, NULL, TRUE);
         }
         return r;
-    case HDN_ITEMCLICKW:
+    case HDN_ITEMCLICKA: case HDN_ITEMCLICKW:
         if (!(style_of(h) & LVS_NOSORTHEADER)) notify_lv(h, LVN_COLUMNCLICK, -1, hn->iItem, 0, 0, 0, 0);
         return r;
     case HDN_DIVIDERDBLCLICKW:
@@ -1614,7 +1614,9 @@ LRESULT CALLBACK ListViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_CREATE: {
         HWND p = GetParent(h);
         s->ansi = p && SendMessageW(p, WM_NOTIFYFORMAT, (WPARAM)h, NF_QUERY_) == NFR_ANSI;
-        s->hdr = CreateWindowExW(0, WC_HEADERW, NULL, WS_CHILD | HDS_HORZ | HDS_BUTTONS | HDS_FULLDRAG | ((style_of(h) & LVS_NOSORTHEADER) ? 0 : 0),
+        s->hdr = CreateWindowExW(0, WC_HEADERW, NULL,
+                                 WS_CHILD | HDS_HORZ | HDS_FULLDRAG |
+                                     ((style_of(h) & LVS_NOSORTHEADER) ? 0 : HDS_BUTTONS),
                                  0, 0, 0, 0, h, (HMENU)0, NULL, NULL);
         refresh(h, s);
         return 0;

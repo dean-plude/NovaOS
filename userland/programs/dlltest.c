@@ -998,6 +998,8 @@ static void imagelist_resize_contract(void)
 }
 
 static int header_click_ansi, header_click_wide, header_changing_ansi, header_changed_ansi;
+static int listview_test_notify_format, listview_column_clicks, listview_column_click_item,
+           listview_column_click_subitem, listview_header_clicks;
 static LRESULT CALLBACK header_test_parent(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 {
     (void)wp;
@@ -1031,6 +1033,80 @@ static LRESULT CALLBACK header_test_parent(HWND h, UINT msg, WPARAM wp, LPARAM l
         }
     }
     return DefWindowProcW(h, msg, wp, lp);
+}
+
+static LRESULT CALLBACK listview_header_test_parent(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    (void)wp;
+    if (msg == WM_NOTIFY && lp) {
+        NMHDR *header = (NMHDR *)lp;
+        if (header->code == HDN_ITEMCLICKA || header->code == HDN_ITEMCLICKW) {
+            listview_header_clicks++;
+            return 0;
+        }
+        if (header->code == LVN_COLUMNCLICK) {
+            NMLISTVIEW *notify = (NMLISTVIEW *)lp;
+            listview_column_clicks++;
+            listview_column_click_item = notify->iItem;
+            listview_column_click_subitem = notify->iSubItem;
+            return 0;
+        }
+    }
+    if (msg == WM_NOTIFYFORMAT && lp == NF_QUERY_)
+        return listview_test_notify_format ? NFR_ANSI : NFR_UNICODE;
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+static void listview_header_column_click(void)
+{
+    HMODULE comctl = LoadLibraryA("comctl32.dll");
+    typedef void (WINAPI *InitCommonControlsFn)(void);
+    InitCommonControlsFn init = comctl ? (InitCommonControlsFn)GetProcAddress(comctl, "InitCommonControls") : NULL;
+    CHECK(init != NULL);
+    if (!init) { if (comctl) FreeLibrary(comctl); return; }
+    init();
+    WNDCLASSW cls = {0};
+    cls.lpfnWndProc = listview_header_test_parent;
+    cls.hInstance = GetModuleHandleW(NULL);
+    cls.lpszClassName = L"dlltest_listview_header_parent";
+    RegisterClassW(&cls);
+    HWND parent = CreateWindowExW(0, cls.lpszClassName, L"", WS_POPUP,
+                                  0, 0, 240, 80, GetDesktopWindow(), NULL,
+                                  cls.hInstance, NULL);
+    CHECK(parent != NULL);
+    for (int mode = 0; parent && mode < 3; mode++) {
+        int ansi = mode == 1, nosort = mode == 2;
+        listview_test_notify_format = ansi;
+        DWORD style = WS_CHILD | LVS_REPORT | (nosort ? LVS_NOSORTHEADER : 0);
+        HWND list = CreateWindowExW(0, WC_LISTVIEWW, NULL, style,
+                                    0, 0, 220, 60, parent, NULL, cls.hInstance, NULL);
+        CHECK(list != NULL);
+        if (!list) continue;
+        LVCOLUMNW col = {.mask = LVCF_WIDTH | LVCF_TEXT, .cx = 100, .pszText = L"Column"};
+        CHECK(SendMessageW(list, LVM_INSERTCOLUMNW, 0, (LPARAM)&col) == 0);
+        HWND header = (HWND)SendMessageW(list, LVM_GETHEADER, 0, 0);
+        CHECK(header != NULL);
+        listview_column_clicks = listview_header_clicks = 0;
+        listview_column_click_item = listview_column_click_subitem = -99;
+        if (header) {
+            LONG_PTR hstyle = GetWindowLongPtrW(header, GWL_STYLE);
+            CHECK(!!(hstyle & HDS_BUTTONS) == !nosort);
+            SendMessageW(header, HDM_SETUNICODEFORMAT, !ansi, 0);
+            SendMessageW(header, WM_LBUTTONDOWN, 0, MAKELPARAM(20, 10));
+            SendMessageW(header, WM_LBUTTONUP, 0, MAKELPARAM(20, 10));
+        }
+        if (!nosort) {
+            CHECK(listview_header_clicks == 1);
+            CHECK(listview_column_clicks == 1 && listview_column_click_item == -1 &&
+                  listview_column_click_subitem == 0);
+        } else {
+            CHECK(listview_header_clicks == 0 && listview_column_clicks == 0);
+        }
+        DestroyWindow(list);
+    }
+    if (parent) DestroyWindow(parent);
+    UnregisterClassW(cls.lpszClassName, cls.hInstance);
+    FreeLibrary(comctl);
 }
 
 static void header_unicode_format(void)
@@ -1858,6 +1934,7 @@ int main(int argc, char **argv)
     imagelist_resize_contract();
     header_unicode_format();
     header_ansi_notifications();
+    listview_header_column_click();
     comboex_unicode_format();
     comboex_ansi_notifications();
     shell_item_enum_pointers();

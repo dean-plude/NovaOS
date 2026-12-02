@@ -945,6 +945,10 @@ static void handle_popup_command(HWND w, UINT command)
     case CMD_EXPLORER_SELECT_ALL: {
         LVITEMW state = {.state = LVIS_SELECTED, .stateMask = LVIS_SELECTED};
         SendMessageW(file_list, LVM_SETITEMSTATE, (WPARAM)-1, (LPARAM)&state);
+        selection = focused_or_selected_row();
+        update_command_bar();
+        preview_selection = -1;
+        update_preview_panel(w);
         break;
     }
     case CMD_EXPLORER_OPEN_TERMINAL: {

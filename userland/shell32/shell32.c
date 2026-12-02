@@ -1409,6 +1409,8 @@ SHSTDAPI_(int) SHFileOperationA(SHFILEOPSTRUCTA *op)
 HIMAGELIST sys_image_list(int small);
 int sys_icon_index(const WCHAR *path, DWORD attrs);
 int sys_stock_icon_index(SHSTOCKICONID id);
+int sys_virtual_icon_index(const WCHAR *path);
+LPCWSTR sys_virtual_namespace_name(const WCHAR *path);
 
 static DWORD_PTR file_info(LPCWSTR path, DWORD attrs, SHFILEINFOW *info, UINT flags)
 {
@@ -1418,20 +1420,27 @@ static DWORD_PTR file_info(LPCWSTR path, DWORD attrs, SHFILEINFOW *info, UINT fl
         path = pbuf;
     }
     if (!path) return 0;
+    int virtual_index = sys_virtual_icon_index(path);
+    BOOL virtual_namespace = virtual_index >= 0;
     DWORD a = attrs;
-    if (!(flags & 0x10 /* SHGFI_USEFILEATTRIBUTES */)) {
+    if (virtual_namespace) {
+        a = FILE_ATTRIBUTE_DIRECTORY;
+    } else if (!(flags & 0x10 /* SHGFI_USEFILEATTRIBUTES */)) {
         a = GetFileAttributesW(path);
         if (a == INVALID_FILE_ATTRIBUTES) return 0;
     }
     int small = (flags & 0x1 /* SHGFI_SMALLICON */) != 0;
     if (info) for (unsigned i = 0; i < sizeof(*info); i++) ((BYTE *)info)[i] = 0;
     if (info && (flags & (0x4000 /* SHGFI_SYSICONINDEX */ | 0x100 /* SHGFI_ICON */))) {
-        info->iIcon = sys_icon_index(path, a);
+        info->iIcon = virtual_namespace ? virtual_index : sys_icon_index(path, a);
         if (flags & 0x100) info->hIcon = ImageList_GetIcon(sys_image_list(small), info->iIcon, ILD_TRANSPARENT);
     }
     if (info && (flags & 0x200 /* SHGFI_DISPLAYNAME */)) {
-        const WCHAR *name = path;
-        for (const WCHAR *c = path; *c; c++) if ((*c == '\\' || *c == '/') && c[1]) name = c + 1;
+        const WCHAR *name = sys_virtual_namespace_name(path);
+        if (!name) {
+            name = path;
+            for (const WCHAR *c = path; *c; c++) if ((*c == '\\' || *c == '/') && c[1]) name = c + 1;
+        }
         int k = 0;
         for (; name[k] && k < MAX_PATH - 1; k++) info->szDisplayName[k] = name[k];
         if (k && info->szDisplayName[k - 1] == '\\' && k > 3) k--;

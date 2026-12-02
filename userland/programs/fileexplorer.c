@@ -971,8 +971,8 @@ typedef struct ExplorerNavigationItem {
     int icon;
 } ExplorerNavigationItem;
 static const ExplorerNavigationItem navigation_entries[] = {
-    {L"Home", NAV_HOME, SIID_DESKTOPPC},
-    {L"OneDrive", NAV_ONEDRIVE, SIID_WORLD},
+    {L"Home", NAV_HOME, -1},
+    {L"OneDrive", NAV_ONEDRIVE, -1},
     {L"Quick access", NAV_HEADER, -1},
     {L"Desktop", NAV_FOLDER_BASE + QUICK_DESKTOP, -2},
     {L"Downloads", NAV_FOLDER_BASE + QUICK_DOWNLOADS, -2},
@@ -1038,7 +1038,11 @@ static BOOL create_navigation_tree(HWND w)
         for (unsigned i = 0; i < ARRAYSIZE(navigation_entries); ++i) {
             const ExplorerNavigationItem *entry = &navigation_entries[i];
             HICON icon = NULL;
-            if (entry->icon == -2) {
+            if (entry->route == NAV_HOME) {
+                icon = ExplorerFileIcon(EXPLORER_HOME_PATH, FILE_ATTRIBUTE_DIRECTORY, px(20));
+            } else if (entry->route == NAV_ONEDRIVE) {
+                icon = ExplorerFileIcon(L"::{ONEDRIVE}", FILE_ATTRIBUTE_DIRECTORY, px(20));
+            } else if (entry->icon == -2) {
                 unsigned folder = (unsigned)(entry->route - NAV_FOLDER_BASE);
                 if (folder < ARRAYSIZE(quick_places)) {
                     DWORD attributes = GetFileAttributesW(quick_paths[folder]);

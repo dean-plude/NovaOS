@@ -11,7 +11,7 @@
 #include <shellapi.h>
 
 enum { IC_FILE, IC_FOLDER, IC_FOLDER_OPEN, IC_EXE, IC_TEXT, IC_ARCHIVE, IC_IMAGE, IC_DLL, IC_DRIVE,
-       IC_RENAME,
+       IC_RENAME, IC_HOME, IC_CLOUD,
        IC_DESKTOP, IC_DELETE, IC_RECYCLE, IC_RECYCLE_FULL, IC_NETWORK, IC_COUNT };
 
 static HIMAGELIST g_list[2];            /* large, small */
@@ -55,6 +55,24 @@ static void draw(Canvas *c, int kind)
         fill(c, 1, 4, 15, 8, 0xFFD9A21Fu);
         fill(c, 2, 7, 14, 14, 0xFFFFC94Au);
         fill(c, 1, 10, 4, 15, 0xFFD9A21Fu);
+        break;
+    case IC_HOME:
+        /* Shared Shell32 icon for the virtual Home namespace. */
+        fill(c, 1, 7, 4, 9, 0xFF3F83E8u);
+        fill(c, 4, 5, 7, 7, 0xFF3F83E8u);
+        fill(c, 7, 3, 9, 5, 0xFF3F83E8u);
+        fill(c, 9, 5, 12, 7, 0xFF3F83E8u);
+        fill(c, 12, 7, 15, 9, 0xFF3F83E8u);
+        fill(c, 3, 8, 13, 15, 0xFF4C8BF5u);
+        fill(c, 7, 11, 9, 15, 0xFFFFFFFFu);
+        break;
+    case IC_CLOUD:
+        /* Shared Shell32 icon for the virtual OneDrive namespace. */
+        fill(c, 2, 8, 14, 13, 0xFF45A5E8u);
+        fill(c, 4, 6, 8, 10, 0xFF45A5E8u);
+        fill(c, 7, 4, 12, 10, 0xFF45A5E8u);
+        fill(c, 11, 7, 15, 11, 0xFF45A5E8u);
+        fill(c, 3, 12, 13, 14, 0xFF45A5E8u);
         break;
     case IC_DRIVE:
         box(c, 1, 5, 15, 12, 0xFF5F6368u, 0xFFBDC1C6u);
@@ -186,8 +204,12 @@ static int ends_with_i(const WCHAR *s, const WCHAR *ext)
     return 1;
 }
 
+int sys_virtual_icon_index(const WCHAR *path);
+
 int sys_icon_index(const WCHAR *path, DWORD attrs)
 {
+    int virtual_index = sys_virtual_icon_index(path);
+    if (virtual_index >= 0) return virtual_index;
     if (path && path[0] && path[1] == ':' && (!path[2] || ((path[2] == '\\' || path[2] == '/') && !path[3]))) return IC_DRIVE;
     if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY)) return IC_FOLDER;
     if (!path) return IC_FILE;
@@ -205,6 +227,35 @@ int sys_icon_index(const WCHAR *path, DWORD attrs)
     for (unsigned i = 0; i < sizeof img / sizeof *img; i++) if (ends_with_i(path, img[i])) return IC_IMAGE;
     for (unsigned i = 0; i < sizeof dll / sizeof *dll; i++) if (ends_with_i(path, dll[i])) return IC_DLL;
     return IC_FILE;
+}
+
+int sys_virtual_icon_index(const WCHAR *path)
+{
+    static const WCHAR home[] = L"::{HOME}";
+    static const WCHAR onedrive[] = L"::{ONEDRIVE}";
+    if (!path) return -1;
+    const WCHAR *names[] = {home, onedrive};
+    const int indexes[] = {IC_HOME, IC_CLOUD};
+    for (unsigned n = 0; n < ARRAYSIZE(names); ++n) {
+        unsigned i = 0;
+        while (path[i] && names[n][i]) {
+            WCHAR a = path[i], b = names[n][i];
+            if (a >= L'a' && a <= L'z') a = (WCHAR)(a - (L'a' - L'A'));
+            if (b >= L'a' && b <= L'z') b = (WCHAR)(b - (L'a' - L'A'));
+            if (a != b) break;
+            ++i;
+        }
+        if (!path[i] && !names[n][i]) return indexes[n];
+    }
+    return -1;
+}
+
+LPCWSTR sys_virtual_namespace_name(const WCHAR *path)
+{
+    int index = sys_virtual_icon_index(path);
+    if (index == IC_HOME) return L"Home";
+    if (index == IC_CLOUD) return L"OneDrive";
+    return NULL;
 }
 
 int sys_stock_icon_index(SHSTOCKICONID id)

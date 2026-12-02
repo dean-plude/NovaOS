@@ -476,6 +476,16 @@ static void shell_file_operations(void)
 
     WCHAR from[MAX_PATH + 2] = {0}, to[MAX_PATH + 2] = {0};
     WCHAR recursive_target[MAX_PATH], recursive_to[MAX_PATH + 2] = {0};
+    lstrcpyW(from, source);
+    SHFILEOPSTRUCTW unsupported_undo = {0};
+    unsupported_undo.wFunc = FO_DELETE;
+    unsupported_undo.pFrom = from;
+    unsupported_undo.fFlags = FOF_ALLOWUNDO | FOF_NOERRORUI;
+    CHECK(SHFileOperationW(&unsupported_undo) == ERROR_NOT_SUPPORTED &&
+          unsupported_undo.fAnyOperationsAborted &&
+          (GetFileAttributesW(source) & FILE_ATTRIBUTE_DIRECTORY) &&
+          shell_test_file_matches(payload, "shell operation payload"));
+
     swprintf(recursive_target, MAX_PATH, L"%ls\\inside", source);
     lstrcpyW(from, source);
     lstrcpyW(recursive_to, recursive_target);

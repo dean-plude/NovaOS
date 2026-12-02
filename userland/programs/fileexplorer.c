@@ -1197,11 +1197,61 @@ static int compare_search_result(const ExplorerSearchResult *left,
         CompareStringOrdinal(left->entry.name, -1, right->entry.name, -1, TRUE) - CSTR_EQUAL;
 }
 
+typedef struct ExplorerListSelectionSnapshot {
+    int *rows;
+    SIZE_T count;
+    int focused_row;
+} ExplorerListSelectionSnapshot;
+
+static ExplorerListSelectionSnapshot capture_list_selection(void)
+{
+    ExplorerListSelectionSnapshot snapshot = {.focused_row = -1};
+    if (!file_list) return snapshot;
+    snapshot.focused_row = (int)SendMessageW(file_list, LVM_GETNEXTITEM,
+                                              (WPARAM)-1, LVNI_FOCUSED);
+    int row = -1;
+    while ((row = (int)SendMessageW(file_list, LVM_GETNEXTITEM,
+                                   (WPARAM)row, LVNI_SELECTED)) >= 0) {
+        if (snapshot.count >= SIZE_MAX / sizeof(*snapshot.rows)) break;
+        int *rows = realloc(snapshot.rows, (snapshot.count + 1) * sizeof(*rows));
+        if (!rows) break;
+        snapshot.rows = rows;
+        snapshot.rows[snapshot.count++] = row;
+    }
+    return snapshot;
+}
+
+static void restore_list_selection(const ExplorerListSelectionSnapshot *snapshot)
+{
+    if (!snapshot || !file_list || !snapshot->count) return;
+    LVITEMW state = {.stateMask = LVIS_SELECTED | LVIS_FOCUSED, .state = 0};
+    SendMessageW(file_list, LVM_SETITEMSTATE, (WPARAM)-1, (LPARAM)&state);
+    SIZE_T count = active_item_count();
+    for (SIZE_T i = 0; i < snapshot->count; ++i) {
+        int row = snapshot->rows[i];
+        if (row < 0 || (SIZE_T)row >= count) continue;
+        state.state = LVIS_SELECTED |
+            (row == snapshot->focused_row ? LVIS_FOCUSED : 0);
+        SendMessageW(file_list, LVM_SETITEMSTATE, (WPARAM)row, (LPARAM)&state);
+    }
+    int focused = snapshot->focused_row;
+    if (focused < 0 || (SIZE_T)focused >= count) focused = snapshot->rows[0];
+    if (focused >= 0 && (SIZE_T)focused < count) {
+        state.state = LVIS_SELECTED | LVIS_FOCUSED;
+        SendMessageW(file_list, LVM_SETITEMSTATE, (WPARAM)focused, (LPARAM)&state);
+        selection = focused;
+        SendMessageW(file_list, LVM_ENSUREVISIBLE, (WPARAM)focused, FALSE);
+    }
+}
+
 static void set_list_style(HWND w, int style, int size)
 {
     if (!file_list) return;
     BOOL want_tile = style == LV_VIEW_TILE;
-    if (tile_view != want_tile) {
+    BOOL switching_control = tile_view != want_tile;
+    ExplorerListSelectionSnapshot selected = switching_control ? capture_list_selection() :
+        (ExplorerListSelectionSnapshot){.focused_row = -1};
+    if (switching_control) {
         /* LVS_OWNERDATA is fixed when a ListView is created. Tile view needs
          * per-item metadata, so keep it on a separate materialized control. */
         ExplorerDropDestroy(file_drop_target);
@@ -1235,6 +1285,8 @@ static void set_list_style(HWND w, int style, int size)
     if (search_view) populate_search_list();
     else if (home_view) populate_home_list();
     else populate_file_list();
+    if (switching_control) restore_list_selection(&selected);
+    free(selected.rows);
     layout_file_list(w);
     update_preview_panel(w);
 }
@@ -1318,7 +1370,6 @@ static const ExplorerNavigationItem navigation_entries[] = {
     {L"", NAV_HEADER, -1},
     {L"This PC", NAV_THIS_PC, SIID_DRIVEFIXED},
     {L"Local Disk (C:)", NAV_LOCAL_DISK, SIID_DRIVEFIXED},
-    {L"Recycle Bin", NAV_RECYCLE_BIN, SIID_RECYCLER},
     {L"Network", NAV_HEADER, -1},
     {L"Network", NAV_NETWORK, SIID_MYNETWORK},
 };
@@ -2506,7 +2557,7 @@ static void layout_file_list(HWND w)
                      navigation_row_height, SWP_NOZORDER | SWP_NOACTIVATE);
     if (navigation_network_heading)
         SetWindowPos(navigation_network_heading, NULL, heading_x,
-                     system_navigation_top + 3 * navigation_row_height + px(5), heading_width,
+                     system_navigation_top + 2 * navigation_row_height + px(5), heading_width,
                      navigation_row_height, SWP_NOZORDER | SWP_NOACTIVATE);
     if (navigation_separator)
         SetWindowPos(navigation_separator, NULL, px(12),

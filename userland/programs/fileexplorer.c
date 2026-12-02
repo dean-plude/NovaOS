@@ -306,12 +306,46 @@ static BOOL invoke_shell_verb(HWND owner, LPCWSTR verb)
     WCHAR parent[MAX_PATH];
     lstrcpynW(parent, paths[0], ARRAYSIZE(parent));
     ExplorerParentPath(parent);
+    BOOL same_parent = TRUE;
     for (UINT i = 0; i < count; ++i) {
         WCHAR item_parent[MAX_PATH];
         lstrcpynW(item_parent, paths[i], ARRAYSIZE(item_parent));
         ExplorerParentPath(item_parent);
-        if (CompareStringOrdinal(parent, -1, item_parent, -1, TRUE) != CSTR_EQUAL ||
-            FAILED(SHParseDisplayName(paths[i], NULL, &pidls[i], 0, NULL)) || !pidls[i])
+        if (CompareStringOrdinal(parent, -1, item_parent, -1, TRUE) != CSTR_EQUAL)
+            same_parent = FALSE;
+    }
+    if (!same_parent && CompareStringOrdinal(verb, -1, L"delete", -1, TRUE) == CSTR_EQUAL) {
+        SIZE_T chars = 1;
+        for (UINT i = 0; i < count; ++i) {
+            SIZE_T length = wcslen(paths[i]);
+            if (chars > SIZE_MAX - length - 1) goto done;
+            chars += length + 1;
+        }
+        if (chars > SIZE_MAX / sizeof(WCHAR)) goto done;
+        WCHAR *from = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, chars * sizeof(WCHAR));
+        if (!from) goto done;
+        WCHAR *cursor = from;
+        for (UINT i = 0; i < count; ++i) {
+            SIZE_T length = wcslen(paths[i]);
+            memcpy(cursor, paths[i], (length + 1) * sizeof(WCHAR));
+            cursor += length + 1;
+        }
+        const WCHAR *question = count == 1 ? L"Delete this item permanently?" :
+                                            L"Delete all selected items permanently?";
+        if (MessageBoxW(owner, question, L"Confirm delete",
+                        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES) {
+            SHFILEOPSTRUCTW operation = {.hwnd = owner, .wFunc = FO_DELETE,
+                                         .pFrom = from, .fFlags = FOF_NOCONFIRMATION};
+            invoked = SHFileOperationW(&operation) == 0 && !operation.fAnyOperationsAborted;
+        } else {
+            invoked = TRUE; /* Cancellation is a completed user choice. */
+        }
+        HeapFree(GetProcessHeap(), 0, from);
+        goto done;
+    }
+    if (!same_parent) goto done;
+    for (UINT i = 0; i < count; ++i) {
+        if (FAILED(SHParseDisplayName(paths[i], NULL, &pidls[i], 0, NULL)) || !pidls[i])
             goto done;
     }
     for (UINT i = 1; i < count; ++i) {

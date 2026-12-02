@@ -228,7 +228,17 @@ static HRESULT STDMETHODCALLTYPE pf_save(void *t, LPCOLESTR name, BOOL remember)
     return S_OK_;
 }
 
-static HRESULT STDMETHODCALLTYPE pf_saved(void *t, LPCOLESTR name) { (void)t; (void)name; return S_OK_; }
+static HRESULT STDMETHODCALLTYPE pf_saved(void *t, LPCOLESTR name)
+{
+    Url *u = of(t);
+    if (name && name[0]) {
+        /* SaveCompleted marks the Save-As target as the current working file
+         * and returns the object to its writable, clean state. */
+        wset(u->file, name, MAX_PATH);
+        u->dirty = FALSE;
+    }
+    return S_OK_;
+}
 
 static HRESULT STDMETHODCALLTYPE pf_curfile(void *t, LPOLESTR *out)
 {

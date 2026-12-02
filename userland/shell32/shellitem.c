@@ -15,6 +15,7 @@
 #define S_FALSE_       ((HRESULT)1)
 #define E_FAIL_        ((HRESULT)0x80004005L)
 #define E_INVALIDARG_  ((HRESULT)0x80070057L)
+#define E_POINTER_     ((HRESULT)0x80004003L)
 #define E_NOINTERFACE_ ((HRESULT)0x80004002L)
 #define E_OUTOFMEMORY_ ((HRESULT)0x8007000EL)
 #define E_NOTIMPL_     ((HRESULT)0x80004001L)
@@ -376,6 +377,9 @@ static ULONG STDMETHODCALLTYPE en_release(Enum *e)
 }
 static HRESULT STDMETHODCALLTYPE en_next(Enum *e, ULONG want, void **out, ULONG *got)
 {
+    /* IEnumShellItems follows the IEnum* Next contract: the result array is
+     * required, and the fetched count may be omitted only for a single item. */
+    if (!out || (!got && want != 1)) return E_POINTER_;
     ULONG k = 0;
     while (k < want && e->at < e->a->n) arr_at(e->a, e->at++, &out[k++]);
     if (got) *got = k;

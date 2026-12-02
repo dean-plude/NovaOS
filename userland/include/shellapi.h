@@ -33,6 +33,54 @@ typedef struct _SHELLEXECUTEINFOW {
 SHAPI BOOL WINAPI ShellExecuteExW(LPSHELLEXECUTEINFOW info);
 SHAPI HRESULT WINAPI SHGetFolderPathW(HWND hwnd, int csidl, HANDLE token, DWORD flags, LPWSTR path);
 
+typedef struct _SHFILEOPSTRUCTW {
+    HWND hwnd;
+    UINT wFunc;
+    LPCWSTR pFrom;
+    LPCWSTR pTo;
+    WORD fFlags;
+    BOOL fAnyOperationsAborted;
+    LPVOID hNameMappings;
+    LPCWSTR lpszProgressTitle;
+} SHFILEOPSTRUCTW, *LPSHFILEOPSTRUCTW;
+
+typedef struct _SHFILEOPSTRUCTA {
+    HWND hwnd;
+    UINT wFunc;
+    LPCSTR pFrom;
+    LPCSTR pTo;
+    WORD fFlags;
+    BOOL fAnyOperationsAborted;
+    LPVOID hNameMappings;
+    LPCSTR lpszProgressTitle;
+} SHFILEOPSTRUCTA, *LPSHFILEOPSTRUCTA;
+
+#define FO_MOVE   0x0001
+#define FO_COPY   0x0002
+#define FO_DELETE 0x0003
+#define FO_RENAME 0x0004
+#define CFSTR_PREFERREDDROPEFFECT L"Preferred DropEffect"
+#define FOF_MULTIDESTFILES       0x0001
+#define FOF_CONFIRMMOUSE         0x0002
+#define FOF_SILENT               0x0004
+#define FOF_RENAMEONCOLLISION    0x0008
+#define FOF_NOCONFIRMATION       0x0010
+#define FOF_WANTMAPPINGHANDLE    0x0020
+#define FOF_ALLOWUNDO            0x0040
+#define FOF_FILESONLY            0x0080
+#define FOF_SIMPLEPROGRESS       0x0100
+#define FOF_NOCONFIRMMKDIR       0x0200
+#define FOF_NOERRORUI            0x0400
+#define FOF_NOCOPYSECURITYATTRIBS 0x0800
+#define FOF_NORECURSION          0x1000
+#define FOF_NO_CONNECTED_ELEMENTS 0x2000
+#define FOF_WANTNUKEWARNING      0x4000
+#define FOF_NORECURSEREPARSE     0x8000
+
+SHAPI int WINAPI SHFileOperationW(LPSHFILEOPSTRUCTW op);
+SHAPI int WINAPI SHFileOperationA(LPSHFILEOPSTRUCTA op);
+#define SHFileOperation SHFileOperationW
+
 #define CSIDL_PERSONAL 0x0005
 #define CSIDL_RECENT 0x0008
 #define CSIDL_FLAG_CREATE 0x8000

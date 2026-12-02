@@ -608,6 +608,9 @@ static BOOL delete_tree(const WCHAR *path)
     DWORD a = GetFileAttributesW(path);
     if (a == INVALID_FILE_ATTRIBUTES) return FALSE;
     if (!(a & FILE_ATTRIBUTE_DIRECTORY)) return DeleteFileW(path);
+    /* A directory reparse point is a leaf for deletion.  Following it would
+       recurse into a target outside the requested tree. */
+    if (a & FILE_ATTRIBUTE_REPARSE_POINT) return RemoveDirectoryW(path);
     WCHAR pat[MAX_PATH + 4];
     int n = wlen(path);
     if (n > MAX_PATH - 3) return FALSE;
@@ -615,19 +618,42 @@ static BOOL delete_tree(const WCHAR *path)
     pat[n] = '\\'; pat[n + 1] = '*'; pat[n + 2] = 0;
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(pat, &fd);
-    if (h != INVALID_HANDLE_VALUE) {
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD error = GetLastError();
+        if (error != ERROR_FILE_NOT_FOUND && error != ERROR_NO_MORE_FILES) return FALSE;
+    } else {
+        BOOL ok = TRUE;
         do {
             if (fd.cFileName[0] == '.' && (!fd.cFileName[1] || (fd.cFileName[1] == '.' && !fd.cFileName[2]))) continue;
             WCHAR child[MAX_PATH];
-            if (n + 1 + wlen(fd.cFileName) >= MAX_PATH) continue;
+            if (n + 1 + wlen(fd.cFileName) >= MAX_PATH) { ok = FALSE; continue; }
             wcopy(child, path);
             child[n] = '\\';
             wcopy(child + n + 1, fd.cFileName);
-            delete_tree(child);
+            if (!delete_tree(child)) ok = FALSE;
         } while (FindNextFileW(h, &fd));
+        DWORD error = GetLastError();
         FindClose(h);
+        if (!ok || error != ERROR_NO_MORE_FILES) return FALSE;
     }
     return RemoveDirectoryW(path);
+}
+
+static BOOL path_is_same_or_child(const WCHAR *parent, const WCHAR *candidate)
+{
+    WCHAR full_parent[MAX_PATH], full_candidate[MAX_PATH];
+    DWORD parent_length = GetFullPathNameW(parent, MAX_PATH, full_parent, NULL);
+    DWORD candidate_length = GetFullPathNameW(candidate, MAX_PATH, full_candidate, NULL);
+    if (!parent_length || parent_length >= MAX_PATH || !candidate_length || candidate_length >= MAX_PATH)
+        return FALSE;
+    while (parent_length > 3 && full_parent[parent_length - 1] == L'\\')
+        full_parent[--parent_length] = 0;
+    if (candidate_length < parent_length ||
+        CompareStringOrdinal(full_parent, (int)parent_length, full_candidate,
+                             (int)parent_length, TRUE) != CSTR_EQUAL)
+        return FALSE;
+    return candidate_length == parent_length || full_parent[parent_length - 1] == L'\\' ||
+           full_candidate[parent_length] == L'\\';
 }
 
 static BOOL copy_tree(const WCHAR *from, const WCHAR *to)
@@ -635,6 +661,16 @@ static BOOL copy_tree(const WCHAR *from, const WCHAR *to)
     DWORD a = GetFileAttributesW(from);
     if (a == INVALID_FILE_ATTRIBUTES) return FALSE;
     if (!(a & FILE_ATTRIBUTE_DIRECTORY)) return CopyFileW(from, to, FALSE);
+    /* This runtime cannot recreate a directory reparse point as a link.  Treat
+       it as an unsupported leaf instead of enumerating through its target. */
+    if (a & FILE_ATTRIBUTE_REPARSE_POINT) {
+        SetLastError(ERROR_NOT_SUPPORTED);
+        return FALSE;
+    }
+    if (path_is_same_or_child(from, to)) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
     if (!create_dirs(to)) return FALSE;
     WCHAR pat[MAX_PATH + 4];
     int n = wlen(from), tn = wlen(to);
@@ -644,39 +680,55 @@ static BOOL copy_tree(const WCHAR *from, const WCHAR *to)
     WIN32_FIND_DATAW fd;
     BOOL ok = TRUE;
     HANDLE h = FindFirstFileW(pat, &fd);
-    if (h != INVALID_HANDLE_VALUE) {
-        do {
-            if (fd.cFileName[0] == '.' && (!fd.cFileName[1] || (fd.cFileName[1] == '.' && !fd.cFileName[2]))) continue;
-            WCHAR s[MAX_PATH], d[MAX_PATH];
-            int fl = wlen(fd.cFileName);
-            if (n + 1 + fl >= MAX_PATH || tn + 1 + fl >= MAX_PATH) { ok = FALSE; continue; }
-            wcopy(s, from); s[n] = '\\'; wcopy(s + n + 1, fd.cFileName);
-            wcopy(d, to); d[tn] = '\\'; wcopy(d + tn + 1, fd.cFileName);
-            ok = copy_tree(s, d) && ok;
-        } while (FindNextFileW(h, &fd));
-        FindClose(h);
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_NO_MORE_FILES;
     }
-    return ok;
+    do {
+        if (fd.cFileName[0] == '.' && (!fd.cFileName[1] || (fd.cFileName[1] == '.' && !fd.cFileName[2]))) continue;
+        WCHAR s[MAX_PATH], d[MAX_PATH];
+        int fl = wlen(fd.cFileName);
+        if (n + 1 + fl >= MAX_PATH || tn + 1 + fl >= MAX_PATH) { ok = FALSE; continue; }
+        wcopy(s, from); s[n] = '\\'; wcopy(s + n + 1, fd.cFileName);
+        wcopy(d, to); d[tn] = '\\'; wcopy(d + tn + 1, fd.cFileName);
+        if (!copy_tree(s, d)) ok = FALSE;
+    } while (FindNextFileW(h, &fd));
+    DWORD error = GetLastError();
+    FindClose(h);
+    return ok && error == ERROR_NO_MORE_FILES;
 }
-
-typedef struct {
-    HWND hwnd; UINT wFunc; LPCWSTR pFrom, pTo; WORD fFlags; BOOL fAnyOperationsAborted;
-    LPVOID hNameMappings; LPCWSTR lpszProgressTitle;
-} SHFILEOPSTRUCTW;
 
 /* FO_MOVE 1, FO_COPY 2, FO_DELETE 3, FO_RENAME 4; the lists are double-NUL-terminated */
 SHSTDAPI_(int) SHFileOperationW(SHFILEOPSTRUCTW *op)
 {
+    if (!op) return ERROR_INVALID_PARAMETER;
     op->fAnyOperationsAborted = FALSE;
+    if (!op->pFrom || !*op->pFrom) return 0x7C;             /* DE_INVALIDFILES */
     const WCHAR *to = op->pTo;
+    const BOOL multi_dest = (op->fFlags & 0x0001 /* FOF_MULTIDESTFILES */) != 0;
+    if (multi_dest && op->wFunc != 3 /* FO_DELETE */) {
+        SIZE_T source_count = 0, dest_count = 0;
+        const WCHAR *source = op->pFrom, *destination = op->pTo;
+        while (*source) { ++source_count; source += wlen(source) + 1; }
+        while (destination && *destination) {
+            ++dest_count;
+            destination += wlen(destination) + 1;
+        }
+        /* Preflight cardinality so a short/long destination list cannot
+           silently remap later items or leave a partial operation. */
+        if (source_count != dest_count) return 0x7C;
+    }
     for (const WCHAR *from = op->pFrom; from && *from; from += wlen(from) + 1) {
         WCHAR dest[MAX_PATH];
         if (op->wFunc != 3) {
             if (!to || !*to) return 0x7C;                   /* DE_INVALIDFILES */
+            if (wlen(to) >= MAX_PATH) return 0x7C;
             wcopy(dest, to);
-            /* into a directory: keep the name */
+            /* A multi-destination list maps each source to a complete path.
+               The single-destination form may instead name a directory. */
             DWORD da = GetFileAttributesW(dest);
-            if (op->wFunc != 4 && da != INVALID_FILE_ATTRIBUTES && (da & FILE_ATTRIBUTE_DIRECTORY)) {
+            if (!multi_dest && op->wFunc != 4 && da != INVALID_FILE_ATTRIBUTES &&
+                (da & FILE_ATTRIBUTE_DIRECTORY)) {
                 const WCHAR *name = from;
                 for (const WCHAR *c = from; *c; c++) if (*c == '\\' || *c == '/') name = c + 1;
                 int dl = wlen(dest);
@@ -684,7 +736,7 @@ SHSTDAPI_(int) SHFileOperationW(SHFILEOPSTRUCTW *op)
                 if (dl && dest[dl - 1] != '\\') dest[dl++] = '\\';
                 wcopy(dest + dl, name);
             }
-            if (op->fFlags & 0x0001 /* FOF_MULTIDESTFILES */) to += wlen(to) + 1;
+            if (multi_dest) to += wlen(to) + 1;
         }
         BOOL ok;
         switch (op->wFunc) {
@@ -698,17 +750,17 @@ SHSTDAPI_(int) SHFileOperationW(SHFILEOPSTRUCTW *op)
     return 0;
 }
 
-typedef struct {
-    HWND hwnd; UINT wFunc; LPCSTR pFrom, pTo; WORD fFlags; BOOL fAnyOperationsAborted;
-    LPVOID hNameMappings; LPCSTR lpszProgressTitle;
-} SHFILEOPSTRUCTA;
-
-static WCHAR *multi_a2w(LPCSTR s)
+static WCHAR *string_a2w(LPCSTR s, BOOL multi)
 {
     if (!s) return 0;
     int n = 0;
-    while (s[n] || s[n + 1]) n++;
-    n += 2;
+    if (multi) {
+        while (s[n] || s[n + 1]) n++;
+        n += 2;
+    } else {
+        while (s[n]) n++;
+        n++;
+    }
     WCHAR *w = LocalAlloc(LMEM_ZEROINIT, 2 * (SIZE_T)n);
     if (w) MultiByteToWideChar(CP_UTF8, 0, s, n, w, n);
     return w;
@@ -716,10 +768,11 @@ static WCHAR *multi_a2w(LPCSTR s)
 
 SHSTDAPI_(int) SHFileOperationA(SHFILEOPSTRUCTA *op)
 {
+    if (!op) return ERROR_INVALID_PARAMETER;
     SHFILEOPSTRUCTW w;
     w.hwnd = op->hwnd; w.wFunc = op->wFunc; w.fFlags = op->fFlags;
-    w.pFrom = multi_a2w(op->pFrom);
-    w.pTo = multi_a2w(op->pTo);
+    w.pFrom = string_a2w(op->pFrom, TRUE);
+    w.pTo = string_a2w(op->pTo, (op->fFlags & FOF_MULTIDESTFILES) != 0);
     w.hNameMappings = 0; w.lpszProgressTitle = 0;
     int r = SHFileOperationW(&w);
     op->fAnyOperationsAborted = w.fAnyOperationsAborted;

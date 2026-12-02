@@ -104,8 +104,8 @@ static ULONG WINAPI en_rel(EnumIds *e)
 }
 static HRESULT WINAPI en_next(EnumIds *e, ULONG want, void **out, ULONG *got)
 {
+    if ((want && !out) || (want > 1 && !got)) return E_POINTER_;
     ULONG k = 0;
-    if (!out || (want > 1 && !got)) return E_POINTER_;
     while (k < want && e->at < e->n) {
         if (!(out[k] = sh_pidl_from_path(e->paths[e->at]))) break;
         k++; e->at++;
@@ -113,9 +113,36 @@ static HRESULT WINAPI en_next(EnumIds *e, ULONG want, void **out, ULONG *got)
     if (got) *got = k;
     return k == want ? S_OK : S_FALSE;
 }
-static HRESULT WINAPI en_skip(EnumIds *e, ULONG n) { e->at = e->at + n > e->n ? e->n : e->at + n; return e->at < e->n ? S_OK : S_FALSE; }
+static HRESULT WINAPI en_skip(EnumIds *e, ULONG n)
+{
+    if (n > e->n - e->at) {
+        e->at = e->n;
+        return S_FALSE;
+    }
+    e->at += n;
+    return S_OK;
+}
 static HRESULT WINAPI en_reset(EnumIds *e) { e->at = 0; return S_OK; }
-static HRESULT WINAPI en_clone(EnumIds *e, EnumIds **out) { (void)e; if (out) *out = NULL; return E_NOTIMPL_; }
+static BOOL en_push(EnumIds *e, const WCHAR *path, ULONG *cap);
+static HRESULT WINAPI en_clone(EnumIds *e, EnumIds **out)
+{
+    if (!out) return E_POINTER_;
+    *out = NULL;
+    EnumIds *copy = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*copy));
+    if (!copy) return E_OUTOFMEMORY_;
+    copy->v = &g_enum_vtbl;
+    copy->refs = 1;
+    copy->at = e->at;
+    ULONG cap = 0;
+    for (ULONG i = 0; i < e->n; i++) {
+        if (!en_push(copy, e->paths[i], &cap)) {
+            en_rel(copy);
+            return E_OUTOFMEMORY_;
+        }
+    }
+    *out = copy;
+    return S_OK;
+}
 static const struct EnumVtbl g_enum_vtbl = { en_qi, en_add, en_rel, en_next, en_skip, en_reset, en_clone };
 
 static BOOL en_push(EnumIds *e, const WCHAR *path, ULONG *cap)
@@ -238,7 +265,7 @@ static HRESULT WINAPI f_enum(Folder *f, HWND w, DWORD flags, EnumIds **out)
         for (int d = 0; d < 26; d++)
             if (drives & (1u << d)) {
                 WCHAR root[4] = { (WCHAR)('A' + d), ':', '\\', 0 };
-                en_push(e, root, &cap);
+                if (!en_push(e, root, &cap)) { en_rel(e); return E_OUTOFMEMORY_; }
             }
     } else {
         WCHAR pat[MAX_PATH + 2];
@@ -249,7 +276,11 @@ static HRESULT WINAPI f_enum(Folder *f, HWND w, DWORD flags, EnumIds **out)
         pat[pl] = '*'; pat[pl + 1] = 0;
         WIN32_FIND_DATAW fd;
         HANDLE h = FindFirstFileW(pat, &fd);
-        if (h != INVALID_HANDLE_VALUE) {
+        if (h == INVALID_HANDLE_VALUE) {
+            DWORD error = GetLastError();
+            if (error != ERROR_FILE_NOT_FOUND) { en_rel(e); return HR_WIN32(error); }
+        } else {
+            DWORD error = ERROR_SUCCESS;
             do {
                 if (fd.cFileName[0] == '.' && (!fd.cFileName[1] || (fd.cFileName[1] == '.' && !fd.cFileName[2]))) continue;
                 BOOL dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
@@ -258,9 +289,11 @@ static HRESULT WINAPI f_enum(Folder *f, HWND w, DWORD flags, EnumIds **out)
                 int nl = glen(fd.cFileName);
                 if (pl + nl >= MAX_PATH) continue;
                 wput(pat + pl, fd.cFileName, nl + 1);
-                en_push(e, pat, &cap);
+                if (!en_push(e, pat, &cap)) { error = ERROR_NOT_ENOUGH_MEMORY; break; }
             } while (FindNextFileW(h, &fd));
+            if (!error && GetLastError() != ERROR_NO_MORE_FILES) error = GetLastError();
             FindClose(h);
+            if (error) { en_rel(e); return HR_WIN32(error); }
         }
     }
     *out = e;

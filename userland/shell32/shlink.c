@@ -441,7 +441,9 @@ static HRESULT STDMETHODCALLTYPE w_getpath(void *t, LPWSTR out, int cch, WIN32_F
 {
     (void)flags;
     Link *l = LINK(t);
-    if (out && cch > 0) wset(out, l->path, cch);
+    if (!out || cch <= 0) return E_INVALIDARG_;
+    out[0] = 0;
+    wset(out, l->path, cch);
     if (fd) fill_find_w(l->path, fd);
     return l->path[0] ? S_OK_ : S_FALSE_;
 }
@@ -556,7 +558,9 @@ static HRESULT STDMETHODCALLTYPE a_getpath(void *t, LPSTR out, int cch, WIN32_FI
 {
     (void)flags;
     Link *l = LINK(t);
-    if (out && cch > 0) w2a(l->path, out, cch);
+    if (!out || cch <= 0) return E_INVALIDARG_;
+    out[0] = 0;
+    w2a(l->path, out, cch);
     if (fd) {
         WIN32_FIND_DATAW w;
         fill_find_w(l->path, &w);

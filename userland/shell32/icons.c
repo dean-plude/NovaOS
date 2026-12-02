@@ -165,6 +165,10 @@ SHSTDAPI_(HRESULT) SHGetImageList(int which, REFIID riid, void **out)
 {
     if (!out) return E_POINTER;
     *out = NULL;
+    /* SHIL_* values are 0..4 (large, small, extra-large, system-small,
+     * jumbo).  Reject unknown selectors instead of silently returning the
+     * large list, which makes callers believe they got the requested list. */
+    if (which < 0 || which > 4) return E_INVALIDARG;
     HIMAGELIST l = sys_image_list(which == 1 /* SHIL_SMALL */ || which == 3 /* SHIL_SYSSMALL */);
     return l ? HIMAGELIST_QueryInterface(l, riid, out) : E_FAIL;
 }

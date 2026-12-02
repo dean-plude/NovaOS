@@ -114,10 +114,12 @@ accessible in host Safari; its complete interaction baseline is still open.
   root and original path strings, original attributes, and byte size. The
   layout is a LuceOS Ring 3 format, not Windows `$Recycle.Bin`; SHQuery and
   SHEmpty filter this per-user store by the source drive, or cover all drives
-  for a null/empty root. The Shell Recycle Bin namespace and user-facing
-  restore flow remain unsupported; the original path is retained for that
-  future work. `dlltest.exe` has isolated checks for undoable deletion,
-  per-drive queries and emptying without touching the user's existing store.
+  for a null/empty root. The internal `Shell32RecycleRestore` provider restores
+  a record to its original path or an explicit destination folder, choosing a
+  collision-safe sibling name; the typed Shell namespace and user-facing
+  Recycle Bin restore UI are still being integrated. `dlltest.exe` has isolated
+  checks for undoable deletion, provider payload/restore, per-drive queries and
+  emptying without touching the user's existing store.
 - Shell namespace: IEnumIDList clone/skip/next semantics and error propagation
   are corrected; the independent `dlltest.exe` test artifact covers them and
   recursive Shell file operations.

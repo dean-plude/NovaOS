@@ -15,6 +15,7 @@
 #include <commdlg.h>
 #include <shellapi.h>
 #include <shobjidl.h>
+#include "../shell32/recycle_namespace.h"
 
 /* Statically imported from testdll.dll */
 __declspec(dllimport) int testdll_add(int a, int b);
@@ -1733,6 +1734,9 @@ static void shell_stock_icon_contract(void)
 static void shell_recycle_bin_contract(void)
 {
     WCHAR root[MAX_PATH], profile[MAX_PATH], source[MAX_PATH], from[MAX_PATH + 2] = {0};
+    WCHAR restored_dir[MAX_PATH] = {0}, restored_path[MAX_PATH] = {0};
+    WCHAR entry_id[SHELL32_RECYCLE_ID_CAP] = {0};
+    WCHAR display_name[MAX_PATH] = {0}, original_path[MAX_PATH] = {0}, payload[MAX_PATH] = {0};
     swprintf(root, MAX_PATH, L"C:\\Temp\\dlltest-recycle-%lu", GetCurrentProcessId());
     swprintf(profile, MAX_PATH, L"%ls\\profile", root);
     swprintf(source, MAX_PATH, L"%ls\\restore-me.txt", root);
@@ -1759,9 +1763,39 @@ static void shell_recycle_bin_contract(void)
     CHECK(SHFileOperationW(&recycle) == 0 && !recycle.fAnyOperationsAborted &&
           GetFileAttributesW(source) == INVALID_FILE_ATTRIBUTES);
 
+    ULONGLONG item_bytes = 0;
+    DWORD item_attributes = 0;
+    CHECK(Shell32RecycleQuery(L"C:\\", FALSE, 0, entry_id, display_name, original_path,
+                              &item_bytes, &item_attributes) == S_OK &&
+          !lstrcmpW(display_name, L"restore-me.txt") && !lstrcmpW(original_path, source) &&
+          item_bytes == sizeof("recycle fixture") - 1 &&
+          !(item_attributes & FILE_ATTRIBUTE_DIRECTORY));
+    CHECK(Shell32RecyclePayloadPath(entry_id, payload) == S_OK &&
+          GetFileAttributesW(payload) != INVALID_FILE_ATTRIBUTES);
+    CHECK(Shell32RecyclePayloadPath(L"invalid", payload) == E_INVALIDARG);
+    CHECK(Shell32RecycleQuery(L"C:\\", FALSE, 1, entry_id, display_name, original_path,
+                              &item_bytes, &item_attributes) == HRESULT_FROM_WIN32(ERROR_NO_MORE_FILES));
+    swprintf(restored_dir, MAX_PATH, L"%ls\\restored", root);
+    swprintf(restored_path, MAX_PATH, L"%ls\\restore-me.txt", restored_dir);
+    CHECK(CreateDirectoryW(restored_dir, NULL));
+    CHECK(Shell32RecycleRestore(entry_id, restored_dir) == S_OK &&
+          shell_test_file_matches(restored_path, "recycle fixture"));
+
     SHQUERYRBINFO info = { .cbSize = sizeof(info) };
     CHECK(SHQueryRecycleBinW(L"C:\\Windows\\System32", &info) == S_OK &&
-          info.i64NumItems == 1 && info.i64Size == sizeof("recycle fixture") - 1);
+          info.i64NumItems == 0 && info.i64Size == 0);
+
+    WCHAR empty_source[MAX_PATH], empty_from[MAX_PATH + 2] = {0};
+    swprintf(empty_source, MAX_PATH, L"%ls\\empty-me.txt", root);
+    BOOL empty_fixture = write_shell_test_file(empty_source, "empty fixture");
+    CHECK(empty_fixture);
+    lstrcpyW(empty_from, empty_source);
+    recycle.pFrom = empty_from;
+    CHECK(SHFileOperationW(&recycle) == 0 && !recycle.fAnyOperationsAborted &&
+          GetFileAttributesW(empty_source) == INVALID_FILE_ATTRIBUTES);
+    info = (SHQUERYRBINFO){ .cbSize = sizeof(info) };
+    CHECK(SHQueryRecycleBinW(L"C:\\Windows\\System32", &info) == S_OK &&
+          info.i64NumItems == 1 && info.i64Size == sizeof("empty fixture") - 1);
     info = (SHQUERYRBINFO){ .cbSize = sizeof(info) };
     CHECK(SHQueryRecycleBinA("D:\\", &info) == S_OK && info.i64NumItems == 0 && info.i64Size == 0);
     CHECK(SHEmptyRecycleBinA(NULL, "D:\\", 0) == S_OK);

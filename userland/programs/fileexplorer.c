@@ -1827,6 +1827,9 @@ static void layout_file_list(HWND w)
         MapWindowPoints(NULL, w, (POINT *)&status_rect, 2);
         int status_height = status_rect.bottom - status_rect.top;
         if (view_switch_size.cy > status_height) status_height = view_switch_size.cy;
+        /* Leave the view buttons a small inset inside the status band, as in
+         * Explorer, instead of letting the selected tile fill its height. */
+        if (view_switch_bar) status_height += px(4);
         SetWindowPos(status_bar.window, HWND_TOP, status_x, height - status_height,
                      status_width, status_height, SWP_NOACTIVATE);
         GetWindowRect(status_bar.window, &status_rect);
@@ -2405,7 +2408,9 @@ static void paste_files(HWND w)
 static void import_file(HWND w)
 {
     if (home_view || search_view || !directory.path[0]) return;
-    WCHAR source[MAX_PATH + 1] = L"";
+    /* SHFileOperation needs a double-NUL source list. Keep two spare WCHARs
+     * even when the file picker accepts the longest MAX_PATH-sized string. */
+    WCHAR source[MAX_PATH + 2] = L"";
     OPENFILENAMEW dialog = {
         .lStructSize = sizeof(dialog),
         .hwndOwner = w,

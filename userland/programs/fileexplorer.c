@@ -90,6 +90,7 @@ static HWND preview_open_button;
 static HWND preview_copy_button;
 static HIMAGELIST navigation_images;
 static HWND view_switch_bar;
+static SIZE view_switch_size;
 static HICON explorer_icon_big;
 static HICON explorer_icon_small;
 static HWND search_bar;
@@ -1722,7 +1723,7 @@ static void layout_file_list(HWND w)
         SetWindowPos(command_end_bar, NULL, width - end_bar_width, tabs_height + navigation_height,
                      end_bar_width, command_height, SWP_NOZORDER | SWP_NOACTIVATE);
     int status_x = side_width;
-    int view_width = view_switch_bar ? px(150) : 0;
+    int view_width = view_switch_bar ? view_switch_size.cx + px(8) : 0;
     if (view_width > width) view_width = width;
     int status_width = width - status_x - view_width;
     if (status_width < 0) status_width = 0;
@@ -1732,15 +1733,16 @@ static void layout_file_list(HWND w)
         GetWindowRect(status_bar.window, &status_rect);
         MapWindowPoints(NULL, w, (POINT *)&status_rect, 2);
         int status_height = status_rect.bottom - status_rect.top;
-        SetWindowPos(status_bar.window, NULL, status_x, height - status_height,
-                     status_width, status_height, SWP_NOZORDER | SWP_NOACTIVATE);
+        if (view_switch_size.cy > status_height) status_height = view_switch_size.cy;
+        SetWindowPos(status_bar.window, HWND_BOTTOM, status_x, height - status_height,
+                     status_width, status_height, SWP_NOACTIVATE);
         GetWindowRect(status_bar.window, &status_rect);
         MapWindowPoints(NULL, w, (POINT *)&status_rect, 2);
         status_top = status_rect.top;
     }
     if (view_switch_bar) {
         int status_height = height - status_top;
-        int actual_view_width = width < px(150) ? width : px(150);
+        int actual_view_width = width < view_width ? width : view_width;
         SetWindowPos(view_switch_bar, HWND_TOP, width - actual_view_width, status_top,
                      actual_view_width, status_height, SWP_NOACTIVATE);
     }
@@ -2434,6 +2436,8 @@ static BOOL create_view_switch_bar(HWND w)
     };
     if (!SendMessageW(view_switch_bar, TB_ADDBUTTONSW, ARRAYSIZE(buttons), (LPARAM)buttons))
         return FALSE;
+    SendMessageW(view_switch_bar, TB_GETMAXSIZE, 0, (LPARAM)&view_switch_size);
+    view_switch_size.cx += px(8);
     SendMessageW(view_switch_bar, TB_CHECKBUTTON, CMD_EXPLORER_VIEW_DETAILS, TRUE);
     return TRUE;
 }

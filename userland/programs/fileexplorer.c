@@ -1730,9 +1730,12 @@ static void layout_file_list(HWND w)
     if (status_width < 0) status_width = 0;
     ExplorerStatusLayout(&status_bar, status_width, height, dpi);
     if (status_bar.window) {
-        SetWindowPos(status_bar.window, NULL, status_x, height - px(24), status_width,
-                     px(24), SWP_NOZORDER | SWP_NOACTIVATE);
         RECT status_rect;
+        GetWindowRect(status_bar.window, &status_rect);
+        MapWindowPoints(NULL, w, (POINT *)&status_rect, 2);
+        int status_height = status_rect.bottom - status_rect.top;
+        SetWindowPos(status_bar.window, NULL, status_x, height - status_height,
+                     status_width, status_height, SWP_NOZORDER | SWP_NOACTIVATE);
         GetWindowRect(status_bar.window, &status_rect);
         MapWindowPoints(NULL, w, (POINT *)&status_rect, 2);
         status_top = status_rect.top;

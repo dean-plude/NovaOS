@@ -1580,6 +1580,27 @@ static void shell_stock_icon_contract(void)
     CHECK(SHGetStockIconInfo(SIID_FOLDER, 0x80000000u, &info) == E_INVALIDARG);
 }
 
+static void shell_recycle_bin_contract(void)
+{
+    SHQUERYRBINFO info = { .cbSize = sizeof(info) };
+    CHECK(SHQueryRecycleBinA(NULL, &info) == E_NOTIMPL);
+    CHECK(SHQueryRecycleBinW(NULL, &info) == E_NOTIMPL);
+    CHECK(SHQueryRecycleBinA(NULL, NULL) == E_INVALIDARG);
+    CHECK(SHQueryRecycleBinW(NULL, NULL) == E_INVALIDARG);
+    info.cbSize = sizeof(info) - 1;
+    CHECK(SHQueryRecycleBinA(NULL, &info) == E_INVALIDARG);
+    CHECK(SHQueryRecycleBinW(NULL, &info) == E_INVALIDARG);
+
+    CHECK(SHEmptyRecycleBinA(NULL, NULL, 0) == E_NOTIMPL);
+    CHECK(SHEmptyRecycleBinW(NULL, NULL, 0) == E_NOTIMPL);
+    CHECK(SHEmptyRecycleBinA(NULL, NULL, SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI |
+                                            SHERB_NOSOUND) == E_NOTIMPL);
+    CHECK(SHEmptyRecycleBinW(NULL, NULL, SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI |
+                                            SHERB_NOSOUND) == E_NOTIMPL);
+    CHECK(SHEmptyRecycleBinA(NULL, NULL, 0x80000000u) == E_INVALIDARG);
+    CHECK(SHEmptyRecycleBinW(NULL, NULL, 0x80000000u) == E_INVALIDARG);
+}
+
 static void file_dialog_filter_contract(void)
 {
     static const GUID clsid_open = { 0xDC1C5A9C, 0xE88A, 0x4DDE, { 0xA5, 0xA1, 0x60, 0xF8, 0x2A, 0x20, 0xAE, 0xF7 } };
@@ -1823,6 +1844,7 @@ int main(int argc, char **argv)
     ole_format_enumerator();
     shell_image_list_selector();
     shell_stock_icon_contract();
+    shell_recycle_bin_contract();
     file_dialog_filter_contract();
     refused_start();
     libreoffice();

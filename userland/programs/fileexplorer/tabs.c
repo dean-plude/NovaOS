@@ -263,6 +263,18 @@ BOOL ExplorerTabsForward(ExplorerTabs *tabs)
     return TRUE;
 }
 
+BOOL ExplorerTabsCanBack(const ExplorerTabs *tabs)
+{
+    return tabs && tabs->current >= 0 && (unsigned)tabs->current < tabs->count &&
+           tabs->items[tabs->current].back_count != 0;
+}
+
+BOOL ExplorerTabsCanForward(const ExplorerTabs *tabs)
+{
+    return tabs && tabs->current >= 0 && (unsigned)tabs->current < tabs->count &&
+           tabs->items[tabs->current].forward_count != 0;
+}
+
 BOOL ExplorerTabsHandleNotify(ExplorerTabs *tabs, const NMHDR *header)
 {
     if (!tabs || !header || header->hwndFrom != tabs->control || header->code != TCN_SELCHANGE)

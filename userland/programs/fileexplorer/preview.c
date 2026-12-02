@@ -4,7 +4,6 @@
 #include <shellapi.h>
 #include <stdio.h>
 #include <wchar.h>
-#include "../../../include/nova_wallpaper_theme.h"
 
 typedef struct {
     UINT32 version;
@@ -22,20 +21,6 @@ GDIP INT WINAPI GdipDisposeImage(GpImage *);
 GDIP INT WINAPI GdipCreateHBITMAPFromBitmap(GpImage *, HBITMAP *, DWORD);
 
 static ULONG_PTR gdiplus;
-
-bool ExplorerPreviewIsAurora(void)
-{
-    char theme[32] = {0};
-    DWORD size = sizeof(theme);
-    LSTATUS error = RegGetValueA(HKEY_CURRENT_USER, "Software\\NovaOS\\Personalization", "Theme",
-                                 RRF_RT_REG_SZ, NULL, theme, &size);
-    if (error == ERROR_SUCCESS) {
-        theme[sizeof(theme) - 1] = 0;
-        for (unsigned i = 0; i < NOVA_WM_WALLPAPER_THEME_COUNT; ++i)
-            if (!lstrcmpiA(theme, nova_wallpaper_themes[i].name)) return i == NOVA_WM_WALLPAPER_AURORA;
-    }
-    return true;
-}
 
 static LPCWSTR file_extension(LPCWSTR path)
 {
@@ -198,7 +183,7 @@ void ExplorerPreviewClear(ExplorerPreview *preview)
     *preview = (ExplorerPreview){0};
 }
 
-void ExplorerPreviewLoad(ExplorerPreview *preview, const ExplorerEntry *entry, LPCWSTR path, LPCWSTR pack)
+void ExplorerPreviewLoad(ExplorerPreview *preview, const ExplorerEntry *entry, LPCWSTR path)
 {
     ExplorerPreviewClear(preview);
     LPCWSTR extension = file_extension(path);
@@ -213,7 +198,7 @@ void ExplorerPreviewLoad(ExplorerPreview *preview, const ExplorerEntry *entry, L
         else if (!lstrcmpiW(extension, L".cur")) read_icon(preview, path, true);
     }
     /* Keep a shell icon available if converting a decoded image to HBITMAP fails. */
-    if (!preview->icon) preview->icon = ExplorerFileIcon(path, entry->attributes, pack, 96);
+    if (!preview->icon) preview->icon = ExplorerFileIcon(path, entry->attributes, 96);
 }
 
 void ExplorerPreviewShutdown(ExplorerPreview *preview)

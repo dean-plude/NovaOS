@@ -1,22 +1,21 @@
 # Native File Explorer migration
 
-Status: in progress. This document tracks the migration from the current
-process-owned Win32 window to the native controls and services available in
-LuceOS. Host Safari loaded `http://localhost:8000/` on 2026-12-02 and the
-initial Home view and several menus were inspected. The full interaction
-inventory and native runtime comparison remain open.
+Status: native-control migration implemented; build/runtime and oracle parity
+verification remain open. Host Safari loaded `http://localhost:8000/` on
+2026-12-02 and the initial Home view and several menus were inspected.
 
 ## Repository baseline
 
 - Branch: `master` (tracking `origin/main`)
 - HEAD: `5cd696be0a6aec3026b35d7d09ef8d05ccec1e1e`
 - Initial worktree: clean
-- `fileexplorer.exe` is a C Win32 program, but its window paints the complete
-  toolbar, sidebar, rows, preview pane, and status area itself.
-- The app includes `kernel/apps/native_window_paint.h`,
-  `kernel/apps/explorer_layout.h`, `kernel/apps/explorer_chrome.inc`, and
-  glyph implementation fragments under `kernel/apps/`. Its manifest also
-  names kernel painter/glyph headers.
+- `fileexplorer.exe` is a C Win32 program composed from native Toolbar, Edit,
+  TreeView, ListView, TabControl, StatusBar, Button, and Static controls.
+- The initial `Home` tab is a virtual application location backed by real
+  Shell Recent shortcuts. `This PC` remains a separate filesystem location.
+- The standalone app source and manifest have no `kernel/apps` or
+  `nova_wm_*` dependencies. File images use Shell icons; image previews are
+  decoded and assigned to native Static controls.
 - Filesystem enumeration, icon lookup and preview loading are already in
   `userland/programs/fileexplorer/` and `userland/programs/explorer/`.
 - COMCTL32 already contains implementations for Toolbar, ListView, TreeView,
@@ -41,7 +40,7 @@ inventory and native runtime comparison remain open.
 
 | Area | Observed state | Gap / ownership |
 | --- | --- | --- |
-| Explorer application | C, PE Win32 manifest; process-owned directory/history; remaining custom GDI status strip | ToolbarWindow32, EDIT address entry, SysTreeView32 navigation, SysListView32 rows and STATIC preview image/icon/type/size controls with native Open/Copy path buttons compose the migrated areas. The status strip and messages still use the painter and retain `kernel/apps` includes through its item-count model; migrate that remaining area, then remove kernel dependencies. |
+| Explorer application | C, PE Win32 manifest; process-owned directory and per-tab history | ToolbarWindow32, EDIT address entry, SysTreeView32 navigation, SysListView32 rows, native TabControl and StatusBar, STATIC preview image/icon/type/size controls, and native Open/Copy path buttons. Build/runtime and oracle parity checks remain. |
 | Directory model | Real `FindFirstFileW` enumeration, drive enumeration, directory-first sorting | Preserve working code; test filesystem edge cases before expanding. |
 | Icons and previews | Existing Shell icon set and preview helpers | Audit provider behavior and resource lifetime against observed requirements. |
 | Toolbar | COMCTL32 Toolbar implementation exists | Audit native messages, state, dropdown, overflow, keyboard and accessibility behavior. |
@@ -83,9 +82,13 @@ accessible in host Safari; its complete interaction baseline is still open.
 
 - Explorer: reports the directory model's Win32 failure code, delegates paste
   to SHFileOperation, and places the preferred copy/move effect beside
-  CF_HDROP data for Ctrl+C / Ctrl+X / Ctrl+V. The command bar, address entry,
-  navigation tree, file list, and preview content/actions now use native child
-  controls; the status strip remains custom-painted.
+  CF_HDROP data for Ctrl+C / Ctrl+X / Ctrl+V. All window chrome, navigation,
+  status, rows, and preview presentation use native system child controls;
+  tabs retain independent back/forward history after successful navigation.
+  Home lists real Recent shortcuts in the existing ListView; Quick Access
+  tiles and asynchronous search UI remain unimplemented. Directory loads and
+  F5 refresh use the shared sorting helper. Import uses the native common file
+  dialog and Shell32 copy operation.
 - Directory model: failed refreshes preserve the current listing and record a
   specific error; path construction is overflow-safe.
 - Shell32: exposes SHFileOperation A/W contracts in `shellapi.h`; recursive

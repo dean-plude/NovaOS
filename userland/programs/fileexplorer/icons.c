@@ -1,9 +1,8 @@
 #include "icons.h"
 #include <shellapi.h>
 
-HICON ExplorerFileIcon(LPCWSTR path, DWORD attributes, LPCWSTR pack, int size)
+HICON ExplorerFileIcon(LPCWSTR path, DWORD attributes, int size)
 {
-    (void)pack; /* Native Shell associations and the system icon service own selection. */
     if (!path || !*path) return NULL;
 
     SHFILEINFOW info = {0};

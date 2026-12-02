@@ -15,8 +15,7 @@ typedef struct {
     const char *type;
 } ExplorerPreview;
 
-bool ExplorerPreviewIsAurora(void);
-void ExplorerPreviewLoad(ExplorerPreview *preview, const ExplorerEntry *entry, LPCWSTR path, LPCWSTR pack);
+void ExplorerPreviewLoad(ExplorerPreview *preview, const ExplorerEntry *entry, LPCWSTR path);
 /* Present assets and labels through caller-owned native STATIC controls. */
 void ExplorerPreviewPresent(ExplorerPreview *preview, HWND bitmap_window, HWND icon_window,
                             HWND type_window, HWND size_window);

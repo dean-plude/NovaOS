@@ -2,14 +2,8 @@
   "gui": true,
   "system": true,
   "x86": true,
-  "libs": ["comctl32", "gdiplus"],
+  "libs": ["comctl32", "gdiplus", "shell32", "ole32", "comdlg32"],
   "sources": [
-    "userland/programs/fileexplorer/*.c",
-    "userland/programs/explorer/icon_set.c", "userland/programs/explorer/stock_icons.c"
-  ],
-  "headers": [
-    "include/nova_wm_icon.h", "kernel/apps/glyph_view.h",
-    "kernel/apps/file_browser_glyph_points.h", "kernel/apps/file_browser_glyphs.inc",
-    "kernel/apps/stock_icon_art.inc", "kernel/apps/calendar_icon.inc"
+    "userland/programs/fileexplorer/*.c"
   ]
 }

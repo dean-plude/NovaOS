@@ -3,4 +3,4 @@
 
 #include <windows.h>
 
-HICON ExplorerFileIcon(LPCWSTR path, DWORD attributes, LPCWSTR pack, int size);
+HICON ExplorerFileIcon(LPCWSTR path, DWORD attributes, int size);

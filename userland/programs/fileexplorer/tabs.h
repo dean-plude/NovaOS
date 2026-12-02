@@ -19,6 +19,8 @@ BOOL ExplorerTabsSetCurrentPath(ExplorerTabs *tabs, LPCWSTR path, BOOL remember)
 BOOL ExplorerTabsNavigate(ExplorerTabs *tabs, LPCWSTR path);
 BOOL ExplorerTabsBack(ExplorerTabs *tabs);
 BOOL ExplorerTabsForward(ExplorerTabs *tabs);
+BOOL ExplorerTabsCanBack(const ExplorerTabs *tabs);
+BOOL ExplorerTabsCanForward(const ExplorerTabs *tabs);
 BOOL ExplorerTabsHandleNotify(ExplorerTabs *tabs, const NMHDR *header);
 BOOL ExplorerTabsHandleCommand(ExplorerTabs *tabs, int command_id);
 

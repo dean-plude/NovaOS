@@ -1,10 +1,13 @@
 /* File Explorer is a Win32 application with a process-owned directory model. */
 #include <windows.h>
+#include <objbase.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <limits.h>
 #include <string.h>
 #include <wchar.h>
 #include <shellapi.h>
+#include <commctrl.h>
 
 #include "fileexplorer/directory.h"
 #include "fileexplorer/icons.h"
@@ -20,6 +23,9 @@ LPWSTR *WINAPI CommandLineToArgvW(LPCWSTR, int *);
 #include "../../kernel/apps/explorer_layout.h"
 
 static ExplorerDirectory directory;
+static HWND command_bar;
+static HWND file_list;
+static HIMAGELIST file_images;
 static NovaWmExplorerPaint view;
 static WCHAR history[32][MAX_PATH];
 static unsigned history_count;
@@ -39,6 +45,34 @@ static struct {
 } row_icons[NOVA_WM_EXPLORER_MAX_ROWS];
 
 static bool selected_path(WCHAR path[MAX_PATH]);
+static void populate_file_list(void);
+
+enum {
+    CMD_EXPLORER_BACK = 2001,
+    CMD_EXPLORER_FORWARD,
+    CMD_EXPLORER_UP,
+    CMD_EXPLORER_COPY,
+    CMD_EXPLORER_PASTE,
+    CMD_EXPLORER_NEW_FOLDER,
+    CMD_EXPLORER_NEW_FILE,
+};
+
+static void update_command_bar(void)
+{
+    if (!command_bar) return;
+    BOOL has_selection = selection >= 0 && (SIZE_T)selection < directory.count;
+    SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_BACK, MAKELONG(history_count != 0, 0));
+    SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_FORWARD, MAKELONG(forward_history_count != 0, 0));
+    SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_UP, MAKELONG(directory.path[0] != 0, 0));
+    SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_COPY,
+                 MAKELONG(directory.path[0] != 0 && has_selection, 0));
+    SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_PASTE,
+                 MAKELONG(directory.path[0] != 0 && IsClipboardFormatAvailable(CF_HDROP), 0));
+    SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_NEW_FOLDER,
+                 MAKELONG(directory.path[0] != 0, 0));
+    SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_NEW_FILE,
+                 MAKELONG(directory.path[0] != 0, 0));
+}
 #define NOVA_GLYPH_WIN32
 #include "../../kernel/apps/glyph_view.h"
 #include "../../kernel/apps/file_browser_glyph_points.h"
@@ -63,6 +97,7 @@ static bool refresh_file_icons(void)
     if (!ShellIconSetTrack(file_icon_pack)) return false;
     clear_row_icons();
     preview_selection = -1;
+    populate_file_list();
     return true;
 }
 
@@ -126,6 +161,100 @@ static void file_size(char *text, size_t capacity, ULONGLONG bytes)
         ++unit;
     }
     snprintf(text, capacity, "%llu %s", bytes, suffix[unit]);
+}
+
+static void size_text(WCHAR *text, int capacity, ULONGLONG bytes)
+{
+    char narrow[48];
+    file_size(narrow, sizeof(narrow), bytes);
+    MultiByteToWideChar(CP_UTF8, 0, narrow, -1, text, capacity);
+}
+
+static void populate_file_list(void)
+{
+    if (!file_list) return;
+    SendMessageW(file_list, LVM_DELETEALLITEMS, 0, 0);
+    HIMAGELIST replacement = ImageList_Create(px(16), px(16), ILC_COLOR32 | ILC_MASK, 0, 16);
+    bool images_ready = replacement != NULL;
+    if (replacement) {
+        for (SIZE_T i = 0; i < directory.count; ++i) {
+            WCHAR path[MAX_PATH];
+            HICON icon = ExplorerJoinPath(path, directory.path, directory.entries[i].name)
+                             ? ExplorerFileIcon(path, directory.entries[i].attributes, file_icon_pack, px(16))
+                             : NULL;
+            if (icon) {
+                ImageList_ReplaceIcon(replacement, -1, icon);
+                DestroyIcon(icon);
+            } else {
+                ImageList_ReplaceIcon(replacement, -1, LoadIconW(NULL, (LPCWSTR)(UINT_PTR)32512));
+            }
+        }
+        HIMAGELIST old = (HIMAGELIST)SendMessageW(file_list, LVM_SETIMAGELIST, LVSIL_SMALL, (LPARAM)replacement);
+        if (old) ImageList_Destroy(old);
+        file_images = replacement;
+    }
+    for (SIZE_T i = 0; i < directory.count && i <= INT_MAX; ++i) {
+        ExplorerEntry *entry = &directory.entries[i];
+        LVITEMW item = {.mask = LVIF_TEXT | (images_ready ? LVIF_IMAGE : 0), .iItem = (int)i,
+                        .pszText = entry->name, .iImage = images_ready ? (int)i : -1};
+        if (SendMessageW(file_list, LVM_INSERTITEMW, 0, (LPARAM)&item) < 0) break;
+
+        WCHAR type[MAX_PATH];
+        if (!directory.path[0]) wcscpy(type, L"Drive");
+        else wcscpy(type, (entry->attributes & FILE_ATTRIBUTE_DIRECTORY) ? L"Folder" : L"File");
+        item.iSubItem = 1;
+        item.pszText = type;
+        SendMessageW(file_list, LVM_SETITEMTEXTW, i, (LPARAM)&item);
+
+        WCHAR size[48];
+        if (!directory.path[0] && entry->capacity_known) size_text(size, ARRAYSIZE(size), entry->free_bytes);
+        else if (entry->attributes & FILE_ATTRIBUTE_DIRECTORY) size[0] = 0;
+        else size_text(size, ARRAYSIZE(size), entry->bytes);
+        item.iSubItem = 2;
+        item.pszText = size;
+        SendMessageW(file_list, LVM_SETITEMTEXTW, i, (LPARAM)&item);
+    }
+    if (selection >= 0 && (SIZE_T)selection < directory.count) {
+        LVITEMW state = {.state = LVIS_SELECTED | LVIS_FOCUSED, .stateMask = LVIS_SELECTED | LVIS_FOCUSED};
+        SendMessageW(file_list, LVM_SETITEMSTATE, selection, (LPARAM)&state);
+        SendMessageW(file_list, LVM_ENSUREVISIBLE, selection, FALSE);
+    }
+}
+
+static void select_file_row(int row)
+{
+    if (!file_list) return;
+    LVITEMW item = {.stateMask = LVIS_SELECTED | LVIS_FOCUSED};
+    SendMessageW(file_list, LVM_SETITEMSTATE, (WPARAM)-1, (LPARAM)&item);
+    if (row >= 0 && (SIZE_T)row < directory.count) {
+        item.state = LVIS_SELECTED | LVIS_FOCUSED;
+        SendMessageW(file_list, LVM_SETITEMSTATE, row, (LPARAM)&item);
+        SendMessageW(file_list, LVM_ENSUREVISIBLE, row, FALSE);
+    }
+}
+
+static void layout_file_list(HWND w)
+{
+    GdiRect c = client(w);
+    if (command_bar)
+        SetWindowPos(command_bar, NULL, 0, 0, px(c.w), px(TB_H),
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+    if (!file_list) return;
+    int preview_width = ExplorerPreviewWidth(c, aurora);
+    int width = c.w - SIDE_W - preview_width;
+    int height = c.h - TB_H - STATUS_H;
+    if (width < 0) width = 0;
+    if (height < 0) height = 0;
+    SetWindowPos(file_list, NULL, px(SIDE_W), px(TB_H), px(width), px(height),
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+static void scale_file_list_columns(void)
+{
+    static const int widths[] = {360, 140, 120};
+    if (!file_list) return;
+    for (int i = 0; i < ARRAYSIZE(widths); ++i)
+        SendMessageW(file_list, LVM_SETCOLUMNWIDTH, i, px(widths[i]));
 }
 
 static int visible_rows(GdiRect c)
@@ -263,10 +392,7 @@ static void paint(HWND w)
     GdiFillRect(c, UI_BG);
     if (ExplorerDirectoryDimensionsFit(c)) {
         prepare_view(w, c);
-        const UINT32 *icons[NOVA_WM_EXPLORER_MAX_ROWS] = {0};
-        paint_toolbar(&view, c, c);
         paint_sidebar(&view, c, c);
-        paint_rows(&view, c, c, icons);
         if (ExplorerPreviewWidth(c, aurora)) paint_preview(c);
         int y = c.h - STATUS_H;
         GdiFillRect(EXPLORER_RECT(SIDE_W, y, c.w - SIDE_W, STATUS_H), UI_PANEL);
@@ -283,7 +409,8 @@ static bool navigate(HWND w, const WCHAR *path, bool remember)
     WCHAR previous[MAX_PATH];
     wcscpy(previous, directory.path);
     if (!ExplorerReadDirectory(&directory, path)) {
-        strcpy(status, "Could not open the folder");
+        snprintf(status, sizeof(status), "Could not open the folder (error %lu)",
+                 (unsigned long)directory.error);
         InvalidateRect(w, NULL, FALSE);
         return false;
     }
@@ -299,10 +426,13 @@ static bool navigate(HWND w, const WCHAR *path, bool remember)
         SHAddToRecentDocs(SHARD_PATHW, directory.path);
     first = 0;
     selection = directory.count ? 0 : -1;
+    populate_file_list();
+    layout_file_list(w);
     clear_row_icons();
     preview_selection = -1;
     ExplorerPreviewClear(&preview);
     status[0] = 0;
+    update_command_bar();
     InvalidateRect(w, NULL, FALSE);
     return true;
 }
@@ -321,6 +451,7 @@ static void back(HWND w)
         }
         wcscpy(forward_history[forward_history_count++], current);
     }
+    update_command_bar();
 }
 
 static void forward(HWND w)
@@ -336,6 +467,7 @@ static void forward(HWND w)
         }
         wcscpy(history[history_count++], current);
     }
+    update_command_bar();
 }
 
 static void up(HWND w)
@@ -395,10 +527,11 @@ static void create_item(HWND w, bool folder)
                 for (SIZE_T i = 0; i < directory.count; ++i) {
                     if (wcscmp(directory.entries[i].name, name)) continue;
                     selection = (int)i;
-                    scroll_to(w, selection);
+                    populate_file_list();
                     break;
                 }
             }
+            update_command_bar();
             return;
         }
         DWORD error = GetLastError();
@@ -408,23 +541,39 @@ static void create_item(HWND w, bool folder)
     InvalidateRect(w, NULL, FALSE);
 }
 
-static void copy_item(HWND w)
+static void copy_item(HWND w, bool cut)
 {
     WCHAR path[MAX_PATH];
     if (!directory.path[0] || !selected_path(path) || !OpenClipboard(w)) return;
     SIZE_T bytes = (wcslen(path) + 2) * sizeof(WCHAR);
     HGLOBAL data = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(DROPFILES) + bytes);
     DROPFILES *drop = data ? GlobalLock(data) : NULL;
+    HGLOBAL effect_data = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
+    DWORD format = RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT);
     if (drop) {
         *drop = (DROPFILES){ .pFiles = sizeof(*drop), .fWide = TRUE };
         wcscpy((WCHAR *)(drop + 1), path);
         GlobalUnlock(data);
         if (EmptyClipboard() && SetClipboardData(CF_HDROP, data)) {
             data = NULL;
-            strcpy(status, "Copied");
+            DWORD effect = cut ? DROPEFFECT_MOVE : DROPEFFECT_COPY;
+            void *slot = effect_data ? GlobalLock(effect_data) : NULL;
+            if (slot) {
+                memcpy(slot, &effect, sizeof(effect));
+                GlobalUnlock(effect_data);
+                if (format && SetClipboardData(format, effect_data)) {
+                    effect_data = NULL;
+                    strcpy(status, cut ? "Cut" : "Copied");
+                } else {
+                    strcpy(status, cut ? "Cut queued as copy" : "Copied");
+                }
+            } else {
+                strcpy(status, cut ? "Cut queued as copy" : "Copied");
+            }
         }
     }
     if (data) GlobalFree(data);
+    if (effect_data) GlobalFree(effect_data);
     CloseClipboard();
     InvalidateRect(w, NULL, FALSE);
 }
@@ -446,6 +595,7 @@ static void copy_path(HWND w)
     }
     if (data) GlobalFree(data);
     CloseClipboard();
+    update_command_bar();
     InvalidateRect(w, NULL, FALSE);
 }
 
@@ -454,18 +604,64 @@ static void paste_files(HWND w)
     if (!directory.path[0] || !OpenClipboard(w)) return;
     HDROP files = (HDROP)GetClipboardData(CF_HDROP);
     unsigned count = files ? DragQueryFileW(files, (UINT)-1, NULL, 0) : 0;
-    unsigned pasted = 0;
+    DWORD effect_format = RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT);
+    HGLOBAL effect_data = effect_format ? (HGLOBAL)GetClipboardData(effect_format) : NULL;
+    DWORD preferred_effect = 0;
+    if (effect_data && GlobalSize(effect_data) >= sizeof(preferred_effect)) {
+        const DWORD *effect = GlobalLock(effect_data);
+        if (effect) {
+            preferred_effect = *effect;
+            GlobalUnlock(effect_data);
+        }
+    }
+    SIZE_T chars = 1;
     for (unsigned i = 0; i < count; ++i) {
-        WCHAR source[MAX_PATH], target[MAX_PATH];
         UINT needed = DragQueryFileW(files, i, NULL, 0);
-        if (!needed || needed >= MAX_PATH || DragQueryFileW(files, i, source, MAX_PATH) != needed) continue;
-        const WCHAR *name = wcsrchr(source, L'\\');
-        if (name && ExplorerJoinPath(target, directory.path, name + 1) && CopyFileW(source, target, TRUE))
-            ++pasted;
+        if (!needed || needed >= MAX_PATH || chars > SIZE_MAX - (SIZE_T)needed - 1) continue;
+        chars += (SIZE_T)needed + 1;
+    }
+    WCHAR *sources = chars <= SIZE_MAX / sizeof(WCHAR)
+                         ? HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, chars * sizeof(WCHAR))
+                         : NULL;
+    SIZE_T offset = 0;
+    unsigned usable = 0;
+    if (sources) {
+        for (unsigned i = 0; i < count; ++i) {
+            UINT needed = DragQueryFileW(files, i, NULL, 0);
+            if (!needed || needed >= MAX_PATH || offset + needed + 1 >= chars) continue;
+            if (DragQueryFileW(files, i, sources + offset, needed + 1) != needed) continue;
+            offset += (SIZE_T)needed + 1;
+            ++usable;
+        }
     }
     CloseClipboard();
-    if (pasted) navigate(w, directory.path, false);
-    snprintf(status, sizeof(status), "Pasted %u of %u files", pasted, count);
+    if (!sources) {
+        snprintf(status, sizeof(status), "Could not read the clipboard paths");
+    } else if (!offset) {
+        snprintf(status, sizeof(status), "Clipboard contains no usable paths");
+    } else {
+        SHFILEOPSTRUCTW operation = {
+            .wFunc = preferred_effect == DROPEFFECT_MOVE ? FO_MOVE : FO_COPY,
+            .pFrom = sources,
+            .pTo = directory.path,
+            .fFlags = FOF_NOERRORUI | (preferred_effect == DROPEFFECT_MOVE ? 0 : FOF_NOCONFIRMATION),
+        };
+        int error = SHFileOperationW(&operation);
+        if (!error && !operation.fAnyOperationsAborted) {
+            if (preferred_effect == DROPEFFECT_MOVE && GetClipboardOwner() == w && OpenClipboard(w)) {
+                EmptyClipboard();
+                CloseClipboard();
+            }
+            navigate(w, directory.path, false);
+            snprintf(status, sizeof(status), "%s %u item%s",
+                     preferred_effect == DROPEFFECT_MOVE ? "Moved" : "Pasted", usable,
+                     usable == 1 ? "" : "s");
+        } else {
+            snprintf(status, sizeof(status), "Could not paste files (error %d)", error);
+        }
+    }
+    if (sources) HeapFree(GetProcessHeap(), 0, sources);
+    update_command_bar();
     InvalidateRect(w, NULL, FALSE);
 }
 
@@ -474,36 +670,51 @@ static bool hit(GdiRect r, int x, int y)
     return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
 }
 
-static void mouse(HWND w, bool open, LPARAM point)
+static void mouse(HWND w, LPARAM point)
 {
     int x = logical((short)LOWORD(point)), y = logical((short)HIWORD(point));
-    GdiRect c = client(w);
-    if (y < TB_H) {
-        if (hit(r_back(), x, y)) back(w);
-        else if (directory.path[0] && hit(r_up(), x, y)) up(w);
-        else if (hit(r_copy(client(w)), x, y)) copy_item(w);
-        else if (hit(r_paste(client(w)), x, y)) paste_files(w);
-        else if (hit(r_newdir(client(w)), x, y)) create_item(w, true);
-        else if (hit(r_newfile(client(w)), x, y)) create_item(w, false);
-        return;
-    }
     if (x < SIDE_W && y >= TB_H + 8) {
         unsigned index = (unsigned)(y - TB_H - 8) / SIDE_ROW;
         if (index < sizeof(places)/sizeof(*places)) navigate(w, places[index].path, true);
         return;
     }
-    int list_right = c.w - ExplorerPreviewWidth(c, aurora);
-    if (directory.count > (SIZE_T)visible_rows(c)) list_right -= UI_SB_W;
-    if (x >= SIDE_W && x < list_right && y >= TB_H + HDR_H && y < c.h - STATUS_H) {
-        int row = first + (y - TB_H - HDR_H) / ROW_H;
-        selection = (SIZE_T)row < directory.count ? row : -1;
-        if (selection < 0) {
-            ExplorerPreviewClear(&preview);
-            preview_selection = -1;
-        }
-        if (open) open_item(w);
-        InvalidateRect(w, NULL, FALSE);
+}
+
+static BOOL create_command_bar(HWND w)
+{
+    command_bar = CreateWindowExW(0, TOOLBARCLASSNAMEW, NULL,
+                                  WS_CHILD | WS_VISIBLE | TBSTYLE_FLAT | TBSTYLE_LIST | TBSTYLE_TOOLTIPS,
+                                  0, 0, 0, 0, w, (HMENU)(INT_PTR)99,
+                                  GetModuleHandleW(NULL), NULL);
+    if (!command_bar) return FALSE;
+    SendMessageW(command_bar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
+    static const WCHAR labels[] = L"Back\0Forward\0Up\0Copy\0Paste\0New folder\0New text document\0";
+    int first_string = (int)SendMessageW(command_bar, TB_ADDSTRINGW, 0, (LPARAM)labels);
+    if (first_string < 0) {
+        DestroyWindow(command_bar);
+        command_bar = NULL;
+        return FALSE;
     }
+    static const int ids[] = {
+        CMD_EXPLORER_BACK, CMD_EXPLORER_FORWARD, CMD_EXPLORER_UP, CMD_EXPLORER_COPY,
+        CMD_EXPLORER_PASTE, CMD_EXPLORER_NEW_FOLDER, CMD_EXPLORER_NEW_FILE,
+    };
+    TBBUTTON buttons[ARRAYSIZE(ids)];
+    memset(buttons, 0, sizeof(buttons));
+    for (int i = 0; i < ARRAYSIZE(ids); ++i) {
+        buttons[i].iBitmap = -1;
+        buttons[i].idCommand = ids[i];
+        buttons[i].fsState = TBSTATE_ENABLED;
+        buttons[i].fsStyle = BTNS_BUTTON | BTNS_AUTOSIZE | BTNS_SHOWTEXT;
+        buttons[i].iString = first_string + i;
+    }
+    if (!SendMessageW(command_bar, TB_ADDBUTTONSW, ARRAYSIZE(buttons), (LPARAM)buttons)) {
+        DestroyWindow(command_bar);
+        command_bar = NULL;
+        return FALSE;
+    }
+    update_command_bar();
+    return TRUE;
 }
 
 static void fonts(HWND w)
@@ -516,21 +727,108 @@ static void fonts(HWND w)
                        ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Inter");
     bold = CreateFontW(-px(13), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0,
                        ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Inter");
+    if (file_list) SendMessageW(file_list, WM_SETFONT, (WPARAM)font, TRUE);
+}
+
+static LRESULT CALLBACK file_list_keys(HWND h, UINT msg, WPARAM wp, LPARAM lp,
+                                       UINT_PTR subclass, DWORD_PTR parent)
+{
+    (void)subclass;
+    if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
+        bool control = GetKeyState(VK_CONTROL) < 0;
+        bool alt = GetKeyState(VK_MENU) < 0;
+        if ((control && (wp == 'C' || wp == 'X' || wp == 'V')) ||
+            (alt && (wp == VK_LEFT || wp == VK_RIGHT)) || wp == VK_BACK ||
+            wp == VK_RETURN || wp == VK_F5)
+            return SendMessageW((HWND)parent, msg, wp, lp);
+    }
+    return DefSubclassProc(h, msg, wp, lp);
+}
+
+static BOOL create_file_list(HWND w)
+{
+    file_list = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, NULL,
+                                WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_SHOWSELALWAYS | LVS_SINGLESEL,
+                                0, 0, 0, 0, w, (HMENU)(INT_PTR)100, GetModuleHandleW(NULL), NULL);
+    if (!file_list) return FALSE;
+    SetWindowSubclass(file_list, file_list_keys, 1, (DWORD_PTR)w);
+    SendMessageW(file_list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0,
+                 LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP);
+    const WCHAR *labels[] = {L"Name", L"Type", L"Size"};
+    const int widths[] = {360, 140, 120};
+    for (int i = 0; i < 3; ++i) {
+        LVCOLUMNW column = {.mask = LVCF_TEXT | LVCF_WIDTH, .cx = px(widths[i]), .pszText = (LPWSTR)labels[i]};
+        if (SendMessageW(file_list, LVM_INSERTCOLUMNW, i, (LPARAM)&column) < 0) {
+            DestroyWindow(file_list);
+            file_list = NULL;
+            return FALSE;
+        }
+    }
+    scale_file_list_columns();
+    populate_file_list();
+    layout_file_list(w);
+    return TRUE;
 }
 
 static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
+    case WM_CREATE:
+        if (!create_command_bar(w)) return -1;
+        if (!create_file_list(w)) {
+            DestroyWindow(command_bar);
+            command_bar = NULL;
+            return -1;
+        }
+        return 0;
+    case WM_COMMAND:
+        switch (LOWORD(wp)) {
+        case CMD_EXPLORER_BACK: back(w); break;
+        case CMD_EXPLORER_FORWARD: forward(w); break;
+        case CMD_EXPLORER_UP: up(w); break;
+        case CMD_EXPLORER_COPY: copy_item(w, false); break;
+        case CMD_EXPLORER_PASTE: paste_files(w); break;
+        case CMD_EXPLORER_NEW_FOLDER: create_item(w, true); break;
+        case CMD_EXPLORER_NEW_FILE: create_item(w, false); break;
+        default: break;
+        }
+        return 0;
+    case WM_NOTIFY: {
+        NMHDR *header = (NMHDR *)lp;
+        if (!header || header->hwndFrom != file_list) break;
+        if (header->code == LVN_ITEMCHANGED) {
+            NMLISTVIEW *change = (NMLISTVIEW *)lp;
+            if (change->iItem >= 0 && (change->uChanged & LVIF_STATE)) {
+                if (change->uNewState & LVIS_SELECTED) selection = change->iItem;
+                else if ((change->uOldState & LVIS_SELECTED) && selection == change->iItem) selection = -1;
+                update_command_bar();
+                preview_selection = -1;
+                if (selection < 0) ExplorerPreviewClear(&preview);
+                InvalidateRect(w, NULL, FALSE);
+            }
+            return 0;
+        }
+        if (header->code == NM_DBLCLK) {
+            open_item(w);
+            return 0;
+        }
+        break;
+    }
     case WM_PAINT:
         paint(w);
         return 0;
     case WM_THEMECHANGED:
-    case WM_SYSCOLORCHANGE:
         InvalidateRect(w, NULL, FALSE);
         return 0;
+    case WM_SYSCOLORCHANGE: {
+        /* Let the default procedure refresh the native child controls. */
+        LRESULT result = DefWindowProcW(w, msg, wp, lp);
+        InvalidateRect(w, NULL, FALSE);
+        return result;
+    }
     case WM_LBUTTONDOWN:
     case WM_LBUTTONDBLCLK:
-        mouse(w, msg == WM_LBUTTONDBLCLK, lp);
+        mouse(w, lp);
         return 0;
     case WM_LBUTTONUP: {
         GdiRect c = client(w);
@@ -543,10 +841,12 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     case WM_MOUSEWHEEL:
         scroll_to(w, first - 3 * (short)HIWORD(wp) / WHEEL_DELTA);
         return 0;
+    case WM_SYSKEYDOWN:
     case WM_KEYDOWN:
         if (GetKeyState(VK_MENU) < 0 && wp == VK_LEFT) { back(w); return 0; }
         if (GetKeyState(VK_MENU) < 0 && wp == VK_RIGHT) { forward(w); return 0; }
-        if (GetKeyState(VK_CONTROL) < 0 && wp == 'C') { copy_item(w); return 0; }
+        if (GetKeyState(VK_CONTROL) < 0 && wp == 'C') { copy_item(w, false); return 0; }
+        if (GetKeyState(VK_CONTROL) < 0 && wp == 'X') { copy_item(w, true); return 0; }
         if (GetKeyState(VK_CONTROL) < 0 && wp == 'V') { paste_files(w); return 0; }
         if (wp == VK_BACK) { up(w); return 0; }
         if (wp == VK_RETURN) { open_item(w); return 0; }
@@ -555,9 +855,9 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             int next = selection + (wp == VK_UP ? -1 : 1);
             if (next >= 0 && (SIZE_T)next < directory.count) {
                 selection = next;
-                if (next < first) scroll_to(w, next);
-                else if (next >= first + visible_rows(client(w))) scroll_to(w, next - visible_rows(client(w)) + 1);
-                else InvalidateRect(w, NULL, FALSE);
+                select_file_row(next);
+                update_command_bar();
+                InvalidateRect(w, NULL, FALSE);
             }
             return 0;
         }
@@ -566,23 +866,32 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         RECT *r = (RECT *)lp;
         clear_row_icons();
         fonts(w);
+        scale_file_list_columns();
+        populate_file_list();
         SetWindowPos(w, NULL, r->left, r->top, r->right-r->left, r->bottom-r->top, SWP_NOZORDER | SWP_NOACTIVATE);
         return 0;
     }
     case WM_SIZE:
+        layout_file_list(w);
         scroll_to(w, first);
         break;
     case WM_SETTINGCHANGE:
     case WM_ACTIVATE:
         aurora = ExplorerPreviewIsAurora();
         refresh_file_icons();
+        layout_file_list(w);
         InvalidateRect(w, NULL, FALSE);
         break;
     case WM_TIMER:
-        if (wp == 1 && refresh_file_icons()) InvalidateRect(w, NULL, FALSE);
+        if (wp == 1) {
+            update_command_bar();
+            if (refresh_file_icons()) InvalidateRect(w, NULL, FALSE);
+        }
         return 0;
     case WM_DESTROY:
         KillTimer(w, 1);
+        if (file_list) SendMessageW(file_list, LVM_SETIMAGELIST, LVSIL_SMALL, 0);
+        if (file_images) { ImageList_Destroy(file_images); file_images = NULL; }
         PostQuitMessage(0);
         return 0;
     }
@@ -602,6 +911,7 @@ int main(void)
     refresh_file_icons();
 
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    InitCommonControls();
     HINSTANCE instance = GetModuleHandleW(NULL);
     WNDCLASSW cls = {
         .style = CS_DBLCLKS, .lpfnWndProc = window_proc, .hInstance = instance,
@@ -624,6 +934,7 @@ int main(void)
                             NULL, NULL, instance, NULL);
     if (!w) return 1;
     fonts(w);
+    select_file_row(selection);
     SetTimer(w, 1, 1000, NULL);
     ShowWindow(w, SW_SHOW);
     UpdateWindow(w);

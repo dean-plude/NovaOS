@@ -2170,9 +2170,13 @@ static void shell_recycle_namespace_contract(void)
     CHECK(enumerated == 2 && found_first && found_second);
     if (!item_pidl[0] || !item_pidl[1]) goto done;
 
-    const void *selection[] = {item_pidl[0]};
+    /* Restore a multi-selection where the first original path is free and the
+       second one collides. The shell menu must restore the first item, fail on
+       the second, and leave the colliding entry in the Bin. */
+    const void *selection[] = {item_pidl[0], item_pidl[1]};
     GetUIObjectOfFn get_ui_object = (GetUIObjectOfFn)VT(recycle_folder, 10);
-    CHECK(get_ui_object(recycle_folder, NULL, 1, selection, &iid_context_menu, NULL,
+    CHECK(get_ui_object(recycle_folder, NULL, ARRAYSIZE(selection), selection,
+                        &iid_context_menu, NULL,
                         &restore_context) == S_OK && restore_context);
     if (!restore_context) goto done;
     restore_menu = CreatePopupMenu();
@@ -2190,9 +2194,20 @@ static void shell_recycle_namespace_contract(void)
               ARRAYSIZE(restore_verb)) == S_OK && !strcmp(restore_verb, "restore"));
     CMINVOKECOMMANDINFO restore_invoke = {.cbSize = sizeof(restore_invoke),
         .fMask = CMIC_MASK_FLAG_NO_UI, .hwnd = GetDesktopWindow()};
-    CHECK(((IContextMenu *)restore_context)->lpVtbl->InvokeCommand(
-              (IContextMenu *)restore_context, &restore_invoke) == S_OK &&
-          shell_test_file_matches(first_source, "namespace restore"));
+    CHECK(write_shell_test_file(second_source, "existing replacement"));
+    HRESULT multi_restore = ((IContextMenu *)restore_context)->lpVtbl->InvokeCommand(
+        (IContextMenu *)restore_context, &restore_invoke);
+    CHECK(FAILED(multi_restore));
+    CHECK(shell_test_file_matches(first_source, "namespace restore"));
+    CHECK(shell_test_file_matches(second_source, "existing replacement"));
+    WCHAR remaining_id[SHELL32_RECYCLE_ID_CAP] = {0};
+    WCHAR remaining_name[MAX_PATH] = {0}, remaining_original[MAX_PATH] = {0};
+    CHECK(Shell32RecycleQuery(NULL, TRUE, 0, remaining_id, remaining_name,
+                              remaining_original, NULL, NULL) == S_OK &&
+          !lstrcmpW(remaining_original, second_source));
+    CHECK(Shell32RecycleQuery(NULL, TRUE, 1, remaining_id, remaining_name,
+                              remaining_original, NULL, NULL) ==
+          HRESULT_FROM_WIN32(ERROR_NO_MORE_FILES));
 
     const void *root_selection[] = {root_item};
     CHECK(get_ui_object(parent, NULL, 1, root_selection, &iid_context_menu, NULL,
@@ -2215,10 +2230,11 @@ static void shell_recycle_namespace_contract(void)
         .fMask = CMIC_MASK_FLAG_NO_UI, .hwnd = GetDesktopWindow()};
     CHECK(((IContextMenu *)empty_context)->lpVtbl->InvokeCommand(
               (IContextMenu *)empty_context, &empty_invoke) == S_OK &&
-          GetFileAttributesW(second_source) == INVALID_FILE_ATTRIBUTES);
+          shell_test_file_matches(second_source, "existing replacement"));
     SHQUERYRBINFO remaining = {.cbSize = sizeof(remaining)};
     CHECK(SHQueryRecycleBinW(L"C:\\", &remaining) == S_OK &&
           remaining.i64NumItems == 0 && remaining.i64Size == 0);
+    CHECK(DeleteFileW(second_source));
 
 done:
     if (restore_menu) DestroyMenu(restore_menu);

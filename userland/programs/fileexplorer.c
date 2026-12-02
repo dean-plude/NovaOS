@@ -1801,8 +1801,10 @@ static void layout_file_list(HWND w)
                      SWP_NOZORDER | SWP_NOACTIVATE);
     }
     if (navigation_background)
-        SetWindowPos(navigation_background, HWND_BOTTOM, 0, content_y, side_width,
-                     content_height, SWP_NOACTIVATE);
+        /* It was created before the TreeView and headings, so leave it at the
+         * back of the child z-order while it only tracks the sidebar bounds. */
+        SetWindowPos(navigation_background, NULL, 0, content_y, side_width,
+                     content_height, SWP_NOZORDER | SWP_NOACTIVATE);
     if (file_list) {
         int list_inset = px(23), list_top_inset = px(13);
         SendMessageW(file_list, LVM_SETBKCOLOR, 0, RGB(250, 250, 250));

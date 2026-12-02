@@ -23,6 +23,7 @@ GDIP INT WINAPI GdipDisposeImage(GpImage *);
 GDIP INT WINAPI GdipCreateFromHDC(HDC, GpGraphics **);
 GDIP INT WINAPI GdipDrawImageRectI(GpGraphics *, GpImage *, INT, INT, INT, INT);
 GDIP INT WINAPI GdipDeleteGraphics(GpGraphics *);
+GDIP INT WINAPI GdipCreateHBITMAPFromBitmap(GpImage *, HBITMAP *, DWORD);
 
 static ULONG_PTR gdiplus;
 
@@ -141,8 +142,58 @@ static void read_icon(ExplorerPreview *preview, LPCWSTR path, bool cursor)
     }
 }
 
+static void clear_presentation(ExplorerPreview *preview)
+{
+    if (preview->bitmap_window && IsWindow(preview->bitmap_window))
+        SendMessageW(preview->bitmap_window, STM_SETIMAGE, IMAGE_BITMAP, 0);
+    if (preview->icon_window && IsWindow(preview->icon_window))
+        SendMessageW(preview->icon_window, STM_SETICON, 0, 0);
+    if (preview->type_window && IsWindow(preview->type_window)) SetWindowTextW(preview->type_window, L"");
+    if (preview->size_window && IsWindow(preview->size_window)) SetWindowTextW(preview->size_window, L"");
+    if (preview->bitmap_window && IsWindow(preview->bitmap_window)) ShowWindow(preview->bitmap_window, SW_HIDE);
+    if (preview->icon_window && IsWindow(preview->icon_window)) ShowWindow(preview->icon_window, SW_HIDE);
+    if (preview->presentation_bitmap) DeleteObject(preview->presentation_bitmap);
+    preview->presentation_bitmap = NULL;
+    preview->bitmap_window = preview->icon_window = NULL;
+    preview->type_window = preview->size_window = NULL;
+}
+
+static void set_utf8_text(HWND window, const char *text)
+{
+    if (!window || !IsWindow(window)) return;
+    WCHAR wide[128];
+    if (!text || !*text || !MultiByteToWideChar(CP_UTF8, 0, text, -1, wide, ARRAYSIZE(wide)))
+        wide[0] = 0;
+    SetWindowTextW(window, wide);
+}
+
+void ExplorerPreviewPresent(ExplorerPreview *preview, HWND bitmap_window, HWND icon_window,
+                            HWND type_window, HWND size_window)
+{
+    if (!preview) return;
+    clear_presentation(preview);
+    preview->bitmap_window = bitmap_window;
+    preview->icon_window = icon_window;
+    preview->type_window = type_window;
+    preview->size_window = size_window;
+    set_utf8_text(type_window, preview->type);
+    set_utf8_text(size_window, preview->size);
+
+    if (preview->image && bitmap_window && IsWindow(bitmap_window))
+        GdipCreateHBITMAPFromBitmap(preview->image, &preview->presentation_bitmap, 0xFFFFFFFFu);
+    if (preview->presentation_bitmap) {
+        SendMessageW(bitmap_window, STM_SETIMAGE, IMAGE_BITMAP, (LPARAM)preview->presentation_bitmap);
+        ShowWindow(bitmap_window, SW_SHOW);
+    } else if (preview->icon && icon_window && IsWindow(icon_window)) {
+        SendMessageW(icon_window, STM_SETICON, (WPARAM)preview->icon, 0);
+        ShowWindow(icon_window, SW_SHOW);
+    }
+}
+
 void ExplorerPreviewClear(ExplorerPreview *preview)
 {
+    if (!preview) return;
+    clear_presentation(preview);
     if (preview->image) GdipDisposeImage(preview->image);
     if (preview->icon) {
         if (preview->cursor) DestroyCursor(preview->icon);
@@ -165,7 +216,8 @@ void ExplorerPreviewLoad(ExplorerPreview *preview, const ExplorerEntry *entry, L
         else if (!lstrcmpiW(extension, L".ico")) read_icon(preview, path, false);
         else if (!lstrcmpiW(extension, L".cur")) read_icon(preview, path, true);
     }
-    if (!preview->image && !preview->icon) preview->icon = ExplorerFileIcon(path, entry->attributes, pack, 96);
+    /* Keep a shell icon available if converting a decoded image to HBITMAP fails. */
+    if (!preview->icon) preview->icon = ExplorerFileIcon(path, entry->attributes, pack, 96);
 }
 
 bool ExplorerPreviewDraw(const ExplorerPreview *preview, HDC dc, RECT card, RECT mark)

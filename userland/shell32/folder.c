@@ -382,6 +382,24 @@ static BOOL path_is_child(LPCWSTR parent, LPCWSTR path)
     return TRUE;
 }
 
+/* This filesystem namespace emits one SHITEMID per path.  Reject truncated,
+   chained, or unterminated caller PIDLs before decoding the path. */
+static BOOL pidl_single_path(const void *pidl, WCHAR *out)
+{
+    if (!pidl || !out) return FALSE;
+    const BYTE *bytes = pidl;
+    WORD cb = *(const WORD *)bytes;
+    if (cb < 4 || (cb & 1) || cb > 2 + 2 * MAX_PATH) return FALSE;
+    if (*(const WORD *)(bytes + cb) != 0) return FALSE;
+    const WCHAR *text = (const WCHAR *)(bytes + 2);
+    UINT capacity = (cb - 2) / sizeof(WCHAR);
+    UINT length = 0;
+    while (length < capacity && text[length]) ++length;
+    if (!length || length == capacity) return FALSE;
+    for (UINT i = 0; i <= length; ++i) out[i] = text[i];
+    return TRUE;
+}
+
 static HRESULT WINAPI f_uiobj(Folder *f, HWND w, UINT n, const void **items, REFIID iid, UINT *res, void **out)
 {
     (void)w; (void)res;
@@ -403,8 +421,8 @@ static HRESULT WINAPI f_uiobj(Folder *f, HWND w, UINT n, const void **items, REF
     }
     HRESULT hr = S_OK;
     for (UINT i = 0; i < n; ++i) {
-        pidl_path(items[i], paths[i]);
-        if (!path_is_child(f->path, paths[i]) || item_attrs(paths[i]) == 0) {
+        if (!pidl_single_path(items[i], paths[i]) ||
+            !path_is_child(f->path, paths[i]) || item_attrs(paths[i]) == 0) {
             hr = E_INVALIDARG_;
             break;
         }

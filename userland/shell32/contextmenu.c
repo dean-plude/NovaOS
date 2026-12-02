@@ -58,6 +58,8 @@ static HRESULT STDMETHODCALLTYPE context_query_menu(IContextMenu *iface, HMENU t
                                                       UINT first, UINT last, UINT flags)
 {
     ShellContextMenu *menu = (ShellContextMenu *)iface;
+    /* A failed/empty query must not leave command IDs from an older menu live. */
+    menu->command_count = 0;
     if (!target) return E_INVALIDARG_;
     if (flags & (CMF_DEFAULTONLY | CMF_NOVERBS)) return S_OK;
     if (last < first) return S_OK;
@@ -99,13 +101,16 @@ static BOOL wide_equal(LPCWSTR left, LPCWSTR right)
 
 static UINT resolve_verb(LPCMINVOKECOMMANDINFO info)
 {
+    BOOL has_wide = (info->fMask & CMIC_MASK_UNICODE) &&
+                    info->cbSize >= sizeof(CMINVOKECOMMANDINFOEX);
     ULONG_PTR raw = (ULONG_PTR)info->lpVerb;
-    if (!(raw >> 16)) return (UINT)raw;
-    if ((info->fMask & CMIC_MASK_UNICODE) && info->cbSize >= sizeof(CMINVOKECOMMANDINFOEX)) {
+    if (info->lpVerb && !(raw >> 16)) return (UINT)raw;
+    if (has_wide) {
         LPCWSTR verb = ((LPCMINVOKECOMMANDINFOEX)info)->lpVerbW;
+        ULONG_PTR raw_wide = (ULONG_PTR)verb;
+        if (verb && !(raw_wide >> 16)) return (UINT)raw_wide;
         if (wide_equal(verb, L"open")) return 0;
         if (wide_equal(verb, L"copy")) return 1;
-        return UINT_MAX;
     }
     if (ascii_equal(info->lpVerb, "open")) return 0;
     if (ascii_equal(info->lpVerb, "copy")) return 1;

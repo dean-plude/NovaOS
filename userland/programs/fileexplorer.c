@@ -2287,6 +2287,7 @@ static void start_search(HWND w)
         }
         update_preview_panel(w);
         update_command_bar();
+        set_status("");
         return;
     }
     WCHAR query[MAX_PATH], root[MAX_PATH] = L"C:\\";

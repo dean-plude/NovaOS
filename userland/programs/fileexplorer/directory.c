@@ -5,9 +5,11 @@
 
 bool ExplorerJoinPath(WCHAR path[MAX_PATH], const WCHAR *directory, const WCHAR *name)
 {
+    if (!path || !directory || !name) return false;
     size_t prefix = wcslen(directory), len = wcslen(name);
     bool separator = prefix && directory[prefix - 1] != L'\\';
-    if (prefix + separator + len >= MAX_PATH) return false;
+    if (prefix >= MAX_PATH || len >= MAX_PATH ||
+        prefix + (size_t)separator > MAX_PATH - 1 - len) return false;
     memmove(path, directory, prefix * sizeof(*path));
     if (separator) path[prefix++] = L'\\';
     memcpy(path + prefix, name, (len + 1) * sizeof(*path));
@@ -16,6 +18,7 @@ bool ExplorerJoinPath(WCHAR path[MAX_PATH], const WCHAR *directory, const WCHAR 
 
 void ExplorerParentPath(WCHAR path[MAX_PATH])
 {
+    if (!path) return;
     size_t size = wcslen(path);
     if (size <= 3) {
         path[0] = 0;
@@ -28,6 +31,7 @@ void ExplorerParentPath(WCHAR path[MAX_PATH])
 
 void ExplorerFreeDirectory(ExplorerDirectory *directory)
 {
+    if (!directory) return;
     free(directory->entries);
     memset(directory, 0, sizeof(*directory));
 }
@@ -55,12 +59,29 @@ static int compare_entries(const void *a, const void *b)
     return CompareStringOrdinal(left->name, -1, right->name, -1, TRUE) - CSTR_EQUAL;
 }
 
-static bool read_drives(ExplorerDirectory *directory)
+static DWORD last_error_or(DWORD fallback)
+{
+    DWORD error = GetLastError();
+    return error == ERROR_SUCCESS ? fallback : error;
+}
+
+static bool read_drives(ExplorerDirectory *directory, DWORD *error)
 {
     DWORD length = GetLogicalDriveStringsW(0, NULL);
-    if (!length || length > MAX_PATH) return false;
+    if (!length) {
+        *error = last_error_or(ERROR_GEN_FAILURE);
+        return false;
+    }
+    if (length > MAX_PATH) {
+        *error = ERROR_INSUFFICIENT_BUFFER;
+        return false;
+    }
     WCHAR drives[MAX_PATH];
-    if (GetLogicalDriveStringsW(MAX_PATH, drives) >= MAX_PATH) return false;
+    DWORD copied = GetLogicalDriveStringsW(MAX_PATH, drives);
+    if (!copied || copied >= MAX_PATH) {
+        *error = last_error_or(ERROR_INSUFFICIENT_BUFFER);
+        return false;
+    }
     SIZE_T capacity = 0;
     for (const WCHAR *drive = drives; *drive; drive += wcslen(drive) + 1) {
         ExplorerEntry entry = { .attributes = FILE_ATTRIBUTE_DIRECTORY };
@@ -71,25 +92,53 @@ static bool read_drives(ExplorerDirectory *directory)
             entry.free_bytes = free_bytes.QuadPart;
             entry.bytes = total.QuadPart;
         }
-        if (!append_entry(directory, &entry, &capacity)) return false;
+        if (!append_entry(directory, &entry, &capacity)) {
+            *error = ERROR_NOT_ENOUGH_MEMORY;
+            return false;
+        }
     }
+    *error = ERROR_SUCCESS;
     return true;
 }
 
-static bool read_folder(ExplorerDirectory *directory, const WCHAR *path)
+static bool read_folder(ExplorerDirectory *directory, const WCHAR *path, DWORD *error)
 {
     DWORD length = GetFullPathNameW(path, MAX_PATH, directory->path, NULL);
-    if (!length || length >= MAX_PATH) return false;
-    DWORD attributes = GetFileAttributesW(directory->path);
-    if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY))
+    if (!length) {
+        *error = last_error_or(ERROR_GEN_FAILURE);
         return false;
+    }
+    if (length >= MAX_PATH) {
+        *error = ERROR_FILENAME_EXCED_RANGE;
+        return false;
+    }
+    DWORD attributes = GetFileAttributesW(directory->path);
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        *error = last_error_or(ERROR_PATH_NOT_FOUND);
+        return false;
+    }
+    if (!(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        *error = ERROR_DIRECTORY;
+        return false;
+    }
     WCHAR pattern[MAX_PATH];
-    if (!ExplorerJoinPath(pattern, directory->path, L"*")) return false;
+    if (!ExplorerJoinPath(pattern, directory->path, L"*")) {
+        *error = ERROR_FILENAME_EXCED_RANGE;
+        return false;
+    }
     WIN32_FIND_DATAW data;
     HANDLE iterator = FindFirstFileW(pattern, &data);
-    if (iterator == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND;
+    if (iterator == INVALID_HANDLE_VALUE) {
+        DWORD code = GetLastError();
+        if (code == ERROR_FILE_NOT_FOUND) {
+            *error = ERROR_SUCCESS;
+            return true;
+        }
+        *error = code == ERROR_SUCCESS ? ERROR_GEN_FAILURE : code;
+        return false;
+    }
     SIZE_T capacity = 0;
-    DWORD error = ERROR_SUCCESS;
+    DWORD scan_error = ERROR_SUCCESS;
     do {
         if (!wcscmp(data.cFileName, L".") || !wcscmp(data.cFileName, L"..")) continue;
         ExplorerEntry entry = {
@@ -98,26 +147,35 @@ static bool read_folder(ExplorerDirectory *directory, const WCHAR *path)
         };
         wcscpy(entry.name, data.cFileName);
         if (!append_entry(directory, &entry, &capacity)) {
-            error = ERROR_NOT_ENOUGH_MEMORY;
+            scan_error = ERROR_NOT_ENOUGH_MEMORY;
             break;
         }
     } while (FindNextFileW(iterator, &data));
-    if (!error && GetLastError() != ERROR_NO_MORE_FILES) error = GetLastError();
+    if (!scan_error && GetLastError() != ERROR_NO_MORE_FILES)
+        scan_error = last_error_or(ERROR_GEN_FAILURE);
     FindClose(iterator);
-    if (error) return false;
+    if (scan_error) {
+        *error = scan_error;
+        return false;
+    }
     if (directory->count > 1) qsort(directory->entries, directory->count, sizeof(*directory->entries), compare_entries);
+    *error = ERROR_SUCCESS;
     return true;
 }
 
 bool ExplorerReadDirectory(ExplorerDirectory *directory, const WCHAR *path)
 {
+    if (!directory) return false;
     ExplorerDirectory next = {0};
-    bool read = path && *path ? read_folder(&next, path) : read_drives(&next);
+    DWORD error = ERROR_SUCCESS;
+    bool read = path && *path ? read_folder(&next, path, &error) : read_drives(&next, &error);
     if (read) {
         ExplorerFreeDirectory(directory);
+        next.error = ERROR_SUCCESS;
         *directory = next;
     } else {
         ExplorerFreeDirectory(&next);
+        directory->error = error == ERROR_SUCCESS ? ERROR_GEN_FAILURE : error;
     }
     return read;
 }

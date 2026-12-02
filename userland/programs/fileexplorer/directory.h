@@ -16,8 +16,11 @@ typedef struct {
     WCHAR path[MAX_PATH]; /* empty means This PC */
     ExplorerEntry *entries;
     SIZE_T count;
+    DWORD error; /* ERROR_SUCCESS on success; failed refresh preserves prior entries and reports here */
 } ExplorerDirectory;
 
+/* Initialize the model to zero before first use. A failed refresh leaves its
+ * current path/entries intact and stores the Win32 failure code in error. */
 bool ExplorerReadDirectory(ExplorerDirectory *directory, const WCHAR *path);
 void ExplorerFreeDirectory(ExplorerDirectory *directory);
 bool ExplorerJoinPath(WCHAR path[MAX_PATH], const WCHAR *directory, const WCHAR *name);

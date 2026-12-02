@@ -280,6 +280,27 @@ static SIZE_T active_item_count(void)
            home_view ? recent_items.count : directory.count;
 }
 
+static BOOL file_list_uses_owner_data(void)
+{
+    return file_list && (GetWindowLongPtrW(file_list, GWL_STYLE) & LVS_OWNERDATA);
+}
+
+static BOOL set_file_list_item_count(SIZE_T count, BOOL reset_selection)
+{
+    if (!file_list) return FALSE;
+    if (!file_list_uses_owner_data()) {
+        if (reset_selection) SendMessageW(file_list, LVM_DELETEALLITEMS, 0, 0);
+        return TRUE;
+    }
+    if (reset_selection) {
+        /* Dropping the owner-data count to zero also clears its per-row
+         * selection state before a new model is attached. */
+        SendMessageW(file_list, LVM_SETITEMCOUNT, 0, 0);
+    }
+    int rows = count > INT_MAX ? INT_MAX : (int)count;
+    return SendMessageW(file_list, LVM_SETITEMCOUNT, rows, 0) != FALSE;
+}
+
 enum { OPTIONS_EDIT_ID = 1, OPTIONS_OK_ID = 2, OPTIONS_CANCEL_ID = 3 };
 
 static LRESULT CALLBACK options_dialog_proc(HWND window, UINT message, WPARAM wp, LPARAM lp)
@@ -1177,6 +1198,15 @@ static int compare_search_result(const ExplorerSearchResult *left,
 static void set_list_style(HWND w, int style, int size)
 {
     if (!file_list) return;
+    BOOL want_owner_data = style != LV_VIEW_TILE;
+    BOOL have_owner_data = file_list_uses_owner_data();
+    /* Tile view is not supported by the owner-data ListView contract because
+     * its content metadata is stored per item. Switch modes before changing
+     * the style, then let the ordinary item path populate Tile rows. */
+    if (have_owner_data != want_owner_data) {
+        if (have_owner_data) SendMessageW(file_list, LVM_SETITEMCOUNT, 0, 0);
+        else SendMessageW(file_list, LVM_DELETEALLITEMS, 0, 0);
+    }
     tile_view = style == LV_VIEW_TILE;
     list_style = tile_view ? LVS_ICON : style;
     icon_size = size;
@@ -1188,6 +1218,8 @@ static void set_list_style(HWND w, int style, int size)
                      style == LVS_REPORT);
     }
     LONG_PTR window_style = GetWindowLongPtrW(file_list, GWL_STYLE);
+    if (want_owner_data) window_style |= LVS_OWNERDATA;
+    else window_style &= ~LVS_OWNERDATA;
     /* The reference Details view is a headerless Name/Type listing. Sorting
      * stays available through the Sort command menu. */
     window_style |= LVS_NOCOLUMNHEADER;
@@ -1818,6 +1850,119 @@ static void install_image_lists(BOOL recent)
     file_large_images = large;
 }
 
+static void shell_type_text(LPCWSTR path, DWORD attributes, WCHAR *text, int capacity)
+{
+    SHFILEINFOW info = {0};
+    lstrcpynW(text, L"File", capacity);
+    if (path && path[0] && SHGetFileInfoW(path, attributes, &info, sizeof(info),
+            SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES) && info.szTypeName[0])
+        lstrcpynW(text, info.szTypeName, capacity);
+}
+
+static void file_list_text(int row, int column, WCHAR *text, int capacity)
+{
+    if (!text || capacity <= 0) return;
+    text[0] = 0;
+    if (row < 0) return;
+
+    if (search_view) {
+        if ((SIZE_T)row >= search_results.count) return;
+        ExplorerSearchResult *item = &search_results.results[row];
+        switch (column) {
+        case 0: lstrcpynW(text, item->entry.name, capacity); break;
+        case 1: lstrcpynW(text, item->path, capacity); break;
+        case 2: format_modified_time(&item->entry.last_write, text, capacity); break;
+        case 3:
+            if (!(item->entry.attributes & FILE_ATTRIBUTE_DIRECTORY))
+                size_text(text, capacity, item->entry.bytes);
+            break;
+        }
+        return;
+    }
+    if (recycle_view) {
+        if ((SIZE_T)row >= recycle_count) return;
+        ExplorerRecycleEntry *item = &recycle_entries[row];
+        switch (column) {
+        case 0: lstrcpynW(text, item->name, capacity); break;
+        case 1: lstrcpynW(text, item->original_path, capacity); break;
+        case 2: size_text(text, capacity, item->bytes); break;
+        case 3: shell_type_text(item->original_path, item->attributes, text, capacity); break;
+        }
+        return;
+    }
+    if (home_view) {
+        if ((SIZE_T)row >= recent_items.count) return;
+        ExplorerRecentEntry *item = &recent_items.entries[row];
+        switch (column) {
+        case 0: lstrcpynW(text, item->name, capacity); break;
+        case 1: lstrcpynW(text, item->path, capacity); break;
+        case 2: format_modified_time(&item->updated, text, capacity); break;
+        case 3: shell_type_text(item->path, item->attributes, text, capacity); break;
+        }
+        return;
+    }
+    if ((SIZE_T)row >= directory.count) return;
+    ExplorerEntry *item = &directory.entries[row];
+    switch (column) {
+    case 0:
+        lstrcpynW(text, item->name, capacity);
+        break;
+    case 1:
+        if (column_details || (item->attributes & FILE_ATTRIBUTE_DIRECTORY) ||
+            (!lstrcmpiW(wcsrchr(item->name, L'.') ? wcsrchr(item->name, L'.') : L"", L".txt") ||
+             !lstrcmpiW(wcsrchr(item->name, L'.') ? wcsrchr(item->name, L'.') : L"", L".md")))
+            lstrcpynW(text, column_details ? item->type_name :
+                     (item->attributes & FILE_ATTRIBUTE_DIRECTORY ? L"File folder" : L"Text Document"),
+                     capacity);
+        else
+            lstrcpynW(text, item->type_name, capacity);
+        break;
+    case 2:
+        if (column_details) format_modified_time(&item->last_write, text, capacity);
+        break;
+    case 3:
+        if (!directory.path[0] && item->capacity_known)
+            size_text(text, capacity, item->free_bytes);
+        else if (!(item->attributes & FILE_ATTRIBUTE_DIRECTORY))
+            size_text(text, capacity, item->bytes);
+        break;
+    }
+}
+
+static void file_list_get_display_info(NMLVDISPINFOW *display)
+{
+    if (!display) return;
+    LVITEMW *item = &display->item;
+    if ((item->mask & LVIF_TEXT) && item->pszText && item->cchTextMax > 0)
+        file_list_text(item->iItem, item->iSubItem, item->pszText, item->cchTextMax);
+    if (item->mask & LVIF_IMAGE)
+        item->iImage = file_images ? item->iItem : -1;
+}
+
+static BOOL insert_materialized_file_row(int row)
+{
+    WCHAR text[MAX_PATH];
+    file_list_text(row, 0, text, ARRAYSIZE(text));
+    LVITEMW item = {.mask = LVIF_TEXT | (file_images ? LVIF_IMAGE : 0),
+                    .iItem = row, .pszText = text,
+                    .iImage = file_images ? row : -1};
+    if (SendMessageW(file_list, LVM_INSERTITEMW, 0, (LPARAM)&item) < 0) return FALSE;
+    for (int column = 1; column < 4; ++column) {
+        file_list_text(row, column, text, ARRAYSIZE(text));
+        item.iSubItem = column;
+        SendMessageW(file_list, LVM_SETITEMTEXTW, row, (LPARAM)&item);
+    }
+    return TRUE;
+}
+
+static void populate_materialized_file_rows(void)
+{
+    SIZE_T count = active_item_count();
+    if (count > INT_MAX) count = INT_MAX;
+    for (SIZE_T row = 0; row < count; ++row)
+        if (!insert_materialized_file_row((int)row)) break;
+}
+
 static void populate_file_list(void)
 {
     if (!file_list) return;
@@ -1832,45 +1977,13 @@ static void populate_file_list(void)
         LVCOLUMNW column = {.mask = LVCF_TEXT, .pszText = (LPWSTR)labels[i]};
         SendMessageW(file_list, LVM_SETCOLUMNW, i, (LPARAM)&column);
     }
-    SendMessageW(file_list, LVM_DELETEALLITEMS, 0, 0);
+    set_file_list_item_count(0, TRUE);
     install_image_lists(FALSE);
-    bool images_ready = file_images != NULL;
-    for (SIZE_T i = 0; i < directory.count && i <= INT_MAX; ++i) {
-        ExplorerEntry *entry = &directory.entries[i];
-        LVITEMW item = {.mask = LVIF_TEXT | (images_ready ? LVIF_IMAGE : 0), .iItem = (int)i,
-                        .pszText = entry->name, .iImage = images_ready ? (int)i : -1};
-        if (SendMessageW(file_list, LVM_INSERTITEMW, 0, (LPARAM)&item) < 0) break;
-
-        WCHAR modified[64];
-        format_modified_time(&entry->last_write, modified, ARRAYSIZE(modified));
-        if (column_details) {
-            item.iSubItem = 1;
-            item.pszText = entry->type_name;
-            SendMessageW(file_list, LVM_SETITEMTEXTW, i, (LPARAM)&item);
-
-            item.iSubItem = 2;
-            item.pszText = modified;
-            SendMessageW(file_list, LVM_SETITEMTEXTW, i, (LPARAM)&item);
-        } else {
-            item.iSubItem = 1;
-            item.pszText = (entry->attributes & FILE_ATTRIBUTE_DIRECTORY) ? L"File folder" :
-                (!lstrcmpiW(wcsrchr(entry->name, L'.') ? wcsrchr(entry->name, L'.') : L"", L".txt") ||
-                 !lstrcmpiW(wcsrchr(entry->name, L'.') ? wcsrchr(entry->name, L'.') : L"", L".md"))
-                    ? L"Text Document" : entry->type_name;
-            SendMessageW(file_list, LVM_SETITEMTEXTW, i, (LPARAM)&item);
-            item.iSubItem = 2;
-            item.pszText = L"";
-            SendMessageW(file_list, LVM_SETITEMTEXTW, i, (LPARAM)&item);
-        }
-
-        WCHAR size[48];
-        if (!directory.path[0] && entry->capacity_known) size_text(size, ARRAYSIZE(size), entry->free_bytes);
-        else if (entry->attributes & FILE_ATTRIBUTE_DIRECTORY) size[0] = 0;
-        else size_text(size, ARRAYSIZE(size), entry->bytes);
-        item.iSubItem = 3;
-        item.pszText = column_details ? size : L"";
-        SendMessageW(file_list, LVM_SETITEMTEXTW, i, (LPARAM)&item);
+    if (file_list_uses_owner_data() && !set_file_list_item_count(directory.count, FALSE)) {
+        set_status("Could not display folder items");
+        return;
     }
+    if (!file_list_uses_owner_data()) populate_materialized_file_rows();
     if (selection >= 0 && (SIZE_T)selection < directory.count) {
         LVITEMW state = {.state = LVIS_SELECTED | LVIS_FOCUSED, .stateMask = LVIS_SELECTED | LVIS_FOCUSED};
         SendMessageW(file_list, LVM_SETITEMSTATE, selection, (LPARAM)&state);
@@ -1886,31 +1999,13 @@ static void populate_recycle_list(void)
         LVCOLUMNW column = {.mask = LVCF_TEXT, .pszText = (LPWSTR)labels[i]};
         SendMessageW(file_list, LVM_SETCOLUMNW, i, (LPARAM)&column);
     }
-    SendMessageW(file_list, LVM_DELETEALLITEMS, 0, 0);
+    set_file_list_item_count(0, TRUE);
     install_image_lists(FALSE);
-    BOOL images_ready = file_images != NULL;
-    for (SIZE_T i = 0; i < recycle_count && i <= INT_MAX; ++i) {
-        ExplorerRecycleEntry *entry = &recycle_entries[i];
-        LVITEMW item = {.mask = LVIF_TEXT | (images_ready ? LVIF_IMAGE : 0), .iItem = (int)i,
-                        .pszText = entry->name, .iImage = images_ready ? (int)i : -1};
-        if (SendMessageW(file_list, LVM_INSERTITEMW, 0, (LPARAM)&item) < 0) break;
-        item.iSubItem = 1;
-        item.pszText = entry->original_path;
-        SendMessageW(file_list, LVM_SETITEMTEXTW, i, (LPARAM)&item);
-        WCHAR size[48];
-        size_text(size, ARRAYSIZE(size), entry->bytes);
-        item.iSubItem = 2;
-        item.pszText = size;
-        SendMessageW(file_list, LVM_SETITEMTEXTW, i, (LPARAM)&item);
-        SHFILEINFOW info = {0};
-        WCHAR type[80] = L"File";
-        if (SHGetFileInfoW(entry->original_path, entry->attributes, &info, sizeof(info),
-                           SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES) && info.szTypeName[0])
-            lstrcpynW(type, info.szTypeName, ARRAYSIZE(type));
-        item.iSubItem = 3;
-        item.pszText = type;
-        SendMessageW(file_list, LVM_SETITEMTEXTW, i, (LPARAM)&item);
+    if (file_list_uses_owner_data() && !set_file_list_item_count(recycle_count, FALSE)) {
+        set_status("Could not display Recycle Bin items");
+        return;
     }
+    if (!file_list_uses_owner_data()) populate_materialized_file_rows();
     if (selection >= 0 && (SIZE_T)selection < recycle_count) {
         LVITEMW state = {.state = LVIS_SELECTED | LVIS_FOCUSED,
                          .stateMask = LVIS_SELECTED | LVIS_FOCUSED};
@@ -1927,31 +2022,13 @@ static void populate_home_list(void)
         LVCOLUMNW column = {.mask = LVCF_TEXT, .pszText = (LPWSTR)labels[i]};
         SendMessageW(file_list, LVM_SETCOLUMNW, i, (LPARAM)&column);
     }
-    SendMessageW(file_list, LVM_DELETEALLITEMS, 0, 0);
+    set_file_list_item_count(0, TRUE);
     install_image_lists(TRUE);
-    bool images_ready = file_images != NULL;
-    for (SIZE_T i = 0; i < recent_items.count && i <= INT_MAX; ++i) {
-        ExplorerRecentEntry *entry = &recent_items.entries[i];
-        LVITEMW item = {.mask = LVIF_TEXT | (images_ready ? LVIF_IMAGE : 0), .iItem = (int)i,
-                        .pszText = entry->name, .iImage = images_ready ? (int)i : -1};
-        if (SendMessageW(file_list, LVM_INSERTITEMW, 0, (LPARAM)&item) < 0) break;
-        item.iSubItem = 1;
-        item.pszText = entry->path;
-        SendMessageW(file_list, LVM_SETITEMTEXTW, i, (LPARAM)&item);
-        WCHAR date[64] = L"";
-        format_modified_time(&entry->updated, date, ARRAYSIZE(date));
-        item.iSubItem = 2;
-        item.pszText = date;
-        SendMessageW(file_list, LVM_SETITEMTEXTW, i, (LPARAM)&item);
-        SHFILEINFOW info = {0};
-        WCHAR type[80] = L"File";
-        if (SHGetFileInfoW(entry->path, entry->attributes, &info, sizeof(info),
-                           SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES) && info.szTypeName[0])
-            lstrcpynW(type, info.szTypeName, ARRAYSIZE(type));
-        item.iSubItem = 3;
-        item.pszText = type;
-        SendMessageW(file_list, LVM_SETITEMTEXTW, i, (LPARAM)&item);
+    if (file_list_uses_owner_data() && !set_file_list_item_count(recent_items.count, FALSE)) {
+        set_status("Could not display Home items");
+        return;
     }
+    if (!file_list_uses_owner_data()) populate_materialized_file_rows();
     if (selection >= 0 && (SIZE_T)selection < recent_items.count) {
         LVITEMW state = {.state = LVIS_SELECTED | LVIS_FOCUSED,
                          .stateMask = LVIS_SELECTED | LVIS_FOCUSED};
@@ -1968,29 +2045,13 @@ static void populate_search_list(void)
         LVCOLUMNW column = {.mask = LVCF_TEXT, .pszText = (LPWSTR)labels[i]};
         SendMessageW(file_list, LVM_SETCOLUMNW, i, (LPARAM)&column);
     }
-    SendMessageW(file_list, LVM_DELETEALLITEMS, 0, 0);
+    set_file_list_item_count(0, TRUE);
     install_image_lists(FALSE);
-    BOOL images_ready = file_images != NULL;
-    for (SIZE_T i = 0; i < search_results.count && i <= INT_MAX; ++i) {
-        ExplorerSearchResult *entry = &search_results.results[i];
-        LVITEMW item = {.mask = LVIF_TEXT | (images_ready ? LVIF_IMAGE : 0), .iItem = (int)i,
-                        .pszText = entry->entry.name, .iImage = images_ready ? (int)i : -1};
-        if (SendMessageW(file_list, LVM_INSERTITEMW, 0, (LPARAM)&item) < 0) break;
-        item.iSubItem = 1;
-        item.pszText = entry->path;
-        SendMessageW(file_list, LVM_SETITEMTEXTW, i, (LPARAM)&item);
-        WCHAR date[64];
-        format_modified_time(&entry->entry.last_write, date, ARRAYSIZE(date));
-        item.iSubItem = 2;
-        item.pszText = date;
-        SendMessageW(file_list, LVM_SETITEMTEXTW, i, (LPARAM)&item);
-        WCHAR size[48];
-        if (entry->entry.attributes & FILE_ATTRIBUTE_DIRECTORY) size[0] = 0;
-        else size_text(size, ARRAYSIZE(size), entry->entry.bytes);
-        item.iSubItem = 3;
-        item.pszText = size;
-        SendMessageW(file_list, LVM_SETITEMTEXTW, i, (LPARAM)&item);
+    if (file_list_uses_owner_data() && !set_file_list_item_count(search_results.count, FALSE)) {
+        set_status("Could not display search results");
+        return;
     }
+    if (!file_list_uses_owner_data()) populate_materialized_file_rows();
     if (selection >= 0 && (SIZE_T)selection < search_results.count) {
         LVITEMW state = {.state = LVIS_SELECTED | LVIS_FOCUSED,
                          .stateMask = LVIS_SELECTED | LVIS_FOCUSED};
@@ -2011,35 +2072,23 @@ static BOOL append_live_search_result(const ExplorerSearchResult *entry)
     search_results.results[index] = *entry;
     search_results.count = index + 1;
 
-    int image = -1;
     HICON placeholder = LoadIconW(NULL, (LPCWSTR)(UINT_PTR)IDI_APPLICATION);
     HICON small_icon = ExplorerFileIcon(entry->path, entry->entry.attributes, 16);
     if (file_images)
-        image = ImageList_AddIcon(file_images, small_icon ? small_icon : placeholder);
+        ImageList_AddIcon(file_images, small_icon ? small_icon : placeholder);
     if (small_icon) DestroyIcon(small_icon);
     HICON large_icon = ExplorerFileIcon(entry->path, entry->entry.attributes, icon_size);
     if (file_large_images)
         ImageList_AddIcon(file_large_images, large_icon ? large_icon : placeholder);
     if (large_icon) DestroyIcon(large_icon);
 
-    LVITEMW item = {.mask = LVIF_TEXT | (image >= 0 ? LVIF_IMAGE : 0),
-                    .iItem = (int)index, .pszText = search_results.results[index].entry.name,
-                    .iImage = image};
-    if (SendMessageW(file_list, LVM_INSERTITEMW, 0, (LPARAM)&item) < 0) return FALSE;
-    item.iSubItem = 1;
-    item.pszText = search_results.results[index].path;
-    SendMessageW(file_list, LVM_SETITEMTEXTW, index, (LPARAM)&item);
-    WCHAR date[64];
-    format_modified_time(&entry->entry.last_write, date, ARRAYSIZE(date));
-    item.iSubItem = 2;
-    item.pszText = date;
-    SendMessageW(file_list, LVM_SETITEMTEXTW, index, (LPARAM)&item);
-    WCHAR size[48];
-    if (entry->entry.attributes & FILE_ATTRIBUTE_DIRECTORY) size[0] = 0;
-    else size_text(size, ARRAYSIZE(size), entry->entry.bytes);
-    item.iSubItem = 3;
-    item.pszText = size;
-    SendMessageW(file_list, LVM_SETITEMTEXTW, index, (LPARAM)&item);
+    BOOL populated = file_list_uses_owner_data() ?
+        (BOOL)SendMessageW(file_list, LVM_SETITEMCOUNT, (WPARAM)search_results.count, 0) :
+        insert_materialized_file_row((int)index);
+    if (!populated) {
+        search_results.count = index;
+        return FALSE;
+    }
     ExplorerStatusSetItemCount(&status_bar, search_results.count);
     return TRUE;
 }
@@ -3713,7 +3762,7 @@ static BOOL create_file_list(HWND w)
 {
     file_list = CreateWindowExW(0, WC_LISTVIEWW, NULL,
                                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT |
-                                    LVS_NOCOLUMNHEADER | LVS_SHOWSELALWAYS,
+                                    LVS_NOCOLUMNHEADER | LVS_SHOWSELALWAYS | LVS_OWNERDATA,
                                 0, 0, 0, 0, w, (HMENU)(INT_PTR)100, GetModuleHandleW(NULL), NULL);
     if (!file_list) return FALSE;
     SetWindowSubclass(file_list, file_list_keys, 1, (DWORD_PTR)w);
@@ -3968,6 +4017,10 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             break;
         }
         if (header->hwndFrom != file_list) break;
+        if (header->code == LVN_GETDISPINFOW) {
+            file_list_get_display_info((NMLVDISPINFOW *)lp);
+            return 0;
+        }
         if (header->code == LVN_BEGINDRAG) {
             NMLISTVIEW *drag = (NMLISTVIEW *)lp;
             if (drag->iItem >= 0 &&

@@ -10,7 +10,8 @@
 #include <commctrl.h>
 #include <shellapi.h>
 
-enum { IC_FILE, IC_FOLDER, IC_EXE, IC_TEXT, IC_ARCHIVE, IC_IMAGE, IC_DLL, IC_DRIVE,
+enum { IC_FILE, IC_FOLDER, IC_FOLDER_OPEN, IC_EXE, IC_TEXT, IC_ARCHIVE, IC_IMAGE, IC_DLL, IC_DRIVE,
+       IC_RENAME,
        IC_DESKTOP, IC_DELETE, IC_RECYCLE, IC_RECYCLE_FULL, IC_NETWORK, IC_COUNT };
 
 static HIMAGELIST g_list[2];            /* large, small */
@@ -49,6 +50,12 @@ static void draw(Canvas *c, int kind)
         fill(c, 1, 4, 15, 14, 0xFFD9A21Fu);
         fill(c, 1, 6, 15, 14, 0xFFFFC94Au);
         break;
+    case IC_FOLDER_OPEN:
+        fill(c, 1, 3, 7, 5, 0xFFD9A21Fu);
+        fill(c, 1, 4, 15, 8, 0xFFD9A21Fu);
+        fill(c, 2, 7, 14, 14, 0xFFFFC94Au);
+        fill(c, 1, 10, 4, 15, 0xFFD9A21Fu);
+        break;
     case IC_DRIVE:
         box(c, 1, 5, 15, 12, 0xFF5F6368u, 0xFFBDC1C6u);
         fill(c, 2, 9, 14, 11, 0xFF9AA0A6u);
@@ -66,6 +73,13 @@ static void draw(Canvas *c, int kind)
         box(c, 4, 5, 12, 15, 0xFF5F6368u, 0xFFD8DDE2u);
         fill(c, 6, 7, 7, 13, 0xFF9299A0u);
         fill(c, 9, 7, 10, 13, 0xFF9299A0u);
+        break;
+    case IC_RENAME:
+        for (int step = 0; step < 8; ++step)
+            fill(c, 4 + step, 11 - step, 6 + step, 12 - step, 0xFF4C8BF5u);
+        fill(c, 2, 12, 6, 14, 0xFF5F6368u);
+        fill(c, 3, 11, 5, 12, 0xFF5F6368u);
+        fill(c, 10, 3, 12, 5, 0xFFB7DDF5u);
         break;
     case IC_RECYCLE:
     case IC_RECYCLE_FULL:
@@ -200,12 +214,14 @@ int sys_stock_icon_index(SHSTOCKICONID id)
     case SIID_DOCASSOC: return IC_FILE;
     case SIID_APPLICATION: return IC_EXE;
     case SIID_FOLDER:
-    case SIID_FOLDEROPEN: return IC_FOLDER;
+        return IC_FOLDER;
+    case SIID_FOLDEROPEN: return IC_FOLDER_OPEN;
     case SIID_DRIVEFIXED: return IC_DRIVE;
     case SIID_WORLD:
     case SIID_MYNETWORK: return IC_NETWORK;
     case SIID_RECYCLER: return IC_RECYCLE;
     case SIID_RECYCLERFULL: return IC_RECYCLE_FULL;
+    case SIID_RENAME: return IC_RENAME;
     case SIID_DELETE: return IC_DELETE;
     case SIID_DESKTOPPC: return IC_DESKTOP;
     default: return -1;

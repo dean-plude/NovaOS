@@ -8,7 +8,7 @@
 #define EXPLORER_TAB_LIMIT 128
 #define EXPLORER_TAB_HISTORY 32
 #define EXPLORER_TAB_LABEL 80
-#define EXPLORER_TAB_MIN_WIDTH 200
+#define EXPLORER_TAB_MIN_WIDTH 150
 #define EXPLORER_TAB_BUTTON_WIDTH 24
 
 typedef struct ExplorerTabState {
@@ -226,11 +226,11 @@ void ExplorerTabsLayout(ExplorerTabs *tabs, int x, int y, int width, int height)
     SendMessageW(tabs->control, TCM_SETMINTABWIDTH, 0,
                  MulDiv(EXPLORER_TAB_MIN_WIDTH, dpi, 96));
     SendMessageW(tabs->control, TCM_SETITEMSIZE, 0,
-                 MAKELONG(0, MulDiv(48, dpi, 96)));
+                 MAKELONG(0, MulDiv(36, dpi, 96)));
     SendMessageW(tabs->control, TCM_SETPADDING, 0,
                  MAKELONG(MulDiv(12, dpi, 96), MulDiv(6, dpi, 96)));
     int button_width = MulDiv(EXPLORER_TAB_BUTTON_WIDTH, dpi, 96);
-    int button_height = MulDiv(28, dpi, 96);
+    int button_height = MulDiv(24, dpi, 96);
     int gap = MulDiv(4, dpi, 96);
     SetWindowPos(tabs->control, NULL, x, y, width, height,
                  SWP_NOZORDER | SWP_NOACTIVATE);
@@ -479,12 +479,11 @@ BOOL ExplorerTabsDrawItem(ExplorerTabs *tabs, const DRAWITEMSTRUCT *item)
         (item->CtlID != EXPLORER_TABS_ID_ADD && item->CtlID != EXPLORER_TABS_ID_CLOSE))
         return FALSE;
     RECT r = item->rcItem;
-    if (item->itemState & ODS_SELECTED) {
-        HBRUSH brush = GetSysColorBrush(COLOR_3DLIGHT);
-        if (brush) FillRect(dc, &r, brush);
-    } else if (item->itemState & ODS_HOTLIGHT) {
-        HBRUSH brush = GetSysColorBrush(COLOR_HIGHLIGHT);
-        if (brush) FillRect(dc, &r, brush);
+    HBRUSH background = GetSysColorBrush(COLOR_BTNFACE);
+    if (background) FillRect(dc, &r, background);
+    if ((item->itemState & ODS_HOTLIGHT) && !(item->itemState & ODS_SELECTED)) {
+        HBRUSH hover = GetSysColorBrush(COLOR_3DLIGHT);
+        if (hover) FillRect(dc, &r, hover);
     }
     WCHAR symbol[2] = {item->CtlID == EXPLORER_TABS_ID_ADD ? L'+' : L'×', 0};
     HGDIOBJ old_font = tabs->button_font ? SelectObject(dc, tabs->button_font) : NULL;

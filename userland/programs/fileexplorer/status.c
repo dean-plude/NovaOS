@@ -48,7 +48,8 @@ void ExplorerStatusSetItemCount(ExplorerStatusBar *status, SIZE_T count)
 {
     if (!status || !status->window || !IsWindow(status->window)) return;
     WCHAR text[48];
-    swprintf(text, ARRAYSIZE(text), L"%llu items", (unsigned long long)count);
+    swprintf(text, ARRAYSIZE(text), count == 1 ? L"1 item" : L"%llu items",
+             (unsigned long long)count);
     text[ARRAYSIZE(text) - 1] = 0;
     SendMessageW(status->window, SB_SETTEXTW, 0, (LPARAM)text);
 }

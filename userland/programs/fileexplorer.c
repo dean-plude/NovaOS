@@ -36,7 +36,7 @@ static const GUID IID_EXPLORER_SHELL_FOLDER = {0x000214e6, 0x0000, 0x0000,
 
 #define EXPLORER_OPTIONS_CLASS L"LuceExplorerOptions"
 #define EXPLORER_OPTIONS_KEY L"Software\\NovaOS\\FileExplorer"
-#define EXPLORER_TABS_HEIGHT 48
+#define EXPLORER_TABS_HEIGHT 40
 #define EXPLORER_NAVIGATION_HEIGHT 40
 #define EXPLORER_COMMAND_HEIGHT 44
 static HWND options_edit;
@@ -1181,7 +1181,7 @@ static void layout_preview_panel(HWND w)
     place_preview_control(preview_attributes, x, y + 328, width, 20);
     place_preview_control(preview_prompt, x, image_y + 24, width, 48);
 
-    int buttons_y = client_height - 38;
+    int buttons_y = client_height - logical(px(24)) - 38;
     int button_width = (width - 8) / 2;
     place_preview_control(preview_open_button, x, buttons_y, button_width, 28);
     place_preview_control(preview_copy_button, x + button_width + 8, buttons_y, button_width, 28);
@@ -1682,10 +1682,11 @@ static void layout_file_list(HWND w)
     int tabs_height = px(EXPLORER_TABS_HEIGHT);
     int navigation_height = px(EXPLORER_NAVIGATION_HEIGHT);
     int command_height = px(EXPLORER_COMMAND_HEIGHT);
-    int navigation_width = px(170), search_width = px(220), side_width = px(220);
+    int navigation_width = px(170), search_width = px(220), side_width = px(260);
     int preview_width = show_details && width >= px(900) ? px(220) : 0;
     int status_top = height;
-    ExplorerTabsLayout(tabs, 0, 0, width, tabs_height);
+    int tabs_inset = px(8);
+    ExplorerTabsLayout(tabs, tabs_inset, 0, width - tabs_inset, tabs_height);
     if (width < navigation_width + px(160)) {
         navigation_width = width / 3;
         if (navigation_width < px(80)) navigation_width = width > px(80) ? px(80) : width;
@@ -1713,7 +1714,7 @@ static void layout_file_list(HWND w)
             SetWindowPos(search_bar, NULL, width - search_width, tabs_height + px(4),
                          search_width - px(8), px(32), SWP_NOZORDER | SWP_NOACTIVATE);
     }
-    int end_bar_width = px(180);
+    int end_bar_width = px(136);
     if (end_bar_width > width / 2) end_bar_width = width / 2;
     if (command_bar)
         SetWindowPos(command_bar, NULL, 0, tabs_height + navigation_height,
@@ -1722,8 +1723,15 @@ static void layout_file_list(HWND w)
     if (command_end_bar)
         SetWindowPos(command_end_bar, NULL, width - end_bar_width, tabs_height + navigation_height,
                      end_bar_width, command_height, SWP_NOZORDER | SWP_NOACTIVATE);
-    ExplorerStatusLayout(&status_bar, width, height, dpi);
+    int status_x = side_width;
+    int view_width = view_switch_bar ? px(150) : 0;
+    if (view_width > width) view_width = width;
+    int status_width = width - status_x - view_width;
+    if (status_width < 0) status_width = 0;
+    ExplorerStatusLayout(&status_bar, status_width, height, dpi);
     if (status_bar.window) {
+        SetWindowPos(status_bar.window, NULL, status_x, height - px(24), status_width,
+                     px(24), SWP_NOZORDER | SWP_NOACTIVATE);
         RECT status_rect;
         GetWindowRect(status_bar.window, &status_rect);
         MapWindowPoints(NULL, w, (POINT *)&status_rect, 2);
@@ -1731,9 +1739,9 @@ static void layout_file_list(HWND w)
     }
     if (view_switch_bar) {
         int status_height = height - status_top;
-        int view_width = width < px(100) ? width : px(100);
-        SetWindowPos(view_switch_bar, NULL, width - view_width, status_top,
-                     view_width, status_height, SWP_NOZORDER | SWP_NOACTIVATE);
+        int actual_view_width = width < px(150) ? width : px(150);
+        SetWindowPos(view_switch_bar, HWND_TOP, width - actual_view_width, status_top,
+                     actual_view_width, status_height, SWP_NOACTIVATE);
     }
     int content_y = tabs_height + navigation_height + command_height;
     int content_height = status_top - content_y;

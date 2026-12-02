@@ -2389,6 +2389,7 @@ static BOOL fonts(HWND w)
     for (unsigned i = 0; i < ARRAYSIZE(quick_access_labels); ++i)
         if (quick_access_labels[i]) SendMessageW(quick_access_labels[i], WM_SETFONT, (WPARAM)font, TRUE);
     if (navigation_bar) SendMessageW(navigation_bar, WM_SETFONT, (WPARAM)font, TRUE);
+    if (tabs) ExplorerTabsSetFont(tabs, font);
     return font != NULL;
 }
 

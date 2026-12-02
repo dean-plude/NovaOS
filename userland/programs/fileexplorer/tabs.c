@@ -7,7 +7,7 @@
 #define EXPLORER_TAB_LIMIT 128
 #define EXPLORER_TAB_HISTORY 32
 #define EXPLORER_TAB_LABEL 80
-#define EXPLORER_TAB_BUTTON_WIDTH 28
+#define EXPLORER_TAB_BUTTON_WIDTH 36
 
 typedef struct ExplorerTabState {
     WCHAR path[MAX_PATH];
@@ -158,7 +158,7 @@ ExplorerTabs *ExplorerTabsCreate(HWND parent, HINSTANCE instance, LPCWSTR initia
                                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                                        0, 0, 0, 0, parent,
                                        (HMENU)(INT_PTR)EXPLORER_TABS_ID_ADD, instance, NULL);
-    tabs->close_button = CreateWindowExW(0, L"BUTTON", L"×",
+    tabs->close_button = CreateWindowExW(0, L"BUTTON", L"x",
                                          WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                                          0, 0, 0, 0, parent,
                                          (HMENU)(INT_PTR)EXPLORER_TABS_ID_CLOSE, instance, NULL);
@@ -194,6 +194,14 @@ void ExplorerTabsLayout(ExplorerTabs *tabs, int x, int y, int width, int height)
     SetWindowPos(tabs->close_button, NULL, x + tab_width + button_width, y, button_width, height,
                  SWP_NOZORDER | SWP_NOACTIVATE);
     EnableWindow(tabs->close_button, tabs->count > 1);
+}
+
+void ExplorerTabsSetFont(ExplorerTabs *tabs, HFONT font)
+{
+    if (!tabs || !font) return;
+    SendMessageW(tabs->control, WM_SETFONT, (WPARAM)font, TRUE);
+    SendMessageW(tabs->add_button, WM_SETFONT, (WPARAM)font, TRUE);
+    SendMessageW(tabs->close_button, WM_SETFONT, (WPARAM)font, TRUE);
 }
 
 HWND ExplorerTabsWindow(const ExplorerTabs *tabs) { return tabs ? tabs->control : NULL; }

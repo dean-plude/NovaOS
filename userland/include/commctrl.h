@@ -478,12 +478,24 @@ typedef struct tagNMHEADERA { NMHDR hdr; int iItem, iButton; HDITEMA *pitem; } N
 #define LVFI_WRAP 0x0020
 #define LVSICF_NOINVALIDATEALL 0x00000001
 #define LVSICF_NOSCROLL 0x00000002
+#define LVM_FIRST 0x1000
 #define LV_VIEW_ICON 0
 #define LV_VIEW_DETAILS 1
 #define LV_VIEW_SMALLICON 2
 #define LV_VIEW_LIST 3
 #define LV_VIEW_TILE 4
-#define LVM_FIRST 0x1000
+#define LVTVIM_TILESIZE 0x00000001
+#define LVTVIM_COLUMNS 0x00000002
+#define LVTVIM_LABELMARGIN 0x00000004
+#define LVTVIF_AUTOSIZE 0x00000000
+#define LVTVIF_FIXEDWIDTH 0x00000001
+#define LVTVIF_FIXEDHEIGHT 0x00000002
+#define LVTVIF_FIXEDSIZE 0x00000003
+#define LVTVIF_EXTENDED 0x00000004
+#define LVM_SETTILEVIEWINFO (LVM_FIRST + 162)
+#define LVM_GETTILEVIEWINFO (LVM_FIRST + 163)
+#define LVM_SETTILEINFO (LVM_FIRST + 164)
+#define LVM_GETTILEINFO (LVM_FIRST + 165)
 #define LVM_GETBKCOLOR (LVM_FIRST + 0)
 #define LVM_SETBKCOLOR (LVM_FIRST + 1)
 #define LVM_GETIMAGELIST (LVM_FIRST + 2)
@@ -593,6 +605,8 @@ typedef struct tagNMHEADERA { NMHDR hdr; int iItem, iButton; HDITEMA *pitem; } N
 #define LVN_MARQUEEBEGIN (LVN_FIRST - 56)
 #define LVN_GETINFOTIPW (LVN_FIRST - 58)
 typedef struct tagLVITEMW { UINT mask; int iItem, iSubItem; UINT state, stateMask; LPWSTR pszText; int cchTextMax, iImage; LPARAM lParam; int iIndent, iGroupId; UINT cColumns; PUINT puColumns; int *piColFmt; int iGroup; } LVITEMW, *LPLVITEMW;
+typedef struct tagLVTILEVIEWINFO { UINT cbSize, dwMask, dwFlags; SIZE sizeTile; int cLines; RECT rcLabelMargin; } LVTILEVIEWINFO, *PLVTILEVIEWINFO;
+typedef struct tagLVTILEINFO { UINT cbSize; int iItem; UINT cColumns; PUINT puColumns; int *piColFmt; int iGroupId; } LVTILEINFO, *PLVTILEINFO;
 typedef struct tagLVCOLUMNW { UINT mask; int fmt, cx; LPWSTR pszText; int cchTextMax, iSubItem, iImage, iOrder, cxMin, cxDefault, cxIdeal; } LVCOLUMNW, *LPLVCOLUMNW;
 typedef struct tagLVHITTESTINFO { POINT pt; UINT flags; int iItem, iSubItem, iGroup; } LVHITTESTINFO, *LPLVHITTESTINFO;
 typedef struct tagLVFINDINFOW { UINT flags; LPCWSTR psz; LPARAM lParam; POINT pt; UINT vkDirection; } LVFINDINFOW, *LPFINDINFOW;

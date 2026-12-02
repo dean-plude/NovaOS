@@ -1168,6 +1168,76 @@ static void listview_ownerdata_count(void)
     FreeLibrary(comctl);
 }
 
+static void listview_tile_contract(void)
+{
+    HMODULE comctl = LoadLibraryA("comctl32.dll");
+    typedef void (WINAPI *InitCommonControlsFn)(void);
+    InitCommonControlsFn init = comctl ? (InitCommonControlsFn)GetProcAddress(comctl, "InitCommonControls") : NULL;
+    CHECK(init != NULL);
+    if (!init) { if (comctl) FreeLibrary(comctl); return; }
+    init();
+    HWND list = CreateWindowExW(0, WC_LISTVIEWW, NULL,
+                                WS_CHILD | WS_VISIBLE | LVS_REPORT,
+                                300, 300, 500, 220, GetDesktopWindow(), NULL,
+                                GetModuleHandleW(NULL), NULL);
+    CHECK(list != NULL);
+    if (list) {
+        for (int i = 0; i < 3; ++i) {
+            WCHAR name[32];
+            wsprintfW(name, L"Tile item %d", i);
+            LVITEMW item = {.mask = LVIF_TEXT, .iItem = i, .pszText = name};
+            CHECK(SendMessageW(list, LVM_INSERTITEMW, 0, (LPARAM)&item) == i);
+            LVITEMW sub = {.iItem = i, .iSubItem = 1, .pszText = L"Primary metadata"};
+            CHECK(SendMessageW(list, LVM_SETITEMTEXTW, i, (LPARAM)&sub));
+            sub.iSubItem = 2;
+            sub.pszText = L"Secondary metadata";
+            CHECK(SendMessageW(list, LVM_SETITEMTEXTW, i, (LPARAM)&sub));
+        }
+        LVTILEVIEWINFO view = {
+            .cbSize = sizeof(view),
+            .dwMask = LVTVIM_TILESIZE | LVTVIM_COLUMNS,
+            .dwFlags = LVTVIF_FIXEDSIZE,
+            .sizeTile = {.cx = 190, .cy = 88},
+            .cLines = 2,
+        };
+        CHECK(SendMessageW(list, LVM_SETTILEVIEWINFO, 0, (LPARAM)&view));
+        CHECK(SendMessageW(list, LVM_SETVIEW, LV_VIEW_TILE, 0) == 1);
+        CHECK(SendMessageW(list, LVM_GETVIEW, 0, 0) == LV_VIEW_TILE);
+        LVTILEVIEWINFO read_view = {.cbSize = sizeof(read_view), .dwMask = LVTVIM_TILESIZE | LVTVIM_COLUMNS};
+        CHECK(SendMessageW(list, LVM_GETTILEVIEWINFO, 0, (LPARAM)&read_view));
+        CHECK(read_view.sizeTile.cx == 190 && read_view.sizeTile.cy == 88 && read_view.cLines == 2);
+
+        UINT columns[] = {1, 2};
+        int formats[] = {LVCFMT_LEFT, LVCFMT_RIGHT};
+        LVTILEINFO tile = {.cbSize = sizeof(tile), .iItem = 1, .cColumns = 2,
+                           .puColumns = columns, .piColFmt = formats};
+        CHECK(SendMessageW(list, LVM_SETTILEINFO, 0, (LPARAM)&tile));
+        UINT read_columns[] = {0, 0};
+        int read_formats[] = {-1, -1};
+        LVTILEINFO read_tile = {.cbSize = sizeof(read_tile), .iItem = 1, .cColumns = 2,
+                                .puColumns = read_columns, .piColFmt = read_formats};
+        CHECK(SendMessageW(list, LVM_GETTILEINFO, 0, (LPARAM)&read_tile));
+        CHECK(read_tile.cColumns == 2 && read_columns[0] == 1 && read_columns[1] == 2 &&
+              read_formats[0] == LVCFMT_LEFT && read_formats[1] == LVCFMT_RIGHT);
+
+        RECT r0 = {.left = LVIR_BOUNDS}, r1 = {.left = LVIR_BOUNDS}, r2 = {.left = LVIR_BOUNDS};
+        CHECK(SendMessageW(list, LVM_GETITEMRECT, 0, (LPARAM)&r0));
+        CHECK(SendMessageW(list, LVM_GETITEMRECT, 1, (LPARAM)&r1));
+        CHECK(SendMessageW(list, LVM_GETITEMRECT, 2, (LPARAM)&r2));
+        CHECK(r1.left > r0.left && r2.top > r0.top);
+        LVHITTESTINFO hit = {.pt = {.x = (r1.left + r1.right) / 2, .y = (r1.top + r1.bottom) / 2}};
+        CHECK(SendMessageW(list, LVM_HITTEST, 0, (LPARAM)&hit) == 1 && (hit.flags & LVHT_ONITEM));
+        LVITEMW state = {.state = LVIS_SELECTED, .stateMask = LVIS_SELECTED};
+        CHECK(SendMessageW(list, LVM_SETITEMSTATE, 1, (LPARAM)&state));
+        CHECK(SendMessageW(list, LVM_GETITEMSTATE, 1, LVIS_SELECTED) & LVIS_SELECTED);
+        CHECK((DWORD)SendMessageW(list, LVM_GETITEMSPACING, FALSE, 0) != 0);
+        CHECK(SendMessageW(list, LVM_SETVIEW, LV_VIEW_DETAILS, 0) == 1);
+        CHECK(SendMessageW(list, LVM_GETVIEW, 0, 0) == LV_VIEW_DETAILS);
+        DestroyWindow(list);
+    }
+    FreeLibrary(comctl);
+}
+
 static void imagelist_resize_contract(void)
 {
     HIMAGELIST images = ImageList_Create(16, 16, ILC_COLOR32 | ILC_MASK, 1, 1);
@@ -2497,6 +2567,7 @@ int main(int argc, char **argv)
     treeview_ctrl_navigation_scroll();
     treeview_fullrow_selection_outline();
     listview_ownerdata_count();
+    listview_tile_contract();
     imagelist_resize_contract();
     header_unicode_format();
     header_ansi_notifications();

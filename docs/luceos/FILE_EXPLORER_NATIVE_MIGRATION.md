@@ -2,9 +2,9 @@
 
 Status: in progress. This document tracks the migration from the current
 process-owned Win32 window to the native controls and services available in
-LuceOS. The visual and behavior baseline is intentionally pending: the
-development host's browser service could not open `http://localhost:8000/`.
-No visual details are inferred from the unavailable prototype.
+LuceOS. Host Safari loaded `http://localhost:8000/` on 2026-12-02 and the
+initial Home view and several menus were inspected. The full interaction
+inventory and native runtime comparison remain open.
 
 ## Repository baseline
 
@@ -33,19 +33,19 @@ No visual details are inferred from the unavailable prototype.
 
 | ID | Reference | Status | Evidence / next action |
 | --- | --- | --- | --- |
-| ORACLE-01 | `http://localhost:8000/` initial window | BLOCKED | Host browser access unavailable on 2026-12-02. Retry when the host browser is available. |
-| ORACLE-02 | Interactions, menus, resize, views, search, preview, themes | TODO | Inventory only after opening the prototype; do not infer. |
-| ORACLE-03 | Screenshot/revision baseline | TODO | Capture screenshots and identify source revision after access. |
+| ORACLE-01 | `http://localhost:8000/` initial window | TESTED | Host Safari loaded the prototype. Home shows two Home tabs plus a New tab button, navigation/address/search row, command bar, left navigation, four quick access tiles, five Recent rows, count and view controls; the Details pane can be opened. |
+| ORACLE-02 | Interactions, menus, resize, views, search, preview, themes | IN_PROGRESS | New, Sort, View and More menus were inspected; More contains duplicate Select all entries, Open Terminal and Options. Options opens a display-name dialog containing “Utente” with Cancel/OK. Search results, selected-item details, resize/window states and themes remain unobserved. |
+| ORACLE-03 | Screenshot/revision baseline | IN_PROGRESS | The UI was inspected in host Safari, but durable screenshot files and prototype revision have not yet been recorded. |
 
 ## Initial component audit
 
 | Area | Observed state | Gap / ownership |
 | --- | --- | --- |
-| Explorer application | C, PE Win32 manifest; process-owned directory/history; custom full-window paint and hit testing | Replace application painter with standard controls after oracle mapping; app owns composition and navigation. |
+| Explorer application | C, PE Win32 manifest; process-owned directory/history; custom-painted toolbar/sidebar/preview/status | Main file rows now use a child `SysListView32` in report mode with native Name/Type/Size columns, Shell icons, selection, keyboard command forwarding and activation; remaining chrome still needs native migration after oracle mapping. |
 | Directory model | Real `FindFirstFileW` enumeration, drive enumeration, directory-first sorting | Preserve working code; test filesystem edge cases before expanding. |
 | Icons and previews | Existing Shell icon set and preview helpers | Audit provider behavior and resource lifetime against observed requirements. |
 | Toolbar | COMCTL32 Toolbar implementation exists | Audit native messages, state, dropdown, overflow, keyboard and accessibility behavior. |
-| ListView / TreeView / TabControl | All three controls are implemented (`listview.c`, `treeview.c`, and TabProc in `simple.c`) | ListView source includes owner-data, view, column, sort and edit-label paths; TreeView includes callback child enumeration and expansion notifications. TabControl stores image-list indices but current paint path draws text only, and its tab storage is capped at 64. Verify behavior against oracle and Windows contracts before selecting extensions. |
+| ListView / TreeView / TabControl | All three controls are implemented (`listview.c`, `treeview.c`, and TabProc in `simple.c`) | ListView source includes owner-data, view, column, sort and edit-label paths; TreeView includes callback child enumeration and expansion notifications. TabControl image-list rendering, dynamic item storage, and independent selection/focus state are implemented; verify behavior against oracle and Windows contracts. |
 | Shell namespace / file operations | Shell32 folder, browse, shell item and icon sources exist; app currently uses filesystem APIs and clipboard directly | Audit API coverage; connect observed flows through appropriate system services. |
 | Theme and DPI | App handles theme/system color and DPI messages; uses custom colors and GDI rendering | Migrate visual rendering to shared controls and theme APIs; verify DPI behavior. |
 
@@ -55,28 +55,120 @@ No visual details are inferred from the unavailable prototype.
 history. Normal navigation clears forward history, while Back and Forward move
 the current location between stacks only after a successful navigation. The
 standard `Alt+Left` and `Alt+Right` keyboard shortcuts trigger those actions.
-Runtime interaction coverage and the prototype's visible navigation controls
-remain unverified.
+Host Safari can access the prototype. Its Home view exposes Back, Forward, Up
+and Refresh controls; detailed navigation-state behavior still needs to be
+inventoried and compared with the native application.
+
+The first QEMU smoke pass exposed that modified arrows arrive through
+`WM_SYSKEYDOWN`; that dispatch is now handled. A subsequent boot after the
+integrated build clicked Documents → Downloads and verified the expected paths
+after `Alt+Left` and `Alt+Right` in screenshots under
+`build/explorer-nav-smoke/`. The latest cut/paste and Toolbar source edits
+followed that build and still need a consolidated run.
 
 Verification performed: `python3 tools/build_userland.py --check` accepted all
 140 DLL and 222 program manifests and found no ABI generation drift;
-`git diff --check` reported no whitespace errors. An initial build-script call
-used its help path and did not rebuild the image. The corrected
-`scripts/build-macos.sh --jobs 8` invocation then completed the integrated
-userland, kernel, bootloader and disk image build. Ccache reported 118/120
-cacheable hits (98.33%). This verifies compilation, not guest runtime
-navigation. The host browser/oracle remains unavailable.
+`git diff --check` reported no whitespace errors. The integrated
+`scripts/build-macos.sh --jobs 8` build completed for userland, kernel,
+bootloader and disk image before the latest clipboard and Toolbar edits. Ccache
+reported 128/171 cacheable hits (74.85%). A guest route test passed for Alt
+navigation; a later `dlltest.exe` launch attempt exited with command-not-found
+because that self-test program is not embedded in the system image. The local
+test disk now contains the built test executable and its DLL. The prototype is
+accessible in host Safari; its complete interaction baseline is still open.
 
 ## Shared-control source audit
+
+## Current implementation block
+
+- Explorer: reports the directory model's Win32 failure code, delegates paste
+  to SHFileOperation, and places the preferred copy/move effect beside
+  CF_HDROP data for Ctrl+C / Ctrl+X / Ctrl+V.
+- Directory model: failed refreshes preserve the current listing and record a
+  specific error; path construction is overflow-safe.
+- Shell32: exposes SHFileOperation A/W contracts in `shellapi.h`; recursive
+  file copy and deletion distinguish an empty directory from enumeration
+  failure, propagate child failures, prevent copying a directory into itself
+  or a descendant, and reject directory reparse copies without traversing the
+  target. ANSI single destinations are NUL-terminated strings; multi-target
+  operations require source/destination lists with matching lengths.
+- Shell namespace: IEnumIDList clone/skip/next semantics and error propagation
+  are corrected; the independent `dlltest.exe` test artifact covers them and
+  recursive Shell file operations.
+- COMCTL32: TabControl image-list entries render with captions, dynamic storage
+  supports more than 64 items, and selection/focus indices remain independent;
+  ComboBoxEx notifications follow the selected ANSI or Unicode format. Toolbar
+  `TB_SETBUTTONWIDTH` validates and applies width limits; owner-data ListView
+  count updates honor `LVSICF_NOINVALIDATEALL`; TreeView returns its prior
+  extended style; Header and ComboBoxEx controls preserve and report their
+  Unicode setting; ImageList resizing preserves the old list on allocation
+  failure and is declared in the public common-control header; Property Sheet
+  page addition reports failures and rolls back partial insertions.
+- Shell and USER32: invalid `SHGetImageList` selectors are rejected; the
+  folder picker validates edited paths when `BIF_RETURNONLYFSDIRS` is set;
+  `SetClipboardData` now requires an open clipboard session; malformed
+  cross-process drop packets are rejected before OLE or `WM_DROPFILES` sees
+  them; per-monitor point conversion follows the target window’s DPI context.
+  Extended `MapVirtualKeyEx` round-trips E0/E1 key prefixes.
+  ScrollInfo messages validate `SCROLLINFO.cbSize`; `UpdateWindow` paints only
+  its target, and `MsgWaitForMultipleObjectsEx` honors the requested queue mask.
+  `IEnumShellItems::Next` validates its result and fetched-count pointers;
+  `IShellLink::GetPath` validates and clears its output buffer. `SetParent`
+  preserves `WS_CHILD`/`WS_POPUP`; `GetParent` reports the desktop parent for
+  child-style windows, and Explorer forwards system color changes to its
+  native child list. `GetMonitorInfo` validates structure sizes, and recursive
+  Shell deletion removes directory reparse points as leaves.
+- Dialog and OLE: `IFileDialog::SetFileTypes` validates and safely copies
+  filter descriptions; `RegisterDragDrop` propagates window-property failures
+  and releases the target reference on registration failure; the OLE
+  `IEnumFORMATETC` enumerator validates pointers, avoids skip overflow and
+  checks clone outputs.
+- Direct2D: `ID2D1Bitmap::CopyFromMemory` validates destination bounds and
+  source row pitch before copying pixels; render targets expose the GDI
+  interop interface through QueryInterface and report support through GetDC;
+  surface wrapping checks explicit pixel-format compatibility; path geometry
+  checks polygon-array allocation failures and rejects fully clipped paths
+  before integer-bound conversion.
+- GDI and WinRT: `GetCharWidth32W` validates the output/range contract and
+  handles the maximum character-code boundary; `PolyBezier` and
+  `PolyBezierTo` validate point-array layout; DIB palette changes synchronize
+  pending GDI pixels before recoloring, and print page failures propagate;
+  DOS timestamp helpers use local time and validate required pointers;
+  `GetLocaleInfoA` validates its output buffer and size;
+  `IInspectable::GetIids` validates and initializes output pointers.
+- OLE/COM: `IBindCtx::EnumObjectParam` yields a snapshot enumerator; custom
+  marshaler size-query failures now propagate through `CoMarshalInterface`.
+- UXTheme resource parsing now checks named entries with the PE format’s
+  case-sensitive UTF-16 ordering.
+- Property System: memory store count reads are synchronized; setting a value
+  prepares its deep copy before mutating the store and guards capacity growth
+  against integer overflow. `dlltest.exe` now includes independent checks for
+  these contracts as well as Shell folder enumeration, recursive file
+  operations, Toolbar width constraints, TreeView styles, owner-data ListView
+  repaint flags, Header Unicode settings, ImageList resize behavior,
+  clipboard lifecycle, Shell item enumeration and icon-list selectors, and
+  invalid File Dialog filter fields.
+- Build dependencies: the CMake userland target now tracks vendored XAML, WIL
+  and MS STL inputs (including extensionless MS STL headers) so changes to
+  those sources invalidate the generated userland file list. The outer CMake
+  reconfigure/build still needs to verify this dependency change.
+
+The latest `scripts/build-macos.sh --jobs 8` image predates the current source
+block. A complete `build_userland.py --wm-surfaces-only` pass is in progress;
+then the kernel image and one consolidated QEMU run must be refreshed. The
+regular system image omits `dlltest.exe` because its manifest marks it
+self-test-only; the test binary, `xpwin.exe`, DLL and disposable filesystem
+fixtures will be refreshed in `build/explorer-nav-smoke/data.img` before that
+run.
 
 The initial `rg --files` pass missed TabControl because it is implemented in
 `comctl32/simple.c`, not a separately named tab source. The targeted source
 review found native ListView and TreeView handlers for several of the expected
 Windows message families. This is an inventory of code paths, not a claim that
-the contracts pass. TabControl currently retains image indices but the paint
-routine shown in `simple.c` renders labels without those images; storage is a
-fixed 64 entries. Whether either limitation affects Explorer is pending the
-oracle inventory.
+the contracts pass. TabControl paints stored image-list indices with their
+labels and now grows its item storage dynamically. Whether Explorer requires
+tabs, and their exact appearance and behavior, remains pending the oracle
+inventory.
 
 ## Work sequence
 

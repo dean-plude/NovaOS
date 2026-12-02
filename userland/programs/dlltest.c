@@ -483,6 +483,47 @@ static void toolbar_wrap_layout(void)
     FreeLibrary(comctl);
 }
 
+static void statusbar_parts_and_text(void)
+{
+    HMODULE comctl = LoadLibraryA("comctl32.dll");
+    typedef void (WINAPI *InitCommonControlsFn)(void);
+    InitCommonControlsFn init = comctl ? (InitCommonControlsFn)GetProcAddress(comctl, "InitCommonControls") : NULL;
+    CHECK(init != NULL);
+    if (!init) { if (comctl) FreeLibrary(comctl); return; }
+    init();
+    HWND status = CreateWindowExW(0, STATUSCLASSNAMEW, NULL,
+                                  WS_CHILD | WS_VISIBLE, 0, 0, 320, 24,
+                                  GetDesktopWindow(), NULL, GetModuleHandleW(NULL), NULL);
+    CHECK(status != NULL);
+    if (!status) { FreeLibrary(comctl); return; }
+
+    int edges[] = {80, 200, -1};
+    CHECK(SendMessageW(status, SB_SETPARTS, ARRAYSIZE(edges), (LPARAM)edges));
+    int actual[3] = {0};
+    CHECK(SendMessageW(status, SB_GETPARTS, ARRAYSIZE(actual), (LPARAM)actual) == ARRAYSIZE(edges));
+    CHECK(actual[0] == edges[0] && actual[1] == edges[1] && actual[2] == edges[2]);
+
+    const WCHAR label[] = L"Ready \u2713";
+    CHECK(SendMessageW(status, SB_SETTEXTW, 1, (LPARAM)label));
+    WCHAR text[32] = {0};
+    LRESULT packed = SendMessageW(status, SB_GETTEXTW, 1, (LPARAM)text);
+    CHECK(LOWORD(packed) == ARRAYSIZE(label) - 1);
+    CHECK(wcscmp(text, label) == 0);
+    CHECK(LOWORD(SendMessageW(status, SB_GETTEXTLENGTHW, 1, 0)) == ARRAYSIZE(label) - 1);
+
+    RECT before = {0}, after = {0};
+    CHECK(SendMessageW(status, SB_GETRECT, 2, (LPARAM)&before));
+    CHECK(before.right > before.left);
+    CHECK(SetWindowPos(status, NULL, 0, 0, 400, 24, SWP_NOZORDER | SWP_NOACTIVATE));
+    CHECK(SendMessageW(status, SB_GETPARTS, ARRAYSIZE(actual), (LPARAM)actual) == ARRAYSIZE(edges));
+    CHECK(actual[0] == edges[0] && actual[1] == edges[1] && actual[2] == edges[2]);
+    CHECK(SendMessageW(status, SB_GETRECT, 2, (LPARAM)&after));
+    CHECK(after.right > after.left && after.right > before.right);
+
+    DestroyWindow(status);
+    FreeLibrary(comctl);
+}
+
 static void tab_capacity(void)
 {
     HMODULE comctl = LoadLibraryA("comctl32.dll");
@@ -1363,6 +1404,7 @@ int main(int argc, char **argv)
     shell_file_operations();
     toolbar_button_width();
     toolbar_wrap_layout();
+    statusbar_parts_and_text();
     tab_capacity();
     treeview_extended_style();
     treeview_ctrl_navigation_scroll();

@@ -58,6 +58,7 @@ static WCHAR pending_search_query[MAX_PATH];
 static WCHAR last_search_root[MAX_PATH];
 static BOOL pending_search;
 static HWND command_bar;
+static HIMAGELIST command_images;
 static HWND address_bar;
 static HWND navigation_tree;
 static HWND file_list;
@@ -2103,15 +2104,38 @@ static BOOL create_command_bar(HWND w)
         command_bar = NULL;
         return FALSE;
     }
+    int stock_image_indexes[] = {I_IMAGENONE, I_IMAGENONE, I_IMAGENONE};
+    command_images = ImageList_Create(px(16), px(16), ILC_COLOR32 | ILC_MASK, 3, 0);
+    if (command_images) {
+        static const struct { int command; SHSTOCKICONID icon; } stock_icons[] = {
+            {CMD_EXPLORER_RENAME, SIID_RENAME},
+            {CMD_EXPLORER_DELETE, SIID_DELETE},
+            {CMD_EXPLORER_NEW_MENU, SIID_FOLDER},
+        };
+        for (unsigned i = 0; i < ARRAYSIZE(stock_icons); ++i) {
+            SHSTOCKICONINFO info = {.cbSize = sizeof(info)};
+            if (SUCCEEDED(SHGetStockIconInfo(stock_icons[i].icon,
+                                              SHGSI_ICON | SHGSI_SMALLICON, &info)) && info.hIcon) {
+                stock_image_indexes[i] = ImageList_AddIcon(command_images, info.hIcon);
+                DestroyIcon(info.hIcon);
+            }
+        }
+        SendMessageW(command_bar, TB_SETIMAGELIST, 0, (LPARAM)command_images);
+    }
     static const int ids[] = {
         CMD_EXPLORER_BACK, CMD_EXPLORER_FORWARD, CMD_EXPLORER_UP, CMD_EXPLORER_CUT,
         CMD_EXPLORER_COPY, CMD_EXPLORER_PASTE, CMD_EXPLORER_RENAME, CMD_EXPLORER_DELETE,
         CMD_EXPLORER_NEW_MENU, CMD_EXPLORER_SORT, CMD_EXPLORER_VIEW, CMD_EXPLORER_MORE,
     };
+    const int image_ids[] = {
+        I_IMAGENONE, I_IMAGENONE, I_IMAGENONE, I_IMAGENONE,
+        I_IMAGENONE, I_IMAGENONE, stock_image_indexes[0], stock_image_indexes[1],
+        stock_image_indexes[2], I_IMAGENONE, I_IMAGENONE, I_IMAGENONE,
+    };
     TBBUTTON buttons[ARRAYSIZE(ids)];
     memset(buttons, 0, sizeof(buttons));
     for (int i = 0; i < ARRAYSIZE(ids); ++i) {
-        buttons[i].iBitmap = -1;
+        buttons[i].iBitmap = command_images && image_ids[i] >= 0 ? image_ids[i] : I_IMAGENONE;
         buttons[i].idCommand = ids[i];
         buttons[i].fsState = TBSTATE_ENABLED;
         buttons[i].fsStyle = BTNS_BUTTON | BTNS_AUTOSIZE | BTNS_SHOWTEXT;
@@ -2125,6 +2149,8 @@ static BOOL create_command_bar(HWND w)
     if (!SendMessageW(command_bar, TB_ADDBUTTONSW, ARRAYSIZE(buttons), (LPARAM)buttons)) {
         DestroyWindow(command_bar);
         command_bar = NULL;
+        if (command_images) ImageList_Destroy(command_images);
+        command_images = NULL;
         return FALSE;
     }
     update_command_bar();
@@ -2608,6 +2634,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         }
         if (file_images) { ImageList_Destroy(file_images); file_images = NULL; }
         if (file_large_images) { ImageList_Destroy(file_large_images); file_large_images = NULL; }
+        if (command_images) { ImageList_Destroy(command_images); command_images = NULL; }
         ExplorerFreeSearch(&search_results);
         PostQuitMessage(0);
         return 0;

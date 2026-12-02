@@ -1761,6 +1761,12 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             navigate(w, quick_paths[index], true);
             return 0;
         }
+        if (LOWORD(wp) == CMD_EXPLORER_NEW_MENU || LOWORD(wp) == CMD_EXPLORER_SORT ||
+            LOWORD(wp) == CMD_EXPLORER_VIEW) {
+            UINT command = show_popup(w, command_bar, LOWORD(wp));
+            if (command) handle_popup_command(w, command);
+            return 0;
+        }
         if (ExplorerTabsHandleCommand(tabs, LOWORD(wp))) {
             update_command_bar();
             layout_file_list(w);

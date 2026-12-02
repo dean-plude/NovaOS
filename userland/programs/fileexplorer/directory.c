@@ -23,6 +23,26 @@ void ExplorerParentPath(WCHAR path[MAX_PATH])
     size_t size = wcslen(path);
     while (size > 3 && path[size - 1] == L'\\') --size;
 
+    /* Preserve the trailing slash on an extended DOS drive root.  The
+     * generic UNC/drive logic below would otherwise turn its parent into
+     * the invalid `\\?\C:` form. */
+    if (size >= 7 && path[0] == L'\\' && path[1] == L'\\' &&
+        path[2] == L'?' && path[3] == L'\\' &&
+        ((path[4] >= L'A' && path[4] <= L'Z') ||
+         (path[4] >= L'a' && path[4] <= L'z')) &&
+        path[5] == L':' && path[6] == L'\\') {
+        if (size == 7) {
+            path[0] = 0;
+            return;
+        }
+        size_t separator = size;
+        while (separator > 7 && path[separator - 1] != L'\\') --separator;
+        if (separator <= 7) size = 7;
+        else size = separator - 1;
+        path[size] = 0;
+        return;
+    }
+
     /* A UNC share has no lexical parent on the filesystem.  Walking one
      * level above it would manufacture an invalid \\server path. */
     size_t server_start = 2;

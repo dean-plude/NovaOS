@@ -298,13 +298,27 @@ BOOL ExplorerTabsHandleCommand(ExplorerTabs *tabs, int command_id)
         }
         return TRUE;
     }
-    if (!SendMessageW(tabs->control, TCM_DELETEITEM, index, 0)) return TRUE;
+    int next = index + 1 < tabs->count ? (int)index + 1 : (int)index - 1;
+    tabs->current = next;
+    SendMessageW(tabs->control, TCM_SETCURSEL, next, 0);
+    if (!request_navigation(tabs)) {
+        /* Keep the closing tab and its independent history intact when the
+           replacement location no longer exists or cannot be opened. */
+        tabs->current = (int)index;
+        SendMessageW(tabs->control, TCM_SETCURSEL, index, 0);
+        return TRUE;
+    }
+    if (!SendMessageW(tabs->control, TCM_DELETEITEM, index, 0)) {
+        tabs->current = (int)index;
+        SendMessageW(tabs->control, TCM_SETCURSEL, index, 0);
+        request_navigation(tabs);
+        return TRUE;
+    }
     memmove(tabs->items + index, tabs->items + index + 1,
             (tabs->count - index - 1) * sizeof(*tabs->items));
     --tabs->count;
-    tabs->current = (int)(index < tabs->count ? index : tabs->count - 1);
+    tabs->current = next > (int)index ? next - 1 : next;
     SendMessageW(tabs->control, TCM_SETCURSEL, tabs->current, 0);
     EnableWindow(tabs->close_button, tabs->count > 1);
-    request_navigation(tabs);
     return TRUE;
 }

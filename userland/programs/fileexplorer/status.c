@@ -11,6 +11,7 @@ BOOL ExplorerStatusCreate(ExplorerStatusBar *status, HWND parent, int control_id
                                   0, 0, 0, 0, parent, (HMENU)(INT_PTR)control_id,
                                   GetModuleHandleW(NULL), NULL);
     if (!window) return FALSE;
+    SendMessageW(window, SB_SETBKCOLOR, 0, RGB(243, 243, 243));
     if (font) SendMessageW(window, WM_SETFONT, (WPARAM)font, FALSE);
     status->parent = parent;
     status->window = window;

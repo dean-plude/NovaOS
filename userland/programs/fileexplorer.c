@@ -36,12 +36,12 @@ static const GUID IID_EXPLORER_SHELL_FOLDER = {0x000214e6, 0x0000, 0x0000,
 
 #define EXPLORER_OPTIONS_CLASS L"LuceExplorerOptions"
 #define EXPLORER_OPTIONS_KEY L"Software\\NovaOS\\FileExplorer"
-#define EXPLORER_TABS_HEIGHT 40
-#define EXPLORER_NAVIGATION_HEIGHT 40
+#define EXPLORER_TABS_HEIGHT 37
+#define EXPLORER_NAVIGATION_HEIGHT 46
 #define EXPLORER_COMMAND_HEIGHT 44
-#define EXPLORER_TABS_TOP_GAP 22
-#define EXPLORER_TABS_NAV_GAP 14
-#define EXPLORER_NAV_COMMAND_GAP 18
+#define EXPLORER_TABS_TOP_GAP 15
+#define EXPLORER_TABS_NAV_GAP 6
+#define EXPLORER_NAV_COMMAND_GAP 12
 static HWND options_edit;
 static BOOL options_saved;
 static WCHAR options_value[128];
@@ -1073,7 +1073,7 @@ static BOOL create_navigation_tree(HWND w)
         }
     }
     SendMessageW(navigation_tree, TVM_SETITEMHEIGHT, px(52), 0);
-    SendMessageW(navigation_tree, TVM_SETBKCOLOR, 0, RGB(245, 245, 245));
+    SendMessageW(navigation_tree, TVM_SETBKCOLOR, 0, RGB(243, 243, 243));
     SendMessageW(navigation_tree, TVM_SETTEXTCOLOR, 0, RGB(35, 35, 35));
     sync_navigation_selection();
     return TRUE;
@@ -1711,29 +1711,29 @@ static void layout_file_list(HWND w)
     int address_right = search_visible ? width - search_width - px(8) : width - px(8);
     if (address_right < address_left) address_right = address_left;
     if (breadcrumb)
-        ExplorerBreadcrumbLayout(breadcrumb, address_left, navigation_y + px(4),
-                                 address_right - address_left, px(32));
+        ExplorerBreadcrumbLayout(breadcrumb, address_left, navigation_y + px(7),
+                                 address_right - address_left, px(36));
     if (address_bar)
-        SetWindowPos(address_bar, NULL, address_left, navigation_y + px(4),
-                     address_right - address_left, px(32), SWP_NOZORDER | SWP_NOACTIVATE);
+        SetWindowPos(address_bar, NULL, address_left, navigation_y + px(7),
+                     address_right - address_left, px(36), SWP_NOZORDER | SWP_NOACTIVATE);
     if (address_bar) ShowWindow(address_bar, address_edit_mode ? SW_SHOW : SW_HIDE);
     if (breadcrumb)
         ShowWindow(ExplorerBreadcrumbWindow(breadcrumb), address_edit_mode ? SW_HIDE : SW_SHOW);
     if (search_bar) {
         ShowWindow(search_bar, search_visible ? SW_SHOW : SW_HIDE);
         if (search_visible)
-            SetWindowPos(search_bar, NULL, width - search_width, navigation_y + px(4),
-                         search_width - px(8), px(32), SWP_NOZORDER | SWP_NOACTIVATE);
+            SetWindowPos(search_bar, NULL, width - search_width, navigation_y + px(7),
+                         search_width - px(8), px(36), SWP_NOZORDER | SWP_NOACTIVATE);
     }
     int end_bar_width = px(136);
     if (end_bar_width > width / 2) end_bar_width = width / 2;
     if (command_bar)
-        SetWindowPos(command_bar, NULL, px(16), command_y + px(6),
-                     width - end_bar_width - px(16), command_height - px(12),
+        SetWindowPos(command_bar, NULL, px(16), command_y,
+                     width - end_bar_width - px(16), command_height,
                      SWP_NOZORDER | SWP_NOACTIVATE);
     if (command_end_bar)
-        SetWindowPos(command_end_bar, NULL, width - end_bar_width, command_y + px(6),
-                     end_bar_width, command_height - px(12), SWP_NOZORDER | SWP_NOACTIVATE);
+        SetWindowPos(command_end_bar, NULL, width - end_bar_width, command_y,
+                     end_bar_width, command_height, SWP_NOZORDER | SWP_NOACTIVATE);
     int status_x = side_width;
     int view_width = view_switch_bar ? view_switch_size.cx : 0;
     if (view_width > width) view_width = width;
@@ -1765,7 +1765,7 @@ static void layout_file_list(HWND w)
         SetWindowPos(navigation_tree, NULL, 0, content_y, side_width, content_height,
                      SWP_NOZORDER | SWP_NOACTIVATE);
     if (file_list) {
-        int list_inset = px(22), list_top_inset = px(10);
+        int list_inset = px(18), list_top_inset = px(6);
         SendMessageW(file_list, LVM_SETBKCOLOR, 0, RGB(250, 250, 250));
         SendMessageW(file_list, LVM_SETTEXTBKCOLOR, 0, RGB(250, 250, 250));
         SetWindowPos(file_list, NULL, side_width + list_inset, content_y + list_top_inset,
@@ -2315,6 +2315,7 @@ static BOOL create_navigation_bar(HWND w)
                                      0, 0, 0, 0, w, NULL, GetModuleHandleW(NULL), NULL);
     if (!navigation_bar) return FALSE;
     SendMessageW(navigation_bar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
+    SendMessageW(navigation_bar, CCM_SETBKCOLOR, 0, RGB(243, 243, 243));
     static const WCHAR labels[] = L"‹\0›\0↑\0↻\0";
     int first_string = (int)SendMessageW(navigation_bar, TB_ADDSTRINGW, 0, (LPARAM)labels);
     if (first_string < 0) {
@@ -2350,6 +2351,7 @@ static BOOL create_command_bar(HWND w)
                                   GetModuleHandleW(NULL), NULL);
     if (!command_bar) return FALSE;
     SendMessageW(command_bar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
+    SendMessageW(command_bar, CCM_SETBKCOLOR, 0, RGB(243, 243, 243));
     static const WCHAR labels[] =
         L"New\0Cut\0Copy\0Paste\0Rename\0Delete\0Sort\0View\0";
     int first_string = (int)SendMessageW(command_bar, TB_ADDSTRINGW, 0, (LPARAM)labels);
@@ -2417,6 +2419,7 @@ static BOOL create_command_end_bar(HWND w)
         0, 0, 0, 0, w, NULL, GetModuleHandleW(NULL), NULL);
     if (!command_end_bar) return FALSE;
     SendMessageW(command_end_bar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
+    SendMessageW(command_end_bar, CCM_SETBKCOLOR, 0, RGB(243, 243, 243));
     static const WCHAR labels[] = L"Details\0…\0";
     int first = (int)SendMessageW(command_end_bar, TB_ADDSTRINGW, 0, (LPARAM)labels);
     if (first < 0) return FALSE;
@@ -2703,7 +2706,7 @@ static void open_new_explorer_window(void)
 
 static BOOL create_file_list(HWND w)
 {
-    file_list = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, NULL,
+    file_list = CreateWindowExW(0, WC_LISTVIEWW, NULL,
                                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT |
                                     LVS_NOCOLUMNHEADER | LVS_SHOWSELALWAYS,
                                 0, 0, 0, 0, w, (HMENU)(INT_PTR)100, GetModuleHandleW(NULL), NULL);
@@ -3177,7 +3180,8 @@ int main(void)
     WNDCLASSW cls = {
         .style = CS_DBLCLKS, .lpfnWndProc = window_proc, .hInstance = instance,
         .hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512)),
-        .hbrBackground = GetSysColorBrush(COLOR_WINDOW), .lpszClassName = L"NovaFileExplorer",
+        .hbrBackground = CreateSolidBrush(RGB(250, 250, 250)),
+        .lpszClassName = L"NovaFileExplorer",
     };
     if (!RegisterClassW(&cls)) {
         if (com_initialized) CoUninitialize();

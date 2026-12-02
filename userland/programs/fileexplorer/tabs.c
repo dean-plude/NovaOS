@@ -442,8 +442,11 @@ BOOL ExplorerTabsDrawItem(ExplorerTabs *tabs, const DRAWITEMSTRUCT *item)
         BOOL selected = (item->itemState & ODS_SELECTED) != 0;
         /* Owner-drawn tab items must repaint their whole surface every time;
            otherwise switching tabs can leave stale rounded-card pixels. */
-        HBRUSH strip_brush = GetSysColorBrush(COLOR_BTNFACE);
-        if (strip_brush) FillRect(dc, &item->rcItem, strip_brush);
+        HBRUSH strip_brush = CreateSolidBrush(RGB(247, 247, 247));
+        if (strip_brush) {
+            FillRect(dc, &item->rcItem, strip_brush);
+            DeleteObject(strip_brush);
+        }
         if (selected) {
             /* The active tab is a subtly lighter card against the tab strip. */
             COLORREF color = RGB(250, 250, 250);

@@ -1997,6 +1997,223 @@ cleanup_fixture:
     CHECK(SHEmptyRecycleBinW(NULL, NULL, 0x80000000u) == E_INVALIDARG);
 }
 
+/* The public IShellFolder view of the virtual Recycle Bin: typed root PIDLs,
+   enumeration, display names, and the same Restore/Empty verbs used by the UI. */
+static void shell_recycle_namespace_contract(void)
+{
+    typedef HRESULT (WINAPI *GetDesktopFolderFn)(void **);
+    typedef HRESULT (WINAPI *ParseDisplayNameFn)(LPCWSTR, void *, void **, DWORD, DWORD *);
+    typedef HRESULT (WINAPI *BindToParentFn)(const void *, REFIID, void **, const void **);
+    typedef HRESULT (WINAPI *BindToObjectFn)(void *, const void *, void *, REFIID, void **);
+    typedef HRESULT (WINAPI *EnumObjectsFn)(void *, HWND, DWORD, void **);
+    typedef HRESULT (WINAPI *NextFn)(void *, ULONG, void **, ULONG *);
+    typedef HRESULT (WINAPI *GetDisplayNameFn)(void *, const void *, DWORD, void *);
+    typedef HRESULT (WINAPI *GetUIObjectOfFn)(void *, HWND, UINT, const void **, REFIID,
+                                               UINT *, void **);
+    typedef ULONG (WINAPI *ReleaseFn)(void *);
+    struct LocalStrRet {
+        UINT type;
+        union { LPWSTR wide; UINT offset; char narrow[MAX_PATH]; } value;
+    };
+
+    static const GUID iid_folder = {0x000214e6, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
+    static const GUID iid_context_menu = {0x000214e4, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
+    static const WCHAR recycle_root_name[] = L"::{645FF040-5081-101B-9F08-00AA002F954E}";
+    const DWORD empty_flags = SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND;
+
+    HMODULE shell = LoadLibraryW(L"shell32.dll");
+    CHECK(shell != NULL);
+    if (!shell) return;
+    GetDesktopFolderFn get_desktop = (GetDesktopFolderFn)GetProcAddress(shell, "SHGetDesktopFolder");
+    ParseDisplayNameFn parse_display = (ParseDisplayNameFn)GetProcAddress(shell, "SHParseDisplayName");
+    BindToParentFn bind_parent = (BindToParentFn)GetProcAddress(shell, "SHBindToParent");
+    CHECK(get_desktop && parse_display && bind_parent);
+    if (!get_desktop || !parse_display || !bind_parent) {
+        FreeLibrary(shell);
+        return;
+    }
+
+    WCHAR root[MAX_PATH], profile[MAX_PATH], first_source[MAX_PATH], second_source[MAX_PATH];
+    WCHAR first_from[MAX_PATH + 2] = {0}, second_from[MAX_PATH + 2] = {0};
+    WCHAR previous_local[MAX_PATH] = {0};
+    DWORD previous_length = GetEnvironmentVariableW(L"LOCALAPPDATA", previous_local,
+                                                      ARRAYSIZE(previous_local));
+    BOOL had_previous = previous_length && previous_length < ARRAYSIZE(previous_local);
+    BOOL profile_active = FALSE;
+    void *desktop = NULL, *root_pidl = NULL, *parent = NULL, *recycle_folder = NULL;
+    void *enumerator = NULL, *item_pidl[2] = {NULL, NULL};
+    void *restore_context = NULL, *empty_context = NULL;
+    const void *root_item = NULL;
+    HMENU restore_menu = NULL, empty_menu = NULL;
+
+    swprintf(root, ARRAYSIZE(root), L"C:\\Temp\\dlltest-recycle-ns-%lu",
+             GetCurrentProcessId());
+    swprintf(profile, ARRAYSIZE(profile), L"%ls\\profile", root);
+    swprintf(first_source, ARRAYSIZE(first_source), L"%ls\\restore-via-menu.txt", root);
+    swprintf(second_source, ARRAYSIZE(second_source), L"%ls\\empty-via-menu.txt", root);
+    SHFILEOPSTRUCTW cleanup = {.wFunc = FO_DELETE, .pFrom = root,
+                               .fFlags = FOF_NOCONFIRMATION | FOF_NOERRORUI};
+    SHFileOperationW(&cleanup);
+    BOOL fixture = CreateDirectoryW(root, NULL) && CreateDirectoryW(profile, NULL) &&
+                   write_shell_test_file(first_source, "namespace restore") &&
+                   write_shell_test_file(second_source, "namespace empty");
+    CHECK(fixture);
+    if (!fixture) goto done;
+
+    if (!SetEnvironmentVariableW(L"LOCALAPPDATA", profile)) {
+        CHECK(FALSE);
+        goto done;
+    }
+    profile_active = TRUE;
+    lstrcpyW(first_from, first_source);
+    lstrcpyW(second_from, second_source);
+    SHFILEOPSTRUCTW recycle_first = {.wFunc = FO_DELETE, .pFrom = first_from,
+        .fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI};
+    SHFILEOPSTRUCTW recycle_second = {.wFunc = FO_DELETE, .pFrom = second_from,
+        .fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI};
+    CHECK(SHFileOperationW(&recycle_first) == 0 && !recycle_first.fAnyOperationsAborted &&
+          GetFileAttributesW(first_source) == INVALID_FILE_ATTRIBUTES);
+    CHECK(SHFileOperationW(&recycle_second) == 0 && !recycle_second.fAnyOperationsAborted &&
+          GetFileAttributesW(second_source) == INVALID_FILE_ATTRIBUTES);
+
+    DWORD root_attributes = 0;
+    CHECK(parse_display(recycle_root_name, NULL, &root_pidl, 0, &root_attributes) == S_OK &&
+          root_pidl);
+    BOOL is_root = FALSE;
+    CHECK(root_pidl && Shell32RecycleDecodePidl(root_pidl, FALSE, &is_root, NULL) && is_root);
+    CHECK(get_desktop(&desktop) == S_OK && desktop);
+    if (!desktop || !root_pidl) goto done;
+    CHECK(bind_parent(root_pidl, &iid_folder, &parent, &root_item) == S_OK && parent && root_item);
+    if (!parent || !root_item) goto done;
+
+    struct LocalStrRet root_name = {0};
+    CHECK(((GetDisplayNameFn)VT(parent, 11))(parent, root_item, 1, &root_name) == S_OK &&
+          root_name.type == 0 && !lstrcmpW(root_name.value.wide, L"Recycle Bin"));
+    if (root_name.type == 0 && root_name.value.wide) CoTaskMemFree(root_name.value.wide);
+
+    BindToObjectFn bind_object = (BindToObjectFn)VT(parent, 5);
+    CHECK(bind_object(parent, root_item, NULL, &iid_folder, &recycle_folder) == S_OK &&
+          recycle_folder);
+    if (!recycle_folder) goto done;
+    CHECK(((EnumObjectsFn)VT(recycle_folder, 4))(recycle_folder, NULL, 0x40,
+                                                  &enumerator) == S_OK && enumerator);
+    if (!enumerator) goto done;
+
+    BOOL found_first = FALSE, found_second = FALSE;
+    UINT enumerated = 0;
+    for (;;) {
+        void *item = NULL;
+        ULONG fetched = 0;
+        HRESULT next = ((NextFn)VT(enumerator, 3))(enumerator, 1, &item, &fetched);
+        if (next != S_OK || fetched != 1) {
+            if (item) CoTaskMemFree(item);
+            CHECK(next == S_FALSE && fetched == 0);
+            break;
+        }
+        ++enumerated;
+        WCHAR entry_id[SHELL32_RECYCLE_ID_CAP] = {0};
+        BOOL entry_is_root = TRUE;
+        WCHAR display[MAX_PATH] = {0}, original[MAX_PATH] = {0};
+        BOOL valid_item = Shell32RecycleDecodePidl(item, TRUE, &entry_is_root, entry_id) &&
+                          !entry_is_root &&
+                          SUCCEEDED(Shell32RecycleLookup(entry_id, display, original, NULL, NULL));
+        CHECK(valid_item);
+        if (valid_item) {
+            struct LocalStrRet item_name = {0};
+            CHECK(((GetDisplayNameFn)VT(recycle_folder, 11))(recycle_folder, item, 1,
+                    &item_name) == S_OK && item_name.type == 0 &&
+                  !lstrcmpW(item_name.value.wide, display));
+            if (item_name.type == 0 && item_name.value.wide)
+                CoTaskMemFree(item_name.value.wide);
+            if (!lstrcmpW(original, first_source)) {
+                CHECK(!found_first);
+                found_first = TRUE;
+                item_pidl[0] = item;
+                item = NULL;
+            } else if (!lstrcmpW(original, second_source)) {
+                CHECK(!found_second);
+                found_second = TRUE;
+                item_pidl[1] = item;
+                item = NULL;
+            }
+        }
+        if (item) CoTaskMemFree(item);
+    }
+    CHECK(enumerated == 2 && found_first && found_second);
+    if (!item_pidl[0] || !item_pidl[1]) goto done;
+
+    const void *selection[] = {item_pidl[0]};
+    GetUIObjectOfFn get_ui_object = (GetUIObjectOfFn)VT(recycle_folder, 10);
+    CHECK(get_ui_object(recycle_folder, NULL, 1, selection, &iid_context_menu, NULL,
+                        &restore_context) == S_OK && restore_context);
+    if (!restore_context) goto done;
+    restore_menu = CreatePopupMenu();
+    CHECK(restore_menu != NULL);
+    if (!restore_menu) goto done;
+    CHECK(((IContextMenu *)restore_context)->lpVtbl->QueryContextMenu(
+              (IContextMenu *)restore_context, restore_menu, 0, 0, 0, CMF_NORMAL) == 1 &&
+          GetMenuItemCount(restore_menu) == 1);
+    WCHAR restore_label[32] = {0};
+    CHECK(GetMenuStringW(restore_menu, 0, restore_label, ARRAYSIZE(restore_label),
+                         MF_BYPOSITION) > 0 && !lstrcmpW(restore_label, L"Restore"));
+    char restore_verb[32] = {0};
+    CHECK(((IContextMenu *)restore_context)->lpVtbl->GetCommandString(
+              (IContextMenu *)restore_context, 0, GCS_VERBA, NULL, restore_verb,
+              ARRAYSIZE(restore_verb)) == S_OK && !strcmp(restore_verb, "restore"));
+    CMINVOKECOMMANDINFO restore_invoke = {.cbSize = sizeof(restore_invoke),
+        .fMask = CMIC_MASK_FLAG_NO_UI, .hwnd = GetDesktopWindow()};
+    CHECK(((IContextMenu *)restore_context)->lpVtbl->InvokeCommand(
+              (IContextMenu *)restore_context, &restore_invoke) == S_OK &&
+          shell_test_file_matches(first_source, "namespace restore"));
+
+    const void *root_selection[] = {root_item};
+    CHECK(get_ui_object(parent, NULL, 1, root_selection, &iid_context_menu, NULL,
+                        &empty_context) == S_OK && empty_context);
+    if (!empty_context) goto done;
+    empty_menu = CreatePopupMenu();
+    CHECK(empty_menu != NULL);
+    if (!empty_menu) goto done;
+    CHECK(((IContextMenu *)empty_context)->lpVtbl->QueryContextMenu(
+              (IContextMenu *)empty_context, empty_menu, 0, 0, 0, CMF_NORMAL) == 1 &&
+          GetMenuItemCount(empty_menu) == 1);
+    WCHAR empty_label[40] = {0};
+    CHECK(GetMenuStringW(empty_menu, 0, empty_label, ARRAYSIZE(empty_label),
+                         MF_BYPOSITION) > 0 && !lstrcmpW(empty_label, L"Empty Recycle Bin"));
+    char empty_verb[32] = {0};
+    CHECK(((IContextMenu *)empty_context)->lpVtbl->GetCommandString(
+              (IContextMenu *)empty_context, 0, GCS_VERBA, NULL, empty_verb,
+              ARRAYSIZE(empty_verb)) == S_OK && !strcmp(empty_verb, "emptyrecyclebin"));
+    CMINVOKECOMMANDINFO empty_invoke = {.cbSize = sizeof(empty_invoke),
+        .fMask = CMIC_MASK_FLAG_NO_UI, .hwnd = GetDesktopWindow()};
+    CHECK(((IContextMenu *)empty_context)->lpVtbl->InvokeCommand(
+              (IContextMenu *)empty_context, &empty_invoke) == S_OK &&
+          GetFileAttributesW(second_source) == INVALID_FILE_ATTRIBUTES);
+    SHQUERYRBINFO remaining = {.cbSize = sizeof(remaining)};
+    CHECK(SHQueryRecycleBinW(L"C:\\", &remaining) == S_OK &&
+          remaining.i64NumItems == 0 && remaining.i64Size == 0);
+
+done:
+    if (restore_menu) DestroyMenu(restore_menu);
+    if (empty_menu) DestroyMenu(empty_menu);
+    if (restore_context) ((ReleaseFn)VT(restore_context, 2))(restore_context);
+    if (empty_context) ((ReleaseFn)VT(empty_context, 2))(empty_context);
+    if (item_pidl[0]) CoTaskMemFree(item_pidl[0]);
+    if (item_pidl[1]) CoTaskMemFree(item_pidl[1]);
+    if (enumerator) ((ReleaseFn)VT(enumerator, 2))(enumerator);
+    if (recycle_folder) ((ReleaseFn)VT(recycle_folder, 2))(recycle_folder);
+    if (parent) ((ReleaseFn)VT(parent, 2))(parent);
+    if (desktop) ((ReleaseFn)VT(desktop, 2))(desktop);
+    if (root_pidl) CoTaskMemFree(root_pidl);
+    if (profile_active) {
+        SHEmptyRecycleBinW(NULL, L"C:\\", empty_flags);
+        CHECK(SetEnvironmentVariableW(L"LOCALAPPDATA", had_previous ? previous_local : NULL));
+    }
+    cleanup = (SHFILEOPSTRUCTW){.wFunc = FO_DELETE, .pFrom = root,
+        .fFlags = FOF_NOCONFIRMATION | FOF_NOERRORUI};
+    SHFileOperationW(&cleanup);
+    FreeLibrary(shell);
+}
+
 static void file_dialog_filter_contract(void)
 {
     static const GUID clsid_open = { 0xDC1C5A9C, 0xE88A, 0x4DDE, { 0xA5, 0xA1, 0x60, 0xF8, 0x2A, 0x20, 0xAE, 0xF7 } };
@@ -2244,6 +2461,7 @@ int main(int argc, char **argv)
     shell_image_list_selector();
     shell_stock_icon_contract();
     shell_recycle_bin_contract();
+    shell_recycle_namespace_contract();
     file_dialog_filter_contract();
     refused_start();
     libreoffice();

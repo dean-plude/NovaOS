@@ -1102,7 +1102,10 @@ static BOOL recycle_root_a_valid(LPCSTR root)
 
 static BOOL recycle_root_w_valid(LPCWSTR root)
 {
-    return !root || wlen(root) <= MAX_PATH;
+    if (!root) return TRUE;
+    SIZE_T length = 0;
+    while (length <= MAX_PATH && root[length]) ++length;
+    return length <= MAX_PATH;
 }
 
 SHSTDAPI_(HRESULT) SHQueryRecycleBinA(LPCSTR root, LPSHQUERYRBINFO info)

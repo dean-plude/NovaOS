@@ -1741,11 +1741,28 @@ static void shell_stock_icon_contract(void)
     CHECK(SHGetStockIconInfo(SIID_RECYCLER, SHGSI_ICON, &info) == S_OK && info.hIcon != NULL);
     if (info.hIcon) DestroyIcon(info.hIcon);
 
+    /* Explorer's quick-access, command-end and footer glyphs are public
+     * Shell stock icons too; keep their full ID range backed by image-list
+     * entries so other native apps can consume them through Shell32. */
+    static const SHSTOCKICONID explorer_icons[] = {
+        SIID_NOVA_VIEW_LIST, SIID_NOVA_VIEW_DETAILS, SIID_NOVA_MORE,
+        SIID_NOVA_MENU, SIID_NOVA_DOWNLOAD, SIID_NOVA_DOCUMENT,
+        SIID_NOVA_PICTURE, SIID_NOVA_PLUS,
+    };
+    for (unsigned i = 0; i < ARRAYSIZE(explorer_icons); ++i) {
+        info = (SHSTOCKICONINFO){ .cbSize = sizeof(info) };
+        HRESULT result = SHGetStockIconInfo(explorer_icons[i],
+                                             SHGSI_ICON | SHGSI_SMALLICON, &info);
+        CHECK(result == S_OK && info.hIcon != NULL && info.iSysImageIndex >= 0);
+        if (info.hIcon) DestroyIcon(info.hIcon);
+    }
+
     info = (SHSTOCKICONINFO){ .cbSize = sizeof(info) - 1 };
     CHECK(SHGetStockIconInfo(SIID_FOLDER, SHGSI_ICON, &info) == E_INVALIDARG);
     CHECK(SHGetStockIconInfo(SIID_FOLDER, SHGSI_ICON, NULL) == E_POINTER);
     info = (SHSTOCKICONINFO){ .cbSize = sizeof(info) };
     CHECK(SHGetStockIconInfo(SIID_INVALID, SHGSI_ICON, &info) == E_INVALIDARG);
+    CHECK(SHGetStockIconInfo(SIID_MAX_ICONS, SHGSI_ICON, &info) == E_INVALIDARG);
     CHECK(SHGetStockIconInfo(SIID_FOLDER, 0x80000000u, &info) == E_INVALIDARG);
 }
 

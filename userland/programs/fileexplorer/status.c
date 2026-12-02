@@ -7,7 +7,7 @@ BOOL ExplorerStatusCreate(ExplorerStatusBar *status, HWND parent, int control_id
     *status = (ExplorerStatusBar){0};
     InitCommonControls();
     HWND window = CreateWindowExW(0, STATUSCLASSNAMEW, NULL,
-                                  WS_CHILD | WS_VISIBLE,
+                                  WS_CHILD | WS_VISIBLE | CCS_NOPARENTALIGN | CCS_NORESIZE,
                                   0, 0, 0, 0, parent, (HMENU)(INT_PTR)control_id,
                                   GetModuleHandleW(NULL), NULL);
     if (!window) return FALSE;

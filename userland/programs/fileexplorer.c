@@ -667,6 +667,7 @@ enum {
 #define WM_EXPLORER_GOTO_ADDRESS (WM_APP + 17)
 #define WM_EXPLORER_SEARCH_DONE (WM_APP + 18)
 #define WM_EXPLORER_SEARCH_START (WM_APP + 19)
+#define WM_EXPLORER_EDIT_ADDRESS (WM_APP + 20)
 #ifndef EM_SETCUEBANNER
 #define EM_SETCUEBANNER 0x1501
 #endif
@@ -1701,7 +1702,8 @@ static void layout_file_list(HWND w)
         if (navigation_width < px(80)) navigation_width = width > px(80) ? px(80) : width;
     }
     if (navigation_bar)
-        SetWindowPos(navigation_bar, NULL, 0, navigation_y, navigation_width, navigation_height,
+        SetWindowPos(navigation_bar, NULL, 0, navigation_y + px(6), navigation_width,
+                     navigation_height - px(12),
                      SWP_NOZORDER | SWP_NOACTIVATE);
     BOOL search_visible = width >= px(820) &&
                           width - search_width - navigation_width >= px(180);
@@ -1726,12 +1728,12 @@ static void layout_file_list(HWND w)
     int end_bar_width = px(136);
     if (end_bar_width > width / 2) end_bar_width = width / 2;
     if (command_bar)
-        SetWindowPos(command_bar, NULL, px(16), command_y,
-                     width - end_bar_width - px(16), command_height,
+        SetWindowPos(command_bar, NULL, px(16), command_y + px(6),
+                     width - end_bar_width - px(16), command_height - px(12),
                      SWP_NOZORDER | SWP_NOACTIVATE);
     if (command_end_bar)
-        SetWindowPos(command_end_bar, NULL, width - end_bar_width, command_y,
-                     end_bar_width, command_height, SWP_NOZORDER | SWP_NOACTIVATE);
+        SetWindowPos(command_end_bar, NULL, width - end_bar_width, command_y + px(6),
+                     end_bar_width, command_height - px(12), SWP_NOZORDER | SWP_NOACTIVATE);
     int status_x = side_width;
     int view_width = view_switch_bar ? view_switch_size.cx : 0;
     if (view_width > width) view_width = width;
@@ -2509,6 +2511,37 @@ static LRESULT CALLBACK address_bar_keys(HWND h, UINT msg, WPARAM wp, LPARAM lp,
     return DefSubclassProc(h, msg, wp, lp);
 }
 
+static void begin_address_edit(HWND w)
+{
+    if (!address_bar) return;
+    LPCWSTR location = home_view ? L"Home" :
+                       directory.path[0] ? directory.path : L"This PC";
+    SetWindowTextW(address_bar, location);
+    address_edit_mode = TRUE;
+    if (breadcrumb) ShowWindow(ExplorerBreadcrumbWindow(breadcrumb), SW_HIDE);
+    ShowWindow(address_bar, SW_SHOW);
+    SetFocus(address_bar);
+    SendMessageW(address_bar, EM_SETSEL, 0, -1);
+}
+
+static LRESULT CALLBACK breadcrumb_input(HWND h, UINT msg, WPARAM wp, LPARAM lp,
+                                         UINT_PTR subclass, DWORD_PTR parent)
+{
+    (void)wp;
+    (void)subclass;
+    if (msg == WM_LBUTTONDOWN) {
+        int count = (int)SendMessageW(h, TB_BUTTONCOUNT, 0, 0);
+        RECT last = {0};
+        POINT point = {(short)LOWORD(lp), (short)HIWORD(lp)};
+        if (count > 0 && SendMessageW(h, TB_GETITEMRECT, count - 1, (LPARAM)&last) &&
+            point.x >= last.right + px(4)) {
+            PostMessageW((HWND)parent, WM_EXPLORER_EDIT_ADDRESS, 0, 0);
+            return 0;
+        }
+    }
+    return DefSubclassProc(h, msg, wp, lp);
+}
+
 static LRESULT CALLBACK search_bar_keys(HWND h, UINT msg, WPARAM wp, LPARAM lp,
                                         UINT_PTR subclass, DWORD_PTR parent)
 {
@@ -2548,7 +2581,14 @@ static BOOL create_breadcrumb(HWND w)
 {
     breadcrumb = ExplorerBreadcrumbCreate(w, GetModuleHandleW(NULL), startup_tab_path,
                                            breadcrumb_navigate, w);
-    return breadcrumb != NULL;
+    if (!breadcrumb) return FALSE;
+    HWND toolbar = ExplorerBreadcrumbWindow(breadcrumb);
+    if (!SetWindowSubclass(toolbar, breadcrumb_input, 10, (DWORD_PTR)w)) {
+        ExplorerBreadcrumbDestroy(breadcrumb);
+        breadcrumb = NULL;
+        return FALSE;
+    }
+    return TRUE;
 }
 
 static BOOL create_search_bar(HWND w)
@@ -2814,6 +2854,9 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     case WM_EXPLORER_GOTO_ADDRESS:
         navigate_address(w);
         return 0;
+    case WM_EXPLORER_EDIT_ADDRESS:
+        begin_address_edit(w);
+        return 0;
     case WM_EXPLORER_SEARCH_START:
         start_search(w);
         return 0;
@@ -2979,11 +3022,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         if (GetKeyState(VK_CONTROL) < 0 && wp == 'L') {
-            address_edit_mode = TRUE;
-            if (breadcrumb) ShowWindow(ExplorerBreadcrumbWindow(breadcrumb), SW_HIDE);
-            ShowWindow(address_bar, SW_SHOW);
-            SetFocus(address_bar);
-            SendMessageW(address_bar, EM_SETSEL, 0, -1);
+            begin_address_edit(w);
             return 0;
         }
         if (GetKeyState(VK_CONTROL) < 0 && wp == 'F') {

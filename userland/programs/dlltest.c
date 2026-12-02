@@ -1778,11 +1778,20 @@ static void shell_recycle_bin_contract(void)
     swprintf(restored_dir, MAX_PATH, L"%ls\\restored", root);
     swprintf(restored_path, MAX_PATH, L"%ls\\restore-me.txt", restored_dir);
     CHECK(CreateDirectoryW(restored_dir, NULL));
-    CHECK(Shell32RecycleRestore(entry_id, restored_dir) == S_OK &&
-          shell_test_file_matches(restored_path, "recycle fixture"));
+    HRESULT restore_result = Shell32RecycleRestore(entry_id, restored_dir);
+    BOOL restore_matches = shell_test_file_matches(restored_path, "recycle fixture");
+    if (restore_result != S_OK || !restore_matches)
+        printf("[TEST] recycle restore hr=%08lx file=%u error=%lu\n",
+               (unsigned long)restore_result, restore_matches, (unsigned long)GetLastError());
+    CHECK(restore_result == S_OK && restore_matches);
 
     SHQUERYRBINFO info = { .cbSize = sizeof(info) };
-    CHECK(SHQueryRecycleBinW(L"C:\\Windows\\System32", &info) == S_OK &&
+    HRESULT query_result = SHQueryRecycleBinW(L"C:\\Windows\\System32", &info);
+    if (query_result != S_OK || info.i64NumItems || info.i64Size)
+        printf("[TEST] recycle query after restore hr=%08lx items=%llu size=%llu error=%lu\n",
+               (unsigned long)query_result, (unsigned long long)info.i64NumItems,
+               (unsigned long long)info.i64Size, (unsigned long)GetLastError());
+    CHECK(query_result == S_OK &&
           info.i64NumItems == 0 && info.i64Size == 0);
 
     WCHAR empty_source[MAX_PATH], empty_from[MAX_PATH + 2] = {0};
@@ -1801,8 +1810,12 @@ static void shell_recycle_bin_contract(void)
     CHECK(SHEmptyRecycleBinA(NULL, "D:\\", 0) == S_OK);
     info = (SHQUERYRBINFO){ .cbSize = sizeof(info) };
     CHECK(SHQueryRecycleBinW(NULL, &info) == S_OK && info.i64NumItems == 1);
-    CHECK(SHEmptyRecycleBinW(NULL, "C:\\", SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI |
-                                                SHERB_NOSOUND) == S_OK);
+    HRESULT empty_result = SHEmptyRecycleBinW(NULL, "C:\\", SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI |
+                                                                    SHERB_NOSOUND);
+    if (empty_result != S_OK)
+        printf("[TEST] recycle empty hr=%08lx error=%lu\n",
+               (unsigned long)empty_result, (unsigned long)GetLastError());
+    CHECK(empty_result == S_OK);
     info = (SHQUERYRBINFO){ .cbSize = sizeof(info) };
     CHECK(SHQueryRecycleBinW(NULL, &info) == S_OK && info.i64NumItems == 0 && info.i64Size == 0);
 

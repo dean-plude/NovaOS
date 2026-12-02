@@ -35,6 +35,61 @@ static void shell_file_type_name(void)
     CHECK(!lstrcmpW(info.szTypeName, L"Text Document"));
 }
 
+static HGLOBAL make_shell_test_drop(const void *payload, SIZE_T payload_size, DWORD offset)
+{
+    SIZE_T size = sizeof(DROPFILES) + payload_size;
+    HGLOBAL drop = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, size);
+    DROPFILES *header = drop ? GlobalLock(drop) : NULL;
+    if (!header) { if (drop) GlobalFree(drop); return NULL; }
+    header->pFiles = offset ? offset : sizeof(*header);
+    header->fWide = TRUE;
+    if (header->pFiles <= size && payload_size <= size - header->pFiles)
+        CopyMemory((BYTE *)header + header->pFiles, payload, payload_size);
+    GlobalUnlock(drop);
+    return drop;
+}
+
+static void shell_drag_query_file_contract(void)
+{
+    WCHAR path[402];
+    for (UINT i = 0; i < 400; ++i) path[i] = L'a' + (i % 26);
+    path[400] = path[401] = 0;
+    HGLOBAL drop = make_shell_test_drop(path, sizeof(path), 0);
+    CHECK(drop != NULL);
+    if (drop) {
+        WCHAR wide[402];
+        char ansi[402], short_ansi[12];
+        CHECK(DragQueryFileW(drop, 0, NULL, 0) == 400 &&
+              DragQueryFileW(drop, (UINT)-1, NULL, 0) == 1 &&
+              DragQueryFileW(drop, 0, wide, ARRAYSIZE(wide)) == 400 &&
+              !lstrcmpW(wide, path));
+        CHECK(DragQueryFileA(drop, 0, NULL, 0) == 400 &&
+              DragQueryFileA(drop, 0, ansi, ARRAYSIZE(ansi)) == 400 &&
+              strlen(ansi) == 400 &&
+              DragQueryFileA(drop, 0, short_ansi, ARRAYSIZE(short_ansi)) == 11 &&
+              short_ansi[11] == 0);
+        DragFinish(drop);
+    }
+
+    WCHAR unterminated[] = {L'x', 0};
+    drop = make_shell_test_drop(unterminated, sizeof(unterminated), 0);
+    CHECK(drop != NULL);
+    if (drop) {
+        WCHAR out[8] = {L'X'};
+        CHECK(DragQueryFileW(drop, (UINT)-1, NULL, 0) == 0 &&
+              DragQueryFileW(drop, 0, out, ARRAYSIZE(out)) == 0 && out[0] == L'X');
+        DragFinish(drop);
+    }
+
+    drop = make_shell_test_drop(path, sizeof(path), sizeof(DROPFILES) + sizeof(path) + 1);
+    CHECK(drop != NULL);
+    if (drop) {
+        CHECK(DragQueryFileW(drop, (UINT)-1, NULL, 0) == 0 &&
+              DragQueryFileW(drop, 0, NULL, 0) == 0);
+        DragFinish(drop);
+    }
+}
+
 static void shell_file_info_a_short_size(void)
 {
     struct {
@@ -1052,7 +1107,7 @@ static LRESULT CALLBACK listview_header_test_parent(HWND h, UINT msg, WPARAM wp,
             return 0;
         }
     }
-    if (msg == WM_NOTIFYFORMAT && lp == NF_QUERY_)
+    if (msg == WM_NOTIFYFORMAT && lp == NF_QUERY)
         return listview_test_notify_format ? NFR_ANSI : NFR_UNICODE;
     return DefWindowProcW(h, msg, wp, lp);
 }
@@ -1918,6 +1973,7 @@ int main(int argc, char **argv)
     ordinals();
     imagelist_stream();
     shell_file_type_name();
+    shell_drag_query_file_contract();
     shell_file_info_a_short_size();
     common_dialog_public_abi();
     shell_folders();

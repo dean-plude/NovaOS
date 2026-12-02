@@ -1051,20 +1051,67 @@ SHSTDAPI_(void) DragAcceptFiles(HWND h, BOOL accept)
 /* the i-th file (or the count for i = -1): UTF-16 in the block, or ANSI */
 static const void *drop_file(HANDLE drop, UINT i, int *wide, UINT *count)
 {
-    const DROPFILES *d = drop ? GlobalLock(drop) : NULL;
-    if (!d) { *count = 0; return NULL; }
-    const BYTE *p = (const BYTE *)d + d->pFiles;
-    *wide = d->fWide;
-    UINT n = 0;
+    if (wide) *wide = 0;
+    if (count) *count = 0;
+    if (!drop || !wide || !count) return NULL;
+    SIZE_T size = GlobalSize(drop);
+    if (size < sizeof(DROPFILES)) return NULL;
+    const DROPFILES *d = GlobalLock(drop);
+    if (!d) return NULL;
+
     const void *found = NULL;
-    if (d->fWide) {
-        const WCHAR *w = (const WCHAR *)p;
-        while (*w) { if (n == i) found = w; n++; while (*w) w++; w++; }
-    } else {
-        const char *a = (const char *)p;
-        while (*a) { if (n == i) found = a; n++; while (*a) a++; a++; }
+    UINT n = 0;
+    BOOL valid = d->pFiles >= sizeof(*d) && d->pFiles <= size;
+    SIZE_T offset = d->pFiles;
+    *wide = d->fWide != FALSE;
+    if (valid && d->fWide) {
+        valid = !(offset & (sizeof(WCHAR) - 1)) && size - offset >= 2 * sizeof(WCHAR);
+        SIZE_T units = valid ? (size - offset) / sizeof(WCHAR) : 0;
+        const WCHAR *list = (const WCHAR *)((const BYTE *)d + offset);
+        SIZE_T pos = 0;
+        while (valid && pos < units) {
+            if (!list[pos]) {
+                valid = pos + 1 < units && list[pos + 1] == 0;
+                break;
+            }
+            SIZE_T start = pos;
+            while (pos < units && list[pos]) ++pos;
+            if (pos == units || n == (UINT)-1) { valid = FALSE; break; }
+            if (n == i) found = list + start;
+            ++n;
+            ++pos;
+            if (pos < units && !list[pos]) {
+                valid = TRUE;
+                break;
+            }
+        }
+        if (pos >= units) valid = FALSE;
+    } else if (valid) {
+        SIZE_T bytes = size - offset;
+        valid = bytes >= 2;
+        const char *list = (const char *)d + offset;
+        SIZE_T pos = 0;
+        while (valid && pos < bytes) {
+            if (!list[pos]) {
+                valid = pos + 1 < bytes && list[pos + 1] == 0;
+                break;
+            }
+            SIZE_T start = pos;
+            while (pos < bytes && list[pos]) ++pos;
+            if (pos == bytes || n == (UINT)-1) { valid = FALSE; break; }
+            if (n == i) found = list + start;
+            ++n;
+            ++pos;
+            if (pos < bytes && !list[pos]) {
+                valid = TRUE;
+                break;
+            }
+        }
+        if (pos >= bytes) valid = FALSE;
     }
-    *count = n;
+    if (valid) *count = n;
+    else found = NULL;
+    GlobalUnlock(drop);
     return found;
 }
 
@@ -1091,14 +1138,35 @@ SHSTDAPI_(UINT) DragQueryFileW(HANDLE drop, UINT i, LPWSTR buf, UINT n)
 
 SHSTDAPI_(UINT) DragQueryFileA(HANDLE drop, UINT i, LPSTR buf, UINT n)
 {
-    if (i == 0xFFFFFFFF) return DragQueryFileW(drop, i, NULL, 0);
-    WCHAR w[MAX_PATH];
-    UINT len = DragQueryFileW(drop, i, w, MAX_PATH);
-    if (!buf || !n) return len ? (UINT)WideCharToMultiByte(CP_ACP, 0, w, -1, NULL, 0, NULL, NULL) - 1 : 0;
-    if (!len && !w[0]) { buf[0] = 0; return 0; }
-    int k = WideCharToMultiByte(CP_ACP, 0, w, -1, buf, (int)n, NULL, NULL);
-    if (!k) { buf[n - 1] = 0; return n - 1; }
-    return (UINT)k - 1;
+    int wide = 0;
+    UINT count = 0;
+    const void *file = drop_file(drop, i, &wide, &count);
+    if (i == 0xFFFFFFFF) return count;
+    if (!file) return 0;
+    if (!wide) {
+        UINT len = (UINT)strlen((const char *)file);
+        if (!buf || !n) return len;
+        UINT copy = len < n - 1 ? len : n - 1;
+        CopyMemory(buf, file, copy);
+        buf[copy] = 0;
+        return copy;
+    }
+    int bytes = WideCharToMultiByte(CP_ACP, 0, (LPCWSTR)file, -1, NULL, 0, NULL, NULL);
+    if (bytes <= 0) return 0;
+    UINT len = (UINT)bytes - 1;
+    if (!buf || !n) return len;
+    char *converted = LocalAlloc(LMEM_FIXED, (SIZE_T)bytes);
+    if (!converted) { buf[0] = 0; return 0; }
+    if (!WideCharToMultiByte(CP_ACP, 0, (LPCWSTR)file, -1, converted, bytes, NULL, NULL)) {
+        LocalFree(converted);
+        buf[0] = 0;
+        return 0;
+    }
+    UINT copy = len < n - 1 ? len : n - 1;
+    CopyMemory(buf, converted, copy);
+    buf[copy] = 0;
+    LocalFree(converted);
+    return copy;
 }
 
 SHSTDAPI_(BOOL) DragQueryPoint(HANDLE drop, POINT *pt)

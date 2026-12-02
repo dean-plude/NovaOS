@@ -907,6 +907,12 @@ static void tab_capacity(void)
         ValidateRect(tabs, NULL);
         CHECK(SendMessageW(tabs, TCM_SETMINTABWIDTH, 0, 200) == 200);
         CHECK(!GetUpdateRect(tabs, NULL, FALSE));
+        CHECK(SendMessageW(tabs, TCM_SETITEMSIZE, 0, MAKELONG(0, 40)) == 0);
+        CHECK(SendMessageW(tabs, TCM_GETITEMRECT, 0, (LPARAM)&tab_rect));
+        CHECK(tab_rect.bottom - tab_rect.top == 40 && GetUpdateRect(tabs, NULL, FALSE));
+        ValidateRect(tabs, NULL);
+        CHECK(SendMessageW(tabs, TCM_SETITEMSIZE, 0, MAKELONG(0, 40)) == MAKELONG(0, 40));
+        CHECK(!GetUpdateRect(tabs, NULL, FALSE));
         SendMessageW(tabs, TCM_SETCURFOCUS, 96, 0);
         CHECK(SendMessageW(tabs, TCM_GETCURSEL, 0, 0) == 2 &&
               SendMessageW(tabs, TCM_GETCURFOCUS, 0, 0) == 73);

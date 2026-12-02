@@ -879,7 +879,7 @@ static void tab_capacity(void)
     CHECK(init != NULL);
     if (!init) { if (comctl) FreeLibrary(comctl); return; }
     init();
-    HWND tabs = CreateWindowExW(0, WC_TABCONTROLW, NULL, WS_CHILD,
+    HWND tabs = CreateWindowExW(0, WC_TABCONTROLW, NULL, WS_CHILD | WS_VISIBLE,
                                 0, 0, 480, 32, GetDesktopWindow(), NULL,
                                 GetModuleHandleW(NULL), NULL);
     CHECK(tabs != NULL);
@@ -1026,7 +1026,8 @@ static void listview_ownerdata_count(void)
     if (!init) { if (comctl) FreeLibrary(comctl); return; }
     init();
     HWND list = CreateWindowExW(0, WC_LISTVIEWW, NULL,
-                                WS_CHILD | WS_VISIBLE | WS_VSCROLL | LVS_REPORT | LVS_OWNERDATA,
+                                WS_CHILD | WS_VISIBLE | WS_VSCROLL | LVS_REPORT |
+                                    LVS_OWNERDATA | LVS_NOCOLUMNHEADER,
                                 0, 0, 320, 180, GetDesktopWindow(), NULL,
                                 GetModuleHandleW(NULL), NULL);
     CHECK(list != NULL);

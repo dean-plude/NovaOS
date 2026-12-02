@@ -1922,7 +1922,7 @@ static void layout_file_list(HWND w)
         GetWindowRect(status_bar.window, &status_rect);
         MapWindowPoints(NULL, w, (POINT *)&status_rect, 2);
         int native_status_height = status_rect.bottom - status_rect.top;
-        if (native_status_height < px(24)) native_status_height = px(24);
+        if (native_status_height < px(18)) native_status_height = px(18);
         /* The native status bar defines the footer height. The view toolbar
          * used to inflate this band to TB_GETMAXSIZE (including toolbar
          * padding), which made the footer visibly taller than Explorer's.
@@ -2742,7 +2742,7 @@ static BOOL create_view_switch_bar(HWND w)
     if (!SendMessageW(view_switch_bar, TB_ADDBUTTONSW, ARRAYSIZE(buttons), (LPARAM)buttons))
         return FALSE;
     SendMessageW(view_switch_bar, TB_SETBUTTONSIZE, 0,
-                 MAKELONG(px(29), px(29)));
+                 MAKELONG(px(29), px(18)));
     SendMessageW(view_switch_bar, TB_GETMAXSIZE, 0, (LPARAM)&view_switch_size);
     view_switch_size.cx += px(8);
     SendMessageW(view_switch_bar, TB_CHECKBUTTON, CMD_EXPLORER_VIEW_DETAILS, TRUE);
@@ -2942,7 +2942,7 @@ static BOOL fonts(HWND w)
     if (breadcrumb) ExplorerBreadcrumbSetFont(breadcrumb, font);
     if (view_switch_bar) {
         SendMessageW(view_switch_bar, TB_SETBUTTONSIZE, 0,
-                     MAKELONG(px(27), px(25)));
+                     MAKELONG(px(27), px(18)));
         SIZE ideal = {0};
         SendMessageW(view_switch_bar, TB_GETMAXSIZE, 0, (LPARAM)&ideal);
         view_switch_size = ideal;

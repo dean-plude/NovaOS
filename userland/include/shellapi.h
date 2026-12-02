@@ -197,8 +197,15 @@ typedef struct _SHSTOCKICONINFO {
 
 SHAPI HRESULT WINAPI SHGetStockIconInfo(SHSTOCKICONID id, UINT flags, SHSTOCKICONINFO *info);
 SHAPI HICON WINAPI ExtractIconW(HINSTANCE instance, LPCWSTR file, UINT index);
+SHAPI UINT WINAPI ExtractIconExA(LPCSTR file, int index, HICON *large, HICON *small, UINT icon_count);
+SHAPI UINT WINAPI ExtractIconExW(LPCWSTR file, int index, HICON *large, HICON *small, UINT icon_count);
 SHAPI DWORD_PTR WINAPI SHGetFileInfoW(LPCWSTR path, DWORD attributes, SHFILEINFOW *info, UINT size, UINT flags);
 SHAPI DWORD_PTR WINAPI SHGetFileInfoA(LPCSTR path, DWORD attributes, SHFILEINFOA *info, UINT size, UINT flags);
+#ifdef UNICODE
+#define ExtractIconEx ExtractIconExW
+#else
+#define ExtractIconEx ExtractIconExA
+#endif
 
 /* Filesystem property-store requests use the canonical Shell entry point. */
 typedef enum _GETPROPERTYSTOREFLAGS {

@@ -1568,6 +1568,24 @@ static void shell_stock_icon_contract(void)
     HICON extracted = ExtractIconW(NULL, info.szPath, (UINT)info.iIcon);
     CHECK(extracted != NULL);
     if (extracted) DestroyIcon(extracted);
+    HICON large_icon = NULL, small_icon = NULL;
+    CHECK(ExtractIconExW(info.szPath, info.iIcon, &large_icon, &small_icon, 1) == 1);
+    CHECK(large_icon != NULL && small_icon != NULL);
+    if (large_icon) DestroyIcon(large_icon);
+    if (small_icon) DestroyIcon(small_icon);
+    CHECK(ExtractIconExW(info.szPath, -1, NULL, NULL, 0) > 0);
+    char icon_path_a[MAX_PATH];
+    CHECK(WideCharToMultiByte(CP_ACP, 0, info.szPath, -1, icon_path_a,
+                              sizeof(icon_path_a), NULL, NULL) > 0);
+    large_icon = small_icon = NULL;
+    CHECK(ExtractIconExA(icon_path_a, info.iIcon, &large_icon, &small_icon, 1) == 1);
+    CHECK(large_icon != NULL && small_icon != NULL);
+    if (large_icon) DestroyIcon(large_icon);
+    if (small_icon) DestroyIcon(small_icon);
+    large_icon = (HICON)(ULONG_PTR)1;
+    small_icon = (HICON)(ULONG_PTR)1;
+    CHECK(ExtractIconExW(L"unsupported.dll", 0, &large_icon, &small_icon, 1) == 0);
+    CHECK(large_icon == NULL && small_icon == NULL);
 
     info = (SHSTOCKICONINFO){ .cbSize = sizeof(info) };
     CHECK(SHGetStockIconInfo(SIID_DRIVEFIXED, SHGSI_SYSICONINDEX | SHGSI_SMALLICON, &info) == S_OK);

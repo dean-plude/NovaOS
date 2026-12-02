@@ -966,16 +966,56 @@ SHSTDAPI_(HICON) ExtractIconW(HINSTANCE h, LPCWSTR file, UINT i)
     HIMAGELIST list = sys_image_list(0);
     return list ? ImageList_GetIcon(list, (int)i, ILD_TRANSPARENT) : NULL;
 }
+static BOOL extract_icon_library_path(WCHAR path[MAX_PATH])
+{
+    UINT length = GetSystemDirectoryW(path, MAX_PATH);
+    static const WCHAR library[] = L"\\shell32.dll";
+    if (!length || length + ARRAYSIZE(library) > MAX_PATH) return FALSE;
+    path[length] = L'\\';
+    memcpy(path + length + 1, library + 1, sizeof(library) - sizeof(WCHAR));
+    return TRUE;
+}
+
 SHSTDAPI_(UINT) ExtractIconExW(LPCWSTR file, int i, HICON *large, HICON *small, UINT n)
 {
-    (void)file; (void)i;
-    for (UINT k = 0; k < n; k++) { if (large) large[k] = 0; if (small) small[k] = 0; }
-    return 0;
+    HIMAGELIST large_list = sys_image_list(0);
+    HIMAGELIST small_list = sys_image_list(1);
+    int large_count = large_list ? ImageList_GetImageCount(large_list) : 0;
+    int small_count = small_list ? ImageList_GetImageCount(small_list) : 0;
+    int icon_count = large_count < small_count ? large_count : small_count;
+    UINT clear_count = n < (UINT)icon_count ? n : (UINT)icon_count;
+    for (UINT k = 0; k < clear_count; ++k) {
+        if (large) large[k] = NULL;
+        if (small) small[k] = NULL;
+    }
+
+    WCHAR expected[MAX_PATH];
+    if (!file || !extract_icon_library_path(expected) ||
+        CompareStringOrdinal(file, -1, expected, -1, TRUE) != CSTR_EQUAL)
+        return 0;
+    if (i == -1) return (UINT)icon_count;
+    if (i < 0 || i >= icon_count || !icon_count) return 0;
+
+    UINT available = n;
+    if (available > (UINT)(icon_count - i)) available = (UINT)(icon_count - i);
+    UINT extracted = 0;
+    for (UINT k = 0; k < available; ++k) {
+        HICON large_icon = large ? ImageList_GetIcon(large_list, i + (int)k,
+                                                      ILD_TRANSPARENT) : NULL;
+        HICON small_icon = small ? ImageList_GetIcon(small_list, i + (int)k,
+                                                      ILD_TRANSPARENT) : NULL;
+        if (large) large[k] = large_icon;
+        if (small) small[k] = small_icon;
+        if (large_icon || small_icon) ++extracted;
+    }
+    return extracted;
 }
 SHSTDAPI_(UINT) ExtractIconExA(LPCSTR file, int i, HICON *large, HICON *small, UINT n)
 {
-    (void)file;
-    return ExtractIconExW(NULL, i, large, small, n);
+    WCHAR wide[MAX_PATH];
+    if (!file || !MultiByteToWideChar(CP_ACP, 0, file, -1, wide, ARRAYSIZE(wide)))
+        return ExtractIconExW(NULL, i, large, small, n);
+    return ExtractIconExW(wide, i, large, small, n);
 }
 __declspec(dllimport) BOOL WINAPI NovaAppBarCall(HWND h, DWORD op, UINT edge, UINT callback, RECT *rect);
 

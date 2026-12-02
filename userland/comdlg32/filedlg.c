@@ -14,6 +14,8 @@
 
 #include <windows.h>
 #include <commctrl.h>
+#define CDAPI_ __declspec(dllexport) __stdcall
+#include <commdlg.h>
 #include "filedlg.h"
 
 #define CDAPI __declspec(dllexport)
@@ -819,30 +821,19 @@ void fd_close(FileDlg *d, int code) { if (d->hwnd) EndDialog(d->hwnd, code); }
 /* -----------------------------------------------------------------------
  * GetOpenFileName / GetSaveFileName
  * ----------------------------------------------------------------------- */
-typedef UINT_PTR (CALLBACK *OFNHOOKPROC_)(HWND, UINT, WPARAM, LPARAM);
-typedef struct {
-    DWORD lStructSize; HWND hwndOwner; HINSTANCE hInstance; LPCWSTR lpstrFilter; LPWSTR lpstrCustomFilter;
-    DWORD nMaxCustFilter, nFilterIndex; LPWSTR lpstrFile; DWORD nMaxFile; LPWSTR lpstrFileTitle; DWORD nMaxFileTitle;
-    LPCWSTR lpstrInitialDir, lpstrTitle; DWORD Flags; WORD nFileOffset, nFileExtension; LPCWSTR lpstrDefExt;
-    LPARAM lCustData; OFNHOOKPROC_ lpfnHook; LPCWSTR lpTemplateName; void *pvReserved; DWORD dwReserved, FlagsEx;
-} OPENFILENAMEW_;
-typedef struct {
-    DWORD lStructSize; HWND hwndOwner; HINSTANCE hInstance; LPCSTR lpstrFilter; LPSTR lpstrCustomFilter;
-    DWORD nMaxCustFilter, nFilterIndex; LPSTR lpstrFile; DWORD nMaxFile; LPSTR lpstrFileTitle; DWORD nMaxFileTitle;
-    LPCSTR lpstrInitialDir, lpstrTitle; DWORD Flags; WORD nFileOffset, nFileExtension; LPCSTR lpstrDefExt;
-    LPARAM lCustData; OFNHOOKPROC_ lpfnHook; LPCSTR lpTemplateName; void *pvReserved; DWORD dwReserved, FlagsEx;
-} OPENFILENAMEA_;
+typedef OPENFILENAMEW OPENFILENAMEW_;
+typedef OPENFILENAMEA OPENFILENAMEA_;
 
-#define OFN_READONLY_          0x00000001
-#define OFN_OVERWRITEPROMPT_   0x00000002
-#define OFN_NOCHANGEDIR_       0x00000008
-#define OFN_NOVALIDATE_        0x00000100
-#define OFN_ALLOWMULTISELECT_  0x00000200
-#define OFN_PATHMUSTEXIST_     0x00000800
-#define OFN_FILEMUSTEXIST_     0x00001000
-#define OFN_CREATEPROMPT_      0x00002000
-#define OFN_EXPLORER_          0x00080000
-#define OFN_FORCESHOWHIDDEN_   0x10000000
+#define OFN_READONLY_          OFN_READONLY
+#define OFN_OVERWRITEPROMPT_   OFN_OVERWRITEPROMPT
+#define OFN_NOCHANGEDIR_       OFN_NOCHANGEDIR
+#define OFN_NOVALIDATE_        OFN_NOVALIDATE
+#define OFN_ALLOWMULTISELECT_  OFN_ALLOWMULTISELECT
+#define OFN_PATHMUSTEXIST_     OFN_PATHMUSTEXIST
+#define OFN_FILEMUSTEXIST_     OFN_FILEMUSTEXIST
+#define OFN_CREATEPROMPT_      OFN_CREATEPROMPT
+#define OFN_EXPLORER_          OFN_EXPLORER
+#define OFN_FORCESHOWHIDDEN_   OFN_FORCESHOWHIDDEN
 #define CDERR_INITIALIZATION_  0x0002
 #define CDERR_STRUCTSIZE_      0x0001
 #define FNERR_BUFFERTOOSMALL_  0x3003

@@ -290,6 +290,71 @@ done:
     if (paths) HeapFree(GetProcessHeap(), 0, paths);
 }
 
+static BOOL invoke_shell_verb(HWND owner, LPCWSTR verb)
+{
+    WCHAR (*paths)[MAX_PATH] = NULL;
+    UINT count = 0;
+    if (!verb || !collect_selected_paths(&paths, &count)) return FALSE;
+    void **pidls = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (SIZE_T)count * sizeof(*pidls));
+    const void **last_items = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                                        (SIZE_T)count * sizeof(*last_items));
+    ExplorerShellFolder *folder = NULL;
+    IContextMenu *context = NULL;
+    HMENU menu = NULL;
+    BOOL invoked = FALSE;
+    if (!pidls || !last_items) goto done;
+    WCHAR parent[MAX_PATH];
+    lstrcpynW(parent, paths[0], ARRAYSIZE(parent));
+    ExplorerParentPath(parent);
+    for (UINT i = 0; i < count; ++i) {
+        WCHAR item_parent[MAX_PATH];
+        lstrcpynW(item_parent, paths[i], ARRAYSIZE(item_parent));
+        ExplorerParentPath(item_parent);
+        if (CompareStringOrdinal(parent, -1, item_parent, -1, TRUE) != CSTR_EQUAL ||
+            FAILED(SHParseDisplayName(paths[i], NULL, &pidls[i], 0, NULL)) || !pidls[i])
+            goto done;
+    }
+    for (UINT i = 1; i < count; ++i) {
+        const BYTE *item = pidls[i];
+        const BYTE *last = NULL;
+        while (*(const WORD *)item) {
+            last = item;
+            item += *(const WORD *)item;
+        }
+        if (!last) goto done;
+        last_items[i] = last;
+    }
+    if (FAILED(SHBindToParent(pidls[0], &IID_EXPLORER_SHELL_FOLDER,
+                              (void **)&folder, &last_items[0])) || !folder)
+        goto done;
+    ExplorerGetUIObjectOf get_ui = (ExplorerGetUIObjectOf)folder->lpVtbl[10];
+    if (FAILED(get_ui(folder, owner, count, last_items, &IID_IContextMenu, NULL,
+                      (void **)&context)) || !context)
+        goto done;
+    menu = CreatePopupMenu();
+    if (!menu || FAILED(context->lpVtbl->QueryContextMenu(context, menu, 0, 1, 0x7fff,
+                                                           CMF_NORMAL)))
+        goto done;
+    CMINVOKECOMMANDINFOEX invoke = {.cbSize = sizeof(invoke),
+                                    .fMask = CMIC_MASK_UNICODE,
+                                    .hwnd = owner,
+                                    .lpVerbW = verb,
+                                    .nShow = SW_SHOWNORMAL};
+    invoked = SUCCEEDED(context->lpVtbl->InvokeCommand(
+        context, (LPCMINVOKECOMMANDINFO)&invoke));
+done:
+    if (menu) DestroyMenu(menu);
+    if (context) context->lpVtbl->Release(context);
+    if (folder) ((ULONG (STDMETHODCALLTYPE *)(ExplorerShellFolder *))folder->lpVtbl[2])(folder);
+    if (pidls) {
+        for (UINT i = 0; i < count; ++i) if (pidls[i]) LocalFree(pidls[i]);
+        HeapFree(GetProcessHeap(), 0, pidls);
+    }
+    if (last_items) HeapFree(GetProcessHeap(), 0, last_items);
+    if (paths) HeapFree(GetProcessHeap(), 0, paths);
+    return invoked;
+}
+
 static int compare_recent_result(const ExplorerRecentEntry *left,
                                  const ExplorerRecentEntry *right,
                                  ExplorerSortMode mode, BOOL descending)
@@ -340,6 +405,9 @@ enum {
     CMD_EXPLORER_ADDRESS,
     CMD_EXPLORER_PREVIEW_OPEN,
     CMD_EXPLORER_PREVIEW_COPY,
+    CMD_EXPLORER_RENAME = 2101,
+    CMD_EXPLORER_DELETE,
+    CMD_EXPLORER_CUT,
     CMD_EXPLORER_SORT = 2201,
     CMD_EXPLORER_VIEW,
     CMD_EXPLORER_SEARCH,
@@ -376,6 +444,10 @@ static void update_command_bar(void)
     if (!command_bar) return;
     BOOL has_selection = SendMessageW(file_list, LVM_GETNEXTITEM, (WPARAM)-1,
                                       LVNI_SELECTED) >= 0;
+    int next_selected = (int)SendMessageW(file_list, LVM_GETNEXTITEM,
+                                          (WPARAM)-1, LVNI_SELECTED);
+    int second_selected = next_selected >= 0 ? (int)SendMessageW(file_list, LVM_GETNEXTITEM,
+                                      (WPARAM)next_selected, LVNI_SELECTED) : -1;
     WCHAR selected[MAX_PATH];
     BOOL has_selected_path = has_selection && selected_path(selected);
     SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_BACK,
@@ -385,6 +457,12 @@ static void update_command_bar(void)
     SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_UP,
                  MAKELONG(home_view || search_view || directory.path[0] != 0, 0));
     SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_COPY,
+                 MAKELONG(has_selected_path, 0));
+    SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_CUT,
+                 MAKELONG(has_selected_path, 0));
+    SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_RENAME,
+                 MAKELONG(has_selected_path && second_selected < 0, 0));
+    SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_DELETE,
                  MAKELONG(has_selected_path, 0));
     SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_PASTE,
                  MAKELONG(!home_view && !search_view && directory.path[0] != 0 &&
@@ -1817,7 +1895,7 @@ static BOOL create_command_bar(HWND w)
                                   GetModuleHandleW(NULL), NULL);
     if (!command_bar) return FALSE;
     SendMessageW(command_bar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
-    static const WCHAR labels[] = L"Back\0Forward\0Up\0Copy\0Paste\0New\0Sort\0View\0More\0";
+    static const WCHAR labels[] = L"Back\0Forward\0Up\0Cut\0Copy\0Paste\0Rename\0Delete\0New\0Sort\0View\0More\0";
     int first_string = (int)SendMessageW(command_bar, TB_ADDSTRINGW, 0, (LPARAM)labels);
     if (first_string < 0) {
         DestroyWindow(command_bar);
@@ -1825,9 +1903,9 @@ static BOOL create_command_bar(HWND w)
         return FALSE;
     }
     static const int ids[] = {
-        CMD_EXPLORER_BACK, CMD_EXPLORER_FORWARD, CMD_EXPLORER_UP, CMD_EXPLORER_COPY,
-        CMD_EXPLORER_PASTE, CMD_EXPLORER_NEW_MENU, CMD_EXPLORER_SORT, CMD_EXPLORER_VIEW,
-        CMD_EXPLORER_MORE,
+        CMD_EXPLORER_BACK, CMD_EXPLORER_FORWARD, CMD_EXPLORER_UP, CMD_EXPLORER_CUT,
+        CMD_EXPLORER_COPY, CMD_EXPLORER_PASTE, CMD_EXPLORER_RENAME, CMD_EXPLORER_DELETE,
+        CMD_EXPLORER_NEW_MENU, CMD_EXPLORER_SORT, CMD_EXPLORER_VIEW, CMD_EXPLORER_MORE,
     };
     TBBUTTON buttons[ARRAYSIZE(ids)];
     memset(buttons, 0, sizeof(buttons));
@@ -1960,8 +2038,9 @@ static LRESULT CALLBACK file_list_keys(HWND h, UINT msg, WPARAM wp, LPARAM lp,
         bool control = GetKeyState(VK_CONTROL) < 0;
         bool alt = GetKeyState(VK_MENU) < 0;
         if ((control && (wp == 'C' || wp == 'X' || wp == 'V')) ||
+            (control && (wp == 'A' || wp == 'F' || wp == 'L' || wp == 'T' || wp == 'W')) ||
             (alt && (wp == VK_LEFT || wp == VK_RIGHT)) || wp == VK_BACK ||
-            wp == VK_RETURN || wp == VK_F5)
+            wp == VK_RETURN || wp == VK_F5 || wp == VK_F2 || wp == VK_DELETE)
             return SendMessageW((HWND)parent, msg, wp, lp);
     }
     return DefSubclassProc(h, msg, wp, lp);
@@ -2058,7 +2137,20 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         case CMD_EXPLORER_FORWARD: forward(w); break;
         case CMD_EXPLORER_UP: up(w); break;
         case CMD_EXPLORER_COPY: copy_item(w, false); break;
+        case CMD_EXPLORER_CUT: copy_item(w, true); break;
         case CMD_EXPLORER_PASTE: paste_files(w); break;
+        case CMD_EXPLORER_RENAME:
+            if (!invoke_shell_verb(w, L"rename")) set_status("Could not rename selection");
+            else if (home_view) populate_home_list();
+            else if (search_view) start_search(w);
+            else refresh_directory(w);
+            break;
+        case CMD_EXPLORER_DELETE:
+            if (!invoke_shell_verb(w, L"delete")) set_status("Could not delete selection");
+            else if (home_view) populate_home_list();
+            else if (search_view) start_search(w);
+            else refresh_directory(w);
+            break;
         case CMD_EXPLORER_NEW_FOLDER: create_item(w, true); break;
         case CMD_EXPLORER_NEW_FILE: create_item(w, false); break;
         case CMD_EXPLORER_IMPORT: import_file(w); break;
@@ -2150,6 +2242,46 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_SYSKEYDOWN:
     case WM_KEYDOWN:
+        if (GetKeyState(VK_CONTROL) < 0 && wp == 'T') {
+            ExplorerTabsHandleCommand(tabs, EXPLORER_TABS_ID_ADD);
+            return 0;
+        }
+        if (GetKeyState(VK_CONTROL) < 0 && wp == 'W') {
+            ExplorerTabsHandleCommand(tabs, EXPLORER_TABS_ID_CLOSE);
+            return 0;
+        }
+        if (GetKeyState(VK_CONTROL) < 0 && wp == 'L') {
+            SetFocus(address_bar);
+            SendMessageW(address_bar, EM_SETSEL, 0, -1);
+            return 0;
+        }
+        if (GetKeyState(VK_CONTROL) < 0 && wp == 'F') {
+            SetFocus(search_bar);
+            return 0;
+        }
+        if (GetKeyState(VK_CONTROL) < 0 && wp == 'A') {
+            LVITEMW item_state = {.stateMask = LVIS_SELECTED, .state = LVIS_SELECTED};
+            SendMessageW(file_list, LVM_SETITEMSTATE, (WPARAM)-1, (LPARAM)&item_state);
+            selection = focused_or_selected_row();
+            update_command_bar();
+            preview_selection = -1;
+            update_preview_panel(w);
+            return 0;
+        }
+        if (wp == VK_F2) {
+            if (!invoke_shell_verb(w, L"rename")) set_status("Could not rename selection");
+            else if (home_view) populate_home_list();
+            else if (search_view) start_search(w);
+            else refresh_directory(w);
+            return 0;
+        }
+        if (wp == VK_DELETE) {
+            if (!invoke_shell_verb(w, L"delete")) set_status("Could not delete selection");
+            else if (home_view) populate_home_list();
+            else if (search_view) start_search(w);
+            else refresh_directory(w);
+            return 0;
+        }
         if (GetKeyState(VK_MENU) < 0 && wp == VK_LEFT) { back(w); return 0; }
         if (GetKeyState(VK_MENU) < 0 && wp == VK_RIGHT) { forward(w); return 0; }
         if (GetKeyState(VK_CONTROL) < 0 && wp == 'C') { copy_item(w, false); return 0; }

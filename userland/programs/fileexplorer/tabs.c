@@ -184,14 +184,27 @@ void ExplorerTabsLayout(ExplorerTabs *tabs, int x, int y, int width, int height)
     if (!tabs) return;
     if (width < 0) width = 0;
     if (height < 0) height = 0;
-    int button_width = EXPLORER_TAB_BUTTON_WIDTH;
-    int controls_width = button_width * 2;
-    int tab_width = width > controls_width ? width - controls_width : 0;
-    SetWindowPos(tabs->control, NULL, x, y, tab_width, height,
+    UINT dpi = GetDpiForWindow(tabs->parent);
+    if (!dpi) dpi = 96;
+    int button_width = MulDiv(EXPLORER_TAB_BUTTON_WIDTH, dpi, 96);
+    int button_height = MulDiv(28, dpi, 96);
+    int gap = MulDiv(4, dpi, 96);
+    int controls_width = button_width * 2 + gap;
+    SetWindowPos(tabs->control, NULL, x, y, width, height,
                  SWP_NOZORDER | SWP_NOACTIVATE);
-    SetWindowPos(tabs->add_button, NULL, x + tab_width, y, button_width, height,
+
+    RECT last_tab = {0};
+    if (tabs->count)
+        SendMessageW(tabs->control, TCM_GETITEMRECT, tabs->count - 1, (LPARAM)&last_tab);
+    int actions_x = x + last_tab.right + gap;
+    int max_actions_x = x + width - controls_width;
+    if (actions_x > max_actions_x) actions_x = max_actions_x;
+    if (actions_x < x) actions_x = x;
+    int actions_y = y + (height - button_height) / 2;
+    SetWindowPos(tabs->add_button, NULL, actions_x, actions_y, button_width, button_height,
                  SWP_NOZORDER | SWP_NOACTIVATE);
-    SetWindowPos(tabs->close_button, NULL, x + tab_width + button_width, y, button_width, height,
+    SetWindowPos(tabs->close_button, NULL, actions_x + button_width, actions_y,
+                 button_width, button_height,
                  SWP_NOZORDER | SWP_NOACTIVATE);
     EnableWindow(tabs->close_button, tabs->count > 1);
 }

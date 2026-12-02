@@ -13,6 +13,7 @@ ExplorerTabs *ExplorerTabsCreate(HWND parent, HINSTANCE instance, LPCWSTR initia
 void ExplorerTabsDestroy(ExplorerTabs *tabs);
 void ExplorerTabsLayout(ExplorerTabs *tabs, int x, int y, int width, int height);
 void ExplorerTabsSetFont(ExplorerTabs *tabs, HFONT font);
+void ExplorerTabsRefreshSystemColors(ExplorerTabs *tabs);
 HWND ExplorerTabsWindow(const ExplorerTabs *tabs);
 int ExplorerTabsCurrentIndex(const ExplorerTabs *tabs);
 BOOL ExplorerTabsGetCurrentPath(const ExplorerTabs *tabs, WCHAR path[MAX_PATH]);

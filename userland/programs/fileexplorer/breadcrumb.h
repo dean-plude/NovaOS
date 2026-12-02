@@ -18,6 +18,7 @@ void ExplorerBreadcrumbLayout(ExplorerBreadcrumb *breadcrumb, int x, int y,
                               int width, int height);
 BOOL ExplorerBreadcrumbSetPath(ExplorerBreadcrumb *breadcrumb, LPCWSTR path);
 void ExplorerBreadcrumbSetFont(ExplorerBreadcrumb *breadcrumb, HFONT font);
+void ExplorerBreadcrumbRefreshSystemColors(ExplorerBreadcrumb *breadcrumb);
 HWND ExplorerBreadcrumbWindow(const ExplorerBreadcrumb *breadcrumb);
 BOOL ExplorerBreadcrumbHandleNotify(ExplorerBreadcrumb *breadcrumb, const NMHDR *header);
 BOOL ExplorerBreadcrumbHandleCommand(ExplorerBreadcrumb *breadcrumb, int command_id);

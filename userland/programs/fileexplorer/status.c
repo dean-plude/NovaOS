@@ -11,7 +11,7 @@ BOOL ExplorerStatusCreate(ExplorerStatusBar *status, HWND parent, int control_id
                                   0, 0, 0, 0, parent, (HMENU)(INT_PTR)control_id,
                                   GetModuleHandleW(NULL), NULL);
     if (!window) return FALSE;
-    SendMessageW(window, SB_SETBKCOLOR, 0, RGB(243, 243, 243));
+    SendMessageW(window, SB_SETBKCOLOR, 0, GetSysColor(COLOR_3DFACE));
     if (font) SendMessageW(window, WM_SETFONT, (WPARAM)font, FALSE);
     status->parent = parent;
     status->window = window;
@@ -20,6 +20,13 @@ BOOL ExplorerStatusCreate(ExplorerStatusBar *status, HWND parent, int control_id
     status->item_part_width = MulDiv(150, status->dpi, 96);
     status->actions_part_width = MulDiv(100, status->dpi, 96);
     return TRUE;
+}
+
+void ExplorerStatusRefreshSystemColors(ExplorerStatusBar *status)
+{
+    if (!status || !status->window || !IsWindow(status->window)) return;
+    SendMessageW(status->window, SB_SETBKCOLOR, 0, GetSysColor(COLOR_3DFACE));
+    InvalidateRect(status->window, NULL, TRUE);
 }
 
 void ExplorerStatusLayout(ExplorerStatusBar *status, int client_width, int client_height, UINT dpi)

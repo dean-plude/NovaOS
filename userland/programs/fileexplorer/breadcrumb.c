@@ -238,6 +238,7 @@ ExplorerBreadcrumb *ExplorerBreadcrumbCreate(HWND parent, HINSTANCE instance,
         return NULL;
     }
     SendMessageW(breadcrumb->toolbar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
+    /* The Oracle uses a white address field over the neutral system bands. */
     SendMessageW(breadcrumb->toolbar, CCM_SETBKCOLOR, 0, RGB(255, 255, 255));
     SendMessageW(breadcrumb->toolbar, TB_SETEXTENDEDSTYLE, 0, TBSTYLE_EX_DRAWDDARROWS);
     UINT dpi = GetDpiForWindow(parent);
@@ -312,6 +313,14 @@ void ExplorerBreadcrumbSetFont(ExplorerBreadcrumb *breadcrumb, HFONT font)
     if (!breadcrumb || !breadcrumb->toolbar || !font) return;
     breadcrumb->font = font;
     SendMessageW(breadcrumb->toolbar, WM_SETFONT, (WPARAM)font, TRUE);
+}
+
+void ExplorerBreadcrumbRefreshSystemColors(ExplorerBreadcrumb *breadcrumb)
+{
+    if (!breadcrumb || !breadcrumb->toolbar || !IsWindow(breadcrumb->toolbar)) return;
+    /* Preserve the address-field surface shown by the Explorer reference. */
+    SendMessageW(breadcrumb->toolbar, CCM_SETBKCOLOR, 0, RGB(255, 255, 255));
+    InvalidateRect(breadcrumb->toolbar, NULL, TRUE);
 }
 
 HWND ExplorerBreadcrumbWindow(const ExplorerBreadcrumb *breadcrumb)

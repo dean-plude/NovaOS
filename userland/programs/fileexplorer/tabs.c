@@ -290,6 +290,16 @@ void ExplorerTabsSetFont(ExplorerTabs *tabs, HFONT font)
 HWND ExplorerTabsWindow(const ExplorerTabs *tabs) { return tabs ? tabs->control : NULL; }
 int ExplorerTabsCurrentIndex(const ExplorerTabs *tabs) { return tabs ? tabs->current : -1; }
 
+void ExplorerTabsRefreshSystemColors(ExplorerTabs *tabs)
+{
+    if (!tabs) return;
+    if (tabs->control && IsWindow(tabs->control)) InvalidateRect(tabs->control, NULL, TRUE);
+    if (tabs->add_button && IsWindow(tabs->add_button))
+        InvalidateRect(tabs->add_button, NULL, TRUE);
+    if (tabs->close_button && IsWindow(tabs->close_button))
+        InvalidateRect(tabs->close_button, NULL, TRUE);
+}
+
 BOOL ExplorerTabsGetCurrentPath(const ExplorerTabs *tabs, WCHAR path[MAX_PATH])
 {
     return tabs && path && tabs->current >= 0 && (unsigned)tabs->current < tabs->count &&
@@ -449,7 +459,7 @@ BOOL ExplorerTabsDrawItem(ExplorerTabs *tabs, const DRAWITEMSTRUCT *item)
         BOOL selected = (item->itemState & ODS_SELECTED) != 0;
         /* Owner-drawn tab items must repaint their whole surface every time;
            otherwise switching tabs can leave stale rounded-card pixels. */
-        HBRUSH strip_brush = CreateSolidBrush(RGB(247, 247, 247));
+        HBRUSH strip_brush = CreateSolidBrush(GetSysColor(COLOR_3DFACE));
         if (strip_brush) {
             FillRect(dc, &item->rcItem, strip_brush);
             DeleteObject(strip_brush);

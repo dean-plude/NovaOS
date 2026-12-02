@@ -2742,7 +2742,7 @@ static BOOL create_view_switch_bar(HWND w)
     if (!SendMessageW(view_switch_bar, TB_ADDBUTTONSW, ARRAYSIZE(buttons), (LPARAM)buttons))
         return FALSE;
     SendMessageW(view_switch_bar, TB_SETBUTTONSIZE, 0,
-                 MAKELONG(px(29), px(28)));
+                 MAKELONG(px(29), px(24)));
     SendMessageW(view_switch_bar, TB_GETMAXSIZE, 0, (LPARAM)&view_switch_size);
     view_switch_size.cx += px(8);
     SendMessageW(view_switch_bar, TB_CHECKBUTTON, CMD_EXPLORER_VIEW_DETAILS, TRUE);
@@ -2942,7 +2942,7 @@ static BOOL fonts(HWND w)
     if (breadcrumb) ExplorerBreadcrumbSetFont(breadcrumb, font);
     if (view_switch_bar) {
         SendMessageW(view_switch_bar, TB_SETBUTTONSIZE, 0,
-                     MAKELONG(px(27), px(28)));
+                     MAKELONG(px(27), px(24)));
         SIZE ideal = {0};
         SendMessageW(view_switch_bar, TB_GETMAXSIZE, 0, (LPARAM)&ideal);
         view_switch_size = ideal;

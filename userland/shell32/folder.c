@@ -48,6 +48,7 @@ typedef struct { UINT uType; union { LPWSTR pOleStr; UINT uOffset; char cStr[MAX
 LPVOID sh_pidl_from_path(const WCHAR *path);            /* shell32.c */
 HRESULT shell_context_menu_create(UINT count, LPCWSTR const *paths,
                                    REFIID iid, void **out); /* contextmenu.c */
+HRESULT shell_context_background_create(LPCWSTR folder, REFIID iid, void **out);
 
 static const GUID IID_IUnknown_ = { 0x00000000, 0x0000, 0x0000, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
 static const GUID IID_IShellFolder_ = { 0x000214E6, 0x0000, 0x0000, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
@@ -478,9 +479,14 @@ static HRESULT WINAPI f_compare(Folder *f, LPARAM how, const void *a, const void
 
 static HRESULT WINAPI f_view(Folder *f, HWND w, REFIID iid, void **out)
 {
-    (void)f; (void)w; (void)iid;
+    (void)w;
     if (out) *out = NULL;
-    return E_NOTIMPL_;
+    static const GUID IID_IContextMenu_ = {0x000214e4, 0x0000, 0x0000,
+                                          {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
+    if (!out) return E_POINTER_;
+    if (!same_guid(iid, &IID_IContextMenu_)) return E_NOINTERFACE_;
+    if (f->kind != FOLDER_FILESYSTEM || !f->path[0]) return E_NOTIMPL_;
+    return shell_context_background_create(f->path, iid, out);
 }
 
 static HRESULT WINAPI f_attrs(Folder *f, UINT n, const void **items, ULONG *inout)

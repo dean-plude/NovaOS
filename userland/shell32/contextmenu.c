@@ -26,6 +26,8 @@ typedef struct ShellContextMenu {
     UINT item_count;
     UINT command_count;
     BOOL allow_destructive;
+    BOOL background;
+    WCHAR folder[MAX_PATH];
     WCHAR paths[1][MAX_PATH];
 } ShellContextMenu;
 
@@ -69,6 +71,20 @@ static HRESULT STDMETHODCALLTYPE context_query_menu(IContextMenu *iface, HMENU t
     menu->command_count = 0;
     if (!target) return E_INVALIDARG_;
     if (flags & CMF_NOVERBS) return S_OK;
+    if (menu->background) {
+        if (flags & CMF_DEFAULTONLY) return S_OK;
+        if (last < first || last - first < 1 || first > UINT_MAX - 2 || index > UINT_MAX - 2)
+            return S_OK;
+        if (!InsertMenuW(target, index, MF_BYPOSITION | MF_STRING, first, L"New folder"))
+            return HR_WIN32(GetLastError());
+        if (!InsertMenuW(target, index + 1, MF_BYPOSITION | MF_STRING, first + 1, L"Refresh")) {
+            DWORD error = GetLastError();
+            DeleteMenu(target, index, MF_BYPOSITION);
+            return HR_WIN32(error);
+        }
+        menu->command_count = 2;
+        return 2;
+    }
     if (flags & CMF_DEFAULTONLY) {
         /* Open is the default verb for one filesystem item. There is no
          * meaningful single default when this menu represents a selection. */
@@ -139,17 +155,27 @@ static UINT resolve_verb(ShellContextMenu *menu, LPCMINVOKECOMMANDINFO info)
     BOOL has_wide = (info->fMask & CMIC_MASK_UNICODE) &&
                     info->cbSize >= sizeof(CMINVOKECOMMANDINFOEX);
     ULONG_PTR raw = (ULONG_PTR)info->lpVerb;
+    /* MAKEINTRESOURCE(0) is NULL; it is still the first command offset. */
+    if (!info->lpVerb && !has_wide) return 0;
     if (info->lpVerb && !(raw >> 16)) return (UINT)raw;
     if (has_wide) {
         LPCWSTR verb = ((LPCMINVOKECOMMANDINFOEX)info)->lpVerbW;
         ULONG_PTR raw_wide = (ULONG_PTR)verb;
         if (verb && !(raw_wide >> 16)) return (UINT)raw_wide;
+        if (menu->background) {
+            if (wide_equal(verb, L"newfolder")) return 0;
+            if (wide_equal(verb, L"refresh")) return 1;
+        }
         if (wide_equal(verb, L"open")) return menu->item_count == 1 ? 0 : UINT_MAX;
         if (wide_equal(verb, L"copy")) return menu->item_count == 1 ? 1 : 0;
         if (wide_equal(verb, L"delete"))
             return menu->allow_destructive ? (menu->item_count == 1 ? 2 : 1) : UINT_MAX;
         if (wide_equal(verb, L"rename"))
             return menu->allow_destructive && menu->item_count == 1 ? 3 : UINT_MAX;
+    }
+    if (menu->background) {
+        if (ascii_equal(info->lpVerb, "newfolder")) return 0;
+        if (ascii_equal(info->lpVerb, "refresh")) return 1;
     }
     if (ascii_equal(info->lpVerb, "open")) return menu->item_count == 1 ? 0 : UINT_MAX;
     if (ascii_equal(info->lpVerb, "copy")) return menu->item_count == 1 ? 1 : 0;
@@ -379,6 +405,27 @@ static HRESULT STDMETHODCALLTYPE context_invoke(IContextMenu *iface, LPCMINVOKEC
     if (info->cbSize < sizeof(CMINVOKECOMMANDINFO)) return E_INVALIDARG_;
     UINT verb = resolve_verb(menu, info);
     if (verb >= menu->command_count) return E_INVALIDARG_;
+    if (menu->background) {
+        if (verb == 1) return S_OK; /* Explorer refreshes its current view after invocation. */
+        WCHAR path[MAX_PATH];
+        lstrcpynW(path, menu->folder, MAX_PATH);
+        SIZE_T length = lstrlenW(path);
+        if (length && path[length - 1] != L'\\') {
+            if (length + 1 >= MAX_PATH) return E_INVALIDARG_;
+            path[length++] = L'\\'; path[length] = 0;
+        }
+        static const WCHAR base[] = L"New folder";
+        for (UINT suffix = 0; suffix < 1000; ++suffix) {
+            WCHAR leaf[48];
+            if (!suffix) lstrcpynW(leaf, base, ARRAYSIZE(leaf));
+            else wsprintfW(leaf, L"New folder (%u)", suffix + 1);
+            if (length + lstrlenW(leaf) >= MAX_PATH) return E_INVALIDARG_;
+            lstrcpynW(path + length, leaf, MAX_PATH - (int)length);
+            if (CreateDirectoryW(path, NULL)) return S_OK;
+            if (GetLastError() != ERROR_ALREADY_EXISTS) return HR_WIN32(GetLastError());
+        }
+        return E_FAIL_;
+    }
     if (menu->item_count == 1) {
         if (verb == 1) return copy_paths_to_clipboard(menu, info->hwnd);
         if (verb == 2) return invoke_delete(menu, info->hwnd, (info->fMask & CMIC_MASK_FLAG_NO_UI) != 0);
@@ -411,6 +458,19 @@ static HRESULT STDMETHODCALLTYPE context_get_command_string(IContextMenu *iface,
     if (!output) return E_POINTER_;
     if (capacity == 0) return E_INVALIDARG_;
     if (id >= menu->command_count) return E_INVALIDARG_;
+    if (menu->background) {
+        static const LPCSTR verbs_a[] = {"newfolder", "refresh"};
+        static const LPCWSTR verbs_w[] = {L"newfolder", L"refresh"};
+        static const LPCSTR help_a[] = {"Create a folder in this location", "Refresh this location"};
+        static const LPCWSTR help_w[] = {L"Create a folder in this location", L"Refresh this location"};
+        switch (type) {
+        case GCS_VERBA: lstrcpynA(output, verbs_a[id], capacity); return S_OK;
+        case GCS_VERBW: lstrcpynW((LPWSTR)output, verbs_w[id], capacity); return S_OK;
+        case GCS_HELPTEXTA: lstrcpynA(output, help_a[id], capacity); return S_OK;
+        case GCS_HELPTEXTW: lstrcpynW((LPWSTR)output, help_w[id], capacity); return S_OK;
+        default: output[0] = 0; return E_NOTIMPL_;
+        }
+    }
     static const LPCSTR single_verbs_a[] = {"open", "copy", "delete", "rename"};
     static const LPCWSTR single_verbs_w[] = {L"open", L"copy", L"delete", L"rename"};
     static const LPCSTR single_help_a[] = {"Open the selected item", "Copy the selected path(s)",
@@ -478,6 +538,23 @@ HRESULT shell_context_menu_create(UINT count, LPCWSTR const *paths, REFIID iid, 
         if (lstrlenW(paths[i]) == 3 && paths[i][1] == L':' && paths[i][2] == L'\\')
             menu->allow_destructive = FALSE;
     }
+    *out = &menu->iface;
+    return S_OK;
+}
+
+HRESULT shell_context_background_create(LPCWSTR folder, REFIID iid, void **out)
+{
+    if (!out) return E_POINTER_;
+    *out = NULL;
+    if (!folder || lstrlenW(folder) >= MAX_PATH || !iid) return E_INVALIDARG_;
+    if (!same_guid(iid, &IID_IContextMenu) && !same_guid(iid, &IID_IUnknown_))
+        return E_NOINTERFACE_;
+    ShellContextMenu *menu = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*menu));
+    if (!menu) return E_OUTOFMEMORY_;
+    menu->iface.lpVtbl = &context_vtbl;
+    menu->refs = 1;
+    menu->background = TRUE;
+    lstrcpynW(menu->folder, folder, MAX_PATH);
     *out = &menu->iface;
     return S_OK;
 }

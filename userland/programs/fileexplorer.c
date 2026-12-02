@@ -27,10 +27,15 @@
 LPWSTR *WINAPI CommandLineToArgvW(LPCWSTR, int *);
 HRESULT WINAPI SHParseDisplayName(LPCWSTR, void *, void **, DWORD, DWORD *);
 HRESULT WINAPI SHBindToParent(const void *, REFIID, void **, const void **);
+HRESULT WINAPI SHGetDesktopFolder(void **);
 
 typedef struct ExplorerShellFolder { const void **lpVtbl; } ExplorerShellFolder;
 typedef HRESULT (STDMETHODCALLTYPE *ExplorerGetUIObjectOf)(ExplorerShellFolder *, HWND, UINT,
     const void **, REFIID, UINT *, void **);
+typedef HRESULT (STDMETHODCALLTYPE *ExplorerBindToObject)(ExplorerShellFolder *, const void *,
+    void *, REFIID, void **);
+typedef HRESULT (STDMETHODCALLTYPE *ExplorerCreateViewObject)(ExplorerShellFolder *, HWND,
+    REFIID, void **);
 static const GUID IID_EXPLORER_SHELL_FOLDER = {0x000214e6, 0x0000, 0x0000,
     {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
 
@@ -495,6 +500,47 @@ done:
     }
     if (last_items) HeapFree(GetProcessHeap(), 0, last_items);
     if (paths) HeapFree(GetProcessHeap(), 0, paths);
+}
+
+static void show_shell_background_menu(HWND owner)
+{
+    if (home_view || search_view || !directory.path[0]) return;
+    void *pidl = NULL;
+    ExplorerShellFolder *desktop = NULL, *folder = NULL;
+    IContextMenu *context = NULL;
+    HMENU menu = NULL;
+    if (FAILED(SHParseDisplayName(directory.path, NULL, &pidl, 0, NULL)) || !pidl) goto done;
+    if (FAILED(SHGetDesktopFolder((void **)&desktop)) || !desktop) goto done;
+    static const GUID iid_folder = {0x000214e6, 0x0000, 0x0000,
+        {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+    ExplorerBindToObject bind = (ExplorerBindToObject)desktop->lpVtbl[5];
+    if (FAILED(bind(desktop, pidl, NULL, &iid_folder, (void **)&folder)) || !folder) goto done;
+    ExplorerCreateViewObject create_view = (ExplorerCreateViewObject)folder->lpVtbl[8];
+    if (FAILED(create_view(folder, owner, &IID_IContextMenu, (void **)&context)) || !context)
+        goto done;
+    menu = CreatePopupMenu();
+    if (!menu || FAILED(context->lpVtbl->QueryContextMenu(context, menu, 0, 1, 0x7fff,
+                                                           CMF_NORMAL))) goto done;
+    POINT point;
+    GetCursorPos(&point);
+    UINT command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                                  point.x, point.y, 0, owner, NULL);
+    if (command) {
+        CMINVOKECOMMANDINFO invoke = {0};
+        invoke.cbSize = sizeof(invoke);
+        invoke.hwnd = owner;
+        invoke.lpVerb = (LPCSTR)(UINT_PTR)(command - 1);
+        invoke.nShow = SW_SHOWNORMAL;
+        if (SUCCEEDED(context->lpVtbl->InvokeCommand(context, &invoke)))
+            refresh_directory(owner);
+        else set_status("Shell command failed");
+    }
+done:
+    if (menu) DestroyMenu(menu);
+    if (context) context->lpVtbl->Release(context);
+    if (folder) ((ULONG (STDMETHODCALLTYPE *)(ExplorerShellFolder *))folder->lpVtbl[2])(folder);
+    if (desktop) ((ULONG (STDMETHODCALLTYPE *)(ExplorerShellFolder *))desktop->lpVtbl[2])(desktop);
+    if (pidl) CoTaskMemFree(pidl);
 }
 
 static BOOL invoke_shell_verb(HWND owner, LPCWSTR verb)
@@ -3214,7 +3260,10 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             LVHITTESTINFO hit = {0};
             hit.pt = local;
             int row = (int)SendMessageW(file_list, LVM_HITTEST, 0, (LPARAM)&hit);
-            if (row < 0) return 0;
+            if (row < 0) {
+                show_shell_background_menu(w);
+                return 0;
+            }
             BOOL was_selected = (SendMessageW(file_list, LVM_GETITEMSTATE, row,
                                                LVIS_SELECTED) & LVIS_SELECTED) != 0;
             LVITEMW item_state = {.stateMask = LVIS_SELECTED | LVIS_FOCUSED,

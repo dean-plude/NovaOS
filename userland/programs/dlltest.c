@@ -342,6 +342,8 @@ static void shell_context_menu_actions(void)
     typedef HRESULT (WINAPI *ParseNameFn)(void *, HWND, void *, LPWSTR, ULONG *, void **, ULONG *);
     typedef HRESULT (WINAPI *GetUIObjectOfFn)(void *, HWND, UINT, const void **, REFIID,
                                                UINT *, void **);
+    typedef HRESULT (WINAPI *CreateViewObjectFn)(void *, HWND, REFIID, void **);
+    typedef HRESULT (WINAPI *BindToObjectFn)(void *, const void *, void *, REFIID, void **);
     typedef ULONG (WINAPI *ReleaseFn)(void *);
     HMODULE shell = LoadLibraryW(L"shell32.dll");
     CHECK(shell != NULL);
@@ -378,6 +380,55 @@ static void shell_context_menu_actions(void)
 
     static const GUID iid_context_menu = {0x000214e4, 0x0000, 0x0000,
                                           {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
+    /* CreateViewObject exposes a distinct context menu for empty folder space. */
+    WCHAR background_path[MAX_PATH];
+    swprintf(background_path, MAX_PATH, L"%ls\Background-%lu-%lu", tests,
+             GetCurrentProcessId(), GetTickCount());
+    CHECK(CreateDirectoryW(background_path, NULL));
+    if (GetFileAttributesW(background_path) != INVALID_FILE_ATTRIBUTES) {
+        WCHAR parse_background[MAX_PATH];
+        lstrcpynW(parse_background, background_path, MAX_PATH);
+        void *background_pidl = NULL, *background_folder = NULL, *background_menu = NULL;
+        CHECK(((ParseNameFn)VT(desktop, 3))(desktop, NULL, NULL, parse_background,
+              &eaten, &background_pidl, &attributes) == S_OK && background_pidl);
+        if (background_pidl &&
+            ((BindToObjectFn)VT(desktop, 5))(desktop, background_pidl, NULL,
+                &iid_folder, &background_folder) == S_OK && background_folder) {
+            CHECK(((CreateViewObjectFn)VT(background_folder, 8))(background_folder, NULL,
+                &iid_context_menu, &background_menu) == S_OK && background_menu);
+            if (background_menu) {
+                HMENU background_popup = CreatePopupMenu();
+                CHECK(background_popup != NULL);
+                if (background_popup) {
+                    HRESULT menu_count = ((HRESULT (WINAPI *)(void *, HMENU, UINT, UINT,
+                        UINT, UINT))VT(background_menu, 3))(background_menu, background_popup,
+                                                            0, 1, 4, CMF_NORMAL);
+                    CHECK(menu_count == 2 && GetMenuItemCount(background_popup) == 2);
+                    WCHAR first_background[32] = L"", second_background[32] = L"";
+                    CHECK(GetMenuStringW(background_popup, 0, first_background,
+                        ARRAYSIZE(first_background), MF_BYPOSITION) > 0 &&
+                        !lstrcmpW(first_background, L"New folder"));
+                    CHECK(GetMenuStringW(background_popup, 1, second_background,
+                        ARRAYSIZE(second_background), MF_BYPOSITION) > 0 &&
+                        !lstrcmpW(second_background, L"Refresh"));
+                    CMINVOKECOMMANDINFO background_invoke = {.cbSize = sizeof(background_invoke)};
+                    CHECK(((HRESULT (WINAPI *)(void *, LPCMINVOKECOMMANDINFO))VT(background_menu, 4))
+                        (background_menu, &background_invoke) == S_OK);
+                    WCHAR new_folder[MAX_PATH];
+                    swprintf(new_folder, MAX_PATH, L"%ls\\New folder", background_path);
+                    DWORD new_folder_attrs = GetFileAttributesW(new_folder);
+                    CHECK(new_folder_attrs != INVALID_FILE_ATTRIBUTES &&
+                          (new_folder_attrs & FILE_ATTRIBUTE_DIRECTORY));
+                    if (new_folder_attrs != INVALID_FILE_ATTRIBUTES) RemoveDirectoryW(new_folder);
+                    DestroyMenu(background_popup);
+                }
+                ((ULONG (WINAPI *)(void *))VT(background_menu, 2))(background_menu);
+            }
+            ((ULONG (WINAPI *)(void *))VT(background_folder, 2))(background_folder);
+        }
+        if (background_pidl) CoTaskMemFree(background_pidl);
+        RemoveDirectoryW(background_path);
+    }
     const void *selection[] = {last};
     CHECK(((GetUIObjectOfFn)VT(parent, 10))(parent, NULL, 1, selection,
           &iid_context_menu, NULL, &context) == S_OK && context);

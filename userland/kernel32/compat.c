@@ -372,17 +372,24 @@ BOOL k32_find_close_stream(HANDLE h)
  * directory (or its subtree) changes; FindNextChangeNotification re-arms it */
 K32 HANDLE WINAPI FindFirstChangeNotificationW(LPCWSTR path, BOOL sub, DWORD filter)
 {
-    (void)filter;
     DWORD a = GetFileAttributesW(path);
     if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY)) { SetLastError(ERROR_PATH_NOT_FOUND); return INVALID_HANDLE_VALUE; }
     HANDLE e = CreateEventW(0, TRUE, FALSE, 0);
     if (!e) return INVALID_HANDLE_VALUE;
     HANDLE d = CreateFileW(path, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0,
                            OPEN_EXISTING, 0x02000000 /* FILE_FLAG_BACKUP_SEMANTICS */, 0);
-    if (d != INVALID_HANDLE_VALUE) {
-        NtNovaWatchDirectory(d, sub ? TRUE : FALSE, e, 0);
-        CloseHandle(d);
+    if (d == INVALID_HANDLE_VALUE) {
+        CloseHandle(e);
+        return INVALID_HANDLE_VALUE;
     }
+    NTSTATUS status = NtNovaWatchDirectory(d, sub ? TRUE : FALSE, e, 0);
+    CloseHandle(d);
+    if (!NT_SUCCESS(status)) {
+        CloseHandle(e);
+        SetLastError(ERROR_NOT_SUPPORTED);
+        return INVALID_HANDLE_VALUE;
+    }
+    (void)filter; /* directory notifications currently report every entry change */
     return e;
 }
 K32 HANDLE WINAPI FindFirstChangeNotificationA(LPCSTR path, BOOL sub, DWORD filter)

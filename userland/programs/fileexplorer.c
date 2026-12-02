@@ -67,8 +67,8 @@ static WINDOWPLACEMENT saved_fullscreen_placement;
 static BOOL fullscreen_maximized;
 
 static ExplorerDirectory directory;
-static FILETIME directory_write_time;
-static BOOL directory_write_time_valid;
+static HANDLE directory_change_notification = INVALID_HANDLE_VALUE;
+static WCHAR directory_watch_path[MAX_PATH];
 static ExplorerTabs *tabs;
 static ExplorerBreadcrumb *breadcrumb;
 static ExplorerStatusBar status_bar;
@@ -173,15 +173,24 @@ static bool selected_path_at(int row, WCHAR path[MAX_PATH]);
 static void set_status(const char *text);
 static void refresh_system_surface_colors(HWND owner);
 
-static void capture_directory_write_time(void)
+static void update_directory_change_notification(void)
 {
-    directory_write_time_valid = FALSE;
-    if (home_view || search_view || recycle_view || !directory.path[0]) return;
-    WIN32_FILE_ATTRIBUTE_DATA attributes;
-    if (GetFileAttributesExW(directory.path, GetFileExInfoStandard, &attributes)) {
-        directory_write_time = attributes.ftLastWriteTime;
-        directory_write_time_valid = TRUE;
+    BOOL watchable = !home_view && !search_view && !recycle_view && directory.path[0];
+    if (watchable && directory_change_notification != INVALID_HANDLE_VALUE &&
+        CompareStringOrdinal(directory_watch_path, -1, directory.path, -1, TRUE) == CSTR_EQUAL)
+        return;
+    if (directory_change_notification != INVALID_HANDLE_VALUE) {
+        FindCloseChangeNotification(directory_change_notification);
+        directory_change_notification = INVALID_HANDLE_VALUE;
     }
+    directory_watch_path[0] = 0;
+    if (!watchable) return;
+    directory_change_notification = FindFirstChangeNotificationW(
+        directory.path, FALSE,
+        FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME |
+        FILE_NOTIFY_CHANGE_ATTRIBUTES | FILE_NOTIFY_CHANGE_LAST_WRITE);
+    if (directory_change_notification != INVALID_HANDLE_VALUE)
+        wcscpy(directory_watch_path, directory.path);
 }
 
 static BOOL drop_destination(void *context, POINTL point, WCHAR path[MAX_PATH])
@@ -2572,7 +2581,7 @@ static BOOL show_directory(HWND w, const WCHAR *path)
     if (search_bar) SetWindowTextW(search_bar, L"");
     recycle_view = FALSE;
     home_view = FALSE;
-    capture_directory_write_time();
+    update_directory_change_notification();
     filter_hidden_entries();
     ExplorerSortDirectory(&directory, sort_mode, sort_descending);
     if (directory.path[0] && wcscmp(previous, directory.path))
@@ -2815,7 +2824,7 @@ static void refresh_directory(HWND w)
     preview_selection = -1;
     update_preview_panel(w);
     update_command_bar();
-    capture_directory_write_time();
+    update_directory_change_notification();
 }
 
 static BOOL tab_navigate(void *context, LPCWSTR path)
@@ -4163,22 +4172,25 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         break;
     case WM_TIMER:
         if (wp == EXPLORER_DIRECTORY_POLL_TIMER) {
-            if (home_view || search_view || recycle_view || !directory.path[0]) {
-                directory_write_time_valid = FALSE;
-                return 0;
-            }
-            WIN32_FILE_ATTRIBUTE_DATA attributes;
-            if (!GetFileAttributesExW(directory.path, GetFileExInfoStandard, &attributes)) {
-                directory_write_time_valid = FALSE;
-                return 0;
-            }
-            if (!directory_write_time_valid) {
-                directory_write_time = attributes.ftLastWriteTime;
-                directory_write_time_valid = TRUE;
-            } else if (CompareFileTime(&directory_write_time,
-                                       &attributes.ftLastWriteTime) != 0) {
-                /* refresh_directory records the new timestamp after a
-                 * successful rescan, and keeps retrying after read errors. */
+            if (directory_change_notification == INVALID_HANDLE_VALUE) {
+                update_directory_change_notification();
+            } else {
+                DWORD wait = WaitForSingleObject(directory_change_notification, 0);
+                if (wait == WAIT_FAILED) {
+                    FindCloseChangeNotification(directory_change_notification);
+                    directory_change_notification = INVALID_HANDLE_VALUE;
+                    directory_watch_path[0] = 0;
+                    update_directory_change_notification();
+                    return 0;
+                }
+                if (wait != WAIT_OBJECT_0) return 0;
+                /* Re-arm before enumeration so changes made during refresh
+                 * remain observable on the next timer tick. */
+                if (!FindNextChangeNotification(directory_change_notification)) {
+                    FindCloseChangeNotification(directory_change_notification);
+                    directory_change_notification = INVALID_HANDLE_VALUE;
+                    directory_watch_path[0] = 0;
+                }
                 refresh_directory(w);
             }
             return 0;
@@ -4189,7 +4201,11 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         break;
     case WM_DESTROY:
         KillTimer(w, EXPLORER_DIRECTORY_POLL_TIMER);
-        directory_write_time_valid = FALSE;
+        if (directory_change_notification != INVALID_HANDLE_VALUE) {
+            FindCloseChangeNotification(directory_change_notification);
+            directory_change_notification = INVALID_HANDLE_VALUE;
+        }
+        directory_watch_path[0] = 0;
         ExplorerDropDestroy(file_drop_target);
         file_drop_target = NULL;
         cancel_search(w);

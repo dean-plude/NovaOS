@@ -1023,10 +1023,16 @@ static LRESULT CALLBACK navigation_keys(HWND h, UINT message, WPARAM wp, LPARAM 
 {
     (void)subclass;
     if (is_alt_up(message, wp)) return SendMessageW((HWND)parent, message, wp, lp);
-    if (message == WM_KEYDOWN && wp == 'N' && GetKeyState(VK_CONTROL) < 0)
-        return SendMessageW((HWND)parent, message, wp, lp);
-    if (message == WM_KEYDOWN && wp == VK_F11)
-        return SendMessageW((HWND)parent, message, wp, lp);
+    if (message == WM_KEYDOWN || message == WM_SYSKEYDOWN) {
+        bool control = GetKeyState(VK_CONTROL) < 0;
+        bool alt = GetKeyState(VK_MENU) < 0;
+        if ((control && (wp == 'A' || wp == 'C' || wp == 'F' || wp == 'L' ||
+                         wp == 'N' || wp == 'T' || wp == 'V' || wp == 'W' ||
+                         wp == 'X' || wp == VK_TAB)) ||
+            (alt && (wp == VK_LEFT || wp == VK_RIGHT || wp == VK_UP)) ||
+            wp == VK_F5 || wp == VK_F11 || wp == VK_BACK)
+            return SendMessageW((HWND)parent, message, wp, lp);
+    }
     return DefSubclassProc(h, message, wp, lp);
 }
 
@@ -1067,17 +1073,17 @@ static BOOL create_navigation_tree(HWND w)
             const ExplorerNavigationItem *entry = &navigation_entries[i];
             HICON icon = NULL;
             if (entry->route == NAV_HOME) {
-                icon = ExplorerFileIcon(EXPLORER_HOME_PATH, FILE_ATTRIBUTE_DIRECTORY, px(20));
+                icon = ExplorerFileIcon(EXPLORER_HOME_PATH, FILE_ATTRIBUTE_DIRECTORY, px(16));
             } else if (entry->route == NAV_ONEDRIVE) {
-                icon = ExplorerFileIcon(L"::{ONEDRIVE}", FILE_ATTRIBUTE_DIRECTORY, px(20));
+                icon = ExplorerFileIcon(L"::{ONEDRIVE}", FILE_ATTRIBUTE_DIRECTORY, px(16));
             } else if (entry->route == NAV_NETWORK) {
-                icon = ExplorerFileIcon(L"::{ONEDRIVE}", FILE_ATTRIBUTE_DIRECTORY, px(20));
+                icon = ExplorerFileIcon(L"::{ONEDRIVE}", FILE_ATTRIBUTE_DIRECTORY, px(16));
             } else if (entry->icon == -2) {
                 unsigned folder = (unsigned)(entry->route - NAV_FOLDER_BASE);
                 if (folder < ARRAYSIZE(quick_places)) {
                     DWORD attributes = GetFileAttributesW(quick_paths[folder]);
                     if (attributes != INVALID_FILE_ATTRIBUTES)
-                        icon = ExplorerFileIcon(quick_paths[folder], attributes, px(20));
+                        icon = ExplorerFileIcon(quick_paths[folder], attributes, px(16));
                 }
             } else if (entry->icon >= 0) {
                 SHSTOCKICONINFO stock = {.cbSize = sizeof(stock)};
@@ -1910,7 +1916,7 @@ static void layout_file_list(HWND w)
 
 static void scale_file_list_columns(void)
 {
-    static const int detail_widths[] = {246, 150, 150, 110};
+    static const int detail_widths[] = {231, 150, 150, 110};
     static const int compact_widths[] = {150, 170, 0, 0};
     const int *widths = column_details ? detail_widths : compact_widths;
     if (!file_list) return;

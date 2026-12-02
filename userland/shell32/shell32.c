@@ -863,6 +863,7 @@ SHSTDAPI_(int) SHFileOperationA(SHFILEOPSTRUCTA *op)
 
 HIMAGELIST sys_image_list(int small);
 int sys_icon_index(const WCHAR *path, DWORD attrs);
+int sys_stock_icon_index(SHSTOCKICONID id);
 
 static DWORD_PTR file_info(LPCWSTR path, DWORD attrs, SHFILEINFOW *info, UINT flags)
 {
@@ -943,7 +944,20 @@ SHSTDAPI_(DWORD_PTR) SHGetFileInfoA(LPCSTR path, DWORD attrs, SHFILEINFOA *info,
     return r;
 }
 
-SHSTDAPI_(HICON) ExtractIconW(HINSTANCE h, LPCWSTR file, UINT i) { (void)h; (void)file; (void)i; return 0; }
+SHSTDAPI_(HICON) ExtractIconW(HINSTANCE h, LPCWSTR file, UINT i)
+{
+    (void)h;
+    if (!file) return NULL;
+    WCHAR system_path[MAX_PATH];
+    UINT length = GetSystemDirectoryW(system_path, ARRAYSIZE(system_path));
+    static const WCHAR library[] = L"\\shell32.dll";
+    if (!length || length + ARRAYSIZE(library) > ARRAYSIZE(system_path)) return NULL;
+    system_path[length] = L'\\';
+    memcpy(system_path + length + 1, library + 1, sizeof(library) - sizeof(WCHAR));
+    if (CompareStringOrdinal(file, -1, system_path, -1, TRUE) != CSTR_EQUAL) return NULL;
+    HIMAGELIST list = sys_image_list(0);
+    return list ? ImageList_GetIcon(list, (int)i, ILD_TRANSPARENT) : NULL;
+}
 SHSTDAPI_(UINT) ExtractIconExW(LPCWSTR file, int i, HICON *large, HICON *small, UINT n)
 {
     (void)file; (void)i;
@@ -1134,7 +1148,41 @@ static Malloc g_malloc = { &g_malloc_vtbl };
 
 SHSTDAPI_(HRESULT) SHGetMalloc(void **out) { *out = &g_malloc; return S_OK_; }
 /* SHGetDesktopFolder: folder.c */
-SHSTDAPI_(HRESULT) SHGetStockIconInfo(int id, UINT flags, void *info) { (void)id; (void)flags; (void)info; return E_NOTIMPL_; }
+SHSTDAPI_(HRESULT) SHGetStockIconInfo(SHSTOCKICONID id, UINT flags, SHSTOCKICONINFO *info)
+{
+    if (!info) return E_POINTER;
+    if (info->cbSize != sizeof(*info)) return E_INVALIDARG_;
+    const UINT supported_flags = SHGSI_ICON | SHGSI_SYSICONINDEX | SHGSI_LINKOVERLAY |
+                                 SHGSI_SELECTED | SHGSI_SMALLICON | SHGSI_SHELLICONSIZE;
+    if ((flags & ~supported_flags) || id < 0 || id >= SIID_MAX_ICONS) return E_INVALIDARG_;
+    /* No stock-icon overlay slot is available in this image list yet. */
+    if (flags & SHGSI_LINKOVERLAY) return E_NOTIMPL_;
+    int index = sys_stock_icon_index(id);
+    if (index < 0) return E_NOTIMPL_;
+    HIMAGELIST list = sys_image_list((flags & SHGSI_SMALLICON) != 0);
+    if (!list) return E_FAIL_;
+
+    SHSTOCKICONINFO result;
+    ZeroMemory(&result, sizeof(result));
+    result.cbSize = sizeof(result);
+    result.iSysImageIndex = index;
+    result.iIcon = index;
+    UINT system_path_length = GetSystemDirectoryW(result.szPath, ARRAYSIZE(result.szPath));
+    static const WCHAR library[] = L"\\shell32.dll";
+    if (!system_path_length || system_path_length + ARRAYSIZE(library) > ARRAYSIZE(result.szPath))
+        return E_FAIL_;
+    result.szPath[system_path_length] = L'\\';
+    memcpy(result.szPath + system_path_length + 1, library + 1, sizeof(library) - sizeof(WCHAR));
+
+    if (flags & SHGSI_ICON) {
+        UINT icon_flags = ILD_TRANSPARENT;
+        if (flags & SHGSI_SELECTED) icon_flags |= ILD_SELECTED;
+        result.hIcon = ImageList_GetIcon(list, index, icon_flags);
+        if (!result.hIcon) return E_FAIL_;
+    }
+    memcpy(info, &result, sizeof(result));
+    return S_OK_;
+}
 SHSTDAPI_(HRESULT) SetCurrentProcessExplicitAppUserModelID(LPCWSTR id) { (void)id; return S_OK_; }
 SHSTDAPI_(HRESULT) GetCurrentProcessExplicitAppUserModelID(LPWSTR *id) { *id = 0; return E_FAIL_; }
 /* Shell items: shellitem.c */

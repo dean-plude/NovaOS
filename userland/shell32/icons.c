@@ -8,8 +8,10 @@
 #define NOVA_BUILD_SHELL32
 #include <windows.h>
 #include <commctrl.h>
+#include <shellapi.h>
 
-enum { IC_FILE, IC_FOLDER, IC_EXE, IC_TEXT, IC_ARCHIVE, IC_IMAGE, IC_DLL, IC_DRIVE, IC_COUNT };
+enum { IC_FILE, IC_FOLDER, IC_EXE, IC_TEXT, IC_ARCHIVE, IC_IMAGE, IC_DLL, IC_DRIVE,
+       IC_DESKTOP, IC_DELETE, IC_RECYCLE, IC_RECYCLE_FULL, IC_NETWORK, IC_COUNT };
 
 static HIMAGELIST g_list[2];            /* large, small */
 
@@ -51,6 +53,39 @@ static void draw(Canvas *c, int kind)
         box(c, 1, 5, 15, 12, 0xFF5F6368u, 0xFFBDC1C6u);
         fill(c, 2, 9, 14, 11, 0xFF9AA0A6u);
         fill(c, 12, 7, 13, 8, 0xFF34A853u);
+        break;
+    case IC_DESKTOP:
+        box(c, 1, 2, 15, 12, 0xFF56616Bu, 0xFFB7DDF5u);
+        fill(c, 3, 4, 13, 10, 0xFF4C8BF5u);
+        fill(c, 7, 12, 9, 14, 0xFF56616Bu);
+        fill(c, 4, 14, 12, 15, 0xFF56616Bu);
+        break;
+    case IC_DELETE:
+        fill(c, 4, 3, 12, 5, 0xFF5F6368u);
+        fill(c, 6, 1, 10, 3, 0xFF5F6368u);
+        box(c, 4, 5, 12, 15, 0xFF5F6368u, 0xFFD8DDE2u);
+        fill(c, 6, 7, 7, 13, 0xFF9299A0u);
+        fill(c, 9, 7, 10, 13, 0xFF9299A0u);
+        break;
+    case IC_RECYCLE:
+    case IC_RECYCLE_FULL:
+        box(c, 3, 4, 13, 15, 0xFF78838Cu,
+            kind == IC_RECYCLE ? 0xFFE6EAEDu : 0xFFBCDDF5u);
+        fill(c, 2, 3, 14, 5, 0xFF66727Cu);
+        fill(c, 6, 1, 10, 3, 0xFF66727Cu);
+        fill(c, 5, 7, 6, 12, 0xFF9AA0A6u);
+        fill(c, 8, 7, 9, 12, 0xFF9AA0A6u);
+        if (kind == IC_RECYCLE_FULL) {
+            fill(c, 4, 9, 6, 11, 0xFF4C8BF5u);
+            fill(c, 9, 6, 11, 8, 0xFF4C8BF5u);
+        }
+        break;
+    case IC_NETWORK:
+        box(c, 1, 1, 15, 15, 0xFF2878B8u, 0xFFBFE3FFu);
+        fill(c, 2, 7, 14, 9, 0xFF4C8BF5u);
+        fill(c, 7, 2, 9, 14, 0xFF4C8BF5u);
+        fill(c, 3, 4, 13, 5, 0xFF4C8BF5u);
+        fill(c, 3, 11, 13, 12, 0xFF4C8BF5u);
         break;
     case IC_EXE:
         box(c, 1, 2, 15, 14, 0xFF2B6CD4u, 0xFFFFFFFFu);
@@ -156,6 +191,25 @@ int sys_icon_index(const WCHAR *path, DWORD attrs)
     for (unsigned i = 0; i < sizeof img / sizeof *img; i++) if (ends_with_i(path, img[i])) return IC_IMAGE;
     for (unsigned i = 0; i < sizeof dll / sizeof *dll; i++) if (ends_with_i(path, dll[i])) return IC_DLL;
     return IC_FILE;
+}
+
+int sys_stock_icon_index(SHSTOCKICONID id)
+{
+    switch (id) {
+    case SIID_DOCNOASSOC:
+    case SIID_DOCASSOC: return IC_FILE;
+    case SIID_APPLICATION: return IC_EXE;
+    case SIID_FOLDER:
+    case SIID_FOLDEROPEN: return IC_FOLDER;
+    case SIID_DRIVEFIXED: return IC_DRIVE;
+    case SIID_WORLD:
+    case SIID_MYNETWORK: return IC_NETWORK;
+    case SIID_RECYCLER: return IC_RECYCLE;
+    case SIID_RECYCLERFULL: return IC_RECYCLE_FULL;
+    case SIID_DELETE: return IC_DELETE;
+    case SIID_DESKTOPPC: return IC_DESKTOP;
+    default: return -1;
+    }
 }
 
 /* SHGetImageList: the list is its own IImageList (comctl32 gives it the

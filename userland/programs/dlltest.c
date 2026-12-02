@@ -1548,6 +1548,38 @@ static void shell_image_list_selector(void)
     FreeLibrary(shell);
 }
 
+static void shell_stock_icon_contract(void)
+{
+    SHSTOCKICONINFO info = { .cbSize = sizeof(info) };
+    CHECK(SHGetStockIconInfo(SIID_FOLDER, SHGSI_ICON | SHGSI_SYSICONINDEX, &info) == S_OK);
+    CHECK(info.hIcon != NULL && info.iSysImageIndex >= 0 && info.iIcon >= 0);
+    CHECK(info.szPath[0] != 0);
+    if (info.hIcon) DestroyIcon(info.hIcon);
+    HICON extracted = ExtractIconW(NULL, info.szPath, (UINT)info.iIcon);
+    CHECK(extracted != NULL);
+    if (extracted) DestroyIcon(extracted);
+
+    info = (SHSTOCKICONINFO){ .cbSize = sizeof(info) };
+    CHECK(SHGetStockIconInfo(SIID_DRIVEFIXED, SHGSI_SYSICONINDEX | SHGSI_SMALLICON, &info) == S_OK);
+    CHECK(info.iSysImageIndex >= 0 && info.hIcon == NULL);
+    info = (SHSTOCKICONINFO){ .cbSize = sizeof(info) };
+    CHECK(SHGetStockIconInfo(SIID_DESKTOPPC, SHGSI_ICON, &info) == S_OK && info.hIcon != NULL);
+    if (info.hIcon) DestroyIcon(info.hIcon);
+    info = (SHSTOCKICONINFO){ .cbSize = sizeof(info) };
+    CHECK(SHGetStockIconInfo(SIID_DELETE, SHGSI_ICON, &info) == S_OK && info.hIcon != NULL);
+    if (info.hIcon) DestroyIcon(info.hIcon);
+    info = (SHSTOCKICONINFO){ .cbSize = sizeof(info) };
+    CHECK(SHGetStockIconInfo(SIID_RECYCLER, SHGSI_ICON, &info) == S_OK && info.hIcon != NULL);
+    if (info.hIcon) DestroyIcon(info.hIcon);
+
+    info = (SHSTOCKICONINFO){ .cbSize = sizeof(info) - 1 };
+    CHECK(SHGetStockIconInfo(SIID_FOLDER, SHGSI_ICON, &info) == E_INVALIDARG);
+    CHECK(SHGetStockIconInfo(SIID_FOLDER, SHGSI_ICON, NULL) == E_POINTER);
+    info = (SHSTOCKICONINFO){ .cbSize = sizeof(info) };
+    CHECK(SHGetStockIconInfo(SIID_INVALID, SHGSI_ICON, &info) == E_INVALIDARG);
+    CHECK(SHGetStockIconInfo(SIID_FOLDER, 0x80000000u, &info) == E_INVALIDARG);
+}
+
 static void file_dialog_filter_contract(void)
 {
     static const GUID clsid_open = { 0xDC1C5A9C, 0xE88A, 0x4DDE, { 0xA5, 0xA1, 0x60, 0xF8, 0x2A, 0x20, 0xAE, 0xF7 } };
@@ -1790,6 +1822,7 @@ int main(int argc, char **argv)
     clipboard_contract();
     ole_format_enumerator();
     shell_image_list_selector();
+    shell_stock_icon_contract();
     file_dialog_filter_contract();
     refused_start();
     libreoffice();

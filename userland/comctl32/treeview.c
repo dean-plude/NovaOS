@@ -718,6 +718,32 @@ static void draw_button(HDC dc, const RECT *r, BOOL expanded, BOOL hot, int s)
     }
 }
 
+/* Explorer-style full-row selections retain the shared TreeView selection
+ * fill but expose its edge against the navigation pane with a light outline. */
+static void draw_fullrow_selection(HDC dc, const RECT *r, int scale)
+{
+    COLORREF fill = RGB(209, 227, 245);
+    COLORREF outline = RGB(133, 195, 231);
+    HPEN pen = CreatePen(PS_SOLID, scale, outline);
+    HBRUSH brush = CreateSolidBrush(fill);
+    if (!pen || !brush) {
+        if (pen) DeleteObject(pen);
+        if (brush) DeleteObject(brush);
+        cc_fill(dc, r, fill);
+        cc_frame(dc, r, outline);
+        return;
+    }
+
+    HGDIOBJ old_pen = SelectObject(dc, pen);
+    HGDIOBJ old_brush = SelectObject(dc, brush);
+    int radius = 6 * scale;
+    RoundRect(dc, r->left, r->top, r->right, r->bottom, radius * 2, radius * 2);
+    SelectObject(dc, old_brush);
+    SelectObject(dc, old_pen);
+    DeleteObject(brush);
+    DeleteObject(pen);
+}
+
 static void paint_item(HWND h, TV *s, HDC dc, HANDLE theme, HANDLE explorer_theme,
                        TItem *it, BOOL want_item, BOOL focus)
 {
@@ -762,13 +788,21 @@ static void paint_item(HWND h, TV *s, HDC dc, HANDLE theme, HANDLE explorer_them
     /* Draw the selection below the branches, glyphs and images. */
     RECT selr = (st & TVS_FULLROWSELECT) ? p.row : p.label;
     if (st & TVS_FULLROWSELECT) selr.left = 0;
+    BOOL rounded_selection = (st & TVS_FULLROWSELECT) && show_sel && !drop;
     /* Keep always-visible navigation selections in the modern light-theme
      * accent color, even while keyboard focus is on another pane. */
     COLORREF selbg = RGB(209, 227, 245);
     if (textbk != CLR_NONE && !show_sel && !drop) cc_fill(dc, &selr, textbk);
-    BOOL themed = (textbk == CLR_NONE || show_sel || drop) &&
-                  control_theme_background(row_theme, dc, TVP_TREEITEM, state, &selr);
-    if (!themed && (show_sel || drop)) cc_fill(dc, &selr, drop ? RGB(204, 232, 255) : selbg);
+    BOOL themed = FALSE;
+    if (rounded_selection) {
+        draw_fullrow_selection(dc, &selr, cc_k(h));
+        themed = TRUE;
+    } else {
+        themed = (textbk == CLR_NONE || show_sel || drop) &&
+                 control_theme_background(row_theme, dc, TVP_TREEITEM, state, &selr);
+        if (!themed && (show_sel || drop))
+            cc_fill(dc, &selr, drop ? RGB(204, 232, 255) : selbg);
+    }
     /* lines */
     if (st & TVS_HASLINES) {
         COLORREF lc = c_line(s);
@@ -837,7 +871,7 @@ static void paint_item(HWND h, TV *s, HDC dc, HANDLE theme, HANDLE explorer_them
         SelectObject(dc, of);
         if (bold) DeleteObject(bold);
     }
-    if (it == s->sel && focus && !s->edit) {
+    if (it == s->sel && focus && !s->edit && !rounded_selection) {
         if (show_sel && !themed) cc_frame(dc, &selr, RGB(153, 209, 255));
         else DrawFocusRect(dc, &selr);
     }

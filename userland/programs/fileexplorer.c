@@ -119,6 +119,7 @@ static ExplorerPreview preview;
 static int preview_selection = -1;
 static UINT dpi = 96;
 static HFONT font;
+static HFONT navigation_font;
 static BOOL fonts(HWND w);
 static bool navigate(HWND w, const WCHAR *path, bool remember);
 static BOOL breadcrumb_navigate(void *context, LPCWSTR path);
@@ -1694,7 +1695,7 @@ static void layout_file_list(HWND w)
     int tabs_top = px(EXPLORER_TABS_TOP_GAP);
     int navigation_y = tabs_top + tabs_height + px(EXPLORER_TABS_NAV_GAP);
     int command_y = navigation_y + navigation_height + px(EXPLORER_NAV_COMMAND_GAP);
-    int navigation_width = px(200), search_width = px(260), side_width = px(260);
+    int navigation_width = px(200), search_width = px(260), side_width = px(258);
     int preview_width = show_details && width >= px(900) ? px(220) : 0;
     int status_top = height;
     int tabs_inset = px(8);
@@ -1779,7 +1780,7 @@ static void layout_file_list(HWND w)
                      SWP_NOZORDER | SWP_NOACTIVATE);
     }
     if (file_list) {
-        int list_inset = px(18), list_top_inset = px(6);
+        int list_inset = px(23), list_top_inset = px(13);
         SendMessageW(file_list, LVM_SETBKCOLOR, 0, RGB(250, 250, 250));
         SendMessageW(file_list, LVM_SETTEXTBKCOLOR, 0, RGB(250, 250, 250));
         SetWindowPos(file_list, NULL, side_width + list_inset, content_y + list_top_inset,
@@ -2625,6 +2626,8 @@ static BOOL fonts(HWND w)
     UINT current = GetDpiForWindow(w);
     dpi = current ? current : 96;
     if (font) DeleteObject(font);
+    if (navigation_font) DeleteObject(navigation_font);
+    navigation_font = NULL;
     font = CreateFontW(-px(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0,
                        ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Inter");
     if (file_list) SendMessageW(file_list, WM_SETFONT, (WPARAM)font, TRUE);
@@ -2643,7 +2646,12 @@ static BOOL fonts(HWND w)
     if (command_end_bar) SendMessageW(command_end_bar, WM_SETFONT, (WPARAM)font, TRUE);
     if (address_bar) SendMessageW(address_bar, WM_SETFONT, (WPARAM)font, TRUE);
     if (search_bar) SendMessageW(search_bar, WM_SETFONT, (WPARAM)font, TRUE);
-    if (navigation_bar) SendMessageW(navigation_bar, WM_SETFONT, (WPARAM)font, TRUE);
+    navigation_font = CreateFontW(-px(20), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                                  DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY,
+                                  DEFAULT_PITCH, L"Segoe UI Symbol");
+    if (navigation_bar)
+        SendMessageW(navigation_bar, WM_SETFONT,
+                     (WPARAM)(navigation_font ? navigation_font : font), TRUE);
     if (breadcrumb) ExplorerBreadcrumbSetFont(breadcrumb, font);
     if (view_switch_bar) {
         SendMessageW(view_switch_bar, WM_SETFONT, (WPARAM)font, TRUE);

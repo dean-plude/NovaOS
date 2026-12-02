@@ -7,6 +7,7 @@
 
 #include "spinlock.h"
 #include "printf.h"
+#include "bootsplash.h"
 #include "../hal/serial.h"
 #include "../hal/framebuffer.h"
 
@@ -279,6 +280,8 @@ void kvprintf(const char *fmt, __builtin_va_list ap)
     serial_puts(buf);
     if (g_fb_output)
         fb_puts(buf);
+    else
+        BootSplashProgress();
     spin_unlock_irqrestore(&g_print_lock, irq);
 }
 

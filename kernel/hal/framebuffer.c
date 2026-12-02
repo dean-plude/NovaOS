@@ -264,6 +264,24 @@ void fb_fill_rect(int x, int y, int w, int h, FbColor color)
     }
 }
 
+void fb_blit_rgb565(int x, int y, int w, int h, const uint16_t *pixels)
+{
+    if (!fb.ready || !pixels || w <= 0 || h <= 0) return;
+    for (int row = 0; row < h; row++) {
+        int py = y + row;
+        if (py < 0 || py >= (int)fb.height) continue;
+        for (int col = 0; col < w; col++) {
+            int px = x + col;
+            if (px < 0 || px >= (int)fb.width) continue;
+            uint16_t c = pixels[row * w + col];
+            FbColor color = FB_COLOR(((c >> 11) & 31) * 255 / 31,
+                                     ((c >> 5) & 63) * 255 / 63,
+                                     (c & 31) * 255 / 31);
+            fb.base[(uint32_t)py * fb.stride + (uint32_t)px] = fb_color_pixel(color);
+        }
+    }
+}
+
 /* -----------------------------------------------------------------------
  * fb_clear
  * ----------------------------------------------------------------------- */

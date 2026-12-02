@@ -225,6 +225,7 @@ set(KERNEL_C_SOURCES
     um/um_eventlog.c
     um/um_security.c
     ke/main.c
+    ke/bootsplash.c
     ke/version.c
     ke/printf.c
     ke/scheduler.c

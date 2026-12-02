@@ -52,6 +52,7 @@
 #include "../arch/x86_64/paging.h"
 #include "../arch/x86_64/cpu.h"
 #include "printf.h"
+#include "bootsplash.h"
 #include "scheduler.h"
 #include "idle.h"
 #include "kpcr.h"
@@ -237,6 +238,8 @@ void __attribute__((noreturn)) KiSystemStartup(const BootInfo *info_phys)
     fb_init(&info->framebuffer);
     static BootFramebuffer boot_fb;       /* for the display driver, after the boot data is reused */
     boot_fb = info->framebuffer;
+    kprintf_set_fb_enabled(false);       /* boot UI owns the framebuffer; logs still go to serial and klog */
+    fb_clear(FB_BOOT_BG);
     print_banner();
 
     /* ------------------------------------------------------------------
@@ -286,6 +289,7 @@ void __attribute__((noreturn)) KiSystemStartup(const BootInfo *info_phys)
     kprintf("=== Phase 1: Scheduler ===\n");
     sched_init();
     bkl_acquire_boot();                   /* boot runs under the big kernel lock */
+    BootSplashStart();                     /* animated UI; Esc restores the captured console log */
 
     /* ------------------------------------------------------------------
      * STEP 10: Object Manager

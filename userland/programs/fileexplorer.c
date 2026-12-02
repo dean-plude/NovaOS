@@ -11,6 +11,7 @@
 #include <commdlg.h>
 #include <propsys.h>
 #include <propkey.h>
+#include <shobjidl.h>
 
 #include "fileexplorer/directory.h"
 #include "fileexplorer/icons.h"
@@ -22,6 +23,20 @@
 #include "fileexplorer/search.h"
 
 LPWSTR *WINAPI CommandLineToArgvW(LPCWSTR, int *);
+HRESULT WINAPI SHParseDisplayName(LPCWSTR, void *, void **, DWORD, DWORD *);
+HRESULT WINAPI SHBindToParent(const void *, REFIID, void **, const void **);
+
+typedef struct ExplorerShellFolder { const void **lpVtbl; } ExplorerShellFolder;
+typedef HRESULT (STDMETHODCALLTYPE *ExplorerGetUIObjectOf)(ExplorerShellFolder *, HWND, UINT,
+    const void **, REFIID, UINT *, void **);
+static const GUID IID_EXPLORER_SHELL_FOLDER = {0x000214e6, 0x0000, 0x0000,
+    {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+
+#define EXPLORER_OPTIONS_CLASS L"LuceExplorerOptions"
+#define EXPLORER_OPTIONS_KEY L"Software\\NovaOS\\FileExplorer"
+static HWND options_edit;
+static BOOL options_saved;
+static WCHAR options_value[128];
 
 static ExplorerDirectory directory;
 static ExplorerTabs *tabs;
@@ -107,6 +122,7 @@ static void cancel_search(HWND w);
 static void populate_search_list(void);
 static void create_item(HWND w, bool folder);
 static void import_file(HWND w);
+static void run_options_dialog(HWND owner);
 static int compare_search_result(const ExplorerSearchResult *left,
                                  const ExplorerSearchResult *right,
                                  ExplorerSortMode mode, BOOL descending);
@@ -116,6 +132,128 @@ static int compare_recent_result(const ExplorerRecentEntry *left,
 static SIZE_T active_item_count(void)
 {
     return search_view ? search_results.count : home_view ? recent_items.count : directory.count;
+}
+
+enum { OPTIONS_EDIT_ID = 1, OPTIONS_OK_ID = 2, OPTIONS_CANCEL_ID = 3 };
+
+static LRESULT CALLBACK options_dialog_proc(HWND window, UINT message, WPARAM wp, LPARAM lp)
+{
+    switch (message) {
+    case WM_CREATE: {
+        CreateWindowExW(0, L"STATIC", L"Display name", WS_CHILD | WS_VISIBLE,
+                        16, 16, 100, 22, window, NULL, GetModuleHandleW(NULL), NULL);
+        options_edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", options_value,
+                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+                        16, 42, 300, 26, window, (HMENU)(INT_PTR)OPTIONS_EDIT_ID,
+                        GetModuleHandleW(NULL), NULL);
+        CreateWindowExW(0, L"BUTTON", L"OK", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+                        160, 88, 74, 28, window, (HMENU)(INT_PTR)OPTIONS_OK_ID,
+                        GetModuleHandleW(NULL), NULL);
+        CreateWindowExW(0, L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                        242, 88, 74, 28, window, (HMENU)(INT_PTR)OPTIONS_CANCEL_ID,
+                        GetModuleHandleW(NULL), NULL);
+        SetFocus(options_edit);
+        return 0;
+    }
+    case WM_COMMAND:
+        if (LOWORD(wp) == OPTIONS_OK_ID) {
+            GetWindowTextW(options_edit, options_value, ARRAYSIZE(options_value));
+            HKEY key = NULL;
+            LSTATUS status = RegCreateKeyExW(HKEY_CURRENT_USER, EXPLORER_OPTIONS_KEY, 0, NULL, 0,
+                                              KEY_SET_VALUE, NULL, &key, NULL);
+            if (status == ERROR_SUCCESS) {
+                status = RegSetValueExW(key, L"DisplayName", 0, REG_SZ,
+                    (const BYTE *)options_value,
+                    ((DWORD)lstrlenW(options_value) + 1) * sizeof(WCHAR));
+                RegCloseKey(key);
+            }
+            if (status != ERROR_SUCCESS) {
+                MessageBoxW(window, L"Could not save the display name.", L"Options", MB_OK | MB_ICONERROR);
+                return 0;
+            }
+            options_saved = TRUE;
+            DestroyWindow(window);
+            return 0;
+        }
+        if (LOWORD(wp) == OPTIONS_CANCEL_ID) { DestroyWindow(window); return 0; }
+        break;
+    case WM_CLOSE: DestroyWindow(window); return 0;
+    case WM_DESTROY: options_edit = NULL; return 0;
+    }
+    return DefWindowProcW(window, message, wp, lp);
+}
+
+static void run_options_dialog(HWND owner)
+{
+    options_value[0] = 0;
+    DWORD size = sizeof(options_value), type = 0;
+    if (RegGetValueW(HKEY_CURRENT_USER, EXPLORER_OPTIONS_KEY, L"DisplayName",
+                     RRF_RT_REG_SZ, &type, options_value, &size) != ERROR_SUCCESS ||
+        !options_value[0]) lstrcpynW(options_value, L"Utente", ARRAYSIZE(options_value));
+    WNDCLASSW cls = {0};
+    cls.lpfnWndProc = options_dialog_proc;
+    cls.hInstance = GetModuleHandleW(NULL);
+    cls.hCursor = LoadCursorW(NULL, IDC_ARROW);
+    cls.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+    cls.lpszClassName = EXPLORER_OPTIONS_CLASS;
+    RegisterClassW(&cls);
+    RECT owner_rect = {0};
+    GetWindowRect(owner, &owner_rect);
+    int x = owner_rect.left + (owner_rect.right - owner_rect.left - 340) / 2;
+    int y = owner_rect.top + (owner_rect.bottom - owner_rect.top - 160) / 2;
+    options_saved = FALSE;
+    HWND dialog = CreateWindowExW(WS_EX_DLGMODALFRAME, EXPLORER_OPTIONS_CLASS, L"Options",
+        WS_CAPTION | WS_SYSMENU | WS_POPUP | WS_VISIBLE, x, y, 340, 160, owner, NULL,
+        GetModuleHandleW(NULL), NULL);
+    if (!dialog) return;
+    EnableWindow(owner, FALSE);
+    MSG msg;
+    while (IsWindow(dialog) && GetMessageW(&msg, NULL, 0, 0) > 0) {
+        if (!IsDialogMessageW(dialog, &msg)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+    }
+    EnableWindow(owner, TRUE);
+    SetForegroundWindow(owner);
+    if (options_saved) set_status("Display name saved");
+}
+
+static void show_shell_context_menu(HWND owner)
+{
+    WCHAR path[MAX_PATH];
+    if (!selected_path(path)) return;
+    void *pidl = NULL;
+    if (FAILED(SHParseDisplayName(path, NULL, &pidl, 0, NULL)) || !pidl) return;
+    ExplorerShellFolder *folder = NULL;
+    const void *last = NULL;
+    if (FAILED(SHBindToParent(pidl, &IID_EXPLORER_SHELL_FOLDER, (void **)&folder, &last)) || !folder) {
+        LocalFree(pidl);
+        return;
+    }
+    IContextMenu *context = NULL;
+    ExplorerGetUIObjectOf get_ui = (ExplorerGetUIObjectOf)folder->lpVtbl[10];
+    const void *items[1] = {last};
+    HRESULT hr = get_ui(folder, owner, 1, items, &IID_IContextMenu, NULL, (void **)&context);
+    if (SUCCEEDED(hr) && context) {
+        HMENU menu = CreatePopupMenu();
+        if (menu && SUCCEEDED(context->lpVtbl->QueryContextMenu(context, menu, 0, 1, 0x7fff, CMF_NORMAL))) {
+            POINT point;
+            GetCursorPos(&point);
+            UINT command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                                          point.x, point.y, 0, owner, NULL);
+            if (command) {
+                CMINVOKECOMMANDINFO invoke = {0};
+                invoke.cbSize = sizeof(invoke);
+                invoke.hwnd = owner;
+                invoke.lpVerb = (LPCSTR)(UINT_PTR)(command - 1);
+                invoke.nShow = SW_SHOWNORMAL;
+                if (FAILED(context->lpVtbl->InvokeCommand(context, &invoke)))
+                    set_status("Shell command failed");
+            }
+        }
+        if (menu) DestroyMenu(menu);
+        context->lpVtbl->Release(context);
+    }
+    ((ULONG (STDMETHODCALLTYPE *)(ExplorerShellFolder *))folder->lpVtbl[2])(folder);
+    LocalFree(pidl);
 }
 
 static int compare_recent_result(const ExplorerRecentEntry *left,
@@ -172,6 +310,7 @@ enum {
     CMD_EXPLORER_VIEW,
     CMD_EXPLORER_SEARCH,
     CMD_EXPLORER_NEW_MENU,
+    CMD_EXPLORER_MORE,
     CMD_EXPLORER_SORT_NAME = 2301,
     CMD_EXPLORER_SORT_DATE,
     CMD_EXPLORER_SORT_TYPE,
@@ -186,6 +325,9 @@ enum {
     CMD_EXPLORER_VIEW_PANE,
     CMD_EXPLORER_VIEW_HIDDEN,
     CMD_EXPLORER_QA_BASE = 2401,
+    CMD_EXPLORER_SELECT_ALL = 2501,
+    CMD_EXPLORER_OPEN_TERMINAL,
+    CMD_EXPLORER_OPTIONS,
 };
 
 #define WM_EXPLORER_GOTO_ADDRESS (WM_APP + 17)
@@ -221,6 +363,7 @@ static void update_command_bar(void)
                  MAKELONG(!home_view && !search_view && directory.path[0] != 0, 0));
     SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_NEW_MENU,
                  MAKELONG(!home_view && !search_view && directory.path[0] != 0, 0));
+    SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_MORE, MAKELONG(TRUE, 0));
 }
 
 static UINT show_popup(HWND owner, HWND toolbar, int command)
@@ -242,6 +385,11 @@ static UINT show_popup(HWND owner, HWND toolbar, int command)
         AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
         AppendMenuW(menu, MF_STRING | (sort_descending ? MF_CHECKED : 0),
                     CMD_EXPLORER_SORT_DESC, L"Reverse order");
+    } else if (command == CMD_EXPLORER_MORE) {
+        AppendMenuW(menu, MF_STRING, CMD_EXPLORER_SELECT_ALL, L"Select all");
+        AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(menu, MF_STRING, CMD_EXPLORER_OPEN_TERMINAL, L"Open Terminal");
+        AppendMenuW(menu, MF_STRING, CMD_EXPLORER_OPTIONS, L"Options");
     } else {
         AppendMenuW(menu, MF_STRING, CMD_EXPLORER_VIEW_XLARGE, L"Extra large icons");
         AppendMenuW(menu, MF_STRING, CMD_EXPLORER_VIEW_LARGE, L"Large icons");
@@ -405,10 +553,25 @@ static void handle_popup_command(HWND w, UINT command)
         show_hidden = !show_hidden;
         refresh_directory(w);
         break;
+    case CMD_EXPLORER_SELECT_ALL: {
+        LVITEMW state = {.state = LVIS_SELECTED, .stateMask = LVIS_SELECTED};
+        SendMessageW(file_list, LVM_SETITEMSTATE, (WPARAM)-1, (LPARAM)&state);
+        break;
+    }
+    case CMD_EXPLORER_OPEN_TERMINAL: {
+        SHELLEXECUTEINFOW open = {.cbSize = sizeof(open), .hwnd = w, .lpVerb = L"open",
+                                  .lpFile = L"terminal.exe", .nShow = SW_SHOWNORMAL};
+        if (!ShellExecuteExW(&open)) set_status("Could not open Terminal");
+        break;
+    }
+    case CMD_EXPLORER_OPTIONS:
+        run_options_dialog(w);
+        break;
     }
 }
 static const struct { const WCHAR *label; const WCHAR *path; } places[] = {
-    {L"This PC", L""}, {L"Documents", L"C:\\Documents"},
+    {L"Home", EXPLORER_HOME_PATH}, {L"This PC", L""},
+    {L"Documents", L"C:\\Documents"},
     {L"Downloads", L"C:\\Downloads"}, {L"Pictures", L"C:\\Pictures"},
     {L"Personal", L"C:\\Personal"}, {L"Projects", L"C:\\Projects"},
     {L"Windows", L"C:\\Windows"},
@@ -444,7 +607,7 @@ static BOOL create_navigation_tree(HWND w)
     if (!navigation_tree) return FALSE;
 
     for (unsigned i = 0; i < ARRAYSIZE(places); ++i) {
-        if (i) {
+        if (i > 1) {
             DWORD attributes = GetFileAttributesW(places[i].path);
             if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
         }
@@ -452,7 +615,7 @@ static BOOL create_navigation_tree(HWND w)
         wcscpy(label, places[i].label);
         TVINSERTSTRUCTW insert;
         memset(&insert, 0, sizeof(insert));
-        insert.hParent = i ? navigation_items[0] : TVI_ROOT;
+        insert.hParent = i > 1 ? navigation_items[1] : TVI_ROOT;
         insert.hInsertAfter = TVI_LAST;
         insert.item.mask = TVIF_TEXT | TVIF_PARAM;
         insert.item.pszText = label;
@@ -467,7 +630,7 @@ static BOOL create_navigation_tree(HWND w)
         }
     }
     updating_navigation_selection = TRUE;
-    if (navigation_items[0]) TreeView_Expand(navigation_tree, navigation_items[0], TVE_EXPAND);
+    if (navigation_items[1]) TreeView_Expand(navigation_tree, navigation_items[1], TVE_EXPAND);
     updating_navigation_selection = FALSE;
     sync_navigation_selection();
     return TRUE;
@@ -478,7 +641,7 @@ static void sync_navigation_selection(void)
     if (!navigation_tree) return;
     if (home_view) {
         updating_navigation_selection = TRUE;
-        TreeView_SelectItem(navigation_tree, NULL);
+        TreeView_SelectItem(navigation_tree, navigation_items[0]);
         updating_navigation_selection = FALSE;
         return;
     }
@@ -1537,7 +1700,7 @@ static BOOL create_command_bar(HWND w)
                                   GetModuleHandleW(NULL), NULL);
     if (!command_bar) return FALSE;
     SendMessageW(command_bar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
-    static const WCHAR labels[] = L"Back\0Forward\0Up\0Copy\0Paste\0New\0Sort\0View\0";
+    static const WCHAR labels[] = L"Back\0Forward\0Up\0Copy\0Paste\0New\0Sort\0View\0More\0";
     int first_string = (int)SendMessageW(command_bar, TB_ADDSTRINGW, 0, (LPARAM)labels);
     if (first_string < 0) {
         DestroyWindow(command_bar);
@@ -1547,6 +1710,7 @@ static BOOL create_command_bar(HWND w)
     static const int ids[] = {
         CMD_EXPLORER_BACK, CMD_EXPLORER_FORWARD, CMD_EXPLORER_UP, CMD_EXPLORER_COPY,
         CMD_EXPLORER_PASTE, CMD_EXPLORER_NEW_MENU, CMD_EXPLORER_SORT, CMD_EXPLORER_VIEW,
+        CMD_EXPLORER_MORE,
     };
     TBBUTTON buttons[ARRAYSIZE(ids)];
     memset(buttons, 0, sizeof(buttons));
@@ -1556,7 +1720,7 @@ static BOOL create_command_bar(HWND w)
         buttons[i].fsState = TBSTATE_ENABLED;
         buttons[i].fsStyle = BTNS_BUTTON | BTNS_AUTOSIZE | BTNS_SHOWTEXT;
         if (ids[i] == CMD_EXPLORER_NEW_MENU || ids[i] == CMD_EXPLORER_SORT ||
-            ids[i] == CMD_EXPLORER_VIEW)
+            ids[i] == CMD_EXPLORER_VIEW || ids[i] == CMD_EXPLORER_MORE)
             buttons[i].fsStyle |= BTNS_DROPDOWN;
         buttons[i].iString = first_string + i;
     }
@@ -1689,7 +1853,7 @@ static LRESULT CALLBACK file_list_keys(HWND h, UINT msg, WPARAM wp, LPARAM lp,
 static BOOL create_file_list(HWND w)
 {
     file_list = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, NULL,
-                                WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_SHOWSELALWAYS | LVS_SINGLESEL,
+                                WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_SHOWSELALWAYS,
                                 0, 0, 0, 0, w, (HMENU)(INT_PTR)100, GetModuleHandleW(NULL), NULL);
     if (!file_list) return FALSE;
     SetWindowSubclass(file_list, file_list_keys, 1, (DWORD_PTR)w);
@@ -1762,7 +1926,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         if (LOWORD(wp) == CMD_EXPLORER_NEW_MENU || LOWORD(wp) == CMD_EXPLORER_SORT ||
-            LOWORD(wp) == CMD_EXPLORER_VIEW) {
+            LOWORD(wp) == CMD_EXPLORER_VIEW || LOWORD(wp) == CMD_EXPLORER_MORE) {
             UINT command = show_popup(w, command_bar, LOWORD(wp));
             if (command) handle_popup_command(w, command);
             return 0;
@@ -1822,6 +1986,23 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             break;
         }
         if (header->hwndFrom != file_list) break;
+        if (header->code == NM_RCLICK) {
+            POINT point;
+            GetCursorPos(&point);
+            POINT local = point;
+            ScreenToClient(file_list, &local);
+            LVHITTESTINFO hit = {0};
+            hit.pt = local;
+            int row = ListView_HitTest(file_list, &hit);
+            if (row < 0) return 0;
+            ListView_SetItemState(file_list, -1, 0, LVIS_SELECTED);
+            ListView_SetItemState(file_list, row, LVIS_SELECTED | LVIS_FOCUSED,
+                                  LVIS_SELECTED | LVIS_FOCUSED);
+            selection = row;
+            update_command_bar();
+            show_shell_context_menu(w);
+            return 0;
+        }
         if (header->code == LVN_ITEMCHANGED) {
             NMLISTVIEW *change = (NMLISTVIEW *)lp;
             if (change->iItem >= 0 && (change->uChanged & LVIF_STATE)) {

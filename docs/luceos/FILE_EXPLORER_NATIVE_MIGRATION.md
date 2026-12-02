@@ -91,7 +91,11 @@ accessible in host Safari; its complete interaction baseline is still open.
   cancellable recursive helper on a worker thread. The Details pane reads
   Shell properties. Directory loads and F5 use the shared sorting helper;
   Import uses the native common file dialog and Shell32 copy operation. The
-  More menu, Open Terminal and Options dialog remain gaps.
+  More provides Select all, Open Terminal and Options with persistent Display
+  name defaulting to “Utente”. The native TreeView includes Home, and right
+  click on filesystem rows invokes the Shell IContextMenu provider. OneDrive
+  remains unsupported because the OS has no real OneDrive service or Shell
+  namespace provider; no synthetic location is presented.
 - Directory model: failed refreshes preserve the current listing and record a
   specific error; path construction is overflow-safe.
 - Shell32: exposes SHFileOperation A/W contracts in `shellapi.h`; recursive

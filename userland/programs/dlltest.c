@@ -501,6 +501,71 @@ static void treeview_extended_style(void)
     FreeLibrary(comctl);
 }
 
+static void treeview_ctrl_navigation_scroll(void)
+{
+    HMODULE comctl = LoadLibraryA("comctl32.dll");
+    typedef void (WINAPI *InitCommonControlsFn)(void);
+    InitCommonControlsFn init = comctl ? (InitCommonControlsFn)GetProcAddress(comctl, "InitCommonControls") : NULL;
+    CHECK(init != NULL);
+    if (!init) { if (comctl) FreeLibrary(comctl); return; }
+    init();
+    HWND tree = CreateWindowExW(0, WC_TREEVIEWW, NULL,
+                                WS_CHILD | WS_VISIBLE | WS_TABSTOP | TVS_HASBUTTONS,
+                                0, 0, 240, 96, GetDesktopWindow(), NULL,
+                                GetModuleHandleW(NULL), NULL);
+    CHECK(tree != NULL);
+    if (tree) {
+        HTREEITEM items[32] = {0};
+        WCHAR label[24];
+        for (int i = 0; i < ARRAYSIZE(items); ++i) {
+            wsprintfW(label, L"Keyboard item %02d", i);
+            TVINSERTSTRUCTW insert = {
+                .hParent = TVI_ROOT,
+                .hInsertAfter = TVI_LAST,
+                .item = {.mask = TVIF_TEXT, .pszText = label},
+            };
+            items[i] = (HTREEITEM)SendMessageW(tree, TVM_INSERTITEMW, 0, (LPARAM)&insert);
+            CHECK(items[i] != NULL);
+        }
+        CHECK(SendMessageW(tree, TVM_SELECTITEM, TVGN_CARET, (LPARAM)items[20]));
+        HTREEITEM caret = (HTREEITEM)SendMessageW(tree, TVM_GETNEXTITEM, TVGN_CARET, 0);
+        HTREEITEM top = (HTREEITEM)SendMessageW(tree, TVM_GETNEXTITEM, TVGN_FIRSTVISIBLE, 0);
+        CHECK(caret == items[20] && top && top != items[0]);
+
+        BYTE saved_keys[256], ctrl_keys[256];
+        BOOL have_keys = GetKeyboardState(saved_keys);
+        CHECK(have_keys);
+        if (have_keys) {
+            memcpy(ctrl_keys, saved_keys, sizeof(ctrl_keys));
+            ctrl_keys[VK_CONTROL] |= 0x80;
+            CHECK(SetKeyboardState(ctrl_keys));
+            SendMessageW(tree, WM_KEYDOWN, VK_UP, 0);
+            CHECK(SetKeyboardState(saved_keys));
+            CHECK((HTREEITEM)SendMessageW(tree, TVM_GETNEXTITEM, TVGN_CARET, 0) == caret);
+            HTREEITEM after_up = (HTREEITEM)SendMessageW(tree, TVM_GETNEXTITEM, TVGN_FIRSTVISIBLE, 0);
+            CHECK(after_up && after_up != top);
+
+            CHECK(SetKeyboardState(ctrl_keys));
+            SendMessageW(tree, WM_KEYDOWN, VK_HOME, 0);
+            CHECK(SetKeyboardState(saved_keys));
+            CHECK((HTREEITEM)SendMessageW(tree, TVM_GETNEXTITEM, TVGN_FIRSTVISIBLE, 0) == items[0]);
+            CHECK((HTREEITEM)SendMessageW(tree, TVM_GETNEXTITEM, TVGN_CARET, 0) == caret);
+
+            CHECK(SetKeyboardState(ctrl_keys));
+            SendMessageW(tree, WM_KEYDOWN, VK_END, 0);
+            CHECK(SetKeyboardState(saved_keys));
+            int visible = (int)SendMessageW(tree, TVM_GETVISIBLECOUNT, 0, 0);
+            int last_top = ARRAYSIZE(items) - visible;
+            if (last_top < 0) last_top = 0;
+            CHECK((HTREEITEM)SendMessageW(tree, TVM_GETNEXTITEM, TVGN_FIRSTVISIBLE, 0) ==
+                  items[last_top]);
+            CHECK((HTREEITEM)SendMessageW(tree, TVM_GETNEXTITEM, TVGN_CARET, 0) == caret);
+        }
+        DestroyWindow(tree);
+    }
+    FreeLibrary(comctl);
+}
+
 static void listview_ownerdata_count(void)
 {
     HMODULE comctl = LoadLibraryA("comctl32.dll");
@@ -1253,6 +1318,7 @@ int main(int argc, char **argv)
     toolbar_button_width();
     tab_capacity();
     treeview_extended_style();
+    treeview_ctrl_navigation_scroll();
     listview_ownerdata_count();
     imagelist_resize_contract();
     header_unicode_format();

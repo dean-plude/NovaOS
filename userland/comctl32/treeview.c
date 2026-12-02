@@ -1064,6 +1064,30 @@ static void key_down(HWND h, TV *s, WPARAM vk)
     kd.wVKey = (WORD)vk;
     if (cc_notify(h, TVN_KEYDOWN, &kd.hdr) || !IsWindow(h)) return;
     rows(s);
+    if (GetKeyState(VK_CONTROL) < 0) {
+        int old_top = s->top, old_sx = s->sx;
+        int visible = rows_visible(h, s);
+        int page = MAX(visible - 1, 1);
+        switch (vk) {
+        case VK_UP: --s->top; break;
+        case VK_DOWN: ++s->top; break;
+        case VK_PRIOR: s->top -= page; break;
+        case VK_NEXT: s->top += page; break;
+        case VK_HOME: s->top = 0; break;
+        case VK_END: s->top = MAX(0, s->nvis - visible); break;
+        case VK_LEFT: s->sx -= row_h(s); break;
+        case VK_RIGHT: s->sx += row_h(s); break;
+        default: break;
+        }
+        if (s->top != old_top || s->sx != old_sx) {
+            update_scroll(h, s);
+            InvalidateRect(h, NULL, TRUE);
+            return;
+        }
+        if (vk == VK_UP || vk == VK_DOWN || vk == VK_PRIOR || vk == VK_NEXT ||
+            vk == VK_HOME || vk == VK_END || vk == VK_LEFT || vk == VK_RIGHT)
+            return;
+    }
     TItem *cur = s->sel, *nw = NULL;
     int vis = rows_visible(h, s);
     switch (vk) {

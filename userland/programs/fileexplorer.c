@@ -2400,7 +2400,14 @@ static BOOL create_navigation_bar(HWND w)
         navigation_bar = NULL;
         return FALSE;
     }
-    SendMessageW(navigation_bar, TB_SETINDENT, px(36), 0);
+    /* Equal-width cells keep the up and refresh glyphs from drifting right
+     * as the toolbar measures their different Unicode advances. */
+    for (int i = 0; i < ARRAYSIZE(ids); ++i) {
+        TBBUTTONINFOW info = {.cbSize = sizeof(info), .dwMask = TBIF_SIZE,
+                              .cx = (WORD)px(43)};
+        SendMessageW(navigation_bar, TB_SETBUTTONINFOW, ids[i], (LPARAM)&info);
+    }
+    SendMessageW(navigation_bar, TB_SETINDENT, px(24), 0);
     return TRUE;
 }
 

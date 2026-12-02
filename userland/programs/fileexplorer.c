@@ -2599,7 +2599,7 @@ static LRESULT CALLBACK breadcrumb_input(HWND h, UINT msg, WPARAM wp, LPARAM lp,
          * Treat every blank hit area as an address-edit affordance; comparing
          * against the final item's rectangle is brittle after DPI/layout changes. */
         if (SendMessageW(h, TB_HITTEST, 0, (LPARAM)&point) < 0) {
-            PostMessageW((HWND)parent, WM_EXPLORER_EDIT_ADDRESS, 0, 0);
+            SendMessageW((HWND)parent, WM_EXPLORER_EDIT_ADDRESS, 0, 0);
             return 0;
         }
     }

@@ -2630,6 +2630,7 @@ static BOOL show_home(HWND w)
         }
     }
     home_view = TRUE;
+    update_directory_change_notification();
     selection = -1;
     populate_home_list();
     set_status("");
@@ -2704,6 +2705,7 @@ static BOOL show_recycle_bin(HWND w)
     if (search_bar) SetWindowTextW(search_bar, L"");
     home_view = FALSE;
     recycle_view = TRUE;
+    update_directory_change_notification();
     selection = -1;
     preview_selection = -1;
     ExplorerPreviewClear(&preview);

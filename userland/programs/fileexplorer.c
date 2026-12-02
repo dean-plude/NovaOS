@@ -1806,7 +1806,7 @@ static void layout_file_list(HWND w)
     if (command_band)
         SetWindowPos(command_band, NULL, 0, command_y, width, command_height,
                      SWP_NOZORDER | SWP_NOACTIVATE);
-    int end_bar_width = px(136);
+    int end_bar_width = px(144);
     if (end_bar_width > width / 2) end_bar_width = width / 2;
     if (command_bar)
         SetWindowPos(command_bar, NULL, px(16), command_y + px(2),
@@ -2558,6 +2558,9 @@ static BOOL create_command_end_bar(HWND w)
     if (!command_end_bar) return FALSE;
     SendMessageW(command_end_bar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
     SendMessageW(command_end_bar, CCM_SETBKCOLOR, 0, RGB(243, 243, 243));
+    TBMETRICS metrics = {.cbSize = sizeof(metrics), .dwMask = TBMF_BUTTONSPACING,
+                         .cxButtonSpacing = px(12), .cyButtonSpacing = 0};
+    SendMessageW(command_end_bar, TB_SETMETRICS, 0, (LPARAM)&metrics);
     command_end_images = ImageList_Create(px(16), px(16), ILC_COLOR32 | ILC_MASK, 2, 0);
     if (command_end_images) {
         static const SHSTOCKICONID icons[] = {SIID_NOVA_MENU, SIID_NOVA_MORE};

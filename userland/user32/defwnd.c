@@ -303,6 +303,12 @@ static LRESULT def_common(Wnd *w, HWND h, UINT msg, WPARAM wp, LPARAM lp, int wi
     case WM_PRINTCLIENT: return 0;
     case WM_QUERYUISTATE: return UISF_HIDEACCEL | UISF_HIDEFOCUS;
     case WM_UPDATEUISTATE: case WM_CHANGEUISTATE: return 0;
+    case WM_SYSCOLORCHANGE:
+        /* Top-level windows receive this from the system.  Forward it to
+         * child controls so common controls can refresh cached system
+         * colors; each child default proc propagates it to its own children. */
+        for (Wnd *c = w->child; c; c = c->next) send_msg(c, msg, wp, lp);
+        return 0;
     case WM_ISACTIVEICON: return g_active == h;
     case WM_DROPOBJECT: case WM_QUERYDROPOBJECT: return 0;
     case WM_QUERYDRAGICON: return (LRESULT)(w->cls ? w->cls->icon : 0);

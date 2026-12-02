@@ -1707,7 +1707,8 @@ USERAPI HWND GetParent(HWND h)
         return p;
     }
     if (!w) { SetLastError(ERROR_INVALID_WINDOW_HANDLE); return 0; }
-    if (w->style & WS_CHILD) return w->parent ? w->parent->h : w->foreign_parent;
+    if (w->style & WS_CHILD)
+        return w->parent ? w->parent->h : w->foreign_parent ? w->foreign_parent : desktop()->h;
     if (w->style & WS_POPUP) return w->owner ? w->owner->h : 0;
     return 0;
 }
@@ -1807,8 +1808,6 @@ USERAPI HWND SetParent(HWND h, HWND hp)
     link_wnd(w, NULL);
     UNLOCK();
     if (!np) {
-        w->style &= ~WS_CHILD;
-        w->style |= WS_POPUP;
         SetRect(&w->rect, o.x, o.y, o.x + cw, o.y + ch);
     } else {
         if (!oldp && w->kid) { NtNovaGuiDestroy(w->kid); w->kid = 0; }

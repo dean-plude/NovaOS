@@ -1144,11 +1144,11 @@ USERAPI DWORD MsgWaitForMultipleObjectsEx(DWORD n, const HANDLE *hs, DWORD ms, D
             DWORD r = WaitForMultipleObjectsEx(n, hs, all, 0, alert);
             if (r != WAIT_TIMEOUT) return r;
         }
-        MSG m;
         if (wake_mask) {
-            process_sent();
-            if (pump_one(&m, 0, 0, 0, PM_NOREMOVE | PM_QS_NOPAINT_, 0, 0)) return WAIT_OBJECT_0 + n;
-            if ((wake_mask & QS_PAINT) && next_paint(GetCurrentThreadId(), 0)) return WAIT_OBJECT_0 + n;
+            /* A message only satisfies this wait if its queue class is in
+             * the caller's wake mask.  Peeking any message here made waits
+             * for (say) QS_POSTMESSAGE return for keyboard input as well. */
+            if (queue_status() & wake_mask) return WAIT_OBJECT_0 + n;
         }
         ULONGLONG now = GetTickCount64();
         if (now >= until) return WAIT_TIMEOUT;

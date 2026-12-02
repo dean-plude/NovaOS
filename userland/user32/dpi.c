@@ -873,8 +873,40 @@ USERAPI BOOL GetDpiForMonitorInternal(HMONITOR m, UINT type, UINT *x, UINT *y)
 
 USERAPI BOOL LogicalToPhysicalPoint(HWND h, LPPOINT p) { (void)h; return p != NULL; }
 USERAPI BOOL PhysicalToLogicalPoint(HWND h, LPPOINT p) { (void)h; return p != NULL; }
-USERAPI BOOL LogicalToPhysicalPointForPerMonitorDPI(HWND h, LPPOINT p) { (void)h; return p != NULL; }
-USERAPI BOOL PhysicalToLogicalPointForPerMonitorDPI(HWND h, LPPOINT p) { (void)h; return p != NULL; }
+static BOOL point_for_window(HWND h, LPPOINT p, BOOL to_physical)
+{
+    Wnd *w = W(h);
+    if (!w || !p) {
+        SetLastError(!w ? ERROR_INVALID_WINDOW_HANDLE : ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    /* These variants always use the target window's DPI transform, no
+     * matter which awareness context the calling thread currently has.
+     * The existing cross-awareness coordinate helpers perform the mapping
+     * through the caller's context, so temporarily use per-monitor aware
+     * coordinates (logical and physical are identical there). */
+    HANDLE previous = SetThreadDpiAwarenessContext(CTX_PERMON);
+    if (!previous || thread_mode(NULL) != DPI_PER_MONITOR_AWARE) {
+        if (previous) SetThreadDpiAwarenessContext(previous);
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (to_physical) dpi_wnd_to_thread(w, p);
+    else dpi_thread_to_wnd(w, p);
+    SetThreadDpiAwarenessContext(previous);
+    return TRUE;
+}
+
+USERAPI BOOL LogicalToPhysicalPointForPerMonitorDPI(HWND h, LPPOINT p)
+{
+    return point_for_window(h, p, TRUE);
+}
+
+USERAPI BOOL PhysicalToLogicalPointForPerMonitorDPI(HWND h, LPPOINT p)
+{
+    return point_for_window(h, p, FALSE);
+}
 
 USERAPI BOOL AdjustWindowRectExForDpi(LPRECT r, DWORD style, BOOL menu, DWORD ex, UINT dpi)
 {

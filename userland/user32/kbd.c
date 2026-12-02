@@ -72,7 +72,7 @@ static const BYTE g_vk_to_sc[256] = {
     [0x91] = 0x46, [0x24] = 0x47, [0x26] = 0x48, [0x21] = 0x49, [0x6D] = 0x4A, [0x25] = 0x4B, [0x0C] = 0x4C,
     [0x27] = 0x4D, [0x6B] = 0x4E, [0x23] = 0x4F, [0x28] = 0x50, [0x22] = 0x51, [0x2D] = 0x52, [0x2E] = 0x53,
     [0x7A] = 0x57, [0x7B] = 0x58, [0xA0] = 0x2A, [0xA1] = 0x36, [0xA2] = 0x1D, [0xA3] = 0x1D, [0xA4] = 0x38,
-    [0xA5] = 0x38, [0x5B] = 0x5B, [0x5C] = 0x5C, [0x5D] = 0x5D,
+    [0xA5] = 0x38, [0x5B] = 0x5B, [0x5C] = 0x5C, [0x5D] = 0x5D, [0x6F] = 0x35,
 };
 
 /* ... and what they type */
@@ -193,11 +193,65 @@ static UINT sc_to_vk(const KbdLayout *l, UINT sc)
     return 0;
 }
 
+/* MAPVK_VK_TO_VSC_EX (4) includes the E0/E1 prefix in the high byte.
+ * Reverse EX mappings use the prefix to distinguish right-side/system keys. */
+static UINT vk_to_sc_ex(const KbdLayout *l, UINT vk)
+{
+    vk &= 0xFF;
+    if (vk == 0x13) return 0xE11D;                  /* Pause uses the E1 prefix */
+    if (vk == 0x6F) return 0xE035;                  /* numpad Divide shares 0x35 with slash */
+    UINT sc = vk_to_sc(l, vk);
+    if (!sc) return 0;
+    switch (vk) {
+    case 0xA3: case 0xA5:                         /* right Ctrl, right Alt */
+    case 0x21: case 0x22: case 0x23: case 0x24:   /* PgUp, PgDn, End, Home */
+    case 0x25: case 0x26: case 0x27: case 0x28:   /* arrows */
+    case 0x2D: case 0x2E:                         /* Insert, Delete */
+    case 0x5B: case 0x5C: case 0x5D:             /* Windows and Application */
+    case 0x6F:                                    /* numpad Divide */
+        return 0xE000 | sc;
+    default:
+        return sc;
+    }
+}
+
+static UINT sc_to_vk_ex(const KbdLayout *l, UINT code)
+{
+    UINT prefix = (code >> 8) & 0xFF;
+    UINT sc = code & 0xFF;
+    if (prefix == 0xE0) {
+        switch (sc) {
+        case 0x1D: return 0xA3;                    /* right Ctrl */
+        case 0x35: return 0x6F;                    /* numpad Divide */
+        case 0x38: return 0xA5;                    /* right Alt */
+        case 0x5B: return 0x5B;
+        case 0x5C: return 0x5C;
+        case 0x5D: return 0x5D;
+        }
+    } else if (prefix == 0xE1 && sc == 0x1D) {
+        return 0x13;                               /* Pause */
+    }
+    return sc_to_vk(l, sc);
+}
+
+static UINT sc_to_vk_vsc(const KbdLayout *l, UINT code)
+{
+    UINT prefix = (code >> 8) & 0xFF;
+    UINT sc = code & 0xFF;
+    if (prefix == 0xE0) {
+        if (sc == 0x1D) return 0x11;                /* generic Ctrl */
+        if (sc == 0x35) return 0x6F;                /* numpad Divide */
+        if (sc == 0x38) return 0x12;                /* generic Alt */
+    } else if (prefix == 0xE1 && sc == 0x1D) return 0x13;
+    return sc_to_vk(l, sc);
+}
+
 static UINT map_vk(const KbdLayout *l, UINT code, UINT type)
 {
     switch (type) {
     case MAPVK_VK_TO_VSC: return vk_to_sc(l, code);
-    case MAPVK_VSC_TO_VK: case MAPVK_VSC_TO_VK_EX: return sc_to_vk(l, code);
+    case MAPVK_VSC_TO_VK: return sc_to_vk_vsc(l, code);
+    case MAPVK_VSC_TO_VK_EX: return sc_to_vk_ex(l, code);
     case MAPVK_VK_TO_CHAR: {                                /* unshifted, letters as capitals; a dead key: bit 31 */
         const KbdKey *k = key_by_vk(l, code & 0xFF);
         BOOL dead = FALSE;
@@ -205,6 +259,7 @@ static UINT map_vk(const KbdLayout *l, UINT code, UINT type)
         if (c >= 'a' && c <= 'z') c -= 32;
         return c | (dead ? 0x80000000u : 0);
     }
+    case 4: return vk_to_sc_ex(l, code);            /* MAPVK_VK_TO_VSC_EX */
     }
     return 0;
 }

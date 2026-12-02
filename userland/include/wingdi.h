@@ -208,6 +208,9 @@ GDIAPI HFONT    CreateFontW(int h, int w, int esc, int orient, int weight, DWORD
                             DWORD charset, DWORD outprec, DWORD clip, DWORD quality, DWORD pitch, LPCWSTR face);
 GDIAPI BOOL     ExtTextOutW(HDC dc, int x, int y, UINT opts, const RECT *rc, LPCWSTR s, UINT n, const INT *dx);
 GDIAPI BOOL     GetTextExtentPoint32W(HDC dc, LPCWSTR s, int n, LPSIZE sz);
+GDIAPI BOOL     GetCharWidth32W(HDC dc, UINT first, UINT last, LPINT widths);
+GDIAPI BOOL     PolyBezier(HDC dc, const POINT *points, DWORD count);
+GDIAPI BOOL     PolyBezierTo(HDC dc, const POINT *points, DWORD count);
 GDIAPI BOOL     GetTextMetricsW(HDC dc, TEXTMETRICW *tm);
 GDIAPI BOOL     GetTextMetricsA(HDC dc, TEXTMETRICA *tm);
 GDIAPI UINT     GetOutlineTextMetricsW(HDC dc, UINT size, OUTLINETEXTMETRICW *otm);

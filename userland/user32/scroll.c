@@ -175,7 +175,7 @@ static void show_bar(Wnd *w, int bar, int show)
 static int set_info(Wnd *w, int bar, const SCROLLINFO *si, BOOL redraw)
 {
     ScrollBar *s = bar_of(w, bar);
-    if (!s || !si) return 0;
+    if (!s || !si || si->cbSize != sizeof(*si)) return 0;
     if (si->fMask & SIF_RANGE) { s->min = si->nMin; s->max = si->nMax; if (s->max < s->min) s->max = s->min; }
     if (si->fMask & SIF_PAGE) { s->page = (int)si->nPage; if (s->page < 0) s->page = 0; if (s->page > s->max - s->min + 1) s->page = s->max - s->min + 1; }
     if (si->fMask & SIF_POS) s->pos = si->nPos;
@@ -202,7 +202,7 @@ USERAPI BOOL GetScrollInfo(HWND h, int bar, LPSCROLLINFO si)
 {
     Wnd *w = W(h);
     ScrollBar *s = w ? bar_of(w, bar) : NULL;
-    if (!s || !si) return FALSE;
+    if (!s || !si || si->cbSize != sizeof(*si)) return FALSE;
     if (si->fMask & SIF_RANGE) { si->nMin = s->min; si->nMax = s->max; }
     if (si->fMask & SIF_PAGE) si->nPage = (UINT)s->page;
     if (si->fMask & SIF_POS) si->nPos = s->pos;

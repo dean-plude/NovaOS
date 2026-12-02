@@ -181,7 +181,9 @@ USERAPI BOOL UpdateWindow(HWND h)
 {
     Wnd *w = W(h);
     if (!w) return FALSE;
-    paint_now(w, 1);
+    /* UpdateWindow synchronously paints this window's update region only;
+     * children are painted when their own update is processed. */
+    paint_now(w, 0);
     return TRUE;
 }
 

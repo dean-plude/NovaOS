@@ -119,6 +119,7 @@ USERAPI BOOL GetMonitorInfoW(HMONITOR h, void *mi)
     int i = mon_index(h);
     if (i < 0 || !mi || !mon_info(i, &m)) return FALSE;
     DWORD *p = (DWORD *)mi;                                 /* cbSize, rcMonitor, rcWork, dwFlags, [szDevice] */
+    if (p[0] != 40 && p[0] != 104) return FALSE;            /* MONITORINFO or MONITORINFOEXW */
     *(RECT *)(p + 1) = m.r;
     *(RECT *)(p + 5) = m.work;
     p[9] = i == 0 ? MONITORINFOF_PRIMARY : 0;
@@ -135,6 +136,7 @@ USERAPI BOOL GetMonitorInfoA(HMONITOR h, void *mi)
     DWORD *p = (DWORD *)mi;
     if (!p) return FALSE;
     DWORD size = p[0];
+    if (size != 40 && size != 72) return FALSE;              /* MONITORINFO or MONITORINFOEXA */
     p[0] = 40;
     BOOL ok = GetMonitorInfoW(h, mi);
     p[0] = size;

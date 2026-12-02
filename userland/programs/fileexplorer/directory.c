@@ -2,6 +2,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include <shellapi.h>
+
+#ifndef SHGFI_USEFILEATTRIBUTES
+#define SHGFI_USEFILEATTRIBUTES 0x00000010
+#endif
+#ifndef SHGFI_TYPENAME
+#define SHGFI_TYPENAME 0x00000400
+#endif
 
 bool ExplorerJoinPath(WCHAR path[MAX_PATH], const WCHAR *directory, const WCHAR *name)
 {
@@ -50,6 +58,19 @@ static bool append_entry(ExplorerDirectory *directory, const ExplorerEntry *entr
     return true;
 }
 
+static void set_type_name(ExplorerEntry *entry, const WCHAR *path)
+{
+    SHFILEINFOW info = {0};
+    if (path && SHGetFileInfoW(path, entry->attributes, &info, sizeof(info),
+            SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES) && info.szTypeName[0]) {
+        wcsncpy(entry->type_name, info.szTypeName,
+            sizeof(entry->type_name) / sizeof(entry->type_name[0]) - 1);
+    } else {
+        wcscpy(entry->type_name,
+            (entry->attributes & FILE_ATTRIBUTE_DIRECTORY) ? L"File folder" : L"File");
+    }
+}
+
 static int compare_entries(const void *a, const void *b)
 {
     const ExplorerEntry *left = a, *right = b;
@@ -86,6 +107,7 @@ static bool read_drives(ExplorerDirectory *directory, DWORD *error)
     for (const WCHAR *drive = drives; *drive; drive += wcslen(drive) + 1) {
         ExplorerEntry entry = { .attributes = FILE_ATTRIBUTE_DIRECTORY };
         wcscpy(entry.name, drive);
+        set_type_name(&entry, drive);
         ULARGE_INTEGER free_bytes, total;
         if (GetDiskFreeSpaceExW(drive, &free_bytes, &total, NULL)) {
             entry.capacity_known = true;
@@ -144,8 +166,14 @@ static bool read_folder(ExplorerDirectory *directory, const WCHAR *path, DWORD *
         ExplorerEntry entry = {
             .attributes = data.dwFileAttributes,
             .bytes = ((ULONGLONG)data.nFileSizeHigh << 32) | data.nFileSizeLow,
+            .last_write = data.ftLastWriteTime,
         };
         wcscpy(entry.name, data.cFileName);
+        WCHAR full_path[MAX_PATH];
+        if (ExplorerJoinPath(full_path, directory->path, data.cFileName))
+            set_type_name(&entry, full_path);
+        else
+            set_type_name(&entry, data.cFileName);
         if (!append_entry(directory, &entry, &capacity)) {
             scan_error = ERROR_NOT_ENOUGH_MEMORY;
             break;
@@ -178,4 +206,12 @@ bool ExplorerReadDirectory(ExplorerDirectory *directory, const WCHAR *path)
         directory->error = error == ERROR_SUCCESS ? ERROR_GEN_FAILURE : error;
     }
     return read;
+}
+
+bool ExplorerRefreshDirectory(ExplorerDirectory *directory)
+{
+    if (!directory) return false;
+    WCHAR current_path[MAX_PATH];
+    wcscpy(current_path, directory->path);
+    return ExplorerReadDirectory(directory, current_path);
 }

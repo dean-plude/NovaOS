@@ -9,6 +9,8 @@ typedef struct {
     ULONGLONG bytes;
     ULONGLONG free_bytes;
     DWORD attributes;
+    FILETIME last_write;
+    WCHAR type_name[80];
     bool capacity_known;
 } ExplorerEntry;
 
@@ -22,6 +24,8 @@ typedef struct {
 /* Initialize the model to zero before first use. A failed refresh leaves its
  * current path/entries intact and stores the Win32 failure code in error. */
 bool ExplorerReadDirectory(ExplorerDirectory *directory, const WCHAR *path);
+/* Re-enumerate the current location. On failure, the prior listing remains intact. */
+bool ExplorerRefreshDirectory(ExplorerDirectory *directory);
 void ExplorerFreeDirectory(ExplorerDirectory *directory);
 bool ExplorerJoinPath(WCHAR path[MAX_PATH], const WCHAR *directory, const WCHAR *name);
 void ExplorerParentPath(WCHAR path[MAX_PATH]);

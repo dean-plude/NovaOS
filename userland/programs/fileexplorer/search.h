@@ -21,7 +21,7 @@ typedef struct {
 } ExplorerSearch;
 
 /* Initialize search to zero before first use. Search recursively by case-insensitive
- * name substring. When include_hidden is FALSE, entries marked hidden or system are
+ * name or full-path substring. When include_hidden is FALSE, entries marked hidden or system are
  * omitted and hidden/system directories are not traversed. Reparse-point directories
  * are not followed. Call ExplorerFreeSearch before reusing or discarding results.
  * cancel may point to a volatile flag updated by another thread. */

@@ -158,7 +158,13 @@ BOOL ExplorerSearchRun(ExplorerSearch *search, LPCWSTR root, LPCWSTR query,
                 break;
             }
             BOOL is_directory = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-            if (name_matches(data.cFileName, query) &&
+            WCHAR result_path[MAX_PATH];
+            BOOL has_result_path = ExplorerJoinPath(result_path, folder.path,
+                                                    data.cFileName);
+            if (!has_result_path) {
+                remember_error(search, ERROR_FILENAME_EXCED_RANGE);
+            } else if ((name_matches(data.cFileName, query) ||
+                        name_matches(result_path, query)) &&
                 !append_result(search, folder.path, &data)) {
                 if (!search->truncated) remember_error(search, ERROR_NOT_ENOUGH_MEMORY);
                 break;

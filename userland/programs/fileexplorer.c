@@ -35,6 +35,9 @@ static const GUID IID_EXPLORER_SHELL_FOLDER = {0x000214e6, 0x0000, 0x0000,
 
 #define EXPLORER_OPTIONS_CLASS L"LuceExplorerOptions"
 #define EXPLORER_OPTIONS_KEY L"Software\\NovaOS\\FileExplorer"
+#define EXPLORER_TABS_HEIGHT 36
+#define EXPLORER_NAVIGATION_HEIGHT 40
+#define EXPLORER_COMMAND_HEIGHT 44
 static HWND options_edit;
 static BOOL options_saved;
 static WCHAR options_value[128];
@@ -61,6 +64,7 @@ static WCHAR pending_search_query[MAX_PATH];
 static WCHAR last_search_root[MAX_PATH];
 static BOOL pending_search;
 static HWND command_bar;
+static HWND navigation_bar;
 static HIMAGELIST command_images;
 static HWND address_bar;
 static HWND navigation_tree;
@@ -80,6 +84,7 @@ static HWND preview_prompt;
 static HWND preview_open_button;
 static HWND preview_copy_button;
 static HWND quick_access[4];
+static HWND quick_access_labels[4];
 static HICON quick_icons[4];
 static HWND search_bar;
 static HIMAGELIST file_images;
@@ -661,11 +666,11 @@ static void update_command_bar(void)
                                       (WPARAM)next_selected, LVNI_SELECTED) : -1;
     WCHAR selected[MAX_PATH];
     BOOL has_selected_path = has_selection && selected_path(selected);
-    SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_BACK,
+    SendMessageW(navigation_bar, TB_ENABLEBUTTON, CMD_EXPLORER_BACK,
                  MAKELONG(ExplorerTabsCanBack(tabs), 0));
-    SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_FORWARD,
+    SendMessageW(navigation_bar, TB_ENABLEBUTTON, CMD_EXPLORER_FORWARD,
                  MAKELONG(ExplorerTabsCanForward(tabs), 0));
-    SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_UP,
+    SendMessageW(navigation_bar, TB_ENABLEBUTTON, CMD_EXPLORER_UP,
                  MAKELONG(home_view || search_view || directory.path[0] != 0, 0));
     SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_COPY,
                  MAKELONG(has_selected_path, 0));
@@ -1055,7 +1060,11 @@ static BOOL create_home_tiles(HWND w)
                                            0, 0, 0, 0, w,
                                            (HMENU)(INT_PTR)(CMD_EXPLORER_QA_BASE + i),
                                            GetModuleHandleW(NULL), NULL);
-        if (!quick_access[i]) return FALSE;
+        quick_access_labels[i] = CreateWindowExW(0, L"STATIC", quick_places[i].label,
+                                                 WS_CHILD | SS_CENTER | SS_NOPREFIX | SS_ENDELLIPSIS,
+                                                 0, 0, 0, 0, w, NULL,
+                                                 GetModuleHandleW(NULL), NULL);
+        if (!quick_access[i] || !quick_access_labels[i]) return FALSE;
     }
     for (unsigned i = 0; i < ARRAYSIZE(quick_places); ++i) {
         DWORD attributes = GetFileAttributesW(quick_paths[i]);
@@ -1104,7 +1113,10 @@ static void layout_preview_panel(HWND w)
         return;
     }
 
-    int x = client_width - preview_width + 16, y = 18, width = preview_width - 32;
+    int x = client_width - preview_width + 16;
+    int y = logical(px(EXPLORER_TABS_HEIGHT + EXPLORER_NAVIGATION_HEIGHT +
+                       EXPLORER_COMMAND_HEIGHT)) + 18;
+    int width = preview_width - 32;
     if (width < 1) width = 1;
     int image_y = y + 34;
     place_preview_control(preview_heading, x, y, width, 20);
@@ -1603,24 +1615,32 @@ static void layout_file_list(HWND w)
     RECT c = client(w);
     int width = c.right;
     int height = c.bottom;
-    int tabs_height = px(36), command_height = px(48), side_width = px(184);
+    int tabs_height = px(EXPLORER_TABS_HEIGHT);
+    int navigation_height = px(EXPLORER_NAVIGATION_HEIGHT);
+    int command_height = px(EXPLORER_COMMAND_HEIGHT);
+    int navigation_width = px(168), search_width = px(260), side_width = px(184);
     int preview_width = show_details && width >= px(700) ? px(220) : 0;
     int status_top = height;
     ExplorerTabsLayout(tabs, 0, 0, width, tabs_height);
-    if (command_bar)
-        SetWindowPos(command_bar, NULL, 0, tabs_height, width * 2 / 3, command_height,
+    if (navigation_bar)
+        SetWindowPos(navigation_bar, NULL, 0, tabs_height, navigation_width, navigation_height,
                      SWP_NOZORDER | SWP_NOACTIVATE);
     BOOL search_visible = width >= px(820);
+    int address_left = navigation_width + px(8);
+    int address_right = search_visible ? width - search_width - px(8) : width - px(8);
+    if (address_right < address_left + px(120)) address_right = address_left + px(120);
     if (address_bar)
-        SetWindowPos(address_bar, NULL, width * 2 / 3 + px(8), tabs_height + px(8),
-                     search_visible ? width / 6 - px(12) : width / 3 - px(16),
-                     px(32), SWP_NOZORDER | SWP_NOACTIVATE);
+        SetWindowPos(address_bar, NULL, address_left, tabs_height + px(4),
+                     address_right - address_left, px(32), SWP_NOZORDER | SWP_NOACTIVATE);
     if (search_bar) {
         ShowWindow(search_bar, search_visible ? SW_SHOW : SW_HIDE);
         if (search_visible)
-            SetWindowPos(search_bar, NULL, width * 5 / 6 + px(2), tabs_height + px(8),
-                         width - width * 5 / 6 - px(10), px(32), SWP_NOZORDER | SWP_NOACTIVATE);
+            SetWindowPos(search_bar, NULL, width - search_width, tabs_height + px(4),
+                         search_width - px(8), px(32), SWP_NOZORDER | SWP_NOACTIVATE);
     }
+    if (command_bar)
+        SetWindowPos(command_bar, NULL, 0, tabs_height + navigation_height, width, command_height,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
     ExplorerStatusLayout(&status_bar, width, height, dpi);
     if (status_bar.window) {
         RECT status_rect;
@@ -1628,7 +1648,7 @@ static void layout_file_list(HWND w)
         MapWindowPoints(NULL, w, (POINT *)&status_rect, 2);
         status_top = status_rect.top;
     }
-    int content_y = tabs_height + command_height;
+    int content_y = tabs_height + navigation_height + command_height;
     int content_height = status_top - content_y;
     if (content_height < 0) content_height = 0;
     BOOL show_tiles = home_view && !search_view;
@@ -1640,14 +1660,21 @@ static void layout_file_list(HWND w)
             int available = width - side_width - preview_width;
             int gap = px(8), tile_width = (available - gap * 5) / 4;
             if (tile_width < 0) tile_width = 0;
-            SetWindowPos(tile, NULL, side_width + gap + i * (tile_width + gap),
-                         content_y + px(8), tile_width, px(58), SWP_NOZORDER | SWP_NOACTIVATE);
+            int tile_x = side_width + gap + i * (tile_width + gap);
+            int tile_y = content_y + px(6);
+            SetWindowPos(tile, NULL, tile_x, tile_y, tile_width, px(38),
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+            if (quick_access_labels[i])
+                SetWindowPos(quick_access_labels[i], NULL, tile_x, tile_y + px(42),
+                             tile_width, px(20), SWP_NOZORDER | SWP_NOACTIVATE);
             ShowWindow(tile, SW_SHOW);
+            ShowWindow(quick_access_labels[i], SW_SHOW);
             DWORD attributes = GetFileAttributesW(quick_paths[i]);
             EnableWindow(tile, attributes != INVALID_FILE_ATTRIBUTES &&
                                (attributes & FILE_ATTRIBUTE_DIRECTORY));
         } else {
             ShowWindow(tile, SW_HIDE);
+            if (quick_access_labels[i]) ShowWindow(quick_access_labels[i], SW_HIDE);
         }
     }
     if (navigation_tree)
@@ -2150,6 +2177,38 @@ static void import_file(HWND w)
     }
 }
 
+static BOOL create_navigation_bar(HWND w)
+{
+    navigation_bar = CreateWindowExW(0, TOOLBARCLASSNAMEW, NULL,
+                                     WS_CHILD | WS_VISIBLE | TBSTYLE_FLAT | TBSTYLE_LIST,
+                                     0, 0, 0, 0, w, NULL, GetModuleHandleW(NULL), NULL);
+    if (!navigation_bar) return FALSE;
+    SendMessageW(navigation_bar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
+    static const WCHAR labels[] = L"Back\0Forward\0Up\0";
+    int first_string = (int)SendMessageW(navigation_bar, TB_ADDSTRINGW, 0, (LPARAM)labels);
+    if (first_string < 0) {
+        DestroyWindow(navigation_bar);
+        navigation_bar = NULL;
+        return FALSE;
+    }
+    static const int ids[] = {CMD_EXPLORER_BACK, CMD_EXPLORER_FORWARD, CMD_EXPLORER_UP};
+    TBBUTTON buttons[ARRAYSIZE(ids)];
+    memset(buttons, 0, sizeof(buttons));
+    for (int i = 0; i < ARRAYSIZE(ids); ++i) {
+        buttons[i].iBitmap = I_IMAGENONE;
+        buttons[i].idCommand = ids[i];
+        buttons[i].fsState = TBSTATE_ENABLED;
+        buttons[i].fsStyle = BTNS_BUTTON | BTNS_AUTOSIZE | BTNS_SHOWTEXT;
+        buttons[i].iString = first_string + i;
+    }
+    if (!SendMessageW(navigation_bar, TB_ADDBUTTONSW, ARRAYSIZE(buttons), (LPARAM)buttons)) {
+        DestroyWindow(navigation_bar);
+        navigation_bar = NULL;
+        return FALSE;
+    }
+    return TRUE;
+}
+
 static BOOL create_command_bar(HWND w)
 {
     command_bar = CreateWindowExW(0, TOOLBARCLASSNAMEW, NULL,
@@ -2158,7 +2217,7 @@ static BOOL create_command_bar(HWND w)
                                   GetModuleHandleW(NULL), NULL);
     if (!command_bar) return FALSE;
     SendMessageW(command_bar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
-    static const WCHAR labels[] = L"Back\0Forward\0Up\0Cut\0Copy\0Paste\0Rename\0Delete\0New\0Sort\0View\0More\0";
+    static const WCHAR labels[] = L"Cut\0Copy\0Paste\0Rename\0Delete\0New\0Sort\0View\0More\0";
     int first_string = (int)SendMessageW(command_bar, TB_ADDSTRINGW, 0, (LPARAM)labels);
     if (first_string < 0) {
         DestroyWindow(command_bar);
@@ -2184,13 +2243,13 @@ static BOOL create_command_bar(HWND w)
         SendMessageW(command_bar, TB_SETIMAGELIST, 0, (LPARAM)command_images);
     }
     static const int ids[] = {
-        CMD_EXPLORER_BACK, CMD_EXPLORER_FORWARD, CMD_EXPLORER_UP, CMD_EXPLORER_CUT,
-        CMD_EXPLORER_COPY, CMD_EXPLORER_PASTE, CMD_EXPLORER_RENAME, CMD_EXPLORER_DELETE,
+        CMD_EXPLORER_CUT, CMD_EXPLORER_COPY, CMD_EXPLORER_PASTE,
+        CMD_EXPLORER_RENAME, CMD_EXPLORER_DELETE,
         CMD_EXPLORER_NEW_MENU, CMD_EXPLORER_SORT, CMD_EXPLORER_VIEW, CMD_EXPLORER_MORE,
     };
     const int image_ids[] = {
-        I_IMAGENONE, I_IMAGENONE, I_IMAGENONE, I_IMAGENONE,
-        I_IMAGENONE, I_IMAGENONE, stock_image_indexes[0], stock_image_indexes[1],
+        I_IMAGENONE, I_IMAGENONE, I_IMAGENONE,
+        stock_image_indexes[0], stock_image_indexes[1],
         stock_image_indexes[2], I_IMAGENONE, I_IMAGENONE, I_IMAGENONE,
     };
     TBBUTTON buttons[ARRAYSIZE(ids)];
@@ -2327,6 +2386,9 @@ static BOOL fonts(HWND w)
     if (search_bar) SendMessageW(search_bar, WM_SETFONT, (WPARAM)font, TRUE);
     for (unsigned i = 0; i < ARRAYSIZE(quick_access); ++i)
         if (quick_access[i]) SendMessageW(quick_access[i], WM_SETFONT, (WPARAM)font, TRUE);
+    for (unsigned i = 0; i < ARRAYSIZE(quick_access_labels); ++i)
+        if (quick_access_labels[i]) SendMessageW(quick_access_labels[i], WM_SETFONT, (WPARAM)font, TRUE);
+    if (navigation_bar) SendMessageW(navigation_bar, WM_SETFONT, (WPARAM)font, TRUE);
     return font != NULL;
 }
 
@@ -2429,10 +2491,17 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         dpi = GetDpiForWindow(w);
         if (!dpi) dpi = 96;
         if (!ExplorerStatusCreate(&status_bar, w, 98, font)) return -1;
-        if (!create_command_bar(w)) return -1;
+        if (!create_navigation_bar(w)) return -1;
+        if (!create_command_bar(w)) {
+            DestroyWindow(navigation_bar);
+            navigation_bar = NULL;
+            return -1;
+        }
         if (!create_address_bar(w)) {
             DestroyWindow(command_bar);
             command_bar = NULL;
+            DestroyWindow(navigation_bar);
+            navigation_bar = NULL;
             return -1;
         }
         if (!create_search_bar(w)) return -1;
@@ -2441,6 +2510,8 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             address_bar = NULL;
             DestroyWindow(command_bar);
             command_bar = NULL;
+            DestroyWindow(navigation_bar);
+            navigation_bar = NULL;
             return -1;
         }
         if (!create_file_list(w)) {
@@ -2450,6 +2521,8 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             address_bar = NULL;
             DestroyWindow(command_bar);
             command_bar = NULL;
+            DestroyWindow(navigation_bar);
+            navigation_bar = NULL;
             return -1;
         }
         resolve_quick_paths();

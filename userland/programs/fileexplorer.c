@@ -3799,12 +3799,23 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             }
             BOOL was_selected = (SendMessageW(file_list, LVM_GETITEMSTATE, row,
                                                LVIS_SELECTED) & LVIS_SELECTED) != 0;
-            LVITEMW item_state = {.stateMask = LVIS_SELECTED | LVIS_FOCUSED,
-                                  .state = LVIS_SELECTED | LVIS_FOCUSED};
             if (!was_selected) {
-                SendMessageW(file_list, LVM_SETITEMSTATE, (WPARAM)-1, (LPARAM)&item_state);
+                /* iItem == -1 applies a state to every row. Clear every
+                   selection first, then select only the row under the pointer. */
+                LVITEMW clear_state = {.stateMask = LVIS_SELECTED | LVIS_FOCUSED,
+                                       .state = 0};
+                SendMessageW(file_list, LVM_SETITEMSTATE, (WPARAM)-1,
+                             (LPARAM)&clear_state);
+                LVITEMW item_state = {.stateMask = LVIS_SELECTED | LVIS_FOCUSED,
+                                      .state = LVIS_SELECTED | LVIS_FOCUSED};
+                SendMessageW(file_list, LVM_SETITEMSTATE, (WPARAM)row,
+                             (LPARAM)&item_state);
+            } else {
+                LVITEMW item_state = {.stateMask = LVIS_SELECTED | LVIS_FOCUSED,
+                                      .state = LVIS_SELECTED | LVIS_FOCUSED};
+                SendMessageW(file_list, LVM_SETITEMSTATE, (WPARAM)row,
+                             (LPARAM)&item_state);
             }
-            SendMessageW(file_list, LVM_SETITEMSTATE, (WPARAM)row, (LPARAM)&item_state);
             selection = focused_or_selected_row();
             update_command_bar();
             show_shell_context_menu(w);

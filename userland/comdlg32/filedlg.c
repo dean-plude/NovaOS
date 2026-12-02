@@ -953,8 +953,9 @@ static BOOL file_dialog(OPENFILENAMEW_ *o, BOOL save)
                 if (o->lpstrFileTitle && o->nMaxFileTitle) wcopy(o->lpstrFileTitle, l, (int)o->nMaxFileTitle);
             }
         } else {
-            /* the folder, then each name: NUL-separated (Explorer style) or space-separated (old style) */
-            WCHAR sep = (fl & OFN_EXPLORER_) ? 0 : ' ';
+            /* Both styles terminate the folder. Explorer separates file names
+             * with NULs; classic dialogs separate the names with spaces. */
+            WCHAR name_sep = (fl & OFN_EXPLORER_) ? 0 : ' ';
             int need = dirlen + 1;
             const WCHAR *s = d->res_names;
             WCHAR output_name[MAX_PATH];
@@ -971,7 +972,7 @@ static BOOL file_dialog(OPENFILENAMEW_ *o, BOOL save)
             } else {
                 int at = 0;
                 for (int i = 0; i < dirlen; i++) o->lpstrFile[at++] = d->res_dir[i];
-                o->lpstrFile[at++] = sep;
+                o->lpstrFile[at++] = 0;
                 o->nFileOffset = (WORD)at;
                 s = d->res_names;
                 for (int i = 0; i < d->res_count; i++) {
@@ -979,7 +980,7 @@ static BOOL file_dialog(OPENFILENAMEW_ *o, BOOL save)
                     multi_output_name(d, s, (fl & OFN_EXPLORER_) != 0, output_name);
                     int k = wlen(output_name);
                     for (int j = 0; j < k; j++) o->lpstrFile[at++] = output_name[j];
-                    o->lpstrFile[at++] = (i + 1 < d->res_count) ? sep : 0;
+                    o->lpstrFile[at++] = (i + 1 < d->res_count) ? name_sep : 0;
                     s += source_length + 1;
                 }
                 o->lpstrFile[at] = 0;

@@ -12,6 +12,7 @@
 #define NOVA_BUILD_SHELL32
 #include <windows.h>
 #include <stddef.h>
+#include <string.h>
 #include <commctrl.h>
 #include <shellapi.h>
 #include "../../include/nova_gui_appbar.h"

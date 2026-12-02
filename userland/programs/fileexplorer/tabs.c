@@ -1,0 +1,310 @@
+#include "tabs.h"
+
+#include <limits.h>
+#include <string.h>
+#include <wchar.h>
+
+#define EXPLORER_TAB_LIMIT 128
+#define EXPLORER_TAB_HISTORY 32
+#define EXPLORER_TAB_LABEL 80
+#define EXPLORER_TAB_BUTTON_WIDTH 28
+
+typedef struct ExplorerTabState {
+    WCHAR path[MAX_PATH];
+    WCHAR back[EXPLORER_TAB_HISTORY][MAX_PATH];
+    WCHAR forward[EXPLORER_TAB_HISTORY][MAX_PATH];
+    unsigned back_count;
+    unsigned forward_count;
+} ExplorerTabState;
+
+struct ExplorerTabs {
+    HWND parent;
+    HWND control;
+    HWND add_button;
+    HWND close_button;
+    HINSTANCE instance;
+    ExplorerTabState *items;
+    unsigned count;
+    unsigned capacity;
+    int current;
+    ExplorerTabNavigateFn navigate;
+    void *context;
+};
+
+static BOOL path_copy(WCHAR destination[MAX_PATH], LPCWSTR source)
+{
+    if (!source) return FALSE;
+    size_t length = wcslen(source);
+    if (length >= MAX_PATH) return FALSE;
+    memcpy(destination, source, (length + 1) * sizeof(*destination));
+    return TRUE;
+}
+
+static BOOL same_path(LPCWSTR a, LPCWSTR b)
+{
+    return CompareStringOrdinal(a, -1, b, -1, TRUE) == CSTR_EQUAL;
+}
+
+static BOOL label_for_path(LPCWSTR path, WCHAR label[EXPLORER_TAB_LABEL])
+{
+    LPCWSTR name = path;
+    if (!*path) name = L"This PC";
+    else {
+        LPCWSTR slash = wcsrchr(path, L'\\');
+        LPCWSTR colon = wcsrchr(path, L':');
+        if (slash && slash[1]) name = slash + 1;
+        else if (slash) name = path;
+        else if (colon && colon[1]) name = colon + 1;
+    }
+    size_t length = wcslen(name);
+    if (length >= EXPLORER_TAB_LABEL) length = EXPLORER_TAB_LABEL - 1;
+    memcpy(label, name, (length + 1) * sizeof(*label));
+    return TRUE;
+}
+
+static BOOL set_label(ExplorerTabs *tabs, unsigned index)
+{
+    if (index >= tabs->count) return FALSE;
+    WCHAR label[EXPLORER_TAB_LABEL];
+    if (!label_for_path(tabs->items[index].path, label)) return FALSE;
+    TCITEMW item = {.mask = TCIF_TEXT, .pszText = label};
+    return (BOOL)SendMessageW(tabs->control, TCM_SETITEMW, index, (LPARAM)&item);
+}
+
+static BOOL reserve_tabs(ExplorerTabs *tabs, unsigned needed)
+{
+    if (needed <= tabs->capacity) return TRUE;
+    if (needed > EXPLORER_TAB_LIMIT || needed > SIZE_MAX / sizeof(*tabs->items)) return FALSE;
+    unsigned capacity = tabs->capacity ? tabs->capacity : 4;
+    while (capacity < needed) {
+        if (capacity > EXPLORER_TAB_LIMIT / 2) { capacity = EXPLORER_TAB_LIMIT; break; }
+        capacity *= 2;
+    }
+    ExplorerTabState *items = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                                        (SIZE_T)capacity * sizeof(*items));
+    if (!items) return FALSE;
+    if (tabs->items) {
+        memcpy(items, tabs->items, (SIZE_T)tabs->count * sizeof(*items));
+        HeapFree(GetProcessHeap(), 0, tabs->items);
+    }
+    tabs->items = items;
+    tabs->capacity = capacity;
+    return TRUE;
+}
+
+static void push_history(WCHAR history[EXPLORER_TAB_HISTORY][MAX_PATH], unsigned *count,
+                         LPCWSTR path)
+{
+    if (*count && same_path(history[*count - 1], path)) return;
+    if (*count == EXPLORER_TAB_HISTORY) {
+        memmove(history, history + 1, (EXPLORER_TAB_HISTORY - 1) * sizeof(history[0]));
+        --*count;
+    }
+    path_copy(history[(*count)++], path);
+}
+
+static BOOL request_navigation(ExplorerTabs *tabs)
+{
+    if (tabs->current < 0 || (unsigned)tabs->current >= tabs->count) return FALSE;
+    return !tabs->navigate || tabs->navigate(tabs->context, tabs->items[tabs->current].path);
+}
+
+static BOOL add_tab(ExplorerTabs *tabs, LPCWSTR path, BOOL activate)
+{
+    if (tabs->count >= EXPLORER_TAB_LIMIT || !reserve_tabs(tabs, tabs->count + 1)) return FALSE;
+    ExplorerTabState item;
+    memset(&item, 0, sizeof(item));
+    if (!path_copy(item.path, path)) return FALSE;
+    unsigned index = tabs->count;
+    WCHAR label[EXPLORER_TAB_LABEL];
+    if (!label_for_path(path, label)) return FALSE;
+    TCITEMW control_item = {.mask = TCIF_TEXT, .pszText = label};
+    LRESULT inserted = SendMessageW(tabs->control, TCM_INSERTITEMW, index, (LPARAM)&control_item);
+    if (inserted < 0) return FALSE;
+    tabs->items[index] = item;
+    ++tabs->count;
+    if (activate) {
+        int previous = tabs->current;
+        tabs->current = (int)index;
+        SendMessageW(tabs->control, TCM_SETCURSEL, index, 0);
+        if (!request_navigation(tabs)) {
+            SendMessageW(tabs->control, TCM_DELETEITEM, index, 0);
+            --tabs->count;
+            tabs->current = previous;
+            if (previous >= 0) SendMessageW(tabs->control, TCM_SETCURSEL, previous, 0);
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+ExplorerTabs *ExplorerTabsCreate(HWND parent, HINSTANCE instance, LPCWSTR initial_path,
+                                 ExplorerTabNavigateFn navigate, void *context)
+{
+    if (!parent || !IsWindow(parent) || !instance || !initial_path) return NULL;
+    ExplorerTabs *tabs = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*tabs));
+    if (!tabs) return NULL;
+    tabs->parent = parent;
+    tabs->instance = instance;
+    tabs->navigate = navigate;
+    tabs->context = context;
+    tabs->current = -1;
+
+    tabs->control = CreateWindowExW(0, WC_TABCONTROLW, NULL,
+                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | TCS_FOCUSNEVER,
+                                    0, 0, 0, 0, parent, NULL, instance, NULL);
+    tabs->add_button = CreateWindowExW(0, L"BUTTON", L"+",
+                                       WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                                       0, 0, 0, 0, parent,
+                                       (HMENU)(INT_PTR)EXPLORER_TABS_ID_ADD, instance, NULL);
+    tabs->close_button = CreateWindowExW(0, L"BUTTON", L"×",
+                                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                                         0, 0, 0, 0, parent,
+                                         (HMENU)(INT_PTR)EXPLORER_TABS_ID_CLOSE, instance, NULL);
+    if (!tabs->control || !tabs->add_button || !tabs->close_button || !add_tab(tabs, initial_path, TRUE)) {
+        ExplorerTabsDestroy(tabs);
+        return NULL;
+    }
+    return tabs;
+}
+
+void ExplorerTabsDestroy(ExplorerTabs *tabs)
+{
+    if (!tabs) return;
+    if (tabs->control && IsWindow(tabs->control)) DestroyWindow(tabs->control);
+    if (tabs->add_button && IsWindow(tabs->add_button)) DestroyWindow(tabs->add_button);
+    if (tabs->close_button && IsWindow(tabs->close_button)) DestroyWindow(tabs->close_button);
+    if (tabs->items) HeapFree(GetProcessHeap(), 0, tabs->items);
+    HeapFree(GetProcessHeap(), 0, tabs);
+}
+
+void ExplorerTabsLayout(ExplorerTabs *tabs, int x, int y, int width, int height)
+{
+    if (!tabs) return;
+    if (width < 0) width = 0;
+    if (height < 0) height = 0;
+    int button_width = EXPLORER_TAB_BUTTON_WIDTH;
+    int controls_width = button_width * 2;
+    int tab_width = width > controls_width ? width - controls_width : 0;
+    SetWindowPos(tabs->control, NULL, x, y, tab_width, height,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(tabs->add_button, NULL, x + tab_width, y, button_width, height,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(tabs->close_button, NULL, x + tab_width + button_width, y, button_width, height,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+    EnableWindow(tabs->close_button, tabs->count > 1);
+}
+
+HWND ExplorerTabsWindow(const ExplorerTabs *tabs) { return tabs ? tabs->control : NULL; }
+int ExplorerTabsCurrentIndex(const ExplorerTabs *tabs) { return tabs ? tabs->current : -1; }
+
+BOOL ExplorerTabsGetCurrentPath(const ExplorerTabs *tabs, WCHAR path[MAX_PATH])
+{
+    return tabs && path && tabs->current >= 0 && (unsigned)tabs->current < tabs->count &&
+           path_copy(path, tabs->items[tabs->current].path);
+}
+
+BOOL ExplorerTabsSetCurrentPath(ExplorerTabs *tabs, LPCWSTR path, BOOL remember)
+{
+    if (!tabs || !path || tabs->current < 0 || (unsigned)tabs->current >= tabs->count ||
+        wcslen(path) >= MAX_PATH) return FALSE;
+    ExplorerTabState *item = &tabs->items[tabs->current];
+    if (same_path(item->path, path)) return TRUE;
+    if (remember) push_history(item->back, &item->back_count, item->path);
+    item->forward_count = 0;
+    if (!path_copy(item->path, path) || !set_label(tabs, tabs->current)) return FALSE;
+    return TRUE;
+}
+
+BOOL ExplorerTabsNavigate(ExplorerTabs *tabs, LPCWSTR path)
+{
+    if (!tabs || tabs->current < 0 || (unsigned)tabs->current >= tabs->count) return FALSE;
+    ExplorerTabState previous = tabs->items[tabs->current];
+    if (!ExplorerTabsSetCurrentPath(tabs, path, TRUE)) return FALSE;
+    if (!request_navigation(tabs)) {
+        tabs->items[tabs->current] = previous;
+        set_label(tabs, tabs->current);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+BOOL ExplorerTabsBack(ExplorerTabs *tabs)
+{
+    if (!tabs || tabs->current < 0 || (unsigned)tabs->current >= tabs->count) return FALSE;
+    ExplorerTabState *item = &tabs->items[tabs->current];
+    if (!item->back_count) return FALSE;
+    ExplorerTabState previous = *item;
+    push_history(item->forward, &item->forward_count, item->path);
+    path_copy(item->path, item->back[--item->back_count]);
+    set_label(tabs, tabs->current);
+    if (!request_navigation(tabs)) {
+        *item = previous;
+        set_label(tabs, tabs->current);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+BOOL ExplorerTabsForward(ExplorerTabs *tabs)
+{
+    if (!tabs || tabs->current < 0 || (unsigned)tabs->current >= tabs->count) return FALSE;
+    ExplorerTabState *item = &tabs->items[tabs->current];
+    if (!item->forward_count) return FALSE;
+    ExplorerTabState previous = *item;
+    push_history(item->back, &item->back_count, item->path);
+    path_copy(item->path, item->forward[--item->forward_count]);
+    set_label(tabs, tabs->current);
+    if (!request_navigation(tabs)) {
+        *item = previous;
+        set_label(tabs, tabs->current);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+BOOL ExplorerTabsHandleNotify(ExplorerTabs *tabs, const NMHDR *header)
+{
+    if (!tabs || !header || header->hwndFrom != tabs->control || header->code != TCN_SELCHANGE)
+        return FALSE;
+    int selected = (int)SendMessageW(tabs->control, TCM_GETCURSEL, 0, 0);
+    if (selected < 0 || (unsigned)selected >= tabs->count) return TRUE;
+    int previous = tabs->current;
+    tabs->current = selected;
+    if (!request_navigation(tabs)) {
+        tabs->current = previous;
+        if (previous >= 0 && (unsigned)previous < tabs->count)
+            SendMessageW(tabs->control, TCM_SETCURSEL, previous, 0);
+    }
+    return TRUE;
+}
+
+BOOL ExplorerTabsHandleCommand(ExplorerTabs *tabs, int command_id)
+{
+    if (!tabs) return FALSE;
+    if (command_id == EXPLORER_TABS_ID_ADD) return add_tab(tabs, L"", TRUE);
+    if (command_id != EXPLORER_TABS_ID_CLOSE) return FALSE;
+    if (tabs->current < 0 || (unsigned)tabs->current >= tabs->count) return TRUE;
+    unsigned index = (unsigned)tabs->current;
+    if (tabs->count == 1) {
+        ExplorerTabState *item = &tabs->items[index];
+        ExplorerTabState previous = *item;
+        item->back_count = item->forward_count = 0;
+        item->path[0] = 0;
+        set_label(tabs, index);
+        if (!request_navigation(tabs)) {
+            *item = previous;
+            set_label(tabs, index);
+        }
+        return TRUE;
+    }
+    if (!SendMessageW(tabs->control, TCM_DELETEITEM, index, 0)) return TRUE;
+    memmove(tabs->items + index, tabs->items + index + 1,
+            (tabs->count - index - 1) * sizeof(*tabs->items));
+    --tabs->count;
+    tabs->current = (int)(index < tabs->count ? index : tabs->count - 1);
+    SendMessageW(tabs->control, TCM_SETCURSEL, tabs->current, 0);
+    EnableWindow(tabs->close_button, tabs->count > 1);
+    request_navigation(tabs);
+    return TRUE;
+}

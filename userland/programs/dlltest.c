@@ -1026,7 +1026,7 @@ static void listview_ownerdata_count(void)
     if (!init) { if (comctl) FreeLibrary(comctl); return; }
     init();
     HWND list = CreateWindowExW(0, WC_LISTVIEWW, NULL,
-                                WS_CHILD | WS_VISIBLE | WS_VSCROLL | LVS_REPORT |
+                                WS_CHILD | WS_VISIBLE | LVS_NOSCROLL | LVS_REPORT |
                                     LVS_OWNERDATA | LVS_NOCOLUMNHEADER,
                                 0, 0, 320, 180, GetDesktopWindow(), NULL,
                                 GetModuleHandleW(NULL), NULL);

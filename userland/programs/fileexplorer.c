@@ -1744,7 +1744,7 @@ static void layout_file_list(HWND w)
         MapWindowPoints(NULL, w, (POINT *)&status_rect, 2);
         int status_height = status_rect.bottom - status_rect.top;
         if (view_switch_size.cy > status_height) status_height = view_switch_size.cy;
-        SetWindowPos(status_bar.window, HWND_BOTTOM, status_x, height - status_height,
+        SetWindowPos(status_bar.window, HWND_TOP, status_x, height - status_height,
                      status_width, status_height, SWP_NOACTIVATE);
         GetWindowRect(status_bar.window, &status_rect);
         MapWindowPoints(NULL, w, (POINT *)&status_rect, 2);

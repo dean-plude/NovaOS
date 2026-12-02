@@ -13,7 +13,8 @@
 enum { IC_FILE, IC_FOLDER, IC_FOLDER_OPEN, IC_EXE, IC_TEXT, IC_ARCHIVE, IC_IMAGE, IC_DLL, IC_DRIVE,
        IC_RENAME, IC_HOME, IC_CLOUD,
        IC_DESKTOP, IC_DELETE, IC_RECYCLE, IC_RECYCLE_FULL, IC_NETWORK,
-       IC_VIEW_LIST, IC_VIEW_DETAILS, IC_MORE, IC_MENU, IC_DOWNLOAD, IC_PLUS, IC_COUNT };
+       IC_VIEW_LIST, IC_VIEW_DETAILS, IC_MORE, IC_MENU, IC_DOWNLOAD, IC_PLUS,
+       IC_CUT, IC_COPY, IC_PASTE, IC_SEARCH, IC_COUNT };
 
 static HIMAGELIST g_list[2];            /* large, small */
 
@@ -35,6 +36,22 @@ static void box(Canvas *c, int x0, int y0, int x1, int y1, DWORD border, DWORD i
     for (int y = y0 * k + 1; y < y1 * k - 1; y++)
         for (int x = x0 * k + 1; x < x1 * k - 1; x++)
             c->px[y * c->size + x] = inside;
+}
+
+static void line(Canvas *c, int x0, int y0, int x1, int y1, DWORD color)
+{
+    int dx = x1 >= x0 ? x1 - x0 : x0 - x1;
+    int sx = x0 < x1 ? 1 : -1;
+    int dy = y1 >= y0 ? y0 - y1 : y1 - y0;
+    int sy = y0 < y1 ? 1 : -1;
+    int error = dx + dy;
+    for (;;) {
+        fill(c, x0, y0, x0 + 1, y0 + 1, color);
+        if (x0 == x1 && y0 == y1) break;
+        int twice = 2 * error;
+        if (twice >= dy) { error += dy; x0 += sx; }
+        if (twice <= dx) { error += dx; y0 += sy; }
+    }
 }
 
 static void page(Canvas *c, DWORD tint)
@@ -169,6 +186,48 @@ static void draw(Canvas *c, int kind)
         const DWORD ink = 0xFF303236u;
         fill(c, 7, 2, 9, 14, ink);
         fill(c, 2, 7, 14, 9, ink);
+        break;
+    }
+    case IC_CUT: {
+        const DWORD ink = 0xFF747C84u, blue = 0xFF4C8BF5u;
+        /* Scissor blades and two simple ring handles. */
+        line(c, 5, 5, 13, 2, ink);
+        line(c, 5, 10, 13, 14, ink);
+        line(c, 7, 7, 13, 11, blue);
+        line(c, 7, 9, 13, 5, blue);
+        box(c, 1, 2, 6, 7, ink, 0xFFFFFFFFu);
+        box(c, 1, 9, 6, 14, ink, 0xFFFFFFFFu);
+        break;
+    }
+    case IC_COPY: {
+        const DWORD edge = 0xFF7B838Bu, paper = 0xFFFFFFFFu, blue = 0xFF4C8BF5u;
+        box(c, 1, 2, 11, 13, edge, 0xFFE6EAEDu);
+        box(c, 4, 4, 14, 15, edge, paper);
+        fill(c, 6, 7, 12, 8, blue);
+        fill(c, 6, 9, 12, 10, blue);
+        fill(c, 6, 11, 10, 12, blue);
+        break;
+    }
+    case IC_PASTE: {
+        const DWORD edge = 0xFF747C84u, paper = 0xFFFFFFFFu, blue = 0xFF4C8BF5u;
+        box(c, 2, 3, 14, 15, edge, paper);
+        fill(c, 5, 1, 11, 4, edge);
+        fill(c, 6, 2, 10, 4, 0xFFE6EAEDu);
+        fill(c, 4, 6, 12, 7, blue);
+        fill(c, 4, 9, 12, 10, blue);
+        fill(c, 4, 12, 10, 13, blue);
+        break;
+    }
+    case IC_SEARCH: {
+        const DWORD ink = 0xFF25292Du, glass = 0xFF4C8BF5u;
+        /* Open square-round magnifier with a short diagonal handle. */
+        fill(c, 2, 2, 9, 3, ink);
+        fill(c, 1, 3, 3, 9, ink);
+        fill(c, 8, 3, 10, 8, ink);
+        fill(c, 3, 8, 8, 10, ink);
+        fill(c, 3, 3, 8, 8, 0xFFFFFFFFu);
+        line(c, 8, 8, 14, 14, glass);
+        line(c, 9, 8, 14, 13, ink);
         break;
     }
     case IC_EXE:
@@ -335,6 +394,10 @@ int sys_stock_icon_index(SHSTOCKICONID id)
     case SIID_NOVA_DOCUMENT: return IC_TEXT;
     case SIID_NOVA_PICTURE: return IC_IMAGE;
     case SIID_NOVA_PLUS: return IC_PLUS;
+    case SIID_NOVA_CUT: return IC_CUT;
+    case SIID_NOVA_COPY: return IC_COPY;
+    case SIID_NOVA_PASTE: return IC_PASTE;
+    case SIID_NOVA_SEARCH: return IC_SEARCH;
     default: return -1;
     }
 }

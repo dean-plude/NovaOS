@@ -1089,6 +1089,51 @@ static void treeview_ctrl_navigation_scroll(void)
     FreeLibrary(comctl);
 }
 
+static void treeview_fullrow_selection_outline(void)
+{
+    HMODULE comctl = LoadLibraryA("comctl32.dll");
+    typedef void (WINAPI *InitCommonControlsFn)(void);
+    InitCommonControlsFn init = comctl ? (InitCommonControlsFn)GetProcAddress(comctl, "InitCommonControls") : NULL;
+    CHECK(init != NULL);
+    if (!init) { if (comctl) FreeLibrary(comctl); return; }
+    init();
+    HWND tree = CreateWindowExW(0, WC_TREEVIEWW, NULL,
+        WS_CHILD | WS_VISIBLE | TVS_SHOWSELALWAYS | TVS_FULLROWSELECT,
+        300, 365, 240, 56, GetDesktopWindow(), NULL, GetModuleHandleW(NULL), NULL);
+    CHECK(tree != NULL);
+    if (tree) {
+        SendMessageW(tree, TVM_SETBKCOLOR, 0, RGB(243, 243, 243));
+        TVINSERTSTRUCTW insert = {
+            .hParent = TVI_ROOT,
+            .hInsertAfter = TVI_LAST,
+            .item = {.mask = TVIF_TEXT, .pszText = L"Selected navigation row"},
+        };
+        HTREEITEM item = (HTREEITEM)SendMessageW(tree, TVM_INSERTITEMW, 0,
+                                                 (LPARAM)&insert);
+        CHECK(item != NULL);
+        CHECK(item && SendMessageW(tree, TVM_SELECTITEM, TVGN_CARET, (LPARAM)item));
+        UpdateWindow(tree);
+
+        union { RECT rect; HTREEITEM item; } row;
+        memset(&row, 0, sizeof(row));
+        row.item = item;
+        CHECK(item && SendMessageW(tree, TVM_GETITEMRECT, FALSE, (LPARAM)&row.rect));
+        HDC dc = GetDC(tree);
+        CHECK(dc != NULL);
+        if (dc && item) {
+            COLORREF border = GetPixel(dc, 120, row.rect.top);
+            COLORREF fill = GetPixel(dc, 120, row.rect.top + 4);
+            COLORREF corner = GetPixel(dc, row.rect.left, row.rect.top);
+            CHECK(border == RGB(133, 195, 231));
+            CHECK(fill == RGB(209, 227, 245));
+            CHECK(corner == RGB(243, 243, 243));
+        }
+        if (dc) ReleaseDC(tree, dc);
+        DestroyWindow(tree);
+    }
+    FreeLibrary(comctl);
+}
+
 static void listview_ownerdata_count(void)
 {
     HMODULE comctl = LoadLibraryA("comctl32.dll");
@@ -1819,7 +1864,8 @@ static void shell_stock_icon_contract(void)
     static const SHSTOCKICONID explorer_icons[] = {
         SIID_NOVA_VIEW_LIST, SIID_NOVA_VIEW_DETAILS, SIID_NOVA_MORE,
         SIID_NOVA_MENU, SIID_NOVA_DOWNLOAD, SIID_NOVA_DOCUMENT,
-        SIID_NOVA_PICTURE, SIID_NOVA_PLUS,
+        SIID_NOVA_PICTURE, SIID_NOVA_PLUS, SIID_NOVA_CUT,
+        SIID_NOVA_COPY, SIID_NOVA_PASTE, SIID_NOVA_SEARCH,
     };
     for (unsigned i = 0; i < ARRAYSIZE(explorer_icons); ++i) {
         info = (SHSTOCKICONINFO){ .cbSize = sizeof(info) };
@@ -2177,6 +2223,7 @@ int main(int argc, char **argv)
     tab_capacity();
     treeview_extended_style();
     treeview_ctrl_navigation_scroll();
+    treeview_fullrow_selection_outline();
     listview_ownerdata_count();
     imagelist_resize_contract();
     header_unicode_format();

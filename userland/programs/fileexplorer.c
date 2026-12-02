@@ -48,6 +48,7 @@ static const GUID IID_EXPLORER_SHELL_FOLDER = {0x000214e6, 0x0000, 0x0000,
 #define EXPLORER_TABS_NAV_GAP 5
 #define EXPLORER_NAV_COMMAND_GAP 15
 #define EXPLORER_PREVIEW_MIN_HEIGHT 540
+#define EXPLORER_CONTENT_BACKGROUND RGB(250, 250, 250)
 static HWND options_edit;
 static BOOL options_saved;
 static WCHAR options_value[128];
@@ -113,6 +114,8 @@ static HIMAGELIST view_switch_images;
 static HICON explorer_icon_big;
 static HICON explorer_icon_small;
 static HWND search_bar;
+static HWND search_icon_window;
+static HICON search_icon;
 static HBRUSH field_brush;
 static HIMAGELIST file_images;
 static HIMAGELIST file_large_images;
@@ -1895,9 +1898,15 @@ static void layout_file_list(HWND w)
         ShowWindow(ExplorerBreadcrumbWindow(breadcrumb), address_edit_mode ? SW_HIDE : SW_SHOW);
     if (search_bar) {
         ShowWindow(search_bar, search_visible ? SW_SHOW : SW_HIDE);
+        if (search_icon_window)
+            ShowWindow(search_icon_window, search_visible ? SW_SHOW : SW_HIDE);
         if (search_visible)
             SetWindowPos(search_bar, NULL, width - search_width, address_top,
                          search_width - px(24), address_height, SWP_NOZORDER | SWP_NOACTIVATE);
+        if (search_visible && search_icon_window)
+            SetWindowPos(search_icon_window, NULL, width - search_width + px(13),
+                         address_top + (address_height - px(16)) / 2,
+                         px(16), px(16), SWP_NOZORDER | SWP_NOACTIVATE);
     }
     if (command_band)
         SetWindowPos(command_band, NULL, 0, command_y, width, command_height,
@@ -1987,8 +1996,8 @@ static void layout_file_list(HWND w)
                      content_height, SWP_NOZORDER | SWP_NOACTIVATE);
     if (file_list) {
         int list_inset = px(23), list_top_inset = px(13);
-        SendMessageW(file_list, LVM_SETBKCOLOR, 0, GetSysColor(COLOR_WINDOW));
-        SendMessageW(file_list, LVM_SETTEXTBKCOLOR, 0, GetSysColor(COLOR_WINDOW));
+        SendMessageW(file_list, LVM_SETBKCOLOR, 0, EXPLORER_CONTENT_BACKGROUND);
+        SendMessageW(file_list, LVM_SETTEXTBKCOLOR, 0, EXPLORER_CONTENT_BACKGROUND);
         SetWindowPos(file_list, NULL, side_width + list_inset, content_y + list_top_inset,
                      width - side_width - preview_width - list_inset,
                      content_height > list_top_inset ? content_height - list_top_inset : 0,
@@ -2607,13 +2616,17 @@ static BOOL create_command_bar(HWND w)
         command_bar = NULL;
         return FALSE;
     }
-    int stock_image_indexes[] = {I_IMAGENONE, I_IMAGENONE, I_IMAGENONE};
-    command_images = ImageList_Create(px(16), px(16), ILC_COLOR32 | ILC_MASK, 3, 0);
+    int stock_image_indexes[] = {I_IMAGENONE, I_IMAGENONE, I_IMAGENONE,
+                                 I_IMAGENONE, I_IMAGENONE, I_IMAGENONE};
+    command_images = ImageList_Create(px(16), px(16), ILC_COLOR32 | ILC_MASK, 6, 0);
     if (command_images) {
         static const struct { int command; SHSTOCKICONID icon; } stock_icons[] = {
             {CMD_EXPLORER_RENAME, SIID_RENAME},
             {CMD_EXPLORER_DELETE, SIID_DELETE},
             {CMD_EXPLORER_NEW_MENU, SIID_NOVA_PLUS},
+            {CMD_EXPLORER_CUT, SIID_NOVA_CUT},
+            {CMD_EXPLORER_COPY, SIID_NOVA_COPY},
+            {CMD_EXPLORER_PASTE, SIID_NOVA_PASTE},
         };
         for (unsigned i = 0; i < ARRAYSIZE(stock_icons); ++i) {
             SHSTOCKICONINFO info = {.cbSize = sizeof(info)};
@@ -2628,9 +2641,9 @@ static BOOL create_command_bar(HWND w)
     const struct { int command, image, string; BYTE style; } entries[] = {
         {CMD_EXPLORER_NEW_MENU, stock_image_indexes[2], 0, BTNS_BUTTON | BTNS_AUTOSIZE | BTNS_SHOWTEXT | BTNS_DROPDOWN},
         {0, 0, 0, BTNS_SEP},
-        {CMD_EXPLORER_CUT, I_IMAGENONE, 1, BTNS_BUTTON | BTNS_AUTOSIZE | BTNS_SHOWTEXT},
-        {CMD_EXPLORER_COPY, I_IMAGENONE, 2, BTNS_BUTTON | BTNS_AUTOSIZE | BTNS_SHOWTEXT},
-        {CMD_EXPLORER_PASTE, I_IMAGENONE, 3, BTNS_BUTTON | BTNS_AUTOSIZE | BTNS_SHOWTEXT},
+        {CMD_EXPLORER_CUT, stock_image_indexes[3], 1, BTNS_BUTTON | BTNS_AUTOSIZE | BTNS_SHOWTEXT},
+        {CMD_EXPLORER_COPY, stock_image_indexes[4], 2, BTNS_BUTTON | BTNS_AUTOSIZE | BTNS_SHOWTEXT},
+        {CMD_EXPLORER_PASTE, stock_image_indexes[5], 3, BTNS_BUTTON | BTNS_AUTOSIZE | BTNS_SHOWTEXT},
         {CMD_EXPLORER_RENAME, stock_image_indexes[0], 4, BTNS_BUTTON | BTNS_AUTOSIZE | BTNS_SHOWTEXT},
         {CMD_EXPLORER_DELETE, stock_image_indexes[1], 5, BTNS_BUTTON | BTNS_AUTOSIZE | BTNS_SHOWTEXT},
         {0, 0, 0, BTNS_SEP},
@@ -2889,8 +2902,21 @@ static BOOL create_search_bar(HWND w)
                                  0, 0, 0, 0, w, (HMENU)(INT_PTR)CMD_EXPLORER_SEARCH,
                                  GetModuleHandleW(NULL), NULL);
     if (!search_bar) return FALSE;
+    SendMessageW(search_bar, EM_SETMARGINS, EC_LEFTMARGIN,
+                 MAKELONG(px(34), 0));
     SetWindowSubclass(search_bar, search_bar_keys, 3, (DWORD_PTR)w);
     SendMessageW(search_bar, EM_SETCUEBANNER, TRUE, (LPARAM)L"Search");
+    SHSTOCKICONINFO icon_info = {.cbSize = sizeof(icon_info)};
+    if (SUCCEEDED(SHGetStockIconInfo(SIID_NOVA_SEARCH,
+                                     SHGSI_ICON | SHGSI_SMALLICON, &icon_info)))
+        search_icon = icon_info.hIcon;
+    if (search_icon) {
+        search_icon_window = CreateWindowExW(WS_EX_TRANSPARENT, L"STATIC", NULL,
+            WS_CHILD | WS_VISIBLE | SS_ICON | SS_CENTERIMAGE,
+            0, 0, 0, 0, w, NULL, GetModuleHandleW(NULL), NULL);
+        if (!search_icon_window) { DestroyIcon(search_icon); search_icon = NULL; }
+        else SendMessageW(search_icon_window, STM_SETICON, (WPARAM)search_icon, 0);
+    }
     return TRUE;
 }
 
@@ -3115,6 +3141,11 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         file_drop_target = ExplorerDropCreate(file_list, drop_destination, drop_completed, w);
         return 0;
     case WM_CTLCOLORSTATIC:
+        if ((HWND)lp == search_icon_window) {
+            if (!field_brush) field_brush = CreateSolidBrush(RGB(255, 255, 255));
+            SetBkColor((HDC)wp, RGB(255, 255, 255));
+            return (LRESULT)field_brush;
+        }
         if ((HWND)lp == command_band) {
             SetBkColor((HDC)wp, RGB(243, 243, 243));
             return (LRESULT)command_band_brush;
@@ -3487,6 +3518,12 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         if (file_images) { ImageList_Destroy(file_images); file_images = NULL; }
         if (file_large_images) { ImageList_Destroy(file_large_images); file_large_images = NULL; }
         if (command_images) { ImageList_Destroy(command_images); command_images = NULL; }
+        if (search_icon_window) {
+            SendMessageW(search_icon_window, STM_SETICON, 0, 0);
+            DestroyWindow(search_icon_window);
+            search_icon_window = NULL;
+        }
+        if (search_icon) { DestroyIcon(search_icon); search_icon = NULL; }
         if (command_end_bar) SendMessageW(command_end_bar, TB_SETIMAGELIST, 0, 0);
         if (command_end_images) { ImageList_Destroy(command_end_images); command_end_images = NULL; }
         if (view_switch_bar) SendMessageW(view_switch_bar, TB_SETIMAGELIST, 0, 0);

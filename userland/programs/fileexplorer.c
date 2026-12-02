@@ -1300,21 +1300,26 @@ static void layout_preview_panel(HWND w)
             EXPLORER_COMMAND_HEIGHT + 18;
     int width = preview_width - 32;
     if (width < 1) width = 1;
-    int image_y = y + 34;
-    place_preview_control(preview_heading, x, y, width, 20);
-    place_preview_control(preview_bitmap, x, image_y, width, 112);
-    place_preview_control(preview_icon, x, image_y, width, 112);
-    place_preview_control(preview_name, x, y + 174, width, 22);
-    place_preview_control(preview_type, x, y + 198, width, 20);
-    place_preview_control(preview_size, x, y + 220, width, 20);
-    place_preview_control(preview_dimensions, x, y + 242, width, 20);
-    place_preview_control(preview_path, x, y + 266, width, 34);
-    place_preview_control(preview_modified, x, y + 304, width, 20);
-    place_preview_control(preview_attributes, x, y + 328, width, 20);
-    place_preview_control(preview_prompt, x, image_y + 24, width, 48);
-
     int status_height = view_switch_size.cy ? logical(view_switch_size.cy) : 24;
     int buttons_y = client_height - status_height - 38;
+    /* At short window heights keep the image and all Details fields above
+     * the footer instead of letting the fixed-height panel overlap it. */
+    BOOL compact = buttons_y < y + 360;
+    int image_height = compact ? 64 : 112;
+    int name_y = compact ? y + 116 : y + 174;
+    int image_y = y + 34;
+    place_preview_control(preview_heading, x, y, width, 20);
+    place_preview_control(preview_bitmap, x, image_y, width, image_height);
+    place_preview_control(preview_icon, x, image_y, width, image_height);
+    place_preview_control(preview_name, x, name_y, width, 22);
+    place_preview_control(preview_type, x, name_y + 24, width, 20);
+    place_preview_control(preview_size, x, name_y + 46, width, 20);
+    place_preview_control(preview_dimensions, x, name_y + 68, width, 20);
+    place_preview_control(preview_path, x, name_y + 92, width, 34);
+    place_preview_control(preview_modified, x, name_y + 130, width, 20);
+    place_preview_control(preview_attributes, x, name_y + 154, width, 20);
+    place_preview_control(preview_prompt, x, image_y + 24, width, 48);
+
     int button_width = (width - 8) / 2;
     place_preview_control(preview_open_button, x, buttons_y, button_width, 28);
     place_preview_control(preview_copy_button, x + button_width + 8, buttons_y, button_width, 28);

@@ -1249,8 +1249,17 @@ SHSTDAPI_(HRESULT) Shell32RecycleRestore(LPCWSTR entry_id, LPCWSTR destination_o
     }
     if (!lstrcpynW(destination, parent, MAX_PATH) || !recycle_append(destination, leaf))
         return HR_WIN32(ERROR_FILENAME_EXCED_RANGE);
-    if (path_is_same_or_child(store_root, destination) || path_is_same_or_child(destination, store_root))
+    BOOL destination_inside_store = path_is_same_or_child(store_root, destination);
+    BOOL store_inside_destination = path_is_same_or_child(destination, store_root);
+    if (destination_inside_store || store_inside_destination) {
+        char store_text[MAX_PATH * 3], destination_text[MAX_PATH * 3], message[MAX_PATH * 6 + 96];
+        w2a(store_root, store_text, sizeof(store_text));
+        w2a(destination, destination_text, sizeof(destination_text));
+        wsprintfA(message, "[shell32] recycle restore overlap %u/%u store=%s destination=%s\n",
+                  destination_inside_store, store_inside_destination, store_text, destination_text);
+        OutputDebugStringA(message);
         return HR_WIN32(ERROR_INVALID_PARAMETER);
+    }
 
     WCHAR payload_volume[MAX_PATH], destination_volume[MAX_PATH];
     if (!recycle_volume_root(payload, payload_volume) ||

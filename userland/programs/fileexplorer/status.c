@@ -33,7 +33,7 @@ void ExplorerStatusLayout(ExplorerStatusBar *status, int client_width, int clien
     RECT bounds;
     GetWindowRect(status->window, &bounds);
     int height = bounds.bottom - bounds.top;
-    if (height <= 0) height = MulDiv(18, status->dpi, 96);
+    if (height <= 0) height = MulDiv(28, status->dpi, 96);
     if (height > client_height) height = client_height;
     if (height < 0) height = 0;
     SetWindowPos(status->window, NULL, 0, client_height - height,

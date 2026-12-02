@@ -207,6 +207,74 @@ static BOOL shell_test_file_matches(const WCHAR *path, const char *expected)
     return ok;
 }
 
+static BOOL shell_link_contains_path(const WCHAR *shortcut, LPCWSTR target)
+{
+    HANDLE file = CreateFileW(shortcut, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) return FALSE;
+    DWORD size = GetFileSize(file, NULL), read = 0;
+    BYTE bytes[8192];
+    BOOL ok = size != INVALID_FILE_SIZE && size <= sizeof(bytes) &&
+              ReadFile(file, bytes, size, &read, NULL) && read == size;
+    CloseHandle(file);
+    if (!ok) return FALSE;
+    const BYTE *needle = (const BYTE *)target;
+    SIZE_T length = (wcslen(target) + 1) * sizeof(WCHAR);
+    for (SIZE_T i = 0; i + length <= size; ++i)
+        if (!memcmp(bytes + i, needle, length)) return TRUE;
+    return FALSE;
+}
+
+static void shell_recent_docs_path_formats(void)
+{
+    const WCHAR tests[] = L"C:\\Tests";
+    BOOL tests_created = CreateDirectoryW(tests, NULL);
+    if (!tests_created && GetLastError() != ERROR_ALREADY_EXISTS) {
+        CHECK(FALSE);
+        return;
+    }
+    WCHAR target[MAX_PATH], recent[MAX_PATH] = {0}, pattern[MAX_PATH], found[MAX_PATH] = {0};
+    swprintf(target, MAX_PATH, L"%ls\\Recent-%lu-%lu.txt", tests,
+             GetCurrentProcessId(), GetTickCount());
+    BOOL created = write_shell_test_file(target, "recent document fixture");
+    CHECK(created);
+    if (!created) goto cleanup;
+    CHECK(SHGetFolderPathW(NULL, CSIDL_RECENT | CSIDL_FLAG_CREATE, NULL, 0, recent) == S_OK);
+    if (!recent[0]) goto cleanup;
+    int recent_length = wcslen(recent);
+    if (recent_length + 20 >= MAX_PATH) {
+        CHECK(FALSE);
+        goto cleanup;
+    }
+    swprintf(pattern, MAX_PATH, L"%ls\\NovaRecent-*.lnk", recent);
+
+    SHAddToRecentDocs(SHARD_PATHW, target);
+    char target_a[MAX_PATH];
+    int bytes = WideCharToMultiByte(CP_ACP, 0, target, -1, target_a, sizeof(target_a), NULL, NULL);
+    CHECK(bytes > 0);
+    if (bytes > 0) SHAddToRecentDocs(SHARD_PATHA, target_a);
+
+    WIN32_FIND_DATAW entry;
+    HANDLE search = FindFirstFileW(pattern, &entry);
+    unsigned matches = 0;
+    if (search != INVALID_HANDLE_VALUE) {
+        do {
+            WCHAR shortcut[MAX_PATH];
+            swprintf(shortcut, MAX_PATH, L"%ls\\%ls", recent, entry.cFileName);
+            if (shell_link_contains_path(shortcut, target)) {
+                ++matches;
+                lstrcpyW(found, shortcut);
+            }
+        } while (FindNextFileW(search, &entry));
+        FindClose(search);
+    }
+    CHECK(matches == 1);
+    if (found[0]) DeleteFileW(found);
+cleanup:
+    if (created) DeleteFileW(target);
+    if (tests_created) RemoveDirectoryW(tests);
+}
+
 /* Copy and delete actual nested filesystem fixtures through Shell32's public API. */
 static void shell_file_operations(void)
 {
@@ -1402,6 +1470,7 @@ int main(int argc, char **argv)
     imagelist_stream();
     shell_folders();
     shell_file_operations();
+    shell_recent_docs_path_formats();
     toolbar_button_width();
     toolbar_wrap_layout();
     statusbar_parts_and_text();

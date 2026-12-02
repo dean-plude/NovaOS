@@ -362,11 +362,11 @@ static HRESULT link_load(Link *l, const WCHAR *file)
     return link_load_shared(l, file, FILE_SHARE_READ);
 }
 
-SHAPI void WINAPI SHAddToRecentDocs(UINT flags, LPCVOID item)
+static void add_recent_path(LPCWSTR input)
 {
-    if (flags != SHARD_PATHW || !item) return;
+    if (!input || !*input) return;
     WCHAR path[MAX_PATH], folder[MAX_PATH], shortcut[MAX_PATH], temp[MAX_PATH];
-    DWORD length = GetFullPathNameW(item, MAX_PATH, path, NULL);
+    DWORD length = GetFullPathNameW(input, MAX_PATH, path, NULL);
     if (!length || length >= MAX_PATH || GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) return;
     while (length > 3 && path[length - 1] == L'\\') path[--length] = 0;
     if (length == 3 && path[1] == L':' && path[2] == L'\\') return;
@@ -401,6 +401,24 @@ SHAPI void WINAPI SHAddToRecentDocs(UINT flags, LPCVOID item)
 
 done:
     HeapFree(GetProcessHeap(), 0, link);
+}
+
+SHAPI void WINAPI SHAddToRecentDocs(UINT flags, LPCVOID item)
+{
+    if (!item) return;
+    WCHAR path[MAX_PATH];
+    if (flags == SHARD_PATHW) {
+        int length = wlen((LPCWSTR)item);
+        if (length >= MAX_PATH) return;
+        wset(path, item, MAX_PATH);
+    } else if (flags == SHARD_PATHA) {
+        /* PATHA is a NUL-terminated ANSI path decoded using the process ACP. */
+        int count = MultiByteToWideChar(CP_ACP, 0, (LPCSTR)item, -1, path, ARRAYSIZE(path));
+        if (!count) return;
+    } else {
+        return;
+    }
+    add_recent_path(path);
 }
 
 BOOL shell_link_command(LPCWSTR file, LPWSTR target, LPWSTR args, int args_capacity, LPWSTR directory)

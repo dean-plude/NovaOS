@@ -12,7 +12,8 @@
 
 enum { IC_FILE, IC_FOLDER, IC_FOLDER_OPEN, IC_EXE, IC_TEXT, IC_ARCHIVE, IC_IMAGE, IC_DLL, IC_DRIVE,
        IC_RENAME, IC_HOME, IC_CLOUD,
-       IC_DESKTOP, IC_DELETE, IC_RECYCLE, IC_RECYCLE_FULL, IC_NETWORK, IC_COUNT };
+       IC_DESKTOP, IC_DELETE, IC_RECYCLE, IC_RECYCLE_FULL, IC_NETWORK,
+       IC_VIEW_LIST, IC_VIEW_DETAILS, IC_COUNT };
 
 static HIMAGELIST g_list[2];            /* large, small */
 
@@ -119,6 +120,25 @@ static void draw(Canvas *c, int kind)
         fill(c, 3, 4, 13, 5, 0xFF4C8BF5u);
         fill(c, 3, 11, 13, 12, 0xFF4C8BF5u);
         break;
+    case IC_VIEW_LIST: {
+        /* Compact list rows, matching the first Explorer footer view glyph. */
+        const DWORD ink = 0xFF303236u;
+        fill(c, 2, 3, 14, 5, ink);
+        fill(c, 2, 7, 14, 9, ink);
+        fill(c, 2, 11, 14, 13, ink);
+        break;
+    }
+    case IC_VIEW_DETAILS: {
+        /* Three aligned name/detail rows, matching the selected footer glyph. */
+        const DWORD ink = 0xFF303236u;
+        fill(c, 2, 3, 4, 5, ink);
+        fill(c, 6, 3, 14, 5, ink);
+        fill(c, 2, 7, 4, 9, ink);
+        fill(c, 6, 7, 14, 9, ink);
+        fill(c, 2, 11, 4, 13, ink);
+        fill(c, 6, 11, 14, 13, ink);
+        break;
+    }
     case IC_EXE:
         box(c, 1, 2, 15, 14, 0xFF2B6CD4u, 0xFFFFFFFFu);
         fill(c, 1, 2, 15, 5, 0xFF2B6CD4u);
@@ -275,6 +295,8 @@ int sys_stock_icon_index(SHSTOCKICONID id)
     case SIID_RENAME: return IC_RENAME;
     case SIID_DELETE: return IC_DELETE;
     case SIID_DESKTOPPC: return IC_DESKTOP;
+    case SIID_NOVA_VIEW_LIST: return IC_VIEW_LIST;
+    case SIID_NOVA_VIEW_DETAILS: return IC_VIEW_DETAILS;
     default: return -1;
     }
 }

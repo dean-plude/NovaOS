@@ -184,6 +184,9 @@ typedef enum _SHSTOCKICONID {
     SIID_RENAME = 83,
     SIID_DELETE = 84,
     SIID_DESKTOPPC = 94,
+    /* LuceOS shell glyphs used by native Explorer view-switch controls. */
+    SIID_NOVA_VIEW_LIST = 179,
+    SIID_NOVA_VIEW_DETAILS = 180,
     SIID_MAX_ICONS = 181
 } SHSTOCKICONID;
 

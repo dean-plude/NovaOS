@@ -262,9 +262,9 @@ static BOOL shell_link_contains_path(const WCHAR *shortcut, LPCWSTR target)
     return FALSE;
 }
 
-/* IContextMenu is acquired through IShellFolder::GetUIObjectOf, returns
-   canonical verbs, and copies a real filesystem selection as CF_HDROP. */
-static void shell_context_menu_copy(void)
+/* IContextMenu returns canonical verbs, copies a real selection as CF_HDROP,
+   and deletes only this disposable fixture through its no-UI verb path. */
+static void shell_context_menu_actions(void)
 {
     typedef HRESULT (WINAPI *GetDesktopFolderFn)(void **);
     typedef HRESULT (WINAPI *BindToParentFn)(const void *, REFIID, void **, const void **);
@@ -315,16 +315,23 @@ static void shell_context_menu_copy(void)
     CHECK(menu != NULL);
     if (menu) {
         HRESULT count = ((HRESULT (WINAPI *)(void *, HMENU, UINT, UINT, UINT, UINT))VT(context, 3))
-            (context, menu, 0, 40, 41, CMF_NORMAL);
-        CHECK(count == 2 && GetMenuItemCount(menu) == 2);
-        WCHAR first[32] = L"", second[32] = L"";
+            (context, menu, 0, 40, 43, CMF_NORMAL);
+        CHECK(count == 4 && GetMenuItemCount(menu) == 4);
+        WCHAR first[32] = L"", second[32] = L"", third[32] = L"", fourth[32] = L"";
         CHECK(GetMenuStringW(menu, 0, first, ARRAYSIZE(first), MF_BYPOSITION) > 0 &&
               !lstrcmpW(first, L"Open"));
         CHECK(GetMenuStringW(menu, 1, second, ARRAYSIZE(second), MF_BYPOSITION) > 0 &&
               !lstrcmpW(second, L"Copy"));
+        CHECK(GetMenuStringW(menu, 2, third, ARRAYSIZE(third), MF_BYPOSITION) > 0 &&
+              !lstrcmpW(third, L"Delete"));
+        CHECK(GetMenuStringW(menu, 3, fourth, ARRAYSIZE(fourth), MF_BYPOSITION) > 0 &&
+              !lstrcmpW(fourth, L"Rename"));
         char verb[16] = {0};
         CHECK(((HRESULT (WINAPI *)(void *, UINT_PTR, UINT, UINT *, LPSTR, UINT))VT(context, 5))
             (context, 1, GCS_VERBA, NULL, verb, sizeof(verb)) == S_OK && !strcmp(verb, "copy"));
+        lstrcpynA(verb, "", sizeof(verb));
+        CHECK(((HRESULT (WINAPI *)(void *, UINT_PTR, UINT, UINT *, LPSTR, UINT))VT(context, 5))
+            (context, 2, GCS_VERBA, NULL, verb, sizeof(verb)) == S_OK && !strcmp(verb, "delete"));
         CMINVOKECOMMANDINFO invoke = {.cbSize = sizeof(invoke), .lpVerb = MAKEINTRESOURCEA(1)};
         CHECK(((HRESULT (WINAPI *)(void *, LPCMINVOKECOMMANDINFO))VT(context, 4))
             (context, &invoke) == S_OK);
@@ -334,6 +341,11 @@ static void shell_context_menu_copy(void)
         CHECK(drop && DragQueryFileW(drop, 0, copied, ARRAYSIZE(copied)) != 0 &&
               !lstrcmpiW(copied, path) && DragQueryFileW(drop, (UINT)-1, NULL, 0) == 1);
         CloseClipboard();
+        invoke.fMask = CMIC_MASK_FLAG_NO_UI;
+        invoke.lpVerb = MAKEINTRESOURCEA(2);
+        CHECK(((HRESULT (WINAPI *)(void *, LPCMINVOKECOMMANDINFO))VT(context, 4))
+            (context, &invoke) == S_OK);
+        CHECK(GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES);
         DestroyMenu(menu);
     }
 
@@ -1686,7 +1698,7 @@ int main(int argc, char **argv)
     shell_file_type_name();
     common_dialog_public_abi();
     shell_folders();
-    shell_context_menu_copy();
+    shell_context_menu_actions();
     shell_file_operations();
     shell_recent_docs_path_formats();
     toolbar_button_width();

@@ -77,6 +77,28 @@ typedef struct _SHFILEOPSTRUCTA {
 #define FOF_WANTNUKEWARNING      0x4000
 #define FOF_NORECURSEREPARSE     0x8000
 
+typedef struct _SHQUERYRBINFO {
+    DWORD cbSize;
+    ULONGLONG i64Size;
+    ULONGLONG i64NumItems;
+} SHQUERYRBINFO, *LPSHQUERYRBINFO;
+
+#define SHERB_NOCONFIRMATION 0x00000001
+#define SHERB_NOPROGRESSUI   0x00000002
+#define SHERB_NOSOUND        0x00000004
+
+SHAPI HRESULT WINAPI SHQueryRecycleBinA(LPCSTR root, LPSHQUERYRBINFO info);
+SHAPI HRESULT WINAPI SHQueryRecycleBinW(LPCWSTR root, LPSHQUERYRBINFO info);
+SHAPI HRESULT WINAPI SHEmptyRecycleBinA(HWND owner, LPCSTR root, DWORD flags);
+SHAPI HRESULT WINAPI SHEmptyRecycleBinW(HWND owner, LPCWSTR root, DWORD flags);
+#ifdef UNICODE
+#define SHQueryRecycleBin SHQueryRecycleBinW
+#define SHEmptyRecycleBin SHEmptyRecycleBinW
+#else
+#define SHQueryRecycleBin SHQueryRecycleBinA
+#define SHEmptyRecycleBin SHEmptyRecycleBinA
+#endif
+
 SHAPI int WINAPI SHFileOperationW(LPSHFILEOPSTRUCTW op);
 SHAPI int WINAPI SHFileOperationA(LPSHFILEOPSTRUCTA op);
 #define SHFileOperation SHFileOperationW

@@ -1092,14 +1092,55 @@ SHSTDAPI_(BOOL) SHChangeNotifyDeregister(ULONG id)
     return FALSE;
 }
 SHSTDAPI_(BOOL) IsUserAnAdmin(void) { return token_dword(20 /* TokenElevation */, 0) != 0; }   /* elevated? */
-SHSTDAPI_(HRESULT) SHQueryRecycleBinW(LPCWSTR root, void *info)
+static BOOL recycle_root_a_valid(LPCSTR root)
 {
-    (void)root;
-    DWORD *q = info;                                        /* SHQUERYRBINFO: cbSize, i64Size, i64NumItems */
-    if (q && q[0] >= 20) { for (int i = 1; i < 5; i++) q[i] = 0; }
-    return S_OK_;
+    if (!root) return TRUE;
+    SIZE_T length = 0;
+    while (length <= MAX_PATH && root[length]) ++length;
+    return length <= MAX_PATH;
 }
-SHSTDAPI_(HRESULT) SHEmptyRecycleBinW(HWND h, LPCWSTR root, DWORD flags) { (void)h; (void)root; (void)flags; return S_OK_; }
+
+static BOOL recycle_root_w_valid(LPCWSTR root)
+{
+    return !root || wlen(root) <= MAX_PATH;
+}
+
+SHSTDAPI_(HRESULT) SHQueryRecycleBinA(LPCSTR root, LPSHQUERYRBINFO info)
+{
+    if (!info || info->cbSize != sizeof(*info) || !recycle_root_a_valid(root))
+        return E_INVALIDARG_;
+    /* No recycle namespace or recovery store exists yet. Do not fabricate an
+       empty result: callers need to distinguish unsupported from empty. */
+    return E_NOTIMPL_;
+}
+
+SHSTDAPI_(HRESULT) SHQueryRecycleBinW(LPCWSTR root, LPSHQUERYRBINFO info)
+{
+    if (!info || info->cbSize != sizeof(*info) || !recycle_root_w_valid(root))
+        return E_INVALIDARG_;
+    return E_NOTIMPL_;
+}
+
+static BOOL recycle_empty_flags_valid(DWORD flags)
+{
+    return !(flags & ~(SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND));
+}
+
+SHSTDAPI_(HRESULT) SHEmptyRecycleBinA(HWND owner, LPCSTR root, DWORD flags)
+{
+    (void)owner;
+    if (!recycle_root_a_valid(root) || !recycle_empty_flags_valid(flags))
+        return E_INVALIDARG_;
+    return E_NOTIMPL_;
+}
+
+SHSTDAPI_(HRESULT) SHEmptyRecycleBinW(HWND owner, LPCWSTR root, DWORD flags)
+{
+    (void)owner;
+    if (!recycle_root_w_valid(root) || !recycle_empty_flags_valid(flags))
+        return E_INVALIDARG_;
+    return E_NOTIMPL_;
+}
 SHSTDAPI_(int) ShellAboutW(HWND h, LPCWSTR app, LPCWSTR other, HICON icon)
 {
     (void)icon;

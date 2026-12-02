@@ -65,6 +65,7 @@ typedef struct ExplorerSearchJob {
     volatile BOOL cancel;
     WCHAR root[MAX_PATH];
     WCHAR query[MAX_PATH];
+    BOOL include_hidden;
     ExplorerSearch result;
     HANDLE thread;
     BOOL succeeded;
@@ -1686,7 +1687,8 @@ static void populate_search_list(void)
 static DWORD WINAPI search_worker(LPVOID parameter)
 {
     ExplorerSearchJob *job = parameter;
-    job->succeeded = ExplorerSearchRun(&job->result, job->root, job->query, &job->cancel);
+    job->succeeded = ExplorerSearchRun(&job->result, job->root, job->query,
+                                       job->include_hidden, &job->cancel);
     PostMessageW(job->window, WM_EXPLORER_SEARCH_DONE, 0, (LPARAM)job);
     return 0;
 }
@@ -1717,6 +1719,7 @@ static BOOL launch_search(HWND w, LPCWSTR root, LPCWSTR query)
     job->window = w;
     lstrcpynW(job->root, root, MAX_PATH);
     lstrcpynW(job->query, query, MAX_PATH);
+    job->include_hidden = show_hidden;
     lstrcpynW(last_search_root, root, MAX_PATH);
     job->thread = CreateThread(NULL, 0, search_worker, job, 0, NULL);
     if (!job->thread) {

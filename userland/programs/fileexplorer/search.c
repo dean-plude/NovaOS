@@ -101,7 +101,7 @@ void ExplorerFreeSearch(ExplorerSearch *search)
 }
 
 BOOL ExplorerSearchRun(ExplorerSearch *search, LPCWSTR root, LPCWSTR query,
-                       const volatile BOOL *cancel)
+                       BOOL include_hidden, const volatile BOOL *cancel)
 {
     if (!search) return FALSE;
     ExplorerFreeSearch(search);
@@ -150,6 +150,9 @@ BOOL ExplorerSearchRun(ExplorerSearch *search, LPCWSTR root, LPCWSTR query,
         do {
             if (cancelled(search, cancel)) break;
             if (!wcscmp(data.cFileName, L".") || !wcscmp(data.cFileName, L"..")) continue;
+            if (!include_hidden &&
+                (data.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)))
+                continue;
             if (++search->visited > EXPLORER_SEARCH_MAX_VISITED) {
                 search->truncated = TRUE;
                 break;

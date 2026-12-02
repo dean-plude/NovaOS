@@ -21,9 +21,10 @@ typedef struct {
 } ExplorerSearch;
 
 /* Initialize search to zero before first use. Search recursively by case-insensitive
- * name substring. Reparse-point directories are not followed. Call ExplorerFreeSearch
- * before reusing or discarding results.
+ * name substring. When include_hidden is FALSE, entries marked hidden or system are
+ * omitted and hidden/system directories are not traversed. Reparse-point directories
+ * are not followed. Call ExplorerFreeSearch before reusing or discarding results.
  * cancel may point to a volatile flag updated by another thread. */
 BOOL ExplorerSearchRun(ExplorerSearch *search, LPCWSTR root, LPCWSTR query,
-                       const volatile BOOL *cancel);
+                       BOOL include_hidden, const volatile BOOL *cancel);
 void ExplorerFreeSearch(ExplorerSearch *search);

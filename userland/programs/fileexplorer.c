@@ -23,6 +23,8 @@ static ExplorerDirectory directory;
 static NovaWmExplorerPaint view;
 static WCHAR history[32][MAX_PATH];
 static unsigned history_count;
+static WCHAR forward_history[32][MAX_PATH];
+static unsigned forward_history_count;
 static int selection = -1, first;
 static char status[80];
 static ExplorerPreview preview;
@@ -291,6 +293,7 @@ static bool navigate(HWND w, const WCHAR *path, bool remember)
             --history_count;
         }
         wcscpy(history[history_count++], previous);
+        forward_history_count = 0;
     }
     if (directory.path[0] && wcscmp(previous, directory.path))
         SHAddToRecentDocs(SHARD_PATHW, directory.path);
@@ -306,7 +309,33 @@ static bool navigate(HWND w, const WCHAR *path, bool remember)
 
 static void back(HWND w)
 {
-    if (history_count && navigate(w, history[history_count - 1], false)) --history_count;
+    if (!history_count) return;
+    WCHAR current[MAX_PATH];
+    wcscpy(current, directory.path);
+    if (navigate(w, history[history_count - 1], false)) {
+        --history_count;
+        if (forward_history_count == ARRAYSIZE(forward_history)) {
+            memmove(forward_history, forward_history + 1,
+                    sizeof(forward_history) - sizeof(*forward_history));
+            --forward_history_count;
+        }
+        wcscpy(forward_history[forward_history_count++], current);
+    }
+}
+
+static void forward(HWND w)
+{
+    if (!forward_history_count) return;
+    WCHAR current[MAX_PATH];
+    wcscpy(current, directory.path);
+    if (navigate(w, forward_history[forward_history_count - 1], false)) {
+        --forward_history_count;
+        if (history_count == ARRAYSIZE(history)) {
+            memmove(history, history + 1, sizeof(history) - sizeof(*history));
+            --history_count;
+        }
+        wcscpy(history[history_count++], current);
+    }
 }
 
 static void up(HWND w)
@@ -515,6 +544,8 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         scroll_to(w, first - 3 * (short)HIWORD(wp) / WHEEL_DELTA);
         return 0;
     case WM_KEYDOWN:
+        if (GetKeyState(VK_MENU) < 0 && wp == VK_LEFT) { back(w); return 0; }
+        if (GetKeyState(VK_MENU) < 0 && wp == VK_RIGHT) { forward(w); return 0; }
         if (GetKeyState(VK_CONTROL) < 0 && wp == 'C') { copy_item(w); return 0; }
         if (GetKeyState(VK_CONTROL) < 0 && wp == 'V') { paste_files(w); return 0; }
         if (wp == VK_BACK) { up(w); return 0; }

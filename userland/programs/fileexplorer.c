@@ -2592,11 +2592,11 @@ static LRESULT CALLBACK breadcrumb_input(HWND h, UINT msg, WPARAM wp, LPARAM lp,
     (void)wp;
     (void)subclass;
     if (msg == WM_LBUTTONDOWN) {
-        int count = (int)SendMessageW(h, TB_BUTTONCOUNT, 0, 0);
-        RECT last = {0};
         POINT point = {(short)LOWORD(lp), (short)HIWORD(lp)};
-        if (count > 0 && SendMessageW(h, TB_GETITEMRECT, count - 1, (LPARAM)&last) &&
-            point.x >= last.right + px(4)) {
+        /* Toolbar items can be narrower than the allocated breadcrumb surface.
+         * Treat every blank hit area as an address-edit affordance; comparing
+         * against the final item's rectangle is brittle after DPI/layout changes. */
+        if (SendMessageW(h, TB_HITTEST, 0, (LPARAM)&point) < 0) {
             PostMessageW((HWND)parent, WM_EXPLORER_EDIT_ADDRESS, 0, 0);
             return 0;
         }

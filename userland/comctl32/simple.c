@@ -995,7 +995,16 @@ LRESULT CALLBACK TabProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case TCM_SETCURFOCUS: if ((int)wp >= 0 && (int)wp < t->n) { t->focus = (int)wp; InvalidateRect(h, NULL, TRUE); } return 0;
     case TCM_GETITEMRECT: if ((int)wp < 0 || (int)wp >= t->n) return FALSE; tab_rect(h, t, (int)wp, (RECT *)lp); return TRUE;
     case TCM_GETROWCOUNT: return 1;
-    case TCM_SETITEMSIZE: { LRESULT o = MAKELONG(t->fixw, t->fixh); t->fixw = LOWORD(lp); t->fixh = HIWORD(lp); return o; }
+    case TCM_SETITEMSIZE: {
+        LRESULT o = MAKELONG(t->fixw, t->fixh);
+        int width = LOWORD(lp), height = HIWORD(lp);
+        if (width != t->fixw || height != t->fixh) {
+            t->fixw = width;
+            t->fixh = height;
+            InvalidateRect(h, NULL, TRUE);
+        }
+        return o;
+    }
     case TCM_SETIMAGELIST: { HIMAGELIST o = t->il; t->il = (HIMAGELIST)lp; InvalidateRect(h, NULL, TRUE); return (LRESULT)o; }
     case TCM_SETMINTABWIDTH: {
         int o = t->minw;

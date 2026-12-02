@@ -225,6 +225,10 @@ void ExplorerTabsLayout(ExplorerTabs *tabs, int x, int y, int width, int height)
     if (!dpi) dpi = 96;
     SendMessageW(tabs->control, TCM_SETMINTABWIDTH, 0,
                  MulDiv(EXPLORER_TAB_MIN_WIDTH, dpi, 96));
+    SendMessageW(tabs->control, TCM_SETITEMSIZE, 0,
+                 MAKELONG(0, MulDiv(48, dpi, 96)));
+    SendMessageW(tabs->control, TCM_SETPADDING, 0,
+                 MAKELONG(MulDiv(12, dpi, 96), MulDiv(6, dpi, 96)));
     int button_width = MulDiv(EXPLORER_TAB_BUTTON_WIDTH, dpi, 96);
     int button_height = MulDiv(28, dpi, 96);
     int gap = MulDiv(4, dpi, 96);
@@ -265,13 +269,14 @@ void ExplorerTabsSetFont(ExplorerTabs *tabs, HFONT font)
     HFONT button_font = CreateFontW(-MulDiv(20, dpi, 96), 0, 0, 0, FW_NORMAL,
                                     FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, 0,
                                     DEFAULT_PITCH, L"Segoe UI");
+    HFONT previous_font = tabs->button_font;
     if (button_font) {
-        if (tabs->button_font) DeleteObject(tabs->button_font);
         tabs->button_font = button_font;
     }
     HFONT display_font = tabs->button_font ? tabs->button_font : font;
     SendMessageW(tabs->add_button, WM_SETFONT, (WPARAM)display_font, TRUE);
     SendMessageW(tabs->close_button, WM_SETFONT, (WPARAM)display_font, TRUE);
+    if (button_font && previous_font) DeleteObject(previous_font);
 }
 
 HWND ExplorerTabsWindow(const ExplorerTabs *tabs) { return tabs ? tabs->control : NULL; }

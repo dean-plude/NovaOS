@@ -32,9 +32,9 @@ verification remain open. Host Safari loaded `http://localhost:8000/` on
 
 | ID | Reference | Status | Evidence / next action |
 | --- | --- | --- | --- |
-| ORACLE-01 | `http://localhost:8000/` initial window | TESTED | Host Safari loaded the prototype. Home shows two Home tabs plus a New tab button, navigation/address/search row, command bar, left navigation, four quick access tiles, five Recent rows, count and view controls; the Details pane can be opened. |
+| ORACLE-01 | `http://localhost:8000/` initial window | TESTED | Host Safari loaded the desktop, which has an Explorer icon. Opening it shows Home, OneDrive, Quick Access, Desktop/Downloads/Documents/Pictures, This PC/Local Disk (C:)/Network, five Recent rows, an item count, two Home tabs and a New tab button, search, and the New/Cut/Copy/Paste/Rename/Delete/Sort/View/Details/More command bar. The five Recent entries are fixture data shown by the oracle, not real filesystem evidence or data to ship in LuceOS. |
 | ORACLE-02 | Interactions, menus, resize, views, search, preview, themes | IN_PROGRESS | New, Sort, View and More menus were inspected; More contains duplicate Select all entries, Open Terminal and Options. Options opens a display-name dialog containing “Utente” with Cancel/OK. Search results, selected-item details, resize/window states and themes remain unobserved. |
-| ORACLE-03 | Screenshot/revision baseline | IN_PROGRESS | The UI was inspected in host Safari, but durable screenshot files and prototype revision have not yet been recorded. |
+| ORACLE-03 | Screenshot/revision baseline | IN_PROGRESS | The UI was inspected in host Safari on 2026-12-02. A screenshot was viewed during inspection but has not been saved as a durable artifact; the prototype revision has not been recorded. |
 
 ## Initial component audit
 

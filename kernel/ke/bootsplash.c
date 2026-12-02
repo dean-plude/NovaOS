@@ -11,7 +11,7 @@
 #include "boot_logo.inc"
 
 static volatile bool g_revealed;
-static bool g_active;
+static volatile bool g_active;
 static unsigned g_frame;
 
 static void splash_frame(unsigned frame)
@@ -37,7 +37,8 @@ void BootSplashProgress(void)
     /* Boot setup runs with interrupts masked, so the scheduler animation
      * thread cannot tick yet. Advance the loading motif as boot log lines
      * arrive; the thread takes over once the normal tick is active. */
-    if (g_active && !g_revealed && fb_available()) {
+    if (__atomic_load_n(&g_active, __ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&g_revealed, __ATOMIC_ACQUIRE) && fb_available()) {
         FbRawSurface fb;
         fb_get_raw(&fb);
         int cx = fb.width / 2, cy = fb.height / 2;
@@ -49,27 +50,27 @@ void BootSplashProgress(void)
 
 static void show_boot_messages(void)
 {
+    __atomic_store_n(&g_revealed, true, __ATOMIC_RELEASE);
     size_t n = 0;
     const char *log = klog_boot_text(&n);
     fb_clear(FB_BOOT_BG);
     fb_set_colors(FB_BOOT_FG, FB_BOOT_BG);
     for (size_t i = 0; i < n; i++) fb_putc(log[i]);
     kprintf_set_fb_enabled(true);
-    g_revealed = true;
 }
 
 static void splash_thread(void *arg)
 {
     (void)arg;
     unsigned frame = 0;
-    for (;;) {
+    while (__atomic_load_n(&g_active, __ATOMIC_ACQUIRE)) {
         /* Firmware leaves the PS/2 keyboard scanning. Consume its early
          * bytes here until the normal input stack takes over. */
         while (inb(0x64) & 1) {
             UINT8 sc = inb(0x60);
             if (sc == 0x01) { show_boot_messages(); return; }
         }
-        if (g_revealed) return;
+        if (__atomic_load_n(&g_revealed, __ATOMIC_ACQUIRE)) return;
         splash_frame(frame++);
         sched_sleep_until(NULL, sched_ticks() + 8);
     }
@@ -79,8 +80,14 @@ void BootSplashStart(void)
 {
     if (!fb_available()) return;
     kprintf_set_fb_enabled(false);
-    g_active = true;
+    __atomic_store_n(&g_revealed, false, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_active, true, __ATOMIC_RELEASE);
     g_frame = 0;
     splash_frame(0);
     sched_create_pinned_thread("bootsplash", splash_thread, NULL, PRIO_DEVICE, THREAD_STACK_SIZE);
+}
+
+void BootSplashStop(void)
+{
+    __atomic_store_n(&g_active, false, __ATOMIC_RELEASE);
 }

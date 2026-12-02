@@ -278,11 +278,13 @@ void kvprintf(const char *fmt, __builtin_va_list ap)
     IrqState irq = spin_lock_irqsave(&g_print_lock);
     klog_append(buf);
     serial_puts(buf);
-    if (g_fb_output)
+    bool fb_output = g_fb_output;
+    if (fb_output)
         fb_puts(buf);
-    else
-        BootSplashProgress();
     spin_unlock_irqrestore(&g_print_lock, irq);
+    /* Keep splash painting out of the serial/log critical section. */
+    if (!fb_output)
+        BootSplashProgress();
 }
 
 void kserial_write(const char *s, size_t n)

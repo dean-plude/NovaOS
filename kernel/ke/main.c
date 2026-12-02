@@ -454,6 +454,7 @@ void __attribute__((noreturn)) KiSystemStartup(const BootInfo *info_phys)
     if (GdiInitialize()) {
         WmInitialize();
         DesktopInitialize();
+        BootSplashStop();                 /* the desktop owns the framebuffer and keyboard now */
         /* Phase 8: input plumbing + interactive desktop event loop. */
         InputInit();
         ps2_init();

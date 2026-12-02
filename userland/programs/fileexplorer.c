@@ -108,6 +108,9 @@ static RECT client(HWND window)
 }
 
 static bool selected_path(WCHAR path[MAX_PATH]);
+static bool selected_path_at(int row, WCHAR path[MAX_PATH]);
+static BOOL collect_selected_paths(WCHAR (**paths)[MAX_PATH], UINT *count);
+static int focused_or_selected_row(void);
 static void populate_file_list(void);
 static void populate_home_list(void);
 static void sync_navigation_selection(void);
@@ -218,23 +221,47 @@ static void run_options_dialog(HWND owner)
 
 static void show_shell_context_menu(HWND owner)
 {
-    WCHAR path[MAX_PATH];
-    if (!selected_path(path)) return;
-    void *pidl = NULL;
-    if (FAILED(SHParseDisplayName(path, NULL, &pidl, 0, NULL)) || !pidl) return;
-    ExplorerShellFolder *folder = NULL;
-    const void *last = NULL;
-    if (FAILED(SHBindToParent(pidl, &IID_EXPLORER_SHELL_FOLDER, (void **)&folder, &last)) || !folder) {
-        LocalFree(pidl);
-        return;
+    WCHAR (*paths)[MAX_PATH] = NULL;
+    UINT count = 0;
+    if (!collect_selected_paths(&paths, &count)) return;
+    void **pidls = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (SIZE_T)count * sizeof(*pidls));
+    const void **last_items = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                                        (SIZE_T)count * sizeof(*last_items));
+    if (!pidls || !last_items) goto done;
+    WCHAR parent[MAX_PATH];
+    lstrcpynW(parent, paths[0], ARRAYSIZE(parent));
+    ExplorerParentPath(parent);
+    for (UINT i = 0; i < count; ++i) {
+        WCHAR item_parent[MAX_PATH];
+        lstrcpynW(item_parent, paths[i], ARRAYSIZE(item_parent));
+        ExplorerParentPath(item_parent);
+        if (CompareStringOrdinal(parent, -1, item_parent, -1, TRUE) != CSTR_EQUAL) {
+            set_status("Shell menu requires items from the same folder");
+            goto done;
+        }
+        if (FAILED(SHParseDisplayName(paths[i], NULL, &pidls[i], 0, NULL)) || !pidls[i]) goto done;
     }
+    for (UINT i = 1; i < count; ++i) {
+        const BYTE *item = pidls[i];
+        const BYTE *last = NULL;
+        while (*(const WORD *)item) {
+            last = item;
+            item += *(const WORD *)item;
+        }
+        if (!last) goto done;
+        last_items[i] = last;
+    }
+    ExplorerShellFolder *folder = NULL;
+    if (FAILED(SHBindToParent(pidls[0], &IID_EXPLORER_SHELL_FOLDER,
+                              (void **)&folder, &last_items[0])) || !folder) goto done;
     IContextMenu *context = NULL;
     ExplorerGetUIObjectOf get_ui = (ExplorerGetUIObjectOf)folder->lpVtbl[10];
-    const void *items[1] = {last};
-    HRESULT hr = get_ui(folder, owner, 1, items, &IID_IContextMenu, NULL, (void **)&context);
-    if (SUCCEEDED(hr) && context) {
+    HRESULT hr = get_ui(folder, owner, count, last_items, &IID_IContextMenu,
+                        NULL, (void **)&context);
+    if (context) {
         HMENU menu = CreatePopupMenu();
-        if (menu && SUCCEEDED(context->lpVtbl->QueryContextMenu(context, menu, 0, 1, 0x7fff, CMF_NORMAL))) {
+        if (SUCCEEDED(hr) && menu && SUCCEEDED(context->lpVtbl->QueryContextMenu(
+                context, menu, 0, 1, 0x7fff, CMF_NORMAL))) {
             POINT point;
             GetCursorPos(&point);
             UINT command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON,
@@ -253,7 +280,13 @@ static void show_shell_context_menu(HWND owner)
         context->lpVtbl->Release(context);
     }
     ((ULONG (STDMETHODCALLTYPE *)(ExplorerShellFolder *))folder->lpVtbl[2])(folder);
-    LocalFree(pidl);
+done:
+    if (pidls) {
+        for (UINT i = 0; i < count; ++i) if (pidls[i]) LocalFree(pidls[i]);
+        HeapFree(GetProcessHeap(), 0, pidls);
+    }
+    if (last_items) HeapFree(GetProcessHeap(), 0, last_items);
+    if (paths) HeapFree(GetProcessHeap(), 0, paths);
 }
 
 static int compare_recent_result(const ExplorerRecentEntry *left,
@@ -340,8 +373,8 @@ enum {
 static void update_command_bar(void)
 {
     if (!command_bar) return;
-    SIZE_T item_count = active_item_count();
-    BOOL has_selection = selection >= 0 && (SIZE_T)selection < item_count;
+    BOOL has_selection = SendMessageW(file_list, LVM_GETNEXTITEM, (WPARAM)-1,
+                                      LVNI_SELECTED) >= 0;
     WCHAR selected[MAX_PATH];
     BOOL has_selected_path = has_selection && selected_path(selected);
     SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_BACK,
@@ -560,7 +593,8 @@ static void handle_popup_command(HWND w, UINT command)
     }
     case CMD_EXPLORER_OPEN_TERMINAL: {
         SHELLEXECUTEINFOW open = {.cbSize = sizeof(open), .hwnd = w, .lpVerb = L"open",
-                                  .lpFile = L"terminal.exe", .nShow = SW_SHOWNORMAL};
+                                  .lpFile = L"C:\\Windows\\System32\\terminal.exe",
+                                  .nShow = SW_SHOWNORMAL};
         if (!ShellExecuteExW(&open)) set_status("Could not open Terminal");
         break;
     }
@@ -1466,15 +1500,69 @@ static void up(HWND w)
 
 static bool selected_path(WCHAR path[MAX_PATH])
 {
-    if (selection < 0) return false;
+    int row = selection >= 0 ? selection : focused_or_selected_row();
+    return selected_path_at(row, path);
+}
+
+static bool selected_path_at(int row, WCHAR path[MAX_PATH])
+{
+    if (row < 0) return false;
     if (search_view)
-        return (SIZE_T)selection < search_results.count &&
-               lstrcpynW(path, search_results.results[selection].path, MAX_PATH) != NULL;
+        return (SIZE_T)row < search_results.count &&
+               lstrcpynW(path, search_results.results[row].path, MAX_PATH) != NULL;
     if (home_view)
-        return (SIZE_T)selection < recent_items.count &&
-               lstrcpynW(path, recent_items.entries[selection].path, MAX_PATH) != NULL;
-    return (SIZE_T)selection < directory.count &&
-           ExplorerJoinPath(path, directory.path, directory.entries[selection].name);
+        return (SIZE_T)row < recent_items.count &&
+               lstrcpynW(path, recent_items.entries[row].path, MAX_PATH) != NULL;
+    return (SIZE_T)row < directory.count &&
+           ExplorerJoinPath(path, directory.path, directory.entries[row].name);
+}
+
+#define EXPLORER_SELECTION_LIMIT 512u
+
+static int focused_or_selected_row(void)
+{
+    if (!file_list) return -1;
+    int row = (int)SendMessageW(file_list, LVM_GETNEXTITEM, (WPARAM)-1, LVNI_FOCUSED);
+    if (row < 0 || !(SendMessageW(file_list, LVM_GETITEMSTATE, row, LVIS_SELECTED) & LVIS_SELECTED))
+        row = (int)SendMessageW(file_list, LVM_GETNEXTITEM, (WPARAM)-1, LVNI_SELECTED);
+    return row;
+}
+
+static BOOL collect_selected_paths(WCHAR (**paths)[MAX_PATH], UINT *count)
+{
+    if (!paths || !count || !file_list) return FALSE;
+    *paths = NULL;
+    *count = 0;
+    UINT selected_count = 0;
+    int row = -1;
+    while ((row = (int)SendMessageW(file_list, LVM_GETNEXTITEM, (WPARAM)row,
+                                    LVNI_SELECTED)) >= 0) {
+        if (++selected_count > EXPLORER_SELECTION_LIMIT) {
+            set_status("Select at most 512 items for this operation");
+            return FALSE;
+        }
+    }
+    if (!selected_count || selected_count > SIZE_MAX / sizeof(WCHAR[MAX_PATH])) return FALSE;
+    WCHAR (*result)[MAX_PATH] = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                                          (SIZE_T)selected_count * sizeof(*result));
+    if (!result) return FALSE;
+    UINT index = 0;
+    row = -1;
+    while ((row = (int)SendMessageW(file_list, LVM_GETNEXTITEM, (WPARAM)row,
+                                    LVNI_SELECTED)) >= 0) {
+        if (index >= selected_count || !selected_path_at(row, result[index])) {
+            HeapFree(GetProcessHeap(), 0, result);
+            return FALSE;
+        }
+        ++index;
+    }
+    if (index != selected_count) {
+        HeapFree(GetProcessHeap(), 0, result);
+        return FALSE;
+    }
+    *paths = result;
+    *count = selected_count;
+    return TRUE;
 }
 
 static void open_item(HWND w)
@@ -1537,16 +1625,43 @@ static void create_item(HWND w, bool folder)
 
 static void copy_item(HWND w, bool cut)
 {
-    WCHAR path[MAX_PATH];
-    if (!selected_path(path) || !OpenClipboard(w)) return;
-    SIZE_T bytes = (wcslen(path) + 2) * sizeof(WCHAR);
-    HGLOBAL data = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(DROPFILES) + bytes);
+    WCHAR (*paths)[MAX_PATH] = NULL;
+    UINT count = 0;
+    if (!collect_selected_paths(&paths, &count)) return;
+    if (!OpenClipboard(w)) {
+        HeapFree(GetProcessHeap(), 0, paths);
+        return;
+    }
+    SIZE_T chars = 1; /* final NUL after the per-path terminators */
+    for (UINT i = 0; i < count; ++i) {
+        SIZE_T length = wcslen(paths[i]);
+        if (length >= MAX_PATH || chars > SIZE_MAX - length - 1) {
+            HeapFree(GetProcessHeap(), 0, paths);
+            CloseClipboard();
+            set_status("Selected paths are too large for the clipboard");
+            return;
+        }
+        chars += length + 1;
+    }
+    if (chars > (SIZE_MAX - sizeof(DROPFILES)) / sizeof(WCHAR)) {
+        HeapFree(GetProcessHeap(), 0, paths);
+        CloseClipboard();
+        set_status("Selected paths are too large for the clipboard");
+        return;
+    }
+    SIZE_T bytes = sizeof(DROPFILES) + chars * sizeof(WCHAR);
+    HGLOBAL data = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes);
     DROPFILES *drop = data ? GlobalLock(data) : NULL;
     HGLOBAL effect_data = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
     DWORD format = RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT);
     if (drop) {
         *drop = (DROPFILES){ .pFiles = sizeof(*drop), .fWide = TRUE };
-        wcscpy((WCHAR *)(drop + 1), path);
+        WCHAR *file_names = (WCHAR *)(drop + 1);
+        for (UINT i = 0; i < count; ++i) {
+            SIZE_T length = wcslen(paths[i]);
+            memcpy(file_names, paths[i], (length + 1) * sizeof(WCHAR));
+            file_names += length + 1;
+        }
         GlobalUnlock(data);
         if (EmptyClipboard() && SetClipboardData(CF_HDROP, data)) {
             data = NULL;
@@ -1569,6 +1684,7 @@ static void copy_item(HWND w, bool cut)
     if (data) GlobalFree(data);
     if (effect_data) GlobalFree(effect_data);
     CloseClipboard();
+    HeapFree(GetProcessHeap(), 0, paths);
 }
 
 static void copy_path(HWND w)
@@ -1995,10 +2111,12 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             hit.pt = local;
             int row = ListView_HitTest(file_list, &hit);
             if (row < 0) return 0;
-            ListView_SetItemState(file_list, -1, 0, LVIS_SELECTED);
+            BOOL was_selected = (SendMessageW(file_list, LVM_GETITEMSTATE, row,
+                                               LVIS_SELECTED) & LVIS_SELECTED) != 0;
+            if (!was_selected) ListView_SetItemState(file_list, -1, 0, LVIS_SELECTED);
             ListView_SetItemState(file_list, row, LVIS_SELECTED | LVIS_FOCUSED,
                                   LVIS_SELECTED | LVIS_FOCUSED);
-            selection = row;
+            selection = focused_or_selected_row();
             update_command_bar();
             show_shell_context_menu(w);
             return 0;
@@ -2006,8 +2124,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         if (header->code == LVN_ITEMCHANGED) {
             NMLISTVIEW *change = (NMLISTVIEW *)lp;
             if (change->iItem >= 0 && (change->uChanged & LVIF_STATE)) {
-                if (change->uNewState & LVIS_SELECTED) selection = change->iItem;
-                else if ((change->uOldState & LVIS_SELECTED) && selection == change->iItem) selection = -1;
+                selection = focused_or_selected_row();
                 update_command_bar();
                 preview_selection = -1;
                 update_preview_panel(w);

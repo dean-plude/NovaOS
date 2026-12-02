@@ -1008,10 +1008,17 @@ static void resolve_quick_paths(void)
 static HTREEITEM navigation_items[ARRAYSIZE(navigation_entries)];
 static bool updating_navigation_selection;
 
+static BOOL is_alt_up(UINT message, WPARAM key)
+{
+    return (message == WM_KEYDOWN || message == WM_SYSKEYDOWN) && key == VK_UP &&
+           GetKeyState(VK_MENU) < 0;
+}
+
 static LRESULT CALLBACK navigation_keys(HWND h, UINT message, WPARAM wp, LPARAM lp,
                                          UINT_PTR subclass, DWORD_PTR parent)
 {
     (void)subclass;
+    if (is_alt_up(message, wp)) return SendMessageW((HWND)parent, message, wp, lp);
     if (message == WM_KEYDOWN && wp == 'N' && GetKeyState(VK_CONTROL) < 0)
         return SendMessageW((HWND)parent, message, wp, lp);
     if (message == WM_KEYDOWN && wp == VK_F11)
@@ -2664,6 +2671,7 @@ static LRESULT CALLBACK address_bar_keys(HWND h, UINT msg, WPARAM wp, LPARAM lp,
 {
     (void)lp;
     (void)subclass;
+    if (is_alt_up(msg, wp)) return SendMessageW((HWND)parent, msg, wp, lp);
     if (msg == WM_KEYDOWN && wp == VK_RETURN) {
         SendMessageW((HWND)parent, WM_EXPLORER_GOTO_ADDRESS, 0, 0);
         return 0;
@@ -2713,6 +2721,7 @@ static LRESULT CALLBACK search_bar_keys(HWND h, UINT msg, WPARAM wp, LPARAM lp,
 {
     (void)lp;
     (void)subclass;
+    if (is_alt_up(msg, wp)) return SendMessageW((HWND)parent, msg, wp, lp);
     if (msg == WM_KEYDOWN && wp == VK_RETURN) {
         SendMessageW((HWND)parent, WM_EXPLORER_SEARCH_START, 0, 0);
         return 0;
@@ -2836,7 +2845,7 @@ static LRESULT CALLBACK file_list_keys(HWND h, UINT msg, WPARAM wp, LPARAM lp,
         if ((control && (wp == 'C' || wp == 'X' || wp == 'V')) ||
             (control && (wp == 'A' || wp == 'F' || wp == 'L' || wp == 'N' || wp == 'T' || wp == 'W')) ||
             (control && wp == VK_TAB) ||
-            (alt && (wp == VK_LEFT || wp == VK_RIGHT)) || wp == VK_BACK ||
+            (alt && (wp == VK_LEFT || wp == VK_RIGHT || wp == VK_UP)) || wp == VK_BACK ||
             wp == VK_RETURN || wp == VK_F5 || wp == VK_F2 || wp == VK_DELETE ||
             wp == VK_F11)
             return SendMessageW((HWND)parent, msg, wp, lp);
@@ -3279,6 +3288,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         }
         if (GetKeyState(VK_MENU) < 0 && wp == VK_LEFT) { back(w); return 0; }
         if (GetKeyState(VK_MENU) < 0 && wp == VK_RIGHT) { forward(w); return 0; }
+        if (GetKeyState(VK_MENU) < 0 && wp == VK_UP) { up(w); return 0; }
         if (GetKeyState(VK_CONTROL) < 0 && wp == 'C') { copy_item(w, false); return 0; }
         if (GetKeyState(VK_CONTROL) < 0 && wp == 'X') { copy_item(w, true); return 0; }
         if (GetKeyState(VK_CONTROL) < 0 && wp == 'V') { paste_files(w); return 0; }

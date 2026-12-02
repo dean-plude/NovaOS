@@ -58,6 +58,8 @@ static const GUID IID_EXPLORER_SHELL_FOLDER = {0x000214e6, 0x0000, 0x0000,
 #define EXPLORER_NAV_COMMAND_GAP 15
 #define EXPLORER_PREVIEW_MIN_HEIGHT 540
 #define EXPLORER_SELECTION_LIMIT 512u
+#define EXPLORER_DIRECTORY_POLL_TIMER 0x4558u
+#define EXPLORER_DIRECTORY_POLL_INTERVAL_MS 2000u
 static HWND options_edit;
 static BOOL options_saved;
 static WCHAR options_value[128];
@@ -65,6 +67,8 @@ static WINDOWPLACEMENT saved_fullscreen_placement;
 static BOOL fullscreen_maximized;
 
 static ExplorerDirectory directory;
+static FILETIME directory_write_time;
+static BOOL directory_write_time_valid;
 static ExplorerTabs *tabs;
 static ExplorerBreadcrumb *breadcrumb;
 static ExplorerStatusBar status_bar;
@@ -168,6 +172,17 @@ static BOOL breadcrumb_navigate(void *context, LPCWSTR path);
 static bool selected_path_at(int row, WCHAR path[MAX_PATH]);
 static void set_status(const char *text);
 static void refresh_system_surface_colors(HWND owner);
+
+static void capture_directory_write_time(void)
+{
+    directory_write_time_valid = FALSE;
+    if (home_view || search_view || recycle_view || !directory.path[0]) return;
+    WIN32_FILE_ATTRIBUTE_DATA attributes;
+    if (GetFileAttributesExW(directory.path, GetFileExInfoStandard, &attributes)) {
+        directory_write_time = attributes.ftLastWriteTime;
+        directory_write_time_valid = TRUE;
+    }
+}
 
 static BOOL drop_destination(void *context, POINTL point, WCHAR path[MAX_PATH])
 {
@@ -2557,6 +2572,7 @@ static BOOL show_directory(HWND w, const WCHAR *path)
     if (search_bar) SetWindowTextW(search_bar, L"");
     recycle_view = FALSE;
     home_view = FALSE;
+    capture_directory_write_time();
     filter_hidden_entries();
     ExplorerSortDirectory(&directory, sort_mode, sort_descending);
     if (directory.path[0] && wcscmp(previous, directory.path))
@@ -2799,6 +2815,7 @@ static void refresh_directory(HWND w)
     preview_selection = -1;
     update_preview_panel(w);
     update_command_bar();
+    capture_directory_write_time();
 }
 
 static BOOL tab_navigate(void *context, LPCWSTR path)
@@ -3769,6 +3786,8 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         ExplorerStatusSetItemCount(&status_bar, active_item_count());
         layout_file_list(w);
         file_drop_target = ExplorerDropCreate(file_list, drop_destination, drop_completed, w);
+        SetTimer(w, EXPLORER_DIRECTORY_POLL_TIMER,
+                 EXPLORER_DIRECTORY_POLL_INTERVAL_MS, NULL);
         return 0;
     case WM_CTLCOLORSTATIC:
         if ((HWND)lp == search_icon_window) {
@@ -4142,10 +4161,35 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         layout_preview_panel(w);
         update_preview_panel(w);
         break;
+    case WM_TIMER:
+        if (wp == EXPLORER_DIRECTORY_POLL_TIMER) {
+            if (home_view || search_view || recycle_view || !directory.path[0]) {
+                directory_write_time_valid = FALSE;
+                return 0;
+            }
+            WIN32_FILE_ATTRIBUTE_DATA attributes;
+            if (!GetFileAttributesExW(directory.path, GetFileExInfoStandard, &attributes)) {
+                directory_write_time_valid = FALSE;
+                return 0;
+            }
+            if (!directory_write_time_valid) {
+                directory_write_time = attributes.ftLastWriteTime;
+                directory_write_time_valid = TRUE;
+            } else if (CompareFileTime(&directory_write_time,
+                                       &attributes.ftLastWriteTime) != 0) {
+                /* refresh_directory records the new timestamp after a
+                 * successful rescan, and keeps retrying after read errors. */
+                refresh_directory(w);
+            }
+            return 0;
+        }
+        break;
     case WM_ACTIVATE:
         update_command_bar();
         break;
     case WM_DESTROY:
+        KillTimer(w, EXPLORER_DIRECTORY_POLL_TIMER);
+        directory_write_time_valid = FALSE;
         ExplorerDropDestroy(file_drop_target);
         file_drop_target = NULL;
         cancel_search(w);

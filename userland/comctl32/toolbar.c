@@ -47,6 +47,8 @@ typedef struct {
     HWND parent;                            /* where commands go */
     HWND tips;
     BOOL unicode;                           /* TB_GET/SETUNICODEFORMAT */
+    COLORREF bk_color;                      /* CCM_SETBKCOLOR override */
+    BOOL bk_color_set;
     int pad_x, pad_y, pad_set;              /* TB_SETPADDING's (pad_set), else 7 x 3 at 96 DPI */
     int spacing_x, spacing_y;               /* between buttons (TB_SETMETRICS) */
 } TB;
@@ -360,10 +362,10 @@ static void paint(HWND h, TB *s, HDC dc)
     GetClientRect(h, &c);
     DWORD st = style_of(h);
     HANDLE theme = control_theme_open(h, L"TOOLBAR");
-    cc_fill(dc, &c, GetSysColor(COLOR_BTNFACE));
+    cc_fill(dc, &c, s->bk_color_set ? s->bk_color : GetSysColor(COLOR_BTNFACE));
     /* The toolbar surface lives at the class level (part and state zero).
      * TP_BUTTON only describes the individual buttons. */
-    if (!(st & TBSTYLE_TRANSPARENT))
+    if (!(st & TBSTYLE_TRANSPARENT) && !s->bk_color_set)
         control_theme_background(theme, dc, 0, 0, &c);
     if (!(st & CCS_NODIVIDER)) { RECT d = { 0, 0, c.right, 1 }; cc_fill(dc, &d, RGB(225, 225, 225)); }
     HGDIOBJ of = SelectObject(dc, s->font ? s->font : cc_font_for(h));
@@ -605,6 +607,11 @@ LRESULT CALLBACK ToolbarProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_NOTIFY: case WM_COMMAND: { HWND p = GetParent(h); return p ? SendMessageW(p, msg, wp, lp) : 0; }
 
     case TB_BUTTONSTRUCTSIZE: return 0;
+    case CCM_SETBKCOLOR:
+        s->bk_color = (COLORREF)lp;
+        s->bk_color_set = TRUE;
+        InvalidateRect(h, NULL, TRUE);
+        return TRUE;
     case TB_SETBITMAPSIZE: s->bmp_w = LOWORD(lp) ? LOWORD(lp) : 16; s->bmp_h = HIWORD(lp) ? HIWORD(lp) : 15; layout(h, s); return TRUE;
     case TB_SETBUTTONSIZE: s->btn_w = LOWORD(lp); s->btn_h = HIWORD(lp); layout(h, s); InvalidateRect(h, NULL, TRUE); return TRUE;
     case TB_GETBUTTONSIZE: { int bw, bh; base_size(h, s, &bw, &bh); return MAKELONG(bw, bh); }

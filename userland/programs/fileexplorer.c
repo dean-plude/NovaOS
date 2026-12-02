@@ -2400,14 +2400,15 @@ static BOOL create_navigation_bar(HWND w)
         navigation_bar = NULL;
         return FALSE;
     }
-    /* Equal-width cells keep the up and refresh glyphs from drifting right
-     * as the toolbar measures their different Unicode advances. */
+    /* Fixed cells keep later glyphs from drifting right as the toolbar
+     * measures the different Unicode advances of these symbols. */
+    static const int button_widths[] = {43, 39, 42, 43};
     for (int i = 0; i < ARRAYSIZE(ids); ++i) {
         TBBUTTONINFOW info = {.cbSize = sizeof(info), .dwMask = TBIF_SIZE,
-                              .cx = (WORD)px(43)};
+                              .cx = (WORD)px(button_widths[i])};
         SendMessageW(navigation_bar, TB_SETBUTTONINFOW, ids[i], (LPARAM)&info);
     }
-    SendMessageW(navigation_bar, TB_SETINDENT, px(24), 0);
+    SendMessageW(navigation_bar, TB_SETINDENT, px(35), 0);
     return TRUE;
 }
 

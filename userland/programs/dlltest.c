@@ -575,10 +575,12 @@ static void shell_file_operations(void)
         return;
     }
     WCHAR root[MAX_PATH], source[MAX_PATH], nested[MAX_PATH], empty[MAX_PATH];
+    WCHAR direct_entry[MAX_PATH];
     WCHAR destination[MAX_PATH], copied[MAX_PATH], payload[MAX_PATH], copied_payload[MAX_PATH];
     WCHAR payload2[MAX_PATH], multi_dest1[MAX_PATH], multi_dest2[MAX_PATH], short_dest[MAX_PATH];
     WCHAR multi_dest1_a_w[MAX_PATH], multi_dest2_a_w[MAX_PATH];
     swprintf(root, MAX_PATH, L"C:\\Tests\\SHFO-%lu-%lu", GetCurrentProcessId(), GetTickCount());
+    swprintf(direct_entry, MAX_PATH, L"%ls\\directory-time.txt", root);
     swprintf(source, MAX_PATH, L"%ls\\source", root);
     swprintf(nested, MAX_PATH, L"%ls\\nested", source);
     swprintf(empty, MAX_PATH, L"%ls\\empty", nested);
@@ -601,6 +603,17 @@ static void shell_file_operations(void)
                    write_shell_test_file(payload2, "second mapped payload");
     CHECK(fixture);
     if (!fixture) goto cleanup;
+
+    WIN32_FILE_ATTRIBUTE_DATA directory_before, directory_after;
+    CHECK(GetFileAttributesExW(root, GetFileExInfoStandard, &directory_before) &&
+          (directory_before.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+          (directory_before.ftLastWriteTime.dwHighDateTime ||
+           directory_before.ftLastWriteTime.dwLowDateTime));
+    Sleep(2100); /* FAT directory timestamps have a two-second resolution. */
+    CHECK(write_shell_test_file(direct_entry, "directory timestamp"));
+    CHECK(GetFileAttributesExW(root, GetFileExInfoStandard, &directory_after) &&
+          CompareFileTime(&directory_before.ftLastWriteTime,
+                          &directory_after.ftLastWriteTime) != 0);
 
     WCHAR from[MAX_PATH + 2] = {0}, to[MAX_PATH + 2] = {0};
     WCHAR recursive_target[MAX_PATH], recursive_to[MAX_PATH + 2] = {0};

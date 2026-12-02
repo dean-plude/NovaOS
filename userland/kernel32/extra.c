@@ -1666,19 +1666,20 @@ static BOOL attr_data(const char *name, WIN32_FILE_ATTRIBUTE_DATA *d)
     if (a == INVALID_FILE_ATTRIBUTES) return FALSE;  /* (the caller's buffer stays as it was, as on Windows) */
     memset(d, 0, sizeof(*d));
     d->dwFileAttributes = a;
-    if (!(a & FILE_ATTRIBUTE_DIRECTORY)) {
-        HANDLE h = CreateFileA(name, 0, 7, 0, OPEN_EXISTING, 0, 0);
-        if (h != INVALID_HANDLE_VALUE) {
-            BY_HANDLE_FILE_INFORMATION i;
-            if (GetFileInformationByHandle(h, &i)) {
-                d->ftCreationTime = i.ftCreationTime;
-                d->ftLastAccessTime = i.ftLastAccessTime;
-                d->ftLastWriteTime = i.ftLastWriteTime;
-                d->nFileSizeHigh = i.nFileSizeHigh;
-                d->nFileSizeLow = i.nFileSizeLow;
-            }
-            CloseHandle(h);
+    /* Directory metadata needs FILE_FLAG_BACKUP_SEMANTICS; without it the
+     * attribute-only result silently left all directory timestamps at zero. */
+    DWORD flags = (a & FILE_ATTRIBUTE_DIRECTORY) ? 0x02000000u /* FILE_FLAG_BACKUP_SEMANTICS */ : 0;
+    HANDLE h = CreateFileA(name, 0, 7, 0, OPEN_EXISTING, flags, 0);
+    if (h != INVALID_HANDLE_VALUE) {
+        BY_HANDLE_FILE_INFORMATION i;
+        if (GetFileInformationByHandle(h, &i)) {
+            d->ftCreationTime = i.ftCreationTime;
+            d->ftLastAccessTime = i.ftLastAccessTime;
+            d->ftLastWriteTime = i.ftLastWriteTime;
+            d->nFileSizeHigh = i.nFileSizeHigh;
+            d->nFileSizeLow = i.nFileSizeLow;
         }
+        CloseHandle(h);
     }
     return TRUE;
 }

@@ -60,8 +60,11 @@ remain unverified.
 
 Verification performed: `python3 tools/build_userland.py --check` accepted all
 140 DLL and 222 program manifests and found no ABI generation drift;
-`scripts/build-macos.sh` completed its incremental build; `git diff --check`
-reported no whitespace errors. The host browser/oracle remains unavailable.
+`git diff --check` reported no whitespace errors. An initial build-script call
+used its help path and did not rebuild the image. A correct `scripts/build-macos.sh
+--jobs 8` invocation is currently rebuilding the integrated target; it has
+entered the Windows userland build phase. The host browser/oracle remains
+unavailable.
 
 ## Shared-control source audit
 

@@ -5,6 +5,9 @@
 #include <stdio.h>
 #include <wchar.h>
 
+typedef struct GpImage GpBitmap;
+typedef struct GpGraphics GpGraphics;
+
 typedef struct {
     UINT32 version;
     void *debug;
@@ -19,6 +22,12 @@ GDIP INT WINAPI GdipGetImageWidth(GpImage *, UINT *);
 GDIP INT WINAPI GdipGetImageHeight(GpImage *, UINT *);
 GDIP INT WINAPI GdipDisposeImage(GpImage *);
 GDIP INT WINAPI GdipCreateHBITMAPFromBitmap(GpImage *, HBITMAP *, DWORD);
+GDIP INT WINAPI GdipCreateBitmapFromScan0(INT, INT, INT, INT, BYTE *, GpBitmap **);
+GDIP INT WINAPI GdipGetImageGraphicsContext(GpImage *, GpGraphics **);
+GDIP INT WINAPI GdipDrawImageRectI(GpGraphics *, GpImage *, INT, INT, INT, INT);
+GDIP INT WINAPI GdipDeleteGraphics(GpGraphics *);
+
+#define PIXEL_FORMAT_32BPP_ARGB 0x0026200a
 
 static ULONG_PTR gdiplus;
 
@@ -141,6 +150,42 @@ static void clear_presentation(ExplorerPreview *preview)
     preview->type_window = preview->size_window = NULL;
 }
 
+/* Decode through GDI+ and hand STATIC a fitted system bitmap. SS_BITMAP does
+ * not scale its source, so passing a camera-sized source directly clips it in
+ * Explorer's fixed preview slot. Keep aspect ratio and center it in the slot. */
+static HBITMAP create_fitted_bitmap(const ExplorerPreview *preview, HWND window)
+{
+    RECT bounds;
+    if (!preview || !preview->image || !window || !IsWindow(window) ||
+        !GetClientRect(window, &bounds)) return NULL;
+    int width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
+    if (width <= 0 || height <= 0 || !preview->width || !preview->height) return NULL;
+
+    int draw_width, draw_height;
+    if ((ULONGLONG)width * preview->height <= (ULONGLONG)height * preview->width) {
+        draw_width = width;
+        draw_height = (int)(((ULONGLONG)preview->height * width) / preview->width);
+    } else {
+        draw_height = height;
+        draw_width = (int)(((ULONGLONG)preview->width * height) / preview->height);
+    }
+    if (draw_width < 1) draw_width = 1;
+    if (draw_height < 1) draw_height = 1;
+
+    GpBitmap *canvas = NULL;
+    GpGraphics *graphics = NULL;
+    HBITMAP result = NULL;
+    if (GdipCreateBitmapFromScan0(width, height, 0, PIXEL_FORMAT_32BPP_ARGB,
+                                  NULL, &canvas) == 0 && canvas &&
+        GdipGetImageGraphicsContext(canvas, &graphics) == 0 && graphics &&
+        GdipDrawImageRectI(graphics, preview->image, (width - draw_width) / 2,
+                           (height - draw_height) / 2, draw_width, draw_height) == 0)
+        GdipCreateHBITMAPFromBitmap(canvas, &result, 0xFFFFFFFFu);
+    if (graphics) GdipDeleteGraphics(graphics);
+    if (canvas) GdipDisposeImage(canvas);
+    return result;
+}
+
 static void set_utf8_text(HWND window, const char *text)
 {
     if (!window || !IsWindow(window)) return;
@@ -162,8 +207,11 @@ void ExplorerPreviewPresent(ExplorerPreview *preview, HWND bitmap_window, HWND i
     set_utf8_text(type_window, preview->type);
     set_utf8_text(size_window, preview->size);
 
-    if (preview->image && bitmap_window && IsWindow(bitmap_window))
-        GdipCreateHBITMAPFromBitmap(preview->image, &preview->presentation_bitmap, 0xFFFFFFFFu);
+    if (preview->image && bitmap_window && IsWindow(bitmap_window)) {
+        preview->presentation_bitmap = create_fitted_bitmap(preview, bitmap_window);
+        if (!preview->presentation_bitmap)
+            GdipCreateHBITMAPFromBitmap(preview->image, &preview->presentation_bitmap, 0xFFFFFFFFu);
+    }
     if (preview->presentation_bitmap) {
         SendMessageW(bitmap_window, STM_SETIMAGE, IMAGE_BITMAP, (LPARAM)preview->presentation_bitmap);
         ShowWindow(bitmap_window, SW_SHOW);

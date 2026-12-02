@@ -1786,11 +1786,12 @@ static void shell_recycle_bin_contract(void)
                (unsigned long)restored_dir_attributes, (unsigned long)GetLastError());
     CHECK(restored_dir_created);
     HRESULT restore_result = Shell32RecycleRestore(entry_id, restored_dir);
+    DWORD restore_error = GetLastError();
     BOOL restore_matches = shell_test_file_matches(restored_path, "recycle fixture");
     if (restore_result != S_OK || !restore_matches)
         printf("[TEST] recycle restore hr=%08lx file=%u override=%08lx error=%lu\n",
                (unsigned long)restore_result, restore_matches,
-               (unsigned long)restored_dir_attributes, (unsigned long)GetLastError());
+               (unsigned long)restored_dir_attributes, (unsigned long)restore_error);
     CHECK(restore_result == S_OK && restore_matches);
 
     SHQUERYRBINFO info = { .cbSize = sizeof(info) };

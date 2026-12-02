@@ -14,6 +14,7 @@
 
 #include <windows.h>
 #include <commctrl.h>
+#include <limits.h>
 #define CDAPI_ __declspec(dllexport) __stdcall
 #include <commdlg.h>
 #include "filedlg.h"

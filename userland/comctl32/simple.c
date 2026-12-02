@@ -137,8 +137,12 @@ static void stat_layout(HWND h, Stat *s)
     RECT pr;
     GetClientRect(p, &pr);
     int sh = stat_height(h, s);
-    if (st & CCS_TOP) SetWindowPos(h, 0, 0, 0, pr.right, sh, SWP_NOZORDER | SWP_NOACTIVATE);
-    else SetWindowPos(h, 0, 0, pr.bottom - sh, pr.right, sh, SWP_NOZORDER | SWP_NOACTIVATE);
+    /* CCS_BOTTOM (0x3) includes the CCS_TOP bit (0x1); compare the
+       alignment field as a value so bottom-aligned bars stay at the bottom. */
+    if ((st & (CCS_TOP | CCS_BOTTOM)) == CCS_TOP)
+        SetWindowPos(h, 0, 0, 0, pr.right, sh, SWP_NOZORDER | SWP_NOACTIVATE);
+    else
+        SetWindowPos(h, 0, 0, pr.bottom - sh, pr.right, sh, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 static void stat_part_rect(HWND h, Stat *s, int i, RECT *r)

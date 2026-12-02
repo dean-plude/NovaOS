@@ -85,10 +85,13 @@ accessible in host Safari; its complete interaction baseline is still open.
   CF_HDROP data for Ctrl+C / Ctrl+X / Ctrl+V. All window chrome, navigation,
   status, rows, and preview presentation use native system child controls;
   tabs retain independent back/forward history after successful navigation.
-  Home lists real Recent shortcuts in the existing ListView; Quick Access
-  tiles and asynchronous search UI remain unimplemented. Directory loads and
-  F5 refresh use the shared sorting helper. Import uses the native common file
-  dialog and Shell32 copy operation.
+  Home lists real Recent shortcuts and four native Quick Access buttons with
+  system Shell icons. Sort/View menus control the directory sort, native
+  ListView modes, hidden-item filter, and Details pane. Search runs the
+  cancellable recursive helper on a worker thread. The Details pane reads
+  Shell properties. Directory loads and F5 use the shared sorting helper;
+  Import uses the native common file dialog and Shell32 copy operation. The
+  More menu, Open Terminal and Options dialog remain gaps.
 - Directory model: failed refreshes preserve the current listing and record a
   specific error; path construction is overflow-safe.
 - Shell32: exposes SHFileOperation A/W contracts in `shellapi.h`; recursive

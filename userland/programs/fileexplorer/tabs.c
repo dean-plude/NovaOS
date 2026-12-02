@@ -48,7 +48,8 @@ static BOOL same_path(LPCWSTR a, LPCWSTR b)
 static BOOL label_for_path(LPCWSTR path, WCHAR label[EXPLORER_TAB_LABEL])
 {
     LPCWSTR name = path;
-    if (!*path) name = L"This PC";
+    if (CompareStringOrdinal(path, -1, L"::{HOME}", -1, TRUE) == CSTR_EQUAL) name = L"Home";
+    else if (!*path) name = L"This PC";
     else {
         LPCWSTR slash = wcsrchr(path, L'\\');
         LPCWSTR colon = wcsrchr(path, L':');

@@ -2,7 +2,7 @@
   "gui": true,
   "system": true,
   "x86": true,
-  "libs": ["comctl32", "gdiplus", "shell32", "ole32", "comdlg32"],
+  "libs": ["comctl32", "gdiplus", "shell32", "ole32", "comdlg32", "propsys"],
   "sources": [
     "userland/programs/fileexplorer/*.c"
   ]

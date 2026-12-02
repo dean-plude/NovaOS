@@ -1816,7 +1816,7 @@ static void shell_recycle_bin_contract(void)
     CHECK(SHEmptyRecycleBinA(NULL, "D:\\", 0) == S_OK);
     info = (SHQUERYRBINFO){ .cbSize = sizeof(info) };
     CHECK(SHQueryRecycleBinW(NULL, &info) == S_OK && info.i64NumItems == 1);
-    HRESULT empty_result = SHEmptyRecycleBinW(NULL, "C:\\", SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI |
+    HRESULT empty_result = SHEmptyRecycleBinW(NULL, L"C:\\", SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI |
                                                                     SHERB_NOSOUND);
     if (empty_result != S_OK)
         printf("[TEST] recycle empty hr=%08lx error=%lu\n",

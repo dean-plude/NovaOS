@@ -37,11 +37,11 @@ static const GUID IID_EXPLORER_SHELL_FOLDER = {0x000214e6, 0x0000, 0x0000,
 #define EXPLORER_OPTIONS_CLASS L"LuceExplorerOptions"
 #define EXPLORER_OPTIONS_KEY L"Software\\NovaOS\\FileExplorer"
 #define EXPLORER_TABS_HEIGHT 37
-#define EXPLORER_NAVIGATION_HEIGHT 46
-#define EXPLORER_COMMAND_HEIGHT 44
+#define EXPLORER_NAVIGATION_HEIGHT 44
+#define EXPLORER_COMMAND_HEIGHT 37
 #define EXPLORER_TABS_TOP_GAP 15
-#define EXPLORER_TABS_NAV_GAP 6
-#define EXPLORER_NAV_COMMAND_GAP 12
+#define EXPLORER_TABS_NAV_GAP 5
+#define EXPLORER_NAV_COMMAND_GAP 15
 static HWND options_edit;
 static BOOL options_saved;
 static WCHAR options_value[128];
@@ -70,6 +70,8 @@ static WCHAR last_search_root[MAX_PATH];
 static BOOL pending_search;
 static HWND command_bar;
 static HWND command_end_bar;
+static HWND command_band;
+static HBRUSH command_band_brush;
 static HWND navigation_bar;
 static HIMAGELIST command_images;
 static HWND address_bar;
@@ -1712,10 +1714,10 @@ static void layout_file_list(HWND w)
     if (address_right < address_left) address_right = address_left;
     if (breadcrumb)
         ExplorerBreadcrumbLayout(breadcrumb, address_left, navigation_y + px(7),
-                                 address_right - address_left, px(36));
+                                 address_right - address_left, px(34));
     if (address_bar)
         SetWindowPos(address_bar, NULL, address_left, navigation_y + px(7),
-                     address_right - address_left, px(36), SWP_NOZORDER | SWP_NOACTIVATE);
+                     address_right - address_left, px(34), SWP_NOZORDER | SWP_NOACTIVATE);
     if (address_bar) ShowWindow(address_bar, address_edit_mode ? SW_SHOW : SW_HIDE);
     if (breadcrumb)
         ShowWindow(ExplorerBreadcrumbWindow(breadcrumb), address_edit_mode ? SW_HIDE : SW_SHOW);
@@ -1723,17 +1725,20 @@ static void layout_file_list(HWND w)
         ShowWindow(search_bar, search_visible ? SW_SHOW : SW_HIDE);
         if (search_visible)
             SetWindowPos(search_bar, NULL, width - search_width, navigation_y + px(7),
-                         search_width - px(8), px(36), SWP_NOZORDER | SWP_NOACTIVATE);
+                         search_width - px(8), px(34), SWP_NOZORDER | SWP_NOACTIVATE);
     }
+    if (command_band)
+        SetWindowPos(command_band, NULL, 0, command_y, width, command_height,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
     int end_bar_width = px(136);
     if (end_bar_width > width / 2) end_bar_width = width / 2;
     if (command_bar)
-        SetWindowPos(command_bar, NULL, px(16), command_y,
-                     width - end_bar_width - px(16), command_height,
+        SetWindowPos(command_bar, NULL, px(16), command_y + px(2),
+                     width - end_bar_width - px(16), command_height - px(2),
                      SWP_NOZORDER | SWP_NOACTIVATE);
     if (command_end_bar)
-        SetWindowPos(command_end_bar, NULL, width - end_bar_width, command_y,
-                     end_bar_width, command_height, SWP_NOZORDER | SWP_NOACTIVATE);
+        SetWindowPos(command_end_bar, NULL, width - end_bar_width, command_y + px(2),
+                     end_bar_width, command_height - px(2), SWP_NOZORDER | SWP_NOACTIVATE);
     int status_x = side_width;
     int view_width = view_switch_bar ? view_switch_size.cx : 0;
     if (view_width > width) view_width = width;
@@ -2749,6 +2754,10 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             SendMessageW(w, WM_SETICON, ICON_SMALL, (LPARAM)explorer_icon_small);
         }
         if (!ExplorerStatusCreate(&status_bar, w, 98, font)) return -1;
+        command_band_brush = CreateSolidBrush(RGB(243, 243, 243));
+        command_band = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE,
+                                       0, 0, 0, 0, w, NULL, GetModuleHandleW(NULL), NULL);
+        if (!command_band_brush || !command_band) return -1;
         if (!create_navigation_bar(w)) return -1;
         if (!create_command_bar(w)) {
             DestroyWindow(navigation_bar);
@@ -2794,6 +2803,12 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         layout_file_list(w);
         file_drop_target = ExplorerDropCreate(file_list, drop_destination, drop_completed, w);
         return 0;
+    case WM_CTLCOLORSTATIC:
+        if ((HWND)lp == command_band) {
+            SetBkColor((HDC)wp, RGB(243, 243, 243));
+            return (LRESULT)command_band_brush;
+        }
+        break;
     case WM_COMMAND:
         if (LOWORD(wp) == CMD_EXPLORER_ADDRESS) {
             if (HIWORD(wp) == EN_KILLFOCUS) navigate_address(w);
@@ -3124,6 +3139,10 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         ExplorerBreadcrumbDestroy(breadcrumb);
         breadcrumb = NULL;
         ExplorerStatusDestroy(&status_bar);
+        if (command_band && IsWindow(command_band)) DestroyWindow(command_band);
+        command_band = NULL;
+        if (command_band_brush) DeleteObject(command_band_brush);
+        command_band_brush = NULL;
         if (navigation_images) ImageList_Destroy(navigation_images);
         navigation_images = NULL;
         if (file_list) {

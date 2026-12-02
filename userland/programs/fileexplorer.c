@@ -39,6 +39,9 @@ static const GUID IID_EXPLORER_SHELL_FOLDER = {0x000214e6, 0x0000, 0x0000,
 #define EXPLORER_TABS_HEIGHT 40
 #define EXPLORER_NAVIGATION_HEIGHT 40
 #define EXPLORER_COMMAND_HEIGHT 44
+#define EXPLORER_TABS_TOP_GAP 22
+#define EXPLORER_TABS_NAV_GAP 14
+#define EXPLORER_NAV_COMMAND_GAP 18
 static HWND options_edit;
 static BOOL options_saved;
 static WCHAR options_value[128];
@@ -1068,7 +1071,9 @@ static BOOL create_navigation_tree(HWND w)
             SendMessageW(navigation_tree, TVM_SETITEMW, 0, (LPARAM)&item);
         }
     }
-    SendMessageW(navigation_tree, TVM_SETITEMHEIGHT, px(34), 0);
+    SendMessageW(navigation_tree, TVM_SETITEMHEIGHT, px(52), 0);
+    SendMessageW(navigation_tree, TVM_SETBKCOLOR, 0, RGB(245, 245, 245));
+    SendMessageW(navigation_tree, TVM_SETTEXTCOLOR, 0, RGB(35, 35, 35));
     sync_navigation_selection();
     return TRUE;
 }
@@ -1163,8 +1168,9 @@ static void layout_preview_panel(HWND w)
     }
 
     int x = client_width - preview_width + 16;
-    int y = logical(px(EXPLORER_TABS_HEIGHT + EXPLORER_NAVIGATION_HEIGHT +
-                       EXPLORER_COMMAND_HEIGHT)) + 18;
+    int y = EXPLORER_TABS_TOP_GAP + EXPLORER_TABS_HEIGHT + EXPLORER_TABS_NAV_GAP +
+            EXPLORER_NAVIGATION_HEIGHT + EXPLORER_NAV_COMMAND_GAP +
+            EXPLORER_COMMAND_HEIGHT + 18;
     int width = preview_width - 32;
     if (width < 1) width = 1;
     int image_y = y + 34;
@@ -1180,7 +1186,8 @@ static void layout_preview_panel(HWND w)
     place_preview_control(preview_attributes, x, y + 328, width, 20);
     place_preview_control(preview_prompt, x, image_y + 24, width, 48);
 
-    int buttons_y = client_height - logical(px(24)) - 38;
+    int status_height = view_switch_size.cy ? logical(view_switch_size.cy) : 24;
+    int buttons_y = client_height - status_height - 38;
     int button_width = (width - 8) / 2;
     place_preview_control(preview_open_button, x, buttons_y, button_width, 28);
     place_preview_control(preview_copy_button, x + button_width + 8, buttons_y, button_width, 28);
@@ -1681,17 +1688,20 @@ static void layout_file_list(HWND w)
     int tabs_height = px(EXPLORER_TABS_HEIGHT);
     int navigation_height = px(EXPLORER_NAVIGATION_HEIGHT);
     int command_height = px(EXPLORER_COMMAND_HEIGHT);
-    int navigation_width = px(170), search_width = px(220), side_width = px(260);
+    int tabs_top = px(EXPLORER_TABS_TOP_GAP);
+    int navigation_y = tabs_top + tabs_height + px(EXPLORER_TABS_NAV_GAP);
+    int command_y = navigation_y + navigation_height + px(EXPLORER_NAV_COMMAND_GAP);
+    int navigation_width = px(200), search_width = px(260), side_width = px(260);
     int preview_width = show_details && width >= px(900) ? px(220) : 0;
     int status_top = height;
     int tabs_inset = px(8);
-    ExplorerTabsLayout(tabs, tabs_inset, 0, width - tabs_inset, tabs_height);
+    ExplorerTabsLayout(tabs, tabs_inset, tabs_top, width - tabs_inset, tabs_height);
     if (width < navigation_width + px(160)) {
         navigation_width = width / 3;
         if (navigation_width < px(80)) navigation_width = width > px(80) ? px(80) : width;
     }
     if (navigation_bar)
-        SetWindowPos(navigation_bar, NULL, 0, tabs_height, navigation_width, navigation_height,
+        SetWindowPos(navigation_bar, NULL, 0, navigation_y, navigation_width, navigation_height,
                      SWP_NOZORDER | SWP_NOACTIVATE);
     BOOL search_visible = width >= px(820) &&
                           width - search_width - navigation_width >= px(180);
@@ -1699,10 +1709,10 @@ static void layout_file_list(HWND w)
     int address_right = search_visible ? width - search_width - px(8) : width - px(8);
     if (address_right < address_left) address_right = address_left;
     if (breadcrumb)
-        ExplorerBreadcrumbLayout(breadcrumb, address_left, tabs_height + px(4),
+        ExplorerBreadcrumbLayout(breadcrumb, address_left, navigation_y + px(4),
                                  address_right - address_left, px(32));
     if (address_bar)
-        SetWindowPos(address_bar, NULL, address_left, tabs_height + px(4),
+        SetWindowPos(address_bar, NULL, address_left, navigation_y + px(4),
                      address_right - address_left, px(32), SWP_NOZORDER | SWP_NOACTIVATE);
     if (address_bar) ShowWindow(address_bar, address_edit_mode ? SW_SHOW : SW_HIDE);
     if (breadcrumb)
@@ -1710,20 +1720,20 @@ static void layout_file_list(HWND w)
     if (search_bar) {
         ShowWindow(search_bar, search_visible ? SW_SHOW : SW_HIDE);
         if (search_visible)
-            SetWindowPos(search_bar, NULL, width - search_width, tabs_height + px(4),
+            SetWindowPos(search_bar, NULL, width - search_width, navigation_y + px(4),
                          search_width - px(8), px(32), SWP_NOZORDER | SWP_NOACTIVATE);
     }
     int end_bar_width = px(136);
     if (end_bar_width > width / 2) end_bar_width = width / 2;
     if (command_bar)
-        SetWindowPos(command_bar, NULL, 0, tabs_height + navigation_height,
-                     width - end_bar_width, command_height,
+        SetWindowPos(command_bar, NULL, px(16), command_y,
+                     width - end_bar_width - px(16), command_height,
                      SWP_NOZORDER | SWP_NOACTIVATE);
     if (command_end_bar)
-        SetWindowPos(command_end_bar, NULL, width - end_bar_width, tabs_height + navigation_height,
+        SetWindowPos(command_end_bar, NULL, width - end_bar_width, command_y,
                      end_bar_width, command_height, SWP_NOZORDER | SWP_NOACTIVATE);
     int status_x = side_width;
-    int view_width = view_switch_bar ? view_switch_size.cx + px(8) : 0;
+    int view_width = view_switch_bar ? view_switch_size.cx : 0;
     if (view_width > width) view_width = width;
     int status_width = width - status_x - view_width;
     if (status_width < 0) status_width = 0;
@@ -1746,16 +1756,21 @@ static void layout_file_list(HWND w)
         SetWindowPos(view_switch_bar, HWND_TOP, width - actual_view_width, status_top,
                      actual_view_width, status_height, SWP_NOACTIVATE);
     }
-    int content_y = tabs_height + navigation_height + command_height;
+    int content_y = command_y + command_height;
     int content_height = status_top - content_y;
     if (content_height < 0) content_height = 0;
     if (navigation_tree)
         SetWindowPos(navigation_tree, NULL, 0, content_y, side_width, content_height,
                      SWP_NOZORDER | SWP_NOACTIVATE);
-    if (file_list)
-        SetWindowPos(file_list, NULL, side_width, content_y,
-                     width - side_width - preview_width, content_height,
+    if (file_list) {
+        int list_inset = px(22), list_top_inset = px(10);
+        SendMessageW(file_list, LVM_SETBKCOLOR, 0, RGB(250, 250, 250));
+        SendMessageW(file_list, LVM_SETTEXTBKCOLOR, 0, RGB(250, 250, 250));
+        SetWindowPos(file_list, NULL, side_width + list_inset, content_y + list_top_inset,
+                     width - side_width - preview_width - list_inset,
+                     content_height > list_top_inset ? content_height - list_top_inset : 0,
                      SWP_NOZORDER | SWP_NOACTIVATE);
+    }
 }
 
 static void scale_file_list_columns(void)
@@ -2321,6 +2336,7 @@ static BOOL create_navigation_bar(HWND w)
         navigation_bar = NULL;
         return FALSE;
     }
+    SendMessageW(navigation_bar, TB_SETINDENT, px(36), 0);
     return TRUE;
 }
 
@@ -2567,7 +2583,13 @@ static BOOL fonts(HWND w)
     if (search_bar) SendMessageW(search_bar, WM_SETFONT, (WPARAM)font, TRUE);
     if (navigation_bar) SendMessageW(navigation_bar, WM_SETFONT, (WPARAM)font, TRUE);
     if (breadcrumb) ExplorerBreadcrumbSetFont(breadcrumb, font);
-    if (view_switch_bar) SendMessageW(view_switch_bar, WM_SETFONT, (WPARAM)font, TRUE);
+    if (view_switch_bar) {
+        SendMessageW(view_switch_bar, WM_SETFONT, (WPARAM)font, TRUE);
+        SIZE ideal = {0};
+        SendMessageW(view_switch_bar, TB_GETMAXSIZE, 0, (LPARAM)&ideal);
+        view_switch_size = ideal;
+        view_switch_size.cx += px(8);
+    }
     if (tabs) ExplorerTabsSetFont(tabs, font);
     return font != NULL;
 }

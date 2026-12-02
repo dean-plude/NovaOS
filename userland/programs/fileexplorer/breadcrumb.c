@@ -1,6 +1,7 @@
 #include "breadcrumb.h"
 
 #include <stdint.h>
+#include <shellapi.h>
 #include <string.h>
 #include <wchar.h>
 
@@ -11,6 +12,7 @@
 typedef struct ExplorerBreadcrumbSegment {
     WCHAR path[MAX_PATH];
     WCHAR label[MAX_PATH];
+    int image;
 } ExplorerBreadcrumbSegment;
 
 typedef struct ExplorerBreadcrumbChild {
@@ -24,6 +26,7 @@ struct ExplorerBreadcrumb {
     ExplorerBreadcrumbNavigateFn navigate;
     void *context;
     WCHAR path[MAX_PATH];
+    HIMAGELIST images;
     ExplorerBreadcrumbSegment *segments;
     unsigned segment_count;
     HFONT font;
@@ -54,6 +57,8 @@ static BOOL add_segment(ExplorerBreadcrumbSegment *segments, unsigned *count,
     if (*count >= EXPLORER_BREADCRUMB_SEGMENT_LIMIT) return FALSE;
     ExplorerBreadcrumbSegment *segment = &segments[*count];
     if (!copy_path(segment->path, path) || !copy_path(segment->label, label)) return FALSE;
+    segment->image = CompareStringOrdinal(label, -1, L"This PC", -1, TRUE) == CSTR_EQUAL
+                         ? 0 : I_IMAGENONE;
     ++*count;
     return TRUE;
 }
@@ -173,7 +178,7 @@ static BOOL rebuild_buttons(ExplorerBreadcrumb *breadcrumb,
     int first_string = (int)SendMessageW(breadcrumb->toolbar, TB_ADDSTRINGW, 0, (LPARAM)labels);
     BOOL ok = first_string >= 0;
     for (unsigned i = 0; ok && i < count; ++i) {
-        buttons[i].iBitmap = I_IMAGENONE;
+        buttons[i].iBitmap = breadcrumb->images ? segments[i].image : I_IMAGENONE;
         buttons[i].idCommand = EXPLORER_BREADCRUMB_COMMAND_BASE + (int)i;
         buttons[i].fsState = TBSTATE_ENABLED;
         buttons[i].fsStyle = BTNS_AUTOSIZE | BTNS_SHOWTEXT;
@@ -214,6 +219,24 @@ ExplorerBreadcrumb *ExplorerBreadcrumbCreate(HWND parent, HINSTANCE instance,
     }
     SendMessageW(breadcrumb->toolbar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
     SendMessageW(breadcrumb->toolbar, TB_SETEXTENDEDSTYLE, 0, TBSTYLE_EX_DRAWDDARROWS);
+    UINT dpi = GetDpiForWindow(parent);
+    if (!dpi) dpi = 96;
+    int icon_size = MulDiv(16, dpi, 96);
+    breadcrumb->images = ImageList_Create(icon_size, icon_size, ILC_COLOR32 | ILC_MASK, 1, 0);
+    if (breadcrumb->images) {
+        SHSTOCKICONINFO stock = {.cbSize = sizeof(stock)};
+        if (SUCCEEDED(SHGetStockIconInfo(SIID_DRIVEFIXED,
+                                         SHGSI_ICON | SHGSI_SMALLICON, &stock)) && stock.hIcon) {
+            if (ImageList_AddIcon(breadcrumb->images, stock.hIcon) >= 0)
+                SendMessageW(breadcrumb->toolbar, TB_SETIMAGELIST, 0,
+                             (LPARAM)breadcrumb->images);
+            DestroyIcon(stock.hIcon);
+        }
+        if (ImageList_GetImageCount(breadcrumb->images) == 0) {
+            ImageList_Destroy(breadcrumb->images);
+            breadcrumb->images = NULL;
+        }
+    }
     if (!ExplorerBreadcrumbSetPath(breadcrumb, initial_path)) {
         ExplorerBreadcrumbDestroy(breadcrumb);
         return NULL;
@@ -225,6 +248,7 @@ void ExplorerBreadcrumbDestroy(ExplorerBreadcrumb *breadcrumb)
 {
     if (!breadcrumb) return;
     if (breadcrumb->toolbar && IsWindow(breadcrumb->toolbar)) DestroyWindow(breadcrumb->toolbar);
+    if (breadcrumb->images) ImageList_Destroy(breadcrumb->images);
     if (breadcrumb->segments) HeapFree(GetProcessHeap(), 0, breadcrumb->segments);
     HeapFree(GetProcessHeap(), 0, breadcrumb);
 }

@@ -231,7 +231,8 @@ void ExplorerTabsLayout(ExplorerTabs *tabs, int x, int y, int width, int height)
                  MAKELONG(MulDiv(12, dpi, 96), MulDiv(6, dpi, 96)));
     int button_width = MulDiv(EXPLORER_TAB_BUTTON_WIDTH, dpi, 96);
     int button_height = MulDiv(24, dpi, 96);
-    int gap = MulDiv(4, dpi, 96);
+    /* Leave the same generous breathing room as Explorer's new-tab button. */
+    int gap = MulDiv(28, dpi, 96);
     SetWindowPos(tabs->control, NULL, x, y, width, height,
                  SWP_NOZORDER | SWP_NOACTIVATE);
 
@@ -439,8 +440,13 @@ BOOL ExplorerTabsDrawItem(ExplorerTabs *tabs, const DRAWITEMSTRUCT *item)
                        .pszText = caption, .cchTextMax = ARRAYSIZE(caption)};
         SendMessageW(tabs->control, TCM_GETITEMW, item->itemID, (LPARAM)&tab);
         BOOL selected = (item->itemState & ODS_SELECTED) != 0;
+        /* Owner-drawn tab items must repaint their whole surface every time;
+           otherwise switching tabs can leave stale rounded-card pixels. */
+        HBRUSH strip_brush = GetSysColorBrush(COLOR_BTNFACE);
+        if (strip_brush) FillRect(dc, &item->rcItem, strip_brush);
         if (selected) {
-            COLORREF color = GetSysColor(COLOR_BTNFACE);
+            /* The active tab is a subtly lighter card against the tab strip. */
+            COLORREF color = RGB(250, 250, 250);
             HBRUSH brush = CreateSolidBrush(color);
             HPEN pen = CreatePen(PS_SOLID, 1, color);
             HGDIOBJ old_brush = brush ? SelectObject(dc, brush) : NULL;

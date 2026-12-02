@@ -1,7 +1,6 @@
 /* Preview assets are decoded and owned by File Explorer. */
 #include "preview.h"
 #include "icons.h"
-#include <commctrl.h>
 #include <shellapi.h>
 #include <stdio.h>
 #include <wchar.h>
@@ -29,12 +28,8 @@ GDIP INT WINAPI GdipDrawImageRectI(GpGraphics *, GpImage *, INT, INT, INT, INT);
 GDIP INT WINAPI GdipDeleteGraphics(GpGraphics *);
 
 #define PIXEL_FORMAT_32BPP_ARGB 0x0026200a
-#define PREVIEW_BITMAP_SUBCLASS_ID 0x50525657u
 
 static ULONG_PTR gdiplus;
-
-static LRESULT CALLBACK preview_bitmap_subclass(HWND window, UINT message, WPARAM wp,
-                                                 LPARAM lp, UINT_PTR id, DWORD_PTR data);
 
 static LPCWSTR file_extension(LPCWSTR path)
 {
@@ -142,9 +137,6 @@ static void read_icon(ExplorerPreview *preview, LPCWSTR path, bool cursor)
 static void clear_presentation(ExplorerPreview *preview)
 {
     if (preview->bitmap_window && IsWindow(preview->bitmap_window))
-        RemoveWindowSubclass(preview->bitmap_window, preview_bitmap_subclass,
-                             PREVIEW_BITMAP_SUBCLASS_ID);
-    if (preview->bitmap_window && IsWindow(preview->bitmap_window))
         SendMessageW(preview->bitmap_window, STM_SETIMAGE, IMAGE_BITMAP, 0);
     if (preview->icon_window && IsWindow(preview->icon_window))
         SendMessageW(preview->icon_window, STM_SETICON, 0, 0);
@@ -156,6 +148,7 @@ static void clear_presentation(ExplorerPreview *preview)
     preview->presentation_bitmap = NULL;
     preview->bitmap_window = preview->icon_window = NULL;
     preview->type_window = preview->size_window = NULL;
+    preview->presentation_width = preview->presentation_height = 0;
 }
 
 /* Decode through GDI+ and hand STATIC a fitted system bitmap. SS_BITMAP does
@@ -203,16 +196,14 @@ static void set_utf8_text(HWND window, const char *text)
     SetWindowTextW(window, wide);
 }
 
-static LRESULT CALLBACK preview_bitmap_subclass(HWND window, UINT message, WPARAM wp,
-                                                 LPARAM lp, UINT_PTR id, DWORD_PTR data)
+bool ExplorerPreviewPresentationStale(const ExplorerPreview *preview, HWND bitmap_window)
 {
-    LRESULT result = DefSubclassProc(window, message, wp, lp);
-    ExplorerPreview *preview = (ExplorerPreview *)data;
-    if (message == WM_SIZE && id == PREVIEW_BITMAP_SUBCLASS_ID && preview &&
-        preview->bitmap_window == window && preview->image)
-        ExplorerPreviewPresent(preview, preview->bitmap_window, preview->icon_window,
-                               preview->type_window, preview->size_window);
-    return result;
+    if (!preview || !preview->image || !bitmap_window || !IsWindow(bitmap_window)) return FALSE;
+    if (!IsWindowVisible(bitmap_window)) return TRUE;
+    RECT bounds;
+    if (!GetClientRect(bitmap_window, &bounds)) return TRUE;
+    return bounds.right - bounds.left != preview->presentation_width ||
+           bounds.bottom - bounds.top != preview->presentation_height;
 }
 
 void ExplorerPreviewPresent(ExplorerPreview *preview, HWND bitmap_window, HWND icon_window,
@@ -224,6 +215,10 @@ void ExplorerPreviewPresent(ExplorerPreview *preview, HWND bitmap_window, HWND i
     preview->icon_window = icon_window;
     preview->type_window = type_window;
     preview->size_window = size_window;
+    RECT bitmap_bounds = {0};
+    if (bitmap_window && IsWindow(bitmap_window)) GetClientRect(bitmap_window, &bitmap_bounds);
+    preview->presentation_width = bitmap_bounds.right - bitmap_bounds.left;
+    preview->presentation_height = bitmap_bounds.bottom - bitmap_bounds.top;
     set_utf8_text(type_window, preview->type);
     set_utf8_text(size_window, preview->size);
 
@@ -235,8 +230,6 @@ void ExplorerPreviewPresent(ExplorerPreview *preview, HWND bitmap_window, HWND i
     if (preview->presentation_bitmap) {
         SendMessageW(bitmap_window, STM_SETIMAGE, IMAGE_BITMAP, (LPARAM)preview->presentation_bitmap);
         ShowWindow(bitmap_window, SW_SHOW);
-        SetWindowSubclass(bitmap_window, preview_bitmap_subclass, PREVIEW_BITMAP_SUBCLASS_ID,
-                          (DWORD_PTR)preview);
     } else if (preview->icon && icon_window && IsWindow(icon_window)) {
         SendMessageW(icon_window, STM_SETICON, (WPARAM)preview->icon, 0);
         ShowWindow(icon_window, SW_SHOW);

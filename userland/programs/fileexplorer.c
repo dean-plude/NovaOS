@@ -1385,7 +1385,8 @@ static void update_preview_panel(HWND w)
     EnableWindow(preview_open_button, TRUE);
     EnableWindow(preview_copy_button, TRUE);
     if (refresh || preview.bitmap_window != preview_bitmap || preview.icon_window != preview_icon ||
-        preview.type_window != preview_type || preview.size_window != preview_size)
+        preview.type_window != preview_type || preview.size_window != preview_size ||
+        ExplorerPreviewPresentationStale(&preview, preview_bitmap))
         ExplorerPreviewPresent(&preview, preview_bitmap, preview_icon, preview_type, preview_size);
     ShowWindow(preview_prompt, SW_HIDE);
 }

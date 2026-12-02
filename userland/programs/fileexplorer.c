@@ -27,6 +27,16 @@ static HWND command_bar;
 static HWND address_bar;
 static HWND navigation_tree;
 static HWND file_list;
+static HWND preview_heading;
+static HWND preview_bitmap;
+static HWND preview_icon;
+static HWND preview_name;
+static HWND preview_type;
+static HWND preview_size;
+static HWND preview_dimensions;
+static HWND preview_prompt;
+static HWND preview_open_button;
+static HWND preview_copy_button;
 static HIMAGELIST file_images;
 static NovaWmExplorerPaint view;
 static WCHAR history[32][MAX_PATH];
@@ -37,7 +47,6 @@ static int selection = -1, first;
 static char status[80];
 static ExplorerPreview preview;
 static int preview_selection = -1;
-static HFONT bold;
 static bool aurora;
 static WCHAR file_icon_pack[MAX_PATH];
 static struct {
@@ -49,6 +58,8 @@ static struct {
 static bool selected_path(WCHAR path[MAX_PATH]);
 static void populate_file_list(void);
 static void sync_navigation_selection(void);
+static void layout_preview_panel(HWND w);
+static void update_preview_panel(HWND w);
 
 enum {
     CMD_EXPLORER_BACK = 2001,
@@ -59,6 +70,8 @@ enum {
     CMD_EXPLORER_NEW_FOLDER,
     CMD_EXPLORER_NEW_FILE,
     CMD_EXPLORER_ADDRESS,
+    CMD_EXPLORER_PREVIEW_OPEN,
+    CMD_EXPLORER_PREVIEW_COPY,
 };
 
 #define WM_EXPLORER_GOTO_ADDRESS (WM_APP + 17)
@@ -210,6 +223,131 @@ static void sync_navigation_selection(void)
     updating_navigation_selection = TRUE;
     TreeView_SelectItem(navigation_tree, NULL);
     updating_navigation_selection = FALSE;
+}
+
+static HWND create_preview_static(HWND parent, const WCHAR *text, DWORD style, int id)
+{
+    return CreateWindowExW(0, L"STATIC", text, WS_CHILD | WS_VISIBLE | style,
+                           0, 0, 0, 0, parent, (HMENU)(INT_PTR)id,
+                           GetModuleHandleW(NULL), NULL);
+}
+
+static BOOL create_preview_panel(HWND w)
+{
+    preview_heading = create_preview_static(w, L"Preview", SS_LEFT | SS_NOPREFIX, 110);
+    preview_bitmap = create_preview_static(w, L"", SS_BITMAP | SS_CENTERIMAGE, 111);
+    preview_icon = create_preview_static(w, L"", SS_ICON | SS_CENTERIMAGE, 112);
+    preview_name = create_preview_static(w, L"", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, 113);
+    preview_type = create_preview_static(w, L"", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, 114);
+    preview_size = create_preview_static(w, L"", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, 115);
+    preview_dimensions = create_preview_static(w, L"", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, 116);
+    preview_prompt = create_preview_static(w, L"Select a file to see its details.",
+                                           SS_LEFT | SS_NOPREFIX, 117);
+    preview_open_button = CreateWindowExW(0, L"BUTTON", L"Open", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                          0, 0, 0, 0, w, (HMENU)(INT_PTR)CMD_EXPLORER_PREVIEW_OPEN,
+                                          GetModuleHandleW(NULL), NULL);
+    preview_copy_button = CreateWindowExW(0, L"BUTTON", L"Copy path", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                          0, 0, 0, 0, w, (HMENU)(INT_PTR)CMD_EXPLORER_PREVIEW_COPY,
+                                          GetModuleHandleW(NULL), NULL);
+    if (!preview_heading || !preview_bitmap || !preview_icon || !preview_name || !preview_type ||
+        !preview_size || !preview_dimensions || !preview_prompt || !preview_open_button ||
+        !preview_copy_button)
+        return FALSE;
+    layout_preview_panel(w);
+    update_preview_panel(w);
+    return TRUE;
+}
+
+static void place_preview_control(HWND control, int x, int y, int width, int height)
+{
+    if (control)
+        SetWindowPos(control, NULL, px(x), px(y), px(width > 0 ? width : 0), px(height > 0 ? height : 0),
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+static void layout_preview_panel(HWND w)
+{
+    GdiRect c = client(w);
+    BOOL visible = ExplorerPreviewWidth(c, aurora) != 0;
+    if (!visible) {
+        HWND controls[] = {preview_heading, preview_bitmap, preview_icon, preview_name, preview_type,
+                           preview_size, preview_dimensions, preview_prompt, preview_open_button,
+                           preview_copy_button};
+        for (unsigned i = 0; i < ARRAYSIZE(controls); ++i)
+            if (controls[i]) ShowWindow(controls[i], SW_HIDE);
+        return;
+    }
+
+    GdiRect pane = ExplorerPreviewRect(c);
+    int x = pane.x + 16, y = pane.y + 18, width = pane.w - 32;
+    if (width < 1) width = 1;
+    int image_y = pane.y + 52;
+    int buttons_y = c.h - STATUS_H - 48;
+    place_preview_control(preview_heading, x, y, width, 20);
+    place_preview_control(preview_bitmap, x, image_y, width, NOVA_WM_EXPLORER_ITEM_IMAGE_HEIGHT);
+    place_preview_control(preview_icon, x, image_y, width, NOVA_WM_EXPLORER_ITEM_IMAGE_HEIGHT);
+    place_preview_control(preview_name, x, y + 174, width, 22);
+    place_preview_control(preview_type, x, y + 198, width, 20);
+    place_preview_control(preview_size, x, y + 220, width, 20);
+    place_preview_control(preview_dimensions, x, y + 242, width, 20);
+    place_preview_control(preview_prompt, x, image_y + 24, width, 48);
+
+    GdiRect open = r_preview_open(c), copy = r_preview_copy(c);
+    place_preview_control(preview_open_button, open.x, open.y, open.w, open.h);
+    place_preview_control(preview_copy_button, copy.x, copy.y, copy.w, copy.h);
+    HWND controls[] = {preview_heading, preview_bitmap, preview_icon, preview_name, preview_type,
+                       preview_size, preview_dimensions, preview_prompt, preview_open_button,
+                       preview_copy_button};
+    for (unsigned i = 0; i < ARRAYSIZE(controls); ++i)
+        if (controls[i]) ShowWindow(controls[i], SW_SHOW);
+}
+
+static void update_preview_panel(HWND w)
+{
+    GdiRect c = client(w);
+    if (!ExplorerPreviewWidth(c, aurora)) {
+        ExplorerPreviewClear(&preview);
+        preview_selection = -1;
+        return;
+    }
+
+    BOOL selected = selection >= 0 && (SIZE_T)selection < directory.count;
+    if (!selected) {
+        ExplorerPreviewClear(&preview);
+        preview_selection = -1;
+        SetWindowTextW(preview_name, L"");
+        SetWindowTextW(preview_dimensions, L"");
+        SetWindowTextW(preview_prompt, L"Select a file to see its details.");
+        EnableWindow(preview_open_button, FALSE);
+        EnableWindow(preview_copy_button, FALSE);
+        ExplorerPreviewPresent(&preview, preview_bitmap, preview_icon, preview_type, preview_size);
+        ShowWindow(preview_prompt, SW_SHOW);
+        return;
+    }
+
+    const ExplorerEntry *entry = &directory.entries[selection];
+    BOOL refresh = preview_selection != selection;
+    if (refresh) {
+        WCHAR path[MAX_PATH];
+        if (selected_path(path)) ExplorerPreviewLoad(&preview, entry, path, file_icon_pack);
+        else ExplorerPreviewClear(&preview);
+        preview_selection = selection;
+    }
+    SetWindowTextW(preview_name, entry->name);
+    if (preview.width && preview.height) {
+        WCHAR dimensions[48];
+        swprintf(dimensions, ARRAYSIZE(dimensions), L"%u × %u pixels", preview.width, preview.height);
+        SetWindowTextW(preview_dimensions, dimensions);
+    } else {
+        SetWindowTextW(preview_dimensions, L"");
+    }
+    SetWindowTextW(preview_prompt, L"");
+    EnableWindow(preview_open_button, TRUE);
+    EnableWindow(preview_copy_button, TRUE);
+    if (refresh || preview.bitmap_window != preview_bitmap || preview.icon_window != preview_icon ||
+        preview.type_window != preview_type || preview.size_window != preview_size)
+        ExplorerPreviewPresent(&preview, preview_bitmap, preview_icon, preview_type, preview_size);
+    ShowWindow(preview_prompt, SW_HIDE);
 }
 
 static void name_utf8(char *text, size_t capacity, const WCHAR *wide)
@@ -400,65 +538,6 @@ static void prepare_view(HWND w, GdiRect c)
     snprintf(view.item_count, sizeof(view.item_count), "%llu items", (ULONGLONG)directory.count);
 }
 
-static void preview_text(GdiRect rect, LPCWSTR label, bool heading)
-{
-    HGDIOBJ old = heading && bold ? SelectObject(dc, bold) : NULL;
-    RECT text = bounds(rect);
-    SetTextColor(dc, heading ? UI_TEXT : UI_TEXT2);
-    DrawTextW(dc, label, -1, &text, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
-    if (old) SelectObject(dc, old);
-}
-
-static void preview_button(GdiRect r, const char *label, bool primary)
-{
-    GdiRoundRect(r, 6, primary ? UI_ACCENT : UI_CARD, GDI_TRANSPARENT);
-    if (!primary) GdiRoundBorderAlpha(r, 6, GDI_WHITE, 18);
-    GdiTextCenter(r.x, r.y + (r.h - GDI_FONT_H) / 2, r.w, label,
-                  primary ? GetSysColor(COLOR_HIGHLIGHTTEXT) : UI_TEXT);
-}
-
-static void paint_preview(GdiRect c)
-{
-    GdiRect pane = ExplorerPreviewRect(c);
-    GdiSetClip(pane);
-    GdiFillRect(pane, UI_PANEL);
-    GdiFillRect(EXPLORER_RECT(pane.x, pane.y, 1, pane.h), UI_LINE);
-
-    int x = pane.x + 16, y = pane.y + 18, width = pane.w - 32;
-    preview_text(EXPLORER_RECT(x, y, width, 20), L"Preview", true);
-    if (selection < 0 || (SIZE_T)selection >= directory.count) {
-        AppDrawGlyph(GL_FILE, x + (width - 48) / 2, y + 56, 48, UI_TEXT3);
-        GdiTextCenter(x, y + 134, width, "Select an item", UI_TEXT2);
-        GdiTextCenter(x, y + 154, width, "to see its details.", UI_TEXT3);
-    } else {
-        const ExplorerEntry *entry = &directory.entries[selection];
-        bool folder = (entry->attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-        if (preview_selection != selection) {
-            WCHAR path[MAX_PATH];
-            if (selected_path(path)) ExplorerPreviewLoad(&preview, entry, path, file_icon_pack);
-            else ExplorerPreviewClear(&preview);
-            preview_selection = selection;
-        }
-        GdiRect card = EXPLORER_RECT(x, pane.y + 52, NOVA_WM_EXPLORER_ITEM_IMAGE_WIDTH,
-                                    NOVA_WM_EXPLORER_ITEM_IMAGE_HEIGHT);
-        GdiRoundRect(card, 10, UI_CARD, GDI_TRANSPARENT);
-        GdiRect mark = ExplorerPreviewIconRect(card, folder);
-        if (!ExplorerPreviewDraw(&preview, dc, bounds(card), bounds(mark)))
-            AppDrawGlyph(folder ? GL_FOLDER : GL_FILE, mark.x, mark.y, mark.w, UI_TEXT2);
-        preview_text(EXPLORER_RECT(x, y + 174, width, 22), entry->name, true);
-        GdiTextT(x, y + 198, preview.type ? preview.type : folder ? "Folder" : "File", UI_TEXT2);
-        GdiTextT(x, y + 220, preview.size, UI_TEXT2);
-        if (preview.width && preview.height) {
-            char dimensions[40];
-            snprintf(dimensions, sizeof(dimensions), "%u x %u pixels", preview.width, preview.height);
-            GdiTextT(x, y + 242, dimensions, UI_TEXT2);
-        }
-        preview_button(r_preview_open(c), "Open", true);
-        preview_button(r_preview_copy(c), "Copy path", false);
-    }
-    GdiSetClip(c);
-}
-
 static void paint(HWND w)
 {
     PAINTSTRUCT ps;
@@ -470,7 +549,6 @@ static void paint(HWND w)
     GdiFillRect(c, UI_BG);
     if (ExplorerDirectoryDimensionsFit(c)) {
         prepare_view(w, c);
-        if (ExplorerPreviewWidth(c, aurora)) paint_preview(c);
         int y = c.h - STATUS_H;
         GdiFillRect(EXPLORER_RECT(SIDE_W, y, c.w - SIDE_W, STATUS_H), UI_PANEL);
         GdiFillRect(EXPLORER_RECT(SIDE_W, y, c.w - SIDE_W, 1), UI_LINE);
@@ -512,6 +590,7 @@ static bool navigate(HWND w, const WCHAR *path, bool remember)
     status[0] = 0;
     if (address_bar) SetWindowTextW(address_bar, directory.path[0] ? directory.path : L"This PC");
     sync_navigation_selection();
+    update_preview_panel(w);
     update_command_bar();
     InvalidateRect(w, NULL, FALSE);
     return true;
@@ -745,11 +824,6 @@ static void paste_files(HWND w)
     InvalidateRect(w, NULL, FALSE);
 }
 
-static bool hit(GdiRect r, int x, int y)
-{
-    return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
-}
-
 static BOOL create_command_bar(HWND w)
 {
     command_bar = CreateWindowExW(0, TOOLBARCLASSNAMEW, NULL,
@@ -837,13 +911,15 @@ static void fonts(HWND w)
     UINT current = GetDpiForWindow(w);
     dpi = current ? current : 96;
     if (font) DeleteObject(font);
-    if (bold) DeleteObject(bold);
     font = CreateFontW(-px(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0,
-                       ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Inter");
-    bold = CreateFontW(-px(13), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0,
                        ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Inter");
     if (file_list) SendMessageW(file_list, WM_SETFONT, (WPARAM)font, TRUE);
     if (navigation_tree) SendMessageW(navigation_tree, WM_SETFONT, (WPARAM)font, TRUE);
+    HWND controls[] = {preview_heading, preview_bitmap, preview_icon, preview_name, preview_type,
+                       preview_size, preview_dimensions, preview_prompt, preview_open_button,
+                       preview_copy_button};
+    for (unsigned i = 0; i < ARRAYSIZE(controls); ++i)
+        if (controls[i]) SendMessageW(controls[i], WM_SETFONT, (WPARAM)font, TRUE);
 }
 
 static LRESULT CALLBACK file_list_keys(HWND h, UINT msg, WPARAM wp, LPARAM lp,
@@ -912,6 +988,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             command_bar = NULL;
             return -1;
         }
+        if (!create_preview_panel(w)) return -1;
         return 0;
     case WM_COMMAND:
         if (LOWORD(wp) == CMD_EXPLORER_ADDRESS) {
@@ -926,6 +1003,8 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         case CMD_EXPLORER_PASTE: paste_files(w); break;
         case CMD_EXPLORER_NEW_FOLDER: create_item(w, true); break;
         case CMD_EXPLORER_NEW_FILE: create_item(w, false); break;
+        case CMD_EXPLORER_PREVIEW_OPEN: open_item(w); break;
+        case CMD_EXPLORER_PREVIEW_COPY: copy_path(w); break;
         default: break;
         }
         return 0;
@@ -955,7 +1034,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
                 else if ((change->uOldState & LVIS_SELECTED) && selection == change->iItem) selection = -1;
                 update_command_bar();
                 preview_selection = -1;
-                if (selection < 0) ExplorerPreviewClear(&preview);
+                update_preview_panel(w);
                 InvalidateRect(w, NULL, FALSE);
             }
             return 0;
@@ -977,14 +1056,6 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         LRESULT result = DefWindowProcW(w, msg, wp, lp);
         InvalidateRect(w, NULL, FALSE);
         return result;
-    }
-    case WM_LBUTTONUP: {
-        GdiRect c = client(w);
-        if (!ExplorerPreviewWidth(c, aurora) || selection < 0) break;
-        int x = logical((short)LOWORD(lp)), y = logical((short)HIWORD(lp));
-        if (hit(r_preview_open(c), x, y)) open_item(w);
-        else if (hit(r_preview_copy(c), x, y)) copy_path(w);
-        return 0;
     }
     case WM_MOUSEWHEEL:
         scroll_to(w, first - 3 * (short)HIWORD(wp) / WHEEL_DELTA);
@@ -1016,11 +1087,15 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         fonts(w);
         scale_file_list_columns();
         populate_file_list();
+        layout_preview_panel(w);
+        update_preview_panel(w);
         SetWindowPos(w, NULL, r->left, r->top, r->right-r->left, r->bottom-r->top, SWP_NOZORDER | SWP_NOACTIVATE);
         return 0;
     }
     case WM_SIZE:
         layout_file_list(w);
+        layout_preview_panel(w);
+        update_preview_panel(w);
         scroll_to(w, first);
         break;
     case WM_SETTINGCHANGE:
@@ -1028,12 +1103,17 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         aurora = ExplorerPreviewIsAurora();
         refresh_file_icons();
         layout_file_list(w);
+        layout_preview_panel(w);
+        update_preview_panel(w);
         InvalidateRect(w, NULL, FALSE);
         break;
     case WM_TIMER:
         if (wp == 1) {
             update_command_bar();
-            if (refresh_file_icons()) InvalidateRect(w, NULL, FALSE);
+            if (refresh_file_icons()) {
+                update_preview_panel(w);
+                InvalidateRect(w, NULL, FALSE);
+            }
         }
         return 0;
     case WM_DESTROY:
@@ -1093,7 +1173,6 @@ int main(void)
         DispatchMessageW(&msg);
     }
     if (font) DeleteObject(font);
-    if (bold) DeleteObject(bold);
     clear_row_icons();
     ExplorerPreviewShutdown(&preview);
     ExplorerFreeDirectory(&directory);

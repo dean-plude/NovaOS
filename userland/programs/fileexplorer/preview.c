@@ -6,7 +6,6 @@
 #include <wchar.h>
 #include "../../../include/nova_wallpaper_theme.h"
 
-typedef struct GpGraphics GpGraphics;
 typedef struct {
     UINT32 version;
     void *debug;
@@ -20,9 +19,6 @@ GDIP INT WINAPI GdipLoadImageFromFile(LPCWSTR, GpImage **);
 GDIP INT WINAPI GdipGetImageWidth(GpImage *, UINT *);
 GDIP INT WINAPI GdipGetImageHeight(GpImage *, UINT *);
 GDIP INT WINAPI GdipDisposeImage(GpImage *);
-GDIP INT WINAPI GdipCreateFromHDC(HDC, GpGraphics **);
-GDIP INT WINAPI GdipDrawImageRectI(GpGraphics *, GpImage *, INT, INT, INT, INT);
-GDIP INT WINAPI GdipDeleteGraphics(GpGraphics *);
 GDIP INT WINAPI GdipCreateHBITMAPFromBitmap(GpImage *, HBITMAP *, DWORD);
 
 static ULONG_PTR gdiplus;
@@ -218,32 +214,6 @@ void ExplorerPreviewLoad(ExplorerPreview *preview, const ExplorerEntry *entry, L
     }
     /* Keep a shell icon available if converting a decoded image to HBITMAP fails. */
     if (!preview->icon) preview->icon = ExplorerFileIcon(path, entry->attributes, pack, 96);
-}
-
-bool ExplorerPreviewDraw(const ExplorerPreview *preview, HDC dc, RECT card, RECT mark)
-{
-    RECT target = mark;
-    if (preview->width && preview->height) {
-        int width = card.right - card.left, height = card.bottom - card.top;
-        if (width <= 0 || height <= 0) return false;
-        if ((ULONGLONG)width * preview->height > (ULONGLONG)height * preview->width)
-            width = (int)((ULONGLONG)height * preview->width / preview->height);
-        else
-            height = (int)((ULONGLONG)width * preview->height / preview->width);
-        if (width < 1) width = 1;
-        if (height < 1) height = 1;
-        int x = card.left + (card.right - card.left - width) / 2, y = card.top + (card.bottom - card.top - height) / 2;
-        target = (RECT){x, y, x + width, y + height};
-    }
-    int width = target.right - target.left, height = target.bottom - target.top;
-    if (preview->image) {
-        GpGraphics *graphics = NULL;
-        if (GdipCreateFromHDC(dc, &graphics) != 0) return false;
-        bool drawn = GdipDrawImageRectI(graphics, preview->image, target.left, target.top, width, height) == 0;
-        GdipDeleteGraphics(graphics);
-        return drawn;
-    }
-    return preview->icon && DrawIconEx(dc, target.left, target.top, preview->icon, width, height, 0, NULL, DI_NORMAL);
 }
 
 void ExplorerPreviewShutdown(ExplorerPreview *preview)

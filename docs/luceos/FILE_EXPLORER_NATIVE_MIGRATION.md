@@ -41,7 +41,7 @@ inventory and native runtime comparison remain open.
 
 | Area | Observed state | Gap / ownership |
 | --- | --- | --- |
-| Explorer application | C, PE Win32 manifest; process-owned directory/history; custom-painted toolbar/sidebar/preview/status | Main file rows now use a child `SysListView32` in report mode with native Name/Type/Size columns, Shell icons, selection, keyboard command forwarding and activation; remaining chrome still needs native migration after oracle mapping. |
+| Explorer application | C, PE Win32 manifest; process-owned directory/history; remaining custom GDI status strip | ToolbarWindow32, EDIT address entry, SysTreeView32 navigation, SysListView32 rows and STATIC preview image/icon/type/size controls with native Open/Copy path buttons compose the migrated areas. The status strip and messages still use the painter and retain `kernel/apps` includes through its item-count model; migrate that remaining area, then remove kernel dependencies. |
 | Directory model | Real `FindFirstFileW` enumeration, drive enumeration, directory-first sorting | Preserve working code; test filesystem edge cases before expanding. |
 | Icons and previews | Existing Shell icon set and preview helpers | Audit provider behavior and resource lifetime against observed requirements. |
 | Toolbar | COMCTL32 Toolbar implementation exists | Audit native messages, state, dropdown, overflow, keyboard and accessibility behavior. |
@@ -83,7 +83,9 @@ accessible in host Safari; its complete interaction baseline is still open.
 
 - Explorer: reports the directory model's Win32 failure code, delegates paste
   to SHFileOperation, and places the preferred copy/move effect beside
-  CF_HDROP data for Ctrl+C / Ctrl+X / Ctrl+V.
+  CF_HDROP data for Ctrl+C / Ctrl+X / Ctrl+V. The command bar, address entry,
+  navigation tree, file list, and preview content/actions now use native child
+  controls; the status strip remains custom-painted.
 - Directory model: failed refreshes preserve the current listing and record a
   specific error; path construction is overflow-safe.
 - Shell32: exposes SHFileOperation A/W contracts in `shellapi.h`; recursive

@@ -532,15 +532,6 @@ static void shell_file_operations(void)
     WCHAR from[MAX_PATH + 2] = {0}, to[MAX_PATH + 2] = {0};
     WCHAR recursive_target[MAX_PATH], recursive_to[MAX_PATH + 2] = {0};
     lstrcpyW(from, source);
-    SHFILEOPSTRUCTW unsupported_undo = {0};
-    unsupported_undo.wFunc = FO_DELETE;
-    unsupported_undo.pFrom = from;
-    unsupported_undo.fFlags = FOF_ALLOWUNDO | FOF_NOERRORUI;
-    CHECK(SHFileOperationW(&unsupported_undo) == ERROR_NOT_SUPPORTED &&
-          unsupported_undo.fAnyOperationsAborted &&
-          (GetFileAttributesW(source) & FILE_ATTRIBUTE_DIRECTORY) &&
-          shell_test_file_matches(payload, "shell operation payload"));
-
     swprintf(recursive_target, MAX_PATH, L"%ls\\inside", source);
     lstrcpyW(from, source);
     lstrcpyW(recursive_to, recursive_target);
@@ -1741,21 +1732,58 @@ static void shell_stock_icon_contract(void)
 
 static void shell_recycle_bin_contract(void)
 {
+    WCHAR root[MAX_PATH], profile[MAX_PATH], source[MAX_PATH], from[MAX_PATH + 2] = {0};
+    swprintf(root, MAX_PATH, L"C:\\Temp\\dlltest-recycle-%lu", GetCurrentProcessId());
+    swprintf(profile, MAX_PATH, L"%ls\\profile", root);
+    swprintf(source, MAX_PATH, L"%ls\\restore-me.txt", root);
+    SHFILEOPSTRUCTW cleanup = {.wFunc = FO_DELETE, .pFrom = root,
+                               .fFlags = FOF_NOCONFIRMATION | FOF_NOERRORUI};
+    SHFileOperationW(&cleanup);
+    BOOL fixture = CreateDirectoryW(root, NULL) && CreateDirectoryW(profile, NULL) &&
+                   write_shell_test_file(source, "recycle fixture");
+    CHECK(fixture);
+    if (!fixture) goto cleanup_fixture;
+
+    WCHAR previous_local[MAX_PATH] = {0};
+    DWORD previous_length = GetEnvironmentVariableW(L"LOCALAPPDATA", previous_local,
+                                                      ARRAYSIZE(previous_local));
+    BOOL had_previous = previous_length && previous_length < ARRAYSIZE(previous_local);
+    if (!SetEnvironmentVariableW(L"LOCALAPPDATA", profile)) {
+        CHECK(FALSE);
+        goto cleanup_fixture;
+    }
+
+    lstrcpyW(from, source);
+    SHFILEOPSTRUCTW recycle = {.wFunc = FO_DELETE, .pFrom = from,
+                               .fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI};
+    CHECK(SHFileOperationW(&recycle) == 0 && !recycle.fAnyOperationsAborted &&
+          GetFileAttributesW(source) == INVALID_FILE_ATTRIBUTES);
+
     SHQUERYRBINFO info = { .cbSize = sizeof(info) };
-    CHECK(SHQueryRecycleBinA(NULL, &info) == E_NOTIMPL);
-    CHECK(SHQueryRecycleBinW(NULL, &info) == E_NOTIMPL);
+    CHECK(SHQueryRecycleBinW(L"C:\\Windows\\System32", &info) == S_OK &&
+          info.i64NumItems == 1 && info.i64Size == sizeof("recycle fixture") - 1);
+    info = (SHQUERYRBINFO){ .cbSize = sizeof(info) };
+    CHECK(SHQueryRecycleBinA("D:\\", &info) == S_OK && info.i64NumItems == 0 && info.i64Size == 0);
+    CHECK(SHEmptyRecycleBinA(NULL, "D:\\", 0) == S_OK);
+    info = (SHQUERYRBINFO){ .cbSize = sizeof(info) };
+    CHECK(SHQueryRecycleBinW(NULL, &info) == S_OK && info.i64NumItems == 1);
+    CHECK(SHEmptyRecycleBinW(NULL, "C:\\", SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI |
+                                                SHERB_NOSOUND) == S_OK);
+    info = (SHQUERYRBINFO){ .cbSize = sizeof(info) };
+    CHECK(SHQueryRecycleBinW(NULL, &info) == S_OK && info.i64NumItems == 0 && info.i64Size == 0);
+
+    CHECK(SetEnvironmentVariableW(L"LOCALAPPDATA", had_previous ? previous_local : NULL));
+cleanup_fixture:
+    cleanup = (SHFILEOPSTRUCTW){.wFunc = FO_DELETE, .pFrom = root,
+                                .fFlags = FOF_NOCONFIRMATION | FOF_NOERRORUI};
+    SHFileOperationW(&cleanup);
+
     CHECK(SHQueryRecycleBinA(NULL, NULL) == E_INVALIDARG);
     CHECK(SHQueryRecycleBinW(NULL, NULL) == E_INVALIDARG);
     info.cbSize = sizeof(info) - 1;
     CHECK(SHQueryRecycleBinA(NULL, &info) == E_INVALIDARG);
     CHECK(SHQueryRecycleBinW(NULL, &info) == E_INVALIDARG);
 
-    CHECK(SHEmptyRecycleBinA(NULL, NULL, 0) == E_NOTIMPL);
-    CHECK(SHEmptyRecycleBinW(NULL, NULL, 0) == E_NOTIMPL);
-    CHECK(SHEmptyRecycleBinA(NULL, NULL, SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI |
-                                            SHERB_NOSOUND) == E_NOTIMPL);
-    CHECK(SHEmptyRecycleBinW(NULL, NULL, SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI |
-                                            SHERB_NOSOUND) == E_NOTIMPL);
     CHECK(SHEmptyRecycleBinA(NULL, NULL, 0x80000000u) == E_INVALIDARG);
     CHECK(SHEmptyRecycleBinW(NULL, NULL, 0x80000000u) == E_INVALIDARG);
 }

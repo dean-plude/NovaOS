@@ -108,6 +108,16 @@ accessible in host Safari; its complete interaction baseline is still open.
   or a descendant, and reject directory reparse copies without traversing the
   target. ANSI single destinations are NUL-terminated strings; multi-target
   operations require source/destination lists with matching lengths.
+  `FOF_ALLOWUNDO` delete now moves items into the current user's
+  `%LOCALAPPDATA%\LuceOS\Recycle.Bin` store. Each `R<id>` entry contains the
+  moved payload and a version 1 `record.bin` header followed by UTF-16 volume
+  root and original path strings, original attributes, and byte size. The
+  layout is a LuceOS Ring 3 format, not Windows `$Recycle.Bin`; SHQuery and
+  SHEmpty filter this per-user store by the source drive, or cover all drives
+  for a null/empty root. The Shell Recycle Bin namespace and user-facing
+  restore flow remain unsupported; the original path is retained for that
+  future work. `dlltest.exe` has isolated checks for undoable deletion,
+  per-drive queries and emptying without touching the user's existing store.
 - Shell namespace: IEnumIDList clone/skip/next semantics and error propagation
   are corrected; the independent `dlltest.exe` test artifact covers them and
   recursive Shell file operations.

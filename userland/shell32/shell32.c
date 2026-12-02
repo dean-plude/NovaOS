@@ -753,6 +753,321 @@ static BOOL rename_on_collision(const WCHAR *path, WCHAR result[MAX_PATH])
     return FALSE;
 }
 
+/* LuceOS keeps undoable deletes in a per-user Ring 3 store.  Each R<id>
+ * directory contains payload and record.bin.  The record stores the original
+ * volume root and absolute path, byte size and source attributes, allowing a
+ * later Shell namespace implementation to restore the payload without
+ * guessing its destination.  This is a LuceOS-private format, not Windows'
+ * per-volume $Recycle.Bin format. */
+#define RECYCLE_RECORD_MAGIC 0x52434C55u /* "ULCR" little-endian */
+#define RECYCLE_RECORD_VERSION 1u
+typedef struct {
+    DWORD magic, version, volume_chars, path_chars, attributes;
+    ULONGLONG bytes;
+} RecycleRecord;
+
+static BOOL recycle_append(WCHAR path[MAX_PATH], const WCHAR *part)
+{
+    SIZE_T length = wlen(path), part_length = wlen(part);
+    BOOL separator = length && path[length - 1] != L'\\';
+    if (length + separator + part_length >= MAX_PATH) {
+        SetLastError(ERROR_FILENAME_EXCED_RANGE);
+        return FALSE;
+    }
+    if (separator) path[length++] = L'\\';
+    wcopy(path + length, part);
+    return TRUE;
+}
+
+static BOOL recycle_store_root(WCHAR root[MAX_PATH], BOOL create)
+{
+    DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", root, MAX_PATH);
+    if (!length || length >= MAX_PATH || length < 3 || root[1] != L':' || root[2] != L'\\') {
+        static const WCHAR fallback[] = L"C:\\AppData\\Local";
+        wcopy(root, fallback);
+    }
+    while (wlen(root) > 3 && root[wlen(root) - 1] == L'\\') root[wlen(root) - 1] = 0;
+    if (!recycle_append(root, L"LuceOS") || !recycle_append(root, L"Recycle.Bin")) return FALSE;
+    DWORD attributes = GetFileAttributesW(root);
+    if (attributes == INVALID_FILE_ATTRIBUTES && create) {
+        if (!create_dirs(root)) return FALSE;
+        attributes = GetFileAttributesW(root);
+    }
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        if (GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND)
+            return TRUE;
+        return FALSE;
+    }
+    if (!(attributes & FILE_ATTRIBUTE_DIRECTORY) || (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        SetLastError(ERROR_DIRECTORY);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static BOOL recycle_volume_root(const WCHAR *path, WCHAR volume[MAX_PATH])
+{
+    if (!path || !path[0]) return FALSE;
+    if (((path[0] >= L'A' && path[0] <= L'Z') || (path[0] >= L'a' && path[0] <= L'z')) &&
+        path[1] == L':' && (path[2] == L'\\' || path[2] == L'/')) {
+        volume[0] = path[0] >= L'a' && path[0] <= L'z' ? path[0] - (L'a' - L'A') : path[0];
+        volume[1] = L':'; volume[2] = L'\\'; volume[3] = 0;
+        return TRUE;
+    }
+    /* UNC shares need a per-volume backing store and are not implemented;
+     * fail safely rather than turning an undoable delete into permanent loss. */
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return FALSE;
+}
+
+static BOOL recycle_tree_size(const WCHAR *path, ULONGLONG *bytes, unsigned depth)
+{
+    if (depth > 128) { SetLastError(ERROR_DIRECTORY); return FALSE; }
+    DWORD attributes = GetFileAttributesW(path);
+    if (attributes == INVALID_FILE_ATTRIBUTES) return FALSE;
+    if (!(attributes & FILE_ATTRIBUTE_DIRECTORY) || (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        WIN32_FIND_DATAW data;
+        HANDLE find = FindFirstFileW(path, &data);
+        if (find == INVALID_HANDLE_VALUE) return FALSE;
+        FindClose(find);
+        ULONGLONG size = ((ULONGLONG)data.nFileSizeHigh << 32) | data.nFileSizeLow;
+        if (*bytes > ~(ULONGLONG)0 - size) { SetLastError(ERROR_INVALID_DATA); return FALSE; }
+        *bytes += size;
+        return TRUE;
+    }
+    WCHAR pattern[MAX_PATH];
+    int length = wlen(path);
+    if (length > MAX_PATH - 3) { SetLastError(ERROR_FILENAME_EXCED_RANGE); return FALSE; }
+    wcopy(pattern, path);
+    pattern[length] = L'\\'; pattern[length + 1] = L'*'; pattern[length + 2] = 0;
+    WIN32_FIND_DATAW data;
+    HANDLE find = FindFirstFileW(pattern, &data);
+    if (find == INVALID_HANDLE_VALUE) {
+        DWORD error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_NO_MORE_FILES;
+    }
+    BOOL ok = TRUE;
+    do {
+        if (data.cFileName[0] == L'.' && (!data.cFileName[1] ||
+            (data.cFileName[1] == L'.' && !data.cFileName[2]))) continue;
+        WCHAR child[MAX_PATH];
+        int name_length = wlen(data.cFileName);
+        if (length + name_length + 1 >= MAX_PATH) { SetLastError(ERROR_FILENAME_EXCED_RANGE); ok = FALSE; break; }
+        wcopy(child, path); child[length] = L'\\'; wcopy(child + length + 1, data.cFileName);
+        if (!recycle_tree_size(child, bytes, depth + 1)) { ok = FALSE; break; }
+    } while (FindNextFileW(find, &data));
+    DWORD error = GetLastError();
+    FindClose(find);
+    if (!ok) return FALSE;
+    if (error != ERROR_NO_MORE_FILES) { SetLastError(error); return FALSE; }
+    return TRUE;
+}
+
+static BOOL recycle_write_record(const WCHAR *record_path, const WCHAR *volume,
+                                 const WCHAR *source, DWORD attributes, ULONGLONG bytes)
+{
+    RecycleRecord record = {
+        .magic = RECYCLE_RECORD_MAGIC,
+        .version = RECYCLE_RECORD_VERSION,
+        .volume_chars = (DWORD)wlen(volume) + 1,
+        .path_chars = (DWORD)wlen(source) + 1,
+        .attributes = attributes,
+        .bytes = bytes,
+    };
+    HANDLE file = CreateFileW(record_path, GENERIC_WRITE, 0, NULL, CREATE_NEW,
+                              FILE_ATTRIBUTE_HIDDEN, NULL);
+    if (file == INVALID_HANDLE_VALUE) return FALSE;
+    DWORD written = 0;
+    BOOL ok = WriteFile(file, &record, sizeof(record), &written, NULL) && written == sizeof(record);
+    SIZE_T volume_bytes = (SIZE_T)record.volume_chars * sizeof(WCHAR);
+    SIZE_T source_bytes = (SIZE_T)record.path_chars * sizeof(WCHAR);
+    if (ok) ok = WriteFile(file, volume, (DWORD)volume_bytes, &written, NULL) && written == volume_bytes;
+    if (ok) ok = WriteFile(file, source, (DWORD)source_bytes, &written, NULL) && written == source_bytes;
+    if (!CloseHandle(file)) ok = FALSE;
+    if (!ok) DeleteFileW(record_path);
+    return ok;
+}
+
+static BOOL recycle_read_record(const WCHAR *entry_path, RecycleRecord *record,
+                                WCHAR volume[MAX_PATH], WCHAR source[MAX_PATH])
+{
+    WCHAR path[MAX_PATH];
+    lstrcpynW(path, entry_path, MAX_PATH);
+    if (!recycle_append(path, L"record.bin")) return FALSE;
+    HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) return FALSE;
+    LARGE_INTEGER size;
+    DWORD read = 0;
+    BOOL ok = GetFileSizeEx(file, &size) && size.QuadPart >= sizeof(*record) &&
+              ReadFile(file, record, sizeof(*record), &read, NULL) && read == sizeof(*record) &&
+              record->magic == RECYCLE_RECORD_MAGIC && record->version == RECYCLE_RECORD_VERSION &&
+              record->volume_chars > 1 && record->volume_chars <= MAX_PATH &&
+              record->path_chars > 1 && record->path_chars <= MAX_PATH &&
+              size.QuadPart == (LONGLONG)(sizeof(*record) +
+                                          ((SIZE_T)record->volume_chars + record->path_chars) * sizeof(WCHAR));
+    if (ok) ok = ReadFile(file, volume, record->volume_chars * sizeof(WCHAR), &read, NULL) &&
+                 read == record->volume_chars * sizeof(WCHAR) && volume[record->volume_chars - 1] == 0;
+    if (ok) ok = ReadFile(file, source, record->path_chars * sizeof(WCHAR), &read, NULL) &&
+                 read == record->path_chars * sizeof(WCHAR) && source[record->path_chars - 1] == 0;
+    CloseHandle(file);
+    return ok;
+}
+
+static BOOL recycle_item(const WCHAR *source)
+{
+    WCHAR volume[MAX_PATH], store_volume[MAX_PATH], root[MAX_PATH], entry[MAX_PATH];
+    WCHAR record_path[MAX_PATH], payload[MAX_PATH];
+    DWORD attributes = GetFileAttributesW(source);
+    if (attributes == INVALID_FILE_ATTRIBUTES) return FALSE;
+    if (!recycle_volume_root(source, volume) || !recycle_store_root(root, TRUE) ||
+        !recycle_volume_root(root, store_volume)) return FALSE;
+    if (path_is_same_or_child(root, source) || path_is_same_or_child(source, root)) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    ULONGLONG bytes = 0;
+    if (!recycle_tree_size(source, &bytes, 0)) return FALSE;
+
+    static volatile LONG sequence;
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    BOOL created = FALSE;
+    for (unsigned attempt = 0; attempt < 64; ++attempt) {
+        LONG serial = InterlockedIncrement(&sequence);
+        WCHAR name[40];
+        wsprintfW(name, L"R%08lX%08lX%08lX", now.dwHighDateTime, GetCurrentProcessId(), (DWORD)serial);
+        lstrcpynW(entry, root, MAX_PATH);
+        if (!recycle_append(entry, name)) return FALSE;
+        if (CreateDirectoryW(entry, NULL)) { created = TRUE; break; }
+        if (GetLastError() != ERROR_ALREADY_EXISTS) return FALSE;
+    }
+    if (!created) { SetLastError(ERROR_FILE_EXISTS); return FALSE; }
+    lstrcpynW(record_path, entry, MAX_PATH);
+    lstrcpynW(payload, entry, MAX_PATH);
+    if (!recycle_append(record_path, L"record.bin") || !recycle_append(payload, L"payload") ||
+        !recycle_write_record(record_path, volume, source, attributes, bytes)) {
+        DWORD error = GetLastError();
+        RemoveDirectoryW(entry);
+        SetLastError(error);
+        return FALSE;
+    }
+
+    DWORD source_attributes = attributes;
+    BOOL moved;
+    if (CompareStringOrdinal(volume, -1, store_volume, -1, TRUE) == CSTR_EQUAL) {
+        /* LocalAppData is on the same volume; a same-volume rename is atomic. */
+        moved = MoveFileExW(source, payload, 0);
+    } else if (source_attributes & FILE_ATTRIBUTE_DIRECTORY) {
+        moved = copy_tree(source, payload, FALSE, FALSE, TRUE);
+        if (moved && !delete_tree(source, TRUE)) {
+            /* Keep the complete stored copy and metadata if source cleanup is
+             * interrupted; never roll back the only intact copy. */
+            return FALSE;
+        }
+    } else {
+        moved = CopyFileW(source, payload, TRUE);
+        if (moved && !DeleteFileW(source)) {
+            /* Payload remains recoverable if source removal fails. */
+            SetLastError(ERROR_ACCESS_DENIED);
+            return FALSE;
+        }
+    }
+    if (moved) return TRUE;
+    DWORD error = GetLastError();
+    delete_tree(entry, TRUE);
+    SetLastError(error);
+    return FALSE;
+}
+
+static BOOL recycle_entry_paths(const WCHAR *entry, WCHAR record[MAX_PATH], WCHAR payload[MAX_PATH])
+{
+    if (!lstrcpynW(record, entry, MAX_PATH) || !lstrcpynW(payload, entry, MAX_PATH)) return FALSE;
+    return recycle_append(record, L"record.bin") && recycle_append(payload, L"payload");
+}
+
+static BOOL recycle_read_entry(const WCHAR *entry, RecycleRecord *record,
+                               WCHAR volume[MAX_PATH], WCHAR source[MAX_PATH],
+                               WCHAR payload[MAX_PATH])
+{
+    WCHAR record_path[MAX_PATH];
+    if (!recycle_entry_paths(entry, record_path, payload) ||
+        !recycle_read_record(entry, record, volume, source)) return FALSE;
+    DWORD entry_attributes = GetFileAttributesW(entry);
+    DWORD payload_attributes = GetFileAttributesW(payload);
+    return entry_attributes != INVALID_FILE_ATTRIBUTES &&
+           (entry_attributes & FILE_ATTRIBUTE_DIRECTORY) &&
+           !(entry_attributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+           payload_attributes != INVALID_FILE_ATTRIBUTES;
+}
+
+static BOOL recycle_filter_volume(LPCWSTR root, WCHAR volume[MAX_PATH], BOOL *all_volumes)
+{
+    *all_volumes = !root || !root[0];
+    if (*all_volumes) { volume[0] = 0; return TRUE; }
+    return recycle_volume_root(root, volume);
+}
+
+static HRESULT recycle_scan(LPCWSTR requested_root, LPSHQUERYRBINFO info, BOOL empty)
+{
+    WCHAR filter[MAX_PATH], root[MAX_PATH];
+    BOOL all_volumes;
+    if (!recycle_filter_volume(requested_root, filter, &all_volumes)) return HR_WIN32(ERROR_INVALID_NAME);
+    if (!recycle_store_root(root, FALSE)) return HR_WIN32(GetLastError());
+    if (!empty) { info->i64Size = 0; info->i64NumItems = 0; }
+    WCHAR pattern[MAX_PATH];
+    if (!lstrcpynW(pattern, root, MAX_PATH) || !recycle_append(pattern, L"R*"))
+        return HR_WIN32(ERROR_FILENAME_EXCED_RANGE);
+scan_again: ;
+    WIN32_FIND_DATAW data;
+    HANDLE find = FindFirstFileW(pattern, &data);
+    if (find == INVALID_HANDLE_VALUE) {
+        DWORD error = GetLastError();
+        if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND || error == ERROR_NO_MORE_FILES)
+            return S_OK_;
+        return HR_WIN32(error);
+    }
+    HRESULT result = S_OK_;
+    BOOL removed_entry = FALSE;
+    do {
+        if (!(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+            (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || data.cFileName[0] != L'R')
+            continue;
+        WCHAR entry[MAX_PATH], item_volume[MAX_PATH], source[MAX_PATH], payload[MAX_PATH];
+        if (!lstrcpynW(entry, root, MAX_PATH) || !recycle_append(entry, data.cFileName)) {
+            result = HR_WIN32(ERROR_FILENAME_EXCED_RANGE);
+            break;
+        }
+        RecycleRecord record;
+        if (!recycle_read_entry(entry, &record, item_volume, source, payload)) continue;
+        if (!all_volumes && CompareStringOrdinal(filter, -1, item_volume, -1, TRUE) != CSTR_EQUAL)
+            continue;
+        if (empty) {
+            if (!delete_tree(entry, TRUE)) { result = HR_WIN32(GetLastError()); break; }
+            removed_entry = TRUE;
+            break;
+        } else {
+            if (info->i64NumItems == ~(ULONGLONG)0 || info->i64Size > ~(ULONGLONG)0 - record.bytes) {
+                result = HR_WIN32(ERROR_INVALID_DATA);
+                break;
+            }
+            ++info->i64NumItems;
+            info->i64Size += record.bytes;
+        }
+    } while (FindNextFileW(find, &data));
+    DWORD error = GetLastError();
+    FindClose(find);
+    if (SUCCEEDED(result) && error != ERROR_NO_MORE_FILES) result = HR_WIN32(error);
+    if (SUCCEEDED(result) && removed_entry) goto scan_again;
+    return result;
+}
+
+static BOOL recycle_root_a_to_w(LPCSTR root, WCHAR wide[MAX_PATH])
+{
+    if (!root || !root[0]) { wide[0] = 0; return TRUE; }
+    return MultiByteToWideChar(CP_ACP, 0, root, -1, wide, MAX_PATH) != 0;
+}
+
 static int file_operation_error(SHFILEOPSTRUCTW *op, DWORD error)
 {
     if (op->fFlags & (FOF_NOERRORUI | FOF_NOCONFIRMATION))
@@ -766,13 +1081,6 @@ SHSTDAPI_(int) SHFileOperationW(SHFILEOPSTRUCTW *op)
     if (!op) return ERROR_INVALID_PARAMETER;
     op->fAnyOperationsAborted = FALSE;
     if (!op->pFrom || !*op->pFrom) return 0x7C;             /* DE_INVALIDFILES */
-    /* FOF_ALLOWUNDO promises a recoverable Recycle Bin operation. LuceOS
-       has no recycle store or restore namespace, so fail before touching any
-       source instead of silently turning an undoable delete into permanent loss. */
-    if (op->fFlags & FOF_ALLOWUNDO) {
-        op->fAnyOperationsAborted = TRUE;
-        return ERROR_NOT_SUPPORTED;
-    }
     const WCHAR *to = op->pTo;
     const BOOL multi_dest = (op->fFlags & 0x0001 /* FOF_MULTIDESTFILES */) != 0;
     if (multi_dest && op->wFunc != 3 /* FO_DELETE */) {
@@ -826,7 +1134,11 @@ SHSTDAPI_(int) SHFileOperationW(SHFILEOPSTRUCTW *op)
                            (op->fFlags & FOF_RENAMEONCOLLISION) != 0,
                            (op->fFlags & FOF_NORECURSION) == 0);
             break;
-        case 3: ok = delete_tree(from, (op->fFlags & FOF_NORECURSION) == 0); break;
+        case 3:
+            ok = (op->fFlags & FOF_ALLOWUNDO)
+                     ? recycle_item(from)
+                     : delete_tree(from, (op->fFlags & FOF_NORECURSION) == 0);
+            break;
         default: return ERROR_INVALID_PARAMETER;
         }
         if (!ok) return file_operation_error(op, GetLastError());
@@ -1228,16 +1540,16 @@ SHSTDAPI_(HRESULT) SHQueryRecycleBinA(LPCSTR root, LPSHQUERYRBINFO info)
 {
     if (!info || info->cbSize != sizeof(*info) || !recycle_root_a_valid(root))
         return E_INVALIDARG_;
-    /* No recycle namespace or recovery store exists yet. Do not fabricate an
-       empty result: callers need to distinguish unsupported from empty. */
-    return E_NOTIMPL_;
+    WCHAR wide[MAX_PATH];
+    if (!recycle_root_a_to_w(root, wide)) return E_INVALIDARG_;
+    return recycle_scan(wide, info, FALSE);
 }
 
 SHSTDAPI_(HRESULT) SHQueryRecycleBinW(LPCWSTR root, LPSHQUERYRBINFO info)
 {
     if (!info || info->cbSize != sizeof(*info) || !recycle_root_w_valid(root))
         return E_INVALIDARG_;
-    return E_NOTIMPL_;
+    return recycle_scan(root, info, FALSE);
 }
 
 static BOOL recycle_empty_flags_valid(DWORD flags)
@@ -1250,7 +1562,9 @@ SHSTDAPI_(HRESULT) SHEmptyRecycleBinA(HWND owner, LPCSTR root, DWORD flags)
     (void)owner;
     if (!recycle_root_a_valid(root) || !recycle_empty_flags_valid(flags))
         return E_INVALIDARG_;
-    return E_NOTIMPL_;
+    WCHAR wide[MAX_PATH];
+    if (!recycle_root_a_to_w(root, wide)) return E_INVALIDARG_;
+    return recycle_scan(wide, NULL, TRUE);
 }
 
 SHSTDAPI_(HRESULT) SHEmptyRecycleBinW(HWND owner, LPCWSTR root, DWORD flags)
@@ -1258,7 +1572,7 @@ SHSTDAPI_(HRESULT) SHEmptyRecycleBinW(HWND owner, LPCWSTR root, DWORD flags)
     (void)owner;
     if (!recycle_root_w_valid(root) || !recycle_empty_flags_valid(flags))
         return E_INVALIDARG_;
-    return E_NOTIMPL_;
+    return recycle_scan(root, NULL, TRUE);
 }
 SHSTDAPI_(int) ShellAboutW(HWND h, LPCWSTR app, LPCWSTR other, HICON icon)
 {

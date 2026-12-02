@@ -86,20 +86,31 @@ static ULONG STDMETHODCALLTYPE fe_release(IEnumFORMATETC *This)
 static HRESULT STDMETHODCALLTYPE fe_next(IEnumFORMATETC *This, ULONG n, FORMATETC *out, ULONG *fetched)
 {
     FileEnum *e = (FileEnum *)This;
+    if (n && !out) return E_POINTER;
+    if (n != 1 && !fetched) return E_POINTER;
     ULONG k = 0;
-    if (n && e->pos == 0 && out) {
+    if (n && e->pos == 0) {
         out[0].cfFormat = CF_HDROP; out[0].ptd = NULL; out[0].dwAspect = DVASPECT_CONTENT; out[0].lindex = -1; out[0].tymed = TYMED_HGLOBAL;
         e->pos = 1; k = 1;
     }
     if (fetched) *fetched = k;
     return k == n ? S_OK : S_FALSE;
 }
-static HRESULT STDMETHODCALLTYPE fe_skip(IEnumFORMATETC *This, ULONG n) { FileEnum *e = (FileEnum *)This; e->pos += (int)n; return e->pos <= 1 ? S_OK : S_FALSE; }
+static HRESULT STDMETHODCALLTYPE fe_skip(IEnumFORMATETC *This, ULONG n)
+{
+    FileEnum *e = (FileEnum *)This;
+    if (!n) return S_OK;
+    if (e->pos) return S_FALSE;
+    e->pos = 1;
+    return n == 1 ? S_OK : S_FALSE;
+}
 static HRESULT STDMETHODCALLTYPE fe_reset(IEnumFORMATETC *This) { ((FileEnum *)This)->pos = 0; return S_OK; }
 static HRESULT STDMETHODCALLTYPE fe_clone(IEnumFORMATETC *This, IEnumFORMATETC **out);
 static const IEnumFORMATETCVtbl g_fe_vtbl = { fe_qi, fe_addref, fe_release, fe_next, fe_skip, fe_reset, fe_clone };
 static HRESULT STDMETHODCALLTYPE fe_clone(IEnumFORMATETC *This, IEnumFORMATETC **out)
 {
+    if (!out) return E_POINTER;
+    *out = NULL;
     FileEnum *c = HeapAlloc(GetProcessHeap(), 0, sizeof *c);
     if (!c) return E_OUTOFMEMORY;
     c->iface.lpVtbl = &g_fe_vtbl; c->refs = 1; c->pos = ((FileEnum *)This)->pos;
@@ -122,23 +133,50 @@ static ULONG STDMETHODCALLTYPE fd_release(IDataObject *This)
     if (!r) { GlobalFree(d->hdrop); HeapFree(GetProcessHeap(), 0, d); }
     return (ULONG)r;
 }
-static BOOL fd_wants(const FORMATETC *f) { return f && f->cfFormat == CF_HDROP && (f->tymed & TYMED_HGLOBAL) && (f->dwAspect & DVASPECT_CONTENT); }
+static HRESULT fd_validate_format(const FORMATETC *f)
+{
+    if (!f) return E_POINTER;
+    if (f->cfFormat != CF_HDROP) return DV_E_FORMATETC;
+    if (!(f->dwAspect & DVASPECT_CONTENT)) return DV_E_DVASPECT;
+    if (f->lindex != -1) return DV_E_LINDEX;
+    if (!(f->tymed & TYMED_HGLOBAL)) return DV_E_TYMED;
+    return S_OK;
+}
 static HRESULT STDMETHODCALLTYPE fd_getdata(IDataObject *This, FORMATETC *fmt, STGMEDIUM *m)
 {
     FileData *d = (FileData *)This;
-    if (!m) return E_INVALIDARG;
-    if (!fd_wants(fmt)) return fmt && fmt->cfFormat != CF_HDROP ? DV_E_FORMATETC : DV_E_TYMED;
+    if (!m) return E_POINTER;
+    ZeroMemory(m, sizeof(*m));
+    HRESULT valid = fd_validate_format(fmt);
+    if (FAILED(valid)) return valid;
     SIZE_T n = GlobalSize(d->hdrop);
+    if (!n) return DV_E_FORMATETC;
     HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, n);
     if (!g) return E_OUTOFMEMORY;
-    CopyMemory(GlobalLock(g), GlobalLock(d->hdrop), n);
-    GlobalUnlock(g); GlobalUnlock(d->hdrop);
+    void *destination = GlobalLock(g);
+    const void *source = GlobalLock(d->hdrop);
+    if (!destination || !source) {
+        if (destination) GlobalUnlock(g);
+        if (source) GlobalUnlock(d->hdrop);
+        GlobalFree(g);
+        return E_OUTOFMEMORY;
+    }
+    CopyMemory(destination, source, n);
+    GlobalUnlock(g);
+    GlobalUnlock(d->hdrop);
     m->tymed = TYMED_HGLOBAL; m->hGlobal = g; m->pUnkForRelease = NULL;
     return S_OK;
 }
 static HRESULT STDMETHODCALLTYPE fd_getdatahere(IDataObject *This, FORMATETC *fmt, STGMEDIUM *m) { (void)This; (void)fmt; (void)m; return E_NOTIMPL; }
-static HRESULT STDMETHODCALLTYPE fd_querygetdata(IDataObject *This, FORMATETC *fmt) { (void)This; return fd_wants(fmt) ? S_OK : DV_E_FORMATETC; }
-static HRESULT STDMETHODCALLTYPE fd_canonical(IDataObject *This, FORMATETC *in, FORMATETC *out) { (void)This; if (out) { *out = *in; out->ptd = NULL; } return DATA_S_SAMEFORMATETC; }
+static HRESULT STDMETHODCALLTYPE fd_querygetdata(IDataObject *This, FORMATETC *fmt) { (void)This; return fd_validate_format(fmt); }
+static HRESULT STDMETHODCALLTYPE fd_canonical(IDataObject *This, FORMATETC *in, FORMATETC *out)
+{
+    (void)This;
+    if (!in || !out) return E_POINTER;
+    *out = *in;
+    out->ptd = NULL;
+    return DATA_S_SAMEFORMATETC;
+}
 static HRESULT STDMETHODCALLTYPE fd_setdata(IDataObject *This, FORMATETC *fmt, STGMEDIUM *m, BOOL rel) { (void)This; (void)fmt; (void)m; (void)rel; return E_NOTIMPL; }
 static HRESULT STDMETHODCALLTYPE fd_enum(IDataObject *This, DWORD dir, IEnumFORMATETC **out)
 {

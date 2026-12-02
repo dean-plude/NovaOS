@@ -32,6 +32,10 @@ struct ExplorerBreadcrumb {
     HFONT font;
 };
 
+#define EXPLORER_BREADCRUMB_SEPARATOR_BASE 6000
+static BOOL show_children(ExplorerBreadcrumb *breadcrumb, unsigned index,
+                          const RECT *button_rect);
+
 static BOOL copy_path(WCHAR destination[MAX_PATH], LPCWSTR source)
 {
     if (!source) return FALSE;
@@ -61,14 +65,6 @@ static BOOL add_segment(ExplorerBreadcrumbSegment *segments, unsigned *count,
                          ? 0 : I_IMAGENONE;
     ++*count;
     return TRUE;
-}
-
-static BOOL is_filesystem_path(LPCWSTR path)
-{
-    if (!path || !path[0]) return FALSE;
-    if (((path[0] >= L'A' && path[0] <= L'Z') || (path[0] >= L'a' && path[0] <= L'z')) &&
-        path[1] == L':' && (path[2] == L'\\' || path[2] == L'/')) return TRUE;
-    return path[0] == L'\\' && path[1] == L'\\';
 }
 
 static BOOL parse_path(LPCWSTR path, ExplorerBreadcrumbSegment **out_segments, unsigned *out_count)
@@ -156,12 +152,16 @@ static BOOL rebuild_buttons(ExplorerBreadcrumb *breadcrumb,
     SIZE_T chars = 1;
     for (unsigned i = 0; i < count; ++i) {
         SIZE_T label_length = wcslen(segments[i].label);
-        if (chars > SIZE_MAX - label_length - 1) return FALSE;
-        chars += label_length + 1;
+        SIZE_T separator_length = i + 1 < count ? 2 : 0;
+        if (chars > SIZE_MAX - label_length - 1 - separator_length) return FALSE;
+        chars += label_length + 1 + separator_length;
     }
-    if (chars > SIZE_MAX / sizeof(WCHAR) || count > SIZE_MAX / sizeof(TBBUTTON)) return FALSE;
+    unsigned button_count = count * 2 - 1;
+    if (chars > SIZE_MAX / sizeof(WCHAR) ||
+        button_count > SIZE_MAX / sizeof(TBBUTTON)) return FALSE;
     WCHAR *labels = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, chars * sizeof(WCHAR));
-    TBBUTTON *buttons = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (SIZE_T)count * sizeof(*buttons));
+    TBBUTTON *buttons = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                                  (SIZE_T)button_count * sizeof(*buttons));
     if (!labels || !buttons) {
         if (labels) HeapFree(GetProcessHeap(), 0, labels);
         if (buttons) HeapFree(GetProcessHeap(), 0, buttons);
@@ -172,20 +172,33 @@ static BOOL rebuild_buttons(ExplorerBreadcrumb *breadcrumb,
         SIZE_T length = wcslen(segments[i].label);
         memcpy(labels + offset, segments[i].label, (length + 1) * sizeof(WCHAR));
         offset += length + 1;
+        if (i + 1 < count) {
+            labels[offset++] = L'›';
+            labels[offset++] = 0;
+        }
     }
 
     delete_buttons(breadcrumb);
     int first_string = (int)SendMessageW(breadcrumb->toolbar, TB_ADDSTRINGW, 0, (LPARAM)labels);
     BOOL ok = first_string >= 0;
     for (unsigned i = 0; ok && i < count; ++i) {
-        buttons[i].iBitmap = breadcrumb->images ? segments[i].image : I_IMAGENONE;
-        buttons[i].idCommand = EXPLORER_BREADCRUMB_COMMAND_BASE + (int)i;
-        buttons[i].fsState = TBSTATE_ENABLED;
-        buttons[i].fsStyle = BTNS_AUTOSIZE | BTNS_SHOWTEXT;
-        if (is_filesystem_path(segments[i].path)) buttons[i].fsStyle |= BTNS_DROPDOWN;
-        buttons[i].iString = first_string + (int)i;
+        unsigned segment_button = i * 2;
+        buttons[segment_button].iBitmap = breadcrumb->images ? segments[i].image : I_IMAGENONE;
+        buttons[segment_button].idCommand = EXPLORER_BREADCRUMB_COMMAND_BASE + (int)i;
+        buttons[segment_button].fsState = TBSTATE_ENABLED;
+        buttons[segment_button].fsStyle = BTNS_AUTOSIZE | BTNS_SHOWTEXT;
+        buttons[segment_button].iString = first_string + (int)segment_button;
+        if (i + 1 < count) {
+            unsigned separator_button = segment_button + 1;
+            buttons[separator_button].iBitmap = I_IMAGENONE;
+            buttons[separator_button].idCommand = EXPLORER_BREADCRUMB_SEPARATOR_BASE + (int)i;
+            buttons[separator_button].fsState = TBSTATE_ENABLED;
+            buttons[separator_button].fsStyle = BTNS_AUTOSIZE | BTNS_SHOWTEXT | BTNS_NOPREFIX;
+            buttons[separator_button].iString = first_string + (int)separator_button;
+        }
     }
-    if (ok) ok = SendMessageW(breadcrumb->toolbar, TB_ADDBUTTONSW, count, (LPARAM)buttons) != 0;
+    if (ok) ok = SendMessageW(breadcrumb->toolbar, TB_ADDBUTTONSW, button_count,
+                               (LPARAM)buttons) != 0;
     if (!ok) delete_buttons(breadcrumb);
     else {
         SendMessageW(breadcrumb->toolbar, TB_AUTOSIZE, 0, 0);
@@ -355,7 +368,18 @@ static BOOL navigate_to(ExplorerBreadcrumb *breadcrumb, LPCWSTR path)
 
 BOOL ExplorerBreadcrumbHandleCommand(ExplorerBreadcrumb *breadcrumb, int command_id)
 {
-    if (!breadcrumb || command_id < EXPLORER_BREADCRUMB_COMMAND_BASE) return FALSE;
+    if (!breadcrumb) return FALSE;
+    if (command_id >= EXPLORER_BREADCRUMB_SEPARATOR_BASE &&
+        command_id < EXPLORER_BREADCRUMB_SEPARATOR_BASE + (int)breadcrumb->segment_count) {
+        unsigned index = (unsigned)(command_id - EXPLORER_BREADCRUMB_SEPARATOR_BASE);
+        if (index + 1 >= breadcrumb->segment_count) return FALSE;
+        RECT button_rect;
+        int button_index = (int)(index * 2 + 1);
+        if (!SendMessageW(breadcrumb->toolbar, TB_GETITEMRECT, button_index,
+                          (LPARAM)&button_rect)) return FALSE;
+        return show_children(breadcrumb, index, &button_rect);
+    }
+    if (command_id < EXPLORER_BREADCRUMB_COMMAND_BASE) return FALSE;
     unsigned index = (unsigned)(command_id - EXPLORER_BREADCRUMB_COMMAND_BASE);
     if (index >= breadcrumb->segment_count) return FALSE;
     return navigate_to(breadcrumb, breadcrumb->segments[index].path);

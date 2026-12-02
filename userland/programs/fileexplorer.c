@@ -726,8 +726,23 @@ static void apply_sort(HWND w, ExplorerSortMode mode, BOOL descending)
         return;
     }
     if (home_view) {
+        WCHAR selected[MAX_PATH] = L"";
+        if (!selected_path(selected)) selected[0] = 0;
         home_sort_override = TRUE;
-        show_home(w);
+        if (show_home(w) && selected[0]) {
+            selection = -1;
+            for (SIZE_T i = 0; i < recent_items.count; ++i) {
+                if (CompareStringOrdinal(selected, -1, recent_items.entries[i].path, -1,
+                                         TRUE) == CSTR_EQUAL) {
+                    selection = (int)i;
+                    break;
+                }
+            }
+            populate_home_list();
+            preview_selection = -1;
+            update_preview_panel(w);
+            update_command_bar();
+        }
         return;
     }
     WCHAR selected[MAX_PATH] = L"";
@@ -1186,6 +1201,15 @@ static void size_text(WCHAR *text, int capacity, ULONGLONG bytes)
     MultiByteToWideChar(CP_UTF8, 0, narrow, -1, text, capacity);
 }
 
+static void format_modified_time(const FILETIME *value, WCHAR *text, int capacity)
+{
+    text[0] = 0;
+    if (!value || !capacity) return;
+    SYSTEMTIME modified;
+    if (FileTimeToSystemTime(value, &modified))
+        GetDateFormatW(LOCALE_USER_DEFAULT, DATE_SHORTDATE, &modified, NULL, text, capacity);
+}
+
 static HIMAGELIST build_image_list(int source, int size)
 {
     HIMAGELIST images = ImageList_Create(px(size), px(size), ILC_COLOR32 | ILC_MASK, 0, 16);
@@ -1233,7 +1257,7 @@ static void install_image_lists(BOOL recent)
 static void populate_file_list(void)
 {
     if (!file_list) return;
-    static const WCHAR *labels[] = {L"Name", L"Type", L"Size"};
+    static const WCHAR *labels[] = {L"Name", L"Date modified", L"Type", L"Size"};
     for (int i = 0; i < ARRAYSIZE(labels); ++i) {
         LVCOLUMNW column = {.mask = LVCF_TEXT, .pszText = (LPWSTR)labels[i]};
         SendMessageW(file_list, LVM_SETCOLUMNW, i, (LPARAM)&column);
@@ -1247,18 +1271,21 @@ static void populate_file_list(void)
                         .pszText = entry->name, .iImage = images_ready ? (int)i : -1};
         if (SendMessageW(file_list, LVM_INSERTITEMW, 0, (LPARAM)&item) < 0) break;
 
-        WCHAR type[MAX_PATH];
-        if (!directory.path[0]) wcscpy(type, L"Drive");
-        else wcscpy(type, (entry->attributes & FILE_ATTRIBUTE_DIRECTORY) ? L"Folder" : L"File");
+        WCHAR modified[64];
+        format_modified_time(&entry->last_write, modified, ARRAYSIZE(modified));
         item.iSubItem = 1;
-        item.pszText = type;
+        item.pszText = modified;
+        SendMessageW(file_list, LVM_SETITEMTEXTW, i, (LPARAM)&item);
+
+        item.iSubItem = 2;
+        item.pszText = entry->type_name;
         SendMessageW(file_list, LVM_SETITEMTEXTW, i, (LPARAM)&item);
 
         WCHAR size[48];
         if (!directory.path[0] && entry->capacity_known) size_text(size, ARRAYSIZE(size), entry->free_bytes);
         else if (entry->attributes & FILE_ATTRIBUTE_DIRECTORY) size[0] = 0;
         else size_text(size, ARRAYSIZE(size), entry->bytes);
-        item.iSubItem = 2;
+        item.iSubItem = 3;
         item.pszText = size;
         SendMessageW(file_list, LVM_SETITEMTEXTW, i, (LPARAM)&item);
     }
@@ -1272,7 +1299,7 @@ static void populate_file_list(void)
 static void populate_home_list(void)
 {
     if (!file_list) return;
-    static const WCHAR *labels[] = {L"Name", L"Location", L"Modified"};
+    static const WCHAR *labels[] = {L"Name", L"Location", L"Date modified", L"Type"};
     for (int i = 0; i < ARRAYSIZE(labels); ++i) {
         LVCOLUMNW column = {.mask = LVCF_TEXT, .pszText = (LPWSTR)labels[i]};
         SendMessageW(file_list, LVM_SETCOLUMNW, i, (LPARAM)&column);
@@ -1288,13 +1315,18 @@ static void populate_home_list(void)
         item.iSubItem = 1;
         item.pszText = entry->path;
         SendMessageW(file_list, LVM_SETITEMTEXTW, i, (LPARAM)&item);
-        SYSTEMTIME modified;
         WCHAR date[64] = L"";
-        if (FileTimeToSystemTime(&entry->updated, &modified))
-            GetDateFormatW(LOCALE_USER_DEFAULT, DATE_SHORTDATE, &modified, NULL,
-                           date, ARRAYSIZE(date));
+        format_modified_time(&entry->updated, date, ARRAYSIZE(date));
         item.iSubItem = 2;
         item.pszText = date;
+        SendMessageW(file_list, LVM_SETITEMTEXTW, i, (LPARAM)&item);
+        SHFILEINFOW info = {0};
+        WCHAR type[80] = L"File";
+        if (SHGetFileInfoW(entry->path, entry->attributes, &info, sizeof(info),
+                           SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES) && info.szTypeName[0])
+            lstrcpynW(type, info.szTypeName, ARRAYSIZE(type));
+        item.iSubItem = 3;
+        item.pszText = type;
         SendMessageW(file_list, LVM_SETITEMTEXTW, i, (LPARAM)&item);
     }
     if (selection >= 0 && (SIZE_T)selection < recent_items.count) {
@@ -1308,7 +1340,7 @@ static void populate_home_list(void)
 static void populate_search_list(void)
 {
     if (!file_list) return;
-    static const WCHAR *labels[] = {L"Name", L"Location", L"Size"};
+    static const WCHAR *labels[] = {L"Name", L"Location", L"Date modified", L"Size"};
     for (int i = 0; i < ARRAYSIZE(labels); ++i) {
         LVCOLUMNW column = {.mask = LVCF_TEXT, .pszText = (LPWSTR)labels[i]};
         SendMessageW(file_list, LVM_SETCOLUMNW, i, (LPARAM)&column);
@@ -1324,10 +1356,15 @@ static void populate_search_list(void)
         item.iSubItem = 1;
         item.pszText = entry->path;
         SendMessageW(file_list, LVM_SETITEMTEXTW, i, (LPARAM)&item);
+        WCHAR date[64];
+        format_modified_time(&entry->entry.last_write, date, ARRAYSIZE(date));
+        item.iSubItem = 2;
+        item.pszText = date;
+        SendMessageW(file_list, LVM_SETITEMTEXTW, i, (LPARAM)&item);
         WCHAR size[48];
         if (entry->entry.attributes & FILE_ATTRIBUTE_DIRECTORY) size[0] = 0;
         else size_text(size, ARRAYSIZE(size), entry->entry.bytes);
-        item.iSubItem = 2;
+        item.iSubItem = 3;
         item.pszText = size;
         SendMessageW(file_list, LVM_SETITEMTEXTW, i, (LPARAM)&item);
     }
@@ -1565,7 +1602,7 @@ static void layout_file_list(HWND w)
 
 static void scale_file_list_columns(void)
 {
-    static const int widths[] = {360, 140, 120};
+    static const int widths[] = {300, 150, 150, 110};
     if (!file_list) return;
     for (int i = 0; i < ARRAYSIZE(widths); ++i)
         SendMessageW(file_list, LVM_SETCOLUMNWIDTH, i, px(widths[i]));
@@ -2240,9 +2277,9 @@ static BOOL create_file_list(HWND w)
     SetWindowSubclass(file_list, file_list_keys, 1, (DWORD_PTR)w);
     SendMessageW(file_list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0,
                  LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP);
-    const WCHAR *labels[] = {L"Name", L"Type", L"Size"};
-    const int widths[] = {360, 140, 120};
-    for (int i = 0; i < 3; ++i) {
+    const WCHAR *labels[] = {L"Name", L"Date modified", L"Type", L"Size"};
+    const int widths[] = {300, 150, 150, 110};
+    for (int i = 0; i < ARRAYSIZE(labels); ++i) {
         LVCOLUMNW column = {.mask = LVCF_TEXT | LVCF_WIDTH, .cx = px(widths[i]), .pszText = (LPWSTR)labels[i]};
         if (SendMessageW(file_list, LVM_INSERTCOLUMNW, i, (LPARAM)&column) < 0) {
             DestroyWindow(file_list);
@@ -2380,6 +2417,30 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             break;
         }
         if (header->hwndFrom != file_list) break;
+        if (header->code == LVN_COLUMNCLICK) {
+            NMLISTVIEW *column = (NMLISTVIEW *)lp;
+            ExplorerSortMode mode;
+            if (home_view) {
+                if (column->iSubItem == 0) mode = EXPLORER_SORT_NAME;
+                else if (column->iSubItem == 2) mode = EXPLORER_SORT_DATE_MODIFIED;
+                else if (column->iSubItem == 3) mode = EXPLORER_SORT_TYPE;
+                else return 0; /* Recent has no filesystem-backed location sort key. */
+            } else if (search_view) {
+                if (column->iSubItem == 0) mode = EXPLORER_SORT_NAME;
+                else if (column->iSubItem == 2) mode = EXPLORER_SORT_DATE_MODIFIED;
+                else if (column->iSubItem == 3) mode = EXPLORER_SORT_SIZE;
+                else return 0; /* Search Location is descriptive, not a sort key. */
+            } else {
+                if (column->iSubItem == 0) mode = EXPLORER_SORT_NAME;
+                else if (column->iSubItem == 1) mode = EXPLORER_SORT_DATE_MODIFIED;
+                else if (column->iSubItem == 2) mode = EXPLORER_SORT_TYPE;
+                else if (column->iSubItem == 3) mode = EXPLORER_SORT_SIZE;
+                else return 0;
+            }
+            BOOL descending = sort_mode == mode ? !sort_descending : FALSE;
+            apply_sort(w, mode, descending);
+            return 0;
+        }
         if (header->code == NM_RCLICK) {
             POINT point;
             GetCursorPos(&point);

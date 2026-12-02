@@ -896,6 +896,8 @@ static LRESULT CALLBACK navigation_keys(HWND h, UINT message, WPARAM wp, LPARAM 
                                          UINT_PTR subclass, DWORD_PTR parent)
 {
     (void)subclass;
+    if (message == WM_KEYDOWN && wp == 'N' && GetKeyState(VK_CONTROL) < 0)
+        return SendMessageW((HWND)parent, message, wp, lp);
     if (message == WM_KEYDOWN && wp == VK_F11)
         return SendMessageW((HWND)parent, message, wp, lp);
     return DefSubclassProc(h, message, wp, lp);
@@ -1860,17 +1862,20 @@ static BOOL collect_selected_paths(WCHAR (**paths)[MAX_PATH], UINT *count)
 
 static void open_item(HWND w)
 {
+    int row = focused_or_selected_row();
     WCHAR path[MAX_PATH];
-    if (!selected_path(path)) return;
-    DWORD attributes = search_view ? search_results.results[selection].entry.attributes :
-                       home_view ? recent_items.entries[selection].attributes :
-                                   directory.entries[selection].attributes;
+    if (!selected_path_at(row, path)) return;
+    DWORD attributes = search_view ? search_results.results[row].entry.attributes :
+                       home_view ? recent_items.entries[row].attributes :
+                                   directory.entries[row].attributes;
     if (attributes & FILE_ATTRIBUTE_DIRECTORY) {
         navigate(w, path, true);
         return;
     }
+    WCHAR working_directory[MAX_PATH];
+    if (lstrcpynW(working_directory, path, MAX_PATH)) ExplorerParentPath(working_directory);
     SHELLEXECUTEINFOW open = {.cbSize = sizeof(open), .hwnd = w, .lpVerb = L"open", .lpFile = path,
-                             .lpDirectory = directory.path, .nShow = SW_SHOWNORMAL};
+                             .lpDirectory = working_directory, .nShow = SW_SHOWNORMAL};
     if (ShellExecuteExW(&open) || GetLastError() == ERROR_CANCELLED) return;
     if (GetLastError() == ERROR_NO_ASSOCIATION) {
         open.lpVerb = L"edit";
@@ -2205,6 +2210,8 @@ static LRESULT CALLBACK address_bar_keys(HWND h, UINT msg, WPARAM wp, LPARAM lp,
     }
     if (msg == WM_KEYDOWN && wp == VK_TAB && GetKeyState(VK_CONTROL) < 0)
         return SendMessageW((HWND)parent, msg, wp, lp);
+    if (msg == WM_KEYDOWN && wp == 'N' && GetKeyState(VK_CONTROL) < 0)
+        return SendMessageW((HWND)parent, msg, wp, lp);
     if (msg == WM_KEYDOWN && wp == VK_F11)
         return SendMessageW((HWND)parent, msg, wp, lp);
     return DefSubclassProc(h, msg, wp, lp);
@@ -2225,6 +2232,8 @@ static LRESULT CALLBACK search_bar_keys(HWND h, UINT msg, WPARAM wp, LPARAM lp,
         return 0;
     }
     if (msg == WM_KEYDOWN && wp == VK_TAB && GetKeyState(VK_CONTROL) < 0)
+        return SendMessageW((HWND)parent, msg, wp, lp);
+    if (msg == WM_KEYDOWN && wp == 'N' && GetKeyState(VK_CONTROL) < 0)
         return SendMessageW((HWND)parent, msg, wp, lp);
     if (msg == WM_KEYDOWN && wp == VK_F11)
         return SendMessageW((HWND)parent, msg, wp, lp);
@@ -2285,7 +2294,7 @@ static LRESULT CALLBACK file_list_keys(HWND h, UINT msg, WPARAM wp, LPARAM lp,
         bool control = GetKeyState(VK_CONTROL) < 0;
         bool alt = GetKeyState(VK_MENU) < 0;
         if ((control && (wp == 'C' || wp == 'X' || wp == 'V')) ||
-            (control && (wp == 'A' || wp == 'F' || wp == 'L' || wp == 'T' || wp == 'W')) ||
+            (control && (wp == 'A' || wp == 'F' || wp == 'L' || wp == 'N' || wp == 'T' || wp == 'W')) ||
             (control && wp == VK_TAB) ||
             (alt && (wp == VK_LEFT || wp == VK_RIGHT)) || wp == VK_BACK ||
             wp == VK_RETURN || wp == VK_F5 || wp == VK_F2 || wp == VK_DELETE ||
@@ -2323,6 +2332,25 @@ static void toggle_fullscreen_maximize(HWND window)
     }
     if (SetWindowPlacement(window, &saved_fullscreen_placement))
         fullscreen_maximized = FALSE;
+}
+
+static void open_new_explorer_window(void)
+{
+    WCHAR image[MAX_PATH];
+    DWORD length = GetModuleFileNameW(NULL, image, ARRAYSIZE(image));
+    if (!length || length >= ARRAYSIZE(image)) {
+        set_status("Could not locate File Explorer executable");
+        return;
+    }
+    STARTUPINFOW startup = {.cb = sizeof(startup)};
+    PROCESS_INFORMATION process = {0};
+    if (!CreateProcessW(image, NULL, NULL, NULL, FALSE, 0, NULL, NULL,
+                        &startup, &process)) {
+        set_status("Could not open a new Explorer window");
+        return;
+    }
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
 }
 
 static BOOL create_file_list(HWND w)
@@ -2559,6 +2587,10 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         }
         if (GetKeyState(VK_CONTROL) < 0 && wp == 'W') {
             ExplorerTabsHandleCommand(tabs, EXPLORER_TABS_ID_CLOSE);
+            return 0;
+        }
+        if (GetKeyState(VK_CONTROL) < 0 && wp == 'N') {
+            open_new_explorer_window();
             return 0;
         }
         if (GetKeyState(VK_CONTROL) < 0 && wp == 'L') {

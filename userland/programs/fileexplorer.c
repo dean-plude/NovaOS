@@ -71,6 +71,7 @@ static HWND navigation_bar;
 static HIMAGELIST command_images;
 static HWND address_bar;
 static BOOL address_edit_mode;
+static BOOL shell_operation_cancelled;
 static HWND navigation_tree;
 static HWND file_list;
 static ExplorerDropTarget *file_drop_target;
@@ -482,6 +483,7 @@ done:
 
 static BOOL invoke_shell_verb(HWND owner, LPCWSTR verb)
 {
+    shell_operation_cancelled = FALSE;
     WCHAR (*paths)[MAX_PATH] = NULL;
     UINT count = 0;
     if (!verb || !collect_selected_paths(&paths, &count)) return FALSE;
@@ -530,6 +532,7 @@ static BOOL invoke_shell_verb(HWND owner, LPCWSTR verb)
             invoked = SHFileOperationW(&operation) == 0 && !operation.fAnyOperationsAborted;
         } else {
             invoked = TRUE; /* Cancellation is a completed user choice. */
+            shell_operation_cancelled = TRUE;
         }
         HeapFree(GetProcessHeap(), 0, from);
         goto done;
@@ -2749,6 +2752,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             break;
         case CMD_EXPLORER_DELETE:
             if (!invoke_shell_verb(w, L"delete")) set_status("Could not delete selection");
+            else if (shell_operation_cancelled) break;
             else if (home_view) populate_home_list();
             else if (search_view) start_search(w);
             else refresh_directory(w);
@@ -2967,6 +2971,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         }
         if (wp == VK_DELETE) {
             if (!invoke_shell_verb(w, L"delete")) set_status("Could not delete selection");
+            else if (shell_operation_cancelled) return 0;
             else if (home_view) populate_home_list();
             else if (search_view) start_search(w);
             else refresh_directory(w);

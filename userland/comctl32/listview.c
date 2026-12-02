@@ -1580,9 +1580,7 @@ static LRESULT header_notify(HWND h, LV *s, NMHDR *nm)
     case HDN_ITEMCHANGEDW:
         if (hn->iItem >= 0 && hn->iItem < s->ncol && hn->pitem && (hn->pitem->mask & HDI_WIDTH)) {
             s->col[hn->iItem].cx = hn->pitem->cxy;
-            s->suppress_invalidate = (lp & LVSICF_NOINVALIDATEALL) != 0;
             update_scroll(h, s);
-            s->suppress_invalidate = FALSE;
             InvalidateRect(h, NULL, TRUE);
         }
         return r;
@@ -1754,7 +1752,9 @@ LRESULT CALLBACK ListViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
              * their count as part of a larger redraw.  The scroll ranges
              * still need to follow the new count, but the caller owns the
              * repaint in that case. */
+            s->suppress_invalidate = (lp & LVSICF_NOINVALIDATEALL) != 0;
             update_scroll(h, s);
+            s->suppress_invalidate = FALSE;
             if (!(lp & LVSICF_NOINVALIDATEALL)) InvalidateRect(h, NULL, TRUE);
         } else if ((int)wp > s->cap) {
             LItem *p = realloc(s->it, sizeof(LItem) * (size_t)wp);

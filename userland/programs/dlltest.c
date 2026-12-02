@@ -1775,6 +1775,8 @@ static void shell_recycle_bin_contract(void)
     CHECK(Shell32RecyclePayloadPath(entry_id, payload) == S_OK &&
           GetFileAttributesW(payload) != INVALID_FILE_ATTRIBUTES);
     CHECK(Shell32RecyclePayloadPath(L"invalid", payload) == E_INVALIDARG);
+    WCHAR restore_entry_id[40];
+    lstrcpynW(restore_entry_id, entry_id, ARRAYSIZE(restore_entry_id));
     CHECK(Shell32RecycleQuery(L"C:\\", FALSE, 1, entry_id, display_name, original_path,
                               &item_bytes, &item_attributes) == HRESULT_FROM_WIN32(ERROR_NO_MORE_FILES));
     swprintf(restored_dir, MAX_PATH, L"%ls\\restored", root);
@@ -1785,7 +1787,7 @@ static void shell_recycle_bin_contract(void)
         printf("[TEST] restore override create=%u attrs=%08lx error=%lu\n", restored_dir_created,
                (unsigned long)restored_dir_attributes, (unsigned long)GetLastError());
     CHECK(restored_dir_created);
-    HRESULT restore_result = Shell32RecycleRestore(entry_id, restored_dir);
+    HRESULT restore_result = Shell32RecycleRestore(restore_entry_id, restored_dir);
     DWORD restore_error = GetLastError();
     BOOL restore_matches = shell_test_file_matches(restored_path, "recycle fixture");
     if (restore_result != S_OK || !restore_matches)

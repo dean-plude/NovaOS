@@ -437,7 +437,10 @@ static void show_shell_context_menu(HWND owner)
 {
     WCHAR (*paths)[MAX_PATH] = NULL;
     UINT count = 0;
-    if (!collect_selected_paths(&paths, &count)) return;
+    if (!collect_selected_paths(&paths, &count)) {
+        set_status("No selected items for context menu");
+        return;
+    }
     void **pidls = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (SIZE_T)count * sizeof(*pidls));
     const void **last_items = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
                                         (SIZE_T)count * sizeof(*last_items));
@@ -453,7 +456,10 @@ static void show_shell_context_menu(HWND owner)
             set_status("Shell menu requires items from the same folder");
             goto done;
         }
-        if (FAILED(SHParseDisplayName(paths[i], NULL, &pidls[i], 0, NULL)) || !pidls[i]) goto done;
+        if (FAILED(SHParseDisplayName(paths[i], NULL, &pidls[i], 0, NULL)) || !pidls[i]) {
+            set_status("Could not resolve selected item for context menu");
+            goto done;
+        }
     }
     for (UINT i = 1; i < count; ++i) {
         const BYTE *item = pidls[i];
@@ -467,7 +473,10 @@ static void show_shell_context_menu(HWND owner)
     }
     ExplorerShellFolder *folder = NULL;
     if (FAILED(SHBindToParent(pidls[0], &IID_EXPLORER_SHELL_FOLDER,
-                              (void **)&folder, &last_items[0])) || !folder) goto done;
+                              (void **)&folder, &last_items[0])) || !folder) {
+        set_status("Could not bind selected item context menu");
+        goto done;
+    }
     IContextMenu *context = NULL;
     ExplorerGetUIObjectOf get_ui = (ExplorerGetUIObjectOf)folder->lpVtbl[10];
     HRESULT hr = get_ui(folder, owner, count, last_items, &IID_IContextMenu,
@@ -489,7 +498,7 @@ static void show_shell_context_menu(HWND owner)
                 if (FAILED(context->lpVtbl->InvokeCommand(context, &invoke)))
                     set_status("Shell command failed");
             }
-        }
+        } else set_status("Could not create selected item context menu");
         if (menu) DestroyMenu(menu);
         context->lpVtbl->Release(context);
     }
@@ -510,23 +519,37 @@ static void show_shell_background_menu(HWND owner)
     ExplorerShellFolder *desktop = NULL, *folder = NULL;
     IContextMenu *context = NULL;
     HMENU menu = NULL;
-    if (FAILED(SHGetDesktopFolder((void **)&desktop)) || !desktop) goto done;
+    if (FAILED(SHGetDesktopFolder((void **)&desktop)) || !desktop) {
+        set_status("Could not open folder context menu");
+        goto done;
+    }
     static const GUID iid_folder = {0x000214e6, 0x0000, 0x0000,
         {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
     if (directory.path[0]) {
-        if (FAILED(SHParseDisplayName(directory.path, NULL, &pidl, 0, NULL)) || !pidl) goto done;
+        if (FAILED(SHParseDisplayName(directory.path, NULL, &pidl, 0, NULL)) || !pidl) {
+            set_status("Could not resolve current folder context menu");
+            goto done;
+        }
         ExplorerBindToObject bind = (ExplorerBindToObject)desktop->lpVtbl[5];
-        if (FAILED(bind(desktop, pidl, NULL, &iid_folder, (void **)&folder)) || !folder) goto done;
+        if (FAILED(bind(desktop, pidl, NULL, &iid_folder, (void **)&folder)) || !folder) {
+            set_status("Could not bind current folder context menu");
+            goto done;
+        }
     } else {
         folder = desktop;
         ((ULONG (STDMETHODCALLTYPE *)(ExplorerShellFolder *))desktop->lpVtbl[1])(desktop);
     }
     ExplorerCreateViewObject create_view = (ExplorerCreateViewObject)folder->lpVtbl[8];
-    if (FAILED(create_view(folder, owner, &IID_IContextMenu, (void **)&context)) || !context)
+    if (FAILED(create_view(folder, owner, &IID_IContextMenu, (void **)&context)) || !context) {
+        set_status("Could not create current folder context menu");
         goto done;
+    }
     menu = CreatePopupMenu();
     if (!menu || FAILED(context->lpVtbl->QueryContextMenu(context, menu, 0, 1, 0x7fff,
-                                                           CMF_NORMAL))) goto done;
+                                                           CMF_NORMAL))) {
+        set_status("Could not build current folder context menu");
+        goto done;
+    }
     POINT point;
     GetCursorPos(&point);
     UINT command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON,

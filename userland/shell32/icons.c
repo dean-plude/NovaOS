@@ -13,7 +13,7 @@
 enum { IC_FILE, IC_FOLDER, IC_FOLDER_OPEN, IC_EXE, IC_TEXT, IC_ARCHIVE, IC_IMAGE, IC_DLL, IC_DRIVE,
        IC_RENAME, IC_HOME, IC_CLOUD,
        IC_DESKTOP, IC_DELETE, IC_RECYCLE, IC_RECYCLE_FULL, IC_NETWORK,
-       IC_VIEW_LIST, IC_VIEW_DETAILS, IC_MORE, IC_COUNT };
+       IC_VIEW_LIST, IC_VIEW_DETAILS, IC_MORE, IC_MENU, IC_COUNT };
 
 static HIMAGELIST g_list[2];            /* large, small */
 
@@ -142,9 +142,18 @@ static void draw(Canvas *c, int kind)
     case IC_MORE: {
         /* Three evenly spaced dots for the Explorer overflow command. */
         const DWORD ink = 0xFF303236u;
-        fill(c, 2, 7, 5, 10, ink);
-        fill(c, 7, 7, 10, 10, ink);
-        fill(c, 12, 7, 15, 10, ink);
+        fill(c, 2, 7, 4, 9, ink);
+        fill(c, 7, 7, 9, 9, ink);
+        fill(c, 12, 7, 14, 9, ink);
+        break;
+    }
+    case IC_MENU: {
+        /* Four thin rows matching the Details command glyph in Explorer. */
+        const DWORD ink = 0xFF303236u;
+        fill(c, 1, 3, 15, 4, ink);
+        fill(c, 1, 6, 15, 7, ink);
+        fill(c, 1, 9, 15, 10, ink);
+        fill(c, 1, 12, 15, 13, ink);
         break;
     }
     case IC_EXE:
@@ -306,6 +315,7 @@ int sys_stock_icon_index(SHSTOCKICONID id)
     case SIID_NOVA_VIEW_LIST: return IC_VIEW_LIST;
     case SIID_NOVA_VIEW_DETAILS: return IC_VIEW_DETAILS;
     case SIID_NOVA_MORE: return IC_MORE;
+    case SIID_NOVA_MENU: return IC_MENU;
     default: return -1;
     }
 }

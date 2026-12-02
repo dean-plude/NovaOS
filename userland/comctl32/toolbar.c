@@ -398,17 +398,32 @@ static void paint(HWND h, TB *s, HDC dc)
         RECT main = box;
         int part = dd ? TP_SPLITBUTTON : TP_BUTTON;
         if (dd) main.right = r.right - DDARROW;
-        BOOL themed = control_theme_background(theme, dc, part, state, &main);
+        /* Compact checked image buttons use the common native selected state. */
+        BOOL compact_checked = checked && !hot && !(b->style & BTNS_SHOWTEXT);
+        BOOL themed = !compact_checked && control_theme_background(theme, dc, part, state, &main);
         if (!themed) {
             part = TP_BUTTON;
-            themed = dd && control_theme_background(theme, dc, part, state, &box);
+            themed = !compact_checked && dd && control_theme_background(theme, dc, part, state, &box);
         }
         if (!themed) {
             if (checked && !hot && (b->style & BTNS_SHOWTEXT)) {
                 cc_fill(dc, &box, RGB(209, 227, 245));
                 cc_frame(dc, &box, RGB(145, 195, 228));
             } else if (checked && !hot) {
-                cc_fill(dc, &box, RGB(221, 221, 221));
+                if (compact_checked) {
+                    HBRUSH brush = CreateSolidBrush(RGB(221, 221, 221));
+                    HPEN pen = CreatePen(PS_SOLID, 1, RGB(221, 221, 221));
+                    if (brush && pen) {
+                        HGDIOBJ old_brush = SelectObject(dc, brush);
+                        HGDIOBJ old_pen = SelectObject(dc, pen);
+                        RoundRect(dc, box.left, box.top, box.right, box.bottom,
+                                  8 * cc_k(h), 8 * cc_k(h));
+                        SelectObject(dc, old_pen);
+                        SelectObject(dc, old_brush);
+                    } else cc_fill(dc, &box, RGB(221, 221, 221));
+                    if (pen) DeleteObject(pen);
+                    if (brush) DeleteObject(brush);
+                } else cc_fill(dc, &box, RGB(221, 221, 221));
             } else if (down) { cc_fill(dc, &box, checked && !hot ? RGB(204, 228, 247) : RGB(188, 220, 244)); cc_frame(dc, &box, RGB(122, 170, 213)); }
             else if (hot) { cc_fill(dc, &box, RGB(229, 243, 255)); cc_frame(dc, &box, RGB(204, 232, 255)); }
             else if (!flat) cc_frame(dc, &box, RGB(208, 208, 208));
@@ -422,7 +437,7 @@ static void paint(HWND h, TB *s, HDC dc)
             }
             content.right = a.left;
         }
-        if (down) OffsetRect(&content, 1, 1);
+        if (pressed) OffsetRect(&content, 1, 1);
         const WCHAR *t = btn_text(s, b);
         int show_text = t && t[0] && s->max_rows != 0 && (!(st & TBSTYLE_LIST) || !(s->ex & TBSTYLE_EX_MIXEDBUTTONS) || (b->style & BTNS_SHOWTEXT));
         HIMAGELIST il = !enabled && s->dis_il ? s->dis_il : hot && s->hot_il ? s->hot_il : s->il;

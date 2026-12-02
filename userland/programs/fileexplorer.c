@@ -723,9 +723,6 @@ static void update_command_bar(void)
     SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_NEW_MENU,
                  MAKELONG(!home_view && !search_view && directory.path[0] != 0, 0));
     SendMessageW(command_bar, TB_ENABLEBUTTON, CMD_EXPLORER_MORE, MAKELONG(TRUE, 0));
-    if (command_end_bar)
-        SendMessageW(command_end_bar, TB_CHECKBUTTON, CMD_EXPLORER_VIEW_DETAILS,
-                     list_style == LVS_REPORT);
 }
 
 static UINT show_popup(HWND owner, HWND toolbar, int command)
@@ -2550,12 +2547,13 @@ static BOOL create_command_end_bar(HWND w)
     if (!command_end_bar) return FALSE;
     SendMessageW(command_end_bar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
     SendMessageW(command_end_bar, CCM_SETBKCOLOR, 0, RGB(243, 243, 243));
-    command_end_images = ImageList_Create(px(20), px(20), ILC_COLOR32 | ILC_MASK, 2, 0);
+    command_end_images = ImageList_Create(px(16), px(16), ILC_COLOR32 | ILC_MASK, 2, 0);
     if (command_end_images) {
-        static const SHSTOCKICONID icons[] = {SIID_NOVA_VIEW_LIST, SIID_NOVA_MORE};
+        static const SHSTOCKICONID icons[] = {SIID_NOVA_MENU, SIID_NOVA_MORE};
         for (unsigned i = 0; i < ARRAYSIZE(icons); ++i) {
             SHSTOCKICONINFO icon = {.cbSize = sizeof(icon)};
-            if (SUCCEEDED(SHGetStockIconInfo(icons[i], SHGSI_ICON, &icon)) && icon.hIcon) {
+            if (SUCCEEDED(SHGetStockIconInfo(icons[i],
+                                             SHGSI_ICON | SHGSI_SMALLICON, &icon)) && icon.hIcon) {
                 ImageList_AddIcon(command_end_images, icon.hIcon);
                 DestroyIcon(icon.hIcon);
             }
@@ -2573,7 +2571,7 @@ static BOOL create_command_end_bar(HWND w)
     TBBUTTON buttons[2] = {
         {.iBitmap = command_end_images ? 0 : I_IMAGENONE,
          .idCommand = CMD_EXPLORER_VIEW_DETAILS,
-         .fsState = TBSTATE_ENABLED, .fsStyle = BTNS_BUTTON | BTNS_AUTOSIZE | BTNS_SHOWTEXT | BTNS_CHECK,
+         .fsState = TBSTATE_ENABLED, .fsStyle = BTNS_BUTTON | BTNS_AUTOSIZE | BTNS_SHOWTEXT,
          .iString = first},
         {.iBitmap = command_end_images ? 1 : I_IMAGENONE, .idCommand = CMD_EXPLORER_MORE,
          .fsState = TBSTATE_ENABLED, .fsStyle = BTNS_BUTTON | BTNS_AUTOSIZE,
@@ -2581,8 +2579,6 @@ static BOOL create_command_end_bar(HWND w)
     };
     if (!SendMessageW(command_end_bar, TB_ADDBUTTONSW, ARRAYSIZE(buttons),
                       (LPARAM)buttons)) return FALSE;
-    SendMessageW(command_end_bar, TB_CHECKBUTTON, CMD_EXPLORER_VIEW_DETAILS,
-                 list_style == LVS_REPORT);
     return TRUE;
 }
 

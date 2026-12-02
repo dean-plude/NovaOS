@@ -36,7 +36,7 @@ static const GUID IID_EXPLORER_SHELL_FOLDER = {0x000214e6, 0x0000, 0x0000,
 
 #define EXPLORER_OPTIONS_CLASS L"LuceExplorerOptions"
 #define EXPLORER_OPTIONS_KEY L"Software\\NovaOS\\FileExplorer"
-#define EXPLORER_TABS_HEIGHT 36
+#define EXPLORER_TABS_HEIGHT 48
 #define EXPLORER_NAVIGATION_HEIGHT 40
 #define EXPLORER_COMMAND_HEIGHT 44
 static HWND options_edit;
@@ -969,7 +969,7 @@ static const ExplorerNavigationItem navigation_entries[] = {
     {L"Music", NAV_FOLDER_BASE + QUICK_MUSIC, -2},
     {L"Videos", NAV_FOLDER_BASE + QUICK_VIDEOS, -2},
     {L"", NAV_HEADER, -1},
-    {L"This PC", NAV_THIS_PC, SIID_DESKTOPPC},
+    {L"This PC", NAV_THIS_PC, SIID_DRIVEFIXED},
     {L"Local Disk (C:)", NAV_LOCAL_DISK, SIID_DRIVEFIXED},
     {L"Network", NAV_HEADER, -1},
     {L"Network", NAV_NETWORK, SIID_MYNETWORK},
@@ -2773,6 +2773,9 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         default: break;
         }
         return 0;
+    case WM_DRAWITEM:
+        if (ExplorerTabsDrawItem(tabs, (const DRAWITEMSTRUCT *)lp)) return TRUE;
+        break;
     case WM_EXPLORER_GOTO_ADDRESS:
         navigate_address(w);
         return 0;

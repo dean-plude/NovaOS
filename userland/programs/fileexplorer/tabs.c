@@ -8,6 +8,7 @@
 #define EXPLORER_TAB_LIMIT 128
 #define EXPLORER_TAB_HISTORY 32
 #define EXPLORER_TAB_LABEL 80
+#define EXPLORER_TAB_MIN_WIDTH 200
 #define EXPLORER_TAB_BUTTON_WIDTH 24
 
 typedef struct ExplorerTabState {
@@ -24,6 +25,7 @@ struct ExplorerTabs {
     HWND add_button;
     HWND close_button;
     HIMAGELIST images;
+    HFONT button_font;
     HINSTANCE instance;
     ExplorerTabState *items;
     unsigned count;
@@ -61,10 +63,9 @@ static BOOL label_for_path(LPCWSTR path, WCHAR label[EXPLORER_TAB_LABEL])
         else if (colon && colon[1]) name = colon + 1;
     }
     size_t length = wcslen(name);
-    if (length + 7 >= EXPLORER_TAB_LABEL) length = EXPLORER_TAB_LABEL - 8;
+    if (length >= EXPLORER_TAB_LABEL) length = EXPLORER_TAB_LABEL - 1;
     memcpy(label, name, length * sizeof(*label));
-    for (size_t i = 0; i < 6; ++i) label[length + i] = L' ';
-    label[length + 6] = 0;
+    label[length] = 0;
     return TRUE;
 }
 
@@ -162,10 +163,14 @@ ExplorerTabs *ExplorerTabsCreate(HWND parent, HINSTANCE instance, LPCWSTR initia
 
     tabs->control = CreateWindowExW(0, WC_TABCONTROLW, NULL,
                                     WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS |
-                                        TCS_FOCUSNEVER,
+                                        TCS_FOCUSNEVER | TCS_OWNERDRAWFIXED,
                                     0, 0, 0, 0, parent, NULL, instance, NULL);
     UINT dpi = GetDpiForWindow(parent);
     if (!dpi) dpi = 96;
+    SendMessageW(tabs->control, TCM_SETMINTABWIDTH, 0,
+                 MulDiv(EXPLORER_TAB_MIN_WIDTH, dpi, 96));
+    SendMessageW(tabs->control, TCM_SETPADDING, 0,
+                 MAKELONG(MulDiv(12, dpi, 96), MulDiv(6, dpi, 96)));
     tabs->images = ImageList_Create(MulDiv(16, dpi, 96), MulDiv(16, dpi, 96),
                                    ILC_COLOR32 | ILC_MASK, 1, 0);
     if (tabs->images) {
@@ -181,11 +186,11 @@ ExplorerTabs *ExplorerTabsCreate(HWND parent, HINSTANCE instance, LPCWSTR initia
         }
     }
     tabs->add_button = CreateWindowExW(0, L"BUTTON", L"+",
-                                       WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON | BS_FLAT,
+                                       WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
                                        0, 0, 0, 0, parent,
                                        (HMENU)(INT_PTR)EXPLORER_TABS_ID_ADD, instance, NULL);
-    tabs->close_button = CreateWindowExW(0, L"BUTTON", L"x",
-                                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON | BS_FLAT,
+    tabs->close_button = CreateWindowExW(0, L"BUTTON", L"×",
+                                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
                                          0, 0, 0, 0, parent,
                                          (HMENU)(INT_PTR)EXPLORER_TABS_ID_CLOSE, instance, NULL);
     if (!tabs->control || !tabs->add_button || !tabs->close_button || !add_tab(tabs, initial_path, TRUE)) {
@@ -202,6 +207,7 @@ void ExplorerTabsDestroy(ExplorerTabs *tabs)
     if (tabs->add_button && IsWindow(tabs->add_button)) DestroyWindow(tabs->add_button);
     if (tabs->close_button && IsWindow(tabs->close_button)) DestroyWindow(tabs->close_button);
     if (tabs->images) ImageList_Destroy(tabs->images);
+    if (tabs->button_font) DeleteObject(tabs->button_font);
     if (tabs->items) HeapFree(GetProcessHeap(), 0, tabs->items);
     HeapFree(GetProcessHeap(), 0, tabs);
 }
@@ -217,6 +223,8 @@ void ExplorerTabsLayout(ExplorerTabs *tabs, int x, int y, int width, int height)
     tabs->layout_height = height;
     UINT dpi = GetDpiForWindow(tabs->parent);
     if (!dpi) dpi = 96;
+    SendMessageW(tabs->control, TCM_SETMINTABWIDTH, 0,
+                 MulDiv(EXPLORER_TAB_MIN_WIDTH, dpi, 96));
     int button_width = MulDiv(EXPLORER_TAB_BUTTON_WIDTH, dpi, 96);
     int button_height = MulDiv(28, dpi, 96);
     int gap = MulDiv(4, dpi, 96);
@@ -252,8 +260,18 @@ void ExplorerTabsSetFont(ExplorerTabs *tabs, HFONT font)
 {
     if (!tabs || !font) return;
     SendMessageW(tabs->control, WM_SETFONT, (WPARAM)font, TRUE);
-    SendMessageW(tabs->add_button, WM_SETFONT, (WPARAM)font, TRUE);
-    SendMessageW(tabs->close_button, WM_SETFONT, (WPARAM)font, TRUE);
+    UINT dpi = GetDpiForWindow(tabs->parent);
+    if (!dpi) dpi = 96;
+    HFONT button_font = CreateFontW(-MulDiv(20, dpi, 96), 0, 0, 0, FW_NORMAL,
+                                    FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, 0,
+                                    DEFAULT_PITCH, L"Segoe UI");
+    if (button_font) {
+        if (tabs->button_font) DeleteObject(tabs->button_font);
+        tabs->button_font = button_font;
+    }
+    HFONT display_font = tabs->button_font ? tabs->button_font : font;
+    SendMessageW(tabs->add_button, WM_SETFONT, (WPARAM)display_font, TRUE);
+    SendMessageW(tabs->close_button, WM_SETFONT, (WPARAM)display_font, TRUE);
 }
 
 HWND ExplorerTabsWindow(const ExplorerTabs *tabs) { return tabs ? tabs->control : NULL; }
@@ -398,5 +416,76 @@ BOOL ExplorerTabsHandleCommand(ExplorerTabs *tabs, int command_id)
     SendMessageW(tabs->control, TCM_SETCURSEL, tabs->current, 0);
     ExplorerTabsLayout(tabs, tabs->layout_x, tabs->layout_y,
                        tabs->layout_width, tabs->layout_height);
+    return TRUE;
+}
+
+static COLORREF tab_text_color(UINT state)
+{
+    return GetSysColor((state & (ODS_DISABLED | ODS_GRAYED)) ? COLOR_GRAYTEXT : COLOR_BTNTEXT);
+}
+
+BOOL ExplorerTabsDrawItem(ExplorerTabs *tabs, const DRAWITEMSTRUCT *item)
+{
+    if (!tabs || !item || !item->hDC) return FALSE;
+    HDC dc = item->hDC;
+    if (item->CtlType == ODT_TAB && item->hwndItem == tabs->control) {
+        WCHAR caption[EXPLORER_TAB_LABEL] = {0};
+        TCITEMW tab = {.mask = TCIF_TEXT | TCIF_IMAGE,
+                       .pszText = caption, .cchTextMax = ARRAYSIZE(caption)};
+        SendMessageW(tabs->control, TCM_GETITEMW, item->itemID, (LPARAM)&tab);
+        BOOL selected = (item->itemState & ODS_SELECTED) != 0;
+        if (selected) {
+            COLORREF color = GetSysColor(COLOR_BTNFACE);
+            HBRUSH brush = CreateSolidBrush(color);
+            HPEN pen = CreatePen(PS_SOLID, 1, color);
+            HGDIOBJ old_brush = brush ? SelectObject(dc, brush) : NULL;
+            HGDIOBJ old_pen = pen ? SelectObject(dc, pen) : NULL;
+            RECT r = item->rcItem;
+            InflateRect(&r, -1, -1);
+            int dpi = (int)GetDpiForWindow(tabs->parent);
+            if (dpi <= 0) dpi = 96;
+            RoundRect(dc, r.left, r.top, r.right, r.bottom,
+                      MulDiv(10, dpi, 96), MulDiv(10, dpi, 96));
+            if (old_brush) SelectObject(dc, old_brush);
+            if (old_pen) SelectObject(dc, old_pen);
+            if (brush) DeleteObject(brush);
+            if (pen) DeleteObject(pen);
+        }
+        int dpi = (int)GetDpiForWindow(tabs->parent);
+        if (dpi <= 0) dpi = 96;
+        int x = item->rcItem.left + MulDiv(14, dpi, 96);
+        int icon_size = MulDiv(16, dpi, 96);
+        if (tabs->images && tab.iImage >= 0) {
+            ImageList_Draw(tabs->images, tab.iImage, dc, x,
+                           (item->rcItem.top + item->rcItem.bottom - icon_size) / 2,
+                           ILD_TRANSPARENT);
+            x += icon_size + MulDiv(12, dpi, 96);
+        }
+        RECT text = item->rcItem;
+        text.left = x;
+        text.right -= MulDiv(34, dpi, 96);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, tab_text_color(item->itemState));
+        DrawTextW(dc, caption, -1, &text,
+                  DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
+        return TRUE;
+    }
+    if (item->CtlType != ODT_BUTTON ||
+        (item->CtlID != EXPLORER_TABS_ID_ADD && item->CtlID != EXPLORER_TABS_ID_CLOSE))
+        return FALSE;
+    RECT r = item->rcItem;
+    if (item->itemState & ODS_SELECTED) {
+        HBRUSH brush = GetSysColorBrush(COLOR_3DLIGHT);
+        if (brush) FillRect(dc, &r, brush);
+    } else if (item->itemState & ODS_HOTLIGHT) {
+        HBRUSH brush = GetSysColorBrush(COLOR_HIGHLIGHT);
+        if (brush) FillRect(dc, &r, brush);
+    }
+    WCHAR symbol[2] = {item->CtlID == EXPLORER_TABS_ID_ADD ? L'+' : L'×', 0};
+    HGDIOBJ old_font = tabs->button_font ? SelectObject(dc, tabs->button_font) : NULL;
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, tab_text_color(item->itemState));
+    DrawTextW(dc, symbol, 1, &r, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
+    if (old_font) SelectObject(dc, old_font);
     return TRUE;
 }

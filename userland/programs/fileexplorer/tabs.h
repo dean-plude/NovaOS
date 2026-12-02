@@ -24,6 +24,7 @@ BOOL ExplorerTabsCanBack(const ExplorerTabs *tabs);
 BOOL ExplorerTabsCanForward(const ExplorerTabs *tabs);
 BOOL ExplorerTabsHandleNotify(ExplorerTabs *tabs, const NMHDR *header);
 BOOL ExplorerTabsHandleCommand(ExplorerTabs *tabs, int command_id);
+BOOL ExplorerTabsDrawItem(ExplorerTabs *tabs, const DRAWITEMSTRUCT *item);
 
 #define EXPLORER_TABS_ID_ADD 0x7f01
 #define EXPLORER_TABS_ID_CLOSE 0x7f02

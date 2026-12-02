@@ -347,6 +347,12 @@ static void shell_context_menu_actions(void)
         lstrcpynA(verb, "", sizeof(verb));
         CHECK(((HRESULT (WINAPI *)(void *, UINT_PTR, UINT, UINT *, LPSTR, UINT))VT(context, 5))
             (context, 2, GCS_VERBA, NULL, verb, sizeof(verb)) == S_OK && !strcmp(verb, "delete"));
+        HRESULT (WINAPI *get_command_string)(void *, UINT_PTR, UINT, UINT *, LPSTR, UINT) =
+            (HRESULT (WINAPI *)(void *, UINT_PTR, UINT, UINT *, LPSTR, UINT))VT(context, 5);
+        CHECK(get_command_string(context, 0, GCS_VALIDATEA, NULL, NULL, 0) == S_OK);
+        CHECK(get_command_string(context, 3, GCS_VALIDATEW, NULL, NULL, 0) == S_OK);
+        CHECK(get_command_string(context, 4, GCS_VALIDATEA, NULL, NULL, 0) == S_FALSE);
+        CHECK(get_command_string(context, 4, GCS_VERBA, NULL, verb, sizeof(verb)) == E_INVALIDARG);
         CMINVOKECOMMANDINFO invoke = {.cbSize = sizeof(invoke), .lpVerb = MAKEINTRESOURCEA(1)};
         CHECK(((HRESULT (WINAPI *)(void *, LPCMINVOKECOMMANDINFO))VT(context, 4))
             (context, &invoke) == S_OK);

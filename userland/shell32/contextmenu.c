@@ -413,6 +413,10 @@ static HRESULT STDMETHODCALLTYPE context_get_command_string(IContextMenu *iface,
 {
     ShellContextMenu *menu = (ShellContextMenu *)iface;
     (void)reserved;
+    /* The validation variants do not return a string. Their result reports
+       whether the relative command offset is currently present. */
+    if (type == GCS_VALIDATEA || type == GCS_VALIDATEW)
+        return id < menu->command_count ? S_OK : S_FALSE;
     if (!output) return E_POINTER_;
     if (capacity == 0) return E_INVALIDARG_;
     if (id >= menu->command_count) return E_INVALIDARG_;
@@ -442,10 +446,6 @@ static HRESULT STDMETHODCALLTYPE context_get_command_string(IContextMenu *iface,
         return S_OK;
     case GCS_HELPTEXTW:
         lstrcpynW((LPWSTR)output, help_w, capacity);
-        return S_OK;
-    case GCS_VALIDATEA:
-    case GCS_VALIDATEW:
-        output[0] = 0;
         return S_OK;
     default:
         output[0] = 0;

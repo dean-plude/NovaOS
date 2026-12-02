@@ -1683,13 +1683,13 @@ static void layout_file_list(HWND w)
     int preview_width = show_details && width >= px(900) ? px(220) : 0;
     int status_top = height;
     ExplorerTabsLayout(tabs, 0, 0, width, tabs_height);
-    if (navigation_bar)
-        SetWindowPos(navigation_bar, NULL, 0, tabs_height, navigation_width, navigation_height,
-                     SWP_NOZORDER | SWP_NOACTIVATE);
     if (width < navigation_width + px(160)) {
         navigation_width = width / 3;
         if (navigation_width < px(80)) navigation_width = width > px(80) ? px(80) : width;
     }
+    if (navigation_bar)
+        SetWindowPos(navigation_bar, NULL, 0, tabs_height, navigation_width, navigation_height,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
     BOOL search_visible = width >= px(820) &&
                           width - search_width - navigation_width >= px(180);
     int address_left = navigation_width + px(8);

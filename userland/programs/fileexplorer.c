@@ -1031,7 +1031,7 @@ static BOOL create_navigation_tree(HWND w)
     for (unsigned i = 0; i < ARRAYSIZE(navigation_image_indices); ++i)
         navigation_image_indices[i] = -1;
 
-    navigation_images = ImageList_Create(px(20), px(20), ILC_COLOR32 | ILC_MASK,
+    navigation_images = ImageList_Create(px(24), px(20), ILC_COLOR32 | ILC_MASK,
                                          ARRAYSIZE(navigation_entries), 1);
     if (navigation_images) {
         for (unsigned i = 0; i < ARRAYSIZE(navigation_entries); ++i) {
@@ -1716,7 +1716,7 @@ static void layout_file_list(HWND w)
     int tabs_top = px(EXPLORER_TABS_TOP_GAP);
     int navigation_y = tabs_top + tabs_height + px(EXPLORER_TABS_NAV_GAP);
     int command_y = navigation_y + navigation_height + px(EXPLORER_NAV_COMMAND_GAP);
-    int navigation_width = px(200), search_width = px(260), side_width = px(258);
+    int navigation_width = px(200), search_width = px(272), side_width = px(258);
     int preview_width = show_details && width >= px(900) ? px(220) : 0;
     int status_top = height;
     int tabs_inset = px(8);
@@ -1747,7 +1747,7 @@ static void layout_file_list(HWND w)
         ShowWindow(search_bar, search_visible ? SW_SHOW : SW_HIDE);
         if (search_visible)
             SetWindowPos(search_bar, NULL, width - search_width, navigation_y + px(7),
-                         search_width - px(8), px(34), SWP_NOZORDER | SWP_NOACTIVATE);
+                         search_width - px(24), px(34), SWP_NOZORDER | SWP_NOACTIVATE);
     }
     if (command_band)
         SetWindowPos(command_band, NULL, 0, command_y, width, command_height,
@@ -1791,7 +1791,7 @@ static void layout_file_list(HWND w)
     if (navigation_tree) {
         /* Keep the native tree view's rows clear of both the command band and
          * status bar, while matching Explorer's inset navigation content. */
-        int navigation_inset = px(24);
+        int navigation_inset = px(29);
         int navigation_top_inset = px(11);
         SetWindowPos(navigation_tree, NULL, navigation_inset,
                      content_y + navigation_top_inset,
@@ -1814,7 +1814,7 @@ static void layout_file_list(HWND w)
                      content_height > list_top_inset ? content_height - list_top_inset : 0,
                      SWP_NOZORDER | SWP_NOACTIVATE);
     }
-    int navigation_inset = px(24);
+    int navigation_inset = px(29);
     int navigation_top_inset = px(11);
     int navigation_row_height = px(34);
     int navigation_top = content_y + navigation_top_inset;

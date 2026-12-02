@@ -898,6 +898,15 @@ static void tab_capacity(void)
         CHECK(SendMessageW(tabs, TCM_SETCURFOCUS, 73, 0) == 0);
         CHECK(SendMessageW(tabs, TCM_GETCURSEL, 0, 0) == 2 &&
               SendMessageW(tabs, TCM_GETCURFOCUS, 0, 0) == 73);
+        ValidateRect(tabs, NULL);
+        CHECK(SendMessageW(tabs, TCM_SETMINTABWIDTH, 0, 200) == 0);
+        RECT tab_rect = {0};
+        CHECK(SendMessageW(tabs, TCM_GETITEMRECT, 0, (LPARAM)&tab_rect));
+        CHECK(tab_rect.right - tab_rect.left >= 200);
+        CHECK(GetUpdateRect(tabs, NULL, FALSE));
+        ValidateRect(tabs, NULL);
+        CHECK(SendMessageW(tabs, TCM_SETMINTABWIDTH, 0, 200) == 200);
+        CHECK(!GetUpdateRect(tabs, NULL, FALSE));
         SendMessageW(tabs, TCM_SETCURFOCUS, 96, 0);
         CHECK(SendMessageW(tabs, TCM_GETCURSEL, 0, 0) == 2 &&
               SendMessageW(tabs, TCM_GETCURFOCUS, 0, 0) == 73);
@@ -1011,7 +1020,7 @@ static void listview_ownerdata_count(void)
     if (!init) { if (comctl) FreeLibrary(comctl); return; }
     init();
     HWND list = CreateWindowExW(0, WC_LISTVIEWW, NULL,
-                                WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_OWNERDATA,
+                                WS_CHILD | WS_VISIBLE | WS_VSCROLL | LVS_REPORT | LVS_OWNERDATA,
                                 0, 0, 320, 180, GetDesktopWindow(), NULL,
                                 GetModuleHandleW(NULL), NULL);
     CHECK(list != NULL);

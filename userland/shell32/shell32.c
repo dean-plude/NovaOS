@@ -28,6 +28,19 @@
 #define E_NOTIMPL_     ((HRESULT)0x80004001L)
 #define HR_WIN32(e)    ((HRESULT)(0x80070000L | (e)))
 
+/* FOLDERID_RecycleBinFolder is not present in every SDK header we target. */
+static const GUID FOLDERID_RecycleBinFolder_ = {
+    0xB7534046, 0x3ECB, 0x4C18, { 0xBE, 0x4E, 0x64, 0xCD, 0x4C, 0xB7, 0xD6, 0xAC }
+};
+
+static BOOL is_recycle_bin_folder_id(REFGUID id)
+{
+    if (!id) return FALSE;
+    const BYTE *a = (const BYTE *)id, *b = (const BYTE *)&FOLDERID_RecycleBinFolder_;
+    for (SIZE_T i = 0; i < sizeof(GUID); ++i) if (a[i] != b[i]) return FALSE;
+    return TRUE;
+}
+
 static int wlen(const WCHAR *s) { int n = 0; if (s) while (s[n]) n++; return n; }
 static void wcopy(WCHAR *d, const WCHAR *s) { while ((*d++ = *s++)) ; }
 static int u2w(const char *s, WCHAR *w, int cap) { int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, w, cap); return n > 0 ? n - 1 : 0; }
@@ -292,11 +305,23 @@ SHSTDAPI_(HRESULT) SHGetFolderLocation(HWND hwnd, int csidl, HANDLE token, DWORD
 
 SHSTDAPI_(HRESULT) SHGetSpecialFolderLocation(HWND hwnd, int csidl, LPITEMIDLIST *out)
 {
+    if (!out) return E_INVALIDARG_;
+    *out = NULL;
+    if (csidl == 0x000a) { /* CSIDL_BITBUCKET */
+        *out = Shell32RecycleRootPidl();
+        return *out ? S_OK_ : E_OUTOFMEMORY_;
+    }
     return SHGetFolderLocation(hwnd, csidl, 0, 0, out);
 }
 
 SHSTDAPI_(HRESULT) SHGetKnownFolderIDList(REFGUID id, DWORD flags, HANDLE token, LPITEMIDLIST *out)
 {
+    if (!out) return E_INVALIDARG_;
+    *out = NULL;
+    if (is_recycle_bin_folder_id(id)) {
+        *out = Shell32RecycleRootPidl();
+        return *out ? S_OK_ : E_OUTOFMEMORY_;
+    }
     LPWSTR p;
     HRESULT hr = SHGetKnownFolderPath(id, flags, token, &p);
     if (hr) { *out = 0; return hr; }

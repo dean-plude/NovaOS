@@ -437,6 +437,52 @@ static void toolbar_button_width(void)
     FreeLibrary(comctl);
 }
 
+static void toolbar_wrap_layout(void)
+{
+    HMODULE comctl = LoadLibraryA("comctl32.dll");
+    typedef void (WINAPI *InitCommonControlsFn)(void);
+    InitCommonControlsFn init = comctl ? (InitCommonControlsFn)GetProcAddress(comctl, "InitCommonControls") : NULL;
+    CHECK(init != NULL);
+    if (!init) { if (comctl) FreeLibrary(comctl); return; }
+    init();
+    HWND toolbar = CreateWindowExW(0, TOOLBARCLASSNAMEW, NULL,
+                                   WS_CHILD | WS_VISIBLE | TBSTYLE_WRAPABLE | CCS_NORESIZE | CCS_NOPARENTALIGN,
+                                   0, 0, 400, 96, GetDesktopWindow(), NULL,
+                                   GetModuleHandleW(NULL), NULL);
+    CHECK(toolbar != NULL);
+    if (!toolbar) { FreeLibrary(comctl); return; }
+    SendMessageW(toolbar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
+    SendMessageW(toolbar, TB_SETBUTTONSIZE, 0, MAKELONG(60, 24));
+    TBBUTTON buttons[3] = {0};
+    for (int i = 0; i < ARRAYSIZE(buttons); ++i) {
+        buttons[i].iBitmap = -1;
+        buttons[i].idCommand = 20 + i;
+        buttons[i].fsState = TBSTATE_ENABLED;
+        buttons[i].fsStyle = BTNS_BUTTON;
+        buttons[i].iString = -1;
+    }
+    CHECK(SendMessageW(toolbar, TB_ADDBUTTONSW, ARRAYSIZE(buttons), (LPARAM)buttons));
+    RECT first = {0}, last = {0};
+    CHECK(SendMessageW(toolbar, TB_GETITEMRECT, 0, (LPARAM)&first));
+    CHECK(SendMessageW(toolbar, TB_GETITEMRECT, 2, (LPARAM)&last));
+    CHECK(SendMessageW(toolbar, TB_GETROWS, 0, 0) == 1 && first.top == last.top);
+
+    SetWindowPos(toolbar, NULL, 0, 0, 100, 96, SWP_NOZORDER | SWP_NOACTIVATE);
+    CHECK(SendMessageW(toolbar, TB_GETROWS, 0, 0) == 3);
+    RECT second = {0};
+    CHECK(SendMessageW(toolbar, TB_GETITEMRECT, 1, (LPARAM)&second));
+    CHECK(second.top > first.top && last.top > second.top);
+
+    SetWindowPos(toolbar, NULL, 0, 0, 400, 96, SWP_NOZORDER | SWP_NOACTIVATE);
+    CHECK(SendMessageW(toolbar, TB_SETSTATE, 20, MAKELONG(TBSTATE_ENABLED | TBSTATE_WRAP, 0)));
+    CHECK(SendMessageW(toolbar, TB_GETITEMRECT, 0, (LPARAM)&first));
+    CHECK(SendMessageW(toolbar, TB_GETITEMRECT, 1, (LPARAM)&second));
+    CHECK(second.top > first.top);
+    CHECK(SendMessageW(toolbar, TB_GETROWS, 0, 0) == 2);
+    DestroyWindow(toolbar);
+    FreeLibrary(comctl);
+}
+
 static void tab_capacity(void)
 {
     HMODULE comctl = LoadLibraryA("comctl32.dll");
@@ -1316,6 +1362,7 @@ int main(int argc, char **argv)
     shell_folders();
     shell_file_operations();
     toolbar_button_width();
+    toolbar_wrap_layout();
     tab_capacity();
     treeview_extended_style();
     treeview_ctrl_navigation_scroll();

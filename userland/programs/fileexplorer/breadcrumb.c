@@ -218,7 +218,7 @@ ExplorerBreadcrumb *ExplorerBreadcrumbCreate(HWND parent, HINSTANCE instance,
         return NULL;
     }
     SendMessageW(breadcrumb->toolbar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
-    SendMessageW(breadcrumb->toolbar, CCM_SETBKCOLOR, 0, RGB(255, 255, 255));
+    SendMessageW(breadcrumb->toolbar, CCM_SETBKCOLOR, 0, GetSysColor(COLOR_WINDOW));
     SendMessageW(breadcrumb->toolbar, TB_SETEXTENDEDSTYLE, 0, TBSTYLE_EX_DRAWDDARROWS);
     UINT dpi = GetDpiForWindow(parent);
     if (!dpi) dpi = 96;
@@ -261,6 +261,13 @@ void ExplorerBreadcrumbLayout(ExplorerBreadcrumb *breadcrumb, int x, int y, int 
     if (height < 0) height = 0;
     SetWindowPos(breadcrumb->toolbar, NULL, x, y, width, height,
                  SWP_NOZORDER | SWP_NOACTIVATE);
+    RECT client;
+    if (GetClientRect(breadcrumb->toolbar, &client)) {
+        int client_height = client.bottom - client.top;
+        if (client_height > 0)
+            SendMessageW(breadcrumb->toolbar, TB_SETBUTTONSIZE, 0,
+                         MAKELONG(0, client_height));
+    }
 }
 
 BOOL ExplorerBreadcrumbSetPath(ExplorerBreadcrumb *breadcrumb, LPCWSTR path)

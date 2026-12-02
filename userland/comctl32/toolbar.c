@@ -404,7 +404,12 @@ static void paint(HWND h, TB *s, HDC dc)
             themed = dd && control_theme_background(theme, dc, part, state, &box);
         }
         if (!themed) {
-            if (down) { cc_fill(dc, &box, checked && !hot ? RGB(204, 228, 247) : RGB(188, 220, 244)); cc_frame(dc, &box, RGB(122, 170, 213)); }
+            if (checked && !hot && (b->style & BTNS_SHOWTEXT)) {
+                cc_fill(dc, &box, RGB(209, 227, 245));
+                cc_frame(dc, &box, RGB(145, 195, 228));
+            } else if (checked && !hot) {
+                cc_fill(dc, &box, RGB(221, 221, 221));
+            } else if (down) { cc_fill(dc, &box, checked && !hot ? RGB(204, 228, 247) : RGB(188, 220, 244)); cc_frame(dc, &box, RGB(122, 170, 213)); }
             else if (hot) { cc_fill(dc, &box, RGB(229, 243, 255)); cc_frame(dc, &box, RGB(204, 232, 255)); }
             else if (!flat) cc_frame(dc, &box, RGB(208, 208, 208));
         }

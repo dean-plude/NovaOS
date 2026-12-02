@@ -13,7 +13,7 @@
 enum { IC_FILE, IC_FOLDER, IC_FOLDER_OPEN, IC_EXE, IC_TEXT, IC_ARCHIVE, IC_IMAGE, IC_DLL, IC_DRIVE,
        IC_RENAME, IC_HOME, IC_CLOUD,
        IC_DESKTOP, IC_DELETE, IC_RECYCLE, IC_RECYCLE_FULL, IC_NETWORK,
-       IC_VIEW_LIST, IC_VIEW_DETAILS, IC_COUNT };
+       IC_VIEW_LIST, IC_VIEW_DETAILS, IC_MORE, IC_COUNT };
 
 static HIMAGELIST g_list[2];            /* large, small */
 
@@ -137,6 +137,14 @@ static void draw(Canvas *c, int kind)
         fill(c, 6, 7, 14, 9, ink);
         fill(c, 2, 11, 4, 13, ink);
         fill(c, 6, 11, 14, 13, ink);
+        break;
+    }
+    case IC_MORE: {
+        /* Three evenly spaced dots for the Explorer overflow command. */
+        const DWORD ink = 0xFF303236u;
+        fill(c, 2, 7, 5, 10, ink);
+        fill(c, 7, 7, 10, 10, ink);
+        fill(c, 12, 7, 15, 10, ink);
         break;
     }
     case IC_EXE:
@@ -297,6 +305,7 @@ int sys_stock_icon_index(SHSTOCKICONID id)
     case SIID_DESKTOPPC: return IC_DESKTOP;
     case SIID_NOVA_VIEW_LIST: return IC_VIEW_LIST;
     case SIID_NOVA_VIEW_DETAILS: return IC_VIEW_DETAILS;
+    case SIID_NOVA_MORE: return IC_MORE;
     default: return -1;
     }
 }

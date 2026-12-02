@@ -187,7 +187,8 @@ typedef enum _SHSTOCKICONID {
     /* LuceOS shell glyphs used by native Explorer view-switch controls. */
     SIID_NOVA_VIEW_LIST = 179,
     SIID_NOVA_VIEW_DETAILS = 180,
-    SIID_MAX_ICONS = 181
+    SIID_NOVA_MORE = 181,
+    SIID_MAX_ICONS = 182
 } SHSTOCKICONID;
 
 typedef struct _SHSTOCKICONINFO {

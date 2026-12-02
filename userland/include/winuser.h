@@ -322,6 +322,8 @@ USERAPI BOOL     UpdateWindow(HWND h);
 #define WM_HELP            0x0053
 typedef struct tagCOPYDATASTRUCT { ULONG_PTR dwData; DWORD cbData; PVOID lpData; } COPYDATASTRUCT, *PCOPYDATASTRUCT;
 #define WM_NOTIFYFORMAT    0x0055
+#define NF_QUERY           3
+#define NF_REQUERY         4
 #define WM_CONTEXTMENU     0x007B
 #define WM_STYLECHANGING   0x007C
 #define WM_STYLECHANGED    0x007D

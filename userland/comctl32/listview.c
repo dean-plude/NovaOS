@@ -23,7 +23,6 @@
 #define LVN_GETDISPINFOA_    (LVN_FIRST - 50)
 #define CDIS_SELECTED_ 0x0001
 #define CDIS_FOCUS_    0x0010
-#define NF_QUERY_ 3
 #define EDIT_TIMER 0x4C56
 
 typedef struct {
@@ -1613,7 +1612,7 @@ LRESULT CALLBACK ListViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return DefWindowProcW(h, msg, wp, lp);
     case WM_CREATE: {
         HWND p = GetParent(h);
-        s->ansi = p && SendMessageW(p, WM_NOTIFYFORMAT, (WPARAM)h, NF_QUERY_) == NFR_ANSI;
+        s->ansi = p && SendMessageW(p, WM_NOTIFYFORMAT, (WPARAM)h, NF_QUERY) == NFR_ANSI;
         s->hdr = CreateWindowExW(0, WC_HEADERW, NULL,
                                  WS_CHILD | HDS_HORZ | HDS_FULLDRAG |
                                      ((style_of(h) & LVS_NOSORTHEADER) ? 0 : HDS_BUTTONS),
@@ -1630,7 +1629,7 @@ LRESULT CALLBACK ListViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         free(s->it); free(s->osel); free(s->col); free(s);
         ctl_set(h, NULL);
         return DefWindowProcW(h, msg, wp, lp);
-    case WM_NOTIFYFORMAT: return lp == NF_QUERY_ ? NFR_UNICODE : (s->ansi ? NFR_ANSI : NFR_UNICODE);
+    case WM_NOTIFYFORMAT: return lp == NF_QUERY ? NFR_UNICODE : (s->ansi ? NFR_ANSI : NFR_UNICODE);
     case WM_NOTIFY: {
         NMHDR *nm = (NMHDR *)lp;
         if (nm && nm->hwndFrom == s->hdr) return header_notify(h, s, nm);

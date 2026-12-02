@@ -16,7 +16,6 @@
 #define EDIT_TIMER 0x5456
 #define CDIS_SELECTED_ 0x0001
 #define CDIS_FOCUS_    0x0010
-#define NF_QUERY_ 3
 #define TVM_SETUNICODEFORMAT_ 0x2005
 #define TVM_GETUNICODEFORMAT_ 0x2006
 
@@ -1213,7 +1212,7 @@ LRESULT CALLBACK TreeViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return DefWindowProcW(h, msg, wp, lp);
     case WM_CREATE: {
         HWND p = GetParent(h);
-        s->ansi = p && SendMessageW(p, WM_NOTIFYFORMAT, (WPARAM)h, NF_QUERY_) == NFR_ANSI;
+        s->ansi = p && SendMessageW(p, WM_NOTIFYFORMAT, (WPARAM)h, NF_QUERY) == NFR_ANSI;
         s->item_h = default_item_h(h, s);
         refresh(h, s);
         return 0;
@@ -1225,7 +1224,7 @@ LRESULT CALLBACK TreeViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         free(s);
         ctl_set(h, NULL);
         return DefWindowProcW(h, msg, wp, lp);
-    case WM_NOTIFYFORMAT: return lp == NF_QUERY_ ? NFR_UNICODE : (s->ansi ? NFR_ANSI : NFR_UNICODE);
+    case WM_NOTIFYFORMAT: return lp == NF_QUERY ? NFR_UNICODE : (s->ansi ? NFR_ANSI : NFR_UNICODE);
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: { PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); paint(h, s, dc, &ps.rcPaint); EndPaint(h, &ps); return 0; }
     case WM_PRINTCLIENT: { RECT c; GetClientRect(h, &c); paint(h, s, (HDC)wp, &c); return 0; }

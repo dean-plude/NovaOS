@@ -212,16 +212,23 @@ static HRESULT STDMETHODCALLTYPE fd_settypes(Face *f, UINT n, const FILTERSPEC_ 
     Dlg *o = f->self;
     if (!spec || !n) return E_INVALIDARG_;
     if (o->ntypes) return E_UNEXPECTED_;                    /* only once, as on Windows */
+    if ((SIZE_T)n > (SIZE_T)-1 / sizeof(FdFilter)) return E_OUTOFMEMORY_;
     o->types = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(FdFilter) * n);
     if (!o->types) return E_OUTOFMEMORY_;
     for (UINT i = 0; i < n; i++) {
-        LPWSTR a = 0, b = 0;
-        dup_task(spec[i].pszName ? spec[i].pszName : L"", &a);
-        dup_task(spec[i].pszSpec ? spec[i].pszSpec : L"*.*", &b);
-        o->types[i].name = a;
-        o->types[i].spec = b;
+        if (!spec[i].pszName || !spec[i].pszSpec) {
+            o->ntypes = i;
+            free_types(o);
+            return E_INVALIDARG_;
+        }
+        if (dup_task(spec[i].pszName, &o->types[i].name) != S_OK_ ||
+            dup_task(spec[i].pszSpec, &o->types[i].spec) != S_OK_) {
+            o->ntypes = i + 1;
+            free_types(o);
+            return E_OUTOFMEMORY_;
+        }
+        o->ntypes = i + 1;
     }
-    o->ntypes = n;
     return S_OK_;
 }
 

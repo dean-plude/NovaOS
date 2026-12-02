@@ -187,8 +187,8 @@ static int read_entry(const MsResourceFile *f, const ResourceNode *node, uint32_
     const uint8_t *a = (const uint8_t *)old_name;
     const uint8_t *b = (const uint8_t *)*name;
     for (unsigned j = 0; j < old_length && j < *length; ++j) {
-        uint16_t x = fold(u16(a + j * 2)), y = fold(u16(b + j * 2));
-        if (x != y) return x < y || x > 0x7f || y > 0x7f;
+        uint16_t x = u16(a + j * 2), y = u16(b + j * 2);
+        if (x != y) return x < y;
     }
     return old_length < *length;
 }

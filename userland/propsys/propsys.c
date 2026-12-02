@@ -161,7 +161,14 @@ static ULONG STDMETHODCALLTYPE st_release(Store *s)
     }
     return (ULONG)r;
 }
-static HRESULT STDMETHODCALLTYPE st_count(Store *s, DWORD *n) { if (!n) return E_POINTER; *n = s->n; return S_OK; }
+static HRESULT STDMETHODCALLTYPE st_count(Store *s, DWORD *n)
+{
+    if (!n) return E_POINTER;
+    EnterCriticalSection(&s->lock);
+    *n = s->n;
+    LeaveCriticalSection(&s->lock);
+    return S_OK;
+}
 static HRESULT STDMETHODCALLTYPE st_getat(Store *s, DWORD i, PROPERTYKEY *k)
 {
     if (!k) return E_POINTER;
@@ -177,8 +184,9 @@ static HRESULT STDMETHODCALLTYPE st_getvs(Store *s, const PROPERTYKEY *k, PROPVA
     Prop *p = find(s, k);
     HRESULT hr = S_OK;
     if (p) hr = PropVariantCopy(v, &p->val);
-    else ZeroMemory(v, sizeof(*v));                 /* absent: VT_EMPTY */
-    if (state) *state = p ? p->state : 0;
+    else if (state) hr = E_INVALIDARG;              /* cache state exists only for stored keys */
+    else ZeroMemory(v, sizeof(*v));                 /* IPropertyStore absent: VT_EMPTY */
+    if (state && p) *state = p->state;
     LeaveCriticalSection(&s->lock);
     return hr;
 }
@@ -188,33 +196,45 @@ static HRESULT STDMETHODCALLTYPE st_setvs(Store *s, const PROPERTYKEY *k, const 
     if (!k || !v) return E_POINTER;
     EnterCriticalSection(&s->lock);
     Prop *p = find(s, k);
-    HRESULT hr = S_OK;
+    PROPVARIANT copy;
+    ZeroMemory(&copy, sizeof(copy));
+    HRESULT hr = PropVariantCopy(&copy, v);
+    if (FAILED(hr)) {
+        PropVariantClear(&copy);
+        LeaveCriticalSection(&s->lock);
+        return hr;
+    }
     if (!p) {
         if (s->n == s->cap) {
+            if (s->cap > ((DWORD)-1) / 2) {
+                PropVariantClear(&copy);
+                LeaveCriticalSection(&s->lock);
+                return E_OUTOFMEMORY;
+            }
             DWORD cap = s->cap ? s->cap * 2 : 8;
+            if ((SIZE_T)cap > ((SIZE_T)-1) / sizeof(Prop)) {
+                PropVariantClear(&copy);
+                LeaveCriticalSection(&s->lock);
+                return E_OUTOFMEMORY;
+            }
             Prop *np = s->props ? HeapReAlloc(GetProcessHeap(), 0, s->props, cap * sizeof(Prop))
                                 : HeapAlloc(GetProcessHeap(), 0, cap * sizeof(Prop));
-            if (!np) hr = E_OUTOFMEMORY;
+            if (!np) {
+                PropVariantClear(&copy);
+                LeaveCriticalSection(&s->lock);
+                return E_OUTOFMEMORY;
+            }
             else s->props = np, s->cap = cap;
         }
-        if (SUCCEEDED(hr)) {
-            p = &s->props[s->n++];
-            p->key = *k;
-            ZeroMemory(&p->val, sizeof(p->val));
-        }
+        p = &s->props[s->n++];
+        p->key = *k;
+        ZeroMemory(&p->val, sizeof(p->val));
     }
-    if (p) {
-        PROPVARIANT copy;
-        ZeroMemory(&copy, sizeof(copy));
-        hr = PropVariantCopy(&copy, v);
-        if (SUCCEEDED(hr)) {
-            PropVariantClear(&p->val);
-            p->val = copy;
-            p->state = state;
-        }
-    }
+    PropVariantClear(&p->val);
+    p->val = copy;
+    p->state = state;
     LeaveCriticalSection(&s->lock);
-    return hr;
+    return S_OK;
 }
 static HRESULT STDMETHODCALLTYPE st_set(Store *s, const PROPERTYKEY *k, const PROPVARIANT *v) { return st_setvs(s, k, v, 0); }
 static HRESULT STDMETHODCALLTYPE st_commit(Store *s) { (void)s; return S_OK; }
@@ -223,9 +243,10 @@ static HRESULT STDMETHODCALLTYPE st_getstate(Store *s, const PROPERTYKEY *k, int
     if (!k || !state) return E_POINTER;
     EnterCriticalSection(&s->lock);
     Prop *p = find(s, k);
-    *state = p ? p->state : 0;
+    HRESULT hr = p ? S_OK : E_INVALIDARG;
+    if (p) *state = p->state;
     LeaveCriticalSection(&s->lock);
-    return S_OK;
+    return hr;
 }
 static HRESULT STDMETHODCALLTYPE st_setstate(Store *s, const PROPERTYKEY *k, int state)
 {

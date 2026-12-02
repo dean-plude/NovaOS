@@ -1002,6 +1002,7 @@ K32 int WINAPI GetLocaleInfoW(LCID lcid, LCTYPE_ type, LPWSTR buf, int n)
 
 K32 int WINAPI GetLocaleInfoA(LCID lcid, LCTYPE_ type, LPSTR buf, int n)
 {
+    if (n < 0 || (n && !buf)) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
     WCHAR w[256];
     int k = get_info(lcid_index(lcid), type & ~LOCALE_RETURN_NUMBER_, w, 256);
     if (!k) return 0;

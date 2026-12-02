@@ -215,11 +215,15 @@ static void rasterize(const Poly *o, int fill, int aliased, const Clip *c, row_f
         start = end;
     }
     if (minx > maxx) return;
-    int bx0 = c->x0, by0 = (int)floorf(miny), by1 = (int)ceilf(maxy), bx1 = (int)ceilf(maxx);
-    if (by0 < c->y0) by0 = c->y0;
-    if (by1 > c->y1) by1 = c->y1;
-    if (bx1 > c->x1) bx1 = c->x1;
-    if ((int)floorf(minx) > bx0) bx0 = (int)floorf(minx);
+    /* Reject off-clip paths before converting their float bounds to ints:
+     * Direct2D transforms can produce finite coordinates outside int range,
+     * and float-to-int conversion there is undefined.  Intersect in float
+     * space first so the remaining conversions are bounded by the surface. */
+    if (maxx <= c->x0 || minx >= c->x1 || maxy <= c->y0 || miny >= c->y1) return;
+    int bx0 = minx <= c->x0 ? c->x0 : (int)floorf(minx);
+    int by0 = miny <= c->y0 ? c->y0 : (int)floorf(miny);
+    int by1 = maxy >= c->y1 ? c->y1 : (int)ceilf(maxy);
+    int bx1 = maxx >= c->x1 ? c->x1 : (int)ceilf(maxx);
     if (bx0 >= bx1 || by0 >= by1) return;
     int w = bx1 - bx0;
     float *acc = d_alloc(sizeof(float) * (size_t)(w + 2) * BAND);

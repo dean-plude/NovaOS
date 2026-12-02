@@ -42,7 +42,12 @@ WINOLEAPI_(HRESULT) RegisterDragDrop(HWND w, IDropTarget *target)
     if (!target) return E_INVALIDARG;
     if (GetPropW(w, DROP_PROP)) return DRAGDROP_E_ALREADYREGISTERED;
     target->lpVtbl->AddRef(target);
-    SetPropW(w, DROP_PROP, target);
+    SetLastError(ERROR_SUCCESS);
+    if (!SetPropW(w, DROP_PROP, target)) {
+        DWORD error = GetLastError();
+        target->lpVtbl->Release(target);
+        return error ? HRESULT_FROM_WIN32(error) : E_FAIL;
+    }
     NovaAcceptDrops(w, 2, TRUE);
     NovaSetDropHook((void *)drop_hook);
     return S_OK;

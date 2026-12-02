@@ -121,7 +121,7 @@ static void bezier(NOVA_DC *d, const POINT *p, int move_first)
 
 GDIAPI BOOL PolyBezier(HDC h, const POINT *p, DWORD n)
 {
-    NOVA_DC *d = dc_of(h); if (!d || n < 4) return FALSE;
+    NOVA_DC *d = dc_of(h); if (!d || !p || n < 4 || (n - 1) % 3 != 0) return FALSE;
     int cx = d->cx, cy = d->cy;
     for (DWORD i = 0; i + 3 < n; i += 3) bezier(d, p + i, 0);
     d->cx = cx; d->cy = cy;                                  /* PolyBezier leaves the current position alone */
@@ -130,7 +130,7 @@ GDIAPI BOOL PolyBezier(HDC h, const POINT *p, DWORD n)
 
 GDIAPI BOOL PolyBezierTo(HDC h, const POINT *p, DWORD n)
 {
-    NOVA_DC *d = dc_of(h); if (!d || n < 3) return FALSE;
+    NOVA_DC *d = dc_of(h); if (!d || !p || n < 3 || n % 3 != 0) return FALSE;
     for (DWORD i = 0; i + 2 < n; i += 3) {
         POINT q[4] = { { d->cx, d->cy }, p[i], p[i + 1], p[i + 2] };
         bezier(d, q, 1);

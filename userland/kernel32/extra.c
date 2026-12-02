@@ -1685,13 +1685,13 @@ static BOOL attr_data(const char *name, WIN32_FILE_ATTRIBUTE_DATA *d)
 
 WINBASEAPI BOOL WINAPI GetFileAttributesExA(LPCSTR name, GET_FILEEX_INFO_LEVELS l, LPVOID info)
 {
-    (void)l;
+    if (l != GetFileExInfoStandard || !name || !info) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     return attr_data(name, info);
 }
 
 WINBASEAPI BOOL WINAPI GetFileAttributesExW(LPCWSTR name, GET_FILEEX_INFO_LEVELS l, LPVOID info)
 {
-    (void)l;
+    if (l != GetFileExInfoStandard || !name || !info) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     char a[MAX_PATH * 3];
     if (!wide_to_temp(name, a, sizeof(a))) { SetLastError(ERROR_INVALID_NAME); return FALSE; }
     return attr_data(a, info);

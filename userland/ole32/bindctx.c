@@ -12,6 +12,7 @@
 #define E_OUTOFMEMORY_      ((HRESULT)0x8007000EL)
 
 static const IID IID_IBindCtx_ = { 0x0000000E, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
+static const IID IID_IEnumString_ = { 0x00000101, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
 static const IID IID_IPersistStream_ = { 0x00000109, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
 static const CLSID CLSID_NULL_ = { 0 };
 
@@ -160,11 +161,118 @@ static HRESULT STDMETHODCALLTYPE bc_get_param(BindCtx *b, LPOLESTR key, IUnknown
     (*o)->lpVtbl->AddRef(*o);
     return S_OK;
 }
+
+typedef struct BindStringEnum BindStringEnum;
+typedef struct {
+    HRESULT (STDMETHODCALLTYPE *QueryInterface)(BindStringEnum *, REFIID, void **);
+    ULONG (STDMETHODCALLTYPE *AddRef)(BindStringEnum *);
+    ULONG (STDMETHODCALLTYPE *Release)(BindStringEnum *);
+    HRESULT (STDMETHODCALLTYPE *Next)(BindStringEnum *, ULONG, LPOLESTR *, ULONG *);
+    HRESULT (STDMETHODCALLTYPE *Skip)(BindStringEnum *, ULONG);
+    HRESULT (STDMETHODCALLTYPE *Reset)(BindStringEnum *);
+    HRESULT (STDMETHODCALLTYPE *Clone)(BindStringEnum *, void **);
+} BindStringEnumVtbl;
+
+struct BindStringEnum {
+    const BindStringEnumVtbl *lpVtbl;
+    LONG refs;
+    ULONG count, cursor;
+    WCHAR **keys;
+};
+static const BindStringEnumVtbl g_enum_string_vtbl;
+
+static HRESULT STDMETHODCALLTYPE enum_qi(BindStringEnum *e, REFIID riid, void **out)
+{
+    if (!out) return E_POINTER;
+    *out = NULL;
+    if (!IsEqualIID(riid, &IID_IUnknown) && !IsEqualIID(riid, &IID_IEnumString_)) return E_NOINTERFACE;
+    InterlockedIncrement(&e->refs);
+    *out = e;
+    return S_OK;
+}
+static ULONG STDMETHODCALLTYPE enum_addref(BindStringEnum *e) { return (ULONG)InterlockedIncrement(&e->refs); }
+static ULONG STDMETHODCALLTYPE enum_release(BindStringEnum *e)
+{
+    LONG refs = InterlockedDecrement(&e->refs);
+    if (!refs) {
+        for (ULONG i = 0; i < e->count; i++) bc_free(e->keys[i]);
+        bc_free(e->keys);
+        bc_free(e);
+    }
+    return (ULONG)refs;
+}
+static HRESULT STDMETHODCALLTYPE enum_next(BindStringEnum *e, ULONG count, LPOLESTR *out, ULONG *fetched)
+{
+    if ((count && !out) || (!fetched && count != 1)) return E_POINTER;
+    if (fetched) *fetched = 0;
+    ULONG copied = 0;
+    while (copied < count && e->cursor < e->count) {
+        SIZE_T bytes = ((SIZE_T)lstrlenW(e->keys[e->cursor]) + 1) * sizeof(WCHAR);
+        LPOLESTR key = CoTaskMemAlloc(bytes);
+        if (!key) {
+            if (fetched) *fetched = copied;
+            return E_OUTOFMEMORY;
+        }
+        CopyMemory(key, e->keys[e->cursor], bytes);
+        out[copied++] = key;
+        e->cursor++;
+    }
+    if (fetched) *fetched = copied;
+    return copied == count ? S_OK : S_FALSE;
+}
+static HRESULT STDMETHODCALLTYPE enum_skip(BindStringEnum *e, ULONG count)
+{
+    ULONG remaining = e->count - e->cursor;
+    if (count > remaining) { e->cursor = e->count; return S_FALSE; }
+    e->cursor += count;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE enum_reset(BindStringEnum *e) { e->cursor = 0; return S_OK; }
+static HRESULT enum_create(ULONG count, WCHAR *const *keys, ULONG cursor, BindStringEnum **out)
+{
+    *out = NULL;
+    BindStringEnum *e = bc_alloc(sizeof(*e));
+    if (!e) return E_OUTOFMEMORY;
+    e->lpVtbl = &g_enum_string_vtbl;
+    e->refs = 1;
+    e->count = count;
+    e->cursor = cursor;
+    if (count) {
+        e->keys = bc_alloc(sizeof(*e->keys) * count);
+        if (!e->keys) { bc_free(e); return E_OUTOFMEMORY; }
+        for (ULONG i = 0; i < count; i++) {
+            SIZE_T bytes = ((SIZE_T)lstrlenW(keys[i]) + 1) * sizeof(WCHAR);
+            e->keys[i] = bc_alloc(bytes);
+            if (!e->keys[i]) { e->count = i; enum_release(e); return E_OUTOFMEMORY; }
+            CopyMemory(e->keys[i], keys[i], bytes);
+        }
+    }
+    *out = e;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE enum_clone(BindStringEnum *e, void **out)
+{
+    if (!out) return E_POINTER;
+    *out = NULL;
+    BindStringEnum *copy = NULL;
+    HRESULT hr = enum_create(e->count, e->keys, e->cursor, &copy);
+    if (SUCCEEDED(hr)) *out = copy;
+    return hr;
+}
+static const BindStringEnumVtbl g_enum_string_vtbl = {
+    enum_qi, enum_addref, enum_release, enum_next, enum_skip, enum_reset, enum_clone,
+};
+
 static HRESULT STDMETHODCALLTYPE bc_enum_param(BindCtx *b, void **e)
 {
-    (void)b;
-    if (e) *e = 0;
-    return E_NOTIMPL;
+    if (!e) return E_POINTER;
+    *e = NULL;
+    WCHAR *keys[MAX_PARAMS];
+    for (int i = 0; i < b->nparams; i++) keys[i] = b->params[i].key;
+    BindStringEnum *enumerator = NULL;
+    HRESULT hr = enum_create((ULONG)b->nparams, keys, 0, &enumerator);
+    if (SUCCEEDED(hr)) *e = enumerator;
+    return hr;
 }
 static HRESULT STDMETHODCALLTYPE bc_revoke_param(BindCtx *b, LPOLESTR key)
 {

@@ -237,8 +237,16 @@ static void store_pixels(Bitmap *b, int x0, int y0, int w, int h, const BYTE *sr
 static HRESULT STDMETHODCALLTYPE bm_copy_memory(Bitmap *b, const RCU *r, const void *src, UINT32 pitch)
 {
     if (!src) return E_INVALIDARG;
-    int x0 = r ? r->left : 0, y0 = r ? r->top : 0;
-    int w = r ? (int)r->right - x0 : b->s.w, h = r ? (int)r->bottom - y0 : b->s.h;
+    UINT32 left = r ? r->left : 0, top = r ? r->top : 0;
+    UINT32 right = r ? r->right : (UINT32)b->s.w;
+    UINT32 bottom = r ? r->bottom : (UINT32)b->s.h;
+    if (left > right || top > bottom || right > (UINT32)b->s.w || bottom > (UINT32)b->s.h)
+        return E_INVALIDARG;
+    UINT32 bpp = b->fmt.format == 65 ? 1 : 4;
+    UINT64 row_bytes = (UINT64)(right - left) * bpp;
+    if (row_bytes > pitch) return E_INVALIDARG;
+    int x0 = (int)left, y0 = (int)top;
+    int w = (int)(right - left), h = (int)(bottom - top);
     store_pixels(b, x0, y0, w, h, src, pitch);
     return S_OK;
 }

@@ -70,8 +70,11 @@ K32 BOOL WINAPI SetFileTime(HANDLE h, const FILETIME *created, const FILETIME *a
 /* DOS date/time <-> FILETIME (the DOS side is local time; NovaOS keeps UTC) */
 K32 BOOL WINAPI FileTimeToDosDateTime(const FILETIME *f, LPWORD date, LPWORD time)
 {
+    if (!f || !date || !time) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    FILETIME local;
     SYSTEMTIME st;
-    if (!FileTimeToSystemTime(f, &st) || st.wYear < 1980 || st.wYear > 2107) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!FileTimeToLocalFileTime(f, &local) || !FileTimeToSystemTime(&local, &st) ||
+        st.wYear < 1980 || st.wYear > 2107) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     *date = (WORD)((st.wYear - 1980) << 9 | st.wMonth << 5 | st.wDay);
     *time = (WORD)(st.wHour << 11 | st.wMinute << 5 | st.wSecond / 2);
     return TRUE;
@@ -79,7 +82,9 @@ K32 BOOL WINAPI FileTimeToDosDateTime(const FILETIME *f, LPWORD date, LPWORD tim
 
 K32 BOOL WINAPI DosDateTimeToFileTime(WORD date, WORD time, LPFILETIME f)
 {
+    if (!f) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     SYSTEMTIME st;
+    FILETIME local;
     memset(&st, 0, sizeof(st));
     st.wYear = (WORD)(1980 + (date >> 9));
     st.wMonth = (WORD)((date >> 5) & 15);
@@ -87,7 +92,8 @@ K32 BOOL WINAPI DosDateTimeToFileTime(WORD date, WORD time, LPFILETIME f)
     st.wHour = (WORD)(time >> 11);
     st.wMinute = (WORD)((time >> 5) & 63);
     st.wSecond = (WORD)((time & 31) * 2);
-    return SystemTimeToFileTime(&st, f);
+    if (!SystemTimeToFileTime(&st, &local)) return FALSE;
+    return LocalFileTimeToFileTime(&local, f);
 }
 
 /* -----------------------------------------------------------------------

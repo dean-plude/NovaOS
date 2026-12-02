@@ -305,11 +305,11 @@ static const MsResource *asset(const AssetTable *table, uint32_t id)
 static int payload_valid(const uint8_t *data, uint32_t size, uint32_t type)
 {
     switch (type) {
-    case TMT_ENUM: case TMT_INT: case TMT_BOOL: case TMT_COLOR: case TMT_SIZE:
+    case TMT_ENUM: case TMT_INT: case TMT_BOOL: case TMT_COLOR:
         return size == 4;
     case TMT_MARGINS: case TMT_RECT:
         return size == 16;
-    case TMT_POSITION:
+    case TMT_SIZE: case TMT_POSITION:
         return size == 8;
     case TMT_FONT:
         return size == 92;

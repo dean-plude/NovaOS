@@ -398,6 +398,22 @@ static void add_result(FileDlg *d, const WCHAR *name)
     d->res_count++;
 }
 
+/* Classic (non-Explorer) multiselect results use 8.3 names when a selected
+ * name contains spaces.  Keep long names for OFN_EXPLORER's NUL-separated
+ * representation. */
+static void multi_output_name(FileDlg *d, const WCHAR *name, BOOL explorer, WCHAR out[MAX_PATH])
+{
+    wcopy(out, name, MAX_PATH);
+    if (explorer || !d->res_dir[0]) return;
+    for (const WCHAR *p = name; *p; ++p) if (*p == ' ') {
+        WCHAR full[MAX_PATH], short_path[MAX_PATH];
+        join(full, d->res_dir, name);
+        DWORD length = GetShortPathNameW(full, short_path, MAX_PATH);
+        if (length && length < MAX_PATH) wcopy(out, leaf(short_path), MAX_PATH);
+        return;
+    }
+}
+
 static void msg(FileDlg *d, const WCHAR *path, const WCHAR *text, UINT type, int *answer)
 {
     WCHAR m[MAX_PATH + 160];
@@ -907,7 +923,12 @@ static BOOL file_dialog(OPENFILENAMEW_ *o, BOOL save)
             WCHAR sep = (fl & OFN_EXPLORER_) ? 0 : ' ';
             int need = dirlen + 1;
             const WCHAR *s = d->res_names;
-            for (int i = 0; i < d->res_count; i++) { need += wlen(s) + 1; s += wlen(s) + 1; }
+            WCHAR output_name[MAX_PATH];
+            for (int i = 0; i < d->res_count; i++) {
+                multi_output_name(d, s, (fl & OFN_EXPLORER_) != 0, output_name);
+                need += wlen(output_name) + 1;
+                s += wlen(s) + 1;
+            }
             need++;
             if ((DWORD)need > o->nMaxFile) {
                 g_error = FNERR_BUFFERTOOSMALL_;
@@ -920,10 +941,12 @@ static BOOL file_dialog(OPENFILENAMEW_ *o, BOOL save)
                 o->nFileOffset = (WORD)at;
                 s = d->res_names;
                 for (int i = 0; i < d->res_count; i++) {
-                    int k = wlen(s);
-                    for (int j = 0; j < k; j++) o->lpstrFile[at++] = s[j];
+                    int source_length = wlen(s);
+                    multi_output_name(d, s, (fl & OFN_EXPLORER_) != 0, output_name);
+                    int k = wlen(output_name);
+                    for (int j = 0; j < k; j++) o->lpstrFile[at++] = output_name[j];
                     o->lpstrFile[at++] = (i + 1 < d->res_count) ? sep : 0;
-                    s += k + 1;
+                    s += source_length + 1;
                 }
                 o->lpstrFile[at] = 0;
                 o->nFileExtension = 0;

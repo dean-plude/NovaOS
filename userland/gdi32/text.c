@@ -795,8 +795,12 @@ GDIAPI int GetTextFaceA(HDC h, int n, LPSTR out)
 GDIAPI BOOL GetCharWidth32W(HDC h, UINT first, UINT last, LPINT out)
 {
     Size *z = dc_size(dc_of(h), 0);
-    if (!z) return FALSE;
-    for (UINT c = first; c <= last; c++) { Glyph *g = glyph(z, c); out[c - first] = g ? g->adv : 0; }
+    if (!z || !out || first > last) return FALSE;
+    for (UINT c = first;; c++) {
+        Glyph *g = glyph(z, c);
+        out[c - first] = g ? g->adv : 0;
+        if (c == last) break;
+    }
     return TRUE;
 }
 GDIAPI BOOL GetCharWidthW(HDC h, UINT first, UINT last, LPINT out) { return GetCharWidth32W(h, first, last, out); }

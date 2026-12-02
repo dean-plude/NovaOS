@@ -1,6 +1,7 @@
 /* Preview assets are decoded and owned by File Explorer. */
 #include "preview.h"
 #include "icons.h"
+#include <commctrl.h>
 #include <shellapi.h>
 #include <stdio.h>
 #include <wchar.h>
@@ -28,8 +29,12 @@ GDIP INT WINAPI GdipDrawImageRectI(GpGraphics *, GpImage *, INT, INT, INT, INT);
 GDIP INT WINAPI GdipDeleteGraphics(GpGraphics *);
 
 #define PIXEL_FORMAT_32BPP_ARGB 0x0026200a
+#define PREVIEW_BITMAP_SUBCLASS_ID 0x50525657u
 
 static ULONG_PTR gdiplus;
+
+static LRESULT CALLBACK preview_bitmap_subclass(HWND window, UINT message, WPARAM wp,
+                                                 LPARAM lp, UINT_PTR id, DWORD_PTR data);
 
 static LPCWSTR file_extension(LPCWSTR path)
 {
@@ -137,6 +142,9 @@ static void read_icon(ExplorerPreview *preview, LPCWSTR path, bool cursor)
 static void clear_presentation(ExplorerPreview *preview)
 {
     if (preview->bitmap_window && IsWindow(preview->bitmap_window))
+        RemoveWindowSubclass(preview->bitmap_window, preview_bitmap_subclass,
+                             PREVIEW_BITMAP_SUBCLASS_ID);
+    if (preview->bitmap_window && IsWindow(preview->bitmap_window))
         SendMessageW(preview->bitmap_window, STM_SETIMAGE, IMAGE_BITMAP, 0);
     if (preview->icon_window && IsWindow(preview->icon_window))
         SendMessageW(preview->icon_window, STM_SETICON, 0, 0);
@@ -195,6 +203,18 @@ static void set_utf8_text(HWND window, const char *text)
     SetWindowTextW(window, wide);
 }
 
+static LRESULT CALLBACK preview_bitmap_subclass(HWND window, UINT message, WPARAM wp,
+                                                 LPARAM lp, UINT_PTR id, DWORD_PTR data)
+{
+    LRESULT result = DefSubclassProc(window, message, wp, lp);
+    ExplorerPreview *preview = (ExplorerPreview *)data;
+    if (message == WM_SIZE && id == PREVIEW_BITMAP_SUBCLASS_ID && preview &&
+        preview->bitmap_window == window && preview->image)
+        ExplorerPreviewPresent(preview, preview->bitmap_window, preview->icon_window,
+                               preview->type_window, preview->size_window);
+    return result;
+}
+
 void ExplorerPreviewPresent(ExplorerPreview *preview, HWND bitmap_window, HWND icon_window,
                             HWND type_window, HWND size_window)
 {
@@ -215,6 +235,8 @@ void ExplorerPreviewPresent(ExplorerPreview *preview, HWND bitmap_window, HWND i
     if (preview->presentation_bitmap) {
         SendMessageW(bitmap_window, STM_SETIMAGE, IMAGE_BITMAP, (LPARAM)preview->presentation_bitmap);
         ShowWindow(bitmap_window, SW_SHOW);
+        SetWindowSubclass(bitmap_window, preview_bitmap_subclass, PREVIEW_BITMAP_SUBCLASS_ID,
+                          (DWORD_PTR)preview);
     } else if (preview->icon && icon_window && IsWindow(icon_window)) {
         SendMessageW(icon_window, STM_SETICON, (WPARAM)preview->icon, 0);
         ShowWindow(icon_window, SW_SHOW);

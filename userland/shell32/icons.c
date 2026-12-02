@@ -13,7 +13,7 @@
 enum { IC_FILE, IC_FOLDER, IC_FOLDER_OPEN, IC_EXE, IC_TEXT, IC_ARCHIVE, IC_IMAGE, IC_DLL, IC_DRIVE,
        IC_RENAME, IC_HOME, IC_CLOUD,
        IC_DESKTOP, IC_DELETE, IC_RECYCLE, IC_RECYCLE_FULL, IC_NETWORK,
-       IC_VIEW_LIST, IC_VIEW_DETAILS, IC_MORE, IC_MENU, IC_COUNT };
+       IC_VIEW_LIST, IC_VIEW_DETAILS, IC_MORE, IC_MENU, IC_DOWNLOAD, IC_COUNT };
 
 static HIMAGELIST g_list[2];            /* large, small */
 
@@ -156,6 +156,15 @@ static void draw(Canvas *c, int kind)
         fill(c, 2, 12, 13, 13, ink);
         break;
     }
+    case IC_DOWNLOAD: {
+        const DWORD blue = 0xFF4C8BF5u;
+        fill(c, 7, 2, 9, 9, blue);
+        fill(c, 4, 7, 7, 10, blue);
+        fill(c, 9, 7, 12, 10, blue);
+        fill(c, 6, 9, 10, 11, blue);
+        fill(c, 2, 12, 14, 14, blue);
+        break;
+    }
     case IC_EXE:
         box(c, 1, 2, 15, 14, 0xFF2B6CD4u, 0xFFFFFFFFu);
         fill(c, 1, 2, 15, 5, 0xFF2B6CD4u);
@@ -165,7 +174,7 @@ static void draw(Canvas *c, int kind)
         break;
     case IC_TEXT:
         page(c, 0xFFFFFFFFu);
-        for (int y = 6; y <= 12; y += 2) fill(c, 5, y, y == 12 ? 9 : 11, y + 1, 0xFF9AA0A6u);
+        for (int y = 6; y <= 12; y += 2) fill(c, 5, y, y == 12 ? 9 : 11, y + 1, 0xFF4C8BF5u);
         break;
     case IC_ARCHIVE:
         page(c, 0xFFFFF4D6u);
@@ -316,6 +325,9 @@ int sys_stock_icon_index(SHSTOCKICONID id)
     case SIID_NOVA_VIEW_DETAILS: return IC_VIEW_DETAILS;
     case SIID_NOVA_MORE: return IC_MORE;
     case SIID_NOVA_MENU: return IC_MENU;
+    case SIID_NOVA_DOWNLOAD: return IC_DOWNLOAD;
+    case SIID_NOVA_DOCUMENT: return IC_TEXT;
+    case SIID_NOVA_PICTURE: return IC_IMAGE;
     default: return -1;
     }
 }

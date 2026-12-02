@@ -1766,9 +1766,18 @@ static void layout_file_list(HWND w)
     int content_y = command_y + command_height;
     int content_height = status_top - content_y;
     if (content_height < 0) content_height = 0;
-    if (navigation_tree)
-        SetWindowPos(navigation_tree, NULL, 0, content_y, side_width, content_height,
+    if (navigation_tree) {
+        /* Keep the native tree view's rows clear of both the command band and
+         * status bar, while matching Explorer's inset navigation content. */
+        int navigation_inset = px(24);
+        int navigation_top_inset = px(11);
+        SetWindowPos(navigation_tree, NULL, navigation_inset,
+                     content_y + navigation_top_inset,
+                     side_width > navigation_inset ? side_width - navigation_inset : 0,
+                     content_height > navigation_top_inset
+                         ? content_height - navigation_top_inset : 0,
                      SWP_NOZORDER | SWP_NOACTIVATE);
+    }
     if (file_list) {
         int list_inset = px(18), list_top_inset = px(6);
         SendMessageW(file_list, LVM_SETBKCOLOR, 0, RGB(250, 250, 250));
@@ -2619,7 +2628,12 @@ static BOOL fonts(HWND w)
     font = CreateFontW(-px(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0,
                        ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Inter");
     if (file_list) SendMessageW(file_list, WM_SETFONT, (WPARAM)font, TRUE);
-    if (navigation_tree) SendMessageW(navigation_tree, WM_SETFONT, (WPARAM)font, TRUE);
+    if (navigation_tree) {
+        SendMessageW(navigation_tree, WM_SETFONT, (WPARAM)font, TRUE);
+        /* WM_SETFONT recalculates the TreeView default row height. Restore
+         * the roomy Explorer navigation spacing after every font/DPI update. */
+        SendMessageW(navigation_tree, TVM_SETITEMHEIGHT, px(34), 0);
+    }
     HWND controls[] = {preview_heading, preview_bitmap, preview_icon, preview_name, preview_type,
                        preview_size, preview_dimensions, preview_prompt, preview_open_button,
                        preview_copy_button, preview_path, preview_modified, preview_attributes};

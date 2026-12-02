@@ -481,6 +481,48 @@ static void shell_file_operations(void)
     CHECK(SHFileOperationW(&recursive_copy) != 0 &&
           GetFileAttributesW(recursive_target) == INVALID_FILE_ATTRIBUTES);
 
+    /* FOF_NORECURSION operates on the local directory only. A folder copy
+       keeps direct files while it leaves nested folders untouched. */
+    WCHAR flat_copy[MAX_PATH], flat_payload[MAX_PATH], flat_nested[MAX_PATH];
+    swprintf(flat_copy, MAX_PATH, L"%ls\\flat-copy", destination);
+    swprintf(flat_payload, MAX_PATH, L"%ls\\payload.txt", flat_copy);
+    swprintf(flat_nested, MAX_PATH, L"%ls\\nested", flat_copy);
+    lstrcpyW(from, source);
+    lstrcpyW(to, flat_copy);
+    SHFILEOPSTRUCTW flat_copy_op = {0};
+    flat_copy_op.wFunc = FO_COPY;
+    flat_copy_op.pFrom = from;
+    flat_copy_op.pTo = to;
+    flat_copy_op.fFlags = FOF_NORECURSION | FOF_NOERRORUI;
+    CHECK(SHFileOperationW(&flat_copy_op) == 0 && !flat_copy_op.fAnyOperationsAborted &&
+          shell_test_file_matches(flat_payload, "shell operation payload") &&
+          GetFileAttributesW(flat_nested) == INVALID_FILE_ATTRIBUTES);
+
+    /* A nonrecursive delete removes direct files, but reports failure when
+       child directories remain instead of silently deleting their contents. */
+    WCHAR local_only[MAX_PATH], local_child[MAX_PATH], local_file[MAX_PATH];
+    WCHAR child_file[MAX_PATH], local_list[MAX_PATH + 2] = {0};
+    swprintf(local_only, MAX_PATH, L"%ls\\local-only", root);
+    swprintf(local_child, MAX_PATH, L"%ls\\child", local_only);
+    swprintf(local_file, MAX_PATH, L"%ls\\local.txt", local_only);
+    swprintf(child_file, MAX_PATH, L"%ls\\child.txt", local_child);
+    BOOL local_fixture = CreateDirectoryW(local_only, NULL) &&
+                         CreateDirectoryW(local_child, NULL) &&
+                         write_shell_test_file(local_file, "local") &&
+                         write_shell_test_file(child_file, "child");
+    CHECK(local_fixture);
+    if (local_fixture) {
+        lstrcpyW(local_list, local_only);
+        SHFILEOPSTRUCTW local_delete = {0};
+        local_delete.wFunc = FO_DELETE;
+        local_delete.pFrom = local_list;
+        local_delete.fFlags = FOF_NORECURSION | FOF_NOERRORUI;
+        CHECK(SHFileOperationW(&local_delete) != 0 && local_delete.fAnyOperationsAborted &&
+              GetFileAttributesW(local_file) == INVALID_FILE_ATTRIBUTES &&
+              shell_test_file_matches(child_file, "child") &&
+              (GetFileAttributesW(local_child) & FILE_ATTRIBUTE_DIRECTORY));
+    }
+
     lstrcpyW(from, source);
     lstrcpyW(to, destination);
     SHFILEOPSTRUCTW copy = {0};

@@ -604,7 +604,7 @@ SHSTDAPI_(int) SHCreateDirectoryExA(HWND hwnd, LPCSTR path, LPSECURITY_ATTRIBUTE
 
 SHSTDAPI_(int) SHCreateDirectory(HWND hwnd, LPCWSTR path) { return SHCreateDirectoryExW(hwnd, path, 0); }
 
-static BOOL delete_tree(const WCHAR *path)
+static BOOL delete_tree(const WCHAR *path, BOOL recursive)
 {
     DWORD a = GetFileAttributesW(path);
     if (a == INVALID_FILE_ATTRIBUTES) return FALSE;
@@ -626,12 +626,17 @@ static BOOL delete_tree(const WCHAR *path)
         BOOL ok = TRUE;
         do {
             if (fd.cFileName[0] == '.' && (!fd.cFileName[1] || (fd.cFileName[1] == '.' && !fd.cFileName[2]))) continue;
+            /* FOF_NORECURSION still operates on files in this directory, but
+               must leave every child directory (including reparse points)
+               untouched.  RemoveDirectory below will report the remaining
+               children when the requested root itself cannot be removed. */
+            if (!recursive && (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
             WCHAR child[MAX_PATH];
             if (n + 1 + wlen(fd.cFileName) >= MAX_PATH) { ok = FALSE; continue; }
             wcopy(child, path);
             child[n] = '\\';
             wcopy(child + n + 1, fd.cFileName);
-            if (!delete_tree(child)) ok = FALSE;
+            if (!delete_tree(child, recursive)) ok = FALSE;
         } while (FindNextFileW(h, &fd));
         DWORD error = GetLastError();
         FindClose(h);
@@ -660,7 +665,7 @@ static BOOL path_is_same_or_child(const WCHAR *parent, const WCHAR *candidate)
 static BOOL rename_on_collision(const WCHAR *path, WCHAR result[MAX_PATH]);
 
 static BOOL copy_tree(const WCHAR *from, const WCHAR *to, BOOL replace_existing,
-                      BOOL rename_collision)
+                      BOOL rename_collision, BOOL recursive)
 {
     DWORD a = GetFileAttributesW(from);
     if (a == INVALID_FILE_ATTRIBUTES) return FALSE;
@@ -697,12 +702,15 @@ static BOOL copy_tree(const WCHAR *from, const WCHAR *to, BOOL replace_existing,
     }
     do {
         if (fd.cFileName[0] == '.' && (!fd.cFileName[1] || (fd.cFileName[1] == '.' && !fd.cFileName[2]))) continue;
+        /* Match FOF_NORECURSION: copy files from the current directory and
+           leave child directories and everything beneath them alone. */
+        if (!recursive && (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
         WCHAR s[MAX_PATH], d[MAX_PATH];
         int fl = wlen(fd.cFileName);
         if (n + 1 + fl >= MAX_PATH || tn + 1 + fl >= MAX_PATH) { ok = FALSE; continue; }
         wcopy(s, from); s[n] = '\\'; wcopy(s + n + 1, fd.cFileName);
         wcopy(d, to); d[tn] = '\\'; wcopy(d + tn + 1, fd.cFileName);
-        if (!copy_tree(s, d, replace_existing, rename_collision)) ok = FALSE;
+        if (!copy_tree(s, d, replace_existing, rename_collision, recursive)) ok = FALSE;
     } while (FindNextFileW(h, &fd));
     DWORD error = GetLastError();
     FindClose(h);
@@ -801,14 +809,16 @@ SHSTDAPI_(int) SHFileOperationW(SHFILEOPSTRUCTW *op)
         BOOL ok;
         switch (op->wFunc) {
         case 1: case 4:
-            ok = MoveFileExW(from, dest, MOVEFILE_COPY_ALLOWED |
+            ok = MoveFileExW(from, dest,
+                             ((op->fFlags & FOF_NORECURSION) ? 0 : MOVEFILE_COPY_ALLOWED) |
                              ((op->fFlags & FOF_NOCONFIRMATION) ? MOVEFILE_REPLACE_EXISTING : 0));
             break;
         case 2:
             ok = copy_tree(from, dest, (op->fFlags & FOF_NOCONFIRMATION) != 0,
-                           (op->fFlags & FOF_RENAMEONCOLLISION) != 0);
+                           (op->fFlags & FOF_RENAMEONCOLLISION) != 0,
+                           (op->fFlags & FOF_NORECURSION) == 0);
             break;
-        case 3: ok = delete_tree(from); break;
+        case 3: ok = delete_tree(from, (op->fFlags & FOF_NORECURSION) == 0); break;
         default: return ERROR_INVALID_PARAMETER;
         }
         if (!ok) return file_operation_error(op, GetLastError());

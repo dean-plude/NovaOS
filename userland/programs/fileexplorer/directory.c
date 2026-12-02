@@ -4,13 +4,6 @@
 #include <wchar.h>
 #include <shellapi.h>
 
-#ifndef SHGFI_USEFILEATTRIBUTES
-#define SHGFI_USEFILEATTRIBUTES 0x00000010
-#endif
-#ifndef SHGFI_TYPENAME
-#define SHGFI_TYPENAME 0x00000400
-#endif
-
 bool ExplorerJoinPath(WCHAR path[MAX_PATH], const WCHAR *directory, const WCHAR *name)
 {
     if (!path || !directory || !name) return false;

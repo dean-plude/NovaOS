@@ -22,6 +22,15 @@ __declspec(dllimport) long testdll_thread_attach(void);
 static int pass, fail;
 #define CHECK(c) do{ if(c) pass++; else { fail++; printf("FAIL line %d: %s\n",__LINE__,#c);} }while(0)
 
+static void shell_file_type_name(void)
+{
+    SHFILEINFOW info = {0};
+    DWORD_PTR result = SHGetFileInfoW(L"C:\\nonexistent\\probe.txt", FILE_ATTRIBUTE_NORMAL,
+        &info, sizeof(info), SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES);
+    CHECK(result != 0);
+    CHECK(!lstrcmpW(info.szTypeName, L"Text Document"));
+}
+
 static volatile int tls_ok;
 static DWORD WINAPI tworker(LPVOID a)
 {
@@ -1468,6 +1477,7 @@ int main(int argc, char **argv)
     many_modules();
     ordinals();
     imagelist_stream();
+    shell_file_type_name();
     shell_folders();
     shell_file_operations();
     shell_recent_docs_path_formats();

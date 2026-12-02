@@ -21,6 +21,7 @@
 #include "fileexplorer/sort.h"
 #include "fileexplorer/home.h"
 #include "fileexplorer/search.h"
+#include "fileexplorer/drop.h"
 
 LPWSTR *WINAPI CommandLineToArgvW(LPCWSTR, int *);
 HRESULT WINAPI SHParseDisplayName(LPCWSTR, void *, void **, DWORD, DWORD *);
@@ -64,6 +65,7 @@ static HIMAGELIST command_images;
 static HWND address_bar;
 static HWND navigation_tree;
 static HWND file_list;
+static ExplorerDropTarget *file_drop_target;
 static HWND preview_heading;
 static HWND preview_bitmap;
 static HWND preview_icon;
@@ -100,6 +102,33 @@ static int preview_selection = -1;
 static UINT dpi = 96;
 static HFONT font;
 static BOOL fonts(HWND w);
+static bool navigate(HWND w, const WCHAR *path, bool remember);
+static void set_status(const char *text);
+
+static BOOL drop_destination(void *context, WCHAR path[MAX_PATH])
+{
+    HWND owner = (HWND)context;
+    if (!IsWindow(owner) || home_view || search_view || !directory.path[0]) return FALSE;
+    return lstrcpynW(path, directory.path, MAX_PATH) != NULL;
+}
+
+static void drop_completed(void *context, BOOL succeeded, UINT item_count, DWORD error)
+{
+    HWND owner = (HWND)context;
+    if (!IsWindow(owner)) return;
+    if (!succeeded) {
+        char message[96];
+        snprintf(message, sizeof(message), "Could not drop files (error %lu)",
+                 (unsigned long)error);
+        set_status(message);
+        return;
+    }
+    navigate(owner, directory.path, false);
+    char message[96];
+    snprintf(message, sizeof(message), "Dropped %u item%s", item_count,
+             item_count == 1 ? "" : "s");
+    set_status(message);
+}
 
 static int px(int value) { return MulDiv(value, dpi, 96); }
 static int logical(int value) { return MulDiv(value, 96, dpi); }
@@ -121,7 +150,6 @@ static void layout_file_list(HWND w);
 static void layout_preview_panel(HWND w);
 static void update_preview_panel(HWND w);
 static void update_command_bar(void);
-static void set_status(const char *text);
 static void refresh_directory(HWND w);
 static BOOL show_home(HWND w);
 static void start_search(HWND w);
@@ -2416,6 +2444,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         if (status_bar.window) SendMessageW(status_bar.window, WM_SETFONT, (WPARAM)font, FALSE);
         ExplorerStatusSetItemCount(&status_bar, active_item_count());
         layout_file_list(w);
+        file_drop_target = ExplorerDropCreate(file_list, drop_destination, drop_completed, w);
         return 0;
     case WM_COMMAND:
         if (LOWORD(wp) == CMD_EXPLORER_ADDRESS) {
@@ -2502,6 +2531,31 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             break;
         }
         if (header->hwndFrom != file_list) break;
+        if (header->code == LVN_BEGINDRAG) {
+            NMLISTVIEW *drag = (NMLISTVIEW *)lp;
+            if (drag->iItem >= 0 &&
+                !(SendMessageW(file_list, LVM_GETITEMSTATE, drag->iItem, LVIS_SELECTED) &
+                  LVIS_SELECTED)) {
+                LVITEMW item = {.state = LVIS_SELECTED | LVIS_FOCUSED,
+                                .stateMask = LVIS_SELECTED | LVIS_FOCUSED};
+                SendMessageW(file_list, LVM_SETITEMSTATE, drag->iItem, (LPARAM)&item);
+            }
+            WCHAR (*paths)[MAX_PATH] = NULL;
+            UINT count = 0;
+            if (!collect_selected_paths(&paths, &count)) return 0;
+            DWORD effect = ExplorerDropBeginDrag((const WCHAR (*)[MAX_PATH])paths, count);
+            HeapFree(GetProcessHeap(), 0, paths);
+            if (effect == DROPEFFECT_MOVE) {
+                if (home_view) populate_home_list();
+                else if (search_view) start_search(w);
+                else refresh_directory(w);
+                char message[96];
+                snprintf(message, sizeof(message), "Moved %u item%s", count,
+                         count == 1 ? "" : "s");
+                set_status(message);
+            }
+            return 0;
+        }
         if (header->code == LVN_COLUMNCLICK) {
             NMLISTVIEW *column = (NMLISTVIEW *)lp;
             ExplorerSortMode mode;
@@ -2674,6 +2728,8 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         update_command_bar();
         break;
     case WM_DESTROY:
+        ExplorerDropDestroy(file_drop_target);
+        file_drop_target = NULL;
         cancel_search(w);
         if (active_search) {
             ExplorerSearchJob *job = active_search;

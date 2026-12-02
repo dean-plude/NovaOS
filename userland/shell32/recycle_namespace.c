@@ -157,6 +157,31 @@ BOOL Shell32RecycleIsPidl(const void *pidl)
     return Shell32RecycleDecodePidl(pidl, TRUE, NULL, NULL);
 }
 
+HRESULT Shell32RecycleLookup(LPCWSTR entry_id, WCHAR display_name[MAX_PATH],
+                             WCHAR original_path[MAX_PATH], ULONGLONG *bytes,
+                             DWORD *attributes)
+{
+    if (!recycle_id_valid(entry_id)) return E_INVALIDARG_;
+    for (UINT index = 0; index < 65536; ++index) {
+        WCHAR candidate[SHELL32_RECYCLE_ID_CAP], candidate_name[MAX_PATH];
+        WCHAR candidate_path[MAX_PATH];
+        ULONGLONG candidate_bytes = 0;
+        DWORD candidate_attributes = 0;
+        HRESULT hr = Shell32RecycleQuery(NULL, TRUE, index, candidate, candidate_name,
+                                         candidate_path, &candidate_bytes,
+                                         &candidate_attributes);
+        if (hr == HR_WIN32(ERROR_NO_MORE_FILES)) return HR_WIN32(ERROR_FILE_NOT_FOUND);
+        if (FAILED(hr)) return hr;
+        if (CompareStringOrdinal(candidate, -1, entry_id, -1, TRUE) != CSTR_EQUAL) continue;
+        if (display_name) lstrcpynW(display_name, candidate_name, MAX_PATH);
+        if (original_path) lstrcpynW(original_path, candidate_path, MAX_PATH);
+        if (bytes) *bytes = candidate_bytes;
+        if (attributes) *attributes = candidate_attributes;
+        return S_OK;
+    }
+    return HR_WIN32(ERROR_FILE_NOT_FOUND);
+}
+
 HRESULT Shell32RecycleParseDisplayName(LPCWSTR name, void **pidl)
 {
     if (!pidl) return E_POINTER_;
@@ -267,12 +292,16 @@ static HRESULT STDMETHODCALLTYPE menu_invoke(IContextMenu *iface, LPCMINVOKECOMM
                    info->cbSize >= sizeof(CMINVOKECOMMANDINFOEX);
     ULONG_PTR raw = (ULONG_PTR)info->lpVerb;
     LPCWSTR wide_verb = unicode ? ((LPCMINVOKECOMMANDINFOEX)info)->lpVerbW : NULL;
-    BOOL command = (info->lpVerb && !(raw >> 16) && raw == 0) ||
-                   (wide_verb && !(ULONG_PTR)wide_verb && (ULONG_PTR)wide_verb == 0) ||
-                   (menu->root ? (menu_verb_equal(info->lpVerb, "emptyrecyclebin") ||
-                                  menu_verb_equal_w(wide_verb, L"emptyrecyclebin"))
-                               : (menu_verb_equal(info->lpVerb, "restore") ||
-                                  menu_verb_equal_w(wide_verb, L"restore")));
+    ULONG_PTR wide_raw = (ULONG_PTR)wide_verb;
+    BOOL ordinal_zero = (info->lpVerb && !(raw >> 16) && raw == 0) ||
+                        (!info->lpVerb && (!wide_verb || !(wide_raw >> 16)));
+    LPCSTR ansi_expected = menu->root ? "emptyrecyclebin" : "restore";
+    LPCWSTR wide_expected = menu->root ? L"emptyrecyclebin" : L"restore";
+    BOOL named = (info->lpVerb && (raw >> 16) &&
+                  menu_verb_equal(info->lpVerb, ansi_expected)) ||
+                 (wide_verb && (wide_raw >> 16) &&
+                  menu_verb_equal_w(wide_verb, wide_expected));
+    BOOL command = ordinal_zero || named;
     if (!command) return E_INVALIDARG_;
     if (menu->root)
         return SHEmptyRecycleBinW(info->hwnd, NULL, SHERB_NOCONFIRMATION);

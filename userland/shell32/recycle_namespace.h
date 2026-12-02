@@ -29,6 +29,9 @@ BOOL Shell32RecycleIsPidl(const void *pidl);
 BOOL Shell32RecycleDecodePidl(const void *pidl, BOOL allow_relative,
                               BOOL *is_root, WCHAR entry_id[SHELL32_RECYCLE_ID_CAP]);
 HRESULT Shell32RecycleParseDisplayName(LPCWSTR name, void **pidl);
+HRESULT Shell32RecycleLookup(LPCWSTR entry_id, WCHAR display_name[MAX_PATH],
+                             WCHAR original_path[MAX_PATH], ULONGLONG *bytes,
+                             DWORD *attributes);
 HRESULT Shell32RecycleCreateContextMenu(BOOL root, UINT count,
                                         LPCWSTR const *entry_ids,
                                         REFIID iid, void **out);

@@ -13,6 +13,7 @@
 #include <shellapi.h>
 #include <propsys.h>
 #include <propkey.h>
+#include "recycle_namespace.h"
 
 #define S_OK_          ((HRESULT)0)
 #define S_FALSE_       ((HRESULT)1)
@@ -95,6 +96,8 @@ typedef struct { const void *vtbl; Item *self; } Face;
 struct Item {
     Face item, pid;                         /* IShellItem, IPersistIDList */
     volatile LONG refs;
+    DWORD kind;                             /* 0: filesystem, 1: recycle root, 2: recycled item */
+    WCHAR recycle_id[SHELL32_RECYCLE_ID_CAP];
     WCHAR path[MAX_PATH];                   /* "" = the desktop (the namespace root) */
 };
 typedef struct ItemVtbl ItemVtbl;
@@ -111,6 +114,7 @@ struct ItemVtbl {
 static const ItemVtbl g_item_vtbl;
 
 static HRESULT item_new(const WCHAR *path, REFIID riid, void **out);
+static HRESULT item_new_recycle(BOOL is_root, LPCWSTR entry_id, REFIID riid, void **out);
 
 static HRESULT STDMETHODCALLTYPE item_qi(Face *f, REFIID riid, void **ppv)
 {
@@ -153,6 +157,9 @@ static HRESULT STDMETHODCALLTYPE item_parent(Face *f, void **out)
 {
     if (!out) return E_INVALIDARG_;
     *out = 0;
+    if (f->self->kind == 1) return item_new(L"", &IID_IShellItem_, out);
+    if (f->self->kind == 2)
+        return item_new_recycle(TRUE, NULL, &IID_IShellItem_, out);
     if (!f->self->path[0]) return MK_E_NOOBJECT_;
     WCHAR p[MAX_PATH];
     parent_of(f->self->path, p);
@@ -169,6 +176,29 @@ static const WCHAR *leaf(const WCHAR *p)
 static HRESULT STDMETHODCALLTYPE item_name(Face *f, DWORD sigdn, LPWSTR *out)
 {
     if (!out) return E_INVALIDARG_;
+    *out = NULL;
+    if (f->self->kind == 1) {
+        if (sigdn == SIGDN_FILESYSPATH) return E_INVALIDARG_;
+        if (sigdn == SIGDN_URL) return E_INVALIDARG_;
+        return dup_task((sigdn == SIGDN_DESKTOPABSOLUTEPARSING ||
+                         sigdn == SIGDN_DESKTOPABSOLUTEEDITING)
+                            ? L"::{645FF040-5081-101B-9F08-00AA002F954E}"
+                            : L"Recycle Bin", out);
+    }
+    if (f->self->kind == 2) {
+        if (sigdn == SIGDN_FILESYSPATH || sigdn == SIGDN_URL) return E_INVALIDARG_;
+        WCHAR display[MAX_PATH], original[MAX_PATH];
+        HRESULT hr = Shell32RecycleLookup(f->self->recycle_id, display, original, NULL, NULL);
+        if (FAILED(hr)) return hr;
+        if (sigdn == SIGDN_DESKTOPABSOLUTEPARSING ||
+            sigdn == SIGDN_DESKTOPABSOLUTEEDITING) {
+            WCHAR parsing[MAX_PATH + 48];
+            wsprintfW(parsing, L"::{645FF040-5081-101B-9F08-00AA002F954E}\\%ls",
+                      f->self->recycle_id);
+            return dup_task(parsing, out);
+        }
+        return dup_task(display, out);
+    }
     const WCHAR *p = f->self->path;
     switch (sigdn) {
     case SIGDN_FILESYSPATH:
@@ -206,7 +236,12 @@ static DWORD attrs_of(const WCHAR *p)
 static HRESULT STDMETHODCALLTYPE item_attrs(Face *f, DWORD mask, DWORD *out)
 {
     if (!out) return E_INVALIDARG_;
-    *out = attrs_of(f->self->path) & mask;
+    DWORD attributes = f->self->kind == 1
+                           ? SFGAO_FOLDER | SFGAO_HASSUBFOLDER
+                           : f->self->kind == 2
+                                 ? SFGAO_CANCOPY | SFGAO_CANMOVE
+                                 : attrs_of(f->self->path);
+    *out = attributes & mask;
     return *out == mask ? S_OK_ : S_FALSE_;
 }
 
@@ -216,6 +251,7 @@ static BOOL path_of_item(void *si, WCHAR *out)
     if (!si) return FALSE;
     if (*(const void **)si == &g_item_vtbl) {
         Item *it = ((Face *)si)->self;
+        if (it->kind) return FALSE;
         for (int i = 0; ; i++) if (!(out[i] = it->path[i])) break;
         return TRUE;
     }
@@ -232,7 +268,19 @@ static BOOL path_of_item(void *si, WCHAR *out)
 static HRESULT STDMETHODCALLTYPE item_compare(Face *f, void *other, DWORD hint, int *order)
 {
     (void)hint;
-    if (!order) return E_INVALIDARG_;
+    if (!order || !other) return E_INVALIDARG_;
+    if (*(const void **)other == &g_item_vtbl) {
+        Item *left = f->self;
+        Item *right = ((Face *)other)->self;
+        if (left->kind || right->kind) {
+            if (left->kind != right->kind) {
+                *order = left->kind < right->kind ? -1 : 1;
+                return S_FALSE_;
+            }
+            *order = left->kind == 1 ? 0 : lstrcmpiW(left->recycle_id, right->recycle_id);
+            return *order ? S_FALSE_ : S_OK_;
+        }
+    }
     WCHAR o[MAX_PATH];
     if (!path_of_item(other, o)) return E_INVALIDARG_;
     *order = lstrcmpiW(f->self->path, o);
@@ -254,14 +302,28 @@ static HRESULT STDMETHODCALLTYPE pid_classid(Face *f, GUID *id)
 static HRESULT STDMETHODCALLTYPE pid_set(Face *f, LPCITEMIDLIST pidl)
 {
     WCHAR p[MAX_PATH];
+    BOOL is_root = FALSE;
+    WCHAR entry_id[SHELL32_RECYCLE_ID_CAP];
+    if (Shell32RecycleDecodePidl(pidl, TRUE, &is_root, entry_id)) {
+        f->self->kind = is_root ? 1u : 2u;
+        f->self->path[0] = 0;
+        f->self->recycle_id[0] = 0;
+        if (!is_root) lstrcpynW(f->self->recycle_id, entry_id, SHELL32_RECYCLE_ID_CAP);
+        return S_OK_;
+    }
     if (!pidl || !SHGetPathFromIDListW(pidl, p)) return E_INVALIDARG_;
+    f->self->kind = 0;
+    f->self->recycle_id[0] = 0;
     for (int i = 0; ; i++) if (!(f->self->path[i] = p[i])) break;
     return S_OK_;
 }
 static HRESULT STDMETHODCALLTYPE pid_get(Face *f, LPITEMIDLIST *out)
 {
     if (!out) return E_INVALIDARG_;
-    *out = ILCreateFromPathW(f->self->path);
+    if (f->self->kind == 1) *out = Shell32RecycleRootPidl();
+    else if (f->self->kind == 2) *out = Shell32RecycleAbsoluteEntryPidl(f->self->recycle_id);
+    else if (!f->self->path[0]) *out = LocalAlloc(LMEM_ZEROINIT, sizeof(WORD));
+    else *out = ILCreateFromPathW(f->self->path);
     return *out ? S_OK_ : E_OUTOFMEMORY_;
 }
 static const void *const g_pid_vtbl[] = { item_qi, item_addref, item_release, pid_classid, pid_set, pid_get };
@@ -278,6 +340,23 @@ static HRESULT item_new(const WCHAR *path, REFIID riid, void **out)
     for (int i = 0; i < n; i++) it->path[i] = path[i] == '/' ? '\\' : path[i];
     it->path[n] = 0;
     while (n > 3 && it->path[n - 1] == '\\') it->path[--n] = 0;
+    HRESULT hr = item_qi(&it->item, riid, out);
+    item_release(&it->item);
+    return hr;
+}
+
+static HRESULT item_new_recycle(BOOL is_root, LPCWSTR entry_id, REFIID riid, void **out)
+{
+    if (!is_root && !entry_id) return E_INVALIDARG_;
+    if (!is_root && FAILED(Shell32RecycleLookup(entry_id, NULL, NULL, NULL, NULL)))
+        return HR_WIN32(ERROR_FILE_NOT_FOUND);
+    Item *it = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*it));
+    if (!it) return E_OUTOFMEMORY_;
+    it->item.vtbl = &g_item_vtbl; it->item.self = it;
+    it->pid.vtbl = g_pid_vtbl; it->pid.self = it;
+    it->refs = 1;
+    it->kind = is_root ? 1u : 2u;
+    if (!is_root) lstrcpynW(it->recycle_id, entry_id, SHELL32_RECYCLE_ID_CAP);
     HRESULT hr = item_qi(&it->item, riid, out);
     item_release(&it->item);
     return hr;
@@ -431,6 +510,17 @@ SHSTDAPI_(HRESULT) SHCreateItemFromParsingName(PCWSTR name, void *bc, REFIID rii
     if (!out) return E_INVALIDARG_;
     *out = 0;
     if (!name) return E_INVALIDARG_;
+    void *recycle_pidl = NULL;
+    HRESULT recycle_hr = Shell32RecycleParseDisplayName(name, &recycle_pidl);
+    if (recycle_hr == S_OK_) {
+        BOOL is_root = FALSE;
+        WCHAR entry_id[SHELL32_RECYCLE_ID_CAP];
+        BOOL valid = Shell32RecycleDecodePidl(recycle_pidl, FALSE, &is_root, entry_id);
+        LocalFree(recycle_pidl);
+        if (!valid) return E_INVALIDARG_;
+        return item_new_recycle(is_root, is_root ? NULL : entry_id, riid, out);
+    }
+    if (recycle_hr != S_FALSE_) return recycle_hr;
     WCHAR full[MAX_PATH];
     if (!name[0]) return item_new(L"", riid, out);         /* the desktop */
     if (!GetFullPathNameW(name, MAX_PATH, full, 0)) return HR_WIN32(GetLastError());
@@ -444,6 +534,10 @@ SHSTDAPI_(HRESULT) SHCreateItemFromIDList(LPCITEMIDLIST pidl, REFIID riid, void 
     *out = 0;
     WCHAR p[MAX_PATH];
     if (!pidl) return E_INVALIDARG_;
+    BOOL is_root = FALSE;
+    WCHAR entry_id[SHELL32_RECYCLE_ID_CAP];
+    if (Shell32RecycleDecodePidl(pidl, TRUE, &is_root, entry_id))
+        return item_new_recycle(is_root, is_root ? NULL : entry_id, riid, out);
     if (!pidl->mkid.cb) return item_new(L"", riid, out);    /* the empty list: the desktop */
     if (!SHGetPathFromIDListW(pidl, p)) return E_INVALIDARG_;
     return item_new(p, riid, out);
@@ -461,6 +555,13 @@ SHSTDAPI_(HRESULT) SHCreateItemFromRelativeName(void *parent, PCWSTR name, void 
     (void)bc;
     if (!out) return E_INVALIDARG_;
     *out = 0;
+    if (parent && *(const void **)parent == &g_item_vtbl &&
+        ((Face *)parent)->self->kind == 1) {
+        WCHAR parsing[MAX_PATH + 48];
+        if (!name || wlen(name) != SHELL32_RECYCLE_ID_CHARS) return E_INVALIDARG_;
+        wsprintfW(parsing, L"::{645FF040-5081-101B-9F08-00AA002F954E}\\%ls", name);
+        return SHCreateItemFromParsingName(parsing, bc, riid, out);
+    }
     WCHAR p[MAX_PATH], full[MAX_PATH];
     if (!name || !path_of_item(parent, p)) return E_INVALIDARG_;
     int n = wlen(p), k = wlen(name);
@@ -488,6 +589,8 @@ SHSTDAPI_(HRESULT) SHGetIDListFromObject(void *obj, LPITEMIDLIST *out)
 {
     if (!out) return E_INVALIDARG_;
     *out = 0;
+    if (obj && *(const void **)obj == &g_item_vtbl)
+        return pid_get(&((Face *)obj)->self->pid, out);
     WCHAR p[MAX_PATH];
     if (!path_of_item(obj, p)) return E_NOINTERFACE_;
     *out = ILCreateFromPathW(p);

@@ -49,8 +49,11 @@ void ExplorerStatusSetItemCount(ExplorerStatusBar *status, SIZE_T count)
 {
     if (!status || !status->window || !IsWindow(status->window)) return;
     WCHAR text[48];
-    swprintf(text, ARRAYSIZE(text), count == 1 ? L"1 item" : L"%llu items",
-             (unsigned long long)count);
+    /* StatusBar's built-in 6px left text inset is tighter than Explorer's
+     * footer. Two leading spaces add roughly 8 logical px without moving the
+     * pane divider or changing the native control's layout. */
+    if (count == 1) wcscpy(text, L"  1 item");
+    else swprintf(text, ARRAYSIZE(text), L"  %llu items", (unsigned long long)count);
     text[ARRAYSIZE(text) - 1] = 0;
     SendMessageW(status->window, SB_SETTEXTW, 0, (LPARAM)text);
 }

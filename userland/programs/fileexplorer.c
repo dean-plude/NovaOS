@@ -56,7 +56,6 @@ static const GUID IID_EXPLORER_SHELL_FOLDER = {0x000214e6, 0x0000, 0x0000,
 #define EXPLORER_TABS_NAV_GAP 5
 #define EXPLORER_NAV_COMMAND_GAP 15
 #define EXPLORER_PREVIEW_MIN_HEIGHT 540
-#define EXPLORER_CONTENT_BACKGROUND RGB(250, 250, 250)
 #define EXPLORER_SELECTION_LIMIT 512u
 static HWND options_edit;
 static BOOL options_saved;
@@ -164,6 +163,7 @@ static bool navigate(HWND w, const WCHAR *path, bool remember);
 static BOOL breadcrumb_navigate(void *context, LPCWSTR path);
 static bool selected_path_at(int row, WCHAR path[MAX_PATH]);
 static void set_status(const char *text);
+static void refresh_system_surface_colors(HWND owner);
 
 static BOOL drop_destination(void *context, POINTL point, WCHAR path[MAX_PATH])
 {
@@ -898,6 +898,7 @@ enum {
 #define WM_EXPLORER_GOTO_ADDRESS (WM_APP + 17)
 #define WM_EXPLORER_SEARCH_DONE (WM_APP + 18)
 #define WM_EXPLORER_SEARCH_START (WM_APP + 19)
+#define WM_EXPLORER_SEARCH_RESULT (WM_APP + 21)
 #define WM_EXPLORER_EDIT_ADDRESS (WM_APP + 20)
 #ifndef EM_SETCUEBANNER
 #define EM_SETCUEBANNER 0x1501
@@ -1396,10 +1397,10 @@ static BOOL create_navigation_tree(HWND w)
     }
     SendMessageW(navigation_tree, TVM_SETITEMHEIGHT, px(52), 0);
     SendMessageW(navigation_system_tree, TVM_SETITEMHEIGHT, px(52), 0);
-    SendMessageW(navigation_tree, TVM_SETBKCOLOR, 0, RGB(243, 243, 243));
-    SendMessageW(navigation_system_tree, TVM_SETBKCOLOR, 0, RGB(243, 243, 243));
-    SendMessageW(navigation_tree, TVM_SETTEXTCOLOR, 0, RGB(35, 35, 35));
-    SendMessageW(navigation_system_tree, TVM_SETTEXTCOLOR, 0, RGB(35, 35, 35));
+    SendMessageW(navigation_tree, TVM_SETBKCOLOR, 0, GetSysColor(COLOR_3DFACE));
+    SendMessageW(navigation_system_tree, TVM_SETBKCOLOR, 0, GetSysColor(COLOR_3DFACE));
+    SendMessageW(navigation_tree, TVM_SETTEXTCOLOR, 0, GetSysColor(COLOR_WINDOWTEXT));
+    SendMessageW(navigation_system_tree, TVM_SETTEXTCOLOR, 0, GetSysColor(COLOR_WINDOWTEXT));
     navigation_quick_heading = CreateWindowExW(0, L"STATIC", L"Quick access",
         WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE, 0, 0, 0, 0, w, NULL,
         GetModuleHandleW(NULL), NULL);
@@ -1961,21 +1962,93 @@ static void populate_search_list(void)
     }
 }
 
+static BOOL append_live_search_result(const ExplorerSearchResult *entry)
+{
+    if (!entry || search_results.count >= INT_MAX ||
+        search_results.count >= SIZE_MAX / sizeof(*search_results.results)) return FALSE;
+    SIZE_T index = search_results.count;
+    ExplorerSearchResult *results = realloc(search_results.results,
+        (index + 1) * sizeof(*search_results.results));
+    if (!results) return FALSE;
+    search_results.results = results;
+    search_results.results[index] = *entry;
+    search_results.count = index + 1;
+
+    int image = -1;
+    HICON placeholder = LoadIconW(NULL, (LPCWSTR)(UINT_PTR)IDI_APPLICATION);
+    HICON small_icon = ExplorerFileIcon(entry->path, entry->entry.attributes, 16);
+    if (file_images)
+        image = ImageList_AddIcon(file_images, small_icon ? small_icon : placeholder);
+    if (small_icon) DestroyIcon(small_icon);
+    HICON large_icon = ExplorerFileIcon(entry->path, entry->entry.attributes, icon_size);
+    if (file_large_images)
+        ImageList_AddIcon(file_large_images, large_icon ? large_icon : placeholder);
+    if (large_icon) DestroyIcon(large_icon);
+
+    LVITEMW item = {.mask = LVIF_TEXT | (image >= 0 ? LVIF_IMAGE : 0),
+                    .iItem = (int)index, .pszText = search_results.results[index].entry.name,
+                    .iImage = image};
+    if (SendMessageW(file_list, LVM_INSERTITEMW, 0, (LPARAM)&item) < 0) return FALSE;
+    item.iSubItem = 1;
+    item.pszText = search_results.results[index].path;
+    SendMessageW(file_list, LVM_SETITEMTEXTW, index, (LPARAM)&item);
+    WCHAR date[64];
+    format_modified_time(&entry->entry.last_write, date, ARRAYSIZE(date));
+    item.iSubItem = 2;
+    item.pszText = date;
+    SendMessageW(file_list, LVM_SETITEMTEXTW, index, (LPARAM)&item);
+    WCHAR size[48];
+    if (entry->entry.attributes & FILE_ATTRIBUTE_DIRECTORY) size[0] = 0;
+    else size_text(size, ARRAYSIZE(size), entry->entry.bytes);
+    item.iSubItem = 3;
+    item.pszText = size;
+    SendMessageW(file_list, LVM_SETITEMTEXTW, index, (LPARAM)&item);
+    ExplorerStatusSetItemCount(&status_bar, search_results.count);
+    return TRUE;
+}
+
+static BOOL search_result_is_hidden(const ExplorerSearchResult *result, LPCWSTR root);
+
+static BOOL post_search_result(void *context, const ExplorerSearchResult *result,
+                               DWORD *callback_error)
+{
+    ExplorerSearchJob *job = context;
+    if (!job || !result || !callback_error) return FALSE;
+    if (job->cancel) {
+        *callback_error = ERROR_CANCELLED;
+        return FALSE;
+    }
+    if (!job->include_hidden && search_result_is_hidden(result, job->root)) return TRUE;
+    ExplorerSearchResult *copy = HeapAlloc(GetProcessHeap(), 0, sizeof(*copy));
+    if (!copy) {
+        *callback_error = ERROR_NOT_ENOUGH_MEMORY;
+        return FALSE;
+    }
+    *copy = *result;
+    if (!PostMessageW(job->window, WM_EXPLORER_SEARCH_RESULT, (WPARAM)job, (LPARAM)copy)) {
+        HeapFree(GetProcessHeap(), 0, copy);
+        *callback_error = ERROR_INVALID_WINDOW_HANDLE;
+        return FALSE;
+    }
+    return TRUE;
+}
+
 static DWORD WINAPI search_worker(LPVOID parameter)
 {
     ExplorerSearchJob *job = parameter;
-    job->succeeded = ExplorerSearchRun(&job->result, job->root, job->query,
-                                       job->include_hidden, &job->cancel);
+    job->succeeded = ExplorerSearchRunStreaming(&job->result, job->root, job->query,
+                                                job->include_hidden, &job->cancel,
+                                                post_search_result, job);
     PostMessageW(job->window, WM_EXPLORER_SEARCH_DONE, 0, (LPARAM)job);
     return 0;
 }
 
-static BOOL search_result_is_hidden(const ExplorerSearchResult *result)
+static BOOL search_result_is_hidden(const ExplorerSearchResult *result, LPCWSTR root)
 {
     if (result->entry.attributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) return TRUE;
     WCHAR path[MAX_PATH];
     lstrcpynW(path, result->path, MAX_PATH);
-    while (path[0] && CompareStringOrdinal(path, -1, last_search_root, -1, TRUE) != CSTR_EQUAL) {
+    while (path[0] && CompareStringOrdinal(path, -1, root, -1, TRUE) != CSTR_EQUAL) {
         ExplorerParentPath(path);
         if (!path[0]) break;
         DWORD attributes = GetFileAttributesW(path);
@@ -2005,6 +2078,16 @@ static BOOL launch_search(HWND w, LPCWSTR root, LPCWSTR query)
         return FALSE;
     }
     active_search = job;
+    ExplorerFreeSearch(&search_results);
+    search_view = TRUE;
+    selection = -1;
+    preview_selection = -1;
+    populate_search_list();
+    ExplorerStatusSetItemCount(&status_bar, 0);
+    layout_file_list(w);
+    layout_preview_panel(w);
+    update_preview_panel(w);
+    update_command_bar();
     set_status("Searching files...");
     return TRUE;
 }
@@ -2075,20 +2158,12 @@ static void finish_search(HWND w, ExplorerSearchJob *job)
     }
     active_search = NULL;
     if (!job->cancel && !job->result.cancelled && job->succeeded) {
-        if (!show_hidden) {
-            SIZE_T output = 0;
-            for (SIZE_T i = 0; i < job->result.count; ++i) {
-                if (search_result_is_hidden(&job->result.results[i])) continue;
-                if (output != i) job->result.results[output] = job->result.results[i];
-                ++output;
-            }
-            job->result.count = output;
-        }
-        ExplorerFreeSearch(&search_results);
-        search_results = job->result;
-        job->result = (ExplorerSearch){0};
+        search_results.visited = job->result.visited;
+        search_results.error = job->result.error;
+        search_results.truncated = job->result.truncated;
         search_view = TRUE;
-        selection = search_results.count ? 0 : -1;
+        if (selection < 0 && search_results.count) selection = 0;
+        if (!search_results.count) selection = -1;
         preview_selection = -1;
         populate_search_list();
         ExplorerStatusSetItemCount(&status_bar, search_results.count);
@@ -2274,8 +2349,9 @@ static void layout_file_list(HWND w)
                      content_height, SWP_NOZORDER | SWP_NOACTIVATE);
     if (file_list) {
         int list_inset = px(23), list_top_inset = px(13);
-        SendMessageW(file_list, LVM_SETBKCOLOR, 0, EXPLORER_CONTENT_BACKGROUND);
-        SendMessageW(file_list, LVM_SETTEXTBKCOLOR, 0, EXPLORER_CONTENT_BACKGROUND);
+        SendMessageW(file_list, LVM_SETBKCOLOR, 0, GetSysColor(COLOR_WINDOW));
+        SendMessageW(file_list, LVM_SETTEXTBKCOLOR, 0, GetSysColor(COLOR_WINDOW));
+        SendMessageW(file_list, LVM_SETTEXTCOLOR, 0, GetSysColor(COLOR_WINDOWTEXT));
         SetWindowPos(file_list, NULL, side_width + list_inset, content_y + list_top_inset,
                      width - side_width - preview_width - list_inset,
                      content_height > list_top_inset ? content_height - list_top_inset : 0,
@@ -2314,6 +2390,57 @@ static void set_status(const char *text)
     WCHAR wide[160] = L"";
     if (text) MultiByteToWideChar(CP_UTF8, 0, text, -1, wide, ARRAYSIZE(wide));
     ExplorerStatusSetText(&status_bar, wide);
+}
+
+static void refresh_system_surface_colors(HWND owner)
+{
+    COLORREF face = GetSysColor(COLOR_3DFACE);
+    COLORREF window = GetSysColor(COLOR_WINDOW);
+    COLORREF text = GetSysColor(COLOR_WINDOWTEXT);
+    if (command_band) {
+        HBRUSH replacement = CreateSolidBrush(face);
+        if (replacement) {
+            if (command_band_brush) DeleteObject(command_band_brush);
+            command_band_brush = replacement;
+        }
+        InvalidateRect(command_band, NULL, TRUE);
+    }
+    if (field_brush) {
+        HBRUSH replacement = CreateSolidBrush(RGB(255, 255, 255));
+        if (replacement) {
+            DeleteObject(field_brush);
+            field_brush = replacement;
+        }
+    }
+    if (navigation_bar) SendMessageW(navigation_bar, CCM_SETBKCOLOR, 0, face);
+    if (command_bar) SendMessageW(command_bar, CCM_SETBKCOLOR, 0, face);
+    if (command_end_bar) SendMessageW(command_end_bar, CCM_SETBKCOLOR, 0, face);
+    if (view_switch_bar) SendMessageW(view_switch_bar, CCM_SETBKCOLOR, 0, face);
+    if (navigation_tree) {
+        SendMessageW(navigation_tree, TVM_SETBKCOLOR, 0, face);
+        SendMessageW(navigation_tree, TVM_SETTEXTCOLOR, 0, text);
+        InvalidateRect(navigation_tree, NULL, TRUE);
+    }
+    if (navigation_system_tree) {
+        SendMessageW(navigation_system_tree, TVM_SETBKCOLOR, 0, face);
+        SendMessageW(navigation_system_tree, TVM_SETTEXTCOLOR, 0, text);
+        InvalidateRect(navigation_system_tree, NULL, TRUE);
+    }
+    if (file_list) {
+        SendMessageW(file_list, LVM_SETBKCOLOR, 0, window);
+        SendMessageW(file_list, LVM_SETTEXTBKCOLOR, 0, window);
+        SendMessageW(file_list, LVM_SETTEXTCOLOR, 0, text);
+        InvalidateRect(file_list, NULL, TRUE);
+    }
+    if (navigation_background) InvalidateRect(navigation_background, NULL, TRUE);
+    if (navigation_quick_heading) InvalidateRect(navigation_quick_heading, NULL, TRUE);
+    if (navigation_network_heading) InvalidateRect(navigation_network_heading, NULL, TRUE);
+    if (address_bar) InvalidateRect(address_bar, NULL, TRUE);
+    if (search_bar) InvalidateRect(search_bar, NULL, TRUE);
+    ExplorerTabsRefreshSystemColors(tabs);
+    ExplorerStatusRefreshSystemColors(&status_bar);
+    ExplorerBreadcrumbRefreshSystemColors(breadcrumb);
+    if (owner) InvalidateRect(owner, NULL, TRUE);
 }
 
 static void filter_hidden_entries(void)
@@ -2998,7 +3125,7 @@ static BOOL create_navigation_bar(HWND w)
                                      0, 0, 0, 0, w, NULL, GetModuleHandleW(NULL), NULL);
     if (!navigation_bar) return FALSE;
     SendMessageW(navigation_bar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
-    SendMessageW(navigation_bar, CCM_SETBKCOLOR, 0, RGB(243, 243, 243));
+    SendMessageW(navigation_bar, CCM_SETBKCOLOR, 0, GetSysColor(COLOR_3DFACE));
     static const WCHAR labels[] = L"‹\0›\0↑\0↻\0";
     int first_string = (int)SendMessageW(navigation_bar, TB_ADDSTRINGW, 0, (LPARAM)labels);
     if (first_string < 0) {
@@ -3042,7 +3169,7 @@ static BOOL create_command_bar(HWND w)
                                   GetModuleHandleW(NULL), NULL);
     if (!command_bar) return FALSE;
     SendMessageW(command_bar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
-    SendMessageW(command_bar, CCM_SETBKCOLOR, 0, RGB(243, 243, 243));
+    SendMessageW(command_bar, CCM_SETBKCOLOR, 0, GetSysColor(COLOR_3DFACE));
     static const WCHAR labels[] =
         L"New\0Cut\0Copy\0Paste\0Rename\0Delete\0Sort\0View\0";
     int first_string = (int)SendMessageW(command_bar, TB_ADDSTRINGW, 0, (LPARAM)labels);
@@ -3114,7 +3241,7 @@ static BOOL create_command_end_bar(HWND w)
         0, 0, 0, 0, w, NULL, GetModuleHandleW(NULL), NULL);
     if (!command_end_bar) return FALSE;
     SendMessageW(command_end_bar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
-    SendMessageW(command_end_bar, CCM_SETBKCOLOR, 0, RGB(243, 243, 243));
+    SendMessageW(command_end_bar, CCM_SETBKCOLOR, 0, GetSysColor(COLOR_3DFACE));
     TBMETRICS metrics = {.cbSize = sizeof(metrics), .dwMask = TBMF_BUTTONSPACING,
                          .cxButtonSpacing = px(12), .cyButtonSpacing = 0};
     SendMessageW(command_end_bar, TB_SETMETRICS, 0, (LPARAM)&metrics);
@@ -3532,7 +3659,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             SendMessageW(w, WM_SETICON, ICON_SMALL, (LPARAM)explorer_icon_small);
         }
         if (!ExplorerStatusCreate(&status_bar, w, 98, font)) return -1;
-        command_band_brush = CreateSolidBrush(RGB(243, 243, 243));
+    command_band_brush = CreateSolidBrush(GetSysColor(COLOR_3DFACE));
         command_band = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE,
                                        0, 0, 0, 0, w, NULL, GetModuleHandleW(NULL), NULL);
         if (!command_band_brush || !command_band) return -1;
@@ -3587,10 +3714,11 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         if ((HWND)lp == search_icon_window) {
             if (!field_brush) field_brush = CreateSolidBrush(RGB(255, 255, 255));
             SetBkColor((HDC)wp, RGB(255, 255, 255));
+            SetTextColor((HDC)wp, GetSysColor(COLOR_WINDOWTEXT));
             return (LRESULT)field_brush;
         }
         if ((HWND)lp == command_band) {
-            SetBkColor((HDC)wp, RGB(243, 243, 243));
+            SetBkColor((HDC)wp, GetSysColor(COLOR_3DFACE));
             return (LRESULT)command_band_brush;
         }
         if ((HWND)lp == navigation_background ||
@@ -3598,7 +3726,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             (HWND)lp == navigation_network_heading) {
             SetBkColor((HDC)wp, GetSysColor(COLOR_3DFACE));
             if ((HWND)lp != navigation_background)
-                SetTextColor((HDC)wp, RGB(100, 100, 100));
+                SetTextColor((HDC)wp, GetSysColor(COLOR_GRAYTEXT));
             return (LRESULT)GetSysColorBrush(COLOR_3DFACE);
         }
         break;
@@ -3606,7 +3734,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         if ((HWND)lp == address_bar || (HWND)lp == search_bar) {
             if (!field_brush) field_brush = CreateSolidBrush(RGB(255, 255, 255));
             SetBkColor((HDC)wp, RGB(255, 255, 255));
-            SetTextColor((HDC)wp, RGB(32, 32, 32));
+            SetTextColor((HDC)wp, GetSysColor(COLOR_WINDOWTEXT));
             return (LRESULT)field_brush;
         }
         break;
@@ -3679,6 +3807,18 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     case WM_EXPLORER_SEARCH_START:
         start_search(w);
         return 0;
+    case WM_EXPLORER_SEARCH_RESULT: {
+        ExplorerSearchJob *job = (ExplorerSearchJob *)wp;
+        ExplorerSearchResult *result = (ExplorerSearchResult *)lp;
+        if (job == active_search && job && !job->cancel && result) {
+            if (!append_live_search_result(result)) {
+                job->cancel = TRUE;
+                set_status("Search results could not be displayed");
+            }
+        }
+        if (result) HeapFree(GetProcessHeap(), 0, result);
+        return 0;
+    }
     case WM_EXPLORER_SEARCH_DONE:
         finish_search(w, (ExplorerSearchJob *)lp);
         return 0;
@@ -3838,10 +3978,9 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         break;
     }
     case WM_THEMECHANGED:
-        return DefWindowProcW(w, msg, wp, lp);
     case WM_SYSCOLORCHANGE: {
-        /* Let the default procedure refresh the native child controls. */
         LRESULT result = DefWindowProcW(w, msg, wp, lp);
+        refresh_system_surface_colors(w);
         return result;
     }
     case WM_SYSKEYDOWN:
@@ -3955,6 +4094,11 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             job->cancel = TRUE;
             WaitForSingleObject(job->thread, INFINITE);
             MSG queued;
+            while (PeekMessageW(&queued, w, WM_EXPLORER_SEARCH_RESULT,
+                                WM_EXPLORER_SEARCH_RESULT, PM_REMOVE)) {
+                if (queued.lParam)
+                    HeapFree(GetProcessHeap(), 0, (void *)queued.lParam);
+            }
             while (PeekMessageW(&queued, w, WM_EXPLORER_SEARCH_DONE,
                                 WM_EXPLORER_SEARCH_DONE, PM_REMOVE)) { }
             if (job->thread) CloseHandle(job->thread);

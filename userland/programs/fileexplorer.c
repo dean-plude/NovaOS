@@ -1272,7 +1272,10 @@ static void layout_preview_panel(HWND w)
     int button_width = (width - 8) / 2;
     place_preview_control(preview_open_button, x, buttons_y, button_width, 28);
     place_preview_control(preview_copy_button, x + button_width + 8, buttons_y, button_width, 28);
-    HWND controls[] = {preview_heading, preview_bitmap, preview_icon, preview_name, preview_type,
+    /* The preview service owns visibility of its mutually exclusive bitmap
+     * and icon controls. Revealing both here lets a blank icon STATIC cover
+     * the bitmap after a restore/layout pass. */
+    HWND controls[] = {preview_heading, preview_name, preview_type,
                        preview_size, preview_dimensions, preview_prompt, preview_open_button,
                        preview_copy_button, preview_path, preview_modified, preview_attributes};
     for (unsigned i = 0; i < ARRAYSIZE(controls); ++i)

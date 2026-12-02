@@ -260,7 +260,6 @@ void ExplorerBreadcrumbLayout(ExplorerBreadcrumb *breadcrumb, int x, int y, int 
     if (height < 0) height = 0;
     SetWindowPos(breadcrumb->toolbar, NULL, x, y, width, height,
                  SWP_NOZORDER | SWP_NOACTIVATE);
-    SendMessageW(breadcrumb->toolbar, TB_AUTOSIZE, 0, 0);
 }
 
 BOOL ExplorerBreadcrumbSetPath(ExplorerBreadcrumb *breadcrumb, LPCWSTR path)
@@ -285,7 +284,6 @@ void ExplorerBreadcrumbSetFont(ExplorerBreadcrumb *breadcrumb, HFONT font)
     if (!breadcrumb || !breadcrumb->toolbar || !font) return;
     breadcrumb->font = font;
     SendMessageW(breadcrumb->toolbar, WM_SETFONT, (WPARAM)font, TRUE);
-    SendMessageW(breadcrumb->toolbar, TB_AUTOSIZE, 0, 0);
 }
 
 HWND ExplorerBreadcrumbWindow(const ExplorerBreadcrumb *breadcrumb)

@@ -218,7 +218,7 @@ ExplorerBreadcrumb *ExplorerBreadcrumbCreate(HWND parent, HINSTANCE instance,
         return NULL;
     }
     SendMessageW(breadcrumb->toolbar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
-    SendMessageW(breadcrumb->toolbar, CCM_SETBKCOLOR, 0, GetSysColor(COLOR_WINDOW));
+    SendMessageW(breadcrumb->toolbar, CCM_SETBKCOLOR, 0, RGB(255, 255, 255));
     SendMessageW(breadcrumb->toolbar, TB_SETEXTENDEDSTYLE, 0, TBSTYLE_EX_DRAWDDARROWS);
     UINT dpi = GetDpiForWindow(parent);
     if (!dpi) dpi = 96;

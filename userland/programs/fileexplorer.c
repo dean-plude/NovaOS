@@ -70,6 +70,7 @@ static WCHAR last_search_root[MAX_PATH];
 static BOOL pending_search;
 static HWND command_bar;
 static HWND command_end_bar;
+static HIMAGELIST command_end_images;
 static HWND command_band;
 static HBRUSH command_band_brush;
 static HWND navigation_bar;
@@ -101,9 +102,11 @@ static HWND preview_copy_button;
 static HIMAGELIST navigation_images;
 static HWND view_switch_bar;
 static SIZE view_switch_size;
+static HIMAGELIST view_switch_images;
 static HICON explorer_icon_big;
 static HICON explorer_icon_small;
 static HWND search_bar;
+static HBRUSH field_brush;
 static HIMAGELIST file_images;
 static HIMAGELIST file_large_images;
 static int selection = -1;
@@ -126,7 +129,6 @@ static UINT dpi = 96;
 static HFONT font;
 static HFONT navigation_font;
 static HFONT navigation_heading_font;
-static HFONT view_switch_font;
 static BOOL fonts(HWND w);
 static bool navigate(HWND w, const WCHAR *path, bool remember);
 static BOOL breadcrumb_navigate(void *context, LPCWSTR path);
@@ -1025,13 +1027,15 @@ static BOOL create_navigation_tree(HWND w)
                                              GetModuleHandleW(NULL), NULL);
     if (!navigation_background) return FALSE;
     navigation_tree = CreateWindowExW(0, WC_TREEVIEWW, NULL,
-                                      WS_CHILD | WS_VISIBLE | WS_TABSTOP | TVS_SHOWSELALWAYS,
+                                      WS_CHILD | WS_VISIBLE | WS_TABSTOP | TVS_SHOWSELALWAYS |
+                                          TVS_FULLROWSELECT | TVS_HASBUTTONS | TVS_LINESATROOT,
                                       0, 0, 0, 0, w, (HMENU)(INT_PTR)101,
                                       GetModuleHandleW(NULL), NULL);
     if (!navigation_tree) return FALSE;
     SetWindowSubclass(navigation_tree, navigation_keys, 4, (DWORD_PTR)w);
     navigation_system_tree = CreateWindowExW(0, WC_TREEVIEWW, NULL,
-                                      WS_CHILD | WS_VISIBLE | WS_TABSTOP | TVS_SHOWSELALWAYS,
+                                      WS_CHILD | WS_VISIBLE | WS_TABSTOP | TVS_SHOWSELALWAYS |
+                                          TVS_FULLROWSELECT | TVS_HASBUTTONS | TVS_LINESATROOT,
                                       0, 0, 0, 0, w, (HMENU)(INT_PTR)102,
                                       GetModuleHandleW(NULL), NULL);
     if (!navigation_system_tree) {
@@ -1040,6 +1044,8 @@ static BOOL create_navigation_tree(HWND w)
         return FALSE;
     }
     SetWindowSubclass(navigation_system_tree, navigation_keys, 5, (DWORD_PTR)w);
+    SendMessageW(navigation_tree, TVM_SETINDENT, px(12), 0);
+    SendMessageW(navigation_system_tree, TVM_SETINDENT, px(12), 0);
     for (unsigned i = 0; i < ARRAYSIZE(navigation_image_indices); ++i)
         navigation_image_indices[i] = -1;
 
@@ -1052,6 +1058,8 @@ static BOOL create_navigation_tree(HWND w)
             if (entry->route == NAV_HOME) {
                 icon = ExplorerFileIcon(EXPLORER_HOME_PATH, FILE_ATTRIBUTE_DIRECTORY, px(20));
             } else if (entry->route == NAV_ONEDRIVE) {
+                icon = ExplorerFileIcon(L"::{ONEDRIVE}", FILE_ATTRIBUTE_DIRECTORY, px(20));
+            } else if (entry->route == NAV_NETWORK) {
                 icon = ExplorerFileIcon(L"::{ONEDRIVE}", FILE_ATTRIBUTE_DIRECTORY, px(20));
             } else if (entry->icon == -2) {
                 unsigned folder = (unsigned)(entry->route - NAV_FOLDER_BASE);
@@ -1768,7 +1776,7 @@ static void layout_file_list(HWND w)
      * The old +7 inset left only 3px below the controls (versus 7px above),
      * which made the breadcrumb look visibly low. */
     int address_height = px(34);
-    int address_top = navigation_y + (navigation_height - address_height) / 2;
+    int address_top = navigation_y + (navigation_height - address_height) / 2 + px(2);
     if (breadcrumb)
         ExplorerBreadcrumbLayout(breadcrumb, address_left, address_top,
                                  address_right - address_left, address_height);
@@ -1826,7 +1834,7 @@ static void layout_file_list(HWND w)
     if (navigation_tree) {
         /* Keep the native tree view's rows clear of both the command band and
          * status bar, while matching Explorer's inset navigation content. */
-        int navigation_inset = px(29);
+        int navigation_inset = px(19);
         int navigation_top_inset = px(11);
         int navigation_row_height = px(34);
         int navigation_tree_height = content_height - navigation_top_inset;
@@ -1835,22 +1843,24 @@ static void layout_file_list(HWND w)
         if (navigation_tree_height < 0) navigation_tree_height = 0;
         SetWindowPos(navigation_tree, NULL, navigation_inset,
                      content_y + navigation_top_inset,
-                     side_width > navigation_inset ? side_width - navigation_inset : 0,
+                     side_width > navigation_inset + px(8)
+                         ? side_width - navigation_inset - px(8) : 0,
                      navigation_tree_height,
                      SWP_NOZORDER | SWP_NOACTIVATE);
     }
-    int navigation_inset = px(29);
+    int navigation_inset = px(19);
     int navigation_top_inset = px(11);
     int navigation_row_height = px(34);
     int navigation_top = content_y + navigation_top_inset;
     /* This PC starts just below the compact divider after Videos. A separate
      * native tree avoids making the divider occupy a full 68px item row. */
-    int system_navigation_top = content_y + px(337);
+    int system_navigation_top = content_y + px(333);
     if (navigation_system_tree)
         SetWindowPos(navigation_system_tree, NULL, navigation_inset,
                      system_navigation_top,
-                     side_width > navigation_inset ? side_width - navigation_inset : 0,
-                     content_height > px(337) ? content_height - px(337) : 0,
+                     side_width > navigation_inset + px(8)
+                         ? side_width - navigation_inset - px(8) : 0,
+                     content_height > px(333) ? content_height - px(333) : 0,
                      SWP_NOZORDER | SWP_NOACTIVATE);
     if (navigation_background)
         /* It was created before the TreeView and headings, so leave it at the
@@ -1859,8 +1869,8 @@ static void layout_file_list(HWND w)
                      content_height, SWP_NOZORDER | SWP_NOACTIVATE);
     if (file_list) {
         int list_inset = px(23), list_top_inset = px(13);
-        SendMessageW(file_list, LVM_SETBKCOLOR, 0, RGB(250, 250, 250));
-        SendMessageW(file_list, LVM_SETTEXTBKCOLOR, 0, RGB(250, 250, 250));
+        SendMessageW(file_list, LVM_SETBKCOLOR, 0, GetSysColor(COLOR_WINDOW));
+        SendMessageW(file_list, LVM_SETTEXTBKCOLOR, 0, GetSysColor(COLOR_WINDOW));
         SetWindowPos(file_list, NULL, side_width + list_inset, content_y + list_top_inset,
                      width - side_width - preview_width - list_inset,
                      content_height > list_top_inset ? content_height - list_top_inset : 0,
@@ -1875,7 +1885,7 @@ static void layout_file_list(HWND w)
                      navigation_row_height, SWP_NOZORDER | SWP_NOACTIVATE);
     if (navigation_network_heading)
         SetWindowPos(navigation_network_heading, NULL, heading_x,
-                     system_navigation_top + 2 * navigation_row_height, heading_width,
+                     system_navigation_top + 2 * navigation_row_height + px(5), heading_width,
                      navigation_row_height, SWP_NOZORDER | SWP_NOACTIVATE);
     if (navigation_separator)
         SetWindowPos(navigation_separator, NULL, px(12),
@@ -2537,11 +2547,27 @@ static BOOL create_command_end_bar(HWND w)
     if (!command_end_bar) return FALSE;
     SendMessageW(command_end_bar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
     SendMessageW(command_end_bar, CCM_SETBKCOLOR, 0, RGB(243, 243, 243));
+    command_end_images = ImageList_Create(px(16), px(16), ILC_COLOR32 | ILC_MASK, 1, 0);
+    if (command_end_images) {
+        SHSTOCKICONINFO icon = {.cbSize = sizeof(icon)};
+        if (SUCCEEDED(SHGetStockIconInfo(SIID_NOVA_VIEW_LIST,
+                                         SHGSI_ICON | SHGSI_SMALLICON, &icon)) && icon.hIcon) {
+            ImageList_AddIcon(command_end_images, icon.hIcon);
+            DestroyIcon(icon.hIcon);
+        }
+        if (ImageList_GetImageCount(command_end_images) == 1)
+            SendMessageW(command_end_bar, TB_SETIMAGELIST, 0, (LPARAM)command_end_images);
+        else {
+            ImageList_Destroy(command_end_images);
+            command_end_images = NULL;
+        }
+    }
     static const WCHAR labels[] = L"Details\0…\0";
     int first = (int)SendMessageW(command_end_bar, TB_ADDSTRINGW, 0, (LPARAM)labels);
     if (first < 0) return FALSE;
     TBBUTTON buttons[2] = {
-        {.iBitmap = I_IMAGENONE, .idCommand = CMD_EXPLORER_VIEW_DETAILS,
+        {.iBitmap = command_end_images ? 0 : I_IMAGENONE,
+         .idCommand = CMD_EXPLORER_VIEW_DETAILS,
          .fsState = TBSTATE_ENABLED, .fsStyle = BTNS_BUTTON | BTNS_AUTOSIZE | BTNS_SHOWTEXT | BTNS_DROPDOWN,
          .iString = first},
         {.iBitmap = I_IMAGENONE, .idCommand = CMD_EXPLORER_MORE,
@@ -2557,22 +2583,36 @@ static BOOL create_command_end_bar(HWND w)
 static BOOL create_view_switch_bar(HWND w)
 {
     view_switch_bar = CreateWindowExW(0, TOOLBARCLASSNAMEW, NULL,
-        WS_CHILD | WS_VISIBLE | TBSTYLE_FLAT | TBSTYLE_LIST,
+        WS_CHILD | WS_VISIBLE | TBSTYLE_FLAT,
         0, 0, 0, 0, w, NULL, GetModuleHandleW(NULL), NULL);
     if (!view_switch_bar) return FALSE;
     SendMessageW(view_switch_bar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
-    /* These two footer actions are icon-only in Explorer.  Segoe UI Symbol
-     * provides the compact native list glyphs without painting in Explorer. */
-    static const WCHAR labels[] = L"\x2630\0\x2637\0";
-    int first = (int)SendMessageW(view_switch_bar, TB_ADDSTRINGW, 0, (LPARAM)labels);
-    if (first < 0) return FALSE;
+    view_switch_images = ImageList_Create(px(16), px(16), ILC_COLOR32 | ILC_MASK, 2, 0);
+    if (!view_switch_images) return FALSE;
+    static const SHSTOCKICONID view_icons[] = {
+        SIID_NOVA_VIEW_LIST, SIID_NOVA_VIEW_DETAILS,
+    };
+    for (unsigned i = 0; i < ARRAYSIZE(view_icons); ++i) {
+        SHSTOCKICONINFO icon = {.cbSize = sizeof(icon)};
+        if (SUCCEEDED(SHGetStockIconInfo(view_icons[i], SHGSI_ICON | SHGSI_SMALLICON, &icon)) &&
+            icon.hIcon) {
+            ImageList_AddIcon(view_switch_images, icon.hIcon);
+            DestroyIcon(icon.hIcon);
+        }
+    }
+    if (ImageList_GetImageCount(view_switch_images) != ARRAYSIZE(view_icons)) {
+        ImageList_Destroy(view_switch_images);
+        view_switch_images = NULL;
+        return FALSE;
+    }
+    SendMessageW(view_switch_bar, TB_SETIMAGELIST, 0, (LPARAM)view_switch_images);
     TBBUTTON buttons[2] = {
-        {.iBitmap = I_IMAGENONE, .idCommand = CMD_EXPLORER_VIEW_LIST,
-         .fsState = TBSTATE_ENABLED, .fsStyle = BTNS_BUTTON | BTNS_SHOWTEXT | BTNS_CHECKGROUP,
-         .iString = first},
-        {.iBitmap = I_IMAGENONE, .idCommand = CMD_EXPLORER_VIEW_DETAILS,
-         .fsState = TBSTATE_ENABLED, .fsStyle = BTNS_BUTTON | BTNS_SHOWTEXT | BTNS_CHECKGROUP,
-         .iString = first + 1},
+        {.iBitmap = 0, .idCommand = CMD_EXPLORER_VIEW_LIST,
+         .fsState = TBSTATE_ENABLED, .fsStyle = BTNS_BUTTON | BTNS_CHECKGROUP,
+         .iString = -1},
+        {.iBitmap = 1, .idCommand = CMD_EXPLORER_VIEW_DETAILS,
+         .fsState = TBSTATE_ENABLED, .fsStyle = BTNS_BUTTON | BTNS_CHECKGROUP,
+         .iString = -1},
     };
     if (!SendMessageW(view_switch_bar, TB_ADDBUTTONSW, ARRAYSIZE(buttons), (LPARAM)buttons))
         return FALSE;
@@ -2734,8 +2774,6 @@ static BOOL fonts(HWND w)
     if (font) DeleteObject(font);
     if (navigation_font) DeleteObject(navigation_font);
     navigation_font = NULL;
-    if (view_switch_font) DeleteObject(view_switch_font);
-    view_switch_font = NULL;
     font = CreateFontW(-px(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0,
                        ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Inter");
     if (file_list) SendMessageW(file_list, WM_SETFONT, (WPARAM)font, TRUE);
@@ -2776,11 +2814,6 @@ static BOOL fonts(HWND w)
                      (WPARAM)(navigation_font ? navigation_font : font), TRUE);
     if (breadcrumb) ExplorerBreadcrumbSetFont(breadcrumb, font);
     if (view_switch_bar) {
-        view_switch_font = CreateFontW(-px(16), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                                       DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY,
-                                       DEFAULT_PITCH, L"Segoe UI Symbol");
-        SendMessageW(view_switch_bar, WM_SETFONT,
-                     (WPARAM)(view_switch_font ? view_switch_font : font), TRUE);
         SendMessageW(view_switch_bar, TB_SETBUTTONSIZE, 0,
                      MAKELONG(px(27), px(25)));
         SIZE ideal = {0};
@@ -2966,6 +2999,14 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             if ((HWND)lp != navigation_background)
                 SetTextColor((HDC)wp, RGB(100, 100, 100));
             return (LRESULT)GetSysColorBrush(COLOR_3DFACE);
+        }
+        break;
+    case WM_CTLCOLOREDIT:
+        if ((HWND)lp == address_bar || (HWND)lp == search_bar) {
+            if (!field_brush) field_brush = CreateSolidBrush(RGB(255, 255, 255));
+            SetBkColor((HDC)wp, RGB(255, 255, 255));
+            SetTextColor((HDC)wp, RGB(32, 32, 32));
+            return (LRESULT)field_brush;
         }
         break;
     case WM_COMMAND:
@@ -3304,6 +3345,8 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         command_band = NULL;
         if (command_band_brush) DeleteObject(command_band_brush);
         command_band_brush = NULL;
+        if (field_brush) DeleteObject(field_brush);
+        field_brush = NULL;
         if (navigation_images) ImageList_Destroy(navigation_images);
         navigation_images = NULL;
         if (file_list) {
@@ -3313,6 +3356,10 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         if (file_images) { ImageList_Destroy(file_images); file_images = NULL; }
         if (file_large_images) { ImageList_Destroy(file_large_images); file_large_images = NULL; }
         if (command_images) { ImageList_Destroy(command_images); command_images = NULL; }
+        if (command_end_bar) SendMessageW(command_end_bar, TB_SETIMAGELIST, 0, 0);
+        if (command_end_images) { ImageList_Destroy(command_end_images); command_end_images = NULL; }
+        if (view_switch_bar) SendMessageW(view_switch_bar, TB_SETIMAGELIST, 0, 0);
+        if (view_switch_images) { ImageList_Destroy(view_switch_images); view_switch_images = NULL; }
         SendMessageW(w, WM_SETICON, ICON_BIG, 0);
         SendMessageW(w, WM_SETICON, ICON_SMALL, 0);
         if (explorer_icon_big) DestroyIcon(explorer_icon_big);
@@ -3360,7 +3407,7 @@ int main(void)
     WNDCLASSW cls = {
         .style = CS_DBLCLKS, .lpfnWndProc = window_proc, .hInstance = instance,
         .hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512)),
-        .hbrBackground = CreateSolidBrush(RGB(250, 250, 250)),
+        .hbrBackground = GetSysColorBrush(COLOR_WINDOW),
         .lpszClassName = L"NovaFileExplorer",
     };
     if (!RegisterClassW(&cls)) {

@@ -453,7 +453,7 @@ BOOL ExplorerTabsDrawItem(ExplorerTabs *tabs, const DRAWITEMSTRUCT *item)
         }
         if (selected) {
             /* The active tab is a subtly lighter card against the tab strip. */
-            COLORREF color = RGB(250, 250, 250);
+            COLORREF color = GetSysColor(COLOR_WINDOW);
             HBRUSH brush = CreateSolidBrush(color);
             HPEN pen = CreatePen(PS_SOLID, 1, color);
             HGDIOBJ old_brush = brush ? SelectObject(dc, brush) : NULL;

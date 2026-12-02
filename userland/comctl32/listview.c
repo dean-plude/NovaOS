@@ -1113,7 +1113,7 @@ static void paint_item(HWND h, LV *s, HDC dc, HANDLE theme, int i, BOOL want_ite
     }
     /* Match TreeView's always-visible selection with the default light-theme
      * accent, rather than switching selected rows to gray on focus changes. */
-    COLORREF selbg = RGB(204, 232, 255);
+    COLORREF selbg = RGB(209, 227, 245);
     RECT selr;
     if (v == LVS_REPORT) {
         selr = (s->ex & LVS_EX_FULLROWSELECT) ? bounds : label;

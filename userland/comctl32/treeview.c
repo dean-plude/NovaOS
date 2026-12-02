@@ -764,7 +764,7 @@ static void paint_item(HWND h, TV *s, HDC dc, HANDLE theme, HANDLE explorer_them
     if (st & TVS_FULLROWSELECT) selr.left = 0;
     /* Keep always-visible navigation selections in the modern light-theme
      * accent color, even while keyboard focus is on another pane. */
-    COLORREF selbg = RGB(204, 232, 255);
+    COLORREF selbg = RGB(209, 227, 245);
     if (textbk != CLR_NONE && !show_sel && !drop) cc_fill(dc, &selr, textbk);
     BOOL themed = (textbk == CLR_NONE || show_sel || drop) &&
                   control_theme_background(row_theme, dc, TVP_TREEITEM, state, &selr);

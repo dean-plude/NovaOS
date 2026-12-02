@@ -126,7 +126,8 @@ static DWORD last_error_or(DWORD fallback)
     return error == ERROR_SUCCESS ? fallback : error;
 }
 
-static bool read_drives(ExplorerDirectory *directory, DWORD *error)
+static bool read_drives(ExplorerDirectory *directory, DWORD *error,
+                        const volatile BOOL *cancel)
 {
     DWORD length = GetLogicalDriveStringsW(0, NULL);
     if (!length) {
@@ -145,6 +146,7 @@ static bool read_drives(ExplorerDirectory *directory, DWORD *error)
     }
     SIZE_T capacity = 0;
     for (const WCHAR *drive = drives; *drive; drive += wcslen(drive) + 1) {
+        if (cancel && *cancel) { *error = ERROR_CANCELLED; return false; }
         ExplorerEntry entry = { .attributes = FILE_ATTRIBUTE_DIRECTORY };
         wcscpy(entry.name, drive);
         set_type_name(&entry, drive);
@@ -163,7 +165,8 @@ static bool read_drives(ExplorerDirectory *directory, DWORD *error)
     return true;
 }
 
-static bool read_folder(ExplorerDirectory *directory, const WCHAR *path, DWORD *error)
+static bool read_folder(ExplorerDirectory *directory, const WCHAR *path, DWORD *error,
+                        const volatile BOOL *cancel)
 {
     DWORD length = GetFullPathNameW(path, MAX_PATH, directory->path, NULL);
     if (!length) {
@@ -202,6 +205,7 @@ static bool read_folder(ExplorerDirectory *directory, const WCHAR *path, DWORD *
     SIZE_T capacity = 0;
     DWORD scan_error = ERROR_SUCCESS;
     do {
+        if (cancel && *cancel) { scan_error = ERROR_CANCELLED; break; }
         if (!wcscmp(data.cFileName, L".") || !wcscmp(data.cFileName, L"..")) continue;
         ExplorerEntry entry = {
             .attributes = data.dwFileAttributes,
@@ -231,12 +235,14 @@ static bool read_folder(ExplorerDirectory *directory, const WCHAR *path, DWORD *
     return true;
 }
 
-bool ExplorerReadDirectory(ExplorerDirectory *directory, const WCHAR *path)
+bool ExplorerReadDirectoryCancelable(ExplorerDirectory *directory, const WCHAR *path,
+                                     const volatile BOOL *cancel)
 {
     if (!directory) return false;
     ExplorerDirectory next = {0};
     DWORD error = ERROR_SUCCESS;
-    bool read = path && *path ? read_folder(&next, path, &error) : read_drives(&next, &error);
+    bool read = path && *path ? read_folder(&next, path, &error, cancel)
+                              : read_drives(&next, &error, cancel);
     if (read) {
         ExplorerFreeDirectory(directory);
         next.error = ERROR_SUCCESS;
@@ -246,6 +252,11 @@ bool ExplorerReadDirectory(ExplorerDirectory *directory, const WCHAR *path)
         directory->error = error == ERROR_SUCCESS ? ERROR_GEN_FAILURE : error;
     }
     return read;
+}
+
+bool ExplorerReadDirectory(ExplorerDirectory *directory, const WCHAR *path)
+{
+    return ExplorerReadDirectoryCancelable(directory, path, NULL);
 }
 
 bool ExplorerRefreshDirectory(ExplorerDirectory *directory)

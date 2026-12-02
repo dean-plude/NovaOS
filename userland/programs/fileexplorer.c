@@ -98,6 +98,19 @@ typedef struct ExplorerSearchJob {
     BOOL succeeded;
 } ExplorerSearchJob;
 static ExplorerSearchJob *active_search;
+typedef struct ExplorerDirectoryJob {
+    HWND window;
+    volatile BOOL cancel;
+    WCHAR path[MAX_PATH];
+    ExplorerDirectory result;
+    HANDLE thread;
+    BOOL succeeded;
+    unsigned long view_generation;
+    WCHAR selected[MAX_PATH];
+} ExplorerDirectoryJob;
+static ExplorerDirectoryJob *active_directory_job;
+static BOOL pending_directory_refresh;
+static unsigned long directory_view_generation;
 static WCHAR pending_search_root[MAX_PATH];
 static WCHAR pending_search_query[MAX_PATH];
 static WCHAR last_search_root[MAX_PATH];
@@ -259,6 +272,7 @@ static void scale_file_list_columns(void);
 static void update_preview_panel(HWND w);
 static void update_command_bar(void);
 static void refresh_directory(HWND w);
+static void cancel_directory_refresh(void);
 static void size_text(WCHAR *text, int capacity, ULONGLONG bytes);
 static BOOL show_home(HWND w);
 static BOOL show_recycle_bin(HWND w);
@@ -952,6 +966,7 @@ enum {
 #define WM_EXPLORER_SEARCH_DONE (WM_APP + 18)
 #define WM_EXPLORER_SEARCH_START (WM_APP + 19)
 #define WM_EXPLORER_SEARCH_RESULT (WM_APP + 21)
+#define WM_EXPLORER_DIRECTORY_DONE (WM_APP + 22)
 #define WM_EXPLORER_EDIT_ADDRESS (WM_APP + 20)
 #ifndef EM_SETCUEBANNER
 #define EM_SETCUEBANNER 0x1501
@@ -2254,6 +2269,7 @@ static BOOL launch_search(HWND w, LPCWSTR root, LPCWSTR query)
         return FALSE;
     }
     active_search = job;
+    cancel_directory_refresh();
     ExplorerFreeSearch(&search_results);
     search_view = TRUE;
     selection = -1;
@@ -2674,6 +2690,22 @@ static void update_window_title(HWND w)
     }
 }
 
+static DWORD WINAPI directory_worker(LPVOID parameter)
+{
+    ExplorerDirectoryJob *job = parameter;
+    job->succeeded = ExplorerReadDirectoryCancelable(&job->result, job->path,
+                                                      &job->cancel);
+    PostMessageW(job->window, WM_EXPLORER_DIRECTORY_DONE, 0, (LPARAM)job);
+    return 0;
+}
+
+static void cancel_directory_refresh(void)
+{
+    ++directory_view_generation;
+    pending_directory_refresh = FALSE;
+    if (active_directory_job) active_directory_job->cancel = TRUE;
+}
+
 static BOOL show_directory(HWND w, const WCHAR *path)
 {
     WCHAR previous[MAX_PATH];
@@ -2686,6 +2718,7 @@ static BOOL show_directory(HWND w, const WCHAR *path)
         sync_navigation_selection();
         return FALSE;
     }
+    cancel_directory_refresh();
     cancel_search(w);
     if (search_bar) SetWindowTextW(search_bar, L"");
     recycle_view = FALSE;
@@ -2723,6 +2756,7 @@ static BOOL show_home(HWND w)
         set_status(message);
         return FALSE;
     }
+    cancel_directory_refresh();
     cancel_search(w);
     if (search_bar) SetWindowTextW(search_bar, L"");
     recycle_view = FALSE;
@@ -2810,6 +2844,7 @@ static BOOL show_recycle_bin(HWND w)
         set_status(message);
         return FALSE;
     }
+    cancel_directory_refresh();
     cancel_search(w);
     if (search_bar) SetWindowTextW(search_bar, L"");
     home_view = FALSE;
@@ -2893,6 +2928,30 @@ static void empty_recycle_bin(HWND w, BOOL confirm)
     set_status("Recycle Bin emptied");
 }
 
+static void apply_directory_refresh(HWND w, const WCHAR *selected)
+{
+    filter_hidden_entries();
+    if (!ExplorerSortDirectory(&directory, sort_mode, sort_descending))
+        set_status("Could not sort the folder items");
+    selection = -1;
+    if (selected && selected[0]) {
+        for (SIZE_T i = 0; i < directory.count; ++i) {
+            WCHAR path[MAX_PATH];
+            if (ExplorerJoinPath(path, directory.path, directory.entries[i].name) &&
+                CompareStringOrdinal(path, -1, selected, -1, TRUE) == CSTR_EQUAL) {
+                selection = (int)i;
+                break;
+            }
+        }
+    }
+    populate_file_list();
+    ExplorerStatusSetItemCount(&status_bar, directory.count);
+    preview_selection = -1;
+    update_preview_panel(w);
+    update_command_bar();
+    update_directory_change_notification();
+}
+
 static void refresh_directory(HWND w)
 {
     if (recycle_view) {
@@ -2909,33 +2968,61 @@ static void refresh_directory(HWND w)
     }
     WCHAR selected[MAX_PATH] = L"";
     if (!selected_path(selected)) selected[0] = 0;
-    if (!ExplorerRefreshDirectory(&directory)) {
-        char message[96];
-        snprintf(message, sizeof(message), "Could not refresh the folder (error %lu)",
-                 (unsigned long)directory.error);
-        set_status(message);
+    if (active_directory_job) {
+        pending_directory_refresh = TRUE;
         return;
     }
-    filter_hidden_entries();
-    if (!ExplorerSortDirectory(&directory, sort_mode, sort_descending))
-        set_status("Could not sort the folder items");
-    selection = -1;
-    if (selected[0]) {
-        for (SIZE_T i = 0; i < directory.count; ++i) {
-            WCHAR path[MAX_PATH];
-            if (ExplorerJoinPath(path, directory.path, directory.entries[i].name) &&
-                CompareStringOrdinal(path, -1, selected, -1, TRUE) == CSTR_EQUAL) {
-                selection = (int)i;
-                break;
-            }
-        }
+    ExplorerDirectoryJob *job = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                                           sizeof(*job));
+    if (!job) {
+        set_status("Could not start folder refresh");
+        return;
     }
-    populate_file_list();
-    ExplorerStatusSetItemCount(&status_bar, directory.count);
-    preview_selection = -1;
-    update_preview_panel(w);
-    update_command_bar();
-    update_directory_change_notification();
+    job->window = w;
+    lstrcpynW(job->path, directory.path, MAX_PATH);
+    lstrcpynW(job->selected, selected, MAX_PATH);
+    job->view_generation = directory_view_generation;
+    job->thread = CreateThread(NULL, 0, directory_worker, job, 0, NULL);
+    if (!job->thread) {
+        HeapFree(GetProcessHeap(), 0, job);
+        set_status("Could not start folder refresh");
+        return;
+    }
+    active_directory_job = job;
+    set_status("Refreshing folder...");
+}
+
+static void finish_directory_refresh(HWND w, ExplorerDirectoryJob *job)
+{
+    if (!job) return;
+    if (job->thread) CloseHandle(job->thread);
+    BOOL current = job == active_directory_job;
+    if (current) active_directory_job = NULL;
+    BOOL apply = current && job->succeeded && !job->cancel &&
+        job->view_generation == directory_view_generation &&
+        !home_view && !search_view && !recycle_view &&
+        CompareStringOrdinal(job->path, -1, directory.path, -1, TRUE) == CSTR_EQUAL;
+    if (apply) {
+        ExplorerFreeDirectory(&directory);
+        directory = job->result;
+        memset(&job->result, 0, sizeof(job->result));
+        set_status("");
+        apply_directory_refresh(w, job->selected);
+    } else if (current && !job->cancel && !job->succeeded &&
+               job->view_generation == directory_view_generation &&
+               !home_view && !search_view && !recycle_view &&
+               CompareStringOrdinal(job->path, -1, directory.path, -1, TRUE) == CSTR_EQUAL) {
+        char message[96];
+        snprintf(message, sizeof(message), "Could not refresh the folder (error %lu)",
+                 (unsigned long)job->result.error);
+        set_status(message);
+    }
+    ExplorerFreeDirectory(&job->result);
+    HeapFree(GetProcessHeap(), 0, job);
+    if (current && pending_directory_refresh) {
+        pending_directory_refresh = FALSE;
+        refresh_directory(w);
+    }
 }
 
 static BOOL tab_navigate(void *context, LPCWSTR path)
@@ -4035,6 +4122,9 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     case WM_EXPLORER_SEARCH_DONE:
         finish_search(w, (ExplorerSearchJob *)lp);
         return 0;
+    case WM_EXPLORER_DIRECTORY_DONE:
+        finish_directory_refresh(w, (ExplorerDirectoryJob *)lp);
+        return 0;
     case WM_NOTIFY: {
         NMHDR *header = (NMHDR *)lp;
         if (!header) break;
@@ -4330,6 +4420,19 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         break;
     case WM_DESTROY:
         KillTimer(w, EXPLORER_DIRECTORY_POLL_TIMER);
+        cancel_directory_refresh();
+        if (active_directory_job) {
+            ExplorerDirectoryJob *job = active_directory_job;
+            job->cancel = TRUE;
+            WaitForSingleObject(job->thread, INFINITE);
+            MSG queued;
+            while (PeekMessageW(&queued, w, WM_EXPLORER_DIRECTORY_DONE,
+                                WM_EXPLORER_DIRECTORY_DONE, PM_REMOVE)) { }
+            if (job->thread) CloseHandle(job->thread);
+            ExplorerFreeDirectory(&job->result);
+            HeapFree(GetProcessHeap(), 0, job);
+            active_directory_job = NULL;
+        }
         if (directory_change_notification != INVALID_HANDLE_VALUE) {
             FindCloseChangeNotification(directory_change_notification);
             directory_change_notification = INVALID_HANDLE_VALUE;

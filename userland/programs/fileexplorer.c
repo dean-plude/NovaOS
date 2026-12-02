@@ -1921,22 +1921,30 @@ static void layout_file_list(HWND w)
         RECT status_rect;
         GetWindowRect(status_bar.window, &status_rect);
         MapWindowPoints(NULL, w, (POINT *)&status_rect, 2);
-        int status_height = status_rect.bottom - status_rect.top;
-        if (view_switch_size.cy > status_height) status_height = view_switch_size.cy;
-        /* Leave the view buttons a small inset inside the status band, as in
-         * Explorer, instead of letting the selected tile fill its height. */
-        if (view_switch_bar) status_height += px(4);
-        SetWindowPos(status_bar.window, HWND_TOP, status_x, height - status_height,
+        int native_status_height = status_rect.bottom - status_rect.top;
+        if (native_status_height < px(24)) native_status_height = px(24);
+        /* The native status bar defines the footer height. The view toolbar
+         * used to inflate this band to TB_GETMAXSIZE (including toolbar
+         * padding), which made the footer visibly taller than Explorer's.
+         * Keep the two view buttons centered in the standard-height band. */
+        int status_height = native_status_height;
+        if (status_height > height) status_height = height;
+        int status_top_local = height - status_height;
+        SetWindowPos(status_bar.window, HWND_TOP, status_x, status_top_local,
                      status_width, status_height, SWP_NOACTIVATE);
         GetWindowRect(status_bar.window, &status_rect);
         MapWindowPoints(NULL, w, (POINT *)&status_rect, 2);
         status_top = status_rect.top;
     }
     if (view_switch_bar) {
-        int status_height = height - status_top;
+        int band_height = height - status_top;
         int actual_view_width = width < view_width ? width : view_width;
-        SetWindowPos(view_switch_bar, HWND_TOP, width - actual_view_width, status_top,
-                     actual_view_width, status_height, SWP_NOACTIVATE);
+        int toolbar_height = view_switch_size.cy;
+        if (toolbar_height > band_height) toolbar_height = band_height;
+        if (toolbar_height < 0) toolbar_height = 0;
+        int toolbar_top = status_top + (band_height - toolbar_height) / 2;
+        SetWindowPos(view_switch_bar, HWND_TOP, width - actual_view_width, toolbar_top,
+                     actual_view_width, toolbar_height, SWP_NOACTIVATE);
     }
     int content_y = command_y + command_height;
     int content_height = status_top - content_y;

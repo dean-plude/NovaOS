@@ -1740,7 +1740,12 @@ LRESULT CALLBACK ListViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             if (s->focus >= n) s->focus = -1;
             if (s->mark >= n) s->mark = -1;
             if (!(lp & LVSICF_NOSCROLL)) { if (s->top >= n) s->top = 0; }
-            refresh(h, s);
+            /* LVSICF_NOINVALIDATEALL is useful for virtual views that update
+             * their count as part of a larger redraw.  The scroll ranges
+             * still need to follow the new count, but the caller owns the
+             * repaint in that case. */
+            update_scroll(h, s);
+            if (!(lp & LVSICF_NOINVALIDATEALL)) InvalidateRect(h, NULL, TRUE);
         } else if ((int)wp > s->cap) {
             LItem *p = realloc(s->it, sizeof(LItem) * (size_t)wp);
             if (p) { s->it = p; s->cap = (int)wp; }

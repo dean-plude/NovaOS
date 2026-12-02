@@ -87,10 +87,13 @@ CC BOOL WINAPI ImageList_SetIconSize(HIMAGELIST h, int cx, int cy)
 {
     IL *l = il(h);
     if (!l || cx <= 0 || cy <= 0) return FALSE;
+    if ((size_t)cx > ((size_t)-1) / (size_t)cy / sizeof(DWORD)) return FALSE;
+    size_t image_bytes = (size_t)cx * (size_t)cy * sizeof(DWORD);
+    DWORD *pixels = calloc(4, image_bytes);
+    if (!pixels) return FALSE;
     free(l->px);
-    l->px = NULL; l->cap = 0; l->count = 0;
+    l->px = pixels; l->cap = 4; l->count = 0;
     l->cx = cx; l->cy = cy;
-    reserve(l, 4);
     return TRUE;
 }
 

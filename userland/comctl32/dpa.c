@@ -40,8 +40,9 @@ CC BOOL WINAPI DSA_GetItem(DSA *d, int i, void *out)
 }
 CC BOOL WINAPI DSA_SetItem(DSA *d, int i, const void *item)
 {
-    if (!d || i < 0) return FALSE;
-    while (i >= d->count) if (DSA_InsertItem(d, d->count, item) < 0) return FALSE;
+    /* This replaces an existing slot; callers that need to grow the DSA use
+     * DSA_InsertItem.  Do not silently append/fill missing indices. */
+    if (!d || !item || i < 0 || i >= d->count) return FALSE;
     BYTE *p = d->items + (SIZE_T)i * d->size;
     for (int k = 0; k < d->size; k++) p[k] = ((const BYTE *)item)[k];
     return TRUE;

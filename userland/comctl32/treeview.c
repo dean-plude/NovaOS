@@ -1356,7 +1356,7 @@ LRESULT CALLBACK TreeViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case TVM_GETINSERTMARKCOLOR: return s->insmark;
     case TVM_SETSCROLLTIME: return 0;
     case TVM_GETSCROLLTIME: return 0;
-    case TVM_SETEXTENDEDSTYLE: { DWORD o = s->ex, m = wp ? (DWORD)wp : 0xFFFFFFFFu; s->ex = (s->ex & ~m) | ((DWORD)lp & m); return 0; (void)o; }
+    case TVM_SETEXTENDEDSTYLE: { DWORD o = s->ex, m = wp ? (DWORD)wp : 0xFFFFFFFFu; s->ex = (s->ex & ~m) | ((DWORD)lp & m); return o; }
     case TVM_GETEXTENDEDSTYLE: return (LRESULT)s->ex;
     case TVM_GETSELECTEDCOUNT: return s->sel ? 1 : 0;
     case TVM_MAPACCIDTOHTREEITEM: case TVM_MAPHTREEITEMTOACCID: return (LRESULT)wp;

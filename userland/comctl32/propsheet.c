@@ -336,12 +336,12 @@ static int page_from_id(Sheet *s, LPCWSTR id)
     return -1;
 }
 
-static void add_page(Sheet *s, int at, Page *p)
+static BOOL add_page(Sheet *s, int at, Page *p)
 {
     if (s->n == s->cap) {
         int c = s->cap ? s->cap * 2 : 8;
         Page **v = realloc(s->pages, sizeof(Page *) * (size_t)c);
-        if (!v) return;
+        if (!v) return FALSE;
         s->pages = v; s->cap = c;
     }
     if (at < 0 || at > s->n) at = s->n;
@@ -361,9 +361,14 @@ static void add_page(Sheet *s, int at, Page *p)
         }
         if ((p->psp.dwFlags & PSP_USETITLE) && (ULONG_PTR)p->psp.pszTitle < 0x10000) { LoadStringW(p->psp.hInstance, (UINT)(ULONG_PTR)p->psp.pszTitle, buf, 256); title = buf; }
         ti.pszText = (LPWSTR)(title ? title : L"");
-        SendMessageW(s->tab, TCM_INSERTITEMW, (WPARAM)at, (LPARAM)&ti);
+        if (SendMessageW(s->tab, TCM_INSERTITEMW, (WPARAM)at, (LPARAM)&ti) == -1) {
+            memmove(&s->pages[at], &s->pages[at + 1], sizeof(Page *) * (size_t)(s->n - at - 1));
+            s->n--;
+            return FALSE;
+        }
     }
     if (s->cur >= at && at < s->n - 1) s->cur++;
+    return TRUE;
 }
 
 static void remove_page(Sheet *s, int i)
@@ -525,8 +530,7 @@ static INT_PTR CALLBACK sheet_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         if (np) {
             int at = (int)wp;
             if (wp > 0xFFFF) { at = -1; for (int k = 0; k < s->n; k++) if (s->pages[k] == (Page *)wp) at = k + 1; }
-            add_page(s, at, np);
-            return TRUE;
+            return add_page(s, at, np);
         }
         int i = page_from_id(s, (LPCWSTR)lp);
         BOOL ok = i >= 0 && activate(s, i, 0);
@@ -560,7 +564,7 @@ static INT_PTR CALLBACK sheet_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         SetWindowLongPtrW(h, DWLP_MSGRESULT, 0);
         return 0;
     }
-    case PSM_ADDPAGE: { Page *p = page_of((HPROPSHEETPAGE)lp); if (s && p) add_page(s, -1, p); return p != NULL; }
+    case PSM_ADDPAGE: { Page *p = page_of((HPROPSHEETPAGE)lp); return s && p ? add_page(s, -1, p) : FALSE; }
     case PSM_REMOVEPAGE: {
         if (!s) return FALSE;
         int i = (int)wp;

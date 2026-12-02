@@ -38,6 +38,7 @@ typedef struct {
     HIMAGELIST own_il;                      /* made from TB_ADDBITMAP bitmaps */
     int bmp_w, bmp_h;                       /* bitmap size */
     int btn_w, btn_h;                       /* explicit button size (TB_SETBUTTONSIZE), 0 = computed */
+    int min_btn_w, max_btn_w;                /* TB_SETBUTTONWIDTH constraints; 0 = unconstrained */
     HFONT font;
     DWORD ex;
     int hot, pressed, pressed_dd;           /* indices, -1 none */
@@ -45,6 +46,7 @@ typedef struct {
     int max_rows;
     HWND parent;                            /* where commands go */
     HWND tips;
+    BOOL unicode;                           /* TB_GET/SETUNICODEFORMAT */
     int pad_x, pad_y, pad_set;              /* TB_SETPADDING's (pad_set), else 7 x 3 at 96 DPI */
     int spacing_x, spacing_y;               /* between buttons (TB_SETMETRICS) */
 } TB;
@@ -135,6 +137,8 @@ static int btn_width(HWND h, TB *s, TBtn *b, int bw)
     }
     if ((b->style & BTNS_DROPDOWN) && (s->ex & TBSTYLE_EX_DRAWDDARROWS) && !(b->style & BTNS_WHOLEDROPDOWN)) w += DDARROW;
     else if (b->style & BTNS_WHOLEDROPDOWN) w += DDARROW - 4 * cc_k(h);
+    if (s->min_btn_w && w < s->min_btn_w) w = s->min_btn_w;
+    if (s->max_btn_w && w > s->max_btn_w) w = s->max_btn_w;
     return w;
 }
 
@@ -529,6 +533,7 @@ LRESULT CALLBACK ToolbarProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         s->bmp_w = 16; s->bmp_h = 15;
         s->hot = s->pressed = -1;
         s->max_rows = 1;
+        s->unicode = TRUE;
         ctl_set(h, s);
         return DefWindowProcW(h, msg, wp, lp);
     case WM_CREATE: autosize(h, s); return 0;
@@ -672,7 +677,17 @@ LRESULT CALLBACK ToolbarProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case TB_GETEXTENDEDSTYLE: return (LRESULT)s->ex;
     case TB_SETMAXTEXTROWS: s->max_rows = (int)wp; layout(h, s); InvalidateRect(h, NULL, TRUE); return TRUE;
     case TB_GETTEXTROWS: return s->max_rows;
-    case TB_SETBUTTONWIDTH: return TRUE;
+    case TB_SETBUTTONWIDTH: {
+        int min_width = LOWORD(lp), max_width = HIWORD(lp);
+        /* wParam is reserved by TB_SETBUTTONWIDTH; callers pass the bounds
+         * in the low/high words of lParam. */
+        if (min_width > max_width) return FALSE;
+        s->min_btn_w = min_width;
+        s->max_btn_w = max_width;
+        layout(h, s);
+        InvalidateRect(h, NULL, TRUE);
+        return TRUE;
+    }
     case TB_SETINDENT: s->indent = (int)wp; layout(h, s); InvalidateRect(h, NULL, TRUE); return TRUE;
     case TB_SETPARENT: { HWND o = notify_target(h, s); s->parent = (HWND)wp; return (LRESULT)o; }
     case TB_SETTOOLTIPS: s->tips = (HWND)wp; return 0;
@@ -741,7 +756,8 @@ LRESULT CALLBACK ToolbarProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     }
     case TB_CUSTOMIZE: return 0;
     case TB_SETLISTGAP_: return 0;
-    case TB_SETUNICODEFORMAT_: case TB_GETUNICODEFORMAT_: return TRUE;
+    case TB_SETUNICODEFORMAT_: { BOOL old = s->unicode; s->unicode = wp != 0; return old; }
+    case TB_GETUNICODEFORMAT_: return s->unicode;
     }
     return DefWindowProcW(h, msg, wp, lp);
 }

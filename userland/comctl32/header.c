@@ -5,6 +5,7 @@
  * and have a display order separate from their index.
  */
 #include "cc.h"
+#include <limits.h>
 
 #define HDM_INSERTITEMA_ (HDM_FIRST + 1)
 #define HDM_GETITEMA_    (HDM_FIRST + 3)
@@ -24,6 +25,7 @@ typedef struct {
     int n, cap;
     HFONT font;
     HIMAGELIST himl;
+    BOOL unicode;
     int hot;                            /* item under the mouse, -1 none */
     int pressed;                        /* item held down, -1 none */
     int track;                          /* item whose divider is dragged, -1 none */
@@ -96,14 +98,117 @@ static int hit(HWND h, Hdr *s, POINT pt, UINT *flags)
     return found;
 }
 
-static LRESULT notify_item(HWND h, UINT code, int i, int button, HDITEMW *item)
+static UINT ansi_notify_code(UINT code)
 {
-    NMHEADERW nm;
+    switch (code) {
+    case HDN_ITEMCHANGINGW: return HDN_ITEMCHANGINGA;
+    case HDN_ITEMCHANGEDW: return HDN_ITEMCHANGEDA;
+    case HDN_ITEMCLICKW: return HDN_ITEMCLICKA;
+    case HDN_ITEMDBLCLICKW_: return HDN_ITEMDBLCLICKA;
+    case HDN_DIVIDERDBLCLICKW: return HDN_DIVIDERDBLCLICKA;
+    case HDN_BEGINTRACKW: return HDN_BEGINTRACKA;
+    case HDN_ENDTRACKW: return HDN_ENDTRACKA;
+    case HDN_TRACKW: return HDN_TRACKA;
+    default: return code;
+    }
+}
+
+static WCHAR *header_wide_from_ansi(LPCSTR text, int requested_capacity, int *capacity_out)
+{
+    *capacity_out = 0;
+    if (!text || text == (LPCSTR)(INT_PTR)-1) return (WCHAR *)text;
+    int chars = MultiByteToWideChar(CP_ACP, 0, text, -1, NULL, 0);
+    if (chars <= 0 || (SIZE_T)chars > (SIZE_T)-1 / sizeof(WCHAR)) return NULL;
+    int capacity = requested_capacity > chars ? requested_capacity : chars;
+    if (capacity < 0 || (SIZE_T)capacity > (SIZE_T)-1 / sizeof(WCHAR)) return NULL;
+    WCHAR *wide = malloc((SIZE_T)capacity * sizeof(WCHAR));
+    if (!wide || !MultiByteToWideChar(CP_ACP, 0, text, -1, wide, capacity)) {
+        free(wide);
+        return NULL;
+    }
+    *capacity_out = capacity;
+    return wide;
+}
+
+static LRESULT notify_item(HWND h, Hdr *s, UINT code, int i, int button, HDITEMW *item)
+{
+    if (s->unicode) {
+        NMHEADERW nm;
+        memset(&nm, 0, sizeof(nm));
+        nm.iItem = i;
+        nm.iButton = button;
+        nm.pitem = item;
+        return cc_notify(h, code, &nm.hdr);
+    }
+
+    NMHEADERA nm;
+    HDITEMA ansi_item;
+    CHAR *text = NULL;
+    int text_capacity = 0;
     memset(&nm, 0, sizeof(nm));
     nm.iItem = i;
     nm.iButton = button;
-    nm.pitem = item;
-    return cc_notify(h, code, &nm.hdr);
+    if (item) {
+        memset(&ansi_item, 0, sizeof(ansi_item));
+        ansi_item.mask = item->mask;
+        ansi_item.cxy = item->cxy;
+        ansi_item.hbm = item->hbm;
+        ansi_item.fmt = item->fmt;
+        ansi_item.lParam = item->lParam;
+        ansi_item.iImage = item->iImage;
+        ansi_item.iOrder = item->iOrder;
+        ansi_item.type = item->type;
+        ansi_item.pvFilter = item->pvFilter;
+        ansi_item.state = item->state;
+        ansi_item.cchTextMax = item->cchTextMax;
+        if (item->pszText == LPSTR_TEXTCALLBACKW) {
+            ansi_item.pszText = (LPSTR)(INT_PTR)-1;
+        } else if (item->pszText) {
+            int bytes = WideCharToMultiByte(CP_ACP, 0, item->pszText, -1, NULL, 0, NULL, NULL);
+            if (bytes <= 0) {
+                ansi_item.pszText = NULL;
+                ansi_item.cchTextMax = 0;
+            } else {
+                text_capacity = bytes;
+                if (item->cchTextMax > 0 && item->cchTextMax <= INT_MAX / 4 &&
+                    item->cchTextMax * 4 > text_capacity)
+                    text_capacity = item->cchTextMax * 4;
+                text = malloc((SIZE_T)text_capacity);
+                if (!text || !WideCharToMultiByte(CP_ACP, 0, item->pszText, -1,
+                                                   text, text_capacity, NULL, NULL)) {
+                    free(text);
+                    text = NULL;
+                    ansi_item.pszText = NULL;
+                    ansi_item.cchTextMax = 0;
+                } else {
+                    ansi_item.pszText = text;
+                    ansi_item.cchTextMax = text_capacity;
+                }
+            }
+        }
+        nm.pitem = &ansi_item;
+    }
+    LRESULT result = cc_notify(h, ansi_notify_code(code), &nm.hdr);
+    if (item) item->mask = ansi_item.mask;
+    if (item && (ansi_item.mask & HDI_WIDTH)) item->cxy = ansi_item.cxy;
+    if (item && (ansi_item.mask & HDI_FORMAT)) item->fmt = ansi_item.fmt;
+    if (item && (ansi_item.mask & HDI_LPARAM)) item->lParam = ansi_item.lParam;
+    if (item && (ansi_item.mask & HDI_IMAGE)) item->iImage = ansi_item.iImage;
+    if (item && (ansi_item.mask & HDI_ORDER)) item->iOrder = ansi_item.iOrder;
+    if (item && (ansi_item.mask & HDI_TEXT) && item->pszText && item->cchTextMax > 0) {
+        if (ansi_item.pszText == (LPSTR)(INT_PTR)-1) {
+            item->pszText = LPSTR_TEXTCALLBACKW;
+        } else if (ansi_item.pszText) {
+            int chars = MultiByteToWideChar(CP_ACP, 0, ansi_item.pszText, -1, NULL, 0);
+            if (chars > 0 && chars <= item->cchTextMax)
+                MultiByteToWideChar(CP_ACP, 0, ansi_item.pszText, -1,
+                                    item->pszText, item->cchTextMax);
+        } else {
+            item->pszText = NULL;
+        }
+    }
+    free(text);
+    return result;
 }
 
 static void set_text(WCHAR **slot, const void *t, int wide)
@@ -179,6 +284,33 @@ static void get_item(Hdr *s, int i, HDITEMW *out, int wide)
         } else if (!WideCharToMultiByte(CP_ACP, 0, t, -1, (char *)out->pszText, out->cchTextMax, NULL, NULL)) {
             ((char *)out->pszText)[out->cchTextMax - 1] = 0;
         }
+    }
+}
+
+static void get_item_a(Hdr *s, int i, HDITEMA *out)
+{
+    HItem *it = &s->it[i];
+    if (out->mask & HDI_WIDTH) out->cxy = it->cx;
+    if (out->mask & HDI_FORMAT) out->fmt = it->fmt;
+    if (out->mask & HDI_LPARAM) out->lParam = it->lp;
+    if (out->mask & HDI_IMAGE) out->iImage = it->image;
+    if (out->mask & HDI_ORDER) out->iOrder = it->order;
+    if ((out->mask & HDI_TEXT) && out->pszText && out->cchTextMax > 0) {
+        const WCHAR *text = it->text && it->text != LPSTR_TEXTCALLBACKW ? it->text : L"";
+        int length = wlen(text);
+        int chars = length;
+        while (chars > 0) {
+            int bytes = WideCharToMultiByte(CP_ACP, 0, text, chars, NULL, 0, NULL, NULL);
+            if (bytes > 0 && bytes < out->cchTextMax) {
+                if (WideCharToMultiByte(CP_ACP, 0, text, chars, out->pszText,
+                                        out->cchTextMax - 1, NULL, NULL)) {
+                    out->pszText[bytes] = 0;
+                    return;
+                }
+            }
+            chars--;
+        }
+        out->pszText[0] = 0;
     }
 }
 
@@ -265,11 +397,11 @@ static void set_width(HWND h, Hdr *s, int i, int cx, BOOL track)
     memset(&item, 0, sizeof(item));
     item.mask = HDI_WIDTH;
     item.cxy = cx;
-    if (track && notify_item(h, HDN_TRACKW, i, 0, &item)) return;
-    if (notify_item(h, HDN_ITEMCHANGINGW, i, 0, &item)) return;
+    if (track && notify_item(h, s, HDN_TRACKW, i, 0, &item)) return;
+    if (notify_item(h, s, HDN_ITEMCHANGINGW, i, 0, &item)) return;
     s->it[i].cx = cx;
     InvalidateRect(h, NULL, FALSE);
-    notify_item(h, HDN_ITEMCHANGEDW, i, 0, &item);
+    notify_item(h, s, HDN_ITEMCHANGEDW, i, 0, &item);
 }
 
 LRESULT CALLBACK HeaderProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
@@ -281,6 +413,7 @@ LRESULT CALLBACK HeaderProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         s = calloc(1, sizeof(Hdr));
         if (!s) return FALSE;
         s->hot = s->pressed = s->track = -1;
+        s->unicode = TRUE;
         ctl_set(h, s);
         return DefWindowProcW(h, msg, wp, lp);
     case WM_NCDESTROY:
@@ -326,14 +459,14 @@ LRESULT CALLBACK HeaderProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         int i = hit(h, s, pt, &f);
         if (i < 0) return 0;
         if (f == HHT_ONDIVIDER) {
-            if (msg == WM_LBUTTONDBLCLK) { notify_item(h, HDN_DIVIDERDBLCLICKW, i, 0, NULL); return 0; }
+            if (msg == WM_LBUTTONDBLCLK) { notify_item(h, s, HDN_DIVIDERDBLCLICKW, i, 0, NULL); return 0; }
             HDITEMW item; memset(&item, 0, sizeof(item)); item.mask = HDI_WIDTH; item.cxy = s->it[i].cx;
-            if (notify_item(h, HDN_BEGINTRACKW, i, 0, &item)) return 0;
+            if (notify_item(h, s, HDN_BEGINTRACKW, i, 0, &item)) return 0;
             s->track = i; s->track_x = pt.x; s->track_cx = s->it[i].cx;
             SetCapture(h);
             return 0;
         }
-        if (msg == WM_LBUTTONDBLCLK) notify_item(h, HDN_ITEMDBLCLICKW_, i, 0, NULL);
+        if (msg == WM_LBUTTONDBLCLK) notify_item(h, s, HDN_ITEMDBLCLICKW_, i, 0, NULL);
         if (GetWindowLongW(h, GWL_STYLE) & HDS_BUTTONS) {
             s->pressed = i; s->down_x = pt.x;
             SetCapture(h);
@@ -348,7 +481,7 @@ LRESULT CALLBACK HeaderProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             s->track = -1;
             ReleaseCapture();
             HDITEMW item; memset(&item, 0, sizeof(item)); item.mask = HDI_WIDTH; item.cxy = s->it[i].cx;
-            notify_item(h, HDN_ENDTRACKW, i, 0, &item);
+            notify_item(h, s, HDN_ENDTRACKW, i, 0, &item);
             return 0;
         }
         if (s->pressed >= 0) {
@@ -357,7 +490,7 @@ LRESULT CALLBACK HeaderProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             ReleaseCapture();
             InvalidateRect(h, NULL, FALSE);
             RECT r;
-            if (item_rect(h, s, i, &r) && PtInRect(&r, pt)) notify_item(h, HDN_ITEMCLICKW, i, 0, NULL);
+            if (item_rect(h, s, i, &r) && PtInRect(&r, pt)) notify_item(h, s, HDN_ITEMCLICKW, i, 0, NULL);
         }
         return 0;
     }
@@ -388,17 +521,57 @@ LRESULT CALLBACK HeaderProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case HDM_GETITEMW: case HDM_GETITEMA_: {
         int i = (int)wp;
         if (i < 0 || i >= s->n || !lp) return FALSE;
-        get_item(s, i, (HDITEMW *)lp, msg == HDM_GETITEMW);
+        if (msg == HDM_GETITEMW) get_item(s, i, (HDITEMW *)lp, TRUE);
+        else get_item_a(s, i, (HDITEMA *)lp);
         return TRUE;
     }
     case HDM_SETITEMW: case HDM_SETITEMA_: {
         int i = (int)wp;
         if (i < 0 || i >= s->n || !lp) return FALSE;
-        HDITEMW *in = (HDITEMW *)lp;
-        if (notify_item(h, HDN_ITEMCHANGINGW, i, 0, in)) return FALSE;
-        apply(s, &s->it[i], in, msg == HDM_SETITEMW);
+        BOOL wide = msg == HDM_SETITEMW;
+        HDITEMW normalized;
+        WCHAR *owned_text = NULL;
+        HDITEMW *in = &normalized;
+        if (wide) {
+            const HDITEMW *w = (const HDITEMW *)lp;
+            normalized = *w;
+            if (w->mask & HDI_TEXT) {
+                owned_text = wdup(w->pszText);
+                if (w->pszText && !owned_text) return FALSE;
+                normalized.pszText = owned_text;
+                int chars = owned_text == LPSTR_TEXTCALLBACKW ? 0 : wlen(owned_text) + 1;
+                if (chars > normalized.cchTextMax) normalized.cchTextMax = chars;
+            }
+        } else {
+            const HDITEMA *a = (const HDITEMA *)lp;
+            memset(&normalized, 0, sizeof(normalized));
+            normalized.mask = a->mask;
+            normalized.cxy = a->cxy;
+            normalized.hbm = a->hbm;
+            normalized.cchTextMax = a->cchTextMax;
+            normalized.fmt = a->fmt;
+            normalized.lParam = a->lParam;
+            normalized.iImage = a->iImage;
+            normalized.iOrder = a->iOrder;
+            normalized.type = a->type;
+            normalized.pvFilter = a->pvFilter;
+            normalized.state = a->state;
+            if (a->mask & HDI_TEXT) {
+                int text_capacity = 0;
+                owned_text = header_wide_from_ansi(a->pszText, a->cchTextMax, &text_capacity);
+                if (a->pszText && !owned_text) return FALSE;
+                normalized.pszText = owned_text;
+                normalized.cchTextMax = text_capacity;
+            }
+        }
+        if (notify_item(h, s, HDN_ITEMCHANGINGW, i, 0, in)) {
+            if (owned_text != LPSTR_TEXTCALLBACKW) free(owned_text);
+            return FALSE;
+        }
+        apply(s, &s->it[i], in, TRUE);
         InvalidateRect(h, NULL, FALSE);
-        notify_item(h, HDN_ITEMCHANGEDW, i, 0, in);
+        notify_item(h, s, HDN_ITEMCHANGEDW, i, 0, in);
+        if (owned_text != LPSTR_TEXTCALLBACKW) free(owned_text);
         return TRUE;
     }
     case HDM_LAYOUT: {
@@ -440,8 +613,8 @@ LRESULT CALLBACK HeaderProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     }
     case HDM_SETHOTDIVIDER_: return -1;
     case HDM_GETBITMAPMARGIN_: return 6 * cc_k(h);
-    case HDM_SETUNICODEFORMAT_: return TRUE;
-    case HDM_GETUNICODEFORMAT_: return TRUE;
+    case HDM_SETUNICODEFORMAT_: { BOOL old = s->unicode; s->unicode = wp != 0; return old; }
+    case HDM_GETUNICODEFORMAT_: return s->unicode;
     }
     return DefWindowProcW(h, msg, wp, lp);
 }

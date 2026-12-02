@@ -344,9 +344,14 @@ typedef struct tagTCITEMW { UINT mask; DWORD dwState, dwStateMask; LPWSTR pszTex
 #define HDF_SORTDOWN 0x0200
 #define HDF_IMAGE 0x0800
 #define HDM_FIRST 0x1200
+#define HDM_SETUNICODEFORMAT 0x2005
+#define HDM_GETUNICODEFORMAT 0x2006
 #define HDM_GETITEMCOUNT (HDM_FIRST + 0)
+#define HDM_INSERTITEMA (HDM_FIRST + 1)
 #define HDM_INSERTITEMW (HDM_FIRST + 10)
 #define HDM_DELETEITEM (HDM_FIRST + 2)
+#define HDM_GETITEMA (HDM_FIRST + 3)
+#define HDM_SETITEMA (HDM_FIRST + 4)
 #define HDM_GETITEMW (HDM_FIRST + 11)
 #define HDM_SETITEMW (HDM_FIRST + 12)
 #define HDM_LAYOUT (HDM_FIRST + 5)
@@ -358,6 +363,14 @@ typedef struct tagTCITEMW { UINT mask; DWORD dwState, dwStateMask; LPWSTR pszTex
 #define HDM_GETORDERARRAY (HDM_FIRST + 17)
 #define HDM_SETORDERARRAY (HDM_FIRST + 18)
 #define HDN_FIRST (0u - 300u)
+#define HDN_ITEMCHANGINGA (HDN_FIRST - 0)
+#define HDN_ITEMCHANGEDA (HDN_FIRST - 1)
+#define HDN_ITEMCLICKA (HDN_FIRST - 2)
+#define HDN_ITEMDBLCLICKA (HDN_FIRST - 3)
+#define HDN_DIVIDERDBLCLICKA (HDN_FIRST - 5)
+#define HDN_BEGINTRACKA (HDN_FIRST - 6)
+#define HDN_ENDTRACKA (HDN_FIRST - 7)
+#define HDN_TRACKA (HDN_FIRST - 8)
 #define HDN_ITEMCHANGINGW (HDN_FIRST - 20)
 #define HDN_ITEMCHANGEDW (HDN_FIRST - 21)
 #define HDN_ITEMCLICKW (HDN_FIRST - 22)
@@ -366,9 +379,11 @@ typedef struct tagTCITEMW { UINT mask; DWORD dwState, dwStateMask; LPWSTR pszTex
 #define HDN_ENDTRACKW (HDN_FIRST - 27)
 #define HDN_TRACKW (HDN_FIRST - 28)
 typedef struct _HD_ITEMW { UINT mask; int cxy; LPWSTR pszText; HBITMAP hbm; int cchTextMax, fmt; LPARAM lParam; int iImage, iOrder; UINT type; void *pvFilter; UINT state; } HDITEMW, *LPHDITEMW;
+typedef struct _HD_ITEMA { UINT mask; int cxy; LPSTR pszText; HBITMAP hbm; int cchTextMax, fmt; LPARAM lParam; int iImage, iOrder; UINT type; void *pvFilter; UINT state; } HDITEMA, *LPHDITEMA;
 typedef struct _HD_LAYOUT { RECT *prc; WINDOWPOS *pwpos; } HDLAYOUT, *LPHDLAYOUT;
 typedef struct _HD_HITTESTINFO { POINT pt; UINT flags; int iItem; } HDHITTESTINFO, *LPHDHITTESTINFO;
 typedef struct tagNMHEADERW { NMHDR hdr; int iItem, iButton; HDITEMW *pitem; } NMHEADERW, *LPNMHEADERW;
+typedef struct tagNMHEADERA { NMHDR hdr; int iItem, iButton; HDITEMA *pitem; } NMHEADERA, *LPNMHEADERA;
 #define HHT_ONHEADER 0x0002
 #define HHT_ONDIVIDER 0x0004
 #define HHT_NOWHERE 0x0001
@@ -873,6 +888,8 @@ typedef struct tagNMTVGETINFOTIPW { NMHDR hdr; LPWSTR pszText; int cchTextMax; H
 #define TB_GETSTYLE (WM_USER + 57)
 #define TB_GETBUTTONSIZE (WM_USER + 58)
 #define TB_SETBUTTONWIDTH (WM_USER + 59)
+#define TB_SETUNICODEFORMAT CCM_SETUNICODEFORMAT
+#define TB_GETUNICODEFORMAT CCM_GETUNICODEFORMAT
 #define TB_SETMAXTEXTROWS (WM_USER + 60)
 #define TB_GETTEXTROWS (WM_USER + 61)
 #define TB_GETHOTITEM (WM_USER + 71)
@@ -991,7 +1008,12 @@ typedef struct tagREBARINFO { UINT cbSize, fMask; HIMAGELIST himl; } REBARINFO, 
 #define CBEIF_OVERLAY 0x00000008
 #define CBEIF_INDENT 0x00000010
 #define CBEIF_LPARAM 0x00000020
+#define CBEM_INSERTITEMA (WM_USER + 1)
+#define CBEM_SETITEMA (WM_USER + 5)
+#define CBEM_GETITEMA (WM_USER + 4)
 #define CBEM_INSERTITEMW (WM_USER + 11)
+#define CBEM_SETUNICODEFORMAT 0x2005
+#define CBEM_GETUNICODEFORMAT 0x2006
 #define CBEM_SETIMAGELIST (WM_USER + 2)
 #define CBEM_GETIMAGELIST (WM_USER + 3)
 #define CBEM_DELETEITEM CB_DELETESTRING
@@ -1005,10 +1027,12 @@ typedef struct tagREBARINFO { UINT cbSize, fMask; HIMAGELIST himl; } REBARINFO, 
 #define CBEM_SETITEMW (WM_USER + 12)
 #define CBEM_GETITEMW (WM_USER + 13)
 #define CBEN_FIRST (0u - 800u)
+#define CBEN_GETDISPINFOA (CBEN_FIRST - 0)
 #define CBEN_GETDISPINFOW (CBEN_FIRST - 7)
 #define CBEN_INSERTITEM (CBEN_FIRST - 1)
 #define CBEN_DELETEITEM (CBEN_FIRST - 2)
 #define CBEN_BEGINEDIT (CBEN_FIRST - 4)
+#define CBEN_ENDEDITA (CBEN_FIRST - 5)
 #define CBEN_ENDEDITW (CBEN_FIRST - 6)
 #define CBENF_KILLFOCUS 1
 #define CBENF_RETURN 2
@@ -1016,8 +1040,12 @@ typedef struct tagREBARINFO { UINT cbSize, fMask; HIMAGELIST himl; } REBARINFO, 
 #define CBENF_DROPDOWN 4
 typedef struct tagCOMBOBOXEXITEMW { UINT mask; INT_PTR iItem; LPWSTR pszText; int cchTextMax, iImage, iSelectedImage, iOverlay, iIndent; LPARAM lParam; } COMBOBOXEXITEMW, *PCOMBOBOXEXITEMW;
 typedef const COMBOBOXEXITEMW *PCCOMBOEXITEMW;
+typedef struct tagCOMBOBOXEXITEMA { UINT mask; INT_PTR iItem; LPSTR pszText; int cchTextMax, iImage, iSelectedImage, iOverlay, iIndent; LPARAM lParam; } COMBOBOXEXITEMA, *PCOMBOBOXEXITEMA;
+typedef const COMBOBOXEXITEMA *PCCOMBOEXITEMA;
 typedef struct { NMHDR hdr; COMBOBOXEXITEMW ceItem; } NMCOMBOBOXEXW, *PNMCOMBOBOXEXW;
+typedef struct { NMHDR hdr; COMBOBOXEXITEMA ceItem; } NMCOMBOBOXEXA, *PNMCOMBOBOXEXA;
 typedef struct { NMHDR hdr; BOOL fChanged; int iNewSelection; WCHAR szText[260]; int iWhy; } NMCBEENDEDITW, *PNMCBEENDEDITW;
+typedef struct { NMHDR hdr; BOOL fChanged; int iNewSelection; CHAR szText[260]; int iWhy; } NMCBEENDEDITA, *PNMCBEENDEDITA;
 
 /* ---- property sheets ---- */
 #define PSP_DEFAULT 0x00000000
@@ -1132,6 +1160,7 @@ CCAPI_ void WINAPI InitCommonControls(void);
 CCAPI_ BOOL WINAPI InitCommonControlsEx(const INITCOMMONCONTROLSEX *icc);
 CCAPI_ HIMAGELIST WINAPI ImageList_Create(int cx, int cy, UINT flags, int initial, int grow);
 CCAPI_ BOOL WINAPI ImageList_Destroy(HIMAGELIST h);
+CCAPI_ BOOL WINAPI ImageList_SetIconSize(HIMAGELIST h, int cx, int cy);
 CCAPI_ int WINAPI ImageList_Add(HIMAGELIST h, HBITMAP img, HBITMAP mask);
 CCAPI_ int WINAPI ImageList_AddMasked(HIMAGELIST h, HBITMAP img, COLORREF mask);
 CCAPI_ int WINAPI ImageList_ReplaceIcon(HIMAGELIST h, int i, HICON icon);

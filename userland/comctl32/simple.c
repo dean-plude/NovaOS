@@ -3,6 +3,7 @@
  * up-down, trackbar, tab control, SysLink
  */
 #include "cc.h"
+#include <limits.h>
 
 static HFONT wfont(HWND h, HFONT f) { (void)h; return f ? f : cc_font_for(h); }
 
@@ -666,7 +667,65 @@ LRESULT CALLBACK TrackbarProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 /* =======================================================================
  * Tab control
  * ======================================================================= */
-typedef struct { int n; WCHAR *text[64]; LPARAM param[64]; int image[64]; int cur, focus, hot; HFONT font; HIMAGELIST il; int fixw, fixh, padx, pady, pad_set, minw; } Tab;
+typedef struct {
+    int n, capacity;
+    WCHAR **text;
+    LPARAM *param;
+    int *image;
+    int cur, focus, hot;
+    HFONT font;
+    HIMAGELIST il;
+    int fixw, fixh, padx, pady, pad_set, minw;
+} Tab;
+
+static BOOL tab_reserve(Tab *t, int needed)
+{
+    if (needed <= t->capacity) return TRUE;
+    if (needed < 0) return FALSE;
+    int capacity = t->capacity ? t->capacity : 16;
+    while (capacity < needed) {
+        if (capacity > INT_MAX / 2) { capacity = needed; break; }
+        capacity *= 2;
+    }
+    if ((SIZE_T)capacity > (SIZE_T)-1 / sizeof(*t->text) ||
+        (SIZE_T)capacity > (SIZE_T)-1 / sizeof(*t->param) ||
+        (SIZE_T)capacity > (SIZE_T)-1 / sizeof(*t->image)) return FALSE;
+    WCHAR **text = malloc((SIZE_T)capacity * sizeof(*text));
+    LPARAM *param = malloc((SIZE_T)capacity * sizeof(*param));
+    int *image = malloc((SIZE_T)capacity * sizeof(*image));
+    if (!text || !param || !image) {
+        free(text); free(param); free(image);
+        return FALSE;
+    }
+    if (t->n) {
+        memcpy(text, t->text, (SIZE_T)t->n * sizeof(*text));
+        memcpy(param, t->param, (SIZE_T)t->n * sizeof(*param));
+        memcpy(image, t->image, (SIZE_T)t->n * sizeof(*image));
+    }
+    free(t->text); free(t->param); free(t->image);
+    t->text = text; t->param = param; t->image = image;
+    t->capacity = capacity;
+    return TRUE;
+}
+
+static WCHAR *tab_copy_text(LPCWSTR text, BOOL wide, BOOL *ok)
+{
+    *ok = TRUE;
+    if (!text) return NULL;
+    if ((ULONG_PTR)text <= 0xFFFF || text == LPSTR_TEXTCALLBACKW) return (WCHAR *)text;
+    if (wide) {
+        WCHAR *copy = wdup(text);
+        *ok = copy != NULL;
+        return copy;
+    }
+    int n = MultiByteToWideChar(CP_ACP, 0, (LPCSTR)text, -1, NULL, 0);
+    if (n <= 0 || (SIZE_T)n > (SIZE_T)-1 / sizeof(WCHAR)) { *ok = FALSE; return NULL; }
+    WCHAR *copy = malloc((SIZE_T)n * sizeof(WCHAR));
+    if (!copy || !MultiByteToWideChar(CP_ACP, 0, (LPCSTR)text, -1, copy, n)) {
+        free(copy); *ok = FALSE; return NULL;
+    }
+    return copy;
+}
 
 /* The image list's icon size (0 without one) */
 /* TCM_SETPADDING's, else 6 x 3 at 96 DPI */
@@ -677,6 +736,12 @@ static void tab_icon(Tab *t, int *cx, int *cy)
 {
     *cx = *cy = 0;
     if (t->il) ImageList_GetIconSize(t->il, cx, cy);
+}
+
+static BOOL tab_has_image(Tab *t, int i)
+{
+    return t->il && i >= 0 && i < t->n && t->image[i] >= 0 &&
+           t->image[i] < ImageList_GetImageCount(t->il);
 }
 
 static int tab_row_h(HWND h, Tab *t)
@@ -694,10 +759,10 @@ static void tab_rect(HWND h, Tab *t, int i, RECT *r)
     int ck = cc_k(h), px = tab_padx(h, t);
     int x = 2 * ck, fixed = (GetWindowLongW(h, GWL_STYLE) & TCS_FIXEDWIDTH) && t->fixw;   /* TCM_SETITEMSIZE's width */
     for (int k = 0; k <= i && k < t->n; k++) {
-        int ix, iy;                     /* text, the image list's icon width and padding, padding on both sides */
+        int ix = 0, iy;                 /* text, the item's image width and padding, padding on both sides */
         tab_icon(t, &ix, &iy);
         int w = fixed ? t->fixw : cc_text_w(dc, t->text[k] ? t->text[k] : L"", -1) + 2 * px +
-                                    (ix ? ix + px : 0);
+                                    (tab_has_image(t, k) ? ix + px : 0);
         if (!fixed && w < t->minw) w = t->minw;
         if (k == i) { SetRect(r, x, 2 * ck, x + w, 2 * ck + tab_row_h(h, t)); break; }
         x += w;
@@ -758,7 +823,22 @@ static void tab_paint(HWND h, Tab *t, HDC dc)
             if (sel) { RECT cover = { r.left + 1, r.bottom - 2 * k, r.right - 1, r.bottom }; cc_fill(dc, &cover, 0xFFFFFF); }
         }
         SetTextColor(dc, text);
-        DrawTextW(dc, t->text[i] ? t->text[i] : L"", -1, &label, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_HIDEPREFIX);
+        UINT text_flags = DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_HIDEPREFIX;
+        if (tab_has_image(t, i)) {
+            int iw, ih;
+            tab_icon(t, &iw, &ih);
+            const WCHAR *caption = t->text[i] ? t->text[i] : L"";
+            int text_width = cc_text_w(dc, caption, -1);
+            int gap = text_width ? tab_padx(h, t) : 0;
+            int group_width = iw + gap + text_width;
+            int image_x = label.left + ((label.right - label.left - group_width) / 2);
+            int image_y = label.top + ((label.bottom - label.top - ih) / 2);
+            if (ImageList_Draw(t->il, t->image[i], dc, image_x, image_y, ILD_TRANSPARENT)) {
+                label.left = image_x + iw + gap;
+                text_flags = DT_SINGLELINE | DT_LEFT | DT_VCENTER | DT_HIDEPREFIX;
+            }
+        }
+        DrawTextW(dc, t->text[i] ? t->text[i] : L"", -1, &label, text_flags);
         if (themed && sel && GetFocus() == h) {
             RECT focus = r;
             InflateRect(&focus, -3 * k, -3 * k);
@@ -777,11 +857,12 @@ LRESULT CALLBACK TabProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_NCCREATE:
         t = calloc(1, sizeof(Tab));
         if (!t) return FALSE;
-        t->cur = t->hot = -1;
+        t->cur = t->focus = t->hot = -1;
         ctl_set(h, t);
         return DefWindowProcW(h, msg, wp, lp);
     case WM_NCDESTROY:
-        for (int i = 0; i < t->n; i++) free(t->text[i]);
+        for (int i = 0; i < t->n; i++) wfree(t->text[i]);
+        free(t->text); free(t->param); free(t->image);
         free(t);
         ctl_set(h, NULL);
         return 0;
@@ -817,6 +898,7 @@ LRESULT CALLBACK TabProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             if (!PtInRect(&r, pt) || i == t->cur) continue;
             if (cc_notify(h, TCN_SELCHANGING, NULL)) return 0;
             t->cur = i;
+            t->focus = i;
             InvalidateRect(h, NULL, TRUE);
             cc_notify(h, TCN_SELCHANGE, NULL);
             return 0;
@@ -826,25 +908,35 @@ LRESULT CALLBACK TabProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_KEYDOWN:
         if ((wp == VK_LEFT || wp == VK_RIGHT) && t->n) {
             int n = t->cur + (wp == VK_RIGHT ? 1 : -1);
-            if (n >= 0 && n < t->n && !cc_notify(h, TCN_SELCHANGING, NULL)) { t->cur = n; InvalidateRect(h, NULL, TRUE); cc_notify(h, TCN_SELCHANGE, NULL); }
+            if (n >= 0 && n < t->n && !cc_notify(h, TCN_SELCHANGING, NULL)) { t->cur = t->focus = n; InvalidateRect(h, NULL, TRUE); cc_notify(h, TCN_SELCHANGE, NULL); }
         }
         return 0;
     case TCM_GETITEMCOUNT: return t->n;
     case TCM_INSERTITEMW: case TCM_INSERTITEMA: {
         const TCITEMW *it = (const TCITEMW *)lp;
         int at = (int)wp;
-        if (t->n >= 64 || !it) return -1;
+        if (!it || t->n == INT_MAX) return -1;
+        BOOL text_ok = TRUE;
+        WCHAR *text = (it->mask & TCIF_TEXT)
+                          ? tab_copy_text(it->pszText, msg == TCM_INSERTITEMW, &text_ok) : NULL;
+        if (!text_ok) return -1;
+        if (!tab_reserve(t, t->n + 1)) {
+            if (text && text != LPSTR_TEXTCALLBACKW) free(text);
+            return -1;
+        }
         if (at < 0 || at > t->n) at = t->n;
         memmove(&t->text[at + 1], &t->text[at], sizeof(WCHAR *) * (size_t)(t->n - at));
         memmove(&t->param[at + 1], &t->param[at], sizeof(LPARAM) * (size_t)(t->n - at));
         memmove(&t->image[at + 1], &t->image[at], sizeof(int) * (size_t)(t->n - at));
         t->text[at] = NULL;
-        if (it->mask & TCIF_TEXT) set_str(&t->text[at], it->pszText, msg == TCM_INSERTITEMW);
+        if (it->mask & TCIF_TEXT) t->text[at] = text;
         t->param[at] = (it->mask & TCIF_PARAM) ? it->lParam : 0;
         t->image[at] = (it->mask & TCIF_IMAGE) ? it->iImage : -1;
         t->n++;
         if (t->cur < 0) t->cur = 0;
         else if (t->cur >= at && t->n > 1) t->cur++;
+        if (t->focus < 0) t->focus = 0;
+        else if (t->focus >= at && t->n > 1) t->focus++;
         InvalidateRect(h, NULL, TRUE);
         return at;
     }
@@ -852,7 +944,14 @@ LRESULT CALLBACK TabProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         int i = (int)wp;
         const TCITEMW *it = (const TCITEMW *)lp;
         if (i < 0 || i >= t->n || !it) return FALSE;
-        if (it->mask & TCIF_TEXT) set_str(&t->text[i], it->pszText, msg == TCM_SETITEMW);
+        BOOL text_ok = TRUE;
+        WCHAR *text = (it->mask & TCIF_TEXT)
+                          ? tab_copy_text(it->pszText, msg == TCM_SETITEMW, &text_ok) : NULL;
+        if (!text_ok) return FALSE;
+        if (it->mask & TCIF_TEXT) {
+            wfree(t->text[i]);
+            t->text[i] = text;
+        }
         if (it->mask & TCIF_PARAM) t->param[i] = it->lParam;
         if (it->mask & TCIF_IMAGE) t->image[i] = it->iImage;
         InvalidateRect(h, NULL, TRUE);
@@ -874,24 +973,26 @@ LRESULT CALLBACK TabProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case TCM_DELETEITEM: {
         int i = (int)wp;
         if (i < 0 || i >= t->n) return FALSE;
-        free(t->text[i]);
+        wfree(t->text[i]);
         memmove(&t->text[i], &t->text[i + 1], sizeof(WCHAR *) * (size_t)(t->n - i - 1));
         memmove(&t->param[i], &t->param[i + 1], sizeof(LPARAM) * (size_t)(t->n - i - 1));
         memmove(&t->image[i], &t->image[i + 1], sizeof(int) * (size_t)(t->n - i - 1));
         t->n--;
         if (t->cur >= t->n) t->cur = t->n - 1;
+        if (t->focus >= t->n) t->focus = t->n - 1;
+        else if (t->focus > i) t->focus--;
         InvalidateRect(h, NULL, TRUE);
         return TRUE;
     }
-    case TCM_DELETEALLITEMS: for (int i = 0; i < t->n; i++) free(t->text[i]); t->n = 0; t->cur = -1; InvalidateRect(h, NULL, TRUE); return TRUE;
+    case TCM_DELETEALLITEMS: for (int i = 0; i < t->n; i++) wfree(t->text[i]); t->n = 0; t->cur = t->focus = -1; InvalidateRect(h, NULL, TRUE); return TRUE;
     case TCM_GETCURSEL: return t->cur;
     case TCM_SETCURSEL: { int o = t->cur; if ((int)wp >= 0 && (int)wp < t->n) { t->cur = (int)wp; InvalidateRect(h, NULL, TRUE); } else return -1; return o; }
-    case TCM_GETCURFOCUS: return t->cur;
-    case TCM_SETCURFOCUS: if ((int)wp >= 0 && (int)wp < t->n) { t->cur = (int)wp; InvalidateRect(h, NULL, TRUE); } return 0;
+    case TCM_GETCURFOCUS: return t->focus;
+    case TCM_SETCURFOCUS: if ((int)wp >= 0 && (int)wp < t->n) { t->focus = (int)wp; InvalidateRect(h, NULL, TRUE); } return 0;
     case TCM_GETITEMRECT: if ((int)wp < 0 || (int)wp >= t->n) return FALSE; tab_rect(h, t, (int)wp, (RECT *)lp); return TRUE;
     case TCM_GETROWCOUNT: return 1;
     case TCM_SETITEMSIZE: { LRESULT o = MAKELONG(t->fixw, t->fixh); t->fixw = LOWORD(lp); t->fixh = HIWORD(lp); return o; }
-    case TCM_SETIMAGELIST: { HIMAGELIST o = t->il; t->il = (HIMAGELIST)lp; return (LRESULT)o; }
+    case TCM_SETIMAGELIST: { HIMAGELIST o = t->il; t->il = (HIMAGELIST)lp; InvalidateRect(h, NULL, TRUE); return (LRESULT)o; }
     case TCM_SETMINTABWIDTH: { int o = t->minw; t->minw = (int)lp < 0 ? 0 : (int)lp; return o; }
     case TCM_SETPADDING: t->padx = (short)LOWORD(lp); t->pady = (short)HIWORD(lp); t->pad_set = 1; InvalidateRect(h, NULL, TRUE); return 0;
     case TCM_GETIMAGELIST: return (LRESULT)t->il;

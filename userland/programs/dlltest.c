@@ -1777,12 +1777,18 @@ static void shell_recycle_bin_contract(void)
                               &item_bytes, &item_attributes) == HRESULT_FROM_WIN32(ERROR_NO_MORE_FILES));
     swprintf(restored_dir, MAX_PATH, L"%ls\\restored", root);
     swprintf(restored_path, MAX_PATH, L"%ls\\restore-me.txt", restored_dir);
-    CHECK(CreateDirectoryW(restored_dir, NULL));
+    BOOL restored_dir_created = CreateDirectoryW(restored_dir, NULL);
+    DWORD restored_dir_attributes = GetFileAttributesW(restored_dir);
+    if (!restored_dir_created || restored_dir_attributes == INVALID_FILE_ATTRIBUTES)
+        printf("[TEST] restore override create=%u attrs=%08lx error=%lu\n", restored_dir_created,
+               (unsigned long)restored_dir_attributes, (unsigned long)GetLastError());
+    CHECK(restored_dir_created);
     HRESULT restore_result = Shell32RecycleRestore(entry_id, restored_dir);
     BOOL restore_matches = shell_test_file_matches(restored_path, "recycle fixture");
     if (restore_result != S_OK || !restore_matches)
-        printf("[TEST] recycle restore hr=%08lx file=%u error=%lu\n",
-               (unsigned long)restore_result, restore_matches, (unsigned long)GetLastError());
+        printf("[TEST] recycle restore hr=%08lx file=%u override=%08lx error=%lu\n",
+               (unsigned long)restore_result, restore_matches,
+               (unsigned long)restored_dir_attributes, (unsigned long)GetLastError());
     CHECK(restore_result == S_OK && restore_matches);
 
     SHQUERYRBINFO info = { .cbSize = sizeof(info) };

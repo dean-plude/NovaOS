@@ -82,6 +82,7 @@ static HWND navigation_quick_heading;
 static HWND navigation_network_heading;
 static HWND navigation_separator;
 static HWND navigation_tree;
+static HWND navigation_system_tree;
 static HWND file_list;
 static ExplorerDropTarget *file_drop_target;
 static HWND preview_heading;
@@ -1029,6 +1030,16 @@ static BOOL create_navigation_tree(HWND w)
                                       GetModuleHandleW(NULL), NULL);
     if (!navigation_tree) return FALSE;
     SetWindowSubclass(navigation_tree, navigation_keys, 4, (DWORD_PTR)w);
+    navigation_system_tree = CreateWindowExW(0, WC_TREEVIEWW, NULL,
+                                      WS_CHILD | WS_VISIBLE | WS_TABSTOP | TVS_SHOWSELALWAYS,
+                                      0, 0, 0, 0, w, (HMENU)(INT_PTR)102,
+                                      GetModuleHandleW(NULL), NULL);
+    if (!navigation_system_tree) {
+        DestroyWindow(navigation_tree);
+        navigation_tree = NULL;
+        return FALSE;
+    }
+    SetWindowSubclass(navigation_system_tree, navigation_keys, 5, (DWORD_PTR)w);
     for (unsigned i = 0; i < ARRAYSIZE(navigation_image_indices); ++i)
         navigation_image_indices[i] = -1;
 
@@ -1059,12 +1070,17 @@ static BOOL create_navigation_tree(HWND w)
             if (icon) DestroyIcon(icon);
         }
         TreeView_SetImageList(navigation_tree, navigation_images, TVSIL_NORMAL);
+        TreeView_SetImageList(navigation_system_tree, navigation_images, TVSIL_NORMAL);
     }
 
     for (unsigned i = 0; i < ARRAYSIZE(navigation_entries); ++i) {
+        /* The blank separator row used to consume a full TreeView row, which
+         * pushed This PC and Network below the matching Explorer rail. */
+        if (i == 9) continue;
         const ExplorerNavigationItem *entry = &navigation_entries[i];
         WCHAR label[64];
         wcscpy(label, entry->route == NAV_HEADER ? L"" : entry->label);
+        HWND tree = i < 9 ? navigation_tree : navigation_system_tree;
         TVINSERTSTRUCTW insert;
         memset(&insert, 0, sizeof(insert));
         insert.hParent = TVI_ROOT;
@@ -1074,10 +1090,12 @@ static BOOL create_navigation_tree(HWND w)
         insert.item.lParam = entry->route;
         insert.item.iImage = navigation_image_indices[i];
         insert.item.iSelectedImage = navigation_image_indices[i];
-        navigation_items[i] = (HTREEITEM)SendMessageW(navigation_tree, TVM_INSERTITEMW, 0,
+        navigation_items[i] = (HTREEITEM)SendMessageW(tree, TVM_INSERTITEMW, 0,
                                                        (LPARAM)&insert);
         if (!navigation_items[i]) {
-            DestroyWindow(navigation_tree);
+            if (navigation_system_tree) DestroyWindow(navigation_system_tree);
+            navigation_system_tree = NULL;
+            if (navigation_tree) DestroyWindow(navigation_tree);
             navigation_tree = NULL;
             if (navigation_images) ImageList_Destroy(navigation_images);
             navigation_images = NULL;
@@ -1087,12 +1105,15 @@ static BOOL create_navigation_tree(HWND w)
         if (entry->route == NAV_HEADER) {
             TVITEMW item = {.mask = TVIF_STATE, .hItem = navigation_items[i],
                             .stateMask = TVIS_BOLD, .state = TVIS_BOLD};
-            SendMessageW(navigation_tree, TVM_SETITEMW, 0, (LPARAM)&item);
+            SendMessageW(tree, TVM_SETITEMW, 0, (LPARAM)&item);
         }
     }
     SendMessageW(navigation_tree, TVM_SETITEMHEIGHT, px(52), 0);
+    SendMessageW(navigation_system_tree, TVM_SETITEMHEIGHT, px(52), 0);
     SendMessageW(navigation_tree, TVM_SETBKCOLOR, 0, RGB(243, 243, 243));
+    SendMessageW(navigation_system_tree, TVM_SETBKCOLOR, 0, RGB(243, 243, 243));
     SendMessageW(navigation_tree, TVM_SETTEXTCOLOR, 0, RGB(35, 35, 35));
+    SendMessageW(navigation_system_tree, TVM_SETTEXTCOLOR, 0, RGB(35, 35, 35));
     navigation_quick_heading = CreateWindowExW(0, L"STATIC", L"Quick access",
         WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE, 0, 0, 0, 0, w, NULL,
         GetModuleHandleW(NULL), NULL);
@@ -1110,10 +1131,11 @@ static BOOL create_navigation_tree(HWND w)
 
 static void sync_navigation_selection(void)
 {
-    if (!navigation_tree) return;
+    if (!navigation_tree || !navigation_system_tree) return;
     if (home_view) {
         updating_navigation_selection = TRUE;
         TreeView_SelectItem(navigation_tree, navigation_items[0]);
+        TreeView_SelectItem(navigation_system_tree, NULL);
         updating_navigation_selection = FALSE;
         return;
     }
@@ -1127,13 +1149,16 @@ static void sync_navigation_selection(void)
         if (navigation_items[i] && path &&
             CompareStringOrdinal(directory.path, -1, path, -1, TRUE) == CSTR_EQUAL) {
             updating_navigation_selection = TRUE;
-            TreeView_SelectItem(navigation_tree, navigation_items[i]);
+            HWND tree = i < 9 ? navigation_tree : navigation_system_tree;
+            TreeView_SelectItem(i < 9 ? navigation_system_tree : navigation_tree, NULL);
+            TreeView_SelectItem(tree, navigation_items[i]);
             updating_navigation_selection = FALSE;
             return;
         }
     }
     updating_navigation_selection = TRUE;
     TreeView_SelectItem(navigation_tree, NULL);
+    TreeView_SelectItem(navigation_system_tree, NULL);
     updating_navigation_selection = FALSE;
 }
 
@@ -1798,13 +1823,30 @@ static void layout_file_list(HWND w)
          * status bar, while matching Explorer's inset navigation content. */
         int navigation_inset = px(29);
         int navigation_top_inset = px(11);
+        int navigation_row_height = px(34);
+        int navigation_tree_height = content_height - navigation_top_inset;
+        if (navigation_tree_height > 9 * navigation_row_height)
+            navigation_tree_height = 9 * navigation_row_height;
+        if (navigation_tree_height < 0) navigation_tree_height = 0;
         SetWindowPos(navigation_tree, NULL, navigation_inset,
                      content_y + navigation_top_inset,
                      side_width > navigation_inset ? side_width - navigation_inset : 0,
-                     content_height > navigation_top_inset
-                         ? content_height - navigation_top_inset : 0,
+                     navigation_tree_height,
                      SWP_NOZORDER | SWP_NOACTIVATE);
     }
+    int navigation_inset = px(29);
+    int navigation_top_inset = px(11);
+    int navigation_row_height = px(34);
+    int navigation_top = content_y + navigation_top_inset;
+    /* This PC starts just below the compact divider after Videos. A separate
+     * native tree avoids making the divider occupy a full 68px item row. */
+    int system_navigation_top = content_y + px(337);
+    if (navigation_system_tree)
+        SetWindowPos(navigation_system_tree, NULL, navigation_inset,
+                     system_navigation_top,
+                     side_width > navigation_inset ? side_width - navigation_inset : 0,
+                     content_height > px(337) ? content_height - px(337) : 0,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
     if (navigation_background)
         /* It was created before the TreeView and headings, so leave it at the
          * back of the child z-order while it only tracks the sidebar bounds. */
@@ -1819,24 +1861,20 @@ static void layout_file_list(HWND w)
                      content_height > list_top_inset ? content_height - list_top_inset : 0,
                      SWP_NOZORDER | SWP_NOACTIVATE);
     }
-    int navigation_inset = px(29);
-    int navigation_top_inset = px(11);
-    int navigation_row_height = px(34);
-    int navigation_top = content_y + navigation_top_inset;
     int heading_x = px(26);
     int heading_width = side_width > heading_x + px(12)
                             ? side_width - heading_x - px(12) : 0;
     if (navigation_quick_heading)
         SetWindowPos(navigation_quick_heading, NULL, heading_x,
-                     navigation_top + 2 * navigation_row_height, heading_width,
+                     navigation_top + 2 * navigation_row_height + px(6), heading_width,
                      navigation_row_height, SWP_NOZORDER | SWP_NOACTIVATE);
     if (navigation_network_heading)
         SetWindowPos(navigation_network_heading, NULL, heading_x,
-                     navigation_top + 12 * navigation_row_height, heading_width,
+                     system_navigation_top + 2 * navigation_row_height, heading_width,
                      navigation_row_height, SWP_NOZORDER | SWP_NOACTIVATE);
     if (navigation_separator)
         SetWindowPos(navigation_separator, NULL, px(12),
-                     navigation_top + 9 * navigation_row_height + navigation_row_height / 2,
+                     navigation_top + 9 * navigation_row_height + px(6),
                      side_width > px(24) ? side_width - px(24) : 0, px(1),
                      SWP_NOZORDER | SWP_NOACTIVATE);
 }
@@ -2702,6 +2740,10 @@ static BOOL fonts(HWND w)
          * the roomy Explorer navigation spacing after every font/DPI update. */
         SendMessageW(navigation_tree, TVM_SETITEMHEIGHT, px(34), 0);
     }
+    if (navigation_system_tree) {
+        SendMessageW(navigation_system_tree, WM_SETFONT, (WPARAM)font, TRUE);
+        SendMessageW(navigation_system_tree, TVM_SETITEMHEIGHT, px(34), 0);
+    }
     HWND controls[] = {preview_heading, preview_bitmap, preview_icon, preview_name, preview_type,
                        preview_size, preview_dimensions, preview_prompt, preview_open_button,
                        preview_copy_button, preview_path, preview_modified, preview_attributes};
@@ -2886,6 +2928,8 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             return -1;
         }
         if (!create_file_list(w)) {
+            DestroyWindow(navigation_system_tree);
+            navigation_system_tree = NULL;
             DestroyWindow(navigation_tree);
             navigation_tree = NULL;
             DestroyWindow(address_bar);
@@ -3012,7 +3056,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             update_preview_panel(w);
             return 0;
         }
-        if (header->hwndFrom == navigation_tree) {
+        if (header->hwndFrom == navigation_tree || header->hwndFrom == navigation_system_tree) {
             if (header->code == TVN_SELCHANGINGW) {
                 NMTREEVIEWW *change = (NMTREEVIEWW *)lp;
                 return change->itemNew.lParam == NAV_HEADER;
@@ -3249,6 +3293,8 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         ExplorerBreadcrumbDestroy(breadcrumb);
         breadcrumb = NULL;
         ExplorerStatusDestroy(&status_bar);
+        if (navigation_tree) TreeView_SetImageList(navigation_tree, NULL, TVSIL_NORMAL);
+        if (navigation_system_tree) TreeView_SetImageList(navigation_system_tree, NULL, TVSIL_NORMAL);
         if (command_band && IsWindow(command_band)) DestroyWindow(command_band);
         command_band = NULL;
         if (command_band_brush) DeleteObject(command_band_brush);

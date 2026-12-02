@@ -773,7 +773,8 @@ static void toolbar_button_width(void)
     RECT item = {0};
     CHECK(SendMessageW(toolbar, TB_GETITEMRECT, 0, (LPARAM)&item) &&
           item.right - item.left >= 80 && item.right - item.left <= 100);
-    CHECK(!SendMessageW(toolbar, TB_SETBUTTONWIDTH, 1, MAKELONG(80, 100)));
+    /* wParam is reserved by TB_SETBUTTONWIDTH; min/max come from lParam. */
+    CHECK(SendMessageW(toolbar, TB_SETBUTTONWIDTH, 1, MAKELONG(80, 100)));
     CHECK(!SendMessageW(toolbar, TB_SETBUTTONWIDTH, 0, MAKELONG(101, 100)));
     CHECK(SendMessageW(toolbar, TB_SETBUTTONWIDTH, 0, MAKELONG(0, 0)));
     CHECK(SendMessageW(toolbar, TB_GETITEMRECT, 0, (LPARAM)&item) &&
@@ -816,6 +817,7 @@ static void toolbar_wrap_layout(void)
     CHECK(SendMessageW(toolbar, TB_GETROWS, 0, 0) == 3);
     RECT second = {0};
     CHECK(SendMessageW(toolbar, TB_GETITEMRECT, 1, (LPARAM)&second));
+    CHECK(SendMessageW(toolbar, TB_GETITEMRECT, 2, (LPARAM)&last));
     CHECK(second.top > first.top && last.top > second.top);
 
     SetWindowPos(toolbar, NULL, 0, 0, 400, 96, SWP_NOZORDER | SWP_NOACTIVATE);

@@ -173,6 +173,24 @@ static UINT8 g_keydown[256];        /* keys held (auto-repeat sets lParam bit 30
 
 #define GUI_HOTKEYS 64
 static struct { bool used; UmProcess *proc; UINT32 win; INT32 id; UINT32 mods, vk; } g_hotkey[GUI_HOTKEYS];
+/* Notification-area icons (Shell_NotifyIcon, CTL_TRAY): a program's icon
+ * in the tray, beside the network and the clock, that sends its window
+ * the program's callback message when clicked.  Under DesktopLock: the
+ * desktop draws them and takes their clicks (UmTrayList, UmTrayEvent) */
+#define GUI_TRAY      24
+#define GUI_TRAY_PX   32                 /* (an icon's image: 32 x 32 pixels, 0xAARRGGBB) */
+typedef struct {
+    bool       used;
+    UmProcess *proc;
+    UINT32     win;                      /* the caller's desktop window (hidden ones too) */
+    UINT32     uid;                      /* user32's number for the icon */
+    UINT32     seq;                      /* (the order they came in: left to right) */
+    UINT32     flags;                    /* 1: hidden (NIS_HIDDEN), 2: it has an image */
+    char       tip[128];
+    UINT32    *px;                       /* GUI_TRAY_PX squared (kmalloc) */
+} GuiTray;
+static GuiTray g_tray[GUI_TRAY];
+static UINT32  g_tray_seq;
 
 static GuiWin *win_of_handle(UmProcess *p, UINT64 h)
 {
@@ -255,6 +273,7 @@ static GuiWin *win_by_id(UINT32 id)             /* any process's; under g_gui_lo
  * ----------------------------------------------------------------------- */
 #define WM_NOVA_EMBED   0x03F4  /* user32's u32.h: the window was embedded (wParam: the parent) or let go (0) */
 #define WM_NOVA_MOVESIZE 0x03F5 /* user32's u32.h: the desktop began moving or resizing the window (wParam: WmMoveSizeOf) or ended it (0) */
+#define WM_NOVA_TRAY    0x03F6  /* user32's u32.h: a click on one of the window's tray icons (CTL_TRAY) */
 #define EMBED_PENDING   16
 
 /* Embeds asked for before the window had a desktop window: they take
@@ -1299,6 +1318,18 @@ static UINT64 sys_gui_killtimer(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
  *                 (not set on the active window); 0: no change.  Returns the
  *                 state | value << 8 | attention << 24, or 0 */
 #define CTL_PROGRESS       40
+/*  41 TRAY        arg 0: ptr -> { number, flags (1 hidden, 2 the pixels are
+ *                 an image), 0, 0, tip (128 UTF-16 units), 32 x 32 pixels
+ *                 (0xAARRGGBB, straight alpha) }: the window's icon of that
+ *                 number in the notification area (Shell_NotifyIcon's
+ *                 NIM_ADD and NIM_MODIFY), set or added; arg 1: ptr -> {
+ *                 number }: taken away (NIM_DELETE).  A click on it sends
+ *                 the window WM_NOVA_TRAY (wParam the number, lParam the
+ *                 mouse message, at the icon's middle on the screen).  The
+ *                 window may be hidden; its icons go with it.  arg 2: ptr
+ *                 <-> { number } in, { x, y, width, height } out: where it
+ *                 is on the screen (Shell_NotifyIconGetRect).  1: done */
+#define CTL_TRAY           41
 /* Windows of different processes working together, as one HWND does in
  * every process on Windows (WebView2: its host parents the browser
  * process's window in its own and sizes it; Chromium's GPU process draws
@@ -2292,6 +2323,119 @@ static void present_damage(UINT32 id, UINT64 ptr)
     if (x1 > x0 && y1 > y0) WmInvalidateRect(RECT(cr.x + x0, cr.y + y0, x1 - x0, y1 - y0));
 }
 
+/* CTL_TRAY: an icon in the notification area for window @h (its kernel
+ * window, which may be hidden): op 0 sets it (added if new), op 1 takes
+ * it away, op 2 says where it is.  1: done; 0: no such window or icon, or
+ * the tray is full */
+typedef struct {
+    UINT32 uid, flags, reserved[2];
+    UINT16 tip[128];
+    UINT32 px[GUI_TRAY_PX * GUI_TRAY_PX];
+} TrayIn;
+
+static void tray_free(GuiTray *t)
+{
+    t->used = false;
+    kfree(t->px);
+    t->px = NULL;
+}
+
+static UINT64 tray_ctl(UmProcess *p, UINT64 h, UINT64 op, UINT64 ptr)
+{
+    TrayIn *in = kmalloc(sizeof(TrayIn));
+    if (!in) return 0;
+    UINT64 rv = 0;
+    UINT32 *px = NULL;
+    size_t need = op == 0 ? sizeof(TrayIn) : sizeof(UINT32);
+    if (!NT_SUCCESS(CopyFromUser(in, (const void *)(uintptr_t)ptr, need))) { kfree(in); return 0; }
+    if (op == 2) {                                          /* where it is (Shell_NotifyIconGetRect) */
+        INT32 out[4] = { 0, 0, 0, 0 };
+        DesktopLock();
+        for (int i = 0; i < GUI_TRAY && !rv; i++) {
+            GuiTray *e = &g_tray[i];
+            GdiRect r;
+            if (e->used && e->proc == p && e->win == (UINT32)h && e->uid == in->uid && DesktopTrayRect(i, &r)) {
+                out[0] = r.x; out[1] = r.y; out[2] = r.w; out[3] = r.h;
+                rv = 1;
+            }
+        }
+        DesktopUnlock();
+        kfree(in);
+        return rv && NT_SUCCESS(CopyToUser((void *)(uintptr_t)ptr, out, sizeof(out))) ? 1 : 0;
+    }
+    if (op == 0 && (in->flags & 2)) {
+        px = kmalloc(sizeof(in->px));
+        if (!px) { kfree(in); return 0; }
+        memcpy(px, in->px, sizeof(in->px));
+    }
+    char tip[128];
+    tip[0] = '\0';
+    if (op == 0) {                                          /* (the tip: UTF-16, as user32 gives text) */
+        int n = 0;
+        for (int i = 0; i < 127 && in->tip[i] && n < (int)sizeof(tip) - 1; i++) {
+            UINT16 w = in->tip[i];
+            if (w < 0x80) { tip[n++] = w == '\n' || w == '\r' || w == '\t' ? ' ' : (char)w; continue; }
+            for (const char *f = ascii_fit(w); *f && n < (int)sizeof(tip) - 1; f++) tip[n++] = *f;
+        }
+        tip[n] = '\0';
+    }
+    DesktopLock();
+    GuiTray *t = NULL, *free_slot = NULL;
+    for (int i = 0; i < GUI_TRAY; i++) {
+        GuiTray *e = &g_tray[i];
+        if (e->used && !win_lookup(e->proc, e->win)) tray_free(e);   /* (its window is gone) */
+        if (!e->used) { if (!free_slot) free_slot = e; continue; }
+        if (e->proc == p && e->win == (UINT32)h && e->uid == in->uid) t = e;
+    }
+    if (op == 1) {
+        if (t) { tray_free(t); rv = 1; }
+    } else if (op == 0 && win_lookup(p, h)) {
+        if (!t && (t = free_slot)) {
+            memset(t, 0, sizeof(*t));
+            t->used = true; t->proc = p; t->win = (UINT32)h; t->uid = in->uid; t->seq = ++g_tray_seq;
+        }
+        if (t) {
+            t->flags = in->flags & 3;
+            strncpy(t->tip, tip, sizeof(t->tip) - 1);
+            t->tip[sizeof(t->tip) - 1] = '\0';
+            if (px) { kfree(t->px); t->px = px; px = NULL; }
+            if (!t->px) t->flags &= ~2u;
+            rv = 1;
+        }
+    }
+    if (rv) WmInvalidate();
+    DesktopUnlock();
+    kfree(px);
+    kfree(in);
+    return rv;
+}
+
+/* The icons to show, left to right (under DesktopLock) */
+int UmTrayList(UmTrayView *out, int max)
+{
+    int n = 0;
+    for (int i = 0; i < GUI_TRAY; i++) {
+        GuiTray *t = &g_tray[i];
+        if (t->used && !win_lookup(t->proc, t->win)) tray_free(t);
+        if (!t->used || (t->flags & 1) || n >= max) continue;
+        int j = n++;
+        while (j > 0 && g_tray[out[j - 1].slot].seq > t->seq) { out[j] = out[j - 1]; j--; }
+        out[j] = (UmTrayView){ i, t->flags & 2 ? t->px : NULL, GUI_TRAY_PX, t->tip };
+    }
+    return n;
+}
+
+/* A click on icon @slot (under DesktopLock): its window gets WM_NOVA_TRAY,
+ * wParam its number, lParam the mouse message (WM_LBUTTONUP, ...), at the
+ * icon's middle (@x, @y, on the screen) */
+void UmTrayEvent(int slot, UINT32 mouse, int x, int y)
+{
+    if (slot < 0 || slot >= GUI_TRAY || !g_tray[slot].used) return;
+    GuiTray *t = &g_tray[slot];
+    GuiWin *g = win_lookup(t->proc, t->win);
+    if (g) enqueue(g, WM_NOVA_TRAY, t->uid, mouse, x, y);
+}
+
 /* CTL_HOTKEY: RegisterHotKey and UnregisterHotKey for window @h */
 static UINT64 hotkey_ctl(UmProcess *p, UINT64 h, UINT64 arg, UINT64 ptr)
 {
@@ -2400,6 +2544,7 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         return NT_SUCCESS(CopyToUser((void *)(uintptr_t)a4, out, sizeof(out))) ? 1 : 0;
     }
     if (a2 == CTL_HOTKEY) return hotkey_ctl(p, a1, a3, a4);
+    if (a2 == CTL_TRAY) return tray_ctl(p, a1, a3, a4);
     if (a2 == CTL_FREEZE) {
         UINT64 r = 0;
         DesktopLock();
@@ -2783,6 +2928,7 @@ void um_gui_process_gone(UmProcess *p)
     for (int i = 0; i < GUI_HOTKEYS; i++) if (g_hotkey[i].proc == p) g_hotkey[i].used = false;
     for (int i = GUI_TAG_MIN; i < GUI_TAGS; i++) if (g_tag_proc[i] == p) g_tag_proc[i] = NULL;
     spin_unlock_irqrestore(&g_gui_lock, ts);
+    for (int i = 0; i < GUI_TRAY; i++) if (g_tray[i].used && g_tray[i].proc == p) tray_free(&g_tray[i]);   /* its tray icons */
     WmInvalidate();
     TabletOwnerGone(p);                       /* its synthetic pens */
     if (p->cursor) {                          /* no window shows its pointer now */

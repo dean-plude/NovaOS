@@ -220,7 +220,7 @@ static void draw_wallpaper_in(const Theme *t, GdiRect r)
  * ----------------------------------------------------------------------- */
 typedef enum {
     ACT_NONE, ACT_APP, ACT_START, ACT_SEARCH, ACT_ICON, ACT_TASK, ACT_CLOCK,
-    ACT_PROG, ACT_RECENT, ACT_RESULT, ACT_POWER, ACT_MENU, ACT_SWALLOW, ACT_NET, ACT_WORKSPACE, ACT_USER,
+    ACT_PROG, ACT_RECENT, ACT_RESULT, ACT_POWER, ACT_MENU, ACT_SWALLOW, ACT_NET, ACT_WORKSPACE, ACT_USER, ACT_TRAY,
 } ActKind;
 
 typedef struct { GdiRect r; ActKind kind; int arg; } Hot;
@@ -1122,7 +1122,22 @@ static const AppId g_dock_apps[] = {
 static DockItem g_dock[2 + N_DOCK_APPS + MAX_TASKS];
 static int      g_ndock, g_ndock_fixed;
 static GdiRect  L_dock, L_tray, L_clock, L_net;
-static int      g_dock_hover = -1;       /* index into g_dock, -2 = clock, -3 = network */
+static int      g_dock_hover = -1;       /* index into g_dock, -2 = clock, -3 = network,
+                                          * -100 - i: programs' tray icon i */
+/* Programs' notification-area icons (Shell_NotifyIcon), left of the
+ * network in the tray, as UmTrayList gave them at the last layout */
+#define TRAY_SLOT   30
+#define TRAY_MAX    12
+#define TRAY_ICON   20
+static UmTrayView g_trayv[TRAY_MAX];
+static GdiRect    g_trayr[TRAY_MAX];
+static int        g_ntray;
+#define TRAY_WM_MOUSEMOVE   0x0200       /* (the mouse messages a click sends) */
+#define TRAY_WM_LBUTTONDOWN 0x0201
+#define TRAY_WM_LBUTTONUP   0x0202
+#define TRAY_WM_LBUTTONDBL  0x0203
+#define TRAY_WM_RBUTTONDOWN 0x0204
+#define TRAY_WM_RBUTTONUP   0x0205
 
 /* The dock's items: fixed ones, then a button per program window that
  * has no dock icon of its own */
@@ -1166,7 +1181,9 @@ static void dock_layout(void)
     int sep = g_ndock > g_ndock_fixed ? 13 : 0;
     int dw = 2 * DOCK_PAD + g_ndock * DOCK_ITEM + (g_ndock - 1) * DOCK_GAP + sep;
     int y = sh - DOCK_H - 12;
-    L_tray = RECT(sw - TRAY_W - 12, y, TRAY_W, DOCK_H);
+    g_ntray = UmTrayList(g_trayv, TRAY_MAX);
+    int tw = TRAY_W + g_ntray * TRAY_SLOT;
+    L_tray = RECT(sw - tw - 12, y, tw, DOCK_H);
     int dx = (sw - dw) / 2;
     if (dx + dw > L_tray.x - 12) dx = L_tray.x - 12 - dw;   /* narrow screens */
     if (dx < 12) dx = 12;
@@ -1175,7 +1192,8 @@ static void dock_layout(void)
         int x = L_dock.x + DOCK_PAD + i * (DOCK_ITEM + DOCK_GAP) + (i >= g_ndock_fixed ? sep : 0);
         g_dock[i].r = RECT(x, y + (DOCK_H - DOCK_ITEM) / 2 - 2, DOCK_ITEM, DOCK_ITEM);
     }
-    L_net = RECT(L_tray.x + 6, y + 8, 40, DOCK_H - 16);
+    for (int i = 0; i < g_ntray; i++) g_trayr[i] = RECT(L_tray.x + 6 + i * TRAY_SLOT, y + 8, TRAY_SLOT - 2, DOCK_H - 16);
+    L_net = RECT(L_tray.x + 6 + g_ntray * TRAY_SLOT, y + 8, 40, DOCK_H - 16);
     L_clock = RECT(L_net.x + L_net.w + 4, y + 6, L_tray.x + L_tray.w - 6 - (L_net.x + L_net.w + 4), DOCK_H - 12);
 }
 
@@ -1292,6 +1310,14 @@ static void draw_dock(void)
     GdiRect t = L_tray;
     GdiDropShadow(RECT(t.x, t.y + 4, t.w, t.h), 16, 14, 60);
     glass(t, 16);
+    for (int i = 0; i < g_ntray; i++) {      /* programs' icons */
+        GdiRect r = g_trayr[i];
+        if (g_dock_hover == -100 - i) GdiRoundAlpha(r, 8, GDI_WHITE, HOVER_ALPHA + 8);
+        GdiRect ic = RECT(r.x + (r.w - TRAY_ICON) / 2, r.y + (r.h - TRAY_ICON) / 2, TRAY_ICON, TRAY_ICON);
+        if (g_trayv[i].px) GdiDrawImage(ic, g_trayv[i].px, g_trayv[i].size, g_trayv[i].size);
+        else GdiRoundRect(RECT(ic.x + 3, ic.y + 3, ic.w - 6, ic.h - 6), 3, GDI_TRANSPARENT, SH_TEXT2);
+        HOT_OV(r, ACT_TRAY, i);
+    }
     char net_tip[64];
     bool up = net_up(net_tip, sizeof(net_tip));
     if (g_dock_hover == -3) GdiRoundAlpha(L_net, 8, GDI_WHITE, HOVER_ALPHA + 8);
@@ -1313,8 +1339,32 @@ static void draw_dock(void)
             draw_tooltip(L_clock.x + L_clock.w / 2, t.y - 8, g_clock_long);
         } else if (g_dock_hover == -3) {
             draw_tooltip(L_net.x + L_net.w / 2, t.y - 8, net_tip);
+        } else if (g_dock_hover <= -100 && -100 - g_dock_hover < g_ntray && g_trayv[-100 - g_dock_hover].tip[0]) {
+            GdiRect r = g_trayr[-100 - g_dock_hover];
+            draw_tooltip(r.x + r.w / 2, t.y - 8, g_trayv[-100 - g_dock_hover].tip);
         }
     }
+}
+
+bool DesktopTrayRect(int slot, GdiRect *r)
+{
+    if (!g_ready) return false;
+    dock_layout();
+    for (int i = 0; i < g_ntray; i++)
+        if (g_trayv[i].slot == slot) { *r = g_trayr[i]; return !dock_hidden(); }
+    return false;
+}
+
+/* A click on a program's tray icon @i: its window hears the button go
+ * down and up (the release with the press: the dock takes presses), and
+ * opens its menu or its window itself, as on Windows */
+static void tray_click(int i, UINT32 down, UINT32 up)
+{
+    if (i < 0 || i >= g_ntray) return;
+    GdiRect r = g_trayr[i];
+    int x = r.x + r.w / 2, y = r.y + r.h / 2;
+    UmTrayEvent(g_trayv[i].slot, down, x, y);
+    UmTrayEvent(g_trayv[i].slot, up, x, y);
 }
 
 static void dock_task_click(int id)
@@ -1841,6 +1891,7 @@ static void desktop_press(int x, int y, bool dbl)
             case ACT_TASK:   start_open(false); dock_task_click(h->arg); break;
             case ACT_CLOCK:  start_open(false); AppActivate(APP_CALENDAR); break;
             case ACT_NET:    if (!NetworkPromptOpen()) { start_open(false); SettingsOpenPage(SETTINGS_NETWORK); } break;
+            case ACT_TRAY:   start_open(false); tray_click(h->arg, dbl ? TRAY_WM_LBUTTONDBL : TRAY_WM_LBUTTONDOWN, TRAY_WM_LBUTTONUP); break;
             default: break;
             }
         }
@@ -1878,6 +1929,11 @@ static void desktop_right_press(int x, int y)
     if (g_start_open && pt_in(L_start, x, y)) { WmInvalidate(); return; }
     if (g_start_open) start_open(false);
     if ((pt_in(L_dock, x, y) || pt_in(L_tray, x, y)) && !dock_hidden()) {
+        if (h && h->kind == ACT_TRAY) {    /* the program's own menu */
+            tray_click(h->arg, TRAY_WM_RBUTTONDOWN, TRAY_WM_RBUTTONUP);
+            WmInvalidate();
+            return;
+        }
         if (h) menu_for_dock(h, x, L_dock.y - 6);
         if (g_menu.open) g_menu.y = L_dock.y - 6 - (8 + g_menu.n * MENU_ROW + 20);
         WmInvalidate();
@@ -1913,6 +1969,12 @@ static void desktop_hover(int x, int y)
     }
     if (!WmMouseCaptured() && pt_in(L_clock, x, y)) hover = -2;
     if (!WmMouseCaptured() && pt_in(L_net, x, y)) hover = -3;
+    for (int i = 0; i < g_ntray; i++)
+        if (!WmMouseCaptured() && pt_in(g_trayr[i], x, y)) hover = -100 - i;
+    if (hover <= -100 && hover != g_dock_hover) {   /* (programs refresh their tip as the pointer comes) */
+        GdiRect r = g_trayr[-100 - hover];
+        UmTrayEvent(g_trayv[-100 - hover].slot, TRAY_WM_MOUSEMOVE, r.x + r.w / 2, r.y + r.h / 2);
+    }
     const Hot *h = WmMouseCaptured() ? NULL : hot_find(g_hot_ov, g_hot_ov_n, x, y);
     ActKind hk = h ? h->kind : ACT_NONE;
     int ha = h ? h->arg : 0;

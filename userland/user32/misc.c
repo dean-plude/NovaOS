@@ -971,3 +971,166 @@ USERAPI DWORD NovaTaskbarProgress(HWND h, DWORD what, DWORD state, DWORD permill
     ULONG_PTR arg = (ULONG_PTR)what << 24 | (ULONG_PTR)(what == 2 ? permille << 8 : what == 3 ? state & 1 : state & 255);
     return (DWORD)NtNovaGuiCtl(kid, CTL_PROGRESS, arg, NULL);
 }
+
+/* -----------------------------------------------------------------------
+ * Notification-area icons (shell32's Shell_NotifyIcon comes here)
+ *
+ * The desktop shows each icon in the tray (CTL_TRAY on the window's
+ * top-level kernel window, made for a hidden window too) and tells that
+ * window of a click (WM_NOVA_TRAY); here the icon's window gets the
+ * program's callback message, in the form its NOTIFYICON_VERSION asks
+ * for.  What is set stays here, so NIM_MODIFY changes one part.
+ * ----------------------------------------------------------------------- */
+#define MAX_TRAY 32
+typedef struct {
+    HWND   h;                       /* 0: free */
+    UINT   id, msg, version;
+    UINT32 kid;
+    DWORD  hidden, has_px;
+    WCHAR  tip[128];
+    DWORD *px;                      /* 32 x 32, 0xAARRGGBB (HeapAlloc) */
+} TrayEntry;
+static TrayEntry g_tray[MAX_TRAY];
+
+typedef struct {
+    UINT32 uid, flags, reserved[2];
+    WCHAR  tip[128];
+    DWORD  px[32 * 32];
+} TrayKernelIn;
+
+static void tray_send(TrayEntry *e, int i)
+{
+    TrayKernelIn *in = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*in));
+    if (!in) return;
+    in->uid = (UINT32)i + 1;
+    in->flags = (e->hidden ? 1 : 0) | (e->has_px && e->px ? 2 : 0);
+    memcpy(in->tip, e->tip, sizeof(in->tip));
+    if (in->flags & 2) memcpy(in->px, e->px, sizeof(in->px));
+    NtNovaGuiCtl(e->kid, CTL_TRAY, 0, in);
+    HeapFree(GetProcessHeap(), 0, in);
+}
+
+static void tray_drop(TrayEntry *e, int i)
+{
+    UINT32 uid = (UINT32)i + 1;
+    if (e->kid) NtNovaGuiCtl(e->kid, CTL_TRAY, 1, &uid);
+    if (e->px) HeapFree(GetProcessHeap(), 0, e->px);
+    memset(e, 0, sizeof(*e));
+}
+
+/* @ic's picture at 32 x 32 (its image nearest that size, at least as large
+ * if it has one, each pixel the average of those it covers) */
+static void tray_pixels(Icon *ic, DWORD *out)
+{
+    Icon *best = ic;
+    for (Icon *i = ic->more; i; i = i->more) {
+        int b = best->w >= 32 ? best->w - 32 : 1000 + 32 - best->w, d = i->w >= 32 ? i->w - 32 : 1000 + 32 - i->w;
+        if (d < b) best = i;
+    }
+    int w = best->w, h = best->h;
+    for (int y = 0; y < 32; y++)
+        for (int x = 0; x < 32; x++) {
+            int x0 = x * w / 32, x1 = (x + 1) * w / 32, y0 = y * h / 32, y1 = (y + 1) * h / 32;
+            if (x1 <= x0) x1 = x0 + 1;
+            if (y1 <= y0) y1 = y0 + 1;
+            DWORD a = 0, r = 0, g = 0, b = 0, n = 0;
+            for (int sy = y0; sy < y1 && sy < h; sy++)
+                for (int sx = x0; sx < x1 && sx < w; sx++) {
+                    DWORD p = best->argb[(size_t)sy * w + sx], pa = p >> 24;
+                    a += pa; r += (p >> 16 & 255) * pa; g += (p >> 8 & 255) * pa; b += (p & 255) * pa;
+                    n++;
+                }
+            out[y * 32 + x] = !n || !a ? 0 : (a / n) << 24 | (r / a) << 16 | (g / a) << 8 | (b / a);
+        }
+}
+
+/* @op 0 add (fails if it is there), 1 modify (fails if not), 2 delete,
+ * 3 set the version; @in's mask says which parts to set: 1 msg, 2 icon
+ * (NULL: no picture), 4 tip, 8 hidden, 16 version */
+USERAPI BOOL NovaTrayIcon(HWND h, DWORD op, UINT id, const NovaTrayIn *in)
+{
+    Wnd *w = W_quiet(h);
+    if (!w || op > 3) return FALSE;
+    int at = -1, free_at = -1;
+    LOCK();
+    for (int i = 0; i < MAX_TRAY; i++) {
+        if (g_tray[i].h && !W_quiet(g_tray[i].h)) tray_drop(&g_tray[i], i);   /* (its window is gone) */
+        if (!g_tray[i].h) { if (free_at < 0) free_at = i; continue; }
+        if (g_tray[i].h == h && g_tray[i].id == id) at = i;
+    }
+    BOOL ok = FALSE;
+    if (op == 2) {
+        if (at >= 0) { tray_drop(&g_tray[at], at); ok = TRUE; }
+        UNLOCK();
+        return ok;
+    }
+    if ((op == 0 && at >= 0) || (op != 0 && at < 0) || (op == 0 && free_at < 0)) { UNLOCK(); return FALSE; }
+    Wnd *top = top_of(w);
+    if (op == 0) {
+        if (!top || !ensure_kernel_window(top)) { UNLOCK(); return FALSE; }
+        at = free_at;
+        memset(&g_tray[at], 0, sizeof(g_tray[at]));
+        g_tray[at].h = h;
+        g_tray[at].id = id;
+        g_tray[at].kid = top->kid;
+    }
+    TrayEntry *e = &g_tray[at];
+    DWORD m = in ? in->mask : 0;
+    if (m & 1) e->msg = in->msg;
+    if (m & 16) e->version = in->version;
+    if (m & 8) e->hidden = in->hidden;
+    if (m & 4) {
+        memset(e->tip, 0, sizeof(e->tip));
+        if (in->tip) for (int i = 0; i < 127 && in->tip[i]; i++) e->tip[i] = in->tip[i];
+    }
+    if (m & 2) {
+        Icon *ic = in->icon ? icon_of(in->icon) : NULL;
+        e->has_px = ic != NULL;
+        if (ic && !e->px) e->px = HeapAlloc(GetProcessHeap(), 0, 32 * 32 * sizeof(DWORD));
+        if (ic && e->px) tray_pixels(ic, e->px);
+    }
+    if (op != 3) tray_send(e, at);
+    UNLOCK();
+    return TRUE;
+}
+
+/* A click on one of @top's tray icons: the program's callback message to
+ * the icon's window: NOTIFYICON_VERSION_4 has the event in lParam's low
+ * word, the number in its high word and the place in wParam, and follows
+ * a left click with NIN_SELECT and a right one with WM_CONTEXTMENU;
+ * before it, wParam is the number and lParam the event */
+void tray_from_kernel(Wnd *top, const MSG *km)
+{
+    UINT i = (UINT)km->wParam - 1;
+    HWND h = NULL;
+    UINT id = 0, msg = 0, version = 0;
+    LOCK();
+    if (i < MAX_TRAY && g_tray[i].h && g_tray[i].kid == top->kid) {
+        h = g_tray[i].h; id = g_tray[i].id; msg = g_tray[i].msg; version = g_tray[i].version;
+    }
+    UNLOCK();
+    if (!h || !msg || !W_quiet(h)) return;
+    UINT ev = (UINT)km->lParam;
+    if (version >= 4) {
+        WPARAM wp = MAKEWPARAM(km->pt.x, km->pt.y);
+        PostMessageW(h, msg, wp, MAKELPARAM(ev, id));
+        if (ev == WM_LBUTTONUP) PostMessageW(h, msg, wp, MAKELPARAM(0x0400 /* NIN_SELECT */, id));
+        if (ev == WM_RBUTTONUP) PostMessageW(h, msg, wp, MAKELPARAM(WM_CONTEXTMENU, id));
+    } else {
+        PostMessageW(h, msg, id, ev);
+    }
+}
+
+/* Where window @h's tray icon @id is on the screen (Shell_NotifyIconGetRect) */
+USERAPI BOOL NovaTrayRect(HWND h, UINT id, RECT *r)
+{
+    UINT32 kid = 0, uid = 0;
+    LOCK();
+    for (int i = 0; i < MAX_TRAY; i++)
+        if (g_tray[i].h && g_tray[i].h == h && g_tray[i].id == id) { kid = g_tray[i].kid; uid = (UINT32)i + 1; }
+    UNLOCK();
+    INT32 io[4] = { (INT32)uid, 0, 0, 0 };
+    if (!kid || !r || NtNovaGuiCtl(kid, CTL_TRAY, 2, io) != 1) return FALSE;
+    SetRect(r, io[0], io[1], io[0] + io[2], io[1] + io[3]);
+    return TRUE;
+}

@@ -20,3 +20,5 @@ nothing.
 `comtest` (core self-tests, 64- and 32-bit) lights a window behind
 another, stops it, lights it again, activates it and checks that the
 button is answered, and that the active window is never lit.
+
+[Tray icons on the dock](2026-12-03-tray-icons.md) came next.

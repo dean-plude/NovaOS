@@ -200,6 +200,12 @@ UINT32     UmScancodeToVk(UINT8 sc, bool ext);
  * sent WM_HOTKEY and the key goes no further); @mods MOD_ALT 1, MOD_CONTROL
  * 2, MOD_SHIFT 4, MOD_WIN 8 */
 bool       UmGuiHotkey(UINT8 sc, bool ext, UINT32 mods, bool repeat);
+/* Programs' notification-area icons (Shell_NotifyIcon), for the desktop's
+ * tray, under DesktopLock: the shown ones left to right, and a click on
+ * one (@mouse: WM_LBUTTONUP and the like; @x, @y: its middle) */
+typedef struct { int slot; const UINT32 *px; int size; const char *tip; } UmTrayView;
+int        UmTrayList(UmTrayView *out, int max);
+void       UmTrayEvent(int slot, UINT32 mouse, int x, int y);
 
 /* -----------------------------------------------------------------------
  * Hooks for the architecture code (interrupts disabled)

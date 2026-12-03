@@ -823,9 +823,152 @@ SHSTDAPI_(BOOL) DragQueryPoint(HANDLE drop, POINT *pt)
 }
 
 SHSTDAPI_(void) DragFinish(HANDLE drop) { if (drop) GlobalFree(drop); }
-SHSTDAPI_(BOOL) Shell_NotifyIconW(DWORD msg, void *data) { (void)msg; (void)data; return FALSE; }   /* no tray icons */
-SHSTDAPI_(BOOL) Shell_NotifyIconA(DWORD msg, void *data) { (void)msg; (void)data; return FALSE; }
-SHSTDAPI_(HRESULT) Shell_NotifyIconGetRect(const void *id, RECT *r) { (void)id; if (r) SetRectEmpty(r); return E_FAIL; }
+/* -----------------------------------------------------------------------
+ * Shell_NotifyIcon: a program's icon in the notification area (the tray
+ * beside the clock), its tooltip, and the callback message its window
+ * gets when the icon is clicked.  user32 keeps the icons and talks to the
+ * desktop (NovaTrayIcon); here the NOTIFYICONDATA of each size is read.
+ * Balloon text (NIF_INFO) is accepted and not shown.
+ * ----------------------------------------------------------------------- */
+typedef struct { DWORD mask; UINT msg; HICON icon; LPCWSTR tip; DWORD hidden; UINT version; } NovaTrayIn;
+__declspec(dllimport) BOOL WINAPI NovaTrayIcon(HWND h, DWORD op, UINT id, const NovaTrayIn *in);
+__declspec(dllimport) BOOL WINAPI NovaTrayRect(HWND h, UINT id, RECT *r);
+
+typedef struct {
+    DWORD cbSize; HWND hWnd; UINT uID, uFlags, uCallbackMessage; HICON hIcon;
+    WCHAR szTip[128]; DWORD dwState, dwStateMask; WCHAR szInfo[256];
+    UINT uVersion; WCHAR szInfoTitle[64]; DWORD dwInfoFlags; GUID guidItem; HICON hBalloonIcon;
+} NID_W;
+typedef struct {
+    DWORD cbSize; HWND hWnd; UINT uID, uFlags, uCallbackMessage; HICON hIcon;
+    CHAR szTip[128]; DWORD dwState, dwStateMask; CHAR szInfo[256];
+    UINT uVersion; CHAR szInfoTitle[64]; DWORD dwInfoFlags; GUID guidItem; HICON hBalloonIcon;
+} NID_A;
+#define NID_OFF(t, f) __builtin_offsetof(t, f)
+static void nid_copy(void *d, const void *src, size_t n)
+{
+    BYTE *a = d;
+    const BYTE *b = src;
+    for (size_t i = 0; i < n; i++) a[i] = b[i];
+}
+static void nid_zero(void *d, size_t n) { BYTE *a = d; for (size_t i = 0; i < n; i++) a[i] = 0; }
+static int nid_same(const GUID *x, const GUID *y)
+{
+    const BYTE *a = (const BYTE *)x, *b = (const BYTE *)y;
+    for (int i = 0; i < 16; i++) if (a[i] != b[i]) return 0;
+    return 1;
+}
+#define NIF_MESSAGE_ 0x01
+#define NIF_ICON_    0x02
+#define NIF_TIP_     0x04
+#define NIF_STATE_   0x08
+#define NIF_GUID_    0x20
+#define NIS_HIDDEN_  0x01
+
+/* Icons named by a GUID (NIF_GUID) rather than their window and number:
+ * the window and number they were added with */
+static struct { GUID g; HWND h; UINT id; } g_nid_guid[16];
+
+static BOOL notify_icon(DWORD op, const NID_W *d, size_t size, const WCHAR *tip, int tip_max)
+{
+    if (!d || op > 4) return FALSE;
+    if (op == 3) return TRUE;                               /* NIM_SETFOCUS: the tray has no keyboard focus */
+    HWND h = d->hWnd;
+    UINT id = d->uID;
+    if ((d->uFlags & NIF_GUID_) && size >= NID_OFF(NID_W, hBalloonIcon)) {
+        int at = -1, free_at = -1;
+        for (int i = 0; i < 16; i++) {
+            if (!g_nid_guid[i].h) { if (free_at < 0) free_at = i; continue; }
+            if (nid_same(&g_nid_guid[i].g, &d->guidItem)) at = i;
+        }
+        if (at >= 0) { h = g_nid_guid[at].h; id = g_nid_guid[at].id; }
+        else if (op == 0 && free_at >= 0 && h) { g_nid_guid[free_at].g = d->guidItem; g_nid_guid[free_at].h = h; g_nid_guid[free_at].id = id = 0x40000000u | (UINT)free_at; }
+        else return FALSE;
+        if (op == 2) g_nid_guid[at].h = NULL;
+    }
+    NovaTrayIn in = { 0 };
+    if (op == 4) {                                          /* NIM_SETVERSION */
+        if (size < NID_OFF(NID_W, szInfoTitle)) return FALSE;
+        in.mask = 16;
+        in.version = d->uVersion;
+        return NovaTrayIcon(h, 3, id, &in);
+    }
+    if (op == 2) return NovaTrayIcon(h, 2, id, NULL);
+    if (d->uFlags & NIF_MESSAGE_) { in.mask |= 1; in.msg = d->uCallbackMessage; }
+    if (d->uFlags & NIF_ICON_) { in.mask |= 2; in.icon = d->hIcon; }
+    WCHAR t[128];
+    if (d->uFlags & NIF_TIP_) {
+        int n = 0;
+        for (; n < tip_max - 1 && n < 127 && tip[n]; n++) t[n] = tip[n];
+        t[n] = 0;
+        in.mask |= 4;
+        in.tip = t;
+    }
+    if ((d->uFlags & NIF_STATE_) && size >= NID_OFF(NID_W, szInfo) && (d->dwStateMask & NIS_HIDDEN_)) {
+        in.mask |= 8;
+        in.hidden = (d->dwState & NIS_HIDDEN_) != 0;
+    }
+    BOOL ok = NovaTrayIcon(h, op == 0 ? 0 : 1, id, &in);
+    if (!ok && op == 0 && (d->uFlags & NIF_GUID_)) {        /* (not added: the GUID is free again) */
+        for (int i = 0; i < 16; i++) if (g_nid_guid[i].h == h && g_nid_guid[i].id == id) g_nid_guid[i].h = NULL;
+    }
+    return ok;
+}
+
+SHSTDAPI_(BOOL) Shell_NotifyIconW(DWORD msg, void *data)
+{
+    const NID_W *d = data;
+    if (!d) return FALSE;
+    size_t size = d->cbSize < sizeof(NID_W) ? d->cbSize : sizeof(NID_W);
+    /* the first NOTIFYICONDATA (before shell32 5.0) ends after a 64-character tip */
+    int tip_max = size < NID_OFF(NID_W, dwState) ? 64 : 128;
+    NID_W copy;
+    nid_zero(&copy, sizeof(copy));
+    nid_copy(&copy, d, size);
+    return notify_icon(msg, &copy, size, copy.szTip, tip_max);
+}
+
+SHSTDAPI_(BOOL) Shell_NotifyIconA(DWORD msg, void *data)
+{
+    const NID_A *a = data;
+    if (!a) return FALSE;
+    size_t size = a->cbSize < sizeof(NID_A) ? a->cbSize : sizeof(NID_A);
+    NID_A ca;
+    nid_zero(&ca, sizeof(ca));
+    nid_copy(&ca, a, size);
+    int tip_max = size < NID_OFF(NID_A, dwState) ? 64 : 128;
+    /* the same in wide characters, at the wide structure's sizes */
+    NID_W w;
+    nid_zero(&w, sizeof(w));
+    w.hWnd = ca.hWnd; w.uID = ca.uID; w.uFlags = ca.uFlags; w.uCallbackMessage = ca.uCallbackMessage; w.hIcon = ca.hIcon;
+    w.dwState = ca.dwState; w.dwStateMask = ca.dwStateMask; w.uVersion = ca.uVersion; w.guidItem = ca.guidItem;
+    ca.szTip[tip_max - 1] = 0;
+    MultiByteToWideChar(CP_ACP, 0, ca.szTip, -1, w.szTip, 128);
+    size_t wsize = size < NID_OFF(NID_A, dwState) ? NID_OFF(NID_W, szTip) + 64 * sizeof(WCHAR) :
+                   size < NID_OFF(NID_A, szInfoTitle) ? NID_OFF(NID_W, uVersion) :
+                   size < NID_OFF(NID_A, hBalloonIcon) ? NID_OFF(NID_W, guidItem) : sizeof(NID_W);
+    w.cbSize = (DWORD)wsize;
+    return notify_icon(msg, &w, wsize, w.szTip, tip_max);
+}
+
+/* NOTIFYICONIDENTIFIER: the icon by its window and number, or its GUID */
+typedef struct { DWORD cbSize; HWND hWnd; UINT uID; GUID guidItem; } NII_;
+SHSTDAPI_(HRESULT) Shell_NotifyIconGetRect(const void *id, RECT *r)
+{
+    const NII_ *n = id;
+    if (!n || !r) return E_INVALIDARG;
+    SetRectEmpty(r);
+    HWND h = n->hWnd;
+    UINT uid = n->uID;
+    static const GUID none;
+    if (n->cbSize >= sizeof(NII_) && !nid_same(&n->guidItem, &none)) {
+        h = NULL;
+        for (int i = 0; i < 16; i++)
+            if (g_nid_guid[i].h && nid_same(&g_nid_guid[i].g, &n->guidItem)) { h = g_nid_guid[i].h; uid = g_nid_guid[i].id; }
+    }
+    return h && NovaTrayRect(h, uid, r) ? S_OK : E_FAIL;
+}
+
 SHSTDAPI_(void) SHChangeNotify(LONG ev, UINT flags, LPCVOID a, LPCVOID b) { (void)ev; (void)flags; (void)a; (void)b; }
 
 /* Change-notification registrations (ordinals 2 and 4): each gets an ID

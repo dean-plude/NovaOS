@@ -921,6 +921,7 @@ static void from_kernel_(Wnd *top, const MSG *kmsg, UINT32 pen)
     case WM_NOVA_DROP: drop_from_kernel(top, km); break;
     case WM_NOVA_EMBED: embed_notified(top, (HWND)km->wParam); break;
     case WM_NOVA_MOVESIZE: top_movesize(top, (int)km->wParam); break;
+    case WM_NOVA_TRAY: tray_from_kernel(top, km); break;
     case WM_NOVA_TOUCH: touch_from_kernel(top, km); break;
     case WM_DISPLAYCHANGE:
         dpi_monitors_changed(top);

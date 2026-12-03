@@ -21,6 +21,16 @@ BOOL ExplorerTabsSetCurrentPath(ExplorerTabs *tabs, LPCWSTR path, BOOL remember)
 BOOL ExplorerTabsNavigate(ExplorerTabs *tabs, LPCWSTR path);
 BOOL ExplorerTabsBack(ExplorerTabs *tabs);
 BOOL ExplorerTabsForward(ExplorerTabs *tabs);
+/* Async history navigation is a two phase operation. Begin peeks at the
+ * destination without changing history. Commit is valid only for the same
+ * tab activation and unchanged source/history state; cancel discards the
+ * outstanding token. Only one history transaction may be outstanding per
+ * ExplorerTabs instance. */
+BOOL ExplorerTabsBeginBack(ExplorerTabs *tabs, ULONGLONG *token, WCHAR target[MAX_PATH]);
+BOOL ExplorerTabsBeginForward(ExplorerTabs *tabs, ULONGLONG *token, WCHAR target[MAX_PATH]);
+BOOL ExplorerTabsIsNavigationTokenCurrent(const ExplorerTabs *tabs, ULONGLONG token);
+BOOL ExplorerTabsCommitHistoryNavigation(ExplorerTabs *tabs, ULONGLONG token);
+void ExplorerTabsCancelHistoryNavigation(ExplorerTabs *tabs, ULONGLONG token);
 BOOL ExplorerTabsCanBack(const ExplorerTabs *tabs);
 BOOL ExplorerTabsCanForward(const ExplorerTabs *tabs);
 BOOL ExplorerTabsHandleNotify(ExplorerTabs *tabs, const NMHDR *header);

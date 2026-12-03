@@ -1435,6 +1435,8 @@ typedef struct tagDRAWTEXTPARAMS { UINT cbSize; int iTabLength, iLeftMargin, iRi
 #define SS_ELLIPSISMASK 0x0000C000
 #define SM_CXMINTRACK 34
 #define SM_CYMINTRACK 35
+#define SM_CXMAXTRACK 59
+#define SM_CYMAXTRACK 60
 #define SM_CXCURSOR 13
 #define SM_CYCURSOR 14
 #define SM_CXDRAG 68

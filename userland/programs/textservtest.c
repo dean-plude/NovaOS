@@ -2194,14 +2194,14 @@ static void lists(HDC dc)
     host.bits |= TXTBIT_RICHTEXT | TXTBIT_MULTILINE;
     host.client.bottom = 200;                     /* (room for the lines: no scrolling) */
     ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT | TXTBIT_MULTILINE, host.bits);
-    msg(WM_SETTEXT, 0, (LPARAM)L"a\r\nb\r\nc\r\nd");   /* (a 0, b 2, c 4, d 6) */
+    msg(WM_SETTEXT, 0, (LPARAM)L"a\r\nb\r\nc\r\nd");   /* (a 0, b 2, c 4, d 6: 7 long) */
     rows = (int)(y_at(2) - y_at(0));
     check("no list: the text at the left edge", x_at(0) == 0 && x_at(6) == 0);
     pf = para2_of(0, 0);
     check("EM_GETPARAFORMAT: no list (PFM_NUMBERING, 0)", (pf.pf.dwMask & PFM_NUMBERING) && pf.pf.wNumbering == 0);
     /* a numbered list: I), II), III), each paragraph's text after its
      * number's room (its wNumberingTab, 720 twips: 48 pixels) */
-    set_sel(0, 6);
+    set_sel(0, 7);
     check("EM_SETPARAFORMAT(PFM_NUMBERING ..) numbers the paragraphs", set_list(0, LISTALL, PFN_UCROMAN, 1, PFNS_PAREN, 720) != 0);
     check("... each one's text after its number's room", x_at(0) == 48 && x_at(2) == 48 && x_at(4) == 48 && x_at(6) == 48);
     pf = para2_of(2, 2);
@@ -2223,7 +2223,7 @@ static void lists(HDC dc)
     set_sel(0, 0);
     set_list(0, PFM_NUMBERINGSTART, 0, 3, 0, 0);
     check("PFM_NUMBERINGSTART: the list numbered from it", marker_at(dc, 0, rows) == m3);
-    set_sel(0, 6);
+    set_sel(0, 7);
     set_list(0, PFM_NUMBERING, PFN_BULLET, 0, 0, 0);
     m1 = marker_at(dc, 0, rows);
     check("a bulleted list: a bullet before each paragraph", m1 > 0 && m1 < 46 && marker_at(dc, 4, rows) == m1 && x_at(4) == 48);
@@ -2231,7 +2231,7 @@ static void lists(HDC dc)
     type(L"\r");
     check("Enter in a list paragraph: the new one is in the list", para2_of(2, 2).pf.wNumbering == PFN_BULLET && x_at(2) == 48);
     ctrl_key('Z');
-    set_sel(0, 6);
+    set_sel(0, 7);
     set_list(0, PFM_NUMBERINGTAB, 0, 0, 0, 0);
     check("no wNumberingTab: a quarter inch at least, or the marker's width", x_at(0) >= 24 && x_at(0) < 48);
     check("a list type past PFN_UCROMAN: refused", set_list(0, PFM_NUMBERING, 7, 0, 0, 0) == 0);
@@ -2270,19 +2270,19 @@ static void lists(HDC dc)
     if (wr) WSLOT(wr, 13, HRESULT (STDMETHODCALLTYPE *)(void *, void **))(wr, (void **)&wpf);   /* get_ParagraphFormat */
     if (wpf) {
         INT32 ws = -1, wst = -1;
-        WSLOT(wpf, 26, HRESULT (STDMETHODCALLTYPE *)(void *, INT32 *))(wpf, &wv);   /* get_ListType */
-        WSLOT(wpf, 22, HRESULT (STDMETHODCALLTYPE *)(void *, INT32 *))(wpf, &ws);   /* get_ListStyle */
-        WSLOT(wpf, 20, HRESULT (STDMETHODCALLTYPE *)(void *, INT32 *))(wpf, &wst);  /* get_ListStart */
+        WSLOT(wpf, 20, HRESULT (STDMETHODCALLTYPE *)(void *, INT32 *))(wpf, &wv);   /* get_ListType */
+        WSLOT(wpf, 16, HRESULT (STDMETHODCALLTYPE *)(void *, INT32 *))(wpf, &ws);   /* get_ListStyle */
+        WSLOT(wpf, 14, HRESULT (STDMETHODCALLTYPE *)(void *, INT32 *))(wpf, &wst);  /* get_ListStart */
         f = -1;
-        WSLOT(wpf, 24, HRESULT (STDMETHODCALLTYPE *)(void *, float *))(wpf, &f);    /* get_ListTab */
+        WSLOT(wpf, 18, HRESULT (STDMETHODCALLTYPE *)(void *, float *))(wpf, &f);    /* get_ListTab */
         check("ITextParagraphFormat: ListType Arabic, ListStyle Period, ListStart, ListTab", wv == 3 && ws == 3 && wst == 5 && f == 36.0f);
-        WSLOT(wpf, 27, HRESULT (STDMETHODCALLTYPE *)(void *, INT32))(wpf, 5);       /* put_ListType(UppercaseEnglishLetter) */
+        WSLOT(wpf, 21, HRESULT (STDMETHODCALLTYPE *)(void *, INT32))(wpf, 5);       /* put_ListType(UppercaseEnglishLetter) */
         pf = para2_of(0, 0);
         check("... put_ListType: the type set, the style kept", pf.pf.wNumbering == PFN_UCLETTER && pf.wNumberingStyle == PFNS_PERIOD);
-        WSLOT(wpf, 23, HRESULT (STDMETHODCALLTYPE *)(void *, INT32))(wpf, 2);       /* put_ListStyle(Parentheses) */
+        WSLOT(wpf, 17, HRESULT (STDMETHODCALLTYPE *)(void *, INT32))(wpf, 2);       /* put_ListStyle(Parentheses) */
         pf = para2_of(0, 0);
         check("... put_ListStyle: the style set, the type kept", pf.pf.wNumbering == PFN_UCLETTER && pf.wNumberingStyle == PFNS_PARENS);
-        WSLOT(wpf, 27, HRESULT (STDMETHODCALLTYPE *)(void *, INT32))(wpf, 1);       /* put_ListType(None) */
+        WSLOT(wpf, 21, HRESULT (STDMETHODCALLTYPE *)(void *, INT32))(wpf, 1);       /* put_ListType(None) */
         check("... put_ListType(None): no list", para2_of(0, 0).pf.wNumbering == 0 && x_at(0) == 0);
         wpf->lpVtbl->Release(wpf);
     } else check("ITextRange.ParagraphFormat", 0);

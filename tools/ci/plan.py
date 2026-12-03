@@ -19,7 +19,8 @@ def docs_only(paths):
 # starts only when one of these changed (its paths filter lists the same
 # entries: tests/tools/test_ci_rebuild.py checks that they agree).
 CORPUS_DIRS = ('userland/store/', 'tests/appcorpus/', 'tests/reference/')
-CORPUS_FILES = {'tools/appcorpus.py', 'tools/download_cache.py', 'kernel/apps/store.c',
+CORPUS_FILES = {'tools/appcorpus.py', 'tools/novarun.py', 'tools/selftest.py', 'tools/qemu_audio.py',
+                'tools/download_cache.py', 'kernel/apps/store.c',
                 'kernel/apps/store_catalog.h', 'tools/bundle_firefox.py', 'tools/bundle_mesa.py',
                 'tools/build_vkd3d_proton.py', '.github/workflows/nightly.yml'}
 

@@ -14,6 +14,9 @@
 
 #include <windows.h>
 #include <commctrl.h>
+#include <limits.h>
+#define CDAPI_ __declspec(dllexport) __stdcall
+#include <commdlg.h>
 #include "filedlg.h"
 
 #define CDAPI __declspec(dllexport)
@@ -396,6 +399,22 @@ static void add_result(FileDlg *d, const WCHAR *name)
     wcopy(d->res_names + at, name, k + 1);
     d->res_names[at + k + 1] = 0;
     d->res_count++;
+}
+
+/* Classic (non-Explorer) multiselect results use 8.3 names when a selected
+ * name contains spaces.  Keep long names for OFN_EXPLORER's NUL-separated
+ * representation. */
+static void multi_output_name(FileDlg *d, const WCHAR *name, BOOL explorer, WCHAR out[MAX_PATH])
+{
+    wcopy(out, name, MAX_PATH);
+    if (explorer || !d->res_dir[0]) return;
+    for (const WCHAR *p = name; *p; ++p) if (*p == ' ') {
+        WCHAR full[MAX_PATH], short_path[MAX_PATH];
+        join(full, d->res_dir, name);
+        DWORD length = GetShortPathNameW(full, short_path, MAX_PATH);
+        if (length && length < MAX_PATH) wcopy(out, leaf(short_path), MAX_PATH);
+        return;
+    }
 }
 
 static void msg(FileDlg *d, const WCHAR *path, const WCHAR *text, UINT type, int *answer)
@@ -803,40 +822,67 @@ void fd_close(FileDlg *d, int code) { if (d->hwnd) EndDialog(d->hwnd, code); }
 /* -----------------------------------------------------------------------
  * GetOpenFileName / GetSaveFileName
  * ----------------------------------------------------------------------- */
-typedef UINT_PTR (CALLBACK *OFNHOOKPROC_)(HWND, UINT, WPARAM, LPARAM);
-typedef struct {
-    DWORD lStructSize; HWND hwndOwner; HINSTANCE hInstance; LPCWSTR lpstrFilter; LPWSTR lpstrCustomFilter;
-    DWORD nMaxCustFilter, nFilterIndex; LPWSTR lpstrFile; DWORD nMaxFile; LPWSTR lpstrFileTitle; DWORD nMaxFileTitle;
-    LPCWSTR lpstrInitialDir, lpstrTitle; DWORD Flags; WORD nFileOffset, nFileExtension; LPCWSTR lpstrDefExt;
-    LPARAM lCustData; OFNHOOKPROC_ lpfnHook; LPCWSTR lpTemplateName; void *pvReserved; DWORD dwReserved, FlagsEx;
-} OPENFILENAMEW_;
-typedef struct {
-    DWORD lStructSize; HWND hwndOwner; HINSTANCE hInstance; LPCSTR lpstrFilter; LPSTR lpstrCustomFilter;
-    DWORD nMaxCustFilter, nFilterIndex; LPSTR lpstrFile; DWORD nMaxFile; LPSTR lpstrFileTitle; DWORD nMaxFileTitle;
-    LPCSTR lpstrInitialDir, lpstrTitle; DWORD Flags; WORD nFileOffset, nFileExtension; LPCSTR lpstrDefExt;
-    LPARAM lCustData; OFNHOOKPROC_ lpfnHook; LPCSTR lpTemplateName; void *pvReserved; DWORD dwReserved, FlagsEx;
-} OPENFILENAMEA_;
+typedef OPENFILENAMEW OPENFILENAMEW_;
+typedef OPENFILENAMEA OPENFILENAMEA_;
+#if defined(_WIN64)
+_Static_assert(__builtin_offsetof(OPENFILENAMEW_, pvReserved) == 136,
+               "OPENFILENAMEW ABI prefix changed");
+_Static_assert(__builtin_offsetof(OPENFILENAMEA_, pvReserved) == 136,
+               "OPENFILENAMEA ABI prefix changed");
+#else
+_Static_assert(__builtin_offsetof(OPENFILENAMEW_, pvReserved) == 76,
+               "OPENFILENAMEW ABI prefix changed");
+_Static_assert(__builtin_offsetof(OPENFILENAMEA_, pvReserved) == 76,
+               "OPENFILENAMEA ABI prefix changed");
+#endif
 
-#define OFN_READONLY_          0x00000001
-#define OFN_OVERWRITEPROMPT_   0x00000002
-#define OFN_NOCHANGEDIR_       0x00000008
-#define OFN_NOVALIDATE_        0x00000100
-#define OFN_ALLOWMULTISELECT_  0x00000200
-#define OFN_PATHMUSTEXIST_     0x00000800
-#define OFN_FILEMUSTEXIST_     0x00001000
-#define OFN_CREATEPROMPT_      0x00002000
-#define OFN_EXPLORER_          0x00080000
-#define OFN_FORCESHOWHIDDEN_   0x10000000
+#define OFN_READONLY_          OFN_READONLY
+#define OFN_OVERWRITEPROMPT_   OFN_OVERWRITEPROMPT
+#define OFN_NOCHANGEDIR_       OFN_NOCHANGEDIR
+#define OFN_NOVALIDATE_        OFN_NOVALIDATE
+#define OFN_ALLOWMULTISELECT_  OFN_ALLOWMULTISELECT
+#define OFN_PATHMUSTEXIST_     OFN_PATHMUSTEXIST
+#define OFN_FILEMUSTEXIST_     OFN_FILEMUSTEXIST
+#define OFN_CREATEPROMPT_      OFN_CREATEPROMPT
+#define OFN_EXPLORER_          OFN_EXPLORER
+#define OFN_FORCESHOWHIDDEN_   OFN_FORCESHOWHIDDEN
 #define CDERR_INITIALIZATION_  0x0002
 #define CDERR_STRUCTSIZE_      0x0001
 #define FNERR_BUFFERTOOSMALL_  0x3003
+
+static BOOL copy_initial_file_name(WCHAR *destination, size_t capacity,
+                                   LPCWSTR source, DWORD source_capacity)
+{
+    if (!destination || !capacity || !source || !source_capacity) return FALSE;
+    size_t limit = capacity - 1;
+    if (limit > source_capacity) limit = source_capacity;
+    size_t length = 0;
+    while (length < limit && source[length]) {
+        destination[length] = source[length];
+        ++length;
+    }
+    destination[length] = 0;
+    /* A non-terminated input buffer is invalid, rather than a path prefix. */
+    return length < source_capacity && (length < limit || !source[length]);
+}
+
+static BOOL convert_initial_file_name(WCHAR *destination, DWORD capacity,
+                                      LPCSTR source, DWORD source_capacity)
+{
+    if (!destination || !capacity || !source || !source_capacity) return FALSE;
+    DWORD length = 0;
+    while (length < source_capacity && source[length]) ++length;
+    if (length == source_capacity || length >= capacity || length >= INT_MAX) return FALSE;
+    return MultiByteToWideChar(CP_ACP, 0, source, (int)length + 1,
+                               destination, (int)capacity) != 0;
+}
 
 CDAPI DWORD WINAPI CommDlgExtendedError(void) { return g_error; }
 
 static BOOL file_dialog(OPENFILENAMEW_ *o, BOOL save)
 {
     g_error = 0;
-    if (!o || o->lStructSize < 76 /* the oldest OPENFILENAME */) { g_error = CDERR_STRUCTSIZE_; return FALSE; }
+    if (!o || o->lStructSize < OPENFILENAME_SIZE_VERSION_400) { g_error = CDERR_STRUCTSIZE_; return FALSE; }
     if (!o->lpstrFile || !o->nMaxFile) { g_error = CDERR_INITIALIZATION_; return FALSE; }
 
     FileDlg *d = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *d);
@@ -865,7 +911,12 @@ static BOOL file_dialog(OPENFILENAMEW_ *o, BOOL save)
 
     /* the file box: a name, or a path whose folder is where to start */
     WCHAR init[MAX_PATH];
-    wcopy(init, o->lpstrFile, MAX_PATH);
+    if (!copy_initial_file_name(init, ARRAYSIZE(init), o->lpstrFile, o->nMaxFile)) {
+        HeapFree(GetProcessHeap(), 0, f);
+        HeapFree(GetProcessHeap(), 0, d);
+        g_error = CDERR_INITIALIZATION_;
+        return FALSE;
+    }
     if (init[0] && !has_wild(init)) {
         const WCHAR *l = leaf(init);
         if (l != init) {
@@ -903,11 +954,17 @@ static BOOL file_dialog(OPENFILENAMEW_ *o, BOOL save)
                 if (o->lpstrFileTitle && o->nMaxFileTitle) wcopy(o->lpstrFileTitle, l, (int)o->nMaxFileTitle);
             }
         } else {
-            /* the folder, then each name: NUL-separated (Explorer style) or space-separated (old style) */
-            WCHAR sep = (fl & OFN_EXPLORER_) ? 0 : ' ';
+            /* Both styles terminate the folder. Explorer separates file names
+             * with NULs; classic dialogs separate the names with spaces. */
+            WCHAR name_sep = (fl & OFN_EXPLORER_) ? 0 : ' ';
             int need = dirlen + 1;
             const WCHAR *s = d->res_names;
-            for (int i = 0; i < d->res_count; i++) { need += wlen(s) + 1; s += wlen(s) + 1; }
+            WCHAR output_name[MAX_PATH];
+            for (int i = 0; i < d->res_count; i++) {
+                multi_output_name(d, s, (fl & OFN_EXPLORER_) != 0, output_name);
+                need += wlen(output_name) + 1;
+                s += wlen(s) + 1;
+            }
             need++;
             if ((DWORD)need > o->nMaxFile) {
                 g_error = FNERR_BUFFERTOOSMALL_;
@@ -916,14 +973,16 @@ static BOOL file_dialog(OPENFILENAMEW_ *o, BOOL save)
             } else {
                 int at = 0;
                 for (int i = 0; i < dirlen; i++) o->lpstrFile[at++] = d->res_dir[i];
-                o->lpstrFile[at++] = sep;
+                o->lpstrFile[at++] = 0;
                 o->nFileOffset = (WORD)at;
                 s = d->res_names;
                 for (int i = 0; i < d->res_count; i++) {
-                    int k = wlen(s);
-                    for (int j = 0; j < k; j++) o->lpstrFile[at++] = s[j];
-                    o->lpstrFile[at++] = (i + 1 < d->res_count) ? sep : 0;
-                    s += k + 1;
+                    int source_length = wlen(s);
+                    multi_output_name(d, s, (fl & OFN_EXPLORER_) != 0, output_name);
+                    int k = wlen(output_name);
+                    for (int j = 0; j < k; j++) o->lpstrFile[at++] = output_name[j];
+                    o->lpstrFile[at++] = (i + 1 < d->res_count) ? name_sep : 0;
+                    s += source_length + 1;
                 }
                 o->lpstrFile[at] = 0;
                 o->nFileExtension = 0;
@@ -968,7 +1027,7 @@ static WCHAR *a2w(const char *s)
 static BOOL file_dialog_a(OPENFILENAMEA_ *o, BOOL save)
 {
     g_error = 0;
-    if (!o || o->lStructSize < 76) { g_error = CDERR_STRUCTSIZE_; return FALSE; }
+    if (!o || o->lStructSize < OPENFILENAME_SIZE_VERSION_400) { g_error = CDERR_STRUCTSIZE_; return FALSE; }
     if (!o->lpstrFile || !o->nMaxFile) { g_error = CDERR_INITIALIZATION_; return FALSE; }
     OPENFILENAMEW_ w = { 0 };
     w.lStructSize = sizeof w;
@@ -976,18 +1035,24 @@ static BOOL file_dialog_a(OPENFILENAMEA_ *o, BOOL save)
     w.hInstance = o->hInstance;
     w.lpstrFilter = multi_a2w(o->lpstrFilter);
     w.nFilterIndex = o->nFilterIndex;
-    DWORD cap = o->nMaxFile < 32768 ? 32768 : o->nMaxFile;
+    DWORD cap = FD_NAMES + MAX_PATH + 2;
     w.lpstrFile = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(WCHAR) * cap);
     w.nMaxFile = cap;
-    if (w.lpstrFile) MultiByteToWideChar(CP_ACP, 0, o->lpstrFile, -1, w.lpstrFile, (int)cap);
-    WCHAR title[MAX_PATH];
+    BOOL input_ok = w.lpstrFile && convert_initial_file_name(w.lpstrFile, cap,
+                                                              o->lpstrFile, o->nMaxFile);
+    WCHAR title[MAX_PATH] = {0};
     if (o->lpstrFileTitle) { w.lpstrFileTitle = title; w.nMaxFileTitle = MAX_PATH; }
     w.lpstrInitialDir = a2w(o->lpstrInitialDir);
     w.lpstrTitle = a2w(o->lpstrTitle);
     w.Flags = o->Flags;
     w.lpstrDefExt = a2w(o->lpstrDefExt);
 
-    BOOL ok = w.lpstrFile && file_dialog(&w, save);
+    BOOL conversion_failed = (o->lpstrFilter && !w.lpstrFilter) ||
+                             (o->lpstrInitialDir && !w.lpstrInitialDir) ||
+                             (o->lpstrTitle && !w.lpstrTitle) ||
+                             (o->lpstrDefExt && !w.lpstrDefExt);
+    BOOL ok = input_ok && !conversion_failed && file_dialog(&w, save);
+    if (!input_ok || conversion_failed) g_error = CDERR_INITIALIZATION_;
     if (ok) {
         /* the result: one path or a NUL-separated list */
         int n = 0;
@@ -1006,8 +1071,12 @@ static BOOL file_dialog_a(OPENFILENAMEA_ *o, BOOL save)
             WideCharToMultiByte(CP_ACP, 0, w.lpstrFile, n, o->lpstrFile, (int)o->nMaxFile, 0, 0);
             o->nFileOffset = (WORD)WideCharToMultiByte(CP_ACP, 0, w.lpstrFile, w.nFileOffset, 0, 0, 0, 0);
             o->nFileExtension = w.nFileExtension ? (WORD)WideCharToMultiByte(CP_ACP, 0, w.lpstrFile, w.nFileExtension, 0, 0, 0, 0) : 0;
-            if (o->lpstrFileTitle && o->nMaxFileTitle)
-                WideCharToMultiByte(CP_ACP, 0, title, -1, o->lpstrFileTitle, (int)o->nMaxFileTitle, 0, 0);
+            if (o->lpstrFileTitle && o->nMaxFileTitle) {
+                int title_capacity = o->nMaxFileTitle > INT_MAX ? INT_MAX : (int)o->nMaxFileTitle;
+                if (!WideCharToMultiByte(CP_ACP, 0, title, -1, o->lpstrFileTitle,
+                                         title_capacity, 0, 0))
+                    o->lpstrFileTitle[0] = 0;
+            }
             o->nFilterIndex = w.nFilterIndex;
             o->Flags = w.Flags;
         }

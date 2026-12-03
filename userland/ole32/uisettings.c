@@ -598,7 +598,14 @@ typedef struct { const FactoryVtbl *v; } Factory;
 static Factory g_uis_factory;
 
 static ULONG STDMETHODCALLTYPE static_ref(void *o) { (void)o; return 2; }
-static HRESULT STDMETHODCALLTYPE no_iids(void *o, ULONG *n, GUID **iids) { (void)o; *n = 0; *iids = 0; return S_OK; }
+static HRESULT STDMETHODCALLTYPE no_iids(void *o, ULONG *n, GUID **iids)
+{
+    (void)o;
+    if (!n || !iids) return E_POINTER;
+    *n = 0;
+    *iids = 0;
+    return S_OK;
+}
 static HRESULT STDMETHODCALLTYPE uisf_qi(void *o, REFIID iid, void **out)
 {
     (void)o;

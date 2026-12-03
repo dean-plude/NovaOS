@@ -179,6 +179,7 @@ typedef struct { DWORD magic, next; } VolumeFind;
 /* The next volume from number @from: its name into @name (@n characters) */
 static BOOL next_volume(VolumeFind *f, LPWSTR name, DWORD n)
 {
+    if (!name) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     NOVA_VOLUME_INFO vi;
     for (; f->next <= MAX_VOLUME_NUMBER; f->next++) {
         HANDLE h = open_number(f->next, 0);
@@ -220,6 +221,7 @@ K32 BOOL WINAPI FindVolumeClose(HANDLE h)
 
 static BOOL narrow(const WCHAR *w, LPSTR out, DWORD n)
 {
+    if (!w || !out) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     int k = wlen(w);
     if ((DWORD)k >= n) { SetLastError(ERROR_FILENAME_EXCED_RANGE); return FALSE; }
     for (int i = 0; i <= k; i++) out[i] = (char)w[i];
@@ -228,6 +230,8 @@ static BOOL narrow(const WCHAR *w, LPSTR out, DWORD n)
 
 K32 HANDLE WINAPI FindFirstVolumeA(LPSTR name, DWORD n)
 {
+    if (!name) { SetLastError(ERROR_INVALID_PARAMETER); return INVALID_HANDLE_VALUE; }
+    if (n < 50) { SetLastError(ERROR_FILENAME_EXCED_RANGE); return INVALID_HANDLE_VALUE; }
     WCHAR w[64];
     HANDLE h = FindFirstVolumeW(w, 64);
     if (h != INVALID_HANDLE_VALUE && !narrow(w, name, n)) { FindVolumeClose(h); return INVALID_HANDLE_VALUE; }
@@ -236,6 +240,8 @@ K32 HANDLE WINAPI FindFirstVolumeA(LPSTR name, DWORD n)
 
 K32 BOOL WINAPI FindNextVolumeA(HANDLE h, LPSTR name, DWORD n)
 {
+    if (!name) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (n < 50) { SetLastError(ERROR_FILENAME_EXCED_RANGE); return FALSE; }
     WCHAR w[64];
     return FindNextVolumeW(h, w, 64) && narrow(w, name, n);
 }
@@ -245,6 +251,7 @@ K32 BOOL WINAPI FindNextVolumeA(HANDLE h, LPSTR name, DWORD n)
  * ----------------------------------------------------------------------- */
 K32 BOOL WINAPI GetVolumeNameForVolumeMountPointW(LPCWSTR mount, LPWSTR buf, DWORD n)
 {
+    if (!buf) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     NOVA_VOLUME_INFO vi;
     if (!info_of_root(mount, &vi)) return FALSE;
     if (n < 50) { SetLastError(ERROR_FILENAME_EXCED_RANGE); return FALSE; }

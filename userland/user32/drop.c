@@ -106,10 +106,26 @@ void drop_from_kernel(Wnd *top, const MSG *km)
     UINT64 got = NtNovaGuiCtl(top->kid, CTL_DROP_FETCH, cap, buf);
     DWORD taken = DROPEFFECT_NONE;
     if (got < 20) { free(buf); NtNovaGuiCtl(top->kid, CTL_DROP_DONE, taken, NULL); return; }
+    DWORD bytes = buf[4];
+    /* A cross-process drop is untrusted input.  The byte count follows the
+     * 20-byte header; keep the list wholly inside the fetched packet before
+     * either the OLE hook or WM_DROPFILES parses it as a UTF-16 multistring. */
+    if (got > cap || bytes < 2 * sizeof(WCHAR) || (bytes % sizeof(WCHAR)) != 0 ||
+        bytes > cap - 20 || (UINT64)bytes > got - 20) {
+        free(buf);
+        NtNovaGuiCtl(top->kid, CTL_DROP_DONE, taken, NULL);
+        return;
+    }
     POINT pt = { (INT32)buf[0], (INT32)buf[1] };
     dpi_to_proc(&pt);
-    DWORD effect = buf[2], bytes = buf[4];
+    DWORD effect = buf[2];
     const WCHAR *files = (const WCHAR *)(buf + 5);
+    if (files[bytes / sizeof(WCHAR) - 1] != L'\0' ||
+        files[bytes / sizeof(WCHAR) - 2] != L'\0') {
+        free(buf);
+        NtNovaGuiCtl(top->kid, CTL_DROP_DONE, taken, NULL);
+        return;
+    }
     /* the child under the point */
     HWND h = top->h;
     for (;;) {

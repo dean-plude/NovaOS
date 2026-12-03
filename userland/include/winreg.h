@@ -91,6 +91,8 @@ WINBASEAPI BOOL WINAPI InitiateSystemShutdownA(LPSTR machine, LPSTR msg, DWORD t
 #define SHUTDOWN_RESTARTAPPS          0x00000080
 #define SHUTDOWN_HYBRID               0x00000200
 #define SHUTDOWN_RESTART_BOOTOPTIONS  0x00000400
+/* NovaOS recovery extension to InitiateShutdown. */
+#define SHUTDOWN_NOVA_RESET_KEEP_FILES 0x80000000u
 WINBASEAPI DWORD WINAPI InitiateShutdownW(LPWSTR machine, LPWSTR msg, DWORD grace, DWORD flags, DWORD reason);
 WINBASEAPI DWORD WINAPI InitiateShutdownA(LPSTR machine, LPSTR msg, DWORD grace, DWORD flags, DWORD reason);
 WINBASEAPI BOOL WINAPI AbortSystemShutdownW(LPWSTR machine);

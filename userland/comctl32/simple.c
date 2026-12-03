@@ -1,8 +1,9 @@
 /*
  * simple.c — the small common controls: progress bar, status bar,
- * tooltips, up-down, trackbar, tab control, SysLink
+ * up-down, trackbar, tab control, SysLink
  */
 #include "cc.h"
+#include <limits.h>
 
 static HFONT wfont(HWND h, HFONT f) { (void)h; return f ? f : cc_font_for(h); }
 
@@ -11,18 +12,43 @@ static HFONT wfont(HWND h, HFONT f) { (void)h; return f ? f : cc_font_for(h); }
  * ======================================================================= */
 typedef struct { int lo, hi, pos, step, marquee, mpos, state; COLORREF bar, bk; } Prog;
 
+static BOOL prog_track_background(HWND h, HANDLE theme, HDC dc, int part, int state,
+                                  const RECT *bounds)
+{
+    const NovaControlThemeApi *api = NovaControlTheme();
+    if (!api) return FALSE;
+    if (api->transparent && api->parent_background && api->transparent(theme, part, state))
+        api->parent_background(h, dc, DTPB_USEERASEBKGND, bounds);
+    return SUCCEEDED(api->background(theme, dc, part, state, bounds, NULL));
+}
+
 static void prog_paint(HWND h, Prog *p, HDC dc)
 {
     RECT r;
     GetClientRect(h, &r);
     DWORD st = (DWORD)GetWindowLongW(h, GWL_STYLE);
-    cc_fill(dc, &r, p->bk != CLR_DEFAULT ? p->bk : 0xE6E6E6);
-    if (!(st & WS_BORDER) && !(GetWindowLongW(h, GWL_EXSTYLE) & (WS_EX_CLIENTEDGE | WS_EX_STATICEDGE))) cc_frame(dc, &r, 0xBCBCBC);
+    int vert = (st & PBS_VERTICAL) != 0;
+    HANDLE theme = control_theme_open(h, L"PROGRESS");
+    cc_fill(dc, &r, p->bk != CLR_DEFAULT ? p->bk : GetSysColor(COLOR_BTNFACE));
+    int part = vert ? PP_TRANSPARENTBARVERT : PP_TRANSPARENTBAR;
+    int track_state = 1;
+    BOOL themed_bar = FALSE;
+    if (theme && p->bk == CLR_DEFAULT) {
+        themed_bar = prog_track_background(h, theme, dc, part, track_state, &r);
+        if (!themed_bar) {
+            part = vert ? PP_BARVERT : PP_BAR;
+            track_state = 0;
+            themed_bar = prog_track_background(h, theme, dc, part, track_state, &r);
+        }
+    }
+    if (!themed_bar && !(st & WS_BORDER) && !(GetWindowLongW(h, GWL_EXSTYLE) & (WS_EX_CLIENTEDGE | WS_EX_STATICEDGE)))
+        cc_frame(dc, &r, GetSysColor(COLOR_3DSHADOW));
     RECT in = r;
     InflateRect(&in, -cc_k(h), -cc_k(h));
+    if (themed_bar) control_theme_content(theme, dc, part, track_state, &r, &in);
     COLORREF bar = p->bar != CLR_DEFAULT ? p->bar : p->state == PBST_ERROR ? 0x2B26E6 : p->state == PBST_PAUSED ? 0x00B6DA : 0x25B006;
-    int vert = (st & PBS_VERTICAL) != 0;
     int len = vert ? in.bottom - in.top : in.right - in.left;
+    if (len <= 0) { control_theme_close(theme); return; }
     RECT f = in;
     if ((st & PBS_MARQUEE) && p->marquee) {
         int seg = len / 4;
@@ -37,7 +63,14 @@ static void prog_paint(HWND h, Prog *p, HDC dc)
         if (fill > len) fill = len;
         if (vert) f.top = in.bottom - fill; else f.right = in.left + fill;
     }
-    if (!IsRectEmpty(&f)) cc_fill(dc, &f, bar);
+    if (!IsRectEmpty(&f)) {
+        int state = p->state == PBST_ERROR ? 2 : p->state == PBST_PAUSED ? 3 : 1;
+        if (p->bar != CLR_DEFAULT ||
+            (!control_theme_background(theme, dc, vert ? PP_FILLVERT : PP_FILL, state, &f) &&
+             !control_theme_background(theme, dc, vert ? PP_CHUNKVERT : PP_CHUNK, 0, &f)))
+            cc_fill(dc, &f, bar);
+    }
+    control_theme_close(theme);
 }
 
 static int prog_set(HWND h, Prog *p, int pos)
@@ -104,8 +137,12 @@ static void stat_layout(HWND h, Stat *s)
     RECT pr;
     GetClientRect(p, &pr);
     int sh = stat_height(h, s);
-    if (st & CCS_TOP) SetWindowPos(h, 0, 0, 0, pr.right, sh, SWP_NOZORDER | SWP_NOACTIVATE);
-    else SetWindowPos(h, 0, 0, pr.bottom - sh, pr.right, sh, SWP_NOZORDER | SWP_NOACTIVATE);
+    /* CCS_BOTTOM (0x3) includes the CCS_TOP bit (0x1); compare the
+       alignment field as a value so bottom-aligned bars stay at the bottom. */
+    if ((st & (CCS_TOP | CCS_BOTTOM)) == CCS_TOP)
+        SetWindowPos(h, 0, 0, 0, pr.right, sh, SWP_NOZORDER | SWP_NOACTIVATE);
+    else
+        SetWindowPos(h, 0, 0, pr.bottom - sh, pr.right, sh, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 static void stat_part_rect(HWND h, Stat *s, int i, RECT *r)
@@ -122,21 +159,38 @@ static void stat_paint(HWND h, Stat *s, HDC dc)
     RECT c;
     GetClientRect(h, &c);
     int k = cc_k(h);
-    cc_fill(dc, &c, 0xF0F0F0);
-    RECT top = { c.left, c.top, c.right, c.top + k };
-    cc_fill(dc, &top, 0xDADADA);
+    HANDLE theme = control_theme_open(h, L"STATUS");
+    enum { TMT_FILLCOLOR = 3802 };
+    COLORREF background = control_theme_color(theme, SP_PANE, 0, TMT_FILLCOLOR,
+                                              GetSysColor(COLOR_BTNFACE));
+    background = control_theme_color(theme, 0, 0, TMT_FILLCOLOR, background);
+    cc_fill(dc, &c, background);
+    /* Part zero paints the bar. SP_PANE can contain only a separator. */
+    if (theme) {
+        control_theme_background(theme, dc, 0, 0, &c);
+    } else {
+        RECT top = { c.left, c.top, c.right, c.top + k };
+        cc_fill(dc, &top, GetSysColor(COLOR_3DLIGHT));
+    }
     HGDIOBJ of = SelectObject(dc, wfont(h, s->font));
     SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, GetSysColor(COLOR_BTNTEXT));
+    COLORREF bar_text = control_theme_color(theme, 0, 0, TMT_TEXTCOLOR, GetSysColor(COLOR_BTNTEXT));
+    COLORREF pane_text = control_theme_color(theme, SP_PANE, 0, TMT_TEXTCOLOR, bar_text);
+    SetTextColor(dc, pane_text);
     if (s->simple) {
         RECT r = c;
+        control_theme_background(theme, dc, SP_PANE, 0, &r);
         r.left += 6 * k;
         DrawTextW(dc, s->stext ? s->stext : L"", -1, &r, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
     } else {
         for (int i = 0; i < s->n; i++) {
             RECT r;
             stat_part_rect(h, s, i, &r);
-            if (i + 1 < s->n && !(s->flags[i] & SBT_NOBORDERS)) { RECT sep = { r.right - k, r.top + 3 * k, r.right, r.bottom - 3 * k }; cc_fill(dc, &sep, 0xC8C8C8); }
+            BOOL themed = !(s->flags[i] & (SBT_NOBORDERS | SBT_OWNERDRAW)) &&
+                control_theme_background(theme, dc, SP_PANE, 0, &r);
+            if (!themed && i + 1 < s->n && !(s->flags[i] & SBT_NOBORDERS)) { RECT sep = { r.right - k, r.top + 3 * k, r.right, r.bottom - 3 * k }; cc_fill(dc, &sep, GetSysColor(COLOR_3DSHADOW)); }
+            /* Owner-drawn panes can change the DC's text color. */
+            SetTextColor(dc, pane_text);
             RECT t = r;
             t.left += 6 * k;
             t.right -= 4 * k;
@@ -160,8 +214,10 @@ static void stat_paint(HWND h, Stat *s, HDC dc)
     }
     if (GetWindowLongW(h, GWL_STYLE) & SBARS_SIZEGRIP) {
         RECT g = { c.right - 14 * k, c.bottom - 14 * k, c.right, c.bottom };
-        DrawFrameControl(dc, &g, DFC_SCROLL, DFCS_SCROLLSIZEGRIP);
+        if (!control_theme_background(theme, dc, SP_GRIPPER, 0, &g))
+            DrawFrameControl(dc, &g, DFC_SCROLL, DFCS_SCROLLSIZEGRIP);
     }
+    control_theme_close(theme);
     SelectObject(dc, of);
 }
 
@@ -276,26 +332,37 @@ LRESULT CALLBACK StatusProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 }
 
 /* =======================================================================
- * Tooltips: they keep their tools but never pop up
- * ======================================================================= */
-LRESULT CALLBACK TooltipProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
-{
-    switch (msg) {
-    case TTM_ADDTOOLW: case (WM_USER + 4) /* TTM_ADDTOOLA */: return TRUE;
-    case TTM_ACTIVATE: case TTM_DELTOOLW: case TTM_NEWTOOLRECTW: case TTM_RELAYEVENT: case TTM_SETDELAYTIME:
-    case TTM_UPDATETIPTEXTW: case TTM_SETTOOLINFOW: case TTM_TRACKACTIVATE: case TTM_TRACKPOSITION: case TTM_POP:
-        return 0;
-    case TTM_SETMAXTIPWIDTH: return 300;
-    case TTM_GETTOOLINFOW: return FALSE;
-    case WM_NCHITTEST: return HTTRANSPARENT;
-    }
-    return DefWindowProcW(h, msg, wp, lp);
-}
-
-/* =======================================================================
  * Up-down (spin) control
  * ======================================================================= */
-typedef struct { int lo, hi, pos, base; HWND buddy; int pressed; } UD;
+typedef struct { int lo, hi, pos, base; HWND buddy; int pressed, hot; } UD;
+
+static BOOL ud_rects(HWND h, RECT *a, RECT *b)
+{
+    GetClientRect(h, a);
+    *b = *a;
+    BOOL horizontal = (GetWindowLongW(h, GWL_STYLE) & UDS_HORZ) != 0;
+    if (horizontal) { a->right = (a->left + a->right) / 2; b->left = a->right; }
+    else { a->bottom = (a->top + a->bottom) / 2; b->top = a->bottom; }
+    return horizontal;
+}
+
+static void ud_paint(HWND h, UD *u, HDC dc)
+{
+    RECT halves[2];
+    BOOL horizontal = ud_rects(h, &halves[0], &halves[1]);
+    HANDLE theme = control_theme_open(h, L"SPIN");
+    for (int i = 0; i < 2; i++) {
+        int part = horizontal ? (i ? SPNP_UPHORZ : SPNP_DOWNHORZ) : (i ? SPNP_DOWN : SPNP_UP);
+        int state = !IsWindowEnabled(h) ? PBS_DISABLED : u->pressed == i + 1 ? PBS_PRESSED :
+                    u->hot == i + 1 ? PBS_HOT : PBS_NORMAL;
+        if (!control_theme_background(theme, dc, part, state, &halves[i])) {
+            cc_fill(dc, &halves[i], u->pressed == i + 1 ? 0xF7E4CC : 0xE1E1E1);
+            cc_frame(dc, &halves[i], 0xADADAD);
+            cc_arrow(dc, &halves[i], i + (horizontal ? 2 : 0), 0x404040);
+        }
+    }
+    control_theme_close(theme);
+}
 
 static void ud_update_buddy(HWND h, UD *u)
 {
@@ -359,18 +426,25 @@ LRESULT CALLBACK UpDownProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_PAINT: {
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(h, &ps);
-        RECT c; GetClientRect(h, &c);
-        int horz = (GetWindowLongW(h, GWL_STYLE) & UDS_HORZ) != 0;
-        RECT a = c, b = c;
-        if (horz) { a.right = (c.left + c.right) / 2; b.left = a.right; }
-        else { a.bottom = (c.top + c.bottom) / 2; b.top = a.bottom; }
-        cc_fill(dc, &a, u->pressed == 1 ? 0xF7E4CC : 0xE1E1E1); cc_frame(dc, &a, 0xADADAD);
-        cc_fill(dc, &b, u->pressed == 2 ? 0xF7E4CC : 0xE1E1E1); cc_frame(dc, &b, 0xADADAD);
-        cc_arrow(dc, &a, horz ? 2 : 0, 0x404040);
-        cc_arrow(dc, &b, horz ? 3 : 1, 0x404040);
+        if (dc) ud_paint(h, u, dc);
         EndPaint(h, &ps);
         return 0;
     }
+    case WM_PRINTCLIENT: ud_paint(h, u, (HDC)wp); return 0;
+    case WM_MOUSEMOVE: {
+        RECT a, b;
+        ud_rects(h, &a, &b);
+        POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
+        int hot = PtInRect(&a, pt) ? 1 : PtInRect(&b, pt) ? 2 : 0;
+        if (hot != u->hot) {
+            if (hot && !u->hot) { TRACKMOUSEEVENT track = { sizeof(track), TME_LEAVE, h, 0 }; TrackMouseEvent(&track); }
+            u->hot = hot;
+            InvalidateRect(h, NULL, FALSE);
+        }
+        return 0;
+    }
+    case WM_MOUSELEAVE: u->hot = 0; InvalidateRect(h, NULL, FALSE); return 0;
+    case WM_ENABLE: InvalidateRect(h, NULL, FALSE); return 0;
     case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: {
         RECT c; GetClientRect(h, &c);
         int horz = (GetWindowLongW(h, GWL_STYLE) & UDS_HORZ) != 0;
@@ -429,7 +503,7 @@ LRESULT CALLBACK UpDownProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 /* =======================================================================
  * Trackbar
  * ======================================================================= */
-typedef struct { int lo, hi, pos, page, line, drag, focus; } TB;
+typedef struct { int lo, hi, pos, page, line, drag, grab, focus, hot; } TB;
 
 static void tb_geo(HWND h, TB *t, RECT *chan, RECT *thumb)
 {
@@ -454,11 +528,23 @@ static void tb_set(HWND h, TB *t, int pos, int code)
 {
     if (pos < t->lo) pos = t->lo;
     if (pos > t->hi) pos = t->hi;
-    if (pos == t->pos && code != TB_ENDTRACK) return;
+    if (pos == t->pos && code != TB_THUMBPOSITION && code != TB_ENDTRACK) return;
     t->pos = pos;
     InvalidateRect(h, NULL, TRUE);
     if (code >= 0)
         SendMessageW(GetParent(h), (GetWindowLongW(h, GWL_STYLE) & TBS_VERT) ? WM_VSCROLL : WM_HSCROLL, MAKEWPARAM(code, (WORD)pos), (LPARAM)h);
+}
+
+static void tb_drag_to(HWND h, TB *t, LPARAM lp, const RECT *chan)
+{
+    BOOL vert = (GetWindowLongW(h, GWL_STYLE) & TBS_VERT) != 0;
+    int start = vert ? chan->top : chan->left;
+    int len = (vert ? chan->bottom : chan->right) - start;
+    int p = (vert ? (short)HIWORD(lp) : (short)LOWORD(lp)) - start - t->grab;
+    if (len <= 0 || t->hi <= t->lo) return;
+    p = MAX(0, MIN(p, len));
+    long long range = (long long)t->hi - t->lo;
+    tb_set(h, t, (int)(t->lo + (p * range + len / 2) / len), TB_THUMBTRACK);
 }
 
 LRESULT CALLBACK TrackbarProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
@@ -482,41 +568,75 @@ LRESULT CALLBACK TrackbarProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         if (bg) FillRect(dc, &c, bg); else cc_fill(dc, &c, GetSysColor(COLOR_3DFACE));
         RECT chan, thumb;
         tb_geo(h, t, &chan, &thumb);
-        cc_fill(dc, &chan, 0xE7EAEA); cc_frame(dc, &chan, 0xD6D6D6);
-        cc_fill(dc, &thumb, t->drag ? 0xCCCCCC : IsWindowEnabled(h) ? 0xD77800 : 0xCCCCCC);
+        DWORD style = (DWORD)GetWindowLongW(h, GWL_STYLE);
+        int vert = (style & TBS_VERT) != 0;
+        HANDLE theme = control_theme_open(h, L"TRACKBAR");
+        if (!control_theme_background(theme, dc, vert ? TKP_TRACKVERT : TKP_TRACK, 1, &chan)) {
+            cc_fill(dc, &chan, 0xE7EAEA); cc_frame(dc, &chan, 0xD6D6D6);
+        }
+        int state = !IsWindowEnabled(h) ? TUS_DISABLED : t->drag ? TUS_PRESSED :
+                    t->hot ? TUS_HOT : t->focus ? TUS_FOCUSED : TUS_NORMAL;
+        int part = style & (TBS_BOTH | TBS_NOTICKS) ? (vert ? TKP_THUMBVERT : TKP_THUMB) :
+                   style & 0x0004 /* TBS_TOP / TBS_LEFT */ ? (vert ? TKP_THUMBLEFT : TKP_THUMBTOP) :
+                   vert ? TKP_THUMBRIGHT : TKP_THUMBBOTTOM;
+        if (!control_theme_background(theme, dc, part, state, &thumb))
+            cc_fill(dc, &thumb, t->drag ? 0xCCCCCC : IsWindowEnabled(h) ? 0xD77800 : 0xCCCCCC);
+        control_theme_close(theme);
         EndPaint(h, &ps);
         return 0;
     }
     case WM_GETDLGCODE: return DLGC_WANTARROWS;
     case WM_SETFOCUS: case WM_KILLFOCUS: t->focus = msg == WM_SETFOCUS; InvalidateRect(h, NULL, FALSE); return 0;
-    case WM_LBUTTONDOWN: {
+    case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: {
         SetFocus(h);
+        if (ctl_get(h) != t) return 0;
         RECT chan, thumb;
         tb_geo(h, t, &chan, &thumb);
         POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
-        if (PtInRect(&thumb, pt)) { t->drag = 1; SetCapture(h); InvalidateRect(h, NULL, FALSE); return 0; }
         int vert = (GetWindowLongW(h, GWL_STYLE) & TBS_VERT) != 0;
+        if (PtInRect(&thumb, pt)) {
+            t->grab = vert ? pt.y - (thumb.top + thumb.bottom) / 2 :
+                             pt.x - (thumb.left + thumb.right) / 2;
+            SetCapture(h);
+            if (ctl_get(h) == t && GetCapture() == h) {
+                t->drag = 1;
+                InvalidateRect(h, NULL, FALSE);
+            }
+            return 0;
+        }
         int before = vert ? pt.y < thumb.top : pt.x < thumb.left;
         tb_set(h, t, t->pos + (before ? -t->page : t->page), before ? TB_PAGEUP : TB_PAGEDOWN);
         tb_set(h, t, t->pos, TB_ENDTRACK);
         return 0;
     }
-    case WM_MOUSEMOVE:
-        if (t->drag) {
-            RECT chan, thumb;
-            tb_geo(h, t, &chan, &thumb);
-            int vert = (GetWindowLongW(h, GWL_STYLE) & TBS_VERT) != 0;
-            int p = vert ? (short)HIWORD(lp) - chan.top : (short)LOWORD(lp) - chan.left;
-            int len = vert ? chan.bottom - chan.top : chan.right - chan.left;
-            if (len > 0) tb_set(h, t, t->lo + (int)((long long)p * (t->hi - t->lo) / len), TB_THUMBTRACK);
+    case WM_MOUSEMOVE: {
+        RECT chan, thumb;
+        tb_geo(h, t, &chan, &thumb);
+        POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
+        int hot = PtInRect(&thumb, pt);
+        if (hot != t->hot) {
+            if (hot) { TRACKMOUSEEVENT track = { sizeof(track), TME_LEAVE, h, 0 }; TrackMouseEvent(&track); }
+            t->hot = hot;
+            InvalidateRect(h, &thumb, FALSE);
         }
+        if (t->drag && GetCapture() == h) tb_drag_to(h, t, lp, &chan);
         return 0;
-    case WM_LBUTTONUP: case WM_CAPTURECHANGED:
+    }
+    case WM_MOUSELEAVE: t->hot = 0; InvalidateRect(h, NULL, FALSE); return 0;
+    case WM_ENABLE: InvalidateRect(h, NULL, FALSE); return 0;
+    case WM_LBUTTONUP: case WM_CAPTURECHANGED: case WM_CANCELMODE:
         if (t->drag) {
+            if (msg == WM_LBUTTONUP && GetCapture() == h) {
+                RECT chan, thumb;
+                tb_geo(h, t, &chan, &thumb);
+                tb_drag_to(h, t, lp, &chan);
+                if (ctl_get(h) != t || !t->drag) return 0;
+            }
             t->drag = 0;
             if (GetCapture() == h) ReleaseCapture();
-            tb_set(h, t, t->pos, TB_THUMBPOSITION);
-            tb_set(h, t, t->pos, TB_ENDTRACK);
+            if (ctl_get(h) == t && msg == WM_LBUTTONUP)
+                tb_set(h, t, t->pos, TB_THUMBPOSITION);
+            if (ctl_get(h) == t) tb_set(h, t, t->pos, TB_ENDTRACK);
         }
         return 0;
     case WM_KEYDOWN: {
@@ -551,7 +671,65 @@ LRESULT CALLBACK TrackbarProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 /* =======================================================================
  * Tab control
  * ======================================================================= */
-typedef struct { int n; WCHAR *text[64]; LPARAM param[64]; int image[64]; int cur, focus; HFONT font; HIMAGELIST il; int fixw, fixh, padx, pady, pad_set, minw; } Tab;
+typedef struct {
+    int n, capacity;
+    WCHAR **text;
+    LPARAM *param;
+    int *image;
+    int cur, focus, hot;
+    HFONT font;
+    HIMAGELIST il;
+    int fixw, fixh, padx, pady, pad_set, minw;
+} Tab;
+
+static BOOL tab_reserve(Tab *t, int needed)
+{
+    if (needed <= t->capacity) return TRUE;
+    if (needed < 0) return FALSE;
+    int capacity = t->capacity ? t->capacity : 16;
+    while (capacity < needed) {
+        if (capacity > INT_MAX / 2) { capacity = needed; break; }
+        capacity *= 2;
+    }
+    if ((SIZE_T)capacity > (SIZE_T)-1 / sizeof(*t->text) ||
+        (SIZE_T)capacity > (SIZE_T)-1 / sizeof(*t->param) ||
+        (SIZE_T)capacity > (SIZE_T)-1 / sizeof(*t->image)) return FALSE;
+    WCHAR **text = malloc((SIZE_T)capacity * sizeof(*text));
+    LPARAM *param = malloc((SIZE_T)capacity * sizeof(*param));
+    int *image = malloc((SIZE_T)capacity * sizeof(*image));
+    if (!text || !param || !image) {
+        free(text); free(param); free(image);
+        return FALSE;
+    }
+    if (t->n) {
+        memcpy(text, t->text, (SIZE_T)t->n * sizeof(*text));
+        memcpy(param, t->param, (SIZE_T)t->n * sizeof(*param));
+        memcpy(image, t->image, (SIZE_T)t->n * sizeof(*image));
+    }
+    free(t->text); free(t->param); free(t->image);
+    t->text = text; t->param = param; t->image = image;
+    t->capacity = capacity;
+    return TRUE;
+}
+
+static WCHAR *tab_copy_text(LPCWSTR text, BOOL wide, BOOL *ok)
+{
+    *ok = TRUE;
+    if (!text) return NULL;
+    if ((ULONG_PTR)text <= 0xFFFF || text == LPSTR_TEXTCALLBACKW) return (WCHAR *)text;
+    if (wide) {
+        WCHAR *copy = wdup(text);
+        *ok = copy != NULL;
+        return copy;
+    }
+    int n = MultiByteToWideChar(CP_ACP, 0, (LPCSTR)text, -1, NULL, 0);
+    if (n <= 0 || (SIZE_T)n > (SIZE_T)-1 / sizeof(WCHAR)) { *ok = FALSE; return NULL; }
+    WCHAR *copy = malloc((SIZE_T)n * sizeof(WCHAR));
+    if (!copy || !MultiByteToWideChar(CP_ACP, 0, (LPCSTR)text, -1, copy, n)) {
+        free(copy); *ok = FALSE; return NULL;
+    }
+    return copy;
+}
 
 /* The image list's icon size (0 without one) */
 /* TCM_SETPADDING's, else 6 x 3 at 96 DPI */
@@ -562,6 +740,12 @@ static void tab_icon(Tab *t, int *cx, int *cy)
 {
     *cx = *cy = 0;
     if (t->il) ImageList_GetIconSize(t->il, cx, cy);
+}
+
+static BOOL tab_has_image(Tab *t, int i)
+{
+    return t->il && i >= 0 && i < t->n && t->image[i] >= 0 &&
+           t->image[i] < ImageList_GetImageCount(t->il);
 }
 
 static int tab_row_h(HWND h, Tab *t)
@@ -579,10 +763,10 @@ static void tab_rect(HWND h, Tab *t, int i, RECT *r)
     int ck = cc_k(h), px = tab_padx(h, t);
     int x = 2 * ck, fixed = (GetWindowLongW(h, GWL_STYLE) & TCS_FIXEDWIDTH) && t->fixw;   /* TCM_SETITEMSIZE's width */
     for (int k = 0; k <= i && k < t->n; k++) {
-        int ix, iy;                     /* text, the image list's icon width and padding, padding on both sides */
+        int ix = 0, iy;                 /* text, the item's image width and padding, padding on both sides */
         tab_icon(t, &ix, &iy);
         int w = fixed ? t->fixw : cc_text_w(dc, t->text[k] ? t->text[k] : L"", -1) + 2 * px +
-                                    (ix ? ix + px : 0);
+                                    (tab_has_image(t, k) ? ix + px : 0);
         if (!fixed && w < t->minw) w = t->minw;
         if (k == i) { SetRect(r, x, 2 * ck, x + w, 2 * ck + tab_row_h(h, t)); break; }
         x += w;
@@ -596,15 +780,33 @@ static void tab_rect(HWND h, Tab *t, int i, RECT *r)
 static void tab_paint(HWND h, Tab *t, HDC dc)
 {
     RECT c; GetClientRect(h, &c);
-    HBRUSH bg = (HBRUSH)SendMessageW(GetParent(h), WM_CTLCOLORDLG, (WPARAM)dc, (LPARAM)h);
-    if (bg) FillRect(dc, &c, bg); else cc_fill(dc, &c, GetSysColor(COLOR_3DFACE));
+    HANDLE theme = control_theme_open(h, L"TAB");
+    COLORREF strip = control_theme_color(theme, TABP_TABITEM, TIS_NORMAL, TMT_FILLCOLOR,
+                                         GetSysColor(COLOR_3DFACE));
+    HBRUSH bg = CreateSolidBrush(strip);
+    if (bg) {
+        FillRect(dc, &c, bg);
+        DeleteObject(bg);
+    } else {
+        HBRUSH parent_bg = (HBRUSH)SendMessageW(GetParent(h), WM_CTLCOLORDLG,
+                                                 (WPARAM)dc, (LPARAM)h);
+        if (parent_bg) FillRect(dc, &c, parent_bg);
+        else cc_fill(dc, &c, strip);
+    }
     int rh = tab_row_h(h, t), k = cc_k(h);
     RECT body = { c.left, c.top + rh + k, c.right, c.bottom };
-    cc_fill(dc, &body, 0xFFFFFF);
-    cc_frame(dc, &body, 0xD9D9D9);
+    int owner = (GetWindowLongW(h, GWL_STYLE) & TCS_OWNERDRAWFIXED) != 0;
+    /* Owner-drawn items still use the TAB theme for the pane behind them. */
+    if (!control_theme_background(theme, dc, TABP_PANE, 0, &body)) {
+        COLORREF pane = control_theme_color(theme, TABP_PANE, 0, TMT_FILLCOLOR,
+                                             GetSysColor(COLOR_3DFACE));
+        COLORREF border = control_theme_color(theme, TABP_PANE, 0, 3801,
+                                               GetSysColor(COLOR_3DSHADOW));
+        cc_fill(dc, &body, pane);
+        cc_frame(dc, &body, border);
+    }
     HGDIOBJ of = SelectObject(dc, wfont(h, t->font));
     SetBkMode(dc, TRANSPARENT);
-    int owner = (GetWindowLongW(h, GWL_STYLE) & TCS_OWNERDRAWFIXED) != 0;
     for (int i = 0; i < t->n; i++) {
         RECT r;
         tab_rect(h, t, i, &r);
@@ -619,14 +821,59 @@ static void tab_paint(HWND h, Tab *t, HDC dc)
             continue;
         }
         if (sel) { r.top -= 2 * k; r.bottom += k; }
-        cc_fill(dc, &r, sel ? 0xFFFFFF : 0xF0F0F0);
-        RECT fr = r;
-        if (sel) fr.bottom -= k;
-        cc_frame(dc, &fr, 0xD9D9D9);
-        if (sel) { RECT cover = { r.left + 1, r.bottom - 2 * k, r.right - 1, r.bottom }; cc_fill(dc, &cover, 0xFFFFFF); }
-        SetTextColor(dc, GetSysColor(COLOR_BTNTEXT));
-        DrawTextW(dc, t->text[i] ? t->text[i] : L"", -1, &r, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_HIDEPREFIX);
+        int state = !IsWindowEnabled(h) ? TIS_DISABLED : sel ? TIS_SELECTED : i == t->hot ? TIS_HOT : TIS_NORMAL;
+        int part = i == 0 ? (t->n == 1 ? TABP_TABITEMBOTHEDGE : TABP_TABITEMLEFTEDGE)
+                           : i == t->n - 1 ? TABP_TABITEMRIGHTEDGE : TABP_TABITEM;
+        BOOL themed = control_theme_background(theme, dc, part, state, &r);
+        if (!themed) {
+            part = TABP_TABITEM;
+            themed = control_theme_background(theme, dc, part, state, &r);
+        }
+        RECT label = r;
+        COLORREF text = GetSysColor(COLOR_BTNTEXT);
+        if (themed) {
+            control_theme_content(theme, dc, part, state, &r, &label);
+            text = control_theme_color(theme, part, state, TMT_TEXTCOLOR, text);
+        } else {
+            COLORREF pane = control_theme_color(theme, TABP_PANE, 0, TMT_FILLCOLOR,
+                                                 GetSysColor(COLOR_3DFACE));
+            COLORREF tab_fill = control_theme_color(theme, TABP_TABITEM, state,
+                                                      TMT_FILLCOLOR, pane);
+            COLORREF border = control_theme_color(theme, TABP_TABITEM, state, 3801,
+                                                    GetSysColor(COLOR_3DSHADOW));
+            cc_fill(dc, &r, tab_fill);
+            RECT fr = r;
+            if (sel) fr.bottom -= k;
+            cc_frame(dc, &fr, border);
+            if (sel) {
+                RECT cover = { r.left + 1, r.bottom - 2 * k, r.right - 1, r.bottom };
+                cc_fill(dc, &cover, pane);
+            }
+        }
+        SetTextColor(dc, text);
+        UINT text_flags = DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_HIDEPREFIX;
+        if (tab_has_image(t, i)) {
+            int iw, ih;
+            tab_icon(t, &iw, &ih);
+            const WCHAR *caption = t->text[i] ? t->text[i] : L"";
+            int text_width = cc_text_w(dc, caption, -1);
+            int gap = text_width ? tab_padx(h, t) : 0;
+            int group_width = iw + gap + text_width;
+            int image_x = label.left + ((label.right - label.left - group_width) / 2);
+            int image_y = label.top + ((label.bottom - label.top - ih) / 2);
+            if (ImageList_Draw(t->il, t->image[i], dc, image_x, image_y, ILD_TRANSPARENT)) {
+                label.left = image_x + iw + gap;
+                text_flags = DT_SINGLELINE | DT_LEFT | DT_VCENTER | DT_HIDEPREFIX;
+            }
+        }
+        DrawTextW(dc, t->text[i] ? t->text[i] : L"", -1, &label, text_flags);
+        if (themed && sel && GetFocus() == h) {
+            RECT focus = r;
+            InflateRect(&focus, -3 * k, -3 * k);
+            DrawFocusRect(dc, &focus);
+        }
     }
+    control_theme_close(theme);
     SelectObject(dc, of);
 }
 
@@ -638,11 +885,12 @@ LRESULT CALLBACK TabProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_NCCREATE:
         t = calloc(1, sizeof(Tab));
         if (!t) return FALSE;
-        t->cur = -1;
+        t->cur = t->focus = t->hot = -1;
         ctl_set(h, t);
         return DefWindowProcW(h, msg, wp, lp);
     case WM_NCDESTROY:
-        for (int i = 0; i < t->n; i++) free(t->text[i]);
+        for (int i = 0; i < t->n; i++) wfree(t->text[i]);
+        free(t->text); free(t->param); free(t->image);
         free(t);
         ctl_set(h, NULL);
         return 0;
@@ -653,6 +901,23 @@ LRESULT CALLBACK TabProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_GETFONT: return (LRESULT)t->font;
     case WM_GETDLGCODE: return DLGC_WANTARROWS | DLGC_WANTCHARS;
     case WM_SETFOCUS: case WM_KILLFOCUS: InvalidateRect(h, NULL, FALSE); return 0;
+    case WM_ENABLE: InvalidateRect(h, NULL, FALSE); return 0;
+    case WM_MOUSEMOVE: {
+        POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
+        int hot = -1;
+        for (int i = 0; i < t->n; i++) {
+            RECT r;
+            tab_rect(h, t, i, &r);
+            if (PtInRect(&r, pt)) { hot = i; break; }
+        }
+        if (hot != t->hot) {
+            if (hot >= 0 && t->hot < 0) { TRACKMOUSEEVENT track = { sizeof(track), TME_LEAVE, h, 0 }; TrackMouseEvent(&track); }
+            t->hot = hot;
+            InvalidateRect(h, NULL, FALSE);
+        }
+        return 0;
+    }
+    case WM_MOUSELEAVE: t->hot = -1; InvalidateRect(h, NULL, FALSE); return 0;
     case WM_LBUTTONDOWN: {
         POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
         for (int i = 0; i < t->n; i++) {
@@ -661,6 +926,7 @@ LRESULT CALLBACK TabProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             if (!PtInRect(&r, pt) || i == t->cur) continue;
             if (cc_notify(h, TCN_SELCHANGING, NULL)) return 0;
             t->cur = i;
+            t->focus = i;
             InvalidateRect(h, NULL, TRUE);
             cc_notify(h, TCN_SELCHANGE, NULL);
             return 0;
@@ -670,25 +936,35 @@ LRESULT CALLBACK TabProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_KEYDOWN:
         if ((wp == VK_LEFT || wp == VK_RIGHT) && t->n) {
             int n = t->cur + (wp == VK_RIGHT ? 1 : -1);
-            if (n >= 0 && n < t->n && !cc_notify(h, TCN_SELCHANGING, NULL)) { t->cur = n; InvalidateRect(h, NULL, TRUE); cc_notify(h, TCN_SELCHANGE, NULL); }
+            if (n >= 0 && n < t->n && !cc_notify(h, TCN_SELCHANGING, NULL)) { t->cur = t->focus = n; InvalidateRect(h, NULL, TRUE); cc_notify(h, TCN_SELCHANGE, NULL); }
         }
         return 0;
     case TCM_GETITEMCOUNT: return t->n;
     case TCM_INSERTITEMW: case TCM_INSERTITEMA: {
         const TCITEMW *it = (const TCITEMW *)lp;
         int at = (int)wp;
-        if (t->n >= 64 || !it) return -1;
+        if (!it || t->n == INT_MAX) return -1;
+        BOOL text_ok = TRUE;
+        WCHAR *text = (it->mask & TCIF_TEXT)
+                          ? tab_copy_text(it->pszText, msg == TCM_INSERTITEMW, &text_ok) : NULL;
+        if (!text_ok) return -1;
+        if (!tab_reserve(t, t->n + 1)) {
+            if (text && text != LPSTR_TEXTCALLBACKW) free(text);
+            return -1;
+        }
         if (at < 0 || at > t->n) at = t->n;
         memmove(&t->text[at + 1], &t->text[at], sizeof(WCHAR *) * (size_t)(t->n - at));
         memmove(&t->param[at + 1], &t->param[at], sizeof(LPARAM) * (size_t)(t->n - at));
         memmove(&t->image[at + 1], &t->image[at], sizeof(int) * (size_t)(t->n - at));
         t->text[at] = NULL;
-        if (it->mask & TCIF_TEXT) set_str(&t->text[at], it->pszText, msg == TCM_INSERTITEMW);
+        if (it->mask & TCIF_TEXT) t->text[at] = text;
         t->param[at] = (it->mask & TCIF_PARAM) ? it->lParam : 0;
         t->image[at] = (it->mask & TCIF_IMAGE) ? it->iImage : -1;
         t->n++;
         if (t->cur < 0) t->cur = 0;
         else if (t->cur >= at && t->n > 1) t->cur++;
+        if (t->focus < 0) t->focus = 0;
+        else if (t->focus >= at && t->n > 1) t->focus++;
         InvalidateRect(h, NULL, TRUE);
         return at;
     }
@@ -696,7 +972,14 @@ LRESULT CALLBACK TabProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         int i = (int)wp;
         const TCITEMW *it = (const TCITEMW *)lp;
         if (i < 0 || i >= t->n || !it) return FALSE;
-        if (it->mask & TCIF_TEXT) set_str(&t->text[i], it->pszText, msg == TCM_SETITEMW);
+        BOOL text_ok = TRUE;
+        WCHAR *text = (it->mask & TCIF_TEXT)
+                          ? tab_copy_text(it->pszText, msg == TCM_SETITEMW, &text_ok) : NULL;
+        if (!text_ok) return FALSE;
+        if (it->mask & TCIF_TEXT) {
+            wfree(t->text[i]);
+            t->text[i] = text;
+        }
         if (it->mask & TCIF_PARAM) t->param[i] = it->lParam;
         if (it->mask & TCIF_IMAGE) t->image[i] = it->iImage;
         InvalidateRect(h, NULL, TRUE);
@@ -718,25 +1001,41 @@ LRESULT CALLBACK TabProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case TCM_DELETEITEM: {
         int i = (int)wp;
         if (i < 0 || i >= t->n) return FALSE;
-        free(t->text[i]);
+        wfree(t->text[i]);
         memmove(&t->text[i], &t->text[i + 1], sizeof(WCHAR *) * (size_t)(t->n - i - 1));
         memmove(&t->param[i], &t->param[i + 1], sizeof(LPARAM) * (size_t)(t->n - i - 1));
         memmove(&t->image[i], &t->image[i + 1], sizeof(int) * (size_t)(t->n - i - 1));
         t->n--;
         if (t->cur >= t->n) t->cur = t->n - 1;
+        if (t->focus >= t->n) t->focus = t->n - 1;
+        else if (t->focus > i) t->focus--;
         InvalidateRect(h, NULL, TRUE);
         return TRUE;
     }
-    case TCM_DELETEALLITEMS: for (int i = 0; i < t->n; i++) free(t->text[i]); t->n = 0; t->cur = -1; InvalidateRect(h, NULL, TRUE); return TRUE;
+    case TCM_DELETEALLITEMS: for (int i = 0; i < t->n; i++) wfree(t->text[i]); t->n = 0; t->cur = t->focus = -1; InvalidateRect(h, NULL, TRUE); return TRUE;
     case TCM_GETCURSEL: return t->cur;
     case TCM_SETCURSEL: { int o = t->cur; if ((int)wp >= 0 && (int)wp < t->n) { t->cur = (int)wp; InvalidateRect(h, NULL, TRUE); } else return -1; return o; }
-    case TCM_GETCURFOCUS: return t->cur;
-    case TCM_SETCURFOCUS: if ((int)wp >= 0 && (int)wp < t->n) { t->cur = (int)wp; InvalidateRect(h, NULL, TRUE); } return 0;
+    case TCM_GETCURFOCUS: return t->focus;
+    case TCM_SETCURFOCUS: if ((int)wp >= 0 && (int)wp < t->n) { t->focus = (int)wp; InvalidateRect(h, NULL, TRUE); } return 0;
     case TCM_GETITEMRECT: if ((int)wp < 0 || (int)wp >= t->n) return FALSE; tab_rect(h, t, (int)wp, (RECT *)lp); return TRUE;
     case TCM_GETROWCOUNT: return 1;
-    case TCM_SETITEMSIZE: { LRESULT o = MAKELONG(t->fixw, t->fixh); t->fixw = LOWORD(lp); t->fixh = HIWORD(lp); return o; }
-    case TCM_SETIMAGELIST: { HIMAGELIST o = t->il; t->il = (HIMAGELIST)lp; return (LRESULT)o; }
-    case TCM_SETMINTABWIDTH: { int o = t->minw; t->minw = (int)lp < 0 ? 0 : (int)lp; return o; }
+    case TCM_SETITEMSIZE: {
+        LRESULT o = MAKELONG(t->fixw, t->fixh);
+        int width = LOWORD(lp), height = HIWORD(lp);
+        if (width != t->fixw || height != t->fixh) {
+            t->fixw = width;
+            t->fixh = height;
+            InvalidateRect(h, NULL, TRUE);
+        }
+        return o;
+    }
+    case TCM_SETIMAGELIST: { HIMAGELIST o = t->il; t->il = (HIMAGELIST)lp; InvalidateRect(h, NULL, TRUE); return (LRESULT)o; }
+    case TCM_SETMINTABWIDTH: {
+        int o = t->minw;
+        t->minw = (int)lp < 0 ? 0 : (int)lp;
+        if (o != t->minw) InvalidateRect(h, NULL, TRUE);
+        return o;
+    }
     case TCM_SETPADDING: t->padx = (short)LOWORD(lp); t->pady = (short)HIWORD(lp); t->pad_set = 1; InvalidateRect(h, NULL, TRUE); return 0;
     case TCM_GETIMAGELIST: return (LRESULT)t->il;
     case TCM_HITTEST: {

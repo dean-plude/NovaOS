@@ -22,6 +22,7 @@ typedef struct {
     int n, cap;
     HIMAGELIST il;
     DWORD ex;
+    BOOL unicode;
     int changed;                    /* the edit text changed since the last CBEN_ENDEDIT */
     int began;                      /* CBEN_BEGINEDIT sent */
     HFONT font;
@@ -44,16 +45,59 @@ static const WCHAR *item_text(HWND h, CBX *s, int i, WCHAR *buf, int cap)
 {
     if (i < 0 || i >= s->n) return L"";
     if (s->it[i].text != LPSTR_TEXTCALLBACKW) return s->it[i].text ? s->it[i].text : L"";
-    NMCOMBOBOXEXW nm;
+    buf[0] = 0;
+    if (s->unicode) {
+        NMCOMBOBOXEXW nm;
+        memset(&nm, 0, sizeof(nm));
+        nm.ceItem.mask = CBEIF_TEXT;
+        nm.ceItem.iItem = i;
+        nm.ceItem.pszText = buf;
+        nm.ceItem.cchTextMax = cap;
+        nm.ceItem.lParam = s->it[i].lp;
+        cc_notify(h, CBEN_GETDISPINFOW, &nm.hdr);
+        return nm.ceItem.pszText ? nm.ceItem.pszText : L"";
+    }
+    CHAR text[520] = {0};
+    NMCOMBOBOXEXA nm;
     memset(&nm, 0, sizeof(nm));
     nm.ceItem.mask = CBEIF_TEXT;
     nm.ceItem.iItem = i;
-    nm.ceItem.pszText = buf;
-    nm.ceItem.cchTextMax = cap;
+    nm.ceItem.pszText = text;
+    nm.ceItem.cchTextMax = (int)sizeof(text);
     nm.ceItem.lParam = s->it[i].lp;
-    buf[0] = 0;
-    cc_notify(h, CBEN_GETDISPINFOW, &nm.hdr);
-    return nm.ceItem.pszText ? nm.ceItem.pszText : L"";
+    cc_notify(h, CBEN_GETDISPINFOA, &nm.hdr);
+    if (nm.ceItem.pszText)
+        MultiByteToWideChar(CP_ACP, 0, nm.ceItem.pszText, -1, buf, cap);
+    return buf;
+}
+
+static void notify_item(HWND h, CBX *s, UINT code, const COMBOBOXEXITEMW *item)
+{
+    if (s->unicode) {
+        NMCOMBOBOXEXW nm;
+        memset(&nm, 0, sizeof(nm));
+        nm.ceItem = *item;
+        cc_notify(h, code, &nm.hdr);
+        return;
+    }
+    CHAR text[520] = {0};
+    NMCOMBOBOXEXA nm;
+    memset(&nm, 0, sizeof(nm));
+    nm.ceItem.mask = item->mask;
+    nm.ceItem.iItem = item->iItem;
+    nm.ceItem.cchTextMax = (int)sizeof(text);
+    nm.ceItem.iImage = item->iImage;
+    nm.ceItem.iSelectedImage = item->iSelectedImage;
+    nm.ceItem.iOverlay = item->iOverlay;
+    nm.ceItem.iIndent = item->iIndent;
+    nm.ceItem.lParam = item->lParam;
+    if (item->pszText == LPSTR_TEXTCALLBACKW) {
+        nm.ceItem.pszText = (LPSTR)(INT_PTR)-1;
+    } else if (item->pszText) {
+        WideCharToMultiByte(CP_ACP, 0, item->pszText, -1, text, sizeof(text), NULL, NULL);
+        nm.ceItem.pszText = text;
+    }
+    cc_notify(h, code, &nm.hdr);
 }
 
 /* the text an item shows in the inner combo (indented with spaces) */
@@ -93,11 +137,13 @@ static int insert_item(HWND h, CBX *s, const COMBOBOXEXITEMW *in, int wide)
     WCHAR b[520];
     combo_string(h, s, at, b, 520);
     SendMessageW(s->combo, CB_INSERTSTRING, (WPARAM)at, (LPARAM)b);
-    NMCOMBOBOXEXW nm;
-    memset(&nm, 0, sizeof(nm));
-    nm.ceItem = *in;
-    nm.ceItem.iItem = at;
-    cc_notify(h, CBEN_INSERTITEM, &nm.hdr);
+    COMBOBOXEXITEMW item = {
+        .mask = in->mask, .iItem = at, .pszText = s->it[at].text,
+        .iImage = s->it[at].image, .iSelectedImage = s->it[at].sel_image,
+        .iOverlay = s->it[at].overlay, .iIndent = s->it[at].indent,
+        .lParam = s->it[at].lp
+    };
+    notify_item(h, s, CBEN_INSERTITEM, &item);
     return at;
 }
 
@@ -168,14 +214,27 @@ static BOOL get_item(HWND h, CBX *s, COMBOBOXEXITEMW *out, int wide)
 
 static void end_edit(HWND h, CBX *s, int why)
 {
-    NMCBEENDEDITW nm;
-    memset(&nm, 0, sizeof(nm));
-    nm.fChanged = s->changed;
-    nm.iNewSelection = (int)SendMessageW(s->combo, CB_GETCURSEL, 0, 0);
-    GetWindowTextW(s->combo, nm.szText, 260);
-    nm.iWhy = why;
     s->began = 0;
-    LRESULT r = cc_notify(h, CBEN_ENDEDITW, &nm.hdr);
+    LRESULT r;
+    if (s->unicode) {
+        NMCBEENDEDITW nm;
+        memset(&nm, 0, sizeof(nm));
+        nm.fChanged = s->changed;
+        nm.iNewSelection = (int)SendMessageW(s->combo, CB_GETCURSEL, 0, 0);
+        GetWindowTextW(s->combo, nm.szText, ARRAYSIZE(nm.szText));
+        nm.iWhy = why;
+        r = cc_notify(h, CBEN_ENDEDITW, &nm.hdr);
+    } else {
+        NMCBEENDEDITA nm;
+        memset(&nm, 0, sizeof(nm));
+        nm.fChanged = s->changed;
+        nm.iNewSelection = (int)SendMessageW(s->combo, CB_GETCURSEL, 0, 0);
+        WCHAR text[260];
+        GetWindowTextW(s->combo, text, ARRAYSIZE(text));
+        WideCharToMultiByte(CP_ACP, 0, text, -1, nm.szText, sizeof(nm.szText), NULL, NULL);
+        nm.iWhy = why;
+        r = cc_notify(h, CBEN_ENDEDITA, &nm.hdr);
+    }
     if (!r) s->changed = 0;
 }
 
@@ -227,6 +286,7 @@ LRESULT CALLBACK ComboExProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_NCCREATE:
         s = calloc(1, sizeof(CBX));
         if (!s) return FALSE;
+        s->unicode = TRUE;
         ctl_set(h, s);
         return DefWindowProcW(h, msg, wp, lp);
     case WM_CREATE: {
@@ -304,10 +364,8 @@ LRESULT CALLBACK ComboExProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case CBEM_DELETEITEM: {
         int i = (int)wp;
         if (i < 0 || i >= s->n) return CB_ERR;
-        NMCOMBOBOXEXW nm;
-        memset(&nm, 0, sizeof(nm));
-        nm.ceItem.iItem = i; nm.ceItem.lParam = s->it[i].lp; nm.ceItem.mask = CBEIF_LPARAM;
-        cc_notify(h, CBEN_DELETEITEM, &nm.hdr);
+        COMBOBOXEXITEMW item = { .mask = CBEIF_LPARAM, .iItem = i, .lParam = s->it[i].lp };
+        notify_item(h, s, CBEN_DELETEITEM, &item);
         wfree(s->it[i].text);
         memmove(&s->it[i], &s->it[i + 1], sizeof(CItem) * (size_t)(s->n - i - 1));
         s->n--;
@@ -315,10 +373,8 @@ LRESULT CALLBACK ComboExProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     }
     case CB_RESETCONTENT:
         for (int i = s->n - 1; i >= 0; i--) {
-            NMCOMBOBOXEXW nm;
-            memset(&nm, 0, sizeof(nm));
-            nm.ceItem.iItem = i; nm.ceItem.lParam = s->it[i].lp; nm.ceItem.mask = CBEIF_LPARAM;
-            cc_notify(h, CBEN_DELETEITEM, &nm.hdr);
+            COMBOBOXEXITEMW item = { .mask = CBEIF_LPARAM, .iItem = i, .lParam = s->it[i].lp };
+            notify_item(h, s, CBEN_DELETEITEM, &item);
             wfree(s->it[i].text);
         }
         s->n = 0;
@@ -330,7 +386,8 @@ LRESULT CALLBACK ComboExProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case CBEM_SETEXSTYLE: case CBEM_SETEXTENDEDSTYLE: { DWORD o = s->ex, m = (msg == CBEM_SETEXTENDEDSTYLE && wp) ? (DWORD)wp : 0xFFFFFFFFu; s->ex = (s->ex & ~m) | ((DWORD)lp & m); return (LRESULT)o; }
     case CBEM_GETEXSTYLE: return (LRESULT)s->ex;
     case CBEM_HASEDITCHANGED: return s->changed;
-    case CBEM_SETUNICODEFORMAT_: case CBEM_GETUNICODEFORMAT_: return TRUE;
+    case CBEM_SETUNICODEFORMAT_: { BOOL old = s->unicode; s->unicode = wp != 0; return old; }
+    case CBEM_GETUNICODEFORMAT_: return s->unicode;
     case CB_ADDSTRING: case CB_INSERTSTRING: return CB_ERR;      /* items go in with CBEM_INSERTITEM */
     }
     if (msg >= CB_GETEDITSEL && msg <= CB_GETCOMBOBOXINFO + 16) return SendMessageW(s->combo, msg, wp, lp);

@@ -239,9 +239,15 @@ static void poly_fig(Poly *o, int closed, int filled)
 {
     if (o->nfig == o->figcap) {
         int nc = o->figcap ? o->figcap * 2 : 8;
-        o->fig_end = d_realloc(o->fig_end, sizeof(int) * nc);
-        o->closed = d_realloc(o->closed, nc);
-        o->filled = d_realloc(o->filled, nc);
+        int *ends = d_realloc(o->fig_end, sizeof(int) * (size_t)nc);
+        if (!ends) return;
+        o->fig_end = ends;
+        unsigned char *closed_flags = d_realloc(o->closed, (size_t)nc);
+        if (!closed_flags) return;
+        o->closed = closed_flags;
+        unsigned char *filled_flags = d_realloc(o->filled, (size_t)nc);
+        if (!filled_flags) return;
+        o->filled = filled_flags;
         o->figcap = nc;
     }
     o->fig_end[o->nfig] = o->n;

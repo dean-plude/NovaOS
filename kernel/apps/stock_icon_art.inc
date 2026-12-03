@@ -1,0 +1,151 @@
+/* Stock icon geometry and palette, shared with the Win32 shell. */
+static void tile(int x, int y, int s, GdiColor top, GdiColor bot)
+{
+    GdiRoundGradV(RECT(x, y, s, s), s * 22 / 100, top, bot);
+}
+
+static GdiColor lighten(GdiColor c, int t) { return GdiLerp(c, GDI_WHITE, t); }
+
+static void letter_tile(GdiColor tint, const char *label, int x, int y, int s)
+{
+    tile(x, y, s, lighten(tint, 40), tint);
+    if (label[0]) {
+        GdiColor fg = tint == GDI_WHITE ? GDI_BLACK : GDI_WHITE;
+        GdiTextCenter(x, y + (s - GDI_FONT_H) / 2, s, label, fg);
+    }
+}
+
+static void paint_builtin(const NovaWmIconPaint *icon, int x, int y, int s)
+{
+    GdiColor w = GDI_WHITE;
+    switch (icon->app_id) {
+    case APP_TERMINAL: {
+        static const P chev[] = { {28,34}, {44,50}, {28,66} }, cur[] = { {52,68}, {72,68} };
+        tile(x, y, s, GDI_C(0x4A, 0x50, 0x5E), GDI_C(0x1E, 0x21, 0x28));
+        poly(chev, 3, false, x, y, s, w);
+        poly(cur, 2, false, x, y, s, GDI_C(0x5C, 0xC8, 0xFF));
+        break; }
+    case APP_EXPLORER:
+        tile(x, y, s, GDI_C(0xFF, 0xCF, 0x4D), GDI_C(0xF0, 0x98, 0x1C));
+        poly(G_FOLDER, 6, true, x, y, s, w);
+        break;
+    case APP_NOTEPAD: {
+        static const P l1[] = { {40,52}, {60,52} }, l2[] = { {40,66}, {60,66} };
+        tile(x, y, s, GDI_C(0x62, 0xA4, 0xFF), GDI_C(0x2A, 0x64, 0xE0));
+        poly(G_PAGE, 5, true, x, y, s, w); poly(G_FOLD, 3, false, x, y, s, w);
+        poly(l1, 2, false, x, y, s, w); poly(l2, 2, false, x, y, s, w);
+        break; }
+    case APP_SETTINGS: {
+        GdiColor top = GDI_C(0x8A, 0x93, 0xA4), bot = GDI_C(0x4A, 0x52, 0x62);
+        tile(x, y, s, top, bot);
+        int cx = x + s / 2, cy = y + s / 2;
+        static const signed char dir[8][2] = { {0,-30},{21,-21},{30,0},{21,21},{0,30},{-21,21},{-30,0},{-21,-21} };
+        for (int i = 0; i < 8; i++)
+            GdiLine(pt(cx, cy, s, 0, 0), pt(cx, cy, s, dir[i][0], dir[i][1]), s * 16 * 14 / 100, w);
+        GdiFillCircle(cx, cy, s * 24 / 100, w);
+        GdiFillCircle(cx, cy, s * 10 / 100, GdiLerp(top, bot, 128));
+        break; }
+    case APP_CALENDAR:
+        CalendarDrawIcon(x, y, s);
+        break;
+    case APP_FIREFOX:
+    case APP_NETSURF: {
+        static const P eq[] = { {18,50}, {82,50} };
+        tile(x, y, s, GDI_C(0x5E, 0x8E, 0xFF), GDI_C(0x2A, 0x4C, 0xD6));
+        ring(x, y, s, 50, 50, 32, 32, w); ring(x, y, s, 50, 50, 14, 32, w);
+        poly(eq, 2, false, x, y, s, w);
+        break; }
+    case APP_PHOTOS: {
+        static const P mt[] = { {18,74}, {40,48}, {56,64}, {66,55}, {82,74} };
+        static const P base[] = { {18,74}, {82,74} };
+        tile(x, y, s, GDI_C(0x4F, 0xDB, 0xC8), GDI_C(0x16, 0x94, 0xA8));
+        poly(mt, 5, false, x, y, s, w); poly(base, 2, false, x, y, s, w);
+        GdiFillCircle(x + s * 66 / 100, y + s * 32 / 100, s * 8 / 100 + 1, w);
+        break; }
+    case APP_SETUP: {
+        /* a disc over a drive: installing */
+        tile(x, y, s, GDI_C(0x5A, 0xA8, 0xF0), GDI_C(0x1C, 0x5E, 0xB8));
+        static const P drive[] = { {20,60}, {80,60}, {80,82}, {20,82} };
+        poly(drive, 4, true, x, y, s, w);
+        GdiFillCircle(x + s * 70 / 100, y + s * 71 / 100, s * 4 / 100 + 1, w);
+        static const P arrow[] = { {50,16}, {50,48} }, head[] = { {38,36}, {50,48}, {62,36} };
+        poly(arrow, 2, false, x, y, s, w);
+        poly(head, 3, false, x, y, s, w);
+        break; }
+    case APP_WELCOME: {
+        /* a person: setting up who uses this PC */
+        static const P shoulders[] = { {24,82}, {28,66}, {40,58}, {60,58}, {72,66}, {76,82} };
+        tile(x, y, s, GDI_C(0x5C, 0xD6, 0xA8), GDI_C(0x1E, 0x8A, 0x6A));
+        ring(x, y, s, 50, 34, 13, 13, w);
+        poly(shoulders, 6, false, x, y, s, w);
+        break; }
+    case APP_TASKMGR: {
+        /* a performance graph in a window */
+        static const P frame[] = { {18,24}, {82,24}, {82,76}, {18,76} };
+        static const P line[] = { {24,62}, {36,62}, {44,40}, {54,58}, {62,34}, {70,52}, {76,52} };
+        tile(x, y, s, GDI_C(0x4E, 0xD0, 0x8E), GDI_C(0x16, 0x84, 0x52));
+        poly(frame, 4, true, x, y, s, w);
+        poly(line, 7, false, x, y, s, w);
+        break; }
+    case APP_STORE: {
+        /* a shopping bag */
+        static const P bag[] = { {24,40}, {76,40}, {80,82}, {20,82} };
+        static const P handle[] = { {38,40}, {38,32}, {44,22}, {56,22}, {62,32}, {62,40} };
+        tile(x, y, s, GDI_C(0x4A, 0xA8, 0xFF), GDI_C(0x18, 0x6A, 0xD8));
+        poly(handle, 6, false, x, y, s, w);
+        poly(bag, 4, true, x, y, s, w);
+        break; }
+    default:
+        letter_tile(icon->color, icon->label, x, y, s);
+        break;
+    }
+}
+
+/* Flat folder: a darker back with its tab, a lighter front */
+static void paint_folder(FolderKind k, int x, int y, int s)
+{
+    int r = s * 8 / 100 + 1;
+    GdiRoundRect(RECT(x + s * 6 / 100, y + s * 16 / 100, s * 40 / 100, s * 24 / 100), r,
+                 GDI_C(0xE3, 0x9E, 0x21), GDI_TRANSPARENT);
+    GdiRoundRect(RECT(x + s * 6 / 100, y + s * 24 / 100, s * 88 / 100, s * 60 / 100), r,
+                 GDI_C(0xE3, 0x9E, 0x21), GDI_TRANSPARENT);
+    GdiRoundGradV(RECT(x + s * 6 / 100, y + s * 32 / 100, s * 88 / 100, s * 52 / 100), r,
+                  GDI_C(0xFF, 0xD6, 0x62), GDI_C(0xF7, 0xB9, 0x3A));
+    if (k == FOLDER_PLAIN || s < 28) return;
+    /* the folder's purpose, as a glyph on its front */
+    static const Glyph gl[] = { GL_FOLDER, GL_DOCUMENTS, GL_DOWNLOADS, GL_PICTURES, GL_CODE };
+    int e = s * 36 / 100;
+    AppDrawGlyph(gl[k], x + (s - e) / 2, y + s * 40 / 100, e, GDI_C(0xB0, 0x6E, 0x0C));
+}
+
+/* Flat document: a white page with a folded corner */
+static void paint_file(int x, int y, int s)
+{
+    GdiPoint page[5] = { pt(x, y, s, 20, 6), pt(x, y, s, 60, 6), pt(x, y, s, 80, 26),
+                         pt(x, y, s, 80, 94), pt(x, y, s, 20, 94) };
+    GdiFillPolygon(page, 5, GDI_C(0xC4, 0xCA, 0xD4));
+    int in = s >= 24 ? 16 * 1 : 8;               /* 1 px (1/2 px when tiny) border */
+    GdiPoint inner[5] = { { page[0].x + in, page[0].y + in }, { page[1].x - in / 2, page[1].y + in },
+                          { page[2].x - in, page[2].y + in / 2 }, { page[3].x - in, page[3].y - in },
+                          { page[4].x + in, page[4].y - in } };
+    GdiFillPolygon(inner, 5, GDI_C(0xFA, 0xFB, 0xFD));
+    GdiPoint fold[3] = { pt(x, y, s, 60, 6), pt(x, y, s, 60, 26), pt(x, y, s, 80, 26) };
+    GdiFillPolygon(fold, 3, GDI_C(0xDD, 0xE2, 0xEA));
+    if (s >= 20)
+        for (int i = 0; i < 3; i++)
+            GdiLine(pt(x, y, s, 32, 46 + i * 14), pt(x, y, s, i == 2 ? 56 : 68, 46 + i * 14),
+                    s * 16 * 5 / 100 < 16 ? 16 : s * 16 * 5 / 100, GDI_C(0x9A, 0xA6, 0xB8));
+}
+
+/* Flat monitor: "This PC" */
+static void paint_pc(int x, int y, int s)
+{
+    int r = s * 8 / 100 + 1;
+    GdiRoundRect(RECT(x + s * 6 / 100, y + s * 12 / 100, s * 88 / 100, s * 60 / 100), r,
+                 GDI_C(0x2A, 0x30, 0x3C), GDI_TRANSPARENT);
+    GdiRoundGradV(RECT(x + s * 10 / 100, y + s * 16 / 100, s * 80 / 100, s * 52 / 100), r > 1 ? r - 1 : 1,
+                  GDI_C(0x6C, 0xB6, 0xFF), GDI_C(0x2F, 0x6B, 0xE8));
+    GdiFillRect(RECT(x + s * 44 / 100, y + s * 72 / 100, s * 12 / 100, s * 10 / 100), GDI_C(0x8A, 0x94, 0xA6));
+    GdiRoundRect(RECT(x + s * 28 / 100, y + s * 80 / 100, s * 44 / 100, s * 7 / 100 + 1), s * 3 / 100 + 1,
+                 GDI_C(0xB4, 0xBC, 0xC8), GDI_TRANSPARENT);
+}

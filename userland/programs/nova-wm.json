@@ -1,0 +1,49 @@
+{
+  "system": true,
+  "libs": ["uxtheme"],
+  "headers": ["include/nova_desktop_workspace_layout.h", "include/nova_wallpaper_theme.h"],
+  "sources": [
+    "userland/programs/nova-wm/raster_memory.c",
+    "kernel/gdi/raster.c",
+    "kernel/gdi/font_inter.c",
+    "kernel/wm/frame.c",
+    "kernel/wm/geometry.c",
+    "userland/programs/nova-wm/surface_frame.c",
+    "userland/programs/nova-wm/theme_frame.c",
+    "userland/programs/nova-wm/theme_frame_dc.c",
+    "userland/programs/nova-wm/surface_scene.c"
+  ],
+  "migration_sources": [
+    "userland/programs/nova-wm/render.c",
+    "kernel/wm/geometry_txn.c",
+    "kernel/wm/focus_txn.c",
+    "kernel/wm/position_txn.c",
+    "kernel/wm/activation_txn.c",
+    "kernel/wm/visibility_txn.c",
+    "kernel/wm/modal_txn.c",
+    "kernel/wm/stack_policy.c",
+    "kernel/wm/show_desktop.c",
+    "kernel/apps/calendar_view.c",
+    "kernel/apps/notepad_view.c",
+    "kernel/apps/welcome_view.c",
+    "kernel/apps/store_view.c",
+    "kernel/apps/terminal_view.c",
+    "kernel/apps/explorer_view.c",
+    "kernel/apps/settings_view.c",
+    "kernel/apps/photos_view.c",
+    "kernel/apps/ui_scroll_view.c",
+    "kernel/wm/dock_view.c",
+    "kernel/wm/dock_snapshot_view.c",
+    "kernel/wm/menu_view.c",
+    "kernel/wm/start_search_view.c",
+    "kernel/wm/start_home_view.c",
+    "kernel/wm/wallpaper_view.c",
+    "kernel/wm/workspace_view.c",
+    "kernel/wm/switcher_view.c",
+    "kernel/apps/icon_view.c",
+    "userland/programs/nova-wm/scene.c"
+  ],
+  "surface_sources": [
+    "userland/programs/nova-wm/surface_only.c"
+  ]
+}

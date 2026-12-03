@@ -31,7 +31,8 @@
  * they read SDP records, the big-endian data elements of the Bluetooth
  * Core Specification (Vol 3, Part B, 3), and work in full.
  */
-#include <windows.h>
+#define NOVA_BTHPROPS_BUILD
+#include <bluetoothapis.h>
 #include "../include/novabth.h"
 
 void *memset(void *d, int c, size_t n);
@@ -48,38 +49,12 @@ int   memcmp(const void *a, const void *b, size_t n);
 __declspec(dllimport) DWORD WINAPI CM_Get_Device_Interface_List_SizeW(PULONG len, LPGUID cls, LPCWSTR id, ULONG flags);
 __declspec(dllimport) DWORD WINAPI CM_Get_Device_Interface_ListW(LPGUID cls, LPCWSTR id, WCHAR *buf, ULONG len, ULONG flags);
 
-#define BTAPI __declspec(dllexport)
 #define ERROR_REVISION_MISMATCH_ 1306
 
-typedef struct { DWORD dwSize; } FIND_RADIO_PARAMS_;
 typedef struct { DWORD dwSize; } SIZED_;               /* (every Bluetooth structure starts with dwSize) */
 
-typedef struct {                                       /* BLUETOOTH_RADIO_INFO */
-    DWORD dwSize;
-    ULONGLONG address;
-    WCHAR szName[248];
-    ULONG ulClassofDevice;
-    USHORT lmpSubversion, manufacturer;
-} RADIO_INFO_;
-
-typedef struct {                                       /* BLUETOOTH_DEVICE_INFO */
-    DWORD dwSize;
-    ULONGLONG Address;
-    ULONG ulClassofDevice;
-    BOOL fConnected, fRemembered, fAuthenticated;
-    SYSTEMTIME stLastSeen, stLastUsed;
-    WCHAR szName[248];
-} DEVICE_INFO_;
-
-typedef struct {                                       /* BLUETOOTH_DEVICE_SEARCH_PARAMS */
-    DWORD dwSize;
-    BOOL fReturnAuthenticated, fReturnRemembered, fReturnUnknown, fReturnConnected, fIssueInquiry;
-    UCHAR cTimeoutMultiplier;
-    HANDLE hRadio;
-} SEARCH_PARAMS_;
-
-_Static_assert(sizeof(RADIO_INFO_) == 520 && sizeof(DEVICE_INFO_) == 560, "BLUETOOTH_RADIO_INFO, BLUETOOTH_DEVICE_INFO");
-_Static_assert(sizeof(SEARCH_PARAMS_) == (sizeof(void *) == 8 ? 40 : 32), "BLUETOOTH_DEVICE_SEARCH_PARAMS");
+_Static_assert(sizeof(BLUETOOTH_RADIO_INFO) == 520 && sizeof(BLUETOOTH_DEVICE_INFO) == 560, "BLUETOOTH_RADIO_INFO, BLUETOOTH_DEVICE_INFO");
+_Static_assert(sizeof(BLUETOOTH_DEVICE_SEARCH_PARAMS) == (sizeof(void *) == 8 ? 40 : 32), "BLUETOOTH_DEVICE_SEARCH_PARAMS");
 
 static GUID g_radio_guid = NOVABTH_RADIO_GUID_INIT;
 /* {0000xxxx-0000-1000-8000-00805F9B34FB}: Bluetooth's base UUID */
@@ -121,11 +96,11 @@ static HANDLE open_next(RadioFind *f)
     return NULL;
 }
 
-BTAPI HANDLE WINAPI BluetoothFindFirstRadio(const FIND_RADIO_PARAMS_ *params, HANDLE *radio)
+BTHAPI HANDLE WINAPI BluetoothFindFirstRadio(const BLUETOOTH_FIND_RADIO_PARAMS *params, HANDLE *radio)
 {
     if (radio) *radio = 0;
     if (!radio) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
-    if (bad_size(params, sizeof(FIND_RADIO_PARAMS_))) return 0;
+    if (bad_size(params, sizeof(BLUETOOTH_FIND_RADIO_PARAMS))) return 0;
     ULONG len = 0;
     if (CM_Get_Device_Interface_List_SizeW(&len, &g_radio_guid, NULL, 0) || len < 2) { SetLastError(ERROR_NO_MORE_ITEMS); return 0; }
     RadioFind *f = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*f) + len * sizeof(WCHAR));
@@ -139,7 +114,7 @@ BTAPI HANDLE WINAPI BluetoothFindFirstRadio(const FIND_RADIO_PARAMS_ *params, HA
     return f;
 }
 
-BTAPI BOOL WINAPI BluetoothFindNextRadio(HANDLE find, HANDLE *radio)
+BTHAPI BOOL WINAPI BluetoothFindNextRadio(HANDLE find, HANDLE *radio)
 {
     if (radio) *radio = 0;
     if (!find || !radio) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
@@ -147,7 +122,7 @@ BTAPI BOOL WINAPI BluetoothFindNextRadio(HANDLE find, HANDLE *radio)
     return TRUE;
 }
 
-BTAPI BOOL WINAPI BluetoothFindRadioClose(HANDLE find)
+BTHAPI BOOL WINAPI BluetoothFindRadioClose(HANDLE find)
 {
     if (!find) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
     HeapFree(GetProcessHeap(), 0, find);
@@ -159,7 +134,7 @@ static HANDLE radio_or_first(HANDLE radio, BOOL *own)
 {
     *own = FALSE;
     if (radio) return radio;
-    FIND_RADIO_PARAMS_ p = { sizeof(p) };
+    BLUETOOTH_FIND_RADIO_PARAMS p = { sizeof(p) };
     HANDLE r = 0, f = BluetoothFindFirstRadio(&p, &r);
     if (!f) return NULL;
     BluetoothFindRadioClose(f);
@@ -172,13 +147,13 @@ static BOOL local_info(HANDLE radio, NovaBthLocalRadioInfo *li)
     return ioctl(radio, IOCTL_BTH_GET_LOCAL_INFO, NULL, 0, li, sizeof(*li), NULL);
 }
 
-BTAPI DWORD WINAPI BluetoothGetRadioInfo(HANDLE radio, RADIO_INFO_ *info)
+BTHAPI DWORD WINAPI BluetoothGetRadioInfo(HANDLE radio, BLUETOOTH_RADIO_INFO *info)
 {
     if (!radio || !info) return ERROR_INVALID_PARAMETER;
     if (info->dwSize != sizeof(*info)) return ERROR_REVISION_MISMATCH_;
     NovaBthLocalRadioInfo li;
     if (!local_info(radio, &li)) return GetLastError() ? GetLastError() : ERROR_INVALID_HANDLE;
-    info->address = li.localInfo.address;
+    info->address.ullLong = li.localInfo.address;
     wide(info->szName, 248, li.localInfo.name);
     info->ulClassofDevice = li.localInfo.classOfDevice;
     info->lmpSubversion = li.radioInfo.lmpSubversion;
@@ -214,17 +189,17 @@ static BOOL set_scan(HANDLE radio, unsigned int flag, BOOL on)
     return ok;
 }
 
-BTAPI BOOL WINAPI BluetoothIsConnectable(HANDLE radio) { return radio_flag(radio, NOVABTH_RADIO_CONNECTABLE); }
-BTAPI BOOL WINAPI BluetoothIsDiscoverable(HANDLE radio) { return radio_flag(radio, NOVABTH_RADIO_DISCOVERABLE); }
-BTAPI BOOL WINAPI BluetoothEnableDiscovery(HANDLE radio, BOOL on) { return set_scan(radio, NOVABTH_SCAN_INQUIRY, on); }
-BTAPI BOOL WINAPI BluetoothEnableIncomingConnections(HANDLE radio, BOOL on) { return set_scan(radio, NOVABTH_SCAN_PAGE, on); }
+BTHAPI BOOL WINAPI BluetoothIsConnectable(HANDLE radio) { return radio_flag(radio, NOVABTH_RADIO_CONNECTABLE); }
+BTHAPI BOOL WINAPI BluetoothIsDiscoverable(HANDLE radio) { return radio_flag(radio, NOVABTH_RADIO_DISCOVERABLE); }
+BTHAPI BOOL WINAPI BluetoothEnableDiscovery(HANDLE radio, BOOL on) { return set_scan(radio, NOVABTH_SCAN_INQUIRY, on); }
+BTHAPI BOOL WINAPI BluetoothEnableIncomingConnections(HANDLE radio, BOOL on) { return set_scan(radio, NOVABTH_SCAN_PAGE, on); }
 
 /* ---- devices ---- */
 
 typedef struct {
     HANDLE radio;
     BOOL own;
-    SEARCH_PARAMS_ p;
+    BLUETOOTH_DEVICE_SEARCH_PARAMS p;
     DWORD next, count;
     NovaBthDeviceInfoList *list;
 } DeviceFind;
@@ -233,20 +208,23 @@ static NovaBthDeviceInfoList *device_list(HANDLE radio)
 {
     DWORD cap = 8 + 32 * sizeof(NovaBthDeviceInfo);
     NovaBthDeviceInfoList *l = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, cap);
-    if (l && !ioctl(radio, IOCTL_BTH_GET_DEVICE_INFO, NULL, 0, l, cap, NULL) && GetLastError() != ERROR_MORE_DATA) {
+    if (!l) { SetLastError(ERROR_OUTOFMEMORY); return NULL; }
+    if (!ioctl(radio, IOCTL_BTH_GET_DEVICE_INFO, NULL, 0, l, cap, NULL) && GetLastError() != ERROR_MORE_DATA) {
+        DWORD error = GetLastError();
         HeapFree(GetProcessHeap(), 0, l);
+        SetLastError(error);
         return NULL;
     }
-    if (l && l->numOfDevices > 32) l->numOfDevices = 32;
+    if (l->numOfDevices > 32) l->numOfDevices = 32;
     return l;
 }
 
-static void to_info(const NovaBthDeviceInfo *d, DEVICE_INFO_ *o)
+static void to_info(const NovaBthDeviceInfo *d, BLUETOOTH_DEVICE_INFO *o)
 {
     DWORD size = o->dwSize;
     memset(o, 0, sizeof(*o));
     o->dwSize = size;
-    o->Address = d->address;
+    o->Address.ullLong = d->address;
     o->ulClassofDevice = d->classOfDevice;
     o->fConnected = (d->flags & NOVABTH_BDIF_CONNECTED) != 0;
     o->fAuthenticated = o->fRemembered = (d->flags & NOVABTH_BDIF_PAIRED) != 0;
@@ -255,14 +233,14 @@ static void to_info(const NovaBthDeviceInfo *d, DEVICE_INFO_ *o)
     o->stLastUsed = o->stLastSeen;
 }
 
-static BOOL wanted(const SEARCH_PARAMS_ *p, const NovaBthDeviceInfo *d)
+static BOOL wanted(const BLUETOOTH_DEVICE_SEARCH_PARAMS *p, const NovaBthDeviceInfo *d)
 {
     BOOL paired = (d->flags & NOVABTH_BDIF_PAIRED) != 0, conn = (d->flags & NOVABTH_BDIF_CONNECTED) != 0;
     return (p->fReturnAuthenticated && paired) || (p->fReturnRemembered && paired) || (p->fReturnUnknown && !paired) ||
            (p->fReturnConnected && conn);
 }
 
-static BOOL next_device(DeviceFind *f, DEVICE_INFO_ *info)
+static BOOL next_device(DeviceFind *f, BLUETOOTH_DEVICE_INFO *info)
 {
     while (f->next < f->count) {
         const NovaBthDeviceInfo *d = &f->list->deviceList[f->next++];
@@ -271,10 +249,10 @@ static BOOL next_device(DeviceFind *f, DEVICE_INFO_ *info)
     return FALSE;
 }
 
-BTAPI HANDLE WINAPI BluetoothFindFirstDevice(const SEARCH_PARAMS_ *params, DEVICE_INFO_ *info)
+BTHAPI HANDLE WINAPI BluetoothFindFirstDevice(const BLUETOOTH_DEVICE_SEARCH_PARAMS *params, BLUETOOTH_DEVICE_INFO *info)
 {
     if (!params || !info) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
-    if (bad_size(params, sizeof(SEARCH_PARAMS_)) || bad_size(info, sizeof(DEVICE_INFO_))) return 0;
+    if (bad_size(params, sizeof(BLUETOOTH_DEVICE_SEARCH_PARAMS)) || bad_size(info, sizeof(BLUETOOTH_DEVICE_INFO))) return 0;
     if (params->fIssueInquiry && (params->cTimeoutMultiplier < 1 || params->cTimeoutMultiplier > 48)) {
         SetLastError(ERROR_INVALID_PARAMETER);
         return 0;
@@ -283,32 +261,37 @@ BTAPI HANDLE WINAPI BluetoothFindFirstDevice(const SEARCH_PARAMS_ *params, DEVIC
     if (!f) { SetLastError(ERROR_OUTOFMEMORY); return 0; }
     f->p = *params;
     f->radio = radio_or_first(params->hRadio, &f->own);
+    DWORD error = ERROR_NO_MORE_ITEMS;
     if (f->radio && params->fIssueInquiry) {
         NovaBthInquiry q = { params->cTimeoutMultiplier };
-        UINT32 n = 0;
-        ioctl(f->radio, IOCTL_NOVABTH_INQUIRY, &q, sizeof(q), &n, sizeof(n), NULL);
+        UINT32 n;
+        if (!ioctl(f->radio, IOCTL_NOVABTH_INQUIRY, &q, sizeof(q), &n, sizeof(n), NULL))
+            error = GetLastError();
     }
-    f->list = f->radio ? device_list(f->radio) : NULL;
-    f->count = f->list ? f->list->numOfDevices : 0;
+    if (error == ERROR_NO_MORE_ITEMS && f->radio) {
+        f->list = device_list(f->radio);
+        if (f->list) f->count = f->list->numOfDevices;
+        else error = GetLastError();
+    }
     if (!next_device(f, info)) {
         if (f->own) CloseHandle(f->radio);
         if (f->list) HeapFree(GetProcessHeap(), 0, f->list);
         HeapFree(GetProcessHeap(), 0, f);
-        SetLastError(ERROR_NO_MORE_ITEMS);
+        SetLastError(error);
         return 0;
     }
     return f;
 }
 
-BTAPI BOOL WINAPI BluetoothFindNextDevice(HANDLE find, DEVICE_INFO_ *info)
+BTHAPI BOOL WINAPI BluetoothFindNextDevice(HANDLE find, BLUETOOTH_DEVICE_INFO *info)
 {
     if (!find) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
-    if (bad_size(info, sizeof(DEVICE_INFO_))) return FALSE;
+    if (bad_size(info, sizeof(BLUETOOTH_DEVICE_INFO))) return FALSE;
     if (!next_device(find, info)) { SetLastError(ERROR_NO_MORE_ITEMS); return FALSE; }
     return TRUE;
 }
 
-BTAPI BOOL WINAPI BluetoothFindDeviceClose(HANDLE find)
+BTHAPI BOOL WINAPI BluetoothFindDeviceClose(HANDLE find)
 {
     DeviceFind *f = find;
     if (!f) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
@@ -318,14 +301,14 @@ BTAPI BOOL WINAPI BluetoothFindDeviceClose(HANDLE find)
     return TRUE;
 }
 
-BTAPI DWORD WINAPI BluetoothGetDeviceInfo(HANDLE radio, DEVICE_INFO_ *info)
+BTHAPI DWORD WINAPI BluetoothGetDeviceInfo(HANDLE radio, BLUETOOTH_DEVICE_INFO *info)
 {
     if (!radio || !info) return ERROR_INVALID_PARAMETER;
     if (info->dwSize != sizeof(*info)) return ERROR_REVISION_MISMATCH_;
     NovaBthDeviceInfoList *l = device_list(radio);
     DWORD e = ERROR_NOT_FOUND;
     for (DWORD i = 0; l && i < l->numOfDevices && e; i++)
-        if (l->deviceList[i].address == info->Address) { to_info(&l->deviceList[i], info); e = ERROR_SUCCESS; }
+        if (l->deviceList[i].address == info->Address.ullLong) { to_info(&l->deviceList[i], info); e = ERROR_SUCCESS; }
     if (l) HeapFree(GetProcessHeap(), 0, l);
     return e;
 }
@@ -341,26 +324,27 @@ static DWORD device_call(HANDLE radio, DWORD code, void *in, DWORD in_len, void 
     return e == ERROR_FILE_NOT_FOUND ? ERROR_NOT_FOUND : e;
 }
 
-BTAPI DWORD WINAPI BluetoothRemoveDevice(const ULONGLONG *addr)
+BTHAPI DWORD WINAPI BluetoothRemoveDevice(const BLUETOOTH_ADDRESS *addr)
 {
     if (!addr) return ERROR_INVALID_PARAMETER;
-    ULONGLONG a = *addr;
+    ULONGLONG a = addr->ullLong;
     return device_call(NULL, IOCTL_NOVABTH_REMOVE, &a, sizeof(a), NULL, 0);
 }
 
 /* ---- pairing and services ---- */
 
-BTAPI DWORD WINAPI BluetoothAuthenticateDeviceEx(HWND parent, HANDLE radio, DEVICE_INFO_ *info, void *oob, int requirements)
+BTHAPI DWORD WINAPI BluetoothAuthenticateDeviceEx(HWND parent, HANDLE radio, BLUETOOTH_DEVICE_INFO *info, BLUETOOTH_OOB_DATA_INFO *oob,
+                                               BLUETOOTH_AUTHENTICATION_REQUIREMENTS requirements)
 {
     (void)parent; (void)oob; (void)requirements;
     if (!info || info->dwSize != sizeof(*info)) return ERROR_INVALID_PARAMETER;
-    ULONGLONG a = info->Address;
+    ULONGLONG a = info->Address.ullLong;
     DWORD e = device_call(radio, IOCTL_NOVABTH_PAIR, &a, sizeof(a), NULL, 0);
     if (!e) info->fAuthenticated = info->fRemembered = TRUE;
     return e == ERROR_ACCESS_DENIED ? ERROR_NOT_AUTHENTICATED : e;
 }
 
-BTAPI DWORD WINAPI BluetoothAuthenticateDevice(HWND parent, HANDLE radio, DEVICE_INFO_ *info, const WCHAR *passkey, ULONG len)
+BTHAPI DWORD WINAPI BluetoothAuthenticateDevice(HWND parent, HANDLE radio, BLUETOOTH_DEVICE_INFO *info, const WCHAR *passkey, ULONG len)
 {
     (void)passkey; (void)len;                          /* (the host answers a PIN request with 0000) */
     return BluetoothAuthenticateDeviceEx(parent, radio, info, NULL, 0);
@@ -374,10 +358,10 @@ static BOOL uuid16_of(const GUID *g, USHORT *out)
     return !memcmp(&b, &g_base, sizeof(b)) && !(g->Data1 >> 16);
 }
 
-BTAPI DWORD WINAPI BluetoothEnumerateInstalledServices(HANDLE radio, const DEVICE_INFO_ *info, DWORD *count, GUID *out)
+BTHAPI DWORD WINAPI BluetoothEnumerateInstalledServices(HANDLE radio, const BLUETOOTH_DEVICE_INFO *info, DWORD *count, GUID *out)
 {
     if (!info || !count || info->dwSize != sizeof(*info)) return ERROR_INVALID_PARAMETER;
-    ULONGLONG a = info->Address;
+    ULONGLONG a = info->Address.ullLong;
     NovaBthServices s;
     union { ULONGLONG a; NovaBthServices s; } io;
     memset(&io, 0, sizeof(io));
@@ -395,12 +379,12 @@ BTAPI DWORD WINAPI BluetoothEnumerateInstalledServices(HANDLE radio, const DEVIC
     return out && n > room ? ERROR_MORE_DATA : ERROR_SUCCESS;
 }
 
-BTAPI DWORD WINAPI BluetoothSetServiceState(HANDLE radio, const DEVICE_INFO_ *info, const GUID *service, DWORD flags)
+BTHAPI DWORD WINAPI BluetoothSetServiceState(HANDLE radio, const BLUETOOTH_DEVICE_INFO *info, const GUID *service, DWORD flags)
 {
     USHORT u;
     if (!info || !service || info->dwSize != sizeof(*info)) return ERROR_INVALID_PARAMETER;
     if (!uuid16_of(service, &u)) return ERROR_SERVICE_DOES_NOT_EXIST;
-    NovaBthSetService q = { info->Address, u, (unsigned short)(flags & 1) };
+    NovaBthSetService q = { info->Address.ullLong, u, (unsigned short)(flags & 1) };
     DWORD e = device_call(radio, IOCTL_NOVABTH_SET_SERVICE, &q, sizeof(q), NULL, 0);
     return e == ERROR_NOT_FOUND ? ERROR_SERVICE_DOES_NOT_EXIST : e;
 }
@@ -496,14 +480,14 @@ static DWORD fill(const BYTE *p, ULONG n, SDP_ELEMENT_DATA_ *out)
     return ERROR_SUCCESS;
 }
 
-BTAPI DWORD WINAPI BluetoothSdpGetElementData(LPBYTE stream, ULONG n, SDP_ELEMENT_DATA_ *out)
+BTHAPI DWORD WINAPI BluetoothSdpGetElementData(LPBYTE stream, ULONG n, SDP_ELEMENT_DATA_ *out)
 {
     return fill(stream, n, out);
 }
 
 /* The elements of a sequence or alternative, one per call: *@pos is 0 to
  * start and then where the next one is */
-BTAPI DWORD WINAPI BluetoothSdpGetContainerElementData(LPBYTE stream, ULONG n, HANDLE *pos, SDP_ELEMENT_DATA_ *out)
+BTHAPI DWORD WINAPI BluetoothSdpGetContainerElementData(LPBYTE stream, ULONG n, HANDLE *pos, SDP_ELEMENT_DATA_ *out)
 {
     int t, si;
     const BYTE *d;
@@ -546,7 +530,7 @@ static DWORD walk(LPBYTE rec, ULONG n, int want, SDP_ENUM_CB_ cb, LPVOID param, 
     return want >= 0 ? ERROR_FILE_NOT_FOUND : ERROR_SUCCESS;
 }
 
-BTAPI DWORD WINAPI BluetoothSdpGetAttributeValue(LPBYTE rec, ULONG n, USHORT id, SDP_ELEMENT_DATA_ *out)
+BTHAPI DWORD WINAPI BluetoothSdpGetAttributeValue(LPBYTE rec, ULONG n, USHORT id, SDP_ELEMENT_DATA_ *out)
 {
     LPBYTE v = 0;
     ULONG vl = 0;
@@ -555,7 +539,7 @@ BTAPI DWORD WINAPI BluetoothSdpGetAttributeValue(LPBYTE rec, ULONG n, USHORT id,
     return e ? e : fill(v, vl, out);
 }
 
-BTAPI BOOL WINAPI BluetoothSdpEnumAttributes(LPBYTE rec, ULONG n, SDP_ENUM_CB_ cb, LPVOID param)
+BTHAPI BOOL WINAPI BluetoothSdpEnumAttributes(LPBYTE rec, ULONG n, SDP_ENUM_CB_ cb, LPVOID param)
 {
     if (!cb) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     DWORD e = walk(rec, n, -1, cb, param, 0, 0);

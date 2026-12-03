@@ -38,6 +38,7 @@ typedef struct {
     HIMAGELIST own_il;                      /* made from TB_ADDBITMAP bitmaps */
     int bmp_w, bmp_h;                       /* bitmap size */
     int btn_w, btn_h;                       /* explicit button size (TB_SETBUTTONSIZE), 0 = computed */
+    int min_btn_w, max_btn_w;                /* TB_SETBUTTONWIDTH constraints; 0 = unconstrained */
     HFONT font;
     DWORD ex;
     int hot, pressed, pressed_dd;           /* indices, -1 none */
@@ -45,6 +46,9 @@ typedef struct {
     int max_rows;
     HWND parent;                            /* where commands go */
     HWND tips;
+    BOOL unicode;                           /* TB_GET/SETUNICODEFORMAT */
+    COLORREF bk_color;                      /* CCM_SETBKCOLOR override */
+    BOOL bk_color_set;
     int pad_x, pad_y, pad_set;              /* TB_SETPADDING's (pad_set), else 7 x 3 at 96 DPI */
     int spacing_x, spacing_y;               /* between buttons (TB_SETMETRICS) */
 } TB;
@@ -135,6 +139,8 @@ static int btn_width(HWND h, TB *s, TBtn *b, int bw)
     }
     if ((b->style & BTNS_DROPDOWN) && (s->ex & TBSTYLE_EX_DRAWDDARROWS) && !(b->style & BTNS_WHOLEDROPDOWN)) w += DDARROW;
     else if (b->style & BTNS_WHOLEDROPDOWN) w += DDARROW - 4 * cc_k(h);
+    if (s->min_btn_w && w < s->min_btn_w) w = s->min_btn_w;
+    if (s->max_btn_w && w > s->max_btn_w) w = s->max_btn_w;
     return w;
 }
 
@@ -355,15 +361,13 @@ static void paint(HWND h, TB *s, HDC dc)
     RECT c;
     GetClientRect(h, &c);
     DWORD st = style_of(h);
-    if (!(st & TBSTYLE_TRANSPARENT)) {
-        NMCUSTOMDRAW cd;
-        memset(&cd, 0, sizeof(cd));
-        cd.dwDrawStage = CDDS_PREPAINT; cd.hdc = dc; cd.rc = c;
-        cc_fill(dc, &c, GetSysColor(COLOR_BTNFACE));
-    } else {
-        cc_fill(dc, &c, GetSysColor(COLOR_BTNFACE));
-    }
-    if (!(st & CCS_NODIVIDER)) { RECT d = { 0, 0, c.right, 1 }; cc_fill(dc, &d, RGB(225, 225, 225)); }
+    HANDLE theme = control_theme_open(h, L"TOOLBAR");
+    cc_fill(dc, &c, s->bk_color_set ? s->bk_color : GetSysColor(COLOR_BTNFACE));
+    /* The toolbar surface lives at the class level (part and state zero).
+     * TP_BUTTON only describes the individual buttons. */
+    if (!(st & TBSTYLE_TRANSPARENT) && !s->bk_color_set)
+        control_theme_background(theme, dc, 0, 0, &c);
+    if (!(st & CCS_NODIVIDER)) { RECT d = { 0, 0, c.right, 1 }; cc_fill(dc, &d, GetSysColor(COLOR_3DLIGHT)); }
     HGDIOBJ of = SelectObject(dc, s->font ? s->font : cc_font_for(h));
     SetBkMode(dc, TRANSPARENT);
     int iw, ih;
@@ -374,26 +378,65 @@ static void paint(HWND h, TB *s, HDC dc)
         if (IsRectEmpty(&b->r)) continue;
         RECT r = b->r;
         if (b->style & BTNS_SEP) {
-            if (!(b->state & TBSTATE_WRAP)) { RECT l = { (r.left + r.right) / 2, r.top + 3, (r.left + r.right) / 2 + 1, r.bottom - 3 }; cc_fill(dc, &l, RGB(210, 210, 210)); }
+            if (!(b->state & TBSTATE_WRAP) &&
+                !control_theme_background(theme, dc, st & CCS_VERT ? TP_SEPARATORVERT : TP_SEPARATOR, 0, &r)) {
+                RECT l = { (r.left + r.right) / 2, r.top + 3, (r.left + r.right) / 2 + 1, r.bottom - 3 };
+                cc_fill(dc, &l, GetSysColor(COLOR_3DSHADOW));
+            }
             continue;
         }
         BOOL enabled = (b->state & TBSTATE_ENABLED) != 0;
+        BOOL checked = (b->state & TBSTATE_CHECKED) != 0;
+        BOOL pressed = (b->state & TBSTATE_PRESSED) || (s->pressed == i && s->hot == i);
         BOOL down = (b->state & (TBSTATE_PRESSED | TBSTATE_CHECKED)) || (s->pressed == i && s->hot == i);
         BOOL hot = s->hot == i && enabled;
+        int state = !enabled || !IsWindowEnabled(h) ? TS_DISABLED : pressed ? TS_PRESSED :
+                    checked ? (hot ? TS_HOTCHECKED : TS_CHECKED) : hot ? TS_HOT : TS_NORMAL;
         RECT box = r;
         InflateRect(&box, -1, -1);
-        if (down) { cc_fill(dc, &box, (b->state & TBSTATE_CHECKED) && !hot ? RGB(204, 228, 247) : RGB(188, 220, 244)); cc_frame(dc, &box, RGB(122, 170, 213)); }
-        else if (hot) { cc_fill(dc, &box, RGB(229, 243, 255)); cc_frame(dc, &box, RGB(204, 232, 255)); }
-        else if (!flat) cc_frame(dc, &box, RGB(208, 208, 208));
-        RECT content = r;
         int dd = (b->style & BTNS_DROPDOWN) && (s->ex & TBSTYLE_EX_DRAWDDARROWS) && !(b->style & BTNS_WHOLEDROPDOWN);
+        RECT main = box;
+        int part = dd ? TP_SPLITBUTTON : TP_BUTTON;
+        if (dd) main.right = r.right - DDARROW;
+        /* Compact checked image buttons use the common native selected state. */
+        BOOL compact_checked = checked && !hot && !(b->style & BTNS_SHOWTEXT);
+        BOOL themed = !compact_checked && control_theme_background(theme, dc, part, state, &main);
+        if (!themed) {
+            part = TP_BUTTON;
+            themed = !compact_checked && dd && control_theme_background(theme, dc, part, state, &box);
+        }
+        if (!themed) {
+            if (checked && !hot && (b->style & BTNS_SHOWTEXT)) {
+                cc_fill(dc, &box, GetSysColor(COLOR_HIGHLIGHT));
+                cc_frame(dc, &box, GetSysColor(COLOR_HOTLIGHT));
+            } else if (checked && !hot) {
+                if (compact_checked) {
+                    HBRUSH brush = GetSysColorBrush(COLOR_3DLIGHT);
+                    HPEN pen = CreatePen(PS_SOLID, 1, GetSysColor(COLOR_3DLIGHT));
+                    if (brush && pen) {
+                        HGDIOBJ old_brush = SelectObject(dc, brush);
+                        HGDIOBJ old_pen = SelectObject(dc, pen);
+                        RoundRect(dc, box.left, box.top, box.right, box.bottom,
+                                  8 * cc_k(h), 8 * cc_k(h));
+                        SelectObject(dc, old_pen);
+                        SelectObject(dc, old_brush);
+                    } else cc_fill(dc, &box, GetSysColor(COLOR_3DLIGHT));
+                    if (pen) DeleteObject(pen);
+                } else cc_fill(dc, &box, GetSysColor(COLOR_3DLIGHT));
+            } else if (down) { cc_fill(dc, &box, GetSysColor(COLOR_HIGHLIGHT)); cc_frame(dc, &box, GetSysColor(COLOR_HOTLIGHT)); }
+            else if (hot) { cc_fill(dc, &box, GetSysColor(COLOR_3DLIGHT)); cc_frame(dc, &box, GetSysColor(COLOR_HOTLIGHT)); }
+            else if (!flat) cc_frame(dc, &box, GetSysColor(COLOR_3DSHADOW));
+        }
+        RECT content = r;
         if (dd || (b->style & BTNS_WHOLEDROPDOWN)) {
             RECT a = { r.right - DDARROW, r.top, r.right, r.bottom };
-            if (dd && (hot || down)) { RECT l = { a.left, box.top + 2, a.left + 1, box.bottom - 2 }; cc_fill(dc, &l, RGB(160, 190, 220)); }
-            cc_arrow(dc, &a, 1, enabled ? RGB(60, 60, 60) : RGB(160, 160, 160));
+            if (!control_theme_background(theme, dc, dd ? TP_SPLITBUTTONDROPDOWN : TP_DROPDOWNBUTTONGLYPH, state, &a)) {
+                if (dd && (hot || down)) { RECT l = { a.left, box.top + 2, a.left + 1, box.bottom - 2 }; cc_fill(dc, &l, GetSysColor(COLOR_HOTLIGHT)); }
+                cc_arrow(dc, &a, 1, enabled ? GetSysColor(COLOR_BTNTEXT) : GetSysColor(COLOR_GRAYTEXT));
+            }
             content.right = a.left;
         }
-        if (down) OffsetRect(&content, 1, 1);
+        if (pressed) OffsetRect(&content, 1, 1);
         const WCHAR *t = btn_text(s, b);
         int show_text = t && t[0] && s->max_rows != 0 && (!(st & TBSTYLE_LIST) || !(s->ex & TBSTYLE_EX_MIXEDBUTTONS) || (b->style & BTNS_SHOWTEXT));
         HIMAGELIST il = !enabled && s->dis_il ? s->dis_il : hot && s->hot_il ? s->hot_il : s->il;
@@ -407,7 +450,8 @@ static void paint(HWND h, TB *s, HDC dc)
         }
         if (il && b->image >= 0 && b->image != -2) il_draw(il, b->image, dc, ix, iy, ILD_TRANSPARENT | (!enabled && !s->dis_il ? ILD_BLEND50 : 0));
         if (show_text) {
-            SetTextColor(dc, enabled ? GetSysColor(COLOR_BTNTEXT) : GetSysColor(COLOR_GRAYTEXT));
+            COLORREF tc = enabled ? GetSysColor(COLOR_BTNTEXT) : GetSysColor(COLOR_GRAYTEXT);
+            SetTextColor(dc, themed ? control_theme_color(theme, part, state, TMT_TEXTCOLOR, tc) : tc);
             RECT tr = content;
             UINT fl = DT_SINGLELINE | DT_END_ELLIPSIS | ((st & TBSTYLE_NOPREFIX) || (b->style & BTNS_NOPREFIX) ? DT_NOPREFIX : 0);
             if (st & TBSTYLE_LIST) { tr.left = (il && b->image >= 0) ? ix + iw + 4 * cc_k(h) : content.left + padx(h, s); fl |= DT_VCENTER | DT_LEFT; }
@@ -415,6 +459,7 @@ static void paint(HWND h, TB *s, HDC dc)
             DrawTextW(dc, t, -1, &tr, fl);
         }
     }
+    control_theme_close(theme);
     SelectObject(dc, of);
 }
 
@@ -509,6 +554,7 @@ LRESULT CALLBACK ToolbarProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         s->bmp_w = 16; s->bmp_h = 15;
         s->hot = s->pressed = -1;
         s->max_rows = 1;
+        s->unicode = TRUE;
         ctl_set(h, s);
         return DefWindowProcW(h, msg, wp, lp);
     case WM_CREATE: autosize(h, s); return 0;
@@ -522,6 +568,7 @@ LRESULT CALLBACK ToolbarProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return DefWindowProcW(h, msg, wp, lp);
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: { PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); paint(h, s, dc); EndPaint(h, &ps); return 0; }
+    case WM_ENABLE: InvalidateRect(h, NULL, FALSE); return 0;
     case WM_PRINTCLIENT: paint(h, s, (HDC)wp); return 0;
     case WM_SIZE: layout(h, s); InvalidateRect(h, NULL, TRUE); return 0;
     case WM_SETFONT: s->font = (HFONT)wp; layout(h, s); if (lp) InvalidateRect(h, NULL, TRUE); return 0;
@@ -579,6 +626,11 @@ LRESULT CALLBACK ToolbarProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_NOTIFY: case WM_COMMAND: { HWND p = GetParent(h); return p ? SendMessageW(p, msg, wp, lp) : 0; }
 
     case TB_BUTTONSTRUCTSIZE: return 0;
+    case CCM_SETBKCOLOR:
+        s->bk_color = (COLORREF)lp;
+        s->bk_color_set = TRUE;
+        InvalidateRect(h, NULL, TRUE);
+        return TRUE;
     case TB_SETBITMAPSIZE: s->bmp_w = LOWORD(lp) ? LOWORD(lp) : 16; s->bmp_h = HIWORD(lp) ? HIWORD(lp) : 15; layout(h, s); return TRUE;
     case TB_SETBUTTONSIZE: s->btn_w = LOWORD(lp); s->btn_h = HIWORD(lp); layout(h, s); InvalidateRect(h, NULL, TRUE); return TRUE;
     case TB_GETBUTTONSIZE: { int bw, bh; base_size(h, s, &bw, &bh); return MAKELONG(bw, bh); }
@@ -651,7 +703,17 @@ LRESULT CALLBACK ToolbarProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case TB_GETEXTENDEDSTYLE: return (LRESULT)s->ex;
     case TB_SETMAXTEXTROWS: s->max_rows = (int)wp; layout(h, s); InvalidateRect(h, NULL, TRUE); return TRUE;
     case TB_GETTEXTROWS: return s->max_rows;
-    case TB_SETBUTTONWIDTH: return TRUE;
+    case TB_SETBUTTONWIDTH: {
+        int min_width = LOWORD(lp), max_width = HIWORD(lp);
+        /* wParam is reserved by TB_SETBUTTONWIDTH; callers pass the bounds
+         * in the low/high words of lParam. */
+        if (min_width > max_width) return FALSE;
+        s->min_btn_w = min_width;
+        s->max_btn_w = max_width;
+        layout(h, s);
+        InvalidateRect(h, NULL, TRUE);
+        return TRUE;
+    }
     case TB_SETINDENT: s->indent = (int)wp; layout(h, s); InvalidateRect(h, NULL, TRUE); return TRUE;
     case TB_SETPARENT: { HWND o = notify_target(h, s); s->parent = (HWND)wp; return (LRESULT)o; }
     case TB_SETTOOLTIPS: s->tips = (HWND)wp; return 0;
@@ -720,7 +782,8 @@ LRESULT CALLBACK ToolbarProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     }
     case TB_CUSTOMIZE: return 0;
     case TB_SETLISTGAP_: return 0;
-    case TB_SETUNICODEFORMAT_: case TB_GETUNICODEFORMAT_: return TRUE;
+    case TB_SETUNICODEFORMAT_: { BOOL old = s->unicode; s->unicode = wp != 0; return old; }
+    case TB_GETUNICODEFORMAT_: return s->unicode;
     }
     return DefWindowProcW(h, msg, wp, lp);
 }

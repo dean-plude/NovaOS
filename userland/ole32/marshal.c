@@ -974,7 +974,11 @@ WINOLEAPI_(HRESULT) CoMarshalInterface(IStream *s, REFIID riid, IUnknown *p, DWO
     if (custom_marshaler(p, riid, ctx, pvctx, flags, &mar, &clsid)) {
         BYTE b[48];
         DWORD v = OBJREF_SIGNATURE, size = 0, zero = 0;
-        mar->lpVtbl->GetMarshalSizeMax(mar, riid, p, ctx, pvctx, flags, &size);
+        HRESULT hr = mar->lpVtbl->GetMarshalSizeMax(mar, riid, p, ctx, pvctx, flags, &size);
+        if (FAILED(hr)) {
+            mar->lpVtbl->Release(mar);
+            return hr;
+        }
         CopyMemory(b, &v, 4);
         v = OBJREF_CUSTOM;
         CopyMemory(b + 4, &v, 4);
@@ -982,7 +986,7 @@ WINOLEAPI_(HRESULT) CoMarshalInterface(IStream *s, REFIID riid, IUnknown *p, DWO
         CopyMemory(b + 24, &clsid, 16);
         CopyMemory(b + 40, &zero, 4);
         CopyMemory(b + 44, &size, 4);
-        HRESULT hr = s->lpVtbl->Write(s, b, 48, 0);
+        hr = s->lpVtbl->Write(s, b, 48, 0);
         if (SUCCEEDED(hr)) hr = mar->lpVtbl->MarshalInterface(mar, s, riid, p, ctx, pvctx, flags);
         mar->lpVtbl->Release(mar);
         return hr;

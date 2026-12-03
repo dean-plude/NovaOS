@@ -21,6 +21,19 @@ with OVMF in separate jobs:
 | OS tests (devices 1/3, 2/3, 3/3) | `--suite devices --shard I/3`: one boot per device or machine, a third of the boots in each job so the whole suite stays well under the 60-minute limit ([below](#the-devices-suite)) |
 | Graphics tests (OpenGL, Direct3D) | `--suite graphics`: Direct2D, DirectWrite, OpenGL, Direct3D 9/11/12, DirectComposition on Mesa, DXVK, VKD3D-Proton and Venus ([ci.md](ci.md#what-the-network-and-graphics-suites-run)) |
 
+CI, nightly and release use the dedicated Ring 3 desktop selected by a
+fresh local build. They verify the image manifest against the exact commit
+and profile. The suite driver negotiates serial capture with the Win32
+Terminal over ConPTY and accepts the legacy protocol for historical baseline
+images. Desktop replays and current coverage are recorded in the
+[Ring 3 migration status](WM_RING3_MIGRATION_STATUS.md).
+
+When testing a device suite against an alternate image, pass the matching
+`--iso`, `--kernel` and `--loader` if their names or locations differ from
+the image's sibling files `kernel.elf` and `bootx64.efi`. Without `--iso`, the
+runner creates one from those boot files. CI passes its verified `nova.iso`
+directly so the removable-media tests exercise the published artifact.
+
 **Build and boot-test** passes when the build and every OS test job
 passed, the compatibility smoke and the performance budget included.
 A pull request that changes only Markdown, files under `docs/` or `LICENSE`
@@ -86,9 +99,10 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   in a console window and through a pseudo console gives the same
   cells), `conptytest` (a terminal host types into, resizes and exits an
   interactive `cmd.exe` through `CreatePseudoConsole`), `guitest auto`,
-  `inputtest` (side buttons, horizontal wheel, volume keys), `usbcheck`
-  (media keys, AC Pan, pen pressure, tilt and twist, virtio pens and
-  tablets), `anitest` (animated cursors and program pointers),
+  `nova-wm.exe` denies role registration when launched from the
+  Terminal, `inputtest` (side buttons, horizontal wheel, volume keys),
+  `usbcheck` (media keys, AC Pan, pen pressure, tilt and twist, virtio
+  pens and tablets), `anitest` (animated cursors and program pointers),
   `cursortest` (system pointers, SetSystemCursor, cursors at the display
   scale), `bmpcurtest` (1-, 4-, 8- and 16-bit DIB sections, cursors from
   bitmaps with alpha or monochrome masks), `pentest` (a pen as
@@ -106,8 +120,11 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   process see; user32's controls, menus, scroll bars, dialogs, metrics
   and fonts at 192 DPI; per-thread awareness contexts; controls and
   dialogs rescaled when a window's DPI changes, comctl32 at 192 DPI, and
-  coordinates converted between awareness contexts), `disptest`,
-  `icutest` (ICU and locales, 64- and 32-bit), `apiinfotest`
+  coordinates converted between awareness contexts), `appbartest`
+  (canonical app-bar registration, stacked work-area reservations,
+  notifications and HWND cleanup), `windowenumtest` (USER32 enumeration
+  across desktop processes), `disptest`, `icutest` (ICU and locales, 64-
+  and 32-bit), `apiinfotest`
   (Windows.Foundation.Metadata.ApiInformation: API contracts, types,
   members; 64- and 32-bit), `comptest` (Windows.UI.Composition: visuals,
   colour, surface and linear gradient brushes, a desktop window target,

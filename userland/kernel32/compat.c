@@ -70,8 +70,11 @@ K32 BOOL WINAPI SetFileTime(HANDLE h, const FILETIME *created, const FILETIME *a
 /* DOS date/time <-> FILETIME (the DOS side is local time; NovaOS keeps UTC) */
 K32 BOOL WINAPI FileTimeToDosDateTime(const FILETIME *f, LPWORD date, LPWORD time)
 {
+    if (!f || !date || !time) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    FILETIME local;
     SYSTEMTIME st;
-    if (!FileTimeToSystemTime(f, &st) || st.wYear < 1980 || st.wYear > 2107) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!FileTimeToLocalFileTime(f, &local) || !FileTimeToSystemTime(&local, &st) ||
+        st.wYear < 1980 || st.wYear > 2107) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     *date = (WORD)((st.wYear - 1980) << 9 | st.wMonth << 5 | st.wDay);
     *time = (WORD)(st.wHour << 11 | st.wMinute << 5 | st.wSecond / 2);
     return TRUE;
@@ -79,7 +82,9 @@ K32 BOOL WINAPI FileTimeToDosDateTime(const FILETIME *f, LPWORD date, LPWORD tim
 
 K32 BOOL WINAPI DosDateTimeToFileTime(WORD date, WORD time, LPFILETIME f)
 {
+    if (!f) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     SYSTEMTIME st;
+    FILETIME local;
     memset(&st, 0, sizeof(st));
     st.wYear = (WORD)(1980 + (date >> 9));
     st.wMonth = (WORD)((date >> 5) & 15);
@@ -87,7 +92,8 @@ K32 BOOL WINAPI DosDateTimeToFileTime(WORD date, WORD time, LPFILETIME f)
     st.wHour = (WORD)(time >> 11);
     st.wMinute = (WORD)((time >> 5) & 63);
     st.wSecond = (WORD)((time & 31) * 2);
-    return SystemTimeToFileTime(&st, f);
+    if (!SystemTimeToFileTime(&st, &local)) return FALSE;
+    return LocalFileTimeToFileTime(&local, f);
 }
 
 /* -----------------------------------------------------------------------
@@ -366,17 +372,24 @@ BOOL k32_find_close_stream(HANDLE h)
  * directory (or its subtree) changes; FindNextChangeNotification re-arms it */
 K32 HANDLE WINAPI FindFirstChangeNotificationW(LPCWSTR path, BOOL sub, DWORD filter)
 {
-    (void)filter;
     DWORD a = GetFileAttributesW(path);
     if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY)) { SetLastError(ERROR_PATH_NOT_FOUND); return INVALID_HANDLE_VALUE; }
     HANDLE e = CreateEventW(0, TRUE, FALSE, 0);
     if (!e) return INVALID_HANDLE_VALUE;
     HANDLE d = CreateFileW(path, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0,
                            OPEN_EXISTING, 0x02000000 /* FILE_FLAG_BACKUP_SEMANTICS */, 0);
-    if (d != INVALID_HANDLE_VALUE) {
-        NtNovaWatchDirectory(d, sub ? TRUE : FALSE, e, 0);
-        CloseHandle(d);
+    if (d == INVALID_HANDLE_VALUE) {
+        CloseHandle(e);
+        return INVALID_HANDLE_VALUE;
     }
+    NTSTATUS status = NtNovaWatchDirectory(d, sub ? TRUE : FALSE, e, 0);
+    CloseHandle(d);
+    if (!NT_SUCCESS(status)) {
+        CloseHandle(e);
+        SetLastError(ERROR_NOT_SUPPORTED);
+        return INVALID_HANDLE_VALUE;
+    }
+    (void)filter; /* directory notifications currently report every entry change */
     return e;
 }
 K32 HANDLE WINAPI FindFirstChangeNotificationA(LPCSTR path, BOOL sub, DWORD filter)
@@ -1999,7 +2012,8 @@ K32 BOOL WINAPI GetNumberOfConsoleMouseButtons(LPDWORD n) { *n = 2; return TRUE;
  * separate threads carrying its byte streams to and from the host's pipes.
  * ----------------------------------------------------------------------- */
 #define PSEUDO_MAGIC 0x4350594Eu
-enum { CON_PSEUDO_CREATE = 32, CON_PSEUDO_RESIZE, CON_PSEUDO_INPUT, CON_PSEUDO_OUTPUT, CON_PSEUDO_EOF };   /* (kernel/um/um_syscall.c) */
+enum { CON_PSEUDO_CREATE = 32, CON_PSEUDO_RESIZE, CON_PSEUDO_INPUT, CON_PSEUDO_OUTPUT,
+       CON_PSEUDO_EOF, CON_PSEUDO_VERIFY };   /* (kernel/um/um_syscall.c) */
 
 typedef struct {
     DWORD magic;
@@ -2074,18 +2088,9 @@ static void pseudo_close_handles(PseudoConsole *p)
     if (p->output) CloseHandle(p->output);
 }
 
-K32 HRESULT WINAPI CreatePseudoConsole(COORD size, HANDLE in, HANDLE out, DWORD flags, HPCON *pc)
+/* Takes ownership of the supplied console handle. */
+static HRESULT pseudo_start(HANDLE console, HANDLE in, HANDLE out, HPCON *pc)
 {
-    if (pc) *pc = 0;
-    if (!pc || size.X <= 0 || size.Y <= 0 || (flags & ~1u) ||
-        GetFileType(in) != FILE_TYPE_PIPE || GetFileType(out) != FILE_TYPE_PIPE)
-        return E_INVALIDARG;
-
-    ULONG packed = (USHORT)size.X | (ULONG)(USHORT)size.Y << 16;
-    HANDLE console = 0;
-    NTSTATUS s = NtNovaConsole(0, CON_PSEUDO_CREATE, &console, packed, 0);
-    if (!NT_SUCCESS(s)) return HRESULT_FROM_WIN32(RtlNtStatusToDosError(s));
-
     PseudoConsole *p = zalloc(sizeof(*p));
     if (!p) { CloseHandle(console); return E_OUTOFMEMORY; }
     p->magic = PSEUDO_MAGIC;
@@ -2118,6 +2123,7 @@ K32 HRESULT WINAPI CreatePseudoConsole(COORD size, HANDLE in, HANDLE out, DWORD 
         DWORD error = GetLastError();
         pseudo_release(p);
         __atomic_store_n(&p->closing, 1, __ATOMIC_RELEASE);
+        NtNovaConsole(console, CON_PSEUDO_EOF, 0, 1, 0);
         if (p->input) { CloseHandle(p->input); p->input = 0; }
         if (p->in_console) { CloseHandle(p->in_console); p->in_console = 0; }
         if (p->console) { CloseHandle(p->console); p->console = 0; }
@@ -2127,6 +2133,36 @@ K32 HRESULT WINAPI CreatePseudoConsole(COORD size, HANDLE in, HANDLE out, DWORD 
     CloseHandle(t);
     *pc = (HPCON)p;
     return S_OK;
+}
+
+K32 HRESULT WINAPI CreatePseudoConsole(COORD size, HANDLE in, HANDLE out, DWORD flags, HPCON *pc)
+{
+    if (pc) *pc = 0;
+    if (!pc || size.X <= 0 || size.Y <= 0 || (flags & ~1u) ||
+        GetFileType(in) != FILE_TYPE_PIPE || GetFileType(out) != FILE_TYPE_PIPE)
+        return E_INVALIDARG;
+
+    ULONG packed = (USHORT)size.X | (ULONG)(USHORT)size.Y << 16;
+    HANDLE console = 0;
+    NTSTATUS s = NtNovaConsole(0, CON_PSEUDO_CREATE, &console, packed, 0);
+    if (!NT_SUCCESS(s)) return HRESULT_FROM_WIN32(RtlNtStatusToDosError(s));
+    return pseudo_start(console, in, out, pc);
+}
+
+/* Private Terminal host entry point. The broker populated this process's
+ * handle table; the ordinary ConPTY pipe pumps serve the existing console. */
+K32 HRESULT WINAPI NovaAdoptPseudoConsole(HANDLE console, HANDLE in, HANDLE out, HPCON *pc)
+{
+    if (pc) *pc = 0;
+    if (!pc || GetFileType(in) != FILE_TYPE_PIPE || GetFileType(out) != FILE_TYPE_PIPE)
+        return E_INVALIDARG;
+    NTSTATUS s = NtNovaConsole(console, CON_PSEUDO_VERIFY, 0, 0, 0);
+    if (!NT_SUCCESS(s)) return HRESULT_FROM_WIN32(RtlNtStatusToDosError(s));
+    HANDLE owned;
+    HANDLE self = GetCurrentProcess();
+    if (!DuplicateHandle(self, console, self, &owned, 0, FALSE, DUPLICATE_SAME_ACCESS))
+        return HRESULT_FROM_WIN32(GetLastError());
+    return pseudo_start(owned, in, out, pc);
 }
 
 K32 HRESULT WINAPI ResizePseudoConsole(HPCON h, COORD size)

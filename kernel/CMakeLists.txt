@@ -198,6 +198,9 @@ set(KERNEL_C_SOURCES
     net/wfp.c
     net/firewall.c
     um/um.c
+    um/um_wm.c
+    $<$<BOOL:${NOVA_WM_SCENE_TEST}>:um/um_wm_target.c>
+    $<$<OR:$<BOOL:${NOVA_WM_SCENE_TEST}>,$<BOOL:${NOVA_WM_SCANOUT_DIAG}>,$<BOOL:${NOVA_WM_GL_SCANOUT_DIAG}>>:um/um_scanout_turn.c>
     um/um_console.c
     um/um_syscall.c
     um/um_thread.c
@@ -217,10 +220,12 @@ set(KERNEL_C_SOURCES
     um/um_driver.c
     um/um_registry.c
     um/um_accounts.c
+    um/um_appx.c
     um/um_crash.c
     um/um_eventlog.c
     um/um_security.c
     ke/main.c
+    ke/bootsplash.c
     ke/version.c
     ke/printf.c
     ke/scheduler.c
@@ -242,6 +247,7 @@ set(KERNEL_C_SOURCES
     nt/ci.c
     nt/cng.c
     nt/ci_roots.c
+    nt/diagnostics.c
     nt/dma.c
     nt/dxgkrnl.c
     nt/etw.c
@@ -289,34 +295,68 @@ set(KERNEL_C_SOURCES
     fs/ramfs.c
     fs/fsec.c
     gdi/gdi.c
+    gdi/raster.c
+    gdi/present.c
     gdi/syscursor.c
+    gdi/memory.c
     gdi/png.c
     gdi/icon.c
     gdi/font_inter.c
     wm/wm.c
+    wm/frame.c
+    wm/geometry.c
+    $<$<BOOL:${NOVA_WM_SCENE_TEST}>:wm/geometry_txn.c>
+    wm/stack_policy.c
+    $<$<BOOL:${NOVA_WM_SCENE_TEST}>:wm/show_desktop.c>
+    $<$<BOOL:${NOVA_WM_SCENE_TEST}>:wm/focus_txn.c>
+    $<$<BOOL:${NOVA_WM_SCENE_TEST}>:wm/position_txn.c>
+    $<$<BOOL:${NOVA_WM_SCENE_TEST}>:wm/activation_txn.c>
+    $<$<BOOL:${NOVA_WM_SCENE_TEST}>:wm/visibility_txn.c>
+    $<$<BOOL:${NOVA_WM_SCENE_TEST}>:wm/modal_txn.c>
+    wm/client_surface.c
+    wm/platform.c
+    wm/scene.c
     wm/desktop.c
+    wm/dock_view.c
+    wm/dock_snapshot_view.c
+    wm/switcher_view.c
+    wm/menu_view.c
+    wm/start_search_view.c
+    wm/start_home_view.c
     wm/logon.c
     wm/consent.c
     wm/wallpaper.c
+    wm/wallpaper_view.c
+    wm/workspace_view.c
     wm/clipboard.c
     wm/input.c
     wm/kbdlayout.c
     wm/tablet.c
     apps/apps.c
+    apps/ui_scroll_view.c
+    apps/icon_view.c
     apps/terminal.c
+    apps/terminal_view.c
     apps/explorer.c
+    apps/explorer_view.c
     apps/notepad.c
+    apps/notepad_view.c
     apps/settings.c
+    apps/settings_view.c
     apps/netsh_fw.c
     apps/settings_firewall.c
     apps/settings_bluetooth.c
     apps/settings_apps.c
     apps/iconset.c
     apps/calendar.c
+    apps/calendar_view.c
     apps/photos.c
+    apps/photos_view.c
     apps/store.c
+    apps/store_view.c
     apps/setup.c
     apps/welcome.c
+    apps/welcome_view.c
     lib/string.c
 )
 
@@ -376,17 +416,191 @@ file(GLOB_RECURSE USERLAND_DEPS CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/../tools/drivertest/*"
     "${CMAKE_CURRENT_SOURCE_DIR}/../tools/kmdf/*"
     "${CMAKE_CURRENT_SOURCE_DIR}/../tools/umdf/*"
+    # build_userland.py compiles these vendored inputs through XAML/MSVC hooks;
+    # they must invalidate USERLAND_C just like sources under userland/.
+    "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/microsoft-ui-xaml/*.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/microsoft-ui-xaml/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/microsoft-ui-xaml/*.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/microsoft-ui-xaml/*.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/microsoft-ui-xaml/*.inl"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/microsoft-ui-xaml/*.idl"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/microsoft-ui-xaml/*.xaml"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/microsoft-ui-xaml/*.man"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/microsoft-ui-xaml/*.proj"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/microsoft-ui-xaml/*.rc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/microsoft-ui-xaml/*.def"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/microsoft-ui-xaml/*.vcxproj"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/microsoft-ui-xaml/*.props"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/microsoft-ui-xaml/*.targets"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/wil/include/*.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/wil/include/*.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/wil/include/*.inl"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/wil/include/*.inc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/msstl/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/msstl/*.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/msstl/*.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/msstl/*.inl"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/msstl/inc/*"
     "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/netsurf/*.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/netsurf/*.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/vkd3d-shader/*.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/vkd3d-shader/*.h")
 set(USERLAND_C "${CMAKE_CURRENT_BINARY_DIR}/userland_files.c")
+set(USERLAND_WM_FLAGS)
+if(NOVA_WM_SURFACES_ONLY)
+    list(APPEND USERLAND_WM_FLAGS --wm-surfaces-only)
+endif()
 add_custom_command(
     OUTPUT  "${USERLAND_C}"
     COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tools/build_userland.py"
-            "${CMAKE_CURRENT_BINARY_DIR}/userland" "${USERLAND_C}"
+            ${USERLAND_WM_FLAGS} "${CMAKE_CURRENT_BINARY_DIR}/userland" "${USERLAND_C}"
             "${CMAKE_CURRENT_SOURCE_DIR}/ke/syscall.h"
     DEPENDS ${USERLAND_DEPS}
+            "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/cascadia/CascadiaMono-Regular.ttf"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_hardware_diagnostics.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../userland/programs/hardware_diagnostics.manifest"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../userland/programs/themetest.manifest"
+            ${VTERM_SOURCES}
+            "${VTERM_DIR}/include/vterm.h"
+            "${VTERM_DIR}/include/vterm_keycodes.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_calendar.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_welcome.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/welcome_view.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/welcome_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_store.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_update_device.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_appx_deployment.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_tcpip_config.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/store_view.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/store_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/store_chrome.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/store_catalog.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_notepad.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_novarun_console.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/notepad_view.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/notepad_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/notepad_model.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/notepad_painter.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/notepad_edit.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/ui_button.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_tray.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_dock.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_start_search.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_switcher.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_shell_switcher_geometry.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/switcher_view.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/switcher_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/menu_view.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/menu_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_context_menu.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/start_search_view.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/start_search_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/start_home_view.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/start_home_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_backdrop.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_wallpaper.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_workspace.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_desktop_icon_layout.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_desktop_workspace_layout.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_shell_dock_geometry.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/wallpaper_view.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/wallpaper_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wallpaper_theme.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/workspace_view.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/workspace_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_start_home.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_icon.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/icon_view.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/icon_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/dock_snapshot_view.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/glyph_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/dock_view.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/dock_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/shell_style.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/calendar_view.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/calendar_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/calendar_month.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/palette.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_surface.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_scene.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_scene_frames.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_target.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_geometry.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/geometry.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/geometry.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/geometry_txn.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/geometry_txn.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_focus.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_terminal.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/terminal_view.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/terminal_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/terminal_style.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_explorer.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_scroll.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/file_browser_glyph_points.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/file_browser_glyphs.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/explorer_chrome.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/explorer_layout.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/explorer_view.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/explorer_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_settings.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_view.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/network_prompt_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_display_layout.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_navigation.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_storage.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_time.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_printers.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_firewall.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_bluetooth.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_wifi.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_accounts.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_icons.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/stock_icon_art.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/calendar_icon.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/bluetooth_glyph.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/printer_glyph.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_photos.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/photos_view.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/photos_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/photos_chrome.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/gdi/image_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/ui_scroll_view.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/apps/ui_scroll_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/focus_txn.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/focus_txn.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_position.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/position_txn.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/position_txn.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_activation.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_gui_activation.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_gui_windows.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_gui_shell.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/activation_txn.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/activation_txn.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_visibility.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_gui_visibility.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/visibility_txn.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/visibility_txn.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_modal.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/modal_txn.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/modal_txn.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_capture.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_click.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/show_desktop.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_show_desktop.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/stack_policy.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/stack_policy.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/frame.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/frame.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/gdi/raster.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/gdi/raster.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/gdi/gdi.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/gdi/memory.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/gdi/font.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/gdi/font_inter.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/../tools/build_userland.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/../tools/build_netsurf.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/../tools/bundle_firefox.py"
@@ -398,6 +612,14 @@ list(APPEND KERNEL_C_SOURCES "${USERLAND_C}")
 add_library(kernel_objects OBJECT ${KERNEL_C_SOURCES})
 target_compile_options(kernel_objects PRIVATE ${KERNEL_CFLAGS})
 target_compile_definitions(kernel_objects PRIVATE
+    $<$<BOOL:${NOVA_WM_ROLE_TEST}>:NOVA_WM_ROLE_TEST>
+    $<$<BOOL:${NOVA_WM_DISPLAY_TEST}>:NOVA_WM_DISPLAY_TEST>
+    $<$<BOOL:${NOVA_WM_SCENE_TEST}>:NOVA_WM_SCENE_TEST>
+    $<$<BOOL:${NOVA_WM_SURFACES_ONLY}>:NOVA_WM_SURFACES_ONLY>
+    $<$<BOOL:${NOVA_WM_SCANOUT_DIAG}>:NOVA_WM_SCANOUT_DIAG>
+    $<$<BOOL:${NOVA_WM_GL_SCANOUT_DIAG}>:NOVA_WM_GL_SCANOUT_DIAG>
+    $<$<BOOL:${NOVA_WM_GL_SCENE_DIAG}>:NOVA_WM_GL_SCENE_DIAG>
+    $<$<BOOL:${NOVA_WM_GL_SOFTWARE_FIRST}>:NOVA_WM_GL_SOFTWARE_FIRST>
     "MBEDTLS_CONFIG_FILE=\"mbedtls_nova_config.h\"")
 target_include_directories(kernel_objects PRIVATE ${KERNEL_INCLUDE_DIRS})
 
@@ -425,23 +647,20 @@ add_custom_target(asm_objects DEPENDS ${ASM_OBJECTS})
 # Link
 # -------------------------------------------------------------------------
 
-# Build the linker flags
-set(KERNEL_LINK_FLAGS
+if(IS_CLANG)
+    # Clang's bare ELF driver can delegate linking to the host GCC, which
+    # cannot link x86-64 on an ARM host. Use the ELF linker directly.
+    find_program(KERNEL_LINKER NAMES ld.lld REQUIRED)
+    set(KERNEL_LINK_FLAGS -m elf_x86_64)
+else()
+    set(KERNEL_LINKER "${CMAKE_C_COMPILER}")
+    set(KERNEL_LINK_FLAGS -nostdlib -no-pie)
+endif()
+list(APPEND KERNEL_LINK_FLAGS
     -T "${CMAKE_CURRENT_SOURCE_DIR}/linker.ld"
-    -nostdlib
     -static
-    -no-pie
     -z max-page-size=0x1000
 )
-
-if(IS_CLANG)
-    list(APPEND KERNEL_LINK_FLAGS
-        -target x86_64-unknown-none-elf
-    )
-endif()
-
-# Convert to string for use in custom command
-string(JOIN " " KERNEL_LINK_FLAGS_STR ${KERNEL_LINK_FLAGS})
 
 # Archive C objects into a static library so the linker gets one argument
 add_library(kernel_c_lib STATIC $<TARGET_OBJECTS:kernel_objects>)
@@ -459,7 +678,7 @@ set(KSYMS_S "${CMAKE_CURRENT_BINARY_DIR}/ksyms.S")
 set(KSYMS_O "${CMAKE_CURRENT_BINARY_DIR}/ksyms.o")
 add_custom_command(
     OUTPUT  "${CMAKE_CURRENT_BINARY_DIR}/kernel.elf"
-    COMMAND ${CMAKE_C_COMPILER}
+    COMMAND "${KERNEL_LINKER}"
             ${KERNEL_LINK_FLAGS}
             -o "${CMAKE_CURRENT_BINARY_DIR}/kernel_nosyms.elf"
             ${ASM_OBJECTS}
@@ -468,7 +687,7 @@ add_custom_command(
             "${CMAKE_CURRENT_BINARY_DIR}/kernel_nosyms.elf" "${KSYMS_S}"
     COMMAND ${CMAKE_C_COMPILER} $<$<BOOL:${IS_CLANG}>:-target> $<$<BOOL:${IS_CLANG}>:x86_64-unknown-none-elf>
             -c "${KSYMS_S}" -o "${KSYMS_O}"
-    COMMAND ${CMAKE_C_COMPILER}
+    COMMAND "${KERNEL_LINKER}"
             ${KERNEL_LINK_FLAGS}
             -o "${CMAKE_CURRENT_BINARY_DIR}/kernel.elf"
             ${ASM_OBJECTS}
@@ -479,6 +698,7 @@ add_custom_command(
     DEPENDS
             ${ASM_OBJECTS}
             kernel_c_lib
+            "${KERNEL_LINKER}"
             "${CMAKE_CURRENT_SOURCE_DIR}/linker.ld"
             "${CMAKE_CURRENT_SOURCE_DIR}/../tools/mkksyms.py"
     COMMENT "Linking kernel.elf (twice: the second with its symbol table)"

@@ -187,6 +187,11 @@ typedef struct { int iLow, iHigh; } PBRANGE, *PPBRANGE;
 #define TTF_SUBCLASS 0x0010
 #define TTF_TRACK 0x0020
 #define TTF_ABSOLUTE 0x0080
+#define TTF_DI_SETITEM 0x8000
+#define TTDT_AUTOMATIC 0
+#define TTDT_RESHOW 1
+#define TTDT_AUTOPOP 2
+#define TTDT_INITIAL 3
 #define TTM_ACTIVATE (WM_USER + 1)
 #define TTM_SETDELAYTIME (WM_USER + 3)
 #define TTM_ADDTOOLW (WM_USER + 50)
@@ -200,6 +205,7 @@ typedef struct { int iLow, iHigh; } PBRANGE, *PPBRANGE;
 #define TTM_TRACKPOSITION (WM_USER + 18)
 #define TTM_SETMAXTIPWIDTH (WM_USER + 24)
 #define TTM_POP (WM_USER + 28)
+#define TTM_GETDELAYTIME (WM_USER + 21)
 #define TTN_FIRST (0u - 520u)
 #define TTN_GETDISPINFOW (TTN_FIRST - 10)
 #define TTN_GETDISPINFOA (TTN_FIRST - 0)
@@ -208,6 +214,7 @@ typedef struct { int iLow, iHigh; } PBRANGE, *PPBRANGE;
 #define TTN_POP (TTN_FIRST - 2)
 typedef struct tagTOOLINFOW { UINT cbSize, uFlags; HWND hwnd; UINT_PTR uId; RECT rect; HINSTANCE hinst; LPWSTR lpszText; LPARAM lParam; void *lpReserved; } TTTOOLINFOW, TOOLINFOW, *LPTOOLINFOW;
 typedef struct tagNMTTDISPINFOW { NMHDR hdr; LPWSTR lpszText; WCHAR szText[80]; HINSTANCE hinst; UINT uFlags; LPARAM lParam; } NMTTDISPINFOW, *LPNMTTDISPINFOW, TOOLTIPTEXTW;
+typedef struct tagNMTTDISPINFOA { NMHDR hdr; LPSTR lpszText; CHAR szText[80]; HINSTANCE hinst; UINT uFlags; LPARAM lParam; } NMTTDISPINFOA, *LPNMTTDISPINFOA, TOOLTIPTEXTA;
 
 /* ---- up-down ---- */
 #define UDS_WRAP 0x0001
@@ -337,9 +344,14 @@ typedef struct tagTCITEMW { UINT mask; DWORD dwState, dwStateMask; LPWSTR pszTex
 #define HDF_SORTDOWN 0x0200
 #define HDF_IMAGE 0x0800
 #define HDM_FIRST 0x1200
+#define HDM_SETUNICODEFORMAT 0x2005
+#define HDM_GETUNICODEFORMAT 0x2006
 #define HDM_GETITEMCOUNT (HDM_FIRST + 0)
+#define HDM_INSERTITEMA (HDM_FIRST + 1)
 #define HDM_INSERTITEMW (HDM_FIRST + 10)
 #define HDM_DELETEITEM (HDM_FIRST + 2)
+#define HDM_GETITEMA (HDM_FIRST + 3)
+#define HDM_SETITEMA (HDM_FIRST + 4)
 #define HDM_GETITEMW (HDM_FIRST + 11)
 #define HDM_SETITEMW (HDM_FIRST + 12)
 #define HDM_LAYOUT (HDM_FIRST + 5)
@@ -351,6 +363,14 @@ typedef struct tagTCITEMW { UINT mask; DWORD dwState, dwStateMask; LPWSTR pszTex
 #define HDM_GETORDERARRAY (HDM_FIRST + 17)
 #define HDM_SETORDERARRAY (HDM_FIRST + 18)
 #define HDN_FIRST (0u - 300u)
+#define HDN_ITEMCHANGINGA (HDN_FIRST - 0)
+#define HDN_ITEMCHANGEDA (HDN_FIRST - 1)
+#define HDN_ITEMCLICKA (HDN_FIRST - 2)
+#define HDN_ITEMDBLCLICKA (HDN_FIRST - 3)
+#define HDN_DIVIDERDBLCLICKA (HDN_FIRST - 5)
+#define HDN_BEGINTRACKA (HDN_FIRST - 6)
+#define HDN_ENDTRACKA (HDN_FIRST - 7)
+#define HDN_TRACKA (HDN_FIRST - 8)
 #define HDN_ITEMCHANGINGW (HDN_FIRST - 20)
 #define HDN_ITEMCHANGEDW (HDN_FIRST - 21)
 #define HDN_ITEMCLICKW (HDN_FIRST - 22)
@@ -359,9 +379,11 @@ typedef struct tagTCITEMW { UINT mask; DWORD dwState, dwStateMask; LPWSTR pszTex
 #define HDN_ENDTRACKW (HDN_FIRST - 27)
 #define HDN_TRACKW (HDN_FIRST - 28)
 typedef struct _HD_ITEMW { UINT mask; int cxy; LPWSTR pszText; HBITMAP hbm; int cchTextMax, fmt; LPARAM lParam; int iImage, iOrder; UINT type; void *pvFilter; UINT state; } HDITEMW, *LPHDITEMW;
+typedef struct _HD_ITEMA { UINT mask; int cxy; LPSTR pszText; HBITMAP hbm; int cchTextMax, fmt; LPARAM lParam; int iImage, iOrder; UINT type; void *pvFilter; UINT state; } HDITEMA, *LPHDITEMA;
 typedef struct _HD_LAYOUT { RECT *prc; WINDOWPOS *pwpos; } HDLAYOUT, *LPHDLAYOUT;
 typedef struct _HD_HITTESTINFO { POINT pt; UINT flags; int iItem; } HDHITTESTINFO, *LPHDHITTESTINFO;
 typedef struct tagNMHEADERW { NMHDR hdr; int iItem, iButton; HDITEMW *pitem; } NMHEADERW, *LPNMHEADERW;
+typedef struct tagNMHEADERA { NMHDR hdr; int iItem, iButton; HDITEMA *pitem; } NMHEADERA, *LPNMHEADERA;
 #define HHT_ONHEADER 0x0002
 #define HHT_ONDIVIDER 0x0004
 #define HHT_NOWHERE 0x0001
@@ -456,12 +478,24 @@ typedef struct tagNMHEADERW { NMHDR hdr; int iItem, iButton; HDITEMW *pitem; } N
 #define LVFI_WRAP 0x0020
 #define LVSICF_NOINVALIDATEALL 0x00000001
 #define LVSICF_NOSCROLL 0x00000002
+#define LVM_FIRST 0x1000
 #define LV_VIEW_ICON 0
 #define LV_VIEW_DETAILS 1
 #define LV_VIEW_SMALLICON 2
 #define LV_VIEW_LIST 3
 #define LV_VIEW_TILE 4
-#define LVM_FIRST 0x1000
+#define LVTVIM_TILESIZE 0x00000001
+#define LVTVIM_COLUMNS 0x00000002
+#define LVTVIM_LABELMARGIN 0x00000004
+#define LVTVIF_AUTOSIZE 0x00000000
+#define LVTVIF_FIXEDWIDTH 0x00000001
+#define LVTVIF_FIXEDHEIGHT 0x00000002
+#define LVTVIF_FIXEDSIZE 0x00000003
+#define LVTVIF_EXTENDED 0x00000004
+#define LVM_SETTILEVIEWINFO (LVM_FIRST + 162)
+#define LVM_GETTILEVIEWINFO (LVM_FIRST + 163)
+#define LVM_SETTILEINFO (LVM_FIRST + 164)
+#define LVM_GETTILEINFO (LVM_FIRST + 165)
 #define LVM_GETBKCOLOR (LVM_FIRST + 0)
 #define LVM_SETBKCOLOR (LVM_FIRST + 1)
 #define LVM_GETIMAGELIST (LVM_FIRST + 2)
@@ -571,6 +605,8 @@ typedef struct tagNMHEADERW { NMHDR hdr; int iItem, iButton; HDITEMW *pitem; } N
 #define LVN_MARQUEEBEGIN (LVN_FIRST - 56)
 #define LVN_GETINFOTIPW (LVN_FIRST - 58)
 typedef struct tagLVITEMW { UINT mask; int iItem, iSubItem; UINT state, stateMask; LPWSTR pszText; int cchTextMax, iImage; LPARAM lParam; int iIndent, iGroupId; UINT cColumns; PUINT puColumns; int *piColFmt; int iGroup; } LVITEMW, *LPLVITEMW;
+typedef struct tagLVTILEVIEWINFO { UINT cbSize, dwMask, dwFlags; SIZE sizeTile; int cLines; RECT rcLabelMargin; } LVTILEVIEWINFO, *PLVTILEVIEWINFO;
+typedef struct tagLVTILEINFO { UINT cbSize; int iItem; UINT cColumns; PUINT puColumns; int *piColFmt; int iGroupId; } LVTILEINFO, *PLVTILEINFO;
 typedef struct tagLVCOLUMNW { UINT mask; int fmt, cx; LPWSTR pszText; int cchTextMax, iSubItem, iImage, iOrder, cxMin, cxDefault, cxIdeal; } LVCOLUMNW, *LPLVCOLUMNW;
 typedef struct tagLVHITTESTINFO { POINT pt; UINT flags; int iItem, iSubItem, iGroup; } LVHITTESTINFO, *LPLVHITTESTINFO;
 typedef struct tagLVFINDINFOW { UINT flags; LPCWSTR psz; LPARAM lParam; POINT pt; UINT vkDirection; } LVFINDINFOW, *LPFINDINFOW;
@@ -768,6 +804,7 @@ typedef struct tagNMTVGETINFOTIPW { NMHDR hdr; LPWSTR pszText; int cchTextMax; H
 #define TreeView_GetNextItem(h, i, c) ((HTREEITEM)SendMessageW((h), TVM_GETNEXTITEM, (WPARAM)(c), (LPARAM)(i)))
 #define TreeView_GetChild(h, i) TreeView_GetNextItem(h, i, TVGN_CHILD)
 #define TreeView_GetNextSibling(h, i) TreeView_GetNextItem(h, i, TVGN_NEXT)
+#define TreeView_GetNextSelected(h, i) TreeView_GetNextItem(h, i, TVGN_NEXTSELECTED)
 #define TreeView_GetParent(h, i) TreeView_GetNextItem(h, i, TVGN_PARENT)
 #define TreeView_GetRoot(h) TreeView_GetNextItem(h, NULL, TVGN_ROOT)
 #define TreeView_GetSelection(h) TreeView_GetNextItem(h, NULL, TVGN_CARET)
@@ -866,6 +903,8 @@ typedef struct tagNMTVGETINFOTIPW { NMHDR hdr; LPWSTR pszText; int cchTextMax; H
 #define TB_GETSTYLE (WM_USER + 57)
 #define TB_GETBUTTONSIZE (WM_USER + 58)
 #define TB_SETBUTTONWIDTH (WM_USER + 59)
+#define TB_SETUNICODEFORMAT CCM_SETUNICODEFORMAT
+#define TB_GETUNICODEFORMAT CCM_GETUNICODEFORMAT
 #define TB_SETMAXTEXTROWS (WM_USER + 60)
 #define TB_GETTEXTROWS (WM_USER + 61)
 #define TB_GETHOTITEM (WM_USER + 71)
@@ -902,6 +941,8 @@ typedef struct {
 #define TBN_HOTITEMCHANGE (TBN_FIRST - 13)
 #define TBN_GETINFOTIPW (TBN_FIRST - 19)
 #define TBDDRET_DEFAULT 0
+#define TBDDRET_NODEFAULT 1
+#define TBDDRET_TREAT 2
 #define TBIF_IMAGE 0x00000001
 #define TBIF_TEXT 0x00000002
 #define TBIF_STATE 0x00000004
@@ -984,7 +1025,12 @@ typedef struct tagREBARINFO { UINT cbSize, fMask; HIMAGELIST himl; } REBARINFO, 
 #define CBEIF_OVERLAY 0x00000008
 #define CBEIF_INDENT 0x00000010
 #define CBEIF_LPARAM 0x00000020
+#define CBEM_INSERTITEMA (WM_USER + 1)
+#define CBEM_SETITEMA (WM_USER + 5)
+#define CBEM_GETITEMA (WM_USER + 4)
 #define CBEM_INSERTITEMW (WM_USER + 11)
+#define CBEM_SETUNICODEFORMAT 0x2005
+#define CBEM_GETUNICODEFORMAT 0x2006
 #define CBEM_SETIMAGELIST (WM_USER + 2)
 #define CBEM_GETIMAGELIST (WM_USER + 3)
 #define CBEM_DELETEITEM CB_DELETESTRING
@@ -998,10 +1044,12 @@ typedef struct tagREBARINFO { UINT cbSize, fMask; HIMAGELIST himl; } REBARINFO, 
 #define CBEM_SETITEMW (WM_USER + 12)
 #define CBEM_GETITEMW (WM_USER + 13)
 #define CBEN_FIRST (0u - 800u)
+#define CBEN_GETDISPINFOA (CBEN_FIRST - 0)
 #define CBEN_GETDISPINFOW (CBEN_FIRST - 7)
 #define CBEN_INSERTITEM (CBEN_FIRST - 1)
 #define CBEN_DELETEITEM (CBEN_FIRST - 2)
 #define CBEN_BEGINEDIT (CBEN_FIRST - 4)
+#define CBEN_ENDEDITA (CBEN_FIRST - 5)
 #define CBEN_ENDEDITW (CBEN_FIRST - 6)
 #define CBENF_KILLFOCUS 1
 #define CBENF_RETURN 2
@@ -1009,8 +1057,12 @@ typedef struct tagREBARINFO { UINT cbSize, fMask; HIMAGELIST himl; } REBARINFO, 
 #define CBENF_DROPDOWN 4
 typedef struct tagCOMBOBOXEXITEMW { UINT mask; INT_PTR iItem; LPWSTR pszText; int cchTextMax, iImage, iSelectedImage, iOverlay, iIndent; LPARAM lParam; } COMBOBOXEXITEMW, *PCOMBOBOXEXITEMW;
 typedef const COMBOBOXEXITEMW *PCCOMBOEXITEMW;
+typedef struct tagCOMBOBOXEXITEMA { UINT mask; INT_PTR iItem; LPSTR pszText; int cchTextMax, iImage, iSelectedImage, iOverlay, iIndent; LPARAM lParam; } COMBOBOXEXITEMA, *PCOMBOBOXEXITEMA;
+typedef const COMBOBOXEXITEMA *PCCOMBOEXITEMA;
 typedef struct { NMHDR hdr; COMBOBOXEXITEMW ceItem; } NMCOMBOBOXEXW, *PNMCOMBOBOXEXW;
+typedef struct { NMHDR hdr; COMBOBOXEXITEMA ceItem; } NMCOMBOBOXEXA, *PNMCOMBOBOXEXA;
 typedef struct { NMHDR hdr; BOOL fChanged; int iNewSelection; WCHAR szText[260]; int iWhy; } NMCBEENDEDITW, *PNMCBEENDEDITW;
+typedef struct { NMHDR hdr; BOOL fChanged; int iNewSelection; CHAR szText[260]; int iWhy; } NMCBEENDEDITA, *PNMCBEENDEDITA;
 
 /* ---- property sheets ---- */
 #define PSP_DEFAULT 0x00000000
@@ -1125,6 +1177,7 @@ CCAPI_ void WINAPI InitCommonControls(void);
 CCAPI_ BOOL WINAPI InitCommonControlsEx(const INITCOMMONCONTROLSEX *icc);
 CCAPI_ HIMAGELIST WINAPI ImageList_Create(int cx, int cy, UINT flags, int initial, int grow);
 CCAPI_ BOOL WINAPI ImageList_Destroy(HIMAGELIST h);
+CCAPI_ BOOL WINAPI ImageList_SetIconSize(HIMAGELIST h, int cx, int cy);
 CCAPI_ int WINAPI ImageList_Add(HIMAGELIST h, HBITMAP img, HBITMAP mask);
 CCAPI_ int WINAPI ImageList_AddMasked(HIMAGELIST h, HBITMAP img, COLORREF mask);
 CCAPI_ int WINAPI ImageList_ReplaceIcon(HIMAGELIST h, int i, HICON icon);

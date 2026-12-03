@@ -3,6 +3,7 @@
  * WS_VSCROLL) and the SCROLLBAR control, drawn and tracked alike
  */
 #include "u32.h"
+#include <nova_control_theme.h>
 
 #define SBW 17
 
@@ -69,6 +70,11 @@ static int g_press_bar;
 
 enum { P_NONE = -1, P_A1, P_PAGE1, P_THUMB, P_PAGE2, P_A2 };
 
+static int scroll_state(int enabled, int part, int pressed, int hot)
+{
+    return !enabled ? SCRBS_DISABLED : part == pressed ? SCRBS_PRESSED : part == hot ? SCRBS_HOT : SCRBS_NORMAL;
+}
+
 void sb_draw(Wnd *w, HDC dc, int bar, const RECT *r, int vert)
 {
     ScrollBar *s = bar_of(w, bar);
@@ -78,6 +84,7 @@ void sb_draw(Wnd *w, HDC dc, int bar, const RECT *r, int vert)
     Geo g = geometry(s, len, th);
     int en = usable(s) && !(w->style & WS_DISABLED);
     int pressed = g_press_wnd == w && g_press_bar == bar ? g_press_part : P_NONE;
+    int hot = s->hot - 1;
     COLORREF bg = 0xF0F0F0;
     fill_rect(dc, r, bg);
     RECT a1, a2, thumb;
@@ -91,11 +98,52 @@ void sb_draw(Wnd *w, HDC dc, int bar, const RECT *r, int vert)
         SetRect(&thumb, r->left + g.th0, r->top + 1, r->left + g.th1, r->bottom - 1);
     }
     int a1en = en && !(s->arrows & ESB_DISABLE_LTUP), a2en = en && !(s->arrows & ESB_DISABLE_RTDN);
-    if (pressed == P_A1) fill_rect(dc, &a1, 0x606060);
-    if (pressed == P_A2) fill_rect(dc, &a2, 0x606060);
-    draw_arrow(dc, &a1, vert ? 0 : 2, pressed == P_A1 ? 0xFFFFFF : a1en ? 0x606060 : 0xBFBFBF);
-    draw_arrow(dc, &a2, vert ? 1 : 3, pressed == P_A2 ? 0xFFFFFF : a2en ? 0x606060 : 0xBFBFBF);
-    if (g.th1 > g.th0 && en) fill_rect(dc, &thumb, pressed == P_THUMB ? 0x606060 : 0xCDCDCD);
+    HANDLE theme = bar == SB_CTL ? control_theme_open(w->h, L"SCROLLBAR")
+                                 : control_theme_open_nc(w->h, L"SCROLLBAR");
+    if (theme) {
+        RECT before = *r, after = *r;
+        int split = g.th1 > g.th0 ? g.th0 : g.t1;
+        int end = g.th1 > g.th0 ? g.th1 : split;
+        if (vert) {
+            before.top = a1.bottom; before.bottom = r->top + split;
+            after.top = r->top + end; after.bottom = a2.top;
+        } else {
+            before.left = a1.right; before.right = r->left + split;
+            after.left = r->left + end; after.right = a2.left;
+        }
+        if (!IsRectEmpty(&before))
+            control_theme_background(theme, dc, vert ? SBP_UPPERTRACKVERT : SBP_UPPERTRACKHORZ,
+                                     scroll_state(en, P_PAGE1, pressed, hot), &before);
+        if (!IsRectEmpty(&after))
+            control_theme_background(theme, dc, vert ? SBP_LOWERTRACKVERT : SBP_LOWERTRACKHORZ,
+                                     scroll_state(en, P_PAGE2, pressed, hot), &after);
+    }
+    int state1 = (vert ? ABS_UPNORMAL : ABS_LEFTNORMAL) + scroll_state(a1en, P_A1, pressed, hot) - 1;
+    int state2 = (vert ? ABS_DOWNNORMAL : ABS_RIGHTNORMAL) + scroll_state(a2en, P_A2, pressed, hot) - 1;
+    if (!control_theme_background(theme, dc, SBP_ARROWBTN, state1, &a1)) {
+        if (pressed == P_A1) fill_rect(dc, &a1, 0x606060);
+        draw_arrow(dc, &a1, vert ? 0 : 2, pressed == P_A1 ? 0xFFFFFF : a1en ? 0x606060 : 0xBFBFBF);
+    }
+    if (!control_theme_background(theme, dc, SBP_ARROWBTN, state2, &a2)) {
+        if (pressed == P_A2) fill_rect(dc, &a2, 0x606060);
+        draw_arrow(dc, &a2, vert ? 1 : 3, pressed == P_A2 ? 0xFFFFFF : a2en ? 0x606060 : 0xBFBFBF);
+    }
+    if (g.th1 > g.th0 && en) {
+        int state = scroll_state(en, P_THUMB, pressed, hot);
+        RECT full = thumb;
+        InflateRect(&full, vert ? 1 : 0, vert ? 0 : 1);
+        if (control_theme_background(theme, dc, vert ? SBP_THUMBBTNVERT : SBP_THUMBBTNHORZ, state, &full)) {
+            int grip = vert ? SBP_GRIPPERVERT : SBP_GRIPPERHORZ;
+            SIZE size;
+            if (control_theme_size(theme, dc, grip, state, &size) &&
+                size.cx <= full.right - full.left && size.cy <= full.bottom - full.top) {
+                RECT centered = { (full.left + full.right - size.cx) / 2, (full.top + full.bottom - size.cy) / 2, 0, 0 };
+                centered.right = centered.left + size.cx; centered.bottom = centered.top + size.cy;
+                control_theme_background(theme, dc, grip, state, &centered);
+            }
+        } else fill_rect(dc, &thumb, pressed == P_THUMB ? 0x606060 : 0xCDCDCD);
+    }
+    control_theme_close(theme);
 }
 
 static void redraw_bar(Wnd *w, int bar)
@@ -127,7 +175,7 @@ static void show_bar(Wnd *w, int bar, int show)
 static int set_info(Wnd *w, int bar, const SCROLLINFO *si, BOOL redraw)
 {
     ScrollBar *s = bar_of(w, bar);
-    if (!s || !si) return 0;
+    if (!s || !si || si->cbSize != sizeof(*si)) return 0;
     if (si->fMask & SIF_RANGE) { s->min = si->nMin; s->max = si->nMax; if (s->max < s->min) s->max = s->min; }
     if (si->fMask & SIF_PAGE) { s->page = (int)si->nPage; if (s->page < 0) s->page = 0; if (s->page > s->max - s->min + 1) s->page = s->max - s->min + 1; }
     if (si->fMask & SIF_POS) s->pos = si->nPos;
@@ -154,7 +202,7 @@ USERAPI BOOL GetScrollInfo(HWND h, int bar, LPSCROLLINFO si)
 {
     Wnd *w = W(h);
     ScrollBar *s = w ? bar_of(w, bar) : NULL;
-    if (!s || !si) return FALSE;
+    if (!s || !si || si->cbSize != sizeof(*si)) return FALSE;
     if (si->fMask & SIF_RANGE) { si->nMin = s->min; si->nMax = s->max; }
     if (si->fMask & SIF_PAGE) si->nPage = (UINT)s->page;
     if (si->fMask & SIF_POS) si->nPos = s->pos;
@@ -290,6 +338,21 @@ static int part_at(Wnd *w, int bar, POINT pt, Geo *gout)
     return P_NONE;
 }
 
+void sb_hover(Wnd *w, int bar, const POINT *pt)
+{
+    ScrollBar *s = bar_of(w, bar);
+    if (!s) return;
+    int part = pt ? part_at(w, bar, *pt, NULL) + 1 : 0;
+    if (part != s->hot) {
+        if (!s->hot && part) {
+            TRACKMOUSEEVENT track = { sizeof(track), TME_LEAVE | (bar == SB_CTL ? 0 : TME_NONCLIENT), w->h, 0 };
+            TrackMouseEvent(&track);
+        }
+        s->hot = part;
+        redraw_bar(w, bar);
+    }
+}
+
 static void send_scroll(Wnd *w, int bar, int code, int pos)
 {
     UINT msg = (bar == SB_VERT || (bar == SB_CTL && (w->style & SBS_VERT))) ? WM_VSCROLL : WM_HSCROLL;
@@ -318,7 +381,9 @@ void sb_track(Wnd *w, int bar, POINT pt)
     int grab = (vert ? pt.y - r.top : pt.x - r.left) - g.th0;
     g_press_wnd = w; g_press_bar = bar; g_press_part = part;
     s->track = s->pos;
-    s->tracking = 1;
+    /* Only a thumb drag owns a temporary position. Page and line
+     * scrolling must paint the position set by the application's handler. */
+    s->tracking = part == P_THUMB;
     SetCapture(h);
     redraw_bar(w, bar);
     if (part != P_THUMB) send_scroll(w, bar, codes[part], 0);
@@ -332,12 +397,11 @@ void sb_track(Wnd *w, int bar, POINT pt)
         }
         if (!W_quiet(h)) break;
         if (m.message == WM_QUIT) { PostQuitMessage((int)m.wParam); break; }
-        if (m.message >= WM_MOUSEFIRST && m.message <= WM_MOUSELAST && m.hwnd == h) {
+        if ((m.message == WM_MOUSEMOVE || m.message == WM_LBUTTONUP) && m.hwnd == h) {
             cur.x = (short)LOWORD(m.lParam); cur.y = (short)HIWORD(m.lParam);
             ClientToScreen(h, &cur);
             if (m.message == WM_LBUTTONUP) break;
             if (m.message == WM_MOUSEMOVE && part == P_THUMB) {
-                int len = vert ? r.bottom - r.top : r.right - r.left;
                 int track = g.t1 - g.t0, tl = g.th1 - g.th0;
                 int p = (vert ? cur.y - r.top : cur.x - r.left) - grab - g.t0;
                 int mp = max_pos(s);
@@ -347,7 +411,6 @@ void sb_track(Wnd *w, int bar, POINT pt)
                 /* far outside: back to where it started */
                 int far = vert ? (cur.x < r.left - 140 || cur.x > r.right + 140) : (cur.y < r.top - 140 || cur.y > r.bottom + 140);
                 if (far) np = s->pos;
-                (void)len;
                 if (np != s->track) {
                     s->track = np;
                     send_scroll(w, bar, SB_THUMBTRACK, np);
@@ -355,9 +418,7 @@ void sb_track(Wnd *w, int bar, POINT pt)
                     redraw_bar(w, bar);
                 }
             }
-            continue;
-        }
-        if (m.message && m.message != WM_TIMER) {
+        } else if (m.message && m.message != WM_TIMER) {
             if (m.message >= WM_KEYFIRST && m.message <= WM_KEYLAST) {
                 if (m.message == WM_KEYDOWN && m.wParam == VK_ESCAPE) break;
                 continue;
@@ -365,8 +426,7 @@ void sb_track(Wnd *w, int bar, POINT pt)
             DispatchMessageW(&m);
         }
         if (part != P_THUMB && GetTickCount64() >= next) {
-            Geo g2;
-            int now = part_at(w, bar, cur, &g2);
+            int now = part_at(w, bar, cur, NULL);
             if (now == part) send_scroll(w, bar, codes[part], 0);
             next = GetTickCount64() + 50;
             if (!W_quiet(h)) break;
@@ -375,8 +435,10 @@ void sb_track(Wnd *w, int bar, POINT pt)
     if (W_quiet(h)) {
         if (part == P_THUMB) send_scroll(w, bar, SB_THUMBPOSITION, s->track);
         if (W_quiet(h)) send_scroll(w, bar, SB_ENDSCROLL, 0);
-        s = bar_of(w, bar);
-        if (s && W_quiet(h)) s->tracking = 0;
+        if (W_quiet(h)) {
+            s = bar_of(w, bar);
+            if (s) s->tracking = 0;
+        }
     }
     g_press_wnd = NULL; g_press_part = P_NONE;
     if (GetCapture() == h) ReleaseCapture();
@@ -407,6 +469,14 @@ LRESULT CALLBACK ScrollBarProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         EndPaint(h, &ps);
         return 0;
     }
+    case WM_MOUSEMOVE: {
+        if (w->style & (SBS_SIZEGRIP | SBS_SIZEBOX)) return 0;
+        POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
+        ClientToScreen(h, &pt);
+        sb_hover(w, SB_CTL, &pt);
+        return 0;
+    }
+    case WM_MOUSELEAVE: sb_hover(w, SB_CTL, NULL); return 0;
     case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: {
         if (w->style & (SBS_SIZEGRIP | SBS_SIZEBOX)) return 0;
         POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };

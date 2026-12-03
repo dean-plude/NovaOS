@@ -266,7 +266,10 @@ static HRESULT STDMETHODCALLTYPE t_qi(Target *t, REFIID riid, void **out)
         InterlockedIncrement(&t->ref);
         return S_OK;
     }
-    if (IsEqualIID(riid, &IID_ID2D1GdiInteropRenderTarget) && t->mdc) {
+    /* Direct2D exposes the interop interface on render targets even when a
+     * particular target cannot provide a GDI-compatible DC; that capability
+     * is reported by GetDC rather than QueryInterface. */
+    if (IsEqualIID(riid, &IID_ID2D1GdiInteropRenderTarget)) {
         *out = &t->gdi_vtbl;
         InterlockedIncrement(&t->ref);
         return S_OK;

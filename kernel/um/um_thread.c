@@ -1467,11 +1467,37 @@ typedef struct {
     PADDR *frames;
     RamNode *file;                  /* file-backed: written back on unmap, flush and destruction */
     bool writable;
+    bool view_readonly;             /* um_map_frames_view: immutable permission ceiling */
     void (*release)(void *);        /* foreign frames (device memory): not ours to free; */
     void *release_ctx;              /* release(release_ctx) when the section goes */
     UINT8 *meta;                    /* a shared GPU resource's description (um_section_ioctl), or NULL */
     UINT32 meta_n;
 } UmSection;
+
+static bool section_view_readonly(const UmRegion *r)
+{
+    if (!r || !r->section || r->section->type != UO_SECTION || !r->section->ptr) return false;
+    return ((const UmSection *)r->section->ptr)->view_readonly;
+}
+
+bool um_section_view_write_allowed(const UmRegion *r)
+{
+    return !section_view_readonly(r);
+}
+
+bool um_section_view_protect_allowed(const UmRegion *r, UINT32 protect)
+{
+    if (!section_view_readonly(r)) return true;
+    switch (protect & 0xFF) {
+    case 0x04: /* PAGE_READWRITE */
+    case 0x08: /* PAGE_WRITECOPY */
+    case 0x40: /* PAGE_EXECUTE_READWRITE */
+    case 0x80: /* PAGE_EXECUTE_WRITECOPY */
+        return false;
+    default:
+        return true;
+    }
+}
 
 /* File-backed sections hold a copy of the file: it is filled at creation
  * and written back (whole) while the file is still there. Programs that
@@ -1553,21 +1579,43 @@ UINT64 um_section_frames(UmProcess *p, const PADDR *frames, UINT64 n, UINT64 siz
     return h;
 }
 
-/* A view of the pages @f (@n of them; copied) mapped straight into
- * process @p, with no handle: the WDDM kernel's CPU mappings (um_d3dkmt.c:
- * Lock2, a monitored fence's value).  release(ctx) when the view goes
- * (um_unmap_view_at, or the process's end).  The view's address, or 0. */
+/* A view of the pages @f (@n of them; copied) mapped straight into process
+ * @p, with no handle: the WDDM kernel's CPU mappings (um_d3dkmt.c: Lock2, a
+ * monitored fence's value). Ownership of the caller's release(ctx) reference
+ * transfers on entry: release is called exactly once, either when the view
+ * goes (um_unmap_view_at or process teardown) or before this function returns
+ * 0. The caller must not release that reference after any failed call. The
+ * view's address, or 0. */
 UINT64 um_map_frames_view(UmProcess *p, const PADDR *frames, UINT64 n, UINT32 prot, void (*release)(void *), void *ctx)
 {
+    UINT64 max_pages = UINT64_MAX / PAGE_SIZE;
+    if (!p || !frames || !n || n > max_pages || n > SIZE_MAX / sizeof(PADDR) ||
+        (prot & ~0xFFu) || ((prot & 0xFFu) != 0x02 && (prot & 0xFFu) != 0x04)) {
+        if (release) release(ctx);
+        return 0;
+    }
+    for (UINT64 i = 0; i < n; ++i) {
+        if (!frames[i] || (frames[i] & (PAGE_SIZE - 1))) {
+            if (release) release(ctx);
+            return 0;
+        }
+    }
+
     UmSection *sec = kzalloc(sizeof(*sec));
     PADDR *f = sec ? kmalloc(sizeof(PADDR) * n) : NULL;
     UmObject *o = f ? ob_new(UO_SECTION) : NULL;
-    if (!o) { kfree(f); kfree(sec); return 0; }
+    if (!o) {
+        kfree(f);
+        kfree(sec);
+        if (release) release(ctx);
+        return 0;
+    }
     memcpy(f, frames, sizeof(PADDR) * n);
     sec->size = n * PAGE_SIZE;
     sec->npages = n;
     sec->frames = f;
     sec->writable = (prot & 0xFF) != 0x02;
+    sec->view_readonly = (prot & 0xFF) == 0x02;
     sec->release = release;
     sec->release_ctx = ctx;
     o->ptr = sec;
@@ -1580,7 +1628,7 @@ UINT64 um_map_frames_view(UmProcess *p, const PADDR *frames, UINT64 n, UINT32 pr
     if (reg && !um_map_frames(p, base, f, n, prot)) { um_region_remove(p, reg); reg = NULL; }
     if (reg) reg->section = o;                              /* the view keeps the reference */
     um_unlock_excl(&p->lock);
-    if (!reg) { um_ob_unref(o); return 0; }                 /* (release(ctx) runs: the caller's reference went) */
+    if (!reg) { um_ob_unref(o); return 0; }                 /* section destruction consumes release(ctx) */
     return base;
 }
 

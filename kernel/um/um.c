@@ -28,12 +28,20 @@
 #include "../fs/drives.h"
 #include "../drivers/audio.h"
 #include "../wm/kbdlayout.h"
+#include "../wm/logon.h"
+#include "../wm/consent.h"
 #include "../fs/bootlog.h"
 #include "../fs/bootfiles.h"
 #include "../fs/reset.h"
 #include "../arch/x86_64/idt.h"
 #include "../net/wfp.h"
 #include "um_internal.h"
+#include "../../include/nova_appx_deployment.h"
+#ifdef NOVA_WM_SURFACES_ONLY
+#include "um_scanout_turn.h"
+#include "../fs/recovery.h"
+#include "../fs/setup.h"
+#endif
 #include "../ke/syscall.h"
 #include "../ke/scheduler.h"
 #include "../ke/waitq.h"
@@ -812,6 +820,9 @@ static bool copy_pages(UmProcess *p, UINT64 va, void *buf, UINT64 n, bool to_use
 {
     UINT8 *b = buf;
     while (n) {
+        /* Kernel-mediated writes must not bypass an immutable mapped-view
+         * permission just because they use the physical map. */
+        if (to_user && !um_section_view_write_allowed(um_region_find(p, va))) return false;
         pte_t *e = walk(p->pml4, va, false);
         UINT64 off = va & 0xFFF, chunk = PAGE_SIZE - off;
         if (chunk > n) chunk = n;
@@ -1044,6 +1055,7 @@ UmRegion *um_region_add(UmProcess *p, UINT64 base, UINT64 size, UINT32 protect, 
     r->protect = protect;
     r->image = image;
     r->placeholder = false;
+    r->gui_slot = 0;
     r->section = NULL;
     return r;
 }
@@ -1617,36 +1629,68 @@ static bool known_dll(const char *name)
 /* A packaged program's frameworks: when its folder is an installed
  * package's (C:\Programs\WindowsApps\<full name>\...), the folders of the
  * framework packages it depends on, in its manifest's order, as appx
- * recorded them (HKLM\...\AppModel\PackageRepository: Packages\<full
- * name>\Dependencies names their families, Families\<family> each one's
- * installed Path).  Windows' loader searches a packaged process's package
- * graph the same way.  Looked up once, at its first DLL. */
-#define PKG_REPO "Machine\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AppModel\\PackageRepository"
+ * recorded them. New deployments record exact versions in the protected
+ * graph of the process token's user. Existing deployments resolve their
+ * original machine family mapping. Looked up once, at its first DLL. */
+#define PKG_REPO "Machine\\" NOVA_APPX_MACHINE_REPO
+static bool appx_path_equal(const char *a, const char *b)
+{
+    while (*a && *b) {
+        char x = *a++, y = *b++;
+        if (x >= 'A' && x <= 'Z') x += 'a' - 'A';
+        if (y >= 'A' && y <= 'Z') y += 'a' - 'A';
+        if (x != y) return false;
+    }
+    return !*a && !*b;
+}
+
+bool UmAppxGraphUses(const char *path)
+{
+    bool used = false;
+    plock();
+    for (int i = 0; i < UM_MAX_PROCS && !used; i++) {
+        UmProcess *p = g_procs[i];
+        if (!p || p->exited) continue;
+        for (int j = 0; j < p->npkg_dirs && !used; j++)
+            used = appx_path_equal(path, p->pkg_dirs[j]);
+    }
+    punlock();
+    return used;
+}
+
 static void package_graph(UmProcess *p)
 {
     if (p->pkg_known) return;
     p->pkg_known = true;
     if (!p->exe_dir) return;
-    char path[RAMFS_PATH_MAX], full[128], key[256];
+    char path[RAMFS_PATH_MAX], full[NOVA_APPX_FULL_CAP], key[640];
     RamfsPath(p->exe_dir, path, sizeof(path));
-    static const char apps[] = "\\windowsapps\\";
-    const char *at = NULL;
-    for (const char *s = path; *s && !at; s++) {
-        int i = 0;
-        while (apps[i] && s[i] && (s[i] | (s[i] >= 'A' && s[i] <= 'Z' ? 32 : 0)) == apps[i]) i++;
-        if (!apps[i]) at = s + i;
-    }
-    if (!at) return;
+    static const char apps[] = NOVA_APPX_STAGE_ROOT "\\";
+    char *at = path + sizeof(apps) - 1;
+    if (strlen(path) < sizeof(apps)) return;
+    char first = *at;
+    *at = 0;
+    bool packaged = appx_path_equal(path, apps);
+    *at = first;
+    if (!packaged) return;
     int n = 0;
     while (at[n] && at[n] != '\\' && n < (int)sizeof(full) - 1) { full[n] = at[n]; n++; }
     full[n] = '\0';
     if (!n) return;
-    ksnprintf(key, sizeof(key), PKG_REPO "\\Packages\\%s\\Dependencies", full);
+    UINT32 rid = um_token_rid(p->token);
+    bool exact = false;
+    if (rid) {
+        char sid[80], ready[4];
+        um_account_sid_string(rid, sid, sizeof(sid));
+        ksnprintf(key, sizeof(key), PKG_REPO "\\Packages\\%s\\Owners\\%s\\Dependencies", full, sid);
+        exact = um_registry_get_sz(key, "Ready", ready, sizeof(ready)) && !strcmp(ready, "1");
+    }
+    if (!exact) ksnprintf(key, sizeof(key), PKG_REPO "\\Packages\\%s\\Dependencies", full);
     for (UINT32 i = 0; p->npkg_dirs < UM_MAX_PKG_DIRS; i++) {
-        char name[12], fam[160], fkey[256];
+        char name[12], identity[NOVA_APPX_FULL_CAP], fkey[512];
         ksnprintf(name, sizeof(name), "%u", i);
-        if (!um_registry_get_sz(key, name, fam, sizeof(fam))) break;
-        ksnprintf(fkey, sizeof(fkey), PKG_REPO "\\Families\\%s", fam);
+        if (!um_registry_get_sz(key, name, identity, sizeof(identity))) break;
+        ksnprintf(fkey, sizeof(fkey), PKG_REPO "\\%s\\%s", exact ? "Packages" : "Families", identity);
         if (um_registry_get_sz(fkey, "Path", p->pkg_dirs[p->npkg_dirs], RAMFS_PATH_MAX)) p->npkg_dirs++;
     }
 }
@@ -1844,6 +1888,7 @@ static RamNode *loader_file(Loader *L, RamNode *file, const char *name, char *pa
     if (L->plock) um_unlock_excl(&p->lock);
     bkl_restore(L->bkl);                    /* the file system still wants it */
     DesktopLock();
+    package_graph(p);
     if (!file) file = find_dll(p, name, L->dep_dir);
     if (file && L->npins < UM_MAX_MODULES) {
         RamfsPin(file);                     /* (reads it in, on a mounted volume) */
@@ -2910,11 +2955,21 @@ static void destroy(UmProcess *p)
     if (p->pml4) free_address_space(p->pml4);
     um_release_views(p);
     if (p->con) UmConsoleRelease(p->con);
+#ifdef NOVA_WM_SURFACES_ONLY
+    if (p->hosted_console) UmConsoleRelease(p->hosted_console);
+#endif
     if (p->token) um_ob_unref(p->token);
     kfree(p->stub_names);
     kfree(p->regions);
     kfree(p);
 }
+
+#ifdef NOVA_WM_SURFACES_ONLY
+void um_discard_spawn_image(UmProcess *p)
+{
+    destroy(p);
+}
+#endif
 
 RamNode *UmFindProgram(RamNode *cwd, const char *name)
 {
@@ -3021,6 +3076,11 @@ UmProcess *um_spawn_image(RamNode *exe, RamNode *cwd, UmConsole *con, bool yield
         kprintf("[UAC] %s looks like an installer (no requested execution level in its manifest)\n", exe->name);
     }
     if (level == UM_EXEC_HIGHEST && !um_token_split(p->token)) level = UM_EXEC_AS_INVOKER;
+    if (elevate == UM_ELEVATE_DISALLOW && (level != UM_EXEC_AS_INVOKER || um_token_integrity(p->token) != 0x2000)) {
+        destroy(p);
+        ksnprintf(err, err_cap, "The desktop shell must run at ordinary user integrity.");
+        return NULL;
+    }
     if (elevate == UM_ELEVATE_ASK && p->token && !um_token_elevated(p->token)) level = UM_EXEC_REQUIRE_ADMIN;
     if (elevate == UM_ELEVATE_SILENT && level == UM_EXEC_AS_INVOKER && p->token && !um_token_elevated(p->token))
         level = UM_EXEC_REQUIRE_ADMIN;                       /* (asked by nobody: below) */
@@ -3044,6 +3104,10 @@ UmProcess *um_spawn_image(RamNode *exe, RamNode *cwd, UmConsole *con, bool yield
         p->token = e;
         um_ob_unref(old);
         kprintf("[UM] %s runs as administrator (%s)\n", exe->name, elevate == UM_ELEVATE_ASK ? "sudo" : "its manifest asks to");
+    }
+    if (um_console_desktop_hosted(p->con) && um_token_integrity(p->token) > 0x2000) {
+        UmConsoleRelease(p->con);
+        p->con = NULL;        /* a medium host may not drive an elevated process */
     }
     /* NORMAL_PRIORITY_CLASS, or an IDLE or BELOW_NORMAL creator's class,
      * as on Windows (CreateProcess's *_PRIORITY_CLASS flags set it after) */
@@ -3448,6 +3512,49 @@ void UmRelease(UmProcess *p)
  * copies), and the desktop polls for the result.  All fields change under
  * the desktop lock.
  * ----------------------------------------------------------------------- */
+typedef enum { DESKTOP_ROLE_NONE, DESKTOP_ROLE_WM, DESKTOP_ROLE_SHELL } DesktopRole;
+
+/* DesktopLock serializes launch, publication and reclamation. */
+static UmProcess *g_shell;
+static bool g_shell_launching;
+static UINT64 g_shell_retry, g_shell_deadline, g_shell_poll_at;
+static UINT32 g_shell_selection_session;
+static bool g_shell_fallback;
+static char g_shell_selected[RAMFS_PATH_MAX];
+static char g_shell_command[RAMFS_PATH_MAX + 2];
+static const char g_shell_default[] = "explorer.exe";
+
+static const char *shell_selected_image(void)
+{
+    return g_shell_fallback ? g_shell_default : g_shell_selected;
+}
+
+static void shell_selected_command(char command[sizeof(g_shell_command)])
+{
+    const char *image = shell_selected_image();
+    if (image[0] && image[1] == ':')
+        ksnprintf(command, sizeof(g_shell_command), "\"%s\"", image);
+    else
+        strcpy(command, image);
+}
+
+static bool shell_session_available(UINT32 session)
+{
+    return session && session == um_session_rid() && um_session_signed_in(session) &&
+           !LogonActive() && !ConsentActive();
+}
+
+bool UmDesktopShellDisabled(void)
+{
+    return !g_shell_selected[0] && shell_session_available(g_shell_selection_session);
+}
+
+UmProcess *UmDesktopShell(void)
+{
+    return g_shell && !g_shell->exited && !g_shell->kill_pending &&
+           shell_session_available(g_shell->session) ? g_shell : NULL;
+}
+
 struct UmSpawnJob {
     RamNode   *exe, *cwd;
     UmConsole *con;
@@ -3457,6 +3564,8 @@ struct UmSpawnJob {
     bool       done, abandoned, detached;
     bool       service;                     /* in no account's sign-in (services.exe) */
     bool       elevate;                     /* as administrator after UAC's prompt (sudo) */
+    UINT32     desktop_session;             /* kernel-issued desktop job, or zero */
+    DesktopRole desktop_role;
 };
 
 static void spawn_free(UmSpawnJob *j)
@@ -3473,11 +3582,40 @@ static void spawn_run(UmSpawnJob *j, bool yield)
 {
     /* (services.exe: as administrator, nobody asked, as Windows' runs as
      * the system; it writes the services' state in HKLM) */
-    UmProcess *p = um_spawn_image(j->exe, j->cwd, j->con, yield,
-                                  j->service ? UM_ELEVATE_SILENT : j->elevate ? UM_ELEVATE_ASK : UM_ELEVATE_MANIFEST,
+    int elevation = j->service ? UM_ELEVATE_SILENT : j->elevate ? UM_ELEVATE_ASK : UM_ELEVATE_MANIFEST;
+    if (j->desktop_role == DESKTOP_ROLE_SHELL) elevation = UM_ELEVATE_DISALLOW;
+    UmProcess *p = um_spawn_image(j->exe, j->cwd, j->con, yield, elevation,
                                   j->err, sizeof(j->err));
     if (p && j->service) p->session = 0;
+    bool selected_shell = false;
+    if (j->desktop_role == DESKTOP_ROLE_SHELL) {
+        char command[sizeof(g_shell_command)];
+        shell_selected_command(command);
+        selected_shell = shell_session_available(j->desktop_session) && !strcmp(j->cmdline, command);
+    }
+    if (p && j->desktop_role != DESKTOP_ROLE_NONE) {
+        UINT32 session = j->desktop_session;
+        bool allowed = j->desktop_role == DESKTOP_ROLE_WM ? UmWmRoleCanLaunch(session) : selected_shell;
+        if (p->wow || p->session != session || !allowed) {
+            destroy(p);
+            p = NULL;
+            ksnprintf(j->err, sizeof(j->err), "desktop session changed during launch");
+        } else if (j->desktop_role == DESKTOP_ROLE_WM) {
+            p->wm_role = true;
+        }
+    }
     if (p) p = um_spawn_finish(p, j->exe, j->cmdline, NULL, j->err, sizeof(j->err));
+    /* The first thread may have been scheduled. Its control syscall takes
+     * the desktop lock before observing the published process. */
+    if (j->desktop_role == DESKTOP_ROLE_WM) UmWmRoleLaunchFinished(p);
+    if (j->desktop_role == DESKTOP_ROLE_SHELL) {
+        g_shell_launching = false;
+        g_shell = p;
+        if (p) strcpy(g_shell_command, j->cmdline);
+        else if (selected_shell) g_shell_fallback = true;
+        g_shell_deadline = sched_ticks() + 500;
+        g_shell_retry = sched_ticks() + 100;
+    }
     j->proc = p;
     j->done = true;
 }
@@ -3499,7 +3637,7 @@ static void spawn_thread(void *arg)
 }
 
 static UmSpawnJob *spawn_start(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con, bool detached, bool service,
-                               bool elevate)
+                               bool elevate, UINT32 desktop_session, DesktopRole desktop_role)
 {
     UmSpawnJob *j = kzalloc(sizeof(*j));
     if (!j) return NULL;
@@ -3513,6 +3651,8 @@ static UmSpawnJob *spawn_start(RamNode *exe, const char *cmdline, RamNode *cwd, 
     j->con = um_console_ref(con);
     j->detached = detached;
     j->service = service;
+    j->desktop_session = desktop_session;
+    j->desktop_role = desktop_role;
     j->elevate = elevate;
     RamfsPin(exe);
     RamfsRef(j->cwd);
@@ -3536,27 +3676,197 @@ bool UmIsGuiProgram(RamNode *exe)
 
 UmSpawnJob *UmSpawnStart(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con)
 {
-    return spawn_start(exe, cmdline, cwd, con, false, false, false);
+    return spawn_start(exe, cmdline, cwd, con, false, false, false, 0, DESKTOP_ROLE_NONE);
 }
 
 UmSpawnJob *UmSpawnStartElevated(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con)
 {
-    return spawn_start(exe, cmdline, cwd, con, false, false, true);
+    return spawn_start(exe, cmdline, cwd, con, false, false, true, 0, DESKTOP_ROLE_NONE);
 }
 
 bool UmSpawnDetached(RamNode *exe, const char *cmdline, RamNode *cwd)
 {
-    return spawn_start(exe, cmdline, cwd, NULL, true, false, false) != NULL;
+    return spawn_start(exe, cmdline, cwd, NULL, true, false, false, 0, DESKTOP_ROLE_NONE) != NULL;
 }
 
 bool UmSpawnDetachedElevated(RamNode *exe, const char *cmdline, RamNode *cwd)
 {
-    return spawn_start(exe, cmdline, cwd, NULL, true, false, true) != NULL;
+    return spawn_start(exe, cmdline, cwd, NULL, true, false, true, 0, DESKTOP_ROLE_NONE) != NULL;
 }
 
 bool UmSpawnService(RamNode *exe, const char *cmdline, RamNode *cwd)
 {
-    return spawn_start(exe, cmdline, cwd, NULL, true, true, false) != NULL;
+    return spawn_start(exe, cmdline, cwd, NULL, true, true, false, 0, DESKTOP_ROLE_NONE) != NULL;
+}
+
+/* The caller holds FsLock and pins the matched image before releasing it. */
+static RamNode *packaged_desktop_image(const char *path)
+{
+    const UserlandFile *image = NULL;
+    for (int i = 0; i < g_userland_file_count; i++) {
+        if (!strcmp(g_userland_files[i].path, path)) {
+            image = &g_userland_files[i];
+            break;
+        }
+    }
+    RamNode *exe = image && !image->zsize ? RamfsResolve(NULL, path) : NULL;
+    bool ok = exe && !exe->dir && exe->size == image->size &&
+              RamfsLoad(exe) && exe->data && !memcmp(exe->data, image->data, image->size);
+    return ok ? exe : NULL;
+}
+
+static bool spawn_desktop_role(const char *path, const char *command, UINT32 session, DesktopRole role)
+{
+    FsLock();
+    RamNode *exe = path[1] == ':' && role == DESKTOP_ROLE_SHELL
+                   ? RamfsResolve(NULL, path) : packaged_desktop_image(path);
+    bool ok = exe != NULL;
+    if (ok && role == DESKTOP_ROLE_SHELL) ok = UmIsGuiProgram(exe);
+    if (ok) ok = spawn_start(exe, command, exe->parent, NULL, true, false, false, session, role) != NULL;
+    FsUnlock();
+    return ok;
+}
+
+#ifdef NOVA_WM_SURFACES_ONLY
+bool um_can_spawn_console_host(UmProcess *p)
+{
+    return p && p->token && um_token_integrity(p->token) == 0x2000 && shell_session_available(p->session) &&
+           !SetupIsLive() && !RecoverySafeMode() && !UmScanoutProtecting();
+}
+
+/* Publish a host with exactly one non-inheritable console capability. The
+ * host itself is outside that console's client list (and has no console).
+ * DesktopLock is held once, and the creator is the ordinary caller. */
+UmProcess *um_spawn_console_host(UmObject *console, UINT32 session, char *err, int err_cap)
+{
+    static const char path[] = "\\Windows\\System32\\terminal.exe";
+    FsLock();
+    RamNode *exe = packaged_desktop_image(path);
+    if (!UmIsGuiProgram(exe)) {
+        FsUnlock();
+        ksnprintf(err, err_cap, "packaged Terminal image unavailable");
+        return NULL;
+    }
+    RamNode *cwd = exe->parent;
+    RamfsPin(exe);
+    RamfsRef(cwd);
+    FsUnlock();
+
+    UmProcess *host = um_spawn_image(exe, cwd, NULL, true, UM_ELEVATE_MANIFEST, err, err_cap);
+    if (host && (host->wow || host->session != session || !um_can_spawn_console_host(host))) {
+        destroy(host);
+        host = NULL;
+        ksnprintf(err, err_cap, "ordinary console host session changed");
+    }
+    if (host) {
+        UINT64 handle = um_handle_new_object(host, console);
+        if (handle) {
+            char command[96];
+            ksnprintf(command, sizeof(command), "\"C:%s\" --host-console %u", path, (UINT32)handle);
+            host->hosted_console = um_console_ref((UmConsole *)console->ptr);
+            host = um_spawn_finish(host, exe, command, NULL, err, err_cap);
+            UmDetach(host);
+        } else {
+            destroy(host);
+            host = NULL;
+            ksnprintf(err, err_cap, "no handle for the console host");
+        }
+    }
+    RamfsUnpin(exe);
+    RamfsUnref(cwd);
+    return host;
+}
+#endif
+
+bool UmSpawnWmRole(UINT32 session)
+{
+    return spawn_desktop_role("\\Windows\\System32\\nova-wm.exe", "nova-wm.exe", session, DESKTOP_ROLE_WM);
+}
+
+static bool valid_installed_shell_path(const char *path)
+{
+    static const char programs[] = "c:\\programs\\";
+    if (strncmp(path, programs, sizeof(programs) - 1)) return false;
+    for (const char *first = path + sizeof(programs) - 1; ; ) {
+        const char *end = strchr(first, '\\');
+        const char *last = end ? end : first + strlen(first);
+        if (last == first || *first == ' ' || last[-1] == ' ' || last[-1] == '.') return false;
+        if (!end) return true;
+        first = end + 1;
+    }
+}
+
+static void read_shell_selection(UINT32 session, char out[sizeof(g_shell_selected)])
+{
+    char sid[64], key[128];
+    um_account_sid_string(session, sid, sizeof(sid));
+    ksnprintf(key, sizeof(key), "User\\%s\\Software\\NovaOS\\Desktop", sid);
+    UINT32 type;
+    UINT16 value[sizeof(g_shell_selected)];
+    int bytes = um_registry_get_value(key, "Shell", &type, value, sizeof(value));
+    if (bytes > 0 && bytes <= (int)sizeof(value) && !(bytes % 2) && type == 1) {
+        int n = bytes / 2 - 1, i;
+        bool installed = n > 1 && value[1] == ':';
+        for (i = 0; i < n; ++i) {
+            UINT16 c = value[i];
+            if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+            if ((c < 'a' || c > 'z') && (c < '0' || c > '9') &&
+                c != '-' && c != '_' && c != '.' &&
+                !(installed && (c == '\\' || c == ' ' || (c == ':' && i == 1)))) break;
+            out[i] = (char)c;
+        }
+        out[i] = 0;
+        if (i == n && !value[n] &&
+            (!n || (n > 4 && !strcmp(out + n - 4, ".exe") &&
+             (installed ? valid_installed_shell_path(out) : n < (int)sizeof(((UmProcess *)0)->name))))) return;
+    }
+    strcpy(out, g_shell_default);
+}
+
+void UmDesktopShellPoll(bool available)
+{
+    UINT32 session = um_session_rid();
+    UINT64 now = sched_ticks();
+    bool ordinary = available && shell_session_available(session);
+    if (ordinary && (g_shell_selection_session != session || now >= g_shell_poll_at)) {
+        char selected[sizeof(g_shell_selected)];
+        read_shell_selection(session, selected);
+        if (g_shell_selection_session != session || strcmp(g_shell_selected, selected)) {
+            strcpy(g_shell_selected, selected);
+            g_shell_selection_session = session;
+            g_shell_fallback = false;
+            g_shell_retry = now;
+        }
+        g_shell_poll_at = now + 50;
+    }
+
+    char command[sizeof(g_shell_command)];
+    shell_selected_command(command);
+    if (g_shell) {
+        if (!g_shell->exited && !g_shell->kill_pending &&
+            (!um_session_signed_in(g_shell->session) ||
+             (ordinary && (g_shell->session != session ||
+                          strcmp(g_shell_command, command))))) {
+            UmKill(g_shell, 0);
+        } else if (ordinary && !g_shell->exited && !g_shell->kill_pending &&
+                   !g_shell->shell_hwnd && now >= g_shell_deadline) {
+            if (!g_shell->shell_registered) g_shell_fallback = true;
+            UmKill(g_shell, 1);
+        }
+        return;
+    }
+    if (!ordinary || !g_shell_selected[0] || g_shell_launching || now < g_shell_retry) return;
+
+    const char *image = shell_selected_image();
+    char path[sizeof(g_shell_selected)];
+    if (image[1] == ':') strcpy(path, image);
+    else ksnprintf(path, sizeof(path), "\\Windows\\System32\\%s", image);
+    g_shell_launching = true;
+    if (!spawn_desktop_role(path, command, session, DESKTOP_ROLE_SHELL)) {
+        g_shell_launching = false;
+        g_shell_fallback = true;
+        g_shell_retry = now + 100;
+    }
 }
 
 bool UmSpawnPoll(UmSpawnJob *j, UmProcess **proc, char *err, int err_cap)
@@ -3666,7 +3976,22 @@ void UmPoll(void)
         um_unlock_excl(&p->lock);
         if (!p->exited || left) continue;
         if (!p->reclaimed) {
+#ifdef NOVA_WM_SURFACES_ONLY
+            if (p->owns_console_host) um_console_end_output(p->con);
+            if (p->hosted_console) {
+                UmKillConsole(p->hosted_console, 1);
+                UmConsoleRelease(p->hosted_console);
+                p->hosted_console = NULL;
+            }
+#endif
             FsLock();                           /* (its images and files) */
+            UmWmRoleProcessGone(p);
+            if (g_shell == p) {
+                if (!p->shell_registered && p->session == g_shell_selection_session &&
+                    !strcmp(p->name, shell_selected_image())) g_shell_fallback = true;
+                g_shell = NULL;
+                g_shell_retry = sched_ticks() + 100;
+            }
             um_gui_process_gone(p);
             um_registry_process_gone(p);
             WfpProcessGone(p->pid);           /* its filtering-engine sessions (dynamic filters) */

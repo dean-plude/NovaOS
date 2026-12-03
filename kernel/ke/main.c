@@ -52,6 +52,7 @@
 #include "../arch/x86_64/paging.h"
 #include "../arch/x86_64/cpu.h"
 #include "printf.h"
+#include "bootsplash.h"
 #include "scheduler.h"
 #include "idle.h"
 #include "kpcr.h"
@@ -237,6 +238,8 @@ void __attribute__((noreturn)) KiSystemStartup(const BootInfo *info_phys)
     fb_init(&info->framebuffer);
     static BootFramebuffer boot_fb;       /* for the display driver, after the boot data is reused */
     boot_fb = info->framebuffer;
+    kprintf_set_fb_enabled(false);       /* boot UI owns the framebuffer; logs still go to serial and klog */
+    fb_clear(FB_BOOT_BG);
     print_banner();
 
     /* ------------------------------------------------------------------
@@ -286,6 +289,7 @@ void __attribute__((noreturn)) KiSystemStartup(const BootInfo *info_phys)
     kprintf("=== Phase 1: Scheduler ===\n");
     sched_init();
     bkl_acquire_boot();                   /* boot runs under the big kernel lock */
+    BootSplashStart();                     /* animated UI; Esc restores the captured console log */
 
     /* ------------------------------------------------------------------
      * STEP 10: Object Manager
@@ -413,6 +417,8 @@ void __attribute__((noreturn)) KiSystemStartup(const BootInfo *info_phys)
     PciInitialize();
     PnpInit();                            /* the Plug and Play device tree: root, PCI functions */
     AcpiInitialize(rsdp);                 /* power-off, reset, the power button; MADT for SMP */
+    UpdateDeviceInit();
+    AppxDeploymentInit();
     UpdateBootWatch();                    /* an update's first start: the watchdogs (fs/update.h; WDAT needs ACPI) */
     IoApicInit();                         /* (masked; the SCI is routed when the interpreter loads) */
     AmlInitialize();                      /* the AML interpreter (a thread): batteries, buttons */
@@ -425,6 +431,7 @@ void __attribute__((noreturn)) KiSystemStartup(const BootInfo *info_phys)
     UpdateBootProgress("the disks");
     if (!NetInitialize())
         kprintf("[NET] No network (no supported adapter)\n");
+    NetConfigDeviceInit();
     AudioInit();                          /* HD Audio and the system mixer */
     UpdateBootProgress("the network and sound");
 
@@ -447,6 +454,7 @@ void __attribute__((noreturn)) KiSystemStartup(const BootInfo *info_phys)
     if (GdiInitialize()) {
         WmInitialize();
         DesktopInitialize();
+        BootSplashStop();                 /* the desktop owns the framebuffer and keyboard now */
         /* Phase 8: input plumbing + interactive desktop event loop. */
         InputInit();
         ps2_init();

@@ -1,0 +1,14 @@
+{
+  "gui": true,
+  "system": true,
+  "libs": ["gdiplus", "shell32", "netapi32"],
+  "headers": [
+    "include/nova_desktop_icon_layout.h", "include/nova_desktop_workspace_layout.h",
+    "include/nova_wallpaper_theme.h", "include/nova_shell_dock_geometry.h",
+    "include/nova_gui_windows.h", "include/nova_shell_switcher_geometry.h",
+    "include/nova_wm_icon.h", "kernel/apps/glyph_view.h",
+    "kernel/apps/file_browser_glyph_points.h", "kernel/apps/file_browser_glyphs.inc",
+    "kernel/apps/stock_icon_art.inc", "kernel/apps/calendar_icon.inc"
+  ],
+  "sources": ["userland/programs/explorer/wallpaper.c", "userland/programs/explorer/dock.c", "userland/programs/explorer/start.c", "userland/programs/explorer/desktop_icons.c", "userland/programs/explorer/task_switcher.c", "userland/programs/explorer/icon_set.c", "userland/programs/explorer/stock_icons.c"]
+}

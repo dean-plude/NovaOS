@@ -548,6 +548,7 @@ static BOOL call(const Callback *cb, const WCHAR *w, DWORD cal)
     case CB_A:  return ((BOOL (WINAPI *)(LPSTR))cb->fn)(a);
     case CB_EXW: return ((BOOL (WINAPI *)(LPWSTR, DWORD))cb->fn)((LPWSTR)w, cal);
     case CB_EXA: return ((BOOL (WINAPI *)(LPSTR, DWORD))cb->fn)(a, cal);
+    /* EnumCalendarInfoProcExEx's third argument is reserved and must be NULL. */
     case CB_EXEX_CAL: return ((BOOL (WINAPI *)(LPWSTR, DWORD, LPWSTR, LPARAM))cb->fn)((LPWSTR)w, cal, NULL, cb->p);
     case CB_EXEX_DATE: return ((BOOL (WINAPI *)(LPWSTR, DWORD, LPARAM))cb->fn)((LPWSTR)w, cal, cb->p);
     case CB_EXEX_TIME: return ((BOOL (WINAPI *)(LPWSTR, LPARAM))cb->fn)((LPWSTR)w, cb->p);

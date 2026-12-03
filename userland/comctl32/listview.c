@@ -23,7 +23,6 @@
 #define LVN_GETDISPINFOA_    (LVN_FIRST - 50)
 #define CDIS_SELECTED_ 0x0001
 #define CDIS_FOCUS_    0x0010
-#define NF_QUERY_ 3
 #define EDIT_TIMER 0x4C56
 
 typedef struct {
@@ -32,6 +31,9 @@ typedef struct {
     int image, indent;
     WCHAR **sub;                        /* text per subitem ([0] = the item's), NULL = none */
     int nsub;
+    UINT *tile_columns;
+    int *tile_formats;
+    UINT tile_column_count;
 } LItem;
 
 typedef struct { int fmt, cx, sub, image; } LCol;
@@ -42,6 +44,7 @@ typedef struct {
     int n, cap;
     BYTE *osel;                         /* LVS_OWNERDATA: the selection, one byte per item */
     int ocap;
+    BOOL suppress_invalidate;
     LCol *col;
     int ncol, ccap;
     HIMAGELIST il[3];                   /* normal, small, state */
@@ -61,8 +64,14 @@ typedef struct {
     WCHAR search[64];
     int nsearch;
     DWORD search_tick;
-    int hot;
+    int hot, hover;
     HWND tips;
+    int view_override;                  /* LV_VIEW_TILE is not representable in LVS_TYPEMASK */
+    SIZE tile_size;
+    int tile_lines;
+    RECT tile_margin;
+    BOOL tile_margin_set;
+    DWORD tile_flags;
 } LV;
 
 static LRESULT CALLBACK edit_subclass(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR ref);
@@ -72,7 +81,11 @@ static void end_edit(HWND h, LV *s, BOOL cancel);
  * Basics
  * ----------------------------------------------------------------------- */
 static DWORD style_of(HWND h) { return (DWORD)GetWindowLongW(h, GWL_STYLE); }
-static int view_of(HWND h) { return style_of(h) & LVS_TYPEMASK; }
+static int view_of(HWND h)
+{
+    LV *s = ctl_get(h);
+    return s && s->view_override >= 0 ? s->view_override : (int)(style_of(h) & LVS_TYPEMASK);
+}
 static int ownerdata(HWND h) { return (style_of(h) & LVS_OWNERDATA) != 0; }
 
 static void icon_size(LV *s, int which, int *cx, int *cy)
@@ -235,7 +248,13 @@ static void grid(HWND h, LV *s, Grid *g)
     RECT c;
     client(h, &c);
     int v = view_of(h), ix, iy, k = cc_k(h);
-    if (v == LVS_ICON) {
+    if (v == LV_VIEW_TILE) {
+        icon_size(s, LVSIL_NORMAL, &ix, &iy);
+        g->cw = s->tile_size.cx > 0 ? s->tile_size.cx : 260 * k;
+        g->ch = s->tile_size.cy > 0 ? s->tile_size.cy :
+                MAX(iy + 12 * k, (s->tile_lines + 1) * s->fh + 16 * k);
+        g->per = MAX(1, (c.right - c.left + 8 * k) / (g->cw + 8 * k));
+    } else if (v == LVS_ICON) {
         icon_size(s, LVSIL_NORMAL, &ix, &iy);
         g->cw = MAX(ix + 44 * k, 76 * k);
         g->ch = iy + 8 * k + 2 * s->fh + 6 * k;
@@ -276,7 +295,9 @@ static BOOL item_bounds(HWND h, LV *s, int i, RECT *r)
     }
     default: {
         int cx = i % g.per, cy = i / g.per;
-        SetRect(r, cx * g.cw, cy * g.ch - s->sy, cx * g.cw + g.cw, cy * g.ch + g.ch - s->sy);
+        int gap = view_of(h) == LV_VIEW_TILE ? 8 * cc_k(h) : 0;
+        int x = cx * (g.cw + gap);
+        SetRect(r, x, cy * g.ch - s->sy, x + g.cw, cy * g.ch + g.ch - s->sy);
         return TRUE;
     }
     }
@@ -291,7 +312,18 @@ static BOOL item_part(HWND h, LV *s, int i, int part, RECT *out)
     if (s->il[LVSIL_STATE]) { icon_size(s, LVSIL_STATE, &sw, &sh); sw += 2 * k; }
     else if (s->ex & LVS_EX_CHECKBOXES) sw = 18 * k;
     RECT icon, label;
-    if (v == LVS_ICON) {
+    if (v == LV_VIEW_TILE) {
+        icon_size(s, LVSIL_NORMAL, &ix, &iy);
+        int left = b.left + 8 * k;
+        SetRect(&icon, left, b.top + (b.bottom - b.top - iy) / 2,
+                left + ix, b.top + (b.bottom - b.top + iy) / 2);
+        int margin = s->tile_margin_set ? s->tile_margin.left : 8 * k;
+        int top_margin = s->tile_margin_set ? s->tile_margin.top : 6 * k;
+        int bottom_margin = s->tile_margin_set ? s->tile_margin.bottom : 6 * k;
+        SetRect(&label, icon.right + margin, b.top + top_margin,
+                b.right - (s->tile_margin_set ? s->tile_margin.right : 8 * k),
+                b.bottom - bottom_margin);
+    } else if (v == LVS_ICON) {
         icon_size(s, LVSIL_NORMAL, &ix, &iy);
         SetRect(&icon, (b.left + b.right - ix) / 2, b.top + 4 * k, (b.left + b.right + ix) / 2, b.top + 4 * k + iy);
         SetRect(&label, b.left + 2 * k, icon.bottom + 2 * k, b.right - 2 * k, b.bottom - 2 * k);
@@ -357,8 +389,14 @@ static int hit_test(HWND h, LV *s, POINT pt, UINT *flags, int *sub)
         int col = pt.x / g.cw + s->top, row = pt.y / g.ch;
         if (row < g.per) i = col * g.per + row;
     } else {
+        int pitch = g.cw;
+        if (v == LV_VIEW_TILE) pitch += 8 * cc_k(h);
         int col = pt.x / g.cw, row = (pt.y + s->sy) / g.ch;
-        if (col < g.per) i = row * g.per + col;
+        if (v == LV_VIEW_TILE) {
+            col = pt.x / pitch;
+            if (pt.x % pitch >= g.cw) col = -1;
+        }
+        if (col >= 0 && col < g.per) i = row * g.per + col;
     }
     if (i < 0 || i >= s->n) return -1;
     RECT icon, label, st;
@@ -411,7 +449,7 @@ static void place_header(HWND h, LV *s)
     SetWindowPos(s->hdr, NULL, -s->sx, wp.y, MAX(c.right, total_width(s)) + s->sx, wp.cy, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
 
-static void update_scroll(HWND h, LV *s)
+static void update_scroll_ex(HWND h, LV *s, BOOL redraw)
 {
     if (style_of(h) & LVS_NOSCROLL) return;
     RECT c;
@@ -425,38 +463,44 @@ static void update_scroll(HWND h, LV *s)
         int vis = rows_visible(h, s);
         if (s->top > MAX(0, s->n - vis)) s->top = MAX(0, s->n - vis);
         si.nMax = s->n - 1; si.nPage = (UINT)vis; si.nPos = s->top;
-        SetScrollInfo(h, SB_VERT, &si, TRUE);
+        SetScrollInfo(h, SB_VERT, &si, redraw);
         client(h, &c);
         int tw = total_width(s);
         if (s->sx > MAX(0, tw - c.right)) s->sx = MAX(0, tw - c.right);
         si.nMax = tw - 1; si.nPage = (UINT)c.right; si.nPos = s->sx;
-        SetScrollInfo(h, SB_HORZ, &si, TRUE);
+        SetScrollInfo(h, SB_HORZ, &si, redraw);
         place_header(h, s);
         break;
     }
     case LVS_LIST: {
-        SetScrollInfo(h, SB_VERT, &none, TRUE);
+        SetScrollInfo(h, SB_VERT, &none, redraw);
         int cols = (s->n + g.per - 1) / g.per, vis = MAX(1, c.right / g.cw);
         if (s->top > MAX(0, cols - vis)) s->top = MAX(0, cols - vis);
         si.nMax = cols - 1; si.nPage = (UINT)vis; si.nPos = s->top;
-        SetScrollInfo(h, SB_HORZ, &si, TRUE);
+        SetScrollInfo(h, SB_HORZ, &si, redraw);
         grid(h, s, &g);                           /* a scroll bar changes the rows per column */
         place_header(h, s);
         break;
     }
     default: {
-        SetScrollInfo(h, SB_HORZ, &none, TRUE);
+        SetScrollInfo(h, SB_HORZ, &none, redraw);
         int total = ((s->n + g.per - 1) / g.per) * g.ch;
         if (s->sy > MAX(0, total - c.bottom)) s->sy = MAX(0, total - c.bottom);
         si.nMax = total - 1; si.nPage = (UINT)c.bottom; si.nPos = s->sy;
-        SetScrollInfo(h, SB_VERT, &si, TRUE);
+        SetScrollInfo(h, SB_VERT, &si, redraw);
         place_header(h, s);
         break;
     }
     }
 }
 
-static void refresh(HWND h, LV *s) { update_scroll(h, s); InvalidateRect(h, NULL, TRUE); }
+static void update_scroll(HWND h, LV *s) { update_scroll_ex(h, s, !s->suppress_invalidate); }
+
+static void refresh(HWND h, LV *s)
+{
+    update_scroll(h, s);
+    if (!s->suppress_invalidate) InvalidateRect(h, NULL, TRUE);
+}
 
 static void scroll_to(HWND h, LV *s, int bar, int pos)
 {
@@ -507,6 +551,7 @@ static void on_scroll(HWND h, LV *s, int bar, int code)
     SCROLLINFO si = { sizeof(si), SIF_ALL, 0, 0, 0, 0, 0 };
     GetScrollInfo(h, bar, &si);
     int v = view_of(h), line = (v == LVS_REPORT && bar == SB_VERT) || v == LVS_LIST ? 1 : v == LVS_REPORT ? 16 : row_h(h, s);
+    if (v == LV_VIEW_TILE && bar == SB_VERT) { Grid g; grid(h, s, &g); line = g.ch; }
     int pos = si.nPos;
     switch (code) {
     case SB_LINEUP: pos -= line; break;
@@ -655,8 +700,13 @@ static void free_item(LItem *it)
 {
     for (int k = 0; k < it->nsub; k++) wfree(it->sub[k]);
     free(it->sub);
+    free(it->tile_columns);
+    free(it->tile_formats);
     it->sub = NULL;
     it->nsub = 0;
+    it->tile_columns = NULL;
+    it->tile_formats = NULL;
+    it->tile_column_count = 0;
 }
 
 static int text_cmp(const WCHAR *a, const WCHAR *b)
@@ -1028,14 +1078,22 @@ static void type_search(HWND h, LV *s, WCHAR ch)
 static COLORREF c_bk(LV *s) { return s->bk == CLR_NONE || s->bk == CLR_DEFAULT ? GetSysColor(COLOR_WINDOW) : s->bk; }
 static COLORREF c_text(LV *s) { return s->text == CLR_DEFAULT ? GetSysColor(COLOR_WINDOWTEXT) : s->text; }
 
+static COLORREF ensure_text_contrast(COLORREF text, COLORREF background)
+{
+    int text_luma = 299 * GetRValue(text) + 587 * GetGValue(text) + 114 * GetBValue(text);
+    int back_luma = 299 * GetRValue(background) + 587 * GetGValue(background) + 114 * GetBValue(background);
+    if (abs(text_luma - back_luma) >= 90000) return text;
+    return back_luma >= 128000 ? RGB(0, 0, 0) : RGB(255, 255, 255);
+}
+
 static void draw_check(HDC dc, int x, int y, BOOL on, int s)    /* s: the DPI scale */
 {
     RECT b = { x, y, x + 13 * s, y + 13 * s };
-    cc_fill(dc, &b, RGB(255, 255, 255));
-    cc_frame(dc, &b, RGB(51, 51, 51));
+    cc_fill(dc, &b, GetSysColor(COLOR_WINDOW));
+    cc_frame(dc, &b, GetSysColor(COLOR_WINDOWTEXT));
     if (on) {
-        for (int k = 0; k < 3; k++) { RECT r = { x + (3 + k) * s, y + (6 + k) * s, x + (4 + k) * s, y + (8 + k) * s }; cc_fill(dc, &r, RGB(0, 0, 0)); }
-        for (int k = 0; k < 5; k++) { RECT r = { x + (6 + k) * s, y + (7 - k) * s, x + (7 + k) * s, y + (9 - k) * s }; cc_fill(dc, &r, RGB(0, 0, 0)); }
+        for (int k = 0; k < 3; k++) { RECT r = { x + (3 + k) * s, y + (6 + k) * s, x + (4 + k) * s, y + (8 + k) * s }; cc_fill(dc, &r, GetSysColor(COLOR_WINDOWTEXT)); }
+        for (int k = 0; k < 5; k++) { RECT r = { x + (6 + k) * s, y + (7 - k) * s, x + (7 + k) * s, y + (9 - k) * s }; cc_fill(dc, &r, GetSysColor(COLOR_WINDOWTEXT)); }
     }
 }
 
@@ -1080,7 +1138,7 @@ static LRESULT custom_draw(HWND h, DWORD stage, HDC dc, const RECT *rc, int i, i
     return cc_notify(h, NM_CUSTOMDRAW, &cd->nmcd.hdr);
 }
 
-static void paint_item(HWND h, LV *s, HDC dc, int i, BOOL want_item, BOOL has_focus)
+static void paint_item(HWND h, LV *s, HDC dc, HANDLE theme, int i, BOOL want_item, BOOL has_focus)
 {
     int v = view_of(h);
     RECT bounds, icon, label, c;
@@ -1091,17 +1149,73 @@ static void paint_item(HWND h, LV *s, HDC dc, int i, BOOL want_item, BOOL has_fo
     BOOL sel = selected(h, s, i);
     BOOL show_sel = sel && (has_focus || (style_of(h) & LVS_SHOWSELALWAYS) || s->edit);
     COLORREF text = c_text(s), textbk = CLR_NONE;
-    BOOL want_sub = FALSE;
+    BOOL hot = i == s->hot || i == s->hover;
+    int state = !IsWindowEnabled(h) ? ITEM_DISABLED : show_sel ? (hot ? ITEM_HOTSELECTED :
+                has_focus ? ITEM_SELECTED : ITEM_SELECTEDNOTFOCUS) : hot ? ITEM_HOT : ITEM_NORMAL;
     NMLVCUSTOMDRAW cd;
+    COLORREF surface = control_theme_color(theme, LVP_LISTITEM, state, TMT_FILLCOLOR, c_bk(s));
+    if (s->text == CLR_DEFAULT) {
+        text = control_theme_color(theme, LVP_LISTITEM, state, TMT_TEXTCOLOR, text);
+        text = ensure_text_contrast(text, surface);
+    }
+    if (v == LV_VIEW_TILE) {
+        if (want_item) {
+            UINT st = (sel ? CDIS_SELECTED_ : 0) | (i == s->focus && has_focus ? CDIS_FOCUS_ : 0);
+            LRESULT notify = custom_draw(h, CDDS_ITEMPREPAINT, dc, &bounds, i, 0, st, &cd);
+            if (notify & CDRF_SKIPDEFAULT) return;
+            if (cd.clrText != CLR_DEFAULT && cd.clrText != c_text(s)) text = cd.clrText;
+            if (cd.clrTextBk != CLR_DEFAULT && cd.clrTextBk != c_bk(s)) textbk = cd.clrTextBk;
+        }
+        RECT card = bounds;
+        if (textbk != CLR_NONE && !show_sel) cc_fill(dc, &card, textbk);
+        else if (!control_theme_background(theme, dc, LVP_LISTITEM, state, &card) && show_sel) {
+            cc_fill(dc, &card, GetSysColor(COLOR_HIGHLIGHT));
+            text = GetSysColor(COLOR_HIGHLIGHTTEXT);
+        }
+        int image = item_image(h, s, i);
+        if (s->il[LVSIL_NORMAL] && image >= 0)
+            il_draw(s->il[LVSIL_NORMAL], image, dc, icon.left, icon.top,
+                    ILD_TRANSPARENT | get_state(h, s, i, LVIS_OVERLAYMASK));
+        draw_state_image(h, s, dc, i, &icon);
+        RECT name = label;
+        name.bottom = MIN(name.bottom, name.top + s->fh + 2 * cc_k(h));
+        WCHAR b[520];
+        SetTextColor(dc, text);
+        draw_text_in(dc, item_text(h, s, i, 0, b, ARRAYSIZE(b)), &name, LVCFMT_LEFT, FALSE);
+        int lines = s->tile_lines > 0 ? s->tile_lines : 2;
+        int line_h = MAX(s->fh, 1);
+        for (int line = 0; line < lines; ++line) {
+            UINT column_count = !ownerdata(h) ? s->it[i].tile_column_count : 0;
+            if (column_count && line >= (int)column_count) break;
+            int sub = column_count ? (int)s->it[i].tile_columns[line] : line + 1;
+            if (sub <= 0) continue;
+            RECT row = label;
+            row.top = name.bottom + 2 * cc_k(h) + line * line_h;
+            row.bottom = row.top + line_h;
+            if (row.bottom > label.bottom) break;
+            const WCHAR *value = item_text(h, s, i, sub, b, ARRAYSIZE(b));
+            if (!value || !*value) continue;
+            SetTextColor(dc, text == c_text(s) ? GetSysColor(COLOR_GRAYTEXT) : text);
+            int fmt = column_count && s->it[i].tile_formats
+                ? s->it[i].tile_formats[line] : LVCFMT_LEFT;
+            draw_text_in(dc, value, &row, fmt, FALSE);
+        }
+        if (i == s->focus && has_focus) {
+            if (show_sel) cc_frame(dc, &bounds, GetSysColor(COLOR_HIGHLIGHT));
+            else DrawFocusRect(dc, &bounds);
+        }
+        return;
+    }
+    BOOL want_sub = FALSE;
     if (want_item) {
         UINT st = (sel ? CDIS_SELECTED_ : 0) | (i == s->focus && has_focus ? CDIS_FOCUS_ : 0);
         LRESULT r = custom_draw(h, CDDS_ITEMPREPAINT, dc, &bounds, i, 0, st, &cd);
         if (r & CDRF_SKIPDEFAULT) return;
-        if (cd.clrText != CLR_DEFAULT) text = cd.clrText;
+        if (cd.clrText != CLR_DEFAULT && cd.clrText != c_text(s)) text = cd.clrText;
         if (cd.clrTextBk != CLR_DEFAULT && cd.clrTextBk != c_bk(s)) textbk = cd.clrTextBk;
         want_sub = (r & CDRF_NOTIFYSUBITEMDRAW) && v == LVS_REPORT;
     }
-    COLORREF selbg = has_focus ? RGB(204, 232, 255) : RGB(217, 217, 217);
+    COLORREF selbg = GetSysColor(COLOR_HIGHLIGHT);
     RECT selr;
     if (v == LVS_REPORT) {
         selr = (s->ex & LVS_EX_FULLROWSELECT) ? bounds : label;
@@ -1120,7 +1234,10 @@ static void paint_item(HWND h, LV *s, HDC dc, int i, BOOL want_item, BOOL has_fo
         RECT r = v == LVS_REPORT ? bounds : selr;
         cc_fill(dc, &r, textbk);
     }
-    if (show_sel && v != LVS_ICON) cc_fill(dc, &selr, selbg);
+    BOOL themed = (textbk == CLR_NONE || show_sel) &&
+                  control_theme_background(theme, dc, LVP_LISTITEM, state, &selr);
+    if (!themed && show_sel) text = GetSysColor(COLOR_HIGHLIGHTTEXT);
+    if (!themed && show_sel) cc_fill(dc, &selr, selbg);
 
     /* the icon and state image */
     int img = item_image(h, s, i);
@@ -1145,7 +1262,8 @@ static void paint_item(HWND h, LV *s, HDC dc, int i, BOOL want_item, BOOL has_fo
         int tw = MIN(m.right - m.left, label.right - label.left);
         box.left = (label.left + label.right - tw) / 2 - 2 * k;
         box.right = box.left + tw + 4 * k;
-        if (show_sel) cc_fill(dc, &box, selbg);
+        if ((textbk != CLR_NONE && !show_sel) || !control_theme_background(theme, dc, LVP_LISTITEM, state, &box))
+            if (show_sel) cc_fill(dc, &box, selbg);
         RECT tr = { label.left, label.top + 1, label.right, label.top + 1 + lh };
         if (i != s->edit_item || !s->edit) draw_text_in(dc, t, &tr, 0, TRUE);
         if (i == s->focus && has_focus) DrawFocusRect(dc, &box);
@@ -1187,7 +1305,7 @@ static void paint_item(HWND h, LV *s, HDC dc, int i, BOOL want_item, BOOL has_fo
     if (i == s->focus && has_focus) {
         RECT f = v == LVS_REPORT && (s->ex & LVS_EX_FULLROWSELECT) ? bounds : selr;
         if (v == LVS_REPORT && (s->ex & LVS_EX_FULLROWSELECT)) { f.left = MAX(f.left, 0); f.right = MIN(MAX(f.right, 0), c.right); }
-        if (show_sel) cc_frame(dc, &f, RGB(153, 209, 255));
+        if (show_sel && !themed) cc_frame(dc, &f, GetSysColor(COLOR_HIGHLIGHT));
         else DrawFocusRect(dc, &f);
     }
 }
@@ -1200,10 +1318,20 @@ static void paint(HWND h, LV *s, HDC dc, const RECT *upd)
     SetBkMode(dc, TRANSPARENT);
     NMLVCUSTOMDRAW cd;
     LRESULT pre = custom_draw(h, CDDS_PREPAINT, dc, &c, -1, 0, 0, &cd);
+    HANDLE theme = (style_of(h) & LVS_OWNERDRAWFIXED) ? NULL : control_theme_open(h, L"LISTVIEW");
+    COLORREF theme_surface = c_bk(s);
+    const NovaControlThemeApi *theme_api = theme ? NovaControlTheme() : NULL;
+    BOOL has_theme_surface = theme_api &&
+        SUCCEEDED(theme_api->color(theme, LVP_LISTITEM, ITEM_NORMAL,
+                                   TMT_FILLCOLOR, &theme_surface));
     RECT top = c;
     top.top = hdr_h(h, s);
     RECT fill;
-    if (IntersectRect(&fill, &top, upd)) cc_fill(dc, &fill, c_bk(s));
+    if (IntersectRect(&fill, &top, upd)) {
+        if (has_theme_surface) cc_fill(dc, &fill, theme_surface);
+        else if (!control_theme_background(theme, dc, 0, 0, &fill))
+            cc_fill(dc, &fill, c_bk(s));
+    }
     if (!(pre & CDRF_SKIPDEFAULT)) {
         BOOL focus = GetFocus() == h;
         BOOL want_item = (pre & CDRF_NOTIFYITEMDRAW) != 0;
@@ -1226,11 +1354,11 @@ static void paint(HWND h, LV *s, HDC dc, const RECT *upd)
         SelectClipRgn(dc, clip);
         for (int i = first; i <= last; i++) {
             HGDIOBJ f = SelectObject(dc, s->font ? s->font : cc_font_for(h));
-            paint_item(h, s, dc, i, want_item, focus);
+            paint_item(h, s, dc, theme, i, want_item, focus);
             SelectObject(dc, f);
         }
         if (v == LVS_REPORT && (s->ex & LVS_EX_GRIDLINES)) {
-            COLORREF gl = RGB(240, 240, 240);
+            COLORREF gl = GetSysColor(COLOR_3DLIGHT);
             int x = -s->sx;
             int *o = col_order(s);
             for (int p = 0; o && p < s->ncol; p++) { x += s->col[o[p]].cx; RECT r = { x - 1, top.top, x, c.bottom }; cc_fill(dc, &r, gl); }
@@ -1241,6 +1369,7 @@ static void paint(HWND h, LV *s, HDC dc, const RECT *upd)
         DeleteObject(clip);
         if (pre & CDRF_NOTIFYPOSTPAINT) custom_draw(h, CDDS_POSTPAINT, dc, &c, -1, 0, 0, &cd);
     }
+    control_theme_close(theme);
     SelectObject(dc, of);
 }
 
@@ -1411,6 +1540,19 @@ static void button_up(HWND h, LV *s, POINT pt, BOOL right)
 
 static void mouse_move(HWND h, LV *s, POINT pt, WPARAM keys)
 {
+    UINT flags;
+    int sub;
+    int hover = hit_test(h, s, pt, &flags, &sub);
+    if (hover != s->hover) {
+        int previous = s->hover;
+        if (hover >= 0 && previous < 0) {
+            TRACKMOUSEEVENT track = { sizeof(track), TME_LEAVE, h, 0 };
+            TrackMouseEvent(&track);
+        }
+        s->hover = hover;
+        inval_item(h, s, previous);
+        inval_item(h, s, hover);
+    }
     if (!s->down || s->dragging || s->down_item < 0) return;
     if (!(keys & (MK_LBUTTON | MK_RBUTTON))) return;
     int dx = GetSystemMetrics(SM_CXDRAG), dy = GetSystemMetrics(SM_CYDRAG);
@@ -1493,11 +1635,88 @@ static void key_down(HWND h, LV *s, WPARAM vk)
 static void set_view(HWND h, LV *s, int v)
 {
     DWORD st = style_of(h);
-    if ((int)(st & LVS_TYPEMASK) != v) SetWindowLongW(h, GWL_STYLE, (LONG)((st & ~LVS_TYPEMASK) | (DWORD)v));
+    if (v != LV_VIEW_TILE && (int)(st & LVS_TYPEMASK) != v)
+        SetWindowLongW(h, GWL_STYLE, (LONG)((st & ~LVS_TYPEMASK) | (DWORD)v));
+    s->view_override = v;
     s->top = 0; s->sx = s->sy = 0;
     end_edit(h, s, TRUE);
     refresh(h, s);
     if (s->focus >= 0) ensure_visible(h, s, s->focus, FALSE);
+}
+
+static BOOL set_tile_view_info(HWND h, LV *s, const LVTILEVIEWINFO *info)
+{
+    if (!info || info->cbSize < sizeof(*info)) return FALSE;
+    if (info->dwMask & LVTVIM_TILESIZE) {
+        if (info->sizeTile.cx < 0 || info->sizeTile.cy < 0) return FALSE;
+        s->tile_size = info->sizeTile;
+    }
+    if (info->dwMask & LVTVIM_COLUMNS) {
+        if (info->cLines < 0 || info->cLines > 64) return FALSE;
+        s->tile_lines = info->cLines;
+    }
+    if (info->dwMask & LVTVIM_LABELMARGIN) { s->tile_margin = info->rcLabelMargin; s->tile_margin_set = TRUE; }
+    s->tile_flags = info->dwFlags;
+    update_scroll(h, s);
+    InvalidateRect(h, NULL, TRUE);
+    return TRUE;
+}
+
+static BOOL get_tile_view_info(HWND h, LV *s, LVTILEVIEWINFO *info)
+{
+    if (!info || info->cbSize < sizeof(*info)) return FALSE;
+    int k = cc_k(h), iw, ih;
+    icon_size(s, LVSIL_NORMAL, &iw, &ih);
+    if (info->dwMask & LVTVIM_TILESIZE)
+        info->sizeTile = (SIZE){s->tile_size.cx > 0 ? s->tile_size.cx : 260 * k,
+                                s->tile_size.cy > 0 ? s->tile_size.cy :
+                                MAX(ih + 12 * k, (s->tile_lines + 1) * s->fh + 16 * k)};
+    if (info->dwMask & LVTVIM_COLUMNS) info->cLines = s->tile_lines;
+    if (info->dwMask & LVTVIM_LABELMARGIN) info->rcLabelMargin = s->tile_margin;
+    info->dwFlags = s->tile_flags;
+    return TRUE;
+}
+
+static BOOL set_tile_info(HWND h, LV *s, const LVTILEINFO *info)
+{
+    if (!info || info->cbSize < sizeof(*info) || ownerdata(h) ||
+        info->iItem < 0 || info->iItem >= s->n || info->cColumns > 64 ||
+        (info->cColumns && !info->puColumns)) return FALSE;
+    UINT *columns = NULL;
+    int *formats = NULL;
+    if (info->cColumns) {
+        columns = malloc(sizeof(*columns) * info->cColumns);
+        formats = malloc(sizeof(*formats) * info->cColumns);
+        if (!columns || !formats) { free(columns); free(formats); return FALSE; }
+        memcpy(columns, info->puColumns, sizeof(*columns) * info->cColumns);
+        if (info->piColFmt) memcpy(formats, info->piColFmt, sizeof(*formats) * info->cColumns);
+        else memset(formats, LVCFMT_LEFT, sizeof(*formats) * info->cColumns);
+    }
+    LItem *it = &s->it[info->iItem];
+    free(it->tile_columns);
+    free(it->tile_formats);
+    it->tile_columns = columns;
+    it->tile_formats = formats;
+    it->tile_column_count = info->cColumns;
+    InvalidateRect(h, NULL, TRUE);
+    return TRUE;
+}
+
+static BOOL get_tile_info(HWND h, LV *s, LVTILEINFO *info)
+{
+    if (!info || info->cbSize < sizeof(*info) || ownerdata(h) ||
+        info->iItem < 0 || info->iItem >= s->n) return FALSE;
+    LItem *it = &s->it[info->iItem];
+    UINT capacity = info->cColumns;
+    UINT count = it->tile_column_count;
+    UINT copy = MIN(capacity, count);
+    if (copy && !info->puColumns) return FALSE;
+    for (UINT i = 0; i < copy; ++i) {
+        info->puColumns[i] = it->tile_columns[i];
+        if (info->piColFmt && it->tile_formats) info->piColFmt[i] = it->tile_formats[i];
+    }
+    info->cColumns = count;
+    return capacity >= count;
 }
 
 static void set_font(HWND h, LV *s, HFONT f)
@@ -1556,7 +1775,7 @@ static LRESULT header_notify(HWND h, LV *s, NMHDR *nm)
             InvalidateRect(h, NULL, TRUE);
         }
         return r;
-    case HDN_ITEMCLICKW:
+    case HDN_ITEMCLICKA: case HDN_ITEMCLICKW:
         if (!(style_of(h) & LVS_NOSORTHEADER)) notify_lv(h, LVN_COLUMNCLICK, -1, hn->iItem, 0, 0, 0, 0);
         return r;
     case HDN_DIVIDERDBLCLICKW:
@@ -1584,15 +1803,19 @@ LRESULT CALLBACK ListViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_NCCREATE:
         s = calloc(1, sizeof(LV));
         if (!s) return FALSE;
-        s->focus = s->mark = s->hot = s->edit_item = -1;
+        s->focus = s->mark = s->hot = s->hover = s->edit_item = -1;
+        s->view_override = -1;
+        s->tile_lines = 2;
         s->bk = CLR_DEFAULT; s->text = CLR_DEFAULT; s->textbk = CLR_DEFAULT;
         s->fh = cc_font_h(cc_font_for(h));
         ctl_set(h, s);
         return DefWindowProcW(h, msg, wp, lp);
     case WM_CREATE: {
         HWND p = GetParent(h);
-        s->ansi = p && SendMessageW(p, WM_NOTIFYFORMAT, (WPARAM)h, NF_QUERY_) == NFR_ANSI;
-        s->hdr = CreateWindowExW(0, WC_HEADERW, NULL, WS_CHILD | HDS_HORZ | HDS_BUTTONS | HDS_FULLDRAG | ((style_of(h) & LVS_NOSORTHEADER) ? 0 : 0),
+        s->ansi = p && SendMessageW(p, WM_NOTIFYFORMAT, (WPARAM)h, NF_QUERY) == NFR_ANSI;
+        s->hdr = CreateWindowExW(0, WC_HEADERW, NULL,
+                                 WS_CHILD | HDS_HORZ | HDS_FULLDRAG |
+                                     ((style_of(h) & LVS_NOSORTHEADER) ? 0 : HDS_BUTTONS),
                                  0, 0, 0, 0, h, (HMENU)0, NULL, NULL);
         refresh(h, s);
         return 0;
@@ -1606,7 +1829,7 @@ LRESULT CALLBACK ListViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         free(s->it); free(s->osel); free(s->col); free(s);
         ctl_set(h, NULL);
         return DefWindowProcW(h, msg, wp, lp);
-    case WM_NOTIFYFORMAT: return lp == NF_QUERY_ ? NFR_UNICODE : (s->ansi ? NFR_ANSI : NFR_UNICODE);
+    case WM_NOTIFYFORMAT: return lp == NF_QUERY ? NFR_UNICODE : (s->ansi ? NFR_ANSI : NFR_UNICODE);
     case WM_NOTIFY: {
         NMHDR *nm = (NMHDR *)lp;
         if (nm && nm->hwndFrom == s->hdr) return header_notify(h, s, nm);
@@ -1625,6 +1848,7 @@ LRESULT CALLBACK ListViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_STYLECHANGED:
         if (wp == (WPARAM)GWL_STYLE && lp) {
             const STYLESTRUCT *ss = (const STYLESTRUCT *)lp;
+            if ((ss->styleOld ^ ss->styleNew) & LVS_TYPEMASK) s->view_override = -1;
             if ((ss->styleOld ^ ss->styleNew) & (LVS_TYPEMASK | LVS_NOCOLUMNHEADER)) { s->top = 0; s->sx = s->sy = 0; end_edit(h, s, TRUE); refresh(h, s); }
         }
         return 0;
@@ -1652,7 +1876,9 @@ LRESULT CALLBACK ListViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         if (v == LVS_LIST) { scroll_to(h, s, SB_HORZ, s->top - (d > 0 ? 1 : -1)); return 0; }
         SCROLLINFO si = { sizeof(si), SIF_ALL, 0, 0, 0, 0, 0 };
         GetScrollInfo(h, SB_VERT, &si);
-        int pos = si.nPos - d * (v == LVS_REPORT ? 1 : row_h(h, s));
+        int step = v == LVS_REPORT ? 1 : row_h(h, s);
+        if (v == LV_VIEW_TILE) { Grid g; grid(h, s, &g); step = g.ch; }
+        int pos = si.nPos - d * step;
         int mx = si.nMax - MAX((int)si.nPage - 1, 0);
         if (pos > mx) pos = mx;
         if (pos < 0) pos = 0;
@@ -1683,6 +1909,8 @@ LRESULT CALLBACK ListViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
     case WM_MOUSEMOVE: { POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) }; mouse_move(h, s, pt, wp); return 0; }
+    case WM_MOUSELEAVE: { int old = s->hover; s->hover = -1; inval_item(h, s, old); return 0; }
+    case WM_ENABLE: InvalidateRect(h, NULL, FALSE); return 0;
     case WM_CAPTURECHANGED: if ((HWND)lp != h) s->down = 0; return 0;
     case WM_TIMER:
         if (wp == EDIT_TIMER) {
@@ -1716,7 +1944,14 @@ LRESULT CALLBACK ListViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             if (s->focus >= n) s->focus = -1;
             if (s->mark >= n) s->mark = -1;
             if (!(lp & LVSICF_NOSCROLL)) { if (s->top >= n) s->top = 0; }
-            refresh(h, s);
+            /* LVSICF_NOINVALIDATEALL is useful for virtual views that update
+             * their count as part of a larger redraw.  The scroll ranges
+             * still need to follow the new count, but the caller owns the
+             * repaint in that case. */
+            s->suppress_invalidate = (lp & LVSICF_NOINVALIDATEALL) != 0;
+            update_scroll(h, s);
+            s->suppress_invalidate = FALSE;
+            if (!(lp & LVSICF_NOINVALIDATEALL)) InvalidateRect(h, NULL, TRUE);
         } else if ((int)wp > s->cap) {
             LItem *p = realloc(s->it, sizeof(LItem) * (size_t)wp);
             if (p) { s->it = p; s->cap = (int)wp; }
@@ -1820,12 +2055,14 @@ LRESULT CALLBACK ListViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         int v = view_of(h);
         if (v == LVS_REPORT) return s->top;
         if (v == LVS_LIST) { Grid g; grid(h, s, &g); return s->top * g.per; }
+        if (v == LV_VIEW_TILE) { Grid g; grid(h, s, &g); return g.per * (s->sy / MAX(1, g.ch)); }
         return 0;
     }
     case LVM_GETCOUNTPERPAGE: {
         int v = view_of(h);
         if (v == LVS_REPORT) return rows_visible(h, s);
         if (v == LVS_LIST) { RECT c; client(h, &c); Grid g; grid(h, s, &g); return g.per * MAX(1, c.right / g.cw); }
+        if (v == LV_VIEW_TILE) { RECT c; Grid g; client(h, &c); grid(h, s, &g); return g.per * MAX(1, c.bottom / MAX(1, g.ch)); }
         return s->n;
     }
     case LVM_GETORIGIN: {
@@ -1842,12 +2079,22 @@ LRESULT CALLBACK ListViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         int v = view_of(h);
         if (v == LVS_REPORT) SetRect(r, -s->sx, 0, total_width(s) - s->sx, s->n * g.ch);
         else if (v == LVS_LIST) SetRect(r, 0, 0, ((s->n + g.per - 1) / g.per) * g.cw, g.per * g.ch);
-        else SetRect(r, 0, -s->sy, g.per * g.cw, ((s->n + g.per - 1) / g.per) * g.ch - s->sy);
+        else if (v == LV_VIEW_TILE) {
+            int gap = 8 * cc_k(h), cols = MIN(g.per, s->n);
+            SetRect(r, 0, -s->sy, cols > 0 ? cols * (g.cw + gap) - gap : 0,
+                    ((s->n + g.per - 1) / g.per) * g.ch - s->sy);
+        } else SetRect(r, 0, -s->sy, g.per * g.cw, ((s->n + g.per - 1) / g.per) * g.ch - s->sy);
         return TRUE;
     }
     case LVM_APPROXIMATEVIEWRECT: {
         Grid g; grid(h, s, &g);
         int n = (int)wp < 0 ? s->n : (int)wp;
+        if (view_of(h) == LV_VIEW_TILE) {
+            int gap = 8 * cc_k(h), cols = MIN(g.per, n);
+            int width = cols > 0 ? cols * (g.cw + gap) - gap : 0;
+            int height = ((n + g.per - 1) / g.per) * g.ch + hdr_h(h, s);
+            return MAKELONG(MIN(width, 0x7FFF), MIN(height, 0x7FFF));
+        }
         return MAKELONG(MIN(total_width(s), 0x7FFF), MIN(n * g.ch + hdr_h(h, s), 0x7FFF));
     }
     case LVM_SCROLL: {
@@ -1871,6 +2118,10 @@ LRESULT CALLBACK ListViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case LVM_GETSTRINGWIDTHW: return lp ? text_px(h, s, (const WCHAR *)lp) : 0;
     case LVM_GETITEMSPACING: {
         Grid g; int v = view_of(h);
+        if (v == LV_VIEW_TILE) {
+            grid(h, s, &g);
+            return MAKELONG(g.cw + 8 * cc_k(h), g.ch);
+        }
         LONG st = GetWindowLongW(h, GWL_STYLE);
         SetWindowLongW(h, GWL_STYLE, (st & ~LVS_TYPEMASK) | (wp ? LVS_SMALLICON : LVS_ICON));
         grid(h, s, &g);
@@ -1944,16 +2195,21 @@ LRESULT CALLBACK ListViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case LVM_GETEXTENDEDLISTVIEWSTYLE: return (LRESULT)s->ex;
     case LVM_SETVIEW: {
         int v = (int)wp;
-        int st = v == LV_VIEW_DETAILS ? LVS_REPORT : v == LV_VIEW_SMALLICON ? LVS_SMALLICON : v == LV_VIEW_LIST ? LVS_LIST : v == LV_VIEW_ICON ? LVS_ICON : -1;
+        int st = v == LV_VIEW_DETAILS ? LVS_REPORT : v == LV_VIEW_SMALLICON ? LVS_SMALLICON : v == LV_VIEW_LIST ? LVS_LIST : v == LV_VIEW_ICON ? LVS_ICON : v == LV_VIEW_TILE ? LV_VIEW_TILE : -1;
         if (st < 0) return -1;
         set_view(h, s, st);
         return 1;
     }
     case LVM_GETVIEW: {
         int v = view_of(h);
+        if (v == LV_VIEW_TILE) return LV_VIEW_TILE;
         return v == LVS_REPORT ? LV_VIEW_DETAILS : v == LVS_SMALLICON ? LV_VIEW_SMALLICON : v == LVS_LIST ? LV_VIEW_LIST : LV_VIEW_ICON;
     }
-    case LVM_SETHOTITEM: { int o = s->hot; s->hot = (int)wp; return o; }
+    case LVM_SETTILEVIEWINFO: return set_tile_view_info(h, s, (const LVTILEVIEWINFO *)lp);
+    case LVM_GETTILEVIEWINFO: return get_tile_view_info(h, s, (LVTILEVIEWINFO *)lp);
+    case LVM_SETTILEINFO: return set_tile_info(h, s, (const LVTILEINFO *)lp);
+    case LVM_GETTILEINFO: return get_tile_info(h, s, (LVTILEINFO *)lp);
+    case LVM_SETHOTITEM: { int o = s->hot; s->hot = (int)wp; inval_item(h, s, o); inval_item(h, s, s->hot); return o; }
     case LVM_GETHOTITEM: return s->hot;
     case LVM_SETHOTCURSOR: return 0;
     case LVM_SETHOVERTIME: return 0;

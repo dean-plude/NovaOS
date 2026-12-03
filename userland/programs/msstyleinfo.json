@@ -1,0 +1,8 @@
+{
+  "x86": true,
+  "include": ["userland/uxtheme"],
+  "sources": [
+    "userland/uxtheme/msstyles_resource.c",
+    "userland/uxtheme/theme_model.c"
+  ]
+}

@@ -144,23 +144,32 @@ static void layout(HWND h, RB *s)
     if (old != s->height) cc_notify(h, RBN_HEIGHTCHANGE, NULL);
 }
 
-static void set_band(HWND h, RB *s, Band *b, const REBARBANDINFOW *in, int wide)
+static BOOL set_band(HWND h, RB *s, Band *b, const REBARBANDINFOW *in, int wide)
 {
     (void)h;
     UINT m = in->fMask;
+    WCHAR *new_text = NULL;
+    if ((m & RBBIM_TEXT) && in->lpText) {
+        if (wide) {
+            new_text = wdup(in->lpText);
+        } else {
+            int n = MultiByteToWideChar(CP_ACP, 0, (const char *)in->lpText, -1, NULL, 0);
+            if (n > 0) {
+                new_text = malloc(2 * (size_t)n);
+                if (new_text && !MultiByteToWideChar(CP_ACP, 0, (const char *)in->lpText, -1, new_text, n)) {
+                    free(new_text);
+                    new_text = NULL;
+                }
+            }
+        }
+        if (!new_text) return FALSE;
+    }
     if (m & RBBIM_STYLE) b->style = in->fStyle;
     if (m & RBBIM_COLORS) { b->fore = in->clrFore; b->back = in->clrBack; }
     if (m & RBBIM_TEXT) {
         wfree(b->text);
-        b->text = NULL;
-        if (in->lpText) {
-            if (wide) b->text = wdup(in->lpText);
-            else {
-                int n = MultiByteToWideChar(CP_ACP, 0, (const char *)in->lpText, -1, NULL, 0);
-                b->text = malloc(2 * (size_t)(n > 0 ? n : 1));
-                if (b->text) { if (n > 0) MultiByteToWideChar(CP_ACP, 0, (const char *)in->lpText, -1, b->text, n); else b->text[0] = 0; }
-            }
-        }
+        b->text = new_text;
+        new_text = NULL;
     }
     if (m & RBBIM_IMAGE) b->image = in->iImage;
     if (m & RBBIM_CHILD) {
@@ -178,6 +187,7 @@ static void set_band(HWND h, RB *s, Band *b, const REBARBANDINFOW *in, int wide)
     if ((m & RBBIM_LPARAM) && in->cbSize > offsetof(REBARBANDINFOW, lParam)) b->lp = in->lParam;
     if ((m & RBBIM_HEADERSIZE) && in->cbSize > offsetof(REBARBANDINFOW, cxHeader)) b->cx_header = in->cxHeader;
     (void)s;
+    return TRUE;
 }
 
 static void get_band(RB *s, Band *b, REBARBANDINFOW *out, int wide)
@@ -259,7 +269,11 @@ static int insert_band(HWND h, RB *s, int at, const REBARBANDINFOW *in, int wide
     b->image = -1;
     b->fore = b->back = CLR_DEFAULT;
     s->n++;
-    set_band(h, s, b, in, wide);
+    if (!set_band(h, s, b, in, wide)) {
+        memmove(&s->b[at], &s->b[at + 1], sizeof(Band) * (size_t)(s->n - at - 1));
+        s->n--;
+        return FALSE;
+    }
     layout(h, s);
     return TRUE;
 }
@@ -308,7 +322,7 @@ LRESULT CALLBACK RebarProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case RB_SETBANDINFOW: {
         int i = (int)wp;
         if (i < 0 || i >= s->n || !lp) return FALSE;
-        set_band(h, s, &s->b[i], (const REBARBANDINFOW *)lp, wide);
+        if (!set_band(h, s, &s->b[i], (const REBARBANDINFOW *)lp, wide)) return FALSE;
         layout(h, s);
         return TRUE;
     }

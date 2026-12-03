@@ -16,7 +16,6 @@
 #define EDIT_TIMER 0x5456
 #define CDIS_SELECTED_ 0x0001
 #define CDIS_FOCUS_    0x0010
-#define NF_QUERY_ 3
 #define TVM_SETUNICODEFORMAT_ 0x2005
 #define TVM_GETUNICODEFORMAT_ 0x2006
 
@@ -656,7 +655,25 @@ static TItem *next_item(HWND h, TV *s, UINT code, HTREEITEM hi)
     case TVGN_LASTVISIBLE: { int vis = rows_visible(h, s); int i = MIN(s->nvis - 1, s->top + vis - 1); return i >= 0 ? s->vis[i] : NULL; }
     case TVGN_DROPHILITE: return s->drop;
     case TVGN_CARET: return s->sel;
-    case TVGN_NEXTSELECTED: return NULL;
+    case TVGN_NEXTSELECTED: {
+        /* Walk the full tree in preorder; unlike NEXTVISIBLE, this relation
+         * also includes selected items below collapsed ancestors. */
+        if (hi == TVI_ROOT) it = NULL;
+        else if (hi && !it) return NULL;
+        TItem *node = s->root.first;
+        BOOL after = it == NULL;
+        while (node) {
+            if (after && node != it && (node->state & TVIS_SELECTED)) return node;
+            if (node == it) after = TRUE;
+            if (node->first) {
+                node = node->first;
+                continue;
+            }
+            while (node && node != &s->root && !node->next) node = node->parent;
+            node = node && node != &s->root ? node->next : NULL;
+        }
+        return NULL;
+    }
     }
     return NULL;
 }
@@ -666,7 +683,7 @@ static TItem *next_item(HWND h, TV *s, UINT code, HTREEITEM hi)
  * ----------------------------------------------------------------------- */
 static COLORREF c_bk(TV *s) { return s->bk == CLR_DEFAULT || s->bk == CLR_NONE ? GetSysColor(COLOR_WINDOW) : s->bk; }
 static COLORREF c_text(TV *s) { return s->text == CLR_DEFAULT ? GetSysColor(COLOR_WINDOWTEXT) : s->text; }
-static COLORREF c_line(TV *s) { return s->line == CLR_DEFAULT ? RGB(160, 160, 160) : s->line; }
+static COLORREF c_line(TV *s) { return s->line == CLR_DEFAULT ? GetSysColor(COLOR_3DSHADOW) : s->line; }
 
 static void dotted_h(HDC dc, int x0, int x1, int y, COLORREF c)
 {
@@ -681,11 +698,11 @@ static void dotted_v(HDC dc, int x, int y0, int y1, COLORREF c)
 static void draw_check(HDC dc, int x, int y, BOOL on, int s)    /* s: the DPI scale */
 {
     RECT b = { x, y, x + 13 * s, y + 13 * s };
-    cc_fill(dc, &b, RGB(255, 255, 255));
-    cc_frame(dc, &b, RGB(51, 51, 51));
+    cc_fill(dc, &b, GetSysColor(COLOR_WINDOW));
+    cc_frame(dc, &b, GetSysColor(COLOR_WINDOWTEXT));
     if (on) {
-        for (int k = 0; k < 3; k++) { RECT r = { x + (3 + k) * s, y + (6 + k) * s, x + (4 + k) * s, y + (8 + k) * s }; cc_fill(dc, &r, RGB(0, 0, 0)); }
-        for (int k = 0; k < 5; k++) { RECT r = { x + (6 + k) * s, y + (7 - k) * s, x + (7 + k) * s, y + (9 - k) * s }; cc_fill(dc, &r, RGB(0, 0, 0)); }
+        for (int k = 0; k < 3; k++) { RECT r = { x + (3 + k) * s, y + (6 + k) * s, x + (4 + k) * s, y + (8 + k) * s }; cc_fill(dc, &r, GetSysColor(COLOR_WINDOWTEXT)); }
+        for (int k = 0; k < 5; k++) { RECT r = { x + (6 + k) * s, y + (7 - k) * s, x + (7 + k) * s, y + (9 - k) * s }; cc_fill(dc, &r, GetSysColor(COLOR_WINDOWTEXT)); }
     }
 }
 
@@ -693,7 +710,7 @@ static void draw_button(HDC dc, const RECT *r, BOOL expanded, BOOL hot, int s)
 {
     int cx = (r->left + r->right) / 2, cy = (r->top + r->bottom) / 2;
     /* a small triangle: right for collapsed, down-right for expanded */
-    COLORREF c = hot ? RGB(28, 151, 234) : expanded ? RGB(38, 38, 38) : RGB(150, 150, 150);
+    COLORREF c = hot ? GetSysColor(COLOR_HOTLIGHT) : expanded ? GetSysColor(COLOR_WINDOWTEXT) : GetSysColor(COLOR_GRAYTEXT);
     if (!expanded) {
         for (int i = 0; i < 4; i++) { RECT l = { cx + (i - 1) * s, cy + (i - 3) * s, cx + i * s, cy + (4 - i) * s }; cc_fill(dc, &l, c); }
     } else {
@@ -701,17 +718,37 @@ static void draw_button(HDC dc, const RECT *r, BOOL expanded, BOOL hot, int s)
     }
 }
 
-static void paint_item(HWND h, TV *s, HDC dc, TItem *it, BOOL want_item, BOOL focus)
+static void paint_item(HWND h, TV *s, HDC dc, HANDLE theme, HANDLE explorer_theme,
+                       TItem *it, BOOL want_item, BOOL focus)
 {
     Parts p;
     if (!parts(h, s, it, &p)) return;
     DWORD st = style_of(h);
-    RECT c;
-    GetClientRect(h, &c);
     BOOL sel = it == s->sel || (it->state & TVIS_SELECTED);
     BOOL show_sel = sel && (focus || (st & TVS_SHOWSELALWAYS) || s->edit);
     BOOL drop = it == s->drop || (it->state & TVIS_DROPHILITED);
+    BOOL hot = it == s->hot;
+    int state = !IsWindowEnabled(h) ? ITEM_DISABLED : (show_sel || drop) ? (hot ? ITEM_HOTSELECTED :
+                (focus || drop) ? ITEM_SELECTED : ITEM_SELECTEDNOTFOCUS) : hot ? ITEM_HOT : ITEM_NORMAL;
+    /* Modern styles can put row states in Explorer::TreeView while
+     * leaving the expand/collapse glyphs in the base TreeView class. */
+    HANDLE row_theme = theme;
+    SIZE size;
+    const NovaControlThemeApi *theme_api = NovaControlTheme();
+    COLORREF explorer_text;
+    if (explorer_theme && theme_api &&
+        SUCCEEDED(theme_api->color(explorer_theme, TVP_TREEITEM, state,
+                                   TMT_TEXTCOLOR, &explorer_text))) {
+        row_theme = explorer_theme;
+    } else if (explorer_theme && state != ITEM_NORMAL &&
+               !control_theme_size(theme, dc, TVP_TREEITEM, state, &size) &&
+               control_theme_size(explorer_theme, dc, TVP_TREEITEM, state, &size)) {
+        row_theme = explorer_theme;
+    }
+
     COLORREF text = c_text(s), textbk = CLR_NONE;
+    if (s->text == CLR_DEFAULT)
+        text = control_theme_color(row_theme, TVP_TREEITEM, state, TMT_TEXTCOLOR, text);
     NMTVCUSTOMDRAW cd;
     if (want_item) {
         memset(&cd, 0, sizeof(cd));
@@ -729,6 +766,15 @@ static void paint_item(HWND h, TV *s, HDC dc, TItem *it, BOOL want_item, BOOL fo
         if (cd.clrText != CLR_DEFAULT) text = cd.clrText;
         if (cd.clrTextBk != CLR_DEFAULT && cd.clrTextBk != c_bk(s)) textbk = cd.clrTextBk;
     }
+    /* Draw the selection below the branches, glyphs and images. */
+    RECT selr = (st & TVS_FULLROWSELECT) ? p.row : p.label;
+    if (st & TVS_FULLROWSELECT) selr.left = 0;
+    if (textbk != CLR_NONE && !show_sel && !drop) cc_fill(dc, &selr, textbk);
+    BOOL themed = (textbk == CLR_NONE || show_sel || drop) &&
+                  control_theme_background(row_theme, dc, TVP_TREEITEM, state, &selr);
+    if (!themed && show_sel) text = GetSysColor(COLOR_HIGHLIGHTTEXT);
+    if (!themed && (show_sel || drop))
+        cc_fill(dc, &selr, drop ? GetSysColor(COLOR_HOTLIGHT) : GetSysColor(COLOR_HIGHLIGHT));
     /* lines */
     if (st & TVS_HASLINES) {
         COLORREF lc = c_line(s);
@@ -749,15 +795,21 @@ static void paint_item(HWND h, TV *s, HDC dc, TItem *it, BOOL want_item, BOOL fo
         if (it->level > 0 || (st & TVS_LINESATROOT) || !(st & TVS_HASLINES)) {
             RECT b = p.button;
             if (st & TVS_HASLINES) { int cx = (b.left + b.right) / 2, cy = (b.top + b.bottom) / 2; int k = cc_k(h); RECT bg = { cx - 5 * k, cy - 5 * k, cx + 6 * k, cy + 6 * k }; cc_fill(dc, &bg, c_bk(s)); }
-            draw_button(dc, &b, (it->state & TVIS_EXPANDED) != 0, it == s->hot, cc_k(h));
+            BOOL expanded = (it->state & TVIS_EXPANDED) != 0;
+            int glyph_state = expanded ? 2 : 1;
+            int part = hot ? TVP_HOTGLYPH : TVP_GLYPH;
+            SIZE size;
+            RECT glyph = b;
+            if (control_theme_size(theme, dc, part, glyph_state, &size) &&
+                size.cx <= b.right - b.left && size.cy <= b.bottom - b.top) {
+                glyph.left = (b.left + b.right - size.cx) / 2;
+                glyph.top = (b.top + b.bottom - size.cy) / 2;
+                glyph.right = glyph.left + size.cx; glyph.bottom = glyph.top + size.cy;
+            }
+            if (!control_theme_background(theme, dc, part, glyph_state, &glyph))
+                draw_button(dc, &b, expanded, hot, cc_k(h));
         }
     }
-    /* selection background */
-    RECT selr = (st & TVS_FULLROWSELECT) ? p.row : p.label;
-    if (st & TVS_FULLROWSELECT) selr.left = 0;
-    COLORREF selbg = focus ? RGB(204, 232, 255) : RGB(217, 217, 217);
-    if (textbk != CLR_NONE && !show_sel && !drop) cc_fill(dc, &selr, textbk);
-    if (show_sel || drop) cc_fill(dc, &selr, drop ? RGB(204, 232, 255) : selbg);
     /* state image or check box */
     UINT si = (it->state & TVIS_STATEIMAGEMASK) >> 12;
     if (s->sil) {
@@ -792,14 +844,14 @@ static void paint_item(HWND h, TV *s, HDC dc, TItem *it, BOOL want_item, BOOL fo
         if (bold) DeleteObject(bold);
     }
     if (it == s->sel && focus && !s->edit) {
-        if (show_sel) cc_frame(dc, &selr, RGB(153, 209, 255));
+        if (show_sel && !themed) cc_frame(dc, &selr, GetSysColor(COLOR_HIGHLIGHT));
         else DrawFocusRect(dc, &selr);
     }
     /* the insert mark */
     if (s->ins_mark == it) {
         int y = s->ins_after ? p.row.bottom - 1 : p.row.top;
         RECT m = { p.label.left, y - 1, p.label.right, y + 1 };
-        cc_fill(dc, &m, s->insmark == CLR_DEFAULT ? RGB(0, 0, 0) : s->insmark);
+        cc_fill(dc, &m, s->insmark == CLR_DEFAULT ? GetSysColor(COLOR_WINDOWTEXT) : s->insmark);
     }
 }
 
@@ -816,8 +868,12 @@ static void paint(HWND h, TV *s, HDC dc, const RECT *upd)
     cd.nmcd.hdc = dc;
     cd.nmcd.rc = c;
     LRESULT pre = cc_notify(h, NM_CUSTOMDRAW, &cd.nmcd.hdr);
+    HANDLE theme = control_theme_open(h, L"TREEVIEW");
+    HANDLE explorer_theme = control_theme_open(h, L"Explorer::TreeView");
     RECT fill;
-    if (IntersectRect(&fill, &c, upd)) cc_fill(dc, &fill, c_bk(s));
+    if (IntersectRect(&fill, &c, upd) &&
+        !control_theme_background(explorer_theme, dc, 0, 0, &fill) &&
+        !control_theme_background(theme, dc, 0, 0, &fill)) cc_fill(dc, &fill, c_bk(s));
     if (!(pre & CDRF_SKIPDEFAULT)) {
         BOOL focus = GetFocus() == h;
         BOOL want_item = (pre & CDRF_NOTIFYITEMDRAW) != 0;
@@ -826,10 +882,12 @@ static void paint(HWND h, TV *s, HDC dc, const RECT *upd)
         if (last > s->nvis - 1) last = s->nvis - 1;
         for (int i = first; i <= last; i++) {
             SelectObject(dc, s->font ? s->font : cc_font_for(h));
-            paint_item(h, s, dc, s->vis[i], want_item, focus);
+            paint_item(h, s, dc, theme, explorer_theme, s->vis[i], want_item, focus);
         }
         if (pre & CDRF_NOTIFYPOSTPAINT) { cd.nmcd.dwDrawStage = CDDS_POSTPAINT; cc_notify(h, NM_CUSTOMDRAW, &cd.nmcd.hdr); }
     }
+    control_theme_close(explorer_theme);
+    control_theme_close(theme);
     SelectObject(dc, of);
 }
 
@@ -1033,6 +1091,30 @@ static void key_down(HWND h, TV *s, WPARAM vk)
     kd.wVKey = (WORD)vk;
     if (cc_notify(h, TVN_KEYDOWN, &kd.hdr) || !IsWindow(h)) return;
     rows(s);
+    if (GetKeyState(VK_CONTROL) < 0) {
+        int old_top = s->top, old_sx = s->sx;
+        int visible = rows_visible(h, s);
+        int page = MAX(visible - 1, 1);
+        switch (vk) {
+        case VK_UP: --s->top; break;
+        case VK_DOWN: ++s->top; break;
+        case VK_PRIOR: s->top -= page; break;
+        case VK_NEXT: s->top += page; break;
+        case VK_HOME: s->top = 0; break;
+        case VK_END: s->top = MAX(0, s->nvis - visible); break;
+        case VK_LEFT: s->sx -= row_h(s); break;
+        case VK_RIGHT: s->sx += row_h(s); break;
+        default: break;
+        }
+        if (s->top != old_top || s->sx != old_sx) {
+            update_scroll(h, s);
+            InvalidateRect(h, NULL, TRUE);
+            return;
+        }
+        if (vk == VK_UP || vk == VK_DOWN || vk == VK_PRIOR || vk == VK_NEXT ||
+            vk == VK_HOME || vk == VK_END || vk == VK_LEFT || vk == VK_RIGHT)
+            return;
+    }
     TItem *cur = s->sel, *nw = NULL;
     int vis = rows_visible(h, s);
     switch (vk) {
@@ -1140,7 +1222,7 @@ LRESULT CALLBACK TreeViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return DefWindowProcW(h, msg, wp, lp);
     case WM_CREATE: {
         HWND p = GetParent(h);
-        s->ansi = p && SendMessageW(p, WM_NOTIFYFORMAT, (WPARAM)h, NF_QUERY_) == NFR_ANSI;
+        s->ansi = p && SendMessageW(p, WM_NOTIFYFORMAT, (WPARAM)h, NF_QUERY) == NFR_ANSI;
         s->item_h = default_item_h(h, s);
         refresh(h, s);
         return 0;
@@ -1152,7 +1234,7 @@ LRESULT CALLBACK TreeViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         free(s);
         ctl_set(h, NULL);
         return DefWindowProcW(h, msg, wp, lp);
-    case WM_NOTIFYFORMAT: return lp == NF_QUERY_ ? NFR_UNICODE : (s->ansi ? NFR_ANSI : NFR_UNICODE);
+    case WM_NOTIFYFORMAT: return lp == NF_QUERY ? NFR_UNICODE : (s->ansi ? NFR_ANSI : NFR_UNICODE);
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: { PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); paint(h, s, dc, &ps.rcPaint); EndPaint(h, &ps); return 0; }
     case WM_PRINTCLIENT: { RECT c; GetClientRect(h, &c); paint(h, s, (HDC)wp, &c); return 0; }
@@ -1325,7 +1407,7 @@ LRESULT CALLBACK TreeViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case TVM_GETINSERTMARKCOLOR: return s->insmark;
     case TVM_SETSCROLLTIME: return 0;
     case TVM_GETSCROLLTIME: return 0;
-    case TVM_SETEXTENDEDSTYLE: { DWORD o = s->ex, m = wp ? (DWORD)wp : 0xFFFFFFFFu; s->ex = (s->ex & ~m) | ((DWORD)lp & m); return 0; (void)o; }
+    case TVM_SETEXTENDEDSTYLE: { DWORD o = s->ex, m = wp ? (DWORD)wp : 0xFFFFFFFFu; s->ex = (s->ex & ~m) | ((DWORD)lp & m); return o; }
     case TVM_GETEXTENDEDSTYLE: return (LRESULT)s->ex;
     case TVM_GETSELECTEDCOUNT: return s->sel ? 1 : 0;
     case TVM_MAPACCIDTOHTREEITEM: case TVM_MAPHTREEITEMTOACCID: return (LRESULT)wp;

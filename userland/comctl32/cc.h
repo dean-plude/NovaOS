@@ -5,6 +5,7 @@
 #define NOVA_BUILD_COMCTL32
 #include <windows.h>
 #include <commctrl.h>
+#include <nova_control_theme.h>
 #include <string.h>
 #include <stdlib.h>
 #include <wchar.h>

@@ -20,6 +20,7 @@
  */
 
 #include "consent.h"
+#include "../um/um_scanout_turn.h"
 #include "desktop.h"
 #include "logon.h"
 #include "wm.h"
@@ -96,6 +97,7 @@ UINT32 ConsentSerial(void) { return g_serial; }
 void ConsentPoll(void)
 {
     if (g_on || !__atomic_load_n(&g_pending, __ATOMIC_ACQUIRE) || LogonActive()) return;
+    if (!UmScanoutQuiesce(UM_SCANOUT_TRANSITION_PROTECTED)) return;
     g_pending = 0;
     g_serial++;
     g_on = true;

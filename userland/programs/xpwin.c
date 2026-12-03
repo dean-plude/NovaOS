@@ -276,8 +276,10 @@ int main(int argc, char **argv)
     CHECK("GetWindowLong", (st & WS_POPUP) != 0);
     SetWindowLongW(g_child, GWL_STYLE, (st & ~WS_POPUP) | WS_CHILD);
     CHECK("SetWindowLong", (GetWindowLongW(g_child, GWL_STYLE) & (WS_CHILD | WS_POPUP)) == WS_CHILD);
+    st = GetWindowLongW(g_child, GWL_STYLE);
     g_step = "SetParent";
     CHECK("SetParent returns the old parent", SetParent(g_child, panel) == GetDesktopWindow());
+    CHECK("SetParent preserves styles", GetWindowLongW(g_child, GWL_STYLE) == st);
     CHECK("GetParent", GetParent(g_child) == panel);
     CHECK("GetAncestor GA_PARENT", GetAncestor(g_child, GA_PARENT) == panel);
     CHECK("GetAncestor GA_ROOT", GetAncestor(g_child, GA_ROOT) == host);
@@ -332,6 +334,8 @@ int main(int argc, char **argv)
 
     g_step = "SetParent(NULL)";
     CHECK("SetParent(NULL) returns the parent", SetParent(g_child, NULL) == panel);
+    CHECK("SetParent(NULL) preserves styles", GetWindowLongW(g_child, GWL_STYLE) == st);
+    CHECK("child parent becomes the desktop", GetParent(g_child) == GetDesktopWindow());
     CHECK("a top-level window again", GetAncestor(g_child, GA_PARENT) == GetDesktopWindow() && !IsChild(host, g_child));
 
     g_step = "closing the child";

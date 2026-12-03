@@ -1,0 +1,9 @@
+{
+  "format": "luceos-msstyles-source-v1",
+  "metadata": {"name": "Copper", "author": "LuceOS SDK example", "version": "1.0"},
+  "classes": ["documentation", "globals", "BUTTON"],
+  "bases": [-1],
+  "variants": [{"name": "Copper", "size": "NormalSize", "color": "NormalColor", "properties": [
+    {"class": 2, "part": 1, "state": 0, "property": 3803, "type": "color", "value": "0x345f9a"}
+  ]}]
+}

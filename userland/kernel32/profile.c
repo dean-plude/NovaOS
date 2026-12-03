@@ -425,6 +425,7 @@ K32 BOOL WINAPI WritePrivateProfileSectionW(LPCWSTR app, LPCWSTR data, LPCWSTR f
 K32 BOOL WINAPI GetPrivateProfileStructW(LPCWSTR app, LPCWSTR key, LPVOID data, UINT size, LPCWSTR file)
 {
     if (!app || !key || !data) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (size > (((UINT)-1) - 4) / 2) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     DWORD cap = size * 2 + 4;
     WCHAR *v = zalloc_(cap * sizeof(WCHAR));
     if (!v) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
@@ -451,6 +452,7 @@ K32 BOOL WINAPI WritePrivateProfileStructW(LPCWSTR app, LPCWSTR key, LPVOID data
 {
     if (!app || !key) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     if (!data) return WritePrivateProfileStringW(app, key, 0, file);
+    if (size > (((UINT)-1) - 3) / 2) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     WCHAR *v = zalloc_(((SIZE_T)size * 2 + 3) * sizeof(WCHAR));
     if (!v) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
     static const char hex[] = "0123456789ABCDEF";

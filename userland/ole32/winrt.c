@@ -41,7 +41,10 @@ WINOLEAPI_(HRESULT) WindowsCreateString(const WCHAR *src, UINT32 len, HSTRING *o
     *out = 0;
     if (!src && len) return E_POINTER;
     if (!len) return S_OK;                              /* the empty string is NULL */
-    HStr *s = HeapAlloc(GetProcessHeap(), 0, sizeof(HStr) + (len + 1) * sizeof(WCHAR));
+    SIZE_T max_chars = ((SIZE_T)-1 - sizeof(HStr)) / sizeof(WCHAR);
+    if ((SIZE_T)len >= max_chars) return E_OUTOFMEMORY;
+    SIZE_T bytes = sizeof(HStr) + ((SIZE_T)len + 1) * sizeof(WCHAR);
+    HStr *s = HeapAlloc(GetProcessHeap(), 0, bytes);
     if (!s) return E_OUTOFMEMORY;
     WCHAR *c = (WCHAR *)(s + 1);
     for (UINT32 i = 0; i < len; i++) c[i] = src[i];
@@ -122,12 +125,15 @@ WINOLEAPI_(HRESULT) WindowsConcatString(HSTRING a, HSTRING b, HSTRING *out)
     const WCHAR *x = WindowsGetStringRawBuffer(a, &la), *y = WindowsGetStringRawBuffer(b, &lb);
     *out = 0;
     if (!la && !lb) return S_OK;
-    WCHAR *t = HeapAlloc(GetProcessHeap(), 0, (la + lb + 1) * sizeof(WCHAR));
+    if (la > (UINT32)-1 - lb) return E_OUTOFMEMORY;
+    SIZE_T total = (SIZE_T)la + lb;
+    if (total >= (SIZE_T)-1 / sizeof(WCHAR)) return E_OUTOFMEMORY;
+    WCHAR *t = HeapAlloc(GetProcessHeap(), 0, (total + 1) * sizeof(WCHAR));
     if (!t) return E_OUTOFMEMORY;
     for (UINT32 i = 0; i < la; i++) t[i] = x[i];
     for (UINT32 i = 0; i < lb; i++) t[la + i] = y[i];
     t[la + lb] = 0;
-    HRESULT hr = WindowsCreateString(t, la + lb, out);
+    HRESULT hr = WindowsCreateString(t, (UINT32)total, out);
     HeapFree(GetProcessHeap(), 0, t);
     return hr;
 }
@@ -161,8 +167,9 @@ WINOLEAPI_(HRESULT) WindowsPreallocateStringBuffer(UINT32 len, WCHAR **chars, HS
         *chars = (WCHAR *)empty;
         return S_OK;
     }
+    if ((SIZE_T)len >= (SIZE_T)-1 / sizeof(WCHAR)) return E_OUTOFMEMORY;
     HSTRING h;
-    WCHAR *fill = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (len + 1) * sizeof(WCHAR));
+    WCHAR *fill = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, ((SIZE_T)len + 1) * sizeof(WCHAR));
     if (!fill) return E_OUTOFMEMORY;
     HRESULT hr = WindowsCreateString(fill, len, &h);      /* len characters (zeros) and the terminator */
     HeapFree(GetProcessHeap(), 0, fill);

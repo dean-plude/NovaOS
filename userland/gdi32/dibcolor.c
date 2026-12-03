@@ -30,6 +30,9 @@ GDIAPI UINT SetDIBColorTable(HDC h, UINT start, UINT n, const RGBQUAD *colors)
     GObj *o = palette_section(h);
     if (!o || !colors || start >= (UINT)o->npal) return 0;
     if (n > (UINT)o->npal - start) n = (UINT)o->npal - start;
+    /* Preserve edits made through either the DIB section's bits or GDI's
+     * 32-bit backing pixels before recoloring with the new palette. */
+    dib24_sync(o);
     memcpy(o->pal + start, colors, n * sizeof(RGBQUAD));
     dib_recolor(o);
     return n;

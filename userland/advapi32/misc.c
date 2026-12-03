@@ -323,11 +323,20 @@ WINADVAPI BOOL WINAPI InitiateSystemShutdownA(LPSTR m, LPSTR msg, DWORD t, BOOL 
 WINADVAPI DWORD WINAPI InitiateShutdownW(LPWSTR m, LPWSTR msg, DWORD grace, DWORD flags, DWORD reason)
 {
     (void)m; (void)msg; (void)grace; (void)reason;
+    if (flags & SHUTDOWN_NOVA_RESET_KEEP_FILES) {
+        if (m || flags != (SHUTDOWN_RESTART | SHUTDOWN_NOVA_RESET_KEEP_FILES))
+            return ERROR_INVALID_PARAMETER;
+        return RtlNtStatusToDosError(NtShutdownSystem(4));
+    }
     ULONG action = (flags & SHUTDOWN_RESTART) ? ((flags & SHUTDOWN_RESTART_BOOTOPTIONS) ? 3 : 1) : 2;
     return NtShutdownSystem(action) == 0 ? ERROR_SUCCESS : ERROR_ACCESS_DENIED;
 }
 WINADVAPI DWORD WINAPI InitiateShutdownA(LPSTR m, LPSTR msg, DWORD grace, DWORD flags, DWORD reason)
-{ (void)m; (void)msg; return InitiateShutdownW(NULL, NULL, grace, flags, reason); }
+{
+    (void)msg;
+    if (m && (flags & SHUTDOWN_NOVA_RESET_KEEP_FILES)) return ERROR_INVALID_PARAMETER;
+    return InitiateShutdownW(NULL, NULL, grace, flags, reason);
+}
 WINADVAPI BOOL WINAPI AbortSystemShutdownW(LPWSTR m) { (void)m; SetLastError(ERROR_NO_SHUTDOWN_IN_PROGRESS); return FALSE; }
 WINADVAPI BOOL WINAPI AbortSystemShutdownA(LPSTR m) { (void)m; SetLastError(ERROR_NO_SHUTDOWN_IN_PROGRESS); return FALSE; }
 

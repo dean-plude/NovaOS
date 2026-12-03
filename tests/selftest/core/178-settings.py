@@ -1,6 +1,6 @@
-# Settings (kernel/apps/settings.c): `start ms-settings:display` opens it on Display (Windows'
+# Settings: `start ms-settings:display` opens it on Display (Windows'
 # ms-settings: names), Ctrl+F and "printer" + Enter in its sidebar's search box go to Printers,
-# Alt+F4 closes it.  Then `settings check` draws every page through the window's own on_paint
+# Alt+F4 closes it. Then `settings check` draws every page through the window's own paint handler
 # at three window sizes (400x300 with the slim sidebar, the default 860x580, 1200x720), at the
 # page's top and scrolled to its end: each must draw something and its end must come into view,
 # and every page must be found by its ms-settings: name and by searching for its name.

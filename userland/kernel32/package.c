@@ -31,6 +31,9 @@
 void *memcpy(void *d, const void *s, size_t n);
 void *memset(void *d, int c, size_t n);
 BOOL WINAPI QueryFullProcessImageNameW(HANDLE p, DWORD flags, LPWSTR buf, PDWORD n);
+NTSYSAPI NTSTATUS NTAPI NtOpenProcessToken(HANDLE process, ACCESS_MASK access, PHANDLE token);
+NTSYSAPI NTSTATUS NTAPI NtQueryInformationToken(HANDLE token, ULONG cls, PVOID buffer, ULONG length, PULONG got);
+NTSYSAPI NTSTATUS NTAPI RtlConvertSidToUnicodeString(PUNICODE_STRING out, PSID sid, BOOLEAN alloc);
 
 static int wlen(const WCHAR *s) { int n = 0; if (s) while (s[n]) n++; return n; }
 static WCHAR lower(WCHAR c) { return c >= 'A' && c <= 'Z' ? (WCHAR)(c + 32) : c == '/' ? '\\' : c; }
@@ -363,10 +366,29 @@ K32 LONG WINAPI PackageIdFromFullName(PCWSTR full, UINT32 flags, UINT32 *len, BY
 
 /* The current package graph: this process's package, then the framework
  * packages it depends on, in its manifest's order, as appx recorded them
- * machine-wide (HKLM\...\AppModel\PackageRepository\Packages\<full
- * name>\Dependencies: their families; Families\<family>\FullName, Path)
- * and the kernel's loader searches them for its DLLs */
+ * under the current process's protected owner entry. Legacy installations
+ * use their original machine-family mapping, just as the loader does. */
 #define MACHINE_REPO L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AppModel\\PackageRepository"
+static BOOL package_sid(WCHAR *sid, USHORT size)
+{
+    HANDLE token;
+    if (!NT_SUCCESS(NtOpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))) return FALSE;
+    ULONG_PTR buffer[32];
+    ULONG used;
+    NTSTATUS status = NtQueryInformationToken(token, TokenUser, buffer, sizeof(buffer), &used);
+    NtClose(token);
+    if (!NT_SUCCESS(status)) return FALSE;
+    UNICODE_STRING value = { 0, size, sid };
+    return NT_SUCCESS(RtlConvertSidToUnicodeString(&value, *(PSID *)buffer, FALSE));
+}
+
+static int copy_part(WCHAR *target, int at, const WCHAR *part)
+{
+    while (*part) target[at++] = *part++;
+    target[at] = 0;
+    return at;
+}
+
 static int graph(WCHAR full[][128], WCHAR path[][MAX_PATH], int cap)
 {
     if (!current() || cap < 1) return 0;
@@ -374,29 +396,40 @@ static int graph(WCHAR full[][128], WCHAR path[][MAX_PATH], int cap)
     memcpy(full[0], g_me.full, sizeof g_me.full);
     if (GetPackagePathByFullName(g_me.full, &n, path[0])) path[0][0] = 0;
     int count = 1;
-    WCHAR key[400];
-    int k = 0;
-    for (const WCHAR *p = MACHINE_REPO L"\\Packages\\"; *p; p++) key[k++] = *p;
-    for (const WCHAR *p = g_me.full; *p && k < 380; p++) key[k++] = *p;
-    for (const WCHAR *p = L"\\Dependencies"; *p && k < 398; p++) key[k++] = *p;
-    key[k] = 0;
-    HKEY deps;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_READ, &deps)) return count;
+    WCHAR key[400], sid[96];
+    int k = copy_part(key, 0, MACHINE_REPO L"\\Packages\\");
+    k = copy_part(key, k, g_me.full);
+    HKEY deps = NULL;
+    BOOL exact = FALSE;
+    if (package_sid(sid, sizeof(sid))) {
+        int at = copy_part(key, k, L"\\Owners\\");
+        at = copy_part(key, at, sid);
+        copy_part(key, at, L"\\Dependencies");
+        if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_READ | KEY_WOW64_64KEY, &deps)) {
+            WCHAR ready[4];
+            exact = reg_str(deps, NULL, L"Ready", ready, 4) && ready[0] == L'1' && !ready[1];
+            if (!exact) RegCloseKey(deps);
+        }
+    }
+    if (!exact) {
+        copy_part(key, k, L"\\Dependencies");
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_READ | KEY_WOW64_64KEY, &deps)) return count;
+    }
     for (DWORD i = 0; count < cap; i++) {
-        WCHAR name[12], fam[160], fkey[400];
+        WCHAR name[12], identity[160], fkey[400];
         int m = 0;
         DWORD v = i;
         do { name[m++] = (WCHAR)('0' + v % 10); v /= 10; } while (v);
         for (int a = 0, b = m - 1; a < b; a++, b--) { WCHAR t = name[a]; name[a] = name[b]; name[b] = t; }
         name[m] = 0;
-        if (!reg_str(deps, NULL, name, fam, 160)) break;
-        m = 0;
-        for (const WCHAR *p = MACHINE_REPO L"\\Families\\"; *p; p++) fkey[m++] = *p;
-        for (const WCHAR *p = fam; *p && m < 398; p++) fkey[m++] = *p;
-        fkey[m] = 0;
+        if (!reg_str(deps, NULL, name, identity, 160)) break;
+        m = copy_part(fkey, 0, exact ? MACHINE_REPO L"\\Packages\\" : MACHINE_REPO L"\\Families\\");
+        copy_part(fkey, m, identity);
         HKEY f;
-        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, fkey, 0, KEY_READ, &f)) continue;
-        if (reg_str(f, NULL, L"FullName", full[count], 128) && reg_str(f, NULL, L"Path", path[count], MAX_PATH)) count++;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, fkey, 0, KEY_READ | KEY_WOW64_64KEY, &f)) continue;
+        if (exact && wlen(identity) < 128) copy_part(full[count], 0, identity);
+        BOOL valid = exact ? wlen(identity) < 128 : reg_str(f, NULL, L"FullName", full[count], 128);
+        if (valid && reg_str(f, NULL, L"Path", path[count], MAX_PATH)) count++;
         RegCloseKey(f);
     }
     RegCloseKey(deps);

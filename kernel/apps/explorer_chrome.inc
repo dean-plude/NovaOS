@@ -1,0 +1,167 @@
+/* Directory chrome shared by the legacy viewport and the Win32 application. */
+void ExplorerPaintCommand(GdiRect r, Glyph glyph, const char *label, bool enabled)
+{
+    GdiColor fg = enabled ? UI_TEXT : UI_TEXT3;
+    if (label) {
+        GdiRoundRect(r, 6, UI_CARD, GDI_TRANSPARENT);
+        GdiRoundBorderAlpha(r, 6, GDI_WHITE, 18);
+        AppDrawGlyph(glyph, r.x + 10, r.y + (r.h - 14) / 2, 14, fg);
+        GdiTextT(r.x + 30, r.y + (r.h - GDI_FONT_H) / 2, label, fg);
+    } else {
+        AppDrawGlyph(glyph, r.x + (r.w - 16) / 2, r.y + (r.h - 16) / 2, 16, fg);
+    }
+}
+
+int ExplorerCrumbFirst(GdiRect bar, const char *const *labels, int count)
+{
+    int first = 0;
+    for (;;) {
+        int width = first ? GdiTextW("...") + CRUMB_CHEVRON : 0;
+        for (int i = first; i < count; i++)
+            width += GdiTextW(labels[i]) + (i + 1 < count ? CRUMB_CHEVRON : 0);
+        if (width <= bar.w - 20 || first >= count - 1) return first;
+        first++;
+    }
+}
+
+int ExplorerCrumbStartX(GdiRect bar, bool ellipsis)
+{
+    return bar.x + 10 + (ellipsis ? GdiTextW("...") + CRUMB_CHEVRON : 0);
+}
+
+static GdiRect intersect(GdiRect a, GdiRect b)
+{
+    int x = a.x > b.x ? a.x : b.x, y = a.y > b.y ? a.y : b.y;
+    int right = a.x + a.w < b.x + b.w ? a.x + a.w : b.x + b.w;
+    int bottom = a.y + a.h < b.y + b.h ? a.y + a.h : b.y + b.h;
+    return EXPLORER_RECT(x, y, right > x ? right - x : 0, bottom > y ? bottom - y : 0);
+}
+
+static void clip(GdiRect bounds, GdiRect rect)
+{
+    GdiSetClip(intersect(bounds, rect));
+}
+
+static void paint_toolbar(const NovaWmExplorerPaint *p, GdiRect c, GdiRect bounds)
+{
+    if (p->flags & NOVA_WM_EXPLORER_AURORA) {
+        GdiAlphaFill(c, GDI_C(12, 15, 24), 90);
+        GdiAlphaFill(EXPLORER_RECT(c.x, c.y, c.w, TB_H), GDI_C(23, 28, 44), 160);
+    } else {
+        GdiFillRect(EXPLORER_RECT(c.x, c.y, c.w, TB_H), UI_PANEL);
+    }
+    GdiFillRect(EXPLORER_RECT(c.x, c.y + TB_H - 1, c.w, 1), UI_LINE);
+    ExplorerPaintCommand(off(r_back(), c), GL_BACK, NULL, p->flags & NOVA_WM_EXPLORER_BACK);
+    bool directory = !(p->flags & NOVA_WM_EXPLORER_THIS_PC);
+    ExplorerPaintCommand(off(r_up(), c), GL_UP, NULL, directory);
+
+    GdiRect bar = off(r_crumbs(c), c);
+    GdiRoundRect(bar, 6, UI_CARD, GDI_TRANSPARENT);
+    GdiRoundBorderAlpha(bar, 6, GDI_WHITE, 18);
+    clip(bounds, EXPLORER_RECT(bar.x + 4, bar.y, bar.w - 8, bar.h));
+    int x = bar.x + 10, ty = bar.y + (bar.h - GDI_FONT_H) / 2;
+    if (p->flags & NOVA_WM_EXPLORER_ELLIPSIS) {
+        GdiTextT(x, ty, "...", UI_TEXT2);
+        x += GdiTextW("...");
+        AppDrawGlyph(GL_CHEVRON, x + 4, bar.y + (bar.h - 10) / 2, 10, UI_TEXT3);
+        x += CRUMB_CHEVRON;
+    }
+    for (unsigned i = 0; i < p->crumb_count; i++) {
+        const char *label = p->crumbs[i];
+        GdiTextT(x, ty, label, i + 1 == p->crumb_count ? UI_TEXT : UI_TEXT2);
+        x += GdiTextW(label);
+        if (i + 1 < p->crumb_count) {
+            AppDrawGlyph(GL_CHEVRON, x + 4, bar.y + (bar.h - 10) / 2, 10, UI_TEXT3);
+            x += CRUMB_CHEVRON;
+        }
+    }
+    GdiSetClip(bounds);
+    ExplorerPaintCommand(off(r_copy(c), c), GL_FILE, "Copy", p->flags & NOVA_WM_EXPLORER_COPY);
+    ExplorerPaintCommand(off(r_paste(c), c), GL_FILE, "Paste", p->flags & NOVA_WM_EXPLORER_PASTE);
+    ExplorerPaintCommand(off(r_newdir(c), c), GL_PLUS, "Folder", directory);
+    ExplorerPaintCommand(off(r_newfile(c), c), GL_PLUS, "File", directory);
+}
+
+static void paint_sidebar(const NovaWmExplorerPaint *p, GdiRect c, GdiRect bounds)
+{
+    const NovaWmScrollPaint *bar = &p->bars[NOVA_WM_EXPLORER_SIDEBAR];
+    GdiRect sv = off(r_side(c), c);
+    int sw = SIDE_W - (bar->max > bar->page ? UI_SB_W : 0);
+    GdiRect fill = EXPLORER_RECT(c.x, c.y + TB_H, SIDE_W, c.h - TB_H);
+    if (p->flags & NOVA_WM_EXPLORER_AURORA) GdiAlphaFill(fill, GDI_C(13, 17, 30), 150);
+    else GdiFillRect(fill, UI_PANEL);
+    GdiFillRect(EXPLORER_RECT(c.x + SIDE_W - 1, c.y + TB_H, 1, c.h - TB_H), UI_LINE);
+    clip(bounds, sv);
+    int sy = sv.y - bar->pos;
+    for (unsigned i = 0; i < p->place_count; i++) {
+        const NovaWmExplorerPlace *place = &p->places[i];
+        bool drive = i >= NOVA_WM_EXPLORER_PLACE_COUNT;
+        if (i == NOVA_WM_EXPLORER_PLACE_COUNT)
+            GdiFillRect(EXPLORER_RECT(c.x + 14, sy + 8 + (int)i * SIDE_ROW + 3, sw - 28, 1), UI_LINE);
+        int y = sy + (drive ? 16 : 8) + (int)i * SIDE_ROW;
+        if (place->current) {
+            GdiRoundRect(EXPLORER_RECT(c.x + 6, y, sw - 13, 30), 4, UI_HOVER, GDI_TRANSPARENT);
+            GdiRoundRect(EXPLORER_RECT(c.x + 6, y + 8, 3, 14), 1, UI_ACCENT, GDI_TRANSPARENT);
+        }
+        GdiColor color = place->current ? UI_TEXT : UI_TEXT2;
+        AppDrawGlyph((Glyph)place->glyph, c.x + 18, y + 7, 16, color);
+        if (drive)
+            clip(bounds, EXPLORER_RECT(c.x + 44, y > sv.y ? y : sv.y, sw - 52, 30 - (y > sv.y ? 0 : sv.y - y)));
+        GdiTextT(c.x + 44, y + 7, place->label, color);
+        if (drive) clip(bounds, sv);
+    }
+    GdiSetClip(bounds);
+    UiPaintScrollbar(bar, c);
+}
+
+#ifndef EXPLORER_DRAW_ROW_ICON
+#define EXPLORER_DRAW_ROW_ICON(index, icon, argb, x, y, side) AppPaintIcon(icon, argb, x, y, side)
+#define EXPLORER_DEFAULT_ROW_ICON
+#endif
+
+static void paint_rows(const NovaWmExplorerPaint *p, GdiRect c, GdiRect bounds,
+                       const UINT32 *const *argb)
+{
+    const NovaWmScrollPaint *vb = &p->bars[NOVA_WM_EXPLORER_VERTICAL];
+    const NovaWmScrollPaint *hb = &p->bars[NOVA_WM_EXPLORER_HORIZONTAL];
+    GdiRect list = EXPLORER_RECT(c.x + SIDE_W, c.y + TB_H + HDR_H, p->list_width, p->list_height);
+    int lx = list.x - hb->pos;
+    int size_x = lx + p->column_width - COLS_W;
+    int type_x = size_x + 100;
+    int name_width = size_x - 12 - list.x;
+    if (name_width < 0) name_width = 0;
+    clip(bounds, EXPLORER_RECT(list.x, c.y + TB_H, list.w, HDR_H));
+    GdiTextT(lx + 48, c.y + TB_H + 6, "Name", UI_TEXT2);
+    bool drives = p->flags & NOVA_WM_EXPLORER_THIS_PC;
+    GdiTextT(size_x, c.y + TB_H + 6, drives ? "Free space" : "Size", UI_TEXT2);
+    GdiTextT(type_x, c.y + TB_H + 6, drives ? "Total size" : "Type", UI_TEXT2);
+    GdiSetClip(bounds);
+    GdiFillRect(EXPLORER_RECT(c.x + SIDE_W, c.y + TB_H + HDR_H - 1, c.w - SIDE_W, 1), UI_LINE);
+
+    clip(bounds, list);
+    for (unsigned i = 0; i < p->row_count; i++) {
+        const NovaWmExplorerRow *row = &p->rows[i];
+        int y = list.y + (int)i * ROW_H;
+        if ((int)i == p->selected_row)
+            GdiRoundRect(EXPLORER_RECT(lx + 6, y + 1, p->column_width - 12, ROW_H - 2), 4,
+                         p->flags & NOVA_WM_EXPLORER_ACTIVE ? UI_SELECT : UI_HOVER, GDI_TRANSPARENT);
+        if (drives) AppDrawGlyph(GL_PC, lx + 20, y + 6, 16, UI_TEXT);
+        else EXPLORER_DRAW_ROW_ICON(i, &row->icon, argb[i], lx + 18, y + 4, NOVA_WM_EXPLORER_ROW_ICON_SIDE);
+        clip(bounds, EXPLORER_RECT(list.x, list.y, name_width, list.h));
+        GdiTextT(lx + 48, y + 6, row->name, UI_TEXT);
+        clip(bounds, list);
+        if (row->size[0]) GdiTextT(size_x, y + 6, row->size, UI_TEXT2);
+        GdiTextT(type_x, y + 6, row->type, UI_TEXT2);
+    }
+    if (!p->row_count) GdiTextCenter(list.x, list.y + 40, list.w, "This folder is empty.", UI_TEXT3);
+    GdiSetClip(bounds);
+    UiPaintScrollbar(vb, c);
+    UiPaintScrollbar(hb, c);
+    if (vb->max > vb->page && hb->max > hb->page)
+        GdiFillRect(EXPLORER_RECT(list.x + list.w, list.y + list.h, UI_SB_W, UI_SB_W), UI_PANEL);
+}
+
+#ifdef EXPLORER_DEFAULT_ROW_ICON
+#undef EXPLORER_DEFAULT_ROW_ICON
+#undef EXPLORER_DRAW_ROW_ICON
+#endif

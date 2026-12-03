@@ -13,6 +13,7 @@
  * pixels for DPI-aware ones on a monitor set above 96 DPI (dpi.c).
  */
 #include "u32.h"
+#include <stddef.h>
 
 int __cdecl wsprintfA(LPSTR buf, LPCSTR fmt, ...);
 
@@ -118,6 +119,7 @@ USERAPI BOOL GetMonitorInfoW(HMONITOR h, void *mi)
     int i = mon_index(h);
     if (i < 0 || !mi || !mon_info(i, &m)) return FALSE;
     DWORD *p = (DWORD *)mi;                                 /* cbSize, rcMonitor, rcWork, dwFlags, [szDevice] */
+    if (p[0] != 40 && p[0] != 104) return FALSE;            /* MONITORINFO or MONITORINFOEXW */
     *(RECT *)(p + 1) = m.r;
     *(RECT *)(p + 5) = m.work;
     p[9] = i == 0 ? MONITORINFOF_PRIMARY : 0;
@@ -134,6 +136,7 @@ USERAPI BOOL GetMonitorInfoA(HMONITOR h, void *mi)
     DWORD *p = (DWORD *)mi;
     if (!p) return FALSE;
     DWORD size = p[0];
+    if (size != 40 && size != 72) return FALSE;              /* MONITORINFO or MONITORINFOEXA */
     p[0] = 40;
     BOOL ok = GetMonitorInfoW(h, mi);
     p[0] = size;
@@ -328,6 +331,17 @@ USERAPI BOOL EnumDisplaySettingsExA(LPCSTR dev, DWORD mode, void *dm, DWORD flag
  * CDS_UPDATEREGISTRY makes the mode the default, CDS_FULLSCREEN lasts
  * until the program ends. */
 
+/* NovaOS extension: a DEVMODE containing only DM_LOGPIXELS changes the
+ * selected display's effective DPI without switching its graphics mode. */
+static LONG change_display_dpi(int head, WORD dpi, DWORD flags)
+{
+    if (head < 0) return DISP_CHANGE_BADPARAM;
+    if (flags & ~(CDS_TEST | CDS_UPDATEREGISTRY)) return DISP_CHANGE_BADFLAGS;
+    if (dpi != 96 && dpi != 192) return DISP_CHANGE_BADMODE;
+    INT32 in[3] = { head, dpi, (INT32)flags };
+    return (LONG)NtNovaGuiCtl(0, CTL_SET_DPI, 0, in);
+}
+
 /* @b: dmSpecVersion of the caller's DEVMODE, @t: its dmBitsPerPel */
 static LONG change_display(int head, const BYTE *b, const BYTE *t, DWORD flags)
 {
@@ -354,13 +368,23 @@ static LONG change_display(int head, const BYTE *b, const BYTE *t, DWORD flags)
 }
 USERAPI LONG ChangeDisplaySettingsExW(LPCWSTR d, void *dm, HWND h, DWORD f, void *p)
 {
-    (void)h; (void)p;
+    const DEVMODEW *mode = dm;
+    if (mode && mode->dmFields == DM_LOGPIXELS) {
+        if (h || p || mode->dmDriverExtra || mode->dmSize < offsetof(DEVMODEW, dmBitsPerPel))
+            return DISP_CHANGE_BADPARAM;
+        return change_display_dpi(head_of_wname(d), mode->dmLogPixels, f);
+    }
     return change_display(head_of_wname(d), dm ? (const BYTE *)dm + 64 : NULL, (const BYTE *)dm + 168, f);
 }
 USERAPI LONG ChangeDisplaySettingsW(void *dm, DWORD f) { return ChangeDisplaySettingsExW(NULL, dm, NULL, f, NULL); }
 USERAPI LONG ChangeDisplaySettingsExA(LPCSTR d, void *dm, HWND h, DWORD f, void *p)
 {
-    (void)h; (void)p;
+    const DEVMODEA *mode = dm;
+    if (mode && mode->dmFields == DM_LOGPIXELS) {
+        if (h || p || mode->dmDriverExtra || mode->dmSize < offsetof(DEVMODEA, dmBitsPerPel))
+            return DISP_CHANGE_BADPARAM;
+        return change_display_dpi(head_of_name(d), mode->dmLogPixels, f);
+    }
     return change_display(head_of_name(d), dm ? (const BYTE *)dm + 32 : NULL, (const BYTE *)dm + 104, f);
 }
 USERAPI LONG ChangeDisplaySettingsA(void *dm, DWORD f) { return ChangeDisplaySettingsExA(NULL, dm, NULL, f, NULL); }

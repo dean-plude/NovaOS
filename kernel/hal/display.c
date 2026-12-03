@@ -37,12 +37,15 @@
  * built-in driver carries on from there (DisplayWddmOffer/Withdraw).
  */
 
+#include "../um/um_scanout_turn.h"
 #include "display.h"
+#include "wm_scanout.h"
 #include "framebuffer.h"
 #include "pci.h"
 #include "../drivers/virtio_gpu.h"
 #include "../arch/x86_64/cpu.h"
 #include "../ke/printf.h"
+#include "../ke/scheduler.h"
 #include "../fs/recovery.h"
 #include "../lib/string.h"
 #include "../mm/vmm.h"
@@ -427,6 +430,7 @@ static bool cirrus_set_mode(int w, int h)
 typedef struct {
     const char      *name;
     volatile UINT16 *regs;                /* DISPI; NULL on a virtio output */
+    bool             secondary_vga;       /* QEMU 1234:1111 display-other */
     int              vdev, vscan;         /* the virtio GPU and its output */
     UINT64           vram_phys, vram_size;
     UINT32          *vram;
@@ -438,6 +442,7 @@ typedef struct {
 
 static Head g_head[DISPLAY_MAX_HEADS - 1];
 static int  g_nheads;                     /* further heads in g_head */
+static UINT64 g_vhead_retry[VGPU_MAX_DEVICES];
 static UINT64 g_boot_fb, g_boot_size;
 static bool (*g_hv_set_mode)(int w, int h);   /* DRV_HYPERV */
 
@@ -491,6 +496,7 @@ static void heads_probe(const BootFramebuffer *boot)
             continue;
         }
         h->name = pci.class_code == 0x03 && pci.subclass == 0x00 ? "QEMU standard VGA" : "QEMU secondary-vga";
+        h->secondary_vga = pci.class_code == 0x03 && pci.subclass == 0x80;
         h->vram_phys = fb;
         h->vram_size = (UINT64)h->regs[VBE_VIDEO_MEMORY_64K] * 64 * 1024;
         if (!h->vram_size) continue;
@@ -715,17 +721,29 @@ bool DisplayPoll(UINT32 *removed)
 {
     bool changed = __atomic_exchange_n(&g_wddm.changed, false, __ATOMIC_ACQ_REL);
     *removed = 0;
+    VgpuRamService();
     if (__atomic_load_n(&g_wddm.offer, __ATOMIC_ACQUIRE) && wddm_attach()) changed = true;
+    UINT64 now = sched_ticks();
     for (int dev = 0; dev < VgpuCount(); dev++) {
-        if (!vgpu_usable(dev) || !VgpuChanged(dev)) continue;
+        if (!vgpu_usable(dev) || (!VgpuChanged(dev) && (!g_vhead_retry[dev] || now < g_vhead_retry[dev])))
+            continue;
+        if (!UmScanoutQuiesce(UM_SCANOUT_TRANSITION_DEFER)) {
+            /* VgpuChanged consumed the interrupt. Preserve this request. */
+            g_vhead_retry[dev] = now + 1;
+            continue;
+        }
+        g_vhead_retry[dev] = 0;
         int w[VGPU_MAX_SCANOUTS], h[VGPU_MAX_SCANOUTS];
         UINT32 con = VgpuConnected(dev, w, h);
         /* Monitors unplugged: their heads go (the later ones move up) */
         for (int i = g_nheads - 1; i >= 0; i--) {
             Head *hd = &g_head[i];
             if (hd->regs || hd->vdev != dev || (con & (1u << hd->vscan))) continue;
+            if (!VgpuShow(dev, hd->vscan, 0, 0, false, NULL, NULL)) {
+                g_vhead_retry[dev] = now + 100;
+                continue;
+            }
             kprintf("[DISPLAY] Head %d: %s output %d unplugged\n", i + 1, hd->name, hd->vscan + 1);
-            VgpuShow(dev, hd->vscan, 0, 0, false, NULL, NULL);
             for (int j = i; j < g_nheads - 1; j++) g_head[j] = g_head[j + 1];
             g_nheads--;
             *removed |= 1u << (i + 1);
@@ -757,28 +775,87 @@ void DisplayStats(UINT64 *out)
 
 static Head *head_of(int head);
 
+#if defined(NOVA_WM_SCANOUT_DIAG) || defined(NOVA_WM_SCENE_TEST) || defined(NOVA_WM_GL_SCANOUT_DIAG)
+static bool ram_primary(VgpuScreen *screen, bool gpu3d)
+{
+    return d.kind == DRV_VIRTIO && d.bgr && !d.flip && d.page == 0 && DisplayHeadCount() == 1 &&
+           VgpuCount() == 1 && Vgpu3dPresent() == gpu3d && VgpuRamScreen(d.vdev, 0, screen) &&
+           screen->phys == d.vram_phys && screen->stride == d.stride &&
+           screen->stride == d.cur.w && screen->lines == d.cur.h && screen->pages == 1;
+}
+#endif
+
+#ifdef NOVA_WM_SCANOUT_DIAG
+bool DisplayDiagnosticRamPrimary(VgpuScreen *screen)
+{
+    return ram_primary(screen, false);
+}
+#endif
+
+#ifdef NOVA_WM_GL_PROBE
+bool DisplayGlWriterPrimary(VgpuScreen *screen)
+{
+    return ram_primary(screen, true);
+}
+#endif
+
+#ifdef NOVA_WM_SCENE_TEST
+bool DisplaySceneRamPrimary(VgpuSceneOutput *output)
+{
+#ifdef NOVA_WM_GL_SCENE_DIAG
+    return UmScanoutGlSceneOutput(output);
+#elif defined(NOVA_WM_SCANOUT_DIAG)
+    /* The asynchronous diagnostic owns this opt-in configuration. */
+    (void)output;
+    return false;
+#else
+#ifdef NOVA_WM_GL_RUNTIME
+    if (Vgpu3dPresent()) return UmScanoutGlSceneOutput(output);
+#endif
+    VgpuScreen screen;
+    return !UmScanoutArmed() && !kprintf_fb_enabled() && ram_primary(&screen, false) &&
+           VgpuSceneCapture(&screen, output);
+#endif
+}
+
+bool DisplaySceneRamDamage(const VgpuSceneOutput *output, int x, int y, int w, int h)
+{
+    if (!output->fenced) return VgpuSceneUpload(output, x, y, w, h);
+    VgpuSceneOutput current;
+    if (!UmScanoutGlSceneOutput(&current) || current.epoch != output->epoch ||
+        !um_scanout_same_output(current.screen.ram, output->screen.ram) ||
+        x || y || w != current.screen.stride || h != current.screen.lines)
+        return false;
+    UmScanoutCpuDamage(0, x, y, w, h);
+    return true;
+}
+#endif
+
 bool DisplayHeadScreen(int head, VgpuScreen *s)
 {
     if (!Vgpu3dPresent()) return false;
     if (head == 0) {
-        if (d.kind != DRV_BOCHS && d.kind != DRV_VIRTIO) return false;
+        if (d.kind == DRV_VIRTIO) return VgpuRamScreen(d.vdev, 0, s);
+        if (d.kind != DRV_BOCHS) return false;
         s->phys = d.vram_phys;
         s->stride = d.stride;
         s->lines = d.cur.h;
         s->pages = d.kind == DRV_BOCHS && d.flip ? 2 : 1;
         s->front = s->pages > 1 ? d.page : 0;
         s->only = -1;
+        s->ram = (VgpuRamIdentity){0};
         return true;
     }
     Head *h = head_of(head);
     if (!h || !h->vram) return false;
-    /* (a DISPI adapter's video memory, or a virtio output's picture: RAM) */
-    s->phys = h->regs ? h->vram_phys : (UINT64)(uintptr_t)h->vram - PHYSMAP_BASE;
+    if (!h->regs) return VgpuRamScreen(h->vdev, h->vscan, s);
+    s->phys = h->vram_phys;
     s->stride = h->stride;
     s->lines = h->cur.h;
     s->pages = 1;
     s->front = 0;
     s->only = -1;
+    s->ram = (VgpuRamIdentity){0};
     return true;
 }
 
@@ -792,18 +869,55 @@ void DisplayHeadShow(int head, int x, int y, int w, int ht)
     if (h && !h->regs) VgpuFlush(h->vdev, h->vscan, x, y, w, ht);
 }
 
-void DisplayHeadDamage(int head, int x, int y, int w, int ht)
+static bool head_damage(int head, int x, int y, int w, int ht)
 {
+    if (UmScanoutArmed()) {
+        UmScanoutCpuDamage(head, x, y, w, ht);
+        return false;
+    }
     if (g_damage_hook) g_damage_hook(head, x, y, w, ht);   /* (the overlays go back over it first) */
     if (head == 0) {
-        if (d.kind == DRV_VIRTIO) VgpuFlush(d.vdev, 0, x, y, w, ht);
-        else if (d.kind == DRV_WDDM && g_wddm.drv && w > 0 && ht > 0)
-            g_wddm.drv->present(g_wddm.drv->ctx, g_wddm.shadow, d.stride, x, y, w, ht);
-        return;
+        if (d.kind == DRV_VIRTIO) {
+#ifdef NOVA_WM_SCANOUT_DIAG
+            if (UmScanoutDiagnosticDamage(x, y, w, ht)) return true;
+#endif
+            VgpuFlush(d.vdev, 0, x, y, w, ht);
+        } else if (d.kind == DRV_WDDM) {
+            return g_wddm.drv && w > 0 && ht > 0 &&
+                   g_wddm.drv->present(g_wddm.drv->ctx, g_wddm.shadow, d.stride, x, y, w, ht);
+        }
+        return true;
     }
-    if (head < 1 || head > g_nheads || g_head[head - 1].regs) return;
-    VgpuFlush(g_head[head - 1].vdev, g_head[head - 1].vscan, x, y, w, ht);
+    const Head *h = head_of(head);
+    if (!h) return false;
+    if (!h->regs) VgpuFlush(h->vdev, h->vscan, x, y, w, ht);
+    return true;
 }
+
+void DisplayHeadDamage(int head, int x, int y, int w, int ht) { head_damage(head, x, y, w, ht); }
+
+#ifdef NOVA_WM_SCENE_TEST
+bool DisplaySceneSoftwareDamage(int head, int x, int y, int w, int h)
+{
+    const Head *secondary = head_of(head);
+    if (head != 0 && !secondary) return false;
+    DisplayMode mode = head == 0 ? d.cur : secondary->cur;
+    if (x < 0 || y < 0 || w <= 0 || h <= 0 || x >= mode.w || y >= mode.h ||
+        w > mode.w - x || h > mode.h - y)
+        return false;
+    if (head == 0 ? d.kind != DRV_VIRTIO : secondary->regs != NULL)
+        return head_damage(head, x, y, w, h);
+
+    /* A RAM head is visible only after both transfer and flush completed
+     * on its current binding. The ordinary driver notification is void. */
+    VgpuScreen screen;
+    VgpuSceneOutput output;
+    int dev = head == 0 ? d.vdev : secondary->vdev;
+    int scan = head == 0 ? 0 : secondary->vscan;
+    return VgpuRamScreen(dev, scan, &screen) && VgpuSceneCapture(&screen, &output) &&
+           VgpuSceneUpload(&output, x, y, w, h);
+}
+#endif
 
 static Head *head_of(int head)
 {
@@ -871,6 +985,7 @@ bool DisplayHeadSetMode(int head, int w, int ht)
     Head *h = head_of(head);
     if (!h || !DisplayHeadModeSupported(head, w, ht)) return false;
     if (w == h->cur.w && ht == h->cur.h) return true;
+    if (!UmScanoutQuiesce(UM_SCANOUT_TRANSITION_TRY)) return false;
     DisplayMode old = h->cur;
     if (!head_set_mode(h, w, ht, true)) {
         head_set_mode(h, old.w, old.h, true);
@@ -1030,6 +1145,7 @@ bool DisplaySetMode(int w, int h)
 {
     if (!DisplayModeSupported(w, h)) return false;
     if (w == d.cur.w && h == d.cur.h) return true;
+    if (!UmScanoutQuiesce(UM_SCANOUT_TRANSITION_TRY)) return false;
     if (d.kind == DRV_CIRRUS) {
         if (!cirrus_set_mode(w, h)) return false;
         publish_surface();
@@ -1088,6 +1204,73 @@ bool DisplaySetMode(int w, int h)
 }
 
 bool DisplayCanFlip(void) { return d.kind == DRV_BOCHS && d.flip; }
+
+bool DisplayCanTestWmGrant(void) { return d.kind == DRV_BOCHS && !Vgpu3dPresent(); }
+
+static bool software_ram_scanout(int dev, int scan, UINT64 phys, int stride, DisplayMode mode,
+                                 WmScanout *target)
+{
+    VgpuScreen screen;
+    if (!VgpuRamScreen(dev, scan, &screen) || screen.phys != phys || screen.stride != stride ||
+        stride != mode.w || screen.lines != mode.h || screen.pages != 1 || screen.front != 0 ||
+        mode.w <= 0 || mode.h <= 0)
+        return false;
+    *target = (WmScanout){phys, (UINT64)stride * mode.h * sizeof(UINT32), mode.w, mode.h, stride, 1};
+#ifdef NOVA_WM_SCENE_TEST
+    VgpuSceneOutput output;
+    if (!VgpuSceneCapture(&screen, &output)) return false;
+#endif
+    return WmScanoutValid(*target, PHYSMAP_SIZE);
+}
+
+static bool software_primary_scanout(WmScanout *target)
+{
+    if (d.kind == DRV_VIRTIO) {
+        /* A lone virtio head uses the fenced RAM output contract. */
+        return g_nheads && !kprintf_fb_enabled() && !d.flip && d.page == 0 &&
+               software_ram_scanout(d.vdev, 0, d.vram_phys, d.stride, d.cur, target);
+    }
+
+    UINT64 bytes = d.vram_size;
+    if (d.kind == DRV_WDDM) {
+        if (!g_wddm.drv || !g_wddm.drv->present || !g_wddm.shadow ||
+            (UINT64)(uintptr_t)g_wddm.shadow != PHYSMAP_BASE + d.vram_phys)
+            return false;
+        bytes = (UINT64)g_wddm.pages * PAGE_SIZE;
+    } else if (d.kind != DRV_BOCHS && d.kind != DRV_GOP && d.kind != DRV_CIRRUS) {
+        return false;
+    }
+
+    *target = (WmScanout){d.vram_phys, bytes, d.cur.w, d.cur.h, d.stride, d.flip ? 2 : 1};
+    return d.page >= 0 && d.page < target->pages && WmScanoutValid(*target, PHYSMAP_SIZE);
+}
+
+static bool software_secondary_scanout(const Head *head, WmScanout *target)
+{
+    if (!head->vram) return false;
+    if (!head->regs) {
+        UINT64 phys = (UINT64)(uintptr_t)head->vram - PHYSMAP_BASE;
+        return software_ram_scanout(head->vdev, head->vscan, phys, head->stride, head->cur, target);
+    }
+    if (!head->secondary_vga) return false;
+    *target = (WmScanout){head->vram_phys, head->vram_size, head->cur.w, head->cur.h, head->stride, 1};
+    return WmScanoutValid(*target, UINT64_MAX);
+}
+
+bool DisplayCanPresentWmScene(void)
+{
+    /* A direct or fenced 3D writer retains its own ownership protocol. */
+    if (Vgpu3dPresent() || UmScanoutArmed() || (g_nheads && !d.bgr)) return false;
+    WmScanout scanouts[DISPLAY_MAX_HEADS];
+    if (!software_primary_scanout(&scanouts[0])) return false;
+    for (int i = 0; i < g_nheads; ++i) {
+        if (!software_secondary_scanout(&g_head[i], &scanouts[i + 1])) return false;
+        for (int j = 0; j <= i; ++j)
+            if (!WmScanoutPairValid(scanouts[j], scanouts[i + 1], j ? UINT64_MAX : PHYSMAP_SIZE))
+                return false;
+    }
+    return true;
+}
 
 UINT32 *DisplayBackPage(void)
 {

@@ -194,9 +194,11 @@ GDIAPI HRGN CreateEllipticRgn(int l, int t, int r, int b) { return CreateRectRgn
  * exactly, otherwise their bounding box) */
 GDIAPI HRGN ExtCreateRegion(const XFORM *x, DWORD n, const RGNDATA *data)
 {
-    if (!data || data->rdh.dwSize < sizeof(RGNDATAHEADER) || data->rdh.iType != 1 /* RDH_RECTANGLES */) return NULL;
+    if (!data || n < sizeof(RGNDATAHEADER) || data->rdh.dwSize < sizeof(RGNDATAHEADER) ||
+        data->rdh.dwSize > n || data->rdh.iType != 1 /* RDH_RECTANGLES */) return NULL;
     DWORD count = data->rdh.nCount;
-    if (n < sizeof(RGNDATAHEADER) + count * sizeof(RECT)) count = n > sizeof(RGNDATAHEADER) ? (n - sizeof(RGNDATAHEADER)) / sizeof(RECT) : 0;
+    SIZE_T available = (SIZE_T)n - data->rdh.dwSize;
+    if ((SIZE_T)count > available / sizeof(RECT)) return NULL;
     const RECT *rc = (const RECT *)((const char *)data + data->rdh.dwSize);
     GObj *o = new_obj(K_REGION);
     if (!o) return NULL;

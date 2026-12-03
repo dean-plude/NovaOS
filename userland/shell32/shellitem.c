@@ -10,11 +10,16 @@
 #define NOVA_BUILD_SHELL32
 #include <windows.h>
 #include <objbase.h>
+#include <shellapi.h>
+#include <propsys.h>
+#include <propkey.h>
+#include "recycle_namespace.h"
 
 #define S_OK_          ((HRESULT)0)
 #define S_FALSE_       ((HRESULT)1)
 #define E_FAIL_        ((HRESULT)0x80004005L)
 #define E_INVALIDARG_  ((HRESULT)0x80070057L)
+#define E_POINTER_     ((HRESULT)0x80004003L)
 #define E_NOINTERFACE_ ((HRESULT)0x80004002L)
 #define E_OUTOFMEMORY_ ((HRESULT)0x8007000EL)
 #define E_NOTIMPL_     ((HRESULT)0x80004001L)
@@ -91,6 +96,8 @@ typedef struct { const void *vtbl; Item *self; } Face;
 struct Item {
     Face item, pid;                         /* IShellItem, IPersistIDList */
     volatile LONG refs;
+    DWORD kind;                             /* 0: filesystem, 1: recycle root, 2: recycled item */
+    WCHAR recycle_id[SHELL32_RECYCLE_ID_CAP];
     WCHAR path[MAX_PATH];                   /* "" = the desktop (the namespace root) */
 };
 typedef struct ItemVtbl ItemVtbl;
@@ -107,6 +114,7 @@ struct ItemVtbl {
 static const ItemVtbl g_item_vtbl;
 
 static HRESULT item_new(const WCHAR *path, REFIID riid, void **out);
+static HRESULT item_new_recycle(BOOL is_root, LPCWSTR entry_id, REFIID riid, void **out);
 
 static HRESULT STDMETHODCALLTYPE item_qi(Face *f, REFIID riid, void **ppv)
 {
@@ -149,6 +157,9 @@ static HRESULT STDMETHODCALLTYPE item_parent(Face *f, void **out)
 {
     if (!out) return E_INVALIDARG_;
     *out = 0;
+    if (f->self->kind == 1) return item_new(L"", &IID_IShellItem_, out);
+    if (f->self->kind == 2)
+        return item_new_recycle(TRUE, NULL, &IID_IShellItem_, out);
     if (!f->self->path[0]) return MK_E_NOOBJECT_;
     WCHAR p[MAX_PATH];
     parent_of(f->self->path, p);
@@ -165,6 +176,29 @@ static const WCHAR *leaf(const WCHAR *p)
 static HRESULT STDMETHODCALLTYPE item_name(Face *f, DWORD sigdn, LPWSTR *out)
 {
     if (!out) return E_INVALIDARG_;
+    *out = NULL;
+    if (f->self->kind == 1) {
+        if (sigdn == SIGDN_FILESYSPATH) return E_INVALIDARG_;
+        if (sigdn == SIGDN_URL) return E_INVALIDARG_;
+        return dup_task((sigdn == SIGDN_DESKTOPABSOLUTEPARSING ||
+                         sigdn == SIGDN_DESKTOPABSOLUTEEDITING)
+                            ? L"::{645FF040-5081-101B-9F08-00AA002F954E}"
+                            : L"Recycle Bin", out);
+    }
+    if (f->self->kind == 2) {
+        if (sigdn == SIGDN_FILESYSPATH || sigdn == SIGDN_URL) return E_INVALIDARG_;
+        WCHAR display[MAX_PATH], original[MAX_PATH];
+        HRESULT hr = Shell32RecycleLookup(f->self->recycle_id, display, original, NULL, NULL);
+        if (FAILED(hr)) return hr;
+        if (sigdn == SIGDN_DESKTOPABSOLUTEPARSING ||
+            sigdn == SIGDN_DESKTOPABSOLUTEEDITING) {
+            WCHAR parsing[MAX_PATH + 48];
+            wsprintfW(parsing, L"::{645FF040-5081-101B-9F08-00AA002F954E}\\%ls",
+                      f->self->recycle_id);
+            return dup_task(parsing, out);
+        }
+        return dup_task(display, out);
+    }
     const WCHAR *p = f->self->path;
     switch (sigdn) {
     case SIGDN_FILESYSPATH:
@@ -202,7 +236,12 @@ static DWORD attrs_of(const WCHAR *p)
 static HRESULT STDMETHODCALLTYPE item_attrs(Face *f, DWORD mask, DWORD *out)
 {
     if (!out) return E_INVALIDARG_;
-    *out = attrs_of(f->self->path) & mask;
+    DWORD attributes = f->self->kind == 1
+                           ? SFGAO_FOLDER | SFGAO_HASSUBFOLDER
+                           : f->self->kind == 2
+                                 ? SFGAO_CANCOPY | SFGAO_CANMOVE
+                                 : attrs_of(f->self->path);
+    *out = attributes & mask;
     return *out == mask ? S_OK_ : S_FALSE_;
 }
 
@@ -212,6 +251,7 @@ static BOOL path_of_item(void *si, WCHAR *out)
     if (!si) return FALSE;
     if (*(const void **)si == &g_item_vtbl) {
         Item *it = ((Face *)si)->self;
+        if (it->kind) return FALSE;
         for (int i = 0; ; i++) if (!(out[i] = it->path[i])) break;
         return TRUE;
     }
@@ -228,7 +268,19 @@ static BOOL path_of_item(void *si, WCHAR *out)
 static HRESULT STDMETHODCALLTYPE item_compare(Face *f, void *other, DWORD hint, int *order)
 {
     (void)hint;
-    if (!order) return E_INVALIDARG_;
+    if (!order || !other) return E_INVALIDARG_;
+    if (*(const void **)other == &g_item_vtbl) {
+        Item *left = f->self;
+        Item *right = ((Face *)other)->self;
+        if (left->kind || right->kind) {
+            if (left->kind != right->kind) {
+                *order = left->kind < right->kind ? -1 : 1;
+                return S_FALSE_;
+            }
+            *order = left->kind == 1 ? 0 : lstrcmpiW(left->recycle_id, right->recycle_id);
+            return *order ? S_FALSE_ : S_OK_;
+        }
+    }
     WCHAR o[MAX_PATH];
     if (!path_of_item(other, o)) return E_INVALIDARG_;
     *order = lstrcmpiW(f->self->path, o);
@@ -250,14 +302,28 @@ static HRESULT STDMETHODCALLTYPE pid_classid(Face *f, GUID *id)
 static HRESULT STDMETHODCALLTYPE pid_set(Face *f, LPCITEMIDLIST pidl)
 {
     WCHAR p[MAX_PATH];
+    BOOL is_root = FALSE;
+    WCHAR entry_id[SHELL32_RECYCLE_ID_CAP];
+    if (Shell32RecycleDecodePidl(pidl, TRUE, &is_root, entry_id)) {
+        f->self->kind = is_root ? 1u : 2u;
+        f->self->path[0] = 0;
+        f->self->recycle_id[0] = 0;
+        if (!is_root) lstrcpynW(f->self->recycle_id, entry_id, SHELL32_RECYCLE_ID_CAP);
+        return S_OK_;
+    }
     if (!pidl || !SHGetPathFromIDListW(pidl, p)) return E_INVALIDARG_;
+    f->self->kind = 0;
+    f->self->recycle_id[0] = 0;
     for (int i = 0; ; i++) if (!(f->self->path[i] = p[i])) break;
     return S_OK_;
 }
 static HRESULT STDMETHODCALLTYPE pid_get(Face *f, LPITEMIDLIST *out)
 {
     if (!out) return E_INVALIDARG_;
-    *out = ILCreateFromPathW(f->self->path);
+    if (f->self->kind == 1) *out = Shell32RecycleRootPidl();
+    else if (f->self->kind == 2) *out = Shell32RecycleAbsoluteEntryPidl(f->self->recycle_id);
+    else if (!f->self->path[0]) *out = LocalAlloc(LMEM_ZEROINIT, sizeof(WORD));
+    else *out = ILCreateFromPathW(f->self->path);
     return *out ? S_OK_ : E_OUTOFMEMORY_;
 }
 static const void *const g_pid_vtbl[] = { item_qi, item_addref, item_release, pid_classid, pid_set, pid_get };
@@ -274,6 +340,23 @@ static HRESULT item_new(const WCHAR *path, REFIID riid, void **out)
     for (int i = 0; i < n; i++) it->path[i] = path[i] == '/' ? '\\' : path[i];
     it->path[n] = 0;
     while (n > 3 && it->path[n - 1] == '\\') it->path[--n] = 0;
+    HRESULT hr = item_qi(&it->item, riid, out);
+    item_release(&it->item);
+    return hr;
+}
+
+static HRESULT item_new_recycle(BOOL is_root, LPCWSTR entry_id, REFIID riid, void **out)
+{
+    if (!is_root && !entry_id) return E_INVALIDARG_;
+    if (!is_root && FAILED(Shell32RecycleLookup(entry_id, NULL, NULL, NULL, NULL)))
+        return HR_WIN32(ERROR_FILE_NOT_FOUND);
+    Item *it = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*it));
+    if (!it) return E_OUTOFMEMORY_;
+    it->item.vtbl = &g_item_vtbl; it->item.self = it;
+    it->pid.vtbl = g_pid_vtbl; it->pid.self = it;
+    it->refs = 1;
+    it->kind = is_root ? 1u : 2u;
+    if (!is_root) lstrcpynW(it->recycle_id, entry_id, SHELL32_RECYCLE_ID_CAP);
     HRESULT hr = item_qi(&it->item, riid, out);
     item_release(&it->item);
     return hr;
@@ -376,6 +459,9 @@ static ULONG STDMETHODCALLTYPE en_release(Enum *e)
 }
 static HRESULT STDMETHODCALLTYPE en_next(Enum *e, ULONG want, void **out, ULONG *got)
 {
+    /* IEnumShellItems follows the IEnum* Next contract: the result array is
+     * required, and the fetched count may be omitted only for a single item. */
+    if (!out || (!got && want != 1)) return E_POINTER_;
     ULONG k = 0;
     while (k < want && e->at < e->a->n) arr_at(e->a, e->at++, &out[k++]);
     if (got) *got = k;
@@ -424,6 +510,17 @@ SHSTDAPI_(HRESULT) SHCreateItemFromParsingName(PCWSTR name, void *bc, REFIID rii
     if (!out) return E_INVALIDARG_;
     *out = 0;
     if (!name) return E_INVALIDARG_;
+    void *recycle_pidl = NULL;
+    HRESULT recycle_hr = Shell32RecycleParseDisplayName(name, &recycle_pidl);
+    if (recycle_hr == S_OK_) {
+        BOOL is_root = FALSE;
+        WCHAR entry_id[SHELL32_RECYCLE_ID_CAP];
+        BOOL valid = Shell32RecycleDecodePidl(recycle_pidl, FALSE, &is_root, entry_id);
+        LocalFree(recycle_pidl);
+        if (!valid) return E_INVALIDARG_;
+        return item_new_recycle(is_root, is_root ? NULL : entry_id, riid, out);
+    }
+    if (recycle_hr != S_FALSE_) return recycle_hr;
     WCHAR full[MAX_PATH];
     if (!name[0]) return item_new(L"", riid, out);         /* the desktop */
     if (!GetFullPathNameW(name, MAX_PATH, full, 0)) return HR_WIN32(GetLastError());
@@ -437,6 +534,10 @@ SHSTDAPI_(HRESULT) SHCreateItemFromIDList(LPCITEMIDLIST pidl, REFIID riid, void 
     *out = 0;
     WCHAR p[MAX_PATH];
     if (!pidl) return E_INVALIDARG_;
+    BOOL is_root = FALSE;
+    WCHAR entry_id[SHELL32_RECYCLE_ID_CAP];
+    if (Shell32RecycleDecodePidl(pidl, TRUE, &is_root, entry_id))
+        return item_new_recycle(is_root, is_root ? NULL : entry_id, riid, out);
     if (!pidl->mkid.cb) return item_new(L"", riid, out);    /* the empty list: the desktop */
     if (!SHGetPathFromIDListW(pidl, p)) return E_INVALIDARG_;
     return item_new(p, riid, out);
@@ -454,6 +555,13 @@ SHSTDAPI_(HRESULT) SHCreateItemFromRelativeName(void *parent, PCWSTR name, void 
     (void)bc;
     if (!out) return E_INVALIDARG_;
     *out = 0;
+    if (parent && *(const void **)parent == &g_item_vtbl &&
+        ((Face *)parent)->self->kind == 1) {
+        WCHAR parsing[MAX_PATH + 48];
+        if (!name || wlen(name) != SHELL32_RECYCLE_ID_CHARS) return E_INVALIDARG_;
+        wsprintfW(parsing, L"::{645FF040-5081-101B-9F08-00AA002F954E}\\%ls", name);
+        return SHCreateItemFromParsingName(parsing, bc, riid, out);
+    }
     WCHAR p[MAX_PATH], full[MAX_PATH];
     if (!name || !path_of_item(parent, p)) return E_INVALIDARG_;
     int n = wlen(p), k = wlen(name);
@@ -481,6 +589,8 @@ SHSTDAPI_(HRESULT) SHGetIDListFromObject(void *obj, LPITEMIDLIST *out)
 {
     if (!out) return E_INVALIDARG_;
     *out = 0;
+    if (obj && *(const void **)obj == &g_item_vtbl)
+        return pid_get(&((Face *)obj)->self->pid, out);
     WCHAR p[MAX_PATH];
     if (!path_of_item(obj, p)) return E_NOINTERFACE_;
     *out = ILCreateFromPathW(p);
@@ -529,12 +639,85 @@ SHSTDAPI_(HRESULT) SHCreateShellItemArray(LPCITEMIDLIST parent, void *folder, UI
     return SHCreateShellItemArrayFromIDLists(n, children, out);
 }
 
-/* property stores (System.* properties of a file): not kept */
-SHSTDAPI_(HRESULT) SHGetPropertyStoreFromParsingName(LPCWSTR path, void *bc, int flags, REFIID iid, void **out)
+static HRESULT set_property_string(IPropertyStore *store, REFPROPERTYKEY key, LPCWSTR text)
 {
-    (void)path; (void)bc; (void)flags; (void)iid;
-    if (out) *out = NULL;
-    return E_NOTIMPL;
+    PROPVARIANT value = { .vt = VT_LPWSTR, .pwszVal = (LPWSTR)text };
+    return store->lpVtbl->SetValue(store, key, &value);
+}
+
+/* A filesystem item exposes the same basic properties through the standard
+ * Shell IPropertyStore API used by Details panes and property consumers. */
+SHSTDAPI_(HRESULT) SHGetPropertyStoreFromParsingName(LPCWSTR path, void *bc,
+                                                      GETPROPERTYSTOREFLAGS flags,
+                                                      REFIID iid, void **out)
+{
+    (void)bc;
+    if (!out) return E_POINTER_;
+    *out = NULL;
+    if (!path || !*path || !iid || ((DWORD)flags & ~GPS_MASK_VALID)) return E_INVALIDARG_;
+    if ((DWORD)flags & ~(GPS_FASTPROPERTIESONLY | GPS_BESTEFFORT)) return E_NOTIMPL_;
+
+    WCHAR full_path[MAX_PATH];
+    DWORD length = GetFullPathNameW(path, ARRAYSIZE(full_path), full_path, NULL);
+    if (!length || length >= ARRAYSIZE(full_path))
+        return length >= ARRAYSIZE(full_path) ? HR_WIN32(ERROR_FILENAME_EXCED_RANGE)
+                                               : HR_WIN32(GetLastError());
+
+    WIN32_FILE_ATTRIBUTE_DATA data;
+    if (!GetFileAttributesExW(full_path, GetFileExInfoStandard, &data))
+        return HR_WIN32(GetLastError());
+
+    IPropertyStore *store = NULL;
+    HRESULT hr = PSCreateMemoryPropertyStore(&IID_IPropertyStore, (void **)&store);
+    if (FAILED(hr) || !store) return FAILED(hr) ? hr : E_FAIL_;
+
+    size_t full_length = wlen(full_path);
+    while (full_length > 3 && (full_path[full_length - 1] == L'\\' ||
+                               full_path[full_length - 1] == L'/'))
+        full_path[--full_length] = 0;
+    const WCHAR *leaf = full_path;
+    for (const WCHAR *p = full_path; *p; ++p)
+        if (*p == L'\\' || *p == L'/') leaf = p + 1;
+    if (!*leaf) leaf = full_path; /* drive root */
+
+    SHFILEINFOW info = {0};
+    SHGetFileInfoW(full_path, data.dwFileAttributes, &info, sizeof(info),
+                   SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES);
+    LPCWSTR type_name = info.szTypeName[0] ? info.szTypeName :
+        ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? L"File folder" : L"File");
+    hr = set_property_string(store, &PKEY_ItemNameDisplay, leaf);
+    if (SUCCEEDED(hr)) hr = set_property_string(store, &PKEY_ItemPathDisplay, full_path);
+    if (SUCCEEDED(hr)) hr = set_property_string(store, &PKEY_ItemTypeText, type_name);
+
+    PROPVARIANT value = { .vt = VT_UI8 };
+    value.uhVal.QuadPart = ((ULONGLONG)data.nFileSizeHigh << 32) | data.nFileSizeLow;
+    if (SUCCEEDED(hr)) hr = store->lpVtbl->SetValue(store, &PKEY_Size, &value);
+    ZeroMemory(&value, sizeof(value));
+    value.vt = VT_FILETIME;
+    value.filetime = data.ftLastWriteTime;
+    if (SUCCEEDED(hr)) hr = store->lpVtbl->SetValue(store, &PKEY_DateModified, &value);
+    ZeroMemory(&value, sizeof(value));
+    value.vt = VT_UI4;
+    value.ulVal = data.dwFileAttributes;
+    if (SUCCEEDED(hr)) hr = store->lpVtbl->SetValue(store, &PKEY_Attributes, &value);
+
+    if (SUCCEEDED(hr)) {
+        IPropertyStoreCache *cache = NULL;
+        hr = store->lpVtbl->QueryInterface(store, &IID_IPropertyStoreCache,
+                                           (void **)&cache);
+        if (SUCCEEDED(hr) && cache) {
+            const PROPERTYKEY *keys[] = {&PKEY_ItemNameDisplay, &PKEY_ItemPathDisplay,
+                &PKEY_ItemTypeText, &PKEY_Size, &PKEY_DateModified, &PKEY_Attributes};
+            for (unsigned i = 0; i < ARRAYSIZE(keys) && SUCCEEDED(hr); ++i)
+                hr = cache->lpVtbl->SetState(cache, keys[i], PSC_READONLY);
+            cache->lpVtbl->Release(cache);
+        } else if (SUCCEEDED(hr)) {
+            hr = E_NOINTERFACE_;
+        }
+    }
+    if (SUCCEEDED(hr)) hr = store->lpVtbl->QueryInterface(store, iid, out);
+    store->lpVtbl->Release(store);
+    return hr;
 }
 
 /* the shell's context menu for items of a folder: no handlers to fill one */

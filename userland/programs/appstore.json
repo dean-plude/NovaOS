@@ -1,0 +1,12 @@
+{
+  "gui": true,
+  "system": true,
+  "x86": true,
+  "libs": ["msimg32", "gdiplus"],
+  "headers": [
+    "include/nova_wm_icon.h", "kernel/apps/glyph_view.h",
+    "kernel/apps/file_browser_glyph_points.h", "kernel/apps/file_browser_glyphs.inc",
+    "kernel/apps/stock_icon_art.inc", "kernel/apps/calendar_icon.inc"
+  ],
+  "sources": ["userland/programs/explorer/icon_set.c", "userland/programs/explorer/stock_icons.c"]
+}

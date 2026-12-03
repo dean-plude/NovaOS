@@ -7,6 +7,7 @@
 
 #include "spinlock.h"
 #include "printf.h"
+#include "bootsplash.h"
 #include "../hal/serial.h"
 #include "../hal/framebuffer.h"
 
@@ -214,11 +215,6 @@ int kvsnprintf(char *buf, size_t n, const char *fmt, __builtin_va_list ap)
  * painted the screen so boot-log text can't corrupt the rendered UI. */
 static bool g_fb_output = true;
 
-void kprintf_set_fb_enabled(bool enabled)
-{
-    g_fb_output = enabled;
-}
-
 /* Last KLOG_SIZE bytes of kernel output, for the Terminal's `dmesg` */
 #define KLOG_SIZE 16384
 static char   g_klog[KLOG_SIZE];
@@ -226,6 +222,20 @@ static size_t g_klog_total;          /* bytes ever written */
 
 /* One message at a time, from any CPU (and whole: not interleaved) */
 static KSpinLock g_print_lock = KSPINLOCK_INIT;
+
+/* Wait out any already-started framebuffer text before handing the
+ * surface to the desktop. Never call while holding the print lock. */
+void kprintf_set_fb_enabled(bool enabled)
+{
+    IrqState irq = spin_lock_irqsave(&g_print_lock);
+    __atomic_store_n(&g_fb_output, enabled, __ATOMIC_RELEASE);
+    spin_unlock_irqrestore(&g_print_lock, irq);
+}
+
+bool kprintf_fb_enabled(void)
+{
+    return __atomic_load_n(&g_fb_output, __ATOMIC_ACQUIRE);
+}
 
 /* The first KLOG_BOOT_SIZE bytes of kernel output, kept whole: the boot
  * log written to the USB stick NovaOS started from (bootlog.c) */
@@ -268,9 +278,13 @@ void kvprintf(const char *fmt, __builtin_va_list ap)
     IrqState irq = spin_lock_irqsave(&g_print_lock);
     klog_append(buf);
     serial_puts(buf);
-    if (g_fb_output)
+    bool fb_output = g_fb_output;
+    if (fb_output)
         fb_puts(buf);
     spin_unlock_irqrestore(&g_print_lock, irq);
+    /* Keep splash painting out of the serial/log critical section. */
+    if (!fb_output)
+        BootSplashProgress();
 }
 
 void kserial_write(const char *s, size_t n)

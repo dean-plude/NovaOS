@@ -17,6 +17,7 @@
 
 #include "../include/types.h"
 #include "../gdi/gdi.h"
+#include "../../include/nova_wm_wallpaper.h"
 #include "../fs/ramfs.h"
 #include "../um/um.h"
 
@@ -29,12 +30,19 @@
 
 /* At startup: the saved choice, decoded before the first frame */
 void WallpaperInit(void);
-/* Draw the picture to fill @r (cropped to keep its shape); false while
- * there is none (the caller draws the procedural sunrise).  Desktop thread. */
-bool WallpaperDraw(GdiRect r);
+/* Exact native theme paint. Aurora adopts a completed decode as before. */
+void WallpaperDrawTheme(unsigned theme, GdiRect r, bool desktop);
+/* Read-only adopted image, under the desktop lock. No pending decode is
+ * adopted and no background generation is changed by these calls. */
+/* A translucent picture blends with the existing native target. */
+bool WallpaperDescribeAdopted(NovaWmWallpaperImage *out);
+bool WallpaperCopyAdopted(const NovaWmWallpaperImage *expected, size_t offset, void *out, size_t bytes);
 /* A new picture finished decoding since the last call (the desktop then
  * redraws its background) */
 bool WallpaperChanged(void);
+/* The desktop adopts a completed decode before invalidating its backdrop. */
+void WallpaperAdoptPending(void);
+bool WallpaperAdoptionPending(void);
 
 /* The chosen picture's C: path ("\Windows\Web\Wallpaper\Beam.png") */
 const char *WallpaperCurrent(void);
@@ -55,5 +63,7 @@ bool WallpaperInstall(RamNode *src, char *path, int cap);
 /* Draw @f's thumbnail in @r (cropped), or false while it is being made
  * (it is queued).  File-system lock held. */
 bool WallpaperDrawThumb(RamNode *f, GdiRect r);
+/* Borrow ready thumbnail pixels under the desktop and filesystem locks. */
+const UINT32 *WallpaperThumb(RamNode *f);
 /* Changes each time a thumbnail is ready (Settings repaints) */
 UINT32 WallpaperThumbsGen(void);

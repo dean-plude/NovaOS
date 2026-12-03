@@ -34,6 +34,8 @@ static ULONG STDMETHODCALLTYPE en_release(IEnumFORMATETC *This)
 }
 static HRESULT STDMETHODCALLTYPE en_next(IEnumFORMATETC *This, ULONG n, FORMATETC *out, ULONG *fetched)
 {
+    if ((n && !out) || (!fetched && n != 1)) return E_POINTER;
+    if (fetched) *fetched = 0;
     FmtEnum *e = (FmtEnum *)This;
     ULONG k = 0;
     while (k < n && e->pos < e->n) out[k++] = e->f[e->pos++];
@@ -43,8 +45,8 @@ static HRESULT STDMETHODCALLTYPE en_next(IEnumFORMATETC *This, ULONG n, FORMATET
 static HRESULT STDMETHODCALLTYPE en_skip(IEnumFORMATETC *This, ULONG n)
 {
     FmtEnum *e = (FmtEnum *)This;
+    if (n > e->n - e->pos) { e->pos = e->n; return S_FALSE; }
     e->pos += n;
-    if (e->pos > e->n) { e->pos = e->n; return S_FALSE; }
     return S_OK;
 }
 static HRESULT STDMETHODCALLTYPE en_reset(IEnumFORMATETC *This) { ((FmtEnum *)This)->pos = 0; return S_OK; }
@@ -52,6 +54,8 @@ static HRESULT STDMETHODCALLTYPE en_clone(IEnumFORMATETC *This, IEnumFORMATETC *
 static const IEnumFORMATETCVtbl g_en_vtbl = { en_qi, en_addref, en_release, en_next, en_skip, en_reset, en_clone };
 static HRESULT STDMETHODCALLTYPE en_clone(IEnumFORMATETC *This, IEnumFORMATETC **out)
 {
+    if (!out) return E_POINTER;
+    *out = NULL;
     FmtEnum *c = HeapAlloc(GetProcessHeap(), 0, sizeof *c);
     if (!c) return E_OUTOFMEMORY;
     *c = *(FmtEnum *)This;

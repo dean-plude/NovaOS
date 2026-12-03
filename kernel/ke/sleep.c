@@ -26,6 +26,7 @@
  */
 
 #include "sleep.h"
+#include "../um/um_scanout_turn.h"
 #include "kpcr.h"
 #include "printf.h"
 #include "scheduler.h"
@@ -337,7 +338,7 @@ static bool idle_sleep(void)
 
 bool SleepEnter(void)
 {
-    if (!SleepSupported()) return false;
+    if (!SleepSupported() || !UmScanoutQuiesce(UM_SCANOUT_TRANSITION_TRY)) return false;
     if (!AcpiSleepSupported()) return idle_sleep();
     g_last_sleep = sched_ticks() * 100000ULL;
 

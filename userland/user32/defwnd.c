@@ -73,6 +73,16 @@ static LRESULT def_common(Wnd *w, HWND h, UINT msg, WPARAM wp, LPARAM lp, int wi
         return nc_hit_test(w, pt);
     }
     case WM_NCPAINT: nc_paint(w); return 0;
+    case WM_NCMOUSEMOVE: {
+        POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
+        if (w->style & WS_HSCROLL) sb_hover(w, SB_HORZ, wp == HTHSCROLL ? &pt : NULL);
+        if (w->style & WS_VSCROLL) sb_hover(w, SB_VERT, wp == HTVSCROLL ? &pt : NULL);
+        break;
+    }
+    case WM_NCMOUSELEAVE:
+        if (w->style & WS_HSCROLL) sb_hover(w, SB_HORZ, NULL);
+        if (w->style & WS_VSCROLL) sb_hover(w, SB_VERT, NULL);
+        break;
     case WM_NCACTIVATE:
         if (w->menu && !w->parent) invalidate_nc(w);
         return TRUE;
@@ -293,6 +303,12 @@ static LRESULT def_common(Wnd *w, HWND h, UINT msg, WPARAM wp, LPARAM lp, int wi
     case WM_PRINTCLIENT: return 0;
     case WM_QUERYUISTATE: return UISF_HIDEACCEL | UISF_HIDEFOCUS;
     case WM_UPDATEUISTATE: case WM_CHANGEUISTATE: return 0;
+    case WM_SYSCOLORCHANGE:
+        /* Top-level windows receive this from the system.  Forward it to
+         * child controls so common controls can refresh cached system
+         * colors; each child default proc propagates it to its own children. */
+        for (Wnd *c = w->child; c; c = c->next) send_msg(c, msg, wp, lp);
+        return 0;
     case WM_ISACTIVEICON: return g_active == h;
     case WM_DROPOBJECT: case WM_QUERYDROPOBJECT: return 0;
     case WM_QUERYDRAGICON: return (LRESULT)(w->cls ? w->cls->icon : 0);

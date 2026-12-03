@@ -540,6 +540,18 @@ void dpi_rect_to_proc(RECT *r)
     SetRect(r, a.x, a.y, a.x + w * k, a.y + h * k);
 }
 
+void dpi_rect_to_logical(RECT *r)
+{
+    int m = thread_mode(NULL);
+    if (m == DPI_UNAWARE) return;
+    have();
+    POINT a = { r->left, r->top };
+    int k = m == DPI_SYSTEM_AWARE ? sys_k() : g_mon[mon_at(m, a, 1)].d;
+    int w = (r->right - r->left) / k, h = (r->bottom - r->top) / k;
+    to_logical(m, &a);
+    SetRect(r, a.x, a.y, a.x + w, a.y + h);
+}
+
 /* Monitor @i's rectangle and work area for this thread (display.c) */
 void dpi_monitor_to_proc(int i, RECT *r, RECT *work)
 {
@@ -861,8 +873,40 @@ USERAPI BOOL GetDpiForMonitorInternal(HMONITOR m, UINT type, UINT *x, UINT *y)
 
 USERAPI BOOL LogicalToPhysicalPoint(HWND h, LPPOINT p) { (void)h; return p != NULL; }
 USERAPI BOOL PhysicalToLogicalPoint(HWND h, LPPOINT p) { (void)h; return p != NULL; }
-USERAPI BOOL LogicalToPhysicalPointForPerMonitorDPI(HWND h, LPPOINT p) { (void)h; return p != NULL; }
-USERAPI BOOL PhysicalToLogicalPointForPerMonitorDPI(HWND h, LPPOINT p) { (void)h; return p != NULL; }
+static BOOL point_for_window(HWND h, LPPOINT p, BOOL to_physical)
+{
+    Wnd *w = W(h);
+    if (!w || !p) {
+        SetLastError(!w ? ERROR_INVALID_WINDOW_HANDLE : ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    /* These variants always use the target window's DPI transform, no
+     * matter which awareness context the calling thread currently has.
+     * The existing cross-awareness coordinate helpers perform the mapping
+     * through the caller's context, so temporarily use per-monitor aware
+     * coordinates (logical and physical are identical there). */
+    HANDLE previous = SetThreadDpiAwarenessContext(CTX_PERMON);
+    if (!previous || thread_mode(NULL) != DPI_PER_MONITOR_AWARE) {
+        if (previous) SetThreadDpiAwarenessContext(previous);
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (to_physical) dpi_wnd_to_thread(w, p);
+    else dpi_thread_to_wnd(w, p);
+    SetThreadDpiAwarenessContext(previous);
+    return TRUE;
+}
+
+USERAPI BOOL LogicalToPhysicalPointForPerMonitorDPI(HWND h, LPPOINT p)
+{
+    return point_for_window(h, p, TRUE);
+}
+
+USERAPI BOOL PhysicalToLogicalPointForPerMonitorDPI(HWND h, LPPOINT p)
+{
+    return point_for_window(h, p, FALSE);
+}
 
 USERAPI BOOL AdjustWindowRectExForDpi(LPRECT r, DWORD style, BOOL menu, DWORD ex, UINT dpi)
 {

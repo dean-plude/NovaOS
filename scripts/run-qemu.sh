@@ -8,8 +8,9 @@
 #   - Serial output to stdio (so you can see kernel debug messages)
 #   - QEMU monitor on stdio (Ctrl+A C to switch, Ctrl+A X to quit)
 #   - Optionally starts GDB stub on port 1234 (--gdb flag)
-#   - 256 MiB RAM (enough for Phase 1)
-#   - VGA display + serial for dual output
+#   - 2048 MiB RAM by default (override with NOVA_RAM_MB)
+#   - Resizable VGA window and serial output
+#   - Absolute USB pointer that can move out of the window freely
 #
 # GDB usage (when --gdb is passed):
 #   gdb kernel.elf
@@ -19,10 +20,32 @@
 
 set -euo pipefail
 
-DISK_IMG="${1:-nova.img}"
-OVMF_CODE="${2:-/usr/share/OVMF/OVMF_CODE.fd}"
-OVMF_VARS="${3:-/usr/share/OVMF/OVMF_VARS.fd}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+DISK_IMG="${1:-$ROOT_DIR/build/nova.img}"
+
+# Debian and Homebrew package the same firmware under different names.
+if [ -n "${2:-}" ]; then
+    OVMF_CODE="$2"
+elif [ "$(uname)" = Darwin ] && command -v brew >/dev/null 2>&1; then
+    OVMF_CODE="$(brew --prefix qemu)/share/qemu/edk2-x86_64-code.fd"
+else
+    OVMF_CODE="/usr/share/OVMF/OVMF_CODE.fd"
+fi
+if [ -n "${3:-}" ]; then
+    OVMF_VARS="$3"
+elif [ "$(uname)" = Darwin ] && command -v brew >/dev/null 2>&1; then
+    OVMF_VARS="$(brew --prefix qemu)/share/qemu/edk2-i386-vars.fd"
+else
+    OVMF_VARS="/usr/share/OVMF/OVMF_VARS.fd"
+fi
 GDB_MODE=0
+RAM_MB="${NOVA_RAM_MB:-2048}"
+
+if ! [[ "$RAM_MB" =~ ^[0-9]+$ ]] || (( RAM_MB < 1024 )); then
+    echo "ERROR: NOVA_RAM_MB must be an integer of at least 1024 (current: $RAM_MB)." >&2
+    exit 1
+fi
 
 # Parse remaining args
 for arg in "${@:4}"; do
@@ -43,14 +66,14 @@ fi
 
 if [ ! -f "$DISK_IMG" ]; then
     echo "ERROR: Disk image not found: $DISK_IMG"
-    echo "Run 'cmake --build .' to build first."
+    echo "Build it with: cmake --build '$ROOT_DIR/build'"
     exit 1
 fi
 
 if [ ! -f "$OVMF_CODE" ]; then
     echo "ERROR: OVMF firmware not found: $OVMF_CODE"
-    echo "Install: sudo apt install ovmf"
-    echo "Then set OVMF path: cmake -DOVMF_CODE=/path/to/OVMF_CODE.fd .."
+    echo "Install OVMF (Linux: sudo apt install ovmf; macOS: brew install qemu),"
+    echo "or pass its path as the second argument."
     exit 1
 fi
 
@@ -61,14 +84,23 @@ fi
 QEMU_ARGS=(
     -machine q35
     -cpu qemu64,+rdtscp,+xsave,+xsaveopt,+avx,+f16c
-    -m 256M
+    -m "${RAM_MB}M"
     -smp 4
     -drive "if=pflash,format=raw,readonly=on,file=${OVMF_CODE}"
     -drive "format=raw,file=${DISK_IMG}"
     -serial stdio
     -vga std
     -nic none
+    -device qemu-xhci,id=xhci
+    -device usb-tablet,bus=xhci.0
 )
+
+# Fit the guest framebuffer as the host window is resized.
+if [ "$(uname)" = Darwin ]; then
+    QEMU_ARGS+=( -display cocoa,zoom-to-fit=on,full-grab=off )
+elif qemu-system-x86_64 -display help | awk '$1 == "gtk" { found = 1 } END { exit !found }'; then
+    QEMU_ARGS+=( -display gtk,zoom-to-fit=on,grab-on-hover=off )
+fi
 
 # Sound: an Intel HD Audio card.  NOVA_AUDIO picks QEMU's audio backend
 # ("pa", "pipewire", "alsa", "none", or "wav,path=out.wav" to record);
@@ -119,7 +151,7 @@ fi
 echo "Starting NovaOS..."
 echo "  Disk:  $DISK_IMG"
 echo "  OVMF:  $OVMF_CODE"
-echo "  RAM:   256 MiB"
+echo "  RAM:   ${RAM_MB} MiB"
 echo "  GDB:   $([ $GDB_MODE = 1 ] && echo 'port 1234' || echo 'disabled')"
 echo ""
 echo "Serial output (COM1) follows. Press Ctrl+C to quit."

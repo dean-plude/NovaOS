@@ -64,6 +64,7 @@ void kserial_write(const char *s, size_t n);
  * log text does not overwrite the rendered UI.
  */
 void kprintf_set_fb_enabled(bool enabled);
+bool kprintf_fb_enabled(void);
 
 /* Copy the most recent kernel output (up to cap-1 bytes, NUL-terminated)
  * into out; returns the number of bytes copied. */

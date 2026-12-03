@@ -654,6 +654,10 @@ USERAPI BOOL EmptyClipboard(void)
 
 USERAPI HANDLE SetClipboardData(UINT fmt, HANDLE data)
 {
+    /* Win32 only accepts clipboard writes while the caller owns an open
+     * clipboard.  Explorer and other clients rely on this failing instead
+     * of silently replacing data after their Open/Close scope has ended. */
+    if (!g_clip_open) { SetLastError(1418 /* ERROR_CLIPBOARD_NOT_OPEN */); return 0; }
     if (!data) {                                          /* rendered later */
         if (g_ndelayed < 16) g_delayed[g_ndelayed++] = fmt;
         return 0;

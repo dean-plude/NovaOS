@@ -21,6 +21,7 @@
 #include "filedlg.h"
 
 #define CDAPI __declspec(dllexport)
+#define CDERR_MEMALLOCFAILURE 0x0009
 
 /* Windows' control IDs (dlgs.h) */
 enum { chx1 = 0x410, chx2 = 0x411, grp1 = 0x430, grp2 = 0x431, grp3 = 0x432, grp4 = 0x433,
@@ -109,7 +110,9 @@ static HGLOBAL global_devmode(const DEVMODEW *dm)
 {
     HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof *dm);
     void *p = g ? GlobalLock(g) : NULL;
-    if (p) { memcpy(p, dm, sizeof *dm); GlobalUnlock(g); }
+    if (!p) { if (g) GlobalFree(g); return NULL; }
+    memcpy(p, dm, sizeof *dm);
+    GlobalUnlock(g);
     return g;
 }
 
@@ -119,7 +122,7 @@ static HGLOBAL global_devnames(const WCHAR *printer, const WCHAR *port, BOOL dfl
     int n1 = wlen(drv) + 1, n2 = wlen(printer) + 1, n3 = wlen(port) + 1;
     HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(DEVNAMES) + (n1 + n2 + n3) * sizeof(WCHAR));
     DEVNAMES *dn = g ? GlobalLock(g) : NULL;
-    if (!dn) return g;
+    if (!dn) { if (g) GlobalFree(g); return NULL; }
     WCHAR *s = (WCHAR *)(dn + 1);
     dn->wDriverOffset = sizeof(DEVNAMES) / sizeof(WCHAR);
     dn->wDeviceOffset = (WORD)(dn->wDriverOffset + n1);
@@ -421,13 +424,28 @@ static BOOL hand_back(PrintDlgState *s, HGLOBAL *hmode, HGLOBAL *hnames, HDC *hd
     WCHAR port[MAX_PATH], driver[128], status[64], comment[128];
     printer_port(s->printer, port, driver, status, comment);
     if (s->flags & PD_PRINTTOFILE) wcopy(port, L"FILE:", MAX_PATH);
-    replace_global(hmode, global_devmode(&s->dm));
-    replace_global(hnames, global_devnames(s->printer, port, is_default_printer(s->printer)));
-    if (hdc && (flags & (PD_RETURNDC | PD_RETURNIC))) {
-        *hdc = (flags & PD_RETURNDC) ? CreateDCW(L"winspool", s->printer, NULL, &s->dm)
-                                     : CreateICW(L"winspool", s->printer, NULL, &s->dm);
-        if (!*hdc) { g_error = PDERR_CREATEICFAILURE; return FALSE; }
+    HGLOBAL new_mode = global_devmode(&s->dm);
+    HGLOBAL new_names = global_devnames(s->printer, port, is_default_printer(s->printer));
+    if (!new_mode || !new_names) {
+        if (new_mode) GlobalFree(new_mode);
+        if (new_names) GlobalFree(new_names);
+        g_error = CDERR_MEMALLOCFAILURE;
+        return FALSE;
     }
+    HDC new_dc = NULL;
+    if (hdc && (flags & (PD_RETURNDC | PD_RETURNIC))) {
+        new_dc = (flags & PD_RETURNDC) ? CreateDCW(L"winspool", s->printer, NULL, &s->dm)
+                                      : CreateICW(L"winspool", s->printer, NULL, &s->dm);
+        if (!new_dc) {
+            GlobalFree(new_mode);
+            GlobalFree(new_names);
+            g_error = PDERR_CREATEICFAILURE;
+            return FALSE;
+        }
+    }
+    if (hmode) replace_global(hmode, new_mode); else GlobalFree(new_mode);
+    if (hnames) replace_global(hnames, new_names); else GlobalFree(new_names);
+    if (hdc) *hdc = new_dc;
     return TRUE;
 }
 

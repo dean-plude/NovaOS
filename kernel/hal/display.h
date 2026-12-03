@@ -79,6 +79,10 @@ bool DisplaySetMode(int w, int h);
  * memory page that is not on screen (same geometry as the visible one),
  * and DisplayFlip() puts it on screen. */
 bool    DisplayCanFlip(void);
+/* The diagnostic WM grant drives only the software VBE path. */
+bool    DisplayCanTestWmGrant(void);
+/* Copy-only presentation on bounded software scanouts, under the desktop lock. */
+bool    DisplayCanPresentWmScene(void);
 UINT32 *DisplayBackPage(void);
 void    DisplayFlip(void);
 
@@ -114,6 +118,19 @@ void DisplayHeadDamage(int head, int x, int y, int w, int h);
  * pages when flipping, a further DISPI adapter's video memory, or a virtio
  * GPU output's picture): where, in @s */
 bool DisplayHeadScreen(int head, VgpuScreen *s);
+#ifdef NOVA_WM_SCENE_TEST
+/* Verified desktop-scene software output under DesktopLock. */
+bool DisplaySceneRamPrimary(VgpuSceneOutput *output);
+bool DisplaySceneRamDamage(const VgpuSceneOutput *output, int x, int y, int w, int h);
+bool DisplaySceneSoftwareDamage(int head, int x, int y, int w, int h);
+#endif
+#ifdef NOVA_WM_SCANOUT_DIAG
+/* Primary RAM scanout eligible for the one-active-head software diagnostic. */
+bool DisplayDiagnosticRamPrimary(VgpuScreen *screen);
+#endif
+#ifdef NOVA_WM_GL_PROBE
+bool DisplayGlWriterPrimary(VgpuScreen *screen);
+#endif
 /* That memory changed in a rectangle the display was not told of: show it */
 void DisplayHeadShow(int head, int x, int y, int w, int h);
 /* Called with each rectangle of a head's screen that was drawn, before it
@@ -133,8 +150,14 @@ enum {
     DISPLAY_STAT_DIRECT_BYTES,            /* ... and the bytes the host wrote into the screen for them */
     DISPLAY_STAT_DIRECT_US,               /* microseconds programs spent asking for them (in the kernel) */
     DISPLAY_STAT_DIRECT_LOCK_US,          /* ... of which waiting for the desktop */
+    DISPLAY_STAT_SURFACE_COPY_CALLS,      /* accepted surface-copy attempts by the WM */
+    DISPLAY_STAT_SURFACE_COPY_BYTES,      /* source bytes copied into the bounded WM scratch buffer */
+    DISPLAY_STAT_SURFACE_COPY_ALLOCATIONS,/* successful scratch-buffer allocations (normally one) */
+    DISPLAY_STAT_SURFACE_COPY_SUCCESSES,  /* complete copies delivered to the WM */
+    DISPLAY_STAT_SURFACE_COPY_FAILURES,   /* accepted copies that failed before delivery */
     DISPLAY_STATS
 };
+#define DISPLAY_STATS_V1 DISPLAY_STAT_SURFACE_COPY_CALLS
 void DisplayStatAdd(int k, UINT64 n);
 void DisplayStats(UINT64 *out);
 /* Desktop loop: whether monitors were plugged in or unplugged since the
@@ -149,15 +172,16 @@ bool DisplayPoll(UINT32 *removed);
  * modes the driver's source mode set holds and the mode it shows; the
  * desktop loop hands it the screen (DisplayPoll says the display changed)
  * and from then on head 0 is a picture in memory whose drawn rectangles
- * go to @present, and DisplaySetMode asks @set_mode.  Withdraw (with the
- * desktop lock held, the driver no longer presenting) gives the screen
- * back to the built-in driver in the mode the driver left, @left.
+ * go to @present, which reports synchronous completion. DisplaySetMode asks
+ * @set_mode. Withdraw (with the desktop lock held and presentation stopped)
+ * gives the screen back to the built-in driver in the mode the driver left,
+ * @left.
  * ----------------------------------------------------------------------- */
 typedef struct {
     const char *name;                     /* the driver's service ("WddmDod") */
     void       *ctx;
     bool (*set_mode)(void *ctx, int w, int h);
-    void (*present)(void *ctx, const UINT32 *px, int stride, int x, int y, int w, int h);
+    bool (*present)(void *ctx, const UINT32 *px, int stride, int x, int y, int w, int h);
 } DisplayWddm;
 
 void DisplayWddmOffer(const DisplayWddm *drv, const DisplayMode *modes, int n, DisplayMode cur);

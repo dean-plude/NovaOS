@@ -180,6 +180,13 @@ HRESULT bitmap_from_surface(void *factory, IUnknown *surface, const BMPPROPS1 *p
     if (f == NDXGI_FORMAT_B8G8R8A8_UNORM || f == NDXGI_FORMAT_B8G8R8A8_UNORM_SRGB || f == NDXGI_FORMAT_B8G8R8X8_UNORM) fmt = 87;
     else if (rgba(f)) fmt = 28;
     else { tex->lpVtbl->Release(tex); return D2DERR_UNSUPPORTED_PIXEL_FORMAT; }
+    /* A non-UNKNOWN bitmap property is a requested view format, not a hint.
+     * Do not silently substitute the texture's format when the caller asks
+     * for a format this surface cannot provide. */
+    if (props && props->pixelFormat.format && props->pixelFormat.format != fmt) {
+        tex->lpVtbl->Release(tex);
+        return D2DERR_UNSUPPORTED_PIXEL_FORMAT;
+    }
     ((GetDevice_t)(*(void ***)tex)[3])(tex, &dev);                        /* ID3D11DeviceChild::GetDevice */
     if (dev) ((GetDevice_t)(*(void ***)dev)[40])(dev, &ctx);              /* GetImmediateContext */
     ND3D11_TEXTURE2D_DESC sd = td;

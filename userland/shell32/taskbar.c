@@ -13,6 +13,7 @@
 #include <objbase.h>
 
 #define S_OK_          ((HRESULT)0)
+#define E_FAIL_        ((HRESULT)0x80004005L)
 #define E_INVALIDARG_  ((HRESULT)0x80070057L)
 #define E_NOINTERFACE_ ((HRESULT)0x80004002L)
 #define E_OUTOFMEMORY_ ((HRESULT)0x8007000EL)
@@ -32,7 +33,7 @@ static int same_guid(const GUID *a, const GUID *b)
     return 1;
 }
 
-typedef struct { void *vtbl; LONG refs; } TaskbarList;
+typedef struct { void *vtbl; LONG refs; BOOL initialized; } TaskbarList;
 
 static HRESULT STDMETHODCALLTYPE tb_qi(TaskbarList *t, REFIID riid, void **ppv)
 {
@@ -53,22 +54,26 @@ static ULONG STDMETHODCALLTYPE tb_release(TaskbarList *t)
     if (!n) HeapFree(GetProcessHeap(), 0, t);
     return (ULONG)n;
 }
+static HRESULT STDMETHODCALLTYPE tb_init(TaskbarList *t)
+{
+    t->initialized = TRUE;
+    return S_OK_;
+}
 /* every other method: S_OK.  Each takes its own arguments, since on x86
  * a method pops them itself (stdcall): one for all would leave the
  * caller's stack off by the difference (VLC's video window crashed so) */
-static HRESULT STDMETHODCALLTYPE tb_ok0(TaskbarList *t) { (void)t; return S_OK_; }
-static HRESULT STDMETHODCALLTYPE tb_ok1(TaskbarList *t, ULONG_PTR a) { (void)t; (void)a; return S_OK_; }
-static HRESULT STDMETHODCALLTYPE tb_ok2(TaskbarList *t, ULONG_PTR a, ULONG_PTR b) { (void)t; (void)a; (void)b; return S_OK_; }
-static HRESULT STDMETHODCALLTYPE tb_ok3(TaskbarList *t, ULONG_PTR a, ULONG_PTR b, ULONG_PTR c) { (void)t; (void)a; (void)b; (void)c; return S_OK_; }
+static HRESULT STDMETHODCALLTYPE tb_ok1(TaskbarList *t, ULONG_PTR a) { (void)a; return t->initialized ? S_OK_ : E_FAIL_; }
+static HRESULT STDMETHODCALLTYPE tb_ok2(TaskbarList *t, ULONG_PTR a, ULONG_PTR b) { (void)a; (void)b; return t->initialized ? S_OK_ : E_FAIL_; }
+static HRESULT STDMETHODCALLTYPE tb_ok3(TaskbarList *t, ULONG_PTR a, ULONG_PTR b, ULONG_PTR c) { (void)a; (void)b; (void)c; return t->initialized ? S_OK_ : E_FAIL_; }
 static HRESULT STDMETHODCALLTYPE tb_progress(TaskbarList *t, HWND w, ULONGLONG done, ULONGLONG total)
 {
-    (void)t; (void)w; (void)done; (void)total;
-    return S_OK_;
+    (void)w; (void)done; (void)total;
+    return t->initialized ? S_OK_ : E_FAIL_;
 }
 
 static void *const g_tb_vtbl[] = {
     tb_qi, tb_addref, tb_release,
-    tb_ok0, tb_ok1, tb_ok1, tb_ok1, tb_ok1,             /* HrInit, AddTab, DeleteTab, ActivateTab, SetActiveAlt */
+    tb_init, tb_ok1, tb_ok1, tb_ok1, tb_ok1,             /* HrInit, AddTab, DeleteTab, ActivateTab, SetActiveAlt */
     tb_ok2,                                             /* MarkFullscreenWindow */
     tb_progress, tb_ok2, tb_ok2, tb_ok1, tb_ok2, tb_ok3, /* SetProgressValue/State, RegisterTab, UnregisterTab, SetTabOrder, SetTabActive */
     tb_ok3, tb_ok3, tb_ok2,                             /* ThumbBarAddButtons, ThumbBarUpdateButtons, ThumbBarSetImageList */
@@ -95,6 +100,7 @@ static HRESULT STDMETHODCALLTYPE cf_create(void *t, IUnknown *outer, REFIID riid
     if (!tb) return E_OUTOFMEMORY_;
     tb->vtbl = (void *)g_tb_vtbl;
     tb->refs = 1;
+    tb->initialized = FALSE;
     HRESULT hr = tb_qi(tb, riid, ppv);
     tb_release(tb);
     return hr;

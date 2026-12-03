@@ -29,6 +29,7 @@ void LogonPoll(void);
 /* Fast user switching: the sign-in screen with account @rid chosen (the
  * Start menu's account list); the one signed in keeps its programs */
 void LogonSwitchTo(UINT32 rid);
+void LogonRequestSwitchTo(UINT32 session, UINT32 rid);
 /* Sign @rid out (any thread: Start's Sign out, ExitWindowsEx(EWX_LOGOFF)):
  * its programs are ended; the sign-in screen follows if it was on it */
 void LogonSignOut(UINT32 rid);

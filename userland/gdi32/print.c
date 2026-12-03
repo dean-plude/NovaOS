@@ -452,7 +452,12 @@ GDIAPI int StartPage(HDC h)
     if (p->aborted) return -1;
     if (!make_page(h, p)) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return -1; }
     memset(p->page_bits, 0xFF, (size_t)p->pw * p->ph * 4);
-    spl.start_page(p->printer);
+    if (!spl.start_page(p->printer)) {
+        DWORD error = GetLastError();
+        AbortDoc(h);
+        SetLastError(error ? error : ERROR_GEN_FAILURE);
+        return -1;
+    }
     p->in_page = 1;
     return 1;
 }
@@ -465,8 +470,13 @@ GDIAPI int EndPage(HDC h)
     p->in_page = 0;
     if (p->abort && !p->abort(h, 0)) { AbortDoc(h); return -1; }
     pdf_page(p);
-    spl.end_page(p->printer);
     if (p->aborted) { AbortDoc(h); return -1; }
+    if (!spl.end_page(p->printer)) {
+        DWORD error = GetLastError();
+        AbortDoc(h);
+        SetLastError(error ? error : ERROR_GEN_FAILURE);
+        return -1;
+    }
     return 1;
 }
 

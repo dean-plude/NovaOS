@@ -81,6 +81,8 @@ void fb_draw_char(int x, int y, char c, FbColor fg, FbColor bg);
  * Fill a rectangle with a solid color.
  */
 void fb_fill_rect(int x, int y, int w, int h, FbColor color);
+/* Blit an RGB565 raster image; pixels use top-to-bottom row order. */
+void fb_blit_rgb565(int x, int y, int w, int h, const uint16_t *pixels);
 
 /*
  * Returns true if the framebuffer has been successfully initialized.

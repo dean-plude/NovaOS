@@ -45,6 +45,7 @@ class CIRebuildTests(unittest.TestCase):
                 self.assertTrue(plan.scope(event, paths)['code'])
             for path in ('.github/workflows/nightly.yml', 'userland/store/catalog.json',
                          'tests/reference/Firefox.png', 'tools/bundle_firefox.py',
+                         'tools/novarun.py', 'tools/selftest.py', 'tools/qemu_audio.py',
                          'kernel/apps/store.c', 'tests/appcorpus/010-ripgrep.py'):
                 self.assertTrue(plan.scope(event, [path])['corpus'])
             for path in ('kernel/ke/sched.c', 'tools/ci/plan.py', '.github/workflows/ci.yml',
@@ -76,7 +77,8 @@ class CIRebuildTests(unittest.TestCase):
                 return SimpleNamespace()
             def close(vm):
                 shutil.rmtree(vm.work)
-            with patch.object(novarun, 'make_data'), \
+            with patch.object(novarun, 'OVMF', 'fixture-firmware'), \
+                 patch.object(novarun, 'make_data'), \
                  patch.object(novarun.subprocess, 'Popen', side_effect=launch), \
                  patch.object(novarun.Nova, 'start', side_effect=RuntimeError('boot failed')), \
                  patch.object(novarun.Nova, 'close', close):
@@ -85,6 +87,17 @@ class CIRebuildTests(unittest.TestCase):
             self.assertFalse(work.exists())
             self.assertEqual(evidence.read_text(), 'kernel boot diagnostics\n')
             self.assertIn('file:' + str(evidence), command)
+
+    def test_device_media_uses_boot_files_paired_with_the_selected_image(self):
+        import selftest
+        with tempfile.TemporaryDirectory() as work:
+            media = SimpleNamespace(iso=None, loader='/candidate/loader.efi', kernel='/candidate/os.elf')
+            with patch.object(selftest.subprocess, 'run') as command:
+                iso = selftest.iso_path(work, media)
+                self.assertEqual(command.call_args.args[0][1:], [iso, media.loader, media.kernel])
+            media.iso = str(Path(work) / 'published.iso')
+            Path(media.iso).touch()
+            self.assertEqual(selftest.iso_path(work, media), media.iso)
 
     def test_every_app_is_selected_exactly_once_and_unknown_selection_fails(self):
         matrix = plan.app_matrix(appcorpus.APPS)['include']
@@ -128,8 +141,14 @@ class CIRebuildTests(unittest.TestCase):
             root = Path(d)
             for name in manifest.FILES:
                 (root / name).write_bytes(name.encode())
-            manifest.stamp(root, 'commit-a')
-            manifest.verify(root, 'commit-a')
+            cache = root / 'CMakeCache.txt'
+            cache.write_text('NOVA_WM_SCENE_TEST:BOOL=ON\nNOVA_WM_SURFACES_ONLY:BOOL=ON\n')
+            with self.assertRaises(ValueError):
+                manifest.stamp(root, 'commit-a', 'transitional')
+            manifest.stamp(root, 'commit-a', 'dedicated')
+            manifest.verify(root, 'commit-a', 'dedicated')
+            with self.assertRaises(ValueError):
+                manifest.verify(root, 'commit-a', 'transitional')
             with self.assertRaises(ValueError):
                 manifest.verify(root, 'commit-b')
             (root / 'nova.img').write_bytes(b'corrupt')
@@ -138,6 +157,11 @@ class CIRebuildTests(unittest.TestCase):
             (root / 'nova.img').unlink()
             with self.assertRaises(FileNotFoundError):
                 manifest.verify(root, 'commit-a')
+            manifest.verify(root, 'commit-a', 'dedicated', ('nova.iso', 'kernel.elf', 'bootx64.efi'))
+            with cache.open('a') as f:
+                f.write('NOVA_WM_ROLE_TEST:BOOL=ON\n')
+            with self.assertRaises(ValueError):
+                manifest.stamp(root, 'commit-a', 'dedicated')
 
     def test_kvm_probe_requires_supported_api_and_actual_vm(self):
         with tempfile.NamedTemporaryFile() as f:
@@ -187,7 +211,9 @@ class CIRebuildTests(unittest.TestCase):
             self.assertEqual(jobs['build']['uses'], './.github/workflows/build.yml')
             for name in prerequisites[2:] + (['graphics-test'] if workflow is ci else []):
                 steps = jobs[name]['steps']
-                self.assertTrue(any('image_manifest.py verify' in s.get('run', '') for s in steps))
+                verifiers = [s['run'] for s in steps if 'image_manifest.py verify' in s.get('run', '')]
+                self.assertTrue(verifiers)
+                self.assertTrue(all('--profile dedicated' in run for run in verifiers))
                 self.assertFalse(any('make -C build' in s.get('run', '') for s in steps))
                 self.assertFalse(any(s.get('continue-on-error') for s in steps))
         self.assertFalse(ci['jobs']['boot-test']['strategy']['fail-fast'])
@@ -200,6 +226,9 @@ class CIRebuildTests(unittest.TestCase):
         steps = [s.get('run', '') for s in ci['jobs']['boot-test']['steps']]
         self.assertTrue(any('compat_smoke.py --img' in r for r in steps))
         self.assertTrue(any('tools/ci/perf.py --img' in r for r in steps))
+        build_script = next(s['run'] for s in build['jobs']['image']['steps'] if s.get('name') == 'Build NovaOS')
+        self.assertNotIn('-DNOVA_WM_SURFACES_ONLY=', build_script)
+        self.assertIn('image_manifest.py stamp --sha "$GITHUB_SHA" --profile dedicated', build_script)
         artifacts = [s['with']['name'] for s in build['jobs']['image']['steps'] if s.get('uses') == 'actions/upload-artifact@v4']
         self.assertIn('nova-iso', artifacts); self.assertIn('nova-boot', artifacts)
         self.assertIn('merge_group', ci['on']); self.assertIn('workflow_call', ci['on'])

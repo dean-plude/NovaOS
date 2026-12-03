@@ -29,6 +29,7 @@ typedef struct {
 #define BIF_EDITBOX            0x0010
 #define BIF_NEWDIALOGSTYLE     0x0040
 #define BIF_NONEWFOLDERBUTTON  0x0200
+#define BIF_RETURNONLYFSDIRS   0x0001
 #define BFFM_INITIALIZED       1
 #define BFFM_SELCHANGED        2
 #define BFFM_ENABLEOK          (WM_USER + 101)
@@ -247,6 +248,13 @@ static INT_PTR CALLBACK browse_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             WCHAR full[MAX_PATH];
             if (!GetFullPathNameW(p, MAX_PATH, full, NULL)) return TRUE;
             strip_slash(full);
+            if (b->bi->ulFlags & BIF_RETURNONLYFSDIRS) {
+                DWORD attrs = GetFileAttributesW(full);
+                if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+                    MessageBeep(MB_ICONWARNING);
+                    return TRUE;
+                }
+            }
             wcopy(b->sel, full);
             EndDialog(h, IDOK);
             return TRUE;

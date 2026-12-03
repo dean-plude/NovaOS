@@ -1293,6 +1293,11 @@ static void draw_dock(void)
         case DK_APP:    AppDrawIcon((AppId)it->arg, r.x + io, r.y + io, DOCK_ICON); break;
         case DK_TASK:   if (w) AppDrawWindowIcon(w, r.x + io, r.y + io, DOCK_ICON); break;
         }
+        /* Its overlay icon (ITaskbarList3::SetOverlayIcon: a status, a
+         * count of new messages): at the icon's bottom right, as Windows
+         * puts it on the taskbar button */
+        if (w && w->badge && it->kind != DK_START && it->kind != DK_SEARCH)
+            GdiDrawImage(RECT(r.x + io + DOCK_ICON - 13, r.y + io + DOCK_ICON - 13, 18, 18), w->badge_px, 16, 16);
         /* A program's progress (ITaskbarList3: a copy, an upload, a
          * download): a bar under the icon in place of the running
          * indicator, green, yellow when paused, red after an error; an

@@ -64,6 +64,8 @@ static HRESULT STDMETHODCALLTYPE tb_ok3(TaskbarList *t, ULONG_PTR a, ULONG_PTR b
 /* user32: the bar on a window's dock button (what 1: the state, 2: the
  * value in tenths of a percent) */
 __declspec(dllimport) DWORD WINAPI NovaTaskbarProgress(HWND h, DWORD what, DWORD state, DWORD permille);
+/* user32: the overlay icon on a window's dock button (NULL: none) */
+__declspec(dllimport) BOOL WINAPI NovaTaskbarOverlay(HWND h, HICON icon);
 
 static HRESULT STDMETHODCALLTYPE tb_progress(TaskbarList *t, HWND w, ULONGLONG done, ULONGLONG total)
 {
@@ -82,13 +84,22 @@ static HRESULT STDMETHODCALLTYPE tb_state(TaskbarList *t, HWND w, ULONG_PTR flag
     return S_OK_;
 }
 
+/* SetOverlayIcon: a small icon over the window's dock icon, at its bottom
+ * right (the description is for screen readers, which NovaOS has not) */
+static HRESULT STDMETHODCALLTYPE tb_overlay(TaskbarList *t, HWND w, HICON icon, LPCWSTR desc)
+{
+    (void)t; (void)desc;
+    NovaTaskbarOverlay(w, icon);
+    return S_OK_;
+}
+
 static void *const g_tb_vtbl[] = {
     tb_qi, tb_addref, tb_release,
     tb_ok0, tb_ok1, tb_ok1, tb_ok1, tb_ok1,             /* HrInit, AddTab, DeleteTab, ActivateTab, SetActiveAlt */
     tb_ok2,                                             /* MarkFullscreenWindow */
     tb_progress, tb_state, tb_ok2, tb_ok1, tb_ok2, tb_ok3, /* SetProgressValue/State, RegisterTab, UnregisterTab, SetTabOrder, SetTabActive */
     tb_ok3, tb_ok3, tb_ok2,                             /* ThumbBarAddButtons, ThumbBarUpdateButtons, ThumbBarSetImageList */
-    tb_ok3, tb_ok2, tb_ok2,                             /* SetOverlayIcon, SetThumbnailTooltip, SetThumbnailClip */
+    tb_overlay, tb_ok2, tb_ok2,                         /* SetOverlayIcon, SetThumbnailTooltip, SetThumbnailClip */
     tb_ok2,                                             /* SetTabProperties */
 };
 

@@ -22,3 +22,5 @@ than send Windows' newer toasts.  The tray icons came without them.
 
 `traytest` (core self-tests, 64- and 32-bit) shows a balloon, clicks it
 with the PS/2 mouse, and leaves a second one to run out.
+
+[Overlay icons on the dock](2026-12-03-dock-overlay-icons.md) came next.

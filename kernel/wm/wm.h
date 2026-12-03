@@ -101,6 +101,8 @@ typedef struct WND {
                               * CTL_PROGRESS): 0 none, 1 indeterminate, 2 normal,
                               * 4 error, 8 paused */
     UINT16     progress;     /* ... how far, in tenths of a percent */
+    bool       badge;        /* its dock button's overlay icon (ITaskbarList3::SetOverlayIcon): */
+    UINT32     badge_px[16 * 16];   /* ... 16 x 16, 0xAARRGGBB */
     bool       attention;    /* its dock button asks to be looked at
                               * (FlashWindowEx): until it is activated */
     int        z;            /* z-order; higher = nearer the top */

@@ -218,6 +218,7 @@ int   hwnd_foreign(HWND h);           /* another process's handle */
 int   foreign_info(HWND h, INT32 f[11]); /* CTL_FOREIGN: 2 desktop window, 1 other window, 0 none */
 Wnd  *W(HWND h);                    /* NULL (and ERROR_INVALID_WINDOW_HANDLE) if not a window */
 USERAPI DWORD NovaTaskbarProgress(HWND h, DWORD what, DWORD state, DWORD permille);   /* (misc.c) */
+USERAPI BOOL  NovaTaskbarOverlay(HWND h, HICON icon);
 Wnd  *W_quiet(HWND h);
 Wnd  *top_of(Wnd *w);               /* the top-level window holding @w */
 WClass *find_class_w(LPCWSTR name, HINSTANCE inst);

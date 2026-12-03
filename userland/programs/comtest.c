@@ -105,6 +105,11 @@ static void taskbar_tests(void)
               NovaTaskbarProgress(w, 0, 0, 0) == (8 | 250 << 8));
         CHECK("SetProgressValue past the end", value(tb, w, 7, 5) == S_OK && NovaTaskbarProgress(w, 0, 0, 0) >> 8 == 1000);
         CHECK("SetProgressState(none) takes the bar away", state(tb, w, 0) == S_OK && (NovaTaskbarProgress(w, 0, 0, 0) & 255) == 0);
+        typedef HRESULT (STDMETHODCALLTYPE *TbOverlay)(void *, HWND, HICON, LPCWSTR);
+        TbOverlay overlay = (TbOverlay)vt[18];
+        CHECK("SetOverlayIcon puts an icon on the dock button", overlay(tb, w, LoadIconW(0, (LPCWSTR)IDI_WARNING), L"Warning") == S_OK &&
+              (NovaTaskbarProgress(w, 0, 0, 0) >> 25 & 1) == 1);
+        CHECK("SetOverlayIcon(NULL) takes it away", overlay(tb, w, 0, 0) == S_OK && (NovaTaskbarProgress(w, 0, 0, 0) >> 25 & 1) == 0);
 
         /* FlashWindowEx: the dock button of a window behind another asks
          * to be looked at until the window is activated */

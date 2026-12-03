@@ -1318,8 +1318,10 @@ static UINT64 sys_gui_killtimer(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
  *                 indeterminate one a normal one, as Windows does; 3: whether
  *                 the button asks to be looked at (bit 0: FlashWindowEx with
  *                 FLASHW_TRAY; 0 FLASHW_STOP), until the window is activated
- *                 (not set on the active window); 0: no change.  Returns the
- *                 state | value << 8 | attention << 24, or 0 */
+ *                 (not set on the active window); 4: the overlay icon on
+ *                 the button (SetOverlayIcon: ptr -> 16 x 16 pixels,
+ *                 0xAARRGGBB; NULL: none); 0: no change.  Returns the
+ *                 state | value << 8 | attention << 24 | overlay << 25, or 0 */
 #define CTL_PROGRESS       40
 /*  41 TRAY        arg 0: ptr -> { number, flags (1 hidden, 2 the pixels are
  *                 an image), 0, 0, tip (128 UTF-16 units), 32 x 32 pixels
@@ -2769,6 +2771,11 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     }
     UINT64 rv = 0;
     INT32 in[8] = { 0 };
+    UINT32 *badge = NULL;                               /* (CTL_PROGRESS's overlay icon) */
+    if (a2 == CTL_PROGRESS && ((a3 >> 24) & 255) == 4 && a4) {
+        if (!(badge = kmalloc(16 * 16 * sizeof(UINT32)))) return 0;
+        if (!NT_SUCCESS(CopyFromUser(badge, (const void *)(uintptr_t)a4, 16 * 16 * sizeof(UINT32)))) { kfree(badge); return 0; }
+    }
     if ((a2 == CTL_SET_RECT || a2 == CTL_SIZE_LIMITS) &&
         !NT_SUCCESS(CopyFromUser(in, (const void *)(uintptr_t)a4, a2 == CTL_SIZE_LIMITS ? 8 * sizeof(INT32) : 4 * sizeof(INT32))))
         return 0;
@@ -2871,13 +2878,18 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
             bool att = w->attention;
             if (op == 3) att = (a3 & 1) && w != WmActiveWindow();
             bool seen = st != w->progress_state || pm / 16 != w->progress / 16 ||   /* (a pixel or two of the bar) */
-                        att != w->attention;
+                        att != w->attention || op == 4;
             w->progress_state = st;
             w->progress = pm;
             w->attention = att;
+            if (op == 4) {
+                w->badge = badge != NULL;
+                if (badge) memcpy(w->badge_px, badge, sizeof(w->badge_px));
+            }
             if (seen) WmInvalidate();
-            rv = (UINT64)(w->progress_state | (UINT32)w->progress << 8 | (UINT32)w->attention << 24);
+            rv = (UINT64)(w->progress_state | (UINT32)w->progress << 8 | (UINT32)w->attention << 24 | (UINT32)w->badge << 25);
             DesktopUnlock();
+            kfree(badge);
             return rv;
         }
         case CTL_SET_FRAME: {
@@ -2919,6 +2931,7 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         WmInvalidate();
     }
     DesktopUnlock();
+    kfree(badge);
     return rv;
 }
 

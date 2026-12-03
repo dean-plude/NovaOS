@@ -1037,19 +1037,19 @@ static void tray_drop(TrayEntry *e, int i)
     memset(e, 0, sizeof(*e));
 }
 
-/* @ic's picture at 32 x 32 (its image nearest that size, at least as large
+/* @ic's picture at @n x @n (its image nearest that size, at least as large
  * if it has one, each pixel the average of those it covers) */
-static void tray_pixels(Icon *ic, DWORD *out)
+static void icon_pixels(Icon *ic, DWORD *out, int n_)
 {
     Icon *best = ic;
     for (Icon *i = ic->more; i; i = i->more) {
-        int b = best->w >= 32 ? best->w - 32 : 1000 + 32 - best->w, d = i->w >= 32 ? i->w - 32 : 1000 + 32 - i->w;
+        int b = best->w >= n_ ? best->w - n_ : 1000 + n_ - best->w, d = i->w >= n_ ? i->w - n_ : 1000 + n_ - i->w;
         if (d < b) best = i;
     }
     int w = best->w, h = best->h;
-    for (int y = 0; y < 32; y++)
-        for (int x = 0; x < 32; x++) {
-            int x0 = x * w / 32, x1 = (x + 1) * w / 32, y0 = y * h / 32, y1 = (y + 1) * h / 32;
+    for (int y = 0; y < n_; y++)
+        for (int x = 0; x < n_; x++) {
+            int x0 = x * w / n_, x1 = (x + 1) * w / n_, y0 = y * h / n_, y1 = (y + 1) * h / n_;
             if (x1 <= x0) x1 = x0 + 1;
             if (y1 <= y0) y1 = y0 + 1;
             DWORD a = 0, r = 0, g = 0, b = 0, n = 0;
@@ -1059,8 +1059,24 @@ static void tray_pixels(Icon *ic, DWORD *out)
                     a += pa; r += (p >> 16 & 255) * pa; g += (p >> 8 & 255) * pa; b += (p & 255) * pa;
                     n++;
                 }
-            out[y * 32 + x] = !n || !a ? 0 : (a / n) << 24 | (r / a) << 16 | (g / a) << 8 | (b / a);
+            out[y * n_ + x] = !n || !a ? 0 : (a / n) << 24 | (r / a) << 16 | (g / a) << 8 | (b / a);
         }
+}
+
+/* The overlay icon on window @h's dock button (ITaskbarList3::SetOverlayIcon;
+ * NULL: none) */
+USERAPI BOOL NovaTaskbarOverlay(HWND h, HICON icon)
+{
+    LOCK();
+    Wnd *w = W_quiet(h);
+    Wnd *t = w ? top_of(w) : NULL;
+    UINT32 kid = t ? t->kid : 0;
+    UNLOCK();
+    if (!kid) return FALSE;
+    Icon *ic = icon ? icon_of(icon) : NULL;
+    DWORD px[16 * 16];
+    if (ic) icon_pixels(ic, px, 16);
+    return NtNovaGuiCtl(kid, CTL_PROGRESS, (ULONG_PTR)4 << 24, ic ? px : NULL) != 0;
 }
 
 /* @op 0 add (fails if it is there), 1 modify (fails if not), 2 delete,
@@ -1107,7 +1123,7 @@ USERAPI BOOL NovaTrayIcon(HWND h, DWORD op, UINT id, const NovaTrayIn *in)
         Icon *ic = in->icon ? icon_of(in->icon) : NULL;
         e->has_px = ic != NULL;
         if (ic && !e->px) e->px = HeapAlloc(GetProcessHeap(), 0, 32 * 32 * sizeof(DWORD));
-        if (ic && e->px) tray_pixels(ic, e->px);
+        if (ic && e->px) icon_pixels(ic, e->px, 32);
     }
     if (op != 3) tray_send(e, at);
     if (op != 3 && (m & 32)) tray_balloon(e, at, in->info_title, in->info, in->info_flags);

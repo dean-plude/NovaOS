@@ -1239,8 +1239,13 @@ static HRESULT STDMETHODCALLTYPE d_gettab(ITextDocument2 *me, float *v) { if (!v
 
 static HRESULT STDMETHODCALLTYPE d_settab(ITextDocument2 *me, float v)
 {
+    TS *t = DOC(me);
     if (v <= 0) return E_INVALIDARG;
-    DOC(me)->tabstop = v;
+    if (v != t->tabstop) {                        /* (the default stops past a paragraph's own: part 12) */
+        t->tabstop = v;
+        t->dirty = TRUE;
+        redraw(t);
+    }
     return S_OK;
 }
 

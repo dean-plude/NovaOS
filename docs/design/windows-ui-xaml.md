@@ -940,6 +940,26 @@ vendors.
      plain text), TOM's `ITextFont` (`Get/SetBackColor`, `tomAutoColor`
      for none) and `ITextCharacterFormat.BackgroundColor` (transparent
      for none) reach it.
+     A paragraph's tab stops (part 12) are kept as its indents are
+     (`RUNFMT.tabs` on its mark, `TS.lasttabs` for the final
+     paragraph and plain text, `TS.deftabs` from the host's
+     `TxGetParaFormat` or `SPF_SETDEFAULT`): `PARAFORMAT`'s `rgxTabs`,
+     in order, positions in twips in the low 24 bits and the
+     alignment and leader above them kept as given.  `measure()`
+     widens each tab to the paragraph's next stop past it, counted
+     from the text's left edge (so the line's indent counts), and
+     past the last stop to the next multiple of the document's
+     `DefaultTabStop` (half an inch); what follows moves with it, so
+     carets, hits and both drawing paths agree (GDI draws a run in
+     pieces between its tabs).  A wrapped line with tabs is measured
+     again from its own start.  Every stop lays out as a left one for
+     now.  `EM_SETPARAFORMAT`/`EM_GETPARAFORMAT` (`PFM_TABSTOPS`,
+     undefined over paragraphs that differ, at most `MAX_TAB_STOPS`),
+     TOM's `ITextPara` (`AddTab`, `DeleteTab`, `ClearAllTabs`,
+     `GetTab` by index or `tomTabHere`/`Next`/`Back`, `GetTabCount`),
+     `ITextDocument.SetDefaultTabStop` and `ITextParagraphFormat`
+     (`AddTab`, `DeleteTab`, `ClearAllTabs`, `GetTab`, `TabCount`)
+     reach them.
 5. **32.5 WinUI 2.** The `controls` tree as `Microsoft.UI.Xaml.dll` 2.x on
    top of the system XAML, with its `.pri` resources.
    - *First part, the framework under its Windows names.*  WinUI 2 (the

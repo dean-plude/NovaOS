@@ -59,7 +59,12 @@ static int intern(TS *t, const RUNFMT *f)
     if (g.mask & CFM_FACE)
         for (i = 0; i < 31 && f->face[i]; i++) g.face[i] = f->face[i];
     for (i = 0; i < NPARA; i++) if (!(g.ind.set & (1 << i))) g.ind.v[i] = 0;
-    if (!g.mask && !g.align && !g.ind.set) return 0;
+    if (f->tabs.set) {                            /* (the stops past n: zero, as compared whole) */
+        g.tabs.set = 1;
+        g.tabs.n = f->tabs.n <= MAX_TAB_STOPS ? f->tabs.n : MAX_TAB_STOPS;
+        memcpy(g.tabs.pos, f->tabs.pos, g.tabs.n * sizeof(LONG));
+    }
+    if (!g.mask && !g.align && !g.ind.set && !g.tabs.set) return 0;
     if (!t->nfmts) t->nfmts = 1;                  /* (fmts[0]: the default) */
     for (i = 1; i < t->nfmts; i++)
         if (!memcmp(&t->fmts[i], &g, sizeof(g))) return i;
@@ -425,6 +430,25 @@ BOOL para_apply(TS *t, LONG a, LONG b, int align)
     return TRUE;
 }
 
+/* @n of PARAFORMAT's stops @v as a paragraph's own (set), in order: at
+ * most MAX_TAB_STOPS, the same position kept once, none at or before 0 */
+void tabs_from(TABS *out, LONG n, const LONG *v)
+{
+    LONG i, j, k;
+    memset(out, 0, sizeof(*out));
+    out->set = 1;
+    if (n > MAX_TAB_STOPS) n = MAX_TAB_STOPS;
+    for (i = 0; i < n; i++) {
+        LONG p = TAB_POS(v[i]);
+        if (p <= 0) continue;
+        for (j = 0; j < out->n && TAB_POS(out->pos[j]) < p; j++) ;
+        if (j < out->n && TAB_POS(out->pos[j]) == p) { out->pos[j] = v[i]; continue; }
+        for (k = out->n; k > j; k--) out->pos[k] = out->pos[k - 1];
+        out->pos[j] = v[i];
+        out->n++;
+    }
+}
+
 void para_refresh(TS *t)
 {
     const PARAFORMAT *pf = 0;
@@ -434,6 +458,7 @@ void para_refresh(TS *t)
         if (pf->dwMask & PFM_STARTINDENT) t->defind[IND_START] = pf->dxStartIndent;
         if (pf->dwMask & PFM_RIGHTINDENT) t->defind[IND_RIGHT] = pf->dxRightIndent;
         if (pf->dwMask & PFM_OFFSET) t->defind[IND_OFFSET] = pf->dxOffset;
+        if (pf->dwMask & PFM_TABSTOPS) tabs_from(&t->deftabs, pf->cTabCount, pf->rgxTabs);
         if (pf->cbSize >= sizeof(PARAFORMAT2)) {  /* (XAML's TextBoxView answers a PARAFORMAT2) */
             const PARAFORMAT2 *p2 = (const PARAFORMAT2 *)pf;
             if (pf->dwMask & PFM_SPACEBEFORE) t->defind[IND_BEFORE] = p2->dySpaceBefore;
@@ -447,6 +472,7 @@ void para_refresh(TS *t)
     if (!RICH(t)) {                               /* (plain text's one paragraph format is the default) */
         t->lastalign = 0;
         memset(&t->lastind, 0, sizeof(t->lastind));
+        memset(&t->lasttabs, 0, sizeof(t->lasttabs));
     }
     t->dirty = TRUE;
 }
@@ -477,6 +503,18 @@ static void resolve_ind(TS *t, const INDENTS *own, LONG v[NPARA])
     for (i = 0; i < NPARA; i++) v[i] = (own->set & (1 << i)) ? own->v[i] : t->defind[i];
 }
 
+static TABS own_tabs_at_mark(TS *t, LONG e)
+{
+    TABS none;
+    if (RICH(t) && e < t->len) {
+        int idx = fmt_at(t, e);
+        if (idx && idx < t->nfmts) return t->fmts[idx].tabs;
+        memset(&none, 0, sizeof(none));
+        return none;
+    }
+    return t->lasttabs;
+}
+
 void para_indents(TS *t, LONG cp, LONG v[NPARA])
 {
     INDENTS own = own_ind_at_mark(t, mark_of(t, cp));
@@ -490,6 +528,7 @@ int fmt_with_para(TS *t, int idx, LONG cp)
     if (!idx || idx >= t->nfmts) memset(&f, 0, sizeof(f));
     f.align = own_at_mark(t, e);
     f.ind = own_ind_at_mark(t, e);
+    f.tabs = own_tabs_at_mark(t, e);
     return intern(t, &f);
 }
 
@@ -555,6 +594,81 @@ BOOL para_apply_ind(TS *t, LONG a, LONG b, DWORD set, const LONG v[NPARA])
     t->modified = TRUE;
     redraw(t);
     return TRUE;
+}
+
+/* ---- paragraphs' tab stops (XAML text input, part 12) -------------------
+ * Kept as the indents are: on the paragraph's mark (RUNFMT.tabs), the
+ * final paragraph's in lasttabs, plain text's in lasttabs, and a paragraph
+ * that has none of its own takes the default's (deftabs: the host's
+ * TxGetParaFormat or SPF_SETDEFAULT).  Past the last stop a tab goes to
+ * the next multiple of the document's default interval (ITextDocument's
+ * DefaultTabStop, half an inch). */
+void para_tabs(TS *t, LONG cp, TABS *out)
+{
+    TABS own = own_tabs_at_mark(t, mark_of(t, cp));
+    *out = own.set ? own : t->deftabs;
+}
+
+static BOOL tabs_same(const TABS *a, const TABS *b)
+{
+    return a->n == b->n && !memcmp(a->pos, b->pos, a->n * sizeof(LONG));
+}
+
+typedef struct { TABS first; BOOL any, same; } TQ;
+static void query_tabs_one(TS *t, LONG e, void *ctx)
+{
+    TQ *q = ctx;
+    TABS own = own_tabs_at_mark(t, e), *v = own.set ? &own : &t->deftabs;
+    if (!q->any) { q->first = *v; q->any = TRUE; return; }
+    if (!tabs_same(v, &q->first)) q->same = FALSE;
+}
+
+BOOL para_query_tabs(TS *t, LONG a, LONG b, TABS *out)
+{
+    TQ q;
+    memset(&q, 0, sizeof(q));
+    q.same = TRUE;
+    if (!RICH(t)) { para_tabs(t, 0, out); return TRUE; }
+    each_para(t, a, b, query_tabs_one, &q);
+    *out = q.first;
+    return q.same;
+}
+
+static void apply_tabs_one(TS *t, LONG e, void *ctx)
+{
+    const TABS *v = ctx;
+    if (e < t->len) {
+        RUNFMT f = t->fmts[t->fmt[e]];
+        if (!t->fmt[e] || t->fmt[e] >= t->nfmts) memset(&f, 0, sizeof(f));
+        f.tabs = *v;
+        t->fmt[e] = (BYTE)intern(t, &f);
+    } else t->lasttabs = *v;
+}
+
+BOOL para_apply_tabs(TS *t, LONG a, LONG b, const TABS *tabs)
+{
+    TABS cur, v = *tabs;
+    v.set = 1;
+    if (para_query_tabs(t, a, b, &cur) && tabs_same(&cur, &v)) return TRUE;   /* (nothing changes) */
+    t->typing = FALSE;
+    save_undo(t);
+    if (!RICH(t) || !t->fmt) t->lasttabs = v;     /* (plain text: the one paragraph format) */
+    else each_para(t, a, b, apply_tabs_one, &v);
+    t->dirty = TRUE;
+    t->modified = TRUE;
+    redraw(t);
+    return TRUE;
+}
+
+LONG tab_next(TS *t, const TABS *tabs, LONG x)
+{
+    LONG i, iv = (LONG)(t->tabstop * 96.0f / 72.0f + 0.5f);   /* (points to pixels) */
+    for (i = 0; i < tabs->n; i++) {
+        LONG p = TAB_POS(tabs->pos[i]) / 15;      /* (twips to pixels) */
+        if (p > x) return p;
+    }
+    if (iv < 1) iv = 48;
+    return (x / iv + 1) * iv;
 }
 
 /* ---- fonts and bars ------------------------------------------------------ */

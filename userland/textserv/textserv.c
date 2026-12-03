@@ -195,19 +195,37 @@ static void measure_part(TS *t, HDC dc, int key, const WCHAR *s, LONG n, int *dx
     SelectObject(dc, old);
 }
 
+/* where a line starting at @start begins, in pixels from its paragraph's
+ * left: its paragraph's first line's indent, or (a wrapped line) the
+ * others' */
+static LONG line_origin(TS *t, LONG start)
+{
+    LONG v[NPARA], x;
+    para_indents(t, start, v);
+    x = (start == 0 || t->text[start - 1] == L'\r') ? v[IND_START] : v[IND_START] + v[IND_OFFSET];
+    return x > 0 ? x / 15 : 0;
+}
+
 /* the widths of [start, start+n) as shown, cumulative, into dx: each run
- * of characters in one font (rich text's bold and italic) measured in it */
+ * of characters in one font (rich text's bold and italic) measured in it,
+ * and each tab as wide as takes it to its paragraph's next tab stop (part
+ * 12; @start is where a line starts) */
 void measure(TS *t, HDC dc, LONG start, LONG n, int *dx, SIZE *sz)
 {
     WCHAR stackbuf[256], *s = stackbuf;
     LONG i, j, k;
     SIZE dummy;
-    int base = 0;
+    int base = 0, *own = 0;
+    BOOL tabs = FALSE;
     if (!sz) sz = &dummy;
     sz->cx = sz->cy = 0;
     if (n <= 0) return;
     if (n > 256) s = alloc(n * sizeof(WCHAR));
-    for (i = 0; i < n; i++) s[i] = shown(t, start + i) == L'\t' ? L' ' : shown(t, start + i);
+    for (i = 0; i < n; i++) {
+        s[i] = shown(t, start + i);
+        if (s[i] == L'\t') { s[i] = L' '; tabs = TRUE; }
+    }
+    if (tabs && !dx && !(dx = own = alloc(n * sizeof(int)))) tabs = FALSE;
     for (i = 0; i < n; i = j) {
         int key = fmt_key(t, fmt_at(t, start + i));
         SIZE part = {0, 0};
@@ -217,7 +235,22 @@ void measure(TS *t, HDC dc, LONG start, LONG n, int *dx, SIZE *sz)
         base += part.cx;
         if (part.cy > sz->cy) sz->cy = part.cy;
     }
+    if (tabs) {                                   /* (each tab widened to its stop, what follows moved with it) */
+        TABS ts;
+        LONG org = line_origin(t, start), grow = 0;
+        para_tabs(t, start, &ts);
+        for (i = 0; i < n; i++) {
+            dx[i] += grow;
+            if (shown(t, start + i) == L'\t') {
+                LONG left = i ? dx[i - 1] : 0, stop = tab_next(t, &ts, org + left) - org;
+                grow += stop - dx[i];
+                dx[i] = stop;
+            }
+        }
+        base += grow;
+    }
     sz->cx = base;
+    release(own);
     if (s != stackbuf) release(s);
 }
 
@@ -329,11 +362,21 @@ static void layout(TS *t, HDC dc, LONG width)
         if (n == 0) add_line(t, p, 0, 0);
         else {
             int *dx = alloc(n * sizeof(int));
-            LONG s = p;
+            LONG s = p, k;
+            BOOL tabbed = FALSE;
             SIZE sz;
+            if (!dx) break;
+            for (k = p; k < e && !tabbed; k++) tabbed = t->text[k] == L'\t';
             measure(t, dc, p, n, dx, &sz);
             while (s < e) {
-                LONG base = s > p ? dx[s - p - 1] : 0, k = s, brk = -1;
+                LONG base, brk = -1;
+                if (tabbed && wrap && s > p) {    /* (a wrapped line's tabs go to the stops from its own start) */
+                    LONG b0 = dx[s - p - 1];
+                    measure(t, dc, s, e - s, dx + (s - p), 0);
+                    for (k = s - p; k < n; k++) dx[k] += b0;
+                }
+                base = s > p ? dx[s - p - 1] : 0;
+                k = s;
                 LONG room = width - (s > p ? rest : first) - right;   /* (the line's width inside its indents) */
                 if (room < 1) room = 1;
                 if (!wrap) { add_line(t, s, e - s, dx[n - 1] - base); break; }
@@ -590,6 +633,7 @@ static BOOL snap_take(TS *t, SNAP *s)
     s->len = t->len;
     s->lastalign = t->lastalign;
     s->lastind = t->lastind;
+    s->lasttabs = t->lasttabs;
     s->anchor = t->anchor;
     s->active = t->active;
     return TRUE;
@@ -636,6 +680,7 @@ static void restore(TS *t, SNAP *s)
     }
     t->lastalign = s->lastalign;
     t->lastind = s->lastind;
+    t->lasttabs = s->lasttabs;
     t->anchor = s->anchor;
     t->active = s->active;
     snap_free(s);
@@ -1315,7 +1360,7 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
         t->accels = (DWORD)lp & (CFE_BOLD | CFE_ITALIC | CFE_UNDERLINE);
         r = 1;
         break;
-    case EM_GETPARAFORMAT: {                      /* (the selection's paragraphs: their alignment, indents and spacing) */
+    case EM_GETPARAFORMAT: {                      /* (the selection's paragraphs: their alignment, indents, spacing and tabs) */
         PARAFORMAT *pf = (PARAFORMAT *)lp;
         if (pf && pf->cbSize >= sizeof(PARAFORMAT) - sizeof(pf->rgxTabs)) {
             int a = para_query(t, selmin(t), selmax(t));
@@ -1329,6 +1374,13 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
             pf->dxStartIndent = v[IND_START];
             pf->dxRightIndent = v[IND_RIGHT];
             pf->dxOffset = v[IND_OFFSET];
+            if (pf->cbSize >= sizeof(PARAFORMAT)) {    /* (the tab stops: those the paragraphs share) */
+                TABS ts;
+                if (para_query_tabs(t, selmin(t), selmax(t), &ts)) pf->dwMask |= PFM_TABSTOPS;
+                pf->cTabCount = ts.n;
+                memset(pf->rgxTabs, 0, sizeof(pf->rgxTabs));
+                memcpy(pf->rgxTabs, ts.pos, ts.n * sizeof(LONG));
+            }
             if (pf->cbSize >= sizeof(PARAFORMAT2)) {   /* (PARAFORMAT2: the spacing too) */
                 PARAFORMAT2 *p2 = (PARAFORMAT2 *)pf;
                 if (same & (1 << IND_BEFORE)) pf->dwMask |= PFM_SPACEBEFORE;
@@ -1343,7 +1395,7 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
         }
         break;
     }
-    case EM_SETPARAFORMAT: {                      /* (the alignment, indents and spacing; SPF_SETDEFAULT: the default's) */
+    case EM_SETPARAFORMAT: {                      /* (the alignment, indents, spacing and tabs; SPF_SETDEFAULT: the default's) */
         const PARAFORMAT *pf = (const PARAFORMAT *)lp;
         const PARAFORMAT2 *p2 = pf && pf->cbSize >= sizeof(PARAFORMAT2) ? (const PARAFORMAT2 *)pf : 0;
         DWORD set = 0;
@@ -1353,6 +1405,10 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
         if (!pf || pf->cbSize < sizeof(PARAFORMAT) - sizeof(pf->rgxTabs)) break;
         if ((pf->dwMask & PFM_ALIGNMENT) && (pf->wAlignment < PFA_LEFT || pf->wAlignment > PFA_JUSTIFY)) { r = FALSE; break; }
         if (p2 && (pf->dwMask & PFM_LINESPACING) && p2->bLineSpacingRule > 5) { r = FALSE; break; }
+        if ((pf->dwMask & PFM_TABSTOPS) && (pf->cbSize < sizeof(PARAFORMAT) || pf->cTabCount < 0 || pf->cTabCount > MAX_TAB_STOPS)) {
+            r = FALSE;
+            break;
+        }
         /* (PFM_OFFSETINDENT: dxStartIndent moves the start indent, from
          * that of the first paragraph) */
         para_query_ind(t, selmin(t), selmax(t), cur);
@@ -1381,11 +1437,20 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
                     t->defind[i] = v[i];
                     if (!RICH(t)) t->lastind.set &= (BYTE)~(1 << i);
                 }
+            if (pf->dwMask & PFM_TABSTOPS) {
+                tabs_from(&t->deftabs, pf->cTabCount, pf->rgxTabs);
+                if (!RICH(t)) memset(&t->lasttabs, 0, sizeof(t->lasttabs));
+            }
             t->dirty = TRUE;
             redraw(t);
         } else {
             if (pf->dwMask & PFM_ALIGNMENT) r = para_apply(t, selmin(t), selmax(t), pf->wAlignment);
             if (r && set) r = para_apply_ind(t, selmin(t), selmax(t), set, v);
+            if (r && (pf->dwMask & PFM_TABSTOPS)) {
+                TABS ts;
+                tabs_from(&ts, pf->cTabCount, pf->rgxTabs);
+                r = para_apply_tabs(t, selmin(t), selmax(t), &ts);
+            }
         }
         if (r && t->focus) update_caret(t);
         break;
@@ -1470,7 +1535,7 @@ static void gdi_bar(void *ctx, LONG l, LONG tp, LONG r, LONG b)
 static void draw_runs(TS *t, HDC dc, const WCHAR *s, const int *dx, LONG start, LONG a, LONG b, LONG x0, LONG base,
                       COLORREF fg, BOOL sel)
 {
-    LONG i, j;
+    LONG i, j, k, m;
     for (i = a; i < b; i = j) {
         int f = fmt_at(t, start + i);
         LONG xa = x0 + (i ? dx[i - 1] : 0), xb;
@@ -1484,7 +1549,10 @@ static void draw_runs(TS *t, HDC dc, const WCHAR *s, const int *dx, LONG start, 
         g.c = (sel || t->mono == 2) ? fg : fmt_color(t, f, fg);
         SelectObject(dc, fmt_font(t, key));
         SetTextColor(dc, g.c);
-        ExtTextOutW(dc, xa, base - fa, 0, 0, s + i, (UINT)(j - i), 0);   /* (its top: on the line's baseline) */
+        for (k = i; k < j; k = m + 1) {           /* (in pieces between its tabs, each where measure() puts it) */
+            for (m = k; m < j && shown(t, start + m) != L'\t'; m++) ;
+            if (m > k) ExtTextOutW(dc, x0 + (k ? dx[k - 1] : 0), base - fa, 0, 0, s + k, (UINT)(m - k), 0);   /* (its top: on the line's baseline) */
+        }
         fmt_decorate(t, key, fmt_effects(t, f), xa, xb, base, gdi_bar, &g);
     }
 }

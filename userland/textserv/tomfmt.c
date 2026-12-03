@@ -14,8 +14,9 @@
  * live too: its alignment is that of the paragraphs the range touches
  * (tomUndefined where they differ, runs.c), and setting it aligns them;
  * GetDuplicate, SetDuplicate (ITextRange::SetPara) and IsEqual work on the
- * alignment (XAML text input, part 7) and the indents (first line, left,
- * right: part 8).  The other properties
+ * alignment (XAML text input, part 7), the indents (first line, left,
+ * right: part 8), the spacing (part 10) and the tab stops (part 12).  The
+ * other properties
  * answer E_NOTIMPL, each method by its own number of arguments (the
  * interfaces are stdcall in 32-bit code, so a method pops what it is
  * given).  Written from the Text Object Model documentation.
@@ -32,6 +33,7 @@ typedef struct FMT {
     LONG align;                                   /* a duplicate paragraph's alignment (PFA_, 0: undefined) */
     LONG ind[NPARA];                              /* a duplicate paragraph's indents and spacing (IND_) */
     DWORD indset;                                 /* those defined (IND_ bits) */
+    TABS tabs;                                    /* a duplicate paragraph's tab stops (set: defined) */
 } FMT;
 
 #define tomFalse_      0
@@ -553,6 +555,103 @@ static HRESULT STDMETHODCALLTYPE p_setlinespacing(FMT *f, LONG rule, float spaci
     return ind_put(f, (1u << IND_RULE) | (1u << IND_LINE), x);
 }
 
+/* ---- the paragraph properties: the tab stops (XAML text input, part 12) -
+ * In points, each with its alignment (tomAlignLeft .. tomAlignBar) and
+ * leader (tomSpaces .. tomEquals), kept as Rich Edit keeps them in
+ * rgxTabs' bits 24-27 and 28-31 (every stop lays out as a left one).  A
+ * range's are undefined where its paragraphs' differ: GetTabCount gives
+ * tomUndefined, and the rest work on its first paragraph's. */
+#define tomTabBack_ (-3)
+#define tomTabNext_ (-2)
+#define tomTabHere_ (-1)
+static BOOL tabs_value(FMT *f, TABS *out)
+{
+    LONG a, b;
+    TS *t;
+    if (!f->range) { *out = f->tabs; return f->tabs.set; }
+    if (!(t = range_of(f, &a, &b))) { memset(out, 0, sizeof(*out)); return FALSE; }
+    return para_query_tabs(t, a, b, out);
+}
+static HRESULT tabs_put(FMT *f, const TABS *v)
+{
+    LONG a, b;
+    TS *t;
+    if (!f->range) { f->tabs = *v; f->tabs.set = 1; return S_OK; }
+    if (!(t = range_of(f, &a, &b))) return CO_E_RELEASED_;
+    if (t->bits & TXTBIT_READONLY) return E_ACCESSDENIED;
+    return para_apply_tabs(t, a, b, v) ? S_OK : E_INVALIDARG;
+}
+static HRESULT STDMETHODCALLTYPE p_gettabcount(FMT *f, LONG *v)
+{
+    TABS x;
+    if (!v) return E_INVALIDARG;
+    if (f->range && !tom_range_ts(f->range)) return CO_E_RELEASED_;
+    *v = tabs_value(f, &x) ? x.n : tomUndefined;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE p_addtab(FMT *f, float pos, LONG align, LONG leader)
+{
+    TABS x;
+    LONG tw = twips(pos), v[MAX_TAB_STOPS + 1];
+    int i;
+    if (f->range && !tom_range_ts(f->range)) return CO_E_RELEASED_;
+    if (tw <= 0 || tw > 0x00ffffff || align < 0 || align > 4 || leader < 0 || leader > 5) return E_INVALIDARG;
+    tabs_value(f, &x);
+    for (i = 0; i < x.n; i++) if (TAB_POS(x.pos[i]) == tw) break;
+    if (i == x.n && x.n >= MAX_TAB_STOPS) return E_INVALIDARG;   /* (no room for another) */
+    memcpy(v, x.pos, x.n * sizeof(LONG));
+    v[x.n] = tw | (align << 24) | (leader << 28);      /* (one at the same place: replaced) */
+    tabs_from(&x, x.n + 1, v);
+    return tabs_put(f, &x);
+}
+static HRESULT STDMETHODCALLTYPE p_cleartabs(FMT *f)
+{
+    TABS x;
+    if (f->range && !tom_range_ts(f->range)) return CO_E_RELEASED_;
+    memset(&x, 0, sizeof(x));                     /* (none of its own: the default interval's) */
+    return tabs_put(f, &x);
+}
+static HRESULT STDMETHODCALLTYPE p_deletetab(FMT *f, float pos)
+{
+    TABS x;
+    LONG tw = twips(pos);
+    int i;
+    if (f->range && !tom_range_ts(f->range)) return CO_E_RELEASED_;
+    tabs_value(f, &x);
+    for (i = 0; i < x.n && TAB_POS(x.pos[i]) != tw; i++) ;
+    if (i == x.n) return S_OK;                    /* (none there) */
+    memmove(x.pos + i, x.pos + i + 1, (x.n - i - 1) * sizeof(LONG));
+    x.pos[--x.n] = 0;
+    return tabs_put(f, &x);
+}
+/* GetTab(index, position, align, leader): by its index from 0, or the
+ * one at (tomTabHere), after (tomTabNext) or before (tomTabBack) the
+ * position given; S_FALSE where there is none */
+static HRESULT STDMETHODCALLTYPE p_gettab(FMT *f, LONG idx, float *pos, LONG *align, LONG *leader)
+{
+    TABS x;
+    LONG at, i = -1, k;
+    if (!pos) return E_INVALIDARG;
+    if (f->range && !tom_range_ts(f->range)) return CO_E_RELEASED_;
+    at = twips(*pos);
+    tabs_value(f, &x);
+    if (idx >= 0) i = idx < x.n ? idx : -1;
+    else if (idx == tomTabHere_) { for (k = 0; k < x.n; k++) if (TAB_POS(x.pos[k]) == at) i = k; }
+    else if (idx == tomTabNext_) { for (k = x.n - 1; k >= 0; k--) if (TAB_POS(x.pos[k]) > at) i = k; }
+    else if (idx == tomTabBack_) { for (k = 0; k < x.n; k++) if (TAB_POS(x.pos[k]) < at) i = k; }
+    else return E_INVALIDARG;
+    if (i < 0) {
+        *pos = 0;
+        if (align) *align = 0;
+        if (leader) *leader = 0;
+        return S_FALSE;
+    }
+    *pos = points(TAB_POS(x.pos[i]));
+    if (align) *align = (x.pos[i] >> 24) & 0xf;
+    if (leader) *leader = (x.pos[i] >> 28) & 0xf;
+    return S_OK;
+}
+
 static HRESULT STDMETHODCALLTYPE p_getdup(FMT *f, void **out)
 {
     FMT *d;
@@ -565,6 +664,7 @@ static HRESULT STDMETHODCALLTYPE p_getdup(FMT *f, void **out)
     v = para_value(f);
     d->align = pfa_align(v);
     d->indset = ind_value(f, d->ind);
+    d->tabs.set = (BYTE)tabs_value(f, &d->tabs);
     *out = d;
     return S_OK;
 }
@@ -573,16 +673,21 @@ static HRESULT STDMETHODCALLTYPE p_setdup(FMT *f, FMT *from)
     LONG x[NPARA];
     DWORD set;
     HRESULT hr;
+    TABS tabs;
     if (!from || !ours_para(from)) return E_INVALIDARG;
     set = ind_value(from, x);
     if (FAILED(hr = para_put(f, para_value(from)))) return hr;
-    return ind_put(f, set, x);
+    if (FAILED(hr = ind_put(f, set, x))) return hr;
+    return tabs_value(from, &tabs) ? tabs_put(f, &tabs) : S_OK;
 }
 static HRESULT STDMETHODCALLTYPE p_isequal(FMT *f, FMT *other, LONG *v)
 {
     LONG x[NPARA], y[NPARA];
+    TABS tx, ty;
     BOOL same = other && ours_para(other) && para_value(f) == para_value(other)
-                && ind_value(f, x) == ind_value(other, y) && !memcmp(x, y, sizeof(x));
+                && ind_value(f, x) == ind_value(other, y) && !memcmp(x, y, sizeof(x))
+                && tabs_value(f, &tx) == tabs_value(other, &ty) && tx.n == ty.n
+                && !memcmp(tx.pos, ty.pos, tx.n * sizeof(LONG));
     if (v) *v = same ? tomTrue : tomFalse_;
     return same ? S_OK : S_FALSE;
 }
@@ -615,8 +720,8 @@ static const void *const para_vtbl[] = {
     p_getright, p_setright,                       /* Get/SetRightIndent */
     p_setindents, p_setlinespacing,               /* SetIndents, SetLineSpacing */
     p_getafter, p_setafter, p_getbefore, p_setbefore,   /* Get/SetSpaceAfter, Get/SetSpaceBefore */
-    n1, n1, n1,                                   /* Get/SetWidowControl, GetTabCount */
-    n3, n0, n1, n4,                               /* AddTab, ClearAllTabs, DeleteTab, GetTab */
+    n1, n1, p_gettabcount,                        /* Get/SetWidowControl, GetTabCount */
+    p_addtab, p_cleartabs, p_deletetab, p_gettab, /* AddTab, ClearAllTabs, DeleteTab, GetTab */
     /* ITextPara2 */
     N1x8, n1, n1, n1,                             /* GetBorders .. SetTrimPunctuationAtStart (11) */
     p_geteffects, n2, n2, p_seteffects, n2,       /* GetEffects, GetProperty, IsEqual2, SetEffects, SetProperty */

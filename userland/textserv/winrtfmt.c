@@ -12,8 +12,8 @@
  * does nothing, as do kerning, spacing, position and the language.  A range's ParagraphFormat (ITextParagraphFormat) is
  * the same over TOM's ITextPara2: its alignment is the range's paragraphs'
  * (Left, Center, Right, Justify) and so are its indents (first line, left,
- * right: XAML text input, part 8); spacing, lists and tabs read 0 or Off
- * and setting them does nothing.  Written from the Windows App SDK's Microsoft.UI.Text
+ * right: XAML text input, part 8), spacing (part 10) and tab stops (part
+ * 12); lists read 0 or Off and setting them does nothing.  Written from the Windows App SDK's Microsoft.UI.Text
  * documentation; the methods in Microsoft.UI.Text.winmd's order.
  */
 #include "tsint.h"
@@ -333,6 +333,11 @@ static const IID iid_wpf = {0x219b6cdf, 0x0d0b, 0x5701, {0xb8, 0xa1, 0x6c, 0x90,
 #define P_SETLINESPACING 36
 #define P_GETAFTER 37
 #define P_GETBEFORE 39
+#define P_GETTABCOUNT 43
+#define P_ADDTAB 44
+#define P_CLEARTABS 45
+#define P_DELETETAB 46
+#define P_GETTAB 47
 typedef HRESULT (STDMETHODCALLTYPE *GETF)(IUnknown *, float *);
 
 static HRESULT STDMETHODCALLTYPE p_qi(void *me, REFIID iid, void **out)
@@ -372,17 +377,42 @@ static HRESULT STDMETHODCALLTYPE p_put_Alignment(void *me, INT32 value)
 /* (the properties not kept: 0 or Off, and setting them does nothing) */
 static HRESULT STDMETHODCALLTYPE p_get_long(void *me, INT32 *value) { (void)me; if (!value) return E_POINTER; *value = 0; return S_OK; }
 static HRESULT STDMETHODCALLTYPE p_get_one(void *me, INT32 *value) { (void)me; if (!value) return E_POINTER; *value = 1; return S_OK; }
+/* the tab stops (XAML text input, part 12): TOM's, whose alignments
+ * (TabAlignment) and leaders (TabLeader) number as Microsoft.UI.Text's;
+ * TabCount where the paragraphs' differ: 0 */
+static HRESULT STDMETHODCALLTYPE p_get_TabCount(void *me, INT32 *value)
+{
+    LONG v = 0;
+    HRESULT hr;
+    if (!value) return E_POINTER;
+    hr = PARA(me, P_GETTABCOUNT, HRESULT (STDMETHODCALLTYPE *)(IUnknown *, LONG *))(W(me)->tom, &v);
+    *value = FAILED(hr) || v < 0 ? 0 : v;
+    return hr;
+}
 static HRESULT STDMETHODCALLTYPE p_AddTab(void *me, float position, INT32 align, INT32 leader)
-{ (void)me; (void)position; (void)align; (void)leader; return S_OK; }
-static HRESULT STDMETHODCALLTYPE p_ClearAllTabs(void *me) { (void)me; return S_OK; }
-static HRESULT STDMETHODCALLTYPE p_DeleteTab(void *me, float position) { (void)me; (void)position; return S_OK; }
+{
+    return PARA(me, P_ADDTAB, HRESULT (STDMETHODCALLTYPE *)(IUnknown *, float, LONG, LONG))(W(me)->tom, position, align, leader);
+}
+static HRESULT STDMETHODCALLTYPE p_ClearAllTabs(void *me)
+{
+    return PARA(me, P_CLEARTABS, HRESULT (STDMETHODCALLTYPE *)(IUnknown *))(W(me)->tom);
+}
+static HRESULT STDMETHODCALLTYPE p_DeleteTab(void *me, float position)
+{
+    return PARA(me, P_DELETETAB, HRESULT (STDMETHODCALLTYPE *)(IUnknown *, float))(W(me)->tom, position);
+}
 static HRESULT STDMETHODCALLTYPE p_GetTab(void *me, INT32 index, float *position, INT32 *align, INT32 *leader)
 {
-    (void)me; (void)index;
-    if (position) *position = 0;
-    if (align) *align = 0;
-    if (leader) *leader = 0;
-    return E_INVALIDARG;                            /* (no tabs) */
+    LONG a = 0, l = 0;
+    HRESULT hr;
+    if (!position || !align || !leader) return E_POINTER;
+    *position = 0;
+    if (index < 0) return E_INVALIDARG;           /* (by index only: TOM's relative ones are not WinRT's) */
+    hr = PARA(me, P_GETTAB, HRESULT (STDMETHODCALLTYPE *)(IUnknown *, LONG, float *, LONG *, LONG *))(W(me)->tom, index, position, &a, &l);
+    if (hr != S_OK) { *position = 0; a = l = 0; }
+    *align = a;
+    *leader = l;
+    return hr == S_FALSE ? E_INVALIDARG : hr;     /* (no tab there) */
 }
 /* the indents, in points, TOM's (undefined where the paragraphs differ: 0) */
 static HRESULT get_indent(void *me, int slot, float *value)
@@ -488,7 +518,7 @@ static const VFN wpf_vtbl[] = {
     (VFN)p_get_SpaceAfter, (VFN)p_put_SpaceAfter,          /* SpaceAfter */
     (VFN)p_get_SpaceBefore, (VFN)p_put_SpaceBefore,        /* SpaceBefore */
     (VFN)c_get_off, (VFN)c_put_none,                       /* WidowControl */
-    (VFN)p_get_long,                                       /* TabCount */
+    (VFN)p_get_TabCount,                                   /* TabCount */
     (VFN)p_AddTab, (VFN)p_ClearAllTabs, (VFN)p_DeleteTab, (VFN)p_GetClone, (VFN)p_GetTab,
     (VFN)p_IsEqual, (VFN)p_SetClone, (VFN)p_SetIndents, (VFN)p_SetLineSpacing,
 };

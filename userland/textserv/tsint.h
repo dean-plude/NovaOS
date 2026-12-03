@@ -28,14 +28,22 @@ int memcmp(const void *a, const void *b, size_t n);
 #define NPARA      7
 #define IND_ALL    ((1u << NPARA) - 1)
 typedef struct { BYTE set; LONG v[NPARA]; } INDENTS;
-typedef struct { WCHAR *text; BYTE *fmt; LONG len, anchor, active; int lastalign; INDENTS lastind; } SNAP;
+/* a paragraph's tab stops (XAML text input, part 12): PARAFORMAT's
+ * rgxTabs, n of them in order, each its position in twips in the low 24
+ * bits (the alignment and leader bits above them kept as given; every stop
+ * lays out as a left one); set: its own, else the default paragraph
+ * format's (TS.deftabs, and past its last stop every TS.tabstop) */
+typedef struct { BYTE set, n; LONG pos[MAX_TAB_STOPS]; } TABS;
+#define TAB_POS(v) ((v) & 0x00ffffff)
+typedef struct { WCHAR *text; BYTE *fmt; LONG len, anchor, active; int lastalign; INDENTS lastind; TABS lasttabs; } SNAP;
 /* a character format of rich text (runs.c): the default's properties that
  * it sets (mask: CFM_BOLD, CFM_ITALIC, CFM_UNDERLINE, CFM_STRIKEOUT,
  * CFM_COLOR, CFM_SIZE, CFM_FACE, CFM_BACKCOLOR) and their values (CFE_
  * bits, the same as the CFM_ ones; the size in twips, the face's name, the
  * highlight behind the text); on a paragraph mark,
- * also its paragraph's alignment (PFA_, 0: the default's) and indents */
-typedef struct { DWORD mask, effects; COLORREF color, back; LONG size; WCHAR face[32]; int align; INDENTS ind; } RUNFMT;
+ * also its paragraph's alignment (PFA_, 0: the default's), indents and
+ * tab stops */
+typedef struct { DWORD mask, effects; COLORREF color, back; LONG size; WCHAR face[32]; int align; INDENTS ind; TABS tabs; } RUNFMT;
 #define MAXFMT 255
 #define FMT_MASK (CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE | CFM_STRIKEOUT | CFM_COLOR | CFM_SIZE | CFM_FACE | CFM_BACKCOLOR)
 /* the properties a CHARFORMAT carries: the highlight only in a CHARFORMAT2's */
@@ -90,7 +98,7 @@ typedef struct TS {
     struct RANGE *selobj;                         /* the selection's object, made when asked */
     LONG frozen;                                  /* ITextDocument::Freeze count: no drawing */
     BOOL undooff, undosuspend;                    /* Undo(tomFalse), Undo(tomSuspend) */
-    float tabstop;
+    float tabstop;                                /* the default tab stops' interval in points (ITextDocument's) */
     LONG carettype, notifymode, typography;
     const void *wdoc;                             /* Microsoft.UI.Text's ITextDocument (winrtdoc.c) */
     /* DirectWrite's fonts (dwtext.c), when the host gives them (IProvideFontInfo) */
@@ -118,6 +126,8 @@ typedef struct TS {
     /* paragraph indents (runs.c; XAML text input, part 8) */
     LONG defind[NPARA];                           /* the default paragraph format's (twips, IND_) */
     INDENTS lastind;                              /* the final paragraph's, or (plain text) every paragraph's */
+    TABS deftabs;                                 /* the default paragraph format's tab stops (part 12) */
+    TABS lasttabs;                                /* the final paragraph's, or (plain text) every paragraph's */
     LONG texth;                                   /* the laid-out text's height, its spacing's with it (part 10) */
 } TS;
 
@@ -228,6 +238,12 @@ int fmt_with_para(TS *t, int idx, LONG cp);       /* format @idx as a mark of th
 void para_indents(TS *t, LONG cp, LONG v[NPARA]);     /* those of the paragraph holding @cp */
 DWORD para_query_ind(TS *t, LONG a, LONG b, LONG v[NPARA]);   /* those of the paragraphs [a, b) touches: IND_ bits of those the same */
 BOOL para_apply_ind(TS *t, LONG a, LONG b, DWORD set, const LONG v[NPARA]);   /* set those @set (IND_ bits) names */
+/* paragraphs' tab stops (XAML text input, part 12) */
+void para_tabs(TS *t, LONG cp, TABS *out);        /* those of the paragraph holding @cp (its own or the default's) */
+BOOL para_query_tabs(TS *t, LONG a, LONG b, TABS *out);   /* those of the paragraphs [a, b) touches: FALSE where they differ */
+BOOL para_apply_tabs(TS *t, LONG a, LONG b, const TABS *tabs);
+LONG tab_next(TS *t, const TABS *tabs, LONG x);
+void tabs_from(TABS *out, LONG n, const LONG *v);   /* PARAFORMAT's cTabCount and rgxTabs as a paragraph's own */   /* the first stop past @x, both in pixels from the paragraph's left */
 /* underline and strikethrough of a run in font @key on the baseline @base */
 void fmt_decorate(TS *t, int key, DWORD effects, LONG x0, LONG x1, LONG base, void (*bar)(void *, LONG, LONG, LONG, LONG), void *ctx);
 int line_at_y(TS *t, LONG y);                     /* (textserv.c) the line at @y from the text's top */

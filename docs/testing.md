@@ -536,7 +536,14 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   `CFM_BACKCOLOR`, drawn behind its text by `TxDraw` and `TxDrawD2D`,
   undo, the TOM range's `ITextFont` `SetBackColor` and `GetBackColor`,
   `ITextCharacterFormat.BackgroundColor`, plain text's from
-  `SCF_DEFAULT`); `msftedit.dll` and `riched20.dll` too), `spooltest`
+  `SCF_DEFAULT`); tab stops (`EM_SETPARAFORMAT`/`EM_GETPARAFORMAT` with
+  `PFM_TABSTOPS`, tabs placed at a paragraph's stops and every half inch
+  past them, drawn there, from the left edge in an indented paragraph,
+  Enter keeping them, undo, the TOM range's `ITextPara` `AddTab`,
+  `GetTab`, `DeleteTab`, `ClearAllTabs` and `GetTabCount`,
+  `ITextDocument.SetDefaultTabStop`, `ITextParagraphFormat`'s `AddTab`,
+  `TabCount`, `GetTab` and `ClearAllTabs`, plain text's from
+  `SPF_SETDEFAULT`); `msftedit.dll` and `riched20.dll` too), `spooltest`
   (the print spooler and `winspool.drv`: printers, raw jobs, the queue,
   AddPrinter; a GDI page printed to Microsoft Print to PDF matching what
   GDI draws; PrintDlg and PageSetupDlg; 64- and 32-bit), `uactest`

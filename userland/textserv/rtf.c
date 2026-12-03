@@ -1,6 +1,7 @@
 /*
  * rtf.c — reading Rich Text Format into the windowless Rich Edit (XAML
- * text input, part 20): EM_STREAMIN's SF_RTF, WM_SETTEXT and EM_SETTEXTEX
+ * text input, part 20), and writing it out (part 21, at the end):
+ * EM_STREAMIN's SF_RTF, WM_SETTEXT and EM_SETTEXTEX
  * given text that begins "{\rtf", and Microsoft.UI.Text's SetText with
  * TextSetOptions.FormatRtf.  The RTF's text goes in, and in rich text its
  * character formats (bold, italic, underline, strikethrough, the size, the
@@ -684,4 +685,304 @@ LONG rtf_put(TS *t, BOOL all, const void *s, LONG n, BOOL wide, UINT cp, BOOL un
     changed(t);
     if (all && !undoable) t->modified = FALSE;
     return k;
+}
+
+/* ---- writing (part 21): EM_STREAMOUT's SF_RTF and Microsoft.UI.Text's
+ * GetText with TextSetOptions.FormatRtf.  The text of [a, b) as RTF the
+ * reader above (and WordPad's) reads back: a font table of the faces it
+ * uses, a colour table of its colours and highlights, each run's character
+ * format in full after \plain, and each paragraph's format after \pard.
+ * Characters past ASCII are \uN with '?' for readers without Unicode. */
+
+typedef struct { char *s; LONG n, cap; BOOL bad; } WOUT;
+
+static void w_put(WOUT *o, const char *s, LONG n)
+{
+    if (o->bad) return;
+    if (o->n + n + 1 > o->cap) {
+        LONG cap = o->cap ? o->cap : 1024;
+        char *ns;
+        while (cap < o->n + n + 1) cap *= 2;
+        if (!(ns = alloc(cap))) { o->bad = TRUE; return; }
+        if (o->s) { memcpy(ns, o->s, o->n); release(o->s); }
+        o->s = ns;
+        o->cap = cap;
+    }
+    memcpy(o->s + o->n, s, n);
+    o->n += n;
+    o->s[o->n] = 0;
+}
+
+static void w_str(WOUT *o, const char *s) { LONG n = 0; while (s[n]) n++; w_put(o, s, n); }
+
+/* the space that ends a control word, where one was the last thing put */
+static void w_end(WOUT *o)
+{
+    char c = o->n ? o->s[o->n - 1] : 0;
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) w_put(o, " ", 1);
+}
+
+/* \word, or \wordN */
+static void w_word(WOUT *o, const char *word, BOOL has, LONG v)
+{
+    char buf[16];
+    int i = 0;
+    unsigned long u;
+    w_put(o, "\\", 1);
+    w_str(o, word);
+    if (!has) return;
+    if (v < 0) { w_put(o, "-", 1); u = (unsigned long)(-(v + 1)) + 1; } else u = (unsigned long)v;
+    do { buf[i++] = (char)('0' + u % 10); u /= 10; } while (u && i < 15);
+    while (i) w_put(o, &buf[--i], 1);
+}
+
+/* text in RTF: what is special escaped, past ASCII as \uN? */
+static void w_text(WOUT *o, const WCHAR *s, LONG n)
+{
+    LONG i;
+    for (i = 0; i < n; i++) {
+        WCHAR c = s[i];
+        char ch = (char)c;
+        if (c == L'\\' || c == L'{' || c == L'}') { w_put(o, "\\", 1); w_put(o, &ch, 1); }
+        else if (c == L'\t') w_str(o, "\\tab ");
+        else if (c == L'\r') w_str(o, "\\par\r\n");
+        else if (c >= 0x20 && c < 0x7f) w_put(o, &ch, 1);
+        else if (c < 0x20 || c == 0x7f) continue;
+        else { w_word(o, "u", TRUE, (SHORT)c); w_put(o, "?", 1); }
+    }
+}
+
+static BOOL same_name(const WCHAR *a, const WCHAR *b)
+{
+    int i;
+    for (i = 0; i < 32; i++) {
+        WCHAR x = a[i], y = b[i];
+        if (x >= 'A' && x <= 'Z') x += 32;
+        if (y >= 'A' && y <= 'Z') y += 32;
+        if (x != y) return FALSE;
+        if (!x) return TRUE;
+    }
+    return TRUE;
+}
+
+typedef struct {
+    const WCHAR *faces[MAXFONTS_];
+    int nfaces;
+    COLORREF colors[MAXCOLORS];
+    int ncolors;
+} WTAB;
+
+static int face_num(WTAB *w, const WCHAR *f)
+{
+    int i;
+    for (i = 0; i < w->nfaces; i++) if (same_name(w->faces[i], f)) return i;
+    if (w->nfaces == MAXFONTS_) return 0;
+    w->faces[w->nfaces] = f;
+    return w->nfaces++;
+}
+
+/* (1 up: 0 is the automatic colour) */
+static int color_num(WTAB *w, COLORREF c)
+{
+    int i;
+    c &= 0xffffff;
+    for (i = 0; i < w->ncolors; i++) if (w->colors[i] == c) return i + 1;
+    if (w->ncolors == MAXCOLORS - 1) return 0;
+    w->colors[w->ncolors] = c;
+    return ++w->ncolors;
+}
+
+/* formats @x and @y give their characters the same look (a paragraph
+ * mark's format also holds its paragraph's: not compared here) */
+static BOOL same_char(TS *t, int x, int y)
+{
+    COLORREF cx, cy;
+    BOOL bx, by;
+    if (x == y) return TRUE;
+    if (x < 0 || y < 0) return FALSE;
+    bx = fmt_back(t, x, &cx);
+    by = fmt_back(t, y, &cy);
+    return fmt_effects(t, x) == fmt_effects(t, y) && fmt_color(t, x, 0) == fmt_color(t, y, 0)
+        && bx == by && (!bx || cx == cy) && fmt_size(t, x) == fmt_size(t, y)
+        && fmt_offset(t, x) == fmt_offset(t, y) && fmt_spacing(t, x) == fmt_spacing(t, y)
+        && same_name(fmt_face(t, x), fmt_face(t, y));
+}
+
+/* a run's character format, in full */
+static void w_char(WOUT *o, TS *t, WTAB *w, int idx)
+{
+    DWORD e = fmt_effects(t, idx);
+    COLORREF c;
+    LONG v;
+    w_word(o, "plain", FALSE, 0);
+    w_word(o, "f", TRUE, face_num(w, fmt_face(t, idx)));
+    v = fmt_size(t, idx) / 10;
+    w_word(o, "fs", TRUE, v > 0 ? v : 20);
+    if (e & CFE_BOLD) w_word(o, "b", FALSE, 0);
+    if (e & CFE_ITALIC) w_word(o, "i", FALSE, 0);
+    if (e & CFE_UNDERLINE) w_word(o, "ul", FALSE, 0);
+    if (e & CFE_STRIKEOUT) w_word(o, "strike", FALSE, 0);
+    if (e & CFE_HIDDEN) w_word(o, "v", FALSE, 0);
+    if (e & CFE_ALLCAPS) w_word(o, "caps", FALSE, 0);
+    if (e & CFE_SMALLCAPS) w_word(o, "scaps", FALSE, 0);
+    if (e & CFE_SUPERSCRIPT) w_word(o, "super", FALSE, 0);
+    else if (e & CFE_SUBSCRIPT) w_word(o, "sub", FALSE, 0);
+    if (!(e & CFE_AUTOCOLOR)) w_word(o, "cf", TRUE, color_num(w, fmt_color(t, idx, 0)));
+    if (fmt_back(t, idx, &c)) w_word(o, "highlight", TRUE, color_num(w, c));
+    if ((v = fmt_offset(t, idx)) != 0) w_word(o, v > 0 ? "up" : "dn", TRUE, (v > 0 ? v : -v) / 10);
+    if ((v = fmt_spacing(t, idx)) != 0) w_word(o, "expndtw", TRUE, v);
+}
+
+/* the format of the paragraph holding @cp */
+static void w_para(WOUT *o, TS *t, LONG cp)
+{
+    LONG v[NPARA];
+    TABS ts;
+    LISTFMT lf;
+    int i, al = para_align(t, cp);
+    w_word(o, "pard", FALSE, 0);
+    if (al == PFA_CENTER) w_word(o, "qc", FALSE, 0);
+    else if (al == PFA_RIGHT) w_word(o, "qr", FALSE, 0);
+    else if (al == PFA_JUSTIFY) w_word(o, "qj", FALSE, 0);
+    para_indents(t, cp, v);
+    if (v[IND_START] + v[IND_OFFSET]) w_word(o, "li", TRUE, v[IND_START] + v[IND_OFFSET]);
+    if (v[IND_OFFSET]) w_word(o, "fi", TRUE, -v[IND_OFFSET]);
+    if (v[IND_RIGHT]) w_word(o, "ri", TRUE, v[IND_RIGHT]);
+    if (v[IND_BEFORE]) w_word(o, "sb", TRUE, v[IND_BEFORE]);
+    if (v[IND_AFTER]) w_word(o, "sa", TRUE, v[IND_AFTER]);
+    switch (v[IND_RULE]) {
+    case 1: w_word(o, "sl", TRUE, 360); w_word(o, "slmult", TRUE, 1); break;
+    case 2: w_word(o, "sl", TRUE, 480); w_word(o, "slmult", TRUE, 1); break;
+    case 3: if (v[IND_LINE]) { w_word(o, "sl", TRUE, v[IND_LINE]); w_word(o, "slmult", TRUE, 0); } break;
+    case 4: if (v[IND_LINE]) { w_word(o, "sl", TRUE, -v[IND_LINE]); w_word(o, "slmult", TRUE, 0); } break;
+    case 5: if (v[IND_LINE]) { w_word(o, "sl", TRUE, v[IND_LINE] * 12); w_word(o, "slmult", TRUE, 1); } break;
+    }
+    para_tabs(t, cp, &ts);
+    for (i = 0; i < ts.n; i++) {
+        static const char *const leaders[] = { 0, "tldot", "tlhyph", "tlul", "tlth", "tleq" };
+        static const char *const aligns[] = { 0, "tqc", "tqr", "tqdec" };
+        LONG pos = ts.pos[i] & 0x00ffffff;
+        unsigned a = (ts.pos[i] >> 24) & 15, l = ((DWORD)ts.pos[i] >> 28) & 15;
+        if (l && l <= 5) w_word(o, leaders[l], FALSE, 0);
+        if (a == 4) { w_word(o, "tb", TRUE, pos); continue; }
+        if (a && a <= 3) w_word(o, aligns[a], FALSE, 0);
+        w_word(o, "tx", TRUE, pos);
+    }
+    para_list(t, cp, &lf);
+    if (lf.type) {
+        w_str(o, "{\\*");
+        w_word(o, "pn", FALSE, 0);
+        if (lf.type == PFN_BULLET) {
+            w_word(o, "pnlvlblt", FALSE, 0);
+            if (lf.tab) w_word(o, "pnindent", TRUE, lf.tab);
+            w_str(o, "{\\pntxtb\\u8226?}}");
+        } else {
+            static const char *const kinds[] = { "pndec", "pndec", "pndec", "pnlcltr", "pnucltr", "pnlcrm", "pnucrm" };
+            WORD st = lf.style & 0xff00;
+            w_word(o, "pnlvlbody", FALSE, 0);
+            w_word(o, kinds[lf.type <= PFN_UCROMAN ? lf.type : PFN_ARABIC], FALSE, 0);
+            w_word(o, "pnstart", TRUE, lf.start ? lf.start : 1);
+            if (lf.tab) w_word(o, "pnindent", TRUE, lf.tab);
+            if (st == PFNS_PARENS) w_str(o, "{\\pntxtb (}");
+            if (st == PFNS_PAREN || st == PFNS_PARENS) w_str(o, "{\\pntxta )}");
+            else if (st == PFNS_PERIOD) w_str(o, "{\\pntxta .}");
+            w_str(o, "}");
+        }
+    }
+}
+
+/* [a, b) as RTF: a string of @*n bytes (release()d by the caller), or null */
+char *rtf_write(TS *t, LONG a, LONG b, LONG *n)
+{
+    WOUT body, o;
+    WTAB *w = alloc(sizeof(WTAB));
+    LONG i, run;
+    int prev = -1;
+    BOOL rich = RICH(t) && t->fmt;
+    memset(&body, 0, sizeof(body));
+    memset(&o, 0, sizeof(o));
+    if (n) *n = 0;
+    if (!w) return 0;
+    memset(w, 0, sizeof(*w));
+    if (a > b) { LONG x = a; a = b; b = x; }
+    if (a < 0) a = 0;
+    if (b > t->len) b = t->len;
+    face_num(w, fmt_face(t, 0));                  /* (\f0: the default's, \deff0) */
+    w_str(&body, "\\uc1");
+    for (i = a, run = a; i < b; i++) {
+        BOOL start = i == a || t->text[i - 1] == L'\r';
+        int idx = rich ? fmt_at(t, i) : 0;
+        BOOL look = same_char(t, idx, prev);
+        if (!start && look) continue;
+        w_text(&body, t->text + run, i - run);
+        run = i;
+        if (start) w_para(&body, t, i);
+        if (!look) w_char(&body, t, w, prev = idx);
+        w_end(&body);
+    }
+    if (a == b) {                                 /* (nothing: the paragraph's and the insertion's formats) */
+        w_para(&body, t, a);
+        w_char(&body, t, w, rich ? fmt_insertion(t, a, a) : 0);
+        w_end(&body);
+    }
+    w_text(&body, t->text + run, b - run);
+    w_str(&o, "{\\rtf1\\ansi\\ansicpg1252\\deff0\\nouicompat{\\fonttbl");
+    for (i = 0; i < w->nfaces; i++) {
+        w_str(&o, "{");
+        w_word(&o, "f", TRUE, i);
+        w_str(&o, "\\fnil\\fcharset0 ");
+        for (run = 0; run < 31 && w->faces[i][run]; run++) ;
+        w_text(&o, w->faces[i], run);
+        w_str(&o, ";}");
+    }
+    w_str(&o, "}\r\n");
+    if (w->ncolors) {
+        w_str(&o, "{\\colortbl ;");
+        for (i = 0; i < w->ncolors; i++) {
+            w_word(&o, "red", TRUE, GetRValue(w->colors[i]));
+            w_word(&o, "green", TRUE, GetGValue(w->colors[i]));
+            w_word(&o, "blue", TRUE, GetBValue(w->colors[i]));
+            w_str(&o, ";");
+        }
+        w_str(&o, "}\r\n");
+    }
+    if (body.s) w_put(&o, body.s, body.n);
+    w_str(&o, "}\r\n");
+    release(body.s);
+    release(w);
+    if (body.bad || o.bad) { release(o.s); return 0; }
+    if (n) *n = o.n;
+    return o.s;
+}
+
+/* [a, b) as plain text for EM_STREAMOUT's SF_TEXT: each paragraph mark
+ * as CR LF, UTF-16 when @wide or else bytes in code page @cp.  @*n bytes
+ * (release()d by the caller), or null */
+char *text_write(TS *t, LONG a, LONG b, BOOL wide, UINT cp, LONG *n)
+{
+    WCHAR *w;
+    LONG i, k = 0;
+    char *s;
+    if (n) *n = 0;
+    if (a > b) { LONG x = a; a = b; b = x; }
+    if (a < 0) a = 0;
+    if (b > t->len) b = t->len;
+    if (!(w = alloc((2 * (b - a) + 1) * sizeof(WCHAR)))) return 0;
+    for (i = a; i < b; i++) {
+        w[k++] = t->text[i];
+        if (t->text[i] == L'\r') w[k++] = L'\n';
+    }
+    if (wide) {
+        if (n) *n = k * (LONG)sizeof(WCHAR);
+        return (char *)w;
+    }
+    i = k ? WideCharToMultiByte(cp, 0, w, (int)k, 0, 0, 0, 0) : 0;
+    if (i < 0) i = 0;
+    if ((s = alloc(i + 1)) != 0) {
+        if (i) WideCharToMultiByte(cp, 0, w, (int)k, s, (int)i, 0, 0);
+        s[i] = 0;
+        if (n) *n = i;
+    }
+    release(w);
+    return s;
 }

@@ -31,6 +31,7 @@
 # EM_GETTEXTEX GT_NOHIDDENTEXT, TOM ITextFont Get/SetHidden, ITextCharacterFormat's Hidden);
 # RTF read in (EM_STREAMIN SF_RTF/SF_TEXT/SF_UNICODE/SFF_SELECTION, WM_SETTEXT, EM_SETTEXTEX, WinRT SetText's
 # FormatRtf; fonts, code pages, colours, character and paragraph formats, tab stops, \pn lists);
+# RTF written out (EM_STREAMOUT SF_RTF/SF_TEXT/SF_UNICODE/SFF_SELECTION, WinRT GetText's FormatRtf; read back the same);
 # 32-bit too, where the text services' methods are thiscall
 DOC = ('`textservtest` (the windowless Rich Edit XAML\'s text boxes host: `WinUIEdit.dll`\'s '
        '`CreateTextServices` and IIDs, typing, editing keys, selection, clipboard, undo and redo, '
@@ -103,6 +104,10 @@ DOC = ('`textservtest` (the windowless Rich Edit XAML\'s text boxes host: `WinUI
        'stops, a numbered list, the final paragraph\'s format; `SFF_SELECTION` with undo, `SF_TEXT`, '
        '`SF_UNICODE`, a callback\'s error in `dwError`; `WM_SETTEXT` and `EM_SETTEXTEX` given RTF; a Windows '
        'Runtime document\'s `SetText` with `FormatRtf`; plain text taking only the text); '
+       'RTF written out (`EM_STREAMOUT` with `SF_RTF` in pieces: font and colour tables, character and paragraph '
+       'formats, tab stops and a list, read back to the same text and formats and written again the same; '
+       '`SFF_SELECTION`, `SF_TEXT` with CR LF, `SF_UNICODE`, a callback\'s error; a Windows Runtime document\'s '
+       '`GetText` with `FormatRtf`; a plain text box\'s text); '
        '`msftedit.dll` and `riched20.dll` too)')
 TESTS = [
     Test('textservtest', 'textservtest', [r'textservtest: \d+ passed, 0 failed'], timeout=120),

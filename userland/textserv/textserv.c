@@ -1325,6 +1325,28 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
         release(buf);
         break;
     }
+    case EM_STREAMOUT: {                          /* (part 21: written whole, then handed out in pieces) */
+        EDITSTREAM *es = (EDITSTREAM *)lp;
+        DWORD fmt = (DWORD)wp, e;
+        LONG sa = 0, sb = t->len, n = 0, off = 0, got;
+        BOOL wide = !(fmt & SF_RTF) && (fmt & SF_UNICODE);
+        char *buf;
+        if (!es || !es->pfnCallback || !(fmt & (SF_TEXT | SF_RTF))) break;
+        es->dwError = 0;
+        if (fmt & SFF_SELECTION) { sa = selmin(t); sb = selmax(t); }
+        buf = (fmt & SF_RTF) ? rtf_write(t, sa, sb, &n)
+                             : text_write(t, sa, sb, wide, (fmt & SF_USECODEPAGE) ? HIWORD(fmt) : CP_ACP, &n);
+        while (buf && off < n) {
+            LONG piece = n - off > 4096 ? 4096 : n - off;
+            got = 0;
+            if ((e = es->pfnCallback(es->dwCookie, (BYTE *)buf + off, piece, &got)) != 0) { es->dwError = e; break; }
+            if (got <= 0) break;
+            off += got > piece ? piece : got;
+        }
+        release(buf);
+        r = wide ? off / 2 : off;
+        break;
+    }
     case EM_REPLACESEL:
         if (!lp) break;
         replace_sel(t, (const WCHAR *)lp, -1, wp != 0, FALSE);

@@ -2610,18 +2610,18 @@ static LRESULT stream_in(WPARAM fmt, const char *s, LONG len, LONG piece, DWORD 
     es->pfnCallback = stream_cb;
     return msg(EM_STREAMIN, fmt, (LPARAM)es);
 }
+/* as WordPad writes it, with a list as Rich Edit writes one */
+static const char wordpad_rtf[] =
+    "{\\rtf1\\ansi\\ansicpg1252\\deff0{\\fonttbl{\\f0\\fswiss\\fcharset0 Arial;}{\\f1\\fmodern Courier New;}}\r\n"
+    "{\\colortbl ;\\red255\\green0\\blue0;\\red0\\green0\\blue255;}\r\n"
+    "{\\*\\generator Riched20 10.0.19041}\\viewkind4\\uc1 \r\n"
+    "\\pard\\f0\\fs20 Plain \\b bold\\b0  \\i italic\\i0  \\ul under\\ulnone  \\cf1 red\\cf0  {\\f1\\fs28 mono}\\par\r\n"
+    "\\pard\\qc\\li720\\ri360\\sb120\\sa240 Caf\\'e9 \\u8364? \\{x\\}\\par\r\n"
+    "\\pard\\tx1440\\tqr\\tx4320 a\\tab b\\par\r\n"
+    "\\pard{\\pntext\\f0 3.\\tab}{\\*\\pn\\pnlvlbody\\pnf0\\pnindent0\\pnstart3\\pndec{\\pntxta.}}\\fi-360\\li720 item\\par\r\n"
+    "\\pard\\super 2\\nosupersub  \\strike gone\\strike0  {\\v hid} {\\*\\unknown skip}{\\pict\\wmetafile8 0102}\\highlight2 hl\\highlight0\\par\r\n}\r\n";
 static void rtf(void)
 {
-    /* as WordPad writes it, with a list as Rich Edit writes one */
-    static const char doc[] =
-        "{\\rtf1\\ansi\\ansicpg1252\\deff0{\\fonttbl{\\f0\\fswiss\\fcharset0 Arial;}{\\f1\\fmodern Courier New;}}\r\n"
-        "{\\colortbl ;\\red255\\green0\\blue0;\\red0\\green0\\blue255;}\r\n"
-        "{\\*\\generator Riched20 10.0.19041}\\viewkind4\\uc1 \r\n"
-        "\\pard\\f0\\fs20 Plain \\b bold\\b0  \\i italic\\i0  \\ul under\\ulnone  \\cf1 red\\cf0  {\\f1\\fs28 mono}\\par\r\n"
-        "\\pard\\qc\\li720\\ri360\\sb120\\sa240 Caf\\'e9 \\u8364? \\{x\\}\\par\r\n"
-        "\\pard\\tx1440\\tqr\\tx4320 a\\tab b\\par\r\n"
-        "\\pard{\\pntext\\f0 3.\\tab}{\\*\\pn\\pnlvlbody\\pnf0\\pnindent0\\pnstart3\\pndec{\\pntxta.}}\\fi-360\\li720 item\\par\r\n"
-        "\\pard\\super 2\\nosupersub  \\strike gone\\strike0  {\\v hid} {\\*\\unknown skip}{\\pict\\wmetafile8 0102}\\highlight2 hl\\highlight0\\par\r\n}\r\n";
     static const WCHAR want[] = L"Plain bold italic under red mono\rCaf\x00e9 \x20ac {x}\ra\tb\ritem\r2 gone hid hl";
     static const IID iid_wdoc = {0x1149d57d, 0x86a6, 0x59dd, {0x88, 0xd9, 0x19, 0x6f, 0x27, 0xbc, 0x5c, 0x85}};
     DWORD bits = host.bits;
@@ -2638,7 +2638,7 @@ static void rtf(void)
     ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT | TXTBIT_MULTILINE, host.bits);
     msg(WM_SETTEXT, 0, (LPARAM)L"old");
     msg(EM_EMPTYUNDOBUFFER, 0, 0);
-    n = stream_in(SF_RTF, doc, -1, 7, 0, &es);
+    n = stream_in(SF_RTF, wordpad_rtf, -1, 7, 0, &es);
     check("EM_STREAMIN(SF_RTF), seven bytes at a time: the RTF's text, its final \\par the text's own", text_is(want));
     check("... answers the characters read; the caret at the start", n == (LRESULT)wcslen(want) && get_sel().cpMin == 0 && get_sel().cpMax == 0);
     check("... all the text replaced: no undo step", !msg(EM_CANUNDO, 0, 0));
@@ -2715,6 +2715,120 @@ static void rtf(void)
     ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT | TXTBIT_MULTILINE, host.bits);
     msg(WM_SETTEXT, 0, (LPARAM)L"{\\rtf1 \\b q}");
     check("plain text: the RTF's text, the default format not changed", text_is(L"q") && !(format_of(0, 1).cf.dwEffects & CFE_BOLD));
+    msg(WM_SETTEXT, 0, (LPARAM)L"");
+}
+
+/* ---- writing RTF (XAML text input, part 21) ----------------------------- */
+typedef struct { char buf[8192]; LONG n, piece; DWORD fail; int calls; } SINK;
+static DWORD CALLBACK sink_cb(DWORD_PTR cookie, LPBYTE buf, LONG cb, LONG *done)
+{
+    SINK *k = (SINK *)cookie;
+    LONG m = cb < k->piece ? cb : k->piece;
+    k->calls++;
+    if (k->fail) return k->fail;
+    if (m > (LONG)sizeof(k->buf) - 2 - k->n) m = (LONG)sizeof(k->buf) - 2 - k->n;
+    memcpy(k->buf + k->n, buf, m);
+    k->n += m;
+    k->buf[k->n] = k->buf[k->n + 1] = 0;
+    *done = m;
+    return 0;
+}
+static LRESULT stream_out(WPARAM fmt, SINK *k, LONG piece, DWORD fail, EDITSTREAM *es)
+{
+    memset(k, 0, sizeof(*k));
+    k->piece = piece;
+    k->fail = fail;
+    es->dwCookie = (DWORD_PTR)k;
+    es->dwError = 0;
+    es->pfnCallback = sink_cb;
+    return msg(EM_STREAMOUT, fmt, (LPARAM)es);
+}
+static int has(const char *s, const char *part)
+{
+    size_t n = strlen(part);
+    for (; *s; s++) if (!memcmp(s, part, n)) return 1;
+    return 0;
+}
+static void rtf_out(void)
+{
+    static SINK k, k2;
+    static const WCHAR want[] = L"Plain bold italic under red mono\rCaf\x00e9 \x20ac {x}\ra\tb\ritem\r2 gone hid hl";
+    static const IID iid_wdoc = {0x1149d57d, 0x86a6, 0x59dd, {0x88, 0xd9, 0x19, 0x6f, 0x27, 0xbc, 0x5c, 0x85}};
+    DWORD bits = host.bits;
+    EDITSTREAM es;
+    LRESULT n;
+    CHARFORMAT2W cf;
+    PARAFORMAT2 pf;
+    IUnknown *wdoc = 0;
+    HSTRING h = 0;
+    LONG p2 = 33, p3 = 44, p4 = 48, p5 = 53;
+
+    host.bits |= TXTBIT_RICHTEXT | TXTBIT_MULTILINE;
+    ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT | TXTBIT_MULTILINE, host.bits);
+    stream_in(SF_RTF, wordpad_rtf, -1, 4096, 0, &es);
+    n = stream_out(SF_RTF, &k, 5, 0, &es);
+    check("EM_STREAMOUT(SF_RTF), five bytes at a time: RTF, all of it handed out",
+          k.n > 200 && n == k.n && k.calls > 40 && !memcmp(k.buf, "{\\rtf1", 6) && !es.dwError);
+    check("... a font table with the faces used", has(k.buf, "{\\fonttbl") && has(k.buf, " Arial;}") && has(k.buf, " Courier New;}"));
+    check("... a colour table with the colours used", has(k.buf, "{\\colortbl ;\\red255\\green0\\blue0;\\red0\\green0\\blue255;}"));
+    check("... bold, italic, underlined, red, Courier New at 14 points",
+          has(k.buf, "\\b bold") && has(k.buf, "\\i italic") && has(k.buf, "\\ul under") && has(k.buf, "\\cf1 red")
+          && has(k.buf, "\\f2\\fs28 mono"));
+    check("... a centred, indented and spaced paragraph; characters past ASCII as \\u; braces escaped",
+          has(k.buf, "\\pard\\qc\\li720\\ri360\\sb120\\sa240") && has(k.buf, "Caf\\u233? \\u8364? \\{x\\}\\par"));
+    check("... tab stops, a tab", has(k.buf, "\\pard\\tx1440\\tqr\\tx4320 a\\tab b\\par"));
+    check("... a numbered list from 3 with its hanging indent",
+          has(k.buf, "\\li720\\fi-360{\\*\\pn\\pnlvlbody\\pndec\\pnstart3") && has(k.buf, "{\\pntxta .}}item\\par"));
+    check("... superscript, struck through, hidden, highlighted",
+          has(k.buf, "\\super 2") && has(k.buf, "\\strike gone") && has(k.buf, "\\v hid") && has(k.buf, "\\highlight2 hl}"));
+    /* read back: the same text and formats, written again the same */
+    msg(WM_SETTEXT, 0, (LPARAM)L"");
+    stream_in(SF_RTF, k.buf, k.n, 4096, 0, &es);
+    check("read back: the same text", text_is(want));
+    cf = format_of(28, 32);
+    check("... the same formats", (format_of(6, 10).cf.dwEffects & CFE_BOLD) && !(format_of(11, 17).cf.dwEffects & CFE_BOLD)
+          && !wcscmp(cf.cf.szFaceName, L"Courier New") && cf.cf.yHeight == 280
+          && format_of(24, 27).cf.crTextColor == RGB(255, 0, 0) && (format_of(p5 + 7, p5 + 10).cf.dwEffects & CFE_HIDDEN)
+          && format_of(p5 + 11, p5 + 13).crBackColor == RGB(0, 0, 255));
+    pf = para2_of(p4, p4);
+    check("... the same paragraphs", para2_of(p2, p2).pf.wAlignment == PFA_CENTER && para2_of(p2, p2).dySpaceAfter == 240
+          && para2_of(p3, p3).pf.cTabCount == 2 && para2_of(p3, p3).pf.rgxTabs[1] == (4320 | (2 << 24))
+          && pf.pf.wNumbering == PFN_ARABIC && pf.wNumberingStart == 3 && pf.wNumberingStyle == PFNS_PERIOD
+          && pf.pf.dxStartIndent == 360 && pf.pf.dxOffset == 360);
+    stream_out(SF_RTF, &k2, 4096, 0, &es);
+    check("... and written again, the same RTF", k2.n == k.n && !memcmp(k.buf, k2.buf, k.n));
+    /* the selection, plain text, UTF-16, a callback's error */
+    set_sel(6, 12);
+    stream_out(SF_RTF | SFF_SELECTION, &k, 4096, 0, &es);
+    check("EM_STREAMOUT(SF_RTF | SFF_SELECTION): only the selection", has(k.buf, "\\b bold") && has(k.buf, " i}") && !has(k.buf, "Plain"));
+    n = stream_out(SF_TEXT, &k, 4096, 0, &es);
+    check("EM_STREAMOUT(SF_TEXT): the text, paragraphs ending CR LF, in the ANSI code page",
+          n == k.n && n == 70 && !memcmp(k.buf, "Plain bold italic under red mono\r\nCaf\xe9 ", 39) && has(k.buf, "a\tb\r\nitem\r\n2 gone hid hl"));
+    n = stream_out(SF_TEXT | SF_UNICODE, &k, 4096, 0, &es);
+    check("EM_STREAMOUT(SF_TEXT | SF_UNICODE): UTF-16, its characters answered", n == 70 && k.n == 140
+          && !memcmp(k.buf, "P\0l\0a\0i\0n\0", 10) && !memcmp(k.buf + 2 * 32, "\r\0\n\0", 4) && !memcmp(k.buf + 2 * 39, "\xac\x20", 2));
+    n = stream_out(SF_RTF, &k, 4096, 0x77, &es);
+    check("a callback's error: the writing stops, dwError has it", es.dwError == 0x77 && n == 0 && k.calls == 1);
+    /* Microsoft.UI.Text's GetText(TextGetOptions.FormatRtf) */
+    msg(WM_SETTEXT, 0, (LPARAM)L"{\\rtf1 \\b w\\b0 v}");
+    ts->lpVtbl->QueryInterface(ts, &iid_wdoc, (void **)&wdoc);
+    if (wdoc && p_hbuffer) {
+        UINT32 len = 0;
+        const WCHAR *w;
+        h = 0;
+        check("ITextDocument.GetText(FormatRtf)",
+              WSLOT(wdoc, 19, HRESULT (STDMETHODCALLTYPE *)(void *, INT32, HSTRING *))(wdoc, 0x2000, &h) == S_OK);
+        w = p_hbuffer(h, &len);
+        check("... RTF: its text and formats", len > 20 && w && !wcsncmp(w, L"{\\rtf1", 6) && wcsstr(w, L"\\b w\\plain") != 0);
+        p_hdelete(h);
+        wdoc->lpVtbl->Release(wdoc);
+    } else check("Microsoft.UI.Text's ITextDocument", 0);
+    /* plain text: its text, the one format */
+    host.bits = bits;
+    ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT | TXTBIT_MULTILINE, host.bits);
+    msg(WM_SETTEXT, 0, (LPARAM)L"q{");
+    stream_out(SF_RTF, &k, 4096, 0, &es);
+    check("plain text: RTF of its text", has(k.buf, " q\\{}") && !has(k.buf, "\\b "));
     msg(WM_SETTEXT, 0, (LPARAM)L"");
 }
 
@@ -2935,6 +3049,7 @@ int main(void)
     positions(dc);
     hiddentext(dc);
     rtf();
+    rtf_out();
     drawd2d(dc);
     others();
 

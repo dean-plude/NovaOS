@@ -41,6 +41,7 @@ its spacing, tab stops, a numbered list starting at 3, and the final
 paragraph's format; a selection replaced and undone, `SF_TEXT` keeping
 RTF as text, `SF_UNICODE`, a callback's error, `WM_SETTEXT`,
 `EM_SETTEXTEX` with a code page and a selection, `FormatRtf`, and plain
-text.  Left for later parts: writing RTF (`EM_STREAMOUT`, `GetText`'s
-`FormatRtf`), `\ls` lists, tables, kerning, protected text, links and
-the touch keyboard's input scope.
+text.  Writing RTF came in the
+[twenty-first part](2026-12-03-xaml-rtf-write.md); left for later parts:
+`\ls` lists, tables, kerning, protected text, links and the touch
+keyboard's input scope.

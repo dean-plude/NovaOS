@@ -307,4 +307,6 @@ LONG rtf_put(TS *t, BOOL all, const void *s, LONG n, BOOL wide, UINT cp, BOOL un
 /* the RTF @s (@n UTF-16 units) in place of [a, b), one undo step: the
  * number of characters put in, or -1 when nothing changed */
 LONG rtf_replace(TS *t, LONG a, LONG b, const WCHAR *s, LONG n);
+char *rtf_write(TS *t, LONG a, LONG b, LONG *n);   /* (part 21) [a, b) as RTF: @*n bytes, release()d by the caller */
+char *text_write(TS *t, LONG a, LONG b, BOOL wide, UINT cp, LONG *n);   /* as EM_STREAMOUT's SF_TEXT */
 HRESULT tom_set_rtf(ITextRange2 *range, const WCHAR *s, LONG n);   /* (tom.c) a range's text from RTF, as SetText */

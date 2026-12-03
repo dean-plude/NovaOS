@@ -601,24 +601,30 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   `SFF_SELECTION` with undo, `SF_TEXT`, `SF_UNICODE`, a callback's error
   in `dwError`; `WM_SETTEXT` and `EM_SETTEXTEX` given RTF; a Windows
   Runtime document's `SetText` with `FormatRtf`; plain text taking only
-  the text); `msftedit.dll` and `riched20.dll` too), `spooltest` (the
-  print spooler and `winspool.drv`: printers, raw jobs, the queue,
-  AddPrinter; a GDI page printed to Microsoft Print to PDF matching what
-  GDI draws; PrintDlg and PageSetupDlg; 64- and 32-bit), `uactest`
-  (standard users and UAC: the consent prompt on the secure desktop for
-  runas and for an installer's manifest, No refused, Yes elevating to
-  high integrity; a standard user's credential prompt refusing a wrong
-  administrator password and running the installer and runas as the
-  administrator; a medium-integrity process kept from writing, reading
-  or ending a high-integrity one; programs that are not elevated refused
-  changes to `C:\Windows`, `C:\Programs` and `HKLM`, which they read,
-  and the elevated one making them), `appxtest` (app packages: `appx`
-  install, block map and signature checks (APPX SIP, publisher), start
-  by AUMID, package identity, `resources.pri`, a packaged Windows
-  Runtime class, a packaged app's `ApplicationData.LocalSettings` (a
-  setting not set looking up as null, `CreateContainer`), framework
-  packages and the package graph, a signed bundle, a Store-layout bundle
-  whose packages are signed by themselves, remove), Settings: `start
+  the text); RTF written out (`EM_STREAMOUT` with `SF_RTF` in pieces:
+  font and colour tables, character and paragraph formats, tab stops and
+  a list, read back to the same text and formats and written again the
+  same; `SFF_SELECTION`, `SF_TEXT` with CR LF, `SF_UNICODE`, a
+  callback's error; a Windows Runtime document's `GetText` with
+  `FormatRtf`; a plain text box's text); `msftedit.dll` and
+  `riched20.dll` too), `spooltest` (the print spooler and
+  `winspool.drv`: printers, raw jobs, the queue, AddPrinter; a GDI page
+  printed to Microsoft Print to PDF matching what GDI draws; PrintDlg
+  and PageSetupDlg; 64- and 32-bit), `uactest` (standard users and UAC:
+  the consent prompt on the secure desktop for runas and for an
+  installer's manifest, No refused, Yes elevating to high integrity; a
+  standard user's credential prompt refusing a wrong administrator
+  password and running the installer and runas as the administrator; a
+  medium-integrity process kept from writing, reading or ending a
+  high-integrity one; programs that are not elevated refused changes to
+  `C:\Windows`, `C:\Programs` and `HKLM`, which they read, and the
+  elevated one making them), `appxtest` (app packages: `appx` install,
+  block map and signature checks (APPX SIP, publisher), start by AUMID,
+  package identity, `resources.pri`, a packaged Windows Runtime class, a
+  packaged app's `ApplicationData.LocalSettings` (a setting not set
+  looking up as null, `CreateContainer`), framework packages and the
+  package graph, a signed bundle, a Store-layout bundle whose packages
+  are signed by themselves, remove), Settings: `start
   ms-settings:display` opens Display, its search box (Ctrl+F, "printer",
   Enter) goes to Printers; `settings check` draws every page at three
   window sizes, at its top and scrolled to its end, packaged apps in the

@@ -3176,15 +3176,29 @@ static void finish_directory_refresh(HWND w, ExplorerDirectoryJob *job)
     BOOL started_history_followup = FALSE;
     if (current && was_history_navigation) {
         if (navigation_committed && pending_history_count) {
-            BOOL next_forward = pending_history_directions[0];
-            BOOL refresh_after_history = pending_directory_refresh;
-            --pending_history_count;
-            if (pending_history_count)
-                memmove(pending_history_directions, pending_history_directions + 1,
-                        pending_history_count * sizeof(pending_history_directions[0]));
-            started_history_followup = begin_history_navigation(w, next_forward);
-            if (started_history_followup && refresh_after_history)
-                pending_directory_refresh = TRUE;
+            /* Home and Recycle Bin history entries complete synchronously. Keep
+             * consuming those entries until a filesystem navigation starts a
+             * worker, otherwise the remaining rapid key presses get stranded. */
+            while (navigation_committed && pending_history_count) {
+                BOOL next_forward = pending_history_directions[0];
+                BOOL refresh_after_history = pending_directory_refresh;
+                --pending_history_count;
+                if (pending_history_count)
+                    memmove(pending_history_directions, pending_history_directions + 1,
+                            pending_history_count * sizeof(pending_history_directions[0]));
+                BOOL accepted = begin_history_navigation(w, next_forward);
+                if (!accepted) {
+                    navigation_committed = FALSE;
+                    break;
+                }
+                started_history_followup = active_directory_job != NULL;
+                if (started_history_followup) {
+                    pending_directory_refresh = refresh_after_history;
+                    break;
+                }
+                /* The virtual destination was applied synchronously. Continue
+                 * draining the queue against the newly committed tab history. */
+            }
         }
         if (!started_history_followup) pending_history_count = 0;
     }

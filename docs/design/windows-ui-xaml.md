@@ -1009,8 +1009,7 @@ vendors.
      the DirectWrite path draw the run, its underline and strikethrough
      on its own baseline.  `ITextFont`'s `Get/SetSuperscript` and
      `Get/SetSubscript` and `ITextCharacterFormat`'s `Superscript` and
-     `Subscript` reach them; `yOffset` (`CharacterFormat.Position`) is
-     not kept.
+     `Subscript` reach them.
      All caps and small caps (part 17) are effects too (`CFE_ALLCAPS`,
      `CFE_SMALLCAPS`): the text keeps its case, and `shown()` gives a
      lowercase letter of either as its capital, so `measure()`, the
@@ -1023,6 +1022,21 @@ vendors.
      off in rich text, `ITextFont`'s `Get/SetAllCaps` and
      `Get/SetSmallCaps` and `ITextCharacterFormat`'s `AllCaps` and
      `SmallCaps` reach them; hidden text is not kept.
+     Raised or lowered text and character spacing (part 18) are kept per
+     format as values, not effects: `RUNFMT.offset` (`yOffset`, under
+     `CFM_OFFSET`) and `RUNFMT.spacing` (a `CHARFORMAT2`'s `sSpacing`,
+     under `CFM_SPACING`, which a plain `CHARFORMAT`'s mask leaves out),
+     both in twips.  `fmt_lift()` is a format's baseline above the line's,
+     its superscript rise and its offset together, so `line_metrics()`,
+     `TxDraw`, `TxDrawD2D`'s GDI passes and the DirectWrite path place
+     offset text as they place a superscript.  `fmt_gap()` is the room
+     added after each of the format's characters: `measure()` adds it to
+     every character's advance (never past the character's own width the
+     other way), and the GDI passes hand `ExtTextOutW` those advances, so
+     the caret, clicks, line breaks and drawing all see it.
+     `ITextFont`'s `Get/SetPosition` and `Get/SetSpacing` and
+     `ITextCharacterFormat`'s `Position` and `Spacing` reach them, in
+     points; kerning is not done.
 5. **32.5 WinUI 2.** The `controls` tree as `Microsoft.UI.Xaml.dll` 2.x on
    top of the system XAML, with its `.pri` resources.
    - *First part, the framework under its Windows names.*  WinUI 2 (the

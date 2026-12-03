@@ -140,6 +140,8 @@ void set_default_format(TS *t, const CHARFORMATW *cf)
     for (i = 0; i < 8; i++)                       /* (the CFE_ bit is the CFM_ one) */
         if (cf->dwMask & effects[i]) t->cf.cf.dwEffects = (t->cf.cf.dwEffects & ~effects[i]) | (cf->dwEffects & effects[i]);
     if (cf->dwMask & CFM_BOLD) t->cf.wWeight = 0;
+    if (cf->dwMask & CFM_OFFSET) t->cf.cf.yOffset = cf->yOffset;   /* (part 18) */
+    if (CF_MASK(cf) & CFM_SPACING) t->cf.sSpacing = ((const CHARFORMAT2W *)cf)->sSpacing;
     if (CF_MASK(cf) & CFM_BACKCOLOR) {            /* (the highlight: a CHARFORMAT2's) */
         t->cf.crBackColor = ((const CHARFORMAT2W *)cf)->crBackColor;
         t->cf.cf.dwEffects = (t->cf.cf.dwEffects & ~CFE_AUTOBACKCOLOR) | (cf->dwEffects & CFE_AUTOBACKCOLOR);
@@ -241,8 +243,8 @@ void measure(TS *t, HDC dc, LONG start, LONG n, int *dx, SIZE *sz)
         }
         if (k < ts.n)
             while (start + m < t->len && t->text[start + m] != L'\t' && t->text[start + m] != L'\r') m++;
-        if ((m > n || !dx) && !(w = alloc(m * sizeof(int)))) return;
     }
+    if ((m > n || !dx) && !(w = alloc(m * sizeof(int)))) return;   /* (widths always: the spacing after each character needs them) */
     if (m > 256 && !(s = alloc(m * sizeof(WCHAR)))) { if (w != dx) release(w); return; }
     for (i = 0; i < m; i++) {
         s[i] = shown(t, start + i);
@@ -252,8 +254,18 @@ void measure(TS *t, HDC dc, LONG start, LONG n, int *dx, SIZE *sz)
         int key = char_key(t, start + i);         /* (part 17: a small capital's own) */
         SIZE part = {0, 0};
         for (j = i + 1; j < m && char_key(t, start + j) == key; j++) ;
-        measure_part(t, dc, key, s + i, j - i, w ? w + i : 0, &part);
-        if (w && base) for (k = i; k < j; k++) w[k] += base;
+        measure_part(t, dc, key, s + i, j - i, w + i, &part);
+        {                                         /* (part 18: each character's spacing after it, none taking it back past its start) */
+            LONG extra = 0, last = 0;
+            for (k = i; k < j; k++) {
+                LONG nat = w[k], gap = fmt_gap(t, fmt_at(t, start + k));
+                if (gap < last - nat) gap = last - nat;
+                last = nat;
+                extra += gap;
+                w[k] += base + extra;
+            }
+            part.cx += extra;
+        }
         base += part.cx;
         if (i < n && part.cy > sz->cy) sz->cy = part.cy;
     }
@@ -276,9 +288,9 @@ void measure(TS *t, HDC dc, LONG start, LONG n, int *dx, SIZE *sz)
             w[i] = end;
         }
         sz->cx = w[n - 1];
-        if (dx && dx != w) memcpy(dx, w, n * sizeof(int));
-        if (w != dx) release(w);
     } else sz->cx = base;
+    if (dx && dx != w) memcpy(dx, w, n * sizeof(int));
+    if (w != dx) release(w);
     if (s != stackbuf) release(s);
 }
 
@@ -325,11 +337,12 @@ static void line_metrics(TS *t, HDC dc, LINE *ln)
     if (i == end && i > 0) i--;                   /* (the empty final paragraph) */
     if (i == end) { ln->h = t->lineh; ln->asc = t->ascent; return; }
     for (; i < end; i++) {
-        int k = fmt_key(t, fmt_at(t, i));
-        if (k == prev) continue;
-        prev = k;
+        int f = fmt_at(t, i), k;
+        if (f == prev) continue;
+        prev = f;
+        k = fmt_key(t, f);
         fmt_metrics(t, dc, k, &h, &a);
-        a += fmt_rise(t, k);                      /* (part 16: a superscript's top higher, a subscript's bottom lower) */
+        a += fmt_lift(t, f);                      /* (a superscript's top higher, a subscript's bottom lower, part 16; and offset text's, part 18) */
         if (a > asc) asc = a;
         if (h - a > desc) desc = h - a;
     }
@@ -1440,7 +1453,7 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
         if (RICH(t) && wp == SCF_SELECTION) fmt_query(t, selmin(t), selmax(t), &q);
         else {
             memcpy(&q, &t->cf, sizeof(q));
-            q.cf.dwMask = CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE | CFM_STRIKEOUT | CFM_SIZE | CFM_COLOR | CFM_FACE | CFM_BACKCOLOR | CFM_SUBSCRIPT | CFM_SMALLCAPS | CFM_ALLCAPS;
+            q.cf.dwMask = CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE | CFM_STRIKEOUT | CFM_SIZE | CFM_COLOR | CFM_FACE | CFM_BACKCOLOR | CFM_SUBSCRIPT | CFM_SMALLCAPS | CFM_ALLCAPS | CFM_OFFSET | CFM_SPACING;
             if (!(t->cf.cf.dwMask & CFM_BACKCOLOR) || (t->cf.cf.dwEffects & CFE_AUTOBACKCOLOR)) {
                 q.cf.dwEffects |= CFE_AUTOBACKCOLOR;  /* (no highlight) */
                 q.crBackColor = 0;
@@ -1717,7 +1730,7 @@ static void draw_runs(TS *t, HDC dc, const WCHAR *s, const int *dx, LONG start, 
         LONG xa = x0 + (i ? dx[i - 1] : 0), xb;
         GDIBAR g;
         int key = fmt_key(t, f);
-        LONG fh, fa, rb = base - fmt_rise(t, key);   /* (its own baseline: a superscript's above the line's, part 16) */
+        LONG fh, fa, rb = base - fmt_lift(t, f);  /* (its own baseline: a superscript's above the line's, part 16, offset text's, part 18) */
         for (j = i + 1; j < b && fmt_at(t, start + j) == f; j++) ;
         xb = x0 + dx[j - 1];
         g.dc = dc;
@@ -1730,9 +1743,15 @@ static void draw_runs(TS *t, HDC dc, const WCHAR *s, const int *dx, LONG start, 
             for (p = k; p < m; p = q) {           /* (each in its font: small capitals in theirs, part 17) */
                 int ck = char_key(t, start + p);
                 for (q = p + 1; q < m && char_key(t, start + q) == ck; q++) ;
+                INT stackadv[64], *adv = 0;
                 fmt_metrics(t, dc, ck, &fh, &fa);
                 SelectObject(dc, fmt_font(t, ck));
-                ExtTextOutW(dc, x0 + (p ? dx[p - 1] : 0), rb - fa, 0, 0, s + p, (UINT)(q - p), 0);   /* (its top: on its baseline) */
+                if (fmt_gap(t, f) && (adv = q - p > 64 ? alloc((q - p) * sizeof(INT)) : stackadv)) {   /* (spaced: each glyph where measure() puts it, part 18) */
+                    LONG c;
+                    for (c = p; c < q; c++) adv[c - p] = dx[c] - (c ? dx[c - 1] : 0);
+                }
+                ExtTextOutW(dc, x0 + (p ? dx[p - 1] : 0), rb - fa, 0, 0, s + p, (UINT)(q - p), adv);   /* (its top: on its baseline) */
+                if (adv && adv != stackadv) release(adv);
             }
             if (m < j) tab_leader(t, key, start, m, dx, x0, base, gdi_bar, &g);
         }

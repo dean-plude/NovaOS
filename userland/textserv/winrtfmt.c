@@ -45,8 +45,10 @@ typedef struct WCF {
 #define F_GETFORE 17
 #define F_GETITALIC 23
 #define F_GETNAME 29
+#define F_GETPOSITION 33
 #define F_GETSIZE 39
 #define F_GETSMALLCAPS 41
+#define F_GETSPACING 43
 #define F_GETSTRIKE 45
 #define F_GETSUB 47
 #define F_GETSUPER 49
@@ -215,6 +217,25 @@ static HRESULT STDMETHODCALLTYPE c_put_Size(void *me, float value)
 {
     return FONT(me, F_GETSIZE + 1, HRESULT (STDMETHODCALLTYPE *)(IUnknown *, float))(W(me)->tom, value);
 }
+/* (part 18) Position and Spacing: TOM's, in points */
+static HRESULT STDMETHODCALLTYPE c_get_Position(void *me, float *value)
+{
+    if (!value) return E_POINTER;
+    return FONT(me, F_GETPOSITION, HRESULT (STDMETHODCALLTYPE *)(IUnknown *, float *))(W(me)->tom, value);
+}
+static HRESULT STDMETHODCALLTYPE c_put_Position(void *me, float value)
+{
+    return FONT(me, F_GETPOSITION + 1, HRESULT (STDMETHODCALLTYPE *)(IUnknown *, float))(W(me)->tom, value);
+}
+static HRESULT STDMETHODCALLTYPE c_get_Spacing(void *me, float *value)
+{
+    if (!value) return E_POINTER;
+    return FONT(me, F_GETSPACING, HRESULT (STDMETHODCALLTYPE *)(IUnknown *, float *))(W(me)->tom, value);
+}
+static HRESULT STDMETHODCALLTYPE c_put_Spacing(void *me, float value)
+{
+    return FONT(me, F_GETSPACING + 1, HRESULT (STDMETHODCALLTYPE *)(IUnknown *, float))(W(me)->tom, value);
+}
 
 /* Underline: UnderlineType (Undefined 0, None 1, Single 2, the others drawn as Single) */
 static HRESULT STDMETHODCALLTYPE c_get_Underline(void *me, INT32 *value)
@@ -292,11 +313,11 @@ static const VFN wcf_vtbl[] = {
     (VFN)c_get_LinkType,
     (VFN)c_get_Name, (VFN)c_put_Name,                      /* Name (each character's: part 9) */
     (VFN)c_get_off, (VFN)c_put_none,                       /* Outline */
-    (VFN)c_get_zero, (VFN)c_put_float,                     /* Position */
+    (VFN)c_get_Position, (VFN)c_put_Position,              /* Position (part 18) */
     (VFN)c_get_off, (VFN)c_put_none,                       /* ProtectedText */
     (VFN)c_get_Size, (VFN)c_put_Size,                      /* Size (each character's: part 9) */
     (VFN)c_get_SmallCaps, (VFN)c_put_SmallCaps,            /* SmallCaps (part 17) */
-    (VFN)c_get_zero, (VFN)c_put_float,                     /* Spacing */
+    (VFN)c_get_Spacing, (VFN)c_put_Spacing,                /* Spacing (part 18) */
     (VFN)c_get_Strikethrough, (VFN)c_put_Strikethrough,
     (VFN)c_get_Subscript, (VFN)c_put_Subscript,            /* Subscript (part 16) */
     (VFN)c_get_Superscript, (VFN)c_put_Superscript,        /* Superscript (part 16) */

@@ -1156,8 +1156,10 @@ static void paint_item(HWND h, LV *s, HDC dc, HANDLE theme, int i, BOOL want_ite
         }
         RECT card = bounds;
         if (textbk != CLR_NONE && !show_sel) cc_fill(dc, &card, textbk);
-        else if (!control_theme_background(theme, dc, LVP_LISTITEM, state, &card) && show_sel)
+        else if (!control_theme_background(theme, dc, LVP_LISTITEM, state, &card) && show_sel) {
             cc_fill(dc, &card, GetSysColor(COLOR_HIGHLIGHT));
+            text = GetSysColor(COLOR_HIGHLIGHTTEXT);
+        }
         int image = item_image(h, s, i);
         if (s->il[LVSIL_NORMAL] && image >= 0)
             il_draw(s->il[LVSIL_NORMAL], image, dc, icon.left, icon.top,
@@ -1220,10 +1222,10 @@ static void paint_item(HWND h, LV *s, HDC dc, HANDLE theme, int i, BOOL want_ite
         RECT r = v == LVS_REPORT ? bounds : selr;
         cc_fill(dc, &r, textbk);
     }
-    BOOL themed = v != LVS_ICON && (textbk == CLR_NONE || show_sel) &&
+    BOOL themed = (textbk == CLR_NONE || show_sel) &&
                   control_theme_background(theme, dc, LVP_LISTITEM, state, &selr);
     if (!themed && show_sel) text = GetSysColor(COLOR_HIGHLIGHTTEXT);
-    if (!themed && show_sel && v != LVS_ICON) cc_fill(dc, &selr, selbg);
+    if (!themed && show_sel) cc_fill(dc, &selr, selbg);
 
     /* the icon and state image */
     int img = item_image(h, s, i);

@@ -29,8 +29,9 @@ Other tools (tools/selftest.py) import the Nova class to drive a boot.
 import argparse, json, os, re, shlex, shutil, signal, socket, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OVMF = next((p for p in ('/usr/share/ovmf/OVMF.fd', '/usr/share/OVMF/OVMF_CODE.fd',
-                         '/usr/share/qemu/OVMF.fd') if os.path.exists(p)), None)
+OVMF = os.environ.get('NOVARUN_OVMF') or next((
+    p for p in ('/usr/share/ovmf/OVMF.fd', '/usr/share/OVMF/OVMF_CODE.fd',
+                '/usr/share/qemu/OVMF.fd') if os.path.exists(p)), None)
 
 SHIFTED = {'!': '1', '@': '2', '#': '3', '$': '4', '%': '5', '^': '6', '&': '7', '*': '8',
            '(': '9', ')': '0', '_': 'minus', '+': 'equal', '{': 'bracket_left',
@@ -194,11 +195,11 @@ def accel_args():
 
 
 class Nova:
-    """One NovaOS boot in QEMU with its Terminal open and mirrored to serial"""
+    """One NovaOS boot in QEMU, with a serial-mirrored Terminal by default."""
 
     def __init__(self, img=None, work=None, puts=(), mem=2048, smp=2, data_mb=1024, wav=None,
                  extra_args=(), boot_timeout=300, net=False, keep_data=False, vga=('-vga', 'std'), rec=None, serial_path=None,
-                 cpu_flags='', data_fs='fat'):
+                 cpu_flags='', data_fs='fat', open_terminal=True):
         # cpu_flags: more CPU features for this boot (",+monitor": tests/selftest/devices/laptop's C-states)
         self.work = work or tempfile.mkdtemp(prefix='novarun')
         # more monitors: QEMU display devices with an id (-device secondary-vga,id=head2), and
@@ -226,6 +227,7 @@ class Nova:
         self.rec = rec
         self.extra = list(extra_args)
         self.qmp = None
+        self.open_terminal = open_terminal
         self.wedged = False                 # set by run(): a program hung and the machine did not answer the keys
         self.stuck = False                  # set by run(): a program hung and Ctrl+C did not bring the Terminal back
         env = None
@@ -278,6 +280,8 @@ class Nova:
         self.boot_log = out
         if not self.qmp:
             self.qmp = Qmp(self.sock)
+        if not self.open_terminal:
+            return
         time.sleep(2)
         self.qmp.key('meta_l')
         time.sleep(1)
@@ -471,12 +475,21 @@ class Nova:
     def close(self, keep=True):
         if (self.wav or self.rec or '-audiodev' in self.extra) and self.qmp and self.q.poll() is None:
             # quit cleanly: QEMU finishes the WAV header
+            self.qmp.s.settimeout(3)
             try:
                 self.qmp.cmd('quit')
+            except (OSError, ValueError):
+                pass                   # QMP can disconnect before acknowledging quit
+            try:
                 self.q.wait(timeout=10)
-            except Exception:
-                pass
-        self.q.kill()
+            except subprocess.TimeoutExpired:
+                self.q.terminate()
+                try:
+                    self.q.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+        if self.q.poll() is None:
+            self.q.kill()
         self.q.wait()
         self.stop_pulse()
         if not keep:

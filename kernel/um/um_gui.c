@@ -16,11 +16,25 @@
  */
 
 #include "um_internal.h"
+#include "um_scanout_turn.h"
+#include "../../include/nova_wm_surface.h"
+#include "../../include/nova_gui_activation.h"
+#include "../../include/nova_gui_shell.h"
+#include "../../include/nova_gui_appbar.h"
+#include "../../include/nova_gui_repaint.h"
+#include "../../include/nova_gui_visibility.h"
+#include "../../include/nova_gui_windows.h"
 #include "../ke/probe.h"
 #include "../ke/printf.h"
 #include "../mm/vmm.h"
 #include "../lib/string.h"
 #include "../wm/wm.h"
+#include "../wm/logon.h"
+#include "../wm/consent.h"
+#include "../wm/client_surface.h"
+#ifdef NOVA_WM_SCENE_TEST
+#include "../wm/position_txn.h"
+#endif
 #include "../gdi/gdi.h"
 #include "../gdi/syscursor.h"
 #include "../gdi/font.h"
@@ -71,13 +85,14 @@
 #define WM_MOUSELAST      0x020E
 #define WM_NOVA_TOUCH     0x03FD   /* user32's u32.h: a touch contact (gui_touch) */
 
-#define GUI_MAX_WINDOWS   64
+#define GUI_MAX_WINDOWS   NOVA_GUI_WINDOW_LIMIT
 #define GUI_QUEUE         256
 #define GUI_TIMERS        16
 #define GUI_MAX_W         2560
 #define GUI_MAX_H         1600
 #define GUI_BITMAP_VA     UINT64_C(0x00007FF900000000)
 #define GUI_BITMAP_STRIDE UINT64_C(0x01000000)          /* 16 MiB apart */
+#define GUI_VK_LWIN       0x5B
 
 /* GuiCreate.flags */
 #define GUI_POPUP       0x01    /* menus, drop-downs: no frame, above everything, no focus */
@@ -105,12 +120,15 @@ typedef struct {
     bool        used;
     UmProcess  *proc;
     UINT32      tid;                /* the thread whose queue gets its messages */
-    WND        *wnd;
+    WmWindowRef window;             /* bound under DesktopLock and g_gui_lock */
+    UINT32      appbar_callback;    /* APPBARDATA.uCallbackMessage under DesktopLock */
+    bool        appbar_fullscreen;  /* most recent ABN_FULLSCREENAPP queued for this bar */
     UINT32      id;                 /* handle value the program sees */
     UINT32      hwnd;               /* user32's HWND for it (CTL_SET_HWND), seen by other processes */
     INT32       uc[4];              /* user32's client area: offset in the frame, size (uc[2] 0: unknown) */
     UINT32      flags;              /* GUI_* */
     UINT64      bitmap;             /* user VA of the client bitmap */
+    UINT64      surface_generation; /* desktop lock: backing or bitmap scale identity */
     int         stride;             /* pixels per bitmap row (the largest width) */
     int         maxw, maxh;         /* the largest client area, logical px (pmaxw / scale) */
     int         pmaxw, pmaxh;       /* the bitmap's size in pixels */
@@ -162,13 +180,27 @@ typedef struct {
 /* The table's slots (used, proc, id), the message queues, the quit flags
  * and the timers are under g_gui_lock, a spinlock: a program's message
  * loop never waits for the desktop to finish drawing a frame.  The WND
- * side (wnd, bitmap, size, anything that reaches the window manager) is
- * under DesktopLock.  g_guiq wakes programs waiting for messages. */
+ * side (window binding, bitmap, size) is under DesktopLock. Binding writes
+ * also take g_gui_lock, pinning the WM slot for the ordinary Present damage
+ * snapshot until it drops that lock. g_guiq wakes program message waits. */
 static GuiWin g_win[GUI_MAX_WINDOWS];
 static UINT32 g_win_next = 1;
+static UINT64 g_surface_next;      /* desktop lock */
 static KSpinLock g_gui_lock = KSPINLOCK_INIT;
 static WaitQueue g_guiq = WAITQ_INIT;
 static UINT8 g_keydown[256];        /* keys held (auto-repeat sets lParam bit 30) */
+
+static bool shell_hotkey(UINT32 vk, UINT32 mods)
+{
+    return (vk == GUI_VK_LWIN && !mods) || (vk == 0x09 && (mods == 1 || mods == 5)); /* VK_TAB */
+}
+/* A non-activating AppBar can pass the foreground to a window selected by
+ * the user. Only the broker's button routing can create this one-shot grant. */
+static struct {
+    WmWindowRef bar;
+    int foreground_id;
+    UINT64 expires;
+} g_appbar_click;                   /* DesktopLock */
 
 #define GUI_HOTKEYS 64
 static struct { bool used; UmProcess *proc; UINT32 win; INT32 id; UINT32 mods, vk; } g_hotkey[GUI_HOTKEYS];
@@ -188,6 +220,24 @@ static GuiWin *win_lookup(UmProcess *p, UINT64 h)
     GuiWin *g = win_of_handle(p, h);
     spin_unlock_irqrestore(&g_gui_lock, s);
     return g;
+}
+
+static void gui_paint(WND *w);
+static void notify_appbars(UINT32 session, const GuiWin *except);
+
+/* DesktopLock pins both slots, except that a reserved GUI slot may still be
+ * unbound. Check the reciprocal link before returning a borrowed WND. */
+static WND *gui_window(const GuiWin *g)
+{
+    WND *w = g && g->used ? WmResolveWindow(g->window) : NULL;
+    return w && w->user == g && w->on_paint == gui_paint ? w : NULL;
+}
+
+static void gui_bind_window(GuiWin *g, WmWindowRef ref)
+{
+    IrqState s = spin_lock_irqsave(&g_gui_lock);
+    g->window = ref;
+    spin_unlock_irqrestore(&g_gui_lock, s);
 }
 
 /* -----------------------------------------------------------------------
@@ -261,26 +311,29 @@ static struct { UINT32 hwnd, host; INT32 in[8]; } g_embed_pending[EMBED_PENDING]
 
 static GdiRect frame_for(UINT32 style, GdiRect c);
 
-static GuiWin *embed_host(GuiWin *g)
+static GuiWin *embed_host(GuiWin *g, WND **window)
 {
+    if (window) *window = NULL;
     if (!g->host) return NULL;
     IrqState s = spin_lock_irqsave(&g_gui_lock);
     GuiWin *h = win_by_id(g->host);
     spin_unlock_irqrestore(&g_gui_lock, s);
-    return h && h->wnd && h->proc && !h->proc->exited ? h : NULL;
+    WND *w = h && h->proc && !h->proc->exited ? gui_window(h) : NULL;
+    if (window) *window = w;
+    return w ? h : NULL;
 }
 
 /* Where the client area is on screen: an embedded window's whole client
  * area (its WND shows only the part inside the parent) */
-static void client_pos(GuiWin *g, int *x, int *y)
+static void client_pos(GuiWin *g, const WND *w, int *x, int *y)
 {
-    GuiWin *h = embed_host(g);
-    if (h) {
-        GdiRect hc = WmClientRect(h->wnd);
+    WND *host;
+    if (embed_host(g, &host)) {
+        GdiRect hc = WmClientRect(host);
         *x = hc.x + g->pox + g->rx; *y = hc.y + g->poy + g->ry;
         return;
     }
-    GdiRect c = WmClientRect(g->wnd);
+    GdiRect c = WmClientRect(w);
     *x = c.x; *y = c.y;
 }
 
@@ -289,10 +342,9 @@ static void client_pos(GuiWin *g, int *x, int *y)
  * host's window all show it */
 static void embed_place(GuiWin *g)
 {
-    WND *w = g->wnd;
-    GuiWin *h = embed_host(g);
-    if (!w || !h) return;
-    GdiRect hc = WmClientRect(h->wnd);
+    WND *w = gui_window(g), *host;
+    if (!w || !embed_host(g, &host)) return;
+    GdiRect hc = WmClientRect(host);
     int x = hc.x + g->pox + g->rx, y = hc.y + g->poy + g->ry;
     int cl = hc.x + g->clip[0], ct = hc.y + g->clip[1], cr = hc.x + g->clip[2], cb = hc.y + g->clip[3];
     if (cl < hc.x) cl = hc.x;
@@ -301,7 +353,7 @@ static void embed_place(GuiWin *g)
     if (cb > hc.y + hc.h) cb = hc.y + hc.h;
     int l = x > cl ? x : cl, t = y > ct ? y : ct;
     int r = x + g->cw < cr ? x + g->cw : cr, b = y + g->ch < cb ? y + g->ch : cb;
-    bool vis = g->want_vis && g->parent_vis && h->wnd->visible && !h->wnd->minimized && r > l && b > t;
+    bool vis = g->want_vis && g->parent_vis && host->visible && !host->minimized && r > l && b > t;
     if (r <= l) r = l + 1;
     if (b <= t) b = t + 1;
     g->src_x = l - x; g->src_y = t - y;
@@ -317,8 +369,13 @@ static void embed_place(GuiWin *g)
  * client area, its visible client area l, t, r, b, it shows } */
 static void embed_apply(GuiWin *g, GuiWin *h, UINT32 parent, const INT32 in[8])
 {
-    WND *w = g->wnd;
-    if (!w || !h->wnd || g == h) return;
+    WND *w = gui_window(g), *host = gui_window(h);
+    if (!w || !host || g == h || w->desktop_surface) return;
+    if (g->appbar_callback) {
+        g->appbar_callback = 0;
+        if (WmAppBarRemove(w)) notify_appbars(g->proc->session, g);
+    }
+    WmGeometryFence(w);
     bool first = !g->host;
     if (first) {
         g->saved_style = w->style;
@@ -337,15 +394,15 @@ static void embed_apply(GuiWin *g, GuiWin *h, UINT32 parent, const INT32 in[8])
         w->popup = false;                       /* (a tool window's: above every window, not just its host) */
         w->maximized = w->snapped = false;
         w->active = false;
-        if (was_active) WmSetActive(h->wnd);
+        if (was_active) WmSetActive(host);
     }
     g->host = h->id;
     g->parent_hwnd = parent;
     g->pox = in[1]; g->poy = in[2];
     memcpy(g->clip, in + 3, sizeof(g->clip));
     g->parent_vis = in[7] != 0;
-    w->owner = h->wnd->id;
-    WmKeepAbove(w, h->wnd);
+    w->owner = host->id;
+    WmKeepAbove(w, host);
     embed_place(g);
     if (first) enqueue(g, WM_NOVA_EMBED, parent, 0, 0, 0);
     WmInvalidate();
@@ -355,8 +412,9 @@ static void embed_apply(GuiWin *g, GuiWin *h, UINT32 parent, const INT32 in[8])
  * SetParent(NULL) keeps them too) */
 static void embed_release(GuiWin *g)
 {
-    WND *w = g->wnd;
-    GuiWin *h = embed_host(g);
+    WND *w = gui_window(g);
+    if (w) WmFocusFence();
+    GuiWin *h = embed_host(g, NULL);
     if (h && h->key_embed == g->id) h->key_embed = 0;
     g->host = 0;
     g->src_x = g->src_y = 0;
@@ -376,36 +434,163 @@ static void embed_release(GuiWin *g)
  * WM callbacks (desktop thread, DesktopLock held; the queue side takes
  * g_gui_lock itself)
  * ----------------------------------------------------------------------- */
+static bool gui_read_client_pixels(void *context, UINT64 offset, UINT32 *dst, size_t count)
+{
+    const GuiWin *g = context;
+    return um_read(g->proc, g->bitmap + offset * sizeof(*dst), dst, (UINT64)count * sizeof(*dst));
+}
+
 static void gui_paint(WND *w)
 {
     GuiWin *g = w->user;
     if (!g || !g->proc || g->proc->exited) return;
+    WmClientSurface surface = {
+        .destination = WmClientRect(w),
+        .client_w = g->cw, .client_h = g->ch,
+        .src_x = g->host ? g->src_x : 0, .src_y = g->host ? g->src_y : 0,
+        .bitmap_w = g->pmaxw, .bitmap_h = g->pmaxh,
+        .stride = g->stride, .scale = g->scale > 1 ? g->scale : 1,
+    };
+    static UINT32 row[GUI_MAX_W * GDI_MAX_SCALE];    /* desktop thread only */
+    UINT64 painted = WmPaintClientSurface(&surface, row, ARRAY_LEN(row), gui_read_client_pixels, g);
+    if (painted) DisplayStatAdd(DISPLAY_STAT_PAINTED, painted);
+}
+
+/* The desktop lock keeps a client entry live. The process VM lock also
+ * prevents its reservation from being freed or replaced during the copy. */
+static UINT16 gui_bitmap_slot(const GuiWin *g)
+{
+    return (UINT16)(g - g_win + 1);
+}
+
+static UINT64 gui_surface_new_generation(void)
+{
+    if (++g_surface_next == 0) ++g_surface_next;
+    return g_surface_next;
+}
+
+static bool gui_surface_region_owned(const GuiWin *g)
+{
+    UmRegion *r = um_region_find(g->proc, g->bitmap);
+    UINT64 bytes = (UINT64)g->stride * g->pmaxh * sizeof(UINT32);
+    return r && r->base == g->bitmap && r->size == PAGE_ALIGN(bytes) &&
+           r->gui_slot == gui_bitmap_slot(g) && !r->image && !r->placeholder && !r->section;
+}
+
+typedef enum { GUI_SURFACE_SHOWN, GUI_SURFACE_HIDDEN, GUI_SURFACE_MINIMIZED } GuiSurfaceState;
+
+static bool gui_surface_desc(const WND *w, const GuiWin *g, UINT32 session,
+                             GuiSurfaceState state, NovaWmSurfaceDesc *desc)
+{
+    if (!w || !session || session != um_session_rid() || gui_window(g) != w ||
+        !g->proc || g->proc->exited || g->proc->kill_pending || g->proc->session != session ||
+        w->session != session || w->visible != (state != GUI_SURFACE_HIDDEN) ||
+        w->minimized != (state == GUI_SURFACE_MINIMIZED) || w->away || g->ovl_on ||
+        w->on_paint != gui_paint || w->user != g || !g->id || !g->bitmap || !g->surface_generation)
+        return false;
+
+    int k = g->scale;
+    if ((k != 1 && k != 2) || g->pmaxw <= 0 || g->pmaxw > GUI_MAX_W ||
+        g->pmaxh <= 0 || g->pmaxh > GUI_MAX_H || g->stride < g->pmaxw || g->stride > GUI_MAX_W)
+        return false;
+
     GdiRect cr = WmClientRect(w);
-    int k = g->scale > 1 ? g->scale : 1;
-    int sx = g->host ? g->src_x : 0, sy = g->host ? g->src_y : 0;   /* (an embedded window clipped by its parent) */
-    int w_px = cr.w < g->cw - sx ? cr.w : g->cw - sx;
-    int h_px = cr.h < g->ch - sy ? cr.h : g->ch - sy;
-    if ((w_px + sx) * k > g->pmaxw) w_px = g->pmaxw / k - sx;
-    if ((h_px + sy) * k > g->pmaxh) h_px = g->pmaxh / k - sy;
-    /* Only what the clip lets through (a frame that redraws a part of
-     * the screen): reading the program's pixels is most of the cost */
-    GdiRect c = GdiClipRect();
-    int x0 = c.x - cr.x, x1 = c.x + c.w - cr.x, y0 = c.y - cr.y, y1 = c.y + c.h - cr.y;
-    if (x0 < 0) x0 = 0;
-    if (y0 < 0) y0 = 0;
-    if (x1 > w_px) x1 = w_px;
-    if (y1 > h_px) y1 = h_px;
-    int n = x1 - x0;
-    static UINT32 row[GUI_MAX_W * GDI_MAX_SCALE];   /* desktop thread only: k bitmap rows */
-    for (int y = y0; y < y1 && n > 0; y++) {
-        bool ok = true;
-        for (int j = 0; j < k && ok; j++)
-            ok = um_read(g->proc, g->bitmap + (((UINT64)(y + sy) * k + j) * g->stride + (UINT64)(sx + x0) * k) * 4,
-                         row + j * n * k, (UINT64)n * k * 4);
-        if (!ok) break;
-        GdiBlitBGRAScaled(RECT(cr.x + x0, cr.y + y, n, 1), row, n * k, k);
-        DisplayStatAdd(DISPLAY_STAT_PAINTED, (UINT64)n * k * k * 4);
-    }
+    int sx = g->host ? g->src_x : 0, sy = g->host ? g->src_y : 0;
+    int cw = g->cw, ch = g->ch;
+    if (sx < 0 || sy < 0 || sx >= cw || sy >= ch ||
+        sx >= g->pmaxw / k || sy >= g->pmaxh / k)
+        return false;
+    int width = MIN(cr.w, MIN(cw - sx, g->pmaxw / k - sx));
+    int height = MIN(cr.h, MIN(ch - sy, g->pmaxh / k - sy));
+    if (width <= 0 || height <= 0) return false;
+
+    *desc = (NovaWmSurfaceDesc){
+        .generation = g->surface_generation, .id = g->id, .format = NOVA_WM_SURFACE_COLORREF,
+        .x = cr.x, .y = cr.y, .width = (UINT32)width, .height = (UINT32)height,
+        .scale = (UINT32)k, .stride_bytes = (UINT32)g->stride * sizeof(UINT32),
+        .source_x = (UINT32)(sx * k), .source_y = (UINT32)(sy * k),
+    };
+    return true;
+}
+
+bool UmGuiWmSurfaceEligible(const WND *w, UINT32 session)
+{
+    NovaWmSurfaceDesc desc;
+    return w && w->on_paint == gui_paint && gui_surface_desc(w, w->user, session, GUI_SURFACE_SHOWN, &desc);
+}
+
+static bool gui_unshown_surface_eligible(const WND *w, UINT32 session, GuiSurfaceState state)
+{
+    NovaWmSurfaceDesc desc;
+    if (!w || w->on_paint != gui_paint) return false;
+    const GuiWin *g = w->user;
+    return g && !g->host && gui_surface_desc(w, g, session, state, &desc);
+}
+
+bool UmGuiWmFirstShowEligible(const WND *w, UINT32 session)
+{
+    return gui_unshown_surface_eligible(w, session, GUI_SURFACE_HIDDEN);
+}
+
+bool UmGuiWmRestoreEligible(const WND *w, UINT32 session)
+{
+    return gui_unshown_surface_eligible(w, session, GUI_SURFACE_MINIMIZED);
+}
+
+bool UmGuiWmDescribeSurface(const WND *w, UINT32 session, NovaWmSurfaceDesc *desc)
+{
+    if (!w || w->on_paint != gui_paint) return false;
+    const GuiWin *g = w->user;
+    NovaWmSurfaceDesc current;
+    if (!gui_surface_desc(w, g, session, GUI_SURFACE_SHOWN, &current)) return false;
+
+    um_lock_shared(&g->proc->lock);
+    bool owned = !g->proc->exited && !g->proc->kill_pending && gui_surface_region_owned(g);
+    um_unlock_shared(&g->proc->lock);
+    if (!owned) return false;
+    *desc = current;
+    return true;
+}
+
+static GuiWin *gui_surface_by_id(UINT32 id)
+{
+    IrqState s = spin_lock_irqsave(&g_gui_lock);
+    GuiWin *g = win_by_id(id);
+    spin_unlock_irqrestore(&g_gui_lock, s);
+    return g;
+}
+
+const WND *UmGuiWmFindSurface(UINT32 session, const NovaWmSurfaceDesc *expected)
+{
+    GuiWin *g = gui_surface_by_id(expected->id);
+    const WND *w = gui_window(g);
+    NovaWmSurfaceDesc current;
+    if (!UmGuiWmDescribeSurface(w, session, &current) || memcmp(expected, &current, sizeof(current)))
+        return NULL;
+    return w;
+}
+
+bool UmGuiWmCopySurface(UINT32 session, const NovaWmSurfaceDesc *expected,
+                        const NovaWmSurfaceSlice *slice, void *dst, size_t bytes)
+{
+    if (!dst || !NovaWmSurfaceSliceFits(expected, slice, bytes)) return false;
+    GuiWin *g = gui_surface_by_id(expected->id);
+    NovaWmSurfaceDesc current;
+    if (!g || !gui_surface_desc(gui_window(g), g, session, GUI_SURFACE_SHOWN, &current) || memcmp(expected, &current, sizeof(current)))
+        return false;
+
+    UmProcess *p = g->proc;
+    size_t row_bytes = (size_t)slice->width * sizeof(UINT32);
+    UINT64 offset = ((UINT64)current.source_y + slice->y) * current.stride_bytes +
+                    ((UINT64)current.source_x + slice->x) * sizeof(UINT32);
+    um_lock_shared(&p->lock);
+    bool ok = !p->exited && !p->kill_pending && gui_surface_region_owned(g);
+    for (UINT32 y = 0; ok && y < slice->height; y++)
+        ok = um_read(p, g->bitmap + offset + (UINT64)y * current.stride_bytes,
+                     (UINT8 *)dst + y * row_bytes, row_bytes);
+    ok = ok && !p->exited && !p->kill_pending;
+    um_unlock_shared(&p->lock);
+    return ok;
 }
 
 /* The foreground process: the one whose window is active (an owned
@@ -417,11 +602,45 @@ static void gui_paint(WND *w)
  * Explorer) or the desktop itself is active.  Desktop thread, DesktopLock held: called
  * every pass of its loop (each tick), so it follows every way the active
  * window changes (a click, Alt+Tab, a window closed or minimized). */
-static UmProcess *active_process(void)
+static UmProcess *active_process(WND *w)
 {
-    WND *w = WmActiveWindow();
     if (w && w->on_paint == gui_paint && w->user) return ((GuiWin *)w->user)->proc;
     return TerminalProgram(w);                  /* a console program while its Terminal is active */
+}
+
+/* Match the foreground in desktop logical coordinates, independently of
+ * the compositor and of which shell owns the session. DesktopLock held. */
+static void appbar_follow_fullscreen(const WND *active)
+{
+    UINT32 session = um_session_rid();
+    if (!session || LogonActive() || ConsentActive()) return;
+    if (active && (active->session != session || active->away || active->desktop_surface))
+        active = NULL;
+    for (int i = 0; i < GUI_MAX_WINDOWS; ++i) {
+        GuiWin *g = &g_win[i];
+        if (!g->used || !g->appbar_callback || !g->proc || g->proc->session != session ||
+            g->proc->exited || g->proc->kill_pending) continue;
+        const WND *bar = gui_window(g);
+        if (!bar || bar->away) continue;
+        bool fullscreen = false;
+        if (active && active != bar) {
+            int head = GdiMonitorNearest(bar->appbar_order ? bar->appbar_monitor : bar->frame);
+            GdiRect monitor = GdiMonitorRect(head), frame = active->frame;
+            fullscreen = frame.x <= monitor.x && frame.y <= monitor.y &&
+                         (INT64)frame.x + frame.w >= (INT64)monitor.x + monitor.w &&
+                         (INT64)frame.y + frame.h >= (INT64)monitor.y + monitor.h;
+        }
+        if (fullscreen == g->appbar_fullscreen) continue;
+        IrqState irq = spin_lock_irqsave(&g_gui_lock);
+        bool queued = g->head - g->tail < GUI_QUEUE;
+        if (queued) {
+            enqueue_locked(g, WM_NOVA_APPBAR, NOVA_APPBAR_NOTIFY_FULLSCREENAPP,
+                           packxy(g->appbar_callback, fullscreen), 0, 0);
+            g->appbar_fullscreen = fullscreen;
+        }
+        spin_unlock_irqrestore(&g_gui_lock, irq);
+        if (queued) gui_wake(g->tid, WM_NOVA_APPBAR);
+    }
 }
 
 static UINT32 g_clip_pid;                       /* the process whose ClipCursor holds (0: none) */
@@ -435,7 +654,9 @@ static void clip_follow(UmProcess *p)
 
 void UmUpdateForeground(void)
 {
-    UmProcess *p = active_process();
+    WND *active = WmActiveWindow();
+    appbar_follow_fullscreen(active);
+    UmProcess *p = active_process(active);
     clip_follow(p);
     if (p && (p->exited || p->prio_class == 1 /* PROCESS_PRIORITY_CLASS_IDLE */)) p = NULL;
     if (sched_foreground() != p) sched_set_foreground(p);
@@ -481,13 +702,15 @@ UINT32 UmScancodeToVk(UINT8 sc, bool ext)
 
 static void gui_key(WND *w, const KeyEvent *k)
 {
+    g_appbar_click.bar.id = 0;
     GuiWin *g = w->user;
     if (!g) return;
     if (g->key_embed) {                         /* a window embedded in this one has the keyboard */
         IrqState s = spin_lock_irqsave(&g_gui_lock);
         GuiWin *e = win_by_id(g->key_embed);
         spin_unlock_irqrestore(&g_gui_lock, s);
-        if (e && e->host == g->id && e->wnd && e->wnd->visible) g = e;
+        const WND *embedded = gui_window(e);
+        if (embedded && e->host == g->id && embedded->visible) g = e;
         else g->key_embed = 0;
     }
     UINT32 vk = UmScancodeToVk(k->scancode, k->extended) & 0xFF;
@@ -533,18 +756,46 @@ static UINT64 mk_flags(void)
            (m & 1 ? 0x04 : 0) | (m & 2 ? 0x08 : 0);
 }
 
+static bool appbar_click_at(const WND *w, int x, int y)
+{
+    if (!w->appbar_order || WmGetCapture()) return false;
+    GdiRect client = WmClientRect(w), bar = w->appbar_rect;
+    if (x < 0 || y < 0 || x >= client.w || y >= client.h) return false;
+    x += client.x;
+    y += client.y;
+    return x >= bar.x && y >= bar.y && x < bar.x + bar.w && y < bar.y + bar.h;
+}
+
 static void gui_mouse(WND *w, WmMouseMsg msg, int x, int y)
 {
     GuiWin *g = w->user;
     if (!g) return;
     bool press = msg == WM_MOUSE_DOWN || msg == WM_MOUSE_RDOWN || msg == WM_MOUSE_MDOWN || msg == WM_MOUSE_XDOWN ||
                  msg == WM_MOUSE_DBLCLK;
-    GuiWin *h = embed_host(g);
+    if (press) {
+        g_appbar_click.bar.id = 0;
+        g_appbar_click.expires = 0;
+        if ((msg == WM_MOUSE_DOWN || msg == WM_MOUSE_DBLCLK) && g->appbar_callback && w->no_activate &&
+            appbar_click_at(w, x, y) &&
+            g->proc->session == um_session_rid() && !LogonActive() && !ConsentActive()) {
+            g_appbar_click.bar = WmReferenceWindow(w);
+        }
+    } else if (msg == WM_MOUSE_UP && !g_appbar_click.expires) {
+        if (g_appbar_click.bar.id && WmResolveWindow(g_appbar_click.bar) == w && appbar_click_at(w, x, y)) {
+            const WND *active = WmActiveWindow();
+            g_appbar_click.foreground_id = active ? active->id : 0;
+            g_appbar_click.expires = sched_ticks() + 100;       /* one second */
+        } else {
+            g_appbar_click.bar.id = 0;
+        }
+    }
+    WND *host;
+    GuiWin *h = embed_host(g, &host);
     if (h) {
         x += g->src_x; y += g->src_y;           /* (its client area, of which the WND shows a part) */
         if (press) {                            /* a click gives it the keyboard, and its host the focus */
             h->key_embed = g->id;
-            if (!h->wnd->active) WmSetActive(h->wnd);
+            if (!host->active) WmSetActive(host);
         }
     } else if (press) {
         g->key_embed = 0;
@@ -611,7 +862,7 @@ static bool gui_tick(WND *w)
     bool any = false;
 
     if (g->host) {                              /* embedded: follow the host's window, or go back to the desktop */
-        if (embed_host(g)) embed_place(g);
+        if (embed_host(g, NULL)) embed_place(g);
         else embed_release(g);
     }
     GdiRect cr = WmClientRect(w);
@@ -632,7 +883,7 @@ static bool gui_tick(WND *w)
         any = true;
     }
     int cx, cy;
-    client_pos(g, &cx, &cy);
+    client_pos(g, w, &cx, &cy);
     if (cx != g->last_x || cy != g->last_y) {
         g->last_x = cx; g->last_y = cy;
         enqueue(g, WM_MOVE, 0, packxy(cx, cy), 0, 0);
@@ -640,8 +891,9 @@ static bool gui_tick(WND *w)
     }
     bool active = w->active && w->visible && !w->minimized;
     if (g->host) {                              /* embedded: while its host is active and it has the keyboard */
-        GuiWin *h = embed_host(g);
-        active = h && h->wnd->active && h->key_embed == g->id && w->visible;
+        WND *host;
+        GuiWin *h = embed_host(g, &host);
+        active = h && host->active && h->key_embed == g->id && w->visible;
     }
     if (active != g->was_active) {
         g->was_active = active;
@@ -676,7 +928,7 @@ static void gui_close(WND *w)
     /* The window is going away without the program (the process ended, or
      * the desktop closed it): detach; the program's Destroy frees the slot. */
     enqueue(g, WM_CLOSE, 0, 0, 0, 0);
-    g->wnd = NULL;
+    gui_bind_window(g, (WmWindowRef){0});
     w->user = NULL;
 }
 
@@ -735,9 +987,16 @@ static void utf16_to_ascii(UmProcess *p, UINT64 va, char *out, int cap)
 /* The frame (outer rectangle) of a window of @style whose client area is @c */
 static GdiRect frame_for(UINT32 style, GdiRect c)
 {
-    int top = (style & WS_TITLEBAR) ? WM_TITLEBAR_H : 0;
-    int b   = (style & WS_BORDER) ? 1 : 0;
-    return RECT(c.x - b, c.y - top, c.w + 2 * b, c.h + top + b);
+    return WmGeometryClientFrame(style, c);
+}
+
+/* Process VM lock held, after checking that the range is free. */
+static bool gui_bitmap_commit(UmProcess *p, UINT64 va, UINT64 size, UINT16 slot)
+{
+    UmRegion *r = um_region_add(p, va, size, 0x04, false);
+    if (!r || !um_commit(p, va, size, 0x04)) return false;
+    r->gui_slot = slot;
+    return true;
 }
 
 /* Room for two bitmap pixels per logical pixel (CTL_SET_SCALE 2): a new,
@@ -754,22 +1013,25 @@ static bool gui_grow_bitmap(GuiWin *g)
     bool ok;
     um_lock_excl(&p->lock);
     UmRegion *r = um_region_find(p, va);
+    bool replaced = !p->wow && r != NULL;
     if (p->wow) {                                     /* elsewhere below 2 GiB, then let the old one go */
         va = um_find_free(p, size, p->lay.alloc_min, p->lay.alloc_max);
-        ok = va && um_is_free(p, va, size) && um_region_add(p, va, size, 0x04, false) && um_commit(p, va, size, 0x04);
+        ok = va && um_is_free(p, va, size) && gui_bitmap_commit(p, va, size, gui_bitmap_slot(g));
         if (ok && r) { um_decommit(p, r->base, r->size); um_region_remove(p, r); }
     } else {
         UINT64 old = r ? r->size : 0;
+        UINT16 old_slot = r ? r->gui_slot : 0;
         if (r) { um_decommit(p, r->base, r->size); um_region_remove(p, r); }
-        ok = size <= GUI_BITMAP_STRIDE && um_is_free(p, va, size) && um_region_add(p, va, size, 0x04, false) &&
-             um_commit(p, va, size, 0x04);
+        ok = size <= GUI_BITMAP_STRIDE && um_is_free(p, va, size) &&
+             gui_bitmap_commit(p, va, size, gui_bitmap_slot(g));
         if (!ok && old) {                             /* (the old one back) */
             UmRegion *n = um_region_find(p, va);
             if (n) um_region_remove(p, n);
-            if (um_region_add(p, va, old, 0x04, false)) um_commit(p, va, old, 0x04);
+            gui_bitmap_commit(p, va, old, old_slot);
         }
     }
     um_unlock_excl(&p->lock);
+    if (ok || replaced) g->surface_generation = gui_surface_new_generation();
     if (!ok) return false;
     g->bitmap = va;
     g->stride = g->pmaxw = pw;
@@ -785,10 +1047,19 @@ static UINT64 sys_gui_create(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     GuiCreate gc;
     if (!NT_SUCCESS(CopyFromUser(&gc, (const void *)(uintptr_t)a1, sizeof(gc)))) return 0;
     int maxw = GdiScreenW(), maxh = GdiScreenH();
-    for (int i = 1; i < GdiMonitorCount(); i++) {     /* as large as the largest monitor */
-        GdiRect m = GdiMonitorRect(i);
-        if (m.w > maxw) maxw = m.w;
-        if (m.h > maxh) maxh = m.h;
+    if (gc.flags & NOVA_GUI_DESKTOP_BACKING) {
+        DesktopLock();
+        bool shell = UmDesktopShell() == p;
+        DesktopUnlock();
+        if (!shell || gc.owner || !(gc.flags & (GUI_POPUP | GUI_NOFRAME))) return 0;
+        maxw = GUI_MAX_W;
+        maxh = GUI_MAX_H;
+    } else {
+        for (int i = 1; i < GdiMonitorCount(); i++) {     /* as large as the largest monitor */
+            GdiRect m = GdiMonitorRect(i);
+            if (m.w > maxw) maxw = m.w;
+            if (m.h > maxh) maxh = m.h;
+        }
     }
     if (maxw > GUI_MAX_W) maxw = GUI_MAX_W;
     if (maxh > GUI_MAX_H) maxh = GUI_MAX_H;
@@ -818,8 +1089,7 @@ static UINT64 sys_gui_create(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     UINT64 size = ((UINT64)pmaxw * pmaxh * 4 + 0xFFF) & ~0xFFFULL;
     um_lock_excl(&p->lock);
     if (p->wow) va = um_find_free(p, size, p->lay.alloc_min, p->lay.alloc_max);   /* below 2 GiB */
-    bool ok = va && um_is_free(p, va, size) && um_region_add(p, va, size, 0x04, false) &&
-              um_commit(p, va, size, 0x04);
+    bool ok = va && um_is_free(p, va, size) && gui_bitmap_commit(p, va, size, gui_bitmap_slot(g));
     um_unlock_excl(&p->lock);
     if (!ok) { s = spin_lock_irqsave(&g_gui_lock); g->used = false; spin_unlock_irqrestore(&g_gui_lock, s); return 0; }
 
@@ -828,6 +1098,7 @@ static UINT64 sys_gui_create(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 
     DesktopLock();
     g->bitmap = va;
+    g->surface_generation = gui_surface_new_generation();
     g->stride = pmaxw;
     g->maxw = maxw; g->maxh = maxh;
     g->pmaxw = pmaxw; g->pmaxh = pmaxh;
@@ -844,7 +1115,7 @@ static UINT64 sys_gui_create(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     if (gc.x == INT32_MIN) frame.x = wa.x + (wa.w - frame.w) / 2;
     if (gc.y == INT32_MIN) frame.y = wa.y + (wa.h - frame.h) / 2;
     if (!popup && frame.y < wa.y) frame.y = wa.y;
-    GuiWin *owner = gc.owner ? win_of_handle(p, gc.owner) : NULL;
+    const WND *owner = gc.owner ? gui_window(win_lookup(p, gc.owner)) : NULL;
     bool activate = !(gc.flags & (GUI_POPUP | GUI_NOACTIVATE | GUI_HIDDEN));
     WND *w = WmCreateWindowEx(title[0] ? title : popup ? "" : "Program", frame, style,
                               GDI_C(0xF3, 0xF3, 0xF3), GDI_C(0x00, 0x78, 0xD4), gui_paint, g, activate);
@@ -861,7 +1132,7 @@ static UINT64 sys_gui_create(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         w->no_activate = popup || (gc.flags & GUI_NOACTIVATE);
         w->hover = true;                    /* programs track the pointer (hot buttons, menus) */
         w->rbutton = true;
-        w->owner = owner && owner->wnd ? owner->wnd->id : 0;
+        w->owner = owner ? owner->id : 0;
         w->on_key = gui_key;
         w->key_releases = true;             /* WM_KEYUP */
         w->presents = true;                 /* (CTL_PRESENT) */
@@ -873,7 +1144,7 @@ static UINT64 sys_gui_create(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         w->tick_lock_free = true;           /* (messages only, no files) */
         if (gc.flags & GUI_HIDDEN) WmShowWindow(w, false);
         w->cursor = p->cursor;
-        g->wnd = w;
+        gui_bind_window(g, WmReferenceWindow(w));
         GdiRect c2 = WmClientRect(w);
         g->last_x = c2.x; g->last_y = c2.y;
         g->was_active = w->active;
@@ -969,7 +1240,8 @@ static UINT64 sys_gui_settext(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     utf16_to_ascii(p, a2, title, sizeof(title));
     DesktopLock();
     GuiWin *g = win_lookup(p, a1);
-    if (g && g->wnd) { WmSetTitle(g->wnd, title); WmInvalidate(); }
+    WND *w = gui_window(g);
+    if (w) { WmSetTitle(w, title); WmInvalidate(); }
     DesktopUnlock();
     return 0;
 }
@@ -980,12 +1252,13 @@ static UINT64 sys_gui_show(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     UmProcess *p = UmCurrent();
     DesktopLock();
     GuiWin *g = win_lookup(p, a1);
-    if (g && g->wnd && g->host) {                   /* embedded: shown with its parent */
+    WND *w = gui_window(g);
+    if (w && g->host) {                             /* embedded: shown with its parent */
         g->want_vis = a2 != 0;
         embed_place(g);
-    } else if (g && g->wnd) {
-        WmShowWindow(g->wnd, a2 != 0);
-        if (a2 && !g->wnd->no_activate) WmSetActive(g->wnd);
+    } else if (w) {
+        WmShowWindow(w, a2 != 0);
+        if (a2 && !w->no_activate) WmSetActive(w);
         WmInvalidate();
     }
     DesktopUnlock();
@@ -994,20 +1267,35 @@ static UINT64 sys_gui_show(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 
 static void overlay_free(GuiWin *g)
 {
+    if (g->proc)
+        UmScanoutOwnerGone((UmScanoutOwner){ g->id, g->proc->pid, g->surface_generation });
     g->ovl_on = false;
     VgpuOverlayDestroy(g->ovl);
     g->ovl = NULL;
 }
 
-static void destroy_window(GuiWin *g)
+/* ABN_POSCHANGED goes to live app bars in the same sign-in. */
+static void notify_appbars(UINT32 session, const GuiWin *except)
+{
+    for (int i = 0; i < GUI_MAX_WINDOWS; ++i) {
+        GuiWin *g = &g_win[i];
+        if (g != except && g->used && g->appbar_callback && g->proc &&
+            !g->proc->exited && !g->proc->kill_pending && g->proc->session == session)
+            enqueue(g, WM_NOVA_APPBAR, NOVA_APPBAR_NOTIFY_POSCHANGED, g->appbar_callback, 0, 0);
+    }
+}
+
+static void destroy_window(GuiWin *g, WND *w)
 {
     UINT64 va = g->bitmap;
     overlay_free(g);
     UmProcess *p = g->proc;
-    if (g->wnd) {
-        if (WmGetCapture() == g->wnd) WmSetCapture(NULL);
-        WmDestroyWindow(g->wnd);            /* on_close won't re-enter: user set below */
-        g->wnd = NULL;
+    if (p && p->shell_hwnd == g->hwnd) p->shell_hwnd = 0;
+    bool appbar = w && WmAppBarRemove(w);
+    if (w) {
+        if (WmGetCapture() == w) WmSetCapture(NULL);
+        gui_bind_window(g, (WmWindowRef){0});
+        WmDestroyWindow(w);               /* user cleared by caller: no close message */
     }
     if (p && !p->exited) {
         um_lock_excl(&p->lock);
@@ -1021,6 +1309,7 @@ static void destroy_window(GuiWin *g)
     g->used = false;
     spin_unlock_irqrestore(&g_gui_lock, s);
     kfree(drop);
+    if (appbar && p) notify_appbars(p->session, g);
 }
 
 static UINT64 sys_gui_destroy(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
@@ -1029,7 +1318,12 @@ static UINT64 sys_gui_destroy(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     UmProcess *p = UmCurrent();
     DesktopLock();
     GuiWin *g = win_lookup(p, a1);
-    if (g) { if (g->wnd) g->wnd->user = NULL; destroy_window(g); WmInvalidate(); }
+    if (g) {
+        WND *w = gui_window(g);
+        if (w) w->user = NULL;
+        destroy_window(g, w);
+        WmInvalidate();
+    }
     DesktopUnlock();
     return 0;
 }
@@ -1478,15 +1772,27 @@ static UINT64 head_set(UmProcess *p, UINT64 ptr)
     return DISP_CHANGE_SUCCESSFUL;
 }
 
+static bool interactive_desktop(const UmProcess *caller);
+
 static UINT64 dpi_set(UINT64 ptr)
 {
     INT32 in[3];
     if (!NT_SUCCESS(CopyFromUser(in, (const void *)(uintptr_t)ptr, sizeof(in)))) return (UINT64)(INT64)DISP_CHANGE_FAILED;
-    if (in[0] < 0 || in[0] >= DisplayHeadCount()) return (UINT64)(INT64)DISP_CHANGE_FAILED;
-    if (in[1] && in[1] != 96 && in[1] != 192) return (UINT64)(INT64)DISP_CHANGE_BADMODE;
-    if ((UINT32)in[2] & CDS_TEST) return DISP_CHANGE_SUCCESSFUL;
-    DesktopSetMonitorDpi(in[0], in[1] ? in[1] : 96, ((UINT32)in[2] & CDS_UPDATEREGISTRY) != 0);
-    return DISP_CHANGE_SUCCESSFUL;
+    const UmProcess *caller = UmCurrent();
+    INT64 result = DISP_CHANGE_FAILED;
+    DesktopLock();
+    if (caller && interactive_desktop(caller) && in[0] >= 0 && in[0] < DisplayHeadCount()) {
+        if (in[1] && in[1] != 96 && in[1] != 192) {
+            result = DISP_CHANGE_BADMODE;
+        } else {
+            UINT32 flags = (UINT32)in[2];
+            if (!(flags & CDS_TEST))
+                DesktopSetMonitorDpi(in[0], in[1] ? in[1] : 96, (flags & CDS_UPDATEREGISTRY) != 0);
+            result = DISP_CHANGE_SUCCESSFUL;
+        }
+    }
+    DesktopUnlock();
+    return (UINT64)result;
 }
 
 void UmGuiDpiChanged(void)
@@ -1516,9 +1822,13 @@ void UmGuiDevicesChanged(UINT32 after)
 void UmGuiDisplayChanged(int w, int h)
 {
     IrqState s = spin_lock_irqsave(&g_gui_lock);
-    for (int i = 0; i < GUI_MAX_WINDOWS; i++)
-        if (g_win[i].used && g_win[i].proc)
-            enqueue_locked(&g_win[i], WM_DISPLAYCHANGE, 32, packxy(w, h), 0, 0);
+    for (int i = 0; i < GUI_MAX_WINDOWS; i++) {
+        GuiWin *g = &g_win[i];
+        if (!g->used || !g->proc) continue;
+        enqueue_locked(g, WM_DISPLAYCHANGE, 32, packxy(w, h), 0, 0);
+        if (g->appbar_callback)
+            enqueue_locked(g, WM_NOVA_APPBAR, NOVA_APPBAR_NOTIFY_POSCHANGED, g->appbar_callback, 0, 0);
+    }
     spin_unlock_irqrestore(&g_gui_lock, s);
     gui_wake(0, WM_DISPLAYCHANGE);
 }
@@ -1601,7 +1911,8 @@ static UINT64 cursor_set_pos(UmProcess *p, UINT64 ptr)
     INT32 c[2];
     if (!NT_SUCCESS(CopyFromUser(c, (const void *)(uintptr_t)ptr, sizeof(c)))) return 0;
     DesktopLock();
-    UmProcess *a = active_process();
+    WmFocusFence();
+    UmProcess *a = active_process(WmActiveWindow());
     clip_follow(a);                             /* (the desktop's tick may not have seen a change yet) */
     bool ok = a == p && !p->exited;
     if (ok) {
@@ -1619,7 +1930,8 @@ static UINT64 cursor_clip(UmProcess *p, UINT64 arg, UINT64 ptr)
     if (arg == 1 && !NT_SUCCESS(CopyFromUser(r, (const void *)(uintptr_t)ptr, sizeof(r)))) return 0;
     UINT64 ok = 1;
     DesktopLock();
-    clip_follow(active_process());
+    WmFocusFence();
+    clip_follow(active_process(WmActiveWindow()));
     if (arg == 2) {
         GdiRect c;
         ok = WmCursorClipRect(&c);
@@ -1627,8 +1939,8 @@ static UINT64 cursor_clip(UmProcess *p, UINT64 arg, UINT64 ptr)
     } else if (arg == 0) {
         /* Its own confinement, or the foreground's: let go (another
          * process's, from the background: nothing to do) */
-        if (p->pid == g_clip_pid || active_process() == p) { g_clip_pid = 0; WmCursorClip(NULL); }
-    } else if (active_process() != p || p->exited) {
+        if (p->pid == g_clip_pid || active_process(WmActiveWindow()) == p) { g_clip_pid = 0; WmCursorClip(NULL); }
+    } else if (active_process(WmActiveWindow()) != p || p->exited) {
         ok = 0;
     } else {
         /* Kept to the desktop (a rectangle off it confines to the nearest edge) */
@@ -1771,6 +2083,7 @@ static UINT64 hwnd_foreign(UINT32 h, UINT64 ptr)
     INT32 out[11] = { 0 };
     UINT64 r = 0;
     DesktopLock();
+    WmFocusFence();
     IrqState s = spin_lock_irqsave(&g_gui_lock);
     UmProcess *owner = g_tag_proc[(h >> GUI_TAG_SHIFT) % GUI_TAGS];
     GuiWin *g = NULL;
@@ -1778,14 +2091,12 @@ static UINT64 hwnd_foreign(UINT32 h, UINT64 ptr)
         if (g_win[i].used && g_win[i].hwnd == h && g_win[i].proc && !g_win[i].proc->exited) g = &g_win[i];
     if (g) {
         out[0] = (INT32)g->proc->pid; out[1] = (INT32)g->tid;
-        WND *w = g->wnd;
+        const WND *w = gui_window(g);
         if (w && g->host) {                     /* embedded: its whole rectangle, shown as the program has it */
-            GuiWin *h = NULL;
-            for (int i = 0; i < GUI_MAX_WINDOWS && !h; i++)
-                if (g_win[i].used && g_win[i].id == g->host && g_win[i].wnd) h = &g_win[i];
-            GdiRect hc = h ? WmClientRect(h->wnd) : RECT(0, 0, 0, 0);
+            const WND *host = gui_window(win_by_id(g->host));
+            GdiRect hc = host ? WmClientRect(host) : RECT(0, 0, 0, 0);
             int x = hc.x + g->pox + g->rx, y = hc.y + g->poy + g->ry;
-            bool vis = g->want_vis && g->parent_vis && h && h->wnd->visible && !h->wnd->minimized;
+            bool vis = g->want_vis && g->parent_vis && host && host->visible && !host->minimized;
             out[2] = (vis ? 1 : 0) | (w->active ? 2 : 0);
             out[3] = out[7] = x; out[4] = out[8] = y;
             out[5] = out[9] = g->cw; out[6] = out[10] = g->ch;
@@ -1814,8 +2125,12 @@ static void cursor_set(UmProcess *p, GdiCursorShape *c)
     DesktopLock();
     GdiCursorShape *old = p->cursor;
     p->cursor = c;
-    for (int i = 0; i < GUI_MAX_WINDOWS; i++)
-        if (g_win[i].used && g_win[i].proc == p && g_win[i].wnd) g_win[i].wnd->cursor = c;
+    for (int i = 0; i < GUI_MAX_WINDOWS; i++) {
+        GuiWin *g = &g_win[i];
+        if (!g->used || g->proc != p) continue;
+        WND *w = gui_window(g);
+        if (w) w->cursor = c;
+    }
     WmCursorShapeChanged();
     DesktopUnlock();
     kfree(old);
@@ -2124,7 +2439,7 @@ static GuiWin *win_by_hwnd(UINT32 h)
     GuiWin *g = NULL;
     IrqState s = spin_lock_irqsave(&g_gui_lock);
     for (int i = 0; h && i < GUI_MAX_WINDOWS && !g; i++)
-        if (g_win[i].used && g_win[i].hwnd == h && g_win[i].wnd && g_win[i].proc && !g_win[i].proc->exited) g = &g_win[i];
+        if (g_win[i].used && g_win[i].hwnd == h && g_win[i].proc && !g_win[i].proc->exited && gui_window(&g_win[i])) g = &g_win[i];
     spin_unlock_irqrestore(&g_gui_lock, s);
     return g;
 }
@@ -2146,9 +2461,9 @@ static UINT64 embed_ctl(UmProcess *p, UINT64 hwnd, UINT64 target, UINT64 ptr)
         if (pend >= 0) g_embed_pending[pend].hwnd = 0;
         if (g && g->host && (!h || g->host == h->id)) embed_release(g);
         rv = g || pend >= 0;
-    } else if (h && h->wnd && g) {
+    } else if (gui_window(h) && g && !gui_window(g)->desktop_surface) {
         if (in[0] == 1 || g->host == h->id) { embed_apply(g, h, (UINT32)in[8], in); rv = 1; }
-    } else if (h && h->wnd && tp && tp != p && !tp->exited && in[0] == 1) {
+    } else if (gui_window(h) && !g && tp && tp != p && !tp->exited && in[0] == 1) {
         if (pend < 0) for (int i = 0; i < EMBED_PENDING && pend < 0; i++) if (!g_embed_pending[i].hwnd) pend = i;
         if (pend >= 0) {
             g_embed_pending[pend].hwnd = (UINT32)target;
@@ -2179,7 +2494,7 @@ static void embed_pending_check(GuiWin *g)
         spin_unlock_irqrestore(&g_gui_lock, s);
         UINT32 parent = (UINT32)in[0];
         in[0] = 1;
-        if (h && h->wnd && h->proc && !h->proc->exited && h->proc != g->proc) embed_apply(g, h, parent, in);
+        if (gui_window(h) && h->proc && !h->proc->exited && h->proc != g->proc) embed_apply(g, h, parent, in);
     }
 }
 
@@ -2232,16 +2547,28 @@ static UINT64 xblit(UmProcess *p, UINT64 target, UINT64 ptr)
  * clipping decides) */
 static void present_damage(UINT32 id, UINT64 ptr)
 {
+    UINT64 ticket = UmScanoutBitmapTicket();
     INT32 r[4] = { 0, 0, 0x7FFFFFFF, 0x7FFFFFFF };
-    if (ptr && !NT_SUCCESS(CopyFromUser(r, (const void *)(uintptr_t)ptr, sizeof(r)))) ptr = 0;
+    bool captured = !ptr || NT_SUCCESS(CopyFromUser(r, (const void *)(uintptr_t)ptr, sizeof(r)));
+    if (ticket) DesktopLockAlone();
     IrqState st = spin_lock_irqsave(&g_gui_lock);
     GuiWin *g = win_by_id(id);
-    WND *w = g && g->proc == UmCurrent() && !g->host ? g->wnd : NULL;
+    GdiRect cr;
+    bool present = g && g->proc == UmCurrent() && !g->host && WmPresentClientRect(g->window, &cr);
     int k = g && g->scale > 1 ? g->scale : 1;
-    GdiRect cr = w ? WmClientRect(w) : RECT(0, 0, 0, 0);
+    UmScanoutOwner sender = {0};
+    bool full = ticket && captured && present && g->bitmap && r[0] == 0 && r[1] == 0 &&
+                r[2] >= (INT64)g->cw * k && r[3] >= (INT64)g->ch * k;
+    if (full) sender = (UmScanoutOwner){ g->id, g->proc->pid, g->surface_generation };
     spin_unlock_irqrestore(&g_gui_lock, st);
-    if (!w) { WmInvalidate(); return; }
-    int x0 = r[0] / k, y0 = r[1] / k, x1 = r[2] / k + 1, y1 = r[3] / k + 1;   /* (logical, rounded out) */
+    if (ticket) {
+        if (full) UmScanoutBitmapPresented(ticket, sender, full);
+        DesktopUnlockAlone();
+    }
+    if (!present) { WmInvalidate(); return; }
+    int x0 = r[0] / k, y0 = r[1] / k;
+    int x1 = r[2] / k >= cr.w ? cr.w : r[2] / k + 1;
+    int y1 = r[3] / k >= cr.h ? cr.h : r[3] / k + 1;
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
     if (x1 > cr.w) x1 = cr.w;
@@ -2262,8 +2589,13 @@ static UINT64 hotkey_ctl(UmProcess *p, UINT64 h, UINT64 arg, UINT64 ptr)
                 g_hotkey[i].used = false;
                 rv = 1;
             }
-    } else if (win_of_handle(p, h)) {
+    } else {
+        const GuiWin *g = win_of_handle(p, h);
         UINT32 mods = (UINT32)in[1] & 0x400F, vk = (UINT32)in[2] & 0xFF;
+        if (!g || (shell_hotkey(vk, mods & 0xF) && (!g->hwnd || g->hwnd != p->shell_hwnd))) {
+            spin_unlock_irqrestore(&g_gui_lock, s);
+            return 0;
+        }
         int slot = -1;
         rv = 1;
         for (int i = 0; i < GUI_HOTKEYS && rv == 1; i++) {
@@ -2290,13 +2622,17 @@ bool UmGuiHotkey(UINT8 sc, bool ext, UINT32 mods, bool repeat)
 {
     UINT32 vk = UmScancodeToVk(sc, ext) & 0xFF;
     if (!vk) return false;
+    bool shell_key = shell_hotkey(vk, mods);
+    UmProcess *shell = shell_key ? UmDesktopShell() : NULL;
     bool hit = false;
     UINT32 tid = 0;
     IrqState s = spin_lock_irqsave(&g_gui_lock);
     for (int i = 0; i < GUI_HOTKEYS && !hit; i++) {
         if (!g_hotkey[i].used || g_hotkey[i].vk != vk || (g_hotkey[i].mods & 0xF) != mods) continue;
+        if (shell_key && g_hotkey[i].proc != shell) continue;
         GuiWin *g = win_of_handle(g_hotkey[i].proc, g_hotkey[i].win);
         if (!g) { g_hotkey[i].used = false; continue; }      /* its window is gone */
+        if (shell_key && g->hwnd != shell->shell_hwnd) continue;
         hit = true;
         if (repeat && (g_hotkey[i].mods & 0x4000)) break;    /* MOD_NOREPEAT: taken, not sent again */
         enqueue_locked(g, 0x0312 /* WM_HOTKEY */, (UINT64)(INT64)g_hotkey[i].id, (UINT64)(mods | vk << 16), 0, 0);
@@ -2307,9 +2643,366 @@ bool UmGuiHotkey(UINT8 sc, bool ext, UINT32 mods, bool repeat)
     return hit;
 }
 
+static void set_top_rect(GuiWin *g, WND *w, GdiRect frame)
+{
+    w->maximized = w->snapped = false;
+    WmSetFrame(w, frame);
+    GdiRect client = WmClientRect(w);
+    g->last_x = client.x;
+    g->last_y = client.y;
+}
+
+static void set_rect_native(GuiWin *g, WND *w, UINT64 flags, const INT32 in[4])
+{
+    GdiRect c = WmClientRect(w);
+    if (flags & 2) {
+        c.w = WmGeometryClientExtent(in[2], g->maxw);
+        c.h = WmGeometryClientExtent(in[3], g->maxh);
+        g->cw = c.w; g->ch = c.h;
+    }
+    WND *host;
+    if (embed_host(g, &host)) {                          /* embedded: a place in the parent from a screen position */
+        if (flags & 1) {
+            GdiRect hc = WmClientRect(host);
+            g->rx = in[0] - hc.x - g->pox; g->ry = in[1] - hc.y - g->poy;
+        }
+        embed_place(g);
+        client_pos(g, w, &g->last_x, &g->last_y);
+        return;
+    }
+    if (flags & 1) { c.x = in[0]; c.y = in[1]; }
+    set_top_rect(g, w, frame_for(w->style, c));
+}
+
+#ifdef NOVA_WM_SCENE_TEST
+/* The syscall's kernel stack stays live until the lease is consumed.
+ * DesktopLock protects both the lease and the local completion fields. */
+struct UmGuiPositionCall {
+    UmProcess *proc;
+    UINT64 handle;
+    UINT32 window;
+    INT32 in[4];
+    bool done, ok;
+};
+
+static WaitQueue g_position_done = WAITQ_INIT;
+
+static WND *position_window(const struct UmGuiPositionCall *call)
+{
+    if (call->proc->exited || call->proc->kill_pending) return NULL;
+    WND *w = gui_window(win_lookup(call->proc, call->handle));
+    return w && (UINT32)w->id == call->window ? w : NULL;
+}
+
+static bool position_snapshot(const struct UmGuiPositionCall *call, NovaWmPositionState *s)
+{
+    const WND *w = position_window(call);
+    if (!w) return false;
+    const GuiWin *g = w->user;
+    if (g->host || !WmPositionEligibleWindow(w)) return false;
+    NovaWmSurfaceDesc bitmap;
+    if (!UmGuiWmDescribeSurface(w, call->proc->session, &bitmap)) return false;
+    GdiRect frame = w->frame, c = WmClientRect(w);
+    *s = (NovaWmPositionState){
+        .window = (UINT32)w->id, .style = w->style, .bitmap_generation = bitmap.generation,
+        .frame = { frame.x, frame.y, frame.w, frame.h }, .client = { c.x, c.y, c.w, c.h },
+        .request = { call->in[0], call->in[1], call->in[2], call->in[3] },
+        .max_w = g->maxw, .max_h = g->maxh, .bitmap_w = g->cw, .bitmap_h = g->ch,
+    };
+    return true;
+}
+
+bool UmGuiWmPositionMatches(struct UmGuiPositionCall *call, const NovaWmPositionState *expected)
+{
+    NovaWmPositionState current;
+    return position_snapshot(call, &current) && WmPositionSameState(&current, expected);
+}
+
+bool UmGuiWmFinishPosition(struct UmGuiPositionCall *call, const NovaWmPositionDecision *d)
+{
+    WND *w = position_window(call);
+    if (w) {
+        GuiWin *g = w->user;
+        if (d) {
+            g->cw = d->client.w;
+            g->ch = d->client.h;
+            set_top_rect(g, w, RECT(d->frame.x, d->frame.y, d->frame.w, d->frame.h));
+        } else {
+            set_rect_native(g, w, 3, call->in);
+        }
+        WmInvalidate();
+        call->ok = true;
+    }
+    call->done = true;
+    waitq_wake(&g_position_done);
+    return call->ok;
+}
+
+static UINT64 wait_position(struct UmGuiPositionCall *call, UINT64 deadline)
+{
+    while (!call->done) {
+        UINT32 wake = waitq_gen(&g_position_done);
+        UINT64 now = sched_ticks();
+        if (now >= deadline || um_stopping()) {
+            WmPositionResolve(call);
+            break;
+        }
+        /* The syscall entered without BKL, and capture dropped both the
+         * GUI spinlock and process VM lock before reaching this point. */
+        DesktopUnlock();
+        waitq_wait(&g_position_done, wake, deadline - now);
+        DesktopLock();
+    }
+    UINT64 result = call->ok ? 1 : 0;
+    DesktopUnlock();
+    return result;
+}
+#endif
+
+bool UmDesktopShellVisible(void)
+{
+    UmProcess *shell = UmDesktopShell();
+    const GuiWin *g = shell ? win_by_hwnd(shell->shell_hwnd) : NULL;
+    const WND *w = g && g->proc == shell ? gui_window(g) : NULL;
+    return w && w->visible && !w->minimized && !w->away;
+}
+
+static UINT64 shell_window_ctl(UmProcess *caller, UINT64 kid, UINT64 operation)
+{
+    if (kid > UINT32_MAX || operation > NOVA_GUI_SHELL_ADD_DESKTOP ||
+        (operation == NOVA_GUI_SHELL_GET && kid)) return 0;
+
+    DesktopLock();
+    UmProcess *shell = UmDesktopShell();
+    UINT64 result = 0;
+    if (shell && shell->session == caller->session) {
+        GuiWin *current = win_by_hwnd(shell->shell_hwnd);
+        if (!current || current->proc != shell) shell->shell_hwnd = 0;
+        if (operation == NOVA_GUI_SHELL_GET) {
+            result = shell->shell_hwnd;
+        } else if (caller == shell) {
+            GuiWin *candidate = win_lookup(caller, kid);
+            WND *w = gui_window(candidate);
+            bool primary = operation == NOVA_GUI_SHELL_SET;
+            if (w && candidate->hwnd && !candidate->host && !w->owner && !(w->style & WS_TITLEBAR) &&
+                !candidate->appbar_callback &&
+                (primary ? !shell->shell_hwnd || shell->shell_hwnd == candidate->hwnd : shell->shell_hwnd != 0)) {
+                WmSetDesktopSurface(w);
+                if (primary) {
+                    shell->shell_hwnd = candidate->hwnd;
+                    shell->shell_registered = true;
+                }
+                result = 1;
+            }
+        }
+    }
+    DesktopUnlock();
+    return result;
+}
+
+static UINT64 appbar_ctl(UmProcess *p, UINT64 kid, UINT64 op, UINT64 ptr)
+{
+    NovaGuiAppBar req;
+    if (kid > UINT32_MAX || op > NOVA_APPBAR_SETPOS ||
+        !NT_SUCCESS(CopyFromUser(&req, (const void *)(uintptr_t)ptr, sizeof(req)))) return 0;
+
+    DesktopLock();
+    UINT64 result = 0;
+    GuiWin *g = win_lookup(p, kid);
+    WND *w = gui_window(g);
+    if (!w || !g->hwnd || g->host || w->owner || w->desktop_surface || w->away ||
+        p->session != um_session_rid() || !p->session || LogonActive() || ConsentActive())
+        goto done;
+
+    if (op == NOVA_APPBAR_NEW) {
+        if (!g->appbar_callback && req.callback >= 0x0400 && req.callback <= 0xffff) {
+            g->appbar_callback = req.callback;
+            g->appbar_fullscreen = false;
+            result = 1;
+        }
+        goto done;
+    }
+    if (!g->appbar_callback) goto done;
+    if (op == NOVA_APPBAR_REMOVE) {
+        g->appbar_callback = 0;
+        if (WmAppBarRemove(w)) notify_appbars(p->session, g);
+        result = 1;
+        goto done;
+    }
+
+    /* Keep monitor selection and clipping arithmetic bounded. */
+    if (req.left < -0x100000 || req.top < -0x100000 ||
+        req.right > 0x100000 || req.bottom > 0x100000 ||
+        req.right <= req.left || req.bottom <= req.top || req.edge > NOVA_APPBAR_BOTTOM)
+        goto done;
+
+    GdiRect request = RECT(req.left, req.top, req.right - req.left, req.bottom - req.top), bar;
+    if (!WmAppBarPosition(w, request, req.edge, false, &bar)) goto done;
+    req.left = bar.x;
+    req.top = bar.y;
+    req.right = bar.x + bar.w;
+    req.bottom = bar.y + bar.h;
+    if (!NT_SUCCESS(CopyToUser((void *)(uintptr_t)ptr, &req, sizeof(req)))) goto done;
+    if (op == NOVA_APPBAR_SETPOS) {
+        GdiRect old = w->appbar_rect, old_monitor = w->appbar_monitor;
+        UINT32 old_edge = w->appbar_edge;
+        if (!WmAppBarPosition(w, request, req.edge, true, &bar)) goto done;
+        if (old_edge != req.edge || memcmp(&old, &bar, sizeof(bar)) ||
+            memcmp(&old_monitor, &w->appbar_monitor, sizeof(old_monitor)))
+            notify_appbars(p->session, g);
+    }
+    result = 1;
+
+done:
+    DesktopUnlock();
+    return result;
+}
+
+static bool desktop_hwnd(const GuiWin *g, const UmProcess *caller)
+{
+    return g && g->used && g->hwnd && !g->host && g->proc && !g->proc->exited &&
+           g->proc->session == caller->session && gui_window(g);
+}
+
+static bool interactive_desktop(const UmProcess *caller)
+{
+    return caller->session && caller->session == um_session_rid() &&
+           !LogonActive() && !ConsentActive();
+}
+
+static UINT64 enum_windows_ctl(UmProcess *caller, UINT32 hwnd, UINT64 ptr)
+{
+    NovaGuiWindows snapshot = {0};
+    bool valid = false;
+    DesktopLock();
+    if (interactive_desktop(caller)) {
+        if (hwnd) {
+            valid = desktop_hwnd(win_by_hwnd(hwnd), caller);
+        } else {
+            IrqState s = spin_lock_irqsave(&g_gui_lock);
+            for (int i = 0; i < GUI_MAX_WINDOWS; ++i) {
+                const GuiWin *g = &g_win[i];
+                if (desktop_hwnd(g, caller)) snapshot.hwnd[snapshot.count++] = g->hwnd;
+            }
+            spin_unlock_irqrestore(&g_gui_lock, s);
+            valid = true;
+        }
+    }
+    DesktopUnlock();
+    return valid && (hwnd || NT_SUCCESS(CopyToUser((void *)(uintptr_t)ptr, &snapshot, sizeof(snapshot))));
+}
+
+static UINT32 foreground_window_ctl(UmProcess *caller)
+{
+    UINT32 hwnd = 0;
+    DesktopLock();
+    if (interactive_desktop(caller)) {
+        const WND *w = WmActiveWindow();
+        const GuiWin *g = w && w->on_paint == gui_paint ? w->user : NULL;
+        if (desktop_hwnd(g, caller) && gui_window(g) == w) hwnd = g->hwnd;
+    }
+    DesktopUnlock();
+    return hwnd;
+}
+
+/* DesktopLock pins the task's reciprocal WND/USER mapping. */
+UINT32 UmGuiTaskHwnd(const WND *w, UINT32 session)
+{
+    const GuiWin *g = w && w->on_paint == gui_paint ? w->user : NULL;
+    return g && g->proc && !g->proc->exited && g->proc->session == session && !g->host && gui_window(g) == w
+           ? g->hwnd : 0;
+}
+
+static bool task_switch_ctl(UmProcess *caller, UINT64 ptr)
+{
+    NovaGuiTaskSwitch state = {0};
+    DesktopLock();
+    bool available = interactive_desktop(caller) && DesktopTaskSwitchState(caller->session, &state);
+    DesktopUnlock();
+    return available && NT_SUCCESS(CopyToUser((void *)(uintptr_t)ptr, &state, sizeof(state)));
+}
+
+static UINT64 window_owner_ctl(UmProcess *caller, UINT32 hwnd, UINT64 ptr)
+{
+    UINT32 owner = 0;
+    bool valid = false;
+    DesktopLock();
+    if (interactive_desktop(caller)) {
+        const GuiWin *candidate = win_by_hwnd(hwnd);
+        if (desktop_hwnd(candidate, caller)) {
+            valid = true;
+            const WND *window = gui_window(candidate);
+            if (window->owner) {
+                IrqState state = spin_lock_irqsave(&g_gui_lock);
+                for (int i = 0; i < GUI_MAX_WINDOWS; ++i) {
+                    const GuiWin *g = &g_win[i];
+                    if ((int)g->window.id == window->owner && desktop_hwnd(g, caller)) {
+                        owner = g->hwnd;
+                        break;
+                    }
+                }
+                spin_unlock_irqrestore(&g_gui_lock, state);
+            }
+        }
+    }
+    DesktopUnlock();
+    return valid && NT_SUCCESS(CopyToUser((void *)(uintptr_t)ptr, &owner, sizeof(owner)));
+}
+
+static bool set_foreground_window_ctl(UmProcess *caller, UINT32 hwnd)
+{
+    bool success = false;
+    DesktopLock();
+    if (!interactive_desktop(caller)) goto done;
+
+    const GuiWin *g = win_by_hwnd(hwnd);
+    IrqState state = spin_lock_irqsave(&g_gui_lock);
+    bool owns_hwnd = g && g->hwnd == hwnd && g->proc == tag_process(hwnd);
+    spin_unlock_irqrestore(&g_gui_lock, state);
+    WND *w = owns_hwnd && desktop_hwnd(g, caller) ? gui_window(g) : NULL;
+    if (!w || w->away || w->desktop_surface || w->popup || w->no_activate || w->disabled ||
+        (!w->visible && !w->minimized)) goto done;
+
+    const WND *active = WmActiveWindow();
+    if (w == active) {
+        success = true;
+        goto done;
+    }
+    const GuiWin *foreground = active && active->on_paint == gui_paint ? active->user : NULL;
+    if (!desktop_hwnd(foreground, caller) || foreground->proc != caller) {
+        const WND *bar = WmResolveWindow(g_appbar_click.bar);
+        const GuiWin *source = bar && bar->on_paint == gui_paint ? bar->user : NULL;
+        const UmThread *thread = UmCurrentThread();
+        if (!desktop_hwnd(source, caller) || source->proc != caller || !source->appbar_callback ||
+            !thread || source->tid != thread->tid || !bar->no_activate || !bar->visible ||
+            bar->away || bar->minimized || !bar->appbar_order ||
+            g_appbar_click.foreground_id != (active ? active->id : 0) ||
+            sched_ticks() >= g_appbar_click.expires) goto done;
+        g_appbar_click.bar.id = 0;
+    }
+    WmSetActive(w);
+    success = WmActiveWindow() == w;
+
+done:
+    DesktopUnlock();
+    return success;
+}
+
 static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 {
     UmProcess *p = UmCurrent();
+    if (a2 == NOVA_GUI_CTL_ENUM_WINDOWS)
+        return !a1 && a3 <= UINT32_MAX && enum_windows_ctl(p, (UINT32)a3, a4);
+    if (a2 == NOVA_GUI_CTL_FOREGROUND_WINDOW)
+        return !a1 && !a3 && !a4 ? foreground_window_ctl(p) : 0;
+    if (a2 == NOVA_GUI_CTL_SET_FOREGROUND_WINDOW)
+        return !a1 && a3 && a3 <= UINT32_MAX && !a4 && set_foreground_window_ctl(p, (UINT32)a3);
+    if (a2 == NOVA_GUI_CTL_WINDOW_OWNER)
+        return !a1 && a3 && a3 <= UINT32_MAX && window_owner_ctl(p, (UINT32)a3, a4);
+    if (a2 == NOVA_GUI_CTL_TASK_SWITCH)
+        return !a1 && !a3 && task_switch_ctl(p, a4);
+    if (a2 == NOVA_GUI_CTL_APPBAR) return appbar_ctl(p, a1, a3, a4);
+    if (a2 == NOVA_GUI_CTL_SHELL_WINDOW) return a4 ? 0 : shell_window_ctl(p, a1, a3);
     if (a2 == CTL_CURSOR) {
         INT32 c[3] = { WmCursorX(), WmCursorY(), (INT32)mk_flags() };
         return NT_SUCCESS(CopyToUser((void *)(uintptr_t)a4, c, sizeof(c))) ? 1 : 0;
@@ -2351,7 +3044,7 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         WND *w = WmWindowAt(pt[0], pt[1], &caption);
         for (int i = 0; w && i < GUI_MAX_WINDOWS; i++) {
             GuiWin *g = &g_win[i];
-            if (g->used && g->wnd == w && g->proc) { out[0] = (INT32)g->id; out[1] = (INT32)g->proc->pid; out[2] = (INT32)g->accept; break; }
+            if (g->used && g->proc && gui_window(g) == w) { out[0] = (INT32)g->id; out[1] = (INT32)g->proc->pid; out[2] = (INT32)g->accept; break; }
         }
         DesktopUnlock();
         return NT_SUCCESS(CopyToUser((void *)(uintptr_t)a4, out, sizeof(out))) ? 1 : 0;
@@ -2362,7 +3055,8 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         DesktopLock();
         if (a3 == 0) {
             GuiWin *g = win_by_hwnd((UINT32)a4);
-            if (g && g->proc == p && !g->host && g->wnd->minimized && !p->kill_pending) {
+            const WND *w = gui_window(g);
+            if (w && g->proc == p && !g->host && w->minimized && !p->kill_pending) {
                 __atomic_store_n(&p->frozen, 1, __ATOMIC_RELEASE);   /* (UmReturnToUser parks us) */
                 kprintf("[UM] %s (PID %u) frozen: suspended\n", p->name, p->pid);
                 r = 1;
@@ -2375,6 +3069,8 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         return r;
     }
     if (a2 == CTL_SCREEN_READ) {
+        /* The compositor can only consume pixels through its grants. */
+        if (p->wm_role) return 0;
         struct { INT32 x, y, w, h; UINT64 out; } q;
         if (!NT_SUCCESS(CopyFromUser(&q, (const void *)(uintptr_t)a4, sizeof(q))) || q.w <= 0 || q.h <= 0 || q.w > 16384 || q.h > 16384)
             return 0;
@@ -2480,13 +3176,14 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         INT32 out[3] = { 0, 0, 0 };
         DesktopLock();
         GuiWin *g = win_lookup(p, a1);
-        GuiWin *h = g ? embed_host(g) : NULL;
-        if (h) {
-            GdiRect hc = WmClientRect(h->wnd);
+        WND *host;
+        bool embedded = g && embed_host(g, &host);
+        if (embedded) {
+            GdiRect hc = WmClientRect(host);
             out[0] = (INT32)g->parent_hwnd; out[1] = hc.x + g->pox; out[2] = hc.y + g->poy;
         }
         DesktopUnlock();
-        return h && NT_SUCCESS(CopyToUser((void *)(uintptr_t)a4, out, sizeof(out))) ? 1 : 0;
+        return embedded && NT_SUCCESS(CopyToUser((void *)(uintptr_t)a4, out, sizeof(out))) ? 1 : 0;
     }
     if (a2 == CTL_TOUCH) return (UINT64)InputTouchContacts();
     if (a2 == CTL_TABLET) return tablet_ctl(p, a3, a4);
@@ -2498,19 +3195,25 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     if (a2 == CTL_FOREIGN) return hwnd_foreign((UINT32)a3, a4);
     if (a2 == CTL_SET_HWND) {
         INT32 uc[4] = { 0 };
+        if (a1 > UINT32_MAX || a3 < 0x10000 || a3 > 0x7fffffff || (a3 & 1)) return 0;
         if (a4 && !NT_SUCCESS(CopyFromUser(uc, (const void *)(uintptr_t)a4, sizeof(uc)))) return 0;
+        UINT32 hwnd = (UINT32)a3;
         IrqState s = spin_lock_irqsave(&g_gui_lock);
         GuiWin *g = win_of_handle(p, a1);
-        bool fresh = g && g->hwnd != (UINT32)a3;
-        if (g) { g->hwnd = (UINT32)a3; if (a4) memcpy(g->uc, uc, sizeof(uc)); }
+        if (g && (tag_process(hwnd) != p || (g->hwnd && g->hwnd != hwnd))) g = NULL;
+        bool fresh = g && !g->hwnd;
+        for (int i = 0; fresh && g && i < GUI_MAX_WINDOWS; ++i)
+            if (g_win[i].used && g_win[i].hwnd == hwnd) g = NULL;
+        bool published = g != NULL;
+        if (g) { g->hwnd = hwnd; if (a4) memcpy(g->uc, uc, sizeof(uc)); }
         spin_unlock_irqrestore(&g_gui_lock, s);
-        if (fresh) {                                    /* (an embed may be waiting for it) */
+        if (fresh && published) {                       /* (an embed may be waiting for it) */
             DesktopLock();
             g = win_lookup(p, a1);
-            if (g && g->wnd && !g->host) embed_pending_check(g);
+            if (gui_window(g) && !g->host) embed_pending_check(g);
             DesktopUnlock();
         }
-        return g ? 1 : 0;
+        return published;
     }
     if (a2 == CTL_WAKE) {
         IrqState ws = spin_lock_irqsave(&g_gui_lock);
@@ -2524,16 +3227,39 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     UINT64 rv = 0;
     INT32 in[4] = { 0 };
     if (a2 == CTL_SET_RECT && !NT_SUCCESS(CopyFromUser(in, (const void *)(uintptr_t)a4, sizeof(in)))) return 0;
+#ifdef NOVA_WM_SCENE_TEST
+    /* WoW64 uses the same lock-free syscall and captured INT32 rectangle. */
+    bool can_wait_capture = a2 == CTL_CAPTURE && a3 <= 1 && !p->wm_role &&
+                            !bkl_held() && DesktopLockOwner() != sched_current();
+    bool can_wait_position = a2 == CTL_SET_RECT && a3 == 3 && !p->wm_role &&
+                             !bkl_held() && DesktopLockOwner() != sched_current();
+    /* The WoW64 thunk preserves the scalar CTL_ACTIVATE hint. */
+    bool can_wait_activation = a2 == CTL_ACTIVATE && a3 == NOVA_GUI_ACTIVATE_EXPLICIT &&
+                               !p->wm_role && !bkl_held() && DesktopLockOwner() != sched_current();
+    bool can_wait_focus_activation = a2 == CTL_ACTIVATE && a3 == NOVA_GUI_ACTIVATE_FOCUS &&
+                                     !p->wm_role && !bkl_held() && DesktopLockOwner() != sched_current();
+    /* First-show and destroy hints are scalars in the WoW64 GUI thunk.
+     * The current process's live GUI binding is resolved below. */
+    bool can_wait_first_show = a2 == CTL_SHOW && a3 == 1 && a4 == NOVA_GUI_SHOW_ACTIVATE &&
+                              !p->wm_role && !bkl_held() && DesktopLockOwner() != sched_current();
+    bool destroy_hide = a3 == 0 && a4 == NOVA_GUI_SHOW_DESTROY;
+    bool explicit_visibility = !p->wow && (a3 == 0 || a3 == 2) && a4 == NOVA_GUI_SHOW_EXPLICIT;
+    bool can_wait_visibility = a2 == CTL_SHOW && (destroy_hide || explicit_visibility) &&
+                               !p->wm_role && !bkl_held() && DesktopLockOwner() != sched_current();
+    UINT32 visibility_action = a3 == 2 ? NOVA_WM_VISIBILITY_MINIMIZE : NOVA_WM_VISIBILITY_HIDE;
+    if (destroy_hide) visibility_action = NOVA_WM_VISIBILITY_DESTROY_HIDE;
+#endif
     DesktopLock();
     GuiWin *g = win_lookup(p, a1);
-    WND *w = g ? g->wnd : NULL;
+    WND *w = gui_window(g);
     if (w) {
         switch (a2) {
         case CTL_GET_RECT: {
+            WmGeometryFence(w);
             GdiRect c = WmClientRect(w), f = w->frame;
             bool vis = w->visible;
             if (g->host) {                      /* embedded: its whole client area (the WND shows a part) */
-                client_pos(g, &c.x, &c.y);
+                client_pos(g, w, &c.x, &c.y);
                 f = RECT(c.x, c.y, g->cw, g->ch);
                 vis = g->want_vis;
             }
@@ -2543,48 +3269,61 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
             return NT_SUCCESS(CopyToUser((void *)(uintptr_t)a4, out, sizeof(out))) ? 1 : 0;
         }
         case CTL_SET_RECT: {
-            GdiRect c = WmClientRect(w);
-            if (a3 & 2) {
-                c.w = in[2] < 1 ? 1 : in[2] > g->maxw ? g->maxw : in[2];
-                c.h = in[3] < 1 ? 1 : in[3] > g->maxh ? g->maxh : in[3];
-                g->cw = c.w; g->ch = c.h;
+            WmGeometryFence(w);
+#ifdef NOVA_WM_SCENE_TEST
+            if (can_wait_position && UmWmGeometryRoleEpoch(w->session)) {
+                struct UmGuiPositionCall call = {
+                    .proc = p, .handle = a1, .window = (UINT32)w->id,
+                    .in = { in[0], in[1], in[2], in[3] },
+                };
+                NovaWmPositionState state;
+                UINT64 deadline;
+                if (position_snapshot(&call, &state) && WmPositionOffer(&call, &state, &deadline))
+                    return wait_position(&call, deadline);
             }
-            GuiWin *eh = embed_host(g);
-            if (eh) {                           /* embedded: a place in the parent (the screen position given) */
-                if (a3 & 1) {
-                    GdiRect hc = WmClientRect(eh->wnd);
-                    g->rx = in[0] - hc.x - g->pox; g->ry = in[1] - hc.y - g->poy;
-                }
-                embed_place(g);
-                client_pos(g, &g->last_x, &g->last_y);
-                rv = 1;
-                break;
-            }
-            if (a3 & 1) { c.x = in[0]; c.y = in[1]; }
-            if (w->maximized || w->snapped) { w->maximized = w->snapped = false; }
-            GdiRect f = frame_for(w->style, c);
-            WmSetFrame(w, f);
-            g->last_x = WmClientRect(w).x; g->last_y = WmClientRect(w).y;
+#endif
+            set_rect_native(g, w, a3, in);
             rv = 1;
             break;
         }
         case CTL_CAPTURE:
+#ifdef NOVA_WM_SCENE_TEST
+            if (can_wait_capture && !g->host && WmTryClientCapture(w, a3 != 0)) {
+                rv = 1;
+                break;
+            }
+#endif
+            WmGeometryFence(w);
             if (a3) WmSetCapture(w);
             else if (WmGetCapture() == w) WmSetCapture(NULL);
             rv = 1;
             break;
         case CTL_ACTIVATE: {
-            GuiWin *eh = embed_host(g);
+            GuiWin *eh = embed_host(g, NULL);
             if (eh) eh->key_embed = g->id;      /* embedded: it takes its host's keyboard */
-            else WmSetActive(w);
+            else {
+#ifdef NOVA_WM_SCENE_TEST
+                if (can_wait_focus_activation && !g->host) {
+                    const UmThread *t = UmCurrentThread();
+                    if (t && t->tid == g->tid && WmTryClientFocusActivation(w)) {
+                        rv = 1;
+                        break;
+                    }
+                }
+                if (!can_wait_activation || !WmTryClientActivation(w, false))
+#endif
+                    WmSetActive(w);
+            }
             rv = 1;
             break;
         }
         case CTL_SET_SCALE: {
+            WmGeometryFence(w);
             int k = a3 >= 2 ? 2 : 1;
             if (k == 2 && !gui_grow_bitmap(g)) k = 1;
             if (k != g->scale) {
                 g->scale = k;
+                g->surface_generation = gui_surface_new_generation();
                 g->maxw = g->pmaxw / k < g->lmaxw ? g->pmaxw / k : g->lmaxw;
                 g->maxh = g->pmaxh / k < g->lmaxh ? g->pmaxh / k : g->lmaxh;
                 if (g->cw > g->maxw) g->cw = g->maxw;
@@ -2599,8 +3338,13 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
             rv = (UINT64)k;
             break;
         }
-        case CTL_ENABLE:   w->disabled = a3 == 0; rv = 1; break;
+        case CTL_ENABLE:
+            WmGeometryFence(w);
+            w->disabled = a3 == 0;
+            rv = 1;
+            break;
         case CTL_SET_FRAME: {
+            WmGeometryFence(w);
             if (w->popup) break;
             if (g->host) {                      /* embedded: frameless now; the frame comes back when it is let go */
                 g->saved_style = (a3 & 1) ? WS_TITLEBAR | WS_BORDER | WS_SHADOW | (a3 & 2 ? 0 : WS_CLOSEBTN) |
@@ -2624,6 +3368,13 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
                 rv = 1;
                 break;
             }
+#ifdef NOVA_WM_SCENE_TEST
+            if ((can_wait_first_show && WmTryClientActivation(w, true)) ||
+                (can_wait_visibility && WmTryClientVisibility(w, visibility_action))) {
+                rv = 1;
+                break;
+            }
+#endif
             switch (a3) {
             case 0: WmShowWindow(w, false); if (WmGetCapture() == w) WmSetCapture(NULL); break;
             case 1: WmShowWindow(w, true); if (!w->no_activate) WmSetActive(w); break;
@@ -2685,12 +3436,19 @@ static UINT64 sys_gui_postmessage(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 void um_gui_process_gone(UmProcess *p)
 {
     DesktopLock();
+    bool appbar_removed = false;
     for (int i = 0; i < GUI_MAX_WINDOWS; i++) {
         GuiWin *g = &g_win[i];
         if (g->used && g->proc == p) {
             overlay_free(g);
-            if (g->wnd && WmGetCapture() == g->wnd) WmSetCapture(NULL);
-            if (g->wnd) { g->wnd->user = NULL; WmDestroyWindow(g->wnd); g->wnd = NULL; }
+            WND *w = gui_window(g);
+            if (w) {
+                if (WmAppBarRemove(w)) appbar_removed = true;
+                if (WmGetCapture() == w) WmSetCapture(NULL);
+                gui_bind_window(g, (WmWindowRef){0});
+                w->user = NULL;
+                WmDestroyWindow(w);
+            }
             IrqState s = spin_lock_irqsave(&g_gui_lock);
             void *drop = g->drop;
             g->drop = NULL; g->drop_len = 0; g->accept = 0; g->drop_seq = 0;
@@ -2699,6 +3457,7 @@ void um_gui_process_gone(UmProcess *p)
             kfree(drop);
         }
     }
+    if (appbar_removed) notify_appbars(p->session, NULL);
     xmsg_process_gone(p);
     PnpOwnerGone(p);                          /* its device handle registrations */
     IrqState ts = spin_lock_irqsave(&g_gui_lock);
@@ -2766,15 +3525,22 @@ static bool overlay_place(GdiRect r, int *head, GdiRect *sr)
 
 /* Nothing but @g's program draws on @r now (desktop, logical); where it is
  * on the screens in *head and *sr */
-static bool overlay_alone(GuiWin *g, GdiRect r, int *head, GdiRect *sr)
+static bool overlay_alone(GuiWin *g, const WND *w, GdiRect r, int *head, GdiRect *sr)
 {
-    if (!g->wnd || !g->proc || g->proc->exited) return false;
-    GdiRect cr = WmClientRect(g->wnd), cur;
+    if (!w || !g->proc || g->proc->exited) return false;
+    if (UmWmDisplayActive()) {
+#ifdef NOVA_WM_SCENE_TEST
+        if (!UmScanoutGlSceneCanYield()) return false;
+#else
+        return false;
+#endif
+    }
+    GdiRect cr = WmClientRect(w), cur;
     if (r.x < cr.x || r.y < cr.y || r.x + r.w > cr.x + (cr.w < g->cw ? cr.w : g->cw) ||
         r.y + r.h > cr.y + (cr.h < g->ch ? cr.h : g->ch))
         return false;
     if (!overlay_place(r, head, sr)) return false;
-    if (!WmRectUncovered(g->wnd, r) || DesktopOverlayCovers(r)) return false;
+    if (!WmRectUncovered(w, r) || DesktopOverlayCovers(r)) return false;
     int ch;
     return !GdiCursorBox(&ch, &cur) || ch != *head || !rect_meets(cur, *sr);
 }
@@ -2783,14 +3549,16 @@ static bool overlay_alone(GuiWin *g, GdiRect r, int *head, GdiRect *sr)
 static bool overlay_still(GuiWin *g)
 {
     int head;
-    GdiRect cr = g->wnd ? WmClientRect(g->wnd) : RECT(0, 0, 0, 0), sr;
-    return cr.x + g->ovl_dx == g->ovl_r.x && cr.y + g->ovl_dy == g->ovl_r.y && overlay_alone(g, g->ovl_r, &head, &sr) &&
+    const WND *w = gui_window(g);
+    if (!w) return false;
+    GdiRect cr = WmClientRect(w), sr;
+    return cr.x + g->ovl_dx == g->ovl_r.x && cr.y + g->ovl_dy == g->ovl_r.y && overlay_alone(g, w, g->ovl_r, &head, &sr) &&
            head == g->ovl_head && sr.x == g->ovl_s.x && sr.y == g->ovl_s.y && sr.w == g->ovl_s.w && sr.h == g->ovl_s.h;
 }
 
 static void gui_damage(int head, int x, int y, int w, int h)
 {
-    if (DesktopLockOwner() != sched_current()) return;
+    if (DesktopLockOwner() != sched_current() || UmScanoutArmed()) return;
     VgpuScreen scr;
     if (!DisplayHeadScreen(head, &scr)) return;
     GdiRect d = RECT(x, y, w, h);
@@ -2815,7 +3583,7 @@ static void gui_damage(int head, int x, int y, int w, int h)
  * the overlays still older there are written into it */
 static void gui_flip(int page)
 {
-    if (DesktopLockOwner() != sched_current()) return;
+    if (DesktopLockOwner() != sched_current() || UmScanoutArmed()) return;
     VgpuScreen scr;
     if (!DisplayHeadScreen(0, &scr)) return;
     scr.only = page;
@@ -2839,6 +3607,7 @@ static KSpinLock  g_shown_lock = KSPINLOCK_INIT;
 static VgpuShown  g_shown;                    /* (w 0: nothing) */
 static VgpuScreen g_shown_scr;
 static int        g_shown_head;
+static bool       g_shown_busy;
 static Thread    *g_shown_thread;
 static volatile UINT32 g_shown_kick;
 
@@ -2853,46 +3622,109 @@ static void shown_thread(void *arg)
         VgpuScreen scr = g_shown_scr;
         int head = g_shown_head;
         g_shown.w = 0;
+        g_shown_busy = sh.w != 0;
         spin_unlock_irqrestore(&g_shown_lock, st);
         if (!sh.w) {
             sched_sleep_until(&g_shown_kick, sched_ticks() + 100);
             continue;
         }
-        VgpuPresentWait(sh.seq);
-        DesktopLockAlone();
-        VgpuScreenTouch(&scr, sh.x, sh.y, sh.w, sh.h);
-        DisplayHeadShow(head, sh.x, sh.y, sh.w, sh.h);
-        DesktopUnlockAlone();
+        if (VgpuPresentWait(sh.seq)) {
+            DesktopLockAlone();
+            if (!UmScanoutArmed() && !UmWmDisplayActive()) {
+                VgpuScreenTouch(&scr, sh.x, sh.y, sh.w, sh.h);
+                DisplayHeadShow(head, sh.x, sh.y, sh.w, sh.h);
+            }
+            DesktopUnlockAlone();
+        }
+        st = spin_lock_irqsave(&g_shown_lock);
+        g_shown_busy = false;
+        spin_unlock_irqrestore(&g_shown_lock, st);
     }
 }
+
+#if defined(NOVA_WM_SCENE_TEST) || defined(NOVA_WM_SCANOUT_DIAG) || defined(NOVA_WM_GL_SCANOUT_DIAG)
+bool UmGuiScanoutPrepare(void)
+{
+    IrqState st = spin_lock_irqsave(&g_gui_lock);
+    bool clean = true;
+    for (int i = 0; i < GUI_MAX_WINDOWS; i++)
+        if (g_win[i].used && g_win[i].ovl) { clean = false; break; }
+    spin_unlock_irqrestore(&g_gui_lock, st);
+    if (!clean) return false;
+    st = spin_lock_irqsave(&g_shown_lock);
+    clean = !g_shown.w && !g_shown_busy;
+    spin_unlock_irqrestore(&g_shown_lock, st);
+    return clean && (g_shown_thread ||
+           (g_shown_thread = sched_create_thread("present", shown_thread, NULL, PRIO_DESKTOP)));
+}
+
+/* A lifecycle handoff is about to repaint under the legacy rules. */
+void UmGuiScanoutClear(UmScanoutOwner owner)
+{
+    IrqState st = spin_lock_irqsave(&g_gui_lock);
+    GuiWin *g = win_by_id(owner.id);
+    if (g && g->proc && g->proc->pid == owner.pid) g->ovl_on = false;
+    spin_unlock_irqrestore(&g_gui_lock, st);
+}
+
+UmScanoutPaint UmGuiScanoutRepaint(UmScanoutOwner owner, UINT64 ticket)
+{
+    IrqState st = spin_lock_irqsave(&g_gui_lock);
+    GuiWin *g = win_by_id(owner.id);
+    const WND *w = gui_window(g);
+    bool present = w && g->proc && g->proc->pid == owner.pid && !g->proc->exited &&
+                   w->visible && !w->away && !w->minimized;
+    UmScanoutPaint result = UM_SCANOUT_WINDOW_GONE;
+    UINT32 tid = 0;
+    if (present) {
+        if (g->host || !g->bitmap || g->surface_generation != owner.surface) {
+            result = UM_SCANOUT_SURFACE_CHANGED;
+        } else if (g->head - g->tail >= GUI_QUEUE) {
+            result = UM_SCANOUT_PAINT_BUSY;
+        } else {
+            g->ovl_on = false;
+            enqueue_locked(g, WM_NOVA_REPAINT_CLIENT, 0, 0, 0, 0);
+            UmScanoutBitmapQueued(ticket);
+            tid = g->tid;
+            result = UM_SCANOUT_PAINT_QUEUED;
+        }
+    }
+    spin_unlock_irqrestore(&g_gui_lock, st);
+    if (tid) gui_wake(tid, WM_NOVA_REPAINT_CLIENT);
+    return result;
+}
+#endif
 
 /* (desktop lock) */
 static void shown_add(int head, const VgpuScreen *scr, const VgpuShown *sh)
 {
     if (sh->w <= 0 || sh->h <= 0) return;
     if (!g_shown_thread && !(g_shown_thread = sched_create_thread("present", shown_thread, NULL, PRIO_DESKTOP))) {
-        VgpuPresentWait(sh->seq);                 /* (no thread: here and now) */
+        if (!VgpuPresentWait(sh->seq)) return;    /* (no thread: here and now) */
         VgpuScreenTouch(scr, sh->x, sh->y, sh->w, sh->h);
         DisplayHeadShow(head, sh->x, sh->y, sh->w, sh->h);
         return;
     }
     IrqState st = spin_lock_irqsave(&g_shown_lock);
-    if (g_shown.w && g_shown_head == head && g_shown_scr.phys == scr->phys && g_shown_scr.stride == scr->stride &&
-        g_shown_scr.lines == scr->lines && g_shown_scr.pages == scr->pages && g_shown_scr.only == scr->only) {
+    if (g_shown.w && g_shown_head == head &&
+        g_shown_scr.phys == scr->phys && g_shown_scr.stride == scr->stride &&
+        g_shown_scr.lines == scr->lines && g_shown_scr.pages == scr->pages &&
+        g_shown_scr.only == scr->only && g_shown_scr.ram.binding == scr->ram.binding) {
         int x0 = g_shown.x < sh->x ? g_shown.x : sh->x, y0 = g_shown.y < sh->y ? g_shown.y : sh->y;
         int x1 = g_shown.x + g_shown.w, y1 = g_shown.y + g_shown.h;
         if (sh->x + sh->w > x1) x1 = sh->x + sh->w;
         if (sh->y + sh->h > y1) y1 = sh->y + sh->h;
         g_shown = (VgpuShown){ sh->seq, x0, y0, x1 - x0, y1 - y0 };
     } else {
-        if (g_shown.w) {                          /* (another screen's: done with first) */
+        if (g_shown.w) {    /* (another screen's: done with first) */
             VgpuShown was = g_shown;
             VgpuScreen ws = g_shown_scr;
             int wh = g_shown_head;
             spin_unlock_irqrestore(&g_shown_lock, st);
-            VgpuPresentWait(was.seq);
-            VgpuScreenTouch(&ws, was.x, was.y, was.w, was.h);
-            DisplayHeadShow(wh, was.x, was.y, was.w, was.h);
+            if (VgpuPresentWait(was.seq)) {
+                VgpuScreenTouch(&ws, was.x, was.y, was.w, was.h);
+                DisplayHeadShow(wh, was.x, was.y, was.w, was.h);
+            }
             st = spin_lock_irqsave(&g_shown_lock);
         }
         g_shown = *sh;
@@ -2913,23 +3745,41 @@ int UmGuiGpuPresent(UmProcess *p, UINT32 hwnd, struct VgpuBlob *src, const struc
     DesktopLockAlone();
     UINT64 t1 = rdtsc();
     GuiWin *g = win_by_hwnd(hwnd);
-    if (g && g->proc == p && g->wnd && w > 0 && h > 0) {
+    const WND *window = gui_window(g);
+    if (window && g->proc == p && w > 0 && h > 0) {
+        WmGeometryFence(window);
+        UmScanoutOwner owner = { g->id, p->pid, g->surface_generation };
         /* Where on the desktop: a frame of logical pixels where the program
          * says; one drawn at its bitmap's scale (a DPI-aware program on a
          * 192 DPI monitor, whose coordinates are not the desktop's) only as
          * the whole client area */
         int k = g->scale > 1 ? g->scale : 1, head;
-        GdiRect cr = WmClientRect(g->wnd), sr;
+        GdiRect cr = WmClientRect(window), sr;
         GdiRect rr = k == 1 ? RECT(x, y, w, h) : RECT(cr.x, cr.y, w / k, h / k);
-        if (g->ovl_off || (k > 1 && (w != g->cw * k || h != g->ch * k)) || !overlay_alone(g, rr, &head, &sr) ||
-            !DisplayHeadScreen(head, &scr)) {
+        if (g->ovl_off || (k > 1 && (w != g->cw * k || h != g->ch * k)) || !overlay_alone(g, window, rr, &head, &sr) ||
+            !DisplayHeadScreen(head, &scr) || (UmScanoutArmed() && (g->host || head != 0)) ||
+            !UmScanoutBeforeDirect(&scr, owner)) {
+            UmScanoutStopDirect(owner);
             g->ovl_on = false;                    /* (the GDI way from now: its bitmap is current again) */
         } else {
-            if (!g->ovl) g->ovl = VgpuOverlayCreate();
-            VgpuShown sh;
+            bool presented;
             scr.only = scr.front;                 /* (the other page: gui_flip) */
-            if (g->ovl && VgpuOverlayPresent(g->ovl, src, fr, w, h, &scr, sr.x, sr.y, sr.w, sr.h, &sh)) {
-                shown_add(head, &scr, &sh);
+            if (UmScanoutArmed()) {
+                VgpuDirectTicket ticket;
+                presented = !fr && VgpuDirectTry(src, w, h, &scr, sr.x, sr.y, sr.w, sr.h, &ticket);
+                if (presented) UmScanoutDirectSubmitted(owner, ticket, sr.x, sr.y, sr.w, sr.h);
+            } else {
+                if (!g->ovl) g->ovl = VgpuOverlayCreate();
+                VgpuShown sh;
+                presented = g->ovl && VgpuOverlayPresent(g->ovl, src, fr, w, h, &scr, sr.x, sr.y, sr.w, sr.h, &sh);
+                if (presented) {
+                    shown_add(head, &scr, &sh);
+#ifdef NOVA_WM_GL_SCANOUT_DIAG
+                    UmScanoutGlDiagnosticLegacy(&scr);
+#endif
+                }
+            }
+            if (presented) {
                 g->ovl_on = true;
                 g->ovl_r = rr;
                 g->ovl_dx = rr.x - cr.x; g->ovl_dy = rr.y - cr.y;
@@ -2937,8 +3787,10 @@ int UmGuiGpuPresent(UmProcess *p, UINT32 hwnd, struct VgpuBlob *src, const struc
                 g->ovl_s = sr;
                 g->ovl_stale = (UINT8)(((1u << scr.pages) - 1) & ~(1u << scr.front));
                 r = 0;
-            } else
+            } else {
+                UmScanoutStopDirect(owner);
                 g->ovl_on = false;
+            }
         }
     }
     DesktopUnlockAlone();
@@ -2962,6 +3814,7 @@ void UmGuiGpuStop(UmProcess *p, UINT32 hwnd)
     DesktopLockAlone();
     GuiWin *g = win_by_hwnd(hwnd);
     if (g && g->proc == p) {
+        UmScanoutStopDirect((UmScanoutOwner){ g->id, p->pid, g->surface_generation });
         g->ovl_off = true;
         if (g->ovl_on) {
             g->ovl_on = false;

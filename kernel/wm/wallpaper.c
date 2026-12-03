@@ -3,6 +3,9 @@
  */
 
 #include "wallpaper.h"
+#include "wallpaper_view.h"
+#include "platform.h"
+#include "../gdi/memory.h"
 #include "../gdi/png.h"
 #include "../mm/vmm.h"
 #include "../lib/string.h"
@@ -14,20 +17,23 @@
 
 #define DESKTOP_KEY  "User\\" UM_USER_SID "\\Control Panel\\Desktop"
 #define FILE_MAX     (32u << 20)          /* bigger PNGs are not decoded */
-#define THUMB_W      192
-#define THUMB_H      108
+#define THUMB_W      NOVA_WM_WALLPAPER_THUMB_WIDTH
+#define THUMB_H      NOVA_WM_WALLPAPER_THUMB_HEIGHT
 #define THUMBS_MAX   64
 
 /* The picture the desktop draws (desktop thread) */
 static char    g_path[RAMFS_PATH_MAX] = WALLPAPER_DEFAULT;
 static UINT32 *g_px;
 static int     g_w, g_h;
+static bool    g_opaque = true;
+static UINT64  g_adoption;                /* adopted decoded source, desktop lock */
 
 /* Work for the "wallpaper" thread and what it hands back, under g_lock */
 static KSpinLock g_lock;
 static char    g_want[RAMFS_PATH_MAX];    /* a picture to decode ("" none) */
 static UINT32 *g_new_px;                  /* ... decoded, for the desktop to take */
 static int     g_new_w, g_new_h;
+static bool    g_new_opaque;
 static bool    g_new;
 static volatile bool g_running;           /* the thread is running */
 static volatile bool g_changed;
@@ -61,29 +67,23 @@ static bool is_png(const RamNode *f)
     return !f->dir && n > 4 && ieq(f->name + n - 4, ".png");
 }
 
-/* A copy of the file at @path (the file-system lock is taken) */
-static char *snapshot(const char *path, UINT32 *size)
-{
-    char *copy = NULL;
-    FsLock();
-    RamNode *f = RamfsResolve(NULL, path);
-    if (f && !f->dir && RamfsLoad(f) && f->data && f->size && f->size <= FILE_MAX) {
-        copy = kmalloc(f->size);
-        if (copy) { memcpy(copy, f->data, f->size); *size = f->size; }
-    }
-    FsUnlock();
-    return copy;
-}
-
 static bool decode(const char *path, UINT32 **px, int *w, int *h)
 {
     UINT32 size = 0;
-    char *copy = snapshot(path, &size);
+    void *copy = WmReadAsset(path, FILE_MAX, &size);
     if (!copy) return false;
     bool ok = PngDecode(copy, size, px, w, h);
-    kfree(copy);
+    GdiFree(copy);
     if (!ok) kprintf("[WALLPAPER] %s: not a picture NovaOS can show\n", path);
     return ok;
+}
+
+static bool opaque_image(const UINT32 *pixels, int width, int height)
+{
+    size_t count = (size_t)width * height;
+    for (size_t i = 0; i < count; ++i)
+        if ((pixels[i] >> 24) != 255) return false;
+    return true;
 }
 
 /* @px (w x h) shrunk into a THUMB_W x THUMB_H picture, its middle cut to that shape */
@@ -143,9 +143,12 @@ static void worker(void *arg)
             UINT32 *px;
             int w, h;
             if (decode(path, &px, &w, &h)) {
+                bool opaque = opaque_image(px, w, h);
                 st = spin_lock_irqsave(&g_lock);
                 UINT32 *old = g_new ? g_new_px : NULL;
-                g_new_px = px; g_new_w = w; g_new_h = h; g_new = true;
+                g_new_px = px; g_new_w = w; g_new_h = h;
+                g_new_opaque = opaque;
+                g_new = true;
                 spin_unlock_irqrestore(&g_lock, st);
                 kfree(old);
                 g_changed = true;
@@ -187,6 +190,11 @@ static void kick(void)
 /* -----------------------------------------------------------------------
  * The wallpaper
  * ----------------------------------------------------------------------- */
+static void advance_adoption(void)
+{
+    if (++g_adoption == 0) ++g_adoption;
+}
+
 void WallpaperInit(void)
 {
     char v[RAMFS_PATH_MAX + 2];
@@ -200,6 +208,7 @@ void WallpaperInit(void)
         strcpy(g_path, WALLPAPER_DEFAULT);         /* (gone: the default) */
         decode(g_path, &g_px, &g_w, &g_h);
     }
+    if (g_px) advance_adoption();
 }
 
 const char *WallpaperCurrent(void) { return g_path; }
@@ -223,13 +232,15 @@ bool WallpaperChanged(void)
 }
 
 /* Take a picture the thread finished (desktop thread) */
-static void adopt(void)
+void WallpaperAdoptPending(void)
 {
     IrqState st = spin_lock_irqsave(&g_lock);
     UINT32 *px = g_new ? g_new_px : NULL, *old = NULL;
     if (g_new) {
         old = g_px;
         g_px = g_new_px; g_w = g_new_w; g_h = g_new_h;
+        g_opaque = g_new_opaque;
+        advance_adoption();
         g_new = false;
         g_new_px = NULL;
     }
@@ -237,28 +248,52 @@ static void adopt(void)
     if (px) kfree(old);
 }
 
-/* @px (w x h) filling @r, its middle cut to @r's shape */
-static void draw_cover(GdiRect r, const UINT32 *px, int w, int h)
+bool WallpaperAdoptionPending(void)
 {
-    int dw = r.w, dh = r.h;
-    if ((INT64)w * r.h > (INT64)h * r.w) dw = (int)((INT64)w * r.h / h);
-    else                                 dh = (int)((INT64)h * r.w / w);
-    GdiRect old = GdiClipRect();
-    int x0 = r.x > old.x ? r.x : old.x, y0 = r.y > old.y ? r.y : old.y;
-    int x1 = r.x + r.w < old.x + old.w ? r.x + r.w : old.x + old.w;
-    int y1 = r.y + r.h < old.y + old.h ? r.y + r.h : old.y + old.h;
-    if (x1 <= x0 || y1 <= y0) return;
-    GdiSetClip(RECT(x0, y0, x1 - x0, y1 - y0));
-    GdiDrawImage(RECT(r.x - (dw - r.w) / 2, r.y - (dh - r.h) / 2, dw, dh), px, w, h);
-    GdiSetClip(old);
+    IrqState st = spin_lock_irqsave(&g_lock);
+    bool pending = g_new;
+    spin_unlock_irqrestore(&g_lock, st);
+    return pending;
 }
 
-bool WallpaperDraw(GdiRect r)
+_Static_assert(PNG_MAX_DIM == NOVA_WM_WALLPAPER_MAX_DIM, "Wallpaper decoder dimension");
+_Static_assert(PNG_MAX_PIXELS * sizeof(UINT32) == NOVA_WM_WALLPAPER_MAX_BYTES, "Wallpaper decoder bytes");
+
+bool WallpaperDescribeAdopted(NovaWmWallpaperImage *out)
 {
-    adopt();
-    if (!g_px || r.w <= 0 || r.h <= 0) return false;
-    draw_cover(r, g_px, g_w, g_h);
+    if (!out || !g_px) return false;
+    *out = (NovaWmWallpaperImage){
+        .adoption = g_adoption, .width = (uint32_t)g_w, .height = (uint32_t)g_h,
+        .bytes = (uint32_t)((size_t)g_w * g_h * sizeof(UINT32)),
+    };
     return true;
+}
+
+bool WallpaperCopyAdopted(const NovaWmWallpaperImage *expected, size_t offset, void *out, size_t bytes)
+{
+    NovaWmWallpaperImage image;
+    if (!expected || !out || !bytes || bytes > NOVA_WM_WALLPAPER_SLICE_MAX ||
+        ((offset | bytes) % sizeof(UINT32)) ||
+        !WallpaperDescribeAdopted(&image) || expected->reserved ||
+        expected->adoption != image.adoption || expected->width != image.width ||
+        expected->height != image.height || expected->bytes != image.bytes ||
+        offset > image.bytes || bytes > image.bytes - offset)
+        return false;
+    memcpy(out, (const UINT8 *)g_px + offset, bytes);
+    return true;
+}
+
+void WallpaperDrawTheme(unsigned theme, GdiRect r, bool desktop)
+{
+    /* Keep adoption on the native Aurora paint path, including previews. */
+    if (r.w <= 0 || r.h <= 0) return;
+    if (theme == NOVA_WM_WALLPAPER_AURORA) {
+        WallpaperAdoptPending();
+        if (desktop && !g_opaque) GdiFillRect(r, 0);
+        WallpaperPaintTheme(theme, r, g_px, g_w, g_h);
+    } else {
+        WallpaperPaintTheme(theme, r, NULL, 0, 0);
+    }
 }
 
 /* -----------------------------------------------------------------------
@@ -325,7 +360,7 @@ bool WallpaperInstall(RamNode *src, char *path, int cap)
 /* -----------------------------------------------------------------------
  * Thumbnails
  * ----------------------------------------------------------------------- */
-bool WallpaperDrawThumb(RamNode *f, GdiRect r)
+const UINT32 *WallpaperThumb(RamNode *f)
 {
     char path[RAMFS_PATH_MAX];
     RamfsPath(f, path, sizeof(path));             /* "C:\..." */
@@ -337,8 +372,7 @@ bool WallpaperDrawThumb(RamNode *f, GdiRect r)
     for (i = 0; i < g_nthumbs; i++) if (!strcmp(g_thumbs[i].path, p)) break;
     if (i < g_nthumbs && (g_thumbs[i].size != f->size || g_thumbs[i].mtime != f->mtime) &&
         (g_thumbs[i].px || g_thumbs[i].failed)) {
-        /* (the file changed: make it again; only the desktop thread, this
-         * one, draws thumbnails) */
+        /* The desktop lock protects users of the old thumbnail. */
         stale = g_thumbs[i].px;
         g_thumbs[i].px = NULL;
         g_thumbs[i].failed = false;
@@ -356,8 +390,14 @@ bool WallpaperDrawThumb(RamNode *f, GdiRect r)
     spin_unlock_irqrestore(&g_lock, st);
     kfree(stale);
     if (queued) kick();
+    return px;
+}
+
+bool WallpaperDrawThumb(RamNode *f, GdiRect r)
+{
+    const UINT32 *px = WallpaperThumb(f);
     if (!px) return false;
-    draw_cover(r, px, THUMB_W, THUMB_H);
+    WallpaperPaintCover(r, px, THUMB_W, THUMB_H);
     return true;
 }
 

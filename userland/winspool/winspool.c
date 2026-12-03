@@ -150,6 +150,7 @@ static BOOL load_printer(const WCHAR *name, Printer *p)
     p->attributes = reg_dw(k, L"Attributes", PRINTER_ATTRIBUTE_LOCAL);
     p->priority = reg_dw(k, L"Priority", 1);
     p->status = reg_dw(k, L"Status", 0);
+    if (reg_dw(k, L"Pending Setup", 0)) p->status |= PRINTER_STATUS_INITIALIZING;
     RegCloseKey(k);
     return TRUE;
 }
@@ -796,7 +797,14 @@ SPLAPI HANDLE WINAPI AddPrinterW(LPWSTR server, DWORD level, LPBYTE buf)
     lock();
     LONG r = RegCreateKeyExW(HKEY_LOCAL_MACHINE, path, 0, NULL, 0, KEY_READ | KEY_WRITE, NULL, &k, &disp);
     if (!r && disp == REG_OPENED_EXISTING_KEY) { RegCloseKey(k); unlock(); SetLastError(ERROR_PRINTER_ALREADY_EXISTS); return NULL; }
-    if (!r) { store_printer(k, pi); RegCloseKey(k); }
+    if (!r) {
+        store_printer(k, pi);
+        if (wsame(pi->pDriverName, L"Microsoft IPP Class Driver") &&
+            (wprefix(pi->pPortName, L"ipp://") || wprefix(pi->pPortName, L"ipps://") ||
+             wprefix(pi->pPortName, L"http://") || wprefix(pi->pPortName, L"https://")))
+            set_dw(k, L"Pending Setup", 1);
+        RegCloseKey(k);
+    }
     unlock();
     if (r) { SetLastError((DWORD)r); return NULL; }
     HANDLE h = NULL;

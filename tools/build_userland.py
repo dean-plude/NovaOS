@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build NovaOS's Windows userland and embed it into the kernel.
 
-    tools/build_userland.py [--jobs N] OUT_DIR GENERATED_C KERNEL_SYSCALL_H
+    tools/build_userland.py [--jobs N] [--wm-surfaces-only] OUT_DIR GENERATED_C KERNEL_SYSCALL_H
     tools/build_userland.py --check      (load the DLL and program manifests only)
 
 Independent DLLs, programs and objects build concurrently: at most N
@@ -42,7 +42,7 @@ def parse_args(argv):
             if not a[7:].isdigit() or int(a[7:]) < 1:
                 raise SystemExit('--jobs takes a number of at least 1')
             jobs = int(a[7:])
-        elif a != '--check':
+        elif a not in ('--check', '--wm-surfaces-only'):
             pos.append(a)
     return pos, '--check' in argv, jobs
 
@@ -122,6 +122,7 @@ def cflags():
 #             and for a C++ program "force_include" (headers each file
 #             starts with, as Visual Studio's /FI), also from the
 #             repository root
+#   headers   additional repository-relative header dependencies for sources
 #   cflags    for a C++ program on the standard library: more compiler
 #             flags for it and its sources (e.g. a -D its tests build with)
 import json
@@ -201,6 +202,12 @@ def load_hook(name, path):
 
 DLLS = load_manifests()
 PROGRAMS = load_programs()
+wm_program = PROGRAMS['nova-wm']
+wm_source_set = 'surface_sources' if '--wm-surfaces-only' in sys.argv[1:] else 'migration_sources'
+wm_program['sources'] += wm_program[wm_source_set]
+if wm_source_set == 'surface_sources':
+    for program in ('nova-wm', 'explorer'):
+        PROGRAMS[program]['profile_cflags'] = ['-DNOVA_WM_SURFACES_ONLY']
 HOOKS = {n: load_hook(n, m['hook']) for n, m in DLLS.items() if m['hook']}
 XAML = load_hook('windows_ui_xaml', os.path.join(HERE, 'windows_ui_xaml', 'build.py'))
 for _p in PROGRAMS.values():                  # a program on XAML's sources is on the STL
@@ -551,12 +558,14 @@ def build_pass(arch, all_tasks):
                  '-c', os.path.join(progdir, src), '-o', obj])
         else:                                     # C (with a vendored C library's files, if any)
             top = os.path.dirname(HERE)
-            inc = [f for d in prog.get('include', []) for f in ('-I', os.path.join(top, d))]
+            inc = [f for d in prog.get('include', []) for f in ('-I', os.path.join(top, d))] + prog.get('profile_cflags', [])
             cc(os.path.join(progdir, src), obj, inc)
             srcs = [f for g in prog.get('sources', []) for f in sorted(glob.glob(os.path.join(top, g), recursive=True))]
             if srcs:
                 headers = [h for d in {os.path.dirname(f) for f in srcs} for h in glob.glob(os.path.join(d, '*.h'))]
-                objs += compile_many(srcs, odir, f'prog_{name}_', cflags() + inc, headers)
+                headers += [os.path.join(top, h) for h in prog.get('headers', [])]
+                prefix = f'prog_{name}_surfaces_' if prog.get('profile_cflags') else f'prog_{name}_'
+                objs += compile_many(srcs, odir, prefix, cflags() + inc, headers)
         res = []                                  # NAME.rc: resources (e.g. the icon)
         rc = os.path.join(progdir, name + '.rc')
         if os.path.exists(rc):
@@ -635,6 +644,7 @@ for record in records:
 # 3a0. fonts gdi32 draws text with (C:\Windows\Fonts)
 TP = os.path.join(os.path.dirname(HERE), 'third_party')
 for src, dst in [('inter/Inter-Regular.ttf', 'inter.ttf'), ('inter/Inter-Bold.ttf', 'interbd.ttf'),
+                 ('cascadia/CascadiaMono-Regular.ttf', 'cascadiamono.ttf'),
                  ('dejavu/DejaVuSansMono.ttf', 'dejavumono.ttf'), ('dejavu/DejaVuSansMono-Bold.ttf', 'dejavumonobd.ttf'),
                  ('noto/NotoSansArabic-Regular.ttf', 'notosansarabic.ttf'),
                  ('noto/NotoSansDevanagari-Regular.ttf', 'notosansdevanagari.ttf')]:

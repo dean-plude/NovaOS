@@ -12,6 +12,8 @@
 #define NOVA_BUILD_SHELL32
 #include <windows.h>
 #include <commctrl.h>
+#include <shellapi.h>
+#include "../../include/nova_gui_appbar.h"
 #include <winternl.h>
 
 #define S_OK_          ((HRESULT)0)
@@ -110,7 +112,18 @@ static const Folder *folder_by_csidl(int csidl)
 
 static HRESULT folder_path(const Folder *f, BOOL create, WCHAR *out)
 {
-    u2w(f->path, out, MAX_PATH);
+    if (f->csidl == CSIDL_RECENT) {
+        /* APPDATA is set from the launching account's profile. Keep Recent
+         * in that profile even when another account owns the legacy C: tree. */
+        DWORD length = GetEnvironmentVariableW(L"APPDATA", out, MAX_PATH);
+        static const WCHAR suffix[] = L"\\Recent";
+        if (length < 3 || length > MAX_PATH - sizeof(suffix) / sizeof(*suffix) ||
+            out[1] != L':' || out[2] != L'\\') return E_FAIL_;
+        if (out[length - 1] == L'\\') --length;
+        wcopy(out + length, suffix);
+    } else {
+        u2w(f->path, out, MAX_PATH);
+    }
     if ((create || f->create) && GetFileAttributesW(out) == INVALID_FILE_ATTRIBUTES && !create_dirs(out))
         return HR_WIN32(GetLastError());
     return S_OK_;
@@ -371,6 +384,7 @@ static int starts_with(const WCHAR *s, const char *prefix)
 
 NTSYSAPI NTSTATUS NTAPI NtOpenProcessToken(HANDLE p, ACCESS_MASK access, PHANDLE token);
 NTSYSAPI NTSTATUS NTAPI NtQueryInformationToken(HANDLE t, ULONG cls, PVOID buf, ULONG n, PULONG ret);
+BOOL shell_link_command(LPCWSTR file, LPWSTR target, LPWSTR args, int args_capacity, LPWSTR directory);
 
 /* The calling process's token's TOKEN_INFORMATION_CLASS @cls as a DWORD
  * (TokenElevationType 18, TokenElevation 20), or @dflt */
@@ -385,6 +399,24 @@ static DWORD token_dword(ULONG cls, DWORD dflt)
     return v;
 }
 
+static int append_quoted(WCHAR *line, int offset, int capacity, LPCWSTR argument)
+{
+    if (offset + 2 >= capacity) return -1;
+    line[offset++] = L'"';
+    while (*argument) {
+        int slashes = 0;
+        while (*argument == L'\\') { ++slashes; ++argument; }
+        if (!*argument || *argument == L'"') slashes *= 2;
+        if (*argument == L'"') ++slashes;
+        if (slashes >= capacity - offset - 2) return -1;
+        while (slashes-- > 0) line[offset++] = L'\\';
+        if (*argument) line[offset++] = *argument++;
+    }
+    line[offset++] = L'"';
+    line[offset] = 0;
+    return offset;
+}
+
 /* Run @file (a program, or a web address in the browser); 0, an SE_ERR_*
  * code, or ERROR_CANCELLED (No at UAC's prompt).
  * The "runas" verb runs it as administrator, as Windows' AppInfo service
@@ -394,49 +426,97 @@ static DWORD token_dword(ULONG cls, DWORD dflt)
 static int execute(LPCWSTR verb, LPCWSTR file, LPCWSTR params, LPCWSTR dir, HANDLE *proc)
 {
     WCHAR cmd[2048], prog[MAX_PATH];
+    WCHAR target[MAX_PATH], link_args[1800], link_dir[MAX_PATH];
+    WCHAR absolute[MAX_PATH];
+    WCHAR package_command[2 * MAX_PATH + 80];
+    LPCWSTR argument = NULL, option = NULL;
+    BOOL install = FALSE;
+    BOOL linked = ends_with(file, ".lnk");
+    if (linked) {
+        if (!shell_link_command(file, target, link_args, 1800, link_dir) || ends_with(target, ".lnk"))
+            return 2;                                             /* SE_ERR_FNF */
+        if (params && *params) {
+            unsigned used = wlen(link_args), extra = wlen(params);
+            if (extra >= 1799 - used) return 5;                    /* SE_ERR_ACCESSDENIED */
+            if (used) link_args[used++] = L' ';
+            wcopy(link_args + used, params);
+        }
+        file = target;
+        params = link_args;
+        if (link_dir[0]) dir = link_dir;
+    }
     int o = 0;
+    BOOL settings = starts_with(file, "ms-settings:");
+    DWORD attributes = settings ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(file);
     BOOL browser = starts_with(file, "http://") || starts_with(file, "https://") ||
                    ((ends_with(file, ".html") || ends_with(file, ".htm")) &&
-                    GetFileAttributesW(file) != INVALID_FILE_ATTRIBUTES);
-    if (browser) {
+                    attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY));
+    if (attributes != INVALID_FILE_ATTRIBUTES) {
+        DWORD length = GetFullPathNameW(file, MAX_PATH, absolute, NULL);
+        if (!length || length >= MAX_PATH) return 31;
+        file = absolute;
+    }
+    if (settings) {
+        wcopy(prog, L"C:\\Windows\\System32\\settings.exe");
+        argument = file;
+    } else if (browser) {
         u2w("C:\\Programs\\Mozilla Firefox\\core\\firefox.exe", prog, MAX_PATH);
         if (GetFileAttributesW(prog) == INVALID_FILE_ATTRIBUTES)
             u2w("C:\\Programs\\NetSurf\\netsurf.exe", prog, MAX_PATH);
         if (GetFileAttributesW(prog) == INVALID_FILE_ATTRIBUTES) return 31;   /* SE_ERR_NOASSOC */
-        params = file;
-    } else if (ends_with(file, ".exe") || ends_with(file, ".com") || !wlen(file) ||
-               GetFileAttributesW(file) == INVALID_FILE_ATTRIBUTES) {
+        for (LPCWSTR p = file; *p; ++p) if (*p == L'"') return 31;
+        argument = file;
+    } else if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        wcopy(prog, L"C:\\Windows\\System32\\fileexplorer.exe");
+        argument = file;
+    } else if (ends_with(file, ".exe") || ends_with(file, ".com") || attributes == INVALID_FILE_ATTRIBUTES) {
         if (wlen(file) >= MAX_PATH) return 2;
         wcopy(prog, file);                                  /* a program (searched like CreateProcess) */
+    } else if ((verb && !lstrcmpiW(verb, L"edit")) || ends_with(file, ".txt") || ends_with(file, ".md") || ends_with(file, ".log") ||
+               ends_with(file, ".ini") || ends_with(file, ".c") || ends_with(file, ".h")) {
+        wcopy(prog, L"C:\\Windows\\System32\\notepad.exe");
+        argument = file;
+    } else if (ends_with(file, ".png") || ends_with(file, ".ico") || ends_with(file, ".cur")) {
+        wcopy(prog, L"C:\\Windows\\System32\\photos.exe");
+        argument = file;
+    } else if (ends_with(file, ".msi")) {
+        wcopy(prog, L"C:\\Windows\\System32\\msiexec.exe");
+        argument = file;
+        option = L" /i";
+        install = TRUE;
+    } else if (ends_with(file, ".appx") || ends_with(file, ".msix")) {
+        wcopy(prog, L"C:\\Windows\\System32\\terminal.exe");
+        wcopy(package_command, L"C:\\Windows\\System32\\appx.exe install ");
+        if (append_quoted(package_command, wlen(package_command), sizeof(package_command) / sizeof(WCHAR), file) < 0)
+            return 31;
+        argument = package_command;
+        option = L" --command";
+        install = TRUE;
     } else {
         return 31;                                          /* documents: no associations are registered */
     }
     cmd[o++] = '"';
     for (const WCHAR *c = prog; *c && o < 1500; c++) cmd[o++] = *c;
     cmd[o++] = '"';
-    if (params && *params) {
-        cmd[o++] = ' ';
-        if (browser) {
-            /* One argument even when a local HTML path contains spaces.
-             * Reject embedded quotes and oversize input rather than launch
-             * a truncated URL or append unintended browser switches. */
-            if (wlen(params) > (unsigned)(2040 - o - 2)) return 31;
-            cmd[o++] = '"';
-            for (const WCHAR *c = params; *c; c++) {
-                if (*c == '"') return 31;
-                cmd[o++] = *c;
-            }
-            cmd[o++] = '"';
-        } else {
-            for (const WCHAR *c = params; *c && o < 2040; c++) cmd[o++] = *c;
+    if (argument) {
+        if (option) {
+            wcopy(cmd + o, option);
+            o += wlen(option);
         }
+        cmd[o++] = ' ';
+        o = append_quoted(cmd, o, sizeof(cmd) / sizeof(WCHAR), argument);
+        if (o < 0) return 31;
+    } else if (params && *params) {
+        cmd[o++] = ' ';
+        if (linked && wlen(params) > 2040 - o) return 5;
+        for (const WCHAR *c = params; *c && o < 2040; c++) cmd[o++] = *c;
     }
     cmd[o] = 0;
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     for (unsigned i = 0; i < sizeof(si); i++) ((BYTE *)&si)[i] = 0;
     si.cb = sizeof(si);
-    BOOL elevate = verb && !lstrcmpiW(verb, L"runas") && !token_dword(20 /* TokenElevation */, 0);
+    BOOL elevate = (install || (verb && !lstrcmpiW(verb, L"runas"))) && !token_dword(20 /* TokenElevation */, 0);
     if (!CreateProcessW(0, cmd, 0, 0, FALSE, elevate ? CREATE_SUSPENDED : 0, 0, dir, &si, &pi)) {
         DWORD e = GetLastError();
         if (e == ERROR_ELEVATION_REQUIRED) return ERROR_CANCELLED;   /* (No at the prompt its manifest raised) */
@@ -476,26 +556,20 @@ SHSTDAPI_(HINSTANCE) ShellExecuteA(HWND hwnd, LPCSTR verb, LPCSTR file, LPCSTR p
     return ShellExecuteW(hwnd, verb ? v : 0, f, params ? p : 0, dir ? d : 0, show);
 }
 
-typedef struct {
-    DWORD cbSize; ULONG fMask; HWND hwnd; LPCWSTR lpVerb, lpFile, lpParameters, lpDirectory; int nShow;
-    HINSTANCE hInstApp; void *lpIDList; LPCWSTR lpClass; HANDLE hkeyClass; DWORD dwHotKey;
-    HANDLE hIcon; HANDLE hProcess;
-} SHELLEXECUTEINFOW;
-
 SHSTDAPI_(BOOL) ShellExecuteExW(SHELLEXECUTEINFOW *info)
 {
     WCHAR path[MAX_PATH];
     LPCWSTR file = info->lpFile;
-    if ((info->fMask & 0x04 /* SEE_MASK_IDLIST */) && info->lpIDList && SHGetPathFromIDListW(info->lpIDList, path)) file = path;
+    if ((info->fMask & SEE_MASK_IDLIST) && info->lpIDList && SHGetPathFromIDListW(info->lpIDList, path)) file = path;
     HANDLE proc = 0;
     int e = execute(info->lpVerb, file ? file : (const WCHAR[]){ 0 }, info->lpParameters, info->lpDirectory, &proc);
     info->hInstApp = (HINSTANCE)(ULONG_PTR)(e == ERROR_CANCELLED ? 5 : e ? e : 42);
     if (e) {
-        SetLastError(e == 31 ? 1155 /* ERROR_NO_ASSOCIATION */ : e == 2 ? ERROR_FILE_NOT_FOUND : e == 3 ? ERROR_PATH_NOT_FOUND :
+        SetLastError(e == 31 ? ERROR_NO_ASSOCIATION : e == 2 ? ERROR_FILE_NOT_FOUND : e == 3 ? ERROR_PATH_NOT_FOUND :
                      e == ERROR_CANCELLED ? ERROR_CANCELLED : ERROR_ACCESS_DENIED);
         return FALSE;
     }
-    if (info->fMask & 0x40 /* SEE_MASK_NOCLOSEPROCESS */) info->hProcess = proc;
+    if (info->fMask & SEE_MASK_NOCLOSEPROCESS) info->hProcess = proc;
     else if (proc) CloseHandle(proc);
     return TRUE;
 }
@@ -657,7 +731,6 @@ SHSTDAPI_(int) SHFileOperationA(SHFILEOPSTRUCTA *op)
 /* -----------------------------------------------------------------------
  * File information (no icons: programs draw their own)
  * ----------------------------------------------------------------------- */
-typedef struct { HICON hIcon; int iIcon; DWORD dwAttributes; WCHAR szDisplayName[MAX_PATH]; WCHAR szTypeName[80]; } SHFILEINFOW;
 
 HIMAGELIST sys_image_list(int small);
 int sys_icon_index(const WCHAR *path, DWORD attrs);
@@ -741,8 +814,21 @@ SHSTDAPI_(UINT) ExtractIconExA(LPCSTR file, int i, HICON *large, HICON *small, U
     (void)file;
     return ExtractIconExW(NULL, i, large, small, n);
 }
-/* No taskbar app bars (GTK asks whether the taskbar auto-hides) */
-SHSTDAPI_(UINT_PTR) SHAppBarMessage(DWORD msg, void *data) { (void)msg; (void)data; return 0; }
+__declspec(dllimport) BOOL WINAPI NovaAppBarCall(HWND h, DWORD op, UINT edge, UINT callback, RECT *rect);
+
+SHSTDAPI_(UINT_PTR) SHAppBarMessage(DWORD msg, PAPPBARDATA data)
+{
+    if (!data || data->cbSize < sizeof(*data)) return 0;
+    DWORD op;
+    switch (msg) {
+    case ABM_NEW:      op = NOVA_APPBAR_NEW; break;
+    case ABM_REMOVE:   op = NOVA_APPBAR_REMOVE; break;
+    case ABM_QUERYPOS: op = NOVA_APPBAR_QUERYPOS; break;
+    case ABM_SETPOS:   op = NOVA_APPBAR_SETPOS; break;
+    default: return 0;
+    }
+    return NovaAppBarCall(data->hWnd, op, data->uEdge, data->uCallbackMessage, &data->rc);
+}
 SHSTDAPI_(HICON) ExtractAssociatedIconW(HINSTANCE h, LPWSTR path, WORD *i) { (void)h; (void)path; (void)i; return 0; }
 
 /* -----------------------------------------------------------------------
@@ -850,7 +936,6 @@ SHSTDAPI_(BOOL) SHChangeNotifyDeregister(ULONG id)
         if (InterlockedCompareExchange(&g_notify_live[i], 0, (LONG)id) == (LONG)id) return TRUE;
     return FALSE;
 }
-SHSTDAPI_(void) SHAddToRecentDocs(UINT flags, LPCVOID pv) { (void)flags; (void)pv; }
 SHSTDAPI_(BOOL) IsUserAnAdmin(void) { return token_dword(20 /* TokenElevation */, 0) != 0; }   /* elevated? */
 SHSTDAPI_(HRESULT) SHQueryRecycleBinW(LPCWSTR root, void *info)
 {

@@ -186,7 +186,7 @@ failed and the rest run).
 The exit status is the number of failed tests (0: all passed), so CI can
 gate on it.  --summary appends a Markdown table (GitHub's step summary).
 """
-import argparse, copy, os, re, shutil, socket, struct, subprocess, sys, tempfile, time
+import argparse, copy, os, re, shutil, socket, struct, subprocess, sys, tempfile, time, wave
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from novarun import Nova, ROOT, qemu_binary
@@ -245,7 +245,10 @@ def tones(*hz, wav=None, only=False):
             if not os.path.exists(path):
                 return f'QEMU wrote no {wav}'
             shutil.copy(path, OUT)
-        segs = wavcheck.segments(path)
+        try:
+            segs = wavcheck.segments(path)
+        except (OSError, EOFError, wave.Error) as e:
+            return f'unreadable WAV recording: {e}'
         heard = [s[3] for s in segs if s[1] >= 300]
         want = list(hz)
         for h in heard:
@@ -1460,7 +1463,7 @@ def main():
                    if getattr(t.check, 'needs_mic', False)]
         tests = [t for t in tests if not getattr(t.check, 'needs_mic', False)]
     elif a.suite == 'core':                                 # the microphone's tone
-        import math, struct, wave
+        import math, struct
         rec = os.path.join(work, 'mic.wav')
         with wave.open(rec, 'wb') as w:
             w.setnchannels(2)

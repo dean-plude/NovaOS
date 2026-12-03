@@ -1999,7 +1999,8 @@ K32 BOOL WINAPI GetNumberOfConsoleMouseButtons(LPDWORD n) { *n = 2; return TRUE;
  * separate threads carrying its byte streams to and from the host's pipes.
  * ----------------------------------------------------------------------- */
 #define PSEUDO_MAGIC 0x4350594Eu
-enum { CON_PSEUDO_CREATE = 32, CON_PSEUDO_RESIZE, CON_PSEUDO_INPUT, CON_PSEUDO_OUTPUT, CON_PSEUDO_EOF };   /* (kernel/um/um_syscall.c) */
+enum { CON_PSEUDO_CREATE = 32, CON_PSEUDO_RESIZE, CON_PSEUDO_INPUT, CON_PSEUDO_OUTPUT,
+       CON_PSEUDO_EOF, CON_PSEUDO_VERIFY };   /* (kernel/um/um_syscall.c) */
 
 typedef struct {
     DWORD magic;
@@ -2074,18 +2075,9 @@ static void pseudo_close_handles(PseudoConsole *p)
     if (p->output) CloseHandle(p->output);
 }
 
-K32 HRESULT WINAPI CreatePseudoConsole(COORD size, HANDLE in, HANDLE out, DWORD flags, HPCON *pc)
+/* Takes ownership of the supplied console handle. */
+static HRESULT pseudo_start(HANDLE console, HANDLE in, HANDLE out, HPCON *pc)
 {
-    if (pc) *pc = 0;
-    if (!pc || size.X <= 0 || size.Y <= 0 || (flags & ~1u) ||
-        GetFileType(in) != FILE_TYPE_PIPE || GetFileType(out) != FILE_TYPE_PIPE)
-        return E_INVALIDARG;
-
-    ULONG packed = (USHORT)size.X | (ULONG)(USHORT)size.Y << 16;
-    HANDLE console = 0;
-    NTSTATUS s = NtNovaConsole(0, CON_PSEUDO_CREATE, &console, packed, 0);
-    if (!NT_SUCCESS(s)) return HRESULT_FROM_WIN32(RtlNtStatusToDosError(s));
-
     PseudoConsole *p = zalloc(sizeof(*p));
     if (!p) { CloseHandle(console); return E_OUTOFMEMORY; }
     p->magic = PSEUDO_MAGIC;
@@ -2118,6 +2110,7 @@ K32 HRESULT WINAPI CreatePseudoConsole(COORD size, HANDLE in, HANDLE out, DWORD 
         DWORD error = GetLastError();
         pseudo_release(p);
         __atomic_store_n(&p->closing, 1, __ATOMIC_RELEASE);
+        NtNovaConsole(console, CON_PSEUDO_EOF, 0, 1, 0);
         if (p->input) { CloseHandle(p->input); p->input = 0; }
         if (p->in_console) { CloseHandle(p->in_console); p->in_console = 0; }
         if (p->console) { CloseHandle(p->console); p->console = 0; }
@@ -2127,6 +2120,36 @@ K32 HRESULT WINAPI CreatePseudoConsole(COORD size, HANDLE in, HANDLE out, DWORD 
     CloseHandle(t);
     *pc = (HPCON)p;
     return S_OK;
+}
+
+K32 HRESULT WINAPI CreatePseudoConsole(COORD size, HANDLE in, HANDLE out, DWORD flags, HPCON *pc)
+{
+    if (pc) *pc = 0;
+    if (!pc || size.X <= 0 || size.Y <= 0 || (flags & ~1u) ||
+        GetFileType(in) != FILE_TYPE_PIPE || GetFileType(out) != FILE_TYPE_PIPE)
+        return E_INVALIDARG;
+
+    ULONG packed = (USHORT)size.X | (ULONG)(USHORT)size.Y << 16;
+    HANDLE console = 0;
+    NTSTATUS s = NtNovaConsole(0, CON_PSEUDO_CREATE, &console, packed, 0);
+    if (!NT_SUCCESS(s)) return HRESULT_FROM_WIN32(RtlNtStatusToDosError(s));
+    return pseudo_start(console, in, out, pc);
+}
+
+/* Private Terminal host entry point. The broker populated this process's
+ * handle table; the ordinary ConPTY pipe pumps serve the existing console. */
+K32 HRESULT WINAPI NovaAdoptPseudoConsole(HANDLE console, HANDLE in, HANDLE out, HPCON *pc)
+{
+    if (pc) *pc = 0;
+    if (!pc || GetFileType(in) != FILE_TYPE_PIPE || GetFileType(out) != FILE_TYPE_PIPE)
+        return E_INVALIDARG;
+    NTSTATUS s = NtNovaConsole(console, CON_PSEUDO_VERIFY, 0, 0, 0);
+    if (!NT_SUCCESS(s)) return HRESULT_FROM_WIN32(RtlNtStatusToDosError(s));
+    HANDLE owned;
+    HANDLE self = GetCurrentProcess();
+    if (!DuplicateHandle(self, console, self, &owned, 0, FALSE, DUPLICATE_SAME_ACCESS))
+        return HRESULT_FROM_WIN32(GetLastError());
+    return pseudo_start(owned, in, out, pc);
 }
 
 K32 HRESULT WINAPI ResizePseudoConsole(HPCON h, COORD size)

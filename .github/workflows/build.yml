@@ -60,7 +60,8 @@ jobs:
       if: inputs.release
     - name: Build NovaOS
       run: |-
-        cmake -S . -B build -G "Unix Makefiles"
+        # The existing regression jobs drive the transitional Terminal's serial protocol.
+        cmake -S . -B build -G "Unix Makefiles" -DNOVA_WM_SURFACES_ONLY=OFF
         # kernel_build's output goes to its log files, so every 10 minutes
         # name the compiles that have run longest (a stuck one shows here)
         ( while sleep 600; do

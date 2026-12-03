@@ -79,6 +79,12 @@ bool DisplaySetMode(int w, int h);
  * memory page that is not on screen (same geometry as the visible one),
  * and DisplayFlip() puts it on screen. */
 bool    DisplayCanFlip(void);
+/* The diagnostic WM grant drives only the software VBE path. */
+bool    DisplayCanTestWmGrant(void);
+/* Copy-only presentation on a bounded software primary, without a VRAM grant. */
+bool    DisplayCanPresentWmScene(void);
+/* Exact two-head QEMU VGA / secondary-vga profile, under DesktopLock. */
+bool    DisplayCanTestWmVirtualGrant(void);
 UINT32 *DisplayBackPage(void);
 void    DisplayFlip(void);
 
@@ -114,6 +120,18 @@ void DisplayHeadDamage(int head, int x, int y, int w, int h);
  * pages when flipping, a further DISPI adapter's video memory, or a virtio
  * GPU output's picture): where, in @s */
 bool DisplayHeadScreen(int head, VgpuScreen *s);
+#ifdef NOVA_WM_SCENE_TEST
+/* Verified desktop-scene software output under DesktopLock. */
+bool DisplaySceneRamPrimary(VgpuSceneOutput *output);
+bool DisplaySceneRamDamage(const VgpuSceneOutput *output, int x, int y, int w, int h);
+#endif
+#ifdef NOVA_WM_SCANOUT_DIAG
+/* Primary RAM scanout eligible for the one-active-head software diagnostic. */
+bool DisplayDiagnosticRamPrimary(VgpuScreen *screen);
+#endif
+#ifdef NOVA_WM_GL_PROBE
+bool DisplayGlWriterPrimary(VgpuScreen *screen);
+#endif
 /* That memory changed in a rectangle the display was not told of: show it */
 void DisplayHeadShow(int head, int x, int y, int w, int h);
 /* Called with each rectangle of a head's screen that was drawn, before it

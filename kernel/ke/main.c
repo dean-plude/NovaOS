@@ -413,6 +413,7 @@ void __attribute__((noreturn)) KiSystemStartup(const BootInfo *info_phys)
     PciInitialize();
     PnpInit();                            /* the Plug and Play device tree: root, PCI functions */
     AcpiInitialize(rsdp);                 /* power-off, reset, the power button; MADT for SMP */
+    UpdateDeviceInit();
     UpdateBootWatch();                    /* an update's first start: the watchdogs (fs/update.h; WDAT needs ACPI) */
     IoApicInit();                         /* (masked; the SCI is routed when the interpreter loads) */
     AmlInitialize();                      /* the AML interpreter (a thread): batteries, buttons */
@@ -425,6 +426,7 @@ void __attribute__((noreturn)) KiSystemStartup(const BootInfo *info_phys)
     UpdateBootProgress("the disks");
     if (!NetInitialize())
         kprintf("[NET] No network (no supported adapter)\n");
+    NetConfigDeviceInit();
     AudioInit();                          /* HD Audio and the system mixer */
     UpdateBootProgress("the network and sound");
 

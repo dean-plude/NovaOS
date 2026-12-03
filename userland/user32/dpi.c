@@ -540,6 +540,18 @@ void dpi_rect_to_proc(RECT *r)
     SetRect(r, a.x, a.y, a.x + w * k, a.y + h * k);
 }
 
+void dpi_rect_to_logical(RECT *r)
+{
+    int m = thread_mode(NULL);
+    if (m == DPI_UNAWARE) return;
+    have();
+    POINT a = { r->left, r->top };
+    int k = m == DPI_SYSTEM_AWARE ? sys_k() : g_mon[mon_at(m, a, 0)].d;
+    int w = (r->right - r->left) / k, h = (r->bottom - r->top) / k;
+    to_logical(m, &a);
+    SetRect(r, a.x, a.y, a.x + w, a.y + h);
+}
+
 /* Monitor @i's rectangle and work area for this thread (display.c) */
 void dpi_monitor_to_proc(int i, RECT *r, RECT *work)
 {

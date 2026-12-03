@@ -48,9 +48,12 @@
 #include "../mm/vmm.h"
 #include "../fs/ramfs.h"
 #include "../fs/fsec.h"
+#include "../gdi/memory.h"
+#include "../gdi/png.h"
 #include "../net/tls.h"
 #include "monocypher.h"
 #include "../wm/logon.h"
+#include "../wm/consent.h"
 
 #define ST_SUCCESS              0x00000000u
 #define ST_INVALID_PARAMETER    0xC000000Du
@@ -397,30 +400,44 @@ bool um_account_rename(UINT32 rid, const char *name)
     return true;
 }
 
-/* The account type (Settings, Accounts): the last administrator stays one */
-UINT32 um_account_set_flags(UINT32 rid, UINT32 flags)
+/* The caller holds g_lock through both the last-administrator check and the mutation. */
+static UINT32 may_remove_admin_locked(void)
+{
+    UmAccount *all = kmalloc(sizeof(UmAccount) * MAX_ACCOUNTS);
+    if (!all) return ST_NO_MEMORY;
+    int n = list_locked(all, MAX_ACCOUNTS), admins = 0;
+    for (int i = 0; i < n; i++)
+        if ((all[i].flags & UM_ACCT_ADMIN) && !(all[i].flags & UM_ACCT_DISABLED)) admins++;
+    kfree(all);
+    return admins > 1 ? ST_SUCCESS : ST_LAST_ADMIN;
+}
+
+static UINT32 set_account_flags(UINT32 rid, UINT32 flags, bool keep_disabled)
 {
     UmAccount a;
+    um_lock(&g_lock);
+    ensure_first();
+    if (!read_account(rid, &a)) { um_unlock(&g_lock); return ST_NO_SUCH_USER; }
     flags &= UM_ACCT_ADMIN | UM_ACCT_DISABLED;
-    if (!um_account_get(rid, &a)) return ST_NO_SUCH_USER;
+    if (keep_disabled) flags = (flags & UM_ACCT_ADMIN) | (a.flags & UM_ACCT_DISABLED);
     bool was = (a.flags & UM_ACCT_ADMIN) && !(a.flags & UM_ACCT_DISABLED);
     bool stays = (flags & UM_ACCT_ADMIN) && !(flags & UM_ACCT_DISABLED);
     if (was && !stays) {
-        UmAccount *all = kmalloc(sizeof(UmAccount) * MAX_ACCOUNTS);
-        if (!all) return ST_NO_MEMORY;
-        int n = um_accounts_list(all, MAX_ACCOUNTS), admins = 0;
-        for (int i = 0; i < n; i++) if ((all[i].flags & UM_ACCT_ADMIN) && !(all[i].flags & UM_ACCT_DISABLED)) admins++;
-        kfree(all);
-        if (admins <= 1) return ST_LAST_ADMIN;
+        UINT32 status = may_remove_admin_locked();
+        if (status) { um_unlock(&g_lock); return status; }
     }
     char k[96];
     users_key(rid, k, sizeof(k));
-    um_lock(&g_lock);
     um_registry_set_dword(k, "Flags", flags);
     um_unlock(&g_lock);
     kprintf("[ACCT] %s is now %s%s\n", a.name, (flags & UM_ACCT_ADMIN) ? "an administrator" : "a standard user",
             (flags & UM_ACCT_DISABLED) ? " (disabled)" : "");
     return ST_SUCCESS;
+}
+
+UINT32 um_account_set_flags(UINT32 rid, UINT32 flags)
+{
+    return set_account_flags(rid, flags, false);
 }
 
 bool um_account_picture(UINT32 rid, char *path, int cap)
@@ -451,19 +468,19 @@ static void delete_tree(RamNode *dir)
 UINT32 um_account_delete(UINT32 rid)
 {
     UmAccount a;
-    if (!um_account_get(rid, &a)) return ST_NO_SUCH_USER;
-    if (rid == um_session_rid() || um_session_signed_in(rid)) return ST_ACCESS_DENIED;   /* (signed in) */
-    if (a.flags & UM_ACCT_ADMIN) {
-        UmAccount *all = kmalloc(sizeof(UmAccount) * MAX_ACCOUNTS);
-        if (!all) return ST_NO_MEMORY;
-        int n = um_accounts_list(all, MAX_ACCOUNTS), admins = 0;
-        for (int i = 0; i < n; i++) if ((all[i].flags & UM_ACCT_ADMIN) && !(all[i].flags & UM_ACCT_DISABLED)) admins++;
-        kfree(all);
-        if (admins <= 1) return ST_LAST_ADMIN;
+    um_session_rid();
+    um_lock(&g_lock);
+    ensure_first();
+    if (!read_account(rid, &a)) { um_unlock(&g_lock); return ST_NO_SUCH_USER; }
+    bool signed_in = rid == __atomic_load_n(&g_session_rid, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < g_nsigned; i++) signed_in |= g_signed[i] == rid;
+    if (signed_in) { um_unlock(&g_lock); return ST_ACCESS_DENIED; }
+    if ((a.flags & UM_ACCT_ADMIN) && !(a.flags & UM_ACCT_DISABLED)) {
+        UINT32 status = may_remove_admin_locked();
+        if (status) { um_unlock(&g_lock); return status; }
     }
     char k[96];
     users_key(rid, k, sizeof(k));
-    um_lock(&g_lock);
     um_registry_delete_tree(k);
     um_unlock(&g_lock);
     char sid[48], pk[160];
@@ -680,7 +697,63 @@ bool um_account_signin_required(void)
 enum {
     ACCT_LIST, ACCT_GET, ACCT_FIND, ACCT_ADD, ACCT_DELETE, ACCT_SET_PASSWORD, ACCT_CHANGE_PASSWORD,
     ACCT_LOGON, ACCT_LOAD_PROFILE, ACCT_LOCK, ACCT_DELETE_PROFILE, ACCT_SESSION, ACCT_SIGN_OUT, ACCT_SESSIONS, ACCT_ELEVATE,
+    ACCT_SET_ADMIN, ACCT_SET_OWN_PICTURE, ACCT_SELECT_SIGN_IN,
 };
+
+/* A caller may update only its own interactive account, with a decoded
+ * image already in the stock picker directory. No caller-supplied path
+ * or account identifier reaches the registry. */
+static UINT32 set_own_account_picture(UINT64 request, UINT64 size)
+{
+    UmProcess *caller = UmCurrent();
+    UINT32 rid = um_caller_rid();
+    if (!caller || !rid || caller->session != rid || um_session_rid() != rid || LogonActive())
+        return ST_ACCESS_DENIED;
+    char leaf[96];
+    if (!request || size != sizeof(leaf)) return ST_INVALID_PARAMETER;
+    if (!NT_SUCCESS(CopyFromUser(leaf, (const void *)(uintptr_t)request, sizeof(leaf))))
+        return ST_ACCESS_VIOLATION;
+    if (!leaf[0]) {
+        um_account_set_picture(rid, "");
+        return ST_SUCCESS;
+    }
+    static const char directory[] = "\\Windows\\Web\\Wallpaper";
+    static const char prefix[] = "C:\\Windows\\Web\\Wallpaper\\";
+    char path[96];
+    size_t len = strnlen(leaf, sizeof(leaf));
+    if (len <= 4 || len + sizeof(prefix) > sizeof(path) || !ieq(leaf + len - 4, ".png"))
+        return ST_INVALID_PARAMETER;
+    for (size_t i = 0; i < len; ++i) {
+        UINT8 c = (UINT8)leaf[i];
+        if (c < 32 || c == 127 || c == '/' || c == '\\' || c == ':') return ST_INVALID_PARAMETER;
+    }
+
+    void *bytes = NULL;
+    UINT32 count = 0;
+    FsLock();
+    RamNode *parent = RamfsResolve(NULL, directory);
+    RamNode *file = parent && parent->dir ? RamfsFind(parent, leaf) : NULL;
+    if (file && !file->dir && !file->pending && ieq(leaf, file->name) && file->size <= (32u << 20) &&
+        RamfsLoad(file) && file->data && PngIsPng(file->data, file->size)) {
+        bytes = GdiAlloc(file->size);
+        if (bytes) {
+            count = file->size;
+            memcpy(bytes, file->data, count);
+            ksnprintf(path, sizeof(path), "C:%s\\%s", directory, file->name);
+        }
+    }
+    FsUnlock();
+    if (!bytes) return ST_INVALID_PARAMETER;
+    UINT32 *pixels = NULL;
+    int width, height;
+    bool png = PngDecode(bytes, count, &pixels, &width, &height);
+    GdiFree(bytes);
+    GdiFree(pixels);
+    if (!png) return ST_INVALID_PARAMETER;
+    if (um_session_rid() != rid || LogonActive()) return ST_ACCESS_DENIED;
+    um_account_set_picture(rid, path);
+    return ST_SUCCESS;
+}
 
 /* ACCT_ELEVATE (shell32's "runas", Windows' AppInfo service): in_p is a
  * handle to a process the caller created suspended; UAC's prompt
@@ -695,6 +768,7 @@ static UINT32 elevate_child(UINT64 h)
     if (!c || c == me) { if (c && ob) um_ob_unref(ob); return 0xC0000008u; }     /* STATUS_INVALID_HANDLE */
     UINT32 st = ST_SUCCESS;
     if (c->parent_pid != me->pid || c->exited) st = ST_ACCESS_DENIED;          /* (only a child of its own, not yet ended) */
+    if (um_console_desktop_hosted(c->con)) st = ST_ACCESS_DENIED;             /* already exposed to a medium host */
     char path[RAMFS_PATH_MAX + 64];
     path[0] = 0;
     if (!st) {
@@ -750,8 +824,15 @@ static UINT32 give(UINT64 out, UINT64 cap, const void *data, UINT32 len, UINT64 
 
 static UINT64 sys_nova_account(UINT64 op, UINT64 in_p, UINT64 in_len, UINT64 out_p)
 {
-    UINT64 out_len = um_stack_arg(5), ret = um_stack_arg(6);
+    /* The Win32 ABI passes lengths as ULONG. Its stack slots can still
+     * contain the high word from an earlier pointer argument. */
+    op = (UINT32)op;
+    in_len = (UINT32)in_len;
+    UINT32 out_len = (UINT32)um_stack_arg(5);
+    UINT64 ret = um_stack_arg(6);
     if (op == ACCT_ELEVATE) return elevate_child(in_p);
+    if (op == ACCT_SET_OWN_PICTURE)
+        return !out_p && !out_len && !ret ? set_own_account_picture(in_p, in_len) : ST_INVALID_PARAMETER;
     AcctRequest *rq = kzalloc(sizeof(*rq));
     if (!rq) return ST_NO_MEMORY;
     UINT32 st = ST_SUCCESS;
@@ -794,6 +875,10 @@ static UINT64 sys_nova_account(UINT64 op, UINT64 in_p, UINT64 in_len, UINT64 out
     }
     case ACCT_DELETE:
         st = !admin ? ST_ACCESS_DENIED : um_account_delete(rq->rid);
+        break;
+    case ACCT_SET_ADMIN:
+        st = !admin ? ST_ACCESS_DENIED :
+             (rq->flags & ~UM_ACCT_ADMIN) ? ST_INVALID_PARAMETER : set_account_flags(rq->rid, rq->flags, true);
         break;
     case ACCT_DELETE_PROFILE:
         st = !admin ? ST_ACCESS_DENIED : um_account_delete_profile(rq->rid);
@@ -848,6 +933,18 @@ static UINT64 sys_nova_account(UINT64 op, UINT64 in_p, UINT64 in_len, UINT64 out
         UINT32 rids[MAX_SESSIONS];
         int n = um_sessions(rids, MAX_SESSIONS);
         st = give(out_p, out_len, rids, (UINT32)(n * sizeof(UINT32)), ret);
+        break;
+    }
+    case ACCT_SELECT_SIGN_IN: {
+        UINT32 caller = um_caller_rid();
+        if (!caller || UmCurrentSession() != caller || caller != um_session_rid() ||
+            !um_session_signed_in(caller) || LogonActive() || ConsentActive()) {
+            st = ST_ACCESS_DENIED;
+        } else if (rq->rid == caller || !um_account_get(rq->rid, &a) || (a.flags & UM_ACCT_DISABLED)) {
+            st = ST_NO_SUCH_USER;
+        } else {
+            LogonRequestSwitchTo(caller, rq->rid);
+        }
         break;
     }
     default:

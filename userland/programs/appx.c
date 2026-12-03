@@ -6,6 +6,7 @@
  *   appx [install] PACKAGE.msix [-AllowUnsigned]
  *   appx list
  *   appx remove NAME | FAMILY | FULLNAME
+ *   appx remove-user FULLNAME
  *   appx start AUMID | NAME [ARGUMENTS...] [-Wait]
  *
  * A package is a zip (zip64 too) with its manifest (AppxManifest.xml), its
@@ -67,9 +68,10 @@
  * A framework package (<Framework>true</Framework>) is installed the same
  * way; it has no applications, and it is not removed while a package that
  * depends on it is installed.
- * Installing and removing write C:\Programs and HKLM, so they need an
- * administrator (Windows' deployment service does that as the system for
- * any user; NovaOS has no such service yet).
+ * Installing and machine-wide removal write C:\Programs and HKLM and
+ * need an administrator. Per-user removal only unregisters the exact
+ * package for the account in the process token. Machine staging and the
+ * shared dependency graph remain available to other accounts.
  * A package's full name and family name are made as Windows makes them:
  * Name_Version_Architecture_ResourceId_PublisherId, the publisher id being
  * the first 64 bits of the SHA-256 of the publisher's name (UTF-16) in
@@ -82,6 +84,8 @@
  */
 #include <windows.h>
 #include <objbase.h>
+#include <winternl.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -101,9 +105,11 @@ __declspec(dllimport) LPWSTR *WINAPI CommandLineToArgvW(LPCWSTR cmd, int *argc);
 __declspec(dllimport) LONG WINAPI BCryptOpenAlgorithmProvider(void **alg, LPCWSTR id, LPCWSTR impl, ULONG flags);
 __declspec(dllimport) LONG WINAPI BCryptCloseAlgorithmProvider(void *alg, ULONG flags);
 __declspec(dllimport) LONG WINAPI BCryptHash(void *alg, PUCHAR secret, ULONG slen, PUCHAR in, ULONG n, PUCHAR out, ULONG olen);
+__declspec(dllimport) LONG WINAPI PackageFamilyNameFromFullName(PCWSTR full, UINT32 *length, PWSTR out);
 
 #define REPO_KEY L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository"
 #define CLASSES_KEY L"Software\\Classes\\ActivatableClasses\\Package"
+#define PROFILE_LIST_KEY L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList"
 #define UNSIGNED_OID_A "OID.2.25.311729368913984317654407730594956997722=1"
 #define UNSIGNED_OID L"" UNSIGNED_OID_A
 #define CSIDL_PROGRAM_FILES_ 0x26
@@ -114,6 +120,10 @@ static const GUID CLSID_ApplicationActivationManager_ = { 0x45BA127D, 0x10A8, 0x
 static const GUID IID_IApplicationActivationManager_ = { 0x2E941141, 0x7F97, 0x4756, { 0xBA, 0x1D, 0x9D, 0xEC, 0xDE, 0x89, 0x4A, 0x3D } };
 
 #define VT(o) (*(void ***)(o))
+
+static const GUID CLSID_ShellLink_ = {0x00021401, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
+static const GUID IID_IShellLinkW_ = {0x000214f9, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
+static const GUID IID_IPersistFile_ = {0x0000010b, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
 
 static void *xmalloc(size_t n)
 {
@@ -740,29 +750,48 @@ static void logo_file(const WCHAR *root, const WCHAR *rel, WCHAR *out, size_t ca
  * its files for a moment (its image is unmapped after the process is
  * signalled), so the delete is tried again for a few seconds. */
 static void machine_forget(const WCHAR *full);
+static LSTATUS appx_user_hive(HKEY *out, WCHAR programs[MAX_PATH]);
+static void remove_legacy_user_shortcuts(HKEY user, const WCHAR *package, const WCHAR *programs, const WCHAR *root);
+
+static bool package_full_name(const WCHAR *full)
+{
+    unsigned separators = 0;
+    for (const WCHAR *p = full; *p; ++p) {
+        if (*p == L'_') { ++separators; continue; }
+        if ((*p >= L'0' && *p <= L'9') || (*p >= L'A' && *p <= L'Z') ||
+            (*p >= L'a' && *p <= L'z') || *p == L'.' || *p == L'-') continue;
+        return false;
+    }
+    return full[0] && full[0] != L'_' && wcslen(full) < 300 && separators == 4;
+}
+
+static bool package_folder(const WCHAR *full, WCHAR path[MAX_PATH])
+{
+    if (!package_full_name(full)) return false;
+    if (FAILED(SHGetFolderPathW(NULL, CSIDL_PROGRAM_FILES_, NULL, 0, path))) wcscpy(path, L"C:\\Programs");
+    size_t length = wcslen(path);
+    size_t capacity = MAX_PATH - length;
+    int written = swprintf(path + length, capacity, L"\\WindowsApps\\%ls", full);
+    return written > 0 && (size_t)written < capacity;
+}
+
 static int remove_package(const WCHAR *full)
 {
-    WCHAR k[600], root[MAX_PATH] = L"", lnk[MAX_PATH], fam[300];
+    WCHAR k[600], root[MAX_PATH] = L"", expected[MAX_PATH], fam[300];
+    if (!package_folder(full, expected)) return 0;
     HKEY h = repo_key(L"Packages\\%ls%ls", full, L"", 0);
     if (h) {
         get_str(h, L"PackageRootFolder", root, MAX_PATH);
-        HKEY apps;
-        if (!RegOpenKeyExW(h, L"Applications", 0, KEY_READ, &apps)) {
-            WCHAR id[128];
-            for (DWORD i = 0; ; i++) {
-                DWORD n = 128;
-                HKEY a;
-                if (RegEnumKeyExW(apps, i, id, &n, NULL, NULL, NULL, NULL)) break;
-                if (!RegOpenKeyExW(apps, id, 0, KEY_READ, &a)) {
-                    if (get_str(a, L"StartMenuLink", lnk, MAX_PATH) && lnk[0]) DeleteFileW(lnk);
-                    RegCloseKey(a);
-                }
-            }
-            RegCloseKey(apps);
-        }
+        if (root[0] && _wcsicmp(root, expected)) { RegCloseKey(h); return 0; }
         RegCloseKey(h);
     }
     swprintf(k, 600, L"%ls\\Packages\\%ls", REPO_KEY, full);
+    HKEY user;
+    WCHAR programs[MAX_PATH];
+    if (root[0] && !appx_user_hive(&user, programs)) {
+        remove_legacy_user_shortcuts(user, k, programs, expected);
+        RegCloseKey(user);
+    }
     RegDeleteTreeW(HKEY_CURRENT_USER, k);
     RegDeleteKeyW(HKEY_CURRENT_USER, k);
     /* its family: Name_PublisherId of Name_Version_Arch_ResourceId_PublisherId */
@@ -913,6 +942,201 @@ static HKEY machine_key(const WCHAR *kind, const WCHAR *name, const WCHAR *sub, 
                : RegOpenKeyExW(HKEY_LOCAL_MACHINE, k, 0, KEY_READ, &h))
         return NULL;
     return h;
+}
+
+/* Use the SID carried by the process token. Do not accept a user hive,
+ * file path, or a fallback account from the command line. */
+static LSTATUS appx_user_hive(HKEY *out, WCHAR programs[MAX_PATH])
+{
+    programs[0] = 0;
+    HANDLE token;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return GetLastError();
+    union {
+        TOKEN_USER user;
+        BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    } info;
+    DWORD bytes;
+    BOOL valid = GetTokenInformation(token, TokenUser, &info, sizeof(info), &bytes);
+    DWORD error = valid ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(token);
+    if (error) return error;
+    LPWSTR sid;
+    if (!ConvertSidToStringSidW(info.user.User.Sid, &sid)) return GetLastError();
+    LSTATUS status = RegOpenKeyExW(HKEY_USERS, sid, 0, KEY_READ | KEY_WRITE, out);
+    WCHAR profile_key[250], profile[MAX_PATH];
+    DWORD size = sizeof(profile);
+    swprintf(profile_key, ARRAYSIZE(profile_key), L"%ls\\%ls", PROFILE_LIST_KEY, sid);
+    if (!status && !RegGetValueW(HKEY_LOCAL_MACHINE, profile_key, L"ProfileImagePath",
+                                 RRF_RT_REG_SZ | RRF_NOEXPAND, NULL, profile, &size)) {
+        size_t length = wcslen(profile);
+        if (length >= 3 && profile[1] == L':' && profile[2] == L'\\') {
+            int copied = swprintf(programs, MAX_PATH, L"%ls%lsAppData\\Roaming\\Start Menu\\Programs", profile,
+                                   profile[length - 1] == L'\\' ? L"" : L"\\");
+            if (copied <= 0 || copied >= MAX_PATH) programs[0] = 0;
+        }
+    }
+    LocalFree(sid);
+    return status;
+}
+
+static BOOL read_shortcut_target(const WCHAR *path, const WCHAR *root, WCHAR target[MAX_PATH])
+{
+    typedef HRESULT (WINAPI *ClassFactory)(REFCLSID, REFIID, void **);
+    typedef HRESULT (STDMETHODCALLTYPE *LoadFile)(IUnknown *, LPCWSTR, DWORD);
+    typedef HRESULT (STDMETHODCALLTYPE *GetPath)(IUnknown *, LPWSTR, int, WIN32_FIND_DATAW *, DWORD);
+    typedef HRESULT (STDMETHODCALLTYPE *GetString)(IUnknown *, LPWSTR, int);
+    HMODULE shell = GetModuleHandleW(L"shell32.dll");
+    ClassFactory class_factory = shell ? (void *)GetProcAddress(shell, "DllGetClassObject") : NULL;
+    IClassFactory *factory = NULL;
+    if (!class_factory || FAILED(class_factory(&CLSID_ShellLink_, &IID_IClassFactory, (void **)&factory))) return FALSE;
+    IUnknown *link = NULL;
+    HRESULT result = IClassFactory_CreateInstance(factory, NULL, &IID_IShellLinkW_, (void **)&link);
+    IClassFactory_Release(factory);
+    if (FAILED(result)) return FALSE;
+    IUnknown *file = NULL;
+    result = link->lpVtbl->QueryInterface(link, &IID_IPersistFile_, (void **)&file);
+    if (SUCCEEDED(result)) {
+        result = ((LoadFile)VT(file)[5])(file, path, 0x40 /* STGM_READ | STGM_SHARE_DENY_NONE */);
+        if (SUCCEEDED(result)) {
+            WCHAR working[MAX_PATH], args[2];
+            result = ((GetPath)VT(link)[3])(link, target, MAX_PATH, NULL, 4 /* SLGP_RAWPATH */);
+            if (result == S_OK &&
+                (FAILED(((GetString)VT(link)[8])(link, working, MAX_PATH)) || _wcsicmp(working, root) ||
+                 FAILED(((GetString)VT(link)[10])(link, args, ARRAYSIZE(args))) || args[0]))
+                result = S_FALSE;
+        }
+        file->lpVtbl->Release(file);
+    }
+    link->lpVtbl->Release(link);
+    return result == S_OK;
+}
+
+static BOOL ordinary_file_at(HANDLE file, const WCHAR *path)
+{
+    WCHAR final[MAX_PATH + 4];
+    DWORD length = GetFinalPathNameByHandleW(file, final, ARRAYSIZE(final), 0);
+    FILE_ATTRIBUTE_TAG_INFO attributes;
+    return length > 4 && length < ARRAYSIZE(final) && !_wcsnicmp(final, L"\\\\?\\", 4) &&
+           !_wcsicmp(final + 4, path) &&
+           GetFileInformationByHandleEx(file, FileAttributeTagInfo, &attributes, sizeof(attributes)) &&
+           !attributes.ReparseTag && !(attributes.FileAttributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+/* Old installations made an ordinary .lnk directly in the user's
+ * Programs directory. Confirm both the open file and its target, and
+ * remove it through the same handle that pins it against replacement. */
+static void remove_legacy_user_shortcut(const WCHAR *programs, const WCHAR *link,
+                                        const WCHAR *root, const WCHAR *exe)
+{
+    WCHAR path[MAX_PATH], target[MAX_PATH], expected[MAX_PATH];
+    size_t parent = wcslen(programs);
+    if (!parent || !safe_name(exe) || wcschr(exe, L'/')) return;
+    int copied = swprintf(expected, MAX_PATH, L"%ls\\%ls", root, exe);
+    if (copied <= 0 || copied >= MAX_PATH) return;
+    DWORD length = GetFullPathNameW(link, MAX_PATH, path, NULL);
+    if (length <= parent + 5 || length >= MAX_PATH || _wcsnicmp(path, programs, parent) ||
+        path[parent] != L'\\' || wcschr(path + parent + 1, L'\\') || wcschr(path + parent + 1, L':') ||
+        _wcsicmp(path + length - 4, L".lnk")) return;
+
+    HANDLE pin = CreateFileW(path, GENERIC_READ | DELETE, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (pin == INVALID_HANDLE_VALUE) return;
+    if (ordinary_file_at(pin, path) && read_shortcut_target(path, root, target) && !_wcsicmp(target, expected)) {
+        HANDLE executable = CreateFileW(target, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        if (executable != INVALID_HANDLE_VALUE) {
+            if (ordinary_file_at(executable, expected)) {
+                FILE_DISPOSITION_INFO disposition = {TRUE};
+                SetFileInformationByHandle(pin, FileDispositionInfo, &disposition, sizeof(disposition));
+            }
+            CloseHandle(executable);
+        }
+    }
+    CloseHandle(pin);
+}
+
+static void remove_legacy_user_shortcuts(HKEY user, const WCHAR *package, const WCHAR *programs, const WCHAR *root)
+{
+    if (!programs[0]) return;
+    WCHAR path[700];
+    swprintf(path, ARRAYSIZE(path), L"%ls\\Applications", package);
+    HKEY apps;
+    if (RegOpenKeyExW(user, path, 0, KEY_READ, &apps)) return;
+    for (DWORD index = 0; ; ++index) {
+        WCHAR id[128];
+        DWORD size = ARRAYSIZE(id);
+        if (RegEnumKeyExW(apps, index, id, &size, NULL, NULL, NULL, NULL)) break;
+        HKEY app;
+        if (RegOpenKeyExW(apps, id, 0, KEY_READ, &app)) continue;
+        WCHAR link[MAX_PATH], exe[MAX_PATH];
+        if (get_str(app, L"StartMenuLink", link, ARRAYSIZE(link)) &&
+            get_str(app, L"Executable", exe, ARRAYSIZE(exe)))
+            remove_legacy_user_shortcut(programs, link, root, exe);
+        RegCloseKey(app);
+    }
+    RegCloseKey(apps);
+}
+
+static LSTATUS remove_user_key(HKEY user, const WCHAR *key)
+{
+    LSTATUS status = RegDeleteTreeW(user, key);
+    return status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND ? ERROR_SUCCESS : status;
+}
+
+static LSTATUS remove_user_package(HKEY user, const WCHAR *programs, const WCHAR *full, const WCHAR *family)
+{
+    WCHAR package[600], found[MAX_PATH], expected[MAX_PATH];
+    if (!package_folder(full, expected)) return ERROR_INVALID_PARAMETER;
+    swprintf(package, ARRAYSIZE(package), L"%ls\\Packages\\%ls", REPO_KEY, full);
+    DWORD size = sizeof(found);
+    LSTATUS status = RegGetValueW(user, package, L"PackageRootFolder", RRF_RT_REG_SZ, NULL, found, &size);
+    if (status) return status;
+    if (_wcsicmp(found, expected)) return ERROR_INVALID_DATA;
+
+    /* The per-user repository is writable. Accept only an exact package
+     * independently recorded in the machine repository. Its framework
+     * packages use the administrator's deployment command. */
+    HKEY machine = machine_key(L"Packages", full, NULL, 0);
+    if (!machine) return ERROR_FILE_NOT_FOUND;
+    DWORD framework = 0;
+    size = sizeof(framework);
+    status = RegGetValueW(machine, NULL, L"Framework", RRF_RT_REG_DWORD, NULL, &framework, &size);
+    BOOL registered = get_str(machine, L"Path", found, ARRAYSIZE(found));
+    RegCloseKey(machine);
+    if (status) return status;
+    if (framework) return ERROR_ACCESS_DENIED;
+    if (!registered || _wcsicmp(found, expected)) return ERROR_INVALID_DATA;
+
+    remove_legacy_user_shortcuts(user, package, programs, expected);
+    /* Keep the main entry until the secondary registrations are gone.
+     * An interrupted removal can retry the same exact identity. */
+    WCHAR key[700];
+    swprintf(key, ARRAYSIZE(key), L"%ls\\%ls", CLASSES_KEY, full);
+    status = remove_user_key(user, key);
+    if (status) return status;
+    swprintf(key, ARRAYSIZE(key), L"%ls\\Families\\%ls\\%ls", REPO_KEY, family, full);
+    status = remove_user_key(user, key);
+    if (status) return status;
+    swprintf(key, ARRAYSIZE(key), L"%ls\\Families\\%ls", REPO_KEY, family);
+    RegDeleteKeyW(user, key);                      /* keep the family if it has other members */
+    return remove_user_key(user, package);
+}
+
+static int remove_user_command(const WCHAR *full)
+{
+    WCHAR family[300];
+    UINT32 size = ARRAYSIZE(family);
+    if (!package_full_name(full) || PackageFamilyNameFromFullName(full, &size, family))
+        return ERROR_INVALID_PARAMETER;
+    HKEY user;
+    WCHAR programs[MAX_PATH];
+    LSTATUS status = appx_user_hive(&user, programs);
+    if (!status) {
+        status = remove_user_package(user, programs, full, family);
+        RegCloseKey(user);
+    }
+    if (status) printf("appx: %ls: could not unregister the package for this user (error %lu)\n",
+                       full, (unsigned long)status);
+    else printf("Unregistered %ls for this user\n", full);
+    return (int)status;
 }
 
 static void machine_forget(const WCHAR *full)
@@ -1090,10 +1314,11 @@ static int install_data(const BYTE *data, size_t size, const WCHAR *file, int al
     }
 
     WCHAR root[MAX_PATH], path[MAX_PATH * 2];
-    if (FAILED(SHGetFolderPathW(NULL, CSIDL_PROGRAM_FILES_, NULL, 0, root))) wcscpy(root, L"C:\\Programs");
-    wcscat(root, L"\\WindowsApps");
+    if (!package_folder(pk.full, root)) return !fail("%ls: invalid package folder", pk.full);
+    WCHAR *parent = wcsrchr(root, L'\\');
+    *parent = 0;
     CreateDirectoryW(root, NULL);
-    swprintf(root + wcslen(root), MAX_PATH - wcslen(root), L"\\%ls", pk.full);
+    *parent = L'\\';
     /* (Windows' deployment service writes WindowsApps as the system for
      * any user; NovaOS has none yet, so the installer must be elevated) */
     if (!CreateDirectoryW(root, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)
@@ -1259,6 +1484,7 @@ static int remove_cmd(const WCHAR *what)
     each_package(match_one, &m);
     if (!m.n) return !fail("%ls: no such package is installed", what);
     for (int i = 0; i < m.n; i++) {
+        if (!package_full_name(m.found[i])) return !fail("%ls: invalid installed package identity", m.found[i]);
         WCHAR fam[300], users[4][300];
         const WCHAR *us = wcschr(m.found[i], '_'), *last = wcsrchr(m.found[i], '_');
         swprintf(fam, 300, L"%.*ls%ls", (int)(us - m.found[i]), m.found[i], last);
@@ -1322,6 +1548,7 @@ static int usage(void)
     printf("usage: appx [install] PACKAGE.msix [-AllowUnsigned]\n"
            "       appx list\n"
            "       appx remove NAME | FAMILY | FULLNAME\n"
+           "       appx remove-user FULLNAME\n"
            "       appx start AUMID | NAME [ARGUMENTS...] [-Wait]\n");
     return 2;
 }
@@ -1339,6 +1566,8 @@ int main(void)
         r = 0;
     } else if (!_wcsicmp(cmd, L"remove") && argc == 3)
         r = remove_cmd(argv[2]);
+    else if (!_wcsicmp(cmd, L"remove-user"))
+        r = argc == 3 ? remove_user_command(argv[2]) : ERROR_INVALID_PARAMETER;
     else if (!_wcsicmp(cmd, L"start") && argc >= 3) {
         WCHAR args[2048] = L"";
         int wait = 0;

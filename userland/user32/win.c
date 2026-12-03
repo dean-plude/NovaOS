@@ -3,6 +3,12 @@
  * windows, positions, visibility, focus and activation
  */
 #include "u32.h"
+#include "../../include/nova_gui_activation.h"
+#include "../../include/nova_gui_shell.h"
+#include "../../include/nova_gui_appbar.h"
+#include "../../include/nova_gui_visibility.h"
+#include "../../include/nova_gui_windows.h"
+#include "../../include/nova_shell_switcher_geometry.h"
 
 /* -----------------------------------------------------------------------
  * The lock (recursive; never held while a window procedure runs)
@@ -770,6 +776,8 @@ void top_sync_from_kernel(Wnd *w, int sized)
     embeds_follow();                                        /* (other processes' windows embedded in ours) */
 }
 
+static BOOL show_with_embeds(HWND h, int cmd, int delegate);
+
 /* The heart of SetWindowPos */
 void wnd_set_pos(Wnd *w, HWND after, int x, int y, int cx, int cy, UINT flags)
 {
@@ -822,8 +830,8 @@ void wnd_set_pos(Wnd *w, HWND after, int x, int y, int cx, int cy, UINT flags)
             memset(w->klog, 0xFF, sizeof(w->klog));         /* (send the rectangle again) */
         }
         if (moved || sized || (flags & SWP_FRAMECHANGED)) update_kernel_rect(w);
-        if (flags & SWP_SHOWWINDOW) ShowWindow(w->h, (flags & SWP_NOACTIVATE) ? SW_SHOWNA : SW_SHOW);
-        if (flags & SWP_HIDEWINDOW) ShowWindow(w->h, SW_HIDE);
+        if (flags & SWP_SHOWWINDOW) show_with_embeds(w->h, (flags & SWP_NOACTIVATE) ? SW_SHOWNA : SW_SHOW, 0);
+        if (flags & SWP_HIDEWINDOW) show_with_embeds(w->h, SW_HIDE, 0);
         if (!(flags & SWP_NOZORDER) && !(flags & SWP_NOACTIVATE) && w->kid && (w->style & WS_VISIBLE))
             NtNovaGuiCtl(w->kid, CTL_ACTIVATE, 0, NULL);
         if (flags & SWP_FRAMECHANGED) invalidate_nc(w);
@@ -857,7 +865,7 @@ void wnd_set_pos(Wnd *w, HWND after, int x, int y, int cx, int cy, UINT flags)
  * The desktop's window for a top-level window: made when it is first
  * shown (hidden helper windows never need one)
  * ----------------------------------------------------------------------- */
-static int kernel_window(Wnd *w)
+static int kernel_window(Wnd *w, UINT32 flags)
 {
     if (w->kid) return 1;
     GuiCreate gc;
@@ -866,7 +874,7 @@ static int kernel_window(Wnd *w)
     bitmap_rect(w, &b);
     gc.x = b.left; gc.y = b.top; gc.w = b.right - b.left; gc.h = b.bottom - b.top;
     gc.title = (UINT64)(ULONG_PTR)(w->text ? w->text : L"");
-    gc.flags = GUI_HIDDEN | GUI_HOVER;
+    gc.flags = GUI_HIDDEN | GUI_HOVER | flags;
     if (dpi_wnd_aware(w)) {                                 /* logical pixels for the desktop */
         INT32 l[4];
         dpi_to_kernel(w, &b, l);
@@ -883,7 +891,7 @@ static int kernel_window(Wnd *w)
     }
     if (w->exstyle & WS_EX_NOACTIVATE) gc.flags |= GUI_NOACTIVATE;
     Wnd *o = w->owner ? top_of(w->owner) : NULL;
-    if (o && !o->kid && o != w) kernel_window(o);
+    if (o && !o->kid && o != w) kernel_window(o, 0);
     gc.owner = o ? o->kid : 0;
     if (!NtNovaGuiCreate(&gc) || !gc.hwnd) return 0;
     w->kid = (UINT32)gc.hwnd;
@@ -920,7 +928,7 @@ static int kernel_window(Wnd *w)
     return 1;
 }
 
-int ensure_kernel_window(Wnd *w) { return kernel_window(w); }
+int ensure_kernel_window(Wnd *w) { return kernel_window(w, 0); }
 
 /* A back buffer to draw into (before the window is shown too) */
 int ensure_back(Wnd *t)
@@ -1198,7 +1206,8 @@ USERAPI BOOL DestroyWindow(HWND h)
             w->style &= ~WS_VISIBLE;
             invalidate(w->parent, &r, TRUE, 1);
         } else if (w->kid) {
-            NtNovaGuiCtl(w->kid, CTL_SHOW, 0, NULL);
+            void *hint = !(w->exstyle & WS_EX_TOPMOST) ? (void *)(ULONG_PTR)NOVA_GUI_SHOW_DESTROY : NULL;
+            NtNovaGuiCtl(w->kid, CTL_SHOW, 0, hint);
             w->style &= ~WS_VISIBLE;
         }
     }
@@ -1234,20 +1243,23 @@ void destroy_children(Wnd *w)
 static void app_activated(int on);
 static void send_activate(Wnd *w, WPARAM wa, HWND prev);
 
-static BOOL show_window(HWND h, int cmd);
+static BOOL show_window(HWND h, int cmd, int delegate);
 
-USERAPI BOOL ShowWindow(HWND h, int cmd)
+static BOOL show_with_embeds(HWND h, int cmd, int delegate)
 {
     if (!W_quiet(h) && hwnd_foreign(h)) return x_show(h, cmd);   /* another process's window: it shows it */
-    BOOL r = show_window(h, cmd);
+    BOOL r = show_window(h, cmd, delegate);
     embeds_follow();
     return r;
 }
 
-static BOOL show_window(HWND h, int cmd)
+USERAPI BOOL ShowWindow(HWND h, int cmd) { return show_with_embeds(h, cmd, 1); }
+
+static BOOL show_window(HWND h, int cmd, int delegate)
 {
     Wnd *w = W(h);
     if (!w) return FALSE;
+    void *hint = delegate && !(w->exstyle & WS_EX_TOPMOST) ? (void *)(ULONG_PTR)NOVA_GUI_SHOW_EXPLICIT : NULL;
     BOOL was = (w->style & WS_VISIBLE) != 0;
     int show = cmd != SW_HIDE;
     if (cmd == SW_SHOWDEFAULT) cmd = SW_SHOWNORMAL;
@@ -1271,7 +1283,8 @@ static BOOL show_window(HWND h, int cmd)
         }
         if (show) {
             w->style |= WS_VISIBLE;
-            if (!kernel_window(w)) return was;
+            BOOL first_show = !w->kid;
+            if (!kernel_window(w, 0)) return was;
             int op;
             switch (cmd) {
             case SW_SHOWMINIMIZED: case SW_MINIMIZE: case SW_SHOWMINNOACTIVE: case SW_FORCEMINIMIZE: op = 2; break;
@@ -1282,7 +1295,9 @@ static BOOL show_window(HWND h, int cmd)
             }
             if (!was || op != 1) {
                 present(w);
-                NtNovaGuiCtl(w->kid, CTL_SHOW, (ULONG_PTR)op, NULL);
+                void *show_hint = op == 2 && was ? hint : NULL;
+                if (op == 1 && !was && first_show && hint) show_hint = (void *)(ULONG_PTR)NOVA_GUI_SHOW_ACTIVATE;
+                NtNovaGuiCtl(w->kid, CTL_SHOW, (ULONG_PTR)op, show_hint);
                 w->shown_kernel = 1;
                 if (op == 2 || op == 3 || op == 4) top_sync_from_kernel(w, 1);
                 if (op == 1 || op == 3 || op == 4) {
@@ -1308,7 +1323,7 @@ static BOOL show_window(HWND h, int cmd)
             if (!was) invalidate(w, NULL, TRUE, 1), invalidate_nc(w);
         } else if (was) {
             w->style &= ~WS_VISIBLE;
-            if (w->kid) NtNovaGuiCtl(w->kid, CTL_SHOW, 0, NULL);
+            if (w->kid) NtNovaGuiCtl(w->kid, CTL_SHOW, 0, hint);
             w->shown_kernel = 0;
             Wnd *f = W_quiet(g_focus);
             if (f && (f == w || is_child_of(w, f))) g_focus = 0;
@@ -1335,7 +1350,7 @@ static BOOL show_window(HWND h, int cmd)
     return was;
 }
 
-USERAPI BOOL ShowWindowAsync(HWND h, int cmd) { return ShowWindow(h, cmd); }
+USERAPI BOOL ShowWindowAsync(HWND h, int cmd) { return show_with_embeds(h, cmd, 0); }
 USERAPI BOOL ShowOwnedPopups(HWND h, BOOL show) { (void)h; (void)show; return TRUE; }
 
 USERAPI BOOL IsWindowVisible(HWND h)
@@ -1437,7 +1452,7 @@ static void send_activate(Wnd *w, WPARAM wa, HWND prev)
     set_focus(s && is_child_of(w, s) ? s->h : h);
 }
 
-HWND set_focus(HWND h)
+static HWND set_focus_window(HWND h, BOOL delegate_activation)
 {
     HWND old = g_focus;
     if (h == old) return old;
@@ -1453,7 +1468,13 @@ HWND set_focus(HWND h)
         if (t && t->h != g_active && !(t->flags & WF_MENU_TRACK) && t->kid && (t->style & WS_VISIBLE)) {
             HWND prev = g_active;
             g_active = t->h;
-            NtNovaGuiCtl(t->kid, CTL_ACTIVATE, 0, NULL);
+            ULONG_PTR hint = 0;
+            if (delegate_activation && w == t && W_quiet(h) == w && t->tid == GetCurrentThreadId() &&
+                !t->owner && !t->foreign_parent &&
+                !(t->exstyle & (WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)))
+                hint = NOVA_GUI_ACTIVATE_FOCUS;
+            NtNovaGuiCtl(t->kid, CTL_ACTIVATE, hint, NULL);
+            if (hint && (W_quiet(h) != w || g_focus != h || g_active != h)) return old;
             Wnd *pa = W_quiet(prev);
             if (pa) { send_msg(pa, WM_NCACTIVATE, FALSE, 0); send_msg(pa, WM_ACTIVATE, WA_INACTIVE, (LPARAM)t->h); }
             app_activated(1);
@@ -1466,6 +1487,11 @@ HWND set_focus(HWND h)
     return old;
 }
 
+HWND set_focus(HWND h)
+{
+    return set_focus_window(h, FALSE);
+}
+
 USERAPI HWND SetFocus(HWND h)
 {
     if (h && !W_quiet(h) && hwnd_foreign(h)) {             /* another process's window (embedded in ours): it takes the keyboard */
@@ -1476,13 +1502,63 @@ USERAPI HWND SetFocus(HWND h)
     if (h && !W(h)) return 0;
     if (!h) g_focus_null = 1;
     HWND old = g_focus;
-    set_focus(h);
+    set_focus_window(h, TRUE);
     return W_quiet(old) ? old : 0;
 }
 
 USERAPI HWND GetFocus(void) { return W_quiet(g_focus) ? g_focus : 0; }
 USERAPI HWND GetActiveWindow(void) { return W_quiet(g_active) ? g_active : 0; }
-USERAPI HWND GetForegroundWindow(void) { return W_quiet(g_active) ? g_active : 0; }
+USERAPI HWND GetForegroundWindow(void)
+{
+    return (HWND)(ULONG_PTR)NtNovaGuiCtl(0, NOVA_GUI_CTL_FOREGROUND_WINDOW, 0, NULL);
+}
+
+/* Explorer and alternate shells can query the broker's exact HWND order. */
+USERAPI BOOL NovaGetTaskSwitchState(NovaGuiTaskSwitch *state)
+{
+    return state && NtNovaGuiCtl(0, NOVA_GUI_CTL_TASK_SWITCH, 0, state) != 0;
+}
+
+USERAPI BOOL GetAltTabInfoW(HWND hwnd, int item, PALTTABINFO info, LPWSTR text, UINT chars)
+{
+    if (!info || info->cbSize != sizeof(*info) || item < -1 || (text && !chars)) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    NovaGuiTaskSwitch state;
+    if (hwnd || !NovaGetTaskSwitchState(&state)) {
+        SetLastError(ERROR_INVALID_WINDOW_HANDLE);
+        return FALSE;
+    }
+    if (item >= (int)state.count) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    NovaTaskSwitchLayout layout = NovaTaskSwitchLayoutFor(GetSystemMetrics(SM_CXSCREEN),
+                                                           GetSystemMetrics(SM_CYSCREEN), (int)state.count);
+    *info = (ALTTABINFO){sizeof(*info), state.count, layout.columns, layout.rows,
+                        state.selected % layout.columns, state.selected / layout.columns, 48, 48,
+                        {layout.x + 20 + (SWITCHER_CARD_WIDTH - 48) / 2, layout.y + 42}};
+    if (text && item >= 0) {
+        WCHAR title[NOVA_GUI_TASK_TITLE] = {0};
+        MultiByteToWideChar(CP_UTF8, 0, state.items[item].title, -1, title, NOVA_GUI_TASK_TITLE);
+        lstrcpynW(text, title, (int)(chars < NOVA_GUI_TASK_TITLE ? chars : NOVA_GUI_TASK_TITLE));
+    }
+    return TRUE;
+}
+
+USERAPI BOOL GetAltTabInfoA(HWND hwnd, int item, PALTTABINFO info, LPSTR text, UINT chars)
+{
+    WCHAR wide[NOVA_GUI_TASK_TITLE];
+    if (text && !chars) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!GetAltTabInfoW(hwnd, item, info, text ? wide : NULL, NOVA_GUI_TASK_TITLE)) return FALSE;
+    if (text && item >= 0) {
+        char title[3 * NOVA_GUI_TASK_TITLE] = {0};
+        WideCharToMultiByte(CP_ACP, 0, wide, -1, title, sizeof(title), NULL, NULL);
+        lstrcpynA(text, title, (int)(chars < sizeof(title) ? chars : sizeof(title)));
+    }
+    return TRUE;
+}
 
 /* The desktop activated or deactivated a top-level window */
 /* The window that stopped being active in the last second, when none of
@@ -1523,10 +1599,20 @@ void top_activated(Wnd *w, int active)
 
 USERAPI BOOL SetForegroundWindow(HWND h)
 {
-    Wnd *w = W(h);
-    if (!w) return FALSE;
+    Wnd *w = W_quiet(h);
+    if (!w) {
+        if (hwnd_foreign(h))
+            return NtNovaGuiCtl(0, NOVA_GUI_CTL_SET_FOREGROUND_WINDOW, (ULONG_PTR)h, NULL) != 0;
+        SetLastError(ERROR_INVALID_WINDOW_HANDLE);
+        return FALSE;
+    }
     w = top_of(w);
-    if (w->kid && (w->style & WS_VISIBLE)) NtNovaGuiCtl(w->kid, CTL_ACTIVATE, 0, NULL);
+    if (w->kid && (w->style & WS_VISIBLE)) {
+        HWND target = w->h;
+        ULONG_PTR hint = (w->exstyle & WS_EX_TOPMOST) ? 0 : NOVA_GUI_ACTIVATE_EXPLICIT;
+        NtNovaGuiCtl(w->kid, CTL_ACTIVATE, hint, NULL);
+        if (hint && W_quiet(target) != w) return TRUE;
+    }
     top_activated(w, 1);
     return TRUE;
 }
@@ -1554,7 +1640,60 @@ USERAPI void SwitchToThisWindow(HWND h, BOOL alt) { (void)alt; SetForegroundWind
  * The tree
  * ----------------------------------------------------------------------- */
 USERAPI HWND GetDesktopWindow(void) { return desktop()->h; }
-USERAPI HWND GetShellWindow(void) { return 0; }
+/* Internal shell32 bridge. The broker receives a fixed-width request in
+ * logical monitor coordinates on both x64 and WoW64. */
+USERAPI BOOL NovaAppBarCall(HWND h, DWORD op, UINT edge, UINT callback, RECT *rect)
+{
+    if (op > NOVA_APPBAR_SETPOS) return FALSE;
+    RECT r = {0};
+    if (op == NOVA_APPBAR_QUERYPOS || op == NOVA_APPBAR_SETPOS) {
+        r = *rect;
+        if (r.left < -0x100000 || r.top < -0x100000 ||
+            r.right > 0x100000 || r.bottom > 0x100000 ||
+            r.right <= r.left || r.bottom <= r.top) return FALSE;
+        dpi_rect_to_logical(&r);
+    }
+    NovaGuiAppBar req = {r.left, r.top, r.right, r.bottom, edge, callback};
+    u32_lock();
+    Wnd *w = W_quiet(h);
+    BOOL ok = w && w != desktop() && top_of(w) == w && !w->owner &&
+              (w->kid || (op == NOVA_APPBAR_NEW && kernel_window(w, 0))) &&
+              NtNovaGuiCtl(w->kid, NOVA_GUI_CTL_APPBAR, op, &req);
+    u32_unlock();
+    if (ok && (op == NOVA_APPBAR_QUERYPOS || op == NOVA_APPBAR_SETPOS)) {
+        SetRect(rect, req.left, req.top, req.right, req.bottom);
+        dpi_rect_to_proc(rect);
+    }
+    return ok;
+}
+
+USERAPI HWND GetShellWindow(void)
+{
+    return (HWND)(ULONG_PTR)NtNovaGuiCtl(0, NOVA_GUI_CTL_SHELL_WINDOW, NOVA_GUI_SHELL_GET, NULL);
+}
+
+static BOOL publish_desktop_window(HWND h, UINT operation)
+{
+    u32_lock();
+    Wnd *w = W_quiet(h);
+    BOOL ok = w && w != desktop() && top_of(w) == w && !w->owner && !w->foreign_parent &&
+              !(w->flags & (WF_MESSAGE_ONLY | WF_DESTROYING)) &&
+              kernel_window(w, NOVA_GUI_DESKTOP_BACKING) &&
+              NtNovaGuiCtl(w->kid, NOVA_GUI_CTL_SHELL_WINDOW, operation, NULL);
+    u32_unlock();
+    if (!ok) SetLastError(ERROR_ACCESS_DENIED);
+    return ok;
+}
+
+USERAPI BOOL SetShellWindow(HWND h)
+{
+    return publish_desktop_window(h, NOVA_GUI_SHELL_SET);
+}
+
+USERAPI BOOL RegisterDesktopWindow(HWND h)
+{
+    return publish_desktop_window(h, NOVA_GUI_SHELL_ADD_DESKTOP);
+}
 
 USERAPI HWND GetParent(HWND h)
 {
@@ -1608,6 +1747,13 @@ USERAPI BOOL IsChild(HWND hp, HWND hc)
 
 USERAPI HWND GetWindow(HWND h, UINT cmd)
 {
+    if (cmd == GW_OWNER && hwnd_foreign(h)) {
+        UINT32 owner;
+        if (NtNovaGuiCtl(0, NOVA_GUI_CTL_WINDOW_OWNER, (ULONG_PTR)h, &owner))
+            return (HWND)(ULONG_PTR)owner;
+        SetLastError(ERROR_INVALID_WINDOW_HANDLE);
+        return NULL;
+    }
     Wnd *w = W(h);
     if (!w) return 0;
     Wnd *r = NULL;
@@ -1726,10 +1872,27 @@ USERAPI BOOL EnumChildWindows(HWND hp, WNDENUMPROC fn, LPARAM lp)
 
 USERAPI BOOL EnumWindows(WNDENUMPROC fn, LPARAM lp)
 {
+    NovaGuiWindows snapshot;
+    BOOL have_snapshot = NtNovaGuiCtl(0, NOVA_GUI_CTL_ENUM_WINDOWS, 0, &snapshot) != 0;
     HWND list[512];
     int n = 0;
-    for (Wnd *c = desktop()->child; c && n < 512; c = c->next) list[n++] = c->h;
-    for (int i = 0; i < n; i++) if (W_quiet(list[i]) && !fn(list[i], lp)) break;
+    LOCK();
+    for (Wnd *c = desktop()->child; c && n < 512; c = c->next)
+        if (!c->foreign_parent && !(c->flags & (WF_MESSAGE_ONLY | WF_DESTROYING)))
+            list[n++] = c->h;
+    UNLOCK();
+    for (int i = 0; i < n; i++) {
+        Wnd *w = W_quiet(list[i]);
+        if (w && !w->parent && !w->foreign_parent && !(w->flags & WF_DESTROYING) &&
+            !fn(list[i], lp)) return FALSE;
+    }
+    if (have_snapshot) {
+        for (UINT i = 0; i < snapshot.count && i < NOVA_GUI_WINDOW_LIMIT; ++i) {
+            HWND h = (HWND)(ULONG_PTR)snapshot.hwnd[i];
+            if (hwnd_foreign(h) && NtNovaGuiCtl(0, NOVA_GUI_CTL_ENUM_WINDOWS, (ULONG_PTR)h, NULL) &&
+                !fn(h, lp)) return FALSE;
+        }
+    }
     return TRUE;
 }
 

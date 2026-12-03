@@ -1,6 +1,7 @@
 /* comtest.exe — COM and OLE Automation: activation through the registry, IDispatch, BSTR, VARIANT, SAFEARRAY */
 #include <windows.h>
 #include <oleauto.h>
+#include <shellapi.h>
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
@@ -131,6 +132,16 @@ static void shortcut_tests(void)
     if (sa) ((RelFn)VT(sa)[2])(sa);
     if (pf) ((RelFn)VT(pf)[2])(pf);
     if (sl) ((RelFn)VT(sl)[2])(sl);
+    SHELLEXECUTEINFOW link = {.cbSize = sizeof(link), .fMask = SEE_MASK_NOCLOSEPROCESS,
+                             .lpVerb = L"open", .lpFile = L"C:\\Temp\\hello.lnk",
+                             .nShow = SW_SHOWNORMAL};
+    CHECK("ShellExecuteExW opens the saved shortcut", ShellExecuteExW(&link) && link.hProcess);
+    if (link.hProcess) {
+        DWORD code;
+        CHECK("shortcut target exited successfully", WaitForSingleObject(link.hProcess, 5000) == WAIT_OBJECT_0 &&
+              GetExitCodeProcess(link.hProcess, &code) && code == 0);
+        CloseHandle(link.hProcess);
+    }
     DeleteFileA("C:\\Temp\\hello.lnk");
 }
 

@@ -50,32 +50,7 @@
 /* -----------------------------------------------------------------------
  * The App Store's catalog parser, built for user mode
  * ----------------------------------------------------------------------- */
-typedef unsigned GdiColor;
-#define GDI_C(r, g, b) ((GdiColor)((r) << 16 | (g) << 8 | (b)))
-#define RAMFS_PATH_MAX 256
-static void *kzalloc(size_t n) { return calloc(1, n); }
-static void kfree(void *p) { free(p); }
-/* The kernel's URL check (net/http.c): a scheme, a host, a port */
-static bool NetParseUrl(const char *url, char *host, int host_cap, UINT16 *port, char *path, int path_cap, bool *https)
-{
-    const char *p = url;
-    *https = !strncmp(p, "https://", 8);
-    *port = *https ? 443 : 80;
-    if (*https) p += 8; else if (!strncmp(p, "http://", 7)) p += 7; else return false;
-    int n = 0;
-    while (*p && *p != '/' && *p != ':' && *p != '?' && *p != '#') { if (n >= host_cap - 1) return false; host[n++] = *p++; }
-    host[n] = 0;
-    if (!n) return false;
-    if (*p == ':') {
-        unsigned v = 0;
-        for (p++; *p >= '0' && *p <= '9'; p++) v = v * 10 + (unsigned)(*p - '0');
-        if (!v || v > 65535) return false;
-        *port = (UINT16)v;
-    }
-    snprintf(path, (size_t)path_cap, "%s%s", *p == '/' ? "" : "/", p);
-    return true;
-}
-#include "../../kernel/apps/store_catalog.h"
+#include "store_catalog_win32.h"
 
 /* -----------------------------------------------------------------------
  * Exit codes (winget's own: APPINSTALLER_CLI_ERROR_*)
@@ -445,7 +420,7 @@ static Node *yaml_parse(const char *text, size_t len)
 /* -----------------------------------------------------------------------
  * HTTP (WinHTTP)
  * ----------------------------------------------------------------------- */
-typedef struct { char *data; size_t len, cap; } Buf;
+typedef struct { char *data; size_t len, cap, download_limit; } Buf;
 
 static void buf_add(Buf *b, const void *d, size_t n)
 {
@@ -469,9 +444,15 @@ static WCHAR *wide(const char *s)
 static HINTERNET g_session;
 static char g_http_error[160];
 
+typedef struct {
+    HANDLE cancel;
+    bool too_large;
+} StoreDownload;
+
 /* GET (or POST @body) @url; the body goes into @out, or into @file with
  * its SHA-256 in @sha.  Returns the HTTP status, 0 if the request failed */
-static DWORD http(const char *url, const char *body, Buf *out, HANDLE file, uint8_t sha[32], bool progress)
+static DWORD http(const char *url, const char *body, Buf *out, HANDLE file, uint8_t sha[32], bool progress,
+                  StoreDownload *transfer)
 {
     g_http_error[0] = 0;
     if (!g_session) g_session = WinHttpOpen(L"winget-cli WindowsPackageManager/" WINGET_VERSION " NovaOS",
@@ -485,6 +466,10 @@ static DWORD http(const char *url, const char *body, Buf *out, HANDLE file, uint
     DWORD status = 0;
     HINTERNET c = NULL, r = NULL;
     if (!g_session || !WinHttpCrackUrl(w, 0, 0, &uc)) { snprintf(g_http_error, sizeof(g_http_error), "bad address"); goto out; }
+    if (transfer) {
+        if (WaitForSingleObject(transfer->cancel, 0) != WAIT_TIMEOUT) goto out;
+        WinHttpSetTimeouts(g_session, 10000, 10000, 10000, 10000);
+    }
     wcsncat(path, extra, 2047 - wcslen(path));
     c = WinHttpConnect(g_session, host, uc.nPort, 0);
     r = c ? WinHttpOpenRequest(c, body ? L"POST" : L"GET", path, 0, 0, 0,
@@ -501,11 +486,16 @@ static DWORD http(const char *url, const char *body, Buf *out, HANDLE file, uint
     DWORD total = 0;
     n = sizeof(total);
     WinHttpQueryHeaders(r, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER, 0, &total, &n, 0);
+    if (transfer && status == 200 && total > STORE_DOWNLOAD_LIMIT) {
+        transfer->too_large = true;
+        status = 0;
+        goto out;
+    }
     NovaHash h;
     nova_hash_init(&h, NOVA_SHA256);
     static char chunk[64 * 1024];
     UINT64 got = 0, shown = 0;
-    for (;;) {
+    while (!transfer || WaitForSingleObject(transfer->cancel, 0) == WAIT_TIMEOUT) {
         DWORD avail = 0, read = 0;
         if (!WinHttpQueryDataAvailable(r, &avail)) { status = 0; snprintf(g_http_error, sizeof(g_http_error), "connection lost"); break; }
         if (!avail) break;
@@ -513,6 +503,16 @@ static DWORD http(const char *url, const char *body, Buf *out, HANDLE file, uint
         if (!WinHttpReadData(r, chunk, avail, &read)) { status = 0; snprintf(g_http_error, sizeof(g_http_error), "connection lost"); break; }
         if (!read) break;
         got += read;
+        if (transfer && status == 200 && got > STORE_DOWNLOAD_LIMIT) {
+            transfer->too_large = true;
+            status = 0;
+            break;
+        }
+        if (out && out->download_limit && got > out->download_limit) {
+            status = 0;
+            scopy(g_http_error, sizeof(g_http_error), "response too large");
+            break;
+        }
         if (status == 200 && file) {
             DWORD wrote = 0;
             if (!WriteFile(file, chunk, read, &wrote, NULL) || wrote != read) {
@@ -526,6 +526,8 @@ static DWORD http(const char *url, const char *body, Buf *out, HANDLE file, uint
             }
         } else if (out && got <= 16u * 1024 * 1024) buf_add(out, chunk, read);
     }
+    if (transfer && status == 200 &&
+        (!got || (total && got != total) || WaitForSingleObject(transfer->cancel, 0) != WAIT_TIMEOUT)) status = 0;
     if (status == 200 && file && sha) nova_hash_final(&h, sha);
     if (progress && status == 200 && file) printf("  %.1f MB downloaded\n", got / 1048576.0);
 out:
@@ -538,7 +540,7 @@ out:
 static Node *fetch_doc(const char *url, const char *body, bool yaml, DWORD *status)
 {
     Buf b = {0};
-    *status = http(url, body, &b, NULL, NULL, false);
+    *status = http(url, body, &b, NULL, NULL, false, NULL);
     Node *n = NULL;
     if (*status == 200 && b.data) n = yaml ? yaml_parse(b.data, b.len) : json_parse(b.data, b.len);
     free(b.data);
@@ -1261,54 +1263,6 @@ static bool arp_find(const Arp *list, int n, const char *key)
     return false;
 }
 
-/* -----------------------------------------------------------------------
- * The App Store's install paths (kernel/apps/store.c), in user mode
- * ----------------------------------------------------------------------- */
-/* C:\Programs\<exe> with '*' and '**' components (store.c's walk) */
-static bool walk(const char *base, const char *p, char *found_path, int depth)
-{
-    while (*p == '\\') p++;
-    if (!*p) { scopy(found_path, MAX_PATH, base); return exists(base); }
-    char comp[MAX_PATH];
-    int len = 0;
-    while (p[len] && p[len] != '\\' && len < MAX_PATH - 1) { comp[len] = p[len]; len++; }
-    comp[len] = 0;
-    const char *rest = p + len;
-    char sub[MAX_PATH];
-    if (!strcmp(comp, "**") || (len && comp[len - 1] == '*')) {
-        if (!strcmp(comp, "**") && walk(base, rest, found_path, depth)) return true;
-        if (depth >= 6) return false;
-        char pat[MAX_PATH];
-        snprintf(pat, sizeof(pat), "%s\\*", base);
-        WIN32_FIND_DATAA fd;
-        HANDLE h = FindFirstFileA(pat, &fd);
-        if (h == INVALID_HANDLE_VALUE) return false;
-        bool ok = false;
-        do {
-            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == '.') continue;
-            if (strcmp(comp, "**") && _strnicmp(fd.cFileName, comp, (size_t)len - 1)) continue;
-            snprintf(sub, sizeof(sub), "%s\\%s", base, fd.cFileName);
-            ok = walk(sub, !strcmp(comp, "**") ? p : rest, found_path, depth + 1);
-        } while (!ok && FindNextFileA(h, &fd));
-        FindClose(h);
-        return ok;
-    }
-    snprintf(sub, sizeof(sub), "%s\\%s", base, comp);
-    return walk(sub, rest, found_path, depth);
-}
-
-static bool store_installed(const StoreApp *a, char *exe)
-{
-    char tmp[MAX_PATH];
-    if (!exe) exe = tmp;
-    if (a->exe) return walk(a->exe[0] == '\\' ? "C:" : "C:\\Programs", a->exe, exe, 0) && !is_dir(exe);
-    if (a->kind == KIND_PORTABLE) {
-        snprintf(exe, MAX_PATH, "C:\\Downloads\\%s", a->file);
-        return exists(exe);
-    }
-    return false;
-}
-
 static bool ends_with(const char *s, const char *ext)
 {
     size_t n = strlen(s), e = strlen(ext);
@@ -1373,7 +1327,7 @@ static int download(const Installer *in, const char *path, bool check)
     HANDLE f = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
     if (f == INVALID_HANDLE_VALUE) { printf("Could not create %s\n", path); return (int)E_DOWNLOAD_FAILED; }
     uint8_t sha[32];
-    DWORD st = http(in->url, NULL, NULL, f, sha, true);
+    DWORD st = http(in->url, NULL, NULL, f, sha, true, NULL);
     CloseHandle(f);
     if (st != 200) {
         if (st) printf("Download failed: the server replied %lu\n", st);
@@ -1396,13 +1350,14 @@ static int download(const Installer *in, const char *path, bool check)
 }
 
 /* An App Store program, as the Store installs it */
-static int install_store(Package *p, Record *r)
+static int install_store(Package *p, Record *r, bool download_missing)
 {
     const StoreApp *a = &g_cat->apps[p->store];
     char file[MAX_PATH], exe[MAX_PATH];
-    snprintf(file, sizeof(file), "C:\\Downloads\\%s", a->file);
-    CreateDirectoryA("C:\\Downloads", NULL);
-    if (!exists(file)) {
+    if (!store_downloaded(a, file)) {
+        if (!download_missing) return (int)E_INSTALL_FAILED;
+        snprintf(file, sizeof(file), "C:\\Downloads\\%s", a->file);
+        CreateDirectoryA("C:\\Downloads", NULL);
         int e = download(&p->inst[0], file, false);
         if (e) return e;
     } else printf("Using %s (already downloaded)\n", file);
@@ -1459,6 +1414,74 @@ static int install_store(Package *p, Record *r)
     }
     scopy(r->type, sizeof(r->type), p->inst[0].type);
     return 0;
+}
+
+/* Re-read the catalog and verify that the selected row still names this file. */
+static int selected_store_entry(const char *index, const char *file)
+{
+    char *tail;
+    unsigned long entry = strtoul(index, &tail, 10);
+    if (tail == index || *tail || *index == '-') return -1;
+    load_catalog();
+    if (!g_cat || entry >= (unsigned long)g_cat->count || strcmp(g_cat->apps[entry].file, file)) return -1;
+    return (int)entry;
+}
+
+/* App Store requests the existing unpack path after the user selects Install. */
+static int install_cached_store(const char *index, const char *file)
+{
+    int entry = selected_store_entry(index, file);
+    if (entry < 0 || g_cat->apps[entry].kind != KIND_ARCHIVE) return (int)E_INVALID_ARGS;
+    Package package;
+    from_store(&package, entry);
+    Record record = {0};
+    return install_store(&package, &record, false);
+}
+
+static StoreDownloadResult download_store(const char *index, const char *name, HANDLE cancel)
+{
+    DWORD state = WaitForSingleObject(cancel, 0);
+    if (state != WAIT_TIMEOUT) return state == WAIT_OBJECT_0 ? STORE_DOWNLOAD_CANCELLED : STORE_DOWNLOAD_FAILED;
+    int entry = selected_store_entry(index, name);
+    if (entry < 0) return STORE_DOWNLOAD_FAILED;
+    const StoreApp *app = &g_cat->apps[entry];
+    if (app->size_mb > STORE_DOWNLOAD_LIMIT / (1024u * 1024u)) return STORE_DOWNLOAD_TOO_LARGE;
+    char target[MAX_PATH];
+    if (store_downloaded(app, target)) return STORE_DOWNLOAD_OK;
+    static const char directory[] = "C:\\Downloads";
+    int length = snprintf(target, sizeof(target), "%s\\%s", directory, app->file);
+    if (length < 0 || length >= sizeof(target)) return STORE_DOWNLOAD_FAILED;
+    CreateDirectoryA(directory, NULL);
+    char temporary[MAX_PATH];
+    if (!GetTempFileNameA(directory, "app", 0, temporary)) return STORE_DOWNLOAD_FAILED;
+    StoreDownload transfer = { .cancel = cancel };
+    StoreDownloadResult result = STORE_DOWNLOAD_FAILED;
+    for (unsigned attempt = 1; attempt <= 3; ++attempt) {
+        HANDLE file = CreateFileA(temporary, GENERIC_WRITE, 0, NULL, TRUNCATE_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (file == INVALID_HANDLE_VALUE) break;
+        DWORD response = http(app->url, NULL, NULL, file, NULL, false, &transfer);
+        bool closed = CloseHandle(file);
+        if (WaitForSingleObject(cancel, 0) == WAIT_OBJECT_0) {
+            result = STORE_DOWNLOAD_CANCELLED;
+            break;
+        }
+        if (transfer.too_large) {
+            result = STORE_DOWNLOAD_TOO_LARGE;
+            break;
+        }
+        if (response == 200 && closed) {
+            if (MoveFileExA(temporary, target, 0)) return STORE_DOWNLOAD_OK;
+            if (store_downloaded(app, target)) result = STORE_DOWNLOAD_OK;
+            break;
+        }
+        if (attempt == 3 || (response && response != 429 && response < 500)) break;
+        if (WaitForSingleObject(cancel, attempt * 1000) == WAIT_OBJECT_0) {
+            result = STORE_DOWNLOAD_CANCELLED;
+            break;
+        }
+    }
+    DeleteFileA(temporary);
+    return result;
 }
 
 /* A portable program: C:\Programs\<command>\<command>.exe, so the
@@ -1596,7 +1619,7 @@ static int install_package(Package *p, const char *version)
     printf("Found %s [%s] Version %s\n", p->name, p->id, p->version);
     if (p->license[0] && p->store < 0) printf("This application is licensed to you by its owner (%s).\n", p->license);
     if (p->store < 0) printf("Microsoft is not responsible for, nor does it grant any licenses to, third-party packages.\n");
-    int e = p->store >= 0 ? install_store(p, &r) : install_manifest(p, &r);
+    int e = p->store >= 0 ? install_store(p, &r, true) : install_manifest(p, &r);
     if (e) return e;
     scopy(r.id, sizeof(r.id), p->id);
     scopy(r.name, sizeof(r.name), p->name);
@@ -2105,35 +2128,59 @@ static int cmd_uninstall(Args *a)
     return 0;
 }
 
-/* The App Store's catalog, refreshed as the Store's Refresh does */
-static int refresh_store_catalog(void)
+static bool store_cache(const char *target, const Buf *body)
 {
-    char url[600] = STORE_CHANNEL;
-    FILE *f = fopen("C:" STORE_CHANNEL_PATH, "rb");
-    if (f) {
-        if (fgets(url, sizeof(url), f)) {
-            size_t n = strlen(url);
-            while (n && (url[n - 1] == '\n' || url[n - 1] == '\r' || url[n - 1] == ' ')) url[--n] = 0;
-        }
-        fclose(f);
-        if (strncmp(url, "https://", 8)) scopy(url, sizeof(url), STORE_CHANNEL);
+    static const char directory[] = "C:\\Windows\\AppStore";
+    CreateDirectoryA(directory, NULL);
+    char temporary[MAX_PATH];
+    if (!GetTempFileNameA(directory, "app", 0, temporary)) return false;
+    HANDLE file = CreateFileA(temporary, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    DWORD written = 0;
+    bool ok = false;
+    if (file != INVALID_HANDLE_VALUE) {
+        ok = WriteFile(file, body->data, (DWORD)body->len, &written, NULL) && written == body->len;
+        ok = CloseHandle(file) && ok;
     }
-    Buf b = {0};
-    DWORD st = http(url, NULL, &b, NULL, NULL, false);
-    StoreCatalog *c = st == 200 && b.data ? store_catalog_parse(b.data, (UINT32)b.len) : NULL;
-    if (!c) {
-        printf("  novaos: could not update (%s)\n", st == 200 ? "the catalog is invalid" : g_http_error[0] ? g_http_error : "no connection");
+    if (ok && MoveFileExA(temporary, target, MOVEFILE_REPLACE_EXISTING)) return true;
+    DeleteFileA(temporary);
+    return false;
+}
+
+static StoreRefreshResult refresh_store_catalog(void)
+{
+    char url[512] = STORE_CHANNEL;
+    HANDLE channel = CreateFileA("C:" STORE_CHANNEL_PATH, GENERIC_READ, FILE_SHARE_READ, NULL,
+                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (channel != INVALID_HANDLE_VALUE) {
+        DWORD bytes = 0;
+        bool read = ReadFile(channel, url, sizeof(url), &bytes, NULL);
+        CloseHandle(channel);
+        if (!read || !bytes || bytes >= sizeof(url) || memchr(url, 0, bytes)) return STORE_REFRESH_BAD_URL;
+        while (bytes && strchr("\r\n ", url[bytes - 1])) --bytes;
+        url[bytes] = 0;
+    } else if (GetLastError() != ERROR_FILE_NOT_FOUND && GetLastError() != ERROR_PATH_NOT_FOUND) {
+        return STORE_REFRESH_BAD_URL;
+    }
+    if (!sc_url(url)) return STORE_REFRESH_BAD_URL;
+    Buf b = { .download_limit = STORE_JSON_MAX };
+    DWORD st = http(url, NULL, &b, NULL, NULL, false, NULL);
+    StoreCatalog *catalog = st == 200 ? store_catalog_parse(b.data, (UINT32)b.len) : NULL;
+    if (!catalog) {
         free(b.data);
-        return 1;
+        return st == 200 ? STORE_REFRESH_BAD_JSON : STORE_REFRESH_FAILED;
     }
-    free(c);
-    FILE *o = fopen("C:\\Windows\\AppStore\\catalog.json.tmp", "wb");
-    bool ok = o && fwrite(b.data, 1, b.len, o) == b.len;
-    if (o) fclose(o);
-    ok = ok && MoveFileExA("C:\\Windows\\AppStore\\catalog.json.tmp", "C:" STORE_CATALOG_PATH, MOVEFILE_REPLACE_EXISTING);
+    free(catalog);
+    bool saved = store_cache("C:" STORE_CATALOG_PATH, &b);
     free(b.data);
-    printf("  novaos: %s\n", ok ? "Done" : "could not save the catalog");
-    return ok ? 0 : 1;
+    if (!saved) return STORE_REFRESH_WRITE_FAILED;
+
+    b = (Buf){ .download_limit = STORE_BADGES_MAX };
+    st = http(STORE_BADGES_URL, NULL, &b, NULL, NULL, false, NULL);
+    StoreBadges *fresh = st == 200 ? store_badges_parse(b.data, (UINT32)b.len) : NULL;
+    saved = fresh && store_cache("C:" STORE_BADGES_PATH, &b);
+    free(fresh);
+    free(b.data);
+    return saved ? STORE_REFRESH_OK : STORE_REFRESH_BADGES_KEPT;
 }
 
 static int cmd_source(int argc, char **argv)
@@ -2158,8 +2205,15 @@ static int cmd_source(int argc, char **argv)
         int e = 0;
         for (int i = 0; i < g_nsrc; i++) {
             if (name && !ieq(name, g_src[i].name)) continue;
-            if (g_src[i].kind == SRC_STORE) e |= refresh_store_catalog();
-            else printf("  %s: Done\n", g_src[i].name);
+            if (g_src[i].kind == SRC_STORE) {
+                StoreRefreshResult result = refresh_store_catalog();
+                if (result == STORE_REFRESH_OK) puts("  novaos: Done");
+                else if (result == STORE_REFRESH_BADGES_KEPT) puts("  novaos: Catalog updated; badges kept");
+                else {
+                    printf("  novaos: Could not update%s%s\n", g_http_error[0] ? ": " : "", g_http_error);
+                    e = 1;
+                }
+            } else printf("  %s: Done\n", g_src[i].name);
         }
         return e ? (int)E_SOURCE_FAILED : 0;
     }
@@ -2275,6 +2329,14 @@ static void usage(void)
 
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--refresh-store-catalog")) return refresh_store_catalog();
+    if (argc == 4 && !strcmp(argv[1], "--install-cached-store")) return install_cached_store(argv[2], argv[3]);
+    if (argc == 5 && !strcmp(argv[1], "--download-store")) {
+        char *end;
+        ULONG_PTR handle = (ULONG_PTR)strtoull(argv[4], &end, 10);
+        if (end == argv[4] || *end || !handle) return STORE_DOWNLOAD_FAILED;
+        return download_store(argv[2], argv[3], (HANDLE)handle);
+    }
     load_sources();
     if (argc < 2 || ieq(argv[1], "-?") || ieq(argv[1], "--help") || ieq(argv[1], "help")) { usage(); return 0; }
     const char *c = argv[1];

@@ -96,7 +96,40 @@ void      VgpuDump(void);
  * XRGB) from physical address @phys, page @front on screen; the host
  * writes every page, or only page @only when that is not -1.  An overlay
  * holds the resource a window showed last. */
-typedef struct { UINT64 phys; int stride, lines, pages, front, only; } VgpuScreen;
+typedef struct { UINT64 allocation, binding; int device, output; } VgpuRamIdentity;
+typedef struct {
+    UINT64 phys;
+    int stride, lines, pages, front, only;
+    VgpuRamIdentity ram;                 /* allocation zero for non-RAM outputs */
+} VgpuScreen;
+/* One bounded upload per device. Stage under DesktopLock with both
+ * writers already excluded. Poll outside DesktopLock to post and submit
+ * the flush after the transfer's positive fence. Keep writers excluded
+ * while pending. An unverified result requires device recovery. */
+typedef struct { UINT64 epoch, serial; VgpuRamIdentity ram; } VgpuFlushTicket;
+typedef enum {
+    VGPU_FLUSH_BUSY,
+    VGPU_FLUSH_STAGED,
+    VGPU_FLUSH_DENIED,
+} VgpuFlushBegin;
+typedef enum {
+    VGPU_FLUSH_PENDING,
+    VGPU_FLUSH_VISIBLE,
+    VGPU_FLUSH_RETIRED_ERROR,
+    VGPU_FLUSH_UNVERIFIED,
+    VGPU_FLUSH_INVALIDATED,
+} VgpuFlushResult;
+VgpuFlushBegin VgpuFlushTry(const VgpuScreen *s, int x, int y, int w, int h, VgpuFlushTicket *ticket);
+VgpuFlushResult VgpuFlushPoll(const VgpuFlushTicket *ticket);
+/* Capture under DesktopLock. Pins preserve the allocation across a binding
+ * change. Consumers must still verify current output identity before use. */
+bool VgpuRamScreen(int device, int output, VgpuScreen *screen);
+bool VgpuRamPin(const VgpuScreen *screen);
+void VgpuRamUnpin(VgpuRamIdentity identity);
+/* Poll and enqueue 3D alias transitions without waiting for the device.
+ * Reclaim after the synchronous 2D detach and outstanding 3D proof. */
+void VgpuRamService(void);
+void VgpuRamCollect(int device, int output);
 typedef struct VgpuOverlay VgpuOverlay;
 VgpuOverlay *VgpuOverlayCreate(void);
 void         VgpuOverlayDestroy(VgpuOverlay *o);
@@ -108,6 +141,44 @@ void         VgpuOverlayDestroy(VgpuOverlay *o);
 typedef struct { UINT64 seq; int x, y, w, h; } VgpuShown;
 bool         VgpuPresentWait(UINT64 seq);
 void         VgpuScreenTouch(const VgpuScreen *s, int x, int y, int w, int h);
+
+/* An opaque frontier for all scanout writes submitted on the direct
+ * presentation device in one control queue epoch. */
+typedef struct { UINT64 epoch, through; int device; } VgpuScanoutCheckpoint;
+#ifdef NOVA_WM_SCENE_TEST
+/* A software scene uses the live RAM allocation, binding and queue epoch.
+ * A checked upload never transfers authority or maps RAM into the peer. */
+typedef struct VgpuSceneOutput {
+    VgpuScreen screen;
+    UINT64 epoch;
+    bool fenced;                         /* serialized VirGL software writer */
+} VgpuSceneOutput;
+bool VgpuSceneCapture(const VgpuScreen *screen, VgpuSceneOutput *output);
+bool VgpuSceneUpload(const VgpuSceneOutput *output, int x, int y, int w, int h);
+#endif
+typedef enum {
+    VGPU_SCANOUT_PENDING,
+    VGPU_SCANOUT_RETIRED_OK,
+    VGPU_SCANOUT_RETIRED_ERROR,     /* all writes retired, but a request or batch failed */
+    VGPU_SCANOUT_UNVERIFIED,        /* completion identity was lost or was malformed */
+    VGPU_SCANOUT_INVALIDATED,       /* the captured queue epoch is unavailable */
+} VgpuScanoutRetirement;
+/* Capture under DesktopLock after excluding new producers. Poll in a
+ * worker without DesktopLock. Pending work is notified after g_lock is
+ * released. Retirement does not certify the output identity or its pixels. */
+bool VgpuScanoutCapture(VgpuScanoutCheckpoint *checkpoint);
+#ifdef NOVA_WM_SCANOUT_DIAG
+/* Snapshot this owned 2D queue without a 3D producer context. */
+bool VgpuRamQueueCapture(const VgpuScreen *screen, VgpuScanoutCheckpoint *checkpoint);
+/* Run the existing synchronous full upload and observe its exact ACKs. */
+bool VgpuRamFlushBaseline(const VgpuScreen *screen);
+#endif
+VgpuScanoutRetirement VgpuScanoutPoll(const VgpuScanoutCheckpoint *checkpoint);
+/* Observe a confirmed reset and acknowledged rebind of the same RAM
+ * allocation. Hold DesktopLock and supply the exact pinned capture and
+ * current display snapshot. Does not reset or wait on the device. */
+bool VgpuRamResetRetired(const VgpuScreen *captured, const VgpuScanoutCheckpoint *frontier,
+                         const VgpuScreen *current);
 /* A frame in a blob's memory (Venus's linear images, which the host can
  * neither draw from nor read into the screen in Venus's context): virgl's
  * @format (B8G8R8A8, B8G8R8X8 or R8G8B8A8), rows of @stride bytes from @offset.  The
@@ -115,6 +186,32 @@ void         VgpuScreenTouch(const VgpuScreen *s, int x, int y, int w, int h);
  * the blob's place in the host-visible region, and the host copies the
  * frame into it (a transfer to the host) before showing that */
 typedef struct VgpuFrame { UINT32 format, stride; UINT64 offset; } VgpuFrame;
+/* Narrow direct route for an already established producer context and a
+ * host-only typed source. Try publishes the draw, without notifying the
+ * device, under DesktopLock. Poll outside it to verify and queue readback. */
+typedef struct { UINT64 epoch, serial; VgpuRamIdentity ram; } VgpuDirectTicket;
+bool VgpuDirectReady(const VgpuScreen *screen);
+#if defined(NOVA_WM_SCENE_TEST) && !defined(NOVA_WM_GL_SCANOUT_DIAG) && !defined(NOVA_WM_SCANOUT_DIAG)
+#define NOVA_WM_GL_RUNTIME
+#endif
+#if defined(NOVA_WM_GL_RUNTIME) || defined(NOVA_WM_GL_SOFTWARE_FIRST)
+#define NOVA_WM_GL_BOOTSTRAP
+#endif
+#if defined(NOVA_WM_GL_RUNTIME) || defined(NOVA_WM_GL_SCANOUT_DIAG)
+#define NOVA_WM_GL_PROBE
+#endif
+#ifdef NOVA_WM_GL_PROBE
+/* Synchronous positive-capability check for the captured device. */
+bool VgpuGlPresenterCaps(int device);
+#endif
+#ifdef NOVA_WM_GL_BOOTSTRAP
+/* Prepare the initial direct context off DesktopLock. The software-first
+ * caller excludes legacy scanout submissions and physical reset meanwhile. */
+bool VgpuGlPreparePresenter(const VgpuScreen *screen, UINT64 epoch);
+#endif
+bool VgpuDirectTry(VgpuBlob *src, int w, int h, const VgpuScreen *screen,
+                   int x, int y, int dw, int dh, VgpuDirectTicket *ticket);
+VgpuScanoutRetirement VgpuDirectPoll(const VgpuDirectTicket *ticket);
 /* Copy the top left @w x @h of virgl resource @src (or of the frame @fr in
  * blob @src) into the pages of @s at (dx, dy) (clipped to it) as @dw x @dh
  * screen pixels: the same, twice (a monitor at scale 2 showing a frame of

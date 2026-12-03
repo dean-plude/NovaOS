@@ -1,0 +1,1184 @@
+/* Draw-only Settings navigation and stock pages. */
+#include "settings_view.h"
+#include "icon_view.h"
+#include "ui_button.h"
+#include "ui_scroll_view.h"
+#include "../wm/wallpaper_view.h"
+
+void SettingsPaintValueRow(int x, int y, int w, const char *label, const char *value)
+{
+    GdiRoundRect(RECT(x, y, w, 44), 6, UI_CARD, GDI_TRANSPARENT);
+    GdiTextT(x + 16, y + 14, label, UI_TEXT);
+    GdiTextT(x + w - 16 - GdiTextW(value), y + 14, value, UI_TEXT2);
+}
+
+static const char *sound_percent(uint32_t volume, char text[16])
+{
+    unsigned percent = (unsigned)((volume * UINT64_C(100) + 32768) / 65536);
+    char *p = text + 16;
+    *--p = 0;
+    *--p = '%';
+    do {
+        *--p = (char)('0' + percent % 10);
+        percent /= 10;
+    } while (percent);
+    return p;
+}
+
+static void paint_sound_row(int x, int y, int w, const NovaWmSettingsSoundDevice *a)
+{
+    bool primary = a->flags & NOVA_WM_SETTINGS_SOUND_DEFAULT;
+    GdiColor slider = a->flags & NOVA_WM_SETTINGS_SOUND_MUTED ? UI_TEXT2 : UI_ACCENT;
+    GdiRoundRect(RECT(x, y, w, SETTINGS_SOUND_CARD), 6, UI_CARD, GDI_TRANSPARENT);
+    GdiRoundRect(RECT(x + 16, y + 14, 16, 16), 8, primary ? UI_ACCENT : UI_LINE, GDI_TRANSPARENT);
+    GdiRoundRect(RECT(x + 18, y + 16, 12, 12), 6, UI_CARD, GDI_TRANSPARENT);
+    if (primary) GdiRoundRect(RECT(x + 20, y + 18, 8, 8), 4, UI_ACCENT, GDI_TRANSPARENT);
+    GdiTextT(x + 44, y + 14, a->name, UI_TEXT);
+    int sx = SettingsSoundSliderX(x, w), fill = (int)((UINT64)SETTINGS_SOUND_SLIDER * a->volume / 65536);
+    int lx = sx - 20 - GdiTextW("Default");
+    if (primary && lx >= x + 44 + GdiTextW(a->name) + 16) GdiTextT(lx, y + 14, "Default", UI_TEXT2);
+    GdiRoundRect(RECT(sx, y + 20, SETTINGS_SOUND_SLIDER, 4), 2, UI_LINE, GDI_TRANSPARENT);
+    if (fill > 0) GdiRoundRect(RECT(sx, y + 20, fill, 4), 2, slider, GDI_TRANSPARENT);
+    GdiRoundRect(RECT(sx + fill - 7, y + 15, 14, 14), 7, slider, GDI_TRANSPARENT);
+    char percent[16];
+    const char *label = a->flags & NOVA_WM_SETTINGS_SOUND_MUTED ? "Muted" : sound_percent(a->volume, percent);
+    GdiTextT(x + w - 16 - GdiTextW(label), y + 14, label, UI_TEXT2);
+}
+
+int SettingsSoundBodyHeight(const NovaWmSettingsSoundInfo *a)
+{
+    return SettingsSoundInputY((int)a->output_count) + SETTINGS_SOUND_HEAD +
+           (a->input_count ? (int)a->input_count : 1) * SETTINGS_SOUND_ROW;
+}
+
+int SettingsPaintSoundInfo(const NovaWmSettingsSoundInfo *a, int x, int y, int w)
+{
+    GdiTextBold(x, y, "Output: choose where to play sound", UI_TEXT);
+    for (unsigned i = 0; i < a->output_count; ++i)
+        paint_sound_row(x, y + SETTINGS_SOUND_HEAD + (int)i * SETTINGS_SOUND_ROW, w, &a->output[i]);
+    if (!a->output_count) SettingsPaintValueRow(x, y + SETTINGS_SOUND_HEAD, w, "No output devices found", "");
+    int iy = y + SettingsSoundInputY((int)a->output_count);
+    GdiTextBold(x, iy, "Input: choose a device for speaking or recording", UI_TEXT);
+    for (unsigned i = 0; i < a->input_count; ++i)
+        paint_sound_row(x, iy + SETTINGS_SOUND_HEAD + (int)i * SETTINGS_SOUND_ROW, w, &a->input[i]);
+    if (!a->input_count) SettingsPaintValueRow(x, iy + SETTINGS_SOUND_HEAD, w, "No input devices found", "");
+    return y + SettingsSoundBodyHeight(a);
+}
+
+void SettingsPaintDisplayOverview(int x, int y, int w, const char *resolution, const char *scale)
+{
+    GdiTextBold(x, y, "Scale & layout", UI_TEXT);
+    SettingsPaintValueRow(x, y + 26, w, "Display resolution", resolution);
+    SettingsPaintValueRow(x, y + 76, w, "Scale", scale);
+}
+
+void SettingsPaintDisplayChip(int x, int y, const char *text, bool active)
+{
+    GdiRoundRect(RECT(x, y, SETTINGS_DISPLAY_CHIP_W, SETTINGS_DISPLAY_CHIP_H), 6,
+                 active ? UI_ACCENT : UI_CARD, GDI_TRANSPARENT);
+    GdiTextCenter(x, y + 8, SETTINGS_DISPLAY_CHIP_W, text, active ? GDI_WHITE : UI_TEXT);
+}
+
+static int dpi_height(void)
+{
+    return 26 + SETTINGS_DISPLAY_CHIP_H + SETTINGS_DISPLAY_CHIP_GAP + 18;
+}
+
+int SettingsPaintDisplayFooter(int x, int y, int w, int dpi, const char *driver, const char *adapter, bool flip)
+{
+    if (dpi) {
+        GdiTextBold(x, y, "DPI for DPI-aware apps", UI_TEXT);
+        int next = x + SETTINGS_DISPLAY_CHIP_W + SETTINGS_DISPLAY_CHIP_GAP;
+        SettingsPaintDisplayChip(x, y + 26, "96 (100%)", dpi == 96);
+        SettingsPaintDisplayChip(next, y + 26, "192 (200%)", dpi == 192);
+        y += dpi_height();
+    }
+    GdiTextBold(x, y, "Display adapter", UI_TEXT);
+    y += 26;
+    SettingsPaintValueRow(x, y, w, "Driver", driver);
+    y += 50;
+    if (adapter) {
+        SettingsPaintValueRow(x, y, w, "Adapter", adapter);
+        y += 50;
+    }
+    SettingsPaintValueRow(x, y, w, "Presentation", flip ? "Back buffer, page flipping" : "Back buffer, copied to the screen");
+    return y + 44;
+}
+
+int SettingsDisplayBodyHeight(const NovaWmSettingsDisplayInfo *info, int width)
+{
+    int height = SettingsDisplayModesY(info->head_count != 0) + SettingsDisplayModeHeight((int)info->mode_count, SettingsDisplayColumns(width));
+    if (info->dpi) height += dpi_height();
+    return height + 26 + 50 + (info->flags & NOVA_WM_SETTINGS_DISPLAY_ADAPTER ? 50 : 0) + 44;
+}
+
+void SettingsPaintSystemInfo(const NovaWmSettingsSystemInfo *info, int x, int y, int w)
+{
+    GdiRoundRect(RECT(x, y, w, 96), 8, UI_CARD, GDI_TRANSPARENT);
+    GdiRoundGradV(RECT(x + 20, y + 20, 88, 56), 6, GDI_C(0x3A, 0x8A, 0xF0), GDI_C(0x2A, 0xC8, 0xC8));
+    GdiTextLarge(x + 128, y + 20, "NOVA-PC", UI_TEXT);
+    GdiTextT(x + 128, y + 54, info->version, UI_TEXT2);
+    y += 112;
+    SettingsPaintValueRow(x, y, w, "Processor", info->cpu);           y += 50;
+    SettingsPaintValueRow(x, y, w, "Installed memory", info->memory); y += 50;
+    SettingsPaintValueRow(x, y, w, "System type", "64-bit operating system, x64 processor"); y += 50;
+    SettingsPaintValueRow(x, y, w, "Uptime", info->uptime);
+}
+
+static void recovery_row(int x, int y, int w, const char *label, const char *about, int buttons)
+{
+    GdiRoundRect(RECT(x, y, w, 44), 6, UI_CARD, GDI_TRANSPARENT);
+    GdiTextT(x + 16, y + 14, label, UI_TEXT);
+    int ax = x + 16 + GdiTextW(label) + 16;
+    if (ax + GdiTextW(about) < x + w - 16 - buttons * (SETTINGS_REC_BTN_W + 8))
+        GdiTextT(ax, y + 14, about, UI_TEXT2);
+}
+
+int SettingsPaintRecovery(int x, int y, int w, bool confirm, const char *note)
+{
+    int ry = y + SETTINGS_REC_DY;
+    GdiTextT(x, ry, "Recovery", UI_TEXT);
+    ry += 28;
+    if (confirm) {
+        recovery_row(x, ry, w, "Reset this PC?", "Apps and settings are removed; your files and accounts stay.", 2);
+        UiPaintButton(r_rec_cancel(x, y, w), "Cancel", false);
+        UiPaintButton(r_rec_reset(x, y, w), "Reset", true);
+    } else {
+        recovery_row(x, ry, w, "Reset this PC", "Remove apps and settings, keep your files", 1);
+        UiPaintButton(r_rec_reset(x, y, w), "Reset PC", false);
+    }
+    ry += 50;
+    recovery_row(x, ry, w, "Advanced startup", "Restart into safe mode, startup repair or the previous version", 1);
+    UiPaintButton(r_rec_restart(x, y, w), "Restart now", false);
+    if (note[0]) {
+        GdiTextT(x, ry + 54, note, UI_TEXT2);
+        return ry + 54 + GDI_FONT_H;
+    }
+    return ry + 44;
+}
+
+#include "settings_navigation.inc"
+
+static bool terminated(const char *s, size_t cap)
+{
+    for (size_t i = 0; i < cap; i++)
+        if (!s[i]) return true;
+    return false;
+}
+
+static bool valid_bar(const NovaWmScrollPaint *bar, int max, GdiRect r)
+{
+    int page = r.h > 0 ? r.h : 1;
+    if (bar->max != max || bar->page != page || bar->pos < 0 || bar->pos > UiScrollMaxPosition(max, page) ||
+        bar->flags != NOVA_WM_SCROLL_VERTICAL || bar->held > UI_SB_DOWN)
+        return false;
+    if (max <= page)
+        return !bar->x && !bar->y && !bar->width && !bar->height && !bar->held;
+    return bar->x == r.x && bar->y == r.y && bar->width == r.w && bar->height == r.h;
+}
+
+static bool valid_navigation(const NovaWmSettingsNavigation *nav, GdiRect c, const SettingsFrame *f)
+{
+    int top = SettingsNavTop(f);
+    if (nav->count > NOVA_WM_SETTINGS_MAX_NAV || nav->find > 1 || !terminated(nav->query, sizeof(nav->query)) ||
+        !valid_bar(&nav->bar, (int)nav->count * SETTINGS_ITEM_H + 8,
+                   RECT(f->side - 1 - UI_SB_W, top, UI_SB_W, c.h - top)))
+        return false;
+    for (unsigned i = 0; i < nav->count; i++) {
+        const NovaWmSettingsNavRow *r = &nav->rows[i];
+        if (r->glyph > GL_BLUETOOTH || r->current > 1 || !terminated(r->label, sizeof(r->label)))
+            return false;
+    }
+    return true;
+}
+
+static bool valid_snapshot(const NovaWmSettingsSystemPaint *p, uint64_t gen, GdiRect c, const SettingsFrame *f)
+{
+    if (!p || !gen || p->generation != gen || p->width != c.w || p->height != c.h ||
+        (p->scale != 1 && p->scale != 2) || p->scale != (uint32_t)GdiScale() ||
+        p->content_pos < 0 || p->content_pos > 32768 || !valid_navigation(&p->navigation, c, f))
+        return false;
+    if (p->recovery_confirm > 1 || !terminated(p->recovery_note, sizeof(p->recovery_note))) return false;
+    int range = f->py - f->view.y + SettingsSystemBodyHeight(p->recovery_note[0] != 0) + 24;
+    if (!valid_bar(&p->content_bar, range, RECT(c.w - UI_SB_W, f->view.y, UI_SB_W, f->view.h)))
+        return false;
+    const NovaWmSettingsSystemInfo *info = &p->system;
+    return terminated(info->cpu, sizeof(info->cpu)) && terminated(info->memory, sizeof(info->memory)) &&
+           terminated(info->uptime, sizeof(info->uptime)) && terminated(info->version, sizeof(info->version));
+}
+
+bool SettingsPaintSystemSnapshot(const NovaWmSettingsSystemPaint *p, uint64_t generation, GdiRect c)
+{
+    if (!SettingsClientPaintFits(c)) return false;
+    SettingsFrame f = SettingsFrameOf(c);
+    if (!valid_snapshot(p, generation, c, &f)) return false;
+
+    GdiRect saved = GdiClipRect(), bounds = intersection(saved, c);
+    if (bounds.w <= 0 || bounds.h <= 0) return true;
+    GdiSetClip(bounds);
+    SettingsPaintSidebar(&p->navigation, c, &f);
+    GdiTextLarge(c.x + f.px, c.y + 20, "System", UI_TEXT);
+
+    GdiRect view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
+    if (GdiInClip(view)) {
+        GdiSetClip(intersection(bounds, view));
+        int top = c.y + f.py - p->content_pos;
+        SettingsPaintSystemInfo(&p->system, c.x + f.px, top, f.pw);
+        SettingsPaintRecovery(c.x + f.px, top, f.pw, p->recovery_confirm != 0, p->recovery_note);
+        GdiSetClip(bounds);
+    }
+    UiPaintScrollbar(&p->content_bar, c);
+    GdiSetClip(saved);
+    return true;
+}
+
+void SettingsPaintDisplayArrangeCard(int x, int y, int w)
+{
+    GdiTextBold(x, y, "Arrange displays", UI_TEXT);
+    GdiRoundRect(RECT(x, y + SETTINGS_DISPLAY_ARRANGE_Y, w, SETTINGS_DISPLAY_ARRANGE_H), 8,
+                 UI_CARD, GDI_TRANSPARENT);
+}
+
+void SettingsPaintDisplayHead(GdiRect r, unsigned number, bool active)
+{
+    char label[2] = { (char)('1' + number), '\0' };
+    GdiRoundRect(RECT(r.x + 1, r.y + 1, r.w - 2, r.h - 2), 4, active ? UI_ACCENT : UI_HOVER,
+                 active ? GDI_WHITE : UI_LINE);
+    GdiTextLarge(r.x + (r.w - GdiTextLargeW(label)) / 2, r.y + r.h / 2 - 15, label, active ? GDI_WHITE : UI_TEXT);
+}
+
+void SettingsPaintDisplaySelected(int x, int y, int w, const char *label, const char *resolution)
+{
+    y += SETTINGS_DISPLAY_SELECTED_Y;
+    GdiTextBold(x, y, label, UI_TEXT);
+    SettingsPaintValueRow(x, y + 26, w, "Resolution", resolution);
+}
+
+static bool valid_arrangement(const NovaWmSettingsDisplayInfo *info, int width)
+{
+    bool dragging = info->flags & NOVA_WM_SETTINGS_DISPLAY_DRAG;
+    if (!info->head_count) return !info->selected_head && !dragging;
+    if (dragging && !info->selected_head) return false;
+    if (info->head_count < 2 || info->head_count > NOVA_WM_SETTINGS_DISPLAY_MAX_HEADS ||
+        info->selected_head >= info->head_count || !terminated(info->selected_label, sizeof(info->selected_label)))
+        return false;
+    for (unsigned i = 0; i < info->head_count; ++i) {
+        const NovaWmSettingsDisplayHead *r = &info->heads[i];
+        if (r->width < 0 || r->height < 0 || r->width > width || r->height > SETTINGS_DISPLAY_ARRANGE_H)
+            return false;
+        if (dragging && i == info->selected_head) {
+            if (r->x < -65536 || r->x > 65536 || r->y < -65536 || r->y > 65536) return false;
+            continue;
+        }
+        if (r->x < 0 || r->y < SETTINGS_DISPLAY_ARRANGE_Y ||
+            (INT64)r->x + r->width > width ||
+            (INT64)r->y + r->height > SETTINGS_DISPLAY_ARRANGE_Y + SETTINGS_DISPLAY_ARRANGE_H)
+            return false;
+    }
+    return true;
+}
+
+static bool valid_display_snapshot(const NovaWmSettingsDisplayPaint *p, uint64_t gen, GdiRect c, const SettingsFrame *f)
+{
+    if (!p || !gen || p->generation != gen || p->width != c.w || p->height != c.h ||
+        (p->scale != 1 && p->scale != 2) || p->scale != (uint32_t)GdiScale() ||
+        p->content_pos < 0 || p->content_pos > 32768 || !valid_navigation(&p->navigation, c, f))
+        return false;
+    const NovaWmSettingsDisplayInfo *info = &p->display;
+    if (info->reserved || info->mode_count > NOVA_WM_SETTINGS_DISPLAY_MAX_MODES ||
+        (info->flags & ~(NOVA_WM_SETTINGS_DISPLAY_ADAPTER | NOVA_WM_SETTINGS_DISPLAY_PAGE_FLIP |
+                         NOVA_WM_SETTINGS_DISPLAY_DRAG)) ||
+        (info->head_count ? info->dpi && info->dpi != 96 && info->dpi != 192 :
+         p->scale == 1 ? info->dpi != 0 : info->dpi != 96 && info->dpi != 192) ||
+        !valid_arrangement(info, f->pw) ||
+        !terminated(info->resolution, sizeof(info->resolution)) || !terminated(info->scale, sizeof(info->scale)) ||
+        !terminated(info->driver, sizeof(info->driver)) || !terminated(info->adapter, sizeof(info->adapter)))
+        return false;
+    for (unsigned i = 0; i < info->mode_count; i++)
+        if (info->modes[i].active > 1 || !terminated(info->modes[i].text, sizeof(info->modes[i].text)))
+            return false;
+
+    int range = f->py - f->view.y + SettingsDisplayBodyHeight(info, f->pw) + 24;
+    return valid_bar(&p->content_bar, range, RECT(c.w - UI_SB_W, f->view.y, UI_SB_W, f->view.h));
+}
+
+static void paint_display(const NovaWmSettingsDisplayInfo *info, int x, int y, int w)
+{
+    if (info->head_count) {
+        SettingsPaintDisplayArrangeCard(x, y, w);
+        for (unsigned i = 0; i < info->head_count; ++i) {
+            const NovaWmSettingsDisplayHead *head = &info->heads[i];
+            SettingsPaintDisplayHead(RECT(x + head->x, y + head->y, head->width, head->height),
+                                     i, i == info->selected_head);
+        }
+        SettingsPaintDisplaySelected(x, y, w, info->selected_label, info->resolution);
+    } else SettingsPaintDisplayOverview(x, y, w, info->resolution, info->scale);
+    int modes = SettingsDisplayModesY(info->head_count != 0);
+    GdiTextBold(x, y + modes - 26, "Resolution", UI_TEXT);
+    y += modes;
+    int cols = SettingsDisplayColumns(w), step = SETTINGS_DISPLAY_CHIP_W + SETTINGS_DISPLAY_CHIP_GAP;
+    for (int i = 0; i < (int)info->mode_count; i++) {
+        int cx = x + i % cols * step;
+        int cy = y + i / cols * (SETTINGS_DISPLAY_CHIP_H + SETTINGS_DISPLAY_CHIP_GAP);
+        SettingsPaintDisplayChip(cx, cy, info->modes[i].text, info->modes[i].active);
+    }
+    y += SettingsDisplayModeHeight((int)info->mode_count, cols);
+    const char *adapter = info->flags & NOVA_WM_SETTINGS_DISPLAY_ADAPTER ? info->adapter : NULL;
+    SettingsPaintDisplayFooter(x, y, w, (int)info->dpi, info->driver, adapter,
+                             info->flags & NOVA_WM_SETTINGS_DISPLAY_PAGE_FLIP);
+}
+
+bool SettingsPaintDisplaySnapshot(const NovaWmSettingsDisplayPaint *p, uint64_t generation, GdiRect c)
+{
+    if (!SettingsClientPaintFits(c)) return false;
+    SettingsFrame f = SettingsFrameOf(c);
+    if (!valid_display_snapshot(p, generation, c, &f)) return false;
+
+    GdiRect saved = GdiClipRect(), bounds = intersection(saved, c);
+    if (bounds.w <= 0 || bounds.h <= 0) return true;
+    GdiSetClip(bounds);
+    SettingsPaintSidebar(&p->navigation, c, &f);
+    GdiTextLarge(c.x + f.px, c.y + 20, "Display", UI_TEXT);
+
+    GdiRect view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
+    if (GdiInClip(view)) {
+        GdiSetClip(intersection(bounds, view));
+        paint_display(&p->display, c.x + f.px, c.y + f.py - p->content_pos, f.pw);
+        GdiSetClip(bounds);
+    }
+    UiPaintScrollbar(&p->content_bar, c);
+    GdiSetClip(saved);
+    return true;
+}
+
+static bool valid_sound_devices(const NovaWmSettingsSoundDevice *devices, unsigned count)
+{
+    if (count > NOVA_WM_SETTINGS_SOUND_DEVICES) return false;
+    for (unsigned i = 0; i < count; ++i) {
+        const NovaWmSettingsSoundDevice *a = &devices[i];
+        if (a->volume > 65536 || (a->flags & ~(NOVA_WM_SETTINGS_SOUND_DEFAULT | NOVA_WM_SETTINGS_SOUND_MUTED)) ||
+            !terminated(a->name, sizeof(a->name)))
+            return false;
+    }
+    return true;
+}
+
+bool SettingsPaintSoundSnapshot(const NovaWmSettingsSoundPaint *p, uint64_t generation, GdiRect c)
+{
+    if (!p || !generation || p->generation != generation || !SettingsClientPaintFits(c) ||
+        p->width != c.w || p->height != c.h ||
+        (p->scale != 1 && p->scale != 2) || p->scale != (uint32_t)GdiScale() ||
+        p->content_pos < 0 || p->content_pos > 32768 ||
+        !valid_sound_devices(p->sound.output, p->sound.output_count) ||
+        !valid_sound_devices(p->sound.input, p->sound.input_count))
+        return false;
+
+    SettingsFrame f = SettingsFrameOf(c);
+    int range = f.py - f.view.y + SettingsSoundBodyHeight(&p->sound) + 24;
+    if (!valid_navigation(&p->navigation, c, &f) ||
+        !valid_bar(&p->content_bar, range, RECT(c.w - UI_SB_W, f.view.y, UI_SB_W, f.view.h)))
+        return false;
+
+    GdiRect saved = GdiClipRect(), bounds = intersection(saved, c);
+    if (bounds.w <= 0 || bounds.h <= 0) return true;
+    GdiSetClip(bounds);
+    SettingsPaintSidebar(&p->navigation, c, &f);
+    GdiTextLarge(c.x + f.px, c.y + 20, "Sound", UI_TEXT);
+    GdiRect view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
+    if (GdiInClip(view)) {
+        GdiSetClip(intersection(bounds, view));
+        SettingsPaintSoundInfo(&p->sound, c.x + f.px, c.y + f.py - p->content_pos, f.pw);
+        GdiSetClip(bounds);
+    }
+    UiPaintScrollbar(&p->content_bar, c);
+    GdiSetClip(saved);
+    return true;
+}
+
+#include "settings_storage.inc"
+
+static bool valid_storage_snapshot(const NovaWmSettingsStoragePaint *p, uint64_t gen, GdiRect c, const SettingsFrame *f)
+{
+    if (!p || !gen || p->generation != gen || p->width != c.w || p->height != c.h ||
+        (p->scale != 1 && p->scale != 2) || p->scale != (uint32_t)GdiScale() ||
+        p->content_pos < 0 || p->content_pos > 32768 || !valid_navigation(&p->navigation, c, f))
+        return false;
+    const NovaWmSettingsStorageInfo *storage = &p->storage;
+    uint32_t width = (uint32_t)f->pw - 32u;
+    if (storage->reserved || storage->memory.reserved || storage->disk_fill > width || storage->memory.fill > width ||
+        (storage->memory.fill && storage->memory.fill < 8) || (storage->disk_fill && storage->disk_fill < 8) ||
+        !terminated(storage->memory.text, sizeof(storage->memory.text)) ||
+        !terminated(storage->disk_text, sizeof(storage->disk_text)))
+        return false;
+
+    int range = f->py - f->view.y + SETTINGS_STORAGE_BODY_H + 24;
+    return valid_bar(&p->content_bar, range, RECT(c.w - UI_SB_W, f->view.y, UI_SB_W, f->view.h));
+}
+
+bool SettingsPaintStorageSnapshot(const NovaWmSettingsStoragePaint *p, uint64_t generation, GdiRect c)
+{
+    if (!SettingsClientPaintFits(c)) return false;
+    SettingsFrame f = SettingsFrameOf(c);
+    if (!valid_storage_snapshot(p, generation, c, &f)) return false;
+
+    GdiRect saved = GdiClipRect(), bounds = intersection(saved, c);
+    if (bounds.w <= 0 || bounds.h <= 0) return true;
+    GdiSetClip(bounds);
+    SettingsPaintSidebar(&p->navigation, c, &f);
+    GdiTextLarge(c.x + f.px, c.y + 20, "Storage", UI_TEXT);
+
+    GdiRect view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
+    if (GdiInClip(view)) {
+        GdiSetClip(intersection(bounds, view));
+        SettingsPaintStorage(&p->storage, c.x + f.px, c.y + f.py - p->content_pos, f.pw);
+        GdiSetClip(bounds);
+    }
+    UiPaintScrollbar(&p->content_bar, c);
+    GdiSetClip(saved);
+    return true;
+}
+
+#include "settings_icons.inc"
+
+void SettingsPaintBackgroundPicture(GdiRect r, const char *name, unsigned active, const UINT32 *thumbnail)
+{
+    SettingsPaintPersonalizationCard(r, active);
+    int ph = r.h - 30;
+    GdiRect t = RECT(r.x + 5, r.y + 5, r.w - 10, ph - 6);
+    if (thumbnail) {
+        WallpaperPaintCover(t, thumbnail, NOVA_WM_WALLPAPER_THUMB_WIDTH, NOVA_WM_WALLPAPER_THUMB_HEIGHT);
+    } else {
+        GdiRoundRect(t, 4, UI_HOVER, GDI_TRANSPARENT);
+        GdiTextCenter(t.x, t.y + t.h / 2 - 8, t.w, "...", UI_TEXT2);
+    }
+    char label[48];
+    size_t i = 0;
+    char *dot = NULL;
+    for (; i + 1 < sizeof(label) && name[i]; i++) {
+        label[i] = name[i];
+        if (name[i] == '.') dot = &label[i];
+    }
+    label[i] = '\0';
+    if (dot) *dot = '\0';
+    GdiTextT(r.x + 10, r.y + ph + 4, label, active ? UI_ACCENT : UI_TEXT);
+}
+
+void SettingsPaintBackgroundPictureHeading(const SettingsBackgroundLayout *a, bool empty)
+{
+    GdiTextBold(a->x, a->picture_y - 26, "Picture", UI_TEXT);
+    GdiTextT(a->x + 80, a->picture_y - 26,
+             "The Aurora theme with your picture  -  C:\\Windows\\Web\\Wallpaper", UI_TEXT2);
+    if (empty) GdiTextT(a->x, a->picture_y, "No pictures in C:\\Windows\\Web\\Wallpaper.", UI_TEXT2);
+}
+
+void SettingsPaintBackgroundAddHeading(const SettingsBackgroundLayout *a, bool empty)
+{
+    GdiTextBold(a->x, a->add_y, "Add a picture", UI_TEXT);
+    if (empty)
+        GdiTextT(a->x, a->add_y + 26,
+                 "Save a PNG picture in Downloads, Pictures, Documents or Desktop to add it here.", UI_TEXT2);
+}
+
+size_t SettingsBackgroundAssetBytes(const NovaWmSettingsBackgroundPaint *p, unsigned slot)
+{
+    if (!p) return 0;
+    if (slot) {
+        return slot <= NOVA_WM_SETTINGS_BACKGROUND_MAX_PICTURES && slot <= p->pictures &&
+               p->picture[slot - 1].thumbnail == 1 ? sizeof(UINT32) * NOVA_WM_WALLPAPER_THUMB_PIXELS : 0;
+    }
+    const NovaWmWallpaperImage *image = &p->aurora;
+    if (!image->adoption || image->reserved || !image->width || !image->height ||
+        image->width > NOVA_WM_WALLPAPER_MAX_DIM || image->height > NOVA_WM_WALLPAPER_MAX_DIM ||
+        !image->bytes || image->bytes > NOVA_WM_WALLPAPER_MAX_BYTES ||
+        image->bytes != (size_t)image->width * image->height * sizeof(UINT32))
+        return 0;
+    return image->bytes;
+}
+
+static bool valid_background_snapshot(const NovaWmSettingsBackgroundPaint *p, uint64_t gen, GdiRect c,
+                                      const SettingsFrame *f)
+{
+    if (!p || !gen || p->generation != gen || p->width != c.w || p->height != c.h ||
+        (p->scale != 1 && p->scale != 2) || p->scale != (uint32_t)GdiScale() ||
+        p->content_pos < 0 || p->content_pos > 32768 || !valid_navigation(&p->navigation, c, f) ||
+        p->theme >= NOVA_WM_WALLPAPER_THEME_COUNT || p->pictures > NOVA_WM_SETTINGS_BACKGROUND_MAX_PICTURES ||
+        p->candidates > NOVA_WM_SETTINGS_BACKGROUND_MAX_CANDIDATES || p->reserved)
+        return false;
+    const NovaWmWallpaperImage *image = &p->aurora;
+    if (image->adoption ? !SettingsBackgroundAssetBytes(p, 0)
+                        : image->width || image->height || image->bytes || image->reserved)
+        return false;
+    for (unsigned i = 0; i < p->pictures; i++) {
+        const NovaWmSettingsBackgroundPicture *pic = &p->picture[i];
+        if (pic->active > 1 || pic->thumbnail > 1 || (pic->active && p->theme != NOVA_WM_WALLPAPER_AURORA) ||
+            !terminated(pic->name, sizeof(pic->name)))
+            return false;
+    }
+    for (unsigned i = 0; i < p->candidates; i++) {
+        const NovaWmSettingsBackgroundCandidate *candidate = &p->candidate[i];
+        if (!terminated(candidate->name, sizeof(candidate->name)) ||
+            !terminated(candidate->folder, sizeof(candidate->folder)))
+            return false;
+    }
+    SettingsBackgroundLayout a = SettingsBackgroundLayoutOf(0, 0, f->pw, p->pictures, p->candidates);
+    int range = f->py - f->view.y + a.bottom + 24;
+    return valid_bar(&p->content_bar, range, RECT(c.w - UI_SB_W, f->view.y, UI_SB_W, f->view.h));
+}
+
+static void paint_background(const NovaWmSettingsBackgroundPaint *p, int x, int y, int w,
+                             const UINT32 *const *assets)
+{
+    for (unsigned i = 0; i < 2; i++)
+        SettingsPaintPersonalizationTab(SettingsPersonalizationTabRect(x, y, i), i, i == 0);
+    SettingsBackgroundLayout a = SettingsBackgroundLayoutOf(x, y, w, p->pictures, p->candidates);
+    GdiTextBold(x, a.theme_y, "Theme", UI_TEXT);
+    for (unsigned i = 0; i < NOVA_WM_WALLPAPER_THEME_COUNT; i++) {
+        GdiRect r = SettingsBackgroundThemeRect(&a, i);
+        SettingsPaintPersonalizationCard(r, i == p->theme);
+        GdiRect preview = RECT(r.x + 6, r.y + 6, r.w - 12, SETTINGS_THEME_CARD_H - 12);
+        const UINT32 *source = i == NOVA_WM_WALLPAPER_AURORA ? assets[0] : NULL;
+        WallpaperPaintTheme(i, preview, source, (int)p->aurora.width, (int)p->aurora.height);
+        WallpaperPaintPreviewDock(preview);
+        GdiTextT(r.x + 10, r.y + SETTINGS_THEME_CARD_H + 2, WallpaperThemeName(i), UI_TEXT);
+    }
+    SettingsPaintBackgroundPictureHeading(&a, !p->pictures);
+    for (unsigned i = 0; i < p->pictures; i++)
+        SettingsPaintBackgroundPicture(SettingsBackgroundPictureRect(&a, i),
+                                       p->picture[i].name, p->picture[i].active, assets[i + 1]);
+    SettingsPaintBackgroundAddHeading(&a, !p->candidates);
+    for (unsigned i = 0; i < p->candidates; i++)
+        SettingsPaintBackgroundAddRow(x, a.add_y + 26 + (int)i * SETTINGS_BACKGROUND_ADD_ROW_H, w,
+                                     p->candidate[i].name, p->candidate[i].folder);
+}
+
+bool SettingsPaintBackgroundSnapshot(const NovaWmSettingsBackgroundPaint *p, uint64_t generation, GdiRect c,
+                                      SettingsGetBackgroundPixels pixels, void *context)
+{
+    if (!SettingsClientPaintFits(c)) return false;
+    SettingsFrame f = SettingsFrameOf(c);
+    if (!valid_background_snapshot(p, generation, c, &f)) return false;
+    const UINT32 *assets[NOVA_WM_SETTINGS_BACKGROUND_MAX_PICTURES + 1] = {0};
+    for (unsigned i = 0; i <= p->pictures; i++) {
+        if (SettingsBackgroundAssetBytes(p, i) && (!pixels || !(assets[i] = pixels(context, i))))
+            return false;
+    }
+
+    GdiRect saved = GdiClipRect(), bounds = intersection(saved, c);
+    if (bounds.w <= 0 || bounds.h <= 0) return true;
+    GdiSetClip(bounds);
+    SettingsPaintSidebar(&p->navigation, c, &f);
+    GdiTextLarge(c.x + f.px, c.y + 20, "Personalization", UI_TEXT);
+
+    GdiRect view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
+    if (GdiInClip(view)) {
+        GdiSetClip(intersection(bounds, view));
+        paint_background(p, c.x + f.px, c.y + f.py - p->content_pos, f.pw, assets);
+        GdiSetClip(bounds);
+    }
+    UiPaintScrollbar(&p->content_bar, c);
+    GdiSetClip(saved);
+    return true;
+}
+
+int SettingsPaintAbout(const char *version, int x, int y, int w)
+{
+    GdiTextLarge(x, y, "NovaOS", UI_TEXT);             y += 40;
+    GdiTextT(x, y, version, UI_TEXT2); y += 34;
+    SettingsPaintValueRow(x, y, w, "Kernel", "Nova, NT-style syscalls (Win10 1903 ABI)"); y += 50;
+    SettingsPaintValueRow(x, y, w, "Desktop", "Kernel GDI + window manager");            y += 50;
+    SettingsPaintValueRow(x, y, w, "UI font", "Inter 4.1 (SIL OFL 1.1)");                 y += 50;
+    SettingsPaintValueRow(x, y, w, "Monospace font", "Cascadia Mono (SIL OFL 1.1)");
+    return y + 44;
+}
+
+bool SettingsPaintAboutSnapshot(const NovaWmSettingsAboutPaint *p, uint64_t generation, GdiRect c)
+{
+    if (!p || !generation || p->generation != generation || !SettingsClientPaintFits(c) ||
+        p->width != c.w || p->height != c.h ||
+        (p->scale != 1 && p->scale != 2) || p->scale != (uint32_t)GdiScale() ||
+        p->content_pos < 0 || p->content_pos > 32768 || !terminated(p->version, sizeof(p->version)))
+        return false;
+
+    SettingsFrame f = SettingsFrameOf(c);
+    int range = f.py - f.view.y + SETTINGS_ABOUT_BODY_H + 24;
+    if (!valid_navigation(&p->navigation, c, &f) ||
+        !valid_bar(&p->content_bar, range, RECT(c.w - UI_SB_W, f.view.y, UI_SB_W, f.view.h)))
+        return false;
+
+    GdiRect saved = GdiClipRect(), bounds = intersection(saved, c);
+    if (bounds.w <= 0 || bounds.h <= 0) return true;
+    GdiSetClip(bounds);
+    SettingsPaintSidebar(&p->navigation, c, &f);
+    GdiTextLarge(c.x + f.px, c.y + 20, "About", UI_TEXT);
+    GdiRect view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
+    if (GdiInClip(view)) {
+        GdiSetClip(intersection(bounds, view));
+        SettingsPaintAbout(p->version, c.x + f.px, c.y + f.py - p->content_pos, f.pw);
+        GdiSetClip(bounds);
+    }
+    UiPaintScrollbar(&p->content_bar, c);
+    GdiSetClip(saved);
+    return true;
+}
+
+#define SETTINGS_TIME_BUTTON(rect, label) UiPaintButton(rect, label, false)
+#define SETTINGS_TIME_VALUE_ROW SettingsPaintValueRow
+#include "settings_time.inc"
+#undef SETTINGS_TIME_BUTTON
+#undef SETTINGS_TIME_VALUE_ROW
+
+bool SettingsPaintTimeSnapshot(const NovaWmSettingsTimePaint *p, uint64_t generation, GdiRect c)
+{
+    if (!p || !generation || p->generation != generation || !SettingsClientPaintFits(c) ||
+        p->width != c.w || p->height != c.h ||
+        (p->scale != 1 && p->scale != 2) || p->scale != (uint32_t)GdiScale() ||
+        p->content_pos < 0 || p->content_pos > 32768 ||
+        p->time.active_format > NOVA_WM_SETTINGS_TIME_FORMATS || p->time.reserved ||
+        !p->time.regional[0] || !terminated(p->time.regional, sizeof(p->time.regional)) ||
+        !terminated(p->time.zone, sizeof(p->time.zone)) ||
+        !terminated(p->time.keyboard, sizeof(p->time.keyboard)))
+        return false;
+
+    SettingsFrame f = SettingsFrameOf(c);
+    int range = f.py - f.view.y + SettingsTimeBodyHeight(f.pw) + 24;
+    if (!valid_navigation(&p->navigation, c, &f) ||
+        !valid_bar(&p->content_bar, range, RECT(c.w - UI_SB_W, f.view.y, UI_SB_W, f.view.h)))
+        return false;
+
+    GdiRect saved = GdiClipRect(), bounds = intersection(saved, c);
+    if (bounds.w <= 0 || bounds.h <= 0) return true;
+    GdiSetClip(bounds);
+    SettingsPaintSidebar(&p->navigation, c, &f);
+    GdiTextLarge(c.x + f.px, c.y + 20, "Time & language", UI_TEXT);
+    GdiRect view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
+    if (GdiInClip(view)) {
+        GdiSetClip(intersection(bounds, view));
+        SettingsPaintTimeInfo(&p->time, c.x + f.px, c.y + f.py - p->content_pos, f.pw);
+        GdiSetClip(bounds);
+    }
+    UiPaintScrollbar(&p->content_bar, c);
+    GdiSetClip(saved);
+    return true;
+}
+
+#define SETTINGS_PRINTER_BUTTON UiPaintButton
+#define SETTINGS_PRINTER_ERROR GDI_C(0xE0, 0x60, 0x60)
+#include "settings_printers.inc"
+#undef SETTINGS_PRINTER_BUTTON
+#undef SETTINGS_PRINTER_ERROR
+
+bool SettingsPaintPrintersSnapshot(const NovaWmSettingsPrinterPaint *p, uint64_t generation, GdiRect c)
+{
+    if (!p || !generation || p->generation != generation || !SettingsClientPaintFits(c) ||
+        p->width != c.w || p->height != c.h ||
+        (p->scale != 1 && p->scale != 2) || p->scale != (uint32_t)GdiScale() ||
+        p->content_pos < 0 || p->content_pos > 32768 || p->printers.count > NOVA_WM_SETTINGS_PRINTER_MAX ||
+        p->printers.focused > 1 || !terminated(p->printers.address, sizeof(p->printers.address)) ||
+        !terminated(p->printers.error, sizeof(p->printers.error)) ||
+        !terminated(p->printers.more, sizeof(p->printers.more)))
+        return false;
+    for (unsigned i = 0; i < p->printers.count && i < NOVA_WM_SETTINGS_PRINTER_ROWS; ++i) {
+        const NovaWmSettingsPrinterRow *row = &p->printers.rows[i];
+        if (row->primary > 1 || !terminated(row->name, sizeof(row->name)) ||
+            !terminated(row->status, sizeof(row->status)))
+            return false;
+    }
+    SettingsFrame f = SettingsFrameOf(c);
+    int range = f.py - f.view.y + SettingsPrinterBodyHeight(&p->printers) + 24;
+    if (!valid_navigation(&p->navigation, c, &f) ||
+        !valid_bar(&p->content_bar, range, RECT(c.w - UI_SB_W, f.view.y, UI_SB_W, f.view.h)))
+        return false;
+
+    GdiRect saved = GdiClipRect(), bounds = intersection(saved, c);
+    if (bounds.w <= 0 || bounds.h <= 0) return true;
+    GdiSetClip(bounds);
+    SettingsPaintSidebar(&p->navigation, c, &f);
+    GdiTextLarge(c.x + f.px, c.y + 20, "Printers", UI_TEXT);
+    GdiRect view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
+    if (GdiInClip(view)) {
+        GdiSetClip(intersection(bounds, view));
+        SettingsPaintPrinters(&p->printers, c.x + f.px, c.y + f.py - p->content_pos, f.pw);
+        GdiSetClip(bounds);
+    }
+    UiPaintScrollbar(&p->content_bar, c);
+    GdiSetClip(saved);
+    return true;
+}
+
+static int net_form(const NovaWmSettingsNetworkInfo *p, int x, int y, int w)
+{
+    GdiTextBold(x, y + 88, "IP assignment", UI_TEXT);
+    for (int i = 0; i < 2; i++) {
+        GdiRect r = SettingsNetworkChip(x, y, i);
+        bool on = p->manual == (i == 1);
+        GdiRoundRect(r, 6, on ? UI_ACCENT : UI_CARD, GDI_TRANSPARENT);
+        GdiTextCenter(r.x, r.y + 8, r.w, i ? "Manual" : "Automatic (DHCP)", on ? GDI_WHITE : UI_TEXT);
+    }
+    for (int f = 0; f < SETTINGS_NET_FIELDS; f++) {
+        if (!SettingsNetworkFieldShown(p->manual, f)) continue;
+        int ry = SettingsNetworkRowY(p->manual, y, f);
+        GdiRoundRect(RECT(x, ry, w, 44), 6, UI_CARD, GDI_TRANSPARENT);
+        GdiTextT(x + 16, ry + 14, SettingsNetworkFieldLabel(f), UI_TEXT);
+        GdiRect b = SettingsNetworkBox(p->manual, x, y, w, f);
+        GdiRoundRect(b, 6, UI_BG, GDI_TRANSPARENT);
+        GdiRoundBorderAlpha(b, 6, f == (int)p->focus ? UI_ACCENT : GDI_WHITE, f == (int)p->focus ? 200 : 30);
+        GdiTextT(b.x + 10, b.y + (b.h - GDI_FONT_H) / 2, p->fields[f], UI_TEXT);
+        if (f == (int)p->focus)                                            /* the caret */
+            GdiFillRect(RECT(b.x + 10 + GdiTextW(p->fields[f]) + 1, b.y + 7, 2, b.h - 14), UI_ACCENT);
+    }
+    int ey = SettingsNetworkEndY(p->manual, y);
+    GdiTextT(x, ey, p->manual ? "Leave the DNS servers blank for none." :
+                                     "Leave the DNS servers blank to get them from DHCP.", UI_TEXT2);
+    UiPaintButton(SettingsNetworkSave(p->manual, x, y), "Save", true);
+    UiPaintButton(SettingsNetworkCancel(p->manual, x, y), "Cancel", false);
+    if (p->error[0]) GdiTextT(x + 228, ey + 36, p->error, GDI_C(0xE0, 0x60, 0x60));
+    return ey + 28 + 32;
+}
+
+
+int SettingsNetworkBodyHeight(const NovaWmSettingsNetworkInfo *p)
+{
+    if (p->state == NOVA_WM_NET_ABSENT) return 88 + GDI_FONT_H;
+    if (p->editing) return SettingsNetworkEndY(p->manual, 0) + 60;
+    return 88 + (int)p->count * 50 - 6;
+}
+
+int SettingsPaintNetwork(const NovaWmSettingsNetworkInfo *p, int x, int y, int w)
+{
+    static const char *const states[] = {
+        "No network adapter found", "Disconnected (no link)", "Connecting (waiting for DHCP)...",
+        "Connected (IPv6, DHCPv6)", "Connected",
+    };
+    static const GdiColor dots[] = { GDI_C(0xD0, 0x40, 0x40), GDI_C(0xE8, 0xA8, 0x20), GDI_C(0x2E, 0xB8, 0x5C) };
+    GdiRoundRect(RECT(x, y, w, 72), 8, UI_CARD, GDI_TRANSPARENT);
+    GdiTextBold(x + 16, y + 14, "Ethernet", UI_TEXT);
+    GdiRoundRect(RECT(x + 16, y + 44, 10, 10), 5, dots[p->dot], GDI_TRANSPARENT);
+    GdiTextT(x + 34, y + 40, states[p->state], UI_TEXT2);
+    if (p->state == NOVA_WM_NET_ABSENT) {
+        GdiTextT(x, y + 88, "Plug in a network cable, or add a network adapter (Device Manager lists the ones found).",
+                 UI_TEXT2);
+    } else if (p->editing) {
+        return net_form(p, x, y, w);
+    } else {
+        UiPaintButton(SettingsNetworkEdit(x, y, w), "Edit", false);
+        for (unsigned i = 0; i < p->count; ++i)
+            SettingsPaintValueRow(x, y + 88 + (int)i * 50, w, p->rows[i].label, p->rows[i].value);
+    }
+    return y + SettingsNetworkBodyHeight(p);
+}
+
+bool SettingsPaintNetworkSnapshot(const NovaWmSettingsNetworkPaint *p, uint64_t generation, GdiRect c)
+{
+    if (!p || !generation || p->generation != generation || !SettingsClientPaintFits(c) ||
+        p->width != c.w || p->height != c.h ||
+        (p->scale != 1 && p->scale != 2) || p->scale != (uint32_t)GdiScale() ||
+        p->content_pos < 0 || p->content_pos > 32768 || p->network.state > NOVA_WM_NET_READY ||
+        p->network.count > NOVA_WM_SETTINGS_NETWORK_ROWS || p->network.dot > 2 ||
+        p->network.editing > 1 || p->network.manual > 1 || p->network.focus >= NOVA_WM_SETTINGS_NETWORK_FIELDS ||
+        !terminated(p->network.error, sizeof(p->network.error)))
+        return false;
+    for (unsigned i = 0; i < NOVA_WM_SETTINGS_NETWORK_FIELDS; ++i)
+        if (!terminated(p->network.fields[i], sizeof(p->network.fields[i]))) return false;
+    for (unsigned i = 0; i < p->network.count; ++i)
+        if (!terminated(p->network.rows[i].label, sizeof(p->network.rows[i].label)) ||
+            !terminated(p->network.rows[i].value, sizeof(p->network.rows[i].value))) return false;
+
+    SettingsFrame f = SettingsFrameOf(c);
+    int range = f.py - f.view.y + SettingsNetworkBodyHeight(&p->network) + 24;
+    if (!valid_navigation(&p->navigation, c, &f) ||
+        !valid_bar(&p->content_bar, range, RECT(c.w - UI_SB_W, f.view.y, UI_SB_W, f.view.h))) return false;
+
+    GdiRect saved = GdiClipRect(), bounds = intersection(saved, c);
+    if (bounds.w <= 0 || bounds.h <= 0) return true;
+    GdiSetClip(bounds);
+    SettingsPaintSidebar(&p->navigation, c, &f);
+    GdiTextLarge(c.x + f.px, c.y + 20, "Network", UI_TEXT);
+    GdiRect view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
+    if (GdiInClip(view)) {
+        GdiSetClip(intersection(bounds, view));
+        SettingsPaintNetwork(&p->network, c.x + f.px, c.y + f.py - p->content_pos, f.pw);
+        GdiSetClip(bounds);
+    }
+    UiPaintScrollbar(&p->content_bar, c);
+    GdiSetClip(saved);
+    return true;
+}
+
+#include "settings_apps_body.inc"
+
+size_t SettingsAppsAssetBytes(const NovaWmSettingsAppsPaint *p, unsigned slot)
+{
+    if (!p || (p->scale != 1 && p->scale != 2) ||
+        slot >= p->apps.count || slot >= NOVA_WM_SETTINGS_APPS_MAX_ROWS ||
+        p->apps.rows[slot].icon.kind != NOVA_WM_ICON_ARGB)
+        return 0;
+    size_t side = NOVA_WM_SETTINGS_APPS_ICON_SIDE * p->scale;
+    return side * side * sizeof(UINT32);
+}
+
+static bool valid_apps_icon(const NovaWmIconPaint *icon)
+{
+    if (icon->kind > NOVA_WM_ICON_PC) return false;
+    if (icon->kind == NOVA_WM_ICON_FOLDER) return icon->app_id <= FOLDER_PROJECTS;
+    if (icon->kind == NOVA_WM_ICON_APP && icon->app_id >= APP_COUNT) return false;
+    return terminated(icon->label, sizeof(icon->label));
+}
+
+static bool valid_apps_snapshot(const NovaWmSettingsAppsPaint *p, uint64_t gen, GdiRect c,
+                                const SettingsFrame *f)
+{
+    if (!p || !gen || p->generation != gen || p->width != c.w || p->height != c.h ||
+        (p->scale != 1 && p->scale != 2) || p->scale != (uint32_t)GdiScale() ||
+        p->content_pos < 0 || p->content_pos > 32768 ||
+        p->apps.total > NOVA_WM_SETTINGS_APPS_MAX_ROWS || p->apps.note_present > 1 ||
+        !terminated(p->apps.note, sizeof(p->apps.note)))
+        return false;
+    const NovaWmSettingsAppsBody *apps = &p->apps;
+    int top = f->view.y - f->py + p->content_pos, bottom = top + f->view.h;
+    UINT32 first, count;
+    SettingsAppsVisibleRows(apps->total, top, bottom, &first, &count);
+    bool note_visible = apps->note_present && SettingsAppsNoteVisible(apps->total, top, bottom);
+    if (apps->first != first || apps->count != count || note_visible != (apps->note[0] != '\0')) return false;
+    for (unsigned i = 0; i < count; ++i) {
+        const NovaWmSettingsAppsRow *r = &apps->rows[i];
+        if ((r->flags & ~(NOVA_WM_SETTINGS_APP_SELECTED | NOVA_WM_SETTINGS_APP_CONFIRM |
+                          NOVA_WM_SETTINGS_APP_RUNNING)) || !valid_apps_icon(&r->icon) ||
+            !terminated(r->name, sizeof(r->name)) || !terminated(r->detail, sizeof(r->detail)))
+            return false;
+    }
+    int range = f->py - f->view.y + SettingsAppsBodyHeight(apps->total, apps->note_present) + 24;
+    return valid_navigation(&p->navigation, c, f) &&
+           valid_bar(&p->content_bar, range, RECT(c.w - UI_SB_W, f->view.y, UI_SB_W, f->view.h));
+}
+
+typedef struct {
+    const NovaWmIconPaint *icon;
+    const UINT32 *pixels;
+} AppsSnapshotIcon;
+
+static void paint_apps_icon(void *context, int x, int y)
+{
+    const AppsSnapshotIcon *asset = context;
+    if (asset->icon->kind == NOVA_WM_ICON_NONE) AppDrawGlyph(GL_WINDOWS, x + 4, y + 4, 24, UI_TEXT2);
+    else AppPaintIcon(asset->icon, asset->pixels, x, y, NOVA_WM_SETTINGS_APPS_ICON_SIDE);
+}
+
+bool SettingsPaintAppsSnapshot(const NovaWmSettingsAppsPaint *p, uint64_t generation, GdiRect c,
+                               const UINT32 *(*pixels)(void *, unsigned), void *context)
+{
+    if (!SettingsClientPaintFits(c)) return false;
+    SettingsFrame f = SettingsFrameOf(c);
+    if (!valid_apps_snapshot(p, generation, c, &f)) return false;
+
+    const UINT32 *images[NOVA_WM_SETTINGS_APPS_MAX_ROWS] = {0};
+    for (unsigned i = 0; i < p->apps.count; ++i)
+        if (SettingsAppsAssetBytes(p, i) && (!pixels || !(images[i] = pixels(context, i)))) return false;
+
+    GdiRect saved = GdiClipRect(), bounds = intersection(saved, c);
+    if (bounds.w <= 0 || bounds.h <= 0) return true;
+    GdiSetClip(bounds);
+    SettingsPaintSidebar(&p->navigation, c, &f);
+    GdiTextLarge(c.x + f.px, c.y + 20, "Apps", UI_TEXT);
+    GdiRect view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
+    if (GdiInClip(view)) {
+        GdiSetClip(intersection(bounds, view));
+        int x = c.x + f.px, y = c.y + f.py - p->content_pos;
+        SettingsPaintAppsIntro(x, y);
+        for (unsigned i = 0; i < p->apps.count; ++i) {
+            const NovaWmSettingsAppsRow *r = &p->apps.rows[i];
+            AppsSnapshotIcon icon = {&r->icon, images[i]};
+            SettingsPaintAppsRow(r, x, y + SETTINGS_APPS_INTRO_H, f.pw, (int)(p->apps.first + i),
+                                paint_apps_icon, &icon);
+        }
+        SettingsPaintAppsFooter(p->apps.total, p->apps.note, x, y);
+        GdiSetClip(bounds);
+    }
+    UiPaintScrollbar(&p->content_bar, c);
+    GdiSetClip(saved);
+    return true;
+}
+
+#include "settings_bluetooth.inc"
+
+static bool valid_bluetooth(const NovaWmSettingsBluetoothInfo *p)
+{
+    if (p->flags & ~(NOVA_WM_BLUETOOTH_RADIO | NOVA_WM_BLUETOOTH_SCANNED | NOVA_WM_BLUETOOTH_SEARCHING) ||
+        p->count > NOVA_WM_SETTINGS_BLUETOOTH_MAX_ROWS || p->paired > p->count || p->reserved ||
+        !terminated(p->state, sizeof(p->state)) || !terminated(p->note, sizeof(p->note)))
+        return false;
+    for (unsigned i = 0; i < p->count; ++i) {
+        const NovaWmSettingsBluetoothRow *r = &p->rows[i];
+        if ((r->flags & ~(NOVA_WM_BLUETOOTH_ROW_SELECTED | NOVA_WM_BLUETOOTH_ROW_CONNECTED)) ||
+            r->button > NOVA_WM_BLUETOOTH_BUTTON_REMOVE || !terminated(r->name, sizeof(r->name)) ||
+            !terminated(r->detail, sizeof(r->detail)))
+            return false;
+    }
+    return true;
+}
+
+bool SettingsPaintBluetoothSnapshot(const NovaWmSettingsBluetoothPaint *p, uint64_t generation, GdiRect c)
+{
+    if (!p || !generation || p->generation != generation || !SettingsClientPaintFits(c) ||
+        p->width != c.w || p->height != c.h || (p->scale != 1 && p->scale != 2) ||
+        p->scale != (uint32_t)GdiScale() || p->content_pos < 0 || p->content_pos > 32768 ||
+        !valid_bluetooth(&p->bluetooth))
+        return false;
+
+    SettingsFrame f = SettingsFrameOf(c);
+    int range = f.py - f.view.y + SettingsBluetoothBodyHeight(&p->bluetooth) + 24;
+    if (!valid_navigation(&p->navigation, c, &f) ||
+        !valid_bar(&p->content_bar, range, RECT(c.w - UI_SB_W, f.view.y, UI_SB_W, f.view.h)))
+        return false;
+
+    GdiRect saved = GdiClipRect(), bounds = intersection(saved, c);
+    if (bounds.w <= 0 || bounds.h <= 0) return true;
+    GdiSetClip(bounds);
+    SettingsPaintSidebar(&p->navigation, c, &f);
+    GdiTextLarge(c.x + f.px, c.y + 20, "Bluetooth", UI_TEXT);
+    GdiRect view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
+    if (GdiInClip(view)) {
+        GdiSetClip(intersection(bounds, view));
+        SettingsPaintBluetooth(&p->bluetooth, c.x + f.px, c.y + f.py - p->content_pos, f.pw);
+        GdiSetClip(bounds);
+    }
+    UiPaintScrollbar(&p->content_bar, c);
+    GdiSetClip(saved);
+    return true;
+}
+
+#include "settings_firewall.inc"
+
+bool SettingsPaintFirewallSnapshot(const NovaWmSettingsFirewallPaint *p, uint64_t generation, GdiRect c)
+{
+    if (!p || !generation || p->generation != generation || !SettingsClientPaintFits(c) ||
+        p->width != c.w || p->height != c.h ||
+        (p->scale != 1 && p->scale != 2) || p->scale != (uint32_t)GdiScale() ||
+        p->content_pos < 0 || p->content_pos > 32768 || p->firewall.connected > 1 ||
+        p->firewall.category > 2 || p->firewall.active_profiles > 7 ||
+        p->firewall.count > NOVA_WM_SETTINGS_FIREWALL_RULES || !terminated(p->firewall.network, sizeof(p->firewall.network)) ||
+        !terminated(p->firewall.header, sizeof(p->firewall.header)) || !terminated(p->firewall.footer, sizeof(p->firewall.footer)) ||
+        !terminated(p->firewall.note, sizeof(p->firewall.note)))
+        return false;
+    for (unsigned i = 0; i < 3; ++i)
+        if (p->firewall.profile[i] & ~(NOVA_WM_FIREWALL_ENABLED | NOVA_WM_FIREWALL_BLOCK_ALL | NOVA_WM_FIREWALL_DEFAULT_IN))
+            return false;
+    for (unsigned i = 0; i < p->firewall.count; ++i) {
+        const NovaWmSettingsFirewallRule *row = &p->firewall.rules[i];
+        if (row->enabled > 1 || !terminated(row->name, sizeof(row->name)) ||
+            !terminated(row->detail, sizeof(row->detail))) return false;
+    }
+
+    SettingsFrame f = SettingsFrameOf(c);
+    int range = f.py - f.view.y + SettingsFirewallBodyHeight(&p->firewall) + 24;
+    if (!valid_navigation(&p->navigation, c, &f) ||
+        !valid_bar(&p->content_bar, range, RECT(c.w - UI_SB_W, f.view.y, UI_SB_W, f.view.h))) return false;
+
+    GdiRect saved = GdiClipRect(), bounds = intersection(saved, c);
+    if (bounds.w <= 0 || bounds.h <= 0) return true;
+    GdiSetClip(bounds);
+    SettingsPaintSidebar(&p->navigation, c, &f);
+    GdiTextLarge(c.x + f.px, c.y + 20, "Firewall", UI_TEXT);
+    GdiRect view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
+    if (GdiInClip(view)) {
+        GdiSetClip(intersection(bounds, view));
+        SettingsPaintFirewall(&p->firewall, c.x + f.px, c.y + f.py - p->content_pos, f.pw);
+        GdiSetClip(bounds);
+    }
+    UiPaintScrollbar(&p->content_bar, c);
+    GdiSetClip(saved);
+    return true;
+}
+
+#include "settings_wifi.inc"
+
+static bool valid_wifi(const NovaWmSettingsWifiInfo *p)
+{
+    if (p->flags & ~(NOVA_WM_WIFI_HAVE | NOVA_WM_WIFI_CONNECTED | NOVA_WM_WIFI_SCANNED |
+                     NOVA_WM_WIFI_USER_FOCUS | NOVA_WM_WIFI_CERTIFICATE) ||
+        p->count > NOVA_WM_SETTINGS_WIFI_MAX_ROWS || p->selected < -1 || p->selected >= (int)p->count ||
+        p->masked_length >= 64 ||
+        !terminated(p->adapter, sizeof(p->adapter)) || !terminated(p->state, sizeof(p->state)) ||
+        !terminated(p->user, sizeof(p->user)) || !terminated(p->note, sizeof(p->note)) ||
+        !terminated(p->more, sizeof(p->more)))
+        return false;
+    for (unsigned i = 0; i < p->count; ++i) {
+        const NovaWmSettingsWifiRow *r = &p->rows[i];
+        if ((r->flags & ~(NOVA_WM_WIFI_ROW_SECURE | NOVA_WM_WIFI_ROW_ENTERPRISE | NOVA_WM_WIFI_ROW_CONNECTED)) ||
+            !terminated(r->name, sizeof(r->name)) || !terminated(r->detail, sizeof(r->detail)))
+            return false;
+    }
+    return true;
+}
+
+bool SettingsPaintWifiSnapshot(const NovaWmSettingsWifiPaint *p, uint64_t generation, GdiRect c)
+{
+    if (!p || !generation || p->generation != generation || !SettingsClientPaintFits(c) ||
+        p->width != c.w || p->height != c.h || (p->scale != 1 && p->scale != 2) ||
+        p->scale != (uint32_t)GdiScale() || p->content_pos < 0 || p->content_pos > 32768 || !valid_wifi(&p->wifi))
+        return false;
+    SettingsFrame f = SettingsFrameOf(c);
+    int body_range = f.py - f.view.y + SettingsWifiBodyHeight(&p->wifi) + 24;
+    if (!valid_navigation(&p->navigation, c, &f) ||
+        !valid_bar(&p->content_bar, body_range, RECT(c.w - UI_SB_W, f.view.y, UI_SB_W, f.view.h)))
+        return false;
+
+    GdiRect saved = GdiClipRect(), bounds = intersection(saved, c);
+    if (bounds.w <= 0 || bounds.h <= 0) return true;
+    GdiSetClip(bounds);
+    SettingsPaintSidebar(&p->navigation, c, &f);
+    GdiTextLarge(c.x + f.px, c.y + 20, "Wi-Fi", UI_TEXT);
+    GdiRect view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
+    if (GdiInClip(view)) {
+        GdiSetClip(intersection(bounds, view));
+        SettingsPaintWifi(&p->wifi, c.x + f.px, c.y + f.py - p->content_pos, f.pw);
+        GdiSetClip(bounds);
+    }
+    UiPaintScrollbar(&p->content_bar, c);
+    GdiSetClip(saved);
+    return true;
+}
+
+#include "settings_accounts.inc"
+
+static bool valid_account_row(const NovaWmSettingsAccountRow *p)
+{
+    return p->initial <= UINT8_MAX && p->name[0] && terminated(p->name, sizeof(p->name)) &&
+           terminated(p->status, sizeof(p->status));
+}
+
+bool SettingsPaintAccountsSnapshot(const NovaWmSettingsAccountsPaint *p, uint64_t generation, GdiRect c,
+                                   const UINT32 *const *pictures)
+{
+    if (!p || !generation || p->generation != generation || p->reserved[0] || p->reserved[1] ||
+        !SettingsClientPaintFits(c) ||
+        p->width != c.w || p->height != c.h || p->scale != (uint32_t)GdiScale() ||
+        (p->scale != 1 && p->scale != 2) || p->content_pos < 0 || p->content_pos > 32768) return false;
+    const NovaWmSettingsAccountsInfo *a = &p->accounts;
+    if (a->page > NOVA_WM_ACCOUNTS_PICTURES || a->admin > 1 || a->password > 1 ||
+        a->count > NOVA_WM_SETTINGS_ACCOUNT_ASSETS || !terminated(a->note, sizeof(a->note))) return false;
+    if (a->page == NOVA_WM_ACCOUNTS_OVERVIEW && a->count > NOVA_WM_SETTINGS_ACCOUNT_ROWS) return false;
+    unsigned slots = a->page == NOVA_WM_ACCOUNTS_PICTURES ? a->count :
+                     a->page == NOVA_WM_ACCOUNTS_OVERVIEW ? a->count + 1 : 0;
+    if ((a->images >> slots) || (a->images && !pictures)) return false;
+    for (unsigned i = 0; i < slots; i++)
+        if ((a->images & (UINT32_C(1) << i)) && !pictures[i]) return false;
+    if (a->page == NOVA_WM_ACCOUNTS_PICTURES) {
+        if (a->current.initial > UINT8_MAX ||
+            (a->picture_selection != UINT32_MAX && a->picture_selection > a->count)) return false;
+    } else if (a->page == NOVA_WM_ACCOUNTS_OVERVIEW) {
+        if (!valid_account_row(&a->current)) return false;
+        for (unsigned i = 0; i < a->count; i++)
+            if (!valid_account_row(&a->others[i])) return false;
+    } else if (a->page == NOVA_WM_ACCOUNTS_TYPE || a->page == NOVA_WM_ACCOUNTS_REMOVE) {
+        if (a->count || a->fields || !a->current.name[0] ||
+            !terminated(a->current.name, sizeof(a->current.name)) ||
+            !terminated(a->explanation, sizeof(a->explanation))) return false;
+    } else {
+        if (a->count || a->focus > 2 || !(a->fields & (1u << a->focus)) ||
+            (a->fields != 7 && (a->page != NOVA_WM_ACCOUNTS_PASSWORD || a->fields != 6)) ||
+            !terminated(a->user_name, sizeof(a->user_name))) return false;
+        for (unsigned i = 0; i < 3; i++)
+            if (a->dots[i] > NOVA_WM_SETTINGS_PASSWORD_DOTS) return false;
+    }
+    SettingsFrame f = SettingsFrameOf(c);
+    int range = f.py - f.view.y + SettingsAccountsBodyHeight(a, f.pw) + 24;
+    if (!valid_navigation(&p->navigation, c, &f) ||
+        !valid_bar(&p->content_bar, range, RECT(c.w - UI_SB_W, f.view.y, UI_SB_W, f.view.h))) return false;
+    GdiRect saved = GdiClipRect(), bounds = intersection(saved, c);
+    if (bounds.w <= 0 || bounds.h <= 0) return true;
+    GdiSetClip(bounds);
+    SettingsPaintSidebar(&p->navigation, c, &f);
+    GdiTextLarge(c.x + f.px, c.y + 20, "Accounts", UI_TEXT);
+    GdiRect view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
+    if (GdiInClip(view)) {
+        GdiSetClip(intersection(bounds, view));
+        SettingsAccountsBody(a, c.x + f.px, c.y + f.py - p->content_pos, f.pw, true, NULL, NULL, pictures, NOVA_WM_WALLPAPER_THUMB_HEIGHT);
+        GdiSetClip(bounds);
+    }
+    UiPaintScrollbar(&p->content_bar, c);
+    GdiSetClip(saved);
+    return true;
+}
+
+size_t SettingsIconsAssetBytes(const NovaWmSettingsIconsPaint *p, unsigned slot)
+{
+    if (!p || slot >= NOVA_WM_SETTINGS_ICONS_MAX_ASSETS || (p->scale != 1 && p->scale != 2)) return 0;
+    unsigned set = slot / NOVA_WM_SETTINGS_ICONS_PREVIEWS, preview = slot % NOVA_WM_SETTINGS_ICONS_PREVIEWS;
+    if (set >= p->sets || p->set[set].preview[preview].kind != NOVA_WM_ICON_ARGB) return 0;
+    return p->scale == 2 ? NOVA_WM_SETTINGS_ICONS_MAX_BYTES : NOVA_WM_SETTINGS_ICONS_MAX_BYTES / 4;
+}
+
+static bool valid_icons(const NovaWmSettingsIconsPaint *p)
+{
+    if (!p->sets || p->sets > NOVA_WM_SETTINGS_ICONS_MAX_SETS ||
+        p->candidates > NOVA_WM_SETTINGS_ICONS_MAX_CANDIDATES)
+        return false;
+    for (unsigned i = 0; i < p->sets; ++i) {
+        const NovaWmSettingsIconSet *set = &p->set[i];
+        if (set->active > 1 || set->reserved || !terminated(set->name, sizeof(set->name))) return false;
+        for (unsigned k = 0; k < NOVA_WM_SETTINGS_ICONS_PREVIEWS; ++k) {
+            const NovaWmIconPaint *icon = &set->preview[k];
+            if (icon->kind == NOVA_WM_ICON_ARGB && i) continue;
+            if (icon->kind != NOVA_WM_ICON_APP || icon->app_id >= APP_COUNT ||
+                !terminated(icon->label, sizeof(icon->label)))
+                return false;
+        }
+    }
+    for (unsigned i = 0; i < p->candidates; ++i) {
+        const NovaWmSettingsBackgroundCandidate *c = &p->candidate[i];
+        if (!terminated(c->name, sizeof(c->name)) || !terminated(c->folder, sizeof(c->folder)))
+            return false;
+    }
+    return true;
+}
+
+bool SettingsPaintIconsSnapshot(const NovaWmSettingsIconsPaint *p, uint64_t generation, GdiRect c,
+                                const UINT32 *(*pixels)(void *, unsigned), void *context)
+{
+    if (!p || !generation || p->generation != generation || !SettingsClientPaintFits(c) ||
+        p->width != c.w || p->height != c.h || (p->scale != 1 && p->scale != 2) ||
+        p->scale != (uint32_t)GdiScale() || p->content_pos < 0 || p->content_pos > 32768 || !valid_icons(p))
+        return false;
+    SettingsFrame f = SettingsFrameOf(c);
+    int range = f.py - f.view.y + SettingsIconsBodyHeight(p->sets, p->candidates) + 24;
+    if (!valid_navigation(&p->navigation, c, &f) ||
+        !valid_bar(&p->content_bar, range, RECT(c.w - UI_SB_W, f.view.y, UI_SB_W, f.view.h)))
+        return false;
+
+    const UINT32 *assets[NOVA_WM_SETTINGS_ICONS_MAX_ASSETS] = {0};
+    for (unsigned i = 0; i < p->sets * NOVA_WM_SETTINGS_ICONS_PREVIEWS; ++i)
+        if (SettingsIconsAssetBytes(p, i) && (!pixels || !(assets[i] = pixels(context, i)))) return false;
+
+    GdiRect saved = GdiClipRect(), bounds = intersection(saved, c);
+    if (bounds.w <= 0 || bounds.h <= 0) return true;
+    GdiSetClip(bounds);
+    SettingsPaintSidebar(&p->navigation, c, &f);
+    GdiTextLarge(c.x + f.px, c.y + 20, "Personalization", UI_TEXT);
+    GdiRect view = RECT(c.x + f.view.x, c.y + f.view.y, f.view.w, f.view.h);
+    if (GdiInClip(view)) {
+        GdiSetClip(intersection(bounds, view));
+        int x = c.x + f.px, y = c.y + f.py - p->content_pos;
+        for (unsigned i = 0; i < 2; ++i)
+            SettingsPaintPersonalizationTab(SettingsPersonalizationTabRect(x, y, i), i, i == 1);
+        y += SETTINGS_DISPLAY_CHIP_H + 16;
+        SettingsPaintIconsHeader(x, y);
+        for (unsigned i = 0; i < p->sets; ++i) {
+            const NovaWmSettingsIconSet *set = &p->set[i];
+            GdiRect card = SettingsIconsCardRect(x, y, f.pw, i);
+            SettingsPaintIconsCard(card, set->name, set->active);
+            for (unsigned k = 0; k < NOVA_WM_SETTINGS_ICONS_PREVIEWS; ++k) {
+                GdiRect icon = SettingsIconsPreviewRect(card, k);
+                AppPaintIcon(&set->preview[k], assets[i * NOVA_WM_SETTINGS_ICONS_PREVIEWS + k], icon.x, icon.y, icon.w);
+            }
+        }
+        int add_y = SettingsIconsAddY(y, p->sets);
+        SettingsPaintIconsAddHeading(x, add_y, !p->candidates);
+        for (unsigned i = 0; i < p->candidates; ++i)
+            SettingsPaintBackgroundAddRow(x, add_y + (int)i * SETTINGS_BACKGROUND_ADD_ROW_H, f.pw,
+                                         p->candidate[i].name, p->candidate[i].folder);
+        GdiSetClip(bounds);
+    }
+    UiPaintScrollbar(&p->content_bar, c);
+    GdiSetClip(saved);
+    return true;
+}

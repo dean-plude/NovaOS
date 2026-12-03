@@ -78,6 +78,7 @@ struct UmConsole {
     UINT8           vt_in_n;
     bool            vt_in_cr;                /* (its last byte was CR: a LF after it is not another Enter) */
     bool            out_cr;                  /* the last byte written out was CR */
+    bool            desktop_hosted;          /* broker-created, medium-integrity host */
 };
 
 static int console_write_locked(UmConsole *c, const char *data, int len);
@@ -486,12 +487,15 @@ void um_console_flush_log(UmProcess *p)
 /* The pseudo console object's state follows the output ring */
 static void out_changed(UmConsole *c)
 {
-    UmObject *o = __atomic_load_n(&c->out_ob, __ATOMIC_ACQUIRE);
-    if (!o) return;
+    if (!__atomic_load_n(&c->out_ob, __ATOMIC_ACQUIRE)) return;
     IrqState s = ob_lock();
-    bool sig = __atomic_load_n(&c->out_head, __ATOMIC_ACQUIRE) != c->out_tail || c->out_ended;
-    if (sig && !o->signaled) um_ob_wake(o);
-    o->signaled = sig;
+    UmObject *o = __atomic_load_n(&c->out_ob, __ATOMIC_ACQUIRE);
+    if (o) {
+        bool sig = __atomic_load_n(&c->out_head, __ATOMIC_ACQUIRE) !=
+                   __atomic_load_n(&c->out_tail, __ATOMIC_ACQUIRE) || um_console_output_ended(c);
+        if (sig && !o->signaled) um_ob_wake(o);
+        o->signaled = sig;
+    }
     ob_unlock(s);
 }
 
@@ -500,7 +504,7 @@ static int console_write_locked(UmConsole *c, const char *data, int len)
 {
     UmProcess *p = UmCurrent();
     int done = 0;
-    while (done < len) {
+    while (done < len && !um_console_output_ended(c)) {
         UINT32 used = c->out_head - c->out_tail;
         if (used == OUT_SIZE) {                         /* full: let the Terminal drain */
             if (p && um_stopping()) break;
@@ -529,8 +533,23 @@ void um_console_set_output_object(UmConsole *c, UmObject *o)
 
 void um_console_end_output(UmConsole *c)
 {
-    c->out_ended = true;
+    __atomic_store_n(&c->out_ended, true, __ATOMIC_RELEASE);
     out_changed(c);
+}
+
+bool um_console_output_ended(UmConsole *c)
+{
+    return __atomic_load_n(&c->out_ended, __ATOMIC_ACQUIRE);
+}
+
+void um_console_set_desktop_hosted(UmConsole *c)
+{
+    c->desktop_hosted = true;               /* before the console is published */
+}
+
+bool um_console_desktop_hosted(const UmConsole *c)
+{
+    return c && c->desktop_hosted;
 }
 
 /* Program → Terminal */

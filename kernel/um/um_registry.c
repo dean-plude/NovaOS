@@ -23,6 +23,7 @@
 #include "../ke/printf.h"
 #include "../ke/scheduler.h"
 #include "../ke/timezone.h"
+#include "../ke/version.h"
 #include "../wm/kbdlayout.h"
 #include "../lib/string.h"
 #include "../mm/vmm.h"
@@ -741,8 +742,9 @@ static void mirror_wow(RegKey *src, RegKey *dst, bool deep)
 
 static void wow_defaults(void)
 {
-    mirror_wow(kpath("Machine\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", false),
-               kpath("Machine\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows NT\\CurrentVersion", false), false);
+    RegKey *current_version = kpath("Machine\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows NT\\CurrentVersion", false);
+    mirror_wow(kpath("Machine\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", false), current_version, false);
+    kset_sz(current_version, "DisplayVersion", NovaVersion(), 1);
     mirror_wow(kpath("Machine\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones", true),
                kpath("Machine\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones", true), true);
     mirror_wow(kpath("Machine\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion", false),
@@ -766,13 +768,13 @@ static void defaults(void)
         kset_sz(nt, "CurrentBuildNumber", "18362", 1);
         kset_dword(nt, "CurrentMajorVersionNumber", 10);
         kset_dword(nt, "CurrentMinorVersionNumber", 0);
-        kset_sz(nt, "DisplayVersion", "1.0", 1);
         kset_sz(nt, "EditionID", "Core", 1);
         kset_sz(nt, "InstallationType", "Client", 1);
         kset_sz(nt, "RegisteredOwner", "dean", 1);
         kset_sz(nt, "SystemRoot", "C:\\Windows", 1);
         kset_sz(nt, "PathName", "C:\\Windows", 1);
     }
+    kset_sz(nt, "DisplayVersion", NovaVersion(), 1);
     RegKey *cv = kpath("Machine\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion", false);
     if (!has_value(cv, "ProgramFilesDir")) {
         kset_sz(cv, "ProgramFilesDir", "C:\\Programs", 1);

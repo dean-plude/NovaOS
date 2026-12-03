@@ -2518,8 +2518,27 @@ USERAPI int EnumPropsExW(HWND h, PROPENUMPROCEXW_ fn, LPARAM lp)
 /* -----------------------------------------------------------------------
  * Odds and ends
  * ----------------------------------------------------------------------- */
-USERAPI BOOL FlashWindow(HWND h, BOOL invert) { (void)invert; return W_quiet(h) != NULL; }
-USERAPI BOOL FlashWindowEx(PFLASHWINFO fi) { (void)fi; return TRUE; }
+/* FlashWindow(Ex): a window asks to be looked at (a chat's new message, a
+ * download or an installer done behind other windows).  Its dock button
+ * turns orange until the window is activated, as its taskbar button stays
+ * on Windows once the flashing ends (FLASHW_TRAY; FLASHW_STOP takes it
+ * off); the caption does not flash.  Both return whether the window was
+ * the active one */
+USERAPI BOOL FlashWindowEx(PFLASHWINFO fi)
+{
+    if (!fi || fi->cbSize < sizeof(FLASHWINFO) || !W_quiet(fi->hwnd)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    BOOL was = GetActiveWindow() == fi->hwnd;
+    if (!fi->dwFlags) NovaTaskbarProgress(fi->hwnd, 3, 0, 0);                 /* FLASHW_STOP */
+    else if (fi->dwFlags & FLASHW_TRAY) NovaTaskbarProgress(fi->hwnd, 3, 1, 0);
+    return was;
+}
+USERAPI BOOL FlashWindow(HWND h, BOOL invert)
+{
+    if (!W_quiet(h)) return FALSE;
+    BOOL was = GetActiveWindow() == h;
+    if (invert) NovaTaskbarProgress(h, 3, 1, 0);
+    return was;
+}
 USERAPI BOOL IsHungAppWindow(HWND h) { (void)h; return FALSE; }
 USERAPI BOOL SetLayeredWindowAttributes(HWND h, COLORREF key, BYTE alpha, DWORD f) { (void)key; (void)alpha; (void)f; return W_quiet(h) != NULL; }
 USERAPI BOOL GetLayeredWindowAttributes(HWND h, COLORREF *key, BYTE *alpha, DWORD *f)

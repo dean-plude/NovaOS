@@ -1293,8 +1293,11 @@ static UINT64 sys_gui_killtimer(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
  *                 what to change: 1: the state (bits 0-7: TBPF_NOPROGRESS 0,
  *                 INDETERMINATE 1, NORMAL 2, ERROR 4, PAUSED 8); 2: the value
  *                 (bits 8-23: tenths of a percent), which makes no bar or an
- *                 indeterminate one a normal one, as Windows does; 0: no change.
- *                 Returns the state | value << 8, or 0 */
+ *                 indeterminate one a normal one, as Windows does; 3: whether
+ *                 the button asks to be looked at (bit 0: FlashWindowEx with
+ *                 FLASHW_TRAY; 0 FLASHW_STOP), until the window is activated
+ *                 (not set on the active window); 0: no change.  Returns the
+ *                 state | value << 8 | attention << 24, or 0 */
 #define CTL_PROGRESS       40
 /* Windows of different processes working together, as one HWND does in
  * every process on Windows (WebView2: its host parents the browser
@@ -2662,11 +2665,15 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
                 pm = (UINT16)(v > 1000 ? 1000 : v);
                 if (st == 0 || st == 1) st = 2;
             }
-            bool seen = st != w->progress_state || pm / 16 != w->progress / 16;   /* (a pixel or two of the bar) */
+            bool att = w->attention;
+            if (op == 3) att = (a3 & 1) && w != WmActiveWindow();
+            bool seen = st != w->progress_state || pm / 16 != w->progress / 16 ||   /* (a pixel or two of the bar) */
+                        att != w->attention;
             w->progress_state = st;
             w->progress = pm;
+            w->attention = att;
             if (seen) WmInvalidate();
-            rv = (UINT64)(w->progress_state | (UINT32)w->progress << 8);
+            rv = (UINT64)(w->progress_state | (UINT32)w->progress << 8 | (UINT32)w->attention << 24);
             DesktopUnlock();
             return rv;
         }

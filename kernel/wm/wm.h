@@ -101,6 +101,8 @@ typedef struct WND {
                               * CTL_PROGRESS): 0 none, 1 indeterminate, 2 normal,
                               * 4 error, 8 paused */
     UINT16     progress;     /* ... how far, in tenths of a percent */
+    bool       attention;    /* its dock button asks to be looked at
+                              * (FlashWindowEx): until it is activated */
     int        z;            /* z-order; higher = nearer the top */
     int        app;          /* owning app id (for the dock), or -1 */
     char       program[96];  /* program image path (e.g. "C:\\Programs\\winhello.exe") for

@@ -105,6 +105,22 @@ static void taskbar_tests(void)
               NovaTaskbarProgress(w, 0, 0, 0) == (8 | 250 << 8));
         CHECK("SetProgressValue past the end", value(tb, w, 7, 5) == S_OK && NovaTaskbarProgress(w, 0, 0, 0) >> 8 == 1000);
         CHECK("SetProgressState(none) takes the bar away", state(tb, w, 0) == S_OK && (NovaTaskbarProgress(w, 0, 0, 0) & 255) == 0);
+
+        /* FlashWindowEx: the dock button of a window behind another asks
+         * to be looked at until the window is activated */
+        HWND w2 = CreateWindowExW(0, L"STATIC", L"comtest front", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 80, 80, 300, 200, 0, 0, 0, 0);
+        if (w2) {
+            SetForegroundWindow(w2);
+            FLASHWINFO fi = { sizeof(fi), w, FLASHW_ALL | FLASHW_TIMERNOFG, 0, 0 };
+            CHECK("FlashWindowEx on a window behind another", !FlashWindowEx(&fi) && NovaTaskbarProgress(w, 0, 0, 0) >> 24 == 1);
+            fi.dwFlags = FLASHW_STOP;
+            CHECK("FlashWindowEx(FLASHW_STOP) takes it off", FlashWindowEx(&fi) == FALSE && NovaTaskbarProgress(w, 0, 0, 0) >> 24 == 0);
+            CHECK("FlashWindow asks again", FlashWindow(w, TRUE) == FALSE && NovaTaskbarProgress(w, 0, 0, 0) >> 24 == 1);
+            SetForegroundWindow(w);
+            CHECK("activating the window answers it", NovaTaskbarProgress(w, 0, 0, 0) >> 24 == 0);
+            CHECK("the active window is not flashed", FlashWindow(w, TRUE) == TRUE && NovaTaskbarProgress(w, 0, 0, 0) >> 24 == 0);
+            DestroyWindow(w2);
+        }
         DestroyWindow(w);
     }
     ((RelFn)vt[2])(tb);

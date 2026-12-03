@@ -955,9 +955,10 @@ USERAPI BOOL GetUserObjectInformationA(HANDLE h, int index, PVOID p, DWORD n, LP
 
 /* The progress bar on a window's dock button (shell32's ITaskbarList3):
  * WHAT 1 sets the state (TBPF_*: 0 none, 1 indeterminate, 2 normal,
- * 4 error, 8 paused), 2 the value (PERMILLE, tenths of a percent), 0
- * changes nothing.  Returns the state | value << 8 (0: no bar, or no such
- * window) */
+ * 4 error, 8 paused), 2 the value (PERMILLE, tenths of a percent), 3
+ * whether it asks to be looked at (STATE 1, FlashWindowEx; 0 stops it), 0
+ * changes nothing.  Returns the state | value << 8 | asking << 24 (0: no
+ * bar, or no such window) */
 USERAPI DWORD NovaTaskbarProgress(HWND h, DWORD what, DWORD state, DWORD permille)
 {
     LOCK();
@@ -965,8 +966,8 @@ USERAPI DWORD NovaTaskbarProgress(HWND h, DWORD what, DWORD state, DWORD permill
     Wnd *t = w ? top_of(w) : NULL;
     UINT32 kid = t ? t->kid : 0;
     UNLOCK();
-    if (!kid || what > 2) return 0;
+    if (!kid || what > 3) return 0;
     if (permille > 1000) permille = 1000;
-    ULONG_PTR arg = (ULONG_PTR)what << 24 | (ULONG_PTR)(what == 2 ? permille << 8 : state & 255);
+    ULONG_PTR arg = (ULONG_PTR)what << 24 | (ULONG_PTR)(what == 2 ? permille << 8 : what == 3 ? state & 1 : state & 255);
     return (DWORD)NtNovaGuiCtl(kid, CTL_PROGRESS, arg, NULL);
 }

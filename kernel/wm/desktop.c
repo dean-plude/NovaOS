@@ -1251,18 +1251,17 @@ static void draw_dock(void)
         if (lit) GdiRoundAlpha(r, 8, GDI_WHITE, HOVER_ALPHA + 8);
 
         int io = (r.w - DOCK_ICON) / 2, go = (r.w - DOCK_GLYPH) / 2;
-        WND *w = NULL;
+        WND *w = it->kind == DK_APP ? WmFindApp(it->arg) : it->kind == DK_TASK ? WmWindowById(it->arg) : NULL;
+        /* A window that asks to be looked at (FlashWindowEx: a download
+         * done, a message come in, an installer finished behind another
+         * window): its button lit orange until it is activated, as the
+         * taskbar button stays on Windows */
+        if (w && w->attention && w != active) GdiRoundAlpha(r, 8, GDI_C(0xF0, 0x96, 0x28), 170);
         switch (it->kind) {
         case DK_START:  AppDrawGlyph(GL_NOVA, r.x + go, r.y + go, DOCK_GLYPH, ACCENT); break;
         case DK_SEARCH: AppDrawGlyph(GL_SEARCH, r.x + go + 1, r.y + go + 1, DOCK_GLYPH - 2, SH_TEXT); break;
-        case DK_APP:
-            AppDrawIcon((AppId)it->arg, r.x + io, r.y + io, DOCK_ICON);
-            w = WmFindApp(it->arg);
-            break;
-        case DK_TASK:
-            w = WmWindowById(it->arg);
-            if (w) AppDrawWindowIcon(w, r.x + io, r.y + io, DOCK_ICON);
-            break;
+        case DK_APP:    AppDrawIcon((AppId)it->arg, r.x + io, r.y + io, DOCK_ICON); break;
+        case DK_TASK:   if (w) AppDrawWindowIcon(w, r.x + io, r.y + io, DOCK_ICON); break;
         }
         /* A program's progress (ITaskbarList3: a copy, an upload, a
          * download): a bar under the icon in place of the running

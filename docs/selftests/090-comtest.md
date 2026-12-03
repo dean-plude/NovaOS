@@ -1,1 +1,1 @@
-| `comtest` | ole32/oleaut32, `IShellLink`, taskbar progress |
+| `comtest` | ole32/oleaut32, `IShellLink`, taskbar progress, `FlashWindowEx` |

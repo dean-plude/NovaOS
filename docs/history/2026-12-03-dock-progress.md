@@ -20,3 +20,5 @@ nothing; the dock now draws it.
 `comtest` (core self-tests, 64- and 32-bit) sets each state and value on
 a window and reads them back, including a 12 GB job and a value past the
 end.  Overlay icons and thumbnail buttons still change nothing.
+
+[Dock buttons that ask to be looked at](2026-12-03-dock-attention.md) came next.

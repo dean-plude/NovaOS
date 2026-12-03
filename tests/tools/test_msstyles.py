@@ -102,6 +102,10 @@ def resources(primary_color=0x332211):
             (3, 0, 0, 3803, 204, 0x111111),
             (3, 1, 0, 3001, 206, (100, 16)),
             (3, 1, 0, 3803, 204, 0x222222),
+            # Old LuceOS packs use a scalar TMT_SIZE for GetThemeMetric;
+            # current packs may carry the native two-dimensional SIZE.
+            (4, 1, 1, 32515, 207, 12),
+            (4, 1, 1, 207, 207, struct.pack("<ii", 24, 16)),
             (4, 1, 2, 3803, 204, 0x445566),
         ])
 
@@ -150,7 +154,7 @@ class MsStylesTests(unittest.TestCase):
                 result = self.invoke(data, "othercolor", "largesize")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("size=LargeSize color=OtherColor", result.stdout)
-                self.assertIn("resources=9 classes=5 rmap=1 variant=6", result.stdout)
+                self.assertIn("resources=9 classes=5 rmap=1 variant=8", result.stdout)
                 self.assertTrue(result.stdout.startswith("PE32+" if pe64 else "PE32 "))
 
     def test_resolution_uses_selected_variant_and_bytes(self):
@@ -194,6 +198,10 @@ class MsStylesTests(unittest.TestCase):
         source = resources()
         del source["IMAGE"]
         result = self.invoke(resource_pe(source))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_legacy_and_native_size_payloads_are_accepted(self):
+        result = self.invoke(resource_pe(resources()))
         self.assertEqual(result.returncode, 0, result.stderr)
 
     @unittest.skipUnless(os.environ.get("NOVA_MSSTYLES_FIXTURE"), "local fixture not specified")

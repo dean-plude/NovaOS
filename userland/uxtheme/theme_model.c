@@ -309,7 +309,13 @@ static int payload_valid(const uint8_t *data, uint32_t size, uint32_t type)
         return size == 4;
     case TMT_MARGINS: case TMT_RECT:
         return size == 16;
-    case TMT_SIZE: case TMT_POSITION:
+    /* Earlier LuceOS theme packs serialized scalar TMT_SIZE values as a
+     * 32-bit metric. Keep accepting that wire format while also supporting
+     * the 8-byte SIZE structure used by current packs. The public metric API
+     * continues to distinguish the two by the property's recorded length. */
+    case TMT_SIZE:
+        return size == 4 || size == 8;
+    case TMT_POSITION:
         return size == 8;
     case TMT_FONT:
         return size == 92;

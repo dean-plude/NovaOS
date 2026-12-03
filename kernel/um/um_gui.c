@@ -1248,7 +1248,9 @@ static UINT64 sys_gui_killtimer(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
  *                 going full screen with WS_POPUP: the frame goes, and back);
  *                 bits 1-3: no close button, no minimize/maximize buttons,
  *                 resizable (GUI_NOCLOSE, GUI_NOMINMAX, GUI_RESIZABLE's
- *                 meanings).  The client area stays where it is */
+ *                 meanings); bit 4 (with bit 0 clear): the program draws its
+ *                 own title bar (egui, Chromium), so the frameless window
+ *                 still snaps and maximizes.  The client area stays where it is */
 #define CTL_SET_FRAME      36
 /*  37 ADAPTER     arg: n; ptr -> { vendor, device, subsystem (vendor |
  *                 id << 16), revision, class << 8 | subclass }: the n-th
@@ -1256,6 +1258,13 @@ static UINT64 sys_gui_killtimer(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
  *                 Direct3D's and DXGI's adapter identifiers report).
  *                 0: no such adapter */
 #define CTL_ADAPTER        37
+/*  38 MOVESIZE    arg: 0, or the edges (1 left, 2 right, 4 top, 8 bottom):
+ *                 the held left button moves the window, or resizes it by
+ *                 those edges, until it is let go (a program's own title bar
+ *                 and border: DefWindowProc's SC_MOVE and SC_SIZE); the
+ *                 window gets the release.  0: the button is up, or another
+ *                 window has it */
+#define CTL_MOVESIZE       38
 /* Windows of different processes working together, as one HWND does in
  * every process on Windows (WebView2: its host parents the browser
  * process's window in its own and sizes it; Chromium's GPU process draws
@@ -2600,6 +2609,7 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
             break;
         }
         case CTL_ENABLE:   w->disabled = a3 == 0; rv = 1; break;
+        case CTL_MOVESIZE: rv = !g->host && WmBeginMoveSize(w, (int)a3); break;
         case CTL_SET_FRAME: {
             if (w->popup) break;
             if (g->host) {                      /* embedded: frameless now; the frame comes back when it is let go */
@@ -2613,6 +2623,7 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
             w->style = (a3 & 1) ? WS_TITLEBAR | WS_BORDER | WS_SHADOW | (a3 & 2 ? 0 : WS_CLOSEBTN) | (a3 & 4 ? 0 : WS_MINMAXBTN)
                                 : WS_SHADOW;
             w->fixed_size = !(a3 & 8);
+            w->own_frame = !(a3 & 1) && (a3 & 16);
             WmSetFrame(w, frame_for(w->style, c));
             rv = 1;
             break;

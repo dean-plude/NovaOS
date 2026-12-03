@@ -88,6 +88,9 @@ typedef struct WND {
     bool       snapped;      /* tiled to half the screen (restore holds the size) */
     bool       fixed_size;   /* no resizing, snapping or maximizing (program windows
                               * whose client bitmap has a fixed size) */
+    bool       own_frame;    /* a program's window that draws its own title bar (no
+                              * frame here): it snaps and maximizes, and moves and
+                              * resizes when the program asks (WmBeginMoveSize) */
     int        z;            /* z-order; higher = nearer the top */
     int        app;          /* owning app id (for the dock), or -1 */
     char       program[96];  /* program image path (e.g. "C:\\Programs\\winhello.exe") for
@@ -193,6 +196,12 @@ int  WmListWindows(WND **out, int max);
  * or WM_SNAP_RESTORE (back to its normal size and place). */
 enum { WM_SNAP_RESTORE, WM_SNAP_LEFT, WM_SNAP_RIGHT, WM_SNAP_MAX };
 void WmSnap(WND *w, int where);
+/* The held left button moves the window (@edges 0) or resizes it by those
+ * edges (1 left, 2 right, 4 top, 8 bottom) until it is let go, as its
+ * title bar and border do: a program's own (its WM_NCHITTEST).  The window
+ * gets the button's release.  false: the button is up or another window
+ * has it. */
+bool WmBeginMoveSize(WND *w, int edges);
 /* Win+D: minimize every window, or bring back the ones it minimized. */
 void WmShowDesktopToggle(void);
 /* The topmost shown window at (x, y), or NULL; *caption tells whether the

@@ -586,6 +586,15 @@ typedef struct tagCLIENTCREATESTRUCT { HANDLE hWindowMenu; UINT idFirstChild; } 
 #define SC_MOUSEMENU 0xF090
 #define SC_KEYMENU  0xF100
 #define SC_RESTORE  0xF120
+/* WM_SIZING, and SC_SIZE's low four bits: the edge or corner dragged */
+#define WMSZ_LEFT        1
+#define WMSZ_RIGHT       2
+#define WMSZ_TOP         3
+#define WMSZ_TOPLEFT     4
+#define WMSZ_TOPRIGHT    5
+#define WMSZ_BOTTOM      6
+#define WMSZ_BOTTOMLEFT  7
+#define WMSZ_BOTTOMRIGHT 8
 
 /* WM_ACTIVATE */
 #define WA_INACTIVE 0
@@ -1858,6 +1867,7 @@ USERAPI int GetWindowDpiHostingBehavior(HWND h);
 #define SPI_GETICONTITLELOGFONT 0x001F
 #define SPI_GETNONCLIENTMETRICS 0x0029
 #define SPI_GETICONMETRICS      0x002D
+#define SPI_GETWORKAREA         0x0030
 typedef struct { UINT cbSize; int iBorderWidth, iScrollWidth, iScrollHeight, iCaptionWidth, iCaptionHeight; LOGFONTW lfCaptionFont;
                  int iSmCaptionWidth, iSmCaptionHeight; LOGFONTW lfSmCaptionFont; int iMenuWidth, iMenuHeight;
                  LOGFONTW lfMenuFont, lfStatusFont, lfMessageFont; int iPaddedBorderWidth; } NONCLIENTMETRICSW, *LPNONCLIENTMETRICSW;

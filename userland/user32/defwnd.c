@@ -5,6 +5,8 @@
 #include "u32.h"
 
 static int g_alt_alone;              /* Alt went down and nothing else happened since */
+static HWND g_nc_press;              /* a program's own caption button the left button went down on */
+static int  g_nc_press_ht;           /* ... HTCLOSE, HTMINBUTTON or HTMAXBUTTON */
 
 static LRESULT nc_hit_test(Wnd *w, POINT pt)
 {
@@ -25,6 +27,19 @@ static LRESULT nc_hit_test(Wnd *w, POINT pt)
         if (PtInRect(&corner, wp)) return (w->style & WS_THICKFRAME) ? HTBOTTOMRIGHT : HTSIZE;
     }
     if (!w->parent && w->menu && y < cr.top && y >= cr.top - menu_bar_height(w, cr.right - cr.left)) return HTMENU;
+    if (!w->parent && (w->flags & WF_OWN_FRAME) && (w->style & WS_THICKFRAME)) {
+        /* the borders a program that draws its own title bar keeps (SumatraPDF's):
+         * its edges and corners resize it */
+        int l = x < cr.left, r = x >= cr.right, t = y < cr.top, b = y >= cr.bottom;
+        if (t && l) return HTTOPLEFT;
+        if (t && r) return HTTOPRIGHT;
+        if (b && l) return HTBOTTOMLEFT;
+        if (b && r) return HTBOTTOMRIGHT;
+        if (l) return HTLEFT;
+        if (r) return HTRIGHT;
+        if (b) return HTBOTTOM;
+        if (t) return HTTOP;
+    }
     if (!w->parent && y < FRAME_TITLE * dpi_k(w)) return HTCAPTION;
     return HTBORDER;
 }
@@ -83,6 +98,26 @@ static LRESULT def_common(Wnd *w, HWND h, UINT msg, WPARAM wp, LPARAM lp, int wi
         case HTHSCROLL: sb_track(w, SB_HORZ, pt); return 0;
         case HTMENU: menu_track_bar(w, pt, 0); return 0;
         }
+        /* a program's own title bar and borders (its WM_NCHITTEST; the
+         * desktop's are the desktop's): moved and resized by the desktop,
+         * a double click on it maximizes, its buttons work when let go */
+        if (w->parent) return 0;
+        g_nc_press = 0;
+        if (wp == HTCAPTION && msg == WM_NCLBUTTONDBLCLK) {
+            if (w->style & WS_MAXIMIZEBOX) send_msg(w, WM_SYSCOMMAND, IsZoomed(h) ? SC_RESTORE : SC_MAXIMIZE, lp);
+        } else if (wp == HTCAPTION) send_msg(w, WM_SYSCOMMAND, SC_MOVE | HTCAPTION, lp);
+        else if (wp >= HTLEFT && wp <= HTBOTTOMRIGHT && (w->style & WS_THICKFRAME))
+            send_msg(w, WM_SYSCOMMAND, SC_SIZE | (wp - HTLEFT + WMSZ_LEFT), lp);
+        else if (wp == HTCLOSE || wp == HTMINBUTTON || wp == HTMAXBUTTON) { g_nc_press = h; g_nc_press_ht = (int)wp; }
+        return 0;
+    }
+    case WM_NCLBUTTONUP: {
+        int pressed = g_nc_press == h && g_nc_press_ht == (int)wp;
+        g_nc_press = 0;
+        if (!pressed || w->parent) return 0;
+        if (wp == HTCLOSE) send_msg(w, WM_SYSCOMMAND, SC_CLOSE, lp);
+        else if (wp == HTMINBUTTON) send_msg(w, WM_SYSCOMMAND, SC_MINIMIZE, lp);
+        else if (wp == HTMAXBUTTON) send_msg(w, WM_SYSCOMMAND, IsZoomed(h) ? SC_RESTORE : SC_MAXIMIZE, lp);
         return 0;
     }
     case WM_NCRBUTTONUP: case WM_RBUTTONUP: {
@@ -145,6 +180,13 @@ static LRESULT def_common(Wnd *w, HWND h, UINT msg, WPARAM wp, LPARAM lp, int wi
         case SC_MINIMIZE: ShowWindow(h, SW_MINIMIZE); return 0;
         case SC_MAXIMIZE: ShowWindow(h, SW_MAXIMIZE); return 0;
         case SC_RESTORE: ShowWindow(h, SW_RESTORE); return 0;
+        case SC_MOVE: wnd_move_size(w, 0); return 0;        /* (SC_MOVE | HTCAPTION, WPF's DragMove: with the mouse) */
+        case SC_SIZE: {
+            /* WMSZ_LEFT ... WMSZ_BOTTOMRIGHT: the edges the desktop drags */
+            static const BYTE edges[9] = { 0, 1, 2, 4, 1 | 4, 2 | 4, 8, 1 | 8, 2 | 8 };
+            if ((wp & 15) >= 1 && (wp & 15) <= 8 && (w->style & WS_THICKFRAME)) wnd_move_size(w, edges[wp & 15]);
+            return 0;
+        }
         case SC_KEYMENU: {
             Wnd *t = top_of(w);
             if (t->menu) { POINT pt = { 0, 0 }; menu_track_bar(t, pt, lp ? (int)lp : -1); }

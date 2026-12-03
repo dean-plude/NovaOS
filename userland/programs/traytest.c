@@ -12,7 +12,9 @@
  *  - Shell_NotifyIconGetRect gives the icon's place on the screen, by
  *    window and id or by the GUID it was added with;
  *  - with the PS/2 mouse, driven by the self-test after the program puts
- *    the pointer on the icon (SetCursorPos): a click sends the callback
+ *    the pointer on the icon (SetCursorPos, which moves it only for the
+ *    program in front, so a small window of its own comes to the front
+ *    first; the icon's window stays hidden): a click sends the callback
  *    message with the id in wParam and WM_LBUTTONDOWN, then WM_LBUTTONUP,
  *    in lParam; after NIM_SETVERSION 4, a right click sends
  *    WM_RBUTTONDOWN, WM_RBUTTONUP and WM_CONTEXTMENU in lParam's low word
@@ -74,6 +76,24 @@ static int find_ev(int from, UINT what)
     return -1;
 }
 
+/* Bring @front to the front and put the pointer at (x, y); SetCursorPos
+ * moves it only for the foreground program */
+static int put_pointer(HWND front, int x, int y)
+{
+    SetForegroundWindow(front);
+    PUMP_UNTIL(GetForegroundWindow() == front, 5000);
+    POINT p = { 0 };
+    DWORD t0 = GetTickCount();
+    for (;;) {
+        if (SetCursorPos(x, y) && GetCursorPos(&p) && p.x == x && p.y == y) break;
+        if (GetTickCount() - t0 > 3000) break;
+        pump();
+        Sleep(10);
+    }
+    PUMP_UNTIL(0, 300);
+    return p.x == x && p.y == y;
+}
+
 static void put_tip(WCHAR *d, const char *s, int n)
 {
     int i = 0;
@@ -92,6 +112,8 @@ int main(void)
     HWND h = CreateWindowExW(0, L"TrayTest", L"traytest", WS_OVERLAPPEDWINDOW, 100, 100, 300, 200,
                              NULL, NULL, wc.hInstance, NULL);
     check(h != NULL, "a hidden window for the icon's messages");
+    HWND fw = CreateWindowExW(0, L"TrayTest", L"traytest", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 40, 40, 260, 140,
+                              NULL, NULL, wc.hInstance, NULL);
     HICON ic = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
     check(ic != NULL, "the application icon");
 
@@ -128,9 +150,7 @@ int main(void)
           "the icon is at the bottom right of the %dx%d screen", sw, sh);
 
     /* a click */
-    SetCursorPos((r.left + r.right) / 2, (r.top + r.bottom) / 2);
-    pump();
-    Sleep(300);
+    check(put_pointer(fw, (r.left + r.right) / 2, (r.top + r.bottom) / 2), "the pointer on the icon");
     g_nev = 0;
     printf("traytest: click the icon\n");
     fflush(stdout);
@@ -166,9 +186,7 @@ int main(void)
     PUMP_UNTIL(find_ev(0, NIN_BALLOONSHOW) >= 0, 10000);
     check(find_ev(0, NIN_BALLOONSHOW) >= 0, "... NIN_BALLOONSHOW when it shows");
     /* (it is above the tray, at its right: its bottom 18 above the icon) */
-    SetCursorPos(r.left, r.top - 40);
-    pump();
-    Sleep(300);
+    check(put_pointer(fw, r.left, r.top - 40), "the pointer on the balloon");
     g_nev = 0;
     printf("traytest: click the balloon\n");
     fflush(stdout);
@@ -176,7 +194,7 @@ int main(void)
     int bc = find_ev(0, NIN_BALLOONUSERCLICK);
     check(bc >= 0 && HIWORD(g_ev[bc].lp) == 7, "a click on it: NIN_BALLOONUSERCLICK with the id (%d events)", g_nev);
     /* another, left to run out (the pointer away from it) */
-    SetCursorPos(sw / 3, sh / 3);
+    put_pointer(fw, sw / 3, sh / 3);
     d.dwInfoFlags = NIIF_WARNING;
     put_tip(d.szInfo, "A second balloon", 256);
     g_nev = 0;
@@ -221,6 +239,7 @@ int main(void)
     check(Shell_NotifyIconGetRect(&id, &r) == S_OK, "Shell_NotifyIconGetRect by the GUID alone");
     check(Shell_NotifyIconW(NIM_DELETE, &d), "NIM_DELETE by the GUID");
 
+    DestroyWindow(fw);
     DestroyWindow(h);
     printf("traytest: %d passed, %d failed (%s)\n", g_pass, g_fail, bits);
     fflush(stdout);

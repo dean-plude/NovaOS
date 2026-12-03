@@ -18054,6 +18054,11 @@ did nothing.
   `DefWindowProc`'s `WM_NCHITTEST` gives `HTLEFT` to `HTBOTTOMRIGHT` on
   the borders of a sizable window that draws its own title bar.
 
+- **`SPI_GETWORKAREA` is the work area** (`misc.c`): the screen less the
+  taskbar, as `GetMonitorInfo`'s `rcWork` already was, where it was the
+  whole screen; a program that places or maximizes its own window by it
+  no longer goes under the taskbar.
+
 `frametest`, a new core self-test, checks both kinds of window without
 the mouse (their frames, sizes and hit-tests, the desktop's title bar
 coming back and going again) and then with the PS/2 mouse: dragging the

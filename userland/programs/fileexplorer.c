@@ -112,6 +112,8 @@ typedef struct ExplorerDirectoryJob {
     BOOL remember_navigation;
     BOOL history_navigation;
     ULONGLONG history_token;
+    BOOL selection_navigation;
+    ULONGLONG selection_token;
     BOOL from_address_edit;
     WCHAR attempted_address[MAX_PATH];
 } ExplorerDirectoryJob;
@@ -3082,13 +3084,72 @@ static BOOL begin_history_navigation(HWND w, BOOL forward)
     return TRUE;
 }
 
+static BOOL begin_tab_selection(HWND w, int target_index)
+{
+    WCHAR target[MAX_PATH];
+    ULONGLONG token = 0;
+    if (!ExplorerTabsBeginSelect(tabs, target_index, &token, target)) return FALSE;
+    pending_history_count = 0;
+    cancel_directory_refresh();
+    cancel_search(w);
+    if (active_directory_job) InterlockedExchange(&active_directory_job->cancel, TRUE);
+
+    BOOL shown = FALSE;
+    if (CompareStringOrdinal(target, -1, EXPLORER_HOME_PATH, -1, TRUE) == CSTR_EQUAL)
+        shown = show_home(w);
+    else if (CompareStringOrdinal(target, -1, EXPLORER_RECYCLE_PATH, -1, TRUE) == CSTR_EQUAL)
+        shown = show_recycle_bin(w);
+    if (shown) {
+        if (!ExplorerTabsCommitSelect(tabs, token)) {
+            ExplorerTabsCancelSelect(tabs, token);
+            return FALSE;
+        }
+        update_window_title(w);
+        update_command_bar();
+        return TRUE;
+    }
+    if (CompareStringOrdinal(target, -1, EXPLORER_HOME_PATH, -1, TRUE) == CSTR_EQUAL ||
+        CompareStringOrdinal(target, -1, EXPLORER_RECYCLE_PATH, -1, TRUE) == CSTR_EQUAL) {
+        ExplorerTabsCancelSelect(tabs, token);
+        return FALSE;
+    }
+
+    ExplorerDirectoryJob *job = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                                           sizeof(*job));
+    if (!job) {
+        ExplorerTabsCancelSelect(tabs, token);
+        set_status("Could not start folder selection");
+        return FALSE;
+    }
+    job->window = w;
+    lstrcpynW(job->path, target, MAX_PATH);
+    job->view_generation = directory_view_generation;
+    job->navigation = TRUE;
+    job->selection_navigation = TRUE;
+    job->selection_token = token;
+    job->thread = CreateThread(NULL, 0, directory_worker, job, 0, NULL);
+    if (!job->thread) {
+        ExplorerTabsCancelSelect(tabs, token);
+        HeapFree(GetProcessHeap(), 0, job);
+        set_status("Could not start folder selection");
+        return FALSE;
+    }
+    active_directory_job = job;
+    pending_directory_refresh = FALSE;
+    if (search_bar) SetWindowTextW(search_bar, L"");
+    set_status("Opening folder...");
+    return TRUE;
+}
+
 static BOOL apply_directory_navigation(HWND w, ExplorerDirectoryJob *job)
 {
     WCHAR previous[MAX_PATH];
     lstrcpynW(previous, directory.path, MAX_PATH);
-    BOOL committed = job->history_navigation
-        ? ExplorerTabsCommitHistoryNavigation(tabs, job->history_token)
-        : ExplorerTabsSetCurrentPath(tabs, job->result.path, job->remember_navigation);
+    BOOL committed = job->selection_navigation
+        ? ExplorerTabsCommitSelect(tabs, job->selection_token)
+        : job->history_navigation
+            ? ExplorerTabsCommitHistoryNavigation(tabs, job->history_token)
+            : ExplorerTabsSetCurrentPath(tabs, job->result.path, job->remember_navigation);
     if (!committed) {
         set_status("Could not update folder history");
         return FALSE;
@@ -3135,6 +3196,8 @@ static void finish_directory_refresh(HWND w, ExplorerDirectoryJob *job)
         job->view_generation == directory_view_generation &&
         (!job->history_navigation ||
          ExplorerTabsIsNavigationTokenCurrent(tabs, job->history_token)) &&
+        (!job->selection_navigation ||
+         ExplorerTabsIsSelectionTokenCurrent(tabs, job->selection_token)) &&
         (job->navigation || (!home_view && !search_view && !recycle_view &&
          CompareStringOrdinal(job->path, -1, directory.path, -1, TRUE) == CSTR_EQUAL));
     if (apply && job->navigation) {
@@ -3171,6 +3234,8 @@ static void finish_directory_refresh(HWND w, ExplorerDirectoryJob *job)
     }
     if (job->history_navigation)
         ExplorerTabsCancelHistoryNavigation(tabs, job->history_token);
+    if (job->selection_navigation)
+        ExplorerTabsCancelSelect(tabs, job->selection_token);
     ExplorerFreeDirectory(&job->result);
     HeapFree(GetProcessHeap(), 0, job);
     BOOL started_history_followup = FALSE;
@@ -4352,6 +4417,12 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             return TBDDRET_NODEFAULT;
         }
         if (ExplorerBreadcrumbHandleNotify(breadcrumb, header)) return TBDDRET_NODEFAULT;
+        if (header->hwndFrom == ExplorerTabsWindow(tabs) &&
+            header->code == TCN_SELCHANGE) {
+            int target_index = (int)SendMessageW(header->hwndFrom, TCM_GETCURSEL, 0, 0);
+            if (!begin_tab_selection(w, target_index)) update_command_bar();
+            return 0;
+        }
         if (ExplorerTabsHandleNotify(tabs, header)) {
             update_command_bar();
             update_preview_panel(w);

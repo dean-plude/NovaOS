@@ -986,7 +986,7 @@ typedef struct {
     HWND   h;                       /* 0: free */
     UINT   id, msg, version;
     UINT32 kid;
-    DWORD  hidden, has_px;
+    DWORD  hidden, has_px, toast;
     WCHAR  tip[128];
     DWORD *px;                      /* 32 x 32, 0xAARRGGBB (HeapAlloc) */
 } TrayEntry;
@@ -1003,7 +1003,7 @@ static void tray_send(TrayEntry *e, int i)
     TrayKernelIn *in = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*in));
     if (!in) return;
     in->uid = (UINT32)i + 1;
-    in->flags = (e->hidden ? 1 : 0) | (e->has_px && e->px ? 2 : 0);
+    in->flags = (e->hidden ? 1 : 0) | (e->has_px && e->px ? 2 : 0) | (e->toast ? 4 : 0);
     memcpy(in->tip, e->tip, sizeof(in->tip));
     if (in->flags & 2) memcpy(in->px, e->px, sizeof(in->px));
     NtNovaGuiCtl(e->kid, CTL_TRAY, 0, in);
@@ -1095,7 +1095,10 @@ USERAPI DWORD NovaTaskbarThumbs(HWND h, DWORD arg, const void *in)
 /* @op 0 add (fails if it is there), 1 modify (fails if not), 2 delete,
  * 3 set the version; @in's mask says which parts to set: 1 msg, 2 icon
  * (NULL: no picture), 4 tip, 8 hidden, 16 version, 32 a balloon
- * (info_title, info, info_flags; no info: none) */
+ * (info_title, info, info_flags; no info: none), 64 (on add) a toast:
+ * twinapi.appcore's Windows.UI.Notifications, whose entry never shows in
+ * the tray but whose balloon does, and whose close button sends
+ * NIN_BALLOONHIDE */
 USERAPI BOOL NovaTrayIcon(HWND h, DWORD op, UINT id, const NovaTrayIn *in)
 {
     Wnd *w = W_quiet(h);
@@ -1122,6 +1125,7 @@ USERAPI BOOL NovaTrayIcon(HWND h, DWORD op, UINT id, const NovaTrayIn *in)
         g_tray[at].h = h;
         g_tray[at].id = id;
         g_tray[at].kid = top->kid;
+        g_tray[at].toast = (in && (in->mask & 64)) ? 1 : 0;
     }
     TrayEntry *e = &g_tray[at];
     DWORD m = in ? in->mask : 0;

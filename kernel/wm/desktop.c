@@ -1144,6 +1144,7 @@ static int        g_ntray;
 #define TRAY_WM_RBUTTONDOWN 0x0204
 #define TRAY_WM_RBUTTONUP   0x0205
 #define TRAY_NIN_BALLOONSHOW      0x0402 /* (WM_USER + 2..5: a balloon's) */
+#define TRAY_NIN_BALLOONHIDE      0x0403
 #define TRAY_NIN_BALLOONTIMEOUT   0x0404
 #define TRAY_NIN_BALLOONUSERCLICK 0x0405
 /* A program's balloon (NIF_INFO) over the tray: the one shown (UmTrayBalloon's
@@ -1505,12 +1506,13 @@ static void balloon_tick(void)
 
 /* A click on the balloon (@close: its close button): the program hears
  * NIN_BALLOONUSERCLICK (NIN_BALLOONTIMEOUT for the close button, as on
- * Windows) and the balloon goes */
+ * Windows; a toast's hears NIN_BALLOONHIDE, so twinapi.appcore can tell
+ * the user's closing it from its time running out) and the balloon goes */
 static void balloon_click(bool close)
 {
     UmBalloonView v;
     if (UmTrayBalloon(&v) && v.seq == g_bl_seq) {
-        tray_slot_event(v.slot, close ? TRAY_NIN_BALLOONTIMEOUT : TRAY_NIN_BALLOONUSERCLICK);
+        tray_slot_event(v.slot, !close ? TRAY_NIN_BALLOONUSERCLICK : v.toast ? TRAY_NIN_BALLOONHIDE : TRAY_NIN_BALLOONTIMEOUT);
         UmTrayBalloonEnd(v.seq);
     }
     g_bl_seq = 0;

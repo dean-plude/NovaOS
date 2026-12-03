@@ -106,14 +106,20 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   process see; user32's controls, menus, scroll bars, dialogs, metrics
   and fonts at 192 DPI; per-thread awareness contexts; controls and
   dialogs rescaled when a window's DPI changes, comctl32 at 192 DPI, and
-  coordinates converted between awareness contexts), `traytest` (icons
-  in the notification area: Shell_NotifyIcon's add, modify and delete,
-  the icon's place from Shell_NotifyIconGetRect by window and id or by
-  GUID, the ANSI form and the first short structure; a click and a right
-  click on the icon sent to the program as its callback message, before
-  and after NIM_SETVERSION 4; a balloon shown and clicked, and one left
-  to run out; 64- and 32-bit), `disptest`, `icutest` (ICU and locales,
-  64- and 32-bit), `apiinfotest`
+  coordinates converted between awareness contexts), `toasttest`
+  (Windows.UI.Notifications' toasts: ToastNotificationManager's
+  templates and notifiers, a ToastNotification's content, Tag, Group and
+  SuppressPopup; a click on a shown toast raises Activated with its
+  launch arguments, one left alone Dismissed with TimedOut, Hide
+  Dismissed with ApplicationHidden for a toast shown and one waiting, a
+  toast with no text Failed; 64- and 32-bit), `traytest` (icons in the
+  notification area: Shell_NotifyIcon's add, modify and delete, the
+  icon's place from Shell_NotifyIconGetRect by window and id or by GUID,
+  the ANSI form and the first short structure; a click and a right click
+  on the icon sent to the program as its callback message, before and
+  after NIM_SETVERSION 4; a balloon shown and clicked, and one left to
+  run out; 64- and 32-bit), `disptest`, `icutest` (ICU and locales, 64-
+  and 32-bit), `apiinfotest`
   (Windows.Foundation.Metadata.ApiInformation: API contracts, types,
   members; 64- and 32-bit), `comptest` (Windows.UI.Composition: visuals,
   colour, surface and linear gradient brushes, a desktop window target,
@@ -761,7 +767,7 @@ python3 tools/appcorpus.py --only ripgrep,jq --cache ~/.cache/novaos/appcorpus -
 
 - **Self-test programs** in `userland/programs/`, installed in
   `C:\Programs` (and 32-bit builds in `C:\Programs\x86`). Run them from the
-  Terminal; each prints "N passed, 0 failed": <!-- BEGIN generated:selftest-programs -->`abitest`, `accounttest`, `acltest`, `adaptertest`, `afdtest`, `aligntest`, `anitest`, `apiinfotest`, `apitest`, `appxtest`, `authtest`, `avxtest`, `bigwintest`, `bmpcurtest`, `boosttest`, `bttest`, `cabtest`, `cachetest`, `camtest`, `chkstktest`, `chrometest`, `cliptest`, `cmdlinetest`, `comoop`, `comptest`, `comtest`, `conptytest`, `consolecursortest`, `contentislandtest`, `coreapptest`, `cppeh`, `crashtest`, `crttest`, `crtthreads`, `cursortest`, `d2dctxtest`, `d3d9test`, `dcomptest`, `delaytest`, `devenumtest`, `devnotifytest`, `dhcp6test`, `digitest`, `dispatchqtest`, `disptest`, `dlgtest`, `dlltest`, `dltest`, `dostest`, `dpitest`, `drvtest`, `edgeupdtest`, `edutest`, `errnotest`, `etwtest`, `evtlogtest`, `filetest`, `firewalltest`, `fpstate`, `frametest`, `gatetest`, `gl2test`, `glgeneric`, `hidapitest`, `hidclasstest`, `httptest`, `icutest`, `idletest`, `imgsharetest`, `inputtest`, `kbdmoutest`, `kbdtest`, `kmdftest`, `kmttest`, `libmtest`, `linktest`, `loadtest`, `looptest`, `mmcsstest`, `montest`, `msiqtest`, `msitest`, `msxmltest`, `ndrtest`, `nlmtest`, `nlstest`, `nstest`, `ntfstest`, `overlaptest`, `padtest`, `painttest`, `pentest`, `pipetest`, `pnptest`, `posixtest`, `powertest`, `prioritytest`, `proclisttest`, `proctest`, `propvaltest`, `ptyscreentest`, `qttest`, `qtthemetest`, `qtwebtest`, `ramdisktest`, `rawpadtest`, `rawtest`, `regtest`, `rttest`, `samplertest`, `savetest`, `schanneltest`, `sectest`, `serialtest`, `setuptest`, `shmtest`, `sizetest`, `smftest`, `smpstress`, `spooltest`, `stacktest`, `stltest`, `svctest`, `switchtest`, `syscalltest`, `tcptabletest`, `textservtest`, `threads`, `tlsslots`, `touchtest`, `tpsimpletest`, `tpwaittest`, `traytest`, `tztest`, `uactest`, `umdftest`, `unwindtest`, `usbcompositetest`, `usptest`, `vhidtest`, `viosertest`, `volfiletest`, `waitmigrationtest`, `warptest`, `wdmtest`, `wictest`, `winrtabitest`, `wintabtest`, `winui2test`, `wlantest`, `wndthreads`, `wrtapptest`, `wrtglobtest`, `wrtpooltest`, `wrtxmltest`, `wuxamltest`, `wvsetuptest`, `wvstarttest`, `xamlapptest`, `xamlbasetest`, `xamldlltest`, `xamlloadtest`, `xamlpagetest`, `xamlparsetest`, `xpwin`<!-- END generated:selftest-programs -->.
+  Terminal; each prints "N passed, 0 failed": <!-- BEGIN generated:selftest-programs -->`abitest`, `accounttest`, `acltest`, `adaptertest`, `afdtest`, `aligntest`, `anitest`, `apiinfotest`, `apitest`, `appxtest`, `authtest`, `avxtest`, `bigwintest`, `bmpcurtest`, `boosttest`, `bttest`, `cabtest`, `cachetest`, `camtest`, `chkstktest`, `chrometest`, `cliptest`, `cmdlinetest`, `comoop`, `comptest`, `comtest`, `conptytest`, `consolecursortest`, `contentislandtest`, `coreapptest`, `cppeh`, `crashtest`, `crttest`, `crtthreads`, `cursortest`, `d2dctxtest`, `d3d9test`, `dcomptest`, `delaytest`, `devenumtest`, `devnotifytest`, `dhcp6test`, `digitest`, `dispatchqtest`, `disptest`, `dlgtest`, `dlltest`, `dltest`, `dostest`, `dpitest`, `drvtest`, `edgeupdtest`, `edutest`, `errnotest`, `etwtest`, `evtlogtest`, `filetest`, `firewalltest`, `fpstate`, `frametest`, `gatetest`, `gl2test`, `glgeneric`, `hidapitest`, `hidclasstest`, `httptest`, `icutest`, `idletest`, `imgsharetest`, `inputtest`, `kbdmoutest`, `kbdtest`, `kmdftest`, `kmttest`, `libmtest`, `linktest`, `loadtest`, `looptest`, `mmcsstest`, `montest`, `msiqtest`, `msitest`, `msxmltest`, `ndrtest`, `nlmtest`, `nlstest`, `nstest`, `ntfstest`, `overlaptest`, `padtest`, `painttest`, `pentest`, `pipetest`, `pnptest`, `posixtest`, `powertest`, `prioritytest`, `proclisttest`, `proctest`, `propvaltest`, `ptyscreentest`, `qttest`, `qtthemetest`, `qtwebtest`, `ramdisktest`, `rawpadtest`, `rawtest`, `regtest`, `rttest`, `samplertest`, `savetest`, `schanneltest`, `sectest`, `serialtest`, `setuptest`, `shmtest`, `sizetest`, `smftest`, `smpstress`, `spooltest`, `stacktest`, `stltest`, `svctest`, `switchtest`, `syscalltest`, `tcptabletest`, `textservtest`, `threads`, `tlsslots`, `toasttest`, `touchtest`, `tpsimpletest`, `tpwaittest`, `traytest`, `tztest`, `uactest`, `umdftest`, `unwindtest`, `usbcompositetest`, `usptest`, `vhidtest`, `viosertest`, `volfiletest`, `waitmigrationtest`, `warptest`, `wdmtest`, `wictest`, `winrtabitest`, `wintabtest`, `winui2test`, `wlantest`, `wndthreads`, `wrtapptest`, `wrtglobtest`, `wrtpooltest`, `wrtxmltest`, `wuxamltest`, `wvsetuptest`, `wvstarttest`, `xamlapptest`, `xamlbasetest`, `xamldlltest`, `xamlloadtest`, `xamlpagetest`, `xamlparsetest`, `xpwin`<!-- END generated:selftest-programs -->.
   [building.md](building.md#self-test-programs) has a table of what each
   covers.
 - **Sound**: `soundtest` plays tones through `waveOut`, WASAPI,

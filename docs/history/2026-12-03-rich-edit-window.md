@@ -42,5 +42,5 @@ parent: the font `WM_SETFONT` gave it, its scroll bar shown for sixty
 lines and hidden for one, `EM_SETSCROLLPOS` and `WM_VSCROLL` moving the
 view and the bar with it, its text drawn into `WM_PAINT`'s DC, typing,
 `EN_CHANGE` and `EN_SELCHANGE` reaching the parent, and `EM_SETREADONLY`.
-Links (`EN_LINK`, automatic URL detection), printing (`EM_FORMATRANGE`),
-zoom and embedded objects are not in yet.
+Printing (`EM_FORMATRANGE`), zoom and embedded objects are not in yet;
+links came [next](2026-12-03-rich-edit-links.md).

@@ -19,7 +19,7 @@
  * Unicode, and destinations other than the font and colour tables and the
  * list numbering are passed over (pictures, objects, the style sheet,
  * document information, headers and footers, a field's instructions: its
- * result is read).  \line, \page, \sect and \row end a paragraph, as the
+ * result is read, a HYPERLINK field's as a link, CFE_LINK).  \line, \page, \sect and \row end a paragraph, as the
  * text has no line break of its own; \cell is a tab.  A final \par that
  * ends the text is the text's own final paragraph mark, as Rich Edit's.
  */
@@ -29,7 +29,7 @@
 #define MAXFONTS_ 128
 #define MAXCOLORS 256
 
-enum { D_TEXT, D_SKIP, D_FONTS, D_COLORS, D_PN, D_PNA, D_PNB };
+enum { D_TEXT, D_SKIP, D_FONTS, D_COLORS, D_PN, D_PNA, D_PNB, D_INST };
 
 typedef struct {
     CHARFORMAT2W cf;          /* what the RTF set (cf.dwMask) */
@@ -77,6 +77,9 @@ typedef struct {
     WORD pnstart;
     WCHAR pna[4], pnb[4];
     int npna, npnb;
+    char inst[12];            /* a field's instruction's first word (HYPERLINK: its result is a link) */
+    int ninst;
+    BOOL instdone;
     PARAFORMAT2 final;        /* the paragraph format in force at the end */
     BOOL ok;
 } RP;
@@ -161,6 +164,11 @@ static void put(RP *p, WCHAR c)
             p->red = p->green = p->blue = 0;
             p->rgb = FALSE;
         }
+        return;
+    case D_INST:
+        if (p->instdone) return;
+        if (p->ninst < 11 && c > L' ' && c < 0x80) p->inst[p->ninst++] = (char)c;
+        else if (p->ninst || c > L' ') p->instdone = TRUE;
         return;
     case D_PNA: if (p->npna < 3) p->pna[p->npna++] = c; return;
     case D_PNB: if (p->npnb < 3) p->pnb[p->npnb++] = c; return;
@@ -292,7 +300,7 @@ static BOOL is(const char *a, const char *b) { while (*a && *a == *b) { a++; b++
 /* the destinations passed over (their text is not the document's) */
 static const char *const skipped[] = {
     "stylesheet", "info", "pict", "object", "header", "headerl", "headerr", "headerf", "footer", "footerl",
-    "footerr", "footerf", "footnote", "annotation", "fldinst", "listtable", "listoverridetable", "pntext",
+    "footerr", "footerf", "footnote", "annotation", "listtable", "listoverridetable", "pntext",
     "listtext", "nonshppict", "filetbl", "revtbl", "rsidtbl", "generator", "themedata", "colorschememapping",
     "latentstyles", "datastore", "xmlnstbl", "mmathPr", "userprops", "docvar", "comment", "atnid", "atnauthor",
     "bkmkstart", "bkmkend", "xe", "tc", "template", "private", 0
@@ -348,6 +356,13 @@ static void word(RP *p, const char *w, BOOL has, LONG arg, BOOL star)
         p->pntype = 0;
         p->pnstart = 1;
         p->npna = p->npnb = 0;
+        return;
+    }
+    if (is(w, "field")) { p->ninst = 0; p->instdone = FALSE; return; }
+    if (is(w, "fldinst")) { g->dest = D_INST; p->ninst = 0; p->instdone = FALSE; return; }   /* (its first word is kept: a hyperlink's result is a link) */
+    if (is(w, "fldrslt")) {
+        p->inst[p->ninst] = 0;
+        if (is(p->inst, "HYPERLINK")) effect(g, CFM_LINK_, CFE_LINK_, TRUE);
         return;
     }
     for (i = 0; skipped[i]; i++) if (is(w, skipped[i])) { g->dest = D_SKIP; return; }

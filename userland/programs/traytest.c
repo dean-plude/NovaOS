@@ -17,6 +17,9 @@
  *    in lParam; after NIM_SETVERSION 4, a right click sends
  *    WM_RBUTTONDOWN, WM_RBUTTONUP and WM_CONTEXTMENU in lParam's low word
  *    with the id in its high word, and the pointer in wParam;
+ *  - a balloon (NIF_INFO) shows over the tray (NIN_BALLOONSHOW), a click
+ *    on it sends NIN_BALLOONUSERCLICK, and one left alone goes after a
+ *    few seconds (NIN_BALLOONTIMEOUT);
  *  - the ANSI form (Shell_NotifyIconA) and the first, short structure
  *    (NOTIFYICONDATA_V1_SIZE) work as well.
  */
@@ -152,6 +155,35 @@ int main(void)
               "... and the pointer (%d,%d) in wParam, on the icon", x, y);
     }
     else check(0, "... and the pointer in wParam, on the icon");
+
+    /* a balloon (version 4 still): shown, then clicked */
+    d.uFlags = NIF_INFO;
+    d.dwInfoFlags = NIIF_INFO;
+    put_tip(d.szInfoTitle, "traytest", 64);
+    put_tip(d.szInfo, "A balloon from traytest, long enough to take more than one line over the tray", 256);
+    g_nev = 0;
+    check(Shell_NotifyIconW(NIM_MODIFY, &d), "NIM_MODIFY with NIF_INFO: a balloon");
+    PUMP_UNTIL(find_ev(0, NIN_BALLOONSHOW) >= 0, 10000);
+    check(find_ev(0, NIN_BALLOONSHOW) >= 0, "... NIN_BALLOONSHOW when it shows");
+    /* (it is above the tray, at its right: its bottom 18 above the icon) */
+    SetCursorPos(r.left, r.top - 40);
+    pump();
+    Sleep(300);
+    g_nev = 0;
+    printf("traytest: click the balloon\n");
+    fflush(stdout);
+    PUMP_UNTIL(find_ev(0, NIN_BALLOONUSERCLICK) >= 0, 15000);
+    int bc = find_ev(0, NIN_BALLOONUSERCLICK);
+    check(bc >= 0 && HIWORD(g_ev[bc].lp) == 7, "a click on it: NIN_BALLOONUSERCLICK with the id (%d events)", g_nev);
+    /* another, left to run out (the pointer away from it) */
+    SetCursorPos(sw / 3, sh / 3);
+    d.dwInfoFlags = NIIF_WARNING;
+    put_tip(d.szInfo, "A second balloon", 256);
+    g_nev = 0;
+    check(Shell_NotifyIconW(NIM_MODIFY, &d), "a second balloon (NIIF_WARNING)");
+    PUMP_UNTIL(find_ev(0, NIN_BALLOONTIMEOUT) >= 0, 20000);
+    int bs = find_ev(0, NIN_BALLOONSHOW), bt = find_ev(0, NIN_BALLOONTIMEOUT);
+    check(bs >= 0 && bt > bs, "... shown, then NIN_BALLOONTIMEOUT when its time runs out (%d events)", g_nev);
 
     /* delete */
     check(Shell_NotifyIconW(NIM_DELETE, &d), "NIM_DELETE takes the icon away");

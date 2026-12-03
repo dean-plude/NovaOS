@@ -191,6 +191,9 @@ typedef struct {
 } GuiTray;
 static GuiTray g_tray[GUI_TRAY];
 static UINT32  g_tray_seq;
+/* The balloon (NIF_INFO) to show: one at a time, the newest; slot -1 none */
+static struct { int slot; UINT32 seq, flags; char title[64], text[256]; } g_balloon = { .slot = -1 };
+static UINT32  g_balloon_seq;
 
 static GuiWin *win_of_handle(UmProcess *p, UINT64 h)
 {
@@ -1328,7 +1331,11 @@ static UINT64 sys_gui_killtimer(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
  *                 mouse message, at the icon's middle on the screen).  The
  *                 window may be hidden; its icons go with it.  arg 2: ptr
  *                 <-> { number } in, { x, y, width, height } out: where it
- *                 is on the screen (Shell_NotifyIconGetRect).  1: done */
+ *                 is on the screen (Shell_NotifyIconGetRect).  arg 3: ptr
+ *                 -> { number, NIIF_* flags, 0, 0, UTF-16 title[64],
+ *                 text[256] }: its balloon (NIF_INFO), over the dock until
+ *                 its time runs out, sending NIN_BALLOON* the same way; no
+ *                 text takes it away.  1: done */
 #define CTL_TRAY           41
 /* Windows of different processes working together, as one HWND does in
  * every process on Windows (WebView2: its host parents the browser
@@ -2325,19 +2332,41 @@ static void present_damage(UINT32 id, UINT64 ptr)
 
 /* CTL_TRAY: an icon in the notification area for window @h (its kernel
  * window, which may be hidden): op 0 sets it (added if new), op 1 takes
- * it away, op 2 says where it is.  1: done; 0: no such window or icon, or
- * the tray is full */
+ * it away, op 2 says where it is, op 3 shows its balloon (TrayBalloonIn;
+ * no text: takes it away).  1: done; 0: no such window or icon, or the
+ * tray is full */
 typedef struct {
     UINT32 uid, flags, reserved[2];
     UINT16 tip[128];
     UINT32 px[GUI_TRAY_PX * GUI_TRAY_PX];
 } TrayIn;
+typedef struct {
+    UINT32 uid, flags, reserved[2];     /* flags: NIIF_* */
+    UINT16 title[64];
+    UINT16 text[256];
+} TrayBalloonIn;
 
 static void tray_free(GuiTray *t)
 {
+    if (g_balloon.slot == (int)(t - g_tray)) g_balloon.slot = -1;   /* (its balloon goes with it) */
     t->used = false;
     kfree(t->px);
     t->px = NULL;
+}
+
+/* UTF-16 text @s (at most @max characters) as the desktop's characters,
+ * on one line (a line break in a balloon's text: @keep_nl keeps it) */
+static void tray_text(char *out, int cap, const UINT16 *s, int max, bool keep_nl)
+{
+    int n = 0;
+    for (int i = 0; i < max && s[i] && n < cap - 1; i++) {
+        UINT16 w = s[i];
+        if (w == '\r') continue;
+        if (w == '\n' && keep_nl) { out[n++] = '\n'; continue; }
+        if (w < 0x80) { out[n++] = w == '\n' || w == '\t' ? ' ' : (char)w; continue; }
+        for (const char *f = ascii_fit(w); *f && n < cap - 1; f++) out[n++] = *f;
+    }
+    out[n] = '\0';
 }
 
 static UINT64 tray_ctl(UmProcess *p, UINT64 h, UINT64 op, UINT64 ptr)
@@ -2346,7 +2375,7 @@ static UINT64 tray_ctl(UmProcess *p, UINT64 h, UINT64 op, UINT64 ptr)
     if (!in) return 0;
     UINT64 rv = 0;
     UINT32 *px = NULL;
-    size_t need = op == 0 ? sizeof(TrayIn) : sizeof(UINT32);
+    size_t need = op == 0 ? sizeof(TrayIn) : op == 3 ? sizeof(TrayBalloonIn) : sizeof(UINT32);
     if (!NT_SUCCESS(CopyFromUser(in, (const void *)(uintptr_t)ptr, need))) { kfree(in); return 0; }
     if (op == 2) {                                          /* where it is (Shell_NotifyIconGetRect) */
         INT32 out[4] = { 0, 0, 0, 0 };
@@ -2370,14 +2399,12 @@ static UINT64 tray_ctl(UmProcess *p, UINT64 h, UINT64 op, UINT64 ptr)
     }
     char tip[128];
     tip[0] = '\0';
-    if (op == 0) {                                          /* (the tip: UTF-16, as user32 gives text) */
-        int n = 0;
-        for (int i = 0; i < 127 && in->tip[i] && n < (int)sizeof(tip) - 1; i++) {
-            UINT16 w = in->tip[i];
-            if (w < 0x80) { tip[n++] = w == '\n' || w == '\r' || w == '\t' ? ' ' : (char)w; continue; }
-            for (const char *f = ascii_fit(w); *f && n < (int)sizeof(tip) - 1; f++) tip[n++] = *f;
-        }
-        tip[n] = '\0';
+    if (op == 0) tray_text(tip, sizeof(tip), in->tip, 127, false);   /* (UTF-16, as user32 gives text) */
+    char btitle[64], btext[256];
+    if (op == 3) {
+        const TrayBalloonIn *b = (const TrayBalloonIn *)in;
+        tray_text(btitle, sizeof(btitle), b->title, 63, false);
+        tray_text(btext, sizeof(btext), b->text, 255, true);
     }
     DesktopLock();
     GuiTray *t = NULL, *free_slot = NULL;
@@ -2389,6 +2416,18 @@ static UINT64 tray_ctl(UmProcess *p, UINT64 h, UINT64 op, UINT64 ptr)
     }
     if (op == 1) {
         if (t) { tray_free(t); rv = 1; }
+    } else if (op == 3) {
+        if (t && btext[0]) {
+            g_balloon.slot = (int)(t - g_tray);
+            g_balloon.seq = ++g_balloon_seq;
+            g_balloon.flags = ((const TrayBalloonIn *)in)->flags;
+            strncpy(g_balloon.title, btitle, sizeof(g_balloon.title));
+            strncpy(g_balloon.text, btext, sizeof(g_balloon.text));
+            rv = 1;
+        } else if (t) {                                     /* (no text: its balloon goes) */
+            if (g_balloon.slot == (int)(t - g_tray)) g_balloon.slot = -1;
+            rv = 1;
+        }
     } else if (op == 0 && win_lookup(p, h)) {
         if (!t && (t = free_slot)) {
             memset(t, 0, sizeof(*t));
@@ -2423,6 +2462,25 @@ int UmTrayList(UmTrayView *out, int max)
         out[j] = (UmTrayView){ i, t->flags & 2 ? t->px : NULL, GUI_TRAY_PX, t->tip };
     }
     return n;
+}
+
+/* The balloon to show (under DesktopLock): false if there is none, or its
+ * icon is hidden */
+bool UmTrayBalloon(UmBalloonView *v)
+{
+    int i = g_balloon.slot;
+    if (i < 0 || i >= GUI_TRAY || !g_tray[i].used) return false;
+    if (!win_lookup(g_tray[i].proc, g_tray[i].win)) { tray_free(&g_tray[i]); return false; }
+    if (g_tray[i].flags & 1) return false;
+    *v = (UmBalloonView){ i, g_balloon.seq, g_balloon.flags, g_balloon.title, g_balloon.text,
+                          g_tray[i].flags & 2 ? g_tray[i].px : NULL, GUI_TRAY_PX };
+    return true;
+}
+
+/* Balloon @seq has gone (its time ran out, or it was closed or clicked) */
+void UmTrayBalloonEnd(UINT32 seq)
+{
+    if (g_balloon.slot >= 0 && g_balloon.seq == seq) g_balloon.slot = -1;
 }
 
 /* A click on icon @slot (under DesktopLock): its window gets WM_NOVA_TRAY,

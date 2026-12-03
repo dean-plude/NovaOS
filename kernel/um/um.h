@@ -206,6 +206,10 @@ bool       UmGuiHotkey(UINT8 sc, bool ext, UINT32 mods, bool repeat);
 typedef struct { int slot; const UINT32 *px; int size; const char *tip; } UmTrayView;
 int        UmTrayList(UmTrayView *out, int max);
 void       UmTrayEvent(int slot, UINT32 mouse, int x, int y);
+/* The balloon (Shell_NotifyIcon's NIF_INFO) to show, under DesktopLock */
+typedef struct { int slot; UINT32 seq, flags; const char *title, *text; const UINT32 *px; int size; } UmBalloonView;
+bool       UmTrayBalloon(UmBalloonView *v);
+void       UmTrayBalloonEnd(UINT32 seq);
 
 /* -----------------------------------------------------------------------
  * Hooks for the architecture code (interrupts disabled)

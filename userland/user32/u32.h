@@ -402,7 +402,8 @@ int     ensure_kernel_window(Wnd *w);                /* win.c */
 HWND    hotkey_window(UINT32 kid, int id);           /* misc.c: the window RegisterHotKey gave @id */
 void    tray_from_kernel(Wnd *top, const MSG *km);   /* misc.c: a click on a tray icon (WM_NOVA_TRAY) */
 /* NovaTrayIcon's parts to set (shell32's Shell_NotifyIcon) */
-typedef struct { DWORD mask; UINT msg; HICON icon; LPCWSTR tip; DWORD hidden; UINT version; } NovaTrayIn;
+typedef struct { DWORD mask; UINT msg; HICON icon; LPCWSTR tip; DWORD hidden; UINT version;
+                 LPCWSTR info_title, info; DWORD info_flags; } NovaTrayIn;
 USERAPI BOOL NovaTrayIcon(HWND h, DWORD op, UINT id, const NovaTrayIn *in);
 USERAPI BOOL NovaTrayRect(HWND h, UINT id, RECT *r);
 

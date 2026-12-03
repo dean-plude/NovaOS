@@ -111,8 +111,9 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   the icon's place from Shell_NotifyIconGetRect by window and id or by
   GUID, the ANSI form and the first short structure; a click and a right
   click on the icon sent to the program as its callback message, before
-  and after NIM_SETVERSION 4; 64- and 32-bit), `disptest`, `icutest`
-  (ICU and locales, 64- and 32-bit), `apiinfotest`
+  and after NIM_SETVERSION 4; a balloon shown and clicked, and one left
+  to run out; 64- and 32-bit), `disptest`, `icutest` (ICU and locales,
+  64- and 32-bit), `apiinfotest`
   (Windows.Foundation.Metadata.ApiInformation: API contracts, types,
   members; 64- and 32-bit), `comptest` (Windows.UI.Composition: visuals,
   colour, surface and linear gradient brushes, a desktop window target,

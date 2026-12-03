@@ -26,8 +26,10 @@ nothing, so a program closed to the tray could not be reached again.
   (`CTL_TRAY`), each as a 32 x 32 picture that user32 takes from the
   program's icon; clicks come back to user32 as a kernel message
   (`WM_NOVA_TRAY`) on the window's hidden kernel twin.
-- Balloon notifications (`NIF_INFO`) are accepted and not shown yet.
+- Balloon notifications (`NIF_INFO`) were accepted and not shown.
 
 `traytest` (core self-tests, 64- and 32-bit) adds, changes and removes
 icons, finds one by id and by GUID, and clicks and right-clicks one with
 the PS/2 mouse.
+
+[Balloon notifications from the tray](2026-12-03-tray-balloons.md) came next.

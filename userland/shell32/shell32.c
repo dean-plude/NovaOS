@@ -828,9 +828,11 @@ SHSTDAPI_(void) DragFinish(HANDLE drop) { if (drop) GlobalFree(drop); }
  * beside the clock), its tooltip, and the callback message its window
  * gets when the icon is clicked.  user32 keeps the icons and talks to the
  * desktop (NovaTrayIcon); here the NOTIFYICONDATA of each size is read.
- * Balloon text (NIF_INFO) is accepted and not shown.
+ * A balloon (NIF_INFO) shows over the tray; its own icon (hBalloonIcon)
+ * is not used: NIIF_USER shows the tray icon.
  * ----------------------------------------------------------------------- */
-typedef struct { DWORD mask; UINT msg; HICON icon; LPCWSTR tip; DWORD hidden; UINT version; } NovaTrayIn;
+typedef struct { DWORD mask; UINT msg; HICON icon; LPCWSTR tip; DWORD hidden; UINT version;
+                 LPCWSTR info_title, info; DWORD info_flags; } NovaTrayIn;
 __declspec(dllimport) BOOL WINAPI NovaTrayIcon(HWND h, DWORD op, UINT id, const NovaTrayIn *in);
 __declspec(dllimport) BOOL WINAPI NovaTrayRect(HWND h, UINT id, RECT *r);
 
@@ -862,6 +864,7 @@ static int nid_same(const GUID *x, const GUID *y)
 #define NIF_ICON_    0x02
 #define NIF_TIP_     0x04
 #define NIF_STATE_   0x08
+#define NIF_INFO_    0x10
 #define NIF_GUID_    0x20
 #define NIS_HIDDEN_  0x01
 
@@ -908,6 +911,18 @@ static BOOL notify_icon(DWORD op, const NID_W *d, size_t size, const WCHAR *tip,
         in.mask |= 8;
         in.hidden = (d->dwState & NIS_HIDDEN_) != 0;
     }
+    WCHAR it[64], tx[256];
+    if ((d->uFlags & NIF_INFO_) && size >= NID_OFF(NID_W, guidItem)) {   /* a balloon (shell32 5.0's structure on) */
+        int n = 0;
+        for (; n < 63 && d->szInfoTitle[n]; n++) it[n] = d->szInfoTitle[n];
+        it[n] = 0;
+        for (n = 0; n < 255 && d->szInfo[n]; n++) tx[n] = d->szInfo[n];
+        tx[n] = 0;
+        in.mask |= 32;
+        in.info_title = it;
+        in.info = tx;
+        in.info_flags = d->dwInfoFlags;
+    }
     BOOL ok = NovaTrayIcon(h, op == 0 ? 0 : 1, id, &in);
     if (!ok && op == 0 && (d->uFlags & NIF_GUID_)) {        /* (not added: the GUID is free again) */
         for (int i = 0; i < 16; i++) if (g_nid_guid[i].h == h && g_nid_guid[i].id == id) g_nid_guid[i].h = NULL;
@@ -944,6 +959,11 @@ SHSTDAPI_(BOOL) Shell_NotifyIconA(DWORD msg, void *data)
     w.dwState = ca.dwState; w.dwStateMask = ca.dwStateMask; w.uVersion = ca.uVersion; w.guidItem = ca.guidItem;
     ca.szTip[tip_max - 1] = 0;
     MultiByteToWideChar(CP_ACP, 0, ca.szTip, -1, w.szTip, 128);
+    ca.szInfo[255] = 0;
+    ca.szInfoTitle[63] = 0;
+    MultiByteToWideChar(CP_ACP, 0, ca.szInfo, -1, w.szInfo, 256);
+    MultiByteToWideChar(CP_ACP, 0, ca.szInfoTitle, -1, w.szInfoTitle, 64);
+    w.dwInfoFlags = ca.dwInfoFlags;
     size_t wsize = size < NID_OFF(NID_A, dwState) ? NID_OFF(NID_W, szTip) + 64 * sizeof(WCHAR) :
                    size < NID_OFF(NID_A, szInfoTitle) ? NID_OFF(NID_W, uVersion) :
                    size < NID_OFF(NID_A, hBalloonIcon) ? NID_OFF(NID_W, guidItem) : sizeof(NID_W);

@@ -18333,6 +18333,31 @@ view and the bar with it, its text drawn into `WM_PAINT`'s DC, typing,
 Printing (`EM_FORMATRANGE`), zoom and embedded objects are not in yet;
 links came [next](2026-12-03-rich-edit-links.md).
 
+## Balloon notifications from the tray
+
+A program with a tray icon tells the user something with a balloon over
+it (`Shell_NotifyIcon` with `NIF_INFO`): a download finished, a backup
+failed, a program still running after its window was closed.  Older
+programs and many .NET ones (`NotifyIcon.ShowBalloonTip`) do this rather
+than send Windows' newer toasts.  The tray icons came without them.
+
+- **The balloon** shows over the dock's tray, at the right: its title in
+  bold over up to four lines of text, with a blue, amber or red mark for
+  `NIIF_INFO`, `NIIF_WARNING` and `NIIF_ERROR`, or the program's tray icon
+  for `NIIF_USER`.  One shows at a time, the newest; a balloon with no
+  text takes the program's away.
+- **It goes** after six seconds, not counting while the pointer is on it
+  or while something covers the dock (a full-screen window, Start, the
+  sign-in screen), or when it is clicked or closed.
+- **The program hears** `NIN_BALLOONSHOW` when it shows,
+  `NIN_BALLOONUSERCLICK` when it is clicked and `NIN_BALLOONTIMEOUT` when
+  it runs out or is closed, as its callback message, as on Windows.
+- The balloon's own icon (`hBalloonIcon`), its sound and `NIIF_LARGE_ICON`
+  are not used.
+
+`traytest` (core self-tests, 64- and 32-bit) shows a balloon, clicks it
+with the PS/2 mouse, and leaves a second one to run out.
+
 ## Tray icons on the dock
 
 Many Windows programs keep running in the notification area beside the
@@ -18361,11 +18386,13 @@ nothing, so a program closed to the tray could not be reached again.
   (`CTL_TRAY`), each as a 32 x 32 picture that user32 takes from the
   program's icon; clicks come back to user32 as a kernel message
   (`WM_NOVA_TRAY`) on the window's hidden kernel twin.
-- Balloon notifications (`NIF_INFO`) are accepted and not shown yet.
+- Balloon notifications (`NIF_INFO`) were accepted and not shown.
 
 `traytest` (core self-tests, 64- and 32-bit) adds, changes and removes
 icons, finds one by id and by GUID, and clicks and right-clicks one with
 the PS/2 mouse.
+
+[Balloon notifications from the tray](2026-12-03-tray-balloons.md) came next.
 
 ## Windows no bigger than the screen allows
 

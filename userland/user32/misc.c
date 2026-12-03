@@ -1010,6 +1010,25 @@ static void tray_send(TrayEntry *e, int i)
     HeapFree(GetProcessHeap(), 0, in);
 }
 
+/* @e's balloon (NIF_INFO): @title over @text, NIIF_* @flags; no text
+ * takes it away */
+typedef struct {
+    UINT32 uid, flags, reserved[2];
+    WCHAR  title[64];
+    WCHAR  text[256];
+} TrayBalloonKernelIn;
+
+static void tray_balloon(TrayEntry *e, int i, LPCWSTR title, LPCWSTR text, DWORD flags)
+{
+    TrayBalloonKernelIn b;
+    memset(&b, 0, sizeof(b));
+    b.uid = (UINT32)i + 1;
+    b.flags = flags;
+    if (title) for (int k = 0; k < 63 && title[k]; k++) b.title[k] = title[k];
+    if (text) for (int k = 0; k < 255 && text[k]; k++) b.text[k] = text[k];
+    NtNovaGuiCtl(e->kid, CTL_TRAY, 3, &b);
+}
+
 static void tray_drop(TrayEntry *e, int i)
 {
     UINT32 uid = (UINT32)i + 1;
@@ -1046,7 +1065,8 @@ static void tray_pixels(Icon *ic, DWORD *out)
 
 /* @op 0 add (fails if it is there), 1 modify (fails if not), 2 delete,
  * 3 set the version; @in's mask says which parts to set: 1 msg, 2 icon
- * (NULL: no picture), 4 tip, 8 hidden, 16 version */
+ * (NULL: no picture), 4 tip, 8 hidden, 16 version, 32 a balloon
+ * (info_title, info, info_flags; no info: none) */
 USERAPI BOOL NovaTrayIcon(HWND h, DWORD op, UINT id, const NovaTrayIn *in)
 {
     Wnd *w = W_quiet(h);
@@ -1090,6 +1110,7 @@ USERAPI BOOL NovaTrayIcon(HWND h, DWORD op, UINT id, const NovaTrayIn *in)
         if (ic && e->px) tray_pixels(ic, e->px);
     }
     if (op != 3) tray_send(e, at);
+    if (op != 3 && (m & 32)) tray_balloon(e, at, in->info_title, in->info, in->info_flags);
     UNLOCK();
     return TRUE;
 }

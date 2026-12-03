@@ -220,7 +220,7 @@ static void draw_wallpaper_in(const Theme *t, GdiRect r)
  * ----------------------------------------------------------------------- */
 typedef enum {
     ACT_NONE, ACT_APP, ACT_START, ACT_SEARCH, ACT_ICON, ACT_TASK, ACT_CLOCK,
-    ACT_PROG, ACT_RECENT, ACT_RESULT, ACT_POWER, ACT_MENU, ACT_SWALLOW, ACT_NET, ACT_WORKSPACE, ACT_USER, ACT_TRAY,
+    ACT_PROG, ACT_RECENT, ACT_RESULT, ACT_POWER, ACT_MENU, ACT_SWALLOW, ACT_NET, ACT_WORKSPACE, ACT_USER, ACT_TRAY, ACT_BALLOON,
 } ActKind;
 
 typedef struct { GdiRect r; ActKind kind; int arg; } Hot;
@@ -1138,6 +1138,18 @@ static int        g_ntray;
 #define TRAY_WM_LBUTTONDBL  0x0203
 #define TRAY_WM_RBUTTONDOWN 0x0204
 #define TRAY_WM_RBUTTONUP   0x0205
+#define TRAY_NIN_BALLOONSHOW      0x0402 /* (WM_USER + 2..5: a balloon's) */
+#define TRAY_NIN_BALLOONTIMEOUT   0x0404
+#define TRAY_NIN_BALLOONUSERCLICK 0x0405
+/* A program's balloon (NIF_INFO) over the tray: the one shown (UmTrayBalloon's
+ * seq, 0 none), since when (ticks), where, and whether the pointer is on it */
+#define BALLOON_W     360
+#define BALLOON_TICKS 600                /* (6 s; not while the pointer is on it) */
+#define BALLOON_LINES 4
+static UINT32  g_bl_seq;
+static UINT64  g_bl_start;
+static GdiRect L_balloon;
+static bool    g_bl_hover;
 
 /* The dock's items: fixed ones, then a button per program window that
  * has no dock icon of its own */
@@ -1367,6 +1379,136 @@ static void tray_click(int i, UINT32 down, UINT32 up)
     UmTrayEvent(g_trayv[i].slot, up, x, y);
 }
 
+/* Whether a balloon may show now: over the dock, with nothing in front */
+static bool balloon_place(void)
+{
+    return !dock_hidden() && !g_start_open && !g_menu.open && !LogonActive() && !ConsentActive();
+}
+
+/* Program @slot's icon hears @what (a balloon's NIN_*), at the icon */
+static void tray_slot_event(int slot, UINT32 what)
+{
+    GdiRect r;
+    if (!DesktopTrayRect(slot, &r)) r = L_tray;
+    UmTrayEvent(slot, what, r.x + r.w / 2, r.y + r.h / 2);
+}
+
+/* @text in lines at most @maxw wide (at its line breaks, else between
+ * words, else anywhere), at most BALLOON_LINES, the last cut with "..." */
+static int wrap_lines(const char *text, int maxw, char out[][128])
+{
+    int n = 0;
+    const char *p = text;
+    while (*p && n < BALLOON_LINES) {
+        char line[128];
+        int len = 0, brk = -1;
+        while (p[len] && p[len] != '\n' && len < 127) {
+            memcpy(line, p, (size_t)len + 1);
+            line[len + 1] = '\0';
+            if (GdiTextW(line) > maxw && len > 0) break;
+            if (p[len] == ' ') brk = len;
+            len++;
+        }
+        if (p[len] && p[len] != '\n' && brk > 0) len = brk;   /* (between words) */
+        memcpy(out[n], p, (size_t)len);
+        out[n][len] = '\0';
+        n++;
+        p += len;
+        while (*p == ' ') p++;
+        if (*p == '\n') p++;
+    }
+    if (*p && n == BALLOON_LINES) {                          /* (more than fits) */
+        char *l = out[n - 1];
+        int len = (int)strlen(l);
+        if (len > 124) len = 124;
+        strcpy(l + len, "...");
+        while (len > 0 && GdiTextW(l) > maxw) { len--; strcpy(l + len, "..."); }
+    }
+    return n;
+}
+
+/* The balloon: its icon (the program's, or NIIF_INFO / WARNING / ERROR's
+ * mark), title, text and a close button, above the tray at the right */
+static void draw_balloon(void)
+{
+    UmBalloonView v;
+    if (!g_bl_seq || !UmTrayBalloon(&v) || v.seq != g_bl_seq || !balloon_place()) { L_balloon = RECT(0, 0, 0, 0); return; }
+    char lines[BALLOON_LINES][128], title[64];
+    UINT32 kind = v.flags & 0xF;                            /* NIIF_INFO 1, WARNING 2, ERROR 3, USER 4 (its icon) */
+    bool mark = kind >= 1 && kind <= 3, icon = mark || (kind == 4 && v.px);
+    int tx = icon ? 16 + 32 + 12 : 16, tw = BALLOON_W - tx - 36;
+    int nl = wrap_lines(v.text, tw, lines);
+    fit_text(v.title, tw, title, sizeof(title), true);
+    int h = 16 + (title[0] ? GDI_FONT_H + 6 : 0) + nl * (GDI_FONT_H + 2) + 14;
+    if (h < 64) h = 64;
+    GdiRect r = RECT(L_tray.x + L_tray.w - BALLOON_W, L_tray.y - 10 - h, BALLOON_W, h);
+    if (r.x < 4) r.x = 4;
+    L_balloon = r;
+    GdiDropShadow(RECT(r.x, r.y + 4, r.w, r.h), 16, 14, 70);
+    GdiRoundRect(r, 12, POP_BG, POP_LINE);
+    int ix = r.x + 16, iy = r.y + 16;
+    if (mark) {
+        static const char *mark[] = { "", "i", "!", "x" };
+        GdiColor c = kind == 1 ? GDI_C(0x3A, 0x8D, 0xE0) : kind == 2 ? GDI_C(0xF0, 0xA0, 0x20) : GDI_C(0xE0, 0x45, 0x45);
+        GdiFillCircle(ix + 16, iy + 16, 15, c);
+        GdiTextBold(ix + 16 - GdiTextBoldW(mark[kind]) / 2, iy + 16 - GDI_FONT_H / 2, mark[kind], GDI_WHITE);
+    } else if (icon) {
+        GdiDrawImage(RECT(ix, iy, 32, 32), v.px, v.size, v.size);
+    }
+    int y = r.y + 14;
+    if (title[0]) { GdiTextBold(r.x + tx, y, title, POP_TEXT); y += GDI_FONT_H + 6; }
+    for (int i = 0; i < nl; i++, y += GDI_FONT_H + 2) GdiTextT(r.x + tx, y, lines[i], title[0] ? POP_TEXT2 : POP_TEXT);
+    HOT_OV(r, ACT_BALLOON, 0);
+    GdiRect x = RECT(r.x + r.w - 32, r.y + 8, 24, 24);      /* close */
+    if (g_bl_hover) GdiTextCenter(x.x, x.y + 4, x.w, "x", POP_TEXT2);
+    HOT_OV(x, ACT_BALLOON, 1);
+}
+
+/* Each turn of the desktop's loop: a new balloon shows (NIN_BALLOONSHOW),
+ * one shown long enough goes (NIN_BALLOONTIMEOUT); the clock stops while
+ * the pointer is on it, and while it cannot show (it waits) */
+static void balloon_tick(void)
+{
+    UmBalloonView v;
+    if (!UmTrayBalloon(&v)) {
+        if (g_bl_seq) { g_bl_seq = 0; g_bl_hover = false; WmInvalidate(); }
+        return;
+    }
+    UINT64 now = sched_ticks();
+    if (!balloon_place()) { g_bl_start = now; return; }
+    if (v.seq != g_bl_seq) {
+        g_bl_seq = v.seq;
+        g_bl_start = now;
+        tray_slot_event(v.slot, TRAY_NIN_BALLOONSHOW);
+        WmInvalidate();
+        return;
+    }
+    if (g_bl_hover) g_bl_start = now;
+    if (now - g_bl_start >= BALLOON_TICKS) {
+        tray_slot_event(v.slot, TRAY_NIN_BALLOONTIMEOUT);
+        UmTrayBalloonEnd(v.seq);
+        g_bl_seq = 0;
+        g_bl_hover = false;
+        WmInvalidate();
+    }
+}
+
+/* A click on the balloon (@close: its close button): the program hears
+ * NIN_BALLOONUSERCLICK (NIN_BALLOONTIMEOUT for the close button, as on
+ * Windows) and the balloon goes */
+static void balloon_click(bool close)
+{
+    UmBalloonView v;
+    if (UmTrayBalloon(&v) && v.seq == g_bl_seq) {
+        tray_slot_event(v.slot, close ? TRAY_NIN_BALLOONTIMEOUT : TRAY_NIN_BALLOONUSERCLICK);
+        UmTrayBalloonEnd(v.seq);
+    }
+    g_bl_seq = 0;
+    g_bl_hover = false;
+    L_balloon = RECT(0, 0, 0, 0);
+    WmInvalidate();
+}
+
 static void dock_task_click(int id)
 {
     WND *w = WmWindowById(id);
@@ -1511,6 +1653,7 @@ static void shell_overlay(void)
     draw_start_menu();
     if (files) FsUnlock();
     if (!dock_hidden()) draw_dock();
+    draw_balloon();
     draw_menu();
     draw_switcher();
     LogonDraw();                                        /* (the sign-in or lock screen: over everything) */
@@ -1551,6 +1694,7 @@ bool DesktopOverlayCovers(GdiRect r)
     if (g_start_open || g_menu.open || g_switch.on || LogonActive() || ConsentActive()) return true;
     if (dock_hidden()) return false;
     int top = L_dock.y - 64;                    /* (the dock, its tooltips and the tray's: the primary's) */
+    if (g_bl_seq && L_balloon.w && L_balloon.y < top) top = L_balloon.y;   /* (a balloon above the tray) */
     return r.y + r.h > top && r.x < GdiScreenW() && r.x + r.w > 0;
 }
 
@@ -1871,6 +2015,7 @@ static void desktop_press(int x, int y, bool dbl)
     }
     const Hot *h = hot_find(g_hot_ov, g_hot_ov_n, x, y);
 
+    if (h && h->kind == ACT_BALLOON) { balloon_click(h->arg == 1); return; }
     if (g_menu.open) {
         g_menu.open = false;
         if (h && h->kind == ACT_MENU) run_menu_item(&g_menu.it[h->arg]);
@@ -1925,6 +2070,7 @@ static void desktop_press(int x, int y, bool dbl)
 static void desktop_right_press(int x, int y)
 {
     const Hot *h = hot_find(g_hot_ov, g_hot_ov_n, x, y);
+    if (h && h->kind == ACT_BALLOON) return;                /* (the balloon has no menu) */
     g_menu.open = false;
     if (g_start_open && pt_in(L_start, x, y)) { WmInvalidate(); return; }
     if (g_start_open) start_open(false);
@@ -1961,6 +2107,8 @@ static void desktop_hover(int x, int y)
 {
     int hover = -1;
     if (dock_hidden()) x = y = -1;      /* (nothing of the dock to light up) */
+    bool on_balloon = g_bl_seq && !WmMouseCaptured() && pt_in(L_balloon, x, y);
+    if (on_balloon != g_bl_hover) { g_bl_hover = on_balloon; WmInvalidate(); }
     if (!WmMouseCaptured() && pt_in(L_dock, x, y)) {
         for (int i = 0; i < g_ndock; i++) {
             GdiRect r = g_dock[i].r;
@@ -2471,6 +2619,7 @@ void DesktopRun(void *arg)
 
         WmTick();                               /* (takes the file-system lock as needed) */
         UmPoll();                               /* reclaim exited programs */
+        balloon_tick();                         /* (a program's balloon over the tray) */
         NetworkPromptPoll();                    /* (the firewall: which network it is on) */
         UmUpdateForeground();                   /* (the active window's process) */
         KbdCurrent();                           /* follow a program's change to the keyboard layout */

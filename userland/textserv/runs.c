@@ -55,7 +55,7 @@ static int intern(TS *t, const RUNFMT *f)
     if (g.mask & CFM_SIZE) g.size = f->size > 0 ? f->size : 1;
     if (g.mask & CFM_FACE)
         for (i = 0; i < 31 && f->face[i]; i++) g.face[i] = f->face[i];
-    for (i = 0; i < 3; i++) if (!(g.ind.set & (1 << i))) g.ind.v[i] = 0;
+    for (i = 0; i < NPARA; i++) if (!(g.ind.set & (1 << i))) g.ind.v[i] = 0;
     if (!g.mask && !g.align && !g.ind.set) return 0;
     if (!t->nfmts) t->nfmts = 1;                  /* (fmts[0]: the default) */
     for (i = 1; i < t->nfmts; i++)
@@ -408,6 +408,15 @@ void para_refresh(TS *t)
         if (pf->dwMask & PFM_STARTINDENT) t->defind[IND_START] = pf->dxStartIndent;
         if (pf->dwMask & PFM_RIGHTINDENT) t->defind[IND_RIGHT] = pf->dxRightIndent;
         if (pf->dwMask & PFM_OFFSET) t->defind[IND_OFFSET] = pf->dxOffset;
+        if (pf->cbSize >= sizeof(PARAFORMAT2)) {  /* (XAML's TextBoxView answers a PARAFORMAT2) */
+            const PARAFORMAT2 *p2 = (const PARAFORMAT2 *)pf;
+            if (pf->dwMask & PFM_SPACEBEFORE) t->defind[IND_BEFORE] = p2->dySpaceBefore;
+            if (pf->dwMask & PFM_SPACEAFTER) t->defind[IND_AFTER] = p2->dySpaceAfter;
+            if ((pf->dwMask & PFM_LINESPACING) && p2->bLineSpacingRule <= 5) {
+                t->defind[IND_RULE] = p2->bLineSpacingRule;
+                t->defind[IND_LINE] = p2->dyLineSpacing;
+            }
+        }
     }
     if (!RICH(t)) {                               /* (plain text's one paragraph format is the default) */
         t->lastalign = 0;
@@ -436,25 +445,16 @@ static INDENTS own_ind_at_mark(TS *t, LONG e)
     return t->lastind;
 }
 
-static void resolve_ind(TS *t, const INDENTS *own, LONG v[3])
+static void resolve_ind(TS *t, const INDENTS *own, LONG v[NPARA])
 {
     int i;
-    for (i = 0; i < 3; i++) v[i] = (own->set & (1 << i)) ? own->v[i] : t->defind[i];
+    for (i = 0; i < NPARA; i++) v[i] = (own->set & (1 << i)) ? own->v[i] : t->defind[i];
 }
 
-void para_indents(TS *t, LONG cp, LONG v[3])
+void para_indents(TS *t, LONG cp, LONG v[NPARA])
 {
     INDENTS own = own_ind_at_mark(t, mark_of(t, cp));
     resolve_ind(t, &own, v);
-}
-
-void para_px(TS *t, LONG cp, LONG *first, LONG *rest, LONG *right)
-{
-    LONG v[3];
-    para_indents(t, cp, v);
-    *first = v[IND_START] > 0 ? v[IND_START] / 15 : 0;          /* (1440 twips an inch, 96 pixels) */
-    *rest = v[IND_START] + v[IND_OFFSET] > 0 ? (v[IND_START] + v[IND_OFFSET]) / 15 : 0;
-    *right = v[IND_RIGHT] > 0 ? v[IND_RIGHT] / 15 : 0;
 }
 
 int fmt_with_para(TS *t, int idx, LONG cp)
@@ -467,24 +467,24 @@ int fmt_with_para(TS *t, int idx, LONG cp)
     return intern(t, &f);
 }
 
-typedef struct { LONG first[3]; DWORD same; BOOL any; } IQ;
+typedef struct { LONG first[NPARA]; DWORD same; BOOL any; } IQ;
 static void query_ind_one(TS *t, LONG e, void *ctx)
 {
     IQ *q = ctx;
     INDENTS own = own_ind_at_mark(t, e);
-    LONG v[3];
+    LONG v[NPARA];
     int i;
     resolve_ind(t, &own, v);
     if (!q->any) { memcpy(q->first, v, sizeof(v)); q->any = TRUE; return; }
-    for (i = 0; i < 3; i++) if (v[i] != q->first[i]) q->same &= ~(1u << i);
+    for (i = 0; i < NPARA; i++) if (v[i] != q->first[i]) q->same &= ~(1u << i);
 }
 
-DWORD para_query_ind(TS *t, LONG a, LONG b, LONG v[3])
+DWORD para_query_ind(TS *t, LONG a, LONG b, LONG v[NPARA])
 {
     IQ q;
     memset(&q, 0, sizeof(q));
-    q.same = 7;
-    if (!RICH(t)) { para_indents(t, 0, v); return 7; }
+    q.same = IND_ALL;
+    if (!RICH(t)) { para_indents(t, 0, v); return IND_ALL; }
     each_para(t, a, b, query_ind_one, &q);
     memcpy(v, q.first, sizeof(q.first));
     return q.same;
@@ -496,7 +496,7 @@ static void apply_ind_one(TS *t, LONG e, void *ctx)
     IA *x = ctx;
     INDENTS own = own_ind_at_mark(t, e);
     int i;
-    for (i = 0; i < 3; i++)
+    for (i = 0; i < NPARA; i++)
         if (x->set & (1u << i)) { own.set |= (BYTE)(1 << i); own.v[i] = x->v[i]; }
     if (e < t->len) {
         RUNFMT f = t->fmts[t->fmt[e]];
@@ -506,23 +506,23 @@ static void apply_ind_one(TS *t, LONG e, void *ctx)
     } else t->lastind = own;
 }
 
-BOOL para_apply_ind(TS *t, LONG a, LONG b, DWORD set, const LONG v[3])
+BOOL para_apply_ind(TS *t, LONG a, LONG b, DWORD set, const LONG v[NPARA])
 {
-    LONG cur[3];
+    LONG cur[NPARA];
     IA x;
     int i;
     DWORD same;
-    set &= 7;
+    set &= IND_ALL;
     if (!set) return TRUE;
     same = para_query_ind(t, a, b, cur);
-    for (i = 0; i < 3; i++) if ((set & (1u << i)) && (!(same & (1u << i)) || cur[i] != v[i])) break;
-    if (i == 3) return TRUE;                      /* (nothing changes) */
+    for (i = 0; i < NPARA; i++) if ((set & (1u << i)) && (!(same & (1u << i)) || cur[i] != v[i])) break;
+    if (i == NPARA) return TRUE;                      /* (nothing changes) */
     t->typing = FALSE;
     save_undo(t);
     x.set = set;
     x.v = v;
     if (!RICH(t) || !t->fmt) {                    /* (plain text: the one paragraph format) */
-        for (i = 0; i < 3; i++)
+        for (i = 0; i < NPARA; i++)
             if (set & (1u << i)) { t->lastind.set |= (BYTE)(1 << i); t->lastind.v[i] = v[i]; }
     } else each_para(t, a, b, apply_ind_one, &x);
     t->dirty = TRUE;

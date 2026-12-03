@@ -910,6 +910,24 @@ vendors.
      (`CFM_SIZE`, `CFM_FACE`), TOM's `ITextFont` (`Set/GetSize`,
      `Set/GetName`) and `ITextCharacterFormat` (`Size`, `Name`) reach
      them.
+     Paragraph spacing (part 10) is four more of a paragraph's values
+     kept with its indents (`INDENTS.v`, `IND_BEFORE`, `IND_AFTER`,
+     `IND_RULE`, `IND_LINE`: `PARAFORMAT2`'s space before and after in
+     twips, and its line spacing rule and spacing, the rule and spacing
+     set together).  Layout spaces the lines as it goes: a line's pitch
+     by the rule (`line_pitch`), what it gains over its height above
+     its text, the space before above a paragraph's first line and the
+     space after below its last (`LINE.lead`, `LINE.trail`), and the
+     whole height in `TS.texth` for the natural size; hits count a
+     line's own space as its, and scrolling shows the space above a
+     line as far as the line still fits.  `EM_SETPARAFORMAT`/
+     `EM_GETPARAFORMAT` with a `PARAFORMAT2` (`PFM_SPACEBEFORE`,
+     `PFM_SPACEAFTER`, `PFM_LINESPACING`), the host's `PARAFORMAT2`
+     from `TxGetParaFormat`, TOM's `ITextPara` (`Get/SetSpaceBefore`,
+     `Get/SetSpaceAfter` in points, `GetLineSpacing`,
+     `GetLineSpacingRule`, `SetLineSpacing`, `tomLineSpacePercent` as a
+     multiple) and `ITextParagraphFormat` (`SpaceBefore`, `SpaceAfter`,
+     `LineSpacing`, `LineSpacingRule`, `SetLineSpacing`) reach them.
 5. **32.5 WinUI 2.** The `controls` tree as `Microsoft.UI.Xaml.dll` 2.x on
    top of the system XAML, with its `.pri` resources.
    - *First part, the framework under its Windows names.*  WinUI 2 (the
@@ -2136,6 +2154,20 @@ vendors.
    first layout pass now runs on until it stops at an unbuilt brush
    transition, `CBrushTransition::GetDuration`.  Test: `wuxamltest` (that
    `TextBlock`'s `Text` set over its inlines and read back).
+
+   Pulsar item 3, thirty-third slice: the brush transition.  A border's
+   or panel's `Background` change with a `BackgroundTransition` (as
+   Calculator's buttons have) asks the composition tree's brush manager
+   to animate it, and that reads the transition's `Duration` through
+   `CBrushTransition::GetDuration`, which returns a `TimeSpan` by value:
+   its unbuilt stand-in has no answer to give and stops the program.
+   Vendored and built from microsoft-ui-xaml 866ba81 into the composition
+   tree's library: `components/comptree/PropertyTransitions.cpp` (the
+   brush, scalar and vector transitions; its header was already
+   vendored).  Calculator does not run in CI, so where its first layout
+   pass stops next is not known yet.  Test: `wuxamltest` (a `Border`
+   from markup with a `BrushTransition`, its `Background` changed from
+   red to blue, the transition's `Duration` read back).
 
 Out-of-process WinRT servers, the app container sandbox and the
 .NET Native/UWP .NET runtime are later work.

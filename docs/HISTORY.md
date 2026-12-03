@@ -17984,6 +17984,85 @@ selection.  Left for later parts: WinUI's text command bar flyout
 paragraph spacing and line spacing (now simple with per-line heights),
 tabs and lists, RTF, links and the touch keyboard's input scope.
 
+## Windows Calculator's launch, thirty-third slice: the brush transition
+
+The thirty-third part of item 3 of 0.2.2 "Pulsar" ([plan](releases/0.2.2.md)),
+step 32.6 of `Windows.UI.Xaml` on NovaOS
+([design](design/windows-ui-xaml.md)).  Calculator's first layout pass
+stopped at a brush transition: a border whose background changes reads
+how long its colour change should take, and NovaOS's XAML core did not
+build that part.  The composition tree's property transitions (brush,
+scalar and vector) are now built from Microsoft's sources
+(microsoft-ui-xaml, MIT).
+
+- **Tests:** `wuxamltest` changes the background of a `Border` that has a
+  `BrushTransition` and reads the transition's `Duration` back.
+- **Found:** Calculator does not run in CI, so where its first layout
+  pass stops next is not known yet.  The page does not draw yet.
+
+## CI: cached packages that upgrade the runner's own
+
+**Graphics tests (OpenGL, Direct3D)** failed on `main` after PR #645, in
+its install step, before any test ran.  Its packages came from the Actions
+cache (`.github/actions/deps`), which a job earlier that day had filled
+from the mirror: by then Ubuntu had published `libasound2t64` and
+`libasound2-data` 1.2.11-1ubuntu0.5, a step past the runner image's
+0ubuntu0.3.  `tools/ci/install.sh` installs a cache with one `dpkg -i`,
+which takes the files in name order, so `libasound2-data` came first; it
+breaks the image's older `libasound2t64`, dpkg refused it and left the
+pair half-installed, and apt's two retries could not repair that.
+
+- **Fix:** the cache is installed with `dpkg --auto-deconfigure`, which
+  deconfigures the broken package for the moment, upgrades it from the
+  same set of files and configures both.  Checked with two made-up
+  packages in the same relation, in a scratch dpkg root: plain `dpkg -i`
+  fails as CI did, and with `--auto-deconfigure` both end up configured.
+- Changing `install.sh` also changes every profile's cache key, so the
+  next run of each job fills its cache afresh.
+
+## XAML text paragraph spacing
+
+Tenth part of XAML text input, item 1 of 0.2.3 "Nebula"
+([plan](releases/0.2.3.md)), after font sizes and faces
+([ninth part](2026-11-21-xaml-text-font-sizes.md)).  Paragraphs in a
+XAML `RichEditBox` can have space before and after them and their own
+line spacing (`ParagraphFormat.SpaceBefore`, `SpaceAfter` and
+`SetLineSpacing` on its `Document`, or Rich Edit's own messages), and a
+`TextBox` takes them from its host's default paragraph format.
+
+- **Kept with the indents** (`userland/textserv/runs.c`): a paragraph's
+  format now holds seven values, its indents and its space before, space
+  after, line spacing rule and line spacing, each either its own or the
+  default's, on its paragraph mark as before.  The rule and its spacing
+  are set together, as `PARAFORMAT2`'s are.
+- **Spaced lines** (`textserv.c`): layout gives each line a pitch by its
+  paragraph's rule (single, one and a half, double, at least and exactly
+  so many points, a multiple of lines) and puts what the line gains
+  above its text, the space before above a paragraph's first line and
+  the space after below its last.  Mouse hits count a line's own space
+  as its, scrolling shows the space above a line when the line still
+  fits, and `TxGetNaturalSize` is the spaced height.
+- **Every way in**: `EM_SETPARAFORMAT` and `EM_GETPARAFORMAT` with a
+  `PARAFORMAT2` (`PFM_SPACEBEFORE`, `PFM_SPACEAFTER`, `PFM_LINESPACING`,
+  undefined over paragraphs that differ), the host's `PARAFORMAT2` from
+  `TxGetParaFormat` (XAML's `TextBoxView` answers one), the Text Object
+  Model's `ITextPara` (`Get/SetSpaceBefore` and `Get/SetSpaceAfter` in
+  points, `GetLineSpacing`, `GetLineSpacingRule`, `SetLineSpacing` with
+  `tomLineSpacePercent` as a multiple; duplicates and `IsEqual` carry
+  them), and `Microsoft.UI.Text.ITextParagraphFormat` (`SpaceBefore`,
+  `SpaceAfter`, `LineSpacing`, `LineSpacingRule`, `SetLineSpacing`).
+
+`textservtest` spaces after one paragraph and before the next and finds
+the next one's top and the natural size follow, undefined over both,
+undo, double, multiple, exactly and at-least line spacing placing the
+lines, a rule past 5 refused, a space before drawn by pixels with the
+caret following, `ITextPara`'s setters and getters with a duplicate's,
+`ITextParagraphFormat.SetLineSpacing` and `SpaceAfter`, and plain text
+spaced by the host's `PARAFORMAT2`.  Left for later parts: WinUI's text
+command bar flyout (`TextCommandBarFlyout`, on `CommandBarFlyout` and
+`CommandBar`), tabs and lists, RTF, links and the touch keyboard's input
+scope.
+
 <!-- END generated:history -->
 
 ## Raw Input for the HID class driver's devices

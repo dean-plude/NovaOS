@@ -1285,7 +1285,10 @@ as `Windows.UI.Xaml.dll`, then WinUI 2 and app packages.  See
   others' and the right's, so hanging indents too) from
   `ParagraphFormat.SetIndents`.  Since 11-21 a `RichEditBox`'s characters
   can have their own font size and face (`CharacterFormat.Size` and
-  `Name`), each line as tall as its tallest text.
+  `Name`), each line as tall as its tallest text.  Since 12-03
+  paragraphs have space before and after them and line spacing (single,
+  one and a half, double, at least, exactly, multiple) from
+  `ParagraphFormat`'s `SpaceBefore`, `SpaceAfter` and `SetLineSpacing`.
 - [x] **32.5 WinUI 2.** `Microsoft.UI.Xaml.dll` 2.x on the system XAML.
   First part done: the framework under its `Windows.UI.Xaml` names,
   which WinUI 2 and UWP apps are compiled against.  `tools/winrt/winfaces.py`
@@ -1748,6 +1751,16 @@ as `Windows.UI.Xaml.dll`, then WinUI 2 and app packages.  See
   (`CBrushTransition::GetDuration`), which NovaOS does not build yet.
   Next: the brush transition, then the CI check that Calculator
   computes `2 + 2`, which ticks this step.
+  Thirty-ninth part done (Pulsar item 3, thirty-third slice): the
+  composition tree's property transitions (`PropertyTransitions.cpp`:
+  `BrushTransition`, `ScalarTransition`, `Vector3Transition`), built so
+  that a border or panel whose `Background` changes can read its
+  `BackgroundTransition`'s duration; unbuilt, its stand-in stopped
+  Calculator's first layout pass.  Test `wuxamltest`.  Where
+  Calculator's first layout pass stops next is not known yet: Calculator
+  does not run in CI, so the next stop has to be found on a machine that
+  runs it.  Next: that stop, then the CI check that Calculator computes
+  `2 + 2`, which ticks this step.
 
 ---
 

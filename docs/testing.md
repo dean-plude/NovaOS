@@ -226,19 +226,22 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   `TextBlock` from markup whose text is a `Span` holding a `Run` and a
   `Hyperlink`, the core's text element collections taking each element
   as the text schema allows, then its `Text` set over those inlines and
-  read back), `xamlapptest` (Microsoft's XAML framework started as a
-  desktop app starts it, built from its sources: `Application.Start` on
-  the desktop path with a `DispatcherQueue`, the app's initialization
-  callback composing its `Application` over the framework's,
-  `WindowsXamlManager` starting it on the thread and raising
-  `OnLaunched`, `XamlReader.Load` of a `Grid` holding a `TextBlock`
-  there, the framework's theme resources and control styles found in
-  `Microsoft.UI.Xaml.Resources.19H1.dll` and the core's resource manager
-  made, queued work run from the desktop message loop, and
-  `Application.Exit` returning from `Application.Start`), `xamlbasetest`
-  (Microsoft's XAML core, lowest layer, built from its sources, and
-  NovaOS's WRL: ComPtr, RuntimeClass, weak references, Callback,
-  EventSource, HString), `xamldlltest` (the system
+  read back; and a `Border` from markup with a `BrushTransition` as its
+  `BackgroundTransition`, as Calculator's buttons have, its `Background`
+  changed from red to blue and read back, and its transition's
+  `Duration` read back), `xamlapptest` (Microsoft's XAML framework
+  started as a desktop app starts it, built from its sources:
+  `Application.Start` on the desktop path with a `DispatcherQueue`, the
+  app's initialization callback composing its `Application` over the
+  framework's, `WindowsXamlManager` starting it on the thread and
+  raising `OnLaunched`, `XamlReader.Load` of a `Grid` holding a
+  `TextBlock` there, the framework's theme resources and control styles
+  found in `Microsoft.UI.Xaml.Resources.19H1.dll` and the core's
+  resource manager made, queued work run from the desktop message loop,
+  and `Application.Exit` returning from `Application.Start`),
+  `xamlbasetest` (Microsoft's XAML core, lowest layer, built from its
+  sources, and NovaOS's WRL: ComPtr, RuntimeClass, weak references,
+  Callback, EventSource, HString), `xamldlltest` (the system
   `Windows.UI.Xaml.dll`: `Windows.UI.Xaml.Application`, `XamlReader` and
   `Window` from `RoGetActivationFactory` alone, through the registry's
   `ActivatableClassId` keys, `Application.Start`, a page laid out in a
@@ -522,13 +525,19 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   natural size, the caret and mouse hits following, typing taking the
   size, undo, the TOM range's `ITextFont` `SetSize`, `GetSize`,
   `SetName` and `GetName`, `ITextCharacterFormat.Size` and `Name`, plain
-  text sized as one); `msftedit.dll` and `riched20.dll` too),
-  `spooltest` (the print spooler and `winspool.drv`: printers, raw jobs,
-  the queue, AddPrinter; a GDI page printed to Microsoft Print to PDF
-  matching what GDI draws; PrintDlg and PageSetupDlg; 64- and 32-bit),
-  `uactest` (standard users and UAC: the consent prompt on the secure
-  desktop for runas and for an installer's manifest, No refused, Yes
-  elevating to high integrity; a standard user's credential prompt
+  text sized as one); paragraph spacing
+  (`EM_SETPARAFORMAT`/`EM_GETPARAFORMAT` with a `PARAFORMAT2`'s space
+  before and after and line spacing, the lines placed, drawn and the
+  natural size following, undo, the TOM range's `ITextPara`
+  `SetSpaceBefore`, `SetSpaceAfter` and `SetLineSpacing`,
+  `ITextParagraphFormat.SetLineSpacing` and `SpaceAfter`, plain text's
+  from the host's `PARAFORMAT2`); `msftedit.dll` and `riched20.dll`
+  too), `spooltest` (the print spooler and `winspool.drv`: printers, raw
+  jobs, the queue, AddPrinter; a GDI page printed to Microsoft Print to
+  PDF matching what GDI draws; PrintDlg and PageSetupDlg; 64- and
+  32-bit), `uactest` (standard users and UAC: the consent prompt on the
+  secure desktop for runas and for an installer's manifest, No refused,
+  Yes elevating to high integrity; a standard user's credential prompt
   refusing a wrong administrator password and running the installer and
   runas as the administrator; a medium-integrity process kept from
   writing, reading or ending a high-integrity one; programs that are not

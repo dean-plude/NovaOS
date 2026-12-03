@@ -14,12 +14,20 @@ int memcmp(const void *a, const void *b, size_t n);
 
 /* a paragraph's indents in twips (XAML text input, part 8): the first
  * line's from the left (start), the right's, and the other lines' from the
- * first's (offset), as PARAFORMAT's; set: which of them are its own
+ * first's (offset), as PARAFORMAT's; and its spacing (part 10): the space
+ * before and after it in twips, and its lines' spacing, PARAFORMAT2's
+ * bLineSpacingRule (0-5) and dyLineSpacing; set: which of them are its own
  * (IND_ bits), the rest being the default paragraph format's */
 #define IND_START  0
 #define IND_RIGHT  1
 #define IND_OFFSET 2
-typedef struct { BYTE set; LONG v[3]; } INDENTS;
+#define IND_BEFORE 3
+#define IND_AFTER  4
+#define IND_RULE   5
+#define IND_LINE   6
+#define NPARA      7
+#define IND_ALL    ((1u << NPARA) - 1)
+typedef struct { BYTE set; LONG v[NPARA]; } INDENTS;
 typedef struct { WCHAR *text; BYTE *fmt; LONG len, anchor, active; int lastalign; INDENTS lastind; } SNAP;
 /* a character format of rich text (runs.c): the default's properties that
  * it sets (mask: CFM_BOLD, CFM_ITALIC, CFM_UNDERLINE, CFM_STRIKEOUT,
@@ -32,8 +40,10 @@ typedef struct { DWORD mask, effects; COLORREF color; LONG size; WCHAR face[32];
 /* a laid-out line: [start, start+len), drawn @shift right (its indent and
  * alignment); @pad: its indents' width; @y its top from the text's, @h its
  * height and @asc its baseline from its top: its tallest font's (XAML text
- * input, part 9: fonts of their own sizes) */
-typedef struct { LONG start, len, width, shift, pad, y, h, asc; } LINE;
+ * input, part 9: fonts of their own sizes); @lead and @trail: the space
+ * above and below it that is its own (part 10: its paragraph's space before
+ * and after, and its line spacing's beyond its height) */
+typedef struct { LONG start, len, width, shift, pad, y, h, asc, lead, trail; } LINE;
 /* a font rich text's formats use (runs.c): bold 1 and italic 2 (@bi), the
  * size in twips and the face; @h and @asc its height and ascent in pixels
  * once measured (0: not yet).  Font key 0 is always the default format's. */
@@ -103,8 +113,9 @@ typedef struct TS {
     int defalign;                                 /* the default paragraph format's (PFA_), the host's or SPF_SETDEFAULT's */
     int lastalign;                                /* the final paragraph's, or (plain text) every paragraph's; 0: the default */
     /* paragraph indents (runs.c; XAML text input, part 8) */
-    LONG defind[3];                               /* the default paragraph format's (twips, IND_) */
+    LONG defind[NPARA];                           /* the default paragraph format's (twips, IND_) */
     INDENTS lastind;                              /* the final paragraph's, or (plain text) every paragraph's */
+    LONG texth;                                   /* the laid-out text's height, its spacing's with it (part 10) */
 } TS;
 
 #define FROM_IFACE(p) ((TS *)((char *)(p) - __builtin_offsetof(TS, iface)))
@@ -207,13 +218,12 @@ int para_own(TS *t, LONG cp);                     /* its own (0: the default's) 
 int para_query(TS *t, LONG a, LONG b);            /* that of the paragraphs [a, b) touches, or 0 when they differ */
 BOOL para_apply(TS *t, LONG a, LONG b, int align);
 int fmt_with_align(TS *t, int idx, int align);    /* format @idx as a paragraph mark aligned @align */
-void para_refresh(TS *t);
-/* paragraphs' indents (twips, by IND_START, IND_RIGHT, IND_OFFSET) */
+void para_refresh(TS *t);                         /* the host's default paragraph format (TxGetParaFormat) */
+/* paragraphs' indents and spacing (by IND_) */
 int fmt_with_para(TS *t, int idx, LONG cp);       /* format @idx as a mark of the paragraph holding @cp's format */
-void para_indents(TS *t, LONG cp, LONG v[3]);     /* those of the paragraph holding @cp */
-DWORD para_query_ind(TS *t, LONG a, LONG b, LONG v[3]);   /* those of the paragraphs [a, b) touches: IND_ bits of those the same */
-BOOL para_apply_ind(TS *t, LONG a, LONG b, DWORD set, const LONG v[3]);   /* set those @set (IND_ bits) names */
-void para_px(TS *t, LONG cp, LONG *first, LONG *rest, LONG *right);   /* (layout's: in pixels, never negative) */                         /* the host's default paragraph format (TxGetParaFormat) */
+void para_indents(TS *t, LONG cp, LONG v[NPARA]);     /* those of the paragraph holding @cp */
+DWORD para_query_ind(TS *t, LONG a, LONG b, LONG v[NPARA]);   /* those of the paragraphs [a, b) touches: IND_ bits of those the same */
+BOOL para_apply_ind(TS *t, LONG a, LONG b, DWORD set, const LONG v[NPARA]);   /* set those @set (IND_ bits) names */
 /* underline and strikethrough of a run in font @key on the baseline @base */
 void fmt_decorate(TS *t, int key, DWORD effects, LONG x0, LONG x1, LONG base, void (*bar)(void *, LONG, LONG, LONG, LONG), void *ctx);
 int line_at_y(TS *t, LONG y);                     /* (textserv.c) the line at @y from the text's top */

@@ -240,6 +240,7 @@ static void add_line(TS *t, LONG start, LONG len, LONG width)
     t->lines[t->nlines].shift = 0;
     t->lines[t->nlines].pad = 0;
     t->lines[t->nlines].y = t->lines[t->nlines].h = t->lines[t->nlines].asc = 0;
+    t->lines[t->nlines].lead = t->lines[t->nlines].trail = 0;
     t->nlines++;
 }
 
@@ -268,13 +269,30 @@ static void line_metrics(TS *t, HDC dc, LINE *ln)
     ln->h = asc + desc > 0 ? asc + desc : 1;
 }
 
-/* the line at @y from the text's top (the first above it, the last below) */
+/* the line at @y from the text's top (the first above it, the last below):
+ * its own space above and below it with it */
 int line_at_y(TS *t, LONG y)
 {
     int i;
     for (i = 0; i + 1 < t->nlines; i++)
-        if (y < t->lines[i].y + t->lines[i].h) return i;
+        if (y < t->lines[i].y + t->lines[i].h + t->lines[i].trail) return i;
     return t->nlines > 0 ? t->nlines - 1 : 0;
+}
+
+/* a line @h high's pitch by its paragraph's line spacing (XAML text input,
+ * part 10; PARAFORMAT2's rules): single, one and a half, double, at least
+ * and exactly dyLineSpacing twips, and dyLineSpacing / 20 lines */
+static LONG line_pitch(LONG h, const LONG v[NPARA])
+{
+    LONG x = v[IND_LINE];
+    switch (v[IND_RULE]) {
+    case 1: return h * 3 / 2;
+    case 2: return h * 2;
+    case 3: return x / 15 > h ? x / 15 : h;
+    case 4: return x > 0 ? (x / 15 > 0 ? x / 15 : 1) : h;
+    case 5: return x > 0 ? (h * x + 10) / 20 : h;
+    default: return h;
+    }
 }
 
 /* Breaks the text into lines: at each '\r', and (word wrap) where a line
@@ -293,10 +311,14 @@ static void layout(TS *t, HDC dc, LONG width)
     }
     t->nlines = 0;
     t->aligned = FALSE;
+    t->texth = 0;
     for (;;) {
-        LONG e = p, n, first, rest, right;
+        LONG e = p, n, first, rest, right, v[NPARA];
         int firstline = t->nlines, align, i;
-        para_px(t, p, &first, &rest, &right);   /* (its indents, in pixels) */
+        para_indents(t, p, v);
+        first = v[IND_START] > 0 ? v[IND_START] / 15 : 0;   /* (its indents, in pixels: 1440 twips an inch, 96 pixels) */
+        rest = v[IND_START] + v[IND_OFFSET] > 0 ? (v[IND_START] + v[IND_OFFSET]) / 15 : 0;
+        right = v[IND_RIGHT] > 0 ? v[IND_RIGHT] / 15 : 0;
         while (e < t->len && t->text[e] != L'\r') e++;
         n = e - p;
         if (n == 0) add_line(t, p, 0, 0);
@@ -332,17 +354,23 @@ static void layout(TS *t, HDC dc, LONG width)
                 t->lines[i].shift = ind + ((align == PFA_CENTER || align == PFA_RIGHT) ? align_shift(align, t->lines[i].width, room) : 0);
             }
         }
+        /* each line's height, baseline and top: the paragraph's space
+         * before above its first, its space after below its last, and its
+         * line spacing's beyond a line's height above the line (an exact
+         * spacing below the height overlaps the next) */
+        for (i = firstline; i < t->nlines; i++) {
+            LINE *ln = &t->lines[i];
+            LONG pitch, extra;
+            line_metrics(t, dc, ln);
+            pitch = line_pitch(ln->h, v);
+            extra = pitch - ln->h;
+            ln->lead = (i == firstline && v[IND_BEFORE] > 0 ? v[IND_BEFORE] / 15 : 0) + (extra > 0 ? extra : 0);
+            ln->trail = i + 1 == t->nlines && v[IND_AFTER] > 0 ? v[IND_AFTER] / 15 : 0;
+            ln->y = t->texth + ln->lead;
+            t->texth = ln->y + (extra > 0 ? ln->h : pitch) + ln->trail;
+        }
         if (e >= t->len) break;
         p = e + 1;
-    }
-    {   /* (each line's height, baseline and top) */
-        LONG y = 0;
-        int i;
-        for (i = 0; i < t->nlines; i++) {
-            line_metrics(t, dc, &t->lines[i]);
-            t->lines[i].y = y;
-            y += t->lines[i].h;
-        }
     }
     t->alignw = width;
     SelectObject(dc, old);
@@ -466,7 +494,7 @@ static void caret_point(TS *t, POINT *pt)
 void scroll_to(TS *t, LONG cp)
 {
     RECT rc;
-    LONG x, y, w, h, lh;
+    LONG x, y, w, h, lh, lead;
     ensure_layout(t);
     client_rect(t, &rc);
     w = rc.right - rc.left;
@@ -474,12 +502,17 @@ void scroll_to(TS *t, LONG cp)
     x = x_of(t, cp);
     y = t->lines[line_of(t, cp)].y;
     lh = t->lines[line_of(t, cp)].h;
+    lead = t->lines[line_of(t, cp)].lead;
     if (!(t->bits & TXTBIT_MULTILINE) || !(t->bits & TXTBIT_WORDWRAP)) {
         if (x - t->scrollx > w - 1) t->scrollx = x - w + 1;
         if (x < t->scrollx) t->scrollx = x;
     } else t->scrollx = 0;
     if (y + lh - t->scrolly > h) t->scrolly = y + lh - h;
     if (y < t->scrolly) t->scrolly = y;
+    if (t->scrolly > y - lead) {                  /* (the space above it too, as far as the line still fits) */
+        LONG s = y + lh - h;
+        t->scrolly = s > y - lead ? s : y - lead;
+    }
     if (t->scrollx < 0) t->scrollx = 0;
     if (t->scrolly < 0) t->scrolly = 0;
 }
@@ -1272,11 +1305,11 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
         t->accels = (DWORD)lp & (CFE_BOLD | CFE_ITALIC | CFE_UNDERLINE);
         r = 1;
         break;
-    case EM_GETPARAFORMAT: {                      /* (the selection's paragraphs: their alignment and indents) */
+    case EM_GETPARAFORMAT: {                      /* (the selection's paragraphs: their alignment, indents and spacing) */
         PARAFORMAT *pf = (PARAFORMAT *)lp;
         if (pf && pf->cbSize >= sizeof(PARAFORMAT) - sizeof(pf->rgxTabs)) {
             int a = para_query(t, selmin(t), selmax(t));
-            LONG v[3];
+            LONG v[NPARA];
             DWORD same = para_query_ind(t, selmin(t), selmax(t), v);
             pf->dwMask = a ? PFM_ALIGNMENT : 0;
             pf->wAlignment = (WORD)(a ? a : para_align(t, selmin(t)));
@@ -1286,18 +1319,30 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
             pf->dxStartIndent = v[IND_START];
             pf->dxRightIndent = v[IND_RIGHT];
             pf->dxOffset = v[IND_OFFSET];
+            if (pf->cbSize >= sizeof(PARAFORMAT2)) {   /* (PARAFORMAT2: the spacing too) */
+                PARAFORMAT2 *p2 = (PARAFORMAT2 *)pf;
+                if (same & (1 << IND_BEFORE)) pf->dwMask |= PFM_SPACEBEFORE;
+                if (same & (1 << IND_AFTER)) pf->dwMask |= PFM_SPACEAFTER;
+                if ((same & (1 << IND_RULE)) && (same & (1 << IND_LINE))) pf->dwMask |= PFM_LINESPACING;
+                p2->dySpaceBefore = v[IND_BEFORE];
+                p2->dySpaceAfter = v[IND_AFTER];
+                p2->bLineSpacingRule = (BYTE)v[IND_RULE];
+                p2->dyLineSpacing = v[IND_LINE];
+            }
             r = pf->dwMask;
         }
         break;
     }
-    case EM_SETPARAFORMAT: {                      /* (the alignment and indents; SPF_SETDEFAULT: the default's) */
+    case EM_SETPARAFORMAT: {                      /* (the alignment, indents and spacing; SPF_SETDEFAULT: the default's) */
         const PARAFORMAT *pf = (const PARAFORMAT *)lp;
+        const PARAFORMAT2 *p2 = pf && pf->cbSize >= sizeof(PARAFORMAT2) ? (const PARAFORMAT2 *)pf : 0;
         DWORD set = 0;
-        LONG v[3], cur[3];
+        LONG v[NPARA], cur[NPARA];
         int i;
         r = TRUE;
         if (!pf || pf->cbSize < sizeof(PARAFORMAT) - sizeof(pf->rgxTabs)) break;
         if ((pf->dwMask & PFM_ALIGNMENT) && (pf->wAlignment < PFA_LEFT || pf->wAlignment > PFA_JUSTIFY)) { r = FALSE; break; }
+        if (p2 && (pf->dwMask & PFM_LINESPACING) && p2->bLineSpacingRule > 5) { r = FALSE; break; }
         /* (PFM_OFFSETINDENT: dxStartIndent moves the start indent, from
          * that of the first paragraph) */
         para_query_ind(t, selmin(t), selmax(t), cur);
@@ -1307,12 +1352,21 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
         if (pf->dwMask & (PFM_STARTINDENT | PFM_OFFSETINDENT)) set |= 1 << IND_START;
         if (pf->dwMask & PFM_RIGHTINDENT) set |= 1 << IND_RIGHT;
         if (pf->dwMask & PFM_OFFSET) set |= 1 << IND_OFFSET;
+        if (p2) {                                 /* (PARAFORMAT2: the spacing; a rule and its spacing go together) */
+            v[IND_BEFORE] = p2->dySpaceBefore;
+            v[IND_AFTER] = p2->dySpaceAfter;
+            v[IND_RULE] = p2->bLineSpacingRule;
+            v[IND_LINE] = p2->bLineSpacingRule >= 3 ? p2->dyLineSpacing : 0;   /* (single to double take none) */
+            if (pf->dwMask & PFM_SPACEBEFORE) set |= 1 << IND_BEFORE;
+            if (pf->dwMask & PFM_SPACEAFTER) set |= 1 << IND_AFTER;
+            if (pf->dwMask & PFM_LINESPACING) set |= (1 << IND_RULE) | (1 << IND_LINE);
+        } else v[IND_BEFORE] = v[IND_AFTER] = v[IND_RULE] = v[IND_LINE] = 0;
         if (wp & SPF_SETDEFAULT) {                /* (plain text's one paragraph format is the default) */
             if (pf->dwMask & PFM_ALIGNMENT) {
                 t->defalign = pf->wAlignment;
                 if (!RICH(t)) t->lastalign = 0;
             }
-            for (i = 0; i < 3; i++)
+            for (i = 0; i < NPARA; i++)
                 if (set & (1u << i)) {
                     t->defind[i] = v[i];
                     if (!RICH(t)) t->lastind.set &= (BYTE)~(1 << i);
@@ -1612,7 +1666,7 @@ static HRESULT natural(TS *t, HDC hdc, DWORD mode, LONG *width, LONG *height, LO
     put_dc(t, hdc, host);
     for (i = 0; i < t->nlines; i++) if (t->lines[i].width + t->lines[i].pad > maxw) maxw = t->lines[i].width + t->lines[i].pad;
     *width = maxw + 1;                            /* (room for the caret) */
-    *height = t->nlines ? t->lines[t->nlines - 1].y + t->lines[t->nlines - 1].h : t->lineh;
+    *height = t->nlines ? t->texth : t->lineh;
     if (ascent) *ascent = t->nlines ? t->lines[0].asc : t->ascent;
     t->dirty = TRUE;                              /* (the next draw lays out for its own width) */
     return S_OK;
@@ -1672,7 +1726,7 @@ static HRESULT TXAPI ts_cached(ITextServices2 *me, DWORD *width, DWORD *height)
     ensure_layout(t);
     for (i = 0; i < t->nlines; i++) if (t->lines[i].width + t->lines[i].pad > maxw) maxw = t->lines[i].width + t->lines[i].pad;
     if (width) *width = (DWORD)maxw;
-    if (height) *height = (DWORD)(t->nlines ? t->lines[t->nlines - 1].y + t->lines[t->nlines - 1].h : t->lineh);
+    if (height) *height = (DWORD)(t->nlines ? t->texth : t->lineh);
     return S_OK;
 }
 

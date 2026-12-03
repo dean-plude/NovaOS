@@ -62,6 +62,14 @@ typedef struct _paraformat {
     SHORT cTabCount;
     LONG rgxTabs[32];
 } PARAFORMAT;
+typedef struct _paraformat2 {                    /* PARAFORMAT and then (cbSize: its own size): */
+    PARAFORMAT pf;
+    LONG dySpaceBefore, dySpaceAfter, dyLineSpacing;   /* twips; the line spacing by the rule */
+    SHORT sStyle;
+    BYTE bLineSpacingRule, bOutlineLevel;
+    WORD wShadingWeight, wShadingStyle, wNumberingStart, wNumberingStyle, wNumberingTab;
+    WORD wBorderSpace, wBorderWidth, wBorders;
+} PARAFORMAT2;
 typedef struct _selchange { NMHDR nmhdr; CHARRANGE chrg; WORD seltyp; } SELCHANGE;
 typedef struct _changenotify { DWORD dwChangeType; void *pvCookieData; } CHANGENOTIFY;   /* EN_CHANGE's, windowless */
 #define CN_GENERIC          0
@@ -109,6 +117,11 @@ typedef enum { TXTBACK_TRANSPARENT = 0, TXTBACK_OPAQUE = 1 } TXTBACKSTYLE;
 #define PFM_RIGHTINDENT  0x00000002
 #define PFM_OFFSET       0x00000004
 #define PFM_OFFSETINDENT 0x80000000
+#endif
+#ifndef PFM_SPACEBEFORE
+#define PFM_SPACEBEFORE  0x00000040
+#define PFM_SPACEAFTER   0x00000080
+#define PFM_LINESPACING  0x00000100
 #endif
 #ifndef SPF_SETDEFAULT
 #define SPF_SETDEFAULT 0x0004

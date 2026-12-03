@@ -30,7 +30,7 @@ typedef struct FMT {
     ITextRange2 *range;                           /* a live font's or paragraph's range, or null: a duplicate */
     CHARFORMAT2W cf;                              /* a duplicate font's values (dwMask: those defined) */
     LONG align;                                   /* a duplicate paragraph's alignment (PFA_, 0: undefined) */
-    LONG ind[3];                                  /* a duplicate paragraph's indents (twips, IND_) */
+    LONG ind[NPARA];                              /* a duplicate paragraph's indents and spacing (IND_) */
     DWORD indset;                                 /* those defined (IND_ bits) */
 } FMT;
 
@@ -371,22 +371,22 @@ static HRESULT STDMETHODCALLTYPE p_setalign(FMT *f, LONG v) { return para_put(f,
  * TOM's are in points: the left indent is the lines' after the first, the
  * first line's is from it, as PARAFORMAT's start indent and offset are the
  * other way round (start = left + first, offset = -first) */
-static DWORD ind_value(FMT *f, LONG v[3])
+static DWORD ind_value(FMT *f, LONG v[NPARA])
 {
     LONG a, b;
     TS *t;
     if (!f->range) { memcpy(v, f->ind, sizeof(f->ind)); return f->indset; }
-    if (!(t = range_of(f, &a, &b))) { memset(v, 0, 3 * sizeof(LONG)); return 0; }
+    if (!(t = range_of(f, &a, &b))) { memset(v, 0, NPARA * sizeof(LONG)); return 0; }
     return para_query_ind(t, a, b, v);
 }
-static HRESULT ind_put(FMT *f, DWORD set, const LONG v[3])
+static HRESULT ind_put(FMT *f, DWORD set, const LONG v[NPARA])
 {
     LONG a, b;
     TS *t;
     int i;
     if (!set) return S_OK;
     if (!f->range) {
-        for (i = 0; i < 3; i++) if (set & (1u << i)) f->ind[i] = v[i];
+        for (i = 0; i < NPARA; i++) if (set & (1u << i)) f->ind[i] = v[i];
         f->indset |= set;
         return S_OK;
     }
@@ -401,7 +401,7 @@ static LONG twips(float pt) { return (LONG)(pt * 20.0f + (pt < 0 ? -0.5f : 0.5f)
 
 static HRESULT STDMETHODCALLTYPE p_getfirst(FMT *f, float *v)
 {
-    LONG x[3];
+    LONG x[NPARA];
     DWORD set;
     if (!v) return E_INVALIDARG;
     if (f->range && !tom_range_ts(f->range)) return CO_E_RELEASED_;
@@ -411,7 +411,7 @@ static HRESULT STDMETHODCALLTYPE p_getfirst(FMT *f, float *v)
 }
 static HRESULT STDMETHODCALLTYPE p_getleft(FMT *f, float *v)
 {
-    LONG x[3];
+    LONG x[NPARA];
     DWORD set;
     if (!v) return E_INVALIDARG;
     if (f->range && !tom_range_ts(f->range)) return CO_E_RELEASED_;
@@ -421,7 +421,7 @@ static HRESULT STDMETHODCALLTYPE p_getleft(FMT *f, float *v)
 }
 static HRESULT STDMETHODCALLTYPE p_getright(FMT *f, float *v)
 {
-    LONG x[3];
+    LONG x[NPARA];
     DWORD set;
     if (!v) return E_INVALIDARG;
     if (f->range && !tom_range_ts(f->range)) return CO_E_RELEASED_;
@@ -431,7 +431,7 @@ static HRESULT STDMETHODCALLTYPE p_getright(FMT *f, float *v)
 }
 static HRESULT STDMETHODCALLTYPE p_setright(FMT *f, float v)
 {
-    LONG x[3] = { 0, 0, 0 };
+    LONG x[NPARA] = { 0 };
     if (v == tomUndefinedF) return S_OK;
     x[IND_RIGHT] = twips(v);
     return ind_put(f, 1u << IND_RIGHT, x);
@@ -439,7 +439,7 @@ static HRESULT STDMETHODCALLTYPE p_setright(FMT *f, float v)
 /* SetIndents(first, left, right): tomUndefined leaves one as it is */
 static HRESULT STDMETHODCALLTYPE p_setindents(FMT *f, float first, float left, float right)
 {
-    LONG cur[3], x[3] = { 0, 0, 0 };
+    LONG cur[NPARA], x[NPARA] = { 0 };
     DWORD set = 0, have;
     if (f->range && !tom_range_ts(f->range)) return CO_E_RELEASED_;
     have = ind_value(f, cur);
@@ -453,6 +453,82 @@ static HRESULT STDMETHODCALLTYPE p_setindents(FMT *f, float first, float left, f
     }
     if (right != tomUndefinedF) { x[IND_RIGHT] = twips(right); set |= 1u << IND_RIGHT; }
     return ind_put(f, set, x);
+}
+
+/* ---- the paragraph properties: the spacing (XAML text input, part 10) ---
+ * The space before and after in points; the line spacing's rule is
+ * PARAFORMAT2's (tomLineSpaceSingle .. tomLineSpaceMultiple, and
+ * tomLineSpacePercent as a multiple), its spacing in points (at least,
+ * exactly) or lines (the rest) */
+#define tomLineSpaceSingle_   0
+#define tomLineSpace1pt5_     1
+#define tomLineSpaceDouble_   2
+#define tomLineSpaceAtLeast_  3
+#define tomLineSpaceExactly_  4
+#define tomLineSpaceMultiple_ 5
+#define tomLineSpacePercent_  6
+static HRESULT space_get(FMT *f, int i, float *v)
+{
+    LONG x[NPARA];
+    DWORD set;
+    if (!v) return E_INVALIDARG;
+    if (f->range && !tom_range_ts(f->range)) return CO_E_RELEASED_;
+    set = ind_value(f, x);
+    *v = IS_(set, i) ? points(x[i]) : tomUndefinedF;
+    return S_OK;
+}
+static HRESULT space_put(FMT *f, int i, float v)
+{
+    LONG x[NPARA] = { 0 };
+    if (v == tomUndefinedF) return S_OK;
+    if (f->range && !tom_range_ts(f->range)) return CO_E_RELEASED_;
+    if (v < 0) return E_INVALIDARG;
+    x[i] = twips(v);
+    return ind_put(f, 1u << i, x);
+}
+static HRESULT STDMETHODCALLTYPE p_getbefore(FMT *f, float *v) { return space_get(f, IND_BEFORE, v); }
+static HRESULT STDMETHODCALLTYPE p_setbefore(FMT *f, float v) { return space_put(f, IND_BEFORE, v); }
+static HRESULT STDMETHODCALLTYPE p_getafter(FMT *f, float *v) { return space_get(f, IND_AFTER, v); }
+static HRESULT STDMETHODCALLTYPE p_setafter(FMT *f, float v) { return space_put(f, IND_AFTER, v); }
+static HRESULT STDMETHODCALLTYPE p_getrule(FMT *f, LONG *v)
+{
+    LONG x[NPARA];
+    DWORD set;
+    if (!v) return E_INVALIDARG;
+    if (f->range && !tom_range_ts(f->range)) return CO_E_RELEASED_;
+    set = ind_value(f, x);
+    *v = IS_(set, IND_RULE) && IS_(set, IND_LINE) ? x[IND_RULE] : tomUndefined;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE p_getspacing(FMT *f, float *v)
+{
+    LONG x[NPARA];
+    DWORD set;
+    if (!v) return E_INVALIDARG;
+    if (f->range && !tom_range_ts(f->range)) return CO_E_RELEASED_;
+    set = ind_value(f, x);
+    if (!IS_(set, IND_RULE) || !IS_(set, IND_LINE)) { *v = tomUndefinedF; return S_OK; }
+    switch (x[IND_RULE]) {
+    case tomLineSpace1pt5_: *v = 1.5f; break;
+    case tomLineSpaceDouble_: *v = 2.0f; break;
+    case tomLineSpaceAtLeast_: case tomLineSpaceExactly_: *v = points(x[IND_LINE]); break;
+    case tomLineSpaceMultiple_: *v = (float)x[IND_LINE] / 20.0f; break;
+    default: *v = 1.0f; break;
+    }
+    return S_OK;
+}
+/* SetLineSpacing(rule, spacing) */
+static HRESULT STDMETHODCALLTYPE p_setlinespacing(FMT *f, LONG rule, float spacing)
+{
+    LONG x[NPARA] = { 0 };
+    if (f->range && !tom_range_ts(f->range)) return CO_E_RELEASED_;
+    if (rule < tomLineSpaceSingle_ || rule > tomLineSpacePercent_) return E_INVALIDARG;
+    if (rule >= tomLineSpaceAtLeast_ && (spacing < 0 || spacing == tomUndefinedF)) return E_INVALIDARG;
+    if (rule == tomLineSpacePercent_) { rule = tomLineSpaceMultiple_; spacing /= 100.0f; }
+    x[IND_RULE] = rule;
+    x[IND_LINE] = rule == tomLineSpaceMultiple_ ? (LONG)(spacing * 20.0f + 0.5f)
+                : rule >= tomLineSpaceAtLeast_ ? twips(spacing) : 0;
+    return ind_put(f, (1u << IND_RULE) | (1u << IND_LINE), x);
 }
 
 static HRESULT STDMETHODCALLTYPE p_getdup(FMT *f, void **out)
@@ -472,7 +548,7 @@ static HRESULT STDMETHODCALLTYPE p_getdup(FMT *f, void **out)
 }
 static HRESULT STDMETHODCALLTYPE p_setdup(FMT *f, FMT *from)
 {
-    LONG x[3];
+    LONG x[NPARA];
     DWORD set;
     HRESULT hr;
     if (!from || !ours_para(from)) return E_INVALIDARG;
@@ -482,7 +558,7 @@ static HRESULT STDMETHODCALLTYPE p_setdup(FMT *f, FMT *from)
 }
 static HRESULT STDMETHODCALLTYPE p_isequal(FMT *f, FMT *other, LONG *v)
 {
-    LONG x[3], y[3];
+    LONG x[NPARA], y[NPARA];
     BOOL same = other && ours_para(other) && para_value(f) == para_value(other)
                 && ind_value(f, x) == ind_value(other, y) && !memcmp(x, y, sizeof(x));
     if (v) *v = same ? tomTrue : tomFalse_;
@@ -512,10 +588,12 @@ static const void *const para_vtbl[] = {
     n1, n1, p_getalign, p_setalign,               /* Get/SetStyle, Get/SetAlignment */
     n1, n1, p_getfirst,                           /* Get/SetHyphenation, GetFirstLineIndent */
     N1x4, p_getleft,                              /* Get/SetKeepTogether, Get/SetKeepWithNext, GetLeftIndent */
-    N1x16,                                        /* GetLineSpacing .. SetPageBreakBefore (16) */
+    p_getspacing, p_getrule,                      /* GetLineSpacing, GetLineSpacingRule */
+    N1x8, N1x4, n1, n1,                           /* GetListAlignment .. SetPageBreakBefore (14) */
     p_getright, p_setright,                       /* Get/SetRightIndent */
-    p_setindents, n2,                             /* SetIndents, SetLineSpacing */
-    N1x4, n1, n1, n1,                             /* GetSpaceAfter .. GetTabCount (7) */
+    p_setindents, p_setlinespacing,               /* SetIndents, SetLineSpacing */
+    p_getafter, p_setafter, p_getbefore, p_setbefore,   /* Get/SetSpaceAfter, Get/SetSpaceBefore */
+    n1, n1, n1,                                   /* Get/SetWidowControl, GetTabCount */
     n3, n0, n1, n4,                               /* AddTab, ClearAllTabs, DeleteTab, GetTab */
     /* ITextPara2 */
     N1x8, n1, n1, n1,                             /* GetBorders .. SetTrimPunctuationAtStart (11) */

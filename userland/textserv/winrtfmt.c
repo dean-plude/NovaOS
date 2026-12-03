@@ -316,6 +316,11 @@ static const IID iid_wpf = {0x219b6cdf, 0x0d0b, 0x5701, {0xb8, 0xa1, 0x6c, 0x90,
 #define P_GETRIGHT 33
 #define P_SETRIGHT 34
 #define P_SETINDENTS 35
+#define P_GETSPACING 17
+#define P_GETRULE 18
+#define P_SETLINESPACING 36
+#define P_GETAFTER 37
+#define P_GETBEFORE 39
 typedef HRESULT (STDMETHODCALLTYPE *GETF)(IUnknown *, float *);
 
 static HRESULT STDMETHODCALLTYPE p_qi(void *me, REFIID iid, void **out)
@@ -355,8 +360,6 @@ static HRESULT STDMETHODCALLTYPE p_put_Alignment(void *me, INT32 value)
 /* (the properties not kept: 0 or Off, and setting them does nothing) */
 static HRESULT STDMETHODCALLTYPE p_get_long(void *me, INT32 *value) { (void)me; if (!value) return E_POINTER; *value = 0; return S_OK; }
 static HRESULT STDMETHODCALLTYPE p_get_one(void *me, INT32 *value) { (void)me; if (!value) return E_POINTER; *value = 1; return S_OK; }
-static HRESULT STDMETHODCALLTYPE p_get_rule(void *me, INT32 *value) { (void)me; if (!value) return E_POINTER; *value = 0; return S_OK; }   /* (LineSpacingRule Undefined) */
-static HRESULT STDMETHODCALLTYPE p_get_spacing(void *me, float *value) { (void)me; if (!value) return E_POINTER; *value = 1.0f; return S_OK; }  /* (single) */
 static HRESULT STDMETHODCALLTYPE p_AddTab(void *me, float position, INT32 align, INT32 leader)
 { (void)me; (void)position; (void)align; (void)leader; return S_OK; }
 static HRESULT STDMETHODCALLTYPE p_ClearAllTabs(void *me) { (void)me; return S_OK; }
@@ -390,8 +393,35 @@ static HRESULT STDMETHODCALLTYPE p_SetIndents(void *me, float start, float left,
 {
     return PARA(me, P_SETINDENTS, HRESULT (STDMETHODCALLTYPE *)(IUnknown *, float, float, float))(W(me)->tom, start, left, right);
 }
+/* the spacing (XAML text input, part 10): SpaceBefore and SpaceAfter in
+ * points, and LineSpacingRule (Undefined 0, Single 1, OneAndHalf 2,
+ * Double 3, AtLeast 4, Exactly 5, Multiple 6, Percent 7) over TOM's
+ * (tomLineSpaceSingle 0 .. tomLineSpacePercent 6) */
+static HRESULT STDMETHODCALLTYPE p_get_SpaceBefore(void *me, float *value) { return get_indent(me, P_GETBEFORE, value); }
+static HRESULT STDMETHODCALLTYPE p_put_SpaceBefore(void *me, float value)
+{
+    return PARA(me, P_GETBEFORE + 1, HRESULT (STDMETHODCALLTYPE *)(IUnknown *, float))(W(me)->tom, value);
+}
+static HRESULT STDMETHODCALLTYPE p_get_SpaceAfter(void *me, float *value) { return get_indent(me, P_GETAFTER, value); }
+static HRESULT STDMETHODCALLTYPE p_put_SpaceAfter(void *me, float value)
+{
+    return PARA(me, P_GETAFTER + 1, HRESULT (STDMETHODCALLTYPE *)(IUnknown *, float))(W(me)->tom, value);
+}
+static HRESULT STDMETHODCALLTYPE p_get_spacing(void *me, float *value) { return get_indent(me, P_GETSPACING, value); }
+static HRESULT STDMETHODCALLTYPE p_get_rule(void *me, INT32 *value)
+{
+    LONG v = tomUndefined;
+    HRESULT hr;
+    if (!value) return E_POINTER;
+    hr = PARA(me, P_GETRULE, GETL)(W(me)->tom, &v);
+    *value = FAILED(hr) || v < 0 || v > 6 ? 0 : v + 1;
+    return hr;
+}
 static HRESULT STDMETHODCALLTYPE p_SetLineSpacing(void *me, INT32 rule, float spacing)
-{ (void)me; (void)rule; (void)spacing; return S_OK; }
+{
+    if (rule < 1 || rule > 7) return rule ? E_INVALIDARG : S_OK;
+    return PARA(me, P_SETLINESPACING, HRESULT (STDMETHODCALLTYPE *)(IUnknown *, LONG, float))(W(me)->tom, rule - 1, spacing);
+}
 
 /* SetClone, GetClone, IsEqual: TOM's SetDuplicate, GetDuplicate, IsEqual */
 static HRESULT STDMETHODCALLTYPE p_SetClone(void *me, void *value)
@@ -443,8 +473,8 @@ static const VFN wpf_vtbl[] = {
     (VFN)p_get_RightIndent, (VFN)p_put_RightIndent,        /* RightIndent */
     (VFN)c_get_off, (VFN)c_put_none,                       /* RightToLeft */
     (VFN)p_get_long, (VFN)c_put_none,                      /* Style */
-    (VFN)c_get_zero, (VFN)c_put_float,                     /* SpaceAfter */
-    (VFN)c_get_zero, (VFN)c_put_float,                     /* SpaceBefore */
+    (VFN)p_get_SpaceAfter, (VFN)p_put_SpaceAfter,          /* SpaceAfter */
+    (VFN)p_get_SpaceBefore, (VFN)p_put_SpaceBefore,        /* SpaceBefore */
     (VFN)c_get_off, (VFN)c_put_none,                       /* WidowControl */
     (VFN)p_get_long,                                       /* TabCount */
     (VFN)p_AddTab, (VFN)p_ClearAllTabs, (VFN)p_DeleteTab, (VFN)p_GetClone, (VFN)p_GetTab,

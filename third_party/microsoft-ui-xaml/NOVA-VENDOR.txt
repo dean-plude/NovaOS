@@ -476,6 +476,9 @@ TextControlPasteEventArgs, TextControlCopyingToClipboardEventArgs,
 TextControlCuttingToClipboardEventArgs, TextCompositionChangedEventArgs,
 TextCompositionEndedEventArgs and TextCompositionStartedEventArgs.
 
+For a page's brush transitions (Pulsar item 3, thirty-third slice), the
+same commit, unchanged: components/comptree/PropertyTransitions.cpp.
+
 XAML text input, fourth part (the PasswordBox and the RichEditBox), the
 same commit, unchanged (upstream line endings): core/native/text/Controls'
 PasswordBox.cpp and RichEditBox.cpp; dxaml/lib's PasswordBox_Partial.cpp,

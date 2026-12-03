@@ -32,7 +32,12 @@ fi
 from_cache() {
     [ -n "$cache" ] && compgen -G "$cache/*.deb" >/dev/null || return 1
     echo "installing $(ls "$cache"/*.deb | wc -l) cached packages"
-    timeout 600 sudo DEBIAN_FRONTEND=noninteractive dpkg -i "$cache"/*.deb >/dev/null
+    # dpkg -i unpacks the .debs in name order, not apt's: an upgrade of a package the runner image
+    # already has can come before the package it Breaks (libasound2-data 1.2.11-1ubuntu0.5 before
+    # libasound2t64, still 0ubuntu0.3 on the image, 12-02), and dpkg then refuses it and leaves the
+    # pair half-installed, so apt's retry fails too. --auto-deconfigure lets dpkg deconfigure the
+    # broken package for the moment; it is upgraded from the same set and both are configured.
+    timeout 600 sudo DEBIAN_FRONTEND=noninteractive dpkg --auto-deconfigure -i "$cache"/*.deb >/dev/null
 }
 apt_install() {
     timeout 300 sudo apt-get "${apt_opts[@]}" update &&

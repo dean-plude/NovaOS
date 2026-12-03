@@ -1320,6 +1320,11 @@ CORE_SOURCES[_CORETEXT] += ('TextBlock/DWriteTextRenderer.cpp',)
 # components/comptree's HWCompTreeNode and its Windows.UI.Composition kind)
 CORE_SOURCES['components/comptree/lib/Microsoft.UI.Xaml.CompTree.vcxproj'] += ('../HWCompNode.cpp', '../HWCompNodeWinRT.cpp')
 CORE_SERVICES_STUBS += ('HWCompNode_Stub.cpp',)                    # (their stubs leave xaml_corestubs.lib)
+# (and the property transitions an element's brush, scale or translation
+# changes animate by: a border's or panel's BackgroundTransition reads its
+# Duration as its Background changes, CBrushTransition::GetDuration,
+# which stopped Calculator's first layout pass while it was not built)
+CORE_SOURCES['components/comptree/lib/Microsoft.UI.Xaml.CompTree.vcxproj'] += ('../PropertyTransitions.cpp',)
 # (and what a text block's render walk draws its text highlights with:
 # components/text's highlight renderer and its region merge)
 _TEXT = 'components/text/lib/Microsoft.UI.Xaml.Text.vcxproj'

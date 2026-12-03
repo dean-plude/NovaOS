@@ -83,6 +83,8 @@ static int merge_cf(TS *t, int idx, const CHARFORMATW *cf)
     if (!idx) memset(&f, 0, sizeof(f));
     f.mask |= mask;
     f.effects = (f.effects & ~mask) | (cf->dwEffects & mask);
+    if ((f.effects & CFM_SUBSCRIPT) == CFM_SUBSCRIPT)   /* (one or the other: the one @cf turns on, superscript if both) */
+        f.effects &= ~((cf->dwEffects & mask & CFE_SUPERSCRIPT) ? CFE_SUBSCRIPT : CFE_SUPERSCRIPT);
     if (mask & CFM_COLOR) f.color = cf->crTextColor;
     if (mask & CFM_BACKCOLOR) f.back = ((const CHARFORMAT2W *)cf)->crBackColor;
     if (mask & CFM_SIZE) f.size = cf->yHeight;
@@ -102,7 +104,7 @@ int fmt_insertion(TS *t, LONG a, LONG b)
 /* ---- a format's values -------------------------------------------------- */
 static DWORD default_effects(TS *t)
 {
-    DWORD e = t->cf.cf.dwEffects & (CFE_BOLD | CFE_ITALIC | CFE_UNDERLINE | CFE_STRIKEOUT);
+    DWORD e = t->cf.cf.dwEffects & FMT_FX;
     if (t->cf.cf.cbSize >= sizeof(CHARFORMAT2W) && t->cf.wWeight >= 600) e |= CFE_BOLD;
     if ((t->cf.cf.dwEffects & CFE_AUTOCOLOR) || !(t->cf.cf.dwMask & CFM_COLOR)) e |= CFE_AUTOCOLOR;
     if ((t->cf.cf.dwEffects & CFE_AUTOBACKCOLOR) || !(t->cf.cf.dwMask & CFM_BACKCOLOR)) e |= CFE_AUTOBACKCOLOR;
@@ -172,7 +174,7 @@ static BOOL same_face(const WCHAR *a, const WCHAR *b)
 int fmt_key(TS *t, int idx)
 {
     DWORD e;
-    BYTE bi;
+    BYTE bi, script;
     LONG size;
     const WCHAR *face;
     int k;
@@ -182,6 +184,8 @@ int fmt_key(TS *t, int idx)
     bi = (BYTE)(((e & CFE_BOLD) ? 1 : 0) | ((e & CFE_ITALIC) ? 2 : 0));
     size = fmt_size(t, idx);
     face = fmt_face(t, idx);
+    script = (e & CFE_SUPERSCRIPT) ? 1 : (e & CFE_SUBSCRIPT) ? 2 : 0;
+    if (script) size = size * 2 / 3 > 0 ? size * 2 / 3 : 1;   /* (part 16: two thirds the size) */
     if (!t->nfkeys) {                             /* (key 0: the default's) */
         DWORD d = fmt_effects(t, 0);
         memset(&t->fkeys[0], 0, sizeof(t->fkeys[0]));
@@ -191,12 +195,13 @@ int fmt_key(TS *t, int idx)
         t->nfkeys = 1;
     }
     for (k = 0; k < t->nfkeys; k++)
-        if (t->fkeys[k].bi == bi && t->fkeys[k].size == size && same_face(t->fkeys[k].face, face)) break;
+        if (t->fkeys[k].bi == bi && t->fkeys[k].script == script && t->fkeys[k].size == size && same_face(t->fkeys[k].face, face)) break;
     if (k == t->nfkeys) {
         if (k == MAXFONTS) k = 0;
         else {
             memset(&t->fkeys[k], 0, sizeof(t->fkeys[k]));
             t->fkeys[k].bi = bi;
+            t->fkeys[k].script = script;
             t->fkeys[k].size = size;
             memcpy(t->fkeys[k].face, face, 31 * sizeof(WCHAR));
             t->nfkeys++;
@@ -230,6 +235,17 @@ void fmt_metrics(TS *t, HDC dc, int key, LONG *h, LONG *asc)
     }
     *h = k->h;
     *asc = k->asc;
+}
+
+/* (part 16) how many pixels a font key's baseline is above the line's: a
+ * superscript's half its ascent, so its top is about the text's beside
+ * it; a subscript's a third of its ascent below; 0 for other text */
+LONG fmt_rise(TS *t, int key)
+{
+    LONG h, asc;
+    if (key <= 0 || key >= t->nfkeys || !t->fkeys[key].script) return 0;
+    fmt_metrics(t, 0, key, &h, &asc);
+    return t->fkeys[key].script == 1 ? (asc + 1) / 2 : -((asc + 2) / 3);
 }
 
 /* ---- changing and reading formats --------------------------------------- */
@@ -305,7 +321,8 @@ void fmt_query(TS *t, LONG a, LONG b, CHARFORMAT2W *out)
             if (k == prev) continue;
             prev = k;
             ek = fmt_effects(t, k);
-            same &= ~((e ^ ek) & (CFE_BOLD | CFE_ITALIC | CFE_UNDERLINE | CFE_STRIKEOUT));
+            same &= ~((e ^ ek) & FMT_FX);
+            if ((e ^ ek) & CFM_SUBSCRIPT) same &= ~CFM_SUBSCRIPT;   /* (superscript and subscript: undefined together) */
             if (((e ^ ek) & CFE_AUTOCOLOR) || (!(e & CFE_AUTOCOLOR) && fmt_color(t, k, 0) != c)) same &= ~CFM_COLOR;
             {
                 COLORREF bk;
@@ -321,7 +338,7 @@ void fmt_query(TS *t, LONG a, LONG b, CHARFORMAT2W *out)
     out->cf.szFaceName[31] = 0;
     if (!(same & CFM_FACE)) out->cf.szFaceName[0] = 0;
     out->cf.dwMask = same;
-    out->cf.dwEffects = (out->cf.dwEffects & ~(CFE_BOLD | CFE_ITALIC | CFE_UNDERLINE | CFE_STRIKEOUT | CFE_AUTOCOLOR | CFE_AUTOBACKCOLOR)) | (e & same);
+    out->cf.dwEffects = (out->cf.dwEffects & ~(FMT_FX | CFE_AUTOCOLOR | CFE_AUTOBACKCOLOR)) | (e & same);
     out->cf.crTextColor = (e & CFE_AUTOCOLOR) ? 0 : c;
     out->crBackColor = hl ? back : 0;
     if (out->wWeight || (same & CFM_BOLD)) out->wWeight = (e & CFE_BOLD) ? 700 : 400;

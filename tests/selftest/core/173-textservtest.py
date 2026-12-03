@@ -19,6 +19,8 @@
 # bulleted and numbered lists (EM_SETPARAFORMAT PFM_NUMBERING and PARAFORMAT2's start, style and tab, numbers
 # drawn in turn, TOM ITextPara Set/GetListType, ListStart and ListTab, ITextParagraphFormat's ListType,
 # ListStyle, ListStart and ListTab, SPF_SETDEFAULT);
+# superscript and subscript (EM_SETCHARFORMAT CFM_SUPERSCRIPT/CFM_SUBSCRIPT, two thirds the size, drawn above
+# and below the baseline, TOM ITextFont Get/SetSuperscript and Get/SetSubscript, ITextCharacterFormat's);
 # 32-bit too, where the text services' methods are thiscall
 DOC = ('`textservtest` (the windowless Rich Edit XAML\'s text boxes host: `WinUIEdit.dll`\'s '
        '`CreateTextServices` and IIDs, typing, editing keys, selection, clipboard, undo and redo, '
@@ -65,6 +67,11 @@ DOC = ('`textservtest` (the windowless Rich Edit XAML\'s text boxes host: `WinUI
        'the TOM range\'s `ITextPara` `SetListType`, `GetListType`, `SetListStart` and `SetListTab`, '
        '`ITextParagraphFormat`\'s `ListType`, `ListStyle`, `ListStart` and `ListTab`, plain text\'s from '
        '`SPF_SETDEFAULT`); '
+       'superscript and subscript (`EM_SETCHARFORMAT`/`EM_GETCHARFORMAT` with `CFM_SUPERSCRIPT` and '
+       '`CFM_SUBSCRIPT`, one turning the other off, undefined over text that differs, narrower at two thirds '
+       'the size, drawn above and below the baseline by pixels, undo, typing taking it, the TOM range\'s '
+       '`ITextFont` `SetSuperscript`, `GetSuperscript`, `SetSubscript` and `GetSubscript` with `tomToggle`, '
+       '`ITextCharacterFormat`\'s `Superscript` and `Subscript`); '
        '`msftedit.dll` and `riched20.dll` too)')
 TESTS = [
     Test('textservtest', 'textservtest', [r'textservtest: \d+ passed, 0 failed'], timeout=120),

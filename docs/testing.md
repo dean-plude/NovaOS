@@ -552,12 +552,19 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   keeping the list, undo, the TOM range's `ITextPara` `SetListType`,
   `GetListType`, `SetListStart` and `SetListTab`,
   `ITextParagraphFormat`'s `ListType`, `ListStyle`, `ListStart` and
-  `ListTab`, plain text's from `SPF_SETDEFAULT`); `msftedit.dll` and
-  `riched20.dll` too), `spooltest` (the print spooler and
-  `winspool.drv`: printers, raw jobs, the queue, AddPrinter; a GDI page
-  printed to Microsoft Print to PDF matching what GDI draws; PrintDlg
-  and PageSetupDlg; 64- and 32-bit), `uactest` (standard users and UAC:
-  the consent prompt on the secure desktop for runas and for an
+  `ListTab`, plain text's from `SPF_SETDEFAULT`); superscript and
+  subscript (`EM_SETCHARFORMAT`/`EM_GETCHARFORMAT` with
+  `CFM_SUPERSCRIPT` and `CFM_SUBSCRIPT`, one turning the other off,
+  undefined over text that differs, narrower at two thirds the size,
+  drawn above and below the baseline by pixels, undo, typing taking it,
+  the TOM range's `ITextFont` `SetSuperscript`, `GetSuperscript`,
+  `SetSubscript` and `GetSubscript` with `tomToggle`,
+  `ITextCharacterFormat`'s `Superscript` and `Subscript`);
+  `msftedit.dll` and `riched20.dll` too), `spooltest` (the print spooler
+  and `winspool.drv`: printers, raw jobs, the queue, AddPrinter; a GDI
+  page printed to Microsoft Print to PDF matching what GDI draws;
+  PrintDlg and PageSetupDlg; 64- and 32-bit), `uactest` (standard users
+  and UAC: the consent prompt on the secure desktop for runas and for an
   installer's manifest, No refused, Yes elevating to high integrity; a
   standard user's credential prompt refusing a wrong administrator
   password and running the installer and runas as the administrator; a

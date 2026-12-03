@@ -193,6 +193,22 @@ static HRESULT STDMETHODCALLTYPE fo_getitalic(FMT *f, LONG *v) { return get_effe
 static HRESULT STDMETHODCALLTYPE fo_setitalic(FMT *f, LONG v) { return set_effect(f, CFE_ITALIC, v); }
 static HRESULT STDMETHODCALLTYPE fo_getstrike(FMT *f, LONG *v) { return get_effect(f, CFE_STRIKEOUT, tomTrue, v); }
 static HRESULT STDMETHODCALLTYPE fo_setstrike(FMT *f, LONG v) { return set_effect(f, CFE_STRIKEOUT, v); }
+/* (part 16: superscript and subscript, one turning the other off) */
+static HRESULT set_script(FMT *f, DWORD e, LONG value)
+{
+    if (value == tomUndefined) return S_OK;
+    if (value == tomToggle) {
+        CHARFORMAT2W cf;
+        HRESULT hr;
+        if (FAILED(hr = values(f, &cf))) return hr;
+        value = !((cf.cf.dwMask & e) && (cf.cf.dwEffects & e));
+    }
+    return value ? put(f, CFM_SUBSCRIPT, e, 0) : put(f, e, 0, 0);
+}
+static HRESULT STDMETHODCALLTYPE fo_getsub(FMT *f, LONG *v) { return get_effect(f, CFE_SUBSCRIPT, tomTrue, v); }
+static HRESULT STDMETHODCALLTYPE fo_setsub(FMT *f, LONG v) { return set_script(f, CFE_SUBSCRIPT, v); }
+static HRESULT STDMETHODCALLTYPE fo_getsuper(FMT *f, LONG *v) { return get_effect(f, CFE_SUPERSCRIPT, tomTrue, v); }
+static HRESULT STDMETHODCALLTYPE fo_setsuper(FMT *f, LONG v) { return set_script(f, CFE_SUPERSCRIPT, v); }
 /* (underline: tomSingle when on; any underline type sets the one kind drawn) */
 static HRESULT STDMETHODCALLTYPE fo_getunderline(FMT *f, LONG *v) { return get_effect(f, CFE_UNDERLINE, tomSingle_, v); }
 static HRESULT STDMETHODCALLTYPE fo_setunderline(FMT *f, LONG v) { return set_effect(f, CFE_UNDERLINE, v); }
@@ -335,7 +351,7 @@ static HRESULT STDMETHODCALLTYPE fo_isequal(FMT *f, FMT *other, LONG *v)
     if (!other || !ours(other)) return S_FALSE;
     if (FAILED(values(f, &x)) || FAILED(values(other, &y))) return S_FALSE;
     same = (x.cf.dwMask & FMT_MASK) == (y.cf.dwMask & FMT_MASK)
-        && !((x.cf.dwEffects ^ y.cf.dwEffects) & x.cf.dwMask & (CFE_BOLD | CFE_ITALIC | CFE_UNDERLINE | CFE_STRIKEOUT | CFE_AUTOCOLOR | CFE_AUTOBACKCOLOR))
+        && !((x.cf.dwEffects ^ y.cf.dwEffects) & x.cf.dwMask & (FMT_FX | CFE_AUTOCOLOR | CFE_AUTOBACKCOLOR))
         && (!(x.cf.dwMask & CFM_COLOR) || (x.cf.dwEffects & CFE_AUTOCOLOR) || x.cf.crTextColor == y.cf.crTextColor)
         && (!(x.cf.dwMask & CFM_BACKCOLOR) || (x.cf.dwEffects & CFE_AUTOBACKCOLOR) || x.crBackColor == y.crBackColor)
         && (!(x.cf.dwMask & CFM_SIZE) || x.cf.yHeight == y.cf.yHeight)
@@ -842,7 +858,7 @@ static const void *const font_vtbl[] = {
     fo_getname, fo_setname, n1, n1,               /* Get/SetName, Get/SetOutline */
     n1, n1, n1, n1, n1, n1,                       /* Get/SetPosition, Get/SetProtected, Get/SetShadow */
     fo_getsize, fo_setsize, n1, n1, n1, n1,       /* Get/SetSize, Get/SetSmallCaps, Get/SetSpacing */
-    fo_getstrike, fo_setstrike, n1, n1, n1, n1,   /* Get/SetStrikeThrough, Get/SetSubscript, Get/SetSuperscript */
+    fo_getstrike, fo_setstrike, fo_getsub, fo_setsub, fo_getsuper, fo_setsuper,   /* Get/SetStrikeThrough, Get/SetSubscript, Get/SetSuperscript */
     fo_getunderline, fo_setunderline, fo_getweight, fo_setweight,   /* Get/SetUnderline, Get/SetWeight */
     /* ITextFont2 */
     N1x8, n1, n1, n1, n1, n1,                     /* GetCount .. SetCompressionMode (13) */

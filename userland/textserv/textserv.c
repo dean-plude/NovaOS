@@ -129,7 +129,7 @@ static void refresh_format(TS *t)
 /* EM_SETCHARFORMAT's change of the default format (and plain text's) */
 void set_default_format(TS *t, const CHARFORMATW *cf)
 {
-    static const DWORD effects[] = { CFM_BOLD, CFM_ITALIC, CFM_UNDERLINE, CFM_STRIKEOUT };
+    static const DWORD effects[] = { CFM_BOLD, CFM_ITALIC, CFM_UNDERLINE, CFM_STRIKEOUT, CFE_SUBSCRIPT, CFE_SUPERSCRIPT };
     int i;
     if (cf->dwMask & CFM_FACE) memcpy(t->cf.cf.szFaceName, cf->szFaceName, sizeof(cf->szFaceName));
     if (cf->dwMask & CFM_SIZE) t->cf.cf.yHeight = cf->yHeight;
@@ -137,7 +137,7 @@ void set_default_format(TS *t, const CHARFORMATW *cf)
         t->cf.cf.crTextColor = cf->crTextColor;
         t->cf.cf.dwEffects = (t->cf.cf.dwEffects & ~CFE_AUTOCOLOR) | (cf->dwEffects & CFE_AUTOCOLOR);
     }
-    for (i = 0; i < 4; i++)                       /* (the CFE_ bit is the CFM_ one) */
+    for (i = 0; i < 6; i++)                       /* (the CFE_ bit is the CFM_ one) */
         if (cf->dwMask & effects[i]) t->cf.cf.dwEffects = (t->cf.cf.dwEffects & ~effects[i]) | (cf->dwEffects & effects[i]);
     if (cf->dwMask & CFM_BOLD) t->cf.wWeight = 0;
     if (CF_MASK(cf) & CFM_BACKCOLOR) {            /* (the highlight: a CHARFORMAT2's) */
@@ -334,6 +334,7 @@ static void line_metrics(TS *t, HDC dc, LINE *ln)
         if (k == prev) continue;
         prev = k;
         fmt_metrics(t, dc, k, &h, &a);
+        a += fmt_rise(t, k);                      /* (part 16: a superscript's top higher, a subscript's bottom lower) */
         if (a > asc) asc = a;
         if (h - a > desc) desc = h - a;
     }
@@ -1441,7 +1442,7 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
         if (RICH(t) && wp == SCF_SELECTION) fmt_query(t, selmin(t), selmax(t), &q);
         else {
             memcpy(&q, &t->cf, sizeof(q));
-            q.cf.dwMask = CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE | CFM_STRIKEOUT | CFM_SIZE | CFM_COLOR | CFM_FACE | CFM_BACKCOLOR;
+            q.cf.dwMask = CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE | CFM_STRIKEOUT | CFM_SIZE | CFM_COLOR | CFM_FACE | CFM_BACKCOLOR | CFM_SUBSCRIPT;
             if (!(t->cf.cf.dwMask & CFM_BACKCOLOR) || (t->cf.cf.dwEffects & CFE_AUTOBACKCOLOR)) {
                 q.cf.dwEffects |= CFE_AUTOBACKCOLOR;  /* (no highlight) */
                 q.crBackColor = 0;
@@ -1718,7 +1719,7 @@ static void draw_runs(TS *t, HDC dc, const WCHAR *s, const int *dx, LONG start, 
         LONG xa = x0 + (i ? dx[i - 1] : 0), xb;
         GDIBAR g;
         int key = fmt_key(t, f);
-        LONG fh, fa;
+        LONG fh, fa, rb = base - fmt_rise(t, key);   /* (its own baseline: a superscript's above the line's, part 16) */
         for (j = i + 1; j < b && fmt_at(t, start + j) == f; j++) ;
         fmt_metrics(t, dc, key, &fh, &fa);
         xb = x0 + dx[j - 1];
@@ -1728,10 +1729,10 @@ static void draw_runs(TS *t, HDC dc, const WCHAR *s, const int *dx, LONG start, 
         SetTextColor(dc, g.c);
         for (k = i; k < j; k = m + 1) {           /* (in pieces between its tabs, each where measure() puts it) */
             for (m = k; m < j && shown(t, start + m) != L'\t'; m++) ;
-            if (m > k) ExtTextOutW(dc, x0 + (k ? dx[k - 1] : 0), base - fa, 0, 0, s + k, (UINT)(m - k), 0);   /* (its top: on the line's baseline) */
+            if (m > k) ExtTextOutW(dc, x0 + (k ? dx[k - 1] : 0), rb - fa, 0, 0, s + k, (UINT)(m - k), 0);   /* (its top: on its baseline) */
             if (m < j) tab_leader(t, key, start, m, dx, x0, base, gdi_bar, &g);
         }
-        fmt_decorate(t, key, fmt_effects(t, f), xa, xb, base, gdi_bar, &g);
+        fmt_decorate(t, key, fmt_effects(t, f), xa, xb, rb, gdi_bar, &g);
     }
 }
 

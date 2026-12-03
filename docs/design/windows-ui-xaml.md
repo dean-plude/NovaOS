@@ -997,6 +997,20 @@ vendors.
      (`ListType` as a `MarkerType`, `ListStyle` as a `MarkerStyle`,
      `ListStart`, `ListTab`) reach it; a list's alignment and level, the
      minus style and Unicode sequences are not kept.
+     Superscript and subscript (part 16) are effects as bold is
+     (`CFE_SUPERSCRIPT`, `CFE_SUBSCRIPT`, under `CFM_SUBSCRIPT`; turning
+     one on turns the other off).  `fmt_key()` gives such text a font key
+     of its own (`FONTKEY.script`) at two thirds its size, and
+     `fmt_rise()` how far its baseline is from the line's: a
+     superscript's half its ascent above, so its top is about the text's
+     beside it, a subscript's a third of its ascent below.
+     `line_metrics()` counts the raised top and the lowered bottom in the
+     line's ascent and descent, and `TxDraw`, `TxDrawD2D`'s GDI passes and
+     the DirectWrite path draw the run, its underline and strikethrough
+     on its own baseline.  `ITextFont`'s `Get/SetSuperscript` and
+     `Get/SetSubscript` and `ITextCharacterFormat`'s `Superscript` and
+     `Subscript` reach them; `yOffset` (`CharacterFormat.Position`) is
+     not kept.
 5. **32.5 WinUI 2.** The `controls` tree as `Microsoft.UI.Xaml.dll` 2.x on
    top of the system XAML, with its `.pri` resources.
    - *First part, the framework under its Windows names.*  WinUI 2 (the

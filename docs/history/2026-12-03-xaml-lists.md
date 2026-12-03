@@ -32,4 +32,5 @@ in turn by pixels, a new number starting again and the next going on
 from it, a paragraph with no number showing none, undo, the start,
 bullets, Enter keeping the list, the TOM and Windows Runtime properties,
 and plain text's default list.  Left for later parts: WinUI's text
-command bar flyout, RTF, links and the touch keyboard's input scope.
+command bar flyout, RTF, links and the touch keyboard's input scope
+(superscript and subscript came in the [sixteenth part](2026-12-03-xaml-superscript.md)).

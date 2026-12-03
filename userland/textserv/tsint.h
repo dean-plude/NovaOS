@@ -10,6 +10,11 @@ void *memmove(void *d, const void *s, size_t n);
 int memcmp(const void *a, const void *b, size_t n);
 
 #define UNDO_MAX    100
+#define FR_DOWN_       1                          /* EM_FINDTEXT's flags */
+#define FR_WHOLEWORD_  2
+#define FR_MATCHCASE_  4
+#define ENM_SCROLL_    0x00000004                 /* EN_HSCROLL and EN_VSCROLL */
+#define SPI_GETWHEELSCROLLLINES_ 0x0068
 #define DEFAULT_MAX 32767                         /* Rich Edit's text limit until EM_EXLIMITTEXT */
 
 /* a paragraph's indents in twips (XAML text input, part 8): the first

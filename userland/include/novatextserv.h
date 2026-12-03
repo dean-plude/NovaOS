@@ -251,6 +251,18 @@ typedef enum { TXTBACK_TRANSPARENT = 0, TXTBACK_OPAQUE = 1 } TXTBACKSTYLE;
 #define EM_SETLANGOPTIONS   (WM_USER + 120)
 #define EM_GETLANGOPTIONS   (WM_USER + 121)
 #define EM_SETEDITSTYLE     (WM_USER + 204)
+#ifndef EM_FINDTEXT
+#define EM_FINDTEXT         (WM_USER + 56)
+#define EM_FINDTEXTEX       (WM_USER + 79)
+#endif
+#ifndef EM_FINDTEXTW
+#define EM_FINDTEXTW        (WM_USER + 123)
+#define EM_FINDTEXTEXW      (WM_USER + 124)
+#endif
+#ifndef EM_GETSCROLLPOS
+#define EM_GETSCROLLPOS     (WM_USER + 221)
+#define EM_SETSCROLLPOS     (WM_USER + 222)
+#endif
 #define EM_GETEDITSTYLE     (WM_USER + 205)
 /* WinUIEdit's pointer input message (NovaOS's value, as XAML's text boxes
  * are built with: userland/windows_ui_xaml/inc/WinUIEdit.h): the mouse

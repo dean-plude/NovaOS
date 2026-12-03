@@ -797,6 +797,7 @@ void top_sync_from_kernel(Wnd *w, int sized)
             oldc.bottom - oldc.top == w->client.bottom - w->client.top && was_min == w->minimized && was_max == w->maximized)
             p.flags |= 0x1000;                                                                /* SWP_NOCLIENTSIZE */
         send_msg(w, WM_WINDOWPOSCHANGED, 0, (LPARAM)&p);
+        if (resized && W_quiet(p.hwnd)) wnd_size_limits(w);
     }
     embeds_follow();                                        /* (other processes' windows embedded in ours) */
 }
@@ -852,6 +853,7 @@ void wnd_set_pos(Wnd *w, HWND after, int x, int y, int cx, int cy, UINT flags)
             frame_sync(w);
         }
         if (moved || sized || (flags & SWP_FRAMECHANGED)) update_kernel_rect(w);
+        if ((sized || (flags & SWP_FRAMECHANGED)) && W_quiet(p.hwnd)) wnd_size_limits(w);
         if (flags & SWP_SHOWWINDOW) ShowWindow(w->h, (flags & SWP_NOACTIVATE) ? SW_SHOWNA : SW_SHOW);
         if (flags & SWP_HIDEWINDOW) ShowWindow(w->h, SW_HIDE);
         if (!(flags & SWP_NOZORDER) && !(flags & SWP_NOACTIVATE) && w->kid && (w->style & WS_VISIBLE))
@@ -903,6 +905,7 @@ void wnd_move_size(Wnd *w, int edges)
     Wnd *t = w ? top_of(w) : NULL;
     if (!t || !t->kid || (t->maximized && edges)) return;
     if (W_quiet(g_capture) && top_of(W_quiet(g_capture)) == t) ReleaseCapture();
+    if (edges) wnd_size_limits(t);                          /* (its limits as they are now, as Windows asks at SC_SIZE) */
     NtNovaGuiCtl(t->kid, CTL_MOVESIZE, (ULONG_PTR)edges, NULL);
 }
 
@@ -919,6 +922,29 @@ void wnd_minmax(Wnd *w, MINMAXINFO *m)
     if (w && (w->flags & WF_CREATED)) send_msg(w, WM_GETMINMAXINFO, 0, (LPARAM)m);
     if (m->ptMaxTrackSize.x < m->ptMinTrackSize.x) m->ptMaxTrackSize.x = m->ptMinTrackSize.x;
     if (m->ptMaxTrackSize.y < m->ptMinTrackSize.y) m->ptMaxTrackSize.y = m->ptMinTrackSize.y;
+}
+
+/* The desktop resizes a window by its border (its own, or the program's:
+ * SC_SIZE) without asking the program, so it is told the sizes the program
+ * allows beforehand, in its own pixels: when its window is made, and again
+ * whenever the window's size changes (WM_GETMINMAXINFO's answer can change
+ * with the program's state, as Qt's minimum size does) */
+void wnd_size_limits(Wnd *w)
+{
+    if (!w || w->parent || !w->kid || w->kframe < 0 || !(w->flags & WF_CREATED) || w->minimized) return;
+    MINMAXINFO m;
+    wnd_minmax(w, &m);
+    if (!W_quiet(w->h)) return;
+    int k = dpi_wnd_aware(w) ? dpi_k(w) : 1;
+    /* the least it may be, rounded up; the most, rounded down; none past
+     * SM_CXMAXTRACK's default (a little more than the screen) */
+    INT32 lim[4] = { (m.ptMinTrackSize.x + k - 1) / k, (m.ptMinTrackSize.y + k - 1) / k,
+                     m.ptMaxTrackSize.x / k, m.ptMaxTrackSize.y / k };
+    if (m.ptMaxTrackSize.x >= GetSystemMetrics(SM_CXMAXTRACK)) lim[2] = 0;
+    if (m.ptMaxTrackSize.y >= GetSystemMetrics(SM_CYMAXTRACK)) lim[3] = 0;
+    if (!memcmp(lim, w->klim, sizeof(lim))) return;
+    memcpy(w->klim, lim, sizeof(lim));
+    NtNovaGuiCtl(w->kid, CTL_SIZE_LIMITS, 0, lim);
 }
 
 /* -----------------------------------------------------------------------
@@ -984,6 +1010,8 @@ static int kernel_window(Wnd *w)
     }
     if (w->dpi_k > 1) w->dpi_k = dpi_apply_scale(w, w->dpi_k);   /* a 192 DPI window: a bitmap that size */
     top_sync_from_kernel(w, 0);
+    memset(w->klim, 0xFF, sizeof(w->klim));                 /* (a new desktop window: tell it) */
+    wnd_size_limits(w);
     /* the whole bitmap is new */
     RECT all = { 0, 0, w->bw, w->bh };
     mark_dirty(w, &all);

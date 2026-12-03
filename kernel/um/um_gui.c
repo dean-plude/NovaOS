@@ -1265,6 +1265,12 @@ static UINT64 sys_gui_killtimer(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
  *                 window gets the release.  0: the button is up, or another
  *                 window has it */
 #define CTL_MOVESIZE       38
+/*  39 SIZE_LIMITS ptr -> { min width, min height, max width, max height }:
+ *                 the sizes of the whole window (its frame) the program
+ *                 allows (WM_GETMINMAXINFO's ptMinTrackSize and
+ *                 ptMaxTrackSize), held to when the desktop resizes it by
+ *                 its border; 0: no limit of the program's */
+#define CTL_SIZE_LIMITS    39
 /* Windows of different processes working together, as one HWND does in
  * every process on Windows (WebView2: its host parents the browser
  * process's window in its own and sizes it; Chromium's GPU process draws
@@ -2532,7 +2538,8 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     }
     UINT64 rv = 0;
     INT32 in[4] = { 0 };
-    if (a2 == CTL_SET_RECT && !NT_SUCCESS(CopyFromUser(in, (const void *)(uintptr_t)a4, sizeof(in)))) return 0;
+    if ((a2 == CTL_SET_RECT || a2 == CTL_SIZE_LIMITS) && !NT_SUCCESS(CopyFromUser(in, (const void *)(uintptr_t)a4, sizeof(in))))
+        return 0;
     DesktopLock();
     GuiWin *g = win_lookup(p, a1);
     WND *w = g ? g->wnd : NULL;
@@ -2610,6 +2617,11 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         }
         case CTL_ENABLE:   w->disabled = a3 == 0; rv = 1; break;
         case CTL_MOVESIZE: rv = !g->host && WmBeginMoveSize(w, (int)a3); break;
+        case CTL_SIZE_LIMITS:
+            w->min_w = in[0] > 0 ? in[0] : 0; w->min_h = in[1] > 0 ? in[1] : 0;
+            w->max_w = in[2] > 0 ? in[2] : 0; w->max_h = in[3] > 0 ? in[3] : 0;
+            rv = 1;
+            break;
         case CTL_SET_FRAME: {
             if (w->popup) break;
             if (g->host) {                      /* embedded: frameless now; the frame comes back when it is let go */

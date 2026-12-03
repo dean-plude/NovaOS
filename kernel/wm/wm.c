@@ -734,6 +734,21 @@ static void begin_resize(WND *w, int edges, int x, int y)
     w->snapped = false;                 /* a resized tile is a normal window */
 }
 
+/* The sizes a window resized by its border may take: the desktop's least
+ * (MIN_W x MIN_H), or more if the program asks (WM_GETMINMAXINFO's
+ * ptMinTrackSize), and no more than the program allows (ptMaxTrackSize) */
+static void size_limits(const WND *w, int *lo_w, int *lo_h, int *hi_w, int *hi_h)
+{
+    *lo_w = w->min_w > MIN_W ? w->min_w : MIN_W;
+    *lo_h = w->min_h > MIN_H ? w->min_h : MIN_H;
+    *hi_w = w->max_w > 0 ? w->max_w : 1 << 20;
+    *hi_h = w->max_h > 0 ? w->max_h : 1 << 20;
+    if (*lo_w > *hi_w) *lo_w = *hi_w;                  /* (a program's limit below the desktop's least) */
+    if (*lo_h > *hi_h) *lo_h = *hi_h;
+}
+
+static int clamp_len(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+
 bool WmBeginMoveSize(WND *w, int edges)
 {
     if (!w || !shown(w) || w->popup || !(g_buttons & 1) || g_drag || g_resize || g_press) return false;
@@ -854,22 +869,21 @@ void WmMouseMove(int x, int y)
     }
     if (g_resize) {
         GdiRect f = g_resize_start, wa = WmWorkAreaFor(g_resize_start);
-        int dx = x - g_resize_x, dy = y - g_resize_y;
+        int dx = x - g_resize_x, dy = y - g_resize_y, lo_w, lo_h, hi_w, hi_h;
+        size_limits(g_resize, &lo_w, &lo_h, &hi_w, &hi_h);
         if (g_resize_edges & EDGE_L) {
-            int nw = f.w - dx;
-            if (nw < MIN_W) nw = MIN_W;
+            int nw = clamp_len(f.w - dx, lo_w, hi_w);
             f.x += f.w - nw;
             f.w = nw;
         }
-        if (g_resize_edges & EDGE_R) { f.w += dx; if (f.w < MIN_W) f.w = MIN_W; }
+        if (g_resize_edges & EDGE_R) f.w = clamp_len(f.w + dx, lo_w, hi_w);
         if (g_resize_edges & EDGE_T) {
-            int nh = f.h - dy;
-            if (nh < MIN_H) nh = MIN_H;
+            int nh = clamp_len(f.h - dy, lo_h, hi_h);
             if (f.y + f.h - nh < wa.y) nh = f.y + f.h - wa.y;
             f.y += f.h - nh;
             f.h = nh;
         }
-        if (g_resize_edges & EDGE_B) { f.h += dy; if (f.h < MIN_H) f.h = MIN_H; }
+        if (g_resize_edges & EDGE_B) f.h = clamp_len(f.h + dy, lo_h, hi_h);
         if (f.y + f.h > wa.y + wa.h) f.h = wa.y + wa.h - f.y;
         g_resize->frame = f;
         mark_dirty();

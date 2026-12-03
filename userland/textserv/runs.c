@@ -64,7 +64,8 @@ static int intern(TS *t, const RUNFMT *f)
         g.tabs.n = f->tabs.n <= MAX_TAB_STOPS ? f->tabs.n : MAX_TAB_STOPS;
         memcpy(g.tabs.pos, f->tabs.pos, g.tabs.n * sizeof(LONG));
     }
-    if (!g.mask && !g.align && !g.ind.set && !g.tabs.set) return 0;
+    if (f->list.set) g.list = f->list;            /* (LISTFMT has no padding) */
+    if (!g.mask && !g.align && !g.ind.set && !g.tabs.set && !g.list.set) return 0;
     if (!t->nfmts) t->nfmts = 1;                  /* (fmts[0]: the default) */
     for (i = 1; i < t->nfmts; i++)
         if (!memcmp(&t->fmts[i], &g, sizeof(g))) return i;
@@ -459,6 +460,8 @@ void para_refresh(TS *t)
         if (pf->dwMask & PFM_RIGHTINDENT) t->defind[IND_RIGHT] = pf->dxRightIndent;
         if (pf->dwMask & PFM_OFFSET) t->defind[IND_OFFSET] = pf->dxOffset;
         if (pf->dwMask & PFM_TABSTOPS) tabs_from(&t->deftabs, pf->cTabCount, pf->rgxTabs);
+        if (pf->dwMask & (PFM_NUMBERING | PFM_NUMBERINGSTART | PFM_NUMBERINGSTYLE | PFM_NUMBERINGTAB))
+            list_from(&t->deflist, pf);
         if (pf->cbSize >= sizeof(PARAFORMAT2)) {  /* (XAML's TextBoxView answers a PARAFORMAT2) */
             const PARAFORMAT2 *p2 = (const PARAFORMAT2 *)pf;
             if (pf->dwMask & PFM_SPACEBEFORE) t->defind[IND_BEFORE] = p2->dySpaceBefore;
@@ -473,6 +476,7 @@ void para_refresh(TS *t)
         t->lastalign = 0;
         memset(&t->lastind, 0, sizeof(t->lastind));
         memset(&t->lasttabs, 0, sizeof(t->lasttabs));
+        memset(&t->lastlist, 0, sizeof(t->lastlist));
     }
     t->dirty = TRUE;
 }
@@ -515,6 +519,18 @@ static TABS own_tabs_at_mark(TS *t, LONG e)
     return t->lasttabs;
 }
 
+static LISTFMT own_list_at_mark(TS *t, LONG e)
+{
+    LISTFMT none;
+    if (RICH(t) && e < t->len) {
+        int idx = fmt_at(t, e);
+        if (idx && idx < t->nfmts) return t->fmts[idx].list;
+        memset(&none, 0, sizeof(none));
+        return none;
+    }
+    return t->lastlist;
+}
+
 void para_indents(TS *t, LONG cp, LONG v[NPARA])
 {
     INDENTS own = own_ind_at_mark(t, mark_of(t, cp));
@@ -529,6 +545,7 @@ int fmt_with_para(TS *t, int idx, LONG cp)
     f.align = own_at_mark(t, e);
     f.ind = own_ind_at_mark(t, e);
     f.tabs = own_tabs_at_mark(t, e);
+    f.list = own_list_at_mark(t, e);
     return intern(t, &f);
 }
 
@@ -732,4 +749,152 @@ void fmt_decorate(TS *t, int key, DWORD effects, LONG x0, LONG x1, LONG base, vo
         u = base - asc / 3;
         bar(ctx, x0, u, x1, u + th);
     }
+}
+
+/* ---- paragraphs' lists (XAML text input, part 15) -----------------------
+ * Kept as the tab stops are: on the paragraph's mark (RUNFMT.list), the
+ * final paragraph's in lastlist, plain text's in lastlist, and a
+ * paragraph that has none of its own takes the default's (deflist: the
+ * host's TxGetParaFormat or SPF_SETDEFAULT).  Set field by field, as
+ * PARAFORMAT2's masks name them: what a paragraph does not set its own
+ * of comes from the default's as it is when set. */
+void para_list(TS *t, LONG cp, LISTFMT *out)
+{
+    LISTFMT own = own_list_at_mark(t, mark_of(t, cp));
+    *out = own.set ? own : t->deflist;
+}
+
+/* PARAFORMAT's wNumbering (PFM_NUMBERING) and PARAFORMAT2's
+ * wNumberingStart, wNumberingStyle and wNumberingTab, as @pf's dwMask
+ * names them, into @out (its own: set), the rest of @out kept */
+void list_from(LISTFMT *out, const PARAFORMAT *pf)
+{
+    DWORD mask = pf->dwMask;
+    const PARAFORMAT2 *p2 = pf->cbSize >= sizeof(PARAFORMAT2) ? (const PARAFORMAT2 *)pf : 0;
+    out->set = 1;
+    if (mask & PFM_NUMBERING) out->type = (BYTE)pf->wNumbering;
+    if (p2) {
+        if (mask & PFM_NUMBERINGSTART) out->start = p2->wNumberingStart;
+        if (mask & PFM_NUMBERINGSTYLE) out->style = p2->wNumberingStyle;
+        if (mask & PFM_NUMBERINGTAB) out->tab = p2->wNumberingTab;
+    }
+}
+
+static DWORD list_diff(const LISTFMT *a, const LISTFMT *b)
+{
+    return (a->type != b->type ? LIST_TYPE : 0) | (a->start != b->start ? LIST_START : 0)
+         | (a->style != b->style ? LIST_STYLE : 0) | (a->tab != b->tab ? LIST_TAB : 0);
+}
+
+typedef struct { LISTFMT first; DWORD same; BOOL any; } LQ;
+static void query_list_one(TS *t, LONG e, void *ctx)
+{
+    LQ *q = ctx;
+    LISTFMT own = own_list_at_mark(t, e), *v = own.set ? &own : &t->deflist;
+    if (!q->any) { q->first = *v; q->any = TRUE; return; }
+    q->same &= ~list_diff(v, &q->first);
+}
+
+DWORD para_query_list(TS *t, LONG a, LONG b, LISTFMT *out)
+{
+    LQ q;
+    memset(&q, 0, sizeof(q));
+    q.same = LIST_ALL;
+    if (!RICH(t)) { para_list(t, 0, out); return LIST_ALL; }
+    each_para(t, a, b, query_list_one, &q);
+    *out = q.first;
+    return q.same;
+}
+
+typedef struct { DWORD set; const LISTFMT *v; } LA;
+static void list_merge(TS *t, LISTFMT *own, const LA *x)
+{
+    if (!own->set) *own = t->deflist;             /* (what it does not set: the default's) */
+    own->set = 1;
+    if (x->set & LIST_TYPE) own->type = x->v->type;
+    if (x->set & LIST_START) own->start = x->v->start;
+    if (x->set & LIST_STYLE) own->style = x->v->style;
+    if (x->set & LIST_TAB) own->tab = x->v->tab;
+}
+
+static void apply_list_one(TS *t, LONG e, void *ctx)
+{
+    LISTFMT own = own_list_at_mark(t, e);
+    list_merge(t, &own, ctx);
+    if (e < t->len) {
+        RUNFMT f = t->fmts[t->fmt[e]];
+        if (!t->fmt[e] || t->fmt[e] >= t->nfmts) memset(&f, 0, sizeof(f));
+        f.list = own;
+        t->fmt[e] = (BYTE)intern(t, &f);
+    } else t->lastlist = own;
+}
+
+BOOL para_apply_list(TS *t, LONG a, LONG b, DWORD set, const LISTFMT *v)
+{
+    LISTFMT cur;
+    LA x;
+    DWORD same;
+    set &= LIST_ALL;
+    if (!set) return TRUE;
+    if (v->type > PFN_UCROMAN || v->tab < 0) return FALSE;
+    same = para_query_list(t, a, b, &cur);
+    if ((same & set) == set && !(list_diff(&cur, v) & set)) return TRUE;   /* (nothing changes) */
+    t->typing = FALSE;
+    save_undo(t);
+    x.set = set;
+    x.v = v;
+    if (!RICH(t) || !t->fmt) list_merge(t, &t->lastlist, &x);   /* (plain text: the one paragraph format) */
+    else each_para(t, a, b, apply_list_one, &x);
+    t->dirty = TRUE;
+    t->modified = TRUE;
+    redraw(t);
+    return TRUE;
+}
+
+/* (n as roman numerals, upper or lower case, into @buf: 1 .. 3999) */
+static int roman(LONG n, BOOL upper, WCHAR *buf)
+{
+    static const LONG val[] = { 1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1 };
+    static const char *sym[] = { "M", "CM", "D", "CD", "C", "XC", "L", "XL", "X", "IX", "V", "IV", "I" };
+    int i, k = 0;
+    const char *c;
+    for (i = 0; i < 13; i++)
+        for (; n >= val[i]; n -= val[i])
+            for (c = sym[i]; *c; c++) buf[k++] = (WCHAR)(upper ? *c : *c + ('a' - 'A'));
+    return k;
+}
+
+/* the marker of a list paragraph numbered @n: a bullet, or the number as
+ * its type shows it (arabic; a, b .. z, aa, ab; i, ii) in its style's
+ * parentheses or period; letters and numerals before 1, and numerals past
+ * 3999, as arabic */
+int list_text(const LISTFMT *l, LONG n, WCHAR *buf)
+{
+    WCHAR num[16];
+    int k = 0, m = 0, style = l->style & 0x0f00;
+    if (l->type == PFN_BULLET) { buf[0] = 0x2022; buf[1] = 0; return 1; }
+    if (!l->type) { buf[0] = 0; return 0; }
+    if ((l->type == PFN_LCLETTER || l->type == PFN_UCLETTER) && n >= 1) {
+        WCHAR rev[8];
+        int r = 0;
+        LONG v = n;
+        while (v > 0 && r < 7) { v--; rev[r++] = (WCHAR)((l->type == PFN_UCLETTER ? 'A' : 'a') + v % 26); v /= 26; }
+        while (r) num[m++] = rev[--r];
+    } else if ((l->type == PFN_LCROMAN || l->type == PFN_UCROMAN) && n >= 1 && n < 4000) {
+        m = roman(n, l->type == PFN_UCROMAN, num);
+    } else {
+        WCHAR rev[12];
+        int r = 0;
+        LONG v = n < 0 ? -n : n;
+        do { rev[r++] = (WCHAR)('0' + v % 10); v /= 10; } while (v && r < 11);
+        if (n < 0) num[m++] = L'-';
+        while (r) num[m++] = rev[--r];
+    }
+    if (style == PFNS_PARENS) buf[k++] = L'(';
+    memcpy(buf + k, num, m * sizeof(WCHAR));
+    k += m;
+    if (style == PFNS_PAREN || style == PFNS_PARENS) buf[k++] = L')';
+    else if (style == PFNS_PERIOD) buf[k++] = L'.';
+    buf[k] = 0;
+    return k;
 }

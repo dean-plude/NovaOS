@@ -16,6 +16,9 @@
 # tab stops (EM_SETPARAFORMAT PFM_TABSTOPS, TOM ITextPara AddTab/GetTab/DeleteTab/ClearAllTabs,
 # ITextDocument.SetDefaultTabStop, ITextParagraphFormat's tabs, SPF_SETDEFAULT; right, decimal and
 # centred stops placing the text after them; leaders and bar stops drawn);
+# bulleted and numbered lists (EM_SETPARAFORMAT PFM_NUMBERING and PARAFORMAT2's start, style and tab, numbers
+# drawn in turn, TOM ITextPara Set/GetListType, ListStart and ListTab, ITextParagraphFormat's ListType,
+# ListStyle, ListStart and ListTab, SPF_SETDEFAULT);
 # 32-bit too, where the text services' methods are thiscall
 DOC = ('`textservtest` (the windowless Rich Edit XAML\'s text boxes host: `WinUIEdit.dll`\'s '
        '`CreateTextServices` and IIDs, typing, editing keys, selection, clipboard, undo and redo, '
@@ -56,6 +59,12 @@ DOC = ('`textservtest` (the windowless Rich Edit XAML\'s text boxes host: `WinUI
        'Enter keeping them, undo, the TOM range\'s `ITextPara` `AddTab`, `GetTab`, `DeleteTab`, '
        '`ClearAllTabs` and `GetTabCount`, `ITextDocument.SetDefaultTabStop`, `ITextParagraphFormat`\'s '
        '`AddTab`, `TabCount`, `GetTab` and `ClearAllTabs`, plain text\'s from `SPF_SETDEFAULT`); '
+       'bulleted and numbered lists (`EM_SETPARAFORMAT`/`EM_GETPARAFORMAT` with `PFM_NUMBERING` and a '
+       '`PARAFORMAT2`\'s start, style and tab, each paragraph\'s text after its marker\'s room, the numbers '
+       'drawn in turn and checked by pixels, `PFNS_NEWNUMBER` and `PFNS_NONUMBER`, Enter keeping the list, undo, '
+       'the TOM range\'s `ITextPara` `SetListType`, `GetListType`, `SetListStart` and `SetListTab`, '
+       '`ITextParagraphFormat`\'s `ListType`, `ListStyle`, `ListStart` and `ListTab`, plain text\'s from '
+       '`SPF_SETDEFAULT`); '
        '`msftedit.dll` and `riched20.dll` too)')
 TESTS = [
     Test('textservtest', 'textservtest', [r'textservtest: \d+ passed, 0 failed'], timeout=120),

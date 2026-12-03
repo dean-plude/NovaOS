@@ -37,15 +37,26 @@ typedef struct { BYTE set; LONG v[NPARA]; } INDENTS;
  * format's (TS.deftabs, and past its last stop every TS.tabstop) */
 typedef struct { BYTE set, n; LONG pos[MAX_TAB_STOPS]; } TABS;
 #define TAB_POS(v) ((v) & 0x00ffffff)
-typedef struct { WCHAR *text; BYTE *fmt; LONG len, anchor, active; int lastalign; INDENTS lastind; TABS lasttabs; } SNAP;
+/* a paragraph's list (XAML text input, part 15): PARAFORMAT's wNumbering
+ * (@type: 0 none, PFN_BULLET, PFN_ARABIC, PFN_LCLETTER, PFN_UCLETTER,
+ * PFN_LCROMAN, PFN_UCROMAN), wNumberingStart, wNumberingStyle (PFNS_) and
+ * wNumberingTab (twips); set: its own, else the default paragraph
+ * format's (TS.deflist) */
+typedef struct { BYTE set, type; WORD style; LONG start, tab; } LISTFMT;
+#define LIST_TYPE  1
+#define LIST_START 2
+#define LIST_STYLE 4
+#define LIST_TAB   8
+#define LIST_ALL   15
+typedef struct { WCHAR *text; BYTE *fmt; LONG len, anchor, active; int lastalign; INDENTS lastind; TABS lasttabs; LISTFMT lastlist; } SNAP;
 /* a character format of rich text (runs.c): the default's properties that
  * it sets (mask: CFM_BOLD, CFM_ITALIC, CFM_UNDERLINE, CFM_STRIKEOUT,
  * CFM_COLOR, CFM_SIZE, CFM_FACE, CFM_BACKCOLOR) and their values (CFE_
  * bits, the same as the CFM_ ones; the size in twips, the face's name, the
  * highlight behind the text); on a paragraph mark,
- * also its paragraph's alignment (PFA_, 0: the default's), indents and
- * tab stops */
-typedef struct { DWORD mask, effects; COLORREF color, back; LONG size; WCHAR face[32]; int align; INDENTS ind; TABS tabs; } RUNFMT;
+ * also its paragraph's alignment (PFA_, 0: the default's), indents, tab
+ * stops and list */
+typedef struct { DWORD mask, effects; COLORREF color, back; LONG size; WCHAR face[32]; int align; INDENTS ind; TABS tabs; LISTFMT list; } RUNFMT;
 #define MAXFMT 255
 #define FMT_MASK (CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE | CFM_STRIKEOUT | CFM_COLOR | CFM_SIZE | CFM_FACE | CFM_BACKCOLOR)
 /* the properties a CHARFORMAT carries: the highlight only in a CHARFORMAT2's */
@@ -55,8 +66,11 @@ typedef struct { DWORD mask, effects; COLORREF color, back; LONG size; WCHAR fac
  * height and @asc its baseline from its top: its tallest font's (XAML text
  * input, part 9: fonts of their own sizes); @lead and @trail: the space
  * above and below it that is its own (part 10: its paragraph's space before
- * and after, and its line spacing's beyond its height) */
-typedef struct { LONG start, len, width, shift, pad, y, h, asc, lead, trail; } LINE;
+ * and after, and its line spacing's beyond its height); @list: the room
+ * its paragraph's list marker takes before its text (part 15; 0: not in a
+ * list) and @mark, on a list paragraph's first line, 1 + the number its
+ * marker shows (0: it shows none) */
+typedef struct { LONG start, len, width, shift, pad, y, h, asc, lead, trail, list, mark; } LINE;
 /* a font rich text's formats use (runs.c): bold 1 and italic 2 (@bi), the
  * size in twips and the face; @h and @asc its height and ascent in pixels
  * once measured (0: not yet).  Font key 0 is always the default format's. */
@@ -130,6 +144,9 @@ typedef struct TS {
     INDENTS lastind;                              /* the final paragraph's, or (plain text) every paragraph's */
     TABS deftabs;                                 /* the default paragraph format's tab stops (part 12) */
     TABS lasttabs;                                /* the final paragraph's, or (plain text) every paragraph's */
+    LISTFMT deflist;                              /* the default paragraph format's list (part 15) */
+    LISTFMT lastlist;                             /* the final paragraph's, or (plain text) every paragraph's */
+    LONG leadp, leadx;                            /* (layout: the paragraph at leadp's list room, while it is laid out) */
     LONG texth;                                   /* the laid-out text's height, its spacing's with it (part 10) */
 } TS;
 
@@ -256,4 +273,13 @@ void fmt_decorate(TS *t, int key, DWORD effects, LONG x0, LONG x1, LONG base, vo
  * it leaves, and the bar stops of that line's paragraph, each as @bar fills */
 void tab_leader(TS *t, int key, LONG start, LONG i, const int *dx, LONG x0, LONG base, void (*bar)(void *, LONG, LONG, LONG, LONG), void *ctx);
 void tab_bars(TS *t, LONG start, LONG x0, LONG y, LONG h, void (*bar)(void *, LONG, LONG, LONG, LONG), void *ctx);
-int line_at_y(TS *t, LONG y);                     /* (textserv.c) the line at @y from the text's top */
+int line_at_y(TS *t, LONG y);
+/* paragraphs' lists (XAML text input, part 15) */
+void para_list(TS *t, LONG cp, LISTFMT *out);     /* that of the paragraph holding @cp (its own or the default's) */
+DWORD para_query_list(TS *t, LONG a, LONG b, LISTFMT *out);   /* that of the paragraphs [a, b) touches: LIST_ bits of what is the same */
+BOOL para_apply_list(TS *t, LONG a, LONG b, DWORD set, const LISTFMT *v);   /* set what @set (LIST_ bits) names */
+void list_from(LISTFMT *out, const PARAFORMAT *pf);   /* (its PFM_NUMBERING* fields: PARAFORMAT2's the rest) */
+int list_text(const LISTFMT *l, LONG n, WCHAR *buf);   /* the marker of number @n, at most 15 characters */
+/* (textserv.c) line @l's list marker: its text (16 characters of room)
+ * and the format it is drawn in, or 0 when the line shows none */
+int line_marker(TS *t, int l, WCHAR *buf, int *fmt);                     /* (textserv.c) the line at @y from the text's top */

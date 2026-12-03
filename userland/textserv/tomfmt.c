@@ -15,8 +15,8 @@
  * (tomUndefined where they differ, runs.c), and setting it aligns them;
  * GetDuplicate, SetDuplicate (ITextRange::SetPara) and IsEqual work on the
  * alignment (XAML text input, part 7), the indents (first line, left,
- * right: part 8), the spacing (part 10) and the tab stops (part 12).  The
- * other properties
+ * right: part 8), the spacing (part 10), the tab stops (part 12) and the
+ * list's type, start and tab (part 15).  The other properties
  * answer E_NOTIMPL, each method by its own number of arguments (the
  * interfaces are stdcall in 32-bit code, so a method pops what it is
  * given).  Written from the Text Object Model documentation.
@@ -34,6 +34,8 @@ typedef struct FMT {
     LONG ind[NPARA];                              /* a duplicate paragraph's indents and spacing (IND_) */
     DWORD indset;                                 /* those defined (IND_ bits) */
     TABS tabs;                                    /* a duplicate paragraph's tab stops (set: defined) */
+    LISTFMT list;                                 /* a duplicate paragraph's list (part 15) */
+    DWORD listset;                                /* what of it is defined (LIST_ bits) */
 } FMT;
 
 #define tomFalse_      0
@@ -652,6 +654,94 @@ static HRESULT STDMETHODCALLTYPE p_gettab(FMT *f, LONG idx, float *pos, LONG *al
     return S_OK;
 }
 
+/* ---- the paragraph properties: the list (XAML text input, part 15) -----
+ * TOM's list type is PARAFORMAT's wNumbering (tomListBullet ..
+ * tomListNumberAsUCRoman) with its wNumberingStyle 256 times over
+ * (tomListParentheses, tomListPeriod, tomListPlain, tomListNoNumber), the
+ * start its wNumberingStart and the tab its wNumberingTab, in points.  A
+ * range's are tomUndefined where its paragraphs' differ. */
+static DWORD list_value(FMT *f, LISTFMT *out)
+{
+    LONG a, b;
+    TS *t;
+    if (!f->range) { *out = f->list; return f->listset; }
+    if (!(t = range_of(f, &a, &b))) { memset(out, 0, sizeof(*out)); return 0; }
+    return para_query_list(t, a, b, out);
+}
+static HRESULT list_put(FMT *f, DWORD set, const LISTFMT *v)
+{
+    LONG a, b;
+    TS *t;
+    if (!set) return S_OK;
+    if (!f->range) {
+        if (set & LIST_TYPE) f->list.type = v->type;
+        if (set & LIST_STYLE) f->list.style = v->style;
+        if (set & LIST_START) f->list.start = v->start;
+        if (set & LIST_TAB) f->list.tab = v->tab;
+        f->listset |= set;
+        return S_OK;
+    }
+    if (!(t = range_of(f, &a, &b))) return CO_E_RELEASED_;
+    if (t->bits & TXTBIT_READONLY) return E_ACCESSDENIED;
+    return para_apply_list(t, a, b, set, v) ? S_OK : E_INVALIDARG;
+}
+static HRESULT STDMETHODCALLTYPE p_getlisttype(FMT *f, LONG *v)
+{
+    LISTFMT x;
+    DWORD same;
+    if (!v) return E_INVALIDARG;
+    if (f->range && !tom_range_ts(f->range)) return CO_E_RELEASED_;
+    same = list_value(f, &x);
+    *v = (same & (LIST_TYPE | LIST_STYLE)) == (LIST_TYPE | LIST_STYLE) ? x.type | ((LONG)x.style << 8) : tomUndefined;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE p_setlisttype(FMT *f, LONG v)
+{
+    LISTFMT x;
+    LONG type = v & 0xffff, style = (v >> 8) & 0xff00;
+    if (f->range && !tom_range_ts(f->range)) return CO_E_RELEASED_;
+    if (type > PFN_UCROMAN || (style & ~0x8f00) || (style & 0x0f00) > PFNS_NONUMBER) return E_INVALIDARG;
+    memset(&x, 0, sizeof(x));
+    x.type = (BYTE)type;
+    x.style = (WORD)style;
+    return list_put(f, LIST_TYPE | LIST_STYLE, &x);
+}
+static HRESULT STDMETHODCALLTYPE p_getliststart(FMT *f, LONG *v)
+{
+    LISTFMT x;
+    if (!v) return E_INVALIDARG;
+    if (f->range && !tom_range_ts(f->range)) return CO_E_RELEASED_;
+    *v = (list_value(f, &x) & LIST_START) ? x.start : tomUndefined;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE p_setliststart(FMT *f, LONG v)
+{
+    LISTFMT x;
+    if (f->range && !tom_range_ts(f->range)) return CO_E_RELEASED_;
+    if (v < 0 || v > 0xffff) return E_INVALIDARG;   /* (PARAFORMAT2's WORD) */
+    memset(&x, 0, sizeof(x));
+    x.start = v;
+    return list_put(f, LIST_START, &x);
+}
+static HRESULT STDMETHODCALLTYPE p_getlisttab(FMT *f, float *v)
+{
+    LISTFMT x;
+    if (!v) return E_INVALIDARG;
+    if (f->range && !tom_range_ts(f->range)) return CO_E_RELEASED_;
+    *v = (list_value(f, &x) & LIST_TAB) ? points(x.tab) : tomUndefinedF;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE p_setlisttab(FMT *f, float v)
+{
+    LISTFMT x;
+    LONG tw = twips(v);
+    if (f->range && !tom_range_ts(f->range)) return CO_E_RELEASED_;
+    if (tw < 0 || tw > 0xffff) return E_INVALIDARG;
+    memset(&x, 0, sizeof(x));
+    x.tab = tw;
+    return list_put(f, LIST_TAB, &x);
+}
+
 static HRESULT STDMETHODCALLTYPE p_getdup(FMT *f, void **out)
 {
     FMT *d;
@@ -665,6 +755,7 @@ static HRESULT STDMETHODCALLTYPE p_getdup(FMT *f, void **out)
     d->align = pfa_align(v);
     d->indset = ind_value(f, d->ind);
     d->tabs.set = (BYTE)tabs_value(f, &d->tabs);
+    d->listset = list_value(f, &d->list);
     *out = d;
     return S_OK;
 }
@@ -674,20 +765,29 @@ static HRESULT STDMETHODCALLTYPE p_setdup(FMT *f, FMT *from)
     DWORD set;
     HRESULT hr;
     TABS tabs;
+    LISTFMT list;
+    DWORD lset;
     if (!from || !ours_para(from)) return E_INVALIDARG;
     set = ind_value(from, x);
     if (FAILED(hr = para_put(f, para_value(from)))) return hr;
     if (FAILED(hr = ind_put(f, set, x))) return hr;
-    return tabs_value(from, &tabs) ? tabs_put(f, &tabs) : S_OK;
+    if (tabs_value(from, &tabs) && FAILED(hr = tabs_put(f, &tabs))) return hr;
+    lset = list_value(from, &list);
+    return list_put(f, lset, &list);
 }
 static HRESULT STDMETHODCALLTYPE p_isequal(FMT *f, FMT *other, LONG *v)
 {
     LONG x[NPARA], y[NPARA];
     TABS tx, ty;
+    LISTFMT lx, ly;
+    DWORD ls;
     BOOL same = other && ours_para(other) && para_value(f) == para_value(other)
                 && ind_value(f, x) == ind_value(other, y) && !memcmp(x, y, sizeof(x))
                 && tabs_value(f, &tx) == tabs_value(other, &ty) && tx.n == ty.n
-                && !memcmp(tx.pos, ty.pos, tx.n * sizeof(LONG));
+                && !memcmp(tx.pos, ty.pos, tx.n * sizeof(LONG))
+                && (ls = list_value(f, &lx)) == list_value(other, &ly)
+                && (!(ls & LIST_TYPE) || lx.type == ly.type) && (!(ls & LIST_STYLE) || lx.style == ly.style)
+                && (!(ls & LIST_START) || lx.start == ly.start) && (!(ls & LIST_TAB) || lx.tab == ly.tab);
     if (v) *v = same ? tomTrue : tomFalse_;
     return same ? S_OK : S_FALSE;
 }
@@ -716,7 +816,9 @@ static const void *const para_vtbl[] = {
     n1, n1, p_getfirst,                           /* Get/SetHyphenation, GetFirstLineIndent */
     N1x4, p_getleft,                              /* Get/SetKeepTogether, Get/SetKeepWithNext, GetLeftIndent */
     p_getspacing, p_getrule,                      /* GetLineSpacing, GetLineSpacingRule */
-    N1x8, N1x4, n1, n1,                           /* GetListAlignment .. SetPageBreakBefore (14) */
+    n1, n1, n1, n1,                               /* Get/SetListAlignment, Get/SetListLevelIndex */
+    p_getliststart, p_setliststart, p_getlisttab, p_setlisttab,   /* Get/SetListStart, Get/SetListTab */
+    p_getlisttype, p_setlisttype, n1, n1, n1, n1, /* Get/SetListType, Get/SetNoLineNumber, Get/SetPageBreakBefore */
     p_getright, p_setright,                       /* Get/SetRightIndent */
     p_setindents, p_setlinespacing,               /* SetIndents, SetLineSpacing */
     p_getafter, p_setafter, p_getbefore, p_setbefore,   /* Get/SetSpaceAfter, Get/SetSpaceBefore */

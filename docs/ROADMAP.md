@@ -1294,7 +1294,9 @@ as `Windows.UI.Xaml.dll`, then WinUI 2 and app packages.  See
   them and every half inch past them (`Document.DefaultTabStop`), with
   text centred on, ending at or lined up by its decimal point on a
   centred, right or decimal stop, leaders (dots, dashes, lines) drawn in
-  a tab's gap and a line down the paragraph at a bar stop.
+  a tab's gap and a line down the paragraph at a bar stop, and bulleted
+  and numbered lists (`ParagraphFormat.ListType`, `ListStyle`,
+  `ListStart`, `ListTab`), each paragraph's marker drawn before its text.
 - [x] **32.5 WinUI 2.** `Microsoft.UI.Xaml.dll` 2.x on the system XAML.
   First part done: the framework under its `Windows.UI.Xaml` names,
   which WinUI 2 and UWP apps are compiled against.  `tools/winrt/winfaces.py`

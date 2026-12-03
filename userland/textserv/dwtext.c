@@ -314,6 +314,23 @@ static void runs(TS *t, void *rt, BRUSHES *bs, const WCHAR *s, const int *dx, LO
     }
 }
 
+/* line @l's list marker (part 15) in its room before its text from x0, on
+ * the baseline @base, in its format's face and colour */
+static void marker(TS *t, void *rt, BRUSHES *bs, int l, LONG x0, LONG base, COLORREF autoc)
+{
+    WCHAR buf[16];
+    UINT16 ids[16];
+    float adv[16];
+    DWGLYPHOFFSET_ off[16];
+    int f, key, k = line_marker(t, l, buf, &f);
+    if (k <= 0) return;
+    key = fmt_key(t, f);
+    glyphs(dw_emsize(t, key), dw_face(t, key), buf, k, ids, adv);
+    memset(off, 0, sizeof(off));
+    run(dw_emsize(t, key), rt, dw_face(t, key), (float)(x0 - t->lines[l].list), (float)base, ids, adv, off, 0, k,
+        brush_of(bs, fmt_color(t, f, autoc)));
+}
+
 /* TxDrawD2D with the faces: the laid-out lines (textserv.c lays them out
  * for @rc's width first), each run of one format a glyph run, the
  * selection's part on its highlight in the highlight's text colour */
@@ -340,6 +357,7 @@ HRESULT dw_draw(TS *t, void *rt, const RECT *rc, BOOL opaque)
         WCHAR *s;
         int *dx;
         if (y + ln->h <= rc->top || y >= rc->bottom) continue;
+        if (ln->mark) marker(t, rt, &bs, i, x0, y + ln->asc, autoc);
         if (!n) {
             if (!(showsel && smin < smax && smax > ln->start && smin <= ln->start && i + 1 < t->nlines)) continue;
         }

@@ -195,15 +195,28 @@ static void measure_part(TS *t, HDC dc, int key, const WCHAR *s, LONG n, int *dx
     SelectObject(dc, old);
 }
 
+/* the room the list marker of the paragraph holding @start takes before
+ * its text (part 15): the paragraph being laid out's, else its lines' */
+static LONG list_room(TS *t, LONG start)
+{
+    LONG p = start;
+    int l;
+    while (p > 0 && t->text[p - 1] != L'\r') p--;
+    if (p == t->leadp) return t->leadx;
+    if (t->nlines <= 0) return 0;
+    l = line_of(t, start);
+    return l >= 0 && t->lines[l].start <= start ? t->lines[l].list : 0;
+}
+
 /* where a line starting at @start begins, in pixels from its paragraph's
  * left: its paragraph's first line's indent, or (a wrapped line) the
- * others' */
+ * others', and (part 15) its list marker's room after it */
 static LONG line_origin(TS *t, LONG start)
 {
     LONG v[NPARA], x;
     para_indents(t, start, v);
     x = (start == 0 || t->text[start - 1] == L'\r') ? v[IND_START] : v[IND_START] + v[IND_OFFSET];
-    return x > 0 ? x / 15 : 0;
+    return (x > 0 ? x / 15 : 0) + list_room(t, start);
 }
 
 /* the widths of [start, start+n) as shown, cumulative, into dx: each run
@@ -299,6 +312,7 @@ static void add_line(TS *t, LONG start, LONG len, LONG width)
     t->lines[t->nlines].pad = 0;
     t->lines[t->nlines].y = t->lines[t->nlines].h = t->lines[t->nlines].asc = 0;
     t->lines[t->nlines].lead = t->lines[t->nlines].trail = 0;
+    t->lines[t->nlines].list = t->lines[t->nlines].mark = 0;
     t->nlines++;
 }
 
@@ -353,11 +367,49 @@ static LONG line_pitch(LONG h, const LONG v[NPARA])
     }
 }
 
+/* the room a list paragraph's marker @buf (@k characters, in format @f)
+ * takes before its text (part 15): the marker and a space, and at least
+ * its wNumberingTab (or, with none, a quarter of an inch) */
+static LONG marker_room(TS *t, HDC dc, const LISTFMT *lf, const WCHAR *buf, int k, int f)
+{
+    WCHAR m[20];
+    SIZE sz = {0, 0};
+    LONG least = lf->tab > 0 ? lf->tab / 15 : 24;
+    memcpy(m, buf, k * sizeof(WCHAR));
+    m[k] = L' ';
+    measure_part(t, dc, fmt_key(t, f), m, k + 1, 0, &sz);
+    return sz.cx > least ? sz.cx : least;
+}
+
+/* (the format a paragraph's marker is drawn in: its first character's, or
+ * an empty one's mark's) */
+static int marker_fmt(TS *t, LONG p)
+{
+    if (!t->len) return 0;
+    return fmt_at(t, p < t->len ? p : t->len - 1);
+}
+
+int line_marker(TS *t, int l, WCHAR *buf, int *fmt)
+{
+    LISTFMT lf;
+    LINE *ln;
+    if (l < 0 || l >= t->nlines || !(ln = &t->lines[l])->mark) return 0;
+    para_list(t, ln->start, &lf);
+    *fmt = marker_fmt(t, ln->start);
+    return list_text(&lf, ln->mark - 1, buf);
+}
+
 /* Breaks the text into lines: at each '\r', and (word wrap) where a line
- * would pass @width, after the last space that fits */
+ * would pass @width, after the last space that fits.  A list paragraph's
+ * lines (part 15) leave room before their text for its marker, which its
+ * first line shows: a bullet, or its number, the one after the paragraph
+ * before's when that is a list of the same type (and the paragraph does
+ * not start a new number, PFNS_NEWNUMBER), else wNumberingStart; a
+ * PFNS_NONUMBER paragraph shows none and keeps the number before it. */
 static void layout(TS *t, HDC dc, LONG width)
 {
-    LONG p = 0;
+    LONG p = 0, prevn = 0;
+    int prevtype = 0;
     HGDIOBJ old = SelectObject(dc, t->font);
     BOOL wrap = (t->bits & (TXTBIT_MULTILINE | TXTBIT_WORDWRAP)) == (TXTBIT_MULTILINE | TXTBIT_WORDWRAP) && width > 0;
     if (!t->lineh) {
@@ -370,13 +422,33 @@ static void layout(TS *t, HDC dc, LONG width)
     t->nlines = 0;
     t->aligned = FALSE;
     t->texth = 0;
+    t->leadp = -1;
     for (;;) {
-        LONG e = p, n, first, rest, right, v[NPARA];
+        LONG e = p, n, first, rest, right, v[NPARA], lead = 0, num = 0;
         int firstline = t->nlines, align, i;
+        BOOL mark = FALSE;
+        LISTFMT lf;
         para_indents(t, p, v);
         first = v[IND_START] > 0 ? v[IND_START] / 15 : 0;   /* (its indents, in pixels: 1440 twips an inch, 96 pixels) */
         rest = v[IND_START] + v[IND_OFFSET] > 0 ? (v[IND_START] + v[IND_OFFSET]) / 15 : 0;
         right = v[IND_RIGHT] > 0 ? v[IND_RIGHT] / 15 : 0;
+        para_list(t, p, &lf);
+        if (lf.type) {                            /* (a list paragraph: its number and its marker's room) */
+            WCHAR buf[16];
+            int k;
+            BOOL cont = lf.type == prevtype && !(lf.style & PFNS_NEWNUMBER);
+            mark = (lf.style & 0x0f00) != PFNS_NONUMBER;
+            num = lf.type == PFN_BULLET ? 0 : mark ? (cont ? prevn + 1 : lf.start) : (cont ? prevn : lf.start - 1);
+            k = list_text(&lf, num, buf);
+            if (!mark) k = list_text(&lf, num + 1, buf);   /* (room as the next number's) */
+            lead = marker_room(t, dc, &lf, buf, k, marker_fmt(t, p));
+            first += lead;
+            rest += lead;
+            prevn = num;
+        }
+        prevtype = lf.type;
+        t->leadp = p;
+        t->leadx = lead;
         while (e < t->len && t->text[e] != L'\r') e++;
         n = e - p;
         if (n == 0) add_line(t, p, 0, 0);
@@ -422,6 +494,8 @@ static void layout(TS *t, HDC dc, LONG width)
                 t->lines[i].shift = ind + ((align == PFA_CENTER || align == PFA_RIGHT) ? align_shift(align, t->lines[i].width, room) : 0);
             }
         }
+        for (i = firstline; i < t->nlines; i++) t->lines[i].list = lead;
+        if (lf.type && mark && firstline < t->nlines) t->lines[firstline].mark = num + 1;
         /* each line's height, baseline and top: the paragraph's space
          * before above its first, its space after below its last, and its
          * line spacing's beyond a line's height above the line (an exact
@@ -440,6 +514,7 @@ static void layout(TS *t, HDC dc, LONG width)
         if (e >= t->len) break;
         p = e + 1;
     }
+    t->leadp = -1;
     t->alignw = width;
     SelectObject(dc, old);
     t->layoutw = wrap ? width : 0;
@@ -654,6 +729,7 @@ static BOOL snap_take(TS *t, SNAP *s)
     s->lastalign = t->lastalign;
     s->lastind = t->lastind;
     s->lasttabs = t->lasttabs;
+    s->lastlist = t->lastlist;
     s->anchor = t->anchor;
     s->active = t->active;
     return TRUE;
@@ -701,6 +777,7 @@ static void restore(TS *t, SNAP *s)
     t->lastalign = s->lastalign;
     t->lastind = s->lastind;
     t->lasttabs = s->lasttabs;
+    t->lastlist = s->lastlist;
     t->anchor = s->anchor;
     t->active = s->active;
     snap_free(s);
@@ -1411,6 +1488,21 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
                 p2->bLineSpacingRule = (BYTE)v[IND_RULE];
                 p2->dyLineSpacing = v[IND_LINE];
             }
+            {                                     /* (the list, part 15: PARAFORMAT2's start, style and tab too) */
+                LISTFMT lf;
+                DWORD ls = para_query_list(t, selmin(t), selmax(t), &lf);
+                if (ls & LIST_TYPE) pf->dwMask |= PFM_NUMBERING;
+                pf->wNumbering = lf.type;
+                if (pf->cbSize >= sizeof(PARAFORMAT2)) {
+                    PARAFORMAT2 *p2 = (PARAFORMAT2 *)pf;
+                    if (ls & LIST_START) pf->dwMask |= PFM_NUMBERINGSTART;
+                    if (ls & LIST_STYLE) pf->dwMask |= PFM_NUMBERINGSTYLE;
+                    if (ls & LIST_TAB) pf->dwMask |= PFM_NUMBERINGTAB;
+                    p2->wNumberingStart = (WORD)lf.start;
+                    p2->wNumberingStyle = lf.style;
+                    p2->wNumberingTab = (WORD)lf.tab;
+                }
+            }
             r = pf->dwMask;
         }
         break;
@@ -1418,13 +1510,18 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
     case EM_SETPARAFORMAT: {                      /* (the alignment, indents, spacing and tabs; SPF_SETDEFAULT: the default's) */
         const PARAFORMAT *pf = (const PARAFORMAT *)lp;
         const PARAFORMAT2 *p2 = pf && pf->cbSize >= sizeof(PARAFORMAT2) ? (const PARAFORMAT2 *)pf : 0;
-        DWORD set = 0;
+        DWORD set = 0, lset;
         LONG v[NPARA], cur[NPARA];
         int i;
         r = TRUE;
         if (!pf || pf->cbSize < sizeof(PARAFORMAT) - sizeof(pf->rgxTabs)) break;
+        lset = ((pf->dwMask & PFM_NUMBERING) ? LIST_TYPE : 0)   /* (the list's parts, part 15) */
+             | (p2 && (pf->dwMask & PFM_NUMBERINGSTART) ? LIST_START : 0)
+             | (p2 && (pf->dwMask & PFM_NUMBERINGSTYLE) ? LIST_STYLE : 0)
+             | (p2 && (pf->dwMask & PFM_NUMBERINGTAB) ? LIST_TAB : 0);
         if ((pf->dwMask & PFM_ALIGNMENT) && (pf->wAlignment < PFA_LEFT || pf->wAlignment > PFA_JUSTIFY)) { r = FALSE; break; }
         if (p2 && (pf->dwMask & PFM_LINESPACING) && p2->bLineSpacingRule > 5) { r = FALSE; break; }
+        if ((pf->dwMask & PFM_NUMBERING) && pf->wNumbering > PFN_UCROMAN) { r = FALSE; break; }
         if ((pf->dwMask & PFM_TABSTOPS) && (pf->cbSize < sizeof(PARAFORMAT) || pf->cTabCount < 0 || pf->cTabCount > MAX_TAB_STOPS)) {
             r = FALSE;
             break;
@@ -1461,6 +1558,10 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
                 tabs_from(&t->deftabs, pf->cTabCount, pf->rgxTabs);
                 if (!RICH(t)) memset(&t->lasttabs, 0, sizeof(t->lasttabs));
             }
+            if (lset) {
+                list_from(&t->deflist, pf);
+                if (!RICH(t)) memset(&t->lastlist, 0, sizeof(t->lastlist));
+            }
             t->dirty = TRUE;
             redraw(t);
         } else {
@@ -1470,6 +1571,12 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
                 TABS ts;
                 tabs_from(&ts, pf->cTabCount, pf->rgxTabs);
                 r = para_apply_tabs(t, selmin(t), selmax(t), &ts);
+            }
+            if (r && lset) {
+                LISTFMT lf;
+                memset(&lf, 0, sizeof(lf));
+                list_from(&lf, pf);
+                r = para_apply_list(t, selmin(t), selmax(t), lset, &lf);
             }
         }
         if (r && t->focus) update_caret(t);
@@ -1686,6 +1793,15 @@ static void draw(TS *t, HDC dc, const RECT *bounds)
         for (k = 0; k < n; k++) s[k] = shown(t, ln->start + k) == L'\t' ? L' ' : shown(t, ln->start + k);
         if (n) measure(t, dc, ln->start, n, dx, 0);
         draw_backs(t, dc, ln->start, n, dx, x0, y, ln->h);
+        if (ln->mark) {                           /* (a list paragraph's marker, part 15: in its room before the text) */
+            WCHAR mk[16];
+            int f, mn = line_marker(t, i, mk, &f), key = fmt_key(t, f);
+            LONG fh, fa;
+            fmt_metrics(t, dc, key, &fh, &fa);
+            SelectObject(dc, fmt_font(t, key));
+            SetTextColor(dc, t->mono == 2 ? fg : fmt_color(t, f, fg));
+            if (mn > 0) ExtTextOutW(dc, x0 - ln->list, y + ln->asc - fa, 0, 0, mk, (UINT)mn, 0);
+        }
         {                                         /* (bar stops, part 14) */
             GDIBAR g;
             g.dc = dc;

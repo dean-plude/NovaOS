@@ -1264,8 +1264,19 @@ static void draw_dock(void)
             if (w) AppDrawWindowIcon(w, r.x + io, r.y + io, DOCK_ICON);
             break;
         }
-        /* Running indicator: a pill under the icon, wider when focused */
-        if (w) {
+        /* A program's progress (ITaskbarList3: a copy, an upload, a
+         * download): a bar under the icon in place of the running
+         * indicator, green, yellow when paused, red after an error; an
+         * indeterminate one is a short segment in the middle */
+        if (w && w->progress_state) {
+            GdiRect bar = RECT(r.x + 6, r.y + r.h, r.w - 12, 4);
+            GdiColor c = w->progress_state == 4 ? GDI_C(0xE8, 0x4A, 0x4A) :
+                         w->progress_state == 8 ? GDI_C(0xE8, 0xC0, 0x3A) : GDI_C(0x3C, 0xC8, 0x6A);
+            GdiRoundRect(bar, 2, SH_LINE, GDI_TRANSPARENT);
+            int fw = w->progress_state == 1 ? bar.w / 3 : bar.w * w->progress / 1000;
+            int fx = w->progress_state == 1 ? bar.x + (bar.w - fw) / 2 : bar.x;
+            if (fw > 0) GdiRoundRect(RECT(fx, bar.y, fw < 4 ? 4 : fw, bar.h), 2, c, GDI_TRANSPARENT);
+        } else if (w) {   /* Running indicator: a pill under the icon, wider when focused */
             bool focused = (w == active);
             int pw = focused ? 14 : 5;
             GdiRoundRect(RECT(r.x + (r.w - pw) / 2, r.y + r.h + 1, pw, 3), 1,

@@ -55,6 +55,7 @@ typedef HRESULT (STDMETHODCALLTYPE *Tb1)(void *, ULONG_PTR);
 typedef HRESULT (STDMETHODCALLTYPE *Tb2)(void *, ULONG_PTR, ULONG_PTR);
 typedef HRESULT (STDMETHODCALLTYPE *Tb3)(void *, ULONG_PTR, ULONG_PTR, ULONG_PTR);
 typedef HRESULT (STDMETHODCALLTYPE *TbProgress)(void *, HWND, ULONGLONG, ULONGLONG);
+__declspec(dllimport) DWORD WINAPI NovaTaskbarProgress(HWND h, DWORD what, DWORD state, DWORD permille);
 static ULONG_PTR stack_now(void)
 {
 #ifdef _M_IX86
@@ -87,6 +88,25 @@ static void taskbar_tests(void)
         if (hr != S_OK || stack_now() != before) { ok = 0; printf("TaskbarList method %d: %08lx\n", 3 + i, (unsigned long)hr); }
     }
     CHECK("TaskbarList methods (and their stack)", ok);
+
+    /* the dock shows a window's progress: the state and value read back */
+    HWND w = CreateWindowExW(0, L"STATIC", L"comtest progress", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 40, 40, 300, 200, 0, 0, 0, 0);
+    CHECK("window for the progress bar", w != 0);
+    if (w) {
+        typedef HRESULT (STDMETHODCALLTYPE *TbState)(void *, HWND, ULONG_PTR);
+        TbProgress value = (TbProgress)vt[9];
+        TbState state = (TbState)vt[10];
+        CHECK("SetProgressState(indeterminate)", state(tb, w, 1) == S_OK && NovaTaskbarProgress(w, 0, 0, 0) == 1);
+        CHECK("SetProgressValue makes it normal", value(tb, w, 30, 100) == S_OK &&
+              NovaTaskbarProgress(w, 0, 0, 0) == (2 | 300 << 8));
+        CHECK("SetProgressState(paused) keeps the value", state(tb, w, 8) == S_OK &&
+              NovaTaskbarProgress(w, 0, 0, 0) == (8 | 300 << 8));
+        CHECK("SetProgressValue of a big file", value(tb, w, 3000000000ULL, 12000000000ULL) == S_OK &&
+              NovaTaskbarProgress(w, 0, 0, 0) == (8 | 250 << 8));
+        CHECK("SetProgressValue past the end", value(tb, w, 7, 5) == S_OK && NovaTaskbarProgress(w, 0, 0, 0) >> 8 == 1000);
+        CHECK("SetProgressState(none) takes the bar away", state(tb, w, 0) == S_OK && (NovaTaskbarProgress(w, 0, 0, 0) & 255) == 0);
+        DestroyWindow(w);
+    }
     ((RelFn)vt[2])(tb);
 }
 

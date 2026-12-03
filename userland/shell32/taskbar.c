@@ -2,10 +2,11 @@
  * taskbar.c — the TaskbarList class (CLSID_TaskbarList: ITaskbarList,
  * ITaskbarList2, ITaskbarList3, ITaskbarList4), which programs use to put
  * a progress bar, an overlay icon or thumbnail buttons on their taskbar
- * button.  NovaOS's taskbar shows none of these yet, so every call
- * succeeds and changes nothing; what matters is that the class is there
- * (ShareX shows an error box after each capture without it).  On Windows
- * the class lives in ExplorerFrame.dll.
+ * button.  The dock shows the progress bar (SetProgressValue and
+ * SetProgressState: a copy, an upload, a download); every other call
+ * succeeds and changes nothing, since what matters there is that the
+ * class is there (ShareX shows an error box after each capture without
+ * it).  On Windows the class lives in ExplorerFrame.dll.
  */
 
 #define NOVA_BUILD_SHELL32
@@ -60,9 +61,24 @@ static HRESULT STDMETHODCALLTYPE tb_ok0(TaskbarList *t) { (void)t; return S_OK_;
 static HRESULT STDMETHODCALLTYPE tb_ok1(TaskbarList *t, ULONG_PTR a) { (void)t; (void)a; return S_OK_; }
 static HRESULT STDMETHODCALLTYPE tb_ok2(TaskbarList *t, ULONG_PTR a, ULONG_PTR b) { (void)t; (void)a; (void)b; return S_OK_; }
 static HRESULT STDMETHODCALLTYPE tb_ok3(TaskbarList *t, ULONG_PTR a, ULONG_PTR b, ULONG_PTR c) { (void)t; (void)a; (void)b; (void)c; return S_OK_; }
+/* user32: the bar on a window's dock button (what 1: the state, 2: the
+ * value in tenths of a percent) */
+__declspec(dllimport) DWORD WINAPI NovaTaskbarProgress(HWND h, DWORD what, DWORD state, DWORD permille);
+
 static HRESULT STDMETHODCALLTYPE tb_progress(TaskbarList *t, HWND w, ULONGLONG done, ULONGLONG total)
 {
-    (void)t; (void)w; (void)done; (void)total;
+    (void)t;
+    if (done > total) done = total;
+    while (total > 0x3FFFFF) { total >>= 1; done >>= 1; }   /* (done * 1000 in 32 bits) */
+    DWORD pm = total ? ((DWORD)done * 1000 + (DWORD)total / 2) / (DWORD)total : 0;
+    NovaTaskbarProgress(w, 2, 0, pm);
+    return S_OK_;
+}
+/* TBPF_NOPROGRESS 0, INDETERMINATE 1, NORMAL 2, ERROR 4, PAUSED 8 */
+static HRESULT STDMETHODCALLTYPE tb_state(TaskbarList *t, HWND w, ULONG_PTR flags)
+{
+    (void)t;
+    NovaTaskbarProgress(w, 1, (DWORD)flags, 0);
     return S_OK_;
 }
 
@@ -70,7 +86,7 @@ static void *const g_tb_vtbl[] = {
     tb_qi, tb_addref, tb_release,
     tb_ok0, tb_ok1, tb_ok1, tb_ok1, tb_ok1,             /* HrInit, AddTab, DeleteTab, ActivateTab, SetActiveAlt */
     tb_ok2,                                             /* MarkFullscreenWindow */
-    tb_progress, tb_ok2, tb_ok2, tb_ok1, tb_ok2, tb_ok3, /* SetProgressValue/State, RegisterTab, UnregisterTab, SetTabOrder, SetTabActive */
+    tb_progress, tb_state, tb_ok2, tb_ok1, tb_ok2, tb_ok3, /* SetProgressValue/State, RegisterTab, UnregisterTab, SetTabOrder, SetTabActive */
     tb_ok3, tb_ok3, tb_ok2,                             /* ThumbBarAddButtons, ThumbBarUpdateButtons, ThumbBarSetImageList */
     tb_ok3, tb_ok2, tb_ok2,                             /* SetOverlayIcon, SetThumbnailTooltip, SetThumbnailClip */
     tb_ok2,                                             /* SetTabProperties */

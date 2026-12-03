@@ -97,6 +97,10 @@ typedef struct WND {
     int        maxz_w, maxz_h; /* the frame's size maximized, if less than the */
     int        maxz_x, maxz_y; /* work area's, and its place in it (ptMaxSize,
                               * ptMaxPosition, ptMaxTrackSize); 0: the whole */
+    UINT8      progress_state; /* its taskbar button's progress bar (ITaskbarList3:
+                              * CTL_PROGRESS): 0 none, 1 indeterminate, 2 normal,
+                              * 4 error, 8 paused */
+    UINT16     progress;     /* ... how far, in tenths of a percent */
     int        z;            /* z-order; higher = nearer the top */
     int        app;          /* owning app id (for the dock), or -1 */
     char       program[96];  /* program image path (e.g. "C:\\Programs\\winhello.exe") for

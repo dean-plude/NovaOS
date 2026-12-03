@@ -1288,6 +1288,14 @@ static UINT64 sys_gui_killtimer(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
  *                 if less than the work area's, at that place in it
  *                 (ptMaxSize, ptMaxPosition); 0: no limit of the program's */
 #define CTL_SIZE_LIMITS    39
+/*  40 PROGRESS    the progress bar on the window's dock button (ITaskbarList3's
+ *                 SetProgressState and SetProgressValue): arg bits 24-31 say
+ *                 what to change: 1: the state (bits 0-7: TBPF_NOPROGRESS 0,
+ *                 INDETERMINATE 1, NORMAL 2, ERROR 4, PAUSED 8); 2: the value
+ *                 (bits 8-23: tenths of a percent), which makes no bar or an
+ *                 indeterminate one a normal one, as Windows does; 0: no change.
+ *                 Returns the state | value << 8, or 0 */
+#define CTL_PROGRESS       40
 /* Windows of different processes working together, as one HWND does in
  * every process on Windows (WebView2: its host parents the browser
  * process's window in its own and sizes it; Chromium's GPU process draws
@@ -2642,6 +2650,26 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
             w->maxz_x = in[6]; w->maxz_y = in[7];
             rv = 1;
             break;
+        case CTL_PROGRESS: {
+            int op = (int)(a3 >> 24) & 255;
+            UINT8 st = w->progress_state;
+            UINT16 pm = w->progress;
+            if (op == 1) {
+                UINT32 v = (UINT32)a3 & 255;
+                st = v == 1 || v == 2 || v == 4 || v == 8 ? (UINT8)v : 0;
+            } else if (op == 2) {
+                UINT32 v = ((UINT32)a3 >> 8) & 0xFFFF;
+                pm = (UINT16)(v > 1000 ? 1000 : v);
+                if (st == 0 || st == 1) st = 2;
+            }
+            bool seen = st != w->progress_state || pm / 16 != w->progress / 16;   /* (a pixel or two of the bar) */
+            w->progress_state = st;
+            w->progress = pm;
+            if (seen) WmInvalidate();
+            rv = (UINT64)(w->progress_state | (UINT32)w->progress << 8);
+            DesktopUnlock();
+            return rv;
+        }
         case CTL_SET_FRAME: {
             if (w->popup) break;
             if (g->host) {                      /* embedded: frameless now; the frame comes back when it is let go */

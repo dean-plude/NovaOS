@@ -734,10 +734,17 @@ static void paint_item(HWND h, TV *s, HDC dc, HANDLE theme, HANDLE explorer_them
      * leaving the expand/collapse glyphs in the base TreeView class. */
     HANDLE row_theme = theme;
     SIZE size;
-    if (explorer_theme && state != ITEM_NORMAL &&
-        !control_theme_size(theme, dc, TVP_TREEITEM, state, &size) &&
-        control_theme_size(explorer_theme, dc, TVP_TREEITEM, state, &size))
+    const NovaControlThemeApi *theme_api = NovaControlTheme();
+    COLORREF explorer_text;
+    if (explorer_theme && theme_api &&
+        SUCCEEDED(theme_api->color(explorer_theme, TVP_TREEITEM, state,
+                                   TMT_TEXTCOLOR, &explorer_text))) {
         row_theme = explorer_theme;
+    } else if (explorer_theme && state != ITEM_NORMAL &&
+               !control_theme_size(theme, dc, TVP_TREEITEM, state, &size) &&
+               control_theme_size(explorer_theme, dc, TVP_TREEITEM, state, &size)) {
+        row_theme = explorer_theme;
+    }
 
     COLORREF text = c_text(s), textbk = CLR_NONE;
     if (s->text == CLR_DEFAULT)

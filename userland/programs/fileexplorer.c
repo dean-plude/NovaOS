@@ -70,6 +70,7 @@ static ExplorerDirectory directory;
 static HANDLE directory_change_notification = INVALID_HANDLE_VALUE;
 static WCHAR directory_watch_path[MAX_PATH];
 static ExplorerTabs *tabs;
+static BOOL tabs_initializing;
 static ExplorerBreadcrumb *breadcrumb;
 static ExplorerStatusBar status_bar;
 static ExplorerHome recent_items;
@@ -100,13 +101,17 @@ typedef struct ExplorerSearchJob {
 static ExplorerSearchJob *active_search;
 typedef struct ExplorerDirectoryJob {
     HWND window;
-    volatile BOOL cancel;
+    volatile LONG cancel;
     WCHAR path[MAX_PATH];
     ExplorerDirectory result;
     HANDLE thread;
     BOOL succeeded;
     unsigned long view_generation;
     WCHAR selected[MAX_PATH];
+    BOOL navigation;
+    BOOL remember_navigation;
+    BOOL history_navigation;
+    ULONGLONG history_token;
 } ExplorerDirectoryJob;
 static ExplorerDirectoryJob *active_directory_job;
 static BOOL pending_directory_refresh;
@@ -184,6 +189,8 @@ static HFONT navigation_font;
 static HFONT navigation_heading_font;
 static BOOL fonts(HWND w);
 static bool navigate(HWND w, const WCHAR *path, bool remember);
+static BOOL begin_directory_navigation(HWND w, const WCHAR *path, BOOL remember);
+static BOOL begin_history_navigation(HWND w, BOOL forward);
 static BOOL breadcrumb_navigate(void *context, LPCWSTR path);
 static bool selected_path_at(int row, WCHAR path[MAX_PATH]);
 static void set_status(const char *text);
@@ -2703,7 +2710,7 @@ static void cancel_directory_refresh(void)
 {
     ++directory_view_generation;
     pending_directory_refresh = FALSE;
-    if (active_directory_job) active_directory_job->cancel = TRUE;
+    if (active_directory_job) InterlockedExchange(&active_directory_job->cancel, TRUE);
 }
 
 static BOOL show_directory(HWND w, const WCHAR *path)
@@ -2992,31 +2999,157 @@ static void refresh_directory(HWND w)
     set_status("Refreshing folder...");
 }
 
+static BOOL begin_directory_navigation(HWND w, const WCHAR *path, BOOL remember)
+{
+    if (!path || wcslen(path) >= MAX_PATH) return FALSE;
+    ExplorerDirectoryJob *job = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                                           sizeof(*job));
+    if (!job) {
+        set_status("Could not start folder navigation");
+        return FALSE;
+    }
+    cancel_directory_refresh();
+    cancel_search(w);
+    if (active_directory_job) InterlockedExchange(&active_directory_job->cancel, TRUE);
+    job->window = w;
+    lstrcpynW(job->path, path, MAX_PATH);
+    job->view_generation = directory_view_generation;
+    job->navigation = TRUE;
+    job->remember_navigation = remember;
+    job->thread = CreateThread(NULL, 0, directory_worker, job, 0, NULL);
+    if (!job->thread) {
+        HeapFree(GetProcessHeap(), 0, job);
+        set_status("Could not start folder navigation");
+        return FALSE;
+    }
+    active_directory_job = job;
+    pending_directory_refresh = FALSE;
+    if (search_bar) SetWindowTextW(search_bar, L"");
+    set_status("Opening folder...");
+    return TRUE;
+}
+
+static BOOL begin_history_navigation(HWND w, BOOL forward)
+{
+    WCHAR target[MAX_PATH];
+    ULONGLONG token = 0;
+    BOOL began = forward
+        ? ExplorerTabsBeginForward(tabs, &token, target)
+        : ExplorerTabsBeginBack(tabs, &token, target);
+    if (!began) return FALSE;
+    if (CompareStringOrdinal(target, -1, EXPLORER_HOME_PATH, -1, TRUE) == CSTR_EQUAL ||
+        CompareStringOrdinal(target, -1, EXPLORER_RECYCLE_PATH, -1, TRUE) == CSTR_EQUAL) {
+        ExplorerTabsCancelHistoryNavigation(tabs, token);
+        return forward ? ExplorerTabsForward(tabs) : ExplorerTabsBack(tabs);
+    }
+    ExplorerDirectoryJob *job = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                                           sizeof(*job));
+    if (!job) {
+        ExplorerTabsCancelHistoryNavigation(tabs, token);
+        set_status("Could not start folder navigation");
+        return FALSE;
+    }
+    cancel_directory_refresh();
+    cancel_search(w);
+    if (active_directory_job) InterlockedExchange(&active_directory_job->cancel, TRUE);
+    job->window = w;
+    lstrcpynW(job->path, target, MAX_PATH);
+    job->view_generation = directory_view_generation;
+    job->navigation = TRUE;
+    job->history_navigation = TRUE;
+    job->history_token = token;
+    job->thread = CreateThread(NULL, 0, directory_worker, job, 0, NULL);
+    if (!job->thread) {
+        ExplorerTabsCancelHistoryNavigation(tabs, token);
+        HeapFree(GetProcessHeap(), 0, job);
+        set_status("Could not start folder navigation");
+        return FALSE;
+    }
+    active_directory_job = job;
+    pending_directory_refresh = FALSE;
+    if (search_bar) SetWindowTextW(search_bar, L"");
+    set_status("Opening folder...");
+    return TRUE;
+}
+
+static BOOL apply_directory_navigation(HWND w, ExplorerDirectoryJob *job)
+{
+    WCHAR previous[MAX_PATH];
+    lstrcpynW(previous, directory.path, MAX_PATH);
+    BOOL committed = job->history_navigation
+        ? ExplorerTabsCommitHistoryNavigation(tabs, job->history_token)
+        : ExplorerTabsSetCurrentPath(tabs, job->path, job->remember_navigation);
+    if (!committed) {
+        set_status("Could not update folder history");
+        return FALSE;
+    }
+    ExplorerFreeDirectory(&directory);
+    directory = job->result;
+    memset(&job->result, 0, sizeof(job->result));
+    recycle_view = FALSE;
+    home_view = FALSE;
+    update_directory_change_notification();
+    filter_hidden_entries();
+    ExplorerSortDirectory(&directory, sort_mode, sort_descending);
+    if (directory.path[0] && wcscmp(previous, directory.path))
+        SHAddToRecentDocs(SHARD_PATHW, directory.path);
+    selection = -1;
+    populate_file_list();
+    layout_file_list(w);
+    preview_selection = -1;
+    ExplorerPreviewClear(&preview);
+    set_status("");
+    ExplorerStatusSetItemCount(&status_bar, directory.count);
+    if (address_bar) SetWindowTextW(address_bar, directory.path[0] ? directory.path : L"This PC");
+    if (breadcrumb) ExplorerBreadcrumbSetPath(breadcrumb, directory.path);
+    address_edit_mode = FALSE;
+    if (address_bar) ShowWindow(address_bar, SW_HIDE);
+    if (breadcrumb) ShowWindow(ExplorerBreadcrumbWindow(breadcrumb), SW_SHOW);
+    update_window_title(w);
+    sync_navigation_selection();
+    update_preview_panel(w);
+    update_command_bar();
+    return TRUE;
+}
+
 static void finish_directory_refresh(HWND w, ExplorerDirectoryJob *job)
 {
     if (!job) return;
     if (job->thread) CloseHandle(job->thread);
     BOOL current = job == active_directory_job;
     if (current) active_directory_job = NULL;
-    BOOL apply = current && job->succeeded && !job->cancel &&
+    BOOL apply = current && job->succeeded &&
+        InterlockedCompareExchange(&job->cancel, 0, 0) == 0 &&
         job->view_generation == directory_view_generation &&
-        !home_view && !search_view && !recycle_view &&
-        CompareStringOrdinal(job->path, -1, directory.path, -1, TRUE) == CSTR_EQUAL;
-    if (apply) {
+        (!job->history_navigation ||
+         ExplorerTabsIsNavigationTokenCurrent(tabs, job->history_token)) &&
+        (job->navigation || (!home_view && !search_view && !recycle_view &&
+         CompareStringOrdinal(job->path, -1, directory.path, -1, TRUE) == CSTR_EQUAL));
+    if (apply && job->navigation) {
+        if (!apply_directory_navigation(w, job)) {
+            /* Keep the committed tab and the displayed folder unchanged. */
+            if (address_bar)
+                SetWindowTextW(address_bar, directory.path[0] ? directory.path : L"This PC");
+        }
+    } else if (apply) {
         ExplorerFreeDirectory(&directory);
         directory = job->result;
         memset(&job->result, 0, sizeof(job->result));
         set_status("");
         apply_directory_refresh(w, job->selected);
-    } else if (current && !job->cancel && !job->succeeded &&
+    } else if (current && InterlockedCompareExchange(&job->cancel, 0, 0) == 0 && !job->succeeded &&
                job->view_generation == directory_view_generation &&
-               !home_view && !search_view && !recycle_view &&
-               CompareStringOrdinal(job->path, -1, directory.path, -1, TRUE) == CSTR_EQUAL) {
+               (job->navigation || (!home_view && !search_view && !recycle_view &&
+                CompareStringOrdinal(job->path, -1, directory.path, -1, TRUE) == CSTR_EQUAL))) {
         char message[96];
-        snprintf(message, sizeof(message), "Could not refresh the folder (error %lu)",
+        snprintf(message, sizeof(message), job->navigation
+                 ? "Could not open the folder (error %lu)"
+                 : "Could not refresh the folder (error %lu)",
                  (unsigned long)job->result.error);
         set_status(message);
     }
+    if (job->history_navigation)
+        ExplorerTabsCancelHistoryNavigation(tabs, job->history_token);
     ExplorerFreeDirectory(&job->result);
     HeapFree(GetProcessHeap(), 0, job);
     if (current && pending_directory_refresh) {
@@ -3031,6 +3164,8 @@ static BOOL tab_navigate(void *context, LPCWSTR path)
         return show_home((HWND)context);
     if (CompareStringOrdinal(path, -1, EXPLORER_RECYCLE_PATH, -1, TRUE) == CSTR_EQUAL)
         return show_recycle_bin((HWND)context);
+    if (tabs_initializing)
+        return begin_directory_navigation((HWND)context, path, FALSE);
     return show_directory((HWND)context, path);
 }
 
@@ -3042,25 +3177,26 @@ static BOOL breadcrumb_navigate(void *context, LPCWSTR path)
 static bool navigate(HWND w, const WCHAR *path, bool remember)
 {
     BOOL result;
-    if (remember) result = ExplorerTabsNavigate(tabs, path);
+    if (CompareStringOrdinal(path, -1, EXPLORER_HOME_PATH, -1, TRUE) == CSTR_EQUAL)
+        result = remember ? ExplorerTabsNavigate(tabs, path) : show_home(w);
     else if (CompareStringOrdinal(path, -1, EXPLORER_RECYCLE_PATH, -1, TRUE) == CSTR_EQUAL)
-        result = show_recycle_bin(w);
-    else result = show_directory(w, path);
+        result = remember ? ExplorerTabsNavigate(tabs, path) : show_recycle_bin(w);
+    else if (remember)
+        result = begin_directory_navigation(w, path, TRUE);
+    else result = begin_directory_navigation(w, path, FALSE);
     update_command_bar();
     return result != FALSE;
 }
 
 static void back(HWND w)
 {
-    (void)w;
-    ExplorerTabsBack(tabs);
+    begin_history_navigation(w, FALSE);
     update_command_bar();
 }
 
 static void forward(HWND w)
 {
-    (void)w;
-    ExplorerTabsForward(tabs);
+    begin_history_navigation(w, TRUE);
     update_command_bar();
 }
 
@@ -4000,7 +4136,9 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             return -1;
         }
         if (!create_breadcrumb(w) || !create_preview_panel(w) || !create_view_switch_bar(w)) return -1;
+        tabs_initializing = TRUE;
         tabs = ExplorerTabsCreate(w, GetModuleHandleW(NULL), startup_tab_path, tab_navigate, w);
+        tabs_initializing = FALSE;
         if (!tabs) return -1;
         fonts(w);
         if (status_bar.window) SendMessageW(status_bar.window, WM_SETFONT, (WPARAM)font, FALSE);
@@ -4287,6 +4425,10 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     case WM_THEMECHANGED:
     case WM_SYSCOLORCHANGE: {
         LRESULT result = DefWindowProcW(w, msg, wp, lp);
+        if (msg == WM_THEMECHANGED) {
+            ExplorerFileIconCacheReset();
+            populate_file_list();
+        }
         refresh_system_surface_colors(w);
         return result;
     }
@@ -4423,7 +4565,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         cancel_directory_refresh();
         if (active_directory_job) {
             ExplorerDirectoryJob *job = active_directory_job;
-            job->cancel = TRUE;
+            InterlockedExchange(&job->cancel, TRUE);
             WaitForSingleObject(job->thread, INFINITE);
             MSG queued;
             while (PeekMessageW(&queued, w, WM_EXPLORER_DIRECTORY_DONE,
@@ -4480,6 +4622,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         }
         if (file_images) { ImageList_Destroy(file_images); file_images = NULL; }
         if (file_large_images) { ImageList_Destroy(file_large_images); file_large_images = NULL; }
+        ExplorerFileIconCacheReset();
         if (command_images) { ImageList_Destroy(command_images); command_images = NULL; }
         if (search_icon_window) {
             SendMessageW(search_icon_window, STM_SETICON, 0, 0);
@@ -4518,21 +4661,39 @@ int main(void)
         if (CompareStringOrdinal(argv[1], -1, EXPLORER_RECYCLE_PATH, -1, TRUE) == CSTR_EQUAL) {
             lstrcpynW(startup_tab_path, EXPLORER_RECYCLE_PATH, MAX_PATH);
             loaded = TRUE;
+        } else if (CompareStringOrdinal(argv[1], -1, EXPLORER_HOME_PATH, -1, TRUE) == CSTR_EQUAL) {
+            lstrcpynW(startup_tab_path, EXPLORER_HOME_PATH, MAX_PATH);
+            loaded = TRUE;
         } else {
-            loaded = ExplorerReadDirectory(&directory, argv[1]);
-            if (loaded) lstrcpynW(startup_tab_path, directory.path, MAX_PATH);
+            WCHAR resolved[MAX_PATH];
+            DWORD length = GetFullPathNameW(argv[1], ARRAYSIZE(resolved), resolved, NULL);
+            DWORD attributes = length && length < ARRAYSIZE(resolved)
+                ? GetFileAttributesW(resolved) : INVALID_FILE_ATTRIBUTES;
+            loaded = attributes != INVALID_FILE_ATTRIBUTES &&
+                     (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            if (loaded) {
+                lstrcpynW(startup_tab_path, resolved, MAX_PATH);
+                lstrcpynW(directory.path, resolved, MAX_PATH);
+            }
         }
     } else {
-        loaded = SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_DESKTOPDIRECTORY, NULL, 0,
-                                             startup_tab_path)) &&
-                 ExplorerReadDirectory(&directory, startup_tab_path);
+        HRESULT desktop_result = SHGetFolderPathW(NULL, CSIDL_DESKTOPDIRECTORY, NULL, 0,
+                                                   startup_tab_path);
+        DWORD desktop_attributes = SUCCEEDED(desktop_result)
+            ? GetFileAttributesW(startup_tab_path) : INVALID_FILE_ATTRIBUTES;
+        loaded = desktop_attributes != INVALID_FILE_ATTRIBUTES &&
+                 (desktop_attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
         if (!loaded) {
             lstrcpynW(startup_tab_path, L"C:\\Desktop", MAX_PATH);
-            loaded = ExplorerReadDirectory(&directory, startup_tab_path);
+            DWORD attributes = GetFileAttributesW(startup_tab_path);
+            loaded = attributes != INVALID_FILE_ATTRIBUTES &&
+                     (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
         }
         if (!loaded) {
             startup_tab_path[0] = 0;
-            loaded = ExplorerReadDirectory(&directory, L"");
+            loaded = TRUE;
+        } else {
+            lstrcpynW(directory.path, startup_tab_path, MAX_PATH);
         }
     }
     if (argv) LocalFree(argv);

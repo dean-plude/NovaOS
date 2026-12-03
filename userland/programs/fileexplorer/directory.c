@@ -1,6 +1,21 @@
 #include "directory.h"
 #include <stdlib.h>
 #include <string.h>
+#include <wctype.h>
+
+#define EXPLORER_TYPE_CACHE_LIMIT 128
+#define EXPLORER_TYPE_EXTENSION_CAPACITY 64
+
+typedef struct ExplorerTypeCacheEntry {
+    WCHAR extension[EXPLORER_TYPE_EXTENSION_CAPACITY];
+    WCHAR name[80];
+    BOOL directory;
+    ULONGLONG used;
+} ExplorerTypeCacheEntry;
+
+static SRWLOCK type_cache_lock = SRWLOCK_INIT;
+static ExplorerTypeCacheEntry type_cache[EXPLORER_TYPE_CACHE_LIMIT];
+static ULONGLONG type_cache_clock;
 #include <wchar.h>
 #include <shellapi.h>
 
@@ -98,16 +113,77 @@ static bool append_entry(ExplorerDirectory *directory, const ExplorerEntry *entr
     return true;
 }
 
+static bool cancellation_requested(const volatile LONG *cancel)
+{
+    return cancel && InterlockedCompareExchange((LONG volatile *)cancel, 0, 0) != 0;
+}
+
 static void set_type_name(ExplorerEntry *entry, const WCHAR *path)
 {
+    WCHAR extension[EXPLORER_TYPE_EXTENSION_CAPACITY] = L"";
+    BOOL is_directory = (entry->attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    const WCHAR *separator = path ? wcsrchr(path, L'\\') : NULL;
+    const WCHAR *slash = path ? wcsrchr(path, L'/') : NULL;
+    if (!separator || (slash && slash > separator)) separator = slash;
+    const WCHAR *suffix = path ? wcsrchr(path, L'.') : NULL;
+    if (!is_directory && suffix && (!separator || suffix > separator)) {
+        SIZE_T length = wcslen(suffix);
+        if (length >= ARRAYSIZE(extension)) {
+            suffix = NULL;
+        } else {
+            for (SIZE_T i = 0; i <= length; ++i)
+                extension[i] = (WCHAR)towlower(suffix[i]);
+        }
+    }
+
+    if (path && (is_directory || !suffix || wcslen(suffix) < ARRAYSIZE(extension))) {
+        AcquireSRWLockExclusive(&type_cache_lock);
+        for (SIZE_T i = 0; i < ARRAYSIZE(type_cache); ++i) {
+            ExplorerTypeCacheEntry *cached = &type_cache[i];
+            if (cached->used && cached->directory == is_directory &&
+                !lstrcmpiW(cached->extension, extension)) {
+                cached->used = ++type_cache_clock;
+                lstrcpynW(entry->type_name, cached->name, ARRAYSIZE(entry->type_name));
+                ReleaseSRWLockExclusive(&type_cache_lock);
+                return;
+            }
+        }
+        ReleaseSRWLockExclusive(&type_cache_lock);
+    }
+
     SHFILEINFOW info = {0};
+    WCHAR type_name[80] = L"";
     if (path && SHGetFileInfoW(path, entry->attributes, &info, sizeof(info),
-            SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES) && info.szTypeName[0]) {
-        wcsncpy(entry->type_name, info.szTypeName,
-            sizeof(entry->type_name) / sizeof(entry->type_name[0]) - 1);
-    } else {
-        wcscpy(entry->type_name,
-            (entry->attributes & FILE_ATTRIBUTE_DIRECTORY) ? L"File folder" : L"File");
+            SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES) && info.szTypeName[0])
+        lstrcpynW(type_name, info.szTypeName, ARRAYSIZE(type_name));
+    if (!type_name[0])
+        lstrcpynW(type_name, is_directory ? L"File folder" : L"File", ARRAYSIZE(type_name));
+    lstrcpynW(entry->type_name, type_name, ARRAYSIZE(entry->type_name));
+
+    if (path && (is_directory || !suffix || wcslen(suffix) < ARRAYSIZE(extension))) {
+        AcquireSRWLockExclusive(&type_cache_lock);
+        SIZE_T victim = 0;
+        ULONGLONG oldest = ~(ULONGLONG)0;
+        for (SIZE_T i = 0; i < ARRAYSIZE(type_cache); ++i) {
+            ExplorerTypeCacheEntry *cached = &type_cache[i];
+            if (cached->used && cached->directory == is_directory &&
+                !lstrcmpiW(cached->extension, extension)) {
+                victim = i;
+                oldest = 0;
+                break;
+            }
+            if (!cached->used) { victim = i; oldest = 0; }
+            else if (oldest && cached->used < oldest) {
+                oldest = cached->used;
+                victim = i;
+            }
+        }
+        ExplorerTypeCacheEntry *cached = &type_cache[victim];
+        lstrcpynW(cached->extension, extension, ARRAYSIZE(cached->extension));
+        lstrcpynW(cached->name, type_name, ARRAYSIZE(cached->name));
+        cached->directory = is_directory;
+        cached->used = ++type_cache_clock;
+        ReleaseSRWLockExclusive(&type_cache_lock);
     }
 }
 
@@ -127,7 +203,7 @@ static DWORD last_error_or(DWORD fallback)
 }
 
 static bool read_drives(ExplorerDirectory *directory, DWORD *error,
-                        const volatile BOOL *cancel)
+                        const volatile LONG *cancel)
 {
     DWORD length = GetLogicalDriveStringsW(0, NULL);
     if (!length) {
@@ -146,7 +222,7 @@ static bool read_drives(ExplorerDirectory *directory, DWORD *error,
     }
     SIZE_T capacity = 0;
     for (const WCHAR *drive = drives; *drive; drive += wcslen(drive) + 1) {
-        if (cancel && *cancel) { *error = ERROR_CANCELLED; return false; }
+        if (cancellation_requested(cancel)) { *error = ERROR_CANCELLED; return false; }
         ExplorerEntry entry = { .attributes = FILE_ATTRIBUTE_DIRECTORY };
         wcscpy(entry.name, drive);
         set_type_name(&entry, drive);
@@ -166,7 +242,7 @@ static bool read_drives(ExplorerDirectory *directory, DWORD *error,
 }
 
 static bool read_folder(ExplorerDirectory *directory, const WCHAR *path, DWORD *error,
-                        const volatile BOOL *cancel)
+                        const volatile LONG *cancel)
 {
     DWORD length = GetFullPathNameW(path, MAX_PATH, directory->path, NULL);
     if (!length) {
@@ -205,7 +281,7 @@ static bool read_folder(ExplorerDirectory *directory, const WCHAR *path, DWORD *
     SIZE_T capacity = 0;
     DWORD scan_error = ERROR_SUCCESS;
     do {
-        if (cancel && *cancel) { scan_error = ERROR_CANCELLED; break; }
+        if (cancellation_requested(cancel)) { scan_error = ERROR_CANCELLED; break; }
         if (!wcscmp(data.cFileName, L".") || !wcscmp(data.cFileName, L"..")) continue;
         ExplorerEntry entry = {
             .attributes = data.dwFileAttributes,
@@ -236,7 +312,7 @@ static bool read_folder(ExplorerDirectory *directory, const WCHAR *path, DWORD *
 }
 
 bool ExplorerReadDirectoryCancelable(ExplorerDirectory *directory, const WCHAR *path,
-                                     const volatile BOOL *cancel)
+                                     const volatile LONG *cancel)
 {
     if (!directory) return false;
     ExplorerDirectory next = {0};

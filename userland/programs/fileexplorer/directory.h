@@ -26,7 +26,7 @@ typedef struct {
 bool ExplorerReadDirectory(ExplorerDirectory *directory, const WCHAR *path);
 /* As above, but stop scanning promptly when cancel becomes nonzero. */
 bool ExplorerReadDirectoryCancelable(ExplorerDirectory *directory, const WCHAR *path,
-                                     const volatile BOOL *cancel);
+                                     const volatile LONG *cancel);
 /* Re-enumerate the current location. On failure, the prior listing remains intact. */
 bool ExplorerRefreshDirectory(ExplorerDirectory *directory);
 void ExplorerFreeDirectory(ExplorerDirectory *directory);

@@ -39,8 +39,14 @@ from_cache() {
     # broken package for the moment; it is upgraded from the same set and both are configured.
     timeout 600 sudo DEBIAN_FRONTEND=noninteractive dpkg --auto-deconfigure -i "$cache"/*.deb >/dev/null
 }
+# The cached .debs are only what the runner that saved them lacked: a runner without a dependency
+# that one had (libpmem1 and librdmacm1t64 for qemu-system-x86, 12-03) leaves qemu unconfigured, and
+# apt asked for the profile's packages then refuses ("not going to be installed"). So apt first
+# finishes what dpkg left (install -f with no packages, as apt itself suggests), then installs the rest.
 apt_install() {
     timeout 300 sudo apt-get "${apt_opts[@]}" update &&
+        timeout 600 sudo DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" install -y -f \
+            --no-install-recommends &&
         timeout 600 sudo DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" install -y -f \
             --no-install-recommends "${base[@]}"
 }

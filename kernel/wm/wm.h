@@ -205,6 +205,10 @@ void WmSnap(WND *w, int where);
  * gets the button's release.  false: the button is up or another window
  * has it. */
 bool WmBeginMoveSize(WND *w, int edges);
+/* What the user is doing to @w with the mouse now: 0 nothing, 1 moving it
+ * by its title bar (or the program's, WmBeginMoveSize), or 16 plus the
+ * edges above when resizing it by its border. */
+int WmMoveSizeOf(const WND *w);
 /* Win+D: minimize every window, or bring back the ones it minimized. */
 void WmShowDesktopToggle(void);
 /* The topmost shown window at (x, y), or NULL; *caption tells whether the

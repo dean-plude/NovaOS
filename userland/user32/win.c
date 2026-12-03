@@ -764,6 +764,34 @@ void update_kernel_rect(Wnd *w)
     if (w->kid) dpi_check(w, NULL);                         /* moved to a monitor of another DPI */
 }
 
+/* The desktop began moving or resizing the window with the mouse (@state:
+ * 1 moving, 16 plus its edges resizing), or ended it (0): the program is
+ * told as Windows tells it from its move/size loop (WM_ENTERSIZEMOVE,
+ * WM_EXITSIZEMOVE), which programs use to know a drag is under way
+ * (WinForms' ResizeBegin and ResizeEnd) */
+void top_movesize(Wnd *w, int state)
+{
+    if (!w || w->parent) return;
+    if (state && !w->movesize) {
+        w->movesize = state;
+        send_msg(w, WM_ENTERSIZEMOVE, 0, 0);
+    } else if (state) {
+        w->movesize = state;
+    } else if (w->movesize) {
+        w->movesize = 0;
+        send_msg(w, WM_EXITSIZEMOVE, 0, 0);
+    }
+}
+
+/* WM_SIZING's edge for the desktop's edges (1 left, 2 right, 4 top, 8 bottom) */
+static WPARAM sizing_edge(int edges)
+{
+    int h = (edges & 1) ? WMSZ_LEFT : (edges & 2) ? WMSZ_RIGHT : 0;
+    if (edges & 4) return h ? WMSZ_TOP + h : WMSZ_TOP;          /* WMSZ_TOPLEFT, WMSZ_TOPRIGHT */
+    if (edges & 8) return h ? WMSZ_BOTTOM + h : WMSZ_BOTTOM;    /* WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT */
+    return h;
+}
+
 /* The desktop moved, resized, minimized or maximized the window */
 void top_sync_from_kernel(Wnd *w, int sized)
 {
@@ -798,6 +826,17 @@ void top_sync_from_kernel(Wnd *w, int sized)
             p.flags |= 0x1000;                                                                /* SWP_NOCLIENTSIZE */
         send_msg(w, WM_WINDOWPOSCHANGED, 0, (LPARAM)&p);
         if (resized && W_quiet(p.hwnd)) wnd_size_limits(w);
+    }
+    if (w->movesize && !w->minimized && !w->maximized && !EqualRect(&old, &w->rect) && W_quiet(w->h)) {
+        /* while the user drags it: the program may change the rectangle
+         * (WM_SIZING, WM_MOVING), as players keep a picture's shape;
+         * Windows asks before it moves the window, the desktop has moved it
+         * already, so a changed one is the window's next place */
+        RECT want = w->rect;
+        if (w->movesize & 16) send_msg(w, WM_SIZING, sizing_edge(w->movesize & 15), (LPARAM)&want);
+        else send_msg(w, WM_MOVING, 0, (LPARAM)&want);
+        if (W_quiet(w->h) && !EqualRect(&want, &w->rect) && want.right > want.left && want.bottom > want.top)
+            wnd_set_pos(w, NULL, want.left, want.top, want.right - want.left, want.bottom - want.top, SWP_NOZORDER | SWP_NOACTIVATE);
     }
     embeds_follow();                                        /* (other processes' windows embedded in ours) */
 }

@@ -444,11 +444,12 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   64- and 32-bit), `sizetest` (resizing a window by its border keeps to
   the program's WM_GETMINMAXINFO limits: the desktop's border to the
   right and down, then back, a limit the program changes, and a
-  program's own left border), `wvstarttest` (COM's apartment in the TEB,
-  TerminateProcess on itself, FLS slots and the functions the WebView2
-  runtime's browser process calls), `xpwin` (windows of different
-  processes: SetParent, SetWindowPos, ShowWindow and messages across
-  processes, GetDC on another process's window; 64- and 32-bit),
+  program's own left border; the program told of each move and resize,
+  and a size it changes in WM_SIZING), `wvstarttest` (COM's apartment in
+  the TEB, TerminateProcess on itself, FLS slots and the functions the
+  WebView2 runtime's browser process calls), `xpwin` (windows of
+  different processes: SetParent, SetWindowPos, ShowWindow and messages
+  across processes, GetDC on another process's window; 64- and 32-bit),
   `dcomptest` (Direct3D without a GPU as Chromium's software compositor
   uses it: the Basic Render Driver adapter, a WARP device,
   DirectComposition showing a swap chain, dirty-rectangle presents, a

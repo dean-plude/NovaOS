@@ -749,6 +749,14 @@ static void size_limits(const WND *w, int *lo_w, int *lo_h, int *hi_w, int *hi_h
 
 static int clamp_len(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
+int WmMoveSizeOf(const WND *w)
+{
+    if (!w) return 0;
+    if (g_drag == w) return 1;
+    if (g_resize == w) return 16 | g_resize_edges;
+    return 0;
+}
+
 bool WmBeginMoveSize(WND *w, int edges)
 {
     if (!w || !shown(w) || w->popup || !(g_buttons & 1) || g_drag || g_resize || g_press) return false;

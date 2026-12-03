@@ -120,6 +120,7 @@ typedef struct {
     volatile int cw, ch;            /* client size (logical px) */
     /* what the program was last told (gui_tick reports changes) */
     bool        was_active, was_min, was_max;
+    int         was_movesize;  /* WmMoveSizeOf as last told the program (WM_NOVA_MOVESIZE) */
     int         last_x, last_y;
     GuiMsg      q[GUI_QUEUE];
     volatile UINT32 head, tail;
@@ -253,6 +254,7 @@ static GuiWin *win_by_id(UINT32 id)             /* any process's; under g_gui_lo
  * held throughout: it keeps the slots from being freed
  * ----------------------------------------------------------------------- */
 #define WM_NOVA_EMBED   0x03F4  /* user32's u32.h: the window was embedded (wParam: the parent) or let go (0) */
+#define WM_NOVA_MOVESIZE 0x03F5 /* user32's u32.h: the desktop began moving or resizing the window (wParam: WmMoveSizeOf) or ended it (0) */
 #define EMBED_PENDING   16
 
 /* Embeds asked for before the window had a desktop window: they take
@@ -614,6 +616,14 @@ static bool gui_tick(WND *w)
         if (embed_host(g)) embed_place(g);
         else embed_release(g);
     }
+    /* a move or resize by the user begins before the sizes it makes and
+     * ends after them (WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE) */
+    int ms = g->host ? 0 : WmMoveSizeOf(w);
+    if (ms && ms != g->was_movesize) {
+        g->was_movesize = ms;
+        enqueue(g, WM_NOVA_MOVESIZE, (UINT64)ms, 0, 0, 0);
+        any = true;
+    }
     GdiRect cr = WmClientRect(w);
     if (!g->host && !w->minimized && (g->flags & GUI_RESIZABLE)) {
         int nw = cr.w < 1 ? 1 : cr.w > g->maxw ? g->maxw : cr.w;
@@ -636,6 +646,11 @@ static bool gui_tick(WND *w)
     if (cx != g->last_x || cy != g->last_y) {
         g->last_x = cx; g->last_y = cy;
         enqueue(g, WM_MOVE, 0, packxy(cx, cy), 0, 0);
+        any = true;
+    }
+    if (!ms && g->was_movesize) {
+        g->was_movesize = 0;
+        enqueue(g, WM_NOVA_MOVESIZE, 0, 0, 0, 0);
         any = true;
     }
     bool active = w->active && w->visible && !w->minimized;

@@ -92,6 +92,7 @@ void dlg_dpi_changed(Wnd *w, int ok, int nk);   /* dialog.c: a per-monitor v2 di
 BOOL adjust_window_rect(LPRECT r, DWORD style, BOOL menu, DWORD ex, int k);   /* win.c */
 #define WM_NOVA_DROP 0x03FE                     /* from the desktop: a drop from another program (drop.c) */
 #define WM_NOVA_EMBED 0x03F4                    /* from the desktop: another process embedded the window (wParam: the parent) or let it go (0) */
+#define WM_NOVA_MOVESIZE 0x03F5                 /* from the desktop: it began moving (wParam 1) or resizing (16 + edges) the window, or ended it (0) */
 #define FRAME_TITLE 32                          /* the desktop's title bar */
 #define FRAME_BORDER 1
 
@@ -174,6 +175,7 @@ struct Wnd {
     HANDLE    dpi_ctx;              /* the thread's DPI awareness context when it was made */
     INT32     klog[4];              /* DPI-aware: the bitmap rectangle last given the desktop */
     INT32     klim[4];              /* the size limits last given the desktop (wnd_size_limits) */
+    int       movesize;             /* the desktop is moving (1) or resizing (16 + edges) it: WM_ENTERSIZEMOVE was sent */
     HWND      foreign_parent;       /* top-level: another process's window holds it (SetParent there; xproc.c) */
     void     *kback;                /* top-level: the back buffer the desktop was told of (CTL_SET_BACK) */
 };
@@ -225,6 +227,7 @@ int   wnd_visible(Wnd *w);          /* the window and all its ancestors are visi
 void  wnd_calc_client(Wnd *w);      /* WM_NCCALCSIZE for the current rectangle */
 void  wnd_set_pos(Wnd *w, HWND after, int x, int y, int cx, int cy, UINT flags);
 void  top_sync_from_kernel(Wnd *w, int sized);
+void  top_movesize(Wnd *w, int state); /* the desktop began (1 moving, 16 + edges resizing) or ended (0) a drag of it */
 void  update_kernel_rect(Wnd *w);
 void  default_nc_calc(Wnd *w, RECT *r);
 void  wnd_move_size(Wnd *w, int edges); /* the desktop moves (0) or resizes it with the held mouse (defwnd.c) */

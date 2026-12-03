@@ -5,7 +5,7 @@
 #include <winsec.h>
 #include <winternl.h>
 #include <wchar.h>
-#include "native_account_picture.h"
+#include "../native_account_picture.h"
 
 __declspec(dllimport) BOOL WINAPI DeleteProfileW(LPCWSTR sid, LPCWSTR profile_path, LPCWSTR computer);
 
@@ -32,7 +32,7 @@ static bool account_draw_photo(GdiRect rect, unsigned slot);
 #define GdiFillCircle account_paint_circle
 #define GdiTextLargeW account_large_width
 #define SETTINGS_ACCOUNTS_DRAW_IMAGE account_draw_photo
-#include "../../kernel/apps/settings_accounts.inc"
+#include "settings_accounts.inc"
 #undef SETTINGS_ACCOUNTS_DRAW_IMAGE
 #undef GdiTextLargeW
 #undef GdiFillCircle

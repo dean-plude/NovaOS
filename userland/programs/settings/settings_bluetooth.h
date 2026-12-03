@@ -5,7 +5,7 @@
 #include <guiddef.h>
 
 #define UiPaintButton paint_ethernet_button
-#include "../../kernel/apps/settings_bluetooth.inc"
+#include "settings_bluetooth.inc"
 #undef UiPaintButton
 
 typedef enum { BT_REFRESH, BT_SCAN, BT_PAIR, BT_REMOVE } BluetoothAction;

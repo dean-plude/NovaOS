@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <wchar.h>
 #include <ws2tcpip.h>
-#include "../../include/nova_tcpip_config.h"
+#include "../../../include/nova_tcpip_config.h"
 
 typedef struct {
     struct sockaddr *address;

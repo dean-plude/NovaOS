@@ -8,7 +8,7 @@ SHSTDAPI_(BOOL) IsUserAnAdmin(void);
 
 #define NETWORK_PROMPT_RECT SETTINGS_RECT
 #define UiPaintButton paint_ethernet_button
-#include "../../kernel/apps/network_prompt_view.h"
+#include "network_prompt_view.h"
 #undef UiPaintButton
 #undef NETWORK_PROMPT_RECT
 

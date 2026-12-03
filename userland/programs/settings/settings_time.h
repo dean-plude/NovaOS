@@ -3,7 +3,7 @@
 
 #define SETTINGS_TIME_BUTTON(rect, label) recovery_button(rect, label, true)
 #define SETTINGS_TIME_VALUE_ROW system_value
-#include "../../kernel/apps/settings_time.inc"
+#include "settings_time.inc"
 #undef SETTINGS_TIME_BUTTON
 #undef SETTINGS_TIME_VALUE_ROW
 

@@ -263,7 +263,7 @@ void AppLaunch(AppId id)
     case APP_TERMINAL: launch_terminal(NULL, NULL); break;
     case APP_EXPLORER: ExplorerOpen(NULL); break;
     case APP_NOTEPAD:  open_notepad(NULL); break;
-    case APP_SETTINGS: SettingsOpen(); break;
+    case APP_SETTINGS: launch_independent_app(APP_SETTINGS, NULL); break;
     case APP_CALENDAR: CalendarOpen(); break;
     case APP_NETSURF:  netsurf_launch(); break;
     case APP_FIREFOX:  firefox_launch(); break;

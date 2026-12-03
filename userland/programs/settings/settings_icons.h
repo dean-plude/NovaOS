@@ -1,12 +1,12 @@
 /* Discover, preview, install and select the desktop icon sets. */
 #pragma once
 
-#include "explorer/icon_set.h"
+#include "../explorer/icon_set.h"
 #include <wchar.h>
 
 #define NOVA_SETTINGS_ICON_WIN32
 #define UiPaintButton paint_ethernet_button
-#include "../../kernel/apps/settings_icons.inc"
+#include "settings_icons.inc"
 #undef UiPaintButton
 #undef NOVA_SETTINGS_ICON_WIN32
 

@@ -13,7 +13,7 @@ static void firewall_circle(int x, int y, int radius, GdiColor color)
 #define GdiFillCircle firewall_circle
 #define UiPaintButton paint_ethernet_button
 #define UI_ACCENT_BG GDI_C(0x00, 0x5a, 0x9e)
-#include "../../kernel/apps/settings_firewall.inc"
+#include "settings_firewall.inc"
 #undef UI_ACCENT_BG
 #undef UiPaintButton
 #undef GdiFillCircle

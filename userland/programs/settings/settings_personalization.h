@@ -1,7 +1,7 @@
 /* Win32 bindings and state for Settings' Background page. */
 #pragma once
 
-#include "../../include/nova_wallpaper_theme.h"
+#include "../../../include/nova_wallpaper_theme.h"
 #include "../../include/nova_theme.h"
 
 typedef struct GpImage GpImage;

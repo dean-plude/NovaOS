@@ -13,7 +13,7 @@ static void printer_button(GdiRect rect, const char *label, bool primary)
     GdiTextCenter(rect.x, rect.y + (rect.h - GDI_FONT_H) / 2, rect.w, label, RGB(0, 0, 0));
 }
 
-#include "../../kernel/apps/settings_printers.inc"
+#include "settings_printers.inc"
 #undef SETTINGS_PRINTER_BUTTON
 #undef SETTINGS_PRINTER_ERROR
 

@@ -1,7 +1,7 @@
 /* Installed apps is per user. The deployment tool owns package removal. */
 #define RECT SETTINGS_RECT
 #define UiPaintButton paint_ethernet_button
-#include "../../kernel/apps/settings_apps_body.inc"
+#include "settings_apps_body.inc"
 #undef UiPaintButton
 #undef RECT
 

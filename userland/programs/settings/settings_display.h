@@ -2,7 +2,7 @@
 #pragma once
 
 #include <shellscalingapi.h>
-#include "../../kernel/apps/settings_display_layout.h"
+#include "settings_display_layout.h"
 
 typedef struct {
     HMONITOR handle;

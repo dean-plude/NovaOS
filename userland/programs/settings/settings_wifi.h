@@ -5,7 +5,7 @@
 #include <wlanapi.h>
 
 #define UiPaintButton paint_ethernet_button
-#include "../../kernel/apps/settings_wifi.inc"
+#include "settings_wifi.inc"
 #undef UiPaintButton
 
 #define SETTINGS_WIFI_EVENT (WM_APP + 0x30)

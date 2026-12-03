@@ -174,7 +174,7 @@ struct Wnd {
     int       kframe;               /* top-level: the frame the desktop draws (frame_flags; -1 a popup) */
     HANDLE    dpi_ctx;              /* the thread's DPI awareness context when it was made */
     INT32     klog[4];              /* DPI-aware: the bitmap rectangle last given the desktop */
-    INT32     klim[4];              /* the size limits last given the desktop (wnd_size_limits) */
+    INT32     klim[8];              /* the size limits last given the desktop (wnd_size_limits) */
     int       movesize;             /* the desktop is moving (1) or resizing (16 + edges) it: WM_ENTERSIZEMOVE was sent */
     HWND      foreign_parent;       /* top-level: another process's window holds it (SetParent there; xproc.c) */
     void     *kback;                /* top-level: the back buffer the desktop was told of (CTL_SET_BACK) */

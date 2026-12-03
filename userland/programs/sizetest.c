@@ -21,6 +21,8 @@
  * when it begins, WM_SIZING (with the edge) or WM_MOVING as the window
  * changes, WM_EXITSIZEMOVE after the last change; a rectangle the program
  * changes in WM_SIZING is where the window ends up.
+ * Maximized, a window is as large as the program allows: no more than
+ * ptMaxTrackSize, or ptMaxSize at ptMaxPosition in the work area.
  */
 #include <windows.h>
 #include <stdio.h>
@@ -42,6 +44,7 @@ static void check(int ok, const char *what, ...)
 }
 
 static POINT g_min = { 500, 350 }, g_max = { 760, 480 };     /* the program's limits */
+static POINT g_maxsize, g_maxpos;           /* ... maximized (0: Windows' default) */
 static int g_minmax;                        /* WM_GETMINMAXINFO's */
 static int g_released;                      /* the button's release reached the program */
 static int g_done;                          /* the self-test pressed F9: the drag is over */
@@ -61,6 +64,7 @@ static LRESULT CALLBACK limited_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         MINMAXINFO *mm = (MINMAXINFO *)lp;
         mm->ptMinTrackSize = g_min;
         mm->ptMaxTrackSize = g_max;
+        if (g_maxsize.x) { mm->ptMaxSize = g_maxsize; mm->ptMaxPosition = g_maxpos; }
         g_minmax++;
         return 0;
     }
@@ -239,6 +243,45 @@ int main(void)
     check(g_released > 0, "... and the program got the release (%d)", g_released);
     check(g_enter == 1 && g_exit == 1 && g_edge == WMSZ_LEFT, "... and was told the resize by its left edge began and ended (%d, %d, edge %d)",
           g_enter, g_exit, g_edge);
+    DestroyWindow(h);
+
+    /* ---- maximized ---- */
+    RECT wa;
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    g_min.x = 300; g_min.y = 200;
+    g_max.x = 700; g_max.y = 450;
+    h = make(L"sizetest max", limited_proc, L"Maximized", 80, 80, 500, 360);
+    ShowWindow(h, SW_SHOW);
+    front(h);
+    ShowWindow(h, SW_MAXIMIZE);
+    PUMP_UNTIL(0, 300);
+    size_of(h, &r, &cx, &cy);
+    check(IsZoomed(h) && cx == 700 && cy == 450 && r.left == wa.left && r.top == wa.top,
+          "maximized, a window that may be at most 700 x 450 is that, at the work area's corner (%d x %d at %ld, %ld)", cx, cy,
+          (long)r.left, (long)r.top);
+    ShowWindow(h, SW_RESTORE);
+    PUMP_UNTIL(0, 300);
+    size_of(h, &r, &cx, &cy);
+    check(!IsZoomed(h) && cx == 500 && cy == 360, "restored, 500 x 360 again (%d x %d)", cx, cy);
+    g_max.x = 2000; g_max.y = 2000;
+    g_maxsize.x = 400; g_maxsize.y = 300;
+    g_maxpos.x = 20; g_maxpos.y = 10;
+    ShowWindow(h, SW_MAXIMIZE);
+    PUMP_UNTIL(0, 300);
+    size_of(h, &r, &cx, &cy);
+    check(IsZoomed(h) && cx == 400 && cy == 300 && r.left == wa.left + 20 && r.top == wa.top + 10,
+          "... one whose ptMaxSize is 400 x 300 at 20, 10 is that (%d x %d at %ld, %ld)", cx, cy, (long)(r.left - wa.left),
+          (long)(r.top - wa.top));
+    ShowWindow(h, SW_RESTORE);
+    PUMP_UNTIL(0, 300);
+    g_maxsize.x = g_maxsize.y = 0;
+    g_max.x = GetSystemMetrics(SM_CXMAXTRACK); g_max.y = GetSystemMetrics(SM_CYMAXTRACK);
+    ShowWindow(h, SW_MAXIMIZE);
+    PUMP_UNTIL(0, 300);
+    size_of(h, &r, &cx, &cy);
+    check(IsZoomed(h) && cx >= wa.right - wa.left - 16 && cy >= wa.bottom - wa.top - 16,
+          "... and one with Windows' defaults fills the work area (%d x %d of %ld x %ld)", cx, cy, (long)(wa.right - wa.left),
+          (long)(wa.bottom - wa.top));
     DestroyWindow(h);
 
     printf("sizetest: %d passed, %d failed\n", g_pass, g_fail);

@@ -422,6 +422,23 @@ static bool tileable(const WND *w)
 
 static void clamp_to_work(WND *w);
 
+/* Where a window maximized in work area @a goes: all of it, or as much as
+ * the program allows (WM_GETMINMAXINFO's ptMaxSize and ptMaxTrackSize), at
+ * its place in it (ptMaxPosition) */
+static GdiRect max_frame(const WND *w, GdiRect a)
+{
+    GdiRect f = a;
+    if (w->maxz_w > 0 && w->maxz_w < a.w) {
+        f.w = w->maxz_w;
+        f.x = a.x + (w->maxz_x < 0 ? 0 : w->maxz_x > a.w - f.w ? a.w - f.w : w->maxz_x);
+    }
+    if (w->maxz_h > 0 && w->maxz_h < a.h) {
+        f.h = w->maxz_h;
+        f.y = a.y + (w->maxz_y < 0 ? 0 : w->maxz_y > a.h - f.h ? a.h - f.h : w->maxz_y);
+    }
+    return f;
+}
+
 static void snap_in(WND *w, int where, GdiRect a);
 
 void WmSnap(WND *w, int where)
@@ -444,7 +461,7 @@ static void snap_in(WND *w, int where, GdiRect a)
     }
     if (!tiled) w->restore = w->frame;
     if (where == WM_SNAP_MAX) {
-        w->frame = a;
+        w->frame = max_frame(w, a);
         w->maximized = true;
         w->snapped = false;
     } else {
@@ -1468,7 +1485,7 @@ void WmDisplayChanged(int old_w, int old_h, int old_s)
         if (!g_used[i]) continue;
         WND *w = &g_windows[i];
         GdiRect a = WmWorkAreaFor(w->frame);           /* its monitor, in the new layout */
-        if (w->maximized) { w->frame = a; continue; }
+        if (w->maximized) { w->frame = max_frame(w, a); continue; }
         if (w->snapped) { w->frame = w->restore; w->snapped = false; }
         if (w->wanted.w) {
             if (memcmp(&w->frame, &w->shrunk, sizeof(GdiRect))) w->wanted.w = 0;   /* moved since */

@@ -445,52 +445,53 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   the program's WM_GETMINMAXINFO limits: the desktop's border to the
   right and down, then back, a limit the program changes, and a
   program's own left border; the program told of each move and resize,
-  and a size it changes in WM_SIZING), `wvstarttest` (COM's apartment in
-  the TEB, TerminateProcess on itself, FLS slots and the functions the
-  WebView2 runtime's browser process calls), `xpwin` (windows of
-  different processes: SetParent, SetWindowPos, ShowWindow and messages
-  across processes, GetDC on another process's window; 64- and 32-bit),
-  `dcomptest` (Direct3D without a GPU as Chromium's software compositor
-  uses it: the Basic Render Driver adapter, a WARP device,
-  DirectComposition showing a swap chain, dirty-rectangle presents, a
-  GPU process's window parented in another process's; 64- and 32-bit),
-  `schanneltest stores` (a certificate found through a collection of
-  collections, a root's extended key usages, and
-  `InternetGetConnectedState` offline without a network; 64- and
-  32-bit), driver packages staged in the driver store and published as
-  oemN.inf from a program (`DiInstallDriver`, `SetupCopyOEMInf`), with
-  `pnputil` and from an MSI (`drvtest exe`, `zip`, `msi`),
-  `imgsharetest` (a second process of a running program shares its image
-  pages from the image cache; 64- and 32-bit; a commit of 15/16 of the
-  RAM), `chkstktest` (ntdll's stack probe, `__chkstk` on x64 and
-  `_chkstk` on x86, and its half-precision conversions, which LLVM's JIT
-  in Mesa looks up), `avxtest` (the AVX state: CPUID's OSXSAVE, AVX and
-  F16C and XCR0 as the kernel sets them, YMM0-15 kept across context
-  switches, in an exception's `CONTEXT_XSTATE` and through `NtContinue`,
-  and read from a suspended thread by `GetThreadContext`), `tpwaittest`
-  (thread-pool waits: a wait calls back once per signal or on its
-  timeout, a callback sets its own wait again, setting a wait never
-  waits for a running callback, cancelling and closing from a callback;
-  64- and 32-bit), Task Manager opened with Ctrl+Shift+Esc: `winhello`
-  listed, selected by typing its name and ended with Delete; the
-  Performance, Details and Services views, `evtlogtest` (ReportEvent,
-  ReadEventLog, EvtQuery/EvtRender/EvtSubscribe/EvtExportLog; the boot,
-  service, driver-failure and crash events) and Event Viewer from the
-  Start menu finding its event, Calculator (Windows Calculator's
-  CalcManager engine) from the Start menu: Standard, Scientific
-  (precedence, x^y, 25!) and Programmer (hexadecimal, AND) answers to
-  typed expressions, `dostest` (MS-DOS 4.00 boots in a console window on
-  ntvdm.exe's real-mode CPU and BIOS: COMMAND.COM's prompt, VER and DIR,
-  F12 gives the screen back; a DOS .COM run from cmd by name and a DOS
-  .EXE from CreateProcess read and write files on drive C: and return
-  their exit code; the DOS game bootRogue draws its dungeon straight
-  into video memory, takes arrow keys and ends on Esc), `kmttest` (the
-  WDDM graphics kernel's D3DKMT* calls on NovaOS's Basic Render adapter,
-  step 3 of docs/design/intel-gpu.md: adapters by LUID, devices,
-  allocations counted as video memory and mapped by `D3DKMTLock2`,
-  monitored fences signalled and waited on from the CPU, with an event
-  or another thread; again as a 32-bit program, its structures rebuilt
-  in their x64 layouts by gdi32), `accounttest` (local accounts:
+  and a size it changes in WM_SIZING; the largest size maximized),
+  `wvstarttest` (COM's apartment in the TEB, TerminateProcess on itself,
+  FLS slots and the functions the WebView2 runtime's browser process
+  calls), `xpwin` (windows of different processes: SetParent,
+  SetWindowPos, ShowWindow and messages across processes, GetDC on
+  another process's window; 64- and 32-bit), `dcomptest` (Direct3D
+  without a GPU as Chromium's software compositor uses it: the Basic
+  Render Driver adapter, a WARP device, DirectComposition showing a swap
+  chain, dirty-rectangle presents, a GPU process's window parented in
+  another process's; 64- and 32-bit), `schanneltest stores` (a
+  certificate found through a collection of collections, a root's
+  extended key usages, and `InternetGetConnectedState` offline without a
+  network; 64- and 32-bit), driver packages staged in the driver store
+  and published as oemN.inf from a program (`DiInstallDriver`,
+  `SetupCopyOEMInf`), with `pnputil` and from an MSI (`drvtest exe`,
+  `zip`, `msi`), `imgsharetest` (a second process of a running program
+  shares its image pages from the image cache; 64- and 32-bit; a commit
+  of 15/16 of the RAM), `chkstktest` (ntdll's stack probe, `__chkstk` on
+  x64 and `_chkstk` on x86, and its half-precision conversions, which
+  LLVM's JIT in Mesa looks up), `avxtest` (the AVX state: CPUID's
+  OSXSAVE, AVX and F16C and XCR0 as the kernel sets them, YMM0-15 kept
+  across context switches, in an exception's `CONTEXT_XSTATE` and
+  through `NtContinue`, and read from a suspended thread by
+  `GetThreadContext`), `tpwaittest` (thread-pool waits: a wait calls
+  back once per signal or on its timeout, a callback sets its own wait
+  again, setting a wait never waits for a running callback, cancelling
+  and closing from a callback; 64- and 32-bit), Task Manager opened with
+  Ctrl+Shift+Esc: `winhello` listed, selected by typing its name and
+  ended with Delete; the Performance, Details and Services views,
+  `evtlogtest` (ReportEvent, ReadEventLog,
+  EvtQuery/EvtRender/EvtSubscribe/EvtExportLog; the boot, service,
+  driver-failure and crash events) and Event Viewer from the Start menu
+  finding its event, Calculator (Windows Calculator's CalcManager
+  engine) from the Start menu: Standard, Scientific (precedence, x^y,
+  25!) and Programmer (hexadecimal, AND) answers to typed expressions,
+  `dostest` (MS-DOS 4.00 boots in a console window on ntvdm.exe's
+  real-mode CPU and BIOS: COMMAND.COM's prompt, VER and DIR, F12 gives
+  the screen back; a DOS .COM run from cmd by name and a DOS .EXE from
+  CreateProcess read and write files on drive C: and return their exit
+  code; the DOS game bootRogue draws its dungeon straight into video
+  memory, takes arrow keys and ends on Esc), `kmttest` (the WDDM
+  graphics kernel's D3DKMT* calls on NovaOS's Basic Render adapter, step
+  3 of docs/design/intel-gpu.md: adapters by LUID, devices, allocations
+  counted as video memory and mapped by `D3DKMTLock2`, monitored fences
+  signalled and waited on from the CPU, with an event or another thread;
+  again as a 32-bit program, its structures rebuilt in their x64 layouts
+  by gdi32), `accounttest` (local accounts:
   NetUserAdd/Enum/GetInfo/SetInfo/ChangePassword/Del, LogonUser refusing
   a wrong password and signing in with the right one, the account's own
   SID, token, profile in C:\Users, HKEY_CURRENT_USER and environment,

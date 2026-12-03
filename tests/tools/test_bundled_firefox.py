@@ -130,6 +130,8 @@ class BundleTests(unittest.TestCase):
 #define MAX_PATH 260
 #define INVALID_FILE_ATTRIBUTES (~0u)
 #define FALSE 0
+#define TRUE 1
+#define FILE_ATTRIBUTE_DIRECTORY 0x00000010
 #define CREATE_SUSPENDED 4
 #define ERROR_FILE_NOT_FOUND 2
 #define ERROR_PATH_NOT_FOUND 3
@@ -151,9 +153,35 @@ static int starts_with(LPCWSTR s, const char *prefix) { while (*prefix) if (*s++
 static int ends_with(LPCWSTR s, const char *suffix) {
     size_t n = strlen(suffix), len = wcslen(s); return len >= n && starts_with(s + len - n, suffix);
 }
-static unsigned wlen(LPCWSTR s) { return wcslen(s); }
+static int wlen(LPCWSTR s) { return (int)wcslen(s); }
 static void wcopy(WCHAR *a, LPCWSTR b) { wcscpy(a, b); }
 static void u2w(const char *s, WCHAR *d, int n) { mbstowcs(d, s, n); }
+static DWORD GetFullPathNameW(LPCWSTR path, DWORD capacity, WCHAR *full, void *part) {
+    (void)part;
+    size_t n = wcslen(path);
+    if (n >= capacity) return (DWORD)n + 1;
+    wcscpy(full, path);
+    return (DWORD)n;
+}
+static BOOL shell_link_command(LPCWSTR file, WCHAR *target, WCHAR *args, int cap, WCHAR *dir) {
+    (void)file; (void)target; (void)args; (void)cap; (void)dir; return FALSE;
+}
+static int append_quoted(WCHAR *line, int offset, int capacity, LPCWSTR argument) {
+    if (offset + 2 >= capacity) return -1;
+    line[offset++] = L'"';
+    while (*argument) {
+        int slashes = 0;
+        while (*argument == L'\\') { ++slashes; ++argument; }
+        if (!*argument || *argument == L'"') slashes *= 2;
+        if (*argument == L'"') ++slashes;
+        if (slashes >= capacity - offset - 2) return -1;
+        while (slashes-- > 0) line[offset++] = L'\\';
+        if (*argument) line[offset++] = *argument++;
+    }
+    line[offset++] = L'"';
+    line[offset] = 0;
+    return offset;
+}
 static DWORD GetFileAttributesW(LPCWSTR p) {
     if (wcsstr(p, L"firefox.exe")) return firefox ? 0 : INVALID_FILE_ATTRIBUTES;
     if (wcsstr(p, L"netsurf.exe")) return netsurf ? 0 : INVALID_FILE_ATTRIBUTES;

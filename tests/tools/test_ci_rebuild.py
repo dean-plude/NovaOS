@@ -77,7 +77,8 @@ class CIRebuildTests(unittest.TestCase):
                 return SimpleNamespace()
             def close(vm):
                 shutil.rmtree(vm.work)
-            with patch.object(novarun, 'make_data'), \
+            with patch.object(novarun, 'OVMF', 'fixture-firmware'), \
+                 patch.object(novarun, 'make_data'), \
                  patch.object(novarun.subprocess, 'Popen', side_effect=launch), \
                  patch.object(novarun.Nova, 'start', side_effect=RuntimeError('boot failed')), \
                  patch.object(novarun.Nova, 'close', close):

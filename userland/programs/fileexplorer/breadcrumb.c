@@ -2,6 +2,7 @@
 
 #include <stdint.h>
 #include <shellapi.h>
+#include <nova_uxtheme.h>
 #include <string.h>
 #include <wchar.h>
 
@@ -237,9 +238,8 @@ ExplorerBreadcrumb *ExplorerBreadcrumbCreate(HWND parent, HINSTANCE instance,
         ExplorerBreadcrumbDestroy(breadcrumb);
         return NULL;
     }
+    SetWindowTheme(breadcrumb->toolbar, NULL, L"Explorer::Toolbar;Toolbar");
     SendMessageW(breadcrumb->toolbar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
-    /* The Oracle uses a white address field over the neutral system bands. */
-    SendMessageW(breadcrumb->toolbar, CCM_SETBKCOLOR, 0, RGB(255, 255, 255));
     SendMessageW(breadcrumb->toolbar, TB_SETEXTENDEDSTYLE, 0, TBSTYLE_EX_DRAWDDARROWS);
     UINT dpi = GetDpiForWindow(parent);
     if (!dpi) dpi = 96;
@@ -318,8 +318,6 @@ void ExplorerBreadcrumbSetFont(ExplorerBreadcrumb *breadcrumb, HFONT font)
 void ExplorerBreadcrumbRefreshSystemColors(ExplorerBreadcrumb *breadcrumb)
 {
     if (!breadcrumb || !breadcrumb->toolbar || !IsWindow(breadcrumb->toolbar)) return;
-    /* Preserve the address-field surface shown by the Explorer reference. */
-    SendMessageW(breadcrumb->toolbar, CCM_SETBKCOLOR, 0, RGB(255, 255, 255));
     InvalidateRect(breadcrumb->toolbar, NULL, TRUE);
 }
 

@@ -13,6 +13,8 @@
 #include <propsys.h>
 #include <propkey.h>
 #include <shobjidl.h>
+#include <nova_uxtheme.h>
+#include <nova_control_theme.h>
 
 #include "fileexplorer/directory.h"
 #include "fileexplorer/icons.h"
@@ -1443,6 +1445,15 @@ static void resolve_quick_paths(void)
 static HTREEITEM navigation_items[ARRAYSIZE(navigation_entries)];
 static bool updating_navigation_selection;
 
+static COLORREF explorer_theme_color(HWND window, LPCWSTR classes, int part, int state,
+                                     int property, COLORREF fallback)
+{
+    HANDLE theme = control_theme_open(window, classes);
+    COLORREF color = control_theme_color(theme, part, state, property, fallback);
+    control_theme_close(theme);
+    return color;
+}
+
 static BOOL is_alt_up(UINT message, WPARAM key)
 {
     return (message == WM_KEYDOWN || message == WM_SYSKEYDOWN) && key == VK_UP &&
@@ -1566,10 +1577,7 @@ static BOOL create_navigation_tree(HWND w)
     }
     SendMessageW(navigation_tree, TVM_SETITEMHEIGHT, px(52), 0);
     SendMessageW(navigation_system_tree, TVM_SETITEMHEIGHT, px(52), 0);
-    SendMessageW(navigation_tree, TVM_SETBKCOLOR, 0, GetSysColor(COLOR_3DFACE));
-    SendMessageW(navigation_system_tree, TVM_SETBKCOLOR, 0, GetSysColor(COLOR_3DFACE));
-    SendMessageW(navigation_tree, TVM_SETTEXTCOLOR, 0, GetSysColor(COLOR_WINDOWTEXT));
-    SendMessageW(navigation_system_tree, TVM_SETTEXTCOLOR, 0, GetSysColor(COLOR_WINDOWTEXT));
+    /* Keep CLR_DEFAULT so TreeView can inherit the active theme's colors. */
     navigation_quick_heading = CreateWindowExW(0, L"STATIC", L"Quick access",
         WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE, 0, 0, 0, 0, w, NULL,
         GetModuleHandleW(NULL), NULL);
@@ -2597,9 +2605,6 @@ static void layout_file_list(HWND w)
                      content_height, SWP_NOZORDER | SWP_NOACTIVATE);
     if (file_list) {
         int list_inset = px(23), list_top_inset = px(13);
-        SendMessageW(file_list, LVM_SETBKCOLOR, 0, GetSysColor(COLOR_WINDOW));
-        SendMessageW(file_list, LVM_SETTEXTBKCOLOR, 0, GetSysColor(COLOR_WINDOW));
-        SendMessageW(file_list, LVM_SETTEXTCOLOR, 0, GetSysColor(COLOR_WINDOWTEXT));
         SetWindowPos(file_list, NULL, side_width + list_inset, content_y + list_top_inset,
                      width - side_width - preview_width - list_inset,
                      content_height > list_top_inset ? content_height - list_top_inset : 0,
@@ -2643,8 +2648,9 @@ static void set_status(const char *text)
 static void refresh_system_surface_colors(HWND owner)
 {
     COLORREF face = GetSysColor(COLOR_3DFACE);
-    COLORREF window = GetSysColor(COLOR_WINDOW);
-    COLORREF text = GetSysColor(COLOR_WINDOWTEXT);
+    COLORREF field = explorer_theme_color(owner, L"Explorer::Edit;Edit", EP_BACKGROUND,
+                                          EPBS_NORMAL, TMT_FILLCOLOR,
+                                          GetSysColor(COLOR_WINDOW));
     if (command_band) {
         HBRUSH replacement = CreateSolidBrush(face);
         if (replacement) {
@@ -2653,32 +2659,16 @@ static void refresh_system_surface_colors(HWND owner)
         }
         InvalidateRect(command_band, NULL, TRUE);
     }
-    if (field_brush) {
-        HBRUSH replacement = CreateSolidBrush(RGB(255, 255, 255));
-        if (replacement) {
-            DeleteObject(field_brush);
-            field_brush = replacement;
-        }
+    HBRUSH replacement = CreateSolidBrush(field);
+    if (replacement) {
+        if (field_brush) DeleteObject(field_brush);
+        field_brush = replacement;
     }
-    if (navigation_bar) SendMessageW(navigation_bar, CCM_SETBKCOLOR, 0, face);
-    if (command_bar) SendMessageW(command_bar, CCM_SETBKCOLOR, 0, face);
-    if (command_end_bar) SendMessageW(command_end_bar, CCM_SETBKCOLOR, 0, face);
-    if (view_switch_bar) SendMessageW(view_switch_bar, CCM_SETBKCOLOR, 0, face);
-    if (navigation_tree) {
-        SendMessageW(navigation_tree, TVM_SETBKCOLOR, 0, face);
-        SendMessageW(navigation_tree, TVM_SETTEXTCOLOR, 0, text);
-        InvalidateRect(navigation_tree, NULL, TRUE);
-    }
-    if (navigation_system_tree) {
-        SendMessageW(navigation_system_tree, TVM_SETBKCOLOR, 0, face);
-        SendMessageW(navigation_system_tree, TVM_SETTEXTCOLOR, 0, text);
-        InvalidateRect(navigation_system_tree, NULL, TRUE);
-    }
+    /* Do not pin themed controls to the system face/window palette. */
+    if (navigation_tree) InvalidateRect(navigation_tree, NULL, TRUE);
+    if (navigation_system_tree) InvalidateRect(navigation_system_tree, NULL, TRUE);
     HWND file_lists[] = {owner_data_file_list, materialized_file_list};
     for (unsigned i = 0; i < ARRAYSIZE(file_lists); ++i) if (file_lists[i]) {
-        SendMessageW(file_lists[i], LVM_SETBKCOLOR, 0, window);
-        SendMessageW(file_lists[i], LVM_SETTEXTBKCOLOR, 0, window);
-        SendMessageW(file_lists[i], LVM_SETTEXTCOLOR, 0, text);
         InvalidateRect(file_lists[i], NULL, TRUE);
     }
     if (navigation_background) InvalidateRect(navigation_background, NULL, TRUE);
@@ -3706,7 +3696,7 @@ static BOOL create_navigation_bar(HWND w)
                                      0, 0, 0, 0, w, NULL, GetModuleHandleW(NULL), NULL);
     if (!navigation_bar) return FALSE;
     SendMessageW(navigation_bar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
-    SendMessageW(navigation_bar, CCM_SETBKCOLOR, 0, GetSysColor(COLOR_3DFACE));
+    SetWindowTheme(navigation_bar, NULL, L"Explorer::Toolbar;Toolbar");
     static const WCHAR labels[] = L"‹\0›\0↑\0↻\0";
     int first_string = (int)SendMessageW(navigation_bar, TB_ADDSTRINGW, 0, (LPARAM)labels);
     if (first_string < 0) {
@@ -3750,7 +3740,7 @@ static BOOL create_command_bar(HWND w)
                                   GetModuleHandleW(NULL), NULL);
     if (!command_bar) return FALSE;
     SendMessageW(command_bar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
-    SendMessageW(command_bar, CCM_SETBKCOLOR, 0, GetSysColor(COLOR_3DFACE));
+    SetWindowTheme(command_bar, NULL, L"Explorer::Toolbar;Toolbar");
     static const WCHAR labels[] =
         L"New\0Cut\0Copy\0Paste\0Rename\0Delete\0Sort\0View\0";
     int first_string = (int)SendMessageW(command_bar, TB_ADDSTRINGW, 0, (LPARAM)labels);
@@ -3822,7 +3812,7 @@ static BOOL create_command_end_bar(HWND w)
         0, 0, 0, 0, w, NULL, GetModuleHandleW(NULL), NULL);
     if (!command_end_bar) return FALSE;
     SendMessageW(command_end_bar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
-    SendMessageW(command_end_bar, CCM_SETBKCOLOR, 0, GetSysColor(COLOR_3DFACE));
+    SetWindowTheme(command_end_bar, NULL, L"Explorer::Toolbar;Toolbar");
     TBMETRICS metrics = {.cbSize = sizeof(metrics), .dwMask = TBMF_BUTTONSPACING,
                          .cxButtonSpacing = px(12), .cyButtonSpacing = 0};
     SendMessageW(command_end_bar, TB_SETMETRICS, 0, (LPARAM)&metrics);
@@ -4032,6 +4022,7 @@ static BOOL create_address_bar(HWND w)
                                   0, 0, 0, 0, w, (HMENU)(INT_PTR)CMD_EXPLORER_ADDRESS,
                                   GetModuleHandleW(NULL), NULL);
     if (!address_bar) return FALSE;
+    SetWindowTheme(address_bar, NULL, L"Explorer::Edit;Edit");
     SetWindowSubclass(address_bar, address_bar_keys, 2, (DWORD_PTR)w);
     return TRUE;
 }
@@ -4057,6 +4048,7 @@ static BOOL create_search_bar(HWND w)
                                  0, 0, 0, 0, w, (HMENU)(INT_PTR)CMD_EXPLORER_SEARCH,
                                  GetModuleHandleW(NULL), NULL);
     if (!search_bar) return FALSE;
+    SetWindowTheme(search_bar, NULL, L"Explorer::Edit;Edit");
     SetWindowSubclass(search_bar, search_bar_keys, 3, (DWORD_PTR)w);
     SendMessageW(search_bar, EM_SETCUEBANNER, TRUE, (LPARAM)L"Search");
     SHSTOCKICONINFO icon_info = {.cbSize = sizeof(icon_info)};
@@ -4221,12 +4213,11 @@ static BOOL create_file_list(HWND w)
     for (unsigned c = 0; c < ARRAYSIZE(controls); ++c) {
         SetWindowSubclass(controls[c], file_list_keys, 1, (DWORD_PTR)w);
         if (font) SendMessageW(controls[c], WM_SETFONT, (WPARAM)font, TRUE);
+        /* Use the richer shell-view class when the current theme defines it. */
+        SetWindowTheme(controls[c], NULL,
+                       L"ItemsView::ListView;Explorer::ListView;LISTVIEW");
         SendMessageW(controls[c], LVM_SETEXTENDEDLISTVIEWSTYLE, 0,
                      LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP);
-        COLORREF window_color = GetSysColor(COLOR_WINDOW);
-        SendMessageW(controls[c], LVM_SETBKCOLOR, 0, window_color);
-        SendMessageW(controls[c], LVM_SETTEXTBKCOLOR, 0, window_color);
-        SendMessageW(controls[c], LVM_SETTEXTCOLOR, 0, GetSysColor(COLOR_WINDOWTEXT));
     }
     const WCHAR *labels[] = {L"Name", L"Type", L"Date modified", L"Size"};
     const int widths[] = {300, 150, 150, 110};
@@ -4320,10 +4311,14 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_CTLCOLORSTATIC:
         if ((HWND)lp == search_icon_window) {
-            if (!field_brush) field_brush = CreateSolidBrush(RGB(255, 255, 255));
-            SetBkColor((HDC)wp, RGB(255, 255, 255));
-            SetTextColor((HDC)wp, GetSysColor(COLOR_WINDOWTEXT));
-            return (LRESULT)field_brush;
+            COLORREF field = explorer_theme_color(w, L"Explorer::Edit;Edit", EP_BACKGROUND,
+                                                  EPBS_NORMAL, TMT_FILLCOLOR,
+                                                  GetSysColor(COLOR_WINDOW));
+            if (!field_brush) field_brush = CreateSolidBrush(field);
+            SetBkColor((HDC)wp, field);
+            SetTextColor((HDC)wp, explorer_theme_color(w, L"Explorer::Edit;Edit",
+                EP_EDITTEXT, ETS_NORMAL, TMT_TEXTCOLOR, GetSysColor(COLOR_WINDOWTEXT)));
+            if (field_brush) return (LRESULT)field_brush;
         }
         if ((HWND)lp == command_band) {
             SetBkColor((HDC)wp, GetSysColor(COLOR_3DFACE));
@@ -4334,17 +4329,13 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             (HWND)lp == navigation_network_heading) {
             SetBkColor((HDC)wp, GetSysColor(COLOR_3DFACE));
             if ((HWND)lp != navigation_background)
-                SetTextColor((HDC)wp, GetSysColor(COLOR_GRAYTEXT));
+                SetTextColor((HDC)wp, explorer_theme_color(w, L"Explorer::TreeView",
+                    TVP_TREEITEM, ITEM_NORMAL, TMT_TEXTCOLOR,
+                    GetSysColor(COLOR_WINDOWTEXT)));
             return (LRESULT)GetSysColorBrush(COLOR_3DFACE);
         }
         break;
     case WM_CTLCOLOREDIT:
-        if ((HWND)lp == address_bar || (HWND)lp == search_bar) {
-            if (!field_brush) field_brush = CreateSolidBrush(RGB(255, 255, 255));
-            SetBkColor((HDC)wp, RGB(255, 255, 255));
-            SetTextColor((HDC)wp, GetSysColor(COLOR_WINDOWTEXT));
-            return (LRESULT)field_brush;
-        }
         break;
     case WM_COMMAND:
         if (LOWORD(wp) == CMD_EXPLORER_ADDRESS) {

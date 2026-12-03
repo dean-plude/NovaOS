@@ -11,7 +11,6 @@ BOOL ExplorerStatusCreate(ExplorerStatusBar *status, HWND parent, int control_id
                                   0, 0, 0, 0, parent, (HMENU)(INT_PTR)control_id,
                                   GetModuleHandleW(NULL), NULL);
     if (!window) return FALSE;
-    SendMessageW(window, SB_SETBKCOLOR, 0, GetSysColor(COLOR_3DFACE));
     if (font) SendMessageW(window, WM_SETFONT, (WPARAM)font, FALSE);
     status->parent = parent;
     status->window = window;
@@ -25,7 +24,6 @@ BOOL ExplorerStatusCreate(ExplorerStatusBar *status, HWND parent, int control_id
 void ExplorerStatusRefreshSystemColors(ExplorerStatusBar *status)
 {
     if (!status || !status->window || !IsWindow(status->window)) return;
-    SendMessageW(status->window, SB_SETBKCOLOR, 0, GetSysColor(COLOR_3DFACE));
     InvalidateRect(status->window, NULL, TRUE);
 }
 

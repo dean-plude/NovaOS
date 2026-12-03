@@ -683,7 +683,7 @@ static TItem *next_item(HWND h, TV *s, UINT code, HTREEITEM hi)
  * ----------------------------------------------------------------------- */
 static COLORREF c_bk(TV *s) { return s->bk == CLR_DEFAULT || s->bk == CLR_NONE ? GetSysColor(COLOR_WINDOW) : s->bk; }
 static COLORREF c_text(TV *s) { return s->text == CLR_DEFAULT ? GetSysColor(COLOR_WINDOWTEXT) : s->text; }
-static COLORREF c_line(TV *s) { return s->line == CLR_DEFAULT ? RGB(160, 160, 160) : s->line; }
+static COLORREF c_line(TV *s) { return s->line == CLR_DEFAULT ? GetSysColor(COLOR_3DSHADOW) : s->line; }
 
 static void dotted_h(HDC dc, int x0, int x1, int y, COLORREF c)
 {
@@ -698,11 +698,11 @@ static void dotted_v(HDC dc, int x, int y0, int y1, COLORREF c)
 static void draw_check(HDC dc, int x, int y, BOOL on, int s)    /* s: the DPI scale */
 {
     RECT b = { x, y, x + 13 * s, y + 13 * s };
-    cc_fill(dc, &b, RGB(255, 255, 255));
-    cc_frame(dc, &b, RGB(51, 51, 51));
+    cc_fill(dc, &b, GetSysColor(COLOR_WINDOW));
+    cc_frame(dc, &b, GetSysColor(COLOR_WINDOWTEXT));
     if (on) {
-        for (int k = 0; k < 3; k++) { RECT r = { x + (3 + k) * s, y + (6 + k) * s, x + (4 + k) * s, y + (8 + k) * s }; cc_fill(dc, &r, RGB(0, 0, 0)); }
-        for (int k = 0; k < 5; k++) { RECT r = { x + (6 + k) * s, y + (7 - k) * s, x + (7 + k) * s, y + (9 - k) * s }; cc_fill(dc, &r, RGB(0, 0, 0)); }
+        for (int k = 0; k < 3; k++) { RECT r = { x + (3 + k) * s, y + (6 + k) * s, x + (4 + k) * s, y + (8 + k) * s }; cc_fill(dc, &r, GetSysColor(COLOR_WINDOWTEXT)); }
+        for (int k = 0; k < 5; k++) { RECT r = { x + (6 + k) * s, y + (7 - k) * s, x + (7 + k) * s, y + (9 - k) * s }; cc_fill(dc, &r, GetSysColor(COLOR_WINDOWTEXT)); }
     }
 }
 
@@ -710,38 +710,12 @@ static void draw_button(HDC dc, const RECT *r, BOOL expanded, BOOL hot, int s)
 {
     int cx = (r->left + r->right) / 2, cy = (r->top + r->bottom) / 2;
     /* a small triangle: right for collapsed, down-right for expanded */
-    COLORREF c = hot ? RGB(28, 151, 234) : expanded ? RGB(38, 38, 38) : RGB(150, 150, 150);
+    COLORREF c = hot ? GetSysColor(COLOR_HOTLIGHT) : expanded ? GetSysColor(COLOR_WINDOWTEXT) : GetSysColor(COLOR_GRAYTEXT);
     if (!expanded) {
         for (int i = 0; i < 4; i++) { RECT l = { cx + (i - 1) * s, cy + (i - 3) * s, cx + i * s, cy + (4 - i) * s }; cc_fill(dc, &l, c); }
     } else {
         for (int i = 0; i < 4; i++) { RECT l = { cx + (i - 3) * s, cy + (i - 1) * s, cx + 2 * s, cy + i * s }; cc_fill(dc, &l, c); }
     }
-}
-
-/* Explorer-style full-row selections retain the shared TreeView selection
- * fill but expose its edge against the navigation pane with a light outline. */
-static void draw_fullrow_selection(HDC dc, const RECT *r, int scale)
-{
-    COLORREF fill = RGB(209, 227, 245);
-    COLORREF outline = RGB(133, 195, 231);
-    HPEN pen = CreatePen(PS_SOLID, scale, outline);
-    HBRUSH brush = CreateSolidBrush(fill);
-    if (!pen || !brush) {
-        if (pen) DeleteObject(pen);
-        if (brush) DeleteObject(brush);
-        cc_fill(dc, r, fill);
-        cc_frame(dc, r, outline);
-        return;
-    }
-
-    HGDIOBJ old_pen = SelectObject(dc, pen);
-    HGDIOBJ old_brush = SelectObject(dc, brush);
-    int radius = 6 * scale;
-    RoundRect(dc, r->left, r->top, r->right, r->bottom, radius * 2, radius * 2);
-    SelectObject(dc, old_brush);
-    SelectObject(dc, old_pen);
-    DeleteObject(brush);
-    DeleteObject(pen);
 }
 
 static void paint_item(HWND h, TV *s, HDC dc, HANDLE theme, HANDLE explorer_theme,
@@ -788,21 +762,12 @@ static void paint_item(HWND h, TV *s, HDC dc, HANDLE theme, HANDLE explorer_them
     /* Draw the selection below the branches, glyphs and images. */
     RECT selr = (st & TVS_FULLROWSELECT) ? p.row : p.label;
     if (st & TVS_FULLROWSELECT) selr.left = 0;
-    BOOL rounded_selection = (st & TVS_FULLROWSELECT) && show_sel && !drop;
-    /* Keep always-visible navigation selections in the modern light-theme
-     * accent color, even while keyboard focus is on another pane. */
-    COLORREF selbg = RGB(209, 227, 245);
     if (textbk != CLR_NONE && !show_sel && !drop) cc_fill(dc, &selr, textbk);
-    BOOL themed = FALSE;
-    if (rounded_selection) {
-        draw_fullrow_selection(dc, &selr, cc_k(h));
-        themed = TRUE;
-    } else {
-        themed = (textbk == CLR_NONE || show_sel || drop) &&
-                 control_theme_background(row_theme, dc, TVP_TREEITEM, state, &selr);
-        if (!themed && (show_sel || drop))
-            cc_fill(dc, &selr, drop ? RGB(204, 232, 255) : selbg);
-    }
+    BOOL themed = (textbk == CLR_NONE || show_sel || drop) &&
+                  control_theme_background(row_theme, dc, TVP_TREEITEM, state, &selr);
+    if (!themed && show_sel) text = GetSysColor(COLOR_HIGHLIGHTTEXT);
+    if (!themed && (show_sel || drop))
+        cc_fill(dc, &selr, drop ? GetSysColor(COLOR_HOTLIGHT) : GetSysColor(COLOR_HIGHLIGHT));
     /* lines */
     if (st & TVS_HASLINES) {
         COLORREF lc = c_line(s);
@@ -871,15 +836,15 @@ static void paint_item(HWND h, TV *s, HDC dc, HANDLE theme, HANDLE explorer_them
         SelectObject(dc, of);
         if (bold) DeleteObject(bold);
     }
-    if (it == s->sel && focus && !s->edit && !rounded_selection) {
-        if (show_sel && !themed) cc_frame(dc, &selr, RGB(153, 209, 255));
+    if (it == s->sel && focus && !s->edit) {
+        if (show_sel && !themed) cc_frame(dc, &selr, GetSysColor(COLOR_HIGHLIGHT));
         else DrawFocusRect(dc, &selr);
     }
     /* the insert mark */
     if (s->ins_mark == it) {
         int y = s->ins_after ? p.row.bottom - 1 : p.row.top;
         RECT m = { p.label.left, y - 1, p.label.right, y + 1 };
-        cc_fill(dc, &m, s->insmark == CLR_DEFAULT ? RGB(0, 0, 0) : s->insmark);
+        cc_fill(dc, &m, s->insmark == CLR_DEFAULT ? GetSysColor(COLOR_WINDOWTEXT) : s->insmark);
     }
 }
 
@@ -896,11 +861,13 @@ static void paint(HWND h, TV *s, HDC dc, const RECT *upd)
     cd.nmcd.hdc = dc;
     cd.nmcd.rc = c;
     LRESULT pre = cc_notify(h, NM_CUSTOMDRAW, &cd.nmcd.hdr);
+    HANDLE theme = control_theme_open(h, L"TREEVIEW");
+    HANDLE explorer_theme = control_theme_open(h, L"Explorer::TreeView");
     RECT fill;
-    if (IntersectRect(&fill, &c, upd)) cc_fill(dc, &fill, c_bk(s));
+    if (IntersectRect(&fill, &c, upd) &&
+        !control_theme_background(explorer_theme, dc, 0, 0, &fill) &&
+        !control_theme_background(theme, dc, 0, 0, &fill)) cc_fill(dc, &fill, c_bk(s));
     if (!(pre & CDRF_SKIPDEFAULT)) {
-        HANDLE theme = control_theme_open(h, L"TREEVIEW");
-        HANDLE explorer_theme = control_theme_open(h, L"Explorer::TreeView");
         BOOL focus = GetFocus() == h;
         BOOL want_item = (pre & CDRF_NOTIFYITEMDRAW) != 0;
         int rh = row_h(s);
@@ -910,10 +877,10 @@ static void paint(HWND h, TV *s, HDC dc, const RECT *upd)
             SelectObject(dc, s->font ? s->font : cc_font_for(h));
             paint_item(h, s, dc, theme, explorer_theme, s->vis[i], want_item, focus);
         }
-        control_theme_close(explorer_theme);
-        control_theme_close(theme);
         if (pre & CDRF_NOTIFYPOSTPAINT) { cd.nmcd.dwDrawStage = CDDS_POSTPAINT; cc_notify(h, NM_CUSTOMDRAW, &cd.nmcd.hdr); }
     }
+    control_theme_close(explorer_theme);
+    control_theme_close(theme);
     SelectObject(dc, of);
 }
 

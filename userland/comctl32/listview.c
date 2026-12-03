@@ -1081,11 +1081,11 @@ static COLORREF c_text(LV *s) { return s->text == CLR_DEFAULT ? GetSysColor(COLO
 static void draw_check(HDC dc, int x, int y, BOOL on, int s)    /* s: the DPI scale */
 {
     RECT b = { x, y, x + 13 * s, y + 13 * s };
-    cc_fill(dc, &b, RGB(255, 255, 255));
-    cc_frame(dc, &b, RGB(51, 51, 51));
+    cc_fill(dc, &b, GetSysColor(COLOR_WINDOW));
+    cc_frame(dc, &b, GetSysColor(COLOR_WINDOWTEXT));
     if (on) {
-        for (int k = 0; k < 3; k++) { RECT r = { x + (3 + k) * s, y + (6 + k) * s, x + (4 + k) * s, y + (8 + k) * s }; cc_fill(dc, &r, RGB(0, 0, 0)); }
-        for (int k = 0; k < 5; k++) { RECT r = { x + (6 + k) * s, y + (7 - k) * s, x + (7 + k) * s, y + (9 - k) * s }; cc_fill(dc, &r, RGB(0, 0, 0)); }
+        for (int k = 0; k < 3; k++) { RECT r = { x + (3 + k) * s, y + (6 + k) * s, x + (4 + k) * s, y + (8 + k) * s }; cc_fill(dc, &r, GetSysColor(COLOR_WINDOWTEXT)); }
+        for (int k = 0; k < 5; k++) { RECT r = { x + (6 + k) * s, y + (7 - k) * s, x + (7 + k) * s, y + (9 - k) * s }; cc_fill(dc, &r, GetSysColor(COLOR_WINDOWTEXT)); }
     }
 }
 
@@ -1157,7 +1157,7 @@ static void paint_item(HWND h, LV *s, HDC dc, HANDLE theme, int i, BOOL want_ite
         RECT card = bounds;
         if (textbk != CLR_NONE && !show_sel) cc_fill(dc, &card, textbk);
         else if (!control_theme_background(theme, dc, LVP_LISTITEM, state, &card) && show_sel)
-            cc_fill(dc, &card, RGB(209, 227, 245));
+            cc_fill(dc, &card, GetSysColor(COLOR_HIGHLIGHT));
         int image = item_image(h, s, i);
         if (s->il[LVSIL_NORMAL] && image >= 0)
             il_draw(s->il[LVSIL_NORMAL], image, dc, icon.left, icon.top,
@@ -1181,13 +1181,13 @@ static void paint_item(HWND h, LV *s, HDC dc, HANDLE theme, int i, BOOL want_ite
             if (row.bottom > label.bottom) break;
             const WCHAR *value = item_text(h, s, i, sub, b, ARRAYSIZE(b));
             if (!value || !*value) continue;
-            SetTextColor(dc, text == c_text(s) ? RGB(96, 96, 96) : text);
+            SetTextColor(dc, text == c_text(s) ? GetSysColor(COLOR_GRAYTEXT) : text);
             int fmt = column_count && s->it[i].tile_formats
                 ? s->it[i].tile_formats[line] : LVCFMT_LEFT;
             draw_text_in(dc, value, &row, fmt, FALSE);
         }
         if (i == s->focus && has_focus) {
-            if (show_sel) cc_frame(dc, &bounds, RGB(153, 209, 255));
+            if (show_sel) cc_frame(dc, &bounds, GetSysColor(COLOR_HIGHLIGHT));
             else DrawFocusRect(dc, &bounds);
         }
         return;
@@ -1201,9 +1201,7 @@ static void paint_item(HWND h, LV *s, HDC dc, HANDLE theme, int i, BOOL want_ite
         if (cd.clrTextBk != CLR_DEFAULT && cd.clrTextBk != c_bk(s)) textbk = cd.clrTextBk;
         want_sub = (r & CDRF_NOTIFYSUBITEMDRAW) && v == LVS_REPORT;
     }
-    /* Match TreeView's always-visible selection with the default light-theme
-     * accent, rather than switching selected rows to gray on focus changes. */
-    COLORREF selbg = RGB(209, 227, 245);
+    COLORREF selbg = GetSysColor(COLOR_HIGHLIGHT);
     RECT selr;
     if (v == LVS_REPORT) {
         selr = (s->ex & LVS_EX_FULLROWSELECT) ? bounds : label;
@@ -1224,6 +1222,7 @@ static void paint_item(HWND h, LV *s, HDC dc, HANDLE theme, int i, BOOL want_ite
     }
     BOOL themed = v != LVS_ICON && (textbk == CLR_NONE || show_sel) &&
                   control_theme_background(theme, dc, LVP_LISTITEM, state, &selr);
+    if (!themed && show_sel) text = GetSysColor(COLOR_HIGHLIGHTTEXT);
     if (!themed && show_sel && v != LVS_ICON) cc_fill(dc, &selr, selbg);
 
     /* the icon and state image */
@@ -1292,7 +1291,7 @@ static void paint_item(HWND h, LV *s, HDC dc, HANDLE theme, int i, BOOL want_ite
     if (i == s->focus && has_focus) {
         RECT f = v == LVS_REPORT && (s->ex & LVS_EX_FULLROWSELECT) ? bounds : selr;
         if (v == LVS_REPORT && (s->ex & LVS_EX_FULLROWSELECT)) { f.left = MAX(f.left, 0); f.right = MIN(MAX(f.right, 0), c.right); }
-        if (show_sel && !themed) cc_frame(dc, &f, RGB(153, 209, 255));
+        if (show_sel && !themed) cc_frame(dc, &f, GetSysColor(COLOR_HIGHLIGHT));
         else DrawFocusRect(dc, &f);
     }
 }
@@ -1305,10 +1304,12 @@ static void paint(HWND h, LV *s, HDC dc, const RECT *upd)
     SetBkMode(dc, TRANSPARENT);
     NMLVCUSTOMDRAW cd;
     LRESULT pre = custom_draw(h, CDDS_PREPAINT, dc, &c, -1, 0, 0, &cd);
+    HANDLE theme = (style_of(h) & LVS_OWNERDRAWFIXED) ? NULL : control_theme_open(h, L"LISTVIEW");
     RECT top = c;
     top.top = hdr_h(h, s);
     RECT fill;
-    if (IntersectRect(&fill, &top, upd)) cc_fill(dc, &fill, c_bk(s));
+    if (IntersectRect(&fill, &top, upd) &&
+        !control_theme_background(theme, dc, 0, 0, &fill)) cc_fill(dc, &fill, c_bk(s));
     if (!(pre & CDRF_SKIPDEFAULT)) {
         BOOL focus = GetFocus() == h;
         BOOL want_item = (pre & CDRF_NOTIFYITEMDRAW) != 0;
@@ -1329,13 +1330,11 @@ static void paint(HWND h, LV *s, HDC dc, const RECT *upd)
         if (last > s->n - 1) last = s->n - 1;
         HRGN clip = CreateRectRgn(top.left, top.top, top.right, top.bottom);
         SelectClipRgn(dc, clip);
-        HANDLE theme = (style_of(h) & LVS_OWNERDRAWFIXED) ? NULL : control_theme_open(h, L"LISTVIEW");
         for (int i = first; i <= last; i++) {
             HGDIOBJ f = SelectObject(dc, s->font ? s->font : cc_font_for(h));
             paint_item(h, s, dc, theme, i, want_item, focus);
             SelectObject(dc, f);
         }
-        control_theme_close(theme);
         if (v == LVS_REPORT && (s->ex & LVS_EX_GRIDLINES)) {
             COLORREF gl = GetSysColor(COLOR_3DLIGHT);
             int x = -s->sx;
@@ -1348,6 +1347,7 @@ static void paint(HWND h, LV *s, HDC dc, const RECT *upd)
         DeleteObject(clip);
         if (pre & CDRF_NOTIFYPOSTPAINT) custom_draw(h, CDDS_POSTPAINT, dc, &c, -1, 0, 0, &cd);
     }
+    control_theme_close(theme);
     SelectObject(dc, of);
 }
 

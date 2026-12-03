@@ -367,7 +367,7 @@ static void paint(HWND h, TB *s, HDC dc)
      * TP_BUTTON only describes the individual buttons. */
     if (!(st & TBSTYLE_TRANSPARENT) && !s->bk_color_set)
         control_theme_background(theme, dc, 0, 0, &c);
-    if (!(st & CCS_NODIVIDER)) { RECT d = { 0, 0, c.right, 1 }; cc_fill(dc, &d, RGB(225, 225, 225)); }
+    if (!(st & CCS_NODIVIDER)) { RECT d = { 0, 0, c.right, 1 }; cc_fill(dc, &d, GetSysColor(COLOR_3DLIGHT)); }
     HGDIOBJ of = SelectObject(dc, s->font ? s->font : cc_font_for(h));
     SetBkMode(dc, TRANSPARENT);
     int iw, ih;
@@ -381,7 +381,7 @@ static void paint(HWND h, TB *s, HDC dc)
             if (!(b->state & TBSTATE_WRAP) &&
                 !control_theme_background(theme, dc, st & CCS_VERT ? TP_SEPARATORVERT : TP_SEPARATOR, 0, &r)) {
                 RECT l = { (r.left + r.right) / 2, r.top + 3, (r.left + r.right) / 2 + 1, r.bottom - 3 };
-                cc_fill(dc, &l, RGB(210, 210, 210));
+                cc_fill(dc, &l, GetSysColor(COLOR_3DSHADOW));
             }
             continue;
         }
@@ -407,12 +407,12 @@ static void paint(HWND h, TB *s, HDC dc)
         }
         if (!themed) {
             if (checked && !hot && (b->style & BTNS_SHOWTEXT)) {
-                cc_fill(dc, &box, RGB(209, 227, 245));
-                cc_frame(dc, &box, RGB(145, 195, 228));
+                cc_fill(dc, &box, GetSysColor(COLOR_HIGHLIGHT));
+                cc_frame(dc, &box, GetSysColor(COLOR_HOTLIGHT));
             } else if (checked && !hot) {
                 if (compact_checked) {
-                    HBRUSH brush = CreateSolidBrush(RGB(221, 221, 221));
-                    HPEN pen = CreatePen(PS_SOLID, 1, RGB(221, 221, 221));
+                    HBRUSH brush = GetSysColorBrush(COLOR_3DLIGHT);
+                    HPEN pen = CreatePen(PS_SOLID, 1, GetSysColor(COLOR_3DLIGHT));
                     if (brush && pen) {
                         HGDIOBJ old_brush = SelectObject(dc, brush);
                         HGDIOBJ old_pen = SelectObject(dc, pen);
@@ -420,20 +420,19 @@ static void paint(HWND h, TB *s, HDC dc)
                                   8 * cc_k(h), 8 * cc_k(h));
                         SelectObject(dc, old_pen);
                         SelectObject(dc, old_brush);
-                    } else cc_fill(dc, &box, RGB(221, 221, 221));
+                    } else cc_fill(dc, &box, GetSysColor(COLOR_3DLIGHT));
                     if (pen) DeleteObject(pen);
-                    if (brush) DeleteObject(brush);
-                } else cc_fill(dc, &box, RGB(221, 221, 221));
-            } else if (down) { cc_fill(dc, &box, checked && !hot ? RGB(204, 228, 247) : RGB(188, 220, 244)); cc_frame(dc, &box, RGB(122, 170, 213)); }
-            else if (hot) { cc_fill(dc, &box, RGB(229, 243, 255)); cc_frame(dc, &box, RGB(204, 232, 255)); }
-            else if (!flat) cc_frame(dc, &box, RGB(208, 208, 208));
+                } else cc_fill(dc, &box, GetSysColor(COLOR_3DLIGHT));
+            } else if (down) { cc_fill(dc, &box, GetSysColor(COLOR_HIGHLIGHT)); cc_frame(dc, &box, GetSysColor(COLOR_HOTLIGHT)); }
+            else if (hot) { cc_fill(dc, &box, GetSysColor(COLOR_3DLIGHT)); cc_frame(dc, &box, GetSysColor(COLOR_HOTLIGHT)); }
+            else if (!flat) cc_frame(dc, &box, GetSysColor(COLOR_3DSHADOW));
         }
         RECT content = r;
         if (dd || (b->style & BTNS_WHOLEDROPDOWN)) {
             RECT a = { r.right - DDARROW, r.top, r.right, r.bottom };
             if (!control_theme_background(theme, dc, dd ? TP_SPLITBUTTONDROPDOWN : TP_DROPDOWNBUTTONGLYPH, state, &a)) {
-                if (dd && (hot || down)) { RECT l = { a.left, box.top + 2, a.left + 1, box.bottom - 2 }; cc_fill(dc, &l, RGB(160, 190, 220)); }
-                cc_arrow(dc, &a, 1, enabled ? RGB(60, 60, 60) : RGB(160, 160, 160));
+                if (dd && (hot || down)) { RECT l = { a.left, box.top + 2, a.left + 1, box.bottom - 2 }; cc_fill(dc, &l, GetSysColor(COLOR_HOTLIGHT)); }
+                cc_arrow(dc, &a, 1, enabled ? GetSysColor(COLOR_BTNTEXT) : GetSysColor(COLOR_GRAYTEXT));
             }
             content.right = a.left;
         }

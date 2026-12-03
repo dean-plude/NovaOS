@@ -3,8 +3,12 @@
 #include <commctrl.h>
 #include <commdlg.h>
 #include <shellapi.h>
-#include <uxtheme.h>
-#include <strsafe.h>
+#include <nova_uxtheme.h>
+#include <stdio.h>
+#include <wchar.h>
+
+#define StringCchPrintfA(buffer, count, ...) snprintf(buffer, count, __VA_ARGS__)
+#define StringCchPrintfW(buffer, count, ...) swprintf(buffer, count, __VA_ARGS__)
 
 enum {
     ID_OPEN_THEME = 100, ID_BROWSE_THEME, ID_TOOLTIP = 102,
@@ -444,13 +448,15 @@ static void open_theme_file(HWND owner)
         return;
     }
 
-    HINSTANCE result = ShellExecuteW(owner, L"open", path, NULL, NULL, SW_SHOWNORMAL);
-    if ((INT_PTR)result <= 32) {
+    SHELLEXECUTEINFOW execute = {.cbSize = sizeof(execute), .hwnd = owner,
+                                 .lpVerb = L"open", .lpFile = path,
+                                 .nShow = SW_SHOWNORMAL};
+    if (!ShellExecuteExW(&execute)) {
         WCHAR message[256];
         StringCchPrintfW(message, ARRAYSIZE(message),
-                         L"Windows could not open this theme file (ShellExecute error %Id).\n\n"
+                         L"Windows could not open this theme file (ShellExecute error %lu).\n\n"
                          L"Choose a valid .theme file. A standalone .msstyles file cannot be opened here.",
-                         (INT_PTR)result);
+                         (unsigned long)GetLastError());
         MessageBoxW(owner, message, L"ThemeTest", MB_OK | MB_ICONERROR);
         return;
     }

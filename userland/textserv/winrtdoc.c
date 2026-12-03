@@ -328,7 +328,8 @@ static HRESULT STDMETHODCALLTYPE wd_SetText(void *me, INT32 options, HSTRING val
     r->lpVtbl->GetStoryLength(r, &n);
     r->lpVtbl->SetEnd(r, n);
     if (!(b = to_bstr(value))) { r->lpVtbl->Release(r); return E_OUTOFMEMORY; }
-    hr = r->lpVtbl->SetText2(r, options & ~OPT_RTF, b);
+    if (options & OPT_RTF) hr = tom_set_rtf(r, b, (LONG)SysStringLen(b));   /* (part 20: the RTF read) */
+    else hr = r->lpVtbl->SetText2(r, options, b);
     SysFreeString(b);
     r->lpVtbl->Release(r);
     return hr;
@@ -655,7 +656,8 @@ static HRESULT STDMETHODCALLTYPE wr_SetText(void *me, INT32 options, HSTRING val
     BSTR b = to_bstr(value);
     HRESULT hr;
     if (!b) return E_OUTOFMEMORY;
-    hr = TR(me)->lpVtbl->SetText2(TR(me), options & ~OPT_RTF, b);
+    if (options & OPT_RTF) hr = tom_set_rtf(TR(me), b, (LONG)SysStringLen(b));
+    else hr = TR(me)->lpVtbl->SetText2(TR(me), options, b);
     SysFreeString(b);
     return hr;
 }

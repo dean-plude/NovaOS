@@ -390,6 +390,29 @@ static HRESULT STDMETHODCALLTYPE r_settext2(ITextRange2 *me, LONG flags, BSTR s)
 
 static HRESULT STDMETHODCALLTYPE r_settext(ITextRange2 *me, BSTR s) { return r_settext2(me, 0, s); }
 
+/* (part 20: Microsoft.UI.Text's SetText with FormatRtf) the range's text
+ * from the RTF @s, the range then covering what it put in */
+HRESULT tom_set_rtf(ITextRange2 *me, const WCHAR *s, LONG n)
+{
+    RANGE *r;
+    TS *t;
+    LONG a, b, k;
+    if (!me || me->lpVtbl != &range_vtbl) return E_INVALIDARG;
+    r = R(me);
+    LIVE(r);
+    t = r->t;
+    if (READONLY(t)) return E_ACCESSDENIED;
+    get(r, &a, &b);
+    if (b > t->len) b = t->len;
+    if (a > b) a = b;
+    k = rtf_replace(t, a, b, s, n);
+    if (k < 0) k = 0;
+    if (r->sel) { t->anchor = a; t->active = a + k; }
+    else { r->start = a; r->end = a + k; }
+    changed(t);
+    return S_OK;
+}
+
 static HRESULT STDMETHODCALLTYPE r_getchar2(ITextRange2 *me, LONG *ch, LONG offset)
 {
     RANGE *r = R(me);

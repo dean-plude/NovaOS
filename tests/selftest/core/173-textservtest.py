@@ -29,6 +29,8 @@
 # Position and Spacing);
 # hidden text (EM_SETCHARFORMAT CFM_HIDDEN, no width and not drawn, the arrows stepping over it, Delete beside it,
 # EM_GETTEXTEX GT_NOHIDDENTEXT, TOM ITextFont Get/SetHidden, ITextCharacterFormat's Hidden);
+# RTF read in (EM_STREAMIN SF_RTF/SF_TEXT/SF_UNICODE/SFF_SELECTION, WM_SETTEXT, EM_SETTEXTEX, WinRT SetText's
+# FormatRtf; fonts, code pages, colours, character and paragraph formats, tab stops, \pn lists);
 # 32-bit too, where the text services' methods are thiscall
 DOC = ('`textservtest` (the windowless Rich Edit XAML\'s text boxes host: `WinUIEdit.dll`\'s '
        '`CreateTextServices` and IIDs, typing, editing keys, selection, clipboard, undo and redo, '
@@ -95,6 +97,12 @@ DOC = ('`textservtest` (the windowless Rich Edit XAML\'s text boxes host: `WinUI
        '`WM_GETTEXT` keeping it and `EM_GETTEXTEX` `GT_NOHIDDENTEXT` leaving it out, the arrows stepping over '
        'it, Delete and typing beside it, undo, the TOM range\'s `ITextFont` `SetHidden` and `GetHidden` with '
        '`tomToggle`, `ITextCharacterFormat`\'s `Hidden`, plain text showing it); '
+       'RTF read in (`EM_STREAMIN` with `SF_RTF` in pieces: text, a code page\'s and a `\\u` character, '
+       'escaped braces, a skipped picture, faces, sizes, bold, italic, underline, colours, highlight, '
+       'superscript, strikethrough and hidden text, a centred and indented paragraph with its spacing, tab '
+       'stops, a numbered list, the final paragraph\'s format; `SFF_SELECTION` with undo, `SF_TEXT`, '
+       '`SF_UNICODE`, a callback\'s error in `dwError`; `WM_SETTEXT` and `EM_SETTEXTEX` given RTF; a Windows '
+       'Runtime document\'s `SetText` with `FormatRtf`; plain text taking only the text); '
        '`msftedit.dll` and `riched20.dll` too)')
 TESTS = [
     Test('textservtest', 'textservtest', [r'textservtest: \d+ passed, 0 failed'], timeout=120),

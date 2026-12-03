@@ -29,5 +29,7 @@ hidden text placed straight after what comes before and nothing drawn
 past it by pixels, `WM_GETTEXT` keeping it and `GT_NOHIDDENTEXT` leaving
 it out, the arrows stepping over it, Delete and typing beside it, undo,
 the TOM and Windows Runtime properties, and plain text showing it all.
-Left for later parts: kerning, protected text, WinUI's text command bar
-flyout, RTF, links and the touch keyboard's input scope.
+Reading RTF came in the
+[twentieth part](2026-12-03-xaml-rtf-read.md); left for later parts:
+kerning, protected text, WinUI's text command bar flyout, links and the
+touch keyboard's input scope.

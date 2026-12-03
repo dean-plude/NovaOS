@@ -2583,6 +2583,141 @@ static void hiddentext(HDC dc)
     msg(WM_SETTEXT, 0, (LPARAM)L"");
 }
 
+/* ---- reading RTF (XAML text input, part 20) ----------------------------- */
+typedef struct { const char *s; LONG at, n, piece; DWORD fail; } STREAM;
+static DWORD CALLBACK stream_cb(DWORD_PTR cookie, LPBYTE buf, LONG cb, LONG *done)
+{
+    STREAM *st = (STREAM *)cookie;
+    LONG k = st->n - st->at;
+    if (st->fail && st->at) return st->fail;     /* (an error after the first piece) */
+    if (k > cb) k = cb;
+    if (k > st->piece) k = st->piece;
+    memcpy(buf, st->s + st->at, k);
+    st->at += k;
+    *done = k;
+    return 0;
+}
+static LRESULT stream_in(WPARAM fmt, const char *s, LONG len, LONG piece, DWORD fail, EDITSTREAM *es)
+{
+    static STREAM st;
+    st.s = s;
+    st.at = 0;
+    st.n = len >= 0 ? len : (LONG)strlen(s);
+    st.piece = piece;
+    st.fail = fail;
+    es->dwCookie = (DWORD_PTR)&st;
+    es->dwError = 0;
+    es->pfnCallback = stream_cb;
+    return msg(EM_STREAMIN, fmt, (LPARAM)es);
+}
+static void rtf(void)
+{
+    /* as WordPad writes it, with a list as Rich Edit writes one */
+    static const char doc[] =
+        "{\\rtf1\\ansi\\ansicpg1252\\deff0{\\fonttbl{\\f0\\fswiss\\fcharset0 Arial;}{\\f1\\fmodern Courier New;}}\r\n"
+        "{\\colortbl ;\\red255\\green0\\blue0;\\red0\\green0\\blue255;}\r\n"
+        "{\\*\\generator Riched20 10.0.19041}\\viewkind4\\uc1 \r\n"
+        "\\pard\\f0\\fs20 Plain \\b bold\\b0  \\i italic\\i0  \\ul under\\ulnone  \\cf1 red\\cf0  {\\f1\\fs28 mono}\\par\r\n"
+        "\\pard\\qc\\li720\\ri360\\sb120\\sa240 Caf\\'e9 \\u8364? \\{x\\}\\par\r\n"
+        "\\pard\\tx1440\\tqr\\tx4320 a\\tab b\\par\r\n"
+        "\\pard{\\pntext\\f0 3.\\tab}{\\*\\pn\\pnlvlbody\\pnf0\\pnindent0\\pnstart3\\pndec{\\pntxta.}}\\fi-360\\li720 item\\par\r\n"
+        "\\pard\\super 2\\nosupersub  \\strike gone\\strike0  {\\v hid} {\\*\\unknown skip}{\\pict\\wmetafile8 0102}\\highlight2 hl\\highlight0\\par\r\n}\r\n";
+    static const WCHAR want[] = L"Plain bold italic under red mono\rCaf\x00e9 \x20ac {x}\ra\tb\ritem\r2 gone hid hl";
+    static const IID iid_wdoc = {0x1149d57d, 0x86a6, 0x59dd, {0x88, 0xd9, 0x19, 0x6f, 0x27, 0xbc, 0x5c, 0x85}};
+    DWORD bits = host.bits;
+    EDITSTREAM es;
+    LRESULT n;
+    CHARFORMAT2W cf;
+    PARAFORMAT2 pf;
+    SETTEXTEX st = {ST_DEFAULT, 1252};
+    IUnknown *wdoc = 0;
+    HSTRING h = 0;
+    LONG p2 = 33, p3 = 44, p4 = 48, p5 = 53;       /* (where the paragraphs start) */
+
+    host.bits |= TXTBIT_RICHTEXT | TXTBIT_MULTILINE;
+    ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT | TXTBIT_MULTILINE, host.bits);
+    msg(WM_SETTEXT, 0, (LPARAM)L"old");
+    msg(EM_EMPTYUNDOBUFFER, 0, 0);
+    n = stream_in(SF_RTF, doc, -1, 7, 0, &es);
+    check("EM_STREAMIN(SF_RTF), seven bytes at a time: the RTF's text, its final \\par the text's own", text_is(want));
+    check("... answers the characters read; the caret at the start", n == (LRESULT)wcslen(want) && get_sel().cpMin == 0 && get_sel().cpMax == 0);
+    check("... all the text replaced: no undo step", !msg(EM_CANUNDO, 0, 0));
+    cf = format_of(0, 5);
+    check("\"Plain\": \\deff0's face (Arial), \\fs20's size (10 points), not bold",
+          !wcscmp(cf.cf.szFaceName, L"Arial") && cf.cf.yHeight == 200 && (cf.cf.dwMask & CFM_BOLD) && !(cf.cf.dwEffects & CFE_BOLD));
+    check("\\b: bold", (format_of(6, 10).cf.dwEffects & CFE_BOLD) && !(format_of(6, 10).cf.dwEffects & CFE_ITALIC));
+    check("\\i: italic", format_of(11, 17).cf.dwEffects & CFE_ITALIC);
+    check("\\ul: underlined", format_of(18, 23).cf.dwEffects & CFE_UNDERLINE);
+    cf = format_of(24, 27);
+    check("\\cf1: the colour table's red", cf.cf.crTextColor == RGB(255, 0, 0) && !(cf.cf.dwEffects & CFE_AUTOCOLOR));
+    check("... \\cf0 after it: automatic", format_of(27, 28).cf.dwEffects & CFE_AUTOCOLOR);
+    cf = format_of(28, 32);
+    check("{\\f1\\fs28 mono}: Courier New, 14 points", !wcscmp(cf.cf.szFaceName, L"Courier New") && cf.cf.yHeight == 280);
+    check("... the group's end: back to Arial", !wcscmp(format_of(p2, p2 + 1).cf.szFaceName, L"Arial"));
+    pf = para2_of(0, 1);
+    check("the first paragraph: the default's", pf.pf.wAlignment != PFA_CENTER && pf.pf.dxStartIndent == 0 && pf.pf.wNumbering == 0);
+    pf = para2_of(p2, p2);
+    check("\\qc\\li720\\ri360\\sb120\\sa240: centred, indented, spaced",
+          pf.pf.wAlignment == PFA_CENTER && pf.pf.dxStartIndent == 720 && pf.pf.dxRightIndent == 360
+          && pf.dySpaceBefore == 120 && pf.dySpaceAfter == 240);
+    check("\\'e9 (Windows-1252) and \\u8364 (its ? passed over)", text_is(want));
+    pf = para2_of(p3, p3);
+    check("\\tx1440\\tqr\\tx4320: a left tab stop and a right one",
+          (pf.pf.dwMask & PFM_TABSTOPS) && pf.pf.cTabCount == 2 && pf.pf.rgxTabs[0] == 1440 && pf.pf.rgxTabs[1] == (4320 | (2 << 24)));
+    check("... \\pard after it: no tab stops of its own", para2_of(p4, p4).pf.cTabCount == 0);
+    pf = para2_of(p4, p4);
+    check("\\pn: a numbered list from 3, \"3.\"; \\fi-360\\li720: hanging",
+          pf.pf.wNumbering == PFN_ARABIC && pf.wNumberingStart == 3 && pf.wNumberingStyle == PFNS_PERIOD
+          && pf.pf.dxStartIndent == 360 && pf.pf.dxOffset == 360);
+    check("\\super: superscript", format_of(p5, p5 + 1).cf.dwEffects & CFE_SUPERSCRIPT);
+    check("\\strike: struck through", format_of(p5 + 2, p5 + 6).cf.dwEffects & CFE_STRIKEOUT);
+    check("\\v: hidden", (format_of(p5 + 7, p5 + 10).cf.dwEffects & CFE_HIDDEN) && !(format_of(p5 + 10, p5 + 11).cf.dwEffects & CFE_HIDDEN));
+    cf = format_of(p5 + 11, p5 + 13);
+    check("\\highlight2: the colour table's blue behind it", cf.crBackColor == RGB(0, 0, 255) && !(cf.cf.dwEffects & CFE_AUTOBACKCOLOR));
+    check("the final paragraph: \\pard's, the default's", para2_of(p5, p5).pf.wAlignment != PFA_CENTER && para2_of(p5, p5).pf.wNumbering == 0);
+
+    /* into the selection: one undo step */
+    msg(WM_SETTEXT, 0, (LPARAM)L"AB");
+    set_sel(1, 1);
+    n = stream_in(SF_RTF | SFF_SELECTION, "{\\rtf1 \\b x\\b0}", -1, 4096, 0, &es);
+    check("EM_STREAMIN(SFF_SELECTION): put in at the caret, the caret after it",
+          n == 1 && text_is(L"AxB") && get_sel().cpMin == 2 && (format_of(1, 2).cf.dwEffects & CFE_BOLD) && !(format_of(2, 3).cf.dwEffects & CFE_BOLD));
+    msg(EM_UNDO, 0, 0);
+    check("... EM_UNDO: gone in one step", text_is(L"AB"));
+    n = stream_in(SF_TEXT, "{\\rtf1 x}", -1, 4096, 0, &es);
+    check("EM_STREAMIN(SF_TEXT): RTF kept as text", n == 9 && text_is(L"{\\rtf1 x}"));
+    n = stream_in(SF_TEXT | SF_UNICODE, "h\0i\0", 4, 4096, 0, &es);
+    check("EM_STREAMIN(SF_TEXT | SF_UNICODE): UTF-16", n == 2 && text_is(L"hi"));
+    n = stream_in(SF_TEXT, "one two", -1, 4, 0xbad, &es);
+    check("a callback's error: the reading stops there, dwError has it", es.dwError == 0xbad && text_is(L"one "));
+    /* WM_SETTEXT and EM_SETTEXTEX read RTF too */
+    msg(WM_SETTEXT, 0, (LPARAM)L"{\\rtf1{\\i y}z}");
+    check("WM_SETTEXT(\"{\\rtf...\"): its text, its formats", text_is(L"yz") && (format_of(0, 1).cf.dwEffects & CFE_ITALIC)
+          && !(format_of(1, 2).cf.dwEffects & CFE_ITALIC));
+    msg(EM_SETTEXTEX, (WPARAM)&st, (LPARAM)"{\\rtf1\\ansi caf\\'e9}");
+    check("EM_SETTEXTEX(Windows-1252 bytes): \\'e9 an e acute", text_is(L"caf\x00e9"));
+    st.flags = ST_SELECTION;
+    set_sel(0, 0);
+    msg(EM_SETTEXTEX, (WPARAM)&st, (LPARAM)"{\\rtf1 \\ul n}");
+    check("... ST_SELECTION: at the caret", text_is(L"ncaf\x00e9") && (format_of(0, 1).cf.dwEffects & CFE_UNDERLINE));
+    /* Microsoft.UI.Text's SetText(TextSetOptions.FormatRtf) */
+    ts->lpVtbl->QueryInterface(ts, &iid_wdoc, (void **)&wdoc);
+    if (wdoc && p_hcreate) {
+        p_hcreate(L"{\\rtf1 \\b w\\b0 v}", 17, &h);
+        check("ITextDocument.SetText(FormatRtf): the RTF read",
+              WSLOT(wdoc, 25, HRESULT (STDMETHODCALLTYPE *)(void *, INT32, HSTRING))(wdoc, 0x2000, h) == S_OK
+              && text_is(L"wv") && (format_of(0, 1).cf.dwEffects & CFE_BOLD) && !(format_of(1, 2).cf.dwEffects & CFE_BOLD));
+        p_hdelete(h);
+        wdoc->lpVtbl->Release(wdoc);
+    } else check("Microsoft.UI.Text's ITextDocument", 0);
+    /* plain text: the text, the default format kept */
+    host.bits = bits;
+    ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT | TXTBIT_MULTILINE, host.bits);
+    msg(WM_SETTEXT, 0, (LPARAM)L"{\\rtf1 \\b q}");
+    check("plain text: the RTF's text, the default format not changed", text_is(L"q") && !(format_of(0, 1).cf.dwEffects & CFE_BOLD));
+    msg(WM_SETTEXT, 0, (LPARAM)L"");
+}
+
 /* ---- lists (XAML text input, part 15) ----------------------------------- */
 #define LISTALL (PFM_NUMBERING | PFM_NUMBERINGSTART | PFM_NUMBERINGSTYLE | PFM_NUMBERINGTAB)
 static LRESULT set_list(WPARAM wp, DWORD mask, WORD type, WORD start, WORD style, WORD tab)
@@ -2799,6 +2934,7 @@ int main(void)
     caps(dc);
     positions(dc);
     hiddentext(dc);
+    rtf();
     drawd2d(dc);
     others();
 

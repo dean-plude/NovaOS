@@ -297,3 +297,14 @@ int list_text(const LISTFMT *l, LONG n, WCHAR *buf);   /* the marker of number @
 /* (textserv.c) line @l's list marker: its text (16 characters of room)
  * and the format it is drawn in, or 0 when the line shows none */
 int line_marker(TS *t, int l, WCHAR *buf, int *fmt);                     /* (textserv.c) the line at @y from the text's top */
+
+/* rtf.c (XAML text input, part 20) */
+BOOL rtf_is(const void *s, LONG n, BOOL wide);    /* @s begins "{\rtf" */
+/* @s (@n units, or to its end when n < 0; UTF-16 when @wide, else bytes,
+ * text in code page @cp) in place of the selection or (@all) all the
+ * text, RTF read as RTF when @rtf; the number of characters put in */
+LONG rtf_put(TS *t, BOOL all, const void *s, LONG n, BOOL wide, UINT cp, BOOL undoable, BOOL rtf);
+/* the RTF @s (@n UTF-16 units) in place of [a, b), one undo step: the
+ * number of characters put in, or -1 when nothing changed */
+LONG rtf_replace(TS *t, LONG a, LONG b, const WCHAR *s, LONG n);
+HRESULT tom_set_rtf(ITextRange2 *range, const WCHAR *s, LONG n);   /* (tom.c) a range's text from RTF, as SetText */

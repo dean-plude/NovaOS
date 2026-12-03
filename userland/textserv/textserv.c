@@ -1257,8 +1257,8 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
         if (wp != VK_APPS || !context_menu(t, FALSE, none)) hr = S_FALSE;
         break;
     }
-    case WM_SETTEXT:
-        set_text(t, (const WCHAR *)lp, -1);
+    case WM_SETTEXT:                              /* (text that begins "{\rtf" is read as RTF: part 20) */
+        rtf_put(t, TRUE, (const WCHAR *)lp, -1, TRUE, 1200, FALSE, TRUE);
         r = TRUE;
         break;
     case WM_GETTEXTLENGTH:
@@ -1291,18 +1291,38 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
         }
         break;
     }
-    case EM_SETTEXTEX: {
+    case EM_SETTEXTEX: {                          /* (bytes in the code page, or UTF-16 when it is 1200; RTF read as RTF) */
         const SETTEXTEX *s = (const SETTEXTEX *)wp;
-        WCHAR *w = 0;
-        const WCHAR *src = (const WCHAR *)lp;
-        if (s && s->codepage != 1200 && lp) {
-            int n = MultiByteToWideChar(s->codepage, 0, (const char *)lp, -1, 0, 0);
-            if (n > 0 && (w = alloc(n * sizeof(WCHAR)))) MultiByteToWideChar(s->codepage, 0, (const char *)lp, -1, w, n);
-            src = w;
+        BOOL wide = !s || s->codepage == 1200;
+        if (s && (s->flags & ST_SELECTION)) rtf_put(t, FALSE, (const void *)lp, -1, wide, s->codepage, (s->flags & ST_KEEPUNDO) != 0, TRUE);
+        else rtf_put(t, TRUE, (const void *)lp, -1, wide, s ? s->codepage : 1200, FALSE, TRUE);
+        r = 1;
+        break;
+    }
+    case EM_STREAMIN: {                           /* (part 20: the stream read whole, then put in as EM_SETTEXTEX puts it) */
+        EDITSTREAM *es = (EDITSTREAM *)lp;
+        BYTE *buf = 0, *nb;
+        LONG n = 0, cap = 0, got;
+        DWORD fmt = (DWORD)wp, e;
+        BOOL rtf = (fmt & SF_RTF) != 0, wide = !rtf && (fmt & SF_UNICODE);
+        if (!es || !es->pfnCallback || !(fmt & (SF_TEXT | SF_RTF))) break;
+        es->dwError = 0;
+        for (;;) {
+            if (n + 4096 > cap) {
+                if (cap >= 0x4000000 || !(nb = alloc(cap ? cap * 2 : 8192))) break;
+                if (buf) { memcpy(nb, buf, n); release(buf); }
+                buf = nb;
+                cap = cap ? cap * 2 : 8192;
+            }
+            got = 0;
+            if ((e = es->pfnCallback(es->dwCookie, buf + n, 4096, &got)) != 0) { es->dwError = e; break; }
+            if (got <= 0) break;
+            n += got > 4096 ? 4096 : got;
         }
-        if (s && (s->flags & ST_SELECTION)) r = replace_sel(t, src ? src : L"", -1, (s->flags & ST_KEEPUNDO) != 0, FALSE) >= 0;
-        else { set_text(t, src, -1); r = 1; }
-        release(w);
+        /* (SF_TEXT: the text as it is, even one that looks like RTF) */
+        r = rtf_put(t, !(fmt & SFF_SELECTION), buf ? (const void *)buf : (const void *)"", wide ? n / 2 : n, wide,
+                    (fmt & SF_USECODEPAGE) ? HIWORD(fmt) : CP_ACP, (fmt & SFF_SELECTION) != 0, rtf);
+        release(buf);
         break;
     }
     case EM_REPLACESEL:

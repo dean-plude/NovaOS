@@ -108,7 +108,6 @@ static void taskmgr_launch(void)
         kprintf("[APPS] Cannot start Task Manager: %s\n", exe ? "out of memory" : "not installed");
 }
 
-#ifdef NOVA_WM_SURFACES_ONLY
 /* Quote one Windows command-line argument. Backslashes before a quote
  * (including the closing quote of a drive root) need to be doubled. */
 static void append_windows_arg(char *command, const char *argument)
@@ -149,7 +148,7 @@ static bool launch_independent_app(AppId id, RamNode *document)
         [APP_STORE] = "appstore.exe",
         [APP_PHOTOS] = "photos.exe",
     };
-    if (id < 0 || id >= APP_COUNT || !images[id] || !ordinary_app_session())
+    if (id < 0 || id >= APP_COUNT || !images[id])
         return false;
 
     char image[64];
@@ -204,14 +203,10 @@ static bool launch_independent_console(const char *command, RamNode *cwd, bool e
     kfree(line);
     return true;
 }
-#endif
 
 static void open_notepad(RamNode *file)
 {
-#ifdef NOVA_WM_SURFACES_ONLY
     if (launch_independent_app(APP_NOTEPAD, file)) return;
-#endif
-    NotepadOpen(file);
 }
 
 static void open_photos(RamNode *file)
@@ -236,7 +231,7 @@ void AppLaunch(AppId id)
     switch (id) {
     case APP_TERMINAL: TerminalOpen(); break;
     case APP_EXPLORER: ExplorerOpen(NULL); break;
-    case APP_NOTEPAD:  NotepadOpen(NULL); break;
+    case APP_NOTEPAD:  open_notepad(NULL); break;
     case APP_SETTINGS: SettingsOpen(); break;
     case APP_CALENDAR: CalendarOpen(); break;
     case APP_NETSURF:  netsurf_launch(); break;

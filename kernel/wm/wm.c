@@ -23,7 +23,6 @@
 #include "../um/um_scanout_turn.h"
 #include "../apps/apps.h"
 #include "../apps/calendar_snapshot.h"
-#include "../apps/notepad_snapshot.h"
 #include "../apps/terminal_snapshot.h"
 #include "../apps/explorer_snapshot.h"
 #include "../apps/settings_snapshot.h"
@@ -317,7 +316,7 @@ typedef enum { NATIVE_SCENE_NONE, NATIVE_SCENE_APP, NATIVE_SCENE_SETTINGS, NATIV
 static NativeSceneKind native_scene_kind(const WND *w, UINT32 session)
 {
     if (w->session != session || w->popup) return NATIVE_SCENE_NONE;
-    if (CalendarIsWindow(w) || NotepadIsWindow(w) || TerminalIsWindow(w) ||
+    if (CalendarIsWindow(w) || TerminalIsWindow(w) ||
         WelcomeIsWindow(w) || StoreIsWindow(w) || ExplorerIsWindow(w) || PhotosIsWindow(w))
         return NATIVE_SCENE_APP;
     if (SettingsIsWindow(w) && SettingsScenePaintOperation(w)) return NATIVE_SCENE_SETTINGS;
@@ -2662,7 +2661,7 @@ bool WmExportSceneFrames(UINT32 session, NovaWmSceneFrame frames[WM_MAX_WINDOWS]
     int n = WmListPaintOrder(order);
     for (int i = 0; i < n; i++) {
         const WND *w = order[i];
-        bool calendar = CalendarIsWindow(w), notepad = NotepadIsWindow(w);
+        bool calendar = CalendarIsWindow(w);
         bool terminal = TerminalIsWindow(w), explorer = ExplorerIsWindow(w);
         bool settings = SettingsIsWindow(w), photos = PhotosIsWindow(w), welcome = WelcomeIsWindow(w);
         bool store = StoreIsWindow(w), placeholder = PlaceholderIsWindow(w);
@@ -2680,7 +2679,6 @@ bool WmExportSceneFrames(UINT32 session, NovaWmSceneFrame frames[WM_MAX_WINDOWS]
                      (frame.maximized ? NOVA_WM_SCENE_FRAME_MAXIMIZED : 0) |
                      (frame.fixed_size ? NOVA_WM_SCENE_FRAME_FIXED_SIZE : 0) |
                      (calendar ? NOVA_WM_SCENE_FRAME_CALENDAR : 0) |
-                     (notepad ? NOVA_WM_SCENE_FRAME_NOTEPAD : 0) |
                      (terminal ? NOVA_WM_SCENE_FRAME_TERMINAL : 0) |
                      (explorer ? NOVA_WM_SCENE_FRAME_EXPLORER : 0) |
                      (settings ? NOVA_WM_SCENE_FRAME_SETTINGS : 0) |
@@ -2707,7 +2705,7 @@ bool WmExportSceneFrames(UINT32 session, NovaWmSceneFrame frames[WM_MAX_WINDOWS]
         if (calendar) {
             if (!CalendarDescribePaint(w, &frames[i].calendar.paint)) return false;
             frames[i].calendar.window = (UINT32)w->id;
-        } else if (notepad || terminal || explorer || settings || photos || welcome || store || placeholder || network_prompt) {
+        } else if (terminal || explorer || settings || photos || welcome || store || placeholder || network_prompt) {
             frames[i].native.window = (UINT32)w->id;
             if (settings) frames[i].native.paint_operation = SettingsScenePaintOperation(w);
         } else if (!UmGuiWmDescribeSurface(w, session, &frames[i].surface)) {
@@ -2728,7 +2726,6 @@ bool WmExportSceneFrameIcon(UINT32 session, const NovaWmSurfaceDesc *surface,
     if (bytes != side * side * sizeof(UINT32)) return false;
     const WND *w;
     bool calendar = surface->format == NOVA_WM_SCENE_ICON_NATIVE_CALENDAR;
-    bool notepad = surface->format == NOVA_WM_SCENE_ICON_NATIVE_NOTEPAD;
     bool terminal = surface->format == NOVA_WM_SCENE_ICON_NATIVE_TERMINAL;
     bool explorer = surface->format == NOVA_WM_SCENE_ICON_NATIVE_EXPLORER;
     bool settings = surface->format == NOVA_WM_SCENE_ICON_NATIVE_SETTINGS;
@@ -2736,13 +2733,13 @@ bool WmExportSceneFrameIcon(UINT32 session, const NovaWmSurfaceDesc *surface,
     bool welcome = surface->format == NOVA_WM_SCENE_ICON_NATIVE_WELCOME;
     bool store = surface->format == NOVA_WM_SCENE_ICON_NATIVE_STORE;
     bool placeholder = surface->format == NOVA_WM_SCENE_ICON_NATIVE_PLACEHOLDER;
-    if (calendar || notepad || terminal || explorer || settings || photos || welcome || store || placeholder) {
+    if (calendar || terminal || explorer || settings || photos || welcome || store || placeholder) {
         NovaWmSurfaceDesc identity = {.id = surface->id, .format = surface->format};
         if (!identity.id || identity.id > INT32_MAX || memcmp(&identity, surface, sizeof(identity)))
             return false;
         w = by_id((int)identity.id);
         if (!w || !shown(w) || w->session != session) return false;
-        if ((calendar && !CalendarIsWindow(w)) || (notepad && !NotepadIsWindow(w)) ||
+        if ((calendar && !CalendarIsWindow(w)) ||
             (terminal && !TerminalIsWindow(w)) || (explorer && !ExplorerIsWindow(w)) ||
             (settings && !SettingsIsWindow(w)) || (photos && !PhotosIsWindow(w)) ||
             (welcome && !WelcomeIsWindow(w)) || (store && !StoreIsWindow(w)) ||

@@ -21,7 +21,6 @@
 #include "../ke/waitq.h"
 #include "../gdi/raster.h"
 #include "../apps/apps.h"
-#include "../apps/notepad_snapshot.h"
 #include "../apps/terminal_snapshot.h"
 #include "../apps/explorer_snapshot.h"
 #include "../apps/explorer_view.h"
@@ -2537,15 +2536,13 @@ static UINT64 scene_read_native(const NovaWmSceneGrant *grant, UINT16 operation,
     if (!w || !w->visible || w->minimized || w->away || w->session != g_session)
         return ST_INVALID_DEVICE_STATE;
     bool terminal = operation == NOVA_WM_SCENE_TERMINAL;
-    if (terminal ? !TerminalIsWindow(w) : !NotepadIsWindow(w)) return ST_INVALID_DEVICE_STATE;
+    if (!terminal || !TerminalIsWindow(w)) return ST_INVALID_DEVICE_STATE;
 
-    size_t capacity = terminal ? NOVA_WM_TERMINAL_MAX_BYTES : NOVA_WM_NOTEPAD_MAX_BYTES;
+    size_t capacity = NOVA_WM_TERMINAL_MAX_BYTES;
     void *packet = kmalloc(capacity);
     if (!packet) return ST_NO_MEMORY;
     size_t bytes;
-    bool captured = terminal ?
-        TerminalDescribePaint(w, grant->scene, grant->mode.scale, packet, capacity, &bytes) :
-        NotepadDescribePaint(w, grant->scene, packet, capacity, &bytes);
+    bool captured = TerminalDescribePaint(w, grant->scene, grant->mode.scale, packet, capacity, &bytes);
     UINT64 status = ST_DEVICE_NOT_READY;
     if (captured)
         status = NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, packet, bytes))
@@ -2611,7 +2608,6 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         expected_size = sizeof(request.surface);
     if (q.operation == NOVA_WM_SCENE_FRAMES ||
         q.operation == NOVA_WM_SCENE_REDRAW || q.operation == NOVA_WM_SCENE_DEFER ||
-        q.operation == NOVA_WM_SCENE_NOTEPAD ||
         q.operation == NOVA_WM_SCENE_WELCOME || q.operation == NOVA_WM_SCENE_STORE ||
         q.operation == NOVA_WM_SCENE_PLACEHOLDER || q.operation == NOVA_WM_SCENE_NETWORK_PROMPT ||
         q.operation == NOVA_WM_SCENE_DOCK ||
@@ -2741,12 +2737,10 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
                 return ST_INVALID_PARAMETER;
             expected_reply = sizeof(NovaWmStoreScenePaint);
             break;
-        case NOVA_WM_SCENE_NOTEPAD:
         case NOVA_WM_SCENE_TERMINAL:
             if (request.read.bytes || !request.read.offset || request.read.offset > INT32_MAX)
                 return ST_INVALID_PARAMETER;
-            expected_reply = q.operation == NOVA_WM_SCENE_TERMINAL ?
-                             NOVA_WM_TERMINAL_MAX_BYTES : NOVA_WM_NOTEPAD_MAX_BYTES;
+            expected_reply = NOVA_WM_TERMINAL_MAX_BYTES;
             break;
         case NOVA_WM_SCENE_BACKDROP:
         case NOVA_WM_SCENE_WORKSPACE:
@@ -3058,7 +3052,7 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
                     status = ST_RETRY;
                 else if (q.operation == NOVA_WM_SCENE_FRAMES)
                     status = scene_read_frames(reply);
-                else if (q.operation == NOVA_WM_SCENE_NOTEPAD || q.operation == NOVA_WM_SCENE_TERMINAL)
+                else if (q.operation == NOVA_WM_SCENE_TERMINAL)
                     status = scene_read_native(&grant, q.operation, (UINT32)request.read.offset, reply);
                 else if (q.operation == NOVA_WM_SCENE_WELCOME)
                     status = scene_read_welcome(&grant, (UINT32)request.read.offset, reply);

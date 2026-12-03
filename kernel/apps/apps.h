@@ -172,7 +172,6 @@ typedef struct {
 bool     AppLinkRead(const RamNode *lnk, AppLink *out);
 RamNode *AppLinkTarget(const RamNode *lnk);          /* NULL: not a shortcut, or a missing target */
 void ExplorerOpen(RamNode *dir);
-void NotepadOpen(RamNode *file);
 void SettingsOpen(void);
 /* Settings pages (for SettingsOpenPage) */
 enum { SETTINGS_SYSTEM, SETTINGS_BLUETOOTH, SETTINGS_DISPLAY, SETTINGS_SOUND, SETTINGS_PERSONALIZE, SETTINGS_APPS, SETTINGS_STORAGE,

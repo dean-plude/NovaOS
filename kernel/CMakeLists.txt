@@ -339,8 +339,6 @@ set(KERNEL_C_SOURCES
     apps/terminal_view.c
     apps/explorer.c
     apps/explorer_view.c
-    apps/notepad.c
-    apps/notepad_view.c
     apps/settings.c
     apps/settings_view.c
     apps/netsh_fw.c
@@ -475,13 +473,7 @@ add_custom_command(
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/store_view.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/store_chrome.inc"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/store_catalog.h"
-            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_notepad.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_novarun_console.h"
-            "${CMAKE_CURRENT_SOURCE_DIR}/apps/notepad_view.c"
-            "${CMAKE_CURRENT_SOURCE_DIR}/apps/notepad_view.h"
-            "${CMAKE_CURRENT_SOURCE_DIR}/apps/notepad_model.h"
-            "${CMAKE_CURRENT_SOURCE_DIR}/apps/notepad_painter.inc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/apps/notepad_edit.inc"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/ui_button.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_tray.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_dock.h"

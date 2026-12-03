@@ -19,7 +19,6 @@
 #include "../../../kernel/wm/start_home_view.h"
 #include "../../../kernel/wm/switcher_view.h"
 #include "../../../kernel/apps/calendar_view.h"
-#include "../../../kernel/apps/notepad_view.h"
 #include "../../../kernel/apps/terminal_view.h"
 #include "../../../kernel/apps/explorer_view.h"
 #include "../../../kernel/apps/settings_view.h"
@@ -57,7 +56,7 @@ static struct {
     UINT32 avatar[NOVA_WM_WALLPAPER_THUMB_PIXELS];
     UINT32 switcher_pixels[NOVA_WM_SWITCHER_MAX_BITMAPS][NOVA_WM_SWITCHER_BITMAP_PIXELS];
     UINT8 switcher_slots[NOVA_WM_SWITCHER_MAX_CARDS];
-    _Alignas(NovaWmNotepadPaint) UINT32 pixels[NOVA_WM_SURFACE_COPY_MAX / sizeof(UINT32)];
+    UINT32 pixels[NOVA_WM_SURFACE_COPY_MAX / sizeof(UINT32)];
     UINT8 terminal_packet[NOVA_WM_TERMINAL_MAX_BYTES];
     _Alignas(UINT32) UINT8 welcome_packet[NOVA_WM_WELCOME_MAX_BYTES];
     NovaWmExplorerPaint explorer;
@@ -281,10 +280,6 @@ static bool draw_icon(void *context, int x, int y, int size)
                       frame->icon_kind == NOVA_WM_SCENE_ICON_STORE ? APP_STORE : APP_TERMINAL,
         };
         AppPaintIcon(&app, NULL, x, y, size);
-        return true;
-    }
-    if (frame->icon_kind == NOVA_WM_SCENE_ICON_NOTEPAD) {
-        NotepadDrawIcon(x, y, size);
         return true;
     }
     if (frame->icon_kind == NOVA_WM_SCENE_ICON_CALENDAR) {
@@ -586,7 +581,6 @@ static long paint_settings_icons(const NovaWmSceneGrant *grant, UINT32 id, GdiRe
 }
 
 typedef struct {
-    unsigned notepad_count, notepad_bytes;
     unsigned terminal_count, terminal_bytes;
     unsigned settings_operation, display_heads, display_selected, welcome_page, welcome_name_bytes;
     unsigned explorer_count, explorer_rows, explorer_preview, explorer_item;
@@ -721,7 +715,6 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
     }
     uint64_t epoch = grant->header.epoch;
     bool calendar = (snapshot->flags & NOVA_WM_SCENE_FRAME_CALENDAR) != 0;
-    bool notepad = (snapshot->flags & NOVA_WM_SCENE_FRAME_NOTEPAD) != 0;
     bool terminal = (snapshot->flags & NOVA_WM_SCENE_FRAME_TERMINAL) != 0;
     if (snapshot->icon_kind == NOVA_WM_SCENE_ICON_ARGB) {
         unsigned side = NOVA_WM_SCENE_ICON_SIDE * snapshot->icon_scale;
@@ -732,10 +725,6 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
         if (calendar)
             r.expected = (NovaWmSurfaceDesc){
                 .id = snapshot->calendar.window, .format = NOVA_WM_SCENE_ICON_NATIVE_CALENDAR,
-            };
-        else if (notepad)
-            r.expected = (NovaWmSurfaceDesc){
-                .id = snapshot->native.window, .format = NOVA_WM_SCENE_ICON_NATIVE_NOTEPAD,
             };
         else if (terminal)
             r.expected = (NovaWmSurfaceDesc){
@@ -777,22 +766,6 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
     long status = 0;
     if (calendar) {
         if (!CalendarPaintSnapshot(&snapshot->calendar.paint, client, snprintf)) status = ST_NOT_SUPPORTED;
-    } else if (notepad) {
-        NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_NOTEPAD);
-        r.offset = snapshot->native.window;
-        _Static_assert(NOVA_WM_NOTEPAD_MAX_BYTES <= sizeof(scene.pixels), "WM Notepad reply capacity");
-        status = NtNovaWmCtl(&r.header, sizeof(r), scene.pixels, NOVA_WM_NOTEPAD_MAX_BYTES);
-        if (!status) {
-            NovaWmNotepadPaint paint;
-            memcpy(&paint, scene.pixels, sizeof(paint));
-            if (paint.text_bytes > NOVA_WM_NOTEPAD_MAX_BYTES - sizeof(paint) ||
-                !NotepadPaintSnapshot(scene.pixels, sizeof(paint) + paint.text_bytes, grant->scene, client, snprintf)) {
-                status = ST_NOT_SUPPORTED;
-            } else {
-                ++stats->notepad_count;
-                stats->notepad_bytes += paint.text_bytes;
-            }
-        }
     } else if (terminal) {
         NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_TERMINAL);
         r.offset = snapshot->native.window;
@@ -1252,11 +1225,6 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
                snap_preview ? "painted" : "cleared", grant.scene);
         fflush(stdout);
         scene.snap_preview = snap_preview;
-    }
-    if (stats.notepad_count) {
-        printf("nova-wm: painted Notepad in Ring 3, %u windows, %u viewport bytes, scene %u\n",
-               stats.notepad_count, stats.notepad_bytes, grant.scene);
-        fflush(stdout);
     }
     if (stats.terminal_count &&
         (scene.terminal_generation != grant.generation || scene.terminal_bytes != stats.terminal_bytes)) {

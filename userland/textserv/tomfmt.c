@@ -144,6 +144,8 @@ static HRESULT put_cf(FMT *f, const CHARFORMATW *cf)
         if (mask & CFM_COLOR) f->cf.cf.crTextColor = cf->crTextColor;
         if (mask & CFM_BACKCOLOR) f->cf.crBackColor = ((const CHARFORMAT2W *)cf)->crBackColor;
         if (mask & CFM_SIZE) f->cf.cf.yHeight = cf->yHeight;
+        if (mask & CFM_OFFSET) f->cf.cf.yOffset = cf->yOffset;
+        if (mask & CFM_SPACING) f->cf.sSpacing = ((const CHARFORMAT2W *)cf)->sSpacing;
         if (mask & CFM_FACE) memcpy(f->cf.cf.szFaceName, cf->szFaceName, sizeof(cf->szFaceName));
         return S_OK;
     }
@@ -297,6 +299,36 @@ static HRESULT STDMETHODCALLTYPE fo_setsize(FMT *f, float v)
     cf.yHeight = (LONG)(v * 20.0f + 0.5f);
     return put_cf(f, &cf);
 }
+/* (part 18: the position above the baseline and the spacing after each
+ * character, in points: CHARFORMAT's yOffset and CHARFORMAT2's sSpacing,
+ * twips) */
+static HRESULT get_points(FMT *f, DWORD mask, float *v)
+{
+    CHARFORMAT2W cf;
+    HRESULT hr;
+    if (!v) return E_INVALIDARG;
+    if (FAILED(hr = values(f, &cf))) return hr;
+    *v = !(cf.cf.dwMask & mask) ? (float)tomUndefined : (mask == CFM_OFFSET ? cf.cf.yOffset : cf.sSpacing) / 20.0f;
+    return S_OK;
+}
+static HRESULT set_points(FMT *f, DWORD mask, float v)
+{
+    CHARFORMAT2W cf;
+    LONG tw;
+    if (v == (float)tomUndefined) return S_OK;
+    if (!(v >= -1638.0f && v <= 1638.0f)) return E_INVALIDARG;
+    tw = (LONG)(v * 20.0f + (v < 0 ? -0.5f : 0.5f));
+    memset(&cf, 0, sizeof(cf));
+    cf.cf.cbSize = sizeof(cf);
+    cf.cf.dwMask = mask;
+    if (mask == CFM_OFFSET) cf.cf.yOffset = tw;
+    else cf.sSpacing = (SHORT)tw;
+    return put_cf(f, &cf.cf);
+}
+static HRESULT STDMETHODCALLTYPE fo_getposition(FMT *f, float *v) { return get_points(f, CFM_OFFSET, v); }
+static HRESULT STDMETHODCALLTYPE fo_setposition(FMT *f, float v) { return set_points(f, CFM_OFFSET, v); }
+static HRESULT STDMETHODCALLTYPE fo_getspacing(FMT *f, float *v) { return get_points(f, CFM_SPACING, v); }
+static HRESULT STDMETHODCALLTYPE fo_setspacing(FMT *f, float v) { return set_points(f, CFM_SPACING, v); }
 static HRESULT STDMETHODCALLTYPE fo_getweight(FMT *f, LONG *v)
 {
     CHARFORMAT2W cf;
@@ -360,6 +392,8 @@ static HRESULT STDMETHODCALLTYPE fo_isequal(FMT *f, FMT *other, LONG *v)
         && (!(x.cf.dwMask & CFM_COLOR) || (x.cf.dwEffects & CFE_AUTOCOLOR) || x.cf.crTextColor == y.cf.crTextColor)
         && (!(x.cf.dwMask & CFM_BACKCOLOR) || (x.cf.dwEffects & CFE_AUTOBACKCOLOR) || x.crBackColor == y.crBackColor)
         && (!(x.cf.dwMask & CFM_SIZE) || x.cf.yHeight == y.cf.yHeight)
+        && (!(x.cf.dwMask & CFM_OFFSET) || x.cf.yOffset == y.cf.yOffset)
+        && (!(x.cf.dwMask & CFM_SPACING) || x.sSpacing == y.sSpacing)
         && (!(x.cf.dwMask & CFM_FACE) || same_name(x.cf.szFaceName, y.cf.szFaceName));
     if (v) *v = same ? tomTrue : tomFalse_;
     return same ? S_OK : S_FALSE;
@@ -861,8 +895,8 @@ static const void *const font_vtbl[] = {
     n1, n1, fo_getitalic, fo_setitalic,           /* Get/SetEngrave, Get/SetItalic */
     n1, n1, n1, n1,                               /* Get/SetKerning, Get/SetLanguageID */
     fo_getname, fo_setname, n1, n1,               /* Get/SetName, Get/SetOutline */
-    n1, n1, n1, n1, n1, n1,                       /* Get/SetPosition, Get/SetProtected, Get/SetShadow */
-    fo_getsize, fo_setsize, fo_getsmallcaps, fo_setsmallcaps, n1, n1,   /* Get/SetSize, Get/SetSmallCaps (part 17), Get/SetSpacing */
+    fo_getposition, fo_setposition, n1, n1, n1, n1,   /* Get/SetPosition (part 18), Get/SetProtected, Get/SetShadow */
+    fo_getsize, fo_setsize, fo_getsmallcaps, fo_setsmallcaps, fo_getspacing, fo_setspacing,   /* Get/SetSize, Get/SetSmallCaps (part 17), Get/SetSpacing (part 18) */
     fo_getstrike, fo_setstrike, fo_getsub, fo_setsub, fo_getsuper, fo_setsuper,   /* Get/SetStrikeThrough, Get/SetSubscript, Get/SetSuperscript */
     fo_getunderline, fo_setunderline, fo_getweight, fo_setweight,   /* Get/SetUnderline, Get/SetWeight */
     /* ITextFont2 */

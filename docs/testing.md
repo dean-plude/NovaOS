@@ -566,12 +566,19 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   fifths the size on the baseline, all caps winning over small caps,
   undo, Ctrl+Shift+A, the TOM range's `ITextFont` `SetAllCaps`,
   `GetAllCaps`, `SetSmallCaps` and `GetSmallCaps`,
-  `ITextCharacterFormat`'s `AllCaps` and `SmallCaps`); `msftedit.dll`
-  and `riched20.dll` too), `spooltest` (the print spooler and
-  `winspool.drv`: printers, raw jobs, the queue, AddPrinter; a GDI page
-  printed to Microsoft Print to PDF matching what GDI draws; PrintDlg
-  and PageSetupDlg; 64- and 32-bit), `uactest` (standard users and UAC:
-  the consent prompt on the secure desktop for runas and for an
+  `ITextCharacterFormat`'s `AllCaps` and `SmallCaps`); raised or lowered
+  text and character spacing (`EM_SETCHARFORMAT`/`EM_GETCHARFORMAT` with
+  `CFM_OFFSET` and a `CHARFORMAT2`'s `CFM_SPACING`, undefined over text
+  that differs, offset text drawn 4 pixels up and down by pixels, undo,
+  the next character placed and drawn past the room added after one, a
+  negative spacing, a `CHARFORMAT`'s left alone, the TOM range's
+  `ITextFont` `SetPosition`, `GetPosition`, `SetSpacing` and
+  `GetSpacing`, `ITextCharacterFormat`'s `Position` and `Spacing`);
+  `msftedit.dll` and `riched20.dll` too), `spooltest` (the print spooler
+  and `winspool.drv`: printers, raw jobs, the queue, AddPrinter; a GDI
+  page printed to Microsoft Print to PDF matching what GDI draws;
+  PrintDlg and PageSetupDlg; 64- and 32-bit), `uactest` (standard users
+  and UAC: the consent prompt on the secure desktop for runas and for an
   installer's manifest, No refused, Yes elevating to high integrity; a
   standard user's credential prompt refusing a wrong administrator
   password and running the installer and runas as the administrator; a

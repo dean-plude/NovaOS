@@ -2384,6 +2384,118 @@ static void tabs(HDC dc)
     ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT | TXTBIT_MULTILINE, host.bits);
 }
 
+/* ---- raised and lowered text, character spacing (XAML text input, part 18) */
+static LRESULT set_offspace(LONG a, LONG b, DWORD mask, LONG offset, SHORT spacing, UINT size)
+{
+    CHARFORMAT2W cf;
+    memset(&cf, 0, sizeof(cf));
+    cf.cf.cbSize = size;
+    cf.cf.dwMask = mask;
+    cf.cf.yOffset = offset;
+    cf.sSpacing = spacing;
+    set_sel(a, b);
+    return msg(EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&cf);
+}
+static void positions(HDC dc)
+{
+    static const IID iid_doc2_ = NOVA_IID_ITextDocument2;
+    static const IID iid_wdoc = {0x1149d57d, 0x86a6, 0x59dd, {0x88, 0xd9, 0x19, 0x6f, 0x27, 0xbc, 0x5c, 0x85}};
+    DWORD bits = host.bits;
+    ITextDocument2 *d = 0;
+    ITextRange2 *r = 0;
+    IUnknown *font = 0, *doc = 0, *wr = 0, *wcf = 0;
+    CHARFORMAT2W cf;
+    LONG w0, x2;
+    float fv = 0, wp = 0, wsp = 0;
+    int t0, b0, t1, b1;
+
+    host.bits |= TXTBIT_RICHTEXT;
+    ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT, host.bits);
+    msg(WM_SETTEXT, 0, (LPARAM)L"xxx");
+    set_font(0, 3, CFM_SIZE, 280, 0);              /* (14 points: room to see it move) */
+    w0 = x_at(1) - x_at(0);
+    x2 = x_at(2);
+    cf = format_of(0, 3);
+    check("EM_GETCHARFORMAT: CFM_OFFSET and CFM_SPACING, both 0",
+          (cf.cf.dwMask & (CFM_OFFSET | CFM_SPACING)) == (CFM_OFFSET | CFM_SPACING) && cf.cf.yOffset == 0 && cf.sSpacing == 0);
+    check("EM_SETCHARFORMAT(CFM_OFFSET, 3 points up) on the middle x",
+          set_offspace(1, 2, CFM_OFFSET, 60, 0, sizeof(CHARFORMATW)) != 0);
+    cf = format_of(1, 2);
+    check("EM_GETCHARFORMAT gives its yOffset", (cf.cf.dwMask & CFM_OFFSET) && cf.cf.yOffset == 60);
+    check("... undefined over text that differs", !(format_of(0, 3).cf.dwMask & CFM_OFFSET));
+    check("... the same width", x_at(2) - x_at(1) == w0);
+    set_sel(0, 0);
+    draw(dc);
+    if (dark_span(x_at(0), x_at(1), &t0, &b0) && dark_span(x_at(1), x_at(2), &t1, &b1))
+        check("... drawn 4 pixels higher", t1 >= t0 - 5 && t1 <= t0 - 3 && b1 >= b0 - 5 && b1 <= b0 - 3);
+    else check("... drawn 4 pixels higher", 0);
+    set_offspace(1, 2, CFM_OFFSET, -60, 0, sizeof(CHARFORMATW));
+    set_sel(0, 0);
+    draw(dc);
+    if (dark_span(x_at(0), x_at(1), &t0, &b0) && dark_span(x_at(1), x_at(2), &t1, &b1))
+        check("a negative offset: drawn 4 pixels lower", t1 >= t0 + 3 && t1 <= t0 + 5 && b1 >= b0 + 3 && b1 <= b0 + 5);
+    else check("a negative offset: drawn 4 pixels lower", 0);
+    ctrl_key('Z');
+    check("Ctrl+Z undoes it: 3 points up again", format_of(1, 2).cf.yOffset == 60);
+    set_offspace(0, 3, CFM_OFFSET, 0, 0, sizeof(CHARFORMATW));
+    check("EM_SETCHARFORMAT(CFM_SPACING, 7.5 points) after the first x",
+          set_offspace(0, 1, CFM_SPACING, 0, 150, sizeof(CHARFORMAT2W)) != 0);
+    cf = format_of(0, 1);
+    check("EM_GETCHARFORMAT gives its sSpacing", (cf.cf.dwMask & CFM_SPACING) && cf.sSpacing == 150);
+    check("... undefined over text that differs", !(format_of(0, 3).cf.dwMask & CFM_SPACING));
+    check("... the next x 10 pixels further on, its own width the same",
+          x_at(1) - x_at(0) == w0 + 10 && x_at(2) - x_at(1) == w0 && x_at(2) == x2 + 10);
+    set_sel(0, 0);
+    draw(dc);
+    check("... drawn there: a gap after the first x, the second x at its place",
+          dark_cols(x_at(1) - 8, x_at(1) - 1, BH) == 0 && dark_cols(x_at(1), x_at(2), BH) > 0);
+    set_offspace(0, 1, CFM_SPACING, 0, -30, sizeof(CHARFORMAT2W));
+    check("a negative spacing: 2 pixels closer", x_at(1) - x_at(0) == w0 - 2);
+    set_offspace(0, 1, CFM_SPACING, 0, 300, sizeof(CHARFORMATW));
+    check("... a CHARFORMAT's CFM_SPACING left alone", format_of(0, 1).sSpacing == -30);
+    set_offspace(0, 3, CFM_SPACING, 0, 0, sizeof(CHARFORMAT2W));
+    check("CFM_SPACING 0: as wide as before", x_at(2) == x2);
+    /* the Text Object Model's: ITextFont's Get/SetPosition and Get/SetSpacing, in points */
+    ts->lpVtbl->QueryInterface(ts, &iid_doc2_, (void **)&d);
+    if (d) d->lpVtbl->Range2(d, 1, 2, &r);
+    if (r) r->lpVtbl->GetFont(r, (void **)&font);
+    if (font) {
+        FSLOT(font, 34, HRESULT (STDMETHODCALLTYPE *)(void *, float))(font, 3.0f);     /* SetPosition */
+        FSLOT(font, 33, HRESULT (STDMETHODCALLTYPE *)(void *, float *))(font, &fv);    /* GetPosition */
+        check("ITextFont.SetPosition, GetPosition", fv == 3.0f && format_of(1, 2).cf.yOffset == 60);
+        FSLOT(font, 44, HRESULT (STDMETHODCALLTYPE *)(void *, float))(font, 7.5f);     /* SetSpacing */
+        fv = 0;
+        FSLOT(font, 43, HRESULT (STDMETHODCALLTYPE *)(void *, float *))(font, &fv);    /* GetSpacing */
+        check("ITextFont.SetSpacing, GetSpacing", fv == 7.5f && format_of(1, 2).sSpacing == 150 && x_at(2) - x_at(1) == w0 + 10);
+        r->lpVtbl->SetRange(r, 0, 2);
+        fv = 0;
+        FSLOT(font, 33, HRESULT (STDMETHODCALLTYPE *)(void *, float *))(font, &fv);
+        check("... live: over text that differs, tomUndefined", fv == (float)tomUndefined);
+        font->lpVtbl->Release(font);
+    } else check("ITextRange.GetFont", 0);
+    if (r) r->lpVtbl->Release(r);
+    if (d) d->lpVtbl->Release(d);
+    /* the Windows Runtime's: CharacterFormat.Position and Spacing, in points */
+    set_offspace(0, 3, CFM_OFFSET | CFM_SPACING, 0, 0, sizeof(CHARFORMAT2W));
+    ts->lpVtbl->QueryInterface(ts, &iid_wdoc, (void **)&doc);
+    if (doc) WSLOT(doc, 17, HRESULT (STDMETHODCALLTYPE *)(void *, INT32, INT32, void **))(doc, 1, 2, (void **)&wr);
+    if (wr) WSLOT(wr, 2, HRESULT (STDMETHODCALLTYPE *)(void *, void **))(wr, (void **)&wcf);   /* get_CharacterFormat */
+    if (wcf) {
+        WSLOT(wcf, 26, HRESULT (STDMETHODCALLTYPE *)(void *, float))(wcf, -2.0f);    /* put_Position */
+        WSLOT(wcf, 25, HRESULT (STDMETHODCALLTYPE *)(void *, float *))(wcf, &wp);    /* get_Position */
+        WSLOT(wcf, 34, HRESULT (STDMETHODCALLTYPE *)(void *, float))(wcf, 1.5f);     /* put_Spacing */
+        WSLOT(wcf, 33, HRESULT (STDMETHODCALLTYPE *)(void *, float *))(wcf, &wsp);   /* get_Spacing */
+        cf = format_of(1, 2);
+        check("ITextCharacterFormat: Position and Spacing", wp == -2.0f && wsp == 1.5f && cf.cf.yOffset == -40 && cf.sSpacing == 30);
+        wcf->lpVtbl->Release(wcf);
+    } else check("ITextRange.CharacterFormat", 0);
+    if (wr) wr->lpVtbl->Release(wr);
+    if (doc) doc->lpVtbl->Release(doc);
+    msg(WM_SETTEXT, 0, (LPARAM)L"");
+    host.bits = bits;
+    ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT, host.bits);
+}
+
 /* ---- lists (XAML text input, part 15) ----------------------------------- */
 #define LISTALL (PFM_NUMBERING | PFM_NUMBERINGSTART | PFM_NUMBERINGSTYLE | PFM_NUMBERINGTAB)
 static LRESULT set_list(WPARAM wp, DWORD mask, WORD type, WORD start, WORD style, WORD tab)
@@ -2598,6 +2710,7 @@ int main(void)
     lists(dc);
     scripts(dc);
     caps(dc);
+    positions(dc);
     drawd2d(dc);
     others();
 

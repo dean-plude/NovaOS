@@ -56,6 +56,8 @@ static int intern(TS *t, const RUNFMT *f)
     if (!(g.mask & CFM_COLOR) || (g.effects & CFE_AUTOCOLOR)) g.color = 0;
     if (!(g.mask & CFM_BACKCOLOR) || (g.effects & CFE_AUTOBACKCOLOR)) g.back = 0;
     if (g.mask & CFM_SIZE) g.size = f->size > 0 ? f->size : 1;
+    if (g.mask & CFM_OFFSET) g.offset = f->offset;
+    if (g.mask & CFM_SPACING) g.spacing = f->spacing;
     if (g.mask & CFM_FACE)
         for (i = 0; i < 31 && f->face[i]; i++) g.face[i] = f->face[i];
     for (i = 0; i < NPARA; i++) if (!(g.ind.set & (1 << i))) g.ind.v[i] = 0;
@@ -89,6 +91,8 @@ static int merge_cf(TS *t, int idx, const CHARFORMATW *cf)
     if (mask & CFM_COLOR) f.color = cf->crTextColor;
     if (mask & CFM_BACKCOLOR) f.back = ((const CHARFORMAT2W *)cf)->crBackColor;
     if (mask & CFM_SIZE) f.size = cf->yHeight;
+    if (mask & CFM_OFFSET) f.offset = cf->yOffset;
+    if (mask & CFM_SPACING) f.spacing = ((const CHARFORMAT2W *)cf)->sSpacing;
     if (mask & CFM_FACE) { memset(f.face, 0, sizeof(f.face)); memcpy(f.face, cf->szFaceName, 31 * sizeof(WCHAR)); }
     return intern(t, &f);
 }
@@ -147,6 +151,30 @@ LONG fmt_size(TS *t, int idx)
     return t->cf.cf.yHeight;
 }
 
+/* (part 18) a format's offset above the baseline and room after each
+ * character, in twips: its own, or the default's where it sets them */
+LONG fmt_offset(TS *t, int idx)
+{
+    const RUNFMT *f = &t->fmts[idx];
+    if (idx && idx < t->nfmts && (f->mask & CFM_OFFSET)) return f->offset;
+    return (t->cf.cf.dwMask & CFM_OFFSET) ? t->cf.cf.yOffset : 0;
+}
+LONG fmt_spacing(TS *t, int idx)
+{
+    const RUNFMT *f = &t->fmts[idx];
+    if (idx && idx < t->nfmts && (f->mask & CFM_SPACING)) return f->spacing;
+    return (t->cf.cf.dwMask & CFM_SPACING) ? t->cf.sSpacing : 0;
+}
+static LONG twips_px(LONG v) { return v >= 0 ? (v + 7) / 15 : -((7 - v) / 15); }   /* (96 dpi, rounded) */
+/* how far a format's baseline is above the line's, in pixels: a
+ * superscript's or subscript's (part 16) and its offset (part 18) */
+LONG fmt_lift(TS *t, int idx)
+{
+    return fmt_rise(t, fmt_key(t, idx)) + twips_px(fmt_offset(t, idx));
+}
+/* the room after each of a format's characters in pixels (part 18) */
+LONG fmt_gap(TS *t, int idx) { return twips_px(fmt_spacing(t, idx)); }
+
 const WCHAR *fmt_face(TS *t, int idx)
 {
     const RUNFMT *f = &t->fmts[idx];
@@ -167,11 +195,6 @@ static BOOL same_face(const WCHAR *a, const WCHAR *b)
     return TRUE;
 }
 
-/* the font a format's characters are drawn in: its key in the fonts in use
- * (TS.fkeys), found or added; key 0 is the default format's own font (its
- * weight may be other than bold's), and a format with the default's
- * bold, italic, size and face has it.  When the table is full, the
- * default's. */
 /* the font key of @bi, @script, @size and @face: found, or added (0, the
  * default's, when the table is full) */
 static int find_key(TS *t, BYTE bi, BYTE script, LONG size, const WCHAR *face)
@@ -201,6 +224,11 @@ static int find_key(TS *t, BYTE bi, BYTE script, LONG size, const WCHAR *face)
     return k;
 }
 
+/* the font a format's characters are drawn in: its key in the fonts in use
+ * (TS.fkeys), found or added; key 0 is the default format's own font (its
+ * weight may be other than bold's), and a format with the default's
+ * bold, italic, size and face has it.  When the table is full, the
+ * default's. */
 int fmt_key(TS *t, int idx)
 {
     DWORD e;
@@ -368,10 +396,14 @@ void fmt_query(TS *t, LONG a, LONG b, CHARFORMAT2W *out)
                 if (hk != hl || (hl && bk != back)) same &= ~CFM_BACKCOLOR;
             }
             if (fmt_size(t, k) != fmt_size(t, first)) same &= ~CFM_SIZE;
+            if (fmt_offset(t, k) != fmt_offset(t, first)) same &= ~CFM_OFFSET;
+            if (fmt_spacing(t, k) != fmt_spacing(t, first)) same &= ~CFM_SPACING;
             if (!same_face(fmt_face(t, k), fmt_face(t, first))) same &= ~CFM_FACE;
         }
     }
     out->cf.yHeight = fmt_size(t, first);
+    out->cf.yOffset = (same & CFM_OFFSET) ? fmt_offset(t, first) : 0;
+    out->sSpacing = (same & CFM_SPACING) ? (SHORT)fmt_spacing(t, first) : 0;
     memcpy(out->cf.szFaceName, fmt_face(t, first), sizeof(out->cf.szFaceName));
     out->cf.szFaceName[31] = 0;
     if (!(same & CFM_FACE)) out->cf.szFaceName[0] = 0;

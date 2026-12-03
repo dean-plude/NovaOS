@@ -24,6 +24,9 @@
 # all caps and small caps (EM_SETCHARFORMAT CFM_ALLCAPS/CFM_SMALLCAPS, lowercase shown as capitals, small
 # capitals four fifths the size, the text keeping its case, Ctrl+Shift+A, TOM ITextFont Get/SetAllCaps and
 # Get/SetSmallCaps, ITextCharacterFormat's AllCaps and SmallCaps);
+# raised or lowered text and character spacing (EM_SETCHARFORMAT CFM_OFFSET/CFM_SPACING, drawn above and below
+# the baseline, room after a character, TOM ITextFont Get/SetPosition and Get/SetSpacing, ITextCharacterFormat's
+# Position and Spacing);
 # 32-bit too, where the text services' methods are thiscall
 DOC = ('`textservtest` (the windowless Rich Edit XAML\'s text boxes host: `WinUIEdit.dll`\'s '
        '`CreateTextServices` and IIDs, typing, editing keys, selection, clipboard, undo and redo, '
@@ -80,6 +83,11 @@ DOC = ('`textservtest` (the windowless Rich Edit XAML\'s text boxes host: `WinUI
        'capitals four fifths the size on the baseline, all caps winning over small caps, undo, Ctrl+Shift+A, '
        'the TOM range\'s `ITextFont` `SetAllCaps`, `GetAllCaps`, `SetSmallCaps` and `GetSmallCaps`, '
        '`ITextCharacterFormat`\'s `AllCaps` and `SmallCaps`); '
+       'raised or lowered text and character spacing (`EM_SETCHARFORMAT`/`EM_GETCHARFORMAT` with `CFM_OFFSET` '
+       'and a `CHARFORMAT2`\'s `CFM_SPACING`, undefined over text that differs, offset text drawn 4 pixels up '
+       'and down by pixels, undo, the next character placed and drawn past the room added after one, a '
+       'negative spacing, a `CHARFORMAT`\'s left alone, the TOM range\'s `ITextFont` `SetPosition`, '
+       '`GetPosition`, `SetSpacing` and `GetSpacing`, `ITextCharacterFormat`\'s `Position` and `Spacing`); '
        '`msftedit.dll` and `riched20.dll` too)')
 TESTS = [
     Test('textservtest', 'textservtest', [r'textservtest: \d+ passed, 0 failed'], timeout=120),

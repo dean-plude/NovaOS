@@ -53,15 +53,17 @@ typedef struct { WCHAR *text; BYTE *fmt; LONG len, anchor, active; int lastalign
  * it sets (mask: CFM_BOLD, CFM_ITALIC, CFM_UNDERLINE, CFM_STRIKEOUT,
  * CFM_COLOR, CFM_SIZE, CFM_FACE, CFM_BACKCOLOR) and their values (CFE_
  * bits, the same as the CFM_ ones; the size in twips, the face's name, the
- * highlight behind the text); on a paragraph mark,
+ * highlight behind the text; part 18: CFM_OFFSET's yOffset, how far
+ * above the baseline in twips, and CFM_SPACING's sSpacing, the room after
+ * each character in twips); on a paragraph mark,
  * also its paragraph's alignment (PFA_, 0: the default's), indents, tab
  * stops and list */
-typedef struct { DWORD mask, effects; COLORREF color, back; LONG size; WCHAR face[32]; int align; INDENTS ind; TABS tabs; LISTFMT list; } RUNFMT;
+typedef struct { DWORD mask, effects; COLORREF color, back; LONG size, offset, spacing; WCHAR face[32]; int align; INDENTS ind; TABS tabs; LISTFMT list; } RUNFMT;
 #define MAXFMT 255
-#define FMT_MASK (CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE | CFM_STRIKEOUT | CFM_COLOR | CFM_SIZE | CFM_FACE | CFM_BACKCOLOR | CFM_SUBSCRIPT | CFM_SMALLCAPS | CFM_ALLCAPS)
+#define FMT_MASK (CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE | CFM_STRIKEOUT | CFM_COLOR | CFM_SIZE | CFM_FACE | CFM_BACKCOLOR | CFM_SUBSCRIPT | CFM_SMALLCAPS | CFM_ALLCAPS | CFM_OFFSET | CFM_SPACING)
 #define FMT_FX (CFE_BOLD | CFE_ITALIC | CFE_UNDERLINE | CFE_STRIKEOUT | CFE_SUBSCRIPT | CFE_SUPERSCRIPT | CFE_SMALLCAPS | CFE_ALLCAPS)   /* (the on-or-off effects) */
 /* the properties a CHARFORMAT carries: the highlight only in a CHARFORMAT2's */
-#define CF_MASK(cf) ((cf)->dwMask & FMT_MASK & ((cf)->cbSize >= sizeof(CHARFORMAT2W) ? ~0u : ~(DWORD)CFM_BACKCOLOR))
+#define CF_MASK(cf) ((cf)->dwMask & FMT_MASK & ((cf)->cbSize >= sizeof(CHARFORMAT2W) ? ~0u : ~(DWORD)(CFM_BACKCOLOR | CFM_SPACING)))
 /* a laid-out line: [start, start+len), drawn @shift right (its indent and
  * alignment); @pad: its indents' width; @y its top from the text's, @h its
  * height and @asc its baseline from its top: its tallest font's (XAML text
@@ -242,6 +244,10 @@ const WCHAR *fmt_face(TS *t, int idx);            /* its face's name, the defaul
 void fmt_metrics(TS *t, HDC dc, int key, LONG *h, LONG *asc);   /* a font key's height and ascent in pixels */
 LONG fmt_rise(TS *t, int key);
 int char_key(TS *t, LONG cp);
+LONG fmt_offset(TS *t, int idx);
+LONG fmt_spacing(TS *t, int idx);
+LONG fmt_lift(TS *t, int idx);
+LONG fmt_gap(TS *t, int idx);
 WCHAR shown(TS *t, LONG i);                    /* how far its baseline is above the line's (part 16: a superscript's; a subscript's below)  */
 DWORD fmt_effects(TS *t, int idx);                /* its CFE_ bits, the default's under it */
 COLORREF fmt_color(TS *t, int idx, COLORREF autocolor);

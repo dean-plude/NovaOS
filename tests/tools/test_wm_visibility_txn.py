@@ -14,6 +14,7 @@ class WmVisibilityTxnTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             exe = Path(d) / 'wm_visibility_txn'
             sources = ('kernel/wm/visibility_txn.c', 'kernel/wm/focus_txn.c',
+                       'tests/host/wm_frame_metrics.c',
                        'kernel/wm/stack_policy.c', 'kernel/wm/geometry_txn.c',
                        'kernel/wm/geometry.c', 'tests/host/wm_visibility_txn.c')
             subprocess.run(['cc', '-std=c11', '-O2', '-ffreestanding', '-Wall', '-Wextra', '-Werror',

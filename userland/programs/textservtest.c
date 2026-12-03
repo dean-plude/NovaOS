@@ -2071,6 +2071,128 @@ static void scripts(HDC dc)
     ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT, host.bits);
 }
 
+/* ---- all caps and small caps (XAML text input, part 17) ----------------- */
+static void ctrl_shift_key(UINT vk)
+{
+    BYTE keys[256];
+    GetKeyboardState(keys);
+    keys[VK_CONTROL] = keys[VK_SHIFT] = 0x80;
+    SetKeyboardState(keys);
+    key(vk);
+    keys[VK_CONTROL] = keys[VK_SHIFT] = 0;
+    SetKeyboardState(keys);
+}
+static void caps(HDC dc)
+{
+    static const IID iid_doc2_ = NOVA_IID_ITextDocument2;
+    static const IID iid_wdoc = {0x1149d57d, 0x86a6, 0x59dd, {0x88, 0xd9, 0x19, 0x6f, 0x27, 0xbc, 0x5c, 0x85}};
+    DWORD bits = host.bits;
+    ITextDocument2 *d = 0;
+    ITextRange2 *r = 0;
+    IUnknown *font = 0, *doc = 0, *wr = 0, *wcf = 0;
+    CHARFORMAT2W cf;
+    WCHAR buf[8];
+    LONG v = 0, wx, wX, w1;
+    INT32 ac = -1, sc = -1;
+    int t0 = -1, b0, t1, b1, t2, b2;
+
+    host.bits |= TXTBIT_RICHTEXT;
+    ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT, host.bits);
+    msg(WM_SETTEXT, 0, (LPARAM)L"xxX");
+    set_font(0, 3, CFM_SIZE, 280, 0);              /* (14 points: room to tell them apart) */
+    set_sel(0, 0);
+    draw(dc);
+    dark_span(x_at(1), x_at(2), &t0, &b0);        /* (the lowercase x's top: below the X's) */
+    wx = x_at(2) - x_at(1);
+    wX = x_at(3) - x_at(2);
+    cf = format_of(0, 3);
+    check("EM_GETCHARFORMAT: CFM_ALLCAPS and CFM_SMALLCAPS, neither on",
+          (cf.cf.dwMask & (CFM_ALLCAPS | CFM_SMALLCAPS)) == (CFM_ALLCAPS | CFM_SMALLCAPS) && !(cf.cf.dwEffects & (CFE_ALLCAPS | CFE_SMALLCAPS)));
+    check("EM_SETCHARFORMAT(CFM_ALLCAPS, CFE_ALLCAPS) on the middle x", set_format(1, 2, CFM_ALLCAPS, CFE_ALLCAPS, 0) != 0);
+    cf = format_of(1, 2);
+    check("EM_GETCHARFORMAT gives it", (cf.cf.dwMask & CFM_ALLCAPS) && (cf.cf.dwEffects & CFE_ALLCAPS));
+    check("... undefined over text that differs", !(format_of(0, 3).cf.dwMask & CFM_ALLCAPS));
+    w1 = x_at(2) - x_at(1);
+    check("all caps: the x as wide as the capital X", w1 == wX);
+    check("... the text keeps its case", msg(WM_GETTEXT, 8, (LPARAM)buf) == 3 && wcscmp(buf, L"xxX") == 0);
+    set_sel(0, 0);
+    draw(dc);
+    if (dark_span(x_at(1), x_at(2), &t1, &b1) && dark_span(x_at(2), x_at(3), &t2, &b2))
+        check("... drawn as the capital, taller than the x was", t1 == t2 && b1 == b2 && t1 < t0);
+    else check("... drawn as the capital, taller than the x was", 0);
+    set_format(1, 2, CFM_ALLCAPS | CFM_SMALLCAPS, CFE_SMALLCAPS, 0);
+    cf = format_of(1, 2);
+    check("CFE_SMALLCAPS: small caps, not all caps", (cf.cf.dwEffects & (CFE_ALLCAPS | CFE_SMALLCAPS)) == CFE_SMALLCAPS);
+    w1 = x_at(2) - x_at(1);
+    check("small caps: a capital narrower than the X (four fifths the size)", w1 > 0 && w1 < wX);
+    set_sel(0, 0);
+    draw(dc);
+    if (dark_span(x_at(1), x_at(2), &t1, &b1) && dark_span(x_at(2), x_at(3), &t2, &b2))
+        check("... drawn on the baseline, shorter than the X", b1 >= b2 - 1 && b1 <= b2 + 1 && t1 > t2);
+    else check("... drawn on the baseline, shorter than the X", 0);
+    set_format(2, 3, CFM_SMALLCAPS, CFE_SMALLCAPS, 0);
+    check("... a capital in small caps stays full size", x_at(3) - x_at(2) == wX);
+    set_format(1, 2, CFM_ALLCAPS, CFE_ALLCAPS, 0);
+    check("all caps and small caps: all caps' full size", x_at(2) - x_at(1) == wX);
+    ctrl_key('Z');
+    check("Ctrl+Z undoes it: small caps alone", (format_of(1, 2).cf.dwEffects & (CFE_ALLCAPS | CFE_SMALLCAPS)) == CFE_SMALLCAPS);
+    set_format(0, 3, CFM_ALLCAPS | CFM_SMALLCAPS, 0, 0);
+    check("CFM_ALLCAPS | CFM_SMALLCAPS with no effects: as typed", x_at(2) - x_at(1) == wx && x_at(3) - x_at(2) == wX);
+    set_sel(0, 2);
+    ctrl_shift_key('A');
+    check("Ctrl+Shift+A: all caps on the selection", (format_of(0, 2).cf.dwEffects & CFE_ALLCAPS) && get_sel().cpMin == 0 &&
+          get_sel().cpMax == 2 && x_at(1) - x_at(0) == wX);
+    ctrl_shift_key('A');
+    check("... and off again", !(format_of(0, 2).cf.dwEffects & CFE_ALLCAPS) && x_at(1) - x_at(0) == wx);
+    /* the Text Object Model's: ITextFont's Get/SetAllCaps and Get/SetSmallCaps */
+    ts->lpVtbl->QueryInterface(ts, &iid_doc2_, (void **)&d);
+    if (d) d->lpVtbl->Range2(d, 1, 2, &r);
+    if (r) r->lpVtbl->GetFont(r, (void **)&font);
+    if (font) {
+        FSLOT(font, 8, HRESULT (STDMETHODCALLTYPE *)(void *, LONG))(font, tomTrue);     /* SetAllCaps */
+        FSLOT(font, 7, HRESULT (STDMETHODCALLTYPE *)(void *, LONG *))(font, &v);        /* GetAllCaps */
+        check("ITextFont.SetAllCaps, GetAllCaps", v == tomTrue && (format_of(1, 2).cf.dwEffects & CFE_ALLCAPS) && x_at(2) - x_at(1) == wX);
+        FSLOT(font, 8, HRESULT (STDMETHODCALLTYPE *)(void *, LONG))(font, tomToggle);
+        v = 0;
+        FSLOT(font, 7, HRESULT (STDMETHODCALLTYPE *)(void *, LONG *))(font, &v);
+        check("... tomToggle: off", v == tomFalse && !(format_of(1, 2).cf.dwEffects & CFE_ALLCAPS));
+        FSLOT(font, 42, HRESULT (STDMETHODCALLTYPE *)(void *, LONG))(font, tomTrue);    /* SetSmallCaps */
+        v = 0;
+        FSLOT(font, 41, HRESULT (STDMETHODCALLTYPE *)(void *, LONG *))(font, &v);       /* GetSmallCaps */
+        check("ITextFont.SetSmallCaps, GetSmallCaps", v == tomTrue && (format_of(1, 2).cf.dwEffects & CFE_SMALLCAPS));
+        r->lpVtbl->SetRange(r, 0, 2);
+        v = 0;
+        FSLOT(font, 41, HRESULT (STDMETHODCALLTYPE *)(void *, LONG *))(font, &v);
+        check("... live: over text that differs, tomUndefined", v == tomUndefined);
+        font->lpVtbl->Release(font);
+    } else check("ITextRange.GetFont", 0);
+    if (r) r->lpVtbl->Release(r);
+    if (d) d->lpVtbl->Release(d);
+    /* the Windows Runtime's: CharacterFormat.AllCaps and SmallCaps (FormatEffect) */
+    set_format(0, 3, CFM_ALLCAPS | CFM_SMALLCAPS, 0, 0);
+    ts->lpVtbl->QueryInterface(ts, &iid_wdoc, (void **)&doc);
+    if (doc) WSLOT(doc, 17, HRESULT (STDMETHODCALLTYPE *)(void *, INT32, INT32, void **))(doc, 1, 2, (void **)&wr);
+    if (wr) WSLOT(wr, 2, HRESULT (STDMETHODCALLTYPE *)(void *, void **))(wr, (void **)&wcf);   /* get_CharacterFormat */
+    if (wcf) {
+        WSLOT(wcf, 1, HRESULT (STDMETHODCALLTYPE *)(void *, INT32))(wcf, 1);         /* put_AllCaps(On) */
+        WSLOT(wcf, 0, HRESULT (STDMETHODCALLTYPE *)(void *, INT32 *))(wcf, &ac);     /* get_AllCaps */
+        WSLOT(wcf, 31, HRESULT (STDMETHODCALLTYPE *)(void *, INT32 *))(wcf, &sc);    /* get_SmallCaps */
+        check("ITextCharacterFormat: AllCaps On, SmallCaps Off", ac == 1 && sc == 0 && (format_of(1, 2).cf.dwEffects & CFE_ALLCAPS));
+        WSLOT(wcf, 1, HRESULT (STDMETHODCALLTYPE *)(void *, INT32))(wcf, 0);         /* put_AllCaps(Off) */
+        WSLOT(wcf, 32, HRESULT (STDMETHODCALLTYPE *)(void *, INT32))(wcf, 1);        /* put_SmallCaps(On) */
+        WSLOT(wcf, 0, HRESULT (STDMETHODCALLTYPE *)(void *, INT32 *))(wcf, &ac);
+        WSLOT(wcf, 31, HRESULT (STDMETHODCALLTYPE *)(void *, INT32 *))(wcf, &sc);
+        check("... AllCaps Off, SmallCaps On", ac == 0 && sc == 1 &&
+              (format_of(1, 2).cf.dwEffects & (CFE_ALLCAPS | CFE_SMALLCAPS)) == CFE_SMALLCAPS);
+        wcf->lpVtbl->Release(wcf);
+    } else check("ITextRange.CharacterFormat", 0);
+    if (wr) wr->lpVtbl->Release(wr);
+    if (doc) doc->lpVtbl->Release(doc);
+    msg(WM_SETTEXT, 0, (LPARAM)L"");
+    host.bits = bits;
+    ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT, host.bits);
+}
+
 /* ---- tab stops (XAML text input, part 12) ------------------------------- */
 static LRESULT set_tabs(WPARAM wp, int n, LONG t0, LONG t1)
 {
@@ -2475,6 +2597,7 @@ int main(void)
     tabs(dc);
     lists(dc);
     scripts(dc);
+    caps(dc);
     drawd2d(dc);
     others();
 

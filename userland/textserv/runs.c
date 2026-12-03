@@ -72,6 +72,7 @@ static int intern(TS *t, const RUNFMT *f)
     if (t->nfmts >= MAXFMT) return 0;
     t->fmts[t->nfmts] = g;
     t->keyof[t->nfmts] = 0;
+    t->smallof[t->nfmts] = 0;
     return t->nfmts++;
 }
 
@@ -171,21 +172,11 @@ static BOOL same_face(const WCHAR *a, const WCHAR *b)
  * weight may be other than bold's), and a format with the default's
  * bold, italic, size and face has it.  When the table is full, the
  * default's. */
-int fmt_key(TS *t, int idx)
+/* the font key of @bi, @script, @size and @face: found, or added (0, the
+ * default's, when the table is full) */
+static int find_key(TS *t, BYTE bi, BYTE script, LONG size, const WCHAR *face)
 {
-    DWORD e;
-    BYTE bi, script;
-    LONG size;
-    const WCHAR *face;
     int k;
-    if (idx < 0 || idx >= MAXFMT) idx = 0;
-    if (t->keyof[idx]) return t->keyof[idx] - 1;
-    e = fmt_effects(t, idx);
-    bi = (BYTE)(((e & CFE_BOLD) ? 1 : 0) | ((e & CFE_ITALIC) ? 2 : 0));
-    size = fmt_size(t, idx);
-    face = fmt_face(t, idx);
-    script = (e & CFE_SUPERSCRIPT) ? 1 : (e & CFE_SUBSCRIPT) ? 2 : 0;
-    if (script) size = size * 2 / 3 > 0 ? size * 2 / 3 : 1;   /* (part 16: two thirds the size) */
     if (!t->nfkeys) {                             /* (key 0: the default's) */
         DWORD d = fmt_effects(t, 0);
         memset(&t->fkeys[0], 0, sizeof(t->fkeys[0]));
@@ -207,8 +198,55 @@ int fmt_key(TS *t, int idx)
             t->nfkeys++;
         }
     }
+    return k;
+}
+
+int fmt_key(TS *t, int idx)
+{
+    DWORD e;
+    BYTE bi, script;
+    LONG size;
+    int k;
+    if (idx < 0 || idx >= MAXFMT) idx = 0;
+    if (t->keyof[idx]) return t->keyof[idx] - 1;
+    e = fmt_effects(t, idx);
+    bi = (BYTE)(((e & CFE_BOLD) ? 1 : 0) | ((e & CFE_ITALIC) ? 2 : 0));
+    size = fmt_size(t, idx);
+    script = (e & CFE_SUPERSCRIPT) ? 1 : (e & CFE_SUBSCRIPT) ? 2 : 0;
+    if (script) size = size * 2 / 3 > 0 ? size * 2 / 3 : 1;   /* (part 16: two thirds the size) */
+    k = find_key(t, bi, script, size, fmt_face(t, idx));
     t->keyof[idx] = (BYTE)(k + 1);
     return k;
+}
+
+/* the font key character @cp is drawn and measured in: its format's, or
+ * (part 17) a small capital's, a lowercase letter of small caps shown as
+ * a capital four fifths the size (all caps showing it full size) */
+int char_key(TS *t, LONG cp)
+{
+    int idx = fmt_at(t, cp), k = fmt_key(t, idx);
+    DWORD e;
+    if (idx < 0 || idx >= MAXFMT || cp < 0 || cp >= t->len || (t->bits & TXTBIT_USEPASSWORD)) return k;
+    e = fmt_effects(t, idx);
+    if ((e & (CFE_SMALLCAPS | CFE_ALLCAPS)) != CFE_SMALLCAPS || !IsCharLowerW(t->text[cp])) return k;
+    if (!t->smallof[idx]) {
+        FONTKEY f = t->fkeys[k];
+        LONG size = f.size * 4 / 5 > 0 ? f.size * 4 / 5 : 1;
+        t->smallof[idx] = (BYTE)(find_key(t, f.bi, f.script, size, f.face) + 1);
+    }
+    return t->smallof[idx] - 1;
+}
+
+/* character @i as shown: the password character, or (part 17) a capital
+ * for a lowercase letter of all caps or small caps (the text itself keeps
+ * its case, as Rich Edit's does) */
+WCHAR shown(TS *t, LONG i)
+{
+    WCHAR c;
+    if (t->bits & TXTBIT_USEPASSWORD) return t->pwch;
+    c = t->text[i];
+    if ((fmt_effects(t, fmt_at(t, i)) & (CFE_SMALLCAPS | CFE_ALLCAPS)) && IsCharLowerW(c)) CharUpperBuffW(&c, 1);
+    return c;
 }
 
 /* a font key's height and ascent in pixels: the host's DirectWrite face's
@@ -746,6 +784,7 @@ void fmt_free_fonts(TS *t)
     }
     t->nfkeys = 0;
     memset(t->keyof, 0, sizeof(t->keyof));
+    memset(t->smallof, 0, sizeof(t->smallof));
 }
 
 /* underline and strikethrough over [x0, x1) of a run in font @key whose

@@ -291,19 +291,24 @@ static void runs(TS *t, void *rt, BRUSHES *bs, const WCHAR *s, const int *dx, LO
         for (j = i + 1; j < b && fmt_at(t, start + j) == f; j++) ;
         n = j - i;
         key = fmt_key(t, f);
-        face = dw_face(t, key);
-        em = dw_emsize(t, key);
         ids = n > 256 ? alloc(n * sizeof(UINT16)) : stackid;
         adv = n > 256 ? alloc(n * sizeof(float)) : stackadv;
         off = n > 256 ? alloc(n * sizeof(DWGLYPHOFFSET_)) : stackoff;
         bar.rt = rt;
         bar.br = brush_of(bs, sel ? autoc : fmt_color(t, f, autoc));
         if (ids && adv && off) {
-            glyphs(em, face, s + i, n, ids, adv);
-            /* (the advances as measure() rounds them, so glyphs sit where the caret goes) */
-            for (k = 0; k < n; k++) adv[k] = (float)(dx[i + k] - (i + k ? dx[i + k - 1] : 0));
-            memset(off, 0, n * sizeof(DWGLYPHOFFSET_));
-            run(em, rt, face, (float)xa, (float)(base - fmt_rise(t, key)), ids, adv, off, 0, n, bar.br);   /* (part 16: its own baseline) */
+            LONG p, q;
+            for (p = i; p < j; p = q) {           /* (each in its face: small capitals in theirs, part 17) */
+                int ck = char_key(t, start + p);
+                for (q = p + 1; q < j && char_key(t, start + q) == ck; q++) ;
+                face = dw_face(t, ck);
+                em = dw_emsize(t, ck);
+                glyphs(em, face, s + p, q - p, ids, adv);
+                /* (the advances as measure() rounds them, so glyphs sit where the caret goes) */
+                for (k = 0; k < q - p; k++) adv[k] = (float)(dx[p + k] - (p + k ? dx[p + k - 1] : 0));
+                memset(off, 0, (q - p) * sizeof(DWGLYPHOFFSET_));
+                run(em, rt, face, (float)(x0 + (p ? dx[p - 1] : 0)), (float)(base - fmt_rise(t, key)), ids, adv, off, 0, q - p, bar.br);   /* (part 16: its own baseline) */
+            }
         }
         fmt_decorate(t, key, fmt_effects(t, f), xa, x0 + dx[j - 1], base - fmt_rise(t, key), d2d_bar, &bar);
         if (!(t->bits & TXTBIT_USEPASSWORD))       /* (tab leaders, part 14) */
@@ -365,7 +370,7 @@ HRESULT dw_draw(TS *t, void *rt, const RECT *rc, BOOL opaque)
         dx = alloc((n ? n : 1) * sizeof(int));
         if (!s || !dx) { release(s); release(dx); break; }
         for (k = 0; k < n; k++) {
-            WCHAR c = (t->bits & TXTBIT_USEPASSWORD) ? t->pwch : t->text[ln->start + k];
+            WCHAR c = shown(t, ln->start + k);    /* (all caps and small caps as capitals, part 17) */
             s[k] = c == L'\t' ? L' ' : c;
         }
         if (n) {

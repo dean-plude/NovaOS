@@ -559,12 +559,19 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   drawn above and below the baseline by pixels, undo, typing taking it,
   the TOM range's `ITextFont` `SetSuperscript`, `GetSuperscript`,
   `SetSubscript` and `GetSubscript` with `tomToggle`,
-  `ITextCharacterFormat`'s `Superscript` and `Subscript`);
-  `msftedit.dll` and `riched20.dll` too), `spooltest` (the print spooler
-  and `winspool.drv`: printers, raw jobs, the queue, AddPrinter; a GDI
-  page printed to Microsoft Print to PDF matching what GDI draws;
-  PrintDlg and PageSetupDlg; 64- and 32-bit), `uactest` (standard users
-  and UAC: the consent prompt on the secure desktop for runas and for an
+  `ITextCharacterFormat`'s `Superscript` and `Subscript`); all caps and
+  small caps (`EM_SETCHARFORMAT`/`EM_GETCHARFORMAT` with `CFM_ALLCAPS`
+  and `CFM_SMALLCAPS`, a lowercase letter measured and drawn as its
+  capital by pixels with the text keeping its case, small capitals four
+  fifths the size on the baseline, all caps winning over small caps,
+  undo, Ctrl+Shift+A, the TOM range's `ITextFont` `SetAllCaps`,
+  `GetAllCaps`, `SetSmallCaps` and `GetSmallCaps`,
+  `ITextCharacterFormat`'s `AllCaps` and `SmallCaps`); `msftedit.dll`
+  and `riched20.dll` too), `spooltest` (the print spooler and
+  `winspool.drv`: printers, raw jobs, the queue, AddPrinter; a GDI page
+  printed to Microsoft Print to PDF matching what GDI draws; PrintDlg
+  and PageSetupDlg; 64- and 32-bit), `uactest` (standard users and UAC:
+  the consent prompt on the secure desktop for runas and for an
   installer's manifest, No refused, Yes elevating to high integrity; a
   standard user's credential prompt refusing a wrong administrator
   password and running the installer and runas as the administrator; a

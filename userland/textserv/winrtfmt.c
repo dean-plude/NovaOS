@@ -39,12 +39,14 @@ typedef struct WCF {
 #define F_GETDUP 0
 #define F_SETDUP 1
 #define F_ISEQUAL 3
+#define F_GETALLCAPS 7
 #define F_GETBACK 11
 #define F_GETBOLD 13
 #define F_GETFORE 17
 #define F_GETITALIC 23
 #define F_GETNAME 29
 #define F_GETSIZE 39
+#define F_GETSMALLCAPS 41
 #define F_GETSTRIKE 45
 #define F_GETSUB 47
 #define F_GETSUPER 49
@@ -112,6 +114,10 @@ static HRESULT STDMETHODCALLTYPE c_get_Bold(void *me, INT32 *v) { return get_fx(
 static HRESULT STDMETHODCALLTYPE c_put_Bold(void *me, INT32 v) { return put_fx(me, F_GETBOLD, v); }
 static HRESULT STDMETHODCALLTYPE c_get_Italic(void *me, INT32 *v) { return get_fx(me, F_GETITALIC, v); }
 static HRESULT STDMETHODCALLTYPE c_put_Italic(void *me, INT32 v) { return put_fx(me, F_GETITALIC, v); }
+static HRESULT STDMETHODCALLTYPE c_get_AllCaps(void *me, INT32 *v) { return get_fx(me, F_GETALLCAPS, v); }
+static HRESULT STDMETHODCALLTYPE c_put_AllCaps(void *me, INT32 v) { return put_fx(me, F_GETALLCAPS, v); }
+static HRESULT STDMETHODCALLTYPE c_get_SmallCaps(void *me, INT32 *v) { return get_fx(me, F_GETSMALLCAPS, v); }
+static HRESULT STDMETHODCALLTYPE c_put_SmallCaps(void *me, INT32 v) { return put_fx(me, F_GETSMALLCAPS, v); }
 static HRESULT STDMETHODCALLTYPE c_get_Strikethrough(void *me, INT32 *v) { return get_fx(me, F_GETSTRIKE, v); }
 static HRESULT STDMETHODCALLTYPE c_put_Strikethrough(void *me, INT32 v) { return put_fx(me, F_GETSTRIKE, v); }
 static HRESULT STDMETHODCALLTYPE c_get_Subscript(void *me, INT32 *v) { return get_fx(me, F_GETSUB, v); }
@@ -273,7 +279,7 @@ static HRESULT STDMETHODCALLTYPE c_IsEqual(void *me, void *format, BYTE *result)
 /* Microsoft.UI.Text.ITextCharacterFormat {f5710050-98e5-5788-b1e3-32191eebf94d} */
 static const VFN wcf_vtbl[] = {
     (VFN)c_qi, (VFN)c_addref, (VFN)c_release, (VFN)c_iids, (VFN)c_name, (VFN)c_trust,
-    (VFN)c_get_off, (VFN)c_put_none,                       /* AllCaps */
+    (VFN)c_get_AllCaps, (VFN)c_put_AllCaps,                /* AllCaps (part 17) */
     (VFN)c_get_BackgroundColor, (VFN)c_put_BackgroundColor,
     (VFN)c_get_Bold, (VFN)c_put_Bold,
     (VFN)c_get_FontStretch, (VFN)c_put_none,               /* FontStretch */
@@ -289,7 +295,7 @@ static const VFN wcf_vtbl[] = {
     (VFN)c_get_zero, (VFN)c_put_float,                     /* Position */
     (VFN)c_get_off, (VFN)c_put_none,                       /* ProtectedText */
     (VFN)c_get_Size, (VFN)c_put_Size,                      /* Size (each character's: part 9) */
-    (VFN)c_get_off, (VFN)c_put_none,                       /* SmallCaps */
+    (VFN)c_get_SmallCaps, (VFN)c_put_SmallCaps,            /* SmallCaps (part 17) */
     (VFN)c_get_zero, (VFN)c_put_float,                     /* Spacing */
     (VFN)c_get_Strikethrough, (VFN)c_put_Strikethrough,
     (VFN)c_get_Subscript, (VFN)c_put_Subscript,            /* Subscript (part 16) */

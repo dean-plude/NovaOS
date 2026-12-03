@@ -21,6 +21,9 @@
 # ListStyle, ListStart and ListTab, SPF_SETDEFAULT);
 # superscript and subscript (EM_SETCHARFORMAT CFM_SUPERSCRIPT/CFM_SUBSCRIPT, two thirds the size, drawn above
 # and below the baseline, TOM ITextFont Get/SetSuperscript and Get/SetSubscript, ITextCharacterFormat's);
+# all caps and small caps (EM_SETCHARFORMAT CFM_ALLCAPS/CFM_SMALLCAPS, lowercase shown as capitals, small
+# capitals four fifths the size, the text keeping its case, Ctrl+Shift+A, TOM ITextFont Get/SetAllCaps and
+# Get/SetSmallCaps, ITextCharacterFormat's AllCaps and SmallCaps);
 # 32-bit too, where the text services' methods are thiscall
 DOC = ('`textservtest` (the windowless Rich Edit XAML\'s text boxes host: `WinUIEdit.dll`\'s '
        '`CreateTextServices` and IIDs, typing, editing keys, selection, clipboard, undo and redo, '
@@ -72,6 +75,11 @@ DOC = ('`textservtest` (the windowless Rich Edit XAML\'s text boxes host: `WinUI
        'the size, drawn above and below the baseline by pixels, undo, typing taking it, the TOM range\'s '
        '`ITextFont` `SetSuperscript`, `GetSuperscript`, `SetSubscript` and `GetSubscript` with `tomToggle`, '
        '`ITextCharacterFormat`\'s `Superscript` and `Subscript`); '
+       'all caps and small caps (`EM_SETCHARFORMAT`/`EM_GETCHARFORMAT` with `CFM_ALLCAPS` and `CFM_SMALLCAPS`, '
+       'a lowercase letter measured and drawn as its capital by pixels with the text keeping its case, small '
+       'capitals four fifths the size on the baseline, all caps winning over small caps, undo, Ctrl+Shift+A, '
+       'the TOM range\'s `ITextFont` `SetAllCaps`, `GetAllCaps`, `SetSmallCaps` and `GetSmallCaps`, '
+       '`ITextCharacterFormat`\'s `AllCaps` and `SmallCaps`); '
        '`msftedit.dll` and `riched20.dll` too)')
 TESTS = [
     Test('textservtest', 'textservtest', [r'textservtest: \d+ passed, 0 failed'], timeout=120),

@@ -209,6 +209,11 @@ static HRESULT STDMETHODCALLTYPE fo_getsub(FMT *f, LONG *v) { return get_effect(
 static HRESULT STDMETHODCALLTYPE fo_setsub(FMT *f, LONG v) { return set_script(f, CFE_SUBSCRIPT, v); }
 static HRESULT STDMETHODCALLTYPE fo_getsuper(FMT *f, LONG *v) { return get_effect(f, CFE_SUPERSCRIPT, tomTrue, v); }
 static HRESULT STDMETHODCALLTYPE fo_setsuper(FMT *f, LONG v) { return set_script(f, CFE_SUPERSCRIPT, v); }
+/* (part 17: all caps and small caps, the letters shown as capitals) */
+static HRESULT STDMETHODCALLTYPE fo_getallcaps(FMT *f, LONG *v) { return get_effect(f, CFE_ALLCAPS, tomTrue, v); }
+static HRESULT STDMETHODCALLTYPE fo_setallcaps(FMT *f, LONG v) { return set_effect(f, CFE_ALLCAPS, v); }
+static HRESULT STDMETHODCALLTYPE fo_getsmallcaps(FMT *f, LONG *v) { return get_effect(f, CFE_SMALLCAPS, tomTrue, v); }
+static HRESULT STDMETHODCALLTYPE fo_setsmallcaps(FMT *f, LONG v) { return set_effect(f, CFE_SMALLCAPS, v); }
 /* (underline: tomSingle when on; any underline type sets the one kind drawn) */
 static HRESULT STDMETHODCALLTYPE fo_getunderline(FMT *f, LONG *v) { return get_effect(f, CFE_UNDERLINE, tomSingle_, v); }
 static HRESULT STDMETHODCALLTYPE fo_setunderline(FMT *f, LONG v) { return set_effect(f, CFE_UNDERLINE, v); }
@@ -849,7 +854,7 @@ static const void *const para_vtbl[] = {
 static const void *const font_vtbl[] = {
     f_qi, f_addref, f_release, f_tcount, f_tinfo, f_ids, f_invoke,
     fo_getdup, fo_setdup, fo_canchange, fo_isequal, n1,   /* GetDuplicate, SetDuplicate, CanChange, IsEqual, Reset */
-    n1, n1, n1, n1, n1, n1,                       /* GetStyle, SetStyle, Get/SetAllCaps, Get/SetAnimation */
+    n1, n1, fo_getallcaps, fo_setallcaps, n1, n1, /* GetStyle, SetStyle, Get/SetAllCaps (part 17), Get/SetAnimation */
     fo_getbackcolor, fo_setbackcolor,             /* Get/SetBackColor */
     fo_getbold, fo_setbold, n1, n1,               /* Get/SetBold, Get/SetEmboss */
     fo_getforecolor, fo_setforecolor, n1, n1,     /* Get/SetForeColor, Get/SetHidden */
@@ -857,7 +862,7 @@ static const void *const font_vtbl[] = {
     n1, n1, n1, n1,                               /* Get/SetKerning, Get/SetLanguageID */
     fo_getname, fo_setname, n1, n1,               /* Get/SetName, Get/SetOutline */
     n1, n1, n1, n1, n1, n1,                       /* Get/SetPosition, Get/SetProtected, Get/SetShadow */
-    fo_getsize, fo_setsize, n1, n1, n1, n1,       /* Get/SetSize, Get/SetSmallCaps, Get/SetSpacing */
+    fo_getsize, fo_setsize, fo_getsmallcaps, fo_setsmallcaps, n1, n1,   /* Get/SetSize, Get/SetSmallCaps (part 17), Get/SetSpacing */
     fo_getstrike, fo_setstrike, fo_getsub, fo_setsub, fo_getsuper, fo_setsuper,   /* Get/SetStrikeThrough, Get/SetSubscript, Get/SetSuperscript */
     fo_getunderline, fo_setunderline, fo_getweight, fo_setweight,   /* Get/SetUnderline, Get/SetWeight */
     /* ITextFont2 */

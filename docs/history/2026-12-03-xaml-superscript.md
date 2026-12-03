@@ -27,4 +27,5 @@ and drawn above the baseline by pixels, a subscript below it and turning
 superscript off, undo, typing after it taking it, and the TOM and Windows
 Runtime properties.  Left for later parts: `CharacterFormat.Position`
 (`yOffset`), WinUI's text command bar flyout, RTF, links and the touch
-keyboard's input scope.
+keyboard's input scope (all caps and small caps came in the
+[seventeenth part](2026-12-03-xaml-caps.md)).

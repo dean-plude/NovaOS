@@ -1011,6 +1011,18 @@ vendors.
      `Get/SetSubscript` and `ITextCharacterFormat`'s `Superscript` and
      `Subscript` reach them; `yOffset` (`CharacterFormat.Position`) is
      not kept.
+     All caps and small caps (part 17) are effects too (`CFE_ALLCAPS`,
+     `CFE_SMALLCAPS`): the text keeps its case, and `shown()` gives a
+     lowercase letter of either as its capital, so `measure()`, the
+     caret, `TxDraw` and the DirectWrite path all see the capital.
+     `char_key()` gives a small caps lowercase letter a font key four
+     fifths its format's size (`TS.smallof`, each format's), and the
+     runs are measured and drawn in pieces of one key, on the format's
+     baseline, its underline and strikethrough over the whole run; all
+     caps wins where both are set.  Ctrl+Shift+A turns all caps on and
+     off in rich text, `ITextFont`'s `Get/SetAllCaps` and
+     `Get/SetSmallCaps` and `ITextCharacterFormat`'s `AllCaps` and
+     `SmallCaps` reach them; hidden text is not kept.
 5. **32.5 WinUI 2.** The `controls` tree as `Microsoft.UI.Xaml.dll` 2.x on
    top of the system XAML, with its `.pri` resources.
    - *First part, the framework under its Windows names.*  WinUI 2 (the

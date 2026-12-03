@@ -29,7 +29,7 @@ static void clear(void)
     for (int i = 0; i < W * H; i++) bits[i] = FILL;
 }
 
-/* pixels other than the fill; dark ones (text) */
+/* pixels other than the fill; dark ones (text: less than half bright) */
 static void count(int *other, int *dark)
 {
     *other = *dark = 0;
@@ -38,7 +38,7 @@ static void count(int *other, int *dark)
         DWORD p = bits[i] & 0xFFFFFF;
         if (p == FILL) continue;
         (*other)++;
-        if (((p >> 16) & 255) < 100 && ((p >> 8) & 255) < 100 && (p & 255) < 100) (*dark)++;
+        if (((p >> 16) & 255) * 30 + ((p >> 8) & 255) * 59 + (p & 255) * 11 < 128 * 100) (*dark)++;   /* (a header's slate blue too) */
     }
 }
 

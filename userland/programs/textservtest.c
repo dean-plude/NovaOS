@@ -2801,8 +2801,8 @@ static void rtf_out(void)
     set_sel(6, 12);
     stream_out(SF_RTF | SFF_SELECTION, &k, 4096, 0, &es);
     check("EM_STREAMOUT(SF_RTF | SFF_SELECTION): only the selection", has(k.buf, "\\b bold") && has(k.buf, " i}") && !has(k.buf, "Plain"));
-    n = stream_out(SF_TEXT, &k, 4096, 0, &es);
-    check("EM_STREAMOUT(SF_TEXT): the text, paragraphs ending CR LF, in the ANSI code page",
+    n = stream_out(SF_TEXT | SF_USECODEPAGE | (1252 << 16), &k, 4096, 0, &es);   /* (NovaOS's ANSI code page is UTF-8) */
+    check("EM_STREAMOUT(SF_TEXT | SF_USECODEPAGE): the text, paragraphs ending CR LF, in code page 1252",
           n == k.n && n == 70 && !memcmp(k.buf, "Plain bold italic under red mono\r\nCaf\xe9 ", 39) && has(k.buf, "a\tb\r\nitem\r\n2 gone hid hl"));
     n = stream_out(SF_TEXT | SF_UNICODE, &k, 4096, 0, &es);
     check("EM_STREAMOUT(SF_TEXT | SF_UNICODE): UTF-16, its characters answered", n == 70 && k.n == 140

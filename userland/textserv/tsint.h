@@ -30,8 +30,9 @@ int memcmp(const void *a, const void *b, size_t n);
 typedef struct { BYTE set; LONG v[NPARA]; } INDENTS;
 /* a paragraph's tab stops (XAML text input, part 12): PARAFORMAT's
  * rgxTabs, n of them in order, each its position in twips in the low 24
- * bits (the alignment and leader bits above them kept as given; every stop
- * lays out as a left one); set: its own, else the default paragraph
+ * bits, its alignment in bits 24-27 (left, centred, right, decimal, bar:
+ * a bar lays out as a left one, part 13) and its leader in 28-31 (kept,
+ * not drawn); set: its own, else the default paragraph
  * format's (TS.deftabs, and past its last stop every TS.tabstop) */
 typedef struct { BYTE set, n; LONG pos[MAX_TAB_STOPS]; } TABS;
 #define TAB_POS(v) ((v) & 0x00ffffff)
@@ -242,8 +243,10 @@ BOOL para_apply_ind(TS *t, LONG a, LONG b, DWORD set, const LONG v[NPARA]);   /*
 void para_tabs(TS *t, LONG cp, TABS *out);        /* those of the paragraph holding @cp (its own or the default's) */
 BOOL para_query_tabs(TS *t, LONG a, LONG b, TABS *out);   /* those of the paragraphs [a, b) touches: FALSE where they differ */
 BOOL para_apply_tabs(TS *t, LONG a, LONG b, const TABS *tabs);
-LONG tab_next(TS *t, const TABS *tabs, LONG x);
-void tabs_from(TABS *out, LONG n, const LONG *v);   /* PARAFORMAT's cTabCount and rgxTabs as a paragraph's own */   /* the first stop past @x, both in pixels from the paragraph's left */
+/* the first stop past @x, both in pixels from the paragraph's left, and its
+ * alignment (1 centred, 2 right, 3 decimal; else 0, a left one) */
+LONG tab_next(TS *t, const TABS *tabs, LONG x, int *align);
+void tabs_from(TABS *out, LONG n, const LONG *v);   /* PARAFORMAT's cTabCount and rgxTabs as a paragraph's own */
 /* underline and strikethrough of a run in font @key on the baseline @base */
 void fmt_decorate(TS *t, int key, DWORD effects, LONG x0, LONG x1, LONG base, void (*bar)(void *, LONG, LONG, LONG, LONG), void *ctx);
 int line_at_y(TS *t, LONG y);                     /* (textserv.c) the line at @y from the text's top */

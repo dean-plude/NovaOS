@@ -14,7 +14,8 @@
 # highlighted text (EM_SETCHARFORMAT CHARFORMAT2 CFM_BACKCOLOR, TOM ITextFont Set/GetBackColor,
 # ITextCharacterFormat.BackgroundColor, TxDraw and TxDrawD2D);
 # tab stops (EM_SETPARAFORMAT PFM_TABSTOPS, TOM ITextPara AddTab/GetTab/DeleteTab/ClearAllTabs,
-# ITextDocument.SetDefaultTabStop, ITextParagraphFormat's tabs, SPF_SETDEFAULT);
+# ITextDocument.SetDefaultTabStop, ITextParagraphFormat's tabs, SPF_SETDEFAULT; right, decimal and
+# centred stops placing the text after them);
 # 32-bit too, where the text services' methods are thiscall
 DOC = ('`textservtest` (the windowless Rich Edit XAML\'s text boxes host: `WinUIEdit.dll`\'s '
        '`CreateTextServices` and IIDs, typing, editing keys, selection, clipboard, undo and redo, '
@@ -50,6 +51,7 @@ DOC = ('`textservtest` (the windowless Rich Edit XAML\'s text boxes host: `WinUI
        '`GetBackColor`, `ITextCharacterFormat.BackgroundColor`, plain text\'s from `SCF_DEFAULT`); '
        'tab stops (`EM_SETPARAFORMAT`/`EM_GETPARAFORMAT` with `PFM_TABSTOPS`, tabs placed at a paragraph\'s '
        'stops and every half inch past them, drawn there, from the left edge in an indented paragraph, '
+       'right, decimal and centred stops placing the text after them, '
        'Enter keeping them, undo, the TOM range\'s `ITextPara` `AddTab`, `GetTab`, `DeleteTab`, '
        '`ClearAllTabs` and `GetTabCount`, `ITextDocument.SetDefaultTabStop`, `ITextParagraphFormat`\'s '
        '`AddTab`, `TabCount`, `GetTab` and `ClearAllTabs`, plain text\'s from `SPF_SETDEFAULT`); '

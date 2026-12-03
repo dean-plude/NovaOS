@@ -254,6 +254,41 @@ NETAPI NET_API_STATUS WINAPI NetUserGetLocalGroups(LPCWSTR server, LPCWSTR user,
     BOOL admin = (a.Flags & NOVA_ACCOUNT_ADMIN) != 0;               /* (Administrators, Users; or Users) */
     return name_list(g_local_groups + !admin, 0, admin ? 2 : 1, 0, buf, read, total);
 }
+
+/* Local Administrators membership for a single named user. The broker
+ * preserves the other account flags and protects the last administrator. */
+static NET_API_STATUS change_local_group(LPCWSTR server, LPCWSTR group, DWORD level, LPBYTE members,
+                                         DWORD count, BOOL add)
+{
+    if (!group || !members || !count) return ERROR_INVALID_PARAMETER;
+    if (level != 3) return ERROR_INVALID_LEVEL; /* LOCALGROUP_MEMBERS_INFO_3 */
+    if (count != 1) return ERROR_NOT_SUPPORTED;
+    if (!weq(group, g_local_groups[0])) return weq(group, g_local_groups[1]) ? ERROR_NOT_SUPPORTED : NERR_GroupNotFound;
+    WCHAR computer[64];
+    DWORD length = 64;
+    if (server && *server) {
+        while (*server == L'\\') ++server;
+        if (!GetComputerNameW(computer, &length) || !weq(server, computer)) return 53; /* ERROR_BAD_NETPATH */
+    }
+    LPCWSTR name = *(LPCWSTR *)members;
+    if (name && name[0] == L'.' && name[1] == L'\\') name += 2;
+    NOVA_ACCOUNT account;
+    if (!find_user(name, &account)) return NERR_UserNotFound;
+    return net_status(acct_call(NOVA_ACCOUNT_SET_ADMIN, account.Rid, NULL, NULL,
+                                add ? NOVA_ACCOUNT_ADMIN : 0, NULL));
+}
+
+NETAPI NET_API_STATUS WINAPI NetLocalGroupAddMembers(LPCWSTR server, LPCWSTR group, DWORD level, LPBYTE members,
+                                                     DWORD count)
+{
+    return change_local_group(server, group, level, members, count, TRUE);
+}
+
+NETAPI NET_API_STATUS WINAPI NetLocalGroupDelMembers(LPCWSTR server, LPCWSTR group, DWORD level, LPBYTE members,
+                                                     DWORD count)
+{
+    return change_local_group(server, group, level, members, count, FALSE);
+}
 NETAPI NET_API_STATUS WINAPI NetUserGetGroups(LPCWSTR server, LPCWSTR user, DWORD level, LPBYTE *buf, DWORD pref,
                                               LPDWORD read, LPDWORD total)
 {

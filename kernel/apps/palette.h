@@ -1,0 +1,16 @@
+/* Colours shared by the built-in desktop application painters. */
+#pragma once
+
+#include "../gdi/gdi.h"
+
+#define UI_BG        GDI_C(0x27, 0x27, 0x27)   /* window client */
+#define UI_PANEL     GDI_C(0x20, 0x20, 0x20)   /* sidebars / toolbars */
+#define UI_CARD      GDI_C(0x2F, 0x2F, 0x2F)
+#define UI_HOVER     GDI_C(0x3A, 0x3A, 0x3A)
+#define UI_SELECT    GDI_C(0x3D, 0x4A, 0x57)
+#define UI_LINE      GDI_C(0x3A, 0x3A, 0x3A)
+#define UI_TEXT      GDI_C(0xFF, 0xFF, 0xFF)
+#define UI_TEXT2     GDI_C(0xC5, 0xC5, 0xC5)
+#define UI_TEXT3     GDI_C(0x8A, 0x8A, 0x8A)
+#define UI_ACCENT    GDI_C(0x4C, 0xC2, 0xFF)
+#define UI_ACCENT_BG GDI_C(0x00, 0x5A, 0x9E)

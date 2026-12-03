@@ -16,6 +16,8 @@
  */
 
 #include "apps.h"
+#include "store_snapshot.h"
+#include "store_view.h"
 #include "../lib/string.h"
 #include "../mm/vmm.h"
 #include "../ke/printf.h"
@@ -29,15 +31,8 @@
 /* -----------------------------------------------------------------------
  * Catalog
  * ----------------------------------------------------------------------- */
-enum { CAT_ALL, CAT_UTILITIES, CAT_INTERNET, CAT_MEDIA, CAT_GRAPHICS, CAT_OFFICE,
-       CAT_DEVELOPER, CAT_RUNTIMES, CAT_INSTALLED, CAT_UPDATES, CAT_COUNT };
-
-static const char *g_cat_name[CAT_COUNT] = {
-    "All apps", "Utilities", "Internet", "Media", "Graphics", "Office", "Developer",
-    "Runtimes", "Installed", "Updates",
-};
-
 #include "store_catalog.h"
+_Static_assert(STORE_MAX_APPS == NOVA_WM_STORE_MAX_APPS, "Store paint catalog bound");
 
 static StoreCatalog *g_store_catalog;
 static StoreBadges *g_store_badges;        /* the nightly corpus's verdicts, or NULL */
@@ -76,6 +71,7 @@ typedef struct {
     bool    tar_layer;             /* 7-Zip is taking the .gz layer off */
     /* the Updates page */
     UpdateStatus upd;              /* as last painted */
+    UpdateStatus upd_seen;         /* status most recently invalidated by the tick */
     bool    upd_pressed;
     NetOp  *catalog_op;
     int     catalog_phase, catalog_redirects;
@@ -84,13 +80,6 @@ typedef struct {
     bool    catalog_pressed;
     bool    catalog_badges;        /* the refresh is fetching the nightly badges */
 } Store;
-
-#define SIDE_W   180
-#define HEAD_H   56
-#define ROW_H    84
-#define BTN_W    92
-#define BTN_H    30
-#define TILE     48
 
 static WND *g_store;               /* the one Store window */
 
@@ -470,7 +459,7 @@ static void dl_done(Store *s)
 }
 
 static bool unpack_tick(Store *s);
-static bool upd_changed(const Store *s);
+static bool upd_changed(Store *s);
 
 /* The download in flight and 7-Zip's unpacking: true if a row changed */
 static bool dl_tick(Store *s)
@@ -733,11 +722,9 @@ static void run_file(Store *s, int i, RamNode *f)
 }
 
 /* The row's button: what it says and what it does */
-typedef enum { BTN_GET, BTN_CANCEL, BTN_INSTALL, BTN_RUN, BTN_OPEN, BTN_NONE } BtnKind;
-
 static bool is_runtime(const StoreApp *a) { return a->category == CAT_RUNTIMES; }
 
-static BtnKind row_button(const Store *s, int i)
+static unsigned row_button(const Store *s, int i)
 {
     const StoreApp *a = &g_catalog[i];
     if (s->unpack_i == i) return BTN_NONE;
@@ -745,13 +732,6 @@ static BtnKind row_button(const Store *s, int i)
     if (installed_exe(a)) return is_runtime(a) ? BTN_NONE : BTN_OPEN;
     if (downloaded_file(a)) return a->kind == KIND_PORTABLE ? BTN_RUN : BTN_INSTALL;
     return BTN_GET;
-}
-
-/* What stands in the button's place when there is none */
-static const char *no_button_text(const Store *s, int i)
-{
-    if (s->unpack_i == i) return "Unpacking";
-    return "Installed";
 }
 
 static void press(Store *s, int i)
@@ -779,28 +759,18 @@ static void press(Store *s, int i)
 /* -----------------------------------------------------------------------
  * Layout and painting (client-relative rectangles)
  * ----------------------------------------------------------------------- */
-/* The list, less the scroll bar's room when its rows don't fit */
-static GdiRect r_list(const Store *s, GdiRect c)
-{
-    return RECT(SIDE_W, HEAD_H, c.w - SIDE_W - (UiScrollNeeded(&s->bar) ? UI_SB_W : 0), c.h - HEAD_H);
-}
-static GdiRect r_catalog(GdiRect c) { return RECT(c.w - BTN_W - 16, 12, BTN_W, BTN_H); }
-static GdiRect r_bar(GdiRect c)  { return RECT(c.w - UI_SB_W, HEAD_H, UI_SB_W, c.h - HEAD_H); }
-static GdiRect r_cat(int i)      { return RECT(8, 56 + i * 36, SIDE_W - 16, 32); }
-static GdiRect r_btn(GdiRect lr, int row_y) { return RECT(lr.x + lr.w - BTN_W - 20, row_y + (ROW_H - BTN_H) / 2, BTN_W, BTN_H); }
-
-static int list_height(const Store *s)
-{
-    int idx[STORE_MAX_APPS];
-    return visible(s, idx) * ROW_H + 12;
-}
-
 /* The scroll bar's range: the rows' height, a page of the list's in view */
+static void set_bar_for(UiScroll *bar, GdiRect c, int count)
+{
+    bar->vert = true;
+    bar->line = STORE_ROW;
+    UiScrollSet(bar, count * STORE_ROW + 12, c.h - STORE_HEAD);
+}
+
 static void set_bar(Store *s, GdiRect c)
 {
-    s->bar.vert = true;
-    s->bar.line = ROW_H;
-    UiScrollSet(&s->bar, list_height(s), c.h - HEAD_H);
+    int indices[STORE_MAX_APPS];
+    set_bar_for(&s->bar, c, visible(s, indices));
 }
 
 /* One line in the serial log when the view changes (what the self-test
@@ -809,54 +779,32 @@ static void set_bar(Store *s, GdiRect c)
 static void log_view(Store *s, GdiRect c)
 {
     if (s->bar.held != UI_SB_NONE) return;
-    GdiRect lr = r_list(s, c);
+    GdiRect lr = StoreListRect(c, UiScrollNeeded(&s->bar));
     int maxpos = s->bar.max > s->bar.page ? s->bar.max - s->bar.page : 0;
     int now[8] = { s->cat, s->bar.pos, maxpos, s->bar.page, c.x + lr.x, c.y + lr.y, lr.w, lr.h };
     if (!memcmp(now, s->logged, sizeof(now))) return;
     memcpy(s->logged, now, sizeof(now));
-    kprintf("[STORE] view: %s: scrolled %d of %d px, page %d; bar:%s; list %d,%d %dx%d\n", g_cat_name[s->cat],
+    kprintf("[STORE] view: %s: scrolled %d of %d px, page %d; bar:%s; list %d,%d %dx%d\n", StoreCategoryNames[s->cat],
             s->bar.pos, maxpos, s->bar.page, UiScrollNeeded(&s->bar) ? " vertical" : "",
             c.x + lr.x, c.y + lr.y, lr.w, lr.h);
 }
 
-/* @a's badge from the latest nightly corpus run ("Verified", "Verified:
- * Silver", "Failed last nightly"); false when the corpus does not test it */
-static bool badge_text(const StoreApp *a, char *out, size_t cap)
+/* The nightly corpus badge, or an empty string when the app was not tested. */
+static void badge_text(const StoreBadge *b, char *out, size_t cap)
 {
-    const StoreBadge *b = store_badge(g_store_badges, a->name);
-    if (!b) return false;
-    if (b->result != BADGE_PASSED) ksnprintf(out, cap, "Failed last nightly");
+    if (!b) out[0] = 0;
+    else if (b->result != BADGE_PASSED) ksnprintf(out, cap, "Failed last nightly");
     else if (b->rating) ksnprintf(out, cap, "Verified: %s", b->rating);
     else ksnprintf(out, cap, "Verified");
-    return true;
 }
 
-static void app_tile(const StoreApp *a, int x, int y, int sz)
-{
-    GdiRoundGradV(RECT(x, y, sz, sz), sz * 22 / 100, GdiLerp(a->color, GDI_WHITE, 40), a->color);
-    GdiTextCenter(x, y + (sz - GDI_FONT_H) / 2, sz, a->label, GDI_WHITE);
-}
-
-/* -----------------------------------------------------------------------
- * The Updates page: NovaOS itself (fs/update.c)
- * ----------------------------------------------------------------------- */
-typedef enum { UB_NONE, UB_CHECK, UB_UPDATE, UB_RESTART } UpdBtn;
-
-#define UPD_H 112
-
-static UpdBtn upd_button(const UpdateStatus *u)
+/* The Updates page: NovaOS itself (fs/update.c). */
+static unsigned upd_button(const UpdateStatus *u)
 {
     if (u->busy) return UB_NONE;
     if (u->state == UPDATE_AVAILABLE) return UB_UPDATE;
     if (u->state == UPDATE_READY) return UB_RESTART;
     return UB_CHECK;
-}
-
-static GdiRect r_upd_card(GdiRect lr) { return RECT(lr.x + 20, lr.y + 6, lr.w - 40, UPD_H); }
-static GdiRect r_upd_btn(GdiRect lr)
-{
-    GdiRect c = r_upd_card(lr);
-    return RECT(c.x + c.w - BTN_W - 14, c.y + (UPD_H - BTN_H) / 2, BTN_W, BTN_H);
 }
 
 /* What the page says about the update, and whether that is a failure */
@@ -882,51 +830,18 @@ static bool upd_line(const UpdateStatus *u, char *line, int cap)
     return false;
 }
 
-static void paint_updates(Store *s, GdiRect lr)
-{
-    UpdateGetStatus(&s->upd);
-    const UpdateStatus *u = &s->upd;
-    GdiRect card = r_upd_card(lr);
-    GdiRoundRect(card, 6, UI_CARD, GDI_TRANSPARENT);
-    GdiRoundGradV(RECT(card.x + 14, card.y + 14, TILE, TILE), TILE * 22 / 100,
-                  GDI_C(0x3A, 0x8A, 0xF0), GDI_C(0x2A, 0xC8, 0xC8));
-    GdiTextCenter(card.x + 14, card.y + 14 + (TILE - GDI_FONT_H) / 2, TILE, "N", GDI_WHITE);
-    int tx = card.x + 14 + TILE + 16;
-    char line[256];
-    GdiTextBold(tx, card.y + 12, "NovaOS", UI_TEXT);
-    ksnprintf(line, sizeof(line), "This PC has NovaOS %s", NovaVersion());
-    GdiTextT(tx + GdiTextBoldW("NovaOS") + 10, card.y + 12, line, UI_TEXT3);
-    GdiSetClip(RECT(lr.x, lr.y, card.x + card.w - BTN_W - 28 - lr.x, lr.h));
-    bool bad = upd_line(u, line, sizeof(line));
-    GdiTextT(tx, card.y + 36, line, bad ? GDI_C(0xFF, 0x8A, 0x80) : UI_TEXT2);
-    GdiTextT(tx, card.y + 62, "An update replaces the system at the next restart; if the new", UI_TEXT3);
-    GdiTextT(tx, card.y + 82, "version does not start, NovaOS goes back to this one.", UI_TEXT3);
-    GdiSetClip(lr);
-    static const char *labels[] = { "", "Check", "Update", "Restart" };
-    UpdBtn b = upd_button(u);
-    GdiRect br = r_upd_btn(lr);
-    if (s->upd_pressed) br.y += 1;
-    if (b == UB_NONE) GdiTextCenter(br.x, br.y + (br.h - GDI_FONT_H) / 2, br.w,
-                                    u->state == UPDATE_DOWNLOADING ? "Updating" : "Checking", UI_TEXT3);
-    else UiButton(br, labels[b], b != UB_CHECK);
-    int y = card.y + UPD_H + 18;
-    if (UpdateBootNotice()[0]) {
-        GdiTextT(card.x + 4, y, UpdateBootNotice(), UI_TEXT2);
-        y += 24;
-    }
-    char ch[512];
-    UpdateGetChannel(ch, sizeof(ch));
-    ksnprintf(line, sizeof(line), "Updates come from %s", ch);
-    GdiTextT(card.x + 4, y, line, UI_TEXT3);
-}
-
-/* The status changed in a way the page shows */
-static bool upd_changed(const Store *s)
+/* Notify the desktop once per visible status change. The painter can be
+ * several turns behind this tick and owns the state used by the button. */
+static bool upd_changed(Store *s)
 {
     UpdateStatus u;
     UpdateGetStatus(&u);
-    return u.state != s->upd.state || u.busy != s->upd.busy || (u.got >> 20) != (s->upd.got >> 20) ||
-           strcmp(u.step, s->upd.step);
+    const UpdateStatus *seen = &s->upd_seen;
+    if (u.state == seen->state && u.busy == seen->busy && (u.got >> 20) == (seen->got >> 20) &&
+        !strcmp(u.step, seen->step))
+        return false;
+    s->upd_seen = u;
+    return true;
 }
 
 static void upd_press(Store *s)
@@ -939,104 +854,147 @@ static void upd_press(Store *s)
     }
 }
 
+typedef struct {
+    const Store *store;
+    int indices[STORE_MAX_APPS];
+    char badge[40], status[96];
+} StorePaintRows;
+
+static void describe_row(void *context, unsigned ordinal, StoreRowView *out)
+{
+    StorePaintRows *rows = context;
+    const Store *s = rows->store;
+    int i = rows->indices[ordinal];
+    const StoreApp *a = &g_catalog[i];
+    const StoreBadge *badge = store_badge(g_store_badges, a->name);
+    badge_text(badge, rows->badge, sizeof(rows->badge));
+
+    char *line = rows->status;
+    size_t cap = sizeof(rows->status);
+    if (s->msg[i][0]) ksnprintf(line, cap, "%s", s->msg[i]);
+    else if (installed_exe(a)) ksnprintf(line, cap, "Installed  -  %s", a->note);
+    else if (a->size_mb) ksnprintf(line, cap, "%u MB  -  %s", a->size_mb, a->note);
+    else ksnprintf(line, cap, "%s", a->note);
+
+    *out = (StoreRowView){
+        .color = a->color, .button = row_button(s, i),
+        .flags = (s->pressed == i ? STORE_ROW_PRESSED : 0) |
+                 (s->msg[i][0] && s->bad[i] ? STORE_ROW_BAD_STATUS : 0) |
+                 (badge && badge->result == BADGE_PASSED ? STORE_ROW_BADGE_PASSED : 0) |
+                 (s->unpack_i == i ? STORE_ROW_UNPACKING : 0),
+        .name = a->name, .publisher = a->publisher, .summary = a->summary, .label = a->label,
+        .badge = rows->badge, .status = rows->status,
+    };
+}
+
+static void describe_header(const Store *s, UiScroll *bar, const UpdateStatus *update,
+                            GdiRect c, unsigned count, NovaWmStoreHeader *h)
+{
+    *h = (NovaWmStoreHeader){
+        .category = (UINT32)s->cat, .count = count,
+        .flags = s->catalog_op ? STORE_REFRESHING : 0,
+    };
+    UiScrollDescribe(bar, StoreBarRect(c), &h->bar);
+    ksnprintf(h->count_text, sizeof(h->count_text), "%u app%s", count, count == 1 ? "" : "s");
+    ksnprintf(h->catalog_status, sizeof(h->catalog_status), "%s", s->catalog_msg);
+    if (g_store_badges)
+        ksnprintf(h->nightly, sizeof(h->nightly), "Nightly %s", g_store_badges->date);
+    if (s->cat != CAT_UPDATES) return;
+
+    h->update_button = upd_button(update);
+    if (s->upd_pressed) h->flags |= STORE_UPDATE_PRESSED;
+    if (update->state == UPDATE_DOWNLOADING) h->flags |= STORE_UPDATE_DOWNLOADING;
+    if (upd_line(update, h->update_status, sizeof(h->update_status))) h->flags |= STORE_UPDATE_BAD;
+    ksnprintf(h->installed_version, sizeof(h->installed_version), "This PC has NovaOS %s", NovaVersion());
+    ksnprintf(h->update_notice, sizeof(h->update_notice), "%s", UpdateBootNotice());
+    char channel[512];
+    UpdateGetChannel(channel, sizeof(channel));
+    ksnprintf(h->update_channel, sizeof(h->update_channel), "Updates come from %s", channel);
+}
+
+static void store_icon(void *context, int x, int y, int size)
+{
+    (void)context;
+    AppDrawIcon(APP_STORE, x, y, size);
+}
+
 static void store_paint(WND *w)
 {
     Store *s = w->user;
     GdiRect c = WmClientRect(w);
-    set_bar(s, c);
+    StorePaintRows rows = {.store = s};
+    unsigned count = (unsigned)visible(s, rows.indices);
+    set_bar_for(&s->bar, c, (int)count);
+    if (s->cat == CAT_UPDATES) UpdateGetStatus(&s->upd);
+    NovaWmStoreHeader header;
+    describe_header(s, &s->bar, &s->upd, c, count, &header);
+    StorePaintView(&header, c, describe_row, &rows, store_icon, NULL);
+    log_view(s, c);
+}
 
-    /* Sidebar */
-    GdiFillRect(RECT(c.x, c.y, SIDE_W, c.h), UI_PANEL);
-    AppDrawIcon(APP_STORE, c.x + 14, c.y + 12, 28);
-    GdiTextBold(c.x + 52, c.y + 18, "App Store", UI_TEXT);
-    for (int i = 0; i < CAT_COUNT; i++) {
-        GdiRect r = r_cat(i);
-        r.x += c.x; r.y += c.y;
-        if (i == s->cat) {
-            GdiRoundRect(r, 4, UI_HOVER, GDI_TRANSPARENT);
-            GdiFillRect(RECT(r.x, r.y + 8, 3, r.h - 16), UI_ACCENT);
-        }
-        GdiTextT(r.x + 14, r.y + (r.h - GDI_FONT_H) / 2, g_cat_name[i], i == s->cat ? UI_TEXT : UI_TEXT2);
-    }
-    GdiSetClip(RECT(c.x + 8, c.y + c.h - 66, SIDE_W - 16, 66));
-    GdiTextT(c.x + 12, c.y + c.h - 60, "App catalog (F5 refresh)", UI_TEXT3);
-    GdiTextT(c.x + 12, c.y + c.h - 42, s->catalog_msg, UI_TEXT3);
-    if (g_store_badges) {
-        char when[64];
-        ksnprintf(when, sizeof(when), "Nightly %s", g_store_badges->date);
-        GdiTextT(c.x + 12, c.y + c.h - 24, when, UI_TEXT3);
-    }
-    GdiSetClip(c);
+bool StoreIsWindow(const WND *window)
+{
+    return window && window == g_store && window->on_paint == store_paint && window->user;
+}
 
-    /* Header */
-    GdiTextLarge(c.x + SIDE_W + 24, c.y + 14, g_cat_name[s->cat], UI_TEXT);
-    int idx[STORE_MAX_APPS];
-    int n = visible(s, idx);
-    char cnt[32];
-    ksnprintf(cnt, sizeof(cnt), "%d app%s", n, n == 1 ? "" : "s");
-    if (s->cat != CAT_UPDATES) {
-        GdiTextT(c.x + c.w - BTN_W - 32 - GdiTextW(cnt), c.y + 22, cnt, UI_TEXT3);
-        GdiRect refresh = r_catalog(c); refresh.x += c.x; refresh.y += c.y;
-        UiButton(refresh, s->catalog_op ? "Refreshing" : "Refresh", false);
-    }
-    GdiFillRect(RECT(c.x + SIDE_W, c.y + HEAD_H - 1, c.w - SIDE_W, 1), UI_LINE);
+static bool copy_draw_text(char *dst, size_t capacity, const char *src)
+{
+    size_t n = strnlen(src, capacity);
+    if (n == capacity) return false;
+    memcpy(dst, src, n + 1);
+    return true;
+}
 
-    /* Rows */
-    GdiRect lr = r_list(s, c);
-    lr.x += c.x; lr.y += c.y;
-    GdiSetClip(lr);
-    if (s->cat == CAT_UPDATES) paint_updates(s, lr);
-    else if (!n) {
-        GdiTextT(lr.x + 24, lr.y + 20, s->cat == CAT_INSTALLED ? "Nothing from the store is installed yet."
-                                                                : "No apps here.", UI_TEXT2);
+static bool copy_row(const StoreRowView *view, NovaWmStoreRow *row)
+{
+    row->color = view->color;
+    row->button = view->button;
+    row->flags = view->flags;
+#define COPY(field) copy_draw_text(row->field, sizeof(row->field), view->field)
+    return COPY(name) && COPY(publisher) && COPY(summary) && COPY(label) && COPY(badge) && COPY(status);
+#undef COPY
+}
+
+bool StoreDescribeScenePaint(const WND *window, UINT64 generation, UINT32 scale,
+                             NovaWmStoreScenePaint *snapshot, UpdateStatus *update)
+{
+    if (!StoreIsWindow(window) || !generation || (scale != 1 && scale != 2)) return false;
+    const Store *s = window->user;
+    GdiRect c = WmClientRect(window);
+    if (c.w <= STORE_SIDE || c.h <= STORE_HEAD) return false;
+    StorePaintRows rows = {.store = s};
+    unsigned count = (unsigned)visible(s, rows.indices);
+    UiScroll bar = s->bar;
+    set_bar_for(&bar, c, (int)count);
+    if (s->cat == CAT_UPDATES) UpdateGetStatus(update);
+
+    memset(snapshot, 0, sizeof(*snapshot));
+    NovaWmStorePaint *p = &snapshot->viewport;
+    describe_header(s, &bar, update, c, count, &p->header);
+    GdiRect list = StoreListRect(c, UiScrollNeeded(&bar));
+    for (unsigned i = 0; i < count; i++) {
+        int y = StoreRowY(list, (int)i, bar.pos);
+        if (!StoreRowIntersects(list, y)) continue;
+        if (p->row_count == NOVA_WM_STORE_ROWS) return false;
+        if (!p->row_count) p->first_row = i;
+        StoreRowView row;
+        describe_row(&rows, i, &row);
+        if (!copy_row(&row, &p->rows[p->row_count])) return false;
+        p->row_count++;
     }
-    for (int k = 0; k < n; k++) {
-        int i = idx[k];
-        const StoreApp *a = &g_catalog[i];
-        int y = lr.y + 6 + k * ROW_H - s->bar.pos;
-        if (y + ROW_H < lr.y || y > lr.y + lr.h) continue;
-        int x = lr.x + 20;
-        GdiRoundRect(RECT(x, y, lr.w - 40, ROW_H - 8), 6, UI_CARD, GDI_TRANSPARENT);
-        app_tile(a, x + 14, y + (ROW_H - 8 - TILE) / 2, TILE);
-        int tx = x + 14 + TILE + 16;
-        /* name, badge, publisher and description, cut to the room before the button */
-        GdiSetClip(RECT(lr.x, lr.y, lr.w - BTN_W - 32, lr.h));
-        GdiTextBold(tx, y + 10, a->name, UI_TEXT);
-        int nx = tx + GdiTextBoldW(a->name) + 10;
-        char badge[40];
-        if (badge_text(a, badge, sizeof(badge))) {
-            bool ok = store_badge(g_store_badges, a->name)->result == BADGE_PASSED;
-            int bw = GdiTextW(badge) + 16;
-            GdiRoundRect(RECT(nx, y + 7, bw, GDI_FONT_H + 6), (GDI_FONT_H + 6) / 2,
-                         ok ? GDI_C(0x2E, 0x8B, 0x57) : GDI_C(0xB0, 0x4A, 0x40), GDI_TRANSPARENT);
-            GdiTextT(nx + 8, y + 10, badge, GDI_WHITE);
-            nx += bw + 10;
-        }
-        GdiTextT(nx, y + 10, a->publisher, UI_TEXT3);
-        GdiTextT(tx, y + 30, a->summary, UI_TEXT2);
-        /* status: the download's progress or result, else size + note */
-        char line[96];
-        if (s->msg[i][0]) {
-            ksnprintf(line, sizeof(line), "%s", s->msg[i]);
-        } else if (installed_exe(a)) {
-            ksnprintf(line, sizeof(line), "Installed  -  %s", a->note);
-        } else if (a->size_mb) {
-            ksnprintf(line, sizeof(line), "%u MB  -  %s", a->size_mb, a->note);
-        } else {
-            ksnprintf(line, sizeof(line), "%s", a->note);
-        }
-        bool failed = s->msg[i][0] && s->bad[i];
-        GdiTextT(tx, y + 50, line, failed ? GDI_C(0xFF, 0x8A, 0x80) : UI_TEXT3);
-        GdiSetClip(lr);
-        static const char *labels[] = { "Get", "Cancel", "Install", "Run", "Open", "" };
-        BtnKind b = row_button(s, i);
-        GdiRect br = r_btn(lr, y);
-        if (s->pressed == i) { br.y += 1; }
-        if (b == BTN_NONE) GdiTextCenter(br.x, br.y + (br.h - GDI_FONT_H) / 2, br.w, no_button_text(s, i), UI_TEXT3);
-        else UiButton(br, labels[b], b == BTN_GET || b == BTN_INSTALL || b == BTN_OPEN);
-    }
-    GdiSetClip(c);
-    UiScrollDraw(&s->bar, r_bar(c), c);
+    snapshot->scale = scale;
+    AppDescribeIcon(APP_STORE, NOVA_WM_STORE_ICON_SIDE, (int)scale, &snapshot->icon, snapshot->pixels);
+    p->generation = generation;
+    return true;
+}
+
+void StoreCommitPaint(WND *window, const NovaWmStorePaint *p, const UpdateStatus *update)
+{
+    Store *s = window->user;
+    GdiRect c = WmClientRect(window);
+    set_bar_for(&s->bar, c, (int)p->header.count);
+    UiScrollDescribe(&s->bar, StoreBarRect(c), NULL);
+    if (s->cat == CAT_UPDATES) s->upd = *update;
     log_view(s, c);
 }
 
@@ -1046,13 +1004,13 @@ static void store_paint(WND *w)
 /* The catalog index whose button is at client point (x, y), or -1 */
 static int button_at(const Store *s, GdiRect c, int x, int y)
 {
-    GdiRect lr = r_list(s, c);
+    GdiRect lr = StoreListRect(c, UiScrollNeeded(&s->bar));
     if (!UiHit(lr, x, y)) return -1;
     int idx[STORE_MAX_APPS];
     int n = visible(s, idx);
     for (int k = 0; k < n; k++) {
-        int ry = lr.y + 6 + k * ROW_H - s->bar.pos;
-        if (UiHit(r_btn(lr, ry), x, y)) return row_button(s, idx[k]) == BTN_NONE ? -1 : idx[k];
+        int ry = StoreRowY(lr, k, s->bar.pos);
+        if (UiHit(StoreButtonRect(lr, ry), x, y)) return row_button(s, idx[k]) == BTN_NONE ? -1 : idx[k];
     }
     return -1;
 }
@@ -1067,9 +1025,9 @@ static void store_mouse(WND *w, WmMouseMsg msg, int x, int y)
     switch (msg) {
     case WM_MOUSE_DOWN:
     case WM_MOUSE_DBLCLK:
-        if (s->cat != CAT_UPDATES && UiHit(r_catalog(c), x, y)) { s->catalog_pressed = true; s->pressed = -1; return; }
+        if (s->cat != CAT_UPDATES && UiHit(StoreRefreshRect(c), x, y)) { s->catalog_pressed = true; s->pressed = -1; return; }
         for (int i = 0; i < CAT_COUNT; i++)
-            if (UiHit(r_cat(i), x, y)) {
+            if (UiHit(StoreCategoryRect(i), x, y)) {
                 s->cat = i;
                 UiScrollTo(&s->bar, 0);
                 UpdateGetStatus(&s->upd);
@@ -1077,7 +1035,7 @@ static void store_mouse(WND *w, WmMouseMsg msg, int x, int y)
                 return;
             }
         if (s->cat == CAT_UPDATES) {
-            s->upd_pressed = upd_button(&s->upd) != UB_NONE && UiHit(r_upd_btn(r_list(s, c)), x, y);
+            s->upd_pressed = upd_button(&s->upd) != UB_NONE && UiHit(StoreUpdateButtonRect(StoreListRect(c, UiScrollNeeded(&s->bar))), x, y);
             return;
         }
         s->pressed = button_at(s, c, x, y);
@@ -1085,11 +1043,11 @@ static void store_mouse(WND *w, WmMouseMsg msg, int x, int y)
     case WM_MOUSE_UP: {
         if (s->catalog_pressed) {
             s->catalog_pressed = false;
-            if (s->cat != CAT_UPDATES && UiHit(r_catalog(c), x, y)) catalog_refresh(s);
+            if (s->cat != CAT_UPDATES && UiHit(StoreRefreshRect(c), x, y)) catalog_refresh(s);
             break;
         }
         if (s->cat == CAT_UPDATES) {
-            if (s->upd_pressed && UiHit(r_upd_btn(r_list(s, c)), x, y)) upd_press(s);
+            if (s->upd_pressed && UiHit(StoreUpdateButtonRect(StoreListRect(c, UiScrollNeeded(&s->bar))), x, y)) upd_press(s);
             s->upd_pressed = false;
             break;
         }
@@ -1098,7 +1056,7 @@ static void store_mouse(WND *w, WmMouseMsg msg, int x, int y)
         s->pressed = -1;
         break; }
     case WM_MOUSE_WHEEL:
-        UiScrollTo(&s->bar, s->bar.pos - WmWheelDelta() * ROW_H);
+        UiScrollTo(&s->bar, s->bar.pos - WmWheelDelta() * STORE_ROW);
         break;
     default:
         break;
@@ -1114,8 +1072,8 @@ static void store_key(WND *w, const KeyEvent *k)
     if (!k->extended) return;
     set_bar(s, c);
     switch (k->scancode) {
-    case KEY_UP:   UiScrollTo(&s->bar, s->bar.pos - ROW_H); break;
-    case KEY_DOWN: UiScrollTo(&s->bar, s->bar.pos + ROW_H); break;
+    case KEY_UP:   UiScrollTo(&s->bar, s->bar.pos - STORE_ROW); break;
+    case KEY_DOWN: UiScrollTo(&s->bar, s->bar.pos + STORE_ROW); break;
     case KEY_PGUP: UiScrollTo(&s->bar, s->bar.pos - s->bar.page); break;
     case KEY_PGDN: UiScrollTo(&s->bar, s->bar.pos + s->bar.page); break;
     case KEY_HOME: UiScrollTo(&s->bar, 0); break;

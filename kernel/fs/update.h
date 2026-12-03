@@ -122,6 +122,8 @@ bool UpdateCheck(void);
  * false if busy, live or there is nothing newer */
 bool UpdateInstall(void);
 void UpdateGetStatus(UpdateStatus *out);
+/* Register the Win32 frontend to this service after the device namespace is ready. */
+void UpdateDeviceInit(void);
 
 /* The EFI System Partition NovaOS started from, for recovery.c: mounted
  * with \EFI\NOVA's cluster in *@nova_dir and held by the caller alone

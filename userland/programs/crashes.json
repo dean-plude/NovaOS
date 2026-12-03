@@ -1,0 +1,5 @@
+{
+  "system": true,
+  "x86": true,
+  "headers": ["userland/programs/crash_report.h"]
+}

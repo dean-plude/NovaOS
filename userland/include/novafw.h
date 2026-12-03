@@ -204,6 +204,8 @@ enum {
     NOVAFWC_RULE_SET,             /* NovaFwRule (id in): replaces it */
     NOVAFWC_RULE_DELETE,          /* NovaFwRule (id in) */
     NOVAFWC_NETWORK_GET,          /* NovaFwNetwork */
-    NOVAFWC_NETWORK_SET,          /* NovaFwNetwork: category (and name) of the network the adapter is on */
+    NOVAFWC_NETWORK_SET,          /* NovaFwNetwork: category and expected GUID of the connected network */
     NOVAFWC_RESTORE_DEFAULTS,     /* no rules, every profile on, inbound blocked */
+    NOVAFWC_DISCOVERY_GET,        /* NovaFwNetwork: discovery prompt in the active desktop session */
+    NOVAFWC_DISCOVERY_DISMISS,    /* NovaFwNetwork: dismiss for that GUID, leaving the category intact */
 };

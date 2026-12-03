@@ -187,6 +187,11 @@ typedef struct { int iLow, iHigh; } PBRANGE, *PPBRANGE;
 #define TTF_SUBCLASS 0x0010
 #define TTF_TRACK 0x0020
 #define TTF_ABSOLUTE 0x0080
+#define TTF_DI_SETITEM 0x8000
+#define TTDT_AUTOMATIC 0
+#define TTDT_RESHOW 1
+#define TTDT_AUTOPOP 2
+#define TTDT_INITIAL 3
 #define TTM_ACTIVATE (WM_USER + 1)
 #define TTM_SETDELAYTIME (WM_USER + 3)
 #define TTM_ADDTOOLW (WM_USER + 50)
@@ -200,6 +205,7 @@ typedef struct { int iLow, iHigh; } PBRANGE, *PPBRANGE;
 #define TTM_TRACKPOSITION (WM_USER + 18)
 #define TTM_SETMAXTIPWIDTH (WM_USER + 24)
 #define TTM_POP (WM_USER + 28)
+#define TTM_GETDELAYTIME (WM_USER + 21)
 #define TTN_FIRST (0u - 520u)
 #define TTN_GETDISPINFOW (TTN_FIRST - 10)
 #define TTN_GETDISPINFOA (TTN_FIRST - 0)
@@ -208,6 +214,7 @@ typedef struct { int iLow, iHigh; } PBRANGE, *PPBRANGE;
 #define TTN_POP (TTN_FIRST - 2)
 typedef struct tagTOOLINFOW { UINT cbSize, uFlags; HWND hwnd; UINT_PTR uId; RECT rect; HINSTANCE hinst; LPWSTR lpszText; LPARAM lParam; void *lpReserved; } TTTOOLINFOW, TOOLINFOW, *LPTOOLINFOW;
 typedef struct tagNMTTDISPINFOW { NMHDR hdr; LPWSTR lpszText; WCHAR szText[80]; HINSTANCE hinst; UINT uFlags; LPARAM lParam; } NMTTDISPINFOW, *LPNMTTDISPINFOW, TOOLTIPTEXTW;
+typedef struct tagNMTTDISPINFOA { NMHDR hdr; LPSTR lpszText; CHAR szText[80]; HINSTANCE hinst; UINT uFlags; LPARAM lParam; } NMTTDISPINFOA, *LPNMTTDISPINFOA, TOOLTIPTEXTA;
 
 /* ---- up-down ---- */
 #define UDS_WRAP 0x0001

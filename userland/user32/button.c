@@ -3,6 +3,7 @@
  * group boxes and owner-drawn buttons (drawn as Windows 10 draws them)
  */
 #include "u32.h"
+#include <nova_control_theme.h>
 
 typedef struct {
     int check;                      /* BST_UNCHECKED / CHECKED / INDETERMINATE */
@@ -62,10 +63,17 @@ static void draw_label(HDC dc, Wnd *w, RECT *r, UINT align, int multiline_defaul
         else d.top = r->top + (r->bottom - r->top - h) / 2;
         DrawTextW(dc, t, -1, &d, fmt | DT_WORDBREAK);
     } else {
-        UINT v = DT_VCENTER;
-        if ((s & BS_VCENTER) == BS_TOP) v = DT_TOP;
-        else if ((s & BS_VCENTER) == BS_BOTTOM) v = DT_BOTTOM;
-        DrawTextW(dc, t, -1, r, fmt | DT_SINGLELINE | v | DT_END_ELLIPSIS);
+        /* Measure the actual line and center it in the themed content rect. */
+        RECT measured = *r;
+        measured.bottom = measured.top;
+        DrawTextW(dc, t, -1, &measured, fmt | DT_SINGLELINE | DT_CALCRECT | DT_END_ELLIPSIS);
+        int height = measured.bottom - measured.top;
+        RECT line = *r;
+        if ((s & BS_VCENTER) == BS_TOP) { /* top aligned */ }
+        else if ((s & BS_VCENTER) == BS_BOTTOM) line.top = r->bottom - height;
+        else line.top = r->top + (r->bottom - r->top - height) / 2;
+        line.bottom = line.top + height;
+        DrawTextW(dc, t, -1, &line, fmt | DT_SINGLELINE | DT_TOP | DT_END_ELLIPSIS);
     }
 }
 
@@ -100,16 +108,26 @@ static void paint(Wnd *w, HDC dc)
         SelectObject(dc, of);
         return;
     }
+    HANDLE theme = control_theme_open(w->h, L"BUTTON");
+    int state = disabled ? PBS_DISABLED : b->pushed ? PBS_PRESSED : b->hot ? PBS_HOT : PBS_NORMAL;
     if (is_push(t) || ((is_check(t) || is_radio(t)) && (w->style & BS_PUSHLIKE))) {
         HBRUSH bg = ctl_color(w, WM_CTLCOLORBTN, dc);
-        (void)bg;
-        draw_push_frame(dc, &r, b, w, t == BS_DEFPUSHBUTTON || t == BS_DEFSPLITBUTTON || t == BS_DEFCOMMANDLINK);
-        SetTextColor(dc, disabled ? 0x838383 : sys_color(COLOR_BTNTEXT));
+        if (theme) FillRect(dc, &r, bg);
+        int is_default = t == BS_DEFPUSHBUTTON || t == BS_DEFSPLITBUTTON || t == BS_DEFCOMMANDLINK;
+        if (!disabled && b->check && (w->style & BS_PUSHLIKE)) state = PBS_PRESSED;
+        if (state == PBS_NORMAL && (is_default || b->focus)) state = PBS_DEFAULTED;
+        BOOL themed = control_theme_background(theme, dc, BP_PUSHBUTTON, state, &r);
+        if (!themed) draw_push_frame(dc, &r, b, w, is_default);
+        COLORREF tc = disabled ? 0x838383 : sys_color(COLOR_BTNTEXT);
+        SetTextColor(dc, themed ? control_theme_color(theme, BP_PUSHBUTTON, state, TMT_TEXTCOLOR, tc) : tc);
         RECT tr = r;
         InflateRect(&tr, -4 * k, -2 * k);
+        if (themed) control_theme_content(theme, dc, BP_PUSHBUTTON, state, &r, &tr);
         if (w->style & (BS_ICON | BS_BITMAP)) draw_image(dc, w, b, &r);
         else draw_label(dc, w, &tr, text_align(w, DT_CENTER), 0);
-        if (b->focus && !disabled && 0) { RECT f = r; InflateRect(&f, -3, -3); draw_focus(dc, &f); }
+        /* Push buttons expose focus through PBS_DEFAULTED; the theme owns
+         * that ring so USER32 must not overlay its XOR classic rectangle. */
+        control_theme_close(theme);
         SelectObject(dc, of);
         return;
     }
@@ -120,7 +138,10 @@ static void paint(Wnd *w, HDC dc)
         int fh = font_height(dc);
         RECT fr = r;
         fr.top += fh / 2;
-        for (int n = 0; n < k; n++) { frame_rect(dc, &fr, 0xDCDCDC); InflateRect(&fr, -1, -1); }
+        int gs = disabled ? 2 : 1;
+        BOOL themed = control_theme_background(theme, dc, BP_GROUPBOX, gs, &fr);
+        if (!themed)
+            for (int n = 0; n < k; n++) { frame_rect(dc, &fr, 0xDCDCDC); InflateRect(&fr, -1, -1); }
         const WCHAR *txt = w->text ? w->text : L"";
         if (*txt) {
             RECT m = { 0, 0, r.right - 16 * k, fh };
@@ -128,26 +149,37 @@ static void paint(Wnd *w, HDC dc)
             RECT tb = { 6 * k, 0, 6 * k + (m.right - m.left) + 4 * k, fh };
             if (tb.right > r.right - 6 * k) tb.right = r.right - 6 * k;
             FillRect(dc, &tb, bg);
-            SetTextColor(dc, disabled ? sys_color(COLOR_GRAYTEXT) : tc);
+            COLORREF text = disabled ? sys_color(COLOR_GRAYTEXT) : tc;
+            SetTextColor(dc, themed ? control_theme_color(theme, BP_GROUPBOX, gs, TMT_TEXTCOLOR, text) : text);
             RECT tt = { tb.left + 2 * k, 0, tb.right, fh };
             DrawTextW(dc, txt, -1, &tt, DT_SINGLELINE | DT_HIDEPREFIX | DT_END_ELLIPSIS);
         }
+        control_theme_close(theme);
         SelectObject(dc, of);
         return;
     }
     FillRect(dc, &r, bg);
-    int box = 13 * k;
+    int part = is_radio(t) ? BP_RADIOBUTTON : BP_CHECKBOX;
+    state += b->check == BST_INDETERMINATE && part == BP_CHECKBOX ? 8 : b->check ? 4 : 0;
+    int box = 13 * k, box_h = box;
+    SIZE size;
+    if (control_theme_size(theme, dc, part, state, &size) &&
+        size.cx > 0 && size.cy > 0 && size.cx <= r.right && size.cy <= r.bottom) {
+        box = size.cx;
+        box_h = size.cy;
+    }
     int right = (w->style & BS_LEFTTEXT) != 0;
     int by;
     if ((w->style & BS_VCENTER) == BS_TOP) by = r.top + k;
-    else if ((w->style & BS_VCENTER) == BS_BOTTOM) by = r.bottom - box - k;
-    else by = r.top + (r.bottom - r.top - box) / 2;
-    RECT br = { right ? r.right - box : r.left, by, right ? r.right : r.left + box, by + box };
+    else if ((w->style & BS_VCENTER) == BS_BOTTOM) by = r.bottom - box_h - k;
+    else by = r.top + (r.bottom - r.top - box_h) / 2;
+    RECT br = { right ? r.right - box : r.left, by, right ? r.right : r.left + box, by + box_h };
+    BOOL themed = control_theme_background(theme, dc, part, state, &br);
     COLORREF fill = 0xFFFFFF, border = 0x333333, mark = 0x333333;
     if (disabled) { fill = 0xF0F0F0; border = 0xBFBFBF; mark = 0xBFBFBF; }
     else if (b->pushed) { fill = 0xF7E4CC; border = 0x995400; mark = 0x995400; }
     else if (b->hot) { border = 0xD77800; mark = 0xD77800; }
-    if (is_radio(t)) {
+    if (!themed && is_radio(t)) {
         HBRUSH fb = CreateSolidBrush(fill);
         HPEN pen = CreatePen(PS_SOLID, k, border);
         HGDIOBJ ob = SelectObject(dc, fb), op = SelectObject(dc, pen);
@@ -162,7 +194,7 @@ static void paint(Wnd *w, HDC dc)
         }
         SelectObject(dc, ob); SelectObject(dc, op);
         DeleteObject(fb); DeleteObject(pen);
-    } else {
+    } else if (!themed) {
         fill_rect(dc, &br, fill);
         RECT fr = br;
         for (int n = 0; n < k; n++) { frame_rect(dc, &fr, border); InflateRect(&fr, -1, -1); }
@@ -171,7 +203,8 @@ static void paint(Wnd *w, HDC dc)
     }
     RECT tr = r;
     if (right) tr.right -= box + 5 * k; else tr.left += box + 5 * k;
-    SetTextColor(dc, disabled ? sys_color(COLOR_GRAYTEXT) : tc);
+    COLORREF text = disabled ? sys_color(COLOR_GRAYTEXT) : tc;
+    SetTextColor(dc, themed ? control_theme_color(theme, part, state, TMT_TEXTCOLOR, text) : text);
     if (w->style & (BS_ICON | BS_BITMAP)) draw_image(dc, w, b, &tr);
     else draw_label(dc, w, &tr, text_align(w, DT_LEFT), 0);
     if (b->focus && w->text && w->text[0]) {
@@ -180,8 +213,9 @@ static void paint(Wnd *w, HDC dc)
         int th = m.bottom - m.top;
         RECT f = { tr.left - 1, tr.top + (tr.bottom - tr.top - th) / 2 - 1, MIN(m.right + 1, tr.right), 0 };
         f.bottom = f.top + th + 2;
-        (void)f;
+        if (themed) draw_focus(dc, &f);
     }
+    control_theme_close(theme);
     SelectObject(dc, of);
 }
 

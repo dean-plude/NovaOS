@@ -46,6 +46,7 @@
 #include "../mm/vmm.h"
 #include "../lib/string.h"
 #include "../um/um.h"
+#include "../um/um_internal.h"
 
 #define POLICY_KEY  "Machine\\SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy"
 #define RULES_KEY   POLICY_KEY "\\FirewallRules"
@@ -85,6 +86,8 @@ static NovaFwProfile g_prof[3];
 static Rule   *g_rules[MAX_RULES];
 static bool    g_ready;
 static NovaFwNetwork g_net;           /* the network the adapter is on */
+static UmLock g_network_lock;
+static UINT32 g_active_profile = NOVAFW_PUBLIC;
 static char    g_sig[40];             /* ... its signature ("" none) */
 static UINT64  g_next_poll;
 /* The adapter's addresses, for LocalSubnet and DefaultGateway (FwPoll copies them) */
@@ -96,8 +99,14 @@ static int prof_index(UINT32 bit) { return bit == NOVAFW_DOMAIN ? 0 : bit == NOV
 
 UINT32 FwCurrentProfiles(void)
 {
-    if (!g_net.connected) return NOVAFW_PUBLIC;
-    return g_net.category == 2 ? NOVAFW_DOMAIN : g_net.category == 1 ? NOVAFW_PRIVATE : NOVAFW_PUBLIC;
+    return __atomic_load_n(&g_active_profile, __ATOMIC_ACQUIRE);
+}
+
+static void publish_network_category(void)
+{
+    UINT32 profile = !g_net.connected ? NOVAFW_PUBLIC :
+                     g_net.category == 2 ? NOVAFW_DOMAIN : g_net.category == 1 ? NOVAFW_PRIVATE : NOVAFW_PUBLIC;
+    __atomic_store_n(&g_active_profile, profile, __ATOMIC_RELEASE);
 }
 
 /* ---------------------------------------------------------------------------
@@ -301,10 +310,10 @@ int FwDecide(const WfpValues *v)
     if (v->layer == NOVAWFP_L_CONNECT_V4 || v->layer == NOVAWFP_L_CONNECT_V6) in = false;
     else if (v->layer == NOVAWFP_L_RECV_ACCEPT_V4 || v->layer == NOVAWFP_L_RECV_ACCEPT_V6) in = true;
     else return -1;
-    const NovaFwProfile *p = &g_prof[prof_index(FwCurrentProfiles())];
+    UINT32 bit = FwCurrentProfiles();
+    const NovaFwProfile *p = &g_prof[prof_index(bit)];
     if (!p->enabled) return -1;
     if (in && p->block_all) return 0;
-    UINT32 bit = FwCurrentProfiles();
     bool allow = false;
     for (int i = 0; i < MAX_RULES; i++) {
         const Rule *k = g_rules[i];
@@ -578,12 +587,13 @@ void FwPoll(void)
     net_unlock();
     bool up = st->configured && st->gw;
     kfree(st);
+    um_lock(&g_network_lock);
     if (!up) {
         g_net.connected = 0;
         g_sig[0] = 0;
-        return;
+        goto done;
     }
-    if (!have_mac) return;                                     /* (ARP has not answered for the gateway yet: an unidentified network, Public) */
+    if (!have_mac) goto done;                                  /* ARP has not answered for the gateway yet */
     char sig[40];
     ksnprintf(sig, sizeof(sig), "%02X%02X%02X%02X%02X%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     if (strcmp(sig, g_sig)) {
@@ -596,7 +606,7 @@ void FwPoll(void)
         strcpy(g_sig, sig);
         g_net.connected = 1;
         g_net.prompt = fresh && !um_registry_key_exists(NO_PROMPT_KEY);
-        return;
+        goto done;
     }
     /* the category may have changed in the registry (an administrator, a script) */
     char path[200];
@@ -606,23 +616,55 @@ void FwPoll(void)
         g_net.category = (int)cat;
         kprintf("[FIREWALL] network \"%s\" is now %s\n", g_net.name, cat == 1 ? "Private" : cat == 2 ? "Domain" : "Public");
     }
+done:
+    publish_network_category();
+    um_unlock(&g_network_lock);
 }
 
-bool FwGetNetwork(NovaFwNetwork *n) { *n = g_net; return g_net.connected != 0; }
-bool FwPromptPending(void) { return g_net.connected && g_net.prompt; }
-void FwPromptAnswered(void) { g_net.prompt = 0; }
-
-bool FwSetCategory(int category)
+bool FwGetNetwork(NovaFwNetwork *n)
 {
-    if (!g_net.connected || !g_net.guid[0] || category < 0 || category > 1) return false;
-    char path[200];
-    profile_path(g_net.guid, path, sizeof(path));
-    um_registry_set_dword(path, "Category", (UINT32)category);
-    g_net.category = category;
-    g_net.prompt = 0;
-    kprintf("[FIREWALL] network \"%s\" set to %s\n", g_net.name, category ? "Private" : "Public");
-    return true;
+    um_lock(&g_network_lock);
+    *n = g_net;
+    um_unlock(&g_network_lock);
+    return n->connected != 0;
 }
+
+bool FwPromptPending(void)
+{
+    NovaFwNetwork n;
+    return FwGetNetwork(&n) && n.prompt;
+}
+
+static bool dismiss_discovery(const char *guid)
+{
+    um_lock(&g_network_lock);
+    bool matches = !guid || (g_net.connected && g_net.prompt && g_net.guid[0] && eq_ci(g_net.guid, guid));
+    if (matches) g_net.prompt = 0;
+    um_unlock(&g_network_lock);
+    return matches;
+}
+
+void FwPromptAnswered(void) { dismiss_discovery(NULL); }
+
+static bool set_category(int category, const char *guid)
+{
+    if (category < 0 || category > 1) return false;
+    um_lock(&g_network_lock);
+    bool matches = g_net.connected && g_net.guid[0] && (!guid || eq_ci(g_net.guid, guid));
+    if (matches) {
+        char path[200];
+        profile_path(g_net.guid, path, sizeof(path));
+        um_registry_set_dword(path, "Category", (UINT32)category);
+        g_net.category = category;
+        g_net.prompt = 0;
+        publish_network_category();
+        kprintf("[FIREWALL] network \"%s\" set to %s\n", g_net.name, category ? "Private" : "Public");
+    }
+    um_unlock(&g_network_lock);
+    return matches;
+}
+
+bool FwSetCategory(int category) { return set_category(category, NULL); }
 
 /* ---------------------------------------------------------------------------
  * NtNovaSockCtl op 23
@@ -718,10 +760,19 @@ UINT32 FwCtl(bool admin, UINT32 op, UINT32 profile, void *req, INT64 *result)
         kfree(old);
         return 0;
     }
-    case NOVAFWC_NETWORK_GET: FwGetNetwork(req); return 0;
+    case NOVAFWC_NETWORK_GET:
+    case NOVAFWC_DISCOVERY_GET:
+        FwGetNetwork(req);
+        return 0;
     case NOVAFWC_NETWORK_SET: {
         NovaFwNetwork *n = req;
-        return FwSetCategory(n->category) ? 0 : NOVAWFP_E_NOT_FOUND;
+        n->guid[sizeof(n->guid) - 1] = 0;
+        return set_category(n->category, n->guid) ? 0 : NOVAWFP_E_NOT_FOUND;
+    }
+    case NOVAFWC_DISCOVERY_DISMISS: {
+        NovaFwNetwork *n = req;
+        n->guid[sizeof(n->guid) - 1] = 0;
+        return dismiss_discovery(n->guid) ? 0 : NOVAWFP_E_NOT_FOUND;
     }
     case NOVAFWC_RESTORE_DEFAULTS: {
         Rule *old[MAX_RULES];

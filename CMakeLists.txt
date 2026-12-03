@@ -29,6 +29,44 @@ project(NovaOS VERSION 0.2.1 LANGUAGES NONE)
 
 set(NOVA_ARCH "x86_64" CACHE STRING "Target architecture")
 set(NOVA_BUILD_TYPE "Debug" CACHE STRING "Build type (Debug/Release)")
+option(NOVA_WM_ROLE_TEST "Launch the experimental desktop control peer" OFF)
+option(NOVA_WM_DISPLAY_TEST "Test a compositor display grant on a software display" OFF)
+option(NOVA_WM_SCANOUT_DIAG "Diagnose asynchronous software uploads on one owned VirtIO primary" OFF)
+option(NOVA_WM_GL_SCANOUT_DIAG "Diagnose the writer handoff on one owned VirGL primary" OFF)
+option(NOVA_WM_GL_SCENE_DIAG "Diagnose a VirGL writer handoff to the Ring 3 scene" OFF)
+option(NOVA_WM_GL_SOFTWARE_FIRST "Start the combined VirGL diagnostic from a fenced software frame" OFF)
+if(NOVA_WM_GL_SOFTWARE_FIRST AND NOT NOVA_WM_GL_SCENE_DIAG)
+    message(FATAL_ERROR "NOVA_WM_GL_SOFTWARE_FIRST requires NOVA_WM_GL_SCENE_DIAG")
+endif()
+set(nova_wm_scene_default ON)
+if(NOVA_WM_ROLE_TEST OR NOVA_WM_DISPLAY_TEST OR NOVA_WM_SCANOUT_DIAG OR
+   NOVA_WM_GL_SCANOUT_DIAG OR NOVA_WM_GL_SCENE_DIAG)
+    set(nova_wm_scene_default OFF)
+endif()
+option(NOVA_WM_SCENE_TEST "Compose the ordinary desktop in Ring 3 when the output is eligible" ${nova_wm_scene_default})
+option(NOVA_WM_SURFACES_ONLY "Build nova-wm.exe without transitional painter replay" ${NOVA_WM_SCENE_TEST})
+unset(nova_wm_scene_default)
+if(NOVA_WM_GL_SCENE_DIAG)
+    if(NOVA_WM_ROLE_TEST OR NOVA_WM_DISPLAY_TEST OR NOVA_WM_SCENE_TEST OR
+       NOVA_WM_SCANOUT_DIAG OR NOVA_WM_GL_SCANOUT_DIAG)
+        message(FATAL_ERROR "Choose a single experimental WM profile")
+    endif()
+    set(NOVA_WM_SCENE_TEST ON)
+    set(NOVA_WM_GL_SCANOUT_DIAG ON)
+elseif((NOVA_WM_SCANOUT_DIAG AND NOVA_WM_GL_SCANOUT_DIAG) OR
+   ((NOVA_WM_SCANOUT_DIAG OR NOVA_WM_GL_SCANOUT_DIAG) AND
+    (NOVA_WM_ROLE_TEST OR NOVA_WM_DISPLAY_TEST OR NOVA_WM_SCENE_TEST)))
+    message(FATAL_ERROR "Choose a single experimental WM profile")
+endif()
+if(NOVA_WM_DISPLAY_TEST AND NOVA_WM_SCENE_TEST)
+    message(FATAL_ERROR "Choose a single experimental WM display profile")
+endif()
+if(NOVA_WM_SURFACES_ONLY AND NOT NOVA_WM_SCENE_TEST)
+    message(FATAL_ERROR "NOVA_WM_SURFACES_ONLY requires Ring 3 scene composition")
+endif()
+if(NOVA_WM_DISPLAY_TEST OR NOVA_WM_SCENE_TEST)
+    set(NOVA_WM_ROLE_TEST ON)
+endif()
 
 message(STATUS "NovaOS v${PROJECT_VERSION}")
 message(STATUS "Target arch: ${NOVA_ARCH}")
@@ -81,6 +119,14 @@ ExternalProject_Add(kernel_build
     BINARY_DIR    "${CMAKE_BINARY_DIR}/kernel_build"
     CMAKE_ARGS
         -DCMAKE_BUILD_TYPE=${NOVA_BUILD_TYPE}
+        -DNOVA_WM_ROLE_TEST=${NOVA_WM_ROLE_TEST}
+        -DNOVA_WM_DISPLAY_TEST=${NOVA_WM_DISPLAY_TEST}
+        -DNOVA_WM_SCENE_TEST=${NOVA_WM_SCENE_TEST}
+        -DNOVA_WM_SURFACES_ONLY=${NOVA_WM_SURFACES_ONLY}
+        -DNOVA_WM_SCANOUT_DIAG=${NOVA_WM_SCANOUT_DIAG}
+        -DNOVA_WM_GL_SCANOUT_DIAG=${NOVA_WM_GL_SCANOUT_DIAG}
+        -DNOVA_WM_GL_SCENE_DIAG=${NOVA_WM_GL_SCENE_DIAG}
+        -DNOVA_WM_GL_SOFTWARE_FIRST=${NOVA_WM_GL_SOFTWARE_FIRST}
         -DCMAKE_C_COMPILER=${KERNEL_CC}
         -DCMAKE_ASM_NASM_COMPILER=${NASM_BIN}
         # Pass source root so kernel can find boot_protocol.h
@@ -140,6 +186,24 @@ add_custom_target(copy_bootloader ALL DEPENDS "${CMAKE_BINARY_DIR}/bootx64.efi")
 #                             wallpapers, icon sets, pictures)
 # -------------------------------------------------------------------------
 
+# Aqua is built from its declarative source and staged as an installable
+# visual style. The normal boot-files path then installs it under C:\Windows.
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+file(GLOB AQUA_THEME_ASSETS CONFIGURE_DEPENDS
+    "${CMAKE_SOURCE_DIR}/themes/aqua/assets/generated/*.png")
+set(AQUA_THEME_FILE "${CMAKE_SOURCE_DIR}/userland/files/Windows/Resources/Themes/Aqua/Aqua.msstyles")
+add_custom_command(
+    OUTPUT "${AQUA_THEME_FILE}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_SOURCE_DIR}/userland/files/Windows/Resources/Themes/Aqua"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/msstylec/msstylec.py" build
+            "${CMAKE_SOURCE_DIR}/themes/aqua/theme.json" -o "${AQUA_THEME_FILE}"
+    DEPENDS "${CMAKE_SOURCE_DIR}/tools/msstylec/msstylec.py"
+            "${CMAKE_SOURCE_DIR}/themes/aqua/theme.json" ${AQUA_THEME_ASSETS}
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    COMMENT "Compiling and staging the Aqua visual style"
+    VERBATIM)
+add_custom_target(aqua_msstyles ALL DEPENDS "${AQUA_THEME_FILE}")
+
 find_program(DD_BIN dd)
 find_program(MKDOSFS_BIN NAMES mkdosfs mkfs.fat)
 find_program(MTOOLS_MCOPY NAMES mcopy)
@@ -168,6 +232,7 @@ if(DD_BIN AND MKDOSFS_BIN AND MTOOLS_MCOPY)
         DEPENDS "${DISK_IMG}"
     )
     add_dependencies(disk_image copy_kernel copy_bootloader)
+    add_dependencies(disk_image aqua_msstyles)
 
     message(STATUS "Disk image target: enabled (mtools found)")
 else()

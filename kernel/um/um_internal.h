@@ -254,6 +254,7 @@ typedef struct {
     UINT32 protect;             /* PAGE_* of committed pages */
     bool   image;               /* part of a loaded module */
     bool   placeholder;         /* MEM_RESERVE_PLACEHOLDER: reserved, to be split and replaced by a view or memory */
+    UINT16 gui_slot;            /* one-based GUI bitmap owner slot, zero for other reservations */
     struct UmObject *section;   /* a view of this section (referenced), or NULL */
 } UmRegion;
 
@@ -289,6 +290,10 @@ struct UmProcess {
     int         npkg_dirs;
     bool        pkg_known;                                  /* (pkg_dirs looked up) */
     UmConsole  *con;
+#ifdef NOVA_WM_SURFACES_ONLY
+    UmConsole  *hosted_console; /* private host reference, separate from the process's own console */
+    bool        owns_console_host; /* first client of a broker-created desktop console */
+#endif
     char        log_line[256];  /* a detached process's unfinished console line (um_console_write) */
     int         log_n;
     UmRwLock    lock;           /* handles, regions, modules, threads */
@@ -337,6 +342,9 @@ struct UmProcess {
     UINT32          session;    /* the RID of the account whose sign-in it runs in (its
                                  * creator's, or the screen's); 0: none (services) */
     bool            reclaimed;  /* memory and handles freed */
+    UINT32          shell_hwnd; /* protected by DesktopLock */
+    bool            shell_registered; /* shell HWND was published at least once */
+    bool            wm_role;    /* kernel-launched control peer, immutable after publication */
     /* Priority (um_thread.c): PROCESS_PRIORITY_CLASS_* (1 IDLE, 2 NORMAL,
      * 3 HIGH, 4 REALTIME, 5 BELOW_NORMAL, 6 ABOVE_NORMAL; 0 is NORMAL),
      * and SetProcessPriorityBoost's flag, which new threads inherit */
@@ -378,6 +386,8 @@ bool       um_is_guard(UmProcess *p, UINT64 va);            /* a PAGE_GUARD page
 void       um_decommit(UmProcess *p, UINT64 va, UINT64 size);
 bool       um_is_committed(UmProcess *p, UINT64 va);
 UINT32     um_page_protect(UmProcess *p, UINT64 va);       /* PAGE_* now, 0 if not committed */
+bool       um_section_view_write_allowed(const UmRegion *r);
+bool       um_section_view_protect_allowed(const UmRegion *r, UINT32 protect);
 /* Shared sections: frames the section owns, mapped into processes */
 PADDR     *um_alloc_frames(UINT64 n);           /* n zeroed frames; NULL if memory is short */
 void       um_free_frames(PADDR *f, UINT64 n);
@@ -427,6 +437,9 @@ void       um_console_set_mode(UmConsole *c, bool input, UINT32 mode);
 UINT32     um_console_cursor(UmConsole *c, UINT32 op, UINT32 value, UINT32 *result);
 void       um_console_set_output_object(UmConsole *c, UmObject *o);
 void       um_console_end_output(UmConsole *c);
+bool       um_console_output_ended(UmConsole *c);
+void       um_console_set_desktop_hosted(UmConsole *c);
+bool       um_console_desktop_hosted(const UmConsole *c);
 int        um_console_write_screen(UmConsole *c, UINT32 screen, const char *data, int len);
 UINT32     um_console_screen_create(UmConsole *c, UINT32 *screen);
 void       um_console_screen_ref(UmConsole *c, UINT32 screen);
@@ -437,6 +450,11 @@ int        um_console_pids(UmConsole *c, UINT32 *out, int max);   /* running pro
 
 /* um_syscall.c */
 void       um_syscall_init(void);
+void       UmWmRoleInstall(void);
+bool       UmSpawnWmRole(UINT32 session);
+bool       UmWmRoleCanLaunch(UINT32 session);        /* desktop lock held */
+void       UmWmRoleLaunchFinished(UmProcess *p);     /* desktop lock held */
+void       UmWmRoleProcessGone(UmProcess *p);        /* before address-space teardown */
 void       um_close_all_handles(UmProcess *p);
 void       um_close_file_handles(UmProcess *p);   /* (its last thread, before the process is signaled) */
 /* Is @n a running program's or loaded DLL's file?  (Under the file-system
@@ -497,10 +515,15 @@ UmProcess *um_spawn_ex(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsol
                        const UmSpawnOpts *o, char *err, int err_cap);
 /* um_spawn_ex in two steps: map the images (with @yield, the desktop lock
  * is let go meanwhile; see um.c), then finish under the caller's locks */
-/* @elevate: UM_ELEVATE_MANIFEST as the program's manifest asks, UM_ELEVATE_ASK
- * UAC's prompt as for requireAdministrator, UM_ELEVATE_SILENT as administrator without asking */
-enum { UM_ELEVATE_MANIFEST, UM_ELEVATE_ASK, UM_ELEVATE_SILENT };
+/* @elevate: UM_ELEVATE_MANIFEST follows the manifest, UM_ELEVATE_ASK shows UAC,
+ * UM_ELEVATE_SILENT starts as administrator and UM_ELEVATE_DISALLOW requires a medium token. */
+enum { UM_ELEVATE_MANIFEST, UM_ELEVATE_ASK, UM_ELEVATE_SILENT, UM_ELEVATE_DISALLOW };
 UmProcess *um_spawn_image(RamNode *exe, RamNode *cwd, UmConsole *con, bool yield, int elevate, char *err, int err_cap);
+#ifdef NOVA_WM_SURFACES_ONLY
+void um_discard_spawn_image(UmProcess *p);
+bool um_can_spawn_console_host(UmProcess *p);
+UmProcess *um_spawn_console_host(UmObject *console, UINT32 session, char *err, int err_cap);
+#endif
 UmProcess *um_spawn_finish(UmProcess *p, RamNode *exe, const char *cmdline, const UmSpawnOpts *o,
                            char *err, int err_cap);
 /* A path from OBJECT_ATTRIBUTES (UTF-8, NT prefix removed); *attrs gets
@@ -571,7 +594,9 @@ void       um_gpu_syscalls_init(void);
 void       um_d3dkmt_syscalls_init(void);
 void       um_d3dkmt_process_gone(UmProcess *p);
 UINT64     um_section_foreign(UmProcess *p, UINT64 pa, UINT64 size, void (*release)(void *), void *ctx);
-/* um_thread.c: pages mapped into a process with no handle (the WDDM kernel's CPU views); the address, or 0 */
+/* um_thread.c: pages mapped into a process with no handle (the WDDM kernel's
+ * CPU views). release(ctx) ownership transfers on entry and is consumed
+ * exactly once: on view teardown after success, or before returning 0. */
 UINT64     um_map_frames_view(UmProcess *p, const PADDR *frames, UINT64 n, UINT32 prot, void (*release)(void *), void *ctx);
 bool       um_unmap_view_at(UmProcess *p, UINT64 va, void *ctx);
 /* um_thread.c: NtDeviceIoControlFile on a section (a shared GPU resource's description) */
@@ -580,6 +605,13 @@ UINT64     um_section_frames(UmProcess *p, const PADDR *frames, UINT64 n, UINT64
                              void (*release)(void *), void *ctx);
 void       um_gui_syscalls_init(void);
 void       um_gui_process_gone(UmProcess *p);   /* destroy the process's windows */
+struct NovaWmSurfaceSlice;
+/* Desktop lock held, no process VM lock held. Destinations are kernel buffers.
+ * The broker authenticates the peer and excludes the protected desktop. If a
+ * copy fails, discard the buffer rather than publishing a partial slice. */
+bool UmGuiWmCopySurface(UINT32 session, const struct NovaWmSurfaceDesc *expected,
+                        const struct NovaWmSurfaceSlice *slice, void *dst, size_t bytes);
+
 /* Show virgl resource @src's top left @w x @h at (x, y) on screen, over
  * the client area of @p's window @hwnd (user32's handle), straight from
  * the host's GPU: 0 shown, 1 not now (the program presents it through the

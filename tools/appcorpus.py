@@ -32,10 +32,10 @@ screenshot (and This PC's) must match tests/reference/NAME.png
 screenshots are kept in --out.  When a program needs sound (App(mic=True)
 hears a 523 Hz tone on the microphone, App(sound=(hz, ms)) must play that
 tone for that long, App(sound=(None, ms)) any sound, such as a game's
-music, for that long while it runs), NovaOS boots with a sound card on a private
-PulseAudio server (as tools/selftest.py's core suite does) and what it
-played is kept in --out/sound.wav and checked after the run; without
-pulseaudio those programs are skipped, which is not a failure.  When a
+music, for that long while it runs), NovaOS boots with a sound card using
+the test audio backend from tools/selftest.py. Playback is kept in
+--out/sound.wav and checked after the run. Without a supported test audio
+backend those programs are skipped. When a
 program plays with a game pad (App(pad=KIND)), NovaOS boots with one
 plugged in: tools/padpeer.py behind a QEMU usb-redir device on an xHCI
 controller (as tools/selftest.py's gamepad boot has), which the
@@ -48,7 +48,7 @@ a Markdown pass/fail table, one row per program (the nightly workflow,
 import argparse, hashlib, json, http.server, math, os, re, shutil, socket, ssl, struct, subprocess, sys, tempfile, threading, time, zipfile, zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from novarun import Nova, ROOT, accel_args
+from novarun import Nova, ROOT, accel_args, has_capture_audio
 from selftest import Test, verdict, store_verdict, PANIC, REC_HZ
 import wavcheck
 from download_cache import DownloadCache
@@ -655,12 +655,12 @@ def main():
         if any(x.printer for x in staged) else None
     rec = wav = None
     if any(x.mic or x.sound for x in staged):
-        if shutil.which('pulseaudio'):
+        if has_capture_audio():
             rec = make_tone(os.path.join(work, 'mic.wav'))
             wav = os.path.join(a.out, 'sound.wav')
         else:
             for app in [x for x in staged if x.mic or x.sound]:
-                results[app.name] = (SKIPPED + ': pulseaudio is not installed', 0, [])
+                results[app.name] = (SKIPPED + ': no host test audio backend', 0, [])
                 print(f'SKIP  {app.name:10s} {results[app.name][0]}', flush=True)
             staged = [x for x in staged if not (x.mic or x.sound)]
     puts = [(apps_dir, A)] + [(os.path.join(work, d), 'C:\\' + d) for d in ('Downloads', 'Programs')
@@ -715,7 +715,7 @@ def main():
                     out, ok = nova.run(t.line, t.timeout)   # (t.line: 'sudo ' + t.cmd for Test(elevated=True))
                     out = ANSI.sub('', out)          # rg and fd colour their output in a console
                     exe = re.split(r'[\\/]', t.cmd.split()[0])[-1]
-                    w = verdict(t, out, ok, exe)
+                    w = verdict(t, out, ok, exe, nova.command_exit_code)
                     if t.settle and not w:           # (a server it opened gets ready; what it logs is kept)
                         time.sleep(t.settle)
                         out += nova.sr.read_new()
@@ -975,6 +975,10 @@ def settle(nova, out, wait=120):
         time.sleep(3)                               # (the stopped program's windows go)
         nova.qmp.type('exit\n')
         time.sleep(2)
+        try:
+            out += nova.enable_terminal_capture()
+        except RuntimeError as err:
+            out += f'\n{err}\n'
     o, ok = nova.run('echo ready', 15)
     out += o
     if not ok:
@@ -985,19 +989,12 @@ def settle(nova, out, wait=120):
 
 
 def reopen_terminal(nova):
-    """A new Terminal window from Start (the Windows key, then "terminal");
-    the Windows key reaches Start whichever window has the focus.  Copying
-    to the serial port is one switch for every Terminal (Nova.start turned
-    it on), said again here so the new one reports [TERM-DONE]"""
+    """Open a second Terminal from Start and enable its command capture."""
     nova.keys('esc')
-    nova.qmp.key('meta_l')
-    time.sleep(1)
-    nova.qmp.type('terminal\n')
-    time.sleep(3)
-    out = nova.sr.read_new()
-    nova.qmp.type('serial on\n')
-    more, _ = nova.sr.wait('[TERM-DONE]', 30)
-    return out + more.replace('\n[TERM-DONE]\n', '')
+    try:
+        return nova.open_mirrored_terminal()
+    except RuntimeError as err:
+        return f'\n{err}\n'
 
 
 

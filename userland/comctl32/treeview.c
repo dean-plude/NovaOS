@@ -701,7 +701,7 @@ static void draw_button(HDC dc, const RECT *r, BOOL expanded, BOOL hot, int s)
     }
 }
 
-static void paint_item(HWND h, TV *s, HDC dc, TItem *it, BOOL want_item, BOOL focus)
+static void paint_item(HWND h, TV *s, HDC dc, HANDLE theme, TItem *it, BOOL want_item, BOOL focus)
 {
     Parts p;
     if (!parts(h, s, it, &p)) return;
@@ -712,6 +712,10 @@ static void paint_item(HWND h, TV *s, HDC dc, TItem *it, BOOL want_item, BOOL fo
     BOOL show_sel = sel && (focus || (st & TVS_SHOWSELALWAYS) || s->edit);
     BOOL drop = it == s->drop || (it->state & TVIS_DROPHILITED);
     COLORREF text = c_text(s), textbk = CLR_NONE;
+    BOOL hot = it == s->hot;
+    int state = !IsWindowEnabled(h) ? ITEM_DISABLED : (show_sel || drop) ? (hot ? ITEM_HOTSELECTED :
+                (focus || drop) ? ITEM_SELECTED : ITEM_SELECTEDNOTFOCUS) : hot ? ITEM_HOT : ITEM_NORMAL;
+    if (s->text == CLR_DEFAULT) text = control_theme_color(theme, TVP_TREEITEM, state, TMT_TEXTCOLOR, text);
     NMTVCUSTOMDRAW cd;
     if (want_item) {
         memset(&cd, 0, sizeof(cd));
@@ -729,6 +733,14 @@ static void paint_item(HWND h, TV *s, HDC dc, TItem *it, BOOL want_item, BOOL fo
         if (cd.clrText != CLR_DEFAULT) text = cd.clrText;
         if (cd.clrTextBk != CLR_DEFAULT && cd.clrTextBk != c_bk(s)) textbk = cd.clrTextBk;
     }
+    /* Draw the selection below the branches, glyphs and images. */
+    RECT selr = (st & TVS_FULLROWSELECT) ? p.row : p.label;
+    if (st & TVS_FULLROWSELECT) selr.left = 0;
+    COLORREF selbg = focus ? RGB(204, 232, 255) : RGB(217, 217, 217);
+    if (textbk != CLR_NONE && !show_sel && !drop) cc_fill(dc, &selr, textbk);
+    BOOL themed = (textbk == CLR_NONE || show_sel || drop) &&
+                  control_theme_background(theme, dc, TVP_TREEITEM, state, &selr);
+    if (!themed && (show_sel || drop)) cc_fill(dc, &selr, drop ? RGB(204, 232, 255) : selbg);
     /* lines */
     if (st & TVS_HASLINES) {
         COLORREF lc = c_line(s);
@@ -749,15 +761,21 @@ static void paint_item(HWND h, TV *s, HDC dc, TItem *it, BOOL want_item, BOOL fo
         if (it->level > 0 || (st & TVS_LINESATROOT) || !(st & TVS_HASLINES)) {
             RECT b = p.button;
             if (st & TVS_HASLINES) { int cx = (b.left + b.right) / 2, cy = (b.top + b.bottom) / 2; int k = cc_k(h); RECT bg = { cx - 5 * k, cy - 5 * k, cx + 6 * k, cy + 6 * k }; cc_fill(dc, &bg, c_bk(s)); }
-            draw_button(dc, &b, (it->state & TVIS_EXPANDED) != 0, it == s->hot, cc_k(h));
+            BOOL expanded = (it->state & TVIS_EXPANDED) != 0;
+            int glyph_state = expanded ? 2 : 1;
+            int part = hot ? TVP_HOTGLYPH : TVP_GLYPH;
+            SIZE size;
+            RECT glyph = b;
+            if (control_theme_size(theme, dc, part, glyph_state, &size) &&
+                size.cx <= b.right - b.left && size.cy <= b.bottom - b.top) {
+                glyph.left = (b.left + b.right - size.cx) / 2;
+                glyph.top = (b.top + b.bottom - size.cy) / 2;
+                glyph.right = glyph.left + size.cx; glyph.bottom = glyph.top + size.cy;
+            }
+            if (!control_theme_background(theme, dc, part, glyph_state, &glyph))
+                draw_button(dc, &b, expanded, hot, cc_k(h));
         }
     }
-    /* selection background */
-    RECT selr = (st & TVS_FULLROWSELECT) ? p.row : p.label;
-    if (st & TVS_FULLROWSELECT) selr.left = 0;
-    COLORREF selbg = focus ? RGB(204, 232, 255) : RGB(217, 217, 217);
-    if (textbk != CLR_NONE && !show_sel && !drop) cc_fill(dc, &selr, textbk);
-    if (show_sel || drop) cc_fill(dc, &selr, drop ? RGB(204, 232, 255) : selbg);
     /* state image or check box */
     UINT si = (it->state & TVIS_STATEIMAGEMASK) >> 12;
     if (s->sil) {
@@ -792,7 +810,7 @@ static void paint_item(HWND h, TV *s, HDC dc, TItem *it, BOOL want_item, BOOL fo
         if (bold) DeleteObject(bold);
     }
     if (it == s->sel && focus && !s->edit) {
-        if (show_sel) cc_frame(dc, &selr, RGB(153, 209, 255));
+        if (show_sel && !themed) cc_frame(dc, &selr, RGB(153, 209, 255));
         else DrawFocusRect(dc, &selr);
     }
     /* the insert mark */
@@ -819,6 +837,7 @@ static void paint(HWND h, TV *s, HDC dc, const RECT *upd)
     RECT fill;
     if (IntersectRect(&fill, &c, upd)) cc_fill(dc, &fill, c_bk(s));
     if (!(pre & CDRF_SKIPDEFAULT)) {
+        HANDLE theme = control_theme_open(h, L"TREEVIEW");
         BOOL focus = GetFocus() == h;
         BOOL want_item = (pre & CDRF_NOTIFYITEMDRAW) != 0;
         int rh = row_h(s);
@@ -826,8 +845,9 @@ static void paint(HWND h, TV *s, HDC dc, const RECT *upd)
         if (last > s->nvis - 1) last = s->nvis - 1;
         for (int i = first; i <= last; i++) {
             SelectObject(dc, s->font ? s->font : cc_font_for(h));
-            paint_item(h, s, dc, s->vis[i], want_item, focus);
+            paint_item(h, s, dc, theme, s->vis[i], want_item, focus);
         }
+        control_theme_close(theme);
         if (pre & CDRF_NOTIFYPOSTPAINT) { cd.nmcd.dwDrawStage = CDDS_POSTPAINT; cc_notify(h, NM_CUSTOMDRAW, &cd.nmcd.hdr); }
     }
     SelectObject(dc, of);

@@ -75,6 +75,9 @@ static void say(const char *what)
 {
     printf("switchtest: %s\n", what);
     fflush(stdout);
+    char marker[160];
+    snprintf(marker, sizeof(marker), "switchtest: %s\n", what);
+    OutputDebugStringA(marker);
 }
 
 static void remove_account(void)
@@ -147,6 +150,8 @@ int main(void)
     check("DeleteProfile", DeleteProfileW(sid, 0, 0));
     remove_account();
 
-    printf("switchtest: %d passed, %d failed\n", pass, fail);
+    char summary[90];
+    snprintf(summary, sizeof(summary), "%d passed, %d failed", pass, fail);
+    say(summary);
     return fail ? 1 : 0;
 }

@@ -10,7 +10,8 @@
  * process that owns each): a local server finds which process is calling
  * it this way.
  */
-#include <windows.h>
+#define NOVA_BUILD_IPHLPAPI
+#include <iphlpapi.h>
 #include <winternl.h>
 
 #define IPHLPAPI __declspec(dllexport)
@@ -39,7 +40,7 @@ int memcmp(const void *a, const void *b, size_t n);
 
 /* The adapter, as the kernel reports it (kernel/um/um_socket.c NetAdapterInfo) */
 typedef struct {
-    DWORD flags;                        /* bit 0 configured, 1 link, 2 present, 3 IPv4 by DHCP */
+    DWORD flags;                        /* bit 0 configured, 1 link, 2 present, 3 IPv4 by DHCP, 4 Wi-Fi */
     DWORD if_index;
     BYTE  mac[6], ip6_count, dns_count;
     DWORD ip, mask, gw;                 /* network byte order */
@@ -109,77 +110,28 @@ IPHLPAPI DWORD WINAPI GetNetworkParams(FIXED_INFO_ *info, PULONG size)
  * GetAdaptersAddresses: IP_ADAPTER_ADDRESSES (the LH layout) and the
  * lists it points to, all in the caller's buffer
  * ----------------------------------------------------------------------- */
-typedef struct { USHORT family, port; DWORD addr; BYTE zero[8]; } Sin;
-typedef struct { USHORT family, port; DWORD flowinfo; BYTE addr[16]; DWORD scope; } Sin6;
-typedef struct { void *lpSockaddr; INT iSockaddrLength; } SockAddr;
+typedef IP_ADAPTER_ADDRESSES Adapter;
+typedef IP_ADAPTER_UNICAST_ADDRESS Unicast;
+typedef IP_ADAPTER_DNS_SERVER_ADDRESS DnsServer;
+typedef IP_ADAPTER_GATEWAY_ADDRESS Gateway;
+typedef IP_ADAPTER_PREFIX Prefix;
+typedef IP_ADAPTER_DNS_SUFFIX Suffix;
 
-typedef struct Unicast_ {
-    union { ULONGLONG Alignment; struct { ULONG Length; DWORD Flags; }; };
-    struct Unicast_ *Next;
-    SockAddr Address;
-    int PrefixOrigin, SuffixOrigin, DadState;
-    ULONG ValidLifetime, PreferredLifetime, LeaseLifetime;
-    UINT8 OnLinkPrefixLength;
-} Unicast;
-
-/* the DNS server, gateway, anycast and multicast entries */
-typedef struct Addr_ {
-    union { ULONGLONG Alignment; struct { ULONG Length; DWORD Reserved; }; };
-    struct Addr_ *Next;
-    SockAddr Address;
-} Addr;
-
-typedef struct Prefix_ {
-    union { ULONGLONG Alignment; struct { ULONG Length; DWORD Flags; }; };
-    struct Prefix_ *Next;
-    SockAddr Address;
-    ULONG PrefixLength;
-} Prefix;
-
-typedef struct Adapter_ {
-    union { ULONGLONG Alignment; struct { ULONG Length; DWORD IfIndex; }; };
-    struct Adapter_ *Next;
-    char *AdapterName;
-    Unicast *FirstUnicastAddress;
-    Addr *FirstAnycastAddress, *FirstMulticastAddress, *FirstDnsServerAddress;
-    WCHAR *DnsSuffix, *Description, *FriendlyName;
-    BYTE PhysicalAddress[8];
-    ULONG PhysicalAddressLength;
-    ULONG Flags;
-    ULONG Mtu;
-    ULONG IfType;
-    int OperStatus;
-    DWORD Ipv6IfIndex;
-    ULONG ZoneIndices[16];
-    Prefix *FirstPrefix;
-    ULONG64 TransmitLinkSpeed, ReceiveLinkSpeed;
-    Addr *FirstWinsServerAddress, *FirstGatewayAddress;
-    ULONG Ipv4Metric, Ipv6Metric;
-    ULONG64 Luid;
-    SockAddr Dhcpv4Server;
-    ULONG CompartmentId;
-    GUID NetworkGuid;
-    int ConnectionType, TunnelType;
-    SockAddr Dhcpv6Server;
-    BYTE Dhcpv6ClientDuid[130];
-    ULONG Dhcpv6ClientDuidLength, Dhcpv6Iaid;
-    void *FirstDnsSuffix;
-} Adapter;
-
-/* IP_ADAPTER_DNS_SUFFIX */
-typedef struct Suffix_ {
-    struct Suffix_ *Next;
-    WCHAR String[256];
-} Suffix;
+_Static_assert(sizeof(Adapter) == (sizeof(void *) == 8 ? 448 : 376), "IP_ADAPTER_ADDRESSES_LH ABI");
+_Static_assert(sizeof(Unicast) == (sizeof(void *) == 8 ? 64 : 48), "IP_ADAPTER_UNICAST_ADDRESS_LH ABI");
 
 #define AF_UNSPEC_ 0
-#define GAA_FLAG_SKIP_UNICAST_      0x1
-#define GAA_FLAG_SKIP_ANYCAST_      0x2
-#define GAA_FLAG_SKIP_MULTICAST_    0x4
-#define GAA_FLAG_SKIP_DNS_SERVER_   0x8
-#define GAA_FLAG_INCLUDE_PREFIX_    0x10
-#define GAA_FLAG_SKIP_FRIENDLY_NAME_ 0x20
-#define GAA_FLAG_INCLUDE_GATEWAYS_  0x80
+
+static BOOL wireless(const KAdapter *k) { return (k->flags & 16) != 0; }
+static ULONG adapter_type(const KAdapter *k)
+{
+    return wireless(k) ? IF_TYPE_IEEE80211 : IF_TYPE_ETHERNET_CSMACD;
+}
+
+static ULONG64 adapter_luid(const KAdapter *k)
+{
+    return ((ULONG64)adapter_type(k) << 48) | ((ULONG64)k->if_index << 24);
+}
 
 /* bump allocation in the caller's buffer (or just counting, when @base is NULL) */
 typedef struct { BYTE *base; ULONG used; } Arena;
@@ -196,18 +148,18 @@ static WCHAR *wstr(Arena *ar, const char *s)
     for (ULONG i = 0; w && i < n; i++) w[i] = (BYTE)s[i];
     return w;
 }
-static SockAddr sockaddr(Arena *ar, BOOL v6, const BYTE *a, DWORD scope)
+static SOCKET_ADDRESS make_address(Arena *ar, BOOL v6, const BYTE *a, DWORD scope)
 {
-    SockAddr r = { take(ar, v6 ? sizeof(Sin6) : sizeof(Sin)), v6 ? sizeof(Sin6) : sizeof(Sin) };
+    SOCKET_ADDRESS r = { take(ar, v6 ? sizeof(SOCKADDR_IN6) : sizeof(SOCKADDR_IN)), v6 ? sizeof(SOCKADDR_IN6) : sizeof(SOCKADDR_IN) };
     if (r.lpSockaddr && v6) {
-        Sin6 *s = r.lpSockaddr;
-        s->family = AF_INET6_;
-        memcpy(s->addr, a, 16);
-        s->scope = scope;
+        SOCKADDR_IN6 *s = (SOCKADDR_IN6 *)r.lpSockaddr;
+        s->sin6_family = AF_INET6;
+        memcpy(s->sin6_addr.s6_addr, a, 16);
+        s->sin6_scope_id = scope;
     } else if (r.lpSockaddr) {
-        Sin *s = r.lpSockaddr;
-        s->family = AF_INET_;
-        memcpy(&s->addr, a, 4);
+        SOCKADDR_IN *s = (SOCKADDR_IN *)r.lpSockaddr;
+        s->sin_family = AF_INET;
+        memcpy(&s->sin_addr.s_addr, a, 4);
     }
     return r;
 }
@@ -244,9 +196,10 @@ static void build_adapter(Arena *ar, const KAdapter *k, ULONG family, ULONG flag
     char first[128];
     lstrcpynA(first, k->dns_suffix, sizeof(first));
     for (char *c = first; *c; c++) if (*c == ',') { *c = 0; break; }
-    BOOL lease6 = k->dhcp6_server[0] != 0;
+    static const BYTE no_server[16];
+    BOOL lease6 = memcmp(k->dhcp6_server, no_server, sizeof(no_server)) != 0;
     WCHAR *suffix = wstr(ar, first), *desc = wstr(ar, k->adapter[0] ? k->adapter : "Ethernet adapter");
-    WCHAR *friendly = wstr(ar, (flags & GAA_FLAG_SKIP_FRIENDLY_NAME_) ? "" : "Ethernet");
+    WCHAR *friendly = wstr(ar, (flags & GAA_FLAG_SKIP_FRIENDLY_NAME) ? "" : wireless(k) ? "Wi-Fi" : "Ethernet");
     if (ad) {
         ad->Length = sizeof(Adapter);
         ad->IfIndex = want4 ? k->if_index : 0;
@@ -259,23 +212,23 @@ static void build_adapter(Arena *ar, const KAdapter *k, ULONG family, ULONG flag
         ad->Flags = 0x1 | 0x2 | ((k->flags & 8) ? 0x4 : 0) | 0x40 | 0x80 | 0x100 |  /* DDNS, suffix, DHCPv4, NetBIOS, IPv4, IPv6 */
                     (lease6 ? 0x200 : 0);                     /* IP_ADAPTER_IPV6_MANAGE_ADDRESS_CONFIG */
         ad->Mtu = 1500;
-        ad->IfType = 6;                                       /* IF_TYPE_ETHERNET_CSMACD */
+        ad->IfType = adapter_type(k);
         ad->OperStatus = (k->flags & 2) ? 1 : 2;               /* IfOperStatusUp / Down */
         ad->Ipv6IfIndex = want6 ? k->if_index : 0;
         for (int i = 0; i < 16; i++) ad->ZoneIndices[i] = i < 3 ? k->if_index : (i == 14 || i == 15) ? 1 : 0;
         ad->TransmitLinkSpeed = ad->ReceiveLinkSpeed = (k->flags & 2) ? 1000000000ull : ~0ull;
         ad->Ipv4Metric = ad->Ipv6Metric = 25;
-        ad->Luid = (6ull << 48) | ((ULONG64)k->if_index << 24);  /* IfType, NetLuidIndex */
+        ad->Luid.Value = adapter_luid(k);
         ad->CompartmentId = 1;
         ad->ConnectionType = 1;                               /* NET_IF_CONNECTION_DEDICATED */
         ad->TunnelType = 0;
     }
     /* addresses: IPv6 first, then IPv4 (Windows' order) */
-    if (!(flags & GAA_FLAG_SKIP_UNICAST_)) {
+    if (!(flags & GAA_FLAG_SKIP_UNICAST)) {
         Unicast **link = ad ? &ad->FirstUnicastAddress : NULL;
         for (int i = 0; want6 && i < k->ip6_count; i++) {
             Unicast *u = take(ar, sizeof(Unicast));
-            SockAddr sa = sockaddr(ar, TRUE, k->ip6[i], link_local6(k->ip6[i]) ? k->if_index : 0);
+            SOCKET_ADDRESS sa = make_address(ar, TRUE, k->ip6[i], link_local6(k->ip6[i]) ? k->if_index : 0);
             if (!u) continue;
             u->Length = sizeof(Unicast);
             u->Address = sa;
@@ -290,7 +243,7 @@ static void build_adapter(Arena *ar, const KAdapter *k, ULONG family, ULONG flag
         }
         if (want4 && has4) {
             Unicast *u = take(ar, sizeof(Unicast));
-            SockAddr sa = sockaddr(ar, FALSE, (const BYTE *)&k->ip, 0);
+            SOCKET_ADDRESS sa = make_address(ar, FALSE, (const BYTE *)&k->ip, 0);
             if (u) {
                 u->Length = sizeof(Unicast);
                 u->Flags = 0x2;                                         /* IP_ADAPTER_ADDRESS_DNS_ELIGIBLE */
@@ -303,14 +256,14 @@ static void build_adapter(Arena *ar, const KAdapter *k, ULONG family, ULONG flag
             }
         }
     }
-    if (!(flags & GAA_FLAG_SKIP_DNS_SERVER_)) {
-        Addr **link = ad ? &ad->FirstDnsServerAddress : NULL;
+    if (!(flags & GAA_FLAG_SKIP_DNS_SERVER)) {
+        DnsServer **link = ad ? &ad->FirstDnsServerAddress : NULL;
         for (int i = 0; i < k->dns_count; i++) {
             if (k->dns_v6[i] ? !want6 : !want4) continue;
-            Addr *d = take(ar, sizeof(Addr));
-            SockAddr sa = sockaddr(ar, k->dns_v6[i], k->dns[i], 0);
+            DnsServer *d = take(ar, sizeof(*d));
+            SOCKET_ADDRESS sa = make_address(ar, k->dns_v6[i], k->dns[i], 0);
             if (!d) continue;
-            d->Length = sizeof(Addr);
+            d->Length = sizeof(*d);
             d->Address = sa;
             *link = d;
             link = &d->Next;
@@ -318,7 +271,7 @@ static void build_adapter(Arena *ar, const KAdapter *k, ULONG family, ULONG flag
     }
     /* the DHCPv6 client (RFC 8415): server, DUID, IAID; the search list */
     if (want6 && lease6) {
-        SockAddr sa = sockaddr(ar, TRUE, k->dhcp6_server, link_local6(k->dhcp6_server) ? k->if_index : 0);
+        SOCKET_ADDRESS sa = make_address(ar, TRUE, k->dhcp6_server, link_local6(k->dhcp6_server) ? k->if_index : 0);
         if (ad) ad->Dhcpv6Server = sa;
     }
     if (ad && k->dhcp6_duid_len && k->dhcp6_duid_len <= sizeof(k->dhcp6_duid)) {
@@ -327,7 +280,7 @@ static void build_adapter(Arena *ar, const KAdapter *k, ULONG family, ULONG flag
         ad->Dhcpv6Iaid = k->dhcp6_iaid;
     }
     {
-        Suffix **link = ad ? (Suffix **)&ad->FirstDnsSuffix : NULL;
+        Suffix **link = ad ? &ad->FirstDnsSuffix : NULL;
         const char *n = k->dns_suffix;
         while (*n) {
             Suffix *x = take(ar, sizeof(Suffix));
@@ -339,18 +292,18 @@ static void build_adapter(Arena *ar, const KAdapter *k, ULONG family, ULONG flag
             if (*n == ',') n++;
         }
     }
-    if ((flags & GAA_FLAG_INCLUDE_GATEWAYS_) && want4 && has4 && k->gw) {
-        Addr *g = take(ar, sizeof(Addr));
-        SockAddr sa = sockaddr(ar, FALSE, (const BYTE *)&k->gw, 0);
-        if (g) { g->Length = sizeof(Addr); g->Address = sa; ad->FirstGatewayAddress = g; }
+    if ((flags & GAA_FLAG_INCLUDE_GATEWAYS) && want4 && has4 && k->gw) {
+        Gateway *g = take(ar, sizeof(*g));
+        SOCKET_ADDRESS sa = make_address(ar, FALSE, (const BYTE *)&k->gw, 0);
+        if (g) { g->Length = sizeof(*g); g->Address = sa; ad->FirstGatewayAddress = g; }
     }
-    if ((flags & GAA_FLAG_INCLUDE_PREFIX_) && want4 && has4) {
+    if ((flags & GAA_FLAG_INCLUDE_PREFIX) && want4 && has4) {
         /* the subnet, then the address itself (/32), as Windows lists them */
         DWORD net = k->ip & k->mask;
         Prefix *p = take(ar, sizeof(Prefix));
-        SockAddr sa = sockaddr(ar, FALSE, (const BYTE *)&net, 0);
+        SOCKET_ADDRESS sa = make_address(ar, FALSE, (const BYTE *)&net, 0);
         Prefix *q = take(ar, sizeof(Prefix));
-        SockAddr sb = sockaddr(ar, FALSE, (const BYTE *)&k->ip, 0);
+        SOCKET_ADDRESS sb = make_address(ar, FALSE, (const BYTE *)&k->ip, 0);
         if (p && q) {
             p->Length = q->Length = sizeof(Prefix);
             p->Address = sa; p->PrefixLength = (ULONG)mask_bits(k->mask);
@@ -361,7 +314,7 @@ static void build_adapter(Arena *ar, const KAdapter *k, ULONG family, ULONG flag
     }
 }
 
-IPHLPAPI ULONG WINAPI GetAdaptersAddresses(ULONG family, ULONG flags, PVOID reserved, PVOID addrs, PULONG size)
+IPHLPAPI ULONG WINAPI GetAdaptersAddresses(ULONG family, ULONG flags, PVOID reserved, PIP_ADAPTER_ADDRESSES addrs, PULONG size)
 {
     (void)reserved;
     if (!size || (family != AF_UNSPEC_ && family != AF_INET_ && family != AF_INET6_)) return ERROR_INVALID_PARAMETER;
@@ -371,7 +324,7 @@ IPHLPAPI ULONG WINAPI GetAdaptersAddresses(ULONG family, ULONG flags, PVOID rese
     build_adapter(&count, &k, family, flags);
     if (!addrs || *size < count.used) { *size = count.used; return ERROR_BUFFER_OVERFLOW_; }
     if ((ULONG_PTR)addrs & 7) return ERROR_INVALID_PARAMETER;
-    Arena ar = { addrs, 0 };
+    Arena ar = { (BYTE *)addrs, 0 };
     build_adapter(&ar, &k, family, flags);
     return NO_ERROR;
 }
@@ -406,7 +359,7 @@ IPHLPAPI DWORD WINAPI GetAdaptersInfo(PVOID info, PULONG size)
     a->ComboIndex = a->Index = k.if_index;
     a->AddressLength = 6;
     memcpy(a->Address, k.mac, 6);
-    a->Type = 6;                                          /* MIB_IF_TYPE_ETHERNET */
+    a->Type = adapter_type(&k);
     a->DhcpEnabled = (k.flags & 8) != 0;
     BOOL has4 = (k.flags & 1) && k.ip;
     ip_text(has4 ? k.ip : 0, a->IpAddressList.IpAddress);
@@ -578,7 +531,8 @@ IPHLPAPI DWORD WINAPI ConvertInterfaceIndexToLuid(ULONG index, NET_LUID_ *luid)
 {
     if (!luid) return ERROR_INVALID_PARAMETER;
     if (index != 1) { luid->Value = 0; return ERROR_FILE_NOT_FOUND; }
-    luid->Value = ((ULONG64)6 << 48) | ((ULONG64)1 << 24);       /* IfType 6 (Ethernet), NetLuidIndex 1 */
+    KAdapter active;
+    luid->Value = adapter(&active) ? adapter_luid(&active) : ((ULONG64)IF_TYPE_ETHERNET_CSMACD << 48) | ((ULONG64)1 << 24);
     return NO_ERROR;
 }
 IPHLPAPI DWORD WINAPI ConvertInterfaceLuidToIndex(const NET_LUID_ *luid, ULONG *index)
@@ -635,16 +589,16 @@ static BOOL if_row2(const KAdapter *k, BYTE *r)
     ULONG64 c[4] = { 0 };
     memset(r, 0, IF_ROW2_SIZE);
     NtNovaSockCtl(0, 17, 0, c);
-    row2_put(r, 0, (6ull << 48) | ((ULONG64)k->if_index << 24), 8);   /* InterfaceLuid */
+    row2_put(r, 0, adapter_luid(k), 8);                               /* InterfaceLuid */
     row2_put(r, 8, k->if_index, 4);                                   /* InterfaceIndex */
-    const char *alias = "Ethernet", *desc = k->adapter[0] ? k->adapter : "Ethernet adapter";
+    const char *alias = wireless(k) ? "Wi-Fi" : "Ethernet", *desc = k->adapter[0] ? k->adapter : "Ethernet adapter";
     for (int i = 0; alias[i]; i++) r[28 + 2 * i] = (BYTE)alias[i];    /* Alias */
     for (int i = 0; desc[i] && i < 256; i++) r[542 + 2 * i] = (BYTE)desc[i];   /* Description */
     row2_put(r, 1056, 6, 4);                                          /* PhysicalAddressLength */
     memcpy(r + 1060, k->mac, 6);                                      /* PhysicalAddress */
     memcpy(r + 1092, k->mac, 6);                                      /* PermanentPhysicalAddress */
     row2_put(r, 1124, 1500, 4);                                       /* Mtu */
-    row2_put(r, 1128, 6, 4);                                          /* Type: IF_TYPE_ETHERNET_CSMACD */
+    row2_put(r, 1128, adapter_type(k), 4);                            /* Type */
     row2_put(r, 1144, 2, 4);                                          /* AccessType: NET_IF_ACCESS_BROADCAST */
     row2_put(r, 1148, 0, 4);                                          /* DirectionType: send and receive */
     r[1152] = 0x01;                                                   /* InterfaceAndOperStatusFlags: HardwareInterface */
@@ -677,7 +631,7 @@ IPHLPAPI DWORD WINAPI GetIfEntry2(PVOID row)
     memcpy(&luid, r, 8);
     memcpy(&index, r + 8, 4);
     if (!adapter(&k)) return 2;                                      /* ERROR_FILE_NOT_FOUND */
-    ULONG64 mine = (6ull << 48) | ((ULONG64)k.if_index << 24);
+    ULONG64 mine = adapter_luid(&k);
     if (luid ? luid != mine : index != k.if_index) return 2;
     if_row2(&k, r);
     return NO_ERROR;
@@ -727,20 +681,20 @@ IPHLPAPI DWORD WINAPI ConvertInterfaceNameToLuidW(LPCWSTR name, NET_LUID_ *luid)
 {
     if (!name || !luid) return ERROR_INVALID_PARAMETER;
     if (lstrcmpiW(name, L"ethernet_1")) { luid->Value = 0; return ERROR_INVALID_NAME; }
-    luid->Value = ETH0_LUID;
-    return NO_ERROR;
+    return ConvertInterfaceIndexToLuid(1, luid);
 }
 IPHLPAPI DWORD WINAPI ConvertInterfaceNameToLuidA(LPCSTR name, NET_LUID_ *luid)
 {
     if (!name || !luid) return ERROR_INVALID_PARAMETER;
     if (lstrcmpiA(name, "ethernet_1")) { luid->Value = 0; return ERROR_INVALID_NAME; }
-    luid->Value = ETH0_LUID;
-    return NO_ERROR;
+    return ConvertInterfaceIndexToLuid(1, luid);
 }
 IPHLPAPI DWORD WINAPI ConvertInterfaceLuidToGuid(const NET_LUID_ *luid, GUID *guid)
 {
     if (!luid || !guid) return ERROR_INVALID_PARAMETER;
-    if (luid->Value != ETH0_LUID) { memset(guid, 0, sizeof(*guid)); return ERROR_FILE_NOT_FOUND; }
+    NET_LUID_ current;
+    ConvertInterfaceIndexToLuid(1, &current);
+    if (luid->Value != ETH0_LUID && luid->Value != current.Value) { memset(guid, 0, sizeof(*guid)); return ERROR_FILE_NOT_FOUND; }
     *guid = eth0_guid;
     return NO_ERROR;
 }
@@ -750,8 +704,7 @@ IPHLPAPI DWORD WINAPI ConvertInterfaceGuidToLuid(const GUID *guid, NET_LUID_ *lu
     const BYTE *a = (const BYTE *)guid, *b = (const BYTE *)&eth0_guid;
     for (int i = 0; i < 16; i++)
         if (a[i] != b[i]) { luid->Value = 0; return ERROR_FILE_NOT_FOUND; }
-    luid->Value = ETH0_LUID;
-    return NO_ERROR;
+    return ConvertInterfaceIndexToLuid(1, luid);
 }
 
 /* The adapter list for DHCP's calls (IP_INTERFACE_INFO): empty, like

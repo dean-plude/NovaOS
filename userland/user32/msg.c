@@ -3,6 +3,8 @@
  * and turning the desktop's input into messages for child windows
  */
 #include "u32.h"
+#include "../../include/nova_gui_appbar.h"
+#include "../../include/nova_gui_repaint.h"
 
 BYTE  g_keys[256];                  /* 0x80 down, 0x01 toggled */
 POINT g_cursor;
@@ -167,6 +169,7 @@ static LRESULT call_conv(Wnd *w, WNDPROC proc, int wide, HWND h, UINT msg, WPARA
 LRESULT call_proc(Wnd *w, WNDPROC proc, int wide, HWND h, UINT msg, WPARAM wp, LPARAM lp, int from_wide)
 {
     if (!proc) return 0;
+    if (msg == WM_THEMECHANGED && w && proc == w->proc) theme_window_changed(w);
     HANDLE saved = NULL;
     if (!dpi_enter(w, &saved)) return call_conv(w, proc, wide, h, msg, wp, lp, from_wide);
     LRESULT r = call_conv(w, proc, wide, h, msg, wp, lp, from_wide);
@@ -717,9 +720,10 @@ static void queue_input_x(Wnd *w, UINT msg, WPARAM wp, LPARAM lp, DWORD time, UL
 }
 static void queue_input(Wnd *w, UINT msg, WPARAM wp, LPARAM lp, DWORD time) { queue_input_x(w, msg, wp, lp, time, 0); }
 
-static void leave_check(Wnd *now_over, DWORD time)
+static void leave_check(Wnd *now_over, int now_nc, DWORD time)
 {
-    if (g_track_leave && (!now_over || now_over->h != g_track_leave)) {
+    if (g_track_leave && (!now_over || now_over->h != g_track_leave ||
+                          g_track_nc != now_nc)) {
         Wnd *t = W_quiet(g_track_leave);
         HWND h = g_track_leave;
         g_track_leave = 0;
@@ -782,7 +786,7 @@ static void route_mouse(Wnd *top, const MSG *km, UINT32 pen, ULONG_PTR extra)
         while (target && target->parent && (target->style & WS_DISABLED)) { target = target->parent; hit = HTCLIENT; }
         if (!target || (target->style & WS_DISABLED)) return;
     }
-    leave_check(target, time);
+    leave_check(target, !cap && hit != HTCLIENT, time);
     if (!W_quiet(target->h)) return;
     /* a pen's (or, with EnableMouseInPointer, the mouse's): WM_POINTER*
      * (WM_NCPOINTER* outside the client area) instead, which DefWindowProc
@@ -917,7 +921,13 @@ static void from_kernel_(Wnd *top, const MSG *kmsg, UINT32 pen)
         if (!(top->style & WS_DISABLED)) queue_input(top, WM_SYSCOMMAND, SC_CLOSE, 0, GetTickCount());
         break;
     case WM_PAINT: case WM_TIMER: break;
-    case WM_MOUSELEAVE: leave_check(NULL, GetTickCount()); pointer_left(top); break;
+    case WM_NOVA_REPAINT_CLIENT: invalidate(top, NULL, FALSE, 1); break;
+    case WM_NOVA_APPBAR: {
+        UINT callback = LOWORD(km->lParam);
+        if (callback >= WM_USER) PostMessageW(top->h, callback, km->wParam, HIWORD(km->lParam));
+        break;
+    }
+    case WM_MOUSELEAVE: leave_check(NULL, 0, GetTickCount()); pointer_left(top); break;
     case WM_NOVA_DROP: drop_from_kernel(top, km); break;
     case WM_NOVA_EMBED: embed_notified(top, (HWND)km->wParam); break;
     case WM_NOVA_TOUCH: touch_from_kernel(top, km); break;
@@ -1200,6 +1210,13 @@ USERAPI BOOL TranslateMessage(const MSG *m)
 }
 USERAPI BOOL TranslateMessageEx(const MSG *m, UINT f) { (void)f; return TranslateMessage(m); }
 
+static BOOL CALLBACK post_child_theme_change(HWND child, LPARAM unused)
+{
+    (void)unused;
+    PostMessageW(child, WM_THEMECHANGED, 0, 0);
+    return TRUE;
+}
+
 static LRESULT dispatch(const MSG *m, int wide)
 {
     if ((m->message == WM_TIMER || m->message == WM_SYSTIMER) && m->lParam) {
@@ -1210,6 +1227,8 @@ static LRESULT dispatch(const MSG *m, int wide)
     }
     Wnd *w = W_quiet(m->hwnd);
     if (!w) return 0;
+    if (m->message == WM_THEMECHANGED && !w->parent)
+        EnumChildWindows(w->h, post_child_theme_change, 0);
     if (m->message == WM_PAINT) {
         TQ *q = my_tq();
         int before = q ? q->paints : 0;

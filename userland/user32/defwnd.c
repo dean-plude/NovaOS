@@ -73,6 +73,16 @@ static LRESULT def_common(Wnd *w, HWND h, UINT msg, WPARAM wp, LPARAM lp, int wi
         return nc_hit_test(w, pt);
     }
     case WM_NCPAINT: nc_paint(w); return 0;
+    case WM_NCMOUSEMOVE: {
+        POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
+        if (w->style & WS_HSCROLL) sb_hover(w, SB_HORZ, wp == HTHSCROLL ? &pt : NULL);
+        if (w->style & WS_VSCROLL) sb_hover(w, SB_VERT, wp == HTVSCROLL ? &pt : NULL);
+        break;
+    }
+    case WM_NCMOUSELEAVE:
+        if (w->style & WS_HSCROLL) sb_hover(w, SB_HORZ, NULL);
+        if (w->style & WS_VSCROLL) sb_hover(w, SB_VERT, NULL);
+        break;
     case WM_NCACTIVATE:
         if (w->menu && !w->parent) invalidate_nc(w);
         return TRUE;

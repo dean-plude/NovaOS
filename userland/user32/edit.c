@@ -3,6 +3,7 @@
  * selection, the clipboard, undo, word wrap and scroll bars
  */
 #include "u32.h"
+#include <nova_control_theme.h>
 
 typedef struct {
     WCHAR *buf;
@@ -17,7 +18,7 @@ typedef struct {
     int    modified;
     WCHAR  pwchar;
     int    lm, rm;                  /* margins */
-    int    focus, tracking;
+    int    focus, tracking, hot;
     WCHAR *undo;
     int    undo_len, undo_anchor, undo_caret, can_undo;
     int    goal_x;                  /* for up/down */
@@ -447,6 +448,21 @@ static int word_right(Ed *e, int i)
 /* -----------------------------------------------------------------------
  * Painting
  * ----------------------------------------------------------------------- */
+BOOL edit_theme_border(Wnd *w, HDC dc, const RECT *outer, int thickness)
+{
+    Ed *e = ed_of(w);
+    if (!e) return FALSE;
+    HANDLE theme = control_theme_open(w->h, L"EDIT");
+    if (!theme) return FALSE;
+    int part = EP_EDITBORDER_NOSCROLL;
+    if (w->style & WS_HSCROLL) part++;
+    if (w->style & WS_VSCROLL) part += 2;
+    int state = (w->style & WS_DISABLED) ? EPBS_DISABLED : e->focus ? EPBS_FOCUSED : e->hot ? EPBS_HOT : EPBS_NORMAL;
+    BOOL drawn = control_theme_border(theme, dc, part, state, outer, thickness);
+    control_theme_close(theme);
+    return drawn;
+}
+
 static void paint(Wnd *w, Ed *e, HDC dc)
 {
     RECT c = { 0, 0, w->client.right - w->client.left, w->client.bottom - w->client.top };
@@ -455,6 +471,14 @@ static void paint(Wnd *w, Ed *e, HDC dc)
     COLORREF tc = (w->style & WS_DISABLED) ? sys_color(COLOR_GRAYTEXT) : GetTextColor(dc);
     COLORREF bkc = GetBkColor(dc);
     FillRect(dc, &c, bg);
+    if (bg == sys_brush(ro ? COLOR_3DFACE : COLOR_WINDOW)) {
+        HANDLE theme = control_theme_open(w->h, L"EDIT");
+        int state = (w->style & WS_DISABLED) ? EBS_DISABLED : e->focus ? EBS_FOCUSED : ro ? EBS_READONLY : e->hot ? EBS_HOT : EBS_NORMAL;
+        int text_state = (w->style & WS_DISABLED) ? ETS_DISABLED : e->focus ? ETS_FOCUSED : ro ? ETS_READONLY : e->hot ? ETS_HOT : ETS_NORMAL;
+        control_theme_background(theme, dc, EP_BACKGROUND, state, &c);
+        tc = control_theme_color(theme, EP_EDITTEXT, text_state, TMT_TEXTCOLOR, tc);
+        control_theme_close(theme);
+    }
     HGDIOBJ of = SelectObject(dc, ctl_font(w));
     IntersectClipRect(dc, e->fmt.left, MULTI(w) ? e->fmt.top : 0, e->fmt.right, MULTI(w) ? e->fmt.bottom : c.bottom);
     int lo = sel_lo(e), hi = sel_hi(e);
@@ -775,6 +799,7 @@ LRESULT CALLBACK EditProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         place_caret(w, e);
         ShowCaret(h);
         redraw(w);
+        invalidate_nc(w);
         if (w->parent) notify_parent(w, EN_SETFOCUS);
         return 0;
     case WM_KILLFOCUS:
@@ -782,9 +807,10 @@ LRESULT CALLBACK EditProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         if (e->tracking) { e->tracking = 0; ReleaseCapture(); }
         DestroyCaret();
         redraw(w);
+        invalidate_nc(w);
         if (w->parent) notify_parent(w, EN_KILLFOCUS);
         return 0;
-    case WM_ENABLE: redraw(w); return 0;
+    case WM_ENABLE: redraw(w); invalidate_nc(w); return 0;
     case WM_LBUTTONDOWN: {
         set_focus(h);
         if (!W_quiet(h)) return 0;
@@ -807,12 +833,17 @@ LRESULT CALLBACK EditProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
     case WM_MOUSEMOVE:
+        if (!e->hot) {
+            TRACKMOUSEEVENT track = { sizeof(track), TME_LEAVE, h, 0 };
+            if (TrackMouseEvent(&track)) { e->hot = 1; redraw(w); invalidate_nc(w); }
+        }
         if (e->tracking) {
             int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
             int idx = char_at(w, e, x, y);
             if (idx != e->caret) set_sel(w, e, e->anchor, idx, 1);
         }
         return 0;
+    case WM_MOUSELEAVE: e->hot = 0; redraw(w); invalidate_nc(w); return 0;
     case WM_LBUTTONUP:
         if (e->tracking) { e->tracking = 0; ReleaseCapture(); }
         return 0;

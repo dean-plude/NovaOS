@@ -920,6 +920,14 @@ USERAPI BOOL SetCaretBlinkTime(UINT ms) { g_blink_ms = ms ? ms : 530; return TRU
 /* -----------------------------------------------------------------------
  * The non-client area: borders, scroll bars, the menu bar
  * ----------------------------------------------------------------------- */
+static BOOL themed_client_edge(Wnd *w, HDC dc, const RECT *r, int thickness)
+{
+    if (!w->cls) return FALSE;
+    if (w->cls->proc == EditProc) return edit_theme_border(w, dc, r, thickness);
+    if (w->cls->proc == ListBoxProc) return listbox_theme_border(w, dc, r, thickness);
+    return FALSE;
+}
+
 void nc_paint(Wnd *w)
 {
     if (!wnd_visible(w)) return;
@@ -940,17 +948,22 @@ void nc_paint(Wnd *w)
         if (b) {
             COLORREF c = (w->style & WS_BORDER) && b == 1 && w->parent ? 0x646464 : sys_color(COLOR_3DSHADOW);
             if (!w->parent) c = 0xB0B0B0;
-            for (int i = 0; i < b * k; i++) {
+            if (!(w->exstyle & WS_EX_CLIENTEDGE) && themed_client_edge(w, dc, &r, b * k)) {
+                InflateRect(&r, -b * k, -b * k);
+            } else for (int i = 0; i < b * k; i++) {
                 frame_rect(dc, &r, i < k ? c : sys_color(COLOR_3DFACE));
                 InflateRect(&r, -1, -1);
             }
         }
     }
-    if (w->exstyle & WS_EX_CLIENTEDGE)
-        for (int i = 0; i < 2 * k; i++) {
+    if (w->exstyle & WS_EX_CLIENTEDGE) {
+        if (themed_client_edge(w, dc, &r, 2 * k)) {
+            InflateRect(&r, -2 * k, -2 * k);
+        } else for (int i = 0; i < 2 * k; i++) {
             frame_rect(dc, &r, i < k ? 0xA0A0A0 : sys_color(COLOR_WINDOW));
             InflateRect(&r, -1, -1);
         }
+    }
     if (w->exstyle & WS_EX_STATICEDGE)
         for (int i = 0; i < k; i++) {
             frame_rect(dc, &r, sys_color(COLOR_3DSHADOW));

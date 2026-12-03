@@ -437,6 +437,7 @@ typedef struct tagCLIENTCREATESTRUCT { HANDLE hWindowMenu; UINT idFirstChild; } 
 #define WM_CLEAR           0x0303
 #define WM_UNDO            0x0304
 #define WM_THEMECHANGED    0x031A
+#define WM_HOTKEY          0x0312
 #define WM_PRINTCLIENT     0x0318
 #define WM_APP             0x8000
 
@@ -593,6 +594,7 @@ typedef struct tagCLIENTCREATESTRUCT { HANDLE hWindowMenu; UINT idFirstChild; } 
 #define WA_CLICKACTIVE 2
 #define MA_ACTIVATE 1
 #define MA_NOACTIVATE 3
+#define MA_NOACTIVATEANDEAT 4
 /* WM_SIZE */
 #define SIZE_RESTORED  0
 #define SIZE_MINIMIZED 1
@@ -1799,6 +1801,11 @@ USERAPI void keybd_event(BYTE vk, BYTE sc, DWORD flags, ULONG_PTR extra);
 USERAPI void mouse_event(DWORD flags, DWORD dx, DWORD dy, DWORD data, ULONG_PTR extra);
 USERAPI BOOL BlockInput(BOOL block);
 USERAPI BOOL GetLastInputInfo(void *lii);
+#define MOD_ALT       0x0001
+#define MOD_CONTROL   0x0002
+#define MOD_SHIFT     0x0004
+#define MOD_WIN       0x0008
+#define MOD_NOREPEAT  0x4000
 USERAPI BOOL RegisterHotKey(HWND h, int id, UINT mods, UINT vk);
 USERAPI BOOL UnregisterHotKey(HWND h, int id);
 USERAPI BOOL SetDoubleClickTime(UINT ms);
@@ -1942,6 +1949,7 @@ typedef struct {
     DWORD dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2,
           dmPanningWidth, dmPanningHeight;
 } DEVMODEA, *PDEVMODEA, *LPDEVMODEA;
+#define DM_LOGPIXELS           0x00020000
 #define DM_BITSPERPEL          0x00040000
 #define DM_PELSWIDTH           0x00080000
 #define DM_PELSHEIGHT          0x00100000
@@ -1956,6 +1964,7 @@ typedef struct {
 #define DISP_CHANGE_SUCCESSFUL 0
 #define DISP_CHANGE_FAILED     (-1)
 #define DISP_CHANGE_BADMODE    (-2)
+#define DISP_CHANGE_BADFLAGS   (-4)
 #define DISP_CHANGE_BADPARAM   (-5)
 #ifndef WM_DISPLAYCHANGE
 #define WM_DISPLAYCHANGE       0x007E
@@ -2224,6 +2233,16 @@ USERAPI BOOL AllowSetForegroundWindow(DWORD pid);
 USERAPI BOOL LockSetForegroundWindow(UINT code);
 USERAPI void SwitchToThisWindow(HWND h, BOOL alt);
 USERAPI HWND GetShellWindow(void);
+typedef struct tagALTTABINFO {
+    DWORD cbSize;
+    int cItems, cColumns, cRows, iColFocus, iRowFocus, cxItem, cyItem;
+    POINT ptStart;
+} ALTTABINFO, *PALTTABINFO, *LPALTTABINFO;
+USERAPI BOOL GetAltTabInfoW(HWND hwnd, int item, PALTTABINFO info, LPWSTR text, UINT chars);
+USERAPI BOOL GetAltTabInfoA(HWND hwnd, int item, PALTTABINFO info, LPSTR text, UINT chars);
+USERAPI BOOL SetShellWindow(HWND hwnd);
+/* NovaOS USER extension for additional top-level desktop surfaces. */
+USERAPI BOOL RegisterDesktopWindow(HWND hwnd);
 USERAPI HWND GetTopWindow(HWND h);
 USERAPI HWND GetNextWindow(HWND h, UINT cmd);
 USERAPI HWND GetLastActivePopup(HWND h);

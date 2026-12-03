@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build NovaOS's Windows userland and embed it into the kernel.
 
-    tools/build_userland.py [--jobs N] OUT_DIR GENERATED_C KERNEL_SYSCALL_H
+    tools/build_userland.py [--jobs N] [--wm-surfaces-only] OUT_DIR GENERATED_C KERNEL_SYSCALL_H
     tools/build_userland.py --check      (load the DLL and program manifests only)
 
 Independent DLLs, programs and objects build concurrently: at most N
@@ -22,7 +22,7 @@ and writes GENERATED_C: every file pulled in with .incbin plus a table the
 kernel uses to install them on drive C: at boot.  Set NOVA_NO_NETSURF=1 to
 leave the browser out (it is most of the build time and image size).
 """
-import glob, os, re, subprocess, sys, threading, types
+import fcntl, functools, glob, hashlib, os, re, shutil, subprocess, sys, tempfile, threading, time, types
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import build_netsurf
@@ -42,7 +42,7 @@ def parse_args(argv):
             if not a[7:].isdigit() or int(a[7:]) < 1:
                 raise SystemExit('--jobs takes a number of at least 1')
             jobs = int(a[7:])
-        elif a != '--check':
+        elif a not in ('--check', '--wm-surfaces-only'):
             pos.append(a)
     return pos, '--check' in argv, jobs
 
@@ -122,6 +122,7 @@ def cflags():
 #             and for a C++ program "force_include" (headers each file
 #             starts with, as Visual Studio's /FI), also from the
 #             repository root
+#   headers   additional repository-relative header dependencies for sources
 #   cflags    for a C++ program on the standard library: more compiler
 #             flags for it and its sources (e.g. a -D its tests build with)
 import json
@@ -201,6 +202,12 @@ def load_hook(name, path):
 
 DLLS = load_manifests()
 PROGRAMS = load_programs()
+wm_program = PROGRAMS['nova-wm']
+wm_source_set = 'surface_sources' if '--wm-surfaces-only' in sys.argv[1:] else 'migration_sources'
+wm_program['sources'] += wm_program[wm_source_set]
+if wm_source_set == 'surface_sources':
+    for program in ('nova-wm', 'explorer'):
+        PROGRAMS[program]['profile_cflags'] = ['-DNOVA_WM_SURFACES_ONLY']
 HOOKS = {n: load_hook(n, m['hook']) for n, m in DLLS.items() if m['hook']}
 XAML = load_hook('windows_ui_xaml', os.path.join(HERE, 'windows_ui_xaml', 'build.py'))
 for _p in PROGRAMS.values():                  # a program on XAML's sources is on the STL
@@ -225,11 +232,200 @@ def fail(text):
         sys.stderr.flush()
     sys.exit(1)
 
-def run(cmd):
+def run_command(cmd):
     with SLOTS:
         r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode:
         fail(' '.join(cmd) + '\n' + r.stdout + r.stderr)
+
+
+def atomic_write(path, data):
+    """Publish generated data only after it has been written completely."""
+    with tempfile.NamedTemporaryFile(dir=os.path.dirname(os.path.abspath(path)), delete=False) as f:
+        try:
+            f.write(data)
+            f.close()
+            os.replace(f.name, path)
+        finally:
+            remove_file(f.name)
+
+
+def remove_file(path):
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+
+
+def read_state(path):
+    try:
+        with open(path, encoding='utf-8') as f:
+            state = json.load(f)
+        return state if isinstance(state, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_state(path, state):
+    atomic_write(path, json.dumps(state, sort_keys=True).encode())
+
+
+@functools.lru_cache(maxsize=32768)
+def _file_digest(path, identity):
+    # The stat identity only avoids rereading shared inputs in this process.
+    # Persisted cache keys depend on content, not modification times.
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def file_digest(path):
+    path = os.path.abspath(path)
+    st = os.stat(path)
+    return _file_digest(path, (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+
+
+def fingerprints(paths):
+    try:
+        return {path: file_digest(path) for path in sorted(set(paths))}
+    except FileNotFoundError:
+        return None
+
+
+TOOL_ENV = ('PATH', 'CPATH', 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH', 'OBJC_INCLUDE_PATH',
+            'INCLUDE', 'LIB', 'SDKROOT', 'DEVELOPER_DIR', 'TOOLCHAINS', 'CCC_OVERRIDE_OPTIONS',
+            'CLANG_CONFIG_FILE', 'MACOSX_DEPLOYMENT_TARGET', 'SOURCE_DATE_EPOCH',
+            'CCACHE_PATH', 'CCACHE_COMPILER', 'CCACHE_PREFIX', 'CCACHE_PREFIX_CPP')
+
+
+@functools.lru_cache(maxsize=None)
+def tool_identity(tool):
+    exe = shutil.which(tool)
+    if exe is None:
+        fail(f'{tool} not found\n')
+    binaries = [os.path.abspath(exe)]
+    if os.path.basename(os.path.realpath(exe)) == 'ccache':
+        # The Docker image puts ccache symlinks before the real compiler.
+        # Hash the compiler too, even when its version string is unchanged.
+        with SLOTS:
+            config = subprocess.check_output([os.path.realpath(exe), '--show-config'], text=True)
+        settings = dict(re.findall(r'^\([^\n]*?\) (\w+) = (.*)$', config, re.M))
+        compiler = settings.get('compiler') or tool
+        search = settings.get('path') or os.environ.get('PATH', os.defpath)
+        for directory in search.split(os.pathsep):
+            candidate = shutil.which(os.path.join(directory or '.', compiler))
+            if candidate and not os.path.samefile(candidate, exe):
+                binaries.append(os.path.abspath(candidate))
+                break
+    if sys.platform == 'darwin' and binaries[-1] in ('/usr/bin/clang', '/usr/bin/clang++'):
+        with SLOTS:
+            compiler = subprocess.check_output(['/usr/bin/xcrun', '--find', tool], text=True).strip()
+        binaries.append(compiler)
+    return [(path, os.path.realpath(path), file_digest(path)) for path in binaries]
+
+
+def command_key(cmd):
+    data = [1, os.getcwd(), cmd, tool_identity(cmd[0]), {k: os.environ.get(k) for k in TOOL_ENV}]
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+
+def link_cached(cmd, inputs, outputs):
+    # LINK and _LINK_ can inject inputs unknown to this script.
+    if os.environ.get('LINK') or os.environ.get('_LINK_'):
+        remove_file(outputs[0] + '.build.json')
+        return run_command(cmd)
+    stamp = outputs[0] + '.build.json'
+    key = command_key(cmd)
+    before = fingerprints(inputs)
+    state = read_state(stamp)
+    if (before is not None and state.get('key') == key and state.get('inputs') == before
+            and state.get('outputs') and state['outputs'] == fingerprints(outputs)):
+        return
+    remove_file(stamp)
+    for path in outputs:
+        remove_file(path)
+    run_command(cmd)
+    result = fingerprints(outputs)
+    if before is not None and result is not None and fingerprints(inputs) == before:
+        write_state(stamp, {'key': key, 'inputs': before, 'outputs': result})
+
+
+def run(cmd):
+    # Build hooks use this same entry point for COFF archives, DLLs and EXEs.
+    if cmd[0] == 'lld-link' and ('/nodefaultlib' in cmd or '/lib' in cmd):
+        outputs, inputs = {}, []
+        options = {'dll', 'nodefaultlib', 'base', 'entry', 'noentry', 'export',
+                   'safeseh', 'machine', 'lib', 'subsystem', 'stack'}
+        for arg in cmd[1:]:
+            option, _, value = arg.partition(':')
+            name = option[1:] if option.startswith('/') else ''
+            if name in ('out', 'implib', 'map'):
+                outputs[name] = value
+            elif name == 'def':
+                inputs.append(value)
+            elif name in options:
+                continue
+            elif not arg.startswith(('@', '-')) and os.path.isfile(arg):
+                inputs.append(arg)
+            else:
+                break
+        else:
+            if 'out' in outputs:
+                return link_cached(cmd, inputs, [outputs['out']] + [
+                    outputs[name] for name in ('implib', 'map') if name in outputs])
+        # Future options may introduce implicit inputs. Drop any earlier
+        # stamp before running a command we cannot track.
+        for arg in cmd[1:]:
+            if arg.startswith('/out:'):
+                remove_file(arg[5:] + '.build.json')
+    run_command(cmd)
+
+
+def depfile_inputs(path):
+    """Read Clang's single Make rule (-MT supplies a fixed target)."""
+    try:
+        with open(path, encoding='utf-8', errors='surrogateescape') as f:
+            rule = f.read().replace('\\\n', '')
+        if not rule.startswith('nova-object:') or '\n' in rule.strip():
+            return None
+        words = re.findall(r'(?:\\[ \t#\\]|[^\s])+', rule[len('nova-object:'):])
+        return [re.sub(r'\\([ \t#\\])', r'\1', word).replace('$$', '$') for word in words]
+    except OSError:
+        return None
+
+
+def compile_object(src, obj, flags, headers=(), compiler='clang', *, pch=False):
+    """Compile a translation unit or PCH and commit its dependency record."""
+    depfile = obj + '.d'
+    stamp = obj + '.build.json'
+    flags = list(flags)
+    mode = ['-Xclang', '-fno-pch-timestamp'] if pch else ['-c']
+    cmd = [compiler] + flags + mode + [
+        '-MD', '-MF', depfile, '-MT', 'nova-object', src, '-o', obj]
+    key = command_key(cmd)
+    explicit = [src, *headers] + [
+        flags[i + 1] for i, flag in enumerate(flags[:-1]) if flag == '-include-pch']
+    deps = depfile_inputs(depfile)
+    before = fingerprints(explicit + (deps or []))
+    state = read_state(stamp)
+    if (deps and before is not None and state.get('key') == key and state.get('inputs') == before
+            and state.get('outputs') and state['outputs'] == fingerprints([obj, depfile])):
+        return
+    remove_file(stamp)
+    remove_file(depfile)
+    remove_file(obj)
+    started = time.time_ns()
+    run_command(cmd)
+    deps = depfile_inputs(depfile)
+    result = fingerprints([obj, depfile])
+    after = fingerprints(explicit + (deps or []))
+    if (deps and result is not None and after is not None
+            and all(os.stat(path).st_ctime_ns < started for path in after)
+            and all(after[path] == digest for path, digest in (before or {}).items() if path in after)):
+        write_state(stamp, {'key': key, 'inputs': after, 'outputs': result})
+
 
 WINRT_ABI = threading.Lock()
 def winrt_abi_flags(m):
@@ -247,21 +443,26 @@ def winrt_abi_flags(m):
     return ['-I', d]
 
 def cc(src, obj, extra=()):
-    run(['clang'] + cflags() + list(extra) + ['-c', src, '-o', obj])
+    compile_object(src, obj, cflags() + list(extra))
+
+# Serialize independent invocations sharing OUT_DIR. Within an invocation
+# the existing task graph still runs both architectures in parallel.
+build_lock = open(os.path.join(out, '.build.lock'), 'a')
+fcntl.flock(build_lock, fcntl.LOCK_EX)
 
 # 1. syscall numbers from the kernel
 nums = {}
 for m in re.finditer(r'#define\s+SYSCALL_(Nt\w+)\s+(0x[0-9A-Fa-f]+)', open(syscall_h).read()):
     nums[m.group(1)] = m.group(2)
-with open(os.path.join(inc_gen, 'syscall_numbers.h'), 'w') as f:
-    f.write('/* generated from kernel/ke/syscall.h */\n#pragma once\n')
-    for k, v in sorted(nums.items()):
-        f.write(f'#define SYS_{k} {v}\n')
+syscall_numbers = os.path.join(inc_gen, 'syscall_numbers.h')
+syscall_text = ('/* generated from kernel/ke/syscall.h */\n#pragma once\n' +
+                ''.join(f'#define SYS_{k} {v}\n' for k, v in sorted(nums.items()))).encode()
+if not os.path.exists(syscall_numbers) or open(syscall_numbers, 'rb').read() != syscall_text:
+    atomic_write(syscall_numbers, syscall_text)
 
 MUSL = os.path.join(os.path.dirname(HERE), 'third_party', 'musl')
 
 def llvm_tool(t):
-    import shutil
     for v in [''] + [f'-{n}' for n in range(30, 13, -1)]:
         if shutil.which(t + v):
             return t + v
@@ -284,7 +485,7 @@ def musl_math_objs(odir):
         for src in sorted(os.listdir(srcdir)):
             if src.endswith('.c'):
                 obj = os.path.join(mdir, src[:-2] + '.obj')
-                run(['clang'] + flags + ['-c', os.path.join(srcdir, src), '-o', obj])
+                compile_object(os.path.join(srcdir, src), obj, flags)
                 objs.append(obj)
     # every public function (musl's internal helpers start with "__")
     r = subprocess.run([llvm_tool('llvm-nm'), '--defined-only', '--extern-only'] + objs,
@@ -321,23 +522,21 @@ def dll_objs(odir, name, srcdirs):
     return objs
 
 def compile_many(srcs, odir, prefix, flags, headers=(), compiler='clang'):
-    """compile @srcs in parallel into ODIR/PREFIXNAME.obj (for a DLL's
-    build.py: third-party libraries); an object newer than its source and
-    every one of @headers is reused.  Returns the objects, in order"""
+    """Compile sources in parallel and return their object paths in order."""
     from concurrent.futures import ThreadPoolExecutor
-    newest_h = max([os.stat(h).st_mtime for h in headers] or [0])
+    srcs, flags, headers = list(srcs), list(flags), tuple(headers)
     objs = [os.path.join(odir, prefix + os.path.splitext(os.path.basename(s))[0] + '.obj') for s in srcs]
-    jobs = [(s, o) for s, o in zip(srcs, objs)
-            if not (os.path.exists(o) and os.stat(o).st_mtime > max(os.stat(s).st_mtime, newest_h))]
+    pass_arch = arch()
+
     def one(job):
-        with SLOTS:
-            r = subprocess.run([compiler] + list(flags) + ['-c', job[0], '-o', job[1]], capture_output=True, text=True)
-        return None if r.returncode == 0 else job[0] + ':\n' + r.stderr
+        _task.arch = pass_arch
+        compile_object(*job, flags, headers, compiler)
+
     with ThreadPoolExecutor(max_workers=JOBS) as ex:
-        errors = [e for e in ex.map(one, jobs) if e]
-    if errors:
-        fail('\n'.join(errors[:4]))
+        for _ in ex.map(one, zip(srcs, objs)):
+            pass
     return objs
+
 
 def defined_names(objs):
     r = subprocess.run([llvm_tool('llvm-nm'), '--defined-only', '--extern-only'] + objs, capture_output=True, text=True)
@@ -541,22 +740,24 @@ def build_pass(arch, all_tasks):
                 [f for d in prog.get('include', []) for f in ('-I', os.path.join(top, d))] + \
                 [f for h in prog.get('force_include', []) for f in ('-include', os.path.join(top, h))] + \
                 prog.get('cflags', [])
-            run(['clang++'] + flags + ['-c', os.path.join(progdir, src), '-o', obj])
+            compile_object(os.path.join(progdir, src), obj, flags, compiler='clang++')
             srcs = [f for g in prog.get('sources', [])  # (a vendored library beside it)
                     for f in sorted(glob.glob(os.path.join(top, g), recursive=True))]
             if srcs:
                 objs += compile_many(srcs, odir, f'prog_{name}_', flags, compiler='clang++')
         elif src.endswith('.cpp'):                # C++ (exceptions, RTTI): vcruntime140
-            run(['clang++'] + cflags() + winrt_abi_flags(prog) + ['-fcxx-exceptions', '-fexceptions', '-std=c++17',
-                 '-c', os.path.join(progdir, src), '-o', obj])
+            flags = cflags() + winrt_abi_flags(prog) + ['-fcxx-exceptions', '-fexceptions', '-std=c++17']
+            compile_object(os.path.join(progdir, src), obj, flags, compiler='clang++')
         else:                                     # C (with a vendored C library's files, if any)
             top = os.path.dirname(HERE)
-            inc = [f for d in prog.get('include', []) for f in ('-I', os.path.join(top, d))]
+            inc = [f for d in prog.get('include', []) for f in ('-I', os.path.join(top, d))] + prog.get('profile_cflags', [])
             cc(os.path.join(progdir, src), obj, inc)
             srcs = [f for g in prog.get('sources', []) for f in sorted(glob.glob(os.path.join(top, g), recursive=True))]
             if srcs:
                 headers = [h for d in {os.path.dirname(f) for f in srcs} for h in glob.glob(os.path.join(d, '*.h'))]
-                objs += compile_many(srcs, odir, f'prog_{name}_', cflags() + inc, headers)
+                headers += [os.path.join(top, h) for h in prog.get('headers', [])]
+                prefix = f'prog_{name}_surfaces_' if prog.get('profile_cflags') else f'prog_{name}_'
+                objs += compile_many(srcs, odir, prefix, cflags() + inc, headers)
         res = []                                  # NAME.rc: resources (e.g. the icon)
         rc = os.path.join(progdir, name + '.rc')
         if os.path.exists(rc):
@@ -611,19 +812,16 @@ records = [build_pass(a, all_tasks) for a in passes]
 # the import libraries of the DLLs it links.
 if os.environ.get('NOVA_NO_NETSURF') != '1':
     ns_out = os.path.join(out, 'netsurf')
-    ns_jobs, ns_objs = build_netsurf.plan(ns_out)
-    ns_errors = []
+    ns_jobs, ns_objs = build_netsurf.plan(ns_out, track_headers=False)
     def ns_compile(job):
         _task.arch = 'netsurf'
-        with SLOTS:
-            ns_errors.append(build_netsurf.compile_one(job))
+        src, obj, flags = job
+        compile_object(src, obj, build_netsurf.BASE[1:] + flags)
     for i, job in enumerate(ns_jobs):
         all_tasks[f'netsurf:cc:{i}'] = ([], lambda job=job: ns_compile(job))
     def ns_link():
         _task.arch = 'netsurf'
-        build_netsurf.report(ns_errors)
-        with SLOTS:
-            return build_netsurf.link(ns_out, out, ns_objs)
+        return build_netsurf.link(ns_out, out, ns_objs, cached_link=link_cached)
     all_tasks['netsurf:link'] = (
         [f'netsurf:cc:{i}' for i in range(len(ns_jobs))] + ['x64:crt0', 'x64:tlssup'] +
         [f'x64:dll:{n}' for n in ('msvcrt', 'kernel32', 'ntdll', 'ws2_32', 'user32', 'gdi32')], ns_link)
@@ -635,6 +833,7 @@ for record in records:
 # 3a0. fonts gdi32 draws text with (C:\Windows\Fonts)
 TP = os.path.join(os.path.dirname(HERE), 'third_party')
 for src, dst in [('inter/Inter-Regular.ttf', 'inter.ttf'), ('inter/Inter-Bold.ttf', 'interbd.ttf'),
+                 ('cascadia/CascadiaMono-Regular.ttf', 'cascadiamono.ttf'),
                  ('dejavu/DejaVuSansMono.ttf', 'dejavumono.ttf'), ('dejavu/DejaVuSansMono-Bold.ttf', 'dejavumonobd.ttf'),
                  ('noto/NotoSansArabic-Regular.ttf', 'notosansarabic.ttf'),
                  ('noto/NotoSansDevanagari-Regular.ttf', 'notosansdevanagari.ttf')]:
@@ -788,10 +987,16 @@ for n in sorted(os.listdir(os.path.join(umdfdir, 'umdftest'))):
 # build_msdos.py), on the 1.44 MB boot disk ntvdm.exe boots
 # (tools/msdos/mkdisk.py), and its licence: C:\Windows\System32\DOS
 msdosdir = os.path.join(out, 'msdos')
-run([sys.executable, os.path.join(os.path.dirname(HERE), 'tools', 'msdos', 'build_msdos.py'), msdosdir])
 msdosimg = os.path.join(out, 'MSDOS.IMG')
-run([sys.executable, os.path.join(os.path.dirname(HERE), 'tools', 'msdos', 'mkdisk.py'), msdosdir, msdosimg,
-     '--novaos'])
+dos_payload = os.environ.get('NOVA_MSDOS_PAYLOAD')
+if dos_payload:
+    os.makedirs(msdosdir, exist_ok=True)
+    shutil.copyfile(os.path.join(dos_payload, 'MSDOS.IMG'), msdosimg)
+    shutil.copyfile(os.path.join(dos_payload, 'LICENSE.TXT'), os.path.join(msdosdir, 'LICENSE'))
+else:
+    run([sys.executable, os.path.join(os.path.dirname(HERE), 'tools', 'msdos', 'build_msdos.py'), msdosdir])
+    run([sys.executable, os.path.join(os.path.dirname(HERE), 'tools', 'msdos', 'mkdisk.py'), msdosdir, msdosimg,
+         '--novaos'])
 built.append(('\\Windows\\System32\\DOS\\MSDOS.IMG', msdosimg))
 built.append(('\\Windows\\System32\\DOS\\LICENSE.TXT', os.path.join(msdosdir, 'LICENSE')))
 # bootRogue (third_party/bootrogue, BSD 2-clause), a DOS game in 510 bytes
@@ -858,12 +1063,18 @@ for i, (path, file) in enumerate(built):
     if size < (1 << 20):
         stored.append((path, file, size, 0))
         continue
-    data = open(file, 'rb').read()
     z = os.path.join(zdir, f'{i}.z')
-    packed = zlib.compress(data, 9)
-    if not os.path.exists(z) or open(z, 'rb').read() != packed:
-        open(z, 'wb').write(packed)
-    stored.append((path, z, size, len(packed)))
+    stamp = z + '.build.json'
+    key = [file_digest(file), zlib.ZLIB_RUNTIME_VERSION, 9]
+    state = read_state(stamp)
+    if state.get('key') != key or not state.get('outputs') or state['outputs'] != fingerprints([z]):
+        remove_file(stamp)
+        with open(file, 'rb') as f:
+            data = f.read()
+        atomic_write(z, zlib.compress(data, 9))
+        write_state(stamp, {'key': [hashlib.sha256(data).hexdigest(), *key[1:]],
+                            'outputs': fingerprints([z])})
+    stored.append((path, z, size, os.path.getsize(z)))
 with open(gen_c + '.tmp', 'w') as f:
     f.write('/* generated by tools/build_userland.py — the Windows userland on drive C: */\n')
     f.write('#include "um/userland_files.h"\n\n')
@@ -883,7 +1094,6 @@ with open(gen_c + '.tmp', 'w') as f:
     f.write(f'const int g_userland_file_count = {len(built)};\n')
     # what the files are, for an installed C: on its disk: written there
     # again only when this changes (kernel/um/um.c, docs/design/disk-c.md)
-    import hashlib
     h = hashlib.sha256()
     for path, file in built:
         h.update(path.encode() + b'\0')

@@ -1,0 +1,123 @@
+#include "directory.h"
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+
+bool ExplorerJoinPath(WCHAR path[MAX_PATH], const WCHAR *directory, const WCHAR *name)
+{
+    size_t prefix = wcslen(directory), len = wcslen(name);
+    bool separator = prefix && directory[prefix - 1] != L'\\';
+    if (prefix + separator + len >= MAX_PATH) return false;
+    memmove(path, directory, prefix * sizeof(*path));
+    if (separator) path[prefix++] = L'\\';
+    memcpy(path + prefix, name, (len + 1) * sizeof(*path));
+    return true;
+}
+
+void ExplorerParentPath(WCHAR path[MAX_PATH])
+{
+    size_t size = wcslen(path);
+    if (size <= 3) {
+        path[0] = 0;
+        return;
+    }
+    while (size > 3 && path[size - 1] == L'\\') --size;
+    while (size > 3 && path[size - 1] != L'\\') --size;
+    path[size > 3 ? size - 1 : size] = 0;
+}
+
+void ExplorerFreeDirectory(ExplorerDirectory *directory)
+{
+    free(directory->entries);
+    memset(directory, 0, sizeof(*directory));
+}
+
+static bool append_entry(ExplorerDirectory *directory, const ExplorerEntry *entry, SIZE_T *capacity)
+{
+    if (directory->count == *capacity) {
+        if (*capacity > SIZE_MAX / 2 / sizeof(*entry)) return false;
+        SIZE_T next = *capacity ? *capacity * 2 : 64;
+        ExplorerEntry *new_entries = realloc(directory->entries, next * sizeof(*entry));
+        if (!new_entries) return false;
+        directory->entries = new_entries;
+        *capacity = next;
+    }
+    directory->entries[directory->count++] = *entry;
+    return true;
+}
+
+static int compare_entries(const void *a, const void *b)
+{
+    const ExplorerEntry *left = a, *right = b;
+    bool left_dir = (left->attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    bool right_dir = (right->attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    if (left_dir != right_dir) return left_dir ? -1 : 1;
+    return CompareStringOrdinal(left->name, -1, right->name, -1, TRUE) - CSTR_EQUAL;
+}
+
+static bool read_drives(ExplorerDirectory *directory)
+{
+    DWORD length = GetLogicalDriveStringsW(0, NULL);
+    if (!length || length > MAX_PATH) return false;
+    WCHAR drives[MAX_PATH];
+    if (GetLogicalDriveStringsW(MAX_PATH, drives) >= MAX_PATH) return false;
+    SIZE_T capacity = 0;
+    for (const WCHAR *drive = drives; *drive; drive += wcslen(drive) + 1) {
+        ExplorerEntry entry = { .attributes = FILE_ATTRIBUTE_DIRECTORY };
+        wcscpy(entry.name, drive);
+        ULARGE_INTEGER free_bytes, total;
+        if (GetDiskFreeSpaceExW(drive, &free_bytes, &total, NULL)) {
+            entry.capacity_known = true;
+            entry.free_bytes = free_bytes.QuadPart;
+            entry.bytes = total.QuadPart;
+        }
+        if (!append_entry(directory, &entry, &capacity)) return false;
+    }
+    return true;
+}
+
+static bool read_folder(ExplorerDirectory *directory, const WCHAR *path)
+{
+    DWORD length = GetFullPathNameW(path, MAX_PATH, directory->path, NULL);
+    if (!length || length >= MAX_PATH) return false;
+    DWORD attributes = GetFileAttributesW(directory->path);
+    if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY))
+        return false;
+    WCHAR pattern[MAX_PATH];
+    if (!ExplorerJoinPath(pattern, directory->path, L"*")) return false;
+    WIN32_FIND_DATAW data;
+    HANDLE iterator = FindFirstFileW(pattern, &data);
+    if (iterator == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND;
+    SIZE_T capacity = 0;
+    DWORD error = ERROR_SUCCESS;
+    do {
+        if (!wcscmp(data.cFileName, L".") || !wcscmp(data.cFileName, L"..")) continue;
+        ExplorerEntry entry = {
+            .attributes = data.dwFileAttributes,
+            .bytes = ((ULONGLONG)data.nFileSizeHigh << 32) | data.nFileSizeLow,
+        };
+        wcscpy(entry.name, data.cFileName);
+        if (!append_entry(directory, &entry, &capacity)) {
+            error = ERROR_NOT_ENOUGH_MEMORY;
+            break;
+        }
+    } while (FindNextFileW(iterator, &data));
+    if (!error && GetLastError() != ERROR_NO_MORE_FILES) error = GetLastError();
+    FindClose(iterator);
+    if (error) return false;
+    if (directory->count > 1) qsort(directory->entries, directory->count, sizeof(*directory->entries), compare_entries);
+    return true;
+}
+
+bool ExplorerReadDirectory(ExplorerDirectory *directory, const WCHAR *path)
+{
+    ExplorerDirectory next = {0};
+    bool read = path && *path ? read_folder(&next, path) : read_drives(&next);
+    if (read) {
+        ExplorerFreeDirectory(directory);
+        *directory = next;
+    } else {
+        ExplorerFreeDirectory(&next);
+    }
+    return read;
+}

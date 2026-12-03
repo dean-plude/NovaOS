@@ -12,3 +12,70 @@ SHAPI UINT  WINAPI DragQueryFileA(HDROP drop, UINT i, LPSTR buf, UINT n);
 SHAPI BOOL  WINAPI DragQueryPoint(HDROP drop, POINT *pt);
 SHAPI void  WINAPI DragFinish(HDROP drop);
 #define DragQueryFile DragQueryFileW
+
+typedef struct _SHELLEXECUTEINFOW {
+    DWORD cbSize;
+    ULONG fMask;
+    HWND hwnd;
+    LPCWSTR lpVerb, lpFile, lpParameters, lpDirectory;
+    int nShow;
+    HINSTANCE hInstApp;
+    void *lpIDList;
+    LPCWSTR lpClass;
+    HKEY hkeyClass;
+    DWORD dwHotKey;
+    union { HANDLE hIcon; HANDLE hMonitor; };
+    HANDLE hProcess;
+} SHELLEXECUTEINFOW, *LPSHELLEXECUTEINFOW;
+
+#define SEE_MASK_IDLIST         0x00000004
+#define SEE_MASK_NOCLOSEPROCESS 0x00000040
+SHAPI BOOL WINAPI ShellExecuteExW(LPSHELLEXECUTEINFOW info);
+SHAPI HRESULT WINAPI SHGetFolderPathW(HWND hwnd, int csidl, HANDLE token, DWORD flags, LPWSTR path);
+
+#define CSIDL_PERSONAL 0x0005
+#define CSIDL_RECENT 0x0008
+#define CSIDL_FLAG_CREATE 0x8000
+#define SHARD_PATHW 0x00000003
+SHAPI void WINAPI SHAddToRecentDocs(UINT flags, LPCVOID path);
+
+/* Desktop app bars. The native structure follows the caller's pointer size. */
+typedef struct _AppBarData {
+    DWORD cbSize;
+    HWND hWnd;
+    UINT uCallbackMessage;
+    UINT uEdge;
+    RECT rc;
+    LPARAM lParam;
+} APPBARDATA, *PAPPBARDATA;
+
+#define ABM_NEW          0x00000000
+#define ABM_REMOVE       0x00000001
+#define ABM_QUERYPOS     0x00000002
+#define ABM_SETPOS       0x00000003
+#define ABM_GETSTATE     0x00000004
+#define ABM_GETTASKBARPOS 0x00000005
+#define ABM_ACTIVATE     0x00000006
+#define ABM_GETAUTOHIDEBAR 0x00000007
+#define ABM_SETAUTOHIDEBAR 0x00000008
+#define ABM_WINDOWPOSCHANGED 0x00000009
+
+#define ABE_LEFT   0
+#define ABE_TOP    1
+#define ABE_RIGHT  2
+#define ABE_BOTTOM 3
+#define ABN_POSCHANGED 0x00000001
+#define ABN_FULLSCREENAPP 0x00000002
+
+SHAPI UINT_PTR WINAPI SHAppBarMessage(DWORD message, PAPPBARDATA data);
+
+typedef struct _SHFILEINFOW {
+    HICON hIcon;
+    int iIcon;
+    DWORD dwAttributes;
+    WCHAR szDisplayName[MAX_PATH];
+    WCHAR szTypeName[80];
+} SHFILEINFOW;
+
+#define SHGFI_ICON 0x00000100
+SHAPI DWORD_PTR WINAPI SHGetFileInfoW(LPCWSTR path, DWORD attributes, SHFILEINFOW *info, UINT size, UINT flags);

@@ -9,14 +9,10 @@
  */
 
 #include "apps.h"
+#include "photos_snapshot.h"
 #include "../lib/string.h"
 #include "../mm/vmm.h"
 #include "../ke/printf.h"
-
-#define TB_H     44
-#define STRIP_H  112
-#define TILE     132
-#define THUMB    72
 
 typedef struct {
     RamNode *dir;            /* the folder (gallery / stepping), referenced */
@@ -38,10 +34,6 @@ static bool is_picture(const RamNode *f)
 {
     return f && !f->dir && (ends_ci(f->name, ".ico") || ends_ci(f->name, ".cur") || ends_ci(f->name, ".png"));
 }
-
-static GdiRect r_gallery_btn(void) { return RECT(10, 8, 120, 28); }
-static GdiRect r_prev(GdiRect c)   { return RECT(c.w - 84, 8, 34, 28); }
-static GdiRect r_next(GdiRect c)   { return RECT(c.w - 44, 8, 34, 28); }
 
 static void set_file(WND *w, Photos *ph, RamNode *f)
 {
@@ -80,96 +72,118 @@ static int largest(GdiIcon *ic)
     return best;
 }
 
-static void checker(GdiRect r)
+typedef struct {
+    RamNode *next;
+    int index, top, cols;
+    GdiRect area;
+} Gallery;
+
+static Gallery open_gallery(const Photos *ph, GdiRect c)
 {
-    GdiFillRect(r, GDI_C(0x30, 0x30, 0x30));
-    for (int y = 0; y < r.h; y += 8)
-        for (int x = (y / 8) % 2 * 8; x < r.w; x += 16)
-            GdiFillRect(RECT(r.x + x, r.y + y, x + 8 <= r.w ? 8 : r.w - x, y + 8 <= r.h ? 8 : r.h - y),
-                        GDI_C(0x38, 0x38, 0x38));
+    return (Gallery){ ph->dir ? ph->dir->child : NULL, 0, ph->top, PhotosColumns(c), PhotosGalleryArea(c) };
 }
 
-static void arrow(GdiRect b, bool right)
+static RamNode *next_tile(Gallery *g, GdiRect *tile)
 {
-    int cx = b.x + b.w / 2, cy = b.y + b.h / 2, d = right ? 1 : -1;
-    GdiLine((GdiPoint){ (cx - 2 * d) * 16, (cy - 5) * 16 }, (GdiPoint){ (cx + 3 * d) * 16, cy * 16 }, 22, UI_TEXT);
-    GdiLine((GdiPoint){ (cx + 3 * d) * 16, cy * 16 }, (GdiPoint){ (cx - 2 * d) * 16, (cy + 5) * 16 }, 22, UI_TEXT);
+    while (g->next) {
+        RamNode *node = g->next;
+        g->next = node->next;
+        if (!is_picture(node)) continue;
+        int index = g->index++, row = index / g->cols - g->top;
+        if (row < 0) continue;
+        if (row >= PhotosGalleryRows(g->area)) break;
+        *tile = PhotosTile(g->area, row, index % g->cols);
+        return node;
+    }
+    return NULL;
+}
+
+static void gallery_title(const Photos *ph, char *path)
+{
+    if (ph->dir) RamfsPath(ph->dir, path, RAMFS_PATH_MAX);
+    else strcpy(path, "C:\\Pictures");
+}
+
+static void file_info(const RamNode *file, GdiIcon *ic, char *info, size_t bytes)
+{
+    if (ic && ends_ci(file->name, ".png") && IconDecode(ic, 0))
+        ksnprintf(info, bytes, "PNG image  -  %d x %d", ic->img[0].pw, ic->img[0].ph);
+    else if (ic)
+        ksnprintf(info, bytes, "%s  -  %d image%s", ends_ci(file->name, ".cur") ? "Cursor" : "Icon",
+                  ic->n, ic->n == 1 ? "" : "s");
+    else
+        info[0] = '\0';
+}
+
+static int selection(const Photos *ph, GdiIcon *ic)
+{
+    return ph->sel < 0 || ph->sel >= ic->n ? largest(ic) : ph->sel;
+}
+
+static const UINT32 *describe_image(GdiIcon *ic, int i, NovaWmPhotosImage *out)
+{
+    bool decoded = IconDecode(ic, i);
+    const IconImage *im = &ic->img[i];
+    out->width = decoded ? (uint32_t)im->pw : 0;
+    out->height = decoded ? (uint32_t)im->ph : 0;
+    ksnprintf(out->dimensions, sizeof(out->dimensions), "%d x %d", im->pw ? im->pw : im->w, im->ph ? im->ph : im->h);
+    if (im->bad) strcpy(out->depth, "unreadable");
+    else ksnprintf(out->depth, sizeof(out->depth), "%d-bit%s", im->bpp, im->png ? " PNG" : "");
+    return decoded ? im->px : NULL;
 }
 
 static void paint_gallery(Photos *ph, GdiRect c)
 {
-    GdiRect area = RECT(c.x, c.y + TB_H, c.w, c.h - TB_H);
-    int cols = (area.w - 16) / TILE;
-    if (cols < 1) cols = 1;
-    int i = 0, shown = 0;
-    GdiSetClip(area);
-    for (RamNode *f = ph->dir ? ph->dir->child : NULL; f; f = f->next) {
-        if (!is_picture(f)) continue;
-        int row = i / cols, col = i % cols;
-        i++;
-        if (row < ph->top) continue;
-        int x = area.x + 16 + col * TILE, y = area.y + 16 + (row - ph->top) * TILE;
-        if (y > area.y + area.h) continue;
-        GdiRoundRect(RECT(x, y, TILE - 12, TILE - 12), 6, UI_CARD, GDI_TRANSPARENT);
-        AppDrawNodeIcon(f, x + (TILE - 12 - THUMB) / 2, y + 12, THUMB);
-        GdiSetClip(RECT(x + 4, y, TILE - 20, TILE));
-        GdiTextCenter(x, y + THUMB + 22, TILE - 12, f->name, UI_TEXT2);
-        GdiSetClip(area);
-        shown++;
+    char path[RAMFS_PATH_MAX];
+    gallery_title(ph, path);
+    PhotosPaintToolbar(c, path, NULL);
+    Gallery g = open_gallery(ph, c);
+    GdiFillRect(g.area, UI_BG);
+    GdiSetClip(g.area);
+    GdiRect tile;
+    RamNode *node;
+    int thumb = NOVA_WM_PHOTOS_THUMB_SIDE;
+    while ((node = next_tile(&g, &tile))) {
+        PhotosPaintTile(tile);
+        AppDrawNodeIcon(node, tile.x + (tile.w - thumb) / 2, tile.y + 12, thumb);
+        PhotosPaintTileLabel(tile, node->name);
     }
-    if (!i) GdiTextCenter(area.x, area.y + 60, area.w, "No pictures or icons in C:\\Pictures.", UI_TEXT3);
+    if (!g.index) PhotosPaintGalleryEmpty(g.area);
     GdiSetClip(c);
-    (void)shown;
 }
 
 static void paint_file(Photos *ph, GdiRect c)
 {
     GdiIcon *ic = AppFileIcon(ph->file);
+    char info[48];
+    file_info(ph->file, ic, info, sizeof(info));
+    PhotosPaintToolbar(c, ph->file->name, info);
+
     bool strip = ic && ic->n > 1;
-    GdiRect view = RECT(c.x, c.y + TB_H, c.w, c.h - TB_H - (strip ? STRIP_H : 0));
-    checker(view);
+    GdiRect view = PhotosImageArea(c, strip);
+    PhotosPaintChecker(view);
     if (!ic) {
-        GdiTextCenter(view.x, view.y + view.h / 2 - 8, view.w, "This file is not a picture NovaOS can show.", UI_TEXT2);
+        PhotosPaintImageError(view, false);
         return;
     }
-    if (ph->sel < 0 || ph->sel >= ic->n) ph->sel = largest(ic);
-
-    /* The selected image: enlarged by a whole factor (pixel art stays
-     * sharp) if it is small, else 1:1 or shrunk to fit */
-    GdiRect box = RECT(view.x + 16, view.y + 16, view.w - 32, view.h - 32);
+    ph->sel = selection(ph, ic);
     if (IconDecode(ic, ph->sel)) {
-        IconImage *im = &ic->img[ph->sel];
-        int sc = GdiScale();
-        int k = 1;
-        while ((k + 1) * im->pw <= box.w * sc && (k + 1) * im->ph <= box.h * sc && (k + 1) * im->pw <= 256 * sc) k++;
+        const IconImage *im = &ic->img[ph->sel];
         GdiSetClip(view);
-        if (k > 1) {
-            int wl = (k * im->pw + sc - 1) / sc, hl = (k * im->ph + sc - 1) / sc;
-            GdiDrawImageZoom(box.x + (box.w - wl) / 2, box.y + (box.h - hl) / 2, im->px, im->pw, im->ph, k);
-        } else {
-            IconDrawFit(ic, ph->sel, box);
-        }
+        PhotosPaintImage(view, im->px, im->pw, im->ph);
         GdiSetClip(c);
     } else {
-        GdiTextCenter(view.x, view.y + view.h / 2 - 8, view.w, "This image could not be decoded.", UI_TEXT2);
+        PhotosPaintImageError(view, true);
     }
 
     if (!strip) return;
-    GdiRect sr = RECT(c.x, c.y + c.h - STRIP_H, c.w, STRIP_H);
-    GdiFillRect(sr, UI_PANEL);
-    GdiFillRect(RECT(sr.x, sr.y, sr.w, 1), UI_LINE);
-    int cw = 104, x = sr.x + 12;
-    GdiSetClip(sr);
-    for (int i = 0; i < ic->n; i++, x += cw + 8) {
-        IconImage *im = &ic->img[i];
-        GdiRect cell = RECT(x, sr.y + 10, cw, STRIP_H - 20);
-        GdiRoundRect(cell, 6, i == ph->sel ? UI_SELECT : UI_CARD, i == ph->sel ? UI_ACCENT : GDI_TRANSPARENT);
-        IconDrawFit(ic, i, RECT(cell.x + 8, cell.y + 6, cell.w - 16, 48));
-        char a[24], b[24];
-        ksnprintf(a, sizeof(a), "%d x %d", im->pw ? im->pw : im->w, im->ph ? im->ph : im->h);
-        ksnprintf(b, sizeof(b), "%d-bit%s", im->bpp, im->png ? " PNG" : "");
-        GdiTextCenter(cell.x, cell.y + 56, cell.w, a, UI_TEXT);
-        GdiTextCenter(cell.x, cell.y + 72, cell.w, im->bad ? "unreadable" : b, UI_TEXT3);
+    GdiRect area = PhotosStripArea(c);
+    PhotosPaintStrip(area);
+    GdiSetClip(area);
+    for (int i = 0; i < ic->n; i++) {
+        NovaWmPhotosImage image;
+        const UINT32 *pixels = describe_image(ic, i, &image);
+        PhotosPaintStripCell(area, (unsigned)i, i == ph->sel, pixels, &image);
     }
     GdiSetClip(c);
 }
@@ -178,36 +192,153 @@ static void ph_paint(WND *w)
 {
     Photos *ph = w->user;
     GdiRect c = WmClientRect(w);
+    if (ph->file) paint_file(ph, c);
+    else paint_gallery(ph, c);
+}
 
-    GdiFillRect(RECT(c.x, c.y, c.w, TB_H), UI_PANEL);
-    GdiFillRect(RECT(c.x, c.y + TB_H - 1, c.w, 1), UI_LINE);
-    if (ph->file) {
-        GdiRect g = r_gallery_btn();
-        UiButton(RECT(c.x + g.x, c.y + g.y, g.w, g.h), "All pictures", false);
-        GdiTextT(c.x + 146, c.y + 14, ph->file->name, UI_TEXT);
-        GdiIcon *ic = AppFileIcon(ph->file);
-        char info[48];
-        if (ic && ends_ci(ph->file->name, ".png") && IconDecode(ic, 0))
-            ksnprintf(info, sizeof(info), "PNG image  -  %d x %d", ic->img[0].pw, ic->img[0].ph);
-        else if (ic)
-            ksnprintf(info, sizeof(info), "%s  -  %d image%s", ends_ci(ph->file->name, ".cur") ? "Cursor" : "Icon",
-                      ic->n, ic->n == 1 ? "" : "s");
-        else
-            info[0] = '\0';
-        GdiTextT(c.x + c.w - 100 - GdiTextW(info), c.y + 14, info, UI_TEXT2);
-        GdiRect p = r_prev(c), n = r_next(c);
-        UiButton(RECT(c.x + p.x, c.y + p.y, p.w, p.h), "", false);
-        UiButton(RECT(c.x + n.x, c.y + n.y, n.w, n.h), "", false);
-        arrow(RECT(c.x + p.x, c.y + p.y, p.w, p.h), false);
-        arrow(RECT(c.x + n.x, c.y + n.y, n.w, n.h), true);
-        paint_file(ph, c);
-    } else {
-        char path[RAMFS_PATH_MAX];
-        if (ph->dir) RamfsPath(ph->dir, path, sizeof(path)); else strcpy(path, "C:\\Pictures");
-        GdiTextT(c.x + 16, c.y + 14, path, UI_TEXT);
-        GdiFillRect(RECT(c.x, c.y + TB_H, c.w, c.h - TB_H), UI_BG);
-        paint_gallery(ph, c);
+_Static_assert(RAMFS_NAME_MAX == NOVA_WM_PHOTOS_TEXT_CAP, "Photos name capacity");
+_Static_assert(RAMFS_PATH_MAX == NOVA_WM_PHOTOS_TEXT_CAP, "Photos path capacity");
+_Static_assert(ICON_MAX_IMAGES == NOVA_WM_PHOTOS_MAX_IMAGES, "Photos icon image capacity");
+
+bool PhotosIsWindow(const WND *w)
+{
+    return w && w->app == APP_PHOTOS && w->on_paint == ph_paint && w->user;
+}
+
+static bool ordinary_photos(const WND *w)
+{
+    return PhotosIsWindow(w) && !w->popup && !w->owner && !w->disabled;
+}
+
+static bool describe_gallery(const Photos *ph, GdiRect c, NovaWmPhotosPaint *out)
+{
+    out->mode = NOVA_WM_PHOTOS_GALLERY;
+    gallery_title(ph, out->title);
+    Gallery g = open_gallery(ph, c);
+    GdiRect tile;
+    RamNode *node;
+    while ((node = next_tile(&g, &tile))) {
+        if (out->gallery.tiles == NOVA_WM_PHOTOS_MAX_TILES)
+            return false;
+        NovaWmPhotosTile *entry = &out->gallery.tile[out->gallery.tiles++];
+        strcpy(entry->name, node->name);
+        AppDescribeNodeIcon(node, NOVA_WM_PHOTOS_THUMB_SIDE, out->scale, &entry->icon, NULL);
     }
+    out->gallery.empty = !g.index;
+    return true;
+}
+
+static bool describe_file(const Photos *ph, GdiIcon *ic, NovaWmPhotosPaint *out)
+{
+    out->mode = NOVA_WM_PHOTOS_FILE;
+    strcpy(out->title, ph->file->name);
+    file_info(ph->file, ic, out->file.info, sizeof(out->file.info));
+    if (!ic) return true;
+    if (ic->n <= 0 || ic->n > ICON_MAX_IMAGES) return false;
+    out->file.images = (uint32_t)ic->n;
+    out->file.selected = (uint32_t)selection(ph, ic);
+    IconDecode(ic, out->file.selected);
+    size_t total = 0;
+    for (unsigned i = 0; i < out->file.images; i++) {
+        if (!describe_image(ic, i, &out->file.image[i])) continue;
+        size_t bytes = PhotosAssetBytes(out, i);
+        if (!bytes || bytes > NOVA_WM_PHOTOS_MAX_SOURCE_BYTES - total) return false;
+        total += bytes;
+    }
+    return true;
+}
+
+bool PhotosDescribePaint(const WND *w, uint64_t generation, uint32_t scale, NovaWmPhotosPaint *out)
+{
+    if (!ordinary_photos(w) || !generation || !out || (scale != 1 && scale != 2) || scale != (uint32_t)GdiScale())
+        return false;
+    const Photos *ph = w->user;
+    if ((ph->dir && RamfsDetached(ph->dir)) || (ph->file && RamfsDetached(ph->file))) return false;
+    GdiRect c = WmClientRect(w);
+    GdiIcon *ic = ph->file ? AppFileIcon(ph->file) : NULL;
+    if (!PhotosDimensionsFit(c, ic && ic->n > 1)) return false;
+    memset(out, 0, sizeof(*out));
+    out->generation = generation;
+    out->width = (uint32_t)c.w;
+    out->height = (uint32_t)c.h;
+    out->scale = scale;
+    return ph->file ? describe_file(ph, ic, out) : describe_gallery(ph, c, out);
+}
+
+static bool asset_request_valid(const WND *w, const NovaWmPhotosPaint *s, unsigned slot, size_t bytes)
+{
+    if (!ordinary_photos(w) || !s || !bytes || bytes > NOVA_WM_PHOTOS_MAX_SOURCE_BYTES ||
+        bytes != PhotosAssetBytes(s, slot) ||
+        s->scale != (uint32_t)GdiScale())
+        return false;
+    GdiRect c = WmClientRect(w);
+    return (uint32_t)c.w == s->width && (uint32_t)c.h == s->height;
+}
+
+static const UINT32 *file_asset(const Photos *ph, const NovaWmPhotosPaint *s, unsigned slot)
+{
+    if (!ph->file || strncmp(ph->file->name, s->title, sizeof(s->title))) return NULL;
+    GdiIcon *ic = AppFileIcon(ph->file);
+    if (!ic || slot >= (unsigned)ic->n || !IconDecode(ic, slot)) return NULL;
+    const IconImage *im = &ic->img[slot];
+    return (uint32_t)im->pw == s->file.image[slot].width && (uint32_t)im->ph == s->file.image[slot].height
+         ? im->px : NULL;
+}
+
+static bool gallery_asset(const WND *w, const NovaWmPhotosPaint *s, unsigned slot, UINT32 *pixels)
+{
+    const Photos *ph = w->user;
+    if (ph->file) return false;
+    Gallery g = open_gallery(ph, WmClientRect(w));
+    GdiRect tile;
+    RamNode *node = NULL;
+    for (unsigned i = 0; i <= slot; i++) {
+        node = next_tile(&g, &tile);
+        if (!node) return false;
+    }
+    if (strncmp(node->name, s->gallery.tile[slot].name, sizeof(s->gallery.tile[slot].name))) return false;
+    NovaWmIconPaint icon;
+    AppDescribeNodeIcon(node, NOVA_WM_PHOTOS_THUMB_SIDE, s->scale, &icon, pixels);
+    return icon.kind == NOVA_WM_ICON_ARGB;
+}
+
+bool PhotosCopyAsset(const WND *w, const NovaWmPhotosPaint *s, unsigned slot, UINT32 *pixels, size_t bytes)
+{
+    if (!pixels || !asset_request_valid(w, s, slot, bytes)) return false;
+    if (s->mode == NOVA_WM_PHOTOS_GALLERY) return gallery_asset(w, s, slot, pixels);
+    const UINT32 *live = file_asset(w->user, s, slot);
+    if (!live) return false;
+    memcpy(pixels, live, bytes);
+    return true;
+}
+
+bool PhotosAssetMatches(const WND *w, const NovaWmPhotosPaint *s, unsigned slot, const UINT32 *pixels, size_t bytes)
+{
+    if (!pixels || !asset_request_valid(w, s, slot, bytes)) return false;
+    if (s->mode == NOVA_WM_PHOTOS_FILE) {
+        const UINT32 *live = file_asset(w->user, s, slot);
+        return live && !memcmp(live, pixels, bytes);
+    }
+
+    /* Only rendered gallery thumbnails need a comparison buffer. */
+    UINT32 *scratch = kmalloc(bytes);
+    if (!scratch) return false;
+    bool same = gallery_asset(w, s, slot, scratch) && !memcmp(scratch, pixels, bytes);
+    kfree(scratch);
+    return same;
+}
+
+bool PhotosCommitPaint(WND *w, const NovaWmPhotosPaint *s)
+{
+    if (!ordinary_photos(w) || !s) return false;
+    Photos *ph = w->user;
+    if (s->mode == NOVA_WM_PHOTOS_GALLERY) return !ph->file;
+    if (s->mode != NOVA_WM_PHOTOS_FILE || !ph->file || strncmp(ph->file->name, s->title, sizeof(s->title))) return false;
+    GdiIcon *ic = AppFileIcon(ph->file);
+    if (!ic) return !s->file.images;
+    if ((uint32_t)ic->n != s->file.images || (uint32_t)selection(ph, ic) != s->file.selected) return false;
+    ph->sel = (int)s->file.selected;
+    return true;
 }
 
 static void ph_mouse(WND *w, WmMouseMsg msg, int x, int y)
@@ -217,22 +348,21 @@ static void ph_mouse(WND *w, WmMouseMsg msg, int x, int y)
     if (msg != WM_MOUSE_DOWN && msg != WM_MOUSE_DBLCLK) return;
 
     if (ph->file) {
-        if (UiHit(r_gallery_btn(), x, y)) { set_file(w, ph, NULL); return; }
-        if (UiHit(r_prev(c), x, y)) { RamNode *f = step(ph, -1); if (f) set_file(w, ph, f); return; }
-        if (UiHit(r_next(c), x, y)) { RamNode *f = step(ph, 1); if (f) set_file(w, ph, f); return; }
+        if (UiHit(PhotosGalleryButton(), x, y)) { set_file(w, ph, NULL); return; }
+        if (UiHit(PhotosPrevButton(c), x, y)) { RamNode *f = step(ph, -1); if (f) set_file(w, ph, f); return; }
+        if (UiHit(PhotosNextButton(c), x, y)) { RamNode *f = step(ph, 1); if (f) set_file(w, ph, f); return; }
         GdiIcon *ic = AppFileIcon(ph->file);
-        if (ic && ic->n > 1 && y >= c.h - STRIP_H) {
-            int i = (x - 12) / (104 + 8);
-            if (x >= 12 && i < ic->n && (x - 12) % (104 + 8) < 104) ph->sel = i;
+        if (ic && ic->n > 1 && y >= c.h - PHOTOS_STRIP) {
+            int i = (x - 12) / PHOTOS_STRIP_STEP;
+            if (x >= 12 && i < ic->n && (x - 12) % PHOTOS_STRIP_STEP < PHOTOS_STRIP_CELL) ph->sel = i;
         }
         return;
     }
     /* gallery: a click opens the picture */
-    int cols = (c.w - 16) / TILE;
-    if (cols < 1) cols = 1;
-    if (x < 16 || y < TB_H + 16) return;
-    int col = (x - 16) / TILE, row = (y - TB_H - 16) / TILE + ph->top;
-    if (col >= cols || (x - 16) % TILE >= TILE - 12) return;
+    int cols = PhotosColumns(c);
+    if (x < 16 || y < PHOTOS_TOOLBAR + 16) return;
+    int col = (x - 16) / PHOTOS_TILE, row = (y - PHOTOS_TOOLBAR - 16) / PHOTOS_TILE + ph->top;
+    if (col >= cols || (x - 16) % PHOTOS_TILE >= PHOTOS_TILE - 12) return;
     int want = row * cols + col, i = 0;
     for (RamNode *f = ph->dir ? ph->dir->child : NULL; f; f = f->next) {
         if (!is_picture(f)) continue;

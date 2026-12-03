@@ -23,9 +23,8 @@
  * printer or job keeps its jobs waiting.
  *
  * Printers added by Settings > Printers carry "Pending Setup": the spooler
- * asks such a printer for its attributes (Get-Printer-Attributes), names
- * it after its make and model, as Windows' "Add a printer" does, and
- * records its location.
+ * asks such a printer for its attributes (Get-Printer-Attributes) and
+ * records its location. The queue name is caller-owned and stays stable.
  *
  * The kernel makes the service's key at boot (automatic start), and the
  * Microsoft Print to PDF printer's key.
@@ -258,40 +257,6 @@ static int print_job(const SplJob *j)
 /* -----------------------------------------------------------------------
  * Network printers Settings added ("Pending Setup")
  * ----------------------------------------------------------------------- */
-/* Rename printer @from to @to (its key and, if it was, the default) */
-static BOOL rename_printer(const WCHAR *from, const WCHAR *to)
-{
-    HKEY root, src, dst;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, NOVA_SPL_PRINTERS, 0, KEY_ALL_ACCESS, &root)) return FALSE;
-    BOOL ok = FALSE;
-    if (!RegOpenKeyExW(root, to, 0, KEY_READ, &dst)) { RegCloseKey(dst); RegCloseKey(root); return FALSE; }
-    if (!RegOpenKeyExW(root, from, 0, KEY_READ, &src)) {
-        if (!RegCreateKeyExW(root, to, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &dst, NULL)) {
-            ok = !RegCopyTreeW(src, NULL, dst);
-            if (ok) RegSetValueExW(dst, L"Name", 0, REG_SZ, (const BYTE *)to, (DWORD)(wcslen(to) + 1) * sizeof(WCHAR));
-            RegCloseKey(dst);
-        }
-        RegCloseKey(src);
-    }
-    if (ok) RegDeleteTreeW(root, from);
-    else RegDeleteTreeW(root, to);
-    RegCloseKey(root);
-    HKEY k;
-    if (ok && !RegOpenKeyExW(HKEY_CURRENT_USER, DEVICE_KEY, 0, KEY_READ | KEY_WRITE, &k)) {
-        WCHAR dev[400], type_name[NOVA_SPL_NAME + 2];
-        DWORD type, cb = sizeof dev;
-        swprintf(type_name, NOVA_SPL_NAME + 2, L"%ls,", from);
-        if (!RegQueryValueExW(k, L"Device", 0, &type, (BYTE *)dev, &cb) && type == REG_SZ &&
-            !_wcsnicmp(dev, type_name, wcslen(type_name))) {
-            WCHAR nd[400];
-            swprintf(nd, 400, L"%ls%ls", to, dev + wcslen(from));
-            RegSetValueExW(k, L"Device", 0, REG_SZ, (const BYTE *)nd, (DWORD)(wcslen(nd) + 1) * sizeof(WCHAR));
-        }
-        RegCloseKey(k);
-    }
-    return ok;
-}
-
 static void setup_printer(const WCHAR *name)
 {
     WCHAR path[300], port[MAX_PATH];
@@ -310,21 +275,12 @@ static void setup_printer(const WCHAR *name)
         say("Network printer \"%ls\" at %ls: %s", name, port, err == ERROR_NOT_SUPPORTED ? "not an IPP printer" : why);
         return;
     }
-    WCHAR loc[128], model[NOVA_SPL_NAME - 8];
+    WCHAR loc[128];
     MultiByteToWideChar(CP_UTF8, 0, pr.location, -1, loc, 128);
-    MultiByteToWideChar(CP_UTF8, 0, pr.model[0] ? pr.model : pr.info, -1, model, NOVA_SPL_NAME - 8);
     if (loc[0]) RegSetValueExW(k, L"Location", 0, REG_SZ, (const BYTE *)loc, (DWORD)(wcslen(loc) + 1) * sizeof(WCHAR));
     RegCloseKey(k);
     printer_status(name, PRINTER_STATUS_OFFLINE, FALSE);
-    /* named after its make and model ("... (2)" when that name is taken) */
-    WCHAR want[NOVA_SPL_NAME];
-    BOOL named = FALSE;
-    for (int i = 1; model[0] && i < 10 && !named; i++) {
-        if (i == 1) swprintf(want, NOVA_SPL_NAME, L"%ls", model);
-        else swprintf(want, NOVA_SPL_NAME, L"%ls (%d)", model, i);
-        named = !_wcsicmp(want, name) || rename_printer(name, want);
-    }
-    say("Added network printer \"%ls\" at %ls: %s%s%s", named ? want : name, port,
+    say("Configured network printer \"%ls\" at %ls: %s%s%s", name, port,
         pr.pdf ? "PDF" : pr.pwg ? "PWG Raster" : "raw data", pr.location[0] ? ", in " : "", pr.location);
 }
 

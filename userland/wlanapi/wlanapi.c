@@ -526,19 +526,17 @@ static BOOL xml_tag(const char *xml, const char *from, const char *tag, char *ou
     if (from && !(p = find_tag(p, from))) return FALSE;
     if (!(p = find_tag(p, tag))) return FALSE;
     int n = 0;
-    while (*p && *p != '<' && n < cap - 1) out[n++] = *p++;
-    out[n] = 0;
-    /* (the entities XML allows in a name or a key) */
-    char *s = out, *d = out;
-    while (*s) {
+    while (*p && *p != '<') {
+        /* Limit the decoded UTF-8, since an escaped SSID or key can be longer in XML. */
+        if (n == cap - 1) { out[0] = 0; return FALSE; }
         static const struct { const char *e; char c; } ent[] = { { "&amp;", '&' }, { "&lt;", '<' }, { "&gt;", '>' },
                                                                   { "&quot;", '"' }, { "&apos;", '\'' } };
         int k = 0;
-        for (; k < 5; k++) if (starts(s, ent[k].e)) break;
-        if (k < 5) { *d++ = ent[k].c; s += strlen(ent[k].e); }
-        else *d++ = *s++;
+        for (; k < 5; k++) if (starts(p, ent[k].e)) break;
+        if (k < 5) { out[n++] = ent[k].c; p += strlen(ent[k].e); }
+        else out[n++] = *p++;
     }
-    *d = 0;
+    out[n] = 0;
     return *p == '<';
 }
 
@@ -562,8 +560,11 @@ static BOOL parse_profile(LPCWSTR xml, char *name, char *ssid, char *key, unsign
     char prot[8], onex[8], type[8];
     key[0] = 0;
     *eap = NOVAWLAN_EAP_NONE;
-    if (ok && xml_tag(x, "sharedKey", "protected", prot, sizeof(prot)) && lstrcmpiA(prot, "false")) ok = FALSE;
-    if (ok) xml_tag(x, "sharedKey", "keyMaterial", key, 65);
+    const char *shared_key = find_tag(x, "sharedKey");
+    if (ok && shared_key) {
+        if (xml_tag(shared_key, NULL, "protected", prot, sizeof(prot)) && lstrcmpiA(prot, "false")) ok = FALSE;
+        if (ok) ok = xml_tag(shared_key, NULL, "keyMaterial", key, 65);
+    }
     if (ok && xml_tag(x, "authEncryption", "useOneX", onex, sizeof(onex)) && !lstrcmpiA(onex, "true")) {
         /* (802.1X: the outer EAP method of EapHostConfig, under OneX's EAPConfig) */
         if (!xml_tag(x, "EapMethod", "Type", type, sizeof(type))) ok = FALSE;

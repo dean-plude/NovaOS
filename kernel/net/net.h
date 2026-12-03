@@ -103,6 +103,7 @@ typedef struct {
 void NetGetConfig(NetConfig *c);
 bool NetSetConfig(const NetConfig *c, char *err, int cap);
 void NetRestoreConfig(void);
+void NetConfigDeviceInit(void);
 
 /* -----------------------------------------------------------------------
  * Asynchronous operations
@@ -150,7 +151,6 @@ typedef struct NetOp {
 NetOp *NetResolveEx(const char *host, int family);
 NetOp *NetResolve(const char *host);                 /* (family 0) */
 /* Send one ICMP (or ICMPv6) echo request; completes on the reply or after 2 s. */
-NetOp *NetPing(UINT32 ip_be, UINT16 seq);
 NetOp *NetPingAddr(const NetIp *ip, UINT16 seq);
 /* HTTP/1.1 GET http[s]://host:port/path.  Connections are kept alive and
  * reused for later requests to the same server; with @https the

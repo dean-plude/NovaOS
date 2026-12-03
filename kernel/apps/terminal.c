@@ -9,6 +9,8 @@
 #include "../ke/prof.h"
 #include "../wm/clipboard.h"
 #include "apps.h"
+#include "terminal_snapshot.h"
+#include "terminal_view.h"
 #include "../lib/string.h"
 #include "../mm/vmm.h"
 #include "../mm/pmm.h"
@@ -20,12 +22,7 @@
 #include "../ke/scheduler.h"
 #include "../net/net.h"
 #include "../nt/wlan.h"
-#include "../drivers/usb.h"
-#include "../drivers/virtio_input.h"
-#include "../drivers/hda.h"
-#include "../drivers/sof.h"
-#include "../drivers/i2chid.h"
-#include "../hal/gpio.h"
+#include "../nt/diagnostics.h"
 #include "../um/um.h"
 #include "../fs/persist.h"
 #include "../hal/serial.h"
@@ -38,16 +35,11 @@
 #include "../drivers/nvme.h"
 #include "vterm.h"
 
-#define T_COLS   160
-#define T_ROWS   400
+#include "terminal_style.h"
+
 #define T_HIST   16
 #define T_INPUT_MAX 8191                 /* characters in a typed command line (cmd.exe's longest) */
-#define T_PAD    10
-#define T_LINE_H 18
 
-#define T_BG      GDI_C(0x0C, 0x0C, 0x0C)
-#define T_FG      GDI_C(0xCC, 0xCC, 0xCC)
-#define T_DIM     GDI_C(0x80, 0x80, 0x80)
 #define T_ERR     GDI_C(0xF1, 0x4C, 0x4C)
 #define T_PROMPT  GDI_C(0x4C, 0xC2, 0xFF)
 
@@ -718,40 +710,21 @@ static void cmd_devices(Term *t)
             n, with, bridges, without);
 }
 
-/* usbcheck: the USB HID report parser on devices QEMU doesn't have
- * (media keys, five-button mice with a horizontal wheel, pens with tilt),
- * and the virtio-input pen and tablet decoding */
-static void usbcheck_say(void *ctx, const char *line) { tprint((Term *)ctx, line); }
+static void diagnostic_line(void *ctx, const char *line) { tprint((Term *)ctx, line); }
 
 static void cmd_usbcheck(Term *t)
 {
-    int failed = UsbHidSelfCheck(usbcheck_say, t);
-    int vfailed = VirtioInputSelfCheck(usbcheck_say, t);
-    failed = failed < 0 || vfailed < 0 ? -1 : failed + vfailed;
-    tprintf(t, "usbcheck: %s, %d failed", failed ? "done" : "all passed", failed < 0 ? 1 : failed);
+    if (HardwareDiagnosticsRun(NOVA_HWDIAG_USB, diagnostic_line, t) < 0)
+        terr(t, "A hardware diagnostic is already running.");
 }
 
-/* hwcheck: the drivers for the reference laptop's devices QEMU can't
- * show (Phase 21.4), against modelled devices: the HD Audio controller
- * matching and a Realtek ALC257 codec with its headphone jack, the audio
- * DSP's boot (NHLT, SOF firmware, IPC4) on a modelled DSP, and an I2C-HID
- * touchpad; then what the real DSP did at boot.  hwcheck mic [sleep]:
- * SofModelMicrophones, SofModelSleep */
 static void cmd_hwcheck(Term *t, const char *a1, const char *a2)
 {
-    if (a1 && is(a1, "mic")) {                      /* the modelled DSP live, as a recording device */
-        bool sleep = a2 && is(a2, "sleep");
-        int failed = sleep ? SofModelSleep(usbcheck_say, t) : SofModelMicrophones(usbcheck_say, t);
-        tprintf(t, "hwcheck mic%s: %s, %d failed", sleep ? " sleep" : "", failed ? "done" : "all passed", failed);
-        return;
-    }
-    int failed = HdaSelfCheck(usbcheck_say, t);
-    int sfailed = SofSelfCheck(usbcheck_say, t);
-    int ifailed = I2cHidSelfCheck(usbcheck_say, t);
-    failed = failed < 0 || sfailed < 0 || ifailed < 0 ? -1 : failed + sfailed + ifailed;
-    tprintf(t, "     audio DSP on this machine: %s", SofStatus());
-    tprintf(t, "     GPIO controller on this machine: %s", GpioStatus());
-    tprintf(t, "hwcheck: %s, %d failed", failed ? "done" : "all passed", failed < 0 ? 1 : failed);
+    uint32_t operation = NOVA_HWDIAG_HARDWARE;
+    if (a1 && is(a1, "mic"))
+        operation = a2 && is(a2, "sleep") ? NOVA_HWDIAG_MICROPHONES_SLEEP : NOVA_HWDIAG_MICROPHONES;
+    if (HardwareDiagnosticsRun(operation, diagnostic_line, t) < 0)
+        terr(t, "A hardware diagnostic is already running.");
 }
 
 static const char *life_str(UINT32 s, char *buf, int cap)
@@ -2683,15 +2656,49 @@ static GdiColor vt_color(VTermScreen *vs, VTermColor col, bool fg)
     return GDI_C(col.rgb.red, col.rgb.green, col.rgb.blue);
 }
 
+typedef struct {
+    GdiRect client;
+    TerminalPaintWriter *writer;
+} TerminalViewport;
+
+static bool viewport_fits(const TerminalViewport *out)
+{
+    return !out->writer || !out->writer->failed;
+}
+
+static void paint_op(TerminalViewport *out, const NovaWmTerminalOp *op, const char *text)
+{
+    if (out->writer) TerminalWritePaintOp(out->writer, op, text);
+    else TerminalDrawPaintOp(out->client, op, text);
+}
+
+static void paint_mono(TerminalViewport *out, int x, int y, const char *text, int bytes, GdiColor color)
+{
+    if (bytes <= 0) return;
+    NovaWmTerminalOp op = {
+        .x = x, .y = y, .color = color, .kind = NOVA_WM_TERMINAL_MONO, .text_bytes = (uint16_t)bytes,
+    };
+    paint_op(out, &op, text);
+}
+
+static void paint_rect(TerminalViewport *out, uint16_t kind, GdiRect r, GdiColor color)
+{
+    if (r.w <= 0 || r.h <= 0) return;
+    NovaWmTerminalOp op = {
+        .x = r.x, .y = r.y, .width = r.w, .height = r.h, .color = color, .kind = kind,
+    };
+    paint_op(out, &op, NULL);
+}
+
 /* Screen mode: the emulator's cells, runs of one colour at a time */
-static void paint_screen(Term *t, GdiRect c)
+static void paint_screen(TerminalViewport *out, Term *t, GdiRect c)
 {
     Job *j = &t->job;
     int cell = GdiMonoCellW256();
     int x0 = c.x + T_PAD, y = c.y + T_PAD;
     VTermPos cur;
     vterm_state_get_cursorpos(vterm_obtain_state(j->vt), &cur);
-    for (int r = 0; r < j->vt_rows; r++, y += T_LINE_H) {
+    for (int r = 0; r < j->vt_rows && viewport_fits(out); r++, y += T_LINE_H) {
         char run[T_COLS + 1];
         int n = 0, run_col = 0;
         GdiColor run_fg = T_FG;
@@ -2707,11 +2714,12 @@ static void paint_screen(Term *t, GdiRect c)
                 if (bg != T_BG) {
                     int w = cl.width > 1 ? cl.width : 1;
                     int px = x0 + (pos.col * cell) / 256;
-                    GdiFillRect(RECT(px, y, x0 + ((pos.col + w) * cell) / 256 - px, T_LINE_H), bg);
+                    paint_rect(out, NOVA_WM_TERMINAL_BACKGROUND,
+                               RECT(px, y, x0 + ((pos.col + w) * cell) / 256 - px, T_LINE_H), bg);
                 }
             }
             if (n && (end || fg != run_fg)) {
-                GdiTextMonoN(x0 + (run_col * cell) / 256, y, run, n, run_fg);
+                paint_mono(out, x0 + (run_col * cell) / 256, y, run, n, run_fg);
                 n = 0;
             }
             if (end) break;
@@ -2726,7 +2734,7 @@ static void paint_screen(Term *t, GdiRect c)
             if (cur.col >= j->vt_cols) { cur.col = 0; cur.row++; continue; }
             int n = j->vt_cols - cur.col;
             if (n > t->in_len - k) n = t->in_len - k;
-            GdiTextMonoN(x0 + (cur.col * cell) / 256, c.y + T_PAD + cur.row * T_LINE_H, t->input + k, n, T_FG);
+            paint_mono(out, x0 + (cur.col * cell) / 256, c.y + T_PAD + cur.row * T_LINE_H, t->input + k, n, T_FG);
             cur.col += n;
             k += n;
         }
@@ -2734,14 +2742,15 @@ static void paint_screen(Term *t, GdiRect c)
     }
     if (j->vt_cursor && t->w->active && cur.row < j->vt_rows && cur.col < j->vt_cols) {
         int height = (15 * (int)(UmConsoleCursorStyle(j->con) & 0xFF) + 99) / 100;
-        GdiAlphaFill(RECT(x0 + (cur.col * cell) / 256, c.y + T_PAD + cur.row * T_LINE_H + 16 - height,
-                         cell / 256, height), T_FG, 170);
+        paint_rect(out, NOVA_WM_TERMINAL_CURSOR,
+                   RECT(x0 + (cur.col * cell) / 256, c.y + T_PAD + cur.row * T_LINE_H + 16 - height,
+                        cell / 256, height), T_FG);
     }
 }
 
 /* Row @r of the edit area at (x, y): pre's part in its colours, then the
  * typed text, and the cursor */
-static void paint_edit_row(Term *t, const EditArea *e, int r, int x, int y)
+static void paint_edit_row(TerminalViewport *out, Term *t, const EditArea *e, int r, int x, int y)
 {
     int cell = GdiMonoCellW256();
     int a = r * e->cols, b = a + e->cols, end = e->pre_len + t->in_len;
@@ -2751,18 +2760,18 @@ static void paint_edit_row(Term *t, const EditArea *e, int r, int x, int y)
         if (stop > b) stop = b;
         GdiColor fg = k < e->split ? T_PROMPT : k < e->pre_len ? e->fg : T_FG;
         const char *src = k < e->pre_len ? e->pre + k : t->input + (k - e->pre_len);
-        GdiTextMonoN(x + ((k - a) * cell) / 256, y, src, stop - k, fg);
+        paint_mono(out, x + ((k - a) * cell) / 256, y, src, stop - k, fg);
         k = stop;
     }
     if (end / e->cols == r && t->w->active)
-        GdiAlphaFill(RECT(x + ((end % e->cols) * cell) / 256, y + 1, cell / 256, 15), T_FG, 170);
+        paint_rect(out, NOVA_WM_TERMINAL_CURSOR,
+                   RECT(x + ((end % e->cols) * cell) / 256, y + 1, cell / 256, 15), T_FG);
 }
 
-static void term_paint(WND *w)
+static void paint_viewport(TerminalViewport *out, Term *t)
 {
-    Term *t = w->user;
-    GdiRect c = WmClientRect(w);
-    if (t->job.kind == JOB_PROC && t->job.vt) { paint_screen(t, c); return; }
+    GdiRect c = RECT(0, 0, out->client.w, out->client.h);
+    if (t->job.kind == JOB_PROC && t->job.vt) { paint_screen(out, t, c); return; }
     int cell = GdiMonoCellW256();
     int rows = (c.h - 2 * T_PAD) / T_LINE_H;
     if (rows < 1) rows = 1;
@@ -2777,17 +2786,19 @@ static void term_paint(WND *w)
 
     int s0, sc0, s1, sc1;
     bool sel = sel_ordered(t, &s0, &sc0, &s1, &sc1);
-    for (int i = first; i < total && i < first + rows; i++, y += T_LINE_H) {
+    for (int i = first; i < total && i < first + rows && viewport_fits(out); i++, y += T_LINE_H) {
         if (sel && i >= s0 && i <= s1) {           /* the selected cells */
             int a = i == s0 ? sc0 : 0, b = i == s1 ? sc1 : T_COLS;
             char text[T_COLS + RAMFS_PATH_MAX + 8];
             line_text(t, i, text, sizeof(text));
             int n = (int)strlen(text);
             if (i != s1 || b > n) b = n + (i != s1 ? 1 : 0);
-            if (b > a) GdiAlphaFill(RECT(x + (a * cell) / 256, y, ((b - a) * cell) / 256, T_LINE_H), T_PROMPT, 90);
+            if (b > a)
+                paint_rect(out, NOVA_WM_TERMINAL_SELECTION,
+                           RECT(x + (a * cell) / 256, y, ((b - a) * cell) / 256, T_LINE_H), T_PROMPT);
         }
         if (edit && i >= e.base) {
-            paint_edit_row(t, &e, i - e.base, x, y);
+            paint_edit_row(out, t, &e, i - e.base, x, y);
             continue;
         }
         const char *l = t->line[i];
@@ -2795,11 +2806,41 @@ static void term_paint(WND *w)
         int n = (int)strlen(l);
         GdiColor fg = t->kind[i] == K_ERROR ? T_ERR : t->kind[i] == K_DIM ? T_DIM : T_FG;
         if (sp > n) sp = n;
-        if (sp) GdiTextMonoN(x, y, l, sp, T_PROMPT);
-        GdiTextMonoN(x + (sp * cell) / 256, y, l + sp, n - sp, fg);
+        if (sp) paint_mono(out, x, y, l, sp, T_PROMPT);
+        paint_mono(out, x + (sp * cell) / 256, y, l + sp, n - sp, fg);
     }
-    if (t->scroll)
-        GdiTextT(c.x + c.w - 120, c.y + 6, "(scrolled back)", T_DIM);
+    if (t->scroll) {
+        NovaWmTerminalOp op = {
+            .x = c.w - T_SCROLLBACK_LABEL_RIGHT, .y = T_SCROLLBACK_LABEL_TOP,
+            .color = T_DIM, .kind = NOVA_WM_TERMINAL_SCROLLBACK,
+        };
+        paint_op(out, &op, NULL);
+    }
+}
+
+static void term_paint(WND *w)
+{
+    TerminalViewport out = { .client = WmClientRect(w) };
+    paint_viewport(&out, w->user);
+}
+
+bool TerminalIsWindow(const WND *w)
+{
+    return w && w->app == APP_TERMINAL && w->on_paint == term_paint && w->user;
+}
+
+bool TerminalDescribePaint(const WND *w, uint64_t generation, uint32_t scale,
+                           void *buffer, size_t capacity, size_t *written)
+{
+    if (!TerminalIsWindow(w) || !generation || !written || (scale != 1 && scale != 2) ||
+        scale != (uint32_t)GdiScale())
+        return false;
+    TerminalPaintWriter writer;
+    if (!TerminalBeginPaint(&writer, buffer, capacity)) return false;
+
+    TerminalViewport out = { .client = WmClientRect(w), .writer = &writer };
+    paint_viewport(&out, w->user);
+    return TerminalEndPaint(&writer, generation, out.client, scale, written);
 }
 
 static void remember(Term *t, const char *cmd)

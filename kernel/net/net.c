@@ -22,6 +22,11 @@
 #include "../lib/string.h"
 #include "../arch/x86_64/cpu.h"
 #include "../um/um.h"
+#include "../um/um_internal.h"
+#include "../nt/ntapi.h"
+#include "../wm/consent.h"
+#include "../wm/logon.h"
+#include "../../include/nova_tcpip_config.h"
 #include "mbedtls/sha1.h"
 
 #include "lwip/init.h"
@@ -374,114 +379,113 @@ NetOp *NetResolve(const char *host) { return NetResolveEx(host, 0); }
 /* -----------------------------------------------------------------------
  * Ping (ICMP echo over a raw PCB)
  * ----------------------------------------------------------------------- */
-static u8_t ping_recv(void *arg, struct raw_pcb *pcb, struct pbuf *p, const ip_addr_t *addr)
+static UINT16 next_echo_sequence(void)
 {
-    (void)arg; (void)pcb; (void)addr;
-    if (p->tot_len < IP_HLEN + sizeof(struct icmp_echo_hdr)) return 0;
-    struct ip_hdr *iph = (struct ip_hdr *)p->payload;
-    u16_t hlen = IPH_HL_BYTES(iph);
-    struct icmp_echo_hdr echo;
-    if (pbuf_copy_partial(p, &echo, sizeof(echo), hlen) != sizeof(echo)) return 0;
-    if (echo.type != ICMP_ER || echo.id != lwip_htons(PING_ID)) return 0;
+    static UINT16 previous;
+    for (;;) {
+        UINT16 seq = ++previous;
+        bool used = false;
+        for (int i = 0; i < NET_OPS && !used; i++)
+            used = g_ops[i].in_use && g_ops[i].kind == NETOP_PING && g_ops[i].seq == seq;
+        if (!used) return seq;
+    }
+}
 
-    u16_t seq = lwip_ntohs(echo.seqno);
+static u8_t echo_received(struct pbuf *p, const ip_addr_t *address, u16_t offset, u8_t type, int ttl)
+{
+    struct icmp_echo_hdr header;
+    if (pbuf_copy_partial(p, &header, sizeof(header), offset) != sizeof(header) ||
+        header.type != type || header.code || header.id != lwip_htons(PING_ID)) return 0;
+    NetIp from;
+    net_addr_from_lwip(address, &from);
+    UINT16 seq = lwip_ntohs(header.seqno);
+    offset += sizeof(header);
     for (int i = 0; i < NET_OPS; i++) {
         NetOp *op = &g_ops[i];
-        if (op->in_use && !op->released && op->kind == NETOP_PING &&
-            op->state == NET_PENDING && op->seq == seq) {
-            op->rtt_ms = (int)((sched_ticks() - op->started) * 10);
-            op->ttl    = IPH_TTL(iph);
-            net_op_done(op);
-            break;
-        }
+        if (!op->in_use || op->kind != NETOP_PING || op->state != NET_PENDING || op->seq != seq ||
+            op->addr.v6 != from.v6 || memcmp(op->addr.a, from.a, from.v6 ? 16 : 4) ||
+            p->tot_len != offset + op->len) continue;
+
+        if (op->data && pbuf_copy_partial(p, op->data, (u16_t)op->len, offset) != op->len) return 0;
+        op->rtt_ms = (int)((sched_ticks() - op->started) * 10);
+        op->ttl = ttl;
+        net_op_done(op);
+        net_wake();
+        pbuf_free(p);
+        return 1;
     }
-    pbuf_free(p);
-    return 1;                                    /* consumed */
+    return 0;
 }
 
-NetOp *NetPing(UINT32 ip_be, UINT16 seq)
+static u8_t ping_recv(void *arg, struct raw_pcb *pcb, struct pbuf *p, const ip_addr_t *address)
 {
-    net_lock();
-    NetOp *op = net_op_alloc(NETOP_PING);
-    if (!op) { net_unlock(); return NULL; }
-    op->ip = ip_be;
-    memcpy(op->addr.a, &ip_be, 4);
-    op->seq = seq;
-    if (!g_up || !g_ping_pcb) { net_op_fail(op, "Network is not available"); net_unlock(); return op; }
-
-    const u16_t data_len = 32;
-    struct pbuf *p = pbuf_alloc(PBUF_IP, (u16_t)(sizeof(struct icmp_echo_hdr) + data_len), PBUF_RAM);
-    if (!p) { net_op_fail(op, "Out of memory"); net_unlock(); return op; }
-    struct icmp_echo_hdr *e = p->payload;
-    ICMPH_TYPE_SET(e, ICMP_ECHO);
-    ICMPH_CODE_SET(e, 0);
-    e->id = lwip_htons(PING_ID);
-    e->seqno = lwip_htons(seq);
-    e->chksum = 0;
-    UINT8 *d = (UINT8 *)(e + 1);
-    for (u16_t i = 0; i < data_len; i++) d[i] = (UINT8)('a' + i % 23);
-    e->chksum = inet_chksum(e, p->len);
-
-    ip_addr_t dst;
-    ip_addr_set_ip4_u32(&dst, ip_be);
-    op->started = sched_ticks();
-    if (raw_sendto(g_ping_pcb, p, &dst) != ERR_OK) net_op_fail(op, "Send failed");
-    pbuf_free(p);
-    net_unlock();
-    return op;
+    (void)arg; (void)pcb;
+    if (p->len < IP_HLEN) return 0;
+    struct ip_hdr *ip = p->payload;
+    return echo_received(p, address, IPH_HL_BYTES(ip), ICMP_ER, IPH_TTL(ip));
 }
 
-/* ICMPv6 echo replies (other ICMPv6 messages, such as neighbor discovery,
- * are left for lwIP) */
-static u8_t ping6_recv(void *arg, struct raw_pcb *pcb, struct pbuf *p, const ip_addr_t *addr)
+static u8_t ping6_recv(void *arg, struct raw_pcb *pcb, struct pbuf *p, const ip_addr_t *address)
 {
-    (void)arg; (void)pcb; (void)addr;
-    u16_t hlen = (u16_t)ip_current_header_tot_len();
-    struct icmp6_echo_hdr echo;
-    if (pbuf_copy_partial(p, &echo, sizeof(echo), hlen) != sizeof(echo)) return 0;
-    if (echo.type != ICMP6_TYPE_EREP || echo.id != lwip_htons(PING_ID)) return 0;
-    u16_t seq = lwip_ntohs(echo.seqno);
-    for (int i = 0; i < NET_OPS; i++) {
-        NetOp *op = &g_ops[i];
-        if (op->in_use && !op->released && op->kind == NETOP_PING &&
-            op->state == NET_PENDING && op->seq == seq) {
-            op->rtt_ms = (int)((sched_ticks() - op->started) * 10);
-            op->ttl    = IP6H_HOPLIM((struct ip6_hdr *)p->payload);
-            net_op_done(op);
-            break;
-        }
-    }
-    pbuf_free(p);
-    return 1;
+    (void)arg; (void)pcb;
+    if (p->len < IP6_HLEN) return 0;
+    return echo_received(p, address, (u16_t)ip_current_header_tot_len(), ICMP6_TYPE_EREP,
+                         IP6H_HOPLIM((struct ip6_hdr *)p->payload));
 }
 
-NetOp *NetPingAddr(const NetIp *ip, UINT16 seq)
+/* One echo engine serves the legacy developer console and the native
+ * ICMP APIs. Wire sequence values are shared by all requests. */
+static NetOp *send_echo(const NetIp *ip, const UINT8 *payload, UINT32 size, UINT32 timeout_ms,
+                        UINT8 ttl, UINT8 tos, bool return_payload)
 {
-    if (!ip->v6) { UINT32 v; memcpy(&v, ip->a, 4); return NetPing(v, seq); }
     net_lock();
     NetOp *op = net_op_alloc(NETOP_PING);
     if (!op) { net_unlock(); return NULL; }
     op->addr = *ip;
-    op->seq = seq;
-    if (!g_up || !g_ping6_pcb) { net_op_fail(op, "Network is not available"); net_unlock(); return op; }
-    const u16_t data_len = 32;
-    struct pbuf *p = pbuf_alloc(PBUF_IP, (u16_t)(sizeof(struct icmp6_echo_hdr) + data_len), PBUF_RAM);
-    if (!p) { net_op_fail(op, "Out of memory"); net_unlock(); return op; }
-    struct icmp6_echo_hdr *e = p->payload;
-    e->type = ICMP6_TYPE_EREQ;
-    e->code = 0;
-    e->chksum = 0;                               /* (lwIP fills it in: chksum_reqd) */
-    e->id = lwip_htons(PING_ID);
-    e->seqno = lwip_htons(seq);
-    UINT8 *d = (UINT8 *)(e + 1);
-    for (u16_t i = 0; i < data_len; i++) d[i] = (UINT8)('a' + i % 23);
+    if (!ip->v6) memcpy(&op->ip, ip->a, 4);
+    op->seq = next_echo_sequence();
+    op->len = size;
+    struct raw_pcb *pcb = ip->v6 ? g_ping6_pcb : g_ping_pcb;
+    if (!g_up || !pcb) { net_op_fail(op, "Network is not available"); net_unlock(); return op; }
+
+    struct pbuf *packet = pbuf_alloc(PBUF_IP, (u16_t)(sizeof(struct icmp_echo_hdr) + size), PBUF_RAM);
+    if (return_payload && size) op->data = kmalloc(size);
+    if (!packet || (return_payload && size && !op->data)) {
+        if (packet) pbuf_free(packet);
+        net_op_fail(op, "Out of memory");
+        net_unlock();
+        return op;
+    }
+
+    struct icmp_echo_hdr *header = packet->payload;
+    header->type = ip->v6 ? ICMP6_TYPE_EREQ : ICMP_ECHO;
+    header->code = 0;
+    header->id = lwip_htons(PING_ID);
+    header->seqno = lwip_htons(op->seq);
+    header->chksum = 0;
+    if (size) memcpy(header + 1, payload, size);
+    if (!ip->v6) header->chksum = inet_chksum(header, packet->len);
+
     ip_addr_t dst;
     net_addr_to_lwip(ip, &dst);
     op->started = sched_ticks();
-    if (raw_sendto(g_ping6_pcb, p, &dst) != ERR_OK) net_op_fail(op, "Send failed");
-    pbuf_free(p);
+    op->deadline = op->started + (timeout_ms + 9) / 10;
+    u8_t previous_ttl = pcb->ttl, previous_tos = pcb->tos;
+    if (ttl) pcb->ttl = ttl;
+    pcb->tos = tos;
+    if (raw_sendto(pcb, packet, &dst) != ERR_OK) net_op_fail(op, "Send failed");
+    pcb->ttl = previous_ttl;
+    pcb->tos = previous_tos;
+    pbuf_free(packet);
     net_unlock();
     return op;
+}
+
+NetOp *NetPingAddr(const NetIp *ip, UINT16 seq)
+{
+    (void)seq;  /* wire values are allocated by the kernel for every client */
+    static const UINT8 data[] = "abcdefghijklmnopqrstuvwabcdefghi";
+    return send_echo(ip, data, sizeof(data) - 1, PING_TIMEOUT * 10, 0, 0, false);
 }
 
 void NetRelease(NetOp *op)
@@ -930,7 +934,9 @@ int NetDhcp6Release(void)
     bool had = d && dhcp6_bound(d);
     UINT32 before = d ? d->releases : 0;
     dhcp6_release(&g_netif);
-    int r = !had ? -1 : (dhcp6_wait(released, before, 2000) && d->releases != before) ? 1 : 0;
+    bool reply = had && dhcp6_wait(released, before, 2000);
+    d = netif_dhcp6_data(&g_netif);
+    int r = !had ? -1 : (reply && d && d->releases != before) ? 1 : 0;
     dhcp6_announce();
     net_unlock();
     return r;
@@ -963,7 +969,7 @@ static void check_timeouts(void)
     for (int i = 0; i < NET_OPS; i++) {
         NetOp *op = &g_ops[i];
         if (!op->in_use || op->state != NET_PENDING) continue;
-        if (op->kind == NETOP_PING && now - op->started > PING_TIMEOUT)
+        if (op->kind == NETOP_PING && now >= op->deadline)
             net_op_fail(op, "Request timed out");
     }
 }
@@ -1230,23 +1236,28 @@ static void put_ip(const char *name, UINT32 ip_be)
     um_registry_set_sz(TCPIP_KEY, name, s);
 }
 
+static const char *normalize_config(NetConfig *n)
+{
+    if (n->manual_ip) {
+        if (!n->ip || (n->ip & 0xFF) == 127 || (n->ip & 0xF0) >= 0xE0) return "The IP address is not valid.";
+        if (!mask_ok(n->mask)) return "The subnet mask is not valid.";
+        if ((n->ip & ~n->mask) == 0 || (n->ip | n->mask) == 0xFFFFFFFFu)
+            return "The IP address is the subnet's own address or its broadcast address.";
+        if (n->gw && ((n->gw ^ n->ip) & n->mask)) return "The gateway is not in the address's subnet.";
+        if (n->gw == n->ip) return "The gateway is the address itself.";
+    } else {
+        n->ip = n->mask = n->gw = 0;
+    }
+    if (n->manual_dns && !n->dns[0]) { n->dns[0] = n->dns[1]; n->dns[1] = 0; }
+    if (!n->dns[0]) n->manual_dns = false;
+    if (!n->manual_dns) n->dns[0] = n->dns[1] = 0;
+    return NULL;
+}
+
 bool NetSetConfig(const NetConfig *c, char *err, int cap)
 {
     NetConfig n = *c;
-    const char *bad = NULL;
-    if (n.manual_ip) {
-        if (!n.ip || (n.ip & 0xFF) == 127 || (n.ip & 0xF0) >= 0xE0) bad = "The IP address is not valid.";
-        else if (!mask_ok(n.mask)) bad = "The subnet mask is not valid.";
-        else if ((n.ip & ~n.mask) == 0 || (n.ip | n.mask) == 0xFFFFFFFFu)
-            bad = "The IP address is the subnet's own address or its broadcast address.";
-        else if (n.gw && ((n.gw ^ n.ip) & n.mask)) bad = "The gateway is not in the address's subnet.";
-        else if (n.gw == n.ip) bad = "The gateway is the address itself.";
-    } else {
-        n.ip = n.mask = n.gw = 0;
-    }
-    if (!bad && n.manual_dns && !n.dns[0]) { n.dns[0] = n.dns[1]; n.dns[1] = 0; }
-    if (!bad && n.manual_dns && !n.dns[0]) n.manual_dns = false;   /* both blank: automatic */
-    if (!n.manual_dns) n.dns[0] = n.dns[1] = 0;
+    const char *bad = normalize_config(&n);
     if (bad) {
         if (err && cap) ksnprintf(err, cap, "%s", bad);
         return false;
@@ -1273,6 +1284,209 @@ bool NetSetConfig(const NetConfig *c, char *err, int cap)
     um_registry_set_sz(TCPIP_KEY, "NameServer", d);
     if (err && cap) err[0] = '\0';
     return true;
+}
+
+static NT_DRIVER_OBJECT g_tcpip_driver;
+static NtDriver g_tcpip_transport = { .obj = &g_tcpip_driver, .started = true };
+static UINT32 g_dhcp6_command;
+
+static bool tcpip_interactive_session(void)
+{
+    const UmProcess *caller = UmCurrent();
+    return caller && caller->session && caller->session == um_session_rid() && !LogonActive() && !ConsentActive();
+}
+
+static NT_STATUS tcpip_echo(NT_IRP *irp, const NT_IO_STACK_LOCATION *stack)
+{
+    UINT32 input = stack->Parameters.DeviceIoControl.InputBufferLength;
+    UINT32 header = offsetof(NovaTcpipEchoRequest, payload);
+    NovaTcpipEchoRequest *request = irp->AssociatedIrp.SystemBuffer;
+    if (!request || input < header || stack->Parameters.DeviceIoControl.OutputBufferLength != sizeof(NovaTcpipEchoReply))
+        return STATUS_INVALID_PARAMETER;
+    if ((request->family != 4 && request->family != 6) || request->size > NOVA_ICMP_PAYLOAD_MAX ||
+        input != header + request->size || !request->timeout_ms || request->timeout_ms > NOVA_ICMP_TIMEOUT_MAX ||
+        request->reserved[0] || request->reserved[1]) return STATUS_INVALID_PARAMETER;
+
+    NetIp address = { .v6 = request->family == 6 };
+    memcpy(address.a, request->address, sizeof(address.a));
+    static const UINT8 zero[16];
+    if (!memcmp(address.a, zero, address.v6 ? 16 : 4) || (address.v6 && address.a[0] == 0xff) ||
+        (!address.v6 && address.a[0] >= 224)) return STATUS_INVALID_PARAMETER;
+    if (request->scope) {
+        NetStatus state;
+        NetGetStatus(&state);
+        if (!address.v6 || request->scope != state.if_index) return STATUS_INVALID_PARAMETER;
+    }
+
+    NetOp *op = send_echo(&address, request->payload, request->size, request->timeout_ms,
+                          request->ttl, request->tos, true);
+    if (!op) return NT_STATUS_DEVICE_BUSY;
+    int state;
+    for (;;) {
+        UINT32 generation = net_gen();
+        state = __atomic_load_n(&op->state, __ATOMIC_ACQUIRE);
+        UINT64 now = sched_ticks();
+        if (state != NET_PENDING || now >= op->deadline) break;
+        net_wait_ticks(generation, op->deadline - now);
+    }
+    NovaTcpipEchoReply *reply = irp->AssociatedIrp.SystemBuffer;
+    memset(reply, 0, sizeof(*reply));
+    if (state == NET_DONE) {
+        reply->status = NOVA_ICMP_SUCCESS;
+        reply->round_trip_ms = (UINT32)op->rtt_ms;
+        reply->ttl = (UINT32)op->ttl;
+        reply->size = op->len;
+        if (op->len) memcpy(reply->payload, op->data, op->len);
+    } else {
+        reply->status = state == NET_PENDING || !strcmp(op->error, "Request timed out.") ?
+                        NOVA_ICMP_TIMED_OUT : NOVA_ICMP_FAILED;
+    }
+    NetRelease(op);
+    irp->IoStatus.Information = sizeof(*reply);
+    return STATUS_SUCCESS;
+}
+
+static NT_STATUS tcpip_dhcp6_control(NT_IRP *irp, const NT_IO_STACK_LOCATION *stack)
+{
+    UINT32 code = stack->Parameters.DeviceIoControl.IoControlCode;
+    UINT32 output = stack->Parameters.DeviceIoControl.OutputBufferLength;
+    void *buffer = irp->AssociatedIrp.SystemBuffer;
+    if (stack->Parameters.DeviceIoControl.InputBufferLength || !buffer) return STATUS_INVALID_PARAMETER;
+
+    DesktopLock();
+    bool allowed = tcpip_interactive_session() && um_caller_rid() == um_session_rid();
+    DesktopUnlock();
+    if (!allowed) return STATUS_ACCESS_DENIED;
+
+    if (code == NOVA_TCPIP_DHCP6_QUERY) {
+        if (output != sizeof(NovaTcpipDhcp6Lease)) return STATUS_INVALID_PARAMETER;
+        NetStatus state;
+        NetGetStatus(&state);
+        UINT32 remaining = state.dhcp6_valid;
+        if (remaining != UINT32_MAX) remaining = remaining > state.dhcp6_age ? remaining - state.dhcp6_age : 0;
+        *(NovaTcpipDhcp6Lease *)buffer = (NovaTcpipDhcp6Lease){
+            .bound = state.dhcp6, .remaining = remaining, .t1 = state.dhcp6_t1, .t2 = state.dhcp6_t2,
+        };
+    } else {
+        if (output != sizeof(INT32)) return STATUS_INVALID_PARAMETER;
+        if (__atomic_exchange_n(&g_dhcp6_command, 1, __ATOMIC_ACQUIRE)) return NT_STATUS_DEVICE_BUSY;
+        /* Network waits can take seconds. The desktop and other network
+         * clients keep running while the existing DHCP client waits. */
+        *(INT32 *)buffer = code == NOVA_TCPIP_DHCP6_RELEASE ? NetDhcp6Release() : NetDhcp6Renew();
+        __atomic_store_n(&g_dhcp6_command, 0, __ATOMIC_RELEASE);
+    }
+    irp->IoStatus.Information = output;
+    return STATUS_SUCCESS;
+}
+
+/* The network service owns config validation, live reconfiguration and
+ * persistence. None of those operations depend on a desktop process. */
+static NT_STATUS tcpip_control(NT_IRP *irp, const NT_IO_STACK_LOCATION *stack)
+{
+    if (!tcpip_interactive_session()) return STATUS_ACCESS_DENIED;
+
+    UINT32 input = stack->Parameters.DeviceIoControl.InputBufferLength;
+    UINT32 output = stack->Parameters.DeviceIoControl.OutputBufferLength;
+    UINT32 code = stack->Parameters.DeviceIoControl.IoControlCode;
+    void *buffer = irp->AssociatedIrp.SystemBuffer;
+    if (code == NOVA_TCPIP_QUERY) {
+        if (input || output != sizeof(NovaTcpipStatus) || !buffer) return STATUS_INVALID_PARAMETER;
+        net_lock();
+        if (g_nic == &g_none || !g_nic->present()) {
+            net_unlock();
+            return NT_STATUS_DEVICE_NOT_READY;
+        }
+        *(NovaTcpipStatus *)buffer = (NovaTcpipStatus){
+            .saved = {
+                .manual_ip = g_cfg.manual_ip, .ip = g_cfg.ip, .mask = g_cfg.mask,
+                .gateway = g_cfg.gw, .dns = {g_cfg.dns[0], g_cfg.dns[1]},
+            },
+            .live_ip = ip4_addr_get_u32(netif_ip4_addr(&g_netif)),
+            .live_mask = ip4_addr_get_u32(netif_ip4_netmask(&g_netif)),
+            .live_gateway = ip4_addr_get_u32(netif_ip4_gw(&g_netif)),
+        };
+        net_unlock();
+        irp->IoStatus.Information = sizeof(NovaTcpipStatus);
+        return STATUS_SUCCESS;
+    }
+    if (code != NOVA_TCPIP_VALIDATE && code != NOVA_TCPIP_APPLY) return STATUS_INVALID_DEVICE_REQUEST;
+    if (!buffer || input != sizeof(NovaTcpipSettings) ||
+        output != (code == NOVA_TCPIP_VALIDATE ? sizeof(NovaTcpipValidation) : 0))
+        return STATUS_INVALID_PARAMETER;
+    const NovaTcpipSettings *requested = buffer;
+    if (requested->manual_ip > 1) return STATUS_INVALID_PARAMETER;
+    NetConfig config = {
+        .manual_ip = requested->manual_ip, .ip = requested->ip, .mask = requested->mask,
+        .gw = requested->gateway, .manual_dns = requested->dns[0] || requested->dns[1],
+        .dns = {requested->dns[0], requested->dns[1]},
+    };
+    if (code == NOVA_TCPIP_VALIDATE) {
+        const char *bad = normalize_config(&config);
+        NovaTcpipValidation *result = buffer;
+        *result = (NovaTcpipValidation){0};
+        if (bad) ksnprintf(result->error, sizeof(result->error), "%s", bad);
+        irp->IoStatus.Information = sizeof(*result);
+        return STATUS_SUCCESS;
+    }
+    if (!um_caller_is_admin()) return STATUS_ACCESS_DENIED;
+    if (g_nic == &g_none || !g_nic->present()) return NT_STATUS_DEVICE_NOT_READY;
+    return NetSetConfig(&config, NULL, 0) ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+}
+
+static NT_API NT_STATUS tcpip_dispatch(NT_DEVICE_OBJECT *device, NT_IRP *irp)
+{
+    (void)device;
+    const NT_IO_STACK_LOCATION *stack = NtIrpCurrentStack(irp);
+    NT_STATUS status = STATUS_INVALID_DEVICE_REQUEST;
+    irp->IoStatus.Information = 0;
+    switch (stack->MajorFunction) {
+    case NT_IRP_MJ_CREATE:
+    case NT_IRP_MJ_CLEANUP:
+    case NT_IRP_MJ_CLOSE:
+        status = STATUS_SUCCESS;
+        break;
+    case NT_IRP_MJ_DEVICE_CONTROL: {
+        UINT32 code = stack->Parameters.DeviceIoControl.IoControlCode;
+        if (code == NOVA_TCPIP_ICMP_ECHO) status = tcpip_echo(irp, stack);
+        else if (code == NOVA_TCPIP_DHCP6_QUERY || code == NOVA_TCPIP_DHCP6_RELEASE || code == NOVA_TCPIP_DHCP6_RENEW)
+            status = tcpip_dhcp6_control(irp, stack);
+        else {
+            DesktopLock();
+            status = tcpip_control(irp, stack);
+            DesktopUnlock();
+        }
+        break;
+    }
+    }
+    irp->IoStatus.Status = status;
+    nt_IofCompleteRequest(irp, 0);
+    return status;
+}
+
+void NetConfigDeviceInit(void)
+{
+    static NT_WCHAR nt_path[] = u"\\Device\\NovaTcpip";
+    static NT_WCHAR dos_path[] = u"\\DosDevices\\NovaTcpip";
+    NT_UNICODE_STRING name = { sizeof(nt_path) - sizeof(NT_WCHAR), sizeof(nt_path), nt_path };
+    NT_UNICODE_STRING link = { sizeof(dos_path) - sizeof(NT_WCHAR), sizeof(dos_path), dos_path };
+    NT_DEVICE_OBJECT *device;
+    g_tcpip_driver.Type = 4;
+    g_tcpip_driver.Size = sizeof(g_tcpip_driver);
+    if (!NT_SUCCESS(nt_IoCreateDevice(&g_tcpip_driver, 0, &name, NT_FILE_DEVICE_UNKNOWN, 0, 0, &device))) {
+        kprintf("[NET] Could not register the TCP/IP settings device\n");
+        return;
+    }
+    if (!NT_SUCCESS(nt_IoCreateSymbolicLink(&link, &name))) {
+        nt_IoDeleteDevice(device);
+        kprintf("[NET] Could not publish the TCP/IP settings device name\n");
+        return;
+    }
+    NtIoAddDriver(&g_tcpip_transport);
+    g_tcpip_driver.MajorFunction[NT_IRP_MJ_CREATE] = tcpip_dispatch;
+    g_tcpip_driver.MajorFunction[NT_IRP_MJ_CLEANUP] = tcpip_dispatch;
+    g_tcpip_driver.MajorFunction[NT_IRP_MJ_CLOSE] = tcpip_dispatch;
+    g_tcpip_driver.MajorFunction[NT_IRP_MJ_DEVICE_CONTROL] = tcpip_dispatch;
+    device->Flags &= ~NT_DO_DEVICE_INITIALIZING;
 }
 
 static UINT32 get_ip(const char *name)

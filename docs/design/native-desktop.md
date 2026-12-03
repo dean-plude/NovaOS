@@ -2,11 +2,26 @@
 
 The default desktop theme, **Aurora**, adapts a user-supplied HTML
 prototype, kept unchanged as a design reference in
-[novaos-2030-reference.html](novaos-2030-reference.html). NovaOS does not
-run the prototype: the desktop is drawn natively by the kernel's window
-manager and software GDI (`kernel/wm/desktop.c`, `kernel/wm/aurora_workspace.h`,
-`kernel/wm/wm.c`), and none of the prototype's remote scripts, fonts,
-images or API calls are loaded.
+[novaos-2030-reference.html](novaos-2030-reference.html). NovaOS implements
+the design with its own GDI renderer and local assets.
+
+## Rendering and window management
+
+On supported outputs, the signed-in desktop is composed by the protected
+`nova-wm.exe` process in Ring 3. It draws wallpaper, window frames, client
+surfaces and shell overlays using the shared raster and paint code. Native
+apps provide bounded paint data and assets for the current scene. The
+kernel validates the frame and owns the scanout, presentation and cursor.
+On VirtIO, an upload that requires a display fence is acknowledged after
+the backend confirms it.
+
+The window broker checks session, window identity and current state before
+applying the peer's ordinary geometry and focus decisions. Some lifecycle
+and window-family operations still use kernel policy. The kernel handles
+boot, sign-in, consent and compositor recovery. The native compositor
+also supplies compatibility for scenes or outputs outside the current
+Ring 3 path. The migration status lists the remaining work and the
+verified rendering profiles. [Ring 3 migration status](../WM_RING3_MIGRATION_STATUS.md)
 
 ## From prototype to native code
 

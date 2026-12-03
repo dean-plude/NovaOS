@@ -14,14 +14,13 @@
 #pragma once
 
 #include "../include/types.h"
-#include "../hal/framebuffer.h"
 
 /* -----------------------------------------------------------------------
  * Colors — 0x00BBGGRR (same layout as FB_COLOR)
  * ----------------------------------------------------------------------- */
 typedef UINT32 GdiColor;
 
-#define GDI_C(r,g,b)    FB_COLOR((r),(g),(b))
+#define GDI_C(r,g,b)    ((GdiColor)(((UINT32)(b) << 16) | ((UINT32)(g) << 8) | (r)))
 #define GDI_R(c)        ((UINT32)(c) & 0xFFu)
 #define GDI_G(c)        (((UINT32)(c) >>  8) & 0xFFu)
 #define GDI_B(c)        (((UINT32)(c) >> 16) & 0xFFu)
@@ -47,6 +46,7 @@ bool GdiInitialize(void);
 /* The display mode changed: re-read the surface, resize the back buffer
  * (its contents are lost: redraw everything). */
 bool GdiDisplayChanged(void);
+bool GdiHasBackBuffer(void);
 
 int  GdiScreenW(void);     /* logical size */
 int  GdiScreenH(void);
@@ -88,6 +88,11 @@ int     GdiMonitorDpi(int i);
  * it lands on the page off screen: anything drawn straight to the screen
  * after it (the pointer) goes there too, and GdiFlip() shows the page. */
 void GdiPresent(void);
+#ifdef NOVA_WM_SCENE_TEST
+/* A RAM-backed VirtIO scene succeeds only after its synchronous upload. */
+struct VgpuSceneOutput;
+bool GdiPresentScene(const struct VgpuSceneOutput *expected);
+#endif
 void GdiFlip(void);
 
 /* Clip all drawing to a logical rectangle (e.g. a window's client area). */

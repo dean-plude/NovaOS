@@ -1,48 +1,29 @@
 /*
- * uxtheme.dll — visual styles.  NovaOS draws its controls in one built-in
- * look and has no theme files, so the classic path is what programs take:
- * no theme is active, OpenThemeData finds no theme data, and drawing with
- * a theme fails, which sends programs to their own (GDI) drawing.
+ * uxtheme.dll — auxiliary APIs and buffered painting.
  *
  * Buffered painting is real: BeginBufferedPaint hands out a memory DC the
  * size of the target rectangle and EndBufferedPaint copies it to the
  * target, as programs that paint without flicker expect.  Buffered
  * animations never run (programs then paint the final state).
  */
-#include <windows.h>
-
 #define UXAPI __declspec(dllexport)
+#include <nova_uxtheme.h>
 #define E_NOTIMPL_   ((HRESULT)0x80004001L)
 #define E_HANDLE_    ((HRESULT)0x80070006L)
 #define E_INVALIDARG_ ((HRESULT)0x80070057L)
-#define ERROR_NOT_FOUND_ 1168
-
-typedef HANDLE HTHEME;
 
 #define PRF_CLIENT_ 4
 #define OBJ_FONT_   6
-BOOL WINAPI OffsetViewportOrgEx(HDC h, int x, int y, LPPOINT old);
+#define DTPB_WINDOWDC_ 0x00000001u
+#define DTPB_USECTLCOLORSTATIC_ 0x00000002u
+#define DTPB_USEERASEBKGND_ 0x00000004u
 
-UXAPI BOOL WINAPI IsThemeActive(void) { return FALSE; }
-UXAPI BOOL WINAPI IsAppThemed(void) { return FALSE; }
+/* Internal typed accessors resolve only the theme's global SysMetrics class. */
+HRESULT UxthemeGetSysInt(HTHEME theme, int id, int *out);
+HRESULT UxthemeGetSysBool(HTHEME theme, int id, BOOL *out);
+
 UXAPI BOOL WINAPI IsCompositionActive(void) { return FALSE; }
-UXAPI DWORD WINAPI GetThemeAppProperties(void) { return 0; }
-UXAPI void WINAPI SetThemeAppProperties(DWORD flags) { (void)flags; }
-UXAPI BOOL WINAPI IsThemePartDefined(HTHEME t, int part, int state) { (void)t; (void)part; (void)state; return FALSE; }
 UXAPI BOOL WINAPI IsThemeDialogTextureEnabled(HWND w) { (void)w; return FALSE; }
-UXAPI BOOL WINAPI IsThemeBackgroundPartiallyTransparent(HTHEME t, int part, int state)
-{ (void)t; (void)part; (void)state; return FALSE; }
-
-UXAPI HTHEME WINAPI OpenThemeData(HWND w, LPCWSTR classes)
-{
-    (void)w; (void)classes;
-    SetLastError(ERROR_NOT_FOUND_);
-    return 0;
-}
-UXAPI HTHEME WINAPI OpenThemeDataEx(HWND w, LPCWSTR classes, DWORD flags) { (void)flags; return OpenThemeData(w, classes); }
-UXAPI HTHEME WINAPI OpenThemeDataForDpi(HWND w, LPCWSTR classes, UINT dpi) { (void)dpi; return OpenThemeData(w, classes); }
-UXAPI HTHEME WINAPI GetWindowTheme(HWND w) { (void)w; return 0; }
-UXAPI HRESULT WINAPI CloseThemeData(HTHEME t) { (void)t; return S_OK; }
 
 /* the theme's animation and timing function data (XAML's theme transitions
  * read their storyboards' timings and stagger here): with no theme there is
@@ -54,102 +35,118 @@ UXAPI HRESULT WINAPI GetThemeAnimationTransform(HTHEME t, int board, int target,
 UXAPI HRESULT WINAPI GetThemeTimingFunction(HTHEME t, int id, void *v, DWORD n, DWORD *out)
 { (void)t; (void)id; (void)v; (void)n; if (out) *out = 0; return E_HANDLE_; }
 
-UXAPI HRESULT WINAPI SetWindowTheme(HWND w, LPCWSTR app, LPCWSTR idlist) { (void)w; (void)app; (void)idlist; return S_OK; }
 UXAPI HRESULT WINAPI SetWindowThemeAttribute(HWND w, int type, PVOID attr, DWORD n)
-{ (void)w; (void)type; (void)attr; (void)n; return S_OK; }
-UXAPI HRESULT WINAPI EnableThemeDialogTexture(HWND w, DWORD flags) { (void)w; (void)flags; return S_OK; }
-UXAPI HRESULT WINAPI EnableTheming(BOOL on) { (void)on; return S_OK; }
+{ (void)w; (void)type; (void)attr; (void)n; return E_NOTIMPL_; }
+UXAPI HRESULT WINAPI EnableThemeDialogTexture(HWND w, DWORD flags) { (void)w; (void)flags; return E_NOTIMPL_; }
 
-/* Drawing with a theme: there is none */
-UXAPI HRESULT WINAPI DrawThemeBackground(HTHEME t, HDC dc, int part, int state, const RECT *r, const RECT *clip)
-{ (void)t; (void)dc; (void)part; (void)state; (void)r; (void)clip; return E_HANDLE_; }
-UXAPI HRESULT WINAPI DrawThemeBackgroundEx(HTHEME t, HDC dc, int part, int state, const RECT *r, const void *opts)
-{ (void)t; (void)dc; (void)part; (void)state; (void)r; (void)opts; return E_HANDLE_; }
 UXAPI HRESULT WINAPI DrawThemeEdge(HTHEME t, HDC dc, int part, int state, const RECT *r, UINT edge, UINT flags, RECT *content)
 { (void)t; (void)part; (void)state; (void)content; return DrawEdge(dc, (RECT *)r, edge, flags) ? S_OK : E_HANDLE_; }
 UXAPI HRESULT WINAPI DrawThemeIcon(HTHEME t, HDC dc, int part, int state, const RECT *r, HANDLE il, int i)
-{ (void)t; (void)dc; (void)part; (void)state; (void)r; (void)il; (void)i; return E_HANDLE_; }
-UXAPI HRESULT WINAPI DrawThemeText(HTHEME t, HDC dc, int part, int state, LPCWSTR s, int n, DWORD flags, DWORD flags2, const RECT *r)
-{ (void)t; (void)dc; (void)part; (void)state; (void)s; (void)n; (void)flags; (void)flags2; (void)r; return E_HANDLE_; }
-UXAPI HRESULT WINAPI DrawThemeTextEx(HTHEME t, HDC dc, int part, int state, LPCWSTR s, int n, DWORD flags, RECT *r, const void *opts)
-{ (void)t; (void)dc; (void)part; (void)state; (void)s; (void)n; (void)flags; (void)r; (void)opts; return E_HANDLE_; }
-
-/* The parent's background behind a control: ask the parent to paint it */
-UXAPI HRESULT WINAPI DrawThemeParentBackground(HWND w, HDC dc, const RECT *r)
 {
-    (void)r;
+    typedef BOOL (WINAPI *ImageListGetIconSizeFn)(HANDLE, int *, int *);
+    typedef BOOL (WINAPI *ImageListDrawFn)(HANDLE, int, HDC, int, int, UINT);
+    if (!t || !dc || !r || !il || i < 0 || r->right < r->left || r->bottom < r->top)
+        return E_INVALIDARG_;
+    if (!IsThemePartDefined(t, part, state)) return E_HANDLE_;
+
+    /* A HIMAGELIST is owned by COMCTL32. Resolve its exported drawing API at
+     * runtime to avoid a static UXTheme <-> COMCTL32 import cycle. */
+    HMODULE comctl = GetModuleHandleW(L"comctl32.dll");
+    ImageListGetIconSizeFn get_size = comctl ? (void *)GetProcAddress(comctl, "ImageList_GetIconSize") : NULL;
+    ImageListDrawFn draw = comctl ? (void *)GetProcAddress(comctl, "ImageList_Draw") : NULL;
+    if (!get_size || !draw) return E_HANDLE_;
+    int width = 0, height = 0;
+    if (!get_size(il, &width, &height) || width <= 0 || height <= 0) return E_HANDLE_;
+
+    int x = r->left + ((r->right - r->left) - width) / 2;
+    int y = r->top + ((r->bottom - r->top) - height) / 2;
+    int saved = SaveDC(dc);
+    if (!saved) return E_HANDLE_;
+    IntersectClipRect(dc, r->left, r->top, r->right, r->bottom);
+    BOOL painted = draw(il, i, dc, x, y, 0x00000001u /* ILD_TRANSPARENT */);
+    RestoreDC(dc, saved);
+    return painted ? S_OK : E_HANDLE_;
+}
+
+/* Paint the corresponding parent area in child-DC coordinates. */
+UXAPI HRESULT WINAPI DrawThemeParentBackgroundEx(HWND w, HDC dc, DWORD flags, const RECT *r)
+{
+    const DWORD valid = DTPB_WINDOWDC_ | DTPB_USECTLCOLORSTATIC_ | DTPB_USEERASEBKGND_;
+    if (!w || !dc || (flags & ~valid)) return E_INVALIDARG_;
     HWND parent = GetParent(w);
-    if (!parent) return S_OK;
+    if (!parent) return S_FALSE;
+
+    RECT area;
+    if (r) area = *r;
+    else if (!GetClientRect(w, &area)) return E_HANDLE_;
+    if (area.right <= area.left || area.bottom <= area.top) return S_OK;
+
+    RECT dc_area = area;
     POINT pt = { 0, 0 };
-    MapWindowPoints(w, parent, &pt, 1);
+    if (flags & DTPB_WINDOWDC_) {
+        RECT wr;
+        POINT client_origin = { 0, 0 };
+        if (!GetWindowRect(w, &wr)) return E_HANDLE_;
+        MapWindowPoints(w, NULL, &client_origin, 1);
+        dc_area.left += client_origin.x - wr.left;
+        dc_area.right += client_origin.x - wr.left;
+        dc_area.top += client_origin.y - wr.top;
+        dc_area.bottom += client_origin.y - wr.top;
+        pt.x = wr.left;
+        pt.y = wr.top;
+        MapWindowPoints(NULL, parent, &pt, 1);
+    } else MapWindowPoints(w, parent, &pt, 1);
+
+    int saved = SaveDC(dc);
+    if (!saved) return E_HANDLE_;
+    IntersectClipRect(dc, dc_area.left, dc_area.top, dc_area.right, dc_area.bottom);
+
+    if (flags & DTPB_USECTLCOLORSTATIC_) {
+        HBRUSH brush = (HBRUSH)SendMessageW(parent, WM_CTLCOLORSTATIC,
+                                             (WPARAM)dc, (LPARAM)w);
+        if (!brush) brush = GetSysColorBrush(COLOR_BTNFACE);
+        FillRect(dc, &dc_area, brush);
+    }
+
     POINT old;
     OffsetViewportOrgEx(dc, -pt.x, -pt.y, &old);
-    SendMessageW(parent, WM_ERASEBKGND, (WPARAM)dc, 0);
-    SendMessageW(parent, WM_PRINTCLIENT, (WPARAM)dc, PRF_CLIENT_);
+    LRESULT erased = 0;
+    if (!(flags & (DTPB_USECTLCOLORSTATIC_ | DTPB_USEERASEBKGND_)))
+        erased = SendMessageW(parent, WM_ERASEBKGND, (WPARAM)dc, 0);
+    else if (flags & DTPB_USEERASEBKGND_)
+        erased = SendMessageW(parent, WM_ERASEBKGND, (WPARAM)dc, 0);
+    LRESULT printed = 0;
+    if (!(flags & DTPB_USEERASEBKGND_) || !erased)
+        printed = SendMessageW(parent, WM_PRINTCLIENT, (WPARAM)dc, PRF_CLIENT_);
     SetViewportOrgEx(dc, old.x, old.y, NULL);
+    RestoreDC(dc, saved);
+    if (flags == 0 && !printed) return S_FALSE;
     return S_OK;
 }
-UXAPI HRESULT WINAPI DrawThemeParentBackgroundEx(HWND w, HDC dc, DWORD flags, const RECT *r)
-{ (void)flags; return DrawThemeParentBackground(w, dc, r); }
+UXAPI HRESULT WINAPI DrawThemeParentBackground(HWND w, HDC dc, const RECT *r)
+{ return DrawThemeParentBackgroundEx(w, dc, 0, r); }
 
-/* Theme metrics and properties: not found */
-UXAPI HRESULT WINAPI GetThemeBackgroundContentRect(HTHEME t, HDC dc, int part, int state, const RECT *bounds, RECT *content)
-{ (void)t; (void)dc; (void)part; (void)state; if (content && bounds) *content = *bounds; return E_HANDLE_; }
-UXAPI HRESULT WINAPI GetThemeBackgroundExtent(HTHEME t, HDC dc, int part, int state, const RECT *content, RECT *extent)
-{ (void)t; (void)dc; (void)part; (void)state; if (content && extent) *extent = *content; return E_HANDLE_; }
-UXAPI HRESULT WINAPI GetThemeBackgroundRegion(HTHEME t, HDC dc, int part, int state, const RECT *r, HRGN *rgn)
-{ (void)t; (void)dc; (void)part; (void)state; (void)r; if (rgn) *rgn = 0; return E_HANDLE_; }
-UXAPI HRESULT WINAPI GetThemePartSize(HTHEME t, HDC dc, int part, int state, const RECT *r, int esize, SIZE *sz)
-{ (void)t; (void)dc; (void)part; (void)state; (void)r; (void)esize; if (sz) sz->cx = sz->cy = 0; return E_HANDLE_; }
-UXAPI HRESULT WINAPI GetThemeTextExtent(HTHEME t, HDC dc, int part, int state, LPCWSTR s, int n, DWORD flags, const RECT *bound, RECT *ext)
-{ (void)t; (void)dc; (void)part; (void)state; (void)s; (void)n; (void)flags; (void)bound; (void)ext; return E_HANDLE_; }
-UXAPI HRESULT WINAPI GetThemeTextMetrics(HTHEME t, HDC dc, int part, int state, TEXTMETRICW *tm)
-{ (void)t; (void)dc; (void)part; (void)state; (void)tm; return E_HANDLE_; }
-UXAPI HRESULT WINAPI GetThemeFont(HTHEME t, HDC dc, int part, int state, int prop, LOGFONTW *lf)
-{ (void)t; (void)dc; (void)part; (void)state; (void)prop; (void)lf; return E_HANDLE_; }
 UXAPI HRESULT WINAPI GetThemeSysFont(HTHEME t, int id, LOGFONTW *lf)
 {
-    (void)t; (void)id;
     if (!lf) return E_INVALIDARG_;
+    if (t && SUCCEEDED(GetThemeFont(t, NULL, 0, 0, id, lf))) return S_OK;
     if (!GetObjectW(GetStockObject(DEFAULT_GUI_FONT), sizeof(*lf), lf)) return E_HANDLE_;
     return S_OK;
 }
-UXAPI HRESULT WINAPI GetThemeColor(HTHEME t, int part, int state, int prop, COLORREF *c)
-{ (void)t; (void)part; (void)state; (void)prop; (void)c; return E_HANDLE_; }
 UXAPI COLORREF WINAPI GetThemeSysColor(HTHEME t, int id) { (void)t; return GetSysColor(id); }
 UXAPI HBRUSH WINAPI GetThemeSysColorBrush(HTHEME t, int id) { (void)t; return GetSysColorBrush(id); }
 UXAPI int WINAPI GetThemeSysSize(HTHEME t, int id) { (void)t; return GetSystemMetrics(id); }
-UXAPI BOOL WINAPI GetThemeSysBool(HTHEME t, int id) { (void)t; (void)id; return FALSE; }
-UXAPI HRESULT WINAPI GetThemeSysInt(HTHEME t, int id, int *v) { (void)t; (void)id; (void)v; return E_HANDLE_; }
-UXAPI HRESULT WINAPI GetThemeInt(HTHEME t, int part, int state, int prop, int *v)
-{ (void)t; (void)part; (void)state; (void)prop; (void)v; return E_HANDLE_; }
-UXAPI HRESULT WINAPI GetThemeBool(HTHEME t, int part, int state, int prop, BOOL *v)
-{ (void)t; (void)part; (void)state; (void)prop; (void)v; return E_HANDLE_; }
-UXAPI HRESULT WINAPI GetThemeEnumValue(HTHEME t, int part, int state, int prop, int *v)
-{ (void)t; (void)part; (void)state; (void)prop; (void)v; return E_HANDLE_; }
-UXAPI HRESULT WINAPI GetThemeMargins(HTHEME t, HDC dc, int part, int state, int prop, const RECT *r, void *m)
-{ (void)t; (void)dc; (void)part; (void)state; (void)prop; (void)r; (void)m; return E_HANDLE_; }
-UXAPI HRESULT WINAPI GetThemeMetric(HTHEME t, HDC dc, int part, int state, int prop, int *v)
-{ (void)t; (void)dc; (void)part; (void)state; (void)prop; (void)v; return E_HANDLE_; }
-UXAPI HRESULT WINAPI GetThemePosition(HTHEME t, int part, int state, int prop, POINT *p)
-{ (void)t; (void)part; (void)state; (void)prop; (void)p; return E_HANDLE_; }
-UXAPI HRESULT WINAPI GetThemeRect(HTHEME t, int part, int state, int prop, RECT *r)
-{ (void)t; (void)part; (void)state; (void)prop; (void)r; return E_HANDLE_; }
-UXAPI HRESULT WINAPI GetThemeString(HTHEME t, int part, int state, int prop, LPWSTR s, int n)
-{ (void)t; (void)part; (void)state; (void)prop; if (s && n) s[0] = 0; return E_HANDLE_; }
-UXAPI HRESULT WINAPI GetThemePropertyOrigin(HTHEME t, int part, int state, int prop, int *o)
-{ (void)t; (void)part; (void)state; (void)prop; (void)o; return E_HANDLE_; }
+UXAPI BOOL WINAPI GetThemeSysBool(HTHEME t, int id)
+{
+    BOOL value = FALSE;
+    return SUCCEEDED(UxthemeGetSysBool(t, id, &value)) ? value : FALSE;
+}
+UXAPI HRESULT WINAPI GetThemeSysInt(HTHEME t, int id, int *v)
+{
+    return UxthemeGetSysInt(t, id, v);
+}
 UXAPI HRESULT WINAPI GetThemeTransitionDuration(HTHEME t, int part, int from, int to, int prop, DWORD *ms)
 { (void)t; (void)part; (void)from; (void)to; (void)prop; if (ms) *ms = 0; return E_HANDLE_; }
-UXAPI HRESULT WINAPI GetCurrentThemeName(LPWSTR file, int nf, LPWSTR color, int nc, LPWSTR size, int ns)
-{
-    if (file && nf) file[0] = 0;
-    if (color && nc) color[0] = 0;
-    if (size && ns) size[0] = 0;
-    return E_NOTIMPL_;
-}
-UXAPI HRESULT WINAPI HitTestThemeBackground(HTHEME t, HDC dc, int part, int state, DWORD opts, const RECT *r, HRGN rgn, POINT pt, WORD *code)
-{ (void)t; (void)dc; (void)part; (void)state; (void)opts; (void)r; (void)rgn; (void)pt; if (code) *code = 0; return E_HANDLE_; }
 
 /* -----------------------------------------------------------------------
  * Buffered painting

@@ -238,10 +238,15 @@ static UINT64 do_wait(Gpu *g, UINT64 ptr)
  *  13 present virgl resource @arg straight from the host: GpuPresent at @ptr (the window, user32's
  *     top-level handle, and where on screen; with flags bit 0, blob @arg's memory holds the frame:
  *     Venus's): 0 shown, 1 not now (present it through the GDI)
- *  14 statistics (h unused): DISPLAY_STATS counters (hal/display.h) at @ptr
+ *  14 legacy statistics (h unused): the original eight DISPLAY_STATS_V1
+ *     counters at @ptr. The byte count remains fixed for existing callers.
  *  15 (h unused) stop showing window @arg's frames straight from the host (user32's top-level handle):
  *     the program draws it through the GDI again; presents already on their way are not shown from the host either
  *  16 (h unused) window @arg's frames may be shown straight from the host again (after 15)
+ *  17 statistics v2 (h unused): a bounded DISPLAY_STATS array at @ptr;
+ *     @arg is the exact output byte count (DISPLAY_STATS * sizeof(UINT64)).
+ *     Its order is the enum in hal/display.h, including the original eight
+ *     values followed by surface-copy counters. A mismatched length fails.
  * Returns 0 (or as said), or -1 for a bad handle or argument. */
 static UINT64 sys_gpu(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 {
@@ -250,6 +255,13 @@ static UINT64 sys_gpu(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         return NT_SUCCESS(CopyToUser((void *)(uintptr_t)a4, &i, sizeof(i))) ? 0 : FAIL;
     }
     if (a2 == 14) {
+        UINT64 st[DISPLAY_STATS];
+        DisplayStats(st);
+        return NT_SUCCESS(CopyToUser((void *)(uintptr_t)a4, st,
+                                     DISPLAY_STATS_V1 * sizeof(st[0]))) ? 0 : FAIL;
+    }
+    if (a2 == 17) {
+        if (a3 != DISPLAY_STATS * sizeof(UINT64)) return FAIL;
         UINT64 st[DISPLAY_STATS];
         DisplayStats(st);
         return NT_SUCCESS(CopyToUser((void *)(uintptr_t)a4, st, sizeof(st))) ? 0 : FAIL;

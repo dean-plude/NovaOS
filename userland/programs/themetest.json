@@ -1,0 +1,5 @@
+{
+  "gui": true,
+  "x86": true,
+  "libs": ["uxtheme"]
+}

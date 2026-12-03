@@ -3,10 +3,9 @@
  *
  * Fonts are TrueType files in C:\Windows\Fonts, rasterized with
  * stb_truetype into anti-aliased glyphs that are cached per face and size
- * and blended into the DC.  Every face a program asks for maps onto one of
- * two families: Inter (proportional: "Segoe UI", "MS Shell Dlg", "Arial",
- * "Tahoma"...) and DejaVu Sans Mono (fixed pitch: "Consolas", "Courier
- * New", "Lucida Console"...), each in regular and bold.
+ * and blended into the DC. Inter provides the common proportional
+ * faces. DejaVu Sans Mono provides the fixed-pitch aliases, and the
+ * regular Cascadia Mono face is available by its family name.
  *
  * Advances are whole pixels, as in GDI, so measuring a string and drawing
  * it agree exactly (edit controls place their caret by measuring).
@@ -79,11 +78,12 @@ static void  t_free(void *p)   { if (p) HeapFree(GetProcessHeap(), 0, p); }
  * Faces
  * ----------------------------------------------------------------------- */
 /* the complex-script faces have no bold file: bold is drawn twice, a pixel apart */
-enum { F_SANS, F_SANS_BOLD, F_MONO, F_MONO_BOLD, F_ARABIC, F_DEVANAGARI, F_COUNT };
+enum { F_SANS, F_SANS_BOLD, F_MONO, F_MONO_BOLD, F_ARABIC, F_DEVANAGARI, F_CASCADIA, F_COUNT };
 static const WCHAR *const g_face_file[F_COUNT] = {
     L"C:\\Windows\\Fonts\\inter.ttf", L"C:\\Windows\\Fonts\\interbd.ttf",
     L"C:\\Windows\\Fonts\\dejavumono.ttf", L"C:\\Windows\\Fonts\\dejavumonobd.ttf",
     L"C:\\Windows\\Fonts\\notosansarabic.ttf", L"C:\\Windows\\Fonts\\notosansdevanagari.ttf",
+    L"C:\\Windows\\Fonts\\cascadiamono.ttf",
 };
 static int is_bold_face(int fi) { return fi == F_SANS_BOLD || fi == F_MONO_BOLD; }
 
@@ -97,10 +97,20 @@ typedef struct {
 static Face g_faces[F_COUNT];
 static SRWLOCK g_text_lock;
 
+static int fallback_face(int i)
+{
+    return i == F_MONO_BOLD || i == F_CASCADIA ? F_MONO : F_SANS;
+}
+
+static int mono_face(int i)
+{
+    return i == F_MONO || i == F_MONO_BOLD || i == F_CASCADIA;
+}
+
 static Face *face(int i)
 {
     Face *f = &g_faces[i];
-    if (f->state) return f->state > 0 ? f : (i != F_SANS ? face(i == F_MONO_BOLD ? F_MONO : F_SANS) : 0);
+    if (f->state) return f->state > 0 ? f : (i != F_SANS ? face(fallback_face(i)) : 0);
     f->state = -1;
     HANDLE h = CreateFileW(g_face_file[i], GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
     if (h != INVALID_HANDLE_VALUE) {
@@ -115,7 +125,7 @@ static Face *face(int i)
         CloseHandle(h);
     }
     if (f->state > 0) return f;
-    return i != F_SANS ? face(i == F_MONO_BOLD ? F_MONO : F_SANS) : 0;
+    return i != F_SANS ? face(fallback_face(i)) : 0;
 }
 
 static int wieq(const WCHAR *a, const char *b)
@@ -150,6 +160,7 @@ static int face_index(const GObj *o)
                                         "Utsaah", 0 };
     for (int i = 0; arabic[i]; i++) if (wieq(o->face, arabic[i])) return F_ARABIC;
     for (int i = 0; deva[i]; i++) if (wieq(o->face, deva[i])) return F_DEVANAGARI;
+    if (o->weight < 600 && wieq(o->face, "Cascadia Mono")) return F_CASCADIA;
     int is_mono = 0;
     for (int i = 0; mono[i]; i++) if (wieq(o->face, mono[i])) is_mono = 1;
     if (!is_mono && wcontains(o->face, "mono")) is_mono = 1;
@@ -727,7 +738,7 @@ static void fill_metrics(Size *z, GObj *f, TEXTMETRICW *tm)
     tm->tmUnderlined = (BYTE)f->underline;
     tm->tmStruckOut = (BYTE)f->strike;
     tm->tmFirstChar = 0x20; tm->tmLastChar = 0xFFFC; tm->tmDefaultChar = 0x1F; tm->tmBreakChar = ' ';
-    int mono = z->fi == F_MONO || z->fi == F_MONO_BOLD;
+    int mono = mono_face(z->fi);
     /* TMPF_FIXED_PITCH (bit 0) is set for *variable* pitch; TRUETYPE | VECTOR */
     tm->tmPitchAndFamily = (BYTE)((mono ? 0 : 1) | 2 | 4 | (mono ? 0x30 : 0x20));
     tm->tmCharSet = 0;
@@ -928,7 +939,7 @@ typedef int (CALLBACK *FONTENUMPROCA_)(const LOGFONTA *, const TEXTMETRICA *, DW
 static const char *const g_families[] = {
     "Segoe UI", "MS Shell Dlg", "MS Shell Dlg 2", "Tahoma", "Arial", "Microsoft Sans Serif", "Verdana", "Calibri",
     "Times New Roman", "Inter", "Consolas", "Courier New", "Lucida Console", "DejaVu Sans Mono",
-    "Noto Sans Arabic", "Noto Sans Devanagari", 0 };
+    "Cascadia Mono", "Noto Sans Arabic", "Noto Sans Devanagari", 0 };
 
 static int enum_fonts(HDC h, const WCHAR *want, FONTENUMPROCW_ fn, LPARAM lp)
 {
@@ -952,7 +963,7 @@ static int enum_fonts(HDC h, const WCHAR *want, FONTENUMPROCW_ fn, LPARAM lp)
         elf.lf.lfHeight = ntm.tm.tmHeight;
         elf.lf.lfWeight = 400;
         elf.lf.lfOutPrecision = 3; elf.lf.lfClipPrecision = 2; elf.lf.lfQuality = 1;
-        int mono = z->fi == F_MONO || z->fi == F_MONO_BOLD;
+        int mono = mono_face(z->fi);
         elf.lf.lfPitchAndFamily = (BYTE)((mono ? 1 : 2) | (mono ? 0x30 : 0x20));
         r = fn(&elf.lf, &ntm.tm, 4 /* TRUETYPE_FONTTYPE */, lp);
     }

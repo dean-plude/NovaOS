@@ -652,9 +652,9 @@ static UINT32 lock2(Proc *q, Lock2 *a, UmProcess *p)
     Object *o = object(q, a->alloc, K_ALLOC);
     if (!o || o->device != a->device) return ST_INVALID_PARAM;
     if (!o->locks) {
-        __atomic_add_fetch(&o->mem->refs, 1, __ATOMIC_ACQ_REL);     /* (the view's) */
+        __atomic_add_fetch(&o->mem->refs, 1, __ATOMIC_ACQ_REL);     /* view ref: callback on failure or teardown */
         o->va = um_map_frames_view(p, o->mem->f, o->mem->n, 0x04 /* PAGE_READWRITE */, mem_unref, o->mem);
-        if (!o->va) return ST_NO_MEMORY;                            /* (the view's reference went with it) */
+        if (!o->va) return ST_NO_MEMORY;                            /* map failure consumed the view reference */
     }
     o->locks++;
     a->data = o->va;
@@ -693,9 +693,9 @@ static UINT32 create_sync2(Proc *q, CreateSync2 *a, UmProcess *p)
         f->page = pg[0];
         kfree(pg);
         fence_write(f, a->mf.initial);
-        f->refs++;                                                  /* (the view's) */
+        f->refs++;                                                  /* view ref: callback on failure or teardown */
         va = um_map_frames_view(p, &f->page, 1, 0x02 /* PAGE_READONLY */, fence_unref, f);
-        if (!va) { fence_unref(f); return ST_NO_MEMORY; }
+        if (!va) { fence_unref(f); return ST_NO_MEMORY; }           /* callback consumed view; drop sync-object ref */
     } else
         fence_write(f, a->fence_value);
     UINT64 gpu_va = 0;                          /* (and in the GPU's view, read-write, where it has one) */
@@ -729,9 +729,9 @@ static UINT32 sync_object(Proc *q, UINT32 dev, Fence *f, UmProcess *p, UINT64 *c
     const UINT64 luid = d->luid;
     UINT64 va = 0, gpu_va = 0;
     if (f->page) {
-        f->refs++;                                                  /* (the view's) */
+        f->refs++;                                                  /* view ref: callback on failure or teardown */
         va = um_map_frames_view(p, &f->page, 1, 0x02 /* PAGE_READONLY */, fence_unref, f);
-        if (!va) { fence_unref(f); return 0; }
+        if (!va) { fence_unref(f); return 0; }                      /* callback consumed view; drop sync-object ref */
         if (has_gpu_va(luid) && DxgkRenderMapPages(luid, q->p, &f->page, 1, 1, &gpu_va) != ST_OK) gpu_va = 0;
     }
     UINT32 h = handle_new(q, K_SYNC);

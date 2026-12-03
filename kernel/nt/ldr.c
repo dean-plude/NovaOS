@@ -50,6 +50,7 @@
  */
 #include "nt.h"
 #include "ci.h"
+#include "diagnostics.h"
 #include "hidclass.h"
 #include "usbvideo.h"
 #include "bthport.h"
@@ -147,6 +148,7 @@ void NtDrvInit(void)
     NtKeInit();
     NtIoWorkerInit();
     NtDxgkInit();
+    HardwareDiagnosticsInit();
 }
 
 static bool same_ci(const char *a, const char *b)

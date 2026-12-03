@@ -1158,6 +1158,20 @@ static const struct { void *qi, *addref, *release, *enum_eps, *get_default, *get
 };
 static Static g_enumerator = { &g_enum_vtbl, 0 };
 
+/* NovaOS extension for the Settings control that changes the default
+ * endpoint of a flow. Accept an exact IMMDevice::GetId value. */
+EXPORT HRESULT WINAPI NovaSetDefaultAudioEndpoint(LPCWSTR endpoint)
+{
+    if (!endpoint) return E_POINTER;
+    int capture = 0;
+    UINT32 id = audio_endpoint_parse(endpoint, &capture);
+    if (!id) return E_INVALIDARG;
+    WCHAR canonical[56];
+    audio_endpoint_id(capture, id, canonical);
+    if (lstrcmpiW(canonical, endpoint)) return E_INVALIDARG;
+    return NtNovaAudioCtl(0, 11, id, (void *)(ULONG_PTR)capture) ? E_NOTFOUND : S_OK;
+}
+
 /* -----------------------------------------------------------------------
  * Class factory
  * ----------------------------------------------------------------------- */

@@ -335,8 +335,6 @@ set(KERNEL_C_SOURCES
     apps/apps.c
     apps/ui_scroll_view.c
     apps/icon_view.c
-    apps/terminal.c
-    apps/terminal_view.c
     apps/explorer.c
     apps/explorer_view.c
     apps/settings.c
@@ -525,9 +523,6 @@ add_custom_command(
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/geometry_txn.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_focus.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_terminal.h"
-            "${CMAKE_CURRENT_SOURCE_DIR}/apps/terminal_view.c"
-            "${CMAKE_CURRENT_SOURCE_DIR}/apps/terminal_view.h"
-            "${CMAKE_CURRENT_SOURCE_DIR}/apps/terminal_style.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_explorer.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_scroll.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/file_browser_glyph_points.h"

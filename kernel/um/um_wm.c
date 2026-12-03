@@ -21,7 +21,6 @@
 #include "../ke/waitq.h"
 #include "../gdi/raster.h"
 #include "../apps/apps.h"
-#include "../apps/terminal_snapshot.h"
 #include "../apps/explorer_snapshot.h"
 #include "../apps/explorer_view.h"
 #include "../apps/settings_snapshot.h"
@@ -2530,27 +2529,6 @@ static UINT64 scene_read_frames(UINT64 reply)
     return status;
 }
 
-static UINT64 scene_read_native(const NovaWmSceneGrant *grant, UINT16 operation, UINT32 id, UINT64 reply)
-{
-    const WND *w = WmWindowById((int)id);
-    if (!w || !w->visible || w->minimized || w->away || w->session != g_session)
-        return ST_INVALID_DEVICE_STATE;
-    bool terminal = operation == NOVA_WM_SCENE_TERMINAL;
-    if (!terminal || !TerminalIsWindow(w)) return ST_INVALID_DEVICE_STATE;
-
-    size_t capacity = NOVA_WM_TERMINAL_MAX_BYTES;
-    void *packet = kmalloc(capacity);
-    if (!packet) return ST_NO_MEMORY;
-    size_t bytes;
-    bool captured = TerminalDescribePaint(w, grant->scene, grant->mode.scale, packet, capacity, &bytes);
-    UINT64 status = ST_DEVICE_NOT_READY;
-    if (captured)
-        status = NT_SUCCESS(CopyToUser((void *)(uintptr_t)reply, packet, bytes))
-               ? 0 : UM_STATUS_ACCESS_VIOLATION;
-    kfree(packet);
-    return status;
-}
-
 static UINT64 scene_read_icon(const NovaWmCopySurfaceRequest *r, UINT64 reply, size_t bytes)
 {
     void *pixels = kmalloc(bytes);
@@ -2612,7 +2590,7 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
         q.operation == NOVA_WM_SCENE_PLACEHOLDER || q.operation == NOVA_WM_SCENE_NETWORK_PROMPT ||
         q.operation == NOVA_WM_SCENE_DOCK ||
         q.operation == NOVA_WM_SCENE_DOCK_ICON || q.operation == NOVA_WM_SCENE_START_SEARCH ||
-        q.operation == NOVA_WM_SCENE_START_SEARCH_ICON || q.operation == NOVA_WM_SCENE_TERMINAL ||
+        q.operation == NOVA_WM_SCENE_START_SEARCH_ICON ||
         q.operation == NOVA_WM_SCENE_SWITCHER ||
         q.operation == NOVA_WM_SCENE_SWITCHER_ICON ||
         q.operation == NOVA_WM_SCENE_START_HOME || q.operation == NOVA_WM_SCENE_START_HOME_ICON ||
@@ -2736,11 +2714,6 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
             if (request.read.bytes || !request.read.offset || request.read.offset > INT32_MAX)
                 return ST_INVALID_PARAMETER;
             expected_reply = sizeof(NovaWmStoreScenePaint);
-            break;
-        case NOVA_WM_SCENE_TERMINAL:
-            if (request.read.bytes || !request.read.offset || request.read.offset > INT32_MAX)
-                return ST_INVALID_PARAMETER;
-            expected_reply = NOVA_WM_TERMINAL_MAX_BYTES;
             break;
         case NOVA_WM_SCENE_BACKDROP:
         case NOVA_WM_SCENE_WORKSPACE:
@@ -3052,8 +3025,6 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
                     status = ST_RETRY;
                 else if (q.operation == NOVA_WM_SCENE_FRAMES)
                     status = scene_read_frames(reply);
-                else if (q.operation == NOVA_WM_SCENE_TERMINAL)
-                    status = scene_read_native(&grant, q.operation, (UINT32)request.read.offset, reply);
                 else if (q.operation == NOVA_WM_SCENE_WELCOME)
                     status = scene_read_welcome(&grant, (UINT32)request.read.offset, reply);
                 else if (q.operation == NOVA_WM_SCENE_PLACEHOLDER || q.operation == NOVA_WM_SCENE_NETWORK_PROMPT)

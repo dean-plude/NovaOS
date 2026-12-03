@@ -611,7 +611,8 @@ bool UmGuiWmCopySurface(UINT32 session, const NovaWmSurfaceDesc *expected,
 static UmProcess *active_process(WND *w)
 {
     if (w && w->on_paint == gui_paint && w->user) return ((GuiWin *)w->user)->proc;
-    return TerminalProgram(w);                  /* a console program while its Terminal is active */
+    (void)w;
+    return NULL;
 }
 
 /* Match the foreground in desktop logical coordinates, independently of

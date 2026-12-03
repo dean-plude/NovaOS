@@ -19,7 +19,6 @@
 #include "../../../kernel/wm/start_home_view.h"
 #include "../../../kernel/wm/switcher_view.h"
 #include "../../../kernel/apps/calendar_view.h"
-#include "../../../kernel/apps/terminal_view.h"
 #include "../../../kernel/apps/explorer_view.h"
 #include "../../../kernel/apps/settings_view.h"
 #include "../../../kernel/apps/photos_view.h"
@@ -57,7 +56,6 @@ static struct {
     UINT32 switcher_pixels[NOVA_WM_SWITCHER_MAX_BITMAPS][NOVA_WM_SWITCHER_BITMAP_PIXELS];
     UINT8 switcher_slots[NOVA_WM_SWITCHER_MAX_CARDS];
     UINT32 pixels[NOVA_WM_SURFACE_COPY_MAX / sizeof(UINT32)];
-    UINT8 terminal_packet[NOVA_WM_TERMINAL_MAX_BYTES];
     _Alignas(UINT32) UINT8 welcome_packet[NOVA_WM_WELCOME_MAX_BYTES];
     NovaWmExplorerPaint explorer;
     NovaWmExplorerDrivePreview drive_preview;
@@ -78,7 +76,7 @@ static struct {
     size_t wallpaper_capacity;
     UINT64 cached, cached_generation, backdrop_generation;
     UINT64 presented_generation, dock_generation, start_generation;
-    UINT64 terminal_generation, switcher_generation, home_generation, explorer_generation, settings_generation;
+    UINT64 switcher_generation, home_generation, explorer_generation, settings_generation;
     UINT64 context_menu_generation, photos_generation, portrait_generation, welcome_generation;
     UINT64 store_generation, settings_background_adoption;
     UINT32 settings_background_theme, settings_background_picture;
@@ -86,7 +84,7 @@ static struct {
     INT32 store_position;
     UINT32 welcome_page, welcome_name_bytes, explorer_count, photos_count;
     bool welcome_enabled;
-    UINT32 presented_count, terminal_bytes, photos_mode, explorer_preview_mode, settings_operation;
+    UINT32 presented_count, photos_mode, explorer_preview_mode, settings_operation;
     int calendar_year, calendar_month;
     bool disabled, portrait_present, snap_preview;
 } scene;
@@ -581,7 +579,6 @@ static long paint_settings_icons(const NovaWmSceneGrant *grant, UINT32 id, GdiRe
 }
 
 typedef struct {
-    unsigned terminal_count, terminal_bytes;
     unsigned settings_operation, display_heads, display_selected, welcome_page, welcome_name_bytes;
     unsigned explorer_count, explorer_rows, explorer_preview, explorer_item;
     unsigned photos_count, photos_mode;
@@ -715,7 +712,6 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
     }
     uint64_t epoch = grant->header.epoch;
     bool calendar = (snapshot->flags & NOVA_WM_SCENE_FRAME_CALENDAR) != 0;
-    bool terminal = (snapshot->flags & NOVA_WM_SCENE_FRAME_TERMINAL) != 0;
     if (snapshot->icon_kind == NOVA_WM_SCENE_ICON_ARGB) {
         unsigned side = NOVA_WM_SCENE_ICON_SIDE * snapshot->icon_scale;
         NovaWmCopySurfaceRequest r = {
@@ -725,10 +721,6 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
         if (calendar)
             r.expected = (NovaWmSurfaceDesc){
                 .id = snapshot->calendar.window, .format = NOVA_WM_SCENE_ICON_NATIVE_CALENDAR,
-            };
-        else if (terminal)
-            r.expected = (NovaWmSurfaceDesc){
-                .id = snapshot->native.window, .format = NOVA_WM_SCENE_ICON_NATIVE_TERMINAL,
             };
         else if (explorer)
             r.expected = (NovaWmSurfaceDesc){
@@ -766,21 +758,6 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
     long status = 0;
     if (calendar) {
         if (!CalendarPaintSnapshot(&snapshot->calendar.paint, client, snprintf)) status = ST_NOT_SUPPORTED;
-    } else if (terminal) {
-        NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_TERMINAL);
-        r.offset = snapshot->native.window;
-        status = NtNovaWmCtl(&r.header, sizeof(r), scene.terminal_packet, sizeof(scene.terminal_packet));
-        if (!status) {
-            NovaWmTerminalPaint paint;
-            memcpy(&paint, scene.terminal_packet, sizeof(paint));
-            if (paint.bytes > sizeof(scene.terminal_packet) ||
-                !TerminalPaintSnapshot(scene.terminal_packet, paint.bytes, grant->scene, client)) {
-                status = ST_NOT_SUPPORTED;
-            } else {
-                ++stats->terminal_count;
-                stats->terminal_bytes += paint.bytes;
-            }
-        }
     } else if (explorer) {
         status = paint_explorer(grant, snapshot->native.window, client, true);
         if (!status) {
@@ -1225,14 +1202,6 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
                snap_preview ? "painted" : "cleared", grant.scene);
         fflush(stdout);
         scene.snap_preview = snap_preview;
-    }
-    if (stats.terminal_count &&
-        (scene.terminal_generation != grant.generation || scene.terminal_bytes != stats.terminal_bytes)) {
-        printf("nova-wm: painted Terminal in Ring 3, %u windows, %u viewport bytes, scene %u\n",
-               stats.terminal_count, stats.terminal_bytes, grant.scene);
-        fflush(stdout);
-        scene.terminal_generation = grant.generation;
-        scene.terminal_bytes = stats.terminal_bytes;
     }
     if ((overlay_flags & NOVA_WM_SCENE_PRESENT_SWITCHER) && scene.switcher_generation != grant.generation) {
         printf("nova-wm: painted Alt+Tab in Ring 3, scene %u\n", grant.scene);

@@ -7,7 +7,7 @@
 
 #include "vterm.h"
 #include "native_window_paint.h"
-#include "../../kernel/apps/terminal_style.h"
+#include "terminal_style.h"
 #include "terminal_novarun.h"
 
 __declspec(dllimport) LPWSTR *WINAPI CommandLineToArgvW(LPCWSTR command, int *count);

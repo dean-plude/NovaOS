@@ -2522,7 +2522,7 @@ static UINT64 sys_nova_create_process(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4
      * program stays pinned, the folder referenced) */
     bool pinned = false;
     UmConsole *con = pseudo ? (UmConsole *)pseudo->ptr : (flags & NCP_NO_CONSOLE) ? NULL : p->con;
-    int con_wnd = 0;                                /* CREATE_NEW_CONSOLE: console programs get a window */
+    UmConsole *created_console = NULL;
     bool new_console = !st && !pseudo && (flags & NCP_NEW_CONSOLE) && !(flags & NCP_NO_CONSOLE) &&
                        um_pe_subsystem(exe) == 3;
     bool delegate_console = false;
@@ -2536,16 +2536,16 @@ static UINT64 sys_nova_create_process(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4
     if (delegate_console) con = NULL;               /* install it after the child's elevation decision */
 #endif
     if (new_console && !delegate_console) {
-        bkl_acquire();                              /* (the Terminal's state: under the big lock) */
-        con_wnd = TerminalConsoleNew(image, cwd, &con);
-        bkl_release();
-        if (!con_wnd) st = ST_NO_MEMORY;
+        created_console = UmConsoleNew();
+        con = created_console;
+        if (!con) st = ST_NO_MEMORY;
     }
     if (!st) {
         RamfsPin(exe);
         RamfsRef(cwd);
         pinned = true;
         c = um_spawn_image(exe, cwd, con, true, UM_ELEVATE_MANIFEST, err, sizeof(err));
+        if (created_console) { UmConsoleRelease(created_console); created_console = NULL; }
         if (!c) {
             kprintf("[UM] %s (PID %u): CreateProcess(%s) failed: %s\n", p->name, p->pid, image, err);
             st = strstr(err, "not found") ? 0xC0000135u : strstr(err, "memory") ? ST_NO_MEMORY :
@@ -2560,11 +2560,11 @@ static UINT64 sys_nova_create_process(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4
         /* After UAC, an administrator console stays in the privileged
          * host. A normal Terminal must never read or drive it. */
         if (redirected_elevated || !um_can_spawn_console_host(c) || !um_can_spawn_console_host(p)) {
-            bkl_acquire();
-            con_wnd = TerminalConsoleNew(image, cwd, &con);
-            bkl_release();
-            if (con_wnd) c->con = um_console_ref(con);
-            else st = ST_NO_MEMORY;
+            UmConsole *admin_console = UmConsoleNew();
+            if (admin_console) {
+                c->con = um_console_ref(admin_console);
+                UmConsoleRelease(admin_console);
+            } else st = ST_NO_MEMORY;
         } else {
             delegated = new_pseudo_console(80, 25);
             if (delegated) {
@@ -2617,7 +2617,6 @@ static UINT64 sys_nova_create_process(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4
     }
     um_unlock_excl(&p->lock);
     if (pinned) { RamfsUnpin(exe); RamfsUnref(cwd); }
-    if (con_wnd && st) { bkl_acquire(); TerminalConsoleAdopt(con_wnd, NULL); bkl_release(); }   /* not started: close the window */
 #ifdef NOVA_WM_SURFACES_ONLY
     if (st && host) UmKill(host, 1);
     if (!st && host && c->threads[0]) {
@@ -2647,13 +2646,6 @@ static UINT64 sys_nova_create_process(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4
     c->exit_ob = o;
     if (c->exited) o->signaled = true;
     ob_unlock(s);
-    if (con_wnd) {                                              /* the window holds the process */
-        DesktopLock();
-        bkl_acquire();
-        if (!TerminalConsoleAdopt(con_wnd, c)) UmKill(c, 1);    /* (closed already) */
-        bkl_release();
-        DesktopUnlock();
-    }
     UINT64 hp = um_handle_new_object(p, o);
     UmThread *t0 = c->threads[0];
 #ifdef NOVA_WM_SURFACES_ONLY

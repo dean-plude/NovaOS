@@ -172,6 +172,37 @@ static bool launch_independent_app(AppId id, RamNode *document)
     return true;
 }
 
+static void launch_terminal(const char *command, RamNode *cwd)
+{
+    static const char image[] = "C:\\Windows\\System32\\terminal.exe";
+    RamNode *exe = RamfsResolve(NULL, image);
+    if (!exe || !UmIsGuiProgram(exe)) {
+        kprintf("[APPS] Cannot start terminal.exe: packaged GUI image unavailable\n");
+        return;
+    }
+    char *line = kmalloc(65536);
+    char *shell = NULL;
+    if (!line) return;
+    ksnprintf(line, 65536, "\"%s\"", image);
+    if (command && *command) {
+        size_t length = strlen(command);
+        if (length > 32000) { kfree(line); return; }
+        shell = kmalloc((UINT32)length + 64);
+        if (!shell) { kfree(line); return; }
+        ksnprintf(shell, length + 64, "\"C:\\Windows\\System32\\cmd.exe\" /K %s", command);
+        strcat(line, " --command");
+        append_windows_arg(line, shell);
+    }
+    if (!cwd || !cwd->dir) cwd = cwd && cwd->parent ? cwd->parent : RamfsResolve(NULL, "\\Documents");
+    if (!UmSpawnDetached(exe, line, cwd))
+        kprintf("[APPS] Cannot start terminal.exe: process creation failed\n");
+    kfree(shell);
+    kfree(line);
+}
+
+void TerminalOpen(void) { launch_terminal(NULL, NULL); }
+void TerminalRun(const char *command, RamNode *cwd) { launch_terminal(command, cwd); }
+
 static bool launch_independent_console(const char *command, RamNode *cwd, bool elevated)
 {
     if (!ordinary_app_session()) return false;
@@ -229,7 +260,7 @@ void AppLaunch(AppId id)
         if (w) { WmSetActive(w); return; }
     }
     switch (id) {
-    case APP_TERMINAL: TerminalOpen(); break;
+    case APP_TERMINAL: launch_terminal(NULL, NULL); break;
     case APP_EXPLORER: ExplorerOpen(NULL); break;
     case APP_NOTEPAD:  open_notepad(NULL); break;
     case APP_SETTINGS: SettingsOpen(); break;

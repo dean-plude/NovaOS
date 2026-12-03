@@ -957,8 +957,14 @@ vendors.
      end so that it is centred on the stop, ends at it, or has its
      first `.` there (none: ends at it), never left of where the tab
      starts; `measure()` reads past the piece it was asked for to the
-     end of that text, so a line measured in pieces still agrees.  A
-     bar stop lays out as a left one and leaders are kept, not drawn.
+     end of that text, so a line measured in pieces still agrees.  Since
+     part 14 a stop's leader (dots, dashes, a line, a thick or a double
+     line) is drawn in the gap its tab leaves, a little in from both
+     ends, dots and dashes on a grid so they line up from line to line,
+     and a bar stop takes no tab (`tab_next()` passes over it) but is a
+     line down every line of its paragraph; `tab_leader()` and
+     `tab_bars()` draw them through the same bar callback as underlines,
+     in `TxDraw`, `TxDrawD2D`'s GDI passes and the DirectWrite path.
      `EM_SETPARAFORMAT`/`EM_GETPARAFORMAT` (`PFM_TABSTOPS`,
      undefined over paragraphs that differ, at most `MAX_TAB_STOPS`),
      TOM's `ITextPara` (`AddTab`, `DeleteTab`, `ClearAllTabs`,

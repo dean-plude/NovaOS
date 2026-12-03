@@ -19,6 +19,6 @@ left one.
 `textservtest` finds text ending at a right stop, a number's decimal
 point at a decimal stop, a word centred on a centred stop, the right
 stop's text drawn there by pixels, and `EM_GETPARAFORMAT` keeping the
-alignments.  Left for later parts: bars and leaders drawn, WinUI's text
-command bar flyout, lists, RTF, links and the touch keyboard's input
-scope.
+alignments.  Left for later parts: WinUI's text command bar flyout,
+lists, RTF, links and the touch keyboard's input scope (bars and leaders
+came in the [fourteenth part](2026-12-03-xaml-tab-leaders.md)).

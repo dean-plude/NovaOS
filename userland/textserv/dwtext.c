@@ -306,6 +306,8 @@ static void runs(TS *t, void *rt, BRUSHES *bs, const WCHAR *s, const int *dx, LO
             run(em, rt, face, (float)xa, (float)base, ids, adv, off, 0, n, bar.br);
         }
         fmt_decorate(t, key, fmt_effects(t, f), xa, x0 + dx[j - 1], base, d2d_bar, &bar);
+        if (!(t->bits & TXTBIT_USEPASSWORD))       /* (tab leaders, part 14) */
+            for (k = i; k < j; k++) if (t->text[start + k] == L'\t') tab_leader(t, key, start, k, dx, x0, base, d2d_bar, &bar);
         if (ids != stackid) release(ids);
         if (adv != stackadv) release(adv);
         if (off != stackoff) release(off);
@@ -357,6 +359,12 @@ HRESULT dw_draw(TS *t, void *rt, const RECT *rc, BOOL opaque)
                 while (j < n && fmt_at(t, ln->start + j) == f) j++;
                 if (fmt_back(t, f, &bk)) fill(rt, x0 + (k ? dx[k - 1] : 0), y, x0 + dx[j - 1], y + ln->h, brush_of(&bs, bk));
                 k = j;
+            }
+            {                                     /* (bar stops, part 14) */
+                D2DBAR bar;
+                bar.rt = rt;
+                bar.br = brush_of(&bs, autoc);
+                tab_bars(t, ln->start, x0, y, ln->h, d2d_bar, &bar);
             }
             runs(t, rt, &bs, s, dx, ln->start, 0, n, x0, y + ln->asc, autoc, FALSE);
         }

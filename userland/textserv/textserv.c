@@ -257,7 +257,7 @@ void measure(TS *t, HDC dc, LONG start, LONG n, int *dx, SIZE *sz)
             w[i] += grow;
             if (shown(t, start + i) != L'\t') continue;
             left = i ? w[i - 1] : 0;
-            stop = tab_next(t, &ts, org + left, &a) - org;
+            stop = tab_next(t, &ts, org + left, &a, 0) - org;
             for (j = i + 1; j < m && shown(t, start + j) != L'\t'; j++) ;
             wide = j > i + 1 ? w[j - 1] - raw : 0;   /* (the text up to the next tab, not yet moved) */
             for (d = i + 1; d < j && t->text[start + d] != L'.'; d++) ;
@@ -1537,6 +1537,56 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
 }
 
 /* ---- drawing ------------------------------------------------------------ */
+/* the leader of tab @i of the line at @start (part 14), in font @key on the
+ * baseline @base, over the gap the tab leaves before its text (x0 + dx[i-1]
+ * to x0 + dx[i]) a little in from both ends: the dots, dashes, line, thick
+ * line or double line its stop asks for (none for the default stops), the
+ * dots and dashes on a grid so they line up from line to line */
+void tab_leader(TS *t, int key, LONG start, LONG i, const int *dx, LONG x0, LONG base,
+                void (*bar)(void *, LONG, LONG, LONG, LONG), void *ctx)
+{
+    TABS ts;
+    LONG h, asc, s, l, r, x, p, m, left = i ? dx[i - 1] : 0;
+    int a, ld;
+    para_tabs(t, start, &ts);
+    if (!ts.n) return;
+    tab_next(t, &ts, line_origin(t, start) + left, &a, &ld);
+    if (ld < 1 || ld > 5) return;
+    fmt_metrics(t, 0, key, &h, &asc);
+    s = (h + 12) / 24;                            /* (a dot's size and a line's thickness, as an underline's) */
+    if (s < 1) s = 1;
+    l = x0 + left + 2 * s;
+    r = x0 + dx[i] - 2 * s;
+    if (r - l < 2 * s) return;
+    switch (ld) {
+    case 1: case 2:                               /* (dots every 4, dashes 4 long every 6) */
+        p = (ld == 1 ? 4 : 6) * s;
+        m = l % p;
+        if (m < 0) m += p;
+        for (x = m ? l + p - m : l; x < r; x += p)
+            bar(ctx, x, base - s, ld == 1 ? (x + s < r ? x + s : r) : (x + 4 * s < r ? x + 4 * s : r), base);
+        break;
+    case 3: bar(ctx, l, base, r, base + s); break;
+    case 4: bar(ctx, l, base, r, base + 2 * s); break;
+    default: bar(ctx, l, base - 2 * s, r, base - s); bar(ctx, l, base, r, base + s); break;
+    }
+}
+
+/* the bar stops of the paragraph holding the line at @start (part 14): a
+ * line down the whole of that line (@y, @h tall) at each, whether or not a
+ * tab is near it; @x0 is where the line's text starts */
+void tab_bars(TS *t, LONG start, LONG x0, LONG y, LONG h, void (*bar)(void *, LONG, LONG, LONG, LONG), void *ctx)
+{
+    TABS ts;
+    LONG k, x;
+    para_tabs(t, start, &ts);
+    for (k = 0; k < ts.n; k++) {
+        if (((ts.pos[k] >> 24) & 0xf) != 4) continue;
+        x = x0 - line_origin(t, start) + TAB_POS(ts.pos[k]) / 15;
+        bar(ctx, x, y, x + 1, y + h);
+    }
+}
+
 typedef struct { HDC dc; COLORREF c; } GDIBAR;
 static void gdi_bar(void *ctx, LONG l, LONG tp, LONG r, LONG b)
 {
@@ -1572,6 +1622,7 @@ static void draw_runs(TS *t, HDC dc, const WCHAR *s, const int *dx, LONG start, 
         for (k = i; k < j; k = m + 1) {           /* (in pieces between its tabs, each where measure() puts it) */
             for (m = k; m < j && shown(t, start + m) != L'\t'; m++) ;
             if (m > k) ExtTextOutW(dc, x0 + (k ? dx[k - 1] : 0), base - fa, 0, 0, s + k, (UINT)(m - k), 0);   /* (its top: on the line's baseline) */
+            if (m < j) tab_leader(t, key, start, m, dx, x0, base, gdi_bar, &g);
         }
         fmt_decorate(t, key, fmt_effects(t, f), xa, xb, base, gdi_bar, &g);
     }
@@ -1635,6 +1686,12 @@ static void draw(TS *t, HDC dc, const RECT *bounds)
         for (k = 0; k < n; k++) s[k] = shown(t, ln->start + k) == L'\t' ? L' ' : shown(t, ln->start + k);
         if (n) measure(t, dc, ln->start, n, dx, 0);
         draw_backs(t, dc, ln->start, n, dx, x0, y, ln->h);
+        {                                         /* (bar stops, part 14) */
+            GDIBAR g;
+            g.dc = dc;
+            g.c = fg;
+            tab_bars(t, ln->start, x0, y, ln->h, gdi_bar, &g);
+        }
         draw_runs(t, dc, s, dx, ln->start, 0, n, x0, y + ln->asc, fg, FALSE);
         /* the selected part again, over its highlight */
         if (showsel && smin < smax && smax > ln->start && smin <= ln->start + n) {

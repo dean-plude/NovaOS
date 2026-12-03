@@ -1964,6 +1964,25 @@ static LRESULT set_tabs(WPARAM wp, int n, LONG t0, LONG t1)
     return msg(EM_SETPARAFORMAT, wp, (LPARAM)&pf);
 }
 #define tomTabNext_ (-2)
+static int dark_cols(int x0, int x1, int rows)    /* (columns in [x0, x1) with a dark pixel in the first @rows rows) */
+{
+    int x, y, n = 0;
+    for (x = x0; x < x1 && x < BW; x++)
+        for (y = 0; y < rows && y < BH; y++) {
+            DWORD p = bits_of[y * BW + x];
+            if (((p >> 16) & 0xff) < 128 && ((p >> 8) & 0xff) < 128 && (p & 0xff) < 128) { n++; break; }
+        }
+    return n;
+}
+static int dark_rows(int x)                       /* (rows dark at column @x) */
+{
+    int y, n = 0;
+    for (y = 0; y < BH; y++) {
+        DWORD p = bits_of[y * BW + x];
+        n += ((p >> 16) & 0xff) < 128 && ((p >> 8) & 0xff) < 128 && (p & 0xff) < 128;
+    }
+    return n;
+}
 static void tabs(HDC dc)
 {
     static const IID iid_doc2_ = NOVA_IID_ITextDocument2;
@@ -2031,6 +2050,27 @@ static void tabs(HDC dc)
     draw(dc);
     x = leftmost_dark(12);
     check("... and drawn there", x > 150 && x < 192);
+    /* leaders and bar stops (part 14): drawn in the tab's gap, and a line
+     * down the paragraph at a bar stop, which no tab goes to */
+    msg(WM_SETTEXT, 0, (LPARAM)L"\tb");
+    set_sel(0, 0);
+    set_tabs(0, 1, 1440, 0);
+    draw(dc);
+    check("no leader: nothing drawn in the tab's gap", dark_cols(2, 90, BH) == 0);
+    set_tabs(0, 1, 1440 | (1 << 28), 0);
+    draw(dc);
+    x = dark_cols(2, 90, BH);
+    check("a dotted leader: dots across the tab's gap", x > 8 && x < 50 && x_at(1) == 96);
+    set_tabs(0, 1, 1440 | (3 << 28), 0);
+    draw(dc);
+    check("a line leader: a line across it", dark_cols(2, 90, BH) > 70);
+    pf = para_of(0, 0);
+    check("EM_GETPARAFORMAT: a stop's leader kept", pf.cTabCount == 1 && pf.rgxTabs[0] == (1440 | (3 << 28)));
+    set_tabs(0, 2, 720 | (4 << 24), 1440);
+    check("a bar stop: the tab passes it for the next stop", x_at(1) == 96);
+    draw(dc);
+    check("... and a line is drawn down the line there", dark_rows(48) >= 12 && dark_cols(2, 46, BH) == 0);
+    set_tabs(0, 0, 0, 0);
     set_sel(12, 12);
     set_tabs(0, 0, 0, 0);                         /* (the final paragraph's own stops outlive WM_SETTEXT) */
     msg(WM_SETTEXT, 0, (LPARAM)L"\tb\tc\td\r\n\tb");

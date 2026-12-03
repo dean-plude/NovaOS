@@ -46,6 +46,8 @@ typedef struct WCF {
 #define F_GETNAME 29
 #define F_GETSIZE 39
 #define F_GETSTRIKE 45
+#define F_GETSUB 47
+#define F_GETSUPER 49
 #define F_GETUNDERLINE 51
 #define F_GETWEIGHT 53
 #define tomFalse_ 0
@@ -112,6 +114,10 @@ static HRESULT STDMETHODCALLTYPE c_get_Italic(void *me, INT32 *v) { return get_f
 static HRESULT STDMETHODCALLTYPE c_put_Italic(void *me, INT32 v) { return put_fx(me, F_GETITALIC, v); }
 static HRESULT STDMETHODCALLTYPE c_get_Strikethrough(void *me, INT32 *v) { return get_fx(me, F_GETSTRIKE, v); }
 static HRESULT STDMETHODCALLTYPE c_put_Strikethrough(void *me, INT32 v) { return put_fx(me, F_GETSTRIKE, v); }
+static HRESULT STDMETHODCALLTYPE c_get_Subscript(void *me, INT32 *v) { return get_fx(me, F_GETSUB, v); }
+static HRESULT STDMETHODCALLTYPE c_put_Subscript(void *me, INT32 v) { return put_fx(me, F_GETSUB, v); }
+static HRESULT STDMETHODCALLTYPE c_get_Superscript(void *me, INT32 *v) { return get_fx(me, F_GETSUPER, v); }
+static HRESULT STDMETHODCALLTYPE c_put_Superscript(void *me, INT32 v) { return put_fx(me, F_GETSUPER, v); }
 
 /* BackgroundColor: TOM's highlight (XAML text input, part 11), transparent
  * when there is none; a transparent colour takes it away */
@@ -286,8 +292,8 @@ static const VFN wcf_vtbl[] = {
     (VFN)c_get_off, (VFN)c_put_none,                       /* SmallCaps */
     (VFN)c_get_zero, (VFN)c_put_float,                     /* Spacing */
     (VFN)c_get_Strikethrough, (VFN)c_put_Strikethrough,
-    (VFN)c_get_off, (VFN)c_put_none,                       /* Subscript */
-    (VFN)c_get_off, (VFN)c_put_none,                       /* Superscript */
+    (VFN)c_get_Subscript, (VFN)c_put_Subscript,            /* Subscript (part 16) */
+    (VFN)c_get_Superscript, (VFN)c_put_Superscript,        /* Superscript (part 16) */
     (VFN)c_get_off, (VFN)c_put_none,                       /* TextScript (Undefined) */
     (VFN)c_get_Underline, (VFN)c_put_Underline,
     (VFN)c_get_Weight, (VFN)c_put_Weight,

@@ -1951,6 +1951,126 @@ static void highlights(HDC dc)
     ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT, host.bits);
 }
 
+/* ---- superscript and subscript (XAML text input, part 16) -------------- */
+static int dark_span(int x0, int x1, int *top, int *bottom)   /* (the first and last rows with a dark pixel in columns [x0, x1)) */
+{
+    int x, y, any = 0;
+    *top = BH;
+    *bottom = -1;
+    for (y = 0; y < BH; y++)
+        for (x = x0 < 0 ? 0 : x0; x < x1 && x < BW; x++) {
+            DWORD p = bits_of[y * BW + x];
+            if (((p >> 16) & 0xff) < 128 && ((p >> 8) & 0xff) < 128 && (p & 0xff) < 128) {
+                if (y < *top) *top = y;
+                if (y > *bottom) *bottom = y;
+                any = 1;
+            }
+        }
+    return any;
+}
+static void scripts(HDC dc)
+{
+    static const IID iid_doc2_ = NOVA_IID_ITextDocument2;
+    static const IID iid_wdoc = {0x1149d57d, 0x86a6, 0x59dd, {0x88, 0xd9, 0x19, 0x6f, 0x27, 0xbc, 0x5c, 0x85}};
+    DWORD bits = host.bits;
+    ITextDocument2 *d = 0;
+    ITextRange2 *r = 0;
+    IUnknown *font = 0, *doc = 0, *wr = 0, *wcf = 0;
+    CHARFORMAT2W cf;
+    LONG v = 0, w0, w1;
+    INT32 sup = -1, sb = -1;
+    int t0, b0, t1, b1;
+
+    host.bits |= TXTBIT_RICHTEXT;
+    ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT, host.bits);
+    msg(WM_SETTEXT, 0, (LPARAM)L"xxx");
+    set_font(0, 3, CFM_SIZE, 280, 0);              /* (14 points: room to see it move) */
+    w0 = x_at(2) - x_at(1);
+    cf = format_of(0, 3);
+    check("EM_GETCHARFORMAT: neither (CFM_SUBSCRIPT, neither CFE_ bit)",
+          (cf.cf.dwMask & CFM_SUBSCRIPT) == CFM_SUBSCRIPT && !(cf.cf.dwEffects & CFM_SUBSCRIPT));
+    check("EM_SETCHARFORMAT(CFM_SUPERSCRIPT, CFE_SUPERSCRIPT) on the middle x",
+          set_format(1, 2, CFM_SUPERSCRIPT, CFE_SUPERSCRIPT, 0) != 0);
+    cf = format_of(1, 2);
+    check("EM_GETCHARFORMAT gives it", (cf.cf.dwMask & CFM_SUBSCRIPT) == CFM_SUBSCRIPT &&
+          (cf.cf.dwEffects & CFM_SUBSCRIPT) == CFE_SUPERSCRIPT && cf.cf.yHeight == 280);
+    check("... undefined over text that differs", !(format_of(0, 3).cf.dwMask & CFM_SUBSCRIPT));
+    w1 = x_at(2) - x_at(1);
+    check("a superscript is narrower: two thirds the size", w1 > 0 && w1 < w0);
+    set_sel(0, 0);
+    draw(dc);
+    if (dark_span(x_at(0), x_at(1), &t0, &b0) && dark_span(x_at(1), x_at(2), &t1, &b1))
+        check("... drawn above the baseline, its top about the text's", b1 < b0 - 2 && t1 <= t0 + 1);
+    else check("... drawn above the baseline, its top about the text's", 0);
+    set_format(1, 2, CFM_SUBSCRIPT, CFE_SUBSCRIPT, 0);
+    cf = format_of(1, 2);
+    check("CFE_SUBSCRIPT: subscript, no longer superscript", (cf.cf.dwEffects & CFM_SUBSCRIPT) == CFE_SUBSCRIPT);
+    set_sel(0, 0);
+    draw(dc);
+    if (dark_span(x_at(0), x_at(1), &t0, &b0) && dark_span(x_at(1), x_at(2), &t1, &b1))
+        check("... drawn below the baseline", b1 > b0 + 1 && t1 > t0);
+    else check("... drawn below the baseline", 0);
+    ctrl_key('Z');
+    check("Ctrl+Z undoes it: superscript again", (format_of(1, 2).cf.dwEffects & CFM_SUBSCRIPT) == CFE_SUPERSCRIPT);
+    set_sel(2, 2);
+    type(L"2");
+    check("typing after it takes it", (format_of(2, 3).cf.dwEffects & CFM_SUBSCRIPT) == CFE_SUPERSCRIPT);
+    ctrl_key('Z');
+    set_format(1, 2, CFM_SUPERSCRIPT, 0, 0);
+    check("CFM_SUPERSCRIPT with no effect: neither", !(format_of(0, 3).cf.dwEffects & CFM_SUBSCRIPT) &&
+          x_at(2) - x_at(1) == w0);
+    /* the Text Object Model's: ITextFont's Get/SetSuperscript and Get/SetSubscript */
+    ts->lpVtbl->QueryInterface(ts, &iid_doc2_, (void **)&d);
+    if (d) d->lpVtbl->Range2(d, 1, 2, &r);
+    if (r) r->lpVtbl->GetFont(r, (void **)&font);
+    if (font) {
+        FSLOT(font, 50, HRESULT (STDMETHODCALLTYPE *)(void *, LONG))(font, tomTrue);    /* SetSuperscript */
+        FSLOT(font, 49, HRESULT (STDMETHODCALLTYPE *)(void *, LONG *))(font, &v);       /* GetSuperscript */
+        check("ITextFont.SetSuperscript, GetSuperscript", v == tomTrue && (format_of(1, 2).cf.dwEffects & CFE_SUPERSCRIPT));
+        FSLOT(font, 48, HRESULT (STDMETHODCALLTYPE *)(void *, LONG))(font, tomTrue);    /* SetSubscript */
+        v = 0;
+        FSLOT(font, 49, HRESULT (STDMETHODCALLTYPE *)(void *, LONG *))(font, &v);
+        check("... SetSubscript turns superscript off", v == tomFalse && (format_of(1, 2).cf.dwEffects & CFM_SUBSCRIPT) == CFE_SUBSCRIPT);
+        FSLOT(font, 48, HRESULT (STDMETHODCALLTYPE *)(void *, LONG))(font, tomToggle);
+        v = 0;
+        FSLOT(font, 47, HRESULT (STDMETHODCALLTYPE *)(void *, LONG *))(font, &v);       /* GetSubscript */
+        check("... tomToggle: off", v == tomFalse && !(format_of(1, 2).cf.dwEffects & CFM_SUBSCRIPT));
+        r->lpVtbl->SetRange(r, 0, 2);
+        FSLOT(font, 50, HRESULT (STDMETHODCALLTYPE *)(void *, LONG))(font, tomTrue);
+        r->lpVtbl->SetRange(r, 1, 3);
+        v = 0;
+        FSLOT(font, 49, HRESULT (STDMETHODCALLTYPE *)(void *, LONG *))(font, &v);
+        check("... live: over text that differs, tomUndefined", v == tomUndefined);
+        font->lpVtbl->Release(font);
+    } else check("ITextRange.GetFont", 0);
+    if (r) r->lpVtbl->Release(r);
+    if (d) d->lpVtbl->Release(d);
+    /* the Windows Runtime's: CharacterFormat.Superscript and Subscript (FormatEffect) */
+    set_format(0, 3, CFM_SUBSCRIPT, 0, 0);
+    ts->lpVtbl->QueryInterface(ts, &iid_wdoc, (void **)&doc);
+    if (doc) WSLOT(doc, 17, HRESULT (STDMETHODCALLTYPE *)(void *, INT32, INT32, void **))(doc, 1, 2, (void **)&wr);
+    if (wr) WSLOT(wr, 2, HRESULT (STDMETHODCALLTYPE *)(void *, void **))(wr, (void **)&wcf);   /* get_CharacterFormat */
+    if (wcf) {
+        WSLOT(wcf, 40, HRESULT (STDMETHODCALLTYPE *)(void *, INT32))(wcf, 1);        /* put_Superscript(On) */
+        WSLOT(wcf, 39, HRESULT (STDMETHODCALLTYPE *)(void *, INT32 *))(wcf, &sup);   /* get_Superscript */
+        WSLOT(wcf, 37, HRESULT (STDMETHODCALLTYPE *)(void *, INT32 *))(wcf, &sb);    /* get_Subscript */
+        check("ITextCharacterFormat: Superscript On, Subscript Off", sup == 1 && sb == 0 &&
+              (format_of(1, 2).cf.dwEffects & CFM_SUBSCRIPT) == CFE_SUPERSCRIPT);
+        WSLOT(wcf, 38, HRESULT (STDMETHODCALLTYPE *)(void *, INT32))(wcf, 1);        /* put_Subscript(On) */
+        WSLOT(wcf, 39, HRESULT (STDMETHODCALLTYPE *)(void *, INT32 *))(wcf, &sup);
+        WSLOT(wcf, 37, HRESULT (STDMETHODCALLTYPE *)(void *, INT32 *))(wcf, &sb);
+        check("... Subscript On turns Superscript Off", sup == 0 && sb == 1);
+        WSLOT(wcf, 38, HRESULT (STDMETHODCALLTYPE *)(void *, INT32))(wcf, 0);        /* put_Subscript(Off) */
+        check("... Subscript Off: neither", !(format_of(1, 2).cf.dwEffects & CFM_SUBSCRIPT));
+        wcf->lpVtbl->Release(wcf);
+    } else check("ITextRange.CharacterFormat", 0);
+    if (wr) wr->lpVtbl->Release(wr);
+    if (doc) doc->lpVtbl->Release(doc);
+    msg(WM_SETTEXT, 0, (LPARAM)L"");
+    host.bits = bits;
+    ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT, host.bits);
+}
+
 /* ---- tab stops (XAML text input, part 12) ------------------------------- */
 static LRESULT set_tabs(WPARAM wp, int n, LONG t0, LONG t1)
 {
@@ -2354,6 +2474,7 @@ int main(void)
     highlights(dc);
     tabs(dc);
     lists(dc);
+    scripts(dc);
     drawd2d(dc);
     others();
 

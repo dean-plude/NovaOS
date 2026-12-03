@@ -303,9 +303,9 @@ static void runs(TS *t, void *rt, BRUSHES *bs, const WCHAR *s, const int *dx, LO
             /* (the advances as measure() rounds them, so glyphs sit where the caret goes) */
             for (k = 0; k < n; k++) adv[k] = (float)(dx[i + k] - (i + k ? dx[i + k - 1] : 0));
             memset(off, 0, n * sizeof(DWGLYPHOFFSET_));
-            run(em, rt, face, (float)xa, (float)base, ids, adv, off, 0, n, bar.br);
+            run(em, rt, face, (float)xa, (float)(base - fmt_rise(t, key)), ids, adv, off, 0, n, bar.br);   /* (part 16: its own baseline) */
         }
-        fmt_decorate(t, key, fmt_effects(t, f), xa, x0 + dx[j - 1], base, d2d_bar, &bar);
+        fmt_decorate(t, key, fmt_effects(t, f), xa, x0 + dx[j - 1], base - fmt_rise(t, key), d2d_bar, &bar);
         if (!(t->bits & TXTBIT_USEPASSWORD))       /* (tab leaders, part 14) */
             for (k = i; k < j; k++) if (t->text[start + k] == L'\t') tab_leader(t, key, start, k, dx, x0, base, d2d_bar, &bar);
         if (ids != stackid) release(ids);

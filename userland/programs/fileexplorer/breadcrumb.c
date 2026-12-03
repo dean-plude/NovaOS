@@ -230,7 +230,7 @@ ExplorerBreadcrumb *ExplorerBreadcrumbCreate(HWND parent, HINSTANCE instance,
     breadcrumb->navigate = navigate;
     breadcrumb->context = context;
     InitCommonControls();
-    breadcrumb->toolbar = CreateWindowExW(WS_EX_CLIENTEDGE, TOOLBARCLASSNAMEW, NULL,
+    breadcrumb->toolbar = CreateWindowExW(0, TOOLBARCLASSNAMEW, NULL,
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | CCS_NORESIZE | CCS_NOPARENTALIGN |
             CCS_NODIVIDER | TBSTYLE_FLAT | TBSTYLE_LIST | TBSTYLE_TOOLTIPS,
         0, 0, 0, 0, parent, NULL, instance, NULL);

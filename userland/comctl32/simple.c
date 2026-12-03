@@ -785,10 +785,15 @@ static void tab_paint(HWND h, Tab *t, HDC dc)
     int rh = tab_row_h(h, t), k = cc_k(h);
     RECT body = { c.left, c.top + rh + k, c.right, c.bottom };
     int owner = (GetWindowLongW(h, GWL_STYLE) & TCS_OWNERDRAWFIXED) != 0;
-    HANDLE theme = owner ? NULL : control_theme_open(h, L"TAB");
+    /* Owner-drawn items still use the TAB theme for the pane behind them. */
+    HANDLE theme = control_theme_open(h, L"TAB");
     if (!control_theme_background(theme, dc, TABP_PANE, 0, &body)) {
-        cc_fill(dc, &body, 0xFFFFFF);
-        cc_frame(dc, &body, 0xD9D9D9);
+        COLORREF pane = control_theme_color(theme, TABP_PANE, 0, TMT_FILLCOLOR,
+                                             GetSysColor(COLOR_3DFACE));
+        COLORREF border = control_theme_color(theme, TABP_PANE, 0, 3801,
+                                               GetSysColor(COLOR_3DSHADOW));
+        cc_fill(dc, &body, pane);
+        cc_frame(dc, &body, border);
     }
     HGDIOBJ of = SelectObject(dc, wfont(h, t->font));
     SetBkMode(dc, TRANSPARENT);
@@ -820,11 +825,20 @@ static void tab_paint(HWND h, Tab *t, HDC dc)
             control_theme_content(theme, dc, part, state, &r, &label);
             text = control_theme_color(theme, part, state, TMT_TEXTCOLOR, text);
         } else {
-            cc_fill(dc, &r, sel ? 0xFFFFFF : 0xF0F0F0);
+            COLORREF pane = control_theme_color(theme, TABP_PANE, 0, TMT_FILLCOLOR,
+                                                 GetSysColor(COLOR_3DFACE));
+            COLORREF tab_fill = control_theme_color(theme, TABP_TABITEM, state,
+                                                      TMT_FILLCOLOR, pane);
+            COLORREF border = control_theme_color(theme, TABP_TABITEM, state, 3801,
+                                                    GetSysColor(COLOR_3DSHADOW));
+            cc_fill(dc, &r, tab_fill);
             RECT fr = r;
             if (sel) fr.bottom -= k;
-            cc_frame(dc, &fr, 0xD9D9D9);
-            if (sel) { RECT cover = { r.left + 1, r.bottom - 2 * k, r.right - 1, r.bottom }; cc_fill(dc, &cover, 0xFFFFFF); }
+            cc_frame(dc, &fr, border);
+            if (sel) {
+                RECT cover = { r.left + 1, r.bottom - 2 * k, r.right - 1, r.bottom };
+                cc_fill(dc, &cover, pane);
+            }
         }
         SetTextColor(dc, text);
         UINT text_flags = DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_HIDEPREFIX;

@@ -4,6 +4,7 @@
 #include <shellapi.h>
 #include <string.h>
 #include <wchar.h>
+#include <nova_control_theme.h>
 
 #define EXPLORER_TAB_LIMIT 128
 #define EXPLORER_TAB_HISTORY 32
@@ -676,30 +677,39 @@ BOOL ExplorerTabsDrawItem(ExplorerTabs *tabs, const DRAWITEMSTRUCT *item)
                        .pszText = caption, .cchTextMax = ARRAYSIZE(caption)};
         SendMessageW(tabs->control, TCM_GETITEMW, item->itemID, (LPARAM)&tab);
         BOOL selected = (item->itemState & ODS_SELECTED) != 0;
+        int theme_state = selected ? TIS_SELECTED :
+                          (item->itemState & ODS_HOTLIGHT) ? TIS_HOT : TIS_NORMAL;
+        HANDLE theme = control_theme_open(tabs->control, L"TAB");
+        COLORREF strip = control_theme_color(theme, TABP_PANE, 0, TMT_FILLCOLOR,
+                                              GetSysColor(COLOR_3DFACE));
         /* Owner-drawn tab items must repaint their whole surface every time;
            otherwise switching tabs can leave stale rounded-card pixels. */
-        HBRUSH strip_brush = CreateSolidBrush(GetSysColor(COLOR_3DFACE));
+        HBRUSH strip_brush = CreateSolidBrush(strip);
         if (strip_brush) {
             FillRect(dc, &item->rcItem, strip_brush);
             DeleteObject(strip_brush);
         }
         if (selected) {
-            /* The active tab is a subtly lighter card against the tab strip. */
-            COLORREF color = GetSysColor(COLOR_WINDOW);
-            HBRUSH brush = CreateSolidBrush(color);
-            HPEN pen = CreatePen(PS_SOLID, 1, color);
-            HGDIOBJ old_brush = brush ? SelectObject(dc, brush) : NULL;
-            HGDIOBJ old_pen = pen ? SelectObject(dc, pen) : NULL;
             RECT r = item->rcItem;
             InflateRect(&r, -1, -1);
             int dpi = (int)GetDpiForWindow(tabs->parent);
             if (dpi <= 0) dpi = 96;
-            RoundRect(dc, r.left, r.top, r.right, r.bottom,
-                      MulDiv(10, dpi, 96), MulDiv(10, dpi, 96));
-            if (old_brush) SelectObject(dc, old_brush);
-            if (old_pen) SelectObject(dc, old_pen);
-            if (brush) DeleteObject(brush);
-            if (pen) DeleteObject(pen);
+            if (!control_theme_background(theme, dc, TABP_TABITEM, TIS_SELECTED, &r)) {
+                COLORREF color = control_theme_color(theme, TABP_TABITEM, TIS_SELECTED,
+                                                      TMT_FILLCOLOR, strip);
+                COLORREF border = control_theme_color(theme, TABP_TABITEM, TIS_SELECTED,
+                                                       3801, color);
+                HBRUSH brush = CreateSolidBrush(color);
+                HPEN pen = CreatePen(PS_SOLID, 1, border);
+                HGDIOBJ old_brush = brush ? SelectObject(dc, brush) : NULL;
+                HGDIOBJ old_pen = pen ? SelectObject(dc, pen) : NULL;
+                RoundRect(dc, r.left, r.top, r.right, r.bottom,
+                          MulDiv(10, dpi, 96), MulDiv(10, dpi, 96));
+                if (old_brush) SelectObject(dc, old_brush);
+                if (old_pen) SelectObject(dc, old_pen);
+                if (brush) DeleteObject(brush);
+                if (pen) DeleteObject(pen);
+            }
         }
         int dpi = (int)GetDpiForWindow(tabs->parent);
         if (dpi <= 0) dpi = 96;
@@ -715,26 +725,39 @@ BOOL ExplorerTabsDrawItem(ExplorerTabs *tabs, const DRAWITEMSTRUCT *item)
         text.left = x;
         text.right -= MulDiv(34, dpi, 96);
         SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, tab_text_color(item->itemState));
+        SetTextColor(dc, control_theme_color(theme, TABP_TABITEM, theme_state,
+            TMT_TEXTCOLOR, tab_text_color(item->itemState)));
         DrawTextW(dc, caption, -1, &text,
                   DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
+        control_theme_close(theme);
         return TRUE;
     }
     if (item->CtlType != ODT_BUTTON ||
         (item->CtlID != EXPLORER_TABS_ID_ADD && item->CtlID != EXPLORER_TABS_ID_CLOSE))
         return FALSE;
     RECT r = item->rcItem;
-    HBRUSH background = GetSysColorBrush(COLOR_BTNFACE);
+    HANDLE theme = control_theme_open(tabs->control, L"TAB");
+    COLORREF background_color = control_theme_color(theme, TABP_PANE, 0, TMT_FILLCOLOR,
+                                                     GetSysColor(COLOR_BTNFACE));
+    HBRUSH background = CreateSolidBrush(background_color);
     if (background) FillRect(dc, &r, background);
+    if (background) DeleteObject(background);
     if ((item->itemState & ODS_HOTLIGHT) && !(item->itemState & ODS_SELECTED)) {
-        HBRUSH hover = GetSysColorBrush(COLOR_3DLIGHT);
+        COLORREF hover_color = control_theme_color(theme, TABP_TABITEM, TIS_HOT,
+                                                    TMT_FILLCOLOR, background_color);
+        HBRUSH hover = CreateSolidBrush(hover_color);
         if (hover) FillRect(dc, &r, hover);
+        if (hover) DeleteObject(hover);
     }
     WCHAR symbol[2] = {item->CtlID == EXPLORER_TABS_ID_ADD ? L'+' : L'×', 0};
     HGDIOBJ old_font = tabs->button_font ? SelectObject(dc, tabs->button_font) : NULL;
     SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, tab_text_color(item->itemState));
+    SetTextColor(dc, control_theme_color(theme, TABP_TABITEM,
+        (item->itemState & ODS_DISABLED) ? TIS_DISABLED :
+        (item->itemState & ODS_HOTLIGHT) ? TIS_HOT : TIS_NORMAL,
+        TMT_TEXTCOLOR, tab_text_color(item->itemState)));
     DrawTextW(dc, symbol, 1, &r, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
     if (old_font) SelectObject(dc, old_font);
+    control_theme_close(theme);
     return TRUE;
 }

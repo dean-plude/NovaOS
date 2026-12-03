@@ -156,6 +156,7 @@ static HWND command_end_bar;
 static HIMAGELIST command_end_images;
 static HWND command_band;
 static HBRUSH command_band_brush;
+static HBRUSH content_surface_brush;
 static HWND navigation_bar;
 static HIMAGELIST command_images;
 static HWND address_bar;
@@ -414,7 +415,7 @@ static void run_options_dialog(HWND owner)
     WNDCLASSW cls = {0};
     cls.lpfnWndProc = options_dialog_proc;
     cls.hInstance = GetModuleHandleW(NULL);
-    cls.hCursor = LoadCursorW(NULL, IDC_ARROW);
+    cls.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512));
     cls.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     cls.lpszClassName = EXPLORER_OPTIONS_CLASS;
     RegisterClassW(&cls);
@@ -1585,7 +1586,7 @@ static BOOL create_navigation_tree(HWND w)
         WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE, 0, 0, 0, 0, w, NULL,
         GetModuleHandleW(NULL), NULL);
     navigation_separator = CreateWindowExW(0, L"STATIC", L"",
-        WS_CHILD | WS_VISIBLE | SS_ETCHEDHORZ, 0, 0, 0, 0, w, NULL,
+        WS_CHILD | WS_VISIBLE | SS_BLACKRECT, 0, 0, 0, 0, w, NULL,
         GetModuleHandleW(NULL), NULL);
     if (!navigation_quick_heading || !navigation_network_heading || !navigation_separator)
         return FALSE;
@@ -2648,6 +2649,9 @@ static void set_status(const char *text)
 static void refresh_system_surface_colors(HWND owner)
 {
     COLORREF face = GetSysColor(COLOR_3DFACE);
+    COLORREF content_surface = explorer_theme_color(owner,
+        L"ItemsView::ListView;Explorer::ListView;LISTVIEW", LVP_LISTITEM,
+        ITEM_NORMAL, TMT_FILLCOLOR, GetSysColor(COLOR_WINDOW));
     COLORREF field = explorer_theme_color(owner, L"Explorer::Edit;Edit", EP_BACKGROUND,
                                           EPBS_NORMAL, TMT_FILLCOLOR,
                                           GetSysColor(COLOR_WINDOW));
@@ -2658,6 +2662,11 @@ static void refresh_system_surface_colors(HWND owner)
             command_band_brush = replacement;
         }
         InvalidateRect(command_band, NULL, TRUE);
+    }
+    HBRUSH surface_replacement = CreateSolidBrush(content_surface);
+    if (surface_replacement) {
+        if (content_surface_brush) DeleteObject(content_surface_brush);
+        content_surface_brush = surface_replacement;
     }
     HBRUSH replacement = CreateSolidBrush(field);
     if (replacement) {
@@ -4026,7 +4035,7 @@ static LRESULT CALLBACK search_bar_keys(HWND h, UINT msg, WPARAM wp, LPARAM lp,
 
 static BOOL create_address_bar(HWND w)
 {
-    address_bar = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT",
+    address_bar = CreateWindowExW(0, L"EDIT",
                                   directory.path[0] ? directory.path : L"This PC",
                                   WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL,
                                   0, 0, 0, 0, w, (HMENU)(INT_PTR)CMD_EXPLORER_ADDRESS,
@@ -4053,7 +4062,7 @@ static BOOL create_breadcrumb(HWND w)
 
 static BOOL create_search_bar(HWND w)
 {
-    search_bar = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
+    search_bar = CreateWindowExW(0, L"EDIT", L"",
                                  WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
                                  0, 0, 0, 0, w, (HMENU)(INT_PTR)CMD_EXPLORER_SEARCH,
                                  GetModuleHandleW(NULL), NULL);
@@ -4248,6 +4257,14 @@ static BOOL create_file_list(HWND w)
 static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
+    case WM_ERASEBKGND: {
+        RECT area;
+        if (!GetClientRect(w, &area)) return 0;
+        HBRUSH brush = content_surface_brush ? content_surface_brush :
+                       GetSysColorBrush(COLOR_WINDOW);
+        FillRect((HDC)wp, &area, brush);
+        return 1;
+    }
     case WM_CREATE:
         dpi = GetDpiForWindow(w);
         if (!dpi) dpi = 96;
@@ -4315,6 +4332,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         if (status_bar.window) SendMessageW(status_bar.window, WM_SETFONT, (WPARAM)font, FALSE);
         ExplorerStatusSetItemCount(&status_bar, active_item_count());
         layout_file_list(w);
+        refresh_system_surface_colors(w);
         file_drop_target = ExplorerDropCreate(file_list, drop_destination, drop_completed, w);
         SetTimer(w, EXPLORER_DIRECTORY_POLL_TIMER,
                  EXPLORER_DIRECTORY_POLL_INTERVAL_MS, NULL);
@@ -4610,6 +4628,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             else populate_file_list();
         }
         refresh_system_surface_colors(w);
+        InvalidateRect(w, NULL, TRUE);
         return result;
     }
     case WM_SYSKEYDOWN:
@@ -4808,6 +4827,8 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         command_band = NULL;
         if (command_band_brush) DeleteObject(command_band_brush);
         command_band_brush = NULL;
+        if (content_surface_brush) DeleteObject(content_surface_brush);
+        content_surface_brush = NULL;
         if (field_brush) DeleteObject(field_brush);
         field_brush = NULL;
         if (navigation_images) ImageList_Destroy(navigation_images);

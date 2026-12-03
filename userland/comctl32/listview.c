@@ -1078,6 +1078,14 @@ static void type_search(HWND h, LV *s, WCHAR ch)
 static COLORREF c_bk(LV *s) { return s->bk == CLR_NONE || s->bk == CLR_DEFAULT ? GetSysColor(COLOR_WINDOW) : s->bk; }
 static COLORREF c_text(LV *s) { return s->text == CLR_DEFAULT ? GetSysColor(COLOR_WINDOWTEXT) : s->text; }
 
+static COLORREF ensure_text_contrast(COLORREF text, COLORREF background)
+{
+    int text_luma = 299 * GetRValue(text) + 587 * GetGValue(text) + 114 * GetBValue(text);
+    int back_luma = 299 * GetRValue(background) + 587 * GetGValue(background) + 114 * GetBValue(background);
+    if (abs(text_luma - back_luma) >= 90000) return text;
+    return back_luma >= 128000 ? RGB(0, 0, 0) : RGB(255, 255, 255);
+}
+
 static void draw_check(HDC dc, int x, int y, BOOL on, int s)    /* s: the DPI scale */
 {
     RECT b = { x, y, x + 13 * s, y + 13 * s };
@@ -1145,7 +1153,11 @@ static void paint_item(HWND h, LV *s, HDC dc, HANDLE theme, int i, BOOL want_ite
     int state = !IsWindowEnabled(h) ? ITEM_DISABLED : show_sel ? (hot ? ITEM_HOTSELECTED :
                 has_focus ? ITEM_SELECTED : ITEM_SELECTEDNOTFOCUS) : hot ? ITEM_HOT : ITEM_NORMAL;
     NMLVCUSTOMDRAW cd;
-    if (s->text == CLR_DEFAULT) text = control_theme_color(theme, LVP_LISTITEM, state, TMT_TEXTCOLOR, text);
+    COLORREF surface = control_theme_color(theme, LVP_LISTITEM, state, TMT_FILLCOLOR, c_bk(s));
+    if (s->text == CLR_DEFAULT) {
+        text = control_theme_color(theme, LVP_LISTITEM, state, TMT_TEXTCOLOR, text);
+        text = ensure_text_contrast(text, surface);
+    }
     if (v == LV_VIEW_TILE) {
         if (want_item) {
             UINT st = (sel ? CDIS_SELECTED_ : 0) | (i == s->focus && has_focus ? CDIS_FOCUS_ : 0);
@@ -1307,11 +1319,19 @@ static void paint(HWND h, LV *s, HDC dc, const RECT *upd)
     NMLVCUSTOMDRAW cd;
     LRESULT pre = custom_draw(h, CDDS_PREPAINT, dc, &c, -1, 0, 0, &cd);
     HANDLE theme = (style_of(h) & LVS_OWNERDRAWFIXED) ? NULL : control_theme_open(h, L"LISTVIEW");
+    COLORREF theme_surface = c_bk(s);
+    const NovaControlThemeApi *theme_api = theme ? NovaControlTheme() : NULL;
+    BOOL has_theme_surface = theme_api &&
+        SUCCEEDED(theme_api->color(theme, LVP_LISTITEM, ITEM_NORMAL,
+                                   TMT_FILLCOLOR, &theme_surface));
     RECT top = c;
     top.top = hdr_h(h, s);
     RECT fill;
-    if (IntersectRect(&fill, &top, upd) &&
-        !control_theme_background(theme, dc, 0, 0, &fill)) cc_fill(dc, &fill, c_bk(s));
+    if (IntersectRect(&fill, &top, upd)) {
+        if (has_theme_surface) cc_fill(dc, &fill, theme_surface);
+        else if (!control_theme_background(theme, dc, 0, 0, &fill))
+            cc_fill(dc, &fill, c_bk(s));
+    }
     if (!(pre & CDRF_SKIPDEFAULT)) {
         BOOL focus = GetFocus() == h;
         BOOL want_item = (pre & CDRF_NOTIFYITEMDRAW) != 0;

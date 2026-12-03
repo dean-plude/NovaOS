@@ -13,7 +13,8 @@ class WmGeometryTxnTests(unittest.TestCase):
     def test_decisions_and_lifetime(self):
         with tempfile.TemporaryDirectory() as d:
             exe = Path(d) / 'wm_geometry_txn'
-            sources = ('kernel/wm/geometry.c', 'kernel/wm/geometry_txn.c', 'tests/host/wm_geometry_txn.c')
+            sources = ('kernel/wm/geometry.c', 'kernel/wm/geometry_txn.c',
+                       'tests/host/wm_frame_metrics.c', 'tests/host/wm_geometry_txn.c')
             subprocess.run(['cc', '-std=c11', '-O2', '-ffreestanding', '-Wall', '-Wextra', '-Werror',
                             *(str(ROOT / source) for source in sources), '-o', str(exe)],
                            check=True)

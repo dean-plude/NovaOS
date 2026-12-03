@@ -15,6 +15,7 @@ class WmGeometryTests(unittest.TestCase):
             exe = Path(d) / 'wm_geometry'
             subprocess.run(['cc', '-std=c11', '-ffreestanding', '-Wall', '-Wextra', '-Werror',
                             str(ROOT / 'kernel/wm/geometry.c'),
+                            str(ROOT / 'tests/host/wm_frame_metrics.c'),
                             str(ROOT / 'tests/host/wm_geometry.c'), '-o', str(exe)],
                            check=True)
             subprocess.run([str(exe)], check=True)

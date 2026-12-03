@@ -26,6 +26,7 @@ class FakeNova:
         self.resets = 0
         self.starts = 0
         self.ran = []
+        self.command_exit_code = None
         self.qmp = SimpleNamespace(cmd=self.reset)
         FakeNova.instances.append(self)
 

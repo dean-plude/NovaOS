@@ -799,6 +799,8 @@ SPLAPI HANDLE WINAPI AddPrinterW(LPWSTR server, DWORD level, LPBYTE buf)
     if (!r && disp == REG_OPENED_EXISTING_KEY) { RegCloseKey(k); unlock(); SetLastError(ERROR_PRINTER_ALREADY_EXISTS); return NULL; }
     if (!r) {
         store_printer(k, pi);
+        /* Network setup may enrich a queue, but the caller's chosen name
+         * remains stable for existing handles, jobs, and device strings. */
         if (wsame(pi->pDriverName, L"Microsoft IPP Class Driver") &&
             (wprefix(pi->pPortName, L"ipp://") || wprefix(pi->pPortName, L"ipps://") ||
              wprefix(pi->pPortName, L"http://") || wprefix(pi->pPortName, L"https://")))

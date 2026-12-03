@@ -46,7 +46,7 @@ static void check_close_release(void)
 static void check_theme_frame_metrics(void)
 {
     GdiRect frame = RECT(100, 100, 500, 300);
-    WmFrameMetrics metrics = {46, 16, 16, 8, 12,
+    WmFrameMetrics metrics = {46, 16, 16, 16, 8, 12,
                              WM_FRAME_BUTTONS_LEFT, WM_FRAME_TITLE_CENTER, 12};
     assert(WmFrameSetMetrics(&metrics));
     GdiRect close = WmFrameButtonRect(frame, WS_OVERLAPPED, false, HT_CLOSE);
@@ -61,7 +61,7 @@ static void check_theme_frame_metrics(void)
     GdiRect only_minmax = WmFrameButtonRect(frame, WS_TITLEBAR | WS_MINMAXBTN, false, HT_MIN);
     assert(only_minmax.x == 112);  /* no empty close-button slot */
     assert(WmGeometryClientFrame(WS_TITLEBAR, RECT(140, 180, 400, 200)).y == 134);
-    WmFrameMetrics defaults = {WM_TITLEBAR_H, 46, WM_TITLEBAR_H, 0, 0,
+    WmFrameMetrics defaults = {WM_TITLEBAR_H, 46, 0, WM_TITLEBAR_H, 0, 0,
                                WM_FRAME_BUTTONS_RIGHT, WM_FRAME_TITLE_LEFT, 8};
     assert(WmFrameSetMetrics(&defaults));
 }

@@ -720,9 +720,10 @@ static void queue_input_x(Wnd *w, UINT msg, WPARAM wp, LPARAM lp, DWORD time, UL
 }
 static void queue_input(Wnd *w, UINT msg, WPARAM wp, LPARAM lp, DWORD time) { queue_input_x(w, msg, wp, lp, time, 0); }
 
-static void leave_check(Wnd *now_over, DWORD time)
+static void leave_check(Wnd *now_over, int now_nc, DWORD time)
 {
-    if (g_track_leave && (!now_over || now_over->h != g_track_leave)) {
+    if (g_track_leave && (!now_over || now_over->h != g_track_leave ||
+                          g_track_nc != now_nc)) {
         Wnd *t = W_quiet(g_track_leave);
         HWND h = g_track_leave;
         g_track_leave = 0;
@@ -785,7 +786,7 @@ static void route_mouse(Wnd *top, const MSG *km, UINT32 pen, ULONG_PTR extra)
         while (target && target->parent && (target->style & WS_DISABLED)) { target = target->parent; hit = HTCLIENT; }
         if (!target || (target->style & WS_DISABLED)) return;
     }
-    leave_check(target, time);
+    leave_check(target, !cap && hit != HTCLIENT, time);
     if (!W_quiet(target->h)) return;
     /* a pen's (or, with EnableMouseInPointer, the mouse's): WM_POINTER*
      * (WM_NCPOINTER* outside the client area) instead, which DefWindowProc
@@ -926,7 +927,7 @@ static void from_kernel_(Wnd *top, const MSG *kmsg, UINT32 pen)
         if (callback >= WM_USER) PostMessageW(top->h, callback, km->wParam, HIWORD(km->lParam));
         break;
     }
-    case WM_MOUSELEAVE: leave_check(NULL, GetTickCount()); pointer_left(top); break;
+    case WM_MOUSELEAVE: leave_check(NULL, 0, GetTickCount()); pointer_left(top); break;
     case WM_NOVA_DROP: drop_from_kernel(top, km); break;
     case WM_NOVA_EMBED: embed_notified(top, (HWND)km->wParam); break;
     case WM_NOVA_TOUCH: touch_from_kernel(top, km); break;

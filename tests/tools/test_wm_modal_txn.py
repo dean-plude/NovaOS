@@ -15,6 +15,7 @@ class WmModalTxnTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             executable = Path(temporary) / 'wm_modal_txn'
             sources = ('kernel/wm/modal_txn.c', 'kernel/wm/stack_policy.c',
+                       'tests/host/wm_frame_metrics.c',
                        'kernel/wm/geometry_txn.c', 'kernel/wm/geometry.c',
                        'tests/host/wm_modal_txn.c')
             subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-ffreestanding', '-Wall', '-Wextra', '-Werror',

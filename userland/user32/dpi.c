@@ -546,7 +546,7 @@ void dpi_rect_to_logical(RECT *r)
     if (m == DPI_UNAWARE) return;
     have();
     POINT a = { r->left, r->top };
-    int k = m == DPI_SYSTEM_AWARE ? sys_k() : g_mon[mon_at(m, a, 0)].d;
+    int k = m == DPI_SYSTEM_AWARE ? sys_k() : g_mon[mon_at(m, a, 1)].d;
     int w = (r->right - r->left) / k, h = (r->bottom - r->top) / k;
     to_logical(m, &a);
     SetRect(r, a.x, a.y, a.x + w, a.y + h);

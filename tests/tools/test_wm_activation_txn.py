@@ -14,6 +14,7 @@ class WmActivationTxnTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             exe = Path(d) / 'wm_activation_txn'
             sources = ('kernel/wm/activation_txn.c', 'kernel/wm/geometry_txn.c',
+                       'tests/host/wm_frame_metrics.c',
                        'kernel/wm/geometry.c', 'tests/host/wm_activation_txn.c')
             subprocess.run(['cc', '-std=c11', '-O2', '-ffreestanding', '-Wall', '-Wextra', '-Werror',
                             *(str(ROOT / source) for source in sources), '-o', str(exe)],

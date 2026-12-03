@@ -170,8 +170,6 @@ class MsStylesTests(unittest.TestCase):
         bad_class["CMAP"]["CMAP"] = b"A\0" * 4
         bad_record = resources()
         bad_record["VARIANT"]["FIRST"] = bad_record["VARIANT"]["FIRST"][:-8]
-        bad_image = resources()
-        del bad_image["IMAGE"]
         bad_tree = bytearray(resource_pe(resources()))
         struct.pack_into("<HH", bad_tree, 0x200 + 12, 0xffff, 0xffff)
         cycle_tree = bytearray(resource_pe(resources()))
@@ -184,7 +182,6 @@ class MsStylesTests(unittest.TestCase):
             "bad variant length": (resource_pe(bad_variant), "invalid VMAP"),
             "missing class terminator": (resource_pe(bad_class), "invalid CMAP"),
             "truncated property record": (resource_pe(bad_record), "invalid property records"),
-            "dangling asset": (resource_pe(bad_image), "invalid property records"),
             "truncated PE": (resource_pe(resources())[:-1], "invalid PE resource data"),
         }
         for case, (data, error) in cases.items():
@@ -192,6 +189,12 @@ class MsStylesTests(unittest.TestCase):
                 result = self.invoke(data)
                 self.assertEqual(result.returncode, 2)
                 self.assertIn(error, result.stderr)
+
+    def test_removed_asset_reference_remains_fallback_eligible(self):
+        source = resources()
+        del source["IMAGE"]
+        result = self.invoke(resource_pe(source))
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     @unittest.skipUnless(os.environ.get("NOVA_MSSTYLES_FIXTURE"), "local fixture not specified")
     def test_local_fixture(self):

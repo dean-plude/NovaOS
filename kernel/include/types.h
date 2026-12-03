@@ -129,7 +129,9 @@ typedef uintptr_t   KADDR;    /* Kernel virtual address */
 #define __aligned(a) __attribute__((aligned(a)))
 #define __naked     __attribute__((naked))
 #define __noinline  __attribute__((noinline))
+#ifndef __always_inline
 #define __always_inline __attribute__((always_inline)) inline
+#endif
 
 /* Min/max */
 #define MIN(a, b)  ((a) < (b) ? (a) : (b))

@@ -3857,6 +3857,7 @@ static BOOL create_view_switch_bar(HWND w)
         WS_CHILD | WS_VISIBLE | TBSTYLE_FLAT,
         0, 0, 0, 0, w, NULL, GetModuleHandleW(NULL), NULL);
     if (!view_switch_bar) return FALSE;
+    SetWindowTheme(view_switch_bar, NULL, L"Explorer::Toolbar;Toolbar");
     SendMessageW(view_switch_bar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
     view_switch_images = ImageList_Create(px(16), px(16), ILC_COLOR32 | ILC_MASK, 2, 0);
     if (!view_switch_images) return FALSE;

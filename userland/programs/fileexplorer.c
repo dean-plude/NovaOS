@@ -96,10 +96,12 @@ typedef struct ExplorerSearchJob {
     BOOL result_limit_reached;
     ExplorerSearch result;
     HANDLE thread;
+    UINT_PTR generation;
     BOOL succeeded;
     volatile LONG completion_post_failed;
 } ExplorerSearchJob;
 static ExplorerSearchJob *active_search;
+static UINT_PTR next_search_generation;
 typedef struct ExplorerDirectoryJob {
     HWND window;
     volatile LONG cancel;
@@ -2216,7 +2218,8 @@ static BOOL post_search_result(void *context, const ExplorerSearchResult *result
         return FALSE;
     }
     *copy = *result;
-    if (!PostMessageW(job->window, WM_EXPLORER_SEARCH_RESULT, (WPARAM)job, (LPARAM)copy)) {
+    if (!PostMessageW(job->window, WM_EXPLORER_SEARCH_RESULT,
+                      (WPARAM)job->generation, (LPARAM)copy)) {
         HeapFree(GetProcessHeap(), 0, copy);
         *callback_error = ERROR_INVALID_WINDOW_HANDLE;
         return FALSE;
@@ -2293,6 +2296,8 @@ static BOOL launch_search(HWND w, LPCWSTR root, LPCWSTR query)
         return FALSE;
     }
     job->window = w;
+    job->generation = ++next_search_generation;
+    if (!job->generation) job->generation = ++next_search_generation;
     lstrcpynW(job->root, root, MAX_PATH);
     lstrcpynW(job->query, query, MAX_PATH);
     job->include_hidden = show_hidden;
@@ -4411,9 +4416,9 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         start_search(w);
         return 0;
     case WM_EXPLORER_SEARCH_RESULT: {
-        ExplorerSearchJob *job = (ExplorerSearchJob *)wp;
+        ExplorerSearchJob *job = active_search;
         ExplorerSearchResult *result = (ExplorerSearchResult *)lp;
-        if (job == active_search && job && !job->cancel && result) {
+        if (job && (UINT_PTR)wp == job->generation && !job->cancel && result) {
             if (!append_live_search_result(result)) {
                 job->cancel = TRUE;
                 set_status("Search results could not be displayed");

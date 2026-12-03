@@ -227,6 +227,8 @@ void  top_sync_from_kernel(Wnd *w, int sized);
 void  update_kernel_rect(Wnd *w);
 void  default_nc_calc(Wnd *w, RECT *r);
 void  wnd_move_size(Wnd *w, int edges); /* the desktop moves (0) or resizes it with the held mouse (defwnd.c) */
+struct tagMINMAXINFO;
+void  wnd_minmax(Wnd *w, struct tagMINMAXINFO *m); /* the sizes it may take: the defaults, then WM_GETMINMAXINFO */
 void  top_activated(Wnd *w, int active);
 Wnd  *window_at(POINT pt);
 int   ensure_back(Wnd *top);

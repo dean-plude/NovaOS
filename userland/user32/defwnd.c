@@ -277,11 +277,20 @@ static LRESULT def_common(Wnd *w, HWND h, UINT msg, WPARAM wp, LPARAM lp, int wi
                      MAKELPARAM(w->client.right - w->client.left, w->client.bottom - w->client.top));
         return 0;
     }
-    case WM_GETMINMAXINFO: {
-        MINMAXINFO *m = (MINMAXINFO *)lp;
-        m->ptMaxSize.x = GetSystemMetrics(SM_CXSCREEN); m->ptMaxSize.y = GetSystemMetrics(SM_CYSCREEN);
-        m->ptMinTrackSize.x = GetSystemMetrics(SM_CXMINTRACK); m->ptMinTrackSize.y = GetSystemMetrics(SM_CYMINTRACK);
-        m->ptMaxTrackSize = m->ptMaxSize;
+    case WM_GETMINMAXINFO:                                  /* (the defaults come filled in: wnd_minmax) */
+        return 0;
+    case WM_WINDOWPOSCHANGING: {
+        /* a top-level window is sized no bigger than WM_GETMINMAXINFO's
+         * ptMaxTrackSize, as Windows' DefWindowProc does */
+        WINDOWPOS *p = (WINDOWPOS *)lp;
+        if (p && !(p->flags & SWP_NOSIZE) && !w->parent && !w->minimized && !w->maximized &&
+            ((w->style & WS_THICKFRAME) || !(w->style & WS_POPUP))) {
+            MINMAXINFO m;
+            wnd_minmax(w, &m);
+            if (!W_quiet(h)) return 0;
+            if (p->cx > m.ptMaxTrackSize.x) p->cx = m.ptMaxTrackSize.x;
+            if (p->cy > m.ptMaxTrackSize.y) p->cy = m.ptMaxTrackSize.y;
+        }
         return 0;
     }
     case WM_SETICON: {

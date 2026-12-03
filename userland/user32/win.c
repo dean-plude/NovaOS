@@ -906,6 +906,21 @@ void wnd_move_size(Wnd *w, int edges)
     NtNovaGuiCtl(t->kid, CTL_MOVESIZE, (ULONG_PTR)edges, NULL);
 }
 
+/* The sizes a top-level window may take, as Windows works them out: its
+ * defaults (the screen to maximize to; at least SM_CXMINTRACK, at most
+ * SM_CXMAXTRACK, a little more than the screen, when sized), then the
+ * program's say in WM_GETMINMAXINFO, which DefWindowProc leaves as it is */
+void wnd_minmax(Wnd *w, MINMAXINFO *m)
+{
+    memset(m, 0, sizeof(*m));
+    m->ptMaxSize.x = GetSystemMetrics(SM_CXSCREEN); m->ptMaxSize.y = GetSystemMetrics(SM_CYSCREEN);
+    m->ptMinTrackSize.x = GetSystemMetrics(SM_CXMINTRACK); m->ptMinTrackSize.y = GetSystemMetrics(SM_CYMINTRACK);
+    m->ptMaxTrackSize.x = GetSystemMetrics(SM_CXMAXTRACK); m->ptMaxTrackSize.y = GetSystemMetrics(SM_CYMAXTRACK);
+    if (w && (w->flags & WF_CREATED)) send_msg(w, WM_GETMINMAXINFO, 0, (LPARAM)m);
+    if (m->ptMaxTrackSize.x < m->ptMinTrackSize.x) m->ptMaxTrackSize.x = m->ptMinTrackSize.x;
+    if (m->ptMaxTrackSize.y < m->ptMinTrackSize.y) m->ptMaxTrackSize.y = m->ptMinTrackSize.y;
+}
+
 /* -----------------------------------------------------------------------
  * The desktop's window for a top-level window: made when it is first
  * shown (hidden helper windows never need one)
@@ -1137,6 +1152,26 @@ static HWND create_window(DWORD ex, WClass *cls, LPCWSTR title, DWORD style, int
         if (!W_quiet(h)) return 0;
     }
     w->flags |= WF_CREATED;                                 /* messages flow from here */
+    if (!parent && !message_only && ((style & WS_THICKFRAME) || !(style & WS_POPUP))) {
+        /* no bigger than the program allows, nor than a little more than
+         * the screen, as on Windows (egui's windows ask for more than a
+         * small screen has); WM_GETMINMAXINFO is its first message */
+        MINMAXINFO mm;
+        wnd_minmax(w, &mm);
+        if (!W_quiet(h)) return 0;
+        int ncx = cx > mm.ptMaxTrackSize.x ? mm.ptMaxTrackSize.x : cx;
+        int ncy = cy > mm.ptMaxTrackSize.y ? mm.ptMaxTrackSize.y : cy;
+        if (ncx != cx || ncy != cy) {
+            cx = cs.cx = ncx; cy = cs.cy = ncy;
+            w->rect.right = w->rect.left + cx; w->rect.bottom = w->rect.top + cy;
+            w->client = w->rect;
+            default_nc_calc(w, &w->client);
+            RECT b;
+            bitmap_rect(w, &b);
+            w->bmp.x = b.left; w->bmp.y = b.top;
+            w->bw = b.right - b.left; w->bh = b.bottom - b.top;
+        }
+    }
     int ok = (int)call_proc(w, w->proc, w->wide, h, WM_NCCREATE, 0, (LPARAM)&cs, caller_wide);
     if (!W_quiet(h)) return 0;
     if (!ok) { create_failed(cls_arg, caller_wide, "refused WM_NCCREATE"); DestroyWindow(h); SetLastError(ERROR_CANNOT_FIND_WND_CLASS - 1407 + 1400 + 7); return 0; }

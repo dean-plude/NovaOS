@@ -1951,6 +1951,132 @@ static void highlights(HDC dc)
     ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT, host.bits);
 }
 
+/* ---- tab stops (XAML text input, part 12) ------------------------------- */
+static LRESULT set_tabs(WPARAM wp, int n, LONG t0, LONG t1)
+{
+    PARAFORMAT pf;
+    memset(&pf, 0, sizeof(pf));
+    pf.cbSize = sizeof(pf);
+    pf.dwMask = PFM_TABSTOPS;
+    pf.cTabCount = (SHORT)n;
+    pf.rgxTabs[0] = t0;
+    pf.rgxTabs[1] = t1;
+    return msg(EM_SETPARAFORMAT, wp, (LPARAM)&pf);
+}
+#define tomTabNext_ (-2)
+static void tabs(HDC dc)
+{
+    static const IID iid_doc2_ = NOVA_IID_ITextDocument2;
+    static const IID iid_wdoc = {0x1149d57d, 0x86a6, 0x59dd, {0x88, 0xd9, 0x19, 0x6f, 0x27, 0xbc, 0x5c, 0x85}};
+    DWORD bits = host.bits;
+    ITextDocument2 *d = 0;
+    ITextRange2 *r = 0;
+    IUnknown *para = 0, *doc = 0, *wr = 0, *wpf = 0;
+    PARAFORMAT pf;
+    LONG n = -1, al = -1, ld = -1;
+    INT32 wn = -1, wal = -1, wld = -1;
+    float pos = 0;
+    int x;
+
+    host.bits |= TXTBIT_RICHTEXT | TXTBIT_MULTILINE;
+    ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT | TXTBIT_MULTILINE, host.bits);
+    /* the default stops: every half inch (48 pixels) */
+    msg(WM_SETTEXT, 0, (LPARAM)L"\tb\r\na\tb\tc");
+    check("a tab goes to the next default stop, half an inch in", x_at(1) == 48 && x_at(5) == 48 && x_at(7) == 96);
+    set_sel(0, 0);
+    draw(dc);
+    x = leftmost_dark(12);
+    check("... and what follows it is drawn there", x >= 48 && x < 58);
+    pf = para_of(0, 0);
+    check("EM_GETPARAFORMAT: no stops of its own (PFM_TABSTOPS, none)", (pf.dwMask & PFM_TABSTOPS) && pf.cTabCount == 0);
+    /* a paragraph's own stops: 1 and 2 inches, then the default's past them */
+    msg(WM_SETTEXT, 0, (LPARAM)L"\tb\tc\td\r\n\tb");
+    set_sel(0, 0);
+    check("EM_SETPARAFORMAT(PFM_TABSTOPS) sets the caret's paragraph's", set_tabs(0, 2, 1440, 2880) != 0);
+    check("... its tabs go to 96 and 192 pixels, then the next default stop", x_at(1) == 96 && x_at(3) == 192 && x_at(5) == 240);
+    check("... the next paragraph's do not", x_at(8) == 48);
+    set_sel(0, 0);
+    draw(dc);
+    x = leftmost_dark(12);
+    check("... drawn there", x >= 96 && x < 106);
+    pf = para_of(1, 1);
+    check("EM_GETPARAFORMAT: its stops", (pf.dwMask & PFM_TABSTOPS) && pf.cTabCount == 2 && pf.rgxTabs[0] == 1440 && pf.rgxTabs[1] == 2880);
+    pf = para_of(0, 9);
+    check("... over both paragraphs: undefined (PFM_TABSTOPS clear)", !(pf.dwMask & PFM_TABSTOPS));
+    set_sel(2, 2);
+    type(L"\r");
+    check("Enter in a paragraph with stops: both parts keep them", para_of(0, 0).cTabCount == 2 && para_of(3, 3).cTabCount == 2 && x_at(4) == 96);
+    ctrl_key('Z');
+    set_sel(0, 0);
+    set_tabs(0, 1, 720, 0);
+    ctrl_key('Z');
+    check("Ctrl+Z undoes setting them", para_of(0, 0).cTabCount == 2 && x_at(1) == 96);
+    check("too many stops: refused", set_tabs(0, MAX_TAB_STOPS + 1, 720, 1440) == 0);
+    /* an indented paragraph: its stops from the text's left, not the indent */
+    set_indents(0, PFM_STARTINDENT, 720, 0, 0);
+    check("an indented paragraph's tab goes to its stop from the left edge", x_at(0) == 48 && x_at(1) == 96);
+    set_indents(0, PFM_STARTINDENT, 0, 0, 0);
+    /* the Text Object Model's: points, an alignment and a leader */
+    msg(WM_SETTEXT, 0, (LPARAM)L"\tb\r\n\tb");
+    ts->lpVtbl->QueryInterface(ts, &iid_doc2_, (void **)&d);
+    if (d) d->lpVtbl->Range2(d, 0, 0, &r);
+    if (r) r->lpVtbl->GetPara(r, (void **)&para);
+    if (para) {
+        PSLOT(para, 44, HRESULT (STDMETHODCALLTYPE *)(void *, float, LONG, LONG))(para, 54.0f, 1, 1);   /* AddTab(54, tomAlignCenter, tomDots) */
+        PSLOT(para, 44, HRESULT (STDMETHODCALLTYPE *)(void *, float, LONG, LONG))(para, 18.0f, 0, 0);
+        PSLOT(para, 43, HRESULT (STDMETHODCALLTYPE *)(void *, LONG *))(para, &n);   /* GetTabCount */
+        check("ITextPara.AddTab twice: two stops, in order", n == 2 && x_at(1) == 24 && x_at(4) == 48);
+        pos = 20.0f;
+        PSLOT(para, 47, HRESULT (STDMETHODCALLTYPE *)(void *, LONG, float *, LONG *, LONG *))(para, tomTabNext_, &pos, &al, &ld);   /* GetTab */
+        check("ITextPara.GetTab(tomTabNext): the stop after, its alignment and leader", pos == 54.0f && al == 1 && ld == 1);
+        PSLOT(para, 46, HRESULT (STDMETHODCALLTYPE *)(void *, float))(para, 18.0f);   /* DeleteTab */
+        check("ITextPara.DeleteTab", para_of(0, 0).cTabCount == 1 && x_at(1) == 72);
+        r->lpVtbl->SetEnd(r, 5);
+        n = 0;
+        PSLOT(para, 43, HRESULT (STDMETHODCALLTYPE *)(void *, LONG *))(para, &n);
+        check("... live: over both paragraphs the count is tomUndefined", n == tomUndefined);
+        PSLOT(para, 45, HRESULT (STDMETHODCALLTYPE *)(void *))(para);   /* ClearAllTabs */
+        check("ITextPara.ClearAllTabs: both back to the default stops", para_of(0, 0).cTabCount == 0 && x_at(1) == 48 && x_at(4) == 48);
+        para->lpVtbl->Release(para);
+    } else check("ITextRange.GetPara", 0);
+    if (d) {
+        d->lpVtbl->SetDefaultTabStop(d, 18.0f);
+        check("ITextDocument.SetDefaultTabStop(18): the default stops every 24 pixels", x_at(1) == 24);
+        d->lpVtbl->SetDefaultTabStop(d, 36.0f);
+    }
+    if (r) r->lpVtbl->Release(r);
+    if (d) d->lpVtbl->Release(d);
+    /* the Windows Runtime's: ParagraphFormat.AddTab, TabCount, GetTab */
+    ts->lpVtbl->QueryInterface(ts, &iid_wdoc, (void **)&doc);
+    if (doc) WSLOT(doc, 17, HRESULT (STDMETHODCALLTYPE *)(void *, INT32, INT32, void **))(doc, 0, 1, (void **)&wr);
+    if (wr) WSLOT(wr, 13, HRESULT (STDMETHODCALLTYPE *)(void *, void **))(wr, (void **)&wpf);   /* get_ParagraphFormat */
+    if (wpf) {
+        WSLOT(wpf, 39, HRESULT (STDMETHODCALLTYPE *)(void *, float, INT32, INT32))(wpf, 72.0f, 2, 0);   /* AddTab(72, Right, Spaces) */
+        WSLOT(wpf, 38, HRESULT (STDMETHODCALLTYPE *)(void *, INT32 *))(wpf, &wn);   /* get_TabCount */
+        pos = 0;
+        WSLOT(wpf, 43, HRESULT (STDMETHODCALLTYPE *)(void *, INT32, float *, INT32 *, INT32 *))(wpf, 0, &pos, &wal, &wld);   /* GetTab */
+        check("ITextParagraphFormat.AddTab(72), TabCount 1, GetTab(0)", wn == 1 && pos == 72.0f && wal == 2 && wld == 0 && x_at(1) == 96);
+        WSLOT(wpf, 40, HRESULT (STDMETHODCALLTYPE *)(void *))(wpf);   /* ClearAllTabs */
+        wn = -1;
+        WSLOT(wpf, 38, HRESULT (STDMETHODCALLTYPE *)(void *, INT32 *))(wpf, &wn);
+        check("ITextParagraphFormat.ClearAllTabs", wn == 0 && x_at(1) == 48);
+        wpf->lpVtbl->Release(wpf);
+    } else check("ITextRange.ParagraphFormat", 0);
+    if (wr) wr->lpVtbl->Release(wr);
+    if (doc) doc->lpVtbl->Release(doc);
+    /* plain text: one paragraph format; SPF_SETDEFAULT sets the default's */
+    host.bits &= ~(TXTBIT_RICHTEXT | TXTBIT_MULTILINE);
+    ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT | TXTBIT_MULTILINE, host.bits);
+    msg(WM_SETTEXT, 0, (LPARAM)L"a\tb");
+    set_tabs(SPF_SETDEFAULT, 1, 1200, 0);
+    check("plain text: SPF_SETDEFAULT's stop", para_of(0, 0).cTabCount == 1 && x_at(2) == 80);
+    set_tabs(SPF_SETDEFAULT, 0, 0, 0);
+    check("... cleared: the default stops again", x_at(2) == 48);
+    msg(WM_SETTEXT, 0, (LPARAM)L"");
+    host.bits = bits;
+    ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT | TXTBIT_MULTILINE, host.bits);
+}
+
 int main(void)
 {
     HMODULE m = LoadLibraryW(L"WinUIEdit.dll");
@@ -1999,6 +2125,7 @@ int main(void)
     spacing(dc);
     fonts(dc);
     highlights(dc);
+    tabs(dc);
     drawd2d(dc);
     others();
 

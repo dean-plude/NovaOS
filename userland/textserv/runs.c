@@ -660,15 +660,18 @@ BOOL para_apply_tabs(TS *t, LONG a, LONG b, const TABS *tabs)
     return TRUE;
 }
 
-LONG tab_next(TS *t, const TABS *tabs, LONG x, int *align)
+LONG tab_next(TS *t, const TABS *tabs, LONG x, int *align, int *leader)
 {
     LONG i, iv = (LONG)(t->tabstop * 96.0f / 72.0f + 0.5f);   /* (points to pixels) */
     *align = 0;
+    if (leader) *leader = 0;
     for (i = 0; i < tabs->n; i++) {
         LONG p = TAB_POS(tabs->pos[i]) / 15;      /* (twips to pixels) */
+        int a = (tabs->pos[i] >> 24) & 0xf;
+        if (a == 4) continue;                     /* (a bar stop: a line drawn, no tab goes to it, part 14) */
         if (p > x) {
-            int a = (tabs->pos[i] >> 24) & 0xf;
-            *align = a >= 1 && a <= 3 ? a : 0;    /* (centred, right, decimal; a bar stop as a left one) */
+            *align = a >= 1 && a <= 3 ? a : 0;    /* (centred, right, decimal) */
+            if (leader) *leader = (int)((tabs->pos[i] >> 28) & 0xf);
             return p;
         }
     }

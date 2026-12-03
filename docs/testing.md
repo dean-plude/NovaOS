@@ -539,29 +539,30 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   `SCF_DEFAULT`); tab stops (`EM_SETPARAFORMAT`/`EM_GETPARAFORMAT` with
   `PFM_TABSTOPS`, tabs placed at a paragraph's stops and every half inch
   past them, drawn there, from the left edge in an indented paragraph,
-  right, decimal and centred stops placing the text after them, Enter
-  keeping them, undo, the TOM range's `ITextPara` `AddTab`, `GetTab`,
-  `DeleteTab`, `ClearAllTabs` and `GetTabCount`,
-  `ITextDocument.SetDefaultTabStop`, `ITextParagraphFormat`'s `AddTab`,
-  `TabCount`, `GetTab` and `ClearAllTabs`, plain text's from
-  `SPF_SETDEFAULT`); `msftedit.dll` and `riched20.dll` too), `spooltest`
-  (the print spooler and `winspool.drv`: printers, raw jobs, the queue,
-  AddPrinter; a GDI page printed to Microsoft Print to PDF matching what
-  GDI draws; PrintDlg and PageSetupDlg; 64- and 32-bit), `uactest`
-  (standard users and UAC: the consent prompt on the secure desktop for
-  runas and for an installer's manifest, No refused, Yes elevating to
-  high integrity; a standard user's credential prompt refusing a wrong
-  administrator password and running the installer and runas as the
-  administrator; a medium-integrity process kept from writing, reading
-  or ending a high-integrity one; programs that are not elevated refused
-  changes to `C:\Windows`, `C:\Programs` and `HKLM`, which they read,
-  and the elevated one making them), `appxtest` (app packages: `appx`
-  install, block map and signature checks (APPX SIP, publisher), start
-  by AUMID, package identity, `resources.pri`, a packaged Windows
-  Runtime class, a packaged app's `ApplicationData.LocalSettings` (a
-  setting not set looking up as null, `CreateContainer`), framework
-  packages and the package graph, a signed bundle, a Store-layout bundle
-  whose packages are signed by themselves, remove), Settings: `start
+  right, decimal and centred stops placing the text after them, dotted
+  and line leaders and a bar stop drawn by pixels, Enter keeping them,
+  undo, the TOM range's `ITextPara` `AddTab`, `GetTab`, `DeleteTab`,
+  `ClearAllTabs` and `GetTabCount`, `ITextDocument.SetDefaultTabStop`,
+  `ITextParagraphFormat`'s `AddTab`, `TabCount`, `GetTab` and
+  `ClearAllTabs`, plain text's from `SPF_SETDEFAULT`); `msftedit.dll`
+  and `riched20.dll` too), `spooltest` (the print spooler and
+  `winspool.drv`: printers, raw jobs, the queue, AddPrinter; a GDI page
+  printed to Microsoft Print to PDF matching what GDI draws; PrintDlg
+  and PageSetupDlg; 64- and 32-bit), `uactest` (standard users and UAC:
+  the consent prompt on the secure desktop for runas and for an
+  installer's manifest, No refused, Yes elevating to high integrity; a
+  standard user's credential prompt refusing a wrong administrator
+  password and running the installer and runas as the administrator; a
+  medium-integrity process kept from writing, reading or ending a
+  high-integrity one; programs that are not elevated refused changes to
+  `C:\Windows`, `C:\Programs` and `HKLM`, which they read, and the
+  elevated one making them), `appxtest` (app packages: `appx` install,
+  block map and signature checks (APPX SIP, publisher), start by AUMID,
+  package identity, `resources.pri`, a packaged Windows Runtime class, a
+  packaged app's `ApplicationData.LocalSettings` (a setting not set
+  looking up as null, `CreateContainer`), framework packages and the
+  package graph, a signed bundle, a Store-layout bundle whose packages
+  are signed by themselves, remove), Settings: `start
   ms-settings:display` opens Display, its search box (Ctrl+F, "printer",
   Enter) goes to Printers; `settings check` draws every page at three
   window sizes, at its top and scrolled to its end, packaged apps in the

@@ -30,9 +30,10 @@ int memcmp(const void *a, const void *b, size_t n);
 typedef struct { BYTE set; LONG v[NPARA]; } INDENTS;
 /* a paragraph's tab stops (XAML text input, part 12): PARAFORMAT's
  * rgxTabs, n of them in order, each its position in twips in the low 24
- * bits, its alignment in bits 24-27 (left, centred, right, decimal, bar:
- * a bar lays out as a left one, part 13) and its leader in 28-31 (kept,
- * not drawn); set: its own, else the default paragraph
+ * bits, its alignment in bits 24-27 (left, centred, right, decimal, part
+ * 13, or bar: a line drawn, no tab goes to it, part 14) and its leader in
+ * 28-31 (none, dots, dashes, a line, a thick line, a double line, drawn in
+ * the tab's gap, part 14); set: its own, else the default paragraph
  * format's (TS.deftabs, and past its last stop every TS.tabstop) */
 typedef struct { BYTE set, n; LONG pos[MAX_TAB_STOPS]; } TABS;
 #define TAB_POS(v) ((v) & 0x00ffffff)
@@ -243,10 +244,16 @@ BOOL para_apply_ind(TS *t, LONG a, LONG b, DWORD set, const LONG v[NPARA]);   /*
 void para_tabs(TS *t, LONG cp, TABS *out);        /* those of the paragraph holding @cp (its own or the default's) */
 BOOL para_query_tabs(TS *t, LONG a, LONG b, TABS *out);   /* those of the paragraphs [a, b) touches: FALSE where they differ */
 BOOL para_apply_tabs(TS *t, LONG a, LONG b, const TABS *tabs);
-/* the first stop past @x, both in pixels from the paragraph's left, and its
- * alignment (1 centred, 2 right, 3 decimal; else 0, a left one) */
-LONG tab_next(TS *t, const TABS *tabs, LONG x, int *align);
+/* the first stop past @x, both in pixels from the paragraph's left, its
+ * alignment (1 centred, 2 right, 3 decimal; else 0, a left one) and (when
+ * @leader) its leader (1 dots, 2 dashes, 3 a line, 4 a thick line, 5 a
+ * double line); bar stops are passed over (part 14) */
+LONG tab_next(TS *t, const TABS *tabs, LONG x, int *align, int *leader);
 void tabs_from(TABS *out, LONG n, const LONG *v);   /* PARAFORMAT's cTabCount and rgxTabs as a paragraph's own */
 /* underline and strikethrough of a run in font @key on the baseline @base */
 void fmt_decorate(TS *t, int key, DWORD effects, LONG x0, LONG x1, LONG base, void (*bar)(void *, LONG, LONG, LONG, LONG), void *ctx);
+/* (textserv.c, part 14) tab @i of the line at @start's leader over the gap
+ * it leaves, and the bar stops of that line's paragraph, each as @bar fills */
+void tab_leader(TS *t, int key, LONG start, LONG i, const int *dx, LONG x0, LONG base, void (*bar)(void *, LONG, LONG, LONG, LONG), void *ctx);
+void tab_bars(TS *t, LONG start, LONG x0, LONG y, LONG h, void (*bar)(void *, LONG, LONG, LONG, LONG), void *ctx);
 int line_at_y(TS *t, LONG y);                     /* (textserv.c) the line at @y from the text's top */

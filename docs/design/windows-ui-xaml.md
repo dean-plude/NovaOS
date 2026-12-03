@@ -928,6 +928,18 @@ vendors.
      `GetLineSpacingRule`, `SetLineSpacing`, `tomLineSpacePercent` as a
      multiple) and `ITextParagraphFormat` (`SpaceBefore`, `SpaceAfter`,
      `LineSpacing`, `LineSpacingRule`, `SetLineSpacing`) reach them.
+     A character's highlight (part 11) is one more property of a
+     format (`RUNFMT.back`, `CFM_BACKCOLOR` in `FMT_MASK`, automatic
+     with `CFE_AUTOBACKCOLOR`), read only from a `CHARFORMAT2` (a
+     `CHARFORMAT` has no `crBackColor`, so `CF_MASK` leaves it out).
+     `fmt_back` gives a format's, or the default's; drawing fills each
+     run that has one the line's whole height before its text goes
+     over it, in `TxDraw`, in `TxDrawD2D`'s two GDI passes (white in
+     the coverage pass) and in the DirectWrite path.
+     `EM_SETCHARFORMAT`/`EM_GETCHARFORMAT` (with `SCF_DEFAULT` for
+     plain text), TOM's `ITextFont` (`Get/SetBackColor`, `tomAutoColor`
+     for none) and `ITextCharacterFormat.BackgroundColor` (transparent
+     for none) reach it.
 5. **32.5 WinUI 2.** The `controls` tree as `Microsoft.UI.Xaml.dll` 2.x on
    top of the system XAML, with its `.pri` resources.
    - *First part, the framework under its Windows names.*  WinUI 2 (the

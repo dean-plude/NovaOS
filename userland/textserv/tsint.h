@@ -31,12 +31,15 @@ typedef struct { BYTE set; LONG v[NPARA]; } INDENTS;
 typedef struct { WCHAR *text; BYTE *fmt; LONG len, anchor, active; int lastalign; INDENTS lastind; } SNAP;
 /* a character format of rich text (runs.c): the default's properties that
  * it sets (mask: CFM_BOLD, CFM_ITALIC, CFM_UNDERLINE, CFM_STRIKEOUT,
- * CFM_COLOR, CFM_SIZE, CFM_FACE) and their values (CFE_ bits, the same as
- * the CFM_ ones; the size in twips, the face's name); on a paragraph mark,
+ * CFM_COLOR, CFM_SIZE, CFM_FACE, CFM_BACKCOLOR) and their values (CFE_
+ * bits, the same as the CFM_ ones; the size in twips, the face's name, the
+ * highlight behind the text); on a paragraph mark,
  * also its paragraph's alignment (PFA_, 0: the default's) and indents */
-typedef struct { DWORD mask, effects; COLORREF color; LONG size; WCHAR face[32]; int align; INDENTS ind; } RUNFMT;
+typedef struct { DWORD mask, effects; COLORREF color, back; LONG size; WCHAR face[32]; int align; INDENTS ind; } RUNFMT;
 #define MAXFMT 255
-#define FMT_MASK (CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE | CFM_STRIKEOUT | CFM_COLOR | CFM_SIZE | CFM_FACE)
+#define FMT_MASK (CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE | CFM_STRIKEOUT | CFM_COLOR | CFM_SIZE | CFM_FACE | CFM_BACKCOLOR)
+/* the properties a CHARFORMAT carries: the highlight only in a CHARFORMAT2's */
+#define CF_MASK(cf) ((cf)->dwMask & FMT_MASK & ((cf)->cbSize >= sizeof(CHARFORMAT2W) ? ~0u : ~(DWORD)CFM_BACKCOLOR))
 /* a laid-out line: [start, start+len), drawn @shift right (its indent and
  * alignment); @pad: its indents' width; @y its top from the text's, @h its
  * height and @asc its baseline from its top: its tallest font's (XAML text
@@ -206,6 +209,7 @@ const WCHAR *fmt_face(TS *t, int idx);            /* its face's name, the defaul
 void fmt_metrics(TS *t, HDC dc, int key, LONG *h, LONG *asc);   /* a font key's height and ascent in pixels */
 DWORD fmt_effects(TS *t, int idx);                /* its CFE_ bits, the default's under it */
 COLORREF fmt_color(TS *t, int idx, COLORREF autocolor);
+BOOL fmt_back(TS *t, int idx, COLORREF *c);   /* FALSE: no highlight (automatic) */
 BOOL fmt_apply(TS *t, LONG a, LONG b, DWORD mask, DWORD effects, COLORREF color);
 BOOL fmt_apply_cf(TS *t, LONG a, LONG b, const CHARFORMATW *cf);   /* (the size and face too: cf's dwMask) */
 void fmt_query(TS *t, LONG a, LONG b, CHARFORMAT2W *out);   /* dwMask: what is the same over [a, b) */

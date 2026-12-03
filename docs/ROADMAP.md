@@ -1288,7 +1288,8 @@ as `Windows.UI.Xaml.dll`, then WinUI 2 and app packages.  See
   `Name`), each line as tall as its tallest text.  Since 12-03
   paragraphs have space before and after them and line spacing (single,
   one and a half, double, at least, exactly, multiple) from
-  `ParagraphFormat`'s `SpaceBefore`, `SpaceAfter` and `SetLineSpacing`.
+  `ParagraphFormat`'s `SpaceBefore`, `SpaceAfter` and `SetLineSpacing`,
+  and characters can be highlighted (`CharacterFormat.BackgroundColor`).
 - [x] **32.5 WinUI 2.** `Microsoft.UI.Xaml.dll` 2.x on the system XAML.
   First part done: the framework under its `Windows.UI.Xaml` names,
   which WinUI 2 and UWP apps are compiled against.  `tools/winrt/winfaces.py`

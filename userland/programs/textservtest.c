@@ -755,6 +755,7 @@ static int count_near(DWORD rgb, int tol)
     return n;
 }
 
+static LRESULT set_back(WPARAM wp, LONG a, LONG b, DWORD effects, COLORREF c);
 static HRESULT d2d_draw(void *rt, const COLORF_ *bg)
 {
     RECTL rc = {0, 0, BW, BH};
@@ -794,6 +795,12 @@ static void drawd2d(HDC dc)
     hr = d2d_draw(rt, &green);
     check("TxDrawD2D transparent: the background stays", hr == S_OK && count_near(0x00ff00, 8) > BW * BH / 2);
     check("TxDrawD2D transparent: the text and highlight on it", count_dark() > 10 && count_near(0x0078d7, 6) > 50);
+    set_back(SCF_DEFAULT, 0, 0, 0, RGB(255, 255, 0));
+    set_sel(0, 0);
+    hr = d2d_draw(rt, &green);
+    check("TxDrawD2D transparent: a highlight (crBackColor) covers the background behind the text",
+          hr == S_OK && count_near(0xffff00, 8) > 10 * 8 * 4 && count_dark() > 10);
+    set_back(SCF_DEFAULT, 0, 0, CFE_AUTOBACKCOLOR, 0);
     host.back = TXTBACK_OPAQUE;
     set_sel(0, 0);
     ((IUnknown *)rt)->lpVtbl->Release((IUnknown *)rt);
@@ -1807,6 +1814,143 @@ static void fonts(HDC dc)
     ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT | TXTBIT_MULTILINE, host.bits);
 }
 
+/* ---- the highlight behind the text (XAML text input, part 11) ---------- */
+#define tomAutoColor_ (-9999997)
+static LRESULT set_back(WPARAM wp, LONG a, LONG b, DWORD effects, COLORREF c)
+{
+    CHARFORMAT2W cf;
+    memset(&cf, 0, sizeof(cf));
+    cf.cf.cbSize = sizeof(cf);
+    cf.cf.dwMask = CFM_BACKCOLOR;
+    cf.cf.dwEffects = effects;
+    cf.crBackColor = c;
+    set_sel(a, b);
+    return msg(EM_SETCHARFORMAT, wp, (LPARAM)&cf);
+}
+static void highlights(HDC dc)
+{
+    static const IID iid_doc2_ = NOVA_IID_ITextDocument2;
+    static const IID iid_wdoc = {0x1149d57d, 0x86a6, 0x59dd, {0x88, 0xd9, 0x19, 0x6f, 0x27, 0xbc, 0x5c, 0x85}};
+    DWORD bits = host.bits;
+    ITextDocument2 *d = 0;
+    ITextRange2 *r = 0;
+    IUnknown *font = 0, *doc = 0, *wr = 0, *wcf = 0;
+    CHARFORMAT2W cf;
+    CHARFORMATW small;
+    LONG v = 0;
+    int yellow;
+    struct { BYTE A, R, G, B; } col;
+
+    host.bits |= TXTBIT_RICHTEXT;
+    ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT, host.bits);
+    msg(WM_SETTEXT, 0, (LPARAM)L"plain marked plain");
+    set_sel(0, 0);
+    draw(dc);
+    check("rich text: no highlight before one is set", count_pixels(0xffff00) == 0);
+    cf = format_of(0, 5);
+    check("EM_GETCHARFORMAT: no highlight (CFM_BACKCOLOR with CFE_AUTOBACKCOLOR)",
+          (cf.cf.dwMask & CFM_BACKCOLOR) && (cf.cf.dwEffects & CFE_AUTOBACKCOLOR));
+    check("EM_SETCHARFORMAT(SCF_SELECTION) crBackColor on \"marked\"", set_back(SCF_SELECTION, 6, 12, 0, RGB(255, 255, 0)) != 0);
+    set_sel(0, 0);
+    draw(dc);
+    yellow = count_pixels(0xffff00);
+    check("\"marked\" is drawn on yellow, the whole line tall", yellow > 6 * 8 * 4);
+    check("... with its text over it", count_dark() > 10);
+    cf = format_of(6, 12);
+    check("EM_GETCHARFORMAT gives the highlight",
+          (cf.cf.dwMask & CFM_BACKCOLOR) && !(cf.cf.dwEffects & CFE_AUTOBACKCOLOR) && cf.crBackColor == RGB(255, 255, 0));
+    cf = format_of(0, 12);
+    check("... over plain and marked text: undefined (CFM_BACKCOLOR clear)", !(cf.cf.dwMask & CFM_BACKCOLOR) && (cf.cf.dwMask & CFM_BOLD));
+    memset(&small, 0, sizeof(small));             /* (a CHARFORMAT has no crBackColor) */
+    small.cbSize = sizeof(small);
+    small.dwMask = CFM_BACKCOLOR | CFM_BOLD;
+    small.dwEffects = CFE_BOLD;
+    set_sel(13, 18);
+    msg(EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&small);
+    cf = format_of(13, 18);
+    check("a CHARFORMAT's CFM_BACKCOLOR is not read", (cf.cf.dwEffects & CFE_BOLD) && (cf.cf.dwEffects & CFE_AUTOBACKCOLOR));
+    memset(&small, 0, sizeof(small));
+    small.cbSize = sizeof(small);
+    set_sel(6, 12);
+    msg(EM_GETCHARFORMAT, SCF_SELECTION, (LPARAM)&small);
+    check("... nor given in one", !(small.dwMask & CFM_BACKCOLOR) && (small.dwMask & CFM_BOLD));
+    ctrl_key('Z');
+    ctrl_key('Z');
+    set_sel(0, 0);
+    draw(dc);
+    check("Ctrl+Z undoes the highlight", count_pixels(0xffff00) == 0);
+    ctrl_key('Y');
+    set_sel(0, 0);
+    draw(dc);
+    check("Ctrl+Y puts it back", count_pixels(0xffff00) == yellow);
+    set_sel(12, 12);
+    type(L"!");
+    check("typed after \"marked\": highlighted too", format_of(12, 13).crBackColor == RGB(255, 255, 0)
+          && !(format_of(12, 13).cf.dwEffects & CFE_AUTOBACKCOLOR));
+    /* the Text Object Model's ITextFont.Get/SetBackColor */
+    ts->lpVtbl->QueryInterface(ts, &iid_doc2_, (void **)&d);
+    if (d) d->lpVtbl->Range2(d, 0, 5, &r);        /* the first "plain" */
+    if (r) r->lpVtbl->GetFont(r, (void **)&font);
+    if (font) {
+        FSLOT(font, 11, HRESULT (STDMETHODCALLTYPE *)(void *, LONG *))(font, &v);          /* GetBackColor */
+        check("ITextFont.GetBackColor: tomAutoColor", v == tomAutoColor_);
+        FSLOT(font, 12, HRESULT (STDMETHODCALLTYPE *)(void *, LONG))(font, RGB(0, 255, 255));   /* SetBackColor */
+        FSLOT(font, 11, HRESULT (STDMETHODCALLTYPE *)(void *, LONG *))(font, &v);
+        cf = format_of(0, 5);
+        check("ITextFont.SetBackColor highlights the range", v == RGB(0, 255, 255) && cf.crBackColor == RGB(0, 255, 255)
+              && !(cf.cf.dwEffects & CFE_AUTOBACKCOLOR));
+        r->lpVtbl->SetEnd(r, 13);                 /* ("plain marked!") */
+        FSLOT(font, 11, HRESULT (STDMETHODCALLTYPE *)(void *, LONG *))(font, &v);
+        check("... live: over two highlights, tomUndefined", v == tomUndefined);
+        FSLOT(font, 12, HRESULT (STDMETHODCALLTYPE *)(void *, LONG))(font, tomAutoColor_);
+        set_sel(0, 0);
+        draw(dc);
+        check("SetBackColor(tomAutoColor) takes both away", count_pixels(0xffff00) == 0 && count_pixels(0x00ffff) == 0
+              && (format_of(0, 13).cf.dwEffects & CFE_AUTOBACKCOLOR));
+        font->lpVtbl->Release(font);
+    } else check("ITextRange.GetFont", 0);
+    if (r) r->lpVtbl->Release(r);
+    if (d) d->lpVtbl->Release(d);
+    /* the Windows Runtime's ITextCharacterFormat.BackgroundColor */
+    ts->lpVtbl->QueryInterface(ts, &iid_wdoc, (void **)&doc);
+    if (doc) WSLOT(doc, 17, HRESULT (STDMETHODCALLTYPE *)(void *, INT32, INT32, void **))(doc, 6, 12, (void **)&wr);
+    if (wr) WSLOT(wr, 2, HRESULT (STDMETHODCALLTYPE *)(void *, void **))(wr, (void **)&wcf);   /* get_CharacterFormat */
+    if (wcf) {
+        memset(&col, 0xcc, sizeof(col));
+        WSLOT(wcf, 2, HRESULT (STDMETHODCALLTYPE *)(void *, typeof(col) *))(wcf, &col);         /* get_BackgroundColor */
+        check("ITextCharacterFormat.BackgroundColor: transparent when none", col.A == 0);
+        col.A = 255; col.R = 255; col.G = 255; col.B = 0;
+        WSLOT(wcf, 3, HRESULT (STDMETHODCALLTYPE *)(void *, typeof(col)))(wcf, col);           /* put_BackgroundColor */
+        memset(&col, 0, sizeof(col));
+        WSLOT(wcf, 2, HRESULT (STDMETHODCALLTYPE *)(void *, typeof(col) *))(wcf, &col);
+        set_sel(0, 0);
+        draw(dc);
+        check("ITextCharacterFormat.BackgroundColor = Yellow highlights the range",
+              col.A == 255 && col.R == 255 && col.G == 255 && col.B == 0 && count_pixels(0xffff00) > 6 * 8 * 4);
+        memset(&col, 0, sizeof(col));
+        WSLOT(wcf, 3, HRESULT (STDMETHODCALLTYPE *)(void *, typeof(col)))(wcf, col);
+        check("... and Transparent takes it away", format_of(6, 12).cf.dwEffects & CFE_AUTOBACKCOLOR);
+        wcf->lpVtbl->Release(wcf);
+    } else check("ITextRange.CharacterFormat", 0);
+    if (wr) wr->lpVtbl->Release(wr);
+    if (doc) doc->lpVtbl->Release(doc);
+    /* the default format's (SCF_DEFAULT): all the text's, plain text's too */
+    host.bits &= ~TXTBIT_RICHTEXT;
+    ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT, host.bits);
+    msg(WM_SETTEXT, 0, (LPARAM)L"plain");
+    set_back(SCF_DEFAULT, 0, 0, 0, RGB(255, 255, 0));
+    set_sel(0, 0);
+    draw(dc);
+    check("plain text: the default format's highlight", count_pixels(0xffff00) > 5 * 8 * 4);
+    set_back(SCF_DEFAULT, 0, 0, CFE_AUTOBACKCOLOR, 0);
+    set_sel(0, 0);
+    draw(dc);
+    check("... and none again", count_pixels(0xffff00) == 0);
+    msg(WM_SETTEXT, 0, (LPARAM)L"");
+    host.bits = bits;
+    ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT, host.bits);
+}
+
 int main(void)
 {
     HMODULE m = LoadLibraryW(L"WinUIEdit.dll");
@@ -1854,6 +1998,7 @@ int main(void)
     indents(dc);
     spacing(dc);
     fonts(dc);
+    highlights(dc);
     drawd2d(dc);
     others();
 

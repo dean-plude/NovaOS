@@ -5,11 +5,11 @@
  * Windows Runtime face on the Text Object Model's ITextFont2 (tomfmt.c),
  * so a range's format is live as TOM's is and GetClone is TOM's
  * GetDuplicate.  Bold, italic, underline, strikethrough, the foreground
- * colour, the weight and the font style are the range's; the name and the
- * size are read; the effects not kept (all caps, hidden, outline, small
- * caps, subscript, superscript, protected) read Off and setting them does
- * nothing, as do kerning, spacing, position, the language and the
- * background colour.  A range's ParagraphFormat (ITextParagraphFormat) is
+ * and background colours (the background a highlight: XAML text input,
+ * part 11), the weight and the font style are the range's; the name and
+ * the size are read; the effects not kept (all caps, hidden, outline,
+ * small caps, subscript, superscript, protected) read Off and setting them
+ * does nothing, as do kerning, spacing, position and the language.  A range's ParagraphFormat (ITextParagraphFormat) is
  * the same over TOM's ITextPara2: its alignment is the range's paragraphs'
  * (Left, Center, Right, Justify) and so are its indents (first line, left,
  * right: XAML text input, part 8); spacing, lists and tabs read 0 or Off
@@ -38,6 +38,7 @@ typedef struct WCF {
 #define F_GETDUP 0
 #define F_SETDUP 1
 #define F_ISEQUAL 3
+#define F_GETBACK 11
 #define F_GETBOLD 13
 #define F_GETFORE 17
 #define F_GETITALIC 23
@@ -111,15 +112,26 @@ static HRESULT STDMETHODCALLTYPE c_put_Italic(void *me, INT32 v) { return put_fx
 static HRESULT STDMETHODCALLTYPE c_get_Strikethrough(void *me, INT32 *v) { return get_fx(me, F_GETSTRIKE, v); }
 static HRESULT STDMETHODCALLTYPE c_put_Strikethrough(void *me, INT32 v) { return put_fx(me, F_GETSTRIKE, v); }
 
-/* BackgroundColor: none (transparent), not kept */
+/* BackgroundColor: TOM's highlight (XAML text input, part 11), transparent
+ * when there is none; a transparent colour takes it away */
 static HRESULT STDMETHODCALLTYPE c_get_BackgroundColor(void *me, WCOLOR *value)
 {
-    (void)me;
+    LONG v = 0;
+    HRESULT hr;
     if (!value) return E_POINTER;
     memset(value, 0, sizeof(*value));
+    hr = FONT(me, F_GETBACK, GETL)(W(me)->tom, &v);
+    if (FAILED(hr) || v == tomUndefined || v == tomAutoColor_) return hr;
+    value->A = 255;
+    value->R = GetRValue((COLORREF)v);
+    value->G = GetGValue((COLORREF)v);
+    value->B = GetBValue((COLORREF)v);
     return S_OK;
 }
-static HRESULT STDMETHODCALLTYPE c_put_BackgroundColor(void *me, WCOLOR value) { (void)me; (void)value; return S_OK; }
+static HRESULT STDMETHODCALLTYPE c_put_BackgroundColor(void *me, WCOLOR value)
+{
+    return FONT(me, F_GETBACK + 1, SETL)(W(me)->tom, value.A ? (LONG)RGB(value.R, value.G, value.B) : tomAutoColor_);
+}
 
 /* FontStretch: Normal (5); FontStyle: Normal 0, Italic 2 */
 static HRESULT STDMETHODCALLTYPE c_get_FontStretch(void *me, INT32 *value) { (void)me; if (!value) return E_POINTER; *value = 5; return S_OK; }

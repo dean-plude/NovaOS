@@ -3,8 +3,9 @@
  * (TXTBIT_RICHTEXT, a XAML RichEditBox's) has a format, an index into a
  * small table of the formats in use (TS.fmts).  A format is what it sets
  * over the default character format (the host's, or EM_SETCHARFORMAT's
- * SCF_DEFAULT): bold, italic, underline, strikethrough and the text
- * colour, so a change of the default shows through wherever a format does
+ * SCF_DEFAULT): bold, italic, underline, strikethrough, the text colour
+ * and the highlight behind the text (a CHARFORMAT2's crBackColor: XAML
+ * text input, part 11), so a change of the default shows through wherever a format does
  * not set that property.  Text put in takes the format of the text it
  * replaces, or of the character before it, or the one EM_SETCHARFORMAT
  * gave the caret (insfmt) until the caret moves, as Rich Edit's does.
@@ -48,10 +49,12 @@ static int intern(TS *t, const RUNFMT *f)
     g.mask = f->mask & FMT_MASK;
     g.effects = f->effects & g.mask;
     g.color = f->color;
+    g.back = f->back;
     g.align = f->align;
     g.ind.set = f->ind.set;
     memcpy(g.ind.v, f->ind.v, sizeof(g.ind.v));
     if (!(g.mask & CFM_COLOR) || (g.effects & CFE_AUTOCOLOR)) g.color = 0;
+    if (!(g.mask & CFM_BACKCOLOR) || (g.effects & CFE_AUTOBACKCOLOR)) g.back = 0;
     if (g.mask & CFM_SIZE) g.size = f->size > 0 ? f->size : 1;
     if (g.mask & CFM_FACE)
         for (i = 0; i < 31 && f->face[i]; i++) g.face[i] = f->face[i];
@@ -70,11 +73,12 @@ static int intern(TS *t, const RUNFMT *f)
 static int merge_cf(TS *t, int idx, const CHARFORMATW *cf)
 {
     RUNFMT f = t->fmts[idx];
-    DWORD mask = cf->dwMask & FMT_MASK;
+    DWORD mask = CF_MASK(cf);
     if (!idx) memset(&f, 0, sizeof(f));
     f.mask |= mask;
     f.effects = (f.effects & ~mask) | (cf->dwEffects & mask);
     if (mask & CFM_COLOR) f.color = cf->crTextColor;
+    if (mask & CFM_BACKCOLOR) f.back = ((const CHARFORMAT2W *)cf)->crBackColor;
     if (mask & CFM_SIZE) f.size = cf->yHeight;
     if (mask & CFM_FACE) { memset(f.face, 0, sizeof(f.face)); memcpy(f.face, cf->szFaceName, 31 * sizeof(WCHAR)); }
     return intern(t, &f);
@@ -95,6 +99,7 @@ static DWORD default_effects(TS *t)
     DWORD e = t->cf.cf.dwEffects & (CFE_BOLD | CFE_ITALIC | CFE_UNDERLINE | CFE_STRIKEOUT);
     if (t->cf.cf.cbSize >= sizeof(CHARFORMAT2W) && t->cf.wWeight >= 600) e |= CFE_BOLD;
     if ((t->cf.cf.dwEffects & CFE_AUTOCOLOR) || !(t->cf.cf.dwMask & CFM_COLOR)) e |= CFE_AUTOCOLOR;
+    if ((t->cf.cf.dwEffects & CFE_AUTOBACKCOLOR) || !(t->cf.cf.dwMask & CFM_BACKCOLOR)) e |= CFE_AUTOBACKCOLOR;
     return e;
 }
 
@@ -111,6 +116,19 @@ COLORREF fmt_color(TS *t, int idx, COLORREF autocolor)
     const RUNFMT *f = &t->fmts[idx];
     if (idx && idx < t->nfmts && (f->mask & CFM_COLOR)) return (f->effects & CFE_AUTOCOLOR) ? autocolor : f->color;
     return (default_effects(t) & CFE_AUTOCOLOR) ? autocolor : t->cf.cf.crTextColor;
+}
+
+/* a format's highlight, the colour behind its characters: FALSE when it
+ * has none (CFE_AUTOBACKCOLOR, the window's own background shows) */
+BOOL fmt_back(TS *t, int idx, COLORREF *c)
+{
+    const RUNFMT *f = &t->fmts[idx];
+    if (idx && idx < t->nfmts && (f->mask & CFM_BACKCOLOR)) {
+        *c = f->back;
+        return !(f->effects & CFE_AUTOBACKCOLOR);
+    }
+    *c = t->cf.crBackColor;
+    return !(default_effects(t) & CFE_AUTOBACKCOLOR);
 }
 
 LONG fmt_size(TS *t, int idx)
@@ -224,7 +242,7 @@ BOOL fmt_apply_cf(TS *t, LONG a, LONG b, const CHARFORMATW *cf)
 {
     LONG i;
     int from = -1, to = 0;
-    DWORD mask = cf->dwMask & FMT_MASK;
+    DWORD mask = CF_MASK(cf);
     if (!mask) return TRUE;
     if ((mask & CFM_SIZE) && cf->yHeight <= 0) return FALSE;
     if (a > b) { LONG x = a; a = b; b = x; }
@@ -233,7 +251,7 @@ BOOL fmt_apply_cf(TS *t, LONG a, LONG b, const CHARFORMATW *cf)
     if (!RICH(t)) {                               /* (plain text: the one format, the default) */
         CHARFORMAT2W d;
         memset(&d, 0, sizeof(d));
-        memcpy(&d, cf, sizeof(CHARFORMATW));
+        memcpy(&d, cf, cf->cbSize >= sizeof(CHARFORMAT2W) ? sizeof(CHARFORMAT2W) : sizeof(CHARFORMATW));
         d.cf.cbSize = sizeof(d);
         d.cf.dwMask = mask;
         set_default_format(t, &d.cf);
@@ -259,7 +277,8 @@ BOOL fmt_apply_cf(TS *t, LONG a, LONG b, const CHARFORMATW *cf)
 void fmt_query(TS *t, LONG a, LONG b, CHARFORMAT2W *out)
 {
     DWORD e, same = FMT_MASK;
-    COLORREF c;
+    COLORREF c, back;
+    BOOL hl;
     LONG i;
     int first;
     if (a > b) { LONG x = a; a = b; b = x; }
@@ -270,6 +289,7 @@ void fmt_query(TS *t, LONG a, LONG b, CHARFORMAT2W *out)
     first = (a == b || !RICH(t)) ? fmt_insertion(t, a, b) : fmt_at(t, a);
     e = fmt_effects(t, first);
     c = fmt_color(t, first, 0);
+    hl = fmt_back(t, first, &back);
     same |= CFM_SIZE | CFM_FACE;
     if (RICH(t)) {
         int prev = first;
@@ -281,6 +301,11 @@ void fmt_query(TS *t, LONG a, LONG b, CHARFORMAT2W *out)
             ek = fmt_effects(t, k);
             same &= ~((e ^ ek) & (CFE_BOLD | CFE_ITALIC | CFE_UNDERLINE | CFE_STRIKEOUT));
             if (((e ^ ek) & CFE_AUTOCOLOR) || (!(e & CFE_AUTOCOLOR) && fmt_color(t, k, 0) != c)) same &= ~CFM_COLOR;
+            {
+                COLORREF bk;
+                BOOL hk = fmt_back(t, k, &bk);
+                if (hk != hl || (hl && bk != back)) same &= ~CFM_BACKCOLOR;
+            }
             if (fmt_size(t, k) != fmt_size(t, first)) same &= ~CFM_SIZE;
             if (!same_face(fmt_face(t, k), fmt_face(t, first))) same &= ~CFM_FACE;
         }
@@ -290,8 +315,9 @@ void fmt_query(TS *t, LONG a, LONG b, CHARFORMAT2W *out)
     out->cf.szFaceName[31] = 0;
     if (!(same & CFM_FACE)) out->cf.szFaceName[0] = 0;
     out->cf.dwMask = same;
-    out->cf.dwEffects = (out->cf.dwEffects & ~(CFE_BOLD | CFE_ITALIC | CFE_UNDERLINE | CFE_STRIKEOUT | CFE_AUTOCOLOR)) | (e & same);
+    out->cf.dwEffects = (out->cf.dwEffects & ~(CFE_BOLD | CFE_ITALIC | CFE_UNDERLINE | CFE_STRIKEOUT | CFE_AUTOCOLOR | CFE_AUTOBACKCOLOR)) | (e & same);
     out->cf.crTextColor = (e & CFE_AUTOCOLOR) ? 0 : c;
+    out->crBackColor = hl ? back : 0;
     if (out->wWeight || (same & CFM_BOLD)) out->wWeight = (e & CFE_BOLD) ? 700 : 400;
 }
 

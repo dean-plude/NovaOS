@@ -32,6 +32,9 @@ static BOOL cache_key(LPCWSTR path, DWORD attributes, int size,
     /* Shell namespace paths can represent individual virtual objects and may
      * have object-specific artwork. Preserve their original lookup behavior. */
     if (!path || !*path || (path[0] == L':' && path[1] == L':')) return FALSE;
+    /* Physical folders may have customized artwork, and drive roots have
+     * distinct icons. Keep Shell's path-specific resolution for them. */
+    if (attributes & FILE_ATTRIBUTE_DIRECTORY) return FALSE;
 
     extension[0] = 0;
     if (!(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
@@ -49,9 +52,9 @@ static BOOL cache_key(LPCWSTR path, DWORD attributes, int size,
         }
     }
 
-    /* The shell's stock icon selection depends on file-vs-folder and the
-     * extension. Other filesystem flags do not define a separate type icon. */
-    *key_attributes = attributes & FILE_ATTRIBUTE_DIRECTORY;
+    /* The shell's type icon selection depends on the extension. Other file
+     * attributes do not define a separate registered-type icon. */
+    *key_attributes = 0;
     *small = size <= 16;
     return TRUE;
 }

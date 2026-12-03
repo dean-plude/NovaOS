@@ -122,6 +122,7 @@ static void set_type_name(ExplorerEntry *entry, const WCHAR *path)
 {
     WCHAR extension[EXPLORER_TYPE_EXTENSION_CAPACITY] = L"";
     BOOL is_directory = (entry->attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    BOOL cacheable = TRUE;
     const WCHAR *separator = path ? wcsrchr(path, L'\\') : NULL;
     const WCHAR *slash = path ? wcsrchr(path, L'/') : NULL;
     if (!separator || (slash && slash > separator)) separator = slash;
@@ -129,14 +130,14 @@ static void set_type_name(ExplorerEntry *entry, const WCHAR *path)
     if (!is_directory && suffix && (!separator || suffix > separator)) {
         SIZE_T length = wcslen(suffix);
         if (length >= ARRAYSIZE(extension)) {
-            suffix = NULL;
+            cacheable = FALSE;
         } else {
             for (SIZE_T i = 0; i <= length; ++i)
                 extension[i] = (WCHAR)towlower(suffix[i]);
         }
     }
 
-    if (path && (is_directory || !suffix || wcslen(suffix) < ARRAYSIZE(extension))) {
+    if (path && cacheable) {
         AcquireSRWLockExclusive(&type_cache_lock);
         for (SIZE_T i = 0; i < ARRAYSIZE(type_cache); ++i) {
             ExplorerTypeCacheEntry *cached = &type_cache[i];
@@ -160,7 +161,7 @@ static void set_type_name(ExplorerEntry *entry, const WCHAR *path)
         lstrcpynW(type_name, is_directory ? L"File folder" : L"File", ARRAYSIZE(type_name));
     lstrcpynW(entry->type_name, type_name, ARRAYSIZE(entry->type_name));
 
-    if (path && (is_directory || !suffix || wcslen(suffix) < ARRAYSIZE(extension))) {
+    if (path && cacheable) {
         AcquireSRWLockExclusive(&type_cache_lock);
         SIZE_T victim = 0;
         ULONGLONG oldest = ~(ULONGLONG)0;

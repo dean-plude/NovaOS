@@ -112,9 +112,14 @@ typedef struct ExplorerDirectoryJob {
     BOOL remember_navigation;
     BOOL history_navigation;
     ULONGLONG history_token;
+    BOOL from_address_edit;
+    WCHAR attempted_address[MAX_PATH];
 } ExplorerDirectoryJob;
 static ExplorerDirectoryJob *active_directory_job;
 static BOOL pending_directory_refresh;
+#define EXPLORER_HISTORY_QUEUE_LIMIT 32
+static BOOL pending_history_directions[EXPLORER_HISTORY_QUEUE_LIMIT];
+static SIZE_T pending_history_count;
 static unsigned long directory_view_generation;
 static WCHAR pending_search_root[MAX_PATH];
 static WCHAR pending_search_query[MAX_PATH];
@@ -2726,6 +2731,7 @@ static BOOL show_directory(HWND w, const WCHAR *path)
         return FALSE;
     }
     cancel_directory_refresh();
+    pending_history_count = 0;
     cancel_search(w);
     if (search_bar) SetWindowTextW(search_bar, L"");
     recycle_view = FALSE;
@@ -3002,6 +3008,7 @@ static void refresh_directory(HWND w)
 static BOOL begin_directory_navigation(HWND w, const WCHAR *path, BOOL remember)
 {
     if (!path || wcslen(path) >= MAX_PATH) return FALSE;
+    pending_history_count = 0;
     ExplorerDirectoryJob *job = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
                                            sizeof(*job));
     if (!job) {
@@ -3016,6 +3023,9 @@ static BOOL begin_directory_navigation(HWND w, const WCHAR *path, BOOL remember)
     job->view_generation = directory_view_generation;
     job->navigation = TRUE;
     job->remember_navigation = remember;
+    job->from_address_edit = address_edit_mode;
+    if (job->from_address_edit && address_bar)
+        GetWindowTextW(address_bar, job->attempted_address, ARRAYSIZE(job->attempted_address));
     job->thread = CreateThread(NULL, 0, directory_worker, job, 0, NULL);
     if (!job->thread) {
         HeapFree(GetProcessHeap(), 0, job);
@@ -3078,7 +3088,7 @@ static BOOL apply_directory_navigation(HWND w, ExplorerDirectoryJob *job)
     lstrcpynW(previous, directory.path, MAX_PATH);
     BOOL committed = job->history_navigation
         ? ExplorerTabsCommitHistoryNavigation(tabs, job->history_token)
-        : ExplorerTabsSetCurrentPath(tabs, job->path, job->remember_navigation);
+        : ExplorerTabsSetCurrentPath(tabs, job->result.path, job->remember_navigation);
     if (!committed) {
         set_status("Could not update folder history");
         return FALSE;
@@ -3118,6 +3128,8 @@ static void finish_directory_refresh(HWND w, ExplorerDirectoryJob *job)
     if (job->thread) CloseHandle(job->thread);
     BOOL current = job == active_directory_job;
     if (current) active_directory_job = NULL;
+    BOOL was_history_navigation = job->history_navigation;
+    BOOL navigation_committed = FALSE;
     BOOL apply = current && job->succeeded &&
         InterlockedCompareExchange(&job->cancel, 0, 0) == 0 &&
         job->view_generation == directory_view_generation &&
@@ -3126,7 +3138,8 @@ static void finish_directory_refresh(HWND w, ExplorerDirectoryJob *job)
         (job->navigation || (!home_view && !search_view && !recycle_view &&
          CompareStringOrdinal(job->path, -1, directory.path, -1, TRUE) == CSTR_EQUAL));
     if (apply && job->navigation) {
-        if (!apply_directory_navigation(w, job)) {
+        navigation_committed = apply_directory_navigation(w, job);
+        if (!navigation_committed) {
             /* Keep the committed tab and the displayed folder unchanged. */
             if (address_bar)
                 SetWindowTextW(address_bar, directory.path[0] ? directory.path : L"This PC");
@@ -3147,12 +3160,35 @@ static void finish_directory_refresh(HWND w, ExplorerDirectoryJob *job)
                  : "Could not refresh the folder (error %lu)",
                  (unsigned long)job->result.error);
         set_status(message);
+        if (job->navigation && breadcrumb)
+            ExplorerBreadcrumbSetPath(breadcrumb, directory.path);
+        if (job->navigation && job->from_address_edit && address_bar) {
+            SetWindowTextW(address_bar, job->attempted_address);
+            address_edit_mode = TRUE;
+            ShowWindow(address_bar, SW_SHOW);
+            if (breadcrumb) ShowWindow(ExplorerBreadcrumbWindow(breadcrumb), SW_HIDE);
+        }
     }
     if (job->history_navigation)
         ExplorerTabsCancelHistoryNavigation(tabs, job->history_token);
     ExplorerFreeDirectory(&job->result);
     HeapFree(GetProcessHeap(), 0, job);
-    if (current && pending_directory_refresh) {
+    BOOL started_history_followup = FALSE;
+    if (current && was_history_navigation) {
+        if (navigation_committed && pending_history_count) {
+            BOOL next_forward = pending_history_directions[0];
+            BOOL refresh_after_history = pending_directory_refresh;
+            --pending_history_count;
+            if (pending_history_count)
+                memmove(pending_history_directions, pending_history_directions + 1,
+                        pending_history_count * sizeof(pending_history_directions[0]));
+            started_history_followup = begin_history_navigation(w, next_forward);
+            if (started_history_followup && refresh_after_history)
+                pending_directory_refresh = TRUE;
+        }
+        if (!started_history_followup) pending_history_count = 0;
+    }
+    if (current && !started_history_followup && pending_directory_refresh) {
         pending_directory_refresh = FALSE;
         refresh_directory(w);
     }
@@ -3190,12 +3226,26 @@ static bool navigate(HWND w, const WCHAR *path, bool remember)
 
 static void back(HWND w)
 {
+    if (active_directory_job && active_directory_job->history_navigation) {
+        if (pending_history_count < EXPLORER_HISTORY_QUEUE_LIMIT)
+            pending_history_directions[pending_history_count++] = FALSE;
+        else set_status("Navigation queue is full");
+        update_command_bar();
+        return;
+    }
     begin_history_navigation(w, FALSE);
     update_command_bar();
 }
 
 static void forward(HWND w)
 {
+    if (active_directory_job && active_directory_job->history_navigation) {
+        if (pending_history_count < EXPLORER_HISTORY_QUEUE_LIMIT)
+            pending_history_directions[pending_history_count++] = TRUE;
+        else set_status("Navigation queue is full");
+        update_command_bar();
+        return;
+    }
     begin_history_navigation(w, TRUE);
     update_command_bar();
 }
@@ -3771,8 +3821,17 @@ static void navigate_address(HWND w)
         if (breadcrumb) ShowWindow(ExplorerBreadcrumbWindow(breadcrumb), SW_SHOW);
         return;
     }
+    BOOL filesystem_path = CompareStringOrdinal(path, -1, EXPLORER_HOME_PATH, -1, TRUE) != CSTR_EQUAL &&
+                           CompareStringOrdinal(path, -1, EXPLORER_RECYCLE_PATH, -1, TRUE) != CSTR_EQUAL;
     if (!navigate(w, path, true))
         SetWindowTextW(address_bar, directory.path[0] ? directory.path : L"This PC");
+    else if (filesystem_path) {
+        /* Keep the requested text visible until the background enumeration
+         * succeeds; failure leaves the user able to correct the path. */
+        address_edit_mode = TRUE;
+        ShowWindow(address_bar, SW_SHOW);
+        if (breadcrumb) ShowWindow(ExplorerBreadcrumbWindow(breadcrumb), SW_HIDE);
+    }
     else {
         address_edit_mode = FALSE;
         ShowWindow(address_bar, SW_HIDE);
@@ -4427,7 +4486,10 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         LRESULT result = DefWindowProcW(w, msg, wp, lp);
         if (msg == WM_THEMECHANGED) {
             ExplorerFileIconCacheReset();
-            populate_file_list();
+            if (home_view) populate_home_list();
+            else if (search_view) populate_search_list();
+            else if (recycle_view) populate_recycle_list();
+            else populate_file_list();
         }
         refresh_system_surface_colors(w);
         return result;

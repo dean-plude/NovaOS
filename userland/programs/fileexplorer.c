@@ -2665,6 +2665,9 @@ static void refresh_system_surface_colors(HWND owner)
         field_brush = replacement;
     }
     /* Do not pin themed controls to the system face/window palette. */
+    HWND toolbars[] = {navigation_bar, command_bar, command_end_bar, view_switch_bar};
+    for (unsigned i = 0; i < ARRAYSIZE(toolbars); ++i)
+        if (toolbars[i]) InvalidateRect(toolbars[i], NULL, TRUE);
     if (navigation_tree) InvalidateRect(navigation_tree, NULL, TRUE);
     if (navigation_system_tree) InvalidateRect(navigation_system_tree, NULL, TRUE);
     HWND file_lists[] = {owner_data_file_list, materialized_file_list};
@@ -2676,6 +2679,8 @@ static void refresh_system_surface_colors(HWND owner)
     if (navigation_network_heading) InvalidateRect(navigation_network_heading, NULL, TRUE);
     if (address_bar) InvalidateRect(address_bar, NULL, TRUE);
     if (search_bar) InvalidateRect(search_bar, NULL, TRUE);
+    if (search_icon_window) InvalidateRect(search_icon_window, NULL, TRUE);
+    if (preview_panel) InvalidateRect(preview_panel, NULL, TRUE);
     ExplorerTabsRefreshSystemColors(tabs);
     ExplorerStatusRefreshSystemColors(&status_bar);
     ExplorerBreadcrumbRefreshSystemColors(breadcrumb);

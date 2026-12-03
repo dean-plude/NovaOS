@@ -522,13 +522,19 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   natural size, the caret and mouse hits following, typing taking the
   size, undo, the TOM range's `ITextFont` `SetSize`, `GetSize`,
   `SetName` and `GetName`, `ITextCharacterFormat.Size` and `Name`, plain
-  text sized as one); `msftedit.dll` and `riched20.dll` too),
-  `spooltest` (the print spooler and `winspool.drv`: printers, raw jobs,
-  the queue, AddPrinter; a GDI page printed to Microsoft Print to PDF
-  matching what GDI draws; PrintDlg and PageSetupDlg; 64- and 32-bit),
-  `uactest` (standard users and UAC: the consent prompt on the secure
-  desktop for runas and for an installer's manifest, No refused, Yes
-  elevating to high integrity; a standard user's credential prompt
+  text sized as one); paragraph spacing
+  (`EM_SETPARAFORMAT`/`EM_GETPARAFORMAT` with a `PARAFORMAT2`'s space
+  before and after and line spacing, the lines placed, drawn and the
+  natural size following, undo, the TOM range's `ITextPara`
+  `SetSpaceBefore`, `SetSpaceAfter` and `SetLineSpacing`,
+  `ITextParagraphFormat.SetLineSpacing` and `SpaceAfter`, plain text's
+  from the host's `PARAFORMAT2`); `msftedit.dll` and `riched20.dll`
+  too), `spooltest` (the print spooler and `winspool.drv`: printers, raw
+  jobs, the queue, AddPrinter; a GDI page printed to Microsoft Print to
+  PDF matching what GDI draws; PrintDlg and PageSetupDlg; 64- and
+  32-bit), `uactest` (standard users and UAC: the consent prompt on the
+  secure desktop for runas and for an installer's manifest, No refused,
+  Yes elevating to high integrity; a standard user's credential prompt
   refusing a wrong administrator password and running the installer and
   runas as the administrator; a medium-integrity process kept from
   writing, reading or ending a high-integrity one; programs that are not

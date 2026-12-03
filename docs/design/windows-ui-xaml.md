@@ -910,6 +910,24 @@ vendors.
      (`CFM_SIZE`, `CFM_FACE`), TOM's `ITextFont` (`Set/GetSize`,
      `Set/GetName`) and `ITextCharacterFormat` (`Size`, `Name`) reach
      them.
+     Paragraph spacing (part 10) is four more of a paragraph's values
+     kept with its indents (`INDENTS.v`, `IND_BEFORE`, `IND_AFTER`,
+     `IND_RULE`, `IND_LINE`: `PARAFORMAT2`'s space before and after in
+     twips, and its line spacing rule and spacing, the rule and spacing
+     set together).  Layout spaces the lines as it goes: a line's pitch
+     by the rule (`line_pitch`), what it gains over its height above
+     its text, the space before above a paragraph's first line and the
+     space after below its last (`LINE.lead`, `LINE.trail`), and the
+     whole height in `TS.texth` for the natural size; hits count a
+     line's own space as its, and scrolling shows the space above a
+     line as far as the line still fits.  `EM_SETPARAFORMAT`/
+     `EM_GETPARAFORMAT` with a `PARAFORMAT2` (`PFM_SPACEBEFORE`,
+     `PFM_SPACEAFTER`, `PFM_LINESPACING`), the host's `PARAFORMAT2`
+     from `TxGetParaFormat`, TOM's `ITextPara` (`Get/SetSpaceBefore`,
+     `Get/SetSpaceAfter` in points, `GetLineSpacing`,
+     `GetLineSpacingRule`, `SetLineSpacing`, `tomLineSpacePercent` as a
+     multiple) and `ITextParagraphFormat` (`SpaceBefore`, `SpaceAfter`,
+     `LineSpacing`, `LineSpacingRule`, `SetLineSpacing`) reach them.
 5. **32.5 WinUI 2.** The `controls` tree as `Microsoft.UI.Xaml.dll` 2.x on
    top of the system XAML, with its `.pri` resources.
    - *First part, the framework under its Windows names.*  WinUI 2 (the

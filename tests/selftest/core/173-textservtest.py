@@ -9,6 +9,8 @@
 # paragraph indents (start, offset, right: EM_SETPARAFORMAT, TOM ITextPara, ITextParagraphFormat.SetIndents);
 # font sizes and faces per character with lines of different heights (EM_SETCHARFORMAT CFM_SIZE/CFM_FACE,
 # TOM ITextFont Set/GetSize and Name, ITextCharacterFormat.Size and Name);
+# paragraph spacing (space before and after, line spacing rules: EM_SETPARAFORMAT PARAFORMAT2, TOM ITextPara,
+# ITextParagraphFormat, the host's PARAFORMAT2);
 # 32-bit too, where the text services' methods are thiscall
 DOC = ('`textservtest` (the windowless Rich Edit XAML\'s text boxes host: `WinUIEdit.dll`\'s '
        '`CreateTextServices` and IIDs, typing, editing keys, selection, clipboard, undo and redo, '
@@ -35,6 +37,10 @@ DOC = ('`textservtest` (the windowless Rich Edit XAML\'s text boxes host: `WinUI
        'a line as tall as its biggest text with the next line, the natural size, the caret and mouse hits '
        'following, typing taking the size, undo, the TOM range\'s `ITextFont` `SetSize`, `GetSize`, `SetName` '
        'and `GetName`, `ITextCharacterFormat.Size` and `Name`, plain text sized as one); '
+       'paragraph spacing (`EM_SETPARAFORMAT`/`EM_GETPARAFORMAT` with a `PARAFORMAT2`\'s space before and after '
+       'and line spacing, the lines placed, drawn and the natural size following, undo, the TOM range\'s `ITextPara` '
+       '`SetSpaceBefore`, `SetSpaceAfter` and `SetLineSpacing`, `ITextParagraphFormat.SetLineSpacing` and '
+       '`SpaceAfter`, plain text\'s from the host\'s `PARAFORMAT2`); '
        '`msftedit.dll` and `riched20.dll` too)')
 TESTS = [
     Test('textservtest', 'textservtest', [r'textservtest: \d+ passed, 0 failed'], timeout=120),

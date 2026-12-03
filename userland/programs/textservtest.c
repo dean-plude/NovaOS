@@ -41,7 +41,7 @@ typedef struct {
     DWORD bits;
     RECT client;
     CHARFORMATW cf;
-    PARAFORMAT pf;
+    union { PARAFORMAT pf; PARAFORMAT2 pf2; };  /* (TxGetParaFormat's: a PARAFORMAT2 when its cbSize says so) */
     int changes, textchanges, selchanges, maxtext, carets, caretshown, focusreq, capture, careth;
     CHARRANGE lastsel;
     POINT caret;
@@ -1473,13 +1473,194 @@ static void indents(HDC dc)
     ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT | TXTBIT_MULTILINE | TXTBIT_WORDWRAP, host.bits);
 }
 
-/* ---- fonts of their own sizes and faces (XAML text input, part 9) ------- */
+/* ---- paragraph spacing (XAML text input, part 10) ----------------------- */
+static LRESULT set_spacing(WPARAM wp, DWORD mask, LONG before, LONG after, int rule, LONG line)
+{
+    PARAFORMAT2 pf;
+    memset(&pf, 0, sizeof(pf));
+    pf.pf.cbSize = sizeof(pf);
+    pf.pf.dwMask = mask;
+    pf.dySpaceBefore = before;
+    pf.dySpaceAfter = after;
+    pf.bLineSpacingRule = (BYTE)rule;
+    pf.dyLineSpacing = line;
+    return msg(EM_SETPARAFORMAT, wp, (LPARAM)&pf);
+}
+static PARAFORMAT2 para2_of(LONG a, LONG b)
+{
+    PARAFORMAT2 pf;
+    memset(&pf, 0, sizeof(pf));
+    pf.pf.cbSize = sizeof(pf);
+    set_sel(a, b);
+    msg(EM_GETPARAFORMAT, 0, (LPARAM)&pf);
+    return pf;
+}
 static LONG y_at(LONG cp)
 {
     POINTL pt = {-1, -1};
     msg(EM_POSFROMCHAR, (WPARAM)&pt, cp);
     return pt.y;
 }
+static LONG text_height(void)
+{
+    LONG w = BW, h = 0;
+    ts->lpVtbl->TxGetNaturalSize(ts, DVASPECT_CONTENT, 0, 0, 0, TXTNS_FITTOCONTENT, 0, &w, &h);
+    return h;
+}
+static int topmost_dark(void)                     /* (-1: none) */
+{
+    int x, y;
+    for (y = 0; y < BH; y++)
+        for (x = 0; x < BW; x++) {
+            DWORD p = bits_of[y * BW + x];
+            if (((p >> 16) & 0xff) < 128 && ((p >> 8) & 0xff) < 128 && (p & 0xff) < 128) return y;
+        }
+    return -1;
+}
+static void spacing(HDC dc)
+{
+    static const IID iid_doc2_ = NOVA_IID_ITextDocument2;
+    static const IID iid_wdoc = {0x1149d57d, 0x86a6, 0x59dd, {0x88, 0xd9, 0x19, 0x6f, 0x27, 0xbc, 0x5c, 0x85}};
+    const DWORD all = PFM_SPACEBEFORE | PFM_SPACEAFTER | PFM_LINESPACING;
+    DWORD bits = host.bits;
+    ITextDocument2 *d = 0;
+    ITextRange2 *r = 0;
+    IUnknown *para = 0, *dup = 0, *doc = 0, *wr = 0, *wpf = 0;
+    PARAFORMAT2 pf;
+    float f1 = -1, f2 = -1;
+    LONG lineh, v = -1;
+    INT32 rule = -1;
+    int top;
+
+    host.client.bottom = 200;                     /* (room for the spaced lines: no scrolling) */
+    host.bits |= TXTBIT_RICHTEXT | TXTBIT_MULTILINE;
+    ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT | TXTBIT_MULTILINE, host.bits);
+    msg(WM_SETTEXT, 0, (LPARAM)L"ab\r\ncd");
+    lineh = y_at(3);
+    pf = para2_of(0, 0);
+    check("paragraphs have no spacing by default (PARAFORMAT2)", (pf.pf.dwMask & all) == all &&
+          !pf.dySpaceBefore && !pf.dySpaceAfter && !pf.bLineSpacingRule && !pf.dyLineSpacing && lineh > 8);
+    check("... and the text is two lines high", text_height() == 2 * lineh);
+    set_sel(1, 1);
+    check("EM_SETPARAFORMAT(PFM_SPACEAFTER) spaces after the caret's paragraph", set_spacing(0, PFM_SPACEAFTER, 0, 300, 0, 0) != 0);
+    check("... 15 points: the next paragraph 20 pixels lower", y_at(0) == 0 && y_at(3) == lineh + 20);
+    set_sel(4, 4);
+    set_spacing(0, PFM_SPACEBEFORE, 150, 0, 0, 0);
+    check("PFM_SPACEBEFORE: 10 pixels more above the next", y_at(3) == lineh + 30 && text_height() == 2 * lineh + 30);
+    pf = para2_of(4, 4);
+    check("EM_GETPARAFORMAT: its space before and after", (pf.pf.dwMask & all) == all && pf.dySpaceBefore == 150 && !pf.dySpaceAfter);
+    pf = para2_of(0, 5);
+    check("... over both: the spaces undefined, the line spacing the same",
+          !(pf.pf.dwMask & (PFM_SPACEBEFORE | PFM_SPACEAFTER)) && (pf.pf.dwMask & PFM_LINESPACING));
+    ctrl_key('Z');
+    check("Ctrl+Z undoes it", y_at(3) == lineh + 20);
+    set_sel(0, -1);
+    set_spacing(0, all, 0, 0, 0, 0);
+    check("... and spacing them both none", y_at(3) == lineh && text_height() == 2 * lineh);
+    /* the line spacing: single, one and a half, double, at least, exactly
+     * and multiple; what a line gains goes above it */
+    set_sel(4, 4);
+    set_spacing(0, PFM_LINESPACING, 0, 0, 2, 0);
+    check("double line spacing: the line twice as high, its text at the bottom",
+          y_at(3) == 2 * lineh && text_height() == 3 * lineh && para2_of(4, 4).bLineSpacingRule == 2);
+    set_sel(4, 4);
+    set_spacing(0, PFM_LINESPACING, 0, 0, 5, 30);
+    check("multiple (dyLineSpacing 30: one and a half lines)", y_at(3) == lineh + (lineh * 30 + 10) / 20 - lineh);
+    set_sel(0, 0);
+    set_spacing(0, PFM_LINESPACING, 0, 0, 4, 600);
+    check("exactly 30 points: the first line 40 pixels high", y_at(0) == 40 - lineh && y_at(4) >= 40);
+    set_sel(0, 0);
+    set_spacing(0, PFM_LINESPACING, 0, 0, 3, 15);
+    check("at least 0.75 points: no lower than single", y_at(0) == 0);
+    check("a rule past 5 is refused", set_spacing(0, PFM_LINESPACING, 0, 0, 6, 0) == 0);
+    set_sel(0, -1);
+    set_spacing(0, all, 0, 0, 0, 0);
+    /* drawn: a space before moves the text down */
+    set_sel(0, 0);
+    set_spacing(0, PFM_SPACEBEFORE, 180, 0, 0, 0);
+    set_sel(0, 0);
+    draw(dc);
+    top = topmost_dark();
+    check("TxDraw: 9 points before the first paragraph, its text 12 pixels down", top >= 12 && top < BH);
+    check("... the caret with it", host.caret.y == 12);
+    set_sel(0, -1);
+    set_spacing(0, all, 0, 0, 0, 0);
+    /* the Text Object Model's: points, and TOM's line spacing rules */
+    ts->lpVtbl->QueryInterface(ts, &iid_doc2_, (void **)&d);
+    if (d) d->lpVtbl->Range2(d, 0, 0, &r);
+    if (r) r->lpVtbl->GetPara(r, (void **)&para);
+    if (para) {
+        PSLOT(para, 40, HRESULT (STDMETHODCALLTYPE *)(void *, float))(para, 6.0f);   /* SetSpaceBefore */
+        PSLOT(para, 38, HRESULT (STDMETHODCALLTYPE *)(void *, float))(para, 3.0f);   /* SetSpaceAfter */
+        PSLOT(para, 36, HRESULT (STDMETHODCALLTYPE *)(void *, LONG, float))(para, 4, 24.0f);   /* SetLineSpacing(tomLineSpaceExactly, 24) */
+        pf = para2_of(0, 0);
+        check("ITextPara.SetSpaceBefore(6), SetSpaceAfter(3), SetLineSpacing(exactly, 24)",
+              pf.dySpaceBefore == 120 && pf.dySpaceAfter == 60 && pf.bLineSpacingRule == 4 && pf.dyLineSpacing == 480 &&
+              !para2_of(4, 4).dySpaceBefore);
+        PSLOT(para, 39, HRESULT (STDMETHODCALLTYPE *)(void *, float *))(para, &f1);   /* GetSpaceBefore */
+        PSLOT(para, 37, HRESULT (STDMETHODCALLTYPE *)(void *, float *))(para, &f2);   /* GetSpaceAfter */
+        check("ITextPara.GetSpaceBefore, GetSpaceAfter", f1 == 6.0f && f2 == 3.0f);
+        PSLOT(para, 18, HRESULT (STDMETHODCALLTYPE *)(void *, LONG *))(para, &v);     /* GetLineSpacingRule */
+        PSLOT(para, 17, HRESULT (STDMETHODCALLTYPE *)(void *, float *))(para, &f1);   /* GetLineSpacing */
+        check("ITextPara.GetLineSpacingRule, GetLineSpacing", v == 4 && f1 == 24.0f);
+        PSLOT(para, 0, HRESULT (STDMETHODCALLTYPE *)(void *, void **))(para, (void **)&dup);   /* GetDuplicate */
+        r->lpVtbl->SetEnd(r, 5);
+        PSLOT(para, 39, HRESULT (STDMETHODCALLTYPE *)(void *, float *))(para, &f1);
+        check("... live: over both paragraphs the space before is tomUndefined", f1 == (float)tomUndefined);
+        PSLOT(para, 36, HRESULT (STDMETHODCALLTYPE *)(void *, LONG, float))(para, 6, 200.0f);   /* (tomLineSpacePercent) */
+        check("SetLineSpacing(tomLineSpacePercent, 200): a multiple, both paragraphs",
+              para2_of(0, 0).bLineSpacingRule == 5 && para2_of(0, 0).dyLineSpacing == 40 && para2_of(4, 4).dyLineSpacing == 40);
+        r->lpVtbl->SetRange(r, 4, 4);
+        if (dup) r->lpVtbl->SetPara(r, dup);
+        pf = para2_of(4, 4);
+        check("ITextRange.SetPara applies a duplicate's spacing", pf.dySpaceBefore == 120 && pf.bLineSpacingRule == 4 && pf.dyLineSpacing == 480);
+        if (dup) dup->lpVtbl->Release(dup);
+        para->lpVtbl->Release(para);
+    } else check("ITextRange.GetPara", 0);
+    if (r) r->lpVtbl->Release(r);
+    if (d) d->lpVtbl->Release(d);
+    set_sel(0, -1);
+    set_spacing(0, all, 0, 0, 0, 0);
+    /* the Windows Runtime's: ParagraphFormat.SetLineSpacing, SpaceAfter */
+    ts->lpVtbl->QueryInterface(ts, &iid_wdoc, (void **)&doc);
+    if (doc) WSLOT(doc, 17, HRESULT (STDMETHODCALLTYPE *)(void *, INT32, INT32, void **))(doc, 0, 1, (void **)&wr);
+    if (wr) WSLOT(wr, 13, HRESULT (STDMETHODCALLTYPE *)(void *, void **))(wr, (void **)&wpf);   /* get_ParagraphFormat */
+    if (wpf) {
+        WSLOT(wpf, 47, HRESULT (STDMETHODCALLTYPE *)(void *, INT32, float))(wpf, 3, 0.0f);   /* SetLineSpacing(Double) */
+        WSLOT(wpf, 33, HRESULT (STDMETHODCALLTYPE *)(void *, float))(wpf, 4.5f);              /* put_SpaceAfter */
+        WSLOT(wpf, 9, HRESULT (STDMETHODCALLTYPE *)(void *, INT32 *))(wpf, &rule);            /* get_LineSpacingRule */
+        f1 = f2 = -1;
+        WSLOT(wpf, 8, HRESULT (STDMETHODCALLTYPE *)(void *, float *))(wpf, &f1);              /* get_LineSpacing */
+        WSLOT(wpf, 32, HRESULT (STDMETHODCALLTYPE *)(void *, float *))(wpf, &f2);             /* get_SpaceAfter */
+        pf = para2_of(0, 0);
+        check("ITextParagraphFormat.SetLineSpacing(Double), SpaceAfter 4.5",
+              rule == 3 && f1 == 2.0f && f2 == 4.5f && pf.bLineSpacingRule == 2 && pf.dySpaceAfter == 90);
+        wpf->lpVtbl->Release(wpf);
+    } else check("ITextRange.ParagraphFormat", 0);
+    if (wr) wr->lpVtbl->Release(wr);
+    if (doc) doc->lpVtbl->Release(doc);
+    set_sel(0, -1);
+    set_spacing(0, all, 0, 0, 0, 0);
+    /* plain text: the host's PARAFORMAT2 (XAML's TextBoxView answers one) */
+    host.bits &= ~(TXTBIT_RICHTEXT | TXTBIT_MULTILINE);
+    ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT | TXTBIT_MULTILINE, host.bits);
+    msg(WM_SETTEXT, 0, (LPARAM)L"ab");
+    host.pf2.pf.cbSize = sizeof(PARAFORMAT2);
+    host.pf2.pf.dwMask = PFM_SPACEBEFORE;
+    host.pf2.dySpaceBefore = 150;
+    ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_PARAFORMATCHANGE, TXTBIT_PARAFORMATCHANGE);
+    check("plain text: the host's TxGetParaFormat space before", y_at(0) == 10 && para2_of(0, 0).dySpaceBefore == 150);
+    host.pf2.dySpaceBefore = 0;
+    ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_PARAFORMATCHANGE, TXTBIT_PARAFORMATCHANGE);
+    host.pf2.pf.dwMask = 0;
+    host.pf2.pf.cbSize = sizeof(PARAFORMAT);
+    msg(WM_SETTEXT, 0, (LPARAM)L"");
+    host.client.bottom = BH;
+    host.bits = bits;
+    ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT | TXTBIT_MULTILINE, host.bits);
+}
+
+/* ---- fonts of their own sizes and faces (XAML text input, part 9) ------- */
 static CHARFORMAT2W format_of(LONG a, LONG b)
 {
     CHARFORMAT2W cf;
@@ -1671,6 +1852,7 @@ int main(void)
     formatting(dc);
     alignment(dc);
     indents(dc);
+    spacing(dc);
     fonts(dc);
     drawd2d(dc);
     others();

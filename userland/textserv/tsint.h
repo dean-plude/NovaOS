@@ -58,8 +58,8 @@ typedef struct { WCHAR *text; BYTE *fmt; LONG len, anchor, active; int lastalign
  * stops and list */
 typedef struct { DWORD mask, effects; COLORREF color, back; LONG size; WCHAR face[32]; int align; INDENTS ind; TABS tabs; LISTFMT list; } RUNFMT;
 #define MAXFMT 255
-#define FMT_MASK (CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE | CFM_STRIKEOUT | CFM_COLOR | CFM_SIZE | CFM_FACE | CFM_BACKCOLOR | CFM_SUBSCRIPT)
-#define FMT_FX (CFE_BOLD | CFE_ITALIC | CFE_UNDERLINE | CFE_STRIKEOUT | CFE_SUBSCRIPT | CFE_SUPERSCRIPT)   /* (the on-or-off effects) */
+#define FMT_MASK (CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE | CFM_STRIKEOUT | CFM_COLOR | CFM_SIZE | CFM_FACE | CFM_BACKCOLOR | CFM_SUBSCRIPT | CFM_SMALLCAPS | CFM_ALLCAPS)
+#define FMT_FX (CFE_BOLD | CFE_ITALIC | CFE_UNDERLINE | CFE_STRIKEOUT | CFE_SUBSCRIPT | CFE_SUPERSCRIPT | CFE_SMALLCAPS | CFE_ALLCAPS)   /* (the on-or-off effects) */
 /* the properties a CHARFORMAT carries: the highlight only in a CHARFORMAT2's */
 #define CF_MASK(cf) ((cf)->dwMask & FMT_MASK & ((cf)->cbSize >= sizeof(CHARFORMAT2W) ? ~0u : ~(DWORD)CFM_BACKCOLOR))
 /* a laid-out line: [start, start+len), drawn @shift right (its indent and
@@ -133,6 +133,7 @@ typedef struct TS {
     FONTKEY fkeys[MAXFONTS];                      /* the fonts in use, by key (XAML text input, part 9) */
     int nfkeys;
     BYTE keyof[MAXFMT];                           /* each format's font key + 1 (0: not yet found) */
+    BYTE smallof[MAXFMT];                         /* (part 17) its small capitals' font key + 1 (0: not yet found) */
     HFONT fonts[MAXFONTS];                        /* GDI's fonts by key */
     IUnknown *faces[MAXFONTS];                    /* DirectWrite's faces by key */
     LONG careth;                                  /* the caret's height as made */
@@ -239,7 +240,9 @@ int fmt_key(TS *t, int idx);                      /* its font's key (TS.fkeys; 0
 LONG fmt_size(TS *t, int idx);                    /* its size in twips, the default's under it */
 const WCHAR *fmt_face(TS *t, int idx);            /* its face's name, the default's under it */
 void fmt_metrics(TS *t, HDC dc, int key, LONG *h, LONG *asc);   /* a font key's height and ascent in pixels */
-LONG fmt_rise(TS *t, int key);                    /* how far its baseline is above the line's (part 16: a superscript's; a subscript's below)  */
+LONG fmt_rise(TS *t, int key);
+int char_key(TS *t, LONG cp);
+WCHAR shown(TS *t, LONG i);                    /* how far its baseline is above the line's (part 16: a superscript's; a subscript's below)  */
 DWORD fmt_effects(TS *t, int idx);                /* its CFE_ bits, the default's under it */
 COLORREF fmt_color(TS *t, int idx, COLORREF autocolor);
 BOOL fmt_back(TS *t, int idx, COLORREF *c);   /* FALSE: no highlight (automatic) */

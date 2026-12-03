@@ -133,11 +133,12 @@ static HRESULT put_cf(FMT *f, const CHARFORMATW *cf)
 {
     LONG a, b;
     TS *t;
-    DWORD mask = cf->dwMask & FMT_MASK;
+    DWORD mask = CF_MASK(cf);
     if (!f->range) {
         f->cf.cf.dwMask |= mask;
         f->cf.cf.dwEffects = (f->cf.cf.dwEffects & ~mask) | (cf->dwEffects & mask);
         if (mask & CFM_COLOR) f->cf.cf.crTextColor = cf->crTextColor;
+        if (mask & CFM_BACKCOLOR) f->cf.crBackColor = ((const CHARFORMAT2W *)cf)->crBackColor;
         if (mask & CFM_SIZE) f->cf.cf.yHeight = cf->yHeight;
         if (mask & CFM_FACE) memcpy(f->cf.cf.szFaceName, cf->szFaceName, sizeof(cf->szFaceName));
         return S_OK;
@@ -147,16 +148,18 @@ static HRESULT put_cf(FMT *f, const CHARFORMATW *cf)
     return fmt_apply_cf(t, a, b, cf) ? S_OK : E_INVALIDARG;
 }
 
-/* sets @mask's properties to @effects and @color */
+/* sets @mask's properties to @effects and @color (the text's, or with
+ * CFM_BACKCOLOR the highlight's) */
 static HRESULT put(FMT *f, DWORD mask, DWORD effects, COLORREF color)
 {
-    CHARFORMATW cf;
+    CHARFORMAT2W cf;
     memset(&cf, 0, sizeof(cf));
-    cf.cbSize = sizeof(cf);
-    cf.dwMask = mask & ~(CFM_SIZE | CFM_FACE);
-    cf.dwEffects = effects;
-    cf.crTextColor = color;
-    return put_cf(f, &cf);
+    cf.cf.cbSize = sizeof(cf);
+    cf.cf.dwMask = mask & ~(CFM_SIZE | CFM_FACE);
+    cf.cf.dwEffects = effects;
+    cf.cf.crTextColor = color;
+    cf.crBackColor = color;
+    return put_cf(f, &cf.cf);
 }
 
 /* an on-or-off property (bold, italic, strikethrough, underline) */
@@ -204,6 +207,24 @@ static HRESULT STDMETHODCALLTYPE fo_setforecolor(FMT *f, LONG v)
     if (v == tomUndefined) return S_OK;
     if (v == tomAutoColor_) return put(f, CFM_COLOR, CFE_AUTOCOLOR, 0);
     return put(f, CFM_COLOR, 0, (COLORREF)v & 0xffffff);
+}
+
+/* the highlight, the colour behind the text (XAML text input, part 11):
+ * tomAutoColor when it has none */
+static HRESULT STDMETHODCALLTYPE fo_getbackcolor(FMT *f, LONG *v)
+{
+    CHARFORMAT2W cf;
+    HRESULT hr;
+    if (!v) return E_INVALIDARG;
+    if (FAILED(hr = values(f, &cf))) return hr;
+    *v = !(cf.cf.dwMask & CFM_BACKCOLOR) ? tomUndefined : (cf.cf.dwEffects & CFE_AUTOBACKCOLOR) ? tomAutoColor_ : (LONG)cf.crBackColor;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE fo_setbackcolor(FMT *f, LONG v)
+{
+    if (v == tomUndefined) return S_OK;
+    if (v == tomAutoColor_) return put(f, CFM_BACKCOLOR, CFE_AUTOBACKCOLOR, 0);
+    return put(f, CFM_BACKCOLOR, 0, (COLORREF)v & 0xffffff);
 }
 
 /* the name and the size (XAML text input, part 9: each character's own,
@@ -310,8 +331,9 @@ static HRESULT STDMETHODCALLTYPE fo_isequal(FMT *f, FMT *other, LONG *v)
     if (!other || !ours(other)) return S_FALSE;
     if (FAILED(values(f, &x)) || FAILED(values(other, &y))) return S_FALSE;
     same = (x.cf.dwMask & FMT_MASK) == (y.cf.dwMask & FMT_MASK)
-        && !((x.cf.dwEffects ^ y.cf.dwEffects) & x.cf.dwMask & (CFE_BOLD | CFE_ITALIC | CFE_UNDERLINE | CFE_STRIKEOUT | CFE_AUTOCOLOR))
+        && !((x.cf.dwEffects ^ y.cf.dwEffects) & x.cf.dwMask & (CFE_BOLD | CFE_ITALIC | CFE_UNDERLINE | CFE_STRIKEOUT | CFE_AUTOCOLOR | CFE_AUTOBACKCOLOR))
         && (!(x.cf.dwMask & CFM_COLOR) || (x.cf.dwEffects & CFE_AUTOCOLOR) || x.cf.crTextColor == y.cf.crTextColor)
+        && (!(x.cf.dwMask & CFM_BACKCOLOR) || (x.cf.dwEffects & CFE_AUTOBACKCOLOR) || x.crBackColor == y.crBackColor)
         && (!(x.cf.dwMask & CFM_SIZE) || x.cf.yHeight == y.cf.yHeight)
         && (!(x.cf.dwMask & CFM_FACE) || same_name(x.cf.szFaceName, y.cf.szFaceName));
     if (v) *v = same ? tomTrue : tomFalse_;
@@ -604,7 +626,8 @@ static const void *const para_vtbl[] = {
 static const void *const font_vtbl[] = {
     f_qi, f_addref, f_release, f_tcount, f_tinfo, f_ids, f_invoke,
     fo_getdup, fo_setdup, fo_canchange, fo_isequal, n1,   /* GetDuplicate, SetDuplicate, CanChange, IsEqual, Reset */
-    n1, n1, n1, n1, n1, n1, n1, n1,               /* GetStyle, SetStyle, Get/SetAllCaps, Get/SetAnimation, Get/SetBackColor */
+    n1, n1, n1, n1, n1, n1,                       /* GetStyle, SetStyle, Get/SetAllCaps, Get/SetAnimation */
+    fo_getbackcolor, fo_setbackcolor,             /* Get/SetBackColor */
     fo_getbold, fo_setbold, n1, n1,               /* Get/SetBold, Get/SetEmboss */
     fo_getforecolor, fo_setforecolor, n1, n1,     /* Get/SetForeColor, Get/SetHidden */
     n1, n1, fo_getitalic, fo_setitalic,           /* Get/SetEngrave, Get/SetItalic */
@@ -633,6 +656,7 @@ HRESULT tom_format(BOOL font, ITextRange2 *range, void **out)
     f->lpVtbl = font ? font_vtbl : para_vtbl;
     f->ref = 1;
     f->font = font;
+    f->cf.cf.cbSize = sizeof(f->cf);              /* (a CHARFORMAT2's: the highlight too) */
     if (range) {
         f->range = range;
         range->lpVtbl->AddRef(range);

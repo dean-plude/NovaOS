@@ -105,6 +105,7 @@ static void refresh_format(TS *t)
         UINT n = cf->cbSize < sizeof(t->cf) ? cf->cbSize : sizeof(t->cf);
         memset(&t->cf, 0, sizeof(t->cf));
         memcpy(&t->cf, cf, n >= sizeof(CHARFORMATW) ? n : sizeof(CHARFORMATW));
+        if (n < sizeof(CHARFORMAT2W)) t->cf.cf.dwMask &= ~CFM_BACKCOLOR;   /* (a CHARFORMAT's: no highlight) */
     }
     t->cf.cf.cbSize = sizeof(t->cf);
     if (!t->cf.cf.szFaceName[0]) memcpy(t->cf.cf.szFaceName, L"Segoe UI", 9 * sizeof(WCHAR));
@@ -139,7 +140,11 @@ void set_default_format(TS *t, const CHARFORMATW *cf)
     for (i = 0; i < 4; i++)                       /* (the CFE_ bit is the CFM_ one) */
         if (cf->dwMask & effects[i]) t->cf.cf.dwEffects = (t->cf.cf.dwEffects & ~effects[i]) | (cf->dwEffects & effects[i]);
     if (cf->dwMask & CFM_BOLD) t->cf.wWeight = 0;
-    t->cf.cf.dwMask |= cf->dwMask;
+    if (CF_MASK(cf) & CFM_BACKCOLOR) {            /* (the highlight: a CHARFORMAT2's) */
+        t->cf.crBackColor = ((const CHARFORMAT2W *)cf)->crBackColor;
+        t->cf.cf.dwEffects = (t->cf.cf.dwEffects & ~CFE_AUTOBACKCOLOR) | (cf->dwEffects & CFE_AUTOBACKCOLOR);
+    }
+    t->cf.cf.dwMask |= cf->dwMask & (CF_MASK(cf) | ~FMT_MASK);
     {   /* (the font, without reading the host's format again) */
         ITextHost *h = t->host;
         t->host = 0;
@@ -1294,8 +1299,13 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
         if (RICH(t) && wp == SCF_SELECTION) fmt_query(t, selmin(t), selmax(t), &q);
         else {
             memcpy(&q, &t->cf, sizeof(q));
-            q.cf.dwMask = CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE | CFM_STRIKEOUT | CFM_SIZE | CFM_COLOR | CFM_FACE;
+            q.cf.dwMask = CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE | CFM_STRIKEOUT | CFM_SIZE | CFM_COLOR | CFM_FACE | CFM_BACKCOLOR;
+            if (!(t->cf.cf.dwMask & CFM_BACKCOLOR) || (t->cf.cf.dwEffects & CFE_AUTOBACKCOLOR)) {
+                q.cf.dwEffects |= CFE_AUTOBACKCOLOR;  /* (no highlight) */
+                q.crBackColor = 0;
+            }
         }
+        if (cf->cbSize < sizeof(CHARFORMAT2W)) q.cf.dwMask &= ~CFM_BACKCOLOR;   /* (a CHARFORMAT has no highlight) */
         n = cf->cbSize < sizeof(q) ? cf->cbSize : sizeof(q);
         memcpy((char *)cf + sizeof(UINT), (char *)&q + sizeof(UINT), n - sizeof(UINT));
         r = cf->dwMask;
@@ -1479,6 +1489,25 @@ static void draw_runs(TS *t, HDC dc, const WCHAR *s, const int *dx, LONG start, 
     }
 }
 
+/* the highlights behind a line's characters (CHARFORMAT2's crBackColor):
+ * each run's that has one, filled from the line's top @y, @h tall, before
+ * its text is drawn over it (in TxDrawD2D's coverage pass, white) */
+static void draw_backs(TS *t, HDC dc, LONG start, LONG n, const int *dx, LONG x0, LONG y, LONG h)
+{
+    LONG i, j;
+    for (i = 0; i < n; i = j) {
+        int f = fmt_at(t, start + i);
+        COLORREF bk;
+        for (j = i + 1; j < n && fmt_at(t, start + j) == f; j++) ;
+        if (fmt_back(t, f, &bk)) {
+            GDIBAR g;
+            g.dc = dc;
+            g.c = t->mono == 2 ? RGB(255, 255, 255) : bk;
+            gdi_bar(&g, x0 + (i ? dx[i - 1] : 0), y, x0 + dx[j - 1], y + h);
+        }
+    }
+}
+
 static void draw(TS *t, HDC dc, const RECT *bounds)
 {
     RECT rc = *bounds, cl;
@@ -1517,6 +1546,7 @@ static void draw(TS *t, HDC dc, const RECT *bounds)
         if (n && !(dx = alloc(n * sizeof(int)))) { if (s != stackbuf) release(s); continue; }
         for (k = 0; k < n; k++) s[k] = shown(t, ln->start + k) == L'\t' ? L' ' : shown(t, ln->start + k);
         if (n) measure(t, dc, ln->start, n, dx, 0);
+        draw_backs(t, dc, ln->start, n, dx, x0, y, ln->h);
         draw_runs(t, dc, s, dx, ln->start, 0, n, x0, y + ln->asc, fg, FALSE);
         /* the selected part again, over its highlight */
         if (showsel && smin < smax && smax > ln->start && smin <= ln->start + n) {

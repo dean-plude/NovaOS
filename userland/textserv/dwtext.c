@@ -350,6 +350,14 @@ HRESULT dw_draw(TS *t, void *rt, const RECT *rc, BOOL opaque)
         }
         if (n) {
             measure(t, 0, ln->start, n, dx, 0);
+            for (k = 0; k < n; ) {     /* (the highlights behind the runs that have one) */
+                int f = fmt_at(t, ln->start + k);
+                LONG j = k + 1;
+                COLORREF bk;
+                while (j < n && fmt_at(t, ln->start + j) == f) j++;
+                if (fmt_back(t, f, &bk)) fill(rt, x0 + (k ? dx[k - 1] : 0), y, x0 + dx[j - 1], y + ln->h, brush_of(&bs, bk));
+                k = j;
+            }
             runs(t, rt, &bs, s, dx, ln->start, 0, n, x0, y + ln->asc, autoc, FALSE);
         }
         if (showsel && smin < smax && smax > ln->start && smin <= ln->start + n) {

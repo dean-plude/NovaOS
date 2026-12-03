@@ -780,13 +780,23 @@ static void tab_rect(HWND h, Tab *t, int i, RECT *r)
 static void tab_paint(HWND h, Tab *t, HDC dc)
 {
     RECT c; GetClientRect(h, &c);
-    HBRUSH bg = (HBRUSH)SendMessageW(GetParent(h), WM_CTLCOLORDLG, (WPARAM)dc, (LPARAM)h);
-    if (bg) FillRect(dc, &c, bg); else cc_fill(dc, &c, GetSysColor(COLOR_3DFACE));
+    HANDLE theme = control_theme_open(h, L"TAB");
+    COLORREF strip = control_theme_color(theme, TABP_TABITEM, TIS_NORMAL, TMT_FILLCOLOR,
+                                         GetSysColor(COLOR_3DFACE));
+    HBRUSH bg = CreateSolidBrush(strip);
+    if (bg) {
+        FillRect(dc, &c, bg);
+        DeleteObject(bg);
+    } else {
+        HBRUSH parent_bg = (HBRUSH)SendMessageW(GetParent(h), WM_CTLCOLORDLG,
+                                                 (WPARAM)dc, (LPARAM)h);
+        if (parent_bg) FillRect(dc, &c, parent_bg);
+        else cc_fill(dc, &c, strip);
+    }
     int rh = tab_row_h(h, t), k = cc_k(h);
     RECT body = { c.left, c.top + rh + k, c.right, c.bottom };
     int owner = (GetWindowLongW(h, GWL_STYLE) & TCS_OWNERDRAWFIXED) != 0;
     /* Owner-drawn items still use the TAB theme for the pane behind them. */
-    HANDLE theme = control_theme_open(h, L"TAB");
     if (!control_theme_background(theme, dc, TABP_PANE, 0, &body)) {
         COLORREF pane = control_theme_color(theme, TABP_PANE, 0, TMT_FILLCOLOR,
                                              GetSysColor(COLOR_3DFACE));

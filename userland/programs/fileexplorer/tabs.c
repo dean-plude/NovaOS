@@ -680,8 +680,8 @@ BOOL ExplorerTabsDrawItem(ExplorerTabs *tabs, const DRAWITEMSTRUCT *item)
         int theme_state = selected ? TIS_SELECTED :
                           (item->itemState & ODS_HOTLIGHT) ? TIS_HOT : TIS_NORMAL;
         HANDLE theme = control_theme_open(tabs->control, L"TAB");
-        COLORREF strip = control_theme_color(theme, TABP_PANE, 0, TMT_FILLCOLOR,
-                                              GetSysColor(COLOR_3DFACE));
+        COLORREF strip = control_theme_color(theme, TABP_TABITEM, TIS_NORMAL,
+                                              TMT_FILLCOLOR, GetSysColor(COLOR_3DFACE));
         /* Owner-drawn tab items must repaint their whole surface every time;
            otherwise switching tabs can leave stale rounded-card pixels. */
         HBRUSH strip_brush = CreateSolidBrush(strip);

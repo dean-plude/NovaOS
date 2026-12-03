@@ -19,6 +19,7 @@ design. The relevant source files are `_colors-palette.scss`, `_colors.scss`,
 | Light base / text / background / foreground | `#FFFFFF` / `#363636` / `#F5F5F5` / `#242424` |
 | Dark base / text / background / foreground | `#242424` / `#DADADA` / `#333333` / `#DEDEDE` |
 | Light/dark button background | `#FFFFFF` / `#656565` |
+| Light/dark standard border | `rgba(black, 0.12)` / `rgba(white, 0.12)` |
 | Border radius: button / base / window | `6px` / `8px` / `12px` |
 | Headerbar | `46px` desktop, `42px` laptop |
 | Base padding / spacing | `6px` desktop, `4px` laptop |
@@ -28,8 +29,12 @@ design. The relevant source files are `_colors-palette.scss`, `_colors.scss`,
 The upstream source also defines distinct semantic warning, error, success,
 destructive, suggested, link, selected, and progress colors; translucent
 variants derive colors with alpha rather than baking a wallpaper into assets.
-Its normal/dark palettes include state opacities and border mixes. The early
-Aqua source only reuses the accent palette and text color values. It does not
-yet port full button rendering, typography, spacing, shadow, semantic colors,
-or window metrics. The theme is therefore a compiler/runtime fixture, not a
-completed visual adaptation.
+Its normal/dark palettes include state opacities and border mixes. Aqua resolves
+WhiteSur's 12% border color to `#e0e0e0` on light surfaces and approximately
+`#404040` on dark surfaces. The light tab strip uses the neutral `#f5f5f5`
+surface. ListView's unselected rows have no outline, avoiding a heavier double
+rule where adjacent rows meet. These are resolved opaque colors because
+MSStyles does not retain GTK's alpha values.
+
+Aqua also ports common control states, while typography, spacing, shadows,
+semantic colors, and some widget-specific behavior remain outside this port.

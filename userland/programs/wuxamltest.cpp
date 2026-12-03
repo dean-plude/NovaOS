@@ -959,6 +959,42 @@ static void text_elements_checks()
     WindowsDeleteString(text);
 }
 
+/* a Border from markup with a BackgroundTransition, as Calculator's buttons
+ * have: its Background changed from red to blue (with composition running,
+ * the border reads its transition's Duration for the animation,
+ * CBrushTransition::GetDuration, which stopped Calculator's first layout
+ * pass while it was not built), then its transition's Duration read back */
+static void brush_transition_checks()
+{
+    ctl::ComPtr<wux::Markup::IXamlReaderStatics> reader;
+    ctl::ComPtr<IInspectable> borderObject, brushObject;
+    HRESULT hr = SUCCEEDED(statics(L"Windows.UI.Xaml.Markup.XamlReader", reader.GetAddressOf())) ?
+        reader->Load(wrl_wrappers::HStringReference(L"<Border " XMLNS L"Background='Red'><Border.BackgroundTransition>"
+                                                    L"<BrushTransition Duration='0:0:0.25'/>"
+                                                    L"</Border.BackgroundTransition></Border>").Get(),
+                     borderObject.GetAddressOf()) : E_FAIL;
+    ctl::ComPtr<wuxc::IBorder> border;
+    ctl::ComPtr<wuxc::IBorder2> border2;
+    CHECK("a Border with a red Background and a BrushTransition from markup", SUCCEEDED(hr) && borderObject &&
+          SUCCEEDED(borderObject.As(&border)) && SUCCEEDED(borderObject.As(&border2)));
+    hr = reader ? reader->Load(wrl_wrappers::HStringReference(L"<SolidColorBrush " XMLNS L"Color='Blue'/>").Get(),
+                               brushObject.GetAddressOf()) : E_FAIL;
+    ctl::ComPtr<wux::Media::IBrush> blue;
+    ctl::ComPtr<wux::Media::IBrush> background;
+    ctl::ComPtr<wux::Media::ISolidColorBrush> solid;
+    ABI::Windows::UI::Color color = {};
+    CHECK("its Background changed to blue, then read back", border && SUCCEEDED(hr) && brushObject &&
+          SUCCEEDED(brushObject.As(&blue)) && SUCCEEDED(border->put_Background(blue.Get())) &&
+          SUCCEEDED(border->get_Background(background.GetAddressOf())) && background &&
+          SUCCEEDED(background.As(&solid)) && SUCCEEDED(solid->get_Color(&color)) &&
+          color.A == 255 && color.R == 0 && color.G == 0 && color.B == 255);
+    ctl::ComPtr<wux::IBrushTransition> transition;
+    ABI::Windows::Foundation::TimeSpan duration = {};
+    CHECK("its BackgroundTransition's Duration: a quarter of a second", border2 &&
+          SUCCEEDED(border2->get_BackgroundTransition(transition.GetAddressOf())) && transition &&
+          SUCCEEDED(transition->get_Duration(&duration)) && duration.Duration == 2500000);
+}
+
 /* a LinearGradientBrush from markup, as Calculator's page paints with: its
  * EndPoint and its two GradientStops (their Offset and Color) read back */
 static void gradient_checks()
@@ -1063,6 +1099,7 @@ public:
         menu_flyout_checks();
         list_view_checks();
         gradient_checks();
+        brush_transition_checks();
         items_stack_panel_checks();
         hyperlink_button_checks();
         text_elements_checks();

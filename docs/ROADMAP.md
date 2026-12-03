@@ -1751,6 +1751,16 @@ as `Windows.UI.Xaml.dll`, then WinUI 2 and app packages.  See
   (`CBrushTransition::GetDuration`), which NovaOS does not build yet.
   Next: the brush transition, then the CI check that Calculator
   computes `2 + 2`, which ticks this step.
+  Thirty-ninth part done (Pulsar item 3, thirty-third slice): the
+  composition tree's property transitions (`PropertyTransitions.cpp`:
+  `BrushTransition`, `ScalarTransition`, `Vector3Transition`), built so
+  that a border or panel whose `Background` changes can read its
+  `BackgroundTransition`'s duration; unbuilt, its stand-in stopped
+  Calculator's first layout pass.  Test `wuxamltest`.  Where
+  Calculator's first layout pass stops next is not known yet: Calculator
+  does not run in CI, so the next stop has to be found on a machine that
+  runs it.  Next: that stop, then the CI check that Calculator computes
+  `2 + 2`, which ticks this step.
 
 ---
 

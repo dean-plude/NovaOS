@@ -2155,5 +2155,19 @@ vendors.
    transition, `CBrushTransition::GetDuration`.  Test: `wuxamltest` (that
    `TextBlock`'s `Text` set over its inlines and read back).
 
+   Pulsar item 3, thirty-third slice: the brush transition.  A border's
+   or panel's `Background` change with a `BackgroundTransition` (as
+   Calculator's buttons have) asks the composition tree's brush manager
+   to animate it, and that reads the transition's `Duration` through
+   `CBrushTransition::GetDuration`, which returns a `TimeSpan` by value:
+   its unbuilt stand-in has no answer to give and stops the program.
+   Vendored and built from microsoft-ui-xaml 866ba81 into the composition
+   tree's library: `components/comptree/PropertyTransitions.cpp` (the
+   brush, scalar and vector transitions; its header was already
+   vendored).  Calculator does not run in CI, so where its first layout
+   pass stops next is not known yet.  Test: `wuxamltest` (a `Border`
+   from markup with a `BrushTransition`, its `Background` changed from
+   red to blue, the transition's `Duration` read back).
+
 Out-of-process WinRT servers, the app container sandbox and the
 .NET Native/UWP .NET runtime are later work.

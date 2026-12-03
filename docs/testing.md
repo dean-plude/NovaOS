@@ -226,19 +226,22 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   `TextBlock` from markup whose text is a `Span` holding a `Run` and a
   `Hyperlink`, the core's text element collections taking each element
   as the text schema allows, then its `Text` set over those inlines and
-  read back), `xamlapptest` (Microsoft's XAML framework started as a
-  desktop app starts it, built from its sources: `Application.Start` on
-  the desktop path with a `DispatcherQueue`, the app's initialization
-  callback composing its `Application` over the framework's,
-  `WindowsXamlManager` starting it on the thread and raising
-  `OnLaunched`, `XamlReader.Load` of a `Grid` holding a `TextBlock`
-  there, the framework's theme resources and control styles found in
-  `Microsoft.UI.Xaml.Resources.19H1.dll` and the core's resource manager
-  made, queued work run from the desktop message loop, and
-  `Application.Exit` returning from `Application.Start`), `xamlbasetest`
-  (Microsoft's XAML core, lowest layer, built from its sources, and
-  NovaOS's WRL: ComPtr, RuntimeClass, weak references, Callback,
-  EventSource, HString), `xamldlltest` (the system
+  read back; and a `Border` from markup with a `BrushTransition` as its
+  `BackgroundTransition`, as Calculator's buttons have, its `Background`
+  changed from red to blue and read back, and its transition's
+  `Duration` read back), `xamlapptest` (Microsoft's XAML framework
+  started as a desktop app starts it, built from its sources:
+  `Application.Start` on the desktop path with a `DispatcherQueue`, the
+  app's initialization callback composing its `Application` over the
+  framework's, `WindowsXamlManager` starting it on the thread and
+  raising `OnLaunched`, `XamlReader.Load` of a `Grid` holding a
+  `TextBlock` there, the framework's theme resources and control styles
+  found in `Microsoft.UI.Xaml.Resources.19H1.dll` and the core's
+  resource manager made, queued work run from the desktop message loop,
+  and `Application.Exit` returning from `Application.Start`),
+  `xamlbasetest` (Microsoft's XAML core, lowest layer, built from its
+  sources, and NovaOS's WRL: ComPtr, RuntimeClass, weak references,
+  Callback, EventSource, HString), `xamldlltest` (the system
   `Windows.UI.Xaml.dll`: `Windows.UI.Xaml.Application`, `XamlReader` and
   `Window` from `RoGetActivationFactory` alone, through the registry's
   `ActivatableClassId` keys, `Application.Start`, a page laid out in a

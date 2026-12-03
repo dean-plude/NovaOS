@@ -97,6 +97,7 @@ typedef struct ExplorerSearchJob {
     ExplorerSearch result;
     HANDLE thread;
     BOOL succeeded;
+    volatile LONG completion_post_failed;
 } ExplorerSearchJob;
 static ExplorerSearchJob *active_search;
 typedef struct ExplorerDirectoryJob {
@@ -116,13 +117,32 @@ typedef struct ExplorerDirectoryJob {
     ULONGLONG selection_token;
     BOOL from_address_edit;
     WCHAR attempted_address[MAX_PATH];
+    volatile LONG completion_post_failed;
+    struct ExplorerDirectoryJob *next;
 } ExplorerDirectoryJob;
 static ExplorerDirectoryJob *active_directory_job;
+static ExplorerDirectoryJob *directory_jobs;
 static BOOL pending_directory_refresh;
 #define EXPLORER_HISTORY_QUEUE_LIMIT 32
 static BOOL pending_history_directions[EXPLORER_HISTORY_QUEUE_LIMIT];
 static SIZE_T pending_history_count;
 static unsigned long directory_view_generation;
+
+static void register_directory_job(ExplorerDirectoryJob *job)
+{
+    if (!job) return;
+    job->next = directory_jobs;
+    directory_jobs = job;
+}
+
+static void unregister_directory_job(ExplorerDirectoryJob *job)
+{
+    ExplorerDirectoryJob **link = &directory_jobs;
+    while (*link && *link != job) link = &(*link)->next;
+    if (*link == job) *link = job->next;
+    job->next = NULL;
+}
+
 static WCHAR pending_search_root[MAX_PATH];
 static WCHAR pending_search_query[MAX_PATH];
 static WCHAR last_search_root[MAX_PATH];
@@ -2244,7 +2264,8 @@ static DWORD WINAPI search_worker(LPVOID parameter)
         }
     }
     if (job->cancel) job->result.cancelled = TRUE;
-    PostMessageW(job->window, WM_EXPLORER_SEARCH_DONE, 0, (LPARAM)job);
+    if (!PostMessageW(job->window, WM_EXPLORER_SEARCH_DONE, 0, (LPARAM)job))
+        InterlockedExchange(&job->completion_post_failed, TRUE);
     return 0;
 }
 
@@ -2709,7 +2730,8 @@ static DWORD WINAPI directory_worker(LPVOID parameter)
     ExplorerDirectoryJob *job = parameter;
     job->succeeded = ExplorerReadDirectoryCancelable(&job->result, job->path,
                                                       &job->cancel);
-    PostMessageW(job->window, WM_EXPLORER_DIRECTORY_DONE, 0, (LPARAM)job);
+    if (!PostMessageW(job->window, WM_EXPLORER_DIRECTORY_DONE, 0, (LPARAM)job))
+        InterlockedExchange(&job->completion_post_failed, TRUE);
     return 0;
 }
 
@@ -3003,6 +3025,7 @@ static void refresh_directory(HWND w)
         set_status("Could not start folder refresh");
         return;
     }
+    register_directory_job(job);
     active_directory_job = job;
     set_status("Refreshing folder...");
 }
@@ -3034,6 +3057,7 @@ static BOOL begin_directory_navigation(HWND w, const WCHAR *path, BOOL remember)
         set_status("Could not start folder navigation");
         return FALSE;
     }
+    register_directory_job(job);
     active_directory_job = job;
     pending_directory_refresh = FALSE;
     if (search_bar) SetWindowTextW(search_bar, L"");
@@ -3077,6 +3101,7 @@ static BOOL begin_history_navigation(HWND w, BOOL forward)
         set_status("Could not start folder navigation");
         return FALSE;
     }
+    register_directory_job(job);
     active_directory_job = job;
     pending_directory_refresh = FALSE;
     if (search_bar) SetWindowTextW(search_bar, L"");
@@ -3134,6 +3159,7 @@ static BOOL begin_tab_selection(HWND w, int target_index)
         set_status("Could not start folder selection");
         return FALSE;
     }
+    register_directory_job(job);
     active_directory_job = job;
     pending_directory_refresh = FALSE;
     if (search_bar) SetWindowTextW(search_bar, L"");
@@ -3236,6 +3262,7 @@ static void finish_directory_refresh(HWND w, ExplorerDirectoryJob *job)
         ExplorerTabsCancelHistoryNavigation(tabs, job->history_token);
     if (job->selection_navigation)
         ExplorerTabsCancelSelect(tabs, job->selection_token);
+    unregister_directory_job(job);
     ExplorerFreeDirectory(&job->result);
     HeapFree(GetProcessHeap(), 0, job);
     BOOL started_history_followup = FALSE;
@@ -4680,6 +4707,20 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         break;
     case WM_TIMER:
         if (wp == EXPLORER_DIRECTORY_POLL_TIMER) {
+            if (active_search && InterlockedCompareExchange(
+                    &active_search->completion_post_failed, 0, 0))
+                finish_search(w, active_search);
+            for (;;) {
+                ExplorerDirectoryJob *failed_post = NULL;
+                for (ExplorerDirectoryJob *job = directory_jobs; job; job = job->next) {
+                    if (InterlockedCompareExchange(&job->completion_post_failed, 0, 0)) {
+                        failed_post = job;
+                        break;
+                    }
+                }
+                if (!failed_post) break;
+                finish_directory_refresh(w, failed_post);
+            }
             if (directory_change_notification == INVALID_HANDLE_VALUE) {
                 update_directory_change_notification();
             } else {
@@ -4710,18 +4751,21 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     case WM_DESTROY:
         KillTimer(w, EXPLORER_DIRECTORY_POLL_TIMER);
         cancel_directory_refresh();
-        if (active_directory_job) {
-            ExplorerDirectoryJob *job = active_directory_job;
+        for (ExplorerDirectoryJob *job = directory_jobs; job; job = job->next)
             InterlockedExchange(&job->cancel, TRUE);
+        for (ExplorerDirectoryJob *job = directory_jobs; job; job = job->next)
             WaitForSingleObject(job->thread, INFINITE);
-            MSG queued;
-            while (PeekMessageW(&queued, w, WM_EXPLORER_DIRECTORY_DONE,
-                                WM_EXPLORER_DIRECTORY_DONE, PM_REMOVE)) { }
+        MSG queued;
+        while (PeekMessageW(&queued, w, WM_EXPLORER_DIRECTORY_DONE,
+                            WM_EXPLORER_DIRECTORY_DONE, PM_REMOVE)) { }
+        while (directory_jobs) {
+            ExplorerDirectoryJob *job = directory_jobs;
+            directory_jobs = job->next;
             if (job->thread) CloseHandle(job->thread);
             ExplorerFreeDirectory(&job->result);
             HeapFree(GetProcessHeap(), 0, job);
-            active_directory_job = NULL;
         }
+        active_directory_job = NULL;
         if (directory_change_notification != INVALID_HANDLE_VALUE) {
             FindCloseChangeNotification(directory_change_notification);
             directory_change_notification = INVALID_HANDLE_VALUE;

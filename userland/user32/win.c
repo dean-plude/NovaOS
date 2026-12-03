@@ -562,8 +562,9 @@ USERAPI WORD GetClassWord(HWND h, int i) { return (WORD)GetClassLongPtrW(h, i); 
 /* -----------------------------------------------------------------------
  * Geometry
  * ----------------------------------------------------------------------- */
-/* Top-level windows the desktop frames (a title bar and a border) */
-static int framed(Wnd *w)
+/* Top-level windows whose style asks for the desktop's frame (a title bar
+ * and a border) */
+static int framed_style(Wnd *w)
 {
     if (w->parent || w->foreign_parent) return 0;           /* (embedded in another process's window: no frame) */
     if (w->style & WS_CHILD) return 0;                      /* (a child window another process is to hold) */
@@ -571,10 +572,15 @@ static int framed(Wnd *w)
     return (w->style & WS_CAPTION) == WS_CAPTION || !(w->style & WS_POPUP);
 }
 
-/* The desktop's frame for a top-level window (CTL_SET_FRAME's bits) */
+/* ... and that get it: not those that draw their own title bar (WF_OWN_FRAME) */
+static int framed(Wnd *w) { return framed_style(w) && !(w->flags & WF_OWN_FRAME); }
+
+/* The desktop's frame for a top-level window (CTL_SET_FRAME's bits: 1 the
+ * desktop's title bar and border, 2 without a close button, 4 without
+ * minimize and maximize, 8 resizable, 16 the program's own frame) */
 static int frame_flags(Wnd *w)
 {
-    if (!framed(w)) return 0;
+    if (!framed(w)) return framed_style(w) ? 16 | ((w->style & WS_THICKFRAME) ? 8 : 0) : 0;
     return 1 | (!(w->style & WS_SYSMENU) ? 2 : 0) | (!(w->style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) ? 4 : 0) |
            ((w->style & WS_THICKFRAME) ? 8 : 0);
 }
@@ -623,9 +629,11 @@ void default_nc_calc(Wnd *w, RECT *r)
 
 /* A program's client area never reaches over the frame the desktop draws
  * (the title bar and borders of a framed top-level window).  Programs that
- * draw their own title bar (SumatraPDF's tab bar) take the whole window as
- * client area in WM_NCCALCSIZE, which Windows' DWM allows; here their title
- * bar goes under the desktop's. */
+ * draw their own title bar take its place in WM_NCCALCSIZE (egui's winit
+ * the whole window, SumatraPDF and Chromium all but the side and bottom
+ * borders), which Windows' DWM allows: such a window gets no title bar
+ * from the desktop (WF_OWN_FRAME, own_frame below), and the program moves
+ * and resizes it from its own (WM_NCHITTEST, defwnd.c). */
 static void bitmap_rect(Wnd *w, RECT *b);
 static void clamp_client(Wnd *w)
 {
@@ -655,6 +663,28 @@ static void publish_client(Wnd *w)
     }
 }
 
+/* WM_NCCALCSIZE (@p's first rectangle the window's) and what it says of
+ * the frame: a client area whose top reaches into the desktop's title bar
+ * is a program's own title bar.  DefWindowProc, called by the program
+ * during the message, sees the desktop's frame, so a program that gives
+ * its own title bar up gets the desktop's back.  1: the frame changed */
+static int own_frame(Wnd *w, NCCALCSIZE_PARAMS *p, int send)
+{
+    int was = (w->flags & WF_OWN_FRAME) != 0;
+    w->flags &= ~WF_OWN_FRAME;
+    RECT k;
+    kernel_insets(w, &k);
+    int top = p->rgrc[0].top;
+    if (send) send_msg(w, WM_NCCALCSIZE, TRUE, (LPARAM)p);
+    else default_nc_calc(w, &p->rgrc[0]);
+    if (!W_quiet(w->h)) return 0;
+    int own = send && k.top > 0 && p->rgrc[0].top < top + k.top;
+    if (own) w->flags |= WF_OWN_FRAME;
+    return own != was;
+}
+
+static void frame_sync(Wnd *w);
+
 void wnd_calc_client(Wnd *w)
 {
     NCCALCSIZE_PARAMS p;
@@ -665,11 +695,12 @@ void wnd_calc_client(Wnd *w)
     p.rgrc[1] = w->rect;
     p.rgrc[2] = w->client;
     p.lppos = &pos;                                         /* always there when wParam is TRUE */
-    if (w->proc && (w->flags & WF_CREATED)) send_msg(w, WM_NCCALCSIZE, TRUE, (LPARAM)&p);
-    else default_nc_calc(w, &p.rgrc[0]);
+    int changed = own_frame(w, &p, w->proc && (w->flags & WF_CREATED));
+    if (!W_quiet(w->h)) return;
     w->client = p.rgrc[0];
     clamp_client(w);
     publish_client(w);
+    if (changed) frame_sync(w);
 }
 
 void wnd_screen_origin(Wnd *w, int client, POINT *p)
@@ -793,7 +824,8 @@ void wnd_set_pos(Wnd *w, HWND after, int x, int y, int cx, int cy, UINT flags)
         NCCALCSIZE_PARAMS np;
         memset(&np, 0, sizeof(np));
         np.rgrc[0] = nr; np.rgrc[1] = old; np.rgrc[2] = oldc; np.lppos = &p;
-        send_msg(w, WM_NCCALCSIZE, TRUE, (LPARAM)&np);
+        own_frame(w, &np, 1);                               /* (the desktop's window follows below) */
+        if (!W_quiet(p.hwnd)) return;
         w->client = np.rgrc[0];
         clamp_client(w);
         publish_client(w);                                  /* (other processes see its client area: GetClientRect, their DCs on it) */
@@ -817,9 +849,7 @@ void wnd_set_pos(Wnd *w, HWND after, int x, int y, int cx, int cy, UINT flags)
              * one with a caption, such as WS_POPUP for full screen: the
              * desktop's title bar and border come or go with it, as the
              * frame does on Windows at this SetWindowPos */
-            w->kframe = frame_flags(w);
-            NtNovaGuiCtl(w->kid, CTL_SET_FRAME, (ULONG_PTR)w->kframe, NULL);
-            memset(w->klog, 0xFF, sizeof(w->klog));         /* (send the rectangle again) */
+            frame_sync(w);
         }
         if (moved || sized || (flags & SWP_FRAMECHANGED)) update_kernel_rect(w);
         if (flags & SWP_SHOWWINDOW) ShowWindow(w->h, (flags & SWP_NOACTIVATE) ? SW_SHOWNA : SW_SHOW);
@@ -853,6 +883,29 @@ void wnd_set_pos(Wnd *w, HWND after, int x, int y, int cx, int cy, UINT flags)
     embeds_follow();
 }
 
+/* The desktop's frame follows the window's (a style with or without a
+ * caption, a program's own title bar) */
+static void frame_sync(Wnd *w)
+{
+    if (!w->kid || w->kframe < 0 || frame_flags(w) == w->kframe) return;
+    w->kframe = frame_flags(w);
+    NtNovaGuiCtl(w->kid, CTL_SET_FRAME, (ULONG_PTR)w->kframe, NULL);
+    memset(w->klog, 0xFF, sizeof(w->klog));                 /* (send the rectangle again) */
+    update_kernel_rect(w);
+}
+
+/* The desktop moves the window with the held left button (@edges 0) or
+ * resizes it by those edges (1 left, 2 right, 4 top, 8 bottom): a program's
+ * own title bar and borders (DefWindowProc's WM_NCLBUTTONDOWN, SC_MOVE and
+ * SC_SIZE).  Nothing when the button is already up. */
+void wnd_move_size(Wnd *w, int edges)
+{
+    Wnd *t = w ? top_of(w) : NULL;
+    if (!t || !t->kid || (t->maximized && edges)) return;
+    if (W_quiet(g_capture) && top_of(W_quiet(g_capture)) == t) ReleaseCapture();
+    NtNovaGuiCtl(t->kid, CTL_MOVESIZE, (ULONG_PTR)edges, NULL);
+}
+
 /* -----------------------------------------------------------------------
  * The desktop's window for a top-level window: made when it is first
  * shown (hidden helper windows never need one)
@@ -874,7 +927,8 @@ static int kernel_window(Wnd *w)
         memcpy(w->klog, l, sizeof(l));
     }
     gc.style = w->tid;                                      /* its thread gets its input */
-    int popup_like = (w->flags & WF_MENU_TRACK) || (w->exstyle & (WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE));
+    int popup_like = (w->flags & WF_MENU_TRACK) ||
+                     (!(w->flags & WF_OWN_FRAME) && (w->exstyle & (WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE)));
     if (!framed(w)) gc.flags |= popup_like ? GUI_POPUP : GUI_NOFRAME;
     else {
         if (w->style & WS_THICKFRAME) gc.flags |= GUI_RESIZABLE;
@@ -888,6 +942,7 @@ static int kernel_window(Wnd *w)
     if (!NtNovaGuiCreate(&gc) || !gc.hwnd) return 0;
     w->kid = (UINT32)gc.hwnd;
     w->kframe = (gc.flags & GUI_POPUP) ? -1 : frame_flags(w);
+    if (w->kframe > 0 && (w->kframe & 16)) NtNovaGuiCtl(w->kid, CTL_SET_FRAME, (ULONG_PTR)w->kframe, NULL);   /* (its own title bar) */
     publish_client(w);
     if (w->drop_accept) NtNovaGuiCtl(w->kid, CTL_ACCEPT_DROPS, (w->drop_accept | (w->drop_accept >> 2)) & 3, NULL);
     w->front = (DWORD *)(ULONG_PTR)gc.bitmap;

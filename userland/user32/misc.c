@@ -379,9 +379,11 @@ USERAPI BOOL SystemParametersInfoW(UINT action, UINT uparam, PVOID p, UINT winin
     switch (action) {
     case 0x0057:                                            /* SPI_SETCURSORS: NovaOS's own back */
         return NtNovaGuiCtl(0, CTL_SET_SYSCURSOR, 0, NULL) ? TRUE : FALSE;
-    case 0x0030: {                                          /* SPI_GETWORKAREA */
+    case 0x0030: {                                          /* SPI_GETWORKAREA: the screen less the taskbar */
         RECT *r = p;
-        r->left = r->top = 0; r->right = GetSystemMetrics(0); r->bottom = GetSystemMetrics(1);
+        INT32 wa[4];
+        if (NtNovaGuiCtl(0, CTL_WORKAREA, 0, wa)) { SetRect(r, wa[0], wa[1], wa[0] + wa[2], wa[1] + wa[3]); dpi_rect_to_proc(r); }
+        else { r->left = r->top = 0; r->right = GetSystemMetrics(0); r->bottom = GetSystemMetrics(1); }
         return TRUE;
     }
     case 0x004A: case 0x000A: case 0x0044: case 0x0046: case 0x0048: case 0x001B: case 0x005F:

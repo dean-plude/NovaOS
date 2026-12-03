@@ -928,7 +928,11 @@ void nc_paint(Wnd *w)
     if (!dc) return;
     RECT r = { 0, 0, ww, wh };
     int k = dpi_k(w);                                       /* every line k pixels at k times 96 DPI */
-    int top_framed = !w->parent && ((w->style & WS_CAPTION) == WS_CAPTION || !(w->style & WS_POPUP)) && !(w->flags & WF_MENU_TRACK);
+    if (w->flags & WF_OWN_FRAME)                            /* its client area can reach the window's edges */
+        ExcludeClipRect(dc, w->client.left - w->rect.left, w->client.top - w->rect.top,
+                        w->client.right - w->rect.left, w->client.bottom - w->rect.top);
+    int top_framed = !w->parent && ((w->style & WS_CAPTION) == WS_CAPTION || !(w->style & WS_POPUP)) &&
+                     !(w->flags & (WF_MENU_TRACK | WF_OWN_FRAME));   /* (its own title bar: its own borders) */
     if (top_framed) {
         r.left += w->maximized ? 0 : FRAME_BORDER * k; r.right -= w->maximized ? 0 : FRAME_BORDER * k;
         r.top += FRAME_TITLE * k; r.bottom -= w->maximized ? 0 : FRAME_BORDER * k;

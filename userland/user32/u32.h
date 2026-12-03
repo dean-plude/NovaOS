@@ -45,6 +45,7 @@ enum { CTL_GET_RECT = 1, CTL_SET_RECT, CTL_CAPTURE, CTL_CURSOR, CTL_ACTIVATE, CT
        CTL_HWND_TAG, CTL_SET_HWND, CTL_FOREIGN, CTL_MONITOR, CTL_HEAD_MODE, CTL_SET_HEAD,
        CTL_SET_SYSCURSOR, CTL_SYSCURSOR_IMAGE, CTL_TOUCH, CTL_TABLET, CTL_SET_DPI, CTL_SET_SCALE, CTL_GAMEPAD,
        CTL_SET_CURSOR_POS, CTL_CLIP_CURSOR, CTL_SET_FRAME,
+       CTL_MOVESIZE = 38 /* (37 is d3d9's CTL_ADAPTER) */,
        /* windows of different processes (xproc.c; um_gui.c says what each does) */
        CTL_XSEND = 48, CTL_XFETCH, CTL_XREPLY, CTL_XRESULT, CTL_EMBED, CTL_EMBED_INFO, CTL_XBLIT, CTL_SET_BACK, CTL_HOTKEY = 61,
        CTL_FREEZE = 63 /* a suspended app's threads (twinapi.appcore) */ };
@@ -181,6 +182,8 @@ enum {
     WF_NEED_SIZE = 512,             /* WM_SIZE and WM_MOVE still owed, at the first ShowWindow */
     WF_TOUCH = 1024,                /* RegisterTouchWindow: WM_TOUCH instead of WM_POINTER* */
     WF_MESSAGE_ONLY = 2048,         /* made with HWND_MESSAGE: gets no broadcasts */
+    WF_OWN_FRAME = 4096,            /* top-level: its WM_NCCALCSIZE took the title bar's place, so it draws its
+                                     * own (egui, Chromium, SumatraPDF) and the desktop draws none (win.c) */
 };
 
 void u32_lock(void);                /* a recursive lock over the window table and the queues */
@@ -223,6 +226,7 @@ void  wnd_set_pos(Wnd *w, HWND after, int x, int y, int cx, int cy, UINT flags);
 void  top_sync_from_kernel(Wnd *w, int sized);
 void  update_kernel_rect(Wnd *w);
 void  default_nc_calc(Wnd *w, RECT *r);
+void  wnd_move_size(Wnd *w, int edges); /* the desktop moves (0) or resizes it with the held mouse (defwnd.c) */
 void  top_activated(Wnd *w, int active);
 Wnd  *window_at(POINT pt);
 int   ensure_back(Wnd *top);

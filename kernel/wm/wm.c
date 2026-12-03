@@ -67,6 +67,7 @@ static WND *g_drag;                 /* window being dragged by its title */
 static int  g_drag_dx, g_drag_dy;   /* cursor offset from frame origin */
 static int  g_snap_zone;            /* WM_SNAP_* the drag would tile to (0: none) */
 static GdiRect g_snap_work;         /* ... in this work area */
+static bool g_drag_app;             /* ... or resized: the program asked (WmBeginMoveSize) */
 static WND *g_resize;               /* window being resized by an edge */
 static int  g_resize_edges;
 static GdiRect g_resize_start;
@@ -284,6 +285,7 @@ void WmDestroyWindow(WND *w)
     bool was_active = w->active;
     int owner = w->owner;
     if (w->on_close) w->on_close(w);
+    if (g_drag == w || g_resize == w) g_drag_app = false;
     if (g_drag == w)    g_drag = NULL;
     if (g_resize == w)  g_resize = NULL;
     if (g_capture == w) g_capture = NULL;
@@ -415,7 +417,7 @@ void WmMinimize(WND *w)
 
 static bool tileable(const WND *w)
 {
-    return w && (w->style & WS_MINMAXBTN) && !w->fixed_size;
+    return w && ((w->style & WS_MINMAXBTN) || w->own_frame) && !w->fixed_size;
 }
 
 static void clamp_to_work(WND *w);
@@ -618,7 +620,7 @@ static GdiRect button_rect(const WND *w, int part)
 
 static bool resizable(const WND *w)
 {
-    return tileable(w) && !w->maximized;
+    return tileable(w) && !w->maximized && !w->own_frame;   /* (the program's own borders say where it resizes) */
 }
 
 static WND *hit(int x, int y, int *part)
@@ -707,6 +709,47 @@ static void clamp_to_work(WND *w)
     clamp_in(w, WmWorkAreaFor(RECT(w->frame.x, w->frame.y, w->frame.w, WM_TITLEBAR_H)));
 }
 
+static void begin_drag(WND *w, int x, int y)
+{
+    if (w->maximized || w->snapped) {
+        /* Pull the window out of maximize/snap, keeping the cursor at
+         * the same relative spot along the title bar. */
+        int rel = ((x - w->frame.x) * w->restore.w) / (w->frame.w > 0 ? w->frame.w : 1);
+        w->maximized = w->snapped = false;
+        w->frame = RECT(x - rel, w->frame.y, w->restore.w, w->restore.h);
+    }
+    g_drag    = w;
+    g_drag_dx = x - w->frame.x;
+    g_drag_dy = y - w->frame.y;
+    g_snap_zone = 0;
+}
+
+static void begin_resize(WND *w, int edges, int x, int y)
+{
+    g_resize = w;
+    g_resize_edges = edges;
+    g_resize_start = w->frame;
+    g_resize_x = x;
+    g_resize_y = y;
+    w->snapped = false;                 /* a resized tile is a normal window */
+}
+
+bool WmBeginMoveSize(WND *w, int edges)
+{
+    if (!w || !shown(w) || w->popup || !(g_buttons & 1) || g_drag || g_resize || g_press) return false;
+    if ((g_capture && g_capture != w) || (g_grab && g_grab != w)) return false;
+    edges &= EDGE_L | EDGE_R | EDGE_T | EDGE_B;
+    if (edges && (w->maximized || w->fixed_size)) return false;
+    int x = WmCursorX(), y = WmCursorY();
+    g_capture = NULL;                   /* (the press it had goes to the move) */
+    if (g_grab == w) g_grab = NULL;
+    if (edges) begin_resize(w, edges, x, y);
+    else begin_drag(w, x, y);
+    g_drag_app = true;
+    mark_dirty();
+    return true;
+}
+
 bool WmMouseButton(int x, int y, WmMouseMsg msg)
 {
     if (g_grab) {                               /* everything to the capturing window */
@@ -714,14 +757,21 @@ bool WmMouseButton(int x, int y, WmMouseMsg msg)
         return true;
     }
     if (msg == WM_MOUSE_UP) {
+        WND *app = g_drag_app ? (g_drag ? g_drag : g_resize) : NULL;
+        g_drag_app = false;
         if (g_drag) {
             if (g_snap_zone && tileable(g_drag)) snap_in(g_drag, g_snap_zone, g_snap_work);
             g_drag = NULL;
             g_snap_zone = 0;
             mark_dirty();
+            if (app) to_client(app, WM_MOUSE_UP, x, y);    /* (the program had the press) */
             return true;
         }
-        if (g_resize) { g_resize = NULL; return true; }
+        if (g_resize) {
+            g_resize = NULL;
+            if (app) to_client(app, WM_MOUSE_UP, x, y);
+            return true;
+        }
         if (g_press) {
             int part;
             WND *w = hit(x, y, &part);
@@ -764,25 +814,10 @@ bool WmMouseButton(int x, int y, WmMouseMsg msg)
             WmToggleMaximize(w);
             break;
         }
-        if (w->maximized || w->snapped) {
-            /* Pull the window out of maximize/snap, keeping the cursor at
-             * the same relative spot along the title bar. */
-            int rel = ((x - w->frame.x) * w->restore.w) / (w->frame.w > 0 ? w->frame.w : 1);
-            w->maximized = w->snapped = false;
-            w->frame = RECT(x - rel, w->frame.y, w->restore.w, w->restore.h);
-        }
-        g_drag    = w;
-        g_drag_dx = x - w->frame.x;
-        g_drag_dy = y - w->frame.y;
-        g_snap_zone = 0;
+        begin_drag(w, x, y);
         break;
     case HT_RESIZE:
-        g_resize = w;
-        g_resize_edges = g_hit_edges;
-        g_resize_start = w->frame;
-        g_resize_x = x;
-        g_resize_y = y;
-        w->snapped = false;                 /* a resized tile is a normal window */
+        begin_resize(w, g_hit_edges, x, y);
         break;
     case HT_MIN: case HT_MAX: case HT_CLOSE:
         g_press = w;

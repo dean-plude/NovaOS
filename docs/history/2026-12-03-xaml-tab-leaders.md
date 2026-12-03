@@ -21,5 +21,5 @@ were kept and read back but not shown.
 across it with a dotted one, an unbroken line with a line leader,
 `EM_GETPARAFORMAT` keeping the leader, and a tab passing a bar stop for
 the next with the bar's line drawn there.  Left for later parts:
-WinUI's text command bar flyout, lists, RTF, links and the touch
-keyboard's input scope.
+WinUI's text command bar flyout, RTF, links and the touch keyboard's
+input scope (lists came in the [fifteenth part](2026-12-03-xaml-lists.md)).

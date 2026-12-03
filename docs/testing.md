@@ -544,8 +544,16 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   undo, the TOM range's `ITextPara` `AddTab`, `GetTab`, `DeleteTab`,
   `ClearAllTabs` and `GetTabCount`, `ITextDocument.SetDefaultTabStop`,
   `ITextParagraphFormat`'s `AddTab`, `TabCount`, `GetTab` and
-  `ClearAllTabs`, plain text's from `SPF_SETDEFAULT`); `msftedit.dll`
-  and `riched20.dll` too), `spooltest` (the print spooler and
+  `ClearAllTabs`, plain text's from `SPF_SETDEFAULT`); bulleted and
+  numbered lists (`EM_SETPARAFORMAT`/`EM_GETPARAFORMAT` with
+  `PFM_NUMBERING` and a `PARAFORMAT2`'s start, style and tab, each
+  paragraph's text after its marker's room, the numbers drawn in turn
+  and checked by pixels, `PFNS_NEWNUMBER` and `PFNS_NONUMBER`, Enter
+  keeping the list, undo, the TOM range's `ITextPara` `SetListType`,
+  `GetListType`, `SetListStart` and `SetListTab`,
+  `ITextParagraphFormat`'s `ListType`, `ListStyle`, `ListStart` and
+  `ListTab`, plain text's from `SPF_SETDEFAULT`); `msftedit.dll` and
+  `riched20.dll` too), `spooltest` (the print spooler and
   `winspool.drv`: printers, raw jobs, the queue, AddPrinter; a GDI page
   printed to Microsoft Print to PDF matching what GDI draws; PrintDlg
   and PageSetupDlg; 64- and 32-bit), `uactest` (standard users and UAC:

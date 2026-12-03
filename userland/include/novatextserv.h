@@ -131,6 +131,24 @@ typedef enum { TXTBACK_TRANSPARENT = 0, TXTBACK_OPAQUE = 1 } TXTBACKSTYLE;
 #define PFM_SPACEAFTER   0x00000080
 #define PFM_LINESPACING  0x00000100
 #endif
+#ifndef PFM_NUMBERING                            /* (lists: wNumbering and PARAFORMAT2's wNumbering*) */
+#define PFM_NUMBERING      0x00000020
+#define PFM_NUMBERINGSTYLE 0x00002000
+#define PFM_NUMBERINGTAB   0x00004000
+#define PFM_NUMBERINGSTART 0x00008000
+#define PFN_BULLET         1
+#define PFN_ARABIC         2
+#define PFN_LCLETTER       3
+#define PFN_UCLETTER       4
+#define PFN_LCROMAN        5
+#define PFN_UCROMAN        6
+#define PFNS_PAREN         0x0000
+#define PFNS_PARENS        0x0100
+#define PFNS_PERIOD        0x0200
+#define PFNS_PLAIN         0x0300
+#define PFNS_NONUMBER      0x0400
+#define PFNS_NEWNUMBER     0x8000
+#endif
 #ifndef SPF_SETDEFAULT
 #define SPF_SETDEFAULT 0x0004
 #endif

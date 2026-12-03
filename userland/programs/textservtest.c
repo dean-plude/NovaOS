@@ -2142,6 +2142,168 @@ static void tabs(HDC dc)
     ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT | TXTBIT_MULTILINE, host.bits);
 }
 
+/* ---- lists (XAML text input, part 15) ----------------------------------- */
+#define LISTALL (PFM_NUMBERING | PFM_NUMBERINGSTART | PFM_NUMBERINGSTYLE | PFM_NUMBERINGTAB)
+static LRESULT set_list(WPARAM wp, DWORD mask, WORD type, WORD start, WORD style, WORD tab)
+{
+    PARAFORMAT2 pf;
+    memset(&pf, 0, sizeof(pf));
+    pf.pf.cbSize = sizeof(pf);
+    pf.pf.dwMask = mask;
+    pf.pf.wNumbering = type;
+    pf.wNumberingStart = start;
+    pf.wNumberingStyle = style;
+    pf.wNumberingTab = tab;
+    return msg(EM_SETPARAFORMAT, wp, (LPARAM)&pf);
+}
+static void draw_from(HDC dc, LONG top)           /* (drawn with the text @top pixels down at the bitmap's top) */
+{
+    RECTL rc = {0, -top, BW, BH};                 /* (the whole bitmap painted: the clip and background) */
+    ts->lpVtbl->TxDraw(ts, DVASPECT_CONTENT, 0, 0, 0, dc, 0, &rc, 0, 0, 0, 0, TXTVIEW_ACTIVE);
+    GdiFlush();
+}
+static int rightmost_dark(int x0, int x1, int rows)   /* (in columns [x0, x1) of the first @rows rows; -1: none) */
+{
+    int x, y;
+    for (x = (x1 < BW ? x1 : BW) - 1; x >= x0; x--)
+        for (y = 0; y < rows && y < BH; y++) {
+            DWORD p = bits_of[y * BW + x];
+            if (((p >> 16) & 0xff) < 128 && ((p >> 8) & 0xff) < 128 && (p & 0xff) < 128) return x;
+        }
+    return -1;
+}
+static int marker_at(HDC dc, LONG cp, int rows)   /* (the right end of the marker drawn before paragraph @cp) */
+{
+    draw_from(dc, y_at(cp));
+    return rightmost_dark(0, 46, rows);
+}
+static void lists(HDC dc)
+{
+    static const IID iid_doc2_ = NOVA_IID_ITextDocument2;
+    static const IID iid_wdoc = {0x1149d57d, 0x86a6, 0x59dd, {0x88, 0xd9, 0x19, 0x6f, 0x27, 0xbc, 0x5c, 0x85}};
+    DWORD bits = host.bits;
+    ITextDocument2 *d = 0;
+    ITextRange2 *r = 0;
+    IUnknown *para = 0, *doc = 0, *wr = 0, *wpf = 0;
+    PARAFORMAT2 pf;
+    LONG v = -1, oldbottom = host.client.bottom;
+    INT32 wv = -1;
+    float f = -1;
+    int m1, m2, m3, rows;
+
+    host.bits |= TXTBIT_RICHTEXT | TXTBIT_MULTILINE;
+    host.client.bottom = 200;                     /* (room for the lines: no scrolling) */
+    ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT | TXTBIT_MULTILINE, host.bits);
+    msg(WM_SETTEXT, 0, (LPARAM)L"a\r\nb\r\nc\r\nd");   /* (a 0, b 2, c 4, d 6: 7 long) */
+    rows = (int)(y_at(2) - y_at(0));
+    check("no list: the text at the left edge", x_at(0) == 0 && x_at(6) == 0);
+    pf = para2_of(0, 0);
+    check("EM_GETPARAFORMAT: no list (PFM_NUMBERING, 0)", (pf.pf.dwMask & PFM_NUMBERING) && pf.pf.wNumbering == 0);
+    /* a numbered list: I), II), III), each paragraph's text after its
+     * number's room (its wNumberingTab, 720 twips: 48 pixels) */
+    set_sel(0, 7);
+    check("EM_SETPARAFORMAT(PFM_NUMBERING ..) numbers the paragraphs", set_list(0, LISTALL, PFN_UCROMAN, 1, PFNS_PAREN, 720) != 0);
+    check("... each one's text after its number's room", x_at(0) == 48 && x_at(2) == 48 && x_at(4) == 48 && x_at(6) == 48);
+    pf = para2_of(2, 2);
+    check("EM_GETPARAFORMAT: its list", (pf.pf.dwMask & LISTALL) == LISTALL && pf.pf.wNumbering == PFN_UCROMAN &&
+          pf.wNumberingStart == 1 && pf.wNumberingStyle == PFNS_PAREN && pf.wNumberingTab == 720);
+    m1 = marker_at(dc, 0, rows);
+    m2 = marker_at(dc, 2, rows);
+    m3 = marker_at(dc, 4, rows);
+    check("... drawn I), II), III): each number after the one before", m1 > 4 && m2 > m1 && m3 > m2 && m3 < 46);
+    set_sel(4, 4);
+    set_list(0, PFM_NUMBERINGSTYLE, 0, 0, PFNS_PAREN | PFNS_NEWNUMBER, 0);
+    check("PFNS_NEWNUMBER: the paragraph starts again from the start", marker_at(dc, 4, rows) == m1);
+    check("... and the next goes on from it", marker_at(dc, 6, rows) == m2);
+    set_sel(2, 2);
+    set_list(0, PFM_NUMBERINGSTYLE, 0, 0, PFNS_NONUMBER, 0);
+    check("PFNS_NONUMBER: no number shown, the text where it was", marker_at(dc, 2, rows) < 0 && x_at(2) == 48);
+    ctrl_key('Z');
+    check("Ctrl+Z undoes it", para2_of(2, 2).wNumberingStyle == PFNS_PAREN && marker_at(dc, 2, rows) == m2);
+    set_sel(0, 0);
+    set_list(0, PFM_NUMBERINGSTART, 0, 3, 0, 0);
+    check("PFM_NUMBERINGSTART: the list numbered from it", marker_at(dc, 0, rows) == m3);
+    set_sel(0, 7);
+    set_list(0, PFM_NUMBERING, PFN_BULLET, 0, 0, 0);
+    m1 = marker_at(dc, 0, rows);
+    check("a bulleted list: a bullet before each paragraph", m1 > 0 && m1 < 46 && marker_at(dc, 4, rows) == m1 && x_at(4) == 48);
+    set_sel(1, 1);
+    type(L"\r");
+    check("Enter in a list paragraph: the new one is in the list", para2_of(2, 2).pf.wNumbering == PFN_BULLET && x_at(2) == 48);
+    ctrl_key('Z');
+    set_sel(0, 7);
+    set_list(0, PFM_NUMBERINGTAB, 0, 0, 0, 0);
+    check("no wNumberingTab: a quarter inch at least, or the marker's width", x_at(0) >= 24 && x_at(0) < 48);
+    check("a list type past PFN_UCROMAN: refused", set_list(0, PFM_NUMBERING, 7, 0, 0, 0) == 0);
+    set_list(0, PFM_NUMBERING, 0, 0, 0, 0);
+    check("PFM_NUMBERING 0: no list again", x_at(0) == 0 && x_at(6) == 0);
+    /* the Text Object Model's: the type with its style, the start, the tab in points */
+    msg(WM_SETTEXT, 0, (LPARAM)L"a\r\nb");
+    ts->lpVtbl->QueryInterface(ts, &iid_doc2_, (void **)&d);
+    if (d) d->lpVtbl->Range2(d, 0, 0, &r);
+    if (r) r->lpVtbl->GetPara(r, (void **)&para);
+    if (para) {
+        PSLOT(para, 28, HRESULT (STDMETHODCALLTYPE *)(void *, LONG))(para, 2 | 0x20000);   /* SetListType(tomListNumberAsArabic | tomListPeriod) */
+        PSLOT(para, 24, HRESULT (STDMETHODCALLTYPE *)(void *, LONG))(para, 5);             /* SetListStart */
+        PSLOT(para, 26, HRESULT (STDMETHODCALLTYPE *)(void *, float))(para, 36.0f);        /* SetListTab */
+        PSLOT(para, 27, HRESULT (STDMETHODCALLTYPE *)(void *, LONG *))(para, &v);           /* GetListType */
+        pf = para2_of(0, 0);
+        check("ITextPara.SetListType, SetListStart, SetListTab", v == (2 | 0x20000) && pf.pf.wNumbering == PFN_ARABIC &&
+              pf.wNumberingStyle == PFNS_PERIOD && pf.wNumberingStart == 5 && pf.wNumberingTab == 720 && x_at(0) == 48);
+        v = -1;
+        PSLOT(para, 23, HRESULT (STDMETHODCALLTYPE *)(void *, LONG *))(para, &v);           /* GetListStart */
+        PSLOT(para, 25, HRESULT (STDMETHODCALLTYPE *)(void *, float *))(para, &f);          /* GetListTab */
+        check("ITextPara.GetListStart, GetListTab", v == 5 && f == 36.0f);
+        r->lpVtbl->SetEnd(r, 3);
+        v = 0;
+        PSLOT(para, 27, HRESULT (STDMETHODCALLTYPE *)(void *, LONG *))(para, &v);
+        check("... live: over a list and a paragraph not in one, tomUndefined", v == tomUndefined);
+        check("ITextPara.SetListType: a type past tomListNumberAsUCRoman refused",
+              PSLOT(para, 28, HRESULT (STDMETHODCALLTYPE *)(void *, LONG))(para, 7) == E_INVALIDARG);
+        para->lpVtbl->Release(para);
+    } else check("ITextRange.GetPara", 0);
+    if (r) r->lpVtbl->Release(r);
+    if (d) d->lpVtbl->Release(d);
+    /* the Windows Runtime's: ListType (a MarkerType), ListStyle (a MarkerStyle), ListStart, ListTab */
+    ts->lpVtbl->QueryInterface(ts, &iid_wdoc, (void **)&doc);
+    if (doc) WSLOT(doc, 17, HRESULT (STDMETHODCALLTYPE *)(void *, INT32, INT32, void **))(doc, 0, 1, (void **)&wr);
+    if (wr) WSLOT(wr, 13, HRESULT (STDMETHODCALLTYPE *)(void *, void **))(wr, (void **)&wpf);   /* get_ParagraphFormat */
+    if (wpf) {
+        INT32 ws = -1, wst = -1;
+        WSLOT(wpf, 20, HRESULT (STDMETHODCALLTYPE *)(void *, INT32 *))(wpf, &wv);   /* get_ListType */
+        WSLOT(wpf, 16, HRESULT (STDMETHODCALLTYPE *)(void *, INT32 *))(wpf, &ws);   /* get_ListStyle */
+        WSLOT(wpf, 14, HRESULT (STDMETHODCALLTYPE *)(void *, INT32 *))(wpf, &wst);  /* get_ListStart */
+        f = -1;
+        WSLOT(wpf, 18, HRESULT (STDMETHODCALLTYPE *)(void *, float *))(wpf, &f);    /* get_ListTab */
+        check("ITextParagraphFormat: ListType Arabic, ListStyle Period, ListStart, ListTab", wv == 3 && ws == 3 && wst == 5 && f == 36.0f);
+        WSLOT(wpf, 21, HRESULT (STDMETHODCALLTYPE *)(void *, INT32))(wpf, 5);       /* put_ListType(UppercaseEnglishLetter) */
+        pf = para2_of(0, 0);
+        check("... put_ListType: the type set, the style kept", pf.pf.wNumbering == PFN_UCLETTER && pf.wNumberingStyle == PFNS_PERIOD);
+        WSLOT(wpf, 17, HRESULT (STDMETHODCALLTYPE *)(void *, INT32))(wpf, 2);       /* put_ListStyle(Parentheses) */
+        pf = para2_of(0, 0);
+        check("... put_ListStyle: the style set, the type kept", pf.pf.wNumbering == PFN_UCLETTER && pf.wNumberingStyle == PFNS_PARENS);
+        WSLOT(wpf, 21, HRESULT (STDMETHODCALLTYPE *)(void *, INT32))(wpf, 1);       /* put_ListType(None) */
+        check("... put_ListType(None): no list", para2_of(0, 0).pf.wNumbering == 0 && x_at(0) == 0);
+        wpf->lpVtbl->Release(wpf);
+    } else check("ITextRange.ParagraphFormat", 0);
+    if (wr) wr->lpVtbl->Release(wr);
+    if (doc) doc->lpVtbl->Release(doc);
+    set_sel(0, 3);
+    set_list(0, LISTALL, 0, 0, 0, 0);             /* (the final paragraph's own list outlives WM_SETTEXT) */
+    /* plain text: one paragraph format; SPF_SETDEFAULT sets the default's */
+    host.bits &= ~(TXTBIT_RICHTEXT | TXTBIT_MULTILINE);
+    ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT | TXTBIT_MULTILINE, host.bits);
+    msg(WM_SETTEXT, 0, (LPARAM)L"ab");
+    set_list(SPF_SETDEFAULT, PFM_NUMBERING | PFM_NUMBERINGTAB, PFN_BULLET, 0, 0, 720);
+    check("plain text: SPF_SETDEFAULT's bullet", para2_of(0, 0).pf.wNumbering == PFN_BULLET && x_at(0) == 48);
+    set_list(SPF_SETDEFAULT, LISTALL, 0, 0, 0, 0);
+    check("... cleared: no list again", x_at(0) == 0);
+    msg(WM_SETTEXT, 0, (LPARAM)L"");
+    host.bits = bits;
+    host.client.bottom = oldbottom;
+    ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT | TXTBIT_MULTILINE, host.bits);
+}
+
 int main(void)
 {
     HMODULE m = LoadLibraryW(L"WinUIEdit.dll");
@@ -2191,6 +2353,7 @@ int main(void)
     fonts(dc);
     highlights(dc);
     tabs(dc);
+    lists(dc);
     drawd2d(dc);
     others();
 

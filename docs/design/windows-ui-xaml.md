@@ -972,6 +972,31 @@ vendors.
      `ITextDocument.SetDefaultTabStop` and `ITextParagraphFormat`
      (`AddTab`, `DeleteTab`, `ClearAllTabs`, `GetTab`, `TabCount`)
      reach them.
+     A paragraph's list (part 15) is kept the same way (`RUNFMT.list`,
+     `TS.lastlist`, `TS.deflist`): `PARAFORMAT`'s `wNumbering` (bullet,
+     arabic, letters, roman numerals) and `PARAFORMAT2`'s
+     `wNumberingStart`, `wNumberingStyle` (`1)`, `(1)`, `1.`, `1`,
+     `PFNS_NONUMBER`, `PFNS_NEWNUMBER`) and `wNumberingTab`, each set on
+     its own as the masks name it.  `layout()` numbers the paragraphs in
+     order: a list paragraph takes the number after the one before when
+     that is a list of the same type and it does not start a new number,
+     else its start; one with no number shows none and keeps the number
+     before it.  Its lines leave room before their text for the marker:
+     the marker's width and a space, and at least its `wNumberingTab`
+     (with none, a quarter of an inch), kept in `LINE.list` and added to
+     the indents, and so to `line_origin()`, from which tab stops count
+     (while a paragraph is laid out, `TS.leadp` and `leadx` give its
+     room).  Its first line keeps the number in `LINE.mark`, and
+     `line_marker()` gives the text `TxDraw`, `TxDrawD2D`'s GDI passes
+     and the DirectWrite path draw in that room in the paragraph's first
+     character's font and colour.  `EM_SETPARAFORMAT`/`EM_GETPARAFORMAT`
+     (`PFM_NUMBERING`, `PFM_NUMBERINGSTART`, `PFM_NUMBERINGSTYLE`,
+     `PFM_NUMBERINGTAB`), TOM's `ITextPara` (`Get/SetListType` with the
+     style 256 times over as `tomListPeriod` and the rest,
+     `Get/SetListStart`, `Get/SetListTab`) and `ITextParagraphFormat`
+     (`ListType` as a `MarkerType`, `ListStyle` as a `MarkerStyle`,
+     `ListStart`, `ListTab`) reach it; a list's alignment and level, the
+     minus style and Unicode sequences are not kept.
 5. **32.5 WinUI 2.** The `controls` tree as `Microsoft.UI.Xaml.dll` 2.x on
    top of the system XAML, with its `.pri` resources.
    - *First part, the framework under its Windows names.*  WinUI 2 (the

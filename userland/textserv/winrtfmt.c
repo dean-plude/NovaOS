@@ -13,7 +13,8 @@
  * the same over TOM's ITextPara2: its alignment is the range's paragraphs'
  * (Left, Center, Right, Justify) and so are its indents (first line, left,
  * right: XAML text input, part 8), spacing (part 10) and tab stops (part
- * 12); lists read 0 or Off and setting them does nothing.  Written from the Windows App SDK's Microsoft.UI.Text
+ * 12), and its list's type, style, start and tab (part 15); the list's
+ * alignment and level read 0 and setting them does nothing.  Written from the Windows App SDK's Microsoft.UI.Text
  * documentation; the methods in Microsoft.UI.Text.winmd's order.
  */
 #include "tsint.h"
@@ -333,6 +334,9 @@ static const IID iid_wpf = {0x219b6cdf, 0x0d0b, 0x5701, {0xb8, 0xa1, 0x6c, 0x90,
 #define P_SETLINESPACING 36
 #define P_GETAFTER 37
 #define P_GETBEFORE 39
+#define P_GETLISTSTART 23
+#define P_GETLISTTAB 25
+#define P_GETLISTTYPE 27
 #define P_GETTABCOUNT 43
 #define P_ADDTAB 44
 #define P_CLEARTABS 45
@@ -376,7 +380,80 @@ static HRESULT STDMETHODCALLTYPE p_put_Alignment(void *me, INT32 value)
 
 /* (the properties not kept: 0 or Off, and setting them does nothing) */
 static HRESULT STDMETHODCALLTYPE p_get_long(void *me, INT32 *value) { (void)me; if (!value) return E_POINTER; *value = 0; return S_OK; }
-static HRESULT STDMETHODCALLTYPE p_get_one(void *me, INT32 *value) { (void)me; if (!value) return E_POINTER; *value = 1; return S_OK; }
+/* the list (XAML text input, part 15): TOM's type, a MarkerType one more
+ * than it (None 1, Bullet 2 .. UppercaseRoman 7) and its style a
+ * MarkerStyle (Parenthesis 1, Parentheses 2, Period 3, Plain 4, NoNumber
+ * 6), each 0 (Undefined) where the paragraphs' differ; setting Undefined
+ * does nothing, and Minus and the types past UppercaseRoman are not kept */
+#define tomListStyle_(v) (((v) >> 8) & 0xff00)
+static LONG list_type(void *me)
+{
+    LONG v = tomUndefined;
+    if (FAILED(PARA(me, P_GETLISTTYPE, GETL)(W(me)->tom, &v))) v = tomUndefined;
+    return v;
+}
+static HRESULT STDMETHODCALLTYPE p_get_ListType(void *me, INT32 *value)
+{
+    LONG v;
+    if (!value) return E_POINTER;
+    v = list_type(me);
+    *value = v == tomUndefined ? 0 : (v & 0xffff) + 1;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE p_put_ListType(void *me, INT32 value)
+{
+    LONG v;
+    if (!value) return S_OK;
+    if (value < 1 || value > 7) return E_INVALIDARG;
+    v = list_type(me);
+    return PARA(me, P_GETLISTTYPE + 1, SETL)(W(me)->tom, (value - 1) | (v == tomUndefined ? 0 : (tomListStyle_(v) << 8)));
+}
+static HRESULT STDMETHODCALLTYPE p_get_ListStyle(void *me, INT32 *value)
+{
+    LONG v, st;
+    if (!value) return E_POINTER;
+    v = list_type(me);
+    st = (tomListStyle_(v) & 0x0f00) >> 8;
+    *value = v == tomUndefined ? 0 : st == 4 ? 6 : st + 1;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE p_put_ListStyle(void *me, INT32 value)
+{
+    LONG v, st;
+    if (!value) return S_OK;
+    if (value == 5) return E_NOTIMPL;             /* (Minus) */
+    if (value < 1 || value > 6) return E_INVALIDARG;
+    st = value == 6 ? 4 : value - 1;
+    v = list_type(me);
+    if (v == tomUndefined) v = 0;
+    return PARA(me, P_GETLISTTYPE + 1, SETL)(W(me)->tom, (v & 0xffff) | ((tomListStyle_(v) & 0x8000) << 8) | (st << 16));
+}
+static HRESULT STDMETHODCALLTYPE p_get_ListStart(void *me, INT32 *value)
+{
+    LONG v = tomUndefined;
+    HRESULT hr;
+    if (!value) return E_POINTER;
+    hr = PARA(me, P_GETLISTSTART, GETL)(W(me)->tom, &v);
+    *value = FAILED(hr) || v == tomUndefined ? 0 : v;
+    return hr;
+}
+static HRESULT STDMETHODCALLTYPE p_put_ListStart(void *me, INT32 value)
+{
+    return PARA(me, P_GETLISTSTART + 1, SETL)(W(me)->tom, value);
+}
+static HRESULT STDMETHODCALLTYPE p_get_ListTab(void *me, float *value)
+{
+    float v = 0;
+    HRESULT hr;
+    if (!value) return E_POINTER;
+    hr = PARA(me, P_GETLISTTAB, HRESULT (STDMETHODCALLTYPE *)(IUnknown *, float *))(W(me)->tom, &v);
+    *value = FAILED(hr) || v == (float)tomUndefined ? 0 : v;
+    return hr;
+}
+static HRESULT STDMETHODCALLTYPE p_put_ListTab(void *me, float value)
+{
+    return PARA(me, P_GETLISTTAB + 1, HRESULT (STDMETHODCALLTYPE *)(IUnknown *, float))(W(me)->tom, value);
+}
 /* the tab stops (XAML text input, part 12): TOM's, whose alignments
  * (TabAlignment) and leaders (TabLeader) number as Microsoft.UI.Text's;
  * TabCount where the paragraphs' differ: 0 */
@@ -506,10 +583,10 @@ static const VFN wpf_vtbl[] = {
     (VFN)p_get_rule,                                       /* LineSpacingRule */
     (VFN)p_get_long, (VFN)c_put_none,                      /* ListAlignment */
     (VFN)p_get_long, (VFN)c_put_none,                      /* ListLevelIndex */
-    (VFN)p_get_one, (VFN)c_put_none,                       /* ListStart */
-    (VFN)p_get_long, (VFN)c_put_none,                      /* ListStyle */
-    (VFN)c_get_zero, (VFN)c_put_float,                     /* ListTab */
-    (VFN)p_get_long, (VFN)c_put_none,                      /* ListType (None) */
+    (VFN)p_get_ListStart, (VFN)p_put_ListStart,            /* ListStart */
+    (VFN)p_get_ListStyle, (VFN)p_put_ListStyle,            /* ListStyle */
+    (VFN)p_get_ListTab, (VFN)p_put_ListTab,                /* ListTab */
+    (VFN)p_get_ListType, (VFN)p_put_ListType,              /* ListType */
     (VFN)c_get_off, (VFN)c_put_none,                       /* NoLineNumber */
     (VFN)c_get_off, (VFN)c_put_none,                       /* PageBreakBefore */
     (VFN)p_get_RightIndent, (VFN)p_put_RightIndent,        /* RightIndent */

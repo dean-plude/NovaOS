@@ -103,7 +103,9 @@ QEMU build dependencies, and `corpus` and `vkd3d` add what those builds need.
 The CI workflow's jobs install through `.github/actions/deps`, which keeps
 the `.deb` files a profile downloaded in an Actions cache keyed by profile,
 runner image version and `install.sh`. A job that finds them installs with
-`dpkg` and never touches the package mirror, because a runner's apt can
+`dpkg --auto-deconfigure` (dpkg takes the files in name order, so an upgrade
+of a package the image already has can come before the package it breaks)
+and never touches the package mirror, because a runner's apt can
 stall for a whole job (OS tests (devices 2/3) on PR #522: two 10-minute
 attempts with no output). On a cache miss `install.sh` uses apt with
 30-second connection timeouts, three retries and a 2-minute dpkg lock wait,

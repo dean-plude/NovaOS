@@ -951,6 +951,8 @@ static void defaults(void)
         { "Windows.Foundation.Diagnostics.LoggingActivity", "twinapi.appcore.dll" },
         { "Windows.UI.Popups.PopupMenu", "twinapi.appcore.dll" },
         { "Windows.UI.Popups.UICommand", "twinapi.appcore.dll" },
+        { "Windows.Data.Xml.Dom.XmlDocument", "msxml6.dll" },
+        { "Windows.Data.Xml.Dom.XmlLoadSettings", "msxml6.dll" },
         { "Windows.Storage.ApplicationData", "Windows.Storage.ApplicationData.dll" },
         { "Windows.Globalization.ApplicationLanguages", "Windows.Globalization.dll" },
         { "Windows.Globalization.Language", "Windows.Globalization.dll" },

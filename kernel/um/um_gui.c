@@ -158,6 +158,7 @@ typedef struct {
     int         ovl_head;           /* the monitor it is on */
     GdiRect     ovl_s;              /* ... and where on its screen (its pixels) */
     UINT8       ovl_stale;          /* pages of the screen still showing an older frame there */
+    struct GuiThumbs *thumbs;       /* its thumbnail toolbar buttons (CTL_THUMB; kmalloc) */
 } GuiWin;
 
 /* The table's slots (used, proc, id), the message queues, the quit flags
@@ -277,6 +278,7 @@ static GuiWin *win_by_id(UINT32 id)             /* any process's; under g_gui_lo
 #define WM_NOVA_EMBED   0x03F4  /* user32's u32.h: the window was embedded (wParam: the parent) or let go (0) */
 #define WM_NOVA_MOVESIZE 0x03F5 /* user32's u32.h: the desktop began moving or resizing the window (wParam: WmMoveSizeOf) or ended it (0) */
 #define WM_NOVA_TRAY    0x03F6  /* user32's u32.h: a click on one of the window's tray icons (CTL_TRAY) */
+#define WM_NOVA_THUMB   0x03F7  /* user32's u32.h: a click on one of the window's thumbnail toolbar buttons (CTL_THUMB) */
 #define EMBED_PENDING   16
 
 /* Embeds asked for before the window had a desktop window: they take
@@ -1031,6 +1033,8 @@ static UINT64 sys_gui_show(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 
 static void overlay_free(GuiWin *g)
 {
+    kfree(g->thumbs);                   /* (and its thumbnail toolbar, which goes with it) */
+    g->thumbs = NULL;
     g->ovl_on = false;
     VgpuOverlayDestroy(g->ovl);
     g->ovl = NULL;
@@ -1347,6 +1351,17 @@ static UINT64 sys_gui_killtimer(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
  *                 count 0 takes them away.  1: done.  arg 1: the number it
  *                 has */
 #define CTL_JUMP           42
+/*  43 THUMB       arg op | count << 8.  op 0: ptr -> count of { id, mask,
+ *                 THBF_* flags, 0, UTF-16 tip[64] }: the window's thumbnail
+ *                 toolbar buttons (ITaskbarList3::ThumbBarAddButtons), at
+ *                 most THUMB_MAX; op 1: the same, changing those buttons
+ *                 (ThumbBarUpdateButtons; mask 4 the tip, 8 the flags).
+ *                 The dock's menu for the window lists those that are not
+ *                 hidden, disabled or for show, and a click on one sends
+ *                 the window WM_NOVA_THUMB (wParam its id).  op 2: the
+ *                 number listed; op 3: click button @count as the menu does.
+ *                 1: done (op 2: the number); 0: no such window */
+#define CTL_THUMB          43
 /* Windows of different processes working together, as one HWND does in
  * every process on Windows (WebView2: its host parents the browser
  * process's window in its own and sizes it; Chromium's GPU process draws
@@ -2602,6 +2617,102 @@ int UmJumpTasks(struct WND *w, UmJumpView *out, int max, UINT32 *seq)
     return n;
 }
 
+/* Thumbnail toolbar buttons (CTL_THUMB): media players' Previous, Play and
+ * Next under the taskbar button's thumbnail on Windows; the dock lists
+ * them in the window's menu */
+#define THUMB_MAX 7                      /* (Windows' limit) */
+typedef struct {
+    UINT32 id, mask, flags, reserved;
+    UINT16 tip[64];
+} ThumbIn;
+struct GuiThumbs {
+    int n;
+    struct { UINT32 id, flags; char tip[48]; } b[THUMB_MAX];
+};
+#define THBF_SHOWN_NOT 0x19              /* THBF_DISABLED | THBF_HIDDEN | THBF_NONINTERACTIVE */
+
+static int thumbs_listed(const struct GuiThumbs *t)
+{
+    int n = 0;
+    for (int i = 0; t && i < t->n; i++) if (!(t->b[i].flags & THBF_SHOWN_NOT)) n++;
+    return n;
+}
+static void thumb_click(GuiWin *g, UINT32 id)
+{
+    for (int i = 0; g->thumbs && i < g->thumbs->n; i++)
+        if (g->thumbs->b[i].id == id && !(g->thumbs->b[i].flags & THBF_SHOWN_NOT)) {
+            enqueue(g, WM_NOVA_THUMB, id, 0, 0, 0);
+            return;
+        }
+}
+
+static UINT64 thumb_ctl(UmProcess *p, UINT64 h, UINT64 arg, UINT64 ptr)
+{
+    int op = (int)(arg & 255);
+    UINT32 count = (UINT32)(arg >> 8);
+    ThumbIn *in = NULL;
+    if (op == 0 || op == 1) {
+        if (count > THUMB_MAX) count = THUMB_MAX;
+        if (count && (!(in = kmalloc(count * sizeof(ThumbIn))) ||
+                      !NT_SUCCESS(CopyFromUser(in, (const void *)(uintptr_t)ptr, count * sizeof(ThumbIn))))) {
+            kfree(in);
+            return 0;
+        }
+    }
+    UINT64 rv = 0;
+    DesktopLock();
+    GuiWin *g = win_lookup(p, h);
+    if (!g || !g->wnd) goto out;
+    if (op == 2) { rv = (UINT64)thumbs_listed(g->thumbs); goto out; }
+    if (op == 3) { thumb_click(g, count); rv = 1; goto out; }
+    if (op != 0 && op != 1) goto out;
+    if (!g->thumbs && !(g->thumbs = kmalloc(sizeof(struct GuiThumbs)))) goto out;
+    struct GuiThumbs *t = g->thumbs;
+    if (op == 0) t->n = 0;
+    for (UINT32 k = 0; k < count; k++) {
+        int i = 0;
+        while (i < t->n && t->b[i].id != in[k].id) i++;
+        if (i == t->n) {                                    /* a new button */
+            if (op == 1 || t->n == THUMB_MAX) continue;
+            t->n++;
+            t->b[i].id = in[k].id;
+            t->b[i].flags = 0;
+            t->b[i].tip[0] = '\0';
+        }
+        if (op == 0 || (in[k].mask & 8)) t->b[i].flags = in[k].flags;
+        if (op == 0 || (in[k].mask & 4)) tray_text(t->b[i].tip, sizeof(t->b[i].tip), in[k].tip, 64, false);
+    }
+    rv = 1;
+out:
+    DesktopUnlock();
+    kfree(in);
+    return rv;
+}
+
+/* Window @w's thumbnail toolbar buttons to list (under DesktopLock: the
+ * strings stay while it is held), at most @max: their ids and tips */
+int UmThumbButtons(struct WND *w, UINT32 *ids, const char **tips, int max)
+{
+    GuiWin *g = NULL;
+    for (int i = 0; w && i < GUI_MAX_WINDOWS && !g; i++)
+        if (g_win[i].used && g_win[i].wnd == w) g = &g_win[i];
+    int n = 0;
+    for (int i = 0; g && g->thumbs && i < g->thumbs->n && n < max; i++) {
+        if (g->thumbs->b[i].flags & THBF_SHOWN_NOT) continue;
+        ids[n] = g->thumbs->b[i].id;
+        tips[n++] = g->thumbs->b[i].tip;
+    }
+    return n;
+}
+
+/* A click on window @w's thumbnail toolbar button @id (the dock's menu,
+ * under DesktopLock) */
+void UmThumbClick(struct WND *w, UINT32 id)
+{
+    for (int i = 0; w && i < GUI_MAX_WINDOWS; i++)
+        if (g_win[i].used && g_win[i].wnd == w) { thumb_click(&g_win[i], id); return; }
+}
+
 /* CTL_HOTKEY: RegisterHotKey and UnregisterHotKey for window @h */
 static UINT64 hotkey_ctl(UmProcess *p, UINT64 h, UINT64 arg, UINT64 ptr)
 {
@@ -2712,6 +2823,7 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     if (a2 == CTL_HOTKEY) return hotkey_ctl(p, a1, a3, a4);
     if (a2 == CTL_TRAY) return tray_ctl(p, a1, a3, a4);
     if (a2 == CTL_JUMP) return jump_ctl(p, a3, a4);
+    if (a2 == CTL_THUMB) return thumb_ctl(p, a1, a3, a4);
     if (a2 == CTL_FREEZE) {
         UINT64 r = 0;
         DesktopLock();

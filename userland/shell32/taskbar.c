@@ -3,7 +3,8 @@
  * ITaskbarList2, ITaskbarList3, ITaskbarList4), which programs use to put
  * a progress bar, an overlay icon or thumbnail buttons on their taskbar
  * button.  The dock shows the progress bar (SetProgressValue and
- * SetProgressState: a copy, an upload, a download); every other call
+ * SetProgressState: a copy, an upload, a download), the overlay icon, and
+ * the thumbnail buttons in the window's menu; every other call
  * succeeds and changes nothing, since what matters there is that the
  * class is there (ShareX shows an error box after each capture without
  * it).  On Windows the class lives in ExplorerFrame.dll.
@@ -93,12 +94,52 @@ static HRESULT STDMETHODCALLTYPE tb_overlay(TaskbarList *t, HWND w, HICON icon, 
     return S_OK_;
 }
 
+/* user32: the kernel's CTL_THUMB on a window's top-level window */
+__declspec(dllimport) DWORD WINAPI NovaTaskbarThumbs(HWND h, DWORD arg, const void *in);
+
+/* ThumbBarAddButtons and ThumbBarUpdateButtons: the buttons under the
+ * taskbar button's thumbnail on Windows (a player's Previous, Play,
+ * Next), listed in the window's dock menu; a click on one sends the
+ * window WM_COMMAND with THBN_CLICKED, as on Windows.  Their pictures
+ * are not shown */
+typedef struct { DWORD mask; UINT id; UINT bitmap; HICON icon; WCHAR tip[260]; DWORD flags; } ThumbButton;
+typedef struct { DWORD id, mask, flags, reserved; WCHAR tip[64]; } ThumbKernelIn;
+#define THUMB_MAX 7
+static HRESULT thumbs(HWND w, UINT count, const ThumbButton *b, DWORD op)
+{
+    if (!w || !IsWindow(w)) return S_OK_;                      /* (no button to put them on) */
+    if (!b || !count || count > THUMB_MAX) return E_INVALIDARG_;
+    ThumbKernelIn in[THUMB_MAX];
+    for (UINT i = 0; i < count; i++) {
+        in[i].id = b[i].id;
+        in[i].mask = b[i].mask;
+        in[i].flags = b[i].mask & 8 ? b[i].flags : 0;           /* THB_FLAGS */
+        in[i].reserved = 0;
+        int k = 0;
+        if (b[i].mask & 4)                                      /* THB_TOOLTIP */
+            for (; k < 63 && b[i].tip[k]; k++) in[i].tip[k] = b[i].tip[k];
+        in[i].tip[k] = 0;
+    }
+    NovaTaskbarThumbs(w, op | count << 8, in);
+    return S_OK_;
+}
+static HRESULT STDMETHODCALLTYPE tb_thumbadd(TaskbarList *t, HWND w, UINT count, const ThumbButton *b)
+{
+    (void)t;
+    return thumbs(w, count, b, 0);
+}
+static HRESULT STDMETHODCALLTYPE tb_thumbupdate(TaskbarList *t, HWND w, UINT count, const ThumbButton *b)
+{
+    (void)t;
+    return thumbs(w, count, b, 1);
+}
+
 static void *const g_tb_vtbl[] = {
     tb_qi, tb_addref, tb_release,
     tb_ok0, tb_ok1, tb_ok1, tb_ok1, tb_ok1,             /* HrInit, AddTab, DeleteTab, ActivateTab, SetActiveAlt */
     tb_ok2,                                             /* MarkFullscreenWindow */
     tb_progress, tb_state, tb_ok2, tb_ok1, tb_ok2, tb_ok3, /* SetProgressValue/State, RegisterTab, UnregisterTab, SetTabOrder, SetTabActive */
-    tb_ok3, tb_ok3, tb_ok2,                             /* ThumbBarAddButtons, ThumbBarUpdateButtons, ThumbBarSetImageList */
+    tb_thumbadd, tb_thumbupdate, tb_ok2,                /* ThumbBarAddButtons, ThumbBarUpdateButtons, ThumbBarSetImageList */
     tb_overlay, tb_ok2, tb_ok2,                         /* SetOverlayIcon, SetThumbnailTooltip, SetThumbnailClip */
     tb_ok2,                                             /* SetTabProperties */
 };

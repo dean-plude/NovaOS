@@ -67,6 +67,14 @@ static ULONG_PTR stack_now(void)
     return 0;
 #endif
 }
+__declspec(dllimport) DWORD WINAPI NovaTaskbarThumbs(HWND h, DWORD arg, const void *in);
+static WNDPROC g_thumb_proc;
+static WPARAM g_thumb_cmd;
+static LRESULT CALLBACK thumb_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
+{
+    if (m == WM_COMMAND && !g_thumb_cmd) g_thumb_cmd = wp;
+    return CallWindowProcW(g_thumb_proc, h, m, wp, lp);
+}
 static void taskbar_tests(void)
 {
     void *tb = 0;
@@ -111,6 +119,28 @@ static void taskbar_tests(void)
         CHECK("SetOverlayIcon puts an icon on the dock button", overlay(tb, w, LoadIconW(0, (LPCWSTR)IDI_WARNING), L"Warning") == S_OK &&
               (NovaTaskbarProgress(w, 0, 0, 0) >> 25 & 1) == 1);
         CHECK("SetOverlayIcon(NULL) takes it away", overlay(tb, w, 0, 0) == S_OK && (NovaTaskbarProgress(w, 0, 0, 0) >> 25 & 1) == 0);
+
+        /* thumbnail toolbar buttons: listed in the dock's menu, and a
+         * click on one is the window's WM_COMMAND with THBN_CLICKED */
+        typedef struct { DWORD mask; UINT id; UINT bitmap; HICON icon; WCHAR tip[260]; DWORD flags; } ThumbBtn;
+        typedef HRESULT (STDMETHODCALLTYPE *TbThumbs)(void *, HWND, UINT, ThumbBtn *);
+        static ThumbBtn btn[3] = {
+            { 4 | 8, 10, 0, 0, L"Previous", 0 }, { 4 | 8, 11, 0, 0, L"Play", 0 }, { 4 | 8, 12, 0, 0, L"Hidden", 8 },
+        };
+        CHECK("ThumbBarAddButtons lists the buttons shown", ((TbThumbs)vt[15])(tb, w, 3, btn) == S_OK && NovaTaskbarThumbs(w, 2, 0) == 2);
+        ThumbBtn up = { 8, 11, 0, 0, L"", 1 };                  /* THB_FLAGS: THBF_DISABLED */
+        CHECK("ThumbBarUpdateButtons disables one", ((TbThumbs)vt[16])(tb, w, 1, &up) == S_OK && NovaTaskbarThumbs(w, 2, 0) == 1);
+        g_thumb_cmd = 0;
+        g_thumb_proc = (WNDPROC)SetWindowLongPtrW(w, GWLP_WNDPROC, (LONG_PTR)thumb_proc);
+        NovaTaskbarThumbs(w, 3 | 11 << 8, 0);                    /* (the disabled one: nothing) */
+        NovaTaskbarThumbs(w, 3 | 10 << 8, 0);
+        for (int i = 0; i < 200 && !g_thumb_cmd; i++) {
+            MSG m;
+            while (PeekMessageW(&m, 0, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+            if (!g_thumb_cmd) Sleep(10);
+        }
+        CHECK("a click on a thumbnail button is WM_COMMAND with THBN_CLICKED", g_thumb_cmd == MAKEWPARAM(10, 0x1800));
+        SetWindowLongPtrW(w, GWLP_WNDPROC, (LONG_PTR)g_thumb_proc);
 
         /* FlashWindowEx: the dock button of a window behind another asks
          * to be looked at until the window is activated */

@@ -24,3 +24,5 @@ none of these classes, so a program building one got an error back
 `comtest` (core self-tests, 64- and 32-bit) builds a list of tasks with a
 separator, checks that the dock has its two tasks, and takes them away
 with `DeleteList`.
+
+[Thumbnail toolbar buttons](2026-12-03-thumbnail-buttons.md) came next.

@@ -1079,6 +1079,19 @@ USERAPI BOOL NovaTaskbarOverlay(HWND h, HICON icon)
     return NtNovaGuiCtl(kid, CTL_PROGRESS, (ULONG_PTR)4 << 24, ic ? px : NULL) != 0;
 }
 
+/* Window @h's thumbnail toolbar buttons (ITaskbarList3::ThumbBarAddButtons
+ * and ThumbBarUpdateButtons in shell32): the kernel's CTL_THUMB with @arg
+ * (op | count << 8) and @in, on its top-level window */
+USERAPI DWORD NovaTaskbarThumbs(HWND h, DWORD arg, const void *in)
+{
+    LOCK();
+    Wnd *w = W_quiet(h);
+    Wnd *t = w ? top_of(w) : NULL;
+    UINT32 kid = t ? t->kid : 0;
+    UNLOCK();
+    return kid ? (DWORD)NtNovaGuiCtl(kid, CTL_THUMB, arg, (PVOID)in) : 0;
+}
+
 /* @op 0 add (fails if it is there), 1 modify (fails if not), 2 delete,
  * 3 set the version; @in's mask says which parts to set: 1 msg, 2 icon
  * (NULL: no picture), 4 tip, 8 hidden, 16 version, 32 a balloon

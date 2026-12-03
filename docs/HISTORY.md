@@ -18119,6 +18119,8 @@ none of these classes, so a program building one got an error back
 separator, checks that the dock has its two tasks, and takes them away
 with `DeleteList`.
 
+[Thumbnail toolbar buttons](2026-12-03-thumbnail-buttons.md) came next.
+
 ## Maximizing keeps to the program's largest size
 
 A compatibility fix, after [resize limits](2026-12-03-resize-limits.md): a
@@ -18380,6 +18382,27 @@ view and the bar with it, its text drawn into `WM_PAINT`'s DC, typing,
 `EN_CHANGE` and `EN_SELCHANGE` reaching the parent, and `EM_SETREADONLY`.
 Printing (`EM_FORMATRANGE`), zoom and embedded objects are not in yet;
 links came [next](2026-12-03-rich-edit-links.md).
+
+## Thumbnail toolbar buttons
+
+On Windows a program can put up to seven buttons under its taskbar
+button's thumbnail (`ITaskbarList3::ThumbBarAddButtons`): a media
+player's Previous, Play and Next, a chat program's mute.  shell32
+answered the calls and kept nothing.
+
+- **The dock's menu lists them.**  Right-clicking the window on the dock
+  shows its buttons, by their tips, above its jump list tasks and its own
+  items; picking one sends the window `WM_COMMAND` with `THBN_CLICKED`,
+  as a click under the thumbnail does on Windows.  Buttons that are
+  hidden, disabled or only for show are left out, and
+  `ThumbBarUpdateButtons` changes a button's tip or state.  Their
+  pictures are not shown.
+- They go to the desktop through `NtNovaGuiCtl`'s new `CTL_THUMB` and
+  reach the window as `WM_NOVA_THUMB`, which user32 turns into the
+  command.
+
+`comtest` (core self-tests, 64- and 32-bit) adds three buttons (one
+hidden), disables one, and clicks one as the menu does.
 
 ## Balloon notifications from the tray
 

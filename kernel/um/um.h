@@ -214,6 +214,9 @@ void       UmTrayBalloonEnd(UINT32 seq);
 struct WND;
 typedef struct { const char *title, *path, *args; } UmJumpView;
 int        UmJumpTasks(struct WND *w, UmJumpView *out, int max, UINT32 *seq);
+/* thumbnail toolbar buttons (ITaskbarList3::ThumbBarAddButtons) of a window */
+int        UmThumbButtons(struct WND *w, UINT32 *ids, const char **tips, int max);
+void       UmThumbClick(struct WND *w, UINT32 id);
 
 /* -----------------------------------------------------------------------
  * Hooks for the architecture code (interrupts disabled)

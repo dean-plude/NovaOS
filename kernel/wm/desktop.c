@@ -393,14 +393,14 @@ typedef enum {
     MA_NONE, MA_OPEN_ICON, MA_EXPLORER_AT, MA_TERMINAL_AT, MA_SETTINGS_PAGE, MA_APP,
     MA_CLOSE_APP, MA_WIN_CLOSE, MA_WIN_MIN, MA_WIN_MAX, MA_WIN_RESTORE, MA_WIN_SNAP_L,
     MA_WIN_SNAP_R, MA_SHOW_DESKTOP, MA_THEME_NEXT, MA_SLEEP, MA_RESTART, MA_SHUTDOWN,
-    MA_LOCK, MA_SIGN_OUT, MA_SWITCH_USER, MA_JUMP,
+    MA_LOCK, MA_SIGN_OUT, MA_SWITCH_USER, MA_JUMP, MA_THUMB,
 } MenuAct;
 
 typedef struct {
     char    label[40];
     MenuAct act;
     int     arg;
-    int     arg2;              /* MA_JUMP: the task's number | the list's seq << 4 */
+    int     arg2;              /* MA_JUMP: the task's number | the list's seq << 4; MA_THUMB: the button's id */
     char    path[RAMFS_PATH_MAX];
     bool    sep;               /* separator line above */
 } MenuItem;
@@ -593,6 +593,7 @@ static void run_menu_item(const MenuItem *m)
     case MA_SIGN_OUT:       LogonSignOut(um_session_rid()); break;
     case MA_SWITCH_USER:    LogonSwitchTo((UINT32)m->arg); break;
     case MA_JUMP:           run_jump_task(m->arg, m->arg2); break;
+    case MA_THUMB:          { WND *tw = WmWindowById(m->arg); if (tw) UmThumbClick(tw, (UINT32)m->arg2); } break;
     default: break;
     }
 }
@@ -1940,22 +1941,34 @@ static void menu_for_window(WND *w, int x, int y)
     menu_window_items(w, false);
 }
 
-/* The dock's menu for window @w: its program's jump list tasks
- * (ICustomDestinationList::AddUserTasks), then the window's own items */
-#define JUMP_SHOWN 8
+/* The dock's menu for window @w: its thumbnail toolbar buttons
+ * (ITaskbarList3::ThumbBarAddButtons: a player's Previous, Play, Next),
+ * its program's jump list tasks (ICustomDestinationList::AddUserTasks),
+ * then the window's own items */
+#define JUMP_SHOWN  6
+#define THUMB_SHOWN 4
 static void menu_for_task(WND *w, int x, int y)
 {
     menu_begin(x, y);
+    char label[40];
+    UINT32 ids[THUMB_SHOWN];
+    const char *tips[THUMB_SHOWN];
+    int nb = UmThumbButtons(w, ids, tips, THUMB_SHOWN);
+    for (int i = 0; i < nb; i++) {
+        if (tips[i][0]) fit_text(tips[i], MENU_W - 32, label, sizeof(label), false);
+        else ksnprintf(label, sizeof(label), "Button %u", (unsigned)ids[i] + 1);
+        menu_add(label, MA_THUMB, w->id, NULL, false);
+        g_menu.it[g_menu.n - 1].arg2 = (int)ids[i];
+    }
     UmJumpView v[JUMP_SHOWN];
     UINT32 seq = 0;
     int n = UmJumpTasks(w, v, JUMP_SHOWN, &seq);
     for (int i = 0; i < n; i++) {
-        char label[40];
         fit_text(v[i].title[0] ? v[i].title : v[i].path, MENU_W - 32, label, sizeof(label), false);
-        menu_add(label, MA_JUMP, w->id, NULL, false);
+        menu_add(label, MA_JUMP, w->id, NULL, i == 0 && nb > 0);
         g_menu.it[g_menu.n - 1].arg2 = i | (int)(seq << 4);
     }
-    menu_window_items(w, n > 0);
+    menu_window_items(w, n + nb > 0);
 }
 
 /* Run task @arg2 of window @id's jump list, if the list is still the one

@@ -9,6 +9,7 @@
 enum {
     ID_OPEN_THEME = 100, ID_BROWSE_THEME, ID_TOOLTIP = 102,
     ID_EXIT, ID_EXAMPLE, ID_SCROLL, ID_TRACK,
+    WM_APP_VERIFY_THEME = WM_APP + 1,
     DIB_WIDTH = 112, DIB_HEIGHT = 28, TMT_TEXTCOLOR_ID = 3803,
     TMT_IMAGECOUNT_ID = 2401
 };
@@ -503,6 +504,10 @@ static LRESULT CALLBACK gallery_proc(HWND window, UINT msg, WPARAM wparam, LPARA
         InvalidateRect(window, NULL, TRUE);
         return 0;
 
+    case WM_APP_VERIFY_THEME:
+        verify_theme(window);
+        return 0;
+
     case WM_SIZE:
         if (status) SendMessageW(status, WM_SIZE, wparam, lparam);
         return 0;
@@ -534,27 +539,44 @@ int main(void)
     if (ux) dpi_api.proc = GetProcAddress(ux, "OpenThemeDataForDpi");
     open_theme_data_for_dpi = dpi_api.function;
     INITCOMMONCONTROLSEX init = {sizeof(init), ICC_WIN95_CLASSES | ICC_STANDARD_CLASSES};
-    if (!InitCommonControlsEx(&init)) return 1;
+    if (!InitCommonControlsEx(&init)) {
+        MessageBoxW(NULL, L"Windows could not initialize the common controls.",
+                    L"ThemeTest startup error", MB_OK | MB_ICONERROR);
+        return 1;
+    }
 
     const WCHAR class_name[] = L"ThemeTestGallery";
     WNDCLASSEXW wc = {.cbSize = sizeof(wc), .lpfnWndProc = gallery_proc, .hInstance = instance,
                       .hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512)),
                       .hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1), .lpszClassName = class_name};
-    if (!RegisterClassExW(&wc)) return 1;
+    if (!RegisterClassExW(&wc)) {
+        WCHAR message[128];
+        StringCchPrintfW(message, ARRAYSIZE(message),
+                         L"Windows could not register the application window (error %lu).",
+                         (unsigned long)GetLastError());
+        MessageBoxW(NULL, message, L"ThemeTest startup error", MB_OK | MB_ICONERROR);
+        return 1;
+    }
     HWND window = CreateWindowExW(0, class_name, sizeof(void *) == 8 ? L"Visual Style Gallery (x64)" :
                                   L"Visual Style Gallery (x86)",
                                   WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                                   CW_USEDEFAULT, CW_USEDEFAULT, 736, 555, NULL, NULL, instance, NULL);
-    if (!window) return 1;
+    if (!window) {
+        WCHAR message[128];
+        StringCchPrintfW(message, ARRAYSIZE(message),
+                         L"Windows could not create the application window (error %lu).",
+                         (unsigned long)GetLastError());
+        MessageBoxW(NULL, message, L"ThemeTest startup error", MB_OK | MB_ICONERROR);
+        return 1;
+    }
     HWND focus = make_gallery(window);
-
-    verify_theme(window);
 
     ShowWindow(window, SW_SHOWNORMAL);
     UpdateWindow(window);
     if (focus) SetFocus(focus);
     log_bounds(window);
     update_tip(window, TRUE);
+    PostMessageW(window, WM_APP_VERIFY_THEME, 0, 0);
     MSG message;
     BOOL next;
     while ((next = GetMessageW(&message, NULL, 0, 0)) > 0) {

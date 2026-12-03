@@ -115,6 +115,10 @@ typedef enum { TXTBACK_TRANSPARENT = 0, TXTBACK_OPAQUE = 1 } TXTBACKSTYLE;
 #define CFE_SMALLCAPS   CFM_SMALLCAPS
 #define CFE_ALLCAPS     CFM_ALLCAPS
 #endif
+#ifndef CFM_HIDDEN
+#define CFM_HIDDEN      0x0100
+#define CFE_HIDDEN      CFM_HIDDEN
+#endif
 /* EM_SETCHARFORMAT / EM_GETCHARFORMAT wParam */
 #ifndef SCF_SELECTION
 #define SCF_DEFAULT    0x0000
@@ -260,6 +264,7 @@ typedef struct { UINT msg; WPARAM wparam; POINT pt, screenPtInRawPixels; BOOL is
 #define GT_DEFAULT          0
 #define GT_USECRLF          1
 #define GT_SELECTION        2
+#define GT_NOHIDDENTEXT     8
 #define GTL_DEFAULT         0
 #define GTL_NUMCHARS        8
 #define ST_DEFAULT          0

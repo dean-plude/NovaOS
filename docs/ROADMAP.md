@@ -1303,7 +1303,9 @@ as `Windows.UI.Xaml.dll`, then WinUI 2 and app packages.  See
   lowercase letters shown as capitals, small ones four fifths the size,
   and raised or lowered text and character spacing
   (`CharacterFormat.Position`, `Spacing`), drawn off the baseline and
-  with room after each character.
+  with room after each character, and hidden text
+  (`CharacterFormat.Hidden`), kept but neither shown nor reached by the
+  caret.
 - [x] **32.5 WinUI 2.** `Microsoft.UI.Xaml.dll` 2.x on the system XAML.
   First part done: the framework under its `Windows.UI.Xaml` names,
   which WinUI 2 and UWP apps are compiled against.  `tools/winrt/winfaces.py`

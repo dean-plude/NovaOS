@@ -1021,7 +1021,7 @@ vendors.
      caps wins where both are set.  Ctrl+Shift+A turns all caps on and
      off in rich text, `ITextFont`'s `Get/SetAllCaps` and
      `Get/SetSmallCaps` and `ITextCharacterFormat`'s `AllCaps` and
-     `SmallCaps` reach them; hidden text is not kept.
+     `SmallCaps` reach them (hidden text came in part 19).
      Raised or lowered text and character spacing (part 18) are kept per
      format as values, not effects: `RUNFMT.offset` (`yOffset`, under
      `CFM_OFFSET`) and `RUNFMT.spacing` (a `CHARFORMAT2`'s `sSpacing`,
@@ -1037,6 +1037,14 @@ vendors.
      `ITextFont`'s `Get/SetPosition` and `Get/SetSpacing` and
      `ITextCharacterFormat`'s `Position` and `Spacing` reach them, in
      points; kerning is not done.
+     Hidden text (part 19) is an effect (`CFE_HIDDEN`): `hidden()` says
+     whether a rich text's character is, `measure()` gives it no width
+     and `TxDraw`, `TxDrawD2D`'s GDI passes and the DirectWrite path skip
+     its runs.  The left and right arrows step over it and leave the caret
+     before it (so typing takes the shown text's format), Delete removes
+     the next character shown, and `EM_GETTEXTEX`'s `GT_NOHIDDENTEXT`
+     leaves it out; `ITextFont`'s `Get/SetHidden` and
+     `ITextCharacterFormat`'s `Hidden` reach it.
 5. **32.5 WinUI 2.** The `controls` tree as `Microsoft.UI.Xaml.dll` 2.x on
    top of the system XAML, with its `.pri` resources.
    - *First part, the framework under its Windows names.*  WinUI 2 (the

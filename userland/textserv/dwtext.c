@@ -289,6 +289,7 @@ static void runs(TS *t, void *rt, BRUSHES *bs, const WCHAR *s, const int *dx, LO
         LONG xa = x0 + (i ? dx[i - 1] : 0), n;
         D2DBAR bar;
         for (j = i + 1; j < b && fmt_at(t, start + j) == f; j++) ;
+        if (fmt_effects(t, f) & CFE_HIDDEN) continue;   /* (hidden text: not drawn, part 19) */
         n = j - i;
         key = fmt_key(t, f);
         ids = n > 256 ? alloc(n * sizeof(UINT16)) : stackid;

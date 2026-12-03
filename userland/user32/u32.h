@@ -45,7 +45,7 @@ enum { CTL_GET_RECT = 1, CTL_SET_RECT, CTL_CAPTURE, CTL_CURSOR, CTL_ACTIVATE, CT
        CTL_HWND_TAG, CTL_SET_HWND, CTL_FOREIGN, CTL_MONITOR, CTL_HEAD_MODE, CTL_SET_HEAD,
        CTL_SET_SYSCURSOR, CTL_SYSCURSOR_IMAGE, CTL_TOUCH, CTL_TABLET, CTL_SET_DPI, CTL_SET_SCALE, CTL_GAMEPAD,
        CTL_SET_CURSOR_POS, CTL_CLIP_CURSOR, CTL_SET_FRAME,
-       CTL_MOVESIZE = 38 /* (37 is d3d9's CTL_ADAPTER) */,
+       CTL_MOVESIZE = 38 /* (37 is d3d9's CTL_ADAPTER) */, CTL_SIZE_LIMITS,
        /* windows of different processes (xproc.c; um_gui.c says what each does) */
        CTL_XSEND = 48, CTL_XFETCH, CTL_XREPLY, CTL_XRESULT, CTL_EMBED, CTL_EMBED_INFO, CTL_XBLIT, CTL_SET_BACK, CTL_HOTKEY = 61,
        CTL_FREEZE = 63 /* a suspended app's threads (twinapi.appcore) */ };
@@ -173,6 +173,7 @@ struct Wnd {
     int       kframe;               /* top-level: the frame the desktop draws (frame_flags; -1 a popup) */
     HANDLE    dpi_ctx;              /* the thread's DPI awareness context when it was made */
     INT32     klog[4];              /* DPI-aware: the bitmap rectangle last given the desktop */
+    INT32     klim[4];              /* the size limits last given the desktop (wnd_size_limits) */
     HWND      foreign_parent;       /* top-level: another process's window holds it (SetParent there; xproc.c) */
     void     *kback;                /* top-level: the back buffer the desktop was told of (CTL_SET_BACK) */
 };
@@ -229,6 +230,7 @@ void  default_nc_calc(Wnd *w, RECT *r);
 void  wnd_move_size(Wnd *w, int edges); /* the desktop moves (0) or resizes it with the held mouse (defwnd.c) */
 struct tagMINMAXINFO;
 void  wnd_minmax(Wnd *w, struct tagMINMAXINFO *m); /* the sizes it may take: the defaults, then WM_GETMINMAXINFO */
+void  wnd_size_limits(Wnd *w);      /* ... told the desktop, which resizes it by its border */
 void  top_activated(Wnd *w, int active);
 Wnd  *window_at(POINT pt);
 int   ensure_back(Wnd *top);

@@ -91,6 +91,9 @@ typedef struct WND {
     bool       own_frame;    /* a program's window that draws its own title bar (no
                               * frame here): it snaps and maximizes, and moves and
                               * resizes when the program asks (WmBeginMoveSize) */
+    int        min_w, min_h; /* a program's limits on the frame's size when it is */
+    int        max_w, max_h; /* resized by its border (WM_GETMINMAXINFO's track
+                              * sizes: CTL_SIZE_LIMITS); 0: none */
     int        z;            /* z-order; higher = nearer the top */
     int        app;          /* owning app id (for the dock), or -1 */
     char       program[96];  /* program image path (e.g. "C:\\Programs\\winhello.exe") for

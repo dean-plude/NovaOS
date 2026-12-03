@@ -2680,7 +2680,11 @@ static void refresh_system_surface_colors(HWND owner)
     if (address_bar) InvalidateRect(address_bar, NULL, TRUE);
     if (search_bar) InvalidateRect(search_bar, NULL, TRUE);
     if (search_icon_window) InvalidateRect(search_icon_window, NULL, TRUE);
-    if (preview_panel) InvalidateRect(preview_panel, NULL, TRUE);
+    HWND preview_controls[] = {preview_heading, preview_bitmap, preview_icon, preview_name,
+        preview_type, preview_size, preview_dimensions, preview_path, preview_modified,
+        preview_attributes, preview_prompt, preview_open_button, preview_copy_button};
+    for (unsigned i = 0; i < ARRAYSIZE(preview_controls); ++i)
+        if (preview_controls[i]) InvalidateRect(preview_controls[i], NULL, TRUE);
     ExplorerTabsRefreshSystemColors(tabs);
     ExplorerStatusRefreshSystemColors(&status_bar);
     ExplorerBreadcrumbRefreshSystemColors(breadcrumb);

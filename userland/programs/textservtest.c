@@ -2054,7 +2054,8 @@ static void tabs(HDC dc)
         PSLOT(para, 47, HRESULT (STDMETHODCALLTYPE *)(void *, LONG, float *, LONG *, LONG *))(para, tomTabNext_, &pos, &al, &ld);   /* GetTab */
         check("ITextPara.GetTab(tomTabNext): the stop after, its alignment and leader", pos == 54.0f && al == 1 && ld == 1);
         PSLOT(para, 46, HRESULT (STDMETHODCALLTYPE *)(void *, float))(para, 18.0f);   /* DeleteTab */
-        check("ITextPara.DeleteTab", para_of(0, 0).cTabCount == 1 && x_at(1) == 72);
+        check("ITextPara.DeleteTab", para_of(0, 0).cTabCount == 1 && x_at(1) < 72 && x_at(2) > 72 &&   /* (the 54-point stop left is centred) */
+              (x_at(1) + x_at(2)) / 2 >= 71 && (x_at(1) + x_at(2)) / 2 <= 73);
         r->lpVtbl->SetEnd(r, 5);
         n = 0;
         PSLOT(para, 43, HRESULT (STDMETHODCALLTYPE *)(void *, LONG *))(para, &n);
@@ -2079,7 +2080,7 @@ static void tabs(HDC dc)
         WSLOT(wpf, 38, HRESULT (STDMETHODCALLTYPE *)(void *, INT32 *))(wpf, &wn);   /* get_TabCount */
         pos = 0;
         WSLOT(wpf, 43, HRESULT (STDMETHODCALLTYPE *)(void *, INT32, float *, INT32 *, INT32 *))(wpf, 0, &pos, &wal, &wld);   /* GetTab */
-        check("ITextParagraphFormat.AddTab(72), TabCount 1, GetTab(0)", wn == 1 && pos == 72.0f && wal == 2 && wld == 0 && x_at(1) == 96);
+        check("ITextParagraphFormat.AddTab(72), TabCount 1, GetTab(0)", wn == 1 && pos == 72.0f && wal == 2 && wld == 0 && x_at(1) < 96 && x_at(2) == 96);   /* (a right stop: the text ends at it) */
         WSLOT(wpf, 40, HRESULT (STDMETHODCALLTYPE *)(void *))(wpf);   /* ClearAllTabs */
         wn = -1;
         WSLOT(wpf, 38, HRESULT (STDMETHODCALLTYPE *)(void *, INT32 *))(wpf, &wn);

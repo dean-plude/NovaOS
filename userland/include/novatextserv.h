@@ -79,6 +79,13 @@ typedef struct _changenotify { DWORD dwChangeType; void *pvCookieData; } CHANGEN
 typedef struct _gettextex { DWORD cb, flags; UINT codepage; LPCSTR lpDefaultChar; LPBOOL lpUsedDefChar; } GETTEXTEX;
 typedef struct _gettextlengthex { DWORD flags; UINT codepage; } GETTEXTLENGTHEX;
 typedef struct _settextex { DWORD flags; UINT codepage; } SETTEXTEX;
+/* EM_STREAMIN's and EM_STREAMOUT's (richedit.h packs it to 4 bytes: the
+ * callback is at 12 in 64-bit code); the callback gives (or takes) up to
+ * @cb bytes, says how many in @done, and answers 0 to go on */
+#pragma pack(push, 4)
+typedef DWORD (CALLBACK *EDITSTREAMCALLBACK)(DWORD_PTR cookie, LPBYTE buf, LONG cb, LONG *done);
+typedef struct _editstream { DWORD_PTR dwCookie; DWORD dwError; EDITSTREAMCALLBACK pfnCallback; } EDITSTREAM;
+#pragma pack(pop)
 #endif
 
 typedef enum { TXTBACK_TRANSPARENT = 0, TXTBACK_OPAQUE = 1 } TXTBACKSTYLE;
@@ -226,6 +233,8 @@ typedef enum { TXTBACK_TRANSPARENT = 0, TXTBACK_OPAQUE = 1 } TXTBACKSTYLE;
 #define EM_SETEVENTMASK     (WM_USER + 69)
 #define EM_SETOLECALLBACK   (WM_USER + 70)
 #define EM_SETPARAFORMAT    (WM_USER + 71)
+#define EM_STREAMIN         (WM_USER + 73)
+#define EM_STREAMOUT        (WM_USER + 74)
 #define EM_GETTEXTRANGE     (WM_USER + 75)
 #define EM_SETOPTIONS       (WM_USER + 77)
 #define EM_GETOPTIONS       (WM_USER + 78)
@@ -242,6 +251,18 @@ typedef enum { TXTBACK_TRANSPARENT = 0, TXTBACK_OPAQUE = 1 } TXTBACKSTYLE;
 #define EM_SETLANGOPTIONS   (WM_USER + 120)
 #define EM_GETLANGOPTIONS   (WM_USER + 121)
 #define EM_SETEDITSTYLE     (WM_USER + 204)
+#ifndef EM_FINDTEXT
+#define EM_FINDTEXT         (WM_USER + 56)
+#define EM_FINDTEXTEX       (WM_USER + 79)
+#endif
+#ifndef EM_FINDTEXTW
+#define EM_FINDTEXTW        (WM_USER + 123)
+#define EM_FINDTEXTEXW      (WM_USER + 124)
+#endif
+#ifndef EM_GETSCROLLPOS
+#define EM_GETSCROLLPOS     (WM_USER + 221)
+#define EM_SETSCROLLPOS     (WM_USER + 222)
+#endif
 #define EM_GETEDITSTYLE     (WM_USER + 205)
 /* WinUIEdit's pointer input message (NovaOS's value, as XAML's text boxes
  * are built with: userland/windows_ui_xaml/inc/WinUIEdit.h): the mouse
@@ -270,6 +291,16 @@ typedef struct { UINT msg; WPARAM wparam; POINT pt, screenPtInRawPixels; BOOL is
 #define ST_DEFAULT          0
 #define ST_KEEPUNDO         1
 #define ST_SELECTION        2
+/* EM_STREAMIN's and EM_STREAMOUT's formats: text (in CP_ACP, UTF-16 with
+ * SF_UNICODE, or the code page in the high word with SF_USECODEPAGE) or
+ * RTF; SFF_SELECTION: the selection's, not all the text's */
+#define SF_TEXT             0x0001
+#define SF_RTF              0x0002
+#define SF_RTFNOOBJS        0x0003
+#define SF_UNICODE          0x0010
+#define SF_USECODEPAGE      0x0020
+#define SFF_PLAINRTF        0x4000
+#define SFF_SELECTION       0x8000
 #define TM_PLAINTEXT        1
 #define TM_RICHTEXT         2
 

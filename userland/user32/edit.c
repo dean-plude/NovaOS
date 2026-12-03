@@ -726,13 +726,16 @@ LRESULT CALLBACK EditProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         invalidate(w, NULL, TRUE, 0);
         return 0;
     case WM_ERASEBKGND: return 1;
-    case WM_PAINT: {
-        PAINTSTRUCT ps;
-        HDC dc = BeginPaint(h, &ps);
-        if (dc) paint(w, e, dc);
-        EndPaint(h, &ps);
-        return 0;
-    }
+    case WM_PAINT:
+        if (!wp) {
+            PAINTSTRUCT ps;
+            HDC dc = BeginPaint(h, &ps);
+            if (dc) paint(w, e, dc);
+            EndPaint(h, &ps);
+            return 0;
+        }
+        /* fall through: a DC in wParam is painted into, as Windows' controls do
+         * (VCL's double buffering hands its memory DC so) */
     case WM_PRINTCLIENT: paint(w, e, (HDC)wp); return 0;
     case WM_NOVA_RESCALE:                                   /* its window's DPI changed: the default font's size */
         if (w->font) return 0;

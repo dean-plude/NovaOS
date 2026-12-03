@@ -268,7 +268,7 @@ LRESULT CALLBACK ComboExProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
     case WM_ERASEBKGND: return 1;
-    case WM_PAINT: { PAINTSTRUCT ps; BeginPaint(h, &ps); EndPaint(h, &ps); return 0; }
+    case WM_PAINT: if (!wp) { PAINTSTRUCT ps; BeginPaint(h, &ps); EndPaint(h, &ps); } return 0;
     case WM_SETFOCUS: SetFocus(s->edit ? s->edit : s->combo); return 0;
     case WM_ENABLE: EnableWindow(s->combo, (BOOL)wp); return 0;
     case WM_SETFONT: s->font = (HFONT)wp; SendMessageW(s->combo, WM_SETFONT, wp, lp); return 0;

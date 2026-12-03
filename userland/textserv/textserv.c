@@ -710,6 +710,155 @@ void selection_changed(TS *t)
     }
 }
 
+/* ---- finding text (EM_FINDTEXT and its kin) ------------------------------ */
+static BOOL same_ch(WCHAR a, WCHAR b, BOOL exact)
+{
+    if (a == b) return TRUE;
+    if (exact) return FALSE;
+    return CharLowerW((LPWSTR)(ULONG_PTR)a) == CharLowerW((LPWSTR)(ULONG_PTR)b);
+}
+
+static BOOL word_ch(WCHAR c) { return IsCharAlphaNumericW(c) || c == L'_'; }
+
+/* the first match of @what from @a to @b (FR_DOWN), or the last from @a
+ * back to @b; @b -1: the text's end (or start); -1: none */
+static LONG find_text(TS *t, DWORD flags, LONG a, LONG b, const WCHAR *what, CHARRANGE *found)
+{
+    LONG wl = 0, lo, hi, i, k, r = -1;
+    BOOL fwd = (flags & FR_DOWN_) != 0;
+    while (what[wl]) wl++;
+    if (fwd) { lo = a; hi = b < 0 ? t->len : b; }
+    else { hi = a < 0 ? t->len : a; lo = b < 0 ? 0 : b; }
+    if (lo < 0) lo = 0;
+    if (hi > t->len) hi = t->len;
+    for (i = fwd ? lo : hi - wl; wl && (fwd ? i + wl <= hi : i >= lo); i += fwd ? 1 : -1) {
+        for (k = 0; k < wl; k++) if (!same_ch(t->text[i + k], what[k], (flags & FR_MATCHCASE_) != 0)) break;
+        if (k < wl) continue;
+        if ((flags & FR_WHOLEWORD_) && ((i > 0 && word_ch(t->text[i - 1])) || (i + wl < t->len && word_ch(t->text[i + wl])))) continue;
+        r = i;
+        break;
+    }
+    if (found) { found->cpMin = r; found->cpMax = r < 0 ? -1 : r + wl; }
+    return r;
+}
+
+/* ---- scrolling (the Rich Edit window, part 1) ---------------------------- */
+/* The view moves over the text by its scroll bars, the wheel and the
+ * scrolling messages; TxGetVScroll and TxGetHScroll tell a host where it
+ * is, for its scroll bars.  Positions are pixels from the text's top left */
+static void view_size(TS *t, LONG *w, LONG *h)
+{
+    RECT rc;
+    client_rect(t, &rc);
+    *w = rc.right - rc.left;
+    *h = rc.bottom - rc.top;
+}
+
+static LONG text_w(TS *t)                         /* the widest line's width */
+{
+    LONG m = 0;
+    int i;
+    ensure_layout(t);
+    for (i = 0; i < t->nlines; i++) if (t->lines[i].width + t->lines[i].pad > m) m = t->lines[i].width + t->lines[i].pad;
+    return m;
+}
+
+static LONG text_h(TS *t) { ensure_layout(t); return t->nlines ? t->texth : t->lineh; }
+static BOOL wraps(TS *t) { return (t->bits & TXTBIT_MULTILINE) && (t->bits & TXTBIT_WORDWRAP); }
+
+/* moves the view to (x, y), kept on the text; scrolled: TRUE */
+static BOOL scroll_view(TS *t, LONG x, LONG y)
+{
+    LONG w, h, mx, my;
+    BOOL v, hz;
+    ensure_layout(t);
+    view_size(t, &w, &h);
+    my = text_h(t) - h;
+    mx = wraps(t) ? 0 : text_w(t) - w + 1;        /* (room for the caret after the last character) */
+    if (y > my) y = my;
+    if (x > mx) x = mx;
+    if (y < 0) y = 0;
+    if (x < 0) x = 0;
+    v = y != t->scrolly;
+    hz = x != t->scrollx;
+    if (!v && !hz) return FALSE;
+    t->scrollx = x;
+    t->scrolly = y;
+    update_caret(t);
+    redraw(t);
+    if (v && (t->mask & ENM_SCROLL_)) notify(t, EN_VSCROLL, 0);
+    if (hz && (t->mask & ENM_SCROLL_)) notify(t, EN_HSCROLL, 0);
+    return TRUE;
+}
+
+static LONG line_top(TS *t, int l) { return t->lines[l].y - t->lines[l].lead; }
+
+/* the view's top @n lines down (up when negative) from @y */
+static LONG lines_from(TS *t, LONG y, LONG n)
+{
+    int l;
+    ensure_layout(t);
+    if (!t->nlines) return y;
+    l = line_at_y(t, y);
+    if (n < 0 && y > line_top(t, l)) { y = line_top(t, l); n++; }
+    l += n;
+    if (l < 0) l = 0;
+    if (l >= t->nlines) return text_h(t);
+    return line_top(t, l);
+}
+
+/* the scroll bar's SB_ codes: where the view goes */
+static LONG bar_pos(TS *t, int code, LONG thumb, BOOL vert)
+{
+    LONG w, h, pos = vert ? t->scrolly : t->scrollx, page, line;
+    view_size(t, &w, &h);
+    page = vert ? h : w;
+    line = t->lineh > 0 ? t->lineh : 16;
+    switch (code) {
+    case SB_LINEUP: return vert ? lines_from(t, pos, -1) : pos - line;
+    case SB_LINEDOWN: return vert ? lines_from(t, pos, 1) : pos + line;
+    case SB_PAGEUP: return pos - (page > line ? page - (vert ? 0 : line) : line);
+    case SB_PAGEDOWN: return pos + (page > line ? page - (vert ? 0 : line) : line);
+    case SB_THUMBTRACK: case SB_THUMBPOSITION: return thumb;
+    case SB_TOP: return 0;
+    case SB_BOTTOM: return vert ? text_h(t) : text_w(t);
+    }
+    return pos;
+}
+
+static void get_scroll(TS *t, BOOL vert, LONG *min, LONG *max, LONG *pos, LONG *page, BOOL *enabled)
+{
+    LONG w, h, ext;
+    view_size(t, &w, &h);
+    ext = vert ? text_h(t) : (wraps(t) ? 0 : text_w(t));
+    if (min) *min = 0;
+    if (max) *max = ext;
+    if (pos) *pos = vert ? t->scrolly : t->scrollx;
+    if (page) *page = vert ? h : w;
+    if (enabled) *enabled = ext > (vert ? h : w);
+}
+
+/* Page Up and Page Down: the caret a view's height up or down, the view
+ * with it */
+static void page_key(TS *t, BOOL down_, BOOL shift)
+{
+    LONG w, h, y0 = t->scrolly, cp;
+    POINT pt;
+    RECT rc;
+    view_size(t, &w, &h);
+    ensure_layout(t);
+    client_rect(t, &rc);
+    if (t->targetx < 0) t->targetx = x_of(t, t->active);
+    pt.y = t->lines[line_of(t, t->active)].y - t->scrolly;
+    scroll_view(t, t->scrollx, t->scrolly + (down_ ? h : -h));
+    if (t->scrolly == y0) cp = down_ ? t->len : 0;   /* (at the end already: the caret goes all the way) */
+    else cp = cp_at_x(t, line_at_y(t, pt.y + t->scrolly), t->targetx);
+    w = t->targetx;
+    set_sel(t, shift ? t->anchor : cp, cp);
+    t->targetx = w;
+    (void)rc;
+}
+
 void set_sel(TS *t, LONG anchor, LONG active)
 {
     if (anchor < 0) anchor = 0;
@@ -1077,6 +1226,10 @@ static HRESULT on_key(TS *t, UINT vk)
         set_sel(t, shift ? t->anchor : cp, cp);
         t->targetx = a;
         return S_OK;
+    case VK_PRIOR: case VK_NEXT:                  /* (the Rich Edit window, part 1) */
+        if (!(t->bits & TXTBIT_MULTILINE)) return S_FALSE;
+        page_key(t, vk == VK_NEXT, shift);
+        return S_OK;
     case VK_DELETE:
         if (t->bits & TXTBIT_READONLY) return S_OK;
         if (shift) { key_cut(t); return S_OK; }
@@ -1159,6 +1312,7 @@ static LONG copy_out(TS *t, LONG a, LONG b, DWORD gt, WCHAR *out, LONG cap)
 }
 
 typedef struct { CHARRANGE chrg; LPWSTR text; } TEXTRANGEW_;
+typedef struct { CHARRANGE chrg; LPCWSTR text; CHARRANGE found; } FINDTEXTEXW_;   /* (FINDTEXT(W) without found) */
 
 /* ---- the context menu ---------------------------------------------------- */
 /* Rich Edit's context menu: the host's OLE callback is asked for one
@@ -1257,8 +1411,8 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
         if (wp != VK_APPS || !context_menu(t, FALSE, none)) hr = S_FALSE;
         break;
     }
-    case WM_SETTEXT:
-        set_text(t, (const WCHAR *)lp, -1);
+    case WM_SETTEXT:                              /* (text that begins "{\rtf" is read as RTF: part 20) */
+        rtf_put(t, TRUE, (const WCHAR *)lp, -1, TRUE, 1200, FALSE, TRUE);
         r = TRUE;
         break;
     case WM_GETTEXTLENGTH:
@@ -1291,18 +1445,60 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
         }
         break;
     }
-    case EM_SETTEXTEX: {
+    case EM_SETTEXTEX: {                          /* (bytes in the code page, or UTF-16 when it is 1200; RTF read as RTF) */
         const SETTEXTEX *s = (const SETTEXTEX *)wp;
-        WCHAR *w = 0;
-        const WCHAR *src = (const WCHAR *)lp;
-        if (s && s->codepage != 1200 && lp) {
-            int n = MultiByteToWideChar(s->codepage, 0, (const char *)lp, -1, 0, 0);
-            if (n > 0 && (w = alloc(n * sizeof(WCHAR)))) MultiByteToWideChar(s->codepage, 0, (const char *)lp, -1, w, n);
-            src = w;
+        BOOL wide = !s || s->codepage == 1200;
+        if (s && (s->flags & ST_SELECTION)) rtf_put(t, FALSE, (const void *)lp, -1, wide, s->codepage, (s->flags & ST_KEEPUNDO) != 0, TRUE);
+        else rtf_put(t, TRUE, (const void *)lp, -1, wide, s ? s->codepage : 1200, FALSE, TRUE);
+        r = 1;
+        break;
+    }
+    case EM_STREAMIN: {                           /* (part 20: the stream read whole, then put in as EM_SETTEXTEX puts it) */
+        EDITSTREAM *es = (EDITSTREAM *)lp;
+        BYTE *buf = 0, *nb;
+        LONG n = 0, cap = 0, got;
+        DWORD fmt = (DWORD)wp, e;
+        BOOL rtf = (fmt & SF_RTF) != 0, wide = !rtf && (fmt & SF_UNICODE);
+        if (!es || !es->pfnCallback || !(fmt & (SF_TEXT | SF_RTF))) break;
+        es->dwError = 0;
+        for (;;) {
+            if (n + 4096 > cap) {
+                if (cap >= 0x4000000 || !(nb = alloc(cap ? cap * 2 : 8192))) break;
+                if (buf) { memcpy(nb, buf, n); release(buf); }
+                buf = nb;
+                cap = cap ? cap * 2 : 8192;
+            }
+            got = 0;
+            if ((e = es->pfnCallback(es->dwCookie, buf + n, 4096, &got)) != 0) { es->dwError = e; break; }
+            if (got <= 0) break;
+            n += got > 4096 ? 4096 : got;
         }
-        if (s && (s->flags & ST_SELECTION)) r = replace_sel(t, src ? src : L"", -1, (s->flags & ST_KEEPUNDO) != 0, FALSE) >= 0;
-        else { set_text(t, src, -1); r = 1; }
-        release(w);
+        /* (SF_TEXT: the text as it is, even one that looks like RTF) */
+        r = rtf_put(t, !(fmt & SFF_SELECTION), buf ? (const void *)buf : (const void *)"", wide ? n / 2 : n, wide,
+                    (fmt & SF_USECODEPAGE) ? HIWORD(fmt) : CP_ACP, (fmt & SFF_SELECTION) != 0, rtf);
+        release(buf);
+        break;
+    }
+    case EM_STREAMOUT: {                          /* (part 21: written whole, then handed out in pieces) */
+        EDITSTREAM *es = (EDITSTREAM *)lp;
+        DWORD fmt = (DWORD)wp, e;
+        LONG sa = 0, sb = t->len, n = 0, off = 0, got;
+        BOOL wide = !(fmt & SF_RTF) && (fmt & SF_UNICODE);
+        char *buf;
+        if (!es || !es->pfnCallback || !(fmt & (SF_TEXT | SF_RTF))) break;
+        es->dwError = 0;
+        if (fmt & SFF_SELECTION) { sa = selmin(t); sb = selmax(t); }
+        buf = (fmt & SF_RTF) ? rtf_write(t, sa, sb, &n)
+                             : text_write(t, sa, sb, wide, (fmt & SF_USECODEPAGE) ? HIWORD(fmt) : CP_ACP, &n);
+        while (buf && off < n) {
+            LONG piece = n - off > 4096 ? 4096 : n - off;
+            got = 0;
+            if ((e = es->pfnCallback(es->dwCookie, (BYTE *)buf + off, piece, &got)) != 0) { es->dwError = e; break; }
+            if (got <= 0) break;
+            off += got > piece ? piece : got;
+        }
+        release(buf);
+        r = wide ? off / 2 : off;
         break;
     }
     case EM_REPLACESEL:
@@ -1350,6 +1546,82 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
         if (a < 0) a = 0;
         if (a > b) a = b;
         r = copy_out(t, a, b, 0, tr->text, b - a + 1);
+        break;
+    }
+    case WM_VSCROLL: case WM_HSCROLL: {           /* (the scroll bars: the Rich Edit window, part 1) */
+        BOOL v = msg == WM_VSCROLL;
+        LONG p;
+        if (v && !(t->bits & TXTBIT_MULTILINE)) { hr = S_FALSE; break; }
+        if (LOWORD(wp) == SB_ENDSCROLL) break;
+        p = bar_pos(t, LOWORD(wp), HIWORD(wp), v);
+        scroll_view(t, v ? t->scrollx : p, v ? p : t->scrolly);
+        break;
+    }
+    case WM_MOUSEWHEEL: {                         /* (a notch: the lines the system's setting says, 3) */
+        int delta = (short)HIWORD(wp);
+        UINT per = 3;
+        LONG n, w, h;
+        if (!(t->bits & TXTBIT_MULTILINE) || (LOWORD(wp) & (MK_CONTROL | MK_SHIFT)) || !delta) { hr = S_FALSE; break; }
+        SystemParametersInfoW(SPI_GETWHEELSCROLLLINES_, 0, &per, 0);
+        view_size(t, &w, &h);
+        if (per == 0xFFFFFFFFu) {                 /* (WHEEL_PAGESCROLL: a page a notch) */
+            scroll_view(t, t->scrollx, t->scrolly - (delta / 120 ? delta / 120 : (delta > 0 ? 1 : -1)) * h);
+            break;
+        }
+        n = delta * (LONG)per / 120;
+        if (!n) n = delta > 0 ? 1 : -1;
+        scroll_view(t, t->scrollx, lines_from(t, t->scrolly, -n));
+        break;
+    }
+    case EM_LINESCROLL:                           /* (wp characters across, lp lines down) */
+        if (!(t->bits & TXTBIT_MULTILINE)) break;
+        ensure_layout(t);
+        scroll_view(t, t->scrollx + (LONG)wp * (t->lineh > 0 ? t->lineh / 2 : 8), lines_from(t, t->scrolly, (LONG)lp));
+        r = TRUE;
+        break;
+    case EM_SCROLL: {                             /* (SB_LINEUP to SB_PAGEDOWN: the lines it moved, and TRUE) */
+        int l0;
+        if (!(t->bits & TXTBIT_MULTILINE) || wp > SB_PAGEDOWN) break;
+        ensure_layout(t);
+        l0 = t->nlines ? line_at_y(t, t->scrolly) : 0;
+        scroll_view(t, t->scrollx, bar_pos(t, (int)wp, 0, TRUE));
+        r = MAKELRESULT((WORD)((t->nlines ? line_at_y(t, t->scrolly) : 0) - l0), TRUE);
+        break;
+    }
+    case EM_SCROLLCARET:
+        scroll_to_caret(t);
+        update_caret(t);
+        redraw(t);
+        break;
+    case EM_GETFIRSTVISIBLELINE:                  /* (one line: the first character shown) */
+        ensure_layout(t);
+        r = !t->nlines ? 0 : (t->bits & TXTBIT_MULTILINE) ? line_at_y(t, t->scrolly) : cp_at_x(t, 0, t->scrollx);
+        break;
+    case EM_GETSCROLLPOS:
+        if (lp) { ((POINT *)lp)->x = t->scrollx; ((POINT *)lp)->y = t->scrolly; }
+        r = 1;
+        break;
+    case EM_SETSCROLLPOS:
+        if (lp) scroll_view(t, ((const POINT *)lp)->x, ((const POINT *)lp)->y);
+        r = 1;
+        break;
+    case EM_FINDTEXT: case EM_FINDTEXTEX: case EM_FINDTEXTW: case EM_FINDTEXTEXW: {
+        /* (FINDTEXT(EX)'s string is ANSI, the ...W ones' UTF-16; cpMax -1: to the end) */
+        const FINDTEXTEXW_ *ft = (const FINDTEXTEXW_ *)lp;
+        WCHAR *w = 0;
+        const WCHAR *what;
+        CHARRANGE found;
+        r = -1;
+        if (!ft || !ft->text) break;
+        if (msg == EM_FINDTEXT || msg == EM_FINDTEXTEX) {
+            int n = MultiByteToWideChar(CP_ACP, 0, (const char *)ft->text, -1, 0, 0);
+            if (n <= 0 || !(w = alloc(n * sizeof(WCHAR)))) break;
+            MultiByteToWideChar(CP_ACP, 0, (const char *)ft->text, -1, w, n);
+        }
+        what = w ? w : ft->text;
+        r = find_text(t, (DWORD)wp, ft->chrg.cpMin, ft->chrg.cpMax, what, &found);
+        if (msg == EM_FINDTEXTEX || msg == EM_FINDTEXTEXW) ((FINDTEXTEXW_ *)lp)->found = found;
+        if (w) release(w);
         break;
     }
     case EM_LIMITTEXT: case EM_EXLIMITTEXT:
@@ -1910,14 +2182,18 @@ static HRESULT TXAPI ts_draw(ITextServices2 *me, DWORD aspect, LONG lindex, void
     return S_OK;
 }
 
-static HRESULT TXAPI ts_scroll(ITextServices2 *me, LONG *min, LONG *max, LONG *pos, LONG *page, BOOL *enabled)
+/* where the view is on the text, for a host's scroll bars: 0 to the text's
+ * height (width), the view's height (width) a page (part 1 of the Rich
+ * Edit window) */
+static HRESULT TXAPI ts_hscroll(ITextServices2 *me, LONG *min, LONG *max, LONG *pos, LONG *page, BOOL *enabled)
 {
-    (void)me;
-    if (min) *min = 0;
-    if (max) *max = 0;
-    if (pos) *pos = 0;
-    if (page) *page = 0;
-    if (enabled) *enabled = FALSE;
+    get_scroll(FROM_IFACE(me), FALSE, min, max, pos, page, enabled);
+    return S_OK;
+}
+
+static HRESULT TXAPI ts_vscroll(ITextServices2 *me, LONG *min, LONG *max, LONG *pos, LONG *page, BOOL *enabled)
+{
+    get_scroll(FROM_IFACE(me), TRUE, min, max, pos, page, enabled);
     return S_OK;
 }
 
@@ -2173,7 +2449,7 @@ static HRESULT TXAPI ts_drawd2d(ITextServices2 *me, ID2D1RenderTarget_ *rt, LPCR
 
 static const ITextServices2Vtbl ts_vtbl = {
     ts_qi, ts_addref, ts_release,
-    ts_send, ts_draw, ts_scroll, ts_scroll, ts_setcursor, ts_hit,
+    ts_send, ts_draw, ts_hscroll, ts_vscroll, ts_setcursor, ts_hit,
     ts_activate, ts_deactivate, ts_uiactivate, ts_uideactivate,
     ts_gettext, ts_settext, ts_targetx, ts_baseline, ts_natural, ts_droptarget,
     ts_bits, ts_cached, ts_natural2, ts_drawd2d,

@@ -94,6 +94,9 @@ typedef struct WND {
     int        min_w, min_h; /* a program's limits on the frame's size when it is */
     int        max_w, max_h; /* resized by its border (WM_GETMINMAXINFO's track
                               * sizes: CTL_SIZE_LIMITS); 0: none */
+    int        maxz_w, maxz_h; /* the frame's size maximized, if less than the */
+    int        maxz_x, maxz_y; /* work area's, and its place in it (ptMaxSize,
+                              * ptMaxPosition, ptMaxTrackSize); 0: the whole */
     int        z;            /* z-order; higher = nearer the top */
     int        app;          /* owning app id (for the dock), or -1 */
     char       program[96];  /* program image path (e.g. "C:\\Programs\\winhello.exe") for
@@ -205,6 +208,10 @@ void WmSnap(WND *w, int where);
  * gets the button's release.  false: the button is up or another window
  * has it. */
 bool WmBeginMoveSize(WND *w, int edges);
+/* What the user is doing to @w with the mouse now: 0 nothing, 1 moving it
+ * by its title bar (or the program's, WmBeginMoveSize), or 16 plus the
+ * edges above when resizing it by its border. */
+int WmMoveSizeOf(const WND *w);
 /* Win+D: minimize every window, or bring back the ones it minimized. */
 void WmShowDesktopToggle(void);
 /* The topmost shown window at (x, y), or NULL; *caption tells whether the

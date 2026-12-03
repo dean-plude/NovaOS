@@ -764,6 +764,34 @@ void update_kernel_rect(Wnd *w)
     if (w->kid) dpi_check(w, NULL);                         /* moved to a monitor of another DPI */
 }
 
+/* The desktop began moving or resizing the window with the mouse (@state:
+ * 1 moving, 16 plus its edges resizing), or ended it (0): the program is
+ * told as Windows tells it from its move/size loop (WM_ENTERSIZEMOVE,
+ * WM_EXITSIZEMOVE), which programs use to know a drag is under way
+ * (WinForms' ResizeBegin and ResizeEnd) */
+void top_movesize(Wnd *w, int state)
+{
+    if (!w || w->parent) return;
+    if (state && !w->movesize) {
+        w->movesize = state;
+        send_msg(w, WM_ENTERSIZEMOVE, 0, 0);
+    } else if (state) {
+        w->movesize = state;
+    } else if (w->movesize) {
+        w->movesize = 0;
+        send_msg(w, WM_EXITSIZEMOVE, 0, 0);
+    }
+}
+
+/* WM_SIZING's edge for the desktop's edges (1 left, 2 right, 4 top, 8 bottom) */
+static WPARAM sizing_edge(int edges)
+{
+    int h = (edges & 1) ? WMSZ_LEFT : (edges & 2) ? WMSZ_RIGHT : 0;
+    if (edges & 4) return h ? WMSZ_TOP + h : WMSZ_TOP;          /* WMSZ_TOPLEFT, WMSZ_TOPRIGHT */
+    if (edges & 8) return h ? WMSZ_BOTTOM + h : WMSZ_BOTTOM;    /* WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT */
+    return h;
+}
+
 /* The desktop moved, resized, minimized or maximized the window */
 void top_sync_from_kernel(Wnd *w, int sized)
 {
@@ -798,6 +826,17 @@ void top_sync_from_kernel(Wnd *w, int sized)
             p.flags |= 0x1000;                                                                /* SWP_NOCLIENTSIZE */
         send_msg(w, WM_WINDOWPOSCHANGED, 0, (LPARAM)&p);
         if (resized && W_quiet(p.hwnd)) wnd_size_limits(w);
+    }
+    if (w->movesize && !w->minimized && !w->maximized && !EqualRect(&old, &w->rect) && W_quiet(w->h)) {
+        /* while the user drags it: the program may change the rectangle
+         * (WM_SIZING, WM_MOVING), as players keep a picture's shape;
+         * Windows asks before it moves the window, the desktop has moved it
+         * already, so a changed one is the window's next place */
+        RECT want = w->rect;
+        if (w->movesize & 16) send_msg(w, WM_SIZING, sizing_edge(w->movesize & 15), (LPARAM)&want);
+        else send_msg(w, WM_MOVING, 0, (LPARAM)&want);
+        if (W_quiet(w->h) && !EqualRect(&want, &w->rect) && want.right > want.left && want.bottom > want.top)
+            wnd_set_pos(w, NULL, want.left, want.top, want.right - want.left, want.bottom - want.top, SWP_NOZORDER | SWP_NOACTIVATE);
     }
     embeds_follow();                                        /* (other processes' windows embedded in ours) */
 }
@@ -924,11 +963,12 @@ void wnd_minmax(Wnd *w, MINMAXINFO *m)
     if (m->ptMaxTrackSize.y < m->ptMinTrackSize.y) m->ptMaxTrackSize.y = m->ptMinTrackSize.y;
 }
 
-/* The desktop resizes a window by its border (its own, or the program's:
- * SC_SIZE) without asking the program, so it is told the sizes the program
- * allows beforehand, in its own pixels: when its window is made, and again
- * whenever the window's size changes (WM_GETMINMAXINFO's answer can change
- * with the program's state, as Qt's minimum size does) */
+/* The desktop resizes and maximizes a window (its own border and button,
+ * or the program's: SC_SIZE) without asking the program, so it is told the
+ * sizes the program allows beforehand, in its own pixels: when its window
+ * is made, again whenever the window's size changes (WM_GETMINMAXINFO's
+ * answer can change with the program's state, as Qt's minimum size does),
+ * and at SC_SIZE and SW_MAXIMIZE */
 void wnd_size_limits(Wnd *w)
 {
     if (!w || w->parent || !w->kid || w->kframe < 0 || !(w->flags & WF_CREATED) || w->minimized) return;
@@ -938,10 +978,20 @@ void wnd_size_limits(Wnd *w)
     int k = dpi_wnd_aware(w) ? dpi_k(w) : 1;
     /* the least it may be, rounded up; the most, rounded down; none past
      * SM_CXMAXTRACK's default (a little more than the screen) */
-    INT32 lim[4] = { (m.ptMinTrackSize.x + k - 1) / k, (m.ptMinTrackSize.y + k - 1) / k,
+    INT32 lim[8] = { (m.ptMinTrackSize.x + k - 1) / k, (m.ptMinTrackSize.y + k - 1) / k,
                      m.ptMaxTrackSize.x / k, m.ptMaxTrackSize.y / k };
     if (m.ptMaxTrackSize.x >= GetSystemMetrics(SM_CXMAXTRACK)) lim[2] = 0;
     if (m.ptMaxTrackSize.y >= GetSystemMetrics(SM_CYMAXTRACK)) lim[3] = 0;
+    /* maximized: ptMaxSize, a screen's or more filling the work area of the
+     * window's monitor, as Windows fits its default to it; no more than the
+     * most it may be sized to (ptMaxTrackSize); at ptMaxPosition in the
+     * work area */
+    int mw = m.ptMaxSize.x < GetSystemMetrics(SM_CXSCREEN) ? m.ptMaxSize.x : 0;
+    int mh = m.ptMaxSize.y < GetSystemMetrics(SM_CYSCREEN) ? m.ptMaxSize.y : 0;
+    if (lim[2] && (!mw || m.ptMaxTrackSize.x < mw)) mw = m.ptMaxTrackSize.x;
+    if (lim[3] && (!mh || m.ptMaxTrackSize.y < mh)) mh = m.ptMaxTrackSize.y;
+    if (mw > 0) { lim[4] = mw / k; lim[6] = m.ptMaxPosition.x / k; }
+    if (mh > 0) { lim[5] = mh / k; lim[7] = m.ptMaxPosition.y / k; }
     if (!memcmp(lim, w->klim, sizeof(lim))) return;
     memcpy(w->klim, lim, sizeof(lim));
     NtNovaGuiCtl(w->kid, CTL_SIZE_LIMITS, 0, lim);
@@ -1397,6 +1447,10 @@ static BOOL show_window(HWND h, int cmd)
             case SW_RESTORE: op = 4; break;
             case SW_SHOWNA: case SW_SHOWNOACTIVATE: op = 5; break;
             default: op = (w->flags & WF_MENU_TRACK) ? 5 : 1;
+            }
+            if (op == 3) {
+                wnd_size_limits(w);                         /* (its maximized size as it is now, as Windows asks) */
+                if (!W_quiet(h)) return was;
             }
             if (!was || op != 1) {
                 present(w);

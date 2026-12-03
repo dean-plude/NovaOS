@@ -444,52 +444,54 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   64- and 32-bit), `sizetest` (resizing a window by its border keeps to
   the program's WM_GETMINMAXINFO limits: the desktop's border to the
   right and down, then back, a limit the program changes, and a
-  program's own left border), `wvstarttest` (COM's apartment in the TEB,
-  TerminateProcess on itself, FLS slots and the functions the WebView2
-  runtime's browser process calls), `xpwin` (windows of different
-  processes: SetParent, SetWindowPos, ShowWindow and messages across
-  processes, GetDC on another process's window; 64- and 32-bit),
-  `dcomptest` (Direct3D without a GPU as Chromium's software compositor
-  uses it: the Basic Render Driver adapter, a WARP device,
-  DirectComposition showing a swap chain, dirty-rectangle presents, a
-  GPU process's window parented in another process's; 64- and 32-bit),
-  `schanneltest stores` (a certificate found through a collection of
-  collections, a root's extended key usages, and
-  `InternetGetConnectedState` offline without a network; 64- and
-  32-bit), driver packages staged in the driver store and published as
-  oemN.inf from a program (`DiInstallDriver`, `SetupCopyOEMInf`), with
-  `pnputil` and from an MSI (`drvtest exe`, `zip`, `msi`),
-  `imgsharetest` (a second process of a running program shares its image
-  pages from the image cache; 64- and 32-bit; a commit of 15/16 of the
-  RAM), `chkstktest` (ntdll's stack probe, `__chkstk` on x64 and
-  `_chkstk` on x86, and its half-precision conversions, which LLVM's JIT
-  in Mesa looks up), `avxtest` (the AVX state: CPUID's OSXSAVE, AVX and
-  F16C and XCR0 as the kernel sets them, YMM0-15 kept across context
-  switches, in an exception's `CONTEXT_XSTATE` and through `NtContinue`,
-  and read from a suspended thread by `GetThreadContext`), `tpwaittest`
-  (thread-pool waits: a wait calls back once per signal or on its
-  timeout, a callback sets its own wait again, setting a wait never
-  waits for a running callback, cancelling and closing from a callback;
-  64- and 32-bit), Task Manager opened with Ctrl+Shift+Esc: `winhello`
-  listed, selected by typing its name and ended with Delete; the
-  Performance, Details and Services views, `evtlogtest` (ReportEvent,
-  ReadEventLog, EvtQuery/EvtRender/EvtSubscribe/EvtExportLog; the boot,
-  service, driver-failure and crash events) and Event Viewer from the
-  Start menu finding its event, Calculator (Windows Calculator's
-  CalcManager engine) from the Start menu: Standard, Scientific
-  (precedence, x^y, 25!) and Programmer (hexadecimal, AND) answers to
-  typed expressions, `dostest` (MS-DOS 4.00 boots in a console window on
-  ntvdm.exe's real-mode CPU and BIOS: COMMAND.COM's prompt, VER and DIR,
-  F12 gives the screen back; a DOS .COM run from cmd by name and a DOS
-  .EXE from CreateProcess read and write files on drive C: and return
-  their exit code; the DOS game bootRogue draws its dungeon straight
-  into video memory, takes arrow keys and ends on Esc), `kmttest` (the
-  WDDM graphics kernel's D3DKMT* calls on NovaOS's Basic Render adapter,
-  step 3 of docs/design/intel-gpu.md: adapters by LUID, devices,
-  allocations counted as video memory and mapped by `D3DKMTLock2`,
-  monitored fences signalled and waited on from the CPU, with an event
-  or another thread; again as a 32-bit program, its structures rebuilt
-  in their x64 layouts by gdi32), `accounttest` (local accounts:
+  program's own left border; the program told of each move and resize,
+  and a size it changes in WM_SIZING; the largest size maximized),
+  `wvstarttest` (COM's apartment in the TEB, TerminateProcess on itself,
+  FLS slots and the functions the WebView2 runtime's browser process
+  calls), `xpwin` (windows of different processes: SetParent,
+  SetWindowPos, ShowWindow and messages across processes, GetDC on
+  another process's window; 64- and 32-bit), `dcomptest` (Direct3D
+  without a GPU as Chromium's software compositor uses it: the Basic
+  Render Driver adapter, a WARP device, DirectComposition showing a swap
+  chain, dirty-rectangle presents, a GPU process's window parented in
+  another process's; 64- and 32-bit), `schanneltest stores` (a
+  certificate found through a collection of collections, a root's
+  extended key usages, and `InternetGetConnectedState` offline without a
+  network; 64- and 32-bit), driver packages staged in the driver store
+  and published as oemN.inf from a program (`DiInstallDriver`,
+  `SetupCopyOEMInf`), with `pnputil` and from an MSI (`drvtest exe`,
+  `zip`, `msi`), `imgsharetest` (a second process of a running program
+  shares its image pages from the image cache; 64- and 32-bit; a commit
+  of 15/16 of the RAM), `chkstktest` (ntdll's stack probe, `__chkstk` on
+  x64 and `_chkstk` on x86, and its half-precision conversions, which
+  LLVM's JIT in Mesa looks up), `avxtest` (the AVX state: CPUID's
+  OSXSAVE, AVX and F16C and XCR0 as the kernel sets them, YMM0-15 kept
+  across context switches, in an exception's `CONTEXT_XSTATE` and
+  through `NtContinue`, and read from a suspended thread by
+  `GetThreadContext`), `tpwaittest` (thread-pool waits: a wait calls
+  back once per signal or on its timeout, a callback sets its own wait
+  again, setting a wait never waits for a running callback, cancelling
+  and closing from a callback; 64- and 32-bit), Task Manager opened with
+  Ctrl+Shift+Esc: `winhello` listed, selected by typing its name and
+  ended with Delete; the Performance, Details and Services views,
+  `evtlogtest` (ReportEvent, ReadEventLog,
+  EvtQuery/EvtRender/EvtSubscribe/EvtExportLog; the boot, service,
+  driver-failure and crash events) and Event Viewer from the Start menu
+  finding its event, Calculator (Windows Calculator's CalcManager
+  engine) from the Start menu: Standard, Scientific (precedence, x^y,
+  25!) and Programmer (hexadecimal, AND) answers to typed expressions,
+  `dostest` (MS-DOS 4.00 boots in a console window on ntvdm.exe's
+  real-mode CPU and BIOS: COMMAND.COM's prompt, VER and DIR, F12 gives
+  the screen back; a DOS .COM run from cmd by name and a DOS .EXE from
+  CreateProcess read and write files on drive C: and return their exit
+  code; the DOS game bootRogue draws its dungeon straight into video
+  memory, takes arrow keys and ends on Esc), `kmttest` (the WDDM
+  graphics kernel's D3DKMT* calls on NovaOS's Basic Render adapter, step
+  3 of docs/design/intel-gpu.md: adapters by LUID, devices, allocations
+  counted as video memory and mapped by `D3DKMTLock2`, monitored fences
+  signalled and waited on from the CPU, with an event or another thread;
+  again as a 32-bit program, its structures rebuilt in their x64 layouts
+  by gdi32), `accounttest` (local accounts:
   NetUserAdd/Enum/GetInfo/SetInfo/ChangePassword/Del, LogonUser refusing
   a wrong password and signing in with the right one, the account's own
   SID, token, profile in C:\Users, HKEY_CURRENT_USER and environment,
@@ -591,11 +593,25 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   it out, the arrows stepping over it, Delete and typing beside it,
   undo, the TOM range's `ITextFont` `SetHidden` and `GetHidden` with
   `tomToggle`, `ITextCharacterFormat`'s `Hidden`, plain text showing
-  it); `msftedit.dll` and `riched20.dll` too), `spooltest` (the print
-  spooler and `winspool.drv`: printers, raw jobs, the queue, AddPrinter;
-  a GDI page printed to Microsoft Print to PDF matching what GDI draws;
-  PrintDlg and PageSetupDlg; 64- and 32-bit), `uactest` (standard users
-  and UAC: the consent prompt on the secure desktop for runas and for an
+  it); RTF read in (`EM_STREAMIN` with `SF_RTF` in pieces: text, a code
+  page's and a `\u` character, escaped braces, a skipped picture, faces,
+  sizes, bold, italic, underline, colours, highlight, superscript,
+  strikethrough and hidden text, a centred and indented paragraph with
+  its spacing, tab stops, a numbered list, the final paragraph's format;
+  `SFF_SELECTION` with undo, `SF_TEXT`, `SF_UNICODE`, a callback's error
+  in `dwError`; `WM_SETTEXT` and `EM_SETTEXTEX` given RTF; a Windows
+  Runtime document's `SetText` with `FormatRtf`; plain text taking only
+  the text); RTF written out (`EM_STREAMOUT` with `SF_RTF` in pieces:
+  font and colour tables, character and paragraph formats, tab stops and
+  a list, read back to the same text and formats and written again the
+  same; `SFF_SELECTION`, `SF_TEXT` with CR LF, `SF_UNICODE`, a
+  callback's error; a Windows Runtime document's `GetText` with
+  `FormatRtf`; a plain text box's text); `msftedit.dll` and
+  `riched20.dll` too), `spooltest` (the print spooler and
+  `winspool.drv`: printers, raw jobs, the queue, AddPrinter; a GDI page
+  printed to Microsoft Print to PDF matching what GDI draws; PrintDlg
+  and PageSetupDlg; 64- and 32-bit), `uactest` (standard users and UAC:
+  the consent prompt on the secure desktop for runas and for an
   installer's manifest, No refused, Yes elevating to high integrity; a
   standard user's credential prompt refusing a wrong administrator
   password and running the installer and runas as the administrator; a
@@ -611,7 +627,9 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   are signed by themselves, remove), Settings: `start
   ms-settings:display` opens Display, its search box (Ctrl+F, "printer",
   Enter) goes to Printers; `settings check` draws every page at three
-  window sizes, at its top and scrolled to its end, packaged apps in the
+  window sizes, at its top and scrolled to its end, `painttest`
+  (standard and common controls paint into the DC in WM_PAINT's wParam,
+  as VCL's double buffering needs; 64- and 32-bit), packaged apps in the
   shell: `appx` installs the test package, the Start menu lists its
   application by the manifest's name and tile logo and starts it
   packaged (Win+S, the name, Enter), and Settings > Apps lists the
@@ -736,7 +754,7 @@ python3 tools/appcorpus.py --only ripgrep,jq --cache ~/.cache/novaos/appcorpus -
 
 - **Self-test programs** in `userland/programs/`, installed in
   `C:\Programs` (and 32-bit builds in `C:\Programs\x86`). Run them from the
-  Terminal; each prints "N passed, 0 failed": <!-- BEGIN generated:selftest-programs -->`abitest`, `accounttest`, `acltest`, `adaptertest`, `afdtest`, `aligntest`, `anitest`, `apiinfotest`, `apitest`, `appxtest`, `authtest`, `avxtest`, `bigwintest`, `bmpcurtest`, `boosttest`, `bttest`, `cabtest`, `cachetest`, `camtest`, `chkstktest`, `chrometest`, `cliptest`, `cmdlinetest`, `comoop`, `comptest`, `comtest`, `conptytest`, `consolecursortest`, `contentislandtest`, `coreapptest`, `cppeh`, `crashtest`, `crttest`, `crtthreads`, `cursortest`, `d2dctxtest`, `d3d9test`, `dcomptest`, `delaytest`, `devenumtest`, `devnotifytest`, `dhcp6test`, `digitest`, `dispatchqtest`, `disptest`, `dlgtest`, `dlltest`, `dltest`, `dostest`, `dpitest`, `drvtest`, `edgeupdtest`, `edutest`, `errnotest`, `etwtest`, `evtlogtest`, `filetest`, `firewalltest`, `fpstate`, `frametest`, `gatetest`, `gl2test`, `glgeneric`, `hidapitest`, `hidclasstest`, `httptest`, `icutest`, `idletest`, `imgsharetest`, `inputtest`, `kbdmoutest`, `kbdtest`, `kmdftest`, `kmttest`, `libmtest`, `linktest`, `loadtest`, `looptest`, `mmcsstest`, `montest`, `msiqtest`, `msitest`, `msxmltest`, `ndrtest`, `nlmtest`, `nlstest`, `nstest`, `ntfstest`, `overlaptest`, `padtest`, `pentest`, `pipetest`, `pnptest`, `posixtest`, `powertest`, `prioritytest`, `proclisttest`, `proctest`, `propvaltest`, `ptyscreentest`, `qttest`, `qtthemetest`, `qtwebtest`, `ramdisktest`, `rawpadtest`, `rawtest`, `regtest`, `rttest`, `samplertest`, `savetest`, `schanneltest`, `sectest`, `serialtest`, `setuptest`, `shmtest`, `sizetest`, `smftest`, `smpstress`, `spooltest`, `stacktest`, `stltest`, `svctest`, `switchtest`, `syscalltest`, `tcptabletest`, `textservtest`, `threads`, `tlsslots`, `touchtest`, `tpsimpletest`, `tpwaittest`, `tztest`, `uactest`, `umdftest`, `unwindtest`, `usbcompositetest`, `usptest`, `vhidtest`, `viosertest`, `volfiletest`, `waitmigrationtest`, `warptest`, `wdmtest`, `wictest`, `winrtabitest`, `wintabtest`, `winui2test`, `wlantest`, `wndthreads`, `wrtapptest`, `wrtglobtest`, `wrtpooltest`, `wuxamltest`, `wvsetuptest`, `wvstarttest`, `xamlapptest`, `xamlbasetest`, `xamldlltest`, `xamlloadtest`, `xamlpagetest`, `xamlparsetest`, `xpwin`<!-- END generated:selftest-programs -->.
+  Terminal; each prints "N passed, 0 failed": <!-- BEGIN generated:selftest-programs -->`abitest`, `accounttest`, `acltest`, `adaptertest`, `afdtest`, `aligntest`, `anitest`, `apiinfotest`, `apitest`, `appxtest`, `authtest`, `avxtest`, `bigwintest`, `bmpcurtest`, `boosttest`, `bttest`, `cabtest`, `cachetest`, `camtest`, `chkstktest`, `chrometest`, `cliptest`, `cmdlinetest`, `comoop`, `comptest`, `comtest`, `conptytest`, `consolecursortest`, `contentislandtest`, `coreapptest`, `cppeh`, `crashtest`, `crttest`, `crtthreads`, `cursortest`, `d2dctxtest`, `d3d9test`, `dcomptest`, `delaytest`, `devenumtest`, `devnotifytest`, `dhcp6test`, `digitest`, `dispatchqtest`, `disptest`, `dlgtest`, `dlltest`, `dltest`, `dostest`, `dpitest`, `drvtest`, `edgeupdtest`, `edutest`, `errnotest`, `etwtest`, `evtlogtest`, `filetest`, `firewalltest`, `fpstate`, `frametest`, `gatetest`, `gl2test`, `glgeneric`, `hidapitest`, `hidclasstest`, `httptest`, `icutest`, `idletest`, `imgsharetest`, `inputtest`, `kbdmoutest`, `kbdtest`, `kmdftest`, `kmttest`, `libmtest`, `linktest`, `loadtest`, `looptest`, `mmcsstest`, `montest`, `msiqtest`, `msitest`, `msxmltest`, `ndrtest`, `nlmtest`, `nlstest`, `nstest`, `ntfstest`, `overlaptest`, `padtest`, `painttest`, `pentest`, `pipetest`, `pnptest`, `posixtest`, `powertest`, `prioritytest`, `proclisttest`, `proctest`, `propvaltest`, `ptyscreentest`, `qttest`, `qtthemetest`, `qtwebtest`, `ramdisktest`, `rawpadtest`, `rawtest`, `regtest`, `rttest`, `samplertest`, `savetest`, `schanneltest`, `sectest`, `serialtest`, `setuptest`, `shmtest`, `sizetest`, `smftest`, `smpstress`, `spooltest`, `stacktest`, `stltest`, `svctest`, `switchtest`, `syscalltest`, `tcptabletest`, `textservtest`, `threads`, `tlsslots`, `touchtest`, `tpsimpletest`, `tpwaittest`, `tztest`, `uactest`, `umdftest`, `unwindtest`, `usbcompositetest`, `usptest`, `vhidtest`, `viosertest`, `volfiletest`, `waitmigrationtest`, `warptest`, `wdmtest`, `wictest`, `winrtabitest`, `wintabtest`, `winui2test`, `wlantest`, `wndthreads`, `wrtapptest`, `wrtglobtest`, `wrtpooltest`, `wuxamltest`, `wvsetuptest`, `wvstarttest`, `xamlapptest`, `xamlbasetest`, `xamldlltest`, `xamlloadtest`, `xamlpagetest`, `xamlparsetest`, `xpwin`<!-- END generated:selftest-programs -->.
   [building.md](building.md#self-test-programs) has a table of what each
   covers.
 - **Sound**: `soundtest` plays tones through `waveOut`, WASAPI,

@@ -1,6 +1,8 @@
 # sizetest: resizing a window by its border keeps to the program's WM_GETMINMAXINFO limits (ptMinTrackSize,
 # ptMaxTrackSize), the desktop's border and a program's own (SC_SIZE); a limit the program changes counts from
-# its next size change (tools/selftest.py's core suite)
+# its next size change; the program is told of each drag (WM_ENTERSIZEMOVE, WM_SIZING, WM_MOVING, WM_EXITSIZEMOVE)
+# and a size it changes in WM_SIZING holds; maximized, a window keeps to ptMaxSize, ptMaxPosition and ptMaxTrackSize
+# (tools/selftest.py's core suite)
 import time
 
 
@@ -21,7 +23,8 @@ def _drag(nova, dx, dy):
 
 
 DOC = ('`sizetest` (resizing a window by its border keeps to the program\'s WM_GETMINMAXINFO limits: the desktop\'s '
-       'border to the right and down, then back, a limit the program changes, and a program\'s own left border)')
+       'border to the right and down, then back, a limit the program changes, and a program\'s own left border; the '
+       'program told of each move and resize, and a size it changes in WM_SIZING; the largest size maximized)')
 TESTS = [
     Test('sizetest', 'sizetest', [r'sizetest: \d+ passed, 0 failed'],
          acts=[(r'sizetest: drag the right border 300 right', lambda nova: _drag(nova, 300, 0)),
@@ -29,5 +32,7 @@ TESTS = [
                (r'sizetest: drag the bottom border 200 down', lambda nova: _drag(nova, 0, 200)),
                (r'sizetest: drag the bottom border 300 up', lambda nova: _drag(nova, 0, -300)),
                (r'sizetest: drag the right border 300 right again', lambda nova: _drag(nova, 300, 0)),
+               (r'sizetest: drag the title bar 100 right', lambda nova: _drag(nova, 100, 0)),
+               (r'sizetest: drag the right border 130 right', lambda nova: _drag(nova, 130, 0)),
                (r'sizetest: drag the own left border 300 left', lambda nova: _drag(nova, -300, 0))]),
 ]

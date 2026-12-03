@@ -13396,8 +13396,9 @@ Inno Setup installer, run silently) and opens it on its Login dialog
 `dlltest` (core self-tests, 64- and 32-bit) checks the ordinals, an image
 list written to a stream and read back, and the desktop folder listing
 `C:\Windows`.  Still open: WinSCP's site tree and file panels list their
-items but draw none of them, its port number box is blank, and no
-transfer is checked yet.
+items but draw none of them, its port number box is blank (the controls
+paint into VCL's memory DC since [December](2026-12-03-wmpaint-dc.md)),
+and no transfer is checked yet.
 
 ## ACPI: processor throttling, GPE blocks and interrupts behind bridges
 
@@ -18020,6 +18021,61 @@ pair half-installed, and apt's two retries could not repair that.
 - Changing `install.sh` also changes every profile's cache key, so the
   next run of each job fills its cache afresh.
 
+## Maximizing keeps to the program's largest size
+
+A compatibility fix, after [resize limits](2026-12-03-resize-limits.md): a
+program says in `WM_GETMINMAXINFO` how large its window may be maximized
+(`ptMaxSize`, at `ptMaxPosition`) and sized (`ptMaxTrackSize`), and
+Windows' maximized window keeps to both.  NovaOS's desktop maximized every
+window to fill the work area, so a window with a fixed largest size, such
+as a tool window or a game's, was stretched past it.
+
+- **The desktop is told the maximized size** (`CTL_SIZE_LIMITS` takes four
+  more numbers: the maximized width and height, if less than the work
+  area's, and the place in it): user32's `wnd_size_limits` takes the least
+  of `ptMaxSize` and `ptMaxTrackSize`, a screen's size or more meaning the
+  whole work area of the window's monitor, as Windows fits its default to
+  it.  It is asked again at `SW_MAXIMIZE`.
+- **Maximized to it** (`kernel/wm/wm.c`'s `max_frame`): the maximize
+  button, a double click on the title bar, dragging to the top of the
+  screen and `ShowWindow` give the window that size at its place in the
+  work area, kept inside it; a change of display mode keeps it.
+
+`sizetest` maximizes a window allowed at most 700 x 450, one whose
+`ptMaxSize` is 400 x 300 at 20, 10, and one with Windows' defaults.
+
+## Programs are told when the user moves or resizes their window
+
+A compatibility fix, after [resize limits](2026-12-03-resize-limits.md):
+while the user drags a window's title bar or border, Windows runs a move
+and size loop and tells the program as it goes: `WM_ENTERSIZEMOVE` when
+the drag begins, `WM_SIZING` (with the edge or corner) or `WM_MOVING` with
+the rectangle the window is about to take, which the program may change,
+and `WM_EXITSIZEMOVE` when the button is let go.  Programs use these to
+know a drag is under way (WinForms' `ResizeBegin` and `ResizeEnd`) and to
+keep a window's shape (video players, which round or fix its size).
+NovaOS's desktop moves and resizes the window itself and sent none of
+them.
+
+- **The desktop says when a drag begins and ends** (`WM_NOVA_MOVESIZE`,
+  `0x03F5`; wParam 1 moving, 16 plus the edges resizing, 0 ended): the
+  window's tick (`kernel/um/um_gui.c`'s `gui_tick`, from `WmMoveSizeOf`)
+  posts the start before the sizes the drag makes and the end after the
+  last of them, for the desktop's title bar and border and a program's own
+  (`SC_MOVE`, `SC_SIZE`).
+- **user32 sends the messages** (`top_movesize`): `WM_ENTERSIZEMOVE` and
+  `WM_EXITSIZEMOVE`, and with each move or size the desktop makes during
+  the drag, `WM_SIZING` (`WMSZ_*`) or `WM_MOVING`.  Windows asks before it
+  moves the window and the desktop has already moved it, so a rectangle
+  the program changes is set as the window's next place
+  (`SetWindowPos`); the last one holds when the button is let go.
+
+`sizetest` checks the messages at each drag of the desktop's border and a
+program's own, moves the window by its title bar, and has the program
+round its width down to 50s in `WM_SIZING`.  Not done: the program sees
+each size after the desktop draws it, so a changed one can show for a
+moment before it is put right.
+
 ## Programs that draw their own title bar
 
 A compatibility fix for programs that draw their own title bar: egui's
@@ -18093,6 +18149,53 @@ own left border.  Not done: a program's least size below the desktop's
 360 x 220 is not honoured (the desktop's stays), and maximizing does not
 yet keep to `ptMaxSize`.
 
+## The Rich Edit window drawn by the text services
+
+Compatibility work for programs that show rich text in a window:
+installers' licence pages (Inno Setup, NSIS), WordPad-like editors, chat
+and log windows, and .NET's and Delphi's rich text boxes, which are
+`msftedit.dll`'s `RICHEDIT50W` and `riched20.dll`'s `RichEdit20W` and
+`RichEdit20A`.  Until now those classes were the edit control with RTF
+turned into plain text on the way in: one font, no bold, no colours, no
+lists or tab stops.  The text services behind XAML's text boxes
+([RTF read](2026-12-03-xaml-rtf-read.md), [written](2026-12-03-xaml-rtf-write.md))
+already hold all of that, so the window is now a text host over them, as
+Windows' is.
+
+- **The window** (`userland/riched20/riched20.c`, built again as
+  `msftedit.dll`): an `ITextHost2` over `CreateTextServices`.  It gives the
+  text services the window's client area, caret, capture, focus, timers
+  and device context, draws them in `WM_PAINT` (into the DC that comes in
+  `wParam` when there is one, as VCL's double buffering hands it), and
+  passes their notifications on: `EN_CHANGE`, `EN_UPDATE`, `EN_MAXTEXT`,
+  `EN_VSCROLL` and the focus codes as `WM_COMMAND`, `EN_SELCHANGE`,
+  `EN_MSGFILTER` and `EN_REQUESTRESIZE` as `WM_NOTIFY`.  `WM_SETFONT`'s
+  font is the default character format; the style gives the property bits
+  (multiline, read-only, password, word wrap unless it scrolls sideways,
+  `ES_NOHIDESEL`, `ES_SAVESEL`); `EM_SETBKGNDCOLOR`, `EM_SETMARGINS`,
+  `EM_GETLINE` and, in a `RichEdit20A` window, ANSI text ranges are the
+  window's own.
+- **Scroll bars**: the window's bars show where the text services' view
+  is, and show only while the text needs them, unless the style has
+  `ES_DISABLENOSCROLL`.
+- **Scrolling in the text services** (`userland/textserv/textserv.c`):
+  `WM_VSCROLL` and `WM_HSCROLL`, the mouse wheel (the system's lines per
+  notch), Page Up and Page Down, `EM_LINESCROLL`, `EM_SCROLL`,
+  `EM_SCROLLCARET`, `EM_GETFIRSTVISIBLELINE`, `EM_GETSCROLLPOS` and
+  `EM_SETSCROLLPOS`, with `EN_VSCROLL` and `EN_HSCROLL` under
+  `ENM_SCROLL`; and `TxGetVScroll` and `TxGetHScroll` for a host's bars.
+- **Find** in the text services: `EM_FINDTEXT`, `EM_FINDTEXTEX` and their
+  `W` forms, forwards and backwards, matching case or not, whole words.
+
+`setuptest` (core self-tests, 64- and 32-bit) keeps its checks of RTF in
+and out of the three classes, and adds a Rich Edit window in a visible
+parent: the font `WM_SETFONT` gave it, its scroll bar shown for sixty
+lines and hidden for one, `EM_SETSCROLLPOS` and `WM_VSCROLL` moving the
+view and the bar with it, its text drawn into `WM_PAINT`'s DC, typing,
+`EN_CHANGE` and `EN_SELCHANGE` reaching the parent, and `EM_SETREADONLY`.
+Links (`EN_LINK`, automatic URL detection), printing (`EM_FORMATRANGE`),
+zoom and embedded objects are not in yet.
+
 ## Windows no bigger than the screen allows
 
 A compatibility fix, after [own title bars](2026-12-03-own-title-bars.md):
@@ -18119,6 +18222,31 @@ own limit when made and when sized, `SWP_NOSIZE`, a program that answers
 `SPI_GETWORKAREA`.  Not done: the desktop does not yet hold a window it
 resizes by its border to the program's limits, and the ArtCraft apps are
 left to the nightly corpus to recheck.
+
+## Controls paint into the DC that comes with WM_PAINT
+
+Compatibility work for Delphi and C++Builder programs.  WinSCP's Login
+dialog listed its sites, and its panels their files, but drew none of
+them, and its port number box stayed blank
+([WinSCP](2026-10-14-winscp.md)).  A VCL window that is double buffered
+calls `BeginPaint` itself, sends its control `WM_PAINT` with a memory DC
+in `wParam`, and copies that DC to the screen.  Windows' own controls
+paint into such a DC; NovaOS's called `BeginPaint` again, found nothing
+left to paint, and the memory DC VCL copied out stayed empty.
+
+- **user32's controls** (edit, button, static, list box, combo box,
+  scroll bar) paint into the DC in `wParam` when there is one, as they
+  already did for `WM_PRINTCLIENT`, and call `BeginPaint` only when there
+  is none.
+- **comctl32's controls** do the same: tree view, list view, header,
+  rebar, toolbar, progress bar, status bar, tab control, up-down,
+  trackbar, link, the extended combo box and the task dialog's icon.
+
+`painttest` (core self-tests, 64- and 32-bit) hands each of these controls
+a memory DC in `WM_PAINT` and finds what it drew there, its text too, and
+checks that `WM_PAINT` with no DC still paints and validates the window.
+The nightly corpus's WinSCP run will show whether this was all its Login
+dialog lacked; its reference screenshot is from before.
 
 ## XAML all caps and small caps
 
@@ -18185,8 +18313,10 @@ hidden text placed straight after what comes before and nothing drawn
 past it by pixels, `WM_GETTEXT` keeping it and `GT_NOHIDDENTEXT` leaving
 it out, the arrows stepping over it, Delete and typing beside it, undo,
 the TOM and Windows Runtime properties, and plain text showing it all.
-Left for later parts: kerning, protected text, WinUI's text command bar
-flyout, RTF, links and the touch keyboard's input scope.
+Reading RTF came in the
+[twentieth part](2026-12-03-xaml-rtf-read.md); left for later parts:
+kerning, protected text, WinUI's text command bar flyout, links and the
+touch keyboard's input scope.
 
 ## XAML bulleted and numbered lists
 
@@ -18303,6 +18433,90 @@ Runtime properties.  Hidden text came in the
 [nineteenth part](2026-12-03-xaml-hidden.md); left for later parts:
 kerning, WinUI's text command bar flyout, RTF, links and the touch
 keyboard's input scope.
+
+## XAML rich text read from RTF
+
+Twentieth part of XAML text input, item 1 of 0.2.3 "Nebula"
+([plan](releases/0.2.3.md)), after hidden text
+([nineteenth part](2026-12-03-xaml-hidden.md)).  A `RichEditBox` can now
+be given Rich Text Format, the way programs load a saved document, paste
+from WordPad or fill a box with formatted text: the text comes in with its
+fonts, sizes, colours, paragraph formats, tab stops and lists.
+
+- **An RTF reader** (`userland/textserv/rtf.c`): groups with their own
+  character and paragraph formats, the font table (each font's code page
+  from its `\fcharset`) and colour table, `\ansicpg` and `\'hh` bytes
+  through `MultiByteToWideChar`, `\u` with `\uc`'s fallback skipped,
+  special characters (`\tab`, `\emdash`, quotes, `\~` and the like),
+  `\bin`, and unknown `\*` destinations, pictures, objects, headers,
+  footers, footnotes, fields' instructions and style sheets left out.
+- **Character formats**: `\b`, `\i`, `\ul` and its kinds, `\strike`,
+  `\v`, `\caps`, `\scaps`, `\super`, `\sub`, `\up`, `\dn`, `\expndtw`,
+  `\fs`, `\f`, `\cf`, `\highlight`/`\cb`/`\chcbpat` and `\plain`.
+- **Paragraph formats**: `\ql`/`\qr`/`\qc`/`\qj`, `\li`, `\fi`, `\ri`,
+  `\sb`, `\sa`, `\sl` with `\slmult`, tab stops (`\tx`, `\tb`, centred,
+  right and decimal, with leaders), and `\pn` lists (bullets, numbers,
+  letters and Roman numerals, their start and their text after);
+  `\pard` gives back the default, and the formats after the last `\par`
+  go to the final paragraph.
+- **How it comes in**: `EM_STREAMIN` with `SF_RTF` (and `SF_TEXT`,
+  `SF_UNICODE`, `SF_USECODEPAGE`, `SFF_SELECTION`), the callback asked
+  for pieces until it gives none and its error kept in `dwError`;
+  `WM_SETTEXT` and `EM_SETTEXTEX` given text that starts `{\rtf`; and a
+  Windows Runtime document's or range's `SetText` with
+  `TextSetOptions.FormatRtf`.  The whole text replaced clears undo and
+  puts the caret at the start; a selection replaced is one undo step.
+  Plain text boxes take RTF's text without its formats.
+
+`textservtest` streams a WordPad-like document seven bytes at a time and
+finds its text (an accented character from its code page, a `\u`
+character, escaped braces, a tab, a skipped picture), the faces, sizes,
+bold, italic, underline, colours, highlight, superscript, strikethrough
+and hidden text where they were, a centred and indented paragraph with
+its spacing, tab stops, a numbered list starting at 3, and the final
+paragraph's format; a selection replaced and undone, `SF_TEXT` keeping
+RTF as text, `SF_UNICODE`, a callback's error, `WM_SETTEXT`,
+`EM_SETTEXTEX` with a code page and a selection, `FormatRtf`, and plain
+text.  Writing RTF came in the
+[twenty-first part](2026-12-03-xaml-rtf-write.md); left for later parts:
+`\ls` lists, tables, kerning, protected text, links and the touch
+keyboard's input scope.
+
+## XAML rich text written as RTF
+
+Twenty-first part of XAML text input, item 1 of 0.2.3 "Nebula"
+([plan](releases/0.2.3.md)), after reading RTF
+([twentieth part](2026-12-03-xaml-rtf-read.md)).  A `RichEditBox` now
+gives its text back as Rich Text Format too, the way a program saves a
+document or hands formatted text on, so what it read comes out again with
+its formats.
+
+- **An RTF writer** (`rtf_write()` in `userland/textserv/rtf.c`): a font
+  table of the faces the text uses (the default's first, `\deff0`), a
+  colour table of its colours and highlights, each run's character format
+  in full after `\plain` (face, size, bold, italic, underline,
+  strikethrough, hidden, all and small caps, superscript and subscript,
+  colour, highlight, raised or lowered, spacing), and each paragraph's
+  format after `\pard` (alignment, indents, spacing before and after, line
+  spacing, tab stops with their alignment and leaders, `\pn` lists).
+  Characters past ASCII are `\uN` with `?` after them; braces and
+  backslashes are escaped.  A paragraph mark's own format, which holds its
+  paragraph's, starts no new run.
+- **How it goes out**: `EM_STREAMOUT` with `SF_RTF`, or `SF_TEXT` (each
+  paragraph mark as CR LF, in the ANSI code page, `SF_USECODEPAGE`'s or
+  as UTF-16 with `SF_UNICODE`), all the text or `SFF_SELECTION`'s, handed
+  to the callback in pieces until all is taken, a callback's error kept in
+  `dwError`; and a Windows Runtime document's or range's `GetText` with
+  `TextGetOptions.FormatRtf`.
+
+`textservtest` writes the WordPad-like document of the twentieth part
+five bytes at a time and finds its font and colour tables, formats,
+paragraphs, tab stops and list in the RTF, reads it back to the same text
+and formats and writes the same RTF again; it writes the selection,
+`SF_TEXT` with CR LF, `SF_UNICODE`, a callback's error, `GetText` with
+`FormatRtf` and a plain text box's text.  Left for later parts: `\ls`
+lists, tables, kerning, protected text, links and the touch keyboard's
+input scope.
 
 ## XAML superscript and subscript
 

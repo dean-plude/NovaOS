@@ -13,7 +13,11 @@
  * and RichEdit20A take RTF by EM_STREAMIN, EM_SETTEXTEX and WM_SETTEXT
  * (paragraphs, tabs, \'hh, \u, skipped tables and {\*...} groups), and
  * answer EM_GETTEXTEX, EM_GETTEXTLENGTHEX, EM_EXSETSEL/EM_EXGETSEL,
- * EM_GETTEXTRANGE, EM_FINDTEXTEXW and EM_STREAMOUT.
+ * EM_GETTEXTRANGE, EM_FINDTEXTEXW and EM_STREAMOUT.  The Rich Edit
+ * window draws with the font WM_SETFONT gave it, into the DC that comes
+ * with WM_PAINT, shows its scroll bar while the text needs one, scrolls
+ * (EM_SETSCROLLPOS, WM_VSCROLL), and sends EN_CHANGE and EN_SELCHANGE to
+ * its parent.
  *
  * Variants: oleaut32's VarAdd, VarSub, VarMul, VarDiv, VarIdiv, VarMod,
  * VarAnd, VarOr, VarXor, VarNeg, VarNot, VarCat and VarCmp (Delphi's
@@ -268,6 +272,105 @@ static void rich_class(const WCHAR *cls, BOOL ansi)
     DestroyWindow(h);
 }
 
+/* the Rich Edit window: drawn by the text services, with the font it was
+ * given, its scroll bar shown while the text needs one, and EN_CHANGE and
+ * EN_SELCHANGE sent to its parent */
+static int rich_changes, rich_selchanges;
+
+static LRESULT CALLBACK rich_parent(HWND h, UINT m, WPARAM wp, LPARAM lp)
+{
+    if (m == WM_COMMAND && HIWORD(wp) == EN_CHANGE) rich_changes++;
+    if (m == WM_NOTIFY && ((NMHDR *)lp)->code == 0x0702 /* EN_SELCHANGE */) rich_selchanges++;
+    return DefWindowProcW(h, m, wp, lp);
+}
+
+static void rich_window(void)
+{
+    WNDCLASSW wc = {0};
+    wc.lpfnWndProc = rich_parent; wc.hInstance = GetModuleHandleW(NULL); wc.lpszClassName = L"setuprich";
+    RegisterClassW(&wc);
+    HWND top = CreateWindowExW(0, L"setuprich", L"Licence", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 40, 40, 400, 300,
+                               NULL, NULL, wc.hInstance, NULL);
+    HWND h = CreateWindowExW(0, L"RICHEDIT50W", L"", WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL,
+                             10, 10, 200, 100, top, (HMENU)7, wc.hInstance, NULL);
+    CHECK("Rich Edit window: created", top && h);
+    if (!h) { if (top) DestroyWindow(top); return; }
+
+    HFONT font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+    SendMessageW(h, WM_SETFONT, (WPARAM)font, TRUE);
+    CHECK("Rich Edit window: WM_GETFONT gives WM_SETFONT's font", (HFONT)SendMessageW(h, WM_GETFONT, 0, 0) == font);
+    CHECK("Rich Edit window: WM_GETDLGCODE wants characters and every key",
+          (SendMessageW(h, WM_GETDLGCODE, 0, 0) & (DLGC_WANTCHARS | DLGC_WANTALLKEYS)) == (DLGC_WANTCHARS | DLGC_WANTALLKEYS));
+
+    /* sixty lines: more than the window shows, so the scroll bar shows */
+    static WCHAR many[1200];
+    many[0] = 0;
+    for (int i = 0; i < 60; i++) wcscat(many, i ? L"\\par line" : L"{\\rtf1 {\\b line}");
+    wcscat(many, L"}");
+    SetWindowTextW(h, many);
+    SCROLLINFO si = { sizeof si, SIF_ALL };
+    GetScrollInfo(h, SB_VERT, &si);
+    CHECK("Rich Edit window: long text shows the scroll bar",
+          (GetWindowLongW(h, GWL_STYLE) & WS_VSCROLL) && si.nPage > 0 && si.nMax + 1 > (int)si.nPage);
+    POINT pos = { 0, 40 }, back = { -1, -1 };
+    SendMessageW(h, WM_USER + 222 /* EM_SETSCROLLPOS */, 0, (LPARAM)&pos);
+    SendMessageW(h, WM_USER + 221 /* EM_GETSCROLLPOS */, 0, (LPARAM)&back);
+    GetScrollInfo(h, SB_VERT, &si);
+    CHECK("Rich Edit window: EM_SETSCROLLPOS scrolls, and the bar follows",
+          back.y == 40 && si.nPos == 40 && SendMessageW(h, EM_GETFIRSTVISIBLELINE, 0, 0) > 0);
+    SendMessageW(h, WM_VSCROLL, SB_TOP, 0);
+    CHECK("Rich Edit window: WM_VSCROLL SB_TOP", SendMessageW(h, EM_GETFIRSTVISIBLELINE, 0, 0) == 0);
+    SendMessageW(h, WM_VSCROLL, SB_PAGEDOWN, 0);
+    CHECK("Rich Edit window: WM_VSCROLL SB_PAGEDOWN", SendMessageW(h, EM_GETFIRSTVISIBLELINE, 0, 0) > 0);
+
+    /* drawn into the DC that comes with WM_PAINT (VCL's double buffering) */
+    BITMAPINFO bi = {0};
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader; bi.bmiHeader.biWidth = 200; bi.bmiHeader.biHeight = -100;
+    bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
+    DWORD *bits = NULL;
+    HDC sdc = GetDC(NULL), mem = CreateCompatibleDC(sdc);
+    HBITMAP bmp = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, (void **)&bits, NULL, 0);
+    ReleaseDC(NULL, sdc);
+    if (bmp && mem && bits) {
+        HGDIOBJ old = SelectObject(mem, bmp);
+        for (int i = 0; i < 200 * 100; i++) bits[i] = 0x00FF00FF;
+        SendMessageW(h, WM_PAINT, (WPARAM)mem, 0);
+        GdiFlush();
+        int background = 0, dark = 0;
+        for (int i = 0; i < 200 * 100; i++) {
+            DWORD p = bits[i] & 0xFFFFFF;
+            if (p != 0xFF00FF) background++;
+            if (((p >> 16) & 255) < 100 && ((p >> 8) & 255) < 100 && (p & 255) < 100) dark++;
+        }
+        CHECK("Rich Edit window: draws its background and text into WM_PAINT's DC", background > 0 && dark > 0);
+        if (!background || !dark) printf("  %d background, %d dark pixels\n", background, dark);
+        SelectObject(mem, old);
+    }
+    if (bmp) DeleteObject(bmp);
+    if (mem) DeleteDC(mem);
+
+    SetWindowTextW(h, L"short");
+    CHECK("Rich Edit window: short text hides the scroll bar", !(GetWindowLongW(h, GWL_STYLE) & WS_VSCROLL));
+
+    SendMessageW(h, EM_SETEVENTMASK, 0, 1 /* ENM_CHANGE */ | 0x80000 /* ENM_SELCHANGE */);
+    SetFocus(h);
+    SendMessageW(h, EM_SETSEL, 0, 0);
+    SendMessageW(h, WM_CHAR, 'Z', 0);
+    WCHAR got[64];
+    GetWindowTextW(h, got, 64);
+    CHECK("Rich Edit window: typing", !wcscmp(got, L"Zshort"));
+    CHECK("Rich Edit window: EN_CHANGE to the parent", rich_changes > 0);
+    CHARRANGE cr = { 1, 3 };
+    SendMessageW(h, EM_EXSETSEL, 0, (LPARAM)&cr);
+    CHECK("Rich Edit window: EN_SELCHANGE to the parent", rich_selchanges > 0);
+    SendMessageW(h, EM_SETREADONLY, TRUE, 0);
+    CHECK("Rich Edit window: EM_SETREADONLY sets ES_READONLY", GetWindowLongW(h, GWL_STYLE) & ES_READONLY);
+    SendMessageW(h, WM_CHAR, 'Q', 0);
+    GetWindowTextW(h, got, 64);
+    CHECK("Rich Edit window: read-only text can't be typed into", !wcscmp(got, L"Zshort"));
+    DestroyWindow(top);
+}
+
 static void richedit(void)
 {
     CHECK("LoadLibrary msftedit.dll", LoadLibraryW(L"msftedit.dll") != NULL);
@@ -275,6 +378,7 @@ static void richedit(void)
     rich_class(L"RICHEDIT50W", FALSE);
     rich_class(L"RichEdit20W", FALSE);
     rich_class(L"RichEdit20A", TRUE);
+    rich_window();
 }
 
 /* ---- variants ------------------------------------------------------- */

@@ -18,7 +18,8 @@
  * with WM_PAINT, shows its scroll bar while the text needs one, scrolls
  * (EM_SETSCROLLPOS, WM_VSCROLL), sends EN_CHANGE and EN_SELCHANGE to its
  * parent, and shows URLs (EM_AUTOURLDETECT) and HYPERLINK fields as links,
- * with EN_LINK for a click on one.
+ * with EN_LINK for a click on one, and asks its parent (EN_PROTECTED)
+ * before the user changes protected text.
  *
  * Variants: oleaut32's VarAdd, VarSub, VarMul, VarDiv, VarIdiv, VarMod,
  * VarAnd, VarOr, VarXor, VarNeg, VarNot, VarCat and VarCmp (Delphi's
@@ -276,8 +277,9 @@ static void rich_class(const WCHAR *cls, BOOL ansi)
 /* the Rich Edit window: drawn by the text services, with the font it was
  * given, its scroll bar shown while the text needs one, and EN_CHANGE and
  * EN_SELCHANGE sent to its parent */
-static int rich_changes, rich_selchanges, rich_links;
-static CHARRANGE rich_link;
+static int rich_changes, rich_selchanges, rich_links, rich_protects, rich_refuse;
+static CHARRANGE rich_link, rich_protected;
+static UINT rich_protected_msg;
 
 typedef struct { NMHDR nmhdr; UINT msg; WPARAM wParam; LPARAM lParam; CHARRANGE chrg; } ENLINK_;
 
@@ -292,6 +294,13 @@ static LRESULT CALLBACK rich_parent(HWND h, UINT m, WPARAM wp, LPARAM lp)
             rich_link = el->chrg;
             return 1;
         }
+    }
+    if (m == WM_NOTIFY && ((NMHDR *)lp)->code == 0x0704 /* EN_PROTECTED */) {
+        ENLINK_ *ep = (ENLINK_ *)lp;              /* (ENPROTECTED: the same fields) */
+        rich_protects++;
+        rich_protected = ep->chrg;
+        rich_protected_msg = ep->msg;
+        return rich_refuse;
     }
     return DefWindowProcW(h, m, wp, lp);
 }
@@ -444,6 +453,38 @@ static void rich_window(void)
     }
     if (bmp) DeleteObject(bmp);
     if (mem) DeleteDC(mem);
+
+    /* protected text: the user's edits to it ask the parent (EN_PROTECTED) */
+    SendMessageW(h, EM_SETEVENTMASK, 0, 0x00200000 /* ENM_PROTECTED */);
+    SetWindowTextW(h, L"{\\rtf1 Name: {\\protect fixed} edit}");
+    GetWindowTextW(h, got, 64);
+    CHECK("Rich Edit window: \\protect text read", !wcscmp(got, L"Name: fixed edit"));
+    SendMessageW(h, EM_SETSEL, 7, 8);
+    cf[0] = sizeof cf; cf[1] = cf[2] = 0;
+    SendMessageW(h, WM_USER + 58 /* EM_GETCHARFORMAT */, 1 /* SCF_SELECTION */, (LPARAM)cf);
+    CHECK("Rich Edit window: ... as protected (CFE_PROTECTED)", (cf[1] & 0x10) && (cf[2] & 0x10));
+    rich_refuse = 1;
+    SendMessageW(h, EM_SETSEL, 8, 8);
+    SendMessageW(h, WM_CHAR, 'x', 0);
+    GetWindowTextW(h, got, 64);
+    CHECK("Rich Edit window: typing in protected text is EN_PROTECTED to the parent",
+          rich_protects == 1 && rich_protected_msg == WM_CHAR && rich_protected.cpMin == 8 && rich_protected.cpMax == 8);
+    CHECK("Rich Edit window: ... and the parent's nonzero answer refuses it", !wcscmp(got, L"Name: fixed edit"));
+    SendMessageW(h, EM_SETSEL, 13, 13);
+    SendMessageW(h, WM_CHAR, 'x', 0);
+    GetWindowTextW(h, got, 64);
+    CHECK("Rich Edit window: typing beside it asks nothing", rich_protects == 1 && !wcscmp(got, L"Name: fixed exdit"));
+    SendMessageW(h, EM_SETSEL, 6, 11);
+    SendMessageW(h, EM_REPLACESEL, TRUE, (LPARAM)L"other");
+    GetWindowTextW(h, got, 64);
+    CHECK("Rich Edit window: EM_REPLACESEL over it is refused too",
+          rich_protects == 2 && rich_protected_msg == EM_REPLACESEL && rich_protected.cpMin == 6 &&
+          rich_protected.cpMax == 11 && !wcscmp(got, L"Name: fixed exdit"));
+    rich_refuse = 0;
+    SendMessageW(h, EM_SETSEL, 6, 11);
+    SendMessageW(h, WM_CHAR, 'Y', 0);
+    GetWindowTextW(h, got, 64);
+    CHECK("Rich Edit window: a parent that answers 0 lets it change", rich_protects == 3 && !wcscmp(got, L"Name: Y exdit"));
     DestroyWindow(top);
 }
 

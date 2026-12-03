@@ -29,3 +29,5 @@ none for a click beside it, checks that the parent's answer kept the click
 from the text, reads a `HYPERLINK` field as a link, and finds the link
 colour in what the window drew.  Opening a link is the program's: it calls
 `ShellExecute` on the text in `EN_LINK`'s range.
+
+[Protected text](2026-12-03-rich-edit-protected.md) came next.

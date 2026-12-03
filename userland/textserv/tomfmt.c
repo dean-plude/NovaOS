@@ -219,6 +219,8 @@ static HRESULT STDMETHODCALLTYPE fo_setsmallcaps(FMT *f, LONG v) { return set_ef
 /* (part 19: hidden text) */
 static HRESULT STDMETHODCALLTYPE fo_gethidden(FMT *f, LONG *v) { return get_effect(f, CFE_HIDDEN, tomTrue, v); }
 static HRESULT STDMETHODCALLTYPE fo_sethidden(FMT *f, LONG v) { return set_effect(f, CFE_HIDDEN, v); }
+static HRESULT STDMETHODCALLTYPE fo_getprotected(FMT *f, LONG *v) { return get_effect(f, CFE_PROTECTED_, tomTrue, v); }
+static HRESULT STDMETHODCALLTYPE fo_setprotected(FMT *f, LONG v) { return set_effect(f, CFE_PROTECTED_, v); }
 /* (underline: tomSingle when on; any underline type sets the one kind drawn) */
 static HRESULT STDMETHODCALLTYPE fo_getunderline(FMT *f, LONG *v) { return get_effect(f, CFE_UNDERLINE, tomSingle_, v); }
 static HRESULT STDMETHODCALLTYPE fo_setunderline(FMT *f, LONG v) { return set_effect(f, CFE_UNDERLINE, v); }
@@ -898,7 +900,7 @@ static const void *const font_vtbl[] = {
     n1, n1, fo_getitalic, fo_setitalic,           /* Get/SetEngrave, Get/SetItalic */
     n1, n1, n1, n1,                               /* Get/SetKerning, Get/SetLanguageID */
     fo_getname, fo_setname, n1, n1,               /* Get/SetName, Get/SetOutline */
-    fo_getposition, fo_setposition, n1, n1, n1, n1,   /* Get/SetPosition (part 18), Get/SetProtected, Get/SetShadow */
+    fo_getposition, fo_setposition, fo_getprotected, fo_setprotected, n1, n1,   /* Get/SetPosition (part 18), Get/SetProtected, Get/SetShadow */
     fo_getsize, fo_setsize, fo_getsmallcaps, fo_setsmallcaps, fo_getspacing, fo_setspacing,   /* Get/SetSize, Get/SetSmallCaps (part 17), Get/SetSpacing (part 18) */
     fo_getstrike, fo_setstrike, fo_getsub, fo_setsub, fo_getsuper, fo_setsuper,   /* Get/SetStrikeThrough, Get/SetSubscript, Get/SetSuperscript */
     fo_getunderline, fo_setunderline, fo_getweight, fo_setweight,   /* Get/SetUnderline, Get/SetWeight */

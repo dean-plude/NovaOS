@@ -1054,6 +1054,33 @@ static LONG normalise(TS *t, const WCHAR *s, LONG n, WCHAR *out)
     return k;
 }
 
+/* Protected text (CFE_PROTECTED): one of the user's edits (TS.emsg) that
+ * changes it, or puts text inside it, is first offered to the host as
+ * EN_PROTECTED (ENPROTECTED: the message and the range) when the event
+ * mask has ENM_PROTECTED; a nonzero answer keeps it from happening, as in
+ * Windows' Rich Edit.  Delphi's TRichEdit refuses so unless the program's
+ * OnProtectChange allows it */
+typedef struct { NMHDR nmhdr; UINT msg; WPARAM wParam; LPARAM lParam; CHARRANGE chrg; } ENPROTECTED_;
+static BOOL prot_at(TS *t, LONG cp) { return cp >= 0 && cp < t->len && (fmt_effects(t, fmt_at(t, cp)) & CFE_PROTECTED_); }
+static BOOL edit_allowed(TS *t, LONG a, LONG b)
+{
+    ENPROTECTED_ ep;
+    BOOL hit = FALSE;
+    LONG i;
+    if (!t->emsg || !(t->mask & ENM_PROTECTED_) || !t->host || !RICH(t)) return TRUE;
+    for (i = a; i < b && !hit; i++) hit = prot_at(t, i);
+    if (a == b) hit = prot_at(t, a - 1) && prot_at(t, a);   /* (typed in the middle of it) */
+    if (!hit) return TRUE;
+    memset(&ep, 0, sizeof(ep));
+    ep.nmhdr.code = EN_PROTECTED_;
+    ep.msg = t->emsg;
+    ep.wParam = t->ewp;
+    ep.lParam = t->elp;
+    ep.chrg.cpMin = a;
+    ep.chrg.cpMax = b;
+    return HOST(t)->TxNotify(t->host, EN_PROTECTED_, &ep) != S_FALSE;
+}
+
 /* Replaces [a, b) with @s (n characters, or to its end when n < 0), as far
  * as the limit lets it: the one place the text changes, so the Text Object
  * Model's ranges and the selection follow it.  Returns the number inserted,
@@ -1075,6 +1102,7 @@ LONG splice(TS *t, LONG a, LONG b, const WCHAR *s, LONG n, BOOL undoable, BOOL t
     if (room < 0) room = 0;
     if (k > room) { k = room; notify(t, EN_MAXTEXT, 0); }
     if (k == 0 && a == b) { release(norm); return -1; }
+    if (!edit_allowed(t, a, b)) { release(norm); return -1; }
     if (!typed) t->typing = FALSE;
     if (undoable) save_undo(t);
     else if (!typed) { clear_stack(t->undo, &t->nundo); clear_stack(t->redo, &t->nredo); }
@@ -1465,7 +1493,24 @@ static HRESULT link_hit(TS *t, UINT msg, WPARAM wp, LPARAM lp, CHARRANGE *cr)
     return HOST(t)->TxNotify(t->host, EN_LINK_, &el) == S_FALSE ? S_FALSE : S_OK;
 }
 
+static HRESULT send_msg(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res);
 static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
+{
+    UINT omsg = t->emsg;
+    WPARAM owp = t->ewp;
+    LPARAM olp = t->elp;
+    HRESULT hr;
+    switch (msg) {                                /* (the user's edits: protected text asks first) */
+    case WM_CHAR: case WM_KEYDOWN: case WM_CUT: case WM_PASTE: case WM_CLEAR: case EM_REPLACESEL:
+        t->emsg = msg; t->ewp = wp; t->elp = lp;
+        break;
+    }
+    hr = send_msg(t, msg, wp, lp, res);
+    t->emsg = omsg; t->ewp = owp; t->elp = olp;
+    return hr;
+}
+
+static HRESULT send_msg(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
 {
     LRESULT r = 0;
     HRESULT hr = S_OK;

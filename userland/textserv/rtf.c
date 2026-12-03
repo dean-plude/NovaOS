@@ -7,7 +7,7 @@
  * character formats (bold, italic, underline, strikethrough, the size, the
  * face, the colour and the highlight, superscript and subscript, raised
  * and lowered text, character spacing, small and all capitals, hidden
- * text) and its paragraphs' formats (alignment, indents, spacing, tab
+ * and protected text) and its paragraphs' formats (alignment, indents, spacing, tab
  * stops and lists, Rich Edit's \pn) are given to it, as EM_SETCHARFORMAT
  * and EM_SETPARAFORMAT would give them: what the RTF does not set is the
  * default format's.
@@ -396,6 +396,7 @@ static void word(RP *p, const char *w, BOOL has, LONG arg, BOOL star)
     if (is(w, "ulnone")) { effect(g, CFM_UNDERLINE, CFE_UNDERLINE, FALSE); return; }
     if (w[0] == 'u' && w[1] == 'l' && !is(w, "ulc")) { effect(g, CFM_UNDERLINE, CFE_UNDERLINE, !has || arg); return; }
     if (is(w, "v")) { effect(g, CFM_HIDDEN, CFE_HIDDEN, !has || arg); return; }
+    if (is(w, "protect")) { effect(g, CFM_PROTECTED_, CFE_PROTECTED_, !has || arg); return; }
     if (is(w, "caps")) { effect(g, CFM_ALLCAPS, CFE_ALLCAPS, !has || arg); return; }
     if (is(w, "scaps")) { effect(g, CFM_SMALLCAPS, CFE_SMALLCAPS, !has || arg); return; }
     if (is(w, "super")) { effect(g, CFM_SUBSCRIPT, CFE_SUPERSCRIPT, TRUE); return; }
@@ -838,6 +839,7 @@ static void w_char(WOUT *o, TS *t, WTAB *w, int idx)
     if (e & CFE_UNDERLINE) w_word(o, "ul", FALSE, 0);
     if (e & CFE_STRIKEOUT) w_word(o, "strike", FALSE, 0);
     if (e & CFE_HIDDEN) w_word(o, "v", FALSE, 0);
+    if (e & CFE_PROTECTED_) w_word(o, "protect", FALSE, 0);
     if (e & CFE_ALLCAPS) w_word(o, "caps", FALSE, 0);
     if (e & CFE_SMALLCAPS) w_word(o, "scaps", FALSE, 0);
     if (e & CFE_SUPERSCRIPT) w_word(o, "super", FALSE, 0);

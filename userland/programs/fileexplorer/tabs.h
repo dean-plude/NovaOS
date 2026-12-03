@@ -31,6 +31,15 @@ BOOL ExplorerTabsBeginForward(ExplorerTabs *tabs, ULONGLONG *token, WCHAR target
 BOOL ExplorerTabsIsNavigationTokenCurrent(const ExplorerTabs *tabs, ULONGLONG token);
 BOOL ExplorerTabsCommitHistoryNavigation(ExplorerTabs *tabs, ULONGLONG token);
 void ExplorerTabsCancelHistoryNavigation(ExplorerTabs *tabs, ULONGLONG token);
+/* Async tab activation. Begin keeps the current tab active (and restores the
+ * native control selection) while returning the target tab path. Commit only
+ * selects the target if the initiating active tab and target tab are still
+ * unchanged. */
+BOOL ExplorerTabsBeginSelect(ExplorerTabs *tabs, int target_index,
+                             ULONGLONG *token, WCHAR target[MAX_PATH]);
+BOOL ExplorerTabsIsSelectionTokenCurrent(const ExplorerTabs *tabs, ULONGLONG token);
+BOOL ExplorerTabsCommitSelect(ExplorerTabs *tabs, ULONGLONG token);
+void ExplorerTabsCancelSelect(ExplorerTabs *tabs, ULONGLONG token);
 BOOL ExplorerTabsCanBack(const ExplorerTabs *tabs);
 BOOL ExplorerTabsCanForward(const ExplorerTabs *tabs);
 BOOL ExplorerTabsHandleNotify(ExplorerTabs *tabs, const NMHDR *header);

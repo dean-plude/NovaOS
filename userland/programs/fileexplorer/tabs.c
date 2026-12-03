@@ -36,6 +36,15 @@ typedef struct ExplorerHistoryTransaction {
     BOOL valid;
 } ExplorerHistoryTransaction;
 
+typedef struct ExplorerSelectionTransaction {
+    ULONGLONG token;
+    ULONGLONG source_tab_identity;
+    ULONGLONG target_tab_identity;
+    ULONGLONG activation_generation;
+    WCHAR target[MAX_PATH];
+    BOOL valid;
+} ExplorerSelectionTransaction;
+
 struct ExplorerTabs {
     HWND parent;
     HWND control;
@@ -52,6 +61,7 @@ struct ExplorerTabs {
     ULONGLONG next_navigation_token;
     ULONGLONG activation_generation;
     ExplorerHistoryTransaction history_transaction;
+    ExplorerSelectionTransaction selection_transaction;
     int layout_x, layout_y, layout_width, layout_height;
     ExplorerTabNavigateFn navigate;
     void *context;
@@ -146,6 +156,11 @@ static void invalidate_history_transaction(ExplorerTabs *tabs)
     if (tabs) tabs->history_transaction.valid = FALSE;
 }
 
+static void invalidate_selection_transaction(ExplorerTabs *tabs)
+{
+    if (tabs) tabs->selection_transaction.valid = FALSE;
+}
+
 static BOOL add_tab(ExplorerTabs *tabs, LPCWSTR path, BOOL activate)
 {
     if (tabs->count >= EXPLORER_TAB_LIMIT || !reserve_tabs(tabs, tabs->count + 1)) return FALSE;
@@ -166,6 +181,7 @@ static BOOL add_tab(ExplorerTabs *tabs, LPCWSTR path, BOOL activate)
     if (activate) {
         int previous = tabs->current;
         invalidate_history_transaction(tabs);
+        invalidate_selection_transaction(tabs);
         if (previous != (int)index) ++tabs->activation_generation;
         tabs->current = (int)index;
         SendMessageW(tabs->control, TCM_SETCURSEL, index, 0);
@@ -342,6 +358,7 @@ BOOL ExplorerTabsSetCurrentPath(ExplorerTabs *tabs, LPCWSTR path, BOOL remember)
     ExplorerTabState *item = &tabs->items[tabs->current];
     if (same_path(item->path, path)) return TRUE;
     invalidate_history_transaction(tabs);
+    invalidate_selection_transaction(tabs);
     if (remember) push_history(item->back, &item->back_count, item->path);
     item->forward_count = 0;
     if (!path_copy(item->path, path) || !set_label(tabs, tabs->current)) return FALSE;
@@ -352,6 +369,7 @@ BOOL ExplorerTabsNavigate(ExplorerTabs *tabs, LPCWSTR path)
 {
     if (!tabs || tabs->current < 0 || (unsigned)tabs->current >= tabs->count) return FALSE;
     invalidate_history_transaction(tabs);
+    invalidate_selection_transaction(tabs);
     ExplorerTabState previous = tabs->items[tabs->current];
     if (!ExplorerTabsSetCurrentPath(tabs, path, TRUE)) return FALSE;
     if (!request_navigation(tabs)) {
@@ -368,6 +386,7 @@ BOOL ExplorerTabsBack(ExplorerTabs *tabs)
 {
     if (!tabs || tabs->current < 0 || (unsigned)tabs->current >= tabs->count) return FALSE;
     invalidate_history_transaction(tabs);
+    invalidate_selection_transaction(tabs);
     ExplorerTabState *item = &tabs->items[tabs->current];
     if (!item->back_count) return FALSE;
     ExplorerTabState previous = *item;
@@ -386,6 +405,7 @@ BOOL ExplorerTabsForward(ExplorerTabs *tabs)
 {
     if (!tabs || tabs->current < 0 || (unsigned)tabs->current >= tabs->count) return FALSE;
     invalidate_history_transaction(tabs);
+    invalidate_selection_transaction(tabs);
     ExplorerTabState *item = &tabs->items[tabs->current];
     if (!item->forward_count) return FALSE;
     ExplorerTabState previous = *item;
@@ -405,6 +425,8 @@ static BOOL begin_history_navigation(ExplorerTabs *tabs, ExplorerHistoryDirectio
 {
     if (!tabs || !token || !target || tabs->current < 0 ||
         (unsigned)tabs->current >= tabs->count) return FALSE;
+    invalidate_selection_transaction(tabs);
+    invalidate_history_transaction(tabs);
     ExplorerTabState *item = &tabs->items[tabs->current];
     unsigned count = direction == EXPLORER_HISTORY_BACK ? item->back_count : item->forward_count;
     if (!count) return FALSE;
@@ -482,6 +504,80 @@ void ExplorerTabsCancelHistoryNavigation(ExplorerTabs *tabs, ULONGLONG token)
         invalidate_history_transaction(tabs);
 }
 
+BOOL ExplorerTabsBeginSelect(ExplorerTabs *tabs, int target_index,
+                             ULONGLONG *token, WCHAR target[MAX_PATH])
+{
+    if (!tabs || !token || !target || tabs->current < 0 ||
+        (unsigned)tabs->current >= tabs->count || target_index < 0 ||
+        (unsigned)target_index >= tabs->count) return FALSE;
+    invalidate_selection_transaction(tabs);
+    invalidate_history_transaction(tabs);
+    ExplorerTabState *source = &tabs->items[tabs->current];
+    ExplorerTabState *destination = &tabs->items[target_index];
+    ExplorerSelectionTransaction transaction;
+    memset(&transaction, 0, sizeof(transaction));
+    transaction.token = ++tabs->next_navigation_token;
+    if (!transaction.token) transaction.token = ++tabs->next_navigation_token;
+    transaction.source_tab_identity = source->identity;
+    transaction.target_tab_identity = destination->identity;
+    transaction.activation_generation = tabs->activation_generation;
+    transaction.valid = path_copy(transaction.target, destination->path);
+    if (!transaction.valid || !path_copy(target, destination->path)) return FALSE;
+    tabs->selection_transaction = transaction;
+    /* TCN_SELCHANGE arrives after the control has already changed selection.
+     * Keep the displayed selection aligned with the still-active tab until the
+     * destination has been enumerated and committed by the caller. */
+    SendMessageW(tabs->control, TCM_SETCURSEL, tabs->current, 0);
+    *token = transaction.token;
+    return TRUE;
+}
+
+BOOL ExplorerTabsIsSelectionTokenCurrent(const ExplorerTabs *tabs, ULONGLONG token)
+{
+    if (!tabs || !token || !tabs->selection_transaction.valid ||
+        tabs->selection_transaction.token != token || tabs->current < 0 ||
+        (unsigned)tabs->current >= tabs->count) return FALSE;
+    const ExplorerSelectionTransaction *transaction = &tabs->selection_transaction;
+    const ExplorerTabState *source = &tabs->items[tabs->current];
+    if (source->identity != transaction->source_tab_identity ||
+        tabs->activation_generation != transaction->activation_generation) return FALSE;
+    for (unsigned index = 0; index < tabs->count; ++index) {
+        const ExplorerTabState *target = &tabs->items[index];
+        if (target->identity == transaction->target_tab_identity)
+            return same_path(target->path, transaction->target);
+    }
+    return FALSE;
+}
+
+BOOL ExplorerTabsCommitSelect(ExplorerTabs *tabs, ULONGLONG token)
+{
+    if (!ExplorerTabsIsSelectionTokenCurrent(tabs, token)) return FALSE;
+    ExplorerSelectionTransaction transaction = tabs->selection_transaction;
+    unsigned target_index = tabs->count;
+    for (unsigned index = 0; index < tabs->count; ++index) {
+        if (tabs->items[index].identity == transaction.target_tab_identity) {
+            target_index = index;
+            break;
+        }
+    }
+    if (target_index >= tabs->count) return FALSE;
+    invalidate_history_transaction(tabs);
+    invalidate_selection_transaction(tabs);
+    if (tabs->current != (int)target_index) ++tabs->activation_generation;
+    tabs->current = (int)target_index;
+    SendMessageW(tabs->control, TCM_SETCURSEL, target_index, 0);
+    ExplorerTabsLayout(tabs, tabs->layout_x, tabs->layout_y,
+                       tabs->layout_width, tabs->layout_height);
+    return TRUE;
+}
+
+void ExplorerTabsCancelSelect(ExplorerTabs *tabs, ULONGLONG token)
+{
+    if (tabs && token && tabs->selection_transaction.valid &&
+        tabs->selection_transaction.token == token)
+        invalidate_selection_transaction(tabs);
+}
+
 BOOL ExplorerTabsCanBack(const ExplorerTabs *tabs)
 {
     return tabs && tabs->current >= 0 && (unsigned)tabs->current < tabs->count &&
@@ -503,6 +599,7 @@ BOOL ExplorerTabsHandleNotify(ExplorerTabs *tabs, const NMHDR *header)
     int previous = tabs->current;
     if (previous != selected) {
         invalidate_history_transaction(tabs);
+        invalidate_selection_transaction(tabs);
         ++tabs->activation_generation;
     }
     tabs->current = selected;
@@ -524,6 +621,7 @@ BOOL ExplorerTabsHandleCommand(ExplorerTabs *tabs, int command_id)
     if (tabs->current < 0 || (unsigned)tabs->current >= tabs->count) return TRUE;
     unsigned index = (unsigned)tabs->current;
     invalidate_history_transaction(tabs);
+    invalidate_selection_transaction(tabs);
     if (tabs->count == 1) {
         ExplorerTabState *item = &tabs->items[index];
         ExplorerTabState previous = *item;

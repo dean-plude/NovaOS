@@ -26,3 +26,5 @@ finds `CFE_PROTECTED` on it, gets `EN_PROTECTED` for a key typed inside
 it and for `EM_REPLACESEL` over it with the range and message, and checks
 that the parent's nonzero answer refuses both, that typing beside it asks
 nothing, and that an answer of zero lets the change through.
+
+[Tables' rows](2026-12-03-rich-edit-table-rows.md) came next.

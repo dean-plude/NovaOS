@@ -20,7 +20,8 @@
  * list numbering are passed over (pictures, objects, the style sheet,
  * document information, headers and footers, a field's instructions: its
  * result is read, a HYPERLINK field's as a link, CFE_LINK).  \line, \page, \sect and \row end a paragraph, as the
- * text has no line break of its own; \cell is a tab.  A final \par that
+ * text has no line break of its own; \cell is a tab, and a table's row
+ * is a paragraph with a tab stop where each of its cells starts (\cellx).  A final \par that
  * ends the text is the text's own final paragraph mark, as Rich Edit's.
  */
 #include "tsint.h"
@@ -80,6 +81,10 @@ typedef struct {
     char inst[12];            /* a field's instruction's first word (HYPERLINK: its result is a link) */
     int ninst;
     BOOL instdone;
+    LONG cellx[MAX_TAB_STOPS]; /* the row's cells' right edges (\cellx, twips), */
+    int ncellx;
+    LONG trgaph;              /* ... and the room inside each cell's edge (\trgaph) */
+    LONG lastcell;            /* where the text ended after the last \cell's tab */
     PARAFORMAT2 final;        /* the paragraph format in force at the end */
     BOOL ok;
 } RP;
@@ -295,6 +300,35 @@ static void tab(GRP *g, LONG pos, LONG bits)
     g->tabbits = 0;
 }
 
+/* A table's row ends (\row): its cells, each ended by \cell's tab, are a
+ * paragraph whose tab stops are where the cells start (the edge of the
+ * cell before, \cellx, and the room inside it, \trgaph), so the columns
+ * line up as Rich Edit's table would show them; the last cell's tab goes */
+static void row(RP *p)
+{
+    GRP *g = G(p);
+    PARAFORMAT2 keep = g->pf;
+    int i, n = 0;
+    flush(p);
+    if (p->skip > 0 || g->dest != D_TEXT) { emit(p, L'\r'); return; }
+    if (p->lastcell && p->lastcell == p->len && p->out[p->len - 1] == L'\t') {
+        p->len--;
+        while (p->nruns && p->runs[p->nruns - 1].at > p->len) p->nruns--;
+    }
+    if (p->ncellx > 1) {
+        g->pf.pf.dwMask |= PFM_TABSTOPS;
+        for (i = 0; i < p->ncellx - 1; i++) {
+            LONG at = p->cellx[i] + p->trgaph;
+            if (at > 0 && (!n || at > (g->pf.pf.rgxTabs[n - 1] & 0x00ffffff))) g->pf.pf.rgxTabs[n++] = at & 0x00ffffff;
+        }
+        g->pf.pf.cTabCount = (SHORT)n;
+        if (!n) g->pf.pf.dwMask &= ~PFM_TABSTOPS;
+    }
+    emit(p, L'\r');
+    g->pf = keep;
+    p->lastcell = 0;
+}
+
 static BOOL is(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
 
 /* the destinations passed over (their text is not the document's) */
@@ -371,8 +405,13 @@ static void word(RP *p, const char *w, BOOL has, LONG arg, BOOL star)
     if (is(w, "deff") && has) { p->deff = (int)arg; if (p->depth <= 1) g->font = (int)arg; return; }
     if (is(w, "uc") && has) { g->uc = arg < 0 ? 0 : (int)arg; return; }
     /* special characters */
-    if (is(w, "par") || is(w, "line") || is(w, "page") || is(w, "sect") || is(w, "row")) { emit(p, L'\r'); return; }
-    if (is(w, "tab") || is(w, "cell")) { emit(p, L'\t'); return; }
+    if (is(w, "row") || is(w, "nestrow")) { row(p); return; }
+    if (is(w, "par") || is(w, "line") || is(w, "page") || is(w, "sect")) { emit(p, L'\r'); return; }
+    if (is(w, "cell") || is(w, "nestcell")) { emit(p, L'\t'); p->lastcell = p->len; return; }
+    if (is(w, "tab")) { emit(p, L'\t'); return; }
+    if (is(w, "trowd")) { p->ncellx = 0; p->trgaph = 0; return; }
+    if (is(w, "cellx") && has) { if (p->ncellx < MAX_TAB_STOPS) p->cellx[p->ncellx++] = arg; return; }
+    if (is(w, "trgaph") && has) { p->trgaph = arg > 0 ? arg : 0; return; }
     if (is(w, "emdash")) { emit(p, 0x2014); return; }
     if (is(w, "endash")) { emit(p, 0x2013); return; }
     if (is(w, "emspace")) { emit(p, 0x2003); return; }

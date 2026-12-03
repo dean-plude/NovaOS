@@ -11,7 +11,8 @@
  *
  * Rich Edit: msftedit.dll's RICHEDIT50W and riched20.dll's RichEdit20W
  * and RichEdit20A take RTF by EM_STREAMIN, EM_SETTEXTEX and WM_SETTEXT
- * (paragraphs, tabs, \'hh, \u, skipped tables and {\*...} groups), and
+ * (paragraphs, tabs, \'hh, \u, tables' rows as tabbed paragraphs and
+ * {\*...} groups), and
  * answer EM_GETTEXTEX, EM_GETTEXTLENGTHEX, EM_EXSETSEL/EM_EXGETSEL,
  * EM_GETTEXTRANGE, EM_FINDTEXTEXW and EM_STREAMOUT.  The Rich Edit
  * window draws with the font WM_SETFONT gave it, into the DC that comes
@@ -485,6 +486,24 @@ static void rich_window(void)
     SendMessageW(h, WM_CHAR, 'Y', 0);
     GetWindowTextW(h, got, 64);
     CHECK("Rich Edit window: a parent that answers 0 lets it change", rich_protects == 3 && !wcscmp(got, L"Name: Y exdit"));
+
+    /* a table: each row a paragraph, its cells at tab stops where they start */
+    SetWindowTextW(h, L"{\\rtf1 \\trowd\\trgaph108\\trleft-108\\cellx2000\\cellx4500\\cellx7000"
+                      L"\\pard\\intbl Name\\cell Size\\cell Date\\cell\\row"
+                      L"\\pard\\intbl a.txt\\cell 3 KB\\cell today\\cell"
+                      L"{\\trowd\\trgaph108\\trleft-108\\cellx2000\\cellx4500\\cellx7000\\row}\\pard After}");
+    WCHAR cells[32] = L"";
+    TEXTRANGEW tr = { { 0, 14 }, cells };
+    SendMessageW(h, EM_GETTEXTRANGE, 0, (LPARAM)&tr);
+    CHECK("Rich Edit window: a table's row is its cells, a tab between them", !wcscmp(cells, L"Name\tSize\tDate"));
+    if (wcscmp(cells, L"Name\tSize\tDate")) printf("  first row: %ls\n", cells);
+    struct { UINT cbSize; DWORD dwMask; WORD wNumbering, wEffects; LONG dxStartIndent, dxRightIndent, dxOffset;
+             WORD wAlignment; SHORT cTabCount; LONG rgxTabs[32]; } pf = { sizeof pf };
+    SendMessageW(h, EM_SETSEL, 16, 16);
+    SendMessageW(h, WM_USER + 61 /* EM_GETPARAFORMAT */, 0, (LPARAM)&pf);
+    CHECK("Rich Edit window: ... with a tab stop where each cell starts",
+          pf.cTabCount == 2 && (pf.rgxTabs[0] & 0xffffff) == 2108 && (pf.rgxTabs[1] & 0xffffff) == 4608);
+    if (pf.cTabCount != 2) printf("  %d tab stops\n", pf.cTabCount);
     DestroyWindow(top);
 }
 

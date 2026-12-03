@@ -210,6 +210,10 @@ void       UmTrayEvent(int slot, UINT32 mouse, int x, int y);
 typedef struct { int slot; UINT32 seq, flags; const char *title, *text; const UINT32 *px; int size; } UmBalloonView;
 bool       UmTrayBalloon(UmBalloonView *v);
 void       UmTrayBalloonEnd(UINT32 seq);
+/* jump list tasks (ICustomDestinationList) of a window's process */
+struct WND;
+typedef struct { const char *title, *path, *args; } UmJumpView;
+int        UmJumpTasks(struct WND *w, UmJumpView *out, int max, UINT32 *seq);
 
 /* -----------------------------------------------------------------------
  * Hooks for the architecture code (interrupts disabled)

@@ -16,3 +16,5 @@ showed nothing.
 
 `comtest` (core self-tests, 64- and 32-bit) puts an overlay icon on a
 window's button and takes it away.
+
+[Jump lists](2026-12-03-jump-lists.md) came next.

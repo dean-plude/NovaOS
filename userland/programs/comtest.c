@@ -1,6 +1,7 @@
 /* comtest.exe — COM and OLE Automation: activation through the registry, IDispatch, BSTR, VARIANT, SAFEARRAY */
 #include <windows.h>
 #include <oleauto.h>
+#include <winternl.h>
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
@@ -129,6 +130,104 @@ static void taskbar_tests(void)
         DestroyWindow(w);
     }
     ((RelFn)vt[2])(tb);
+}
+
+/* ---- jump lists: shell32's DestinationList and EnumerableObjectCollection
+ * (WPF programs with a JumpList stop at start without them); the tasks
+ * reach the kernel, whose dock menu lists them ---- */
+DEFINE_GUID(CLSID_DestinationList_T, 0x77F10CF0, 0x3DB5, 0x4966, 0xB5, 0x20, 0xB7, 0xC5, 0x4F, 0xD3, 0x5E, 0xD6);
+DEFINE_GUID(IID_ICustomDestinationList_T, 0x6332DEBF, 0x87B5, 0x4670, 0x90, 0xC0, 0x5E, 0x57, 0xB4, 0x08, 0xA4, 0x9E);
+DEFINE_GUID(CLSID_EnumerableObjectCollection_T, 0x2D3468C1, 0x36A7, 0x43B6, 0xAC, 0x24, 0xD3, 0xF0, 0x2F, 0xD9, 0x60, 0x7A);
+DEFINE_GUID(IID_IObjectCollection_T, 0x5632B1A4, 0xE38A, 0x400A, 0x92, 0x8A, 0xD4, 0xCD, 0x63, 0x23, 0x02, 0x95);
+DEFINE_GUID(IID_IObjectArray_T, 0x92CA9DCD, 0x5622, 0x4BBA, 0xA8, 0x05, 0x5E, 0x9F, 0x54, 0x1B, 0xD8, 0xC9);
+DEFINE_GUID(CLSID_ApplicationDocumentLists_T, 0x86BEC222, 0x30F2, 0x47E0, 0x9F, 0x25, 0x60, 0xD1, 0x1C, 0xD7, 0x5C, 0x28);
+DEFINE_GUID(IID_IApplicationDocumentLists_T, 0x3C594F9F, 0x9F30, 0x47A1, 0x97, 0x9A, 0xC9, 0xE8, 0x3D, 0x3D, 0x0A, 0x06);
+DEFINE_GUID(IID_IPropertyStore_T, 0x886D8EEB, 0x8CF2, 0x4446, 0x8D, 0x02, 0xCD, 0xBA, 0x1D, 0xBD, 0xCF, 0x99);
+typedef struct { GUID fmtid; DWORD pid; } PKey;
+typedef struct { WORD vt, r1, r2, r3; ULONG_PTR v, v2; } PVar;
+static const PKey PK_Title = { { 0xF29F85E0, 0x4FF9, 0x1068, { 0xAB, 0x91, 0x08, 0x00, 0x2B, 0x27, 0xB3, 0xD9 } }, 2 };
+static const PKey PK_Separator = { { 0x9F4C2855, 0x9F79, 0x4B39, { 0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3 } }, 6 };
+typedef HRESULT (STDMETHODCALLTYPE *SetValFn)(void *, const PKey *, const PVar *);
+typedef HRESULT (STDMETHODCALLTYPE *CountFn)(void *, UINT *);
+typedef HRESULT (STDMETHODCALLTYPE *AtFn)(void *, UINT, REFIID, void **);
+typedef HRESULT (STDMETHODCALLTYPE *ObjFn)(void *, void *);
+typedef HRESULT (STDMETHODCALLTYPE *IdxFn)(void *, UINT);
+typedef HRESULT (STDMETHODCALLTYPE *BeginFn)(void *, UINT *, REFIID, void **);
+typedef HRESULT (STDMETHODCALLTYPE *CatFn)(void *, LPCWSTR, void *);
+typedef HRESULT (STDMETHODCALLTYPE *KnownFn)(void *, int);
+typedef HRESULT (STDMETHODCALLTYPE *GetListFn)(void *, int, UINT, REFIID, void **);
+enum { OA_COUNT = 3, OA_AT, OC_ADD, OC_ADDFROM, OC_REMOVEAT, OC_CLEAR,
+       DL_SETAPPID = 3, DL_BEGIN, DL_APPENDCAT, DL_APPENDKNOWN, DL_ADDTASKS, DL_COMMIT, DL_REMOVED, DL_DELETE, DL_ABORT };
+
+/* a task: a shortcut to this program, @title as its System.Title (NULL: a
+ * separator) */
+static void *jump_task(const WCHAR *title, const WCHAR *args)
+{
+    void *sl = 0, *ps = 0;
+    if (CoCreateInstance(&CLSID_ShellLink_T, 0, CLSCTX_INPROC_SERVER, &IID_IShellLinkW_T, &sl) != S_OK) return 0;
+    WCHAR exe[MAX_PATH];
+    GetModuleFileNameW(0, exe, MAX_PATH);
+    ((SetStrFn)VT(sl)[SL_SETPATH])(sl, exe);
+    ((SetStrFn)VT(sl)[SL_SETARGS])(sl, args);
+    if (((QiFn)VT(sl)[0])(sl, &IID_IPropertyStore_T, &ps) == S_OK && ps) {
+        PVar v = { 0 };
+        if (title) { v.vt = 31; v.v = (ULONG_PTR)title; ((SetValFn)VT(ps)[6])(ps, &PK_Title, &v); }
+        else { v.vt = 11; v.v = (USHORT)0xFFFF; ((SetValFn)VT(ps)[6])(ps, &PK_Separator, &v); }
+        ((RelFn)VT(ps)[2])(ps);
+    }
+    return sl;
+}
+
+static void jumplist_tests(void)
+{
+    void *dl = 0, *col = 0, *removed = 0;
+    CHECK("DestinationList", CoCreateInstance(&CLSID_DestinationList_T, 0, CLSCTX_INPROC_SERVER, &IID_ICustomDestinationList_T, &dl) == S_OK && dl);
+    CHECK("EnumerableObjectCollection", CoCreateInstance(&CLSID_EnumerableObjectCollection_T, 0, CLSCTX_INPROC_SERVER, &IID_IObjectCollection_T, &col) == S_OK && col);
+    if (!dl || !col) return;
+    UINT slots = 0, n = 99;
+    CHECK("ICustomDestinationList::SetAppID", ((SetStrFn)VT(dl)[DL_SETAPPID])(dl, L"NovaOS.ComTest") == S_OK);
+    CHECK("BeginList", ((BeginFn)VT(dl)[DL_BEGIN])(dl, &slots, &IID_IObjectArray_T, &removed) == S_OK && slots > 0 && removed &&
+                       ((CountFn)VT(removed)[OA_COUNT])(removed, &n) == S_OK && n == 0);
+    if (removed) ((RelFn)VT(removed)[2])(removed);
+    void *t1 = jump_task(L"Say hello", L"/jump hello"), *t2 = jump_task(NULL, L""), *t3 = jump_task(L"Say goodbye", L"/jump bye");
+    CHECK("jump list tasks", t1 && t2 && t3);
+    if (!t1 || !t2 || !t3) return;
+    ((ObjFn)VT(col)[OC_ADD])(col, t1);
+    ((ObjFn)VT(col)[OC_ADD])(col, t2);
+    ((ObjFn)VT(col)[OC_ADD])(col, t3);
+    n = 0;
+    void *back = 0;
+    CHECK("IObjectCollection holds them", ((CountFn)VT(col)[OA_COUNT])(col, &n) == S_OK && n == 3 &&
+          ((AtFn)VT(col)[OA_AT])(col, 2, &IID_IShellLinkW_T, &back) == S_OK && back == t3);
+    if (back) ((RelFn)VT(back)[2])(back);
+    CHECK("IObjectCollection::RemoveObjectAt past the end", ((IdxFn)VT(col)[OC_REMOVEAT])(col, 3) == E_INVALIDARG);
+    CHECK("AppendCategory", ((CatFn)VT(dl)[DL_APPENDCAT])(dl, L"Recent", col) == S_OK);
+    CHECK("AppendKnownCategory", ((KnownFn)VT(dl)[DL_APPENDKNOWN])(dl, 2) == S_OK);
+    CHECK("AddUserTasks", ((ObjFn)VT(dl)[DL_ADDTASKS])(dl, col) == S_OK);
+    CHECK("CommitList gives the dock its tasks (not the separator)", ((Tb0)VT(dl)[DL_COMMIT])(dl) == S_OK &&
+          NtNovaGuiCtl(0, 42, 1, NULL) == 2);
+    CHECK("IObjectCollection::Clear", ((Tb0)VT(col)[OC_CLEAR])(col) == S_OK && ((CountFn)VT(col)[OA_COUNT])(col, &n) == S_OK && n == 0);
+    CHECK("DeleteList takes them away", ((SetStrFn)VT(dl)[DL_DELETE])(dl, NULL) == S_OK && NtNovaGuiCtl(0, 42, 1, NULL) == 0);
+    ((ObjFn)VT(col)[OC_ADD])(col, t1);
+    ((BeginFn)VT(dl)[DL_BEGIN])(dl, &slots, &IID_IObjectArray_T, &removed);
+    if (removed) ((RelFn)VT(removed)[2])(removed);
+    ((ObjFn)VT(dl)[DL_ADDTASKS])(dl, col);
+    CHECK("AbortList keeps the list as it was", ((Tb0)VT(dl)[DL_ABORT])(dl) == S_OK && NtNovaGuiCtl(0, 42, 1, NULL) == 0);
+    ((ObjFn)VT(dl)[DL_ADDTASKS])(dl, col);
+    CHECK("a list of one task", ((Tb0)VT(dl)[DL_COMMIT])(dl) == S_OK && NtNovaGuiCtl(0, 42, 1, NULL) == 1);
+    ((RelFn)VT(t1)[2])(t1); ((RelFn)VT(t2)[2])(t2); ((RelFn)VT(t3)[2])(t3);
+    ((RelFn)VT(col)[2])(col);
+    ((RelFn)VT(dl)[2])(dl);
+
+    void *docs = 0, *list = 0;
+    CHECK("ApplicationDocumentLists", CoCreateInstance(&CLSID_ApplicationDocumentLists_T, 0, CLSCTX_INPROC_SERVER, &IID_IApplicationDocumentLists_T, &docs) == S_OK && docs);
+    if (docs) {
+        n = 99;
+        CHECK("IApplicationDocumentLists::GetList (none yet)", ((GetListFn)VT(docs)[4])(docs, 0, 10, &IID_IObjectArray_T, &list) == S_OK && list &&
+              ((CountFn)VT(list)[OA_COUNT])(list, &n) == S_OK && n == 0);
+        if (list) ((RelFn)VT(list)[2])(list);
+        ((RelFn)VT(docs)[2])(docs);
+    }
 }
 
 static void shortcut_tests(void)
@@ -343,6 +442,7 @@ int main(void)
 
     shortcut_tests();
     taskbar_tests();
+    jumplist_tests();
     CoUninitialize();
     printf("comtest: %d passed, %d failed\n", pass, fail);
     return fail != 0;

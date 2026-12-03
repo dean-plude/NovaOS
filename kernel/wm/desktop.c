@@ -393,18 +393,19 @@ typedef enum {
     MA_NONE, MA_OPEN_ICON, MA_EXPLORER_AT, MA_TERMINAL_AT, MA_SETTINGS_PAGE, MA_APP,
     MA_CLOSE_APP, MA_WIN_CLOSE, MA_WIN_MIN, MA_WIN_MAX, MA_WIN_RESTORE, MA_WIN_SNAP_L,
     MA_WIN_SNAP_R, MA_SHOW_DESKTOP, MA_THEME_NEXT, MA_SLEEP, MA_RESTART, MA_SHUTDOWN,
-    MA_LOCK, MA_SIGN_OUT, MA_SWITCH_USER,
+    MA_LOCK, MA_SIGN_OUT, MA_SWITCH_USER, MA_JUMP,
 } MenuAct;
 
 typedef struct {
     char    label[40];
     MenuAct act;
     int     arg;
+    int     arg2;              /* MA_JUMP: the task's number | the list's seq << 4 */
     char    path[RAMFS_PATH_MAX];
     bool    sep;               /* separator line above */
 } MenuItem;
 
-#define MENU_MAX   10
+#define MENU_MAX   16
 #define MENU_W     232
 #define MENU_ROW   32
 static struct {
@@ -425,6 +426,7 @@ static void menu_add(const char *label, MenuAct act, int arg, const char *path, 
     m->label[sizeof(m->label) - 1] = '\0';
     m->act = act;
     m->arg = arg;
+    m->arg2 = 0;
     m->path[0] = '\0';
     if (path) { strncpy(m->path, path, sizeof(m->path) - 1); m->path[sizeof(m->path) - 1] = '\0'; }
     m->sep = sep;
@@ -562,6 +564,7 @@ static void power_poll(void)
     }
 }
 
+static void run_jump_task(int id, int arg2);
 static void run_menu_item(const MenuItem *m)
 {
     WND *w = (m->act >= MA_WIN_CLOSE && m->act <= MA_WIN_SNAP_R) ? WmWindowById(m->arg) : NULL;
@@ -589,6 +592,7 @@ static void run_menu_item(const MenuItem *m)
     case MA_LOCK:           LogonLock(); break;
     case MA_SIGN_OUT:       LogonSignOut(um_session_rid()); break;
     case MA_SWITCH_USER:    LogonSwitchTo((UINT32)m->arg); break;
+    case MA_JUMP:           run_jump_task(m->arg, m->arg2); break;
     default: break;
     }
 }
@@ -1913,9 +1917,10 @@ static void menu_for_desktop(int x, int y)
     menu_add("Display settings", MA_SETTINGS_PAGE, SETTINGS_DISPLAY, NULL, false);
 }
 
-static void menu_for_window(WND *w, int x, int y)
+/* @w's own items (Restore ... Close), with a line above them if @sep */
+static void menu_window_items(WND *w, bool sep)
 {
-    menu_begin(x, y);
+    int first = g_menu.n;
     bool tiled = w->maximized || w->snapped;
     bool can_tile = (w->style & WS_MINMAXBTN) && !w->fixed_size;
     if (can_tile) {
@@ -1926,6 +1931,49 @@ static void menu_for_window(WND *w, int x, int y)
     }
     if (w->style & WS_MINMAXBTN) menu_add("Minimize", MA_WIN_MIN, w->id, NULL, false);
     menu_add("Close", MA_WIN_CLOSE, w->id, NULL, can_tile || (w->style & WS_MINMAXBTN));
+    if (sep && g_menu.n > first) g_menu.it[first].sep = true;
+}
+
+static void menu_for_window(WND *w, int x, int y)
+{
+    menu_begin(x, y);
+    menu_window_items(w, false);
+}
+
+/* The dock's menu for window @w: its program's jump list tasks
+ * (ICustomDestinationList::AddUserTasks), then the window's own items */
+#define JUMP_SHOWN 8
+static void menu_for_task(WND *w, int x, int y)
+{
+    menu_begin(x, y);
+    UmJumpView v[JUMP_SHOWN];
+    UINT32 seq = 0;
+    int n = UmJumpTasks(w, v, JUMP_SHOWN, &seq);
+    for (int i = 0; i < n; i++) {
+        char label[40];
+        fit_text(v[i].title[0] ? v[i].title : v[i].path, MENU_W - 32, label, sizeof(label), false);
+        menu_add(label, MA_JUMP, w->id, NULL, false);
+        g_menu.it[g_menu.n - 1].arg2 = i | (int)(seq << 4);
+    }
+    menu_window_items(w, n > 0);
+}
+
+/* Run task @arg2 of window @id's jump list, if the list is still the one
+ * the menu showed */
+static void run_jump_task(int id, int arg2)
+{
+    WND *w = WmWindowById(id);
+    UmJumpView v[JUMP_SHOWN];
+    UINT32 seq = 0;
+    int n = w ? UmJumpTasks(w, v, JUMP_SHOWN, &seq) : 0;
+    int i = arg2 & 15;
+    if (i >= n || (int)(seq << 4) != (arg2 & ~15)) return;
+    RamNode *exe = RamfsResolve(NULL, v[i].path);
+    if (!exe || exe->dir) { kprintf("[DOCK] jump task %s: no program %s\n", v[i].title, v[i].path); return; }
+    char cmd[RAMFS_PATH_MAX + 260];
+    ksnprintf(cmd, sizeof(cmd), "\"%s\"%s%s", v[i].path, v[i].args[0] ? " " : "", v[i].args);
+    kprintf("[DOCK] jump task %s: %s\n", v[i].title, cmd);
+    AppRunProgram(exe, cmd);
 }
 
 static void menu_for_dock(const Hot *h, int x, int y)
@@ -1940,7 +1988,7 @@ static void menu_for_dock(const Hot *h, int x, int y)
         if (w) menu_add("Close window", MA_CLOSE_APP, h->arg, NULL, true);
     } else if (h->kind == ACT_TASK) {
         WND *w = WmWindowById(h->arg);
-        if (w) menu_for_window(w, x, y);
+        if (w) menu_for_task(w, x, y);
     } else if (h->kind == ACT_START) {
         menu_begin(x, y);
         menu_add("Terminal", MA_APP, APP_TERMINAL, NULL, false);

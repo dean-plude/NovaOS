@@ -1339,6 +1339,14 @@ static UINT64 sys_gui_killtimer(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
  *                 its time runs out, sending NIN_BALLOON* the same way; no
  *                 text takes it away.  1: done */
 #define CTL_TRAY           41
+/*  42 JUMP        hwnd 0.  arg 0: ptr -> { count, 0, 0, 0, then count (at
+ *                 most JUMP_TASKS) of { UTF-16 title[48], path[260],
+ *                 arguments[256] } }: the process's jump list tasks
+ *                 (ICustomDestinationList::AddUserTasks and CommitList),
+ *                 which the dock's menu for its windows shows and runs;
+ *                 count 0 takes them away.  1: done.  arg 1: the number it
+ *                 has */
+#define CTL_JUMP           42
 /* Windows of different processes working together, as one HWND does in
  * every process on Windows (WebView2: its host parents the browser
  * process's window in its own and sizes it; Chromium's GPU process draws
@@ -2496,6 +2504,104 @@ void UmTrayEvent(int slot, UINT32 mouse, int x, int y)
     if (g) enqueue(g, WM_NOVA_TRAY, t->uid, mouse, x, y);
 }
 
+/* Jump lists (CTL_JUMP): each process's tasks, which the dock's menu for
+ * any of its windows lists above the window's own items */
+#define JUMP_TASKS 8
+#define GUI_JUMP   16                    /* processes with a jump list */
+typedef struct {
+    UINT16 title[48];
+    UINT16 path[260];
+    UINT16 args[256];
+} JumpTaskIn;
+typedef struct {
+    UINT32 count, reserved[3];
+    JumpTaskIn t[JUMP_TASKS];
+} JumpIn;
+typedef struct {
+    UmProcess *proc;
+    UINT32     seq;
+    int        n;
+    struct { char title[48], path[260], args[256]; } t[JUMP_TASKS];
+} GuiJump;
+static GuiJump *g_jump[GUI_JUMP];        /* (under DesktopLock) */
+static UINT32   g_jump_seq;
+
+static int jump_slot(UmProcess *p)
+{
+    for (int i = 0; i < GUI_JUMP; i++) if (g_jump[i] && g_jump[i]->proc == p) return i;
+    return -1;
+}
+/* (under DesktopLock) */
+static void jump_free(UmProcess *p)
+{
+    int i = jump_slot(p);
+    if (i >= 0) { kfree(g_jump[i]); g_jump[i] = NULL; }
+}
+
+static UINT64 jump_ctl(UmProcess *p, UINT64 op, UINT64 ptr)
+{
+    if (op == 1) {
+        DesktopLock();
+        int i = jump_slot(p);
+        UINT64 n = i >= 0 ? (UINT64)g_jump[i]->n : 0;
+        DesktopUnlock();
+        return n;
+    }
+    if (op != 0) return 0;
+    UINT32 count;
+    if (!NT_SUCCESS(CopyFromUser(&count, (const void *)(uintptr_t)ptr, sizeof(count)))) return 0;
+    if (count > JUMP_TASKS) count = JUMP_TASKS;
+    JumpIn *in = NULL;
+    GuiJump *j = NULL;
+    if (count) {
+        in = kmalloc(sizeof(JumpIn));
+        j = kmalloc(sizeof(GuiJump));
+        if (!in || !j || !NT_SUCCESS(CopyFromUser(in, (const void *)(uintptr_t)ptr,
+                                                  sizeof(UINT32) * 4 + count * sizeof(JumpTaskIn)))) {
+            kfree(in); kfree(j);
+            return 0;
+        }
+        j->proc = p;
+        j->n = 0;
+        for (UINT32 k = 0; k < count; k++) {
+            int d = j->n;
+            tray_text(j->t[d].path, sizeof(j->t[d].path), in->t[k].path, 260, false);
+            if (!j->t[d].path[0]) continue;                 /* (a task runs a program) */
+            tray_text(j->t[d].title, sizeof(j->t[d].title), in->t[k].title, 48, false);
+            tray_text(j->t[d].args, sizeof(j->t[d].args), in->t[k].args, 256, false);
+            j->n++;
+        }
+        kfree(in);
+        if (!j->n) { kfree(j); j = NULL; }
+    }
+    DesktopLock();
+    jump_free(p);
+    int slot = -1;
+    for (int i = 0; j && i < GUI_JUMP && slot < 0; i++) if (!g_jump[i]) slot = i;
+    if (j && slot < 0) { kfree(j); j = NULL; }             /* (full: none) */
+    if (j) { j->seq = ++g_jump_seq; g_jump[slot] = j; }
+    DesktopUnlock();
+    if (j) kprintf("[UM] %s (PID %u): a jump list of %d task%s\n", p->name, p->pid, j->n, j->n == 1 ? "" : "s");
+    return count && !j ? 0 : 1;
+}
+
+/* The jump list tasks of window @w's process (under DesktopLock; the
+ * strings stay while it is held), at most @max; *@seq changes whenever the
+ * list does */
+int UmJumpTasks(struct WND *w, UmJumpView *out, int max, UINT32 *seq)
+{
+    UmProcess *p = NULL;
+    for (int i = 0; w && i < GUI_MAX_WINDOWS && !p; i++)
+        if (g_win[i].used && g_win[i].wnd == w) p = g_win[i].proc;
+    int s = p ? jump_slot(p) : -1;
+    if (s < 0) return 0;
+    GuiJump *j = g_jump[s];
+    int n = 0;
+    for (; n < j->n && n < max; n++) out[n] = (UmJumpView){ j->t[n].title, j->t[n].path, j->t[n].args };
+    if (seq) *seq = j->seq;
+    return n;
+}
+
 /* CTL_HOTKEY: RegisterHotKey and UnregisterHotKey for window @h */
 static UINT64 hotkey_ctl(UmProcess *p, UINT64 h, UINT64 arg, UINT64 ptr)
 {
@@ -2605,6 +2711,7 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     }
     if (a2 == CTL_HOTKEY) return hotkey_ctl(p, a1, a3, a4);
     if (a2 == CTL_TRAY) return tray_ctl(p, a1, a3, a4);
+    if (a2 == CTL_JUMP) return jump_ctl(p, a3, a4);
     if (a2 == CTL_FREEZE) {
         UINT64 r = 0;
         DesktopLock();
@@ -3000,6 +3107,9 @@ void um_gui_process_gone(UmProcess *p)
     for (int i = GUI_TAG_MIN; i < GUI_TAGS; i++) if (g_tag_proc[i] == p) g_tag_proc[i] = NULL;
     spin_unlock_irqrestore(&g_gui_lock, ts);
     for (int i = 0; i < GUI_TRAY; i++) if (g_tray[i].used && g_tray[i].proc == p) tray_free(&g_tray[i]);   /* its tray icons */
+    DesktopLock();
+    jump_free(p);                             /* its jump list */
+    DesktopUnlock();
     WmInvalidate();
     TabletOwnerGone(p);                       /* its synthetic pens */
     if (p->cursor) {                          /* no window shows its pointer now */

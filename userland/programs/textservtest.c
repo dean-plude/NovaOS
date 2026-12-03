@@ -2496,6 +2496,93 @@ static void positions(HDC dc)
     ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT, host.bits);
 }
 
+/* ---- hidden text (XAML text input, part 19) ------------------------------ */
+static void hiddentext(HDC dc)
+{
+    static const IID iid_doc2_ = NOVA_IID_ITextDocument2;
+    static const IID iid_wdoc = {0x1149d57d, 0x86a6, 0x59dd, {0x88, 0xd9, 0x19, 0x6f, 0x27, 0xbc, 0x5c, 0x85}};
+    DWORD bits = host.bits;
+    ITextDocument2 *d = 0;
+    ITextRange2 *r = 0;
+    IUnknown *font = 0, *doc = 0, *wr = 0, *wcf = 0;
+    WCHAR buf[16];
+    GETTEXTEX gt = {sizeof(buf), GT_NOHIDDENTEXT, 1200, 0, 0};
+    LONG wx, end, v = 0;
+    INT32 h = -1;
+
+    host.bits |= TXTBIT_RICHTEXT;
+    ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT, host.bits);
+    msg(WM_SETTEXT, 0, (LPARAM)L"xmmmx");
+    wx = x_at(1) - x_at(0);
+    end = x_at(5);
+    check("EM_GETCHARFORMAT: CFM_HIDDEN, shown", (format_of(0, 5).cf.dwMask & CFM_HIDDEN) && !(format_of(0, 5).cf.dwEffects & CFE_HIDDEN));
+    check("EM_SETCHARFORMAT(CFM_HIDDEN) on the m's", set_format(1, 4, CFM_HIDDEN, CFE_HIDDEN, 0) != 0);
+    check("EM_GETCHARFORMAT gives CFE_HIDDEN", (format_of(1, 4).cf.dwMask & CFM_HIDDEN) && (format_of(1, 4).cf.dwEffects & CFE_HIDDEN));
+    check("... undefined over text that differs", !(format_of(0, 5).cf.dwMask & CFM_HIDDEN));
+    check("... no width: the second x straight after the first",
+          x_at(2) == x_at(1) && x_at(4) == x_at(1) && x_at(5) - x_at(4) == wx && x_at(5) < end);
+    check("WM_GETTEXT still gives it", text_is(L"xmmmx"));
+    check("EM_GETTEXTEX GT_NOHIDDENTEXT leaves it out", msg(EM_GETTEXTEX, (WPARAM)&gt, (LPARAM)buf) == 2 && wcscmp(buf, L"xx") == 0);
+    set_sel(0, 0);
+    draw(dc);
+    check("... not drawn: the two x's, nothing after them",
+          dark_cols(x_at(0), x_at(1), BH) > 0 && dark_cols(x_at(4), x_at(5), BH) > 0 && dark_cols(x_at(5) + 1, end + 8, BH) == 0);
+    set_sel(1, 1);
+    key(VK_RIGHT);
+    check("Right from before it: past it and the x after it", get_sel().cpMin == 5 && get_sel().cpMax == 5);
+    key(VK_LEFT);
+    check("Left: back before it", get_sel().cpMin == 1 && get_sel().cpMax == 1);
+    key(VK_LEFT);
+    key(VK_RIGHT);
+    check("Left, Right: before it again", get_sel().cpMin == 1);
+    key(VK_DELETE);
+    check("Delete: the x after it goes, it stays, the caret before it", text_is(L"xmmm") && get_sel().cpMin == 1 && get_sel().cpMax == 1);
+    ctrl_key('Z');
+    check("Ctrl+Z: the x back", text_is(L"xmmmx"));
+    set_sel(1, 1);
+    type(L"y");
+    check("typing before it: shown", text_is(L"xymmmx") && !(format_of(1, 2).cf.dwEffects & CFE_HIDDEN) && x_at(2) > x_at(1));
+    ctrl_key('Z');
+    /* the Text Object Model's: ITextFont's Get/SetHidden */
+    ts->lpVtbl->QueryInterface(ts, &iid_doc2_, (void **)&d);
+    if (d) d->lpVtbl->Range2(d, 1, 4, &r);
+    if (r) r->lpVtbl->GetFont(r, (void **)&font);
+    if (font) {
+        FSLOT(font, 19, HRESULT (STDMETHODCALLTYPE *)(void *, LONG *))(font, &v);      /* GetHidden */
+        check("ITextFont.GetHidden: tomTrue", v == tomTrue);
+        FSLOT(font, 20, HRESULT (STDMETHODCALLTYPE *)(void *, LONG))(font, tomFalse);   /* SetHidden */
+        check("ITextFont.SetHidden(tomFalse): shown again", x_at(4) > x_at(1) && x_at(5) == end);
+        FSLOT(font, 20, HRESULT (STDMETHODCALLTYPE *)(void *, LONG))(font, tomToggle);
+        FSLOT(font, 19, HRESULT (STDMETHODCALLTYPE *)(void *, LONG *))(font, &v);
+        check("... tomToggle: hidden again", v == tomTrue && x_at(4) == x_at(1));
+        r->lpVtbl->SetRange(r, 0, 4);
+        FSLOT(font, 19, HRESULT (STDMETHODCALLTYPE *)(void *, LONG *))(font, &v);
+        check("... live: over text that differs, tomUndefined", v == tomUndefined);
+        font->lpVtbl->Release(font);
+    } else check("ITextRange.GetFont", 0);
+    if (r) r->lpVtbl->Release(r);
+    if (d) d->lpVtbl->Release(d);
+    /* the Windows Runtime's: CharacterFormat.Hidden */
+    ts->lpVtbl->QueryInterface(ts, &iid_wdoc, (void **)&doc);
+    if (doc) WSLOT(doc, 17, HRESULT (STDMETHODCALLTYPE *)(void *, INT32, INT32, void **))(doc, 1, 4, (void **)&wr);
+    if (wr) WSLOT(wr, 2, HRESULT (STDMETHODCALLTYPE *)(void *, void **))(wr, (void **)&wcf);   /* get_CharacterFormat */
+    if (wcf) {
+        WSLOT(wcf, 12, HRESULT (STDMETHODCALLTYPE *)(void *, INT32 *))(wcf, &h);     /* get_Hidden */
+        check("ITextCharacterFormat.Hidden: On", h == 1);
+        WSLOT(wcf, 13, HRESULT (STDMETHODCALLTYPE *)(void *, INT32))(wcf, 0);        /* put_Hidden(Off) */
+        WSLOT(wcf, 12, HRESULT (STDMETHODCALLTYPE *)(void *, INT32 *))(wcf, &h);
+        check("... Off: shown", h == 0 && x_at(5) == end);
+        wcf->lpVtbl->Release(wcf);
+    } else check("ITextRange.CharacterFormat", 0);
+    if (wr) wr->lpVtbl->Release(wr);
+    if (doc) doc->lpVtbl->Release(doc);
+    set_format(1, 4, CFM_HIDDEN, CFE_HIDDEN, 0);
+    host.bits = bits;
+    ts->lpVtbl->OnTxPropertyBitsChange(ts, TXTBIT_RICHTEXT, host.bits);
+    check("plain text: none hidden", x_at(5) == end);
+    msg(WM_SETTEXT, 0, (LPARAM)L"");
+}
+
 /* ---- lists (XAML text input, part 15) ----------------------------------- */
 #define LISTALL (PFM_NUMBERING | PFM_NUMBERINGSTART | PFM_NUMBERINGSTYLE | PFM_NUMBERINGTAB)
 static LRESULT set_list(WPARAM wp, DWORD mask, WORD type, WORD start, WORD style, WORD tab)
@@ -2711,6 +2798,7 @@ int main(void)
     scripts(dc);
     caps(dc);
     positions(dc);
+    hiddentext(dc);
     drawd2d(dc);
     others();
 

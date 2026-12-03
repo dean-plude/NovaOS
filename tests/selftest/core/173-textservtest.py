@@ -27,6 +27,8 @@
 # raised or lowered text and character spacing (EM_SETCHARFORMAT CFM_OFFSET/CFM_SPACING, drawn above and below
 # the baseline, room after a character, TOM ITextFont Get/SetPosition and Get/SetSpacing, ITextCharacterFormat's
 # Position and Spacing);
+# hidden text (EM_SETCHARFORMAT CFM_HIDDEN, no width and not drawn, the arrows stepping over it, Delete beside it,
+# EM_GETTEXTEX GT_NOHIDDENTEXT, TOM ITextFont Get/SetHidden, ITextCharacterFormat's Hidden);
 # 32-bit too, where the text services' methods are thiscall
 DOC = ('`textservtest` (the windowless Rich Edit XAML\'s text boxes host: `WinUIEdit.dll`\'s '
        '`CreateTextServices` and IIDs, typing, editing keys, selection, clipboard, undo and redo, '
@@ -88,6 +90,11 @@ DOC = ('`textservtest` (the windowless Rich Edit XAML\'s text boxes host: `WinUI
        'and down by pixels, undo, the next character placed and drawn past the room added after one, a '
        'negative spacing, a `CHARFORMAT`\'s left alone, the TOM range\'s `ITextFont` `SetPosition`, '
        '`GetPosition`, `SetSpacing` and `GetSpacing`, `ITextCharacterFormat`\'s `Position` and `Spacing`); '
+       'hidden text (`EM_SETCHARFORMAT`/`EM_GETCHARFORMAT` with `CFM_HIDDEN`, undefined over text that differs, '
+       'the text after it placed straight after what comes before and nothing drawn past it by pixels, '
+       '`WM_GETTEXT` keeping it and `EM_GETTEXTEX` `GT_NOHIDDENTEXT` leaving it out, the arrows stepping over '
+       'it, Delete and typing beside it, undo, the TOM range\'s `ITextFont` `SetHidden` and `GetHidden` with '
+       '`tomToggle`, `ITextCharacterFormat`\'s `Hidden`, plain text showing it); '
        '`msftedit.dll` and `riched20.dll` too)')
 TESTS = [
     Test('textservtest', 'textservtest', [r'textservtest: \d+ passed, 0 failed'], timeout=120),

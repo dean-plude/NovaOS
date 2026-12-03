@@ -216,6 +216,9 @@ static HRESULT STDMETHODCALLTYPE fo_getallcaps(FMT *f, LONG *v) { return get_eff
 static HRESULT STDMETHODCALLTYPE fo_setallcaps(FMT *f, LONG v) { return set_effect(f, CFE_ALLCAPS, v); }
 static HRESULT STDMETHODCALLTYPE fo_getsmallcaps(FMT *f, LONG *v) { return get_effect(f, CFE_SMALLCAPS, tomTrue, v); }
 static HRESULT STDMETHODCALLTYPE fo_setsmallcaps(FMT *f, LONG v) { return set_effect(f, CFE_SMALLCAPS, v); }
+/* (part 19: hidden text) */
+static HRESULT STDMETHODCALLTYPE fo_gethidden(FMT *f, LONG *v) { return get_effect(f, CFE_HIDDEN, tomTrue, v); }
+static HRESULT STDMETHODCALLTYPE fo_sethidden(FMT *f, LONG v) { return set_effect(f, CFE_HIDDEN, v); }
 /* (underline: tomSingle when on; any underline type sets the one kind drawn) */
 static HRESULT STDMETHODCALLTYPE fo_getunderline(FMT *f, LONG *v) { return get_effect(f, CFE_UNDERLINE, tomSingle_, v); }
 static HRESULT STDMETHODCALLTYPE fo_setunderline(FMT *f, LONG v) { return set_effect(f, CFE_UNDERLINE, v); }
@@ -891,7 +894,7 @@ static const void *const font_vtbl[] = {
     n1, n1, fo_getallcaps, fo_setallcaps, n1, n1, /* GetStyle, SetStyle, Get/SetAllCaps (part 17), Get/SetAnimation */
     fo_getbackcolor, fo_setbackcolor,             /* Get/SetBackColor */
     fo_getbold, fo_setbold, n1, n1,               /* Get/SetBold, Get/SetEmboss */
-    fo_getforecolor, fo_setforecolor, n1, n1,     /* Get/SetForeColor, Get/SetHidden */
+    fo_getforecolor, fo_setforecolor, fo_gethidden, fo_sethidden,   /* Get/SetForeColor, Get/SetHidden (part 19) */
     n1, n1, fo_getitalic, fo_setitalic,           /* Get/SetEngrave, Get/SetItalic */
     n1, n1, n1, n1,                               /* Get/SetKerning, Get/SetLanguageID */
     fo_getname, fo_setname, n1, n1,               /* Get/SetName, Get/SetOutline */

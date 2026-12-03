@@ -43,6 +43,7 @@ typedef struct WCF {
 #define F_GETBACK 11
 #define F_GETBOLD 13
 #define F_GETFORE 17
+#define F_GETHIDDEN 19
 #define F_GETITALIC 23
 #define F_GETNAME 29
 #define F_GETPOSITION 33
@@ -118,6 +119,8 @@ static HRESULT STDMETHODCALLTYPE c_get_Italic(void *me, INT32 *v) { return get_f
 static HRESULT STDMETHODCALLTYPE c_put_Italic(void *me, INT32 v) { return put_fx(me, F_GETITALIC, v); }
 static HRESULT STDMETHODCALLTYPE c_get_AllCaps(void *me, INT32 *v) { return get_fx(me, F_GETALLCAPS, v); }
 static HRESULT STDMETHODCALLTYPE c_put_AllCaps(void *me, INT32 v) { return put_fx(me, F_GETALLCAPS, v); }
+static HRESULT STDMETHODCALLTYPE c_get_Hidden(void *me, INT32 *v) { return get_fx(me, F_GETHIDDEN, v); }   /* (part 19) */
+static HRESULT STDMETHODCALLTYPE c_put_Hidden(void *me, INT32 v) { return put_fx(me, F_GETHIDDEN, v); }
 static HRESULT STDMETHODCALLTYPE c_get_SmallCaps(void *me, INT32 *v) { return get_fx(me, F_GETSMALLCAPS, v); }
 static HRESULT STDMETHODCALLTYPE c_put_SmallCaps(void *me, INT32 v) { return put_fx(me, F_GETSMALLCAPS, v); }
 static HRESULT STDMETHODCALLTYPE c_get_Strikethrough(void *me, INT32 *v) { return get_fx(me, F_GETSTRIKE, v); }
@@ -306,7 +309,7 @@ static const VFN wcf_vtbl[] = {
     (VFN)c_get_FontStretch, (VFN)c_put_none,               /* FontStretch */
     (VFN)c_get_FontStyle, (VFN)c_put_FontStyle,
     (VFN)c_get_ForegroundColor, (VFN)c_put_ForegroundColor,
-    (VFN)c_get_off, (VFN)c_put_none,                       /* Hidden */
+    (VFN)c_get_Hidden, (VFN)c_put_Hidden,                  /* Hidden (part 19) */
     (VFN)c_get_Italic, (VFN)c_put_Italic,
     (VFN)c_get_zero, (VFN)c_put_float,                     /* Kerning */
     (VFN)c_get_empty, (VFN)c_put_string,                   /* LanguageTag */

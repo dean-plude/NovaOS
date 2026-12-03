@@ -60,8 +60,8 @@ typedef struct { WCHAR *text; BYTE *fmt; LONG len, anchor, active; int lastalign
  * stops and list */
 typedef struct { DWORD mask, effects; COLORREF color, back; LONG size, offset, spacing; WCHAR face[32]; int align; INDENTS ind; TABS tabs; LISTFMT list; } RUNFMT;
 #define MAXFMT 255
-#define FMT_MASK (CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE | CFM_STRIKEOUT | CFM_COLOR | CFM_SIZE | CFM_FACE | CFM_BACKCOLOR | CFM_SUBSCRIPT | CFM_SMALLCAPS | CFM_ALLCAPS | CFM_OFFSET | CFM_SPACING)
-#define FMT_FX (CFE_BOLD | CFE_ITALIC | CFE_UNDERLINE | CFE_STRIKEOUT | CFE_SUBSCRIPT | CFE_SUPERSCRIPT | CFE_SMALLCAPS | CFE_ALLCAPS)   /* (the on-or-off effects) */
+#define FMT_MASK (CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE | CFM_STRIKEOUT | CFM_COLOR | CFM_SIZE | CFM_FACE | CFM_BACKCOLOR | CFM_SUBSCRIPT | CFM_SMALLCAPS | CFM_ALLCAPS | CFM_HIDDEN | CFM_OFFSET | CFM_SPACING)
+#define FMT_FX (CFE_BOLD | CFE_ITALIC | CFE_UNDERLINE | CFE_STRIKEOUT | CFE_SUBSCRIPT | CFE_SUPERSCRIPT | CFE_SMALLCAPS | CFE_ALLCAPS | CFE_HIDDEN)   /* (the on-or-off effects) */
 /* the properties a CHARFORMAT carries: the highlight only in a CHARFORMAT2's */
 #define CF_MASK(cf) ((cf)->dwMask & FMT_MASK & ((cf)->cbSize >= sizeof(CHARFORMAT2W) ? ~0u : ~(DWORD)(CFM_BACKCOLOR | CFM_SPACING)))
 /* a laid-out line: [start, start+len), drawn @shift right (its indent and
@@ -244,6 +244,7 @@ const WCHAR *fmt_face(TS *t, int idx);            /* its face's name, the defaul
 void fmt_metrics(TS *t, HDC dc, int key, LONG *h, LONG *asc);   /* a font key's height and ascent in pixels */
 LONG fmt_rise(TS *t, int key);
 int char_key(TS *t, LONG cp);
+BOOL hidden(TS *t, LONG cp);                   /* (part 19: rich text's hidden character, none shown) */
 LONG fmt_offset(TS *t, int idx);
 LONG fmt_spacing(TS *t, int idx);
 LONG fmt_lift(TS *t, int idx);

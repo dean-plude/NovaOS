@@ -129,7 +129,7 @@ static void refresh_format(TS *t)
 /* EM_SETCHARFORMAT's change of the default format (and plain text's) */
 void set_default_format(TS *t, const CHARFORMATW *cf)
 {
-    static const DWORD effects[] = { CFM_BOLD, CFM_ITALIC, CFM_UNDERLINE, CFM_STRIKEOUT, CFE_SUBSCRIPT, CFE_SUPERSCRIPT, CFE_SMALLCAPS, CFE_ALLCAPS };
+    static const DWORD effects[] = { CFM_BOLD, CFM_ITALIC, CFM_UNDERLINE, CFM_STRIKEOUT, CFE_SUBSCRIPT, CFE_SUPERSCRIPT, CFE_SMALLCAPS, CFE_ALLCAPS, CFE_HIDDEN };
     int i;
     if (cf->dwMask & CFM_FACE) memcpy(t->cf.cf.szFaceName, cf->szFaceName, sizeof(cf->szFaceName));
     if (cf->dwMask & CFM_SIZE) t->cf.cf.yHeight = cf->yHeight;
@@ -137,7 +137,7 @@ void set_default_format(TS *t, const CHARFORMATW *cf)
         t->cf.cf.crTextColor = cf->crTextColor;
         t->cf.cf.dwEffects = (t->cf.cf.dwEffects & ~CFE_AUTOCOLOR) | (cf->dwEffects & CFE_AUTOCOLOR);
     }
-    for (i = 0; i < 8; i++)                       /* (the CFE_ bit is the CFM_ one) */
+    for (i = 0; i < 9; i++)                       /* (the CFE_ bit is the CFM_ one) */
         if (cf->dwMask & effects[i]) t->cf.cf.dwEffects = (t->cf.cf.dwEffects & ~effects[i]) | (cf->dwEffects & effects[i]);
     if (cf->dwMask & CFM_BOLD) t->cf.wWeight = 0;
     if (cf->dwMask & CFM_OFFSET) t->cf.cf.yOffset = cf->yOffset;   /* (part 18) */
@@ -259,7 +259,7 @@ void measure(TS *t, HDC dc, LONG start, LONG n, int *dx, SIZE *sz)
             LONG extra = 0, last = 0;
             for (k = i; k < j; k++) {
                 LONG nat = w[k], gap = fmt_gap(t, fmt_at(t, start + k));
-                if (gap < last - nat) gap = last - nat;
+                if (gap < last - nat || hidden(t, start + k)) gap = last - nat;   /* (hidden text: no width, part 19) */
                 last = nat;
                 extra += gap;
                 w[k] += base + extra;
@@ -275,7 +275,7 @@ void measure(TS *t, HDC dc, LONG start, LONG n, int *dx, SIZE *sz)
             LONG raw = w[i], left, stop, end, wide, point, d;
             int a;
             w[i] += grow;
-            if (shown(t, start + i) != L'\t') continue;
+            if (shown(t, start + i) != L'\t' || hidden(t, start + i)) continue;
             left = i ? w[i - 1] : 0;
             stop = tab_next(t, &ts, org + left, &a, 0) - org;
             for (j = i + 1; j < m && shown(t, start + j) != L'\t'; j++) ;
@@ -1045,11 +1045,19 @@ static HRESULT on_key(TS *t, UINT vk)
     switch (vk) {
     case VK_LEFT:
         if (!shift && selmin(t) != selmax(t) && !ctrl) cp = selmin(t);
-        else cp = ctrl ? word_left(t, cp) : (cp > 0 ? cp - 1 : 0);
+        else {
+            cp = ctrl ? word_left(t, cp) : (cp > 0 ? cp - 1 : 0);
+            while (cp > 0 && hidden(t, cp - 1)) cp--;   /* (hidden text: passed, the caret before it, part 19) */
+        }
         break;
     case VK_RIGHT:
         if (!shift && selmin(t) != selmax(t) && !ctrl) cp = selmax(t);
-        else cp = ctrl ? word_right(t, cp) : (cp < t->len ? cp + 1 : t->len);
+        else if (ctrl) cp = word_right(t, cp);
+        else {                                    /* (hidden text: passed with the next character, part 19) */
+            while (cp < t->len && hidden(t, cp)) cp++;
+            cp = cp < t->len ? cp + 1 : t->len;
+            if (cp == t->len) while (cp > 0 && hidden(t, cp - 1)) cp--;
+        }
         break;
     case VK_HOME:
         cp = ctrl ? 0 : t->lines[line_of(t, cp)].start;
@@ -1073,8 +1081,14 @@ static HRESULT on_key(TS *t, UINT vk)
         if (t->bits & TXTBIT_READONLY) return S_OK;
         if (shift) { key_cut(t); return S_OK; }
         if (selmin(t) == selmax(t)) {
-            if (t->active >= t->len) return S_OK;
-            t->anchor = ctrl ? word_right(t, t->active) : t->active + 1;
+            LONG c = t->active, d = c;
+            while (!ctrl && d < t->len && hidden(t, d)) d++;   /* (the next character shown goes, hidden text before it left, part 19) */
+            if (d >= t->len) return S_OK;
+            t->anchor = ctrl ? word_right(t, d) : d + 1;
+            t->active = d;
+            replace_sel(t, L"", 0, TRUE, FALSE);
+            if (d > c) set_sel(t, c, c);          /* (the caret where it was: before the hidden text) */
+            return S_OK;
         }
         replace_sel(t, L"", 0, TRUE, FALSE);
         return S_OK;
@@ -1126,12 +1140,15 @@ static LONG crlf_len(TS *t, LONG a, LONG b)
     return n;
 }
 
-static LONG copy_out(TS *t, LONG a, LONG b, BOOL crlf, WCHAR *out, LONG cap)
+/* [a, b) into @out, @gt's GT_USECRLF giving "\r\n" line ends and (part
+ * 19) GT_NOHIDDENTEXT leaving hidden text out */
+static LONG copy_out(TS *t, LONG a, LONG b, DWORD gt, WCHAR *out, LONG cap)
 {
     LONG i, k = 0;
     if (cap <= 0) return 0;
     for (i = a; i < b && k < cap - 1; i++) {
-        if (crlf && t->text[i] == L'\r') {
+        if ((gt & GT_NOHIDDENTEXT) && hidden(t, i)) continue;
+        if ((gt & GT_USECRLF) && t->text[i] == L'\r') {
             if (k + 2 > cap - 1) break;
             out[k++] = L'\r';
             out[k++] = L'\n';
@@ -1248,7 +1265,7 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
         r = crlf_len(t, 0, t->len);
         break;
     case WM_GETTEXT:
-        r = copy_out(t, 0, t->len, TRUE, (WCHAR *)lp, (LONG)wp);
+        r = copy_out(t, 0, t->len, GT_USECRLF, (WCHAR *)lp, (LONG)wp);
         break;
     case EM_GETTEXTLENGTHEX: {
         const GETTEXTLENGTHEX *g = (const GETTEXTLENGTHEX *)wp;
@@ -1258,15 +1275,16 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
     case EM_GETTEXTEX: {
         const GETTEXTEX *g = (const GETTEXTEX *)wp;
         BOOL crlf = g && (g->flags & GT_USECRLF);
+        DWORD gt = g ? g->flags & (GT_USECRLF | GT_NOHIDDENTEXT) : 0;
         a = (g && (g->flags & GT_SELECTION)) ? selmin(t) : 0;
         b = (g && (g->flags & GT_SELECTION)) ? selmax(t) : t->len;
         if (!g || !lp) break;
-        if (g->codepage == 1200) r = copy_out(t, a, b, crlf, (WCHAR *)lp, (LONG)(g->cb / sizeof(WCHAR)));
+        if (g->codepage == 1200) r = copy_out(t, a, b, gt, (WCHAR *)lp, (LONG)(g->cb / sizeof(WCHAR)));
         else {
             LONG n = (crlf ? crlf_len(t, a, b) : b - a) + 1;
             WCHAR *w = alloc(n * sizeof(WCHAR));
             if (!w) break;
-            copy_out(t, a, b, crlf, w, n);
+            copy_out(t, a, b, gt, w, n);
             r = WideCharToMultiByte(g->codepage, 0, w, -1, (char *)lp, (int)g->cb, g->lpDefaultChar, g->lpUsedDefChar);
             if (r > 0) r--;
             release(w);
@@ -1322,7 +1340,7 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
         r = selmin(t) == selmax(t) ? SEL_EMPTY : SEL_TEXT;
         break;
     case EM_GETSELTEXT:
-        if (lp) r = copy_out(t, selmin(t), selmax(t), FALSE, (WCHAR *)lp, selmax(t) - selmin(t) + 1);
+        if (lp) r = copy_out(t, selmin(t), selmax(t), 0, (WCHAR *)lp, selmax(t) - selmin(t) + 1);
         break;
     case EM_GETTEXTRANGE: {
         TEXTRANGEW_ *tr = (TEXTRANGEW_ *)lp;
@@ -1331,7 +1349,7 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
         b = tr->chrg.cpMax < 0 || tr->chrg.cpMax > t->len ? t->len : tr->chrg.cpMax;
         if (a < 0) a = 0;
         if (a > b) a = b;
-        r = copy_out(t, a, b, FALSE, tr->text, b - a + 1);
+        r = copy_out(t, a, b, 0, tr->text, b - a + 1);
         break;
     }
     case EM_LIMITTEXT: case EM_EXLIMITTEXT:
@@ -1453,7 +1471,7 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
         if (RICH(t) && wp == SCF_SELECTION) fmt_query(t, selmin(t), selmax(t), &q);
         else {
             memcpy(&q, &t->cf, sizeof(q));
-            q.cf.dwMask = CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE | CFM_STRIKEOUT | CFM_SIZE | CFM_COLOR | CFM_FACE | CFM_BACKCOLOR | CFM_SUBSCRIPT | CFM_SMALLCAPS | CFM_ALLCAPS | CFM_OFFSET | CFM_SPACING;
+            q.cf.dwMask = CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE | CFM_STRIKEOUT | CFM_SIZE | CFM_COLOR | CFM_FACE | CFM_BACKCOLOR | CFM_SUBSCRIPT | CFM_SMALLCAPS | CFM_ALLCAPS | CFM_HIDDEN | CFM_OFFSET | CFM_SPACING;
             if (!(t->cf.cf.dwMask & CFM_BACKCOLOR) || (t->cf.cf.dwEffects & CFE_AUTOBACKCOLOR)) {
                 q.cf.dwEffects |= CFE_AUTOBACKCOLOR;  /* (no highlight) */
                 q.crBackColor = 0;
@@ -1732,6 +1750,7 @@ static void draw_runs(TS *t, HDC dc, const WCHAR *s, const int *dx, LONG start, 
         int key = fmt_key(t, f);
         LONG fh, fa, rb = base - fmt_lift(t, f);  /* (its own baseline: a superscript's above the line's, part 16, offset text's, part 18) */
         for (j = i + 1; j < b && fmt_at(t, start + j) == f; j++) ;
+        if (fmt_effects(t, f) & CFE_HIDDEN) continue;   /* (hidden text: not drawn, part 19) */
         xb = x0 + dx[j - 1];
         g.dc = dc;
         g.c = (sel || t->mono == 2) ? fg : fmt_color(t, f, fg);

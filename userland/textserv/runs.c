@@ -265,6 +265,13 @@ int char_key(TS *t, LONG cp)
     return t->smallof[idx] - 1;
 }
 
+/* whether character @cp is hidden text (part 19: CFE_HIDDEN, rich text's
+ * only): measured as nothing, not drawn, the caret going past it */
+BOOL hidden(TS *t, LONG cp)
+{
+    return RICH(t) && cp >= 0 && cp < t->len && (fmt_effects(t, fmt_at(t, cp)) & CFE_HIDDEN);
+}
+
 /* character @i as shown: the password character, or (part 17) a capital
  * for a lowercase letter of all caps or small caps (the text itself keeps
  * its case, as Rich Edit's does) */

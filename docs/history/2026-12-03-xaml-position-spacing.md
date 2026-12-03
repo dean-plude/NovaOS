@@ -29,6 +29,7 @@ up drawn 4 pixels higher by pixels and 3 points down 4 pixels lower,
 undo, 7.5 points of spacing placing the next character 10 pixels on with
 the gap blank and that character drawn at its place, a negative spacing,
 a `CHARFORMAT`'s `CFM_SPACING` left alone, and the TOM and Windows
-Runtime properties.  Left for later parts: hidden text, kerning, WinUI's
-text command bar flyout, RTF, links and the touch keyboard's input
-scope.
+Runtime properties.  Hidden text came in the
+[nineteenth part](2026-12-03-xaml-hidden.md); left for later parts:
+kerning, WinUI's text command bar flyout, RTF, links and the touch
+keyboard's input scope.

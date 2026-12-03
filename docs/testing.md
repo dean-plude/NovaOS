@@ -574,9 +574,16 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   negative spacing, a `CHARFORMAT`'s left alone, the TOM range's
   `ITextFont` `SetPosition`, `GetPosition`, `SetSpacing` and
   `GetSpacing`, `ITextCharacterFormat`'s `Position` and `Spacing`);
-  `msftedit.dll` and `riched20.dll` too), `spooltest` (the print spooler
-  and `winspool.drv`: printers, raw jobs, the queue, AddPrinter; a GDI
-  page printed to Microsoft Print to PDF matching what GDI draws;
+  hidden text (`EM_SETCHARFORMAT`/`EM_GETCHARFORMAT` with `CFM_HIDDEN`,
+  undefined over text that differs, the text after it placed straight
+  after what comes before and nothing drawn past it by pixels,
+  `WM_GETTEXT` keeping it and `EM_GETTEXTEX` `GT_NOHIDDENTEXT` leaving
+  it out, the arrows stepping over it, Delete and typing beside it,
+  undo, the TOM range's `ITextFont` `SetHidden` and `GetHidden` with
+  `tomToggle`, `ITextCharacterFormat`'s `Hidden`, plain text showing
+  it); `msftedit.dll` and `riched20.dll` too), `spooltest` (the print
+  spooler and `winspool.drv`: printers, raw jobs, the queue, AddPrinter;
+  a GDI page printed to Microsoft Print to PDF matching what GDI draws;
   PrintDlg and PageSetupDlg; 64- and 32-bit), `uactest` (standard users
   and UAC: the consent prompt on the secure desktop for runas and for an
   installer's manifest, No refused, Yes elevating to high integrity; a

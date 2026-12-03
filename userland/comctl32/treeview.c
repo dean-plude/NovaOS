@@ -1154,7 +1154,9 @@ LRESULT CALLBACK TreeViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return DefWindowProcW(h, msg, wp, lp);
     case WM_NOTIFYFORMAT: return lp == NF_QUERY_ ? NFR_UNICODE : (s->ansi ? NFR_ANSI : NFR_UNICODE);
     case WM_ERASEBKGND: return 1;
-    case WM_PAINT: { PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); paint(h, s, dc, &ps.rcPaint); EndPaint(h, &ps); return 0; }
+    case WM_PAINT:
+        if (!wp) { PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); paint(h, s, dc, &ps.rcPaint); EndPaint(h, &ps); return 0; }
+        /* fall through: a DC in wParam is painted into (VCL's double buffering) */
     case WM_PRINTCLIENT: { RECT c; GetClientRect(h, &c); paint(h, s, (HDC)wp, &c); return 0; }
     case WM_SIZE: update_scroll(h, s); InvalidateRect(h, NULL, TRUE); return 0;
     case WM_DPICHANGED_AFTERPARENT:                          /* the window's DPI changed: the defaults' sizes */

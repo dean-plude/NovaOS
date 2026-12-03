@@ -487,10 +487,10 @@ static INT_PTR CALLBACK td_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     case WM_PAINT:
         if (t && t->icon) {
             PAINTSTRUCT ps;
-            HDC dc = BeginPaint(h, &ps);
+            HDC dc = wp ? (HDC)wp : BeginPaint(h, &ps);   /* (a DC in wParam: painted into) */
             int k = cc_k(h);
             DrawIconEx(dc, 12 * k, 12 * k, t->icon, 32 * k, 32 * k, 0, NULL, DI_NORMAL);
-            EndPaint(h, &ps);
+            if (!wp) EndPaint(h, &ps);
             return TRUE;
         }
         return FALSE;

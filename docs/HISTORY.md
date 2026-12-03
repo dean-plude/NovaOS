@@ -13396,8 +13396,9 @@ Inno Setup installer, run silently) and opens it on its Login dialog
 `dlltest` (core self-tests, 64- and 32-bit) checks the ordinals, an image
 list written to a stream and read back, and the desktop folder listing
 `C:\Windows`.  Still open: WinSCP's site tree and file panels list their
-items but draw none of them, its port number box is blank, and no
-transfer is checked yet.
+items but draw none of them, its port number box is blank (the controls
+paint into VCL's memory DC since [December](2026-12-03-wmpaint-dc.md)),
+and no transfer is checked yet.
 
 ## ACPI: processor throttling, GPE blocks and interrupts behind bridges
 
@@ -18174,6 +18175,31 @@ own limit when made and when sized, `SWP_NOSIZE`, a program that answers
 `SPI_GETWORKAREA`.  Not done: the desktop does not yet hold a window it
 resizes by its border to the program's limits, and the ArtCraft apps are
 left to the nightly corpus to recheck.
+
+## Controls paint into the DC that comes with WM_PAINT
+
+Compatibility work for Delphi and C++Builder programs.  WinSCP's Login
+dialog listed its sites, and its panels their files, but drew none of
+them, and its port number box stayed blank
+([WinSCP](2026-10-14-winscp.md)).  A VCL window that is double buffered
+calls `BeginPaint` itself, sends its control `WM_PAINT` with a memory DC
+in `wParam`, and copies that DC to the screen.  Windows' own controls
+paint into such a DC; NovaOS's called `BeginPaint` again, found nothing
+left to paint, and the memory DC VCL copied out stayed empty.
+
+- **user32's controls** (edit, button, static, list box, combo box,
+  scroll bar) paint into the DC in `wParam` when there is one, as they
+  already did for `WM_PRINTCLIENT`, and call `BeginPaint` only when there
+  is none.
+- **comctl32's controls** do the same: tree view, list view, header,
+  rebar, toolbar, progress bar, status bar, tab control, up-down,
+  trackbar, link, the extended combo box and the task dialog's icon.
+
+`painttest` (core self-tests, 64- and 32-bit) hands each of these controls
+a memory DC in `WM_PAINT` and finds what it drew there, its text too, and
+checks that `WM_PAINT` with no DC still paints and validates the window.
+The nightly corpus's WinSCP run will show whether this was all its Login
+dialog lacked; its reference screenshot is from before.
 
 ## XAML all caps and small caps
 

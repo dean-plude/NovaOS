@@ -394,13 +394,16 @@ static LRESULT lb_proc(Wnd *w, HWND h, UINT msg, WPARAM wp, LPARAM lp, int combo
         return 0;
     case WM_SIZE: update_sb(w, l); set_top(w, l, l->top); return 0;
     case WM_ERASEBKGND: return 1;
-    case WM_PAINT: {
-        PAINTSTRUCT ps;
-        HDC dc = BeginPaint(h, &ps);
-        if (dc) paint(w, l, dc);
-        EndPaint(h, &ps);
-        return 0;
-    }
+    case WM_PAINT:
+        if (!wp) {
+            PAINTSTRUCT ps;
+            HDC dc = BeginPaint(h, &ps);
+            if (dc) paint(w, l, dc);
+            EndPaint(h, &ps);
+            return 0;
+        }
+        /* fall through: a DC in wParam is painted into, as Windows' controls do
+         * (VCL's double buffering hands its memory DC so) */
     case WM_PRINTCLIENT: paint(w, l, (HDC)wp); return 0;
     case WM_NOVA_RESCALE: setup_height(w, l); for (int i = 0; i < l->n; i++) measure(w, l, i); update_sb(w, l); redraw(w, l); return 0;
     case WM_SETFONT: w->font = (HFONT)wp; setup_height(w, l); for (int i = 0; i < l->n; i++) measure(w, l, i); update_sb(w, l); if (lp) redraw(w, l); return 0;

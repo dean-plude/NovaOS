@@ -232,13 +232,16 @@ LRESULT CALLBACK ButtonProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         w->ctl = NULL;
         return 0;
     case WM_ERASEBKGND: return 1;
-    case WM_PAINT: {
-        PAINTSTRUCT ps;
-        HDC dc = BeginPaint(h, &ps);
-        if (dc) paint(w, dc);
-        EndPaint(h, &ps);
-        return 0;
-    }
+    case WM_PAINT:
+        if (!wp) {
+            PAINTSTRUCT ps;
+            HDC dc = BeginPaint(h, &ps);
+            if (dc) paint(w, dc);
+            EndPaint(h, &ps);
+            return 0;
+        }
+        /* fall through: a DC in wParam is painted into, as Windows' controls do
+         * (VCL's double buffering hands its memory DC so) */
     case WM_PRINTCLIENT: paint(w, (HDC)wp); return 0;
     case WM_NCHITTEST:
         if (t == BS_GROUPBOX) return HTTRANSPARENT;

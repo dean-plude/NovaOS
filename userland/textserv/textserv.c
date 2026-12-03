@@ -209,48 +209,68 @@ static LONG line_origin(TS *t, LONG start)
 /* the widths of [start, start+n) as shown, cumulative, into dx: each run
  * of characters in one font (rich text's bold and italic) measured in it,
  * and each tab as wide as takes it to its paragraph's next tab stop (part
- * 12; @start is where a line starts) */
+ * 12; @start is where a line starts): a left stop's start, or (part 13)
+ * a centred stop's middle, a right stop's end or a decimal stop's point
+ * of the text up to the next tab, measured past @n where it goes on */
 void measure(TS *t, HDC dc, LONG start, LONG n, int *dx, SIZE *sz)
 {
     WCHAR stackbuf[256], *s = stackbuf;
-    LONG i, j, k;
+    LONG i, j, k, m = n;
     SIZE dummy;
-    int base = 0, *own = 0;
+    int base = 0, *w = dx;
     BOOL tabs = FALSE;
+    TABS ts;
     if (!sz) sz = &dummy;
     sz->cx = sz->cy = 0;
     if (n <= 0) return;
-    if (n > 256) s = alloc(n * sizeof(WCHAR));
-    for (i = 0; i < n; i++) {
-        s[i] = shown(t, start + i);
-        if (s[i] == L'\t') { s[i] = L' '; tabs = TRUE; }
+    for (i = 0; i < n && shown(t, start + i) != L'\t'; i++) ;
+    if (i < n) {
+        tabs = TRUE;
+        para_tabs(t, start, &ts);
+        for (k = 0; k < ts.n; k++) {              /* (an aligned stop: the text after the last tab, whole) */
+            int a = (ts.pos[k] >> 24) & 0xf;
+            if (a >= 1 && a <= 3) break;
+        }
+        if (k < ts.n)
+            while (start + m < t->len && t->text[start + m] != L'\t' && t->text[start + m] != L'\r') m++;
+        if ((m > n || !dx) && !(w = alloc(m * sizeof(int)))) return;
     }
-    if (tabs && !dx && !(dx = own = alloc(n * sizeof(int)))) tabs = FALSE;
-    for (i = 0; i < n; i = j) {
+    if (m > 256 && !(s = alloc(m * sizeof(WCHAR)))) { if (w != dx) release(w); return; }
+    for (i = 0; i < m; i++) {
+        s[i] = shown(t, start + i);
+        if (s[i] == L'\t') s[i] = L' ';
+    }
+    for (i = 0; i < m; i = j) {
         int key = fmt_key(t, fmt_at(t, start + i));
         SIZE part = {0, 0};
-        for (j = i + 1; j < n && fmt_key(t, fmt_at(t, start + j)) == key; j++) ;
-        measure_part(t, dc, key, s + i, j - i, dx ? dx + i : 0, &part);
-        if (dx && base) for (k = i; k < j; k++) dx[k] += base;
+        for (j = i + 1; j < m && fmt_key(t, fmt_at(t, start + j)) == key; j++) ;
+        measure_part(t, dc, key, s + i, j - i, w ? w + i : 0, &part);
+        if (w && base) for (k = i; k < j; k++) w[k] += base;
         base += part.cx;
-        if (part.cy > sz->cy) sz->cy = part.cy;
+        if (i < n && part.cy > sz->cy) sz->cy = part.cy;
     }
     if (tabs) {                                   /* (each tab widened to its stop, what follows moved with it) */
-        TABS ts;
         LONG org = line_origin(t, start), grow = 0;
-        para_tabs(t, start, &ts);
-        for (i = 0; i < n; i++) {
-            dx[i] += grow;
-            if (shown(t, start + i) == L'\t') {
-                LONG left = i ? dx[i - 1] : 0, stop = tab_next(t, &ts, org + left) - org;
-                grow += stop - dx[i];
-                dx[i] = stop;
-            }
+        for (i = 0; i < m; i++) {
+            LONG raw = w[i], left, stop, end, wide, point, d;
+            int a;
+            w[i] += grow;
+            if (shown(t, start + i) != L'\t') continue;
+            left = i ? w[i - 1] : 0;
+            stop = tab_next(t, &ts, org + left, &a) - org;
+            for (j = i + 1; j < m && shown(t, start + j) != L'\t'; j++) ;
+            wide = j > i + 1 ? w[j - 1] - raw : 0;   /* (the text up to the next tab, not yet moved) */
+            for (d = i + 1; d < j && t->text[start + d] != L'.'; d++) ;
+            point = d > i + 1 ? w[d - 1] - raw : 0;
+            end = a == 1 ? stop - wide / 2 : a == 2 ? stop - wide : a == 3 ? stop - (d < j ? point : wide) : stop;
+            if (end < left) end = left;           /* (no room: the text goes on from the tab) */
+            grow = end - raw;
+            w[i] = end;
         }
-        base += grow;
-    }
-    sz->cx = base;
-    release(own);
+        sz->cx = w[n - 1];
+        if (dx && dx != w) memcpy(dx, w, n * sizeof(int));
+        if (w != dx) release(w);
+    } else sz->cx = base;
     if (s != stackbuf) release(s);
 }
 

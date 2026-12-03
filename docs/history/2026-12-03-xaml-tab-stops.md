@@ -35,4 +35,5 @@ that differ, kept by Enter, undone, too many refused, `ITextPara`'s
 smaller `DefaultTabStop`, `ITextParagraphFormat`'s tabs, and plain
 text's from `SPF_SETDEFAULT`.  Left for later parts: centred, right
 and decimal stops and leaders drawn, WinUI's text command bar flyout,
-lists, RTF, links and the touch keyboard's input scope.
+lists, RTF, links and the touch keyboard's input scope (the alignments
+came in the [thirteenth part](2026-12-03-xaml-tab-alignment.md)).

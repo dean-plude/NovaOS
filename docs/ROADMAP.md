@@ -1291,7 +1291,9 @@ as `Windows.UI.Xaml.dll`, then WinUI 2 and app packages.  See
   `ParagraphFormat`'s `SpaceBefore`, `SpaceAfter` and `SetLineSpacing`,
   and characters can be highlighted (`CharacterFormat.BackgroundColor`);
   and paragraphs have tab stops (`ParagraphFormat.AddTab`), tabs going to
-  them and every half inch past them (`Document.DefaultTabStop`).
+  them and every half inch past them (`Document.DefaultTabStop`), with
+  text centred on, ending at or lined up by its decimal point on a
+  centred, right or decimal stop.
 - [x] **32.5 WinUI 2.** `Microsoft.UI.Xaml.dll` 2.x on the system XAML.
   First part done: the framework under its `Windows.UI.Xaml` names,
   which WinUI 2 and UWP apps are compiled against.  `tools/winrt/winfaces.py`

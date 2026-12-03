@@ -2012,6 +2012,30 @@ static void tabs(HDC dc)
     ctrl_key('Z');
     check("Ctrl+Z undoes setting them", para_of(0, 0).cTabCount == 2 && x_at(1) == 96);
     check("too many stops: refused", set_tabs(0, MAX_TAB_STOPS + 1, 720, 1440) == 0);
+    /* centred, right and decimal stops (part 13): the text up to the next
+     * tab centred on the stop, ending at it, or its decimal point at it */
+    msg(WM_SETTEXT, 0, (LPARAM)L"\tabc\r\n\t12.5\r\n\tab");
+    set_sel(0, 0);
+    set_tabs(0, 1, 2880 | (2 << 24), 0);
+    set_sel(6, 6);
+    set_tabs(0, 1, 2880 | (3 << 24), 0);
+    set_sel(12, 12);
+    set_tabs(0, 1, 2880 | (1 << 24), 0);
+    check("a right stop: the text after the tab ends at it", x_at(4) == 192 && x_at(1) > 150 && x_at(1) < 192);
+    check("... placed so while the caret is inside it too", x_at(2) > x_at(1) && x_at(2) < x_at(4));
+    check("a decimal stop: the point at it", x_at(8) == 192 && x_at(6) < 192);
+    check("a centred stop: the text's middle at it", x_at(12) < 192 && x_at(14) > 192 && (x_at(12) + x_at(14)) / 2 >= 191 && (x_at(12) + x_at(14)) / 2 <= 193);
+    pf = para_of(0, 0);
+    check("EM_GETPARAFORMAT: a stop's alignment kept", pf.cTabCount == 1 && pf.rgxTabs[0] == (2880 | (2 << 24)));
+    set_sel(0, 0);
+    draw(dc);
+    x = leftmost_dark(12);
+    check("... and drawn there", x > 150 && x < 192);
+    set_sel(12, 12);
+    set_tabs(0, 0, 0, 0);                         /* (the final paragraph's own stops outlive WM_SETTEXT) */
+    msg(WM_SETTEXT, 0, (LPARAM)L"\tb\tc\td\r\n\tb");
+    set_sel(0, 0);
+    set_tabs(0, 2, 1440, 2880);
     /* an indented paragraph: its stops from the text's left, not the indent */
     set_indents(0, PFM_STARTINDENT, 720, 0, 0);
     check("an indented paragraph's tab goes to its stop from the left edge", x_at(0) == 48 && x_at(1) == 96);

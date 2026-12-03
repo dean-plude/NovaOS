@@ -952,8 +952,14 @@ vendors.
      `DefaultTabStop` (half an inch); what follows moves with it, so
      carets, hits and both drawing paths agree (GDI draws a run in
      pieces between its tabs).  A wrapped line with tabs is measured
-     again from its own start.  Every stop lays out as a left one for
-     now.  `EM_SETPARAFORMAT`/`EM_GETPARAFORMAT` (`PFM_TABSTOPS`,
+     again from its own start.  Since part 13 a centred, right or
+     decimal stop places the text up to the next tab or the paragraph's
+     end so that it is centred on the stop, ends at it, or has its
+     first `.` there (none: ends at it), never left of where the tab
+     starts; `measure()` reads past the piece it was asked for to the
+     end of that text, so a line measured in pieces still agrees.  A
+     bar stop lays out as a left one and leaders are kept, not drawn.
+     `EM_SETPARAFORMAT`/`EM_GETPARAFORMAT` (`PFM_TABSTOPS`,
      undefined over paragraphs that differ, at most `MAX_TAB_STOPS`),
      TOM's `ITextPara` (`AddTab`, `DeleteTab`, `ClearAllTabs`,
      `GetTab` by index or `tomTabHere`/`Next`/`Back`, `GetTabCount`),

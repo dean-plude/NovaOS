@@ -1,32 +1,29 @@
 /* Win32 visual-style control gallery and a DIB probe of the public UXTheme API. */
 #include <windows.h>
 #include <commctrl.h>
-#include <nova_uxtheme.h>
-#include <stdio.h>
-#include <string.h>
-#include <wchar.h>
-
-__declspec(dllimport) LPWSTR *WINAPI CommandLineToArgvW(LPCWSTR, int *);
+#include <commdlg.h>
+#include <shellapi.h>
+#include <uxtheme.h>
+#include <strsafe.h>
 
 enum {
-    ID_APPLY = 100, ID_CLASSIC, ID_TOOLTIP, ID_EXIT, ID_EXAMPLE, ID_SCROLL, ID_TRACK,
+    ID_OPEN_THEME = 100, ID_BROWSE_THEME, ID_TOOLTIP = 102,
+    ID_EXIT, ID_EXAMPLE, ID_SCROLL, ID_TRACK,
     DIB_WIDTH = 112, DIB_HEIGHT = 28, TMT_TEXTCOLOR_ID = 3803,
     TMT_IMAGECOUNT_ID = 2401
 };
 
-typedef HRESULT (WINAPI *ApplyThemeFn)(LPCWSTR, const char *, const char *);
+typedef HTHEME (WINAPI *OpenThemeDataForDpiFn)(HWND, LPCWSTR, UINT);
 
-static ApplyThemeFn apply_theme;
-static HWND path_edit, status, tip, track;
+static OpenThemeDataForDpiFn open_theme_data_for_dpi;
+static HWND theme_path_edit, status, tip, track;
 static TOOLINFOW tip_tool;
 static unsigned theme_changes;
 static BOOL show_tip = TRUE;
-static HRESULT last_apply = S_OK;
 
 static void log_message(const char *text)
 {
     OutputDebugStringA(text);
-    printf("%s", text);
 }
 
 static DWORD verify_part(HWND window, HDC dc, DWORD *pixels, LPCWSTR class_name,
@@ -44,8 +41,9 @@ static DWORD verify_part(HWND window, HDC dc, DWORD *pixels, LPCWSTR class_name,
     int image_count = 0;
     PROPERTYORIGIN origin = PO_NOTFOUND;
     BOOL defined = FALSE;
-    HTHEME theme = dpi ? OpenThemeDataForDpi(window, class_name, dpi)
-                       : OpenThemeData(window, class_name);
+    HTHEME theme = dpi && open_theme_data_for_dpi
+                  ? open_theme_data_for_dpi(window, class_name, dpi)
+                  : OpenThemeData(window, class_name);
     if (theme) {
         defined = IsThemePartDefined(theme, part, 0);
         color_result = GetThemeColor(theme, part, state, TMT_TEXTCOLOR_ID, &color);
@@ -64,7 +62,7 @@ static DWORD verify_part(HWND window, HDC dc, DWORD *pixels, LPCWSTR class_name,
         hash = (hash ^ pixel) * 16777619u;
     }
 
-    snprintf(message, sizeof(message),
+    StringCchPrintfA(message, ARRAYSIZE(message),
              "themetest %s part=%d state=%d defined=%d draw=%08lx pixels=%lu hash=%08lx "
              "size=%08lx %ldx%ld color=%08lx/%06lx origin=%08lx/%d images=%08lx/%d\n",
              label, part, state, defined, (unsigned long)draw, (unsigned long)changed,
@@ -110,7 +108,7 @@ static void verify_theme_icon(HWND window, HDC dc, DWORD *pixels)
             if (pixel != 0x00c7ad93) ++inside;
         } else if (pixel != 0x00c7ad93) ++outside;
     }
-    snprintf(message, sizeof(message), "themetest DrawThemeIcon hr=%08lx inside=%u outside=%u\n",
+    StringCchPrintfA(message, ARRAYSIZE(message), "themetest DrawThemeIcon hr=%08lx inside=%u outside=%u\n",
              (unsigned long)draw, inside, outside);
     log_message(message);
     if (theme) CloseThemeData(theme);
@@ -156,10 +154,10 @@ static void verify_theme(HWND window)
     WideCharToMultiByte(CP_UTF8, 0, theme_path, -1, path_utf8, sizeof(path_utf8), NULL, NULL);
     char message[sizeof(path_utf8) + 128];
     BOOL active = IsThemeActive();
-    snprintf(message, sizeof(message),
-             "themetest x%u active=%d app=%d WM_THEMECHANGED=%u current=%08lx path=%s apply=%08lx\n",
+    StringCchPrintfA(message, ARRAYSIZE(message),
+             "themetest x%u active=%d app=%d WM_THEMECHANGED=%u current=%08lx path=%s\n",
              (unsigned)(sizeof(void *) * 8), active, IsAppThemed(), theme_changes,
-             (unsigned long)name, path_utf8, (unsigned long)last_apply);
+             (unsigned long)name, path_utf8);
     log_message(message);
 
     HDC dc = CreateCompatibleDC(NULL);
@@ -185,18 +183,18 @@ static void verify_theme(HWND window)
             unsigned dpi_rasterized = 0;
             for (unsigned i = 0; i < sizeof(dpis) / sizeof(dpis[0]); ++i) {
                 char label[48];
-                snprintf(label, sizeof(label), "BUTTON dpi=%u", dpis[i]);
+                StringCchPrintfA(label, ARRAYSIZE(label), "BUTTON dpi=%u", dpis[i]);
                 if (verify_part(window, dc, pixels, L"BUTTON", label, 1, 1, dpis[i]))
                     ++dpi_rasterized;
-                snprintf(label, sizeof(label), "WINDOW caption dpi=%u", dpis[i]);
+                StringCchPrintfA(label, ARRAYSIZE(label), "WINDOW caption dpi=%u", dpis[i]);
                 if (verify_part(window, dc, pixels, L"WINDOW", label, 1, 1, dpis[i]))
                     ++dpi_rasterized;
-                snprintf(label, sizeof(label), "WINDOW close dpi=%u", dpis[i]);
+                StringCchPrintfA(label, ARRAYSIZE(label), "WINDOW close dpi=%u", dpis[i]);
                 if (verify_part(window, dc, pixels, L"WINDOW", label, 18, 1, dpis[i]))
                     ++dpi_rasterized;
             }
             SelectObject(dc, old);
-            snprintf(message, sizeof(message), "themetest DPI x%u  |  samples painted %u/%u\n",
+            StringCchPrintfA(message, ARRAYSIZE(message), "themetest DPI x%u  |  samples painted %u/%u\n",
                      (unsigned)(sizeof(void *) * 8), dpi_rasterized,
                      (unsigned)(3 * sizeof(dpis) / sizeof(dpis[0])));
             log_message(message);
@@ -205,10 +203,9 @@ static void verify_theme(HWND window)
     if (bitmap) DeleteObject(bitmap);
     if (dc) DeleteDC(dc);
 
-    snprintf(message, sizeof(message), "x%u  |  %s  |  DIB parts painted %u/%u  |  WM_THEMECHANGED %u%s",
+    StringCchPrintfA(message, ARRAYSIZE(message), "x%u  |  %s  |  DIB parts painted %u/%u  |  WM_THEMECHANGED %u",
              (unsigned)(sizeof(void *) * 8), active ? "Visual styles active" : "Classic rendering",
-             rasterized, (unsigned)(sizeof(samples) / sizeof(samples[0])), theme_changes,
-             FAILED(last_apply) ? "  |  Apply failed" : "");
+             rasterized, (unsigned)(sizeof(samples) / sizeof(samples[0])), theme_changes);
     WCHAR wide[220];
     if (MultiByteToWideChar(CP_ACP, 0, message, -1, wide, sizeof(wide) / sizeof(wide[0])))
         SendMessageW(status, SB_SETTEXTW, 0, (LPARAM)wide);
@@ -225,7 +222,7 @@ static HWND child(HWND parent, LPCWSTR cls, LPCWSTR title, DWORD style, DWORD ex
         DWORD error = GetLastError();
         char label[80] = {0}, message[140];
         WideCharToMultiByte(CP_ACP, 0, cls, -1, label, sizeof(label), NULL, NULL);
-        snprintf(message, sizeof(message), "themetest: cannot create %s (error %lu)\n", label,
+        StringCchPrintfA(message, ARRAYSIZE(message), "themetest: cannot create %s (error %lu)\n", label,
                  (unsigned long)error);
         log_message(message);
     }
@@ -241,13 +238,12 @@ static void add_menu(HWND window)
         if (menu) DestroyMenu(menu);
         return;
     }
-    AppendMenuW(menu, MF_STRING, ID_APPLY, L"&Apply visual style");
-    AppendMenuW(menu, MF_STRING, ID_CLASSIC, L"&Classic rendering");
+    AppendMenuW(menu, MF_STRING, ID_OPEN_THEME, L"Open .theme file...");
+    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(menu, MF_STRING, ID_EXIT, L"E&xit");
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuW(menu, MF_STRING | MF_CHECKED, ID_TOOLTIP, L"Show &tooltip");
     AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"Disabled menu item");
-    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(menu, MF_STRING, ID_EXIT, L"E&xit");
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)menu, L"&Theme");
     SetMenu(window, bar);
 }
@@ -258,19 +254,15 @@ static void toolbar(HWND parent)
                      TBSTYLE_FLAT | TBSTYLE_LIST | CCS_NORESIZE | CCS_NOPARENTALIGN,
                      0, 16, 44, 684, 31, 0);
     SendMessageW(bar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
-    static const WCHAR labels[] = L"Apply theme\0Classic\0Tooltip\0Disabled\0";
+    static const WCHAR labels[] = L"Tooltip\0Disabled\0";
     LRESULT strings = SendMessageW(bar, TB_ADDSTRINGW, 0, (LPARAM)labels);
     if (strings < 0) return;
     TBBUTTON buttons[] = {
-        {.iBitmap = I_IMAGENONE, .idCommand = ID_APPLY, .fsState = TBSTATE_ENABLED,
-         .fsStyle = BTNS_AUTOSIZE | BTNS_SHOWTEXT, .iString = strings},
-        {.iBitmap = I_IMAGENONE, .idCommand = ID_CLASSIC, .fsState = TBSTATE_ENABLED,
-         .fsStyle = BTNS_AUTOSIZE | BTNS_SHOWTEXT, .iString = strings + 1},
         {.iBitmap = 10, .fsStyle = BTNS_SEP},
         {.iBitmap = I_IMAGENONE, .idCommand = ID_TOOLTIP, .fsState = TBSTATE_ENABLED | TBSTATE_CHECKED,
-         .fsStyle = BTNS_CHECK | BTNS_AUTOSIZE | BTNS_SHOWTEXT, .iString = strings + 2},
+         .fsStyle = BTNS_CHECK | BTNS_AUTOSIZE | BTNS_SHOWTEXT, .iString = strings},
         {.iBitmap = I_IMAGENONE, .idCommand = ID_EXAMPLE,
-         .fsStyle = BTNS_AUTOSIZE | BTNS_SHOWTEXT, .iString = strings + 3}
+         .fsStyle = BTNS_AUTOSIZE | BTNS_SHOWTEXT, .iString = strings + 1}
     };
     SendMessageW(bar, TB_ADDBUTTONSW, sizeof(buttons) / sizeof(buttons[0]), (LPARAM)buttons);
 }
@@ -331,10 +323,23 @@ static HWND make_gallery(HWND window)
     add_menu(window);
     WCHAR current_path[MAX_PATH] = {0};
     GetCurrentThemeName(current_path, MAX_PATH, NULL, 0, NULL, 0);
-    path_edit = child(window, L"EDIT", current_path, WS_TABSTOP | ES_AUTOHSCROLL,
-                      WS_EX_CLIENTEDGE, 16, 13, 484, 24, 0);
-    child(window, L"BUTTON", L"Apply theme", WS_TABSTOP | BS_DEFPUSHBUTTON, 0, 510, 11, 92, 28, ID_APPLY);
-    child(window, L"BUTTON", L"Classic", WS_TABSTOP | BS_PUSHBUTTON, 0, 610, 11, 90, 28, ID_CLASSIC);
+    child(window, L"STATIC", L"Windows .theme file:", SS_LEFT, 0, 16, 16, 140, 20, 0);
+    theme_path_edit = child(window, L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL,
+                            WS_EX_CLIENTEDGE, 158, 13, 410, 24, 0);
+    child(window, L"BUTTON", L"Browse...", WS_TABSTOP | BS_PUSHBUTTON, 0,
+          576, 11, 64, 28, ID_BROWSE_THEME);
+    child(window, L"BUTTON", L"Open", WS_TABSTOP | BS_DEFPUSHBUTTON, 0,
+          648, 11, 52, 28, ID_OPEN_THEME);
+    if (current_path[0]) {
+        /* Show the active style path in the gallery's debug log, not as an
+           applyable file: Windows opens .theme files, not standalone .msstyles. */
+        char active_path[MAX_PATH * 4] = {0};
+        WideCharToMultiByte(CP_UTF8, 0, current_path, -1, active_path,
+                            sizeof(active_path), NULL, NULL);
+        OutputDebugStringA("themetest active visual style: ");
+        OutputDebugStringA(active_path);
+        OutputDebugStringA("\n");
+    }
     toolbar(window);
 
     child(window, L"BUTTON", L"Push button", WS_TABSTOP | BS_PUSHBUTTON, 0, 16, 86, 101, 28, ID_EXAMPLE);
@@ -407,28 +412,48 @@ static HWND make_gallery(HWND window)
 
 static void log_bounds(HWND window)
 {
-    RECT frame = {0}, apply = {0}, classic = {0}, path = {0};
+    RECT frame = {0};
     GetWindowRect(window, &frame);
-    GetWindowRect(GetDlgItem(window, ID_APPLY), &apply);
-    GetWindowRect(GetDlgItem(window, ID_CLASSIC), &classic);
-    GetWindowRect(path_edit, &path);
     char message[200];
-    snprintf(message, sizeof(message),
-             "themetest bounds=%ld,%ld,%ld,%ld apply=%ld,%ld classic=%ld,%ld edit=%ld,%ld\n",
-             (long)frame.left, (long)frame.top, (long)frame.right, (long)frame.bottom,
-             (long)((apply.left + apply.right) / 2), (long)((apply.top + apply.bottom) / 2),
-             (long)((classic.left + classic.right) / 2), (long)((classic.top + classic.bottom) / 2),
-             (long)((path.left + path.right) / 2), (long)((path.top + path.bottom) / 2));
+    StringCchPrintfA(message, ARRAYSIZE(message), "themetest bounds=%ld,%ld,%ld,%ld\n",
+             (long)frame.left, (long)frame.top, (long)frame.right, (long)frame.bottom);
     log_message(message);
 }
 
-static void select_theme(HWND window, LPCWSTR path)
+static void browse_theme_file(HWND owner)
 {
-    last_apply = apply_theme ? apply_theme(path, NULL, NULL) : E_NOTIMPL;
-    if (!apply_theme) {
-        log_message("themetest: load or disable themes in Windows Settings for the reference run\n");
+    WCHAR path[MAX_PATH] = {0};
+    OPENFILENAMEW dialog = {0};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = owner;
+    dialog.lpstrFilter = L"Windows theme files (*.theme)\0*.theme\0All files (*.*)\0*.*\0\0";
+    dialog.lpstrFile = path;
+    dialog.nMaxFile = ARRAYSIZE(path);
+    dialog.lpstrTitle = L"Select a Windows theme file";
+    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (GetOpenFileNameW(&dialog)) SetWindowTextW(theme_path_edit, path);
+}
+
+static void open_theme_file(HWND owner)
+{
+    WCHAR path[MAX_PATH] = {0};
+    if (!GetWindowTextW(theme_path_edit, path, ARRAYSIZE(path))) {
+        MessageBoxW(owner, L"Select a .theme file first.", L"ThemeTest",
+                    MB_OK | MB_ICONINFORMATION);
+        return;
     }
-    verify_theme(window);
+
+    HINSTANCE result = ShellExecuteW(owner, L"open", path, NULL, NULL, SW_SHOWNORMAL);
+    if ((INT_PTR)result <= 32) {
+        WCHAR message[256];
+        StringCchPrintfW(message, ARRAYSIZE(message),
+                         L"Windows could not open this theme file (ShellExecute error %Id).\n\n"
+                         L"Choose a valid .theme file. A standalone .msstyles file cannot be opened here.",
+                         (INT_PTR)result);
+        MessageBoxW(owner, message, L"ThemeTest", MB_OK | MB_ICONERROR);
+        return;
+    }
+    log_message("themetest: opened .theme with the Windows shell\n");
 }
 
 static LRESULT CALLBACK gallery_proc(HWND window, UINT msg, WPARAM wparam, LPARAM lparam)
@@ -436,13 +461,11 @@ static LRESULT CALLBACK gallery_proc(HWND window, UINT msg, WPARAM wparam, LPARA
     switch (msg) {
     case WM_COMMAND:
         switch (LOWORD(wparam)) {
-        case ID_APPLY: {
-            WCHAR path[MAX_PATH];
-            if (GetWindowTextW(path_edit, path, MAX_PATH)) select_theme(window, path);
+        case ID_BROWSE_THEME:
+            browse_theme_file(window);
             return 0;
-        }
-        case ID_CLASSIC:
-            select_theme(window, L"");
+        case ID_OPEN_THEME:
+            open_theme_file(window);
             return 0;
         case ID_TOOLTIP:
             show_tip = !show_tip;
@@ -504,11 +527,16 @@ int main(void)
 {
     HINSTANCE instance = GetModuleHandleW(NULL);
     HMODULE ux = GetModuleHandleW(L"uxtheme.dll");
-    apply_theme = ux ? (ApplyThemeFn)GetProcAddress(ux, "NovaApplyTheme") : NULL;
+    union {
+        FARPROC proc;
+        OpenThemeDataForDpiFn function;
+    } dpi_api = {0};
+    if (ux) dpi_api.proc = GetProcAddress(ux, "OpenThemeDataForDpi");
+    open_theme_data_for_dpi = dpi_api.function;
     INITCOMMONCONTROLSEX init = {sizeof(init), ICC_WIN95_CLASSES | ICC_STANDARD_CLASSES};
     if (!InitCommonControlsEx(&init)) return 1;
 
-    const WCHAR class_name[] = L"LuceThemeGallery";
+    const WCHAR class_name[] = L"ThemeTestGallery";
     WNDCLASSEXW wc = {.cbSize = sizeof(wc), .lpfnWndProc = gallery_proc, .hInstance = instance,
                       .hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512)),
                       .hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1), .lpszClassName = class_name};
@@ -520,19 +548,7 @@ int main(void)
     if (!window) return 1;
     HWND focus = make_gallery(window);
 
-    int argc = 0;
-    LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    if (argv && argc > 1) {
-        if (!wcscmp(argv[1], L"/classic")) {
-            select_theme(window, L"");
-        } else {
-            SetWindowTextW(path_edit, argv[1]);
-            select_theme(window, argv[1]);
-        }
-    } else {
-        verify_theme(window);
-    }
-    if (argv) LocalFree(argv);
+    verify_theme(window);
 
     ShowWindow(window, SW_SHOWNORMAL);
     UpdateWindow(window);

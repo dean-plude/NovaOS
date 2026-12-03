@@ -1,0 +1,7 @@
+# Window stack and focus decisions
+
+The desktop lock protects the window table, session history, and focus changes. The selectors read an ordered snapshot of the table and return a slot in that snapshot. The kernel applies the decision while it still holds the same lock. Activation, owner-chain raises, input delivery, and saved focus for each sign-in remain kernel operations.
+
+Equal z values keep the earlier slot as the first candidate. Painting and hit testing place popups above ordinary windows. The ordinary topmost and fallback-focus searches skip popups. Fallback focus also skips no-activate windows. When a focused window closes or hides, its shown, enabled owner takes precedence. Restoring a sign-in first tries its saved window ID while that window is shown. Modal forwarding follows the highest shown ordinary owned window at each step, for at most eight steps. Each step can reach another disabled window and continue through its children.
+
+An asynchronous caller needs a generation for the state used by these decisions. Changes to table membership, slot reuse, visibility, minimization, z order, owner, popup, activation policy, or modal state must invalidate that generation. A session or saved-focus change also invalidates a decision that depends on it. The receiver must match the current session and generation under the desktop lock before acting. A slot number is meaningful only within its snapshot. Use an ID with a validated lifetime across the boundary and keep the original slot order when constructing the snapshot.

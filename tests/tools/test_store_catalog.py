@@ -52,6 +52,9 @@ class StoreCatalogTests(unittest.TestCase):
         rows = self.run_catalog(self.bundled)
         self.assertEqual(rows, [str(len(self.bundled['apps']))] + [app['name'] for app in self.bundled['apps']])
 
+    def test_updates_does_not_repeat_damage_while_waiting_for_paint(self):
+        subprocess.run([str(self.binary), '--updates'], check=True)
+
     def test_edit_add_remove_reorder_and_empty_list(self):
         catalog = copy.deepcopy(self.catalog)
         catalog['apps'] = catalog['apps'][::-1]

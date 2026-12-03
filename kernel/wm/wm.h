@@ -14,19 +14,23 @@
 #include "../include/types.h"
 #include "../gdi/gdi.h"
 #include "input.h"
+#include "frame.h"
+#include "geometry.h"
+#include "scene.h"
+#include "../../include/nova_wm_scene_frames.h"
+
+#ifdef NOVA_WM_SCENE_TEST
+#include "../../include/nova_wm_geometry.h"
+#include "../../include/nova_wm_focus.h"
+#include "../../include/nova_wm_position.h"
+#include "../../include/nova_wm_activation.h"
+#include "../../include/nova_wm_visibility.h"
+#include "../../include/nova_wm_modal.h"
+#include "../../include/nova_wm_show_desktop.h"
+#endif
 
 #define WM_MAX_WINDOWS   64
 #define WM_TITLE_MAX     64
-#define WM_TITLEBAR_H    32
-
-/* Window styles */
-#define WS_TITLEBAR   (1u << 0)   /* title bar (drag handle) */
-#define WS_CLOSEBTN   (1u << 1)   /* close button */
-#define WS_MINMAXBTN  (1u << 2)   /* minimize / maximize buttons */
-#define WS_BORDER     (1u << 3)   /* 1px border */
-#define WS_SHADOW     (1u << 4)   /* drop shadow */
-#define WS_TOOLWINDOW (WS_TITLEBAR | WS_CLOSEBTN | WS_BORDER | WS_SHADOW)
-#define WS_OVERLAPPED (WS_TITLEBAR | WS_CLOSEBTN | WS_MINMAXBTN | WS_BORDER | WS_SHADOW)
 
 /* Mouse messages delivered to a window (client-relative coordinates) */
 typedef enum {
@@ -164,6 +168,61 @@ void WmMinimize(WND *w);
 void WmRequestClose(WND *w);
 void WmToggleMaximize(WND *w);
 
+/* Resolve pending geometry before an ordered ordinary operation.
+ * A NULL window fences any pending operation. Desktop lock held. */
+#ifdef NOVA_WM_SCENE_TEST
+void WmGeometryFence(const WND *window);
+void WmGeometryMaintain(void);
+UINT64 WmGeometryNotice(UINT32 session, UINT64 epoch);
+void WmGeometryMarkNotice(UINT64 token);
+bool WmGeometryGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmGeometryState *state);
+bool WmGeometryApplyDecision(UINT32 session, UINT64 epoch, UINT64 token,
+                             const NovaWmGeometryDecision *decision);
+/* Resolve a pending focus transition before a synchronous observer. */
+void WmFocusFence(void);
+UINT64 WmFocusNotice(UINT32 session, UINT64 epoch);
+bool WmFocusGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmFocusState *state);
+bool WmFocusApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const NovaWmFocusDecision *decision);
+struct UmGuiPositionCall;
+bool WmPositionEligibleWindow(const WND *window);
+bool WmPositionOffer(struct UmGuiPositionCall *call, const NovaWmPositionState *state, UINT64 *deadline);
+bool WmPositionResolve(struct UmGuiPositionCall *call);
+UINT64 WmPositionNotice(UINT32 session, UINT64 epoch);
+bool WmPositionGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmPositionState *state);
+bool WmPositionApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const NovaWmPositionDecision *decision);
+/* Explicit Win32 activation enters and returns with DesktopLock held. */
+bool WmTryClientActivation(WND *window, bool first_show);
+bool WmTryClientFocusActivation(WND *window);
+UINT64 WmActivationNotice(UINT32 session, UINT64 epoch);
+bool WmActivationGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmActivationState *state);
+bool WmActivationApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const NovaWmActivationDecision *decision);
+/* Explicit Win32 visibility enters and returns with DesktopLock held. */
+bool WmTryClientVisibility(WND *window, UINT32 action);
+UINT64 WmVisibilityNotice(UINT32 session, UINT64 epoch);
+bool WmVisibilityGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmVisibilityState *state);
+bool WmVisibilityApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const NovaWmVisibilityDecision *decision);
+struct NovaWmCaptureState;
+struct NovaWmCaptureDecision;
+bool WmTryClientCapture(WND *w, bool acquire);
+UINT64 WmCaptureNotice(UINT32 session, UINT64 epoch);
+bool WmCaptureGetIntent(UINT32 session, UINT64 epoch, UINT64 token, struct NovaWmCaptureState *state);
+bool WmCaptureApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const struct NovaWmCaptureDecision *decision);
+UINT64 WmClickNotice(UINT32 session, UINT64 epoch);
+bool WmClickGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmClickState *state);
+bool WmClickApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const NovaWmClickDecision *decision);
+UINT64 WmShowDesktopNotice(UINT32 session, UINT64 epoch);
+bool WmShowDesktopGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmShowDesktopState *state);
+bool WmShowDesktopApplyDecision(UINT32 session, UINT64 epoch, UINT64 token,
+                                const NovaWmShowDesktopDecision *decision);
+UINT64 WmModalNotice(UINT32 session, UINT64 epoch);
+bool WmModalGetIntent(UINT32 session, UINT64 epoch, UINT64 token, NovaWmModalState *state);
+bool WmModalApplyDecision(UINT32 session, UINT64 epoch, UINT64 token, const NovaWmModalDecision *decision);
+#else
+static inline void WmGeometryFence(const WND *window) { (void)window; }
+static inline void WmGeometryMaintain(void) {}
+static inline void WmFocusFence(void) {}
+#endif
+
 /* Client area in screen coordinates. */
 GdiRect WmClientRect(const WND *w);
 
@@ -188,12 +247,25 @@ WND *WmFindApp(int app);
 int  WmWindowCount(void);
 /* Windows (minimized ones too), topmost first; returns how many (<= max). */
 int  WmListWindows(WND **out, int max);
+/* Visible windows in paint order, including popups. Desktop lock held. */
+int  WmListPaintOrder(WND *order[WM_MAX_WINDOWS]);
+/* Under the desktop lock. The export functions also need the big kernel
+ * lock for icon resolution. A failed export must be discarded entirely. */
+bool WmCanExportSceneFrames(UINT32 session);
+bool WmExportSceneFrames(UINT32 session, NovaWmSceneFrame frames[WM_MAX_WINDOWS], UINT32 *count);
+bool WmExportSceneFrameIcon(UINT32 session, const NovaWmSurfaceDesc *surface,
+                            UINT32 scale, void *pixels, size_t bytes);
+
 
 /* Tile a window: WM_SNAP_LEFT/RIGHT (half the work area), WM_SNAP_MAX,
  * or WM_SNAP_RESTORE (back to its normal size and place). */
-enum { WM_SNAP_RESTORE, WM_SNAP_LEFT, WM_SNAP_RIGHT, WM_SNAP_MAX };
 void WmSnap(WND *w, int where);
+void WmSnapKey(WND *w, unsigned scan);
+GdiRect WmSnapPreview(void);
 /* Win+D: minimize every window, or bring back the ones it minimized. */
+/* Shell actions post their policy transaction while holding the desktop lock. */
+void WmShellActivate(WND *w);
+void WmShellMinimize(WND *w);
 void WmShowDesktopToggle(void);
 /* The topmost shown window at (x, y), or NULL; *caption tells whether the
  * point is on its title bar (may be NULL). */
@@ -201,11 +273,23 @@ WND *WmWindowAt(int x, int y, bool *caption);
 /* A window by id (NULL if it is gone). */
 WND *WmWindowById(int id);
 
+/* A live slot and its WM ID. Borrowed windows are valid under DesktopLock. */
+typedef struct { unsigned slot; int id; } WmWindowRef;
+WmWindowRef WmReferenceWindow(const WND *w);
+WND *WmResolveWindow(WmWindowRef ref);
+/* For ordinary Present: the caller holds the GUI lock pinning this binding's
+ * lifetime. Copy the best-effort damage geometry without taking DesktopLock. */
+bool WmPresentClientRect(WmWindowRef ref, GdiRect *rect);
+
 /* Draws a window's icon in its title bar (set by the app layer); returns
  * false if the window has none, and it then shows a dot in its accent
  * colour. */
 typedef bool (*WmIconFn)(const WND *w, int x, int y, int size);
-void WmSetIconPainter(WmIconFn fn);
+/* Return a NOVA_WM_SCENE_ICON_* kind or WM_ICON_UNSUPPORTED. NULL pixels
+ * queries the representation; otherwise pixels must fit the device icon. */
+enum { WM_ICON_UNSUPPORTED = -1 };
+typedef int (*WmExportIconFn)(const WND *w, int scale, UINT32 *pixels, GdiColor *tint);
+void WmSetIconPainter(WmIconFn fn, WmExportIconFn export_fn);
 
 /* Area windows may occupy on the primary monitor (the screen minus the
  * dock). */
@@ -223,13 +307,17 @@ GdiRect WmWorkAreaFor(GdiRect r);
 
 /* Mouse press/release/double-click at screen (x, y).  Returns true if a
  * window took it (the desktop should then ignore it). */
-bool WmMouseButton(int x, int y, WmMouseMsg msg);
+bool WmMouseButton(int x, int y, WmMouseMsg msg, bool delegate);
 /* Mouse moved to (x, y): drags, hover highlights, captured client moves. */
 void WmMouseMove(int x, int y);
+/* Ordinary hardware movement. Only a pure left-button motion record can
+ * opt into asynchronous drag or resize geometry. */
+void WmMouseMovePhysical(int x, int y, bool delegate_geometry);
 /* Right/middle/side button or wheel (@msg: WM_MOUSE_R*, M*, X* with @dz
  * the side button, WHEEL or HWHEEL with @dz notches) for a window that
  * takes them; false if none did (the desktop's own menus then). */
 bool WmMouseOther(int x, int y, WmMouseMsg msg, int dz);
+bool WmMouseRightPress(int x, int y, bool delegate);
 int  WmWheelDelta(void);
 /* The buttons held (bit 0 left, 1 right, 2 middle, 3 back, 4 forward), kept by the desktop */
 void   WmSetButtons(UINT32 b);
@@ -245,20 +333,28 @@ bool WmKey(const KeyEvent *k);
 /* -----------------------------------------------------------------------
  * Composition
  * ----------------------------------------------------------------------- */
-typedef void (*WmLayerFn)(void);
 
 /* The desktop shell draws the background (wallpaper, icons: cached
  * between frames) and the overlay (dock, Start menu: always on top). */
-void WmSetDesktop(WmLayerFn background, WmLayerFn overlay);
+void WmSetDesktop(WmLayerFn background, WmLayerFn overlay, WmLayerFn secure_overlay);
 
 /* Mark the scene as needing a redraw / the background as changed. */
 void WmInvalidate(void);
 void WmInvalidateRect(GdiRect r);       /* only that part (logical) changed */
 void WmInvalidateBackground(void);
+UINT64 WmBackdropGeneration(void);
 bool WmNeedsRedraw(void);
 
 /* Render one full frame into the back buffer and present it. */
 void WmComposite(void);
+#ifdef NOVA_WM_SCENE_TEST
+UINT32 WmSceneDamage(bool full, GdiRect *damage);
+typedef enum { WM_SCENE_RETRY, WM_SCENE_DISPLAY_FAILED, WM_SCENE_PRESENTED, WM_SCENE_STAGED } WmScenePresentation;
+void WmSceneCommit(UINT32 generation);
+bool WmDrawRecoveryScreen(void);
+WmScenePresentation WmPresentScene(UINT32 gen, bool partial,
+                                   const struct VgpuSceneOutput *output);
+#endif
 
 /* -----------------------------------------------------------------------
  * Software mouse cursor (drawn directly to the screen with save-under, so

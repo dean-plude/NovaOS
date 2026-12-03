@@ -3,6 +3,7 @@
  */
 
 #include "iconset.h"
+#include "icon_view.h"
 #include "../wm/wallpaper.h"
 #include "../lib/string.h"
 #include "../mm/vmm.h"
@@ -183,14 +184,26 @@ bool IconSetInstall(RamNode *src)
     return true;
 }
 
-void IconSetDrawPreview(RamNode *dir, AppId id, int x, int y, int size)
+static GdiIcon *preview_icon(RamNode *dir, AppId id)
 {
     int k = app_key(id);
     RamNode *f = dir && k >= 0 ? set_file(dir, k) : NULL;
-    if (f && IconDraw(AppFileIcon(f), x, y, size)) return;
-    /* (built in: what AppDrawIcon draws without a set) */
-    GdiIcon *saved = k >= 0 ? g_icons[k] : NULL;
-    if (k >= 0) g_icons[k] = NULL;
-    AppDrawIcon(id, x, y, size);
-    if (k >= 0) g_icons[k] = saved;
+    return f ? AppFileIcon(f) : NULL;
+}
+
+void IconSetDrawPreview(RamNode *dir, AppId id, int x, int y, int size)
+{
+    if (IconDraw(preview_icon(dir, id), x, y, size)) return;
+    NovaWmIconPaint icon;
+    AppDescribeBuiltinIcon(id, &icon);
+    AppPaintIcon(&icon, NULL, x, y, size);
+}
+
+void IconSetDescribePreview(RamNode *dir, AppId id, int size, int scale, NovaWmIconPaint *out, UINT32 *pixels)
+{
+    if (IconExport(preview_icon(dir, id), size, scale, pixels)) {
+        *out = (NovaWmIconPaint){ .kind = NOVA_WM_ICON_ARGB };
+        return;
+    }
+    AppDescribeBuiltinIcon(id, out);
 }

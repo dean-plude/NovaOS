@@ -4,6 +4,9 @@
  */
 
 #include "apps.h"
+#include "ui_button.h"
+#include "simple_native_view.h"
+#include "ui_scroll_view.h"
 #include "iconset.h"
 #include "../lib/string.h"
 #include "../mm/vmm.h"
@@ -13,6 +16,7 @@
 #include "../arch/x86_64/cpu.h"
 #include "../um/um.h"
 #include "../gdi/icon.h"
+#include "glyph_view.h"
 
 static const AppInfo g_apps[APP_COUNT] = {
     [APP_TERMINAL]    = { "Terminal",               ">_", GDI_C(0x1E,0x1E,0x1E), true,  true  },
@@ -153,6 +157,8 @@ bool AppByName(const char *name, AppId *out)
     return false;
 }
 
+static GdiColor program_icon_tint(const char *name);
+
 static bool title_icon(const WND *w, int x, int y, int size)
 {
     if (w->app < 0 && !w->program[0]) return false;
@@ -160,9 +166,34 @@ static bool title_icon(const WND *w, int x, int y, int size)
     return true;
 }
 
+static int export_title_icon(const WND *w, int scale, UINT32 *pixels, GdiColor *tint)
+{
+    if (w->app >= 0) {
+        if (IconExport(IconSetApp((AppId)w->app), WM_TITLE_ICON_SIDE, scale, pixels))
+            return NOVA_WM_SCENE_ICON_ARGB;
+        if (w->app == APP_CALENDAR) return NOVA_WM_SCENE_ICON_CALENDAR;
+        if (w->app == APP_NOTEPAD) return NOVA_WM_SCENE_ICON_NOTEPAD;
+        if (w->app == APP_TERMINAL) return NOVA_WM_SCENE_ICON_TERMINAL;
+        if (w->app == APP_EXPLORER) return NOVA_WM_SCENE_ICON_EXPLORER;
+        if (w->app == APP_SETTINGS) return NOVA_WM_SCENE_ICON_SETTINGS;
+        if (w->app == APP_PHOTOS) return NOVA_WM_SCENE_ICON_PHOTOS;
+        if (w->app == APP_WELCOME) return NOVA_WM_SCENE_ICON_WELCOME;
+        if (w->app == APP_STORE) return NOVA_WM_SCENE_ICON_STORE;
+        return WM_ICON_UNSUPPORTED;
+    }
+    if (!w->program[0]) return NOVA_WM_SCENE_ICON_NONE;
+
+    FsLock();
+    bool exported = IconExport(AppProgramIcon(w->program), WM_TITLE_ICON_SIDE, scale, pixels);
+    FsUnlock();
+    if (exported) return NOVA_WM_SCENE_ICON_ARGB;
+    *tint = program_icon_tint(w->program);
+    return NOVA_WM_SCENE_ICON_TILE;
+}
+
 void AppInit(void)
 {
-    WmSetIconPainter(title_icon);
+    WmSetIconPainter(title_icon, export_title_icon);
 }
 
 /* -----------------------------------------------------------------------
@@ -614,12 +645,7 @@ bool UiHit(GdiRect r, int x, int y)
 
 void UiButton(GdiRect r, const char *label, bool primary)
 {
-    /* the same flat style as Explorer's command bar: rounded, no hard
-     * outline, a faint light edge */
-    GdiRoundRect(r, 6, primary ? UI_ACCENT : UI_CARD, GDI_TRANSPARENT);
-    if (!primary) GdiRoundBorderAlpha(r, 6, GDI_WHITE, 18);
-    GdiTextCenter(r.x, r.y + (r.h - GDI_FONT_H) / 2, r.w, label,
-                  primary ? GDI_BLACK : UI_TEXT);
+    UiPaintButton(r, label, primary);
 }
 
 /* Scroll bars: the geometry is user32's (userland/user32/scroll.c), the
@@ -627,33 +653,17 @@ void UiButton(GdiRect r, const char *label, bool primary)
 #define SB_DELAY  35                      /* ticks before a held part repeats (350 ms) */
 #define SB_REPEAT 5                       /* and between repeats (50 ms) */
 
-typedef struct { int len, a, t0, t1, th0, th1; } SbGeo;   /* along the bar */
+static int sb_maxpos(const UiScroll *s) { return UiScrollMaxPosition(s->max, s->page); }
 
-static int sb_maxpos(const UiScroll *s) { int m = s->max - s->page; return m > 0 ? m : 0; }
-
-static SbGeo sb_geo(const UiScroll *s)
+static UiScrollGeometry sb_geo(const UiScroll *s)
 {
-    SbGeo g;
-    int th = s->vert ? s->r.w : s->r.h;
-    g.len = s->vert ? s->r.h : s->r.w;
-    g.a = g.len < 2 * th ? g.len / 2 : th;
-    g.t0 = g.a; g.t1 = g.len - g.a;
-    g.th0 = g.th1 = 0;
-    int track = g.t1 - g.t0;
-    if (track < 8 || s->max <= 0) return g;
-    int tl = (int)((INT64)track * s->page / s->max);
-    if (tl < 16) tl = 16;
-    if (tl > track) tl = track;
-    int mp = sb_maxpos(s);
-    g.th0 = g.t0 + (mp ? (int)((INT64)(track - tl) * s->pos / mp) : 0);
-    g.th1 = g.th0 + tl;
-    return g;
+    return UiScrollGeometryFor(s->r, s->vert, s->max, s->page, s->pos);
 }
 
 static int sb_part(const UiScroll *s, int x, int y)
 {
     if (!UiHit(s->r, x, y)) return UI_SB_NONE;
-    SbGeo g = sb_geo(s);
+    UiScrollGeometry g = sb_geo(s);
     int p = s->vert ? y - s->r.y : x - s->r.x;
     if (p < g.t0) return UI_SB_UP;
     if (p >= g.t1) return UI_SB_DOWN;
@@ -687,40 +697,28 @@ static void sb_step(UiScroll *s, int part)
     }
 }
 
-static void sb_arrow(GdiRect a, int dir, GdiColor col)   /* dir: 0 up, 1 down, 2 left, 3 right */
+void UiScrollDescribe(UiScroll *s, GdiRect r, NovaWmScrollPaint *out)
 {
-    int cx = a.x + a.w / 2, cy = a.y + a.h / 2;
-    GdiPoint p[3];
-    if (dir == 0)      { p[0] = GDI_PT(cx - 4, cy + 2); p[1] = GDI_PT(cx + 4, cy + 2); p[2] = GDI_PT(cx, cy - 2); }
-    else if (dir == 1) { p[0] = GDI_PT(cx - 4, cy - 2); p[1] = GDI_PT(cx + 4, cy - 2); p[2] = GDI_PT(cx, cy + 2); }
-    else if (dir == 2) { p[0] = GDI_PT(cx + 2, cy - 4); p[1] = GDI_PT(cx + 2, cy + 4); p[2] = GDI_PT(cx - 2, cy); }
-    else               { p[0] = GDI_PT(cx - 2, cy - 4); p[1] = GDI_PT(cx - 2, cy + 4); p[2] = GDI_PT(cx + 2, cy); }
-    GdiFillPolygon(p, 3, col);
+    if (!UiScrollNeeded(s)) {
+        s->r = RECT(0, 0, 0, 0);
+        s->held = UI_SB_NONE;
+    } else {
+        s->r = r;
+    }
+    if (out) {
+        *out = (NovaWmScrollPaint){
+            .x = s->r.x, .y = s->r.y, .width = s->r.w, .height = s->r.h,
+            .max = s->max, .page = s->page, .pos = s->pos, .held = (UINT32)s->held,
+            .flags = s->vert ? NOVA_WM_SCROLL_VERTICAL : 0,
+        };
+    }
 }
 
 void UiScrollDraw(UiScroll *s, GdiRect r, GdiRect c)
 {
-    if (!UiScrollNeeded(s)) { s->r = RECT(0, 0, 0, 0); s->held = UI_SB_NONE; return; }
-    s->r = r;
-    SbGeo g = sb_geo(s);
-    GdiRect sr = RECT(r.x + c.x, r.y + c.y, r.w, r.h);
-    GdiFillRect(sr, GDI_C(0x2C, 0x2C, 0x2C));
-    GdiRect a1, a2, th;
-    if (s->vert) {
-        a1 = RECT(sr.x, sr.y, sr.w, g.a);
-        a2 = RECT(sr.x, sr.y + g.len - g.a, sr.w, g.a);
-        th = RECT(sr.x + 4, sr.y + g.th0 + 1, sr.w - 8, g.th1 - g.th0 - 2);
-    } else {
-        a1 = RECT(sr.x, sr.y, g.a, sr.h);
-        a2 = RECT(sr.x + g.len - g.a, sr.y, g.a, sr.h);
-        th = RECT(sr.x + g.th0 + 1, sr.y + 4, g.th1 - g.th0 - 2, sr.h - 8);
-    }
-    if (s->held == UI_SB_UP)   GdiFillRect(a1, UI_HOVER);
-    if (s->held == UI_SB_DOWN) GdiFillRect(a2, UI_HOVER);
-    sb_arrow(a1, s->vert ? 0 : 2, s->held == UI_SB_UP ? UI_TEXT : s->pos > 0 ? UI_TEXT2 : UI_TEXT3);
-    sb_arrow(a2, s->vert ? 1 : 3, s->held == UI_SB_DOWN ? UI_TEXT : s->pos < sb_maxpos(s) ? UI_TEXT2 : UI_TEXT3);
-    if (g.th1 > g.th0)
-        GdiRoundRect(th, 4, s->held == UI_SB_THUMB ? GDI_C(0xA0, 0xA0, 0xA0) : GDI_C(0x6E, 0x6E, 0x6E), GDI_TRANSPARENT);
+    NovaWmScrollPaint bar;
+    UiScrollDescribe(s, r, &bar);
+    UiPaintScrollbar(&bar, c);
 }
 
 bool UiScrollMouse(UiScroll *s, WmMouseMsg msg, int x, int y)
@@ -743,7 +741,7 @@ bool UiScrollMouse(UiScroll *s, WmMouseMsg msg, int x, int y)
     if (msg == WM_MOUSE_MOVE) {
         s->px = x; s->py = y;
         if (s->held == UI_SB_THUMB) {
-            SbGeo g = sb_geo(s);
+            UiScrollGeometry g = sb_geo(s);
             int track = g.t1 - g.t0, tl = g.th1 - g.th0;
             int p = (s->vert ? y - s->r.y : x - s->r.x) - s->grab - g.t0;
             if (track > tl) UiScrollTo(s, (int)(((INT64)p * sb_maxpos(s) + (track - tl) / 2) / (track - tl)));
@@ -833,342 +831,59 @@ void AppUptime(char *buf, int cap)
 /* -----------------------------------------------------------------------
  * Icons
  * ----------------------------------------------------------------------- */
-/* Point at (x + s*px/100, y + s*py/100) in 1/16 logical px */
-static GdiPoint pt(int x, int y, int s, int px, int py)
+void AppDescribeBuiltinIcon(AppId id, NovaWmIconPaint *out)
 {
-    return (GdiPoint){ x * 16 + s * 16 * px / 100, y * 16 + s * 16 * py / 100 };
+    const AppInfo *app = AppGetInfo(id);
+    *out = (NovaWmIconPaint){ .kind = NOVA_WM_ICON_APP, .app_id = (uint32_t)id, .color = app->color };
+    strncpy(out->label, app->label, sizeof(out->label) - 1);
 }
 
-/* -----------------------------------------------------------------------
- * The NovaOS icon style: one design language everywhere
- *
- *   - apps are rounded-square tiles (corner radius 22% of the size) with a
- *     top-to-bottom gradient and a white line glyph;
- *   - folders, documents and "This PC" are flat, two-tone shapes with the
- *     same proportional corner radius;
- *   - UI glyphs (sidebar, tray, toolbars) are single-colour line drawings.
- * Every line is 8% of the icon size thick (at least 1.4 px), with round
- * caps and joins, so icons of any size have the same visual weight.
- * Shapes are given in percent of the icon size.
- * ----------------------------------------------------------------------- */
-typedef struct { signed char x, y; } P;
-
-static int stroke_w(int s)                       /* 1/16 logical px */
+void AppDrawIcon(AppId id, int x, int y, int size)
 {
-    int w = s * 16 * 8 / 100;
-    return w < 22 ? 22 : w;
+    if (IconDraw(IconSetApp(id), x, y, size)) return;
+    NovaWmIconPaint icon;
+    AppDescribeBuiltinIcon(id, &icon);
+    AppPaintIcon(&icon, NULL, x, y, size);
 }
 
-static void poly(const P *p, int n, bool closed, int x, int y, int s, GdiColor c)
+void AppDescribeIcon(AppId id, int size, int scale, NovaWmIconPaint *out, UINT32 *pixels)
 {
-    int w = stroke_w(s);
-    for (int i = 0; i + 1 < n; i++)
-        GdiLine(pt(x, y, s, p[i].x, p[i].y), pt(x, y, s, p[i + 1].x, p[i + 1].y), w, c);
-    if (closed && n > 2)
-        GdiLine(pt(x, y, s, p[n - 1].x, p[n - 1].y), pt(x, y, s, p[0].x, p[0].y), w, c);
-}
-
-/* A circle (or ellipse: rx != ry) as a closed 24-sided outline */
-static void ring(int x, int y, int s, int cx, int cy, int rx, int ry, GdiColor c)
-{
-    static const signed char cs[24] = { 100, 97, 87, 71, 50, 26, 0, -26, -50, -71, -87, -97,
-                                        -100, -97, -87, -71, -50, -26, 0, 26, 50, 71, 87, 97 };
-    int w = stroke_w(s);
-    for (int i = 0; i < 24; i++) {
-        int j = (i + 1) % 24;
-        GdiPoint a = { x * 16 + s * 16 * (cx * 100 + rx * cs[i]) / 10000,
-                       y * 16 + s * 16 * (cy * 100 + ry * cs[(i + 18) % 24]) / 10000 };
-        GdiPoint b = { x * 16 + s * 16 * (cx * 100 + rx * cs[j]) / 10000,
-                       y * 16 + s * 16 * (cy * 100 + ry * cs[(j + 18) % 24]) / 10000 };
-        GdiLine(a, b, w, c);
+    if (IconExport(IconSetApp(id), size, scale, pixels)) {
+        *out = (NovaWmIconPaint){ .kind = NOVA_WM_ICON_ARGB };
+        return;
     }
+    AppDescribeBuiltinIcon(id, out);
 }
 
-static void tile(int x, int y, int s, GdiColor top, GdiColor bot)
-{
-    GdiRoundGradV(RECT(x, y, s, s), s * 22 / 100, top, bot);
-}
-
-static GdiColor lighten(GdiColor c, int t) { return GdiLerp(c, GDI_WHITE, t); }
-
-static void letter_tile(const AppInfo *a, int x, int y, int s)
-{
-    tile(x, y, s, lighten(a->color, 40), a->color);
-    if (a->label[0]) {
-        GdiColor fg = (a->color == GDI_WHITE) ? GDI_BLACK : GDI_WHITE;
-        GdiTextCenter(x, y + (s - GDI_FONT_H) / 2, s, a->label, fg);
-    }
-}
-
-static const P G_FOLDER[] = { {18,30}, {18,74}, {82,74}, {82,38}, {50,38}, {43,30} };
-static const P G_PAGE[]   = { {28,16}, {28,84}, {72,84}, {72,32}, {56,16} };
-static const P G_FOLD[]   = { {56,16}, {56,32}, {72,32} };
-
-void AppDrawGlyph(Glyph g, int x, int y, int s, GdiColor c)
-{
-    switch (g) {
-    case GL_PC: {
-        static const P scr[] = { {12,20}, {88,20}, {88,66}, {12,66} };
-        static const P stand[] = { {50,66}, {50,80} }, base[] = { {32,82}, {68,82} };
-        poly(scr, 4, true, x, y, s, c); poly(stand, 2, false, x, y, s, c); poly(base, 2, false, x, y, s, c);
-        break; }
-    case GL_DOCUMENTS: case GL_FILE: {
-        static const P l1[] = { {40,52}, {60,52} }, l2[] = { {40,66}, {60,66} };
-        poly(G_PAGE, 5, true, x, y, s, c); poly(G_FOLD, 3, false, x, y, s, c);
-        if (g == GL_DOCUMENTS) { poly(l1, 2, false, x, y, s, c); poly(l2, 2, false, x, y, s, c); }
-        break; }
-    case GL_DOWNLOADS: {
-        static const P shaft[] = { {50,16}, {50,62} }, head[] = { {32,46}, {50,64}, {68,46} };
-        static const P tray[] = { {20,82}, {80,82} };
-        poly(shaft, 2, false, x, y, s, c); poly(head, 3, false, x, y, s, c); poly(tray, 2, false, x, y, s, c);
-        break; }
-    case GL_PICTURES: {
-        static const P fr[] = { {14,22}, {86,22}, {86,78}, {14,78} };
-        static const P mt[] = { {20,72}, {40,50}, {54,64}, {64,55}, {80,72} };
-        poly(fr, 4, true, x, y, s, c); poly(mt, 5, false, x, y, s, c);
-        ring(x, y, s, 66, 38, 6, 6, c);
-        break; }
-    case GL_PERSON: {
-        static const P sh[] = { {20,84}, {26,68}, {38,60}, {62,60}, {74,68}, {80,84} };
-        ring(x, y, s, 50, 34, 14, 14, c); poly(sh, 6, false, x, y, s, c);
-        break; }
-    case GL_CODE: {
-        static const P l[] = { {36,28}, {16,50}, {36,72} }, r[] = { {64,28}, {84,50}, {64,72} };
-        static const P sl[] = { {56,22}, {44,78} };
-        poly(l, 3, false, x, y, s, c); poly(r, 3, false, x, y, s, c); poly(sl, 2, false, x, y, s, c);
-        break; }
-    case GL_WINDOWS: {
-        static const P fr[] = { {14,22}, {86,22}, {86,78}, {14,78} }, bar[] = { {14,38}, {86,38} };
-        poly(fr, 4, true, x, y, s, c); poly(bar, 2, false, x, y, s, c);
-        break; }
-    case GL_FOLDER:
-        poly(G_FOLDER, 6, true, x, y, s, c);
-        break;
-    case GL_PLUS: {
-        static const P v[] = { {50,20}, {50,80} }, h[] = { {20,50}, {80,50} };
-        poly(v, 2, false, x, y, s, c); poly(h, 2, false, x, y, s, c);
-        break; }
-    case GL_SEARCH: {
-        static const P hd[] = { {62,62}, {84,84} };
-        ring(x, y, s, 44, 44, 26, 26, c); poly(hd, 2, false, x, y, s, c);
-        break; }
-    case GL_NETWORK: case GL_NETWORK_OFF: {
-        static const P eq[] = { {16,50}, {84,50} };
-        ring(x, y, s, 50, 50, 34, 34, c); ring(x, y, s, 50, 50, 15, 34, c);
-        poly(eq, 2, false, x, y, s, c);
-        if (g == GL_NETWORK_OFF) {
-            static const P sl[] = { {14,86}, {86,14} };
-            poly(sl, 2, false, x, y, s, c);
-        }
-        break; }
-    case GL_CHEVRON: {
-        static const P v[] = { {40,24}, {64,50}, {40,76} };
-        poly(v, 3, false, x, y, s, c);
-        break; }
-    case GL_BACK: {
-        static const P sh[] = { {80,50}, {22,50} }, hd[] = { {44,28}, {22,50}, {44,72} };
-        poly(sh, 2, false, x, y, s, c); poly(hd, 3, false, x, y, s, c);
-        break; }
-    case GL_UP: {
-        static const P sh[] = { {50,80}, {50,22} }, hd[] = { {28,44}, {50,22}, {72,44} };
-        poly(sh, 2, false, x, y, s, c); poly(hd, 3, false, x, y, s, c);
-        break; }
-    case GL_GEAR: {
-        static const signed char t[8][4] = { {50,10,50,22}, {78,22,70,30}, {90,50,78,50}, {78,78,70,70},
-                                             {50,90,50,78}, {22,78,30,70}, {10,50,22,50}, {22,22,30,30} };
-        ring(x, y, s, 50, 50, 28, 28, c); ring(x, y, s, 50, 50, 10, 10, c);
-        for (int i = 0; i < 8; i++) {
-            P l[2] = { { t[i][0], t[i][1] }, { t[i][2], t[i][3] } };
-            poly(l, 2, false, x, y, s, c);
-        }
-        break; }
-    case GL_POWER: {                            /* a ring open at the top, and a stroke */
-        static const signed char cs[24] = { 100, 97, 87, 71, 50, 26, 0, -26, -50, -71, -87, -97,
-                                            -100, -97, -87, -71, -50, -26, 0, 26, 50, 71, 87, 97 };
-        for (int i = 20; i < 24 + 16; i++) {    /* from 300 to 240 degrees, the long way */
-            int a = i % 24, b2 = (i + 1) % 24;
-            GdiPoint p0 = { x * 16 + s * 16 * (5000 + 34 * cs[a]) / 10000, y * 16 + s * 16 * (5400 + 34 * cs[(a + 18) % 24]) / 10000 };
-            GdiPoint p1 = { x * 16 + s * 16 * (5000 + 34 * cs[b2]) / 10000, y * 16 + s * 16 * (5400 + 34 * cs[(b2 + 18) % 24]) / 10000 };
-            GdiLine(p0, p1, stroke_w(s), c);
-        }
-        static const P st[] = { {50,10}, {50,48} };
-        poly(st, 2, false, x, y, s, c);
-        break; }
-    case GL_SPEAKER: {                          /* a speaker and two sound waves */
-        static const P body[] = { {12,38}, {28,38}, {48,20}, {48,80}, {28,62}, {12,62} };
-        static const P w1[] = { {60,38}, {66,50}, {60,62} }, w2[] = { {70,26}, {80,50}, {70,74} };
-        poly(body, 6, true, x, y, s, c); poly(w1, 3, false, x, y, s, c); poly(w2, 3, false, x, y, s, c);
-        break; }
-    case GL_PRINTER: {                          /* a printer: its body, the paper in and out */
-        static const P in[] = { {28,40}, {28,12}, {72,12}, {72,40} };
-        static const P body[] = { {12,40}, {88,40}, {88,74}, {12,74} };
-        static const P out[] = { {28,62}, {72,62}, {72,90}, {28,90} };
-        poly(in, 4, false, x, y, s, c); poly(body, 4, true, x, y, s, c); poly(out, 4, true, x, y, s, c);
-        break; }
-    case GL_BLUETOOTH: {                        /* Bluetooth's rune */
-        static const P rune[] = { {28,30}, {72,70}, {50,90}, {50,10}, {72,30}, {28,70} };
-        poly(rune, 6, false, x, y, s, c);
-        break; }
-    case GL_SHIELD: {                           /* the firewall: a shield */
-        static const P sh[] = { {50,6}, {88,20}, {84,58}, {50,94}, {16,58}, {12,20} };
-        poly(sh, 6, true, x, y, s, c);
-        break; }
-    case GL_NOVA: {                             /* NovaOS: a four-pointed star */
-        GdiPoint st[8] = { pt(x, y, s, 50, 4), pt(x, y, s, 60, 40), pt(x, y, s, 96, 50), pt(x, y, s, 60, 60),
-                           pt(x, y, s, 50, 96), pt(x, y, s, 40, 60), pt(x, y, s, 4, 50), pt(x, y, s, 40, 40) };
-        GdiFillPolygon(st, 8, c);
-        break; }
-    }
-}
-
-void AppDrawIcon(AppId id, int x, int y, int s)
-{
-    if (IconDraw(IconSetApp(id), x, y, s)) return;     /* the chosen icon set's (iconset.c) */
-    GdiColor w = GDI_WHITE;
-    switch (id) {
-    case APP_TERMINAL: {
-        static const P chev[] = { {28,34}, {44,50}, {28,66} }, cur[] = { {52,68}, {72,68} };
-        tile(x, y, s, GDI_C(0x4A, 0x50, 0x5E), GDI_C(0x1E, 0x21, 0x28));
-        poly(chev, 3, false, x, y, s, w);
-        poly(cur, 2, false, x, y, s, GDI_C(0x5C, 0xC8, 0xFF));
-        break; }
-    case APP_EXPLORER:
-        tile(x, y, s, GDI_C(0xFF, 0xCF, 0x4D), GDI_C(0xF0, 0x98, 0x1C));
-        poly(G_FOLDER, 6, true, x, y, s, w);
-        break;
-    case APP_NOTEPAD: {
-        static const P l1[] = { {40,52}, {60,52} }, l2[] = { {40,66}, {60,66} };
-        tile(x, y, s, GDI_C(0x62, 0xA4, 0xFF), GDI_C(0x2A, 0x64, 0xE0));
-        poly(G_PAGE, 5, true, x, y, s, w); poly(G_FOLD, 3, false, x, y, s, w);
-        poly(l1, 2, false, x, y, s, w); poly(l2, 2, false, x, y, s, w);
-        break; }
-    case APP_SETTINGS: {
-        GdiColor top = GDI_C(0x8A, 0x93, 0xA4), bot = GDI_C(0x4A, 0x52, 0x62);
-        tile(x, y, s, top, bot);
-        int cx = x + s / 2, cy = y + s / 2;
-        static const signed char dir[8][2] = { {0,-30},{21,-21},{30,0},{21,21},{0,30},{-21,21},{-30,0},{-21,-21} };
-        for (int i = 0; i < 8; i++)
-            GdiLine(pt(cx, cy, s, 0, 0), pt(cx, cy, s, dir[i][0], dir[i][1]), s * 16 * 14 / 100, w);
-        GdiFillCircle(cx, cy, s * 24 / 100, w);
-        GdiFillCircle(cx, cy, s * 10 / 100, GdiLerp(top, bot, 128));
-        break; }
-    case APP_CALENDAR: {
-        static const P body[] = { {20,26}, {80,26}, {80,80}, {20,80} }, hdr[] = { {20,42}, {80,42} };
-        static const P r1[] = { {36,18}, {36,32} }, r2[] = { {64,18}, {64,32} };
-        tile(x, y, s, GDI_C(0xFF, 0x7A, 0x6E), GDI_C(0xE0, 0x3C, 0x3C));
-        poly(body, 4, true, x, y, s, w); poly(hdr, 2, false, x, y, s, w);
-        poly(r1, 2, false, x, y, s, w); poly(r2, 2, false, x, y, s, w);
-        if (s >= 36) GdiTextCenter(x, y + s * 61 / 100 - GDI_FONT_H / 2, s, "31", w);
-        else {
-            for (int i = 0; i < 3; i++)
-                GdiFillCircle(x + s * (34 + 16 * i) / 100, y + s * 62 / 100, s > 20 ? 2 : 1, w);
-        }
-        break; }
-    case APP_FIREFOX:
-    case APP_NETSURF: {
-        static const P eq[] = { {18,50}, {82,50} };
-        tile(x, y, s, GDI_C(0x5E, 0x8E, 0xFF), GDI_C(0x2A, 0x4C, 0xD6));
-        ring(x, y, s, 50, 50, 32, 32, w); ring(x, y, s, 50, 50, 14, 32, w);
-        poly(eq, 2, false, x, y, s, w);
-        break; }
-    case APP_PHOTOS: {
-        static const P mt[] = { {18,74}, {40,48}, {56,64}, {66,55}, {82,74} };
-        static const P base[] = { {18,74}, {82,74} };
-        tile(x, y, s, GDI_C(0x4F, 0xDB, 0xC8), GDI_C(0x16, 0x94, 0xA8));
-        poly(mt, 5, false, x, y, s, w); poly(base, 2, false, x, y, s, w);
-        GdiFillCircle(x + s * 66 / 100, y + s * 32 / 100, s * 8 / 100 + 1, w);
-        break; }
-    case APP_SETUP: {
-        /* a disc over a drive: installing */
-        tile(x, y, s, GDI_C(0x5A, 0xA8, 0xF0), GDI_C(0x1C, 0x5E, 0xB8));
-        static const P drive[] = { {20,60}, {80,60}, {80,82}, {20,82} };
-        poly(drive, 4, true, x, y, s, w);
-        GdiFillCircle(x + s * 70 / 100, y + s * 71 / 100, s * 4 / 100 + 1, w);
-        static const P arrow[] = { {50,16}, {50,48} }, head[] = { {38,36}, {50,48}, {62,36} };
-        poly(arrow, 2, false, x, y, s, w);
-        poly(head, 3, false, x, y, s, w);
-        break; }
-    case APP_WELCOME: {
-        /* a person: setting up who uses this PC */
-        static const P shoulders[] = { {24,82}, {28,66}, {40,58}, {60,58}, {72,66}, {76,82} };
-        tile(x, y, s, GDI_C(0x5C, 0xD6, 0xA8), GDI_C(0x1E, 0x8A, 0x6A));
-        ring(x, y, s, 50, 34, 13, 13, w);
-        poly(shoulders, 6, false, x, y, s, w);
-        break; }
-    case APP_TASKMGR: {
-        /* a performance graph in a window */
-        static const P frame[] = { {18,24}, {82,24}, {82,76}, {18,76} };
-        static const P line[] = { {24,62}, {36,62}, {44,40}, {54,58}, {62,34}, {70,52}, {76,52} };
-        tile(x, y, s, GDI_C(0x4E, 0xD0, 0x8E), GDI_C(0x16, 0x84, 0x52));
-        poly(frame, 4, true, x, y, s, w);
-        poly(line, 7, false, x, y, s, w);
-        break; }
-    case APP_STORE: {
-        /* a shopping bag */
-        static const P bag[] = { {24,40}, {76,40}, {80,82}, {20,82} };
-        static const P handle[] = { {38,40}, {38,32}, {44,22}, {56,22}, {62,32}, {62,40} };
-        tile(x, y, s, GDI_C(0x4A, 0xA8, 0xFF), GDI_C(0x18, 0x6A, 0xD8));
-        poly(handle, 6, false, x, y, s, w);
-        poly(bag, 4, true, x, y, s, w);
-        break; }
-    default:
-        letter_tile(AppGetInfo(id), x, y, s);
-        break;
-    }
-}
-
-/* Flat folder: a darker back with its tab, a lighter front */
 void AppDrawFolderKindIcon(FolderKind k, int x, int y, int s)
 {
     if (IconDraw(IconSetFolder(k), x, y, s)) return;
-    int r = s * 8 / 100 + 1;
-    GdiRoundRect(RECT(x + s * 6 / 100, y + s * 16 / 100, s * 40 / 100, s * 24 / 100), r,
-                 GDI_C(0xE3, 0x9E, 0x21), GDI_TRANSPARENT);
-    GdiRoundRect(RECT(x + s * 6 / 100, y + s * 24 / 100, s * 88 / 100, s * 60 / 100), r,
-                 GDI_C(0xE3, 0x9E, 0x21), GDI_TRANSPARENT);
-    GdiRoundGradV(RECT(x + s * 6 / 100, y + s * 32 / 100, s * 88 / 100, s * 52 / 100), r,
-                  GDI_C(0xFF, 0xD6, 0x62), GDI_C(0xF7, 0xB9, 0x3A));
-    if (k == FOLDER_PLAIN || s < 28) return;
-    /* the folder's purpose, as a glyph on its front */
-    static const Glyph gl[] = { GL_FOLDER, GL_DOCUMENTS, GL_DOWNLOADS, GL_PICTURES, GL_CODE };
-    int e = s * 36 / 100;
-    AppDrawGlyph(gl[k], x + (s - e) / 2, y + s * 40 / 100, e, GDI_C(0xB0, 0x6E, 0x0C));
+    NovaWmIconPaint icon = { .kind = NOVA_WM_ICON_FOLDER, .app_id = (uint32_t)k };
+    AppPaintIcon(&icon, NULL, x, y, s);
 }
 
 void AppDrawFolderIcon(int x, int y, int s) { AppDrawFolderKindIcon(FOLDER_PLAIN, x, y, s); }
 
-/* Flat document: a white page with a folded corner */
 void AppDrawFileIcon(int x, int y, int s)
 {
     if (IconDraw(IconSetFile(), x, y, s)) return;
-    GdiPoint page[5] = { pt(x, y, s, 20, 6), pt(x, y, s, 60, 6), pt(x, y, s, 80, 26),
-                         pt(x, y, s, 80, 94), pt(x, y, s, 20, 94) };
-    GdiFillPolygon(page, 5, GDI_C(0xC4, 0xCA, 0xD4));
-    int in = s >= 24 ? 16 * 1 : 8;               /* 1 px (1/2 px when tiny) border */
-    GdiPoint inner[5] = { { page[0].x + in, page[0].y + in }, { page[1].x - in / 2, page[1].y + in },
-                          { page[2].x - in, page[2].y + in / 2 }, { page[3].x - in, page[3].y - in },
-                          { page[4].x + in, page[4].y - in } };
-    GdiFillPolygon(inner, 5, GDI_C(0xFA, 0xFB, 0xFD));
-    GdiPoint fold[3] = { pt(x, y, s, 60, 6), pt(x, y, s, 60, 26), pt(x, y, s, 80, 26) };
-    GdiFillPolygon(fold, 3, GDI_C(0xDD, 0xE2, 0xEA));
-    if (s >= 20)
-        for (int i = 0; i < 3; i++)
-            GdiLine(pt(x, y, s, 32, 46 + i * 14), pt(x, y, s, i == 2 ? 56 : 68, 46 + i * 14),
-                    s * 16 * 5 / 100 < 16 ? 16 : s * 16 * 5 / 100, GDI_C(0x9A, 0xA6, 0xB8));
+    NovaWmIconPaint icon = { .kind = NOVA_WM_ICON_FILE };
+    AppPaintIcon(&icon, NULL, x, y, s);
 }
 
-/* Flat monitor: "This PC" */
 void AppDrawPcIcon(int x, int y, int s)
 {
     if (IconDraw(IconSetPc(), x, y, s)) return;
-    int r = s * 8 / 100 + 1;
-    GdiRoundRect(RECT(x + s * 6 / 100, y + s * 12 / 100, s * 88 / 100, s * 60 / 100), r,
-                 GDI_C(0x2A, 0x30, 0x3C), GDI_TRANSPARENT);
-    GdiRoundGradV(RECT(x + s * 10 / 100, y + s * 16 / 100, s * 80 / 100, s * 52 / 100), r > 1 ? r - 1 : 1,
-                  GDI_C(0x6C, 0xB6, 0xFF), GDI_C(0x2F, 0x6B, 0xE8));
-    GdiFillRect(RECT(x + s * 44 / 100, y + s * 72 / 100, s * 12 / 100, s * 10 / 100), GDI_C(0x8A, 0x94, 0xA6));
-    GdiRoundRect(RECT(x + s * 28 / 100, y + s * 80 / 100, s * 44 / 100, s * 7 / 100 + 1), s * 3 / 100 + 1,
-                 GDI_C(0xB4, 0xBC, 0xC8), GDI_TRANSPARENT);
+    NovaWmIconPaint icon = { .kind = NOVA_WM_ICON_PC };
+    AppPaintIcon(&icon, NULL, x, y, s);
+}
+
+void AppDescribePcIcon(int size, int scale, NovaWmIconPaint *out, UINT32 *pixels)
+{
+    if (IconExport(IconSetPc(), size, scale, pixels))
+        *out = (NovaWmIconPaint){ .kind = NOVA_WM_ICON_ARGB };
+    else
+        *out = (NovaWmIconPaint){ .kind = NOVA_WM_ICON_PC };
 }
 
 FolderKind AppFolderKind(const RamNode *d)
@@ -1183,15 +898,8 @@ FolderKind AppFolderKind(const RamNode *d)
     return FOLDER_PLAIN;
 }
 
-/* A window with a coloured title strip and the program's initial */
-void AppDrawProgramIcon(const char *name, int x, int y, int s)
+static GdiColor program_icon_tint(const char *name)
 {
-    FsLock();                                   /* (finds the program's file; the desktop draws without it) */
-    bool drawn = IconDraw(AppProgramIcon(name), x, y, s);
-    FsUnlock();
-    if (drawn) return;
-    /* A program without an icon: a tile in a colour picked from its name,
-     * with its initial (or, when tiny, a window glyph) */
     static const GdiColor tint[] = {
         GDI_C(0x3A, 0x7B, 0xD5), GDI_C(0x2E, 0xA0, 0x6A), GDI_C(0xC8, 0x5A, 0x3A),
         GDI_C(0x8A, 0x4A, 0xC8), GDI_C(0x1E, 0x9A, 0xA8), GDI_C(0xB8, 0x8A, 0x1E),
@@ -1199,14 +907,92 @@ void AppDrawProgramIcon(const char *name, int x, int y, int s)
     unsigned h = 0;
     const char *nm = name && strrchr(name, '\\') ? strrchr(name, '\\') + 1 : name;
     for (const char *p = nm; p && *p && *p != '.'; p++) h = h * 31 + (unsigned char)(*p | 0x20);
-    GdiColor c = tint[h % (sizeof(tint) / sizeof(tint[0]))];
-    tile(x, y, s, lighten(c, 50), c);
-    if (s >= 24) {
-        const char *base = name && strrchr(name, '\\') ? strrchr(name, '\\') + 1 : name;
-        char initial[2] = { base && base[0] ? (char)(base[0] & ~0x20) : '?', 0 };
-        GdiTextBold(x + (s - GdiTextBoldW(initial)) / 2, y + (s - GDI_FONT_H) / 2, initial, GDI_WHITE);
+    return tint[h % (sizeof(tint) / sizeof(tint[0]))];
+}
+
+static void describe_program_fallback(const char *name, NovaWmIconPaint *out)
+{
+    const char *base = name && strrchr(name, '\\') ? strrchr(name, '\\') + 1 : name;
+    *out = (NovaWmIconPaint){
+        .kind = NOVA_WM_ICON_PROGRAM,
+        .color = program_icon_tint(name),
+        .label = { base && base[0] ? (char)(base[0] & ~0x20) : '?' },
+    };
+}
+
+/* A window with a coloured title strip and the program's initial */
+void AppDrawProgramIcon(const char *name, int x, int y, int s)
+{
+    FsLock();                                   /* (finds the program's file; the desktop draws without it) */
+    bool drawn = IconDraw(AppProgramIcon(name), x, y, s);
+    FsUnlock();
+    if (drawn) return;
+    NovaWmIconPaint icon;
+    describe_program_fallback(name, &icon);
+    AppPaintIcon(&icon, NULL, x, y, s);
+}
+
+void AppDescribeProgramIcon(const char *name, int size, int scale, NovaWmIconPaint *out, UINT32 *pixels)
+{
+    FsLock();
+    bool exported = IconExport(AppProgramIcon(name), size, scale, pixels);
+    FsUnlock();
+    if (exported) {
+        *out = (NovaWmIconPaint){ .kind = NOVA_WM_ICON_ARGB };
+        return;
+    }
+    describe_program_fallback(name, out);
+}
+
+void AppDescribeWindowIcon(const WND *w, int size, int scale, NovaWmIconPaint *out, UINT32 *pixels)
+{
+    if (w->app >= 0)
+        AppDescribeIcon((AppId)w->app, size, scale, out, pixels);
+    else
+        AppDescribeProgramIcon(w->program[0] ? w->program : w->title, size, scale, out, pixels);
+}
+
+void AppDescribeFolderIcon(FolderKind kind, int size, int scale, NovaWmIconPaint *out, UINT32 *pixels)
+{
+    if (IconExport(IconSetFolder(kind), size, scale, pixels))
+        *out = (NovaWmIconPaint){ .kind = NOVA_WM_ICON_ARGB };
+    else
+        *out = (NovaWmIconPaint){ .kind = NOVA_WM_ICON_FOLDER, .app_id = (uint32_t)kind };
+}
+
+void AppDescribeFileIcon(int size, int scale, NovaWmIconPaint *out, UINT32 *pixels)
+{
+    if (IconExport(IconSetFile(), size, scale, pixels))
+        *out = (NovaWmIconPaint){ .kind = NOVA_WM_ICON_ARGB };
+    else
+        *out = (NovaWmIconPaint){ .kind = NOVA_WM_ICON_FILE };
+}
+
+void AppDescribeNodeIcon(RamNode *node, int size, int scale, NovaWmIconPaint *out, UINT32 *pixels)
+{
+    if (!node) {
+        *out = (NovaWmIconPaint){0};
+        return;
+    }
+    if (node->dir) {
+        AppDescribeFolderIcon(AppFolderKind(node), size, scale, out, pixels);
+        return;
+    }
+
+    FileType type = file_type(node);
+    if (type == FT_LINK) {
+        RamNode *target = AppLinkTarget(node);
+        if (target && target != node && file_type(target) != FT_LINK) {
+            AppDescribeNodeIcon(target, size, scale, out, pixels);
+            return;
+        }
+    }
+    if (IconExport(AppFileIcon(node), size, scale, pixels)) {
+        *out = (NovaWmIconPaint){ .kind = NOVA_WM_ICON_ARGB };
+    } else if (type == FT_EXE) {
+        AppDescribeProgramIcon(node->name, size, scale, out, pixels);
     } else {
-        AppDrawGlyph(GL_WINDOWS, x + s / 6, y + s / 6, s - s / 3, GDI_WHITE);
+        AppDescribeFileIcon(size, scale, out, pixels);
     }
 }
 
@@ -1216,28 +1002,23 @@ void AppDrawProgramIcon(const char *name, int x, int y, int s)
 #define PH_W 440
 #define PH_H 170
 
-static GdiRect ph_ok(const WND *w)
-{
-    GdiRect c = WmClientRect(w);
-    return RECT(c.x + c.w - 112, c.y + c.h - 48, 96, 32);
-}
-
 static void ph_paint(WND *w)
 {
     GdiRect c = WmClientRect(w);
     AppId id = (AppId)w->app;
-    AppDrawIcon(id, c.x + 24, c.y + 24, 48);
-    GdiTextBold(c.x + 92, c.y + 26, AppGetInfo(id)->name, UI_TEXT);
-    GdiTextT(c.x + 92, c.y + 48, "isn't available on NovaOS yet.", UI_TEXT2);
-    GdiTextT(c.x + 92, c.y + 70, "NovaOS runs Windows programs from C:\\Programs,", UI_TEXT3);
-    GdiTextT(c.x + 92, c.y + 88, "but this one isn't installed.", UI_TEXT3);
-    UiButton(ph_ok(w), "OK", true);
+    AppDrawIcon(id, c.x + 24, c.y + 24, NOVA_WM_PLACEHOLDER_ICON_SIDE);
+    PaintPlaceholderText(c, AppGetInfo(id)->name);
+}
+
+bool PlaceholderIsWindow(const WND *w)
+{
+    return w && w->on_paint == ph_paint && w->app >= 0 && w->app < APP_COUNT;
 }
 
 static void ph_mouse(WND *w, WmMouseMsg msg, int x, int y)
 {
     GdiRect c = WmClientRect(w);
-    if (msg == WM_MOUSE_UP && UiHit(ph_ok(w), x + c.x, y + c.y))
+    if (msg == WM_MOUSE_UP && UiHit(PlaceholderOk(c), x + c.x, y + c.y))
         WmDestroyWindow(w);
 }
 

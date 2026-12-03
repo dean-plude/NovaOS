@@ -1,5 +1,7 @@
-- **Desktop** (`kernel/wm/`, `kernel/apps/`): a window manager and shell
-  drawn by the kernel's software GDI ([design/native-desktop.md](design/native-desktop.md)).
+- **Desktop** (`userland/programs/nova-wm/`, `kernel/wm/`, `kernel/apps/`):
+  a window manager and shell that use a Ring 3 compositor on supported
+  outputs. The kernel manages display access and protected desktops.
+  [Desktop architecture](design/native-desktop.md)
   - Windows 11-style frames, a dock with pinned and running apps, a Start
     menu that searches apps, programs, settings pages and files, Alt+Tab,
     snapping, desktop icons and context menus, the Aurora workspace or the

@@ -40,6 +40,15 @@ void UmGuiDisplayChanged(int w, int h);
 void UmGuiDpiChanged(void);            /* a monitor's DPI changed: WM_NOVA_DPI to every window */
 void UmGuiDevicesChanged(UINT32 after);   /* devices came or went (events after seq @after): WM_DEVICECHANGE to every window */
 
+/* Bitmap metadata for the private compositor, under the desktop lock. */
+struct WND;
+struct NovaWmSurfaceDesc;
+bool UmGuiWmSurfaceEligible(const struct WND *w, UINT32 session);
+bool UmGuiWmFirstShowEligible(const struct WND *w, UINT32 session);
+bool UmGuiWmRestoreEligible(const struct WND *w, UINT32 session);
+bool UmGuiWmDescribeSurface(const struct WND *w, UINT32 session, struct NovaWmSurfaceDesc *desc);
+const struct WND *UmGuiWmFindSurface(UINT32 session, const struct NovaWmSurfaceDesc *expected);
+
 /* Find a program by name: a path, or a bare name searched in @cwd,
  * C:\Programs and C:\Windows\System32 (".com", then ".exe", added if
  * missing, as cmd's PATHEXT has them), then as C:\Programs\NAME\NAME.exe. */
@@ -124,6 +133,26 @@ typedef struct {
 int  UmThreadList(UINT32 pid, UmThreadInfo *out, int max);
 /* taskkill: false if no running process has @pid. */
 bool UmKillPid(UINT32 pid);
+#ifdef NOVA_WM_SCENE_TEST
+/* Desktop lock held. The role broker returns zero when ineligible. */
+struct UmGuiPositionCall;
+struct NovaWmPositionState;
+struct NovaWmPositionDecision;
+bool UmGuiWmPositionMatches(struct UmGuiPositionCall *call, const struct NovaWmPositionState *expected);
+bool UmGuiWmFinishPosition(struct UmGuiPositionCall *call, const struct NovaWmPositionDecision *decision);
+UINT64 UmWmGeometryRoleEpoch(UINT32 session);
+void UmWmGeometrySignal(void);
+#endif
+void UmWmRolePoll(bool available);     /* desktop lock held */
+bool UmWmDisplayActive(void);          /* desktop lock held, except during early boot */
+#ifdef NOVA_WM_SCENE_TEST
+void UmWmSceneMaintain(void);          /* desktop lock held, before drawing */
+bool UmWmSceneRecovery(void);          /* desktop lock held, replaces the ordinary desktop after peer loss */
+#endif
+void UmWmDisplayReset(void);           /* desktop lock held, before display ownership changes */
+#ifdef NOVA_WM_SCENE_TEST
+void UmWmDisplaySuspend(void);         /* desktop lock held, an eligible direct draw has been submitted */
+#endif
 /* Fast user switching: a process runs in the sign-in of the account it
  * started under (its creator's, or the screen's when the desktop starts
  * it; services in none).  The caller's (the screen's for a kernel thread),

@@ -295,6 +295,7 @@
 #define SYSCALL_NtNovaGuiScreenSize               0x0229
 #define SYSCALL_NtNovaGuiPostMessage              0x022A
 #define SYSCALL_NtNovaGuiCtl                      0x022B
+#define SYSCALL_NtNovaWmCtl                       0x022C  /* kernel-launched desktop peer */
 
 /* -----------------------------------------------------------------------
  * Syscall table size

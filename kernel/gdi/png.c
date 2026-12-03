@@ -8,7 +8,7 @@
 
 #include "png.h"
 #include "../lib/string.h"
-#include "../mm/vmm.h"
+#include "memory.h"
 
 /* -----------------------------------------------------------------------
  * Inflate
@@ -188,7 +188,7 @@ long ZlibInflate(const void *src, size_t len, void *dst, size_t cap)
     const UINT8 *p = src;
     if (len < 2 || (p[0] & 0x0F) != 8 || ((p[0] << 8) | p[1]) % 31 || (p[1] & 0x20))
         return -1;                                /* not deflate / preset dictionary */
-    Inflate *s = kzalloc(sizeof(*s));
+    Inflate *s = GdiAllocZero(sizeof(*s));
     if (!s) return -1;
     s->in = p + 2;
     s->end = p + len;
@@ -206,7 +206,7 @@ long ZlibInflate(const void *src, size_t len, void *dst, size_t cap)
         else                ok = false;
     } while (ok && !last);
     long n = ok && !s->err ? (long)s->olen : -1;
-    kfree(s);
+    GdiFree(s);
     return n;
 }
 
@@ -363,9 +363,9 @@ bool PngDecode(const void *data, size_t len, UINT32 **out, int *w, int *h)
         } else if (!memcmp(type, "IDAT", 4)) {
             if (zlen + clen > zcap) {
                 size_t nc = (zlen + clen) * 2;
-                UINT8 *nz = kmalloc(nc);
+                UINT8 *nz = GdiAlloc(nc);
                 if (!nz) goto done;
-                if (z) { memcpy(nz, z, zlen); kfree(z); }
+                if (z) { memcpy(nz, z, zlen); GdiFree(z); }
                 z = nz; zcap = nc;
             }
             memcpy(z + zlen, cd, clen);
@@ -388,10 +388,10 @@ bool PngDecode(const void *data, size_t len, UINT32 **out, int *w, int *h)
         int ph = interlace ? (pi.h - ay[ps] + dy[ps] - 1) / dy[ps] : pi.h;
         if (pw > 0 && ph > 0) raw_len += (size_t)ph * (1 + ((size_t)pw * bits + 7) / 8);
     }
-    UINT8 *raw = kmalloc(raw_len);
-    UINT32 *img = kzalloc((size_t)pi.w * pi.h * 4);
+    UINT8 *raw = GdiAlloc(raw_len);
+    UINT32 *img = GdiAllocZero((size_t)pi.w * pi.h * 4);
     if (!raw || !img || ZlibInflate(z, zlen, raw, raw_len) != (long)raw_len) {
-        kfree(raw); kfree(img);
+        GdiFree(raw); GdiFree(img);
         goto done;
     }
 
@@ -413,13 +413,13 @@ bool PngDecode(const void *data, size_t len, UINT32 **out, int *w, int *h)
         }
         d += (size_t)ph * (1 + rb);
     }
-    kfree(raw);
-    if (!ok) { kfree(img); goto done; }
+    GdiFree(raw);
+    if (!ok) { GdiFree(img); goto done; }
     *out = img;
     *w = pi.w;
     *h = pi.h;
 
 done:
-    kfree(z);
+    GdiFree(z);
     return ok;
 }

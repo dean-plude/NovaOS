@@ -29,6 +29,40 @@ project(NovaOS VERSION 0.2.1 LANGUAGES NONE)
 
 set(NOVA_ARCH "x86_64" CACHE STRING "Target architecture")
 set(NOVA_BUILD_TYPE "Debug" CACHE STRING "Build type (Debug/Release)")
+option(NOVA_WM_ROLE_TEST "Launch the experimental desktop control peer" OFF)
+option(NOVA_WM_DISPLAY_TEST "Test a compositor display grant on a software display" OFF)
+option(NOVA_WM_SCANOUT_DIAG "Diagnose asynchronous software uploads on one owned VirtIO primary" OFF)
+option(NOVA_WM_GL_SCANOUT_DIAG "Diagnose the writer handoff on one owned VirGL primary" OFF)
+option(NOVA_WM_GL_SCENE_DIAG "Diagnose a VirGL writer handoff to the Ring 3 scene" OFF)
+option(NOVA_WM_GL_SOFTWARE_FIRST "Start the combined VirGL diagnostic from a fenced software frame" OFF)
+if(NOVA_WM_GL_SOFTWARE_FIRST AND NOT NOVA_WM_GL_SCENE_DIAG)
+    message(FATAL_ERROR "NOVA_WM_GL_SOFTWARE_FIRST requires NOVA_WM_GL_SCENE_DIAG")
+endif()
+set(nova_wm_scene_default ON)
+if(NOVA_WM_ROLE_TEST OR NOVA_WM_DISPLAY_TEST OR NOVA_WM_SCANOUT_DIAG OR
+   NOVA_WM_GL_SCANOUT_DIAG OR NOVA_WM_GL_SCENE_DIAG)
+    set(nova_wm_scene_default OFF)
+endif()
+option(NOVA_WM_SCENE_TEST "Compose the ordinary desktop in Ring 3 when the output is eligible" ${nova_wm_scene_default})
+unset(nova_wm_scene_default)
+if(NOVA_WM_GL_SCENE_DIAG)
+    if(NOVA_WM_ROLE_TEST OR NOVA_WM_DISPLAY_TEST OR NOVA_WM_SCENE_TEST OR
+       NOVA_WM_SCANOUT_DIAG OR NOVA_WM_GL_SCANOUT_DIAG)
+        message(FATAL_ERROR "Choose a single experimental WM profile")
+    endif()
+    set(NOVA_WM_SCENE_TEST ON)
+    set(NOVA_WM_GL_SCANOUT_DIAG ON)
+elseif((NOVA_WM_SCANOUT_DIAG AND NOVA_WM_GL_SCANOUT_DIAG) OR
+   ((NOVA_WM_SCANOUT_DIAG OR NOVA_WM_GL_SCANOUT_DIAG) AND
+    (NOVA_WM_ROLE_TEST OR NOVA_WM_DISPLAY_TEST OR NOVA_WM_SCENE_TEST)))
+    message(FATAL_ERROR "Choose a single experimental WM profile")
+endif()
+if(NOVA_WM_DISPLAY_TEST AND NOVA_WM_SCENE_TEST)
+    message(FATAL_ERROR "Choose a single experimental WM display profile")
+endif()
+if(NOVA_WM_DISPLAY_TEST OR NOVA_WM_SCENE_TEST)
+    set(NOVA_WM_ROLE_TEST ON)
+endif()
 
 message(STATUS "NovaOS v${PROJECT_VERSION}")
 message(STATUS "Target arch: ${NOVA_ARCH}")
@@ -81,6 +115,13 @@ ExternalProject_Add(kernel_build
     BINARY_DIR    "${CMAKE_BINARY_DIR}/kernel_build"
     CMAKE_ARGS
         -DCMAKE_BUILD_TYPE=${NOVA_BUILD_TYPE}
+        -DNOVA_WM_ROLE_TEST=${NOVA_WM_ROLE_TEST}
+        -DNOVA_WM_DISPLAY_TEST=${NOVA_WM_DISPLAY_TEST}
+        -DNOVA_WM_SCENE_TEST=${NOVA_WM_SCENE_TEST}
+        -DNOVA_WM_SCANOUT_DIAG=${NOVA_WM_SCANOUT_DIAG}
+        -DNOVA_WM_GL_SCANOUT_DIAG=${NOVA_WM_GL_SCANOUT_DIAG}
+        -DNOVA_WM_GL_SCENE_DIAG=${NOVA_WM_GL_SCENE_DIAG}
+        -DNOVA_WM_GL_SOFTWARE_FIRST=${NOVA_WM_GL_SOFTWARE_FIRST}
         -DCMAKE_C_COMPILER=${KERNEL_CC}
         -DCMAKE_ASM_NASM_COMPILER=${NASM_BIN}
         # Pass source root so kernel can find boot_protocol.h

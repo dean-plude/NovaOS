@@ -19,6 +19,7 @@
  */
 
 #include "logon.h"
+#include "../um/um_scanout_turn.h"
 #include "wm.h"
 #include "../gdi/gdi.h"
 #include "../ke/printf.h"
@@ -34,6 +35,8 @@ enum { MODE_OFF, MODE_BOOT, MODE_LOCK };
 
 static int g_mode;
 static volatile bool g_lock_req;
+static UINT32 g_switch_req;                /* desktop thread only */
+static bool g_switch_pending;
 static bool g_first_done;
 static UmAccount g_acct[MAX_TILES];
 static char g_pic[MAX_TILES][96];           /* their pictures' C: paths ("": the initial) */
@@ -117,7 +120,12 @@ void LogonLock(void) { __atomic_store_n(&g_lock_req, true, __ATOMIC_RELEASE); }
 
 void LogonSwitchTo(UINT32 rid)
 {
-    if (g_mode == MODE_OFF) show_for(MODE_BOOT, rid);
+    if (g_mode != MODE_OFF) return;
+    if (UmScanoutQuiesce(UM_SCANOUT_TRANSITION_PROTECTED)) show_for(MODE_BOOT, rid);
+    else {
+        g_switch_req = rid;
+        g_switch_pending = true;
+    }
 }
 
 void LogonSignOut(UINT32 rid) { __atomic_store_n(&g_signout_req, rid, __ATOMIC_RELEASE); }
@@ -139,10 +147,18 @@ static void sign_out(UINT32 rid)
 
 void LogonPoll(void)
 {
+    if (!__atomic_load_n(&g_signout_req, __ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&g_lock_req, __ATOMIC_ACQUIRE) && !g_switch_pending)
+        return;
+    if (!UmScanoutQuiesce(UM_SCANOUT_TRANSITION_PROTECTED)) return;
     UINT32 out = __atomic_exchange_n(&g_signout_req, 0, __ATOMIC_ACQ_REL);
     if (out) sign_out(out);
-    if (!__atomic_exchange_n(&g_lock_req, false, __ATOMIC_ACQ_REL)) return;
-    if (g_mode == MODE_OFF) show(MODE_LOCK);
+    if (__atomic_exchange_n(&g_lock_req, false, __ATOMIC_ACQ_REL) && g_mode == MODE_OFF)
+        show(MODE_LOCK);
+    if (g_switch_pending) {
+        g_switch_pending = false;
+        if (g_mode == MODE_OFF) show_for(MODE_BOOT, g_switch_req);
+    }
 }
 
 /* -----------------------------------------------------------------------

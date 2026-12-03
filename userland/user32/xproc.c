@@ -315,7 +315,12 @@ static void x_run(void *arg)
         /* (code and module addresses mean nothing in another process) */
         if (hd->a[0] != GWLP_WNDPROC && hd->a[0] != GWLP_HINSTANCE) r = SetWindowLongPtrW(h, hd->a[0], (LONG_PTR)hd->lp);
         break;
-    case XOP_FOCUS: r = (LRESULT)SetFocus(h); break;
+    case XOP_FOCUS: {
+        HWND old = g_focus;
+        set_focus(h);
+        r = (LRESULT)(W_quiet(old) ? old : 0);
+        break;
+    }
     case XOP_ENABLE: r = EnableWindow(h, hd->a[0]); break;
     case XOP_THREAD: r = GetWindowThreadProcessId(h, NULL); break;
     case XOP_EMBEDDED: wnd_embed_child(h, (HWND)(ULONG_PTR)hd->lp); break;

@@ -9,31 +9,14 @@
 
 #pragma once
 
+#include "../../include/nova_wm_simple_native.h"
 #include "../include/types.h"
 #include "../gdi/gdi.h"
 #include "../wm/wm.h"
 #include "../fs/ramfs.h"
 #include "../gdi/icon.h"
-
-typedef enum {
-    /* Built in */
-    APP_TERMINAL, APP_EXPLORER, APP_NOTEPAD, APP_SETTINGS, APP_CALENDAR,
-    /* A Windows program: C:\Programs\NetSurf\netsurf.exe */
-    APP_NETSURF,
-    /* Photos, and the App Store (downloads open-source Windows programs) */
-    APP_STORE, APP_PHOTOS,
-    /* The installer: puts NovaOS on a disk */
-    APP_SETUP,
-    /* The first-boot setup of an installed system: name, display */
-    APP_WELCOME,
-    /* Placeholders for apps NovaOS cannot run yet */ APP_XBOX, APP_SKYPE, APP_PHOTOSHOP,
-    APP_ILLUSTRATOR, APP_CLIPCHAMP, APP_VSTUDIO, APP_PAINT, APP_TIPS,
-    APP_POWERPOINT, APP_BLENDER, APP_BING, APP_SOLITAIRE, APP_TODO,
-    APP_FIREFOX,
-    /* A Windows program: C:\Windows\System32\taskmgr.exe (Ctrl+Shift+Esc) */
-    APP_TASKMGR,
-    APP_COUNT
-} AppId;
+#include "icon_view.h"
+#include "../../include/nova_wm_scroll.h"
 
 typedef struct {
     const char *name;        /* display name */
@@ -88,27 +71,27 @@ void AppDrawIcon(AppId id, int x, int y, int size);
 void AppDrawProgramIcon(const char *name, int x, int y, int size);
 /* A window's icon: its app's, or its program's */
 void AppDrawWindowIcon(const WND *w, int x, int y, int size);
+/* Resolve the same asset for the caller's render scale. For ARGB, supply
+ * a (size * scale)-square buffer, or NULL to query only the asset kind. */
+void AppDescribeBuiltinIcon(AppId id, NovaWmIconPaint *out);
+void AppDescribeIcon(AppId id, int size, int scale, NovaWmIconPaint *out, UINT32 *pixels);
+void AppDescribeWindowIcon(const WND *w, int size, int scale, NovaWmIconPaint *out, UINT32 *pixels);
+void AppDescribeProgramIcon(const char *name, int size, int scale, NovaWmIconPaint *out, UINT32 *pixels);
+void AppDescribeFileIcon(int size, int scale, NovaWmIconPaint *out, UINT32 *pixels);
+void AppDescribeFolderIcon(FolderKind kind, int size, int scale, NovaWmIconPaint *out, UINT32 *pixels);
+/* The caller holds the filesystem lock for a node and its shortcut target. */
+void AppDescribeNodeIcon(RamNode *node, int size, int scale, NovaWmIconPaint *out, UINT32 *pixels);
 /* A file's or folder's icon: .ico files show themselves, programs their
  * own icon, PNG pictures a thumbnail; others a generic icon */
 void AppDrawNodeIcon(RamNode *f, int x, int y, int size);
 void AppDrawFolderIcon(int x, int y, int size);
 void AppDrawFileIcon(int x, int y, int size);
+void AppDescribePcIcon(int size, int scale, NovaWmIconPaint *out, UINT32 *pixels);
 void AppDrawPcIcon(int x, int y, int size);         /* "This PC" */
 
 /* Special folders (C:\Documents, ...) show their purpose on the folder */
-typedef enum { FOLDER_PLAIN, FOLDER_DOCUMENTS, FOLDER_DOWNLOADS, FOLDER_PICTURES,
-               FOLDER_PROJECTS } FolderKind;
 FolderKind AppFolderKind(const RamNode *dir);
 void AppDrawFolderKindIcon(FolderKind k, int x, int y, int size);
-
-/* Single-colour line glyphs (sidebars, toolbars, the tray), in the same
- * line weight as the app icons */
-typedef enum {
-    GL_PC, GL_DOCUMENTS, GL_DOWNLOADS, GL_PICTURES, GL_PERSON, GL_CODE, GL_WINDOWS,
-    GL_FOLDER, GL_FILE, GL_PLUS, GL_SEARCH, GL_NETWORK, GL_NETWORK_OFF, GL_CHEVRON,
-    GL_BACK, GL_UP, GL_NOVA, GL_GEAR, GL_POWER, GL_SPEAKER, GL_PRINTER, GL_SHIELD, GL_BLUETOOTH,
-} Glyph;
-void AppDrawGlyph(Glyph g, int x, int y, int size, GdiColor c);
 
 /* The decoded icon of an .ico/.cur/.png/.exe/.dll file (cached; NULL if it
  * has none), and of a program by name as for AppDrawProgramIcon */
@@ -118,17 +101,7 @@ GdiIcon *AppProgramIcon(const char *name);
 /* -----------------------------------------------------------------------
  * Shared look (Windows 11 dark) and helpers for app implementations
  * ----------------------------------------------------------------------- */
-#define UI_BG        GDI_C(0x27, 0x27, 0x27)   /* window client */
-#define UI_PANEL     GDI_C(0x20, 0x20, 0x20)   /* sidebars / toolbars */
-#define UI_CARD      GDI_C(0x2F, 0x2F, 0x2F)
-#define UI_HOVER     GDI_C(0x3A, 0x3A, 0x3A)
-#define UI_SELECT    GDI_C(0x3D, 0x4A, 0x57)
-#define UI_LINE      GDI_C(0x3A, 0x3A, 0x3A)
-#define UI_TEXT      GDI_C(0xFF, 0xFF, 0xFF)
-#define UI_TEXT2     GDI_C(0xC5, 0xC5, 0xC5)
-#define UI_TEXT3     GDI_C(0x8A, 0x8A, 0x8A)
-#define UI_ACCENT    GDI_C(0x4C, 0xC2, 0xFF)
-#define UI_ACCENT_BG GDI_C(0x00, 0x5A, 0x9E)
+#include "palette.h"
 
 bool UiHit(GdiRect r, int x, int y);
 void UiButton(GdiRect r, const char *label, bool primary);
@@ -140,7 +113,6 @@ void UiButton(GdiRect r, const char *label, bool primary);
  * range and draws it in on_paint, passes presses, moves and releases to
  * UiScrollMouse and calls UiScrollTick from on_tick (held arrows and the
  * held trough repeat). */
-#define UI_SB_W 17                        /* thickness (user32's SM_CXVSCROLL) */
 typedef struct {
     int     max, page, pos;               /* units 0..max-1; page of them shown */
     int     line;                         /* units an arrow click moves */
@@ -151,7 +123,6 @@ typedef struct {
     int     px, py;                       /* the pointer while held */
     UINT64  next;                         /* the next repeat (scheduler ticks) */
 } UiScroll;
-enum { UI_SB_NONE, UI_SB_UP, UI_SB_PAGEUP, UI_SB_THUMB, UI_SB_PAGEDOWN, UI_SB_DOWN };
 
 /* The range: @max units, @page of them in view; pos is kept inside it */
 void UiScrollSet(UiScroll *s, int max, int page);
@@ -160,6 +131,8 @@ void UiScrollTo(UiScroll *s, int pos);     /* clamped to 0..max-page */
 /* Draw it at @r (client-relative) in client @c; an unneeded bar is not
  * drawn and takes no input */
 void UiScrollDraw(UiScroll *s, GdiRect r, GdiRect c);
+/* Set native input bounds and optionally capture draw-only state. */
+void UiScrollDescribe(UiScroll *s, GdiRect r, NovaWmScrollPaint *out);
 /* A mouse event at client (x, y): true if the bar took it (a press on it,
  * or a move or release while it is held) */
 bool UiScrollMouse(UiScroll *s, WmMouseMsg msg, int x, int y);
@@ -248,6 +221,9 @@ void CalendarOpen(void);
  * pictures in C:\Pictures */
 void PhotosOpen(RamNode *file);
 void PlaceholderOpen(AppId id);
+bool PlaceholderIsWindow(const WND *w);
+bool NetworkPromptIsWindow(const WND *w);
+bool NetworkPromptDescribe(const WND *w, NovaWmNetworkPromptPaint *out);
 /* App Store: a catalog of open-source Windows programs to download and run */
 void StoreOpen(void);
 /* Get or install the App Store program called @name, as its button would;

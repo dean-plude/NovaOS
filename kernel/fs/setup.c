@@ -15,6 +15,7 @@
 #include "../lib/string.h"
 #include "../ke/printf.h"
 #include "../ke/scheduler.h"
+#include "../ke/smp.h"
 #include "../hal/rtc.h"
 #include "../hal/efi.h"
 #include "../arch/x86_64/cpu.h"
@@ -157,12 +158,19 @@ static void shrink_plan(SetupDisk *s, const DiskLayout *l)
 int SetupListDisks(SetupDisk *out, int max)
 {
     int n = 0;
+    BlockDev *devices[BLOCK_MAX_DEVICES];
+    bkl_acquire();
+    int device_count = BlockCount();
+    for (int i = 0; i < device_count; i++) devices[i] = BlockGet(i);
+    bkl_release();
     BlockDev *cdev = PersistDevice();
     DiskLayout *l = kmalloc(sizeof(DiskLayout));
     DriveVolume *vols = kmalloc(32 * sizeof(DriveVolume));
-    int nvols = vols ? DrivesVolumes(vols, 32) : 0;
-    for (int i = 0; i < BlockCount() && n < max; i++) {
-        BlockDev *d = BlockGet(i);
+    int nvols = vols ? DrivesPartitionLabels(vols, 32) : 0;
+    for (int i = 0; i < device_count && n < max; i++) {
+        BlockDev *d = devices[i];
+        if (!d || d->gone) continue;
+        kprintf("[SETUP] Checking partitions on %s\n", d->name);
         SetupDisk *s = &out[n++];
         memset(s, 0, sizeof(*s));
         s->dev = d;
@@ -195,7 +203,10 @@ int SetupListDisks(SetupDisk *out, int max)
             map_disk(s, l, vols, nvols);
             s->can_beside = !s->boot && !s->holds_c && !s->nova &&
                             s->free_sectors * BLOCK_SECTOR >= SetupBesideBytes();
-            if (!s->boot && !s->holds_c && !s->nova && !s->can_beside) shrink_plan(s, l);
+            if (!s->boot && !s->holds_c && !s->nova && !s->can_beside) {
+                kprintf("[SETUP] Checking if partitions on %s can be shrunk\n", d->name);
+                shrink_plan(s, l);
+            }
             /* (drive C: may be kept there: it stays; a FAT32 one cannot be kept, as
              * drive C: is NTFS now, docs/design/disk-c.md) */
             s->can_reinstall = s->nova && !s->boot && !s->fat_c;
@@ -578,6 +589,12 @@ static void add_boot_entry(BlockDev *d, UINT32 num, UINT64 lba, UINT64 sectors, 
 {
     if (!EfiRuntimeAvailable()) {
         kprintf("[SETUP] No firmware variable services: NovaOS adds its boot entry on its first start\n");
+        return;
+    }
+    if (EfiRuntimeRevision() < (2u << 16)) {
+        /* Starting via EFI/BOOT/BOOTX64.EFI still works. On EFI 1.x, let
+         * the bootloader deal with NVRAM while boot services are active. */
+        kprintf("[SETUP] EFI 1.x: deferred the firmware boot entry to the bootloader\n");
         return;
     }
     UINT8 *opt = kzalloc(256), *cur = kmalloc(1024);

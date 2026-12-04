@@ -715,7 +715,7 @@ int DrivesDiskNumber(BlockDev *d)
     return -1;
 }
 
-static void describe(const Vol *v, DriveVolume *o)
+static void describe(const Vol *v, DriveVolume *o, bool measure_free)
 {
     memset(o, 0, sizeof(*o));
     o->dev = v->dev;
@@ -734,7 +734,7 @@ static void describe(const Vol *v, DriveVolume *o)
         o->letter = 'C';
         o->flags |= DRIVE_VOL_BOOT | DRIVE_VOL_MOUNTED;
         UINT64 fr, tot;
-        if (PersistSpace(&fr, &tot)) { o->free = fr; o->total = tot; }
+        if (measure_free && PersistSpace(&fr, &tot)) { o->free = fr; o->total = tot; }
         if (!v->dev) { strcpy(o->fs, "RAMFS"); strcpy(o->label, "NovaOS"); }
         return;
     }
@@ -745,12 +745,12 @@ static void describe(const Vol *v, DriveVolume *o)
     if (m->ntfs) {
         strncpy(o->label, NtfsLabel(m->vol), sizeof(o->label) - 1);
         o->total = NtfsTotalBytes(m->vol);
-        o->free = m->rw ? NtfsFreeBytes(m->vol) : 0;
+        if (measure_free && m->rw) o->free = NtfsFreeBytes(m->vol);
     } else {
         FatVol *f = ((FatSrc *)m->vol)->v;
         strncpy(o->label, FatLabel(f), sizeof(o->label) - 1);
         o->total = FatTotalBytes(f);
-        o->free = FatFreeBytes(f);
+        if (measure_free) o->free = FatFreeBytes(f);
     }
 }
 
@@ -763,7 +763,7 @@ static bool c_in_memory(DriveVolume *o)
     memset(&v, 0, sizeof(v));
     v.number = 1;
     memcpy(v.guid, g_c_guid, 16);
-    describe(&v, o);
+    describe(&v, o, false);
     UINT64 total = 0, avail = 0, used = 0;
     pmm_stats(&total, &avail, &used);
     o->total = total << 12;
@@ -771,19 +771,23 @@ static bool c_in_memory(DriveVolume *o)
     return true;
 }
 
-int DrivesVolumes(DriveVolume *out, int max)
+static int list_volumes(DriveVolume *out, int max, bool measure_free)
 {
     int n = 0;
     DesktopLock();
     bkl_acquire();
-    if (n < max && c_in_memory(&out[n])) n++;
+    if (measure_free && n < max && c_in_memory(&out[n])) n++;
     for (int pass = 0; pass < 2; pass++)                     /* (drive C:'s first) */
         for (int i = 0; i < MAX_VOLS && n < max; i++)
-            if (g_vols[i].used && is_c(&g_vols[i]) == !pass) describe(&g_vols[i], &out[n++]);
+            if (g_vols[i].used && is_c(&g_vols[i]) == !pass)
+                describe(&g_vols[i], &out[n++], measure_free);
     bkl_release();
     DesktopUnlock();
     return n;
 }
+
+int DrivesVolumes(DriveVolume *out, int max) { return list_volumes(out, max, true); }
+int DrivesPartitionLabels(DriveVolume *out, int max) { return list_volumes(out, max, false); }
 
 /* The volume with GUID @guid, else number @number, else letter @letter */
 static bool find_volume(const UINT8 *guid, UINT32 number, char letter, DriveVolume *out)

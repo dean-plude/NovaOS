@@ -10,6 +10,8 @@
 #include "../lib/string.h"
 #include "../ke/printf.h"
 #include "../ke/scheduler.h"
+#include "../ke/smp.h"
+#include "../ke/waitq.h"
 
 #define LOG_PATH   "\\EFI\\NOVA\\bootlog.txt"
 #define CHUNK      128                      /* sectors per write */
@@ -26,19 +28,23 @@ static bool          g_full;
 static UINT64        g_last;                /* tick of the last write */
 static volatile int  g_busy;
 static UINT8        *g_buf;                 /* CHUNK sectors */
+static Thread       *g_writer;
+static WaitQueue     g_writer_q = WAITQ_INIT;
+static WaitQueue     g_done_q = WAITQ_INIT;
+static UINT32        g_flush_asked;
 
-BlockDev *BootLogDevice(void) { return g_dev; }
+BlockDev *BootLogDevice(void) { return __atomic_load_n(&g_dev, __ATOMIC_ACQUIRE); }
 
 void BootLogAttach(BlockDev *d)
 {
-    if (g_dev || !SetupLiveFromUsb() || !d->removable) return;
+    if (BootLogDevice() || !SetupLiveFromUsb() || !d->removable) return;
     FatVol *v[8];
     bool blank;
     int n = PersistFindVolumes(d, v, 8, &blank);
     for (int i = 0; i < n; i++) {
         FatEntry e;
         UINT64 lba;
-        if (!g_dev && FatLookupPath(v[i], LOG_PATH, &e) && !e.dir && e.size >= 2 * BLOCK_SECTOR) {
+        if (!BootLogDevice() && FatLookupPath(v[i], LOG_PATH, &e) && !e.dir && e.size >= 2 * BLOCK_SECTOR) {
             if (!FatContiguous(v[i], &e, &lba)) {
                 kprintf("[BOOTLOG] %s on %s is fragmented: the log is not written there\n", LOG_PATH, d->name);
             } else if ((g_buf = kmalloc(CHUNK * BLOCK_SECTOR)) != NULL) {
@@ -85,7 +91,7 @@ static void write_new(void)
     BlockDev *d = __atomic_load_n(&g_dev, __ATOMIC_ACQUIRE);
     if (!d) return;
     if (d->gone) {                          /* (unplugged: nothing more to do) */
-        g_dev = NULL;
+        __atomic_store_n(&g_dev, NULL, __ATOMIC_RELEASE);
         return;
     }
     size_t len;
@@ -106,21 +112,50 @@ static void write_new(void)
 static bool lock(void) { return !__atomic_exchange_n(&g_busy, 1, __ATOMIC_ACQUIRE); }
 static void unlock(void) { __atomic_store_n(&g_busy, 0, __ATOMIC_RELEASE); }
 
+static void bootlog_writer(void *arg)
+{
+    (void)arg;
+    bkl_drop();
+    for (;;) {
+        UINT32 gen = waitq_gen(&g_writer_q);
+        if (__atomic_exchange_n(&g_flush_asked, 0, __ATOMIC_ACQ_REL)) {
+            if (lock()) {
+                write_new();
+                __atomic_store_n(&g_last, sched_ticks(), __ATOMIC_RELAXED);
+                unlock();
+                waitq_wake(&g_done_q);
+            }
+            continue;
+        }
+        waitq_wait(&g_writer_q, gen, 360000);
+    }
+}
+
 void BootLogPoll(void)
 {
-    if (!__atomic_load_n(&g_dev, __ATOMIC_ACQUIRE) || sched_ticks() - g_last < 100 || !lock()) return;
-    g_last = sched_ticks();
-    write_new();
-    unlock();
+    UINT64 now = sched_ticks();
+    if (!__atomic_load_n(&g_dev, __ATOMIC_ACQUIRE) ||
+        now - __atomic_load_n(&g_last, __ATOMIC_RELAXED) < 100 ||
+        __atomic_load_n(&g_busy, __ATOMIC_RELAXED)) return;
+    __atomic_store_n(&g_last, now, __ATOMIC_RELAXED);
+    if (!g_writer) g_writer = sched_create_thread("bootlog", bootlog_writer, NULL, PRIO_SERVICE);
+    if (!g_writer) return;
+    __atomic_store_n(&g_flush_asked, 1, __ATOMIC_RELEASE);
+    waitq_wake(&g_writer_q);
 }
 
 void BootLogSync(void)
 {
     if (!__atomic_load_n(&g_dev, __ATOMIC_ACQUIRE)) return;
-    while (!lock()) sched_yield();
+    for (;;) {
+        UINT32 gen = waitq_gen(&g_done_q);
+        if (lock()) break;
+        waitq_wait(&g_done_q, gen, 100);
+    }
     write_new();
-    g_last = sched_ticks();
+    __atomic_store_n(&g_last, sched_ticks(), __ATOMIC_RELAXED);
     unlock();
+    waitq_wake(&g_done_q);
 }
 
 void BootLogPanic(void)

@@ -55,6 +55,8 @@ typedef struct {
 
 /* The volumes there are, drive C:'s first; how many (at most @max) */
 int  DrivesVolumes(DriveVolume *out, int max);
+/* On-disk volume labels and partition identities without querying free space. */
+int  DrivesPartitionLabels(DriveVolume *out, int max);
 /* The volume with GUID @guid, by number, or with drive letter @letter */
 bool DrivesVolumeByGuid(const UINT8 guid[16], DriveVolume *out);
 bool DrivesVolumeByNumber(UINT32 number, DriveVolume *out);

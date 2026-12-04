@@ -63,6 +63,12 @@ void EfiBootInfo(const BootInfo *info)
 
 bool EfiRuntimeAvailable(void) { return g_rt_phys != 0; }
 
+UINT32 EfiRuntimeRevision(void)
+{
+    const EfiRuntimeTable *rt = g_rt_phys ? PHYS_TO_VIRT(g_rt_phys) : NULL;
+    return rt ? rt->Revision : 0;
+}
+
 /* The one-to-one page tables: 2 MiB pages, built on the first call */
 static bool ident_tables(void)
 {

@@ -38,6 +38,8 @@ void EfiBootInfo(const BootInfo *info);
 /* Whether the firmware's variable services can be called (a UEFI boot
  * with a bootloader that hands them over) */
 bool EfiRuntimeAvailable(void);
+/* Firmware revision as major:minor, or zero when services are unavailable. */
+UINT32 EfiRuntimeRevision(void);
 
 /* GetVariable / SetVariable: an EFI_STATUS (EFI_OK, or EFI_ERR(n));
  * @name is a NUL-terminated UTF-16 string, @vendor a GUID as stored */

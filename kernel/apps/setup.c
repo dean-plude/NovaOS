@@ -14,11 +14,14 @@
 #include "../lib/string.h"
 #include "../mm/vmm.h"
 #include "../ke/printf.h"
+#include "../ke/scheduler.h"
+#include "../ke/smp.h"
 #include "../fs/setup.h"
 #include "../fs/persist.h"
 #include "../wm/desktop.h"
 
-enum { PG_WELCOME, PG_DISK, PG_HOW, PG_CONFIRM, PG_PROGRESS, PG_DONE, PG_FAILED };
+enum { PG_WELCOME, PG_DISK, PG_HOW, PG_CONFIRM, PG_PROGRESS, PG_DONE, PG_FAILED, PG_SCAN };
+enum { SCAN_IDLE, SCAN_RUNNING, SCAN_READY };
 
 #define W        640
 #define H        500
@@ -35,10 +38,18 @@ typedef struct {
     int       ndisks;
     int       sel;                 /* chosen disk, or -1 */
     bool      beside;              /* keeping what is on the disk (keep_how), not erasing it */
+    bool      scan_failed;
     SetupStatus st;
 } Setup;
 
 static WND *g_setup;
+/* The window can close during I/O. Only the worker touches this storage
+ * until it publishes SCAN_READY. A reopened window can join a pending scan. */
+static struct {
+    SetupDisk disks[MAX_DISKS];
+    int count;
+    int state;
+} g_scan;
 
 /* ---------------------------------------------------------------------------
  * Layout (client-relative)
@@ -56,7 +67,7 @@ static void format_bytes(UINT64 b, char *out, int cap)
     else                   ksnprintf(out, (size_t)cap, "%u MB", (unsigned)(b >> 20));
 }
 
-static bool disk_usable(const SetupDisk *d) { return !d->too_small; }
+static bool disk_usable(const SetupDisk *d) { return !d->dev->gone && !d->too_small; }
 
 /* The disk has partitions to keep: Setup asks where NovaOS goes */
 static bool asks_where(const SetupDisk *d) { return d->gpt && d->nparts > 0; }
@@ -180,7 +191,7 @@ static void paint_side(Setup *s, GdiRect c)
     AppDrawIcon(APP_SETUP, c.x + 24, c.y + 28, 48);
     GdiTextBold(c.x + 24, c.y + 92, "NovaOS Setup", UI_TEXT);
     static const char *steps[] = { "Welcome", "Choose a disk", "Where", "Confirm", "Install", "Finish" };
-    int cur = s->page == PG_FAILED ? 4 : s->page > 5 ? 5 : s->page;
+    int cur = s->page == PG_SCAN ? PG_DISK : s->page == PG_FAILED ? PG_PROGRESS : s->page;
     for (int i = 0; i < 6; i++) {
         int y = c.y + 140 + i * 30;
         bool done = i < cur, now = i == cur;
@@ -214,9 +225,17 @@ static void setup_paint(WND *w)
         ksnprintf(buf, sizeof(buf), "It can go beside Windows in a disk's free space (%s or more), or take a whole "
                   "disk of 256 MB or more.", sz);
         wrap(x, ny + 14, tw, buf, UI_TEXT3);
+        if (s->scan_failed)
+            GdiTextT(x, c.y + c.h - 94, "Could not start the disk scan. Try Next again.", UI_TEXT2);
         button(off(r_next(c), c), "Next", true, true);
         button(off(r_back(c), c), "Cancel", false, true);
         break; }
+
+    case PG_SCAN:
+        GdiTextLarge(x, y, "Checking disks", UI_TEXT);
+        wrap(x, y + 48, tw, "Setup is reading partition information. This can take a moment.", UI_TEXT2);
+        button(off(r_back(c), c), "Back", false, true);
+        break;
 
     case PG_DISK:
         GdiTextLarge(x, y, "Choose a disk", UI_TEXT);
@@ -234,7 +253,8 @@ static void setup_paint(WND *w)
             format_bytes(d->bytes, sz, sizeof(sz));
             ksnprintf(buf, sizeof(buf), "%s  -  %s", d->dev->model[0] ? d->dev->model : "Disk", sz);
             GdiTextBold(r.x + 68, r.y + 12, buf, usable ? UI_TEXT : UI_TEXT3);
-            if (d->too_small)  ksnprintf(buf, sizeof(buf), "%s: too small (needs 256 MB)", d->dev->name);
+            if (d->dev->gone) ksnprintf(buf, sizeof(buf), "%s: disconnected", d->dev->name);
+            else if (d->too_small) ksnprintf(buf, sizeof(buf), "%s: too small (needs 256 MB)", d->dev->name);
             else if (d->boot)  ksnprintf(buf, sizeof(buf), "%s: NovaOS started from this disk", d->dev->name);
             else if (d->can_reinstall) ksnprintf(buf, sizeof(buf), "%s: NovaOS is installed on it", d->dev->name);
             else if (d->nova && d->fat_c) ksnprintf(buf, sizeof(buf), "%s: an older NovaOS (drive C: on FAT32)", d->dev->name);
@@ -250,7 +270,7 @@ static void setup_paint(WND *w)
             GdiTextT(r.x + 68, r.y + 36, buf, UI_TEXT3);
             GdiSetClip(c);
         }
-        button(off(r_next(c), c), "Next", true, s->sel >= 0);
+        button(off(r_next(c), c), "Next", true, s->sel >= 0 && disk_usable(&s->disks[s->sel]));
         button(off(r_back(c), c), "Back", false, true);
         break;
 
@@ -381,26 +401,54 @@ static void setup_paint(WND *w)
 /* ---------------------------------------------------------------------------
  * Input
  * ------------------------------------------------------------------------- */
-static void refresh_disks(Setup *s)
+static void disk_scan_worker(void *arg)
 {
-    s->ndisks = SetupListDisks(s->disks, MAX_DISKS);
+    (void)arg;
+    bkl_drop();                   /* the disk drivers take their own locks */
+    kprintf("[SETUP] Scanning for installation disks\n");
+    g_scan.count = SetupListDisks(g_scan.disks, MAX_DISKS);
+    kprintf("[SETUP] Disk scan complete: %d disks\n", g_scan.count);
+    __atomic_store_n(&g_scan.state, SCAN_READY, __ATOMIC_RELEASE);
+}
+
+static void start_disk_scan(Setup *s)
+{
+    s->scan_failed = false;
+    if (__atomic_load_n(&g_scan.state, __ATOMIC_ACQUIRE) != SCAN_RUNNING) {
+        __atomic_store_n(&g_scan.state, SCAN_RUNNING, __ATOMIC_RELEASE);
+        if (!sched_create_thread("setup-disk-scan", disk_scan_worker, NULL, PRIO_SERVICE)) {
+            __atomic_store_n(&g_scan.state, SCAN_IDLE, __ATOMIC_RELEASE);
+            s->page = PG_WELCOME;
+            s->scan_failed = true;
+            return;
+        }
+    }
+    s->page = PG_SCAN;
+}
+
+static void show_scanned_disks(Setup *s)
+{
+    s->ndisks = g_scan.count;
+    memcpy(s->disks, g_scan.disks, sizeof(SetupDisk) * (size_t)s->ndisks);
     s->sel = -1;
     for (int i = 0; i < s->ndisks && s->sel < 0; i++)
         if (disk_usable(&s->disks[i]) && !s->disks[i].boot) s->sel = i;
+    s->page = PG_DISK;
 }
 
 static void next(WND *w)
 {
     Setup *s = w->user;
     switch (s->page) {
-    case PG_WELCOME:  refresh_disks(s); s->page = PG_DISK; break;
+    case PG_WELCOME:  start_disk_scan(s); break;
     case PG_DISK:
-        if (s->sel < 0) break;
+        if (s->sel < 0 || !disk_usable(&s->disks[s->sel])) break;
         s->beside = keep_how(&s->disks[s->sel]) != SETUP_ERASE;   /* (keeping what is there, when it can) */
         s->page = asks_where(&s->disks[s->sel]) ? PG_HOW : PG_CONFIRM;
         break;
     case PG_HOW:      s->page = PG_CONFIRM; break;
     case PG_CONFIRM:
+        if (s->disks[s->sel].dev->gone) { start_disk_scan(s); break; }
         if (SetupStart(s->disks[s->sel].dev, chosen(s))) { s->page = PG_PROGRESS; SetupGetStatus(&s->st); }
         else { SetupGetStatus(&s->st); s->page = PG_FAILED; }
         break;
@@ -414,6 +462,7 @@ static void back(WND *w)
     Setup *s = w->user;
     switch (s->page) {
     case PG_WELCOME: WmDestroyWindow(w); break;
+    case PG_SCAN:
     case PG_DISK:    s->page = PG_WELCOME; break;
     case PG_HOW:     s->page = PG_DISK; break;
     case PG_CONFIRM: s->page = asks_where(&s->disks[s->sel]) ? PG_HOW : PG_DISK; break;
@@ -464,6 +513,11 @@ static void setup_key(WND *w, const KeyEvent *k)
 static bool setup_tick(WND *w)
 {
     Setup *s = w->user;
+    if (s->page == PG_SCAN) {
+        if (__atomic_load_n(&g_scan.state, __ATOMIC_ACQUIRE) != SCAN_READY) return false;
+        show_scanned_disks(s);
+        return true;
+    }
     if (s->page != PG_PROGRESS) return false;
     SetupStatus st;
     SetupGetStatus(&st);
@@ -497,6 +551,7 @@ void SetupOpen(void)
     w->on_mouse = setup_mouse;
     w->on_key   = setup_key;
     w->on_tick  = setup_tick;
+    w->tick_lock_free = true;            /* only polling published state */
     w->on_close = setup_close;
     g_setup = w;
 }

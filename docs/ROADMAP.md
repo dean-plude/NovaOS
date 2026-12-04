@@ -25,13 +25,15 @@ open until its ISO boots on the T14). Since 0.1 every green
 CI run on a push to `main` republishes a rolling **latest** release with
 that commit's `nova.iso`. NovaOS 0.2.1 "Starlight" (`0.2.1`, [release
 notes](releases/0.2.1.md)), the Phase 32 release (`Windows.UI.Xaml`, WinUI 2
-and app packages), is released from the `v0.2.1` tag. The next release, 0.2.2 "Pulsar", is
-planned in [releases/0.2.2.md](releases/0.2.2.md): Windows Calculator
-starting on a system `Windows.UI.Xaml.dll` (finishing Phase 32) and GPU
-sharing by NT handle. The one after it, 0.2.3 "Nebula", is planned in
-[releases/0.2.3.md](releases/0.2.3.md): XAML text input, packaged apps in
-the Start menu and Settings, a vendor WDDM display driver run unchanged,
-and signed updates. The 0.1 release closed Phase 22 except its checks
+and app packages), is released from the `v0.2.1` tag. NovaOS 0.2.2
+"Pulsar" (`0.2.2`, [release notes](releases/0.2.2.md)) is released from
+the `v0.2.2` tag: a system `Windows.UI.Xaml.dll` with Windows Calculator
+most of the way to opening, GPU sharing by NT handle, and what was planned
+as 0.2.3 "Nebula" ([releases/0.2.3.md](releases/0.2.3.md)): XAML text
+input, packaged apps in the Start menu and Settings, a vendor WDDM display
+driver run unchanged, and the desktop's own title bars, dock progress,
+jump lists, tray icons and toasts. Signed updates and Calculator computing
+(the end of Phase 32) are still to come. The 0.1 release closed Phase 22 except its checks
 on a real PC, which moved to Phase 23. Since then Phase 26 and Phase 30
 are complete, and Phases 24 and 25 are partly done.
 

@@ -27,6 +27,7 @@ SECTION .text
 ; External C dispatcher
 EXTERN interrupt_dispatch
 EXTERN gs_mismatch
+EXTERN g_smap_on
 
 %define MSR_GS_BASE 0xC0000101
 
@@ -166,6 +167,14 @@ isr_common:
     xor     esi, esi
     call    gs_mismatch             ; does not return
 .gs_ready:
+
+    ; SMAP: run the handler with RFLAGS.AC clear, so it cannot touch a
+    ; program's memory by mistake: a program may have set AC, and an
+    ; interrupt inside a user-copy routine finds it set (IRETQ restores it)
+    test    byte [g_smap_on], 1
+    jz      .ac_clear
+    db      0x0F, 0x01, 0xCA        ; clac
+.ac_clear:
 
     ; Save all GPRs (in order that builds InterruptFrame in reverse)
     PUSH_GPRS

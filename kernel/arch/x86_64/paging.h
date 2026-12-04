@@ -92,6 +92,9 @@ typedef uint32_t MapFlags;
  */
 void paging_init(void);
 
+/* 1 once CR4.SMAP is on (paging_init) */
+extern UINT8 g_smap_on;
+
 /*
  * Return the physical address of the kernel's PML4.
  * Used by MmCreateProcessPageTable to clone the kernel mappings.

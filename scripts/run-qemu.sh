@@ -60,7 +60,7 @@ fi
 
 QEMU_ARGS=(
     -machine q35
-    -cpu qemu64,+rdtscp,+xsave,+xsaveopt,+avx,+f16c,+smep,+umip
+    -cpu qemu64,+rdtscp,+xsave,+xsaveopt,+avx,+f16c,+smep,+smap,+umip
     -m 256M
     -smp 4
     -drive "if=pflash,format=raw,readonly=on,file=${OVMF_CODE}"

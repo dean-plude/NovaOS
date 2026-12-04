@@ -10,6 +10,22 @@
 [BITS 64]
 [DEFAULT REL]
 
+EXTERN g_smap_on
+
+%macro STAC_IF_SMAP 0
+    test    byte [g_smap_on], 1
+    jz      %%no
+    db      0x0F, 0x01, 0xCB        ; stac
+%%no:
+%endmacro
+
+%macro CLAC_IF_SMAP 0
+    test    byte [g_smap_on], 1
+    jz      %%no
+    db      0x0F, 0x01, 0xCA        ; clac
+%%no:
+%endmacro
+
 SECTION .text
 
 GLOBAL uaccess_begin
@@ -20,6 +36,7 @@ GLOBAL uaccess_zero
 
 ; int uaccess_copy(void *dst, const void *src, size_t len)   (memmove)
 uaccess_copy:
+    STAC_IF_SMAP
     mov     rcx, rdx
     cmp     rdi, rsi
     jbe     uaccess_copy_fwd
@@ -33,6 +50,7 @@ uaccess_copy:
 uaccess_begin:
     rep movsb
     cld
+    CLAC_IF_SMAP
     xor     eax, eax
     ret
 uaccess_copy_fwd:                       ; 8 bytes at a time, then the rest
@@ -42,18 +60,23 @@ uaccess_copy_fwd:                       ; 8 bytes at a time, then the rest
     mov     rcx, rdx
     and     rcx, 7
     rep movsb
+    CLAC_IF_SMAP
     xor     eax, eax
     ret
 
 ; int uaccess_zero(void *dst, size_t len)
 uaccess_zero:
+    STAC_IF_SMAP
     mov     rcx, rsi
     xor     eax, eax
     rep stosb
 uaccess_end:
+    CLAC_IF_SMAP
+    xor     eax, eax
     ret
 
 uaccess_fault:
     cld
+    CLAC_IF_SMAP
     mov     eax, 1
     ret

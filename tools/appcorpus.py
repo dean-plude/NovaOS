@@ -49,7 +49,7 @@ import argparse, hashlib, io, json, http.server, math, os, re, shutil, socket, s
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from novarun import Nova, ROOT, accel_args
-from selftest import Test, verdict, store_verdict, PANIC, REC_HZ
+from selftest import Test, verdict, store_verdict, PANIC, REC_HZ, smap_report
 import wavcheck
 from download_cache import DownloadCache
 
@@ -795,8 +795,10 @@ def main():
             ipp.kill()
         if padpeer:
             padpeer.kill()
+        log += nova.sr.read_new()
         with open(os.path.join(a.out, 'serial.log'), 'w') as f:
-            f.write(log + nova.sr.read_new())
+            f.write(log)
+        smap_report(log)
         shutil.rmtree(work, ignore_errors=True)
     for app in staged:                              # the sound NovaOS played, now that the file is complete
         why, secs, steps = results[app.name]

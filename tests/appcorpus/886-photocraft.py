@@ -19,9 +19,10 @@ import time
 
 
 def new_document(nova, echo):
-    nova.click(511, 461)              # the CPU box's "Keep Using CPU"
+    nova.click(511, 446)              # the CPU box's "Keep Using CPU" (32 px higher since
+                                      # its own title bar replaced the desktop's, 2026-12-03)
     time.sleep(20)
-    nova.click(357, 351)              # "New document..." on the start page
+    nova.click(357, 319)              # "New document..." on the start page
     time.sleep(60)
     nova.keys('ret')                  # the dialog's Create (default size)
     time.sleep(120)

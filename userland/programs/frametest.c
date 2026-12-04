@@ -23,6 +23,8 @@
  *  - winit's drag_window, a press in the client area that posts
  *    WM_NCLBUTTONDOWN with HTCAPTION, moves it too;
  *  - a double click on its title bar maximizes it to the work area;
+ *  - after a resize and a maximize its drawing reaches the client area's
+ *    far corner (the window's bitmap grew with it);
  *  - a click on its own close button (HTCLOSE) sends SC_CLOSE.
  */
 #include <windows.h>
@@ -172,6 +174,22 @@ static int same_rect(const RECT *a, int l, int t, int r, int b)
     return a->left == l && a->top == t && a->right == r && a->bottom == b;
 }
 
+/* Whether the program's drawing reaches the far corner of its client area:
+ * the window's bitmap grew with it when the desktop resized or maximized
+ * it (Firefox's maximized window was drawn at its restored size) */
+static int corner_drawn(HWND h)
+{
+    RECT cr;
+    GetClientRect(h, &cr);
+    if (cr.right < 1 || cr.bottom < 1) return 0;
+    HDC dc = GetDC(h);
+    COLORREF want = RGB(12, 34, 56);
+    SetPixel(dc, cr.right - 1, cr.bottom - 1, want);
+    COLORREF got = GetPixel(dc, cr.right - 1, cr.bottom - 1);
+    ReleaseDC(h, dc);
+    return got == want;
+}
+
 static void front(HWND h)
 {
     SetForegroundWindow(h);
@@ -273,6 +291,8 @@ int main(void)
           (long)wr.right, (long)wr.bottom);
     GetClientRect(h, &cr);
     check(cr.right == 530 && cr.bottom == 320, "... and its client area with it (%ld x %ld)", (long)cr.right, (long)cr.bottom);
+    PUMP_UNTIL(corner_drawn(h), 3000);
+    check(corner_drawn(h), "... which it draws to the far corner");
 
     /* ---- winit's drag_window ---- */
     int before = g_nc_down[HTCAPTION];
@@ -294,6 +314,8 @@ int main(void)
           (long)wr.right, (long)wr.bottom);
     insets(h, &in);
     check(same_rect(&in, 0, 0, 0, 0), "... still all client area");
+    PUMP_UNTIL(corner_drawn(h), 3000);
+    check(corner_drawn(h), "... which it draws to the far corner");
     ShowWindow(h, SW_RESTORE);
     PUMP_UNTIL(!IsZoomed(h), 3000);
     GetWindowRect(h, &wr);

@@ -650,8 +650,11 @@ static bool gui_tick(WND *w)
         enqueue(g, WM_NOVA_MOVESIZE, (UINT64)ms, 0, 0, 0);
         any = true;
     }
+    /* (a window the program made resizable later, or that draws its own
+     * title bar, CTL_SET_FRAME's bit 8: the desktop resizes and maximizes
+     * it too, so its bitmap follows) */
     GdiRect cr = WmClientRect(w);
-    if (!g->host && !w->minimized && (g->flags & GUI_RESIZABLE)) {
+    if (!g->host && !w->minimized && ((g->flags & GUI_RESIZABLE) || !w->fixed_size)) {
         int nw = cr.w < 1 ? 1 : cr.w > g->maxw ? g->maxw : cr.w;
         int nh = cr.h < 1 ? 1 : cr.h > g->maxh ? g->maxh : cr.h;
         if (nw != g->cw || nh != g->ch || w->maximized != g->was_max) {

@@ -11,5 +11,6 @@ selftest-out/
 /third_party/sof-bin/
 # The default firmware set tools/fetch_firmware.py downloads (tools/firmware.json)
 /third_party/firmware/
-# Locally prepared NVIDIA driver package included in installation media
+# Locally prepared driver packages included in installation media
 /userland/files/Third-Party/Drivers/nvidia-342.01-9400m-inf.zip
+/userland/files/Third-Party/Drivers/broadcom-43224-7.77.119.0.zip

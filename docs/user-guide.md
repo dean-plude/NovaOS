@@ -19,8 +19,8 @@ own installer.  There are two places to get it:
 
 | Build | Where | What it is |
 |---|---|---|
-| Newest release | [releases/latest](https://github.com/dean-plude/os/releases/latest) | A tagged version (the first was v0.1.0, 2026-10-04) |
-| `latest` | [releases/download/latest/nova.iso](https://github.com/dean-plude/os/releases/download/latest/nova.iso) | Rebuilt from `main` after every push whose CI run passes; newer, less tested |
+| Newest release | [releases/latest](https://github.com/dean-plude/NovaOS/releases/latest) | A tagged version (the first was v0.1.0, 2026-10-04) |
+| `latest` | [releases/download/latest/nova.iso](https://github.com/dean-plude/NovaOS/releases/download/latest/nova.iso) | Rebuilt from `main` after every push whose CI run passes; newer, less tested |
 
 Each comes with `nova.iso.sha256`.  Check the download with
 `sha256sum -c nova.iso.sha256` (on a Mac, `shasum -a 256 -c nova.iso.sha256`).
@@ -614,7 +614,7 @@ support it.  NovaOS saves drive C: before it restarts or shuts down.
   it also writes it to `EFI\NOVA\bootlog.txt` on the stick.  `dmesg` in
   the Terminal shows it too.
 - **Reporting a problem**: open an issue on
-  [GitHub](https://github.com/dean-plude/os/issues) with what you did,
+  [GitHub](https://github.com/dean-plude/NovaOS/issues) with what you did,
   what happened, and the log or crash report.
 
 ## Real PCs

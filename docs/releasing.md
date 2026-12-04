@@ -118,7 +118,7 @@ half never goes into the repository.
    the value. Or:
 
    ```bash
-   gh secret set NOVAOS_UPDATE_SIGNING_KEY --repo dean-plude/os < ~/novaos-update.key
+   gh secret set NOVAOS_UPDATE_SIGNING_KEY --repo dean-plude/NovaOS < ~/novaos-update.key
    ```
 
 3. Put the public key into `kernel/fs/update_key.h`

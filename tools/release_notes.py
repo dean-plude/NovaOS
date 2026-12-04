@@ -67,7 +67,7 @@ def main():
     ap.add_argument('version')
     ap.add_argument('--tag', help='the release tag (default: v + VERSION)')
     ap.add_argument('--dist', help='folder holding the release files, for their sizes and SHA-256')
-    ap.add_argument('--repo', default='dean-plude/os')
+    ap.add_argument('--repo', default='dean-plude/NovaOS')
     a = ap.parse_args()
     tag = a.tag or 'v' + a.version
     blob = f'https://github.com/{a.repo}/blob/{tag}'

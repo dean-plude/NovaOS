@@ -42,7 +42,7 @@ The other columns:
     machine, checking its output or a screenshot.  `tools/appcorpus.py`
     runs them in the "Nightly app corpus" workflow, which posts each
     night's pass/fail table on issue
-    [#210](https://github.com/dean-plude/os/issues/210).
+    [#210](https://github.com/dean-plude/NovaOS/issues/210).
   - *CI graphics tests* and *core self-tests*: run on every pull request.
   - *by hand*: someone ran it in QEMU.  It is not re-checked
     automatically, so it can break unnoticed.
@@ -469,7 +469,7 @@ OpenGL (llvmpipe) and cnc-ddraw (as `ddraw.dll`) are built in too.  The
 ## Reporting a program
 
 If a program fails, open an issue on
-[GitHub](https://github.com/dean-plude/os/issues) with its name, version
+[GitHub](https://github.com/dean-plude/NovaOS/issues) with its name, version
 and download link, what you did and what happened, the boot log (the
 serial output in QEMU, or `EFI\NOVA\bootlog.txt` on a USB stick) and,
 if it crashed, its crash report from `C:\NovaOS\Crashes` (`crashes last`

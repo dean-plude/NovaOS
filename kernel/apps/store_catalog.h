@@ -41,12 +41,12 @@ typedef struct {
 #define STORE_CATALOG_PATH "\\Windows\\AppStore\\catalog.json"
 #define STORE_DEFAULT_PATH "\\Windows\\AppStore\\default-catalog.json"
 #define STORE_CHANNEL_PATH "\\Windows\\AppStore\\catalog-url.txt"
-#define STORE_CHANNEL "https://raw.githubusercontent.com/dean-plude/os/main/userland/store/catalog.json"
+#define STORE_CHANNEL "https://raw.githubusercontent.com/dean-plude/NovaOS/main/userland/store/catalog.json"
 /* The nightly app corpus's verdicts (tools/ci/store_badges.py), fetched after
  * each catalog refresh and kept for offline use */
 #define STORE_BADGES_MAX (64u * 1024u)
 #define STORE_BADGES_PATH "\\Windows\\AppStore\\badges.json"
-#define STORE_BADGES_URL "https://raw.githubusercontent.com/dean-plude/os/store-badges/store-badges.json"
+#define STORE_BADGES_URL "https://raw.githubusercontent.com/dean-plude/NovaOS/store-badges/store-badges.json"
 
 typedef struct {
     int count;

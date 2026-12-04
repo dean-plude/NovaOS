@@ -298,9 +298,9 @@ jobs:
           mark=(--prerelease --latest=false)
           notes="$notes
         This is a development build; the newest tested release is
-        https://github.com/dean-plude/os/releases/latest
+        https://github.com/dean-plude/NovaOS/releases/latest
         An installed NovaOS follows these builds with
-        update channel https://github.com/dean-plude/os/releases/download/latest/novaos-update.txt"
+        update channel https://github.com/dean-plude/NovaOS/releases/download/latest/novaos-update.txt"
         fi
         files=(nova.iso nova.iso.sha256 venus.7z vkd3d-proton.7z channel/kernel.elf channel/bootx64.efi channel/novaos-update.txt)
         if gh release view latest >/dev/null 2>&1; then

@@ -85,7 +85,7 @@ Mesa are part of every build; there is no switch to leave them out.
 ## Building
 
 ```bash
-git clone https://github.com/dean-plude/os
+git clone https://github.com/dean-plude/NovaOS
 cd os
 cmake -S . -B build -G Ninja
 cmake --build build
@@ -326,10 +326,10 @@ scripts/create-iso.sh build/nova.iso build/bootx64.efi build/kernel.elf
 The ISO is not committed (`*.iso` is in `.gitignore`).  CI builds it on
 every run and keeps it as the `nova-iso` artifact.  Each push to `main`
 that passes CI replaces `nova.iso` on the rolling `latest` pre-release
-(<https://github.com/dean-plude/os/releases/download/latest/nova.iso>).
+(<https://github.com/dean-plude/NovaOS/releases/download/latest/nova.iso>).
 A version tag makes a release with the tested ISO, its checksums and the
 update files ([releasing.md](releasing.md)); the newest one is at
-<https://github.com/dean-plude/os/releases/latest/download/nova.iso>.
+<https://github.com/dean-plude/NovaOS/releases/latest/download/nova.iso>.
 
 The ISO boots by UEFI only (El Torito, no emulation).  Its EFI System
 Partition holds `\EFI\BOOT\BOOTX64.EFI`, `\EFI\NOVA\kernel.elf` and

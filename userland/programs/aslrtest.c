@@ -4,7 +4,8 @@
  * the rest of it and the same in every process, as on Windows; the header
  * in memory then gives the base it was loaded at.  This checks the
  * program itself and kernel32 against their files, and that a second
- * process finds both at the same addresses.
+ * process finds both at the same addresses, while its memory and first
+ * stack start elsewhere.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -71,9 +72,13 @@ int main(int argc, char **argv)
     HMODULE exe = GetModuleHandleW(NULL), k32 = GetModuleHandleW(L"kernel32.dll");
 
     /* The second process: are they where the first one found them? */
-    if (argc == 4 && !strcmp(argv[1], "child")) {
+    volatile char here = 0;                                  /* where main's frame is on the first stack */
+    void *mem = VirtualAlloc(NULL, 0x10000, MEM_RESERVE, PAGE_NOACCESS);
+    if (argc == 6 && !strcmp(argv[1], "child")) {
         ULONGLONG want_exe = _strtoui64(argv[2], NULL, 16), want_k32 = _strtoui64(argv[3], NULL, 16);
-        return ((ULONGLONG)(ULONG_PTR)exe == want_exe ? 0 : 1) | ((ULONGLONG)(ULONG_PTR)k32 == want_k32 ? 0 : 2);
+        ULONGLONG their_mem = _strtoui64(argv[4], NULL, 16), their_stack = _strtoui64(argv[5], NULL, 16);
+        return ((ULONGLONG)(ULONG_PTR)exe == want_exe ? 0 : 1) | ((ULONGLONG)(ULONG_PTR)k32 == want_k32 ? 0 : 2) |
+               ((ULONGLONG)(ULONG_PTR)mem == their_mem ? 4 : 0) | ((ULONGLONG)(ULONG_PTR)&here == their_stack ? 8 : 0);
     }
 
     check_module("aslrtest.exe", exe);
@@ -83,8 +88,9 @@ int main(int argc, char **argv)
 
     char self[MAX_PATH], cmd[MAX_PATH + 64];
     GetModuleFileNameA(NULL, self, MAX_PATH);
-    snprintf(cmd, sizeof(cmd), "\"%s\" child %llx %llx", self,
-             (ULONGLONG)(ULONG_PTR)exe, (ULONGLONG)(ULONG_PTR)k32);
+    snprintf(cmd, sizeof(cmd), "\"%s\" child %llx %llx %llx %llx", self,
+             (ULONGLONG)(ULONG_PTR)exe, (ULONGLONG)(ULONG_PTR)k32,
+             (ULONGLONG)(ULONG_PTR)mem, (ULONGLONG)(ULONG_PTR)&here);
     STARTUPINFOA si = { sizeof(si) };
     PROCESS_INFORMATION pi;
     DWORD code = 0xFFFFFFFF;
@@ -96,6 +102,13 @@ int main(int argc, char **argv)
     }
     CHECK("a second process finds the program at the same base", code != 0xFFFFFFFF && !(code & 1));
     CHECK("a second process finds kernel32 at the same base", code != 0xFFFFFFFF && !(code & 2));
+#ifdef _WIN64
+    /* A HIGH_ENTROPY_VA program's memory and first stack start at random
+     * places in each process (1 in 2^24 and 2^16 of matching by chance;
+     * 32-bit programs get 256 places, too few to test this way) */
+    CHECK("a second process's memory starts elsewhere", code != 0xFFFFFFFF && !(code & 4));
+    CHECK("a second process's first stack starts elsewhere", code != 0xFFFFFFFF && !(code & 8));
+#endif
 
     printf("aslrtest: %d passed, %d failed\n", pass, fail);
     return fail != 0;

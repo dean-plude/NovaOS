@@ -19014,7 +19014,7 @@ highlighted by `SCF_DEFAULT`, and `TxDrawD2D` drawing it on a
 transparent background.  Left for later parts: WinUI's text command bar
 flyout, tabs and lists, RTF, links and the touch keyboard's input scope.
 
-## ASLR: programs and DLLs load at addresses chosen each boot
+## ASLR: programs, DLLs, memory and stacks at random addresses
 
 Every program and DLL used to load at the address its file asks for, so
 anyone attacking a program knew where its code and kernel32's were.  Now
@@ -19027,19 +19027,24 @@ gets a base of its own, as on Windows.
   before, and kernel32 is where another process expects it.
 - DLLs are packed downward from a random start: in a 64-bit process
   somewhere in the 16 GiB below `0x7FF000000000`, in a 32-bit one in the
-  16 MiB below `0x78000000`.  A 64-bit program marked HIGH_ENTROPY_VA goes
-  anywhere in 60 GiB from `0x7FD000000000`, below the DLLs; other programs go up to
-  16 MiB above their preferred base.
+  16 MiB below `0x78000000`.  A 64-bit program marked HIGH_ENTROPY_VA
+  goes anywhere in 60 GiB from `0x7FD000000000`, below the DLLs; other
+  programs go up to 16 MiB above their preferred base.
 - An image that is not DYNAMIC_BASE, or has no relocations, still loads
   where it asks.  Where a chosen base is taken in a process, the image
   goes to the lowest free place, as before.
 - The header in memory now gives the base an image was loaded at, as on
   Windows (code that relocates itself, packers among it, reads it there).
-- **Not here yet:** random stack and heap addresses.
+- A program marked DYNAMIC_BASE also gets its own memory and first stack
+  at random places: space it asks for anywhere is found from a random
+  start (up to 16 MiB up, or 1 TiB for a 64-bit HIGH_ENTROPY_VA program)
+  before the bottom, and its first thread's stack ends up to 16 MiB (or
+  4 GiB) lower.  An address a program asks for by name is unaffected.
 
 `aslrtest` (core self-tests, 64- and 32-bit) checks the program, kernel32
 and ntdll against their files and that a second process finds them at the
-same addresses.  `sectest` now asks for its own base instead of assuming it.
+same addresses while its memory and stack start elsewhere.  `sectest`
+now asks for its own base instead of assuming it.
 
 ## The Insert Object dialog
 

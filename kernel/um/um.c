@@ -988,7 +988,7 @@ bool um_is_free(UmProcess *p, UINT64 base, UINT64 size)
     return true;
 }
 
-UINT64 um_find_free(UmProcess *p, UINT64 size, UINT64 lo, UINT64 hi)
+static UINT64 find_free_in(UmProcess *p, UINT64 size, UINT64 lo, UINT64 hi)
 {
     size = (size + 0xFFFF) & ~0xFFFFULL;                  /* 64 KiB granularity */
     for (UINT64 a = lo; a + size <= hi; ) {
@@ -1004,6 +1004,17 @@ UINT64 um_find_free(UmProcess *p, UINT64 size, UINT64 lo, UINT64 hi)
         a = next;
     }
     return 0;
+}
+
+UINT64 um_find_free(UmProcess *p, UINT64 size, UINT64 lo, UINT64 hi)
+{
+    /* Bottom-up ASLR: space asked for anywhere is found from the process's
+     * random start first (randomize_layout), then from the bottom */
+    if (lo == p->lay.alloc_min && hi == p->lay.alloc_max && p->lay.alloc_start > lo) {
+        UINT64 a = find_free_in(p, size, p->lay.alloc_start, hi);
+        if (a) return a;
+    }
+    return find_free_in(p, size, lo, hi);
 }
 
 bool um_addr_requirements(UINT64 ptr, UINT32 n, UINT64 *lo, UINT64 *hi, UINT64 *align)
@@ -3028,9 +3039,23 @@ void um_set_layout(UmProcess *p, bool wow)
     p->lay.stack_top = wow ? UM32_STACK_TOP : UM_STACK_TOP;
     p->lay.alloc_min = wow ? UM32_ALLOC_MIN : UM_ALLOC_MIN;
     p->lay.alloc_max = wow ? UM32_ALLOC_MAX : UM_ALLOC_MAX;
+    p->lay.alloc_start = 0;
     p->lay.dll_min = wow ? UM32_DLL_MIN : UM_DLL_MIN;
     p->lay.dll_max = wow ? UM32_DLL_MAX : UM_DLL_MAX;
     p->lay.max_threads = wow ? UM32_MAX_THREADS : UM_MAX_THREADS;
+}
+
+/* ASLR for a new process's own areas, when its program takes part
+ * (DYNAMIC_BASE), as on Windows: space found anywhere starts at a random
+ * place (up to 16 MiB up, or 1 TiB for a 64-bit HIGH_ENTROPY_VA program),
+ * and the first thread's stack ends at a random place (up to 16 MiB, or
+ * 4 GiB, down) */
+static void randomize_layout(UmProcess *p, UINT16 dllch)
+{
+    if (!(dllch & 0x0040)) return;                               /* DYNAMIC_BASE */
+    bool high = !p->wow && (dllch & 0x0020);                     /* HIGH_ENTROPY_VA */
+    p->lay.alloc_start = p->lay.alloc_min + aslr_random(high ? UINT64_C(1) << 24 : 256) * 0x10000;
+    p->lay.stack_top -= aslr_random(high ? UINT64_C(1) << 16 : 256) * 0x10000;
 }
 
 UmProcess *UmSpawn(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con,
@@ -3123,6 +3148,7 @@ UmProcess *um_spawn_image(RamNode *exe, RamNode *cwd, UmConsole *con, bool yield
     p->prio_class = 2;
     if (UmCurrent() && (UmCurrent()->prio_class == 1 || UmCurrent()->prio_class == 5)) p->prio_class = UmCurrent()->prio_class;
     um_set_layout(p, um_pe_machine(exe) == 0x014C);
+    randomize_layout(p, um_pe_dll_characteristics(exe));
     /* Data Execution Prevention as Windows' client default (OptIn) has it:
      * always on for 64-bit programs, and for 32-bit ones only when the
      * program is marked NX-compatible (/NXCOMPAT, every linker's default

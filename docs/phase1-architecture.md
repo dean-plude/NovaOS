@@ -111,6 +111,8 @@ The fixed user-mode addresses are in `kernel/um/um_internal.h`:
 | `NtAllocateVirtualMemory` range | `0x10000000` to `0x7FFD00000000` | `0x110000` to `0x7FD00000` |
 | Relocated DLLs | `0x180000000` to `0x7FF000000000` | `0x10000000` to `0x7F000000` |
 | ASLR: DLLs, packed downward from | a random start in the 16 GiB below `0x7FF000000000` | a random start in the 16 MiB below `0x78000000` |
+| ASLR: memory asked for anywhere, first found from | a random place up to 16 MiB (1 TiB for HIGH_ENTROPY_VA) above the range's start | a random place up to 16 MiB above it |
+| ASLR: first thread's stack top | up to 16 MiB (4 GiB for HIGH_ENTROPY_VA) below `0x7FFDE0000000` | up to 16 MiB below `0x7FE00000` |
 | ASLR: the program (EXE) | `0x7FD000000000` to `0x7FDF00000000` (HIGH_ENTROPY_VA), else up to 16 MiB above its preferred base | up to 16 MiB above its preferred base |
 
 System DLLs have preferred bases, set in each DLL's

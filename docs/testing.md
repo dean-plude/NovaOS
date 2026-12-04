@@ -644,7 +644,8 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   (standard and common controls paint into the DC in WM_PAINT's wParam,
   as VCL's double buffering needs; 64- and 32-bit), `oledlgtest` (the
   Insert Object dialog: insertable classes, Create New, Create from
-  File, the hook, the ANSI version, the argument checks; 64- and
+  File, the hook, the ANSI version, the argument checks; the Paste
+  Special dialog: Paste and Paste Link lists, the clipboard; 64- and
   32-bit), packaged apps in the shell: `appx` installs the test package,
   the Start menu lists its application by the manifest's name and tile
   logo and starts it packaged (Win+S, the name, Enter), and Settings >

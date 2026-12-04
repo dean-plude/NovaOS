@@ -252,6 +252,16 @@ void paging_init(void)
         kprintf("[PAGING] SMEP not supported by this CPU\n");
     }
 
+    /* UMIP: SGDT, SIDT, SLDT, STR and SMSW fault in user mode instead of
+     * telling programs where the kernel's GDT and IDT are; the kernel then
+     * carries them out with those addresses left out (um_umip.c) */
+    if (cpuid(0, 0).eax >= 7 && (cpuid(7, 0).ecx & (1u << 2))) {
+        write_cr4(read_cr4() | CR4_UMIP);
+        kprintf("[PAGING] UMIP enabled\n");
+    } else {
+        kprintf("[PAGING] UMIP not supported by this CPU\n");
+    }
+
     kprintf("[PAGING] Virtual memory initialized\n");
 }
 

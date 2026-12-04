@@ -517,6 +517,9 @@ static int execute(LPCWSTR verb, LPCWSTR file, LPCWSTR params, LPCWSTR dir, HAND
     } else if (ends_with(file, ".png") || ends_with(file, ".ico") || ends_with(file, ".cur")) {
         wcopy(prog, L"C:\\Windows\\System32\\photos.exe");
         argument = file;
+    } else if (ends_with(file, ".zip")) {
+        wcopy(prog, L"C:\\Windows\\System32\\zip.exe");
+        argument = file;
     } else if (ends_with(file, ".msi")) {
         wcopy(prog, L"C:\\Windows\\System32\\msiexec.exe");
         argument = file;

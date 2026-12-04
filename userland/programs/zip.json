@@ -1,0 +1,13 @@
+{
+  "gui": true,
+  "system": true,
+  "include": ["third_party/netsurf/zlib"],
+  "sources": [
+    "third_party/netsurf/zlib/adler32.c",
+    "third_party/netsurf/zlib/crc32.c",
+    "third_party/netsurf/zlib/inffast.c",
+    "third_party/netsurf/zlib/inflate.c",
+    "third_party/netsurf/zlib/inftrees.c",
+    "third_party/netsurf/zlib/zutil.c"
+  ]
+}

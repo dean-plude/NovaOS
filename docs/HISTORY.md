@@ -18533,12 +18533,10 @@ left to the nightly corpus to recheck.
 
 ## The Windows Runtime's XML DOM
 
-Programs that show Windows notifications build their content as XML
-with the Windows Runtime's `Windows.Data.Xml.Dom.XmlDocument`: Firefox
-and Thunderbird fill in a template's `<text>` elements, Chromium and
-Electron load the toast's XML whole.  On Windows the class lives in
-`msxml6.dll`; on NovaOS activating it failed with "Class not
-registered", so those programs could not get as far as showing one.
+Programs that show Windows notifications can build their content as
+XML with the Windows Runtime's `Windows.Data.Xml.Dom.XmlDocument`.  On
+NovaOS activating it failed with "Class not registered", so such
+programs could not get as far as showing one.
 
 - **`msxml6.dll` answers it** (`DllGetActivationFactory`), registered in
   the registry's `ActivatableClassId` keys, 64- and 32-bit.  Each node

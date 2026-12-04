@@ -1,9 +1,8 @@
 /*
  * winrtdom.c — Windows.Data.Xml.Dom: the Windows Runtime's XML DOM
- * (XmlDocument and its nodes), which Windows also serves from msxml6.dll.
- * Programs reach it through RoActivateInstance("...XmlDocument") or as
- * the content of a toast or tile notification: Firefox, Thunderbird,
- * Chromium and Electron build their Windows notifications with it.
+ * (XmlDocument and its nodes).  Programs reach it through
+ * RoActivateInstance("...XmlDocument") or as the content of a toast or
+ * tile notification.
  *
  * Every Windows Runtime node here is a small object over one of this
  * DLL's own MSXML nodes (dom.c), so the tree, parsing, XPath and the

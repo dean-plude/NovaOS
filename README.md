@@ -1,8 +1,8 @@
 # NovaOS
 <!-- The regions between "BEGIN generated" and "END generated" markers are built from fragment files by tools/docgen.py: edit those files, not the regions (CONTRIBUTING.md). -->
 
-[![CI](https://github.com/dean-plude/os/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/dean-plude/os/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/dean-plude/os?label=release)](https://github.com/dean-plude/os/releases/latest)
+[![CI](https://github.com/dean-plude/NovaOS/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/dean-plude/NovaOS/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/dean-plude/NovaOS?label=release)](https://github.com/dean-plude/NovaOS/releases/latest)
 [![License: Apache License 2.0](https://img.shields.io/badge/license-Apache%20License%202.0-blue)](LICENSE)
 
 **An operating system written from scratch that runs Windows programs
@@ -84,9 +84,9 @@ NovaOS boots on UEFI machines.  The ISO is both a live system and an
 installer.
 
 **1. Get the ISO.**  Download `nova.iso` and `nova.iso.sha256` from the
-[latest release](https://github.com/dean-plude/os/releases/latest), or take
+[latest release](https://github.com/dean-plude/NovaOS/releases/latest), or take
 the build of the current `main` branch from the rolling
-[`latest`](https://github.com/dean-plude/os/releases/tag/latest) release,
+[`latest`](https://github.com/dean-plude/NovaOS/releases/tag/latest) release,
 which CI republishes after every green push to `main`.  Check the download
 with `sha256sum -c nova.iso.sha256`.
 

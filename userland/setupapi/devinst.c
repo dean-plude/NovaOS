@@ -784,6 +784,17 @@ SETUPAPI BOOL WINAPI NovaInstallDeviceDriverW(LPCWSTR inf_path, LPCWSTR instance
         inf_field(ver, 1, version, 64);
         set_sz(dk, L"DriverDate", date);
         set_sz(dk, L"DriverVersion", version);
+        if (ieq_w(cls, L"Net")) {
+            static const WCHAR *fields[] = {
+                L"*IfType", L"*MediaType", L"*PhysicalMediaType", L"Characteristics", L"BusType"
+            };
+            for (unsigned i = 0; i < sizeof(fields) / sizeof(*fields); i++) {
+                WCHAR value[32];
+                if (!inf_get(inf, ddi, fields[i], value, sizeof(value) / sizeof(*value))) continue;
+                DWORD number = num_w(value);
+                RegSetValueExW(dk, fields[i], 0, REG_DWORD, (const BYTE *)&number, sizeof(number));
+            }
+        }
         Reg r = { dk, inf };                                /* DDInstall's AddReg: HKR is the driver key */
         inf_lines(inf, ddi, hw_line, &r);
         for (int i = 0; i < np; i++) { r.inf = parts[i].inf; inf_lines(parts[i].inf, parts[i].section, hw_line, &r); }

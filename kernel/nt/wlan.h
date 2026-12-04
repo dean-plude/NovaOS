@@ -100,6 +100,7 @@ bool WlanCarriesNet(void);
  * miniport (its buffer: @in_len bytes of message, room for @out_len) and
  * waits for it; it returns the NDIS status and the bytes written. */
 typedef struct WdiHost WdiHost;
+typedef struct _NET_BUFFER_LIST NET_BUFFER_LIST;
 typedef INT32 (*WdiRequestFn)(void *adapter, UINT32 oid, UINT16 port, void *buf, UINT32 in_len, UINT32 out_len,
                               UINT32 *written);
 /* After MiniportWdiOpenAdapter: the data path (the driver's
@@ -113,3 +114,13 @@ WdiHost *WdiAttach(void *adapter, const char *service, const char *desc, WdiRequ
 void     WdiIndicate(void *adapter, UINT32 code, const void *buf, UINT32 len);
 /* Before MiniportWdiCloseAdapter: disconnects, deletes the port, stops the data path */
 void     WdiDetach(WdiHost *w);
+
+typedef INT32 (*Dot11RequestFn)(void *adapter, int type, UINT32 oid, void *buf, UINT32 len,
+                              void *id, UINT32 *written, UINT32 *needed);
+typedef void (*Dot11SendFn)(void *adapter, NET_BUFFER_LIST *list);
+WdiHost *Dot11Attach(void *adapter, const char *service, const char *desc, const UINT8 mac[6],
+                     Dot11RequestFn request, Dot11SendFn send);
+void     Dot11Indicate(WdiHost *w, UINT32 code, const void *buf, UINT32 len, const void *id);
+void     Dot11Receive(WdiHost *w, const UINT8 *frame, UINT32 len);
+void     Dot11SendComplete(WdiHost *w, NET_BUFFER_LIST *list);
+void     Dot11Stop(WdiHost *w);

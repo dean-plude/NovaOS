@@ -68,6 +68,7 @@
  */
 #include "ntapi.h"
 #include "ndis.h"
+#include "dot11.h"
 #include "wdi.h"
 #include "wlan.h"
 #include "wpa.h"
@@ -105,6 +106,7 @@ typedef struct {
     NET_BUFFER_LIST    nbl;
     NET_BUFFER         nb;
     WDI_FRAME_METADATA meta;
+    Dot11SendContext   native_send;
     NT_MDL            *mdl;
     UINT8             *buf;
     volatile int       state;       /* TXF_* */
@@ -115,6 +117,12 @@ struct WdiHost {
     bool           used;
     void          *adapter;         /* ndis.c's NdisAdapter; NULL once detached */
     WdiRequestFn   request;
+    Dot11RequestFn native_request;
+    Dot11SendFn    native_send;
+    UINT64         native_next_id;
+    UINT64         native_scan_id;
+    bool           native_connecting;
+    UINT32         native_phy;
     WlanInfo       info;
     UINT32         next_tid;
     UINT16         port_id;         /* the station port's WDI port number */
@@ -411,17 +419,11 @@ static const char *akm_auth(UINT8 akm)
 /* The frame's fixed fields and elements (WDI_TLV_BEACON_FRAME or
  * WDI_TLV_PROBE_RESPONSE_FRAME: the frame body, timestamp first; a frame
  * that still has its 24-byte MAC header is skipped past it) */
-static void parse_frame(WlanBss *b, const UINT8 *f, UINT32 n)
+static void parse_bss_ies(WlanBss *b, UINT16 cap, const UINT8 *f, UINT32 n)
 {
-    if (n >= 36 && (f[0] == 0x80 || f[0] == 0x50) && f[1] == 0 && !memcmp(f + 16, b->bssid, 6)) {
-        f += 24;
-        n -= 24;
-    }
-    if (n < 12) return;
-    UINT16 cap = (UINT16)(f[10] | f[11] << 8);
     b->privacy = cap & 0x10;
     bool rsn = false, wpa = false, ht = false, vht = false, he = false;
-    for (UINT32 off = 12; off + 2 <= n;) {
+    for (UINT32 off = 0; off + 2 <= n;) {
         UINT8 id = f[off], len = f[off + 1];
         const UINT8 *e = f + off + 2;
         if (off + 2 + len > n) break;
@@ -480,6 +482,15 @@ static void parse_frame(WlanBss *b, const UINT8 *f, UINT32 n)
     }
     if (!b->auth) b->auth = "WPA2";
     b->radio = he ? "802.11ax" : vht ? "802.11ac" : ht ? "802.11n" : b->band == WDI_BAND_ID_2400 ? "802.11g" : "802.11a";
+}
+
+static void parse_frame(WlanBss *b, const UINT8 *f, UINT32 n)
+{
+    if (n >= 36 && (f[0] == 0x80 || f[0] == 0x50) && f[1] == 0 && !memcmp(f + 16, b->bssid, 6)) {
+        f += 24;
+        n -= 24;
+    }
+    if (n >= 12) parse_bss_ies(b, (UINT16)(f[10] | f[11] << 8), f + 12, n - 12);
 }
 
 /* One WDI_TLV_BSS_ENTRY into the list (replacing the entry with its BSSID) */
@@ -739,12 +750,8 @@ static void tx_free_all(WdiHost *w)
 }
 
 /* MiniportWdiTalTxRxInitialize: the driver's data path handlers */
-static bool tal_initialize(WdiHost *w)
+static bool allocate_frames(WdiHost *w)
 {
-    if (!w->tal_init) {
-        kprintf("[WDI] %s: the driver has no data path (TalTxRxInitialize)\n", w->info.service);
-        return false;
-    }
     w->tx = kzalloc(sizeof(TxFrame) * TX_FRAMES);
     w->rx = kzalloc((size_t)RX_SLOTS * RX_FRAME);
     if (!w->tx || !w->rx) { tx_free_all(w); return false; }
@@ -757,6 +764,16 @@ static bool tal_initialize(WdiHost *w)
     }
     w->txq_head = w->txq_tail = w->rx_head = w->rx_tail = 0;
     w->tx_lock = w->rx_lock = 0;
+    return true;
+}
+
+static bool tal_initialize(WdiHost *w)
+{
+    if (!w->tal_init) {
+        kprintf("[WDI] %s: the driver has no data path (TalTxRxInitialize)\n", w->info.service);
+        return false;
+    }
+    if (!allocate_frames(w)) return false;
     memset(&w->dh, 0, sizeof(w->dh));
     w->dh.Header.Type = NDIS_OBJECT_TYPE_MINIPORT_WDI_DATA_HANDLERS;
     w->dh.Header.Revision = 2;
@@ -875,6 +892,18 @@ static TxFrame *tx_send(WdiHost *w, const UINT8 *dst, const UINT8 *src, UINT16 t
     f->nbl.SourceHandle = w;
     f->nb.MdlChain = f->nb.CurrentMdl = f->mdl;
     f->nb.DataLength = n;
+    if (w->native_request) {
+        f->native_send = (Dot11SendContext){
+            .header = { NDIS_OBJECT_TYPE_DEFAULT, 1, sizeof(f->native_send) },
+            .exemption = (UINT16)exemption, .phy = w->native_phy
+        };
+        f->nbl.MiniportReserved[0] = NULL;
+        f->nbl.SourceHandle = w->adapter;
+        f->nbl.NetBufferListInfo[DOT11_NBL_MEDIA_INFO] = &f->native_send;
+        __atomic_store_n(&f->state, TXF_DRIVER, __ATOMIC_RELEASE);
+        w->native_send(w->adapter, &f->nbl);
+        return f;
+    }
     UINT8 old = nt_KeAcquireSpinLockRaiseToDpc(&w->tx_lock);
     w->txq[w->txq_head++ % TX_FRAMES] = (UINT16)(f - w->tx);
     nt_KeReleaseSpinLock(&w->tx_lock, old);
@@ -882,14 +911,31 @@ static TxFrame *tx_send(WdiHost *w, const UINT8 *dst, const UINT8 *src, UINT16 t
     return f;
 }
 
+void Dot11SendComplete(WdiHost *w, NET_BUFFER_LIST *list)
+{
+    while (list) {
+        NET_BUFFER_LIST *nbl = list;
+        list = nbl->Next;
+        for (int i = 0; i < TX_FRAMES; i++) {
+            TxFrame *f = &w->tx[i];
+            if (nbl != &f->nbl) continue;
+            if (nbl->Status == NDIS_STATUS_SUCCESS) w->info.tx_frames++;
+            __atomic_store_n(&f->state, TXF_FREE, __ATOMIC_RELEASE);
+            break;
+        }
+    }
+}
+
 /* Wait (up to a second) for frame @f, frame ID @id, to have gone to the hardware */
-static void tx_wait(TxFrame *f, WDI_FRAME_ID id)
+static bool tx_wait(TxFrame *f, WDI_FRAME_ID id)
 {
     for (int k = 0; f && k < 100; k++) {
-        if (__atomic_load_n(&f->state, __ATOMIC_ACQUIRE) == TXF_FREE || f->meta.FrameID != id) return;
+        if (f->meta.FrameID != id) break;
+        if (__atomic_load_n(&f->state, __ATOMIC_ACQUIRE) == TXF_FREE) return f->nbl.Status == NDIS_STATUS_SUCCESS;
         INT64 t = -100000;                              /* (10 ms) */
         nt_KeDelayExecutionThread(0, 0, &t);
     }
+    return false;
 }
 
 /* An Ethernet frame from the stack (encrypted by the driver on a secured connection) */
@@ -945,6 +991,15 @@ static void rx_push(WdiHost *w, const UINT8 *f, UINT32 n)
         w->rx_dropped++;
     }
     nt_KeReleaseSpinLock(&w->rx_lock, old);
+}
+
+void Dot11Receive(WdiHost *w, const UINT8 *frame, UINT32 len)
+{
+    if (!w->rx || len < DOT11_DATA_HEADER || (!w->peer_up && !w->handshaking) ||
+        (frame[1] & (DOT11_FC1_TO_DS | DOT11_FC1_FROM_DS)) != DOT11_FC1_FROM_DS ||
+        (!(frame[4] & 1) && memcmp(frame + 4, w->info.mac, 6)) ||
+        memcmp(frame + 10, w->peer_mac, 6)) return;
+    rx_push(w, frame, len);
 }
 
 static int wifi_receive(void *buf, int cap)
@@ -1012,8 +1067,65 @@ static bool eapol_pop(WdiHost *w, UINT8 *out, UINT32 *n)
 /* OID_WDI_SET_ADD_CIPHER_KEYS: the handshake's pairwise key (for the
  * access point, both ways) and its group key (by index, inbound), CCMP;
  * or the group key alone (a rekey) */
+static NDIS_STATUS native_set(WdiHost *w, UINT32 oid, void *data, UINT32 size)
+{
+    NDIS_STATUS st = w->native_request(w->adapter, NdisRequestSetInformation, oid, data, size, NULL, NULL, NULL);
+    if (st != NDIS_STATUS_SUCCESS)
+        kprintf("[DOT11] %s: set OID 0x%08x returned 0x%08x\n", w->info.service, oid, (UINT32)st);
+    return st;
+}
+
+static bool native_install_keys(WdiHost *w, bool pairwise)
+{
+    if (w->wpa.gtk_len != 16) return false;
+    Dot11CcmpKey key = { .length = 16 };
+    NDIS_STATUS st = NDIS_STATUS_SUCCESS;
+    if (pairwise) {
+        struct {
+            NDIS_OBJECT_HEADER header;
+            UINT32 bytes, total;
+            UINT8 peer[6];
+            UINT32 cipher, direction;
+            UINT8 remove, is_static;
+            UINT16 length;
+            Dot11CcmpKey key;
+        } mapping = {
+            .header = { NDIS_OBJECT_TYPE_DEFAULT, 1, DOT11_BYTE_ARRAY_HEADER_SIZE },
+            .bytes = 20 + sizeof(key), .total = 20 + sizeof(key),
+            .cipher = DOT11_CIPHER_CCMP, .direction = 3, .length = sizeof(key), .key = key,
+        };
+        memcpy(mapping.peer, w->peer_mac, sizeof(mapping.peer));
+        memcpy(mapping.key.key, WpaTk(&w->wpa), sizeof(mapping.key.key));
+        st = native_set(w, OID_DOT11_CIPHER_KEY_MAPPING_KEY, &mapping, sizeof(mapping));
+        memset(&mapping, 0, sizeof(mapping));
+    }
+    if (st == NDIS_STATUS_SUCCESS) {
+        struct {
+            NDIS_OBJECT_HEADER header;
+            UINT32 index, cipher;
+            UINT8 peer[6], remove, is_static;
+            UINT16 length;
+            UINT8 bytes[sizeof(Dot11CcmpKey)];
+        } group = {
+            .header = { NDIS_OBJECT_TYPE_DEFAULT, 1, 24 },
+            .index = w->wpa.gtk_id, .cipher = DOT11_CIPHER_CCMP, .length = sizeof(key),
+        };
+        memcpy(group.peer, w->peer_mac, sizeof(group.peer));
+        memcpy(key.rsc, w->wpa.gtk_rsc, sizeof(key.rsc));
+        memcpy(key.key, w->wpa.gtk, sizeof(key.key));
+        memcpy(group.bytes, &key, sizeof(key));
+        st = native_set(w, OID_DOT11_CIPHER_DEFAULT_KEY, &group,
+                        NDIS_OFFSET(__typeof__(group), bytes) + sizeof(key));
+        memset(&group, 0, sizeof(group));
+    }
+    memset(&key, 0, sizeof(key));
+    if (pairwise && st == NDIS_STATUS_SUCCESS) w->keys = true;
+    return st == NDIS_STATUS_SUCCESS;
+}
+
 static bool install_keys(WdiHost *w, UINT8 *buf, bool pairwise)
 {
+    if (w->native_request) return native_install_keys(w, pairwise);
     UINT8 *t = buf + sizeof(WDI_MESSAGE_HEADER), k[128];
     UINT32 tlen = 0, n;
     if (pairwise) {
@@ -1119,8 +1231,8 @@ static int eapol_step(WdiHost *w, UINT8 *buf)
                              WDI_EXEMPT_ON_KEY_MAPPING_KEY_UNAVAILABLE);
         if (!f) kprintf("[WPA] %s: no room to send the reply\n", w->info.service);
         if (r != WPA_REPLY) {
-            tx_wait(f, f ? f->meta.FrameID : 0);
-            install_keys(w, buf, r == WPA_PAIRWISE);
+            bool sent = tx_wait(f, f ? f->meta.FrameID : 0);
+            if (sent || !w->native_request) install_keys(w, buf, r == WPA_PAIRWISE);
         }
         memset(reply, 0, rl);
         last = r;
@@ -1221,28 +1333,24 @@ void WdiIndicate(void *adapter, UINT32 code, const void *buf, UINT32 len)
  * ----------------------------------------------------------------------- */
 static void disconnect_locked(WdiHost *w, UINT8 *buf, bool quiet);
 
-WdiHost *WdiAttach(void *adapter, const char *service, const char *desc, WdiRequestFn request, void *mp_ctx,
-                   void *tal_init, void *tal_deinit)
+static WdiHost *allocate_host(void *adapter, const char *service, const char *desc)
 {
     WdiHost *w = NULL;
     UINT8 old = nt_KeAcquireSpinLockRaiseToDpc(&g_lock);
     for (int i = 0; i < WDI_MAX_ADAPTERS && !w; i++)
         if (!g_hosts[i].used) { w = &g_hosts[i]; w->used = true; }
     nt_KeReleaseSpinLock(&g_lock, old);
-    UINT8 *buf = w ? kmalloc(CMD_BUF) : NULL;
-    if (!buf) {
-        if (w) w->used = false;
+    if (!w) {
         kprintf("[WDI] %s: no room for another Wi-Fi adapter\n", service);
         return NULL;
     }
     memset(&w->info, 0, sizeof(w->info));
     strncpy(w->info.service, service, sizeof(w->info.service) - 1);
     strncpy(w->info.description, desc && desc[0] ? desc : service, sizeof(w->info.description) - 1);
-    w->request = request;
     w->nbss = 0;
-    w->mp_ctx = mp_ctx;
-    w->tal_init = tal_init;
-    w->tal_deinit = tal_deinit;
+    w->native_request = NULL;
+    w->native_scan_id = 0;
+    w->native_connecting = false;
     w->tal_started = w->tal_port = w->peer_up = w->peer_deleted = w->assoc_seen = w->tx_paused = false;
     w->rsna = w->keys = w->handshaking = false;
     nt_KeInitializeEvent(&w->cmd_lock, NT_SynchronizationEvent, 0);   /* (taken: the bring-up below holds it) */
@@ -1253,6 +1361,20 @@ WdiHost *WdiAttach(void *adapter, const char *service, const char *desc, WdiRequ
     w->eapol_head = w->eapol_tail = 0;
     if (!w->eapol_work) w->eapol_work = nt_IoAllocateWorkItem(NULL);   /* (kept with the host: it is reused) */
     w->adapter = adapter;
+    return w;
+}
+
+WdiHost *WdiAttach(void *adapter, const char *service, const char *desc, WdiRequestFn request, void *mp_ctx,
+                   void *tal_init, void *tal_deinit)
+{
+    UINT8 *buf = kmalloc(CMD_BUF);
+    if (!buf) return NULL;
+    WdiHost *w = allocate_host(adapter, service, desc);
+    if (!w) { kfree(buf); return NULL; }
+    w->request = request;
+    w->mp_ctx = mp_ctx;
+    w->tal_init = tal_init;
+    w->tal_deinit = tal_deinit;
     /* (wdiwifi.sys's order: the data path, capabilities, configuration, the data path's start, the port) */
     bool dp = tal_initialize(w);
     if (get_capabilities(w, buf)) {
@@ -1268,10 +1390,58 @@ WdiHost *WdiAttach(void *adapter, const char *service, const char *desc, WdiRequ
     return w;
 }
 
+WdiHost *Dot11Attach(void *adapter, const char *service, const char *desc, const UINT8 mac[6], Dot11RequestFn request,
+                     Dot11SendFn send)
+{
+    UINT32 mode[2] = { 0, DOT11_MODE_EXT_STA };
+    NDIS_STATUS st = request(adapter, NdisRequestSetInformation, OID_DOT11_CURRENT_OPERATION_MODE, mode,
+                             sizeof(mode), NULL, NULL, NULL);
+    if (st != NDIS_STATUS_SUCCESS) {
+        kprintf("[DOT11] %s: ExtSTA mode failed (0x%08x)\n", service, (UINT32)st);
+        return NULL;
+    }
+    UINT8 power = 1;
+    st = request(adapter, NdisRequestSetInformation, OID_DOT11_NIC_POWER_STATE, &power, sizeof(power), NULL, NULL, NULL);
+    if (st != NDIS_STATUS_SUCCESS) {
+        kprintf("[DOT11] %s: radio power on failed (0x%08x)\n", service, (UINT32)st);
+        return NULL;
+    }
+    UINT32 filter = NDIS_PACKET_TYPE_DIRECTED | NDIS_PACKET_TYPE_ALL_MULTICAST | NDIS_PACKET_TYPE_BROADCAST;
+    st = request(adapter, NdisRequestSetInformation, OID_GEN_CURRENT_PACKET_FILTER, &filter, sizeof(filter),
+                 NULL, NULL, NULL);
+    if (st != NDIS_STATUS_SUCCESS)
+        kprintf("[DOT11] %s: packet filter refused (0x%08x)\n", service, (UINT32)st);
+    WdiHost *w = allocate_host(adapter, service, desc);
+    if (!w) return NULL;
+    if (!allocate_frames(w)) {
+        w->adapter = NULL;
+        unlock(w);
+        w->used = false;
+        return NULL;
+    }
+    w->native_request = request;
+    w->native_send = send;
+    memcpy(w->info.mac, mac, 6);
+    memcpy(w->port_attr.MacAddress, mac, 6);
+    w->assoc.WMMQoSEnabled = false;
+    w->info.hw_radio = w->info.sw_radio = w->info.port = true;
+    unlock(w);
+    kprintf("[DOT11] %s: ExtSTA interface ready\n", service);
+    return w;
+}
+
 void WdiDetach(WdiHost *w)
 {
     if (!w) return;
     lock(w);                    /* (waits for a scan or connection in progress) */
+    if (w->native_request) {
+        tx_free_all(w);
+        w->adapter = NULL;
+        w->info.port = false;
+        unlock(w);
+        w->used = false;
+        return;
+    }
     UINT8 *buf = kmalloc(CMD_BUF);
     if (buf && w->info.connected) disconnect_locked(w, buf, false);
     if (w->tal_port) TAL_CALL(w, TalTxRxDeletePortHandler, TAL_PORT, w->tal, w->port_id);
@@ -1283,6 +1453,14 @@ void WdiDetach(WdiHost *w)
     w->info.port = false;
     unlock(w);
     w->used = false;
+}
+
+void Dot11Stop(WdiHost *w)
+{
+    lock(w);
+    if (w->info.connected || w->peer_up) disconnect_locked(w, NULL, true);
+    w->info.port = false;
+    unlock(w);
 }
 
 /* The @i'th attached adapter, locked, or NULL */
@@ -1297,6 +1475,146 @@ static WdiHost *host_locked(int i)
         return NULL;
     }
     return NULL;
+}
+
+void Dot11Indicate(WdiHost *w, UINT32 code, const void *buf, UINT32 len, const void *id)
+{
+    if (!buf) return;
+    const UINT8 *data = buf;
+    if (code == NDIS_STATUS_DOT11_SCAN_CONFIRM && len >= sizeof(NDIS_STATUS)) {
+        UINT64 pending = __atomic_load_n(&w->native_scan_id, __ATOMIC_ACQUIRE);
+        if (!pending || (id && (UINT64)(size_t)id != pending)) return;
+        memcpy(&w->task_status, buf, sizeof(w->task_status));
+        nt_KeSetEvent(&w->task_done, 0, 0);
+    } else if (code == NDIS_STATUS_DOT11_ASSOC_COMPLETE && len >= sizeof(Dot11AssocComplete) &&
+               __atomic_load_n(&w->native_connecting, __ATOMIC_ACQUIRE)) {
+        Dot11AssocComplete assoc;
+        memcpy(&assoc, data, sizeof(assoc));
+        if (memcmp(assoc.peer, w->peer_mac, 6)) return;
+        w->assoc_seen = true;
+        w->assoc.AssociationStatus = assoc.status;
+        w->assoc.AuthAlgorithm = assoc.auth;
+        w->assoc.UnicastCipherAlgorithm = assoc.unicast_cipher;
+        w->assoc.MulticastDataCipherAlgorithm = assoc.multicast_cipher;
+        if (assoc.status) return;
+        if (assoc.phy_offset <= len - sizeof(UINT32) && assoc.phy_size >= sizeof(UINT32))
+            memcpy(&w->native_phy, data + assoc.phy_offset, sizeof(w->native_phy));
+        if (assoc.request_offset > len || assoc.request_size > len - assoc.request_offset) return;
+        const UINT8 *request = data + assoc.request_offset;
+        for (UINT32 i = assoc.reassociate_req ? 10 : 4; i + 2 <= assoc.request_size;) {
+            UINT32 size = 2u + request[i + 1];
+            if (size > assoc.request_size - i) break;
+            if (request[i] == 48 && size <= sizeof(w->assoc_ie)) {
+                memcpy(w->assoc_ie, request + i, size);
+                w->assoc_ie_len = (UINT8)size;
+                break;
+            }
+            i += size;
+        }
+    } else if (code == NDIS_STATUS_DOT11_CONN_COMPLETE && len >= 8 &&
+               __atomic_load_n(&w->native_connecting, __ATOMIC_ACQUIRE)) {
+        UINT32 status;
+        memcpy(&status, data + sizeof(NDIS_OBJECT_HEADER), sizeof(status));
+        w->task_status = status ? NDIS_STATUS_FAILURE : NDIS_STATUS_SUCCESS;
+        nt_KeSetEvent(&w->task_done, 0, 0);
+    } else if (code == NDIS_STATUS_DOT11_DISASSOC && len >= 10 &&
+               !memcmp(data + sizeof(NDIS_OBJECT_HEADER), w->peer_mac, 6)) {
+        __atomic_store_n(&w->peer_up, false, __ATOMIC_RELEASE);
+    }
+}
+
+static bool native_wpa2(const WlanBss *b)
+{
+    return b->rsn_len && (b->akms & (1u << WPA_AKM_PSK)) &&
+           (b->pairwise & (1u << DOT11_CIPHER_CCMP)) && b->group == DOT11_CIPHER_CCMP && !(b->rsn_caps & 0x40);
+}
+
+static NDIS_STATUS native_scan_locked(WdiHost *w)
+{
+    NDIS_STATUS st = w->native_request(w->adapter, NdisRequestSetInformation, OID_DOT11_FLUSH_BSS_LIST,
+                                       NULL, 0, NULL, NULL, NULL);
+    if (st != NDIS_STATUS_SUCCESS) return st;
+    Dot11ScanRequest scan = { .bss_type = DOT11_BSS_ANY, .scan_type = DOT11_SCAN_AUTO, .ssid_count = 1 };
+    memset(scan.bssid, 0xff, sizeof(scan.bssid));
+    UINT64 id = ++w->native_next_id;
+    nt_KeClearEvent(&w->task_done);
+    __atomic_store_n(&w->native_scan_id, id, __ATOMIC_RELEASE);
+    st = w->native_request(w->adapter, NdisRequestSetInformation, OID_DOT11_SCAN_REQUEST, &scan, sizeof(scan),
+                           (void *)(size_t)id, NULL, NULL);
+    if (st == NDIS_STATUS_SUCCESS) {
+        INT64 timeout = -(INT64)(SCAN_MAX_MS + TASK_WAIT_S * 1000) * 10000;
+        st = nt_KeWaitForSingleObject(&w->task_done, 0, 0, 0, &timeout) == NT_STATUS_SUCCESS ?
+             w->task_status : NDIS_STATUS_FAILURE;
+    }
+    __atomic_store_n(&w->native_scan_id, 0, __ATOMIC_RELEASE);
+    if (st != NDIS_STATUS_SUCCESS) return st;
+
+    UINT32 capacity = 16384, written = 0, needed = 0;
+    UINT8 country[DOT11_COUNTRY_LENGTH] = { 'X', 'X', ' ' };
+    UINT8 current[DOT11_COUNTRY_LENGTH];
+    if (w->native_request(w->adapter, NdisRequestQueryInformation, OID_DOT11_COUNTRY_STRING,
+                          current, sizeof(current), NULL, &written, NULL) == NDIS_STATUS_SUCCESS &&
+        written == sizeof(current))
+        memcpy(country, current, sizeof(country));
+    Dot11ByteArray *list = NULL;
+    int query = NdisRequestMethod;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        kfree(list);
+        list = kzalloc(capacity);
+        if (!list) return NDIS_STATUS_RESOURCES;
+        if (query == NdisRequestMethod) memcpy(list, country, sizeof(country));
+        st = w->native_request(w->adapter, query, OID_DOT11_ENUM_BSS_LIST, list, capacity, NULL, &written, &needed);
+        if ((st == NDIS_STATUS_NOT_SUPPORTED || st == NDIS_STATUS_INVALID_OID) &&
+            query == NdisRequestMethod) {
+            query = NdisRequestQueryInformation;
+            continue;
+        }
+        if ((st == NDIS_STATUS_BUFFER_TOO_SHORT || st == NDIS_STATUS_INVALID_LENGTH ||
+             st == NDIS_STATUS_BUFFER_OVERFLOW) &&
+            needed > capacity && needed <= 256 * 1024) {
+            capacity = needed;
+            continue;
+        }
+        break;
+    }
+    w->nbss = 0;
+    if (st == NDIS_STATUS_SUCCESS && (written < sizeof(*list) || written > capacity ||
+        list->header.Type != NDIS_OBJECT_TYPE_DEFAULT || list->header.Revision != 1 ||
+        list->bytes > written - sizeof(*list))) st = NDIS_STATUS_INVALID_LENGTH;
+    if (st == NDIS_STATUS_SUCCESS) {
+        for (UINT32 off = 0; list->bytes - off >= sizeof(Dot11BssEntry) && w->nbss < WLAN_MAX_BSS;) {
+            Dot11BssEntry entry;
+            memcpy(&entry, list->data + off, sizeof(entry));
+            off += sizeof(entry);
+            if (entry.ie_length > list->bytes - off) { st = NDIS_STATUS_INVALID_LENGTH; break; }
+            if (entry.bss_type == DOT11_BSS_INFRASTRUCTURE) {
+                WlanBss *b = &w->bss[w->nbss++];
+                memset(b, 0, sizeof(*b));
+                memcpy(b->bssid, entry.bssid, sizeof(b->bssid));
+                b->rssi = entry.rssi;
+                b->quality = entry.quality > 100 ? 100 : entry.quality;
+                UINT32 mhz = entry.phy_info[0];
+                if (mhz >= 1000000) mhz /= 1000;
+                if (mhz >= 2412 && mhz <= 2484) {
+                    b->band = WDI_BAND_ID_2400;
+                    b->channel = mhz == 2484 ? 14 : (mhz - 2407) / 5;
+                } else if (mhz >= 5005 && mhz < 5900) {
+                    b->band = WDI_BAND_ID_5000;
+                    b->channel = (mhz - 5000) / 5;
+                }
+                parse_bss_ies(b, entry.capability, list->data + off, entry.ie_length);
+                if (native_wpa2(b)) {
+                    b->akms = 1u << WPA_AKM_PSK;
+                    b->auth = "WPA2-Personal";
+                    b->cipher = "CCMP";
+                }
+                if (b->band) w->info.bands |= 1u << b->band;
+            }
+            off += entry.ie_length;
+        }
+    }
+    kfree(list);
+    return st;
 }
 
 int WlanCount(void)
@@ -1334,6 +1652,12 @@ bool WlanPeekInfo(int i, WlanInfo *out)
  * lock): every BSS (the wildcard BSSID and SSID) on every channel, live */
 static NDIS_STATUS scan_locked(WdiHost *w, UINT8 *buf)
 {
+    if (w->native_request) {
+        NDIS_STATUS st = native_scan_locked(w);
+        kprintf("[DOT11] %s: scan 0x%08x, %d access point(s)\n", w->info.service, (UINT32)st,
+                st == NDIS_STATUS_SUCCESS ? w->nbss : 0);
+        return st;
+    }
     UINT8 old = nt_KeAcquireSpinLockRaiseToDpc(&w->bss_lock);
     w->nbss = 0;
     nt_KeReleaseSpinLock(&w->bss_lock, old);
@@ -1406,14 +1730,18 @@ static void disconnect_locked(WdiHost *w, UINT8 *buf, bool quiet)
         NetDetach(&g_wifi_ops);
         g_net_host = NULL;
     }
-    WDI_DISCONNECT_PARAMETERS p;
-    memcpy(p.MacAddress, w->info.bss.bssid, 6);
-    p.Disassociation80211Reason = 3;                /* (deauthenticated: the station is leaving) */
-    UINT32 tlen = tlv_put(buf + sizeof(WDI_MESSAGE_HEADER), 0, WDI_TLV_DISCONNECT_PARAMETERS, &p, sizeof(p));
-    NDIS_STATUS st = command(w, WDI_TASK_DISCONNECT, w->port_id, buf, tlen, WDI_INDICATION_DISCONNECT_COMPLETE, NULL,
-                             TASK_WAIT_S);
-    if (w->peer_deleted || w->peer_up) TAL_CALL(w, TalTxRxPeerDeleteConfirmHandler, TAL_PEER_DELETE_CONFIRM, w->tal,
-                                                w->port_id, w->peer);
+    NDIS_STATUS st;
+    if (w->native_request) {
+        st = native_set(w, OID_DOT11_DISCONNECT_REQUEST, NULL, 0);
+    } else {
+        WDI_DISCONNECT_PARAMETERS p;
+        memcpy(p.MacAddress, w->info.bss.bssid, 6);
+        p.Disassociation80211Reason = 3;
+        UINT32 tlen = tlv_put(buf + sizeof(WDI_MESSAGE_HEADER), 0, WDI_TLV_DISCONNECT_PARAMETERS, &p, sizeof(p));
+        st = command(w, WDI_TASK_DISCONNECT, w->port_id, buf, tlen, WDI_INDICATION_DISCONNECT_COMPLETE, NULL, TASK_WAIT_S);
+        if (w->peer_deleted || w->peer_up)
+            TAL_CALL(w, TalTxRxPeerDeleteConfirmHandler, TAL_PEER_DELETE_CONFIRM, w->tal, w->port_id, w->peer);
+    }
     __atomic_store_n(&w->peer_up, false, __ATOMIC_RELEASE);
     w->peer_deleted = false;
     w->info.connected = false;
@@ -1423,6 +1751,11 @@ static void disconnect_locked(WdiHost *w, UINT8 *buf, bool quiet)
     old = nt_KeAcquireSpinLockRaiseToDpc(&w->eapol_lock);
     w->eapol_tail = w->eapol_head;
     nt_KeReleaseSpinLock(&w->eapol_lock, old);
+    if (w->native_request) {
+        old = nt_KeAcquireSpinLockRaiseToDpc(&w->rx_lock);
+        w->rx_tail = w->rx_head;
+        nt_KeReleaseSpinLock(&w->rx_lock, old);
+    }
     /* (frames still queued are dropped; those with the driver came back with its peer) */
     old = nt_KeAcquireSpinLockRaiseToDpc(&w->tx_lock);
     while (w->tx && w->txq_tail != w->txq_head) w->tx[w->txq[w->txq_tail++ % TX_FRAMES]].state = TXF_FREE;
@@ -1686,12 +2019,128 @@ int WlanConnect(int i, const char *ssid, const char *key, UINT32 *status)
     return WlanConnectAs(i, ssid, key, NULL, status);
 }
 
+static int native_connect_locked(WdiHost *w, const char *ssid, const char *key, UINT8 *buf, UINT32 *status)
+{
+    int index = find_bss(w, ssid);
+    if (index < 0 && scan_locked(w, buf) == NDIS_STATUS_SUCCESS) index = find_bss(w, ssid);
+    if (index < 0) return WLAN_NO_NETWORK;
+    WlanBss bss = w->bss[index];
+    bool rsna = native_wpa2(&bss);
+    if ((bss.privacy || bss.rsn_len) && !rsna) return WLAN_UNSUPPORTED;
+    if (rsna && (!key || !*key)) return WLAN_NEEDS_KEY;
+
+    UINT8 pmk[WPA_PMK_LEN] = {0};
+    if (rsna && !WpaPassphraseKey(key, bss.ssid, pmk)) return WLAN_KEY_FORMAT;
+    if (w->info.connected) disconnect_locked(w, buf, false);
+    UINT32 bss_type = DOT11_BSS_INFRASTRUCTURE;
+    UINT8 exclude = rsna;
+    struct { NDIS_OBJECT_HEADER header; UINT32 count, total; Dot11Ssid ssid; } desired = {
+        { NDIS_OBJECT_TYPE_DEFAULT, 1, sizeof(desired) }, 1, 1, { .length = strlen(bss.ssid) }
+    };
+    memcpy(desired.ssid.bytes, bss.ssid, desired.ssid.length);
+    struct { NDIS_OBJECT_HEADER header; UINT32 count, total; UINT8 mac[6]; } bssid = {
+        { NDIS_OBJECT_TYPE_DEFAULT, 1, sizeof(bssid) }, 1, 1, {0}
+    };
+    memcpy(bssid.mac, bss.bssid, sizeof(bssid.mac));
+    struct { NDIS_OBJECT_HEADER header; UINT32 count, total, value; } auth = {
+        { NDIS_OBJECT_TYPE_DEFAULT, 1, sizeof(auth) }, 1, 1, rsna ? DOT11_AUTH_RSNA_PSK : DOT11_AUTH_OPEN
+    }, cipher = {
+        { NDIS_OBJECT_TYPE_DEFAULT, 1, sizeof(cipher) }, 1, 1, rsna ? DOT11_CIPHER_CCMP : DOT11_CIPHER_OPEN
+    };
+    struct { NDIS_OBJECT_HEADER header; UINT32 count, total; UINT16 ethertype, action, packet_type; } exemptions = {
+        { NDIS_OBJECT_TYPE_DEFAULT, 1, sizeof(exemptions) }, rsna, rsna, ETHERTYPE_EAPOL, 2, 3
+    };
+    struct { UINT32 oid; void *data; UINT32 size; } settings[] = {
+        { OID_DOT11_DESIRED_BSS_TYPE, &bss_type, sizeof(bss_type) },
+        { OID_DOT11_DESIRED_SSID_LIST, &desired, sizeof(desired) },
+        { OID_DOT11_DESIRED_BSSID_LIST, &bssid, sizeof(bssid) },
+        { OID_DOT11_ENABLED_AUTH_ALGO, &auth, sizeof(auth) },
+        { OID_DOT11_ENABLED_UNICAST_CIPHER, &cipher, sizeof(cipher) },
+        { OID_DOT11_ENABLED_MULTICAST_CIPHER, &cipher, sizeof(cipher) },
+        { OID_DOT11_PRIVACY_EXEMPTION_LIST, &exemptions, rsna ? sizeof(exemptions) : 12 },
+        { OID_DOT11_EXCLUDE_UNENCRYPTED, &exclude, sizeof(exclude) },
+    };
+    NDIS_STATUS st = NDIS_STATUS_SUCCESS;
+    for (size_t i = 0; i < sizeof(settings) / sizeof(*settings); i++) {
+        st = native_set(w, settings[i].oid, settings[i].data, settings[i].size);
+        if (st != NDIS_STATUS_SUCCESS) break;
+    }
+    if (st != NDIS_STATUS_SUCCESS) {
+        memset(pmk, 0, sizeof(pmk));
+        if (status) *status = (UINT32)st;
+        return WLAN_FAILED;
+    }
+    memcpy(w->peer_mac, bss.bssid, 6);
+    w->assoc_seen = false;
+    w->assoc_ie_len = 0;
+    w->native_phy = 0;
+    w->keys = false;
+    if (rsna) {
+        WpaClear(&w->wpa);
+        w->wpa.akm = WPA_AKM_PSK;
+        w->wpa.mfp = false;
+        memcpy(w->wpa.pmk, pmk, sizeof(pmk));
+        memcpy(w->wpa.aa, bss.bssid, 6);
+        memcpy(w->wpa.spa, w->info.mac, 6);
+        memcpy(w->wpa.ap_ie, bss.rsn, w->wpa.ap_ie_len = bss.rsn_len);
+        nt_KeClearEvent(&w->eapol_event);
+        w->handshaking = w->rsna = true;
+    }
+    memset(pmk, 0, sizeof(pmk));
+    nt_KeClearEvent(&w->task_done);
+    __atomic_store_n(&w->native_connecting, true, __ATOMIC_RELEASE);
+    st = native_set(w, OID_DOT11_CONNECT_REQUEST, NULL, 0);
+    if (st == NDIS_STATUS_SUCCESS) {
+        INT64 timeout = -(INT64)CONNECT_WAIT_S * 10000000;
+        st = nt_KeWaitForSingleObject(&w->task_done, 0, 0, 0, &timeout) == NT_STATUS_SUCCESS ?
+             w->task_status : NDIS_STATUS_FAILURE;
+    }
+    __atomic_store_n(&w->native_connecting, false, __ATOMIC_RELEASE);
+    int r = WLAN_FAILED;
+    if (st == NDIS_STATUS_SUCCESS && w->assoc_seen && w->assoc.AssociationStatus == 0 &&
+        w->assoc.AuthAlgorithm == auth.value && w->assoc.UnicastCipherAlgorithm == cipher.value &&
+        w->assoc.MulticastDataCipherAlgorithm == cipher.value) {
+        __atomic_store_n(&w->peer_up, true, __ATOMIC_RELEASE);
+        r = rsna ? handshake_locked(w, buf) : WLAN_OK;
+        w->handshaking = false;
+        if (r == WLAN_OK && rsna) {
+            struct { NDIS_OBJECT_HEADER header; UINT8 peer[6], open; } port = {
+                { NDIS_OBJECT_TYPE_DEFAULT, 1, sizeof(port) }, {0}, 1
+            };
+            memcpy(port.peer, w->peer_mac, 6);
+            st = native_set(w, OID_DOT11_PORT_STATE_NOTIFICATION, &port, sizeof(port));
+            if (st != NDIS_STATUS_SUCCESS && st != NDIS_STATUS_NOT_SUPPORTED && st != NDIS_STATUS_INVALID_OID)
+                r = WLAN_FAILED;
+        }
+    }
+    if (r != WLAN_OK || !w->peer_up) {
+        disconnect_locked(w, buf, true);
+        if (status) *status = (UINT32)(st == NDIS_STATUS_SUCCESS ? NDIS_STATUS_FAILURE : st);
+        return r == WLAN_OK ? WLAN_FAILED : r;
+    }
+    w->info.bss = bss;
+    w->info.connected = true;
+    if (!g_net_host) {
+        g_net_host = w;
+        NetAttach(&g_wifi_ops);
+    }
+    if (status) *status = NDIS_STATUS_SUCCESS;
+    kprintf("[DOT11] %s: connected to %s (%s)\n", w->info.service, bss.ssid, rsna ? "WPA2-PSK/CCMP" : "open");
+    return WLAN_OK;
+}
+
 int WlanConnectAs(int i, const char *ssid, const char *key, const char *user, UINT32 *status)
 {
     if (status) *status = (UINT32)NDIS_STATUS_FAILURE;
     UINT8 *buf = kmalloc(CMD_BUF);
     if (!buf) return WLAN_FAILED;
     WdiHost *w = host_locked(i);
+    if (w && w->native_request && w->info.port) {
+        int r = native_connect_locked(w, ssid, key, buf, status);
+        unlock(w);
+        kfree(buf);
+        return r;
+    }
     if (!w || !w->info.port || !w->tal_port) {
         if (w) unlock(w);
         kfree(buf);

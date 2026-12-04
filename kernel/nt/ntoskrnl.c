@@ -252,6 +252,8 @@ NT_API void nt_RtlInitAnsiString(NT_ANSI_STRING *a, const char *s)
     a->MaximumLength = s ? (unsigned short)(n + 1) : 0;
 }
 
+NT_API void nt_RtlInitString(NT_ANSI_STRING *a, const char *s) { nt_RtlInitAnsiString(a, s); }
+
 NT_API NTSTATUS nt_RtlAnsiStringToUnicodeString(NT_UNICODE_STRING *u, const NT_ANSI_STRING *a, UINT8 alloc)
 {
     unsigned short need = (unsigned short)(a->Length * 2);
@@ -792,6 +794,46 @@ NT_API UINT32 nt_RtlFindClearBitsAndSet(NT_RTL_BITMAP *bm, UINT32 count, UINT32 
 /* -----------------------------------------------------------------------
  * C run-time the compiler's own output and drivers call
  * ----------------------------------------------------------------------- */
+NT_API int nt_memcpy_s(void *dst, UINT64 capacity, const void *src, UINT64 count)
+{
+    if (!count) return 0;
+    if (!dst) return 22;
+    if (!src || count > capacity) {
+        memset(dst, 0, capacity);
+        return src ? 34 : 22;
+    }
+    memcpy(dst, src, count);
+    return 0;
+}
+
+NT_API char *nt_strchr(const char *s, int c) { return strchr(s, c); }
+NT_API char *nt_strrchr(const char *s, int c) { return strrchr(s, c); }
+
+NT_API char *nt_strncpy(char *dst, const char *src, UINT64 count)
+{
+    UINT64 i = 0;
+    while (i < count && src[i]) { dst[i] = src[i]; ++i; }
+    memset(dst + i, 0, count - i);
+    return dst;
+}
+
+NT_API char *nt_strncat(char *dst, const char *src, UINT64 count)
+{
+    char *end = dst + strlen(dst);
+    while (count && *src) { *end++ = *src++; --count; }
+    *end = 0;
+    return dst;
+}
+
+NT_API int nt_sprintf(char *buf, const char *fmt, ...)
+{
+    __builtin_ms_va_list ap;
+    __builtin_ms_va_start(ap, fmt);
+    format(buf, 0x7FFFFFFF, fmt, ap);
+    __builtin_ms_va_end(ap);
+    return (int)strlen(buf);
+}
+
 NT_API int nt__vsnprintf(char *buf, UINT64 count, const char *fmt, __builtin_ms_va_list ap)
 {
     if (!count) return 0;

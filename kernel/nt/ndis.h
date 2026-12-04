@@ -25,7 +25,10 @@ typedef int NDIS_STATUS;
 #define NDIS_STATUS_NOT_SUPPORTED        ((NDIS_STATUS)0xC00000BB)
 #define NDIS_STATUS_INVALID_LENGTH       ((NDIS_STATUS)0xC0010014)
 #define NDIS_STATUS_BUFFER_TOO_SHORT     ((NDIS_STATUS)0xC0010016)
+#define NDIS_STATUS_BUFFER_OVERFLOW      ((NDIS_STATUS)0x80000005)
 #define NDIS_STATUS_INVALID_OID          ((NDIS_STATUS)0xC0010017)
+#define NDIS_STATUS_INVALID_PORT         ((NDIS_STATUS)0xC023002D)
+#define NDIS_STATUS_INVALID_PORT_STATE   ((NDIS_STATUS)0xC023002E)
 #define NDIS_STATUS_MEDIA_CONNECT        ((NDIS_STATUS)0x4001000B)
 #define NDIS_STATUS_MEDIA_DISCONNECT     ((NDIS_STATUS)0x4001000C)
 #define NDIS_STATUS_LINK_STATE           ((NDIS_STATUS)0x40010017)
@@ -43,6 +46,7 @@ typedef struct {
 #define NDIS_OBJECT_TYPE_MINIPORT_DRIVER_CHARACTERISTICS          0x8A
 #define NDIS_OBJECT_TYPE_OID_REQUEST                              0x96
 #define NDIS_OBJECT_TYPE_STATUS_INDICATION                        0x98
+#define NDIS_OBJECT_TYPE_PORT_CHARACTERISTICS                      0x9C
 #define NDIS_OBJECT_TYPE_MINIPORT_ADAPTER_REGISTRATION_ATTRIBUTES 0x9E
 #define NDIS_OBJECT_TYPE_MINIPORT_ADAPTER_GENERAL_ATTRIBUTES      0x9F
 #define NDIS_OBJECT_TYPE_RESTART_GENERAL_ATTRIBUTES               0xA7
@@ -246,6 +250,31 @@ typedef struct {
     unsigned int       ScatterGatherListSize;
     NT_DEVICE_OBJECT  *PdoOverride;
 } NDIS_SG_DMA_DESCRIPTION;
+
+typedef struct {
+    NDIS_OBJECT_HEADER Header;
+    unsigned int PortNumber, Flags, Type, MediaConnectState;
+    unsigned long long XmitLinkSpeed, RcvLinkSpeed;
+    unsigned int Direction, SendControlState, RcvControlState, SendAuthorizationState, RcvAuthorizationState;
+} NDIS_PORT_CHARACTERISTICS;
+
+typedef struct NDIS_PORT {
+    struct NDIS_PORT *Next;
+    void *NdisReserved, *MiniportReserved, *ProtocolReserved;
+    NDIS_PORT_CHARACTERISTICS Characteristics;
+} NDIS_PORT;
+
+typedef struct {
+    NDIS_OBJECT_HEADER Header;
+    unsigned int PortNumber;
+    struct {
+        unsigned int Code;
+        void *Buffer;
+        unsigned int BufferLength;
+        void *Reserved[16];
+    } NetPnPEvent;
+    unsigned int Flags;
+} NDIS_NET_PNP_EVENT;
 
 /* NDIS_OID_REQUEST: a query, a set or a method request of one OID */
 #define NdisRequestQueryInformation 0

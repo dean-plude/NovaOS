@@ -25,6 +25,9 @@
  *     root nobody trusts, as makecert's are);
  *   - an unsigned image never, test signing or not.
  *
+ * The two inbox KMDF components are also trusted by exact whole-file
+ * digests generated from the copies shipped with this kernel.
+ *
  * Only Mbed TLS (third_party/mbedtls: X.509, RSA and ECDSA, the hashes) is
  * used; the PKCS #7 and catalog structures are read here.
  */
@@ -40,6 +43,8 @@
 extern const UINT8 g_ci_roots_der[];
 extern const UINT32 g_ci_roots_len[];
 extern const int g_ci_nroots;
+extern const UINT8 g_inbox_wdfldr_sha256[32];
+extern const UINT8 g_inbox_wdf01000_sha256[32];
 
 typedef struct { const UINT8 *p; size_t n; } Span;
 
@@ -459,6 +464,27 @@ static Verdict catalogs(const UINT8 *f, const Pe *pe, CiResult *res)
     return best;
 }
 
+static bool image_name_is(const char *image, const char *lower)
+{
+    while (*image && *lower) {
+        char ch = *image++;
+        if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+        if (ch != *lower++) return false;
+    }
+    return *image == *lower;
+}
+
+static bool inbox_framework(const char *image, const UINT8 *file, UINT32 size)
+{
+    const UINT8 *expected;
+    if (image_name_is(image, "wdfldr.sys")) expected = g_inbox_wdfldr_sha256;
+    else if (image_name_is(image, "wdf01000.sys")) expected = g_inbox_wdf01000_sha256;
+    else return false;
+    UINT8 digest[32];
+    return mbedtls_md(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), file, size, digest) == 0 &&
+           !memcmp(expected, digest, sizeof(digest));
+}
+
 NTSTATUS CiValidateImage(const char *image, const UINT8 *file, UINT32 size, bool test_signing, CiResult *res)
 {
     memset(res, 0, sizeof(*res));
@@ -466,6 +492,11 @@ NTSTATUS CiValidateImage(const char *image, const UINT8 *file, UINT32 size, bool
     if (!file || !pe_layout(file, size, &pe)) {
         kprintf("[NT] %s: not loaded: not a program image, so it cannot be signed\n", image);
         return STATUS_INVALID_IMAGE_HASH;
+    }
+    if (inbox_framework(image, file, size)) {
+        strcpy(res->signer, "NovaOS inbox framework");
+        kprintf("[NT] %s: verified as the inbox KMDF component\n", image);
+        return STATUS_SUCCESS;
     }
     Verdict emb = embedded(file, &pe, res), v = emb;
     if (v != SIG_MICROSOFT) {

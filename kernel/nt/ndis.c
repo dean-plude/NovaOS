@@ -40,6 +40,7 @@
  */
 #include "ntapi.h"
 #include "ndis.h"
+#include "dot11.h"
 #include "wdi.h"
 #include "wlan.h"
 #include "../net/net.h"
@@ -88,6 +89,11 @@ typedef void        (NT_API *ISR_DPC)(void *ctx, void *dpc_ctx, void *throttle, 
 typedef void        (NT_API *INTR_ONOFF)(void *ctx);
 typedef void        (NT_API *WORK_ROUTINE)(void *ctx, void *work_handle);
 typedef UINT8       (NT_API *SYNC_FN)(void *ctx);
+typedef void        (NT_API *SHARED_COMPLETE)(void *ctx, void *va, INT64 *pa, UINT32 len, void *request);
+
+#define NDIS_MINIPORT_CONTROLS_DEFAULT_PORT 0x80u
+#define NET_EVENT_PORT_ACTIVATION 10u
+#define NET_EVENT_PORT_DEACTIVATION 11u
 
 #define PAUSE_ADAPTER_REMOVED   0x10    /* NDIS_PAUSE_MINIPORT_DEVICE_REMOVE */
 #define HALT_DEVICE_DISABLED    0       /* NdisHaltDeviceDisabled */
@@ -137,6 +143,14 @@ typedef struct NdisAdapter {
     /* scatter/gather DMA */
     NT_DMA_ADAPTER      *dma;
     void                *process_sg;
+    SHARED_COMPLETE      shared_complete;
+    NT_KSPIN_LOCK        state_lock;
+    NT_KEVENT            shared_idle, pause_done, restart_done;
+    NDIS_STATUS          restart_status;
+    UINT32               shared_pending;
+    bool                 shared_closed;
+    bool                 dma_64bit;
+    UINT64               ports_allocated, ports_active;
     /* an OID request NDIS itself makes */
     NT_KEVENT            oid_done;
     NDIS_STATUS          oid_status;
@@ -147,6 +161,9 @@ typedef struct NdisAdapter {
     UINT16               rx_len[RX_SLOTS];
     UINT32               rx_head, rx_tail;
     NET_BUFFER_LIST     *returns;
+    NT_KDPC              native_return_dpc;
+    NT_KEVENT            native_return_idle;
+    bool                 native_return_active, native_return_closed;
     /* frames to send */
     TxSlot               tx[TX_SLOTS];
     UINT32               tx_next;
@@ -162,7 +179,8 @@ typedef struct NdisAdapter {
     bool                 wdi_allocated, wdi_open;
     NT_KEVENT            wdi_done;
     NDIS_STATUS          wdi_status;
-    WdiHost             *wdi_host;      /* its command layer (wdi.c), once open */
+    WdiHost             *wdi_host;      /* its Wi-Fi host (wdi.c), once open */
+    bool                 native_wifi;
 } NdisAdapter;
 
 /* A control device (NdisRegisterDeviceEx): the miniport's own dispatch
@@ -362,17 +380,34 @@ static NT_STATUS complete(NT_IRP *irp, NT_STATUS st)
 }
 
 /* An OID request NDIS makes of the miniport, waited for */
-static NDIS_STATUS oid_set(NdisAdapter *a, UINT32 oid, void *buf, UINT32 len)
+static NDIS_STATUS oid_request(void *adapter, int type, UINT32 oid, void *buf, UINT32 len,
+                               void *id, UINT32 *written, UINT32 *needed)
 {
+    NdisAdapter *a = adapter;
+    if (written) *written = 0;
+    if (needed) *needed = 0;
+    if (!a->drv->ch.OidRequestHandler) return NDIS_STATUS_NOT_SUPPORTED;
     NDIS_OID_REQUEST *r = pool_alloc(sizeof(*r));
     if (!r) return NDIS_STATUS_RESOURCES;
     r->Header.Type = NDIS_OBJECT_TYPE_OID_REQUEST;
     r->Header.Revision = 1;
     r->Header.Size = sizeof(*r);
-    r->RequestType = NdisRequestSetInformation;
-    r->DATA.SET_INFORMATION.Oid = oid;
-    r->DATA.SET_INFORMATION.InformationBuffer = buf;
-    r->DATA.SET_INFORMATION.InformationBufferLength = len;
+    r->RequestType = type;
+    r->RequestId = id;
+    if (type == NdisRequestMethod) {
+        r->DATA.METHOD_INFORMATION.Oid = oid;
+        r->DATA.METHOD_INFORMATION.InformationBuffer = buf;
+        if (oid == OID_DOT11_ENUM_BSS_LIST) r->DATA.METHOD_INFORMATION.InputBufferLength = DOT11_COUNTRY_LENGTH;
+        r->DATA.METHOD_INFORMATION.OutputBufferLength = len;
+    } else if (type == NdisRequestSetInformation) {
+        r->DATA.SET_INFORMATION.Oid = oid;
+        r->DATA.SET_INFORMATION.InformationBuffer = buf;
+        r->DATA.SET_INFORMATION.InformationBufferLength = len;
+    } else {
+        r->DATA.QUERY_INFORMATION.Oid = oid;
+        r->DATA.QUERY_INFORMATION.InformationBuffer = buf;
+        r->DATA.QUERY_INFORMATION.InformationBufferLength = len;
+    }
     nt_KeClearEvent(&a->oid_done);
     a->oid_waiting = r;
     NDIS_STATUS st = ((OID_REQUEST)a->drv->ch.OidRequestHandler)(a->ctx, r);
@@ -381,8 +416,34 @@ static NDIS_STATUS oid_set(NdisAdapter *a, UINT32 oid, void *buf, UINT32 len)
         st = a->oid_status;
     }
     a->oid_waiting = NULL;
+    if (type == NdisRequestMethod) {
+        if (written) *written = r->DATA.METHOD_INFORMATION.BytesWritten;
+        if (needed) *needed = r->DATA.METHOD_INFORMATION.BytesNeeded;
+    } else if (type == NdisRequestQueryInformation) {
+        if (written) *written = r->DATA.QUERY_INFORMATION.BytesWritten;
+        if (needed) *needed = r->DATA.QUERY_INFORMATION.BytesNeeded;
+    }
     pool_free(r);
     return st;
+}
+
+static NDIS_STATUS oid_set(NdisAdapter *a, UINT32 oid, void *buf, UINT32 len)
+{
+    return oid_request(a, NdisRequestSetInformation, oid, buf, len, NULL, NULL, NULL);
+}
+
+static void native_send(void *adapter, NET_BUFFER_LIST *list)
+{
+    NdisAdapter *a = adapter;
+    if (!a->running) {
+        list->Status = NDIS_STATUS_FAILURE;
+        Dot11SendComplete(a->wdi_host, list);
+        return;
+    }
+    list->SourceHandle = &g_binding;
+    UINT8 old = nt_KfRaiseIrql(DISPATCH_LEVEL);
+    ((SEND)a->drv->ch.SendNetBufferListsHandler)(a->ctx, list, 0, NDIS_SEND_FLAGS_DISPATCH_LEVEL);
+    nt_KeLowerIrql(old);
 }
 
 static void tx_free(NdisAdapter *a)
@@ -496,6 +557,28 @@ static INT32 wdi_request(void *h, UINT32 oid, UINT16 port, void *buf, UINT32 in_
     return st;
 }
 
+static const char *driver_description(NdisAdapter *a, char *desc, size_t size)
+{
+    char key[200];
+    const char *inst = NtPnpInstanceOf(a->pdo);
+    desc[0] = 0;
+    ksnprintf(key, sizeof(key), ENUM_KEY "%s", inst ? inst : "");
+    if (inst) um_registry_get_sz(key, "DeviceDesc", desc, size);
+    const char *semi = strrchr(desc, ';');
+    return semi ? semi + 1 : desc;
+}
+
+static void adapter_config_key(NdisAdapter *a, char *key, size_t size)
+{
+    const char *inst = NtPnpInstanceOf(a->pdo);
+    char enum_key[200], driver_key[128];
+    ksnprintf(enum_key, sizeof(enum_key), ENUM_KEY "%s", inst ? inst : "");
+    if (inst && um_registry_get_sz(enum_key, "Driver", driver_key, sizeof(driver_key)) && driver_key[0])
+        ksnprintf(key, size, CLASS_KEY "%s", driver_key);
+    else
+        ksnprintf(key, size, SERVICES_KEY "%s\\Parameters", a->drv->service);
+}
+
 static NT_STATUS wdi_start(NdisAdapter *a)
 {
     NdisDriver *d = a->drv;
@@ -534,12 +617,9 @@ static NT_STATUS wdi_start(NdisAdapter *a)
     a->wdi_open = true;
     a->initialized = true;
     /* (the device's description, for netsh wlan show interfaces: "@inf,%key%;text" or plain) */
-    char ek[200], desc[160] = "";
-    const char *inst = NtPnpInstanceOf(a->pdo);
-    ksnprintf(ek, sizeof(ek), ENUM_KEY "%s", inst ? inst : "");
-    if (inst) um_registry_get_sz(ek, "DeviceDesc", desc, sizeof(desc));
-    const char *semi = strrchr(desc, ';');
-    a->wdi_host = WdiAttach(a, d->service, semi ? semi + 1 : desc, wdi_request, a->ctx, d->wdi_ch.TalTxRxInitializeHandler,
+    char desc[160];
+    a->wdi_host = WdiAttach(a, d->service, driver_description(a, desc, sizeof(desc)), wdi_request, a->ctx,
+                            d->wdi_ch.TalTxRxInitializeHandler,
                             d->wdi_ch.TalTxRxDeinitializeHandler);
     return NT_STATUS_SUCCESS;
 }
@@ -562,22 +642,46 @@ static void wdi_stop(NdisAdapter *a)
     a->initialized = false;
 }
 
+static void drain_shared_allocations(NdisAdapter *a)
+{
+    UINT8 old = nt_KeAcquireSpinLockRaiseToDpc(&a->state_lock);
+    a->shared_closed = true;
+    bool busy = a->shared_pending != 0;
+    nt_KeReleaseSpinLock(&a->state_lock, old);
+    if (busy) nt_KeWaitForSingleObject(&a->shared_idle, 0, 0, 0, NULL);
+}
+
 static void halt(NdisAdapter *a, bool surprise)
 {
     if (a->drv->wdi) { wdi_stop(a); return; }
     if (!a->initialized) return;
+    if (a->native_wifi && a->wdi_host) Dot11Stop(a->wdi_host);
     if (g_net == a) {
         NetDetach(&g_adapter_ops);
         g_net = NULL;
     }
     if (a->running) {
         a->running = false;
+        return_pending(a);
         NDIS_MINIPORT_PAUSE_PARAMETERS p = { { NDIS_OBJECT_TYPE_DEFAULT, 1, sizeof(p) }, 0, PAUSE_ADAPTER_REMOVED };
+        nt_KeClearEvent(&a->pause_done);
         NDIS_STATUS st = ((PAUSE)a->drv->ch.PauseHandler)(a->ctx, &p);
-        if (st == NDIS_STATUS_PENDING) nt_KeDelayExecutionThread(0, 0, &(INT64){ -10000000 });   /* (1 s) */
+        if (st == NDIS_STATUS_PENDING) nt_KeWaitForSingleObject(&a->pause_done, 0, 0, 0, NULL);
     }
+    if (a->native_wifi) {
+        UINT8 old = nt_KeAcquireSpinLockRaiseToDpc(&a->rx_lock);
+        a->native_return_closed = true;
+        bool pending = a->native_return_active;
+        nt_KeReleaseSpinLock(&a->rx_lock, old);
+        if (pending) nt_KeWaitForSingleObject(&a->native_return_idle, 0, 0, 0, NULL);
+    }
+    drain_shared_allocations(a);
     return_pending(a);
     ((HALT)a->drv->ch.HaltHandlerEx)(a->ctx, surprise ? HALT_SURPRISE_REMOVED : HALT_DEVICE_DISABLED);
+    if (a->native_wifi && a->wdi_host) {
+        WdiDetach(a->wdi_host);
+        a->wdi_host = NULL;
+    }
     a->initialized = false;
     kprintf("[NDIS] %s: halted (%llu frames received, %llu sent)\n", a->drv->service,
             (unsigned long long)a->rx_frames, (unsigned long long)a->tx_frames);
@@ -606,14 +710,25 @@ static NT_STATUS start(NdisAdapter *a, NT_IRP *irp)
     ip->AllocatedResources = a->xlat ? &a->xlat->List[0].PartialResourceList : NULL;
     ip->MiniportAddDeviceContext = a->add_ctx;
     ip->IfIndex = 1;
-    ip->NetLuid = (a->drv->wdi ? 71ull : 6ull) << 48 | 1ull << 24;  /* (IF_TYPE_IEEE80211 or _ETHERNET_CSMACD, index 1) */
+    char key[300];
+    UINT32 if_type = 0, medium = 0;
+    adapter_config_key(a, key, sizeof(key));
+    um_registry_get_dword(key, "*IfType", &if_type);
+    um_registry_get_dword(key, "*MediaType", &medium);
+    a->native_wifi = !a->drv->wdi && medium == NDIS_MEDIUM_NATIVE_80211;
+    if (!if_type) if_type = a->drv->wdi || a->native_wifi ? NDIS_IF_TYPE_IEEE80211 : 6;
+    ip->NetLuid = (UINT64)(if_type & 0xFFFF) << 48 | 1ull << 24;
     if (a->drv->wdi) return wdi_start(a);
     if (!tx_setup(a)) { tx_free(a); return NT_STATUS_INSUFFICIENT_RESOURCES; }
 
     kprintf("[NDIS] %s: MiniportInitializeEx\n", a->drv->service);
+    a->shared_closed = false;
+    a->native_return_closed = false;
+    a->ports_allocated = a->ports_active = 1;
     NDIS_STATUS ns = ((INITIALIZE)a->drv->ch.InitializeHandlerEx)(a, a->drv->ctx, ip);
     if (ns != NDIS_STATUS_SUCCESS) {
         kprintf("[NDIS] %s: MiniportInitializeEx failed (0x%08x)\n", a->drv->service, (UINT32)ns);
+        drain_shared_allocations(a);
         tx_free(a);
         return NT_STATUS_UNSUCCESSFUL;
     }
@@ -623,13 +738,28 @@ static NT_STATUS start(NdisAdapter *a, NT_IRP *irp)
     rp.Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
     rp.Header.Revision = 1;
     rp.Header.Size = sizeof(rp);
+    nt_KeClearEvent(&a->restart_done);
     ns = ((RESTART)a->drv->ch.RestartHandler)(a->ctx, &rp);
-    if (ns != NDIS_STATUS_SUCCESS && ns != NDIS_STATUS_PENDING) {
+    if (ns == NDIS_STATUS_PENDING) {
+        nt_KeWaitForSingleObject(&a->restart_done, 0, 0, 0, NULL);
+        ns = a->restart_status;
+    }
+    if (ns != NDIS_STATUS_SUCCESS) {
         kprintf("[NDIS] %s: MiniportRestart failed (0x%08x)\n", a->drv->service, (UINT32)ns);
         halt(a, false);
         return NT_STATUS_UNSUCCESSFUL;
     }
     a->running = true;
+    if (a->native_wifi) {
+        char desc[160];
+        a->wdi_host = Dot11Attach(a, a->drv->service, driver_description(a, desc, sizeof(desc)), a->mac, oid_request,
+                                  native_send);
+        if (!a->wdi_host) {
+            halt(a, false);
+            return NT_STATUS_UNSUCCESSFUL;
+        }
+        return NT_STATUS_SUCCESS;
+    }
     UINT32 filter = NDIS_PACKET_TYPE_DIRECTED | NDIS_PACKET_TYPE_MULTICAST | NDIS_PACKET_TYPE_ALL_MULTICAST |
                     NDIS_PACKET_TYPE_BROADCAST;
     ns = oid_set(a, OID_GEN_CURRENT_PACKET_FILTER, &filter, sizeof(filter));
@@ -706,6 +836,25 @@ static NT_API NT_STATUS dispatch(NT_DEVICE_OBJECT *dev, NT_IRP *irp)
     }
 }
 
+static NT_API void native_return(NT_KDPC *dpc, void *ctx, void *arg1, void *arg2)
+{
+    (void)dpc;
+    (void)arg1;
+    (void)arg2;
+    NdisAdapter *a = ctx;
+    for (;;) {
+        return_pending(a);
+        UINT8 old = nt_KeAcquireSpinLockRaiseToDpc(&a->rx_lock);
+        bool more = a->returns != NULL;
+        if (!more) {
+            a->native_return_active = false;
+            nt_KeSetEvent(&a->native_return_idle, 0, 0);
+        }
+        nt_KeReleaseSpinLock(&a->rx_lock, old);
+        if (!more) return;
+    }
+}
+
 static NT_API NT_STATUS add_device(NT_DRIVER_OBJECT *obj, NT_DEVICE_OBJECT *pdo)
 {
     NdisDriver *drv = driver_of_object(obj);
@@ -719,6 +868,12 @@ static NT_API NT_STATUS add_device(NT_DRIVER_OBJECT *obj, NT_DEVICE_OBJECT *pdo)
     a->fdo = fdo;
     a->pdo = pdo;
     nt_KeInitializeEvent(&a->oid_done, NT_NotificationEvent, 0);
+    nt_KeInitializeEvent(&a->pause_done, NT_NotificationEvent, 0);
+    nt_KeInitializeEvent(&a->restart_done, NT_NotificationEvent, 0);
+    nt_KeInitializeEvent(&a->native_return_idle, NT_NotificationEvent, 1);
+    nt_KeInitializeDpc(&a->native_return_dpc, native_return, a);
+    nt_KeInitializeEvent(&a->shared_idle, NT_NotificationEvent, 1);
+    a->shared_closed = true;
     a->lower = nt_IoAttachDeviceToDeviceStack(fdo, pdo);
     if (!a->lower) { nt_IoDeleteDevice(fdo); return NT_STATUS_UNSUCCESSFUL; }
     a->add_ctx = a;
@@ -857,14 +1012,19 @@ NT_API NDIS_STATUS nt_NdisMSetMiniportAttributes(void *h, NDIS_OBJECT_HEADER *at
         return NDIS_STATUS_SUCCESS;
     }
     switch (attr->Type) {
-    case NDIS_OBJECT_TYPE_MINIPORT_ADAPTER_REGISTRATION_ATTRIBUTES:
-        a->ctx = ((NDIS_MINIPORT_ADAPTER_REGISTRATION_ATTRIBUTES *)attr)->MiniportAdapterContext;
+    case NDIS_OBJECT_TYPE_MINIPORT_ADAPTER_REGISTRATION_ATTRIBUTES: {
+        NDIS_MINIPORT_ADAPTER_REGISTRATION_ATTRIBUTES *reg = (void *)attr;
+        a->ctx = reg->MiniportAdapterContext;
+        if (reg->AttributeFlags & NDIS_MINIPORT_CONTROLS_DEFAULT_PORT) a->ports_active &= ~1ull;
         return NDIS_STATUS_SUCCESS;
+    }
     case NDIS_OBJECT_TYPE_MINIPORT_ADAPTER_GENERAL_ATTRIBUTES: {
         NDIS_MINIPORT_ADAPTER_GENERAL_ATTRIBUTES *g = (void *)attr;
         memcpy(a->mac, g->CurrentMacAddress, 6);
         a->mtu = g->MtuSize;
         a->link = g->MediaConnectState == MediaConnectStateConnected;
+        if (!a->drv->wdi)
+            a->native_wifi |= g->MediaType == NDIS_MEDIUM_NATIVE_80211 || g->IfType == NDIS_IF_TYPE_IEEE80211;
         return NDIS_STATUS_SUCCESS;
     }
     default:                                                 /* (offloads, power, NIC switch: none used) */
@@ -980,9 +1140,63 @@ NT_API void nt_NdisMDeregisterIoPortRange(void *h, UINT32 port, UINT32 count, vo
 
 NT_API void nt_NdisMAllocateSharedMemory(void *h, UINT32 len, UINT8 cached, void **va, INT64 *pa)
 {
-    (void)h; (void)cached;
-    *va = nt_MmAllocateContiguousMemorySpecifyCache(len, 0, -1, 0, 1);
+    NdisAdapter *a = adapter_of(h);
+    INT64 highest = a && !a->dma_64bit ? 0xFFFFFFFFll : -1;
+    *va = nt_MmAllocateContiguousMemorySpecifyCache(len, 0, highest, 0, cached ? 1 : 0);
     *pa = *va ? (INT64)nt_MmGetPhysicalAddress(*va) : 0;
+}
+
+NT_API UINT32 nt_NdisMGetDmaAlignment(void *h)
+{
+    (void)h;
+    return 64;                          /* x86 cache-line alignment for DMA buffers */
+}
+
+typedef struct {
+    NdisAdapter *adapter;
+    NT_IO_WORKITEM *work;
+    SHARED_COMPLETE complete;
+    void *context;
+    UINT32 length;
+    UINT8 cached;
+} SharedAllocation;
+
+static NT_API void shared_allocate_work(NT_DEVICE_OBJECT *dev, void *ctx)
+{
+    (void)dev;
+    SharedAllocation *req = ctx;
+    NdisAdapter *a = req->adapter;
+    void *va;
+    INT64 pa;
+    nt_NdisMAllocateSharedMemory(a, req->length, req->cached, &va, &pa);
+    req->complete(a->ctx, va, &pa, req->length, req->context);
+    nt_IoFreeWorkItem(req->work);
+    pool_free(req);
+    UINT8 old = nt_KeAcquireSpinLockRaiseToDpc(&a->state_lock);
+    if (--a->shared_pending == 0) nt_KeSetEvent(&a->shared_idle, 0, 0);
+    nt_KeReleaseSpinLock(&a->state_lock, old);
+}
+
+NT_API NDIS_STATUS nt_NdisMAllocateSharedMemoryAsync(void *h, UINT32 len, UINT8 cached, void *ctx)
+{
+    NdisAdapter *a = adapter_of(h);
+    if (!a || !len) return NDIS_STATUS_INVALID_PARAMETER;
+    SharedAllocation *req = pool_alloc(sizeof(*req));
+    if (!req) return NDIS_STATUS_RESOURCES;
+    NT_IO_WORKITEM *work = nt_IoAllocateWorkItem(a->fdo);
+    if (!work) { pool_free(req); return NDIS_STATUS_RESOURCES; }
+    UINT8 old = nt_KeAcquireSpinLockRaiseToDpc(&a->state_lock);
+    if (a->shared_closed || !a->shared_complete) {
+        nt_KeReleaseSpinLock(&a->state_lock, old);
+        nt_IoFreeWorkItem(work);
+        pool_free(req);
+        return NDIS_STATUS_NOT_SUPPORTED;
+    }
+    *req = (SharedAllocation){ a, work, a->shared_complete, ctx, len, cached };
+    if (!a->shared_pending++) nt_KeClearEvent(&a->shared_idle);
+    nt_KeReleaseSpinLock(&a->state_lock, old);
+    nt_IoQueueWorkItem(work, shared_allocate_work, 1, req);
+    return NDIS_STATUS_PENDING;
 }
 
 NT_API void nt_NdisMFreeSharedMemory(void *h, UINT32 len, UINT8 cached, void *va, INT64 pa)
@@ -1130,6 +1344,11 @@ NT_API NDIS_STATUS nt_NdisMRegisterScatterGatherDma(void *h, NDIS_SG_DMA_DESCRIP
     a->dma = nt_IoGetDmaAdapter(a->pdo, &dd, &regs);
     if (!a->dma) return NDIS_STATUS_RESOURCES;
     a->process_sg = d->ProcessSGListHandler;
+    a->dma_64bit = dd.Dma64BitAddresses != 0;
+    UINT8 old = nt_KeAcquireSpinLockRaiseToDpc(&a->state_lock);
+    a->shared_complete = (SHARED_COMPLETE)d->SharedMemAllocateCompleteHandler;
+    a->shared_closed = false;
+    nt_KeReleaseSpinLock(&a->state_lock, old);
     UINT32 size = 0;
     a->dma->DmaOperations->CalculateScatterGatherList(a->dma, NULL, (void *)(UINT64)(PAGE_SIZE - 1),
                                                        d->MaximumPhysicalMapping, &size, NULL);
@@ -1142,6 +1361,7 @@ NT_API void nt_NdisMDeregisterScatterGatherDma(void *h)
 {
     NdisAdapter *a = adapter_of(h);
     if (!a || !a->dma) return;
+    drain_shared_allocations(a);
     a->dma->DmaOperations->PutDmaAdapter(a->dma);
     a->dma = NULL;
 }
@@ -1321,17 +1541,19 @@ NT_API void nt_NdisMIndicateReceiveNetBufferLists(void *h, NET_BUFFER_LIST *list
     (void)port; (void)count;
     NdisAdapter *a = adapter_of(h);
     if (!a || !list) return;
+    UINT8 native_frame[TX_BUF];
     UINT8 old = nt_KeAcquireSpinLockRaiseToDpc(&a->rx_lock);
     NET_BUFFER_LIST *last = NULL;
     for (NET_BUFFER_LIST *nbl = list; nbl; nbl = nbl->Next) {
         last = nbl;
         for (NET_BUFFER *nb = nbl->FirstNetBuffer; nb; nb = nb->Next) {
-            if (!a->running || nb->DataLength > RX_FRAME || a->rx_head - a->rx_tail >= RX_SLOTS) {
+            if (!a->running || (a->native_wifi ? !a->wdi_host || nb->DataLength > sizeof(native_frame) :
+                nb->DataLength > RX_FRAME || a->rx_head - a->rx_tail >= RX_SLOTS)) {
                 a->rx_dropped++;
                 continue;
             }
             UINT32 k = a->rx_head % RX_SLOTS, got = 0;
-            UINT8 *dst = a->rx + (UINT64)k * RX_FRAME;
+            UINT8 *dst = a->native_wifi ? native_frame : a->rx + (UINT64)k * RX_FRAME;
             UINT32 off = nb->CurrentMdlOffset;
             for (NT_MDL *m = nb->CurrentMdl; m && got < nb->DataLength; m = m->Next, off = 0) {
                 UINT32 n = m->ByteCount > off ? m->ByteCount - off : 0;
@@ -1339,14 +1561,23 @@ NT_API void nt_NdisMIndicateReceiveNetBufferLists(void *h, NET_BUFFER_LIST *list
                 memcpy(dst + got, mdl_va(m) + off, n);
                 got += n;
             }
-            a->rx_len[k] = (UINT16)got;
-            a->rx_head++;
+            if (a->native_wifi) {
+                if (got == nb->DataLength) Dot11Receive(a->wdi_host, dst, got);
+            } else {
+                a->rx_len[k] = (UINT16)got;
+                a->rx_head++;
+            }
             a->rx_frames++;
         }
     }
     if (!(flags & NDIS_RECEIVE_FLAGS_RESOURCES)) {          /* (else the miniport takes them back at once) */
         last->Next = a->returns;
         a->returns = list;
+        if (a->native_wifi && !a->native_return_closed && !a->native_return_active) {
+            a->native_return_active = true;
+            nt_KeClearEvent(&a->native_return_idle);
+            nt_KeInsertQueueDpc(&a->native_return_dpc, NULL, NULL);
+        }
     }
     nt_KeReleaseSpinLock(&a->rx_lock, old);
 }
@@ -1355,6 +1586,10 @@ NT_API void nt_NdisMSendNetBufferListsComplete(void *h, NET_BUFFER_LIST *list, U
 {
     (void)flags;
     NdisAdapter *a = adapter_of(h);
+    if (a && a->native_wifi) {
+        if (a->wdi_host) Dot11SendComplete(a->wdi_host, list);
+        return;
+    }
     for (NET_BUFFER_LIST *nbl = list, *next; nbl; nbl = next) {
         next = nbl->Next;
         nbl->Next = NULL;
@@ -1374,6 +1609,8 @@ NT_API void nt_NdisMIndicateStatusEx(void *h, NDIS_STATUS_INDICATION *ind)
 {
     NdisAdapter *a = adapter_of(h);
     if (!a || !ind) return;
+    if (a->native_wifi && a->wdi_host)
+        Dot11Indicate(a->wdi_host, (UINT32)ind->StatusCode, ind->StatusBuffer, ind->StatusBufferSize, ind->RequestId);
     if (a->drv->wdi && WDI_IS_INDICATION(ind->StatusCode) && ind->StatusBuffer) {
         WdiIndicate(a, (UINT32)ind->StatusCode, ind->StatusBuffer, ind->StatusBufferSize);
         return;
@@ -1394,6 +1631,89 @@ NT_API void nt_NdisMOidRequestComplete(void *h, NDIS_OID_REQUEST *r, NDIS_STATUS
     if (!a || r != a->oid_waiting) return;
     a->oid_status = st;
     nt_KeSetEvent(&a->oid_done, 0, 0);
+}
+
+NT_API void nt_NdisMPauseComplete(void *h)
+{
+    NdisAdapter *a = adapter_of(h);
+    if (a) nt_KeSetEvent(&a->pause_done, 0, 0);
+}
+
+NT_API void nt_NdisMRestartComplete(void *h, NDIS_STATUS status)
+{
+    NdisAdapter *a = adapter_of(h);
+    if (!a) return;
+    a->restart_status = status;
+    nt_KeSetEvent(&a->restart_done, 0, 0);
+}
+
+NT_API NDIS_STATUS nt_NdisMAllocatePort(void *h, NDIS_PORT_CHARACTERISTICS *port)
+{
+    NdisAdapter *a = adapter_of(h);
+    if (!a || !port || port->Header.Type != NDIS_OBJECT_TYPE_PORT_CHARACTERISTICS ||
+        port->Header.Revision < 1 ||
+        port->Header.Size < NDIS_OFFSET(NDIS_PORT_CHARACTERISTICS, RcvAuthorizationState) + sizeof(UINT32))
+        return NDIS_STATUS_INVALID_PARAMETER;
+    UINT8 old = nt_KeAcquireSpinLockRaiseToDpc(&a->state_lock);
+    UINT64 available = ~(a->ports_allocated | 1ull);
+    if (available) {
+        port->PortNumber = (UINT32)__builtin_ctzll(available);
+        a->ports_allocated |= 1ull << port->PortNumber;
+    }
+    nt_KeReleaseSpinLock(&a->state_lock, old);
+    return available ? NDIS_STATUS_SUCCESS : NDIS_STATUS_RESOURCES;
+}
+
+NT_API NDIS_STATUS nt_NdisMFreePort(void *h, UINT32 port)
+{
+    NdisAdapter *a = adapter_of(h);
+    if (!a || !port || port >= 64) return NDIS_STATUS_INVALID_PORT;
+    UINT64 bit = 1ull << port;
+    UINT8 old = nt_KeAcquireSpinLockRaiseToDpc(&a->state_lock);
+    NDIS_STATUS st = NDIS_STATUS_INVALID_PORT;
+    if (a->ports_allocated & bit) {
+        st = NDIS_STATUS_INVALID_PORT_STATE;
+        if (!(a->ports_active & bit)) {
+            a->ports_allocated &= ~bit;
+            st = NDIS_STATUS_SUCCESS;
+        }
+    }
+    nt_KeReleaseSpinLock(&a->state_lock, old);
+    return st;
+}
+
+NT_API NDIS_STATUS nt_NdisMNetPnPEvent(void *h, const NDIS_NET_PNP_EVENT *event)
+{
+    NdisAdapter *a = adapter_of(h);
+    if (!a || !event || event->Header.Type != NDIS_OBJECT_TYPE_DEFAULT ||
+        event->Header.Size < NDIS_OFFSET(NDIS_NET_PNP_EVENT, Flags) + sizeof(UINT32))
+        return NDIS_STATUS_INVALID_PARAMETER;
+    bool activate = event->NetPnPEvent.Code == NET_EVENT_PORT_ACTIVATION;
+    if (!activate && event->NetPnPEvent.Code != NET_EVENT_PORT_DEACTIVATION)
+        return NDIS_STATUS_NOT_SUPPORTED;
+    UINT32 size = event->NetPnPEvent.BufferLength;
+    const void *buf = event->NetPnPEvent.Buffer;
+    UINT32 record = activate ? sizeof(NDIS_PORT) : sizeof(UINT32);
+    if (!buf || !size || size % record || size / record > 64 || event->PortNumber)
+        return NDIS_STATUS_INVALID_PARAMETER;
+    UINT64 mask = 0;
+    for (UINT32 i = 0; i < size / record; ++i) {
+        if (!buf) return NDIS_STATUS_INVALID_PARAMETER;
+        const NDIS_PORT *entry = buf;
+        UINT32 id = activate ? entry->Characteristics.PortNumber : *(const UINT32 *)buf;
+        if (id >= 64 || (mask & (1ull << id))) return NDIS_STATUS_INVALID_PORT;
+        mask |= 1ull << id;
+        buf = activate ? (const void *)entry->Next : (const UINT32 *)buf + 1;
+    }
+    if ((activate && buf) || ((mask & 1) && mask != 1)) return NDIS_STATUS_INVALID_PORT;
+    UINT8 old = nt_KeAcquireSpinLockRaiseToDpc(&a->state_lock);
+    NDIS_STATUS st = NDIS_STATUS_SUCCESS;
+    if (mask & ~a->ports_allocated) st = NDIS_STATUS_INVALID_PORT;
+    else if (mask & (activate ? a->ports_active : ~a->ports_active)) st = NDIS_STATUS_INVALID_PORT_STATE;
+    else if (activate) a->ports_active |= mask;
+    else a->ports_active &= ~mask;
+    nt_KeReleaseSpinLock(&a->state_lock, old);
+    return st;
 }
 
 /* -----------------------------------------------------------------------
@@ -1457,13 +1777,7 @@ NT_API NDIS_STATUS nt_NdisOpenConfigurationEx(NDIS_CONFIGURATION_OBJECT *o, void
     NdisAdapter *a = adapter_of(o->NdisHandle);
     NdisDriver *d = o->NdisHandle && ((NdisDriver *)o->NdisHandle)->magic == M_DRIVER ? o->NdisHandle : NULL;
     if (a) {
-        const char *inst = NtPnpInstanceOf(a->pdo);
-        char ek[200], drvkey[128] = "";
-        ksnprintf(ek, sizeof(ek), ENUM_KEY "%s", inst ? inst : "");
-        if (inst && um_registry_get_sz(ek, "Driver", drvkey, sizeof(drvkey)) && drvkey[0])
-            ksnprintf(key, sizeof(key), CLASS_KEY "%s", drvkey);
-        else
-            ksnprintf(key, sizeof(key), SERVICES_KEY "%s\\Parameters", a->drv->service);
+        adapter_config_key(a, key, sizeof(key));
     } else if (d) {
         ksnprintf(key, sizeof(key), SERVICES_KEY "%s", d->service);
     } else {

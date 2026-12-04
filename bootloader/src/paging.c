@@ -12,8 +12,8 @@
  *   Bit 7: Page Size (1 = huge page — 2MiB in PD, 1GiB in PDPT)
  *
  * We use:
- *   1 GiB pages (PS bit in PDPT entries) for the physical map
- *   2 MiB pages (PS bit in PD entries) for the identity map
+ *   1 GiB pages (PS bit in PDPT entries) for bulk mappings when supported
+ *   2 MiB pages (PS bit in PD entries) for the low identity map and fallback
  *   4 KiB pages (PT level) for the kernel itself
  *
  * All tables are allocated as EfiLoaderData pages.
@@ -41,6 +41,17 @@ extern void console_printf(const char *fmt, ...);
 #define PT_IDX(va)   (((va) >> 12) & 0x1FF)
 
 typedef UINT64 pte_t;
+
+BOOLEAN paging_supports_1gb(void)
+{
+    UINT32 eax, ebx, ecx, edx;
+    __asm__ volatile ("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                      : "a"(0x80000000u), "c"(0));
+    if (eax < 0x80000001u) return FALSE;
+    __asm__ volatile ("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                      : "a"(0x80000001u), "c"(0));
+    return (edx & (1u << 26)) != 0;
+}
 
 /* Allocate a zeroed 4096-byte page table. */
 static EFI_STATUS alloc_table(EFI_BOOT_SERVICES *bs, UINT64 *phys_out)
@@ -150,6 +161,14 @@ static EFI_STATUS map_1gb_range(EFI_BOOT_SERVICES *bs,
     return EFI_SUCCESS;
 }
 
+static EFI_STATUS map_gib_range(EFI_BOOT_SERVICES *bs, pte_t *pml4,
+                                UINT64 va, UINT64 pa, UINT64 gib, BOOLEAN use_1gb_pages)
+{
+    if (use_1gb_pages)
+        return map_1gb_range(bs, pml4, va, pa, gib);
+    return map_2mb_range(bs, pml4, va, pa, gib * (PAGE_1GB / PAGE_2MB));
+}
+
 /* ------------------------------------------------------------------
  * paging_build — public API
  * ------------------------------------------------------------------ */
@@ -158,6 +177,7 @@ EFI_STATUS paging_build(
     UINT64             kernel_virt_base,
     UINT64             kernel_size,
     UINT64            *cr3_out,
+    BOOLEAN            use_1gb_pages,
     EFI_BOOT_SERVICES *bs)
 {
     EFI_STATUS s;
@@ -179,19 +199,19 @@ EFI_STATUS paging_build(
         console_printf("PAGING: identity map failed: %x\r\n", (UINT64)s);
         return s;
     }
-    /* ... and the rest of what PHYSMAP covers with 1 GiB pages: with more
+    /* ... and the rest of what PHYSMAP covers: with more
      * than 4 GiB of RAM the firmware loads this bootloader (and its stack)
      * near the top of memory, above 4 GiB, and it keeps running from there
      * until jump_to_kernel */
-    s = map_1gb_range(bs, pml4, 4ULL << 30, 4ULL << 30, PHYSMAP_GIB - 4);
+    s = map_gib_range(bs, pml4, 4ULL << 30, 4ULL << 30, PHYSMAP_GIB - 4, use_1gb_pages);
     if (EFI_ERROR(s)) {
         console_printf("PAGING: identity map above 4 GiB failed: %x\r\n", (UINT64)s);
         return s;
     }
     console_printf("PAGING: identity mapped first %d GiB\r\n", (UINT64)PHYSMAP_GIB);
 
-    /* 2. Physical map [0 .. PHYSMAP_GIB GiB) at PHYSMAP_BASE using 1 GiB pages. */
-    s = map_1gb_range(bs, pml4, PHYSMAP_BASE, 0, PHYSMAP_GIB);
+    /* 2. Physical map [0 .. PHYSMAP_GIB GiB) at PHYSMAP_BASE. */
+    s = map_gib_range(bs, pml4, PHYSMAP_BASE, 0, PHYSMAP_GIB, use_1gb_pages);
     if (EFI_ERROR(s)) {
         console_printf("PAGING: physmap failed: %x\r\n", (UINT64)s);
         return s;

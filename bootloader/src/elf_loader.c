@@ -9,8 +9,7 @@
  *    The kernel linker script separates VMA (high) from LMA (low physical).
  *  - We use AllocateAddress to get exactly the right physical pages.
  *    If the address is already in use (shouldn't happen for a fresh boot)
- *    we fall back to AllocateAnyPages and relocate — but for Phase 1 we
- *    keep it simple and require the fixed address to be free.
+ *    we fall back to AllocateAnyPages and relocate.
  *  - File reads are done in chunks to avoid needing large stack buffers.
  */
 
@@ -77,7 +76,10 @@ static EFI_STATUS file_read_at(EFI_FILE_PROTOCOL *file,
 {
     EFI_STATUS s = file->SetPosition(file, offset);
     if (EFI_ERROR(s)) return s;
-    return file->Read(file, &size, buf);
+    UINTN got = size;
+    s = file->Read(file, &got, buf);
+    if (EFI_ERROR(s)) return s;
+    return got == size ? EFI_SUCCESS : EFI_LOAD_ERROR;
 }
 
 /* Zero a memory range — no libc in UEFI freestanding context. */
@@ -110,13 +112,16 @@ EFI_STATUS elf_load(
     UINT64            *phys_base_out,
     UINT64            *virt_base_out,
     UINT64            *size_out,
-    EFI_BOOT_SERVICES *bs)
+    EFI_BOOT_SERVICES *bs,
+    void (*trace)(const char *, UINT64),
+    void (*progress)(UINT32))
 {
     EFI_STATUS  status;
     Elf64_Ehdr  ehdr;
-    (void)file_size;  /* used for validation in a more hardened impl */
+    if (file_size < sizeof(ehdr)) return EFI_LOAD_ERROR;
 
     /* -- 1. Read and validate ELF header ----------------------------- */
+    if (trace) trace("ELF: reading header, file bytes", file_size);
     status = file_read_at(file, 0, &ehdr, sizeof(ehdr));
     if (EFI_ERROR(status)) {
         console_printf("ELF: failed to read header: %x\r\n", (UINT64)status);
@@ -144,8 +149,8 @@ EFI_STATUS elf_load(
         console_printf("ELF: not an executable\r\n");
         return EFI_LOAD_ERROR;
     }
-    if (ehdr.e_phentsize < sizeof(Elf64_Phdr)) {
-        console_printf("ELF: phentsize too small\r\n");
+    if (ehdr.e_phentsize != sizeof(Elf64_Phdr)) {
+        console_printf("ELF: unexpected phentsize\r\n");
         return EFI_LOAD_ERROR;
     }
 
@@ -160,6 +165,9 @@ EFI_STATUS elf_load(
 
     Elf64_Phdr phdrs[64];
     UINTN phdr_bytes = ehdr.e_phnum * sizeof(Elf64_Phdr);
+    if (ehdr.e_phoff > file_size || phdr_bytes > file_size - ehdr.e_phoff)
+        return EFI_LOAD_ERROR;
+    if (trace) trace("ELF: reading program headers at file offset", ehdr.e_phoff);
     status = file_read_at(file, ehdr.e_phoff, phdrs, phdr_bytes);
     if (EFI_ERROR(status)) {
         console_printf("ELF: failed to read phdrs: %x\r\n", (UINT64)status);
@@ -170,10 +178,21 @@ EFI_STATUS elf_load(
     UINT64 phys_min = UINT64_C(0xFFFFFFFFFFFFFFFF);
     UINT64 phys_max = 0;
     UINT64 virt_min = UINT64_C(0xFFFFFFFFFFFFFFFF);
+    UINT64 payload_size = 0;
 
     for (int i = 0; i < ehdr.e_phnum; i++) {
         if (phdrs[i].p_type != PT_LOAD) continue;
+        if (phdrs[i].p_filesz > phdrs[i].p_memsz ||
+            phdrs[i].p_offset > file_size ||
+            phdrs[i].p_filesz > file_size - phdrs[i].p_offset)
+            return EFI_LOAD_ERROR;
         if (phdrs[i].p_memsz == 0) continue;
+        if (phdrs[i].p_filesz > UINT64_MAX - payload_size)
+            return EFI_LOAD_ERROR;
+        payload_size += phdrs[i].p_filesz;
+        if (phdrs[i].p_paddr > UINT64_MAX - 4095 ||
+            phdrs[i].p_memsz > UINT64_MAX - 4095 - phdrs[i].p_paddr)
+            return EFI_LOAD_ERROR;
 
         UINT64 seg_phys_start = phdrs[i].p_paddr;
         UINT64 seg_phys_end   = align_up(phdrs[i].p_paddr + phdrs[i].p_memsz, 4096);
@@ -202,12 +221,14 @@ EFI_STATUS elf_load(
 
     /* -- 4. Allocate physical pages at the requested address ---------- */
     UINT64 alloc_addr = phys_base;
+    if (trace) trace("ELF: AllocateAddress, pages", num_pages);
     status = bs->AllocatePages(AllocateAddress, EfiLoaderData, num_pages, &alloc_addr);
     if (EFI_ERROR(status)) {
         /* Anywhere else will do: the kernel runs at its virtual address and
          * learns its physical base from BootInfo */
         console_printf("ELF: AllocateAddress failed (%x), trying AnyPages\r\n",
                        (UINT64)status);
+        if (trace) trace("ELF: AllocateAddress failed, trying AnyPages; status", status);
         status = bs->AllocatePages(AllocateAnyPages, EfiLoaderData, num_pages, &alloc_addr);
         if (EFI_ERROR(status)) {
             console_printf("ELF: AllocatePages failed: %x\r\n", (UINT64)status);
@@ -217,18 +238,23 @@ EFI_STATUS elf_load(
     }
 
     /* Zero the entire allocation (handles BSS). */
+    if (trace) trace("ELF: zeroing kernel allocation at physical address", alloc_addr);
     mem_zero((VOID *)(UINTN)alloc_addr, (UINTN)total_size);
 
     /* -- 5. Copy each PT_LOAD segment --------------------------------- */
     /* Read in 64 KiB chunks to avoid large stack buffers. */
     VOID  *chunk_buf = NULL;
     UINTN  chunk_sz  = 65536;
+    if (trace) trace("ELF: allocating read buffer, bytes", chunk_sz);
     status = bs->AllocatePool(EfiLoaderData, chunk_sz, &chunk_buf);
     if (EFI_ERROR(status)) {
         console_printf("ELF: AllocatePool failed: %x\r\n", (UINT64)status);
+        bs->FreePages(alloc_addr, num_pages);
         return status;
     }
 
+    UINT64 copied = 0;
+    UINT32 last_percent = 0;
     for (int i = 0; i < ehdr.e_phnum; i++) {
         Elf64_Phdr *ph = &phdrs[i];
         if (ph->p_type != PT_LOAD || ph->p_filesz == 0) continue;
@@ -239,20 +265,40 @@ EFI_STATUS elf_load(
         UINT64 file_off  = ph->p_offset;
         UINT64 remaining = ph->p_filesz;
 
+        if (trace) trace("ELF: seeking to segment file offset", file_off);
+        status = file->SetPosition(file, file_off);
+        if (EFI_ERROR(status)) goto done;
+        UINT64 next_trace = file_off;
         while (remaining > 0) {
             UINTN  to_read   = (remaining > chunk_sz) ? chunk_sz : (UINTN)remaining;
             UINTN  did_read  = to_read;
 
-            status = file->SetPosition(file, file_off);
-            if (EFI_ERROR(status)) goto done;
+            if (trace && file_off >= next_trace) {
+                trace("ELF: reading segment at file offset", file_off);
+                next_trace = file_off + 8 * 1024 * 1024;
+            }
             status = file->Read(file, &did_read, chunk_buf);
             if (EFI_ERROR(status)) goto done;
+            if (!did_read || did_read > to_read) {
+                if (trace) trace("ELF: invalid read length at file offset", file_off);
+                status = !did_read ? EFI_END_OF_FILE : EFI_LOAD_ERROR;
+                goto done;
+            }
 
             mem_copy((VOID *)(UINTN)dest_phys, chunk_buf, did_read);
 
             dest_phys += did_read;
             file_off  += did_read;
             remaining -= did_read;
+            copied += did_read;
+            if (progress) {
+                UINT64 unit = payload_size / 100 + (payload_size % 100 != 0);
+                UINT32 percent = copied == payload_size ? 100 : (UINT32)(copied / unit);
+                if (percent != last_percent) {
+                    progress(percent);
+                    last_percent = percent;
+                }
+            }
         }
     }
 
@@ -260,6 +306,7 @@ EFI_STATUS elf_load(
 
 done:
     bs->FreePool(chunk_buf);
+    if (EFI_ERROR(status)) bs->FreePages(alloc_addr, num_pages);
 
     if (!EFI_ERROR(status)) {
         /* The entry point is virtual: paging_build() maps the kernel's

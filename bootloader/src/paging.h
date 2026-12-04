@@ -13,11 +13,11 @@
 /*
  * Build the initial 4-level (PML4) page tables:
  *
- *  1. Identity map first 4 GiB at VA 0x0000000000000000
+ *  1. Identity map the first 64 GiB at VA 0x0000000000000000
  *     (keeps bootloader code valid after CR3 switch)
  *
  *  2. Map 64 GiB of physical RAM at PHYSMAP_BASE (0xFFFF800000000000)
- *     using 1 GiB huge pages
+ *     using 1 GiB pages when supported, otherwise 2 MiB pages
  *
  *  3. Map kernel [phys_base .. phys_base+kernel_size) to
  *     [virt_base .. virt_base+kernel_size) using 4 KiB pages
@@ -30,7 +30,10 @@ EFI_STATUS paging_build(
     UINT64             kernel_virt_base,
     UINT64             kernel_size,
     UINT64            *cr3_out,
+    BOOLEAN            use_1gb_pages,
     EFI_BOOT_SERVICES *bs);
+
+BOOLEAN paging_supports_1gb(void);
 
 /* Virtual base for the direct physical map */
 #define PHYSMAP_BASE  UINT64_C(0xFFFF800000000000)

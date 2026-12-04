@@ -16,6 +16,7 @@
 #                                 writes its log into this file on the stick
 #                                 (the file also tells the bootloader that it
 #                                 started from the installation media)
+#       /EFI/NOVA/loader.log    — UEFI bootloader checkpoints before the kernel
 #
 # Write the ISO to a USB stick as it is (dd, or a tool such as Rufus in
 # "DD image" mode, balenaEtcher or the GNOME Disks "Restore Disk Image"):
@@ -86,6 +87,8 @@ fi
     head -c $(( BOOTLOG_KB * 1024 - 68 )) /dev/zero | tr '\0' '\n'
 } > "$WORK/bootlog.txt"
 mcopy   -i "$ESP" "$WORK/bootlog.txt" ::/EFI/NOVA/bootlog.txt
+printf 'No bootloader checkpoints recorded yet.\n' > "$WORK/loader.log"
+mcopy   -i "$ESP" "$WORK/loader.log" ::/EFI/NOVA/loader.log
 
 # -------------------------------------------------------------------------
 # 2. Stage the ESP image (as the El Torito EFI boot image) plus copies of

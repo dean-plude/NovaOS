@@ -17,10 +17,11 @@
  *   virt_base_out — receives the lowest virtual (linked) address
  *   size_out      — receives total byte size of all allocated kernel pages
  *   bs            — EFI boot services pointer (used for AllocatePages)
+ *   trace         — optional persistent checkpoint with a numeric value
+ *   progress      — optional callback receiving the completed percentage
  *
  * On success returns EFI_SUCCESS and fills the output parameters.
- * On failure returns an EFI error code; partial allocations are NOT freed
- * (the bootloader will simply fail and the system resets).
+ * On failure frees temporary allocations and returns an EFI error code.
  */
 EFI_STATUS elf_load(
     EFI_FILE_PROTOCOL *file,
@@ -29,4 +30,6 @@ EFI_STATUS elf_load(
     UINT64            *phys_base_out,
     UINT64            *virt_base_out,
     UINT64            *size_out,
-    EFI_BOOT_SERVICES *bs);
+    EFI_BOOT_SERVICES *bs,
+    void (*trace)(const char *, UINT64),
+    void (*progress)(UINT32));

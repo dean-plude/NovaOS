@@ -2,11 +2,11 @@
  * main.c — NovaOS UEFI bootloader entry point
  *
  * Flow:
- *   1. Locate the kernel ELF on the EFI System Partition (on an installed
+ *   1. Choose the kernel ELF on the EFI System Partition (on an installed
  *      disk, after the Advanced startup menu when it is asked for or the
  *      last starts failed: recovery.c)
- *   2. Load it into memory at its requested physical addresses
- *   3. Enumerate GOP framebuffer
+ *   2. Initialize the GOP framebuffer and display boot progress
+ *   3. Load the kernel into memory at its requested physical addresses
  *   4. Find ACPI RSDP in EFI configuration tables
  *   5. Build initial page tables (identity + physmap + kernel high)
  *   6. Allocate the boot-time kernel stack
@@ -22,6 +22,7 @@
 
 #include "../include/efi.h"
 #include "../../include/boot_protocol.h"
+#include "../../include/boot_font.h"
 #include "elf_loader.h"
 #include "paging.h"
 #include "recovery.h"
@@ -38,6 +39,9 @@ void console_puts(const char *s);
 void console_printf(const char *fmt, ...);
 /* bootmenu.c: the other systems on the PC, offered before NovaOS starts */
 void boot_menu(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, EFI_HANDLE self);
+static void loader_log(const char *stage, EFI_STATUS status);
+static void log_value(const char *label, UINT64 value);
+static void boot_screen_stage(const char *stage);
 
 /* -----------------------------------------------------------------------
  * Panic — print message and triple-fault / spin
@@ -46,11 +50,15 @@ void boot_menu(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, EFI_HANDLE self);
     console_printf("\r\n*** BOOTLOADER PANIC ***\r\n");    \
     console_printf(fmt, ##__VA_ARGS__);                    \
     console_printf("\r\nSystem halted.\r\n");              \
+    boot_screen_stage("Boot failed. See loader.log.");    \
     halt();                                                \
 } while (0)
 
 #define CHECK(s, msg, ...) do {                            \
-    if (EFI_ERROR(s)) PANIC(msg " (status=%x)", ##__VA_ARGS__, (UINT64)(s)); \
+    if (EFI_ERROR(s)) {                                    \
+        loader_log(msg, (s));                              \
+        PANIC(msg " (status=%x)", ##__VA_ARGS__, (UINT64)(s)); \
+    }                                                     \
 } while (0)
 
 /* -----------------------------------------------------------------------
@@ -59,6 +67,8 @@ void boot_menu(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, EFI_HANDLE self);
 static EFI_HANDLE       g_image_handle;
 static EFI_SYSTEM_TABLE *g_st;
 static EFI_BOOT_SERVICES *g_bs;
+static BootFramebuffer g_boot_screen;
+static UINT32 g_panel_x, g_panel_y, g_panel_width;
 
 /* -----------------------------------------------------------------------
  * Kernel path on the ESP
@@ -72,6 +82,70 @@ static CHAR16 LOADER_PATH[] = { '\\','E','F','I','\\','B','O','O','T',
  * the installation media when the ISO was written to a USB stick */
 static CHAR16 BOOTLOG_PATH[] = { '\\','E','F','I','\\','N','O','V','A',
                                  '\\','b','o','o','t','l','o','g','.','t','x','t', 0 };
+static CHAR16 LOADER_LOG_PATH[] = { '\\','E','F','I','\\','N','O','V','A',
+                                    '\\','l','o','a','d','e','r','.','l','o','g', 0 };
+static CHAR16 FILES_PATH[] = { '\\','E','F','I','\\','N','O','V','A','\\','F','i','l','e','s', 0 };
+static CHAR16 TRACE_FILES_PATH[] = { '\\','E','F','I','\\','N','O','V','A',
+                                     '\\','t','r','a','c','e','.','o','n', 0 };
+static BOOLEAN trace_files;
+#define BOOTLOADER_VERSION "0.1.6"
+
+/* Draw directly into GOP memory so the firmware's boot picker or text
+ * console cannot hide the boot status. The panel uses grayscale pixels,
+ * which have the same representation in RGB and BGR modes. */
+static void boot_screen_fill(UINT32 x, UINT32 y, UINT32 w, UINT32 h, UINT32 pixel)
+{
+    volatile UINT32 *base = (volatile UINT32 *)(UINTN)g_boot_screen.base;
+    for (UINT32 row = 0; row < h; row++) {
+        volatile UINT32 *p = base + (UINT64)(y + row) * g_boot_screen.pixels_per_scanline + x;
+        for (UINT32 col = 0; col < w; col++) p[col] = pixel;
+    }
+}
+
+static void boot_screen_text(UINT32 y, const char *text, UINT32 scale)
+{
+    UINT32 right = g_panel_x + g_panel_width - 16;
+    for (UINT32 x = g_panel_x + 16; *text && x + 8 * scale <= right; text++, x += 8 * scale) {
+        UINT8 c = (UINT8)*text;
+        if (c < 32 || c > 126) c = '?';
+        const uint8_t *glyph = font8x16[c - 32];
+        for (UINT32 r = 0; r < 16; r++)
+            for (UINT32 col = 0; col < 8; col++)
+                if (glyph[r] & (0x80u >> col))
+                    boot_screen_fill(x + col * scale, y + r * scale, scale, scale, 0x00EEEEEE);
+    }
+}
+
+static void boot_screen_begin(const BootFramebuffer *fb)
+{
+    if (!fb->base || fb->width < 256 || fb->height < 136 ||
+        fb->pixels_per_scanline < fb->width ||
+        (UINT64)fb->pixels_per_scanline * fb->height > fb->size / sizeof(UINT32))
+        return;
+    g_boot_screen = *fb;
+    g_panel_width = fb->width < 736 ? fb->width - 32 : 704;
+    g_panel_x = (fb->width - g_panel_width) / 2;
+    g_panel_y = (fb->height - 104) / 2;
+    boot_screen_fill(0, 0, fb->width, fb->height, 0x00151515);
+    boot_screen_text(g_panel_y, "NovaOS v" BOOTLOADER_VERSION, 2);
+}
+
+static void boot_screen_stage(const char *stage)
+{
+    if (!g_panel_width) return;
+    boot_screen_fill(g_panel_x + 16, g_panel_y + 40, g_panel_width - 32, 64, 0x00151515);
+    boot_screen_text(g_panel_y + 40, stage, 1);
+}
+
+static void boot_screen_progress(UINT32 percent)
+{
+    if (!g_panel_width) return;
+    UINT32 width = g_panel_width - 32;
+    UINT32 filled = width * percent / 100;
+    UINT32 x = g_panel_x + 16, y = g_panel_y + 72;
+    boot_screen_fill(x, y, filled, 5, 0x00EEEEEE);
+    boot_screen_fill(x + filled, y, width - filled, 5, 0x00444444);
+}
 
 /* Updates (kernel/fs/update.c): NovaOS writes the new kernel as
  * kernel.new, then the "pending" mark; this loader starts kernel.new once
@@ -307,6 +381,27 @@ static BOOLEAN boot_file_exists(CHAR16 *path)
     return TRUE;
 }
 
+/* Older firmware may struggle with large requests to a USB filesystem. */
+static EFI_STATUS read_file_bytes(EFI_FILE_PROTOCOL *file, UINT64 phys, UINT64 size, BOOLEAN installer_copy)
+{
+    const UINTN max_chunk = 1024 * 1024;
+    UINT64 next_trace = 0;
+    for (UINT64 done = 0; done < size;) {
+        UINTN chunk = size - done > max_chunk ? max_chunk : (UINTN)(size - done);
+        UINTN got = chunk;
+        if (installer_copy && done >= next_trace) {
+            if (trace_files) log_value("Installer copy: Read at file offset", done);
+            boot_screen_progress((UINT32)(done / (size / 100 + (size % 100 != 0))));
+            next_trace = done + 16 * max_chunk;
+        }
+        EFI_STATUS status = file->Read(file, &got, (VOID *)(UINTN)(phys + done));
+        if (EFI_ERROR(status)) return status;
+        if (!got || got > chunk) return EFI_LOAD_ERROR;
+        done += got;
+    }
+    return EFI_SUCCESS;
+}
+
 /* Read a whole file from the boot volume into EfiLoaderData pages (the
  * kernel never reuses those); physical address and size out */
 static EFI_STATUS read_boot_file(CHAR16 *path, UINT64 *phys_out, UINT64 *size_out)
@@ -314,27 +409,37 @@ static EFI_STATUS read_boot_file(CHAR16 *path, UINT64 *phys_out, UINT64 *size_ou
     EFI_GUID fs_guid = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
     EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs;
     EFI_FILE_PROTOCOL *root, *file;
+    if (trace_files) loader_log("Installer copy: OpenProtocol(SimpleFS)", EFI_SUCCESS);
     EFI_STATUS status = g_bs->OpenProtocol(g_boot_device, &fs_guid, (VOID **)&fs,
                                            g_image_handle, NULL, EFI_OPEN_PROTOCOL_GET_PROTOCOL);
     if (EFI_ERROR(status)) return status;
+    if (trace_files) loader_log("Installer copy: OpenVolume", EFI_SUCCESS);
     status = fs->OpenVolume(fs, &root);
     if (EFI_ERROR(status)) return status;
+    if (trace_files) loader_log("Installer copy: root->Open", EFI_SUCCESS);
     status = root->Open(root, &file, path, EFI_FILE_MODE_READ, 0);
+    if (trace_files) loader_log("Installer copy: root->Close after Open, status", status);
     root->Close(root);
     if (EFI_ERROR(status)) return status;
     EFI_GUID info_guid = EFI_FILE_INFO_ID;
     UINT8 fi_storage[sizeof(EFI_FILE_INFO) + 256 * sizeof(CHAR16)];
     EFI_FILE_INFO *fi = (EFI_FILE_INFO *)fi_storage;
     UINTN fi_size = sizeof(fi_storage);
+    if (trace_files) loader_log("Installer copy: GetInfo", EFI_SUCCESS);
     status = file->GetInfo(file, &info_guid, &fi_size, fi);
     if (EFI_ERROR(status)) { file->Close(file); return status; }
     UINT64 size = fi->FileSize, phys = 0;
+    if (trace_files) log_value("Installer copy: allocating buffer for file bytes", size);
     status = g_bs->AllocatePages(AllocateAnyPages, EfiLoaderData, (size + 4095) / 4096 + 1, &phys);
     if (EFI_ERROR(status)) { file->Close(file); return status; }
-    UINTN got = (UINTN)size;
-    status = file->Read(file, &got, (VOID *)(UINTN)phys);
-    file->Close(file);
-    if (EFI_ERROR(status) || got != size) return EFI_ERROR(status) ? status : EFI_LOAD_ERROR;
+    status = read_file_bytes(file, phys, size, TRUE);
+    if (trace_files) loader_log("Installer copy: file->Close after Read, status", status);
+    EFI_STATUS closed = file->Close(file);
+    if (!EFI_ERROR(status)) status = closed;
+    if (EFI_ERROR(status)) {
+        g_bs->FreePages(phys, (size + 4095) / 4096 + 1);
+        return status;
+    }
     *phys_out = phys;
     *size_out = size;
     return EFI_SUCCESS;
@@ -346,14 +451,140 @@ static EFI_STATUS open_boot_file(CHAR16 *path, UINT64 mode, EFI_FILE_PROTOCOL **
     EFI_GUID fs_guid = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
     EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs;
     EFI_FILE_PROTOCOL *root;
+    BOOLEAN trace = trace_files && path == FILES_PATH;
+    if (trace) loader_log("Files: OpenProtocol(SimpleFS)", EFI_SUCCESS);
     EFI_STATUS status = g_bs->OpenProtocol(g_boot_device, &fs_guid, (VOID **)&fs,
                                            g_image_handle, NULL, EFI_OPEN_PROTOCOL_GET_PROTOCOL);
     if (EFI_ERROR(status)) return status;
+    if (trace) loader_log("Files: OpenVolume", EFI_SUCCESS);
     status = fs->OpenVolume(fs, &root);
     if (EFI_ERROR(status)) return status;
+    if (trace) loader_log("Files: root->Open", EFI_SUCCESS);
     status = root->Open(root, file, path, mode, 0);
+    if (trace) loader_log("Files: root->Close after Open, status", status);
     root->Close(root);
     return status;
+}
+
+/* A live image opts in by providing this file. Rewrite the padded trace at
+ * each checkpoint to discard any previous boot's tail. Close commits pending
+ * writes, so a later firmware call can hang without losing the last checkpoint. */
+static void hex64(char *out, UINT64 value)
+{
+    static const char digits[] = "0123456789ABCDEF";
+    for (int i = 0; i < 16; i++)
+        out[i] = digits[(value >> (60 - 4 * i)) & 0xF];
+}
+
+static void loader_log(const char *stage, EFI_STATUS status)
+{
+    static char trace[4096];
+    static UINTN preserved;
+    static UINTN used;
+    static BOOLEAN unavailable;
+    EFI_FILE_PROTOCOL *file;
+
+    if (unavailable || !g_boot_device)
+        return;
+    if (EFI_ERROR(open_boot_file(LOADER_LOG_PATH, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, &file))) {
+        unavailable = TRUE;
+        return;
+    }
+
+    /* Keep machine details and early stages, then retain recent operations. */
+    if (sizeof(trace) - used < 320) {
+        if (!preserved) {
+            preserved = 1536;
+            while (trace[preserved - 1] != '\n') preserved++;
+        }
+        UINTN keep = used - 1024;
+        while (trace[keep - 1] != '\n') keep++;
+        mem_copy(trace + preserved, trace + keep, used - keep);
+        used = preserved + used - keep;
+    }
+
+    while (*stage && used < sizeof(trace) - 24)
+        trace[used++] = *stage++;
+    if (EFI_ERROR(status)) {
+        const char *prefix = " 0x";
+        while (*prefix)
+            trace[used++] = *prefix++;
+        hex64(trace + used, status);
+        used += 16;
+    }
+    trace[used++] = '\r';
+    trace[used++] = '\n';
+    for (UINTN i = used; i < sizeof(trace); i++)
+        trace[i] = '\n';
+
+    UINTN bytes = sizeof(trace);
+    EFI_STATUS written = file->Write(file, &bytes, trace);
+    EFI_STATUS closed = file->Close(file);
+    unavailable = EFI_ERROR(written) || bytes != sizeof(trace) || EFI_ERROR(closed);
+}
+
+static void log_value(const char *label, UINT64 value)
+{
+    char line[96];
+    UINTN n = 0;
+    while (*label && n < sizeof(line) - 20) line[n++] = *label++;
+    line[n++] = ' ';
+    line[n++] = '0';
+    line[n++] = 'x';
+    hex64(line + n, value);
+    line[n + 16] = 0;
+    loader_log(line, EFI_SUCCESS);
+}
+
+static void log_firmware(void)
+{
+    char vendor[80] = "Firmware vendor: ";
+    const CHAR16 *name = g_st->FirmwareVendor;
+    UINTN n = sizeof("Firmware vendor: ") - 1;
+    while (name && *name && n < sizeof(vendor) - 1) {
+        vendor[n++] = *name >= 32 && *name <= 126 ? (char)*name : '?';
+        name++;
+    }
+    vendor[n] = 0;
+    loader_log(vendor, EFI_SUCCESS);
+    log_value("EFI system table revision", g_st->Revision);
+    log_value("Firmware revision", g_st->FirmwareRevision);
+    log_value("Configuration table count", g_st->NumberOfTableEntries);
+
+    UINT32 cpu, ebx, ecx, edx;
+    __asm__ volatile ("cpuid" : "=a"(cpu), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1), "c"(0));
+    log_value("CPUID signature", cpu);
+    log_value("CPUID feature ECX:EDX", ((UINT64)ecx << 32) | edx);
+    log_value("CPUID leaf 1 EBX", ebx);
+
+    static UINT8 map[32768] __attribute__((aligned(8)));
+    UINTN bytes = sizeof(map), key, stride;
+    UINT32 version;
+    loader_log("Getting diagnostic EFI memory map", EFI_SUCCESS);
+    EFI_STATUS status = g_bs->GetMemoryMap(&bytes, (EFI_MEMORY_DESCRIPTOR *)map, &key, &stride, &version);
+    if (EFI_ERROR(status)) {
+        loader_log("Diagnostic GetMemoryMap failed", status);
+        return;
+    }
+    if (bytes > sizeof(map) || stride < sizeof(EFI_MEMORY_DESCRIPTOR) || stride % 8) return;
+    UINT64 pages = 0;
+    for (UINTN i = 0; i + stride <= bytes; i += stride) {
+        const EFI_MEMORY_DESCRIPTOR *desc = (const EFI_MEMORY_DESCRIPTOR *)(map + i);
+        if (desc->type == EfiConventionalMemory) pages += desc->num_pages;
+    }
+    log_value("EFI conventional memory MiB", pages / 256);
+}
+
+static void log_file_call(const char *op, const char *path, EFI_STATUS status)
+{
+    if (!trace_files) return;
+    char line[BOOT_FILE_PATH_MAX + 48];
+    UINTN n = 0;
+    while (*op && n < 44) line[n++] = *op++;
+    line[n++] = ' ';
+    while (*path && n < sizeof(line) - 1) line[n++] = *path++;
+    line[n] = 0;
+    loader_log(line, status);
 }
 
 /* An empty file at @path on the boot volume (a mark) */
@@ -380,11 +611,13 @@ static void boot_file_delete(CHAR16 *path)
  * version 5), which installs \EFI\NOVA\Files\X at C:\X
  * ----------------------------------------------------------------------- */
 #define FILES_DEPTH 8
-static CHAR16 FILES_PATH[] = { '\\','E','F','I','\\','N','O','V','A','\\','F','i','l','e','s', 0 };
+static CHAR16 SKIP_FILES_PATH[] = { '\\','E','F','I','\\','N','O','V','A',
+                                   '\\','s','k','i','p','f','i','l','e','s', 0 };
 
 typedef struct {
     BootFile *table;
     UINT64    count, bytes;
+    UINTN     entries;
     BOOLEAN   full;
 } FileList;
 
@@ -392,46 +625,80 @@ typedef struct {
  * is @path (ASCII, @len characters, "" for the top) */
 static void list_files(EFI_FILE_PROTOCOL *dir, char *path, UINTN len, int depth, FileList *fl)
 {
-    UINT8 buf[sizeof(EFI_FILE_INFO) + 512 * sizeof(CHAR16)];
-    for (;;) {
+    UINT8 buf[sizeof(EFI_FILE_INFO) + 512 * sizeof(CHAR16)] __attribute__((aligned(8)));
+    const UINTN name_offset = offsetof(EFI_FILE_INFO, FileName);
+    while (fl->entries < 16384) {
+        path[len] = 0;
+        log_file_call("Directory Read", path, EFI_SUCCESS);
         UINTN size = sizeof(buf);
-        if (EFI_ERROR(dir->Read(dir, &size, buf)) || size == 0) return;
+        EFI_STATUS status = dir->Read(dir, &size, buf);
+        if (EFI_ERROR(status) || size == 0) {
+            log_file_call(EFI_ERROR(status) ? "Directory Read failed" : "Directory end", path, status);
+            return;
+        }
+        fl->entries++;
+        if (size < name_offset + sizeof(CHAR16) || size > sizeof(buf)) {
+            log_file_call("Invalid directory record length", path, EFI_LOAD_ERROR);
+            return;
+        }
         EFI_FILE_INFO *fi = (EFI_FILE_INFO *)buf;
         CHAR16 *name = fi->FileName;
-        if (name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0))) continue;
-        /* the name in ASCII after "\" (others are skipped: C:'s names here are ASCII) */
-        UINTN n = 0;
+        UINTN limit = (size - name_offset) / sizeof(CHAR16), n = 0;
         BOOLEAN ascii = TRUE;
-        while (name[n]) { if (name[n] < 0x20 || name[n] > 0x7E || name[n] == '\\') ascii = FALSE; n++; }
-        if (!ascii || len + 1 + n + 1 > BOOT_FILE_PATH_MAX) continue;
+        while (n < limit && name[n]) {
+            if (name[n] < 0x20 || name[n] > 0x7E || name[n] == '\\') ascii = FALSE;
+            n++;
+        }
+        if (!ascii || !n || n == limit || len + n + 2 > BOOT_FILE_PATH_MAX) continue;
+        if (name[0] == '.' && (n == 1 || (n == 2 && name[1] == '.'))) continue;
         path[len] = '\\';
         for (UINTN i = 0; i < n; i++) path[len + 1 + i] = (char)name[i];
         path[len + 1 + n] = 0;
-        BOOLEAN is_dir = (fi->Attribute & 0x10) != 0;            /* EFI_FILE_DIRECTORY */
+        BOOLEAN is_dir = (fi->Attribute & 0x10) != 0;
         if (is_dir && depth >= FILES_DEPTH) continue;
         if (!is_dir && fl->count >= BOOT_FILES_MAX) { fl->full = TRUE; continue; }
+
         EFI_FILE_PROTOCOL *f;
-        if (EFI_ERROR(dir->Open(dir, &f, name, EFI_FILE_MODE_READ, 0))) continue;
+        log_file_call("Entry Open", path, EFI_SUCCESS);
+        status = dir->Open(dir, &f, name, EFI_FILE_MODE_READ, 0);
+        if (EFI_ERROR(status)) {
+            log_file_call("Entry Open failed", path, status);
+            continue;
+        }
         if (is_dir) {
             list_files(f, path, len + 1 + n, depth + 1, fl);
+            path[len + 1 + n] = 0;
         } else {
-            UINT64 fsize = fi->FileSize, pages = (fsize + 4095) / 4096, phys = 0;
+            UINT64 fsize = fi->FileSize, pages = fsize / 4096 + (fsize % 4096 != 0), phys = 0;
             if (!pages) pages = 1;
-            UINTN got = (UINTN)fsize;
-            if (!EFI_ERROR(g_bs->AllocatePages(AllocateAnyPages, EfiLoaderData, pages, &phys))) {
-                if (!EFI_ERROR(f->Read(f, &got, (VOID *)(UINTN)phys)) && got == fsize) {
+            log_file_call("Entry AllocatePages", path, EFI_SUCCESS);
+            status = g_bs->AllocatePages(AllocateAnyPages, EfiLoaderData, pages, &phys);
+            if (!EFI_ERROR(status)) {
+                if (g_panel_width) {
+                    boot_screen_fill(g_panel_x + 16, g_panel_y + 68, g_panel_width - 32, 16, 0x00151515);
+                    boot_screen_text(g_panel_y + 68, path + len + 1, 1);
+                }
+                log_file_call("Entry Read", path, EFI_SUCCESS);
+                status = read_file_bytes(f, phys, fsize, FALSE);
+                if (!EFI_ERROR(status)) {
                     BootFile *b = &fl->table[fl->count++];
                     b->base = phys;
                     b->size = fsize;
                     mem_copy(b->path, path, len + 1 + n + 1);
                     fl->bytes += fsize;
                 } else {
+                    log_file_call("Entry Read failed", path, status);
                     g_bs->FreePages(phys, pages);
                 }
+            } else {
+                log_file_call("Entry AllocatePages failed", path, status);
             }
         }
-        f->Close(f);
+        log_file_call("Entry Close", path, EFI_SUCCESS);
+        status = f->Close(f);
+        if (EFI_ERROR(status)) log_file_call("Entry Close failed", path, status);
     }
+    fl->full = TRUE;
 }
 
 /* The files under \EFI\NOVA\Files: the table's physical address (0 when
@@ -440,17 +707,26 @@ static UINT64 load_files(UINT64 *count)
 {
     *count = 0;
     EFI_FILE_PROTOCOL *dir;
-    if (EFI_ERROR(open_boot_file(FILES_PATH, EFI_FILE_MODE_READ, &dir))) return 0;
+    EFI_STATUS status = open_boot_file(FILES_PATH, EFI_FILE_MODE_READ, &dir);
+    if (EFI_ERROR(status)) {
+        loader_log("Files: opening directory failed", status);
+        return 0;
+    }
     UINT64 table = 0, pages = (BOOT_FILES_MAX * sizeof(BootFile) + 4095) / 4096;
-    if (EFI_ERROR(g_bs->AllocatePages(AllocateAnyPages, EfiLoaderData, pages, &table))) {
+    loader_log("Files: allocating file table", EFI_SUCCESS);
+    status = g_bs->AllocatePages(AllocateAnyPages, EfiLoaderData, pages, &table);
+    if (EFI_ERROR(status)) {
+        loader_log("Files: file table allocation failed", status);
         dir->Close(dir);
         return 0;
     }
-    FileList fl = { (BootFile *)(UINTN)table, 0, 0, FALSE };
+    FileList fl = { .table = (BootFile *)(UINTN)table };
     char path[BOOT_FILE_PATH_MAX];
     path[0] = 0;
     list_files(dir, path, 0, 1, &fl);
+    loader_log("Files: closing directory", EFI_SUCCESS);
     dir->Close(dir);
+    log_value("Files loaded", fl.count);
     console_printf("Files beside the kernel: %u (%u KB)%s\r\n", fl.count, fl.bytes >> 10,
                    fl.full ? ", more than the most that fit" : "");
     if (!fl.count) { g_bs->FreePages(table, pages); return 0; }
@@ -592,6 +868,26 @@ static UINT64 find_rsdp(void)
     return 0;
 }
 
+static void log_smbios_string(const char *label, UINT8 index, const UINT8 *strings, const UINT8 *end)
+{
+    if (!index) return;
+    while (--index && strings < end && *strings) {
+        while (strings < end && *strings) strings++;
+        if (strings < end) strings++;
+    }
+    if (strings >= end || !*strings || index) return;
+
+    char line[96];
+    UINTN n = 0;
+    while (*label && n < sizeof(line) - 1) line[n++] = *label++;
+    while (strings < end && *strings && n < sizeof(line) - 1) {
+        UINT8 c = *strings++;
+        line[n++] = c >= 32 && c <= 126 ? (char)c : '?';
+    }
+    line[n] = 0;
+    loader_log(line, EFI_SUCCESS);
+}
+
 /* -----------------------------------------------------------------------
  * Copy the SMBIOS tables (SMBIOS 3.x entry point first, else 2.x) into
  * EfiLoaderData pages as Windows' RawSMBIOSData, for the kernel's
@@ -628,11 +924,20 @@ static void copy_smbios(UINT64 *base_out, UINT64 *size_out)
     UINT32 off = 0;
     while (off + 4 <= len) {
         UINT8 type = t[off], hl = t[off + 1];
-        if (hl < 4) break;
+        if (hl < 4 || off + hl > len) break;
         UINT32 k = off + hl;
         while (k + 1 < len && (t[k] || t[k + 1])) k++;  /* the strings, ended by two zeros */
         k += 2;
         if (k > len) break;
+        if (trace_files && type == 0 && hl >= 9) {
+            log_smbios_string("SMBIOS BIOS vendor: ", t[off + 4], t + off + hl, t + k);
+            log_smbios_string("SMBIOS BIOS version: ", t[off + 5], t + off + hl, t + k);
+        }
+        if (trace_files && type == 1 && hl >= 7) {
+            log_smbios_string("SMBIOS manufacturer: ", t[off + 4], t + off + hl, t + k);
+            log_smbios_string("SMBIOS product: ", t[off + 5], t + off + hl, t + k);
+            log_smbios_string("SMBIOS product version: ", t[off + 6], t + off + hl, t + k);
+        }
         off = k;
         if (type == 127) break;
     }
@@ -657,6 +962,7 @@ static BOOLEAN gop_linear(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop)
     for (UINT32 m = 0; m < gop->Mode->MaxMode; m++) {
         EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *info;
         UINTN info_size;
+        if (trace_files) log_value("GOP linear-mode probe: QueryMode index", m);
         if (EFI_ERROR(gop->QueryMode(gop, m, &info_size, &info))) continue;
         if (info->PixelFormat == PixelBlueGreenRedReserved8BitPerColor ||
             info->PixelFormat == PixelRedGreenBlueReserved8BitPerColor) return 1;
@@ -670,8 +976,10 @@ static void init_framebuffer(BootFramebuffer *fb)
     EFI_GRAPHICS_OUTPUT_PROTOCOL *gop;
     EFI_GUID                      gop_guid = EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
 
+    if (trace_files) loader_log("GOP: LocateProtocol", EFI_SUCCESS);
     status = g_bs->LocateProtocol(&gop_guid, NULL, (VOID **)&gop);
     if (EFI_ERROR(status)) {
+        if (trace_files) loader_log("GOP: LocateProtocol failed", status);
         console_printf("WARNING: No GOP found, framebuffer unavailable\r\n");
         return;
     }
@@ -681,6 +989,7 @@ static void init_framebuffer(BootFramebuffer *fb)
         EFI_LOCATE_HANDLE_BUFFER locate = (EFI_LOCATE_HANDLE_BUFFER)g_bs->LocateHandleBuffer2;
         EFI_HANDLE *handles = NULL;
         UINTN n = 0;
+        if (trace_files) loader_log("GOP: LocateHandleBuffer", EFI_SUCCESS);
         if (!EFI_ERROR(locate(ByProtocol, &gop_guid, NULL, &n, &handles))) {
             for (UINTN i = 0; i < n; i++) {
                 EFI_GRAPHICS_OUTPUT_PROTOCOL *g;
@@ -705,6 +1014,7 @@ static void init_framebuffer(BootFramebuffer *fb)
     for (UINT32 m = 0; m < gop->Mode->MaxMode; m++) {
         EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *info;
         UINTN info_size;
+        if (trace_files) log_value("GOP mode selection: QueryMode index", m);
         status = gop->QueryMode(gop, m, &info_size, &info);
         if (EFI_ERROR(status)) continue;
 
@@ -719,12 +1029,17 @@ static void init_framebuffer(BootFramebuffer *fb)
     }
 
     if (best_mode != gop->Mode->Mode) {
+        if (trace_files) log_value("GOP: SetMode index", best_mode);
         status = gop->SetMode(gop, best_mode);
         if (EFI_ERROR(status)) {
+            if (trace_files) loader_log("GOP: SetMode failed", status);
             console_printf("WARNING: GOP SetMode failed: %x\r\n", (UINT64)status);
         }
     }
 
+    if (gop->Mode->Info->PixelFormat != PixelBlueGreenRedReserved8BitPerColor &&
+        gop->Mode->Info->PixelFormat != PixelRedGreenBlueReserved8BitPerColor)
+        return;
     fb->base                = gop->Mode->FrameBufferBase;
     fb->size                = gop->Mode->FrameBufferSize;
     fb->width               = gop->Mode->Info->HorizontalResolution;
@@ -756,23 +1071,48 @@ static EFI_STATUS exit_boot_services_and_get_map(
     UINT8     *map_buf = NULL;
 
     /* First call to get required buffer size. */
+    loader_log("Handoff: probing EFI memory map size", EFI_SUCCESS);
     status = g_bs->GetMemoryMap(&map_size, NULL, &map_key, &desc_size, &desc_version);
-    /* Expected EFI_BUFFER_TOO_SMALL, or success with size=0 */
+    if (status != EFI_BUFFER_TOO_SMALL) {
+        loader_log("Handoff: unexpected memory map probe status", status);
+        return EFI_ERROR(status) ? status : EFI_LOAD_ERROR;
+    }
+    if (desc_size < sizeof(EFI_MEMORY_DESCRIPTOR) || map_size > UINTPTR_MAX - 4095 ||
+        desc_size > (UINTPTR_MAX - 4095 - map_size) / 16) {
+        loader_log("Handoff: invalid memory descriptor size", EFI_LOAD_ERROR);
+        return EFI_LOAD_ERROR;
+    }
     map_size += desc_size * 16;   /* Add slack for the allocation below */
 
     /* Allocate the buffer — this changes the map key! */
     UINT64 map_phys = 0;
     UINTN  map_pages = (map_size + 4095) / 4096;
+    log_value("Handoff: allocating EFI memory map pages", map_pages);
     status = g_bs->AllocatePages(AllocateAnyPages, EfiLoaderData, map_pages, &map_phys);
-    if (EFI_ERROR(status)) return status;
+    if (EFI_ERROR(status)) {
+        loader_log("Handoff: memory map allocation failed", status);
+        return status;
+    }
     map_buf = (UINT8 *)(UINTN)map_phys;
+
+    /* Writing a log can change the memory map. After the first exit attempt
+     * firmware may be partially shut down, so do no more file I/O. */
+    loader_log("Handoff: final GetMemoryMap then ExitBootServices", EFI_SUCCESS);
 
     /* Retry loop: GetMemoryMap then ExitBootServices must use the same key. */
     for (int attempt = 0; attempt < 3; attempt++) {
         UINTN cur_map_size = map_pages * 4096;
         status = g_bs->GetMemoryMap(&cur_map_size, (EFI_MEMORY_DESCRIPTOR *)map_buf,
                                     &map_key, &desc_size, &desc_version);
-        if (EFI_ERROR(status)) return status;
+        if (EFI_ERROR(status)) {
+            if (attempt == 0) loader_log("Handoff: final GetMemoryMap failed", status);
+            return status;
+        }
+        if (desc_size < sizeof(EFI_MEMORY_DESCRIPTOR) ||
+            cur_map_size > map_pages * 4096 || cur_map_size % desc_size) {
+            if (attempt == 0) loader_log("Handoff: invalid final memory map", EFI_LOAD_ERROR);
+            return EFI_LOAD_ERROR;
+        }
 
         status = g_bs->ExitBootServices(g_image_handle, map_key);
         if (!EFI_ERROR(status)) {
@@ -873,21 +1213,28 @@ EFI_STATUS __attribute__((ms_abi)) efi_main(
     g_st           = SystemTable;
     g_bs           = SystemTable->BootServices;
 
-    console_init(SystemTable->ConOut);
-    console_printf("\r\nNovaOS Bootloader v0.1\r\n");
-    console_printf("UEFI firmware: %S rev %u.%u\r\n",
-                   SystemTable->FirmwareVendor,
-                   (UINT64)(SystemTable->FirmwareRevision >> 16),
-                   (UINT64)(SystemTable->FirmwareRevision & 0xFFFF));
-
-    /* 1. Load the kernel ELF: on an installed disk, maybe an update's
-     *    (choose_kernel) ------------------------------------------------- */
     EFI_GUID li_guid0 = EFI_LOADED_IMAGE_PROTOCOL_GUID;
     EFI_LOADED_IMAGE_PROTOCOL *self;
     if (!EFI_ERROR(g_bs->OpenProtocol(ImageHandle, &li_guid0, (VOID **)&self, ImageHandle, NULL,
                                       EFI_OPEN_PROTOCOL_GET_PROTOCOL)))
         g_boot_device = self->DeviceHandle;
+    loader_log("NovaOS Bootloader v" BOOTLOADER_VERSION " | efi_main entered", EFI_SUCCESS);
+    console_init(SystemTable->ConOut);
+    console_printf("\r\nNovaOS Bootloader v" BOOTLOADER_VERSION "\r\n");
+    console_printf("UEFI firmware: %S rev %u.%u\r\n",
+                   SystemTable->FirmwareVendor,
+                   (UINT64)(SystemTable->FirmwareRevision >> 16),
+                   (UINT64)(SystemTable->FirmwareRevision & 0xFFFF));
+    loader_log("UEFI console ready", EFI_SUCCESS);
+
+    /* 1. Load the kernel ELF: on an installed disk, maybe an update's
+     *    (choose_kernel) ------------------------------------------------- */
     BOOLEAN live = booted_from_cd() || boot_file_exists(BOOTLOG_PATH);
+    trace_files = live && boot_file_exists(TRACE_FILES_PATH);
+    if (trace_files) {
+        loader_log("Detailed UEFI diagnostics enabled", EFI_SUCCESS);
+        log_firmware();
+    }
     if (!live)
         boot_menu(ImageHandle, SystemTable, g_boot_device);   /* (Windows beside NovaOS) */
     CHAR16 *kernel_path = KERNEL_PATH;
@@ -902,17 +1249,37 @@ EFI_STATUS __attribute__((ms_abi)) efi_main(
         update_flags = choose_kernel(&kernel_path);
     }
     update_flags |= recovery_flags;
+
+    BootFramebuffer fb;
+    mem_zero(&fb, sizeof(fb));
+    loader_log("Initializing GOP framebuffer", EFI_SUCCESS);
+    init_framebuffer(&fb);
+    loader_log(fb.base ? "GOP framebuffer ready" : "No usable GOP framebuffer", EFI_SUCCESS);
+    boot_screen_begin(&fb);
+    if (trace_files) {
+        log_value("GOP width:height", ((UINT64)fb.width << 32) | fb.height);
+        log_value("GOP pitch in pixels", fb.pixels_per_scanline);
+        log_value("GOP framebuffer base", fb.base);
+    }
+
     EFI_FILE_PROTOCOL *kernel_file;
     UINTN              kernel_file_size;
+    loader_log("Opening kernel file", EFI_SUCCESS);
+    boot_screen_stage("Opening kernel");
     EFI_STATUS status = open_kernel_file(kernel_path, &kernel_file, &kernel_file_size);
     CHECK(status, "open_kernel_file");
 
     UINT64 kernel_entry, kernel_phys, kernel_virt, kernel_size;
+    loader_log("Loading kernel ELF", EFI_SUCCESS);
+    boot_screen_stage("Loading kernel");
+    boot_screen_progress(0);
     status = elf_load(kernel_file, kernel_file_size,
                       &kernel_entry, &kernel_phys, &kernel_virt, &kernel_size,
-                      g_bs);
+                      g_bs, trace_files ? log_value : NULL, boot_screen_progress);
     CHECK(status, "elf_load");
-    kernel_file->Close(kernel_file);
+    loader_log("Kernel ELF loaded: closing kernel file", EFI_SUCCESS);
+    status = kernel_file->Close(kernel_file);
+    if (EFI_ERROR(status)) loader_log("Closing kernel file failed", status);
 
     /* elf_load() already returns the kernel's VIRTUAL entry point (e_entry
      * is a VMA, adjusted for any relocation).  Adding kernel_virt again
@@ -921,23 +1288,29 @@ EFI_STATUS __attribute__((ms_abi)) efi_main(
     console_printf("Kernel: phys=0x%x virt=0x%x entry_virt=0x%x size=0x%x\r\n",
                    kernel_phys, kernel_virt, kernel_virt_entry, kernel_size);
 
-    /* 2. Set up framebuffer ------------------------------------------ */
-    BootFramebuffer fb;
-    mem_zero(&fb, sizeof(fb));
-    init_framebuffer(&fb);
-
     /* 2b. Installation media (the ISO, on a CD or written to a USB
      *     stick): hand the boot files to the kernel so its installer can
      *     copy them to a disk ------------------------------------------- */
     UINT64 boot_flags = update_flags, media_kernel = 0, media_kernel_size = 0, media_loader = 0, media_loader_size = 0;
     if (live) {
+        loader_log("Reading installation media files", EFI_SUCCESS);
+        boot_screen_stage("Reading installation copy of kernel");
+        boot_screen_progress(0);
         boot_flags |= BOOT_FLAG_LIVE_MEDIA;
         if (booted_from_usb()) {
             boot_flags |= BOOT_FLAG_LIVE_USB;
             console_printf("Booted from a USB stick\r\n");
         }
-        if (EFI_ERROR(read_boot_file(KERNEL_PATH, &media_kernel, &media_kernel_size)) ||
-            EFI_ERROR(read_boot_file(LOADER_PATH, &media_loader, &media_loader_size))) {
+        status = read_boot_file(KERNEL_PATH, &media_kernel, &media_kernel_size);
+        if (!EFI_ERROR(status)) {
+            loader_log("Reading installation copy of bootloader", EFI_SUCCESS);
+            boot_screen_stage("Reading installation copy of bootloader");
+            status = read_boot_file(LOADER_PATH, &media_loader, &media_loader_size);
+        }
+        if (EFI_ERROR(status)) {
+            loader_log("Reading installation files failed", status);
+            if (media_kernel)
+                g_bs->FreePages(media_kernel, (media_kernel_size + 4095) / 4096 + 1);
             console_printf("WARNING: could not read the installation files\r\n");
             media_kernel = media_kernel_size = media_loader = media_loader_size = 0;
         } else {
@@ -948,22 +1321,42 @@ EFI_STATUS __attribute__((ms_abi)) efi_main(
     else {
         boot_flags |= ensure_boot_entry();   /* an installed disk */
     }
-    UINT64 files_count, files = load_files(&files_count);
-
-    /* 3. Find ACPI RSDP ----------------------------------------------- */
+    boot_screen_stage("Reading firmware tables");
+    loader_log("Finding ACPI RSDP", EFI_SUCCESS);
     UINT64 rsdp = find_rsdp();
     console_printf("RSDP physical: 0x%x\r\n", rsdp);
     UINT64 smbios = 0, smbios_size = 0;
+    loader_log("Reading SMBIOS tables", EFI_SUCCESS);
     copy_smbios(&smbios, &smbios_size);
+    if (trace_files) {
+        log_value("ACPI RSDP", rsdp);
+        log_value("SMBIOS size", smbios_size);
+    }
+
+    UINT64 files_count = 0, files = 0;
+    /* A live diagnostic image can bypass this firmware directory access. */
+    if (live && boot_file_exists(SKIP_FILES_PATH)) {
+        loader_log("Skipping optional files (skipfiles marker)", EFI_SUCCESS);
+    } else {
+        loader_log("Loading files from the boot volume", EFI_SUCCESS);
+        boot_screen_stage("Loading themes and other optional files");
+        files = load_files(&files_count);
+    }
 
     /* 4. Build page tables -------------------------------------------- */
     UINT64 new_cr3 = 0;
-    status = paging_build(kernel_phys, kernel_virt, kernel_size, &new_cr3, g_bs);
+    BOOLEAN use_1gb_pages = paging_supports_1gb();
+    boot_screen_stage("Preparing kernel memory");
+    loader_log(use_1gb_pages ? "Building page tables: 1 GiB bulk mappings"
+                             : "Building page tables: 2 MiB bulk mappings", EFI_SUCCESS);
+    status = paging_build(kernel_phys, kernel_virt, kernel_size, &new_cr3, use_1gb_pages, g_bs);
     CHECK(status, "paging_build");
+    if (trace_files) log_value("Page tables ready, CR3 physical address", new_cr3);
 
     /* 5. Allocate boot stack (16 KiB) --------------------------------- */
     UINT64 stack_pages   = 4;  /* 16 KiB */
     UINT64 stack_phys    = 0;
+    loader_log("Handoff: allocating kernel stack", EFI_SUCCESS);
     status = g_bs->AllocatePages(AllocateAnyPages, EfiLoaderData,
                                  stack_pages, &stack_phys);
     CHECK(status, "AllocatePages(stack)");
@@ -972,6 +1365,7 @@ EFI_STATUS __attribute__((ms_abi)) efi_main(
 
     /* 6. Allocate BootInfo struct ------------------------------------- */
     UINT64 boot_info_phys = 0;
+    loader_log("Handoff: allocating BootInfo", EFI_SUCCESS);
     status = g_bs->AllocatePages(AllocateAnyPages, EfiLoaderData, 1, &boot_info_phys);
     CHECK(status, "AllocatePages(BootInfo)");
     BootInfo *bi = (BootInfo *)(UINTN)boot_info_phys;
@@ -980,8 +1374,14 @@ EFI_STATUS __attribute__((ms_abi)) efi_main(
     /* 7. Exit boot services and get memory map ----------------------- */
     BootMemDescriptor *mem_map   = NULL;
     UINT32             map_count = 0;
+    boot_screen_stage("Leaving EFI boot services");
     status = exit_boot_services_and_get_map(&mem_map, &map_count);
+    if (EFI_ERROR(status)) {
+        boot_screen_stage("Could not leave EFI boot services");
+        halt();  /* Firmware may have partially shut down. */
+    }
     /* After this point: NO UEFI calls! */
+    boot_screen_stage("Starting kernel");
 
     /* 8. Fill BootInfo ------------------------------------------------ */
     bi->magic               = BOOT_MAGIC;

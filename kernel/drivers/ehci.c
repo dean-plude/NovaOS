@@ -32,7 +32,8 @@
  * port such a device goes to the companion controller, which streams).
  *
  * Polled: the controller's interrupts stay off; poll() looks at the
- * interrupt qTDs every tick, and a waited-for transfer is spun on.
+ * interrupt qTDs every tick. Synchronous interrupt reads sleep between
+ * checks once scheduling is available.
  */
 
 #include "usb_hc.h"
@@ -40,6 +41,7 @@
 #include "../mm/vmm.h"
 #include "../lib/string.h"
 #include "../ke/printf.h"
+#include "../ke/scheduler.h"
 #include "../arch/x86_64/cpu.h"
 #include "../arch/x86_64/apic.h"
 
@@ -440,7 +442,14 @@ static int ehci_bulk(UsbHc *hc, UsbPipe *p, UINT32 len, UINT32 timeout_ms, bool 
             queue_cancel(e, eq, n);
             return p->dev->gone ? -1 : USB_TIMED_OUT;
         }
-        pause_cpu();
+        /* Idle interrupt endpoints NAK until input arrives. UsbBulkPoll
+         * holds the pipe busy and keeps the device alive across the sleep. */
+        if (eq->periodic && p->in && interrupts_enabled() && sched_current()) {
+            UINT64 next = UsbDeadline(1);
+            sched_sleep_until_tsc(NULL, next < until ? next : until);
+        } else {
+            pause_cpu();
+        }
     }
 }
 

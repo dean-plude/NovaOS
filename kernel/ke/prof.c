@@ -11,6 +11,7 @@
 #include "printf.h"
 #include "../lib/string.h"
 #include "scheduler.h"
+#include "kpcr.h"
 
 #define PROF_MAX 32768
 enum { P_USER = 1, P_LOCKWAIT, P_IDLE };
@@ -20,6 +21,10 @@ static UINT64 g_from, g_to;                 /* the window (ticks; g_to 0: open-e
 static bool in_window(void);
 static volatile UINT32 g_n;
 static UINT64 g_rip[PROF_MAX], g_caller[PROF_MAX];
+static UINT8 g_sample_cpu[PROF_MAX];
+typedef struct { UINT64 idle, user, total; } CpuTimes;
+static CpuTimes g_cpu_start[MAX_CPUS];
+static bool g_cpu_times_valid;
 #define PROF_CALLS 0x400                    /* system calls, then 0x300 + interrupt vectors */
 static UINT32 g_calls[PROF_CALLS];
 static UINT32 g_frames, g_whole, g_spoiled, g_slow;           /* the desktop's frames (ProfFrame) */
@@ -45,6 +50,12 @@ void ProfStart(UINT64 delay, UINT64 len)
     g_n = 0;
     g_from = sched_ticks() + delay;
     g_to = len ? g_from + len : 0;
+    g_cpu_times_valid = delay == 0;
+    if (g_cpu_times_valid)
+        for (UINT32 cpu = 0; cpu < MAX_CPUS; ++cpu) {
+            CpuTimes *t = &g_cpu_start[cpu];
+            sched_cpu_times(cpu, &t->idle, &t->user, &t->total);
+        }
     memset(g_calls, 0, sizeof(g_calls));
     g_frames = g_whole = g_spoiled = g_slow = 0;
     __atomic_store_n(&g_scene_frames, 0, __ATOMIC_RELAXED);
@@ -109,6 +120,7 @@ void ProfSample(UINT64 rip, UINT64 rbp, bool user, bool lock_wait, bool idle)
     else if (rbp >= UINT64_C(0xFFFF800000000000) && !(rbp & 7))
         caller = ((const UINT64 *)(uintptr_t)rbp)[1];       /* the return address of the frame */
     g_caller[i] = caller;
+    g_sample_cpu[i] = (UINT8)KiGetCurrentKpcr()->CpuNumber;
     g_rip[i] = rip;
 }
 
@@ -153,12 +165,21 @@ void ProfReport(void (*out)(void *ctx, const char *line), void *ctx)
     UINT32 n = g_n < PROF_MAX ? g_n : PROF_MAX;
     char line[160];
     if (!n) { out(ctx, "No samples (profile on first)."); return; }
+    CpuTimes times[MAX_CPUS];
+    if (g_cpu_times_valid)
+        for (UINT32 cpu = 0; cpu < MAX_CPUS; ++cpu) {
+            CpuTimes *t = &times[cpu];
+            sched_cpu_times(cpu, &t->idle, &t->user, &t->total);
+        }
     static Row fn[512], pair[1024];
     static Addr uaddr[256];
     int nu = 0;
     int nf = 0, np = 0;
     UINT32 user = 0, wait = 0, idle = 0;
+    UINT32 cpu_samples[MAX_CPUS] = {0}, cpu_idle[MAX_CPUS] = {0}, cpu_wait[MAX_CPUS] = {0};
     for (UINT32 i = 0; i < n; i++) {
+        UINT8 cpu = g_sample_cpu[i];
+        cpu_samples[cpu]++;
         if (g_rip[i] == P_USER) {                           /* by 64-byte line of program code */
             user++;
             nu = add_addr(uaddr, nu, 256, g_caller[i] & ~UINT64_C(63));
@@ -166,12 +187,13 @@ void ProfReport(void (*out)(void *ctx, const char *line), void *ctx)
         }
         if (g_rip[i] == P_LOCKWAIT) {
             wait++;
+            cpu_wait[cpu]++;
             UINT64 off;
             const char *b = g_caller[i] ? KsymLookup(g_caller[i], &off) : NULL;
             np = add_row(pair, np, 1024, "(kernel lock)", b ? b : "?");
             continue;
         }
-        if (g_rip[i] == P_IDLE) { idle++; continue; }
+        if (g_rip[i] == P_IDLE) { idle++; cpu_idle[cpu]++; continue; }
         UINT64 off;
         const char *a = KsymLookup(g_rip[i], &off), *b = g_caller[i] ? KsymLookup(g_caller[i], &off) : NULL;
         if (!a) a = "?";
@@ -183,6 +205,20 @@ void ProfReport(void (*out)(void *ctx, const char *line), void *ctx)
               n, user * 100 / n, (n - user - wait - idle) * 100 / n, wait * 100 / n, idle * 100 / n);
     kprintf("[PROF] %s\n", line);
     out(ctx, line);
+    if (g_cpu_times_valid)
+        for (UINT32 cpu = 0; cpu < MAX_CPUS; ++cpu) {
+            const CpuTimes *a = &g_cpu_start[cpu], *b = &times[cpu];
+            if (!a->total || b->total <= a->total || b->idle < a->idle || b->user < a->user) continue;
+            UINT64 elapsed = b->total - a->total, stopped = b->idle - a->idle, program = b->user - a->user;
+            if (stopped > elapsed || program > elapsed - stopped) continue;
+            ksnprintf(line, sizeof(line),
+                      "CPU %u: busy %llu.%llu%%, system %llu.%llu%%; %u samples (%u idle, %u kernel lock)",
+                      cpu, (elapsed - stopped) * 100 / elapsed, (elapsed - stopped) * 1000 / elapsed % 10,
+                      (elapsed - stopped - program) * 100 / elapsed, (elapsed - stopped - program) * 1000 / elapsed % 10,
+                      cpu_samples[cpu], cpu_idle[cpu], cpu_wait[cpu]);
+            kprintf("[PROF] %s\n", line);
+            out(ctx, line);
+        }
     UINT64 tick = sched_tick_tsc(1) - sched_tick_tsc(0);
     if (g_frames && tick) {
         ksnprintf(line, sizeof(line), "Desktop: %u frames (%u of the whole screen, %u of them after trying a part), %llu ms drawing, %u over 100 ms, longest %llu ms",

@@ -211,6 +211,25 @@ static BOOL stage_file(const WCHAR *key, const WCHAR *value, void *ctx)
     return copy_one(st, from, sub, file);
 }
 
+static BOOL stage_common_file(const WCHAR *key, const WCHAR *value, void *ctx)
+{
+    Stage *st = ctx;
+    WCHAR section[64], entry[512];
+    if (*key) {
+        decorated(section, L"SourceDisksFiles", arch());
+        if (inf_get(st->inf, section, key, entry, 512)) return TRUE;
+
+        /* Some combined INFs repeat the older x86 kernel binary verbatim in
+         * the generic section. Its catalog belongs to the other architecture. */
+        int n = lstrlenW(key);
+        if (n > 4 && !lstrcmpiW(key + n - 4, L".sys")) {
+            decorated(section, L"SourceDisksFiles", machine64() ? L"x86" : L"amd64");
+            if (inf_get(st->inf, section, key, entry, 512) && !lstrcmpiW(value, entry)) return TRUE;
+        }
+    }
+    return stage_file(key, value, ctx);
+}
+
 /* Copy the package beside @inf_path into the store folder @dst */
 static BOOL stage(const Inf *inf, const WCHAR *dst)
 {
@@ -227,7 +246,7 @@ static BOOL stage(const Inf *inf, const WCHAR *dst)
         join(from, st.src, cat);
         if (!copy_one(&st, from, L"", cat)) { SetLastError(st.err); return FALSE; }
     }
-    inf_lines(inf, L"SourceDisksFiles", stage_file, &st);
+    inf_lines(inf, L"SourceDisksFiles", stage_common_file, &st);
     decorated(key, L"SourceDisksFiles", arch());
     if (!st.err) inf_lines(inf, key, stage_file, &st);
     if (st.err) { SetLastError(st.err); return FALSE; }

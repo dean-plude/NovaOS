@@ -116,6 +116,7 @@ void       UmHold(UmProcess *p);
 void       UmUnhold(UmProcess *p);
 
 UINT32      UmPid(const UmProcess *p);
+UINT32      UmPowerInformation(UINT32 level, void *target, UINT32 cap, bool user);
 
 /* The image cache (um.c): the modules whose pages are kept for the next
  * process that loads them, their size, and the loads that took them */

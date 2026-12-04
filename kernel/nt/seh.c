@@ -30,6 +30,7 @@
 #include "../ldr/ldr.h"
 #include "../ke/printf.h"
 #include "../ke/irql.h"
+#include "../ke/probe.h"
 #include "../ke/smp.h"
 #include "../lib/string.h"
 #include "../arch/x86_64/idt.h"
@@ -534,7 +535,10 @@ NT_API void nt_ProbeForRead(const void *addr, UINT64 len, UINT64 align)
 NT_API void nt_ProbeForWrite(void *addr, UINT64 len, UINT64 align)
 {
     UINT64 a = (UINT64)(uintptr_t)addr;
-    if (!len) return;
-    if (align && (a & (align - 1))) { SehContext ctx; SEH_CAPTURE_CALLER(ctx); raise_from(&ctx, NT_STATUS_DATATYPE_MISALIGNMENT, 0, NULL); }
-    if (a + len < a || a + len > USER_LIMIT) { SehContext ctx; SEH_CAPTURE_CALLER(ctx); UINT64 p[2] = { 1, a }; raise_from(&ctx, NT_STATUS_ACCESS_VIOLATION, 2, p); }
+    NT_STATUS st = ProbeForWrite(addr, len, (UINT32)align);
+    if (NT_SUCCESS_(st)) return;
+    SehContext ctx;
+    SEH_CAPTURE_CALLER(ctx);
+    UINT64 p[2] = { 1, a };
+    raise_from(&ctx, st, st == NT_STATUS_ACCESS_VIOLATION ? 2 : 0, p);
 }

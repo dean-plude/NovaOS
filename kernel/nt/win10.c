@@ -136,9 +136,6 @@ NT_API UINT8 nt_KeSetCoalescableTimer(NT_KTIMER *t, INT64 due, UINT32 period_ms,
     return nt_KeSetTimerEx(t, due, (int)period_ms, dpc);
 }
 
-/* (NovaOS delivers no kernel APCs; a thread at APC_LEVEL or above has them off) */
-NT_API UINT8 nt_KeAreApcsDisabled(void) { return KeIrql() >= APC_LEVEL; }
-
 NT_API UINT32 nt_KeGetRecommendedSharedDataAlignment(void) { return 64; }    /* the cache line */
 
 NT_API UINT32 nt_KeQueryMaximumProcessorCountEx(UINT16 group) { return nt_KeQueryActiveProcessorCountEx(group); }

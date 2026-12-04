@@ -259,6 +259,8 @@ set(KERNEL_C_SOURCES
     nt/kbdhid.c
     nt/intr.c
     nt/io.c
+    nt/apc.c
+    nt/cm.c
     nt/ke.c
     nt/ldr.c
     nt/mm.c

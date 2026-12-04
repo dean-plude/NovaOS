@@ -56,6 +56,8 @@
 #include "bthport.h"
 #include "../ldr/ldr.h"
 #include "../ke/printf.h"
+#include "../ke/irql.h"
+#include "../ke/scheduler.h"
 #include "../fs/recovery.h"
 #include "../lib/string.h"
 #include "../mm/vmm.h"
@@ -361,9 +363,13 @@ static NTSTATUS map_image(const char *path, const char *image, Mapped *m)
 {
     FsLock();
     RamNode *f = RamfsResolve(NULL, path);
-    if (f && !f->dir) RamfsPin(f);
+    bool is_file = f && !f->dir;
+    if (is_file) {
+        RamfsPin(f);
+    }
+    bool loaded = is_file && RamfsLoaded(f);
     FsUnlock();
-    if (!f || f->dir) {
+    if (!is_file) {
         kprintf("[NT] %s: no driver file %s\n", image, path);
         return STATUS_OBJECT_NAME_NOT_FOUND;
     }
@@ -372,6 +378,11 @@ static NTSTATUS map_image(const char *path, const char *image, Mapped *m)
     UINT8 *img = NULL;
     int nslots = 0, slot = -1;
     CiResult signer;
+    if (!loaded) {
+        kprintf("[NT] %s: driver file could not be read from %s\n", image, path);
+        st = (NTSTATUS)0xC0000185u;               /* STATUS_IO_DEVICE_ERROR */
+        goto out;
+    }
     st = CiValidateImage(image, (const UINT8 *)f->data, f->data ? f->size : 0, g_test_signing, &signer);
     if (!NT_SUCCESS(st)) goto out;
     st = STATUS_INVALID_IMAGE_FORMAT;
@@ -489,10 +500,13 @@ static NtDriver *new_driver(const char *service, const char *image, const char *
 
 static void free_driver(NtDriver *drv)
 {
+    NtPsForgetDriver(drv);
+    NtCmForgetDriver(drv);
     if (drv->obj) {
         NtIoFreeDriverExtensions(drv->obj);
         kfree(drv->obj->DriverName.Buffer);
     }
+    kfree(drv->fs_filter_callbacks);
     kfree(drv->obj);
     kfree(drv->reg_path.Buffer);
     kfree(drv->ext.ServiceKeyName.Buffer);
@@ -531,6 +545,7 @@ static NtDriver *load_export_driver(const char *image)
         free_driver(drv);
         return NULL;
     }
+    NtPsNotifyImage(path, 0, m.base, m.size, true);
     drv->started = true;
     drv->next = g_drivers;
     g_drivers = drv;
@@ -582,6 +597,7 @@ static NTSTATUS drv_load(const char *service)
         image_path(service, path, sizeof(path));
         for (const char *c = path; *c; c++) if (*c == '\\') image = c + 1;
         if (find_image(image)) return ST_IMAGE_ALREADY_LOADED;      /* (loaded as an export driver) */
+        kprintf("[NT] %s: opening and mapping the driver for %s\n", image, service);
         st = map_image(path, image, &m);
         if (!NT_SUCCESS(st)) return st;
     }
@@ -608,6 +624,7 @@ static NTSTATUS drv_load(const char *service)
     NtIoAddDriver(drv);                            /* (fills MajorFunction with the default) */
 
     loading_push(drv);
+    if (!builtin) kprintf("[NT] %s: entering DriverEntry\n", image);
     st = obj->DriverInit(obj, &drv->reg_path);
     loading_pop();
     if (builtin) kprintf("[NT] %s (built in, service %s): DriverEntry returned 0x%08x\n", image, service, (UINT32)st);
@@ -622,6 +639,7 @@ static NTSTATUS drv_load(const char *service)
         return st;
     }
     for (NT_DEVICE_OBJECT *d = obj->DeviceObject; d; d = d->NextDevice) d->Flags &= ~NT_DO_DEVICE_INITIALIZING;
+    if (!builtin) NtPsNotifyImage(path, 0, m.base, m.size, true);
     drv->started = true;
     drv->next = g_drivers;
     g_drivers = drv;
@@ -672,20 +690,27 @@ static void unload(NtDriver *drv)
 NTSTATUS NtDrvUnload(const char *service)
 {
     NtDriver *drv = find(service);
-    if (!drv || drv->unload_pending) return STATUS_OBJECT_NAME_NOT_FOUND;
+    if (!drv) return STATUS_OBJECT_NAME_NOT_FOUND;
     if (drv->dll || !drv->obj->DriverUnload) return ST_DRIVER_UNLOAD_FAILED;
-    if (drv->opens) {
-        drv->unload_pending = true;
-        kprintf("[NT] %s: unloads when its %d open file%s close\n", drv->image, drv->opens, drv->opens == 1 ? "" : "s");
+    char image[sizeof(drv->image)];
+    memcpy(image, drv->image, sizeof(image));
+    int refs = NtIoBeginDriverUnload(drv);
+    if (refs < 0) return STATUS_OBJECT_NAME_NOT_FOUND;
+    if (refs) {
+        kprintf("[NT] %s: unload deferred until %d I/O reference(s) are released\n", image, refs);
         return STATUS_SUCCESS;
     }
     unload(drv);
     return STATUS_SUCCESS;
 }
 
+static void unload_thread(void *arg) { unload(arg); }
+
 void NtDrvLastClose(NtDriver *drv)
 {
-    if (drv->unload_pending) unload(drv);
+    if (KeIrql() == PASSIVE_LEVEL) unload(drv);
+    else if (!sched_create_thread("nt-unload", unload_thread, drv, PRIO_SERVICE))
+        kprintf("[NT] %s: could not schedule its pending unload\n", drv->image);
 }
 
 int NtDrvModules(UINT64 *base, UINT32 *size, char (*path)[260], int max)

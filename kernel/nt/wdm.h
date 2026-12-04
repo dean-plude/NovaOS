@@ -711,12 +711,19 @@ typedef struct _NT_SLIST_ENTRY { struct _NT_SLIST_ENTRY *Next; } NT_SLIST_ENTRY;
 
 /* ERESOURCE: a reader/writer lock.  NovaOS keeps the owner, the recursion
  * and reader counts and one wait event; the rest is Windows' padding. */
+typedef struct _NT_RESOURCE_READER {
+    void *thread;
+    unsigned int count;
+} NT_RESOURCE_READER;
+
 typedef struct _NT_ERESOURCE {
     void      *OwnerThread;        /* the exclusive owner, or NULL */
     int        ExclusiveCount;     /* its recursion */
     int        SharedCount;        /* readers holding it */
     NT_KEVENT  Event;              /* waiters wait here */
-    unsigned char Reserved[0x68 - 0x28];
+    NT_RESOURCE_READER Readers[3];
+    struct NtResourceReaderLink *MoreReaders;
+    unsigned char Reserved[8];
 } NT_ERESOURCE;
 
 /* (N)PAGED_LOOKASIDE_LIST: a free list of fixed-size blocks, laid out as

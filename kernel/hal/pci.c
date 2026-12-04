@@ -124,6 +124,26 @@ void PciWrite16(UINT8 bus, UINT8 dev, UINT8 func, UINT8 off, UINT16 val)
     PciWrite32(bus, dev, func, off, v);
 }
 
+UINT32 PciConfigTransfer(UINT8 bus, UINT8 dev, UINT8 func, bool write, UINT8 *buf,
+                         UINT32 off, UINT32 len)
+{
+    if (!buf || off >= 256) return 0;
+    if (len > 256 - off) len = 256 - off;
+    for (UINT32 i = 0; i < len; i++) {
+        UINT8 addr = (UINT8)(off + i);
+        if (write) {
+            /* Byte enables avoid writing back adjacent status bits. */
+            IrqState s = spin_lock_irqsave(&g_cfg_lock);
+            outl(PCI_ADDR, cfg_addr(bus, dev, func, addr));
+            outb(PCI_DATA + (addr & 3), buf[i]);
+            spin_unlock_irqrestore(&g_cfg_lock, s);
+        } else {
+            buf[i] = (UINT8)(PciRead32(bus, dev, func, addr) >> ((addr & 3) * 8));
+        }
+    }
+    return len;
+}
+
 /* The memory and I/O ranges function @i decodes (its BARs, sized with
  * decoding off), for Device Manager's Resources (PciRanges).  At boot,
  * before any driver uses the function. */

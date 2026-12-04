@@ -20,6 +20,8 @@ UINT32 PciRead32(UINT8 bus, UINT8 dev, UINT8 func, UINT8 off);
 void   PciWrite32(UINT8 bus, UINT8 dev, UINT8 func, UINT8 off, UINT32 val);
 UINT16 PciRead16(UINT8 bus, UINT8 dev, UINT8 func, UINT8 off);
 void   PciWrite16(UINT8 bus, UINT8 dev, UINT8 func, UINT8 off, UINT16 val);
+UINT32 PciConfigTransfer(UINT8 bus, UINT8 dev, UINT8 func, bool write, UINT8 *buf,
+                         UINT32 off, UINT32 len);
 
 /* Enumerate all functions; logs each one.  Call once at boot. */
 void PciInitialize(void);

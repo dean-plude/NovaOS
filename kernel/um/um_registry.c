@@ -18,6 +18,7 @@
  */
 
 #include "um_internal.h"
+#include "../nt/nt.h"
 #include "../ke/kpcr.h"
 #include "../ke/probe.h"
 #include "../ke/printf.h"
@@ -1716,10 +1717,78 @@ static UINT64 sys_delete_key(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     return st;
 }
 
+typedef struct {
+    RegKey *key;
+    NT_UNICODE_STRING *name;
+    UINT32 type;
+    const void *data;
+    UINT32 size;
+    bool remove;
+} ValueEdit;
+
+static NTSTATUS edit_value(void *context)
+{
+    ValueEdit *edit = context;
+    RegKey *key = edit->key;
+    UINT16 *name = edit->name->Buffer;
+    UINT32 length = edit->name->Length / 2;
+    NTSTATUS status = ST_SUCCESS;
+
+    um_lock_shared(&g_reg);
+    um_lock(key_lock(key));
+    if (key->deleted) status = ST_KEY_DELETED;
+    else if (!edit->remove) {
+        if (!set_value(key, name, length, edit->type, edit->data, edit->size)) status = ST_NO_MEMORY;
+    } else {
+        RegValue **pp = &key->values;
+        while (*pp && !name_eq((*pp)->name, (*pp)->nlen, name, length)) pp = &(*pp)->next;
+        if (!*pp) status = ST_OBJECT_NAME_NOT_FOUND;
+        else {
+            RegValue *v = *pp;
+            *pp = v->next;
+            free_value(v);
+            touch(key);
+            notify(key, CHANGE_LAST_SET);
+        }
+    }
+    um_unlock(key_lock(key));
+    um_unlock_shared(&g_reg);
+    return status;
+}
+
+static NTSTATUS filter_value_edit(RegKey *key, NT_UNICODE_STRING *name, UINT32 title,
+                                  UINT32 type, const void *data, UINT32 size, bool remove)
+{
+    ValueEdit edit = {key, name, type, data, size, remove};
+    return NtCmEditValue(key, name, title, type, data, size, remove, edit_value, &edit);
+}
+
+NTSTATUS NtRegEditValueByPath(const char *path, NT_UNICODE_STRING *name, UINT32 title, UINT32 type,
+                              const void *data, UINT32 size, bool remove)
+{
+    if (!name || (name->Length & 1) || name->Length > name->MaximumLength ||
+        name->Length / 2 > VALUE_NAME_MAX || (name->Length && !name->Buffer) ||
+        size > DATA_MAX || (size && !data))
+        return ST_INVALID_PARAMETER;
+
+    UINT16 wide_path[256];
+    UINT32 length = 0;
+    for (; length < 255 && path[length]; length++) wide_path[length] = (UINT8)path[length];
+    RegKey *key = NULL;
+    um_lock_shared(&g_reg);
+    UINT32 status = walk(g_root, wide_path, length, false, false, &key, NULL);
+    if (!status && key) __atomic_add_fetch(&key->refs, 1, __ATOMIC_RELAXED);
+    um_unlock_shared(&g_reg);
+    if (status || !key) return status ? status : ST_OBJECT_NAME_NOT_FOUND;
+
+    status = filter_value_edit(key, name, title, type, data, size, remove);
+    key_unref(key);
+    return status;
+}
+
 /* NtSetValueKey(HANDLE, PUNICODE_STRING Name, ULONG TitleIndex, ULONG Type, PVOID Data, ULONG Size) */
 static UINT64 sys_set_value_key(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 {
-    (void)a3;
     UINT64 data_ptr = um_stack_arg(5);
     UINT32 size = (UINT32)um_stack_arg(6);
     if (size > DATA_MAX) return ST_INVALID_PARAMETER;
@@ -1731,13 +1800,14 @@ static UINT64 sys_set_value_key(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     UmObject *o;
     UINT32 n, st = get_ustr(a2, name, name_cap(name, small), &n);
     RegKey *k = st ? NULL : key_of(a1, &o);
-    bool may = key_may(a1, 0x2u /* KEY_SET_VALUE */);
-    um_lock_shared(&g_reg);
-    if (k) um_lock(key_lock(k));
-    if (!st) st = !k ? ST_INVALID_HANDLE : !may ? ST_ACCESS_DENIED :
-                  k->deleted ? ST_KEY_DELETED : set_value(k, name, n, (UINT32)a4, data, size) ? ST_SUCCESS : ST_NO_MEMORY;
-    if (k) um_unlock(key_lock(k));
-    um_unlock_shared(&g_reg);
+    if (!st) {
+        if (!k) st = ST_INVALID_HANDLE;
+        else if (!key_may(a1, 0x2u /* KEY_SET_VALUE */)) st = ST_ACCESS_DENIED;
+        else {
+            NT_UNICODE_STRING value_name = {n * 2, (n + 1) * 2, name};
+            st = filter_value_edit(k, &value_name, (UINT32)a3, (UINT32)a4, data, size, false);
+        }
+    }
     if (k) um_ob_unref(o);
     if (data != sdata) kfree(data);
     name_done(name, small);
@@ -1840,22 +1910,14 @@ static UINT64 sys_delete_value_key(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     UmObject *o;
     UINT32 n, st = get_ustr(a2, name, name_cap(name, small), &n);
     RegKey *k = st ? NULL : key_of(a1, &o);
-    bool may = key_may(a1, 0x2u /* KEY_SET_VALUE */);
-    um_lock_shared(&g_reg);
     if (!st) {
         if (!k) st = ST_INVALID_HANDLE;
-        else if (!may) st = ST_ACCESS_DENIED;
-        else if (k->deleted) st = ST_KEY_DELETED;
+        else if (!key_may(a1, 0x2u /* KEY_SET_VALUE */)) st = ST_ACCESS_DENIED;
         else {
-            um_lock(key_lock(k));
-            RegValue **pp = &k->values;
-            while (*pp && !name_eq((*pp)->name, (*pp)->nlen, name, n)) pp = &(*pp)->next;
-            if (!*pp) st = ST_OBJECT_NAME_NOT_FOUND;
-            else { RegValue *v = *pp; *pp = v->next; free_value(v); touch(k); notify(k, CHANGE_LAST_SET); }
-            um_unlock(key_lock(k));
+            NT_UNICODE_STRING value_name = {n * 2, (n + 1) * 2, name};
+            st = filter_value_edit(k, &value_name, 0, 0, NULL, 0, true);
         }
     }
-    um_unlock_shared(&g_reg);
     if (k) um_ob_unref(o);
     name_done(name, small);
     return st;

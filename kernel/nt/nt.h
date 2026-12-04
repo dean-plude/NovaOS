@@ -46,6 +46,7 @@
 #include "wdm.h"
 
 typedef struct NtDriver NtDriver;
+struct Thread;
 
 struct NtDriver {
     NtDriver         *next;
@@ -57,9 +58,11 @@ struct NtDriver {
     int               slot, slots;      /* its place in the driver window */
     NT_DRIVER_OBJECT *obj;
     NT_DRIVER_EXTENSION ext;
+    struct NtFsFilterCallbacks *fs_filter_callbacks;
     NT_UNICODE_STRING reg_path;         /* \Registry\Machine\System\CurrentControlSet\Services\<name> */
-    int               opens;            /* file objects open on its devices */
-    bool              unload_pending;   /* NtUnloadDriver came while files were open */
+    int               opens;            /* open files and external I/O object references */
+    UINT32            object_refs;      /* references to the driver object itself */
+    bool              unload_pending;   /* closes the driver to new references */
     bool              started;          /* DriverEntry succeeded */
     bool              dll;              /* an export driver, loaded for its exports (WdfLdr.sys): no driver object */
 };
@@ -67,6 +70,11 @@ struct NtDriver {
 /* ke.c: set the processor-count and debugger data exports once the CPUs
  * are up; io.c: start the driver work-item worker */
 void      NtKeInit(void);
+bool      NtApcPending(const struct Thread *thread);
+void      NtApcDeliver(void);
+void      NtApcRundown(struct Thread *thread);
+bool      NtApcQueueThread(struct Thread *thread, void *entry);
+bool      NtPsQueueThreadApc(void *object, void *entry);
 void      NtIoWorkerInit(void);
 /* dxgkrnl.c: \Device\DxgKrnl, the WDDM host display-only drivers register with */
 void      NtDxgkInit(void);
@@ -118,6 +126,22 @@ void      NtIoInit(void);
 NtDriver *NtIoDriverOf(NT_DRIVER_OBJECT *obj);
 void      NtIoAddDriver(NtDriver *drv);
 void      NtIoRemoveDriver(NtDriver *drv);
+int       NtIoBeginDriverUnload(NtDriver *drv);
+bool      NtIoHoldDriver(NtDriver *drv);
+NtDriver *NtIoPinDriverCode(UINT64 address);
+void      NtIoReleaseDriver(NtDriver *drv);
+bool      NtIoReferenceObject(void *object);
+bool      NtIoDereferenceObject(void *object);
+void      NtPsNotifyProcess(UINT64 parent, UINT64 process, bool create);
+void      NtPsNotifyThread(UINT64 process, UINT64 thread, bool create);
+void      NtPsNotifyImage(const char *path, UINT64 process, UINT64 base, UINT64 size, bool system);
+void      NtPsForgetDriver(NtDriver *drv);
+
+void      NtCmForgetDriver(NtDriver *drv);
+NTSTATUS  NtCmEditValue(void *key, NT_UNICODE_STRING *name, UINT32 title, UINT32 type,
+                        const void *data, UINT32 size, bool remove, NTSTATUS (*edit)(void *), void *context);
+NTSTATUS  NtRegEditValueByPath(const char *path, NT_UNICODE_STRING *name, UINT32 title, UINT32 type,
+                               const void *data, UINT32 size, bool remove);
 /* Free the extensions IoAllocateDriverObjectExtension gave @drv's object */
 void      NtIoFreeDriverExtensions(NT_DRIVER_OBJECT *drv);
 /* Whether @path (an NT path without its \??\ or \\.\ prefix) names a
@@ -126,9 +150,12 @@ void      NtIoFreeDriverExtensions(NT_DRIVER_OBJECT *drv);
 bool      NtIoIsDevice(const char *path);
 /* The name in \Device of @d ("\Device\0000004a"); false if it has none */
 bool      NtIoDeviceName(NT_DEVICE_OBJECT *d, char *out, int cap);
+bool      NtIoLinkTarget(const NT_UNICODE_STRING *name, char *out, size_t cap);
 /* Open it: IRP_MJ_CREATE; *@out the file object */
 NTSTATUS  NtIoOpen(const char *path, UINT32 access, UINT32 share, UINT32 disposition, UINT32 options,
                    NT_FILE_OBJECT **out);
+NTSTATUS  NtIoOpenKernel(const char *path, UINT32 access, UINT32 share, UINT32 disposition,
+                         UINT32 options, NT_FILE_OBJECT **out);
 /* An overlapped request (a handle opened without FILE_SYNCHRONOUS_IO_*):
  * one the driver leaves pending makes NtIoRead/Write/Control return
  * STATUS_PENDING, and the I/O completion thread later copies its data to
@@ -150,6 +177,8 @@ NTSTATUS  NtIoRead(NT_FILE_OBJECT *fo, UINT64 buf, UINT32 len, const INT64 *offs
 NTSTATUS  NtIoWrite(NT_FILE_OBJECT *fo, UINT64 buf, UINT32 len, const INT64 *offset, UINT64 *info, const NtIoAsync *as);
 NTSTATUS  NtIoControl(NT_FILE_OBJECT *fo, UINT32 code, UINT64 in, UINT32 in_len, UINT64 out, UINT32 out_len,
                       UINT64 *info, const NtIoAsync *as);
+NTSTATUS  NtIoControlKernel(NT_FILE_OBJECT *fo, UINT32 code, const void *in, UINT32 in_len,
+                             void *out, UINT32 out_len, UINT64 *info);
 /* NtCancelIoFile(Ex): cancel @fo's pending overlapped requests of @owner
  * (@key nonzero: only that one) and wait (briefly) for them to finish;
  * how many */
@@ -209,6 +238,7 @@ NTSTATUS  NtIoNameDevice(NT_DEVICE_OBJECT *d);
  * device instance (PCI\VEN_...), for ndis.c and storport.c */
 UINT32    NtPnpConfig(NT_DEVICE_OBJECT *pdo, bool write, void *buf, UINT32 off, UINT32 len);
 const char *NtPnpInstanceOf(NT_DEVICE_OBJECT *pdo);
+bool        NtPnpDriverKeyPath(NT_DEVICE_OBJECT *dev, char *out, size_t cap);
 /* PDO @pdo's device tree node (0: not one Plug and Play knows) */
 UINT32    NtPnpNodeOf(NT_DEVICE_OBJECT *pdo);
 

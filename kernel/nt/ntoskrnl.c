@@ -10,6 +10,7 @@
 #include "../lib/string.h"
 #include "../mm/vmm.h"
 #include "../arch/x86_64/apic.h"
+#include "../hal/pci.h"
 #include "../um/um.h"
 #include "ntapi.h"
 
@@ -20,11 +21,12 @@ bool NtZwKeyPath(void *handle, char *out, int cap);
  * Debug output: DbgPrint goes to the kernel log, as it goes to the
  * debugger on Windows
  * ----------------------------------------------------------------------- */
-typedef struct { char *p; int n, cap; } Out;
+typedef struct { char *p; int n, cap; bool truncated; } Out;
 
 static void out_c(Out *o, char c)
 {
-    if (o->n < o->cap - 1) o->p[o->n++] = c;
+    if (o->n < o->cap) o->p[o->n++] = c;
+    else o->truncated = true;
 }
 
 static void out_num(Out *o, UINT64 v, bool neg, int base, bool upper, int width, char pad)
@@ -49,9 +51,9 @@ static void out_wide(Out *o, const NT_WCHAR *w, int len)
 
 /* The printf a driver's format strings expect: %c %s %S %ws %wZ %Z %d %i
  * %u %x %X %o %p, with l, ll, h, I64, I32, z widths and 0 and width */
-static void format(char *buf, int cap, const char *fmt, __builtin_ms_va_list ap)
+static int format_output(char *buf, int cap, bool terminate, const char *fmt, __builtin_ms_va_list ap)
 {
-    Out o = { buf, 0, cap };
+    Out o = { buf, 0, terminate && cap ? cap - 1 : cap, false };
     for (const char *f = fmt; *f; f++) {
         if (*f != '%') { out_c(&o, *f); continue; }
         f++;
@@ -105,7 +107,13 @@ static void format(char *buf, int cap, const char *fmt, __builtin_ms_va_list ap)
         default: out_c(&o, '%'); out_c(&o, *f); break;
         }
     }
-    buf[o.n] = 0;
+    if (o.n < cap) buf[o.n] = 0;
+    return o.truncated ? -1 : o.n;
+}
+
+static int format(char *buf, int cap, const char *fmt, __builtin_ms_va_list ap)
+{
+    return format_output(buf, cap, true, fmt, ap);
 }
 
 static void print(const char *fmt, __builtin_ms_va_list ap)
@@ -190,6 +198,7 @@ NT_API int nt_memcmp(const void *a, const void *b, UINT64 n) { return memcmp(a, 
 NT_API void *nt_memcpy(void *d, const void *s, UINT64 n) { return memcpy(d, s, n); }
 NT_API void *nt_memmove(void *d, const void *s, UINT64 n) { return memmove(d, s, n); }
 NT_API void *nt_memset(void *d, int c, UINT64 n) { return memset(d, c, n); }
+NT_API void nt_RtlZeroMemory(void *d, UINT64 n) { memset(d, 0, n); }
 NT_API UINT64 nt_strlen(const char *s) { return strlen(s); }
 NT_API UINT64 nt_wcslen(const NT_WCHAR *s)
 {
@@ -208,12 +217,39 @@ NT_API int nt_strncmp(const char *a, const char *b, UINT64 n)
 }
 
 /* (ASCII case folding, as the C runtime's in the "C" locale) */
-NT_API int nt__stricmp(const char *a, const char *b)
+NT_API int nt_tolower(int c) { return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c; }
+
+NT_API int nt__strnicmp(const char *a, const char *b, UINT64 n)
 {
-    for (;; a++, b++) {
-        int x = *a >= 'A' && *a <= 'Z' ? *a + 32 : (UINT8)*a, y = *b >= 'A' && *b <= 'Z' ? *b + 32 : (UINT8)*b;
+    for (; n; n--, a++, b++) {
+        int x = nt_tolower((UINT8)*a), y = nt_tolower((UINT8)*b);
         if (x != y || !x) return x - y;
     }
+    return 0;
+}
+
+NT_API int nt__stricmp(const char *a, const char *b)
+{
+    return nt__strnicmp(a, b, ~(UINT64)0);
+}
+
+NT_API NT_WCHAR *nt_wcsncpy(NT_WCHAR *dst, const NT_WCHAR *src, UINT64 count)
+{
+    UINT64 i = 0;
+    for (; i < count && src[i]; i++) dst[i] = src[i];
+    for (; i < count; i++) dst[i] = 0;
+    return dst;
+}
+
+NT_API NT_WCHAR *nt_wcsstr(const NT_WCHAR *text, const NT_WCHAR *needle)
+{
+    if (!*needle) return (NT_WCHAR *)text;
+    for (; *text; text++) {
+        const NT_WCHAR *a = text, *b = needle;
+        while (*b && *a == *b) { a++; b++; }
+        if (!*b) return (NT_WCHAR *)text;
+    }
+    return NULL;
 }
 
 NT_API NT_WCHAR *nt_wcsrchr(const NT_WCHAR *s, NT_WCHAR c)
@@ -231,6 +267,35 @@ NT_API NT_WCHAR *nt_wcsrchr(const NT_WCHAR *s, NT_WCHAR c)
 NT_API void nt_KeStallExecutionProcessor(UINT32 us)
 {
     udelay(us);
+}
+
+static UINT32 hal_pci_config(UINT32 type, UINT32 bus, UINT32 slot, bool write,
+                             void *buf, UINT32 off, UINT32 len)
+{
+    if (type != NT_PCI_CONFIG_DATA || bus > 255 || slot > 255 || !buf || !len) return 0;
+    UINT8 dev = slot & 31, func = slot >> 5;
+    if (off >= 256) return 0;
+    if ((UINT16)PciRead32((UINT8)bus, dev, func, 0) == 0xFFFF) {
+        if (write || off) return 0;
+        if (len > 2) len = 2;
+        memset(buf, 0xFF, len);
+        return len;
+    }
+    /* A type-1 header belongs to the PCI bus driver. */
+    if (write && ((PciRead32((UINT8)bus, dev, func, 0x0C) >> 16) & 0x7F) == 1) return 0;
+    return PciConfigTransfer((UINT8)bus, dev, func, write, buf, off, len);
+}
+
+NT_API UINT32 nt_HalGetBusDataByOffset(UINT32 type, UINT32 bus, UINT32 slot,
+                                     void *buf, UINT32 off, UINT32 len)
+{
+    return hal_pci_config(type, bus, slot, false, buf, off, len);
+}
+
+NT_API UINT32 nt_HalSetBusDataByOffset(UINT32 type, UINT32 bus, UINT32 slot,
+                                     void *buf, UINT32 off, UINT32 len)
+{
+    return hal_pci_config(type, bus, slot, true, buf, off, len);
 }
 
 /* -----------------------------------------------------------------------
@@ -721,6 +786,14 @@ NT_API NTSTATUS nt_RtlQueryRegistryValues(UINT32 relative, const NT_WCHAR *path,
     return STATUS_SUCCESS;
 }
 
+NT_API NTSTATUS nt_RtlCreateRegistryKey(UINT32 relative, const NT_WCHAR *path)
+{
+    char p[256];
+    NTSTATUS st = rtl_reg_path(relative, path, p, sizeof(p));
+    if (!NT_SUCCESS(st)) return st;
+    return um_registry_create_key(p) ? STATUS_SUCCESS : STATUS_INSUFFICIENT_RESOURCES;
+}
+
 /* RtlWriteRegistryValue: the key is created if need be */
 NT_API NTSTATUS nt_RtlWriteRegistryValue(UINT32 relative, const NT_WCHAR *path, const NT_WCHAR *name,
                                          UINT32 type, void *data, UINT32 len)
@@ -746,6 +819,172 @@ NT_API NTSTATUS nt_RtlDeleteRegistryValue(UINT32 relative, const NT_WCHAR *path,
     return um_registry_delete_value(p, nm) ? STATUS_SUCCESS : STATUS_OBJECT_NAME_NOT_FOUND;
 }
 
+/* Windows splay tables keep both an ordered tree and insertion order.
+ * Allocation and comparison are supplied by the caller, which also locks
+ * the table around each operation. */
+typedef struct NtTableNode {
+    struct NtTableNode *parent, *left, *right;
+    NT_LIST_ENTRY order;
+    UINT64 payload[];
+} NtTableNode;
+
+typedef struct NtGenericTable NtGenericTable;
+struct NtGenericTable {
+    NtTableNode *root;
+    NT_LIST_ENTRY order;
+    NT_LIST_ENTRY *ordered;
+    UINT32 index, count;
+    int (NT_API *compare)(NtGenericTable *, const void *, const void *);
+    void *(NT_API *allocate)(NtGenericTable *, int);
+    void (NT_API *free)(NtGenericTable *, void *);
+    void *context;
+};
+
+_Static_assert(sizeof(NtGenericTable) == 72 && __builtin_offsetof(NtTableNode, payload) == 40, "RTL_GENERIC_TABLE ABI");
+
+static void table_replace(NtGenericTable *table, NtTableNode *node, NtTableNode *replacement)
+{
+    NtTableNode *parent = node->parent;
+    if (parent == node) {
+        table->root = replacement;
+        parent = replacement;
+    } else if (parent->left == node) {
+        parent->left = replacement;
+    } else {
+        parent->right = replacement;
+    }
+    if (replacement) replacement->parent = parent;
+}
+
+static void table_rotate(NtGenericTable *table, NtTableNode *node)
+{
+    NtTableNode *parent = node->parent;
+    table_replace(table, parent, node);
+    if (parent->left == node) {
+        parent->left = node->right;
+        if (parent->left) parent->left->parent = parent;
+        node->right = parent;
+    } else {
+        parent->right = node->left;
+        if (parent->right) parent->right->parent = parent;
+        node->left = parent;
+    }
+    parent->parent = node;
+}
+
+static void table_splay(NtGenericTable *table, NtTableNode *node)
+{
+    while (node->parent != node) {
+        NtTableNode *parent = node->parent;
+        NtTableNode *grand = parent->parent;
+        if (parent != grand)
+            table_rotate(table, (parent->left == node) == (grand->left == parent) ? parent : node);
+        table_rotate(table, node);
+    }
+}
+
+static NtTableNode *table_find(NtGenericTable *table, const void *value, NtTableNode **parent, bool *left)
+{
+    NtTableNode *node = table->root;
+    while (node) {
+        int comparison = table->compare(table, value, node->payload);
+        if (comparison == 2) return node;             /* GenericEqual */
+        *parent = node;
+        *left = comparison == 0;                     /* GenericLessThan */
+        node = *left ? node->left : node->right;
+    }
+    return NULL;
+}
+
+NT_API void nt_RtlInitializeGenericTable(NtGenericTable *table,
+                                         int (NT_API *compare)(NtGenericTable *, const void *, const void *),
+                                         void *(NT_API *allocate)(NtGenericTable *, int),
+                                         void (NT_API *free)(NtGenericTable *, void *), void *context)
+{
+    memset(table, 0, sizeof(*table));
+    table->order.Flink = table->order.Blink = table->ordered = &table->order;
+    table->compare = compare;
+    table->allocate = allocate;
+    table->free = free;
+    table->context = context;
+}
+
+NT_API void *nt_RtlInsertElementGenericTable(NtGenericTable *table, const void *buffer, int size, UINT8 *created)
+{
+    NtTableNode *parent = NULL;
+    bool left = false;
+    if (created) *created = 0;
+    NtTableNode *node = table_find(table, buffer, &parent, &left);
+    if (!node) {
+        if (size < 0 || (UINT32)size > 0x7fffffffu - sizeof(*node)) return NULL;
+        node = table->allocate(table, size + (int)sizeof(*node));
+        if (!node) return NULL;
+        node->parent = parent ? parent : node;
+        node->left = node->right = NULL;
+        if (!parent) table->root = node;
+        else if (left) parent->left = node;
+        else parent->right = node;
+        node->order.Flink = &table->order;
+        node->order.Blink = table->order.Blink;
+        table->order.Blink->Flink = &node->order;
+        table->order.Blink = &node->order;
+        memcpy(node->payload, buffer, (size_t)size);
+        table->count++;
+        if (created) *created = 1;
+    }
+    table_splay(table, node);
+    return node->payload;
+}
+
+NT_API void *nt_RtlLookupElementGenericTable(NtGenericTable *table, const void *buffer)
+{
+    NtTableNode *parent;
+    bool left;
+    NtTableNode *node = table_find(table, buffer, &parent, &left);
+    if (!node) return NULL;
+    table_splay(table, node);
+    return node->payload;
+}
+
+NT_API UINT8 nt_RtlDeleteElementGenericTable(NtGenericTable *table, const void *buffer)
+{
+    NtTableNode *parent;
+    bool left;
+    NtTableNode *node = table_find(table, buffer, &parent, &left);
+    if (!node) return 0;
+    table_splay(table, node);
+    NtTableNode *right = node->right;
+    if (node->left) {
+        table_replace(table, node, node->left);
+        NtTableNode *last = table->root;
+        while (last->right) last = last->right;
+        table_splay(table, last);
+        last->right = right;
+        if (right) right->parent = last;
+    } else {
+        table_replace(table, node, right);
+    }
+    node->order.Blink->Flink = node->order.Flink;
+    node->order.Flink->Blink = node->order.Blink;
+    table->ordered = &table->order;
+    table->index = 0;
+    table->count--;
+    table->free(table, node);
+    return 1;
+}
+
+NT_API void *nt_RtlEnumerateGenericTable(NtGenericTable *table, UINT8 restart)
+{
+    NtTableNode *node = table->root;
+    if (node && !restart) node = node->right;
+    if (!node) return NULL;
+    while (node->left) node = node->left;
+    table_splay(table, node);
+    return node->payload;
+}
+
+NT_API UINT8 nt_RtlIsGenericTableEmpty(NtGenericTable *table) { return table->count == 0; }
+
 /* -----------------------------------------------------------------------
  * Bitmaps (RTL_BITMAP: ULONG SizeOfBitMap; ULONG *Buffer)
  * ----------------------------------------------------------------------- */
@@ -770,6 +1009,44 @@ NT_API void nt_RtlSetBit(NT_RTL_BITMAP *bm, UINT32 i)
 NT_API UINT8 nt_RtlTestBit(NT_RTL_BITMAP *bm, UINT32 i)
 {
     return i < bm->Size && (bm->Buffer[i >> 5] & (1u << (i & 31))) ? 1 : 0;
+}
+
+NT_API void nt_RtlClearAllBits(NT_RTL_BITMAP *bm)
+{
+    if (bm->Size) memset(bm->Buffer, 0, ((UINT64)bm->Size + 31) / 32 * sizeof(*bm->Buffer));
+}
+
+static void bitmap_range(NT_RTL_BITMAP *bm, UINT32 start, UINT32 count, bool set)
+{
+    if (start >= bm->Size || count > bm->Size - start) return;
+    while (count) {
+        UINT32 shift = start & 31;
+        UINT32 bits = count < 32 - shift ? count : 32 - shift;
+        UINT32 mask = (0xFFFFFFFFu >> (32 - bits)) << shift;
+        if (set) bm->Buffer[start >> 5] |= mask;
+        else bm->Buffer[start >> 5] &= ~mask;
+        start += bits;
+        count -= bits;
+    }
+}
+
+NT_API void nt_RtlClearBits(NT_RTL_BITMAP *bm, UINT32 start, UINT32 count)
+{
+    bitmap_range(bm, start, count, false);
+}
+
+NT_API void nt_RtlSetBits(NT_RTL_BITMAP *bm, UINT32 start, UINT32 count)
+{
+    bitmap_range(bm, start, count, true);
+}
+
+NT_API UINT32 nt_RtlFindNextForwardRunClear(NT_RTL_BITMAP *bm, UINT32 from, UINT32 *start)
+{
+    UINT32 i = from;
+    while (i < bm->Size && nt_RtlTestBit(bm, i)) i++;
+    *start = i;
+    while (i < bm->Size && !nt_RtlTestBit(bm, i)) i++;
+    return i - *start;
 }
 
 NT_API UINT32 nt_RtlFindClearBitsAndSet(NT_RTL_BITMAP *bm, UINT32 count, UINT32 hint)
@@ -832,6 +1109,65 @@ NT_API int nt_sprintf(char *buf, const char *fmt, ...)
     format(buf, 0x7FFFFFFF, fmt, ap);
     __builtin_ms_va_end(ap);
     return (int)strlen(buf);
+}
+
+NT_API int nt__snprintf(char *buf, UINT64 count, const char *fmt, ...)
+{
+    if (count >= 0x7fffffffu) count = 0x7ffffffeu;
+    __builtin_ms_va_list ap;
+    __builtin_ms_va_start(ap, fmt);
+    int n = format_output(buf, (int)count, false, fmt, ap);
+    __builtin_ms_va_end(ap);
+    return n;
+}
+
+NT_API UINT64 nt_mbstowcs(NT_WCHAR *dst, const char *src, UINT64 count)
+{
+    if (!dst) return strlen(src);
+    UINT64 i = 0;
+    for (; i < count; i++) {
+        dst[i] = (UINT8)src[i];
+        if (!src[i]) break;
+    }
+    return i;
+}
+
+NT_API UINT32 nt_RtlRandomEx(UINT32 *seed)
+{
+    *seed = (UINT32)(((UINT64)*seed * 0x7fffffedu + 0x7fffffc3u) % 0x7fffffffu);
+    return *seed;
+}
+
+typedef int (NT_API *NtSortCompare)(const void *, const void *);
+
+static void sort_swap(UINT8 *a, UINT8 *b, size_t width)
+{
+    for (size_t i = 0; i < width; i++) {
+        UINT8 byte = a[i];
+        a[i] = b[i];
+        b[i] = byte;
+    }
+}
+
+static void sort_sift(UINT8 *base, size_t width, size_t root, size_t count, NtSortCompare cmp)
+{
+    while (root < count / 2) {
+        size_t child = 2 * root + 1;
+        if (child + 1 < count && cmp(base + child * width, base + (child + 1) * width) < 0) child++;
+        if (cmp(base + root * width, base + child * width) >= 0) break;
+        sort_swap(base + root * width, base + child * width, width);
+        root = child;
+    }
+}
+
+NT_API void nt_qsort(void *base, size_t count, size_t width, NtSortCompare cmp)
+{
+    if (!width || count < 2 || count > ~(size_t)0 / width) return;
+    for (size_t root = count / 2; root; root--) sort_sift(base, width, root - 1, count, cmp);
+    while (--count) {
+        sort_swap(base, (UINT8 *)base + count * width, width);
+        sort_sift(base, width, 0, count, cmp);
+    }
 }
 
 NT_API int nt__vsnprintf(char *buf, UINT64 count, const char *fmt, __builtin_ms_va_list ap)
@@ -897,6 +1233,15 @@ NT_API int nt__snwprintf(NT_WCHAR *buf, UINT64 count, const NT_WCHAR *fmt, ...)
     __builtin_ms_va_list ap;
     __builtin_ms_va_start(ap, fmt);
     int n = nt__vsnwprintf(buf, count, fmt, ap);
+    __builtin_ms_va_end(ap);
+    return n;
+}
+
+NT_API int nt_swprintf(NT_WCHAR *buf, const NT_WCHAR *fmt, ...)
+{
+    __builtin_ms_va_list ap;
+    __builtin_ms_va_start(ap, fmt);
+    int n = nt__vsnwprintf(buf, 0x7fffffffu, fmt, ap);
     __builtin_ms_va_end(ap);
     return n;
 }

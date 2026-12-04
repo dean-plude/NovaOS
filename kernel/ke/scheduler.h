@@ -118,6 +118,13 @@ typedef struct Thread {
      * scheduler swaps for them.  NULL/0 for kernel threads. */
     void           *um;             /* UmThread */
     void           *um_proc;        /* its UmProcess (sched_set_foreground compares it) */
+    struct NtApcEntry *nt_apc_head, *nt_apc_tail;
+    uint32_t        nt_apc_special, nt_apc_normal;
+    uint32_t        nt_apc_disable;
+    bool            nt_apc_in_progress, nt_apc_exiting, nt_apc_wait;
+    void           *nt_cm_callback; /* registry filter currently running on this thread */
+    void           *nt_attach;      /* innermost KeStackAttachProcess state, if any */
+    void           *nt_attached_proc; /* the attached user address space (NULL for System) */
     uint8_t        *fpu;            /* XSAVE (or FXSAVE) area: a page (xstate.h) */
     uint64_t        gs_base;        /* user GS (the TEB): MSR_KERNEL_GS_BASE while in the kernel */
     uint64_t        fs_base;        /* user FS: the 32-bit TEB of a 32-bit program's thread */
@@ -277,6 +284,8 @@ void sched_sleep_until(volatile uint32_t *flag, uint64_t deadline);
  * the next tick, and the woken thread preempts one of no higher priority
  * (Sleep, timed waits: sub-millisecond resolution under load) */
 void sched_sleep_until_tsc(volatile uint32_t *flag, uint64_t tsc);
+void sched_sleep_until_tsc_nt(volatile uint32_t *flag, uint64_t tsc);
+void sched_wake_nt_apc(Thread *t);
 /* The TSC @t100ns (100 ns units) from now (UINT64_MAX if beyond days),
  * and the TSC at which the tick count reaches @tick */
 uint64_t sched_tsc_after(uint64_t t100ns);

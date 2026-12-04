@@ -49,6 +49,9 @@ static struct {
     KSpinLock lock;
 } pmm;
 
+static PmmPhysicalRange g_physical_ranges[512];
+static size_t g_physical_count;
+
 /* -----------------------------------------------------------------------
  * Bitmap helpers (page index → bit position)
  * ----------------------------------------------------------------------- */
@@ -106,8 +109,16 @@ void pmm_init(const BootInfo *info)
          * ~1 TiB on OVMF), which would otherwise inflate the bitmap to tens
          * of MiB and make total/used page stats meaningless. */
         if (d->type != BOOT_MEM_RESERVED && d->type != BOOT_MEM_MMIO &&
-            d->type != BOOT_MEM_UNUSABLE && end > highest)
-            highest = end;
+            d->type != BOOT_MEM_UNUSABLE) {
+            if (end > highest) highest = end;
+            if (d->num_pages && g_physical_count < sizeof(g_physical_ranges) / sizeof(*g_physical_ranges)) {
+                PmmPhysicalRange *prev = g_physical_count ? &g_physical_ranges[g_physical_count - 1] : NULL;
+                if (prev && prev->base + prev->bytes == d->physical_base)
+                    prev->bytes += d->num_pages * PAGE_SIZE;
+                else
+                    g_physical_ranges[g_physical_count++] = (PmmPhysicalRange){ d->physical_base, d->num_pages * PAGE_SIZE };
+            }
+        }
 
         if (d->type == BOOT_MEM_CONVENTIONAL) {
             total_conventional += d->num_pages * PAGE_SIZE;
@@ -388,6 +399,39 @@ uintptr_t pmm_alloc_pages_below(size_t count, uintptr_t limit)
     uintptr_t pa = take_pool(count, end);
     lock_release(&pmm.lock);
     return pa;
+}
+
+const PmmPhysicalRange *pmm_physical_ranges(size_t *count)
+{
+    *count = g_physical_count;
+    return g_physical_ranges;
+}
+
+uintptr_t pmm_alloc_aligned_range(size_t count, uintptr_t low, uintptr_t end, size_t align)
+{
+    if (!count || !align || (align & (align - 1)) || low >= end) return 0;
+    if (!low && align == 1) return pmm_alloc_pages_below(count, end);
+
+    size_t i = low / PAGE_SIZE + ((low % PAGE_SIZE) != 0);
+    size_t last = end / PAGE_SIZE;
+    lock_acquire(&pmm.lock);
+    if (i < pmm.hint * 64) i = pmm.hint * 64;
+    if (last > pmm.total_pages) last = pmm.total_pages;
+    while (i < last && count <= last - i) {
+        i = ALIGN_UP(i, align);
+        if (i >= last || count > last - i) break;
+        size_t used = i;
+        while (used < i + count && !bitmap_test(used)) used++;
+        if (used == i + count) {
+            for (size_t j = i; j < used; j++) bitmap_set(j);
+            pmm.free_pages -= count;
+            lock_release(&pmm.lock);
+            return (uintptr_t)i * PAGE_SIZE;
+        }
+        i = used + 1;
+    }
+    lock_release(&pmm.lock);
+    return 0;
 }
 
 /* -----------------------------------------------------------------------

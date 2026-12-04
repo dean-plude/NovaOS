@@ -18,7 +18,7 @@
  * driver goes on safely; the I/O manager's own direct I/O fails the
  * request with STATUS_ACCESS_VIOLATION as Windows does.
  */
-#include "nt.h"
+#include "ntapi.h"
 #include "../ke/printf.h"
 #include "../ke/scheduler.h"
 #include "../lib/string.h"
@@ -33,6 +33,24 @@
 #define IoWriteAccess   1
 #define IoModifyAccess  2
 #define MmNonCached     0
+#define ALLOCATED_MDL_TAG 0x4d44
+#define DRIVER_MEMORY_TAG 0x6d4d744e           /* 'NtMm' */
+
+void *nt_MmHighestUserAddress = (void *)(uintptr_t)(USER_PROBE_LIMIT - 1);
+void *nt_MmUserProbeAddress = (void *)(uintptr_t)USER_PROBE_LIMIT;
+void *nt_MmSystemRangeStart = (void *)(uintptr_t)PHYSMAP_BASE;
+
+NT_API PmmPhysicalRange *nt_MmGetPhysicalMemoryRanges(void)
+{
+    size_t count;
+    const PmmPhysicalRange *ram = pmm_physical_ranges(&count);
+    PmmPhysicalRange *ranges = nt_ExAllocatePoolWithTag(0, (count + 1) * sizeof(*ranges), DRIVER_MEMORY_TAG);
+    if (ranges) {
+        memcpy(ranges, ram, count * sizeof(*ranges));
+        ranges[count] = (PmmPhysicalRange){0};
+    }
+    return ranges;
+}
 
 static UINT32 span_pages(UINT64 va, UINT64 len)
 {
@@ -110,9 +128,72 @@ NT_API void nt_MmUnmapLockedPages(void *base, NT_MDL *m)
     m->MappedSystemVa = NULL;
 }
 
+NT_API void nt_MmFreePagesFromMdl(NT_MDL *m)
+{
+    if (!m || m->Reserved != ALLOCATED_MDL_TAG) return;
+    nt_MmUnmapLockedPages(m->MappedSystemVa, m);
+    UINT32 count = span_pages(0, m->ByteCount);
+    for (UINT32 i = 0; i < count; i++) pmm_free_page(NtMdlPfns(m)[i] << 12);
+    m->ByteCount = 0;
+    m->MdlFlags = 0;
+}
+
+NT_API NT_MDL *nt_MmAllocatePagesForMdlEx(UINT64 low, UINT64 high, UINT64 skip,
+                                          UINT64 bytes, int cache, UINT32 flags)
+{
+    enum { NO_ZERO = 1, LOCAL_NODE = 2, FULL = 4, NO_WAIT = 8, CONTIGUOUS_CHUNKS = 0x20 };
+    if (cache < 0 || cache > 2 || flags & ~(NO_ZERO | LOCAL_NODE | FULL | NO_WAIT | CONTIGUOUS_CHUNKS))
+        return NULL;
+    if (!bytes || bytes > 0xffffffffu || high < low || skip % PAGE_SIZE) return NULL;
+    size_t target = span_pages(0, bytes);
+    size_t chunk = flags & CONTIGUOUS_CHUNKS ? (skip ? skip / PAGE_SIZE : target) : 1;
+    size_t align = flags & CONTIGUOUS_CHUNKS && skip ? chunk : 1;
+    if ((align & (align - 1)) || (skip && (flags & CONTIGUOUS_CHUNKS) && bytes % skip)) return NULL;
+
+    size_t mdl_size = sizeof(NT_MDL) + target * sizeof(unsigned long long);
+    NT_MDL *m = nt_ExAllocatePoolWithTag(0, mdl_size, DRIVER_MEMORY_TAG);
+    if (!m) return NULL;
+    memset(m, 0, sizeof(*m));
+    m->Size = (short)mdl_size;
+    m->ByteCount = (UINT32)bytes;
+    m->Reserved = ALLOCATED_MDL_TAG;
+    m->MdlFlags = NT_MDL_PAGES_LOCKED;
+    unsigned long long *pfn = NtMdlPfns(m);
+    UINT64 end = high == ~(UINT64)0 ? high : high + 1;
+    size_t done = 0;
+    while (done < target) {
+        uintptr_t pa = pmm_alloc_aligned_range(chunk, low, end, align);
+        if (!pa) {
+            if (!skip || (flags & CONTIGUOUS_CHUNKS) || end > ~(UINT64)0 - skip) break;
+            size_t total;
+            pmm_stats(&total, NULL, NULL);
+            if (low + skip >= (UINT64)total * PAGE_SIZE) break;
+            low += skip;
+            end += skip;
+            continue;
+        }
+        for (size_t i = 0; i < chunk; i++, pa += PAGE_SIZE) {
+            if (!(flags & NO_ZERO)) memset(PHYS_TO_VIRT(pa), 0, PAGE_SIZE);
+            pfn[done++] = pa >> 12;
+        }
+    }
+    if (done < target) m->ByteCount = (UINT32)(done * PAGE_SIZE);
+    if (!done || ((flags & FULL) && done < target)) {
+        if (done) nt_MmFreePagesFromMdl(m);
+        nt_ExFreePool(m);
+        return NULL;
+    }
+    return m;
+}
+
 NT_API void nt_IoFreeMdl(NT_MDL *m)
 {
     if (!m) return;
+    if (m->Reserved == ALLOCATED_MDL_TAG) {
+        nt_MmFreePagesFromMdl(m);
+        nt_ExFreePool(m);
+        return;
+    }
     nt_MmUnmapLockedPages(m->MappedSystemVa, m);
     kfree(m);
 }

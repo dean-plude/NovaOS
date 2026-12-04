@@ -346,6 +346,25 @@ static UmObject *session_token_for(UINT32 rid, bool elevated)
 
 static UmObject *default_token(void) { return session_token_for(um_session_rid(), false); }
 
+UmObject *um_kernel_system_token(void)
+{
+    UmToken t = { .type = 1, .elevation = 1 };
+    sid_set(&t.user, g_system_sid, 0);
+    sid_set(&t.groups[t.ngroups++], g_everyone_sid, GRP_ON);
+    sid_set(&t.groups[t.ngroups++], g_admins_sid, GRP_ON | 0x08u);
+    return token_new(&t);
+}
+
+UmObject *um_impersonation_token(UmThread *thread, UINT32 *level)
+{
+    if (!thread) return NULL;
+    IrqState s = ob_lock();
+    UmObject *token = um_ob_ref(thread->imp);
+    if (token && level) *level = ((const UmToken *)token->ptr)->level;
+    ob_unlock(s);
+    return token;
+}
+
 UINT32 um_token_rid(UmObject *t)
 {
     return t && t->type == UO_TOKEN ? um_account_rid_of_sid(((const UmToken *)t->ptr)->user.sid) : 0;
@@ -555,21 +574,25 @@ UINT32 um_caller_rid(void)
     return rid;
 }
 
+bool um_token_is_admin(UmObject *token)
+{
+    if (!token || token->type != UO_TOKEN) return false;
+    const UmToken *t = token->ptr;
+    if (sid_eq(t->user.sid, g_system_sid)) return true;
+    for (int i = 0; i < t->ngroups; i++)
+        if (sid_eq(t->groups[i].sid, g_admins_sid) && (t->groups[i].attrs & GRP_ENABLED) &&
+            !(t->groups[i].attrs & GRP_DENY_ONLY)) return true;
+    return false;
+}
+
 /* Kernel threads (no program) count as SYSTEM */
 bool um_caller_is_admin(void)
 {
     if (!UmCurrent()) return true;
     UmObject *o = effective_token();
-    bool yes = false;
-    if (o) {
-        const UmToken *t = o->ptr;
-        yes = sid_eq(t->user.sid, g_system_sid);
-        for (int i = 0; i < t->ngroups && !yes; i++)
-            if (sid_eq(t->groups[i].sid, g_admins_sid) && (t->groups[i].attrs & GRP_ENABLED) && !(t->groups[i].attrs & GRP_DENY_ONLY))
-                yes = true;
-        um_ob_unref(o);
-    }
-    return yes;
+    bool admin = um_token_is_admin(o);
+    if (o) um_ob_unref(o);
+    return admin;
 }
 
 void um_thread_drop_token(UmThread *t)
@@ -969,28 +992,13 @@ static UINT64 sys_filter_token(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     return st;
 }
 
-/* NtQueryInformationToken(HANDLE, TOKEN_INFORMATION_CLASS, PVOID, ULONG, PULONG) */
-static UINT64 sys_query_token(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
+static UINT32 query_token_data(UmToken t, UINT32 type, UINT64 target, UINT32 cap, int pointer_size,
+                               void **result, UINT32 *required)
 {
-    UINT64 ret_ptr = um_stack_arg(5);
-    UmObject *to = token_of(a1);
-    if (!to) return ST_INVALID_HANDLE;
-    UmToken t = *(UmToken *)to->ptr;
-    um_ob_unref(to);
-    if ((UINT32)a2 == 19) {                                    /* TokenLinkedToken: the other half of the split token */
-        UINT32 ps = UmCurrent() && UmCurrent()->wow ? 4 : 8;
-        if (t.elevation != 2 && t.elevation != 3) return ST_NO_TOKEN;
-        if (ret_ptr && !put_u32(ret_ptr, ps)) return ST_ACCESS_VIOLATION;
-        if ((UINT32)a4 < ps) return ST_BUFFER_TOO_SMALL;
-        UINT32 rid = um_account_rid_of_sid(t.user.sid);
-        UmObject *l = session_token_for(rid ? rid : um_session_rid(), t.elevation == 3);
-        return l ? give_handle(l, a3, 0) : ST_NO_MEMORY;
-    }
-    UINT32 cap = (UINT32)a4 < 4096 ? (UINT32)a4 : 4096;
-    Out o = { kzalloc(4096), 0, cap, a3, UmCurrent() && UmCurrent()->wow ? 4 : 8 };
+    Out o = { kzalloc(4096), 0, cap < 4096 ? cap : 4096, target, pointer_size };
     if (!o.b) return ST_NO_MEMORY;
     UINT32 v, st = ST_SUCCESS;
-    switch ((UINT32)a2) {
+    switch (type) {
     case 1:  out_groups(&o, &t.user, 1, false); break;                          /* TokenUser */
     case 2: {                                                                   /* TokenGroups */
         out_groups(&o, t.groups, t.ngroups, true);
@@ -1079,11 +1087,51 @@ static UINT64 sys_query_token(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         st = ST_INVALID_INFO_CLASS;
     }
     if (st) { kfree(o.b); return st; }
-    UINT32 need = o.n;
-    if (!put_u32(ret_ptr, need)) { kfree(o.b); return ST_ACCESS_VIOLATION; }
-    if ((UINT32)a4 < need) { kfree(o.b); return ST_BUFFER_TOO_SMALL; }
-    bool ok = NT_SUCCESS(CopyToUser((void *)(uintptr_t)a3, o.b, need));
-    kfree(o.b);
+    *required = o.n;
+    *result = o.b;
+    return ST_SUCCESS;
+}
+
+UINT32 um_query_token_kernel(UmObject *token, UINT32 type, void *target, UINT32 cap, UINT32 *required)
+{
+    if (!token || token->type != UO_TOKEN) return ST_INVALID_HANDLE;
+    UINT32 bytes = 0;
+    void *result = NULL;
+    UINT32 st = query_token_data(*(UmToken *)token->ptr, type, (UINT64)(uintptr_t)target, cap, 8, &result, &bytes);
+    if (st) return st;
+    if (required) *required = bytes;
+    if (cap < bytes || (!target && bytes)) st = ST_BUFFER_TOO_SMALL;
+    else if (bytes) memcpy(target, result, bytes);
+    kfree(result);
+    return st;
+}
+
+/* NtQueryInformationToken(HANDLE, TOKEN_INFORMATION_CLASS, PVOID, ULONG, PULONG) */
+static UINT64 sys_query_token(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
+{
+    UINT64 ret_ptr = um_stack_arg(5);
+    UmObject *to = token_of(a1);
+    if (!to) return ST_INVALID_HANDLE;
+    UmToken t = *(UmToken *)to->ptr;
+    um_ob_unref(to);
+    if ((UINT32)a2 == 19) {                                    /* TokenLinkedToken: the other half of the split token */
+        UINT32 ps = UmCurrent() && UmCurrent()->wow ? 4 : 8;
+        if (t.elevation != 2 && t.elevation != 3) return ST_NO_TOKEN;
+        if (ret_ptr && !put_u32(ret_ptr, ps)) return ST_ACCESS_VIOLATION;
+        if ((UINT32)a4 < ps) return ST_BUFFER_TOO_SMALL;
+        UINT32 rid = um_account_rid_of_sid(t.user.sid);
+        UmObject *l = session_token_for(rid ? rid : um_session_rid(), t.elevation == 3);
+        return l ? give_handle(l, a3, 0) : ST_NO_MEMORY;
+    }
+    UINT32 need = 0;
+    void *result = NULL;
+    int ps = UmCurrent() && UmCurrent()->wow ? 4 : 8;
+    UINT32 st = query_token_data(t, (UINT32)a2, a3, (UINT32)a4, ps, &result, &need);
+    if (st) return st;
+    if (!put_u32(ret_ptr, need)) { kfree(result); return ST_ACCESS_VIOLATION; }
+    if ((UINT32)a4 < need) { kfree(result); return ST_BUFFER_TOO_SMALL; }
+    bool ok = NT_SUCCESS(CopyToUser((void *)(uintptr_t)a3, result, need));
+    kfree(result);
     return ok ? ST_SUCCESS : ST_ACCESS_VIOLATION;
 }
 

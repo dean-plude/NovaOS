@@ -146,19 +146,23 @@ static UmObject *ns_lookup(const char *name)
 
 static bool ns_add(const char *name, UmObject *o)
 {
-    bool ok = false;
+    int available = -1;
     IrqState s = spin_lock_irqsave(&g_ns_lock);
-    for (int i = 0; i < NS_MAX; i++)
-        if (!g_ns[i].o) {
-            strncpy(g_ns[i].name, name, NS_NAME_MAX - 1);
-            g_ns[i].name[NS_NAME_MAX - 1] = 0;
-            g_ns[i].o = o;
-            o->named = true;
-            ok = true;
+    for (int i = 0; i < NS_MAX; i++) {
+        if (g_ns[i].o && !strcmp(g_ns[i].name, name)) {
+            available = -1;
             break;
         }
+        if (!g_ns[i].o && available < 0) available = i;
+    }
+    if (available >= 0) {
+        strncpy(g_ns[available].name, name, NS_NAME_MAX - 1);
+        g_ns[available].name[NS_NAME_MAX - 1] = 0;
+        g_ns[available].o = o;
+        o->named = true;
+    }
     spin_unlock_irqrestore(&g_ns_lock, s);
-    return ok;
+    return available >= 0;
 }
 
 void um_ob_unref(UmObject *o)
@@ -1717,6 +1721,68 @@ void um_flush_view_at(UmProcess *p, UINT64 va)
 static bool get_u64_(UINT64 ptr, UINT64 *v) { return ptr && NT_SUCCESS(CopyFromUser(v, (const void *)(uintptr_t)ptr, 8)); }
 static bool put_u64_(UINT64 ptr, UINT64 v) { return ptr && NT_SUCCESS(CopyToUser((void *)(uintptr_t)ptr, &v, 8)); }
 
+/* Consumes the supplied file reference, if any. */
+static UINT32 create_section_object(UINT64 size, bool writable, RamNode *file, UmObject **out)
+{
+    if (!size || size > UINT64_MAX - PAGE_SIZE) {
+        if (file) { DesktopLock(); RamfsUnref(file); DesktopUnlock(); }
+        return ST_INVALID_PARAMETER;
+    }
+    UINT64 n = (size + PAGE_SIZE - 1) / PAGE_SIZE;
+    UmSection *sec = kzalloc(sizeof(*sec));
+    if (sec && !(sec->frames = um_alloc_frames(n))) {
+        PersistLetGoAll();                                  /* short: saved files of C: nothing holds go first */
+        sec->frames = um_alloc_frames(n);
+    }
+    if (!sec || !sec->frames) {
+        kfree(sec);
+        if (file) { DesktopLock(); RamfsUnref(file); DesktopUnlock(); }
+        return file ? ST_NO_MEMORY : 0xC000012DU;           /* COMMITMENT_LIMIT: no memory to back it */
+    }
+    sec->size = size;
+    sec->npages = n;
+    sec->file = file;
+    sec->writable = writable;
+    if (file) section_fill(sec);
+    UmObject *o = ob_new(UO_SECTION);
+    if (!o) { section_destroy(&(UmObject){ .ptr = sec }); return ST_NO_MEMORY; }
+    o->ptr = sec;
+    o->destroy = section_destroy;
+    *out = o;
+    return ST_SUCCESS;
+}
+
+UINT32 um_create_section_kernel(const char *name, UINT64 size, UINT32 protect, RamNode *file, UmObject **out)
+{
+    bool writable = protect == 0x04 || protect == 0x40;
+    if (!writable && protect != 0x02 && protect != 0x20 && protect != 0x08 && protect != 0x80)
+        return ST_INVALID_PARAMETER;
+    if (file) {
+        DesktopLock();
+        if (!size) size = file->size;
+        bool good = !file->dir && (size <= file->size || writable) && RamfsLoad(file);
+        if (good) RamfsRef(file);
+        DesktopUnlock();
+        if (!good) return ST_INVALID_PARAMETER;
+    }
+    UmObject *o;
+    UINT32 st = create_section_object(size, writable, file, &o);
+    if (st) return st;
+    if (name[0] && !ns_add(name, o)) { um_ob_unref(o); return STATUS_OBJECT_NAME_COLLISION; }
+    *out = o;
+    return ST_SUCCESS;
+}
+
+UINT32 um_open_section_kernel(const char *name, UINT32 access, bool check, UmObject **out)
+{
+    UmObject *o = name[0] ? ns_lookup(name) : NULL;
+    if (!o) return ST_OBJECT_NAME_NOT_FOUND;
+    UINT32 st = o->type != UO_SECTION ? ST_OBJECT_TYPE_MISMATCH : check ? um_check_object(o, access) : ST_SUCCESS;
+    if (st) { um_ob_unref(o); return st; }
+    *out = o;
+    return ST_SUCCESS;
+}
+
 /* NtCreateSection(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, PLARGE_INTEGER MaximumSize,
  *                 ULONG PageProtection, ULONG AllocationAttributes, HANDLE File) */
 static UINT64 sys_create_section(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
@@ -1749,26 +1815,9 @@ static UINT64 sys_create_section(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
               : file && size > file->size && !writable ? ST_SECTION_TOO_BIG   /* (only a writable one extends its file) */
               : ST_SUCCESS;
     if (r_) { if (file) { DesktopLock(); RamfsUnref(file); DesktopUnlock(); } return r_; }
-    UINT64 n = (size + PAGE_SIZE - 1) / PAGE_SIZE;
-    UmSection *sec = kzalloc(sizeof(*sec));
-    if (sec && !(sec->frames = um_alloc_frames(n))) {
-        PersistLetGoAll();                                  /* short: saved files of C: nothing holds go first */
-        sec->frames = um_alloc_frames(n);
-    }
-    if (!sec || !sec->frames) {
-        kfree(sec);
-        if (file) { DesktopLock(); RamfsUnref(file); DesktopUnlock(); }
-        return file ? ST_NO_MEMORY : 0xC000012DU;           /* COMMITMENT_LIMIT: no memory to back it */
-    }
-    sec->size = size;
-    sec->npages = n;
-    sec->file = file;
-    sec->writable = writable;
-    if (file) section_fill(sec);
-    UmObject *o = ob_new(UO_SECTION);
-    if (!o) { section_destroy(&(UmObject){ .ptr = sec }); return ST_NO_MEMORY; }
-    o->ptr = sec;
-    o->destroy = section_destroy;
+    UmObject *o;
+    UINT32 st = create_section_object(size, writable, file, &o);
+    if (st) return st;
     return finish_create(o, name, a1, a3, (UINT32)a2);
 }
 
@@ -1827,23 +1876,20 @@ static UINT64 sys_map_view_ex(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     return r;
 }
 
-/* Map section @a1 (the caller's handle) into process @p; the pointers are the caller's */
-static UINT64 map_view(UmProcess *p, UINT64 a1, UINT64 a3, UINT64 off_ptr, UINT64 size_ptr, UINT32 type, UINT32 prot,
-                       UINT64 lo, UINT64 hi, UINT64 align)
+UINT32 um_map_section_object(UmProcess *p, UmObject *o, UINT64 *base_out, UINT64 off, UINT64 *view_out,
+                             UINT32 type, UINT32 prot, UINT64 lo, UINT64 hi, UINT64 align)
 {
-    UINT64 base = 0, off = 0, view = 0;
-    if (!get_u64_(a3, &base) || !get_u64_(size_ptr, &view)) return ST_ACCESS_VIOLATION;
-    if (off_ptr && !get_u64_(off_ptr, &off)) return ST_ACCESS_VIOLATION;
-    UmObject *o = um_handle_object(UmCurrent(), a1, UO_SECTION);
-    if (!o) return ST_INVALID_HANDLE;
+    if (!p || !o || o->type != UO_SECTION) return ST_INVALID_HANDLE;
+    UINT64 base = *base_out, view = *view_out;
     UmSection *sec = o->ptr;
-    if (off & 0xFFF) { um_ob_unref(o); return ST_INVALID_PARAMETER; }
-    if (off >= sec->npages * PAGE_SIZE) { um_ob_unref(o); return ST_INVALID_PARAMETER; }
-    if (!view) view = sec->size - off;
-    if (off + view > sec->npages * PAGE_SIZE) { um_ob_unref(o); return ST_INVALID_PARAMETER; }
+    if (off & 0xFFF) return ST_INVALID_PARAMETER;
+    if (off >= sec->npages * PAGE_SIZE) return ST_INVALID_PARAMETER;
+    if (!view && off < sec->size) view = sec->size - off;
+    if (!view || view > sec->npages * PAGE_SIZE - off) return ST_INVALID_PARAMETER;
     UINT64 npages = (view + PAGE_SIZE - 1) / PAGE_SIZE;
     UINT64 bytes = npages * PAGE_SIZE;
     if ((prot & 0xFF) == 0) prot = 0x04;
+    if (!sec->writable && ((prot & 0xFF) == 0x04 || (prot & 0xFF) == 0x40)) return ST_ACCESS_VIOLATION;
     um_lock_excl(&p->lock);
     UINT64 r = ST_SUCCESS;
     UmRegion *reg = NULL;
@@ -1879,11 +1925,28 @@ static UINT64 map_view(UmProcess *p, UINT64 a1, UINT64 a3, UINT64 off_ptr, UINT6
         else um_region_remove(p, reg);
         r = ST_NO_MEMORY;
     }
-    if (r == ST_SUCCESS) reg->section = o;                  /* the view keeps the reference */
+    if (r == ST_SUCCESS) reg->section = um_ob_ref(o);                  /* the view keeps the reference */
     um_unlock_excl(&p->lock);
-    if (r != ST_SUCCESS) { um_ob_unref(o); return r; }
+    if (r != ST_SUCCESS) return (UINT32)r;
+    *base_out = base;
+    *view_out = bytes;
+    return ST_SUCCESS;
+}
+
+/* Map section @a1 (the caller's handle) into process @p; the pointers are the caller's */
+static UINT64 map_view(UmProcess *p, UINT64 a1, UINT64 a3, UINT64 off_ptr, UINT64 size_ptr, UINT32 type, UINT32 prot,
+                       UINT64 lo, UINT64 hi, UINT64 align)
+{
+    UINT64 base = 0, off = 0, view = 0;
+    if (!get_u64_(a3, &base) || !get_u64_(size_ptr, &view)) return ST_ACCESS_VIOLATION;
+    if (off_ptr && !get_u64_(off_ptr, &off)) return ST_ACCESS_VIOLATION;
+    UmObject *o = um_handle_object(UmCurrent(), a1, UO_SECTION);
+    if (!o) return ST_INVALID_HANDLE;
+    UINT32 st = um_map_section_object(p, o, &base, off, &view, type, prot, lo, hi, align);
+    um_ob_unref(o);
+    if (st) return st;
     put_u64_(a3, base);
-    put_u64_(size_ptr, bytes);
+    put_u64_(size_ptr, view);
     return ST_SUCCESS;
 }
 
@@ -1894,15 +1957,21 @@ static UINT64 sys_unmap_view(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     UmObject *ob;
     UmProcess *p = um_proc_of(UmCurrent(), a1, &ob);       /* this process or another */
     if (!p) return ST_INVALID_HANDLE;
+    UINT32 result = um_unmap_section_object(p, a2);
+    if (ob) um_ob_unref(ob);
+    return result;
+}
+
+UINT32 um_unmap_section_object(UmProcess *p, UINT64 address)
+{
     um_lock_excl(&p->lock);
-    UmRegion *r = um_region_find(p, a2);
-    if (!r || !r->section) { um_unlock_excl(&p->lock); if (ob) um_ob_unref(ob); return ST_NOT_MAPPED_VIEW; }
+    UmRegion *r = um_region_find(p, address);
+    if (!r || !r->section) { um_unlock_excl(&p->lock); return ST_NOT_MAPPED_VIEW; }
     UmObject *o = r->section;
     um_unmap_frames(p, r->base, r->size / PAGE_SIZE);
     um_decommit(p, r->base, r->size);                       /* a write-copy view's own pages */
     um_region_remove(p, r);
     um_unlock_excl(&p->lock);
-    if (ob) um_ob_unref(ob);
     section_writeback(o->ptr);
     um_ob_unref(o);
     return ST_SUCCESS;

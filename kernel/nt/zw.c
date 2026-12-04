@@ -22,6 +22,8 @@
 #include "../mm/vmm.h"
 #include "../fs/ramfs.h"
 #include "../um/um.h"
+#include "../um/um_internal.h"
+#include "../ps/ps.h"
 #include "../ke/kpcr.h"
 
 #define KERNEL_IMAGE_BASE  UINT64_C(0xFFFFFFFF80200000)
@@ -41,13 +43,16 @@ typedef struct {
 } NtObjectAttributes;
 
 #define ZW_MAGIC  0x5A774F62u                 /* 'ZwOb' */
-enum { ZW_KEY = 1, ZW_FILE };
+enum { ZW_KEY = 1, ZW_FILE, ZW_SYMBOLIC_LINK, ZW_PROCESS, ZW_TOKEN, ZW_SECTION, ZW_DEVICE };
 
 typedef struct {
     UINT32   magic;
     UINT32   kind;
+    UINT32   access;
     char     path[256];                       /* ZW_KEY: registry path without "\Registry\" */
     RamNode *node;                            /* ZW_FILE */
+    UmObject *object;                         /* a referenced process or token */
+    NT_FILE_OBJECT *device;
     UINT64   offset;
 } ZwObject;
 
@@ -95,6 +100,191 @@ static bool put_handle(void *handle_ptr, ZwObject *o)
     return true;
 }
 
+NT_API NTSTATUS nt_ZwOpenSymbolicLinkObject(void *handle, UINT32 access, NtObjectAttributes *oa)
+{
+    (void)access;
+    if (!handle || !oa || oa->Length < sizeof(*oa) || !oa->ObjectName || oa->RootDirectory)
+        return NT_STATUS_INVALID_PARAMETER;
+    ZwObject *link = zw_new(ZW_SYMBOLIC_LINK);
+    if (!link) return NT_STATUS_INSUFFICIENT_RESOURCES;
+    if (!NtIoLinkTarget(oa->ObjectName, link->path, sizeof(link->path))) {
+        kfree(link);
+        return NT_STATUS_OBJECT_NAME_NOT_FOUND;
+    }
+    put_handle(handle, link);
+    return NT_STATUS_SUCCESS;
+}
+
+NT_API NTSTATUS nt_ZwQuerySymbolicLinkObject(ZwObject *link, NT_UNICODE_STRING *target, UINT32 *required)
+{
+    if (!link || link->magic != ZW_MAGIC || link->kind != ZW_SYMBOLIC_LINK)
+        return NT_STATUS_INVALID_HANDLE;
+    if (!target) return NT_STATUS_INVALID_PARAMETER;
+    size_t chars = strlen(link->path);
+    UINT32 bytes = (UINT32)(chars + 1) * sizeof(NT_WCHAR);
+    if (required) *required = bytes;
+    if (!target->Buffer || target->MaximumLength < bytes) return NT_STATUS_BUFFER_TOO_SMALL;
+    for (size_t i = 0; i <= chars; i++) target->Buffer[i] = (UINT8)link->path[i];
+    target->Length = (UINT16)(bytes - sizeof(NT_WCHAR));
+    return NT_STATUS_SUCCESS;
+}
+
+NT_API NTSTATUS nt_ZwOpenProcess(void *handle, UINT32 access, NtObjectAttributes *oa, const UINT64 *client)
+{
+    if (!handle || !oa || oa->Length < sizeof(*oa) || oa->ObjectName || !client ||
+        client[0] > 0xffffffffu || !client[0]) return NT_STATUS_INVALID_PARAMETER;
+    bool system = PsInitialSystemProcess && client[0] == PsInitialSystemProcess->UniqueProcessId;
+    UmObject *process = system ? NULL : um_open_process((UINT32)client[0]);
+    if (!system && !process) return (NT_STATUS)0xc000000b;   /* STATUS_INVALID_CID */
+    if (oa->Attributes & OBJ_FORCE_ACCESS_CHECK) {
+        bool limited;
+        UINT32 granted;
+        NT_STATUS st = process ? um_integrity_gate(process, access, &limited, &granted) : STATUS_ACCESS_DENIED;
+        if (st || limited) { um_ob_unref(process); return st ? st : STATUS_ACCESS_DENIED; }
+    }
+    ZwObject *o = zw_new(ZW_PROCESS);
+    if (!o) { um_ob_unref(process); return NT_STATUS_INSUFFICIENT_RESOURCES; }
+    o->object = process;
+    o->access = access;
+    put_handle(handle, o);
+    return NT_STATUS_SUCCESS;
+}
+
+NT_API NTSTATUS nt_ZwOpenProcessTokenEx(ZwObject *process, UINT32 access, UINT32 attrs, void *handle)
+{
+    (void)attrs;
+    if (!handle) return NT_STATUS_INVALID_PARAMETER;
+    UmObject *token = NULL;
+    if ((UINT64)(uintptr_t)process == ~(UINT64)0) {
+        UmProcess *current = UmCurrent();
+        token = current ? um_token_for_process(current) : um_kernel_system_token();
+    } else {
+        if (!process || process->magic != ZW_MAGIC || process->kind != ZW_PROCESS) return NT_STATUS_INVALID_HANDLE;
+        if (!(process->access & (0x400 | 0x1000 | 0x02000000 | 0x10000000))) return STATUS_ACCESS_DENIED;
+        if (!process->object) {
+            token = um_kernel_system_token();
+        } else {
+            IrqState s = ob_lock();
+            UmProcess *p = process->object->proc;
+            if (p) token = um_ob_ref(p->token);
+            ob_unlock(s);
+        }
+    }
+    if (!token) return (NT_STATUS)0xc000007c;         /* STATUS_NO_TOKEN */
+    ZwObject *o = zw_new(ZW_TOKEN);
+    if (!o) { um_ob_unref(token); return NT_STATUS_INSUFFICIENT_RESOURCES; }
+    o->object = token;
+    o->access = access;
+    um_map_access(UO_TOKEN, access, &o->access);
+    put_handle(handle, o);
+    return NT_STATUS_SUCCESS;
+}
+
+NT_API NTSTATUS nt_ZwQueryInformationToken(ZwObject *token, UINT32 type, void *target, UINT32 cap, UINT32 *required)
+{
+    if (!token || token->magic != ZW_MAGIC || token->kind != ZW_TOKEN) return NT_STATUS_INVALID_HANDLE;
+    if (!(token->access & 0x8)) return STATUS_ACCESS_DENIED;    /* TOKEN_QUERY */
+    return um_query_token_kernel(token->object, type, target, cap, required);
+}
+
+static bool section_name(const NtObjectAttributes *oa, char *out, size_t cap)
+{
+    if (oa && (oa->Length < sizeof(*oa) || oa->RootDirectory)) return false;
+    if (oa && oa->ObjectName && oa->ObjectName->Length / 2 >= cap) return false;
+    ustr_ascii(oa ? oa->ObjectName : NULL, out, (int)cap);
+    static const char *const prefixes[] = { "\\BaseNamedObjects\\", "\\Sessions\\1\\BaseNamedObjects\\" };
+    for (size_t i = 0; i < sizeof(prefixes) / sizeof(*prefixes); i++) {
+        size_t len = strlen(prefixes[i]);
+        if (!strncmp(out, prefixes[i], len)) {
+            memmove(out, out + len, strlen(out + len) + 1);
+            break;
+        }
+    }
+    return true;
+}
+
+static NT_STATUS section_handle(void *handle, UmObject *section, UINT32 access)
+{
+    ZwObject *o = zw_new(ZW_SECTION);
+    if (!o) { um_ob_unref(section); return NT_STATUS_INSUFFICIENT_RESOURCES; }
+    o->object = section;
+    o->access = access;
+    um_map_access(UO_SECTION, access, &o->access);
+    put_handle(handle, o);
+    return NT_STATUS_SUCCESS;
+}
+
+NT_API NTSTATUS nt_ZwCreateSection(void *handle, UINT32 access, NtObjectAttributes *oa, const INT64 *size,
+                                  UINT32 prot, UINT32 flags, ZwObject *file)
+{
+    if (!handle || (size && *size < 0)) return NT_STATUS_INVALID_PARAMETER;
+    if (flags != 0x08000000) return NT_STATUS_NOT_SUPPORTED;      /* SEC_COMMIT */
+    if (oa && oa->Length >= sizeof(*oa) && oa->SecurityDescriptor) return NT_STATUS_NOT_SUPPORTED;
+    if (file && (file->magic != ZW_MAGIC || file->kind != ZW_FILE || !file->node))
+        return NT_STATUS_INVALID_HANDLE;
+    char name[256];
+    if (!section_name(oa, name, sizeof(name))) return NT_STATUS_INVALID_PARAMETER;
+    UmObject *section;
+    NT_STATUS st = um_create_section_kernel(name, size ? (UINT64)*size : 0, prot, file ? file->node : NULL, &section);
+    return NT_SUCCESS_(st) ? section_handle(handle, section, access) : st;
+}
+
+NT_API NTSTATUS nt_ZwOpenSection(void *handle, UINT32 access, NtObjectAttributes *oa)
+{
+    char name[256];
+    if (!handle || !section_name(oa, name, sizeof(name)) || !name[0]) return NT_STATUS_INVALID_PARAMETER;
+    UmObject *section;
+    NT_STATUS st = um_open_section_kernel(name, access, (oa->Attributes & OBJ_FORCE_ACCESS_CHECK) != 0, &section);
+    return NT_SUCCESS_(st) ? section_handle(handle, section, access) : st;
+}
+
+static UmProcess *section_process(ZwObject *process, bool *pinned)
+{
+    *pinned = false;
+    if ((UINT64)(uintptr_t)process == ~(UINT64)0) return UmCurrent();
+    if (!process || process->magic != ZW_MAGIC || process->kind != ZW_PROCESS ||
+        !(process->access & (0x8 | 0x02000000 | 0x10000000))) return NULL;  /* VM_OPERATION, MAXIMUM_ALLOWED, GENERIC_ALL */
+    UmProcess *p = um_kernel_pin_process(process->object);
+    *pinned = p != NULL;
+    return p;
+}
+
+NT_API NTSTATUS nt_ZwMapViewOfSection(ZwObject *section, ZwObject *process, void **base,
+                                     UINT64 zero_bits, UINT64 commit, const UINT64 *offset, UINT64 *size,
+                                     UINT32 inherit, UINT32 type, UINT32 prot)
+{
+    (void)commit;
+    if (!section || section->magic != ZW_MAGIC || section->kind != ZW_SECTION)
+        return NT_STATUS_INVALID_HANDLE;
+    if (!base || !size || (inherit != 1 && inherit != 2)) return NT_STATUS_INVALID_PARAMETER;
+    if (zero_bits || type || inherit == 1) return NT_STATUS_NOT_SUPPORTED;  /* ViewShare needs mapping inheritance */
+    if (prot != 0x02 && prot != 0x04 && prot != 0x08 && prot != 0x10 && prot != 0x20 &&
+        prot != 0x40 && prot != 0x80) return NT_STATUS_INVALID_PARAMETER;
+    UINT32 required = 4;                                                  /* SECTION_MAP_READ */
+    if (prot == 4 || prot == 0x40) required |= 2;                         /* SECTION_MAP_WRITE */
+    if (prot == 0x10 || prot == 0x20 || prot == 0x40 || prot == 0x80) required |= 8;
+    if ((section->access & required) != required) return STATUS_ACCESS_DENIED;
+    bool pinned;
+    UmProcess *p = section_process(process, &pinned);
+    if (!p) return NT_STATUS_INVALID_HANDLE;
+    UINT64 va = (UINT64)(uintptr_t)*base;
+    NT_STATUS st = um_map_section_object(p, section->object, &va, offset ? *offset : 0, size, type, prot,
+                                        p->lay.alloc_min, p->lay.alloc_max, 0);
+    if (pinned) um_kernel_unpin_process(p);
+    if (NT_SUCCESS_(st)) *base = (void *)(uintptr_t)va;
+    return st;
+}
+
+NT_API NTSTATUS nt_ZwUnmapViewOfSection(ZwObject *process, void *address)
+{
+    bool pinned;
+    UmProcess *p = section_process(process, &pinned);
+    if (!p) return NT_STATUS_INVALID_HANDLE;
+    NT_STATUS st = um_unmap_section_object(p, (UINT64)(uintptr_t)address);
+    if (pinned) um_kernel_unpin_process(p);
+    return st;
+}
+
 /* -----------------------------------------------------------------------
  * Registry
  * ----------------------------------------------------------------------- */
@@ -127,15 +317,24 @@ NT_API NTSTATUS nt_ZwOpenKey(void *handle, UINT32 access, NtObjectAttributes *oa
     return NT_STATUS_SUCCESS;
 }
 
+static NTSTATUS edit_zw_value(ZwObject *key, NT_UNICODE_STRING *name, UINT32 title,
+                              UINT32 type, const void *data, UINT32 size, bool remove)
+{
+    if (!key || key->magic != ZW_MAGIC || key->kind != ZW_KEY) return NT_STATUS_INVALID_HANDLE;
+    char narrow[128];
+    UINT16 wide[128];
+    ustr_ascii(name, narrow, sizeof(narrow));
+    UINT32 length = 0;
+    for (; narrow[length]; length++) wide[length] = (UINT8)narrow[length];
+    wide[length] = 0;
+    NT_UNICODE_STRING value_name = {length * 2, (length + 1) * 2, wide};
+    return NtRegEditValueByPath(key->path, &value_name, title, type, data, size, remove);
+}
+
 NT_API NTSTATUS nt_ZwSetValueKey(ZwObject *key, NT_UNICODE_STRING *name, UINT32 title, UINT32 type,
                                  void *data, UINT32 size)
 {
-    (void)title;
-    if (!key || key->magic != ZW_MAGIC || key->kind != ZW_KEY) return NT_STATUS_INVALID_HANDLE;
-    char nm[128];
-    ustr_ascii(name, nm, sizeof(nm));
-    um_registry_set_value(key->path, nm, type, data, size);
-    return NT_STATUS_SUCCESS;
+    return edit_zw_value(key, name, title, type, data, size, false);
 }
 
 static bool is_key(const ZwObject *key)
@@ -345,10 +544,7 @@ bool NtZwKeyPath(void *handle, char *out, int cap)
 
 NT_API NTSTATUS nt_ZwDeleteValueKey(ZwObject *key, NT_UNICODE_STRING *name)
 {
-    if (!key || key->magic != ZW_MAGIC || key->kind != ZW_KEY) return NT_STATUS_INVALID_HANDLE;
-    char nm[128];
-    ustr_ascii(name, nm, sizeof(nm));
-    return um_registry_delete_value(key->path, nm) ? NT_STATUS_SUCCESS : NT_STATUS_OBJECT_NAME_NOT_FOUND;
+    return edit_zw_value(key, name, 0, 0, NULL, 0, true);
 }
 
 NT_API NTSTATUS nt_ZwDeleteKey(ZwObject *key)
@@ -442,6 +638,15 @@ NT_API NTSTATUS nt_ZwCreateFile(void *handle, UINT32 access, NtObjectAttributes 
     char path[260];
     RamNode *dir;
     if (!oa || !oa_file_path(oa, path, sizeof(path), &dir)) return NT_STATUS_INVALID_PARAMETER;
+    if (!oa->RootDirectory && NtIoIsDevice(path)) {
+        ZwObject *o = zw_new(ZW_DEVICE);
+        if (!o) return NT_STATUS_INSUFFICIENT_RESOURCES;
+        NT_STATUS st = NtIoOpenKernel(path, access, share, disposition, options, &o->device);
+        if (NT_SUCCESS_(st) && !put_handle(handle, o)) { NtIoClose(o->device); st = NT_STATUS_INVALID_PARAMETER; }
+        if (!NT_SUCCESS_(st)) kfree(o);
+        iosb_set(iosb, st, NT_SUCCESS_(st) ? FILE_OPENED : 0);
+        return st;
+    }
     UINT32 result = FILE_OPENED;
     FsLock();
     RamNode *n = path[0] ? RamfsResolve(dir, path) : dir;
@@ -480,6 +685,23 @@ NT_API NTSTATUS nt_ZwOpenFile(void *handle, UINT32 access, NtObjectAttributes *o
                               UINT32 options)
 {
     return nt_ZwCreateFile(handle, access, oa, iosb, NULL, 0, share, FILE_OPEN, options, NULL, 0);
+}
+
+NT_API NTSTATUS nt_ZwDeviceIoControlFile(ZwObject *o, void *event, void *apc, void *context, void *iosb,
+                                        UINT32 code, const void *in, UINT32 in_len, void *out, UINT32 out_len)
+{
+    (void)context;
+    UINT64 info = 0;
+    NT_STATUS st;
+    if (!o || o->magic != ZW_MAGIC) st = NT_STATUS_INVALID_HANDLE;
+    else if (o->kind != ZW_DEVICE) st = NT_STATUS_INVALID_DEVICE_REQUEST;
+    else if (event || apc) st = NT_STATUS_NOT_SUPPORTED;
+    else if ((in_len && !in) || (out_len && !out)) st = NT_STATUS_INVALID_PARAMETER;
+    else if (((code & 0x4000) && !o->device->ReadAccess) || ((code & 0x8000) && !o->device->WriteAccess))
+        st = STATUS_ACCESS_DENIED;
+    else st = NtIoControlKernel(o->device, code, in, in_len, out, out_len, &info);
+    iosb_set(iosb, st, info);
+    return st;
 }
 
 static ZwObject *file_of(void *h)
@@ -603,11 +825,19 @@ NT_API NTSTATUS nt_IoGetDriverDirectory(NT_DRIVER_OBJECT *obj, int type, UINT32 
     return st;
 }
 
+NT_API NTSTATUS nt_ZwPowerInformation(UINT32 level, const void *in, UINT32 in_len, void *out, UINT32 out_len)
+{
+    if (in || in_len) return NT_STATUS_INVALID_PARAMETER;
+    return UmPowerInformation(level, out, out_len, false);
+}
+
 NT_API NTSTATUS nt_ZwClose(ZwObject *o)
 {
     if (NtPsHandleClose(o)) return NT_STATUS_SUCCESS;   /* a system-thread handle (ps.c) */
     if (!o || o->magic != ZW_MAGIC) return NT_STATUS_INVALID_HANDLE;
     if (o->kind == ZW_FILE && o->node) { FsLock(); RamfsUnpin(o->node); FsUnlock(); }
+    if (o->device) NtIoClose(o->device);
+    if (o->object) um_ob_unref(o->object);
     o->magic = 0;
     kfree(o);
     return NT_STATUS_SUCCESS;

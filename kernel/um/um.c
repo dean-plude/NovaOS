@@ -371,6 +371,8 @@ UmThread *UmCurrentThread(void)
 
 UmProcess *UmCurrent(void)
 {
+    Thread *thread = sched_current();
+    if (thread->nt_attach) return thread->nt_attached_proc;
     UmThread *t = UmCurrentThread();
     return t ? t->proc : NULL;
 }
@@ -2420,10 +2422,15 @@ UINT32 um_load_dll(UmProcess *p, const char *name, UINT64 *base, UINT32 flags)
         *base = p->modules[m].base;
         if (!write_ldr_info(p, ninit) || !write_stubs(p)) st = 0xC0000017u;
     }
+    int notify_end = st || L->data ? nmod : p->nmodules;
     um_unlock_excl(&p->lock);
     L->keep = !st;
     loader_free(L);
     um_unlock(&p->ldr_lock);
+    for (int i = nmod; i < notify_end; i++) {
+        const UmModule *image = &p->modules[i];
+        NtPsNotifyImage(image->path, p->pid, image->base, image->size, false);
+    }
     return st;
 }
 
@@ -2761,6 +2768,14 @@ static void um_thread_start(void *arg)
 {
     UmThread *t = arg;
     UmProcess *p = t->proc;
+    if (t->initial_thread) {
+        int count = p->nmodules;
+        for (int i = 0; i < count; i++) {
+            const UmModule *image = &p->modules[i];
+            const char *path = image->base == p->image_base ? p->image_path : image->path;
+            NtPsNotifyImage(path, p->pid, image->base, image->size, false);
+        }
+    }
     /* Created suspended: wait for NtResumeThread (or the end of the process) */
     while (t->suspend > 0 && !um_stopping()) sched_yield();
     cli();
@@ -2912,8 +2927,8 @@ UmThread *um_create_thread(UmProcess *p, UINT64 start, UINT64 arg, UINT64 stack_
         kt->fs_base = p->wow ? t->teb : 0;                 /* 32-bit programs: fs:0 = TEB */
         t->kt = kt;
         p->threads[slot] = t;
+        t->initial_thread = !p->live_threads;
         p->live_threads++;
-        sched_start_thread(kt);
     }
     if (!kt) {
         um_decommit(p, t->teb, UM_TEB_SIZE);
@@ -2924,6 +2939,9 @@ UmThread *um_create_thread(UmProcess *p, UINT64 start, UINT64 arg, UINT64 stack_
         return NULL;
     }
     um_unlock_excl(&p->lock);
+    if (t->initial_thread) NtPsNotifyProcess(p->parent_pid, p->pid, true);
+    NtPsNotifyThread(p->pid, t->tid, true);
+    sched_start_thread(kt);
     *status = 0;
     return t;
 }
@@ -3281,6 +3299,8 @@ void um_exit_thread(UINT32 status)
     UINT32 code = p->exit_status;
     ob_unlock(s);
     um_unlock_excl(&p->lock);
+    NtPsNotifyThread(p->pid, t->tid, false);
+    if (last) NtPsNotifyProcess(p->parent_pid, p->pid, false);
     um_thread_drop_token(t);
     if (last) kprintf("[UM] %s (PID %u) exited with code %u (0x%x)\n", p->name, p->pid, code, code);
     sched_exit_current();
@@ -4050,7 +4070,7 @@ void UmPoll(void)
         um_lock_excl(&p->lock);
         int left = reap_threads(p);
         um_unlock_excl(&p->lock);
-        if (!p->exited || left) continue;
+        if (!p->exited || left || __atomic_load_n(&p->kernel_pins, __ATOMIC_ACQUIRE)) continue;
         if (!p->reclaimed) {
 #ifdef NOVA_WM_SURFACES_ONLY
             if (p->owns_console_host) um_console_end_output(p->con);
@@ -4086,10 +4106,13 @@ void UmPoll(void)
             FsUnlock();
         }
         if (p->released) {
-            plock(); g_procs[i] = NULL; punlock();
+            plock();
             IrqState st = ob_lock();                /* handles opened by others outlive it */
+            if (p->kernel_refs) { ob_unlock(st); punlock(); continue; }
+            g_procs[i] = NULL;
             if (p->exit_ob) { p->exit_ob->count = (INT32)p->exit_status; p->exit_ob->proc = NULL; p->exit_ob = NULL; }
             ob_unlock(st);
+            punlock();
             if (p->con) UmConsoleRelease(p->con);
             if (p->token) um_ob_unref(p->token);
             kfree(p->stub_names);
@@ -4134,6 +4157,39 @@ UmObject *um_open_process(UINT32 pid)
     punlock();
     kfree(fresh);
     return r;
+}
+
+UmProcess *um_kernel_pin_process(UmObject *process)
+{
+    if (!process || process->type != UO_PROCESS) return NULL;
+    IrqState s = ob_lock();
+    UmProcess *p = process->proc;
+    if (p && (p->exited || !p->pml4)) p = NULL;
+    if (p) __atomic_add_fetch(&p->kernel_pins, 1, __ATOMIC_ACQ_REL);
+    ob_unlock(s);
+    return p;
+}
+
+void um_kernel_unpin_process(UmProcess *p)
+{
+    __atomic_sub_fetch(&p->kernel_pins, 1, __ATOMIC_RELEASE);
+}
+
+UmProcess *um_kernel_reference_process(UmObject *process)
+{
+    if (!process || process->type != UO_PROCESS) return NULL;
+    IrqState s = ob_lock();
+    UmProcess *p = process->proc;
+    if (p) p->kernel_refs++;
+    ob_unlock(s);
+    return p;
+}
+
+void um_kernel_dereference_process(UmProcess *p)
+{
+    IrqState s = ob_lock();
+    p->kernel_refs--;
+    ob_unlock(s);
 }
 
 /* OpenThread: the thread with id @tid in any process, referenced (NULL if none) */

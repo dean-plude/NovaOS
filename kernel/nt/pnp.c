@@ -351,22 +351,36 @@ static const NT_GUID g_bus_pci = { 0xC8EBDFB0, 0xB510, 0x11D0, { 0x80, 0xE5, 0x0
  * reach it: bytes that exist (256) */
 static UINT32 config(NtPdo *p, bool write, UINT8 *buf, UINT32 off, UINT32 len)
 {
-    if (off >= 256) return 0;
-    if (len > 256 - off) len = 256 - off;
     const PciDevice *d = &p->pci;
-    for (UINT32 i = 0; i < len; i++) {
-        UINT8 a = (UINT8)(off + i), sh = (UINT8)((a & 3) * 8);
-        UINT32 v = PciRead32(d->bus, d->dev, d->func, (UINT8)(a & ~3));
-        if (write) PciWrite32(d->bus, d->dev, d->func, (UINT8)(a & ~3), (v & ~(0xFFu << sh)) | ((UINT32)buf[i] << sh));
-        else buf[i] = (UINT8)(v >> sh);
-    }
-    return len;
+    return PciConfigTransfer(d->bus, d->dev, d->func, write, buf, off, len);
 }
 
 UINT32 NtPnpConfig(NT_DEVICE_OBJECT *pdo, bool write, void *buf, UINT32 off, UINT32 len)
 {
     NtPdo *p = pdo_of(pdo);
     return p ? config(p, write, buf, off, len) : 0;
+}
+
+NT_API UINT64 nt_RtlCmDecodeMemIoResource(const NT_CM_PARTIAL_RESOURCE_DESCRIPTOR *r, UINT64 *start)
+{
+    UINT32 shift = 0;
+    switch (r->Type) {
+    case NT_CmResourceTypeMemory:
+    case NT_CmResourceTypePort:
+        break;
+    case 7:                                     /* CmResourceTypeMemoryLarge */
+        switch (r->Flags & 0x0e00) {
+        case 0x0200: shift = 8; break;           /* CM_RESOURCE_MEMORY_LARGE_40 */
+        case 0x0400: shift = 16; break;          /* CM_RESOURCE_MEMORY_LARGE_48 */
+        case 0x0800: shift = 32; break;          /* CM_RESOURCE_MEMORY_LARGE_64 */
+        default: return 0;
+        }
+        break;
+    default:
+        return 0;
+    }
+    if (start) *start = (UINT64)r->u.Generic.Start;
+    return (UINT64)r->u.Generic.Length << shift;
 }
 
 static NT_API void bus_ref(void *ctx) { (void)ctx; }
@@ -2048,6 +2062,17 @@ typedef struct {
 NT_API NTSTATUS nt_ZwCreateKey(void *handle, UINT32 access, PnpObjectAttributes *oa, UINT32 title,
                                NT_UNICODE_STRING *cls, UINT32 options, UINT32 *disposition);
 
+bool NtPnpDriverKeyPath(NT_DEVICE_OBJECT *dev, char *out, size_t cap)
+{
+    NtPdo *p = pdo_of(dev);
+    if (!p || !cap) return false;
+    char key[200], driver[80];
+    ksnprintf(key, sizeof(key), ENUM_KEY "\\%s", p->instance);
+    if (!um_registry_get_sz(key, "Driver", driver, sizeof(driver)) || !driver[0]) return false;
+    int length = ksnprintf(out, cap, "\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Control\\Class\\%s", driver);
+    return length >= 0 && (size_t)length < cap;
+}
+
 /* PLUGPLAY_REGKEY_DEVICE (1): the instance key's Device Parameters, where
  * an INF's HW AddReg puts a driver's settings; PLUGPLAY_REGKEY_DRIVER
  * (2): its software key under Control\Class */
@@ -2055,15 +2080,12 @@ NT_API NTSTATUS nt_IoOpenDeviceRegistryKey(NT_DEVICE_OBJECT *dev, UINT32 type, U
 {
     NtPdo *p = pdo_of(dev);
     if (!p || !handle) return NT_STATUS_INVALID_DEVICE_REQUEST;
-    char path[260], drv[80];
+    char path[260];
     if (type & 1) {
         ksnprintf(path, sizeof(path), "\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Enum\\%s\\Device Parameters",
                   p->instance);
     } else if (type & 2) {
-        char key[200];
-        ksnprintf(key, sizeof(key), ENUM_KEY "\\%s", p->instance);
-        if (!um_registry_get_sz(key, "Driver", drv, sizeof(drv)) || !drv[0]) return NT_STATUS_OBJECT_NAME_NOT_FOUND;
-        ksnprintf(path, sizeof(path), "\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Control\\Class\\%s", drv);
+        if (!NtPnpDriverKeyPath(dev, path, sizeof(path))) return NT_STATUS_OBJECT_NAME_NOT_FOUND;
     } else {
         return ST_INVALID_PARAMETER_2;
     }

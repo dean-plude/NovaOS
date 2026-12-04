@@ -141,6 +141,12 @@ static bool sid_valid(const NT_SID *s)
     return s && s->Revision == NT_SID_REVISION && s->SubAuthorityCount <= NT_SID_MAX_SUB_AUTHORITIES;
 }
 
+NT_API UINT8 nt_RtlEqualSid(NT_SID *a, NT_SID *b)
+{
+    return sid_valid(a) && sid_valid(b) && a->SubAuthorityCount == b->SubAuthorityCount &&
+           !memcmp(a, b, nt_RtlLengthSid(a));
+}
+
 /* -----------------------------------------------------------------------
  * ACLs
  * ----------------------------------------------------------------------- */

@@ -2866,12 +2866,17 @@ static UINT64 sys_power_action(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
  * its deepest and last idle state (ke/idle.c: MaxIdleState, CurrentIdleState),
  * ThermalInformation (12) of the first thermal zone, LastWakeTime (14) and
  * LastSleepTime (15).  powrprof answers the other levels itself. */
-static UINT64 sys_power_information(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
+static UINT32 power_reply(void *out, const void *value, size_t size, bool user)
 {
-    (void)a2; (void)a3;
-    UINT32 cap = (UINT32)um_stack_arg(5);
-    if (!a4) return ST_INVALID_PARAMETER;
-    switch ((UINT32)a1) {
+    if (user) return NT_SUCCESS(CopyToUser(out, value, size)) ? ST_SUCCESS : UM_STATUS_ACCESS_VIOLATION;
+    memcpy(out, value, size);
+    return ST_SUCCESS;
+}
+
+UINT32 UmPowerInformation(UINT32 level, void *target, UINT32 cap, bool user)
+{
+    if (!target) return ST_INVALID_PARAMETER;
+    switch (level) {
     case 4: {                                       /* SYSTEM_POWER_CAPABILITIES */
         UINT8 c[76] = { 0 };
         AmlBatteryState b;
@@ -2885,7 +2890,7 @@ static UINT64 sys_power_information(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         c[13] = AmlThermalZones(&z, 1) > 0;         /* ThermalControl */
         c[30] = b.battery_present;                  /* SystemBatteriesPresent */
         if (cap < sizeof(c)) return ST_BUFFER_TOO_SMALL;
-        return NT_SUCCESS(CopyToUser((void *)(uintptr_t)a4, c, sizeof(c))) ? ST_SUCCESS : UM_STATUS_ACCESS_VIOLATION;
+        return power_reply(target, c, sizeof(c), user);
     }
     case 12: {                                      /* THERMAL_INFORMATION (64-bit layout) */
         struct {
@@ -2906,7 +2911,7 @@ static UINT64 sys_power_information(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         t.passive = z.passive;
         t.critical = z.critical;
         if (cap < sizeof(t)) return ST_BUFFER_TOO_SMALL;
-        return NT_SUCCESS(CopyToUser((void *)(uintptr_t)a4, &t, sizeof(t))) ? ST_SUCCESS : UM_STATUS_ACCESS_VIOLATION;
+        return power_reply(target, &t, sizeof(t), user);
     }
     case 11: {                                      /* PROCESSOR_POWER_INFORMATION, one per CPU */
         typedef struct { UINT32 number, max_mhz, current_mhz, mhz_limit, max_idle, current_idle; } Ppi;
@@ -2920,12 +2925,12 @@ static UINT64 sys_power_information(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
             IdleGetStats(i, &st);
             p[i] = (Ppi){ i, mhz, limit, limit, st.states - 1, st.last };   /* (idle states: ke/idle.c) */
         }
-        return NT_SUCCESS(CopyToUser((void *)(uintptr_t)a4, p, n * sizeof(p[0]))) ? ST_SUCCESS : UM_STATUS_ACCESS_VIOLATION;
+        return power_reply(target, p, n * sizeof(p[0]), user);
     }
     case 14: case 15: {                             /* interrupt time (100 ns) of the last wake or sleep */
-        UINT64 t = (UINT32)a1 == 14 ? SleepLastWakeTime() : SleepLastSleepTime();
+        UINT64 t = level == 14 ? SleepLastWakeTime() : SleepLastSleepTime();
         if (cap < sizeof(t)) return ST_BUFFER_TOO_SMALL;
-        return put_u64(a4, t) ? ST_SUCCESS : UM_STATUS_ACCESS_VIOLATION;
+        return power_reply(target, &t, sizeof(t), user);
     }
     case 5: break;
     default: return ST_NOT_IMPLEMENTED;
@@ -2950,7 +2955,13 @@ static UINT64 sys_power_information(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     out.estimated = b.estimated_time;
     out.alert1 = b.alert_low;
     out.alert2 = b.alert_warning;
-    return NT_SUCCESS(CopyToUser((void *)(uintptr_t)a4, &out, sizeof(out))) ? ST_SUCCESS : UM_STATUS_ACCESS_VIOLATION;
+    return power_reply(target, &out, sizeof(out), user);
+}
+
+static UINT64 sys_power_information(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
+{
+    (void)a2; (void)a3;
+    return UmPowerInformation((UINT32)a1, (void *)(uintptr_t)a4, (UINT32)um_stack_arg(5), true);
 }
 
 static UINT64 sys_query_system_time(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)

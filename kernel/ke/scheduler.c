@@ -31,6 +31,7 @@
 #include "ksym.h"
 #include "irql.h"
 #include "../mm/vmm.h"
+#include "../nt/nt.h"
 #include "../arch/x86_64/cpu.h"
 #include "../arch/x86_64/gdt.h"
 #include "../arch/x86_64/paging.h"
@@ -1221,18 +1222,19 @@ void sched_sleep_until(volatile uint32_t *flag, uint64_t deadline)
     irq_restore(irq);
 }
 
-void sched_sleep_until_tsc(volatile uint32_t *flag, uint64_t tsc)
+static void sleep_until_tsc(volatile uint32_t *flag, uint64_t tsc, bool allow_apc)
 {
     IrqState irq = irq_save();
     if (current_thread->sleep_cpu != this_cpu()) leave_sleepers(current_thread);   /* (see sched_sleep_until) */
     RunQueue *rq = my_rq();
     spin_lock(&rq->lock);
     uint64_t now = rdtsc();
-    if ((flag && *flag) || now >= tsc) {            /* woken already, or due */
+    Thread *t = current_thread;
+    if ((flag && *flag) || now >= tsc || (allow_apc && NtApcPending(t))) {
         spin_unlock_irqrestore(&rq->lock, irq);
         return;
     }
-    Thread *t = current_thread;
+    t->nt_apc_wait = allow_apc;
     t->state = THREAD_WAITING;
     t->wake_tick = UINT64_MAX;
     t->wake_tsc = tsc;
@@ -1253,7 +1255,19 @@ void sched_sleep_until_tsc(volatile uint32_t *flag, uint64_t tsc)
     if (tsc < g_armed[cpu]) timer_arm(cpu, tsc);
     else if (g_armed[cpu] <= now) timer_arm(cpu, g_armed[cpu]);
     switch_locked(rq);
+    t->nt_apc_wait = false;
     irq_restore(irq);
+}
+
+void sched_sleep_until_tsc(volatile uint32_t *flag, uint64_t tsc)
+{
+    sleep_until_tsc(flag, tsc, false);
+}
+
+void sched_sleep_until_tsc_nt(volatile uint32_t *flag, uint64_t tsc)
+{
+    bool allow_apc = KeIrql() == PASSIVE_LEVEL && interrupts_enabled() && !current_thread->nt_attach;
+    sleep_until_tsc(flag, tsc, allow_apc);
 }
 
 void sched_sleep_tick(void)
@@ -1332,11 +1346,11 @@ static bool wake_preempts(const Thread *t, bool timer)
     return t->priority > cur->priority || (timer && t->priority >= cur->priority);
 }
 
-static void unblock(Thread *t, bool timer, int incr)
+static void unblock(Thread *t, bool timer, int incr, bool apc)
 {
     IrqState irq;
     RunQueue *rq = lock_thread_rq(t, &irq);
-    if (t->state == THREAD_WAITING) {
+    if (t->state == THREAD_WAITING && (!apc || (t->nt_apc_wait && NtApcPending(t)))) {
         boost(t, incr);
         if (wake_preempts(t, timer)) {
             /* First in its CPU's queue: a halted CPU takes it if there is
@@ -1355,9 +1369,10 @@ static void unblock(Thread *t, bool timer, int incr)
     spin_unlock_irqrestore(&rq->lock, irq);
 }
 
-void sched_unblock(Thread *t)                 { unblock(t, false, BOOST_NONE); }
-void sched_unblock_timer(Thread *t)           { unblock(t, true, BOOST_TIMER); }
-void sched_unblock_boost(Thread *t, int boost) { unblock(t, false, boost); }
+void sched_unblock(Thread *t)                 { unblock(t, false, BOOST_NONE, false); }
+void sched_unblock_timer(Thread *t)           { unblock(t, true, BOOST_TIMER, false); }
+void sched_unblock_boost(Thread *t, int boost) { unblock(t, false, boost, false); }
+void sched_wake_nt_apc(Thread *t)              { unblock(t, false, BOOST_EVENT, true); }
 
 /* A new base priority for @t (SetThreadPriority, SetPriorityClass): it runs
  * at the new base from now on, as on NT, where a priority change ends a
@@ -1426,6 +1441,7 @@ bool sched_work_waiting(void)
  * ----------------------------------------------------------------------- */
 void sched_exit_current(void)
 {
+    NtApcRundown(current_thread);
     cli();
     /* A thread woken early is still on a sleep list: it must not be once
      * freed (the list would run through freed memory and lose the

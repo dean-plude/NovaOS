@@ -276,6 +276,20 @@ NT_API void nt_ExFreeToPagedLookasideList(NT_LOOKASIDE_LIST *l, void *p) { nt_Ex
  * ----------------------------------------------------------------------- */
 static KSpinLock g_eres_lock = KSPINLOCK_INIT;
 
+typedef struct NtResourceReaderLink {
+    NT_RESOURCE_READER owner;
+    struct NtResourceReaderLink *next;
+} NtResourceReaderLink;
+
+static NT_RESOURCE_READER *resource_reader(NT_ERESOURCE *r, void *thread)
+{
+    for (size_t i = 0; i < sizeof(r->Readers) / sizeof(*r->Readers); i++)
+        if (r->Readers[i].thread == thread && r->Readers[i].count) return &r->Readers[i];
+    for (NtResourceReaderLink *p = r->MoreReaders; p; p = p->next)
+        if (p->owner.thread == thread) return &p->owner;
+    return NULL;
+}
+
 NT_API NTSTATUS nt_ExInitializeResourceLite(NT_ERESOURCE *r)
 {
     memset(r, 0, sizeof(*r));
@@ -304,32 +318,80 @@ NT_API UINT8 nt_ExAcquireResourceExclusiveLite(NT_ERESOURCE *r, UINT8 wait)
 NT_API UINT8 nt_ExAcquireResourceSharedLite(NT_ERESOURCE *r, UINT8 wait)
 {
     void *me = (void *)sched_current();
+    NtResourceReaderLink *spare = NULL;
     for (;;) {
         IrqState s = spin_lock_irqsave(&g_eres_lock);
-        if (!r->OwnerThread || r->OwnerThread == me) {
-            r->SharedCount++;
+        if (r->OwnerThread == me) {
+            r->ExclusiveCount++;
             spin_unlock_irqrestore(&g_eres_lock, s);
+            kfree(spare);
             return 1;
         }
+        if (!r->OwnerThread) {
+            NT_RESOURCE_READER *owner = resource_reader(r, me);
+            for (size_t i = 0; !owner && i < sizeof(r->Readers) / sizeof(*r->Readers); i++)
+                if (!r->Readers[i].count) owner = &r->Readers[i];
+            if (!owner && spare) {
+                spare->next = r->MoreReaders;
+                r->MoreReaders = spare;
+                owner = &spare->owner;
+                spare = NULL;
+            }
+            if (owner) {
+                owner->thread = me;
+                owner->count++;
+                r->SharedCount++;
+                spin_unlock_irqrestore(&g_eres_lock, s);
+                kfree(spare);
+                return 1;
+            }
+            spin_unlock_irqrestore(&g_eres_lock, s);
+            spare = kzalloc(sizeof(*spare));
+            if (!spare) return 0;
+            continue;
+        }
         spin_unlock_irqrestore(&g_eres_lock, s);
-        if (!wait) return 0;
+        if (!wait) { kfree(spare); return 0; }
         nt_KeWaitForSingleObject(&r->Event, 0, 0, 0, NULL);
     }
 }
 
-NT_API void nt_ExReleaseResourceLite(NT_ERESOURCE *r)
+NT_API UINT32 nt_ExIsResourceAcquiredSharedLite(NT_ERESOURCE *r)
+{
+    void *thread = sched_current();
+    IrqState s = spin_lock_irqsave(&g_eres_lock);
+    NT_RESOURCE_READER *owner = resource_reader(r, thread);
+    UINT32 count = r->OwnerThread == thread ? (UINT32)r->ExclusiveCount : owner ? owner->count : 0;
+    spin_unlock_irqrestore(&g_eres_lock, s);
+    return count;
+}
+
+static void release_resource(NT_ERESOURCE *r, void *thread)
 {
     IrqState s = spin_lock_irqsave(&g_eres_lock);
-    if (r->OwnerThread && r->ExclusiveCount > 0) {
+    NtResourceReaderLink *dead = NULL;
+    if (r->OwnerThread == thread && r->ExclusiveCount > 0) {
         if (--r->ExclusiveCount == 0) r->OwnerThread = NULL;
-    } else if (r->SharedCount > 0) {
-        r->SharedCount--;
+    } else {
+        NT_RESOURCE_READER *owner = resource_reader(r, thread);
+        if (owner) {
+            r->SharedCount--;
+            if (--owner->count == 0) {
+                for (NtResourceReaderLink **p = &r->MoreReaders; *p; p = &(*p)->next)
+                    if (&(*p)->owner == owner) { dead = *p; *p = dead->next; break; }
+            }
+        }
     }
     spin_unlock_irqrestore(&g_eres_lock, s);
+    kfree(dead);
     nt_KeSetEvent(&r->Event, 0, 0);
 }
 
-NT_API void nt_ExReleaseResourceForThreadLite(NT_ERESOURCE *r, UINT64 thread) { (void)thread; nt_ExReleaseResourceLite(r); }
+NT_API void nt_ExReleaseResourceLite(NT_ERESOURCE *r) { release_resource(r, sched_current()); }
+NT_API void nt_ExReleaseResourceForThreadLite(NT_ERESOURCE *r, UINT64 thread)
+{
+    release_resource(r, (void *)(uintptr_t)thread);
+}
 
 NT_API NTSTATUS nt_ExDeleteResourceLite(NT_ERESOURCE *r) { (void)r; return NT_STATUS_SUCCESS; }
 

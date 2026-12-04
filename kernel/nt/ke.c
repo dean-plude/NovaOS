@@ -49,6 +49,7 @@ NT_API void nt_KeLowerIrql(UINT8 irql)
 {
     if (irql > KeIrql()) kprintf("[NT] IRQL_NOT_LESS_OR_EQUAL: KeLowerIrql to %u from %u\n", irql, KeIrql());
     KeIrqlSet(irql);
+    if (irql == PASSIVE_LEVEL) NtApcDeliver();
 }
 
 NT_API UINT8 nt_KeRaiseIrqlToDpcLevel(void) { return nt_KfRaiseIrql(DISPATCH_LEVEL); }
@@ -390,6 +391,7 @@ static UINT64 deadline(const INT64 *timeout)
 static NTSTATUS wait_one(NT_DISPATCHER_HEADER *h, const INT64 *timeout)
 {
     UINT64 until = deadline(timeout);
+    NtApcDeliver();
     IrqState s = spin_lock_irqsave(&g_disp);
     if (!h->WaitListHead.Flink) list_init(&h->WaitListHead);
     if (take(h)) { spin_unlock_irqrestore(&g_disp, s); return NT_STATUS_SUCCESS; }
@@ -407,7 +409,8 @@ static NTSTATUS wait_one(NT_DISPATCHER_HEADER *h, const INT64 *timeout)
     h->WaitListHead.Blink = &w.link;
     spin_unlock_irqrestore(&g_disp, s);
     for (;;) {
-        sched_sleep_until_tsc(&w.done, until);
+        sched_sleep_until_tsc_nt(&w.done, until);
+        NtApcDeliver();
         s = spin_lock_irqsave(&g_disp);
         if (w.done) { spin_unlock_irqrestore(&g_disp, s); return NT_STATUS_SUCCESS; }
         if (until != UINT64_MAX && rdtsc() >= until) {
@@ -429,7 +432,11 @@ NT_API NT_STATUS nt_KeDelayExecutionThread(char mode, UINT8 alertable, const INT
 {
     (void)mode; (void)alertable;
     UINT64 until = deadline(interval);
-    if (until && KeIrql() < DISPATCH_LEVEL) sched_sleep_until_tsc(NULL, until);
+    NtApcDeliver();
+    while (until && KeIrql() < DISPATCH_LEVEL && rdtsc() < until) {
+        sched_sleep_until_tsc_nt(NULL, until);
+        NtApcDeliver();
+    }
     return NT_STATUS_SUCCESS;
 }
 
@@ -630,14 +637,35 @@ NT_API UINT8 nt_ExTryToAcquireFastMutex(NT_FAST_MUTEX *m)
 NT_API void nt_ExAcquireFastMutexUnsafe(NT_FAST_MUTEX *m) { fm_acquire(m); }
 NT_API void nt_ExReleaseFastMutexUnsafe(NT_FAST_MUTEX *m) { fm_release(m); }
 
-/* (no APCs reach drivers yet: nothing to hold off) */
-NT_API void nt_KeEnterCriticalRegion(void) {}
-NT_API void nt_KeLeaveCriticalRegion(void) {}
+/* Windows 8 and later use fast mutex semantics for guarded mutexes. */
+NT_API void nt_KeInitializeGuardedMutex(NT_FAST_MUTEX *m)
+{
+    memset(m, 0, sizeof(*m));
+    m->Count = 1;
+    nt_KeInitializeEvent(&m->Event, NT_SynchronizationEvent, 0);
+}
+
+NT_API void nt_KeAcquireGuardedMutex(NT_FAST_MUTEX *m) { nt_ExAcquireFastMutex(m); }
+NT_API void nt_KeReleaseGuardedMutex(NT_FAST_MUTEX *m) { nt_ExReleaseFastMutex(m); }
 
 /* -----------------------------------------------------------------------
  * Time and processors
  * ----------------------------------------------------------------------- */
 NT_API UINT32 nt_KeQueryTimeIncrement(void) { return (UINT32)TICK_100NS; }
+
+NT_API UINT32 nt_ExSetTimerResolution(UINT32 desired, UINT8 set)
+{
+    /* There is only one supported timer resolution. */
+    (void)desired;
+    (void)set;
+    return nt_KeQueryTimeIncrement();
+}
+
+NT_API UINT8 nt_KeInvalidateAllCaches(void)
+{
+    smp_invalidate_caches();
+    return 1;
+}
 
 NT_API INT64 nt_KeQueryPerformanceCounter(INT64 *freq)
 {
@@ -668,6 +696,17 @@ NT_API UINT32 nt_KeGetCurrentProcessorNumberEx(void *number)
 NT_API UINT32 nt_KeQueryActiveProcessorCountEx(UINT16 group)
 {
     return group == 0 || group == 0xFFFF ? g_cpu_count : 0;
+}
+
+NT_API UINT64 nt_KeQueryActiveProcessors(void)
+{
+    return g_cpu_count >= 64 ? ~(UINT64)0 : ((UINT64)1 << g_cpu_count) - 1;
+}
+
+NT_API UINT32 nt_KeQueryActiveProcessorCount(UINT64 *mask)
+{
+    if (mask) *mask = nt_KeQueryActiveProcessors();
+    return nt_KeQueryActiveProcessorCountEx(0);
 }
 
 /* PROCESSOR_NUMBER (Group, Number, Reserved) <-> a system-wide index: one
@@ -762,6 +801,7 @@ NT_API NT_STATUS nt_KeWaitForMultipleObjects(UINT32 count, void **objs, int type
     if (count == 0 || count > 64) return NT_STATUS_INVALID_PARAMETER;
     UINT64 until = deadline(timeout);
     for (;;) {
+        NtApcDeliver();
         IrqState s = spin_lock_irqsave(&g_disp);
         if (type == NT_WaitAny) {
             for (UINT32 i = 0; i < count; i++) {
@@ -785,7 +825,7 @@ NT_API NT_STATUS nt_KeWaitForMultipleObjects(UINT32 count, void **objs, int type
         }
         if (until != UINT64_MAX && rdtsc() >= until) return NT_STATUS_TIMEOUT;
         UINT64 slice = sched_tsc_after(10000);       /* poll about every 1 ms */
-        sched_sleep_until_tsc(NULL, until != UINT64_MAX && until < slice ? until : slice);
+        sched_sleep_until_tsc_nt(NULL, until != UINT64_MAX && until < slice ? until : slice);
     }
 }
 

@@ -60,7 +60,9 @@ static void tlb_flush_local(PKPCR k)
 {
     uint32_t f = __atomic_load_n(&k->TlbFlush, __ATOMIC_ACQUIRE);
     if (!f) return;
-    if (f == 2) {                            /* global pages too */
+    if (f == 3) {
+        wbinvd();
+    } else if (f == 2) {                     /* global pages too */
         uint64_t cr4 = read_cr4();
         write_cr4(cr4 & ~(uint64_t)CR4_PGE);
         write_cr4(cr4);
@@ -337,7 +339,7 @@ bool smp_kick(uint32_t prefer)
     return false;
 }
 
-void smp_tlb_flush(uint64_t cr3)
+static void smp_flush_other_cpus(uint64_t cr3, UINT32 operation)
 {
     if (g_cpu_count < 2) return;
     IrqState s = spin_lock_irqsave(&g_tlb_lock);
@@ -348,7 +350,7 @@ void smp_tlb_flush(uint64_t cr3)
         if (k == self || !k->Online) continue;
         Thread *t = k->CurrentThread;
         if (cr3 && (!t || t->cr3 != cr3)) continue;   /* not in that address space */
-        __atomic_store_n(&k->TlbFlush, cr3 ? 1 : 2, __ATOMIC_RELEASE);
+        __atomic_store_n(&k->TlbFlush, operation, __ATOMIC_RELEASE);
         apic_send_ipi(k->ApicId, APIC_IPI_FIXED | IPI_TLB);
         wait |= 1u << i;
     }
@@ -359,6 +361,17 @@ void smp_tlb_flush(uint64_t cr3)
         pause_cpu();
     }
     spin_unlock_irqrestore(&g_tlb_lock, s);
+}
+
+void smp_tlb_flush(uint64_t cr3)
+{
+    smp_flush_other_cpus(cr3, cr3 ? 1 : 2);
+}
+
+void smp_invalidate_caches(void)
+{
+    smp_flush_other_cpus(0, 3);
+    wbinvd();
 }
 
 /* -----------------------------------------------------------------------

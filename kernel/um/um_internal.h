@@ -138,6 +138,7 @@ struct UmThread {
     volatile bool   terminate;      /* NtTerminateThread from another thread */
     UINT32          term_status;
     volatile bool   exited;
+    bool            initial_thread; /* reports the process's initial images in its own context */
     UINT32          exit_code;
     bool            in_exception;   /* delivering an exception (nested fault = fatal) */
     /* Where the thread's user registers are while it is in the kernel, for
@@ -282,6 +283,8 @@ struct UmProcess {
     char        name[32];
     char        image_path[RAMFS_PATH_MAX];   /* its program's path when it started ("C:\Apps\x.exe"; ProcessImageFileName) */
     UINT64      pml4;           /* physical address of the page table */
+    UINT32      kernel_pins;    /* active kernel calls using this address space */
+    UINT32      kernel_refs;    /* retained process identity after address-space teardown */
     RamNode    *cwd;
     RamNode    *exe_dir;        /* searched for DLLs before System32 */
     char        dll_dirs[UM_MAX_DLL_DIRS][RAMFS_PATH_MAX];  /* AddDllDirectory's ("": a free slot) */
@@ -491,6 +494,15 @@ UmProcess *um_proc_of(UmProcess *self, UINT64 h, UmObject **ob);
 UmProcess *um_proc_of_query(UmProcess *self, UINT64 h, UmObject **ob);   /* ... only to ask about it */
 bool       um_handle_object_exists(UmProcess *p, UINT64 h);           /* any open handle */
 UmObject  *um_open_process(UINT32 pid);          /* OpenProcess: referenced, or NULL */
+UmProcess *um_kernel_pin_process(UmObject *process);
+void       um_kernel_unpin_process(UmProcess *p);
+UmProcess *um_kernel_reference_process(UmObject *process);
+void       um_kernel_dereference_process(UmProcess *p);
+UINT32     um_create_section_kernel(const char *name, UINT64 size, UINT32 protect, RamNode *file, UmObject **out);
+UINT32     um_open_section_kernel(const char *name, UINT32 access, bool check, UmObject **out);
+UINT32     um_map_section_object(UmProcess *p, UmObject *o, UINT64 *base, UINT64 offset, UINT64 *size,
+                                  UINT32 type, UINT32 protect, UINT64 lo, UINT64 hi, UINT64 align);
+UINT32     um_unmap_section_object(UmProcess *p, UINT64 address);
 UmObject  *um_open_thread(UINT32 tid);           /* OpenThread: referenced, or NULL */
 void       um_pipe_end_name(UmObject *o, char *buf, int cap); /* um_pipe.c: a pipe end's pipe name */
 void       um_object_name(UmObject *o, char *buf, int cap);   /* um_thread.c: a named object's name */
@@ -637,6 +649,10 @@ UINT32     um_token_rid(UmObject *token);              /* the local account a to
 UINT32     um_caller_rid(void);                        /* ... the calling thread's effective token is */
 bool       um_caller_is_admin(void);                   /* that token has Administrators enabled (elevated), or is SYSTEM */
 UmObject  *um_token_for_process(UmProcess *creator);   /* a new process's primary token (referenced) */
+UmObject  *um_kernel_system_token(void);
+UmObject  *um_impersonation_token(UmThread *thread, UINT32 *level);
+bool       um_token_is_admin(UmObject *token);
+UINT32     um_query_token_kernel(UmObject *token, UINT32 type, void *target, UINT32 cap, UINT32 *required);
 bool       um_token_elevated(UmObject *token);         /* the elevated (full administrator) token? */
 bool       um_elevate_process(UmProcess *p);           /* give @p the elevated token */
 UINT32     um_set_process_token(UmProcess *p, UINT64 buf, UINT64 len);   /* ProcessAccessToken */

@@ -60,6 +60,14 @@ uintptr_t pmm_alloc_pages(size_t count);
  * is no such run.
  */
 uintptr_t pmm_alloc_pages_below(size_t count, uintptr_t limit);
+/* Allocate an aligned run entirely inside [low, end). Alignment is in pages. */
+uintptr_t pmm_alloc_aligned_range(size_t count, uintptr_t low, uintptr_t end, size_t align);
+
+typedef struct {
+    UINT64 base;
+    UINT64 bytes;
+} PmmPhysicalRange;
+const PmmPhysicalRange *pmm_physical_ranges(size_t *count);
 
 /*
  * Take the `count` pages starting at @pa, when every one of them is free.

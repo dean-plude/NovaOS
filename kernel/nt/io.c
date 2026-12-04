@@ -32,6 +32,7 @@
 #include "../ke/irql.h"
 #include "../lib/string.h"
 #include "../mm/vmm.h"
+#include "../um/um_internal.h"
 
 bool um_stopping(void);                                         /* um.c: the calling program thread is ending */
 static void async_completed(NT_IRP *irp);
@@ -60,7 +61,7 @@ static void async_completed(NT_IRP *irp);
 #define ST_ACCESS_DENIED        ((NTSTATUS)0xC0000022)
 
 /* DEVOBJ_EXTENSION, as far as Windows' layout goes that drivers look at */
-typedef struct {
+typedef struct NtDevObjExt {
     short             Type, Size;
     NT_DEVICE_OBJECT *DeviceObject;
     unsigned int      PowerFlags;
@@ -68,6 +69,8 @@ typedef struct {
     unsigned int      ExtensionFlags;
     void             *DeviceNode, *AttachedTo;
     UINT8             reserved[0x40];
+    struct NtDevObjExt *all_next;
+    UINT32            object_refs;
 } NtDevObjExt;
 
 /* A name in \Device (dev set) or \DosDevices (target set) */
@@ -81,6 +84,7 @@ typedef struct NtName {
 static KSpinLock g_lock = KSPINLOCK_INIT;
 static NtName   *g_names;
 static NtDriver *g_drv[MAX_DRIVERS];
+static NtDevObjExt *g_devices;
 
 void NtIoInit(void) {}
 
@@ -198,6 +202,116 @@ NtDriver *NtIoDriverOf(NT_DRIVER_OBJECT *obj)
     return NULL;
 }
 
+/* The last reference and an explicit unload use the same lock as open. */
+int NtIoBeginDriverUnload(NtDriver *drv)
+{
+    IrqState s = spin_lock_irqsave(&g_lock);
+    int refs = -1;
+    if (!drv->unload_pending) {
+        drv->unload_pending = true;
+        refs = drv->opens;
+    }
+    spin_unlock_irqrestore(&g_lock, s);
+    return refs;
+}
+
+static bool driver_put_locked(NtDriver *drv)
+{
+    return drv && --drv->opens == 0 && drv->unload_pending;
+}
+
+bool NtIoHoldDriver(NtDriver *drv)
+{
+    IrqState s = spin_lock_irqsave(&g_lock);
+    bool held = drv->started && !drv->unload_pending;
+    if (held) drv->opens++;
+    spin_unlock_irqrestore(&g_lock, s);
+    return held;
+}
+
+NtDriver *NtIoPinDriverCode(UINT64 address)
+{
+    IrqState irq = spin_lock_irqsave(&g_lock);
+    NtDriver *owner = NULL;
+    for (unsigned int i = 0; i < MAX_DRIVERS; i++) {
+        NtDriver *driver = g_drv[i];
+        if (!driver || !driver->base || address - driver->base >= driver->size) continue;
+        if (driver->started && !driver->unload_pending) {
+            driver->opens++;
+            owner = driver;
+        }
+        break;
+    }
+    spin_unlock_irqrestore(&g_lock, irq);
+    return owner;
+}
+
+void NtIoReleaseDriver(NtDriver *drv)
+{
+    IrqState s = spin_lock_irqsave(&g_lock);
+    bool last = driver_put_locked(drv);
+    spin_unlock_irqrestore(&g_lock, s);
+    if (last) NtDrvLastClose(drv);
+}
+
+typedef struct {
+    void *next;
+    NT_KEVENT event;
+} NtCacheUninitializeEvent;
+
+typedef struct {
+    void *data_section;
+    void *shared_cache_map;
+    void *image_section;
+} NtSectionObjectPointers;
+
+NT_API UINT8 nt_CcUninitializeCacheMap(NT_FILE_OBJECT *file, const INT64 *truncate_size,
+                                       NtCacheUninitializeEvent *completion)
+{
+    (void)truncate_size;
+    if (!file) return 0;
+    const NtSectionObjectPointers *sections = file->SectionObjectPointer;
+    /* WDM files opened by the I/O manager currently use uncached I/O. */
+    if (file->PrivateCacheMap || (sections && sections->shared_cache_map)) return 0;
+    if (completion) nt_KeSetEvent(&completion->event, 0, 0);
+    return 1;
+}
+
+typedef struct NtFsFilterCallbacks {
+    UINT32 size;
+    UINT32 reserved;
+    void *section_sync[4];
+    void *cache_flush[4];
+    void *modified_write[4];
+    void *query_open[2];
+} NtFsFilterCallbacks;
+
+NT_API NTSTATUS nt_FsRtlRegisterFileSystemFilterCallbacks(NT_DRIVER_OBJECT *object,
+                                                         const NtFsFilterCallbacks *callbacks)
+{
+    if (!object || !callbacks || callbacks->reserved ||
+        (callbacks->size != sizeof(*callbacks) &&
+         callbacks->size != __builtin_offsetof(NtFsFilterCallbacks, query_open)) ||
+        KeIrql() != PASSIVE_LEVEL)
+        return NT_STATUS_INVALID_PARAMETER;
+
+    NtFsFilterCallbacks *copy = kzalloc(sizeof(*copy));
+    if (!copy) return NT_STATUS_INSUFFICIENT_RESOURCES;
+    memcpy(copy, callbacks, callbacks->size);
+    copy->size = sizeof(*copy);
+
+    IrqState irq = spin_lock_irqsave(&g_lock);
+    NtDriver *driver = NtIoDriverOf(object);
+    NTSTATUS status = NT_STATUS_INVALID_PARAMETER;
+    if (driver && !driver->unload_pending && !driver->fs_filter_callbacks) {
+        driver->fs_filter_callbacks = copy;
+        status = NT_STATUS_SUCCESS;
+    }
+    spin_unlock_irqrestore(&g_lock, irq);
+    if (!NT_SUCCESS(status)) kfree(copy);
+    return status;
+}
+
 /* -----------------------------------------------------------------------
  * Devices and links (exports)
  * ----------------------------------------------------------------------- */
@@ -249,6 +363,8 @@ NT_API NT_STATUS nt_IoCreateDevice(NT_DRIVER_OBJECT *drv, unsigned int ext_size,
     }
     d->NextDevice = drv->DeviceObject;
     drv->DeviceObject = d;
+    x->all_next = g_devices;
+    g_devices = x;
     spin_unlock_irqrestore(&g_lock, s);
     *out = d;
     return NT_STATUS_SUCCESS;
@@ -258,6 +374,80 @@ static void free_device(NT_DEVICE_OBJECT *d)
 {
     kfree(d->DeviceObjectExtension);
     kfree(d);
+}
+
+static bool device_retire_locked(NtDevObjExt *x)
+{
+    if (!(x->ExtensionFlags & DOE_DELETE_PENDING) || x->DeviceObject->ReferenceCount || x->object_refs)
+        return false;
+    NT_DEVICE_OBJECT *below = x->AttachedTo, *above = x->DeviceObject->AttachedDevice;
+    if (below && below->AttachedDevice == x->DeviceObject) below->AttachedDevice = above;
+    if (above && above->DeviceObjectExtension)
+        ((NtDevObjExt *)above->DeviceObjectExtension)->AttachedTo = below;
+    for (NtDevObjExt **link = &g_devices; *link; link = &(*link)->all_next)
+        if (*link == x) { *link = x->all_next; break; }
+    return true;
+}
+
+static bool device_ref_locked(NtDevObjExt *x)
+{
+    if (!x || (x->ExtensionFlags & DOE_DELETE_PENDING)) return false;
+    NtDriver *drv = NtIoDriverOf(x->DeviceObject->DriverObject);
+    if (drv && drv->unload_pending) return false;
+    x->object_refs++;
+    if (drv) drv->opens++;
+    return true;
+}
+
+static NtDevObjExt *device_object_locked(const void *object)
+{
+    for (NtDevObjExt *x = g_devices; x; x = x->all_next)
+        if (x->DeviceObject == object) return x;
+    return NULL;
+}
+
+bool NtIoReferenceObject(void *object)
+{
+    IrqState s = spin_lock_irqsave(&g_lock);
+    NtDevObjExt *device = device_object_locked(object);
+    if (device) {
+        /* An existing reference may be duplicated after IoDeleteDevice. */
+        if (device->object_refs) {
+            device->object_refs++;
+            NtDriver *drv = NtIoDriverOf(device->DeviceObject->DriverObject);
+            if (drv) drv->opens++;
+        } else {
+            device_ref_locked(device);
+        }
+    }
+    NtDriver *drv = device ? NULL : NtIoDriverOf(object);
+    if (drv && (!drv->unload_pending || drv->object_refs)) {
+        drv->object_refs++;
+        drv->opens++;
+    }
+    spin_unlock_irqrestore(&g_lock, s);
+    return device || drv;
+}
+
+bool NtIoDereferenceObject(void *object)
+{
+    IrqState s = spin_lock_irqsave(&g_lock);
+    NtDevObjExt *device = device_object_locked(object);
+    NtDriver *drv = NtIoDriverOf(device ? device->DeviceObject->DriverObject : object);
+    bool found = device || drv;
+    bool last = false, retire = false;
+    if (device && device->object_refs) {
+        device->object_refs--;
+        retire = device_retire_locked(device);
+        last = driver_put_locked(drv);
+    } else if (!device && drv && drv->object_refs) {
+        drv->object_refs--;
+        last = driver_put_locked(drv);
+    }
+    spin_unlock_irqrestore(&g_lock, s);
+    if (retire) free_device(object);
+    if (last) NtDrvLastClose(drv);
+    return found;
 }
 
 bool NtIoDeviceName(NT_DEVICE_OBJECT *d, char *out, int cap)
@@ -281,10 +471,11 @@ NT_API void nt_IoDeleteDevice(NT_DEVICE_OBJECT *d)
     }
     for (NT_DEVICE_OBJECT **pp = &d->DriverObject->DeviceObject; *pp; pp = &(*pp)->NextDevice)
         if (*pp == d) { *pp = d->NextDevice; break; }
-    bool open = d->ReferenceCount > 0;
-    if (open) ((NtDevObjExt *)d->DeviceObjectExtension)->ExtensionFlags |= DOE_DELETE_PENDING;   /* (freed at the last close) */
+    NtDevObjExt *x = d->DeviceObjectExtension;
+    x->ExtensionFlags |= DOE_DELETE_PENDING;
+    bool retire = device_retire_locked(x);
     spin_unlock_irqrestore(&g_lock, s);
-    if (!open) free_device(d);
+    if (retire) free_device(d);
 }
 
 NT_API NT_STATUS nt_IoCreateSymbolicLink(NT_UNICODE_STRING *link, NT_UNICODE_STRING *target)
@@ -321,6 +512,19 @@ NT_API NT_STATUS nt_IoDeleteSymbolicLink(NT_UNICODE_STRING *link)
     spin_unlock_irqrestore(&g_lock, s);
     kfree(found);
     return found ? NT_STATUS_SUCCESS : NT_STATUS_OBJECT_NAME_NOT_FOUND;
+}
+
+bool NtIoLinkTarget(const NT_UNICODE_STRING *name, char *out, size_t cap)
+{
+    char full[NAME_MAX_];
+    const char *bare = ascii(name, full, sizeof(full)) ? link_name(full) : NULL;
+    if (!bare) return false;
+    IrqState s = spin_lock_irqsave(&g_lock);
+    NtName *entry = find_name(bare, true);
+    bool found = entry && strlen(entry->target) < cap;
+    if (found) strcpy(out, entry->target);
+    spin_unlock_irqrestore(&g_lock, s);
+    return found;
 }
 
 NTSTATUS NtIoNameDevice(NT_DEVICE_OBJECT *d)
@@ -369,7 +573,48 @@ NT_API NT_DEVICE_OBJECT *nt_IoGetAttachedDevice(NT_DEVICE_OBJECT *d)
     return d;
 }
 
-NT_API NT_DEVICE_OBJECT *nt_IoGetAttachedDeviceReference(NT_DEVICE_OBJECT *d) { return nt_IoGetAttachedDevice(d); }
+NT_API NT_DEVICE_OBJECT *nt_IoGetAttachedDeviceReference(NT_DEVICE_OBJECT *d)
+{
+    IrqState s = spin_lock_irqsave(&g_lock);
+    NT_DEVICE_OBJECT *top = nt_IoGetAttachedDevice(d);
+    if (top && !device_ref_locked(top->DeviceObjectExtension)) top = NULL;
+    spin_unlock_irqrestore(&g_lock, s);
+    return top;
+}
+
+NT_API NT_DEVICE_OBJECT *nt_IoGetDeviceAttachmentBaseRef(NT_DEVICE_OBJECT *d)
+{
+    IrqState s = spin_lock_irqsave(&g_lock);
+    NtDevObjExt *x = d ? d->DeviceObjectExtension : NULL;
+    while (x && x->AttachedTo) {
+        d = x->AttachedTo;
+        x = d->DeviceObjectExtension;
+    }
+    if (!device_ref_locked(x)) d = NULL;
+    spin_unlock_irqrestore(&g_lock, s);
+    return d;
+}
+
+NT_API NT_STATUS nt_IoEnumerateDeviceObjectList(NT_DRIVER_OBJECT *driver, NT_DEVICE_OBJECT **devices,
+                                                UINT32 bytes, UINT32 *actual)
+{
+    if (!driver || !actual || (bytes && !devices)) return NT_STATUS_INVALID_PARAMETER;
+    UINT32 count = 0, copied = 0, capacity = bytes / sizeof(*devices);
+    IrqState s = spin_lock_irqsave(&g_lock);
+    NtDriver *drv = NtIoDriverOf(driver);
+    if (drv && drv->unload_pending) {
+        spin_unlock_irqrestore(&g_lock, s);
+        *actual = 0;
+        return NT_STATUS_DELETE_PENDING;
+    }
+    for (NT_DEVICE_OBJECT *d = driver->DeviceObject; d; d = d->NextDevice) {
+        count++;
+        if (copied < capacity && device_ref_locked(d->DeviceObjectExtension)) devices[copied++] = d;
+    }
+    spin_unlock_irqrestore(&g_lock, s);
+    *actual = count;
+    return copied == count ? NT_STATUS_SUCCESS : NT_STATUS_BUFFER_TOO_SMALL;
+}
 
 NT_API NT_DEVICE_OBJECT *nt_IoAttachDeviceToDeviceStack(NT_DEVICE_OBJECT *src, NT_DEVICE_OBJECT *target)
 {
@@ -416,6 +661,28 @@ NT_API NT_STATUS nt_IofCallDriver(NT_DEVICE_OBJECT *dev, NT_IRP *irp)
     return dev->DriverObject->MajorFunction[sl->MajorFunction](dev, irp);
 }
 
+static NT_API NT_STATUS forward_completed(NT_DEVICE_OBJECT *dev, NT_IRP *irp, void *event)
+{
+    (void)dev;
+    (void)irp;
+    nt_KeSetEvent(event, 0, 0);
+    return NT_STATUS_MORE_PROCESSING_REQUIRED;
+}
+
+NT_API UINT8 nt_IoForwardIrpSynchronously(NT_DEVICE_OBJECT *dev, NT_IRP *irp)
+{
+    if (!dev || !irp || irp->CurrentLocation <= 1) return 0;
+    NT_KEVENT event;
+    nt_KeInitializeEvent(&event, NT_NotificationEvent, 0);
+    NT_IO_STACK_LOCATION *next = NtIrpNextStack(irp);
+    memcpy(next, NtIrpCurrentStack(irp), __builtin_offsetof(NT_IO_STACK_LOCATION, CompletionRoutine));
+    next->CompletionRoutine = forward_completed;
+    next->Context = &event;
+    next->Control = NT_SL_INVOKE_ON_SUCCESS | NT_SL_INVOKE_ON_ERROR | NT_SL_INVOKE_ON_CANCEL;
+    if (nt_IofCallDriver(dev, irp) == NT_STATUS_PENDING)
+        nt_KeWaitForSingleObject(&event, 0, 0, 0, NULL);
+    return 1;
+}
 NT_API void nt_IofCompleteRequest(NT_IRP *irp, char boost)
 {
     (void)boost;
@@ -530,6 +797,7 @@ static NT_IO_STACK_LOCATION *req_new(Req *r, NT_FILE_OBJECT *fo, UINT8 major, UI
     irp->Tail.Overlay.CurrentStackLocation = (NT_IO_STACK_LOCATION *)(irp + 1) + n;
     irp->Tail.Overlay.OriginalFileObject = fo;
     irp->RequestorMode = 1;                                      /* UserMode */
+    irp->Reserved = UmCurrent() && UmCurrent()->wow;
     irp->Flags = IRP_SYNCHRONOUS_API | flags;
     irp->UserIosb = &r->iosb;
     irp->UserEvent = &r->done;
@@ -539,6 +807,11 @@ static NT_IO_STACK_LOCATION *req_new(Req *r, NT_FILE_OBJECT *fo, UINT8 major, UI
     sl->MajorFunction = major;
     sl->FileObject = fo;
     return sl;
+}
+
+NT_API UINT8 nt_IoIs32bitProcess(const NT_IRP *irp)
+{
+    return irp ? irp->RequestorMode && irp->Reserved == 1 : UmCurrent() && UmCurrent()->wow;
 }
 
 /* Call the driver; false if its dispatch routine returned without
@@ -600,8 +873,10 @@ static NTSTATUS req_result(Req *r, NTSTATUS st, UINT64 *info, bool async)
     UINT64 n = r->iosb.Information < r->out_len ? r->iosb.Information : r->out_len;
     *info = 0;
     if (NT_SUCCESS(st) && r->out && n) {
-        bool ok = async ? !r->gone && r->as.copy(r->as.ctx, r->out, r->sys, n)
-                        : NT_SUCCESS(CopyToUser((void *)(uintptr_t)r->out, r->sys, n));
+        bool ok = true;
+        if (async) ok = !r->gone && r->as.copy(r->as.ctx, r->out, r->sys, n);
+        else if (r->irp->RequestorMode == 0) memcpy((void *)(uintptr_t)r->out, r->sys, n);
+        else ok = NT_SUCCESS(CopyToUser((void *)(uintptr_t)r->out, r->sys, n));
         if (!ok) st = STATUS_ACCESS_VIOLATION;
     }
     if (NT_SUCCESS(st)) {
@@ -783,7 +1058,7 @@ static NTSTATUS req_mdl(Req *r, UINT64 buf, UINT32 len, int op)
     if (!len) return STATUS_SUCCESS;
     NT_MDL *m = nt_IoAllocateMdl((void *)(uintptr_t)buf, len, 0, 0, r->irp);
     if (!m) return STATUS_INSUFFICIENT_RESOURCES;
-    return NtMdlLock(m, true, op);
+    return NtMdlLock(m, r->irp->RequestorMode != 0, op);
 }
 
 /* An open's device and driver references go; the last one lets a
@@ -792,8 +1067,9 @@ static void unref(NT_DEVICE_OBJECT *d)
 {
     IrqState s = spin_lock_irqsave(&g_lock);
     NtDriver *drv = NtIoDriverOf(d->DriverObject);
-    bool gone = --d->ReferenceCount == 0 && (((NtDevObjExt *)d->DeviceObjectExtension)->ExtensionFlags & DOE_DELETE_PENDING);
-    bool last = drv && --drv->opens == 0;
+    d->ReferenceCount--;
+    bool gone = device_retire_locked(d->DeviceObjectExtension);
+    bool last = driver_put_locked(drv);
     spin_unlock_irqrestore(&g_lock, s);
     if (gone) free_device(d);
     if (last) NtDrvLastClose(drv);
@@ -806,7 +1082,8 @@ static void release(NT_FILE_OBJECT *fo)
     kfree(fo);
     unref(d);
 }
-NTSTATUS NtIoOpen(const char *path, UINT32 access, UINT32 share, UINT32 disposition, UINT32 options, NT_FILE_OBJECT **out)
+static NTSTATUS io_open(const char *path, UINT32 access, UINT32 share, UINT32 disposition, UINT32 options,
+                        NT_FILE_OBJECT **out, bool kernel)
 {
     const char *rest = "";
     IrqState s = spin_lock_irqsave(&g_lock);
@@ -851,6 +1128,7 @@ NTSTATUS NtIoOpen(const char *path, UINT32 access, UINT32 share, UINT32 disposit
     Req r;
     NT_IO_STACK_LOCATION *sl = req_new(&r, fo, NT_IRP_MJ_CREATE, IRP_CREATE_OPERATION);
     if (!sl) { release(fo); return STATUS_INSUFFICIENT_RESOURCES; }
+    if (kernel) r.irp->RequestorMode = 0;
     sl->Parameters.Create.SecurityContext = &sec;
     sl->Parameters.Create.Options = (disposition << 24) | (options & 0x00FFFFFF);
     sl->Parameters.Create.ShareAccess = (unsigned short)share;
@@ -859,6 +1137,17 @@ NTSTATUS NtIoOpen(const char *path, UINT32 access, UINT32 share, UINT32 disposit
     if (!NT_SUCCESS(st)) { release(fo); return st; }
     *out = fo;
     return STATUS_SUCCESS;
+}
+
+NTSTATUS NtIoOpen(const char *path, UINT32 access, UINT32 share, UINT32 disposition, UINT32 options, NT_FILE_OBJECT **out)
+{
+    return io_open(path, access, share, disposition, options, out, false);
+}
+
+NTSTATUS NtIoOpenKernel(const char *path, UINT32 access, UINT32 share, UINT32 disposition,
+                       UINT32 options, NT_FILE_OBJECT **out)
+{
+    return io_open(path, access, share, disposition, options, out, true);
 }
 
 /* Send a read, write or control request: wait for it, or (@as, an
@@ -916,8 +1205,8 @@ NTSTATUS NtIoWrite(NT_FILE_OBJECT *fo, UINT64 buf, UINT32 len, const INT64 *offs
     return transfer(fo, true, buf, len, offset, info, as);
 }
 
-NTSTATUS NtIoControl(NT_FILE_OBJECT *fo, UINT32 code, UINT64 in, UINT32 in_len, UINT64 out, UINT32 out_len, UINT64 *info,
-                     const NtIoAsync *as)
+static NTSTATUS io_control(NT_FILE_OBJECT *fo, UINT32 code, UINT64 in, UINT32 in_len, UINT64 out, UINT32 out_len,
+                           UINT64 *info, const NtIoAsync *as, bool kernel)
 {
     UINT32 method = code & 3;
     bool direct = method == NT_METHOD_IN_DIRECT || method == NT_METHOD_OUT_DIRECT;
@@ -927,11 +1216,16 @@ NTSTATUS NtIoControl(NT_FILE_OBJECT *fo, UINT32 code, UINT64 in, UINT32 in_len, 
     if (method != NT_METHOD_NEITHER && sys_len) {
         sys = kzalloc(sys_len);
         if (!sys) return STATUS_INSUFFICIENT_RESOURCES;
-        if (in_len && !NT_SUCCESS(CopyFromUser(sys, (const void *)(uintptr_t)in, in_len))) { kfree(sys); return STATUS_ACCESS_VIOLATION; }
+        if (in_len && kernel) memcpy(sys, (const void *)(uintptr_t)in, in_len);
+        else if (in_len && !NT_SUCCESS(CopyFromUser(sys, (const void *)(uintptr_t)in, in_len))) {
+            kfree(sys);
+            return STATUS_ACCESS_VIOLATION;
+        }
     }
     Req r;
     NT_IO_STACK_LOCATION *sl = req_new(&r, fo, NT_IRP_MJ_DEVICE_CONTROL, sys ? IRP_BUFFERED_IO | IRP_DEALLOCATE_BUFFER : 0);
     if (!sl) { kfree(sys); return STATUS_INSUFFICIENT_RESOURCES; }
+    if (kernel) r.irp->RequestorMode = 0;
     sl->Parameters.DeviceIoControl.IoControlCode = code;
     sl->Parameters.DeviceIoControl.InputBufferLength = in_len;
     sl->Parameters.DeviceIoControl.OutputBufferLength = out_len;
@@ -945,6 +1239,18 @@ NTSTATUS NtIoControl(NT_FILE_OBJECT *fo, UINT32 code, UINT64 in, UINT32 in_len, 
     NTSTATUS st = direct ? req_mdl(&r, out, out_len, method == NT_METHOD_IN_DIRECT ? 0 : 1) : STATUS_SUCCESS;
     if (!NT_SUCCESS(st)) { req_free(&r); return st; }
     return req_go(&r, fo, as, info);
+}
+
+NTSTATUS NtIoControl(NT_FILE_OBJECT *fo, UINT32 code, UINT64 in, UINT32 in_len, UINT64 out, UINT32 out_len,
+                     UINT64 *info, const NtIoAsync *as)
+{
+    return io_control(fo, code, in, in_len, out, out_len, info, as, false);
+}
+
+NTSTATUS NtIoControlKernel(NT_FILE_OBJECT *fo, UINT32 code, const void *in, UINT32 in_len,
+                           void *out, UINT32 out_len, UINT64 *info)
+{
+    return io_control(fo, code, (UINT64)(uintptr_t)in, in_len, (UINT64)(uintptr_t)out, out_len, info, NULL, true);
 }
 
 static void send_close(NT_FILE_OBJECT *fo, UINT8 major, UINT32 flags)
@@ -1452,6 +1758,52 @@ NT_API NTSTATUS nt_IoGetDeviceObjectPointer(NT_UNICODE_STRING *name, UINT32 acce
 /* IoDeviceObjectType: a data export, like IoFileObjectType */
 static struct { short Type; } g_device_object_type = { 3 };
 void *nt_IoDeviceObjectType = &g_device_object_type;
+
+static struct { short Type; } g_driver_object_type = { 4 };
+void *nt_IoDriverObjectType = &g_driver_object_type;
+
+NT_API NT_STATUS nt_ObReferenceObjectByName(NT_UNICODE_STRING *name, UINT32 attrs, void *access_state,
+                                             UINT32 access, void *type, char mode, void *parse_context, void **out)
+{
+    (void)access_state;
+    (void)access;
+    (void)parse_context;
+    if (!out) return NT_STATUS_INVALID_PARAMETER;
+    *out = NULL;
+    char full[NAME_MAX_];
+    if (!ascii(name, full, sizeof(full))) return NT_STATUS_OBJECT_NAME_INVALID;
+    if (mode != 0 || (attrs & OBJ_FORCE_ACCESS_CHECK)) return ST_ACCESS_DENIED;
+    NT_STATUS st = NT_STATUS_OBJECT_NAME_NOT_FOUND;
+    IrqState s = spin_lock_irqsave(&g_lock);
+    if (after(full, "\\Driver\\")) {
+        for (int i = 0; i < MAX_DRIVERS; i++) {
+            NtDriver *drv = g_drv[i];
+            char registered[NAME_MAX_];
+            if (!drv || !drv->started || !ascii(&drv->obj->DriverName, registered, sizeof(registered))) continue;
+            if (attrs & OBJ_CASE_INSENSITIVE ? !eq_ci(full, registered) : strcmp(full, registered)) continue;
+            if (type && type != nt_IoDriverObjectType) st = (NT_STATUS)0xc0000024;   /* OBJECT_TYPE_MISMATCH */
+            else if (drv->unload_pending) st = NT_STATUS_DELETE_PENDING;
+            else {
+                drv->object_refs++;
+                drv->opens++;
+                *out = drv->obj;
+                st = NT_STATUS_SUCCESS;
+            }
+            break;
+        }
+    } else {
+        for (NtName *n = g_names; n; n = n->next) {
+            if (!n->dev || (attrs & OBJ_CASE_INSENSITIVE ? !eq_ci(full, n->name) : strcmp(full, n->name)))
+                continue;
+            if (type && type != nt_IoDeviceObjectType) st = (NT_STATUS)0xc0000024;
+            else if (!device_ref_locked(n->dev->DeviceObjectExtension)) st = NT_STATUS_DELETE_PENDING;
+            else { *out = n->dev; st = NT_STATUS_SUCCESS; }
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&g_lock, s);
+    return st;
+}
 
 /* The WDM version NovaOS offers is Windows 10's (6.0x40 and every earlier one) */
 NT_API UINT8 nt_IoIsWdmVersionAvailable(UINT8 major, UINT8 minor) { return major < 6 || (major == 6 && minor <= 0x40); }

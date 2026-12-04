@@ -88,6 +88,7 @@ bool smp_kick(uint32_t prefer);
 /* Page table entries changed: other CPUs running with page table @cr3 flush
  * their TLB before this returns.  cr3 = 0: every CPU, global pages too. */
 void smp_tlb_flush(uint64_t cr3);
+void smp_invalidate_caches(void);
 
 /* Handle IPI_WAKE / IPI_TLB (interrupt context, without the BKL). */
 void smp_ipi(uint64_t vector);

@@ -21,7 +21,8 @@
  * previous TD's last.
  *
  * Polled: the controller's interrupts stay off; poll() looks at the
- * interrupt TDs every tick, and a waited-for transfer is spun on.  TDs
+ * interrupt TDs every tick, and synchronous transfers sleep between
+ * checks once the scheduler is available. TDs
  * are tracked by their place in the queue's page, since the controller
  * reuses a finished TD's next pointer for its done queue.
  */
@@ -31,6 +32,7 @@
 #include "../mm/vmm.h"
 #include "../lib/string.h"
 #include "../ke/printf.h"
+#include "../ke/scheduler.h"
 #include "../arch/x86_64/cpu.h"
 #include "../arch/x86_64/apic.h"
 
@@ -292,7 +294,7 @@ static void queue_submit(Ohci *o, OQueue *oq, int n, const UINT32 *ctl, const UI
     else if (oq->list == 1) wr32(o->r, HC_COMMAND_STATUS, CS_BLF);
 }
 
-typedef enum { Q_BUSY, Q_DONE, Q_FAILED, Q_STALLED } QState;
+typedef enum { Q_BUSY, Q_DONE, Q_FAILED, Q_STALLED, Q_TIMED_OUT } QState;
 
 /* How the transfer in flight stands; *@moved: bytes of TDs from @from on.
  * A short packet with rounding allowed (a control transfer's data stage,
@@ -339,11 +341,18 @@ static QState queue_wait(Ohci *o, OQueue *oq, UsbDev *d, UINT32 timeout_ms, int 
         QState st = queue_state(oq, from, moved);
         if (st != Q_BUSY) return st;
         if (d->gone || UsbPast(until)) {
-            if (!d->gone) kprintf("[USB] %s: transfer timed out\n", d->name);
             queue_cancel(o, oq);
-            return Q_FAILED;
+            return d->gone ? Q_FAILED : Q_TIMED_OUT;
         }
-        pause_cpu();
+        /* An idle interrupt endpoint can keep returning NAK. Do not spend
+         * that interval spinning with the big kernel lock held. The caller
+         * keeps the endpoint and its DMA buffers alive across the sleep. */
+        if (interrupts_enabled() && sched_current()) {
+            UINT64 next = UsbDeadline(1);
+            sched_sleep_until_tsc(NULL, next < until ? next : until);
+        } else {
+            pause_cpu();
+        }
     }
 }
 
@@ -519,6 +528,7 @@ static int ohci_control(UsbHc *hc, UsbDev *d, const UsbSetup *s, bool *stalled)
     UINT32 moved = 0;
     QState st = queue_wait(o, oq, d, 5000, 1, &moved);
     if (st == Q_STALLED) *stalled = true;
+    if (st == Q_TIMED_OUT) kprintf("[USB] %s: control transfer timed out\n", d->name);
     if (st != Q_DONE) return -1;
     return in ? (int)moved : s->len;
 }
@@ -561,6 +571,7 @@ static int ohci_bulk(UsbHc *hc, UsbPipe *p, UINT32 len, UINT32 timeout_ms, bool 
     UINT32 moved = 0;
     QState st = queue_wait(o, oq, p->dev, timeout_ms, 0, &moved);
     if (st == Q_STALLED) *stalled = true;
+    if (st == Q_TIMED_OUT) return USB_TIMED_OUT;
     return st == Q_DONE ? (int)moved : -1;
 }
 

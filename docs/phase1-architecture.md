@@ -110,9 +110,19 @@ The fixed user-mode addresses are in `kernel/um/um_internal.h`:
 | First thread's stack top | `0x7FFDE0000000` (1 MiB) | `0x7FE00000` |
 | `NtAllocateVirtualMemory` range | `0x10000000` to `0x7FFD00000000` | `0x110000` to `0x7FD00000` |
 | Relocated DLLs | `0x180000000` to `0x7FF000000000` | `0x10000000` to `0x7F000000` |
+| ASLR: DLLs, packed downward from | a random start in the 16 GiB below `0x7FF000000000` | a random start in the 16 MiB below `0x78000000` |
+| ASLR: the program (EXE) | `0x7FD000000000` to `0x7FDF00000000` (HIGH_ENTROPY_VA), else up to 16 MiB above its preferred base | up to 16 MiB above its preferred base |
 
-System DLLs have fixed preferred bases, set in each DLL's
-`userland/<name>/dll.json` (`base` for 64-bit, `base_x86` for 32-bit).
+System DLLs have preferred bases, set in each DLL's
+`userland/<name>/dll.json` (`base` for 64-bit, `base_x86` for 32-bit),
+used only by images that are not DYNAMIC_BASE.  An image marked
+DYNAMIC_BASE that has relocations (all of NovaOS's own, and most
+programs') gets a base of its own the first time it is loaded in a boot
+and keeps it for the rest of the boot in every process, as on Windows, so
+its pages are relocated once and shared through the image cache.  Where
+that base is taken in a process, the image goes to the lowest free place
+in the relocated-DLL range.  The header in memory gives the base an image
+was loaded at.
 
 ## Kernel start-up
 

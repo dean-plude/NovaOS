@@ -77,27 +77,30 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   StackLimit on top; it moves down as the stack grows; 64- and 32-bit),
   `umiptest` (SGDT, SIDT, SLDT, STR and SMSW give Windows' limits and
   selectors; with UMIP on the kernel carries them out and keeps the GDT
-  and IDT addresses to itself), `filetest`, `linktest`, `pipetest`,
-  `proctest`, `dlltest` (DllMain, static TLS, and a DllMain returning
-  FALSE stopping the program with 0xC0000142, module file names past the
-  64th module, exports by ordinal alone, image lists in streams, the
-  shell's desktop folder and the system's delay-load helper, 64- and
-  32-bit), `sectest`, `acltest` (64- and 32-bit), `consolecursortest`
-  (classic console screen buffers: cursor, cell I/O, fills, scrolling,
-  attributes and independent buffers; 64- and 32-bit), `ptyscreentest`
-  (a full-screen program drawn in a console window and through a pseudo
-  console gives the same cells), `conptytest` (a terminal host types
-  into, resizes and exits an interactive `cmd.exe` through
-  `CreatePseudoConsole`), `guitest auto`, `inputtest` (side buttons,
-  horizontal wheel, volume keys), `usbcheck` (media keys, AC Pan, pen
-  pressure, tilt and twist, virtio pens and tablets), `anitest`
-  (animated cursors and program pointers), `cursortest` (system
-  pointers, SetSystemCursor, cursors at the display scale), `bmpcurtest`
-  (1-, 4-, 8- and 16-bit DIB sections, cursors from bitmaps with alpha
-  or monochrome masks), `pentest` (a pen as WM_POINTER* messages: enter,
-  down, update, up, leave; GetPointerPenInfo pressure, tilt, rotation,
-  barrel and eraser; DefWindowProc promotion to mouse with the pen
-  signature in GetMessageExtraInfo; WM_NCPOINTER* over a title bar and
+  and IDT addresses to itself), `aslrtest` (ASLR: the program, kernel32
+  and ntdll are away from the bases their files ask for, their headers
+  in memory give where they are, and a second process finds them at the
+  same addresses), `filetest`, `linktest`, `pipetest`, `proctest`,
+  `dlltest` (DllMain, static TLS, and a DllMain returning FALSE stopping
+  the program with 0xC0000142, module file names past the 64th module,
+  exports by ordinal alone, image lists in streams, the shell's desktop
+  folder and the system's delay-load helper, 64- and 32-bit), `sectest`,
+  `acltest` (64- and 32-bit), `consolecursortest` (classic console
+  screen buffers: cursor, cell I/O, fills, scrolling, attributes and
+  independent buffers; 64- and 32-bit), `ptyscreentest` (a full-screen
+  program drawn in a console window and through a pseudo console gives
+  the same cells), `conptytest` (a terminal host types into, resizes and
+  exits an interactive `cmd.exe` through `CreatePseudoConsole`),
+  `guitest auto`, `inputtest` (side buttons, horizontal wheel, volume
+  keys), `usbcheck` (media keys, AC Pan, pen pressure, tilt and twist,
+  virtio pens and tablets), `anitest` (animated cursors and program
+  pointers), `cursortest` (system pointers, SetSystemCursor, cursors at
+  the display scale), `bmpcurtest` (1-, 4-, 8- and 16-bit DIB sections,
+  cursors from bitmaps with alpha or monochrome masks), `pentest` (a pen
+  as WM_POINTER* messages: enter, down, update, up, leave;
+  GetPointerPenInfo pressure, tilt, rotation, barrel and eraser;
+  DefWindowProc promotion to mouse with the pen signature in
+  GetMessageExtraInfo; WM_NCPOINTER* over a title bar and
   WM_POINTERACTIVATE; the mouse as a pointer, entering and leaving
   windows; 64- and 32-bit), `wintabtest` (wintab32 with no pen and with
   a synthetic one: contexts, packets, pressure, tilt and rotation),
@@ -772,7 +775,7 @@ python3 tools/appcorpus.py --only ripgrep,jq --cache ~/.cache/novaos/appcorpus -
 
 - **Self-test programs** in `userland/programs/`, installed in
   `C:\Programs` (and 32-bit builds in `C:\Programs\x86`). Run them from the
-  Terminal; each prints "N passed, 0 failed": <!-- BEGIN generated:selftest-programs -->`abitest`, `accounttest`, `acltest`, `adaptertest`, `afdtest`, `aligntest`, `anitest`, `apiinfotest`, `apitest`, `appxtest`, `authtest`, `avxtest`, `bigwintest`, `bmpcurtest`, `boosttest`, `bttest`, `cabtest`, `cachetest`, `camtest`, `chkstktest`, `chrometest`, `cliptest`, `cmdlinetest`, `comoop`, `comptest`, `comtest`, `conptytest`, `consolecursortest`, `contentislandtest`, `coreapptest`, `cppeh`, `crashtest`, `crttest`, `crtthreads`, `cursortest`, `d2dctxtest`, `d3d9test`, `dcomptest`, `delaytest`, `devenumtest`, `devnotifytest`, `dhcp6test`, `digitest`, `dispatchqtest`, `disptest`, `dlgtest`, `dlltest`, `dltest`, `dostest`, `dpitest`, `drvtest`, `edgeupdtest`, `edutest`, `errnotest`, `etwtest`, `evtlogtest`, `filetest`, `firewalltest`, `fpstate`, `frametest`, `gatetest`, `gl2test`, `glgeneric`, `hidapitest`, `hidclasstest`, `httptest`, `icutest`, `idletest`, `imgsharetest`, `inputtest`, `kbdmoutest`, `kbdtest`, `kmdftest`, `kmttest`, `libmtest`, `linktest`, `loadtest`, `looptest`, `mmcsstest`, `montest`, `msiqtest`, `msitest`, `msxmltest`, `ndrtest`, `nlmtest`, `nlstest`, `nstest`, `ntfstest`, `oledlgtest`, `overlaptest`, `padtest`, `painttest`, `pentest`, `pipetest`, `pnptest`, `posixtest`, `powertest`, `prioritytest`, `proclisttest`, `proctest`, `propvaltest`, `ptyscreentest`, `qttest`, `qtthemetest`, `qtwebtest`, `ramdisktest`, `rawpadtest`, `rawtest`, `regtest`, `rttest`, `samplertest`, `savetest`, `schanneltest`, `sectest`, `serialtest`, `setuptest`, `shmtest`, `sizetest`, `smftest`, `smpstress`, `spooltest`, `stacktest`, `stltest`, `svctest`, `switchtest`, `syscalltest`, `tcptabletest`, `textservtest`, `threads`, `tlsslots`, `toasttest`, `touchtest`, `tpsimpletest`, `tpwaittest`, `traytest`, `tztest`, `uactest`, `umdftest`, `umiptest`, `unwindtest`, `usbcompositetest`, `usptest`, `vhidtest`, `viosertest`, `volfiletest`, `waitmigrationtest`, `warptest`, `wdmtest`, `wictest`, `winrtabitest`, `wintabtest`, `winui2test`, `wlantest`, `wndthreads`, `wrtapptest`, `wrtglobtest`, `wrtpooltest`, `wrtxmltest`, `wuxamltest`, `wvsetuptest`, `wvstarttest`, `xamlapptest`, `xamlbasetest`, `xamldlltest`, `xamlloadtest`, `xamlpagetest`, `xamlparsetest`, `xpwin`<!-- END generated:selftest-programs -->.
+  Terminal; each prints "N passed, 0 failed": <!-- BEGIN generated:selftest-programs -->`abitest`, `accounttest`, `acltest`, `adaptertest`, `afdtest`, `aligntest`, `anitest`, `apiinfotest`, `apitest`, `appxtest`, `aslrtest`, `authtest`, `avxtest`, `bigwintest`, `bmpcurtest`, `boosttest`, `bttest`, `cabtest`, `cachetest`, `camtest`, `chkstktest`, `chrometest`, `cliptest`, `cmdlinetest`, `comoop`, `comptest`, `comtest`, `conptytest`, `consolecursortest`, `contentislandtest`, `coreapptest`, `cppeh`, `crashtest`, `crttest`, `crtthreads`, `cursortest`, `d2dctxtest`, `d3d9test`, `dcomptest`, `delaytest`, `devenumtest`, `devnotifytest`, `dhcp6test`, `digitest`, `dispatchqtest`, `disptest`, `dlgtest`, `dlltest`, `dltest`, `dostest`, `dpitest`, `drvtest`, `edgeupdtest`, `edutest`, `errnotest`, `etwtest`, `evtlogtest`, `filetest`, `firewalltest`, `fpstate`, `frametest`, `gatetest`, `gl2test`, `glgeneric`, `hidapitest`, `hidclasstest`, `httptest`, `icutest`, `idletest`, `imgsharetest`, `inputtest`, `kbdmoutest`, `kbdtest`, `kmdftest`, `kmttest`, `libmtest`, `linktest`, `loadtest`, `looptest`, `mmcsstest`, `montest`, `msiqtest`, `msitest`, `msxmltest`, `ndrtest`, `nlmtest`, `nlstest`, `nstest`, `ntfstest`, `oledlgtest`, `overlaptest`, `padtest`, `painttest`, `pentest`, `pipetest`, `pnptest`, `posixtest`, `powertest`, `prioritytest`, `proclisttest`, `proctest`, `propvaltest`, `ptyscreentest`, `qttest`, `qtthemetest`, `qtwebtest`, `ramdisktest`, `rawpadtest`, `rawtest`, `regtest`, `rttest`, `samplertest`, `savetest`, `schanneltest`, `sectest`, `serialtest`, `setuptest`, `shmtest`, `sizetest`, `smftest`, `smpstress`, `spooltest`, `stacktest`, `stltest`, `svctest`, `switchtest`, `syscalltest`, `tcptabletest`, `textservtest`, `threads`, `tlsslots`, `toasttest`, `touchtest`, `tpsimpletest`, `tpwaittest`, `traytest`, `tztest`, `uactest`, `umdftest`, `umiptest`, `unwindtest`, `usbcompositetest`, `usptest`, `vhidtest`, `viosertest`, `volfiletest`, `waitmigrationtest`, `warptest`, `wdmtest`, `wictest`, `winrtabitest`, `wintabtest`, `winui2test`, `wlantest`, `wndthreads`, `wrtapptest`, `wrtglobtest`, `wrtpooltest`, `wrtxmltest`, `wuxamltest`, `wvsetuptest`, `wvstarttest`, `xamlapptest`, `xamlbasetest`, `xamldlltest`, `xamlloadtest`, `xamlpagetest`, `xamlparsetest`, `xpwin`<!-- END generated:selftest-programs -->.
   [building.md](building.md#self-test-programs) has a table of what each
   covers.
 - **Sound**: `soundtest` plays tones through `waveOut`, WASAPI,

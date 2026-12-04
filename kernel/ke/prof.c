@@ -23,6 +23,7 @@ static UINT64 g_rip[PROF_MAX], g_caller[PROF_MAX];
 #define PROF_CALLS 0x400                    /* system calls, then 0x300 + interrupt vectors */
 static UINT32 g_calls[PROF_CALLS];
 static UINT32 g_frames, g_whole, g_spoiled, g_slow;           /* the desktop's frames (ProfFrame) */
+static UINT32 g_scene_frames, g_scene_whole;
 static UINT64 g_frame_tsc, g_frame_max;
 
 static void serial_line(void *ctx, const char *line) { (void)ctx; (void)line; }
@@ -46,6 +47,8 @@ void ProfStart(UINT64 delay, UINT64 len)
     g_to = len ? g_from + len : 0;
     memset(g_calls, 0, sizeof(g_calls));
     g_frames = g_whole = g_spoiled = g_slow = 0;
+    __atomic_store_n(&g_scene_frames, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_scene_whole, 0, __ATOMIC_RELAXED);
     g_frame_tsc = g_frame_max = 0;
     UINT32 gen = __atomic_add_fetch(&g_gen, 1, __ATOMIC_RELAXED);
     g_on = true;
@@ -66,6 +69,13 @@ void ProfFrame(UINT64 tsc, bool whole, bool spoiled)
     g_frame_tsc += tsc;
     if (tsc > g_frame_max) g_frame_max = tsc;
     if (tsc > (sched_tick_tsc(10) - sched_tick_tsc(0))) g_slow++;   /* (over 100 ms) */
+}
+
+void ProfSceneFrame(bool whole)
+{
+    if (!in_window()) return;
+    __atomic_add_fetch(&g_scene_frames, 1, __ATOMIC_RELAXED);
+    if (whole) __atomic_add_fetch(&g_scene_whole, 1, __ATOMIC_RELAXED);
 }
 
 void ProfSyscall(UINT64 num)
@@ -181,6 +191,11 @@ void ProfReport(void (*out)(void *ctx, const char *line), void *ctx)
         kprintf("[PROF] %s\n", line);
         out(ctx, line);
     }
+    UINT32 scene_frames = __atomic_load_n(&g_scene_frames, __ATOMIC_RELAXED);
+    ksnprintf(line, sizeof(line), "Ring 3 compositor: %u frames accepted (%u of the whole screen)",
+              scene_frames, __atomic_load_n(&g_scene_whole, __ATOMIC_RELAXED));
+    kprintf("[PROF] %s\n", line);
+    out(ctx, line);
     top(fn, nf, 15, n, false, out, ctx);
     out(ctx, "Callers:");
     top(pair, np, 15, n, true, out, ctx);

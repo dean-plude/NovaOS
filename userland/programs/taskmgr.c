@@ -134,7 +134,9 @@ static int g_nsvcs;
 
 static struct {
     int ncpu;
-    ULONGLONG idle[MAX_CPUS], total[MAX_CPUS];  /* the last sample's */
+    ULONGLONG idle[MAX_CPUS], user[MAX_CPUS], total[MAX_CPUS];  /* last CPU sample */
+    double system_cpu;
+    BOOL have_cpu_breakdown;
     double core[MAX_CPUS][HIST];              /* % busy, newest last */
     double cpu[HIST], mem[HIST], disk_r[HIST], disk_w[HIST], net_in[HIST], net_out[HIST];
     ULONGLONG rd, wr, in, out;                /* counters at the last sample */
@@ -316,24 +318,38 @@ static void sample(void)
     /* each logical processor: busy = 1 - idle / (kernel + user), kernel including idle */
     static ULONGLONG r[MAX_CPUS][6];
     ULONG got = 0;
+    g_perf.have_cpu_breakdown = FALSE;
     if (NtQuerySystemInformation(8, r, sizeof(r), &got) >= 0) {
         int n = (int)(got / 48);
         if (n > MAX_CPUS) n = MAX_CPUS;
-        double sum = 0;
+        double total_delta = 0, busy_delta = 0, system_delta = 0;
         for (int i = 0; i < n; i++) {
-            ULONGLONG idle = r[i][0], total = r[i][1] + r[i][2];
+            ULONGLONG idle = r[i][0], user = r[i][2], total = r[i][1] + user;
             double busy = 0;
-            if (g_perf.samples && total > g_perf.total[i])
-                busy = 100.0 * (1.0 - (double)(idle - g_perf.idle[i]) / (double)(total - g_perf.total[i]));
-            if (busy < 0) busy = 0;
-            if (busy > 100) busy = 100;
+            if (i < g_perf.ncpu && g_perf.total[i] && total > g_perf.total[i] &&
+                idle >= g_perf.idle[i] && user >= g_perf.user[i]) {
+                ULONGLONG elapsed = total - g_perf.total[i];
+                ULONGLONG idle_time = idle - g_perf.idle[i];
+                ULONGLONG process_time = user - g_perf.user[i];
+                if (idle_time <= elapsed && process_time <= elapsed - idle_time) {
+                    ULONGLONG active = elapsed - idle_time;
+                    busy = 100.0 * (double)active / (double)elapsed;
+                    total_delta += (double)elapsed;
+                    busy_delta += (double)active;
+                    system_delta += (double)(active - process_time);
+                }
+            }
             g_perf.idle[i] = idle;
+            g_perf.user[i] = user;
             g_perf.total[i] = total;
             push(g_perf.core[i], busy);
-            sum += busy;
         }
         g_perf.ncpu = n ? n : 1;
-        push(g_perf.cpu, n ? sum / n : 0);
+        if (total_delta > 0) {
+            g_perf.have_cpu_breakdown = TRUE;
+            g_perf.system_cpu = 100.0 * system_delta / total_delta;
+            push(g_perf.cpu, 100.0 * busy_delta / total_delta);
+        }
     }
 
     MEMORYSTATUSEX ms;
@@ -858,6 +874,9 @@ static void draw_performance(HDC dc, int x, int y, int w, int h)
         stat(dc, px, sy + 50, L"Up time", s);
         swprintf(s, 64, L"%d", n);
         stat(dc, px + 150, sy + 50, L"Logical processors", s);
+        if (g_perf.have_cpu_breakdown) swprintf(s, 64, L"%.0f%%", g_perf.system_cpu);
+        else swprintf(s, 64, L"--");
+        stat(dc, px + 305, sy + 50, L"System CPU", s);
         return;
     }
     const WCHAR *what = g_perf_page == P_MEM ? L"Memory usage" : g_perf_page == P_DISK ?
@@ -940,6 +959,9 @@ static void draw(HDC dc, int cw, int ch)
     fill(dc, x, y, w, 1, C_LINE);
     fill(dc, x, y, 1, h, C_LINE);
     text(dc, g_big, C_TEXT, x + 20, y + 8, 300, 36, DT_LEFT, g_view_names[g_view]);
+    if (g_view == V_PROCESSES && w >= 440 && g_perf.have_cpu_breakdown)
+        textf(dc, g_font, C_DIM, x + 165, y + 8, w - 309, 36, DT_LEFT,
+              L"System CPU: %.0f%%", g_perf.system_cpu);
     g_end_rc = (RECT){ 0, 0, 0, 0 };
     if (g_view == V_PROCESSES || g_view == V_DETAILS) {
         BOOL can = selected() != NULL;

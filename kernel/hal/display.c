@@ -1057,9 +1057,9 @@ void DisplayInit(const BootFramebuffer *boot)
     d.boot = (DisplayMode){ (int)boot->width, (int)boot->height };
     d.def = d.boot;
 
-    bool safe = RecoverySafeMode();                     /* (the firmware's framebuffer only) */
+    bool safe = RecoverySafeMode() || RecoveryBasicGraphics();
     if (safe) {
-        kprintf("[DISPLAY] Safe mode: no display adapter driver, the firmware's framebuffer only\n");
+        kprintf("[DISPLAY] Basic display: using the firmware framebuffer\n");
     } else if (bochs_probe(boot)) {
         bochs_read_mode();
         if (d.cur.w != d.boot.w || d.cur.h != d.boot.h) {

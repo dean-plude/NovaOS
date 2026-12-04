@@ -87,8 +87,10 @@ static CHAR16 LOADER_LOG_PATH[] = { '\\','E','F','I','\\','N','O','V','A',
 static CHAR16 FILES_PATH[] = { '\\','E','F','I','\\','N','O','V','A','\\','F','i','l','e','s', 0 };
 static CHAR16 TRACE_FILES_PATH[] = { '\\','E','F','I','\\','N','O','V','A',
                                      '\\','t','r','a','c','e','.','o','n', 0 };
+static CHAR16 BASIC_GRAPHICS_PATH[] = { '\\','E','F','I','\\','N','O','V','A',
+                                       '\\','b','a','s','i','c','.','o','n', 0 };
 static BOOLEAN trace_files;
-#define BOOTLOADER_VERSION "0.1.6"
+#define BOOTLOADER_VERSION "0.1.7"
 
 /* Draw directly into GOP memory so the firmware's boot picker or text
  * console cannot hide the boot status. The panel uses grayscale pixels,
@@ -1249,6 +1251,10 @@ EFI_STATUS __attribute__((ms_abi)) efi_main(
         update_flags = choose_kernel(&kernel_path);
     }
     update_flags |= recovery_flags;
+    if (boot_file_exists(BASIC_GRAPHICS_PATH)) {
+        update_flags |= BOOT_FLAG_BASIC_GRAPHICS;
+        loader_log("Basic graphics requested by basic.on", EFI_SUCCESS);
+    }
 
     BootFramebuffer fb;
     mem_zero(&fb, sizeof(fb));

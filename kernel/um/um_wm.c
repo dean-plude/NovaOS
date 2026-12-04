@@ -17,6 +17,7 @@
 #include "wm_consent_role.h"
 #include "../ke/printf.h"
 #include "../ke/probe.h"
+#include "../ke/prof.h"
 #include "../ke/smp.h"
 #include "../ke/waitq.h"
 #include "../gdi/raster.h"
@@ -863,7 +864,8 @@ static bool scene_describe_backdrop(const NovaWmTargetMode *mode, NovaWmBackdrop
 
 static bool scene_ready(NovaWmTargetMode *mode, UINT64 *background, UINT32 *flags)
 {
-    if (!g_session || LogonActive() || ConsentActive() || !UmWmTargetSnapshotEligible(mode))
+    if (!g_session || LogonActive() || ConsentActive() || DesktopBasicGraphics() ||
+        !UmWmTargetSnapshotEligible(mode))
         return false;
 
     *flags = NOVA_WM_SCENE_SURFACES_ONLY;
@@ -894,6 +896,11 @@ void UmWmSceneMaintain(void)
 #ifdef NOVA_WM_SURFACES_ONLY
 bool UmWmSceneCanPresentDesktop(void)
 {
+    if (!g_registered || g_revoked) return false;
+    if (g_scene_blocked) {
+        GdiRect ignored;
+        if (WmSceneDamage(true, &ignored) == g_scene_blocked) return false;
+    }
     NovaWmTargetMode mode;
     UINT64 background;
     UINT32 flags;
@@ -903,7 +910,7 @@ bool UmWmSceneCanPresentDesktop(void)
 
 bool UmWmSceneRecovery(void)
 {
-    if (!g_scene_recovery_session || g_scene_recovery_session != g_session ||
+    if (DesktopBasicGraphics() || !g_scene_recovery_session || g_scene_recovery_session != g_session ||
         LogonActive() || ConsentActive() || UmScanoutProtecting()) return false;
 
     if (!g_scene_recovery_drawn && WmDrawRecoveryScreen()) {
@@ -2472,6 +2479,7 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
             kprintf("[WM SCENE] display completion unconfirmed; released presenter generation\n");
             status = ST_DEVICE_NOT_READY;
         } else if (presented == WM_SCENE_PRESENTED) {
+            ProfSceneFrame(!scene_is_partial(&live));
 #ifndef NOVA_WM_SURFACES_ONLY
             if (backdrop) DesktopCommitWorkspacePaint();
 #endif

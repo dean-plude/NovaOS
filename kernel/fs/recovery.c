@@ -39,7 +39,7 @@ void RecoveryBootInfo(const BootInfo *info)
 {
     if (!info || info->version < 3) return;
     g_flags = info->boot_flags & (BOOT_FLAG_SAFE_MODE | BOOT_FLAG_STARTUP_REPAIR | BOOT_FLAG_PREVIOUS |
-                                  BOOT_FLAG_FAILED_STARTS | BOOT_FLAG_UPDATE_TRIAL);
+                                  BOOT_FLAG_FAILED_STARTS | BOOT_FLAG_UPDATE_TRIAL | BOOT_FLAG_BASIC_GRAPHICS);
     if (g_flags & BOOT_FLAG_FAILED_STARTS)
         kprintf("[RECOVERY] The last starts did not reach the desktop: the boot loader showed Advanced startup\n");
     if (g_flags & BOOT_FLAG_PREVIOUS)
@@ -51,6 +51,7 @@ void RecoveryBootInfo(const BootInfo *info)
 }
 
 bool RecoverySafeMode(void) { return (g_flags & BOOT_FLAG_SAFE_MODE) != 0; }
+bool RecoveryBasicGraphics(void) { return (g_flags & BOOT_FLAG_BASIC_GRAPHICS) != 0; }
 
 /* ---------------------------------------------------------------------------
  * The failed-start count and the request for the menu

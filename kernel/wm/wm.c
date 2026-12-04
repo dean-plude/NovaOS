@@ -2426,8 +2426,9 @@ static bool draw_frame_icon(void *context, int x, int y, int size)
 
 static WmFrame window_frame(const WND *w)
 {
+    bool basic = DesktopBasicGraphics();
     return (WmFrame){
-        .rect = w->frame, .title = w->title, .style = w->style,
+        .rect = w->frame, .title = w->title, .style = basic ? w->style & ~WS_SHADOW : w->style,
         .accent = w->accent, .client_bg = w->client_bg,
         .active = w->active, .acrylic = w->acrylic && DesktopAurora(),
         .maximized = w->maximized, .fixed_size = w->fixed_size,
@@ -2562,7 +2563,7 @@ void WmSceneCommit(UINT32 gen)
 bool WmOrdinaryDesktop(void)
 {
     UINT32 session = um_session_rid();
-    return session && um_session_signed_in(session) && ordinary_geometry();
+    return session && um_session_signed_in(session) && ordinary_geometry() && !DesktopBasicGraphics();
 }
 
 bool WmKernelCompositionAllowed(void)

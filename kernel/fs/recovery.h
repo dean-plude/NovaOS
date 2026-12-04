@@ -30,6 +30,8 @@
 void RecoveryBootInfo(const BootInfo *info);
 /* Whether this start is in safe mode */
 bool RecoverySafeMode(void);
+/* Whether the boot volume asked to start with basic desktop graphics. */
+bool RecoveryBasicGraphics(void);
 /* The start reached the desktop (fs/update.h): clear the failed-start count */
 void RecoveryStartGood(void);
 /* ... the same now, on this thread (a start that restarts on purpose

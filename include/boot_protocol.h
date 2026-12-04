@@ -171,6 +171,7 @@ typedef struct {
 /* ... and the menu came up by itself: the starts before this one did not
  * reach the desktop (BOOT_FAILED_STARTS in a row) */
 #define BOOT_FLAG_FAILED_STARTS  (1u << 9)
+#define BOOT_FLAG_BASIC_GRAPHICS (1u << 10) /* start with the kernel's basic compositor */
 #define BOOT_FAILED_STARTS       2
 
 /* Sanity check: kernel entry function signature */

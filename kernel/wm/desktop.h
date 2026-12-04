@@ -57,6 +57,8 @@ void DesktopSetMonitorDpi(int head, int dpi, bool save);
 
 /* Returns true if the window system has a usable framebuffer. */
 bool DesktopAvailable(void);
+/* Simple native composition, without the desktop's expensive frame effects. */
+bool DesktopBasicGraphics(void);
 
 /* A protected kernel surface (logon/consent) covers @r. Desktop lock. */
 bool DesktopOverlayCovers(GdiRect r);

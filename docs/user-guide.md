@@ -168,6 +168,13 @@ Keyboard shortcuts:
 | Windows+Down | Restore a maximized or snapped window, or minimize it |
 | Alt+Tab | Switch windows (Shift+Alt+Tab goes back, Esc cancels) |
 | Ctrl+Shift+Esc | Open Task Manager |
+| Ctrl+Alt+F9 | Sample CPU activity for five seconds and write the profile to `dmesg` |
+| Ctrl+Alt+F10 | Toggle basic graphics, using the kernel compositor with simpler window frames |
+
+Task Manager shows **System CPU** separately from individual processes. This is
+the busy time outside process accounting, which can include kernel threads
+for graphics, storage and input. For booting directly into basic graphics,
+place a file named `basic.on` in `\EFI\NOVA` on the EFI System Partition.
 
 ## The built-in apps
 

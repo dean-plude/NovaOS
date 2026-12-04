@@ -16,3 +16,5 @@ void ProfInterrupt(UINT64 vector);
 /* The desktop drew a frame in @tsc cycles, the whole screen or a part
  * (@spoiled: a part was tried first, and could not be drawn alone) */
 void ProfFrame(UINT64 tsc, bool whole, bool spoiled);
+/* A presented Ring 3 frame (the kernel's drawing is counted separately). */
+void ProfSceneFrame(bool whole);

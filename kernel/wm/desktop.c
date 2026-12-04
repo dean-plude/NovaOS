@@ -19,6 +19,7 @@
 #include "../gdi/png.h"
 #include "../mm/vmm.h"
 #include "../ke/printf.h"
+#include "../ke/prof.h"
 #include "../ke/scheduler.h"
 #include "../ke/smp.h"
 #include "../lib/string.h"
@@ -41,6 +42,9 @@
 static int g_theme = NOVA_WM_WALLPAPER_AURORA;
 
 static bool g_ready;
+static bool g_basic_graphics;
+
+bool DesktopBasicGraphics(void) { return g_basic_graphics || RecoverySafeMode(); }
 
 /* -----------------------------------------------------------------------
  * Power: the Start menu, the power button and NtShutdownSystem/ExitWindowsEx
@@ -156,7 +160,7 @@ static void power_poll(void)
 int         DesktopThemeCount(void)      { return NOVA_WM_WALLPAPER_THEME_COUNT; }
 const char *DesktopThemeName(int i)      { return WallpaperThemeName((unsigned)i); }
 int         DesktopTheme(void)           { return g_theme; }
-bool        DesktopAurora(void)          { return g_theme == NOVA_WM_WALLPAPER_AURORA; }
+bool        DesktopAurora(void)          { return !DesktopBasicGraphics() && g_theme == NOVA_WM_WALLPAPER_AURORA; }
 
 void DesktopSetTheme(int i)
 {
@@ -228,6 +232,8 @@ void DesktopInitialize(void)
         return;
     }
     g_ready = true;
+    g_basic_graphics = RecoveryBasicGraphics();
+    if (g_basic_graphics) kprintf("[WM] Basic graphics enabled at boot\n");
     WmSetWorkArea(GdiVirtualRect());
     WmSetDesktop(shell_background, NULL, shell_secure_overlay);
     AppInit();
@@ -538,6 +544,23 @@ static void desktop_key(const KeyEvent *k)
     bool repeat = k->pressed && held[ki];
     held[ki] = k->pressed;
     system_key(k);
+    if (k->pressed && !k->extended && k->ctrl && k->alt &&
+        (k->scancode == KEY_F9 || k->scancode == KEY_F10)) {
+        if (repeat) return;
+        if (k->scancode == KEY_F9) {
+            kprintf("[PROF] Starting 5-second desktop sample (basic graphics %s)\n",
+                    DesktopBasicGraphics() ? "on" : "off");
+            ProfStart(0, 500);
+        } else if (!RecoverySafeMode()) {
+            g_basic_graphics = !g_basic_graphics;
+            WmGeometryFence(NULL);
+            if (g_basic_graphics) UmWmRolePoll(false);
+            UmWmDisplayReset();
+            WmInvalidateBackground();
+            kprintf("[WM] Basic graphics %s\n", g_basic_graphics ? "enabled" : "disabled");
+        }
+        return;
+    }
     bool win_key = k->extended && k->scancode == KEY_LWIN;
     if (win_key) {
         if (k->pressed) g_win_used = false;
@@ -690,6 +713,7 @@ void WmInputRun(void *arg)
     bool   pen_near = false;                    /* ... said it was in range */
 
     bool   signed_in = false;                   /* the first sign-in happened */
+    UINT64 last_frame_tick = 0;
     for (;;) {
         g_desktop_beat = sched_ticks();
         /* The window system's lock; the file system's (which program
@@ -698,7 +722,7 @@ void WmInputRun(void *arg)
         LogonPoll();
         ConsentPoll();                          /* (a program asking to run as administrator) */
         bool desktop_available = !SetupIsLive() && !RecoverySafeMode() && !LogonActive() && !UmScanoutProtecting();
-        UmWmRolePoll(desktop_available);
+        UmWmRolePoll(desktop_available && !DesktopBasicGraphics());
         UmDesktopShellPoll(desktop_available);
         UmSecureShellPoll();
         WmGeometryMaintain();
@@ -892,14 +916,16 @@ void WmInputRun(void *arg)
         UmWmSceneMaintain();
 #endif
 #ifdef NOVA_WM_GL_PROBE
-        if (!SetupIsLive() && !RecoverySafeMode() && !LogonActive() && !ConsentActive())
+        if (!SetupIsLive() && !DesktopBasicGraphics() && !LogonActive() && !ConsentActive())
             UmScanoutGlPresenterCheck(um_session_rid());
 #endif
 #ifdef NOVA_WM_SCANOUT_DIAG
-        if (!SetupIsLive() && !RecoverySafeMode() && !LogonActive() && !ConsentActive())
+        if (!SetupIsLive() && !DesktopBasicGraphics() && !LogonActive() && !ConsentActive())
             UmScanoutDiagnosticRequest(um_session_rid());
 #endif
-        if (WmNeedsRedraw() && !UmWmDisplayActive()
+        UINT64 now = sched_ticks();
+        if (WmNeedsRedraw() && !UmWmDisplayActive() &&
+            (!DesktopBasicGraphics() || now - last_frame_tick >= 4)
 #ifdef NOVA_WM_SCENE_TEST
             && !UmWmSceneRecovery()
 #endif
@@ -916,6 +942,7 @@ void WmInputRun(void *arg)
              * which file services would otherwise wait out */
             bkl_release();
             WmComposite();              /* redraws the pointer too */
+            last_frame_tick = now;
             bkl_acquire();
         }
         DesktopUnlockAlone();

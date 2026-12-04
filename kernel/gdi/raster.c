@@ -112,15 +112,16 @@ static inline UINT32 pixof(GdiColor c)
     return (b << 16) | (gg << 8) | r;       /* byte0 = Red  */
 }
 
-/* d + (s - d) * a / 255, per channel, on packed pixels */
+/* Straight-alpha source-over, independently per RGB channel.  Keep the
+ * division by 255 exact: a packed-lane approximation can leak a rounding
+ * carry between channels, which shows up as a colored fringe on AA edges. */
 static inline UINT32 blend(UINT32 d, UINT32 s, UINT32 a)
 {
     UINT32 na = 255 - a;
-    UINT32 rb = (s & 0xFF00FF) * a + (d & 0xFF00FF) * na;
-    UINT32 gg = (s & 0x00FF00) * a + (d & 0x00FF00) * na;
-    rb = ((rb + 0x800080 + ((rb >> 8) & 0xFF00FF)) >> 8) & 0xFF00FF;
-    gg = ((gg + 0x008000 + ((gg >> 8) & 0x00FF00)) >> 8) & 0x00FF00;
-    return rb | gg;
+    UINT32 rb = (((s >> 16) & 0xFF) * a + ((d >> 16) & 0xFF) * na + 127) / 255;
+    UINT32 gg = (((s >> 8) & 0xFF) * a + ((d >> 8) & 0xFF) * na + 127) / 255;
+    UINT32 bb = ((s & 0xFF) * a + (d & 0xFF) * na + 127) / 255;
+    return (rb << 16) | (gg << 8) | bb;
 }
 
 /* Blend one device pixel into the back buffer; a = coverage 0..255 */
@@ -441,8 +442,18 @@ void GdiBlitBGRAScaledKeyed(GdiRect dst, const UINT32 *src, int src_stride, int 
         for (int x = x0; x < x1; ++x) {
             int sx = (x - ox) * k / scale;
             UINT32 color = row[sx];
+            UINT32 alpha = color >> 24;
+            /* Legacy GDI surfaces store opaque RGB pixels with a zero high
+             * byte. Only the exact color key is transparent; fractional
+             * nonzero alpha is reserved for antialiased glyph coverage. */
             if ((color & 0x00FFFFFF) == key) continue;
-            out[x] = pixof(color);
+            if (alpha > 0 && alpha < 255) {
+                /* Fractional pixels use straight 0xAARRGGBB from gdi32;
+                 * legacy opaque pixels remain COLORREF-ordered. */
+                out[x] = blend(out[x], color & 0x00FFFFFF, alpha);
+            } else {
+                out[x] = pixof(color);
+            }
         }
     }
 }

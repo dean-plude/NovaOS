@@ -414,7 +414,8 @@ static BOOL text_out(NOVA_DC *d, int x, int y, const WCHAR *t, int n, const INT 
                 }
             } else {
                 draw_glyph(d, g, pen, base, c, clip);
-                if (font->weight >= 600 && !is_bold_face(s->fi)) draw_glyph(d, g, pen + 1, base, c, clip);
+                if (font->weight >= 600 && !is_bold_face(s->fi))
+                    draw_glyph(d, g, pen + 1, base, c, clip);
             }
         }
         pen += dx ? dx[start] + (i != start ? dx[i] : 0) : (g ? g->adv : 0);

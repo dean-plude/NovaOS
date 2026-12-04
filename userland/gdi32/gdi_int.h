@@ -160,6 +160,36 @@ static inline void blend(NOVA_DC *d, int x, int y, COLORREF c, int a)
     if (a <= 0 || !dev_visible(d, x, y)) return;
     DWORD *p = pixel_at(d, x, y);
     if (a >= 255) { *p = to_native(d, c); return; }
+    {
+        DWORD destination = *p;
+        COLORREF rgb = from_native(d, destination);
+        /* Text antialiasing on shell glass is drawn over its magenta key.
+         * Keep glyph coverage as straight-alpha pixels for the compositor
+         * instead of baking the key color into the glyph edges. */
+        if (rgb == 0x00FF00FFu) {
+            DWORD source_rgb = d->fmt
+                ? (to_native(d, c) & 0x00FFFFFFu)
+                : ((DWORD)GetRValue(c) << 16) | ((DWORD)GetGValue(c) << 8) | GetBValue(c);
+            *p = ((DWORD)a << 24) | source_rgb;
+            return;
+        }
+        int destination_alpha = (int)(destination >> 24);
+        if (destination_alpha > 0 && destination_alpha < 255) {
+            int inverse = 255 - a;
+            int out_alpha = a + (destination_alpha * inverse + 127) / 255;
+            DWORD source = d->fmt
+                ? to_native(d, c)
+                : ((DWORD)GetRValue(c) << 16) | ((DWORD)GetGValue(c) << 8) | GetBValue(c);
+            int sr = (source >> 16) & 0xFF, sg = (source >> 8) & 0xFF, sb = source & 0xFF;
+            int dr = (destination >> 16) & 0xFF, dg = (destination >> 8) & 0xFF, db = destination & 0xFF;
+            int retained = (destination_alpha * inverse + 127) / 255;
+            int r = out_alpha ? (sr * a + dr * retained + out_alpha / 2) / out_alpha : 0;
+            int g = out_alpha ? (sg * a + dg * retained + out_alpha / 2) / out_alpha : 0;
+            int b = out_alpha ? (sb * a + db * retained + out_alpha / 2) / out_alpha : 0;
+            *p = ((DWORD)out_alpha << 24) | ((DWORD)r << 16) | ((DWORD)g << 8) | (DWORD)b;
+            return;
+        }
+    }
     COLORREF t = from_native(d, *p);
     int r = (GetRValue(c) * a + GetRValue(t) * (255 - a) + 127) / 255;
     int g = (GetGValue(c) * a + GetGValue(t) * (255 - a) + 127) / 255;

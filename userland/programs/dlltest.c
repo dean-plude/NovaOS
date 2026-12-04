@@ -223,7 +223,7 @@ static void libreoffice(void)
     HMODULE ole = LoadLibraryA("oledlg.dll"), fs = LoadLibraryA("fontsub.dll");
     typedef UINT (WINAPI *InsertFn)(void *);
     InsertFn ins = ole ? (InsertFn)GetProcAddress(ole, "OleUIInsertObjectW") : NULL;
-    CHECK(ins && ins(NULL) == 2);                        /* OLEUI_CANCEL */
+    CHECK(ins && ins(NULL) == 101);                      /* OLEUI_ERR_STRUCTURENULL */
     CHECK(fs && GetProcAddress(fs, "CreateFontPackage") != NULL);
     typedef BOOL (WINAPI *FormatsFn)(UINT *, UINT, UINT *);
     FormatsFn formats = (FormatsFn)GetProcAddress(GetModuleHandleA("user32.dll"), "GetUpdatedClipboardFormats");

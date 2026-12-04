@@ -23,11 +23,24 @@
  * IOF_SHOWHELP; with neither choice asked for, the dialog starts on
  * Create New.)
  *
- * The other dialogs (Paste Special, Change Icon, Edit Links, Convert,
- * Busy, Object Properties, Change Source) still answer as if the user
- * pressed Cancel, which every caller handles.
+ * Paste Special (OleUIPasteSpecialW/A) is a dialog too: Paste lists the
+ * caller's entries (arrPasteEntries) whose format the source data object
+ * offers (QueryGetData), Paste Link those marked for a link type
+ * (OLEUIPASTE_LINKTYPEn, or LINKANYTYPE) that the source offers
+ * (arrLinkTypes); "%s" in an entry's name and result text is the source's
+ * full user type name, from its Object Descriptor, which also gives the
+ * Source line.  OK hands back the entry's index (nSelectedIndex), fLink
+ * and PSF_SELECTPASTE or PSF_SELECTPASTELINK.  With no lpSrcDataObj the
+ * clipboard's data object (OleGetClipboard) is used and handed back for
+ * the caller to release.  Not done: Display As Icon (shown disabled),
+ * excluding classes, and watching the clipboard while the dialog is up.
+ *
+ * The other dialogs (Change Icon, Edit Links, Convert, Busy, Object
+ * Properties, Change Source) still answer as if the user pressed Cancel,
+ * which every caller handles.
  */
 #include <windows.h>
+#include <objbase.h>
 
 #define OLEDLG __declspec(dllexport)
 
@@ -408,7 +421,7 @@ static INT_PTR CALLBACK proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
 
 static UINT insert_object(IOW *io, void *orig)
 {
-    DWORD buf[1024];
+    DWORD buf[512];                 /* (the template: about 1 KB) */
     TB t = { (WORD *)buf };
     DLGTEMPLATE *dt = (DLGTEMPLATE *)t.p;
     dt->style = DS_MODALFRAME | DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU;
@@ -503,10 +516,333 @@ OLEDLG UINT WINAPI OleUIInsertObjectA(IOA *a)
     return r;
 }
 
+/* ---- Paste Special ----------------------------------------------------------- */
+
+#define PSF_SHOWHELP              0x0001
+#define PSF_SELECTPASTE           0x0002
+#define PSF_SELECTPASTELINK       0x0004
+#define PSF_CHECKDISPLAYASICON    0x0008
+#define OLEUIPASTE_PASTE          512
+#define OLEUIPASTE_LINKANYTYPE    1024
+#define OLEUIPASTE_LINKTYPES      0xFF
+#define OLEUI_IOERR_ARRPASTEENTRIESINVALID_  (OLEUI_ERR_STANDARDMAX_ + 1)
+#define OLEUI_IOERR_ARRLINKTYPESINVALID_     (OLEUI_ERR_STANDARDMAX_ + 2)
+#define OLEUI_PSERR_GETCLIPBOARDFAILED_      (OLEUI_ERR_STANDARDMAX_ + 4)
+
+/* OLEUIPASTEENTRYW/A and OLEUIPASTESPECIALW/A (oledlg.h) */
+typedef struct { FORMATETC fmtetc; LPCWSTR lpstrFormatName, lpstrResultText; DWORD dwFlags, dwScratchSpace; } PEW;
+typedef struct { FORMATETC fmtetc; LPCSTR lpstrFormatName, lpstrResultText; DWORD dwFlags, dwScratchSpace; } PEA;
+typedef struct {
+    DWORD cbStruct, dwFlags;
+    HWND hWndOwner;
+    LPCWSTR lpszCaption;
+    HOOK lpfnHook;
+    LPARAM lCustData;
+    HINSTANCE hInstance;
+    LPCWSTR lpszTemplate;
+    HRSRC hResource;
+    IDataObject *lpSrcDataObj;
+    PEW *arrPasteEntries;
+    int cPasteEntries;
+    UINT *arrLinkTypes;
+    int cLinkTypes;
+    UINT cClsidExclude;
+    CLSID *lpClsidExclude;
+    int nSelectedIndex;
+    BOOL fLink;
+    HGLOBAL hMetaPict;
+    SIZE sizel;                 /* (SIZEL) */
+} PSW;
+typedef struct {
+    DWORD cbStruct, dwFlags;
+    HWND hWndOwner;
+    LPCSTR lpszCaption;
+    HOOK lpfnHook;
+    LPARAM lCustData;
+    HINSTANCE hInstance;
+    LPCSTR lpszTemplate;
+    HRSRC hResource;
+    IDataObject *lpSrcDataObj;
+    PEA *arrPasteEntries;
+    int cPasteEntries;
+    UINT *arrLinkTypes;
+    int cLinkTypes;
+    UINT cClsidExclude;
+    CLSID *lpClsidExclude;
+    int nSelectedIndex;
+    BOOL fLink;
+    HGLOBAL hMetaPict;
+    SIZE sizel;                 /* (SIZEL) */
+} PSA;
+
+enum { PS_PASTE = 500, PS_LINK, PS_LIST = 504, PS_SOURCE = 506, PS_RESULT = 508, PS_ICON = 509, PS_ASLABEL = 511 };
+
+typedef struct {
+    PSW *ps;
+    void *orig;
+    WCHAR type[128];        /* the source's full user type name, for %s */
+    WCHAR source[260];
+} PSDLG;
+
+/* "%s" in an entry's text: the source's type name */
+static void expand(WCHAR *out, int cch, const WCHAR *fmt, const WCHAR *type)
+{
+    int n = 0;
+    BOOL done = FALSE;
+    for (; fmt && *fmt && n < cch - 1; fmt++) {
+        if (!done && fmt[0] == '%' && fmt[1] == 's') {
+            for (const WCHAR *t = type; *t && n < cch - 1; t++) out[n++] = *t;
+            fmt++;
+            done = TRUE;
+        } else out[n++] = *fmt;
+    }
+    out[n] = 0;
+}
+
+static BOOL offers(IDataObject *obj, const FORMATETC *f)
+{
+    FORMATETC q = *f;
+    return obj->lpVtbl->QueryGetData(obj, &q) == S_OK;
+}
+
+static BOOL offers_cf(IDataObject *obj, UINT cf)
+{
+    FORMATETC f = { (CLIPFORMAT)cf, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL | TYMED_ISTREAM | TYMED_ISTORAGE };
+    return offers(obj, &f);
+}
+
+/* the entry's place in the Paste Link list: a link type the source offers */
+static BOOL linkable(PSW *ps, const PEW *e)
+{
+    for (int t = 0; t < ps->cLinkTypes && t < 8; t++)
+        if (((e->dwFlags & OLEUIPASTE_LINKANYTYPE) || (e->dwFlags & (1u << t))) && offers_cf(ps->lpSrcDataObj, ps->arrLinkTypes[t]))
+            return TRUE;
+    return FALSE;
+}
+
+static BOOL pastable(const PEW *e) { return !(e->dwFlags & (OLEUIPASTE_LINKTYPES | OLEUIPASTE_LINKANYTYPE)) || (e->dwFlags & OLEUIPASTE_PASTE); }
+
+/* the source's names: its Object Descriptor (OBJECTDESCRIPTOR: the full
+ * user type name and where it was copied from, at offsets in the block) */
+static void source_names(PSDLG *d)
+{
+    lstrcpyW(d->type, L"Object");
+    lstrcpyW(d->source, L"Unknown");
+    IDataObject *obj = d->ps->lpSrcDataObj;
+    FORMATETC f = { (CLIPFORMAT)RegisterClipboardFormatW(L"Object Descriptor"), NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
+    STGMEDIUM m;
+    ZeroMemory(&m, sizeof m);
+    if (obj->lpVtbl->GetData(obj, &f, &m) || m.tymed != TYMED_HGLOBAL || !m.hGlobal) return;
+    SIZE_T size = GlobalSize(m.hGlobal);
+    const BYTE *p = GlobalLock(m.hGlobal);
+    if (p && size >= 52) {
+        DWORD at[2] = { *(const DWORD *)(p + 44), *(const DWORD *)(p + 48) };    /* dwFullUserTypeName, dwSrcOfCopy */
+        WCHAR *out[2] = { d->type, d->source };
+        int cch[2] = { 128, 260 };
+        for (int i = 0; i < 2; i++) {
+            if (!at[i] || at[i] >= size) continue;
+            const WCHAR *s = (const WCHAR *)(p + at[i]);
+            int n = 0, max = (int)((size - at[i]) / sizeof(WCHAR));
+            while (n < max && n < cch[i] - 1 && s[n]) { out[i][n] = s[n]; n++; }
+            if (n) out[i][n] = 0;
+        }
+    }
+    if (p) GlobalUnlock(m.hGlobal);
+    if (m.pUnkForRelease) m.pUnkForRelease->lpVtbl->Release(m.pUnkForRelease);
+    else GlobalFree(m.hGlobal);
+}
+
+static void ps_describe(HWND dlg, PSDLG *d)
+{
+    HWND list = GetDlgItem(dlg, PS_LIST);
+    LRESULT sel = SendMessageW(list, LB_GETCURSEL, 0, 0);
+    LRESULT i = sel >= 0 ? SendMessageW(list, LB_GETITEMDATA, sel, 0) : -1;
+    WCHAR text[400];
+    if (i < 0 || i >= d->ps->cPasteEntries) lstrcpyW(text, L"The clipboard holds nothing this program can paste.");
+    else expand(text, 400, d->ps->arrPasteEntries[i].lpstrResultText, d->type);
+    SetDlgItemTextW(dlg, PS_RESULT, text);
+    EnableWindow(GetDlgItem(dlg, IDOK), i >= 0);
+}
+
+static void ps_fill(HWND dlg, PSDLG *d, BOOL link)
+{
+    CheckRadioButton(dlg, PS_PASTE, PS_LINK, link ? PS_LINK : PS_PASTE);
+    HWND list = GetDlgItem(dlg, PS_LIST);
+    SendMessageW(list, LB_RESETCONTENT, 0, 0);
+    WCHAR name[260];
+    for (int i = 0; i < d->ps->cPasteEntries; i++) {
+        PEW *e = &d->ps->arrPasteEntries[i];
+        if (link ? !linkable(d->ps, e) : (!pastable(e) || !offers(d->ps->lpSrcDataObj, &e->fmtetc))) continue;
+        expand(name, 260, e->lpstrFormatName, d->type);
+        LRESULT at = SendMessageW(list, LB_ADDSTRING, 0, (LPARAM)name);
+        if (at >= 0) SendMessageW(list, LB_SETITEMDATA, at, i);
+    }
+    SendMessageW(list, LB_SETCURSEL, 0, 0);
+    ps_describe(dlg, d);
+}
+
+static INT_PTR CALLBACK ps_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
+{
+    PSDLG *d = (PSDLG *)GetWindowLongPtrW(dlg, DWLP_USER);
+    if (msg == WM_INITDIALOG) {
+        d = (PSDLG *)lp;
+        SetWindowLongPtrW(dlg, DWLP_USER, (LONG_PTR)d);
+        PSW *ps = d->ps;
+        if (ps->lpszCaption) SetWindowTextW(dlg, ps->lpszCaption);
+        source_names(d);
+        WCHAR text[300];
+        lstrcpyW(text, L"Source: ");
+        lstrcpynW(text + 8, d->source, 260);
+        SetDlgItemTextW(dlg, PS_SOURCE, text);
+        BOOL any_link = FALSE;
+        for (int i = 0; i < ps->cPasteEntries && !any_link; i++) any_link = linkable(ps, &ps->arrPasteEntries[i]);
+        EnableWindow(GetDlgItem(dlg, PS_LINK), any_link);
+        EnableWindow(GetDlgItem(dlg, PS_ICON), FALSE);
+        if (!(ps->dwFlags & PSF_SHOWHELP)) ShowWindow(GetDlgItem(dlg, ID_HELP), SW_HIDE);
+        ps_fill(dlg, d, any_link && (ps->dwFlags & PSF_SELECTPASTELINK));
+        if (ps->lpfnHook) ps->lpfnHook(dlg, msg, wp, (LPARAM)d->orig);
+        return TRUE;
+    }
+    if (d && d->ps->lpfnHook && d->ps->lpfnHook(dlg, msg, wp, lp)) return TRUE;
+    if (msg != WM_COMMAND || !d) return FALSE;
+    switch (LOWORD(wp)) {
+    case PS_PASTE: case PS_LINK:
+        if (HIWORD(wp) == BN_CLICKED) ps_fill(dlg, d, LOWORD(wp) == PS_LINK);
+        return TRUE;
+    case PS_LIST:
+        if (HIWORD(wp) == LBN_SELCHANGE) ps_describe(dlg, d);
+        else if (HIWORD(wp) == LBN_DBLCLK) SendMessageW(dlg, WM_COMMAND, IDOK, 0);
+        return TRUE;
+    case ID_HELP:
+        if (d->ps->hWndOwner) SendMessageW(d->ps->hWndOwner, RegisterWindowMessageW(L"OLEUI_MSG_HELP"), (WPARAM)dlg, 0);
+        return TRUE;
+    case IDOK: {
+        HWND list = GetDlgItem(dlg, PS_LIST);
+        LRESULT sel = SendMessageW(list, LB_GETCURSEL, 0, 0);
+        LRESULT i = sel >= 0 ? SendMessageW(list, LB_GETITEMDATA, sel, 0) : -1;
+        if (i < 0 || i >= d->ps->cPasteEntries) { MessageBeep(MB_ICONEXCLAMATION); return TRUE; }
+        BOOL link = IsDlgButtonChecked(dlg, PS_LINK) == BST_CHECKED;
+        d->ps->nSelectedIndex = (int)i;
+        d->ps->fLink = link;
+        d->ps->dwFlags = (d->ps->dwFlags & ~(PSF_SELECTPASTE | PSF_SELECTPASTELINK | PSF_CHECKDISPLAYASICON)) |
+                         (link ? PSF_SELECTPASTELINK : PSF_SELECTPASTE);
+        EndDialog(dlg, IDOK);
+        return TRUE;
+    }
+    case IDCANCEL:
+        EndDialog(dlg, IDCANCEL);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static UINT paste_special(PSW *ps, void *orig)
+{
+    BOOL ours = FALSE;
+    if (!ps->lpSrcDataObj) {                                 /* the clipboard's */
+        HMODULE ole = LoadLibraryW(L"ole32.dll");
+        HRESULT (WINAPI *get)(IDataObject **) = ole ? (HRESULT (WINAPI *)(IDataObject **))GetProcAddress(ole, "OleGetClipboard") : NULL;
+        if (!get || get(&ps->lpSrcDataObj) || !ps->lpSrcDataObj) { ps->lpSrcDataObj = NULL; return OLEUI_PSERR_GETCLIPBOARDFAILED_; }
+        ours = TRUE;
+    }
+    DWORD buf[512];                 /* (the template: about 1 KB) */
+    TB t = { (WORD *)buf };
+    DLGTEMPLATE *dt = (DLGTEMPLATE *)t.p;
+    dt->style = DS_MODALFRAME | DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU;
+    dt->dwExtendedStyle = 0;
+    dt->cdit = 11;
+    dt->x = dt->y = 0; dt->cx = 294; dt->cy = 160;
+    t.p = (WORD *)(dt + 1);
+    t_word(&t, 0); t_word(&t, 0);
+    t_str(&t, L"Paste Special");
+    t_word(&t, 8); t_str(&t, L"MS Shell Dlg");
+    t_item(&t, SS_LEFT | SS_NOPREFIX, 7, 7, 222, 9, PS_SOURCE, 0x82, L"Source:");
+    t_item(&t, BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 7, 34, 60, 10, PS_PASTE, 0x80, L"&Paste");
+    t_item(&t, BS_AUTORADIOBUTTON, 7, 52, 60, 10, PS_LINK, 0x80, L"Paste &Link");
+    t_item(&t, SS_LEFT, 74, 20, 140, 9, PS_ASLABEL, 0x82, L"&As:");
+    t_item(&t, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_BORDER | WS_TABSTOP | WS_GROUP, 74, 31, 155, 70, PS_LIST, 0x83, L"");
+    t_item(&t, BS_DEFPUSHBUTTON | WS_TABSTOP | WS_GROUP, 236, 7, 50, 14, IDOK, 0x80, L"OK");
+    t_item(&t, BS_PUSHBUTTON | WS_TABSTOP, 236, 25, 50, 14, IDCANCEL, 0x80, L"Cancel");
+    t_item(&t, BS_PUSHBUTTON | WS_TABSTOP, 236, 43, 50, 14, ID_HELP, 0x80, L"&Help");
+    t_item(&t, BS_AUTOCHECKBOX | WS_TABSTOP, 236, 82, 56, 18, PS_ICON, 0x80, L"&Display As Icon");
+    t_item(&t, BS_GROUPBOX, 7, 108, 280, 44, 0xFFFF, 0x80, L"Result");
+    t_item(&t, SS_LEFT | SS_NOPREFIX, 14, 120, 266, 28, PS_RESULT, 0x82, L"");
+    PSDLG d;
+    ZeroMemory(&d, sizeof d);
+    d.ps = ps;
+    d.orig = orig;
+    INT_PTR r = DialogBoxIndirectParamW(GetModuleHandleW(L"oledlg.dll"), (LPCDLGTEMPLATEW)buf, ps->hWndOwner, ps_proc, (LPARAM)&d);
+    if (r != IDOK) {
+        if (ours) { ps->lpSrcDataObj->lpVtbl->Release(ps->lpSrcDataObj); ps->lpSrcDataObj = NULL; }
+        return OLEUI_CANCEL_;
+    }
+    return OLEUI_OK_;   /* (the clipboard's data object, if fetched here, is the caller's to release) */
+}
+
+static UINT ps_check(DWORD cb, DWORD want, const void *entries, int n, const UINT *links, int nlinks)
+{
+    if (cb != want) return OLEUI_ERR_CBSTRUCTINCORRECT_;
+    if (!entries || n <= 0) return OLEUI_IOERR_ARRPASTEENTRIESINVALID_;
+    if (nlinks < 0 || nlinks > 8 || (nlinks && !links)) return OLEUI_IOERR_ARRLINKTYPESINVALID_;
+    return 0;
+}
+
+OLEDLG UINT WINAPI OleUIPasteSpecialW(PSW *ps)
+{
+    if (!ps) return OLEUI_ERR_STRUCTURENULL_;
+    UINT e = ps_check(ps->cbStruct, sizeof *ps, ps->arrPasteEntries, ps->cPasteEntries, ps->arrLinkTypes, ps->cLinkTypes);
+    return e ? e : paste_special(ps, ps);
+}
+
+static WCHAR *wide(const char *s)
+{
+    if (!s) return NULL;
+    int n = MultiByteToWideChar(CP_ACP, 0, s, -1, NULL, 0);
+    WCHAR *w = n > 0 ? HeapAlloc(GetProcessHeap(), 0, n * sizeof(WCHAR)) : NULL;
+    if (w) MultiByteToWideChar(CP_ACP, 0, s, -1, w, n);
+    return w;
+}
+
+OLEDLG UINT WINAPI OleUIPasteSpecialA(PSA *a)
+{
+    if (!a) return OLEUI_ERR_STRUCTURENULL_;
+    UINT e = ps_check(a->cbStruct, sizeof *a, a->arrPasteEntries, a->cPasteEntries, a->arrLinkTypes, a->cLinkTypes);
+    if (e) return e;
+    PEW *entries = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, a->cPasteEntries * sizeof *entries);
+    if (!entries) return OLEUI_CANCEL_;
+    for (int i = 0; i < a->cPasteEntries; i++) {
+        entries[i].fmtetc = a->arrPasteEntries[i].fmtetc;
+        entries[i].lpstrFormatName = wide(a->arrPasteEntries[i].lpstrFormatName);
+        entries[i].lpstrResultText = wide(a->arrPasteEntries[i].lpstrResultText);
+        entries[i].dwFlags = a->arrPasteEntries[i].dwFlags;
+    }
+    PSW w;
+    CopyMemory(&w, a, sizeof w);                            /* (the same layout but for the strings) */
+    w.cbStruct = sizeof w;
+    WCHAR *caption = wide(a->lpszCaption);
+    w.lpszCaption = caption;
+    w.lpszTemplate = NULL;
+    w.arrPasteEntries = entries;
+    UINT r = paste_special(&w, a);
+    a->lpSrcDataObj = w.lpSrcDataObj;
+    if (r == OLEUI_OK_) {
+        a->nSelectedIndex = w.nSelectedIndex;
+        a->fLink = w.fLink;
+        a->dwFlags = w.dwFlags;
+        a->hMetaPict = w.hMetaPict;
+    }
+    for (int i = 0; i < a->cPasteEntries; i++) {
+        HeapFree(GetProcessHeap(), 0, (void *)entries[i].lpstrFormatName);
+        HeapFree(GetProcessHeap(), 0, (void *)entries[i].lpstrResultText);
+    }
+    HeapFree(GetProcessHeap(), 0, entries);
+    HeapFree(GetProcessHeap(), 0, caption);
+    return r;
+}
+
 #define CANCELLED(name) \
     OLEDLG UINT WINAPI name##W(void *dlg) { (void)dlg; return OLEUI_CANCEL_; } \
     OLEDLG UINT WINAPI name##A(void *dlg) { (void)dlg; return OLEUI_CANCEL_; }
-CANCELLED(OleUIPasteSpecial)
 CANCELLED(OleUIEditLinks)
 CANCELLED(OleUIChangeIcon)
 CANCELLED(OleUIConvert)

@@ -1,5 +1,5 @@
 /*
- * oledlgtest — oledlg's Insert Object dialog (OleUIInsertObjectW/A).
+ * oledlgtest — oledlg's Insert Object and Paste Special dialogs.
  *
  * Registers three test classes (insertable, insertable but excluded by
  * the caller, not insertable) and a ProgID that marks a fourth class
@@ -9,8 +9,14 @@
  * type list, Create New, Create from File (typed name, missing file, the
  * Link check box), switching between the two, the caption, the ANSI
  * version, IOF_CREATENEWOBJECT's E_NOTIMPL and the argument checks.
+ *
+ * Then Paste Special (OleUIPasteSpecialW/A) over a data object of its own
+ * and over the clipboard's: which entries are listed for Paste and for
+ * Paste Link, %s as the source's type, the source and result lines, the
+ * choice handed back, the argument checks.
  */
 #include <windows.h>
+#include <objbase.h>
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
@@ -224,6 +230,241 @@ static void init_w(IOW *io, WCHAR *file, UINT cch, DWORD flags)
     io->cClsidExclude = 1;
 }
 
+/* ---- Paste Special ----------------------------------------------------------- */
+
+typedef struct { FORMATETC fmtetc; LPCWSTR lpstrFormatName, lpstrResultText; DWORD dwFlags, dwScratchSpace; } PEW;
+typedef struct { FORMATETC fmtetc; LPCSTR lpstrFormatName, lpstrResultText; DWORD dwFlags, dwScratchSpace; } PEA;
+typedef struct {
+    DWORD cbStruct, dwFlags;
+    HWND hWndOwner;
+    LPCWSTR lpszCaption;
+    HOOK lpfnHook;
+    LPARAM lCustData;
+    HINSTANCE hInstance;
+    LPCWSTR lpszTemplate;
+    HRSRC hResource;
+    IDataObject *lpSrcDataObj;
+    PEW *arrPasteEntries;
+    int cPasteEntries;
+    UINT *arrLinkTypes;
+    int cLinkTypes;
+    UINT cClsidExclude;
+    CLSID *lpClsidExclude;
+    int nSelectedIndex;
+    BOOL fLink;
+    HGLOBAL hMetaPict;
+    SIZE sizel;
+} PSW;
+typedef struct {
+    DWORD cbStruct, dwFlags;
+    HWND hWndOwner;
+    LPCSTR lpszCaption;
+    HOOK lpfnHook;
+    LPARAM lCustData;
+    HINSTANCE hInstance;
+    LPCSTR lpszTemplate;
+    HRSRC hResource;
+    IDataObject *lpSrcDataObj;
+    PEA *arrPasteEntries;
+    int cPasteEntries;
+    UINT *arrLinkTypes;
+    int cLinkTypes;
+    UINT cClsidExclude;
+    CLSID *lpClsidExclude;
+    int nSelectedIndex;
+    BOOL fLink;
+    HGLOBAL hMetaPict;
+    SIZE sizel;
+} PSA;
+
+#define PSF_SELECTPASTE      0x0002
+#define PSF_SELECTPASTELINK  0x0004
+#define OLEUIPASTE_PASTE     512
+#define OLEUIPASTE_LINKTYPE1 1
+enum { PS_PASTE = 500, PS_LINK, PS_LIST = 504, PS_SOURCE = 506, PS_RESULT = 508 };
+
+/* a data object offering the test format, the link source, text and an
+ * Object Descriptor (type "Test Doc", copied from "C:\Docs\a.tdoc") */
+static UINT cf_test, cf_link, cf_desc;
+static LONG obj_refs;
+static HGLOBAL make_global(const void *p, SIZE_T n)
+{
+    HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, n);
+    if (g) { memcpy(GlobalLock(g), p, n); GlobalUnlock(g); }
+    return g;
+}
+static HRESULT STDMETHODCALLTYPE do_qi(IDataObject *This, REFIID riid, void **out) { (void)riid; *out = This; obj_refs++; return S_OK; }
+static ULONG STDMETHODCALLTYPE do_addref(IDataObject *This) { (void)This; return (ULONG)++obj_refs; }
+static ULONG STDMETHODCALLTYPE do_release(IDataObject *This) { (void)This; return (ULONG)--obj_refs; }
+static HRESULT STDMETHODCALLTYPE do_querygetdata(IDataObject *This, FORMATETC *f)
+{
+    (void)This;
+    if (!(f->tymed & TYMED_HGLOBAL)) return DV_E_TYMED;
+    return f->cfFormat == cf_test || f->cfFormat == cf_link || f->cfFormat == cf_desc || f->cfFormat == CF_UNICODETEXT ? S_OK : DV_E_FORMATETC;
+}
+static HRESULT STDMETHODCALLTYPE do_getdata(IDataObject *This, FORMATETC *f, STGMEDIUM *m)
+{
+    if (do_querygetdata(This, f)) return DV_E_FORMATETC;
+    m->tymed = TYMED_HGLOBAL;
+    m->pUnkForRelease = NULL;
+    if (f->cfFormat == cf_desc) {
+        BYTE block[200];
+        memset(block, 0, sizeof block);
+        static const WCHAR type[] = L"Test Doc", src[] = L"C:\\Docs\\a.tdoc";
+        *(DWORD *)block = sizeof block;
+        *(DWORD *)(block + 44) = 52;
+        *(DWORD *)(block + 48) = 52 + sizeof type;
+        memcpy(block + 52, type, sizeof type);
+        memcpy(block + 52 + sizeof type, src, sizeof src);
+        m->hGlobal = make_global(block, sizeof block);
+    } else m->hGlobal = make_global(L"x", 4);
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE do_notimpl(void) { return E_NOTIMPL; }
+static struct {
+    void *qi, *addref, *release, *getdata, *getdatahere, *querygetdata, *canonical, *setdata, *enumfmt, *dadvise, *dunadvise, *enumdadvise;
+} do_vtbl = { (void *)do_qi, (void *)do_addref, (void *)do_release, (void *)do_getdata, (void *)do_notimpl, (void *)do_querygetdata,
+              (void *)do_notimpl, (void *)do_notimpl, (void *)do_notimpl, (void *)do_notimpl, (void *)do_notimpl, (void *)do_notimpl };
+static struct { void *vtbl; } test_obj = { &do_vtbl };
+
+enum { P_PASTE, P_LINK, P_CLIP, P_ANSI };
+static int pscenario;
+
+static int ps_listed(HWND dlg, const WCHAR *name)
+{
+    return SendDlgItemMessageW(dlg, PS_LIST, LB_FINDSTRINGEXACT, (WPARAM)-1, (LPARAM)name) >= 0;
+}
+
+static void ps_act(HWND dlg)
+{
+    WCHAR text[300];
+    switch (pscenario) {
+    case P_PASTE: {
+        GetDlgItemTextW(dlg, PS_SOURCE, text, 300);
+        CHECK("PS: source shown", !wcscmp(text, L"Source: C:\\Docs\\a.tdoc"));
+        CHECK("PS: Paste chosen", IsDlgButtonChecked(dlg, PS_PASTE) == BST_CHECKED);
+        CHECK("PS: Paste Link offered", IsWindowEnabled(GetDlgItem(dlg, PS_LINK)));
+        CHECK("PS: %s is the type", ps_listed(dlg, L"Test Doc Object"));
+        CHECK("PS: text listed", ps_listed(dlg, L"Unformatted Text"));
+        CHECK("PS: missing format left out", !ps_listed(dlg, L"Bitmap"));
+        CHECK("PS: link-only entry left out", !ps_listed(dlg, L"Test Doc (link)"));
+        GetDlgItemTextW(dlg, PS_RESULT, text, 300);
+        CHECK("PS: result text", !wcscmp(text, L"Inserts the Test Doc here."));
+        LRESULT i = SendDlgItemMessageW(dlg, PS_LIST, LB_FINDSTRINGEXACT, (WPARAM)-1, (LPARAM)L"Unformatted Text");
+        SendDlgItemMessageW(dlg, PS_LIST, LB_SETCURSEL, i, 0);
+        SendMessageW(dlg, WM_COMMAND, MAKEWPARAM(PS_LIST, LBN_SELCHANGE), (LPARAM)GetDlgItem(dlg, PS_LIST));
+        GetDlgItemTextW(dlg, PS_RESULT, text, 300);
+        CHECK("PS: result follows the pick", !wcscmp(text, L"Inserts plain text."));
+        PostMessageW(dlg, WM_COMMAND, IDOK, 0);
+        break;
+    }
+    case P_LINK:
+        CHECK("PS: Paste Link chosen", IsDlgButtonChecked(dlg, PS_LINK) == BST_CHECKED);
+        CHECK("PS: link entry listed", ps_listed(dlg, L"Test Doc (link)"));
+        CHECK("PS: paste-only entry not linked", !ps_listed(dlg, L"Unformatted Text"));
+        PostMessageW(dlg, WM_COMMAND, IDOK, 0);
+        break;
+    case P_CLIP:
+        CHECK("PS: clipboard text listed", ps_listed(dlg, L"Unformatted Text"));
+        CHECK("PS: no link types, no Paste Link", !IsWindowEnabled(GetDlgItem(dlg, PS_LINK)));
+        PostMessageW(dlg, WM_COMMAND, IDOK, 0);
+        break;
+    case P_ANSI:
+        CHECK("PS A: entry converted", ps_listed(dlg, L"Test Doc Object"));
+        PostMessageW(dlg, WM_COMMAND, IDCANCEL, 0);
+        break;
+    }
+}
+
+static UINT CALLBACK ps_hook(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
+{
+    (void)wp; (void)lp;
+    if (msg == WM_INITDIALOG) { PostMessageW(dlg, WM_APP, 0, 0); return 0; }
+    if (msg == WM_APP) { ps_act(dlg); return 1; }
+    return 0;
+}
+
+static void paste_special_tests(HMODULE m)
+{
+    UINT (WINAPI *ps)(PSW *) = (UINT (WINAPI *)(PSW *))GetProcAddress(m, "OleUIPasteSpecialW");
+    UINT (WINAPI *ps_a)(PSA *) = (UINT (WINAPI *)(PSA *))GetProcAddress(m, "OleUIPasteSpecialA");
+    CHECK("oledlg's Paste Special", ps && ps_a);
+    if (!ps || !ps_a) return;
+    cf_test = RegisterClipboardFormatW(L"NovaOS Test Format");
+    cf_link = RegisterClipboardFormatW(L"NovaOS Link Source");
+    cf_desc = RegisterClipboardFormatW(L"Object Descriptor");
+    PEW e[4];
+    memset(e, 0, sizeof e);
+    FORMATETC f = { 0, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
+    f.cfFormat = (CLIPFORMAT)cf_test;
+    e[0].fmtetc = f; e[0].lpstrFormatName = L"%s Object"; e[0].lpstrResultText = L"Inserts the %s here."; e[0].dwFlags = OLEUIPASTE_PASTE;
+    f.cfFormat = CF_UNICODETEXT;
+    e[1].fmtetc = f; e[1].lpstrFormatName = L"Unformatted Text"; e[1].lpstrResultText = L"Inserts plain text."; e[1].dwFlags = 0;
+    f.cfFormat = CF_DIB;
+    e[2].fmtetc = f; e[2].lpstrFormatName = L"Bitmap"; e[2].lpstrResultText = L"Inserts a picture."; e[2].dwFlags = 0;
+    f.cfFormat = (CLIPFORMAT)cf_test;
+    e[3].fmtetc = f; e[3].lpstrFormatName = L"%s (link)"; e[3].lpstrResultText = L"Links to the %s."; e[3].dwFlags = OLEUIPASTE_LINKTYPE1;
+    UINT links[1] = { cf_link };
+    PSW p;
+
+    memset(&p, 0, sizeof p);
+    p.cbStruct = sizeof p;
+    CHECK("PS: NULL", ps(NULL) == 101);
+    p.cbStruct = 8;
+    CHECK("PS: cbStruct", ps(&p) == 103);
+    p.cbStruct = sizeof p;
+    CHECK("PS: no entries", ps(&p) == 117 /* OLEUI_IOERR_ARRPASTEENTRIESINVALID */);
+    p.arrPasteEntries = e; p.cPasteEntries = 4;
+    p.cLinkTypes = 9; p.arrLinkTypes = links;
+    CHECK("PS: too many link types", ps(&p) == 118 /* OLEUI_IOERR_ARRLINKTYPESINVALID */);
+
+    p.cLinkTypes = 1;
+    p.lpSrcDataObj = (IDataObject *)&test_obj;
+    p.lpfnHook = ps_hook;
+    p.nSelectedIndex = -1;
+    pscenario = P_PASTE;
+    obj_refs = 1;
+    UINT r = ps(&p);
+    CHECK("PS: OK", r == 1);
+    CHECK("PS: the text entry", p.nSelectedIndex == 1 && !p.fLink && (p.dwFlags & PSF_SELECTPASTE) && !(p.dwFlags & PSF_SELECTPASTELINK));
+    CHECK("PS: caller's object kept", p.lpSrcDataObj == (IDataObject *)&test_obj && obj_refs == 1);
+
+    p.dwFlags = PSF_SELECTPASTELINK;
+    pscenario = P_LINK;
+    r = ps(&p);
+    CHECK("PS link: OK", r == 1);
+    CHECK("PS link: the link entry", p.nSelectedIndex == 3 && p.fLink && (p.dwFlags & PSF_SELECTPASTELINK));
+
+    /* the clipboard's own data object */
+    if (OpenClipboard(NULL)) {
+        EmptyClipboard();
+        SetClipboardData(CF_UNICODETEXT, make_global(L"clip", 10));
+        CloseClipboard();
+    }
+    memset(&p, 0, sizeof p);
+    p.cbStruct = sizeof p;
+    p.arrPasteEntries = e + 1; p.cPasteEntries = 1;
+    p.lpfnHook = ps_hook;
+    pscenario = P_CLIP;
+    r = ps(&p);
+    CHECK("PS clipboard: OK", r == 1 && p.nSelectedIndex == 0);
+    CHECK("PS clipboard: the data object handed back", p.lpSrcDataObj != NULL);
+    if (p.lpSrcDataObj) p.lpSrcDataObj->lpVtbl->Release(p.lpSrcDataObj);
+
+    /* the ANSI version */
+    PEA ea[1];
+    memset(ea, 0, sizeof ea);
+    ea[0].fmtetc = e[0].fmtetc; ea[0].lpstrFormatName = "%s Object"; ea[0].lpstrResultText = "Inserts the %s here."; ea[0].dwFlags = OLEUIPASTE_PASTE;
+    PSA pa;
+    memset(&pa, 0, sizeof pa);
+    pa.cbStruct = sizeof pa;
+    pa.lpSrcDataObj = (IDataObject *)&test_obj;
+    pa.arrPasteEntries = ea; pa.cPasteEntries = 1;
+    pa.lpfnHook = ps_hook;
+    pscenario = P_ANSI;
+    CHECK("PS A: Cancel", ps_a(&pa) == 2 && pa.lpSrcDataObj == (IDataObject *)&test_obj);
+}
+
 int main(void)
 {
     HMODULE m = LoadLibraryA("oledlg.dll");
@@ -331,6 +572,7 @@ int main(void)
     CHECK("Help shown, Cancel", insert_a(&a) == 2);
 
     unregister();
+    paste_special_tests(m);
     printf("oledlgtest: %d passed, %d failed (%d-bit)\n", pass, fail, (int)sizeof(void *) * 8);
     return fail ? 1 : 0;
 }

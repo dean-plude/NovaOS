@@ -1,5 +1,6 @@
 /* Explorer's desktop lifetime and canonical USER32 shell window. */
 #include <windows.h>
+#include <string.h>
 #include "explorer/wallpaper.h"
 #include "explorer/dock.h"
 #include "explorer/start.h"
@@ -71,9 +72,17 @@ static LRESULT CALLBACK ShellWindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+#ifdef NOVA_SHELL_RING3
+int main(int argc, char **argv)
+{
+    extern int NovaSecureLogonMain(void);
+    if (argc > 1 && !strcmp(argv[1], "--secure-logon")) return NovaSecureLogonMain();
+    HINSTANCE instance = GetModuleHandleW(NULL);
+#else
 int main(void)
 {
     HINSTANCE instance = GetModuleHandleW(NULL);
+#endif
     WNDCLASSW window_class = {
         .style = CS_DBLCLKS,
         .lpfnWndProc = ShellWindowProc,

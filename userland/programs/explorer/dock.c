@@ -4,14 +4,21 @@
 #include "icon_set.h"
 #include "launch_directory.h"
 #include "wallpaper.h"
+#ifdef NOVA_SHELL_RING3
+#include "../calendar/shell_calendar.h"
+#endif
 #include <shellapi.h>
+#include <nova_uxtheme.h>
 #include <string.h>
+#include <limits.h>
 #include <winsock2.h>
 #include "../../../include/nova_shell_dock_geometry.h"
 
 #define DOCK_APPBAR (WM_APP + 8)
 #define DOCK_ICON 28
 #define DOCK_REFRESH_TIMER 1
+#define DOCK_ICON_MAX_SCALE 156
+#define DOCK_GLASS_KEY RGB(255, 0, 255)
 #define PROCESS_QUERY_LIMITED_INFORMATION 0x1000
 #define ICON_PATH L"C:\\Windows\\Web\\Icons\\Beam\\"
 
@@ -63,6 +70,8 @@ static BOOL g_fullscreen;
 static void (*g_toggle_start)(HWND);
 static BOOL g_registered;
 static int g_hover = -1;
+static int g_hover_screen_x = -1;
+static int g_expand_px;
 static NovaWmTrayRect g_panel;
 
 typedef enum { TRAY_NONE, TRAY_NETWORK, TRAY_CLOCK } TrayItem;
@@ -70,6 +79,7 @@ static TrayItem g_tray_hover;
 static WCHAR g_tray_time[16], g_tray_date[16], g_tray_long_date[64], g_tray_network[64];
 static BOOL g_tray_connected;
 static HFONT g_clock_bold;
+static HTHEME g_dock_theme;
 
 /* The prefix of the Win32 IP_ADAPTER_ADDRESSES_LH and its unicast entry. */
 typedef struct TrayUnicast {
@@ -264,7 +274,7 @@ static HWND item_window(int index)
 static RECT item_rect(int index)
 {
     NovaWmTrayRect item = NovaDockItem(g_panel, index, ITEMS);
-    int x = item.x - g_panel.x, y = item.y - g_panel.y;
+    int x = item.x - g_panel.x + g_expand_px / 2, y = item.y - g_panel.y;
     return (RECT){x, y, x + item.w, y + item.h};
 }
 
@@ -278,11 +288,72 @@ static int item_at(LPARAM lp)
     return -1;
 }
 
-static void glyph(HDC dc, RECT item, BOOL start)
+static int hover_item_at(LPARAM lp)
 {
-    int side = start ? 22 : 20;
-    int x = (item.left + item.right - side) / 2, y = (item.top + item.bottom - side) / 2;
-    COLORREF color = start ? RGB(0x4C, 0xC2, 0xFF) : RGB(0xF3, 0xF3, 0xF5);
+    POINT cursor = {(short)LOWORD(lp), (short)HIWORD(lp)};
+    if (cursor.y < 0 || cursor.y >= NOVA_DOCK_HEIGHT) return -1;
+    int closest = -1, distance = INT_MAX;
+    for (int i = 0; i < ITEMS + (int)g_shown_tasks; ++i) {
+        RECT item = item_rect(i);
+        int delta = cursor.x - (item.left + item.right) / 2;
+        if (delta < 0) delta = -delta;
+        if (delta < distance) { distance = delta; closest = i; }
+    }
+    return closest;
+}
+
+static void refresh_dock_theme(HWND window)
+{
+    if (g_dock_theme) CloseThemeData(g_dock_theme);
+    UINT dpi = GetDpiForWindow(window);
+    if (!dpi) dpi = 96;
+    g_dock_theme = OpenThemeDataForDpi(window, L"WINDOW", dpi);
+}
+
+static COLORREF dock_sys_color(int index)
+{
+    return g_dock_theme ? GetThemeSysColor(g_dock_theme, index) : GetSysColor(index);
+}
+
+static int icon_scale(int index)
+{
+    if (g_hover < 0 || g_hover_screen_x < 0) return 100;
+    RECT item = item_rect(index);
+    int center = g_panel.x + (item.left + item.right) / 2;
+    int distance = g_hover_screen_x - center;
+    if (distance < 0) distance = -distance;
+    const int radius = 138;
+    if (distance >= radius) return 100;
+    return 100 + (DOCK_ICON_MAX_SCALE - 100) * (radius - distance) * (radius - distance) /
+                 (radius * radius);
+}
+
+static int dock_expansion(NovaWmTrayRect base, int count)
+{
+    if (g_hover < 0 || g_hover_screen_x < 0) return 0;
+    int extra = 0;
+    for (int i = 0; i < count; ++i) {
+        NovaWmTrayRect item = NovaDockItem(base, i, ITEMS);
+        int delta = g_hover_screen_x - (item.x + item.w / 2);
+        if (delta < 0) delta = -delta;
+        const int radius = 138;
+        int scale = delta >= radius ? 100 :
+            100 + (DOCK_ICON_MAX_SCALE - 100) * (radius - delta) * (radius - delta) /
+                  (radius * radius);
+        int width = DOCK_ICON * scale / 100;
+        if (width > DOCK_ICON) extra += width - DOCK_ICON;
+    }
+    /* Expand the panel around the centered icon row while keeping gaps clear. */
+    extra = extra * 3 / 4;
+    return extra > 96 ? 96 : extra;
+}
+
+static void glyph(HDC dc, RECT item, BOOL start, int scale,
+                  COLORREF accent, COLORREF text)
+{
+    int side = (start ? 22 : 20) * scale / 100;
+    int x = (item.left + item.right - side) / 2, y = item.bottom - side - 3;
+    COLORREF color = start ? accent : text;
     HPEN pen = CreatePen(PS_SOLID, start ? 1 : 2, color);
     HBRUSH fill = start ? CreateSolidBrush(color) : NULL;
     if (pen && (!start || fill)) {
@@ -314,10 +385,15 @@ static void paint(HWND window)
     if (!dc) return;
     RECT client;
     GetClientRect(window, &client);
-    HBRUSH background = CreateSolidBrush(RGB(19, 25, 42));
-    HBRUSH hover = CreateSolidBrush(RGB(55, 60, 74));
-    HBRUSH running = CreateSolidBrush(RGB(0xB0, 0xB0, 0xB8));
-    HBRUSH focused = CreateSolidBrush(RGB(0x4C, 0xC2, 0xFF));
+    if (!g_dock_theme) refresh_dock_theme(window);
+    COLORREF accent_color = dock_sys_color(COLOR_HIGHLIGHT);
+    COLORREF text_color = dock_sys_color(COLOR_WINDOWTEXT);
+    COLORREF muted_color = dock_sys_color(COLOR_GRAYTEXT);
+    COLORREF line_color = dock_sys_color(COLOR_3DSHADOW);
+    HBRUSH background = CreateSolidBrush(DOCK_GLASS_KEY);
+    HBRUSH hover = CreateSolidBrush(DOCK_GLASS_KEY);
+    HBRUSH running = CreateSolidBrush(muted_color);
+    HBRUSH focused = CreateSolidBrush(accent_color);
     if (background) {
         FillRect(dc, &client, background);
         DeleteObject(background);
@@ -325,14 +401,14 @@ static void paint(HWND window)
     for (int i = 0; i < ITEMS + (int)g_shown_tasks; ++i) {
         RECT item = item_rect(i);
         if (i == g_hover && hover) FillRect(dc, &item, hover);
-        if (i < 2) glyph(dc, item, i == 0);
+        int scale = icon_scale(i);
+        if (i < 2) glyph(dc, item, i == 0, scale, accent_color, text_color);
         else {
             HICON icon = i < ITEMS ? icons[i - 2] : g_tasks[i - ITEMS].icon;
             if (!icon) icon = generic_icon;
-            if (icon)
-                DrawIconEx(dc, (item.left + item.right - DOCK_ICON) / 2,
-                           (item.top + item.bottom - DOCK_ICON) / 2, icon,
-                           DOCK_ICON, DOCK_ICON, 0, NULL, DI_NORMAL);
+            int side = DOCK_ICON * scale / 100;
+            if (icon) DrawIconEx(dc, (item.left + item.right - side) / 2,
+                                 item.bottom - side - 2, icon, side, side, 0, NULL, DI_NORMAL);
             HWND window = item_window(i);
             if (window) {
                 BOOL active = window == g_foreground;
@@ -345,7 +421,7 @@ static void paint(HWND window)
         if (i == ITEMS - 1 && g_shown_tasks) {
             int x = item.right + NOVA_DOCK_GAP / 2 + 6;
             RECT separator = {x, 14, x + 1, NOVA_DOCK_HEIGHT - 14};
-            HBRUSH line = CreateSolidBrush(RGB(0x4E, 0x4E, 0x56));
+            HBRUSH line = CreateSolidBrush(line_color);
             if (line) {
                 FillRect(dc, &separator, line);
                 DeleteObject(line);
@@ -367,10 +443,23 @@ static void launch_program(LPCWSTR application)
     ShellExecuteExW(&request);
 }
 
+static void toggle_calendar(void)
+{
+#ifdef NOVA_SHELL_RING3
+    NovaShellCalendarToggle(g_tray);
+#else
+    launch_program(calendar_application);
+#endif
+}
+
 static void launch(int index)
 {
     if (index < 2) {
         if (index >= 0 && g_toggle_start) g_toggle_start(g_desktop);
+        return;
+    }
+    if (index - 2 == 4) {
+        toggle_calendar();
         return;
     }
     HWND window = item_window(index);
@@ -398,7 +487,7 @@ static void solid_fill(HDC dc, const RECT *rect, COLORREF color)
 static void draw_network(HDC dc, RECT item)
 {
     int x = (item.left + item.right - 20) / 2, y = (item.top + item.bottom - 20) / 2;
-    COLORREF color = g_tray_connected ? RGB(243, 243, 245) : RGB(176, 176, 184);
+    COLORREF color = g_tray_connected ? dock_sys_color(COLOR_WINDOWTEXT) : dock_sys_color(COLOR_GRAYTEXT);
     HPEN pen = CreatePen(PS_SOLID, 1, color);
     if (!pen) return;
     HGDIOBJ old_pen = SelectObject(dc, pen), old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
@@ -422,21 +511,21 @@ static void paint_tray(HWND window)
     if (!dc) return;
     RECT client;
     GetClientRect(window, &client);
-    solid_fill(dc, &client, ExplorerWallpaperIsAurora() ? RGB(19, 25, 42) : RGB(28, 28, 32));
+    solid_fill(dc, &client, DOCK_GLASS_KEY);
     if (g_tray_hover != TRAY_NONE) {
         RECT hover = tray_item(g_tray_hover);
-        solid_fill(dc, &hover, RGB(55, 60, 74));
+        solid_fill(dc, &hover, DOCK_GLASS_KEY);
     }
     draw_network(dc, tray_item(TRAY_NETWORK));
     RECT clock = tray_item(TRAY_CLOCK);
     RECT time = {clock.left, clock.top + 5, clock.right - 10, clock.top + 24};
     RECT date = {clock.left, clock.top + 23, clock.right - 10, clock.bottom};
     SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, RGB(243, 243, 245));
+    SetTextColor(dc, dock_sys_color(COLOR_WINDOWTEXT));
     HGDIOBJ old = g_clock_bold ? SelectObject(dc, g_clock_bold) : NULL;
     DrawTextW(dc, g_tray_time, -1, &time, DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX);
     if (old) SelectObject(dc, old);
-    SetTextColor(dc, RGB(176, 176, 184));
+    SetTextColor(dc, dock_sys_color(COLOR_GRAYTEXT));
     DrawTextW(dc, g_tray_date, -1, &date, DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX);
     EndPaint(window, &paint);
 }
@@ -515,7 +604,7 @@ static LRESULT CALLBACK TrayProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
     case WM_LBUTTONUP: {
         TrayItem item = tray_item_at(lp);
         g_tray_hover = TRAY_NONE;
-        if (item == TRAY_CLOCK) launch_program(calendar_application);
+        if (item == TRAY_CLOCK) toggle_calendar();
         if (item == TRAY_NETWORK) {
             SHELLEXECUTEINFOW request = {.cbSize = sizeof(request), .hwnd = window, .lpVerb = L"open",
                                          .lpFile = L"ms-settings:network-tray",
@@ -564,7 +653,7 @@ static void create_tray(HINSTANCE instance)
     refresh_tray();
 }
 
-static BOOL place(HWND window)
+static BOOL place(HWND window, BOOL update_appbar)
 {
     HMONITOR monitor = MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO info = {.cbSize = sizeof(info)};
@@ -573,21 +662,39 @@ static BOOL place(HWND window)
     int width = area.right - area.left, height = area.bottom - area.top;
     int tray_x = width - NOVA_DOCK_TRAY_WIDTH - NOVA_DOCK_SCREEN_MARGIN;
     unsigned tasks = g_task_count;
-    NovaWmTrayRect panel = NovaDockPanel(width, height, ITEMS + (int)tasks, tasks != 0);
+    NovaWmTrayRect base = NovaDockPanel(width, height, ITEMS + (int)tasks, tasks != 0);
+    int expansion = dock_expansion(base, ITEMS + (int)tasks);
+    NovaWmTrayRect panel = {base.x - expansion / 2, base.y, base.w + expansion, base.h};
     int panel_limit = g_tray ? tray_x - NOVA_DOCK_SCREEN_MARGIN : width;
-    while (tasks && panel.x + panel.w > panel_limit) {
+    while (tasks && (panel.x + panel.w > panel_limit || panel.x < NOVA_DOCK_SCREEN_MARGIN)) {
         --tasks;
-        panel = NovaDockPanel(width, height, ITEMS + (int)tasks, tasks != 0);
+        base = NovaDockPanel(width, height, ITEMS + (int)tasks, tasks != 0);
+        expansion = dock_expansion(base, ITEMS + (int)tasks);
+        panel = (NovaWmTrayRect){base.x - expansion / 2, base.y, base.w + expansion, base.h};
     }
-    if (panel.x + panel.w > width || panel.y < NOVA_DOCK_WORK_GAP) return FALSE;
+    if (panel.x < NOVA_DOCK_SCREEN_MARGIN) {
+        int shift = NOVA_DOCK_SCREEN_MARGIN - panel.x;
+        panel.x += shift;
+        base.x += shift;
+    }
+    if (panel.x + panel.w > panel_limit) {
+        int shift = panel.x + panel.w - panel_limit;
+        panel.x -= shift;
+        base.x -= shift;
+    }
+    if (panel.x < 0 || panel.x + panel.w > width || panel.y < NOVA_DOCK_WORK_GAP) return FALSE;
     g_shown_tasks = tasks;
     if (g_hover >= ITEMS + (int)tasks) g_hover = -1;
 
     APPBARDATA bar = {sizeof(bar), window, DOCK_APPBAR, ABE_BOTTOM, area, 0};
-    bar.rc.top = bar.rc.bottom - (NOVA_DOCK_HEIGHT + NOVA_DOCK_SCREEN_MARGIN + NOVA_DOCK_WORK_GAP);
-    if (!SHAppBarMessage(ABM_QUERYPOS, &bar) || !SHAppBarMessage(ABM_SETPOS, &bar)) return FALSE;
+    if (update_appbar) {
+        bar.rc.top = bar.rc.bottom - (NOVA_DOCK_HEIGHT + NOVA_DOCK_SCREEN_MARGIN + NOVA_DOCK_WORK_GAP);
+        if (!SHAppBarMessage(ABM_QUERYPOS, &bar) || !SHAppBarMessage(ABM_SETPOS, &bar)) return FALSE;
+    }
     panel.x += area.left;
-    panel.y = bar.rc.top + NOVA_DOCK_WORK_GAP;
+    base.x += area.left;
+    panel.y = update_appbar ? bar.rc.top + NOVA_DOCK_WORK_GAP : g_panel.y;
+    g_expand_px = expansion;
     g_panel = panel;
     if (g_fullscreen) return TRUE;
     if (!SetWindowPos(window, HWND_TOPMOST, panel.x, panel.y, panel.w, panel.h,
@@ -612,11 +719,15 @@ static LRESULT CALLBACK DockProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
     case WM_PAINT:
         paint(window);
         return 0;
+    case WM_THEMECHANGED:
+        refresh_dock_theme(window);
+        InvalidateRect(window, NULL, FALSE);
+        return 0;
     case WM_TIMER:
         if (wp == DOCK_REFRESH_TIMER) {
             unsigned previous = g_task_count;
             if (refresh_tasks()) {
-                if (previous != g_task_count && !place(window)) ExplorerDockRelease();
+                if (previous != g_task_count && !place(window, TRUE)) ExplorerDockRelease();
                 else InvalidateRect(window, NULL, FALSE);
             }
             if (g_tray && refresh_tray()) {
@@ -632,29 +743,36 @@ static LRESULT CALLBACK DockProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
             g_fullscreen = lp != 0;
             if (g_fullscreen) {
                 g_hover = -1;
+                g_hover_screen_x = -1;
                 g_tray_hover = TRAY_NONE;
                 update_tray_tip();
                 if (g_tray) ShowWindow(g_tray, SW_HIDE);
                 ShowWindow(window, SW_HIDE);
-            } else if (!place(window)) {
+            } else if (!place(window, TRUE)) {
                 ExplorerDockRelease();
             }
         } else if (msg == WM_DISPLAYCHANGE || wp == ABN_POSCHANGED) {
-            if (!place(window)) ExplorerDockRelease();
+            if (!place(window, TRUE)) ExplorerDockRelease();
         }
         return 0;
     case WM_MOUSEMOVE: {
         TRACKMOUSEEVENT tracking = {sizeof(tracking), TME_LEAVE, window, 0};
         TrackMouseEvent(&tracking);
-        int item = item_at(lp);
-        if (g_hover != item) {
+        int item = hover_item_at(lp);
+        POINT pointer = {(short)LOWORD(lp), (short)HIWORD(lp)};
+        ClientToScreen(window, &pointer);
+        if (g_hover != item || (item >= 0 && g_hover_screen_x != pointer.x)) {
             g_hover = item;
+            g_hover_screen_x = item >= 0 ? pointer.x : -1;
+            if (!place(window, FALSE)) ExplorerDockRelease();
             InvalidateRect(window, NULL, FALSE);
         }
         return 0;
     }
     case WM_MOUSELEAVE:
         g_hover = -1;
+        g_hover_screen_x = -1;
+        if (!place(window, FALSE)) ExplorerDockRelease();
         InvalidateRect(window, NULL, FALSE);
         return 0;
     case WM_LBUTTONUP:
@@ -708,7 +826,7 @@ void ExplorerDockRefresh(HWND desktop, void (*toggle_start)(HWND))
             InvalidateRect(g_dock, NULL, FALSE);
         }
         create_tray(instance);
-        if (!place(g_dock)) ExplorerDockRelease();
+        if (!place(g_dock, TRUE)) ExplorerDockRelease();
         return;
     }
     WNDCLASSW cls = {
@@ -727,7 +845,7 @@ void ExplorerDockRefresh(HWND desktop, void (*toggle_start)(HWND))
         APPBARDATA bar = {sizeof(bar), g_dock, DOCK_APPBAR, ABE_BOTTOM, {0}, 0};
         if (SHAppBarMessage(ABM_NEW, &bar)) {
             create_tray(instance);
-            if (place(g_dock)) {
+            if (place(g_dock, TRUE)) {
                 SetTimer(g_dock, DOCK_REFRESH_TIMER, 500, NULL);
                 return;
             }
@@ -742,6 +860,8 @@ void ExplorerDockRelease(void)
     if (g_tray) DestroyWindow(g_tray);
     g_tray_tip = g_tray = NULL;
     g_tray_hover = TRAY_NONE;
+    if (g_dock_theme) CloseThemeData(g_dock_theme);
+    g_dock_theme = NULL;
     if (g_clock_bold) DeleteObject(g_clock_bold);
     g_clock_bold = NULL;
     if (g_iphelper) FreeLibrary(g_iphelper);
@@ -749,6 +869,8 @@ void ExplorerDockRelease(void)
     g_get_adapters = NULL;
     if (g_dock) DestroyWindow(g_dock);
     g_hover = -1;
+    g_hover_screen_x = -1;
+    g_expand_px = 0;
     for (unsigned i = 0; i < g_task_count; ++i)
         if (g_tasks[i].icon) DestroyIcon(g_tasks[i].icon);
     g_task_count = g_shown_tasks = 0;

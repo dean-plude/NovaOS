@@ -1,9 +1,9 @@
 /* Shared ordinary Start search and footer painting. */
 #include "start_search_view.h"
-#include "../apps/icon_view.h"
+#include "../../../../kernel/apps/icon_view.h"
 #include "menu_view.h"
-#include "shell_style.h"
-#include "wallpaper_view.h"
+#include "../../../../include/nova_shell_style.h"
+#include "../../../../kernel/wm/wallpaper_view.h"
 
 #define START_PAD 28
 

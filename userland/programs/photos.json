@@ -4,9 +4,9 @@
   "x86": true,
   "libs": ["gdiplus"],
   "headers": [
-    "include/nova_wm_icon.h", "kernel/apps/glyph_view.h",
-    "kernel/apps/file_browser_glyph_points.h", "kernel/apps/file_browser_glyphs.inc",
-    "kernel/apps/stock_icon_art.inc", "kernel/apps/calendar_icon.inc"
+    "include/nova_wm_icon.h", "include/nova_icon_glyph_view.h",
+    "include/nova_icon_file_browser_points.h", "include/nova_icon_file_browser_glyphs.inc",
+    "include/nova_icon_stock_art.inc", "userland/programs/calendar/calendar_icon.inc"
   ],
   "sources": [
     "userland/programs/fileexplorer/directory.c",

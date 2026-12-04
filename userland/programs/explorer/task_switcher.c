@@ -6,7 +6,6 @@
 #include "../../../include/nova_gui_windows.h"
 #include "../../../include/nova_shell_switcher_geometry.h"
 
-__declspec(dllimport) BOOL WINAPI NovaGetTaskSwitchState(NovaGuiTaskSwitch *state);
 __declspec(dllimport) BOOL WINAPI QueryFullProcessImageNameW(HANDLE, DWORD, LPWSTR, PDWORD);
 
 enum { NEXT_TASK = 0x4e54, PREVIOUS_TASK = 0x4e55, SWITCH_TIMER = 14, SWITCH_ICON = 48 };
@@ -19,6 +18,48 @@ static NovaTaskSwitchLayout layout;
 static unsigned first_card, visible_cards;
 static HICON fallback_icon;
 static struct { UINT32 hwnd; HICON icon; } card_icons[NOVA_GUI_WINDOW_LIMIT];
+
+typedef struct { NovaGuiTaskSwitch *state; HWND old_selection; } TaskScan;
+
+static BOOL CALLBACK collect_task(HWND window, LPARAM parameter)
+{
+    TaskScan *scan = (TaskScan *)(ULONG_PTR)parameter;
+    NovaGuiTaskSwitch *tasks = scan->state;
+    if (!IsWindowVisible(window) || window == popup || GetWindow(window, GW_OWNER) ||
+        (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOOLWINDOW)) return TRUE;
+    int index = (int)tasks->count;
+    if (index >= NOVA_GUI_WINDOW_LIMIT) return TRUE;
+    NovaGuiTaskItem *item = &tasks->items[index];
+    item->hwnd = (UINT32)(ULONG_PTR)window;
+    item->flags = NOVA_GUI_TASK_PRESENT | (IsIconic(window) ? NOVA_GUI_TASK_MINIMIZED : 0);
+    WCHAR title[256] = {0};
+    if (GetWindowTextW(window, title, 256) > 0)
+        WideCharToMultiByte(CP_UTF8, 0, title, -1, item->title, sizeof(item->title), NULL, NULL);
+    if (window == scan->old_selection) tasks->selected = tasks->count;
+    tasks->count++;
+    return TRUE;
+}
+
+static BOOL enumerate_tasks(NovaGuiTaskSwitch *tasks)
+{
+    HWND old = state.count && state.selected < state.count
+             ? (HWND)(ULONG_PTR)state.items[state.selected].hwnd : NULL;
+    HWND foreground = GetForegroundWindow();
+    TaskScan scan = {.state = tasks, .old_selection = old};
+    tasks->count = tasks->selected = 0;
+    if (!EnumWindows(collect_task, (LPARAM)&scan)) return FALSE;
+    if (!tasks->count) return FALSE;
+    if (old) {
+        BOOL found = FALSE;
+        for (unsigned i = 0; i < tasks->count; ++i)
+            if ((HWND)(ULONG_PTR)tasks->items[i].hwnd == old) { tasks->selected = i; found = TRUE; break; }
+        if (!found) tasks->selected = 0;
+    } else if (foreground) {
+        for (unsigned i = 0; i < tasks->count; ++i)
+            if ((HWND)(ULONG_PTR)tasks->items[i].hwnd == foreground) { tasks->selected = i; break; }
+    }
+    return TRUE;
+}
 
 static HICON window_process_icon(HWND window)
 {
@@ -126,14 +167,15 @@ static void hide_switcher(HWND desktop)
     if (popup && IsWindowVisible(popup)) ShowWindow(popup, SW_HIDE);
 }
 
-static void update_switcher(HWND desktop)
+static void update_switcher(HWND desktop, int step)
 {
-    NovaGuiTaskSwitch next;
-    if (!IsWindowVisible(desktop) || !NovaGetTaskSwitchState(&next) || !next.count ||
+    NovaGuiTaskSwitch next = {0};
+    if (!IsWindowVisible(desktop) || !enumerate_tasks(&next) || !next.count ||
         next.count > NOVA_GUI_WINDOW_LIMIT || next.selected >= next.count) {
         hide_switcher(desktop);
         return;
     }
+    if (step) next.selected = (next.selected + next.count + step) % next.count;
     MONITORINFO monitor = {.cbSize = sizeof(monitor)};
     if (!GetMonitorInfoW(MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY), &monitor)) return;
     RECT screen = monitor.rcMonitor;
@@ -193,7 +235,18 @@ BOOL ExplorerTaskSwitcherMessage(HWND desktop, UINT message, WPARAM parameter)
     if ((message == WM_HOTKEY && ((next_registered && parameter == NEXT_TASK) ||
                                   (previous_registered && parameter == PREVIOUS_TASK))) ||
         (message == WM_TIMER && parameter == SWITCH_TIMER)) {
-        update_switcher(desktop);
+        if (message == WM_HOTKEY) {
+            update_switcher(desktop, parameter == PREVIOUS_TASK ? -1 : 1);
+        } else if (!(GetAsyncKeyState(VK_MENU) & 0x8000)) {
+            if (state.count && state.selected < state.count) {
+                HWND chosen = (HWND)(ULONG_PTR)state.items[state.selected].hwnd;
+                if (IsIconic(chosen)) ShowWindow(chosen, SW_RESTORE);
+                SetForegroundWindow(chosen);
+            }
+            hide_switcher(desktop);
+        } else {
+            update_switcher(desktop, 0);
+        }
         return TRUE;
     }
     return FALSE;

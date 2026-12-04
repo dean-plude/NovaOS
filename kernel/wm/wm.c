@@ -18,11 +18,11 @@
 #include "frame.h"
 #include "platform.h"
 #include "stack_policy.h"
+#include "logon.h"
 #include "desktop.h"
 #include "../um/um.h"
 #include "../um/um_scanout_turn.h"
 #include "../apps/apps.h"
-#include "../apps/calendar_snapshot.h"
 #include "../apps/explorer_snapshot.h"
 #include "../apps/settings_snapshot.h"
 #include "../apps/photos_snapshot.h"
@@ -53,6 +53,7 @@
  * ----------------------------------------------------------------------- */
 static WND        g_windows[WM_MAX_WINDOWS];
 static bool       g_used[WM_MAX_WINDOWS];
+static WND       *g_secure_desktop;
 static int        g_next_id = 1;
 static int        g_next_z  = 1;
 static WmLayerFn  g_background;
@@ -126,6 +127,7 @@ void WmInitialize(void)
 {
     memset(g_windows, 0, sizeof(g_windows));
     memset(g_used,    0, sizeof(g_used));
+    g_secure_desktop = NULL;
     g_next_id = 1;
     g_next_z  = 1;
     g_background = NULL;
@@ -289,6 +291,8 @@ bool WmNeedsRedraw(void)          { return __atomic_load_n(&g_dirty_gen, __ATOMI
 static bool shown(const WND *w)
 {
     int i = (int)(w - g_windows);
+    if (LogonActive()) return g_used[i] && w == g_secure_desktop && w->visible && !w->minimized;
+    if (w == g_secure_desktop) return false;
     return g_used[i] && w->visible && !w->minimized;
 }
 
@@ -315,8 +319,7 @@ typedef enum { NATIVE_SCENE_NONE, NATIVE_SCENE_APP, NATIVE_SCENE_SETTINGS, NATIV
 static NativeSceneKind native_scene_kind(const WND *w, UINT32 session)
 {
     if (w->session != session || w->popup) return NATIVE_SCENE_NONE;
-    if (CalendarIsWindow(w) ||
-        WelcomeIsWindow(w) || StoreIsWindow(w) || ExplorerIsWindow(w) || PhotosIsWindow(w))
+    if (WelcomeIsWindow(w) || StoreIsWindow(w) || ExplorerIsWindow(w) || PhotosIsWindow(w))
         return NATIVE_SCENE_APP;
     if (SettingsIsWindow(w) && SettingsScenePaintOperation(w)) return NATIVE_SCENE_SETTINGS;
     if (PlaceholderIsWindow(w) || NetworkPromptIsWindow(w)) return NATIVE_SCENE_PROMPT;
@@ -488,6 +491,22 @@ void WmSetDesktopSurface(WND *w)
     w->active = false;
     if (was_active) WmSetActive(focus_after_removal(w, 0));
     mark_dirty();
+}
+
+void WmSetSecureDesktopWindow(WND *w)
+{
+    if (w) {
+        bool valid = false;
+        for (int i = 0; i < WM_MAX_WINDOWS; ++i) valid |= g_used[i] && &g_windows[i] == w;
+        if (!valid) return;
+    }
+    if (g_secure_desktop && g_secure_desktop != w) g_secure_desktop->secure_desktop = false;
+    g_secure_desktop = w;
+    if (w) {
+        w->secure_desktop = true;
+        WmSetActive(w);
+    }
+    WmInvalidate();
 }
 
 void WmSetActive(WND *w)
@@ -2498,7 +2517,6 @@ WmScenePresentation WmPresentScene(UINT32 gen, bool partial,
 {
     if (!UmScanoutBeforeCpu()) return WM_SCENE_RETRY;
     GdiResetClip();
-    if (!partial) DesktopCommitSceneOverlay();
     if (partial && GdiBoundsSpoiled()) {
         /* The next request must cover the backdrop outside this damage. */
         mark_dirty();
@@ -2660,7 +2678,6 @@ bool WmExportSceneFrames(UINT32 session, NovaWmSceneFrame frames[WM_MAX_WINDOWS]
     int n = WmListPaintOrder(order);
     for (int i = 0; i < n; i++) {
         const WND *w = order[i];
-        bool calendar = CalendarIsWindow(w);
         bool explorer = ExplorerIsWindow(w);
         bool settings = SettingsIsWindow(w), photos = PhotosIsWindow(w), welcome = WelcomeIsWindow(w);
         bool store = StoreIsWindow(w), placeholder = PlaceholderIsWindow(w);
@@ -2677,7 +2694,6 @@ bool WmExportSceneFrames(UINT32 session, NovaWmSceneFrame frames[WM_MAX_WINDOWS]
                      (frame.acrylic ? NOVA_WM_SCENE_FRAME_ACRYLIC : 0) |
                      (frame.maximized ? NOVA_WM_SCENE_FRAME_MAXIMIZED : 0) |
                      (frame.fixed_size ? NOVA_WM_SCENE_FRAME_FIXED_SIZE : 0) |
-                     (calendar ? NOVA_WM_SCENE_FRAME_CALENDAR : 0) |
                      (explorer ? NOVA_WM_SCENE_FRAME_EXPLORER : 0) |
                      (settings ? NOVA_WM_SCENE_FRAME_SETTINGS : 0) |
                      (photos ? NOVA_WM_SCENE_FRAME_PHOTOS : 0) |
@@ -2700,10 +2716,7 @@ bool WmExportSceneFrames(UINT32 session, NovaWmSceneFrame frames[WM_MAX_WINDOWS]
             .title_alignment = frame.metrics.title_alignment,
             .corner_radius = frame.metrics.corner_radius,
         };
-        if (calendar) {
-            if (!CalendarDescribePaint(w, &frames[i].calendar.paint)) return false;
-            frames[i].calendar.window = (UINT32)w->id;
-        } else if (explorer || settings || photos || welcome || store || placeholder || network_prompt) {
+        if (explorer || settings || photos || welcome || store || placeholder || network_prompt) {
             frames[i].native.window = (UINT32)w->id;
             if (settings) frames[i].native.paint_operation = SettingsScenePaintOperation(w);
         } else if (!UmGuiWmDescribeSurface(w, session, &frames[i].surface)) {
@@ -2723,21 +2736,19 @@ bool WmExportSceneFrameIcon(UINT32 session, const NovaWmSurfaceDesc *surface,
     size_t side = NOVA_WM_SCENE_ICON_SIDE * scale;
     if (bytes != side * side * sizeof(UINT32)) return false;
     const WND *w;
-    bool calendar = surface->format == NOVA_WM_SCENE_ICON_NATIVE_CALENDAR;
     bool explorer = surface->format == NOVA_WM_SCENE_ICON_NATIVE_EXPLORER;
     bool settings = surface->format == NOVA_WM_SCENE_ICON_NATIVE_SETTINGS;
     bool photos = surface->format == NOVA_WM_SCENE_ICON_NATIVE_PHOTOS;
     bool welcome = surface->format == NOVA_WM_SCENE_ICON_NATIVE_WELCOME;
     bool store = surface->format == NOVA_WM_SCENE_ICON_NATIVE_STORE;
     bool placeholder = surface->format == NOVA_WM_SCENE_ICON_NATIVE_PLACEHOLDER;
-    if (calendar || explorer || settings || photos || welcome || store || placeholder) {
+    if (explorer || settings || photos || welcome || store || placeholder) {
         NovaWmSurfaceDesc identity = {.id = surface->id, .format = surface->format};
         if (!identity.id || identity.id > INT32_MAX || memcmp(&identity, surface, sizeof(identity)))
             return false;
         w = by_id((int)identity.id);
         if (!w || !shown(w) || w->session != session) return false;
-        if ((calendar && !CalendarIsWindow(w)) ||
-            (explorer && !ExplorerIsWindow(w)) ||
+        if ((explorer && !ExplorerIsWindow(w)) ||
             (settings && !SettingsIsWindow(w)) || (photos && !PhotosIsWindow(w)) ||
             (welcome && !WelcomeIsWindow(w)) || (store && !StoreIsWindow(w)) ||
             (placeholder && !PlaceholderIsWindow(w))) return false;

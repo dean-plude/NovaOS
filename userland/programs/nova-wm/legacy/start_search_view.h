@@ -1,8 +1,8 @@
 /* Shared Start panel, search results and footer visuals. */
 #pragma once
 
-#include "../gdi/gdi.h"
-#include "../../include/nova_wm_start_search.h"
+#include "../../../../kernel/gdi/gdi.h"
+#include "../../../../include/nova_wm_start_search.h"
 
 typedef struct {
     GdiRect search, body;

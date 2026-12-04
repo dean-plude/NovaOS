@@ -1,7 +1,7 @@
 /* Desktop window decorations, independent of window ownership and input. */
 #include "frame.h"
 #include "geometry.h"
-#include "../apps/glyph_view.h"
+#include "../../include/nova_icon_glyph_view.h"
 
 /* Windows 11 dark palette */
 /* The title bar is a step darker than toolbars (0x20) and content (0x27),

@@ -1,0 +1,23 @@
+{
+  "gui": true,
+  "system": true,
+  "profile_cflags": ["-DNOVA_SHELL_RING3"],
+  "libs": ["advapi32", "gdiplus", "shell32", "netapi32", "uxtheme"],
+  "headers": [
+    "include/nova_desktop_icon_layout.h", "include/nova_desktop_workspace_layout.h",
+    "include/nova_wallpaper_theme.h", "include/nova_shell_dock_geometry.h",
+    "include/nova_gui_windows.h", "include/nova_shell_switcher_geometry.h",
+    "include/nova_wm_icon.h", "include/nova_icon_glyph_view.h",
+    "include/nova_icon_file_browser_points.h", "include/nova_icon_file_browser_glyphs.inc",
+    "include/nova_icon_stock_art.inc", "userland/programs/calendar/calendar_icon.inc",
+    "userland/programs/calendar/palette.h", "userland/programs/calendar/calendar_month.inc",
+    "userland/programs/calendar/shell_calendar.h"
+  ],
+  "sources": [
+    "userland/programs/explorer/wallpaper.c", "userland/programs/explorer/dock.c",
+    "userland/programs/explorer/start.c", "userland/programs/explorer/desktop_icons.c",
+    "userland/programs/explorer/task_switcher.c", "userland/programs/explorer/icon_set.c",
+    "userland/programs/explorer/stock_icons.c", "userland/programs/nova_shell/secure_logon.c",
+    "userland/programs/calendar.c"
+  ]
+}

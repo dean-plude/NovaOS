@@ -426,6 +426,27 @@ void GdiBlitBGRAScaled(GdiRect dst, const UINT32 *src, int src_stride, int k)
     }
 }
 
+void GdiBlitBGRAScaledKeyed(GdiRect dst, const UINT32 *src, int src_stride, int k,
+                            GdiColor transparent_key)
+{
+    if (!g.ready || !src || k < 1 || dst.w <= 0 || dst.h <= 0) return;
+    int scale = g.target.scale, ox = dst.x * scale, oy = dst.y * scale;
+    int x0 = imax(ox, g.cx0), x1 = imin(ox + dst.w * scale, g.cx1);
+    int y0 = imax(oy, g.cy0), y1 = imin(oy + dst.h * scale, g.cy1);
+    UINT32 key = transparent_key & 0x00FFFFFF;
+    for (int y = y0; y < y1; ++y) {
+        int sy = (y - oy) * k / scale;
+        const UINT32 *row = src + (size_t)sy * src_stride;
+        UINT32 *out = g.buf + (INT64)y * g.target.stride;
+        for (int x = x0; x < x1; ++x) {
+            int sx = (x - ox) * k / scale;
+            UINT32 color = row[sx];
+            if ((color & 0x00FFFFFF) == key) continue;
+            out[x] = pixof(color);
+        }
+    }
+}
+
 /* Blend one straight-alpha 0xAARRGGBB value at device (x, y) (in the clip) */
 static inline void put_argb(int x, int y, UINT32 a, UINT32 r, UINT32 gg, UINT32 b)
 {

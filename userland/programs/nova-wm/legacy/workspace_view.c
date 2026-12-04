@@ -1,10 +1,10 @@
 /* Exact Aurora cards and desktop icon grid, with resolved text and assets. */
 #include "workspace_view.h"
-#include "../../include/nova_desktop_icon_layout.h"
-#include "../../include/nova_desktop_workspace_layout.h"
-#include "shell_style.h"
-#include "../apps/icon_view.h"
-#include "../apps/palette.h"
+#include "../../../../include/nova_desktop_icon_layout.h"
+#include "../../../../include/nova_desktop_workspace_layout.h"
+#include "../../../../include/nova_shell_style.h"
+#include "../../../../kernel/apps/icon_view.h"
+#include "../../../../kernel/apps/palette.h"
 
 static GdiRect workspace_rect(NovaDesktopWorkspaceRect r)
 {

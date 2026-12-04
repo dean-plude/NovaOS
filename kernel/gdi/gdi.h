@@ -170,6 +170,8 @@ void GdiBlitBGRA(GdiRect dst, const UINT32 *src, int src_stride);
 /* The same for a bitmap of @k pixels per logical pixel (a DPI-aware
  * program's, k = 2 at 192 DPI): (dst.w * k) x (dst.h * k) source pixels */
 void GdiBlitBGRAScaled(GdiRect dst, const UINT32 *src, int src_stride, int k);
+void GdiBlitBGRAScaledKeyed(GdiRect dst, const UINT32 *src, int src_stride, int k,
+                            GdiColor transparent_key);
 
 /* Draw a w x h image of straight-alpha 0xAARRGGBB pixels scaled into the
  * logical rect @dst at device resolution (area-averaged when shrinking,

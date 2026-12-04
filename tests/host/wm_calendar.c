@@ -5,8 +5,9 @@
 
 #undef __unused
 #undef __used
-#include "../../kernel/apps/calendar_view.h"
-#include "../../kernel/apps/palette.h"
+#include "../../userland/programs/calendar/calendar_view.h"
+#include "../../userland/programs/calendar/palette.h"
+#include "../../userland/programs/calendar/calendar_icon.inc"
 #include "../../kernel/gdi/raster.h"
 
 void *GdiAlloc(size_t size) { return malloc(size); }

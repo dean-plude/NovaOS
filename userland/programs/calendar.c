@@ -5,12 +5,15 @@
 
 #include "native_window_paint.h"
 #define CALENDAR_WIN32
-#include "../../kernel/apps/calendar_view.h"
+#include "calendar/calendar_view.h"
 #define RECT(x,y,w,h) NATIVE_RECT(x,y,w,h)
 #define GDI_BLACK RGB(0,0,0)
 
 static HFONT heading, bold;
 static CalendarMonth month;
+#ifdef NOVA_SHELL_RING3
+static HWND shell_calendar_window;
+#endif
 
 static void draw_styled(HFONT style, int x, int y, const char *s, GdiColor color)
 {
@@ -41,7 +44,7 @@ static void GdiFillCircle(int x, int y, int radius, GdiColor color)
     DeleteObject(brush);
 }
 
-#include "../../kernel/apps/calendar_month.inc"
+#include "calendar/calendar_month.inc"
 
 static CalendarTime local_time(void)
 {
@@ -106,6 +109,11 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wp, LPARAM
     case WM_TIMER:
         InvalidateRect(window, NULL, FALSE);
         return 0;
+#ifdef NOVA_SHELL_RING3
+    case WM_ACTIVATE:
+        if (LOWORD(wp) == WA_INACTIVE) ShowWindow(window, SW_HIDE);
+        return 0;
+#endif
     case WM_PAINT:
         paint(window);
         return 0;
@@ -130,12 +138,65 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wp, LPARAM
         DeleteObject(font);
         DeleteObject(heading);
         DeleteObject(bold);
+#ifdef NOVA_SHELL_RING3
+        if (window == shell_calendar_window) shell_calendar_window = NULL;
+#else
         PostQuitMessage(0);
+#endif
         return 0;
     }
     return DefWindowProcW(window, message, wp, lp);
 }
 
+#ifdef NOVA_SHELL_RING3
+BOOL NovaShellCalendarToggle(HWND anchor)
+{
+    if (shell_calendar_window && IsWindow(shell_calendar_window)) {
+        if (IsWindowVisible(shell_calendar_window)) {
+            ShowWindow(shell_calendar_window, SW_HIDE);
+            return TRUE;
+        }
+        ShowWindow(shell_calendar_window, SW_SHOW);
+        SetForegroundWindow(shell_calendar_window);
+        return TRUE;
+    }
+
+    static ATOM calendar_class;
+    HINSTANCE instance = GetModuleHandleW(NULL);
+    if (!calendar_class) {
+        WNDCLASSW cls = { .style = CS_DBLCLKS, .lpfnWndProc = window_proc,
+                          .hInstance = instance, .lpszClassName = L"NovaShellCalendar" };
+        calendar_class = RegisterClassW(&cls);
+    }
+    if (!calendar_class) return FALSE;
+
+    UINT initial_dpi = GetDpiForSystem();
+    if (initial_dpi) dpi = initial_dpi;
+    DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
+    RECT frame = { 0, 0, px(CALENDAR_CLIENT_WIDTH), px(420) };
+    if (!AdjustWindowRectExForDpi(&frame, style, FALSE, WS_EX_TOOLWINDOW, dpi)) return FALSE;
+    int width = frame.right - frame.left, height = frame.bottom - frame.top;
+    RECT anchor_rect = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    if (anchor && !GetWindowRect(anchor, &anchor_rect)) return FALSE;
+    int x = anchor_rect.right - width;
+    int y = anchor_rect.top - height - 8;
+    if (y < 0) y = anchor_rect.bottom + 8;
+    int screen_w = GetSystemMetrics(SM_CXSCREEN), screen_h = GetSystemMetrics(SM_CYSCREEN);
+    if (x + width > screen_w) x = screen_w - width;
+    if (x < 0) x = 0;
+    if (y + height > screen_h) y = screen_h - height;
+    if (y < 0) y = 0;
+
+    set_month_from_clock();
+    shell_calendar_window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+        L"NovaShellCalendar", L"Calendar", style, x, y, width, height,
+        anchor, NULL, instance, NULL);
+    if (!shell_calendar_window) return FALSE;
+    ShowWindow(shell_calendar_window, SW_SHOWNORMAL);
+    SetForegroundWindow(shell_calendar_window);
+    return TRUE;
+}
+#else
 int main(void)
 {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -163,3 +224,4 @@ int main(void)
     }
     return next < 0 ? 1 : (int)event.wParam;
 }
+#endif

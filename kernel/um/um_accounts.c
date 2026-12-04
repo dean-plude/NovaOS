@@ -698,6 +698,7 @@ enum {
     ACCT_LIST, ACCT_GET, ACCT_FIND, ACCT_ADD, ACCT_DELETE, ACCT_SET_PASSWORD, ACCT_CHANGE_PASSWORD,
     ACCT_LOGON, ACCT_LOAD_PROFILE, ACCT_LOCK, ACCT_DELETE_PROFILE, ACCT_SESSION, ACCT_SIGN_OUT, ACCT_SESSIONS, ACCT_ELEVATE,
     ACCT_SET_ADMIN, ACCT_SET_OWN_PICTURE, ACCT_SELECT_SIGN_IN,
+    ACCT_SECURE_COMPLETE,
 };
 
 /* A caller may update only its own interactive account, with a decoded
@@ -831,6 +832,20 @@ static UINT64 sys_nova_account(UINT64 op, UINT64 in_p, UINT64 in_len, UINT64 out
     UINT32 out_len = (UINT32)um_stack_arg(5);
     UINT64 ret = um_stack_arg(6);
     if (op == ACCT_ELEVATE) return elevate_child(in_p);
+    if (op == ACCT_SECURE_COMPLETE) {
+        typedef struct { UINT32 rid, reserved; UINT64 token; } SecureLogonRequest;
+        SecureLogonRequest rq;
+        UmProcess *caller = UmCurrent();
+        if (!caller || !caller->secure_shell || !LogonActive() || !in_p ||
+            in_len != sizeof(rq) || out_p || out_len || ret ||
+            !NT_SUCCESS(CopyFromUser(&rq, (const void *)(uintptr_t)in_p, sizeof(rq))))
+            return ST_ACCESS_DENIED;
+        UmObject *token = um_handle_object(caller, rq.token, UO_TOKEN);
+        UINT32 rid = token ? um_token_rid(token) : 0;
+        bool ok = rid && rid == rq.rid && LogonCompleteSecure(rid);
+        if (token) um_ob_unref(token);
+        return ok ? ST_SUCCESS : ST_LOGON_FAILURE;
+    }
     if (op == ACCT_SET_OWN_PICTURE)
         return !out_p && !out_len && !ret ? set_own_account_picture(in_p, in_len) : ST_INVALID_PARAMETER;
     AcctRequest *rq = kzalloc(sizeof(*rq));

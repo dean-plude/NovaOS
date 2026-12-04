@@ -345,6 +345,7 @@ struct UmProcess {
     UINT32          shell_hwnd; /* protected by DesktopLock */
     bool            shell_registered; /* shell HWND was published at least once */
     bool            wm_role;    /* kernel-launched control peer, immutable after publication */
+    bool            secure_shell; /* kernel-launched logon UI; admitted only on the protected desktop */
     /* Priority (um_thread.c): PROCESS_PRIORITY_CLASS_* (1 IDLE, 2 NORMAL,
      * 3 HIGH, 4 REALTIME, 5 BELOW_NORMAL, 6 ABOVE_NORMAL; 0 is NORMAL),
      * and SetProcessPriorityBoost's flag, which new threads inherit */

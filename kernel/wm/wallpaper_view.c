@@ -1,6 +1,6 @@
 /* Procedural themes and image cover shared by desktop and compositor. */
 #include "wallpaper_view.h"
-#include "shell_style.h"
+#include "../../include/nova_shell_style.h"
 #include "../../include/nova_wallpaper_theme.h"
 
 const char *WallpaperThemeName(unsigned theme)

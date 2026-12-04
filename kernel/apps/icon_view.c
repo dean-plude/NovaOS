@@ -1,14 +1,13 @@
 /* Built-in app, program and UI icon artwork, with no asset lookup. */
 #include "icon_view.h"
-#include "calendar_view.h"
-#include "glyph_view.h"
+#include "../../include/nova_icon_glyph_view.h"
 
-#include "file_browser_glyph_points.h"
+#include "../../include/nova_icon_file_browser_points.h"
 
 void AppDrawGlyph(Glyph g, int x, int y, int s, GdiColor c)
 {
     switch (g) {
-#include "file_browser_glyphs.inc"
+#include "../../include/nova_icon_file_browser_glyphs.inc"
     case GL_GEAR: {
         static const signed char t[8][4] = { {50,10,50,22}, {78,22,70,30}, {90,50,78,50}, {78,78,70,70},
                                              {50,90,50,78}, {22,78,30,70}, {10,50,22,50}, {22,22,30,30} };
@@ -35,8 +34,8 @@ void AppDrawGlyph(Glyph g, int x, int y, int s, GdiColor c)
         static const P w1[] = { {60,38}, {66,50}, {60,62} }, w2[] = { {70,26}, {80,50}, {70,74} };
         poly(body, 6, true, x, y, s, c); poly(w1, 3, false, x, y, s, c); poly(w2, 3, false, x, y, s, c);
         break; }
-#include "printer_glyph.inc"
-#include "bluetooth_glyph.inc"
+#include "../../include/nova_icon_printer_glyph.inc"
+#include "../../include/nova_icon_bluetooth_glyph.inc"
     case GL_NOVA: {                             /* NovaOS: a four-pointed star */
         GdiPoint st[8] = { pt(x, y, s, 50, 4), pt(x, y, s, 60, 40), pt(x, y, s, 96, 50), pt(x, y, s, 60, 60),
                            pt(x, y, s, 50, 96), pt(x, y, s, 40, 60), pt(x, y, s, 4, 50), pt(x, y, s, 40, 40) };
@@ -45,7 +44,7 @@ void AppDrawGlyph(Glyph g, int x, int y, int s, GdiColor c)
     }
 }
 
-#include "stock_icon_art.inc"
+#include "../../include/nova_icon_stock_art.inc"
 
 void AppPaintIcon(const NovaWmIconPaint *icon, const UINT32 *pixels, int x, int y, int size)
 {

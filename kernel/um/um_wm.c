@@ -33,12 +33,21 @@
 #include "../mm/vmm.h"
 #include "../wm/consent.h"
 #include "../wm/desktop.h"
-#include "../wm/start_home_view.h"
+#ifndef NOVA_WM_SURFACES_ONLY
+#include "../../userland/programs/nova-wm/legacy/start_home_view.h"
+#endif
 #include "../../include/nova_wm_dock.h"
+#include "../../include/nova_wm_switcher.h"
+#include "../../include/nova_wm_context_menu.h"
+#include "../../include/nova_wm_start_search.h"
+#include "../../include/nova_wm_start_home.h"
+#include "../../include/nova_wm_workspace.h"
 #include "../wm/logon.h"
 #include "../wm/wm.h"
 #include "../wm/frame.h"
-#include "../wm/workspace_view.h"
+#ifndef NOVA_WM_SURFACES_ONLY
+#include "../../userland/programs/nova-wm/legacy/workspace_view.h"
+#endif
 
 #define ST_ACCESS_DENIED          0xC0000022u
 #define ST_INVALID_PARAMETER      0xC000000Du
@@ -836,6 +845,7 @@ static UINT64 modal_ctl(const NovaWmModalApplyRequest *r, UINT64 reply)
            ? 0 : UM_STATUS_ACCESS_VIOLATION;
 }
 
+#ifndef NOVA_WM_SURFACES_ONLY
 static bool scene_describe_backdrop(const NovaWmTargetMode *mode, NovaWmBackdropPaint *out)
 {
     int count = GdiMonitorCount();
@@ -849,6 +859,7 @@ static bool scene_describe_backdrop(const NovaWmTargetMode *mode, NovaWmBackdrop
     }
     return NovaWmBackdropFits(out, mode);
 }
+#endif
 
 static bool scene_ready(NovaWmTargetMode *mode, UINT64 *background, UINT32 *flags)
 {
@@ -942,6 +953,7 @@ static bool scene_is_partial(const NovaWmSceneGrant *grant)
            (UINT64)grant->damage.height * grant->mode.scale != grant->mode.height;
 }
 
+#ifndef NOVA_WM_SURFACES_ONLY
 static bool backdrop_lease(const NovaWmSceneGrant *grant, const NovaWmSceneReadRequest *request)
 {
     return (grant->flags & NOVA_WM_SCENE_BACKDROP_REPLAY) &&
@@ -1472,6 +1484,7 @@ static bool scene_overlays_match(const NovaWmSceneGrant *grant, UINT32 flags)
                g_scene_dock.copied == g_scene_dock.wanted && scene_dock_matches(grant);
     return true;
 }
+#endif
 
 static bool capture_drive_preview(const NovaWmSceneGrant *grant, const WND *w, SceneExplorer *explorer)
 {
@@ -2355,7 +2368,11 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
     bool current = allowed && !scene_query(&grant) && scene_frame_matches(&grant, r) &&
                    (!ram_output || DisplaySceneRamPrimary(&output));
     bool complete = current && ((grant.flags == NOVA_WM_SCENE_SURFACES_ONLY || scene_is_partial(&grant))
+#ifdef NOVA_WM_SURFACES_ONLY
+                                ? !r->flags : false);
+#else
                                 ? !r->flags : DesktopSceneOverlayComplete(r->flags));
+#endif
     bool fenced = current && ram_output && output.fenced;
     DesktopUnlockAlone();
     if (!allowed) return ST_ACCESS_DENIED;
@@ -2380,7 +2397,12 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
         status = ST_ACCESS_DENIED;
     else if (!scene_query(&live) && live.flags == grant.flags &&
              (!fenced || UmScanoutGlSceneCanStage()) &&
-             scene_frame_matches(&live, r) && scene_overlays_match(&live, r->flags)) {
+             scene_frame_matches(&live, r) &&
+#ifdef NOVA_WM_SURFACES_ONLY
+             !r->flags) {
+#else
+             scene_overlays_match(&live, r->flags)) {
+#endif
         WND *views[WM_MAX_WINDOWS], *settings, *welcome, *store;
         unsigned view_count = scene_native_windows(views, &settings, &welcome, &store);
         bool backdrop = live.flags == NOVA_WM_SCENE_BACKDROP_REPLAY &&
@@ -2390,9 +2412,12 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
         if (fs_locked) FsLock();
         WmScenePresentation presented = WM_SCENE_RETRY;
         bool native_matches = scene_native_matches(&live, views, view_count, settings, welcome, store);
+#ifndef NOVA_WM_SURFACES_ONLY
         if (backdrop && !scene_backdrop_matches(&live)) {
             status = ST_REVISION_MISMATCH;
-        } else if (native_matches && UmWmTargetApply(&frame)) {
+        } else
+#endif
+        if (native_matches && UmWmTargetApply(&frame)) {
             presented = WmPresentScene(grant.scene, scene_is_partial(&live),
                                        ram_output ? &output : NULL);
         }
@@ -2412,13 +2437,22 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
                     NovaWmSceneGrant verified;
                     if (!scene_query(&verified) && verified.flags == live.flags &&
                         !memcmp(&verified.mode, &live.mode, sizeof(live.mode)) &&
-                        scene_frame_matches(&verified, r) && scene_overlays_match(&verified, r->flags)) {
+                        scene_frame_matches(&verified, r) &&
+#ifdef NOVA_WM_SURFACES_ONLY
+                        !r->flags) {
+#else
+                        scene_overlays_match(&verified, r->flags)) {
+#endif
                         view_count = scene_native_windows(views, &settings, &welcome, &store);
                         fs_locked = view_count || store || backdrop ||
                                     (settings && scene_settings_uses_files(g_scene_settings.operation));
                         if (fs_locked) FsLock();
                         if (scene_native_matches(&verified, views, view_count, settings, welcome, store) &&
+#ifdef NOVA_WM_SURFACES_ONLY
+                            true) {
+#else
                             (!backdrop || scene_backdrop_matches(&verified))) {
+#endif
                             WmSceneCommit(grant.scene);
                             presented = WM_SCENE_PRESENTED;
                         }
@@ -2438,7 +2472,9 @@ static UINT64 scene_present(UmProcess *p, const NovaWmScenePresentRequest *r, UI
             kprintf("[WM SCENE] display completion unconfirmed; released presenter generation\n");
             status = ST_DEVICE_NOT_READY;
         } else if (presented == WM_SCENE_PRESENTED) {
+#ifndef NOVA_WM_SURFACES_ONLY
             if (backdrop) DesktopCommitWorkspacePaint();
+#endif
             if (view_count || settings || store) {
                 bkl_acquire();
                 for (unsigned i = 0; i < view_count; i++) {
@@ -3010,6 +3046,10 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
                     status = grant.flags == NOVA_WM_SCENE_SURFACES_ONLY &&
                              request.surface.expected.format != NOVA_WM_SURFACE_COLORREF
                            ? ST_ACCESS_DENIED : scene_read_icon(&request.surface, reply, reply_size);
+#ifdef NOVA_WM_SURFACES_ONLY
+                } else if (q.operation != NOVA_WM_SCENE_FRAMES && q.operation != NOVA_WM_SCENE_REDRAW &&
+                           q.operation != NOVA_WM_SCENE_DEFER) status = ST_NOT_SUPPORTED;
+#else
                 } else if (grant.flags == NOVA_WM_SCENE_SURFACES_ONLY &&
                            q.operation != NOVA_WM_SCENE_FRAMES && q.operation != NOVA_WM_SCENE_REDRAW &&
                            q.operation != NOVA_WM_SCENE_DEFER)
@@ -3021,7 +3061,8 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
                         status = scene_read_wallpaper(&grant, &request.read, reply);
                     else if (q.operation == NOVA_WM_SCENE_WORKSPACE) status = scene_read_workspace(&grant, reply);
                     else status = scene_read_workspace_icon(&grant, &request.read, reply);
-                } else if (!same_scene(&grant, request.read.generation, request.read.background, request.read.scene))
+#endif
+                else if (!same_scene(&grant, request.read.generation, request.read.background, request.read.scene))
                     status = ST_RETRY;
                 else if (q.operation == NOVA_WM_SCENE_FRAMES)
                     status = scene_read_frames(reply);
@@ -3031,6 +3072,7 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
                     status = scene_read_simple_native(q.operation, (UINT32)request.read.offset, reply);
                 else if (q.operation == NOVA_WM_SCENE_STORE)
                     status = scene_read_store(&grant, (UINT32)request.read.offset, reply);
+#ifndef NOVA_WM_SURFACES_ONLY
                 else if (q.operation == NOVA_WM_SCENE_START_AVATAR)
                     status = scene_read_avatar(&grant, &request.read, reply);
                 else if (q.operation == NOVA_WM_SCENE_START_HOME)
@@ -3084,6 +3126,7 @@ static UINT64 sys_wm_ctl(UINT64 address, UINT64 size, UINT64 reply, UINT64 reply
                     status = scene_read_dock(&grant, (UINT32)request.read.offset, reply);
                 else if (q.operation == NOVA_WM_SCENE_DOCK_ICON)
                     status = scene_read_dock_icon(&grant, &request.read, reply);
+#endif
                 else if (q.operation == NOVA_WM_SCENE_REDRAW)
                     WmInvalidate();
                 else if (q.operation == NOVA_WM_SCENE_DEFER) {

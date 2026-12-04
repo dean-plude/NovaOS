@@ -13,7 +13,7 @@ class WmSwitcherTests(unittest.TestCase):
     def test_snapshot_pixels_and_icon_order(self):
         with tempfile.TemporaryDirectory() as directory:
             executable = Path(directory) / 'wm_switcher'
-            sources = ('kernel/wm/switcher_view.c', 'kernel/gdi/raster.c',
+            sources = ('userland/programs/nova-wm/legacy/switcher_view.c', 'kernel/gdi/raster.c',
                        'kernel/gdi/font_inter.c', 'tests/host/wm_switcher.c')
             subprocess.run(['cc', '-std=c11', '-O2', '-ffreestanding', '-Wall', '-Wextra', '-Werror',
                             *(str(ROOT / source) for source in sources), '-o', str(executable)],

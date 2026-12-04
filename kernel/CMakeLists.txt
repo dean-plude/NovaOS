@@ -317,17 +317,10 @@ set(KERNEL_C_SOURCES
     wm/platform.c
     wm/scene.c
     wm/desktop.c
-    wm/dock_view.c
-    wm/dock_snapshot_view.c
-    wm/switcher_view.c
-    wm/menu_view.c
-    wm/start_search_view.c
-    wm/start_home_view.c
     wm/logon.c
     wm/consent.c
     wm/wallpaper.c
     wm/wallpaper_view.c
-    wm/workspace_view.c
     wm/clipboard.c
     wm/input.c
     wm/kbdlayout.c
@@ -344,8 +337,6 @@ set(KERNEL_C_SOURCES
     apps/settings_bluetooth.c
     apps/settings_apps.c
     apps/iconset.c
-    apps/calendar.c
-    apps/calendar_view.c
     apps/photos.c
     apps/photos_view.c
     apps/store.c
@@ -478,15 +469,15 @@ add_custom_command(
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_start_search.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_switcher.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_shell_switcher_geometry.h"
-            "${CMAKE_CURRENT_SOURCE_DIR}/wm/switcher_view.c"
-            "${CMAKE_CURRENT_SOURCE_DIR}/wm/switcher_view.h"
-            "${CMAKE_CURRENT_SOURCE_DIR}/wm/menu_view.c"
-            "${CMAKE_CURRENT_SOURCE_DIR}/wm/menu_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../userland/programs/nova-wm/legacy/switcher_view.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../userland/programs/nova-wm/legacy/switcher_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../userland/programs/nova-wm/legacy/menu_view.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../userland/programs/nova-wm/legacy/menu_view.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_context_menu.h"
-            "${CMAKE_CURRENT_SOURCE_DIR}/wm/start_search_view.c"
-            "${CMAKE_CURRENT_SOURCE_DIR}/wm/start_search_view.h"
-            "${CMAKE_CURRENT_SOURCE_DIR}/wm/start_home_view.c"
-            "${CMAKE_CURRENT_SOURCE_DIR}/wm/start_home_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../userland/programs/nova-wm/legacy/start_search_view.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../userland/programs/nova-wm/legacy/start_search_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../userland/programs/nova-wm/legacy/start_home_view.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../userland/programs/nova-wm/legacy/start_home_view.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_backdrop.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_wallpaper.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_workspace.h"
@@ -496,20 +487,18 @@ add_custom_command(
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/wallpaper_view.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/wm/wallpaper_view.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wallpaper_theme.h"
-            "${CMAKE_CURRENT_SOURCE_DIR}/wm/workspace_view.c"
-            "${CMAKE_CURRENT_SOURCE_DIR}/wm/workspace_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../userland/programs/nova-wm/legacy/workspace_view.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../userland/programs/nova-wm/legacy/workspace_view.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_start_home.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_icon.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/icon_view.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/icon_view.h"
-            "${CMAKE_CURRENT_SOURCE_DIR}/wm/dock_snapshot_view.c"
-            "${CMAKE_CURRENT_SOURCE_DIR}/apps/glyph_view.h"
-            "${CMAKE_CURRENT_SOURCE_DIR}/wm/dock_view.c"
-            "${CMAKE_CURRENT_SOURCE_DIR}/wm/dock_view.h"
-            "${CMAKE_CURRENT_SOURCE_DIR}/wm/shell_style.h"
-            "${CMAKE_CURRENT_SOURCE_DIR}/apps/calendar_view.c"
-            "${CMAKE_CURRENT_SOURCE_DIR}/apps/calendar_view.h"
-            "${CMAKE_CURRENT_SOURCE_DIR}/apps/calendar_month.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../userland/programs/nova-wm/legacy/dock_snapshot_view.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_icon_glyph_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../userland/programs/nova-wm/legacy/dock_view.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../userland/programs/nova-wm/legacy/dock_view.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_shell_style.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../userland/programs/calendar/calendar_month.inc"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/palette.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_surface.h"
@@ -525,8 +514,8 @@ add_custom_command(
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_terminal.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_explorer.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_scroll.h"
-            "${CMAKE_CURRENT_SOURCE_DIR}/apps/file_browser_glyph_points.h"
-            "${CMAKE_CURRENT_SOURCE_DIR}/apps/file_browser_glyphs.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_icon_file_browser_points.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_icon_file_browser_glyphs.inc"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/explorer_chrome.inc"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/explorer_layout.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/explorer_view.c"
@@ -545,10 +534,10 @@ add_custom_command(
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_wifi.inc"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_accounts.inc"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_icons.inc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/apps/stock_icon_art.inc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/apps/calendar_icon.inc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/apps/bluetooth_glyph.inc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/apps/printer_glyph.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_icon_stock_art.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../userland/programs/calendar/calendar_icon.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_icon_bluetooth_glyph.inc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_icon_printer_glyph.inc"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_photos.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/photos_view.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/photos_view.h"

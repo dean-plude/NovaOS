@@ -31,6 +31,8 @@ void UmInit(void);
 void UmPoll(void);
 void UmDesktopShellPoll(bool available); /* desktop lock held */
 UmProcess *UmDesktopShell(void);        /* desktop lock held */
+UmProcess *UmSecureShell(void);         /* desktop lock held; protected logon UI only */
+void UmSecureShellPoll(void);           /* desktop lock held */
 bool UmDesktopShellVisible(void);       /* desktop lock held */
 bool UmDesktopShellDisabled(void);      /* desktop lock held */
 /* The active window's process gets the foreground boost (desktop loop). */

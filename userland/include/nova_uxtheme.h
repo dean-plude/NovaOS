@@ -107,6 +107,8 @@ UXAPI HRESULT WINAPI GetThemeMargins(HTHEME, HDC, int, int, int, const RECT *, M
 UXAPI HRESULT WINAPI GetThemeString(HTHEME, int, int, int, LPWSTR, int);
 UXAPI HRESULT WINAPI GetThemeFilename(HTHEME, int, int, int, LPWSTR, int);
 UXAPI HRESULT WINAPI GetThemePropertyOrigin(HTHEME, int, int, int, PROPERTYORIGIN *);
+UXAPI COLORREF WINAPI GetThemeSysColor(HTHEME, int);
+UXAPI HBRUSH WINAPI GetThemeSysColorBrush(HTHEME, int);
 UXAPI HRESULT WINAPI GetCurrentThemeName(LPWSTR, int, LPWSTR, int, LPWSTR, int);
 
 _NOVA_END

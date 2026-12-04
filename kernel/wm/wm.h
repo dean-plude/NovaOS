@@ -102,6 +102,7 @@ typedef struct WND {
     UINT64     appbar_order;
     UINT32     appbar_edge;
     bool       desktop_surface; /* canonical shell root, below ordinary windows */
+    bool       secure_desktop; /* protected logon UI; shown/input only while LogonActive */
     bool       no_activate;  /* a click does not take the focus (menus) */
     bool       hover;        /* on_mouse also gets moves with no button held
                               * while the pointer is over the client area */
@@ -164,6 +165,7 @@ void WmSetTitle(WND *w, const char *title);
 /* Focus and raise (also restores a minimized window). */
 void WmSetActive(WND *w);
 void WmSetDesktopSurface(WND *w);
+void WmSetSecureDesktopWindow(WND *w);
 /* Stack @w (a window @owner owns) above @owner, without activating either */
 void WmKeepAbove(WND *w, const WND *owner);
 WND *WmActiveWindow(void);

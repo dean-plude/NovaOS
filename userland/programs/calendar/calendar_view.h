@@ -2,9 +2,9 @@
 #pragma once
 
 #ifndef CALENDAR_WIN32
-#include "../gdi/gdi.h"
+#include "../../../kernel/gdi/gdi.h"
 #endif
-#include "../../include/nova_wm_calendar.h"
+#include "../../../include/nova_wm_calendar.h"
 
 enum {
     CALENDAR_PANEL_WIDTH = 230,
@@ -26,5 +26,3 @@ void CalendarPaint(const CalendarMonth *month, GdiRect client, CalendarTime now,
 /* A valid snapshot has a navigable month and a complete local civil time. */
 bool CalendarPaintSnapshotValid(const NovaWmCalendarPaint *snapshot);
 bool CalendarPaintSnapshot(const NovaWmCalendarPaint *snapshot, GdiRect client, CalendarFormat format);
-
-void CalendarDrawIcon(int x, int y, int size);

@@ -175,19 +175,19 @@ static void GdiTextCenter(int x, int y, int width, const char *text, GdiColor co
 }
 
 #define NOVA_GLYPH_WIN32
-#include "../../../kernel/apps/glyph_view.h"
-#include "../../../kernel/apps/file_browser_glyph_points.h"
+#include "../../../include/nova_icon_glyph_view.h"
+#include "../../../include/nova_icon_file_browser_points.h"
 
 static void AppDrawGlyph(Glyph g, int x, int y, int s, GdiColor c)
 {
     switch (g) {
-#include "../../../kernel/apps/file_browser_glyphs.inc"
+#include "../../../include/nova_icon_file_browser_glyphs.inc"
     default: break;
     }
 }
 
-#include "../../../kernel/apps/calendar_icon.inc"
-#include "../../../kernel/apps/stock_icon_art.inc"
+#include "../calendar/calendar_icon.inc"
+#include "../../../include/nova_icon_stock_art.inc"
 
 static const struct {
     LPCWSTR name;

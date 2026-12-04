@@ -3512,7 +3512,7 @@ void UmRelease(UmProcess *p)
  * copies), and the desktop polls for the result.  All fields change under
  * the desktop lock.
  * ----------------------------------------------------------------------- */
-typedef enum { DESKTOP_ROLE_NONE, DESKTOP_ROLE_WM, DESKTOP_ROLE_SHELL } DesktopRole;
+typedef enum { DESKTOP_ROLE_NONE, DESKTOP_ROLE_WM, DESKTOP_ROLE_SHELL, DESKTOP_ROLE_SECURE_SHELL } DesktopRole;
 
 /* DesktopLock serializes launch, publication and reclamation. */
 static UmProcess *g_shell;
@@ -3522,7 +3522,10 @@ static UINT32 g_shell_selection_session;
 static bool g_shell_fallback;
 static char g_shell_selected[RAMFS_PATH_MAX];
 static char g_shell_command[RAMFS_PATH_MAX + 2];
-static const char g_shell_default[] = "explorer.exe";
+static const char g_shell_default[] = "nova_shell.exe";
+static UmProcess *g_secure_shell;
+static bool g_secure_shell_launching;
+static UINT64 g_secure_shell_retry;
 
 static const char *shell_selected_image(void)
 {
@@ -3542,6 +3545,12 @@ static bool shell_session_available(UINT32 session)
 {
     return session && session == um_session_rid() && um_session_signed_in(session) &&
            !LogonActive() && !ConsentActive();
+}
+
+UmProcess *UmSecureShell(void)
+{
+    return g_secure_shell && !g_secure_shell->exited && !g_secure_shell->kill_pending &&
+           g_secure_shell->secure_shell && LogonActive() ? g_secure_shell : NULL;
 }
 
 bool UmDesktopShellDisabled(void)
@@ -3584,18 +3593,29 @@ static void spawn_run(UmSpawnJob *j, bool yield)
      * the system; it writes the services' state in HKLM) */
     int elevation = j->service ? UM_ELEVATE_SILENT : j->elevate ? UM_ELEVATE_ASK : UM_ELEVATE_MANIFEST;
     if (j->desktop_role == DESKTOP_ROLE_SHELL) elevation = UM_ELEVATE_DISALLOW;
+    if (j->desktop_role == DESKTOP_ROLE_SECURE_SHELL) elevation = UM_ELEVATE_SILENT;
     UmProcess *p = um_spawn_image(j->exe, j->cwd, j->con, yield, elevation,
                                   j->err, sizeof(j->err));
     if (p && j->service) p->session = 0;
     bool selected_shell = false;
+    bool selected_secure_shell = false;
     if (j->desktop_role == DESKTOP_ROLE_SHELL) {
         char command[sizeof(g_shell_command)];
         shell_selected_command(command);
         selected_shell = shell_session_available(j->desktop_session) && !strcmp(j->cmdline, command);
     }
+    if (j->desktop_role == DESKTOP_ROLE_SECURE_SHELL) {
+        selected_secure_shell = LogonActive() && j->desktop_session == um_session_rid() &&
+                                !strcmp(j->cmdline, "nova_shell.exe --secure-logon");
+        if (p && selected_secure_shell) {
+            p->session = j->desktop_session;
+            p->secure_shell = true;
+        }
+    }
     if (p && j->desktop_role != DESKTOP_ROLE_NONE) {
         UINT32 session = j->desktop_session;
-        bool allowed = j->desktop_role == DESKTOP_ROLE_WM ? UmWmRoleCanLaunch(session) : selected_shell;
+        bool allowed = j->desktop_role == DESKTOP_ROLE_WM ? UmWmRoleCanLaunch(session) :
+                       j->desktop_role == DESKTOP_ROLE_SHELL ? selected_shell : selected_secure_shell;
         if (p->wow || p->session != session || !allowed) {
             destroy(p);
             p = NULL;
@@ -3615,6 +3635,11 @@ static void spawn_run(UmSpawnJob *j, bool yield)
         else if (selected_shell) g_shell_fallback = true;
         g_shell_deadline = sched_ticks() + 500;
         g_shell_retry = sched_ticks() + 100;
+    }
+    if (j->desktop_role == DESKTOP_ROLE_SECURE_SHELL) {
+        g_secure_shell_launching = false;
+        g_secure_shell = p;
+        g_secure_shell_retry = sched_ticks() + 100;
     }
     j->proc = p;
     j->done = true;
@@ -3725,6 +3750,36 @@ static bool spawn_desktop_role(const char *path, const char *command, UINT32 ses
     if (ok) ok = spawn_start(exe, command, exe->parent, NULL, true, false, false, session, role) != NULL;
     FsUnlock();
     return ok;
+}
+
+static bool spawn_secure_shell(UINT32 session)
+{
+    static const char path[] = "\\Windows\\System32\\nova_shell.exe";
+    static const char command[] = "nova_shell.exe --secure-logon";
+    FsLock();
+    RamNode *exe = packaged_desktop_image(path);
+    bool ok = UmIsGuiProgram(exe) &&
+              spawn_start(exe, command, exe->parent, NULL, true, true, false,
+                          session, DESKTOP_ROLE_SECURE_SHELL) != NULL;
+    FsUnlock();
+    return ok;
+}
+
+void UmSecureShellPoll(void)
+{
+    UINT64 now = sched_ticks();
+    if (!LogonActive()) {
+        if (g_secure_shell && !g_secure_shell->exited && !g_secure_shell->kill_pending)
+            UmKill(g_secure_shell, 0);
+        return;
+    }
+    if (g_secure_shell && !g_secure_shell->exited && !g_secure_shell->kill_pending) return;
+    if (g_secure_shell_launching || now < g_secure_shell_retry) return;
+    g_secure_shell_launching = true;
+    if (!spawn_secure_shell(um_session_rid())) {
+        g_secure_shell_launching = false;
+        g_secure_shell_retry = now + 100;
+    }
 }
 
 #ifdef NOVA_WM_SURFACES_ONLY

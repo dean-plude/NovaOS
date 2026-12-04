@@ -3,5 +3,3 @@
 #include "palette.h"
 
 #include "calendar_month.inc"
-
-#include "calendar_icon.inc"

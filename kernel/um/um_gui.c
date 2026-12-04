@@ -1065,6 +1065,8 @@ static UINT64 sys_gui_create(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     (void)a2; (void)a3; (void)a4;
     UmProcess *p = UmCurrent();
     UmThread *t = UmCurrentThread();
+    if (!p || (p->secure_shell ? (!LogonActive() || UmSecureShell() != p) :
+               (LogonActive() || ConsentActive() || p->session != um_session_rid()))) return 0;
     GuiCreate gc;
     if (!NT_SUCCESS(CopyFromUser(&gc, (const void *)(uintptr_t)a1, sizeof(gc)))) return 0;
     int maxw = GdiScreenW(), maxh = GdiScreenH();
@@ -2802,7 +2804,8 @@ static UINT64 shell_window_ctl(UmProcess *caller, UINT64 kid, UINT64 operation)
         (operation == NOVA_GUI_SHELL_GET && kid)) return 0;
 
     DesktopLock();
-    UmProcess *shell = UmDesktopShell();
+    bool secure = caller->secure_shell && LogonActive() && UmSecureShell() == caller;
+    UmProcess *shell = secure ? UmSecureShell() : UmDesktopShell();
     UINT64 result = 0;
     if (shell && shell->session == caller->session) {
         GuiWin *current = win_by_hwnd(shell->shell_hwnd);
@@ -2816,7 +2819,8 @@ static UINT64 shell_window_ctl(UmProcess *caller, UINT64 kid, UINT64 operation)
             if (w && candidate->hwnd && !candidate->host && !w->owner && !(w->style & WS_TITLEBAR) &&
                 !candidate->appbar_callback &&
                 (primary ? !shell->shell_hwnd || shell->shell_hwnd == candidate->hwnd : shell->shell_hwnd != 0)) {
-                WmSetDesktopSurface(w);
+                if (secure) WmSetSecureDesktopWindow(w);
+                else WmSetDesktopSurface(w);
                 if (primary) {
                     shell->shell_hwnd = candidate->hwnd;
                     shell->shell_registered = true;
@@ -2895,6 +2899,8 @@ static bool desktop_hwnd(const GuiWin *g, const UmProcess *caller)
 
 static bool interactive_desktop(const UmProcess *caller)
 {
+    if (caller && caller->secure_shell)
+        return LogonActive() && UmSecureShell() == caller;
     return caller->session && caller->session == um_session_rid() &&
            !LogonActive() && !ConsentActive();
 }
@@ -2944,11 +2950,17 @@ UINT32 UmGuiTaskHwnd(const WND *w, UINT32 session)
 
 static bool task_switch_ctl(UmProcess *caller, UINT64 ptr)
 {
+#ifdef NOVA_WM_SURFACES_ONLY
+    (void)caller;
+    (void)ptr;
+    return false;
+#else
     NovaGuiTaskSwitch state = {0};
     DesktopLock();
     bool available = interactive_desktop(caller) && DesktopTaskSwitchState(caller->session, &state);
     DesktopUnlock();
     return available && NT_SUCCESS(CopyToUser((void *)(uintptr_t)ptr, &state, sizeof(state)));
+#endif
 }
 
 static UINT64 window_owner_ctl(UmProcess *caller, UINT32 hwnd, UINT64 ptr)
@@ -3466,6 +3478,7 @@ static UINT64 sys_gui_postmessage(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 void um_gui_process_gone(UmProcess *p)
 {
     DesktopLock();
+    if (p && p->secure_shell) WmSetSecureDesktopWindow(NULL);
     bool appbar_removed = false;
     for (int i = 0; i < GUI_MAX_WINDOWS; i++) {
         GuiWin *g = &g_win[i];

@@ -465,7 +465,7 @@ void __attribute__((noreturn)) KiSystemStartup(const BootInfo *info_phys)
         /* (a test build stamped "stall" never starts its desktop: the
          * watching thread finds the start stuck and rolls it back) */
         if (strcmp(NovaTestFault(), "stall"))
-            sched_create_pinned_thread("desktop", DesktopRun, NULL, PRIO_DESKTOP,   /* (above any program thread, boosted or not; */
+            sched_create_pinned_thread("wm-input", WmInputRun, NULL, PRIO_DESKTOP,   /* (above any program thread, boosted or not; */
                                        THREAD_STACK_SIZE);                       /* it polls on the tick: CPU 0) */
         else
             kprintf("[NovaOS] This kernel is stamped with the test fault \"stall\": its desktop never starts\n");

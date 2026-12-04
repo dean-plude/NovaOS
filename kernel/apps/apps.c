@@ -16,7 +16,7 @@
 #include "../arch/x86_64/cpu.h"
 #include "../um/um.h"
 #include "../gdi/icon.h"
-#include "glyph_view.h"
+#include "../../include/nova_icon_glyph_view.h"
 #ifdef NOVA_WM_SURFACES_ONLY
 #include "../gdi/raster.h"
 #include "../fs/recovery.h"
@@ -106,6 +106,19 @@ static void taskmgr_launch(void)
     RamNode *exe = RamfsResolve(NULL, "\\Windows\\System32\\taskmgr.exe");
     if (!exe || !UmSpawnDetached(exe, "taskmgr", exe->parent))
         kprintf("[APPS] Cannot start Task Manager: %s\n", exe ? "out of memory" : "not installed");
+}
+
+/* Calendar is a regular Ring 3 GUI process; the kernel owns only launch. */
+static void calendar_launch(void)
+{
+    static const char image[] = "C:\\Windows\\System32\\calendar.exe";
+    RamNode *exe = RamfsResolve(NULL, image);
+    if (!exe || !UmIsGuiProgram(exe)) {
+        kprintf("[APPS] Cannot start calendar.exe: packaged GUI image unavailable\n");
+        return;
+    }
+    if (!UmSpawnDetached(exe, image, exe->parent))
+        kprintf("[APPS] Cannot start calendar.exe: process creation failed\n");
 }
 
 /* Quote one Windows command-line argument. Backslashes before a quote
@@ -234,7 +247,6 @@ static bool launch_independent_console(const char *command, RamNode *cwd, bool e
     kfree(line);
     return true;
 }
-
 static void open_notepad(RamNode *file)
 {
     if (launch_independent_app(APP_NOTEPAD, file)) return;
@@ -264,7 +276,7 @@ void AppLaunch(AppId id)
     case APP_EXPLORER: ExplorerOpen(NULL); break;
     case APP_NOTEPAD:  open_notepad(NULL); break;
     case APP_SETTINGS: launch_independent_app(APP_SETTINGS, NULL); break;
-    case APP_CALENDAR: CalendarOpen(); break;
+    case APP_CALENDAR: calendar_launch(); break;
     case APP_NETSURF:  netsurf_launch(); break;
     case APP_FIREFOX:  firefox_launch(); break;
     case APP_PHOTOS:   PhotosOpen(NULL); break;

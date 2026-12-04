@@ -1,5 +1,9 @@
 {
   "gui": true,
   "system": true,
-  "x86": true
+  "x86": true,
+  "headers": [
+    "userland/programs/calendar/palette.h",
+    "userland/programs/calendar/calendar_month.inc"
+  ]
 }

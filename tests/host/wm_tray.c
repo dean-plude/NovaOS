@@ -5,8 +5,8 @@
 #undef __unused
 #undef __used
 #include "../../kernel/gdi/raster.h"
-#include "../../kernel/wm/dock_view.h"
-#include "../../kernel/wm/shell_style.h"
+#include "../../userland/programs/nova-wm/legacy/dock_view.h"
+#include "../../include/nova_shell_style.h"
 
 void *GdiAlloc(size_t size) { return malloc(size); }
 void *GdiAllocZero(size_t size) { return calloc(1, size); }

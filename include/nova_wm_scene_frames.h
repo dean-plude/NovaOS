@@ -2,7 +2,6 @@
 #pragma once
 
 #include "nova_wm.h"
-#include "nova_wm_calendar.h"
 
 #define NOVA_WM_SCENE_TITLE_MAX 64
 
@@ -11,7 +10,6 @@ enum {
     NOVA_WM_SCENE_FRAME_ACRYLIC    = 1u << 1,
     NOVA_WM_SCENE_FRAME_MAXIMIZED  = 1u << 2,
     NOVA_WM_SCENE_FRAME_FIXED_SIZE = 1u << 3,
-    NOVA_WM_SCENE_FRAME_CALENDAR   = 1u << 4,
     NOVA_WM_SCENE_FRAME_NOTEPAD    = 1u << 5,
     NOVA_WM_SCENE_FRAME_TERMINAL   = 1u << 6,
     NOVA_WM_SCENE_FRAME_EXPLORER   = 1u << 7,
@@ -25,7 +23,7 @@ enum {
     NOVA_WM_SCENE_FRAME_CAPTION_PRESSED = 1u << 15,
 };
 
-#define NOVA_WM_SCENE_FRAME_NATIVE_MASK (NOVA_WM_SCENE_FRAME_CALENDAR | NOVA_WM_SCENE_FRAME_NOTEPAD | \
+#define NOVA_WM_SCENE_FRAME_NATIVE_MASK (NOVA_WM_SCENE_FRAME_NOTEPAD | \
     NOVA_WM_SCENE_FRAME_TERMINAL | NOVA_WM_SCENE_FRAME_EXPLORER | NOVA_WM_SCENE_FRAME_SETTINGS | \
     NOVA_WM_SCENE_FRAME_PHOTOS | NOVA_WM_SCENE_FRAME_WELCOME | NOVA_WM_SCENE_FRAME_STORE | \
     NOVA_WM_SCENE_FRAME_PLACEHOLDER | NOVA_WM_SCENE_FRAME_NETWORK_PROMPT)
@@ -42,7 +40,6 @@ enum {
 };
 
 enum {
-    NOVA_WM_SCENE_ICON_NATIVE_CALENDAR = 0x100, /* icon request: id is a kernel WND id */
     NOVA_WM_SCENE_ICON_NATIVE_NOTEPAD = 0x101,
     NOVA_WM_SCENE_ICON_NATIVE_TERMINAL = 0x102,
     NOVA_WM_SCENE_ICON_NATIVE_EXPLORER = 0x103,
@@ -60,10 +57,6 @@ typedef struct NovaWmSceneRect {
 typedef struct NovaWmSceneFrame {
     union {
         NovaWmSurfaceDesc surface;
-        struct {
-            NovaWmCalendarPaint paint;
-            uint32_t window, reserved[3];
-        } calendar;
         struct {
             uint32_t window, paint_operation, reserved[10];
         } native;                 /* native app with a separate snapshot */

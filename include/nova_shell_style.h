@@ -1,7 +1,7 @@
 /* Desktop shell colours and acrylic shared by the shell painters. */
 #pragma once
 
-#include "../gdi/gdi.h"
+#include "../kernel/gdi/gdi.h"
 
 /* The shell's glass (Start menu, dock, tray): neutral dark acrylic that
  * blurs whatever is behind it, so it sits well on any wallpaper */

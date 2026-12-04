@@ -1,6 +1,6 @@
 /* Alt+Tab painter, after the desktop resolves the ordered cards and titles. */
 #include "switcher_view.h"
-#include "shell_style.h"
+#include "../../../../include/nova_shell_style.h"
 
 #define CARD_W SWITCHER_CARD_WIDTH
 #define CARD_H SWITCHER_CARD_HEIGHT

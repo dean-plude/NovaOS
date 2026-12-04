@@ -1,6 +1,6 @@
 /* Ordinary context menu and Start search visuals. */
 #include "menu_view.h"
-#include "shell_style.h"
+#include "../../../../include/nova_shell_style.h"
 
 #define MENU_W 232
 

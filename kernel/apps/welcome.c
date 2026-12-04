@@ -364,7 +364,6 @@ static void tz_save(WND *w)
     Welcome *s = w->user;
     if (s->tz == TzCurrent()) return;
     TzSet(s->tz);
-    DesktopClockChanged();
 }
 
 static void finish(WND *w)

@@ -3,6 +3,8 @@
 #include "theme_frame.h"
 #include "surface_frame.h"
 #include "surface_scene.h"
+#include <nova_theme.h>
+#include <nova_uxtheme.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,20 +13,20 @@
 #include "../../../include/nova_wm_simple_native.h"
 #include "../../../kernel/gdi/raster.h"
 #include "../../../kernel/wm/frame.h"
-#include "../../../kernel/wm/menu_view.h"
+#include "legacy/menu_view.h"
 #include "../../../kernel/wm/wallpaper_view.h"
-#include "../../../kernel/wm/workspace_view.h"
-#include "../../../kernel/wm/dock_view.h"
-#include "../../../kernel/wm/start_search_view.h"
-#include "../../../kernel/wm/start_home_view.h"
-#include "../../../kernel/wm/switcher_view.h"
-#include "../../../kernel/apps/calendar_view.h"
+#include "legacy/workspace_view.h"
+#include "legacy/dock_view.h"
+#include "legacy/start_search_view.h"
+#include "legacy/start_home_view.h"
+#include "legacy/switcher_view.h"
 #include "../../../kernel/apps/explorer_view.h"
 #include "../../../kernel/apps/settings_view.h"
 #include "../../../kernel/apps/photos_view.h"
 #include "../../../kernel/apps/welcome_view.h"
 #include "../../../kernel/apps/store_view.h"
 #include "../../../kernel/apps/icon_view.h"
+#include "../calendar/calendar_icon.inc"
 #include "../../../kernel/apps/simple_native_view.h"
 
 __declspec(dllimport) long __stdcall NtNovaWmCtl(const NovaWmRequest *, unsigned long,
@@ -85,7 +87,6 @@ static struct {
     UINT32 welcome_page, welcome_name_bytes, explorer_count, photos_count;
     bool welcome_enabled;
     UINT32 presented_count, photos_mode, explorer_preview_mode, settings_operation;
-    int calendar_year, calendar_month;
     bool disabled, portrait_present, snap_preview;
 } scene;
 
@@ -711,18 +712,13 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
         return photos ? paint_photos(grant, snapshot->native.window, client, false) : 0;
     }
     uint64_t epoch = grant->header.epoch;
-    bool calendar = (snapshot->flags & NOVA_WM_SCENE_FRAME_CALENDAR) != 0;
     if (snapshot->icon_kind == NOVA_WM_SCENE_ICON_ARGB) {
         unsigned side = NOVA_WM_SCENE_ICON_SIDE * snapshot->icon_scale;
         NovaWmCopySurfaceRequest r = {
             .header = header(NOVA_WM_SCENE_ICON, epoch, sizeof(r)),
             .slice = {.width = side, .height = side},
         };
-        if (calendar)
-            r.expected = (NovaWmSurfaceDesc){
-                .id = snapshot->calendar.window, .format = NOVA_WM_SCENE_ICON_NATIVE_CALENDAR,
-            };
-        else if (explorer)
+        if (explorer)
             r.expected = (NovaWmSurfaceDesc){
                 .id = snapshot->native.window, .format = NOVA_WM_SCENE_ICON_NATIVE_EXPLORER,
             };
@@ -756,9 +752,7 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
 
     GdiSetClip(client);
     long status = 0;
-    if (calendar) {
-        if (!CalendarPaintSnapshot(&snapshot->calendar.paint, client, snprintf)) status = ST_NOT_SUPPORTED;
-    } else if (explorer) {
+    if (explorer) {
         status = paint_explorer(grant, snapshot->native.window, client, true);
         if (!status) {
             ++stats->explorer_count;
@@ -984,6 +978,35 @@ static const UINT32 *dock_icon_pixels(void *context, unsigned index)
     return scene.dock_pixels[index];
 }
 
+static HTHEME g_dock_color_theme;
+static ULONGLONG g_dock_color_generation = ~(ULONGLONG)0;
+static DockPalette g_dock_palette;
+static BOOL g_dock_palette_active;
+
+static const DockPalette *dock_theme_palette(void)
+{
+    ULONGLONG generation = NovaThemeGeneration();
+    if (generation == g_dock_color_generation) return g_dock_palette_active ? &g_dock_palette : NULL;
+    if (g_dock_color_theme) CloseThemeData(g_dock_color_theme);
+    g_dock_color_theme = OpenThemeDataForDpi(NULL, L"WINDOW", 96 * GdiScale());
+    g_dock_color_generation = generation;
+    g_dock_palette_active = g_dock_color_theme != NULL && IsAppThemed();
+    if (g_dock_palette_active) {
+        g_dock_palette = (DockPalette){
+            .panel = GetThemeSysColor(g_dock_color_theme, COLOR_3DFACE),
+            .accent = GetThemeSysColor(g_dock_color_theme, COLOR_HIGHLIGHT),
+            .text = GetThemeSysColor(g_dock_color_theme, COLOR_WINDOWTEXT),
+            .muted = GetThemeSysColor(g_dock_color_theme, COLOR_GRAYTEXT),
+            .line = GetThemeSysColor(g_dock_color_theme, COLOR_3DSHADOW),
+            .hover = GetThemeSysColor(g_dock_color_theme, COLOR_HIGHLIGHT),
+            .panel_alpha = 220,
+            .edge_alpha = 96,
+            .hover_alpha = 28,
+        };
+    }
+    return g_dock_palette_active ? &g_dock_palette : NULL;
+}
+
 static bool paint_dock(const NovaWmSceneGrant *grant, UINT32 order)
 {
     NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_DOCK);
@@ -1002,7 +1025,7 @@ static bool paint_dock(const NovaWmSceneGrant *grant, UINT32 order)
         r.offset = i;
         if (NtNovaWmCtl(&r.header, sizeof(r), scene.dock_pixels[i], r.bytes)) return false;
     }
-    DockPaintSnapshot(&dock, dock_icon_pixels, NULL);
+    DockPaintSnapshot(&dock, dock_icon_pixels, NULL, dock_theme_palette());
     return true;
 }
 
@@ -1153,11 +1176,9 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
 
     unsigned win32_count = 0;
     NativePaintStats stats = {0};
-    const NovaWmCalendarPaint *calendar = NULL;
     for (unsigned i = 0; i < count; ++i) {
         NovaWmSceneFrame *frame = &scene.frames.frames[i];
-        if (frame->flags & NOVA_WM_SCENE_FRAME_CALENDAR) calendar = &frame->calendar.paint;
-        else if (!(frame->flags & NOVA_WM_SCENE_FRAME_NATIVE_MASK)) ++win32_count;
+        if (!(frame->flags & NOVA_WM_SCENE_FRAME_NATIVE_MASK)) ++win32_count;
         status = paint_frame(&grant, frame, &stats);
         if (status) {
             scene_recover(&grant, status);
@@ -1348,14 +1369,6 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
         fflush(stdout);
         scene.dock_generation = grant.generation;
     }
-    if (calendar && (scene.calendar_year != calendar->view_year || scene.calendar_month != calendar->view_month ||
-        scene.presented_generation != grant.generation)) {
-        printf("nova-wm: painted Calendar in Ring 3, %04d-%02d, scene %u\n",
-               calendar->view_year, calendar->view_month, grant.scene);
-        fflush(stdout);
-    }
-    scene.calendar_year = calendar ? calendar->view_year : 0;
-    scene.calendar_month = calendar ? calendar->view_month : 0;
     if (partial || scene.presented_count != win32_count || scene.presented_generation != grant.generation) {
         printf("nova-wm: composed %u Win32 windows, %s, scene %u\n",
                win32_count, partial ? "partial" : "full", grant.scene);

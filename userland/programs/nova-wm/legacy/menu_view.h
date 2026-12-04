@@ -1,8 +1,8 @@
 /* Context menu and Start search painting, over the desktop's raster target. */
 #pragma once
 
-#include "../gdi/gdi.h"
-#include "../../include/nova_wm_context_menu.h"
+#include "../../../../kernel/gdi/gdi.h"
+#include "../../../../include/nova_wm_context_menu.h"
 
 #define SHELL_MENU_ROW 32
 

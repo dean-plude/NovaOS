@@ -1,5 +1,5 @@
 #include "start_home_view.h"
-#include "../apps/icon_view.h"
+#include "../../../../kernel/apps/icon_view.h"
 #include "menu_view.h"
 
 _Static_assert((int)START_HOME_PINNED == NOVA_WM_START_HOME_PINNED &&

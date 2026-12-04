@@ -2,7 +2,7 @@
 #pragma once
 
 #ifndef NOVA_GLYPH_WIN32
-#include "../gdi/gdi.h"
+#include "../kernel/gdi/gdi.h"
 #endif
 
 /* Point at (x + s*px/100, y + s*py/100) in 1/16 logical px */

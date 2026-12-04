@@ -1,8 +1,8 @@
 /* Shared Aurora workspace and desktop grid painting. */
 #pragma once
 
-#include "../gdi/gdi.h"
-#include "../../include/nova_wm_workspace.h"
+#include "../../../../kernel/gdi/gdi.h"
+#include "../../../../include/nova_wm_workspace.h"
 
 typedef struct {
     GdiRect search, nav[NOVA_WM_WORKSPACE_MAX_NAV], account, calendar;

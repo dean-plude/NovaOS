@@ -153,7 +153,6 @@ void AppUptime(char *buf, int cap);                     /* "1h 02m 05s" */
 /* Ring 3 Terminal launcher. @cmd runs in a new cmd.exe prompt when supplied. */
 void TerminalOpen(void);
 void TerminalRun(const char *cmd, RamNode *cwd);
-
 /* Shortcuts (.lnk files) */
 typedef struct {
     char target[RAMFS_PATH_MAX];    /* "C:\\Programs\\App\\app.exe" */
@@ -207,7 +206,6 @@ void NetworkPromptPoll(void);
 /* A new network's "make this PC discoverable?" question, shown when the
  * tray's network icon is opened; false: no question waits */
 bool NetworkPromptOpen(void);
-void CalendarOpen(void);
 /* Photos: view a picture or icon (every image of an .ico); NULL shows the
  * pictures in C:\Pictures */
 void PhotosOpen(RamNode *file);

@@ -46,7 +46,18 @@ static void paint_builtin(const NovaWmIconPaint *icon, int x, int y, int s)
         GdiFillCircle(cx, cy, s * 10 / 100, GdiLerp(top, bot, 128));
         break; }
     case APP_CALENDAR:
-        CalendarDrawIcon(x, y, s);
+        /* Kernel snapshots only need a stock placeholder. The full calendar
+         * artwork is owned by calendar.exe and nova_shell.exe in userland. */
+        tile(x, y, s, GDI_C(0xFF, 0xFF, 0xFF), GDI_C(0xE7, 0xEC, 0xF2));
+        GdiRoundRect(RECT(x + s * 12 / 100, y + s * 18 / 100, s * 76 / 100, s * 66 / 100),
+                     s * 7 / 100 + 1, GDI_C(0xF8, 0xFA, 0xFC), GDI_C(0x8B, 0x98, 0xA8));
+        GdiFillRect(RECT(x + s * 12 / 100, y + s * 18 / 100, s * 76 / 100, s * 22 / 100),
+                    GDI_C(0xD9, 0x4B, 0x4B));
+        for (int row = 0; row < 2; row++)
+            for (int col = 0; col < 3; col++)
+                GdiFillCircle(x + s * (31 + col * 19) / 100,
+                              y + s * (55 + row * 17) / 100,
+                              s * 3 / 100 + 1, GDI_C(0x64, 0x78, 0x90));
         break;
     case APP_FIREFOX:
     case APP_NETSURF: {

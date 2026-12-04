@@ -40,6 +40,8 @@ typedef struct {
     bool      beside;              /* keeping what is on the disk (keep_how), not erasing it */
     bool      scan_failed;
     SetupStatus st;
+    WND       *exit_dialog;
+    bool      exit_selected;
 } Setup;
 
 static WND *g_setup;
@@ -436,6 +438,78 @@ static void show_scanned_disks(Setup *s)
     s->page = PG_DISK;
 }
 
+static void exit_dialog_paint(WND *dialog)
+{
+    WND *owner = dialog->user;
+    Setup *s = owner->user;
+    GdiRect c = WmClientRect(dialog);
+    bool installing = s->page == PG_PROGRESS;
+    wrap(c.x + PAD, c.y + PAD, c.w - 2 * PAD,
+         installing ? "Setup is writing to the disk. Wait for it to finish before restarting."
+                    : "Exiting Setup will restart the PC. Do you want to continue?",
+         UI_TEXT);
+    button(off(r_back(c), c), "Keep Setup open", !s->exit_selected, true);
+    button(off(r_next(c), c), "Exit and restart", s->exit_selected, !installing);
+}
+
+static void exit_dialog_close(WND *dialog)
+{
+    WND *owner = dialog->user;
+    Setup *s = owner->user;
+    s->exit_dialog = NULL;
+    owner->disabled = false;
+}
+
+static void exit_and_restart(WND *dialog)
+{
+    WND *owner = dialog->user;
+    Setup *s = owner->user;
+    if (s->page == PG_PROGRESS) return;
+    WmDestroyWindow(dialog);
+    WmDestroyWindow(owner);
+    DesktopPowerRequest(POWER_RESTART);
+}
+
+static void exit_dialog_mouse(WND *dialog, WmMouseMsg msg, int x, int y)
+{
+    if (msg != WM_MOUSE_UP) return;
+    GdiRect c = WmClientRect(dialog);
+    if (UiHit(r_back(c), x, y)) WmDestroyWindow(dialog);
+    else if (UiHit(r_next(c), x, y)) exit_and_restart(dialog);
+}
+
+static void exit_dialog_key(WND *dialog, const KeyEvent *k)
+{
+    WND *owner = dialog->user;
+    Setup *s = owner->user;
+    if (k->scancode == KEY_ESC) WmDestroyWindow(dialog);
+    else if (k->scancode == KEY_TAB && s->page != PG_PROGRESS) s->exit_selected = !s->exit_selected;
+    else if (k->scancode == KEY_ENTER || k->scancode == KEY_SPACE) {
+        if (s->exit_selected) exit_and_restart(dialog);
+        else WmDestroyWindow(dialog);
+    }
+}
+
+static void setup_request_close(WND *w)
+{
+    Setup *s = w->user;
+    if (s->exit_dialog) { WmSetActive(s->exit_dialog); return; }
+    const int width = 384, height = 166;
+    GdiRect frame = RECT(w->frame.x + (w->frame.w - width) / 2,
+                         w->frame.y + (w->frame.h - height) / 2, width, height);
+    WND *dialog = WmCreateWindowEx("Exit NovaOS Setup?", frame, WS_TOOLWINDOW,
+                                   UI_BG, UI_ACCENT, exit_dialog_paint, w, false);
+    if (!dialog) return;
+    dialog->owner = w->id;
+    dialog->on_mouse = exit_dialog_mouse;
+    dialog->on_key = exit_dialog_key;
+    dialog->on_close = exit_dialog_close;
+    s->exit_dialog = dialog;
+    s->exit_selected = false;
+    w->disabled = true;
+    WmSetActive(dialog);
+}
+
 static void next(WND *w)
 {
     Setup *s = w->user;
@@ -453,7 +527,7 @@ static void next(WND *w)
         else { SetupGetStatus(&s->st); s->page = PG_FAILED; }
         break;
     case PG_DONE:     DesktopRestart(); break;
-    case PG_FAILED:   WmDestroyWindow(w); break;
+    case PG_FAILED:   WmRequestClose(w); break;
     }
 }
 
@@ -461,12 +535,12 @@ static void back(WND *w)
 {
     Setup *s = w->user;
     switch (s->page) {
-    case PG_WELCOME: WmDestroyWindow(w); break;
+    case PG_WELCOME: WmRequestClose(w); break;
     case PG_SCAN:
     case PG_DISK:    s->page = PG_WELCOME; break;
     case PG_HOW:     s->page = PG_DISK; break;
     case PG_CONFIRM: s->page = asks_where(&s->disks[s->sel]) ? PG_HOW : PG_DISK; break;
-    case PG_DONE:    WmDestroyWindow(w); break;
+    case PG_DONE:    WmRequestClose(w); break;
     }
 }
 
@@ -525,12 +599,18 @@ static bool setup_tick(WND *w)
     s->st = st;
     if (st.state == SETUP_DONE)   s->page = PG_DONE;
     if (st.state == SETUP_FAILED) s->page = PG_FAILED;
+    if (s->page != PG_PROGRESS && s->exit_dialog) WmInvalidateRect(s->exit_dialog->frame);
     return changed;
 }
 
 static void setup_close(WND *w)
 {
     Setup *s = w->user;
+    if (s->exit_dialog) {
+        WmShowWindow(w, false);   /* closing the dialog must not refocus its dying owner */
+        s->exit_dialog->on_close = NULL;
+        WmDestroyWindow(s->exit_dialog);
+    }
     kfree(s);
     w->user = NULL;
     if (g_setup == w) g_setup = NULL;
@@ -553,5 +633,6 @@ void SetupOpen(void)
     w->on_tick  = setup_tick;
     w->tick_lock_free = true;            /* only polling published state */
     w->on_close = setup_close;
+    w->on_close_request = setup_request_close;
     g_setup = w;
 }

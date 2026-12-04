@@ -616,8 +616,13 @@ static DWORD WINAPI page_thread(void *)
 
     page.Reset(); grid.Reset(); panel.Reset(); children.Reset(); first.Reset(); second.Reset();
     tb.Reset(); fe.Reset(); button.Reset(); cc.Reset(); content.Reset(); parent.Reset();
-    ctl::ComPtr<msy::IDispatcherQueueController2> controller2;
-    if (SUCCEEDED(controller.As(&controller2))) controller2->ShutdownQueue();
+    /* (the queue is left running: the core started here is never shut down,
+     * so its render thread (CompositorScheduler) still asks this thread's
+     * dispatcher for ticks, and starting the dispatcher's timer on a shut
+     * queue fails, which the dispatcher treats as fatal (fail fast
+     * 0x8000000e, seen now and then when a tick came after the shutdown);
+     * an app's core is deinitialized before its queue shuts down, and here
+     * the process's exit ends both) */
     return 0;
 }
 

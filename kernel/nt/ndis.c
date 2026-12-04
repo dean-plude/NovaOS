@@ -54,6 +54,7 @@
 
 #define TAG          0x5349444E          /* 'NDIS' */
 #define NDIS_VERSION 0x00060055          /* 6.85 */
+#define NDIS_PROCESSOR_AMD64 4
 
 #define M_DRIVER   0x7672444Eu           /* the handles' first fields */
 #define M_ADAPTER  0x7041444Eu
@@ -129,6 +130,7 @@ typedef struct NdisAdapter {
     void                *ctx;           /* MiniportAdapterContext (registration attributes) */
     void                *add_ctx;       /* MiniportAddDeviceContext */
     bool                 adding, initialized, running;
+    UINT32               init_log_count;
     NT_CM_RESOURCE_LIST *raw, *xlat;
     UINT8                mac[6];
     UINT32               mtu;
@@ -236,7 +238,14 @@ typedef struct {
     NT_IO_WORKITEM      *item;
     WORK_ROUTINE         routine;
     void                *ctx;
+    bool                 trace_queue, trace_run;
 } NdisWork;
+
+static bool trace_initializing(NdisAdapter *a)
+{
+    return a && a->native_wifi && !a->initialized &&
+           __atomic_fetch_add(&a->init_log_count, 1, __ATOMIC_RELAXED) < 32;
+}
 
 static NdisDriver   *g_drivers;
 static UINT8         g_binding;         /* the network stack's binding: its frames' SourceHandle */
@@ -722,6 +731,7 @@ static NT_STATUS start(NdisAdapter *a, NT_IRP *irp)
     if (!tx_setup(a)) { tx_free(a); return NT_STATUS_INSUFFICIENT_RESOURCES; }
 
     kprintf("[NDIS] %s: MiniportInitializeEx\n", a->drv->service);
+    a->init_log_count = 0;
     a->shared_closed = false;
     a->native_return_closed = false;
     a->ports_allocated = a->ports_active = 1;
@@ -733,6 +743,7 @@ static NT_STATUS start(NdisAdapter *a, NT_IRP *irp)
         return NT_STATUS_UNSUCCESSFUL;
     }
     a->initialized = true;
+    if (a->native_wifi) kprintf("[NDIS] %s: MiniportInitializeEx succeeded, calling MiniportRestart\n", a->drv->service);
     NDIS_MINIPORT_RESTART_PARAMETERS rp;
     memset(&rp, 0, sizeof(rp));
     rp.Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
@@ -1141,9 +1152,12 @@ NT_API void nt_NdisMDeregisterIoPortRange(void *h, UINT32 port, UINT32 count, vo
 NT_API void nt_NdisMAllocateSharedMemory(void *h, UINT32 len, UINT8 cached, void **va, INT64 *pa)
 {
     NdisAdapter *a = adapter_of(h);
+    bool trace = trace_initializing(a);
+    if (trace) kprintf("[NDIS] %s: allocating %u bytes of shared DMA memory\n", a->drv->service, len);
     INT64 highest = a && !a->dma_64bit ? 0xFFFFFFFFll : -1;
     *va = nt_MmAllocateContiguousMemorySpecifyCache(len, 0, highest, 0, cached ? 1 : 0);
     *pa = *va ? (INT64)nt_MmGetPhysicalAddress(*va) : 0;
+    if (trace) kprintf("[NDIS] %s: shared DMA allocation %s\n", a->drv->service, *va ? "succeeded" : "failed");
 }
 
 NT_API UINT32 nt_NdisMGetDmaAlignment(void *h)
@@ -1195,6 +1209,7 @@ NT_API NDIS_STATUS nt_NdisMAllocateSharedMemoryAsync(void *h, UINT32 len, UINT8 
     *req = (SharedAllocation){ a, work, a->shared_complete, ctx, len, cached };
     if (!a->shared_pending++) nt_KeClearEvent(&a->shared_idle);
     nt_KeReleaseSpinLock(&a->state_lock, old);
+    if (trace_initializing(a)) kprintf("[NDIS] %s: queued shared DMA allocation\n", a->drv->service);
     nt_IoQueueWorkItem(work, shared_allocate_work, 1, req);
     return NDIS_STATUS_PENDING;
 }
@@ -1274,6 +1289,8 @@ NT_API NDIS_STATUS nt_NdisMRegisterInterruptEx(void *h, void *ctx, NDIS_MINIPORT
 {
     NdisAdapter *a = adapter_of(h);
     if (!a || !ch || !out || !ch->InterruptHandler || !ch->InterruptDpcHandler) return NDIS_STATUS_INVALID_PARAMETER;
+    bool trace = trace_initializing(a);
+    if (trace) kprintf("[NDIS] %s: connecting the interrupt\n", a->drv->service);
     memcpy(&a->intr, ch, sizeof(a->intr));
     a->intr_ctx = ctx;
     nt_KeInitializeDpc(&a->dpc, dpc, a);
@@ -1293,6 +1310,7 @@ NT_API NDIS_STATUS nt_NdisMRegisterInterruptEx(void *h, void *ctx, NDIS_MINIPORT
     ch->InterruptType = NDIS_CONNECT_LINE_BASED;
     ch->MessageInfoTable = NULL;
     *out = a;
+    if (trace) kprintf("[NDIS] %s: interrupt connected\n", a->drv->service);
     return NDIS_STATUS_SUCCESS;
 }
 
@@ -1825,6 +1843,16 @@ static bool parse_int(const NT_WCHAR *s, int n, bool hex, UINT32 *out)
     return true;
 }
 
+NT_API int nt__stricmp(const char *a, const char *b);
+
+static bool predefined_config(const char *name, UINT32 *value)
+{
+    if (!nt__stricmp(name, "NdisVersion")) *value = NDIS_VERSION;
+    else if (!nt__stricmp(name, "ProcessorType")) *value = NDIS_PROCESSOR_AMD64;
+    else return false;
+    return true;
+}
+
 NT_API void nt_NdisReadConfiguration(NDIS_STATUS *st, NDIS_CONFIGURATION_PARAMETER **out, void *h,
                                      NT_UNICODE_STRING *keyword, int type)
 {
@@ -1835,9 +1863,16 @@ NT_API void nt_NdisReadConfiguration(NDIS_STATUS *st, NDIS_CONFIGURATION_PARAMET
     char name[128];
     unicode_ascii(keyword, name, sizeof(name));
     UINT8 data[512];
-    UINT32 rtype = 0;
-    int len = um_registry_get_value(c->key, name, &rtype, data, sizeof(data) - 2);
-    if (len < 0) return;
+    UINT32 rtype = 0, number;
+    int len;
+    if (predefined_config(name, &number)) {
+        rtype = 4;
+        len = sizeof(number);
+        memcpy(data, &number, sizeof(number));
+    } else {
+        len = um_registry_get_value(c->key, name, &rtype, data, sizeof(data) - 2);
+    }
+    if (len < 0 || (size_t)len > sizeof(data) - 2) return;
     data[len] = data[len + 1] = 0;
     NdisParam *p = pool_alloc(sizeof(*p) + (UINT64)len + 2);
     if (!p) { *st = NDIS_STATUS_RESOURCES; return; }
@@ -2038,6 +2073,9 @@ static NT_API void work_run(NT_DEVICE_OBJECT *dev, void *ctx)
 {
     (void)dev;
     NdisWork *w = ctx;
+    if (__atomic_load_n(&w->trace_run, __ATOMIC_RELAXED) &&
+        __atomic_exchange_n(&w->trace_run, false, __ATOMIC_RELAXED))
+        kprintf("[NDIS] running miniport initialization work item\n");
     w->routine(w->ctx, w);
 }
 
@@ -2047,6 +2085,7 @@ NT_API void *nt_NdisAllocateIoWorkItem(void *h)
     NdisWork *w = pool_alloc(sizeof(*w));
     if (!w) return NULL;
     w->magic = M_WORK;
+    w->trace_queue = w->trace_run = trace_initializing(a);
     w->item = nt_IoAllocateWorkItem(a ? a->fdo : NULL);
     if (!w->item) { pool_free(w); return NULL; }
     return w;
@@ -2058,6 +2097,9 @@ NT_API void nt_NdisQueueIoWorkItem(void *h, WORK_ROUTINE routine, void *ctx)
     if (!w || w->magic != M_WORK) return;
     w->routine = routine;
     w->ctx = ctx;
+    if (__atomic_load_n(&w->trace_queue, __ATOMIC_RELAXED) &&
+        __atomic_exchange_n(&w->trace_queue, false, __ATOMIC_RELAXED))
+        kprintf("[NDIS] queued miniport initialization work item\n");
     nt_IoQueueWorkItem(w->item, work_run, 1 /* DelayedWorkQueue */, w);
 }
 

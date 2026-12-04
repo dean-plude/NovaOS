@@ -155,7 +155,10 @@ static KSpinLock        g_lock = KSPINLOCK_INIT;
 static NT_KMUTEX       g_mutex;          /* (starting, stopping and enumerating: one at a time) */
 static NT_KEVENT       g_enum_event;     /* (a bus asked for enumeration) */
 static NT_DEVICE_OBJECT *g_enum_pending[8];
+static UINT32          g_route_wait[MAX_PDOS];
+static int             g_nroute_wait;
 static bool            g_ready;
+static bool            g_worker;
 
 static NtPdo *pdo_of(NT_DEVICE_OBJECT *d)
 {
@@ -225,6 +228,30 @@ static NT_CM_PARTIAL_RESOURCE_DESCRIPTOR *desc_add(NT_CM_RESOURCE_LIST *l)
 
 static void set_interrupt(NtPdo *p, bool msg);
 
+/* A PDO survives a failed start. Pick up routes that AML found after its
+ * first start without probing its BARs again. */
+static void resolve_line_interrupt(NtPdo *p)
+{
+    const PciDevice *d = &p->pci;
+    UINT32 r3c = PciRead32(d->bus, d->dev, d->func, 0x3C);
+    UINT8 pin = (UINT8)(r3c >> 8), line = (UINT8)r3c;
+    if (pin < 1 || pin > 4) return;
+    UINT32 gsi;
+    bool level, low;
+    if (AmlPciRoutingPending() || !AmlPciIrq(d->bus, d->dev, pin - 1, &gsi, &level, &low)) {
+        if (p->vector || !line || line == 0xFF) return;
+        gsi = line;
+        level = low = true;
+    }
+    if (p->vector && p->gsi == gsi) return;
+    UINT8 vector = NtIntrVector(gsi, level, low);
+    if (!vector) return;
+    p->vector = vector;
+    p->irql = (UINT8)(vector >> 4);
+    p->gsi = gsi;
+    p->level = level;
+}
+
 /* The raw and translated lists of @p's BARs and interrupt */
 static bool build_resources(NtPdo *p)
 {
@@ -277,21 +304,7 @@ static bool build_resources(NtPdo *p)
     PciWrite16(d->bus, d->dev, d->func, 0x04, cmd);
 
     p->nbase = l[0]->List[0].PartialResourceList.Count;
-    UINT32 r3c = PciRead32(d->bus, d->dev, d->func, 0x3C);
-    UINT8 pin = (UINT8)(r3c >> 8);
-    UINT32 gsi = 0;
-    bool level = true, low = true, have = false;
-    if (pin >= 1 && pin <= 4) {
-        have = AmlPciIrq(d->bus, d->dev, (UINT8)(pin - 1), &gsi, &level, &low);
-        if (!have && (UINT8)r3c && (UINT8)r3c != 0xFF) { gsi = (UINT8)r3c; have = true; level = low = true; }
-    }
-    UINT8 vector = have ? NtIntrVector(gsi, level, low) : 0;
-    if (vector) {
-        p->vector = vector;
-        p->irql = (UINT8)(vector >> 4);
-        p->gsi = gsi;
-        p->level = level;
-    }
+    resolve_line_interrupt(p);
     set_interrupt(p, false);
     return true;
 }
@@ -789,6 +802,7 @@ static UINT8 pci_cap(const PciDevice *d, UINT8 id)
  * Sets the descriptor in p's lists either way. */
 static void msi_prepare(NtPdo *p)
 {
+    resolve_line_interrupt(p);
     const PciDevice *d = &p->pci;
     char key[240];
     UINT32 on = 0, limit = 16;
@@ -1240,16 +1254,20 @@ NTSTATUS NtPnpStop(UINT32 node)
     return STATUS_SUCCESS;
 }
 
-/* ---- USB arrivals and removals (on a work item, after NtPnpBoot) ---- */
-
-NT_API NT_IO_WORKITEM *nt_IoAllocateWorkItem(NT_DEVICE_OBJECT *dev);
-NT_API void nt_IoFreeWorkItem(NT_IO_WORKITEM *w);
-NT_API void nt_IoQueueWorkItem(NT_IO_WORKITEM *w, NT_IO_WORKITEM_ROUTINE routine, int queue_type, void *ctx);
+/* ---- USB arrivals and removals (on the PnP thread, after NtPnpBoot) ---- */
 
 enum { WORK_USB_ARRIVED, WORK_SURPRISE };
-/* (refs: the work item's, and the usb thread's while it waits for a
+/* (refs: the queue's, and the usb thread's while it waits for a
  * removal; the last one frees it) */
-typedef struct { NT_IO_WORKITEM *w; int what; UINT32 node; volatile int refs; volatile bool done; } PnpWork;
+typedef struct PnpWork {
+    struct PnpWork *next;
+    int what;
+    UINT32 node;
+    int refs;
+    bool done;
+} PnpWork;
+
+static PnpWork *g_usb_work_head, *g_usb_work_tail;
 
 static void work_put(PnpWork *k)
 {
@@ -1381,10 +1399,8 @@ static bool inbox_bluetooth(const PnpNode *n, const char *key)
     return true;
 }
 
-static NT_API void work_routine(NT_DEVICE_OBJECT *dev, void *ctx)
+static void run_usb_work(PnpWork *k)
 {
-    (void)dev;
-    PnpWork *k = ctx;
     if (k->what == WORK_USB_ARRIVED) {
         char key[200], service[64];
         PnpNode *n = kmalloc(sizeof(PnpNode));
@@ -1403,32 +1419,37 @@ static NT_API void work_routine(NT_DEVICE_OBJECT *dev, void *ctx)
             if (g_pdo[i]->usb && g_pdo[i]->node == k->node) { usb_remove(g_pdo[i]); break; }
         pnp_unlock();
     }
-    nt_IoFreeWorkItem(k->w);
     __atomic_store_n(&k->done, true, __ATOMIC_RELEASE);
     work_put(k);
 }
 
-/* Queue @what for @node on the work-item thread; @wait: and wait until it
- * ran (bounded, so a driver stuck in its remove cannot hang the caller) */
+/* Keep PnP off the driver work-item thread. A start can wait for driver
+ * work with the PnP mutex held. USB work on that queue would wait for
+ * the same mutex and keep the driver's completion from running. */
 static void defer(int what, UINT32 node, bool wait)
 {
+    if (!g_worker) return;
     PnpWork *k = kzalloc(sizeof(*k));
     if (!k) return;
-    k->w = nt_IoAllocateWorkItem(NULL);
-    if (!k->w) { kfree(k); return; }
     k->what = what;
     k->node = node;
     k->refs = wait ? 2 : 1;
-    nt_IoQueueWorkItem(k->w, work_routine, 1 /* DelayedWorkQueue */, k);
+    IrqState s = spin_lock_irqsave(&g_lock);
+    if (g_usb_work_tail) g_usb_work_tail->next = k;
+    else g_usb_work_head = k;
+    g_usb_work_tail = k;
+    spin_unlock_irqrestore(&g_lock, s);
+    nt_KeSetEvent(&g_enum_event, 0, 0);
     if (!wait) return;
     UINT64 end = sched_ticks() + 500;                       /* (5 s) */
     while (!__atomic_load_n(&k->done, __ATOMIC_ACQUIRE) && sched_ticks() < end)
         sched_sleep_until(NULL, sched_ticks() + 1);
-    if (!k->done) kprintf("[PNP] node %u: its drivers are still coming down after 5 s\n", node);
+    if (!__atomic_load_n(&k->done, __ATOMIC_ACQUIRE))
+        kprintf("[PNP] node %u: its drivers are still coming down after 5 s\n", node);
     work_put(k);
 }
 
-/* Set once NtPnpBoot ran: the registry is loaded and the work-item thread
+/* Set once NtPnpBoot ran: the registry is loaded and the PnP thread
  * is up.  A USB device enumerated before that is started by NtPnpBoot. */
 static volatile bool g_booted;
 
@@ -1520,6 +1541,28 @@ static void root_boot(void)
     kfree(compat);
 }
 
+/* EFI may leave Interrupt Line unset or set to a legacy PIC IRQ before
+ * AML evaluates _PRT for the I/O APIC. The bootstrap calls this before
+ * interrupts are enabled, so the PnP worker starts these devices. */
+static bool defer_until_pci_routed(UINT32 node, const char *instance)
+{
+    if (!g_worker || !AmlPciRoutingPending()) return false;
+    PciDevice d;
+    if (!pci_of(node, &d)) return false;
+    UINT32 irq = PciRead32(d.bus, d.dev, d.func, 0x3C);
+    UINT8 pin = (UINT8)(irq >> 8);
+    if (pin < 1 || pin > 4) return false;
+
+    IrqState s = spin_lock_irqsave(&g_lock);
+    bool queued = g_nroute_wait < MAX_PDOS;
+    if (queued) g_route_wait[g_nroute_wait++] = node;
+    spin_unlock_irqrestore(&g_lock, s);
+    if (!queued) return false;
+    kprintf("[PNP] %s: waiting for ACPI PCI interrupt routing\n", instance);
+    if (!AmlPciRoutingPending()) NtPnpPciRoutingReady();
+    return true;
+}
+
 void NtPnpBoot(void)
 {
     pnp_init();
@@ -1531,7 +1574,7 @@ void NtPnpBoot(void)
     g_booted = true;
     for (UINT32 id = 1; id <= count; id++) {
         if (!PnpGet(id, n) || !(n->flags & PNP_PRESENT) || ((n->flags & PNP_STARTED) && !(n->flags & PNP_INBOX))) continue;
-        if (!strncmp(n->instance, "USB\\", 4)) {             /* (on the work-item thread, with later arrivals) */
+        if (!strncmp(n->instance, "USB\\", 4)) {             /* (on the PnP thread, with later arrivals) */
             if (UsbFnByPnp(id, NULL)) defer(WORK_USB_ARRIVED, id, false);
             continue;
         }
@@ -1544,7 +1587,8 @@ void NtPnpBoot(void)
         }
         /* (an inbox driver's own name, as plugplay recorded it, is not an installed service) */
         if (um_registry_get_sz(key, "Service", service, sizeof(service)) && service[0] &&
-            !((n->flags & PNP_STARTED) && !strcmp(service, n->service)))
+            !((n->flags & PNP_STARTED) && !strcmp(service, n->service)) &&
+            (strncmp(n->instance, "PCI\\", 4) || !defer_until_pci_routed(id, n->instance)))
             NtPnpStart(id);
     }
     kfree(n);
@@ -1749,12 +1793,47 @@ static void enumerate(NtPdo *bus)
     for (int i = 0; i < nfresh; i++) child_start(fresh[i]);
 }
 
-/* The PnP thread: enumerates the buses IoInvalidateDeviceRelations names */
+void NtPnpPciRoutingReady(void)
+{
+    if (g_worker) nt_KeSetEvent(&g_enum_event, 0, 0);
+}
+
+static void start_routed_devices(void)
+{
+    if (AmlPciRoutingPending()) return;
+    for (;;) {
+        IrqState s = spin_lock_irqsave(&g_lock);
+        UINT32 id = g_nroute_wait ? g_route_wait[--g_nroute_wait] : 0;
+        spin_unlock_irqrestore(&g_lock, s);
+        if (!id) break;
+        PnpNode n;
+        if (!PnpGet(id, &n) || !(n.flags & PNP_PRESENT)) continue;
+        char key[200];
+        ksnprintf(key, sizeof(key), ENUM_KEY "\\%s", n.instance);
+        UINT32 flags = 0;
+        if (um_registry_get_dword(key, "ConfigFlags", &flags) && (flags & 1)) continue;
+        NtPnpStart(id);
+    }
+}
+
+/* The PnP thread serializes USB hotplug, deferred PCI starts and bus scans. */
 static void enum_thread(void *arg)
 {
     (void)arg;
     for (;;) {
         nt_KeWaitForSingleObject(&g_enum_event, 0, 0, 0, NULL);
+        for (;;) {
+            IrqState s = spin_lock_irqsave(&g_lock);
+            PnpWork *k = g_usb_work_head;
+            if (k) {
+                g_usb_work_head = k->next;
+                if (!g_usb_work_head) g_usb_work_tail = NULL;
+            }
+            spin_unlock_irqrestore(&g_lock, s);
+            if (!k) break;
+            run_usb_work(k);
+        }
+        start_routed_devices();
         for (;;) {
             NT_DEVICE_OBJECT *d = NULL;
             IrqState s = spin_lock_irqsave(&g_lock);
@@ -1774,7 +1853,8 @@ static void pnp_init(void)
     nt_KeInitializeMutex(&g_mutex, 0);
     nt_KeInitializeEvent(&g_enum_event, NT_SynchronizationEvent, 0);
     g_ready = true;
-    if (!sched_create_thread_ex("nt-pnp", enum_thread, NULL, 9, 64 * 1024))
+    g_worker = sched_create_thread_ex("nt-pnp", enum_thread, NULL, 9, 64 * 1024) != NULL;
+    if (!g_worker)
         kprintf("[PNP] no thread for enumerating buses\n");
 }
 

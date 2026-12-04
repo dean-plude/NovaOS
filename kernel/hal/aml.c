@@ -34,6 +34,7 @@
 #include "../ke/smp.h"
 #include "../ke/spinlock.h"
 #include "../mm/vmm.h"
+#include "../nt/nt.h"
 #include "../lib/string.h"
 
 #include <uacpi/uacpi.h>
@@ -49,6 +50,7 @@
 extern uint64_t g_tsc_per_tick;          /* apic.c: TSC ticks per 10 ms */
 
 static volatile bool g_ready;
+static bool          g_pci_routing_pending;
 static Thread       *g_thread;
 
 /* -----------------------------------------------------------------------
@@ -1574,8 +1576,11 @@ static void acpi_thread(void *arg)
     (void)arg;
     g_thread = sched_current();          /* (AmlInitialize's store may not have landed yet) */
     bkl_release();                       /* AML runs under uACPI's own locks */
-    if (!load()) sched_exit_current();
-    g_ready = true;
+    bool loaded = load();
+    g_ready = loaded;
+    if (__atomic_exchange_n(&g_pci_routing_pending, false, __ATOMIC_ACQ_REL))
+        NtPnpPciRoutingReady();
+    if (!loaded) sched_exit_current();
     UINT64 next = 0, next_sci = 0;
     for (;;) {
         __atomic_store_n(&g_kick, 0, __ATOMIC_RELEASE);
@@ -1602,7 +1607,14 @@ static void acpi_thread(void *arg)
 void AmlInitialize(void)
 {
     if (!AcpiRsdpAddress()) return;
+    __atomic_store_n(&g_pci_routing_pending, IoApicPresent(), __ATOMIC_RELEASE);
     g_thread = sched_create_thread("acpi", acpi_thread, NULL, PRIO_SERVICE);   /* (above programs: scheduler.h) */
+    if (!g_thread) __atomic_store_n(&g_pci_routing_pending, false, __ATOMIC_RELEASE);
 }
 
 bool AmlReady(void) { return g_ready; }
+
+bool AmlPciRoutingPending(void)
+{
+    return __atomic_load_n(&g_pci_routing_pending, __ATOMIC_ACQUIRE);
+}

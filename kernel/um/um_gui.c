@@ -1640,6 +1640,8 @@ static UmProcess *g_tag_proc[GUI_TAGS];
 static UINT32 g_tag_next = GUI_TAG_MIN;
 
 /* Pen tablets (CTL_TABLET) */
+static UINT8 g_pen_buttons;              /* the mouse buttons a synthetic pen holds down */
+
 static UINT64 tablet_ctl(UmProcess *p, UINT64 op, UINT64 ptr)
 {
     switch (op) {
@@ -1659,7 +1661,19 @@ static UINT64 tablet_ctl(UmProcess *p, UINT64 op, UINT64 ptr)
         return r;
     }
     case 2: TabletDevice(p, 1, TABLET_CAP_TILT | TABLET_CAP_TWIST); return 1;
-    case 3: TabletDevice(p, -1, TABLET_CAP_TILT | TABLET_CAP_TWIST); return 1;
+    case 3: {
+        bool held = g_pen_buttons && TabletOwns(p);
+        TabletDevice(p, -1, TABLET_CAP_TILT | TABLET_CAP_TWIST);
+        if (held) {                   /* (gone while touching: let go where the pointer is) */
+            InputEvent m;
+            memset(&m, 0, sizeof(m));
+            m.type = INPUT_MOUSE;
+            m.from_pen = 1;
+            g_pen_buttons = 0;
+            InputPost(&m);
+        }
+        return 1;
+    }
     case 5: return (UINT64)TabletCaps();
     case 4: {
         INT32 in[8];
@@ -1682,14 +1696,19 @@ static UINT64 tablet_ctl(UmProcess *p, UINT64 op, UINT64 ptr)
         }
         if (in[4] & 8) ev.twist = (UINT16)(((in[7] % 3600) + 3600) % 3600);
         InputPost(&ev);
-        if (in[4] & 1) {                       /* in range: the pointer follows, the tip clicks */
+        /* In range, the pointer follows and the tip clicks.  A pen taken
+         * straight out of range from touching lets go of the buttons it
+         * held, or the desktop would take the mouse's next click for the
+         * release of the pen's */
+        if ((in[4] & 1) || g_pen_buttons) {
             InputEvent m;
             memset(&m, 0, sizeof(m));
             m.type = INPUT_MOUSE;
             m.absolute = 1;
             m.dx = ev.dx; m.dy = ev.dy;
-            m.buttons = (in[3] & 1 ? MOUSE_LEFT : 0) | (in[3] & 2 ? MOUSE_RIGHT : 0);
+            m.buttons = in[4] & 1 ? (in[3] & 1 ? MOUSE_LEFT : 0) | (in[3] & 2 ? MOUSE_RIGHT : 0) : 0;
             m.from_pen = 1;
+            g_pen_buttons = m.buttons;
             InputPost(&m);
         }
         return 1;

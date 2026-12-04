@@ -1695,22 +1695,25 @@ static UINT64 tablet_ctl(UmProcess *p, UINT64 op, UINT64 ptr)
             ev.tilt_y = (INT16)(in[6] < -900 ? -900 : in[6] > 900 ? 900 : in[6]);
         }
         if (in[4] & 8) ev.twist = (UINT16)(((in[7] % 3600) + 3600) % 3600);
-        InputPost(&ev);
         /* In range, the pointer follows and the tip clicks.  A pen taken
          * straight out of range from touching lets go of the buttons it
-         * held, or the desktop would take the mouse's next click for the
-         * release of the pen's */
-        if ((in[4] & 1) || g_pen_buttons) {
+         * held first (as the last packet in range: the program hears the
+         * tip come up, then the pen leave), or the desktop would take the
+         * mouse's next click for the release of the pen's */
+        bool in_range = (in[4] & 1) != 0;
+        if (in_range) InputPost(&ev);
+        if (in_range || g_pen_buttons) {
             InputEvent m;
             memset(&m, 0, sizeof(m));
             m.type = INPUT_MOUSE;
             m.absolute = 1;
             m.dx = ev.dx; m.dy = ev.dy;
-            m.buttons = in[4] & 1 ? (in[3] & 1 ? MOUSE_LEFT : 0) | (in[3] & 2 ? MOUSE_RIGHT : 0) : 0;
+            m.buttons = in_range ? (in[3] & 1 ? MOUSE_LEFT : 0) | (in[3] & 2 ? MOUSE_RIGHT : 0) : 0;
             m.from_pen = 1;
             g_pen_buttons = m.buttons;
             InputPost(&m);
         }
+        if (!in_range) InputPost(&ev);
         return 1;
     }
     }

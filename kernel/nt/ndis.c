@@ -41,6 +41,7 @@
 #include "ntapi.h"
 #include "ndis.h"
 #include "dot11.h"
+#include "../fs/bootlog.h"
 #include "wdi.h"
 #include "wlan.h"
 #include "../net/net.h"
@@ -2073,10 +2074,20 @@ static NT_API void work_run(NT_DEVICE_OBJECT *dev, void *ctx)
 {
     (void)dev;
     NdisWork *w = ctx;
-    if (__atomic_load_n(&w->trace_run, __ATOMIC_RELAXED) &&
-        __atomic_exchange_n(&w->trace_run, false, __ATOMIC_RELAXED))
-        kprintf("[NDIS] running miniport initialization work item\n");
-    w->routine(w->ctx, w);
+    bool trace = __atomic_load_n(&w->trace_run, __ATOMIC_RELAXED) &&
+                 __atomic_exchange_n(&w->trace_run, false, __ATOMIC_RELAXED);
+    WORK_ROUTINE routine = w->routine;
+    void *context = w->ctx;
+    if (trace) {
+        kprintf("[NDIS] miniport initialization work item %p entered (routine %p)\n", w, (void *)routine);
+        BootLogRequest();
+    }
+    routine(context, w);
+    /* A miniport may free its work item from the callback. */
+    if (trace) {
+        kprintf("[NDIS] miniport initialization routine %p returned\n", (void *)routine);
+        BootLogRequest();
+    }
 }
 
 NT_API void *nt_NdisAllocateIoWorkItem(void *h)

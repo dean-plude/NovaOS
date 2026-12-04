@@ -900,6 +900,9 @@ static TxFrame *tx_send(WdiHost *w, const UINT8 *dst, const UINT8 *src, UINT16 t
         f->nbl.MiniportReserved[0] = NULL;
         f->nbl.SourceHandle = w->adapter;
         f->nbl.NetBufferListInfo[DOT11_NBL_MEDIA_INFO] = &f->native_send;
+        if (type == ETHERTYPE_EAPOL)
+            kprintf("[DOT11] %s: EAPOL TX frame %u submitted (PHY 0x%08x, %u bytes)\n",
+                    w->info.service, f->meta.FrameID, f->native_send.phy, plen);
         __atomic_store_n(&f->state, TXF_DRIVER, __ATOMIC_RELEASE);
         w->native_send(w->adapter, &f->nbl);
         return f;
@@ -920,6 +923,9 @@ void Dot11SendComplete(WdiHost *w, NET_BUFFER_LIST *list)
             TxFrame *f = &w->tx[i];
             if (nbl != &f->nbl) continue;
             if (nbl->Status == NDIS_STATUS_SUCCESS) w->info.tx_frames++;
+            if (f->meta.u.txMetaData.Ethertype == ETHERTYPE_EAPOL)
+                kprintf("[DOT11] %s: EAPOL TX frame %u completed with NDIS status 0x%08x\n",
+                        w->info.service, f->meta.FrameID, (UINT32)nbl->Status);
             __atomic_store_n(&f->state, TXF_FREE, __ATOMIC_RELEASE);
             break;
         }
@@ -1497,7 +1503,9 @@ void Dot11Indicate(WdiHost *w, UINT32 code, const void *buf, UINT32 len, const v
         w->assoc.UnicastCipherAlgorithm = assoc.unicast_cipher;
         w->assoc.MulticastDataCipherAlgorithm = assoc.multicast_cipher;
         if (assoc.status) return;
-        if (assoc.phy_offset <= len - sizeof(UINT32) && assoc.phy_size >= sizeof(UINT32))
+        if (assoc.phy_offset >= sizeof(assoc) && assoc.phy_offset <= len &&
+            assoc.phy_size >= sizeof(UINT32) && assoc.phy_size <= len - assoc.phy_offset &&
+            assoc.phy_size % sizeof(UINT32) == 0)
             memcpy(&w->native_phy, data + assoc.phy_offset, sizeof(w->native_phy));
         if (assoc.request_offset > len || assoc.request_size > len - assoc.request_offset) return;
         const UINT8 *request = data + assoc.request_offset;
@@ -1519,6 +1527,11 @@ void Dot11Indicate(WdiHost *w, UINT32 code, const void *buf, UINT32 len, const v
         nt_KeSetEvent(&w->task_done, 0, 0);
     } else if (code == NDIS_STATUS_DOT11_DISASSOC && len >= 10 &&
                !memcmp(data + sizeof(NDIS_OBJECT_HEADER), w->peer_mac, 6)) {
+        if (w->handshaking && len >= 16) {
+            UINT32 reason;
+            memcpy(&reason, data + 12, sizeof(reason));  /* DOT11_DISASSOCIATION_PARAMETERS.uReason */
+            kprintf("[DOT11] %s: disassociated during key exchange (reason 0x%08x)\n", w->info.service, reason);
+        }
         __atomic_store_n(&w->peer_up, false, __ATOMIC_RELEASE);
     }
 }
@@ -1972,6 +1985,10 @@ static int handshake_locked(WdiHost *w, UINT8 *buf)
             if (w->wpa.mfp) w->wpa.own_ie[20] = (UINT8)(0x80 | (w->wpa.ap_ie_len >= 22 ? w->wpa.ap_ie[20] & 0x40 : 0));
         }
     }
+    if (w->native_request)
+        kprintf("[DOT11] %s: WPA2 associated, message 2 RSN information element from %s (%u bytes)\n",
+                w->info.service, w->assoc_ie_len ? "association request" : "default PSK/CCMP profile",
+                w->wpa.own_ie_len);
     bool m1 = false;
     if (WpaAkm8021X(w->wpa.akm)) {                      /* WPA2/WPA3-Enterprise: the EAP sign-in gives the PMK first */
         bool asked = false;
@@ -2010,7 +2027,7 @@ static int handshake_locked(WdiHost *w, UINT8 *buf)
         nt_KeWaitForSingleObject(&w->eapol_event, 0, 0, 0, &t);
     }
     kprintf("[WPA] %s: the 4-way handshake did not finish: %s\n", w->info.service,
-            m1 ? "no message 3 after message 2 (the access point did not take the key)" : "no message 1 came");
+            m1 ? "no message 3 after message 2" : "no message 1 came");
     return m1 ? WLAN_BAD_KEY : WLAN_FAILED;
 }
 
@@ -2047,8 +2064,15 @@ static int native_connect_locked(WdiHost *w, const char *ssid, const char *key, 
     }, cipher = {
         { NDIS_OBJECT_TYPE_DEFAULT, 1, sizeof(cipher) }, 1, 1, rsna ? DOT11_CIPHER_CCMP : DOT11_CIPHER_OPEN
     };
-    struct { NDIS_OBJECT_HEADER header; UINT32 count, total; UINT16 ethertype, action, packet_type; } exemptions = {
-        { NDIS_OBJECT_TYPE_DEFAULT, 1, sizeof(exemptions) }, rsna, rsna, ETHERTYPE_EAPOL, 2, 3
+    /* DOT11_PRIVACY_EXEMPTION specifies its EtherType in network byte order. */
+    struct {
+        NDIS_OBJECT_HEADER header;
+        UINT32 count, total;
+        UINT8 ethertype[2];
+        UINT16 action, packet_type;
+    } exemptions = {
+        { NDIS_OBJECT_TYPE_DEFAULT, 1, sizeof(exemptions) }, rsna, rsna,
+        { (UINT8)(ETHERTYPE_EAPOL >> 8), (UINT8)ETHERTYPE_EAPOL }, 2, 3
     };
     struct { UINT32 oid; void *data; UINT32 size; } settings[] = {
         { OID_DOT11_DESIRED_BSS_TYPE, &bss_type, sizeof(bss_type) },
@@ -2073,7 +2097,7 @@ static int native_connect_locked(WdiHost *w, const char *ssid, const char *key, 
     memcpy(w->peer_mac, bss.bssid, 6);
     w->assoc_seen = false;
     w->assoc_ie_len = 0;
-    w->native_phy = 0;
+    w->native_phy = DOT11_PHY_ID_ANY;
     w->keys = false;
     if (rsna) {
         WpaClear(&w->wpa);

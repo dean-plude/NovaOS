@@ -31,6 +31,7 @@
 #define NDIS_STATUS_DOT11_DISASSOC       0x40030008u
 #define DOT11_BSS_INFRASTRUCTURE        1u
 #define DOT11_BSS_ANY                    3u
+#define DOT11_PHY_ID_ANY                 0xffffffffu
 #define DOT11_SCAN_AUTO                  3u
 #define DOT11_MODE_EXT_STA               4u
 #define DOT11_AUTH_OPEN                  1u

@@ -9,7 +9,13 @@
 #include <assert.h>
 #include <stdio.h>
 
-void TlsEntropyOutput(UINT8 *out, size_t len) { memset(out, 0x5A, len); }   /* (the SNonce: fixed here) */
+static unsigned int nonce_requests;
+
+void TlsEntropyOutput(UINT8 *out, size_t len)
+{
+    nonce_requests++;
+    memset(out, 0x5A, len);                             /* fixed SNonce for the known-answer vectors */
+}
 
 static void hex(const char *name, const UINT8 *p, unsigned int n)
 {
@@ -84,8 +90,12 @@ int main(void)
     UINT32 n, rl;
     setup(&s, &a, "nova-wpa2-passphrase", "nova-wpa2-passphrase");
     hex("pmk", s.pmk, 32);
+    nonce_requests = 0;
     n = ap_msg1(&a, f);
     assert(WpaReceive(&s, f, n, rep, &rl) == WPA_REPLY);
+    n = ap_msg1(&a, f);                                 /* retry with the same ANonce and a new replay counter */
+    assert(WpaReceive(&s, f, n, rep, &rl) == WPA_REPLY);
+    assert(nonce_requests == 1);
     assert(ap_msg2(&a, rep, rl));
     hex("ptk", a.ptk, 48);
     n = ap_msg3(&a, f);

@@ -211,6 +211,14 @@ static void bootlog_writer(void *arg)
     }
 }
 
+/* Schedule a write from a path diagnosing a possible stall. */
+void BootLogRequest(void)
+{
+    if (!log_device()) return;
+    __atomic_store_n(&g_flush_asked, 1, __ATOMIC_RELEASE);
+    waitq_wake(&g_writer_q);
+}
+
 void BootLogPoll(void)
 {
     UINT64 now = sched_ticks();
@@ -219,9 +227,7 @@ void BootLogPoll(void)
         __atomic_load_n(&g_busy, __ATOMIC_RELAXED)) return;
     __atomic_store_n(&g_last, now, __ATOMIC_RELAXED);
     if (!g_writer) g_writer = sched_create_thread("bootlog", bootlog_writer, NULL, PRIO_SERVICE);
-    if (!g_writer) return;
-    __atomic_store_n(&g_flush_asked, 1, __ATOMIC_RELEASE);
-    waitq_wake(&g_writer_q);
+    BootLogRequest();
 }
 
 void BootLogSync(void)

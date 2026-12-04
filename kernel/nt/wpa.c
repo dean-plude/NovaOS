@@ -274,11 +274,15 @@ int WpaReceive(WpaSupplicant *s, const UINT8 *f, UINT32 len, UINT8 *reply, UINT3
     UINT64 replay = be64(b + OFF_REPLAY);
     if ((info & KI_MIC) && s->have_replay && replay <= s->replay) { s->why = "a replayed frame"; return WPA_DROP; }
     if ((info & KI_PAIRWISE) && !(info & KI_MIC)) {
-        /* message 1: a new SNonce, the PTK it makes; message 2 */
-        memcpy(s->anonce, b + OFF_NONCE, WPA_NONCE_LEN);
-        TlsEntropyOutput(s->snonce, WPA_NONCE_LEN);
-        derive_ptk(s, s->tptk);
-        s->have_tptk = true;
+        /* A retransmitted message 1 uses the same ANonce. Keep its PTK and
+         * SNonce, and echo the replay counter from the frame we just received. */
+        const UINT8 *anonce = b + OFF_NONCE;
+        if (!s->have_tptk || memcmp(s->anonce, anonce, WPA_NONCE_LEN)) {
+            memcpy(s->anonce, anonce, WPA_NONCE_LEN);
+            TlsEntropyOutput(s->snonce, WPA_NONCE_LEN);
+            derive_ptk(s, s->tptk);
+            s->have_tptk = true;
+        }
         *reply_len = build(s, reply, ver | KI_PAIRWISE | KI_MIC, b + OFF_REPLAY, s->snonce, s->own_ie, s->own_ie_len,
                            s->tptk);
         return WPA_REPLY;

@@ -72,6 +72,8 @@
  */
 #include "ntapi.h"
 #include "../io/pnp.h"
+#include "../fs/bootlog.h"
+#include "../fs/recovery.h"
 #include "../hal/pci.h"
 #include "../hal/aml.h"
 #include "../drivers/usb.h"
@@ -1102,6 +1104,10 @@ UINT32 NtPnpStart(UINT32 node)
         goto out;
     }
     if (p && p->started) goto out;                           /* (already running) */
+    if (is_pci && RecoveryBasicGraphics() && (p ? p->pci.class_code : pci.class_code) == 0x03) {
+        kprintf("[PNP] %s: basic graphics selected; keeping the built-in display path\n", n->instance);
+        goto out;
+    }
     if (p && p->parent) {                                    /* (a child its driver was installed on since) */
         child_start(p);
         if (!p->started) prob = PROB_FAILED_START;
@@ -1812,7 +1818,10 @@ static void start_routed_devices(void)
         ksnprintf(key, sizeof(key), ENUM_KEY "\\%s", n.instance);
         UINT32 flags = 0;
         if (um_registry_get_dword(key, "ConfigFlags", &flags) && (flags & 1)) continue;
-        NtPnpStart(id);
+        kprintf("[PNP] %s: resuming deferred PCI start\n", n.instance);
+        BootLogRequest();
+        UINT32 problem = NtPnpStart(id);
+        kprintf("[PNP] %s: deferred PCI start returned %u\n", n.instance, problem);
     }
 }
 

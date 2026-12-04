@@ -24,6 +24,8 @@ void      BootLogAttach(BlockDev *d);
 /* Write what was logged since the last time, at most once a second
  * (called often, from the desktop thread) */
 void      BootLogPoll(void);
+/* Ask the writer to flush promptly without waiting in the caller. */
+void      BootLogRequest(void);
 /* Write it now (before restarting or shutting down) */
 void      BootLogSync(void);
 /* A kernel fault is about to halt this CPU: write the log one last time

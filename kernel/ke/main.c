@@ -38,6 +38,7 @@
  */
 
 #include "../fs/persist.h"
+#include "../fs/bootlog.h"
 #include "../fs/drives.h"
 #include "../include/types.h"
 #include "../../include/boot_protocol.h"
@@ -427,6 +428,7 @@ void __attribute__((noreturn)) KiSystemStartup(const BootInfo *info_phys)
     VmbusInit();                          /* Hyper-V's devices: disks, input, services (CPU 0, interrupts off) */
     VmbusStart();                         /* (their interrupts, devices added and removed: the "vmbus" thread) */
     PersistInit();                        /* SATA disks; the volume that keeps drive C: */
+    BootLogAttachInstalled();
     DrivesInit();                         /* their NTFS volumes: drives D:, E:, ... */
     UpdateBootProgress("the disks");
     if (!NetInitialize())

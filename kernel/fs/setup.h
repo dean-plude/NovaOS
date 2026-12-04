@@ -40,6 +40,10 @@ bool SetupIsLive(void);
 /* ... and which: "disc" or "USB stick" */
 const char *SetupMediaName(void);
 bool SetupLiveFromUsb(void);
+bool SetupUsbDesktopTrace(void);
+bool SetupDiskDesktopTrace(void);
+bool SetupDesktopTrace(void);
+bool SetupInstallDiskLog(void);
 
 #define SETUP_MIN_BYTES  (256ull << 20)   /* smallest disk to install on */
 

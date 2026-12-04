@@ -687,14 +687,20 @@ void WmInputRun(void *arg)
 
     /* Started from the installation disc: offer to install */
     bool services = false;
+    bool tracing = SetupDesktopTrace();
     if (SetupIsLive()) AppLaunch(APP_SETUP);
     else {
         /* Installed and started for the first time: the first-boot setup */
-        if (WelcomeNeeded()) WelcomeFirstBoot();
+        bool welcome = WelcomeNeeded();
+        if (tracing) kprintf("[DESKTOP TRACE] First-boot wizard required: %s\n", welcome ? "yes" : "no");
+        if (welcome) WelcomeFirstBoot();
         /* The sign-in screen when an account must be chosen or its
          * password typed (logon.c); the automatic services start once an
          * account is signed in, running as it (services.c) */
-        LogonStart();
+        bool auto_signin = LogonStart();
+        if (tracing)
+            kprintf("[DESKTOP TRACE] Logon initialized: automatic %u, active %u, session %u\n",
+                    (unsigned)auto_signin, (unsigned)LogonActive(), um_session_rid());
         services = true;
     }
     VirtioInputInit();                          /* touch screens (polled here) */
@@ -714,6 +720,9 @@ void WmInputRun(void *arg)
 
     bool   signed_in = false;                   /* the first sign-in happened */
     UINT64 last_frame_tick = 0;
+    UINT64 trace_at = tracing ? sched_ticks() + 500 : 0;
+    bool trace_shell = false;
+    bool trace_f10_down = false;
     for (;;) {
         g_desktop_beat = sched_ticks();
         /* The window system's lock; the file system's (which program
@@ -734,7 +743,7 @@ void WmInputRun(void *arg)
         }
         /* an update's first start counts as good once this loop answers
          * with someone signed in or the sign-in screen up (fs/update.h) */
-        UpdateDesktopTurn(signed_in || LogonActive());
+        if (!SetupUsbDesktopTrace()) UpdateDesktopTurn(signed_in || LogonActive());
         ps2_poll();
         VirtioInputPoll();
         monitors_poll();
@@ -876,6 +885,13 @@ void WmInputRun(void *arg)
             } else if (ev.type == INPUT_KEY) {
                 KeyEvent k;
                 bool key = InputTranslateKey(&ev, &k);
+                if (tracing && key && k.scancode == KEY_F10) {
+                    if (k.pressed && !trace_f10_down)
+                        kprintf("[DESKTOP TRACE] F10: Ctrl %u, Alt %u, extended %u, sign-in %u, consent %u\n",
+                                (unsigned)k.ctrl, (unsigned)k.alt, (unsigned)k.extended,
+                                (unsigned)LogonActive(), (unsigned)ConsentActive());
+                    trace_f10_down = k.pressed;
+                }
                 if (LogonActive()) {                    /* (the keyboard too) */
                     if (key && k.extended && k.scancode == KEY_LWIN && !k.pressed) g_win_down = false;   /* (Win+L's) */
                     if (key) { system_key(&k); WmKey(&k); }
@@ -924,6 +940,16 @@ void WmInputRun(void *arg)
             UmScanoutDiagnosticRequest(um_session_rid());
 #endif
         UINT64 now = sched_ticks();
+        if (tracing && !trace_shell && UmDesktopShellVisible()) {
+            trace_shell = true;
+            kprintf("[DESKTOP TRACE] Desktop shell window is visible\n");
+        }
+        if (trace_at && now >= trace_at) {
+            trace_at = 0;
+            kprintf("[DESKTOP TRACE] After 5 s: %d windows, shell %u, Ring 3 frame accepted %u, pending draw %u, basic graphics %u\n",
+                    WmWindowCount(), (unsigned)UmDesktopShellVisible(), (unsigned)UmWmDisplayActive(),
+                    (unsigned)WmNeedsRedraw(), (unsigned)DesktopBasicGraphics());
+        }
         if (WmNeedsRedraw() && !UmWmDisplayActive() &&
             (!DesktopBasicGraphics() || now - last_frame_tick >= 4)
 #ifdef NOVA_WM_SCENE_TEST

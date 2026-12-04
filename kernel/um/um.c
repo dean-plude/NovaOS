@@ -241,6 +241,20 @@ static void free_unpacked(void)
 /* Which system files drive C: on its disk has (UmInit) */
 #define SYSTEM_STAMP_NAME "NovaOS-system-files.txt"
 #define SYSTEM_STAMP      "\\Windows\\" SYSTEM_STAMP_NAME
+#define DESKTOP_SHELL_IMAGE "\\Windows\\System32\\nova_shell.exe"
+#define DESKTOP_WM_IMAGE    "\\Windows\\System32\\nova-wm.exe"
+
+static RamNode *packaged_desktop_image(const char *path);
+
+static bool desktop_images_current(void)
+{
+    bool shell = packaged_desktop_image(DESKTOP_SHELL_IMAGE) != NULL;
+    bool compositor = packaged_desktop_image(DESKTOP_WM_IMAGE) != NULL;
+    if (!shell || !compositor)
+        kprintf("[UM] Desktop system files failed verification (shell %u, compositor %u)\n",
+                (unsigned)shell, (unsigned)compositor);
+    return shell && compositor;
+}
 
 void UmInit(void)
 {
@@ -261,10 +275,13 @@ void UmInit(void)
     char stamp[160];
     int slen = ksnprintf(stamp, sizeof(stamp), "NovaOS system files\r\nuserland %s\r\nboot files %016llx\r\n",
                          g_userland_digest, (unsigned long long)BootFilesDigest());
-    bool on_disk = PersistDirect(), current = false;
+    bool on_disk = PersistDirect(), current = false, writes_ok = true;
     if (on_disk) {
         RamNode *sf = RamfsResolve(NULL, SYSTEM_STAMP);
-        current = sf && RamfsLoad(sf) && sf->size == (UINT32)slen && sf->data && !memcmp(sf->data, stamp, (size_t)slen);
+        current = sf && RamfsLoad(sf) && sf->size == (UINT32)slen && sf->data &&
+                  !memcmp(sf->data, stamp, (size_t)slen) && desktop_images_current();
+        if (sf && !current && !RamfsDelete(sf))
+            kprintf("[UM] Could not remove the stale system-files stamp\n");
     }
     RamfsCreate(RamfsRoot(), "Temp", true);
     /* the profile folders every Windows program can assume exist (%APPDATA%, %LOCALAPPDATA%, ...) */
@@ -306,7 +323,7 @@ void UmInit(void)
         written += uf->size;
         unflushed += uf->size;
         if (on_disk && unflushed >= (64ull << 20)) {    /* (on the disk: memory holds them only until written) */
-            RamfsFlush();
+            writes_ok &= RamfsFlush();
             unflushed = 0;
         }
     }
@@ -318,7 +335,7 @@ void UmInit(void)
     BootFilesInstall(!current);                     /* wallpapers, icon sets, pictures: beside the kernel */
     free_unpacked();
     if (on_disk && !current) {                      /* (all of them there: the stamp says so) */
-        bool ok = RamfsFlush() && installed == g_userland_file_count;
+        bool ok = RamfsFlush() && writes_ok && installed == g_userland_file_count && desktop_images_current();
         RamNode *wdir = RamfsResolve(NULL, "\\Windows");
         RamNode *sf = ok && wdir ? RamfsCreate(wdir, SYSTEM_STAMP_NAME, false) : NULL;
         ok = sf && RamfsWrite(sf, stamp, (UINT32)slen) && RamfsFlush();
@@ -3724,7 +3741,7 @@ bool UmSpawnService(RamNode *exe, const char *cmdline, RamNode *cwd)
     return spawn_start(exe, cmdline, cwd, NULL, true, true, false, 0, DESKTOP_ROLE_NONE) != NULL;
 }
 
-/* The caller holds FsLock and pins the matched image before releasing it. */
+/* During boot or with FsLock held. Launchers pin the image before unlocking. */
 static RamNode *packaged_desktop_image(const char *path)
 {
     const UserlandFile *image = NULL;
@@ -3748,16 +3765,18 @@ static bool spawn_desktop_role(const char *path, const char *command, UINT32 ses
     bool ok = exe != NULL;
     if (ok && role == DESKTOP_ROLE_SHELL) ok = UmIsGuiProgram(exe);
     if (ok) ok = spawn_start(exe, command, exe->parent, NULL, true, false, false, session, role) != NULL;
+    if (!ok && SetupDesktopTrace())
+        kprintf("[DESKTOP TRACE] Cannot queue %s for session %u: %s\n", path, session,
+                !exe ? "image missing or does not match the packaged copy" : "not a GUI image or startup resources unavailable");
     FsUnlock();
     return ok;
 }
 
 static bool spawn_secure_shell(UINT32 session)
 {
-    static const char path[] = "\\Windows\\System32\\nova_shell.exe";
     static const char command[] = "nova_shell.exe --secure-logon";
     FsLock();
-    RamNode *exe = packaged_desktop_image(path);
+    RamNode *exe = packaged_desktop_image(DESKTOP_SHELL_IMAGE);
     bool ok = UmIsGuiProgram(exe) &&
               spawn_start(exe, command, exe->parent, NULL, true, true, false,
                           session, DESKTOP_ROLE_SECURE_SHELL) != NULL;
@@ -3835,7 +3854,7 @@ UmProcess *um_spawn_console_host(UmObject *console, UINT32 session, char *err, i
 
 bool UmSpawnWmRole(UINT32 session)
 {
-    return spawn_desktop_role("\\Windows\\System32\\nova-wm.exe", "nova-wm.exe", session, DESKTOP_ROLE_WM);
+    return spawn_desktop_role(DESKTOP_WM_IMAGE, "nova-wm.exe", session, DESKTOP_ROLE_WM);
 }
 
 static bool valid_installed_shell_path(const char *path)
@@ -3887,6 +3906,8 @@ void UmDesktopShellPoll(bool available)
         char selected[sizeof(g_shell_selected)];
         read_shell_selection(session, selected);
         if (g_shell_selection_session != session || strcmp(g_shell_selected, selected)) {
+            if (SetupDesktopTrace())
+                kprintf("[DESKTOP TRACE] Shell for session %u: %s\n", session, selected[0] ? selected : "(disabled)");
             strcpy(g_shell_selected, selected);
             g_shell_selection_session = session;
             g_shell_fallback = false;

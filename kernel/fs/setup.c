@@ -22,7 +22,7 @@
 
 #define PHYSMAP(p) ((const void *)(uintptr_t)(PHYSMAP_BASE + (p)))
 
-static bool          g_live, g_live_usb;
+static bool          g_live, g_live_usb, g_desktop_trace, g_disk_trace, g_install_disk_log;
 static const UINT8  *g_media_kernel, *g_media_loader;     /* from the bootloader */
 static UINT64        g_media_kernel_size, g_media_loader_size;
 
@@ -31,6 +31,11 @@ void SetupBootInfo(const BootInfo *info)
     if (!info || info->version < 3) return;
     g_live = (info->boot_flags & BOOT_FLAG_LIVE_MEDIA) != 0;
     g_live_usb = g_live && (info->boot_flags & BOOT_FLAG_LIVE_USB);
+    g_desktop_trace = (info->boot_flags & BOOT_FLAG_DESKTOP_TRACE) != 0;
+    g_disk_trace = (info->boot_flags & BOOT_FLAG_DISK_TRACE) != 0;
+    g_install_disk_log = g_live && (info->boot_flags & BOOT_FLAG_INSTALL_DISK_LOG);
+    if (g_desktop_trace) kprintf("[DESKTOP TRACE] Starting the installed desktop from diagnostic USB media\n");
+    if (g_disk_trace) kprintf("[DESKTOP TRACE] Starting from the installed disk\n");
     if (info->media_kernel_base && info->media_kernel_size && info->media_loader_base && info->media_loader_size) {
         g_media_kernel = PHYSMAP(info->media_kernel_base);
         g_media_kernel_size = info->media_kernel_size;
@@ -49,6 +54,10 @@ void SetupBootInfo(const BootInfo *info)
 bool SetupIsLive(void) { return g_live; }
 const char *SetupMediaName(void) { return g_live_usb ? "USB stick" : "disc"; }
 bool SetupLiveFromUsb(void) { return g_live_usb; }
+bool SetupUsbDesktopTrace(void) { return g_desktop_trace; }
+bool SetupDiskDesktopTrace(void) { return g_disk_trace; }
+bool SetupDesktopTrace(void) { return g_desktop_trace || g_disk_trace; }
+bool SetupInstallDiskLog(void) { return g_install_disk_log; }
 
 /* ---------------------------------------------------------------------------
  * Disks
@@ -858,6 +867,11 @@ static void setup_thread(void *arg)
         !FatWriteFile(esp, dir, "kernel.elf", kernel, ksize)) {
         FatUnmount(esp);
         failed("Could not copy the NovaOS system files (is the disk big enough?).");
+        return;
+    }
+    if (g_install_disk_log && !BootLogSeedDisk(esp, dir)) {
+        FatUnmount(esp);
+        failed("Could not reserve the diagnostic boot log on the target disk.");
         return;
     }
     step(52, "Copying the wallpapers, icons and pictures");

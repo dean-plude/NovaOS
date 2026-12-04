@@ -89,8 +89,14 @@ static CHAR16 TRACE_FILES_PATH[] = { '\\','E','F','I','\\','N','O','V','A',
                                      '\\','t','r','a','c','e','.','o','n', 0 };
 static CHAR16 BASIC_GRAPHICS_PATH[] = { '\\','E','F','I','\\','N','O','V','A',
                                        '\\','b','a','s','i','c','.','o','n', 0 };
+static CHAR16 DESKTOP_TRACE_PATH[] = { '\\','E','F','I','\\','N','O','V','A',
+                                      '\\','d','e','s','k','l','o','g','.','o','n', 0 };
+static CHAR16 INSTALL_DISK_LOG_PATH[] = { '\\','E','F','I','\\','N','O','V','A',
+                                         '\\','s','s','d','l','o','g','.','o','n', 0 };
+static CHAR16 DISK_TRACE_LOG_PATH[] = { '\\','E','F','I','\\','N','O','V','A',
+                                       '\\','d','e','s','k','t','o','p','.','l','o','g', 0 };
 static BOOLEAN trace_files;
-#define BOOTLOADER_VERSION "0.1.7"
+#define BOOTLOADER_VERSION "0.1.8"
 
 /* Draw directly into GOP memory so the firmware's boot picker or text
  * console cannot hide the boot status. The panel uses grayscale pixels,
@@ -1231,26 +1237,31 @@ EFI_STATUS __attribute__((ms_abi)) efi_main(
 
     /* 1. Load the kernel ELF: on an installed disk, maybe an update's
      *    (choose_kernel) ------------------------------------------------- */
-    BOOLEAN live = booted_from_cd() || boot_file_exists(BOOTLOG_PATH);
-    trace_files = live && boot_file_exists(TRACE_FILES_PATH);
+    BOOLEAN desktop_trace = boot_file_exists(DESKTOP_TRACE_PATH);
+    BOOLEAN live = !desktop_trace && (booted_from_cd() || boot_file_exists(BOOTLOG_PATH));
+    trace_files = (live || desktop_trace) && boot_file_exists(TRACE_FILES_PATH);
+    if (desktop_trace) loader_log("Installed desktop diagnostics from USB", EFI_SUCCESS);
     if (trace_files) {
         loader_log("Detailed UEFI diagnostics enabled", EFI_SUCCESS);
         log_firmware();
     }
-    if (!live)
+    if (!live && !desktop_trace)
         boot_menu(ImageHandle, SystemTable, g_boot_device);   /* (Windows beside NovaOS) */
     CHAR16 *kernel_path = KERNEL_PATH;
     UINT64 recovery_flags = 0;
-    int recovery = live ? RECOVERY_NORMAL : recovery_start(ImageHandle, SystemTable, g_boot_device, &recovery_flags);
-    UINT64 update_flags = 0;
+    int recovery = live || desktop_trace ? RECOVERY_NORMAL :
+                   recovery_start(ImageHandle, SystemTable, g_boot_device, &recovery_flags);
+    UINT64 update_flags = desktop_trace ? BOOT_FLAG_DESKTOP_TRACE : 0;
     if (recovery == RECOVERY_PREVIOUS && boot_file_exists(KERNEL_OLD_PATH)) {
         kernel_path = KERNEL_OLD_PATH;                    /* (once: an update's marks wait for the next start) */
         console_printf("Starting the previous version of NovaOS (kernel.old)\r\n");
-    } else if (!live) {
+    } else if (!live && !desktop_trace) {
         recovery_flags &= ~(UINT64)BOOT_FLAG_PREVIOUS;
         update_flags = choose_kernel(&kernel_path);
     }
     update_flags |= recovery_flags;
+    if (!live && !desktop_trace && boot_file_exists(DISK_TRACE_LOG_PATH))
+        update_flags |= BOOT_FLAG_DISK_TRACE;
     if (boot_file_exists(BASIC_GRAPHICS_PATH)) {
         update_flags |= BOOT_FLAG_BASIC_GRAPHICS;
         loader_log("Basic graphics requested by basic.on", EFI_SUCCESS);
@@ -1303,6 +1314,7 @@ EFI_STATUS __attribute__((ms_abi)) efi_main(
         boot_screen_stage("Reading installation copy of kernel");
         boot_screen_progress(0);
         boot_flags |= BOOT_FLAG_LIVE_MEDIA;
+        if (boot_file_exists(INSTALL_DISK_LOG_PATH)) boot_flags |= BOOT_FLAG_INSTALL_DISK_LOG;
         if (booted_from_usb()) {
             boot_flags |= BOOT_FLAG_LIVE_USB;
             console_printf("Booted from a USB stick\r\n");
@@ -1324,7 +1336,7 @@ EFI_STATUS __attribute__((ms_abi)) efi_main(
                            media_kernel_size, media_loader_size);
         }
     }
-    else {
+    else if (!desktop_trace) {
         boot_flags |= ensure_boot_entry();   /* an installed disk */
     }
     boot_screen_stage("Reading firmware tables");

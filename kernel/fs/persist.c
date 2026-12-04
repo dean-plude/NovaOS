@@ -319,10 +319,12 @@ void PersistInit(void)
     int pick = -1;
     for (int i = 0; i < n && pick < 0; i++)
         if (path_eq(cand_label(&c[i]), DATA_LABEL) && (c[i].vol || use_ntfs(c[i].ntfs, c[i].dev))) pick = i;
-    if (pick < 0 && blank) g_vol = format_blank(blank);
-    for (int i = 0; i < n && pick < 0 && !g_vol; i++) {
-        FatEntry e;
-        if (c[i].vol && FatLookupPath(c[i].vol, "\\EFI\\NOVA\\kernel.elf", &e)) pick = i;
+    if (pick < 0 && !SetupUsbDesktopTrace()) {
+        if (blank) g_vol = format_blank(blank);
+        for (int i = 0; i < n && pick < 0 && !g_vol; i++) {
+            FatEntry e;
+            if (c[i].vol && FatLookupPath(c[i].vol, "\\EFI\\NOVA\\kernel.elf", &e)) pick = i;
+        }
     }
     if (pick >= 0 && c[pick].vol) g_vol = c[pick].vol;
     if (pick >= 0) g_lba = c[pick].lba;

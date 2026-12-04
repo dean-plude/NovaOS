@@ -172,6 +172,9 @@ typedef struct {
  * reach the desktop (BOOT_FAILED_STARTS in a row) */
 #define BOOT_FLAG_FAILED_STARTS  (1u << 9)
 #define BOOT_FLAG_BASIC_GRAPHICS (1u << 10) /* start with the kernel's basic compositor */
+#define BOOT_FLAG_DESKTOP_TRACE  (1u << 11) /* run the installed desktop from diagnostic USB media */
+#define BOOT_FLAG_INSTALL_DISK_LOG (1u << 12) /* reserve a boot log on a newly installed disk */
+#define BOOT_FLAG_DISK_TRACE      (1u << 13) /* desktop.log exists on the installed EFI partition */
 #define BOOT_FAILED_STARTS       2
 
 /* Sanity check: kernel entry function signature */

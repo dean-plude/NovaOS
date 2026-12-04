@@ -46,6 +46,20 @@ class CacheTests(unittest.TestCase):
             self.cache.fetch('https://github.com/x/releases/download/1.0.0/b.exe')
         self.assertEqual(self.pauses[3:], [10, 30, 60, 120])
 
+    def test_stalled_downloads_are_dropped_and_share_one_deadline(self):
+        self.mock.side_effect = subprocess.CalledProcessError(28, 'curl')
+        def pause(seconds):
+            self.pauses.append(seconds)
+            self.now += seconds + 700
+        self.cache.sleep = pause
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.cache.fetch('https://downloads.example/stalls.exe')
+        self.assertEqual(self.pauses, [10, 30])
+        args = self.mock.call_args.args[0]
+        self.assertEqual(args[args.index('--speed-limit') + 1], '1024')
+        self.assertIn('--speed-time', args)
+        self.assertLessEqual(int(args[args.index('--max-time') + 1]), 600)
+
     def test_url_identity_includes_host_path_and_query(self):
         urls = ['https://a.example/setup.exe', 'https://b.example/setup.exe',
                 'https://a.example/setup.exe?v=2', 'https://a.example/other/setup.exe']

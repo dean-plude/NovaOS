@@ -45,7 +45,8 @@ enum { CTL_GET_RECT = 1, CTL_SET_RECT, CTL_CAPTURE, CTL_CURSOR, CTL_ACTIVATE, CT
        CTL_HWND_TAG, CTL_SET_HWND, CTL_FOREIGN, CTL_MONITOR, CTL_HEAD_MODE, CTL_SET_HEAD,
        CTL_SET_SYSCURSOR, CTL_SYSCURSOR_IMAGE, CTL_TOUCH, CTL_TABLET, CTL_SET_DPI, CTL_SET_SCALE, CTL_GAMEPAD,
        CTL_SET_CURSOR_POS, CTL_CLIP_CURSOR, CTL_SET_FRAME,
-       CTL_MOVESIZE = 38 /* (37 is d3d9's CTL_ADAPTER) */, CTL_SIZE_LIMITS,
+       CTL_MOVESIZE = 38 /* (37 is d3d9's CTL_ADAPTER) */, CTL_SIZE_LIMITS, CTL_PROGRESS, CTL_TRAY,
+       CTL_THUMB = 43 /* (42 is shell32's CTL_JUMP) */,
        /* windows of different processes (xproc.c; um_gui.c says what each does) */
        CTL_XSEND = 48, CTL_XFETCH, CTL_XREPLY, CTL_XRESULT, CTL_EMBED, CTL_EMBED_INFO, CTL_XBLIT, CTL_SET_BACK, CTL_HOTKEY = 61,
        CTL_FREEZE = 63 /* a suspended app's threads (twinapi.appcore) */ };
@@ -92,6 +93,8 @@ void dlg_dpi_changed(Wnd *w, int ok, int nk);   /* dialog.c: a per-monitor v2 di
 BOOL adjust_window_rect(LPRECT r, DWORD style, BOOL menu, DWORD ex, int k);   /* win.c */
 #define WM_NOVA_DROP 0x03FE                     /* from the desktop: a drop from another program (drop.c) */
 #define WM_NOVA_EMBED 0x03F4                    /* from the desktop: another process embedded the window (wParam: the parent) or let it go (0) */
+#define WM_NOVA_TRAY 0x03F6                     /* from the desktop: a click on a tray icon (wParam: its number, lParam: the mouse message; misc.c) */
+#define WM_NOVA_THUMB 0x03F7                    /* from the desktop: a click on a thumbnail toolbar button (wParam: its id; misc.c) */
 #define WM_NOVA_MOVESIZE 0x03F5                 /* from the desktop: it began moving (wParam 1) or resizing (16 + edges) the window, or ended it (0) */
 #define FRAME_TITLE 32                          /* the desktop's title bar */
 #define FRAME_BORDER 1
@@ -216,6 +219,9 @@ void  pointer_taken(const MSG *m);     /* GetMessage took @m (GetPointerInfo ans
 int   hwnd_foreign(HWND h);           /* another process's handle */
 int   foreign_info(HWND h, INT32 f[11]); /* CTL_FOREIGN: 2 desktop window, 1 other window, 0 none */
 Wnd  *W(HWND h);                    /* NULL (and ERROR_INVALID_WINDOW_HANDLE) if not a window */
+USERAPI DWORD NovaTaskbarProgress(HWND h, DWORD what, DWORD state, DWORD permille);   /* (misc.c) */
+USERAPI BOOL  NovaTaskbarOverlay(HWND h, HICON icon);
+USERAPI DWORD NovaTaskbarThumbs(HWND h, DWORD arg, const void *in);
 Wnd  *W_quiet(HWND h);
 Wnd  *top_of(Wnd *w);               /* the top-level window holding @w */
 WClass *find_class_w(LPCWSTR name, HINSTANCE inst);
@@ -398,6 +404,12 @@ int     embed_origin(Wnd *top, POINT *p, HWND *root); /* where its foreign paren
 void    x_send_queue(DWORD tid, void (*fn)(void *), void *arg);   /* msg.c: run fn in thread tid's message loop */
 int     ensure_kernel_window(Wnd *w);                /* win.c */
 HWND    hotkey_window(UINT32 kid, int id);           /* misc.c: the window RegisterHotKey gave @id */
+void    tray_from_kernel(Wnd *top, const MSG *km);   /* misc.c: a click on a tray icon (WM_NOVA_TRAY) */
+/* NovaTrayIcon's parts to set (shell32's Shell_NotifyIcon) */
+typedef struct { DWORD mask; UINT msg; HICON icon; LPCWSTR tip; DWORD hidden; UINT version;
+                 LPCWSTR info_title, info; DWORD info_flags; } NovaTrayIn;
+USERAPI BOOL NovaTrayIcon(HWND h, DWORD op, UINT id, const NovaTrayIn *in);
+USERAPI BOOL NovaTrayRect(HWND h, UINT id, RECT *r);
 
 /* drop.c */
 void drop_from_kernel(Wnd *top, const MSG *km);

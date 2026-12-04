@@ -15,6 +15,15 @@ int memcmp(const void *a, const void *b, size_t n);
 #define FR_MATCHCASE_  4
 #define ENM_SCROLL_    0x00000004                 /* EN_HSCROLL and EN_VSCROLL */
 #define SPI_GETWHEELSCROLLLINES_ 0x0068
+#define CFE_LINK_ 0x00000020
+#define CFM_LINK_ 0x00000020
+#define ENM_LINK_ 0x04000000
+#define EN_LINK_ 0x070b
+#define EM_GETAUTOURLDETECT_ (WM_USER + 92)
+#define CFE_PROTECTED_ 0x00000010                /* text the user's edits ask the host about first */
+#define CFM_PROTECTED_ 0x00000010
+#define ENM_PROTECTED_ 0x00200000
+#define EN_PROTECTED_  0x0704
 #define DEFAULT_MAX 32767                         /* Rich Edit's text limit until EM_EXLIMITTEXT */
 
 /* a paragraph's indents in twips (XAML text input, part 8): the first
@@ -65,8 +74,8 @@ typedef struct { WCHAR *text; BYTE *fmt; LONG len, anchor, active; int lastalign
  * stops and list */
 typedef struct { DWORD mask, effects; COLORREF color, back; LONG size, offset, spacing; WCHAR face[32]; int align; INDENTS ind; TABS tabs; LISTFMT list; } RUNFMT;
 #define MAXFMT 255
-#define FMT_MASK (CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE | CFM_STRIKEOUT | CFM_COLOR | CFM_SIZE | CFM_FACE | CFM_BACKCOLOR | CFM_SUBSCRIPT | CFM_SMALLCAPS | CFM_ALLCAPS | CFM_HIDDEN | CFM_OFFSET | CFM_SPACING)
-#define FMT_FX (CFE_BOLD | CFE_ITALIC | CFE_UNDERLINE | CFE_STRIKEOUT | CFE_SUBSCRIPT | CFE_SUPERSCRIPT | CFE_SMALLCAPS | CFE_ALLCAPS | CFE_HIDDEN)   /* (the on-or-off effects) */
+#define FMT_MASK (CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE | CFM_STRIKEOUT | CFM_COLOR | CFM_SIZE | CFM_FACE | CFM_BACKCOLOR | CFM_SUBSCRIPT | CFM_SMALLCAPS | CFM_ALLCAPS | CFM_HIDDEN | CFM_OFFSET | CFM_SPACING | CFM_LINK_ | CFM_PROTECTED_)
+#define FMT_FX (CFE_BOLD | CFE_ITALIC | CFE_UNDERLINE | CFE_STRIKEOUT | CFE_SUBSCRIPT | CFE_SUPERSCRIPT | CFE_SMALLCAPS | CFE_ALLCAPS | CFE_HIDDEN | CFE_LINK_ | CFE_PROTECTED_)   /* (the on-or-off effects) */
 /* the properties a CHARFORMAT carries: the highlight only in a CHARFORMAT2's */
 #define CF_MASK(cf) ((cf)->dwMask & FMT_MASK & ((cf)->cbSize >= sizeof(CHARFORMAT2W) ? ~0u : ~(DWORD)(CFM_BACKCOLOR | CFM_SPACING)))
 /* a laid-out line: [start, start+len), drawn @shift right (its indent and
@@ -159,6 +168,16 @@ typedef struct TS {
     LISTFMT lastlist;                             /* the final paragraph's, or (plain text) every paragraph's */
     LONG leadp, leadx;                            /* (layout: the paragraph at leadp's list room, while it is laid out) */
     LONG texth;                                   /* the laid-out text's height, its spacing's with it (part 10) */
+    /* links (EM_AUTOURLDETECT; the Rich Edit window, part 2) */
+    LONG urls;                                    /* EM_AUTOURLDETECT's wParam: 0 off */
+    LONG *links;                                  /* the URLs found in the text: [start, end) pairs */
+    int nlinks, linkcap;
+    /* protected text (CFE_PROTECTED): the message being handled while it
+     * is one of the user's edits (the keys, the clipboard's, EM_REPLACESEL),
+     * which asks the host (EN_PROTECTED) before it changes any */
+    UINT emsg;                                    /* 0: none */
+    WPARAM ewp;
+    LPARAM elp;
 } TS;
 
 #define FROM_IFACE(p) ((TS *)((char *)(p) - __builtin_offsetof(TS, iface)))

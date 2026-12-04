@@ -158,6 +158,7 @@ typedef struct {
     int         ovl_head;           /* the monitor it is on */
     GdiRect     ovl_s;              /* ... and where on its screen (its pixels) */
     UINT8       ovl_stale;          /* pages of the screen still showing an older frame there */
+    struct GuiThumbs *thumbs;       /* its thumbnail toolbar buttons (CTL_THUMB; kmalloc) */
 } GuiWin;
 
 /* The table's slots (used, proc, id), the message queues, the quit flags
@@ -173,6 +174,27 @@ static UINT8 g_keydown[256];        /* keys held (auto-repeat sets lParam bit 30
 
 #define GUI_HOTKEYS 64
 static struct { bool used; UmProcess *proc; UINT32 win; INT32 id; UINT32 mods, vk; } g_hotkey[GUI_HOTKEYS];
+/* Notification-area icons (Shell_NotifyIcon, CTL_TRAY): a program's icon
+ * in the tray, beside the network and the clock, that sends its window
+ * the program's callback message when clicked.  Under DesktopLock: the
+ * desktop draws them and takes their clicks (UmTrayList, UmTrayEvent) */
+#define GUI_TRAY      24
+#define GUI_TRAY_PX   32                 /* (an icon's image: 32 x 32 pixels, 0xAARRGGBB) */
+typedef struct {
+    bool       used;
+    UmProcess *proc;
+    UINT32     win;                      /* the caller's desktop window (hidden ones too) */
+    UINT32     uid;                      /* user32's number for the icon */
+    UINT32     seq;                      /* (the order they came in: left to right) */
+    UINT32     flags;                    /* 1: hidden (NIS_HIDDEN), 2: it has an image */
+    char       tip[128];
+    UINT32    *px;                       /* GUI_TRAY_PX squared (kmalloc) */
+} GuiTray;
+static GuiTray g_tray[GUI_TRAY];
+static UINT32  g_tray_seq;
+/* The balloon (NIF_INFO) to show: one at a time, the newest; slot -1 none */
+static struct { int slot; UINT32 seq, flags; char title[64], text[256]; } g_balloon = { .slot = -1 };
+static UINT32  g_balloon_seq;
 
 static GuiWin *win_of_handle(UmProcess *p, UINT64 h)
 {
@@ -255,6 +277,8 @@ static GuiWin *win_by_id(UINT32 id)             /* any process's; under g_gui_lo
  * ----------------------------------------------------------------------- */
 #define WM_NOVA_EMBED   0x03F4  /* user32's u32.h: the window was embedded (wParam: the parent) or let go (0) */
 #define WM_NOVA_MOVESIZE 0x03F5 /* user32's u32.h: the desktop began moving or resizing the window (wParam: WmMoveSizeOf) or ended it (0) */
+#define WM_NOVA_TRAY    0x03F6  /* user32's u32.h: a click on one of the window's tray icons (CTL_TRAY) */
+#define WM_NOVA_THUMB   0x03F7  /* user32's u32.h: a click on one of the window's thumbnail toolbar buttons (CTL_THUMB) */
 #define EMBED_PENDING   16
 
 /* Embeds asked for before the window had a desktop window: they take
@@ -1009,6 +1033,8 @@ static UINT64 sys_gui_show(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 
 static void overlay_free(GuiWin *g)
 {
+    kfree(g->thumbs);                   /* (and its thumbnail toolbar, which goes with it) */
+    g->thumbs = NULL;
     g->ovl_on = false;
     VgpuOverlayDestroy(g->ovl);
     g->ovl = NULL;
@@ -1288,6 +1314,54 @@ static UINT64 sys_gui_killtimer(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
  *                 if less than the work area's, at that place in it
  *                 (ptMaxSize, ptMaxPosition); 0: no limit of the program's */
 #define CTL_SIZE_LIMITS    39
+/*  40 PROGRESS    the progress bar on the window's dock button (ITaskbarList3's
+ *                 SetProgressState and SetProgressValue): arg bits 24-31 say
+ *                 what to change: 1: the state (bits 0-7: TBPF_NOPROGRESS 0,
+ *                 INDETERMINATE 1, NORMAL 2, ERROR 4, PAUSED 8); 2: the value
+ *                 (bits 8-23: tenths of a percent), which makes no bar or an
+ *                 indeterminate one a normal one, as Windows does; 3: whether
+ *                 the button asks to be looked at (bit 0: FlashWindowEx with
+ *                 FLASHW_TRAY; 0 FLASHW_STOP), until the window is activated
+ *                 (not set on the active window); 4: the overlay icon on
+ *                 the button (SetOverlayIcon: ptr -> 16 x 16 pixels,
+ *                 0xAARRGGBB; NULL: none); 0: no change.  Returns the
+ *                 state | value << 8 | attention << 24 | overlay << 25, or 0 */
+#define CTL_PROGRESS       40
+/*  41 TRAY        arg 0: ptr -> { number, flags (1 hidden, 2 the pixels are
+ *                 an image), 0, 0, tip (128 UTF-16 units), 32 x 32 pixels
+ *                 (0xAARRGGBB, straight alpha) }: the window's icon of that
+ *                 number in the notification area (Shell_NotifyIcon's
+ *                 NIM_ADD and NIM_MODIFY), set or added; arg 1: ptr -> {
+ *                 number }: taken away (NIM_DELETE).  A click on it sends
+ *                 the window WM_NOVA_TRAY (wParam the number, lParam the
+ *                 mouse message, at the icon's middle on the screen).  The
+ *                 window may be hidden; its icons go with it.  arg 2: ptr
+ *                 <-> { number } in, { x, y, width, height } out: where it
+ *                 is on the screen (Shell_NotifyIconGetRect).  arg 3: ptr
+ *                 -> { number, NIIF_* flags, 0, 0, UTF-16 title[64],
+ *                 text[256] }: its balloon (NIF_INFO), over the dock until
+ *                 its time runs out, sending NIN_BALLOON* the same way; no
+ *                 text takes it away.  1: done */
+#define CTL_TRAY           41
+/*  42 JUMP        hwnd 0.  arg 0: ptr -> { count, 0, 0, 0, then count (at
+ *                 most JUMP_TASKS) of { UTF-16 title[48], path[260],
+ *                 arguments[256] } }: the process's jump list tasks
+ *                 (ICustomDestinationList::AddUserTasks and CommitList),
+ *                 which the dock's menu for its windows shows and runs;
+ *                 count 0 takes them away.  1: done.  arg 1: the number it
+ *                 has */
+#define CTL_JUMP           42
+/*  43 THUMB       arg op | count << 8.  op 0: ptr -> count of { id, mask,
+ *                 THBF_* flags, 0, UTF-16 tip[64] }: the window's thumbnail
+ *                 toolbar buttons (ITaskbarList3::ThumbBarAddButtons), at
+ *                 most THUMB_MAX; op 1: the same, changing those buttons
+ *                 (ThumbBarUpdateButtons; mask 4 the tip, 8 the flags).
+ *                 The dock's menu for the window lists those that are not
+ *                 hidden, disabled or for show, and a click on one sends
+ *                 the window WM_NOVA_THUMB (wParam its id).  op 2: the
+ *                 number listed; op 3: click button @count as the menu does.
+ *                 1: done (op 2: the number); 0: no such window */
+#define CTL_THUMB          43
 /* Windows of different processes working together, as one HWND does in
  * every process on Windows (WebView2: its host parents the browser
  * process's window in its own and sizes it; Chromium's GPU process draws
@@ -1566,6 +1640,8 @@ static UmProcess *g_tag_proc[GUI_TAGS];
 static UINT32 g_tag_next = GUI_TAG_MIN;
 
 /* Pen tablets (CTL_TABLET) */
+static UINT8 g_pen_buttons;              /* the mouse buttons a synthetic pen holds down */
+
 static UINT64 tablet_ctl(UmProcess *p, UINT64 op, UINT64 ptr)
 {
     switch (op) {
@@ -1585,7 +1661,19 @@ static UINT64 tablet_ctl(UmProcess *p, UINT64 op, UINT64 ptr)
         return r;
     }
     case 2: TabletDevice(p, 1, TABLET_CAP_TILT | TABLET_CAP_TWIST); return 1;
-    case 3: TabletDevice(p, -1, TABLET_CAP_TILT | TABLET_CAP_TWIST); return 1;
+    case 3: {
+        bool held = g_pen_buttons && TabletOwns(p);
+        TabletDevice(p, -1, TABLET_CAP_TILT | TABLET_CAP_TWIST);
+        if (held) {                   /* (gone while touching: let go where the pointer is) */
+            InputEvent m;
+            memset(&m, 0, sizeof(m));
+            m.type = INPUT_MOUSE;
+            m.from_pen = 1;
+            g_pen_buttons = 0;
+            InputPost(&m);
+        }
+        return 1;
+    }
     case 5: return (UINT64)TabletCaps();
     case 4: {
         INT32 in[8];
@@ -1607,17 +1695,25 @@ static UINT64 tablet_ctl(UmProcess *p, UINT64 op, UINT64 ptr)
             ev.tilt_y = (INT16)(in[6] < -900 ? -900 : in[6] > 900 ? 900 : in[6]);
         }
         if (in[4] & 8) ev.twist = (UINT16)(((in[7] % 3600) + 3600) % 3600);
-        InputPost(&ev);
-        if (in[4] & 1) {                       /* in range: the pointer follows, the tip clicks */
+        /* In range, the pointer follows and the tip clicks.  A pen taken
+         * straight out of range from touching lets go of the buttons it
+         * held first (as the last packet in range: the program hears the
+         * tip come up, then the pen leave), or the desktop would take the
+         * mouse's next click for the release of the pen's */
+        bool in_range = (in[4] & 1) != 0;
+        if (in_range) InputPost(&ev);
+        if (in_range || g_pen_buttons) {
             InputEvent m;
             memset(&m, 0, sizeof(m));
             m.type = INPUT_MOUSE;
             m.absolute = 1;
             m.dx = ev.dx; m.dy = ev.dy;
-            m.buttons = (in[3] & 1 ? MOUSE_LEFT : 0) | (in[3] & 2 ? MOUSE_RIGHT : 0);
+            m.buttons = in_range ? (in[3] & 1 ? MOUSE_LEFT : 0) | (in[3] & 2 ? MOUSE_RIGHT : 0) : 0;
             m.from_pen = 1;
+            g_pen_buttons = m.buttons;
             InputPost(&m);
         }
+        if (!in_range) InputPost(&ev);
         return 1;
     }
     }
@@ -2281,6 +2377,364 @@ static void present_damage(UINT32 id, UINT64 ptr)
     if (x1 > x0 && y1 > y0) WmInvalidateRect(RECT(cr.x + x0, cr.y + y0, x1 - x0, y1 - y0));
 }
 
+/* CTL_TRAY: an icon in the notification area for window @h (its kernel
+ * window, which may be hidden): op 0 sets it (added if new), op 1 takes
+ * it away, op 2 says where it is, op 3 shows its balloon (TrayBalloonIn;
+ * no text: takes it away).  1: done; 0: no such window or icon, or the
+ * tray is full */
+typedef struct {
+    UINT32 uid, flags, reserved[2];
+    UINT16 tip[128];
+    UINT32 px[GUI_TRAY_PX * GUI_TRAY_PX];
+} TrayIn;
+typedef struct {
+    UINT32 uid, flags, reserved[2];     /* flags: NIIF_* */
+    UINT16 title[64];
+    UINT16 text[256];
+} TrayBalloonIn;
+
+static void tray_free(GuiTray *t)
+{
+    if (g_balloon.slot == (int)(t - g_tray)) g_balloon.slot = -1;   /* (its balloon goes with it) */
+    t->used = false;
+    kfree(t->px);
+    t->px = NULL;
+}
+
+/* UTF-16 text @s (at most @max characters) as the desktop's characters,
+ * on one line (a line break in a balloon's text: @keep_nl keeps it) */
+static void tray_text(char *out, int cap, const UINT16 *s, int max, bool keep_nl)
+{
+    int n = 0;
+    for (int i = 0; i < max && s[i] && n < cap - 1; i++) {
+        UINT16 w = s[i];
+        if (w == '\r') continue;
+        if (w == '\n' && keep_nl) { out[n++] = '\n'; continue; }
+        if (w < 0x80) { out[n++] = w == '\n' || w == '\t' ? ' ' : (char)w; continue; }
+        for (const char *f = ascii_fit(w); *f && n < cap - 1; f++) out[n++] = *f;
+    }
+    out[n] = '\0';
+}
+
+static UINT64 tray_ctl(UmProcess *p, UINT64 h, UINT64 op, UINT64 ptr)
+{
+    TrayIn *in = kmalloc(sizeof(TrayIn));
+    if (!in) return 0;
+    UINT64 rv = 0;
+    UINT32 *px = NULL;
+    size_t need = op == 0 ? sizeof(TrayIn) : op == 3 ? sizeof(TrayBalloonIn) : sizeof(UINT32);
+    if (!NT_SUCCESS(CopyFromUser(in, (const void *)(uintptr_t)ptr, need))) { kfree(in); return 0; }
+    if (op == 2) {                                          /* where it is (Shell_NotifyIconGetRect) */
+        INT32 out[4] = { 0, 0, 0, 0 };
+        DesktopLock();
+        for (int i = 0; i < GUI_TRAY && !rv; i++) {
+            GuiTray *e = &g_tray[i];
+            GdiRect r;
+            if (e->used && e->proc == p && e->win == (UINT32)h && e->uid == in->uid && DesktopTrayRect(i, &r)) {
+                out[0] = r.x; out[1] = r.y; out[2] = r.w; out[3] = r.h;
+                rv = 1;
+            }
+        }
+        DesktopUnlock();
+        kfree(in);
+        return rv && NT_SUCCESS(CopyToUser((void *)(uintptr_t)ptr, out, sizeof(out))) ? 1 : 0;
+    }
+    if (op == 0 && (in->flags & 2)) {
+        px = kmalloc(sizeof(in->px));
+        if (!px) { kfree(in); return 0; }
+        memcpy(px, in->px, sizeof(in->px));
+    }
+    char tip[128];
+    tip[0] = '\0';
+    if (op == 0) tray_text(tip, sizeof(tip), in->tip, 127, false);   /* (UTF-16, as user32 gives text) */
+    char btitle[64], btext[256];
+    if (op == 3) {
+        const TrayBalloonIn *b = (const TrayBalloonIn *)in;
+        tray_text(btitle, sizeof(btitle), b->title, 63, false);
+        tray_text(btext, sizeof(btext), b->text, 255, true);
+    }
+    DesktopLock();
+    GuiTray *t = NULL, *free_slot = NULL;
+    for (int i = 0; i < GUI_TRAY; i++) {
+        GuiTray *e = &g_tray[i];
+        if (e->used && !win_lookup(e->proc, e->win)) tray_free(e);   /* (its window is gone) */
+        if (!e->used) { if (!free_slot) free_slot = e; continue; }
+        if (e->proc == p && e->win == (UINT32)h && e->uid == in->uid) t = e;
+    }
+    if (op == 1) {
+        if (t) { tray_free(t); rv = 1; }
+    } else if (op == 3) {
+        if (t && btext[0]) {
+            g_balloon.slot = (int)(t - g_tray);
+            g_balloon.seq = ++g_balloon_seq;
+            g_balloon.flags = ((const TrayBalloonIn *)in)->flags;
+            strncpy(g_balloon.title, btitle, sizeof(g_balloon.title));
+            strncpy(g_balloon.text, btext, sizeof(g_balloon.text));
+            rv = 1;
+        } else if (t) {                                     /* (no text: its balloon goes) */
+            if (g_balloon.slot == (int)(t - g_tray)) g_balloon.slot = -1;
+            rv = 1;
+        }
+    } else if (op == 0 && win_lookup(p, h)) {
+        if (!t && (t = free_slot)) {
+            memset(t, 0, sizeof(*t));
+            t->used = true; t->proc = p; t->win = (UINT32)h; t->uid = in->uid; t->seq = ++g_tray_seq;
+        }
+        if (t) {
+            t->flags = in->flags & 3;
+            strncpy(t->tip, tip, sizeof(t->tip) - 1);
+            t->tip[sizeof(t->tip) - 1] = '\0';
+            if (px) { kfree(t->px); t->px = px; px = NULL; }
+            if (!t->px) t->flags &= ~2u;
+            rv = 1;
+        }
+    }
+    if (rv) WmInvalidate();
+    DesktopUnlock();
+    kfree(px);
+    kfree(in);
+    return rv;
+}
+
+/* The icons to show, left to right (under DesktopLock) */
+int UmTrayList(UmTrayView *out, int max)
+{
+    int n = 0;
+    for (int i = 0; i < GUI_TRAY; i++) {
+        GuiTray *t = &g_tray[i];
+        if (t->used && !win_lookup(t->proc, t->win)) tray_free(t);
+        if (!t->used || (t->flags & 1) || n >= max) continue;
+        int j = n++;
+        while (j > 0 && g_tray[out[j - 1].slot].seq > t->seq) { out[j] = out[j - 1]; j--; }
+        out[j] = (UmTrayView){ i, t->flags & 2 ? t->px : NULL, GUI_TRAY_PX, t->tip };
+    }
+    return n;
+}
+
+/* The balloon to show (under DesktopLock): false if there is none, or its
+ * icon is hidden */
+bool UmTrayBalloon(UmBalloonView *v)
+{
+    int i = g_balloon.slot;
+    if (i < 0 || i >= GUI_TRAY || !g_tray[i].used) return false;
+    if (!win_lookup(g_tray[i].proc, g_tray[i].win)) { tray_free(&g_tray[i]); return false; }
+    if (g_tray[i].flags & 1) return false;
+    *v = (UmBalloonView){ i, g_balloon.seq, g_balloon.flags, g_balloon.title, g_balloon.text,
+                          g_tray[i].flags & 2 ? g_tray[i].px : NULL, GUI_TRAY_PX };
+    return true;
+}
+
+/* Balloon @seq has gone (its time ran out, or it was closed or clicked) */
+void UmTrayBalloonEnd(UINT32 seq)
+{
+    if (g_balloon.slot >= 0 && g_balloon.seq == seq) g_balloon.slot = -1;
+}
+
+/* A click on icon @slot (under DesktopLock): its window gets WM_NOVA_TRAY,
+ * wParam its number, lParam the mouse message (WM_LBUTTONUP, ...), at the
+ * icon's middle (@x, @y, on the screen) */
+void UmTrayEvent(int slot, UINT32 mouse, int x, int y)
+{
+    if (slot < 0 || slot >= GUI_TRAY || !g_tray[slot].used) return;
+    GuiTray *t = &g_tray[slot];
+    GuiWin *g = win_lookup(t->proc, t->win);
+    if (g) enqueue(g, WM_NOVA_TRAY, t->uid, mouse, x, y);
+}
+
+/* Jump lists (CTL_JUMP): each process's tasks, which the dock's menu for
+ * any of its windows lists above the window's own items */
+#define JUMP_TASKS 8
+#define GUI_JUMP   16                    /* processes with a jump list */
+typedef struct {
+    UINT16 title[48];
+    UINT16 path[260];
+    UINT16 args[256];
+} JumpTaskIn;
+typedef struct {
+    UINT32 count, reserved[3];
+    JumpTaskIn t[JUMP_TASKS];
+} JumpIn;
+typedef struct {
+    UmProcess *proc;
+    UINT32     seq;
+    int        n;
+    struct { char title[48], path[260], args[256]; } t[JUMP_TASKS];
+} GuiJump;
+static GuiJump *g_jump[GUI_JUMP];        /* (under DesktopLock) */
+static UINT32   g_jump_seq;
+
+static int jump_slot(UmProcess *p)
+{
+    for (int i = 0; i < GUI_JUMP; i++) if (g_jump[i] && g_jump[i]->proc == p) return i;
+    return -1;
+}
+/* (under DesktopLock) */
+static void jump_free(UmProcess *p)
+{
+    int i = jump_slot(p);
+    if (i >= 0) { kfree(g_jump[i]); g_jump[i] = NULL; }
+}
+
+static UINT64 jump_ctl(UmProcess *p, UINT64 op, UINT64 ptr)
+{
+    if (op == 1) {
+        DesktopLock();
+        int i = jump_slot(p);
+        UINT64 n = i >= 0 ? (UINT64)g_jump[i]->n : 0;
+        DesktopUnlock();
+        return n;
+    }
+    if (op != 0) return 0;
+    UINT32 count;
+    if (!NT_SUCCESS(CopyFromUser(&count, (const void *)(uintptr_t)ptr, sizeof(count)))) return 0;
+    if (count > JUMP_TASKS) count = JUMP_TASKS;
+    JumpIn *in = NULL;
+    GuiJump *j = NULL;
+    if (count) {
+        in = kmalloc(sizeof(JumpIn));
+        j = kmalloc(sizeof(GuiJump));
+        if (!in || !j || !NT_SUCCESS(CopyFromUser(in, (const void *)(uintptr_t)ptr,
+                                                  sizeof(UINT32) * 4 + count * sizeof(JumpTaskIn)))) {
+            kfree(in); kfree(j);
+            return 0;
+        }
+        j->proc = p;
+        j->n = 0;
+        for (UINT32 k = 0; k < count; k++) {
+            int d = j->n;
+            tray_text(j->t[d].path, sizeof(j->t[d].path), in->t[k].path, 260, false);
+            if (!j->t[d].path[0]) continue;                 /* (a task runs a program) */
+            tray_text(j->t[d].title, sizeof(j->t[d].title), in->t[k].title, 48, false);
+            tray_text(j->t[d].args, sizeof(j->t[d].args), in->t[k].args, 256, false);
+            j->n++;
+        }
+        kfree(in);
+        if (!j->n) { kfree(j); j = NULL; }
+    }
+    DesktopLock();
+    jump_free(p);
+    int slot = -1;
+    for (int i = 0; j && i < GUI_JUMP && slot < 0; i++) if (!g_jump[i]) slot = i;
+    if (j && slot < 0) { kfree(j); j = NULL; }             /* (full: none) */
+    if (j) { j->seq = ++g_jump_seq; g_jump[slot] = j; }
+    DesktopUnlock();
+    if (j) kprintf("[UM] %s (PID %u): a jump list of %d task%s\n", p->name, p->pid, j->n, j->n == 1 ? "" : "s");
+    return count && !j ? 0 : 1;
+}
+
+/* The jump list tasks of window @w's process (under DesktopLock; the
+ * strings stay while it is held), at most @max; *@seq changes whenever the
+ * list does */
+int UmJumpTasks(struct WND *w, UmJumpView *out, int max, UINT32 *seq)
+{
+    UmProcess *p = NULL;
+    for (int i = 0; w && i < GUI_MAX_WINDOWS && !p; i++)
+        if (g_win[i].used && g_win[i].wnd == w) p = g_win[i].proc;
+    int s = p ? jump_slot(p) : -1;
+    if (s < 0) return 0;
+    GuiJump *j = g_jump[s];
+    int n = 0;
+    for (; n < j->n && n < max; n++) out[n] = (UmJumpView){ j->t[n].title, j->t[n].path, j->t[n].args };
+    if (seq) *seq = j->seq;
+    return n;
+}
+
+/* Thumbnail toolbar buttons (CTL_THUMB): media players' Previous, Play and
+ * Next under the taskbar button's thumbnail on Windows; the dock lists
+ * them in the window's menu */
+#define THUMB_MAX 7                      /* (Windows' limit) */
+typedef struct {
+    UINT32 id, mask, flags, reserved;
+    UINT16 tip[64];
+} ThumbIn;
+struct GuiThumbs {
+    int n;
+    struct { UINT32 id, flags; char tip[48]; } b[THUMB_MAX];
+};
+#define THBF_SHOWN_NOT 0x19              /* THBF_DISABLED | THBF_HIDDEN | THBF_NONINTERACTIVE */
+
+static int thumbs_listed(const struct GuiThumbs *t)
+{
+    int n = 0;
+    for (int i = 0; t && i < t->n; i++) if (!(t->b[i].flags & THBF_SHOWN_NOT)) n++;
+    return n;
+}
+static void thumb_click(GuiWin *g, UINT32 id)
+{
+    for (int i = 0; g->thumbs && i < g->thumbs->n; i++)
+        if (g->thumbs->b[i].id == id && !(g->thumbs->b[i].flags & THBF_SHOWN_NOT)) {
+            enqueue(g, WM_NOVA_THUMB, id, 0, 0, 0);
+            return;
+        }
+}
+
+static UINT64 thumb_ctl(UmProcess *p, UINT64 h, UINT64 arg, UINT64 ptr)
+{
+    int op = (int)(arg & 255);
+    UINT32 count = (UINT32)(arg >> 8);
+    ThumbIn *in = NULL;
+    if (op == 0 || op == 1) {
+        if (count > THUMB_MAX) count = THUMB_MAX;
+        if (count && (!(in = kmalloc(count * sizeof(ThumbIn))) ||
+                      !NT_SUCCESS(CopyFromUser(in, (const void *)(uintptr_t)ptr, count * sizeof(ThumbIn))))) {
+            kfree(in);
+            return 0;
+        }
+    }
+    UINT64 rv = 0;
+    DesktopLock();
+    GuiWin *g = win_lookup(p, h);
+    if (!g || !g->wnd) goto out;
+    if (op == 2) { rv = (UINT64)thumbs_listed(g->thumbs); goto out; }
+    if (op == 3) { thumb_click(g, count); rv = 1; goto out; }
+    if (op != 0 && op != 1) goto out;
+    if (!g->thumbs && !(g->thumbs = kmalloc(sizeof(struct GuiThumbs)))) goto out;
+    struct GuiThumbs *t = g->thumbs;
+    if (op == 0) t->n = 0;
+    for (UINT32 k = 0; k < count; k++) {
+        int i = 0;
+        while (i < t->n && t->b[i].id != in[k].id) i++;
+        if (i == t->n) {                                    /* a new button */
+            if (op == 1 || t->n == THUMB_MAX) continue;
+            t->n++;
+            t->b[i].id = in[k].id;
+            t->b[i].flags = 0;
+            t->b[i].tip[0] = '\0';
+        }
+        if (op == 0 || (in[k].mask & 8)) t->b[i].flags = in[k].flags;
+        if (op == 0 || (in[k].mask & 4)) tray_text(t->b[i].tip, sizeof(t->b[i].tip), in[k].tip, 64, false);
+    }
+    rv = 1;
+out:
+    DesktopUnlock();
+    kfree(in);
+    return rv;
+}
+
+/* Window @w's thumbnail toolbar buttons to list (under DesktopLock: the
+ * strings stay while it is held), at most @max: their ids and tips */
+int UmThumbButtons(struct WND *w, UINT32 *ids, const char **tips, int max)
+{
+    GuiWin *g = NULL;
+    for (int i = 0; w && i < GUI_MAX_WINDOWS && !g; i++)
+        if (g_win[i].used && g_win[i].wnd == w) g = &g_win[i];
+    int n = 0;
+    for (int i = 0; g && g->thumbs && i < g->thumbs->n && n < max; i++) {
+        if (g->thumbs->b[i].flags & THBF_SHOWN_NOT) continue;
+        ids[n] = g->thumbs->b[i].id;
+        tips[n++] = g->thumbs->b[i].tip;
+    }
+    return n;
+}
+
+/* A click on window @w's thumbnail toolbar button @id (the dock's menu,
+ * under DesktopLock) */
+void UmThumbClick(struct WND *w, UINT32 id)
+{
+    for (int i = 0; w && i < GUI_MAX_WINDOWS; i++)
+        if (g_win[i].used && g_win[i].wnd == w) { thumb_click(&g_win[i], id); return; }
+}
+
 /* CTL_HOTKEY: RegisterHotKey and UnregisterHotKey for window @h */
 static UINT64 hotkey_ctl(UmProcess *p, UINT64 h, UINT64 arg, UINT64 ptr)
 {
@@ -2389,6 +2843,9 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         return NT_SUCCESS(CopyToUser((void *)(uintptr_t)a4, out, sizeof(out))) ? 1 : 0;
     }
     if (a2 == CTL_HOTKEY) return hotkey_ctl(p, a1, a3, a4);
+    if (a2 == CTL_TRAY) return tray_ctl(p, a1, a3, a4);
+    if (a2 == CTL_JUMP) return jump_ctl(p, a3, a4);
+    if (a2 == CTL_THUMB) return thumb_ctl(p, a1, a3, a4);
     if (a2 == CTL_FREEZE) {
         UINT64 r = 0;
         DesktopLock();
@@ -2555,6 +3012,11 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     }
     UINT64 rv = 0;
     INT32 in[8] = { 0 };
+    UINT32 *badge = NULL;                               /* (CTL_PROGRESS's overlay icon) */
+    if (a2 == CTL_PROGRESS && ((a3 >> 24) & 255) == 4 && a4) {
+        if (!(badge = kmalloc(16 * 16 * sizeof(UINT32)))) return 0;
+        if (!NT_SUCCESS(CopyFromUser(badge, (const void *)(uintptr_t)a4, 16 * 16 * sizeof(UINT32)))) { kfree(badge); return 0; }
+    }
     if ((a2 == CTL_SET_RECT || a2 == CTL_SIZE_LIMITS) &&
         !NT_SUCCESS(CopyFromUser(in, (const void *)(uintptr_t)a4, a2 == CTL_SIZE_LIMITS ? 8 * sizeof(INT32) : 4 * sizeof(INT32))))
         return 0;
@@ -2642,6 +3104,35 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
             w->maxz_x = in[6]; w->maxz_y = in[7];
             rv = 1;
             break;
+        case CTL_PROGRESS: {
+            int op = (int)(a3 >> 24) & 255;
+            UINT8 st = w->progress_state;
+            UINT16 pm = w->progress;
+            if (op == 1) {
+                UINT32 v = (UINT32)a3 & 255;
+                st = v == 1 || v == 2 || v == 4 || v == 8 ? (UINT8)v : 0;
+            } else if (op == 2) {
+                UINT32 v = ((UINT32)a3 >> 8) & 0xFFFF;
+                pm = (UINT16)(v > 1000 ? 1000 : v);
+                if (st == 0 || st == 1) st = 2;
+            }
+            bool att = w->attention;
+            if (op == 3) att = (a3 & 1) && w != WmActiveWindow();
+            bool seen = st != w->progress_state || pm / 16 != w->progress / 16 ||   /* (a pixel or two of the bar) */
+                        att != w->attention || op == 4;
+            w->progress_state = st;
+            w->progress = pm;
+            w->attention = att;
+            if (op == 4) {
+                w->badge = badge != NULL;
+                if (badge) memcpy(w->badge_px, badge, sizeof(w->badge_px));
+            }
+            if (seen) WmInvalidate();
+            rv = (UINT64)(w->progress_state | (UINT32)w->progress << 8 | (UINT32)w->attention << 24 | (UINT32)w->badge << 25);
+            DesktopUnlock();
+            kfree(badge);
+            return rv;
+        }
         case CTL_SET_FRAME: {
             if (w->popup) break;
             if (g->host) {                      /* embedded: frameless now; the frame comes back when it is let go */
@@ -2681,6 +3172,7 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         WmInvalidate();
     }
     DesktopUnlock();
+    kfree(badge);
     return rv;
 }
 
@@ -2748,6 +3240,10 @@ void um_gui_process_gone(UmProcess *p)
     for (int i = 0; i < GUI_HOTKEYS; i++) if (g_hotkey[i].proc == p) g_hotkey[i].used = false;
     for (int i = GUI_TAG_MIN; i < GUI_TAGS; i++) if (g_tag_proc[i] == p) g_tag_proc[i] = NULL;
     spin_unlock_irqrestore(&g_gui_lock, ts);
+    for (int i = 0; i < GUI_TRAY; i++) if (g_tray[i].used && g_tray[i].proc == p) tray_free(&g_tray[i]);   /* its tray icons */
+    DesktopLock();
+    jump_free(p);                             /* its jump list */
+    DesktopUnlock();
     WmInvalidate();
     TabletOwnerGone(p);                       /* its synthetic pens */
     if (p->cursor) {                          /* no window shows its pointer now */

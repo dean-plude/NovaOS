@@ -18021,6 +18021,106 @@ pair half-installed, and apt's two retries could not repair that.
 - Changing `install.sh` also changes every profile's cache key, so the
   next run of each job fills its cache afresh.
 
+## Dock buttons that ask to be looked at
+
+Programs ask for the user's attention with `FlashWindow` and
+`FlashWindowEx`: a chat program when a message comes in, a download or
+an installer that finishes behind other windows, a game that needs an
+answer.  On Windows the taskbar button flashes and then stays orange
+until the window is activated.  user32 answered both calls and showed
+nothing.
+
+- **`FlashWindowEx`** with `FLASHW_TRAY` (or `FLASHW_ALL`) lights the
+  window's dock button orange; `FLASHW_STOP` takes it off, and
+  activating the window answers it, as on Windows.  The active window is
+  never lit, so `FLASHW_TIMERNOFG` on a window already in front does
+  nothing.  `FlashWindow(hwnd, TRUE)` does the same as `FLASHW_TRAY`.
+  Both return whether the window was the active one.  The caption does
+  not flash.
+- The state goes to the desktop through `NtNovaGuiCtl`'s `CTL_PROGRESS`
+  (op 3, beside the progress bar), and the dock draws it behind the icon.
+
+`comtest` (core self-tests, 64- and 32-bit) lights a window behind
+another, stops it, lights it again, activates it and checks that the
+button is answered, and that the active window is never lit.
+
+[Tray icons on the dock](2026-12-03-tray-icons.md) came next.
+
+## Overlay icons on the dock
+
+Beside a progress bar, Windows lets a program put a small status icon
+over its taskbar button (`ITaskbarList3::SetOverlayIcon`): a chat
+program's unread count or away state, a mail program's new mail, a build
+tool's red cross.  shell32 answered the call and
+showed nothing.
+
+- **The overlay icon** shows over the bottom right of the window's dock
+  icon, 18 points across, drawn from the program's icon at 16 x 16 (its
+  image nearest that size).  `SetOverlayIcon` with no icon takes it
+  away, and it goes with the window.
+- It goes to the desktop through `NtNovaGuiCtl`'s `CTL_PROGRESS` (op 4,
+  beside the progress bar and the attention state), which reads back
+  whether the button has one.
+
+`comtest` (core self-tests, 64- and 32-bit) puts an overlay icon on a
+window's button and takes it away.
+
+[Jump lists](2026-12-03-jump-lists.md) came next.
+
+## Progress on the dock
+
+Programs show how far a long job has got on their taskbar button
+(`ITaskbarList3`: ShareX while it uploads, file copies, downloads,
+installers).  shell32's TaskbarList class answered every call and showed
+nothing; the dock now draws it.
+
+- **`SetProgressValue` and `SetProgressState`** pass the window's state
+  (`TBPF_NOPROGRESS`, `INDETERMINATE`, `NORMAL`, `ERROR`, `PAUSED`) and
+  how far it has got, in tenths of a percent, to the desktop through
+  user32 (`NovaTaskbarProgress`, `NtNovaGuiCtl`'s `CTL_PROGRESS`).  As on
+  Windows, a value makes no bar or an indeterminate one a normal one, and
+  a state keeps the value.  Sizes past 4 GB are scaled before dividing,
+  so 32-bit programs and files of any size work alike.
+- **The dock** draws a bar under the window's icon in place of the
+  running indicator: green, yellow when paused, red after an error, and
+  a short segment in the middle while indeterminate.  The desktop redraws
+  only when the bar would change by a pixel or more.
+
+`comtest` (core self-tests, 64- and 32-bit) sets each state and value on
+a window and reads them back, including a 12 GB job and a value past the
+end.  Overlay icons and thumbnail buttons still change nothing.
+
+[Dock buttons that ask to be looked at](2026-12-03-dock-attention.md) came next.
+
+## Jump lists
+
+A Windows program can give its taskbar button a jump list: tasks such as
+"New window" or "New private window", and lists of recent or pinned
+files (`ICustomDestinationList`, filled with shortcuts in an
+`EnumerableObjectCollection`).  WPF builds one at start for any program
+that declares a `JumpList`, as do the Windows API Code Pack, Qt's
+`QWinJumpList`, Electron's `app.setUserTasks` and Chromium.  NovaOS had
+none of these classes, so a program building one got an error back
+("Class not registered") instead of a list.
+
+- **shell32 has the classes** `DestinationList`,
+  `EnumerableObjectCollection`, `ApplicationDestinations` and
+  `ApplicationDocumentLists`, registered in the registry as on Windows.
+- **The tasks show on the dock.**  At `CommitList` the tasks (each a
+  shortcut: a program, its arguments, and its `System.Title`) go to the
+  desktop through `NtNovaGuiCtl`'s new `CTL_JUMP`.  Right-clicking one of
+  the program's windows on the dock lists them above the window's own
+  items, and picking one runs that program with those arguments.
+  Separators are left out, and at most eight tasks are kept.
+- Categories of recent or frequent files are accepted and not shown, and
+  the lists of recent documents read back empty.
+
+`comtest` (core self-tests, 64- and 32-bit) builds a list of tasks with a
+separator, checks that the dock has its two tasks, and takes them away
+with `DeleteList`.
+
+[Thumbnail toolbar buttons](2026-12-03-thumbnail-buttons.md) came next.
+
 ## Maximizing keeps to the program's largest size
 
 A compatibility fix, after [resize limits](2026-12-03-resize-limits.md): a
@@ -18149,6 +18249,93 @@ own left border.  Not done: a program's least size below the desktop's
 360 x 220 is not honoured (the desktop's stays), and maximizing does not
 yet keep to `ptMaxSize`.
 
+## Links in rich text
+
+Second part of the Rich Edit window, after
+[drawing it with the text services](2026-12-03-rich-edit-window.md).
+Installers' licence pages, chat and log windows and help panes show web
+addresses as links the user can click, either because the program turned
+on automatic URL detection or because its RTF has a `HYPERLINK` field.
+
+- **Automatic URL detection** (`EM_AUTOURLDETECT`, `EM_GETAUTOURLDETECT`):
+  text that starts a word with `http://`, `https://`, `ftp://`, `mailto:`,
+  `file:`, `news:`, `telnet:` or `www.` is a link up to the next space; a
+  trailing full stop, comma, colon, semicolon, quote, `!` or `?` is left
+  out, and so is a closing bracket the link did not open.  The links are
+  found again whenever the text is laid out.
+- **`HYPERLINK` fields**: the RTF reader keeps a field instruction's first
+  word, and a `HYPERLINK` field's result is read with `CFE_LINK`, which
+  `EM_SETCHARFORMAT` and `EM_GETCHARFORMAT` now carry too.
+- **How a link looks and acts**: underlined in the link colour (the
+  system's hot-track colour), the hand cursor over it, and `EN_LINK`
+  (`ENLINK`: the mouse message and the link's character range) to the host
+  for the mouse's messages and `WM_SETCURSOR` over it when the event mask
+  has `ENM_LINK`.  A parent that answers nonzero keeps the message from the
+  text, as Windows' Rich Edit does, so a click opens the link without
+  moving the caret.
+
+`setuptest` (core self-tests, 64- and 32-bit) finds a URL typed in a Rich
+Edit window, its full stop left out, gets `EN_LINK` for a click on it and
+none for a click beside it, checks that the parent's answer kept the click
+from the text, reads a `HYPERLINK` field as a link, and finds the link
+colour in what the window drew.  Opening a link is the program's: it calls
+`ShellExecute` on the text in `EN_LINK`'s range.
+
+[Protected text](2026-12-03-rich-edit-protected.md) came next.
+
+## Protected text in Rich Edit
+
+Third part of the Rich Edit window, after
+[links](2026-12-03-rich-edit-links.md).  Programs mark parts of a rich
+text box that the user should not change: the prompt in a console-like
+log window, the fixed parts of a form letter or a template.  Delphi's
+`TRichEdit` does it with `SelAttributes.Protected` and its
+`OnProtectChange` event, which refuses the change unless the program
+allows it.
+
+- **`CFE_PROTECTED`** is a character effect like the others:
+  `EM_SETCHARFORMAT` and `EM_GETCHARFORMAT` carry it, the Text Object
+  Model's `ITextFont::GetProtected` and `SetProtected` read and set it, and
+  RTF's `\protect` is read and written.
+- **`EN_PROTECTED`**: when the event mask has `ENM_PROTECTED`, one of the
+  user's edits (typing, Backspace and Delete, cut, paste, clear, and
+  `EM_REPLACESEL`) that would change protected text, or type inside it, is
+  first sent to the host as `EN_PROTECTED` (`ENPROTECTED`: the message and
+  the range it would change).  A nonzero answer keeps the edit from
+  happening; zero lets it go ahead.  The program's own `WM_SETTEXT`,
+  `EM_STREAMIN` and Text Object Model edits are not asked about, as in
+  Windows' Rich Edit.
+
+`setuptest` (core self-tests, 64- and 32-bit) reads `\protect` text,
+finds `CFE_PROTECTED` on it, gets `EN_PROTECTED` for a key typed inside
+it and for `EM_REPLACESEL` over it with the range and message, and checks
+that the parent's nonzero answer refuses both, that typing beside it asks
+nothing, and that an answer of zero lets the change through.
+
+[Tables' rows](2026-12-03-rich-edit-table-rows.md) came next.
+
+## Tables in RTF line up
+
+Fourth part of the Rich Edit window, after
+[protected text](2026-12-03-rich-edit-protected.md).  Licence agreements
+and readme files written in Word often have a table: a list of
+components and their licences, or of files and versions.  The RTF reader
+made each cell a tab and each row a paragraph, so a table's columns
+wandered with the default tab stops.
+
+- **A row's tab stops**: the reader keeps the row's cell edges (`\cellx`)
+  and the room inside them (`\trgaph`) from `\trowd`, and the paragraph a
+  row makes (`\row`) gets a tab stop where each cell after the first
+  starts, so every row's cells start in the same place.
+- **No tab after the last cell**: the tab the last `\cell` made before
+  `\row` is dropped, so the row's text ends with its last cell.
+- **Nested tables** (`\nestcell`, `\nestrow`) read as cells and rows too.
+
+This is not yet Rich Edit's own table: there are no borders, and a cell
+wider than its column pushes the rest of the row along.  `setuptest`
+(core self-tests, 64- and 32-bit) reads a two-row table and checks the
+first row's text and the second row's tab stops.
+
 ## The Rich Edit window drawn by the text services
 
 Compatibility work for programs that show rich text in a window:
@@ -18193,8 +18380,92 @@ parent: the font `WM_SETFONT` gave it, its scroll bar shown for sixty
 lines and hidden for one, `EM_SETSCROLLPOS` and `WM_VSCROLL` moving the
 view and the bar with it, its text drawn into `WM_PAINT`'s DC, typing,
 `EN_CHANGE` and `EN_SELCHANGE` reaching the parent, and `EM_SETREADONLY`.
-Links (`EN_LINK`, automatic URL detection), printing (`EM_FORMATRANGE`),
-zoom and embedded objects are not in yet.
+Printing (`EM_FORMATRANGE`), zoom and embedded objects are not in yet;
+links came [next](2026-12-03-rich-edit-links.md).
+
+## Thumbnail toolbar buttons
+
+On Windows a program can put up to seven buttons under its taskbar
+button's thumbnail (`ITaskbarList3::ThumbBarAddButtons`): a media
+player's Previous, Play and Next, a chat program's mute.  shell32
+answered the calls and kept nothing.
+
+- **The dock's menu lists them.**  Right-clicking the window on the dock
+  shows its buttons, by their tips, above its jump list tasks and its own
+  items; picking one sends the window `WM_COMMAND` with `THBN_CLICKED`,
+  as a click under the thumbnail does on Windows.  Buttons that are
+  hidden, disabled or only for show are left out, and
+  `ThumbBarUpdateButtons` changes a button's tip or state.  Their
+  pictures are not shown.
+- They go to the desktop through `NtNovaGuiCtl`'s new `CTL_THUMB` and
+  reach the window as `WM_NOVA_THUMB`, which user32 turns into the
+  command.
+
+`comtest` (core self-tests, 64- and 32-bit) adds three buttons (one
+hidden), disables one, and clicks one as the menu does.
+
+## Balloon notifications from the tray
+
+A program with a tray icon tells the user something with a balloon over
+it (`Shell_NotifyIcon` with `NIF_INFO`): a download finished, a backup
+failed, a program still running after its window was closed.  Older
+programs and many .NET ones (`NotifyIcon.ShowBalloonTip`) do this rather
+than send Windows' newer toasts.  The tray icons came without them.
+
+- **The balloon** shows over the dock's tray, at the right: its title in
+  bold over up to four lines of text, with a blue, amber or red mark for
+  `NIIF_INFO`, `NIIF_WARNING` and `NIIF_ERROR`, or the program's tray icon
+  for `NIIF_USER`.  One shows at a time, the newest; a balloon with no
+  text takes the program's away.
+- **It goes** after six seconds, not counting while the pointer is on it
+  or while something covers the dock (a full-screen window, Start, the
+  sign-in screen), or when it is clicked or closed.
+- **The program hears** `NIN_BALLOONSHOW` when it shows,
+  `NIN_BALLOONUSERCLICK` when it is clicked and `NIN_BALLOONTIMEOUT` when
+  it runs out or is closed, as its callback message, as on Windows.
+- The balloon's own icon (`hBalloonIcon`), its sound and `NIIF_LARGE_ICON`
+  are not used.
+
+`traytest` (core self-tests, 64- and 32-bit) shows a balloon, clicks it
+with the PS/2 mouse, and leaves a second one to run out.
+
+[Overlay icons on the dock](2026-12-03-dock-overlay-icons.md) came next.
+
+## Tray icons on the dock
+
+Many Windows programs keep running in the notification area beside the
+clock: chat and sync clients, download managers, screenshot tools such
+as ShareX, launchers that stay behind when their window is closed.  They
+put their icon there with `Shell_NotifyIcon`, and a click on it brings
+the program back or opens its menu.  shell32 answered the call and showed
+nothing, so a program closed to the tray could not be reached again.
+
+- **`Shell_NotifyIcon`** (`W` and `A`, every size of `NOTIFYICONDATA`
+  from the first one on) adds, changes and removes an icon: its picture,
+  its tip, hidden or shown, and its callback message.  NovaOS draws the
+  icons at the right of the dock, before the network and the clock, in
+  the order they were added, with the tip on hover.  An icon goes away
+  with its window.
+- **A click** on an icon reaches the program as its callback message, as
+  on Windows: the mouse message in `lParam` and the id in `wParam`, or,
+  after `NIM_SETVERSION` 4, the message and id in `lParam` and the
+  pointer in `wParam`, with `NIN_SELECT` after a left click and
+  `WM_CONTEXTMENU` after a right one.  A double click and the pointer
+  passing over the icon are sent too.
+- **`Shell_NotifyIconGetRect`** gives the icon's place on the screen, by
+  window and id or by the GUID it was added with (`NIF_GUID`), so a
+  program can open its menu or window beside it.
+- The icons go to the desktop through a new `NtNovaGuiCtl` control
+  (`CTL_TRAY`), each as a 32 x 32 picture that user32 takes from the
+  program's icon; clicks come back to user32 as a kernel message
+  (`WM_NOVA_TRAY`) on the window's hidden kernel twin.
+- Balloon notifications (`NIF_INFO`) were accepted and not shown.
+
+`traytest` (core self-tests, 64- and 32-bit) adds, changes and removes
+icons, finds one by id and by GUID, and clicks and right-clicks one with
+the PS/2 mouse.
+
+[Balloon notifications from the tray](2026-12-03-tray-balloons.md) came next.
 
 ## Windows no bigger than the screen allows
 

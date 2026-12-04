@@ -1,6 +1,7 @@
 /* comtest.exe — COM and OLE Automation: activation through the registry, IDispatch, BSTR, VARIANT, SAFEARRAY */
 #include <windows.h>
 #include <oleauto.h>
+#include <winternl.h>
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
@@ -55,6 +56,7 @@ typedef HRESULT (STDMETHODCALLTYPE *Tb1)(void *, ULONG_PTR);
 typedef HRESULT (STDMETHODCALLTYPE *Tb2)(void *, ULONG_PTR, ULONG_PTR);
 typedef HRESULT (STDMETHODCALLTYPE *Tb3)(void *, ULONG_PTR, ULONG_PTR, ULONG_PTR);
 typedef HRESULT (STDMETHODCALLTYPE *TbProgress)(void *, HWND, ULONGLONG, ULONGLONG);
+__declspec(dllimport) DWORD WINAPI NovaTaskbarProgress(HWND h, DWORD what, DWORD state, DWORD permille);
 static ULONG_PTR stack_now(void)
 {
 #ifdef _M_IX86
@@ -64,6 +66,14 @@ static ULONG_PTR stack_now(void)
 #else
     return 0;
 #endif
+}
+__declspec(dllimport) DWORD WINAPI NovaTaskbarThumbs(HWND h, DWORD arg, const void *in);
+static WNDPROC g_thumb_proc;
+static WPARAM g_thumb_cmd;
+static LRESULT CALLBACK thumb_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
+{
+    if (m == WM_COMMAND && !g_thumb_cmd) g_thumb_cmd = wp;
+    return CallWindowProcW(g_thumb_proc, h, m, wp, lp);
 }
 static void taskbar_tests(void)
 {
@@ -87,7 +97,167 @@ static void taskbar_tests(void)
         if (hr != S_OK || stack_now() != before) { ok = 0; printf("TaskbarList method %d: %08lx\n", 3 + i, (unsigned long)hr); }
     }
     CHECK("TaskbarList methods (and their stack)", ok);
+
+    /* the dock shows a window's progress: the state and value read back */
+    HWND w = CreateWindowExW(0, L"STATIC", L"comtest progress", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 40, 40, 300, 200, 0, 0, 0, 0);
+    CHECK("window for the progress bar", w != 0);
+    if (w) {
+        typedef HRESULT (STDMETHODCALLTYPE *TbState)(void *, HWND, ULONG_PTR);
+        TbProgress value = (TbProgress)vt[9];
+        TbState state = (TbState)vt[10];
+        CHECK("SetProgressState(indeterminate)", state(tb, w, 1) == S_OK && NovaTaskbarProgress(w, 0, 0, 0) == 1);
+        CHECK("SetProgressValue makes it normal", value(tb, w, 30, 100) == S_OK &&
+              NovaTaskbarProgress(w, 0, 0, 0) == (2 | 300 << 8));
+        CHECK("SetProgressState(paused) keeps the value", state(tb, w, 8) == S_OK &&
+              NovaTaskbarProgress(w, 0, 0, 0) == (8 | 300 << 8));
+        CHECK("SetProgressValue of a big file", value(tb, w, 3000000000ULL, 12000000000ULL) == S_OK &&
+              NovaTaskbarProgress(w, 0, 0, 0) == (8 | 250 << 8));
+        CHECK("SetProgressValue past the end", value(tb, w, 7, 5) == S_OK && NovaTaskbarProgress(w, 0, 0, 0) >> 8 == 1000);
+        CHECK("SetProgressState(none) takes the bar away", state(tb, w, 0) == S_OK && (NovaTaskbarProgress(w, 0, 0, 0) & 255) == 0);
+        typedef HRESULT (STDMETHODCALLTYPE *TbOverlay)(void *, HWND, HICON, LPCWSTR);
+        TbOverlay overlay = (TbOverlay)vt[18];
+        CHECK("SetOverlayIcon puts an icon on the dock button", overlay(tb, w, LoadIconW(0, (LPCWSTR)IDI_WARNING), L"Warning") == S_OK &&
+              (NovaTaskbarProgress(w, 0, 0, 0) >> 25 & 1) == 1);
+        CHECK("SetOverlayIcon(NULL) takes it away", overlay(tb, w, 0, 0) == S_OK && (NovaTaskbarProgress(w, 0, 0, 0) >> 25 & 1) == 0);
+
+        /* thumbnail toolbar buttons: listed in the dock's menu, and a
+         * click on one is the window's WM_COMMAND with THBN_CLICKED */
+        typedef struct { DWORD mask; UINT id; UINT bitmap; HICON icon; WCHAR tip[260]; DWORD flags; } ThumbBtn;
+        typedef HRESULT (STDMETHODCALLTYPE *TbThumbs)(void *, HWND, UINT, ThumbBtn *);
+        static ThumbBtn btn[3] = {
+            { 4 | 8, 10, 0, 0, L"Previous", 0 }, { 4 | 8, 11, 0, 0, L"Play", 0 }, { 4 | 8, 12, 0, 0, L"Hidden", 8 },
+        };
+        CHECK("ThumbBarAddButtons lists the buttons shown", ((TbThumbs)vt[15])(tb, w, 3, btn) == S_OK && NovaTaskbarThumbs(w, 2, 0) == 2);
+        ThumbBtn up = { 8, 11, 0, 0, L"", 1 };                  /* THB_FLAGS: THBF_DISABLED */
+        CHECK("ThumbBarUpdateButtons disables one", ((TbThumbs)vt[16])(tb, w, 1, &up) == S_OK && NovaTaskbarThumbs(w, 2, 0) == 1);
+        g_thumb_cmd = 0;
+        g_thumb_proc = (WNDPROC)SetWindowLongPtrW(w, GWLP_WNDPROC, (LONG_PTR)thumb_proc);
+        NovaTaskbarThumbs(w, 3 | 11 << 8, 0);                    /* (the disabled one: nothing) */
+        NovaTaskbarThumbs(w, 3 | 10 << 8, 0);
+        for (int i = 0; i < 200 && !g_thumb_cmd; i++) {
+            MSG m;
+            while (PeekMessageW(&m, 0, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+            if (!g_thumb_cmd) Sleep(10);
+        }
+        CHECK("a click on a thumbnail button is WM_COMMAND with THBN_CLICKED", g_thumb_cmd == MAKEWPARAM(10, 0x1800));
+        SetWindowLongPtrW(w, GWLP_WNDPROC, (LONG_PTR)g_thumb_proc);
+
+        /* FlashWindowEx: the dock button of a window behind another asks
+         * to be looked at until the window is activated */
+        HWND w2 = CreateWindowExW(0, L"STATIC", L"comtest front", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 80, 80, 300, 200, 0, 0, 0, 0);
+        if (w2) {
+            SetForegroundWindow(w2);
+            FLASHWINFO fi = { sizeof(fi), w, FLASHW_ALL | FLASHW_TIMERNOFG, 0, 0 };
+            CHECK("FlashWindowEx on a window behind another", !FlashWindowEx(&fi) && NovaTaskbarProgress(w, 0, 0, 0) >> 24 == 1);
+            fi.dwFlags = FLASHW_STOP;
+            CHECK("FlashWindowEx(FLASHW_STOP) takes it off", FlashWindowEx(&fi) == FALSE && NovaTaskbarProgress(w, 0, 0, 0) >> 24 == 0);
+            CHECK("FlashWindow asks again", FlashWindow(w, TRUE) == FALSE && NovaTaskbarProgress(w, 0, 0, 0) >> 24 == 1);
+            SetForegroundWindow(w);
+            CHECK("activating the window answers it", NovaTaskbarProgress(w, 0, 0, 0) >> 24 == 0);
+            CHECK("the active window is not flashed", FlashWindow(w, TRUE) == TRUE && NovaTaskbarProgress(w, 0, 0, 0) >> 24 == 0);
+            DestroyWindow(w2);
+        }
+        DestroyWindow(w);
+    }
     ((RelFn)vt[2])(tb);
+}
+
+/* ---- jump lists: shell32's DestinationList and EnumerableObjectCollection
+ * (WPF programs with a JumpList stop at start without them); the tasks
+ * reach the kernel, whose dock menu lists them ---- */
+DEFINE_GUID(CLSID_DestinationList_T, 0x77F10CF0, 0x3DB5, 0x4966, 0xB5, 0x20, 0xB7, 0xC5, 0x4F, 0xD3, 0x5E, 0xD6);
+DEFINE_GUID(IID_ICustomDestinationList_T, 0x6332DEBF, 0x87B5, 0x4670, 0x90, 0xC0, 0x5E, 0x57, 0xB4, 0x08, 0xA4, 0x9E);
+DEFINE_GUID(CLSID_EnumerableObjectCollection_T, 0x2D3468C1, 0x36A7, 0x43B6, 0xAC, 0x24, 0xD3, 0xF0, 0x2F, 0xD9, 0x60, 0x7A);
+DEFINE_GUID(IID_IObjectCollection_T, 0x5632B1A4, 0xE38A, 0x400A, 0x92, 0x8A, 0xD4, 0xCD, 0x63, 0x23, 0x02, 0x95);
+DEFINE_GUID(IID_IObjectArray_T, 0x92CA9DCD, 0x5622, 0x4BBA, 0xA8, 0x05, 0x5E, 0x9F, 0x54, 0x1B, 0xD8, 0xC9);
+DEFINE_GUID(CLSID_ApplicationDocumentLists_T, 0x86BEC222, 0x30F2, 0x47E0, 0x9F, 0x25, 0x60, 0xD1, 0x1C, 0xD7, 0x5C, 0x28);
+DEFINE_GUID(IID_IApplicationDocumentLists_T, 0x3C594F9F, 0x9F30, 0x47A1, 0x97, 0x9A, 0xC9, 0xE8, 0x3D, 0x3D, 0x0A, 0x06);
+DEFINE_GUID(IID_IPropertyStore_T, 0x886D8EEB, 0x8CF2, 0x4446, 0x8D, 0x02, 0xCD, 0xBA, 0x1D, 0xBD, 0xCF, 0x99);
+typedef struct { GUID fmtid; DWORD pid; } PKey;
+typedef struct { WORD vt, r1, r2, r3; ULONG_PTR v, v2; } PVar;
+static const PKey PK_Title = { { 0xF29F85E0, 0x4FF9, 0x1068, { 0xAB, 0x91, 0x08, 0x00, 0x2B, 0x27, 0xB3, 0xD9 } }, 2 };
+static const PKey PK_Separator = { { 0x9F4C2855, 0x9F79, 0x4B39, { 0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3 } }, 6 };
+typedef HRESULT (STDMETHODCALLTYPE *SetValFn)(void *, const PKey *, const PVar *);
+typedef HRESULT (STDMETHODCALLTYPE *CountFn)(void *, UINT *);
+typedef HRESULT (STDMETHODCALLTYPE *AtFn)(void *, UINT, REFIID, void **);
+typedef HRESULT (STDMETHODCALLTYPE *ObjFn)(void *, void *);
+typedef HRESULT (STDMETHODCALLTYPE *IdxFn)(void *, UINT);
+typedef HRESULT (STDMETHODCALLTYPE *BeginFn)(void *, UINT *, REFIID, void **);
+typedef HRESULT (STDMETHODCALLTYPE *CatFn)(void *, LPCWSTR, void *);
+typedef HRESULT (STDMETHODCALLTYPE *KnownFn)(void *, int);
+typedef HRESULT (STDMETHODCALLTYPE *GetListFn)(void *, int, UINT, REFIID, void **);
+enum { OA_COUNT = 3, OA_AT, OC_ADD, OC_ADDFROM, OC_REMOVEAT, OC_CLEAR,
+       DL_SETAPPID = 3, DL_BEGIN, DL_APPENDCAT, DL_APPENDKNOWN, DL_ADDTASKS, DL_COMMIT, DL_REMOVED, DL_DELETE, DL_ABORT };
+
+/* a task: a shortcut to this program, @title as its System.Title (NULL: a
+ * separator) */
+static void *jump_task(const WCHAR *title, const WCHAR *args)
+{
+    void *sl = 0, *ps = 0;
+    if (CoCreateInstance(&CLSID_ShellLink_T, 0, CLSCTX_INPROC_SERVER, &IID_IShellLinkW_T, &sl) != S_OK) return 0;
+    WCHAR exe[MAX_PATH];
+    GetModuleFileNameW(0, exe, MAX_PATH);
+    ((SetStrFn)VT(sl)[SL_SETPATH])(sl, exe);
+    ((SetStrFn)VT(sl)[SL_SETARGS])(sl, args);
+    if (((QiFn)VT(sl)[0])(sl, &IID_IPropertyStore_T, &ps) == S_OK && ps) {
+        PVar v = { 0 };
+        if (title) { v.vt = 31; v.v = (ULONG_PTR)title; ((SetValFn)VT(ps)[6])(ps, &PK_Title, &v); }
+        else { v.vt = 11; v.v = (USHORT)0xFFFF; ((SetValFn)VT(ps)[6])(ps, &PK_Separator, &v); }
+        ((RelFn)VT(ps)[2])(ps);
+    }
+    return sl;
+}
+
+static void jumplist_tests(void)
+{
+    void *dl = 0, *col = 0, *removed = 0;
+    CHECK("DestinationList", CoCreateInstance(&CLSID_DestinationList_T, 0, CLSCTX_INPROC_SERVER, &IID_ICustomDestinationList_T, &dl) == S_OK && dl);
+    CHECK("EnumerableObjectCollection", CoCreateInstance(&CLSID_EnumerableObjectCollection_T, 0, CLSCTX_INPROC_SERVER, &IID_IObjectCollection_T, &col) == S_OK && col);
+    if (!dl || !col) return;
+    UINT slots = 0, n = 99;
+    CHECK("ICustomDestinationList::SetAppID", ((SetStrFn)VT(dl)[DL_SETAPPID])(dl, L"NovaOS.ComTest") == S_OK);
+    CHECK("BeginList", ((BeginFn)VT(dl)[DL_BEGIN])(dl, &slots, &IID_IObjectArray_T, &removed) == S_OK && slots > 0 && removed &&
+                       ((CountFn)VT(removed)[OA_COUNT])(removed, &n) == S_OK && n == 0);
+    if (removed) ((RelFn)VT(removed)[2])(removed);
+    void *t1 = jump_task(L"Say hello", L"/jump hello"), *t2 = jump_task(NULL, L""), *t3 = jump_task(L"Say goodbye", L"/jump bye");
+    CHECK("jump list tasks", t1 && t2 && t3);
+    if (!t1 || !t2 || !t3) return;
+    ((ObjFn)VT(col)[OC_ADD])(col, t1);
+    ((ObjFn)VT(col)[OC_ADD])(col, t2);
+    ((ObjFn)VT(col)[OC_ADD])(col, t3);
+    n = 0;
+    void *back = 0;
+    CHECK("IObjectCollection holds them", ((CountFn)VT(col)[OA_COUNT])(col, &n) == S_OK && n == 3 &&
+          ((AtFn)VT(col)[OA_AT])(col, 2, &IID_IShellLinkW_T, &back) == S_OK && back == t3);
+    if (back) ((RelFn)VT(back)[2])(back);
+    CHECK("IObjectCollection::RemoveObjectAt past the end", ((IdxFn)VT(col)[OC_REMOVEAT])(col, 3) == E_INVALIDARG);
+    CHECK("AppendCategory", ((CatFn)VT(dl)[DL_APPENDCAT])(dl, L"Recent", col) == S_OK);
+    CHECK("AppendKnownCategory", ((KnownFn)VT(dl)[DL_APPENDKNOWN])(dl, 2) == S_OK);
+    CHECK("AddUserTasks", ((ObjFn)VT(dl)[DL_ADDTASKS])(dl, col) == S_OK);
+    CHECK("CommitList gives the dock its tasks (not the separator)", ((Tb0)VT(dl)[DL_COMMIT])(dl) == S_OK &&
+          NtNovaGuiCtl(0, 42, 1, NULL) == 2);
+    CHECK("IObjectCollection::Clear", ((Tb0)VT(col)[OC_CLEAR])(col) == S_OK && ((CountFn)VT(col)[OA_COUNT])(col, &n) == S_OK && n == 0);
+    CHECK("DeleteList takes them away", ((SetStrFn)VT(dl)[DL_DELETE])(dl, NULL) == S_OK && NtNovaGuiCtl(0, 42, 1, NULL) == 0);
+    ((ObjFn)VT(col)[OC_ADD])(col, t1);
+    ((BeginFn)VT(dl)[DL_BEGIN])(dl, &slots, &IID_IObjectArray_T, &removed);
+    if (removed) ((RelFn)VT(removed)[2])(removed);
+    ((ObjFn)VT(dl)[DL_ADDTASKS])(dl, col);
+    CHECK("AbortList keeps the list as it was", ((Tb0)VT(dl)[DL_ABORT])(dl) == S_OK && NtNovaGuiCtl(0, 42, 1, NULL) == 0);
+    ((ObjFn)VT(dl)[DL_ADDTASKS])(dl, col);
+    CHECK("a list of one task", ((Tb0)VT(dl)[DL_COMMIT])(dl) == S_OK && NtNovaGuiCtl(0, 42, 1, NULL) == 1);
+    ((RelFn)VT(t1)[2])(t1); ((RelFn)VT(t2)[2])(t2); ((RelFn)VT(t3)[2])(t3);
+    ((RelFn)VT(col)[2])(col);
+    ((RelFn)VT(dl)[2])(dl);
+
+    void *docs = 0, *list = 0;
+    CHECK("ApplicationDocumentLists", CoCreateInstance(&CLSID_ApplicationDocumentLists_T, 0, CLSCTX_INPROC_SERVER, &IID_IApplicationDocumentLists_T, &docs) == S_OK && docs);
+    if (docs) {
+        n = 99;
+        CHECK("IApplicationDocumentLists::GetList (none yet)", ((GetListFn)VT(docs)[4])(docs, 0, 10, &IID_IObjectArray_T, &list) == S_OK && list &&
+              ((CountFn)VT(list)[OA_COUNT])(list, &n) == S_OK && n == 0);
+        if (list) ((RelFn)VT(list)[2])(list);
+        ((RelFn)VT(docs)[2])(docs);
+    }
 }
 
 static void shortcut_tests(void)
@@ -302,6 +472,7 @@ int main(void)
 
     shortcut_tests();
     taskbar_tests();
+    jumplist_tests();
     CoUninitialize();
     printf("comtest: %d passed, %d failed\n", pass, fail);
     return fail != 0;

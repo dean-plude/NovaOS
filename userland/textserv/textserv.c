@@ -80,6 +80,76 @@ static void notify(TS *t, DWORD code, void *data)
     if (t->host) HOST(t)->TxNotify(t->host, code, data);
 }
 
+/* ---- links (EM_AUTOURLDETECT; the Rich Edit window, part 2) -------------
+ * With automatic URL detection on, text that starts with a scheme
+ * (http://, https://, ftp://, mailto:, file:, news:, telnet:) or www. at
+ * a word's start, up to the next space, is a link: drawn underlined in the
+ * link colour, the hand cursor over it, and EN_LINK to the host for the
+ * mouse's messages there (ENM_LINK).  A trailing full stop, comma, colon,
+ * semicolon, quote, ! or ? is not part of it, nor a closing bracket it did
+ * not open. */
+static BOOL url_space(WCHAR c) { return c <= L' ' || c == 0xa0 || c == L'<' || c == L'>' || c == L'"' || c == 0xfffc; }
+static BOOL url_trail(WCHAR c) { return c == L'.' || c == L',' || c == L':' || c == L';' || c == L'!' || c == L'?' || c == L'\''; }
+static BOOL url_word(WCHAR c) { return IsCharAlphaNumericW(c) || c == L'_' || c == L'@' || c == L'/' || c == L'.'; }
+
+static LONG url_scheme(const WCHAR *s, LONG n)
+{
+    static const WCHAR *const schemes[] = { L"http://", L"https://", L"ftp://", L"mailto:", L"file:", L"news:", L"telnet:", L"www." };
+    int k;
+    for (k = 0; k < (int)(sizeof(schemes) / sizeof(schemes[0])); k++) {
+        const WCHAR *p = schemes[k];
+        LONG i = 0;
+        while (p[i] && i < n && (WCHAR)(UINT_PTR)CharLowerW((LPWSTR)(UINT_PTR)s[i]) == p[i]) i++;
+        if (!p[i]) return i;
+    }
+    return 0;
+}
+
+static void find_links(TS *t)
+{
+    LONG i = 0;
+    t->nlinks = 0;
+    if (!t->urls) return;
+    while (i < t->len) {
+        LONG k, e, open = 0;
+        if ((i && url_word(t->text[i - 1])) || !(k = url_scheme(t->text + i, t->len - i))) { i++; continue; }
+        for (e = i + k; e < t->len && !url_space(t->text[e]); e++) {
+            if (t->text[e] == L'(') open++;
+            else if (t->text[e] == L')') { if (!open) break; open--; }
+        }
+        while (e > i + k && url_trail(t->text[e - 1])) e--;
+        if (e > i + k) {
+            if (t->nlinks + 2 > t->linkcap) {
+                int cap = t->linkcap ? t->linkcap * 2 : 16;
+                LONG *l = alloc((SIZE_T)cap * sizeof(LONG));
+                if (!l) return;
+                if (t->links) { memcpy(l, t->links, (SIZE_T)t->nlinks * sizeof(LONG)); release(t->links); }
+                t->links = l;
+                t->linkcap = cap;
+            }
+            t->links[t->nlinks++] = i;
+            t->links[t->nlinks++] = e;
+        }
+        i = e > i ? e : i + 1;
+    }
+}
+
+/* the link character position @cp is in, as @cr (FALSE: none) */
+static BOOL link_at(TS *t, LONG cp, CHARRANGE *cr)
+{
+    int lo = 0, hi = t->nlinks / 2;
+    while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        if (cp < t->links[mid * 2]) hi = mid;
+        else if (cp >= t->links[mid * 2 + 1]) lo = mid + 1;
+        else {
+            if (cr) { cr->cpMin = t->links[mid * 2]; cr->cpMax = t->links[mid * 2 + 1]; }
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
 static void refresh_bits(TS *t)
 {
     DWORD b = 0, max = 0;
@@ -420,6 +490,7 @@ static void layout(TS *t, HDC dc, LONG width)
     LONG p = 0, prevn = 0;
     int prevtype = 0;
     HGDIOBJ old = SelectObject(dc, t->font);
+    find_links(t);                                /* (the text changed: its links with it) */
     BOOL wrap = (t->bits & (TXTBIT_MULTILINE | TXTBIT_WORDWRAP)) == (TXTBIT_MULTILINE | TXTBIT_WORDWRAP) && width > 0;
     if (!t->lineh) {
         TEXTMETRICW tm;
@@ -983,6 +1054,33 @@ static LONG normalise(TS *t, const WCHAR *s, LONG n, WCHAR *out)
     return k;
 }
 
+/* Protected text (CFE_PROTECTED): one of the user's edits (TS.emsg) that
+ * changes it, or puts text inside it, is first offered to the host as
+ * EN_PROTECTED (ENPROTECTED: the message and the range) when the event
+ * mask has ENM_PROTECTED; a nonzero answer keeps it from happening, as in
+ * Windows' Rich Edit.  Delphi's TRichEdit refuses so unless the program's
+ * OnProtectChange allows it */
+typedef struct { NMHDR nmhdr; UINT msg; WPARAM wParam; LPARAM lParam; CHARRANGE chrg; } ENPROTECTED_;
+static BOOL prot_at(TS *t, LONG cp) { return cp >= 0 && cp < t->len && (fmt_effects(t, fmt_at(t, cp)) & CFE_PROTECTED_); }
+static BOOL edit_allowed(TS *t, LONG a, LONG b)
+{
+    ENPROTECTED_ ep;
+    BOOL hit = FALSE;
+    LONG i;
+    if (!t->emsg || !(t->mask & ENM_PROTECTED_) || !t->host || !RICH(t)) return TRUE;
+    for (i = a; i < b && !hit; i++) hit = prot_at(t, i);
+    if (a == b) hit = prot_at(t, a - 1) && prot_at(t, a);   /* (typed in the middle of it) */
+    if (!hit) return TRUE;
+    memset(&ep, 0, sizeof(ep));
+    ep.nmhdr.code = EN_PROTECTED_;
+    ep.msg = t->emsg;
+    ep.wParam = t->ewp;
+    ep.lParam = t->elp;
+    ep.chrg.cpMin = a;
+    ep.chrg.cpMax = b;
+    return HOST(t)->TxNotify(t->host, EN_PROTECTED_, &ep) != S_FALSE;
+}
+
 /* Replaces [a, b) with @s (n characters, or to its end when n < 0), as far
  * as the limit lets it: the one place the text changes, so the Text Object
  * Model's ranges and the selection follow it.  Returns the number inserted,
@@ -1004,6 +1102,7 @@ LONG splice(TS *t, LONG a, LONG b, const WCHAR *s, LONG n, BOOL undoable, BOOL t
     if (room < 0) room = 0;
     if (k > room) { k = room; notify(t, EN_MAXTEXT, 0); }
     if (k == 0 && a == b) { release(norm); return -1; }
+    if (!edit_allowed(t, a, b)) { release(norm); return -1; }
     if (!typed) t->typing = FALSE;
     if (undoable) save_undo(t);
     else if (!typed) { clear_stack(t->undo, &t->nundo); clear_stack(t->redo, &t->nredo); }
@@ -1342,11 +1441,91 @@ static BOOL context_menu(TS *t, BOOL mouse, POINT pt)
 }
 
 /* ---- TxSendMessage ------------------------------------------------------ */
+/* the mouse at lp (client coordinates) over a link: @cr is the link, and
+ * with ENM_LINK the host hears of @msg there by EN_LINK (ENLINK); S_FALSE
+ * when it handled it and the message goes no further, as Rich Edit's
+ * parent's nonzero answer */
+typedef struct { NMHDR nmhdr; UINT msg; WPARAM wParam; LPARAM lParam; CHARRANGE chrg; } ENLINK_;
+static HRESULT link_hit(TS *t, UINT msg, WPARAM wp, LPARAM lp, CHARRANGE *cr)
+{
+    RECT rc;
+    LONG x = (short)LOWORD(lp), y = (short)HIWORD(lp), cp = -1, i;
+    int l, *dx;
+    ENLINK_ el;
+    LINE *ln;
+    cr->cpMin = cr->cpMax = 0;
+    if (!t->urls) {                               /* (no links found: one only where a format says so) */
+        int f;
+        for (f = 0; f < t->nfmts && !(fmt_effects(t, f) & CFE_LINK_); f++) ;
+        if (f == t->nfmts) return S_OK;
+    }
+    ensure_layout(t);
+    if (!t->nlines) return S_OK;
+    client_rect(t, &rc);
+    x -= rc.left - t->scrollx;
+    y -= rc.top - t->scrolly;
+    l = line_at_y(t, y);
+    ln = &t->lines[l];
+    if (y < ln->y || y >= ln->y + ln->h || !ln->len || x < ln->shift) return S_OK;
+    if ((dx = alloc(ln->len * sizeof(int)))) {   /* (the character under the mouse, not past the line's end) */
+        BOOL host;
+        HDC dc = get_dc(t, &host);
+        HGDIOBJ old = SelectObject(dc, t->font);
+        measure(t, dc, ln->start, ln->len, dx, 0);
+        SelectObject(dc, old);
+        put_dc(t, dc, host);
+        for (i = 0; i < ln->len; i++) if (x - ln->shift < dx[i]) { cp = ln->start + i; break; }
+        release(dx);
+    }
+    if (cp < 0) return S_OK;
+    if (!link_at(t, cp, cr)) {
+        if (!(fmt_effects(t, fmt_at(t, cp)) & CFE_LINK_)) return S_OK;
+        for (cr->cpMin = cp; cr->cpMin > 0 && (fmt_effects(t, fmt_at(t, cr->cpMin - 1)) & CFE_LINK_); cr->cpMin--) ;
+        for (cr->cpMax = cp + 1; cr->cpMax < t->len && (fmt_effects(t, fmt_at(t, cr->cpMax)) & CFE_LINK_); cr->cpMax++) ;
+    }
+    if (!(t->mask & ENM_LINK_) || !t->host) return S_OK;
+    memset(&el, 0, sizeof(el));
+    el.nmhdr.code = EN_LINK_;
+    el.msg = msg;
+    el.wParam = wp;
+    el.lParam = lp;
+    el.chrg = *cr;
+    return HOST(t)->TxNotify(t->host, EN_LINK_, &el) == S_FALSE ? S_FALSE : S_OK;
+}
+
+static HRESULT send_msg(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res);
 static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
+{
+    UINT omsg = t->emsg;
+    WPARAM owp = t->ewp;
+    LPARAM olp = t->elp;
+    HRESULT hr;
+    switch (msg) {                                /* (the user's edits: protected text asks first) */
+    case WM_CHAR: case WM_KEYDOWN: case WM_CUT: case WM_PASTE: case WM_CLEAR: case EM_REPLACESEL:
+        t->emsg = msg; t->ewp = wp; t->elp = lp;
+        break;
+    }
+    hr = send_msg(t, msg, wp, lp, res);
+    t->emsg = omsg; t->ewp = owp; t->elp = olp;
+    return hr;
+}
+
+static HRESULT send_msg(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
 {
     LRESULT r = 0;
     HRESULT hr = S_OK;
     LONG a, b;
+    switch (msg) {                                /* (over a link: EN_LINK first, and the host may keep it from us) */
+    case WM_MOUSEMOVE: case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK:
+    case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_RBUTTONDBLCLK: {
+        CHARRANGE cr;
+        if (link_hit(t, msg, wp, lp, &cr) == S_FALSE) {
+            if (res) *res = 0;
+            return S_OK;
+        }
+        break;
+    }
+    }
     switch (msg) {
     case WM_CHAR:
         hr = on_char(t, (WCHAR)wp);
@@ -1915,7 +2094,17 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
         if (t->len) { r = 1; break; }             /* (only while empty, as Rich Edit) */
         t->textmode = (DWORD)wp;
         break;
-    case EM_AUTOURLDETECT: case EM_HIDESELECTION:
+    case EM_AUTOURLDETECT:                        /* (links: part 2 of the Rich Edit window) */
+        if (t->urls != (LONG)wp) {
+            t->urls = (LONG)wp;
+            t->dirty = TRUE;
+            redraw(t);
+        }
+        break;
+    case EM_GETAUTOURLDETECT_:
+        r = t->urls;
+        break;
+    case EM_HIDESELECTION:
         break;
     case EM_SETOLECALLBACK: {                     /* (held, as Rich Edit holds it) */
         IRichEditOleCallback_ *cb = (IRichEditOleCallback_ *)lp;
@@ -2011,21 +2200,31 @@ static void gdi_bar(void *ctx, LONG l, LONG tp, LONG r, LONG b)
  * the baseline @base, each run in its format's font, colour, underline and
  * strikethrough: @fg is the automatic colour, or (@sel, over the
  * selection's highlight) all of them */
+/* a link's characters (found, or CFE_LINK in their format): underlined, in
+ * the link colour */
+static BOOL is_link(TS *t, LONG cp, int f) { return (t->nlinks && link_at(t, cp, 0)) || (fmt_effects(t, f) & CFE_LINK_); }
+static COLORREF link_color(TS *t)
+{
+    COLORREF c = syscolor(t, COLOR_HOTLIGHT);
+    return c ? c : RGB(0, 102, 204);
+}
+
 static void draw_runs(TS *t, HDC dc, const WCHAR *s, const int *dx, LONG start, LONG a, LONG b, LONG x0, LONG base,
                       COLORREF fg, BOOL sel)
 {
     LONG i, j, k, m;
     for (i = a; i < b; i = j) {
         int f = fmt_at(t, start + i);
+        BOOL lk = is_link(t, start + i, f);
         LONG xa = x0 + (i ? dx[i - 1] : 0), xb;
         GDIBAR g;
         int key = fmt_key(t, f);
         LONG fh, fa, rb = base - fmt_lift(t, f);  /* (its own baseline: a superscript's above the line's, part 16, offset text's, part 18) */
-        for (j = i + 1; j < b && fmt_at(t, start + j) == f; j++) ;
+        for (j = i + 1; j < b && fmt_at(t, start + j) == f && is_link(t, start + j, f) == lk; j++) ;
         if (fmt_effects(t, f) & CFE_HIDDEN) continue;   /* (hidden text: not drawn, part 19) */
         xb = x0 + dx[j - 1];
         g.dc = dc;
-        g.c = (sel || t->mono == 2) ? fg : fmt_color(t, f, fg);
+        g.c = (sel || t->mono == 2) ? fg : lk ? link_color(t) : fmt_color(t, f, fg);
         SelectObject(dc, fmt_font(t, key));
         SetTextColor(dc, g.c);
         for (k = i; k < j; k = m + 1) {           /* (in pieces between its tabs, each where measure() puts it) */
@@ -2046,7 +2245,7 @@ static void draw_runs(TS *t, HDC dc, const WCHAR *s, const int *dx, LONG start, 
             }
             if (m < j) tab_leader(t, key, start, m, dx, x0, base, gdi_bar, &g);
         }
-        fmt_decorate(t, key, fmt_effects(t, f), xa, xb, rb, gdi_bar, &g);
+        fmt_decorate(t, key, fmt_effects(t, f) | (lk ? CFE_UNDERLINE : 0), xa, xb, rb, gdi_bar, &g);
     }
 }
 
@@ -2201,7 +2400,13 @@ static HRESULT TXAPI ts_setcursor(ITextServices2 *me, DWORD aspect, LONG lindex,
                                   HDC hdc, HDC target, LPCRECT client, INT x, INT y)
 {
     TS *t = FROM_IFACE(me);
-    (void)aspect; (void)lindex; (void)info; (void)td; (void)hdc; (void)target; (void)client; (void)x; (void)y;
+    CHARRANGE cr;
+    (void)aspect; (void)lindex; (void)info; (void)td; (void)hdc; (void)target; (void)client;
+    if (link_hit(t, WM_SETCURSOR, 0, MAKELPARAM((WORD)x, (WORD)y), &cr) == S_FALSE) return S_OK;   /* (the host set its own) */
+    if (cr.cpMax > cr.cpMin) {
+        if (t->host) HOST(t)->TxSetCursor(t->host, LoadCursorW(0, IDC_HAND), FALSE);   /* (over a link: the hand) */
+        return S_OK;
+    }
     if (t->host) HOST(t)->TxSetCursor(t->host, LoadCursorW(0, IDC_IBEAM), TRUE);
     return S_OK;
 }
@@ -2485,6 +2690,7 @@ static ULONG STDMETHODCALLTYPE in_release(IUnknown *me)
         fmt_free_fonts(t);
         if (t->memdc) DeleteDC(t->memdc);
         release(t->lines);
+        release(t->links);
         release(t->text);
         release(t->fmt);
         release(t);

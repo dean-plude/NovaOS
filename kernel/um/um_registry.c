@@ -837,6 +837,22 @@ static void defaults(void)
     if (!has_value(tb, "")) { kset_sz(tb, "", "shell32.dll", 1); kset_sz(tb, "ThreadingModel", "Apartment", 1); }
     RegKey *tbc = kpath("Machine\\SOFTWARE\\Classes\\CLSID\\{56FDF344-FD6D-11D0-958A-006097C9A090}", false);
     if (!has_value(tbc, "")) kset_sz(tbc, "", "Task Bar Communication", 1);
+    /* jump lists: shell32's DestinationList and the classes that go with it */
+    static const struct { const char *clsid, *name; } jl[] = {
+        { "{77F10CF0-3DB5-4966-B520-B7C54FD35ED6}", "Custom Destination List" },
+        { "{2D3468C1-36A7-43B6-AC24-D3F02FD9607A}", "Enumerable Object Collection" },
+        { "{86C14003-4D6B-4EF3-A7B4-0506663B2E68}", "Application Destinations" },
+        { "{86BEC222-30F2-47E0-9F25-60D11CD75C28}", "Application Document Lists" },
+    };
+    for (int i = 0; i < (int)(sizeof(jl) / sizeof(jl[0])); i++) {
+        char key[96];
+        ksnprintf(key, sizeof(key), "Machine\\SOFTWARE\\Classes\\CLSID\\%s", jl[i].clsid);
+        RegKey *c = kpath(key, false);
+        if (!has_value(c, "")) kset_sz(c, "", jl[i].name, 1);
+        ksnprintf(key, sizeof(key), "Machine\\SOFTWARE\\Classes\\CLSID\\%s\\InprocServer32", jl[i].clsid);
+        RegKey *srv = kpath(key, false);
+        if (!has_value(srv, "")) { kset_sz(srv, "", "shell32.dll", 1); kset_sz(srv, "ThreadingModel", "Apartment", 1); }
+    }
     /* the audio endpoints (mmdevapi's MMDeviceEnumerator) */
     RegKey *mmd = kpath("Machine\\SOFTWARE\\Classes\\CLSID\\{BCDE0395-E52F-467C-8E3D-C4579291692E}\\InprocServer32", false);
     if (!has_value(mmd, "")) { kset_sz(mmd, "", "mmdevapi.dll", 1); kset_sz(mmd, "ThreadingModel", "Both", 1); }

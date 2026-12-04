@@ -7,7 +7,7 @@
  * character formats (bold, italic, underline, strikethrough, the size, the
  * face, the colour and the highlight, superscript and subscript, raised
  * and lowered text, character spacing, small and all capitals, hidden
- * text) and its paragraphs' formats (alignment, indents, spacing, tab
+ * and protected text) and its paragraphs' formats (alignment, indents, spacing, tab
  * stops and lists, Rich Edit's \pn) are given to it, as EM_SETCHARFORMAT
  * and EM_SETPARAFORMAT would give them: what the RTF does not set is the
  * default format's.
@@ -19,8 +19,9 @@
  * Unicode, and destinations other than the font and colour tables and the
  * list numbering are passed over (pictures, objects, the style sheet,
  * document information, headers and footers, a field's instructions: its
- * result is read).  \line, \page, \sect and \row end a paragraph, as the
- * text has no line break of its own; \cell is a tab.  A final \par that
+ * result is read, a HYPERLINK field's as a link, CFE_LINK).  \line, \page, \sect and \row end a paragraph, as the
+ * text has no line break of its own; \cell is a tab, and a table's row
+ * is a paragraph with a tab stop where each of its cells starts (\cellx).  A final \par that
  * ends the text is the text's own final paragraph mark, as Rich Edit's.
  */
 #include "tsint.h"
@@ -29,7 +30,7 @@
 #define MAXFONTS_ 128
 #define MAXCOLORS 256
 
-enum { D_TEXT, D_SKIP, D_FONTS, D_COLORS, D_PN, D_PNA, D_PNB };
+enum { D_TEXT, D_SKIP, D_FONTS, D_COLORS, D_PN, D_PNA, D_PNB, D_INST };
 
 typedef struct {
     CHARFORMAT2W cf;          /* what the RTF set (cf.dwMask) */
@@ -77,6 +78,13 @@ typedef struct {
     WORD pnstart;
     WCHAR pna[4], pnb[4];
     int npna, npnb;
+    char inst[12];            /* a field's instruction's first word (HYPERLINK: its result is a link) */
+    int ninst;
+    BOOL instdone;
+    LONG cellx[MAX_TAB_STOPS]; /* the row's cells' right edges (\cellx, twips), */
+    int ncellx;
+    LONG trgaph;              /* ... and the room inside each cell's edge (\trgaph) */
+    LONG lastcell;            /* where the text ended after the last \cell's tab */
     PARAFORMAT2 final;        /* the paragraph format in force at the end */
     BOOL ok;
 } RP;
@@ -161,6 +169,11 @@ static void put(RP *p, WCHAR c)
             p->red = p->green = p->blue = 0;
             p->rgb = FALSE;
         }
+        return;
+    case D_INST:
+        if (p->instdone) return;
+        if (p->ninst < 11 && c > L' ' && c < 0x80) p->inst[p->ninst++] = (char)c;
+        else if (p->ninst || c > L' ') p->instdone = TRUE;
         return;
     case D_PNA: if (p->npna < 3) p->pna[p->npna++] = c; return;
     case D_PNB: if (p->npnb < 3) p->pnb[p->npnb++] = c; return;
@@ -287,12 +300,41 @@ static void tab(GRP *g, LONG pos, LONG bits)
     g->tabbits = 0;
 }
 
+/* A table's row ends (\row): its cells, each ended by \cell's tab, are a
+ * paragraph whose tab stops are where the cells start (the edge of the
+ * cell before, \cellx, and the room inside it, \trgaph), so the columns
+ * line up as Rich Edit's table would show them; the last cell's tab goes */
+static void row(RP *p)
+{
+    GRP *g = G(p);
+    PARAFORMAT2 keep = g->pf;
+    int i, n = 0;
+    flush(p);
+    if (p->skip > 0 || g->dest != D_TEXT) { emit(p, L'\r'); return; }
+    if (p->lastcell && p->lastcell == p->len && p->out[p->len - 1] == L'\t') {
+        p->len--;
+        while (p->nruns && p->runs[p->nruns - 1].at > p->len) p->nruns--;
+    }
+    if (p->ncellx > 1) {
+        g->pf.pf.dwMask |= PFM_TABSTOPS;
+        for (i = 0; i < p->ncellx - 1; i++) {
+            LONG at = p->cellx[i] + p->trgaph;
+            if (at > 0 && (!n || at > (g->pf.pf.rgxTabs[n - 1] & 0x00ffffff))) g->pf.pf.rgxTabs[n++] = at & 0x00ffffff;
+        }
+        g->pf.pf.cTabCount = (SHORT)n;
+        if (!n) g->pf.pf.dwMask &= ~PFM_TABSTOPS;
+    }
+    emit(p, L'\r');
+    g->pf = keep;
+    p->lastcell = 0;
+}
+
 static BOOL is(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
 
 /* the destinations passed over (their text is not the document's) */
 static const char *const skipped[] = {
     "stylesheet", "info", "pict", "object", "header", "headerl", "headerr", "headerf", "footer", "footerl",
-    "footerr", "footerf", "footnote", "annotation", "fldinst", "listtable", "listoverridetable", "pntext",
+    "footerr", "footerf", "footnote", "annotation", "listtable", "listoverridetable", "pntext",
     "listtext", "nonshppict", "filetbl", "revtbl", "rsidtbl", "generator", "themedata", "colorschememapping",
     "latentstyles", "datastore", "xmlnstbl", "mmathPr", "userprops", "docvar", "comment", "atnid", "atnauthor",
     "bkmkstart", "bkmkend", "xe", "tc", "template", "private", 0
@@ -350,14 +392,26 @@ static void word(RP *p, const char *w, BOOL has, LONG arg, BOOL star)
         p->npna = p->npnb = 0;
         return;
     }
+    if (is(w, "field")) { p->ninst = 0; p->instdone = FALSE; return; }
+    if (is(w, "fldinst")) { g->dest = D_INST; p->ninst = 0; p->instdone = FALSE; return; }   /* (its first word is kept: a hyperlink's result is a link) */
+    if (is(w, "fldrslt")) {
+        p->inst[p->ninst] = 0;
+        if (is(p->inst, "HYPERLINK")) effect(g, CFM_LINK_, CFE_LINK_, TRUE);
+        return;
+    }
     for (i = 0; skipped[i]; i++) if (is(w, skipped[i])) { g->dest = D_SKIP; return; }
     /* the document */
     if (is(w, "ansicpg") && has) { p->ansicp = (UINT)arg; return; }
     if (is(w, "deff") && has) { p->deff = (int)arg; if (p->depth <= 1) g->font = (int)arg; return; }
     if (is(w, "uc") && has) { g->uc = arg < 0 ? 0 : (int)arg; return; }
     /* special characters */
-    if (is(w, "par") || is(w, "line") || is(w, "page") || is(w, "sect") || is(w, "row")) { emit(p, L'\r'); return; }
-    if (is(w, "tab") || is(w, "cell")) { emit(p, L'\t'); return; }
+    if (is(w, "row") || is(w, "nestrow")) { row(p); return; }
+    if (is(w, "par") || is(w, "line") || is(w, "page") || is(w, "sect")) { emit(p, L'\r'); return; }
+    if (is(w, "cell") || is(w, "nestcell")) { emit(p, L'\t'); p->lastcell = p->len; return; }
+    if (is(w, "tab")) { emit(p, L'\t'); return; }
+    if (is(w, "trowd")) { p->ncellx = 0; p->trgaph = 0; return; }
+    if (is(w, "cellx") && has) { if (p->ncellx < MAX_TAB_STOPS) p->cellx[p->ncellx++] = arg; return; }
+    if (is(w, "trgaph") && has) { p->trgaph = arg > 0 ? arg : 0; return; }
     if (is(w, "emdash")) { emit(p, 0x2014); return; }
     if (is(w, "endash")) { emit(p, 0x2013); return; }
     if (is(w, "emspace")) { emit(p, 0x2003); return; }
@@ -381,6 +435,7 @@ static void word(RP *p, const char *w, BOOL has, LONG arg, BOOL star)
     if (is(w, "ulnone")) { effect(g, CFM_UNDERLINE, CFE_UNDERLINE, FALSE); return; }
     if (w[0] == 'u' && w[1] == 'l' && !is(w, "ulc")) { effect(g, CFM_UNDERLINE, CFE_UNDERLINE, !has || arg); return; }
     if (is(w, "v")) { effect(g, CFM_HIDDEN, CFE_HIDDEN, !has || arg); return; }
+    if (is(w, "protect")) { effect(g, CFM_PROTECTED_, CFE_PROTECTED_, !has || arg); return; }
     if (is(w, "caps")) { effect(g, CFM_ALLCAPS, CFE_ALLCAPS, !has || arg); return; }
     if (is(w, "scaps")) { effect(g, CFM_SMALLCAPS, CFE_SMALLCAPS, !has || arg); return; }
     if (is(w, "super")) { effect(g, CFM_SUBSCRIPT, CFE_SUPERSCRIPT, TRUE); return; }
@@ -823,6 +878,7 @@ static void w_char(WOUT *o, TS *t, WTAB *w, int idx)
     if (e & CFE_UNDERLINE) w_word(o, "ul", FALSE, 0);
     if (e & CFE_STRIKEOUT) w_word(o, "strike", FALSE, 0);
     if (e & CFE_HIDDEN) w_word(o, "v", FALSE, 0);
+    if (e & CFE_PROTECTED_) w_word(o, "protect", FALSE, 0);
     if (e & CFE_ALLCAPS) w_word(o, "caps", FALSE, 0);
     if (e & CFE_SMALLCAPS) w_word(o, "scaps", FALSE, 0);
     if (e & CFE_SUPERSCRIPT) w_word(o, "super", FALSE, 0);

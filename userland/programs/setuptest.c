@@ -11,13 +11,16 @@
  *
  * Rich Edit: msftedit.dll's RICHEDIT50W and riched20.dll's RichEdit20W
  * and RichEdit20A take RTF by EM_STREAMIN, EM_SETTEXTEX and WM_SETTEXT
- * (paragraphs, tabs, \'hh, \u, skipped tables and {\*...} groups), and
+ * (paragraphs, tabs, \'hh, \u, tables' rows as tabbed paragraphs and
+ * {\*...} groups), and
  * answer EM_GETTEXTEX, EM_GETTEXTLENGTHEX, EM_EXSETSEL/EM_EXGETSEL,
  * EM_GETTEXTRANGE, EM_FINDTEXTEXW and EM_STREAMOUT.  The Rich Edit
  * window draws with the font WM_SETFONT gave it, into the DC that comes
  * with WM_PAINT, shows its scroll bar while the text needs one, scrolls
- * (EM_SETSCROLLPOS, WM_VSCROLL), and sends EN_CHANGE and EN_SELCHANGE to
- * its parent.
+ * (EM_SETSCROLLPOS, WM_VSCROLL), sends EN_CHANGE and EN_SELCHANGE to its
+ * parent, and shows URLs (EM_AUTOURLDETECT) and HYPERLINK fields as links,
+ * with EN_LINK for a click on one, and asks its parent (EN_PROTECTED)
+ * before the user changes protected text.
  *
  * Variants: oleaut32's VarAdd, VarSub, VarMul, VarDiv, VarIdiv, VarMod,
  * VarAnd, VarOr, VarXor, VarNeg, VarNot, VarCat and VarCmp (Delphi's
@@ -275,13 +278,44 @@ static void rich_class(const WCHAR *cls, BOOL ansi)
 /* the Rich Edit window: drawn by the text services, with the font it was
  * given, its scroll bar shown while the text needs one, and EN_CHANGE and
  * EN_SELCHANGE sent to its parent */
-static int rich_changes, rich_selchanges;
+static int rich_changes, rich_selchanges, rich_links, rich_protects, rich_refuse;
+static CHARRANGE rich_link, rich_protected;
+static UINT rich_protected_msg;
+
+typedef struct { NMHDR nmhdr; UINT msg; WPARAM wParam; LPARAM lParam; CHARRANGE chrg; } ENLINK_;
 
 static LRESULT CALLBACK rich_parent(HWND h, UINT m, WPARAM wp, LPARAM lp)
 {
     if (m == WM_COMMAND && HIWORD(wp) == EN_CHANGE) rich_changes++;
     if (m == WM_NOTIFY && ((NMHDR *)lp)->code == 0x0702 /* EN_SELCHANGE */) rich_selchanges++;
+    if (m == WM_NOTIFY && ((NMHDR *)lp)->code == 0x070b /* EN_LINK */) {
+        ENLINK_ *el = (ENLINK_ *)lp;
+        if (el->msg == WM_LBUTTONDOWN) {          /* (the click is the parent's: the text doesn't see it) */
+            rich_links++;
+            rich_link = el->chrg;
+            return 1;
+        }
+    }
+    if (m == WM_NOTIFY && ((NMHDR *)lp)->code == 0x0704 /* EN_PROTECTED */) {
+        ENLINK_ *ep = (ENLINK_ *)lp;              /* (ENPROTECTED: the same fields) */
+        rich_protects++;
+        rich_protected = ep->chrg;
+        rich_protected_msg = ep->msg;
+        return rich_refuse;
+    }
     return DefWindowProcW(h, m, wp, lp);
+}
+
+/* pixels of the link colour (Windows' hot-track blue) in a 32-bit DIB */
+static int blue_pixels(const DWORD *bits, int n)
+{
+    int k = 0;
+    for (int i = 0; i < n; i++) {
+        DWORD p = bits[i] & 0xFFFFFF;
+        int r = (p >> 16) & 255, g = (p >> 8) & 255, b = p & 255;
+        if (b > 150 && r < 90 && g < 150 && p != 0xFF00FF) k++;
+    }
+    return k;
 }
 
 static void rich_window(void)
@@ -368,6 +402,108 @@ static void rich_window(void)
     SendMessageW(h, WM_CHAR, 'Q', 0);
     GetWindowTextW(h, got, 64);
     CHECK("Rich Edit window: read-only text can't be typed into", !wcscmp(got, L"Zshort"));
+
+    /* links: automatic URL detection, and a HYPERLINK field's result */
+    SendMessageW(h, EM_SETREADONLY, FALSE, 0);
+    SendMessageW(h, WM_USER + 91 /* EM_AUTOURLDETECT */, TRUE, 0);
+    CHECK("Rich Edit window: EM_GETAUTOURLDETECT", SendMessageW(h, WM_USER + 92 /* EM_GETAUTOURLDETECT */, 0, 0) == TRUE);
+    SendMessageW(h, EM_SETEVENTMASK, 0, 0x04000000 /* ENM_LINK */);
+    SetWindowTextW(h, L"see https://example.com/a. ok");
+    POINTL at = { 0, 0 };
+    SendMessageW(h, EM_POSFROMCHAR, (WPARAM)&at, 8);
+    CHARRANGE none = { 0, 0 }, sel = { -1, -1 };
+    SendMessageW(h, EM_EXSETSEL, 0, (LPARAM)&none);
+    SendMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(at.x + 2, at.y + 4));
+    SendMessageW(h, WM_LBUTTONUP, 0, MAKELPARAM(at.x + 2, at.y + 4));
+    SendMessageW(h, EM_EXGETSEL, 0, (LPARAM)&sel);
+    CHECK("Rich Edit window: a click on a found URL is EN_LINK to the parent, the URL without its full stop",
+          rich_links == 1 && rich_link.cpMin == 4 && rich_link.cpMax == 25);
+    if (rich_links != 1 || rich_link.cpMin != 4 || rich_link.cpMax != 25)
+        printf("  %d EN_LINK, %ld-%ld (click at %ld,%ld)\n", rich_links, rich_link.cpMin, rich_link.cpMax, at.x, at.y);
+    CHECK("Rich Edit window: the parent's answer keeps the click from the text", sel.cpMin == 0 && sel.cpMax == 0);
+    SendMessageW(h, EM_POSFROMCHAR, (WPARAM)&at, 1);
+    SendMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(at.x + 2, at.y + 4));
+    SendMessageW(h, WM_LBUTTONUP, 0, MAKELPARAM(at.x + 2, at.y + 4));
+    CHECK("Rich Edit window: no EN_LINK off the link", rich_links == 1);
+
+    SendMessageW(h, WM_USER + 91 /* EM_AUTOURLDETECT */, FALSE, 0);
+    SetWindowTextW(h, L"{\\rtf1 Read {\\field{\\*\\fldinst HYPERLINK \"https://example.com\"}{\\fldrslt the terms}} first}");
+    GetWindowTextW(h, got, 64);
+    CHECK("Rich Edit window: a HYPERLINK field shows its result", !wcscmp(got, L"Read the terms first"));
+    DWORD cf[29] = { sizeof cf };                 /* CHARFORMAT2W: cbSize, dwMask, dwEffects, ... (116 bytes) */
+    SendMessageW(h, EM_SETSEL, 6, 9);
+    SendMessageW(h, WM_USER + 58 /* EM_GETCHARFORMAT */, 1 /* SCF_SELECTION */, (LPARAM)cf);
+    CHECK("Rich Edit window: ... as a link (CFE_LINK)", (cf[1] & 0x20) && (cf[2] & 0x20));
+    SendMessageW(h, EM_POSFROMCHAR, (WPARAM)&at, 7);
+    SendMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(at.x + 2, at.y + 4));
+    SendMessageW(h, WM_LBUTTONUP, 0, MAKELPARAM(at.x + 2, at.y + 4));
+    CHECK("Rich Edit window: a click on it is EN_LINK", rich_links == 2 && rich_link.cpMin == 5 && rich_link.cpMax == 14);
+
+    bmp = CreateDIBSection(NULL, &bi, DIB_RGB_COLORS, (void **)&bits, NULL, 0);
+    sdc = GetDC(NULL);
+    mem = CreateCompatibleDC(sdc);
+    ReleaseDC(NULL, sdc);
+    if (bmp && mem && bits) {
+        HGDIOBJ old = SelectObject(mem, bmp);
+        for (int i = 0; i < 200 * 100; i++) bits[i] = 0x00FF00FF;
+        SendMessageW(h, WM_PAINT, (WPARAM)mem, 0);
+        GdiFlush();
+        int blue = blue_pixels(bits, 200 * 100);
+        CHECK("Rich Edit window: a link is drawn in the link colour", blue > 0);
+        SelectObject(mem, old);
+    }
+    if (bmp) DeleteObject(bmp);
+    if (mem) DeleteDC(mem);
+
+    /* protected text: the user's edits to it ask the parent (EN_PROTECTED) */
+    SendMessageW(h, EM_SETEVENTMASK, 0, 0x00200000 /* ENM_PROTECTED */);
+    SetWindowTextW(h, L"{\\rtf1 Name: {\\protect fixed} edit}");
+    GetWindowTextW(h, got, 64);
+    CHECK("Rich Edit window: \\protect text read", !wcscmp(got, L"Name: fixed edit"));
+    SendMessageW(h, EM_SETSEL, 7, 8);
+    cf[0] = sizeof cf; cf[1] = cf[2] = 0;
+    SendMessageW(h, WM_USER + 58 /* EM_GETCHARFORMAT */, 1 /* SCF_SELECTION */, (LPARAM)cf);
+    CHECK("Rich Edit window: ... as protected (CFE_PROTECTED)", (cf[1] & 0x10) && (cf[2] & 0x10));
+    rich_refuse = 1;
+    SendMessageW(h, EM_SETSEL, 8, 8);
+    SendMessageW(h, WM_CHAR, 'x', 0);
+    GetWindowTextW(h, got, 64);
+    CHECK("Rich Edit window: typing in protected text is EN_PROTECTED to the parent",
+          rich_protects == 1 && rich_protected_msg == WM_CHAR && rich_protected.cpMin == 8 && rich_protected.cpMax == 8);
+    CHECK("Rich Edit window: ... and the parent's nonzero answer refuses it", !wcscmp(got, L"Name: fixed edit"));
+    SendMessageW(h, EM_SETSEL, 13, 13);
+    SendMessageW(h, WM_CHAR, 'x', 0);
+    GetWindowTextW(h, got, 64);
+    CHECK("Rich Edit window: typing beside it asks nothing", rich_protects == 1 && !wcscmp(got, L"Name: fixed exdit"));
+    SendMessageW(h, EM_SETSEL, 6, 11);
+    SendMessageW(h, EM_REPLACESEL, TRUE, (LPARAM)L"other");
+    GetWindowTextW(h, got, 64);
+    CHECK("Rich Edit window: EM_REPLACESEL over it is refused too",
+          rich_protects == 2 && rich_protected_msg == EM_REPLACESEL && rich_protected.cpMin == 6 &&
+          rich_protected.cpMax == 11 && !wcscmp(got, L"Name: fixed exdit"));
+    rich_refuse = 0;
+    SendMessageW(h, EM_SETSEL, 6, 11);
+    SendMessageW(h, WM_CHAR, 'Y', 0);
+    GetWindowTextW(h, got, 64);
+    CHECK("Rich Edit window: a parent that answers 0 lets it change", rich_protects == 3 && !wcscmp(got, L"Name: Y exdit"));
+
+    /* a table: each row a paragraph, its cells at tab stops where they start */
+    SetWindowTextW(h, L"{\\rtf1 \\trowd\\trgaph108\\trleft-108\\cellx2000\\cellx4500\\cellx7000"
+                      L"\\pard\\intbl Name\\cell Size\\cell Date\\cell\\row"
+                      L"\\pard\\intbl a.txt\\cell 3 KB\\cell today\\cell"
+                      L"{\\trowd\\trgaph108\\trleft-108\\cellx2000\\cellx4500\\cellx7000\\row}\\pard After}");
+    WCHAR cells[32] = L"";
+    TEXTRANGEW tr = { { 0, 14 }, cells };
+    SendMessageW(h, EM_GETTEXTRANGE, 0, (LPARAM)&tr);
+    CHECK("Rich Edit window: a table's row is its cells, a tab between them", !wcscmp(cells, L"Name\tSize\tDate"));
+    if (wcscmp(cells, L"Name\tSize\tDate")) printf("  first row: %ls\n", cells);
+    struct { UINT cbSize; DWORD dwMask; WORD wNumbering, wEffects; LONG dxStartIndent, dxRightIndent, dxOffset;
+             WORD wAlignment; SHORT cTabCount; LONG rgxTabs[32]; } pf = { sizeof pf };
+    SendMessageW(h, EM_SETSEL, 16, 16);
+    SendMessageW(h, WM_USER + 61 /* EM_GETPARAFORMAT */, 0, (LPARAM)&pf);
+    CHECK("Rich Edit window: ... with a tab stop where each cell starts",
+          pf.cTabCount == 2 && (pf.rgxTabs[0] & 0xffffff) == 2108 && (pf.rgxTabs[1] & 0xffffff) == 4608);
+    if (pf.cTabCount != 2) printf("  %d tab stops\n", pf.cTabCount);
     DestroyWindow(top);
 }
 

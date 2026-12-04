@@ -154,7 +154,7 @@ static void check(int ok, const char *what)
 /* What the window received */
 #define MAXP 64
 static GtkPacket g_pk[MAXP];
-static int g_np, g_prox_in, g_prox_out, g_csr, g_clicks, g_bad_packet;
+static int g_np, g_prox_in, g_prox_out, g_csr, g_clicks, g_ups, g_bad_packet;
 static HCTX g_ctx;
 
 static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
@@ -168,6 +168,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     if (msg == WT_PROXIMITY) { if (LOWORD(lp)) g_prox_in++; else g_prox_out++; return 0; }
     if (msg == WT_CSRCHANGE) { g_csr++; return 0; }
     if (msg == WM_LBUTTONDOWN) { g_clicks++; return 0; }
+    if (msg == WM_LBUTTONUP) { g_ups++; return 0; }
     return DefWindowProcW(h, msg, wp, lp);
 }
 
@@ -362,6 +363,7 @@ int main(void)
     }
     check(cur.x >= p0.x + 39 && cur.x <= p0.x + 41 && cur.y >= p0.y + 19 && cur.y <= p0.y + 21, "the pen moves the pointer");
     check(g_clicks >= 1, "the tip clicks the window (WM_LBUTTONDOWN)");
+    check(g_ups == g_clicks, "each press let go (WM_LBUTTONUP), the eraser's too, though it left touching");
 
     if (abs) {
         UINT o = 0, n = 0;

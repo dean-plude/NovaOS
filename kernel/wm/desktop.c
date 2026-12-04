@@ -220,7 +220,7 @@ static void draw_wallpaper_in(const Theme *t, GdiRect r)
  * ----------------------------------------------------------------------- */
 typedef enum {
     ACT_NONE, ACT_APP, ACT_START, ACT_SEARCH, ACT_ICON, ACT_TASK, ACT_CLOCK,
-    ACT_PROG, ACT_RECENT, ACT_RESULT, ACT_POWER, ACT_MENU, ACT_SWALLOW, ACT_NET, ACT_WORKSPACE, ACT_USER,
+    ACT_PROG, ACT_RECENT, ACT_RESULT, ACT_POWER, ACT_MENU, ACT_SWALLOW, ACT_NET, ACT_WORKSPACE, ACT_USER, ACT_TRAY, ACT_BALLOON,
 } ActKind;
 
 typedef struct { GdiRect r; ActKind kind; int arg; } Hot;
@@ -393,18 +393,19 @@ typedef enum {
     MA_NONE, MA_OPEN_ICON, MA_EXPLORER_AT, MA_TERMINAL_AT, MA_SETTINGS_PAGE, MA_APP,
     MA_CLOSE_APP, MA_WIN_CLOSE, MA_WIN_MIN, MA_WIN_MAX, MA_WIN_RESTORE, MA_WIN_SNAP_L,
     MA_WIN_SNAP_R, MA_SHOW_DESKTOP, MA_THEME_NEXT, MA_SLEEP, MA_RESTART, MA_SHUTDOWN,
-    MA_LOCK, MA_SIGN_OUT, MA_SWITCH_USER,
+    MA_LOCK, MA_SIGN_OUT, MA_SWITCH_USER, MA_JUMP, MA_THUMB,
 } MenuAct;
 
 typedef struct {
     char    label[40];
     MenuAct act;
     int     arg;
+    int     arg2;              /* MA_JUMP: the task's number | the list's seq << 4; MA_THUMB: the button's id */
     char    path[RAMFS_PATH_MAX];
     bool    sep;               /* separator line above */
 } MenuItem;
 
-#define MENU_MAX   10
+#define MENU_MAX   16
 #define MENU_W     232
 #define MENU_ROW   32
 static struct {
@@ -425,6 +426,7 @@ static void menu_add(const char *label, MenuAct act, int arg, const char *path, 
     m->label[sizeof(m->label) - 1] = '\0';
     m->act = act;
     m->arg = arg;
+    m->arg2 = 0;
     m->path[0] = '\0';
     if (path) { strncpy(m->path, path, sizeof(m->path) - 1); m->path[sizeof(m->path) - 1] = '\0'; }
     m->sep = sep;
@@ -562,6 +564,7 @@ static void power_poll(void)
     }
 }
 
+static void run_jump_task(int id, int arg2);
 static void run_menu_item(const MenuItem *m)
 {
     WND *w = (m->act >= MA_WIN_CLOSE && m->act <= MA_WIN_SNAP_R) ? WmWindowById(m->arg) : NULL;
@@ -589,6 +592,8 @@ static void run_menu_item(const MenuItem *m)
     case MA_LOCK:           LogonLock(); break;
     case MA_SIGN_OUT:       LogonSignOut(um_session_rid()); break;
     case MA_SWITCH_USER:    LogonSwitchTo((UINT32)m->arg); break;
+    case MA_JUMP:           run_jump_task(m->arg, m->arg2); break;
+    case MA_THUMB:          { WND *tw = WmWindowById(m->arg); if (tw) UmThumbClick(tw, (UINT32)m->arg2); } break;
     default: break;
     }
 }
@@ -1122,7 +1127,34 @@ static const AppId g_dock_apps[] = {
 static DockItem g_dock[2 + N_DOCK_APPS + MAX_TASKS];
 static int      g_ndock, g_ndock_fixed;
 static GdiRect  L_dock, L_tray, L_clock, L_net;
-static int      g_dock_hover = -1;       /* index into g_dock, -2 = clock, -3 = network */
+static int      g_dock_hover = -1;       /* index into g_dock, -2 = clock, -3 = network,
+                                          * -100 - i: programs' tray icon i */
+/* Programs' notification-area icons (Shell_NotifyIcon), left of the
+ * network in the tray, as UmTrayList gave them at the last layout */
+#define TRAY_SLOT   30
+#define TRAY_MAX    12
+#define TRAY_ICON   20
+static UmTrayView g_trayv[TRAY_MAX];
+static GdiRect    g_trayr[TRAY_MAX];
+static int        g_ntray;
+#define TRAY_WM_MOUSEMOVE   0x0200       /* (the mouse messages a click sends) */
+#define TRAY_WM_LBUTTONDOWN 0x0201
+#define TRAY_WM_LBUTTONUP   0x0202
+#define TRAY_WM_LBUTTONDBL  0x0203
+#define TRAY_WM_RBUTTONDOWN 0x0204
+#define TRAY_WM_RBUTTONUP   0x0205
+#define TRAY_NIN_BALLOONSHOW      0x0402 /* (WM_USER + 2..5: a balloon's) */
+#define TRAY_NIN_BALLOONTIMEOUT   0x0404
+#define TRAY_NIN_BALLOONUSERCLICK 0x0405
+/* A program's balloon (NIF_INFO) over the tray: the one shown (UmTrayBalloon's
+ * seq, 0 none), since when (ticks), where, and whether the pointer is on it */
+#define BALLOON_W     360
+#define BALLOON_TICKS 600                /* (6 s; not while the pointer is on it) */
+#define BALLOON_LINES 4
+static UINT32  g_bl_seq;
+static UINT64  g_bl_start;
+static GdiRect L_balloon;
+static bool    g_bl_hover;
 
 /* The dock's items: fixed ones, then a button per program window that
  * has no dock icon of its own */
@@ -1166,7 +1198,9 @@ static void dock_layout(void)
     int sep = g_ndock > g_ndock_fixed ? 13 : 0;
     int dw = 2 * DOCK_PAD + g_ndock * DOCK_ITEM + (g_ndock - 1) * DOCK_GAP + sep;
     int y = sh - DOCK_H - 12;
-    L_tray = RECT(sw - TRAY_W - 12, y, TRAY_W, DOCK_H);
+    g_ntray = UmTrayList(g_trayv, TRAY_MAX);
+    int tw = TRAY_W + g_ntray * TRAY_SLOT;
+    L_tray = RECT(sw - tw - 12, y, tw, DOCK_H);
     int dx = (sw - dw) / 2;
     if (dx + dw > L_tray.x - 12) dx = L_tray.x - 12 - dw;   /* narrow screens */
     if (dx < 12) dx = 12;
@@ -1175,7 +1209,8 @@ static void dock_layout(void)
         int x = L_dock.x + DOCK_PAD + i * (DOCK_ITEM + DOCK_GAP) + (i >= g_ndock_fixed ? sep : 0);
         g_dock[i].r = RECT(x, y + (DOCK_H - DOCK_ITEM) / 2 - 2, DOCK_ITEM, DOCK_ITEM);
     }
-    L_net = RECT(L_tray.x + 6, y + 8, 40, DOCK_H - 16);
+    for (int i = 0; i < g_ntray; i++) g_trayr[i] = RECT(L_tray.x + 6 + i * TRAY_SLOT, y + 8, TRAY_SLOT - 2, DOCK_H - 16);
+    L_net = RECT(L_tray.x + 6 + g_ntray * TRAY_SLOT, y + 8, 40, DOCK_H - 16);
     L_clock = RECT(L_net.x + L_net.w + 4, y + 6, L_tray.x + L_tray.w - 6 - (L_net.x + L_net.w + 4), DOCK_H - 12);
 }
 
@@ -1251,21 +1286,36 @@ static void draw_dock(void)
         if (lit) GdiRoundAlpha(r, 8, GDI_WHITE, HOVER_ALPHA + 8);
 
         int io = (r.w - DOCK_ICON) / 2, go = (r.w - DOCK_GLYPH) / 2;
-        WND *w = NULL;
+        WND *w = it->kind == DK_APP ? WmFindApp(it->arg) : it->kind == DK_TASK ? WmWindowById(it->arg) : NULL;
+        /* A window that asks to be looked at (FlashWindowEx: a download
+         * done, a message come in, an installer finished behind another
+         * window): its button lit orange until it is activated, as the
+         * taskbar button stays on Windows */
+        if (w && w->attention && w != active) GdiRoundAlpha(r, 8, GDI_C(0xF0, 0x96, 0x28), 170);
         switch (it->kind) {
         case DK_START:  AppDrawGlyph(GL_NOVA, r.x + go, r.y + go, DOCK_GLYPH, ACCENT); break;
         case DK_SEARCH: AppDrawGlyph(GL_SEARCH, r.x + go + 1, r.y + go + 1, DOCK_GLYPH - 2, SH_TEXT); break;
-        case DK_APP:
-            AppDrawIcon((AppId)it->arg, r.x + io, r.y + io, DOCK_ICON);
-            w = WmFindApp(it->arg);
-            break;
-        case DK_TASK:
-            w = WmWindowById(it->arg);
-            if (w) AppDrawWindowIcon(w, r.x + io, r.y + io, DOCK_ICON);
-            break;
+        case DK_APP:    AppDrawIcon((AppId)it->arg, r.x + io, r.y + io, DOCK_ICON); break;
+        case DK_TASK:   if (w) AppDrawWindowIcon(w, r.x + io, r.y + io, DOCK_ICON); break;
         }
-        /* Running indicator: a pill under the icon, wider when focused */
-        if (w) {
+        /* Its overlay icon (ITaskbarList3::SetOverlayIcon: a status, a
+         * count of new messages): at the icon's bottom right, as Windows
+         * puts it on the taskbar button */
+        if (w && w->badge && it->kind != DK_START && it->kind != DK_SEARCH)
+            GdiDrawImage(RECT(r.x + io + DOCK_ICON - 13, r.y + io + DOCK_ICON - 13, 18, 18), w->badge_px, 16, 16);
+        /* A program's progress (ITaskbarList3: a copy, an upload, a
+         * download): a bar under the icon in place of the running
+         * indicator, green, yellow when paused, red after an error; an
+         * indeterminate one is a short segment in the middle */
+        if (w && w->progress_state) {
+            GdiRect bar = RECT(r.x + 6, r.y + r.h, r.w - 12, 4);
+            GdiColor c = w->progress_state == 4 ? GDI_C(0xE8, 0x4A, 0x4A) :
+                         w->progress_state == 8 ? GDI_C(0xE8, 0xC0, 0x3A) : GDI_C(0x3C, 0xC8, 0x6A);
+            GdiRoundRect(bar, 2, SH_LINE, GDI_TRANSPARENT);
+            int fw = w->progress_state == 1 ? bar.w / 3 : bar.w * w->progress / 1000;
+            int fx = w->progress_state == 1 ? bar.x + (bar.w - fw) / 2 : bar.x;
+            if (fw > 0) GdiRoundRect(RECT(fx, bar.y, fw < 4 ? 4 : fw, bar.h), 2, c, GDI_TRANSPARENT);
+        } else if (w) {   /* Running indicator: a pill under the icon, wider when focused */
             bool focused = (w == active);
             int pw = focused ? 14 : 5;
             GdiRoundRect(RECT(r.x + (r.w - pw) / 2, r.y + r.h + 1, pw, 3), 1,
@@ -1282,6 +1332,14 @@ static void draw_dock(void)
     GdiRect t = L_tray;
     GdiDropShadow(RECT(t.x, t.y + 4, t.w, t.h), 16, 14, 60);
     glass(t, 16);
+    for (int i = 0; i < g_ntray; i++) {      /* programs' icons */
+        GdiRect r = g_trayr[i];
+        if (g_dock_hover == -100 - i) GdiRoundAlpha(r, 8, GDI_WHITE, HOVER_ALPHA + 8);
+        GdiRect ic = RECT(r.x + (r.w - TRAY_ICON) / 2, r.y + (r.h - TRAY_ICON) / 2, TRAY_ICON, TRAY_ICON);
+        if (g_trayv[i].px) GdiDrawImage(ic, g_trayv[i].px, g_trayv[i].size, g_trayv[i].size);
+        else GdiRoundRect(RECT(ic.x + 3, ic.y + 3, ic.w - 6, ic.h - 6), 3, GDI_TRANSPARENT, SH_TEXT2);
+        HOT_OV(r, ACT_TRAY, i);
+    }
     char net_tip[64];
     bool up = net_up(net_tip, sizeof(net_tip));
     if (g_dock_hover == -3) GdiRoundAlpha(L_net, 8, GDI_WHITE, HOVER_ALPHA + 8);
@@ -1303,8 +1361,162 @@ static void draw_dock(void)
             draw_tooltip(L_clock.x + L_clock.w / 2, t.y - 8, g_clock_long);
         } else if (g_dock_hover == -3) {
             draw_tooltip(L_net.x + L_net.w / 2, t.y - 8, net_tip);
+        } else if (g_dock_hover <= -100 && -100 - g_dock_hover < g_ntray && g_trayv[-100 - g_dock_hover].tip[0]) {
+            GdiRect r = g_trayr[-100 - g_dock_hover];
+            draw_tooltip(r.x + r.w / 2, t.y - 8, g_trayv[-100 - g_dock_hover].tip);
         }
     }
+}
+
+bool DesktopTrayRect(int slot, GdiRect *r)
+{
+    if (!g_ready) return false;
+    dock_layout();
+    for (int i = 0; i < g_ntray; i++)
+        if (g_trayv[i].slot == slot) { *r = g_trayr[i]; return !dock_hidden(); }
+    return false;
+}
+
+/* A click on a program's tray icon @i: its window hears the button go
+ * down and up (the release with the press: the dock takes presses), and
+ * opens its menu or its window itself, as on Windows */
+static void tray_click(int i, UINT32 down, UINT32 up)
+{
+    if (i < 0 || i >= g_ntray) return;
+    GdiRect r = g_trayr[i];
+    int x = r.x + r.w / 2, y = r.y + r.h / 2;
+    UmTrayEvent(g_trayv[i].slot, down, x, y);
+    UmTrayEvent(g_trayv[i].slot, up, x, y);
+}
+
+/* Whether a balloon may show now: over the dock, with nothing in front */
+static bool balloon_place(void)
+{
+    return !dock_hidden() && !g_start_open && !g_menu.open && !LogonActive() && !ConsentActive();
+}
+
+/* Program @slot's icon hears @what (a balloon's NIN_*), at the icon */
+static void tray_slot_event(int slot, UINT32 what)
+{
+    GdiRect r;
+    if (!DesktopTrayRect(slot, &r)) r = L_tray;
+    UmTrayEvent(slot, what, r.x + r.w / 2, r.y + r.h / 2);
+}
+
+/* @text in lines at most @maxw wide (at its line breaks, else between
+ * words, else anywhere), at most BALLOON_LINES, the last cut with "..." */
+static int wrap_lines(const char *text, int maxw, char out[][128])
+{
+    int n = 0;
+    const char *p = text;
+    while (*p && n < BALLOON_LINES) {
+        char line[128];
+        int len = 0, brk = -1;
+        while (p[len] && p[len] != '\n' && len < 127) {
+            memcpy(line, p, (size_t)len + 1);
+            line[len + 1] = '\0';
+            if (GdiTextW(line) > maxw && len > 0) break;
+            if (p[len] == ' ') brk = len;
+            len++;
+        }
+        if (p[len] && p[len] != '\n' && brk > 0) len = brk;   /* (between words) */
+        memcpy(out[n], p, (size_t)len);
+        out[n][len] = '\0';
+        n++;
+        p += len;
+        while (*p == ' ') p++;
+        if (*p == '\n') p++;
+    }
+    if (*p && n == BALLOON_LINES) {                          /* (more than fits) */
+        char *l = out[n - 1];
+        int len = (int)strlen(l);
+        if (len > 124) len = 124;
+        strcpy(l + len, "...");
+        while (len > 0 && GdiTextW(l) > maxw) { len--; strcpy(l + len, "..."); }
+    }
+    return n;
+}
+
+/* The balloon: its icon (the program's, or NIIF_INFO / WARNING / ERROR's
+ * mark), title, text and a close button, above the tray at the right */
+static void draw_balloon(void)
+{
+    UmBalloonView v;
+    if (!g_bl_seq || !UmTrayBalloon(&v) || v.seq != g_bl_seq || !balloon_place()) { L_balloon = RECT(0, 0, 0, 0); return; }
+    char lines[BALLOON_LINES][128], title[64];
+    UINT32 kind = v.flags & 0xF;                            /* NIIF_INFO 1, WARNING 2, ERROR 3, USER 4 (its icon) */
+    bool mark = kind >= 1 && kind <= 3, icon = mark || (kind == 4 && v.px);
+    int tx = icon ? 16 + 32 + 12 : 16, tw = BALLOON_W - tx - 36;
+    int nl = wrap_lines(v.text, tw, lines);
+    fit_text(v.title, tw, title, sizeof(title), true);
+    int h = 16 + (title[0] ? GDI_FONT_H + 6 : 0) + nl * (GDI_FONT_H + 2) + 14;
+    if (h < 64) h = 64;
+    GdiRect r = RECT(L_tray.x + L_tray.w - BALLOON_W, L_tray.y - 10 - h, BALLOON_W, h);
+    if (r.x < 4) r.x = 4;
+    L_balloon = r;
+    GdiDropShadow(RECT(r.x, r.y + 4, r.w, r.h), 16, 14, 70);
+    GdiRoundRect(r, 12, POP_BG, POP_LINE);
+    int ix = r.x + 16, iy = r.y + 16;
+    if (mark) {
+        static const char *mark[] = { "", "i", "!", "x" };
+        GdiColor c = kind == 1 ? GDI_C(0x3A, 0x8D, 0xE0) : kind == 2 ? GDI_C(0xF0, 0xA0, 0x20) : GDI_C(0xE0, 0x45, 0x45);
+        GdiFillCircle(ix + 16, iy + 16, 15, c);
+        GdiTextBold(ix + 16 - GdiTextBoldW(mark[kind]) / 2, iy + 16 - GDI_FONT_H / 2, mark[kind], GDI_WHITE);
+    } else if (icon) {
+        GdiDrawImage(RECT(ix, iy, 32, 32), v.px, v.size, v.size);
+    }
+    int y = r.y + 14;
+    if (title[0]) { GdiTextBold(r.x + tx, y, title, POP_TEXT); y += GDI_FONT_H + 6; }
+    for (int i = 0; i < nl; i++, y += GDI_FONT_H + 2) GdiTextT(r.x + tx, y, lines[i], title[0] ? POP_TEXT2 : POP_TEXT);
+    HOT_OV(r, ACT_BALLOON, 0);
+    GdiRect x = RECT(r.x + r.w - 32, r.y + 8, 24, 24);      /* close */
+    if (g_bl_hover) GdiTextCenter(x.x, x.y + 4, x.w, "x", POP_TEXT2);
+    HOT_OV(x, ACT_BALLOON, 1);
+}
+
+/* Each turn of the desktop's loop: a new balloon shows (NIN_BALLOONSHOW),
+ * one shown long enough goes (NIN_BALLOONTIMEOUT); the clock stops while
+ * the pointer is on it, and while it cannot show (it waits) */
+static void balloon_tick(void)
+{
+    UmBalloonView v;
+    if (!UmTrayBalloon(&v)) {
+        if (g_bl_seq) { g_bl_seq = 0; g_bl_hover = false; WmInvalidate(); }
+        return;
+    }
+    UINT64 now = sched_ticks();
+    if (!balloon_place()) { g_bl_start = now; return; }
+    if (v.seq != g_bl_seq) {
+        g_bl_seq = v.seq;
+        g_bl_start = now;
+        tray_slot_event(v.slot, TRAY_NIN_BALLOONSHOW);
+        WmInvalidate();
+        return;
+    }
+    if (g_bl_hover) g_bl_start = now;
+    if (now - g_bl_start >= BALLOON_TICKS) {
+        tray_slot_event(v.slot, TRAY_NIN_BALLOONTIMEOUT);
+        UmTrayBalloonEnd(v.seq);
+        g_bl_seq = 0;
+        g_bl_hover = false;
+        WmInvalidate();
+    }
+}
+
+/* A click on the balloon (@close: its close button): the program hears
+ * NIN_BALLOONUSERCLICK (NIN_BALLOONTIMEOUT for the close button, as on
+ * Windows) and the balloon goes */
+static void balloon_click(bool close)
+{
+    UmBalloonView v;
+    if (UmTrayBalloon(&v) && v.seq == g_bl_seq) {
+        tray_slot_event(v.slot, close ? TRAY_NIN_BALLOONTIMEOUT : TRAY_NIN_BALLOONUSERCLICK);
+        UmTrayBalloonEnd(v.seq);
+    }
+    g_bl_seq = 0;
+    g_bl_hover = false;
+    L_balloon = RECT(0, 0, 0, 0);
+    WmInvalidate();
 }
 
 static void dock_task_click(int id)
@@ -1451,6 +1663,7 @@ static void shell_overlay(void)
     draw_start_menu();
     if (files) FsUnlock();
     if (!dock_hidden()) draw_dock();
+    draw_balloon();
     draw_menu();
     draw_switcher();
     LogonDraw();                                        /* (the sign-in or lock screen: over everything) */
@@ -1491,6 +1704,7 @@ bool DesktopOverlayCovers(GdiRect r)
     if (g_start_open || g_menu.open || g_switch.on || LogonActive() || ConsentActive()) return true;
     if (dock_hidden()) return false;
     int top = L_dock.y - 64;                    /* (the dock, its tooltips and the tray's: the primary's) */
+    if (g_bl_seq && L_balloon.w && L_balloon.y < top) top = L_balloon.y;   /* (a balloon above the tray) */
     return r.y + r.h > top && r.x < GdiScreenW() && r.x + r.w > 0;
 }
 
@@ -1704,9 +1918,10 @@ static void menu_for_desktop(int x, int y)
     menu_add("Display settings", MA_SETTINGS_PAGE, SETTINGS_DISPLAY, NULL, false);
 }
 
-static void menu_for_window(WND *w, int x, int y)
+/* @w's own items (Restore ... Close), with a line above them if @sep */
+static void menu_window_items(WND *w, bool sep)
 {
-    menu_begin(x, y);
+    int first = g_menu.n;
     bool tiled = w->maximized || w->snapped;
     bool can_tile = (w->style & WS_MINMAXBTN) && !w->fixed_size;
     if (can_tile) {
@@ -1717,6 +1932,61 @@ static void menu_for_window(WND *w, int x, int y)
     }
     if (w->style & WS_MINMAXBTN) menu_add("Minimize", MA_WIN_MIN, w->id, NULL, false);
     menu_add("Close", MA_WIN_CLOSE, w->id, NULL, can_tile || (w->style & WS_MINMAXBTN));
+    if (sep && g_menu.n > first) g_menu.it[first].sep = true;
+}
+
+static void menu_for_window(WND *w, int x, int y)
+{
+    menu_begin(x, y);
+    menu_window_items(w, false);
+}
+
+/* The dock's menu for window @w: its thumbnail toolbar buttons
+ * (ITaskbarList3::ThumbBarAddButtons: a player's Previous, Play, Next),
+ * its program's jump list tasks (ICustomDestinationList::AddUserTasks),
+ * then the window's own items */
+#define JUMP_SHOWN  6
+#define THUMB_SHOWN 4
+static void menu_for_task(WND *w, int x, int y)
+{
+    menu_begin(x, y);
+    char label[40];
+    UINT32 ids[THUMB_SHOWN];
+    const char *tips[THUMB_SHOWN];
+    int nb = UmThumbButtons(w, ids, tips, THUMB_SHOWN);
+    for (int i = 0; i < nb; i++) {
+        if (tips[i][0]) fit_text(tips[i], MENU_W - 32, label, sizeof(label), false);
+        else ksnprintf(label, sizeof(label), "Button %u", (unsigned)ids[i] + 1);
+        menu_add(label, MA_THUMB, w->id, NULL, false);
+        g_menu.it[g_menu.n - 1].arg2 = (int)ids[i];
+    }
+    UmJumpView v[JUMP_SHOWN];
+    UINT32 seq = 0;
+    int n = UmJumpTasks(w, v, JUMP_SHOWN, &seq);
+    for (int i = 0; i < n; i++) {
+        fit_text(v[i].title[0] ? v[i].title : v[i].path, MENU_W - 32, label, sizeof(label), false);
+        menu_add(label, MA_JUMP, w->id, NULL, i == 0 && nb > 0);
+        g_menu.it[g_menu.n - 1].arg2 = i | (int)(seq << 4);
+    }
+    menu_window_items(w, n + nb > 0);
+}
+
+/* Run task @arg2 of window @id's jump list, if the list is still the one
+ * the menu showed */
+static void run_jump_task(int id, int arg2)
+{
+    WND *w = WmWindowById(id);
+    UmJumpView v[JUMP_SHOWN];
+    UINT32 seq = 0;
+    int n = w ? UmJumpTasks(w, v, JUMP_SHOWN, &seq) : 0;
+    int i = arg2 & 15;
+    if (i >= n || (int)(seq << 4) != (arg2 & ~15)) return;
+    RamNode *exe = RamfsResolve(NULL, v[i].path);
+    if (!exe || exe->dir) { kprintf("[DOCK] jump task %s: no program %s\n", v[i].title, v[i].path); return; }
+    char cmd[RAMFS_PATH_MAX + 260];
+    ksnprintf(cmd, sizeof(cmd), "\"%s\"%s%s", v[i].path, v[i].args[0] ? " " : "", v[i].args);
+    kprintf("[DOCK] jump task %s: %s\n", v[i].title, cmd);
+    AppRunProgram(exe, cmd);
 }
 
 static void menu_for_dock(const Hot *h, int x, int y)
@@ -1731,7 +2001,7 @@ static void menu_for_dock(const Hot *h, int x, int y)
         if (w) menu_add("Close window", MA_CLOSE_APP, h->arg, NULL, true);
     } else if (h->kind == ACT_TASK) {
         WND *w = WmWindowById(h->arg);
-        if (w) menu_for_window(w, x, y);
+        if (w) menu_for_task(w, x, y);
     } else if (h->kind == ACT_START) {
         menu_begin(x, y);
         menu_add("Terminal", MA_APP, APP_TERMINAL, NULL, false);
@@ -1811,6 +2081,7 @@ static void desktop_press(int x, int y, bool dbl)
     }
     const Hot *h = hot_find(g_hot_ov, g_hot_ov_n, x, y);
 
+    if (h && h->kind == ACT_BALLOON) { balloon_click(h->arg == 1); return; }
     if (g_menu.open) {
         g_menu.open = false;
         if (h && h->kind == ACT_MENU) run_menu_item(&g_menu.it[h->arg]);
@@ -1831,6 +2102,7 @@ static void desktop_press(int x, int y, bool dbl)
             case ACT_TASK:   start_open(false); dock_task_click(h->arg); break;
             case ACT_CLOCK:  start_open(false); AppActivate(APP_CALENDAR); break;
             case ACT_NET:    if (!NetworkPromptOpen()) { start_open(false); SettingsOpenPage(SETTINGS_NETWORK); } break;
+            case ACT_TRAY:   start_open(false); tray_click(h->arg, dbl ? TRAY_WM_LBUTTONDBL : TRAY_WM_LBUTTONDOWN, TRAY_WM_LBUTTONUP); break;
             default: break;
             }
         }
@@ -1864,10 +2136,16 @@ static void desktop_press(int x, int y, bool dbl)
 static void desktop_right_press(int x, int y)
 {
     const Hot *h = hot_find(g_hot_ov, g_hot_ov_n, x, y);
+    if (h && h->kind == ACT_BALLOON) return;                /* (the balloon has no menu) */
     g_menu.open = false;
     if (g_start_open && pt_in(L_start, x, y)) { WmInvalidate(); return; }
     if (g_start_open) start_open(false);
     if ((pt_in(L_dock, x, y) || pt_in(L_tray, x, y)) && !dock_hidden()) {
+        if (h && h->kind == ACT_TRAY) {    /* the program's own menu */
+            tray_click(h->arg, TRAY_WM_RBUTTONDOWN, TRAY_WM_RBUTTONUP);
+            WmInvalidate();
+            return;
+        }
         if (h) menu_for_dock(h, x, L_dock.y - 6);
         if (g_menu.open) g_menu.y = L_dock.y - 6 - (8 + g_menu.n * MENU_ROW + 20);
         WmInvalidate();
@@ -1895,6 +2173,8 @@ static void desktop_hover(int x, int y)
 {
     int hover = -1;
     if (dock_hidden()) x = y = -1;      /* (nothing of the dock to light up) */
+    bool on_balloon = g_bl_seq && !WmMouseCaptured() && pt_in(L_balloon, x, y);
+    if (on_balloon != g_bl_hover) { g_bl_hover = on_balloon; WmInvalidate(); }
     if (!WmMouseCaptured() && pt_in(L_dock, x, y)) {
         for (int i = 0; i < g_ndock; i++) {
             GdiRect r = g_dock[i].r;
@@ -1903,6 +2183,12 @@ static void desktop_hover(int x, int y)
     }
     if (!WmMouseCaptured() && pt_in(L_clock, x, y)) hover = -2;
     if (!WmMouseCaptured() && pt_in(L_net, x, y)) hover = -3;
+    for (int i = 0; i < g_ntray; i++)
+        if (!WmMouseCaptured() && pt_in(g_trayr[i], x, y)) hover = -100 - i;
+    if (hover <= -100 && hover != g_dock_hover) {   /* (programs refresh their tip as the pointer comes) */
+        GdiRect r = g_trayr[-100 - hover];
+        UmTrayEvent(g_trayv[-100 - hover].slot, TRAY_WM_MOUSEMOVE, r.x + r.w / 2, r.y + r.h / 2);
+    }
     const Hot *h = WmMouseCaptured() ? NULL : hot_find(g_hot_ov, g_hot_ov_n, x, y);
     ActKind hk = h ? h->kind : ACT_NONE;
     int ha = h ? h->arg : 0;
@@ -2399,6 +2685,7 @@ void DesktopRun(void *arg)
 
         WmTick();                               /* (takes the file-system lock as needed) */
         UmPoll();                               /* reclaim exited programs */
+        balloon_tick();                         /* (a program's balloon over the tray) */
         NetworkPromptPoll();                    /* (the firewall: which network it is on) */
         UmUpdateForeground();                   /* (the active window's process) */
         KbdCurrent();                           /* follow a program's change to the keyboard layout */

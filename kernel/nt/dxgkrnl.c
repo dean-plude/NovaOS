@@ -104,12 +104,13 @@
  * software.  Not yet: eviction (allocations stay where they are placed;
  * residency is counted, um_d3dkmt.c), paging buffers the GPU runs,
  * message-signalled interrupts, and a full driver's display (step 2, on the T14:
- * its outputs are counted but the desktop is not offered to it), power
+ * the host probes its outputs and modes before it can offer scanout), power
  * states, more than one source, and monitor interfaces.
  */
 #include "ntapi.h"
 #include "dxgk.h"
 #include "../hal/display.h"
+#include "../ke/spinlock.h"
 #include "../ke/printf.h"
 #include "../ke/scheduler.h"
 #include "../lib/string.h"
@@ -120,8 +121,8 @@
 
 #define MAX_MODES   DISPLAY_MAX_MODES
 #define MAX_PATHS   4
-#define MAX_IDS     4                      /* sources and targets a VidPN keeps mode sets for */
-#define MAX_CHILDREN 4
+#define MAX_IDS     4                      /* mode sets of each kind per VidPN */
+#define MAX_CHILDREN 128                    /* bound on the driver's child-relation buffer */
 #define MAX_MAPS    8
 #define MAX_SEGS    8
 #define MAX_LEVELS  4                      /* page table levels (DXGK_MAX_PAGE_TABLE_LEVEL_COUNT) */
@@ -154,10 +155,11 @@ typedef struct DxgkAdapter {
     void              *ctx;                /* the driver's (DxgkDdiAddDevice) */
     DXGKRNL_INTERFACE  cb;
     NT_CM_RESOURCE_LIST *xlat;
+    NT_UNICODE_STRING  device_regpath;
+    NT_WCHAR           device_regbuf[260];
     NT_KEVENT          lock;               /* a mutex: DDI calls one at a time */
     NT_KDPC            dpc;
-    unsigned int       sources, nchild;
-    DXGK_CHILD_DESCRIPTOR child[MAX_CHILDREN];
+    unsigned int       sources;
     D3DDDI_VIDEO_PRESENT_TARGET_ID target;
     bool               started, shown;     /* (shown: offered to the display layer) */
     DisplayWddm        disp;
@@ -172,6 +174,7 @@ typedef struct DxgkAdapter {
     struct { void *va; UINT64 len; } map[MAX_MAPS];
     /* a render adapter's */
     UINT32             luid;               /* (its LowPart; HighPart 0) */
+    NT_GUID            guid;               /* unchanged across stop/start of this adapter */
     int                wddm;               /* DXGK_WDDMVERSION */
     int                nseg;
     struct { UINT64 size, used; UINT32 flags; } seg[MAX_SEGS];   /* (segment n + 1) */
@@ -300,6 +303,7 @@ typedef struct DxgkAlloc {
 } DxgkAlloc;
 
 static DxgkDriver  *g_drivers;
+static KSpinLock    g_drivers_lock = KSPINLOCK_INIT;
 static DxgkAdapter *g_adapters;
 static NT_DRIVER_OBJECT g_dxgk;           /* owns \Device\DxgKrnl */
 static NT_KEVENT    g_render;              /* a mutex: the adapter list, starts and stops, render calls */
@@ -309,8 +313,11 @@ static UINT32       g_luids = 0x2000u;     /* (Basic Render's is 0x1000) */
 
 static DxgkDriver *driver_of(NT_DRIVER_OBJECT *obj)
 {
-    for (DxgkDriver *d = g_drivers; d; d = d->next) if (d->obj == obj) return d;
-    return NULL;
+    IrqState irq = spin_lock_irqsave(&g_drivers_lock);
+    DxgkDriver *driver = g_drivers;
+    while (driver && driver->obj != obj) driver = driver->next;
+    spin_unlock_irqrestore(&g_drivers_lock, irq);
+    return driver;
 }
 
 static void lock(DxgkAdapter *a) { nt_KeWaitForSingleObject(&a->lock, 0, 0, 0, NULL); }
@@ -338,7 +345,9 @@ typedef struct {
 typedef struct {
     D3DKMDT_VIDPN_PRESENT_PATH path[MAX_PATHS];
     int      npaths;
-    ModeSet *src[MAX_IDS], *tgt[MAX_IDS];
+    ModeSet *src[MAX_IDS];
+    struct { UINT32 id; ModeSet *modes; } tgt[MAX_IDS];
+    unsigned int ntargets;
     ModeSet *retired[2 * MAX_IDS];         /* (sets the driver may still hold a handle to) */
 } VidPn;
 
@@ -354,7 +363,8 @@ static VidPn *vidpn_new(void) { return kzalloc(sizeof(VidPn)); }
 static void vidpn_free(VidPn *v)
 {
     if (!v) return;
-    for (int i = 0; i < MAX_IDS; i++) { kfree(v->src[i]); kfree(v->tgt[i]); }
+    for (int i = 0; i < MAX_IDS; i++) kfree(v->src[i]);
+    for (unsigned int i = 0; i < v->ntargets; i++) kfree(v->tgt[i].modes);
     for (int i = 0; i < 2 * MAX_IDS; i++) kfree(v->retired[i]);
     kfree(v);
 }
@@ -458,7 +468,7 @@ static NT_API NT_STATUS topo_new_path(D3DKMDT_HVIDPNTOPOLOGY h, D3DKMDT_VIDPN_PR
 static NT_API NT_STATUS topo_add_path(D3DKMDT_HVIDPNTOPOLOGY h, D3DKMDT_VIDPN_PRESENT_PATH *p)
 {
     VidPn *v = h;
-    if (v->npaths >= MAX_PATHS || p->VidPnSourceId >= MAX_IDS || p->VidPnTargetId >= MAX_IDS)
+    if (v->npaths >= MAX_PATHS || p->VidPnSourceId >= MAX_IDS || p->VidPnTargetId == UINT32_MAX)
         return STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
     v->path[v->npaths++] = *p;
     kfree(p);                                         /* (the topology owns it now) */
@@ -571,7 +581,22 @@ static NT_API NT_STATUS vp_topology(D3DKMDT_HVIDPN h, D3DKMDT_HVIDPNTOPOLOGY *t,
     return NT_STATUS_SUCCESS;
 }
 
-static ModeSet **slot(VidPn *v, bool target, UINT32 id) { return id < MAX_IDS ? (target ? &v->tgt[id] : &v->src[id]) : NULL; }
+/* Target identifiers are supplied by the miniport. Use them as keys, not indices. */
+static ModeSet **target_slot(VidPn *v, UINT32 id, bool create)
+{
+    for (unsigned int i = 0; i < v->ntargets; i++)
+        if (v->tgt[i].id == id) return &v->tgt[i].modes;
+    if (!create || id == UINT32_MAX || v->ntargets == MAX_IDS) return NULL;
+    unsigned int i = v->ntargets++;
+    v->tgt[i].id = id;
+    return &v->tgt[i].modes;
+}
+
+static ModeSet **slot(VidPn *v, bool target, UINT32 id)
+{
+    if (target) return target_slot(v, id, true);
+    return id < MAX_IDS ? &v->src[id] : NULL;
+}
 
 static NT_STATUS acquire_set(VidPn *v, bool target, UINT32 id, void **h)
 {
@@ -588,7 +613,8 @@ static NT_STATUS acquire_set(VidPn *v, bool target, UINT32 id, void **h)
 
 static NT_STATUS new_set(bool target, UINT32 id, void **h)
 {
-    if (id >= MAX_IDS) return target ? STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_TARGET : STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE;
+    if (target && id == UINT32_MAX) return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_TARGET;
+    if (!target && id >= MAX_IDS) return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE;
     *h = modeset_new(target);
     return *h ? NT_STATUS_SUCCESS : NT_STATUS_NO_MEMORY;
 }
@@ -658,7 +684,8 @@ static VidPn *vidpn_one(D3DDDI_VIDEO_PRESENT_TARGET_ID target, int w, int h, con
                         const D3DKMDT_VIDPN_TARGET_MODE *tgt)
 {
     VidPn *v = vidpn_new();
-    if (!v || target >= MAX_IDS) { kfree(v); return NULL; }
+    if (!v || target == UINT32_MAX) { kfree(v); return NULL; }
+    ModeSet **target_modes = target_slot(v, target, true);
     D3DKMDT_VIDPN_PRESENT_PATH *p = &v->path[v->npaths++];
     p->VidPnSourceId = 0;
     p->VidPnTargetId = target;
@@ -698,7 +725,7 @@ static VidPn *vidpn_one(D3DDDI_VIDEO_PRESENT_TARGET_ID target, int w, int h, con
     t->pinned = 0;
     s->assigned = t->assigned = true;
     v->src[0] = s;
-    v->tgt[target] = t;
+    *target_modes = t;
     return v;
 }
 
@@ -716,14 +743,14 @@ static NT_API NT_STATUS cb_get_device_info(void *h, DXGK_DEVICE_INFO *info)
     DxgkAdapter *a = adapter_of(h);
     if (!a || !info) return NT_STATUS_INVALID_PARAMETER;
     memset(info, 0, sizeof(*info));
-    uint64_t total = 0, free_ = 0, used = 0;
-    pmm_stats(&total, &free_, &used);
+    uint64_t total = 0;
+    pmm_stats(&total, NULL, NULL);
     info->MiniportDeviceContext = a->ctx;
     info->PhysicalDeviceObject = a->pdo;
-    info->DeviceRegistryPath = a->drv->regpath;
+    info->DeviceRegistryPath = a->device_regpath;
     info->TranslatedResourceList = a->xlat;
-    info->SystemMemorySize = (long long)(total * PAGE_SIZE);
-    info->HighestPhysicalAddress = total * PAGE_SIZE - 1;
+    info->SystemMemorySize = (long long)(pmm_ram_pages() * PAGE_SIZE);
+    info->HighestPhysicalAddress = total ? total * PAGE_SIZE - 1 : 0;
     return NT_STATUS_SUCCESS;
 }
 
@@ -1001,9 +1028,11 @@ static void read_modes(DxgkAdapter *a)
         a->smode[a->nmodes] = *m;
         a->modes[a->nmodes++] = (DisplayMode){ (int)m->Format.Graphics.PrimSurfSize.cx, (int)m->Format.Graphics.PrimSurfSize.cy };
     }
-    for (int i = 0; v->tgt[a->target] && i < v->tgt[a->target]->n && a->ntmodes < MAX_MODES; i++)
-        a->tmode[a->ntmodes++] = v->tgt[a->target]->t[i];
-    int targets = v->tgt[a->target] ? v->tgt[a->target]->n : 0;
+    ModeSet **target_modes = target_slot(v, a->target, false);
+    const ModeSet *target = target_modes ? *target_modes : NULL;
+    int targets = target ? target->n : 0;
+    for (int i = 0; i < targets && a->ntmodes < MAX_MODES; i++)
+        a->tmode[a->ntmodes++] = target->t[i];
     if (!a->nmodes && v->src[0] && v->src[0]->n)            /* (what it offered instead) */
         kprintf("[DXGK] %s: source 0's first mode is type %d, format %d\n", a->drv->service, v->src[0]->s[0].Type,
                 v->src[0]->s[0].Format.Graphics.PixelFormat);
@@ -1139,6 +1168,30 @@ static bool gpummu_start(DxgkAdapter *a)
 }
 
 static void sch_start(DxgkAdapter *a, unsigned int nodes);
+
+/* WDDM 1.3 uses physical segments and patched DMA buffers. Keep the
+ * adapter out of D3DKMT render enumeration until that scheduler exists. */
+static void legacy_segments(DxgkAdapter *a)
+{
+    DXGK_QUERYSEGMENTOUT3 out = {0};
+    DXGKARG_QUERYADAPTERINFO q = { DXGKQAITYPE_QUERYSEGMENT3, NULL, 0, &out, sizeof(out), 0, NULL };
+    const DRIVER_INITIALIZATION_DATA *ddi = &a->drv->full;
+    NT_STATUS st = ddi->DxgkDdiQueryAdapterInfo(a->ctx, &q);
+    if (NT_SUCCESS_(st) && out.NbSegment && out.NbSegment <= MAX_SEGS) {
+        DXGK_SEGMENTDESCRIPTOR3 desc[MAX_SEGS] = {0};
+        unsigned int count = out.NbSegment;
+        out.pSegmentDescriptor = desc;
+        st = ddi->DxgkDdiQueryAdapterInfo(a->ctx, &q);
+        if (NT_SUCCESS_(st) && count == out.NbSegment) {
+            for (unsigned int i = 0; i < count; i++)
+                kprintf("[DXGK] %s: legacy segment %u, %llu MiB (flags 0x%x)\n",
+                        a->drv->service, i + 1, desc[i].Size >> 20, desc[i].Flags);
+            return;
+        }
+    }
+    kprintf("[DXGK] %s: QUERYSEGMENT3 returned status 0x%08x and %u segments\n",
+            a->drv->service, (UINT32)st, out.NbSegment);
+}
 
 /* A render adapter's segments (DXGKQAITYPE_QUERYSEGMENT4: asked for the
  * count, then for the descriptors), its GPU virtual addresses and its
@@ -1870,12 +1923,82 @@ static void intr_disconnect(DxgkAdapter *a)
     a->intr = NULL;
 }
 
+/* Query the whole child list: a miniport can reject a shorter buffer even
+ * when the host only needs the first connected output. */
+static bool probe_display_outputs(DxgkAdapter *a, UINT32 children)
+{
+    const KMDDOD_INITIALIZATION_DATA *ddi = &a->drv->ddi;
+    const char *service = a->drv->service;
+    if (!children || !ddi->DxgkDdiQueryChildRelations) return false;
+    if (children > MAX_CHILDREN) {
+        kprintf("[DXGK] %s: invalid child count %u\n", service, children);
+        return false;
+    }
+
+    UINT32 bytes = (children + 1) * sizeof(DXGK_CHILD_DESCRIPTOR);
+    DXGK_CHILD_DESCRIPTOR *relations = kzalloc(bytes);
+    if (!relations) return false;
+    NT_STATUS status = ddi->DxgkDdiQueryChildRelations(a->ctx, relations, bytes);
+    if (!NT_SUCCESS_(status)) {
+        kprintf("[DXGK] %s: DxgkDdiQueryChildRelations failed (0x%08x)\n", service, (UINT32)status);
+        kfree(relations);
+        return false;
+    }
+
+    bool found = false;
+    for (UINT32 i = 0; i < children && relations[i].ChildDeviceType != TypeUninitialized; i++) {
+        const DXGK_CHILD_DESCRIPTOR *child = &relations[i];
+        if (child->ChildDeviceType != TypeVideoOutput || child->ChildUid == UINT32_MAX) continue;
+        DXGK_CHILD_STATUS state = { .Type = StatusConnection, .ChildUid = child->ChildUid };
+        bool connected = child->ChildCapabilities.HpdAwareness == HpdAwarenessAlwaysConnected;
+        if (!connected && ddi->DxgkDdiQueryChildStatus) {
+            status = ddi->DxgkDdiQueryChildStatus(a->ctx, &state, 1);
+            if (!NT_SUCCESS_(status)) {
+                kprintf("[DXGK] %s: output %u connection query failed (0x%08x)\n",
+                        service, child->ChildUid, (UINT32)status);
+                continue;
+            }
+            connected = state.HotPlug.Connected;
+        }
+        kprintf("[DXGK] %s: output %u %s\n", service, child->ChildUid, connected ? "connected" : "disconnected");
+        if (connected && !found) {
+            a->target = child->ChildUid;
+            found = true;
+        }
+    }
+    kfree(relations);
+    if (!found) {
+        kprintf("[DXGK] %s: no connected display output\n", service);
+        return false;
+    }
+
+    if (ddi->DxgkDdiQueryDeviceDescriptor) {
+        UINT8 edid[128];
+        DXGK_DEVICE_DESCRIPTOR desc = { 0, sizeof(edid), edid };
+        status = ddi->DxgkDdiQueryDeviceDescriptor(a->ctx, a->target, &desc);
+        if (NT_SUCCESS_(status)) kprintf("[DXGK] %s: output %u's EDID read\n", service, a->target);
+        else if (status == STATUS_MONITOR_NO_DESCRIPTOR)
+            kprintf("[DXGK] %s: output %u has no EDID\n", service, a->target);
+        else kprintf("[DXGK] %s: output %u EDID query failed (0x%08x)\n", service, a->target, (UINT32)status);
+    }
+    return true;
+}
+
 static NT_STATUS adapter_start(DxgkAdapter *a, NT_CM_RESOURCE_LIST *xlat)
 {
     const KMDDOD_INITIALIZATION_DATA *ddi = &a->drv->ddi;
     const char *svc = a->drv->service;
     kfree(a->xlat);
     a->xlat = copy_resources(xlat);
+    if (xlat && xlat->Count && !a->xlat) return NT_STATUS_INSUFFICIENT_RESOURCES;
+
+    char key[sizeof(a->device_regbuf) / sizeof(a->device_regbuf[0])];
+    a->device_regpath = a->drv->regpath;                 /* also supports adapters without an installed class entry */
+    if (NtPnpDriverKeyPath(a->pdo, key, sizeof(key))) {
+        size_t length = strlen(key);
+        for (size_t i = 0; i <= length; i++) a->device_regbuf[i] = (UINT8)key[i];
+        a->device_regpath = (NT_UNICODE_STRING){length * 2, (length + 1) * 2, a->device_regbuf};
+    }
     fill_interface(a);
     if (ddi->DxgkDdiInterruptRoutine && !a->intr) {      /* (its line, if the PnP manager gave it one) */
         NT_IO_CONNECT_INTERRUPT_PARAMETERS p;
@@ -1887,10 +2010,14 @@ static NT_STATUS adapter_start(DxgkAdapter *a, NT_CM_RESOURCE_LIST *xlat)
         p.LineBased.ServiceContext = a;
         if (!NT_SUCCESS_(nt_IoConnectInterruptEx(&p))) a->intr = NULL;
     }
-    DXGK_START_INFO si;
-    memset(&si, 0, sizeof(si));
-    si.AdapterLuid.LowPart = a->luid;
+    DXGK_START_INFO si = {
+        .RequiredDmaQueueEntry = a->drv->render ? MAX_INFLIGHT : 0,
+        .AdapterGuid = a->guid,
+        .AdapterLuid.LowPart = a->luid,
+    };
     unsigned int sources = 0, children = 0;
+    kprintf("[DXGK] %s: entering DxgkDdiStartDevice (host DDI 0x%x, line interrupt %s)\n",
+            svc, a->cb.Version, a->intr ? "connected" : "unavailable");
     NT_STATUS st = ddi->DxgkDdiStartDevice(a->ctx, &si, &a->cb, &sources, &children);
     if (!NT_SUCCESS_(st)) {
         kprintf("[DXGK] %s: DxgkDdiStartDevice failed (0x%08x)\n", svc, (UINT32)st);
@@ -1901,7 +2028,10 @@ static NT_STATUS adapter_start(DxgkAdapter *a, NT_CM_RESOURCE_LIST *xlat)
     a->sources = sources;
     DXGK_DRIVERCAPS caps;
     memset(&caps, 0, sizeof(caps));
-    DXGKARG_QUERYADAPTERINFO q = { DXGKQAITYPE_DRIVERCAPS, NULL, 0, &caps, sizeof(caps), 0, NULL };
+    bool legacy = a->drv->render && a->drv->full.Version < DXGKDDI_INTERFACE_VERSION_WDDM2_0;
+    unsigned int caps_size = legacy ? __builtin_offsetof(DXGK_DRIVERCAPS, InternalGpuVirtualAddressRangeStart)
+                                    : sizeof(caps);
+    DXGKARG_QUERYADAPTERINFO q = { DXGKQAITYPE_DRIVERCAPS, NULL, 0, &caps, caps_size, 0, NULL };
     if (ddi->DxgkDdiQueryAdapterInfo && NT_SUCCESS_(ddi->DxgkDdiQueryAdapterInfo(a->ctx, &q)))
         kprintf("[DXGK] %s: started, %u source(s), %u output(s), WDDM %u.%u\n", svc, sources, children,
                 (UINT32)caps.WDDMVersion >> 12, (UINT32)caps.WDDMVersion >> 8 & 0xF);
@@ -1911,43 +2041,16 @@ static NT_STATUS adapter_start(DxgkAdapter *a, NT_CM_RESOURCE_LIST *xlat)
     a->preempt = caps.PreemptionCaps.Graphics;
     a->engine_tdr = caps.SupportPerEngineTDR != 0;
     if (a->drv->render) {
-        render_start(a, caps.MemoryManagementCaps.Value, caps.GpuEngineTopology.NbAsymetricProcessingNodes);
-        if (sources)                              /* (a full driver's display is step 2's) */
-            kprintf("[DXGK] %s: its outputs are not used yet; the screen stays the built-in driver's\n", svc);
-        return NT_STATUS_SUCCESS;
+        if (legacy) legacy_segments(a);
+        else render_start(a, caps.MemoryManagementCaps.Value, caps.GpuEngineTopology.NbAsymetricProcessingNodes);
     }
 
-    /* Its outputs: the first connected video output gets source 0 */
-    if (children > MAX_CHILDREN) children = MAX_CHILDREN;
-    DXGK_CHILD_DESCRIPTOR rel[MAX_CHILDREN + 1];
-    memset(rel, 0, sizeof(rel));
-    st = ddi->DxgkDdiQueryChildRelations(a->ctx, rel, (unsigned int)sizeof(DXGK_CHILD_DESCRIPTOR) * (children + 1));
-    if (!NT_SUCCESS_(st)) children = 0;
-    a->nchild = 0;
-    bool found = false;
-    for (unsigned int i = 0; i < children && rel[i].ChildDeviceType != TypeUninitialized; i++) {
-        a->child[a->nchild++] = rel[i];
-        if (rel[i].ChildDeviceType != TypeVideoOutput || found) continue;
-        DXGK_CHILD_STATUS cs;
-        memset(&cs, 0, sizeof(cs));
-        cs.Type = StatusConnection;
-        cs.ChildUid = rel[i].ChildUid;
-        bool on = rel[i].ChildCapabilities.HpdAwareness == HpdAwarenessAlwaysConnected ||
-                  (NT_SUCCESS_(ddi->DxgkDdiQueryChildStatus(a->ctx, &cs, 1)) && cs.HotPlug.Connected);
-        if (on && rel[i].ChildUid < MAX_IDS) { a->target = rel[i].ChildUid; found = true; }
+    if (!sources || !probe_display_outputs(a, children)) return NT_STATUS_SUCCESS;
+    if (ddi->DxgkDdiEnumVidPnCofuncModality) read_modes(a);
+    if (a->drv->render) {
+        kprintf("[DXGK] %s: output %u probed; desktop scanout still uses the built-in driver\n", svc, a->target);
+        return NT_STATUS_SUCCESS;
     }
-    if (!found || !sources) {
-        kprintf("[DXGK] %s: no connected output to show the desktop on\n", svc);
-        return NT_STATUS_SUCCESS;                     /* (it runs; the screen stays the built-in driver's) */
-    }
-    if (ddi->DxgkDdiQueryDeviceDescriptor) {          /* (the monitor's EDID, when it has one) */
-        UINT8 edid[128];
-        DXGK_DEVICE_DESCRIPTOR dd = { 0, sizeof(edid), edid };
-        st = ddi->DxgkDdiQueryDeviceDescriptor(a->ctx, a->target, &dd);
-        if (st == STATUS_MONITOR_NO_DESCRIPTOR) kprintf("[DXGK] %s: output %u has no EDID\n", svc, a->target);
-        else if (NT_SUCCESS_(st)) kprintf("[DXGK] %s: output %u's EDID read\n", svc, a->target);
-    }
-    read_modes(a);
     UINT64 phys;
     int w, h, pitch;
     if (!a->nmodes || !DisplayPostInfo(&phys, &w, &h, &pitch)) {
@@ -2091,6 +2194,7 @@ static NT_API NT_STATUS add_device(NT_DRIVER_OBJECT *obj, NT_DEVICE_OBJECT *pdo)
     a->pdo = pdo;
     nt_KeInitializeEvent(&a->lock, NT_SynchronizationEvent, 1);
     nt_KeInitializeDpc(&a->dpc, dpc_routine, a);
+    kprintf("[DXGK] %s: entering DxgkDdiAddDevice\n", d->service);
     st = d->ddi.DxgkDdiAddDevice(pdo, &a->ctx);
     if (!NT_SUCCESS_(st)) {
         kprintf("[DXGK] %s: DxgkDdiAddDevice failed (0x%08x)\n", d->service, (UINT32)st);
@@ -2105,6 +2209,7 @@ static NT_API NT_STATUS add_device(NT_DRIVER_OBJECT *obj, NT_DEVICE_OBJECT *pdo)
         kfree(a);
         return NT_STATUS_UNSUCCESSFUL;
     }
+    NtExUuid((UINT8 *)&a->guid);
     render_lock();
     a->luid = g_luids++;
     a->next = g_adapters;
@@ -2115,13 +2220,28 @@ static NT_API NT_STATUS add_device(NT_DRIVER_OBJECT *obj, NT_DEVICE_OBJECT *pdo)
     return NT_STATUS_SUCCESS;
 }
 
+static DxgkDriver *detach_driver(NT_DRIVER_OBJECT *obj)
+{
+    IrqState irq = spin_lock_irqsave(&g_drivers_lock);
+    DxgkDriver **link = &g_drivers;
+    while (*link && (*link)->obj != obj) link = &(*link)->next;
+    DxgkDriver *driver = *link;
+    if (driver) *link = driver->next;
+    spin_unlock_irqrestore(&g_drivers_lock, irq);
+    return driver;
+}
+
+/* DriverEntry can fail after DxgkInitialize registered its miniport. */
+void NtDxgkForgetDriver(NT_DRIVER_OBJECT *obj)
+{
+    kfree(detach_driver(obj));
+}
+
 static NT_API void driver_unload(NT_DRIVER_OBJECT *obj)
 {
-    DxgkDriver *d = driver_of(obj);
+    DxgkDriver *d = detach_driver(obj);
     if (!d) return;
     if (d->ddi.DxgkDdiUnload) d->ddi.DxgkDdiUnload();
-    for (DxgkDriver **pp = &g_drivers; *pp; pp = &(*pp)->next)
-        if (*pp == d) { *pp = d->next; break; }
     kfree(d);
 }
 
@@ -2137,8 +2257,10 @@ static DxgkDriver *driver_register(NT_DRIVER_OBJECT *obj, NT_UNICODE_STRING *reg
         d = kzalloc(sizeof(*d));
         if (!d) return NULL;
         d->obj = obj;
+        IrqState irq = spin_lock_irqsave(&g_drivers_lock);
         d->next = g_drivers;
         g_drivers = d;
+        spin_unlock_irqrestore(&g_drivers_lock, irq);
     }
     strncpy(d->service, svc, sizeof(d->service) - 1);
     UINT16 n = reg && reg->Buffer ? reg->Length / 2 : 0;
@@ -2184,16 +2306,14 @@ static NT_API NT_STATUS dpi_initialize_dod(NT_DRIVER_OBJECT *obj, NT_UNICODE_STR
     return NT_STATUS_SUCCESS;
 }
 
-/* DxgkInitialize's: a full driver's DRIVER_INITIALIZATION_DATA, read as far
- * as its DDI version has it.  WDDM 2.0's interface on (the GPU virtual
- * memory model step 3 builds); the functions a render adapter needs so far */
+/* DxgkInitialize's full driver table, read as far as its DDI version has it. */
 static NT_API NT_STATUS dpi_initialize(NT_DRIVER_OBJECT *obj, NT_UNICODE_STRING *reg, void *init)
 {
     const DRIVER_INITIALIZATION_DATA *in = init;
     if (!obj || !in) return NT_STATUS_INVALID_PARAMETER;
     const char *svc = service_of(obj);
-    if (in->Version < DXGKDDI_INTERFACE_VERSION_WDDM2_0) {
-        kprintf("[DXGK] %s: DDI version 0x%x is older than WDDM 2.0's\n", svc, in->Version);
+    if (in->Version < DXGKDDI_INTERFACE_VERSION_WDDM1_3) {
+        kprintf("[DXGK] %s: DDI version 0x%x is older than WDDM 1.3's\n", svc, in->Version);
         return NT_STATUS_NOT_SUPPORTED;
     }
     DRIVER_INITIALIZATION_DATA full;
@@ -2213,6 +2333,7 @@ static NT_API NT_STATUS dpi_initialize(NT_DRIVER_OBJECT *obj, NT_UNICODE_STRING 
     /* (the entries the display-only paths share, under the same names) */
     memset(&d->ddi, 0, sizeof(d->ddi));
     memcpy(&d->ddi, &full, __builtin_offsetof(KMDDOD_INITIALIZATION_DATA, DxgkDdiSetPalette));
+    d->ddi.DxgkDdiEnumVidPnCofuncModality = full.DxgkDdiEnumVidPnCofuncModality;
     kprintf("[DXGK] %s: render miniport registered (DDI version 0x%x)\n", d->service, full.Version);
     return NT_STATUS_SUCCESS;
 }

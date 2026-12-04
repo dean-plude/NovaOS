@@ -59,6 +59,7 @@
 #include "../ke/irql.h"
 #include "../ke/scheduler.h"
 #include "../fs/recovery.h"
+#include "../fs/bootlog.h"
 #include "../lib/string.h"
 #include "../mm/vmm.h"
 #include "../mm/pmm.h"
@@ -361,10 +362,19 @@ typedef struct {
  * export driver), each section mapped with its protection */
 static NTSTATUS map_image(const char *path, const char *image, Mapped *m)
 {
+    bool trace = same_ci(image, "nvlddmkm.sys");
+    if (trace) {
+        kprintf("[NT] %s: resolving %s\n", image, path);
+        BootLogRequest();
+    }
     FsLock();
     RamNode *f = RamfsResolve(NULL, path);
     bool is_file = f && !f->dir;
     if (is_file) {
+        if (trace) {
+            kprintf("[NT] %s: reading %u bytes from the driver file\n", image, f->size);
+            BootLogRequest();
+        }
         RamfsPin(f);
     }
     bool loaded = is_file && RamfsLoaded(f);
@@ -383,8 +393,16 @@ static NTSTATUS map_image(const char *path, const char *image, Mapped *m)
         st = (NTSTATUS)0xC0000185u;               /* STATUS_IO_DEVICE_ERROR */
         goto out;
     }
+    if (trace) {
+        kprintf("[NT] %s: driver file read, checking code integrity\n", image);
+        BootLogRequest();
+    }
     st = CiValidateImage(image, (const UINT8 *)f->data, f->data ? f->size : 0, g_test_signing, &signer);
     if (!NT_SUCCESS(st)) goto out;
+    if (trace) {
+        kprintf("[NT] %s: code integrity passed, laying out the image\n", image);
+        BootLogRequest();
+    }
     st = STATUS_INVALID_IMAGE_FORMAT;
     const UINT8 *file = (const UINT8 *)f->data;
     UINT32 fsize = f->size;
@@ -429,12 +447,21 @@ static NTSTATUS map_image(const char *path, const char *image, Mapped *m)
     if (!relocate(img, size, dir[IMAGE_DIRECTORY_ENTRY_BASERELOC].VirtualAddress, dir[IMAGE_DIRECTORY_ENTRY_BASERELOC].Size,
                   (INT64)(base - opt->ImageBase)))
         goto out;
+    if (trace) {
+        kprintf("[NT] %s: image relocated, resolving imports\n", image);
+        BootLogRequest();
+    }
     if (!bind_imports(image, img, size, dir[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress, dir[IMAGE_DIRECTORY_ENTRY_IMPORT].Size)) {
         st = ST_PROCEDURE_NOT_FOUND;
         goto out;
     }
     set_cookie(img, size, dir[IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG].VirtualAddress, dir[IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG].Size,
                base, opt->ImageBase);
+
+    if (trace) {
+        kprintf("[NT] %s: imports resolved, mapping %u kernel pages\n", image, pages);
+        BootLogRequest();
+    }
 
     /* Mapped page by page, each with its section's protection (headers
      * and gaps read-only) */
@@ -503,6 +530,7 @@ static void free_driver(NtDriver *drv)
     NtPsForgetDriver(drv);
     NtCmForgetDriver(drv);
     if (drv->obj) {
+        NtDxgkForgetDriver(drv->obj);
         NtIoFreeDriverExtensions(drv->obj);
         kfree(drv->obj->DriverName.Buffer);
     }

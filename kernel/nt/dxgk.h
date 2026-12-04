@@ -448,6 +448,7 @@ typedef struct {
 /* -----------------------------------------------------------------------
  * d3dkmddi.h: the render DDIs' arguments (step 3 of the Intel GPU design)
  * ----------------------------------------------------------------------- */
+#define DXGKQAITYPE_QUERYSEGMENT3 5
 #define DXGKQAITYPE_QUERYSEGMENT4 11
 #define DXGKQAITYPE_GPUMMUCAPS    13
 
@@ -457,6 +458,24 @@ typedef struct {
 #define DXGK_SEGMENT_CACHE_COHERENT        0x010
 #define DXGK_SEGMENT_POPULATED_FROM_SYSMEM 0x040
 #define DXGK_SEGMENT_USE_64KB_PAGES        0x800
+
+typedef struct {
+    unsigned int Flags;
+    DXGK_PHYSICAL_ADDRESS BaseAddress, CpuTranslatedAddress;
+    unsigned long long Size;
+    unsigned int NbOfBanks;
+    unsigned long long *BankRangeTable;
+    unsigned long long CommitLimit, SystemMemoryEndAddress, Reserved;
+} DXGK_SEGMENTDESCRIPTOR3;
+
+typedef struct {
+    unsigned int NbSegment;
+    DXGK_SEGMENTDESCRIPTOR3 *pSegmentDescriptor;
+    unsigned int PagingBufferSegmentId, PagingBufferSize, PagingBufferPrivateDataSize;
+} DXGK_QUERYSEGMENTOUT3;
+
+_Static_assert(sizeof(DXGK_SEGMENTDESCRIPTOR3) == 72 && sizeof(DXGK_QUERYSEGMENTOUT3) == 32,
+               "QUERYSEGMENT3 layouts");
 
 typedef struct {
     unsigned int  Flags;                          /* DXGK_SEGMENTFLAGS */

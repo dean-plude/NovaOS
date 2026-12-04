@@ -78,6 +78,7 @@ bool      NtPsQueueThreadApc(void *object, void *entry);
 void      NtIoWorkerInit(void);
 /* dxgkrnl.c: \Device\DxgKrnl, the WDDM host display-only drivers register with */
 void      NtDxgkInit(void);
+void      NtDxgkForgetDriver(NT_DRIVER_OBJECT *obj);
 
 /* ldr.c */
 void      NtDrvInit(void);

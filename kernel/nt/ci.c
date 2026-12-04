@@ -34,6 +34,7 @@
 #define MBEDTLS_ALLOW_PRIVATE_ACCESS              /* (a certificate's signature fields) */
 #include "ci.h"
 #include "../ke/printf.h"
+#include "../fs/bootlog.h"
 #include "../lib/string.h"
 #include "mbedtls/md.h"
 #include "mbedtls/oid.h"
@@ -436,7 +437,7 @@ static bool lists(const P7 *m, const UINT8 *sha1, const UINT8 *sha256)
 }
 
 /* The installed catalogs: the best verdict of one that lists the image */
-static Verdict catalogs(const UINT8 *f, const Pe *pe, CiResult *res)
+static Verdict catalogs(const UINT8 *f, const Pe *pe, CiResult *res, bool trace)
 {
     UINT8 sha1[20], sha256[32];
     size_t n;
@@ -445,7 +446,16 @@ static Verdict catalogs(const UINT8 *f, const Pe *pe, CiResult *res)
     const UINT8 *data;
     UINT32 size;
     char name[64];
-    for (int i = 0; best != SIG_MICROSOFT && CiCatalog(i, &data, &size, name, sizeof(name)); i++) {
+    for (int i = 0; best != SIG_MICROSOFT; i++) {
+        if (trace) {
+            kprintf("[CI] nvlddmkm.sys: opening installed catalog %d\n", i);
+            BootLogRequest();
+        }
+        if (!CiCatalog(i, &data, &size, name, sizeof(name))) break;
+        if (trace) {
+            kprintf("[CI] nvlddmkm.sys: catalog %s read (%u bytes)\n", name, size);
+            BootLogRequest();
+        }
         P7 m;
         if (p7_parse(data, size, &m) && lists(&m, sha1, sha256)) {
             Verdict v = judge(&m);
@@ -498,11 +508,20 @@ NTSTATUS CiValidateImage(const char *image, const UINT8 *file, UINT32 size, bool
         kprintf("[NT] %s: verified as the inbox KMDF component\n", image);
         return STATUS_SUCCESS;
     }
+    bool trace = image_name_is(image, "nvlddmkm.sys");
+    if (trace) {
+        kprintf("[CI] nvlddmkm.sys: checking embedded signature\n");
+        BootLogRequest();
+    }
     Verdict emb = embedded(file, &pe, res), v = emb;
     if (v != SIG_MICROSOFT) {
         CiResult cat;
         memset(&cat, 0, sizeof(cat));
-        Verdict c = catalogs(file, &pe, &cat);
+        if (trace) {
+            kprintf("[CI] nvlddmkm.sys: calculating Authenticode hashes for catalog lookup\n");
+            BootLogRequest();
+        }
+        Verdict c = catalogs(file, &pe, &cat, trace);
         if (c >= SIG_TEST && c > v) { v = c; *res = cat; }
     }
     res->microsoft = v == SIG_MICROSOFT;

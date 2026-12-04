@@ -557,6 +557,27 @@ def compare(shot, ref, size=(640, 400), level=48):
     return diff.histogram()[255] / (size[0] * size[1])
 
 
+def diff_map(shot, ref, cols=32, rows=20, level=48):
+    """Where a screenshot differs from its reference, for the log: the
+    differing pixels' bounding box on the 1280x800 screen, or None when none
+    differ, and a @cols x @rows map of the screen ('#': over a quarter of a
+    cell's pixels differ, '+': some, '.': none)"""
+    from PIL import Image, ImageChops
+    a = Image.open(shot).convert('RGB').resize((1280, 800), Image.BOX)
+    b = Image.open(ref).convert('RGB').resize((1280, 800), Image.BOX)
+    diff = ImageChops.difference(a, b).convert('L').point(lambda v: 255 if v > level else 0)
+    box = diff.getbbox()
+    cw, ch = 1280 // cols, 800 // rows
+    lines = []
+    for r in range(rows):
+        line = ''
+        for c in range(cols):
+            n = diff.crop((c * cw, r * ch, (c + 1) * cw, (r + 1) * ch)).histogram()[255]
+            line += '#' if n * 4 > cw * ch else '+' if n else '.'
+        lines.append(line)
+    return box, lines
+
+
 def network_required(apps):
     """Network access belongs to the selected apps, independently of fixtures."""
     return any(app.net or app.https or app.online or app.printer for app in apps)
@@ -1015,6 +1036,11 @@ def check_shot(nova, a, name):
         return 'no reference screenshot (run with --update-reference)'
     d = compare(shot, ref)
     print(f'  {name} differs from the reference in {d:.1%} of pixels', flush=True)
+    if d > a.max_diff:                              # (where, so the log alone can tell what changed)
+        box, lines = diff_map(shot, ref)
+        print(f'    differing area (x0, y0, x1, y1 of 1280x800): {box}', flush=True)
+        for line in lines:
+            print('    ' + line, flush=True)
     return None if d <= a.max_diff else f'screenshot differs from the reference in {d:.1%} of pixels'
 
 

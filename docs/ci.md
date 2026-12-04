@@ -268,7 +268,11 @@ run tests them against the programs.
 to accept software emulation.
 
 **Reports.** Each app job uploads `appcorpus-NN` with its report, screenshots
-and download provenance, and the SMP job uploads `smp-out`. A program that
+and download provenance, and the SMP job uploads `smp-out`. A screenshot
+that differs from its reference by more than the allowed share also prints,
+in the job's log, the differing pixels' bounding box and a 32x20 map of the
+screen marking where they are, so the log alone shows which part of the
+screen changed. A program that
 fails, times out or produces no report fails **Corpus result**; skipped
 programs (for example a sound test without PulseAudio) do not. A scheduled
 run that ran the corpus posts the results (each program's table, the

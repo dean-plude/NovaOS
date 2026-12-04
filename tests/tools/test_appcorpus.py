@@ -31,6 +31,21 @@ class CorpusTests(unittest.TestCase):
             self.assertEqual([p['outcome'] for p in report['programs']],
                              ['passed', 'failed', 'skipped', 'not run', 'not run'])
 
+    def test_diff_map_shows_where_a_screenshot_differs(self):
+        from PIL import Image, ImageDraw
+        with tempfile.TemporaryDirectory() as d:
+            ref, shot = Path(d) / 'ref.png', Path(d) / 'shot.png'
+            Image.new('RGB', (1280, 800), (20, 40, 60)).save(ref)
+            im = Image.new('RGB', (1280, 800), (20, 40, 60))
+            ImageDraw.Draw(im).rectangle((0, 760, 1279, 799), fill=(250, 250, 250))   # a changed bottom strip
+            im.save(shot)
+            box, lines = appcorpus.diff_map(str(shot), str(ref))
+            self.assertEqual(box, (0, 760, 1280, 800))
+            self.assertEqual(len(lines), 20)
+            self.assertEqual(lines[-1], '#' * 32)
+            self.assertTrue(all(line == '.' * 32 for line in lines[:19]))
+            self.assertEqual(appcorpus.diff_map(str(ref), str(ref)), (None, ['.' * 32] * 20))
+
     def test_runtimes_novaos_builds_come_from_local_downloads(self):
         from unittest import mock
         with tempfile.TemporaryDirectory() as d:

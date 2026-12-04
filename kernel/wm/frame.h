@@ -1,0 +1,37 @@
+/* Geometry and drawing shared by the window frame and its hit test. */
+#pragma once
+
+#include "../gdi/gdi.h"
+
+#define WM_TITLEBAR_H    32
+#define WM_TITLE_ICON_SIDE 16
+
+/* Window styles */
+#define WS_TITLEBAR   (1u << 0)   /* title bar (drag handle) */
+#define WS_CLOSEBTN   (1u << 1)   /* close button */
+#define WS_MINMAXBTN  (1u << 2)   /* minimize / maximize buttons */
+#define WS_BORDER     (1u << 3)   /* 1px border */
+#define WS_SHADOW     (1u << 4)   /* drop shadow */
+#define WS_TOOLWINDOW (WS_TITLEBAR | WS_CLOSEBTN | WS_BORDER | WS_SHADOW)
+#define WS_OVERLAPPED (WS_TITLEBAR | WS_CLOSEBTN | WS_MINMAXBTN | WS_BORDER | WS_SHADOW)
+
+enum { HT_NONE, HT_CLIENT, HT_CAPTION, HT_MIN, HT_MAX, HT_CLOSE, HT_RESIZE };
+
+typedef struct {
+    GdiRect rect;
+    const char *title;
+    UINT32 style;
+    GdiColor accent, client_bg;
+    bool active, acrylic, maximized, fixed_size, popup;
+    int hover;
+} WmFrame;
+
+typedef bool (*WmDrawFrameIcon)(void *context, int x, int y, int size);
+
+bool WmFrameHasButton(UINT32 style, bool fixed_size, int part);
+GdiRect WmFrameButtonRect(GdiRect rect, UINT32 style, bool fixed_size, int part);
+void WmDrawFrame(const WmFrame *frame, WmDrawFrameIcon icon, void *context);
+
+void WmDrawWindowGlyph(int x, int y, int size, GdiColor color);
+/* App tile with the window glyph, used for programs without a title icon. */
+void WmDrawProgramIconTile(int x, int y, int size, GdiColor tint);

@@ -198,6 +198,8 @@ set(KERNEL_C_SOURCES
     net/wfp.c
     net/firewall.c
     um/um.c
+    um/um_wm.c
+    $<$<BOOL:${NOVA_WM_SCENE_TEST}>:um/um_wm_target.c>
     um/um_console.c
     um/um_syscall.c
     um/um_thread.c
@@ -289,11 +291,18 @@ set(KERNEL_C_SOURCES
     fs/ramfs.c
     fs/fsec.c
     gdi/gdi.c
+    gdi/raster.c
+    gdi/present.c
     gdi/syscursor.c
+    gdi/memory.c
     gdi/png.c
     gdi/icon.c
     gdi/font_inter.c
     wm/wm.c
+    wm/frame.c
+    wm/client_surface.c
+    wm/platform.c
+    wm/scene.c
     wm/desktop.c
     wm/logon.c
     wm/consent.c
@@ -387,6 +396,19 @@ add_custom_command(
             "${CMAKE_CURRENT_BINARY_DIR}/userland" "${USERLAND_C}"
             "${CMAKE_CURRENT_SOURCE_DIR}/ke/syscall.h"
     DEPENDS ${USERLAND_DEPS}
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_surface.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_scene.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_scene_frames.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_target.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/frame.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/wm/frame.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/gdi/raster.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/gdi/raster.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/gdi/gdi.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/gdi/memory.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/gdi/font.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/gdi/font_inter.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/../tools/build_userland.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/../tools/build_netsurf.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/../tools/bundle_firefox.py"
@@ -398,6 +420,9 @@ list(APPEND KERNEL_C_SOURCES "${USERLAND_C}")
 add_library(kernel_objects OBJECT ${KERNEL_C_SOURCES})
 target_compile_options(kernel_objects PRIVATE ${KERNEL_CFLAGS})
 target_compile_definitions(kernel_objects PRIVATE
+    $<$<BOOL:${NOVA_WM_ROLE_TEST}>:NOVA_WM_ROLE_TEST>
+    $<$<BOOL:${NOVA_WM_DISPLAY_TEST}>:NOVA_WM_DISPLAY_TEST>
+    $<$<BOOL:${NOVA_WM_SCENE_TEST}>:NOVA_WM_SCENE_TEST>
     "MBEDTLS_CONFIG_FILE=\"mbedtls_nova_config.h\"")
 target_include_directories(kernel_objects PRIVATE ${KERNEL_INCLUDE_DIRS})
 

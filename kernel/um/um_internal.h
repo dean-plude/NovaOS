@@ -254,6 +254,7 @@ typedef struct {
     UINT32 protect;             /* PAGE_* of committed pages */
     bool   image;               /* part of a loaded module */
     bool   placeholder;         /* MEM_RESERVE_PLACEHOLDER: reserved, to be split and replaced by a view or memory */
+    UINT16 gui_slot;            /* one-based GUI bitmap owner slot, zero for other reservations */
     struct UmObject *section;   /* a view of this section (referenced), or NULL */
 } UmRegion;
 
@@ -337,6 +338,7 @@ struct UmProcess {
     UINT32          session;    /* the RID of the account whose sign-in it runs in (its
                                  * creator's, or the screen's); 0: none (services) */
     bool            reclaimed;  /* memory and handles freed */
+    bool            wm_role;    /* kernel-launched control peer, immutable after publication */
     /* Priority (um_thread.c): PROCESS_PRIORITY_CLASS_* (1 IDLE, 2 NORMAL,
      * 3 HIGH, 4 REALTIME, 5 BELOW_NORMAL, 6 ABOVE_NORMAL; 0 is NORMAL),
      * and SetProcessPriorityBoost's flag, which new threads inherit */
@@ -437,6 +439,11 @@ int        um_console_pids(UmConsole *c, UINT32 *out, int max);   /* running pro
 
 /* um_syscall.c */
 void       um_syscall_init(void);
+void       UmWmRoleInstall(void);
+bool       UmSpawnWmRole(UINT32 session);
+bool       UmWmRoleCanLaunch(UINT32 session);        /* desktop lock held */
+void       UmWmRoleLaunchFinished(UmProcess *p);     /* desktop lock held */
+void       UmWmRoleProcessGone(UmProcess *p);        /* before address-space teardown */
 void       um_close_all_handles(UmProcess *p);
 void       um_close_file_handles(UmProcess *p);   /* (its last thread, before the process is signaled) */
 /* Is @n a running program's or loaded DLL's file?  (Under the file-system
@@ -580,6 +587,13 @@ UINT64     um_section_frames(UmProcess *p, const PADDR *frames, UINT64 n, UINT64
                              void (*release)(void *), void *ctx);
 void       um_gui_syscalls_init(void);
 void       um_gui_process_gone(UmProcess *p);   /* destroy the process's windows */
+struct NovaWmSurfaceSlice;
+/* Desktop lock held, no process VM lock held. Destinations are kernel buffers.
+ * The broker authenticates the peer and excludes the protected desktop. If a
+ * copy fails, discard the buffer rather than publishing a partial slice. */
+bool UmGuiWmCopySurface(UINT32 session, const struct NovaWmSurfaceDesc *expected,
+                        const struct NovaWmSurfaceSlice *slice, void *dst, size_t bytes);
+
 /* Show virgl resource @src's top left @w x @h at (x, y) on screen, over
  * the client area of @p's window @hwnd (user32's handle), straight from
  * the host's GPU: 0 shown, 1 not now (the program presents it through the

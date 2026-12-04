@@ -1,0 +1,50 @@
+/* Private protocol for the experimental software desktop presenter. */
+#pragma once
+
+#include "nova_wm.h"
+#include "nova_wm_target.h"
+#include "nova_wm_scene_frames.h"
+
+#define NOVA_WM_SCENE_MAX_FRAMES 64
+
+typedef struct {
+    NovaWmReply header;
+    uint32_t count, reserved;
+    NovaWmSceneFrame frames[NOVA_WM_SCENE_MAX_FRAMES];
+} NovaWmSceneFrames;
+
+_Static_assert(sizeof(NovaWmSceneFrames) == 11304, "WM scene list ABI");
+
+typedef struct {
+    NovaWmReply header;
+    uint64_t generation;
+    uint64_t background;
+    NovaWmTargetMode mode;
+    uint32_t scene;
+    NovaWmTargetDamage damage;
+} NovaWmSceneGrant;
+
+typedef struct {
+    NovaWmRequest header;
+    uint64_t generation;
+    uint64_t background;
+    uint32_t scene;
+    uint32_t bytes;
+    uint64_t offset;
+} NovaWmSceneReadRequest;
+
+typedef struct {
+    NovaWmRequest header;
+    uint64_t generation;
+    uint64_t background;
+    uint32_t scene;
+    uint32_t reserved;
+    uint64_t address;
+    uint64_t bytes;
+    NovaWmTargetDamage damage;
+} NovaWmScenePresentRequest;
+
+_Static_assert(sizeof(NovaWmSceneGrant) == 104, "WM scene grant ABI");
+_Static_assert(sizeof(NovaWmSceneReadRequest) == 64, "WM scene read ABI");
+_Static_assert(sizeof(NovaWmScenePresentRequest) == 88, "WM scene present ABI");
+_Static_assert(offsetof(NovaWmScenePresentRequest, address) == 56, "WM scene source ABI");

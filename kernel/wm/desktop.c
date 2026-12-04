@@ -473,10 +473,13 @@ static volatile bool   g_sleeping;                 /* (the watchdog's clock jump
 
 static void power_screen(const char *msg)
 {
+    DesktopLockAlone();
+    UmWmRolePoll(false);
     WmCursorHide();
     GdiFillRect(RECT(0, 0, GdiScreenW(), GdiScreenH()), 0x0B1E3A);
     GdiTextShadowCenter(0, GdiScreenH() / 2 - GDI_FONT_H / 2, GdiScreenW(), msg, 0xFFFFFF, 0);
     GdiPresent();
+    DesktopUnlockAlone();
 }
 
 static void power_restart(void)
@@ -506,6 +509,7 @@ static void power_shutdown(void)
 /* Sleep (S3): drive C: is saved first, in case the machine never wakes */
 static bool power_sleep(void)
 {
+    UmWmRolePoll(false);
     kprintf("[SHELL] Sleeping\n");
     UmSaveAll();
     g_sleeping = true;
@@ -1668,6 +1672,10 @@ static void shell_overlay(void)
     draw_balloon();
     draw_menu();
     draw_switcher();
+}
+
+static void shell_secure_overlay(void)
+{
     LogonDraw();                                        /* (the sign-in or lock screen: over everything) */
     ConsentDraw();                                      /* (UAC's prompt: over everything too) */
 }
@@ -1686,7 +1694,7 @@ void DesktopInitialize(void)
     g_start_open = false;
     dock_layout();
     WmSetWorkArea(RECT(0, 0, GdiScreenW(), L_dock.y - 8));
-    WmSetDesktop(shell_background, shell_overlay);
+    WmSetDesktop(shell_background, shell_overlay, shell_secure_overlay);
     AppInit();
     load_theme();
     WallpaperInit();
@@ -1785,6 +1793,7 @@ bool DesktopSetHeadMode(int head, int w, int h)
     DisplayMode cur = DisplayHeadMode(head);
     if (cur.w == w && cur.h == h) { DesktopUnlock(); return true; }
     int ow = GdiScreenW(), oh = GdiScreenH(), os = GdiScale();
+    UmWmDisplayReset();
     WmCursorHide();
     bool ok = DisplayHeadSetMode(head, w, h);
     relayout(ow, oh, os);                     /* on failure the old mode is back */
@@ -1810,6 +1819,7 @@ static void monitors_poll(void)
     UINT32 gone;
     int ow = GdiScreenW(), oh = GdiScreenH(), os = GdiScale(), before = GdiMonitorCount();
     if (!DisplayPoll(&gone)) return;
+    UmWmDisplayReset();
     GdiCursorForget();                        /* (the screen it was on may be gone) */
     for (int i = GDI_MAX_MONITORS - 1; i > 0; i--)
         if (gone & (1u << i)) GdiForgetMonitor(i);
@@ -1825,6 +1835,7 @@ bool DesktopSetMonitorOrigin(int i, int x, int y, bool save)
     if (!g_ready || i <= 0 || i >= GdiMonitorCount()) return false;
     DesktopLock();
     int ow = GdiScreenW(), oh = GdiScreenH(), os = GdiScale();
+    UmWmDisplayReset();
     WmCursorHide();
     GdiSetMonitorOrigin(i, x, y);
     relayout(ow, oh, os);
@@ -1846,8 +1857,10 @@ bool DesktopSetMonitorOrigin(int i, int x, int y, bool save)
 void DesktopSetMonitorDpi(int head, int dpi, bool save)
 {
     DesktopLock();
+    int before = GdiMonitorDpi(head);
     GdiSetMonitorDpi(head, dpi);
     int now = GdiMonitorDpi(head);
+    if (now != before) UmWmDisplayReset();
     DesktopUnlock();
     if (save) {
         char key[96];
@@ -2555,6 +2568,7 @@ void DesktopRun(void *arg)
         DesktopLockAlone();
         LogonPoll();
         ConsentPoll();                          /* (a program asking to run as administrator) */
+        UmWmRolePoll(!SetupIsLive() && !RecoverySafeMode() && !LogonActive() && !ConsentActive());
         if (services && LogonTakeFirstSignIn()) {
             signed_in = true;
             RamNode *svc = RamfsResolve(NULL, "\\Windows\\System32\\services.exe");
@@ -2568,6 +2582,7 @@ void DesktopRun(void *arg)
         VirtioInputPoll();
         monitors_poll();
         if (DisplayTakeMoved()) {               /* (Hyper-V's video memory went elsewhere: hv_video.c) */
+            UmWmDisplayReset();
             WmCursorHide();
             relayout(GdiScreenW(), GdiScreenH(), GdiScale());
         }
@@ -2700,7 +2715,10 @@ void DesktopRun(void *arg)
             else WmInvalidate();
         }
 
-        if (WmNeedsRedraw()) {
+#ifdef NOVA_WM_SCENE_TEST
+        UmWmSceneMaintain();
+#endif
+        if (WmNeedsRedraw() && !UmWmDisplayActive()) {
             /* Drawing needs only the desktop lock (built-in apps' painters
              * take the big one back, see WND.paint_lock_free): the other
              * CPUs keep entering the kernel meanwhile.  What draws from

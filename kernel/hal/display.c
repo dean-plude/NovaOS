@@ -1089,6 +1089,8 @@ bool DisplaySetMode(int w, int h)
 
 bool DisplayCanFlip(void) { return d.kind == DRV_BOCHS && d.flip; }
 
+bool DisplayCanTestWmGrant(void) { return d.kind == DRV_BOCHS && !Vgpu3dPresent(); }
+
 UINT32 *DisplayBackPage(void)
 {
     if (!DisplayCanFlip()) return NULL;

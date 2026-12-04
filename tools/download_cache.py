@@ -66,14 +66,18 @@ class DownloadCache:
         of 2026-10-12), so retry every failure with a growing pause before giving up.
         A transfer that stalls is dropped and retried, and all attempts share one
         deadline, so a host that stops sending (the SourceForge VLC stalls of
-        2026-12-04) fails the download instead of using up the job's whole hour."""
+        2026-12-04) fails the download instead of using up the job's whole hour.
+        A slow transfer is not cut off while it keeps moving, and curl's own retries
+        carry on from the bytes already received (each of our attempts starts the
+        file afresh, in case a host ignores ranges)."""
         deadline = self.clock() + DOWNLOAD_DEADLINE
         for attempt, pause in enumerate(DOWNLOAD_PAUSES + (None,)):
             remaining = max(30, int(deadline - self.clock()))
+            open(tmp, 'wb').close()
             try:
                 return subprocess.run(['curl', '-sSLf', '--retry', '4', '--retry-all-errors', '--connect-timeout', '30',
-                                       '--speed-limit', '1024', '--speed-time', str(DOWNLOAD_STALL),
-                                       '--max-time', str(min(600, remaining)), '--retry-max-time', str(remaining),
+                                       '--speed-limit', '1024', '--speed-time', str(DOWNLOAD_STALL), '-C', '-',
+                                       '--max-time', str(remaining), '--retry-max-time', str(remaining),
                                        '-o', tmp, '-w', '%{url_effective}', url],
                                       check=True, capture_output=True, text=True, timeout=remaining + 30)
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired):

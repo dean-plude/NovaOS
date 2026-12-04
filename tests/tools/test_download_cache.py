@@ -58,7 +58,8 @@ class CacheTests(unittest.TestCase):
         args = self.mock.call_args.args[0]
         self.assertEqual(args[args.index('--speed-limit') + 1], '1024')
         self.assertIn('--speed-time', args)
-        self.assertLessEqual(int(args[args.index('--max-time') + 1]), 600)
+        self.assertEqual(args[args.index('-C') + 1], '-')
+        self.assertLessEqual(int(args[args.index('--max-time') + 1]), 1500)
 
     def test_url_identity_includes_host_path_and_query(self):
         urls = ['https://a.example/setup.exe', 'https://b.example/setup.exe',

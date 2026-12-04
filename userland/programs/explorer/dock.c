@@ -78,7 +78,7 @@ typedef enum { TRAY_NONE, TRAY_NETWORK, TRAY_CLOCK } TrayItem;
 static TrayItem g_tray_hover;
 static WCHAR g_tray_time[16], g_tray_date[16], g_tray_long_date[64], g_tray_network[64];
 static BOOL g_tray_connected;
-static HFONT g_clock_bold;
+static HFONT g_clock_bold, g_clock_regular;
 static HTHEME g_dock_theme;
 
 /* The prefix of the Win32 IP_ADAPTER_ADDRESSES_LH and its unicast entry. */
@@ -521,12 +521,16 @@ static void paint_tray(HWND window)
     RECT time = {clock.left, clock.top + 5, clock.right - 10, clock.top + 24};
     RECT date = {clock.left, clock.top + 23, clock.right - 10, clock.bottom};
     SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, dock_sys_color(COLOR_WINDOWTEXT));
+    /* Imported styles can expose a saturated system window text color.
+     * The tray is dark glass; keep the clock neutral and high contrast. */
+    SetTextColor(dc, RGB(242, 242, 242));
     HGDIOBJ old = g_clock_bold ? SelectObject(dc, g_clock_bold) : NULL;
     DrawTextW(dc, g_tray_time, -1, &time, DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX);
     if (old) SelectObject(dc, old);
-    SetTextColor(dc, dock_sys_color(COLOR_GRAYTEXT));
+    SetTextColor(dc, RGB(184, 184, 184));
+    old = g_clock_regular ? SelectObject(dc, g_clock_regular) : NULL;
     DrawTextW(dc, g_tray_date, -1, &date, DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX);
+    if (old) SelectObject(dc, old);
     EndPaint(window, &paint);
 }
 
@@ -647,6 +651,8 @@ static void create_tray(HINSTANCE instance)
                                      g_tray, NULL, instance, NULL);
     g_clock_bold = CreateFontW(-13, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
                               DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Inter");
+    g_clock_regular = CreateFontW(-12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                                  DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Inter");
     g_iphelper = LoadLibraryW(L"C:\\Windows\\System32\\iphlpapi.dll");
     if (g_iphelper)
         g_get_adapters = (GetAdaptersAddressesFn)GetProcAddress(g_iphelper, "GetAdaptersAddresses");

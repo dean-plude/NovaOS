@@ -15,6 +15,7 @@
 #include "../drivers/e1000.h"
 #include "../drivers/virtio_net.h"
 #include "../drivers/netvsc.h"
+#include "../fs/bootlog.h"
 #include "../hal/pci.h"
 #include "../ke/printf.h"
 #include "../ke/scheduler.h"
@@ -987,6 +988,7 @@ static void net_thread(void *arg)
         bool link = g_nic->link_up();
         if (link != g_link) {
             g_link = link;
+            kprintf("[NET] %s: link %s\n", g_nic->name(), link ? "up" : "down");
             if (link) netif_set_link_up(&g_netif); else netif_set_link_down(&g_netif);
             dhcp6_link_changed(&g_netif, link);           /* (link down: the DHCPv6 lease goes) */
         }
@@ -1006,6 +1008,7 @@ static void net_thread(void *arg)
             NetFormatIp(ip4_addr_get_u32(ip_2_ip4(dns_getserver(0))), dns, sizeof(dns));
             kprintf("[NET] DHCP: address %s, gateway %s, DNS %s\n", ip, gw, dns);
             g_announced = true;
+            BootLogRequest();
         }
         for (int i = 1; i < LWIP_IPV6_NUM_ADDRESSES; i++) {     /* SLAAC addresses, once each */
             static UINT8 told[LWIP_IPV6_NUM_ADDRESSES][16];
@@ -1058,7 +1061,11 @@ static void adapter_changed(void)
     g_nic->mac(g_netif.hwaddr);
     g_link = false;
     netif_set_link_down(&g_netif);
-    if (g_nic != &g_none && !g_cfg.manual_ip && dhcp_start(&g_netif) != ERR_OK) kprintf("[NET] DHCP could not start\n");
+    if (g_nic != &g_none && !g_cfg.manual_ip) {
+        err_t status = dhcp_start(&g_netif);
+        if (status == ERR_OK) kprintf("[NET] %s: DHCP waiting for link\n", g_nic->name());
+        else kprintf("[NET] %s: DHCP could not start (%d)\n", g_nic->name(), status);
+    }
 }
 
 /* The built-in virtio driver steps aside for a Windows driver installed on

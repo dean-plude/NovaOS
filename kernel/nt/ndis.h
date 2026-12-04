@@ -77,6 +77,8 @@ typedef struct _NET_BUFFER_LIST_CONTEXT {
 } NET_BUFFER_LIST_CONTEXT;
 
 #define NET_BUFFER_LIST_INFO_COUNT 27       /* MaxNetBufferListInfo on Windows 11 */
+/* NDIS_NET_BUFFER_LIST_INFO aliases the TCP offload and IPsec entries. */
+#define NDIS_NBL_INFO_MEDIA_SPECIFIC 6u
 
 /* NET_BUFFER_LIST: a packet's frames and their out-of-band information */
 typedef struct _NET_BUFFER_LIST NET_BUFFER_LIST;

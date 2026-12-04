@@ -38,7 +38,6 @@
 #define DOT11_AUTH_RSNA_PSK              7u
 #define DOT11_CIPHER_OPEN                0u
 #define DOT11_CIPHER_CCMP                4u
-#define DOT11_NBL_MEDIA_INFO             7
 #define DOT11_BYTE_ARRAY_HEADER_SIZE     16u
 
 typedef struct {

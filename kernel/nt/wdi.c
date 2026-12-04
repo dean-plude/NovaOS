@@ -74,12 +74,14 @@
 #include "wpa.h"
 #include "sae.h"
 #include "eap.h"
+#include "../fs/bootlog.h"
 #include "../ke/irql.h"
 #include "../ke/printf.h"
 #include "../ke/scheduler.h"
 #include "../lib/string.h"
 #include "../mm/vmm.h"
 #include "../net/net.h"
+#include "lwip/prot/dhcp.h"
 
 #define WDI_MAX_ADAPTERS  4
 #define CMD_BUF           8192      /* (a command's buffer: its answer comes back in it) */
@@ -107,6 +109,7 @@ typedef struct {
     NET_BUFFER         nb;
     WDI_FRAME_METADATA meta;
     Dot11SendContext   native_send;
+    const char        *dhcp_trace;
     NT_MDL            *mdl;
     UINT8             *buf;
     volatile int       state;       /* TXF_* */
@@ -158,6 +161,7 @@ struct WdiHost {
     UINT16         rx_len[RX_SLOTS];
     UINT32         rx_head, rx_tail;
     UINT64         rx_dropped;
+    UINT32         native_rx_trace;
     /* the connection */
     volatile bool  peer_up;
     WDI_PEER_ID    peer;
@@ -843,10 +847,43 @@ static void tx_kick(WdiHost *w)
     nt_KeLowerIrql(old);
 }
 
-/* A frame as an 802.11 MSDU to the access point (ToDS: address 1 the
- * BSSID, 2 the source, 3 the destination; LLC/SNAP, @type, @payload),
- * queued for the driver with its exemption from encryption (WDI_EXEMPT_*);
- * NULL if there is no room or no connection */
+/* Identify DHCP traffic for tracing without logging the packet contents. */
+static const char *dhcp_message(UINT16 type, const UINT8 *ip, UINT32 len)
+{
+    if (type != 0x0800 || len < 20 || (ip[0] >> 4) != 4 || ip[9] != 17 || (ip[6] & 0x3f) || ip[7])
+        return NULL;
+    UINT32 ihl = (ip[0] & 0x0f) * 4u;
+    UINT32 ip_len = (UINT32)ip[2] << 8 | ip[3];
+    if (ihl < 20 || ip_len > len || ip_len < ihl + 8 + DHCP_OPTIONS_OFS) return NULL;
+    const UINT8 *udp = ip + ihl;
+    UINT32 udp_len = (UINT32)udp[4] << 8 | udp[5];
+    if (udp_len < 8 + DHCP_OPTIONS_OFS || udp_len > ip_len - ihl) return NULL;
+    if (udp[0] || udp[2] || !((udp[1] == 67 && udp[3] == 68) || (udp[1] == 68 && udp[3] == 67))) return NULL;
+    const UINT8 *dhcp = udp + 8;
+    static const UINT8 cookie[] = { 0x63, 0x82, 0x53, 0x63 };
+    if (memcmp(dhcp + DHCP_MSG_LEN, cookie, sizeof(cookie))) return NULL;
+    UINT32 left = udp_len - 8 - DHCP_OPTIONS_OFS;
+    const UINT8 *option = dhcp + DHCP_OPTIONS_OFS;
+    while (left) {
+        UINT8 id = *option++;
+        left--;
+        if (id == DHCP_OPTION_END) break;
+        if (id == DHCP_OPTION_PAD) continue;
+        if (!left || option[0] > left - 1) break;
+        UINT32 size = option[0];
+        if (id == DHCP_OPTION_MESSAGE_TYPE && size == 1) {
+            static const char *const names[] = { NULL, "DISCOVER", "OFFER", "REQUEST", "DECLINE",
+                                                 "ACK", "NAK", "RELEASE", "INFORM" };
+            if (option[1] < sizeof(names) / sizeof(*names) && names[option[1]]) return names[option[1]];
+            break;
+        }
+        option += size + 1;
+        left -= size + 1;
+    }
+    return "unknown";
+}
+
+/* An 802.11 MSDU to the AP (ToDS, LLC/SNAP), or NULL if it cannot be queued. */
 static TxFrame *tx_send(WdiHost *w, const UINT8 *dst, const UINT8 *src, UINT16 type, const UINT8 *payload, UINT32 plen,
                         UINT32 exemption)
 {
@@ -893,16 +930,21 @@ static TxFrame *tx_send(WdiHost *w, const UINT8 *dst, const UINT8 *src, UINT16 t
     f->nb.MdlChain = f->nb.CurrentMdl = f->mdl;
     f->nb.DataLength = n;
     if (w->native_request) {
+        f->dhcp_trace = dhcp_message(type, payload, plen);
         f->native_send = (Dot11SendContext){
             .header = { NDIS_OBJECT_TYPE_DEFAULT, 1, sizeof(f->native_send) },
             .exemption = (UINT16)exemption, .phy = w->native_phy
         };
         f->nbl.MiniportReserved[0] = NULL;
         f->nbl.SourceHandle = w->adapter;
-        f->nbl.NetBufferListInfo[DOT11_NBL_MEDIA_INFO] = &f->native_send;
+        f->nbl.NetBufferListInfo[NDIS_NBL_INFO_MEDIA_SPECIFIC] = &f->native_send;
         if (type == ETHERTYPE_EAPOL)
-            kprintf("[DOT11] %s: EAPOL TX frame %u submitted (PHY 0x%08x, %u bytes)\n",
-                    w->info.service, f->meta.FrameID, f->native_send.phy, plen);
+            kprintf("[DOT11] %s: EAPOL TX frame %u submitted (media info slot %u, exemption %u, PHY 0x%08x, %u bytes)\n",
+                    w->info.service, f->meta.FrameID, NDIS_NBL_INFO_MEDIA_SPECIFIC, f->native_send.exemption,
+                    f->native_send.phy, plen);
+        if (f->dhcp_trace)
+            kprintf("[DOT11] %s: DHCP %s TX frame %u submitted (PHY 0x%08x, encryption exemption %u)\n",
+                    w->info.service, f->dhcp_trace, f->meta.FrameID, f->native_send.phy, f->native_send.exemption);
         __atomic_store_n(&f->state, TXF_DRIVER, __ATOMIC_RELEASE);
         w->native_send(w->adapter, &f->nbl);
         return f;
@@ -926,6 +968,9 @@ void Dot11SendComplete(WdiHost *w, NET_BUFFER_LIST *list)
             if (f->meta.u.txMetaData.Ethertype == ETHERTYPE_EAPOL)
                 kprintf("[DOT11] %s: EAPOL TX frame %u completed with NDIS status 0x%08x\n",
                         w->info.service, f->meta.FrameID, (UINT32)nbl->Status);
+            if (f->dhcp_trace)
+                kprintf("[DOT11] %s: DHCP %s TX frame %u completed with NDIS status 0x%08x\n",
+                        w->info.service, f->dhcp_trace, f->meta.FrameID, (UINT32)nbl->Status);
             __atomic_store_n(&f->state, TXF_FREE, __ATOMIC_RELEASE);
             break;
         }
@@ -950,10 +995,21 @@ static bool wifi_transmit(const void *frame, UINT16 len)
     WdiHost *w = g_net_host;
     const UINT8 *e = frame;
     if (!w || len < 14) return false;
-    return tx_send(w, e, e + 6, (UINT16)(e[12] << 8 | e[13]), e + 14, len - 14u, WDI_EXEMPT_NO_EXEMPTION) != NULL;
+    UINT16 type = (UINT16)(e[12] << 8 | e[13]);
+    if (tx_send(w, e, e + 6, type, e + 14, len - 14u, WDI_EXEMPT_NO_EXEMPTION)) return true;
+    const char *dhcp = w->native_request ? dhcp_message(type, e + 14, len - 14u) : NULL;
+    if (dhcp) kprintf("[DOT11] %s: DHCP %s TX could not queue (link %u)\n", w->info.service, dhcp, w->peer_up);
+    return false;
 }
 
 static void eapol_push(WdiHost *w, const UINT8 *f, UINT32 n);
+
+static void native_rx_drop(WdiHost *w, const char *why)
+{
+    if (w->native_request && w->keys &&
+        __atomic_fetch_add(&w->native_rx_trace, 1, __ATOMIC_RELAXED) < 8)
+        kprintf("[DOT11] %s: data RX dropped after key installation (%s)\n", w->info.service, why);
+}
 
 /* An 802.11 data frame from the driver as an Ethernet frame for the stack */
 static void rx_push(WdiHost *w, const UINT8 *f, UINT32 n)
@@ -966,6 +1022,11 @@ static void rx_push(WdiHost *w, const UINT8 *f, UINT32 n)
     bool to = f[1] & DOT11_FC1_TO_DS, from = f[1] & DOT11_FC1_FROM_DS;
     UINT32 hl = DOT11_DATA_HEADER + (to && from ? 6 : 0);
     if (f[0] & 0x80) hl += 2 + ((f[1] & 0x80) ? 4 : 0);    /* (QoS control, and HT control with the Order bit) */
+    if (n < hl + DOT11_SNAP_LEN) {
+        native_rx_drop(w, "truncated 802.11 header or LLC/SNAP");
+        w->rx_dropped++;
+        return;
+    }
     const UINT8 *da = f + 4, *sa = from ? (to ? f + 24 : f + 16) : f + 10;
     const UINT8 *l = f + hl;
     /* (the driver decrypted a protected frame; it may have left its CCMP header) */
@@ -974,17 +1035,28 @@ static void rx_push(WdiHost *w, const UINT8 *f, UINT32 n)
         hl += DOT11_CCMP_HEADER;
         l += DOT11_CCMP_HEADER;
     }
-    if (n < hl + DOT11_SNAP_LEN || l[0] != 0xAA || l[1] != 0xAA || l[2] != 0x03) { w->rx_dropped++; return; }
+    if (l[0] != 0xAA || l[1] != 0xAA || l[2] != 0x03) {
+        native_rx_drop(w, "missing LLC/SNAP");
+        w->rx_dropped++;
+        return;
+    }
     UINT16 type = (UINT16)(l[6] << 8 | l[7]);
     if (type == ETHERTYPE_EAPOL) {                      /* (the supplicant's, not the stack's) */
         eapol_push(w, l + DOT11_SNAP_LEN, n - hl - DOT11_SNAP_LEN);
         return;
     }
-    if (w->rsna && !prot) { w->rx_dropped++; return; }  /* (ExcludeUnencrypted: only EAPOL comes in the clear) */
+    const char *dhcp = w->native_request ? dhcp_message(type, l + DOT11_SNAP_LEN, n - hl - DOT11_SNAP_LEN) : NULL;
+    if (w->rsna && !prot) {                            /* (ExcludeUnencrypted: only EAPOL comes in the clear) */
+        if (dhcp) kprintf("[DOT11] %s: DHCP %s RX dropped (802.11 Protected bit clear)\n", w->info.service, dhcp);
+        else native_rx_drop(w, "802.11 Protected bit clear");
+        w->rx_dropped++;
+        return;
+    }
     UINT32 plen = n - hl - 6;                           /* (the Ethertype and the payload) */
     if (12 + plen > RX_FRAME) { w->rx_dropped++; return; }
     UINT8 old = nt_KeAcquireSpinLockRaiseToDpc(&w->rx_lock);
-    if (w->rx_head - w->rx_tail < RX_SLOTS) {
+    bool queued = w->rx_head - w->rx_tail < RX_SLOTS;
+    if (queued) {
         UINT32 k = w->rx_head % RX_SLOTS;
         UINT8 *e = w->rx + (UINT64)k * RX_FRAME;
         memcpy(e, da, 6);
@@ -997,6 +1069,8 @@ static void rx_push(WdiHost *w, const UINT8 *f, UINT32 n)
         w->rx_dropped++;
     }
     nt_KeReleaseSpinLock(&w->rx_lock, old);
+    if (dhcp) kprintf("[DOT11] %s: DHCP %s RX %s (802.11 Protected %u)\n",
+                      w->info.service, dhcp, queued ? "queued for lwIP" : "dropped, queue full", prot);
 }
 
 void Dot11Receive(WdiHost *w, const UINT8 *frame, UINT32 len)
@@ -1021,6 +1095,11 @@ static int wifi_receive(void *buf, int cap)
         w->rx_tail++;
     }
     nt_KeReleaseSpinLock(&w->rx_lock, old);
+    if (w->native_request && n >= 14) {
+        const UINT8 *e = buf;
+        const char *dhcp = dhcp_message((UINT16)(e[12] << 8 | e[13]), e + 14, (UINT32)n - 14);
+        if (dhcp) kprintf("[DOT11] %s: DHCP %s RX handed to lwIP\n", w->info.service, dhcp);
+    }
     return n;
 }
 
@@ -1125,6 +1204,9 @@ static bool native_install_keys(WdiHost *w, bool pairwise)
         memset(&group, 0, sizeof(group));
     }
     memset(&key, 0, sizeof(key));
+    if (st == NDIS_STATUS_SUCCESS)
+        kprintf("[DOT11] %s: %sgroup key %u installed\n", w->info.service,
+                pairwise ? "pairwise key and " : "", w->wpa.gtk_id);
     if (pairwise && st == NDIS_STATUS_SUCCESS) w->keys = true;
     return st == NDIS_STATUS_SUCCESS;
 }
@@ -1239,9 +1321,11 @@ static int eapol_step(WdiHost *w, UINT8 *buf)
         if (r != WPA_REPLY) {
             bool sent = tx_wait(f, f ? f->meta.FrameID : 0);
             if (sent || !w->native_request) install_keys(w, buf, r == WPA_PAIRWISE);
+            else kprintf("[DOT11] %s: EAPOL reply did not complete successfully; keys were not installed\n",
+                         w->info.service);
         }
         memset(reply, 0, rl);
-        last = r;
+        if (r == WPA_PAIRWISE || last != WPA_PAIRWISE) last = r;
     }
     memset(frame, 0, sizeof(frame));
     return last;
@@ -1399,6 +1483,7 @@ WdiHost *WdiAttach(void *adapter, const char *service, const char *desc, WdiRequ
 WdiHost *Dot11Attach(void *adapter, const char *service, const char *desc, const UINT8 mac[6], Dot11RequestFn request,
                      Dot11SendFn send)
 {
+    kprintf("[DOT11] %s: Native Wi-Fi data diagnostics v2\n", service);
     UINT32 mode[2] = { 0, DOT11_MODE_EXT_STA };
     NDIS_STATUS st = request(adapter, NdisRequestSetInformation, OID_DOT11_CURRENT_OPERATION_MODE, mode,
                              sizeof(mode), NULL, NULL, NULL);
@@ -1527,10 +1612,11 @@ void Dot11Indicate(WdiHost *w, UINT32 code, const void *buf, UINT32 len, const v
         nt_KeSetEvent(&w->task_done, 0, 0);
     } else if (code == NDIS_STATUS_DOT11_DISASSOC && len >= 10 &&
                !memcmp(data + sizeof(NDIS_OBJECT_HEADER), w->peer_mac, 6)) {
-        if (w->handshaking && len >= 16) {
+        if ((w->handshaking || w->peer_up) && len >= 16) {
             UINT32 reason;
             memcpy(&reason, data + 12, sizeof(reason));  /* DOT11_DISASSOCIATION_PARAMETERS.uReason */
-            kprintf("[DOT11] %s: disassociated during key exchange (reason 0x%08x)\n", w->info.service, reason);
+            kprintf("[DOT11] %s: disassociated (reason 0x%08x, handshaking %u, keys %u)\n",
+                    w->info.service, reason, w->handshaking, w->keys);
         }
         __atomic_store_n(&w->peer_up, false, __ATOMIC_RELEASE);
     }
@@ -2019,7 +2105,9 @@ static int handshake_locked(WdiHost *w, UINT8 *buf)
         EapClear(&w->eap);                              /* (the password and the tunnel: not kept) */
         w->eap.result = EAP_RESULT_OK;                  /* (still: EAPOL-Key frames are for the supplicant now) */
     }
-    for (int waited = 0; waited < HANDSHAKE_MS; waited += 100) {
+    UINT64 started = sched_ticks();
+    while (sched_ticks() - started < HANDSHAKE_MS / 10) {
+        if (w->native_request && !__atomic_load_n(&w->peer_up, __ATOMIC_ACQUIRE)) return WLAN_FAILED;
         int r = eapol_step(w, buf);
         if (r == WPA_REPLY) m1 = true;
         if (r == WPA_PAIRWISE) return w->keys ? WLAN_OK : WLAN_FAILED;
@@ -2027,8 +2115,8 @@ static int handshake_locked(WdiHost *w, UINT8 *buf)
         nt_KeWaitForSingleObject(&w->eapol_event, 0, 0, 0, &t);
     }
     kprintf("[WPA] %s: the 4-way handshake did not finish: %s\n", w->info.service,
-            m1 ? "no message 3 after message 2" : "no message 1 came");
-    return m1 ? WLAN_BAD_KEY : WLAN_FAILED;
+            m1 ? "no valid message 3 after message 2" : "no message 1 came");
+    return WLAN_FAILED;
 }
 
 int WlanConnect(int i, const char *ssid, const char *key, UINT32 *status)
@@ -2098,6 +2186,7 @@ static int native_connect_locked(WdiHost *w, const char *ssid, const char *key, 
     w->assoc_seen = false;
     w->assoc_ie_len = 0;
     w->native_phy = DOT11_PHY_ID_ANY;
+    __atomic_store_n(&w->native_rx_trace, 0, __ATOMIC_RELAXED);
     w->keys = false;
     if (rsna) {
         WpaClear(&w->wpa);
@@ -2127,18 +2216,28 @@ static int native_connect_locked(WdiHost *w, const char *ssid, const char *key, 
         __atomic_store_n(&w->peer_up, true, __ATOMIC_RELEASE);
         r = rsna ? handshake_locked(w, buf) : WLAN_OK;
         w->handshaking = false;
-        if (r == WLAN_OK && rsna) {
+        /* BCM43XX accepts this OID only in ExtAP and Wi-Fi Direct group
+         * owner mode. In ExtSTA the WPA2 exchange and key install above
+         * are sufficient to hand the associated link to the network stack. */
+        bool bcm43xx = !strcmp(w->info.service, "BCM43XX");
+        if (r == WLAN_OK && rsna && bcm43xx)
+            kprintf("[DOT11] %s: WPA2 keys ready, skipping the AP-mode port notification\n", w->info.service);
+        if (r == WLAN_OK && rsna && !bcm43xx) {
             struct { NDIS_OBJECT_HEADER header; UINT8 peer[6], open; } port = {
                 { NDIS_OBJECT_TYPE_DEFAULT, 1, sizeof(port) }, {0}, 1
             };
             memcpy(port.peer, w->peer_mac, 6);
             st = native_set(w, OID_DOT11_PORT_STATE_NOTIFICATION, &port, sizeof(port));
+            if (st == NDIS_STATUS_SUCCESS) kprintf("[DOT11] %s: data port authorized\n", w->info.service);
             if (st != NDIS_STATUS_SUCCESS && st != NDIS_STATUS_NOT_SUPPORTED && st != NDIS_STATUS_INVALID_OID)
                 r = WLAN_FAILED;
         }
     }
     if (r != WLAN_OK || !w->peer_up) {
+        kprintf("[DOT11] %s: connection stopped (result %d, OID status 0x%08x, association %u, link %u, keys %u)\n",
+                w->info.service, r, (UINT32)st, w->assoc_seen, w->peer_up, w->keys);
         disconnect_locked(w, buf, true);
+        BootLogRequest();
         if (status) *status = (UINT32)(st == NDIS_STATUS_SUCCESS ? NDIS_STATUS_FAILURE : st);
         return r == WLAN_OK ? WLAN_FAILED : r;
     }
@@ -2150,6 +2249,7 @@ static int native_connect_locked(WdiHost *w, const char *ssid, const char *key, 
     }
     if (status) *status = NDIS_STATUS_SUCCESS;
     kprintf("[DOT11] %s: connected to %s (%s)\n", w->info.service, bss.ssid, rsna ? "WPA2-PSK/CCMP" : "open");
+    BootLogRequest();
     return WLAN_OK;
 }
 

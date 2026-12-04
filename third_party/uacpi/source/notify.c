@@ -32,38 +32,32 @@ struct notification_ctx {
     uacpi_namespace_node *node;
     uacpi_u64 value;
     uacpi_object *node_object;
+    uacpi_size callback_count;
+    struct {
+        uacpi_notify_handler fn;
+        uacpi_handle context;
+    } callbacks[];
 };
+
+static uacpi_size notification_size(uacpi_size count)
+{
+    return sizeof(struct notification_ctx) +
+           count * sizeof(((struct notification_ctx *)0)->callbacks[0]);
+}
 
 static void free_notification_ctx(struct notification_ctx *ctx)
 {
     uacpi_namespace_node_release_object(ctx->node_object);
     uacpi_namespace_node_unref(ctx->node);
-    uacpi_free(ctx, sizeof(*ctx));
+    uacpi_free(ctx, notification_size(ctx->callback_count));
 }
 
 static void do_notify(uacpi_handle opaque)
 {
     struct notification_ctx *ctx = opaque;
-    uacpi_device_notify_handler *handler;
-    uacpi_bool did_notify_root = UACPI_FALSE;
-
-    handler = ctx->node_object->handlers->notify_head;
-
-    for (;;) {
-        if (handler == UACPI_NULL) {
-            if (did_notify_root) {
-                free_notification_ctx(ctx);
-                return;
-            }
-
-            handler = g_uacpi_rt_ctx.root_object->handlers->notify_head;
-            did_notify_root = UACPI_TRUE;
-            continue;
-        }
-
-        handler->callback(handler->user_context, ctx->node, ctx->value);
-        handler = handler->next;
-    }
+    for (uacpi_size i = 0; i < ctx->callback_count; ++i)
+        ctx->callbacks[i].fn(ctx->callbacks[i].context, ctx->node, ctx->value);
+    free_notification_ctx(ctx);
 }
 
 uacpi_status uacpi_notify_all(uacpi_namespace_node *node, uacpi_u64 value)
@@ -83,13 +77,20 @@ uacpi_status uacpi_notify_all(uacpi_namespace_node *node, uacpi_u64 value)
     if (uacpi_unlikely_error(ret))
         return ret;
 
-    if (node_object->handlers->notify_head == UACPI_NULL &&
-        g_uacpi_rt_ctx.root_object->handlers->notify_head == UACPI_NULL) {
+    uacpi_device_notify_handler *heads[] = {
+        node_object->handlers->notify_head,
+        g_uacpi_rt_ctx.root_object->handlers->notify_head,
+    };
+    uacpi_size count = 0;
+    for (uacpi_size i = 0; i < 2; ++i)
+        for (uacpi_device_notify_handler *h = heads[i]; h; h = h->next)
+            ++count;
+    if (!count) {
         ret = UACPI_STATUS_NO_HANDLER;
         goto out;
     }
 
-    ctx = uacpi_kernel_alloc(sizeof(*ctx));
+    ctx = uacpi_kernel_alloc(notification_size(count));
     if (uacpi_unlikely(ctx == UACPI_NULL)) {
         ret = UACPI_STATUS_OUT_OF_MEMORY;
         goto out;
@@ -102,6 +103,13 @@ uacpi_status uacpi_notify_all(uacpi_namespace_node *node, uacpi_u64 value)
     ctx->value = value;
     ctx->node_object = uacpi_namespace_node_get_object(node);
     uacpi_object_ref(ctx->node_object);
+    ctx->callback_count = count;
+    uacpi_size slot = 0;
+    for (uacpi_size i = 0; i < 2; ++i)
+        for (uacpi_device_notify_handler *h = heads[i]; h; h = h->next) {
+            ctx->callbacks[slot].fn = h->callback;
+            ctx->callbacks[slot++].context = h->user_context;
+        }
 
     ret = uacpi_kernel_schedule_work(UACPI_WORK_NOTIFICATION, do_notify, ctx);
     if (uacpi_unlikely_error(ret)) {
@@ -158,8 +166,6 @@ uacpi_status uacpi_install_notify_handler(
     if (uacpi_unlikely_error(ret))
         goto out_no_mutex;
 
-    uacpi_kernel_wait_for_work_completion();
-
     handlers = obj->handlers;
 
     if (handler_container(handlers, handler) != UACPI_NULL) {
@@ -168,8 +174,10 @@ uacpi_status uacpi_install_notify_handler(
     }
 
     new_handler = uacpi_kernel_alloc_zeroed(sizeof(*new_handler));
-    if (uacpi_unlikely(new_handler == UACPI_NULL))
-        return UACPI_STATUS_OUT_OF_MEMORY;
+    if (uacpi_unlikely(new_handler == UACPI_NULL)) {
+        ret = UACPI_STATUS_OUT_OF_MEMORY;
+        goto out;
+    }
 
     new_handler->callback = handler;
     new_handler->user_context = handler_context;
@@ -212,8 +220,6 @@ uacpi_status uacpi_uninstall_notify_handler(
     if (uacpi_unlikely_error(ret))
         goto out_no_mutex;
 
-    uacpi_kernel_wait_for_work_completion();
-
     handlers = obj->handlers;
 
     containing = handler_container(handlers, handler);
@@ -246,8 +252,12 @@ out_no_mutex:
     if (node != uacpi_namespace_root())
         uacpi_object_unref(obj);
 
-    if (uacpi_likely_success(ret))
+    if (uacpi_likely_success(ret)) {
+        /* Already queued callbacks may still use the caller's context.
+         * Drain them after unlinking and unlocking: GPE work can call Notify. */
+        uacpi_kernel_wait_for_work_completion();
         uacpi_free(containing, sizeof(*containing));
+    }
 
     return ret;
 }

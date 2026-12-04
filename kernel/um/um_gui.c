@@ -186,7 +186,9 @@ typedef struct {
     UINT32     win;                      /* the caller's desktop window (hidden ones too) */
     UINT32     uid;                      /* user32's number for the icon */
     UINT32     seq;                      /* (the order they came in: left to right) */
-    UINT32     flags;                    /* 1: hidden (NIS_HIDDEN), 2: it has an image */
+    UINT32     flags;                    /* 1: hidden (NIS_HIDDEN), 2: it has an image, 4: a toast
+                                          * (Windows.UI.Notifications: never in the tray, its
+                                          * balloon shows all the same) */
     char       tip[128];
     UINT32    *px;                       /* GUI_TRAY_PX squared (kmalloc) */
 } GuiTray;
@@ -2481,7 +2483,7 @@ static UINT64 tray_ctl(UmProcess *p, UINT64 h, UINT64 op, UINT64 ptr)
             t->used = true; t->proc = p; t->win = (UINT32)h; t->uid = in->uid; t->seq = ++g_tray_seq;
         }
         if (t) {
-            t->flags = in->flags & 3;
+            t->flags = in->flags & 7;
             strncpy(t->tip, tip, sizeof(t->tip) - 1);
             t->tip[sizeof(t->tip) - 1] = '\0';
             if (px) { kfree(t->px); t->px = px; px = NULL; }
@@ -2503,7 +2505,7 @@ int UmTrayList(UmTrayView *out, int max)
     for (int i = 0; i < GUI_TRAY; i++) {
         GuiTray *t = &g_tray[i];
         if (t->used && !win_lookup(t->proc, t->win)) tray_free(t);
-        if (!t->used || (t->flags & 1) || n >= max) continue;
+        if (!t->used || (t->flags & 5) || n >= max) continue;   /* (hidden ones and toasts are not shown) */
         int j = n++;
         while (j > 0 && g_tray[out[j - 1].slot].seq > t->seq) { out[j] = out[j - 1]; j--; }
         out[j] = (UmTrayView){ i, t->flags & 2 ? t->px : NULL, GUI_TRAY_PX, t->tip };
@@ -2512,7 +2514,7 @@ int UmTrayList(UmTrayView *out, int max)
 }
 
 /* The balloon to show (under DesktopLock): false if there is none, or its
- * icon is hidden */
+ * icon is hidden (a toast's has no icon in the tray, and shows) */
 bool UmTrayBalloon(UmBalloonView *v)
 {
     int i = g_balloon.slot;
@@ -2520,7 +2522,7 @@ bool UmTrayBalloon(UmBalloonView *v)
     if (!win_lookup(g_tray[i].proc, g_tray[i].win)) { tray_free(&g_tray[i]); return false; }
     if (g_tray[i].flags & 1) return false;
     *v = (UmBalloonView){ i, g_balloon.seq, g_balloon.flags, g_balloon.title, g_balloon.text,
-                          g_tray[i].flags & 2 ? g_tray[i].px : NULL, GUI_TRAY_PX };
+                          g_tray[i].flags & 2 ? g_tray[i].px : NULL, GUI_TRAY_PX, (g_tray[i].flags & 4) != 0 };
     return true;
 }
 

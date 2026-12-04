@@ -18404,6 +18404,43 @@ answered the calls and kept nothing.
 `comtest` (core self-tests, 64- and 32-bit) adds three buttons (one
 hidden), disables one, and clicks one as the menu does.
 
+## Toast notifications
+
+Windows programs pop up notifications over the corner of the screen
+with the Windows Runtime's `Windows.UI.Notifications`: a download has
+finished, a message came in, a build failed.  On NovaOS the classes were
+not registered, so a program that asked for a notifier got "Class not
+registered" and showed nothing.
+
+- **`ToastNotificationManager` and `ToastNotification`** are served by
+  `twinapi.appcore.dll` and registered in the registry's
+  `ActivatableClassId` keys, 64- and 32-bit.  `GetTemplateContent` gives
+  the eight legacy templates' XML, `CreateToastNotifier` (with or
+  without an application id) gives a notifier that says it is
+  `Enabled`, and a toast keeps its content, `Tag`, `Group` and
+  `SuppressPopup`.
+- **A toast shows as the desktop's balloon over the tray:** its first
+  `<text>` in bold, the rest below it, with the program's own icon when
+  it has one.  A click raises `Activated` with the `<toast>` element's
+  `launch` attribute; the close button raises `Dismissed` with
+  `UserCanceled`, the toast's time running out `Dismissed` with
+  `TimedOut`, and `Hide` `Dismissed` with `ApplicationHidden`.  A toast
+  with no text raises `Failed`.  One toast shows at a time; the others
+  wait their turn.
+- **How it reaches the desktop:** each process gets one hidden toast
+  window on a thread of its own.  user32 keeps each toast as an entry of
+  that window's in the notification area, marked as a toast, which the
+  desktop never draws in the tray but whose balloon it shows, and whose
+  close button sends `NIN_BALLOONHIDE` so the user's closing it can be
+  told from its time running out.  The events are raised on that thread.
+- **Not here yet:** the Action Center (`SuppressPopup` only keeps a
+  toast from showing), scheduled toasts, expiration, and the buttons,
+  inputs, images and audio a toast's content can hold.
+
+`toasttest` (core self-tests, 64- and 32-bit) checks the templates and
+notifiers, clicks a toast for `Activated`, and waits for, hides and
+breaks others for `Dismissed` and `Failed`.
+
 ## Balloon notifications from the tray
 
 A program with a tray icon tells the user something with a balloon over
@@ -18493,6 +18530,35 @@ own limit when made and when sized, `SWP_NOSIZE`, a program that answers
 `SPI_GETWORKAREA`.  Not done: the desktop does not yet hold a window it
 resizes by its border to the program's limits, and the ArtCraft apps are
 left to the nightly corpus to recheck.
+
+## The Windows Runtime's XML DOM
+
+Programs that show Windows notifications can build their content as
+XML with the Windows Runtime's `Windows.Data.Xml.Dom.XmlDocument`.  On
+NovaOS activating it failed with "Class not registered", so such
+programs could not get as far as showing one.
+
+- **`msxml6.dll` answers it** (`DllGetActivationFactory`), registered in
+  the registry's `ActivatableClassId` keys, 64- and 32-bit.  Each node
+  is a small Windows Runtime object over one of the DLL's own MSXML
+  nodes, so parsing, XPath and serializing are the ones MSXML programs
+  already use.
+- **The interfaces:** `IXmlDocument`, `IXmlDocumentIO`'s `LoadXml`,
+  `IXmlElement`, `IXmlAttribute`, `IXmlText` and `IXmlCharacterData`,
+  processing instructions and document types, `IXmlNodeSerializer`
+  (`GetXml`, `InnerText`) and `IXmlNodeSelector` (`SelectNodes` with
+  namespaces).  `XmlNodeList` and `XmlNamedNodeMap` are also
+  `IVectorView<IXmlNode>` and `IIterable<IXmlNode>`, so C++/WinRT's
+  range-for and C#'s `foreach` work over them.  `NodeValue` and the
+  namespace properties are boxed strings, as on Windows.
+- **`XmlLoadSettings`** is there and applied (white space between
+  elements is kept unless it says otherwise, DTDs are refused).
+  `LoadXmlFromBuffer`, `SaveToFileAsync` and the `LoadFrom...Async`
+  statics are not here yet.
+
+`wrtxmltest` (core self-tests, 64- and 32-bit) loads a toast's XML,
+reads, builds and serializes it, and checks the collections, XPath, the
+settings and a parse error.
 
 ## Controls paint into the DC that comes with WM_PAINT
 

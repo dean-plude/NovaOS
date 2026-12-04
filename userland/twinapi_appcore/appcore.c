@@ -52,7 +52,9 @@
  * view's; its UserActivityRequested event is never raised: no Timeline).
  * Windows.Foundation.Diagnostics' LoggingChannel, LoggingChannelOptions,
  * LoggingOptions, LoggingFields and LoggingActivity are in logging.c,
- * Windows.UI.Popups' PopupMenu and UICommand in popups.c.
+ * Windows.UI.Popups' PopupMenu and UICommand in popups.c, and
+ * Windows.UI.Notifications' ToastNotificationManager and ToastNotification
+ * in toast.c.
  */
 #include <windows.h>
 #include <roapi.h>
@@ -2694,6 +2696,7 @@ static PackageStatics g_package = { (const void *const *)pk_factory_vt, (const v
 
 HRESULT logging_factory(HSTRING cls, void **factory);
 HRESULT popups_factory(HSTRING cls, void **factory);
+HRESULT toast_factory(HSTRING cls, void **factory);
 APPCORE_API HRESULT WINAPI DllGetActivationFactory(HSTRING cls, void **factory)
 {
     if (!factory) return E_POINTER;
@@ -2713,6 +2716,7 @@ APPCORE_API HRESULT WINAPI DllGetActivationFactory(HSTRING cls, void **factory)
     if (name_is(cls, L"Windows.ApplicationModel.Package")) { *factory = &g_package.factory; return S_OK; }
     *factory = 0;
     if (SUCCEEDED(logging_factory(cls, factory))) return S_OK;  /* Windows.Foundation.Diagnostics' Logging* (logging.c) */
-    return popups_factory(cls, factory);            /* Windows.UI.Popups' PopupMenu and UICommand (popups.c) */
+    if (SUCCEEDED(popups_factory(cls, factory))) return S_OK;   /* Windows.UI.Popups' PopupMenu and UICommand (popups.c) */
+    return toast_factory(cls, factory);             /* Windows.UI.Notifications' toasts (toast.c) */
 }
 APPCORE_API HRESULT WINAPI DllCanUnloadNow(void) { return S_FALSE; }

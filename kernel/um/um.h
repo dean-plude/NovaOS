@@ -207,7 +207,7 @@ typedef struct { int slot; const UINT32 *px; int size; const char *tip; } UmTray
 int        UmTrayList(UmTrayView *out, int max);
 void       UmTrayEvent(int slot, UINT32 mouse, int x, int y);
 /* The balloon (Shell_NotifyIcon's NIF_INFO) to show, under DesktopLock */
-typedef struct { int slot; UINT32 seq, flags; const char *title, *text; const UINT32 *px; int size; } UmBalloonView;
+typedef struct { int slot; UINT32 seq, flags; const char *title, *text; const UINT32 *px; int size; bool toast; } UmBalloonView;
 bool       UmTrayBalloon(UmBalloonView *v);
 void       UmTrayBalloonEnd(UINT32 seq);
 /* jump list tasks (ICustomDestinationList) of a window's process */

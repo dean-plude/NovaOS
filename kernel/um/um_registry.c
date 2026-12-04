@@ -912,7 +912,9 @@ static void defaults(void)
      * AnalyticsInfo in Windows.System.Profile and the thread pool's in
      * threadpoolwinrt.dll, User in Windows.System.UserManagement,
      * NamedPolicy in Windows.Management.Policies and ApplicationView in
-     * Windows.UI.dll), the app's data store, ApplicationData
+     * Windows.UI.dll), toasts' ToastNotificationManager and
+     * ToastNotification (twinapi.appcore.dll), the XML DOM's XmlDocument
+     * and XmlLoadSettings (msxml6.dll), the app's data store, ApplicationData
      * (Windows.Storage.ApplicationData.dll), the globalization classes:
      * languages, regions, calendars and number and date formatters, with
      * the user's GlobalizationPreferences (Windows.Globalization.dll;
@@ -951,6 +953,10 @@ static void defaults(void)
         { "Windows.Foundation.Diagnostics.LoggingActivity", "twinapi.appcore.dll" },
         { "Windows.UI.Popups.PopupMenu", "twinapi.appcore.dll" },
         { "Windows.UI.Popups.UICommand", "twinapi.appcore.dll" },
+        { "Windows.UI.Notifications.ToastNotificationManager", "twinapi.appcore.dll" },
+        { "Windows.UI.Notifications.ToastNotification", "twinapi.appcore.dll" },
+        { "Windows.Data.Xml.Dom.XmlDocument", "msxml6.dll" },
+        { "Windows.Data.Xml.Dom.XmlLoadSettings", "msxml6.dll" },
         { "Windows.Storage.ApplicationData", "Windows.Storage.ApplicationData.dll" },
         { "Windows.Globalization.ApplicationLanguages", "Windows.Globalization.dll" },
         { "Windows.Globalization.Language", "Windows.Globalization.dll" },

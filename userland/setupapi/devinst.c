@@ -52,6 +52,7 @@ __declspec(dllimport) BOOL WINAPI ChangeServiceConfigW(SC_HANDLE h, DWORD type, 
 #define CLASS_KEY L"SYSTEM\\CurrentControlSet\\Control\\Class\\"
 #define DB_KEY    L"SYSTEM\\DriverDatabase\\DriverInfFiles\\"
 #define SPSVCINST_ASSOCSERVICE 0x00000002
+#define ERROR_NO_COMPAT_DRIVERS_ 0xE0000228u
 
 typedef struct {
     const Inf *inf;
@@ -95,6 +96,8 @@ static void windir_w(WCHAR *out, const WCHAR *rest)
     if (!n || n >= MAX_PATH) lstrcpyW(out, L"C:\\Windows");
     lstrcatW(out, rest);
 }
+
+static BOOL get_sz(HKEY root, const WCHAR *sub, const WCHAR *name, WCHAR *out, DWORD cap);
 
 /* Whether section @name has any line */
 static BOOL any_line(const WCHAR *k, const WCHAR *v, void *ctx) { (void)k; (void)v; *(BOOL *)ctx = TRUE; return FALSE; }
@@ -153,14 +156,46 @@ static BOOL mfg_line(const WCHAR *key, const WCHAR *value, void *ctx)
     return !m->found;
 }
 
+/* Find the most specific ID from the device's ordered ID lists. */
+SETUPAPI BOOL WINAPI NovaMatchDriverInfW(LPCWSTR path, LPCWSTR hwids, LPCWSTR compat, LPWSTR id, DWORD cap)
+{
+    HANDLE h = SetupOpenInfFileW(path, NULL, 2 /* INF_STYLE_WIN4 */, NULL);
+    if (h == INVALID_HANDLE_VALUE) return FALSE;
+    LPCWSTR lists[] = { hwids, compat };
+    for (int i = 0; i < 2; i++) {
+        for (LPCWSTR p = lists[i]; *p; p += lstrlenW(p) + 1) {
+            Match m = { (Inf *)h, p, L"", L"", L"", FALSE };
+            inf_lines(m.inf, L"Manufacturer", mfg_line, &m);
+            if (!m.found) continue;
+            SetupCloseInfFile(h);
+            if ((DWORD)lstrlenW(p) >= cap) {
+                SetLastError(ERROR_INSUFFICIENT_BUFFER);
+                return FALSE;
+            }
+            lstrcpyW(id, p);
+            return TRUE;
+        }
+    }
+    SetupCloseInfFile(h);
+    SetLastError(ERROR_NO_COMPAT_DRIVERS_);
+    return FALSE;
+}
+
 /* The folder dirid @id stands for (13: the package's store folder) */
 static BOOL dirid_path(int id, const WCHAR *store, WCHAR *out)
 {
     switch (id) {
+    case 1:
+    case 13: lstrcpyW(out, store); return TRUE;
     case 10: windir_w(out, L""); return TRUE;
     case 11: windir_w(out, L"\\System32"); return TRUE;
     case 12: windir_w(out, L"\\System32\\drivers"); return TRUE;
-    case 13: lstrcpyW(out, store); return TRUE;
+    case 16422:
+    case 16426:
+        if (!get_sz(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion",
+                    id == 16422 ? L"ProgramFilesDir" : L"ProgramFilesDir (x86)", out, MAX_PATH) || !out[0])
+            lstrcpyW(out, L"C:\\Programs");
+        return TRUE;
     }
     return FALSE;
 }
@@ -208,17 +243,44 @@ static BOOL copy_line(const WCHAR *key, const WCHAR *value, void *ctx)
         lstrcpyW(dirv, L"12");
     WCHAR idf[16];
     inf_field(dirv, 0, idf, 16);
-    if (!dirid_path((int)num_w(idf), c->store, dir)) { c->ok = FALSE; return FALSE; }
-    if ((int)num_w(idf) == 13) return TRUE;                       /* (runs from the driver store) */
+    int id = (int)num_w(idf);
+    if (!dirid_path(id, c->store, dir)) {
+        SetLastError(ERROR_NOT_SUPPORTED);
+        c->ok = FALSE;
+        return FALSE;
+    }
+    if (id == 1 || id == 13) return TRUE;                       /* already staged with the INF */
     WCHAR sub[MAX_PATH];
     inf_field(dirv, 1, sub, MAX_PATH);
-    if (sub[0]) { lstrcatW(dir, L"\\"); lstrcatW(dir, sub); CreateDirectoryW(dir, NULL); }
+    if (sub[0]) {
+        if (lstrlenW(dir) + 1 + lstrlenW(sub) >= MAX_PATH) {
+            SetLastError(ERROR_INSUFFICIENT_BUFFER);
+            c->ok = FALSE;
+            return FALSE;
+        }
+        WCHAR *suffix = dir + lstrlenW(dir) + 1;
+        lstrcatW(dir, L"\\");
+        lstrcatW(dir, sub);
+        for (WCHAR *p = suffix; *p; p++) {
+            if (*p != L'\\') continue;
+            *p = 0;
+            CreateDirectoryW(dir, NULL);
+            *p = L'\\';
+        }
+        CreateDirectoryW(dir, NULL);
+    }
     /* the file's place in the store: the subfolder its SourceDisksFiles
      * line names (FTDI's amd64\ftdibus.sys), as staging kept it (driver.c) */
     WCHAR src_line[MAX_PATH], src_sub[MAX_PATH] = L"";
     if (inf_get(c->inf, L"SourceDisksFiles.amd64", src_name, src_line, MAX_PATH) ||
         inf_get(c->inf, L"SourceDisksFiles", src_name, src_line, MAX_PATH))
         inf_field(src_line, 1, src_sub, MAX_PATH);
+    if (lstrlenW(c->store) + 1 + lstrlenW(src_sub) + !!src_sub[0] + lstrlenW(src_name) >= MAX_PATH ||
+        lstrlenW(dir) + 1 + lstrlenW(dst_name) >= MAX_PATH) {
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        c->ok = FALSE;
+        return FALSE;
+    }
     lstrcpyW(from, c->store);
     lstrcatW(from, L"\\");
     if (src_sub[0]) { lstrcatW(from, src_sub); lstrcatW(from, L"\\"); }

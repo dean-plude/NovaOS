@@ -17,7 +17,8 @@
  * The tree is on the left; the right pane shows what Windows' Properties
  * dialog shows for the selected device (General, Driver, Details,
  * Resources).  Action > Scan for hardware changes (F5) and a device
- * arriving or leaving (WM_DEVICECHANGE) list them again.
+ * arriving or leaving (WM_DEVICECHANGE) list them again. Action >
+ * Install driver from INF uses newdev to install on the selected device.
  *
  * "devmgmt --check" (the devices suite's "devmgr" boot) also checks the
  * two APIs against each other: every present device setupapi lists is
@@ -29,8 +30,10 @@
  * the test's screenshot), and closes with "devmgmt: N passed, M failed".
  */
 #include <windows.h>
+#include <commdlg.h>
 #include <commctrl.h>
 #include <objbase.h>
+#include <shellapi.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -60,6 +63,8 @@ __declspec(dllimport) CONFIGRET WINAPI CM_Get_Res_Des_Data_Size(PULONG size, RES
 __declspec(dllimport) CONFIGRET WINAPI CM_Get_Res_Des_Data(RES_DES rd, PVOID buf, ULONG len, ULONG flags);
 __declspec(dllimport) CONFIGRET WINAPI CM_Free_Res_Des_Handle(RES_DES rd);
 __declspec(dllimport) CONFIGRET WINAPI CM_Free_Log_Conf_Handle(LOG_CONF lc);
+__declspec(dllimport) DWORD WINAPI NovaInstallDriverOnDeviceW(LPCWSTR inf, LPCWSTR instance, PDWORD problem);
+__declspec(dllimport) LPWSTR *WINAPI CommandLineToArgvW(LPCWSTR command, int *count);
 
 #define DIGCF_PRESENT       0x02
 #define DIGCF_ALLCLASSES    0x04
@@ -98,8 +103,13 @@ static const DEVPROPKEY k_drv_date = { DRV_FMTID, 2 }, k_drv_version = { DRV_FMT
 #define IDM_BY_TYPE    202
 #define IDM_BY_CONN    203
 #define IDM_HIDDEN     204
+#define IDM_INSTALL    205
 #define TIMER_RESCAN   1
 #define TIMER_CHECK    2
+#define TIMER_INSTALL  3
+#define INSTALL_PNP_PROBLEM 0x21000000u
+#define ERROR_NO_COMPAT_DRIVERS_ 0xE0000228u
+#define ERROR_NO_SUCH_DEVINST_ 0xE000020Bu
 #define MAX_DEVS       640
 #define MAX_CLASSES    64
 
@@ -119,7 +129,8 @@ typedef struct {
 } Cls;
 
 static HWND g_wnd, g_tree, g_list;
-static HMENU g_view;
+static HMENU g_view, g_action;
+static HANDLE g_installer;
 static Dev g_dev[MAX_DEVS];
 static int g_ndev;
 static Cls g_cls[MAX_CLASSES];
@@ -418,23 +429,29 @@ static void show_device(const Dev *v)
     SetupDiDestroyDeviceInfoList(set);
 }
 
+static LPARAM selected_item(void)
+{
+    TVITEMW it = { .mask = TVIF_PARAM, .hItem = TreeView_GetSelection(g_tree) };
+    return it.hItem && TreeView_GetItem(g_tree, &it) ? it.lParam : 0;
+}
+
 static void show_selection(void)
 {
+    LPARAM item = selected_item();
+    BOOL device = item > 0 && item <= g_ndev;
+    EnableMenuItem(g_action, IDM_INSTALL, MF_BYCOMMAND |
+                   (device && g_dev[item - 1].present && !g_installer ? MF_ENABLED : MF_GRAYED));
     SendMessageW(g_list, WM_SETREDRAW, FALSE, 0);
     SendMessageW(g_list, LVM_DELETEALLITEMS, 0, 0);
     g_row = 0;
-    TVITEMW it;
-    memset(&it, 0, sizeof(it));
-    it.mask = TVIF_PARAM;
-    it.hItem = TreeView_GetSelection(g_tree);
-    if (it.hItem && TreeView_GetItem(g_tree, &it)) {
-        if (it.lParam > 0 && it.lParam <= g_ndev) show_device(&g_dev[it.lParam - 1]);
-        else if (it.lParam < 0 && -it.lParam - 1 < g_ncls) {
-            const Cls *c = &g_cls[-it.lParam - 1];
+    if (TreeView_GetSelection(g_tree)) {
+        if (device) show_device(&g_dev[item - 1]);
+        else if (item < 0 && -item - 1 < g_ncls) {
+            const Cls *c = &g_cls[-item - 1];
             WCHAR g[64];
             StringFromGUID2(&c->g, g, 64);
             int k = 0;
-            for (int i = 0; i < g_ndev; i++) k += g_dev[i].cls == -it.lParam - 1;
+            for (int i = 0; i < g_ndev; i++) k += g_dev[i].cls == -item - 1;
             WCHAR n[16];
             _snwprintf(n, 16, L"%d", k);
             row(L"Device type", c->desc);
@@ -454,17 +471,108 @@ static void show_selection(void)
 static void refresh(void)
 {
     WCHAR keep[200] = L"";
-    TVITEMW it;
-    memset(&it, 0, sizeof(it));
-    it.mask = TVIF_PARAM;
-    it.hItem = TreeView_GetSelection(g_tree);
-    if (it.hItem && TreeView_GetItem(g_tree, &it) && it.lParam > 0 && it.lParam <= g_ndev) lstrcpyW(keep, g_dev[it.lParam - 1].id);
+    LPARAM item = selected_item();
+    if (item > 0 && item <= g_ndev) lstrcpyW(keep, g_dev[item - 1].id);
     enumerate();
     fill_tree();
     for (int i = 0; keep[0] && i < g_ndev; i++)
         if (!lstrcmpiW(g_dev[i].id, keep)) { TreeView_SelectItem(g_tree, g_dev[i].item); TreeView_EnsureVisible(g_tree, g_dev[i].item); }
     show_selection();
     say("devmgmt: showing %d devices in %d classes\n", g_ndev, g_ncls);
+}
+
+static void install_result(HWND h, DWORD error)
+{
+    WCHAR message[512];
+    if (!error) {
+        MessageBoxW(h, L"The driver was installed and the device started.", L"Install driver", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    if ((error & 0xffff0000u) == INSTALL_PNP_PROBLEM) {
+        DWORD problem = error & 0xffffu;
+        const WCHAR *description = problem_text(problem);
+        if (description) {
+            MessageBoxW(h, description, L"Driver installed", MB_OK | MB_ICONWARNING);
+            return;
+        }
+        _snwprintf(message, 512, L"The driver was installed. The device reported problem code %lu.", (unsigned long)problem);
+    } else if (error == ERROR_NO_COMPAT_DRIVERS_) {
+        lstrcpyW(message, L"The selected INF has no matching driver for this device.");
+    } else if (error == ERROR_NO_SUCH_DEVINST_) {
+        lstrcpyW(message, L"The selected device is no longer present.");
+    } else if (error == ERROR_DEVICE_IN_USE) {
+        lstrcpyW(message, L"The current driver is in use and could not be replaced.");
+    } else if (!FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+                               NULL, error, 0, message, 512, NULL)) {
+        _snwprintf(message, 512, L"The driver could not be installed (error 0x%08lX).", (unsigned long)error);
+    }
+    MessageBoxW(h, message, L"Install driver", MB_OK | MB_ICONWARNING);
+}
+
+static void choose_driver(HWND h)
+{
+    LPARAM item = selected_item();
+    if (g_installer || item <= 0 || item > g_ndev || !g_dev[item - 1].present) return;
+    WCHAR instance[200], inf[MAX_PATH] = L"";
+    lstrcpyW(instance, g_dev[item - 1].id);
+    OPENFILENAMEW dialog = {
+        .lStructSize = sizeof(dialog), .hwndOwner = h, .lpstrFilter = L"Driver setup files (*.inf)\0*.inf\0",
+        .lpstrFile = inf, .nMaxFile = MAX_PATH, .lpstrTitle = L"Select a driver INF",
+        .Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR, .lpstrDefExt = L"inf",
+    };
+    if (!GetOpenFileNameW(&dialog)) return;
+    DWORD len = lstrlenW(inf);
+    if (len < 4 || lstrcmpiW(inf + len - 4, L".inf") || wcschr(inf, L'"') || wcschr(instance, L'"')) {
+        install_result(h, ERROR_INVALID_NAME);
+        return;
+    }
+    WCHAR exe[MAX_PATH], args[MAX_PATH + 240];
+    len = GetModuleFileNameW(NULL, exe, MAX_PATH);
+    if (!len || len >= MAX_PATH) {
+        install_result(h, len ? ERROR_INSUFFICIENT_BUFFER : GetLastError());
+        return;
+    }
+    _snwprintf(args, MAX_PATH + 240, L"--install-driver \"%ls\" \"%ls\"", instance, inf);
+    SHELLEXECUTEINFOW run = {
+        .cbSize = sizeof(run), .fMask = SEE_MASK_NOCLOSEPROCESS, .hwnd = h, .lpVerb = L"runas",
+        .lpFile = exe, .lpParameters = args, .nShow = SW_HIDE,
+    };
+    if (!ShellExecuteExW(&run)) {
+        DWORD error = GetLastError();
+        if (error != ERROR_CANCELLED) install_result(h, error ? error : ERROR_ACCESS_DENIED);
+        return;
+    }
+    if (!run.hProcess) {
+        install_result(h, ERROR_INVALID_HANDLE);
+        return;
+    }
+    g_installer = run.hProcess;
+    EnableMenuItem(g_action, IDM_INSTALL, MF_BYCOMMAND | MF_GRAYED);
+    SetTimer(h, TIMER_INSTALL, 150, NULL);
+}
+
+static void poll_install(HWND h)
+{
+    if (WaitForSingleObject(g_installer, 0) == WAIT_TIMEOUT) return;
+    DWORD error;
+    if (!GetExitCodeProcess(g_installer, &error)) error = GetLastError();
+    KillTimer(h, TIMER_INSTALL);
+    CloseHandle(g_installer);
+    g_installer = NULL;
+    refresh();
+    say("devmgmt: driver install result 0x%08lx\n", (unsigned long)error);
+    install_result(h, error);
+}
+
+static int install_driver(void)
+{
+    int count;
+    LPWSTR *args = CommandLineToArgvW(GetCommandLineW(), &count);
+    if (!args) return ERROR_INVALID_PARAMETER;
+    DWORD error = ERROR_INVALID_PARAMETER, problem = 0;
+    if (count == 4) error = NovaInstallDriverOnDeviceW(args[3], args[2], &problem);
+    LocalFree(args);
+    return error ? (int)error : problem ? (int)(INSTALL_PNP_PROBLEM | problem) : 0;
 }
 
 /* ---- --check: setupapi against cfgmgr32 ---- */
@@ -563,6 +671,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         switch (LOWORD(wp)) {
         case IDM_EXIT: DestroyWindow(h); break;
         case IDM_SCAN: refresh(); break;
+        case IDM_INSTALL: choose_driver(h); break;
         case IDM_BY_TYPE: set_view(FALSE); break;
         case IDM_BY_CONN: set_view(TRUE); break;
         case IDM_HIDDEN:
@@ -579,11 +688,16 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         SetTimer(h, TIMER_RESCAN, 500, NULL);
         return TRUE;
     case WM_TIMER:
+        if (wp == TIMER_INSTALL) {
+            if (g_installer) poll_install(h);
+            return 0;
+        }
         KillTimer(h, wp);
         if (wp == TIMER_RESCAN) refresh();
         else if (wp == TIMER_CHECK) DestroyWindow(h);
         return 0;
     case WM_DESTROY:
+        if (g_installer) CloseHandle(g_installer);
         PostQuitMessage(0);
         return 0;
     }
@@ -592,22 +706,25 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 
 static HMENU make_menu(void)
 {
-    HMENU bar = CreateMenu(), file = CreatePopupMenu(), action = CreatePopupMenu();
+    HMENU bar = CreateMenu(), file = CreatePopupMenu();
+    g_action = CreatePopupMenu();
     g_view = CreatePopupMenu();
     AppendMenuW(file, MF_STRING, IDM_EXIT, L"E&xit");
-    AppendMenuW(action, MF_STRING, IDM_SCAN, L"&Scan for hardware changes\tF5");
+    AppendMenuW(g_action, MF_STRING, IDM_SCAN, L"&Scan for hardware changes\tF5");
+    AppendMenuW(g_action, MF_STRING | MF_GRAYED, IDM_INSTALL, L"&Install driver from INF...");
     AppendMenuW(g_view, MF_STRING | MF_CHECKED, IDM_BY_TYPE, L"Devices by &type");
     AppendMenuW(g_view, MF_STRING, IDM_BY_CONN, L"Devices by &connection");
     AppendMenuW(g_view, MF_SEPARATOR, 0, NULL);
     AppendMenuW(g_view, MF_STRING, IDM_HIDDEN, L"Show &hidden devices");
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)file, L"&File");
-    AppendMenuW(bar, MF_POPUP, (UINT_PTR)action, L"&Action");
+    AppendMenuW(bar, MF_POPUP, (UINT_PTR)g_action, L"&Action");
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)g_view, L"&View");
     return bar;
 }
 
 int main(int argc, char **argv)
 {
+    if (argc > 1 && !strcmp(argv[1], "--install-driver")) return install_driver();
     HINSTANCE inst = GetModuleHandleW(NULL);
     for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--check")) g_check = TRUE;
     INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_TREEVIEW_CLASSES | ICC_LISTVIEW_CLASSES };

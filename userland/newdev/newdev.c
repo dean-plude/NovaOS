@@ -35,6 +35,7 @@ __declspec(dllimport) BOOL WINAPI SetupUninstallOEMInfW(PCWSTR inf_name, DWORD f
 __declspec(dllimport) HANDLE WINAPI SetupOpenInfFileW(LPCWSTR name, LPCWSTR cls, DWORD style, PUINT err_line);
 __declspec(dllimport) void WINAPI SetupCloseInfFile(HANDLE h);
 __declspec(dllimport) BOOL WINAPI NovaInstallDeviceDriverW(LPCWSTR inf_path, LPCWSTR instance, LPCWSTR hwid);
+__declspec(dllimport) BOOL WINAPI NovaMatchDriverInfW(LPCWSTR path, LPCWSTR hwids, LPCWSTR compat, LPWSTR id, DWORD cap);
 
 static void wide(const char *s, WCHAR *out, int cap) { MultiByteToWideChar(CP_ACP, 0, s, -1, out, cap); }
 
@@ -119,6 +120,52 @@ static BOOL multi_has(const char *m, const WCHAR *id)
         if (!lstrcmpiW(w, id)) return TRUE;
     }
     return FALSE;
+}
+
+static BOOL selected_node(DWORD id, LPCWSTR instance, NovaPnpNode *n)
+{
+    if (!nova_pnp_node(id, n) || !(n->flags & NOVA_PNP_PRESENT)) return FALSE;
+    WCHAR name[128];
+    wide(n->instance, name, 128);
+    return !lstrcmpiW(name, instance);
+}
+
+NEWDEV DWORD WINAPI NovaInstallDriverOnDeviceW(LPCWSTR inf, LPCWSTR instance, PDWORD problem)
+{
+    if (!inf || !*inf || !instance || !*instance || !problem) return ERROR_INVALID_PARAMETER;
+    *problem = 0;
+    NovaPnpNode n;
+    DWORD id = NOVA_PNP_ROOT + 1, count = nova_pnp_count();
+    for (; id <= count; id++)
+        if (selected_node(id, instance, &n)) break;
+    if (id > count) return ERROR_NO_SUCH_DEVINST_;
+    if ((n.flags & NOVA_PNP_STARTED) && !(n.flags & (NOVA_PNP_WINDOWS | NOVA_PNP_INBOX)))
+        return ERROR_DEVICE_IN_USE;
+
+    WCHAR hwids[160], compat[160], match[160], published[MAX_PATH];
+    if (!MultiByteToWideChar(CP_ACP, 0, n.hwids, sizeof(n.hwids), hwids, 160) ||
+        !MultiByteToWideChar(CP_ACP, 0, n.compat, sizeof(n.compat), compat, 160))
+        return GetLastError();
+    if (!NovaMatchDriverInfW(inf, hwids, compat, match, 160) ||
+        !SetupCopyOEMInfW(inf, NULL, SPOST_PATH, 0, published, MAX_PATH, NULL, NULL))
+        return GetLastError();
+
+    if (!selected_node(id, instance, &n)) return ERROR_NO_SUCH_DEVINST_;
+    if (n.flags & NOVA_PNP_STARTED) {
+        if (n.flags & NOVA_PNP_WINDOWS) {
+            if (nova_pnp_stop(id) < 0) return ERROR_DEVICE_IN_USE;
+        } else if (!(n.flags & NOVA_PNP_INBOX)) {
+            return ERROR_DEVICE_IN_USE;
+        }
+    }
+    if (!NovaInstallDeviceDriverW(published, instance, match)) {
+        DWORD error = GetLastError();
+        return error ? error : ERROR_GEN_FAILURE;
+    }
+    DWORD status = nova_pnp_start(id);
+    if (status == (DWORD)-1) return ERROR_ACCESS_DENIED;
+    *problem = status;
+    return ERROR_SUCCESS;
 }
 
 NEWDEV BOOL WINAPI UpdateDriverForPlugAndPlayDevicesW(HWND parent, LPCWSTR hwid, LPCWSTR inf, DWORD flags, PBOOL reboot)

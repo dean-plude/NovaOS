@@ -1,5 +1,5 @@
 {
   "gui": true,
   "system": true,
-  "libs": ["setupapi", "cfgmgr32"]
+  "libs": ["setupapi", "cfgmgr32", "newdev", "comdlg32", "shell32"]
 }

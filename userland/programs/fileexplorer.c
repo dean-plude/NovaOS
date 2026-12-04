@@ -4220,7 +4220,7 @@ static void open_new_explorer_window(void)
 static BOOL create_file_list(HWND w)
 {
     owner_data_file_list = CreateWindowExW(0, WC_LISTVIEWW, NULL,
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_NOCOLUMNHEADER |
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT |
             LVS_SHOWSELALWAYS | LVS_OWNERDATA,
         0, 0, 0, 0, w, (HMENU)(INT_PTR)100, GetModuleHandleW(NULL), NULL);
     materialized_file_list = CreateWindowExW(0, WC_LISTVIEWW, NULL,

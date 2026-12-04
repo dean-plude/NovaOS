@@ -271,8 +271,9 @@ to accept software emulation.
 and download provenance, and the SMP job uploads `smp-out`. A screenshot
 that differs from its reference by more than the allowed share also prints,
 in the job's log, the differing pixels' bounding box and a 32x20 map of the
-screen marking where they are, so the log alone shows which part of the
-screen changed. A program that
+screen marking where they are, and the screenshot itself shrunk to
+320x200 as base64 PNG text, so the log alone shows which part of the
+screen changed and how. A program that
 fails, times out or produces no report fails **Corpus result**; skipped
 programs (for example a sound test without PulseAudio) do not. A scheduled
 run that ran the corpus posts the results (each program's table, the

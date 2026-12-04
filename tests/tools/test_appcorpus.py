@@ -45,6 +45,10 @@ class CorpusTests(unittest.TestCase):
             self.assertEqual(lines[-1], '#' * 32)
             self.assertTrue(all(line == '.' * 32 for line in lines[:19]))
             self.assertEqual(appcorpus.diff_map(str(ref), str(ref)), (None, ['.' * 32] * 20))
+            import base64, io
+            small = Image.open(io.BytesIO(base64.b64decode(appcorpus.thumbnail(str(shot)))))
+            self.assertEqual(small.size, (320, 200))
+            self.assertEqual(small.convert('RGB').getpixel((10, 195)), (250, 250, 250))
 
     def test_runtimes_novaos_builds_come_from_local_downloads(self):
         from unittest import mock

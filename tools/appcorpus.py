@@ -45,7 +45,7 @@ The exit status counts failed and unrun programs; skips do not fail the run.  --
 a Markdown pass/fail table, one row per program (the nightly workflow,
 .github/workflows/nightly.yml, posts it).
 """
-import argparse, hashlib, json, http.server, math, os, re, shutil, socket, ssl, struct, subprocess, sys, tempfile, threading, time, zipfile, zlib
+import argparse, hashlib, io, json, http.server, math, os, re, shutil, socket, ssl, struct, subprocess, sys, tempfile, threading, time, zipfile, zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from novarun import Nova, ROOT, accel_args
@@ -578,6 +578,16 @@ def diff_map(shot, ref, cols=32, rows=20, level=48):
     return box, lines
 
 
+def thumbnail(shot, size=(320, 200)):
+    """@shot shrunk to @size, as base64 PNG text for the log (the run's
+    artifacts are not always reachable from where the log is read)"""
+    import base64
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.open(shot).convert('RGB').resize(size, Image.BOX).save(buf, 'PNG', optimize=True)
+    return base64.b64encode(buf.getvalue()).decode()
+
+
 def network_required(apps):
     """Network access belongs to the selected apps, independently of fixtures."""
     return any(app.net or app.https or app.online or app.printer for app in apps)
@@ -1041,6 +1051,7 @@ def check_shot(nova, a, name):
         print(f'    differing area (x0, y0, x1, y1 of 1280x800): {box}', flush=True)
         for line in lines:
             print('    ' + line, flush=True)
+        print('    screenshot, 320x200 PNG in base64: ' + thumbnail(shot), flush=True)
     return None if d <= a.max_diff else f'screenshot differs from the reference in {d:.1%} of pixels'
 
 

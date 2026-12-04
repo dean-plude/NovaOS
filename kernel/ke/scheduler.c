@@ -64,6 +64,8 @@ typedef struct {
     Thread    *head;        /* ready threads: circular list, next to run first */
     size_t     count;
     Thread    *sleepers;    /* sched_sleep_until with a deadline */
+    uint8_t    top;         /* 1 + the priority of the first thread another
+                             * CPU may take (0: none); read unlocked, a hint */
 } RunQueue;
 
 static RunQueue g_rq[MAX_CPUS];
@@ -98,6 +100,16 @@ static uint64_t g_cpu_user_tsc[MAX_CPUS], g_cpu_start_tsc[MAX_CPUS];   /* (CPU t
  * its decay) or by a relink (the balance-set boost), so the order holds.
  * ----------------------------------------------------------------------- */
 
+/* Keep the hint other CPUs read (steal) current: the first queued thread
+ * that is not pinned (those are rare at the head: a step or two) */
+static void rq_hint(RunQueue *rq)
+{
+    Thread *t = rq->head;
+    size_t n = 0;
+    for (; n < rq->count && t->pinned; n++) t = t->next;
+    __atomic_store_n(&rq->top, (uint8_t)(n < rq->count ? t->priority + 1 : 0), __ATOMIC_RELAXED);
+}
+
 /* Link @t in before @c (NULL: at the tail) */
 static void rq_link(RunQueue *rq, Thread *t, Thread *c)
 {
@@ -122,6 +134,7 @@ static void rq_link(RunQueue *rq, Thread *t, Thread *c)
         if (c == rq->head) rq->head = t;
     }
     rq->count++;
+    rq_hint(rq);
 }
 
 static void rq_unlink(RunQueue *rq, Thread *t)
@@ -135,6 +148,7 @@ static void rq_unlink(RunQueue *rq, Thread *t)
     }
     t->next = t->prev = NULL;
     rq->count--;
+    rq_hint(rq);
 }
 
 /* Where @t goes in the queue: the first thread it goes before (NULL: the
@@ -403,14 +417,15 @@ static RunQueue *lock_thread_rq(Thread *t, IrqState *s)
 
 /* Take a ready thread from another CPU's queue for this one (our queue's
  * lock held: the others only by trylock, so two CPUs never wait on each
- * other) */
-static Thread *steal(void)
+ * other): the first one there another CPU may take, if its priority is
+ * above @floor (-1: any) */
+static Thread *steal(int floor)
 {
     uint32_t me = this_cpu();
     for (uint32_t n = 1; n < g_cpu_count; n++) {
         uint32_t c = (me + n) % g_cpu_count;
         RunQueue *v = &g_rq[c];
-        if (!__atomic_load_n(&v->head, __ATOMIC_RELAXED)) continue;
+        if ((int)__atomic_load_n(&v->top, __ATOMIC_RELAXED) - 1 <= floor) continue;
         /* Its owner holds the lock only briefly (it may be queueing the
          * very thread it kicked us for, and still sending the IPI): try
          * for a while, not forever (two CPUs stealing from each other
@@ -422,6 +437,7 @@ static Thread *steal(void)
         }
         if (!locked) continue;
         Thread *t = rq_first_unpinned(v);         /* (the pinned ones stay there) */
+        if (t && (int)t->priority <= floor) t = NULL;
         if (t) {
             rq_unlink(v, t);
             if (t->in_sleepers) rq_drop_sleeper(v, t);
@@ -771,11 +787,25 @@ static void switch_locked(RunQueue *rq)
     Thread *top = rq->head;
     bool keep = slice_end && prev->state == THREAD_RUNNING && !prev->idle && top &&
                 top->priority > BACKGROUND_PRIO && top->priority < prev->priority;
-    Thread *next = keep ? NULL : rq_dequeue(rq);
-    /* Nothing queued here, and this CPU would go idle: take work waiting
-     * on another CPU (a busy CPU doesn't: threads would bounce between
-     * CPUs) */
-    if (!next && (prev->state != THREAD_RUNNING || prev->idle)) next = steal();
+    /* The CPUs' queues act as one (NT's shared ready queue, Windows 8 and
+     * later): a thread queued on another CPU that outranks the best one
+     * here runs first.  Else, with a busy thread of priority 10 on every
+     * CPU, one of them queued behind another's preemption (or switched
+     * out holding a lock the other spins for) let a woken thread of
+     * priority 9 run here at once, where it must wait for the balance set
+     * (prioritytest's foreground boost check: after 33 ms, not seconds).
+     * With nothing queued here, only a CPU that would go idle takes work
+     * from another (a busy CPU doesn't: threads would bounce between
+     * CPUs), and a thread giving way (a yield, its slice over) takes the
+     * stolen one's turn only when it is of its own priority or above. */
+    Thread *next = NULL;
+    if (!keep) {
+        bool running = prev->state == THREAD_RUNNING && !prev->idle;
+        int floor = top ? top->priority : -1;
+        if (running && floor < (int)prev->priority - 1) floor = (int)prev->priority - 1;
+        if (top || !running) next = steal(floor);
+        if (!next) next = rq_dequeue(rq);
+    }
     if (!next) {
         /* No other ready thread.  Keep running the current one if it can,
          * else this CPU's idle thread. */

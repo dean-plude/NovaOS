@@ -101,6 +101,23 @@ static void pump(void)
 }
 #define PUMP_UNTIL(cond, ms) do { DWORD t0_ = GetTickCount(); while (!(cond) && GetTickCount() - t0_ < (ms)) { pump(); Sleep(10); } pump(); } while (0)
 
+/* Bring @front to the front and put the pointer at (x, y); SetCursorPos
+ * moves it only for the foreground program */
+static int put_pointer(HWND front, int x, int y)
+{
+    SetForegroundWindow(front);
+    PUMP_UNTIL(GetForegroundWindow() == front, 5000);
+    POINT p = { 0, 0 };
+    DWORD t0 = GetTickCount();
+    for (;;) {
+        if (SetCursorPos(x, y) && GetCursorPos(&p) && p.x == x && p.y == y) break;
+        if (GetTickCount() - t0 > 3000) break;
+        pump();
+        Sleep(10);
+    }
+    return p.x == x && p.y == y;
+}
+
 /* ---- what the toasts' events said (raised on the toast window's thread) ---- */
 #define MAXEV 32
 typedef struct { int kind; void *sender; INT32 value; WCHAR args[128]; } Ev;   /* kind: 0 activated, 1 dismissed, 2 failed */
@@ -259,6 +276,8 @@ int main(void)
      * goes over the tray (a tray icon of ours says where), where the toast
      * shows, as traytest's balloon does */
     HWND h = CreateWindowExW(0, L"STATIC", L"toasttest", WS_POPUP, 0, 0, 10, 10, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    HWND fw = CreateWindowExW(0, L"STATIC", L"toasttest", WS_POPUP | WS_VISIBLE | WS_BORDER, 40, 40, 200, 80,
+                              NULL, NULL, GetModuleHandleW(NULL), NULL);   /* (in front, so SetCursorPos works) */
     NOTIFYICONDATAW d;
     memset(&d, 0, sizeof(d));
     d.cbSize = sizeof(d);
@@ -278,7 +297,7 @@ int main(void)
     int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
 
     CHECK("Show", SUCCEEDED(VT(notifier, N_SHOW, Obj_t)(notifier, t1)));
-    SetCursorPos(r.left, r.top - 40);
+    CHECK("the pointer over the tray", put_pointer(fw, r.left, r.top - 40));
     PUMP_UNTIL(0, 1000);
     printf("toasttest: click the toast\n");
     fflush(stdout);
@@ -290,7 +309,7 @@ int main(void)
         CHECK("... whose Arguments are the launch attribute", !wcscmp(e->args, L"action=open&id=7"));
         if (wcscmp(e->args, L"action=open&id=7")) printf("  got \"%ls\"\n", e->args);
     }
-    SetCursorPos(sw / 3, sh / 3);
+    put_pointer(fw, sw / 3, sh / 3);
 
     /* no text: Failed */
     void *t2 = tpl ? make_toast(factory, tpl) : NULL;
@@ -346,6 +365,7 @@ int main(void)
     }
 
     Shell_NotifyIconW(NIM_DELETE, &d);
+    DestroyWindow(fw);
     RELEASE(t6b);
     RELEASE(t6);
     RELEASE(t5);

@@ -88,11 +88,10 @@ QEMU_ARGS=(
     -smp 4
     -drive "if=pflash,format=raw,readonly=on,file=${OVMF_CODE}"
     -drive "format=raw,file=${DISK_IMG}"
-    -serial stdio
+    -serial file:/tmp/nova-qemu-settings-serial.log
+    -monitor stdio
     -vga std
     -nic none
-    -device qemu-xhci,id=xhci
-    -device usb-tablet,bus=xhci.0
 )
 
 # Fit the guest framebuffer as the host window is resized.

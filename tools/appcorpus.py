@@ -578,13 +578,14 @@ def diff_map(shot, ref, cols=32, rows=20, level=48):
     return box, lines
 
 
-def thumbnail(shot, size=(320, 200)):
-    """@shot shrunk to @size, as base64 PNG text for the log (the run's
-    artifacts are not always reachable from where the log is read)"""
+def reference_png(shot):
+    """@shot as base64 text of the PNG that --update-reference would save
+    for it, for the log: the run's artifacts are not always reachable from
+    where the log is read, and a change found right can be taken from it"""
     import base64
     from PIL import Image
     buf = io.BytesIO()
-    Image.open(shot).convert('RGB').resize(size, Image.BOX).save(buf, 'PNG', optimize=True)
+    Image.open(shot).convert('RGB').resize((1280, 800), Image.BOX).save(buf, 'PNG', optimize=True)
     return base64.b64encode(buf.getvalue()).decode()
 
 
@@ -1051,7 +1052,11 @@ def check_shot(nova, a, name):
         print(f'    differing area (x0, y0, x1, y1 of 1280x800): {box}', flush=True)
         for line in lines:
             print('    ' + line, flush=True)
-        print('    screenshot, 320x200 PNG in base64: ' + thumbnail(shot), flush=True)
+        text = reference_png(shot)                  # (the screenshot as --update-reference would save it)
+        print(f'    screenshot {name} as base64 PNG follows', flush=True)
+        for i in range(0, len(text), 4000):
+            print('    b64 ' + text[i:i + 4000], flush=True)
+        print('    end of screenshot', flush=True)
     return None if d <= a.max_diff else f'screenshot differs from the reference in {d:.1%} of pixels'
 
 

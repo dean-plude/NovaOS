@@ -247,6 +247,7 @@ void UmUserException(void *frame, UINT64 cr2)
     UmProcess *p = UmCurrent();
     UINT64 info[15] = { 0 }, nparams;
     UINT32 code = cpu_status(f->vector, &nparams, info, f->error_code, cr2);
+    if (f->vector == 13 && UmUmipFault(f)) return;            /* SGDT, SIDT, SLDT, STR, SMSW */
     if (f->vector == 13 && UmGpFault(f->rip, &code, &nparams)) {   /* an alignment fixup: run it again */
         if (UmTraced(p, true)) kprintf("[TRACE] %s: alignment fault fixed up at 0x%llx\n", p->name, (unsigned long long)f->rip);
         return;

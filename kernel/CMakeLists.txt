@@ -203,6 +203,7 @@ set(KERNEL_C_SOURCES
     um/um_thread.c
     um/um_exception.c
     um/um_gpfault.c
+    um/um_umip.c
     um/um_socket.c
     um/um_afd.c
     um/um_wlan.c

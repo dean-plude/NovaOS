@@ -81,8 +81,8 @@ void fb_draw_char(int x, int y, char c, FbColor fg, FbColor bg);
  * Fill a rectangle with a solid color.
  */
 void fb_fill_rect(int x, int y, int w, int h, FbColor color);
-/* Blit an RGB565 raster image; pixels use top-to-bottom row order. */
-void fb_blit_rgb565(int x, int y, int w, int h, const uint16_t *pixels);
+/* Blit an RGB565 raster image at an integer scale; w and h are source pixels. */
+void fb_blit_rgb565(int x, int y, int w, int h, int scale, const uint16_t *pixels);
 
 /*
  * Returns true if the framebuffer has been successfully initialized.
@@ -116,6 +116,7 @@ void fb_set_surface(uint64_t phys, uint32_t width, uint32_t height,
  * background fill (bg).
  */
 void fb_draw_string(int x, int y, const char *s, FbColor fg, FbColor bg);
+void fb_draw_string_scaled(int x, int y, const char *s, int scale, FbColor fg, FbColor bg);
 
 /*
  * Draw a null-terminated string at pixel coordinates with a

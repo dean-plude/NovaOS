@@ -21,6 +21,8 @@
 #define FONT_W  8
 #define FONT_H  16
 
+static void draw_char_scaled(int x, int y, char c, int scale, FbColor fg, FbColor bg);
+
 static struct {
     uint32_t       *base;           /* Kernel virtual address */
     uint32_t        width;
@@ -116,9 +118,14 @@ void fb_set_surface(uint64_t phys, uint32_t width, uint32_t height,
  * ----------------------------------------------------------------------- */
 void fb_draw_string(int x, int y, const char *s, FbColor fg, FbColor bg)
 {
-    if (!fb.ready || !s) return;
-    for (; *s; s++, x += FONT_W)
-        fb_draw_char(x, y, *s, fg, bg);
+    fb_draw_string_scaled(x, y, s, 1, fg, bg);
+}
+
+void fb_draw_string_scaled(int x, int y, const char *s, int scale, FbColor fg, FbColor bg)
+{
+    if (!fb.ready || !s || scale <= 0) return;
+    for (; *s; s++, x += FONT_W * scale)
+        draw_char_scaled(x, y, *s, scale, fg, bg);
 }
 
 /* -----------------------------------------------------------------------
@@ -162,20 +169,25 @@ void fb_fill_rect(int x, int y, int w, int h, FbColor color)
     }
 }
 
-void fb_blit_rgb565(int x, int y, int w, int h, const uint16_t *pixels)
+void fb_blit_rgb565(int x, int y, int w, int h, int scale, const uint16_t *pixels)
 {
-    if (!fb.ready || !pixels || w <= 0 || h <= 0) return;
-    for (int row = 0; row < h; row++) {
+    if (!fb.ready || !pixels || w <= 0 || h <= 0 || scale <= 0) return;
+    for (int row = 0; row < h * scale; row++) {
         int py = y + row;
         if (py < 0 || py >= (int)fb.height) continue;
+        uint32_t *line = fb.base + (uint32_t)py * fb.stride;
+        const uint16_t *source = pixels + (row / scale) * w;
         for (int col = 0; col < w; col++) {
-            int px = x + col;
-            if (px < 0 || px >= (int)fb.width) continue;
-            uint16_t c = pixels[row * w + col];
+            int left = x + col * scale;
+            int right = left + scale;
+            if (left < 0) left = 0;
+            if (right > (int)fb.width) right = (int)fb.width;
+            uint16_t c = source[col];
             FbColor color = FB_COLOR(((c >> 11) & 31) * 255 / 31,
                                      ((c >> 5) & 63) * 255 / 63,
                                      (c & 31) * 255 / 31);
-            fb.base[(uint32_t)py * fb.stride + (uint32_t)px] = fb_color_pixel(color);
+            uint32_t px = fb_color_pixel(color);
+            for (int i = left; i < right; i++) line[i] = px;
         }
     }
 }
@@ -204,7 +216,11 @@ void fb_clear(FbColor bg)
 void fb_draw_char(int px, int py, char c, FbColor fg, FbColor bg)
 {
     if (!fb.ready) return;
+    draw_char_scaled(px, py, c, 1, fg, bg);
+}
 
+static void draw_char_scaled(int px, int py, char c, int scale, FbColor fg, FbColor bg)
+{
     int glyph_idx = (int)(unsigned char)c - 0x20;
     if (glyph_idx < 0 || glyph_idx >= 95) glyph_idx = 0;  /* space */
 
@@ -212,15 +228,15 @@ void fb_draw_char(int px, int py, char c, FbColor fg, FbColor bg)
     uint32_t fg_px = fb_color_pixel(fg);
     uint32_t bg_px = fb_color_pixel(bg);
 
-    for (int row = 0; row < FONT_H; row++) {
+    for (int row = 0; row < FONT_H * scale; row++) {
         int y = py + row;
         if (y < 0 || y >= (int)fb.height) continue;
         uint32_t *line = fb.base + (uint32_t)y * fb.stride;
-        uint8_t  bits  = glyph[row];
-        for (int bit = 0; bit < FONT_W; bit++) {
-            int x = px + (FONT_W - 1 - bit);
+        uint8_t  bits  = glyph[row / scale];
+        for (int col = 0; col < FONT_W * scale; col++) {
+            int x = px + col;
             if (x < 0 || x >= (int)fb.width) continue;
-            line[x] = (bits & (1u << bit)) ? fg_px : bg_px;
+            line[x] = (bits & (0x80u >> (col / scale))) ? fg_px : bg_px;
         }
     }
 }

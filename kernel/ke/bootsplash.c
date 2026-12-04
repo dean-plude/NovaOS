@@ -10,26 +10,64 @@
 
 #include "boot_logo.inc"
 
+enum {
+    LOGO_SIZE = 128,
+    LOGO_SCALE = 3,
+    STATUS_SCALE = 2,
+    STATUS_CELL_W = 8 * STATUS_SCALE,
+    STATUS_CELL_H = 16 * STATUS_SCALE,
+    DOTS_GAP = 28,
+    NAME_GAP = 14,
+    HINT_BOTTOM = 44,
+};
+
+typedef struct {
+    int center_x;
+    int logo_scale;
+    int logo_y;
+    int dots_y;
+    int hint_y;
+} SplashLayout;
+
 static volatile bool g_revealed;
 static volatile bool g_active;
 static unsigned g_frame;
 
-static void splash_frame(unsigned frame)
+static SplashLayout splash_layout(void)
 {
     FbRawSurface fb;
     fb_get_raw(&fb);
-    int cx = fb.width / 2, cy = fb.height / 2;
-    fb_clear(SPLASH_BG);
+    int hint_y = fb.height - HINT_BOTTOM;
+    int logo_bottom = hint_y - DOTS_GAP - NAME_GAP - 2 * STATUS_CELL_H - 8;
+    int logo_room = fb.width < logo_bottom ? fb.width : logo_bottom;
+    int scale = logo_room / LOGO_SIZE;
+    if (scale > LOGO_SCALE) scale = LOGO_SCALE;
+    if (scale < 1) scale = 1;
+    int size = LOGO_SIZE * scale;
+    int top = (fb.height - size) / 2;
+    if (top + size > logo_bottom) top = logo_bottom - size;
+    if (top < 0) top = 0;
+    return (SplashLayout){fb.width / 2, scale, top, top + size + DOTS_GAP, hint_y};
+}
 
-    /* Generated raster artwork, rendered as an actual centered image. */
-    const int logo_size = 128;
-    fb_blit_rgb565(cx - logo_size / 2, cy - logo_size / 2,
-                   logo_size, logo_size, g_boot_logo);
-
+static void draw_dots(const SplashLayout *layout, unsigned frame)
+{
     static const char *const dots[] = { ".    ", " .   ", "  .  ", "   . ", "    .", "   . ", "  .  ", " .   " };
-    fb_draw_string(cx - 20, cy + logo_size / 2 + 28, dots[(frame / 8) & 7], SPLASH_WHITE, SPLASH_BG);
-    fb_draw_string(cx - 32, cy + logo_size / 2 + 58, "LuceOS", SPLASH_WHITE, SPLASH_BG);
-    fb_draw_string(cx - 104, (int)fb.height - 44, "Press ESC to show boot messages", SPLASH_MUTED, SPLASH_BG);
+    fb_draw_string_scaled(layout->center_x - 5 * STATUS_CELL_W / 2, layout->dots_y,
+                          dots[(frame / 8) & 7], STATUS_SCALE, SPLASH_WHITE, SPLASH_BG);
+}
+
+static void splash_frame(unsigned frame)
+{
+    SplashLayout layout = splash_layout();
+    int size = LOGO_SIZE * layout.logo_scale;
+    fb_clear(SPLASH_BG);
+    fb_blit_rgb565(layout.center_x - size / 2, layout.logo_y, LOGO_SIZE, LOGO_SIZE,
+                   layout.logo_scale, g_boot_logo);
+    draw_dots(&layout, frame);
+    fb_draw_string_scaled(layout.center_x - 6 * STATUS_CELL_W / 2, layout.dots_y + STATUS_CELL_H + NAME_GAP,
+                          "LuceOS", STATUS_SCALE, SPLASH_WHITE, SPLASH_BG);
+    fb_draw_string(layout.center_x - 104, layout.hint_y, "Press ESC to show boot messages", SPLASH_MUTED, SPLASH_BG);
 }
 
 void BootSplashProgress(void)
@@ -39,12 +77,8 @@ void BootSplashProgress(void)
      * arrive; the thread takes over once the normal tick is active. */
     if (__atomic_load_n(&g_active, __ATOMIC_ACQUIRE) &&
         !__atomic_load_n(&g_revealed, __ATOMIC_ACQUIRE) && fb_available()) {
-        FbRawSurface fb;
-        fb_get_raw(&fb);
-        int cx = fb.width / 2, cy = fb.height / 2;
-        fb_fill_rect(cx - 24, cy + 128 / 2 + 26, 48, 20, SPLASH_BG);
-        static const char *const dots[] = { ".    ", " .   ", "  .  ", "   . ", "    .", "   . ", "  .  ", " .   " };
-        fb_draw_string(cx - 20, cy + 128 / 2 + 28, dots[(++g_frame / 8) & 7], SPLASH_WHITE, SPLASH_BG);
+        SplashLayout layout = splash_layout();
+        draw_dots(&layout, ++g_frame);
     }
 }
 

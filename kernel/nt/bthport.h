@@ -103,7 +103,7 @@ void      BthAudioStop(BthAudio *a);
 /* The headset connected to us by itself: its profiles now, not at the next retry */
 void      BthAudioKick(BthAudio *a);
 
-/* ---- for Settings' Bluetooth page (kernel/apps/settings_bluetooth.c) ---- */
+/* ---- for Ring 3 Settings' Bluetooth page ---- */
 
 typedef struct {
     char name[64];

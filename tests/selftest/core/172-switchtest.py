@@ -1,4 +1,4 @@
-# switchtest: Settings' Accounts page and fast user switching (kernel/apps/settings.c, wm/logon.c,
+# switchtest: Settings' Accounts page and fast user switching (userland/programs/settings/settings.c, wm/logon.c,
 # um/um_accounts.c; tools/selftest.py's core suite).  The test does what a person would: it adds
 # the account in Settings (Start, "add an account", the name and its password twice), locks the
 # screen and switches to it (a wrong password first, refused), then switches back to the first

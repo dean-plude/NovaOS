@@ -550,7 +550,7 @@ static HANDLE add_ipp(const WCHAR *name, const WCHAR *port)
     return AddPrinterW(NULL, 2, (LPBYTE)&pi);
 }
 
-/* A printer as Settings > Printers adds one (kernel/apps/settings.c): its
+/* A printer as Settings > Printers adds one (userland/programs/settings/settings.c): its
  * key, with "Pending Setup" for the spooler */
 static BOOL add_like_settings(const WCHAR *name, const WCHAR *port)
 {

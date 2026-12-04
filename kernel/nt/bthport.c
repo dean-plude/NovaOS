@@ -1877,7 +1877,7 @@ NT_STATUS BthRadioIoctl(BthRadio *r, NT_IRP *irp, NT_IO_STACK_LOCATION *sl, NT_U
     return NT_STATUS_INVALID_DEVICE_REQUEST;
 }
 
-/* ---- for Settings' Bluetooth page (kernel/apps/settings_bluetooth.c) ---- */
+/* ---- for Ring 3 Settings' Bluetooth page ---- */
 
 static BthRadio *first_radio(void)
 {

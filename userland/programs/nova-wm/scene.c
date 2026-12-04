@@ -21,7 +21,6 @@
 #include "legacy/start_home_view.h"
 #include "legacy/switcher_view.h"
 #include "../../../kernel/apps/explorer_view.h"
-#include "../../../kernel/apps/settings_view.h"
 #include "../../../kernel/apps/photos_view.h"
 #include "../../../kernel/apps/welcome_view.h"
 #include "../../../kernel/apps/store_view.h"
@@ -64,10 +63,6 @@ static struct {
     NovaWmExplorerItemPreview item_preview;
     UINT32 drive_pixels[WM_DRIVE_PREVIEW_PIXELS];
     NovaWmPhotosPaint photos;
-    NovaWmSettingsBackgroundPaint settings_background;
-    NovaWmSettingsIconsPaint settings_icons;
-    NovaWmSettingsAppsPaint settings_apps;
-    UINT32 settings_apps_icons[NOVA_WM_SETTINGS_APPS_MAX_ROWS][NOVA_WM_SETTINGS_APPS_ICON_PIXELS];
     NovaWmStoreScenePaint store;
     UINT32 explorer_pixels[NOVA_WM_EXPLORER_MAX_ARGB][NOVA_WM_EXPLORER_MAX_ICON_PIXELS];
     UINT8 explorer_slots[NOVA_WM_EXPLORER_MAX_ROWS];
@@ -78,15 +73,14 @@ static struct {
     size_t wallpaper_capacity;
     UINT64 cached, cached_generation, backdrop_generation;
     UINT64 presented_generation, dock_generation, start_generation;
-    UINT64 switcher_generation, home_generation, explorer_generation, settings_generation;
+    UINT64 switcher_generation, home_generation, explorer_generation;
     UINT64 context_menu_generation, photos_generation, portrait_generation, welcome_generation;
-    UINT64 store_generation, settings_background_adoption;
-    UINT32 settings_background_theme, settings_background_picture;
+    UINT64 store_generation;
     UINT32 store_category, store_rows, display_heads, display_selected;
     INT32 store_position;
     UINT32 welcome_page, welcome_name_bytes, explorer_count, photos_count;
     bool welcome_enabled;
-    UINT32 presented_count, photos_mode, explorer_preview_mode, settings_operation;
+    UINT32 presented_count, photos_mode, explorer_preview_mode;
     bool disabled, portrait_present, snap_preview;
 } scene;
 
@@ -431,156 +425,8 @@ static long paint_photos(const NovaWmSceneGrant *grant, UINT32 id, GdiRect clien
     return status;
 }
 
-static const UINT32 *settings_asset_pixels(void *context, unsigned slot)
-{
-    const UINT32 *const *assets = context;
-    return assets[slot];
-}
-
-static long paint_settings_background(const NovaWmSceneGrant *grant, UINT32 id, GdiRect client)
-{
-    NovaWmSettingsBackgroundPaint *p = &scene.settings_background;
-    NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_SETTINGS_BACKGROUND);
-    r.offset = id;
-    long status = NtNovaWmCtl(&r.header, sizeof(r), p, sizeof(*p));
-    if (status) return status;
-    if (p->scale != grant->mode.scale || p->pictures > NOVA_WM_SETTINGS_BACKGROUND_MAX_PICTURES)
-        return ST_NOT_SUPPORTED;
-
-    size_t offsets[NOVA_WM_SETTINGS_BACKGROUND_MAX_PICTURES + 1], total = 0;
-    const UINT32 *assets[NOVA_WM_SETTINGS_BACKGROUND_MAX_PICTURES + 1] = {0};
-    for (unsigned i = 0; i <= p->pictures; ++i) {
-        size_t bytes = SettingsBackgroundAssetBytes(p, i);
-        if (bytes > NOVA_WM_SETTINGS_BACKGROUND_MAX_ASSET_BYTES - total) return ST_NOT_SUPPORTED;
-        offsets[i] = total;
-        total += bytes;
-    }
-    UINT8 *pixels = total ? malloc(total) : NULL;
-    if (total && !pixels) return ST_NO_MEMORY;
-
-    r.header.operation = NOVA_WM_SCENE_SETTINGS_BACKGROUND_PIXELS;
-    for (unsigned i = 0; !status && i <= p->pictures; ++i) {
-        size_t end = i == p->pictures ? total : offsets[i + 1];
-        size_t bytes = end - offsets[i];
-        if (!bytes) continue;
-        UINT8 *dst = pixels + offsets[i];
-        assets[i] = (const UINT32 *)dst;
-        for (size_t offset = 0; offset < bytes; offset += r.bytes) {
-            size_t left = bytes - offset;
-            r.bytes = left > NOVA_WM_WALLPAPER_SLICE_MAX ? NOVA_WM_WALLPAPER_SLICE_MAX : left;
-            r.offset = ((UINT64)i << 32) | offset;
-            status = NtNovaWmCtl(&r.header, sizeof(r), dst + offset, r.bytes);
-            if (status) break;
-        }
-    }
-    if (!status && !SettingsPaintBackgroundSnapshot(p, grant->scene, client, settings_asset_pixels, assets))
-        status = ST_NOT_SUPPORTED;
-    free(pixels);
-    return status;
-}
-
-static long paint_settings_accounts(const NovaWmSceneGrant *grant, UINT32 id, GdiRect client)
-{
-    NovaWmSettingsAccountsPaint paint;
-    NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_SETTINGS_ACCOUNTS);
-    r.offset = id;
-    long status = NtNovaWmCtl(&r.header, sizeof(r), &paint, sizeof(paint));
-    if (status) return status;
-
-    UINT32 mask = paint.accounts.images;
-    if (mask >> NOVA_WM_SETTINGS_ACCOUNT_ASSETS) return ST_NOT_SUPPORTED;
-    const size_t bytes = NOVA_WM_SETTINGS_ACCOUNT_ASSET_BYTES;
-    size_t total = 0;
-    for (unsigned i = 0; i < NOVA_WM_SETTINGS_ACCOUNT_ASSETS; ++i)
-        if (mask & (UINT32_C(1) << i)) total += bytes;
-    UINT8 *pixels = total ? malloc(total) : NULL;
-    if (total && !pixels) return ST_NO_MEMORY;
-
-    const UINT32 *assets[NOVA_WM_SETTINGS_ACCOUNT_ASSETS] = {0};
-    size_t next = 0;
-    r.header.operation = NOVA_WM_SCENE_SETTINGS_ACCOUNTS_ASSET;
-    for (unsigned i = 0; !status && i < NOVA_WM_SETTINGS_ACCOUNT_ASSETS; ++i) {
-        if (!(mask & (UINT32_C(1) << i))) continue;
-        UINT8 *dst = pixels + next;
-        assets[i] = (const UINT32 *)dst;
-        next += bytes;
-        for (size_t offset = 0; offset < bytes; offset += r.bytes) {
-            size_t left = bytes - offset;
-            r.bytes = left > NOVA_WM_WALLPAPER_SLICE_MAX ? NOVA_WM_WALLPAPER_SLICE_MAX : left;
-            r.offset = ((UINT64)i << 32) | offset;
-            status = NtNovaWmCtl(&r.header, sizeof(r), dst + offset, r.bytes);
-            if (status) break;
-        }
-    }
-    if (!status && !SettingsPaintAccountsSnapshot(&paint, grant->scene, client, assets))
-        status = ST_NOT_SUPPORTED;
-    free(pixels);
-    return status;
-}
-
-static const UINT32 *settings_apps_icon(void *context, unsigned slot)
-{
-    (void)context;
-    return scene.settings_apps_icons[slot];
-}
-
-static long paint_settings_apps(const NovaWmSceneGrant *grant, UINT32 id, GdiRect client)
-{
-    NovaWmSettingsAppsPaint *p = &scene.settings_apps;
-    NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_SETTINGS_APPS);
-    r.offset = id;
-    long status = NtNovaWmCtl(&r.header, sizeof(r), p, sizeof(*p));
-    if (status) return status;
-    if (p->scale != grant->mode.scale || p->apps.count > NOVA_WM_SETTINGS_APPS_MAX_ROWS)
-        return ST_NOT_SUPPORTED;
-
-    r.header.operation = NOVA_WM_SCENE_SETTINGS_APPS_ICON;
-    for (unsigned i = 0; i < p->apps.count; ++i) {
-        r.bytes = (UINT32)SettingsAppsAssetBytes(p, i);
-        if (!r.bytes) continue;
-        r.offset = i;
-        status = NtNovaWmCtl(&r.header, sizeof(r), scene.settings_apps_icons[i], r.bytes);
-        if (status) return status;
-    }
-    return SettingsPaintAppsSnapshot(p, grant->scene, client, settings_apps_icon, NULL) ? 0 : ST_NOT_SUPPORTED;
-}
-
-static long paint_settings_icons(const NovaWmSceneGrant *grant, UINT32 id, GdiRect client)
-{
-    NovaWmSettingsIconsPaint *p = &scene.settings_icons;
-    NovaWmSceneReadRequest r = read_request(grant, NOVA_WM_SCENE_SETTINGS_ICONS);
-    r.offset = id;
-    long status = NtNovaWmCtl(&r.header, sizeof(r), p, sizeof(*p));
-    if (status) return status;
-    if (p->scale != grant->mode.scale || p->sets > NOVA_WM_SETTINGS_ICONS_MAX_SETS)
-        return ST_NOT_SUPPORTED;
-
-    unsigned count = p->sets * NOVA_WM_SETTINGS_ICONS_PREVIEWS;
-    size_t total = 0;
-    for (unsigned i = 0; i < count; ++i) total += SettingsIconsAssetBytes(p, i);
-    UINT8 *pixels = total ? malloc(total) : NULL;
-    if (total && !pixels) return ST_NO_MEMORY;
-
-    const UINT32 *assets[NOVA_WM_SETTINGS_ICONS_MAX_ASSETS] = {0};
-    size_t offset = 0;
-    r.header.operation = NOVA_WM_SCENE_SETTINGS_ICONS_ASSET;
-    for (unsigned i = 0; i < count; ++i) {
-        r.bytes = (UINT32)SettingsIconsAssetBytes(p, i);
-        if (!r.bytes) continue;
-        r.offset = i;
-        assets[i] = (const UINT32 *)(pixels + offset);
-        status = NtNovaWmCtl(&r.header, sizeof(r), pixels + offset, r.bytes);
-        if (status) break;
-        offset += r.bytes;
-    }
-    if (!status && !SettingsPaintIconsSnapshot(p, grant->scene, client, settings_asset_pixels, assets))
-        status = ST_NOT_SUPPORTED;
-    free(pixels);
-    return status;
-}
-
 typedef struct {
-    unsigned settings_operation, display_heads, display_selected, welcome_page, welcome_name_bytes;
+    unsigned welcome_page, welcome_name_bytes;
     unsigned explorer_count, explorer_rows, explorer_preview, explorer_item;
     unsigned photos_count, photos_mode;
     bool welcome, welcome_enabled, store;
@@ -602,81 +448,6 @@ static bool paint_store(const NovaWmSceneGrant *grant, GdiRect client)
     return StorePaintSnapshot(&paint->viewport, grant->scene, client, draw_store_icon, &scene.store);
 }
 
-static long paint_settings(const NovaWmSceneGrant *grant, const NovaWmSceneFrame *frame, GdiRect client,
-                           NativePaintStats *stats)
-{
-    UINT32 operation = frame->native.paint_operation;
-    UINT32 window = frame->native.window;
-    switch (operation) {
-    case NOVA_WM_SCENE_SETTINGS_APPS: return paint_settings_apps(grant, window, client);
-    case NOVA_WM_SCENE_SETTINGS_BACKGROUND: return paint_settings_background(grant, window, client);
-    case NOVA_WM_SCENE_SETTINGS_ICONS: return paint_settings_icons(grant, window, client);
-    case NOVA_WM_SCENE_SETTINGS_ACCOUNTS: return paint_settings_accounts(grant, window, client);
-    }
-    union {
-        NovaWmSettingsSystemPaint system;
-        NovaWmSettingsDisplayPaint display;
-        NovaWmSettingsSoundPaint sound;
-        NovaWmSettingsStoragePaint storage;
-        NovaWmSettingsTimePaint time;
-        NovaWmSettingsAboutPaint about;
-        NovaWmSettingsPrinterPaint printers;
-        NovaWmSettingsNetworkPaint network;
-        NovaWmSettingsWifiPaint wifi;
-        NovaWmSettingsFirewallPaint firewall;
-        NovaWmSettingsBluetoothPaint bluetooth;
-    } paint;
-    size_t bytes = NovaWmSettingsPaintBytes(operation);
-    if (!bytes || bytes > sizeof(paint)) return ST_NOT_SUPPORTED;
-    NovaWmSceneReadRequest r = read_request(grant, operation);
-    r.offset = window;
-    long status = NtNovaWmCtl(&r.header, sizeof(r), &paint, (unsigned long)bytes);
-    if (status) return status;
-
-    bool rendered;
-    switch (operation) {
-    case NOVA_WM_SCENE_SETTINGS_SYSTEM:
-        rendered = SettingsPaintSystemSnapshot(&paint.system, grant->scene, client);
-        break;
-    case NOVA_WM_SCENE_SETTINGS_DISPLAY:
-        rendered = SettingsPaintDisplaySnapshot(&paint.display, grant->scene, client);
-        if (rendered) {
-            stats->display_heads = paint.display.display.head_count;
-            stats->display_selected = paint.display.display.selected_head;
-        }
-        break;
-    case NOVA_WM_SCENE_SETTINGS_SOUND:
-        rendered = SettingsPaintSoundSnapshot(&paint.sound, grant->scene, client);
-        break;
-    case NOVA_WM_SCENE_SETTINGS_STORAGE:
-        rendered = SettingsPaintStorageSnapshot(&paint.storage, grant->scene, client);
-        break;
-    case NOVA_WM_SCENE_SETTINGS_TIME_LANGUAGE:
-        rendered = SettingsPaintTimeSnapshot(&paint.time, grant->scene, client);
-        break;
-    case NOVA_WM_SCENE_SETTINGS_ABOUT:
-        rendered = SettingsPaintAboutSnapshot(&paint.about, grant->scene, client);
-        break;
-    case NOVA_WM_SCENE_SETTINGS_PRINTERS:
-        rendered = SettingsPaintPrintersSnapshot(&paint.printers, grant->scene, client);
-        break;
-    case NOVA_WM_SCENE_SETTINGS_NETWORK:
-        rendered = SettingsPaintNetworkSnapshot(&paint.network, grant->scene, client);
-        break;
-    case NOVA_WM_SCENE_SETTINGS_WIFI:
-        rendered = SettingsPaintWifiSnapshot(&paint.wifi, grant->scene, client);
-        break;
-    case NOVA_WM_SCENE_SETTINGS_FIREWALL:
-        rendered = SettingsPaintFirewallSnapshot(&paint.firewall, grant->scene, client);
-        break;
-    case NOVA_WM_SCENE_SETTINGS_BLUETOOTH:
-        rendered = SettingsPaintBluetoothSnapshot(&paint.bluetooth, grant->scene, client);
-        break;
-    default: return ST_NOT_SUPPORTED;
-    }
-    return rendered ? 0 : ST_NOT_SUPPORTED;
-}
-
 static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapshot, NativePaintStats *stats)
 {
     if (!(snapshot->flags & NOVA_WM_SCENE_FRAME_NATIVE_MASK))
@@ -684,7 +455,6 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
 
     GdiRect f = RECT(snapshot->frame.x, snapshot->frame.y, snapshot->frame.w, snapshot->frame.h);
     bool explorer = (snapshot->flags & NOVA_WM_SCENE_FRAME_EXPLORER) != 0;
-    bool settings = (snapshot->flags & NOVA_WM_SCENE_FRAME_SETTINGS) != 0;
     bool photos = (snapshot->flags & NOVA_WM_SCENE_FRAME_PHOTOS) != 0;
     bool welcome = (snapshot->flags & NOVA_WM_SCENE_FRAME_WELCOME) != 0;
     bool store = (snapshot->flags & NOVA_WM_SCENE_FRAME_STORE) != 0;
@@ -722,10 +492,6 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
             r.expected = (NovaWmSurfaceDesc){
                 .id = snapshot->native.window, .format = NOVA_WM_SCENE_ICON_NATIVE_EXPLORER,
             };
-        else if (settings)
-            r.expected = (NovaWmSurfaceDesc){
-                .id = snapshot->native.window, .format = NOVA_WM_SCENE_ICON_NATIVE_SETTINGS,
-            };
         else if (photos)
             r.expected = (NovaWmSurfaceDesc){
                 .id = snapshot->native.window, .format = NOVA_WM_SCENE_ICON_NATIVE_PHOTOS,
@@ -761,9 +527,6 @@ static long paint_frame(const NovaWmSceneGrant *grant, NovaWmSceneFrame *snapsho
                                       NOVA_WM_EXPLORER_PREVIEW_EMPTY | NOVA_WM_EXPLORER_PREVIEW_ITEM);
             stats->explorer_item = scene.item_preview.kind;
         }
-    } else if (settings) {
-        status = paint_settings(grant, snapshot, client, stats);
-        if (!status) stats->settings_operation = snapshot->native.paint_operation;
     } else if (welcome) {
         NovaWmWelcomePaint paint;
         memcpy(&paint, scene.welcome_packet, sizeof(paint));
@@ -1164,8 +927,8 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
     bool partial = (UINT64)grant.damage.width * m->scale != m->width ||
                    (UINT64)grant.damage.height * m->scale != m->height;
     for (unsigned i = 0; partial && i < count; ++i) {
-        if (!(scene.frames.frames[i].flags & (NOVA_WM_SCENE_FRAME_SETTINGS | NOVA_WM_SCENE_FRAME_WELCOME |
-                                             NOVA_WM_SCENE_FRAME_STORE | NOVA_WM_SCENE_FRAME_PLACEHOLDER |
+        if (!(scene.frames.frames[i].flags & (NOVA_WM_SCENE_FRAME_WELCOME | NOVA_WM_SCENE_FRAME_STORE |
+                                             NOVA_WM_SCENE_FRAME_PLACEHOLDER |
                                              NOVA_WM_SCENE_FRAME_NETWORK_PROMPT))) continue;
         change_render_state(&grant, NOVA_WM_SCENE_REDRAW);
         return;
@@ -1260,52 +1023,6 @@ void NovaWmSceneStep(uint64_t epoch, uint32_t session)
             fflush(stdout);
         }
     }
-    bool settings_changed = scene.settings_generation != grant.generation ||
-                            scene.settings_operation != stats.settings_operation;
-    if (stats.settings_operation && settings_changed) {
-        const char *page = "System";
-        if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_FIREWALL) page = "Firewall";
-        if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_NETWORK) page = "Network";
-        if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_WIFI) page = "Wi-Fi";
-        if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_BLUETOOTH) page = "Bluetooth";
-        if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_PRINTERS) page = "Printers";
-        if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_ABOUT) page = "About";
-        if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_APPS) page = "Apps";
-        if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_DISPLAY) page = "Display";
-        if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_STORAGE) page = "Storage";
-        if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_SOUND) page = "Sound";
-        if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_BACKGROUND) page = "Background";
-        if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_ICONS) page = "Icons";
-        if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_TIME_LANGUAGE) page = "Time & language";
-        if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_ACCOUNTS) page = "Accounts";
-        printf("nova-wm: painted Settings %s in Ring 3, scene %u\n", page, grant.scene);
-        fflush(stdout);
-        scene.settings_generation = grant.generation;
-    }
-    if (stats.settings_operation == NOVA_WM_SCENE_SETTINGS_BACKGROUND) {
-        const NovaWmSettingsBackgroundPaint *p = &scene.settings_background;
-        unsigned active = 0;
-        for (unsigned i = 0; i < p->pictures; ++i)
-            if (p->picture[i].active) { active = i + 1; break; }
-        if (settings_changed || scene.settings_background_theme != p->theme ||
-            scene.settings_background_adoption != p->aurora.adoption || scene.settings_background_picture != active) {
-            printf("nova-wm: painted Settings Background theme %u, adopted %llu, picture %u, scene %u\n",
-                   p->theme, (unsigned long long)p->aurora.adoption, active, grant.scene);
-            fflush(stdout);
-            scene.settings_background_theme = p->theme;
-            scene.settings_background_adoption = p->aurora.adoption;
-            scene.settings_background_picture = active;
-        }
-    }
-    if (stats.display_heads > 1 &&
-        (settings_changed || scene.display_heads != stats.display_heads || scene.display_selected != stats.display_selected)) {
-        printf("nova-wm: painted Settings Display arrangement in Ring 3, %u heads, selected %u, scene %u\n",
-               stats.display_heads, stats.display_selected + 1, grant.scene);
-        fflush(stdout);
-    }
-    scene.display_heads = stats.display_heads;
-    scene.display_selected = stats.display_selected;
-    scene.settings_operation = stats.settings_operation;
     if (stats.welcome &&
         (scene.welcome_generation != grant.generation || scene.welcome_page != stats.welcome_page ||
          scene.welcome_name_bytes != stats.welcome_name_bytes || scene.welcome_enabled != stats.welcome_enabled)) {

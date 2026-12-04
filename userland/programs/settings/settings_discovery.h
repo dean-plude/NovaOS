@@ -4,13 +4,10 @@
 #include <netlistmgr.h>
 #include <nova_network_discovery.h>
 
-SHSTDAPI_(BOOL) IsUserAnAdmin(void);
+#define NETWORK_PROMPT_WIDTH 360
+#define NETWORK_PROMPT_HEIGHT 176
 
-#define NETWORK_PROMPT_RECT SETTINGS_RECT
-#define UiPaintButton paint_ethernet_button
-#include "network_prompt_view.h"
-#undef UiPaintButton
-#undef NETWORK_PROMPT_RECT
+SHSTDAPI_(BOOL) IsUserAnAdmin(void);
 
 static HMODULE discovery_library;
 static NovaGetNetworkDiscoveryFn discovery_get;
@@ -19,6 +16,8 @@ static NovaNetworkDiscovery discovery;
 static char discovery_name[128];
 static ULONGLONG discovery_deadline;
 static HANDLE discovery_helper;
+static HWND discovery_label, discovery_yes, discovery_no;
+enum { DISCOVERY_YES_ID = 0x5301, DISCOVERY_NO_ID = 0x5302 };
 
 static bool discovery_connect(void)
 {
@@ -106,32 +105,37 @@ static void discovery_accept(HWND window)
 static LRESULT CALLBACK discovery_window_proc(HWND window, UINT message, WPARAM wp, LPARAM lp)
 {
     switch (message) {
-    case WM_PAINT: {
-        PAINTSTRUCT paint;
-        dc = BeginPaint(window, &paint);
-        update = paint.rcPaint;
-        GdiRect body = client(window);
-        HGDIOBJ old = SelectObject(dc, font);
-        SetBkMode(dc, TRANSPARENT);
-        GdiSetClip(body);
-        GdiFillRect(body, UI_BG);
-        PaintNetworkPrompt(body, discovery_name);
-        SelectObject(dc, old);
-        EndPaint(window, &paint);
+    case WM_CREATE: {
+        WCHAR prompt[256], network[160];
+        if (!MultiByteToWideChar(CP_UTF8, 0, discovery_name, -1, network, ARRAYSIZE(network)))
+            lstrcpyW(network, L"this network");
+        swprintf(prompt, ARRAYSIZE(prompt), L"Allow this PC to be discoverable on %ls?", network);
+        discovery_label = CreateWindowExW(0, L"STATIC", prompt, WS_CHILD | WS_VISIBLE | SS_LEFT,
+            16, 16, NETWORK_PROMPT_WIDTH - 32, 54, window, NULL, GetModuleHandleW(NULL), NULL);
+        discovery_yes = CreateWindowExW(0, L"BUTTON", L"Yes", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+            NETWORK_PROMPT_WIDTH - 212, NETWORK_PROMPT_HEIGHT - 50, 88, 30,
+            window, (HMENU)(INT_PTR)DISCOVERY_YES_ID, GetModuleHandleW(NULL), NULL);
+        discovery_no = CreateWindowExW(0, L"BUTTON", L"No", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+            NETWORK_PROMPT_WIDTH - 112, NETWORK_PROMPT_HEIGHT - 50, 88, 30,
+            window, (HMENU)(INT_PTR)DISCOVERY_NO_ID, GetModuleHandleW(NULL), NULL);
+        return discovery_label && discovery_yes && discovery_no ? 0 : -1;
+    }
+    case WM_SIZE: {
+        int width = LOWORD(lp), height = HIWORD(lp);
+        if (discovery_label) MoveWindow(discovery_label, 16, 16, width - 32, 54, TRUE);
+        if (discovery_yes) MoveWindow(discovery_yes, width - 212, height - 50, 88, 30, TRUE);
+        if (discovery_no) MoveWindow(discovery_no, width - 112, height - 50, 88, 30, TRUE);
         return 0;
     }
+    case WM_COMMAND:
+        if ((int)LOWORD(wp) == DISCOVERY_YES_ID && HIWORD(wp) == BN_CLICKED) discovery_accept(window);
+        else if ((int)LOWORD(wp) == DISCOVERY_NO_ID && HIWORD(wp) == BN_CLICKED)
+            SendMessageW(window, WM_CLOSE, 0, 0);
+        return 0;
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
-    case WM_LBUTTONDOWN: {
-        GdiRect body = client(window);
-        int x = logical((short)LOWORD(lp)), y = logical((short)HIWORD(lp));
-        if (inside(NetworkPromptYes(body), x, y)) discovery_accept(window);
-        else if (inside(NetworkPromptNo(body), x, y)) SendMessageW(window, WM_CLOSE, 0, 0);
-        return 0;
-    }
     case WM_DPICHANGED: {
         RECT *bounds = (RECT *)lp;
-        fonts(window);
         SetWindowPos(window, NULL, bounds->left, bounds->top, bounds->right - bounds->left,
                      bounds->bottom - bounds->top, SWP_NOZORDER | SWP_NOACTIVATE);
         return 0;
@@ -193,7 +197,6 @@ static bool show_discovery_prompt(void)
                                   work.rcWork.right - width - px(12), work.rcWork.bottom - height - px(12),
                                   width, height, NULL, NULL, instance, NULL);
     if (!window) goto done;
-    fonts(window);
     if (!SetTimer(window, 1, 250, NULL)) {
         DestroyWindow(window);
         shown = true;

@@ -24,7 +24,6 @@
 #include "../um/um_scanout_turn.h"
 #include "../apps/apps.h"
 #include "../apps/explorer_snapshot.h"
-#include "../apps/settings_snapshot.h"
 #include "../apps/photos_snapshot.h"
 #include "../apps/welcome_snapshot.h"
 #include "../apps/store_snapshot.h"
@@ -314,14 +313,13 @@ bool WmRectUncovered(const WND *w, GdiRect r)
     return true;
 }
 
-typedef enum { NATIVE_SCENE_NONE, NATIVE_SCENE_APP, NATIVE_SCENE_SETTINGS, NATIVE_SCENE_PROMPT } NativeSceneKind;
+typedef enum { NATIVE_SCENE_NONE, NATIVE_SCENE_APP, NATIVE_SCENE_PROMPT } NativeSceneKind;
 
 static NativeSceneKind native_scene_kind(const WND *w, UINT32 session)
 {
     if (w->session != session || w->popup) return NATIVE_SCENE_NONE;
     if (WelcomeIsWindow(w) || StoreIsWindow(w) || ExplorerIsWindow(w) || PhotosIsWindow(w))
         return NATIVE_SCENE_APP;
-    if (SettingsIsWindow(w) && SettingsScenePaintOperation(w)) return NATIVE_SCENE_SETTINGS;
     if (PlaceholderIsWindow(w) || NetworkPromptIsWindow(w)) return NATIVE_SCENE_PROMPT;
     return NATIVE_SCENE_NONE;
 }
@@ -699,13 +697,12 @@ static bool native_policy_window(const WND *w)
         UmScanoutProtecting())
         return false;
     NativeSceneKind kind = native_scene_kind(w, g_session);
-    if (kind != NATIVE_SCENE_APP && kind != NATIVE_SCENE_SETTINGS) return false;
+    if (kind != NATIVE_SCENE_APP) return false;
     for (int i = 0; i < WM_MAX_WINDOWS; i++) {
         const WND *other = &g_windows[i];
         if (!g_used[i] || other == w) continue;
         if (other->owner == w->id) return false;
-        if (shown(other) && (other->popup || other->disabled ||
-            (kind == NATIVE_SCENE_SETTINGS && SettingsIsWindow(other))))
+        if (shown(other) && (other->popup || other->disabled))
             return false;
     }
     return true;
@@ -2642,15 +2639,11 @@ bool WmCanExportSurfaceFrames(UINT32 session)
 bool WmCanExportSceneFrames(UINT32 session)
 {
     if (!session || session != g_session) return false;
-    unsigned settings = 0;
     for (int i = 0; i < WM_MAX_WINDOWS; i++) {
         const WND *w = &g_windows[i];
         if (!shown(w)) continue;
         NativeSceneKind kind = native_scene_kind(w, session);
-        if (kind != NATIVE_SCENE_NONE) {
-            if (kind == NATIVE_SCENE_SETTINGS && ++settings > 1) return false;
-            continue;
-        }
+        if (kind != NATIVE_SCENE_NONE) continue;
         if (!UmGuiWmSurfaceEligible(w, session)) return false;
     }
     return true;
@@ -2680,7 +2673,7 @@ bool WmExportSceneFrames(UINT32 session, NovaWmSceneFrame frames[WM_MAX_WINDOWS]
     for (int i = 0; i < n; i++) {
         const WND *w = order[i];
         bool explorer = ExplorerIsWindow(w);
-        bool settings = SettingsIsWindow(w), photos = PhotosIsWindow(w), welcome = WelcomeIsWindow(w);
+        bool photos = PhotosIsWindow(w), welcome = WelcomeIsWindow(w);
         bool store = StoreIsWindow(w), placeholder = PlaceholderIsWindow(w);
         bool network_prompt = NetworkPromptIsWindow(w);
         GdiColor tint;
@@ -2696,7 +2689,6 @@ bool WmExportSceneFrames(UINT32 session, NovaWmSceneFrame frames[WM_MAX_WINDOWS]
                      (frame.maximized ? NOVA_WM_SCENE_FRAME_MAXIMIZED : 0) |
                      (frame.fixed_size ? NOVA_WM_SCENE_FRAME_FIXED_SIZE : 0) |
                      (explorer ? NOVA_WM_SCENE_FRAME_EXPLORER : 0) |
-                     (settings ? NOVA_WM_SCENE_FRAME_SETTINGS : 0) |
                      (photos ? NOVA_WM_SCENE_FRAME_PHOTOS : 0) |
                      (welcome ? NOVA_WM_SCENE_FRAME_WELCOME : 0) |
                      (store ? NOVA_WM_SCENE_FRAME_STORE : 0) |
@@ -2717,9 +2709,8 @@ bool WmExportSceneFrames(UINT32 session, NovaWmSceneFrame frames[WM_MAX_WINDOWS]
             .title_alignment = frame.metrics.title_alignment,
             .corner_radius = frame.metrics.corner_radius,
         };
-        if (explorer || settings || photos || welcome || store || placeholder || network_prompt) {
+        if (explorer || photos || welcome || store || placeholder || network_prompt) {
             frames[i].native.window = (UINT32)w->id;
-            if (settings) frames[i].native.paint_operation = SettingsScenePaintOperation(w);
         } else if (!UmGuiWmDescribeSurface(w, session, &frames[i].surface)) {
             return false;
         }
@@ -2738,19 +2729,17 @@ bool WmExportSceneFrameIcon(UINT32 session, const NovaWmSurfaceDesc *surface,
     if (bytes != side * side * sizeof(UINT32)) return false;
     const WND *w;
     bool explorer = surface->format == NOVA_WM_SCENE_ICON_NATIVE_EXPLORER;
-    bool settings = surface->format == NOVA_WM_SCENE_ICON_NATIVE_SETTINGS;
     bool photos = surface->format == NOVA_WM_SCENE_ICON_NATIVE_PHOTOS;
     bool welcome = surface->format == NOVA_WM_SCENE_ICON_NATIVE_WELCOME;
     bool store = surface->format == NOVA_WM_SCENE_ICON_NATIVE_STORE;
     bool placeholder = surface->format == NOVA_WM_SCENE_ICON_NATIVE_PLACEHOLDER;
-    if (explorer || settings || photos || welcome || store || placeholder) {
+    if (explorer || photos || welcome || store || placeholder) {
         NovaWmSurfaceDesc identity = {.id = surface->id, .format = surface->format};
         if (!identity.id || identity.id > INT32_MAX || memcmp(&identity, surface, sizeof(identity)))
             return false;
         w = by_id((int)identity.id);
         if (!w || !shown(w) || w->session != session) return false;
-        if ((explorer && !ExplorerIsWindow(w)) ||
-            (settings && !SettingsIsWindow(w)) || (photos && !PhotosIsWindow(w)) ||
+        if ((explorer && !ExplorerIsWindow(w)) || (photos && !PhotosIsWindow(w)) ||
             (welcome && !WelcomeIsWindow(w)) || (store && !StoreIsWindow(w)) ||
             (placeholder && !PlaceholderIsWindow(w))) return false;
     } else {

@@ -116,7 +116,7 @@ spoolsv.exe ── an ipp:// ipps:// http:// https:// port (spoolsv/ipp.c)
   a repeat count for equal lines, so a mostly white page is small. Only
   NovaOS's own PDFs (its producer string) are turned into raster; a PDF
   from elsewhere goes to a PDF printer only.
-- **Settings > Printers** (`kernel/apps/settings.c`) lists the printers
+- **Settings > Printers** (`userland/programs/settings/settings.c`) lists the printers
   with their state (Ready, Paused, Offline, Setting up) and location, sets
   the default (`HKCU ...\Windows` `Device`), removes a printer (its key)
   and adds a network printer by its IP address, host name or URL: the

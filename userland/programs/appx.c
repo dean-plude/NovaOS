@@ -52,7 +52,7 @@
  *   whether it is listed (AppListEntry); the shell (kernel/wm/desktop.c)
  *   lists the package's applications in the Start menu from the package
  *   repository, as Windows' Start lists packaged apps, and Settings > Apps
- *   lists the packages and removes them (kernel/apps/settings_apps.c).
+ *   lists the packages and removes them (userland/programs/settings/settings_apps.h).
  * A bundle (.msixbundle, .appxbundle: AppxMetadata\AppxBundleManifest.xml
  * naming the packages inside it) is checked as a package is (its block
  * map, its signature, its publisher), then the application package for

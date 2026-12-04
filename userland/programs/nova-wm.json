@@ -27,7 +27,6 @@
     "kernel/apps/welcome_view.c",
     "kernel/apps/store_view.c",
     "kernel/apps/explorer_view.c",
-    "kernel/apps/settings_view.c",
     "kernel/apps/photos_view.c",
     "kernel/apps/ui_scroll_view.c",
     "userland/programs/nova-wm/legacy/dock_view.c",

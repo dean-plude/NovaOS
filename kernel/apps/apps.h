@@ -163,44 +163,6 @@ typedef struct {
 bool     AppLinkRead(const RamNode *lnk, AppLink *out);
 RamNode *AppLinkTarget(const RamNode *lnk);          /* NULL: not a shortcut, or a missing target */
 void ExplorerOpen(RamNode *dir);
-void SettingsOpen(void);
-/* Settings pages (for SettingsOpenPage) */
-enum { SETTINGS_SYSTEM, SETTINGS_BLUETOOTH, SETTINGS_DISPLAY, SETTINGS_SOUND, SETTINGS_PERSONALIZE, SETTINGS_APPS, SETTINGS_STORAGE,
-       SETTINGS_NETWORK, SETTINGS_WIFI, SETTINGS_FIREWALL, SETTINGS_ACCOUNTS, SETTINGS_TIME_LANGUAGE, SETTINGS_PRINTERS, SETTINGS_ABOUT,
-       SETTINGS_ACCOUNTS_ADD = 100 /* Accounts, with "Add an account" open */ };
-/* Open Settings (or focus the open window) at page @page */
-void SettingsOpenPage(int page);
-/* ... at the page an ms-settings: URI names ("ms-settings:display"; also
- * "display", or a page's name); false (System opened) if none is named so */
-bool SettingsOpenUri(const char *uri);
-/* Draw every page at three window sizes and check each ("settings check"),
- * a step per tick; false if it could not start.  SettingsCheckDone: true
- * once it has finished, with how many checks passed and failed */
-bool SettingsCheck(void);
-bool SettingsCheckDone(int *pass, int *fail);
-/* The pages, for Start's search: their names and search words */
-int SettingsPageCount(void);
-const char *SettingsPageName(int page);
-const char *SettingsPageKeys(int page);
-/* Settings' Firewall page (settings_firewall.c): drawn at (x, y), w wide
- * (returns its content's bottom);
- * a click at client (x, y) on the page drawn at (px, py), pw wide (true:
- * draw it again); true when what it shows changed */
-/* Settings' Apps page (settings_apps.c): the installed app packages, Uninstall */
-int  AppsPagePaint(int x, int y, int w);
-bool AppsPageMouse(int px, int py, int pw, int x, int y);
-bool AppsPageKey(const KeyEvent *k);
-bool AppsPageTick(void);
-int FirewallPagePaint(int x, int y, int w);
-bool FirewallPageMouse(int px, int py, int pw, int x, int y);
-bool FirewallPageTick(void);
-/* Settings' Bluetooth page (settings_bluetooth.c): as the Firewall page's,
- * and keys (true: taken); Reset as the page opens (it searches again) */
-int  BluetoothPagePaint(int x, int y, int w);
-bool BluetoothPageMouse(int px, int py, int pw, int x, int y);
-bool BluetoothPageKey(const KeyEvent *k);
-bool BluetoothPageTick(void);
-void BluetoothPageReset(void);
 /* The firewall's once-a-second network check (the desktop loop calls it) */
 void NetworkPromptPoll(void);
 /* A new network's "make this PC discoverable?" question, shown when the

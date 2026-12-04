@@ -114,7 +114,6 @@ static void system_value(int x, int y, int w, const char *label, const char *val
 static void recovery_button(GdiRect button, const char *label, bool enabled)
 {
     GdiRoundRect(button, 6, UI_CARD, GDI_TRANSPARENT);
-    GdiRoundBorderAlpha(button, 6, GDI_WHITE, 18);
     GdiTextCenter(button.x, button.y + (button.h - GDI_FONT_H) / 2, button.w, label, enabled ? UI_TEXT : UI_TEXT3);
 }
 

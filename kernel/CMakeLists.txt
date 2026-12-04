@@ -330,12 +330,9 @@ set(KERNEL_C_SOURCES
     apps/icon_view.c
     apps/explorer.c
     apps/explorer_view.c
-    apps/settings.c
     apps/settings_view.c
     apps/netsh_fw.c
     apps/settings_firewall.c
-    apps/settings_bluetooth.c
-    apps/settings_apps.c
     apps/iconset.c
     apps/photos.c
     apps/photos_view.c
@@ -521,19 +518,6 @@ add_custom_command(
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/explorer_view.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/apps/explorer_view.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_wm_settings.h"
-            "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_view.c"
-            "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_view.h"
-            "${CMAKE_CURRENT_SOURCE_DIR}/apps/network_prompt_view.h"
-            "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_display_layout.h"
-            "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_navigation.inc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_storage.inc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_time.inc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_printers.inc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_firewall.inc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_bluetooth.inc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_wifi.inc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_accounts.inc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/apps/settings_icons.inc"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_icon_stock_art.inc"
             "${CMAKE_CURRENT_SOURCE_DIR}/../userland/programs/calendar/calendar_icon.inc"
             "${CMAKE_CURRENT_SOURCE_DIR}/../include/nova_icon_bluetooth_glyph.inc"

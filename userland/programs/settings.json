@@ -15,7 +15,8 @@
     "wlanapi"
   ],
   "sources": [
-    "userland/programs/explorer/icon_set.c"
+    "userland/programs/explorer/icon_set.c",
+    "userland/programs/explorer/stock_icons.c"
   ],
   "headers": [
     "include/nova_wm_icon.h",
@@ -48,7 +49,6 @@
     "userland/programs/settings/settings_wifi.inc",
     "userland/programs/settings/ui_scroll_view.h",
     "userland/programs/settings/ui_scroll_view.inc",
-    "userland/programs/settings/network_prompt_view.h",
     "include/nova_wm_settings.h",
     "include/nova_wm_scroll.h",
     "userland/include/nova_theme.h",

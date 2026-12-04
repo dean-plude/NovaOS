@@ -1,5 +1,5 @@
 /* switchtest.exe — Settings' Accounts page and fast user switching
- * (kernel/apps/settings.c, kernel/wm/logon.c, kernel/um/um_accounts.c).
+ * (userland/programs/settings/settings.c, kernel/wm/logon.c, kernel/um/um_accounts.c).
  * The test harness does what a person does, when this asks:
  *
  *   "add the account in Settings"  Start, "add an account", the name and

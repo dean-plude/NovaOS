@@ -476,7 +476,6 @@ static void paint_personalization(SettingsBackgroundLayout a)
     GdiTextCenter(browse.x, browse.y + 7, browse.w, "Browse...", UI_BG);
     GdiRect toggle = SettingsVisualStyleToggleButton(&a);
     GdiRoundRect(toggle, 6, UI_CARD, GDI_TRANSPARENT);
-    GdiRoundBorderAlpha(toggle, 6, UI_LINE, 255);
     GdiTextCenter(toggle.x, toggle.y + 7, toggle.w,
                   visual_style_enabled ? "Classic" : "Enable", UI_TEXT);
 

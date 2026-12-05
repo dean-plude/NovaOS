@@ -80,6 +80,9 @@ void   DxgkRenderSetFenceOps(const DxgkFenceOps *ops);
  * DxgkDdiSetRootPageTable with its process's root): NTSTATUS, *ctx dxgkrnl's
  * handle */
 UINT32 DxgkRenderCreateContext(UINT64 luid, UINT32 dev, UINT32 node, const void *priv, UINT32 priv_size, UINT32 *ctx);
+typedef struct { UINT32 command_bytes, allocations, patches; } DxgkLegacyContextInfo;
+UINT32 DxgkRenderCreateLegacyContext(UINT64 luid, UINT32 dev, UINT32 node, UINT32 affinity, const void *priv,
+                                    UINT32 priv_size, UINT32 *ctx, DxgkLegacyContextInfo *info);
 /* After its queued work has run (a buffer still running is preempted, or
  * reset by the TDR) */
 void   DxgkRenderDestroyContext(UINT64 luid, UINT32 ctx);

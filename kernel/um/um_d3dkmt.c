@@ -90,6 +90,8 @@
 #define MAX_PRIV      512             /* private driver data, per allocation */
 #define MAX_ADAPTERS  8
 #define MAX_ADAPTER_PRIVATE (64u * 1024u)
+#define MAX_LEGACY_COMMAND_BYTES (4u * 1024u * 1024u)
+#define MAX_LEGACY_LIST 4096u
 #define HANDLE_BASE   0x40000000u     /* (handle = base | index << 6, as Windows' look) */
 
 /* The Basic Render adapter */
@@ -138,6 +140,12 @@ typedef struct { UINT32 adapter, pad; UINT64 base, size; } FreeGpuVa;
 typedef struct { UINT32 queue, num; UINT64 list, priorities; UINT32 flags, pad; UINT64 fence, trim; } MakeResident;
 typedef struct { UINT32 device, num; UINT64 list; UINT32 flags, pad; UINT64 trim; } Evict;
 typedef struct { UINT32 device, node, affinity, flags; UINT64 priv; UINT32 priv_size, hint, context, pad; } CreateContextVirtual;
+typedef struct {
+    UINT32 device, node, affinity, flags; UINT64 priv; UINT32 priv_size, hint, context, pad;
+    UINT64 cmd; UINT32 cmd_size, pad1; UINT64 alist; UINT32 alist_size, pad2; UINT64 plist; UINT32 plist_size, pad3; UINT64 gpu;
+} CreateContext;
+typedef struct { UINT32 handle, flags; } LegacyAllocation;
+typedef struct { UINT32 index, value, driver, allocation, patch, split; } LegacyPatch;
 typedef struct { UINT64 commands; UINT32 length, flags; UINT64 history; UINT32 nbroadcast, broadcast[64]; UINT64 priv;
                  UINT32 priv_size, nprimaries, primaries[16], nhistory, pad; UINT64 history_array; } SubmitCommand;
 typedef struct { UINT32 count, pad; UINT64 handles; UINT32 flags, ncontexts; UINT64 contexts;
@@ -175,6 +183,8 @@ _Static_assert(sizeof(FreeGpuVa) == 24 && sizeof(MakeResident) == 48 && OFF(Make
                sizeof(Evict) == 32, "D3DKMT_FREEGPUVIRTUALADDRESS, D3DDDI_MAKERESIDENT, D3DKMT_EVICT");
 _Static_assert(sizeof(CreateContextVirtual) == 40 && OFF(CreateContextVirtual, priv) == 16 &&
                OFF(CreateContextVirtual, context) == 32, "D3DKMT_CREATECONTEXTVIRTUAL");
+_Static_assert(sizeof(CreateContext) == 96 && OFF(CreateContext, cmd) == 40 && OFF(CreateContext, gpu) == 88 &&
+               sizeof(LegacyAllocation) == 8 && sizeof(LegacyPatch) == 24, "D3DKMT_CREATECONTEXT and lists");
 _Static_assert(sizeof(SubmitCommand) == 384 && OFF(SubmitCommand, broadcast) == 28 && OFF(SubmitCommand, priv) == 288 &&
                OFF(SubmitCommand, primaries) == 304 && OFF(SubmitCommand, nhistory) == 368 &&
                OFF(SubmitCommand, history_array) == 376, "D3DKMT_SUBMITCOMMAND");
@@ -198,6 +208,7 @@ enum {
     OP_MAP_GPU_VA, OP_FREE_GPU_VA, OP_MAKE_RESIDENT, OP_EVICT, OP_CREATE_CONTEXT_VIRTUAL, OP_DESTROY_CONTEXT,
     OP_SUBMIT_COMMAND, OP_SIGNAL_FROM_GPU2, OP_WAIT_FROM_GPU, OP_SHARE_OBJECTS, OP_QUERY_RESOURCE_INFO_FROM_NT,
     OP_OPEN_RESOURCE_FROM_NT, OP_OPEN_SYNC_FROM_NT2,
+    OP_CREATE_CONTEXT,
 };
 
 #define QAI_UMDRIVERPRIVATE 0
@@ -266,6 +277,7 @@ typedef struct {
     UINT32   priv_size;
     void    *rpriv;                   /* a resource's private driver data */
     UINT32   rpriv_size;
+    DxgkLegacyContextInfo legacy;    /* capacities of the context's CPU view */
 } Object;
 
 /* What an NT handle from D3DKMTShareObjects holds (a UO_DXGK_SHARE
@@ -435,6 +447,10 @@ static void object_free(Proc *q, Object *o, UmProcess *p)
         fence_unref(o->fence);
     } else if (o->kind == K_CONTEXT) {
         DxgkRenderDestroyContext(o->luid, o->kmd);
+        if (o->mem) {
+            if (o->va && p) um_unmap_view_at(p, o->va, o->mem);
+            mem_unref(o->mem);
+        }
     } else if (o->kind == K_PQUEUE) {                    /* (its fence goes with it, if still there) */
         Object *f = object(q, o->sync, K_SYNC);
         UINT32 dev = o->device;
@@ -898,6 +914,60 @@ static UINT32 create_context_virtual(Proc *q, CreateContextVirtual *a, const UIN
     o->device = a->device;
     o->kmd = kmd;
     a->context = h;
+    return ST_OK;
+}
+
+static UINT32 create_context_legacy(Proc *q, CreateContext *a, const UINT8 *priv, UINT32 *created)
+{
+    Object *d = object(q, a->device, K_DEVICE);
+    if (!d) return ST_INVALID_PARAM;
+    if (d->luid == BASIC_LUID_LO || (a->flags & ~2u) || a->affinity > 1) return ST_NOT_SUPPORTED;
+    UINT64 luid = d->luid;
+    UINT32 device = d->kmd;
+    UINT32 h = handle_new(q, K_CONTEXT), kmd = 0;
+    if (!h) return ST_NO_MEMORY;
+    Object *o = object(q, h, K_CONTEXT);
+    DxgkLegacyContextInfo info;
+    UINT32 st = DxgkRenderCreateLegacyContext(luid, device, a->node, 1, priv, a->priv_size, &kmd, &info);
+    if (st != ST_OK) { memset(o, 0, sizeof(*o)); return st; }
+    o->luid = luid;
+    o->device = a->device;
+    o->kmd = kmd;
+    if (!info.command_bytes || info.command_bytes > MAX_LEGACY_COMMAND_BYTES ||
+        info.allocations > MAX_LEGACY_LIST || info.patches > MAX_LEGACY_LIST) {
+        object_free(q, o, q->p);
+        return ST_NOT_SUPPORTED;
+    }
+
+    /* One CPU-only view, separate from the resident DMA written by the
+     * miniport after Render snapshots the process's input. */
+    UINT64 alist = ALIGN_UP((UINT64)info.command_bytes, 8),
+           plist = alist + (UINT64)info.allocations * sizeof(LegacyAllocation),
+           bytes = plist + (UINT64)info.patches * sizeof(LegacyPatch);
+    Memory *m = kzalloc(sizeof(*m));
+    if (!m) { object_free(q, o, q->p); return ST_NO_MEMORY; }
+    m->n = ALIGN_UP(bytes, PAGE_SIZE) / PAGE_SIZE;
+    m->size = bytes;
+    m->f = um_alloc_frames(m->n);
+    if (!m->f) { kfree(m); object_free(q, o, q->p); return ST_NO_MEMORY; }
+    m->refs = 2;                     /* context plus CPU view */
+    o->mem = m;
+    o->va = um_map_frames_view(q->p, m->f, m->n, 0x04 /* PAGE_READWRITE */, mem_unref, m);
+    if (!o->va) {
+        mem_unref(m);                 /* no view took that reference */
+        object_free(q, o, q->p);
+        return ST_NO_MEMORY;
+    }
+    o->legacy = info;
+    a->context = h;
+    a->cmd = o->va;
+    a->cmd_size = info.command_bytes;
+    a->alist = info.allocations ? o->va + alist : 0;
+    a->alist_size = info.allocations;
+    a->plist = info.patches ? o->va + plist : 0;
+    a->plist_size = info.patches;
+    a->gpu = 0;                       /* command buffer is CPU-only */
+    *created = kmd;
     return ST_OK;
 }
 
@@ -1403,6 +1473,26 @@ static UINT64 sys_dxgk(UINT64 op, UINT64 args, UINT64 a3, UINT64 a4)
         UINT32 st = q ? create_context_virtual(q, &a, priv) : ST_NO_MEMORY;
         um_unlock(&g_lock);
         if (st == ST_OK && !out(args, &a, sizeof(a))) return ST_ACCESS_VIOLATION;
+        return st;
+    }
+    case OP_CREATE_CONTEXT: {
+        CreateContext a;
+        UINT8 priv[MAX_PRIV];
+        UINT32 created = 0;
+        if (!in(&a, args, sizeof(a))) return ST_ACCESS_VIOLATION;
+        if (a.priv_size > MAX_PRIV || (a.priv_size && !in(priv, a.priv, a.priv_size))) return ST_INVALID_PARAM;
+        um_lock(&g_lock);
+        Proc *q = proc_of(p, true);
+        UINT32 st = q ? create_context_legacy(q, &a, priv, &created) : ST_NO_MEMORY;
+        um_unlock(&g_lock);
+        if (st == ST_OK && !out(args, &a, sizeof(a))) {
+            um_lock(&g_lock);
+            q = proc_of(p, false);
+            Object *o = object(q, a.context, K_CONTEXT);
+            if (o && o->kmd == created) object_free(q, o, p);
+            um_unlock(&g_lock);
+            return ST_ACCESS_VIOLATION;
+        }
         return st;
     }
     case OP_DESTROY_CONTEXT: {

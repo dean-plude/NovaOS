@@ -339,6 +339,32 @@ typedef struct _D3DKMT_CREATECONTEXTVIRTUAL {
     D3DKMT_HANDLE             hContext;            /* out */
 } D3DKMT_CREATECONTEXTVIRTUAL;
 
+typedef struct _D3DDDI_ALLOCATIONLIST {
+    D3DKMT_HANDLE hAllocation;
+    UINT Flags;
+} D3DDDI_ALLOCATIONLIST;
+
+typedef struct _D3DDDI_PATCHLOCATIONLIST {
+    UINT AllocationIndex, Value, DriverId, AllocationOffset, PatchOffset, SplitOffset;
+} D3DDDI_PATCHLOCATIONLIST;
+
+typedef struct _D3DKMT_CREATECONTEXT {
+    D3DKMT_HANDLE hDevice;
+    UINT NodeOrdinal, EngineAffinity;
+    D3DDDI_CREATECONTEXTFLAGS Flags;
+    VOID *pPrivateDriverData;
+    UINT PrivateDriverDataSize;
+    D3DKMT_CLIENTHINT ClientHint;
+    D3DKMT_HANDLE hContext;
+    VOID *pCommandBuffer;
+    UINT CommandBufferSize;
+    D3DDDI_ALLOCATIONLIST *pAllocationList;
+    UINT AllocationListSize;
+    D3DDDI_PATCHLOCATIONLIST *pPatchLocationList;
+    UINT PatchLocationListSize;
+    D3DGPU_VIRTUAL_ADDRESS CommandBuffer;
+} D3DKMT_CREATECONTEXT;
+
 typedef struct _D3DKMT_DESTROYCONTEXT {
     D3DKMT_HANDLE hContext;
 } D3DKMT_DESTROYCONTEXT;
@@ -480,6 +506,7 @@ KMTAPI D3DKMTFreeGpuVirtualAddress(const D3DKMT_FREEGPUVIRTUALADDRESS *);
 KMTAPI D3DKMTMakeResident(D3DDDI_MAKERESIDENT *);
 KMTAPI D3DKMTEvict(D3DKMT_EVICT *);
 KMTAPI D3DKMTCreateContextVirtual(D3DKMT_CREATECONTEXTVIRTUAL *);
+KMTAPI D3DKMTCreateContext(D3DKMT_CREATECONTEXT *);
 KMTAPI D3DKMTDestroyContext(const D3DKMT_DESTROYCONTEXT *);
 KMTAPI D3DKMTSubmitCommand(const D3DKMT_SUBMITCOMMAND *);
 KMTAPI D3DKMTSignalSynchronizationObjectFromGpu2(const D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMGPU2 *);

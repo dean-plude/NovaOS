@@ -3086,20 +3086,21 @@ UINT32 DxgkRenderMapPages(UINT64 luid, void *owner, const PADDR *frames, UINT64 
 
 void DxgkRenderSetFenceOps(const DxgkFenceOps *ops) { g_fops = ops; }
 
-UINT32 DxgkRenderCreateContext(UINT64 luid, UINT32 dev, UINT32 node, const void *priv, UINT32 priv_size, UINT32 *ctx)
+static UINT32 create_render_context(UINT64 luid, UINT32 dev, UINT32 node, UINT32 affinity, const void *priv,
+                                    UINT32 priv_size, UINT32 *ctx, DxgkLegacyContextInfo *legacy)
 {
     render_lock();
     DxgkAdapter *a = render_adapter(luid);
     DxgkDev *d = dev_of(a, dev);
     NT_STATUS st = NT_STATUS_INVALID_PARAMETER;
-    if (d && a->sched && node < (UINT32)a->nodes) {
+    if (d && a->sched && node < (UINT32)a->nodes && a->physical_dma == (legacy != NULL)) {
         DxgkCtx *c = kzalloc(sizeof(*c));
         st = c ? NT_STATUS_SUCCESS : NT_STATUS_NO_MEMORY;
         lock(a);
         DXGKARG_CREATECONTEXT cc;
         memset(&cc, 0, sizeof(cc));
         cc.NodeOrdinal = node;
-        cc.EngineAffinity = 1;
+        cc.EngineAffinity = affinity;
         cc.Flags = a->physical_dma ? 0 : DXGK_CONTEXT_VIRTUAL_ADDRESSING;
         cc.pPrivateDriverData = (void *)priv;
         cc.PrivateDriverDataSize = priv_size;
@@ -3112,6 +3113,9 @@ UINT32 DxgkRenderCreateContext(UINT64 luid, UINT32 dev, UINT32 node, const void 
             c->dma_segments = cc.ContextInfo.DmaBufferSegmentSet;
             c->priv_max = cc.ContextInfo.DmaBufferPrivateDataSize > MAX_DMA_PRIV ? MAX_DMA_PRIV
                                                                                  : cc.ContextInfo.DmaBufferPrivateDataSize;
+            if (legacy)
+                *legacy = (DxgkLegacyContextInfo){ cc.ContextInfo.DmaBufferSize, cc.ContextInfo.AllocationListSize,
+                                                   cc.ContextInfo.PatchLocationListSize };
             c->handle = *ctx = handle_new();
             if (d->proc && d->proc->root && a->drv->full.DxgkDdiSetRootPageTable) {   /* (before its first submission) */
                 DXGKARG_SETROOTPAGETABLE r = { c->kmd, { 0, 0, d->proc->root->pa }, a->lvl[0].entries };
@@ -3129,6 +3133,18 @@ UINT32 DxgkRenderCreateContext(UINT64 luid, UINT32 dev, UINT32 node, const void 
     }
     render_unlock();
     return (UINT32)st;
+}
+
+UINT32 DxgkRenderCreateContext(UINT64 luid, UINT32 dev, UINT32 node, const void *priv, UINT32 priv_size, UINT32 *ctx)
+{
+    return create_render_context(luid, dev, node, 1, priv, priv_size, ctx, NULL);
+}
+
+UINT32 DxgkRenderCreateLegacyContext(UINT64 luid, UINT32 dev, UINT32 node, UINT32 affinity, const void *priv,
+                                    UINT32 priv_size, UINT32 *ctx, DxgkLegacyContextInfo *info)
+{
+    if (!info) return (UINT32)NT_STATUS_INVALID_PARAMETER;
+    return create_render_context(luid, dev, node, affinity, priv, priv_size, ctx, info);
 }
 
 void DxgkRenderDestroyContext(UINT64 luid, UINT32 ctx)

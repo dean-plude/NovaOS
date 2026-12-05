@@ -84,7 +84,10 @@ void      NtDxgkForgetDriver(NT_DRIVER_OBJECT *obj);
 void      NtDrvInit(void);
 /* The loaded driver of service @service, or NULL */
 bool NtDrvTestSigning(void);
+bool NtDrvVerifierEnabled(void);
+void NtVerifierCheckPagedPool(int pool_type, void *caller);
 NtDriver *NtDrvFind(const char *service);
+NtDriver *NtDrvByObject(void *object);
 /* Read the boot options (test signing) once the registry is loaded */
 void      NtDrvBootOptions(void);
 /* Load the driver whose service key is @service (its name) and call its

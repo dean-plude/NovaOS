@@ -89,6 +89,7 @@ static NtDriver *g_drivers;
 static bool      g_slot_used[DRV_SLOTS];
 static bool      g_ready;
 static bool      g_test_signing;
+static bool      g_driver_verifier;
 #define LOAD_DEPTH 4
 static NtDriver *g_loading[LOAD_DEPTH];   /* the drivers whose DriverEntry or DllInitialize runs, outermost first */
 static int       g_nloading;
@@ -103,11 +104,24 @@ void NtDrvBootOptions(void)
 {
     UINT32 v = 0;
     g_test_signing = um_registry_get_dword(CONTROL_KEY "\\NovaOS", "TestSigning", &v) && v;
+    v = 0;
+    g_driver_verifier = um_registry_get_dword(CONTROL_KEY "\\NovaOS", "DriverVerifier", &v) && v;
     um_registry_set_sz(CONTROL_KEY, "SystemStartOptions", g_test_signing ? " TESTSIGNING" : "");
     if (g_test_signing) kprintf("[NT] Test signing on: drivers with a test signature load too (unsigned ones still do not)\n");
+    if (g_driver_verifier) kprintf("[VERIFIER] Driver checks enabled for loaded kernel drivers\n");
 }
 
 bool NtDrvTestSigning(void) { return g_test_signing; }
+bool NtDrvVerifierEnabled(void) { return g_driver_verifier; }
+
+NtDriver *NtDrvByObject(void *object)
+{
+    for (NtDriver *d = g_drivers; d; d = d->next)
+        if (d->obj == object) return d;
+    for (int i = 0; i < g_nloading; i++)
+        if (g_loading[i]->obj == object) return g_loading[i];
+    return NULL;
+}
 
 /* ci.c's catalogs: the .cat files setupapi installed in CatRoot, each
  * pinned while ci.c reads it */

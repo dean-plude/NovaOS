@@ -268,6 +268,7 @@ set(KERNEL_C_SOURCES
     nt/ke.c
     nt/ldr.c
     nt/driver_trace.c
+    nt/verifier.c
     nt/dxgkcommands.c
     nt/mm.c
     nt/ndis.c

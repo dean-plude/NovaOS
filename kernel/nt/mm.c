@@ -19,6 +19,7 @@
  * request with STATUS_ACCESS_VIOLATION as Windows does.
  */
 #include "ntapi.h"
+#include "nt.h"
 #include "../ke/printf.h"
 #include "../ke/scheduler.h"
 #include "../lib/string.h"
@@ -329,8 +330,11 @@ NT_API void *nt_MmLockPagableCodeSection(void *addr) { return addr; }
 NT_API void  nt_MmLockPagableSectionByHandle(void *handle) { (void)handle; }
 NT_API void  nt_MmUnlockPagableImageSection(void *handle) { (void)handle; }
 
-/* Driver Verifier is not implemented, so no driver is being verified */
-NT_API UINT8 nt_MmIsDriverVerifying(void *driver) { (void)driver; return 0; }
+/* A selected driver asks whether Driver Verifier checks are active. */
+NT_API UINT8 nt_MmIsDriverVerifying(void *driver)
+{
+    return NtDrvVerifierEnabled() && NtDrvByObject(driver) != NULL;
+}
 
 /* -----------------------------------------------------------------------
  * IoBuildPartialMdl: describe a subrange [va, va+len) of @src's buffer in

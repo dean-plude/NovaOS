@@ -12,6 +12,7 @@
  */
 #include "nt.h"
 #include "ntapi.h"
+#include "verifier.h"
 #include "../ke/irql.h"
 #include "../ke/printf.h"
 #include "../ke/spinlock.h"
@@ -100,6 +101,7 @@ static void pool_free(void *p, UINT32 tag, bool check_tag, void *caller)
 
 NT_API void *nt_ExAllocatePoolWithTag(int type, UINT64 size, UINT32 tag)
 {
+    NtVerifierCheckPagedPool(type, __builtin_return_address(0));
     void *p = pool_alloc(size, tag, false, __builtin_return_address(0));
     if (!p && type == NonPagedPoolMustSucceed)
         KPANIC("*** STOP: 0x00000041 (MUST_SUCCEED_POOL_EMPTY): %llu bytes", (unsigned long long)size);
@@ -108,19 +110,20 @@ NT_API void *nt_ExAllocatePoolWithTag(int type, UINT64 size, UINT32 tag)
 
 NT_API void *nt_ExAllocatePool(int type, UINT64 size)
 {
-    (void)type;
+    NtVerifierCheckPagedPool(type, __builtin_return_address(0));
     return pool_alloc(size, 0x656E6F4E /* 'None' */, false, __builtin_return_address(0));
 }
 
 NT_API void *nt_ExAllocatePoolWithTagPriority(int type, UINT64 size, UINT32 tag, int priority)
 {
-    (void)type; (void)priority;
+    (void)priority;
+    NtVerifierCheckPagedPool(type, __builtin_return_address(0));
     return pool_alloc(size, tag, false, __builtin_return_address(0));
 }
 
 NT_API void *nt_ExAllocatePoolWithQuotaTag(int type, UINT64 size, UINT32 tag)
 {
-    (void)type;
+    NtVerifierCheckPagedPool(type, __builtin_return_address(0));
     return pool_alloc(size, tag, false, __builtin_return_address(0));
 }
 
@@ -131,6 +134,7 @@ NT_API void *nt_ExAllocatePool2(UINT64 flags, UINT64 size, UINT32 tag)
         kprintf("[NT] ExAllocatePool2: flags 0x%llx tag 0x%08x not valid\n", (unsigned long long)flags, tag);
         return NULL;
     }
+    NtVerifierCheckPagedPool((flags & POOL_FLAG_PAGED) ? 1 : 0, __builtin_return_address(0));
     void *p = pool_alloc(size, tag, !(flags & POOL_FLAG_UNINITIALIZED), __builtin_return_address(0));
     if (!p && (flags & POOL_FLAG_RAISE_ON_FAILURE))
         kprintf("[NT] ExAllocatePool2: out of memory (%llu bytes), POOL_FLAG_RAISE_ON_FAILURE\n", (unsigned long long)size);

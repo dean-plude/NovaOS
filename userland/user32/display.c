@@ -280,16 +280,26 @@ static void fill_devmode(BYTE *b, BYTE *bpp, int head, const DWORD m[4])
     *(DWORD *)(bpp + 16) = m[3];                            /* dmDisplayFrequency */
 }
 
+/* How much of the caller's DEVMODE to fill: its dmSize when that is a
+ * DEVMODE's (@lo: through dmDisplayFrequency, @hi: the whole structure),
+ * else @lo.  Programs that leave dmSize and dmDriverExtra unset are common
+ * (OpenTTD lists its resolutions so, and runs on Windows): they hold
+ * whatever was on the stack, so neither is trusted for a size, and no
+ * driver data is written after the structure */
+static WORD devmode_size(WORD size, WORD lo, WORD hi)
+{
+    return size >= lo && size <= hi ? size : lo;
+}
+
 static BOOL enum_settings_w(int head, DWORD mode, void *dm)
 {
     DWORD m[4];
     if (!dm || !display_mode(head, mode, m)) return FALSE;
     BYTE *b = dm;                                           /* DEVMODEW: dmSize at 68; fields after the name */
-    WORD size = *(WORD *)(b + 68), extra = *(WORD *)(b + 70);
-    if (size < 188) size = 188;                             /* through dmDisplayFrequency */
-    memset(b, 0, (size_t)size + extra);
+    WORD size = devmode_size(*(WORD *)(b + 68), 188, 220);
+    memset(b, 0, size);
     *(WORD *)(b + 68) = size;
-    *(WORD *)(b + 70) = extra;
+    *(WORD *)(b + 70) = 0;                                  /* dmDriverExtra: no driver data */
     for (int i = 0; DISPLAY_NAME[i]; i++) ((WCHAR *)b)[i] = (WCHAR)DISPLAY_NAME[i];
     fill_devmode(b + 64, b + 168, head, m);
     return TRUE;
@@ -300,12 +310,11 @@ static BOOL enum_settings_a(int head, DWORD mode, void *dm)
     DWORD m[4];
     if (!dm || !display_mode(head, mode, m)) return FALSE;
     BYTE *b = dm;                                           /* DEVMODEA: dmSize at 36 */
-    WORD size = *(WORD *)(b + 36), extra = *(WORD *)(b + 38);
-    if (size < 124) size = 124;                             /* through dmDisplayFrequency */
-    memset(b, 0, (size_t)size + extra);
+    WORD size = devmode_size(*(WORD *)(b + 36), 124, 156);
+    memset(b, 0, size);
     memcpy(b, DISPLAY_NAME, sizeof(DISPLAY_NAME));
     *(WORD *)(b + 36) = size;
-    *(WORD *)(b + 38) = extra;
+    *(WORD *)(b + 38) = 0;                                  /* dmDriverExtra: no driver data */
     fill_devmode(b + 32, b + 104, head, m);
     return TRUE;
 }

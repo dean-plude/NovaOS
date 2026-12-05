@@ -4,8 +4,7 @@
  *
  * The boot loader's Advanced startup menu (bootloader/src/recovery.c)
  * comes up when F8 is held, when NovaOS asked for it (shutdown /r /o:
- * RecoveryRequestMenu), or by itself after BOOT_FAILED_STARTS starts in a
- * row that did not reach the desktop.  It counts each start in
+ * RecoveryRequestMenu), or after a start that did not reach the desktop.  It counts each start in
  * \EFI\NOVA\starts.cnt; RecoveryStartGood deletes the file once the
  * desktop is up, as Windows' boot manager counts boots that never reached
  * logon.  What the menu chose arrives as boot flags:

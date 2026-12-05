@@ -169,13 +169,12 @@ typedef struct {
 #define BOOT_FLAG_STARTUP_REPAIR (1u << 7)
 #define BOOT_FLAG_PREVIOUS       (1u << 8)
 /* ... and the menu came up by itself: the starts before this one did not
- * reach the desktop (BOOT_FAILED_STARTS in a row) */
+ * reach the desktop */
 #define BOOT_FLAG_FAILED_STARTS  (1u << 9)
 #define BOOT_FLAG_BASIC_GRAPHICS (1u << 10) /* start with the kernel's basic compositor */
 #define BOOT_FLAG_DESKTOP_TRACE  (1u << 11) /* run the installed desktop from diagnostic USB media */
 #define BOOT_FLAG_INSTALL_DISK_LOG (1u << 12) /* reserve a boot log on a newly installed disk */
 #define BOOT_FLAG_DISK_TRACE      (1u << 13) /* desktop.log exists on the installed EFI partition */
-#define BOOT_FAILED_STARTS       2
 
 /* Sanity check: kernel entry function signature */
 typedef void (*KernelEntryFn)(const BootInfo *info);

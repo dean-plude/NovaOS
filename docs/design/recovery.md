@@ -115,16 +115,12 @@ shows before NovaOS starts:
   NovaOS's `NtShutdownSystem` takes as its own action 3) writes the mark
   `\EFI\NOVA\recovery.req`, which the loader takes away again, as
   Windows sets a one-time boot of its recovery;
-- **by itself after two failed starts.** The loader adds one to the count
-  in `\EFI\NOVA\starts.cnt` at every start, and the kernel deletes the
-  file once the start counts as good (the same point as an update's:
-  the desktop has answered for three seconds with someone signed in or
-  the sign-in screen up; `RecoveryStartGood`, `kernel/fs/recovery.c`),
-  as Windows' boot manager counts boots that never reached logon. With
-  two or more on the count the menu says
-  `NovaOS didn't start correctly: the last 2 starts stopped before the desktop.`
-  and runs startup repair unless something else is chosen within 30
-  seconds.
+- **by itself after a failed start.** The loader increments
+  `\EFI\NOVA\starts.cnt` at each installed boot. The kernel clears it
+  once the sign-in screen or desktop responds. After the first failure
+  the menu offers normal startup and Safe mode, with Safe mode selected.
+  After two consecutive failures it selects Startup repair. The user
+  has 30 seconds to change the selection.
 
 ![The Advanced startup menu](../screenshots/advanced-startup.png)
 
@@ -173,8 +169,8 @@ finished. It restarts with `shutdown /r /o` and picks safe mode (the log
 shows safe mode and the GOP framebuffer), then startup repair (its report
 says it removed the unfinished update), then the previous version (`ver`
 says 0.0.9-test), restarts normally, and last resets two starts before
-they reach the desktop: the third shows the menu by itself and runs
-startup repair. Together with the `update` boot's broken updates, this is
+they reach the desktop. The second offers Safe mode and the test
+chooses normal startup. The third defaults to Startup repair. Together with the `update` boot's broken updates, this is
 33.3's "Done when".
 
 ## Done: the firmware's watchdog, Reset this PC and the Settings buttons

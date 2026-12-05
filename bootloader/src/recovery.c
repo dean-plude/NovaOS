@@ -2,21 +2,12 @@
  * recovery.c — NovaOS's Advanced startup menu (roadmap step 33.3)
  *
  * The boot loader's counterpart of Windows' Advanced Boot Options (F8)
- * and of the Windows Recovery Environment that comes up by itself after
- * two failed starts (docs/design/recovery.md).  On an installed disk it
- * shows, before NovaOS starts:
- *
- *   - when F8 is pressed (or held) as the loader starts;
- *   - when NovaOS asked for it before restarting (shutdown /r /o, which
- *     leaves the mark \EFI\NOVA\recovery.req, as Windows' "Restart to
- *     Advanced startup" sets a one-time boot of its recovery);
- *   - by itself when the starts before this one did not reach the desktop
- *     BOOT_FAILED_STARTS times in a row: every start adds one to the count
- *     in \EFI\NOVA\starts.cnt, and the kernel deletes the file once its
- *     desktop is up (kernel/fs/recovery.c), as Windows' boot manager
- *     counts boots that never reached logon in bootstat.dat.  Then the
- *     menu says so and runs startup repair unless something else is
- *     chosen within RECOVERY_SECONDS.
+ * and of the Windows Recovery Environment (docs/design/recovery.md).
+ * On an installed disk it opens when F8 is held, when NovaOS requested
+ * recovery.req, or when the previous boot did not reach the desktop.
+ * The loader increments starts.cnt and the kernel clears it when ready.
+ * Safe mode is the default after one failure. Repeated failures default
+ * to startup repair. Both defaults give the user time to pick a mode.
  *
  * Its lines: start NovaOS normally; start the previous version (the
  * known-good set an update left: \EFI\NOVA\kernel.old, and the boot
@@ -33,7 +24,8 @@
 
 void console_printf(const char *fmt, ...);
 
-#define RECOVERY_SECONDS 30          /* the countdown to startup repair after failed starts */
+#define RECOVERY_SECONDS 30          /* time to choose a mode after a failed start */
+#define REPAIR_AFTER_FAILURES 2
 #define KEY_WINDOW_MS    300         /* how long F8 is looked for */
 
 typedef struct { UINT16 ScanCode; CHAR16 UnicodeChar; } RecKey;
@@ -213,10 +205,13 @@ static void draw(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out, const Line *m, int n, int
 {
     out->ClearScreen(out);
     console_printf("NovaOS Advanced startup\r\n\r\n");
-    if (failed)
+    if (failed == 1)
+        console_printf("NovaOS didn't start correctly: the previous start stopped before the desktop.\r\n\r\n");
+    else if (failed > 1)
         console_printf("NovaOS didn't start correctly: the last %u starts stopped before the desktop.\r\n\r\n",
                        (UINT64)failed);
     console_printf("Choose how to start:\r\n\r\n");
+    if (failed) console_printf("Safe mode disables third-party drivers.\r\n\r\n");
     for (int i = 0; i < n; i++)
         console_printf("  %s %u. %s\r\n", i == sel ? (const char *)">" : (const char *)" ", (UINT64)(i + 1), m[i].name);
     if (left >= 0)
@@ -236,7 +231,8 @@ static int menu(EFI_SYSTEM_TABLE *st, RecInput *in, int failed)
     if (exists(OLD_KERNEL_PATH)) m[n++] = (Line){ "Start the previous version of NovaOS", RECOVERY_PREVIOUS };
     m[n++] = (Line){ "Safe mode", RECOVERY_SAFE_MODE };
     m[n++] = (Line){ "Startup repair", RECOVERY_REPAIR };
-    int sel = failed ? n - 1 : 0, left = failed ? RECOVERY_SECONDS : -1, ticks = 0;
+    int sel = failed >= REPAIR_AFTER_FAILURES ? n - 1 : failed ? n - 2 : 0;
+    int left = failed ? RECOVERY_SECONDS : -1, ticks = 0;
     console_printf("Advanced startup%s\r\n", failed ? (const char *)" (after failed starts)" : (const char *)"");
     draw(out, m, n, sel, left, failed);
     for (;;) {
@@ -284,18 +280,18 @@ int recovery_start(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, EFI_HANDLE dev, UINT6
     BOOLEAN asked = take_request(), f8 = FALSE;
     RecInput *in = (RecInput *)st->ConIn;
     STALL stall = (STALL)g_rbs->Stall;
-    for (int t = 0; in && !asked && count < BOOT_FAILED_STARTS && t * 10 < KEY_WINDOW_MS && !f8; t++) {
+    for (int t = 0; in && !asked && count == 0 && t * 10 < KEY_WINDOW_MS && !f8; t++) {
         RecKey k;
         while (!f8 && !EFI_ERROR(in->ReadKeyStroke(in, &k))) f8 = k.ScanCode == SCAN_F8;
         if (!f8) stall(10000);
     }
     int choice = RECOVERY_NORMAL;
-    if (asked || f8 || count >= BOOT_FAILED_STARTS) {
-        if (count >= BOOT_FAILED_STARTS) {
-            console_printf("The last %u starts did not reach the desktop\r\n", (UINT64)count);
+    if (asked || f8 || count > 0) {
+        if (count > 0) {
+            console_printf("Incomplete starts: %u\r\n", (UINT64)count);
             *flags |= BOOT_FLAG_FAILED_STARTS;
         }
-        choice = menu(st, in, count >= BOOT_FAILED_STARTS ? count : 0);
+        choice = menu(st, in, count);
     }
     if (counting) write_count(count + 1);                      /* (the kernel deletes it at the desktop) */
     switch (choice) {

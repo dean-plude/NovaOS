@@ -19,7 +19,7 @@
 import os, re, sys, time
 
 DOC = ("the boot loader's Advanced startup menu: safe mode, startup repair and the previous version, "
-       'asked for with shutdown /r /o and coming up by itself after two failed starts; the firmware\'s WDAT watchdog '
+       'asked for with shutdown /r /o and coming up by itself after a failed start; the firmware\'s WDAT watchdog '
        'resetting the PC; and Reset this PC keeping the files and accounts')
 
 PREVIOUS = '0.0.9-test'
@@ -75,10 +75,17 @@ def failed_starts(nova):
     line it chose, startup repair"""
     nova.sr.read_new()
     nova.qmp.type('shutdown /r\n')
-    for _ in range(2):
-        seen = len(_serial(nova))
-        _wait(nova, '=== Phase 1: Memory Manager ===', 300, seen)
-        nova.qmp.cmd('system_reset')
+    seen = len(_serial(nova))
+    _wait(nova, '=== Phase 1: Memory Manager ===', 300, seen)
+    seen = len(_serial(nova))
+    nova.qmp.cmd('system_reset')
+    _wait(nova, 'the previous start stopped before the desktop', 300, seen)
+    _wait(nova, 'Safe mode starts in', 30, seen)
+    nova.qmp.key('1')
+    nova.qmp.key('ret')
+    _wait(nova, 'Advanced startup: Start NovaOS normally', 30, seen)
+    _wait(nova, '=== Phase 1: Memory Manager ===', 300, seen)
+    nova.qmp.cmd('system_reset')
     seen = len(_serial(nova))
     _menu(nova, ('ret',), ask=False)
     _wait(nova, '[REPAIR] Startup repair finished', 60, seen)

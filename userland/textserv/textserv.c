@@ -80,6 +80,76 @@ static void notify(TS *t, DWORD code, void *data)
     if (t->host) HOST(t)->TxNotify(t->host, code, data);
 }
 
+/* ---- links (EM_AUTOURLDETECT; the Rich Edit window, part 2) -------------
+ * With automatic URL detection on, text that starts with a scheme
+ * (http://, https://, ftp://, mailto:, file:, news:, telnet:) or www. at
+ * a word's start, up to the next space, is a link: drawn underlined in the
+ * link colour, the hand cursor over it, and EN_LINK to the host for the
+ * mouse's messages there (ENM_LINK).  A trailing full stop, comma, colon,
+ * semicolon, quote, ! or ? is not part of it, nor a closing bracket it did
+ * not open. */
+static BOOL url_space(WCHAR c) { return c <= L' ' || c == 0xa0 || c == L'<' || c == L'>' || c == L'"' || c == 0xfffc; }
+static BOOL url_trail(WCHAR c) { return c == L'.' || c == L',' || c == L':' || c == L';' || c == L'!' || c == L'?' || c == L'\''; }
+static BOOL url_word(WCHAR c) { return IsCharAlphaNumericW(c) || c == L'_' || c == L'@' || c == L'/' || c == L'.'; }
+
+static LONG url_scheme(const WCHAR *s, LONG n)
+{
+    static const WCHAR *const schemes[] = { L"http://", L"https://", L"ftp://", L"mailto:", L"file:", L"news:", L"telnet:", L"www." };
+    int k;
+    for (k = 0; k < (int)(sizeof(schemes) / sizeof(schemes[0])); k++) {
+        const WCHAR *p = schemes[k];
+        LONG i = 0;
+        while (p[i] && i < n && (WCHAR)(UINT_PTR)CharLowerW((LPWSTR)(UINT_PTR)s[i]) == p[i]) i++;
+        if (!p[i]) return i;
+    }
+    return 0;
+}
+
+static void find_links(TS *t)
+{
+    LONG i = 0;
+    t->nlinks = 0;
+    if (!t->urls) return;
+    while (i < t->len) {
+        LONG k, e, open = 0;
+        if ((i && url_word(t->text[i - 1])) || !(k = url_scheme(t->text + i, t->len - i))) { i++; continue; }
+        for (e = i + k; e < t->len && !url_space(t->text[e]); e++) {
+            if (t->text[e] == L'(') open++;
+            else if (t->text[e] == L')') { if (!open) break; open--; }
+        }
+        while (e > i + k && url_trail(t->text[e - 1])) e--;
+        if (e > i + k) {
+            if (t->nlinks + 2 > t->linkcap) {
+                int cap = t->linkcap ? t->linkcap * 2 : 16;
+                LONG *l = alloc((SIZE_T)cap * sizeof(LONG));
+                if (!l) return;
+                if (t->links) { memcpy(l, t->links, (SIZE_T)t->nlinks * sizeof(LONG)); release(t->links); }
+                t->links = l;
+                t->linkcap = cap;
+            }
+            t->links[t->nlinks++] = i;
+            t->links[t->nlinks++] = e;
+        }
+        i = e > i ? e : i + 1;
+    }
+}
+
+/* the link character position @cp is in, as @cr (FALSE: none) */
+static BOOL link_at(TS *t, LONG cp, CHARRANGE *cr)
+{
+    int lo = 0, hi = t->nlinks / 2;
+    while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        if (cp < t->links[mid * 2]) hi = mid;
+        else if (cp >= t->links[mid * 2 + 1]) lo = mid + 1;
+        else {
+            if (cr) { cr->cpMin = t->links[mid * 2]; cr->cpMax = t->links[mid * 2 + 1]; }
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
 static void refresh_bits(TS *t)
 {
     DWORD b = 0, max = 0;
@@ -105,6 +175,7 @@ static void refresh_format(TS *t)
         UINT n = cf->cbSize < sizeof(t->cf) ? cf->cbSize : sizeof(t->cf);
         memset(&t->cf, 0, sizeof(t->cf));
         memcpy(&t->cf, cf, n >= sizeof(CHARFORMATW) ? n : sizeof(CHARFORMATW));
+        if (n < sizeof(CHARFORMAT2W)) t->cf.cf.dwMask &= ~CFM_BACKCOLOR;   /* (a CHARFORMAT's: no highlight) */
     }
     t->cf.cf.cbSize = sizeof(t->cf);
     if (!t->cf.cf.szFaceName[0]) memcpy(t->cf.cf.szFaceName, L"Segoe UI", 9 * sizeof(WCHAR));
@@ -128,7 +199,7 @@ static void refresh_format(TS *t)
 /* EM_SETCHARFORMAT's change of the default format (and plain text's) */
 void set_default_format(TS *t, const CHARFORMATW *cf)
 {
-    static const DWORD effects[] = { CFM_BOLD, CFM_ITALIC, CFM_UNDERLINE, CFM_STRIKEOUT };
+    static const DWORD effects[] = { CFM_BOLD, CFM_ITALIC, CFM_UNDERLINE, CFM_STRIKEOUT, CFE_SUBSCRIPT, CFE_SUPERSCRIPT, CFE_SMALLCAPS, CFE_ALLCAPS, CFE_HIDDEN };
     int i;
     if (cf->dwMask & CFM_FACE) memcpy(t->cf.cf.szFaceName, cf->szFaceName, sizeof(cf->szFaceName));
     if (cf->dwMask & CFM_SIZE) t->cf.cf.yHeight = cf->yHeight;
@@ -136,10 +207,16 @@ void set_default_format(TS *t, const CHARFORMATW *cf)
         t->cf.cf.crTextColor = cf->crTextColor;
         t->cf.cf.dwEffects = (t->cf.cf.dwEffects & ~CFE_AUTOCOLOR) | (cf->dwEffects & CFE_AUTOCOLOR);
     }
-    for (i = 0; i < 4; i++)                       /* (the CFE_ bit is the CFM_ one) */
+    for (i = 0; i < 9; i++)                       /* (the CFE_ bit is the CFM_ one) */
         if (cf->dwMask & effects[i]) t->cf.cf.dwEffects = (t->cf.cf.dwEffects & ~effects[i]) | (cf->dwEffects & effects[i]);
     if (cf->dwMask & CFM_BOLD) t->cf.wWeight = 0;
-    t->cf.cf.dwMask |= cf->dwMask;
+    if (cf->dwMask & CFM_OFFSET) t->cf.cf.yOffset = cf->yOffset;   /* (part 18) */
+    if (CF_MASK(cf) & CFM_SPACING) t->cf.sSpacing = ((const CHARFORMAT2W *)cf)->sSpacing;
+    if (CF_MASK(cf) & CFM_BACKCOLOR) {            /* (the highlight: a CHARFORMAT2's) */
+        t->cf.crBackColor = ((const CHARFORMAT2W *)cf)->crBackColor;
+        t->cf.cf.dwEffects = (t->cf.cf.dwEffects & ~CFE_AUTOBACKCOLOR) | (cf->dwEffects & CFE_AUTOBACKCOLOR);
+    }
+    t->cf.cf.dwMask |= cf->dwMask & (CF_MASK(cf) | ~FMT_MASK);
     {   /* (the font, without reading the host's format again) */
         ITextHost *h = t->host;
         t->host = 0;
@@ -169,11 +246,6 @@ static void put_dc(TS *t, HDC dc, BOOL host)
 }
 
 /* ---- layout ------------------------------------------------------------- */
-static WCHAR shown(TS *t, LONG i)
-{
-    return (t->bits & TXTBIT_USEPASSWORD) ? t->pwch : t->text[i];
-}
-
 /* the widths of @n characters @s in font @key, cumulative, into dx */
 static void measure_part(TS *t, HDC dc, int key, const WCHAR *s, LONG n, int *dx, SIZE *sz)
 {
@@ -190,29 +262,105 @@ static void measure_part(TS *t, HDC dc, int key, const WCHAR *s, LONG n, int *dx
     SelectObject(dc, old);
 }
 
+/* the room the list marker of the paragraph holding @start takes before
+ * its text (part 15): the paragraph being laid out's, else its lines' */
+static LONG list_room(TS *t, LONG start)
+{
+    LONG p = start;
+    int l;
+    while (p > 0 && t->text[p - 1] != L'\r') p--;
+    if (p == t->leadp) return t->leadx;
+    if (t->nlines <= 0) return 0;
+    l = line_of(t, start);
+    return l >= 0 && t->lines[l].start <= start ? t->lines[l].list : 0;
+}
+
+/* where a line starting at @start begins, in pixels from its paragraph's
+ * left: its paragraph's first line's indent, or (a wrapped line) the
+ * others', and (part 15) its list marker's room after it */
+static LONG line_origin(TS *t, LONG start)
+{
+    LONG v[NPARA], x;
+    para_indents(t, start, v);
+    x = (start == 0 || t->text[start - 1] == L'\r') ? v[IND_START] : v[IND_START] + v[IND_OFFSET];
+    return (x > 0 ? x / 15 : 0) + list_room(t, start);
+}
+
 /* the widths of [start, start+n) as shown, cumulative, into dx: each run
- * of characters in one font (rich text's bold and italic) measured in it */
+ * of characters in one font (rich text's bold and italic) measured in it,
+ * and each tab as wide as takes it to its paragraph's next tab stop (part
+ * 12; @start is where a line starts): a left stop's start, or (part 13)
+ * a centred stop's middle, a right stop's end or a decimal stop's point
+ * of the text up to the next tab, measured past @n where it goes on */
 void measure(TS *t, HDC dc, LONG start, LONG n, int *dx, SIZE *sz)
 {
     WCHAR stackbuf[256], *s = stackbuf;
-    LONG i, j, k;
+    LONG i, j, k, m = n;
     SIZE dummy;
-    int base = 0;
+    int base = 0, *w = dx;
+    BOOL tabs = FALSE;
+    TABS ts;
     if (!sz) sz = &dummy;
     sz->cx = sz->cy = 0;
     if (n <= 0) return;
-    if (n > 256) s = alloc(n * sizeof(WCHAR));
-    for (i = 0; i < n; i++) s[i] = shown(t, start + i) == L'\t' ? L' ' : shown(t, start + i);
-    for (i = 0; i < n; i = j) {
-        int key = fmt_key(t, fmt_at(t, start + i));
-        SIZE part = {0, 0};
-        for (j = i + 1; j < n && fmt_key(t, fmt_at(t, start + j)) == key; j++) ;
-        measure_part(t, dc, key, s + i, j - i, dx ? dx + i : 0, &part);
-        if (dx && base) for (k = i; k < j; k++) dx[k] += base;
-        base += part.cx;
-        if (part.cy > sz->cy) sz->cy = part.cy;
+    for (i = 0; i < n && shown(t, start + i) != L'\t'; i++) ;
+    if (i < n) {
+        tabs = TRUE;
+        para_tabs(t, start, &ts);
+        for (k = 0; k < ts.n; k++) {              /* (an aligned stop: the text after the last tab, whole) */
+            int a = (ts.pos[k] >> 24) & 0xf;
+            if (a >= 1 && a <= 3) break;
+        }
+        if (k < ts.n)
+            while (start + m < t->len && t->text[start + m] != L'\t' && t->text[start + m] != L'\r') m++;
     }
-    sz->cx = base;
+    if ((m > n || !dx) && !(w = alloc(m * sizeof(int)))) return;   /* (widths always: the spacing after each character needs them) */
+    if (m > 256 && !(s = alloc(m * sizeof(WCHAR)))) { if (w != dx) release(w); return; }
+    for (i = 0; i < m; i++) {
+        s[i] = shown(t, start + i);
+        if (s[i] == L'\t') s[i] = L' ';
+    }
+    for (i = 0; i < m; i = j) {
+        int key = char_key(t, start + i);         /* (part 17: a small capital's own) */
+        SIZE part = {0, 0};
+        for (j = i + 1; j < m && char_key(t, start + j) == key; j++) ;
+        measure_part(t, dc, key, s + i, j - i, w + i, &part);
+        {                                         /* (part 18: each character's spacing after it, none taking it back past its start) */
+            LONG extra = 0, last = 0;
+            for (k = i; k < j; k++) {
+                LONG nat = w[k], gap = fmt_gap(t, fmt_at(t, start + k));
+                if (gap < last - nat || hidden(t, start + k)) gap = last - nat;   /* (hidden text: no width, part 19) */
+                last = nat;
+                extra += gap;
+                w[k] += base + extra;
+            }
+            part.cx += extra;
+        }
+        base += part.cx;
+        if (i < n && part.cy > sz->cy) sz->cy = part.cy;
+    }
+    if (tabs) {                                   /* (each tab widened to its stop, what follows moved with it) */
+        LONG org = line_origin(t, start), grow = 0;
+        for (i = 0; i < m; i++) {
+            LONG raw = w[i], left, stop, end, wide, point, d;
+            int a;
+            w[i] += grow;
+            if (shown(t, start + i) != L'\t' || hidden(t, start + i)) continue;
+            left = i ? w[i - 1] : 0;
+            stop = tab_next(t, &ts, org + left, &a, 0) - org;
+            for (j = i + 1; j < m && shown(t, start + j) != L'\t'; j++) ;
+            wide = j > i + 1 ? w[j - 1] - raw : 0;   /* (the text up to the next tab, not yet moved) */
+            for (d = i + 1; d < j && t->text[start + d] != L'.'; d++) ;
+            point = d > i + 1 ? w[d - 1] - raw : 0;
+            end = a == 1 ? stop - wide / 2 : a == 2 ? stop - wide : a == 3 ? stop - (d < j ? point : wide) : stop;
+            if (end < left) end = left;           /* (no room: the text goes on from the tab) */
+            grow = end - raw;
+            w[i] = end;
+        }
+        sz->cx = w[n - 1];
+    } else sz->cx = base;
+    if (dx && dx != w) memcpy(dx, w, n * sizeof(int));
+    if (w != dx) release(w);
     if (s != stackbuf) release(s);
 }
 
@@ -239,15 +387,110 @@ static void add_line(TS *t, LONG start, LONG len, LONG width)
     t->lines[t->nlines].width = width;
     t->lines[t->nlines].shift = 0;
     t->lines[t->nlines].pad = 0;
+    t->lines[t->nlines].y = t->lines[t->nlines].h = t->lines[t->nlines].asc = 0;
+    t->lines[t->nlines].lead = t->lines[t->nlines].trail = 0;
+    t->lines[t->nlines].list = t->lines[t->nlines].mark = 0;
     t->nlines++;
 }
 
+/* a line's height and baseline: its tallest font's ascent over its
+ * deepest's descent, its characters' and (the paragraph's last line) its
+ * mark's; an empty final paragraph's from the mark before it (rich text:
+ * plain text's lines are all the default font's) */
+static void line_metrics(TS *t, HDC dc, LINE *ln)
+{
+    LONG i, end = ln->start + ln->len, asc = 0, desc = 0, h, a;
+    int prev = -1;
+    if (!RICH(t)) { ln->h = t->lineh; ln->asc = t->ascent; return; }
+    if (end < t->len && t->text[end] == L'\r') end++;
+    i = ln->start;
+    if (i == end && i > 0) i--;                   /* (the empty final paragraph) */
+    if (i == end) { ln->h = t->lineh; ln->asc = t->ascent; return; }
+    for (; i < end; i++) {
+        int f = fmt_at(t, i), k;
+        if (f == prev) continue;
+        prev = f;
+        k = fmt_key(t, f);
+        fmt_metrics(t, dc, k, &h, &a);
+        a += fmt_lift(t, f);                      /* (a superscript's top higher, a subscript's bottom lower, part 16; and offset text's, part 18) */
+        if (a > asc) asc = a;
+        if (h - a > desc) desc = h - a;
+    }
+    ln->asc = asc;
+    ln->h = asc + desc > 0 ? asc + desc : 1;
+}
+
+/* the line at @y from the text's top (the first above it, the last below):
+ * its own space above and below it with it */
+int line_at_y(TS *t, LONG y)
+{
+    int i;
+    for (i = 0; i + 1 < t->nlines; i++)
+        if (y < t->lines[i].y + t->lines[i].h + t->lines[i].trail) return i;
+    return t->nlines > 0 ? t->nlines - 1 : 0;
+}
+
+/* a line @h high's pitch by its paragraph's line spacing (XAML text input,
+ * part 10; PARAFORMAT2's rules): single, one and a half, double, at least
+ * and exactly dyLineSpacing twips, and dyLineSpacing / 20 lines */
+static LONG line_pitch(LONG h, const LONG v[NPARA])
+{
+    LONG x = v[IND_LINE];
+    switch (v[IND_RULE]) {
+    case 1: return h * 3 / 2;
+    case 2: return h * 2;
+    case 3: return x / 15 > h ? x / 15 : h;
+    case 4: return x > 0 ? (x / 15 > 0 ? x / 15 : 1) : h;
+    case 5: return x > 0 ? (h * x + 10) / 20 : h;
+    default: return h;
+    }
+}
+
+/* the room a list paragraph's marker @buf (@k characters, in format @f)
+ * takes before its text (part 15): the marker and a space, and at least
+ * its wNumberingTab (or, with none, a quarter of an inch) */
+static LONG marker_room(TS *t, HDC dc, const LISTFMT *lf, const WCHAR *buf, int k, int f)
+{
+    WCHAR m[20];
+    SIZE sz = {0, 0};
+    LONG least = lf->tab > 0 ? lf->tab / 15 : 24;
+    memcpy(m, buf, k * sizeof(WCHAR));
+    m[k] = L' ';
+    measure_part(t, dc, fmt_key(t, f), m, k + 1, 0, &sz);
+    return sz.cx > least ? sz.cx : least;
+}
+
+/* (the format a paragraph's marker is drawn in: its first character's, or
+ * an empty one's mark's) */
+static int marker_fmt(TS *t, LONG p)
+{
+    if (!t->len) return 0;
+    return fmt_at(t, p < t->len ? p : t->len - 1);
+}
+
+int line_marker(TS *t, int l, WCHAR *buf, int *fmt)
+{
+    LISTFMT lf;
+    LINE *ln;
+    if (l < 0 || l >= t->nlines || !(ln = &t->lines[l])->mark) return 0;
+    para_list(t, ln->start, &lf);
+    *fmt = marker_fmt(t, ln->start);
+    return list_text(&lf, ln->mark - 1, buf);
+}
+
 /* Breaks the text into lines: at each '\r', and (word wrap) where a line
- * would pass @width, after the last space that fits */
+ * would pass @width, after the last space that fits.  A list paragraph's
+ * lines (part 15) leave room before their text for its marker, which its
+ * first line shows: a bullet, or its number, the one after the paragraph
+ * before's when that is a list of the same type (and the paragraph does
+ * not start a new number, PFNS_NEWNUMBER), else wNumberingStart; a
+ * PFNS_NONUMBER paragraph shows none and keeps the number before it. */
 static void layout(TS *t, HDC dc, LONG width)
 {
-    LONG p = 0;
+    LONG p = 0, prevn = 0;
+    int prevtype = 0;
     HGDIOBJ old = SelectObject(dc, t->font);
+    find_links(t);                                /* (the text changed: its links with it) */
     BOOL wrap = (t->bits & (TXTBIT_MULTILINE | TXTBIT_WORDWRAP)) == (TXTBIT_MULTILINE | TXTBIT_WORDWRAP) && width > 0;
     if (!t->lineh) {
         TEXTMETRICW tm;
@@ -258,20 +501,54 @@ static void layout(TS *t, HDC dc, LONG width)
     }
     t->nlines = 0;
     t->aligned = FALSE;
+    t->texth = 0;
+    t->leadp = -1;
     for (;;) {
-        LONG e = p, n, first, rest, right;
+        LONG e = p, n, first, rest, right, v[NPARA], lead = 0, num = 0;
         int firstline = t->nlines, align, i;
-        para_px(t, p, &first, &rest, &right);   /* (its indents, in pixels) */
+        BOOL mark = FALSE;
+        LISTFMT lf;
+        para_indents(t, p, v);
+        first = v[IND_START] > 0 ? v[IND_START] / 15 : 0;   /* (its indents, in pixels: 1440 twips an inch, 96 pixels) */
+        rest = v[IND_START] + v[IND_OFFSET] > 0 ? (v[IND_START] + v[IND_OFFSET]) / 15 : 0;
+        right = v[IND_RIGHT] > 0 ? v[IND_RIGHT] / 15 : 0;
+        para_list(t, p, &lf);
+        if (lf.type) {                            /* (a list paragraph: its number and its marker's room) */
+            WCHAR buf[16];
+            int k;
+            BOOL cont = lf.type == prevtype && !(lf.style & PFNS_NEWNUMBER);
+            mark = (lf.style & 0x0f00) != PFNS_NONUMBER;
+            num = lf.type == PFN_BULLET ? 0 : mark ? (cont ? prevn + 1 : lf.start) : (cont ? prevn : lf.start - 1);
+            k = list_text(&lf, num, buf);
+            if (!mark) k = list_text(&lf, num + 1, buf);   /* (room as the next number's) */
+            lead = marker_room(t, dc, &lf, buf, k, marker_fmt(t, p));
+            first += lead;
+            rest += lead;
+            prevn = num;
+        }
+        prevtype = lf.type;
+        t->leadp = p;
+        t->leadx = lead;
         while (e < t->len && t->text[e] != L'\r') e++;
         n = e - p;
         if (n == 0) add_line(t, p, 0, 0);
         else {
             int *dx = alloc(n * sizeof(int));
-            LONG s = p;
+            LONG s = p, k;
+            BOOL tabbed = FALSE;
             SIZE sz;
+            if (!dx) break;
+            for (k = p; k < e && !tabbed; k++) tabbed = t->text[k] == L'\t';
             measure(t, dc, p, n, dx, &sz);
             while (s < e) {
-                LONG base = s > p ? dx[s - p - 1] : 0, k = s, brk = -1;
+                LONG base, brk = -1;
+                if (tabbed && wrap && s > p) {    /* (a wrapped line's tabs go to the stops from its own start) */
+                    LONG b0 = dx[s - p - 1];
+                    measure(t, dc, s, e - s, dx + (s - p), 0);
+                    for (k = s - p; k < n; k++) dx[k] += b0;
+                }
+                base = s > p ? dx[s - p - 1] : 0;
+                k = s;
                 LONG room = width - (s > p ? rest : first) - right;   /* (the line's width inside its indents) */
                 if (room < 1) room = 1;
                 if (!wrap) { add_line(t, s, e - s, dx[n - 1] - base); break; }
@@ -297,9 +574,27 @@ static void layout(TS *t, HDC dc, LONG width)
                 t->lines[i].shift = ind + ((align == PFA_CENTER || align == PFA_RIGHT) ? align_shift(align, t->lines[i].width, room) : 0);
             }
         }
+        for (i = firstline; i < t->nlines; i++) t->lines[i].list = lead;
+        if (lf.type && mark && firstline < t->nlines) t->lines[firstline].mark = num + 1;
+        /* each line's height, baseline and top: the paragraph's space
+         * before above its first, its space after below its last, and its
+         * line spacing's beyond a line's height above the line (an exact
+         * spacing below the height overlaps the next) */
+        for (i = firstline; i < t->nlines; i++) {
+            LINE *ln = &t->lines[i];
+            LONG pitch, extra;
+            line_metrics(t, dc, ln);
+            pitch = line_pitch(ln->h, v);
+            extra = pitch - ln->h;
+            ln->lead = (i == firstline && v[IND_BEFORE] > 0 ? v[IND_BEFORE] / 15 : 0) + (extra > 0 ? extra : 0);
+            ln->trail = i + 1 == t->nlines && v[IND_AFTER] > 0 ? v[IND_AFTER] / 15 : 0;
+            ln->y = t->texth + ln->lead;
+            t->texth = ln->y + (extra > 0 ? ln->h : pitch) + ln->trail;
+        }
         if (e >= t->len) break;
         p = e + 1;
     }
+    t->leadp = -1;
     t->alignw = width;
     SelectObject(dc, old);
     t->layoutw = wrap ? width : 0;
@@ -404,9 +699,7 @@ LONG hit(TS *t, LONG x, LONG y)
     int l;
     ensure_layout(t);
     client_rect(t, &rc);
-    l = (y - rc.top + t->scrolly) / (t->lineh ? t->lineh : 16);
-    if (l < 0) l = 0;
-    if (l >= t->nlines) l = t->nlines - 1;
+    l = line_at_y(t, y - rc.top + t->scrolly);
     return cp_at_x(t, l, x - rc.left + t->scrollx);
 }
 
@@ -417,26 +710,32 @@ static void caret_point(TS *t, POINT *pt)
     ensure_layout(t);
     client_rect(t, &rc);
     pt->x = rc.left + x_of(t, t->active) - t->scrollx;
-    pt->y = rc.top + line_of(t, t->active) * t->lineh - t->scrolly;
+    pt->y = rc.top + t->lines[line_of(t, t->active)].y - t->scrolly;
 }
 
 /* scrolls so character position @cp is inside the client area */
 void scroll_to(TS *t, LONG cp)
 {
     RECT rc;
-    LONG x, y, w, h;
+    LONG x, y, w, h, lh, lead;
     ensure_layout(t);
     client_rect(t, &rc);
     w = rc.right - rc.left;
     h = rc.bottom - rc.top;
     x = x_of(t, cp);
-    y = line_of(t, cp) * t->lineh;
+    y = t->lines[line_of(t, cp)].y;
+    lh = t->lines[line_of(t, cp)].h;
+    lead = t->lines[line_of(t, cp)].lead;
     if (!(t->bits & TXTBIT_MULTILINE) || !(t->bits & TXTBIT_WORDWRAP)) {
         if (x - t->scrollx > w - 1) t->scrollx = x - w + 1;
         if (x < t->scrollx) t->scrollx = x;
     } else t->scrollx = 0;
-    if (y + t->lineh - t->scrolly > h) t->scrolly = y + t->lineh - h;
+    if (y + lh - t->scrolly > h) t->scrolly = y + lh - h;
     if (y < t->scrolly) t->scrolly = y;
+    if (t->scrolly > y - lead) {                  /* (the space above it too, as far as the line still fits) */
+        LONG s = y + lh - h;
+        t->scrolly = s > y - lead ? s : y - lead;
+    }
     if (t->scrollx < 0) t->scrollx = 0;
     if (t->scrolly < 0) t->scrolly = 0;
 }
@@ -446,11 +745,14 @@ static void scroll_to_caret(TS *t) { scroll_to(t, t->active); }
 static void update_caret(TS *t)
 {
     POINT pt;
+    LONG h;
     if (!t->host || !t->focus) return;
     caret_point(t, &pt);
-    if (!t->caret) {
-        HOST(t)->TxCreateCaret(t->host, 0, 1, t->lineh);
+    h = t->lines[line_of(t, t->active)].h;       /* (as tall as its line) */
+    if (!t->caret || h != t->careth) {
+        HOST(t)->TxCreateCaret(t->host, 0, 1, h);
         t->caret = TRUE;
+        t->careth = h;
     }
     HOST(t)->TxSetCaretPos(t->host, pt.x, pt.y);
     HOST(t)->TxShowCaret(t->host, TRUE);
@@ -477,6 +779,155 @@ void selection_changed(TS *t)
         sc.seltyp = sc.chrg.cpMin == sc.chrg.cpMax ? SEL_EMPTY : SEL_TEXT;
         notify(t, EN_SELCHANGE, &sc);
     }
+}
+
+/* ---- finding text (EM_FINDTEXT and its kin) ------------------------------ */
+static BOOL same_ch(WCHAR a, WCHAR b, BOOL exact)
+{
+    if (a == b) return TRUE;
+    if (exact) return FALSE;
+    return CharLowerW((LPWSTR)(ULONG_PTR)a) == CharLowerW((LPWSTR)(ULONG_PTR)b);
+}
+
+static BOOL word_ch(WCHAR c) { return IsCharAlphaNumericW(c) || c == L'_'; }
+
+/* the first match of @what from @a to @b (FR_DOWN), or the last from @a
+ * back to @b; @b -1: the text's end (or start); -1: none */
+static LONG find_text(TS *t, DWORD flags, LONG a, LONG b, const WCHAR *what, CHARRANGE *found)
+{
+    LONG wl = 0, lo, hi, i, k, r = -1;
+    BOOL fwd = (flags & FR_DOWN_) != 0;
+    while (what[wl]) wl++;
+    if (fwd) { lo = a; hi = b < 0 ? t->len : b; }
+    else { hi = a < 0 ? t->len : a; lo = b < 0 ? 0 : b; }
+    if (lo < 0) lo = 0;
+    if (hi > t->len) hi = t->len;
+    for (i = fwd ? lo : hi - wl; wl && (fwd ? i + wl <= hi : i >= lo); i += fwd ? 1 : -1) {
+        for (k = 0; k < wl; k++) if (!same_ch(t->text[i + k], what[k], (flags & FR_MATCHCASE_) != 0)) break;
+        if (k < wl) continue;
+        if ((flags & FR_WHOLEWORD_) && ((i > 0 && word_ch(t->text[i - 1])) || (i + wl < t->len && word_ch(t->text[i + wl])))) continue;
+        r = i;
+        break;
+    }
+    if (found) { found->cpMin = r; found->cpMax = r < 0 ? -1 : r + wl; }
+    return r;
+}
+
+/* ---- scrolling (the Rich Edit window, part 1) ---------------------------- */
+/* The view moves over the text by its scroll bars, the wheel and the
+ * scrolling messages; TxGetVScroll and TxGetHScroll tell a host where it
+ * is, for its scroll bars.  Positions are pixels from the text's top left */
+static void view_size(TS *t, LONG *w, LONG *h)
+{
+    RECT rc;
+    client_rect(t, &rc);
+    *w = rc.right - rc.left;
+    *h = rc.bottom - rc.top;
+}
+
+static LONG text_w(TS *t)                         /* the widest line's width */
+{
+    LONG m = 0;
+    int i;
+    ensure_layout(t);
+    for (i = 0; i < t->nlines; i++) if (t->lines[i].width + t->lines[i].pad > m) m = t->lines[i].width + t->lines[i].pad;
+    return m;
+}
+
+static LONG text_h(TS *t) { ensure_layout(t); return t->nlines ? t->texth : t->lineh; }
+static BOOL wraps(TS *t) { return (t->bits & TXTBIT_MULTILINE) && (t->bits & TXTBIT_WORDWRAP); }
+
+/* moves the view to (x, y), kept on the text; scrolled: TRUE */
+static BOOL scroll_view(TS *t, LONG x, LONG y)
+{
+    LONG w, h, mx, my;
+    BOOL v, hz;
+    ensure_layout(t);
+    view_size(t, &w, &h);
+    my = text_h(t) - h;
+    mx = wraps(t) ? 0 : text_w(t) - w + 1;        /* (room for the caret after the last character) */
+    if (y > my) y = my;
+    if (x > mx) x = mx;
+    if (y < 0) y = 0;
+    if (x < 0) x = 0;
+    v = y != t->scrolly;
+    hz = x != t->scrollx;
+    if (!v && !hz) return FALSE;
+    t->scrollx = x;
+    t->scrolly = y;
+    update_caret(t);
+    redraw(t);
+    if (v && (t->mask & ENM_SCROLL_)) notify(t, EN_VSCROLL, 0);
+    if (hz && (t->mask & ENM_SCROLL_)) notify(t, EN_HSCROLL, 0);
+    return TRUE;
+}
+
+static LONG line_top(TS *t, int l) { return t->lines[l].y - t->lines[l].lead; }
+
+/* the view's top @n lines down (up when negative) from @y */
+static LONG lines_from(TS *t, LONG y, LONG n)
+{
+    int l;
+    ensure_layout(t);
+    if (!t->nlines) return y;
+    l = line_at_y(t, y);
+    if (n < 0 && y > line_top(t, l)) { y = line_top(t, l); n++; }
+    l += n;
+    if (l < 0) l = 0;
+    if (l >= t->nlines) return text_h(t);
+    return line_top(t, l);
+}
+
+/* the scroll bar's SB_ codes: where the view goes */
+static LONG bar_pos(TS *t, int code, LONG thumb, BOOL vert)
+{
+    LONG w, h, pos = vert ? t->scrolly : t->scrollx, page, line;
+    view_size(t, &w, &h);
+    page = vert ? h : w;
+    line = t->lineh > 0 ? t->lineh : 16;
+    switch (code) {
+    case SB_LINEUP: return vert ? lines_from(t, pos, -1) : pos - line;
+    case SB_LINEDOWN: return vert ? lines_from(t, pos, 1) : pos + line;
+    case SB_PAGEUP: return pos - (page > line ? page - (vert ? 0 : line) : line);
+    case SB_PAGEDOWN: return pos + (page > line ? page - (vert ? 0 : line) : line);
+    case SB_THUMBTRACK: case SB_THUMBPOSITION: return thumb;
+    case SB_TOP: return 0;
+    case SB_BOTTOM: return vert ? text_h(t) : text_w(t);
+    }
+    return pos;
+}
+
+static void get_scroll(TS *t, BOOL vert, LONG *min, LONG *max, LONG *pos, LONG *page, BOOL *enabled)
+{
+    LONG w, h, ext;
+    view_size(t, &w, &h);
+    ext = vert ? text_h(t) : (wraps(t) ? 0 : text_w(t));
+    if (min) *min = 0;
+    if (max) *max = ext;
+    if (pos) *pos = vert ? t->scrolly : t->scrollx;
+    if (page) *page = vert ? h : w;
+    if (enabled) *enabled = ext > (vert ? h : w);
+}
+
+/* Page Up and Page Down: the caret a view's height up or down, the view
+ * with it */
+static void page_key(TS *t, BOOL down_, BOOL shift)
+{
+    LONG w, h, y0 = t->scrolly, cp;
+    POINT pt;
+    RECT rc;
+    view_size(t, &w, &h);
+    ensure_layout(t);
+    client_rect(t, &rc);
+    if (t->targetx < 0) t->targetx = x_of(t, t->active);
+    pt.y = t->lines[line_of(t, t->active)].y - t->scrolly;
+    scroll_view(t, t->scrollx, t->scrolly + (down_ ? h : -h));
+    if (t->scrolly == y0) cp = down_ ? t->len : 0;   /* (at the end already: the caret goes all the way) */
+    else cp = cp_at_x(t, line_at_y(t, pt.y + t->scrolly), t->targetx);
+    w = t->targetx;
+    set_sel(t, shift ? t->anchor : cp, cp);
+    t->targetx = w;
+    (void)rc;
 }
 
 void set_sel(TS *t, LONG anchor, LONG active)
@@ -506,6 +957,8 @@ static BOOL snap_take(TS *t, SNAP *s)
     s->len = t->len;
     s->lastalign = t->lastalign;
     s->lastind = t->lastind;
+    s->lasttabs = t->lasttabs;
+    s->lastlist = t->lastlist;
     s->anchor = t->anchor;
     s->active = t->active;
     return TRUE;
@@ -552,6 +1005,8 @@ static void restore(TS *t, SNAP *s)
     }
     t->lastalign = s->lastalign;
     t->lastind = s->lastind;
+    t->lasttabs = s->lasttabs;
+    t->lastlist = s->lastlist;
     t->anchor = s->anchor;
     t->active = s->active;
     snap_free(s);
@@ -599,6 +1054,33 @@ static LONG normalise(TS *t, const WCHAR *s, LONG n, WCHAR *out)
     return k;
 }
 
+/* Protected text (CFE_PROTECTED): one of the user's edits (TS.emsg) that
+ * changes it, or puts text inside it, is first offered to the host as
+ * EN_PROTECTED (ENPROTECTED: the message and the range) when the event
+ * mask has ENM_PROTECTED; a nonzero answer keeps it from happening, as in
+ * Windows' Rich Edit.  Delphi's TRichEdit refuses so unless the program's
+ * OnProtectChange allows it */
+typedef struct { NMHDR nmhdr; UINT msg; WPARAM wParam; LPARAM lParam; CHARRANGE chrg; } ENPROTECTED_;
+static BOOL prot_at(TS *t, LONG cp) { return cp >= 0 && cp < t->len && (fmt_effects(t, fmt_at(t, cp)) & CFE_PROTECTED_); }
+static BOOL edit_allowed(TS *t, LONG a, LONG b)
+{
+    ENPROTECTED_ ep;
+    BOOL hit = FALSE;
+    LONG i;
+    if (!t->emsg || !(t->mask & ENM_PROTECTED_) || !t->host || !RICH(t)) return TRUE;
+    for (i = a; i < b && !hit; i++) hit = prot_at(t, i);
+    if (a == b) hit = prot_at(t, a - 1) && prot_at(t, a);   /* (typed in the middle of it) */
+    if (!hit) return TRUE;
+    memset(&ep, 0, sizeof(ep));
+    ep.nmhdr.code = EN_PROTECTED_;
+    ep.msg = t->emsg;
+    ep.wParam = t->ewp;
+    ep.lParam = t->elp;
+    ep.chrg.cpMin = a;
+    ep.chrg.cpMax = b;
+    return HOST(t)->TxNotify(t->host, EN_PROTECTED_, &ep) != S_FALSE;
+}
+
 /* Replaces [a, b) with @s (n characters, or to its end when n < 0), as far
  * as the limit lets it: the one place the text changes, so the Text Object
  * Model's ranges and the selection follow it.  Returns the number inserted,
@@ -620,6 +1102,7 @@ LONG splice(TS *t, LONG a, LONG b, const WCHAR *s, LONG n, BOOL undoable, BOOL t
     if (room < 0) room = 0;
     if (k > room) { k = room; notify(t, EN_MAXTEXT, 0); }
     if (k == 0 && a == b) { release(norm); return -1; }
+    if (!edit_allowed(t, a, b)) { release(norm); return -1; }
     if (!typed) t->typing = FALSE;
     if (undoable) save_undo(t);
     else if (!typed) { clear_stack(t->undo, &t->nundo); clear_stack(t->redo, &t->nredo); }
@@ -810,11 +1293,19 @@ static HRESULT on_key(TS *t, UINT vk)
     switch (vk) {
     case VK_LEFT:
         if (!shift && selmin(t) != selmax(t) && !ctrl) cp = selmin(t);
-        else cp = ctrl ? word_left(t, cp) : (cp > 0 ? cp - 1 : 0);
+        else {
+            cp = ctrl ? word_left(t, cp) : (cp > 0 ? cp - 1 : 0);
+            while (cp > 0 && hidden(t, cp - 1)) cp--;   /* (hidden text: passed, the caret before it, part 19) */
+        }
         break;
     case VK_RIGHT:
         if (!shift && selmin(t) != selmax(t) && !ctrl) cp = selmax(t);
-        else cp = ctrl ? word_right(t, cp) : (cp < t->len ? cp + 1 : t->len);
+        else if (ctrl) cp = word_right(t, cp);
+        else {                                    /* (hidden text: passed with the next character, part 19) */
+            while (cp < t->len && hidden(t, cp)) cp++;
+            cp = cp < t->len ? cp + 1 : t->len;
+            if (cp == t->len) while (cp > 0 && hidden(t, cp - 1)) cp--;
+        }
         break;
     case VK_HOME:
         cp = ctrl ? 0 : t->lines[line_of(t, cp)].start;
@@ -834,12 +1325,22 @@ static HRESULT on_key(TS *t, UINT vk)
         set_sel(t, shift ? t->anchor : cp, cp);
         t->targetx = a;
         return S_OK;
+    case VK_PRIOR: case VK_NEXT:                  /* (the Rich Edit window, part 1) */
+        if (!(t->bits & TXTBIT_MULTILINE)) return S_FALSE;
+        page_key(t, vk == VK_NEXT, shift);
+        return S_OK;
     case VK_DELETE:
         if (t->bits & TXTBIT_READONLY) return S_OK;
         if (shift) { key_cut(t); return S_OK; }
         if (selmin(t) == selmax(t)) {
-            if (t->active >= t->len) return S_OK;
-            t->anchor = ctrl ? word_right(t, t->active) : t->active + 1;
+            LONG c = t->active, d = c;
+            while (!ctrl && d < t->len && hidden(t, d)) d++;   /* (the next character shown goes, hidden text before it left, part 19) */
+            if (d >= t->len) return S_OK;
+            t->anchor = ctrl ? word_right(t, d) : d + 1;
+            t->active = d;
+            replace_sel(t, L"", 0, TRUE, FALSE);
+            if (d > c) set_sel(t, c, c);          /* (the caret where it was: before the hidden text) */
+            return S_OK;
         }
         replace_sel(t, L"", 0, TRUE, FALSE);
         return S_OK;
@@ -850,7 +1351,10 @@ static HRESULT on_key(TS *t, UINT vk)
     default:
         if (!ctrl || down(VK_MENU)) return S_FALSE;
         switch (vk) {
-        case 'A': set_sel(t, 0, t->len); return S_OK;
+        case 'A':                                 /* (Ctrl+Shift+A: rich text's all caps, part 17) */
+            if (!shift || !RICH(t)) { set_sel(t, 0, t->len); return S_OK; }
+            if (!(t->bits & TXTBIT_READONLY)) fmt_toggle(t, CFE_ALLCAPS);
+            return S_OK;
         case 'C': key_copy(t); return S_OK;
         case 'X': key_cut(t); return S_OK;
         case 'V': key_paste(t); return S_OK;
@@ -888,12 +1392,15 @@ static LONG crlf_len(TS *t, LONG a, LONG b)
     return n;
 }
 
-static LONG copy_out(TS *t, LONG a, LONG b, BOOL crlf, WCHAR *out, LONG cap)
+/* [a, b) into @out, @gt's GT_USECRLF giving "\r\n" line ends and (part
+ * 19) GT_NOHIDDENTEXT leaving hidden text out */
+static LONG copy_out(TS *t, LONG a, LONG b, DWORD gt, WCHAR *out, LONG cap)
 {
     LONG i, k = 0;
     if (cap <= 0) return 0;
     for (i = a; i < b && k < cap - 1; i++) {
-        if (crlf && t->text[i] == L'\r') {
+        if ((gt & GT_NOHIDDENTEXT) && hidden(t, i)) continue;
+        if ((gt & GT_USECRLF) && t->text[i] == L'\r') {
             if (k + 2 > cap - 1) break;
             out[k++] = L'\r';
             out[k++] = L'\n';
@@ -904,6 +1411,7 @@ static LONG copy_out(TS *t, LONG a, LONG b, BOOL crlf, WCHAR *out, LONG cap)
 }
 
 typedef struct { CHARRANGE chrg; LPWSTR text; } TEXTRANGEW_;
+typedef struct { CHARRANGE chrg; LPCWSTR text; CHARRANGE found; } FINDTEXTEXW_;   /* (FINDTEXT(W) without found) */
 
 /* ---- the context menu ---------------------------------------------------- */
 /* Rich Edit's context menu: the host's OLE callback is asked for one
@@ -933,11 +1441,91 @@ static BOOL context_menu(TS *t, BOOL mouse, POINT pt)
 }
 
 /* ---- TxSendMessage ------------------------------------------------------ */
+/* the mouse at lp (client coordinates) over a link: @cr is the link, and
+ * with ENM_LINK the host hears of @msg there by EN_LINK (ENLINK); S_FALSE
+ * when it handled it and the message goes no further, as Rich Edit's
+ * parent's nonzero answer */
+typedef struct { NMHDR nmhdr; UINT msg; WPARAM wParam; LPARAM lParam; CHARRANGE chrg; } ENLINK_;
+static HRESULT link_hit(TS *t, UINT msg, WPARAM wp, LPARAM lp, CHARRANGE *cr)
+{
+    RECT rc;
+    LONG x = (short)LOWORD(lp), y = (short)HIWORD(lp), cp = -1, i;
+    int l, *dx;
+    ENLINK_ el;
+    LINE *ln;
+    cr->cpMin = cr->cpMax = 0;
+    if (!t->urls) {                               /* (no links found: one only where a format says so) */
+        int f;
+        for (f = 0; f < t->nfmts && !(fmt_effects(t, f) & CFE_LINK_); f++) ;
+        if (f == t->nfmts) return S_OK;
+    }
+    ensure_layout(t);
+    if (!t->nlines) return S_OK;
+    client_rect(t, &rc);
+    x -= rc.left - t->scrollx;
+    y -= rc.top - t->scrolly;
+    l = line_at_y(t, y);
+    ln = &t->lines[l];
+    if (y < ln->y || y >= ln->y + ln->h || !ln->len || x < ln->shift) return S_OK;
+    if ((dx = alloc(ln->len * sizeof(int)))) {   /* (the character under the mouse, not past the line's end) */
+        BOOL host;
+        HDC dc = get_dc(t, &host);
+        HGDIOBJ old = SelectObject(dc, t->font);
+        measure(t, dc, ln->start, ln->len, dx, 0);
+        SelectObject(dc, old);
+        put_dc(t, dc, host);
+        for (i = 0; i < ln->len; i++) if (x - ln->shift < dx[i]) { cp = ln->start + i; break; }
+        release(dx);
+    }
+    if (cp < 0) return S_OK;
+    if (!link_at(t, cp, cr)) {
+        if (!(fmt_effects(t, fmt_at(t, cp)) & CFE_LINK_)) return S_OK;
+        for (cr->cpMin = cp; cr->cpMin > 0 && (fmt_effects(t, fmt_at(t, cr->cpMin - 1)) & CFE_LINK_); cr->cpMin--) ;
+        for (cr->cpMax = cp + 1; cr->cpMax < t->len && (fmt_effects(t, fmt_at(t, cr->cpMax)) & CFE_LINK_); cr->cpMax++) ;
+    }
+    if (!(t->mask & ENM_LINK_) || !t->host) return S_OK;
+    memset(&el, 0, sizeof(el));
+    el.nmhdr.code = EN_LINK_;
+    el.msg = msg;
+    el.wParam = wp;
+    el.lParam = lp;
+    el.chrg = *cr;
+    return HOST(t)->TxNotify(t->host, EN_LINK_, &el) == S_FALSE ? S_FALSE : S_OK;
+}
+
+static HRESULT send_msg(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res);
 static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
+{
+    UINT omsg = t->emsg;
+    WPARAM owp = t->ewp;
+    LPARAM olp = t->elp;
+    HRESULT hr;
+    switch (msg) {                                /* (the user's edits: protected text asks first) */
+    case WM_CHAR: case WM_KEYDOWN: case WM_CUT: case WM_PASTE: case WM_CLEAR: case EM_REPLACESEL:
+        t->emsg = msg; t->ewp = wp; t->elp = lp;
+        break;
+    }
+    hr = send_msg(t, msg, wp, lp, res);
+    t->emsg = omsg; t->ewp = owp; t->elp = olp;
+    return hr;
+}
+
+static HRESULT send_msg(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
 {
     LRESULT r = 0;
     HRESULT hr = S_OK;
     LONG a, b;
+    switch (msg) {                                /* (over a link: EN_LINK first, and the host may keep it from us) */
+    case WM_MOUSEMOVE: case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK:
+    case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_RBUTTONDBLCLK: {
+        CHARRANGE cr;
+        if (link_hit(t, msg, wp, lp, &cr) == S_FALSE) {
+            if (res) *res = 0;
+            return S_OK;
+        }
+        break;
+    }
+    }
     switch (msg) {
     case WM_CHAR:
         hr = on_char(t, (WCHAR)wp);
@@ -1002,15 +1590,15 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
         if (wp != VK_APPS || !context_menu(t, FALSE, none)) hr = S_FALSE;
         break;
     }
-    case WM_SETTEXT:
-        set_text(t, (const WCHAR *)lp, -1);
+    case WM_SETTEXT:                              /* (text that begins "{\rtf" is read as RTF: part 20) */
+        rtf_put(t, TRUE, (const WCHAR *)lp, -1, TRUE, 1200, FALSE, TRUE);
         r = TRUE;
         break;
     case WM_GETTEXTLENGTH:
         r = crlf_len(t, 0, t->len);
         break;
     case WM_GETTEXT:
-        r = copy_out(t, 0, t->len, TRUE, (WCHAR *)lp, (LONG)wp);
+        r = copy_out(t, 0, t->len, GT_USECRLF, (WCHAR *)lp, (LONG)wp);
         break;
     case EM_GETTEXTLENGTHEX: {
         const GETTEXTLENGTHEX *g = (const GETTEXTLENGTHEX *)wp;
@@ -1020,33 +1608,76 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
     case EM_GETTEXTEX: {
         const GETTEXTEX *g = (const GETTEXTEX *)wp;
         BOOL crlf = g && (g->flags & GT_USECRLF);
+        DWORD gt = g ? g->flags & (GT_USECRLF | GT_NOHIDDENTEXT) : 0;
         a = (g && (g->flags & GT_SELECTION)) ? selmin(t) : 0;
         b = (g && (g->flags & GT_SELECTION)) ? selmax(t) : t->len;
         if (!g || !lp) break;
-        if (g->codepage == 1200) r = copy_out(t, a, b, crlf, (WCHAR *)lp, (LONG)(g->cb / sizeof(WCHAR)));
+        if (g->codepage == 1200) r = copy_out(t, a, b, gt, (WCHAR *)lp, (LONG)(g->cb / sizeof(WCHAR)));
         else {
             LONG n = (crlf ? crlf_len(t, a, b) : b - a) + 1;
             WCHAR *w = alloc(n * sizeof(WCHAR));
             if (!w) break;
-            copy_out(t, a, b, crlf, w, n);
+            copy_out(t, a, b, gt, w, n);
             r = WideCharToMultiByte(g->codepage, 0, w, -1, (char *)lp, (int)g->cb, g->lpDefaultChar, g->lpUsedDefChar);
             if (r > 0) r--;
             release(w);
         }
         break;
     }
-    case EM_SETTEXTEX: {
+    case EM_SETTEXTEX: {                          /* (bytes in the code page, or UTF-16 when it is 1200; RTF read as RTF) */
         const SETTEXTEX *s = (const SETTEXTEX *)wp;
-        WCHAR *w = 0;
-        const WCHAR *src = (const WCHAR *)lp;
-        if (s && s->codepage != 1200 && lp) {
-            int n = MultiByteToWideChar(s->codepage, 0, (const char *)lp, -1, 0, 0);
-            if (n > 0 && (w = alloc(n * sizeof(WCHAR)))) MultiByteToWideChar(s->codepage, 0, (const char *)lp, -1, w, n);
-            src = w;
+        BOOL wide = !s || s->codepage == 1200;
+        if (s && (s->flags & ST_SELECTION)) rtf_put(t, FALSE, (const void *)lp, -1, wide, s->codepage, (s->flags & ST_KEEPUNDO) != 0, TRUE);
+        else rtf_put(t, TRUE, (const void *)lp, -1, wide, s ? s->codepage : 1200, FALSE, TRUE);
+        r = 1;
+        break;
+    }
+    case EM_STREAMIN: {                           /* (part 20: the stream read whole, then put in as EM_SETTEXTEX puts it) */
+        EDITSTREAM *es = (EDITSTREAM *)lp;
+        BYTE *buf = 0, *nb;
+        LONG n = 0, cap = 0, got;
+        DWORD fmt = (DWORD)wp, e;
+        BOOL rtf = (fmt & SF_RTF) != 0, wide = !rtf && (fmt & SF_UNICODE);
+        if (!es || !es->pfnCallback || !(fmt & (SF_TEXT | SF_RTF))) break;
+        es->dwError = 0;
+        for (;;) {
+            if (n + 4096 > cap) {
+                if (cap >= 0x4000000 || !(nb = alloc(cap ? cap * 2 : 8192))) break;
+                if (buf) { memcpy(nb, buf, n); release(buf); }
+                buf = nb;
+                cap = cap ? cap * 2 : 8192;
+            }
+            got = 0;
+            if ((e = es->pfnCallback(es->dwCookie, buf + n, 4096, &got)) != 0) { es->dwError = e; break; }
+            if (got <= 0) break;
+            n += got > 4096 ? 4096 : got;
         }
-        if (s && (s->flags & ST_SELECTION)) r = replace_sel(t, src ? src : L"", -1, (s->flags & ST_KEEPUNDO) != 0, FALSE) >= 0;
-        else { set_text(t, src, -1); r = 1; }
-        release(w);
+        /* (SF_TEXT: the text as it is, even one that looks like RTF) */
+        r = rtf_put(t, !(fmt & SFF_SELECTION), buf ? (const void *)buf : (const void *)"", wide ? n / 2 : n, wide,
+                    (fmt & SF_USECODEPAGE) ? HIWORD(fmt) : CP_ACP, (fmt & SFF_SELECTION) != 0, rtf);
+        release(buf);
+        break;
+    }
+    case EM_STREAMOUT: {                          /* (part 21: written whole, then handed out in pieces) */
+        EDITSTREAM *es = (EDITSTREAM *)lp;
+        DWORD fmt = (DWORD)wp, e;
+        LONG sa = 0, sb = t->len, n = 0, off = 0, got;
+        BOOL wide = !(fmt & SF_RTF) && (fmt & SF_UNICODE);
+        char *buf;
+        if (!es || !es->pfnCallback || !(fmt & (SF_TEXT | SF_RTF))) break;
+        es->dwError = 0;
+        if (fmt & SFF_SELECTION) { sa = selmin(t); sb = selmax(t); }
+        buf = (fmt & SF_RTF) ? rtf_write(t, sa, sb, &n)
+                             : text_write(t, sa, sb, wide, (fmt & SF_USECODEPAGE) ? HIWORD(fmt) : CP_ACP, &n);
+        while (buf && off < n) {
+            LONG piece = n - off > 4096 ? 4096 : n - off;
+            got = 0;
+            if ((e = es->pfnCallback(es->dwCookie, (BYTE *)buf + off, piece, &got)) != 0) { es->dwError = e; break; }
+            if (got <= 0) break;
+            off += got > piece ? piece : got;
+        }
+        release(buf);
+        r = wide ? off / 2 : off;
         break;
     }
     case EM_REPLACESEL:
@@ -1084,7 +1715,7 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
         r = selmin(t) == selmax(t) ? SEL_EMPTY : SEL_TEXT;
         break;
     case EM_GETSELTEXT:
-        if (lp) r = copy_out(t, selmin(t), selmax(t), FALSE, (WCHAR *)lp, selmax(t) - selmin(t) + 1);
+        if (lp) r = copy_out(t, selmin(t), selmax(t), 0, (WCHAR *)lp, selmax(t) - selmin(t) + 1);
         break;
     case EM_GETTEXTRANGE: {
         TEXTRANGEW_ *tr = (TEXTRANGEW_ *)lp;
@@ -1093,7 +1724,83 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
         b = tr->chrg.cpMax < 0 || tr->chrg.cpMax > t->len ? t->len : tr->chrg.cpMax;
         if (a < 0) a = 0;
         if (a > b) a = b;
-        r = copy_out(t, a, b, FALSE, tr->text, b - a + 1);
+        r = copy_out(t, a, b, 0, tr->text, b - a + 1);
+        break;
+    }
+    case WM_VSCROLL: case WM_HSCROLL: {           /* (the scroll bars: the Rich Edit window, part 1) */
+        BOOL v = msg == WM_VSCROLL;
+        LONG p;
+        if (v && !(t->bits & TXTBIT_MULTILINE)) { hr = S_FALSE; break; }
+        if (LOWORD(wp) == SB_ENDSCROLL) break;
+        p = bar_pos(t, LOWORD(wp), HIWORD(wp), v);
+        scroll_view(t, v ? t->scrollx : p, v ? p : t->scrolly);
+        break;
+    }
+    case WM_MOUSEWHEEL: {                         /* (a notch: the lines the system's setting says, 3) */
+        int delta = (short)HIWORD(wp);
+        UINT per = 3;
+        LONG n, w, h;
+        if (!(t->bits & TXTBIT_MULTILINE) || (LOWORD(wp) & (MK_CONTROL | MK_SHIFT)) || !delta) { hr = S_FALSE; break; }
+        SystemParametersInfoW(SPI_GETWHEELSCROLLLINES_, 0, &per, 0);
+        view_size(t, &w, &h);
+        if (per == 0xFFFFFFFFu) {                 /* (WHEEL_PAGESCROLL: a page a notch) */
+            scroll_view(t, t->scrollx, t->scrolly - (delta / 120 ? delta / 120 : (delta > 0 ? 1 : -1)) * h);
+            break;
+        }
+        n = delta * (LONG)per / 120;
+        if (!n) n = delta > 0 ? 1 : -1;
+        scroll_view(t, t->scrollx, lines_from(t, t->scrolly, -n));
+        break;
+    }
+    case EM_LINESCROLL:                           /* (wp characters across, lp lines down) */
+        if (!(t->bits & TXTBIT_MULTILINE)) break;
+        ensure_layout(t);
+        scroll_view(t, t->scrollx + (LONG)wp * (t->lineh > 0 ? t->lineh / 2 : 8), lines_from(t, t->scrolly, (LONG)lp));
+        r = TRUE;
+        break;
+    case EM_SCROLL: {                             /* (SB_LINEUP to SB_PAGEDOWN: the lines it moved, and TRUE) */
+        int l0;
+        if (!(t->bits & TXTBIT_MULTILINE) || wp > SB_PAGEDOWN) break;
+        ensure_layout(t);
+        l0 = t->nlines ? line_at_y(t, t->scrolly) : 0;
+        scroll_view(t, t->scrollx, bar_pos(t, (int)wp, 0, TRUE));
+        r = MAKELRESULT((WORD)((t->nlines ? line_at_y(t, t->scrolly) : 0) - l0), TRUE);
+        break;
+    }
+    case EM_SCROLLCARET:
+        scroll_to_caret(t);
+        update_caret(t);
+        redraw(t);
+        break;
+    case EM_GETFIRSTVISIBLELINE:                  /* (one line: the first character shown) */
+        ensure_layout(t);
+        r = !t->nlines ? 0 : (t->bits & TXTBIT_MULTILINE) ? line_at_y(t, t->scrolly) : cp_at_x(t, 0, t->scrollx);
+        break;
+    case EM_GETSCROLLPOS:
+        if (lp) { ((POINT *)lp)->x = t->scrollx; ((POINT *)lp)->y = t->scrolly; }
+        r = 1;
+        break;
+    case EM_SETSCROLLPOS:
+        if (lp) scroll_view(t, ((const POINT *)lp)->x, ((const POINT *)lp)->y);
+        r = 1;
+        break;
+    case EM_FINDTEXT: case EM_FINDTEXTEX: case EM_FINDTEXTW: case EM_FINDTEXTEXW: {
+        /* (FINDTEXT(EX)'s string is ANSI, the ...W ones' UTF-16; cpMax -1: to the end) */
+        const FINDTEXTEXW_ *ft = (const FINDTEXTEXW_ *)lp;
+        WCHAR *w = 0;
+        const WCHAR *what;
+        CHARRANGE found;
+        r = -1;
+        if (!ft || !ft->text) break;
+        if (msg == EM_FINDTEXT || msg == EM_FINDTEXTEX) {
+            int n = MultiByteToWideChar(CP_ACP, 0, (const char *)ft->text, -1, 0, 0);
+            if (n <= 0 || !(w = alloc(n * sizeof(WCHAR)))) break;
+            MultiByteToWideChar(CP_ACP, 0, (const char *)ft->text, -1, w, n);
+        }
+        what = w ? w : ft->text;
+        r = find_text(t, (DWORD)wp, ft->chrg.cpMin, ft->chrg.cpMax, what, &found);
+        if (msg == EM_FINDTEXTEX || msg == EM_FINDTEXTEXW) ((FINDTEXTEXW_ *)lp)->found = found;
+        if (w) release(w);
         break;
     }
     case EM_LIMITTEXT: case EM_EXLIMITTEXT:
@@ -1187,7 +1894,7 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
         ensure_layout(t);
         client_rect(t, &rc);
         pt->x = rc.left + x_of(t, cp) - t->scrollx;
-        pt->y = rc.top + line_of(t, cp) * t->lineh - t->scrolly;
+        pt->y = rc.top + t->lines[line_of(t, cp)].y - t->scrolly;
         break;
     }
     case EM_CHARFROMPOS:
@@ -1200,8 +1907,7 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
         if (!cf) { r = 0; break; }
         if (RICH(t) && (wp & (SCF_SELECTION | SCF_WORD | SCF_ALL))) {
             if (wp & SCF_ALL) set_default_format(t, cf);
-            r = fmt_apply(t, (wp & SCF_ALL) ? 0 : selmin(t), (wp & SCF_ALL) ? t->len : selmax(t),
-                          cf->dwMask, cf->dwEffects, cf->crTextColor);
+            r = fmt_apply_cf(t, (wp & SCF_ALL) ? 0 : selmin(t), (wp & SCF_ALL) ? t->len : selmax(t), cf);
             break;
         }
         set_default_format(t, cf);
@@ -1216,8 +1922,13 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
         if (RICH(t) && wp == SCF_SELECTION) fmt_query(t, selmin(t), selmax(t), &q);
         else {
             memcpy(&q, &t->cf, sizeof(q));
-            q.cf.dwMask = CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE | CFM_STRIKEOUT | CFM_SIZE | CFM_COLOR | CFM_FACE;
+            q.cf.dwMask = CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE | CFM_STRIKEOUT | CFM_SIZE | CFM_COLOR | CFM_FACE | CFM_BACKCOLOR | CFM_SUBSCRIPT | CFM_SMALLCAPS | CFM_ALLCAPS | CFM_HIDDEN | CFM_OFFSET | CFM_SPACING;
+            if (!(t->cf.cf.dwMask & CFM_BACKCOLOR) || (t->cf.cf.dwEffects & CFE_AUTOBACKCOLOR)) {
+                q.cf.dwEffects |= CFE_AUTOBACKCOLOR;  /* (no highlight) */
+                q.crBackColor = 0;
+            }
         }
+        if (cf->cbSize < sizeof(CHARFORMAT2W)) q.cf.dwMask &= ~CFM_BACKCOLOR;   /* (a CHARFORMAT has no highlight) */
         n = cf->cbSize < sizeof(q) ? cf->cbSize : sizeof(q);
         memcpy((char *)cf + sizeof(UINT), (char *)&q + sizeof(UINT), n - sizeof(UINT));
         r = cf->dwMask;
@@ -1227,11 +1938,11 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
         t->accels = (DWORD)lp & (CFE_BOLD | CFE_ITALIC | CFE_UNDERLINE);
         r = 1;
         break;
-    case EM_GETPARAFORMAT: {                      /* (the selection's paragraphs: their alignment and indents) */
+    case EM_GETPARAFORMAT: {                      /* (the selection's paragraphs: their alignment, indents, spacing and tabs) */
         PARAFORMAT *pf = (PARAFORMAT *)lp;
         if (pf && pf->cbSize >= sizeof(PARAFORMAT) - sizeof(pf->rgxTabs)) {
             int a = para_query(t, selmin(t), selmax(t));
-            LONG v[3];
+            LONG v[NPARA];
             DWORD same = para_query_ind(t, selmin(t), selmax(t), v);
             pf->dwMask = a ? PFM_ALIGNMENT : 0;
             pf->wAlignment = (WORD)(a ? a : para_align(t, selmin(t)));
@@ -1241,18 +1952,61 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
             pf->dxStartIndent = v[IND_START];
             pf->dxRightIndent = v[IND_RIGHT];
             pf->dxOffset = v[IND_OFFSET];
+            if (pf->cbSize >= sizeof(PARAFORMAT)) {    /* (the tab stops: those the paragraphs share) */
+                TABS ts;
+                if (para_query_tabs(t, selmin(t), selmax(t), &ts)) pf->dwMask |= PFM_TABSTOPS;
+                pf->cTabCount = ts.n;
+                memset(pf->rgxTabs, 0, sizeof(pf->rgxTabs));
+                memcpy(pf->rgxTabs, ts.pos, ts.n * sizeof(LONG));
+            }
+            if (pf->cbSize >= sizeof(PARAFORMAT2)) {   /* (PARAFORMAT2: the spacing too) */
+                PARAFORMAT2 *p2 = (PARAFORMAT2 *)pf;
+                if (same & (1 << IND_BEFORE)) pf->dwMask |= PFM_SPACEBEFORE;
+                if (same & (1 << IND_AFTER)) pf->dwMask |= PFM_SPACEAFTER;
+                if ((same & (1 << IND_RULE)) && (same & (1 << IND_LINE))) pf->dwMask |= PFM_LINESPACING;
+                p2->dySpaceBefore = v[IND_BEFORE];
+                p2->dySpaceAfter = v[IND_AFTER];
+                p2->bLineSpacingRule = (BYTE)v[IND_RULE];
+                p2->dyLineSpacing = v[IND_LINE];
+            }
+            {                                     /* (the list, part 15: PARAFORMAT2's start, style and tab too) */
+                LISTFMT lf;
+                DWORD ls = para_query_list(t, selmin(t), selmax(t), &lf);
+                if (ls & LIST_TYPE) pf->dwMask |= PFM_NUMBERING;
+                pf->wNumbering = lf.type;
+                if (pf->cbSize >= sizeof(PARAFORMAT2)) {
+                    PARAFORMAT2 *p2 = (PARAFORMAT2 *)pf;
+                    if (ls & LIST_START) pf->dwMask |= PFM_NUMBERINGSTART;
+                    if (ls & LIST_STYLE) pf->dwMask |= PFM_NUMBERINGSTYLE;
+                    if (ls & LIST_TAB) pf->dwMask |= PFM_NUMBERINGTAB;
+                    p2->wNumberingStart = (WORD)lf.start;
+                    p2->wNumberingStyle = lf.style;
+                    p2->wNumberingTab = (WORD)lf.tab;
+                }
+            }
             r = pf->dwMask;
         }
         break;
     }
-    case EM_SETPARAFORMAT: {                      /* (the alignment and indents; SPF_SETDEFAULT: the default's) */
+    case EM_SETPARAFORMAT: {                      /* (the alignment, indents, spacing and tabs; SPF_SETDEFAULT: the default's) */
         const PARAFORMAT *pf = (const PARAFORMAT *)lp;
-        DWORD set = 0;
-        LONG v[3], cur[3];
+        const PARAFORMAT2 *p2 = pf && pf->cbSize >= sizeof(PARAFORMAT2) ? (const PARAFORMAT2 *)pf : 0;
+        DWORD set = 0, lset;
+        LONG v[NPARA], cur[NPARA];
         int i;
         r = TRUE;
         if (!pf || pf->cbSize < sizeof(PARAFORMAT) - sizeof(pf->rgxTabs)) break;
+        lset = ((pf->dwMask & PFM_NUMBERING) ? LIST_TYPE : 0)   /* (the list's parts, part 15) */
+             | (p2 && (pf->dwMask & PFM_NUMBERINGSTART) ? LIST_START : 0)
+             | (p2 && (pf->dwMask & PFM_NUMBERINGSTYLE) ? LIST_STYLE : 0)
+             | (p2 && (pf->dwMask & PFM_NUMBERINGTAB) ? LIST_TAB : 0);
         if ((pf->dwMask & PFM_ALIGNMENT) && (pf->wAlignment < PFA_LEFT || pf->wAlignment > PFA_JUSTIFY)) { r = FALSE; break; }
+        if (p2 && (pf->dwMask & PFM_LINESPACING) && p2->bLineSpacingRule > 5) { r = FALSE; break; }
+        if ((pf->dwMask & PFM_NUMBERING) && pf->wNumbering > PFN_UCROMAN) { r = FALSE; break; }
+        if ((pf->dwMask & PFM_TABSTOPS) && (pf->cbSize < sizeof(PARAFORMAT) || pf->cTabCount < 0 || pf->cTabCount > MAX_TAB_STOPS)) {
+            r = FALSE;
+            break;
+        }
         /* (PFM_OFFSETINDENT: dxStartIndent moves the start indent, from
          * that of the first paragraph) */
         para_query_ind(t, selmin(t), selmax(t), cur);
@@ -1262,21 +2016,49 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
         if (pf->dwMask & (PFM_STARTINDENT | PFM_OFFSETINDENT)) set |= 1 << IND_START;
         if (pf->dwMask & PFM_RIGHTINDENT) set |= 1 << IND_RIGHT;
         if (pf->dwMask & PFM_OFFSET) set |= 1 << IND_OFFSET;
+        if (p2) {                                 /* (PARAFORMAT2: the spacing; a rule and its spacing go together) */
+            v[IND_BEFORE] = p2->dySpaceBefore;
+            v[IND_AFTER] = p2->dySpaceAfter;
+            v[IND_RULE] = p2->bLineSpacingRule;
+            v[IND_LINE] = p2->bLineSpacingRule >= 3 ? p2->dyLineSpacing : 0;   /* (single to double take none) */
+            if (pf->dwMask & PFM_SPACEBEFORE) set |= 1 << IND_BEFORE;
+            if (pf->dwMask & PFM_SPACEAFTER) set |= 1 << IND_AFTER;
+            if (pf->dwMask & PFM_LINESPACING) set |= (1 << IND_RULE) | (1 << IND_LINE);
+        } else v[IND_BEFORE] = v[IND_AFTER] = v[IND_RULE] = v[IND_LINE] = 0;
         if (wp & SPF_SETDEFAULT) {                /* (plain text's one paragraph format is the default) */
             if (pf->dwMask & PFM_ALIGNMENT) {
                 t->defalign = pf->wAlignment;
                 if (!RICH(t)) t->lastalign = 0;
             }
-            for (i = 0; i < 3; i++)
+            for (i = 0; i < NPARA; i++)
                 if (set & (1u << i)) {
                     t->defind[i] = v[i];
                     if (!RICH(t)) t->lastind.set &= (BYTE)~(1 << i);
                 }
+            if (pf->dwMask & PFM_TABSTOPS) {
+                tabs_from(&t->deftabs, pf->cTabCount, pf->rgxTabs);
+                if (!RICH(t)) memset(&t->lasttabs, 0, sizeof(t->lasttabs));
+            }
+            if (lset) {
+                list_from(&t->deflist, pf);
+                if (!RICH(t)) memset(&t->lastlist, 0, sizeof(t->lastlist));
+            }
             t->dirty = TRUE;
             redraw(t);
         } else {
             if (pf->dwMask & PFM_ALIGNMENT) r = para_apply(t, selmin(t), selmax(t), pf->wAlignment);
             if (r && set) r = para_apply_ind(t, selmin(t), selmax(t), set, v);
+            if (r && (pf->dwMask & PFM_TABSTOPS)) {
+                TABS ts;
+                tabs_from(&ts, pf->cTabCount, pf->rgxTabs);
+                r = para_apply_tabs(t, selmin(t), selmax(t), &ts);
+            }
+            if (r && lset) {
+                LISTFMT lf;
+                memset(&lf, 0, sizeof(lf));
+                list_from(&lf, pf);
+                r = para_apply_list(t, selmin(t), selmax(t), lset, &lf);
+            }
         }
         if (r && t->focus) update_caret(t);
         break;
@@ -1312,7 +2094,17 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
         if (t->len) { r = 1; break; }             /* (only while empty, as Rich Edit) */
         t->textmode = (DWORD)wp;
         break;
-    case EM_AUTOURLDETECT: case EM_HIDESELECTION:
+    case EM_AUTOURLDETECT:                        /* (links: part 2 of the Rich Edit window) */
+        if (t->urls != (LONG)wp) {
+            t->urls = (LONG)wp;
+            t->dirty = TRUE;
+            redraw(t);
+        }
+        break;
+    case EM_GETAUTOURLDETECT_:
+        r = t->urls;
+        break;
+    case EM_HIDESELECTION:
         break;
     case EM_SETOLECALLBACK: {                     /* (held, as Rich Edit holds it) */
         IRichEditOleCallback_ *cb = (IRichEditOleCallback_ *)lp;
@@ -1343,6 +2135,56 @@ static HRESULT send(TS *t, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
 }
 
 /* ---- drawing ------------------------------------------------------------ */
+/* the leader of tab @i of the line at @start (part 14), in font @key on the
+ * baseline @base, over the gap the tab leaves before its text (x0 + dx[i-1]
+ * to x0 + dx[i]) a little in from both ends: the dots, dashes, line, thick
+ * line or double line its stop asks for (none for the default stops), the
+ * dots and dashes on a grid so they line up from line to line */
+void tab_leader(TS *t, int key, LONG start, LONG i, const int *dx, LONG x0, LONG base,
+                void (*bar)(void *, LONG, LONG, LONG, LONG), void *ctx)
+{
+    TABS ts;
+    LONG h, asc, s, l, r, x, p, m, left = i ? dx[i - 1] : 0;
+    int a, ld;
+    para_tabs(t, start, &ts);
+    if (!ts.n) return;
+    tab_next(t, &ts, line_origin(t, start) + left, &a, &ld);
+    if (ld < 1 || ld > 5) return;
+    fmt_metrics(t, 0, key, &h, &asc);
+    s = (h + 12) / 24;                            /* (a dot's size and a line's thickness, as an underline's) */
+    if (s < 1) s = 1;
+    l = x0 + left + 2 * s;
+    r = x0 + dx[i] - 2 * s;
+    if (r - l < 2 * s) return;
+    switch (ld) {
+    case 1: case 2:                               /* (dots every 4, dashes 4 long every 6) */
+        p = (ld == 1 ? 4 : 6) * s;
+        m = l % p;
+        if (m < 0) m += p;
+        for (x = m ? l + p - m : l; x < r; x += p)
+            bar(ctx, x, base - s, ld == 1 ? (x + s < r ? x + s : r) : (x + 4 * s < r ? x + 4 * s : r), base);
+        break;
+    case 3: bar(ctx, l, base, r, base + s); break;
+    case 4: bar(ctx, l, base, r, base + 2 * s); break;
+    default: bar(ctx, l, base - 2 * s, r, base - s); bar(ctx, l, base, r, base + s); break;
+    }
+}
+
+/* the bar stops of the paragraph holding the line at @start (part 14): a
+ * line down the whole of that line (@y, @h tall) at each, whether or not a
+ * tab is near it; @x0 is where the line's text starts */
+void tab_bars(TS *t, LONG start, LONG x0, LONG y, LONG h, void (*bar)(void *, LONG, LONG, LONG, LONG), void *ctx)
+{
+    TABS ts;
+    LONG k, x;
+    para_tabs(t, start, &ts);
+    for (k = 0; k < ts.n; k++) {
+        if (((ts.pos[k] >> 24) & 0xf) != 4) continue;
+        x = x0 - line_origin(t, start) + TAB_POS(ts.pos[k]) / 15;
+        bar(ctx, x, y, x + 1, y + h);
+    }
+}
+
 typedef struct { HDC dc; COLORREF c; } GDIBAR;
 static void gdi_bar(void *ctx, LONG l, LONG tp, LONG r, LONG b)
 {
@@ -1354,26 +2196,75 @@ static void gdi_bar(void *ctx, LONG l, LONG tp, LONG r, LONG b)
     DeleteObject(br);
 }
 
-/* characters [a, b) of a line (@s as shown, @dx its widths) from x0, each
- * run in its format's font, colour, underline and strikethrough: @fg is
- * the automatic colour, or (@sel, over the selection's highlight) all of
- * them */
-static void draw_runs(TS *t, HDC dc, const WCHAR *s, const int *dx, LONG start, LONG a, LONG b, LONG x0, LONG y,
+/* characters [a, b) of a line (@s as shown, @dx its widths) from x0 on
+ * the baseline @base, each run in its format's font, colour, underline and
+ * strikethrough: @fg is the automatic colour, or (@sel, over the
+ * selection's highlight) all of them */
+/* a link's characters (found, or CFE_LINK in their format): underlined, in
+ * the link colour */
+static BOOL is_link(TS *t, LONG cp, int f) { return (t->nlinks && link_at(t, cp, 0)) || (fmt_effects(t, f) & CFE_LINK_); }
+static COLORREF link_color(TS *t)
+{
+    COLORREF c = syscolor(t, COLOR_HOTLIGHT);
+    return c ? c : RGB(0, 102, 204);
+}
+
+static void draw_runs(TS *t, HDC dc, const WCHAR *s, const int *dx, LONG start, LONG a, LONG b, LONG x0, LONG base,
                       COLORREF fg, BOOL sel)
 {
-    LONG i, j;
+    LONG i, j, k, m;
     for (i = a; i < b; i = j) {
         int f = fmt_at(t, start + i);
+        BOOL lk = is_link(t, start + i, f);
         LONG xa = x0 + (i ? dx[i - 1] : 0), xb;
         GDIBAR g;
-        for (j = i + 1; j < b && fmt_at(t, start + j) == f; j++) ;
+        int key = fmt_key(t, f);
+        LONG fh, fa, rb = base - fmt_lift(t, f);  /* (its own baseline: a superscript's above the line's, part 16, offset text's, part 18) */
+        for (j = i + 1; j < b && fmt_at(t, start + j) == f && is_link(t, start + j, f) == lk; j++) ;
+        if (fmt_effects(t, f) & CFE_HIDDEN) continue;   /* (hidden text: not drawn, part 19) */
         xb = x0 + dx[j - 1];
         g.dc = dc;
-        g.c = (sel || t->mono == 2) ? fg : fmt_color(t, f, fg);
-        SelectObject(dc, fmt_font(t, fmt_key(t, f)));
+        g.c = (sel || t->mono == 2) ? fg : lk ? link_color(t) : fmt_color(t, f, fg);
+        SelectObject(dc, fmt_font(t, key));
         SetTextColor(dc, g.c);
-        ExtTextOutW(dc, xa, y, 0, 0, s + i, (UINT)(j - i), 0);
-        fmt_decorate(t, fmt_effects(t, f), xa, xb, y, gdi_bar, &g);
+        for (k = i; k < j; k = m + 1) {           /* (in pieces between its tabs, each where measure() puts it) */
+            LONG p, q;
+            for (m = k; m < j && shown(t, start + m) != L'\t'; m++) ;
+            for (p = k; p < m; p = q) {           /* (each in its font: small capitals in theirs, part 17) */
+                int ck = char_key(t, start + p);
+                for (q = p + 1; q < m && char_key(t, start + q) == ck; q++) ;
+                INT stackadv[64], *adv = 0;
+                fmt_metrics(t, dc, ck, &fh, &fa);
+                SelectObject(dc, fmt_font(t, ck));
+                if (fmt_gap(t, f) && (adv = q - p > 64 ? alloc((q - p) * sizeof(INT)) : stackadv)) {   /* (spaced: each glyph where measure() puts it, part 18) */
+                    LONG c;
+                    for (c = p; c < q; c++) adv[c - p] = dx[c] - (c ? dx[c - 1] : 0);
+                }
+                ExtTextOutW(dc, x0 + (p ? dx[p - 1] : 0), rb - fa, 0, 0, s + p, (UINT)(q - p), adv);   /* (its top: on its baseline) */
+                if (adv && adv != stackadv) release(adv);
+            }
+            if (m < j) tab_leader(t, key, start, m, dx, x0, base, gdi_bar, &g);
+        }
+        fmt_decorate(t, key, fmt_effects(t, f) | (lk ? CFE_UNDERLINE : 0), xa, xb, rb, gdi_bar, &g);
+    }
+}
+
+/* the highlights behind a line's characters (CHARFORMAT2's crBackColor):
+ * each run's that has one, filled from the line's top @y, @h tall, before
+ * its text is drawn over it (in TxDrawD2D's coverage pass, white) */
+static void draw_backs(TS *t, HDC dc, LONG start, LONG n, const int *dx, LONG x0, LONG y, LONG h)
+{
+    LONG i, j;
+    for (i = 0; i < n; i = j) {
+        int f = fmt_at(t, start + i);
+        COLORREF bk;
+        for (j = i + 1; j < n && fmt_at(t, start + j) == f; j++) ;
+        if (fmt_back(t, f, &bk)) {
+            GDIBAR g;
+            g.dc = dc;
+            g.c = t->mono == 2 ? RGB(255, 255, 255) : bk;
+            gdi_bar(&g, x0 + (i ? dx[i - 1] : 0), y, x0 + dx[j - 1], y + h);
+        }
     }
 }
 
@@ -1407,27 +2298,43 @@ static void draw(TS *t, HDC dc, const RECT *bounds)
     SetBkMode(dc, TRANSPARENT);
     for (i = 0; i < t->nlines; i++) {
         LINE *ln = &t->lines[i];
-        LONG y = rc.top + i * t->lineh - t->scrolly, n = ln->len, k, x0 = rc.left - t->scrollx + ln->shift;
+        LONG y = rc.top + ln->y - t->scrolly, n = ln->len, k, x0 = rc.left - t->scrollx + ln->shift;
         WCHAR stackbuf[256], *s = stackbuf;
         int *dx = 0;
-        if (y + t->lineh <= rc.top || y >= rc.bottom) continue;
+        if (y + ln->h <= rc.top || y >= rc.bottom) continue;
         if (n > 256) s = alloc(n * sizeof(WCHAR));
         if (n && !(dx = alloc(n * sizeof(int)))) { if (s != stackbuf) release(s); continue; }
         for (k = 0; k < n; k++) s[k] = shown(t, ln->start + k) == L'\t' ? L' ' : shown(t, ln->start + k);
         if (n) measure(t, dc, ln->start, n, dx, 0);
-        draw_runs(t, dc, s, dx, ln->start, 0, n, x0, y, fg, FALSE);
+        draw_backs(t, dc, ln->start, n, dx, x0, y, ln->h);
+        if (ln->mark) {                           /* (a list paragraph's marker, part 15: in its room before the text) */
+            WCHAR mk[16];
+            int f, mn = line_marker(t, i, mk, &f), key = fmt_key(t, f);
+            LONG fh, fa;
+            fmt_metrics(t, dc, key, &fh, &fa);
+            SelectObject(dc, fmt_font(t, key));
+            SetTextColor(dc, t->mono == 2 ? fg : fmt_color(t, f, fg));
+            if (mn > 0) ExtTextOutW(dc, x0 - ln->list, y + ln->asc - fa, 0, 0, mk, (UINT)mn, 0);
+        }
+        {                                         /* (bar stops, part 14) */
+            GDIBAR g;
+            g.dc = dc;
+            g.c = fg;
+            tab_bars(t, ln->start, x0, y, ln->h, gdi_bar, &g);
+        }
+        draw_runs(t, dc, s, dx, ln->start, 0, n, x0, y + ln->asc, fg, FALSE);
         /* the selected part again, over its highlight */
         if (showsel && smin < smax && smax > ln->start && smin <= ln->start + n) {
             LONG a = smin > ln->start ? smin - ln->start : 0, b = smax < ln->start + n ? smax - ln->start : n;
             BOOL eol = smax > ln->start + n && i + 1 < t->nlines;   /* (the paragraph mark) */
             LONG xa = x0 + (a ? dx[a - 1] : 0);
-            LONG xb = x0 + (b ? dx[b - 1] : 0) + (eol ? t->lineh / 3 : 0);
+            LONG xb = x0 + (b ? dx[b - 1] : 0) + (eol ? ln->h / 3 : 0);
             RECT sr;
             HBRUSH br = CreateSolidBrush(selbg);
-            SetRect(&sr, xa, y, xb, y + t->lineh);
+            SetRect(&sr, xa, y, xb, y + ln->h);
             FillRect(dc, &sr, br);
             DeleteObject(br);
-            draw_runs(t, dc, s, dx, ln->start, a, b, x0, y, selfg, TRUE);
+            draw_runs(t, dc, s, dx, ln->start, a, b, x0, y + ln->asc, selfg, TRUE);
         }
         release(dx);
         if (s != stackbuf) release(s);
@@ -1474,14 +2381,18 @@ static HRESULT TXAPI ts_draw(ITextServices2 *me, DWORD aspect, LONG lindex, void
     return S_OK;
 }
 
-static HRESULT TXAPI ts_scroll(ITextServices2 *me, LONG *min, LONG *max, LONG *pos, LONG *page, BOOL *enabled)
+/* where the view is on the text, for a host's scroll bars: 0 to the text's
+ * height (width), the view's height (width) a page (part 1 of the Rich
+ * Edit window) */
+static HRESULT TXAPI ts_hscroll(ITextServices2 *me, LONG *min, LONG *max, LONG *pos, LONG *page, BOOL *enabled)
 {
-    (void)me;
-    if (min) *min = 0;
-    if (max) *max = 0;
-    if (pos) *pos = 0;
-    if (page) *page = 0;
-    if (enabled) *enabled = FALSE;
+    get_scroll(FROM_IFACE(me), FALSE, min, max, pos, page, enabled);
+    return S_OK;
+}
+
+static HRESULT TXAPI ts_vscroll(ITextServices2 *me, LONG *min, LONG *max, LONG *pos, LONG *page, BOOL *enabled)
+{
+    get_scroll(FROM_IFACE(me), TRUE, min, max, pos, page, enabled);
     return S_OK;
 }
 
@@ -1489,7 +2400,13 @@ static HRESULT TXAPI ts_setcursor(ITextServices2 *me, DWORD aspect, LONG lindex,
                                   HDC hdc, HDC target, LPCRECT client, INT x, INT y)
 {
     TS *t = FROM_IFACE(me);
-    (void)aspect; (void)lindex; (void)info; (void)td; (void)hdc; (void)target; (void)client; (void)x; (void)y;
+    CHARRANGE cr;
+    (void)aspect; (void)lindex; (void)info; (void)td; (void)hdc; (void)target; (void)client;
+    if (link_hit(t, WM_SETCURSOR, 0, MAKELPARAM((WORD)x, (WORD)y), &cr) == S_FALSE) return S_OK;   /* (the host set its own) */
+    if (cr.cpMax > cr.cpMin) {
+        if (t->host) HOST(t)->TxSetCursor(t->host, LoadCursorW(0, IDC_HAND), FALSE);   /* (over a link: the hand) */
+        return S_OK;
+    }
     if (t->host) HOST(t)->TxSetCursor(t->host, LoadCursorW(0, IDC_IBEAM), TRUE);
     return S_OK;
 }
@@ -1546,7 +2463,7 @@ static HRESULT TXAPI ts_baseline(ITextServices2 *me, LONG *pos)
     TS *t = FROM_IFACE(me);
     if (!pos) return E_INVALIDARG;
     ensure_layout(t);
-    *pos = t->ascent;
+    *pos = t->nlines ? t->lines[0].asc : t->ascent;
     return S_OK;
 }
 
@@ -1564,8 +2481,8 @@ static HRESULT natural(TS *t, HDC hdc, DWORD mode, LONG *width, LONG *height, LO
     put_dc(t, hdc, host);
     for (i = 0; i < t->nlines; i++) if (t->lines[i].width + t->lines[i].pad > maxw) maxw = t->lines[i].width + t->lines[i].pad;
     *width = maxw + 1;                            /* (room for the caret) */
-    *height = t->nlines * t->lineh;
-    if (ascent) *ascent = t->ascent;
+    *height = t->nlines ? t->texth : t->lineh;
+    if (ascent) *ascent = t->nlines ? t->lines[0].asc : t->ascent;
     t->dirty = TRUE;                              /* (the next draw lays out for its own width) */
     return S_OK;
 }
@@ -1624,7 +2541,7 @@ static HRESULT TXAPI ts_cached(ITextServices2 *me, DWORD *width, DWORD *height)
     ensure_layout(t);
     for (i = 0; i < t->nlines; i++) if (t->lines[i].width + t->lines[i].pad > maxw) maxw = t->lines[i].width + t->lines[i].pad;
     if (width) *width = (DWORD)maxw;
-    if (height) *height = (DWORD)(t->nlines * t->lineh);
+    if (height) *height = (DWORD)(t->nlines ? t->texth : t->lineh);
     return S_OK;
 }
 
@@ -1737,7 +2654,7 @@ static HRESULT TXAPI ts_drawd2d(ITextServices2 *me, ID2D1RenderTarget_ *rt, LPCR
 
 static const ITextServices2Vtbl ts_vtbl = {
     ts_qi, ts_addref, ts_release,
-    ts_send, ts_draw, ts_scroll, ts_scroll, ts_setcursor, ts_hit,
+    ts_send, ts_draw, ts_hscroll, ts_vscroll, ts_setcursor, ts_hit,
     ts_activate, ts_deactivate, ts_uiactivate, ts_uideactivate,
     ts_gettext, ts_settext, ts_targetx, ts_baseline, ts_natural, ts_droptarget,
     ts_bits, ts_cached, ts_natural2, ts_drawd2d,
@@ -1773,6 +2690,7 @@ static ULONG STDMETHODCALLTYPE in_release(IUnknown *me)
         fmt_free_fonts(t);
         if (t->memdc) DeleteDC(t->memdc);
         release(t->lines);
+        release(t->links);
         release(t->text);
         release(t->fmt);
         release(t);

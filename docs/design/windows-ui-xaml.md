@@ -896,6 +896,155 @@ vendors.
      left indent being the lines' after the first) and
      `ITextParagraphFormat` (`FirstLineIndent`, `LeftIndent`,
      `RightIndent`, `SetIndents`) reach them.
+     Font sizes and faces per character (part 9) are two more properties
+     of a character's format (`RUNFMT.size` in twips, `RUNFMT.face`).
+     Each distinct face, size, bold and italic in use is a font key
+     (`TS.fkeys`, key 0 the default's; `fmt_key`), with its GDI font or
+     the host's DirectWrite face (asked of `IProvideFontInfo` by the
+     key's face name) and its height and ascent (`fmt_metrics`).  Layout
+     gives each line a top, height and baseline (`LINE.y`, `h`, `asc`)
+     from its characters' and its mark's keys, every run is drawn on the
+     line's baseline, and the caret (recreated when its line's height
+     changes), hits, scrolling, `EM_POSFROMCHAR`, TOM's `GetPoint` and
+     the natural size use the line tops.  `EM_SETCHARFORMAT`
+     (`CFM_SIZE`, `CFM_FACE`), TOM's `ITextFont` (`Set/GetSize`,
+     `Set/GetName`) and `ITextCharacterFormat` (`Size`, `Name`) reach
+     them.
+     Paragraph spacing (part 10) is four more of a paragraph's values
+     kept with its indents (`INDENTS.v`, `IND_BEFORE`, `IND_AFTER`,
+     `IND_RULE`, `IND_LINE`: `PARAFORMAT2`'s space before and after in
+     twips, and its line spacing rule and spacing, the rule and spacing
+     set together).  Layout spaces the lines as it goes: a line's pitch
+     by the rule (`line_pitch`), what it gains over its height above
+     its text, the space before above a paragraph's first line and the
+     space after below its last (`LINE.lead`, `LINE.trail`), and the
+     whole height in `TS.texth` for the natural size; hits count a
+     line's own space as its, and scrolling shows the space above a
+     line as far as the line still fits.  `EM_SETPARAFORMAT`/
+     `EM_GETPARAFORMAT` with a `PARAFORMAT2` (`PFM_SPACEBEFORE`,
+     `PFM_SPACEAFTER`, `PFM_LINESPACING`), the host's `PARAFORMAT2`
+     from `TxGetParaFormat`, TOM's `ITextPara` (`Get/SetSpaceBefore`,
+     `Get/SetSpaceAfter` in points, `GetLineSpacing`,
+     `GetLineSpacingRule`, `SetLineSpacing`, `tomLineSpacePercent` as a
+     multiple) and `ITextParagraphFormat` (`SpaceBefore`, `SpaceAfter`,
+     `LineSpacing`, `LineSpacingRule`, `SetLineSpacing`) reach them.
+     A character's highlight (part 11) is one more property of a
+     format (`RUNFMT.back`, `CFM_BACKCOLOR` in `FMT_MASK`, automatic
+     with `CFE_AUTOBACKCOLOR`), read only from a `CHARFORMAT2` (a
+     `CHARFORMAT` has no `crBackColor`, so `CF_MASK` leaves it out).
+     `fmt_back` gives a format's, or the default's; drawing fills each
+     run that has one the line's whole height before its text goes
+     over it, in `TxDraw`, in `TxDrawD2D`'s two GDI passes (white in
+     the coverage pass) and in the DirectWrite path.
+     `EM_SETCHARFORMAT`/`EM_GETCHARFORMAT` (with `SCF_DEFAULT` for
+     plain text), TOM's `ITextFont` (`Get/SetBackColor`, `tomAutoColor`
+     for none) and `ITextCharacterFormat.BackgroundColor` (transparent
+     for none) reach it.
+     A paragraph's tab stops (part 12) are kept as its indents are
+     (`RUNFMT.tabs` on its mark, `TS.lasttabs` for the final
+     paragraph and plain text, `TS.deftabs` from the host's
+     `TxGetParaFormat` or `SPF_SETDEFAULT`): `PARAFORMAT`'s `rgxTabs`,
+     in order, positions in twips in the low 24 bits and the
+     alignment and leader above them kept as given.  `measure()`
+     widens each tab to the paragraph's next stop past it, counted
+     from the text's left edge (so the line's indent counts), and
+     past the last stop to the next multiple of the document's
+     `DefaultTabStop` (half an inch); what follows moves with it, so
+     carets, hits and both drawing paths agree (GDI draws a run in
+     pieces between its tabs).  A wrapped line with tabs is measured
+     again from its own start.  Since part 13 a centred, right or
+     decimal stop places the text up to the next tab or the paragraph's
+     end so that it is centred on the stop, ends at it, or has its
+     first `.` there (none: ends at it), never left of where the tab
+     starts; `measure()` reads past the piece it was asked for to the
+     end of that text, so a line measured in pieces still agrees.  Since
+     part 14 a stop's leader (dots, dashes, a line, a thick or a double
+     line) is drawn in the gap its tab leaves, a little in from both
+     ends, dots and dashes on a grid so they line up from line to line,
+     and a bar stop takes no tab (`tab_next()` passes over it) but is a
+     line down every line of its paragraph; `tab_leader()` and
+     `tab_bars()` draw them through the same bar callback as underlines,
+     in `TxDraw`, `TxDrawD2D`'s GDI passes and the DirectWrite path.
+     `EM_SETPARAFORMAT`/`EM_GETPARAFORMAT` (`PFM_TABSTOPS`,
+     undefined over paragraphs that differ, at most `MAX_TAB_STOPS`),
+     TOM's `ITextPara` (`AddTab`, `DeleteTab`, `ClearAllTabs`,
+     `GetTab` by index or `tomTabHere`/`Next`/`Back`, `GetTabCount`),
+     `ITextDocument.SetDefaultTabStop` and `ITextParagraphFormat`
+     (`AddTab`, `DeleteTab`, `ClearAllTabs`, `GetTab`, `TabCount`)
+     reach them.
+     A paragraph's list (part 15) is kept the same way (`RUNFMT.list`,
+     `TS.lastlist`, `TS.deflist`): `PARAFORMAT`'s `wNumbering` (bullet,
+     arabic, letters, roman numerals) and `PARAFORMAT2`'s
+     `wNumberingStart`, `wNumberingStyle` (`1)`, `(1)`, `1.`, `1`,
+     `PFNS_NONUMBER`, `PFNS_NEWNUMBER`) and `wNumberingTab`, each set on
+     its own as the masks name it.  `layout()` numbers the paragraphs in
+     order: a list paragraph takes the number after the one before when
+     that is a list of the same type and it does not start a new number,
+     else its start; one with no number shows none and keeps the number
+     before it.  Its lines leave room before their text for the marker:
+     the marker's width and a space, and at least its `wNumberingTab`
+     (with none, a quarter of an inch), kept in `LINE.list` and added to
+     the indents, and so to `line_origin()`, from which tab stops count
+     (while a paragraph is laid out, `TS.leadp` and `leadx` give its
+     room).  Its first line keeps the number in `LINE.mark`, and
+     `line_marker()` gives the text `TxDraw`, `TxDrawD2D`'s GDI passes
+     and the DirectWrite path draw in that room in the paragraph's first
+     character's font and colour.  `EM_SETPARAFORMAT`/`EM_GETPARAFORMAT`
+     (`PFM_NUMBERING`, `PFM_NUMBERINGSTART`, `PFM_NUMBERINGSTYLE`,
+     `PFM_NUMBERINGTAB`), TOM's `ITextPara` (`Get/SetListType` with the
+     style 256 times over as `tomListPeriod` and the rest,
+     `Get/SetListStart`, `Get/SetListTab`) and `ITextParagraphFormat`
+     (`ListType` as a `MarkerType`, `ListStyle` as a `MarkerStyle`,
+     `ListStart`, `ListTab`) reach it; a list's alignment and level, the
+     minus style and Unicode sequences are not kept.
+     Superscript and subscript (part 16) are effects as bold is
+     (`CFE_SUPERSCRIPT`, `CFE_SUBSCRIPT`, under `CFM_SUBSCRIPT`; turning
+     one on turns the other off).  `fmt_key()` gives such text a font key
+     of its own (`FONTKEY.script`) at two thirds its size, and
+     `fmt_rise()` how far its baseline is from the line's: a
+     superscript's half its ascent above, so its top is about the text's
+     beside it, a subscript's a third of its ascent below.
+     `line_metrics()` counts the raised top and the lowered bottom in the
+     line's ascent and descent, and `TxDraw`, `TxDrawD2D`'s GDI passes and
+     the DirectWrite path draw the run, its underline and strikethrough
+     on its own baseline.  `ITextFont`'s `Get/SetSuperscript` and
+     `Get/SetSubscript` and `ITextCharacterFormat`'s `Superscript` and
+     `Subscript` reach them.
+     All caps and small caps (part 17) are effects too (`CFE_ALLCAPS`,
+     `CFE_SMALLCAPS`): the text keeps its case, and `shown()` gives a
+     lowercase letter of either as its capital, so `measure()`, the
+     caret, `TxDraw` and the DirectWrite path all see the capital.
+     `char_key()` gives a small caps lowercase letter a font key four
+     fifths its format's size (`TS.smallof`, each format's), and the
+     runs are measured and drawn in pieces of one key, on the format's
+     baseline, its underline and strikethrough over the whole run; all
+     caps wins where both are set.  Ctrl+Shift+A turns all caps on and
+     off in rich text, `ITextFont`'s `Get/SetAllCaps` and
+     `Get/SetSmallCaps` and `ITextCharacterFormat`'s `AllCaps` and
+     `SmallCaps` reach them (hidden text came in part 19).
+     Raised or lowered text and character spacing (part 18) are kept per
+     format as values, not effects: `RUNFMT.offset` (`yOffset`, under
+     `CFM_OFFSET`) and `RUNFMT.spacing` (a `CHARFORMAT2`'s `sSpacing`,
+     under `CFM_SPACING`, which a plain `CHARFORMAT`'s mask leaves out),
+     both in twips.  `fmt_lift()` is a format's baseline above the line's,
+     its superscript rise and its offset together, so `line_metrics()`,
+     `TxDraw`, `TxDrawD2D`'s GDI passes and the DirectWrite path place
+     offset text as they place a superscript.  `fmt_gap()` is the room
+     added after each of the format's characters: `measure()` adds it to
+     every character's advance (never past the character's own width the
+     other way), and the GDI passes hand `ExtTextOutW` those advances, so
+     the caret, clicks, line breaks and drawing all see it.
+     `ITextFont`'s `Get/SetPosition` and `Get/SetSpacing` and
+     `ITextCharacterFormat`'s `Position` and `Spacing` reach them, in
+     points; kerning is not done.
+     Hidden text (part 19) is an effect (`CFE_HIDDEN`): `hidden()` says
+     whether a rich text's character is, `measure()` gives it no width
+     and `TxDraw`, `TxDrawD2D`'s GDI passes and the DirectWrite path skip
+     its runs.  The left and right arrows step over it and leave the caret
+     before it (so typing takes the shown text's format), Delete removes
+     the next character shown, and `EM_GETTEXTEX`'s `GT_NOHIDDENTEXT`
+     leaves it out; `ITextFont`'s `Get/SetHidden` and
+     `ITextCharacterFormat`'s `Hidden` reach it.
 5. **32.5 WinUI 2.** The `controls` tree as `Microsoft.UI.Xaml.dll` 2.x on
    top of the system XAML, with its `.pri` resources.
    - *First part, the framework under its Windows names.*  WinUI 2 (the

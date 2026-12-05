@@ -11,7 +11,7 @@
  * the same bits (TextGetOptions, TextSetOptions, SelectionType).
  *
  * What is here: the document's text (GetText, SetText; FormatRtf reads and
- * writes plain text), its selection and ranges (GetRange,
+ * writes RTF, rtf.c), its selection and ranges (GetRange,
  * GetRangeFromPoint), undo and redo, the clipboard queries, the caret type,
  * tab stop and undo limit; a range's text, character, positions, units
  * (Move, MoveStart, MoveEnd, Expand, StartOf, EndOf, GetIndex, SetIndex,
@@ -69,6 +69,7 @@ static BSTR to_bstr(HSTRING h)
     const WCHAR *s = (h && strings()) ? p_buffer(h, &n) : L"";
     return SysAllocStringLen(s, n);
 }
+BSTR hstring_bstr(HSTRING h) { return to_bstr(h); }
 
 /* a BSTR as an HSTRING, freeing the BSTR; (UseLf: paragraph marks as \n) */
 static HRESULT bstr_out(BSTR b, BOOL lf, HSTRING *out)
@@ -289,6 +290,25 @@ static HRESULT STDMETHODCALLTYPE wd_GetRangeFromPoint(void *me, WPOINT point, IN
     if (FAILED(hr = tomdoc(me)->lpVtbl->RangeFromPoint2(tomdoc(me), (LONG)point.X, (LONG)point.Y, options, &r))) return hr;
     return wrap(r, FALSE, result);
 }
+/* (part 21) a range's text as RTF, for GetText with FormatRtf */
+static HRESULT rtf_text(ITextRange2 *r, HSTRING *value)
+{
+    TS *t = tom_range_ts(r);
+    LONG a = 0, b = 0, n = 0, i;
+    char *s;
+    WCHAR *w;
+    HRESULT hr;
+    if (!t) return (HRESULT)0x800401ffL;          /* (CO_E_RELEASED: a range whose document is gone) */
+    r->lpVtbl->GetStart(r, &a);
+    r->lpVtbl->GetEnd(r, &b);
+    if (!(s = rtf_write(t, a, b, &n))) return E_OUTOFMEMORY;
+    if (!(w = alloc((n + 1) * sizeof(WCHAR)))) { release(s); return E_OUTOFMEMORY; }
+    for (i = 0; i < n; i++) w[i] = (BYTE)s[i];
+    hr = make_hstring(w, (UINT32)n, value);
+    release(w);
+    release(s);
+    return hr;
+}
 static HRESULT STDMETHODCALLTYPE wd_GetText(void *me, INT32 options, HSTRING *value)
 {
     ITextRange2 *r = 0;
@@ -300,6 +320,7 @@ static HRESULT STDMETHODCALLTYPE wd_GetText(void *me, INT32 options, HSTRING *va
     if (FAILED(hr = tomdoc(me)->lpVtbl->Range2(tomdoc(me), 0, 0, &r))) return hr;
     r->lpVtbl->GetStoryLength(r, &n);
     r->lpVtbl->SetEnd(r, n);
+    if (options & OPT_RTF) { hr = rtf_text(r, value); r->lpVtbl->Release(r); return hr; }
     hr = r->lpVtbl->GetText2(r, options & ~(OPT_USELF | OPT_RTF), &b);
     r->lpVtbl->Release(r);
     return FAILED(hr) ? hr : bstr_out(b, (options & OPT_USELF) != 0, value);
@@ -327,7 +348,8 @@ static HRESULT STDMETHODCALLTYPE wd_SetText(void *me, INT32 options, HSTRING val
     r->lpVtbl->GetStoryLength(r, &n);
     r->lpVtbl->SetEnd(r, n);
     if (!(b = to_bstr(value))) { r->lpVtbl->Release(r); return E_OUTOFMEMORY; }
-    hr = r->lpVtbl->SetText2(r, options & ~OPT_RTF, b);
+    if (options & OPT_RTF) hr = tom_set_rtf(r, b, (LONG)SysStringLen(b));   /* (part 20: the RTF read) */
+    else hr = r->lpVtbl->SetText2(r, options, b);
     SysFreeString(b);
     r->lpVtbl->Release(r);
     return hr;
@@ -578,6 +600,7 @@ static HRESULT STDMETHODCALLTYPE wr_GetText(void *me, INT32 options, HSTRING *va
     HRESULT hr;
     if (!value) return E_POINTER;
     *value = 0;
+    if (options & OPT_RTF) return rtf_text(TR(me), value);
     if (FAILED(hr = TR(me)->lpVtbl->GetText2(TR(me), options & ~(OPT_USELF | OPT_RTF), &b))) return hr;
     return bstr_out(b, (options & OPT_USELF) != 0, value);
 }
@@ -654,7 +677,8 @@ static HRESULT STDMETHODCALLTYPE wr_SetText(void *me, INT32 options, HSTRING val
     BSTR b = to_bstr(value);
     HRESULT hr;
     if (!b) return E_OUTOFMEMORY;
-    hr = TR(me)->lpVtbl->SetText2(TR(me), options & ~OPT_RTF, b);
+    if (options & OPT_RTF) hr = tom_set_rtf(TR(me), b, (LONG)SysStringLen(b));
+    else hr = TR(me)->lpVtbl->SetText2(TR(me), options, b);
     SysFreeString(b);
     return hr;
 }

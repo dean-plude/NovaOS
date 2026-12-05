@@ -249,10 +249,10 @@ static HRESULT point_of(TS *t, LONG cp, LONG type, LONG *x, LONG *y)
         LONG x2 = rc.left + x_of(t, cp + 1) - t->scrollx;
         pt.x = h == TA_RIGHT_ ? x2 : (pt.x + x2) / 2;
     }
-    top = rc.top + l * t->lineh - t->scrolly;
+    top = rc.top + t->lines[l].y - t->scrolly;
     switch (type & TA_BASELINE_) {
-    case TA_BOTTOM_: pt.y = top + t->lineh; break;
-    case TA_BASELINE_: pt.y = top + t->ascent; break;
+    case TA_BOTTOM_: pt.y = top + t->lines[l].h; break;
+    case TA_BASELINE_: pt.y = top + t->lines[l].asc; break;
     default: pt.y = top; break;
     }
     {
@@ -389,6 +389,29 @@ static HRESULT STDMETHODCALLTYPE r_settext2(ITextRange2 *me, LONG flags, BSTR s)
 }
 
 static HRESULT STDMETHODCALLTYPE r_settext(ITextRange2 *me, BSTR s) { return r_settext2(me, 0, s); }
+
+/* (part 20: Microsoft.UI.Text's SetText with FormatRtf) the range's text
+ * from the RTF @s, the range then covering what it put in */
+HRESULT tom_set_rtf(ITextRange2 *me, const WCHAR *s, LONG n)
+{
+    RANGE *r;
+    TS *t;
+    LONG a, b, k;
+    if (!me || me->lpVtbl != &range_vtbl) return E_INVALIDARG;
+    r = R(me);
+    LIVE(r);
+    t = r->t;
+    if (READONLY(t)) return E_ACCESSDENIED;
+    get(r, &a, &b);
+    if (b > t->len) b = t->len;
+    if (a > b) a = b;
+    k = rtf_replace(t, a, b, s, n);
+    if (k < 0) k = 0;
+    if (r->sel) { t->anchor = a; t->active = a + k; }
+    else { r->start = a; r->end = a + k; }
+    changed(t);
+    return S_OK;
+}
 
 static HRESULT STDMETHODCALLTYPE r_getchar2(ITextRange2 *me, LONG *ch, LONG offset)
 {
@@ -1239,8 +1262,13 @@ static HRESULT STDMETHODCALLTYPE d_gettab(ITextDocument2 *me, float *v) { if (!v
 
 static HRESULT STDMETHODCALLTYPE d_settab(ITextDocument2 *me, float v)
 {
+    TS *t = DOC(me);
     if (v <= 0) return E_INVALIDARG;
-    DOC(me)->tabstop = v;
+    if (v != t->tabstop) {                        /* (the default stops past a paragraph's own: part 12) */
+        t->tabstop = v;
+        t->dirty = TRUE;
+        redraw(t);
+    }
     return S_OK;
 }
 

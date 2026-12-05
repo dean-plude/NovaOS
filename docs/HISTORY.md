@@ -13396,8 +13396,9 @@ Inno Setup installer, run silently) and opens it on its Login dialog
 `dlltest` (core self-tests, 64- and 32-bit) checks the ordinals, an image
 list written to a stream and read back, and the desktop folder listing
 `C:\Windows`.  Still open: WinSCP's site tree and file panels list their
-items but draw none of them, its port number box is blank, and no
-transfer is checked yet.
+items but draw none of them, its port number box is blank (the controls
+paint into VCL's memory DC since [December](2026-12-03-wmpaint-dc.md)),
+and no transfer is checked yet.
 
 ## ACPI: processor throttling, GPE blocks and interrupts behind bridges
 
@@ -17922,6 +17923,671 @@ Microsoft's sources (microsoft-ui-xaml, MIT), with no NovaOS change.
   base class's `MeasureOverride`, which answers "not implemented", and
   the app ends on the unhandled error.  That is the next part.  The page
   does not draw yet.
+
+## XAML text font sizes and faces
+
+Ninth part of XAML text input, item 1 of 0.2.3 "Nebula"
+([plan](releases/0.2.3.md)), after paragraph indents
+([eighth part](2026-11-20-xaml-paragraph-indents.md)).  Characters in a
+XAML `RichEditBox` can have a size and a typeface of their own
+(`CharacterFormat.Size` and `Name` on its `Document`, or Rich Edit's own
+messages), and each line is as tall as its tallest text.
+
+- **Sizes and faces per character** (`userland/textserv/runs.c`): a
+  character's format now also keeps a size in twips and a face name,
+  each either its own or the default's.  Each distinct face, size, bold
+  and italic in use is a font key with its GDI font or the host's
+  DirectWrite face (`dwtext.c`, asked of XAML's `IProvideFontInfo` by
+  the key's face name) and its height and ascent; key 0 stays the
+  default's.  Plain text keeps one format, so a `TextBox`'s selection
+  size is the whole text's.
+- **Lines of different heights** (`textserv.c`): layout gives each line
+  a top, a height and a baseline from the tallest ascent and deepest
+  descent of its characters and its paragraph mark, and every run of a
+  line is drawn on that one baseline (GDI and Direct2D).  The caret is
+  as tall as its line, and mouse hits, scrolling, `EM_POSFROMCHAR`,
+  TOM's `GetPoint`, `TxGetNaturalSize` and the baseline follow the
+  line tops instead of one line height.
+- **Every way in**: `EM_SETCHARFORMAT` and `EM_GETCHARFORMAT`
+  (`CFM_SIZE`, `CFM_FACE`, undefined over text that differs), the Text
+  Object Model's `ITextFont` (`SetSize` in points, `SetName`, `GetSize`
+  and `GetName` `tomUndefined` or empty over mixed text, duplicates and
+  `IsEqual` carry them), and `Microsoft.UI.Text.ITextCharacterFormat`
+  (`Size`, `Name`).
+
+`textservtest` sets 18 points on the first of two lines and finds the
+second line's top, the natural size and the caret follow the taller
+line, the bigger text drawn bigger, a mouse hit below the first line's
+height land on the second, typing take the size before it, undo, a face
+set and read back and undefined over mixed text, `ITextFont`'s
+`SetSize`, `GetSize`, `SetName` and `GetName` live over a range,
+`ITextCharacterFormat`'s `Size` and `Name`, and plain text sized by a
+selection.  Left for later parts: WinUI's text command bar flyout
+(`TextCommandBarFlyout`, on `CommandBarFlyout` and `CommandBar`),
+paragraph spacing and line spacing (now simple with per-line heights),
+tabs and lists, RTF, links and the touch keyboard's input scope.
+
+## Links in rich text
+
+Second part of the Rich Edit window, after
+[drawing it with the text services](2026-12-03-rich-edit-window.md).
+Installers' licence pages, chat and log windows and help panes show web
+addresses as links the user can click, either because the program turned
+on automatic URL detection or because its RTF has a `HYPERLINK` field.
+
+- **Automatic URL detection** (`EM_AUTOURLDETECT`, `EM_GETAUTOURLDETECT`):
+  text that starts a word with `http://`, `https://`, `ftp://`, `mailto:`,
+  `file:`, `news:`, `telnet:` or `www.` is a link up to the next space; a
+  trailing full stop, comma, colon, semicolon, quote, `!` or `?` is left
+  out, and so is a closing bracket the link did not open.  The links are
+  found again whenever the text is laid out.
+- **`HYPERLINK` fields**: the RTF reader keeps a field instruction's first
+  word, and a `HYPERLINK` field's result is read with `CFE_LINK`, which
+  `EM_SETCHARFORMAT` and `EM_GETCHARFORMAT` now carry too.
+- **How a link looks and acts**: underlined in the link colour (the
+  system's hot-track colour), the hand cursor over it, and `EN_LINK`
+  (`ENLINK`: the mouse message and the link's character range) to the host
+  for the mouse's messages and `WM_SETCURSOR` over it when the event mask
+  has `ENM_LINK`.  A parent that answers nonzero keeps the message from the
+  text, as Windows' Rich Edit does, so a click opens the link without
+  moving the caret.
+
+`setuptest` (core self-tests, 64- and 32-bit) finds a URL typed in a Rich
+Edit window, its full stop left out, gets `EN_LINK` for a click on it and
+none for a click beside it, checks that the parent's answer kept the click
+from the text, reads a `HYPERLINK` field as a link, and finds the link
+colour in what the window drew.  Opening a link is the program's: it calls
+`ShellExecute` on the text in `EN_LINK`'s range.
+
+[Protected text](2026-12-03-rich-edit-protected.md) came next.
+
+## Protected text in Rich Edit
+
+Third part of the Rich Edit window, after
+[links](2026-12-03-rich-edit-links.md).  Programs mark parts of a rich
+text box that the user should not change: the prompt in a console-like
+log window, the fixed parts of a form letter or a template.  Delphi's
+`TRichEdit` does it with `SelAttributes.Protected` and its
+`OnProtectChange` event, which refuses the change unless the program
+allows it.
+
+- **`CFE_PROTECTED`** is a character effect like the others:
+  `EM_SETCHARFORMAT` and `EM_GETCHARFORMAT` carry it, the Text Object
+  Model's `ITextFont::GetProtected` and `SetProtected` read and set it, and
+  RTF's `\protect` is read and written.
+- **`EN_PROTECTED`**: when the event mask has `ENM_PROTECTED`, one of the
+  user's edits (typing, Backspace and Delete, cut, paste, clear, and
+  `EM_REPLACESEL`) that would change protected text, or type inside it, is
+  first sent to the host as `EN_PROTECTED` (`ENPROTECTED`: the message and
+  the range it would change).  A nonzero answer keeps the edit from
+  happening; zero lets it go ahead.  The program's own `WM_SETTEXT`,
+  `EM_STREAMIN` and Text Object Model edits are not asked about, as in
+  Windows' Rich Edit.
+
+`setuptest` (core self-tests, 64- and 32-bit) reads `\protect` text,
+finds `CFE_PROTECTED` on it, gets `EN_PROTECTED` for a key typed inside
+it and for `EM_REPLACESEL` over it with the range and message, and checks
+that the parent's nonzero answer refuses both, that typing beside it asks
+nothing, and that an answer of zero lets the change through.
+
+[Tables' rows](2026-12-03-rich-edit-table-rows.md) came next.
+
+## Tables in RTF line up
+
+Fourth part of the Rich Edit window, after
+[protected text](2026-12-03-rich-edit-protected.md).  Licence agreements
+and readme files written in Word often have a table: a list of
+components and their licences, or of files and versions.  The RTF reader
+made each cell a tab and each row a paragraph, so a table's columns
+wandered with the default tab stops.
+
+- **A row's tab stops**: the reader keeps the row's cell edges (`\cellx`)
+  and the room inside them (`\trgaph`) from `\trowd`, and the paragraph a
+  row makes (`\row`) gets a tab stop where each cell after the first
+  starts, so every row's cells start in the same place.
+- **No tab after the last cell**: the tab the last `\cell` made before
+  `\row` is dropped, so the row's text ends with its last cell.
+- **Nested tables** (`\nestcell`, `\nestrow`) read as cells and rows too.
+
+This is not yet Rich Edit's own table: there are no borders, and a cell
+wider than its column pushes the rest of the row along.  `setuptest`
+(core self-tests, 64- and 32-bit) reads a two-row table and checks the
+first row's text and the second row's tab stops.
+
+## The Rich Edit window drawn by the text services
+
+Compatibility work for programs that show rich text in a window:
+installers' licence pages (Inno Setup, NSIS), WordPad-like editors, chat
+and log windows, and .NET's and Delphi's rich text boxes, which are
+`msftedit.dll`'s `RICHEDIT50W` and `riched20.dll`'s `RichEdit20W` and
+`RichEdit20A`.  Until now those classes were the edit control with RTF
+turned into plain text on the way in: one font, no bold, no colours, no
+lists or tab stops.  The text services behind XAML's text boxes
+([RTF read](2026-12-03-xaml-rtf-read.md), [written](2026-12-03-xaml-rtf-write.md))
+already hold all of that, so the window is now a text host over them, as
+Windows' is.
+
+- **The window** (`userland/riched20/riched20.c`, built again as
+  `msftedit.dll`): an `ITextHost2` over `CreateTextServices`.  It gives the
+  text services the window's client area, caret, capture, focus, timers
+  and device context, draws them in `WM_PAINT` (into the DC that comes in
+  `wParam` when there is one, as VCL's double buffering hands it), and
+  passes their notifications on: `EN_CHANGE`, `EN_UPDATE`, `EN_MAXTEXT`,
+  `EN_VSCROLL` and the focus codes as `WM_COMMAND`, `EN_SELCHANGE`,
+  `EN_MSGFILTER` and `EN_REQUESTRESIZE` as `WM_NOTIFY`.  `WM_SETFONT`'s
+  font is the default character format; the style gives the property bits
+  (multiline, read-only, password, word wrap unless it scrolls sideways,
+  `ES_NOHIDESEL`, `ES_SAVESEL`); `EM_SETBKGNDCOLOR`, `EM_SETMARGINS`,
+  `EM_GETLINE` and, in a `RichEdit20A` window, ANSI text ranges are the
+  window's own.
+- **Scroll bars**: the window's bars show where the text services' view
+  is, and show only while the text needs them, unless the style has
+  `ES_DISABLENOSCROLL`.
+- **Scrolling in the text services** (`userland/textserv/textserv.c`):
+  `WM_VSCROLL` and `WM_HSCROLL`, the mouse wheel (the system's lines per
+  notch), Page Up and Page Down, `EM_LINESCROLL`, `EM_SCROLL`,
+  `EM_SCROLLCARET`, `EM_GETFIRSTVISIBLELINE`, `EM_GETSCROLLPOS` and
+  `EM_SETSCROLLPOS`, with `EN_VSCROLL` and `EN_HSCROLL` under
+  `ENM_SCROLL`; and `TxGetVScroll` and `TxGetHScroll` for a host's bars.
+- **Find** in the text services: `EM_FINDTEXT`, `EM_FINDTEXTEX` and their
+  `W` forms, forwards and backwards, matching case or not, whole words.
+
+`setuptest` (core self-tests, 64- and 32-bit) keeps its checks of RTF in
+and out of the three classes, and adds a Rich Edit window in a visible
+parent: the font `WM_SETFONT` gave it, its scroll bar shown for sixty
+lines and hidden for one, `EM_SETSCROLLPOS` and `WM_VSCROLL` moving the
+view and the bar with it, its text drawn into `WM_PAINT`'s DC, typing,
+`EN_CHANGE` and `EN_SELCHANGE` reaching the parent, and `EM_SETREADONLY`.
+Printing (`EM_FORMATRANGE`), zoom and embedded objects are not in yet;
+links came [next](2026-12-03-rich-edit-links.md).
+
+## Controls paint into the DC that comes with WM_PAINT
+
+Compatibility work for Delphi and C++Builder programs.  WinSCP's Login
+dialog listed its sites, and its panels their files, but drew none of
+them, and its port number box stayed blank
+([WinSCP](2026-10-14-winscp.md)).  A VCL window that is double buffered
+calls `BeginPaint` itself, sends its control `WM_PAINT` with a memory DC
+in `wParam`, and copies that DC to the screen.  Windows' own controls
+paint into such a DC; NovaOS's called `BeginPaint` again, found nothing
+left to paint, and the memory DC VCL copied out stayed empty.
+
+- **user32's controls** (edit, button, static, list box, combo box,
+  scroll bar) paint into the DC in `wParam` when there is one, as they
+  already did for `WM_PRINTCLIENT`, and call `BeginPaint` only when there
+  is none.
+- **comctl32's controls** do the same: tree view, list view, header,
+  rebar, toolbar, progress bar, status bar, tab control, up-down,
+  trackbar, link, the extended combo box and the task dialog's icon.
+
+`painttest` (core self-tests, 64- and 32-bit) hands each of these controls
+a memory DC in `WM_PAINT` and finds what it drew there, its text too, and
+checks that `WM_PAINT` with no DC still paints and validates the window.
+The nightly corpus's WinSCP run will show whether this was all its Login
+dialog lacked; its reference screenshot is from before.
+
+## XAML all caps and small caps
+
+Seventeenth part of XAML text input, item 1 of 0.2.3 "Nebula"
+([plan](releases/0.2.3.md)), after superscript and subscript
+([sixteenth part](2026-12-03-xaml-superscript.md)).  A `RichEditBox`'s
+characters can now be shown in all caps or small caps, the way a heading
+or a name in a letter often is, while the text itself keeps its case.
+
+- **Kept per character** (`userland/textserv/runs.c`), as bold is:
+  `CHARFORMAT`'s `CFE_ALLCAPS` and `CFE_SMALLCAPS` under `CFM_ALLCAPS`
+  and `CFM_SMALLCAPS`, undefined in `EM_GETCHARFORMAT` over text that
+  differs, with undo and typing taking them as any other format.
+- **Shown as capitals**: a lowercase letter of either is measured and
+  drawn as its capital (`shown()`), so the caret, clicks and line
+  breaks follow it; copying gives the text as typed.  Small caps draw
+  it four fifths the size, on the same baseline (`char_key()`, a font
+  key of its own), in `TxDraw`, `TxDrawD2D`'s GDI passes and its
+  DirectWrite path.  All caps wins where both are set.
+- **Ctrl+Shift+A** turns all caps on and off over the selection, as Rich
+  Edit's does, in rich text.
+- **Reached from TOM and WinRT** (`tomfmt.c`, `winrtfmt.c`):
+  `ITextFont`'s `Get/SetAllCaps` and `Get/SetSmallCaps` (with
+  `tomToggle`), and `ITextCharacterFormat`'s `AllCaps` and `SmallCaps`.
+
+`textservtest` finds `EM_GETCHARFORMAT` giving them back, a lowercase x
+in all caps as wide as an X and drawn as one by pixels while `WM_GETTEXT`
+still gives the x, a small capital narrower and shorter than the X on
+the same baseline, a capital in small caps left full size, all caps
+winning, undo, Ctrl+Shift+A on and off, and the TOM and Windows Runtime
+properties.  Raised or lowered text came in the
+[eighteenth part](2026-12-03-xaml-position-spacing.md); left for later
+parts: hidden text, WinUI's text command bar flyout, RTF, links and the
+touch keyboard's input scope.
+
+## XAML hidden text
+
+Nineteenth part of XAML text input, item 1 of 0.2.3 "Nebula"
+([plan](releases/0.2.3.md)), after raised or lowered text and character
+spacing ([eighteenth part](2026-12-03-xaml-position-spacing.md)).  A
+`RichEditBox`'s characters can now be hidden: kept in the text, but
+neither shown nor reached by the caret, the way a note to oneself or an
+answer key sometimes is.
+
+- **Kept per character** (`userland/textserv/runs.c`), as bold is:
+  `CHARFORMAT`'s `CFE_HIDDEN` under `CFM_HIDDEN`, undefined in
+  `EM_GETCHARFORMAT` over text that differs, with undo taking it as any
+  other format.
+- **Not shown** (`hidden()`): hidden characters are measured as nothing,
+  so the text after them closes up, and are not drawn in `TxDraw`,
+  `TxDrawD2D`'s GDI passes or its DirectWrite path.
+- **The caret goes past it.** The left and right arrows step over hidden
+  text and stop before it, so typing there takes the shown text's format;
+  Delete there removes the next character shown and leaves the hidden
+  text.
+- **Kept in the text**: `WM_GETTEXT` and copying still give it;
+  `EM_GETTEXTEX`'s `GT_NOHIDDENTEXT` leaves it out.
+- **Reached from TOM and WinRT** (`tomfmt.c`, `winrtfmt.c`): `ITextFont`'s
+  `Get/SetHidden` (with `tomToggle`) and `ITextCharacterFormat`'s
+  `Hidden`, which was a stub.
+
+`textservtest` finds `EM_GETCHARFORMAT` giving it back, the text after
+hidden text placed straight after what comes before and nothing drawn
+past it by pixels, `WM_GETTEXT` keeping it and `GT_NOHIDDENTEXT` leaving
+it out, the arrows stepping over it, Delete and typing beside it, undo,
+the TOM and Windows Runtime properties, and plain text showing it all.
+Reading RTF came in the
+[twentieth part](2026-12-03-xaml-rtf-read.md); left for later parts:
+kerning, protected text, WinUI's text command bar flyout, links and the
+touch keyboard's input scope.
+
+## XAML bulleted and numbered lists
+
+Fifteenth part of XAML text input, item 1 of 0.2.3 "Nebula"
+([plan](releases/0.2.3.md)), after tab leaders and bar stops
+([fourteenth part](2026-12-03-xaml-tab-leaders.md)).  A `RichEditBox`
+paragraph can now be in a bulleted or numbered list, its marker drawn
+before its text.
+
+- **Kept per paragraph** (`userland/textserv/runs.c`), as its tab stops
+  are: `PARAFORMAT`'s `wNumbering` (a bullet, arabic numbers, letters or
+  roman numerals) and `PARAFORMAT2`'s start, style (`1)`, `(1)`, `1.`,
+  `1`, no number, a new number) and tab, each set on its own, with the
+  host's default and `SPF_SETDEFAULT` for plain text.  Enter keeps the
+  list on both sides, and undo takes it back.
+- **Numbered in turn** (`userland/textserv/textserv.c`): a list
+  paragraph goes on from the one before when that is the same kind of
+  list, unless it starts a new number; one with no number shows none
+  and the next goes on from it.
+- **Laid out and drawn**: each line of a list paragraph leaves room for
+  the marker (the marker and a space, at least its `wNumberingTab`, or a
+  quarter of an inch), tab stops counting from after it, and the first
+  line's marker is drawn there by `TxDraw`, `TxDrawD2D`'s GDI passes and
+  its DirectWrite path.
+- **Reached from TOM and WinRT** (`tomfmt.c`, `winrtfmt.c`):
+  `ITextPara`'s `Get/SetListType` (the style as `tomListPeriod` and the
+  rest), `ListStart` and `ListTab`, and `ITextParagraphFormat`'s
+  `ListType`, `ListStyle`, `ListStart` and `ListTab`.
+
+`textservtest` finds each paragraph's text after its marker's room,
+`EM_GETPARAFORMAT` giving the list back, the numbers I), II), III) drawn
+in turn by pixels, a new number starting again and the next going on
+from it, a paragraph with no number showing none, undo, the start,
+bullets, Enter keeping the list, the TOM and Windows Runtime properties,
+and plain text's default list.  Left for later parts: WinUI's text
+command bar flyout, RTF, links and the touch keyboard's input scope
+(superscript and subscript came in the [sixteenth part](2026-12-03-xaml-superscript.md)).
+
+## XAML text paragraph spacing
+
+Tenth part of XAML text input, item 1 of 0.2.3 "Nebula"
+([plan](releases/0.2.3.md)), after font sizes and faces
+([ninth part](2026-11-21-xaml-text-font-sizes.md)).  Paragraphs in a
+XAML `RichEditBox` can have space before and after them and their own
+line spacing (`ParagraphFormat.SpaceBefore`, `SpaceAfter` and
+`SetLineSpacing` on its `Document`, or Rich Edit's own messages), and a
+`TextBox` takes them from its host's default paragraph format.
+
+- **Kept with the indents** (`userland/textserv/runs.c`): a paragraph's
+  format now holds seven values, its indents and its space before, space
+  after, line spacing rule and line spacing, each either its own or the
+  default's, on its paragraph mark as before.  The rule and its spacing
+  are set together, as `PARAFORMAT2`'s are.
+- **Spaced lines** (`textserv.c`): layout gives each line a pitch by its
+  paragraph's rule (single, one and a half, double, at least and exactly
+  so many points, a multiple of lines) and puts what the line gains
+  above its text, the space before above a paragraph's first line and
+  the space after below its last.  Mouse hits count a line's own space
+  as its, scrolling shows the space above a line when the line still
+  fits, and `TxGetNaturalSize` is the spaced height.
+- **Every way in**: `EM_SETPARAFORMAT` and `EM_GETPARAFORMAT` with a
+  `PARAFORMAT2` (`PFM_SPACEBEFORE`, `PFM_SPACEAFTER`, `PFM_LINESPACING`,
+  undefined over paragraphs that differ), the host's `PARAFORMAT2` from
+  `TxGetParaFormat` (XAML's `TextBoxView` answers one), the Text Object
+  Model's `ITextPara` (`Get/SetSpaceBefore` and `Get/SetSpaceAfter` in
+  points, `GetLineSpacing`, `GetLineSpacingRule`, `SetLineSpacing` with
+  `tomLineSpacePercent` as a multiple; duplicates and `IsEqual` carry
+  them), and `Microsoft.UI.Text.ITextParagraphFormat` (`SpaceBefore`,
+  `SpaceAfter`, `LineSpacing`, `LineSpacingRule`, `SetLineSpacing`).
+
+`textservtest` spaces after one paragraph and before the next and finds
+the next one's top and the natural size follow, undefined over both,
+undo, double, multiple, exactly and at-least line spacing placing the
+lines, a rule past 5 refused, a space before drawn by pixels with the
+caret following, `ITextPara`'s setters and getters with a duplicate's,
+`ITextParagraphFormat.SetLineSpacing` and `SpaceAfter`, and plain text
+spaced by the host's `PARAFORMAT2`.  Left for later parts: WinUI's text
+command bar flyout (`TextCommandBarFlyout`, on `CommandBarFlyout` and
+`CommandBar`), tabs and lists, RTF, links and the touch keyboard's input
+scope.
+
+## XAML raised or lowered text and character spacing
+
+Eighteenth part of XAML text input, item 1 of 0.2.3 "Nebula"
+([plan](releases/0.2.3.md)), after all caps and small caps
+([seventeenth part](2026-12-03-xaml-caps.md)).  A `RichEditBox`'s
+characters can now be raised or lowered off the baseline by any number
+of points, and spread apart or drawn closer, the way a logo, a heading or
+a chemical formula sometimes wants.
+
+- **Kept per character** (`userland/textserv/runs.c`) as values, the way
+  size is: `CHARFORMAT`'s `yOffset` under `CFM_OFFSET`, and a
+  `CHARFORMAT2`'s `sSpacing` under `CFM_SPACING` (a plain `CHARFORMAT`
+  has no room for it, so its mask leaves it out), both in twips,
+  undefined in `EM_GETCHARFORMAT` over text that differs, with undo and
+  typing taking them as any other format.
+- **Raised or lowered** (`fmt_lift()`): offset text has a baseline of its
+  own, as a superscript does, with the line made taller to hold it, in
+  `TxDraw`, `TxDrawD2D`'s GDI passes and its DirectWrite path.
+- **Spaced** (`fmt_gap()`): each character's advance grows by the
+  spacing, or shrinks by a negative one (never past the character's own
+  width), so the caret, clicks and line breaks follow it, and the GDI
+  passes draw with those advances.
+- **Reached from TOM and WinRT** (`tomfmt.c`, `winrtfmt.c`), in points:
+  `ITextFont`'s `Get/SetPosition` and `Get/SetSpacing`, and
+  `ITextCharacterFormat`'s `Position` and `Spacing`, which were stubs.
+
+`textservtest` finds `EM_GETCHARFORMAT` giving them back, text 3 points
+up drawn 4 pixels higher by pixels and 3 points down 4 pixels lower,
+undo, 7.5 points of spacing placing the next character 10 pixels on with
+the gap blank and that character drawn at its place, a negative spacing,
+a `CHARFORMAT`'s `CFM_SPACING` left alone, and the TOM and Windows
+Runtime properties.  Hidden text came in the
+[nineteenth part](2026-12-03-xaml-hidden.md); left for later parts:
+kerning, WinUI's text command bar flyout, RTF, links and the touch
+keyboard's input scope.
+
+## XAML rich text read from RTF
+
+Twentieth part of XAML text input, item 1 of 0.2.3 "Nebula"
+([plan](releases/0.2.3.md)), after hidden text
+([nineteenth part](2026-12-03-xaml-hidden.md)).  A `RichEditBox` can now
+be given Rich Text Format, the way programs load a saved document, paste
+from WordPad or fill a box with formatted text: the text comes in with its
+fonts, sizes, colours, paragraph formats, tab stops and lists.
+
+- **An RTF reader** (`userland/textserv/rtf.c`): groups with their own
+  character and paragraph formats, the font table (each font's code page
+  from its `\fcharset`) and colour table, `\ansicpg` and `\'hh` bytes
+  through `MultiByteToWideChar`, `\u` with `\uc`'s fallback skipped,
+  special characters (`\tab`, `\emdash`, quotes, `\~` and the like),
+  `\bin`, and unknown `\*` destinations, pictures, objects, headers,
+  footers, footnotes, fields' instructions and style sheets left out.
+- **Character formats**: `\b`, `\i`, `\ul` and its kinds, `\strike`,
+  `\v`, `\caps`, `\scaps`, `\super`, `\sub`, `\up`, `\dn`, `\expndtw`,
+  `\fs`, `\f`, `\cf`, `\highlight`/`\cb`/`\chcbpat` and `\plain`.
+- **Paragraph formats**: `\ql`/`\qr`/`\qc`/`\qj`, `\li`, `\fi`, `\ri`,
+  `\sb`, `\sa`, `\sl` with `\slmult`, tab stops (`\tx`, `\tb`, centred,
+  right and decimal, with leaders), and `\pn` lists (bullets, numbers,
+  letters and Roman numerals, their start and their text after);
+  `\pard` gives back the default, and the formats after the last `\par`
+  go to the final paragraph.
+- **How it comes in**: `EM_STREAMIN` with `SF_RTF` (and `SF_TEXT`,
+  `SF_UNICODE`, `SF_USECODEPAGE`, `SFF_SELECTION`), the callback asked
+  for pieces until it gives none and its error kept in `dwError`;
+  `WM_SETTEXT` and `EM_SETTEXTEX` given text that starts `{\rtf`; and a
+  Windows Runtime document's or range's `SetText` with
+  `TextSetOptions.FormatRtf`.  The whole text replaced clears undo and
+  puts the caret at the start; a selection replaced is one undo step.
+  Plain text boxes take RTF's text without its formats.
+
+`textservtest` streams a WordPad-like document seven bytes at a time and
+finds its text (an accented character from its code page, a `\u`
+character, escaped braces, a tab, a skipped picture), the faces, sizes,
+bold, italic, underline, colours, highlight, superscript, strikethrough
+and hidden text where they were, a centred and indented paragraph with
+its spacing, tab stops, a numbered list starting at 3, and the final
+paragraph's format; a selection replaced and undone, `SF_TEXT` keeping
+RTF as text, `SF_UNICODE`, a callback's error, `WM_SETTEXT`,
+`EM_SETTEXTEX` with a code page and a selection, `FormatRtf`, and plain
+text.  Writing RTF came in the
+[twenty-first part](2026-12-03-xaml-rtf-write.md); left for later parts:
+`\ls` lists, tables, kerning, protected text, links and the touch
+keyboard's input scope.
+
+## XAML rich text written as RTF
+
+Twenty-first part of XAML text input, item 1 of 0.2.3 "Nebula"
+([plan](releases/0.2.3.md)), after reading RTF
+([twentieth part](2026-12-03-xaml-rtf-read.md)).  A `RichEditBox` now
+gives its text back as Rich Text Format too, the way a program saves a
+document or hands formatted text on, so what it read comes out again with
+its formats.
+
+- **An RTF writer** (`rtf_write()` in `userland/textserv/rtf.c`): a font
+  table of the faces the text uses (the default's first, `\deff0`), a
+  colour table of its colours and highlights, each run's character format
+  in full after `\plain` (face, size, bold, italic, underline,
+  strikethrough, hidden, all and small caps, superscript and subscript,
+  colour, highlight, raised or lowered, spacing), and each paragraph's
+  format after `\pard` (alignment, indents, spacing before and after, line
+  spacing, tab stops with their alignment and leaders, `\pn` lists).
+  Characters past ASCII are `\uN` with `?` after them; braces and
+  backslashes are escaped.  A paragraph mark's own format, which holds its
+  paragraph's, starts no new run.
+- **How it goes out**: `EM_STREAMOUT` with `SF_RTF`, or `SF_TEXT` (each
+  paragraph mark as CR LF, in the ANSI code page, `SF_USECODEPAGE`'s or
+  as UTF-16 with `SF_UNICODE`), all the text or `SFF_SELECTION`'s, handed
+  to the callback in pieces until all is taken, a callback's error kept in
+  `dwError`; and a Windows Runtime document's or range's `GetText` with
+  `TextGetOptions.FormatRtf`.
+
+`textservtest` writes the WordPad-like document of the twentieth part
+five bytes at a time and finds its font and colour tables, formats,
+paragraphs, tab stops and list in the RTF, reads it back to the same text
+and formats and writes the same RTF again; it writes the selection,
+`SF_TEXT` with CR LF, `SF_UNICODE`, a callback's error, `GetText` with
+`FormatRtf` and a plain text box's text.  Left for later parts: `\ls`
+lists, tables, kerning, protected text, links and the touch keyboard's
+input scope.
+
+## XAML superscript and subscript
+
+Sixteenth part of XAML text input, item 1 of 0.2.3 "Nebula"
+([plan](releases/0.2.3.md)), after bulleted and numbered lists
+([fifteenth part](2026-12-03-xaml-lists.md)).  A `RichEditBox`'s
+characters can now be superscript or subscript, as in x² or H₂O.
+
+- **Kept per character** (`userland/textserv/runs.c`), as bold is:
+  `CHARFORMAT`'s `CFE_SUPERSCRIPT` and `CFE_SUBSCRIPT` under
+  `CFM_SUPERSCRIPT` (`CFM_SUBSCRIPT`), one turning the other off,
+  undefined in `EM_GETCHARFORMAT` over text that differs, with undo and
+  typing taking it as any other format.
+- **Sized and placed**: such text is drawn in a font two thirds its size
+  (its own font key), a superscript's baseline half its ascent above the
+  line's so its top is about the text's beside it, a subscript's a third
+  of its ascent below; a line makes room for both (`fmt_rise()`), and
+  `TxDraw`, `TxDrawD2D`'s GDI passes and its DirectWrite path draw it
+  there with its underline and strikethrough.
+- **Reached from TOM and WinRT** (`tomfmt.c`, `winrtfmt.c`):
+  `ITextFont`'s `Get/SetSuperscript` and `Get/SetSubscript` (with
+  `tomToggle`), and `ITextCharacterFormat`'s `Superscript` and
+  `Subscript`.
+
+`textservtest` finds `EM_GETCHARFORMAT` giving it back and undefined
+over text that differs, a superscript narrower than the text beside it
+and drawn above the baseline by pixels, a subscript below it and turning
+superscript off, undo, typing after it taking it, and the TOM and Windows
+Runtime properties.  Left for later parts: `CharacterFormat.Position`
+(`yOffset`), WinUI's text command bar flyout, RTF, links and the touch
+keyboard's input scope (all caps and small caps came in the
+[seventeenth part](2026-12-03-xaml-caps.md)).
+
+## XAML tab alignment
+
+Thirteenth part of XAML text input, item 1 of 0.2.3 "Nebula"
+([plan](releases/0.2.3.md)), after tab stops
+([twelfth part](2026-12-03-xaml-tab-stops.md)).  A `RichEditBox`
+paragraph's centred, right and decimal tab stops now place the text
+after them as Word and WordPad do, where before every stop laid out as a
+left one.
+
+- **Placed** (`userland/textserv/textserv.c`): the text from a tab to
+  the next tab or the paragraph's end is centred on a centred stop, ends
+  at a right one, and has its first `.` at a decimal one (ending there
+  when it has none); it never starts left of where the tab does.  The
+  caret, clicks, word wrap and both drawing paths follow, and a line
+  measured in pieces agrees with one measured whole.
+- **Kept as before**: a bar stop lays out as a left one, and a stop's
+  leader is kept and read back but not drawn.
+
+`textservtest` finds text ending at a right stop, a number's decimal
+point at a decimal stop, a word centred on a centred stop, the right
+stop's text drawn there by pixels, and `EM_GETPARAFORMAT` keeping the
+alignments.  Left for later parts: WinUI's text command bar flyout,
+lists, RTF, links and the touch keyboard's input scope (bars and leaders
+came in the [fourteenth part](2026-12-03-xaml-tab-leaders.md)).
+
+## XAML tab leaders and bar stops
+
+Fourteenth part of XAML text input, item 1 of 0.2.3 "Nebula"
+([plan](releases/0.2.3.md)), after centred, right and decimal stops
+([thirteenth part](2026-12-03-xaml-tab-alignment.md)).  A `RichEditBox`
+paragraph's tab leaders and bar stops are now drawn, where before they
+were kept and read back but not shown.
+
+- **Leaders** (`userland/textserv/textserv.c`): a stop's dots, dashes,
+  line, thick line or double line fill the gap its tab leaves before the
+  text, a little in from both ends, the dots and dashes on a grid so
+  they line up from one line to the next, in the text's colour and
+  sized like its underline (`ITextPara.AddTab`'s `tomDots` and the
+  rest, or `PARAFORMAT`'s leader bits).
+- **Bar stops**: no tab goes to one any more; it is a line down every
+  line of its paragraph at its position, as Word and WordPad draw it.
+- **Everywhere text is drawn**: `TxDraw`, `TxDrawD2D`'s GDI passes and
+  its DirectWrite path, and over a selection's highlight.
+
+`textservtest` finds nothing drawn in a tab's gap without a leader, dots
+across it with a dotted one, an unbroken line with a line leader,
+`EM_GETPARAFORMAT` keeping the leader, and a tab passing a bar stop for
+the next with the bar's line drawn there.  Left for later parts:
+WinUI's text command bar flyout, RTF, links and the touch keyboard's
+input scope (lists came in the [fifteenth part](2026-12-03-xaml-lists.md)).
+
+## XAML tab stops
+
+Twelfth part of XAML text input, item 1 of 0.2.3 "Nebula"
+([plan](releases/0.2.3.md)), after highlighted text
+([eleventh part](2026-12-03-xaml-text-highlight.md)).  A tab in a XAML
+text box now goes to a tab stop instead of being as wide as a space:
+every half inch by default, or at a `RichEditBox` paragraph's own stops
+(`ParagraphFormat.AddTab` on its `Document`, or Rich Edit's own
+`PARAFORMAT` messages), with `Document.DefaultTabStop` setting the
+interval past them.
+
+- **Kept per paragraph** (`userland/textserv/runs.c`): a paragraph's
+  stops sit on its mark with its alignment and indents, so Enter keeps
+  them on both sides and undo and redo carry them; a paragraph without
+  its own takes the default's, the host's or `SPF_SETDEFAULT`'s.
+- **Laid out** (`textserv.c`): each tab is widened to the next stop
+  past it, counted from the text's left edge so an indent counts, and
+  what follows moves with it; the caret, clicks, word wrap and both
+  drawing paths use the same widths.  Every stop lays out as a left
+  one for now; a centred, right, decimal or bar stop's alignment and a
+  leader are kept and read back but not drawn.
+- **Every way in**: `EM_SETPARAFORMAT` and `EM_GETPARAFORMAT` with
+  `PFM_TABSTOPS` (undefined over paragraphs that differ), the Text
+  Object Model's `ITextPara` (`AddTab`, `DeleteTab`, `ClearAllTabs`,
+  `GetTab`, `GetTabCount`; duplicates and `IsEqual` carry them) and
+  `ITextDocument.SetDefaultTabStop`, and
+  `Microsoft.UI.Text.ITextParagraphFormat` (`AddTab`, `DeleteTab`,
+  `ClearAllTabs`, `GetTab`, `TabCount`).
+
+`textservtest` finds tabs at the default stops and at a paragraph's
+own, drawn there by pixels, past the last stop at the next half inch,
+from the left edge in an indented paragraph, undefined over paragraphs
+that differ, kept by Enter, undone, too many refused, `ITextPara`'s
+`AddTab`, `GetTab(tomTabNext)`, `DeleteTab` and `ClearAllTabs`, a
+smaller `DefaultTabStop`, `ITextParagraphFormat`'s tabs, and plain
+text's from `SPF_SETDEFAULT`.  Left for later parts: centred, right
+and decimal stops and leaders drawn, WinUI's text command bar flyout,
+lists, RTF, links and the touch keyboard's input scope (the alignments
+came in the [thirteenth part](2026-12-03-xaml-tab-alignment.md)).
+
+## XAML text highlight
+
+Eleventh part of XAML text input, item 1 of 0.2.3 "Nebula"
+([plan](releases/0.2.3.md)), after paragraph spacing
+([tenth part](2026-12-03-xaml-paragraph-spacing.md)).  Characters in a
+XAML `RichEditBox` can be highlighted: a colour drawn behind them
+(`CharacterFormat.BackgroundColor` on its `Document`, or Rich Edit's own
+`CHARFORMAT2` messages), and a `TextBox`'s default character format can
+carry one too.
+
+- **One more property of a format** (`userland/textserv/runs.c`): a
+  character's format can set a highlight or none (`CFM_BACKCOLOR`,
+  `CFE_AUTOBACKCOLOR`), as it sets its colour; text typed after
+  highlighted text is highlighted, and undo and redo carry it.  Only a
+  `CHARFORMAT2` has one, so a plain `CHARFORMAT`'s flag is not read.
+- **Drawn behind the text** (`textserv.c`, `dwtext.c`): each run with a
+  highlight is filled the line's height before its text is drawn over
+  it, in `TxDraw`, in `TxDrawD2D`'s passes and in the DirectWrite path
+  XAML's text boxes use.  The selection's own highlight still goes over
+  it.
+- **Every way in**: `EM_SETCHARFORMAT` and `EM_GETCHARFORMAT` with a
+  `CHARFORMAT2` (undefined over text that differs, the default's with
+  `SCF_DEFAULT`), the Text Object Model's `ITextFont`
+  (`Get/SetBackColor`, `tomAutoColor` for none; duplicates and `IsEqual`
+  carry it) and `Microsoft.UI.Text.ITextCharacterFormat`
+  (`BackgroundColor`, transparent for none).
+
+`textservtest` highlights a word and finds it drawn on yellow the line's
+height with its text over it, read back, undefined over plain and
+highlighted text, a `CHARFORMAT`'s flag left alone, undo and redo,
+typing taking it, `ITextFont`'s `SetBackColor` and `GetBackColor`,
+`ITextCharacterFormat.BackgroundColor` set and cleared, plain text
+highlighted by `SCF_DEFAULT`, and `TxDrawD2D` drawing it on a
+transparent background.  Left for later parts: WinUI's text command bar
+flyout, tabs and lists, RTF, links and the touch keyboard's input scope.
+
+## ASLR: programs, DLLs, memory and stacks at random addresses
+
+Every program and DLL used to load at the address its file asks for, so
+anyone attacking a program knew where its code and kernel32's were.  Now
+an image marked DYNAMIC_BASE (all of NovaOS's own, and most programs')
+gets a base of its own, as on Windows.
+
+- The base is chosen the first time the image is loaded in a boot and
+  kept for the rest of the boot (while the file stays the same: one
+  rewritten, or a new file in a deleted one's place, gets a base of its
+  own), the same in every process: a DLL is
+  relocated once and its pages are shared through the image cache as
+  before, and kernel32 is where another process expects it.
+- DLLs are packed downward from a random start: in a 64-bit process
+  somewhere in the 16 GiB below `0x7FF000000000`, in a 32-bit one in the
+  16 MiB below `0x78000000`.  A 64-bit program marked HIGH_ENTROPY_VA
+  goes anywhere in 60 GiB from `0x7FD000000000`, below the DLLs; other
+  programs go up to 16 MiB above their preferred base.
+- An image that is not DYNAMIC_BASE, or has no relocations, still loads
+  where it asks.  Where a chosen base is taken in a process, the image
+  goes to the lowest free place, as before.
+- The header in memory now gives the base an image was loaded at, as on
+  Windows (code that relocates itself, packers among it, reads it there).
+- A program marked DYNAMIC_BASE also gets its own memory and first stack
+  at random places: space it asks for anywhere is found from a random
+  start (up to 16 MiB up, or 1 TiB for a 64-bit HIGH_ENTROPY_VA program)
+  before the bottom, and its first thread's stack ends up to 16 MiB (or
+  4 GiB) lower.  An address a program asks for by name is unaffected.
+
+`aslrtest` (core self-tests, 64- and 32-bit) checks the program, kernel32
+and ntdll against their files and that a second process finds them at the
+same addresses while its memory and stack start elsewhere.  `sectest`
+now asks for its own base instead of assuming it.
 
 <!-- END generated:history -->
 

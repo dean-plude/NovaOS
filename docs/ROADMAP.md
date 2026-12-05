@@ -1291,7 +1291,29 @@ as `Windows.UI.Xaml.dll`, then WinUI 2 and app packages.  See
   `RichEditBox` per paragraph from Ctrl+L, E, R and J and from its
   `Document`'s `ParagraphFormat`; and indents (the first line's, the
   others' and the right's, so hanging indents too) from
-  `ParagraphFormat.SetIndents`.
+  `ParagraphFormat.SetIndents`.  Since 11-21 a `RichEditBox`'s characters
+  can have their own font size and face (`CharacterFormat.Size` and
+  `Name`), each line as tall as its tallest text.  Since 12-03
+  paragraphs have space before and after them and line spacing (single,
+  one and a half, double, at least, exactly, multiple) from
+  `ParagraphFormat`'s `SpaceBefore`, `SpaceAfter` and `SetLineSpacing`,
+  and characters can be highlighted (`CharacterFormat.BackgroundColor`);
+  and paragraphs have tab stops (`ParagraphFormat.AddTab`), tabs going to
+  them and every half inch past them (`Document.DefaultTabStop`), with
+  text centred on, ending at or lined up by its decimal point on a
+  centred, right or decimal stop, leaders (dots, dashes, lines) drawn in
+  a tab's gap and a line down the paragraph at a bar stop, and bulleted
+  and numbered lists (`ParagraphFormat.ListType`, `ListStyle`,
+  `ListStart`, `ListTab`), each paragraph's marker drawn before its text,
+  and superscript and subscript characters (`CharacterFormat.Superscript`,
+  `Subscript`), two thirds the size, drawn above and below the baseline,
+  and all caps and small caps (`CharacterFormat.AllCaps`, `SmallCaps`),
+  lowercase letters shown as capitals, small ones four fifths the size,
+  and raised or lowered text and character spacing
+  (`CharacterFormat.Position`, `Spacing`), drawn off the baseline and
+  with room after each character, and hidden text
+  (`CharacterFormat.Hidden`), kept but neither shown nor reached by the
+  caret.
 - [x] **32.5 WinUI 2.** `Microsoft.UI.Xaml.dll` 2.x on the system XAML.
   First part done: the framework under its `Windows.UI.Xaml` names,
   which WinUI 2 and UWP apps are compiled against.  `tools/winrt/winfaces.py`

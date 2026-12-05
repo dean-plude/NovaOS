@@ -61,6 +61,7 @@
 typedef struct {
     UINT64 peb, ldr_info, params, stubs, teb_area;
     UINT64 stack_top, alloc_min, alloc_max, dll_min, dll_max;
+    UINT64 alloc_start;    /* ASLR: where a search for free space anywhere starts (0: alloc_min) */
     int max_threads;
 } UmLayout;
 

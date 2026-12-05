@@ -668,8 +668,8 @@ static bool wddm_attach(void)
     g_wddm.drv = drv;
     publish_surface();
     drv->present(drv->ctx, g_wddm.shadow, c.w, 0, 0, c.w, c.h);
-    kprintf("[DISPLAY] %s (a Windows display driver) drives %s: %dx%d, %d mode(s)\n", drv->name,
-            d.name ? d.name : "the boot display", c.w, c.h, d.nmodes);
+    kprintf("[DISPLAY] %s (a Windows %sdriver) drives %s: %dx%d, %d mode(s)\n", drv->name,
+            drv->display_only ? "display-only " : "display ", d.name ? d.name : "the boot display", c.w, c.h, d.nmodes);
     return true;
 }
 

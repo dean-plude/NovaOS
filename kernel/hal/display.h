@@ -180,6 +180,7 @@ bool DisplayPoll(UINT32 *removed);
 typedef struct {
     const char *name;                     /* the driver's service ("WddmDod") */
     void       *ctx;
+    bool        display_only;
     bool (*set_mode)(void *ctx, int w, int h);
     bool (*present)(void *ctx, const UINT32 *px, int stride, int x, int y, int w, int h);
 } DisplayWddm;

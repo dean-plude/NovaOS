@@ -118,7 +118,7 @@ shows before NovaOS starts:
 - **by itself after a failed start.** The loader increments
   `\EFI\NOVA\starts.cnt` at each installed boot. The kernel clears it
   once the sign-in screen or desktop responds and boot-time PCI driver
-  starts have returned. After the first failure
+  starts and any queued display takeover have returned. After the first failure
   the menu offers normal startup and Safe mode, with Safe mode selected.
   After two consecutive failures it selects Startup repair. The user
   has 30 seconds to change the selection.

@@ -621,6 +621,11 @@ void DisplayWddmOffer(const DisplayWddm *drv, const DisplayMode *modes, int n, D
     __atomic_store_n(&g_wddm.offer, drv, __ATOMIC_RELEASE);
 }
 
+bool DisplayWddmPending(void)
+{
+    return __atomic_load_n(&g_wddm.offer, __ATOMIC_ACQUIRE) != NULL;
+}
+
 static bool wddm_attach(void)
 {
     const DisplayWddm *drv = __atomic_exchange_n(&g_wddm.offer, NULL, __ATOMIC_ACQ_REL);

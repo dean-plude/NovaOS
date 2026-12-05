@@ -185,6 +185,8 @@ typedef struct {
     bool (*present)(void *ctx, const UINT32 *px, int stride, int x, int y, int w, int h);
 } DisplayWddm;
 
+/* A native miniport is waiting for its initial mode set on the desktop thread. */
+bool DisplayWddmPending(void);
 void DisplayWddmOffer(const DisplayWddm *drv, const DisplayMode *modes, int n, DisplayMode cur);
 void DisplayWddmWithdraw(const DisplayWddm *drv, DisplayMode left);
 bool DisplayPostInfo(UINT64 *phys, int *w, int *h, int *pitch_bytes);

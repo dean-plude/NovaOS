@@ -19213,6 +19213,24 @@ ended itself.
 
 - `gatetest` checks that both say `__fastfail` is there.
 
+## Window buttons in Windows' icon fonts
+
+Programs that draw their own title bar, such as Firefox, WinUI and XAML
+apps, and Windows Terminal, draw its minimize, maximize, restore and close
+buttons as characters of Microsoft's icon fonts, Segoe MDL2 Assets and
+Segoe Fluent Icons.  NovaOS had neither, so the buttons came out as empty
+boxes.  It now ships **Nova Icons** (`C:\Windows\Fonts\novaicons.ttf`), a
+small icon font of its own that `tools/make_icon_font.py` draws from
+geometry at build time.  It has the window buttons and a few of the
+simplest icons (arrows, chevrons, add, remove, cancel, check mark, the
+menu and "more" buttons) at the same code points.  DirectWrite and GDI
+answer for both Segoe names with it.
+
+- `dwtest` checks that both names are installed and that the four window
+  buttons come out of one font as glyphs that draw.
+- `tests/tools/test_icon_font.py` reads the font file back: its checksums,
+  tables, family name, character map and outlines.
+
 ## SMAP now stops the kernel touching a program's memory
 
 Since SMAP was turned on, a kernel access to a program's memory outside

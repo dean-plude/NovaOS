@@ -29,6 +29,13 @@ wddmtest.sys = 1,,
 
 [WddmTest_Install.NT]
 CopyFiles = WddmTest_Files
+AddReg = WddmTest_UserMode
+
+[WddmTest_UserMode]
+; Metadata fixtures. The test only queries the names.
+HKR,,UserModeDriverName,0x00010000,fixture9.dll,"fixture,10.dll"
+HKR,,UserModeDriverName,0x00010008,fixture9.dll,fixture11.dll
+HKR,,UserModeDriverNameWoW,0x00010000,wow9.dll,"wow,10.dll",wow11.dll
 
 [WddmTest_Files]
 wddmtest.sys

@@ -786,6 +786,18 @@ static int wddm(void)
     check(adapter != 0, "a render-only adapter that is not software (the driver's)");
     if (!adapter) { printf("kmttest wddm: %d passed, %d failed\n", g_pass, g_fail); return 1; }
 
+#ifdef _WIN64
+    static const WCHAR *const names[] = {L"fixture9.dll", L"fixture,10.dll", L"fixture11.dll"};
+#else
+    static const WCHAR *const names[] = {L"wow9.dll", L"wow,10.dll", L"wow11.dll"};
+#endif
+    for (UINT i = 0; i < sizeof(names) / sizeof(*names); i++) {
+        D3DKMT_UMDFILENAMEINFO umd = {.Version = (KMTUMDVERSION)i};
+        D3DKMT_QUERYADAPTERINFO name = {adapter, KMTQAITYPE_UMDRIVERNAME, &umd, sizeof(umd)};
+        check(D3DKMTQueryAdapterInfo(&name) == 0 && !wcscmp(umd.UmdFileName, names[i]),
+              "UMD name matches the Direct3D version and process architecture");
+    }
+
     D3DKMT_DRIVERVERSION ver = 0;
     D3DKMT_QUERYADAPTERINFO qa = { adapter, KMTQAITYPE_DRIVERVERSION, &ver, sizeof(ver) };
     check(D3DKMTQueryAdapterInfo(&qa) == 0 && ver >= KMT_DRIVERVERSION_WDDM_2_0, "its driver says WDDM 2.0 or later");

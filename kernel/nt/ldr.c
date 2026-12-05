@@ -107,6 +107,8 @@ void NtDrvBootOptions(void)
     if (g_test_signing) kprintf("[NT] Test signing on: drivers with a test signature load too (unsigned ones still do not)\n");
 }
 
+bool NtDrvTestSigning(void) { return g_test_signing; }
+
 /* ci.c's catalogs: the .cat files setupapi installed in CatRoot, each
  * pinned while ci.c reads it */
 static RamNode *g_cat;

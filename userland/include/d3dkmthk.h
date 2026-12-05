@@ -33,6 +33,20 @@ typedef struct _D3DKMT_OPENADAPTERFROMLUID {
     D3DKMT_HANDLE hAdapter;
 } D3DKMT_OPENADAPTERFROMLUID;
 
+typedef struct _D3DKMT_OPENADAPTERFROMHDC {
+    HDC hDc;
+    D3DKMT_HANDLE hAdapter;
+    LUID AdapterLuid;
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId;
+} D3DKMT_OPENADAPTERFROMHDC;
+
+typedef struct _D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME {
+    WCHAR DeviceName[32];
+    D3DKMT_HANDLE hAdapter;
+    LUID AdapterLuid;
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId;
+} D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME;
+
 typedef struct _D3DKMT_CLOSEADAPTER {
     D3DKMT_HANDLE hAdapter;
 } D3DKMT_CLOSEADAPTER;
@@ -103,6 +117,15 @@ typedef struct _D3DKMT_DESTROYDEVICE {
     D3DKMT_HANDLE hDevice;
 } D3DKMT_DESTROYDEVICE;
 
+typedef struct _D3DDDI_ALLOCATIONINFO {
+    D3DKMT_HANDLE hAllocation;
+    const VOID *pSystemMem;
+    VOID *pPrivateDriverData;
+    UINT PrivateDriverDataSize;
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId;
+    UINT Flags;
+} D3DDDI_ALLOCATIONINFO;
+
 typedef struct _D3DDDI_ALLOCATIONINFO2 {
     D3DKMT_HANDLE hAllocation;                    /* out */
     union { HANDLE hSection; const VOID *pSystemMem; };
@@ -124,7 +147,7 @@ typedef struct _D3DKMT_CREATEALLOCATION {
     union { VOID *pStandardAllocation; const VOID *pPrivateDriverData; };
     UINT          PrivateDriverDataSize;
     UINT          NumAllocations;
-    union { VOID *pAllocationInfo; D3DDDI_ALLOCATIONINFO2 *pAllocationInfo2; };
+    union { D3DDDI_ALLOCATIONINFO *pAllocationInfo; D3DDDI_ALLOCATIONINFO2 *pAllocationInfo2; };
     UINT          Flags;                          /* D3DKMT_CREATEALLOCATIONFLAGS */
     HANDLE        hPrivateRuntimeResourceHandle;
 } D3DKMT_CREATEALLOCATION;
@@ -145,6 +168,27 @@ typedef struct _D3DKMT_DESTROYALLOCATION2 {
     UINT                 AllocationCount;
     UINT                 Flags;                   /* D3DDDICB_DESTROYALLOCATION2FLAGS */
 } D3DKMT_DESTROYALLOCATION2;
+
+typedef struct _D3DKMT_DESTROYALLOCATION {
+    D3DKMT_HANDLE hDevice, hResource;
+    const D3DKMT_HANDLE *phAllocationList;
+    UINT AllocationCount;
+} D3DKMT_DESTROYALLOCATION;
+
+typedef struct _D3DKMT_LOCK {
+    D3DKMT_HANDLE hDevice, hAllocation;
+    UINT PrivateDriverData, NumPages;
+    const UINT *pPages;
+    VOID *pData;
+    UINT Flags;                                   /* D3DDDICB_LOCKFLAGS */
+    D3DGPU_VIRTUAL_ADDRESS GpuVirtualAddress;
+} D3DKMT_LOCK;
+
+typedef struct _D3DKMT_UNLOCK {
+    D3DKMT_HANDLE hDevice;
+    UINT NumAllocations;
+    const D3DKMT_HANDLE *phAllocations;
+} D3DKMT_UNLOCK;
 
 typedef struct _D3DKMT_LOCK2 {
     D3DKMT_HANDLE hDevice;
@@ -503,12 +547,18 @@ typedef struct _D3DKMT_OPENSYNCOBJECTFROMNTHANDLE2 {
 #define KMTAPI __declspec(dllimport) LONG __stdcall
 KMTAPI D3DKMTEnumAdapters2(D3DKMT_ENUMADAPTERS2 *);
 KMTAPI D3DKMTOpenAdapterFromLuid(D3DKMT_OPENADAPTERFROMLUID *);
+KMTAPI D3DKMTOpenAdapterFromHdc(D3DKMT_OPENADAPTERFROMHDC *);
+KMTAPI D3DKMTOpenAdapterFromGdiDisplayName(D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME *);
 KMTAPI D3DKMTCloseAdapter(const D3DKMT_CLOSEADAPTER *);
 KMTAPI D3DKMTQueryAdapterInfo(const D3DKMT_QUERYADAPTERINFO *);
 KMTAPI D3DKMTCreateDevice(D3DKMT_CREATEDEVICE *);
 KMTAPI D3DKMTDestroyDevice(const D3DKMT_DESTROYDEVICE *);
 KMTAPI D3DKMTCreateAllocation2(D3DKMT_CREATEALLOCATION *);
+KMTAPI D3DKMTCreateAllocation(D3DKMT_CREATEALLOCATION *);
 KMTAPI D3DKMTDestroyAllocation2(const D3DKMT_DESTROYALLOCATION2 *);
+KMTAPI D3DKMTDestroyAllocation(const D3DKMT_DESTROYALLOCATION *);
+KMTAPI D3DKMTLock(D3DKMT_LOCK *);
+KMTAPI D3DKMTUnlock(const D3DKMT_UNLOCK *);
 KMTAPI D3DKMTLock2(D3DKMT_LOCK2 *);
 KMTAPI D3DKMTUnlock2(const D3DKMT_UNLOCK2 *);
 KMTAPI D3DKMTCreateSynchronizationObject2(D3DKMT_CREATESYNCHRONIZATIONOBJECT2 *);

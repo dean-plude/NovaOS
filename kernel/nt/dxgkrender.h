@@ -18,10 +18,12 @@ typedef struct {
     bool   system;              /* all of it system memory (no VRAM) */
     UINT32 va_bits;             /* its GPU virtual addresses' bits; 0: none (no GpuMmu) */
     UINT32 nodes;               /* its engines that take submissions; 0: no contexts */
+    UINT32 sources;             /* currently owned display sources */
 } DxgkRenderInfo;
 
 int    DxgkRenderList(DxgkRenderInfo *out, int max);
 bool   DxgkRenderFind(UINT64 luid, DxgkRenderInfo *out);
+bool   DxgkRenderPrimary(UINT64 *luid, UINT32 *source);
 /* Query the installed display class key for the version's user-mode DLL. */
 UINT32 DxgkRenderUmdName(UINT64 luid, bool wow, UINT32 version, UINT16 name[260]);
 /* Both buffers are kernel-owned. The miniport interprets the private input. */
@@ -37,6 +39,9 @@ void   DxgkRenderDestroyDevice(UINT64 luid, UINT32 dev);
  * *alloc on success */
 UINT32 DxgkRenderCreateAllocation(UINT64 luid, UINT32 dev, const void *priv, UINT32 priv_size, UINT64 *size,
                                   UINT32 *alloc);
+UINT32 DxgkRenderCreateLegacyAllocation(UINT64 luid, UINT32 dev, void *priv, UINT32 priv_size,
+                                       const void *resource_priv, UINT32 resource_size, bool resource,
+                                       UINT64 *size, UINT32 *alloc);
 void   DxgkRenderDestroyAllocation(UINT64 luid, UINT32 alloc);
 /* Sharing (an NT handle to a resource, D3DKMTShareObjects): the driver's
  * allocation behind @alloc, kept for the share until it is released (its

@@ -27,6 +27,7 @@
 #include "../../include/nova_update_device.h"
 #include "../hal/fwcfg.h"
 #include "../hal/acpi.h"
+#include "../hal/display.h"
 #include "../hal/watchdog.h"
 #include "../arch/x86_64/apic.h"
 #include "mbedtls/sha256.h"
@@ -907,7 +908,7 @@ void UpdateDesktopTurn(bool signed_in)
     if (!since) {
         since = now ? now : 1;
         UpdateBootProgress("the desktop's first turn");
-    } else if (now - since >= 300 && !NtPnpBootDriversPending()) {
+    } else if (now - since >= 300 && !NtPnpBootDriversPending() && !DisplayWddmPending()) {
         good = true;
         if (g_watching) g_start_good = true;            /* (the watching thread finishes the update) */
         RecoveryStartGood();                            /* (every start: the failed-start count) */

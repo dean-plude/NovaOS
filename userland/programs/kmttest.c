@@ -861,11 +861,82 @@ static int wddm(void)
     return g_fail != 0;
 }
 
+static int physical(void)
+{
+    D3DKMT_ADAPTERINFO info[8];
+    D3DKMT_ENUMADAPTERS2 en = {8, info};
+    D3DKMT_HANDLE adapter = 0, ctx = 0, fence = 0;
+    D3DKMT_CREATEDEVICE cd = {0};
+    LONG st = D3DKMTEnumAdapters2(&en);
+    check(st == 0, "enumerate adapters");
+    if (st) goto done;
+    for (UINT i = 0; i < en.NumAdapters; i++) {
+        D3DKMT_SEGMENTSIZEINFO seg = {0};
+        D3DKMT_QUERYADAPTERINFO q = {info[i].hAdapter, KMTQAITYPE_GETSEGMENTSIZE, &seg, sizeof(seg)};
+        if (D3DKMTQueryAdapterInfo(&q) == 0 && seg.DedicatedVideoMemorySize == 4096) adapter = info[i].hAdapter;
+        else {
+            D3DKMT_CLOSEADAPTER close = {info[i].hAdapter};
+            D3DKMTCloseAdapter(&close);
+        }
+    }
+    check(adapter != 0, "EDU's test-only physical render adapter is published");
+    if (!adapter) goto done;
+
+    cd.hAdapter = adapter;
+    check(D3DKMTCreateDevice(&cd) == 0 && cd.hDevice, "create a legacy device");
+    if (!cd.hDevice) goto done;
+
+    D3DKMT_CREATECONTEXT cc = {.hDevice = cd.hDevice, .EngineAffinity = 1};
+    st = D3DKMTCreateContext(&cc);
+    ctx = cc.hContext;
+    check(st == 0 && ctx && cc.pCommandBuffer && cc.CommandBufferSize >= sizeof(UINT),
+          "create a legacy context with a writable command buffer");
+    if (st || !ctx || !cc.pCommandBuffer || cc.CommandBufferSize < sizeof(UINT)) goto done;
+
+    volatile UINT64 *cpu = NULL;
+    UINT64 va;
+    fence = monitored(cd.hDevice, &cpu, &va);
+    check(fence != 0 && cpu, "create a completion fence");
+    if (!fence || !cpu) goto done;
+
+    D3DKMT_RENDER r = {.hContext = ctx, .CommandLength = sizeof(UINT)};
+    *(UINT *)cc.pCommandBuffer = 0;
+    check(D3DKMTRender(&r) != 0, "the miniport rejects a malformed command");
+    *(UINT *)cc.pCommandBuffer = 0xb01dfaceu;
+    st = D3DKMTRender(&r);
+    check(st == 0, "legacy Render builds and queues physical DMA");
+    if (!st) {
+        st = signal_gpu(ctx, fence, 1);
+        check(st == 0, "queue a fence behind physical DMA");
+        check(!st && reaches(cd.hDevice, fence, 1, 1500) && *cpu == 1, "EDU interrupts finish the DMA and retire the fence");
+    }
+done:
+    if (fence) {
+        D3DKMT_DESTROYSYNCHRONIZATIONOBJECT destroy = {fence};
+        D3DKMTDestroySynchronizationObject(&destroy);
+    }
+    if (ctx) {
+        D3DKMT_DESTROYCONTEXT destroy = {ctx};
+        check(D3DKMTDestroyContext(&destroy) == 0, "destroy the legacy context");
+    }
+    if (cd.hDevice) {
+        D3DKMT_DESTROYDEVICE destroy = {cd.hDevice};
+        check(D3DKMTDestroyDevice(&destroy) == 0, "destroy the legacy device");
+    }
+    if (adapter) {
+        D3DKMT_CLOSEADAPTER close = {adapter};
+        D3DKMTCloseAdapter(&close);
+    }
+    printf("kmttest physical: %d passed, %d failed\n", g_pass, g_fail);
+    return g_fail != 0;
+}
+
 int main(int argc, char **argv)
 {
     LONG st;
     if (argc > 1 && !strcmp(argv[1], "create")) return create();
     if (argc > 1 && !strcmp(argv[1], "wddm")) return wddm();
+    if (argc > 1 && !strcmp(argv[1], "physical")) return physical();
     if (argc > 4 && !strcmp(argv[1], "share")) {
         LUID luid = { strtoul(argv[4], NULL, 16), 0 };
         return share_child((HANDLE)(ULONG_PTR)strtoul(argv[2], NULL, 16), (HANDLE)(ULONG_PTR)strtoul(argv[3], NULL, 16), luid);

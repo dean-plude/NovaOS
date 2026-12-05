@@ -278,6 +278,17 @@ checks the desktop replaced a marker in the newly selected primary before
 the device is disabled. The `wddm` devices boot covers the separate
 display-only path.
 
+### Physical DMA fixture
+
+The `wddmphys` devices boot installs a test-signed full WDDM 1.3
+miniport on QEMU EDU. Its adapter is exposed to D3DKMT only with test
+signing already enabled, the fixture's service and image, EDU's PCI ID,
+and the matching QEMU firmware configuration entry. The miniport rejects
+a malformed Render command, then builds a valid DMA word in resident
+system memory. EDU transfers it to its private scratch buffer and back,
+using line interrupts to complete the scheduler's fence. The fixture
+exercises the physical command path with an empty allocation list.
+
 ## Steps
 
 Each is one pull request off main.

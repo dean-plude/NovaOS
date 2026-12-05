@@ -83,6 +83,7 @@ void      NtDxgkForgetDriver(NT_DRIVER_OBJECT *obj);
 /* ldr.c */
 void      NtDrvInit(void);
 /* The loaded driver of service @service, or NULL */
+bool NtDrvTestSigning(void);
 NtDriver *NtDrvFind(const char *service);
 /* Read the boot options (test signing) once the registry is loaded */
 void      NtDrvBootOptions(void);

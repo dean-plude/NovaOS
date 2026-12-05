@@ -70,6 +70,7 @@ NT_STATUS DxgkBuildLegacyCommands(const DRIVER_INITIALIZATION_DATA *ddi, void *c
             if (j == c->allocations) return NT_STATUS_INVALID_PARAMETER;
             known = &c->resident[j];
         }
+        if (out->Flags & ~known->Flags & 1u) return NT_STATUS_INVALID_PARAMETER;
         out->Flags = (out->Flags & 1u) | (known->Flags & 0x3eu);
         out->PhysicalAddress = known->PhysicalAddress;
     }

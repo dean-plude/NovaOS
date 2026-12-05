@@ -250,6 +250,7 @@ set(KERNEL_C_SOURCES
     nt/diagnostics.c
     nt/dma.c
     nt/dxgkrnl.c
+    nt/dxgkfixture.c
     nt/dxgkprimary.c
     nt/dxgklegacy.c
     nt/dxgkpaging.c

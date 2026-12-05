@@ -93,7 +93,7 @@ typedef struct {
     Mode                modes[MAX_MODES];
     unsigned int        nmodes;
     Mode                cur;                      /* committed (0 x 0: none yet) */
-    unsigned char       visible, started;
+    unsigned char       visible, started, power_of_two_pitch;
 } Dod;
 
 static void mzero(void *p, unsigned long long n) { for (unsigned char *b = p; n--; ) *b++ = 0; }
@@ -121,9 +121,17 @@ static NT_API NT_STATUS dod_remove_device(void *ctx)
     return NT_STATUS_SUCCESS;
 }
 
+static unsigned int source_pitch(const Dod *d, unsigned int width)
+{
+    if (!d->power_of_two_pitch) return width * 4;
+    unsigned int pitch = 4;
+    while (pitch / 4 < width) pitch *= 2;
+    return pitch;
+}
+
 static void add_mode(Dod *d, unsigned int w, unsigned int h)
 {
-    if (w > DISPI_MAX_X || h > DISPI_MAX_Y || (unsigned long long)w * h * 4 > d->vram) return;
+    if (w > DISPI_MAX_X || h > DISPI_MAX_Y || (unsigned long long)source_pitch(d, w) * h > d->vram) return;
     for (unsigned int i = 0; i < d->nmodes; i++) if (d->modes[i].w == w && d->modes[i].h == h) return;
     if (d->nmodes < MAX_MODES) d->modes[d->nmodes++] = (Mode){ w, h };
 }
@@ -328,7 +336,7 @@ static NT_STATUS add_source_modes(Dod *d, const DXGK_VIDPN_INTERFACE *vi, D3DKMD
         m->Type = D3DKMDT_RMT_GRAPHICS;
         m->Format.Graphics.PrimSurfSize.cx = m->Format.Graphics.VisibleRegionSize.cx = d->modes[i].w;
         m->Format.Graphics.PrimSurfSize.cy = m->Format.Graphics.VisibleRegionSize.cy = d->modes[i].h;
-        m->Format.Graphics.Stride = (unsigned int)d->modes[i].w * 4;
+        m->Format.Graphics.Stride = source_pitch(d, d->modes[i].w);
         m->Format.Graphics.PixelFormat = D3DDDIFMT_A8R8G8B8;
         m->Format.Graphics.ColorBasis = D3DKMDT_CB_SRGB;
         m->Format.Graphics.PixelValueAccessMode = D3DKMDT_PVAM_DIRECT;
@@ -569,7 +577,7 @@ static NT_API NT_STATUS dod_present(void *adapter, const DXGKARG_PRESENT_DISPLAY
 /* -----------------------------------------------------------------------
  * DriverEntry, and displib.lib's DxgkInitializeDisplayOnlyDriver
  * ----------------------------------------------------------------------- */
-static NT_STATUS initialize_display_only(NT_DRIVER_OBJECT *drv, NT_UNICODE_STRING *reg, KMDDOD_INITIALIZATION_DATA *init)
+static NT_STATUS initialize_miniport(NT_DRIVER_OBJECT *drv, NT_UNICODE_STRING *reg, unsigned int ioctl, void *init)
 {
     static NT_WCHAR name[] = { '\\', 'D', 'e', 'v', 'i', 'c', 'e', '\\', 'D', 'x', 'g', 'K', 'r', 'n', 'l' };
     NT_UNICODE_STRING u = { sizeof(name), sizeof(name), name };
@@ -581,9 +589,7 @@ static NT_STATUS initialize_display_only(NT_DRIVER_OBJECT *drv, NT_UNICODE_STRIN
     NT_KEVENT ev;
     NT_IO_STATUS_BLOCK iosb;
     KeInitializeEvent(&ev, 0 /* NotificationEvent */, 0);
-    /* (the display-only function: NovaOS's code for it, see dxgk.h) */
-    NT_IRP *irp = IoBuildDeviceIoControlRequest(IOCTL_VIDEO_DDI_FUNC_REGISTER_DOD, dev, 0, 0, &dpi, sizeof(dpi), 1, &ev,
-                                                &iosb);
+    NT_IRP *irp = IoBuildDeviceIoControlRequest(ioctl, dev, 0, 0, &dpi, sizeof(dpi), 1, &ev, &iosb);
     if (!irp) { ObfDereferenceObject(file); return NT_STATUS_INSUFFICIENT_RESOURCES; }
     st = IofCallDriver(dev, irp);
     if (st == NT_STATUS_PENDING) { KeWaitForSingleObject(&ev, 0, 0, 0, 0); st = iosb.Status; }
@@ -592,6 +598,7 @@ static NT_STATUS initialize_display_only(NT_DRIVER_OBJECT *drv, NT_UNICODE_STRIN
     return dpi(drv, reg, init);
 }
 
+#ifndef NOVA_TEST_WDDM_PRIMARY
 NT_API NT_STATUS DriverEntry(NT_DRIVER_OBJECT *drv, NT_UNICODE_STRING *reg)
 {
     KMDDOD_INITIALIZATION_DATA init;
@@ -621,7 +628,8 @@ NT_API NT_STATUS DriverEntry(NT_DRIVER_OBJECT *drv, NT_UNICODE_STRING *reg)
     init.DxgkDdiQueryVidPnHWCapability = dod_vidpn_hw_cap;
     init.DxgkDdiPresentDisplayOnly = dod_present;
     init.DxgkDdiStopDeviceAndReleasePostDisplayOwnership = dod_stop_release;
-    NT_STATUS st = initialize_display_only(drv, reg, &init);
+    NT_STATUS st = initialize_miniport(drv, reg, IOCTL_VIDEO_DDI_FUNC_REGISTER_DOD, &init);
     DbgPrint("wddmdod: DxgkInitializeDisplayOnlyDriver returned 0x%08x\n", (unsigned int)st);
     return st;
 }
+#endif

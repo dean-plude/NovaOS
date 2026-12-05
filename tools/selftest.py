@@ -433,6 +433,7 @@ VIOSTOR = load_suite('devices/viostor')
 UMDF = load_suite('devices/umdf')
 KMDFEDU = load_suite('devices/kmdfedu')
 WDDM = load_suite('devices/wddm')
+WDDM_PRIMARY = load_suite('devices/wddmprimary')
 VIOGPUDO = load_suite('devices/viogpudo')
 DEVMGR = load_suite('devices/devmgr')
 NETKVM = load_suite('devices/netkvm')
@@ -693,6 +694,14 @@ def wddm_boot(work):
     device it installs the render miniport wddmtest.sys on
     (tests/selftest/devices/wddm)"""
     return [], []
+
+
+def wddmprimary_boot(work):
+    """Build the WDDM 1.3 Bochs shared primary fixture with its test catalog."""
+    package = os.path.join(work, 'wddmprimary')
+    subprocess.check_call([sys.executable, os.path.join(ROOT, 'tools', 'drivertest', 'mksys.py'),
+                           package, 'wddmprimary'])
+    return [], [], dict(puts=[(package, r'C:\Tests\WddmPrimary')])
 
 
 def viogpudo_boot(work):
@@ -1319,7 +1328,8 @@ BOOTS = {
                 ('wifi', WIFI, wifi_boot),
                 ('viostor', VIOSTOR, viostor_boot), ('umdf', UMDF, umdf_boot),
                 ('kmdfedu', KMDFEDU, kmdfedu_boot), ('netkvm', NETKVM, netkvm_boot),
-                ('wddm', WDDM, wddm_boot), ('viogpudo', VIOGPUDO, viogpudo_boot), ('devmgr', DEVMGR, devmgr_boot),
+                ('wddm', WDDM, wddm_boot), ('wddmprimary', WDDM_PRIMARY, wddmprimary_boot),
+                ('viogpudo', VIOGPUDO, viogpudo_boot), ('devmgr', DEVMGR, devmgr_boot),
                 ('diskmgr', DISKMGR, diskmgr_boot), ('vhidmini', VHIDMINI, vhidmini_boot),
                 ('diskc', DISKC, diskc_boot)],
 }

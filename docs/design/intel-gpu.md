@@ -262,6 +262,22 @@ test miniports, and Intel's driver only on the T14 (Dean's hand checks in
   Settings changes the panel's mode, then (step 25.4) `gltest` and
   `d3dtest` pass on it and beat llvmpipe and lavapipe.
 
+## Legacy WDDM boot scanout
+
+A full WDDM 1.3 miniport can drive source 0 on the boot display once its
+translated PCI memory resources own the POST framebuffer, it enumerates
+that mode, and it offers a dedicated linear CPU-visible video memory
+segment. NovaOS asks for the private data of a standard shared primary,
+reserves a range outside the fallback framebuffer, commits the VidPN, and
+sets its source address. The compositor's dirty rectangles are copied to
+this primary using the source mode's stride.
+
+The `wddmprimary` devices boot uses a full miniport on QEMU standard VGA.
+It confirms that DISPI points at a nonzero offset, changes the mode, and
+checks the desktop replaced a marker in the newly selected primary before
+the device is disabled. The `wddm` devices boot covers the separate
+display-only path.
+
 ## Steps
 
 Each is one pull request off main.

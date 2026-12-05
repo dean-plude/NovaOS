@@ -43,6 +43,7 @@ NT_API NT_STATUS nt_IoConnectInterruptEx(NT_IO_CONNECT_INTERRUPT_PARAMETERS *p);
 NT_API void      nt_IoDisconnectInterruptEx(NT_IO_DISCONNECT_INTERRUPT_PARAMETERS *p);
 NT_API UINT8     nt_KeSynchronizeExecution(void *obj, NT_KSYNCHRONIZE_ROUTINE fn, void *ctx);
 NT_API void     *nt_MmMapIoSpace(INT64 pa, UINT64 size, int cache);
+NT_API UINT64    nt_RtlCmDecodeMemIoResource(const NT_CM_PARTIAL_RESOURCE_DESCRIPTOR *r, UINT64 *start);
 NT_API void      nt_MmUnmapIoSpace(void *va, UINT64 size);
 NT_API void     *nt_MmAllocateContiguousMemorySpecifyCache(UINT64 size, INT64 low, INT64 high, INT64 boundary, int cache);
 NT_API void      nt_MmFreeContiguousMemory(void *va);

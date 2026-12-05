@@ -1,0 +1,36 @@
+#pragma once
+
+#include "../include/types.h"
+#include "dxgk.h"
+
+#define DXGK_LEGACY_MAX_SEGMENTS 8
+
+typedef struct {
+    UINT64 size, commit_limit, gpu_base, cpu_base;
+    UINT32 flags;
+} DxgkLegacySegment;
+
+typedef struct DxgkLegacyRange {
+    struct DxgkLegacyRange *next;
+    UINT64 offset, cpu_phys, size;
+    UINT32 segment;                  /* WDDM segment ID, starting at 1 */
+} DxgkLegacyRange;
+
+typedef struct {
+    UINT32 count, paging_segment, paging_size, paging_private_size;
+    DxgkLegacySegment segments[DXGK_LEGACY_MAX_SEGMENTS];
+    DxgkLegacyRange *ranges;
+    UINT64 post_base, post_size;     /* the existing scanout, kept available for fallback */
+} DxgkLegacyMemory;
+
+/* Publish a CPU address only when the segment lies within a translated
+ * memory resource assigned to this adapter. */
+NT_STATUS DxgkLegacyReadMemory(DxgkLegacyMemory *mem, const DXGK_QUERYSEGMENTOUT3 *query,
+                               const DXGK_SEGMENTDESCRIPTOR3 *desc, const NT_CM_RESOURCE_LIST *resources);
+
+/* Serialize on the adapter's lock. The caller owns an initially zeroed
+ * range for the duration of the reservation. Offset and size are within
+ * the WDDM segment, while cpu_phys is the validated CPU mapping address. */
+bool DxgkLegacyReserveVisible(DxgkLegacyMemory *mem, UINT32 set, UINT32 preferred, UINT64 size,
+                              UINT64 alignment, DxgkLegacyRange *range);
+void DxgkLegacyRelease(DxgkLegacyMemory *mem, DxgkLegacyRange *range);

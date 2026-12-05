@@ -454,10 +454,14 @@ typedef struct {
 
 /* DXGK_SEGMENTFLAGS bits */
 #define DXGK_SEGMENT_APERTURE              0x001
+#define DXGK_SEGMENT_AGP                   0x002
 #define DXGK_SEGMENT_CPU_VISIBLE           0x004
+#define DXGK_SEGMENT_BANKED                0x008
 #define DXGK_SEGMENT_CACHE_COHERENT        0x010
+#define DXGK_SEGMENT_PITCH_ALIGNMENT       0x020
 #define DXGK_SEGMENT_POPULATED_FROM_SYSMEM 0x040
 #define DXGK_SEGMENT_USE_64KB_PAGES        0x800
+#define DXGK_SEGMENT_RESERVED_SYSMEM      0x1000
 
 typedef struct {
     unsigned int Flags;
@@ -613,6 +617,9 @@ typedef struct {
 
 typedef struct { unsigned int NumberOfPte, PhysicalAdapterIndex; } DXGKARG_GETROOTPAGETABLESIZE;
 
+#define DXGK_OPERATION_TRANSFER           0
+#define DXGK_OPERATION_MAP_APERTURE       5
+#define DXGK_OPERATION_UNMAP_APERTURE     6
 #define DXGK_OPERATION_UPDATE_PAGE_TABLE 11
 #define DXGK_OPERATION_FLUSH_TLB         12
 /* DXGK_UPDATEPAGETABLEFLAGS bits */
@@ -640,6 +647,39 @@ typedef struct {
 } DXGK_BUILDPAGINGBUFFER_FLUSHTLB;
 
 typedef struct {
+    unsigned int SegmentId;
+    union { DXGK_PHYSICAL_ADDRESS SegmentAddress; NT_MDL *pMdl; };
+} DXGK_TRANSFERLOCATION;
+
+typedef struct {
+    void *hAllocation;
+    unsigned int TransferOffset;
+    unsigned long long TransferSize;
+    DXGK_TRANSFERLOCATION Source, Destination;
+    unsigned int Flags, MdlOffset;
+} DXGK_BUILDPAGINGBUFFER_TRANSFER;
+
+typedef struct {
+    void *hDevice, *hAllocation;
+    unsigned int SegmentId;
+    unsigned long long OffsetInPages, NumberOfPages;
+    NT_MDL *pMdl;
+    unsigned int Flags, MdlOffset;
+} DXGK_BUILDPAGINGBUFFER_MAPAPERTURE;
+
+typedef struct {
+    void *hDevice, *hAllocation;
+    unsigned int SegmentId;
+    unsigned long long OffsetInPages, NumberOfPages;
+    DXGK_PHYSICAL_ADDRESS DummyPage;
+} DXGK_BUILDPAGINGBUFFER_UNMAPAPERTURE;
+
+_Static_assert(sizeof(DXGK_TRANSFERLOCATION) == 16 &&
+               sizeof(DXGK_BUILDPAGINGBUFFER_TRANSFER) == 64 &&
+               sizeof(DXGK_BUILDPAGINGBUFFER_MAPAPERTURE) == 56 &&
+               sizeof(DXGK_BUILDPAGINGBUFFER_UNMAPAPERTURE) == 48, "WDDM 1.x paging DDI layouts");
+
+typedef struct {
     void        *pDmaBuffer;                      /* in/out: the paging buffer's next free byte */
     unsigned int DmaSize;
     void        *pDmaBufferPrivateData;
@@ -647,6 +687,9 @@ typedef struct {
     int          Operation;                       /* DXGK_BUILDPAGINGBUFFER_OPERATION */
     unsigned int MultipassOffset;
     union {
+        DXGK_BUILDPAGINGBUFFER_TRANSFER        Transfer;
+        DXGK_BUILDPAGINGBUFFER_MAPAPERTURE     MapApertureSegment;
+        DXGK_BUILDPAGINGBUFFER_UNMAPAPERTURE   UnmapApertureSegment;
         DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE UpdatePageTable;
         DXGK_BUILDPAGINGBUFFER_FLUSHTLB        FlushTlb;
         unsigned int Reserved[64];                /* (the other operations' structures) */
@@ -694,6 +737,62 @@ typedef struct {
 
 /* DXGK_SUBMITCOMMANDFLAGS bits */
 #define DXGK_SUBMIT_PAGING 0x1
+
+/* WDDM 1.x physical DMA. Prefixes retain the x64 WDK alignment. */
+typedef struct {
+    void *hDeviceSpecificAllocation;
+    unsigned int Flags;                           /* write bit 0, segment id bits 1..5 */
+    unsigned long long PhysicalAddress;
+} DXGK_ALLOCATIONLIST;
+
+typedef struct {
+    unsigned int AllocationIndex, Value, DriverId, AllocationOffset, PatchOffset, SplitOffset;
+} D3DDDI_PATCHLOCATIONLIST;
+
+typedef struct {
+    const void *pCommand;
+    unsigned int CommandLength;
+    void *pDmaBuffer;
+    unsigned int DmaSize;
+    void *pDmaBufferPrivateData;
+    unsigned int DmaBufferPrivateDataSize;
+    DXGK_ALLOCATIONLIST *pAllocationList;
+    unsigned int AllocationListSize;
+    D3DDDI_PATCHLOCATIONLIST *pPatchLocationListIn;
+    unsigned int PatchLocationListInSize;
+    D3DDDI_PATCHLOCATIONLIST *pPatchLocationListOut;
+    unsigned int PatchLocationListOutSize, MultipassOffset, DmaBufferSegmentId;
+    unsigned long long DmaBufferPhysicalAddress;
+} DXGKARG_RENDER;
+
+typedef struct {
+    void *hContext;
+    unsigned int DmaBufferSegmentId;
+    unsigned long long DmaBufferPhysicalAddress;
+    void *pDmaBuffer;
+    unsigned int DmaBufferSize, DmaBufferSubmissionStartOffset, DmaBufferSubmissionEndOffset;
+    void *pDmaBufferPrivateData;
+    unsigned int DmaBufferPrivateDataSize, DmaBufferPrivateDataSubmissionStartOffset, DmaBufferPrivateDataSubmissionEndOffset;
+    const DXGK_ALLOCATIONLIST *pAllocationList;
+    unsigned int AllocationListSize;
+    const D3DDDI_PATCHLOCATIONLIST *pPatchLocationList;
+    unsigned int PatchLocationListSize, PatchLocationListSubmissionStart, PatchLocationListSubmissionLength;
+    unsigned int SubmissionFenceId, Flags, EngineOrdinal;
+} DXGKARG_PATCH;
+
+typedef struct {
+    void *hContext;
+    unsigned int DmaBufferSegmentId;
+    unsigned long long DmaBufferPhysicalAddress;
+    unsigned int DmaBufferSize, DmaBufferSubmissionStartOffset, DmaBufferSubmissionEndOffset;
+    void *pDmaBufferPrivateData;
+    unsigned int DmaBufferPrivateDataSize, DmaBufferPrivateDataSubmissionStartOffset, DmaBufferPrivateDataSubmissionEndOffset;
+    unsigned int SubmissionFenceId, VidPnSourceId;
+    int FlipInterval;
+    unsigned int Flags, EngineOrdinal;
+    unsigned long long DmaBufferVirtualAddress;
+    unsigned int NodeOrdinal;
+} DXGKARG_SUBMITCOMMAND;
 
 typedef struct {
     void              *hContext;                  /* the driver's */
@@ -802,6 +901,42 @@ typedef struct {
     DXGK_DDI(NT_STATUS, DxgkDdiPowerRuntimeSetDeviceHandle, void *ctx, void *handle);
 } KMDDOD_INITIALIZATION_DATA;
 
+/* Standard shared primary allocation and WDDM 1.3 mode switch. */
+enum { DXGK_STANDARD_SHARED_PRIMARY = 1, DXGK_SOURCE_ADDRESS_MODE_CHANGE = 1 };
+#define DXGK_LEGACY_BROADCAST_CONTEXTS 64
+
+typedef struct {
+    unsigned int Width, Height;
+    int Format;
+    D3DDDI_RATIONAL RefreshRate;
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId;
+} DXGK_SHARED_PRIMARY_DATA;
+
+typedef struct {
+    int StandardAllocationType;
+    DXGK_SHARED_PRIMARY_DATA *pCreateSharedPrimarySurfaceData;
+    void *pAllocationPrivateDriverData;
+    unsigned int AllocationPrivateDriverDataSize;
+    void *pResourcePrivateDriverData;
+    unsigned int ResourcePrivateDriverDataSize;
+} DXGKARG_STANDARD_PRIMARY;
+
+typedef struct {
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId;
+    unsigned int PrimarySegment;
+    DXGK_PHYSICAL_ADDRESS PrimaryAddress;
+    void *hAllocation;
+    unsigned int ContextCount;
+    void *Context[1 + DXGK_LEGACY_BROADCAST_CONTEXTS];
+    unsigned int Flags;
+    unsigned int Duration;
+} DXGKARG_LEGACY_SOURCE_ADDRESS;
+
+_Static_assert(sizeof(DXGK_SHARED_PRIMARY_DATA) == 24 && sizeof(DXGKARG_STANDARD_PRIMARY) == 48 &&
+               __builtin_offsetof(DXGKARG_LEGACY_SOURCE_ADDRESS, Context) == 32 &&
+               __builtin_offsetof(DXGKARG_LEGACY_SOURCE_ADDRESS, Flags) == 552 &&
+               sizeof(DXGKARG_LEGACY_SOURCE_ADDRESS) == 560, "legacy primary allocation and scanout ABI");
+
 /* DRIVER_INITIALIZATION_DATA: a full (render, or render and display)
  * driver's DDI table, which DxgkInitialize hands dxgkrnl, in dispmprt.h's
  * order.  Its first seventeen entries are KMDDOD's; the functions the host
@@ -828,9 +963,11 @@ typedef struct {
     DXGK_DDI(NT_STATUS, DxgkDdiCreateDevice, void *adapter, DXGKARG_CREATEDEVICE *);
     DXGK_DDI(NT_STATUS, DxgkDdiCreateAllocation, void *adapter, DXGKARG_CREATEALLOCATION *);
     DXGK_DDI(NT_STATUS, DxgkDdiDestroyAllocation, void *adapter, const DXGKARG_DESTROYALLOCATION *);
-    void *DxgkDdiDescribeAllocation, *DxgkDdiGetStandardAllocationDriverData;
+    void *DxgkDdiDescribeAllocation;
+    DXGK_DDI(NT_STATUS, DxgkDdiGetStandardAllocationDriverData, void *adapter, DXGKARG_STANDARD_PRIMARY *);
     void *DxgkDdiAcquireSwizzlingRange, *DxgkDdiReleaseSwizzlingRange;
-    void *DxgkDdiPatch, *DxgkDdiSubmitCommand;
+    DXGK_DDI(NT_STATUS, DxgkDdiPatch, void *adapter, const DXGKARG_PATCH *);
+    DXGK_DDI(NT_STATUS, DxgkDdiSubmitCommand, void *adapter, const DXGKARG_SUBMITCOMMAND *);
     DXGK_DDI(NT_STATUS, DxgkDdiPreemptCommand, void *adapter, const DXGKARG_PREEMPTCOMMAND *);
     DXGK_DDI(NT_STATUS, DxgkDdiBuildPagingBuffer, void *adapter, DXGKARG_BUILDPAGINGBUFFER *);
     void *DxgkDdiSetPalette, *DxgkDdiSetPointerPosition, *DxgkDdiSetPointerShape;
@@ -840,7 +977,7 @@ typedef struct {
     DXGK_DDI(NT_STATUS, DxgkDdiIsSupportedVidPn, void *adapter, DXGKARG_ISSUPPORTEDVIDPN *);
     void *DxgkDdiRecommendFunctionalVidPn;
     DXGK_DDI(NT_STATUS, DxgkDdiEnumVidPnCofuncModality, void *adapter, const DXGKARG_ENUMVIDPNCOFUNCMODALITY *);
-    void *DxgkDdiSetVidPnSourceAddress;
+    DXGK_DDI(NT_STATUS, DxgkDdiSetVidPnSourceAddress, void *adapter, const DXGKARG_LEGACY_SOURCE_ADDRESS *);
     DXGK_DDI(NT_STATUS, DxgkDdiSetVidPnSourceVisibility, void *adapter, const DXGKARG_SETVIDPNSOURCEVISIBILITY *);
     DXGK_DDI(NT_STATUS, DxgkDdiCommitVidPn, void *adapter, const DXGKARG_COMMITVIDPN *);
     void *DxgkDdiUpdateActiveVidPnPresentPath, *DxgkDdiRecommendMonitorModes, *DxgkDdiRecommendVidPnTopology;
@@ -848,7 +985,8 @@ typedef struct {
     DXGK_DDI(NT_STATUS, DxgkDdiDestroyDevice, void *device);
     DXGK_DDI(NT_STATUS, DxgkDdiOpenAllocation, void *device, const DXGKARG_OPENALLOCATION *);
     DXGK_DDI(NT_STATUS, DxgkDdiCloseAllocation, void *device, const DXGKARG_CLOSEALLOCATION *);
-    void *DxgkDdiRender, *DxgkDdiPresent;
+    DXGK_DDI(NT_STATUS, DxgkDdiRender, void *context, DXGKARG_RENDER *);
+    void *DxgkDdiPresent;
     void *DxgkDdiUpdateOverlay, *DxgkDdiFlipOverlay, *DxgkDdiDestroyOverlay;
     DXGK_DDI(NT_STATUS, DxgkDdiCreateContext, void *device, DXGKARG_CREATECONTEXT *);
     DXGK_DDI(NT_STATUS, DxgkDdiDestroyContext, void *context);
@@ -950,6 +1088,17 @@ _Static_assert(DXGK_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiQueryAdapterInfo) 
                sizeof(DRIVER_INITIALIZATION_DATA) == 8 * 193, "DRIVER_INITIALIZATION_DATA layout");
 _Static_assert(DXGK_OFFSET(DXGKARG_PRESENT_DISPLAYONLY, pMoves) == 32 &&
                DXGK_OFFSET(DXGKARG_PRESENT_DISPLAYONLY, pDirtyRect) == 48, "DXGKARG_PRESENT_DISPLAYONLY layout");
+_Static_assert(sizeof(DXGK_ALLOCATIONLIST) == 24 && sizeof(D3DDDI_PATCHLOCATIONLIST) == 24 &&
+               DXGK_OFFSET(DXGKARG_RENDER, pAllocationList) == 48 &&
+               DXGK_OFFSET(DXGKARG_RENDER, pPatchLocationListOut) == 80 &&
+               DXGK_OFFSET(DXGKARG_RENDER, DmaBufferPhysicalAddress) == 104 && sizeof(DXGKARG_RENDER) == 112 &&
+               DXGK_OFFSET(DXGKARG_PATCH, pDmaBufferPrivateData) == 48 &&
+               DXGK_OFFSET(DXGKARG_PATCH, pPatchLocationList) == 88 &&
+               DXGK_OFFSET(DXGKARG_PATCH, SubmissionFenceId) == 108 && sizeof(DXGKARG_PATCH) == 120 &&
+               DXGK_OFFSET(DXGKARG_SUBMITCOMMAND, pDmaBufferPrivateData) == 40 &&
+               DXGK_OFFSET(DXGKARG_SUBMITCOMMAND, SubmissionFenceId) == 60 &&
+               DXGK_OFFSET(DXGKARG_SUBMITCOMMAND, NodeOrdinal) == 88 && sizeof(DXGKARG_SUBMITCOMMAND) == 96,
+               "legacy DMA DDI layouts");
 _Static_assert(sizeof(DXGK_GPUMMUCAPS) == 24 && sizeof(DXGK_PAGE_TABLE_LEVEL_DESC) == 20 && sizeof(DXGK_PTE) == 16 &&
                sizeof(DXGKARG_CREATEPROCESS) == 56 && DXGK_OFFSET(DXGKARG_CREATEPROCESS, pProcessName) == 48 &&
                sizeof(DXGKARG_GETROOTPAGETABLESIZE) == 8, "GpuMmu layouts");

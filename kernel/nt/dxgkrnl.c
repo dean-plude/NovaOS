@@ -110,7 +110,11 @@
 #include "driver_trace.h"
 #include "ntapi.h"
 #include "dxgk.h"
+#include "dxgkcommands.h"
+#include "dxgklegacy.h"
+#include "dxgkprimary.h"
 #include "../hal/display.h"
+#include "../ke/irql.h"
 #include "../ke/spinlock.h"
 #include "../ke/printf.h"
 #include "../ke/scheduler.h"
@@ -165,6 +169,7 @@ typedef struct DxgkAdapter {
     D3DDDI_VIDEO_PRESENT_TARGET_ID target;
     bool               started, shown;     /* (shown: offered to the display layer) */
     DisplayWddm        disp;
+    DxgkLegacyPrimary  *primary, *failed_primary;
     DisplayMode        modes[MAX_MODES];
     int                nmodes;
     /* the driver's own mode infos for them, and its target modes: what a
@@ -178,6 +183,7 @@ typedef struct DxgkAdapter {
     UINT32             luid;               /* (its LowPart; HighPart 0) */
     NT_GUID            guid;               /* unchanged across stop/start of this adapter */
     int                wddm;               /* DXGK_WDDMVERSION */
+    DxgkLegacyMemory   legacy_mem;
     int                nseg;
     struct { UINT64 size, used; UINT32 flags; } seg[MAX_SEGS];   /* (segment n + 1) */
     struct DxgkDev    *devs;
@@ -196,6 +202,7 @@ typedef struct DxgkAdapter {
      * driver (in fence order), and the thread that runs them */
     void              *intr;               /* its interrupt, connected (IoConnectInterruptEx) */
     bool               sched;
+    bool               physical_dma;
     int                nodes;
     struct DxgkCtx    *ctxs;
     int                preempt;        /* PreemptionCaps.Graphics (D3DKMDT_GRAPHICS_PREEMPTION_*) */
@@ -206,6 +213,7 @@ typedef struct DxgkAdapter {
         struct DxgkPacket *head, *tail;
         int                n;
         UINT64             since;          /* (ticks) when the first unfinished buffer's turn began */
+        bool               unsafe;         /* physical DMA could not be stopped */
         UINT32             preempt_id;     /* a preemption asked for: its fence ID (0: none) */
         UINT64             preempt_at;
         volatile UINT32    preempted;      /* DMA_PREEMPTED's PreemptionFenceId (0: none) */
@@ -264,6 +272,8 @@ typedef struct DxgkPacket {
     UINT32             size, fence_id;
     void              *priv;
     UINT32             priv_size;
+    DxgkPhysicalDma   *physical;
+    bool               may_dma;
     int                n;                  /* PK_SIGNAL, PK_WAIT: the fences (referenced) and their values */
     void             **fence;
     UINT64            *value;
@@ -274,7 +284,7 @@ typedef struct DxgkCtx {
     UINT32          handle;
     struct DxgkDev *dev;
     void           *kmd;                   /* the driver's (DxgkDdiCreateContext) */
-    UINT32          node, priv_max;
+    UINT32          node, priv_max, dma_max, dma_segments;
     DxgkPacket     *head, *tail;           /* queued, not yet at the driver */
     int             inflight;              /* its DMA buffers at the driver */
     bool            closing;
@@ -941,66 +951,147 @@ static NT_API NT_STATUS cb_query_vidpn(D3DKMDT_HVIDPN v, int version, const DXGK
     return NT_STATUS_SUCCESS;
 }
 
+/* A native miniport may take over only its own boot scanout. Check the
+ * translated memory resources rather than the PCI class or vendor ID. */
+static bool owns_post_scanout(const DxgkAdapter *a, UINT64 phys, UINT64 bytes)
+{
+    if (!a->xlat || a->xlat->Count != 1 || !bytes) return false;
+    const NT_CM_PARTIAL_RESOURCE_LIST *list = &a->xlat->List[0].PartialResourceList;
+    for (UINT32 i = 0; i < list->Count; i++) {
+        const NT_CM_PARTIAL_RESOURCE_DESCRIPTOR *r = &list->PartialDescriptors[i];
+        if (r->Type != NT_CmResourceTypeMemory && r->Type != 7 /* MemoryLarge */) continue;
+        UINT64 start;
+        UINT64 length = nt_RtlCmDecodeMemIoResource(r, &start);
+        if (phys >= start && bytes <= length && phys - start <= length - bytes) return true;
+    }
+    return false;
+}
+
 /* What the built-in driver shows: the screen the driver takes over */
 static NT_API NT_STATUS cb_post_display(void *h, DXGK_DISPLAY_INFORMATION *info)
 {
     DxgkAdapter *a = adapter_of(h);
+    if (!a || !info) return NT_STATUS_INVALID_PARAMETER;
     UINT64 phys;
     int w, ht, pitch;
-    if (!a || !info || !DisplayPostInfo(&phys, &w, &ht, &pitch)) return NT_STATUS_UNSUCCESSFUL;
+    NtDriverTrace t = NtDriverTraceBegin("wddm", a->drv->service, "AcquirePostDisplayOwnership");
     memset(info, 0, sizeof(*info));
-    info->Width = (UINT32)w;
-    info->Height = (UINT32)ht;
-    info->Pitch = (UINT32)pitch;
-    info->ColorFormat = D3DDDIFMT_X8R8G8B8;
-    info->PhysicAddress = phys;
-    info->TargetId = a->target;
-    return NT_STATUS_SUCCESS;
+    info->TargetId = UINT32_MAX;                     /* D3DDDI_ID_UNINITIALIZED */
+    if (DisplayPostInfo(&phys, &w, &ht, &pitch) &&
+        (!a->drv->render || owns_post_scanout(a, phys, (UINT64)ht * pitch))) {
+        info->Width = (UINT32)w;
+        info->Height = (UINT32)ht;
+        info->Pitch = (UINT32)pitch;
+        info->ColorFormat = D3DDDIFMT_X8R8G8B8;
+        info->PhysicAddress = phys;
+        info->TargetId = a->target;
+    }
+    NtDriverTracePoint(t, "width", info->Width);
+    NtDriverTracePoint(t, "target", info->TargetId);
+    NtDriverTraceEnd(t, NT_STATUS_SUCCESS);
+    return NT_STATUS_SUCCESS;                         /* zero width: no boot scanout for this adapter */
 }
 
 /* -----------------------------------------------------------------------
  * Modes and presentation, for the display layer
  * ----------------------------------------------------------------------- */
-static bool commit(DxgkAdapter *a, int w, int h)
+static bool source_visible(DxgkAdapter *a, bool visible)
 {
     const KMDDOD_INITIALIZATION_DATA *ddi = &a->drv->ddi;
+    if (!ddi->DxgkDdiSetVidPnSourceVisibility) return !a->drv->render;
+    DXGKARG_SETVIDPNSOURCEVISIBILITY request = {0, visible};
+    NtDriverTrace t = NtDriverTraceBegin("wddm", a->drv->service, "SetVidPnSourceVisibility");
+    NtDriverTracePoint(t, "visible", visible);
+    NT_STATUS st = ddi->DxgkDdiSetVidPnSourceVisibility(a->ctx, &request);
+    NtDriverTraceEnd(t, (UINT32)st);
+    return st == NT_STATUS_SUCCESS;
+}
+
+static VidPn *mode_vidpn(DxgkAdapter *a, int w, int h)
+{
     const D3DKMDT_VIDPN_SOURCE_MODE *src = NULL;
     const D3DKMDT_VIDPN_TARGET_MODE *tgt = NULL;
     for (int i = 0; i < a->nmodes && !src; i++)
         if (a->modes[i].w == w && a->modes[i].h == h) src = &a->smode[i];
-    for (int i = 0; i < a->ntmodes; i++) {            /* (the one of that size; else the one it prefers) */
+    for (int i = 0; i < a->ntmodes; i++) {
         const D3DKMDT_2DREGION *r = &a->tmode[i].VideoSignalInfo.ActiveSize;
         if (r->cx == (UINT32)w && r->cy == (UINT32)h) { tgt = &a->tmode[i]; break; }
         if (!tgt && a->tmode[i].Preference == D3DKMDT_MP_PREFERRED) tgt = &a->tmode[i];
     }
     if (!tgt && a->ntmodes) tgt = &a->tmode[0];
-    VidPn *v = vidpn_one(a->target, w, h, src, tgt);
-    if (!v) return false;
+    if (a->drv->render && (!src || !tgt)) return NULL;
+    return vidpn_one(a->target, w, h, src, tgt);
+}
+
+static bool commit_vidpn(DxgkAdapter *a, VidPn *v, DxgkLegacyPrimary *primary)
+{
+    const KMDDOD_INITIALIZATION_DATA *ddi = &a->drv->ddi;
+    const char *service = a->drv->service;
     DXGKARG_ISSUPPORTEDVIDPN is = { v, 0 };
+    NtDriverTrace trace = NtDriverTraceBegin("wddm", service, "IsSupportedVidPn");
     NT_STATUS st = ddi->DxgkDdiIsSupportedVidPn(a->ctx, &is);
-    if (!NT_SUCCESS_(st) || !is.IsVidPnSupported) {
-        kprintf("[DXGK] %s: %dx%d not supported (0x%08x)\n", a->drv->service, w, h, (UINT32)st);
-        vidpn_free(v);
+    NtDriverTracePoint(trace, "supported", is.IsVidPnSupported);
+    NtDriverTraceEnd(trace, (UINT32)st);
+    if (st != NT_STATUS_SUCCESS || !is.IsVidPnSupported) {
+        kprintf("[DXGK] %s: VidPN not supported (0x%08x)\n", service, (UINT32)st);
         return false;
     }
-    DXGKARG_COMMITVIDPN c;
-    memset(&c, 0, sizeof(c));
-    c.hFunctionalVidPn = v;
-    c.AffectedVidPnSourceId = 0;
-    c.MonitorConnectivityChecks = D3DKMDT_MCC_IGNORE;
-    NtDriverTrace trace = NtDriverTraceBegin("wddm", a->drv->service, "CommitVidPn");
+    DXGKARG_COMMITVIDPN c = {
+        .hFunctionalVidPn = v,
+        .AffectedVidPnSourceId = 0,
+        .MonitorConnectivityChecks = D3DKMDT_MCC_IGNORE,
+        .hPrimaryAllocation = primary ? DxgkLegacyPrimaryHandle(primary) : NULL
+    };
+    trace = NtDriverTraceBegin("wddm", service, "CommitVidPn");
     st = ddi->DxgkDdiCommitVidPn(a->ctx, &c);
     NtDriverTraceEnd(trace, (UINT32)st);
-    vidpn_free(v);
-    if (!NT_SUCCESS_(st)) {
-        kprintf("[DXGK] %s: committing %dx%d failed (0x%08x)\n", a->drv->service, w, h, (UINT32)st);
+    if (st != NT_STATUS_SUCCESS) kprintf("[DXGK] %s: committing VidPN failed (0x%08x)\n", service, (UINT32)st);
+    return st == NT_STATUS_SUCCESS;
+}
+
+/* Once committed, a primary cannot be destroyed until it was replaced or
+ * the output stopped. Retain the candidate if rolling back also failed. */
+static bool commit_legacy(DxgkAdapter *a, VidPn *v)
+{
+    if (a->failed_primary) return false;
+    const DRIVER_INITIALIZATION_DATA *ddi = &a->drv->full;
+    const char *service = a->drv->service;
+    ModeSet **target = target_slot(v, a->target, false);
+    if (!target || !*target) return false;
+    DxgkLegacyPrimary *p = DxgkLegacyPrimaryCreate(ddi, a->ctx, service, &a->legacy_mem,
+                                                   &v->src[0]->s[0], &(*target)->t[0]);
+    if (!p) return false;
+    if (!commit_vidpn(a, v, p)) {
+        DxgkLegacyPrimaryDestroy(ddi, a->ctx, service, &a->legacy_mem, p);
         return false;
     }
-    if (ddi->DxgkDdiSetVidPnSourceVisibility) {
-        DXGKARG_SETVIDPNSOURCEVISIBILITY vis = { 0, 1 };
-        ddi->DxgkDdiSetVidPnSourceVisibility(a->ctx, &vis);
+    if (DxgkLegacyPrimarySelect(ddi, a->ctx, service, p) != NT_STATUS_SUCCESS || !source_visible(a, true)) {
+        VidPn *old = a->primary ? mode_vidpn(a, a->cur.w, a->cur.h) : NULL;
+        bool restored = old && commit_vidpn(a, old, a->primary) &&
+                        DxgkLegacyPrimarySelect(ddi, a->ctx, service, a->primary) == NT_STATUS_SUCCESS &&
+                        source_visible(a, true);
+        if (old) vidpn_free(old);
+        if (restored) DxgkLegacyPrimaryDestroy(ddi, a->ctx, service, &a->legacy_mem, p);
+        else a->failed_primary = p;
+        kprintf("[DXGK] %s: selecting the primary failed, previous mode %s\n",
+                service, restored ? "restored" : "not restored");
+        return false;
     }
-    a->cur = (DisplayMode){ w, h };
+    DxgkLegacyPrimary *old = a->primary;
+    a->primary = p;
+    DxgkLegacyPrimaryDestroy(ddi, a->ctx, service, &a->legacy_mem, old);
+    return true;
+}
+
+static bool commit(DxgkAdapter *a, int w, int h)
+{
+    VidPn *v = mode_vidpn(a, w, h);
+    if (!v) return false;
+    bool ok = a->drv->render ? commit_legacy(a, v) : commit_vidpn(a, v, NULL);
+    vidpn_free(v);
+    if (!ok) return false;
+    if (!a->drv->render) source_visible(a, true);
+    a->cur = (DisplayMode){w, h};
     kprintf("[DXGK] %s: VidPN committed, source 0 at %dx%d on output %u\n", a->drv->service, w, h, a->target);
     return true;
 }
@@ -1019,7 +1110,9 @@ static bool disp_present(void *ctx, const UINT32 *px, int stride, int x, int y, 
     DxgkAdapter *a = ctx;
     bool completed = false;
     lock(a);
-    if (a->started && a->shown) {
+    if (a->started && a->shown && a->drv->render) {
+        completed = !a->failed_primary && DxgkLegacyPrimaryCopy(a->primary, px, stride, x, y, w, h);
+    } else if (a->started && a->shown) {
         DXGK_RECT r = { x, y, x + w, y + h };
         DXGKARG_PRESENT_DISPLAYONLY p;
         memset(&p, 0, sizeof(p));
@@ -1054,11 +1147,18 @@ static void read_modes(DxgkAdapter *a)
     NtDriverTrace trace = NtDriverTraceBegin("wddm", a->drv->service, "EnumVidPnCofuncModality");
     NT_STATUS st = a->drv->ddi.DxgkDdiEnumVidPnCofuncModality(a->ctx, &e);
     NtDriverTraceEnd(trace, (UINT32)st);
-    if (!NT_SUCCESS_(st)) kprintf("[DXGK] %s: DxgkDdiEnumVidPnCofuncModality failed (0x%08x)\n", a->drv->service, (UINT32)st);
+    if (!NT_SUCCESS_(st)) {
+        kprintf("[DXGK] %s: DxgkDdiEnumVidPnCofuncModality failed (0x%08x)\n", a->drv->service, (UINT32)st);
+        vidpn_free(v);
+        return;
+    }
     for (int i = 0; v->src[0] && i < v->src[0]->n && a->nmodes < MAX_MODES; i++) {
         const D3DKMDT_VIDPN_SOURCE_MODE *m = &v->src[0]->s[i];
         int f = m->Format.Graphics.PixelFormat;
         if (m->Type != D3DKMDT_RMT_GRAPHICS || (f != D3DDDIFMT_A8R8G8B8 && f != D3DDDIFMT_X8R8G8B8)) continue;
+        const D3DKMDT_GRAPHICS_RENDERING_FORMAT *g = &m->Format.Graphics;
+        if (!g->PrimSurfSize.cx || !g->PrimSurfSize.cy ||
+            g->PrimSurfSize.cx > 16384 || g->PrimSurfSize.cy > 16384) continue;
         a->smode[a->nmodes] = *m;
         a->modes[a->nmodes++] = (DisplayMode){ (int)m->Format.Graphics.PrimSurfSize.cx, (int)m->Format.Graphics.PrimSurfSize.cy };
     }
@@ -1203,33 +1303,55 @@ static bool gpummu_start(DxgkAdapter *a)
 
 static void sch_start(DxgkAdapter *a, unsigned int nodes);
 
-/* WDDM 1.3 uses physical segments and patched DMA buffers. Keep the
- * adapter out of D3DKMT render enumeration until that scheduler exists. */
-static void legacy_segments(DxgkAdapter *a)
+/* Keep the physical segment table separate from the WDDM 2.x render
+ * adapter inventory. Legacy scanout can use its visible ranges while the
+ * user-mode path still needs legacy allocations, residency and commands. */
+static bool legacy_segments(DxgkAdapter *a)
 {
     DXGK_QUERYSEGMENTOUT3 out = {0};
     DXGKARG_QUERYADAPTERINFO q = { DXGKQAITYPE_QUERYSEGMENT3, NULL, 0, &out, sizeof(out), 0, NULL };
     const DRIVER_INITIALIZATION_DATA *ddi = &a->drv->full;
     NtDriverTrace trace = NtDriverTraceBegin("wddm", a->drv->service, "QuerySegment3");
+    if (!a->legacy_mem.ranges) memset(&a->legacy_mem, 0, sizeof(a->legacy_mem));
     NtDriverTracePoint(trace, "query-count", 0);
     NT_STATUS st = ddi->DxgkDdiQueryAdapterInfo(a->ctx, &q);
-    if (NT_SUCCESS_(st) && out.NbSegment && out.NbSegment <= MAX_SEGS) {
-        DXGK_SEGMENTDESCRIPTOR3 desc[MAX_SEGS] = {0};
-        unsigned int count = out.NbSegment;
-        out.pSegmentDescriptor = desc;
-        NtDriverTracePoint(trace, "query-descriptors", count);
-        st = ddi->DxgkDdiQueryAdapterInfo(a->ctx, &q);
-        if (NT_SUCCESS_(st) && count == out.NbSegment) {
-            for (unsigned int i = 0; i < count; i++)
-                kprintf("[DXGK] %s: legacy segment %u, %llu MiB (flags 0x%x)\n",
-                        a->drv->service, i + 1, desc[i].Size >> 20, desc[i].Flags);
-            NtDriverTraceEnd(trace, (UINT32)st);
-            return;
+    if (NT_SUCCESS_(st)) {
+        const UINT32 count = out.NbSegment;
+        if (!count || count > DXGK_LEGACY_MAX_SEGMENTS)
+            st = NT_STATUS_INVALID_PARAMETER;
+        else {
+            DXGK_SEGMENTDESCRIPTOR3 desc[DXGK_LEGACY_MAX_SEGMENTS] = {0};
+            out.pSegmentDescriptor = desc;
+            NtDriverTracePoint(trace, "query-descriptors", count);
+            st = ddi->DxgkDdiQueryAdapterInfo(a->ctx, &q);
+            if (NT_SUCCESS_(st))
+                st = count == out.NbSegment ?
+                    DxgkLegacyReadMemory(&a->legacy_mem, &out, desc, a->xlat) : NT_STATUS_INVALID_PARAMETER;
         }
     }
-    NtDriverTraceEnd(trace, (UINT32)(NT_SUCCESS_(st) ? NT_STATUS_INVALID_PARAMETER : st));
-    kprintf("[DXGK] %s: QUERYSEGMENT3 returned status 0x%08x and %u segments\n",
-            a->drv->service, (UINT32)st, out.NbSegment);
+
+    if (NT_SUCCESS_(st)) {
+        UINT64 phys;
+        int w, h, pitch;
+        if (DisplayPostInfo(&phys, &w, &h, &pitch) && phys && w > 0 && h > 0 && pitch > 0) {
+            a->legacy_mem.post_base = phys;
+            a->legacy_mem.post_size = (UINT64)h * (UINT64)pitch;
+        }
+        for (UINT32 i = 0; i < a->legacy_mem.count; i++) {
+            const DxgkLegacySegment *seg = &a->legacy_mem.segments[i];
+            kprintf("[DXGK] %s: legacy segment %u, %llu MiB (flags 0x%x, GPU base 0x%llx, CPU base 0x%llx)\n",
+                    a->drv->service, i + 1, (unsigned long long)(seg->size >> 20), seg->flags,
+                    (unsigned long long)seg->gpu_base, (unsigned long long)seg->cpu_base);
+        }
+        NtDriverTracePoint(trace, "paging-segment", a->legacy_mem.paging_segment);
+        NtDriverTracePoint(trace, "paging-size", a->legacy_mem.paging_size);
+        NtDriverTracePoint(trace, "paging-private-size", a->legacy_mem.paging_private_size);
+    } else {
+        kprintf("[DXGK] %s: QUERYSEGMENT3 returned status 0x%08x and %u segments\n",
+                a->drv->service, (UINT32)st, out.NbSegment);
+    }
+    NtDriverTraceEnd(trace, (UINT32)st);
+    return NT_SUCCESS_(st);
 }
 
 /* A render adapter's segments (DXGKQAITYPE_QUERYSEGMENT4: asked for the
@@ -1532,6 +1654,7 @@ static void packets_free(DxgkPacket *p, int signal)
             if (signal != SIG_NONE && p->kind == PK_SIGNAL) g_fops->signal(p->fence[i], signal == SIG_MAX ? ~0ull : p->value[i]);
             g_fops->release(p->fence[i]);
         }
+        if (p->physical) p->physical->release(p->physical->owner, !p->may_dma);
         kfree(p);
         p = next;
     }
@@ -1565,6 +1688,7 @@ static void node_retire(DxgkAdapter *a, int n, SchOut *o)
         if (!p->next) a->node[n].tail = NULL;
         a->node[n].n--;
         if (p->ctx) p->ctx->inflight--;
+        p->may_dma = false;
         a->node[n].since = sched_ticks();
         out_add(&o->dtail, p);
     }
@@ -1573,14 +1697,16 @@ static void node_retire(DxgkAdapter *a, int n, SchOut *o)
 /* Node @n's unfinished buffers taken back from the driver: each to the
  * front of its context's queue, in order, to be submitted again (a lost or
  * closing context's: dropped); how many went back */
-static int node_take_back(DxgkAdapter *a, int n, SchOut *o)
+static int node_take_back(DxgkAdapter *a, int n, bool safe, SchOut *o)
 {
     DxgkPacket *list[MAX_INFLIGHT];
     int k = 0, back = 0;
     for (DxgkPacket *p = a->node[n].head, *next; p; p = next) {
         next = p->next;
         if (p->ctx) p->ctx->inflight--;
-        if (!p->ctx || p->ctx->lost || p->ctx->closing || k == MAX_INFLIGHT) out_add(&o->ltail, p);
+        if (safe) p->may_dma = false;
+        if (!p->ctx || p->ctx->lost || p->ctx->closing || k == MAX_INFLIGHT || (p->physical && !safe))
+            out_add(&o->ltail, p);
         else list[k++] = p;
     }
     a->node[n].head = a->node[n].tail = NULL;
@@ -1632,12 +1758,14 @@ static void node_reset(DxgkAdapter *a, int n, DxgkCtx *guilty, const char *why, 
     const DRIVER_INITIALIZATION_DATA *ddi = &a->drv->full;
     const char *svc = a->drv->service;
     UINT32 lo = 0, hi = 0;
+    bool safe = false;
     if (ddi->DxgkDdiResetEngine && a->engine_tdr) {
         DXGKARG_RESETENGINE r = { (unsigned int)n, 0, 0 };
         NT_STATUS st = ddi->DxgkDdiResetEngine(a->ctx, &r);
         kprintf("[DXGK] %s: node %d reset (%s; DxgkDdiResetEngine 0x%08x, the driver aborted up to fence %u)\n", svc, n, why,
                 (UINT32)st, r.LastAbortedFenceId);
         lo = hi = (UINT32)n;
+        safe = NT_SUCCESS_(st);
     } else if (ddi->DxgkDdiResetFromTimeout) {
         NT_STATUS st = ddi->DxgkDdiResetFromTimeout(a->ctx);
         NT_STATUS st2 = ddi->DxgkDdiRestartFromTimeout ? ddi->DxgkDdiRestartFromTimeout(a->ctx) : NT_STATUS_NOT_SUPPORTED;
@@ -1645,6 +1773,7 @@ static void node_reset(DxgkAdapter *a, int n, DxgkCtx *guilty, const char *why, 
                 svc, why, n, (UINT32)st, (UINT32)st2);
         lo = 0;
         hi = (UINT32)a->nodes - 1;
+        safe = NT_SUCCESS_(st);
     } else {
         kprintf("[DXGK] %s: node %d %s, and the driver cannot reset it: its buffers are dropped\n", svc, n, why);
         lo = hi = (UINT32)n;
@@ -1652,7 +1781,12 @@ static void node_reset(DxgkAdapter *a, int n, DxgkCtx *guilty, const char *why, 
     ctx_lose(a, guilty, why, o);
     for (UINT32 i = lo; i <= hi; i++) {
         node_retire(a, (int)i, o);                  /* (what it finished before the reset counts) */
-        int back = node_take_back(a, (int)i, o);
+        if (a->physical_dma && !safe) {
+            a->node[i].unsafe = true;
+            for (DxgkCtx *c = a->ctxs; c; c = c->next)
+                if (c->node == i) ctx_lose(a, c, "reset did not stop DMA", o);
+        }
+        int back = node_take_back(a, (int)i, safe, o);
         a->node[i].preempt_id = 0;
         __atomic_store_n(&a->node[i].preempted, 0, __ATOMIC_RELEASE);
         if (back) kprintf("[DXGK] %s: node %u: %d buffer(s) of other contexts submitted again\n", svc, i, back);
@@ -1690,7 +1824,7 @@ static void node_check(DxgkAdapter *a, int n, SchOut *o)
     UINT32 pre = __atomic_exchange_n(&a->node[n].preempted, 0, __ATOMIC_ACQ_REL);
     if (pre && pre == a->node[n].preempt_id) {
         DxgkCtx *was = a->node[n].head ? a->node[n].head->ctx : NULL;
-        int back = node_take_back(a, n, o);
+        int back = node_take_back(a, n, true, o);
         a->node[n].preempt_id = 0;
         if (was) ctx_last(a, was);
         kprintf("[DXGK] %s: node %d preempted (fence %u): %d buffer(s) back in their contexts' queues\n", svc, n, pre, back);
@@ -1729,9 +1863,52 @@ static void node_check(DxgkAdapter *a, int n, SchOut *o)
     }
 }
 
-/* One pass: finished DMA buffers retired, faults, preemptions and timeouts
- * dealt with, each context's queue run as far as it can go; true if fences
- * rose (another pass may unblock a wait) */
+/* Physical submissions are patched at PASSIVE_LEVEL and sent to the
+ * miniport at DISPATCH_LEVEL. Both DDIs receive the same fence ID. */
+static NT_STATUS submit_packet(DxgkAdapter *a, DxgkCtx *c, DxgkPacket *p)
+{
+    const DRIVER_INITIALIZATION_DATA *ddi = &a->drv->full;
+    if (p->physical) {
+        DXGKARG_PATCH patch = p->physical->patch;
+        patch.hContext = c->kmd;
+        patch.SubmissionFenceId = p->fence_id;
+        NT_STATUS st = ddi->DxgkDdiPatch(a->ctx, &patch);
+        if (!NT_SUCCESS_(st)) return st;
+        DXGKARG_SUBMITCOMMAND submit = {
+            .hContext = patch.hContext,
+            .DmaBufferSegmentId = patch.DmaBufferSegmentId,
+            .DmaBufferPhysicalAddress = patch.DmaBufferPhysicalAddress,
+            .DmaBufferSize = patch.DmaBufferSize,
+            .DmaBufferSubmissionStartOffset = patch.DmaBufferSubmissionStartOffset,
+            .DmaBufferSubmissionEndOffset = patch.DmaBufferSubmissionEndOffset,
+            .pDmaBufferPrivateData = patch.pDmaBufferPrivateData,
+            .DmaBufferPrivateDataSize = patch.DmaBufferPrivateDataSize,
+            .DmaBufferPrivateDataSubmissionStartOffset = patch.DmaBufferPrivateDataSubmissionStartOffset,
+            .DmaBufferPrivateDataSubmissionEndOffset = patch.DmaBufferPrivateDataSubmissionEndOffset,
+            .SubmissionFenceId = patch.SubmissionFenceId,
+            .NodeOrdinal = c->node,
+        };
+        p->may_dma = true;
+        UINT8 irql = nt_KfRaiseIrql(DISPATCH_LEVEL);
+        st = ddi->DxgkDdiSubmitCommand(a->ctx, &submit);
+        nt_KeLowerIrql(irql);
+        return st;
+    }
+
+    DXGKARG_SUBMITCOMMANDVIRTUAL submit = {
+        .hContext = c->kmd,
+        .DmaBufferVirtualAddress = p->va,
+        .DmaBufferSize = p->size,
+        .pDmaBufferPrivateData = p->priv,
+        .DmaBufferPrivateDataSize = p->priv_size,
+        .SubmissionFenceId = p->fence_id,
+        .NodeOrdinal = c->node,
+    };
+    return ddi->DxgkDdiSubmitCommandVirtual(a->ctx, &submit);
+}
+
+/* Retire completed buffers and service each context as far as it can go.
+ * Another pass may unblock a waiter when fences rise. */
 static bool sch_run(DxgkAdapter *a)
 {
     SchOut o = { NULL, &o.done, NULL, &o.lost };
@@ -1748,29 +1925,29 @@ static bool sch_run(DxgkAdapter *a)
             if (!c->head) c->tail = NULL;
             p->next = NULL;
             if (p->kind == PK_DMA) {
-                DXGKARG_SUBMITCOMMANDVIRTUAL sc;
-                memset(&sc, 0, sizeof(sc));
                 if (!++a->node[c->node].next_id) a->node[c->node].next_id = 1;
                 p->fence_id = a->node[c->node].next_id;
-                sc.hContext = c->kmd;
-                sc.DmaBufferVirtualAddress = p->va;
-                sc.DmaBufferSize = p->size;
-                sc.pDmaBufferPrivateData = p->priv;
-                sc.DmaBufferPrivateDataSize = p->priv_size;
-                sc.SubmissionFenceId = p->fence_id;
-                sc.NodeOrdinal = c->node;
-                NT_STATUS st = a->drv->full.DxgkDdiSubmitCommandVirtual(a->ctx, &sc);
-                if (NT_SUCCESS_(st)) {
+                NT_STATUS st = submit_packet(a, c, p);
+                if (NT_SUCCESS_(st) || p->may_dma) {
                     if (!a->node[c->node].n) a->node[c->node].since = sched_ticks();
                     if (a->node[c->node].tail) a->node[c->node].tail->next = p;
                     else a->node[c->node].head = p;
                     a->node[c->node].tail = p;
                     a->node[c->node].n++;
                     c->inflight++;
+                    if (!NT_SUCCESS_(st)) {
+                        node_reset(a, c->node, c, "physical DMA submission failed", &o);
+                        break;
+                    }
                     continue;
                 }
-                kprintf("[DXGK] %s: DxgkDdiSubmitCommandVirtual failed (0x%08x): the buffer is dropped\n",
-                        a->drv->service, (UINT32)st);
+                kprintf("[DXGK] %s: %s DMA submission failed (0x%08x)\n",
+                        a->drv->service, p->physical ? "physical" : "virtual", (UINT32)st);
+                if (p->physical) {
+                    ctx_lose(a, c, "DMA patch failed", &o);
+                    out_add(&o.ltail, p);
+                    break;
+                }
             }
             out_add(&o.dtail, p);
         }
@@ -1804,8 +1981,10 @@ static void sch_start(DxgkAdapter *a, unsigned int nodes)
 {
     const DRIVER_INITIALIZATION_DATA *ddi = &a->drv->full;
     a->sched = false;
-    if (!a->gpummu || !g_fops || !ddi->DxgkDdiCreateContext || !ddi->DxgkDdiDestroyContext ||
-        !ddi->DxgkDdiSubmitCommandVirtual)
+    a->physical_dma = ddi->Version < DXGKDDI_INTERFACE_VERSION_WDDM2_0;
+    bool submit = a->physical_dma ? ddi->DxgkDdiSubmitCommand && ddi->DxgkDdiPatch && a->intr
+                                  : a->gpummu && ddi->DxgkDdiSubmitCommandVirtual;
+    if (!g_fops || !submit || !ddi->DxgkDdiCreateContext || !ddi->DxgkDdiDestroyContext)
         return;
     a->nodes = nodes < 1 ? 1 : nodes > MAX_NODES ? MAX_NODES : (int)nodes;
     memset(a->node, 0, sizeof(a->node));
@@ -1852,7 +2031,8 @@ static DxgkCtx *ctx_of(DxgkAdapter *a, UINT32 h)
 static NT_STATUS ctx_queue(DxgkAdapter *a, DxgkCtx *c, DxgkPacket *p)
 {
     sch_lock(a);
-    NT_STATUS st = c->lost ? ST_DEVICE_REMOVED : c->closing ? NT_STATUS_INVALID_PARAMETER : NT_STATUS_SUCCESS;
+    NT_STATUS st = c->lost || a->node[c->node].unsafe ? ST_DEVICE_REMOVED :
+                   c->closing ? NT_STATUS_INVALID_PARAMETER : NT_STATUS_SUCCESS;
     if (NT_SUCCESS_(st)) {
         p->ctx = c;
         if (c->tail) c->tail->next = p;
@@ -2029,6 +2209,16 @@ static bool probe_display_outputs(DxgkAdapter *a, UINT32 children)
     return true;
 }
 
+static bool legacy_scanout_ready(const DxgkAdapter *a)
+{
+    const DRIVER_INITIALIZATION_DATA *ddi = &a->drv->full;
+    if (!ddi->DxgkDdiGetStandardAllocationDriverData || !ddi->DxgkDdiSetVidPnSourceAddress ||
+        !ddi->DxgkDdiSetVidPnSourceVisibility || !a->ntmodes) return false;
+    for (UINT32 i = 0; i < a->legacy_mem.count; i++)
+        if (a->legacy_mem.segments[i].cpu_base) return true;
+    return false;
+}
+
 static NT_STATUS adapter_start(DxgkAdapter *a, NT_CM_RESOURCE_LIST *xlat)
 {
     const KMDDOD_INITIALIZATION_DATA *ddi = &a->drv->ddi;
@@ -2061,6 +2251,7 @@ static NT_STATUS adapter_start(DxgkAdapter *a, NT_CM_RESOURCE_LIST *xlat)
         .AdapterLuid.LowPart = a->luid,
     };
     unsigned int sources = 0, children = 0;
+    a->target = UINT32_MAX;                           /* a boot target is unknown until enumerated */
     kprintf("[DXGK] %s: entering DxgkDdiStartDevice (host DDI 0x%x, line interrupt %s)\n",
             svc, a->cb.Version, a->intr ? "connected" : "unavailable");
     NtDriverTrace trace = NtDriverTraceBegin("wddm", svc, "DxgkDdiStartDevice");
@@ -2096,25 +2287,40 @@ static NT_STATUS adapter_start(DxgkAdapter *a, NT_CM_RESOURCE_LIST *xlat)
     a->preempt = caps.PreemptionCaps.Graphics;
     a->engine_tdr = caps.SupportPerEngineTDR != 0;
     if (a->drv->render) {
-        if (legacy) legacy_segments(a);
-        else render_start(a, caps.MemoryManagementCaps.Value, caps.GpuEngineTopology.NbAsymetricProcessingNodes);
+        if (legacy) {
+            if (legacy_segments(a))
+                sch_start(a, caps.GpuEngineTopology.NbAsymetricProcessingNodes ?
+                          caps.GpuEngineTopology.NbAsymetricProcessingNodes : 1);
+        } else render_start(a, caps.MemoryManagementCaps.Value, caps.GpuEngineTopology.NbAsymetricProcessingNodes);
     }
 
     if (!sources || !probe_display_outputs(a, children)) return NT_STATUS_SUCCESS;
     if (ddi->DxgkDdiEnumVidPnCofuncModality) read_modes(a);
-    if (a->drv->render) {
-        kprintf("[DXGK] %s: output %u probed; desktop scanout still uses the built-in driver\n", svc, a->target);
-        return NT_STATUS_SUCCESS;
-    }
     UINT64 phys;
     int w, h, pitch;
-    if (!a->nmodes || !DisplayPostInfo(&phys, &w, &h, &pitch)) {
-        kprintf("[DXGK] %s: no modes to offer the desktop\n", svc);
+    if (!a->nmodes || !ddi->DxgkDdiIsSupportedVidPn || !ddi->DxgkDdiCommitVidPn ||
+        !DisplayPostInfo(&phys, &w, &h, &pitch)) {
+        kprintf("[DXGK] %s: no usable VidPN to offer the desktop\n", svc);
+        return NT_STATUS_SUCCESS;
+    }
+    if (a->drv->render && (!legacy || !legacy_scanout_ready(a) ||
+                           !owns_post_scanout(a, phys, (UINT64)h * pitch))) {
+        kprintf("[DXGK] %s: output %u probed, no eligible legacy boot scanout\n", svc, a->target);
         return NT_STATUS_SUCCESS;
     }
     a->cur = a->modes[0];
-    for (int i = 0; i < a->nmodes; i++)               /* (the mode on the screen now, if the driver has it) */
-        if (a->modes[i].w == w && a->modes[i].h == h) a->cur = a->modes[i];
+    bool boot_mode = false;
+    for (int i = 0; i < a->nmodes; i++) {
+        if (a->modes[i].w == w && a->modes[i].h == h) {
+            a->cur = a->modes[i];
+            boot_mode = true;
+            break;
+        }
+    }
+    if (a->drv->render && !boot_mode) {
+        kprintf("[DXGK] %s: boot mode %dx%d unavailable; keeping the firmware scanout\n", svc, w, h);
+        return NT_STATUS_SUCCESS;
+    }
     a->disp = (DisplayWddm){ a->drv->service, a, disp_set_mode, disp_present };
     a->shown = true;
     DisplayWddmOffer(&a->disp, a->modes, a->nmodes, a->cur);
@@ -2134,6 +2340,14 @@ static void unmap_leftovers(DxgkAdapter *a)
  * @remove, it is removed too, while its device still decodes), @irp goes
  * down (the PCI bus turns the function's decoding off), and the display
  * layer's built-in driver gets the screen back as the driver left it */
+static void free_legacy_primaries(DxgkAdapter *a)
+{
+    const DRIVER_INITIALIZATION_DATA *ddi = &a->drv->full;
+    DxgkLegacyPrimaryDestroy(ddi, a->ctx, a->drv->service, &a->legacy_mem, a->failed_primary);
+    DxgkLegacyPrimaryDestroy(ddi, a->ctx, a->drv->service, &a->legacy_mem, a->primary);
+    a->primary = a->failed_primary = NULL;
+}
+
 static NT_STATUS adapter_stop(DxgkAdapter *a, NT_IRP *irp, bool remove)
 {
     const KMDDOD_INITIALIZATION_DATA *ddi = &a->drv->ddi;
@@ -2146,9 +2360,13 @@ static NT_STATUS adapter_stop(DxgkAdapter *a, NT_IRP *irp, bool remove)
     lock(a);
     DXGK_DISPLAY_INFORMATION info;
     memset(&info, 0, sizeof(info));
+    if ((a->primary || a->failed_primary) && source_visible(a, false)) free_legacy_primaries(a);
     NT_STATUS st = NT_STATUS_UNSUCCESSFUL;
-    if (ddi->DxgkDdiStopDeviceAndReleasePostDisplayOwnership)
+    if (a->target != UINT32_MAX && ddi->DxgkDdiStopDeviceAndReleasePostDisplayOwnership) {
+        NtDriverTrace t = NtDriverTraceBegin("wddm", a->drv->service, "StopAndReleasePostDisplayOwnership");
         st = ddi->DxgkDdiStopDeviceAndReleasePostDisplayOwnership(a->ctx, a->target, &info);
+        NtDriverTraceEnd(t, (UINT32)st);
+    }
     if (NT_SUCCESS_(st))
         kprintf("[DXGK] %s: stopped; it left %ux%u (pitch %u) at %llx\n", a->drv->service, info.Width, info.Height,
                 info.Pitch, (unsigned long long)info.PhysicAddress);
@@ -2159,6 +2377,7 @@ static NT_STATUS adapter_stop(DxgkAdapter *a, NT_IRP *irp, bool remove)
         kprintf("[DXGK] %s: stopped\n", a->drv->service);
     }
     a->started = false;
+    if (a->primary || a->failed_primary) free_legacy_primaries(a);
     intr_disconnect(a);
     if (remove) { ddi->DxgkDdiRemoveDevice(a->ctx); unmap_leftovers(a); }
     st = forward(a, irp);
@@ -2390,7 +2609,11 @@ static NT_API NT_STATUS dpi_initialize(NT_DRIVER_OBJECT *obj, NT_UNICODE_STRING 
     /* (the entries the display-only paths share, under the same names) */
     memset(&d->ddi, 0, sizeof(d->ddi));
     memcpy(&d->ddi, &full, __builtin_offsetof(KMDDOD_INITIALIZATION_DATA, DxgkDdiSetPalette));
+    d->ddi.DxgkDdiIsSupportedVidPn = full.DxgkDdiIsSupportedVidPn;
     d->ddi.DxgkDdiEnumVidPnCofuncModality = full.DxgkDdiEnumVidPnCofuncModality;
+    d->ddi.DxgkDdiCommitVidPn = full.DxgkDdiCommitVidPn;
+    d->ddi.DxgkDdiSetVidPnSourceVisibility = full.DxgkDdiSetVidPnSourceVisibility;
+    d->ddi.DxgkDdiStopDeviceAndReleasePostDisplayOwnership = full.DxgkDdiStopDeviceAndReleasePostDisplayOwnership;
     kprintf("[DXGK] %s: render miniport registered (DDI version 0x%x)\n", d->service, full.Version);
     return NT_STATUS_SUCCESS;
 }
@@ -2831,7 +3054,7 @@ UINT32 DxgkRenderCreateContext(UINT64 luid, UINT32 dev, UINT32 node, const void 
         memset(&cc, 0, sizeof(cc));
         cc.NodeOrdinal = node;
         cc.EngineAffinity = 1;
-        cc.Flags = DXGK_CONTEXT_VIRTUAL_ADDRESSING;
+        cc.Flags = a->physical_dma ? 0 : DXGK_CONTEXT_VIRTUAL_ADDRESSING;
         cc.pPrivateDriverData = (void *)priv;
         cc.PrivateDriverDataSize = priv_size;
         if (c) st = a->drv->full.DxgkDdiCreateContext(d->kmd, &cc);
@@ -2839,6 +3062,8 @@ UINT32 DxgkRenderCreateContext(UINT64 luid, UINT32 dev, UINT32 node, const void 
             c->kmd = cc.hContext;
             c->dev = d;
             c->node = node;
+            c->dma_max = cc.ContextInfo.DmaBufferSize;
+            c->dma_segments = cc.ContextInfo.DmaBufferSegmentSet;
             c->priv_max = cc.ContextInfo.DmaBufferPrivateDataSize > MAX_DMA_PRIV ? MAX_DMA_PRIV
                                                                                  : cc.ContextInfo.DmaBufferPrivateDataSize;
             c->handle = *ctx = handle_new();
@@ -2890,7 +3115,7 @@ UINT32 DxgkRenderSubmit(UINT64 luid, UINT32 ctx, UINT64 va, UINT32 size, const v
     DxgkAdapter *a = render_adapter(luid);
     DxgkCtx *c = ctx_of(a, ctx);
     NT_STATUS st = NT_STATUS_INVALID_PARAMETER;
-    if (c && va && size && priv_size <= c->priv_max) {
+    if (c && !a->physical_dma && va && size && priv_size <= c->priv_max) {
         DxgkPacket *p = packet_new(PK_DMA, 0, priv, priv_size);
         st = NT_STATUS_NO_MEMORY;
         if (p) {
@@ -2898,6 +3123,84 @@ UINT32 DxgkRenderSubmit(UINT64 luid, UINT32 ctx, UINT64 va, UINT32 size, const v
             p->size = size;
             if (!NT_SUCCESS_(st = ctx_queue(a, c, p))) kfree(p);
         }
+    }
+    render_unlock();
+    return (UINT32)st;
+}
+
+static bool physical_dma_buffer_valid(const DxgkCtx *ctx, const DxgkPhysicalDma *dma)
+{
+    const DXGKARG_PATCH *p = &dma->patch;
+    if (!dma->release || !p->pDmaBuffer || !p->DmaBufferPhysicalAddress || !p->DmaBufferSize ||
+        p->DmaBufferSize > ctx->dma_max || p->DmaBufferSegmentId > 32 || p->Flags || p->EngineOrdinal)
+        return false;
+    UINT32 seg = p->DmaBufferSegmentId;
+    if (seg ? !(ctx->dma_segments & (1u << (seg - 1))) : ctx->dma_segments != 0)
+        return false;
+    return p->DmaBufferPrivateDataSize <= ctx->priv_max &&
+           (!p->DmaBufferPrivateDataSize || p->pDmaBufferPrivateData);
+}
+
+static bool physical_dma_valid(const DxgkCtx *ctx, const DxgkPhysicalDma *dma)
+{
+    const DXGKARG_PATCH *p = &dma->patch;
+    if (!physical_dma_buffer_valid(ctx, dma) ||
+        p->DmaBufferSubmissionStartOffset >= p->DmaBufferSubmissionEndOffset ||
+        p->DmaBufferSubmissionEndOffset > p->DmaBufferSize ||
+        p->DmaBufferPrivateDataSubmissionStartOffset ||
+        p->DmaBufferPrivateDataSubmissionEndOffset > p->DmaBufferPrivateDataSize)
+        return false;
+    if ((p->AllocationListSize && !p->pAllocationList) || (p->PatchLocationListSize && !p->pPatchLocationList) ||
+        p->PatchLocationListSubmissionStart > p->PatchLocationListSize ||
+        p->PatchLocationListSubmissionLength > p->PatchLocationListSize - p->PatchLocationListSubmissionStart)
+        return false;
+    UINT32 end = p->PatchLocationListSubmissionStart + p->PatchLocationListSubmissionLength;
+    for (UINT32 i = p->PatchLocationListSubmissionStart; i < end; i++) {
+        const D3DDDI_PATCHLOCATIONLIST *entry = &p->pPatchLocationList[i];
+        if (entry->AllocationIndex >= p->AllocationListSize || entry->PatchOffset >= p->DmaBufferSize)
+            return false;
+    }
+    return true;
+}
+
+static NT_STATUS queue_physical_dma(DxgkAdapter *a, DxgkCtx *c, const DxgkPhysicalDma *dma)
+{
+    if (!physical_dma_valid(c, dma)) return NT_STATUS_INVALID_PARAMETER;
+    DxgkPacket *p = kzalloc(sizeof(*p) + sizeof(*dma));
+    if (!p) return NT_STATUS_NO_MEMORY;
+    p->kind = PK_DMA;
+    p->physical = (DxgkPhysicalDma *)(p + 1);
+    *p->physical = *dma;
+    NT_STATUS st = ctx_queue(a, c, p);
+    if (!NT_SUCCESS_(st)) kfree(p);
+    return st;
+}
+
+UINT32 DxgkRenderSubmitPhysical(UINT64 luid, UINT32 context, const DxgkPhysicalDma *dma)
+{
+    render_lock();
+    DxgkAdapter *a = render_adapter(luid);
+    DxgkCtx *c = ctx_of(a, context);
+    NT_STATUS st = NT_STATUS_INVALID_PARAMETER;
+    if (c && a->physical_dma && dma) st = queue_physical_dma(a, c, dma);
+    render_unlock();
+    return (UINT32)st;
+}
+
+UINT32 DxgkRenderSubmitLegacyCommands(UINT64 luid, UINT32 context, const DxgkLegacyCommands *commands)
+{
+    render_lock();
+    DxgkAdapter *a = render_adapter(luid);
+    DxgkCtx *c = ctx_of(a, context);
+    NT_STATUS st = NT_STATUS_INVALID_PARAMETER;
+    if (c && a->physical_dma && commands && physical_dma_buffer_valid(c, &commands->dma)) {
+        DxgkPhysicalDma prepared;
+        lock(a);
+        NtDriverTrace trace = NtDriverTraceBegin("wddm", a->drv->service, "DxgkDdiRender");
+        st = DxgkBuildLegacyCommands(&a->drv->full, c->kmd, commands, &prepared);
+        NtDriverTraceEnd(trace, (UINT32)st);
+        unlock(a);
+        if (NT_SUCCESS_(st)) st = queue_physical_dma(a, c, &prepared);
     }
     render_unlock();
     return (UINT32)st;

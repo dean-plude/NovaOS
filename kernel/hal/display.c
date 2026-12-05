@@ -649,6 +649,11 @@ static bool wddm_attach(void)
     for (int y = 0; y < c.h; y++)                     /* (what the screen shows, until the desktop redraws) */
         for (int x = 0; x < c.w; x++)
             g_wddm.shadow[(size_t)y * c.w + x] = y < d.cur.h && x < d.cur.w ? old[(size_t)y * d.stride + x] : 0;
+    /* Preserve POST ownership while the miniport validates the first VidPN. */
+    if (!drv->set_mode(drv->ctx, c.w, c.h)) {
+        kprintf("[DISPLAY] %s refused %dx%d; keeping the boot display\n", drv->name, c.w, c.h);
+        return false;
+    }
     g_wddm.builtin = d;
     d.kind = DRV_WDDM;
     d.cur = c;
@@ -660,15 +665,10 @@ static bool wddm_attach(void)
     d.nmodes = 0;
     for (int i = 0; i < g_wddm.nmodes; i++) add_mode(g_wddm.modes[i].w, g_wddm.modes[i].h);
     if (!DisplayModeSupported(d.def.w, d.def.h)) d.def = c;
-    if (!drv->set_mode(drv->ctx, c.w, c.h)) {        /* (its first VidPN: the mode on the screen) */
-        kprintf("[DISPLAY] %s refused %dx%d; the built-in driver keeps the screen\n", drv->name, c.w, c.h);
-        d = g_wddm.builtin;
-        return false;
-    }
     g_wddm.drv = drv;
     publish_surface();
     drv->present(drv->ctx, g_wddm.shadow, c.w, 0, 0, c.w, c.h);
-    kprintf("[DISPLAY] %s (a Windows display-only driver) drives %s: %dx%d, %d mode(s)\n", drv->name,
+    kprintf("[DISPLAY] %s (a Windows display driver) drives %s: %dx%d, %d mode(s)\n", drv->name,
             d.name ? d.name : "the boot display", c.w, c.h, d.nmodes);
     return true;
 }

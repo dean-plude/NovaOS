@@ -88,6 +88,14 @@ void   DxgkRenderDestroyContext(UINT64 luid, UINT32 ctx);
  * references.  A context lost to a TDR (its buffer hung or faulted) fails
  * them all with STATUS_DEVICE_REMOVED */
 UINT32 DxgkRenderSubmit(UINT64 luid, UINT32 ctx, UINT64 va, UINT32 size, const void *priv, UINT32 priv_size);
+struct DxgkPhysicalDma;
+/* Kernel producers only. On success the scheduler owns the resident buffer
+ * until it invokes the producer's release callback. */
+UINT32 DxgkRenderSubmitPhysical(UINT64 luid, UINT32 ctx, const struct DxgkPhysicalDma *dma);
+struct DxgkLegacyCommands;
+/* Translate one kernel-copied command snapshot through DxgkDdiRender.
+ * The producer retains the DMA residency references until queue retirement. */
+UINT32 DxgkRenderSubmitLegacyCommands(UINT64 luid, UINT32 ctx, const struct DxgkLegacyCommands *commands);
 UINT32 DxgkRenderSignal(UINT64 luid, UINT32 ctx, int n, void *const *fences, const UINT64 *values);
 UINT32 DxgkRenderWait(UINT64 luid, UINT32 ctx, int n, void *const *fences, const UINT64 *values);
 /* The CPU raised fences: waits from the GPU may go on */

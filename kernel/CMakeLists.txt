@@ -250,6 +250,8 @@ set(KERNEL_C_SOURCES
     nt/diagnostics.c
     nt/dma.c
     nt/dxgkrnl.c
+    nt/dxgkprimary.c
+    nt/dxgklegacy.c
     nt/etw.c
     nt/ex.c
     nt/exports.c
@@ -264,6 +266,7 @@ set(KERNEL_C_SOURCES
     nt/ke.c
     nt/ldr.c
     nt/driver_trace.c
+    nt/dxgkcommands.c
     nt/mm.c
     nt/ndis.c
     nt/wdi.c

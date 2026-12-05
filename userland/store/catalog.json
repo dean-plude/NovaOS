@@ -700,7 +700,8 @@
       "size_mb": 3,
       "note": "System OpenAL32.dll for 32-bit and 64-bit games needing audio hardware emulation",
       "label": "AL",
-      "color": "#D32F2F"
+      "color": "#D32F2F",
+      "system": "openal-soft-1.23.1-bin\\bin\\Win64\\soft_oal.dll>OpenAL32.dll openal-soft-1.23.1-bin\\bin\\Win32\\soft_oal.dll>OpenAL32.dll"
     },
     {
       "name": "Node.js (Win-x64)",

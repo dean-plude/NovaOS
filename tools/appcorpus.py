@@ -814,8 +814,11 @@ def main():
                 else:
                     results[app.name] = (why, secs, steps + [('sound', None)])
             elif not os.path.exists(wav) or not wavcheck.has_tone(wav, hz, ms):
-                results[app.name] = (f'no {hz} Hz tone of {ms} ms in the sound NovaOS played', secs,
-                                     steps + [('sound', 'no tone')])
+                heard = [seg for seg in wavcheck.segments(wav) if app.window[0] <= seg[0] < app.window[1]] \
+                    if os.path.exists(wav) else []                  # (what it did play, to say why)
+                results[app.name] = (f'no {hz} Hz tone of {ms} ms in the sound NovaOS played (heard: ' +
+                                     (', '.join(f'{seg[1]:.0f} ms at ~{seg[3]:.0f} Hz' for seg in heard[:6]) or 'nothing') +
+                                     ')', secs, steps + [('sound', 'no tone')])
                 print(f'FAIL  {app.name:10s} {results[app.name][0]}', flush=True)
             else:
                 results[app.name] = (why, secs, steps + [('sound', None)])

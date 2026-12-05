@@ -619,7 +619,8 @@ static void unpack(Store *s, int i, RamNode *f)
 }
 
 /* An archive of system files unpacked: move them into System32 (x64\...)
- * and SysWOW64 (x86\...), replacing older copies, as an installer would */
+ * and SysWOW64 (x86\..., Win32\...), replacing older copies, as an
+ * installer would */
 static void move_system_files(const StoreApp *a)
 {
     char list[512];
@@ -634,7 +635,8 @@ static void move_system_files(const StoreApp *a)
         ksnprintf(path, sizeof(path), "\\Programs\\%s\\%s", a->dest, f);
         RamNode *n = RamfsResolve(NULL, path);
         const char *leaf = strrchr(f, '\\');
-        bool x86 = !strncmp(f, "x86\\", 4) || !strncmp(f, "x32\\", 4) || strstr(f, "\\x86\\") || strstr(f, "\\x32\\");
+        bool x86 = !strncmp(f, "x86\\", 4) || !strncmp(f, "x32\\", 4) || strstr(f, "\\x86\\") || strstr(f, "\\x32\\")
+                || strstr(f, "\\Win32\\");                  /* (OpenAL Soft's bin\Win32) */
         const char *sys = x86 ? "\\Windows\\SysWOW64" : "\\Windows\\System32";
         RamNode *dir = RamfsResolve(NULL, sys);
         if (!n || n->dir || !leaf || !dir) continue;

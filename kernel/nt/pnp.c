@@ -788,6 +788,82 @@ static NT_STATUS send_pnp(NT_DEVICE_OBJECT *pdo, UINT8 minor, void *a1, void *a2
     return iosb.Status;
 }
 
+/* A device SET_POWER request is sent through the whole stack.  Waiting for
+ * completion here keeps the suspend sequence transactional: callers can
+ * restore already-transitioned stacks if one driver refuses the request. */
+static NT_STATUS send_device_power(NT_DEVICE_OBJECT *pdo, UINT32 state)
+{
+    NT_DEVICE_OBJECT *top = nt_IoGetAttachedDevice(pdo);
+    int n = top->StackSize > 0 ? top->StackSize : 1;
+    NT_IRP *irp = kzalloc(sizeof(NT_IRP) + (size_t)n * sizeof(NT_IO_STACK_LOCATION));
+    if (!irp) return NT_STATUS_INSUFFICIENT_RESOURCES;
+    NT_KEVENT done;
+    NT_IO_STATUS_BLOCK iosb = { { 0 }, 0 };
+    nt_KeInitializeEvent(&done, NT_NotificationEvent, 0);
+    irp->Type = 6;
+    irp->Size = (unsigned short)(sizeof(NT_IRP) + (size_t)n * sizeof(NT_IO_STACK_LOCATION));
+    irp->StackCount = (char)n;
+    irp->CurrentLocation = (char)(n + 1);
+    irp->Tail.Overlay.CurrentStackLocation = (NT_IO_STACK_LOCATION *)(irp + 1) + n;
+    irp->RequestorMode = 0;
+    irp->UserIosb = &iosb;
+    irp->UserEvent = &done;
+    irp->IoStatus.Status = NT_STATUS_NOT_SUPPORTED;
+    irp->ThreadListEntry.Flink = irp->ThreadListEntry.Blink = &irp->ThreadListEntry;
+    NT_IO_STACK_LOCATION *sl = NtIrpNextStack(irp);
+    sl->MajorFunction = NT_IRP_MJ_POWER;
+    sl->MinorFunction = 0x02;                         /* IRP_MN_SET_POWER */
+    sl->Parameters.Others.Argument1 = NULL;
+    sl->Parameters.Others.Argument2 = (void *)(UINT64)1; /* DevicePowerState */
+    sl->Parameters.Others.Argument3 = (void *)(UINT64)state;
+    sl->Parameters.Others.Argument4 = NULL;
+    NT_STATUS st = nt_IofCallDriver(top, irp);
+    if (st != NT_STATUS_PENDING && !nt_KeReadStateEvent(&done)) {
+        kprintf("[PNP] power IRP returned 0x%08x without completion\n", (UINT32)st);
+        return st;
+    }
+    nt_KeWaitForSingleObject(&done, 0, 0, 0, NULL);
+    st = iosb.Status;
+    kfree(irp);
+    return st;
+}
+
+/* D3 before sleep (children before parents); D0 on wake (parents first).
+ * If a stack rejects suspend, every stack already moved is brought back. */
+bool NtPnpSetDevicePowerState(UINT32 state)
+{
+    if (state != 1 && state != 4) return false;         /* D0 or D3 */
+    pnp_lock();
+    NtPdo *devices[MAX_PDOS];
+    int count = 0;
+    IrqState s = spin_lock_irqsave(&g_lock);
+    for (int i = 0; i < g_npdo; i++)
+        if (g_pdo[i]->started) devices[count++] = g_pdo[i];
+    spin_unlock_irqrestore(&g_lock, s);
+
+    bool ok = true;
+    int moved = 0;
+    for (int k = 0; k < count; k++) {
+        int i = state == 4 ? count - 1 - k : k;
+        NT_STATUS st = send_device_power(devices[i]->pdo, state);
+        if (!NT_SUCCESS(st)) {
+            kprintf("[PNP] %s: D%u transition failed (0x%08x)\n",
+                    devices[i]->instance, state - 1, (UINT32)st);
+            ok = false;
+            break;
+        }
+        moved++;
+    }
+    if (!ok && state == 4) {
+        for (int k = 0; k < moved; k++) {
+            int i = count - moved + k;
+            send_device_power(devices[i]->pdo, 1);
+        }
+    }
+    pnp_unlock();
+    return ok;
+}
+
 /* ---- starting and stopping a device ---- */
 
 static void ascii_guid(const NT_GUID *g, char *out)

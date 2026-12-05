@@ -26,6 +26,7 @@
  */
 
 #include "sleep.h"
+#include "../nt/nt.h"
 #include "../um/um_scanout_turn.h"
 #include "kpcr.h"
 #include "printf.h"
@@ -347,6 +348,12 @@ bool SleepEnter(void)
     UsbPrepareSleep();                   /* USB keyboards may wake it */
     I2cHidPrepareSleep();                /* no touchpad transfer under way */
     PciSaveAll();
+    if (!NtPnpSetDevicePowerState(4)) {   /* notify started NT driver stacks, and power PCI functions down */
+        UsbResume();
+        I2cHidResume();
+        AmlWake();
+        return false;
+    }
     save_mtrrs();
     UINT64 rtc_before = rtc_seconds(), tsc_before = rdtsc();
 
@@ -384,6 +391,7 @@ bool SleepEnter(void)
         bkl_restore(bkl);
         if (frozen < others) kprintf("[SLEEP] %u of %u CPUs stopped: not sleeping\n", frozen, others);
         else kprintf("[SLEEP] The machine didn't enter S3\n");
+        NtPnpSetDevicePowerState(1);
         UsbResume();                     /* (its ports were suspended) */
         I2cHidResume();
         AmlWake();
@@ -395,6 +403,7 @@ bool SleepEnter(void)
     AcpiResume();
     IoApicResume();                      /* the SCI */
     GpioResume();                        /* the touchpad's interrupt pin */
+    NtPnpSetDevicePowerState(1);         /* D0 reaches driver stacks before built-in drivers restart */
     AhciResume();
     NvmeResume();
     NetResume();                         /* the network adapter */

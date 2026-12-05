@@ -231,6 +231,8 @@ void      NtPnpUsbArrived(UINT32 node);
  * worker thread; returns once they are down (the usb thread removes the
  * node after that, so no child outlives it) */
 void      NtPnpSurpriseRemoval(UINT32 node);
+/* Send device SET_POWER transitions through every started PnP stack. */
+bool      NtPnpSetDevicePowerState(UINT32 state);
 
 /* usbd.c: the USB bus interface for Windows USB client drivers.  The PDO
  * of the USB device whose node is @node (made the first time), or NULL */

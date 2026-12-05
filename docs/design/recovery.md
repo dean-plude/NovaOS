@@ -117,7 +117,8 @@ shows before NovaOS starts:
   Windows sets a one-time boot of its recovery;
 - **by itself after a failed start.** The loader increments
   `\EFI\NOVA\starts.cnt` at each installed boot. The kernel clears it
-  once the sign-in screen or desktop responds. After the first failure
+  once the sign-in screen or desktop responds and boot-time PCI driver
+  starts have returned. After the first failure
   the menu offers normal startup and Safe mode, with Safe mode selected.
   After two consecutive failures it selects Startup repair. The user
   has 30 seconds to change the selection.

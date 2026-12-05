@@ -23,6 +23,7 @@
 #include "../um/um.h"
 #include "../um/um_internal.h"
 #include "../nt/ntapi.h"
+#include "../nt/nt.h"
 #include "../../include/nova_update_device.h"
 #include "../hal/fwcfg.h"
 #include "../hal/acpi.h"
@@ -906,7 +907,7 @@ void UpdateDesktopTurn(bool signed_in)
     if (!since) {
         since = now ? now : 1;
         UpdateBootProgress("the desktop's first turn");
-    } else if (now - since >= 300) {
+    } else if (now - since >= 300 && !NtPnpBootDriversPending()) {
         good = true;
         if (g_watching) g_start_good = true;            /* (the watching thread finishes the update) */
         RecoveryStartGood();                            /* (every start: the failed-start count) */

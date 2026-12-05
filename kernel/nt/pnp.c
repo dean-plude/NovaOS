@@ -160,6 +160,7 @@ static NT_KEVENT       g_enum_event;     /* (a bus asked for enumeration) */
 static NT_DEVICE_OBJECT *g_enum_pending[8];
 static UINT32          g_route_wait[MAX_PDOS];
 static int             g_nroute_wait;
+static bool            g_route_starting;  /* a popped boot request is still in progress */
 static bool            g_ready;
 static bool            g_worker;
 
@@ -1850,12 +1851,21 @@ void NtPnpPciRoutingReady(void)
     if (g_worker) nt_KeSetEvent(&g_enum_event, 0, 0);
 }
 
+bool NtPnpBootDriversPending(void)
+{
+    IrqState s = spin_lock_irqsave(&g_lock);
+    bool pending = g_nroute_wait != 0 || g_route_starting;
+    spin_unlock_irqrestore(&g_lock, s);
+    return pending;
+}
+
 static void start_routed_devices(void)
 {
     if (AmlPciRoutingPending()) return;
     for (;;) {
         IrqState s = spin_lock_irqsave(&g_lock);
         UINT32 id = g_nroute_wait ? g_route_wait[--g_nroute_wait] : 0;
+        g_route_starting = id != 0;
         spin_unlock_irqrestore(&g_lock, s);
         if (!id) break;
         PnpNode n;

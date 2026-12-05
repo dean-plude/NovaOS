@@ -211,6 +211,8 @@ UINT32    NtPnpRootAdd(const char *instance, const char *cls, const char *hwids,
 NTSTATUS  NtPnpRootRemove(UINT32 node);
 /* At boot, once the registry is loaded: start the installed drivers */
 void      NtPnpBoot(void);
+/* A boot-time PCI driver is still queued or inside its start routine. */
+bool      NtPnpBootDriversPending(void);
 void      NtPnpPciRoutingReady(void);
 /* The interfaces node @node's driver turned on (at most @max) */
 int       NtPnpInterfaces(UINT32 node, NT_GUID *out, int max);

@@ -35,6 +35,7 @@
 #include "../fs/reset.h"
 #include "../arch/x86_64/idt.h"
 #include "../net/wfp.h"
+#include "../net/tls.h"
 #include "um_internal.h"
 #include "../../include/nova_appx_deployment.h"
 #ifdef NOVA_WM_SURFACES_ONLY
@@ -1017,7 +1018,7 @@ bool um_is_free(UmProcess *p, UINT64 base, UINT64 size)
     return true;
 }
 
-UINT64 um_find_free(UmProcess *p, UINT64 size, UINT64 lo, UINT64 hi)
+static UINT64 find_free_in(UmProcess *p, UINT64 size, UINT64 lo, UINT64 hi)
 {
     size = (size + 0xFFFF) & ~0xFFFFULL;                  /* 64 KiB granularity */
     for (UINT64 a = lo; a + size <= hi; ) {
@@ -1033,6 +1034,17 @@ UINT64 um_find_free(UmProcess *p, UINT64 size, UINT64 lo, UINT64 hi)
         a = next;
     }
     return 0;
+}
+
+UINT64 um_find_free(UmProcess *p, UINT64 size, UINT64 lo, UINT64 hi)
+{
+    /* Bottom-up ASLR: space asked for anywhere is found from the process's
+     * random start first (randomize_layout), then from the bottom */
+    if (lo == p->lay.alloc_min && hi == p->lay.alloc_max && p->lay.alloc_start > lo) {
+        UINT64 a = find_free_in(p, size, p->lay.alloc_start, hi);
+        if (a) return a;
+    }
+    return find_free_in(p, size, lo, hi);
 }
 
 bool um_addr_requirements(UINT64 ptr, UINT32 n, UINT64 *lo, UINT64 *hi, UINT64 *align)
@@ -1116,6 +1128,88 @@ typedef struct ImgCache {
     PADDR         *frame;       /* per page: a shared frame (read-only), the */
     UINT8         *prot;        /*   writable page's contents, or 0 (all zeros) */
 } ImgCache;
+/* Address space layout randomization (ASLR).  An image marked DYNAMIC_BASE
+ * that can be relocated gets a base chosen once a boot and kept for the
+ * rest of it, the same in every process, as on Windows: a DLL's pages are
+ * still shared through the image cache (relocated once), and kernel32 is
+ * where another process expects it.  DLLs are packed downward from a
+ * random start near the top of their area.  A program's EXE goes to a
+ * random place of its own: high in the address space when it is a 64-bit
+ * HIGH_ENTROPY_VA program, else up to 16 MiB above its preferred base. */
+#define ASLR_MAX          2048
+#define ASLR_DLL64_TOP    UM_DLL_MAX
+#define ASLR_DLL64_SPREAD UINT64_C(0x0000000400000000)   /* the first DLL ends anywhere in the 16 GiB below */
+#define ASLR_EXE64_LO     UINT64_C(0x00007FD000000000)   /* HIGH_ENTROPY_VA EXEs: 60 GiB to pick from */
+#define ASLR_EXE64_HI     UINT64_C(0x00007FDF00000000)   /* (below where the DLLs go) */
+#define ASLR_DLL32_TOP    UINT64_C(0x78000000)
+#define ASLR_DLL32_SPREAD UINT64_C(0x01000000)           /* 256 starts, 64 KiB apart */
+#define ASLR_EXE_NEAR     UINT64_C(0x01000000)           /* other EXEs: within 16 MiB */
+
+/* A file's base, kept while the file is the same one: a file deleted and
+ * another made later can have the same RamNode, so its contents, size,
+ * times and kind are compared too (as for the image cache) */
+static struct {
+    const RamNode *file;
+    const void *data;
+    UINT64 fsize, ctime, mtime, base;
+    UINT32 size;
+    bool pe32, exe;
+} g_aslr[ASLR_MAX];
+static UINT32 g_aslr_n;
+static UINT64 g_aslr_next64, g_aslr_next32;              /* where the last DLL placed starts (0: none yet) */
+static KSpinLock g_aslr_lock = KSPINLOCK_INIT;
+
+static UINT64 aslr_random(UINT64 n)                     /* 0 .. n-1 */
+{
+    UINT64 r = 0;
+    TlsEntropyOutput((UINT8 *)&r, sizeof(r));
+    return n ? r % n : 0;
+}
+
+/* The base @file (@size bytes, preferred at @pref) gets this boot */
+static UINT64 aslr_base(const RamNode *file, UINT64 pref, UINT32 size, bool pe32, bool exe, bool high_entropy)
+{
+    UINT64 sz = ((UINT64)size + 0xFFFF) & ~UINT64_C(0xFFFF), base = 0;
+    UINT32 slot = UINT32_MAX;
+    spin_lock(&g_aslr_lock);
+    for (UINT32 i = 0; i < g_aslr_n; i++) {
+        if (g_aslr[i].file != file) continue;
+        if (g_aslr[i].data == file->data && g_aslr[i].fsize == file->size && g_aslr[i].ctime == file->ctime &&
+            g_aslr[i].mtime == file->mtime && g_aslr[i].size == (UINT32)sz && g_aslr[i].pe32 == pe32 &&
+            g_aslr[i].exe == exe) { base = g_aslr[i].base; goto out; }
+        slot = i;                                         /* another file since, or this one rewritten */
+        break;
+    }
+    if (slot == UINT32_MAX && g_aslr_n == ASLR_MAX) goto out;
+    if (exe && !pe32 && high_entropy) {
+        base = ASLR_EXE64_LO + aslr_random((ASLR_EXE64_HI - ASLR_EXE64_LO) >> 16) * 0x10000;
+    } else if (exe) {
+        base = pref + (1 + aslr_random(ASLR_EXE_NEAR >> 16)) * 0x10000;
+        if ((pref & 0xFFFF) || base + sz > (pe32 ? UM32_DLL_MAX : UM_DLL_MAX)) base = 0;
+    } else if (pe32) {
+        if (!g_aslr_next32) g_aslr_next32 = ASLR_DLL32_TOP - aslr_random(ASLR_DLL32_SPREAD >> 16) * 0x10000;
+        if (g_aslr_next32 >= UM32_DLL_MIN + sz) base = g_aslr_next32 -= sz;
+    } else {
+        if (!g_aslr_next64) g_aslr_next64 = ASLR_DLL64_TOP - aslr_random(ASLR_DLL64_SPREAD >> 16) * 0x10000;
+        if (g_aslr_next64 >= UM_DLL_MIN + sz) base = g_aslr_next64 -= sz;
+    }
+    if (base) {
+        if (slot == UINT32_MAX) slot = g_aslr_n++;
+        g_aslr[slot].file = file;
+        g_aslr[slot].data = file->data;
+        g_aslr[slot].fsize = file->size;
+        g_aslr[slot].ctime = file->ctime;
+        g_aslr[slot].mtime = file->mtime;
+        g_aslr[slot].size = (UINT32)sz;
+        g_aslr[slot].pe32 = pe32;
+        g_aslr[slot].exe = exe;
+        g_aslr[slot].base = base;
+    }
+out:
+    spin_unlock(&g_aslr_lock);
+    return base ? base : pref;
+}
+
 static ImgCache *g_imgc;
 static KSpinLock g_imgc_lock = KSPINLOCK_INIT;
 static UINT64 g_imgc_reused;    /* loads that took their pages from the cache */
@@ -2002,9 +2096,15 @@ static int map_module(Loader *L, RamNode *file, const char *name, bool top)
     im->file = file;
     for (int i = 0; i < nsec; i++)
         if (rd32(sec + 40 * i + 12) >= im->size) return fail(L, "%s has a section outside the image", name);
+    /* Where it goes: its own base this boot when it takes part in ASLR
+     * (DYNAMIC_BASE, with relocations to apply), else where it asks */
+    UINT16 dllch = rd16(oh + 70);
+    UINT64 want = pref;
+    if (!data && (dllch & 0x0040) && !(chars & 0x0001 /* RELOCS_STRIPPED */) && dirv[5] && dirs[5])
+        want = aslr_base(file, pref, im->size, pe32, !(chars & 0x2000 /* DLL */), dllch & 0x0020 /* HIGH_ENTROPY_VA */);
     /* Loaded at the same address by a process still running it: its pages
      * from the image cache, nothing copied or relocated here */
-    UINT64 base = pref;
+    UINT64 base = want;
     if (!um_is_free(p, base, im->size))
         base = chars & 0x0001 /* RELOCS_STRIPPED */ ? 0 : um_find_free(p, im->size, p->lay.dll_min, p->lay.dll_max);
     ImgCache *c = !data && base ? imgc_find(file, base, im->size) : NULL;
@@ -2043,7 +2143,7 @@ static int map_module(Loader *L, RamNode *file, const char *name, bool top)
     if (!im->img) return fail(L, "Out of memory loading %s", name);
 
     /* Choose the load address */
-    base = pref;
+    base = want;
     if (!um_is_free(p, base, im->size)) {
         /* (no relocation table and not RELOCS_STRIPPED: nothing to fix up,
          * e.g. a resource-only DLL; Windows loads it anywhere too) */
@@ -2072,6 +2172,13 @@ static int map_module(Loader *L, RamNode *file, const char *name, bool top)
             }
             off += bsz;
         }
+    }
+    /* The header in memory gives the base it was loaded at, as on Windows
+     * (code that relocates itself, packers among it, reads it there) */
+    if (delta) {
+        UINT32 at = (UINT32)(oh - f) + (pe32 ? 28 : 24);
+        if (pe32) put_u32(im->img + at, (UINT32)base);
+        else      wr64(im->img + at, base);
     }
 place:
     im->base = base;
@@ -3045,9 +3152,23 @@ void um_set_layout(UmProcess *p, bool wow)
     p->lay.stack_top = wow ? UM32_STACK_TOP : UM_STACK_TOP;
     p->lay.alloc_min = wow ? UM32_ALLOC_MIN : UM_ALLOC_MIN;
     p->lay.alloc_max = wow ? UM32_ALLOC_MAX : UM_ALLOC_MAX;
+    p->lay.alloc_start = 0;
     p->lay.dll_min = wow ? UM32_DLL_MIN : UM_DLL_MIN;
     p->lay.dll_max = wow ? UM32_DLL_MAX : UM_DLL_MAX;
     p->lay.max_threads = wow ? UM32_MAX_THREADS : UM_MAX_THREADS;
+}
+
+/* ASLR for a new process's own areas, when its program takes part
+ * (DYNAMIC_BASE), as on Windows: space found anywhere starts at a random
+ * place (up to 16 MiB up, or 1 TiB for a 64-bit HIGH_ENTROPY_VA program),
+ * and the first thread's stack ends at a random place (up to 16 MiB, or
+ * 4 GiB, down) */
+static void randomize_layout(UmProcess *p, UINT16 dllch)
+{
+    if (!(dllch & 0x0040)) return;                               /* DYNAMIC_BASE */
+    bool high = !p->wow && (dllch & 0x0020);                     /* HIGH_ENTROPY_VA */
+    p->lay.alloc_start = p->lay.alloc_min + aslr_random(high ? UINT64_C(1) << 24 : 256) * 0x10000;
+    p->lay.stack_top -= aslr_random(high ? UINT64_C(1) << 16 : 256) * 0x10000;
 }
 
 UmProcess *UmSpawn(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con,
@@ -3149,6 +3270,7 @@ UmProcess *um_spawn_image(RamNode *exe, RamNode *cwd, UmConsole *con, bool yield
     p->prio_class = 2;
     if (UmCurrent() && (UmCurrent()->prio_class == 1 || UmCurrent()->prio_class == 5)) p->prio_class = UmCurrent()->prio_class;
     um_set_layout(p, um_pe_machine(exe) == 0x014C);
+    randomize_layout(p, um_pe_dll_characteristics(exe));
     /* Data Execution Prevention as Windows' client default (OptIn) has it:
      * always on for 64-bit programs, and for 32-bit ones only when the
      * program is marked NX-compatible (/NXCOMPAT, every linker's default

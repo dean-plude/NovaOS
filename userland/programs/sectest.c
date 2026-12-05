@@ -202,7 +202,7 @@ int main(void)
     EXPECT("NtAllocateVirtualMemory(kernel address)", NtAllocateVirtualMemory(NtCurrentProcess(), &base, 0, &size,
                                                                               MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE),
            0xC0000018 /* CONFLICTING_ADDRESSES */);
-    base = (PVOID)0x140000000ULL;                                   /* our own image */
+    base = (PVOID)GetModuleHandleW(NULL);                           /* our own image */
     size = 0;
     EXPECT("NtFreeVirtualMemory(image)", NtFreeVirtualMemory(NtCurrentProcess(), &base, &size, MEM_RELEASE),
            0xC00000A0 /* MEMORY_NOT_ALLOCATED */);

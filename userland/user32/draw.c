@@ -746,7 +746,31 @@ void draw_icon(HDC dc, int x, int y, HICON h, int cx, int cy)
             DWORD *p = px(d, x + i + d->org_x, y + j + d->org_y);
             if (!p) continue;
             int sr = (s >> 16) & 0xFF, sg = (s >> 8) & 0xFF, sb = s & 0xFF;
+            DWORD rgb = s & 0xFFFFFF;
+            if (a == 255) {
+                *p = d->fmt ? s : RGB(sr, sg, sb);
+                continue;
+            }
             DWORD t = *p;
+            /* Explorer's glass surfaces are painted over a magenta color
+             * key. Preserve icon coverage there for the desktop compositor
+             * instead of baking magenta into every antialiased edge. */
+            if (!d->fmt && (t & 0xFFFFFF) == RGB(255, 0, 255)) {
+                *p = ((DWORD)a << 24) | rgb;
+                continue;
+            }
+            int ta = (int)(t >> 24);
+            if (!d->fmt && ta > 0 && ta < 255) {
+                int keep = (ta * (255 - a) + 127) / 255;
+                int oa = a + keep;
+                int tr = (t >> 16) & 0xFF, tg = (t >> 8) & 0xFF, tb = t & 0xFF;
+                int r = (sr * a + tr * keep + oa / 2) / oa;
+                int g = (sg * a + tg * keep + oa / 2) / oa;
+                int b = (sb * a + tb * keep + oa / 2) / oa;
+                *p = oa == 255 ? RGB(r, g, b)
+                               : (DWORD)oa << 24 | (DWORD)r << 16 | (DWORD)g << 8 | (DWORD)b;
+                continue;
+            }
             int tr, tg, tb;
             if (d->fmt) { tr = (t >> 16) & 0xFF; tg = (t >> 8) & 0xFF; tb = t & 0xFF; }
             else { tr = t & 0xFF; tg = (t >> 8) & 0xFF; tb = (t >> 16) & 0xFF; }

@@ -494,8 +494,11 @@ void GdiBlitBGRAScaledKeyed(GdiRect dst, const UINT32 *src, int src_stride, int 
             if ((color & 0x00FFFFFF) == key) continue;
             if (alpha > 0 && alpha < 255) {
                 /* Fractional pixels use straight 0xAARRGGBB from gdi32;
-                 * legacy opaque pixels remain COLORREF-ordered. */
-                out[x] = blend(out[x], color & 0x00FFFFFF, alpha);
+                 * convert to the target's native channel order before
+                 * blending. Legacy opaque pixels remain COLORREF-ordered. */
+                UINT32 rgb = color & 0x00FFFFFF;
+                GdiColor logical = ((rgb & 0xFF) << 16) | (rgb & 0x00FF00) | ((rgb >> 16) & 0xFF);
+                out[x] = blend(out[x], pixof(logical), alpha);
             } else {
                 out[x] = pixof(color);
             }

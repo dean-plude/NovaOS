@@ -1,6 +1,7 @@
 /* Draw kernel-issued USER surfaces and compositor-owned system frames. */
 #include "surface_frame.h"
 #include "theme_frame.h"
+#include "dock_glass.h"
 #include "../../../include/nova_wm.h"
 #include <string.h>
 
@@ -43,10 +44,7 @@ static void paint_shell_glass(GdiRect frame)
     }
     GdiColor tint = glass_theme ? (GdiColor)GetThemeSysColor(glass_theme, COLOR_3DFACE) : GDI_C(28, 28, 32);
     GdiColor edge = glass_theme ? (GdiColor)GetThemeSysColor(glass_theme, COLOR_3DSHADOW) : GDI_C(255, 255, 255);
-    GdiDropShadowAround(RECT(frame.x, frame.y + 3, frame.w, frame.h), 16, 10, 52,
-                        RECT(0, 0, 0, 0), 16);
-    GdiBackdrop(frame, 16, 20, tint, 194);
-    GdiRoundBorderAlpha(frame, 16, edge, 80);
+    PaintDockGlass(frame, false, tint, edge, 80);
 }
 
 static int lower_corner_inset(int radius, int y, int bottom)

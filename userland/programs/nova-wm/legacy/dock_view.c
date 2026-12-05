@@ -1,10 +1,9 @@
 /* Dock and tray painters shared by desktop compositors. */
 #include "dock_view.h"
 #include "../../../../include/nova_icon_glyph_view.h"
-#include "../../../../include/nova_shell_style.h"
+#include "../dock_glass.h"
 
 #define DOCK_GLYPH  22
-#define DOCK_PANEL_SHADOW 14
 #define DOCK_TOOLTIP_SHADOW 8
 
 void DockPaintPanel(GdiRect r, bool aurora)
@@ -14,12 +13,9 @@ void DockPaintPanel(GdiRect r, bool aurora)
 
 void DockPaintPanelWithPalette(GdiRect r, bool aurora, const DockPalette *palette)
 {
-    GdiDropShadow(RECT(r.x, r.y + 4, r.w, r.h), 16, DOCK_PANEL_SHADOW, 60);
-    if (palette) {
-        GdiBackdrop(r, 16, aurora ? GLASS_AURORA_BLUR : GLASS_BLUR,
-                    palette->panel, palette->panel_alpha);
-        GdiRoundBorderAlpha(r, 16, palette->line, palette->edge_alpha);
-    } else ShellGlass(r, 16, aurora);
+    GdiColor tint = palette ? palette->panel : aurora ? GDI_C(19, 25, 42) : GLASS_TINT;
+    PaintDockGlass(r, aurora, tint, palette ? palette->line : GDI_WHITE,
+                   palette ? palette->edge_alpha : EDGE_ALPHA);
 }
 
 void DockPaintItem(GdiRect panel, const DockItemVisual *item, GdiColor accent,

@@ -762,7 +762,6 @@ static const DockPalette *dock_theme_palette(void)
             .muted = GetThemeSysColor(g_dock_color_theme, COLOR_GRAYTEXT),
             .line = GetThemeSysColor(g_dock_color_theme, COLOR_3DSHADOW),
             .hover = GetThemeSysColor(g_dock_color_theme, COLOR_HIGHLIGHT),
-            .panel_alpha = 220,
             .edge_alpha = 96,
             .hover_alpha = 28,
         };

@@ -22,7 +22,7 @@ typedef struct {
 
 typedef struct {
     GdiColor panel, accent, text, muted, line, hover;
-    unsigned panel_alpha, edge_alpha, hover_alpha;
+    unsigned edge_alpha, hover_alpha;
 } DockPalette;
 
 /* Draw the asset selected by kind/arg and report its running indicator. */

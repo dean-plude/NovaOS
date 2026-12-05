@@ -19131,6 +19131,15 @@ NovaOS answered as if the user had pressed Cancel.
 `oledlgtest` (core self-tests, 64- and 32-bit) checks it over a data
 object of its own and over the clipboard's.
 
+## SMEP: the kernel never runs code from a program's memory
+
+On a processor with SMEP (supervisor-mode execution prevention), NovaOS
+now turns it on while setting up paging, so a kernel jump into a
+program's page faults instead of running whatever the program put there.
+The other processors copy the first one's setting, and resume from sleep
+restores it.  The boot log says `[PAGING] SMEP enabled`, or that the
+processor does not support it.
+
 ## UMIP: programs no longer see where the kernel's tables are
 
 SGDT and SIDT tell any program the kernel addresses of the processor's

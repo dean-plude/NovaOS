@@ -1293,6 +1293,8 @@ static int openal(double hz, DWORD ms)
         Sleep(10);
     }
     DWORD took = GetTickCount() - t0;
+    Sleep(500);                 /* AL_STOPPED comes when the mixer has taken the last samples: the
+                                 * device still holds them, so it stays open, as a game's would */
     printf("openal: %lu ms of %.0f Hz played in %lu ms (state %#x, reached sample %d of %d)\n",
            ms, hz, took, state, furthest, n);
     alDeleteSources(1, &src);

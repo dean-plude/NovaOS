@@ -41,8 +41,6 @@ void *memcpy(void *d, const void *s, size_t n);
 
 #define KMT(name) GDIAPI LONG name(void *args) { (void)args; return STATUS_NOT_SUPPORTED; }
 
-KMT(D3DKMTOpenAdapterFromHdc)
-KMT(D3DKMTOpenAdapterFromGdiDisplayName)
 KMT(D3DKMTDestroyKeyedMutex)
 KMT(D3DKMTEscape)
 KMT(D3DKMTOpenResource2)
@@ -58,10 +56,45 @@ enum {
     OP_MAP_GPU_VA, OP_FREE_GPU_VA, OP_MAKE_RESIDENT, OP_EVICT, OP_CREATE_CONTEXT_VIRTUAL, OP_DESTROY_CONTEXT,
     OP_SUBMIT_COMMAND, OP_SIGNAL_FROM_GPU2, OP_WAIT_FROM_GPU, OP_SHARE_OBJECTS, OP_QUERY_RESOURCE_INFO_FROM_NT,
     OP_OPEN_RESOURCE_FROM_NT, OP_OPEN_SYNC_FROM_NT2,
-    OP_CREATE_CONTEXT, OP_RENDER_LEGACY, OP_LOCK_LEGACY, OP_UNLOCK_LEGACY, OP_CREATE_ALLOCATION_LEGACY,
+    OP_CREATE_CONTEXT, OP_RENDER_LEGACY, OP_LOCK_LEGACY, OP_UNLOCK_LEGACY, OP_CREATE_ALLOCATION_LEGACY, OP_OPEN_PRIMARY_ADAPTER,
 };
 
 static LONG kmt(ULONG op, void *args) { return args ? NtNovaDxgkCtl(op, args) : ST_INVALID; }
+
+static LONG open_primary(D3DKMT_HANDLE *adapter, LUID *luid, D3DDDI_VIDEO_PRESENT_SOURCE_ID *source)
+{
+    struct { D3DKMT_HANDLE adapter; LUID luid; UINT source; } call = {0};
+    LONG st = kmt(OP_OPEN_PRIMARY_ADAPTER, &call);
+    if (!st) {
+        *adapter = call.adapter;
+        *luid = call.luid;
+        *source = call.source;
+    }
+    return st;
+}
+
+GDIAPI LONG D3DKMTOpenAdapterFromGdiDisplayName(D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME *a)
+{
+    static const WCHAR primary[] = L"\\\\.\\DISPLAY1";
+    if (!a) return ST_INVALID;
+    for (UINT i = 0; i < sizeof(primary) / sizeof(*primary); i++) {
+        WCHAR c = a->DeviceName[i];
+        if (c >= L'a' && c <= L'z') c -= L'a' - L'A';
+        if (c != primary[i]) return STATUS_NOT_SUPPORTED;
+    }
+    return open_primary(&a->hAdapter, &a->AdapterLuid, &a->VidPnSourceId);
+}
+
+GDIAPI LONG D3DKMTOpenAdapterFromHdc(D3DKMT_OPENADAPTERFROMHDC *a)
+{
+    if (!a || !a->hDc) return ST_INVALID;
+    NOVA_DC dc;
+    SIZE_T got = 0;
+    LONG st = NtReadVirtualMemory(GetCurrentProcess(), a->hDc, &dc, sizeof(dc), &got);
+    if (st || got != sizeof(dc)) return ST_INVALID;
+    if (!dc.screen || dc.print || dc.mem) return STATUS_NOT_SUPPORTED;
+    return open_primary(&a->hAdapter, &a->AdapterLuid, &a->VidPnSourceId);
+}
 
 /* D3DKMTShareObjects' arguments, packed for the kernel (all 64-bit) */
 typedef struct { UINT count, access; UINT64 handles, oa, out; } SHARE64;

@@ -1901,8 +1901,12 @@ static void node_check(DxgkAdapter *a, int n, SchOut *o)
         for (DxgkPacket *p = a->node[n].head; p; p = p->next)
             if (p->fence_id == fault) guilty = p->ctx;
         kprintf("[DXGK] %s: the GPU faulted at fence %u on node %d (0x%08x)\n", svc, fault, n, (UINT32)a->node[n].fault_status);
-        if (guilty) for (DxgkPacket *p = a->node[n].head; p; p = p->next)     /* (its buffer did not finish) */
-            if (p->fence_id == fault) { p->ctx = NULL; guilty->inflight--; }
+        if (guilty) for (DxgkPacket *p = a->node[n].head; p; p = p->next) {
+            if (p->fence_id != fault) continue;
+            p->dma_error = a->node[n].fault_status ? a->node[n].fault_status : ST_DEVICE_REMOVED;
+            p->ctx = NULL;
+            guilty->inflight--;
+        }
         node_reset(a, n, guilty, "a GPU fault", o);
         return;
     }
@@ -2864,6 +2868,22 @@ static DxgkAdapter *render_adapter(UINT64 luid)
     return NULL;
 }
 
+bool DxgkRenderPrimary(UINT64 *luid, UINT32 *source)
+{
+    bool found = false;
+    render_lock();
+    const DisplayWddm *primary = DisplayWddmPrimary();
+    for (DxgkAdapter *a = g_adapters; primary && a; a = a->next) {
+        if (primary != &a->disp || !a->drv->render || !a->started || !a->nseg || !a->sources) continue;
+        *luid = a->luid;
+        *source = 0;                  /* only the primary WDDM VidPN source is owned */
+        found = true;
+        break;
+    }
+    render_unlock();
+    return found;
+}
+
 UINT32 DxgkRenderUmdName(UINT64 luid, bool wow, UINT32 version, UINT16 name[260])
 {
     if (version >= 6) return NT_STATUS_INVALID_PARAMETER;
@@ -2935,6 +2955,7 @@ static void render_info(const DxgkAdapter *a, DxgkRenderInfo *out)
     out->wddm = (UINT32)a->wddm;
     out->va_bits = a->gpummu ? a->vabits : 0;
     out->nodes = a->sched ? (UINT32)a->nodes : 0;
+    out->sources = a->sources && DisplayWddmPrimary() == &a->disp ? 1u : 0u;
     out->system = true;
     for (int i = 0; i < a->nseg; i++) {
         out->memory += a->seg[i].size;

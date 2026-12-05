@@ -189,6 +189,8 @@ typedef struct {
 bool DisplayWddmPending(void);
 void DisplayWddmOffer(const DisplayWddm *drv, const DisplayMode *modes, int n, DisplayMode cur);
 void DisplayWddmWithdraw(const DisplayWddm *drv, DisplayMode left);
+/* Identity only. Caller must hold the host's adapter-list lock to use it. */
+const DisplayWddm *DisplayWddmPrimary(void);
 bool DisplayPostInfo(UINT64 *phys, int *w, int *h, int *pitch_bytes);
 
 /* -----------------------------------------------------------------------

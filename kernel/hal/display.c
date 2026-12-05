@@ -670,12 +670,17 @@ static bool wddm_attach(void)
     d.nmodes = 0;
     for (int i = 0; i < g_wddm.nmodes; i++) add_mode(g_wddm.modes[i].w, g_wddm.modes[i].h);
     if (!DisplayModeSupported(d.def.w, d.def.h)) d.def = c;
-    g_wddm.drv = drv;
+    __atomic_store_n(&g_wddm.drv, drv, __ATOMIC_RELEASE);
     publish_surface();
     drv->present(drv->ctx, g_wddm.shadow, c.w, 0, 0, c.w, c.h);
     kprintf("[DISPLAY] %s (a Windows %sdriver) drives %s: %dx%d, %d mode(s)\n", drv->name,
             drv->display_only ? "display-only " : "display ", d.name ? d.name : "the boot display", c.w, c.h, d.nmodes);
     return true;
+}
+
+const DisplayWddm *DisplayWddmPrimary(void)
+{
+    return __atomic_load_n(&g_wddm.drv, __ATOMIC_ACQUIRE);
 }
 
 /* What the built-in driver shows now, for a Windows driver taking over
@@ -698,7 +703,7 @@ void DisplayWddmWithdraw(const DisplayWddm *drv, DisplayMode left)
     if (g_wddm.drv != drv) return;
     DisplayMode def = d.def;
     d = g_wddm.builtin;
-    g_wddm.drv = NULL;
+    __atomic_store_n(&g_wddm.drv, NULL, __ATOMIC_RELEASE);
     if (d.kind == DRV_BOCHS) {
         /* (the PCI bus turned its decoding off when the driver's device went) */
         UINT16 cmd = PciRead16(d.pci.bus, d.pci.dev, d.pci.func, 0x04);

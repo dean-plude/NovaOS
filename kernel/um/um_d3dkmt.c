@@ -106,6 +106,7 @@ typedef struct { UINT32 lo; INT32 hi; } Luid;
 typedef struct { UINT32 h; Luid luid; UINT32 sources, precise; } AdapterInfo;
 typedef struct { UINT32 n, pad; UINT64 adapters; } EnumAdapters2;
 typedef struct { Luid luid; UINT32 h; } OpenFromLuid;
+typedef struct { UINT32 h; Luid luid; UINT32 source; } OpenPrimary;
 typedef struct { UINT32 h; } HandleOnly;
 typedef struct { UINT32 h, type; UINT64 data; UINT32 size, pad; } QueryAdapterInfo;
 typedef struct { UINT32 version; UINT16 name[260]; } UmdFileNameInfo;
@@ -218,7 +219,7 @@ enum {
     OP_MAP_GPU_VA, OP_FREE_GPU_VA, OP_MAKE_RESIDENT, OP_EVICT, OP_CREATE_CONTEXT_VIRTUAL, OP_DESTROY_CONTEXT,
     OP_SUBMIT_COMMAND, OP_SIGNAL_FROM_GPU2, OP_WAIT_FROM_GPU, OP_SHARE_OBJECTS, OP_QUERY_RESOURCE_INFO_FROM_NT,
     OP_OPEN_RESOURCE_FROM_NT, OP_OPEN_SYNC_FROM_NT2,
-    OP_CREATE_CONTEXT, OP_RENDER_LEGACY, OP_LOCK_LEGACY, OP_UNLOCK_LEGACY, OP_CREATE_ALLOCATION_LEGACY,
+    OP_CREATE_CONTEXT, OP_RENDER_LEGACY, OP_LOCK_LEGACY, OP_UNLOCK_LEGACY, OP_CREATE_ALLOCATION_LEGACY, OP_OPEN_PRIMARY_ADAPTER,
 };
 
 #define QAI_UMDRIVERPRIVATE 0
@@ -227,6 +228,7 @@ enum {
 #define QAI_DRIVERVERSION  13
 #define QAI_ADAPTERTYPE    15
 #define ADAPTERTYPE_RENDER 0x1
+#define ADAPTERTYPE_DISPLAY 0x2
 #define ADAPTERTYPE_SOFTWARE 0x4
 #define DRIVERVERSION_WDDM_2_0 2000
 
@@ -494,7 +496,7 @@ static UINT32 enum_adapters2(Proc *q, EnumAdapters2 *a, AdapterInfo *out, int *n
         }
         UINT64 luid = i < n ? r[i].luid : BASIC_LUID_LO;
         object(q, h, K_ADAPTER)->luid = luid;
-        out[i] = (AdapterInfo){ h, { (UINT32)luid, 0 }, 0, 0 };
+        out[i] = (AdapterInfo){ h, { (UINT32)luid, 0 }, i < n ? r[i].sources : 0, 0 };
     }
     a->n = (UINT32)n + 1;
     *nout = n + 1;
@@ -509,6 +511,17 @@ static UINT32 open_from_luid(Proc *q, OpenFromLuid *a)
     return ST_OK;
 }
 
+static UINT32 open_primary_adapter(Proc *q, OpenPrimary *a)
+{
+    UINT64 luid;
+    UINT32 source;
+    if (!DxgkRenderPrimary(&luid, &source)) return ST_NOT_SUPPORTED;
+    OpenFromLuid open = { .luid = { (UINT32)luid, (INT32)(luid >> 32) } };
+    UINT32 st = open_from_luid(q, &open);
+    if (st == ST_OK) *a = (OpenPrimary){ open.h, open.luid, source };
+    return st;
+}
+
 /* KMT_DRIVERVERSION from DXGK_WDDMVERSION (0x2100 is WDDM 2.1: 2100) */
 static UINT32 kmt_version(UINT32 wddm) { return (wddm >> 12) * 1000 + (wddm >> 8 & 0xF) * 100; }
 
@@ -520,7 +533,10 @@ static UINT32 query_adapter_info(Proc *q, const QueryAdapterInfo *a, UINT64 *out
     bool basic = o->luid == BASIC_LUID_LO;
     if (!basic && !DxgkRenderFind(o->luid, &r)) return ST_INVALID_PARAM;   /* (its adapter has gone) */
     switch (a->type) {
-    case QAI_ADAPTERTYPE: out[0] = basic ? ADAPTERTYPE_RENDER | ADAPTERTYPE_SOFTWARE : ADAPTERTYPE_RENDER; *len = 4; break;
+    case QAI_ADAPTERTYPE:
+        out[0] = ADAPTERTYPE_RENDER | (basic ? ADAPTERTYPE_SOFTWARE : r.sources ? ADAPTERTYPE_DISPLAY : 0);
+        *len = 4;
+        break;
     case QAI_DRIVERVERSION: out[0] = basic ? DRIVERVERSION_WDDM_2_0 : kmt_version(r.wddm); *len = 4; break;
     case QAI_GETSEGMENTSIZE:
         out[0] = basic || r.system ? 0 : r.memory;              /* dedicated video memory */
@@ -1404,6 +1420,23 @@ static UINT64 sys_dxgk(UINT64 op, UINT64 args, UINT64 a3, UINT64 a4)
         return st;
     }
     case OP_OPEN_ADAPTER_FROM_LUID: SIMPLE(OpenFromLuid, open_from_luid(q_, &a_));
+    case OP_OPEN_PRIMARY_ADAPTER: {
+        OpenPrimary a;
+        if (!in(&a, args, sizeof(a))) return ST_ACCESS_VIOLATION;
+        um_lock(&g_lock);
+        Proc *q = proc_of(p, true);
+        UINT32 st = q ? open_primary_adapter(q, &a) : ST_NO_MEMORY;
+        um_unlock(&g_lock);
+        if (st == ST_OK && !out(args, &a, sizeof(a))) {
+            um_lock(&g_lock);
+            Object *adapter = object(proc_of(p, false), a.h, K_ADAPTER);
+            if (adapter && adapter->luid == (((UINT64)(UINT32)a.luid.hi << 32) | a.luid.lo))
+                memset(adapter, 0, sizeof(*adapter));
+            um_unlock(&g_lock);
+            return ST_ACCESS_VIOLATION;
+        }
+        return st;
+    }
     case OP_CLOSE_ADAPTER: {
         HandleOnly a;
         if (!in(&a, args, sizeof(a))) return ST_ACCESS_VIOLATION;

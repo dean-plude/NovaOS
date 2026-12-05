@@ -91,5 +91,9 @@ NTSTATUS CaptureObjectAttributes(const void *user_oa,
                                  CAPTURED_OBJECT_ATTRIBUTES *out);
 void     ReleaseCapturedObjectAttributes(CAPTURED_OBJECT_ATTRIBUTES *coa);
 
+/* How many kernel accesses to a program's memory SMAP has caught outside
+ * the copy routines since boot (each place is reported once, in probe.c) */
+UINT32   SmapFaultCount(void);
+
 /* Boot-time self-test of the rules above (probe_test.c) */
 void     KiProbeSelfTest(void);

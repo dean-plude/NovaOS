@@ -125,6 +125,9 @@ bool UserCopyFixup(InterruptFrame *f)
 #define SMAP_REPORTS     64
 
 static UINT64 g_smap_seen[SMAP_REPORTS];
+static UINT32 g_smap_faults;                /* every one, reported or not */
+
+UINT32 SmapFaultCount(void) { return __atomic_load_n(&g_smap_faults, __ATOMIC_RELAXED); }
 
 const char *NtDrvNameOf(UINT64 addr, UINT64 *offset);     /* (a Windows driver's code: nt/) */
 
@@ -135,6 +138,7 @@ bool SmapFault(InterruptFrame *f, uint64_t cr2)
     if (!(read_cr4() & CR4_SMAP) || (f->cs & 3) || (f->rflags & RFLAGS_AC)) return false;
     if ((f->error_code & 0x15) != 0x01 || cr2 >= USER_PROBE_LIMIT) return false;
 
+    __atomic_add_fetch(&g_smap_faults, 1, __ATOMIC_RELAXED);
     for (int i = 0; i < SMAP_REPORTS; i++) {
         UINT64 had = __atomic_load_n(&g_smap_seen[i], __ATOMIC_ACQUIRE);
         if (had == f->rip) break;                              /* reported already */

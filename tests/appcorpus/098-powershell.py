@@ -27,6 +27,12 @@ Set-Content -Path $file -Value 'gamma', 'alpha', 'beta'
 Remove-Item $file
 "pwsh: regex " + ('NovaOS 0.2.2' -replace '\d', '#')
 "pwsh: registry " + (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion').ProgramFilesDir
+$psi = [System.Diagnostics.ProcessStartInfo]::new('cmd.exe', '/c echo by Process')
+$psi.RedirectStandardOutput = $true
+$psi.UseShellExecute = $false
+$child = [System.Diagnostics.Process]::Start($psi)
+"pwsh: read [" + $child.StandardOutput.ReadToEnd().Trim() + "]"
+$child.WaitForExit()
 "pwsh: " + (& cmd.exe /c echo from cmd)
 try { [int]::Parse('nova') } catch { "pwsh: caught " + $_.Exception.GetBaseException().GetType().Name }
 $ps = [powershell]::Create().AddScript({ 1..10 | Where-Object { $_ % 2 -eq 0 } | Measure-Object | Select-Object -ExpandProperty Count })

@@ -2702,6 +2702,32 @@ UINT32 DxgkRenderUmdName(UINT64 luid, bool wow, UINT32 version, UINT16 name[260]
     return NT_STATUS_NOT_SUPPORTED;
 }
 
+UINT32 DxgkRenderQueryPrivate(UINT64 luid, void *owner, void *input, void *output, UINT32 size)
+{
+    render_lock();
+    DxgkAdapter *a = render_adapter(luid);
+    if (!a) {
+        render_unlock();
+        return NT_STATUS_NOT_SUPPORTED;
+    }
+    lock(a);
+    void *kmd_process = NULL;
+    for (DxgkProc *p = a->procs; p; p = p->next)
+        if (p->owner == owner) {
+            kmd_process = p->kmd;
+            break;
+        }
+    DXGKARG_QUERYADAPTERINFO req = {0 /* DXGKQAITYPE_UMDRIVERPRIVATE */, input, size, output, size, 0,
+                                    kmd_process};
+    NtDriverTrace trace = NtDriverTraceBegin("wddm", a->drv->service, "QueryAdapterInfo.UmdPrivate");
+    NtDriverTracePoint(trace, "bytes", size);
+    NT_STATUS st = a->drv->full.DxgkDdiQueryAdapterInfo(a->ctx, &req);
+    NtDriverTraceEnd(trace, (UINT32)st);
+    unlock(a);
+    render_unlock();
+    return (UINT32)st;
+}
+
 static void render_info(const DxgkAdapter *a, DxgkRenderInfo *out)
 {
     memset(out, 0, sizeof(*out));

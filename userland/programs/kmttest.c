@@ -798,6 +798,11 @@ static int wddm(void)
               "UMD name matches the Direct3D version and process architecture");
     }
 
+    UINT private_data[2] = {0x1234abcd, 0};
+    D3DKMT_QUERYADAPTERINFO priv = {adapter, KMTQAITYPE_UMDRIVERPRIVATE, private_data, sizeof(private_data)};
+    check(D3DKMTQueryAdapterInfo(&priv) == 0 && private_data[0] == 0xcafe0123 && !private_data[1],
+          "passes private queries through separate input and output buffers");
+
     D3DKMT_DRIVERVERSION ver = 0;
     D3DKMT_QUERYADAPTERINFO qa = { adapter, KMTQAITYPE_DRIVERVERSION, &ver, sizeof(ver) };
     check(D3DKMTQueryAdapterInfo(&qa) == 0 && ver >= KMT_DRIVERVERSION_WDDM_2_0, "its driver says WDDM 2.0 or later");

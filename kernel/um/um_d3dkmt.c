@@ -89,6 +89,7 @@
 #define MAX_ALLOC     (1ull << 30)    /* the largest allocation */
 #define MAX_PRIV      512             /* private driver data, per allocation */
 #define MAX_ADAPTERS  8
+#define MAX_ADAPTER_PRIVATE (64u * 1024u)
 #define HANDLE_BASE   0x40000000u     /* (handle = base | index << 6, as Windows' look) */
 
 /* The Basic Render adapter */
@@ -199,7 +200,8 @@ enum {
     OP_OPEN_RESOURCE_FROM_NT, OP_OPEN_SYNC_FROM_NT2,
 };
 
-#define QAI_UMDRIVERNAME   1
+#define QAI_UMDRIVERPRIVATE 0
+#define QAI_UMDRIVERNAME    1
 #define QAI_GETSEGMENTSIZE 3
 #define QAI_DRIVERVERSION  13
 #define QAI_ADAPTERTYPE    15
@@ -1230,6 +1232,24 @@ static UINT64 sys_dxgk(UINT64 op, UINT64 args, UINT64 a3, UINT64 a4)
         UINT64 res[3] = { 0, 0, 0 };
         UINT32 len = 0;
         if (!in(&a, args, sizeof(a))) return ST_ACCESS_VIOLATION;
+        if (a.type == QAI_UMDRIVERPRIVATE) {
+            if (!a.size || a.size > MAX_ADAPTER_PRIVATE) return ST_INVALID_PARAM;
+            UINT32 stride = (a.size + 15u) & ~15u;
+            UINT8 *buffers = kzalloc(2 * stride);
+            if (!buffers) return ST_NO_MEMORY;
+            UINT8 *reply = buffers + stride;
+            UINT32 st = ST_ACCESS_VIOLATION;
+            if (in(buffers, a.data, a.size)) {
+                um_lock(&g_lock);
+                Object *adapter = object(proc_of(p, false), a.h, K_ADAPTER);
+                UINT64 luid = adapter ? adapter->luid : 0;
+                um_unlock(&g_lock);
+                st = luid ? DxgkRenderQueryPrivate(luid, p, buffers, reply, a.size) : ST_INVALID_PARAM;
+                if (st == ST_OK && !out(a.data, reply, a.size)) st = ST_ACCESS_VIOLATION;
+            }
+            kfree(buffers);
+            return st;
+        }
         if (a.type == QAI_UMDRIVERNAME) {
             UmdFileNameInfo umd = {0};
             if (a.size != sizeof(umd)) return ST_INVALID_PARAM;

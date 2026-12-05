@@ -236,6 +236,15 @@ static NT_API NT_STATUS wt_query_adapter_info(void *adapter, const DXGKARG_QUERY
     (void)adapter;
     if (!q || !q->pOutputData) return NT_STATUS_INVALID_PARAMETER;
     switch (q->Type) {
+    case 0: { /* DXGKQAITYPE_UMDRIVERPRIVATE */
+        if (!q->pInputData || !q->pOutputData || q->InputDataSize != 8 || q->OutputDataSize != 8 ||
+            q->pInputData == q->pOutputData) return NT_STATUS_INVALID_PARAMETER;
+        const unsigned int *request = q->pInputData;
+        unsigned int *reply = q->pOutputData;
+        if (request[0] != 0x1234abcd || request[1] || reply[0] || reply[1]) return NT_STATUS_INVALID_PARAMETER;
+        reply[0] = 0xcafe0123;
+        return NT_STATUS_SUCCESS;
+    }
     case DXGKQAITYPE_DRIVERCAPS: {
         if (q->OutputDataSize < sizeof(DXGK_DRIVERCAPS)) return NT_STATUS_BUFFER_TOO_SMALL;
         DXGK_DRIVERCAPS *caps = q->pOutputData;

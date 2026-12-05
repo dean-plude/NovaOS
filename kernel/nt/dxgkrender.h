@@ -24,6 +24,8 @@ int    DxgkRenderList(DxgkRenderInfo *out, int max);
 bool   DxgkRenderFind(UINT64 luid, DxgkRenderInfo *out);
 /* Query the installed display class key for the version's user-mode DLL. */
 UINT32 DxgkRenderUmdName(UINT64 luid, bool wow, UINT32 version, UINT16 name[260]);
+/* Both buffers are kernel-owned. The miniport interprets the private input. */
+UINT32 DxgkRenderQueryPrivate(UINT64 luid, void *owner, void *input, void *output, UINT32 size);
 /* DxgkDdiCreateDevice for process @owner (its first device on the adapter
  * also makes its driver process object, DxgkDdiCreateProcess, and its GPU
  * address space): dxgkrnl's handle for the device, 0 if it failed */

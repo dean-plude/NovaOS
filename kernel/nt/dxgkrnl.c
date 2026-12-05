@@ -212,6 +212,7 @@ typedef struct DxgkAdapter {
     int                nodes;
     struct DxgkCtx    *ctxs;
     struct DxgkCtx    *paging_ctx;         /* owns the WDDM 1.x global paging lane */
+    struct DxgkCtx    *unsafe_contexts;    /* KMD context lifetimes pinned until PCI stop */
     UINT32             paging_node;
     UINT64             legacy_dma_limit;
     struct LegacyRenderDma *unsafe_render_dma;
@@ -2175,6 +2176,7 @@ static void ctx_destroy(DxgkAdapter *a, DxgkCtx *c)
     sch_lock(a);
     DxgkPacket *drop = c->head;
     c->head = c->tail = NULL;
+    bool unsafe = a->physical_dma && (c->inflight || a->node[c->node].unsafe);
     if (c->inflight) {
         kprintf("[DXGK] %s: a context destroyed with %d DMA buffer(s) still at the GPU\n", a->drv->service, c->inflight);
         for (int i = 0; i < a->nodes; i++)
@@ -2185,6 +2187,12 @@ static void ctx_destroy(DxgkAdapter *a, DxgkCtx *c)
         if (*pp == c) { *pp = c->next; break; }
     sch_unlock(a);
     packets_free(drop, SIG_NONE);
+    if (unsafe) {
+        c->next = a->unsafe_contexts;
+        a->unsafe_contexts = c;
+        kprintf("[DXGK] %s: deferred native context destruction until PCI stops DMA\n", a->drv->service);
+        return;
+    }
     a->drv->full.DxgkDdiDestroyContext(c->kmd);
     kfree(c);
 }
@@ -2245,10 +2253,12 @@ static void dev_close(DxgkAdapter *a, DxgkDev *d, bool call_driver)
     kfree(d);
 }
 
-static bool dev_has_allocs(const DxgkAdapter *a, const DxgkDev *d)
+static bool dev_has_native_refs(const DxgkAdapter *a, const DxgkDev *d)
 {
     for (const DxgkAlloc *al = a->allocs; al; al = al->next)
         if (al->dev == d) return true;
+    for (const DxgkCtx *c = a->unsafe_contexts; c; c = c->next)
+        if (c->dev == d) return true;
     return false;
 }
 
@@ -2263,7 +2273,7 @@ static void reap_legacy_closes(DxgkAdapter *a)
     }
     for (DxgkDev *d = a->devs, *next; d; d = next) {
         next = d->next;
-        if (d->closing && !dev_has_allocs(a, d)) dev_close(a, d, true);
+        if (d->closing && !dev_has_native_refs(a, d)) dev_close(a, d, true);
     }
 }
 
@@ -2278,7 +2288,7 @@ static void dev_free(DxgkAdapter *a, DxgkDev *d)
         next = al->next;
         if (al->dev == d) alloc_free(a, al);
     }
-    if (!dev_has_allocs(a, d)) dev_close(a, d, true);
+    if (!dev_has_native_refs(a, d)) dev_close(a, d, true);
 }
 
 /* (a stopping adapter: what processes still have of it goes first) */
@@ -2306,6 +2316,11 @@ static void render_teardown(DxgkAdapter *a)
 static void release_stopped_legacy(DxgkAdapter *a)
 {
     if (!a->physical_dma) return;
+    while (a->unsafe_contexts) {
+        DxgkCtx *c = a->unsafe_contexts;
+        a->unsafe_contexts = c->next;
+        kfree(c);
+    }
     while (a->unsafe_render_dma) {
         LegacyRenderDma *dma = a->unsafe_render_dma;
         a->unsafe_render_dma = dma->next;

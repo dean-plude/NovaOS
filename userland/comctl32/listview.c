@@ -1836,13 +1836,15 @@ LRESULT CALLBACK ListViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
     case WM_ERASEBKGND: return 1;
-    case WM_PAINT: {
-        PAINTSTRUCT ps;
-        HDC dc = BeginPaint(h, &ps);
-        paint(h, s, dc, &ps.rcPaint);
-        EndPaint(h, &ps);
-        return 0;
-    }
+    case WM_PAINT:
+        if (!wp) {
+            PAINTSTRUCT ps;
+            HDC dc = BeginPaint(h, &ps);
+            paint(h, s, dc, &ps.rcPaint);
+            EndPaint(h, &ps);
+            return 0;
+        }
+        /* fall through: a DC in wParam is painted into (VCL's double buffering) */
     case WM_PRINTCLIENT: { RECT c; client(h, &c); paint(h, s, (HDC)wp, &c); return 0; }
     case WM_SIZE: refresh(h, s); return 0;
     case WM_STYLECHANGED:

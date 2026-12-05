@@ -460,13 +460,13 @@ LRESULT CALLBACK ScrollBarProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: {
         PAINTSTRUCT ps;
-        HDC dc = BeginPaint(h, &ps);
+        HDC dc = wp ? (HDC)wp : BeginPaint(h, &ps);   /* (a DC in wParam: painted into) */
         RECT r = { 0, 0, w->client.right - w->client.left, w->client.bottom - w->client.top };
         if (dc) {
             if (w->style & (SBS_SIZEGRIP | SBS_SIZEBOX)) DrawFrameControl(dc, &r, DFC_SCROLL, DFCS_SCROLLSIZEGRIP);
             else sb_draw(w, dc, SB_CTL, &r, (w->style & SBS_VERT) != 0);
         }
-        EndPaint(h, &ps);
+        if (!wp) EndPaint(h, &ps);
         return 0;
     }
     case WM_MOUSEMOVE: {

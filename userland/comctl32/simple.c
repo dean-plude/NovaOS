@@ -95,7 +95,9 @@ LRESULT CALLBACK ProgressProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return DefWindowProcW(h, msg, wp, lp);
     case WM_NCDESTROY: free(p); ctl_set(h, NULL); return 0;
     case WM_ERASEBKGND: return 1;
-    case WM_PAINT: { PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); prog_paint(h, p, dc); EndPaint(h, &ps); return 0; }
+    case WM_PAINT:
+        if (!wp) { PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); prog_paint(h, p, dc); EndPaint(h, &ps); return 0; }
+        /* fall through: use the DC supplied by VCL's double buffering */
     case WM_PRINTCLIENT: prog_paint(h, p, (HDC)wp); return 0;
     case WM_TIMER: p->mpos += 4; InvalidateRect(h, NULL, FALSE); return 0;
     case PBM_SETRANGE: { LRESULT o = MAKELONG(p->lo, p->hi); p->lo = LOWORD(lp); p->hi = HIWORD(lp); if (p->hi <= p->lo) p->hi = p->lo + 1; prog_set(h, p, p->pos); InvalidateRect(h, NULL, FALSE); return o; }
@@ -256,7 +258,9 @@ LRESULT CALLBACK StatusProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_SIZE: stat_layout(h, s); InvalidateRect(h, NULL, FALSE); return 0;
     case WM_ERASEBKGND: return 1;
-    case WM_PAINT: { PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); stat_paint(h, s, dc); EndPaint(h, &ps); return 0; }
+    case WM_PAINT:
+        if (!wp) { PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); stat_paint(h, s, dc); EndPaint(h, &ps); return 0; }
+        /* fall through: use the DC supplied by VCL's double buffering */
     case WM_PRINTCLIENT: stat_paint(h, s, (HDC)wp); return 0;
     case WM_SETFONT: s->font = (HFONT)wp; if (lp) InvalidateRect(h, NULL, TRUE); return 0;
     case WM_DPICHANGED_AFTERPARENT: stat_layout(h, s); InvalidateRect(h, NULL, FALSE); return 0;
@@ -425,9 +429,9 @@ LRESULT CALLBACK UpDownProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: {
         PAINTSTRUCT ps;
-        HDC dc = BeginPaint(h, &ps);
+        HDC dc = wp ? (HDC)wp : BeginPaint(h, &ps);
         if (dc) ud_paint(h, u, dc);
-        EndPaint(h, &ps);
+        if (!wp) EndPaint(h, &ps);
         return 0;
     }
     case WM_PRINTCLIENT: ud_paint(h, u, (HDC)wp); return 0;
@@ -562,7 +566,8 @@ LRESULT CALLBACK TrackbarProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: {
         PAINTSTRUCT ps;
-        HDC dc = BeginPaint(h, &ps);
+        HDC dc = wp ? (HDC)wp : BeginPaint(h, &ps);
+        if (!dc) return 0;
         RECT c; GetClientRect(h, &c);
         HBRUSH bg = (HBRUSH)SendMessageW(GetParent(h), WM_CTLCOLORSTATIC, (WPARAM)dc, (LPARAM)h);
         if (bg) FillRect(dc, &c, bg); else cc_fill(dc, &c, GetSysColor(COLOR_3DFACE));
@@ -582,7 +587,7 @@ LRESULT CALLBACK TrackbarProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         if (!control_theme_background(theme, dc, part, state, &thumb))
             cc_fill(dc, &thumb, t->drag ? 0xCCCCCC : IsWindowEnabled(h) ? 0xD77800 : 0xCCCCCC);
         control_theme_close(theme);
-        EndPaint(h, &ps);
+        if (!wp) EndPaint(h, &ps);
         return 0;
     }
     case WM_GETDLGCODE: return DLGC_WANTARROWS;
@@ -895,7 +900,9 @@ LRESULT CALLBACK TabProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         ctl_set(h, NULL);
         return 0;
     case WM_ERASEBKGND: return 1;
-    case WM_PAINT: { PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); tab_paint(h, t, dc); EndPaint(h, &ps); return 0; }
+    case WM_PAINT:
+        if (!wp) { PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); tab_paint(h, t, dc); EndPaint(h, &ps); return 0; }
+        /* fall through: use the DC supplied by VCL's double buffering */
     case WM_PRINTCLIENT: tab_paint(h, t, (HDC)wp); return 0;
     case WM_SETFONT: t->font = (HFONT)wp; if (lp) InvalidateRect(h, NULL, TRUE); return 0;
     case WM_GETFONT: return (LRESULT)t->font;
@@ -1081,7 +1088,7 @@ LRESULT CALLBACK LinkProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: {
         PAINTSTRUCT ps;
-        HDC dc = BeginPaint(h, &ps);
+        HDC dc = wp ? (HDC)wp : BeginPaint(h, &ps);
         RECT c; GetClientRect(h, &c);
         HBRUSH bg = (HBRUSH)SendMessageW(GetParent(h), WM_CTLCOLORSTATIC, (WPARAM)dc, (LPARAM)h);
         if (bg) FillRect(dc, &c, bg); else cc_fill(dc, &c, GetSysColor(COLOR_3DFACE));
@@ -1092,7 +1099,7 @@ LRESULT CALLBACK LinkProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         SetTextColor(dc, 0xCC6600);
         DrawTextW(dc, out, -1, &c, DT_WORDBREAK | DT_NOPREFIX);
         SelectObject(dc, of);
-        EndPaint(h, &ps);
+        if (!wp) EndPaint(h, &ps);
         return 0;
     }
     case WM_SETTEXT: { LRESULT r = DefWindowProcW(h, msg, wp, lp); InvalidateRect(h, NULL, TRUE); return r; }

@@ -296,7 +296,9 @@ LRESULT CALLBACK RebarProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         ctl_set(h, NULL);
         return DefWindowProcW(h, msg, wp, lp);
     case WM_ERASEBKGND: return 1;
-    case WM_PAINT: { PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); paint(h, s, dc); EndPaint(h, &ps); return 0; }
+    case WM_PAINT:
+        if (!wp) { PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); paint(h, s, dc); EndPaint(h, &ps); return 0; }
+        /* fall through: a DC in wParam is painted into (VCL's double buffering) */
     case WM_PRINTCLIENT: paint(h, s, (HDC)wp); return 0;
     case WM_SIZE: if (!s->in_layout) layout(h, s); return 0;
     case WM_SETFONT: s->font = (HFONT)wp; layout(h, s); return 0;

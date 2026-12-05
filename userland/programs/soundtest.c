@@ -1243,6 +1243,12 @@ static int openal(double hz, DWORD ms)
     void (__cdecl *alDeleteSources)(int, const unsigned *);
     void (__cdecl *alDeleteBuffers)(int, const unsigned *);
 
+    char log[MAX_PATH];                             /* OpenAL Soft's own log: which backend, and why */
+    GetTempPathA(sizeof(log), log);
+    strcat(log, "alsoft.log");
+    DeleteFileA(log);
+    if (!GetEnvironmentVariableA("ALSOFT_LOGLEVEL", 0, 0)) SetEnvironmentVariableA("ALSOFT_LOGLEVEL", "3");
+    SetEnvironmentVariableA("ALSOFT_LOGFILE", log);
     HMODULE al = LoadLibraryA("OpenAL32.dll");
     if (!al) { printf("FAIL LoadLibrary(OpenAL32.dll): error %lu\n", GetLastError()); return 1; }
     char where[MAX_PATH];
@@ -1295,6 +1301,13 @@ static int openal(double hz, DWORD ms)
     alcDestroyContext(ctx);
     alcCloseDevice(dev);
     free(pcm);
+    FILE *lf = fopen(log, "r");
+    if (lf) {
+        char line[512];
+        int lines = 0;
+        while (fgets(line, sizeof(line), lf) && lines++ < 60) printf("alsoft: %s", line);
+        fclose(lf);
+    }
     if (state != 0x1014 /* AL_STOPPED */) { printf("FAIL the source never stopped\n"); return 1; }
     if (took < ms * 3 / 4) { printf("FAIL it stopped after %lu ms of a %lu ms sound\n", took, ms); return 1; }
     return 0;

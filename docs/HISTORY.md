@@ -19261,6 +19261,17 @@ wherever it came from, went unreported.
 - The `smap` core self-test now also requires that boot self-test to have
   passed; until now no test looked at its result.
 
+## Arrows and check marks in XAML controls
+
+XAML's own control templates draw their small symbols from the icon font
+too (`SymbolThemeFontFamily`, "Segoe Fluent Icons, Segoe MDL2 Assets"):
+the scroll bar's arrows, the flip view's and calendar's previous and next
+buttons, the time picker's Accept button and the app bar's "more" button.
+Nova Icons now has those as well, beside the check mark, chevrons and
+"more" icon it already had for check boxes, combo boxes and menus.
+
+- `tests/tools/test_icon_font.py` checks every icon maps to a drawn glyph.
+
 <!-- END generated:history -->
 
 ## Raw Input for the HID class driver's devices

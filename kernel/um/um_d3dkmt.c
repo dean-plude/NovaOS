@@ -590,7 +590,7 @@ static UINT32 create_allocation2(Proc *q, CreateAllocation *a, AllocInfo2 *info,
     if (!d) return ST_INVALID_PARAM;
     if (a->flags & ALLOC_FLAGS_UNSUPPORTED) return ST_NOT_SUPPORTED;
     bool res = a->flags & ALLOC_CREATE_RESOURCE, shared = a->flags & ALLOC_CREATE_SHARED;
-    if (legacy && ((a->flags & ~ALLOC_CREATE_RESOURCE) || a->resource || (res && a->num != 1) ||
+    if (legacy && ((a->flags & ~ALLOC_CREATE_RESOURCE) || a->resource ||
                    (!res && a->priv_size && a->num != 1)))
         return ST_NOT_SUPPORTED;
     if (a->resource && !res) return ST_NOT_SUPPORTED;                  /* (adding to a resource: not yet) */
@@ -611,6 +611,24 @@ static UINT32 create_allocation2(Proc *q, CreateAllocation *a, AllocInfo2 *info,
     const UINT64 luid = d->luid;                /* (handle_new may move the table) */
     const UINT32 kdev = d->kmd;
     bool basic = luid == BASIC_LUID_LO;
+    bool grouped = legacy && res && !basic && a->num > 1;
+    DxgkLegacyResourceAllocation *batch = NULL;
+    if (grouped) {
+        batch = kzalloc(sizeof(*batch) * a->num);
+        UINT32 status = ST_NO_MEMORY;
+        if (batch) {
+            for (UINT32 i = 0; i < a->num; i++) {
+                batch[i].private_data = priv + (size_t)i * MAX_PRIV;
+                batch[i].private_size = info[i].priv_size;
+            }
+            status = (UINT32)DxgkRenderCreateLegacyResource(luid, kdev, rpriv, a->priv_size, batch, a->num);
+        }
+        if (status != ST_OK) {
+            kfree(batch);
+            object_free(q, object(q, rh, K_RESOURCE), q->p);
+            return status;
+        }
+    }
     UINT32 made[MAX_LIST];
     UINT32 i;
     UINT32 st = ST_OK;
@@ -623,6 +641,9 @@ static UINT32 create_allocation2(Proc *q, CreateAllocation *a, AllocInfo2 *info,
             if (info[i].priv_size != sizeof(*spec)) { st = ST_INVALID_PARAM; break; }
             bytes = (spec->size + PAGE_SIZE - 1) & ~(UINT64)(PAGE_SIZE - 1);
             if (!spec->size || spec->size > MAX_ALLOC || q->usage + bytes > g_budget) { st = ST_INVALID_PARAM; break; }
+        } else if (grouped) {
+            bytes = batch[i].size;
+            kmd = batch[i].handle;
         } else {                                /* the driver's to read */
             st = legacy ? DxgkRenderCreateLegacyAllocation(luid, kdev, pd, info[i].priv_size, rpriv, a->priv_size,
                                                          res, &bytes, &kmd)
@@ -636,7 +657,7 @@ static UINT32 create_allocation2(Proc *q, CreateAllocation *a, AllocInfo2 *info,
         UINT32 h = m ? handle_new(q, K_ALLOC) : 0;
         if (!h) {
             if (m) { um_free_frames(m->f, n); kfree(m); }
-            if (kmd) DxgkRenderDestroyAllocation(luid, kmd);
+            if (kmd && !grouped) DxgkRenderDestroyAllocation(luid, kmd);
             st = ST_NO_MEMORY;
             break;
         }
@@ -656,10 +677,14 @@ static UINT32 create_allocation2(Proc *q, CreateAllocation *a, AllocInfo2 *info,
         if (shared && !dup(&o->priv, &o->priv_size, pd, info[i].priv_size)) { st = ST_NO_MEMORY; i++; break; }
     }
     if (st != ST_OK) {                          /* all or nothing */
+        if (grouped)
+            for (UINT32 j = i; j < a->num; j++) DxgkRenderDestroyAllocation(luid, batch[j].handle);
         while (i--) object_free(q, object(q, made[i], K_ALLOC), q->p);
         if (rh) object_free(q, object(q, rh, K_RESOURCE), q->p);
+        kfree(batch);
         return st;
     }
+    kfree(batch);
     if (res) a->resource = rh;
     a->global_share = 0;
     return st;

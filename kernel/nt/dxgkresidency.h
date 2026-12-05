@@ -21,3 +21,15 @@ typedef enum {
  * while the allocation is idle. No-op on modern render adapters. */
 NT_STATUS DxgkRenderLegacyCpuAccess(UINT64 luid, UINT32 allocation, const PADDR *frames,
                                     UINT64 count, DxgkLegacyCpuOp op);
+
+typedef struct {
+    void *private_data;
+    UINT32 private_size;
+    UINT32 handle;
+    UINT64 size;
+} DxgkLegacyResourceAllocation;
+
+/* Create and open the whole resource in one pair of native DDI calls.
+ * Private data is already copied into kernel-owned memory by the caller. */
+NT_STATUS DxgkRenderCreateLegacyResource(UINT64 luid, UINT32 device, const void *resource_priv, UINT32 resource_size,
+                                        DxgkLegacyResourceAllocation *allocations, UINT32 count);

@@ -308,12 +308,18 @@ typedef struct DxgkCtx {
 /* An allocation the driver made (DxgkDdiCreateAllocation), with its place
  * in a segment: one per allocation however many devices have it open
  * (its creator's, and those of the processes it was shared with) */
+typedef struct {
+    void *kmd;
+    UINT32 refs;
+} DxgkLegacyResource;
+
 typedef struct DxgkGlobal {
     struct DxgkGlobal *next;
     UINT32          handle;                /* (for a share: um_d3dkmt.c's NT handle object holds it) */
     int             refs;                  /* the opens, and each share's */
     void           *kmd;                   /* the driver's hAllocation */
     void           *kmd_resource;          /* native resource for the single-allocation legacy path */
+    DxgkLegacyResource *batch_resource;    /* shared by all leaves of a batched resource */
     void           *resource_priv;
     UINT32          resource_priv_size;
     UINT64          size;
@@ -2182,10 +2188,14 @@ static void ctx_destroy(DxgkAdapter *a, DxgkCtx *c)
 /* (the last open or share gone: the driver destroys it) */
 static void global_free(DxgkAdapter *a, DxgkGlobal *g, bool call_driver)
 {
+    DxgkLegacyResource *batch = g->batch_resource;
+    void *native_resource = batch ? batch->kmd : g->kmd_resource;
+    bool last = !batch || --batch->refs == 0;
     if (call_driver) {
-        DXGKARG_DESTROYALLOCATION d = { 1, &g->kmd, g->kmd_resource, g->kmd_resource ? 1u : 0 };
+        DXGKARG_DESTROYALLOCATION d = {1, &g->kmd, native_resource, native_resource && last ? 1u : 0};
         a->drv->full.DxgkDdiDestroyAllocation(a->ctx, &d);
     }
+    if (last) kfree(batch);
     if (g->legacy_range.segment) DxgkLegacyRelease(&a->legacy_mem, &g->legacy_range);
     else a->seg[g->seg].used -= g->size;
     for (DxgkGlobal **pp = &a->globals; *pp; pp = &(*pp)->next)
@@ -3164,6 +3174,193 @@ UINT32 DxgkRenderCreateLegacyAllocation(UINT64 luid, UINT32 dev, void *priv, UIN
                                        UINT64 *size, UINT32 *alloc)
 {
     return create_native_allocation(luid, dev, priv, priv_size, priv, resource_priv, resource_size, resource, size, alloc);
+}
+
+#define MAX_LEGACY_RESOURCE_ALLOCS 64
+typedef struct {
+    DXGK_ALLOCATIONINFO create[MAX_LEGACY_RESOURCE_ALLOCS];
+    DXGK_OPENALLOCATIONINFO open[MAX_LEGACY_RESOURCE_ALLOCS];
+    DxgkAlloc *leaves[MAX_LEGACY_RESOURCE_ALLOCS];
+    void *handles[MAX_LEGACY_RESOURCE_ALLOCS];
+} DxgkLegacyBatch;
+
+/* The saved addresses are host pointers. A driver may update the contents
+ * and sizes of private data, but cannot redirect a kernel copyout. */
+static bool batch_infos_valid(const DxgkLegacyBatch *b, const DxgkLegacyResourceAllocation *allocations, UINT32 count)
+{
+    for (UINT32 i = 0; i < count; i++) {
+        const DXGK_ALLOCATIONINFO *ai = &b->create[i];
+        if (!ai->hAllocation || ai->pPrivateDriverData != b->leaves[i]->g->priv ||
+            ai->PrivateDriverDataSize > allocations[i].private_size ||
+            !ai->Size || ai->Size > (1ull << 30))
+            return false;
+        for (UINT32 j = 0; j < i; j++)
+            if (b->create[j].hAllocation == ai->hAllocation) return false;
+    }
+    return true;
+}
+
+static void batch_drop_native(DxgkAdapter *a, DxgkLegacyBatch *b, void *resource, UINT32 count)
+{
+    UINT32 handles = 0;
+    for (UINT32 i = 0; i < count; i++) {
+        void *h = b->create[i].hAllocation;
+        if (!h) continue;
+        UINT32 j = 0;
+        while (j < handles && b->handles[j] != h) j++;
+        if (j == handles) b->handles[handles++] = h;
+    }
+    if (handles || resource) {
+        DXGKARG_DESTROYALLOCATION da = {handles, b->handles, resource, resource ? 1u : 0};
+        a->drv->full.DxgkDdiDestroyAllocation(a->ctx, &da);
+    }
+}
+
+NT_STATUS DxgkRenderCreateLegacyResource(UINT64 luid, UINT32 device, const void *resource_priv, UINT32 resource_size,
+                                        DxgkLegacyResourceAllocation *allocations, UINT32 count)
+{
+    if (count < 2 || count > MAX_LEGACY_RESOURCE_ALLOCS || (resource_size && !resource_priv))
+        return NT_STATUS_INVALID_PARAMETER;
+    render_lock();
+    DxgkAdapter *a = render_adapter(luid);
+    DxgkDev *d = dev_of(a, device);
+    if (!d || !a->physical_dma) { render_unlock(); return NT_STATUS_NOT_SUPPORTED; }
+
+    DxgkLegacyBatch *b = kzalloc(sizeof(*b));
+    DxgkLegacyResource *owner = kzalloc(sizeof(*owner));
+    void *priv = resource_size ? kmalloc(resource_size) : NULL;
+    NT_STATUS st = NT_STATUS_NO_MEMORY;
+    if (!b || !owner || (resource_size && !priv)) goto out;
+    if (resource_size) memcpy(priv, resource_priv, resource_size);
+
+    lock(a);
+    reap_legacy_closes(a);
+    const DRIVER_INITIALIZATION_DATA *ddi = &a->drv->full;
+    NtDriverTrace trace = NtDriverTraceBegin("wddm", a->drv->service, "CreateLegacyResource");
+    UINT32 prepared = 0;
+    bool created = false, linked = false, handed_off = false;
+    for (; prepared < count; prepared++) {
+        const DxgkLegacyResourceAllocation *src = &allocations[prepared];
+        DxgkAlloc *al = kzalloc(sizeof(*al));
+        DxgkGlobal *g = kzalloc(sizeof(*g));
+        void *copy = src->private_size ? kmalloc(src->private_size) : NULL;
+        if (!al || !g || (src->private_size && !copy)) {
+            kfree(al);
+            kfree(g);
+            kfree(copy);
+            goto done;
+        }
+        if (src->private_size) memcpy(copy, src->private_data, src->private_size);
+        b->leaves[prepared] = al;
+        al->dev = d;
+        al->g = g;
+        g->priv = copy;
+        g->priv_size = src->private_size;
+        b->create[prepared].pPrivateDriverData = copy;
+        b->create[prepared].PrivateDriverDataSize = src->private_size;
+    }
+    DXGKARG_CREATEALLOCATION ca = {priv, resource_size, count, b->create, NULL, 1u /* Resource */};
+    NtDriverTracePoint(trace, "create-allocations", count);
+    st = ddi->DxgkDdiCreateAllocation(a->ctx, &ca);
+    if (!NT_SUCCESS_(st)) goto done;
+    created = true;
+    owner->kmd = ca.hResource;
+    if (!owner->kmd || ca.NumAllocations != count || ca.pAllocationInfo != b->create ||
+        !batch_infos_valid(b, allocations, count)) {
+        st = NT_STATUS_INVALID_PARAMETER;
+        goto done;
+    }
+
+    for (UINT32 i = 0; i < count; i++) {
+        DxgkGlobal *g = b->leaves[i]->g;
+        DXGK_ALLOCATIONINFO *ai = &b->create[i];
+        g->size = (ai->Size + PAGE_SIZE - 1) & ~(UINT64)(PAGE_SIZE - 1);
+        st = place_legacy(a, g, ai, g->size);
+        if (!NT_SUCCESS_(st)) goto done;
+        g->kmd = ai->hAllocation;
+        g->priv_size = ai->PrivateDriverDataSize;
+    }
+    owner->refs = count;
+    for (UINT32 i = 0; i < count; i++) {
+        DxgkAlloc *al = b->leaves[i];
+        DxgkGlobal *g = al->g;
+        al->handle = handle_new();
+        g->handle = handle_new();
+        g->batch_resource = owner;
+        g->refs = 1;
+        g->next = a->globals;
+        a->globals = g;
+        al->next = a->allocs;
+        a->allocs = al;
+        b->open[i] = (DXGK_OPENALLOCATIONINFO){al->handle, g->priv, g->priv_size, NULL};
+    }
+    linked = true;                       /* the DDI can look up all handles now */
+    DXGKARG_OPENALLOCATION oa = {.NumAllocations = count, .pOpenAllocation = b->open,
+                                  .pPrivateDriverData = priv, .PrivateDriverSize = resource_size,
+                                  .Flags = 1 /* Create */};
+    NtDriverTracePoint(trace, "open-allocations", count);
+    st = ddi->DxgkDdiOpenAllocation(d->kmd, &oa);
+    if (!NT_SUCCESS_(st)) goto done;
+
+    for (UINT32 i = 0; i < count; i++) {
+        const DXGK_OPENALLOCATIONINFO *oi = &b->open[i];
+        if (!oi->hDeviceSpecificAllocation || oi->pPrivateDriverData != b->leaves[i]->g->priv ||
+            oi->PrivateDriverDataSize > b->leaves[i]->g->priv_size)
+            st = NT_STATUS_INVALID_PARAMETER;
+        for (UINT32 j = 0; j < i; j++)
+            if (oi->hDeviceSpecificAllocation == b->open[j].hDeviceSpecificAllocation)
+                st = NT_STATUS_INVALID_PARAMETER;
+    }
+    if (!NT_SUCCESS_(st)) {
+        UINT32 handles = 0;
+        for (UINT32 i = 0; i < count; i++) {
+            void *h = b->open[i].hDeviceSpecificAllocation;
+            if (!h) continue;
+            UINT32 j = 0;
+            while (j < handles && b->handles[j] != h) j++;
+            if (j == handles) b->handles[handles++] = h;
+        }
+        if (handles) {
+            DXGKARG_CLOSEALLOCATION close = {handles, b->handles};
+            ddi->DxgkDdiCloseAllocation(d->kmd, &close);
+        }
+        goto done;
+    }
+    for (UINT32 i = 0; i < count; i++) {
+        DxgkAlloc *al = b->leaves[i];
+        al->devspec = b->open[i].hDeviceSpecificAllocation;
+        allocations[i].handle = al->handle;
+        allocations[i].size = al->g->size;
+        if (b->open[i].PrivateDriverDataSize)
+            memcpy(allocations[i].private_data, al->g->priv, b->open[i].PrivateDriverDataSize);
+    }
+    handed_off = true;
+done:
+    if (!handed_off) {
+        if (created) batch_drop_native(a, b, owner->kmd, count);
+        if (linked) {
+            for (UINT32 i = 0; i < count; i++) alloc_close(a, b->leaves[i], false);
+            owner = NULL;                /* the last global released it */
+        } else {
+            for (UINT32 i = 0; i < prepared; i++) {
+                DxgkAlloc *al = b->leaves[i];
+                DxgkLegacyRelease(&a->legacy_mem, &al->g->legacy_range);
+                kfree(al->g->priv);
+                kfree(al->g);
+                kfree(al);
+            }
+        }
+    } else {
+        owner = NULL;                    /* owned by the published globals */
+    }
+    NtDriverTraceEnd(trace, (UINT32)st);
+    unlock(a);
+out:
+    kfree(priv);
+    kfree(owner);
+    kfree(b);
+    render_unlock();
+    return st;
 }
 
 /* render_lock and the adapter lock are held through this lookup. */

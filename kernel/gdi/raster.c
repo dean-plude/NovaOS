@@ -8,6 +8,9 @@
 
 #include "raster.h"
 #include "memory.h"
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 #define FX            256     /* fixed-point one: 1/256 device pixel */
 #define LINE_BASELINE  12      /* baseline within the 16px logical line box */
@@ -140,6 +143,32 @@ static void span(int y, int x0, int x1, UINT32 n, int a)
     x0 = imax(x0, g.cx0);
     x1 = imin(x1, g.cx1);
     UINT32 *p = &g.buf[(INT64)y * g.target.stride];
+#if defined(__SSE2__)
+    /* The Ring 3 compositor has SIMD state. The kernel builds this file
+     * with SSE disabled and uses the scalar loops below. */
+    if (x1 - x0 >= 4) {
+        __m128i color = _mm_set1_epi32((int)n);
+        if (a >= 255) {
+            for (; x1 - x0 >= 4; x0 += 4) _mm_storeu_si128((__m128i *)(p + x0), color);
+        } else {
+            const __m128i zero = _mm_setzero_si128(), one = _mm_set1_epi16(1);
+            const __m128i inverse = _mm_set1_epi16((short)(255 - a));
+            const __m128i source = _mm_add_epi16(_mm_set1_epi16(128),
+                _mm_mullo_epi16(_mm_unpacklo_epi8(color, zero), _mm_set1_epi16((short)a)));
+            const __m128i rgb = _mm_set1_epi32(0x00ffffff);
+            for (; x1 - x0 >= 4; x0 += 4) {
+                __m128i d = _mm_loadu_si128((const __m128i *)(p + x0));
+                __m128i lo = _mm_add_epi16(source, _mm_mullo_epi16(_mm_unpacklo_epi8(d, zero), inverse));
+                __m128i hi = _mm_add_epi16(source, _mm_mullo_epi16(_mm_unpackhi_epi8(d, zero), inverse));
+                /* The numerator includes 127 for rounding and one for the
+                 * exact division by 255. No intermediate exceeds 16 bits. */
+                lo = _mm_srli_epi16(_mm_add_epi16(lo, _mm_srli_epi16(lo, 8)), 8);
+                hi = _mm_srli_epi16(_mm_add_epi16(hi, _mm_srli_epi16(hi, 8)), 8);
+                _mm_storeu_si128((__m128i *)(p + x0), _mm_and_si128(_mm_packus_epi16(lo, hi), rgb));
+            }
+        }
+    }
+#endif
     if (a >= 255) for (int x = x0; x < x1; x++) p[x] = n;
     else          for (int x = x0; x < x1; x++) p[x] = blend(p[x], n, (UINT32)a);
 }
@@ -391,11 +420,27 @@ void GdiBlitBGRAScaled(GdiRect dst, const UINT32 *src, int src_stride, int k)
         for (int y = y0; y < y1; y++) {
             const UINT32 *row = src + (size_t)(y - oy) * src_stride + (x0 - ox);
             UINT32 *out = g.buf + (INT64)y * g.target.stride + x0;
+            int x = 0, width = x1 - x0;
+#if defined(__SSE2__)
+            const __m128i rgb = _mm_set1_epi32(0x00ffffff);
+            const __m128i low = _mm_set1_epi32(0xff), mid = _mm_set1_epi32(0xff00);
+            for (; width - x >= 4; x += 4) {
+                __m128i pixels = _mm_loadu_si128((const __m128i *)(row + x));
+                if (g.target.bgr) {
+                    __m128i r = _mm_slli_epi32(_mm_and_si128(pixels, low), 16);
+                    __m128i b = _mm_and_si128(_mm_srli_epi32(pixels, 16), low);
+                    pixels = _mm_or_si128(_mm_and_si128(pixels, mid), _mm_or_si128(r, b));
+                } else {
+                    pixels = _mm_and_si128(pixels, rgb);
+                }
+                _mm_storeu_si128((__m128i *)(out + x), pixels);
+            }
+#endif
             if (g.target.bgr) {
-                for (int x = 0; x < x1 - x0; x++)
+                for (; x < width; x++)
                     out[x] = ((row[x] & 0xFF) << 16) | (row[x] & 0xFF00) | ((row[x] >> 16) & 0xFF);
             } else {
-                for (int x = 0; x < x1 - x0; x++) out[x] = row[x] & 0xFFFFFF;
+                for (; x < width; x++) out[x] = row[x] & 0xFFFFFF;
             }
         }
         return;

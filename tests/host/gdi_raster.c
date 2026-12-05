@@ -226,6 +226,44 @@ static void test_icon_capture(void)
     GdiRasterSetTarget(NULL);
 }
 
+static void test_wide_pixel_spans(void)
+{
+    UINT32 pixels[12], src[10];
+    for (unsigned i = 0; i < 10; i++) src[i] = 0x9b000000u | ((i * 731639u) & 0x00ffffffu);
+    for (int bgr = 0; bgr <= 1; bgr++) {
+        GdiRasterSetTarget(&(GdiRenderTarget){
+            .base = pixels, .stride = 12, .x1 = 10, .y1 = 1,
+            .scale = 1, .screen_w = 10, .screen_h = 1, .bgr = bgr,
+        });
+        GdiSetClip(RECT(1, 0, 9, 1));
+        for (int i = 0; i < 12; i++) pixels[i] = 0xdeadbeefu;
+        GdiBlitBGRA(RECT(0, 0, 10, 1), src, 10);
+        assert(pixels[0] == 0xdeadbeefu && pixels[10] == 0xdeadbeefu && pixels[11] == 0xdeadbeefu);
+        for (int i = 1; i < 10; i++) {
+            UINT32 expected = src[i] & 0x00ffffffu;
+            if (bgr) expected = (expected & 0xff) << 16 | (expected & 0xff00) | expected >> 16;
+            assert(pixels[i] == expected);
+        }
+
+        GdiColor color = GDI_C(0xff, 0x31, 0);
+        UINT32 packed = bgr ? 0x00ff3100u : 0x000031ffu;
+        for (unsigned a = 0; a <= 255; a++) {
+            for (int i = 0; i < 10; i++) pixels[i] = src[i];
+            GdiAlphaFill(RECT(0, 0, 10, 1), color, (int)a);
+            assert(pixels[0] == src[0] && pixels[10] == 0xdeadbeefu && pixels[11] == 0xdeadbeefu);
+            for (int i = 1; i < 10; i++) {
+                UINT32 expected = 0;
+                for (unsigned shift = 0; shift < 24; shift += 8) {
+                    UINT32 d = (src[i] >> shift) & 255, s = (packed >> shift) & 255;
+                    expected |= ((s * a + d * (255 - a) + 127) / 255) << shift;
+                }
+                assert(pixels[i] == (a ? expected : src[i]));
+            }
+        }
+    }
+    GdiRasterSetTarget(NULL);
+}
+
 int main(void)
 {
     test_partial_frame();
@@ -233,5 +271,6 @@ int main(void)
     test_background_cache();
     test_icon_export();
     test_icon_capture();
+    test_wide_pixel_spans();
     return 0;
 }

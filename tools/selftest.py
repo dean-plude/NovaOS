@@ -1626,14 +1626,15 @@ def run_boot(a, tests, work, label, **nova_args):
 
 
 def smap_report(log):
-    """Print where the kernel touched a program's memory outside the copy
-    routines (SMAP's report, ke/probe.c), with the calls that led there, so
-    the job's log shows each place still to move to CopyFromUser and
-    CopyToUser.  Such accesses are let through for now: no test fails."""
+    """Print where SMAP stopped the kernel touching a program's memory
+    outside the copy routines (ke/probe.c), with the calls that led there,
+    so the job's log shows the place to move to CopyFromUser and
+    CopyToUser.  The kernel's crash screen follows such a stop, so the test
+    that was running fails too."""
     lines = log.splitlines()
     shown = 0
     for i, l in enumerate(lines):
-        if '[SMAP] the kernel' not in l:
+        if '[SMAP] stopped' not in l:
             continue
         if not shown:
             print('\nThe kernel touched programs\' memory directly (SMAP):', flush=True)

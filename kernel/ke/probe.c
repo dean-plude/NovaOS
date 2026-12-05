@@ -115,21 +115,45 @@ bool UserCopyFixup(InterruptFrame *f)
  * SMAP faults outside the copy routines
  *
  * With CR4.SMAP on, a kernel access to a page a program can reach faults
- * unless RFLAGS.AC is set, which only the copy routines do.  Until every
- * place that still touches a program's memory directly goes through them,
- * such a fault is reported (once for each place: where, and the calls that
- * led there) and the access let through: AC is set in the interrupted
- * code, which keeps it until it returns to the program or switches.
+ * unless RFLAGS.AC is set, which only the copy routines do.  Anywhere else
+ * in the kernel such an access is a bug, and stopped: it is reported (where,
+ * and the calls that led there) and the fault goes on to the kernel's crash
+ * screen, rather than the kernel reading or writing what a program chose.
+ *
+ * Windows drivers are the exception.  On Windows they reach a caller's
+ * buffer directly (METHOD_NEITHER I/O, inside __try), and Windows lets them,
+ * so their code, and kernel routines a driver called (RtlCopyMemory, say),
+ * get the access: AC is set in the interrupted code, which keeps it until
+ * it returns to the program or switches.
  * ----------------------------------------------------------------------- */
 #define RFLAGS_AC        (UINT64_C(1) << 18)
-#define SMAP_REPORTS     64
 
-static UINT64 g_smap_seen[SMAP_REPORTS];
-static UINT32 g_smap_faults;                /* every one, reported or not */
+static UINT32 g_smap_faults;                /* every one, let through or not */
 
 UINT32 SmapFaultCount(void) { return __atomic_load_n(&g_smap_faults, __ATOMIC_RELAXED); }
 
 const char *NtDrvNameOf(UINT64 addr, UINT64 *offset);     /* (a Windows driver's code: nt/) */
+extern const UINT8 __text_start[], __text_end[];
+
+/* Is the code at @rip a Windows driver's, or the kernel called by one?
+ * The kernel keeps frame pointers (each frame: [rbp] the caller's rbp,
+ * [rbp + 8] the return address); its chain ends where a driver, which keeps
+ * none, called in.  Only frames on this stack are read. */
+static bool driver_access(UINT64 rip, UINT64 rbp, UINT64 rsp)
+{
+    UINT64 off;
+    if (NtDrvNameOf(rip, &off)) return true;
+    for (int i = 0; i < 32; i++) {
+        if (rbp < rsp || rbp + 16 > rsp + 0x20000 || (rbp & 7)) return false;
+        const UINT64 *f = (const UINT64 *)rbp;
+        UINT64 ret = f[1], next = f[0];
+        if (ret < (UINT64)__text_start || ret >= (UINT64)__text_end)
+            return NtDrvNameOf(ret, &off) != NULL;
+        if (next <= rbp) return false;
+        rbp = next;
+    }
+    return false;
+}
 
 bool SmapFault(InterruptFrame *f, uint64_t cr2)
 {
@@ -139,25 +163,18 @@ bool SmapFault(InterruptFrame *f, uint64_t cr2)
     if ((f->error_code & 0x15) != 0x01 || cr2 >= USER_PROBE_LIMIT) return false;
 
     __atomic_add_fetch(&g_smap_faults, 1, __ATOMIC_RELAXED);
-    for (int i = 0; i < SMAP_REPORTS; i++) {
-        UINT64 had = __atomic_load_n(&g_smap_seen[i], __ATOMIC_ACQUIRE);
-        if (had == f->rip) break;                              /* reported already */
-        if (had == 0 && __atomic_compare_exchange_n(&g_smap_seen[i], &had, f->rip, false,
-                                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-            UINT64 off = 0;
-            const char *fn = KsymLookup(f->rip, &off);
-            if (!fn) fn = NtDrvNameOf(f->rip, &off);
-            Thread *t = sched_current();
-            kprintf("[SMAP] the kernel %s a program's memory at %p in %s+0x%lx (thread %s)\n",
-                    (f->error_code & 2) ? "wrote" : "read", (void *)(uintptr_t)cr2,
-                    fn ? fn : "?", (unsigned long)off, t ? t->name : "-");
-            KsymBacktrace(f->rip, f->rbp, f->rsp);
-            break;
-        }
-        if (had == f->rip) break;
+    if (driver_access(f->rip, f->rbp, f->rsp)) {
+        f->rflags |= RFLAGS_AC;
+        return true;
     }
-    f->rflags |= RFLAGS_AC;
-    return true;
+    UINT64 off = 0;
+    const char *fn = KsymLookup(f->rip, &off);
+    Thread *t = sched_current();
+    kprintf("[SMAP] stopped: the kernel %s a program's memory at %p in %s+0x%lx (thread %s)\n",
+            (f->error_code & 2) ? "wrote" : "read", (void *)(uintptr_t)cr2,
+            fn ? fn : "?", (unsigned long)off, t ? t->name : "-");
+    KsymBacktrace(f->rip, f->rbp, f->rsp);
+    return false;
 }
 
 NTSTATUS CopyFromUser(void *kdst, const void *usrc, size_t len)

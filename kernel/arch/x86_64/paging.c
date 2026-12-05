@@ -268,14 +268,13 @@ void paging_init(void)
 
     /* SMAP: the kernel touches a program's memory only inside the user-copy
      * routines (ke/probe.c, uaccess.asm), which allow it with STAC and
-     * CLAC; anywhere else the access faults.  For now a stray access is
-     * reported and let through (SmapFault in probe.c) rather than stopped,
-     * until every place that still reads or writes a program's memory
-     * directly goes through the copy routines. */
+     * CLAC; anywhere else the access faults and is stopped, except in a
+     * Windows driver's code, which Windows lets reach a caller's buffer
+     * (SmapFault in probe.c). */
     if (cpuid(0, 0).eax >= 7 && (cpuid(7, 0).ebx & (1u << 20))) {
         g_smap_on = 1;
         write_cr4(read_cr4() | CR4_SMAP);
-        kprintf("[PAGING] SMAP enabled (stray accesses reported)\n");
+        kprintf("[PAGING] SMAP enabled\n");
     } else {
         kprintf("[PAGING] SMAP not supported by this CPU\n");
     }

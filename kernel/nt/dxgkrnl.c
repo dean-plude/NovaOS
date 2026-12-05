@@ -2447,6 +2447,38 @@ static DxgkAdapter *render_adapter(UINT64 luid)
     return NULL;
 }
 
+UINT32 DxgkRenderUmdName(UINT64 luid, bool wow, UINT32 version, UINT16 name[260])
+{
+    if (version >= 6) return NT_STATUS_INVALID_PARAMETER;
+    char key[260];
+    render_lock();
+    DxgkAdapter *a = render_adapter(luid);
+    bool has_key = a && NtPnpDriverKeyPath(a->pdo, key, sizeof(key));
+    render_unlock();
+    if (!has_key) return NT_STATUS_NOT_SUPPORTED;
+
+    UINT16 list[6 * 260 + 1];
+    UINT32 type;
+    int bytes = um_registry_get_value(key, wow ? "UserModeDriverNameWoW" : "UserModeDriverName",
+                                      &type, list, sizeof(list));
+    if (bytes < (int)sizeof(UINT16) || bytes > (int)sizeof(list) || bytes % sizeof(UINT16) ||
+        (type != 7 /* REG_MULTI_SZ */ && (type != 1 /* REG_SZ */ || version != 0)))
+        return NT_STATUS_NOT_SUPPORTED;
+    unsigned int pos = 0, count = (unsigned int)bytes / sizeof(UINT16);
+    for (UINT32 i = 0; i <= version && pos < count; i++) {
+        unsigned int end = pos;
+        while (end < count && list[end]) end++;
+        if (end == pos || end == count) break;
+        if (i == version) {
+            if (end - pos >= 260) return NT_STATUS_INVALID_PARAMETER;
+            memcpy(name, list + pos, (end - pos + 1) * sizeof(*name));
+            return NT_STATUS_SUCCESS;
+        }
+        pos = end + 1;
+    }
+    return NT_STATUS_NOT_SUPPORTED;
+}
+
 static void render_info(const DxgkAdapter *a, DxgkRenderInfo *out)
 {
     memset(out, 0, sizeof(*out));

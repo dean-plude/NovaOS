@@ -337,35 +337,97 @@ typedef struct {
     HKEY dev;                                   /* (.HW: the device's Enum key, for its filters) */
 } Reg;
 
+/* Consume one AddReg field, removing quotes and preserving quoted commas.
+ * Return -1 for no field or malformed/overlong input. */
+static int addreg_field(const WCHAR **cursor, WCHAR *out, int cap)
+{
+    const WCHAR *p = *cursor;
+    if (!p) return -1;
+    while (*p == ' ' || *p == '\t') p++;
+    BOOL quoted = FALSE;
+    int len = 0, end = 0;
+    for (; *p && (*p != ',' || quoted); p++) {
+        WCHAR c = *p;
+        if (c == '"') {
+            if (quoted && p[1] == '"') p++;
+            else { quoted = !quoted; continue; }
+        }
+        if (len >= cap - 1) return -1;
+        out[len++] = c;
+        if (quoted || (c != ' ' && c != '\t')) end = len;
+    }
+    if (quoted) return -1;
+    out[end] = 0;
+    *cursor = *p == ',' ? p + 1 : NULL;
+    return end;
+}
+
+static void addreg_multisz(HKEY key, const WCHAR *name, const WCHAR *cursor, DWORD flags)
+{
+    WCHAR data[1024];
+    int used = 0;
+    if (flags & 8) {                                       /* FLG_ADDREG_APPEND */
+        DWORD bytes = sizeof(data), type;
+        LONG status = RegQueryValueExW(key, name, 0, &type, (BYTE *)data, &bytes);
+        if (status != ERROR_FILE_NOT_FOUND) {
+            if (status || type != REG_MULTI_SZ || bytes % sizeof(WCHAR) ||
+                bytes < 2 * sizeof(WCHAR)) return;
+            int units = (int)(bytes / sizeof(WCHAR));
+            if (data[units - 1] || data[units - 2]) return;
+            used = units - 1;
+            if (used == 1 && !data[0]) used = 0;
+        }
+    }
+    while (cursor) {
+        WCHAR field[1024];
+        int n = addreg_field(&cursor, field, sizeof(field) / sizeof(*field));
+        if (n < 0) return;
+        if (!n) continue;
+        if (flags & 8) {
+            int p = 0;
+            while (p < used && !ieq_w(data + p, field)) p += lstrlenW(data + p) + 1;
+            if (p < used) continue;
+        }
+        if (used + n + 2 > (int)(sizeof(data) / sizeof(*data))) return;
+        memcpy(data + used, field, (n + 1) * sizeof(*data));
+        used += n + 1;
+    }
+    if (!used) data[used++] = 0;
+    data[used++] = 0;
+    RegSetValueExW(key, name, 0, REG_MULTI_SZ, (const BYTE *)data, used * sizeof(*data));
+}
+
 /* "HKR, [subkey], [value], [flags], [data]" */
 static BOOL addreg_line(const WCHAR *key, const WCHAR *value, void *ctx)
 {
     Reg *r = ctx;
-    WCHAR line[512], root[16], sub[256], name[128], fl[32], data[256];
-    lstrcpynW(line, key, 512);                               /* (a line without '=' comes whole as the value) */
-    if (value[0]) { if (line[0]) lstrcatW(line, L","); lstrcatW(line, value); }
-    inf_field(line, 0, root, 16);
-    if (!ieq_w(root, L"HKR")) return TRUE;
-    inf_field(line, 1, sub, 256);
-    inf_field(line, 2, name, 128);
-    inf_field(line, 3, fl, 32);
-    inf_field(line, 4, data, 256);
+    /* AddReg's entries are data lines, without a key or '=' separator. */
+    if (key[0]) return TRUE;
+    const WCHAR *cursor = value;
+    WCHAR root[16], sub[256], name[128], fl[32];
+    if (addreg_field(&cursor, root, 16) < 0 || !ieq_w(root, L"HKR") ||
+        addreg_field(&cursor, sub, 256) < 0) return TRUE;
+    name[0] = fl[0] = 0;
+    if (cursor && addreg_field(&cursor, name, 128) < 0) return TRUE;
+    if (cursor && addreg_field(&cursor, fl, 32) < 0) return TRUE;
     HKEY k = r->key;
-    /* a .HW section's LowerFilters/UpperFilters are the device's own
-     * properties, in its Enum key, as SetupAPI writes them (how a vendor
-     * filter such as Intel's ibtusb puts itself on the stack) */
+    /* .HW filters are device properties, in the Enum key. */
     if (r->dev && !sub[0] && (ieq_w(name, L"LowerFilters") || ieq_w(name, L"UpperFilters"))) k = r->dev;
     if (sub[0] && RegCreateKeyExW(r->key, sub, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL)) return TRUE;
+    const WCHAR *entry = name[0] ? name : NULL;
     DWORD flags = num_w(fl);
-    if ((flags & 0x00010001) == 0x00010001) {               /* FLG_ADDREG_TYPE_DWORD */
-        DWORD d = num_w(data);
-        RegSetValueExW(k, name[0] ? name : NULL, 0, REG_DWORD, (const BYTE *)&d, sizeof(d));
-    } else if (flags & 0x00010000) {                        /* FLG_ADDREG_TYPE_MULTI_SZ */
-        int n = lstrlenW(data);
-        data[n + 1] = 0;
-        RegSetValueExW(k, name[0] ? name : NULL, 0, REG_MULTI_SZ, (const BYTE *)data, (DWORD)((n + 2) * sizeof(WCHAR)));
+    if ((flags & 0xFFFF0001u) == 0x00010000u) {
+        addreg_multisz(k, entry, cursor, flags);
     } else {
-        RegSetValueExW(k, name[0] ? name : NULL, 0, REG_SZ, (const BYTE *)data, (DWORD)((lstrlenW(data) + 1) * sizeof(WCHAR)));
+        WCHAR data[256] = {0};
+        if (!cursor || addreg_field(&cursor, data, 256) >= 0) {
+            if ((flags & 0x00010001) == 0x00010001) {
+                DWORD d = num_w(data);
+                RegSetValueExW(k, entry, 0, REG_DWORD, (const BYTE *)&d, sizeof(d));
+            } else {
+                RegSetValueExW(k, entry, 0, REG_SZ, (const BYTE *)data, (lstrlenW(data) + 1) * sizeof(*data));
+            }
+        }
     }
     if (k != r->key && k != r->dev) RegCloseKey(k);
     return TRUE;
@@ -562,7 +624,7 @@ static BOOL hw_line(const WCHAR *key, const WCHAR *value, void *ctx)
     for (int i = 0; i < 8; i++) {
         inf_field(value, i, sect, 128);
         if (!sect[0]) break;
-        inf_lines(r->inf, sect, addreg_line, r);
+        inf_lines_quoted(r->inf, sect, addreg_line, r);
     }
     return TRUE;
 }

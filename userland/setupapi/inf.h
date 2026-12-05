@@ -32,6 +32,8 @@ BOOL inf_get(const Inf *inf, const WCHAR *section, const WCHAR *key, WCHAR *out,
  * returns FALSE */
 typedef BOOL (*inf_line_fn)(const WCHAR *key, const WCHAR *value, void *ctx);
 void inf_lines(const Inf *inf, const WCHAR *section, inf_line_fn fn, void *ctx);
+/* Like inf_lines, retaining value quotes so commas in a field are literal. */
+void inf_lines_quoted(const Inf *inf, const WCHAR *section, inf_line_fn fn, void *ctx);
 /* Field @n (0-based) of a comma-separated value */
 void inf_field(const WCHAR *value, int n, WCHAR *out, int cap);
 

@@ -103,6 +103,7 @@ typedef struct { UINT32 n, pad; UINT64 adapters; } EnumAdapters2;
 typedef struct { Luid luid; UINT32 h; } OpenFromLuid;
 typedef struct { UINT32 h; } HandleOnly;
 typedef struct { UINT32 h, type; UINT64 data; UINT32 size, pad; } QueryAdapterInfo;
+typedef struct { UINT32 version; UINT16 name[260]; } UmdFileNameInfo;
 typedef struct { UINT64 adapter; UINT32 flags, device; UINT64 cmd; UINT32 cmd_size, pad1; UINT64 alist;
                  UINT32 alist_size, pad2; UINT64 plist; UINT32 plist_size, pad3; } CreateDevice;
 typedef struct { UINT32 alloc, pad; UINT64 section, priv; UINT32 priv_size, source, flags, pad2; UINT64 gpu_va,
@@ -198,6 +199,7 @@ enum {
     OP_OPEN_RESOURCE_FROM_NT, OP_OPEN_SYNC_FROM_NT2,
 };
 
+#define QAI_UMDRIVERNAME   1
 #define QAI_GETSEGMENTSIZE 3
 #define QAI_DRIVERVERSION  13
 #define QAI_ADAPTERTYPE    15
@@ -1228,6 +1230,18 @@ static UINT64 sys_dxgk(UINT64 op, UINT64 args, UINT64 a3, UINT64 a4)
         UINT64 res[3] = { 0, 0, 0 };
         UINT32 len = 0;
         if (!in(&a, args, sizeof(a))) return ST_ACCESS_VIOLATION;
+        if (a.type == QAI_UMDRIVERNAME) {
+            UmdFileNameInfo umd = {0};
+            if (a.size != sizeof(umd)) return ST_INVALID_PARAM;
+            if (!in(&umd.version, a.data, sizeof(umd.version))) return ST_ACCESS_VIOLATION;
+            um_lock(&g_lock);
+            Object *adapter = object(proc_of(p, false), a.h, K_ADAPTER);
+            UINT32 st = adapter ? DxgkRenderUmdName(adapter->luid, p->wow, umd.version, umd.name)
+                                : ST_INVALID_PARAM;
+            um_unlock(&g_lock);
+            if (st == ST_OK && !out(a.data, &umd, sizeof(umd))) return ST_ACCESS_VIOLATION;
+            return st;
+        }
         um_lock(&g_lock);
         UINT32 st = query_adapter_info(proc_of(p, false), &a, res, &len);
         um_unlock(&g_lock);

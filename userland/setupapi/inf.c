@@ -127,14 +127,20 @@ static void split(WCHAR *line, WCHAR **key, WCHAR **value)
 static BOOL find_raw(const Inf *inf, const WCHAR *section, const WCHAR *key, WCHAR *out, int cap);
 
 /* @raw with its quotes taken off and %strings% replaced */
-static void cook(const Inf *inf, const WCHAR *raw, WCHAR *out, int cap, int depth)
+static void cook(const Inf *inf, const WCHAR *raw, WCHAR *out, int cap, int depth, BOOL keep_quotes)
 {
     int n = 0;
     BOOL quoted = FALSE;
     for (const WCHAR *s = raw; *s && n < cap - 1; s++) {
         if (*s == '"') {
-            if (quoted && s[1] == '"') { out[n++] = '"'; s++; }   /* "" in quotes: a quote */
-            else quoted = !quoted;
+            if (quoted && s[1] == '"') {
+                if (keep_quotes && n < cap - 2) out[n++] = '"';
+                out[n++] = '"';
+                s++;
+            } else {
+                quoted = !quoted;
+                if (keep_quotes) out[n++] = '"';
+            }
             continue;
         }
         if (*s == '%') {
@@ -148,7 +154,7 @@ static void cook(const Inf *inf, const WCHAR *raw, WCHAR *out, int cap, int dept
             name[k] = 0;
             if (depth < 4 && find_raw(inf, L"Strings", name, val, LINE_MAX_)) {
                 WCHAR sub[LINE_MAX_];
-                cook(inf, val, sub, LINE_MAX_, depth + 1);
+                cook(inf, val, sub, LINE_MAX_, depth + 1, FALSE);
                 for (WCHAR *t = sub; *t && n < cap - 1; t++) out[n++] = *t;
             } else {                                                   /* left as it was */
                 for (const WCHAR *t = s; t <= e && n < cap - 1; t++) out[n++] = *t;
@@ -197,11 +203,11 @@ BOOL inf_get(const Inf *inf, const WCHAR *section, const WCHAR *key, WCHAR *out,
 {
     WCHAR raw[LINE_MAX_];
     if (!find_raw(inf, section, key, raw, LINE_MAX_)) return FALSE;
-    cook(inf, raw, out, cap, 0);
+    cook(inf, raw, out, cap, 0, FALSE);
     return TRUE;
 }
 
-void inf_lines(const Inf *inf, const WCHAR *section, inf_line_fn fn, void *ctx)
+static void lines(const Inf *inf, const WCHAR *section, inf_line_fn fn, void *ctx, BOOL keep_quotes)
 {
     const WCHAR *p = inf->text;
     WCHAR line[LINE_MAX_], val[LINE_MAX_];
@@ -211,9 +217,19 @@ void inf_lines(const Inf *inf, const WCHAR *section, inf_line_fn fn, void *ctx)
         if (!in || !line[0]) continue;
         WCHAR *k, *v;
         split(line, &k, &v);
-        cook(inf, v, val, LINE_MAX_, 0);
+        cook(inf, v, val, LINE_MAX_, 0, keep_quotes);
         if (!fn(k, val, ctx)) return;
     }
+}
+
+void inf_lines(const Inf *inf, const WCHAR *section, inf_line_fn fn, void *ctx)
+{
+    lines(inf, section, fn, ctx, FALSE);
+}
+
+void inf_lines_quoted(const Inf *inf, const WCHAR *section, inf_line_fn fn, void *ctx)
+{
+    lines(inf, section, fn, ctx, TRUE);
 }
 
 void inf_field(const WCHAR *value, int n, WCHAR *out, int cap)

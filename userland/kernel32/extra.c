@@ -1359,6 +1359,9 @@ WINBASEAPI BOOL WINAPI IsProcessorFeaturePresent(DWORD f)
     case 14: return (c >> 13) & 1;          /* PF_COMPARE_EXCHANGE128 */
     case 17: return TRUE;                   /* PF_XSAVE: FXSAVE-based here */
     case 20: return TRUE;                   /* PF_SECOND_LEVEL_ADDRESS_TRANSLATION */
+    case 23: return TRUE;                   /* PF_FASTFAIL_AVAILABLE: __fastfail (int 0x29), as
+                                             * since Windows 8; the CRT's security checks then end
+                                             * the program with their own code and place */
     case 36: return (c >> 9) & 1;           /* PF_SSSE3 */
     case 37: return (c >> 19) & 1;          /* PF_SSE4_1 */
     case 38: return (c >> 20) & 1;          /* PF_SSE4_2 */

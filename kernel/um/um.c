@@ -878,7 +878,8 @@ static void kusd_init(void)
     g_kusd[0x268] = 1;                                    /* ProductTypeIsValid */
     *(UINT32 *)(g_kusd + 0x26C) = 10;                     /* NtMajorVersion */
     *(UINT32 *)(g_kusd + 0x270) = 0;                      /* NtMinorVersion */
-    static const int features[] = { 2, 6, 8, 10, 12, 13, 14 };   /* cmpxchg8b/16b, SSE, SSE2, SSE3, RDTSC, NX */
+    static const int features[] = { 2, 6, 8, 10, 12, 13, 14, 23 };   /* cmpxchg8b/16b, SSE, SSE2, SSE3, RDTSC, NX,
+                                                                      * __fastfail (int 0x29) */
     for (unsigned i = 0; i < sizeof(features) / sizeof(features[0]); i++) g_kusd[0x274 + features[i]] = 1;
     *(UINT32 *)(g_kusd + 0x2E8) = (UINT32)pmm_ram_pages();   /* NumberOfPhysicalPages */
     /* XState (XSTATE_CONFIGURATION): the x87 and SSE state (a CONTEXT's

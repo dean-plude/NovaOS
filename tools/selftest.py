@@ -434,6 +434,7 @@ UMDF = load_suite('devices/umdf')
 KMDFEDU = load_suite('devices/kmdfedu')
 WDDM = load_suite('devices/wddm')
 WDDM_PRIMARY = load_suite('devices/wddmprimary')
+WDDM_PHYS = load_suite('devices/wddmphys')
 VIOGPUDO = load_suite('devices/viogpudo')
 DEVMGR = load_suite('devices/devmgr')
 NETKVM = load_suite('devices/netkvm')
@@ -702,6 +703,15 @@ def wddmprimary_boot(work):
     subprocess.check_call([sys.executable, os.path.join(ROOT, 'tools', 'drivertest', 'mksys.py'),
                            package, 'wddmprimary'])
     return [], [], dict(puts=[(package, r'C:\Tests\WddmPrimary')])
+
+
+def wddmphys_boot(work):
+    """The WDDM 1.3 physical DMA fixture on EDU, with explicit host opt-in."""
+    package = os.path.join(work, 'wddmphys')
+    subprocess.check_call([sys.executable, os.path.join(ROOT, 'tools', 'drivertest', 'mksys.py'),
+                           package, 'wddmphys'])
+    return ['-device', 'edu,dma_mask=0xffffffff', '-fw_cfg', 'name=opt/novaos/wddm-physical-fixture,string=edu'], [], \
+        dict(puts=[(package, r'C:\Tests\WddmPhys')])
 
 
 def viogpudo_boot(work):
@@ -1329,6 +1339,7 @@ BOOTS = {
                 ('viostor', VIOSTOR, viostor_boot), ('umdf', UMDF, umdf_boot),
                 ('kmdfedu', KMDFEDU, kmdfedu_boot), ('netkvm', NETKVM, netkvm_boot),
                 ('wddm', WDDM, wddm_boot), ('wddmprimary', WDDM_PRIMARY, wddmprimary_boot),
+                ('wddmphys', WDDM_PHYS, wddmphys_boot),
                 ('viogpudo', VIOGPUDO, viogpudo_boot), ('devmgr', DEVMGR, devmgr_boot),
                 ('diskmgr', DISKMGR, diskmgr_boot), ('vhidmini', VHIDMINI, vhidmini_boot),
                 ('diskc', DISKC, diskc_boot)],

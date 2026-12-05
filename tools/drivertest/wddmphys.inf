@@ -1,0 +1,46 @@
+; wddmphys.inf - the package of wddmphys.sys, a WDDM 1.3 physical DMA driver for
+; QEMU's EDU. The wddmphys self-test installs it with pnputil.
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = Display
+ClassGuid   = {4d36e968-e325-11ce-bfc1-08002be10318}
+Provider    = %ProviderName%
+DriverVer   = 10/13/2026,1.0.0.0
+CatalogFile = wddmphys.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+wddmphys.sys = 1,,
+
+[Manufacturer]
+%ManufacturerName% = Qemu,NTamd64
+
+[Qemu.NTamd64]
+%DeviceDesc% = WddmPhys_Install, PCI\VEN_1234&DEV_11E8
+
+[WddmPhys_Install.NT]
+CopyFiles = WddmPhys_Files
+
+[WddmPhys_Files]
+wddmphys.sys
+
+[WddmPhys_Install.NT.Services]
+AddService = WddmPhys, 0x00000002, WddmPhys_Service
+
+[WddmPhys_Service]
+ServiceType   = 1               ; SERVICE_KERNEL_DRIVER
+StartType     = 3               ; SERVICE_DEMAND_START
+ErrorControl  = 1
+ServiceBinary = %13%\wddmphys.sys
+
+[Strings]
+ProviderName     = "NovaOS Test"
+ManufacturerName = "QEMU"
+DiskName         = "NovaOS WDDM 1.3 physical DMA driver test"
+DeviceDesc       = "QEMU EDU (NovaOS WDDM 1.3 physical DMA test driver)"

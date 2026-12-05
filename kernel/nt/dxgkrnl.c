@@ -111,6 +111,7 @@
 #include "ntapi.h"
 #include "dxgk.h"
 #include "dxgkcommands.h"
+#include "dxgkpaging.h"
 #include "dxgklegacy.h"
 #include "dxgkprimary.h"
 #include "../hal/display.h"
@@ -205,6 +206,8 @@ typedef struct DxgkAdapter {
     bool               physical_dma;
     int                nodes;
     struct DxgkCtx    *ctxs;
+    struct DxgkCtx    *paging_ctx;         /* owns the WDDM 1.x global paging lane */
+    UINT32             paging_node;
     int                preempt;        /* PreemptionCaps.Graphics (D3DKMDT_GRAPHICS_PREEMPTION_*) */
     bool               engine_tdr;         /* SupportPerEngineTDR: DxgkDdiResetEngine */
     struct {
@@ -274,6 +277,7 @@ typedef struct DxgkPacket {
     UINT32             priv_size;
     DxgkPhysicalDma   *physical;
     bool               may_dma;
+    NT_STATUS          dma_error;
     int                n;                  /* PK_SIGNAL, PK_WAIT: the fences (referenced) and their values */
     void             **fence;
     UINT64            *value;
@@ -1654,7 +1658,10 @@ static void packets_free(DxgkPacket *p, int signal)
             if (signal != SIG_NONE && p->kind == PK_SIGNAL) g_fops->signal(p->fence[i], signal == SIG_MAX ? ~0ull : p->value[i]);
             g_fops->release(p->fence[i]);
         }
-        if (p->physical) p->physical->release(p->physical->owner, !p->may_dma);
+        if (p->physical) {
+            NT_STATUS status = p->dma_error ? p->dma_error : signal == SIG_VALUES ? NT_STATUS_SUCCESS : ST_DEVICE_REMOVED;
+            p->physical->release(p->physical->owner, status, !p->may_dma);
+        }
         kfree(p);
         p = next;
     }
@@ -1870,7 +1877,8 @@ static NT_STATUS submit_packet(DxgkAdapter *a, DxgkCtx *c, DxgkPacket *p)
     const DRIVER_INITIALIZATION_DATA *ddi = &a->drv->full;
     if (p->physical) {
         DXGKARG_PATCH patch = p->physical->patch;
-        patch.hContext = c->kmd;
+        bool paging = (patch.Flags & DXGK_SUBMIT_PAGING) != 0;
+        if (!paging) patch.hContext = c->kmd;
         patch.SubmissionFenceId = p->fence_id;
         NT_STATUS st = ddi->DxgkDdiPatch(a->ctx, &patch);
         if (!NT_SUCCESS_(st)) return st;
@@ -1886,6 +1894,7 @@ static NT_STATUS submit_packet(DxgkAdapter *a, DxgkCtx *c, DxgkPacket *p)
             .DmaBufferPrivateDataSubmissionStartOffset = patch.DmaBufferPrivateDataSubmissionStartOffset,
             .DmaBufferPrivateDataSubmissionEndOffset = patch.DmaBufferPrivateDataSubmissionEndOffset,
             .SubmissionFenceId = patch.SubmissionFenceId,
+            .Flags = paging ? DXGK_SUBMIT_PAGING : 0,
             .NodeOrdinal = c->node,
         };
         p->may_dma = true;
@@ -1936,6 +1945,7 @@ static bool sch_run(DxgkAdapter *a)
                     a->node[c->node].n++;
                     c->inflight++;
                     if (!NT_SUCCESS_(st)) {
+                        p->dma_error = st;
                         node_reset(a, c->node, c, "physical DMA submission failed", &o);
                         break;
                     }
@@ -1944,6 +1954,7 @@ static bool sch_run(DxgkAdapter *a)
                 kprintf("[DXGK] %s: %s DMA submission failed (0x%08x)\n",
                         a->drv->service, p->physical ? "physical" : "virtual", (UINT32)st);
                 if (p->physical) {
+                    p->dma_error = st;
                     ctx_lose(a, c, "DMA patch failed", &o);
                     out_add(&o.ltail, p);
                     break;
@@ -2019,6 +2030,14 @@ static void sch_stop(DxgkAdapter *a)
         packets_free(a->node[i].head, SIG_NONE);
         a->node[i].head = a->node[i].tail = NULL;
         a->node[i].n = 0;
+    }
+    if (a->paging_ctx) {
+        DxgkCtx **p = &a->ctxs;
+        while (*p && *p != a->paging_ctx) p = &(*p)->next;
+        if (*p) *p = a->paging_ctx->next;
+        packets_free(a->paging_ctx->head, SIG_NONE);
+        kfree(a->paging_ctx);
+        a->paging_ctx = NULL;
     }
 }
 
@@ -2288,6 +2307,7 @@ static NT_STATUS adapter_start(DxgkAdapter *a, NT_CM_RESOURCE_LIST *xlat)
     a->engine_tdr = caps.SupportPerEngineTDR != 0;
     if (a->drv->render) {
         if (legacy) {
+            a->paging_node = caps.MemoryManagementCaps.PagingNode;
             if (legacy_segments(a))
                 sch_start(a, caps.GpuEngineTopology.NbAsymetricProcessingNodes ?
                           caps.GpuEngineTopology.NbAsymetricProcessingNodes : 1);
@@ -3189,13 +3209,20 @@ static bool physical_dma_valid(const DxgkCtx *ctx, const DxgkPhysicalDma *dma)
     return true;
 }
 
+static DxgkPacket *physical_packet_new(void)
+{
+    DxgkPacket *p = kzalloc(sizeof(*p) + sizeof(DxgkPhysicalDma));
+    if (!p) return NULL;
+    p->kind = PK_DMA;
+    p->physical = (DxgkPhysicalDma *)(p + 1);
+    return p;
+}
+
 static NT_STATUS queue_physical_dma(DxgkAdapter *a, DxgkCtx *c, const DxgkPhysicalDma *dma)
 {
     if (!physical_dma_valid(c, dma)) return NT_STATUS_INVALID_PARAMETER;
-    DxgkPacket *p = kzalloc(sizeof(*p) + sizeof(*dma));
+    DxgkPacket *p = physical_packet_new();
     if (!p) return NT_STATUS_NO_MEMORY;
-    p->kind = PK_DMA;
-    p->physical = (DxgkPhysicalDma *)(p + 1);
     *p->physical = *dma;
     NT_STATUS st = ctx_queue(a, c, p);
     if (!NT_SUCCESS_(st)) kfree(p);
@@ -3230,6 +3257,89 @@ UINT32 DxgkRenderSubmitLegacyCommands(UINT64 luid, UINT32 context, const DxgkLeg
     }
     render_unlock();
     return (UINT32)st;
+}
+
+static DxgkCtx *paging_context(DxgkAdapter *a)
+{
+    if (a->paging_ctx) return a->paging_ctx;
+    DxgkCtx *c = kzalloc(sizeof(*c));
+    if (!c) return NULL;
+    c->node = a->paging_node;
+    sch_lock(a);
+    c->next = a->ctxs;
+    a->ctxs = a->paging_ctx = c;
+    sch_unlock(a);
+    return c;
+}
+
+NT_STATUS DxgkRenderSubmitPaging(UINT64 luid, const DXGKARG_BUILDPAGINGBUFFER *op,
+                                const DxgkPhysicalDma *dma, UINT32 *next, bool *queued, bool *more)
+{
+    if (!op || !dma || !dma->release || !next || !queued || !more) return NT_STATUS_INVALID_PARAMETER;
+    *queued = *more = false;
+    *next = op->MultipassOffset;
+    const DXGKARG_PATCH *p = &dma->patch;
+    if (p->pDmaBuffer != op->pDmaBuffer || p->DmaBufferSize != op->DmaSize ||
+        p->pDmaBufferPrivateData != op->pDmaBufferPrivateData || p->DmaBufferPrivateDataSize != op->DmaBufferPrivateDataSize)
+        return NT_STATUS_INVALID_PARAMETER;
+
+    render_lock();
+    DxgkAdapter *a = g_adapters;
+    while (a && a->luid != luid) a = a->next;
+    NT_STATUS st = NT_STATUS_NOT_SUPPORTED;
+    if (!a || !a->started || !a->sched || !a->physical_dma || a->paging_node >= (UINT32)a->nodes)
+        goto out;
+    if (p->DmaBufferSegmentId != a->legacy_mem.paging_segment ||
+        (!p->DmaBufferSegmentId && (!p->DmaBufferPhysicalAddress ||
+                                  (p->DmaBufferPhysicalAddress & (PAGE_SIZE - 1))))) {
+        st = NT_STATUS_INVALID_PARAMETER;
+        goto out;
+    }
+
+    DxgkCtx *c = paging_context(a);
+    DxgkPacket *pkt = c ? physical_packet_new() : NULL;
+    if (!pkt) { st = NT_STATUS_NO_MEMORY; goto out; }
+    sch_lock(a);
+    bool lost = c->lost || a->node[c->node].unsafe;
+    sch_unlock(a);
+    if (lost) { kfree(pkt); st = ST_DEVICE_REMOVED; goto out; }
+
+    lock(a);
+    UINT32 written, priv_written, cursor;
+    NtDriverTrace trace = NtDriverTraceBegin("wddm", a->drv->service, "BuildLegacyPaging");
+    st = DxgkBuildLegacyPaging(&a->legacy_mem, a->drv->full.DxgkDdiBuildPagingBuffer,
+                              a->ctx, op, &written, &priv_written, &cursor);
+    NtDriverTracePoint(trace, "dma-bytes", written);
+    NtDriverTraceEnd(trace, (UINT32)st);
+    unlock(a);
+    bool resume = st == DXGK_STATUS_PAGING_BUFFER_FULL;
+    if (NT_SUCCESS_(st) || resume) {
+        if (written) {
+            *pkt->physical = *dma;
+            pkt->physical->patch = (DXGKARG_PATCH){
+                .hContext = op->hSystemContext,
+                .DmaBufferSegmentId = p->DmaBufferSegmentId,
+                .DmaBufferPhysicalAddress = p->DmaBufferPhysicalAddress,
+                .pDmaBuffer = p->pDmaBuffer,
+                .DmaBufferSize = p->DmaBufferSize,
+                .DmaBufferSubmissionEndOffset = written,
+                .pDmaBufferPrivateData = p->pDmaBufferPrivateData,
+                .DmaBufferPrivateDataSize = p->DmaBufferPrivateDataSize,
+                .DmaBufferPrivateDataSubmissionEndOffset = priv_written ? priv_written : p->DmaBufferPrivateDataSize,
+                .Flags = DXGK_SUBMIT_PAGING,
+            };
+            st = ctx_queue(a, c, pkt);
+            *queued = NT_SUCCESS_(st);
+        }
+        if (NT_SUCCESS_(st)) {
+            *more = resume;
+            *next = cursor;
+        }
+    }
+    if (!*queued) kfree(pkt);
+out:
+    render_unlock();
+    return st;
 }
 
 static UINT32 fences_queue(UINT64 luid, UINT32 ctx, int kind, int n, void *const *fences, const UINT64 *values)

@@ -7,6 +7,6 @@
  * hardware cannot be quiesced, release must quarantine its backing. */
 typedef struct DxgkPhysicalDma {
     DXGKARG_PATCH patch;
-    void (*release)(void *owner, bool safe);
+    void (*release)(void *owner, NT_STATUS status, bool safe);
     void *owner;
 } DxgkPhysicalDma;

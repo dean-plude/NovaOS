@@ -252,6 +252,7 @@ set(KERNEL_C_SOURCES
     nt/dxgkrnl.c
     nt/dxgkprimary.c
     nt/dxgklegacy.c
+    nt/dxgkpaging.c
     nt/etw.c
     nt/ex.c
     nt/exports.c

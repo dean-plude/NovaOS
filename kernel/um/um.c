@@ -1114,10 +1114,19 @@ typedef struct ImgCache {
 #define ASLR_DLL32_SPREAD UINT64_C(0x01000000)           /* 256 starts, 64 KiB apart */
 #define ASLR_EXE_NEAR     UINT64_C(0x01000000)           /* other EXEs: within 16 MiB */
 
-static struct { const RamNode *file; UINT64 base; } g_aslr[ASLR_MAX];
+/* A file's base, kept while the file is the same one: a file deleted and
+ * another made later can have the same RamNode, so its contents, size,
+ * times and kind are compared too (as for the image cache) */
+static struct {
+    const RamNode *file;
+    const void *data;
+    UINT64 fsize, ctime, mtime, base;
+    UINT32 size;
+    bool pe32, exe;
+} g_aslr[ASLR_MAX];
 static UINT32 g_aslr_n;
 static UINT64 g_aslr_next64, g_aslr_next32;              /* where the last DLL placed starts (0: none yet) */
-static KSpinLock g_aslr_lock;
+static KSpinLock g_aslr_lock = KSPINLOCK_INIT;
 
 static UINT64 aslr_random(UINT64 n)                     /* 0 .. n-1 */
 {
@@ -1130,10 +1139,17 @@ static UINT64 aslr_random(UINT64 n)                     /* 0 .. n-1 */
 static UINT64 aslr_base(const RamNode *file, UINT64 pref, UINT32 size, bool pe32, bool exe, bool high_entropy)
 {
     UINT64 sz = ((UINT64)size + 0xFFFF) & ~UINT64_C(0xFFFF), base = 0;
+    UINT32 slot = UINT32_MAX;
     spin_lock(&g_aslr_lock);
-    for (UINT32 i = 0; i < g_aslr_n; i++)
-        if (g_aslr[i].file == file) { base = g_aslr[i].base; goto out; }
-    if (g_aslr_n == ASLR_MAX) goto out;
+    for (UINT32 i = 0; i < g_aslr_n; i++) {
+        if (g_aslr[i].file != file) continue;
+        if (g_aslr[i].data == file->data && g_aslr[i].fsize == file->size && g_aslr[i].ctime == file->ctime &&
+            g_aslr[i].mtime == file->mtime && g_aslr[i].size == (UINT32)sz && g_aslr[i].pe32 == pe32 &&
+            g_aslr[i].exe == exe) { base = g_aslr[i].base; goto out; }
+        slot = i;                                         /* another file since, or this one rewritten */
+        break;
+    }
+    if (slot == UINT32_MAX && g_aslr_n == ASLR_MAX) goto out;
     if (exe && !pe32 && high_entropy) {
         base = ASLR_EXE64_LO + aslr_random((ASLR_EXE64_HI - ASLR_EXE64_LO) >> 16) * 0x10000;
     } else if (exe) {
@@ -1147,9 +1163,16 @@ static UINT64 aslr_base(const RamNode *file, UINT64 pref, UINT32 size, bool pe32
         if (g_aslr_next64 >= UM_DLL_MIN + sz) base = g_aslr_next64 -= sz;
     }
     if (base) {
-        g_aslr[g_aslr_n].file = file;
-        g_aslr[g_aslr_n].base = base;
-        g_aslr_n++;
+        if (slot == UINT32_MAX) slot = g_aslr_n++;
+        g_aslr[slot].file = file;
+        g_aslr[slot].data = file->data;
+        g_aslr[slot].fsize = file->size;
+        g_aslr[slot].ctime = file->ctime;
+        g_aslr[slot].mtime = file->mtime;
+        g_aslr[slot].size = (UINT32)sz;
+        g_aslr[slot].pe32 = pe32;
+        g_aslr[slot].exe = exe;
+        g_aslr[slot].base = base;
     }
 out:
     spin_unlock(&g_aslr_lock);

@@ -19022,7 +19022,9 @@ an image marked DYNAMIC_BASE (all of NovaOS's own, and most programs')
 gets a base of its own, as on Windows.
 
 - The base is chosen the first time the image is loaded in a boot and
-  kept for the rest of the boot, the same in every process: a DLL is
+  kept for the rest of the boot (while the file stays the same: one
+  rewritten, or a new file in a deleted one's place, gets a base of its
+  own), the same in every process: a DLL is
   relocated once and its pages are shared through the image cache as
   before, and kernel32 is where another process expects it.
 - DLLs are packed downward from a random start: in a 64-bit process

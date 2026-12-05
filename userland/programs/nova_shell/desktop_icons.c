@@ -1,6 +1,6 @@
-/* Desktop icons are painted into Explorer's desktop HWND after the wallpaper. */
+/* Nova desktop widgets and icons share the wallpaper's paint surface. */
 #include "desktop_icons.h"
-#include "icon_set.h"
+#include "../explorer/icon_set.h"
 #include "preview.h"
 #include "start.h"
 #include "wallpaper.h"
@@ -9,6 +9,7 @@
 #include "../../../include/nova_desktop_icon_layout.h"
 #include "../../../include/nova_desktop_workspace_layout.h"
 #include "../../../include/nova_wallpaper_theme.h"
+#include "glass_bitmap.h"
 
 typedef struct GpGraphics GpGraphics;
 typedef struct GpPath GpPath;
@@ -83,6 +84,14 @@ static HFONT workspace_clock_font, workspace_heading_font;
 static unsigned workspace_selected;
 static SYSTEMTIME workspace_time;
 static WCHAR workspace_user[64], workspace_initials[3];
+enum {
+    WORKSPACE_SEARCH = 0x500, WORKSPACE_ACCOUNT, WORKSPACE_CALENDAR,
+    WORKSPACE_NAV, WORKSPACE_SHORTCUT = WORKSPACE_NAV + WORKSPACE_ROWS,
+    WORKSPACE_END = WORKSPACE_SHORTCUT + NOVA_WM_WORKSPACE_SHORTCUTS,
+};
+static HWND workspace_buttons[WORKSPACE_END - WORKSPACE_SEARCH];
+static void refresh_workspace_buttons(HWND desktop);
+static void release_workspace_buttons(void);
 
 static void load_desktop_stock_icons(void)
 {
@@ -226,6 +235,7 @@ void ExplorerDesktopIconsRefresh(HWND desktop)
         load_desktop_file_icons();
     }
     ExplorerDesktopIconsTick(desktop);
+    refresh_workspace_buttons(desktop);
     InvalidateRect(desktop, NULL, FALSE);
 }
 
@@ -233,6 +243,7 @@ void ExplorerDesktopIconsRelease(HWND desktop)
 {
     if (!running) return;
     KillTimer(desktop, EXPLORER_DESKTOP_ICONS_TIMER);
+    release_workspace_buttons();
     for (unsigned i = 0; i < STOCK_ICONS; ++i) {
         if (stock_icons[i]) DestroyIcon(stock_icons[i]);
         stock_icons[i] = NULL;
@@ -299,14 +310,12 @@ static RECT box(int x, int y, int w, int h)
     return (RECT){x, y, x + w, y + h};
 }
 
-static void glass(GpGraphics *graphics, RECT r, int diameter)
+static void glass(HDC dc, RECT r, int radius)
 {
-    RECT shadow = r;
-    OffsetRect(&shadow, 0, 4);
-    fill_rounded(graphics, shadow, diameter, 0x38000000);
-    fill_rounded(graphics, r, diameter, 0x28ffffff);
-    InflateRect(&r, -1, -1);
-    fill_rounded(graphics, r, diameter - 2, 0xc213192a);
+    NOVA_DC *surface = (NOVA_DC *)dc;
+    NovaShellGlassOnBitmap(surface->bits, surface->stride, surface->w, surface->h,
+                         r.left + surface->org_x, r.top + surface->org_y,
+                         r.right - r.left, r.bottom - r.top, radius);
 }
 
 static void workspace_label(HDC dc, RECT r, LPCWSTR text, BOOL muted, BOOL centered, HFONT font)
@@ -325,7 +334,6 @@ static void workspace_icon(HDC dc, HICON icon, int x, int y, int side)
 
 static void paint_calendar(HDC dc, GpGraphics *graphics, RECT r)
 {
-    glass(graphics, r, 32);
     WCHAR month[48] = {0};
     GetDateFormatW(0x0409, 0, &workspace_time, L"MMMM yyyy", month, 48);
     workspace_label(dc, box(r.left + 16, r.top + 18, 200, 24), month, FALSE, FALSE, workspace_heading_font);
@@ -353,6 +361,13 @@ static void paint_workspace(HDC dc, GpGraphics *graphics, const RECT *monitor)
 {
     int x = monitor->left, y = monitor->top;
     NovaDesktopWorkspaceHits layout = NovaDesktopWorkspaceLayout(monitor->right - x, WORKSPACE_ROWS);
+    RECT search = workspace_rect(monitor, layout.search);
+    RECT account = workspace_rect(monitor, layout.account);
+    RECT calendar = workspace_rect(monitor, layout.calendar);
+    glass(dc, search, 20);
+    glass(dc, box(x + 16, y + 164, 160, WORKSPACE_ROWS * 32 + 60), 16);
+    glass(dc, calendar, 16);
+    glass(dc, box(calendar.left, y + 324, 232, 228), 16);
     WCHAR time[20] = {0}, date[48] = {0}, greeting[96];
     GetTimeFormatW(0x0409, 0, &workspace_time, L"h:mm tt", time, 20);
     GetDateFormatW(0x0409, 0, &workspace_time, L"ddd, MMM d, yyyy", date, 48);
@@ -367,8 +382,6 @@ static void paint_workspace(HDC dc, GpGraphics *graphics, const RECT *monitor)
     workspace_label(dc, box(x + 28, y + 122, 185, 20), L"A brighter tomorrow lives", TRUE, FALSE, NULL);
     workspace_label(dc, box(x + 28, y + 140, 185, 20), L"in your next idea.", TRUE, FALSE, NULL);
 
-    RECT search = workspace_rect(monitor, layout.search);
-    glass(graphics, search, 40);
     HPEN pen = CreatePen(PS_SOLID, 1, RGB(243, 243, 245));
     if (pen) {
         HGDIOBJ old_pen = SelectObject(dc, pen), old_brush = SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
@@ -384,7 +397,6 @@ static void paint_workspace(HDC dc, GpGraphics *graphics, const RECT *monitor)
     fill_rounded(graphics, box(search.right - 74, search.top + 8, 62, 24), 12, 0x18ffffff);
     workspace_label(dc, box(search.right - 74, search.top + 12, 62, 20), L"Ctrl + K", TRUE, TRUE, NULL);
 
-    glass(graphics, box(x + 16, y + 164, 160, WORKSPACE_ROWS * 32 + 60), 32);
     for (unsigned i = 0; i < WORKSPACE_ROWS; ++i) {
         RECT row = workspace_rect(monitor, layout.nav[i]);
         if (i == NOTES_ROW || i == SETTINGS_ROW) {
@@ -406,15 +418,12 @@ static void paint_workspace(HDC dc, GpGraphics *graphics, const RECT *monitor)
         workspace_label(dc, box(x + 62, row.top + 7, 103, 22), workspace_nav[i].label, FALSE, FALSE, NULL);
     }
 
-    RECT account = workspace_rect(monitor, layout.account);
     workspace_label(dc, box(account.left + 10, account.top + 10, 126, 20), workspace_user, FALSE, FALSE, NULL);
     fill_rounded(graphics, box(account.right - 28, account.top + 4, 28, 28), 28, 0xff435288);
     workspace_label(dc, box(account.right - 28, account.top + 10, 28, 20), workspace_initials, FALSE, TRUE, NULL);
-    RECT calendar = workspace_rect(monitor, layout.calendar);
     paint_calendar(dc, graphics, calendar);
 
     x = calendar.left;
-    glass(graphics, box(x, y + 324, 232, 228), 32);
     workspace_icon(dc, workspace_logo, x + 16, y + 340, 20);
     workspace_label(dc, box(x + 46, y + 342, 170, 24), L"Your workspace", FALSE, FALSE, workspace_heading_font);
     workspace_label(dc, box(x + 16, y + 370, 200, 20), greeting, FALSE, FALSE, NULL);
@@ -426,6 +435,12 @@ static void paint_workspace(HDC dc, GpGraphics *graphics, const RECT *monitor)
         workspace_label(dc, box(button.left + 42, button.top + 10, 160, 20),
                         workspace_shortcuts[i].label, FALSE, FALSE, NULL);
     }
+}
+
+BOOL NovaWorkspaceUsesGlass(HWND desktop)
+{
+    RECT monitor;
+    return running && primary_rect(desktop, &monitor) && compact_layout(&monitor);
 }
 
 void ExplorerDesktopIconsPaint(HWND desktop, HDC dc)
@@ -527,6 +542,74 @@ static void open_workspace_row(HWND desktop, unsigned row)
     if (row == EXPLORE_ROW && GetFileAttributesW(program) == INVALID_FILE_ATTRIBUTES)
         program = L"C:\\Programs\\NetSurf\\netsurf.exe";
     start_program(program, NULL);
+}
+
+static void release_workspace_buttons(void)
+{
+    for (unsigned i = 0; i < ARRAYSIZE(workspace_buttons); ++i) {
+        if (workspace_buttons[i]) DestroyWindow(workspace_buttons[i]);
+        workspace_buttons[i] = NULL;
+    }
+}
+
+static void place_workspace_button(HWND desktop, unsigned id, RECT r, LPCWSTR label)
+{
+    HWND *button = &workspace_buttons[id - WORKSPACE_SEARCH];
+    if (!*button) {
+        *button = CreateWindowExW(0, L"BUTTON", label, WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+                                  r.left, r.top, r.right - r.left, r.bottom - r.top,
+                                  desktop, (HMENU)(UINT_PTR)id, GetModuleHandleW(NULL), NULL);
+    } else {
+        SetWindowPos(*button, NULL, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
+static void refresh_workspace_buttons(HWND desktop)
+{
+    RECT monitor;
+    if (!primary_rect(desktop, &monitor) || !compact_layout(&monitor)) {
+        release_workspace_buttons();
+        return;
+    }
+    NovaDesktopWorkspaceHits layout = NovaDesktopWorkspaceLayout(monitor.right - monitor.left,
+                                                                 WORKSPACE_ROWS);
+    place_workspace_button(desktop, WORKSPACE_SEARCH, workspace_rect(&monitor, layout.search),
+                           L"Search apps, files and settings");
+    place_workspace_button(desktop, WORKSPACE_ACCOUNT, workspace_rect(&monitor, layout.account),
+                           workspace_user);
+    place_workspace_button(desktop, WORKSPACE_CALENDAR, workspace_rect(&monitor, layout.calendar),
+                           L"Calendar");
+    for (unsigned i = 0; i < WORKSPACE_ROWS; ++i)
+        place_workspace_button(desktop, WORKSPACE_NAV + i, workspace_rect(&monitor, layout.nav[i]),
+                               workspace_nav[i].label);
+    for (unsigned i = 0; i < NOVA_WM_WORKSPACE_SHORTCUTS; ++i)
+        place_workspace_button(desktop, WORKSPACE_SHORTCUT + i,
+                               workspace_rect(&monitor, layout.shortcuts[i]), workspace_shortcuts[i].label);
+}
+
+BOOL NovaWorkspaceControlMessage(HWND desktop, UINT msg, WPARAM wp, LPARAM lp)
+{
+    unsigned id = LOWORD(wp);
+    if (id < WORKSPACE_SEARCH || id >= WORKSPACE_END) return FALSE;
+    HWND button = workspace_buttons[id - WORKSPACE_SEARCH];
+    if (msg == WM_DRAWITEM) {
+        /* The shared wallpaper pass draws the complete widget once so the
+         * glass and the button art are never blended twice. */
+        const DRAWITEMSTRUCT *item = (const DRAWITEMSTRUCT *)lp;
+        return button && item && item->hwndItem == button && item->CtlType == ODT_BUTTON;
+    }
+    if (msg != WM_COMMAND || !button || (HWND)lp != button || HIWORD(wp) != BN_CLICKED)
+        return FALSE;
+    if (id == WORKSPACE_SEARCH) ExplorerStartOpen(desktop);
+    else if (id == WORKSPACE_ACCOUNT) open_workspace_row(desktop, SETTINGS_ROW);
+    else if (id == WORKSPACE_CALENDAR) open_workspace_row(desktop, CALENDAR_ROW);
+    else if (id < WORKSPACE_SHORTCUT) {
+        workspace_selected = id - WORKSPACE_NAV;
+        InvalidateRect(desktop, NULL, FALSE);
+        open_workspace_row(desktop, workspace_selected);
+    } else open_workspace_row(desktop, workspace_shortcuts[id - WORKSPACE_SHORTCUT].row);
+    return TRUE;
 }
 
 static BOOL workspace_click(HWND desktop, const RECT *monitor, POINT point, UINT message)

@@ -4,6 +4,7 @@
  */
 #include "u32.h"
 #include <nova_control_theme.h>
+#include "../../include/nova_shell_glass.h"
 
 typedef struct {
     WCHAR *buf;
@@ -484,7 +485,7 @@ static void paint(Wnd *w, Ed *e, HDC dc)
     int lo = sel_lo(e), hi = sel_hi(e);
     int show_sel = lo != hi && (e->focus || (w->style & ES_NOHIDESEL));
     if (!e->len && e->cue && (!e->focus || e->cue_focused)) {
-        SetTextColor(dc, sys_color(COLOR_GRAYTEXT));
+        SetTextColor(dc, GetPropW(w->h, NOVA_SHELL_GLASS_EDIT_PROPERTY) ? tc : sys_color(COLOR_GRAYTEXT));
         SetBkMode(dc, TRANSPARENT);
         ExtTextOutW(dc, e->fmt.left, e->fmt.top, 0, NULL, e->cue, (UINT)wlen(e->cue), NULL);
         SelectObject(dc, of);

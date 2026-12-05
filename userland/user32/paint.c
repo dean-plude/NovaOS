@@ -10,6 +10,7 @@
  * the desktop's bitmap.
  */
 #include "u32.h"
+#include "../../include/nova_shell_glass.h"
 
 void note_begin_paint(void);
 
@@ -806,10 +807,13 @@ static void caret_invert(void)
     wnd_to_bitmap(w, 1, &o);
     RECT r = { o.x + g_caret.x, o.y + g_caret.y, o.x + g_caret.x + g_caret.w, o.y + g_caret.y + g_caret.hh };
     clip_to(&r, &vis);
-    int gray = g_caret.bmp == (HBITMAP)1;
+    DWORD mask = g_caret.bmp == (HBITMAP)1 ? 0x808080 : 0xFFFFFF;
+    /* On a keyed edit the XOR must toggle the glass key to white and back. */
+    if (GetPropW(w->h, NOVA_SHELL_GLASS_EDIT_PROPERTY))
+        mask = NOVA_SHELL_GLASS_KEY ^ 0xFFFFFF;
     for (int y = r.top; y < r.bottom; y++) {
         DWORD *p = t->back + (size_t)y * t->stride;
-        for (int x = r.left; x < r.right; x++) p[x] = gray ? p[x] ^ 0x808080 : p[x] ^ 0xFFFFFF;
+        for (int x = r.left; x < r.right; x++) p[x] ^= mask;
     }
     if (!IsRectEmpty(&r)) mark_dirty(t, &r);
 }

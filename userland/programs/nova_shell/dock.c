@@ -1,7 +1,7 @@
 /* Explorer's dock owns an ordinary Win32 surface and its app-bar reservation. */
 #include "dock.h"
 #include "preview.h"
-#include "icon_set.h"
+#include "../explorer/icon_set.h"
 #include "launch_directory.h"
 #include "wallpaper.h"
 #ifdef NOVA_SHELL_RING3
@@ -13,12 +13,13 @@
 #include <limits.h>
 #include <winsock2.h>
 #include "../../../include/nova_shell_dock_geometry.h"
+#include "../../../include/nova_shell_glass.h"
 
 #define DOCK_APPBAR (WM_APP + 8)
 #define DOCK_ICON 28
 #define DOCK_REFRESH_TIMER 1
 #define DOCK_ICON_MAX_SCALE 156
-#define DOCK_GLASS_KEY RGB(255, 0, 255)
+#define DOCK_GLASS_KEY NOVA_SHELL_GLASS_KEY
 #define PROCESS_QUERY_LIMITED_INFORMATION 0x1000
 #define ICON_PATH L"C:\\Windows\\Web\\Icons\\Beam\\"
 

@@ -1,7 +1,7 @@
 {
   "system": true,
   "libs": ["uxtheme"],
-  "headers": ["include/nova_desktop_workspace_layout.h", "include/nova_wallpaper_theme.h"],
+  "headers": ["include/nova_desktop_workspace_layout.h", "include/nova_wallpaper_theme.h", "include/nova_shell_glass.h", "include/nova_shell_glass_view.h"],
   "sources": [
     "userland/programs/nova-wm/raster_memory.c",
     "kernel/gdi/raster.c",

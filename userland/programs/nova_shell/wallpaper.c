@@ -371,6 +371,10 @@ static void paint_monitor(WallpaperDrawing *draw, const RECT *client, const RECT
 
 static BOOL paint_desktop(HWND window, BOOL primary)
 {
+    /* Restore clean wallpaper around every panel before sampling the blur.
+     * Undamaged pixels in the USER buffer still contain the previous glass. */
+    if (primary && NovaWorkspaceUsesGlass(window) && GetUpdateRect(window, NULL, FALSE))
+        InvalidateRect(window, NULL, FALSE);
     PAINTSTRUCT paint;
     HDC hdc = BeginPaint(window, &paint);
     if (!hdc) return FALSE;

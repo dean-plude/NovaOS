@@ -3,6 +3,8 @@
   "system": true,
   "libs": ["gdiplus", "shell32", "netapi32", "uxtheme"],
   "headers": [
+    "userland/programs/nova_shell/desktop.c", "include/nova_shell_glass.h", "include/nova_shell_glass_view.h",
+    "userland/programs/nova-wm/dock_glass.h",
     "include/nova_desktop_icon_layout.h", "include/nova_desktop_workspace_layout.h",
     "include/nova_wallpaper_theme.h", "include/nova_shell_dock_geometry.h",
     "include/nova_gui_windows.h", "include/nova_shell_switcher_geometry.h",
@@ -10,5 +12,12 @@
     "include/nova_icon_file_browser_points.h", "include/nova_icon_file_browser_glyphs.inc",
     "include/nova_icon_stock_art.inc", "userland/programs/calendar/calendar_icon.inc"
   ],
-  "sources": ["userland/programs/explorer/wallpaper.c", "userland/programs/explorer/dock.c", "userland/programs/explorer/start.c", "userland/programs/explorer/desktop_icons.c", "userland/programs/explorer/task_switcher.c", "userland/programs/explorer/icon_set.c", "userland/programs/explorer/stock_icons.c"]
+  "sources": [
+    "userland/programs/nova_shell/glass_bitmap.c", "userland/programs/nova-wm/raster_memory.c",
+    "kernel/gdi/raster.c", "kernel/gdi/font_inter.c",
+    "userland/programs/nova_shell/wallpaper.c", "userland/programs/nova_shell/dock.c",
+    "userland/programs/nova_shell/start.c", "userland/programs/nova_shell/desktop_icons.c",
+    "userland/programs/nova_shell/task_switcher.c", "userland/programs/explorer/icon_set.c",
+    "userland/programs/explorer/stock_icons.c"
+  ]
 }

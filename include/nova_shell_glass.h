@@ -1,0 +1,5 @@
+#pragma once
+
+#define NOVA_SHELL_GLASS_KEY 0x00FF00FFu
+#define NOVA_SHELL_GLASS_OPACITY 102
+#define NOVA_SHELL_GLASS_EDIT_PROPERTY L"NovaShellGlassEdit"

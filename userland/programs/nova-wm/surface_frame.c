@@ -1,21 +1,9 @@
 /* Draw kernel-issued USER surfaces and compositor-owned system frames. */
 #include "surface_frame.h"
 #include "theme_frame.h"
-#include "dock_glass.h"
+#include "../../../include/nova_shell_glass_view.h"
 #include "../../../include/nova_wm.h"
 #include <string.h>
-
-/* Keep Win32's windows.h out of the compositor: it conflicts with the
- * kernel ABI typedefs already pulled in by the GDI headers. */
-typedef void *GlassThemeHandle;
-__declspec(dllimport) unsigned long long __stdcall NovaThemeGeneration(void);
-__declspec(dllimport) GlassThemeHandle __stdcall OpenThemeDataForDpi(
-    void *, const unsigned short *, unsigned int);
-__declspec(dllimport) long __stdcall CloseThemeData(GlassThemeHandle);
-__declspec(dllimport) unsigned long __stdcall GetThemeSysColor(GlassThemeHandle, int);
-
-#define COLOR_3DFACE 15
-#define COLOR_3DSHADOW 16
 
 __declspec(dllimport) long __stdcall NtNovaWmCtl(const NovaWmRequest *, unsigned long,
                                                 void *, unsigned long);
@@ -23,28 +11,14 @@ __declspec(dllimport) long __stdcall NtNovaWmCtl(const NovaWmRequest *, unsigned
 #define ST_INVALID_DEVICE_STATE ((long)0xC0000184u)
 
 static UINT32 pixels[NOVA_WM_SURFACE_COPY_MAX / sizeof(UINT32)];
-static GlassThemeHandle glass_theme;
-static ULONGLONG glass_theme_generation = ~(ULONGLONG)0;
 
-#define SHELL_GLASS_KEY 0x00FF00FFu
+#define SHELL_GLASS_KEY NOVA_SHELL_GLASS_KEY
 
 static bool shell_glass_surface(const WmFrame *frame)
 {
     return frame->title && (!strcmp(frame->title, "Dock") ||
-                            !strcmp(frame->title, "System Tray"));
-}
-
-static void paint_shell_glass(GdiRect frame)
-{
-    unsigned long long generation = NovaThemeGeneration();
-    if (generation != glass_theme_generation) {
-        if (glass_theme) CloseThemeData(glass_theme);
-        glass_theme = OpenThemeDataForDpi(NULL, L"WINDOW", 96 * GdiScale());
-        glass_theme_generation = generation;
-    }
-    GdiColor tint = glass_theme ? (GdiColor)GetThemeSysColor(glass_theme, COLOR_3DFACE) : GDI_C(28, 28, 32);
-    GdiColor edge = glass_theme ? (GdiColor)GetThemeSysColor(glass_theme, COLOR_3DSHADOW) : GDI_C(255, 255, 255);
-    PaintDockGlass(frame, false, tint, edge, 80);
+                            !strcmp(frame->title, "System Tray") ||
+                            !strcmp(frame->title, "Start"));
 }
 
 static int lower_corner_inset(int radius, int y, int bottom)
@@ -176,7 +150,7 @@ long NovaWmPaintSurfaceFrame(uint64_t epoch, const WmFrame *decorations, GdiRect
     }
 
     bool glass = shell_glass_surface(decorations);
-    if (glass) paint_shell_glass(frame);
+    if (glass) PaintThemedShellGlass(frame, 16);
     else NovaWmDrawFrame(decorations, client, draw_surface_icon, &icon);
     GdiSetClip(client);
     long status = paint_client(epoch, decorations, surface, glass);

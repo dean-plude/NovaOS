@@ -5,6 +5,8 @@
 #define EXPLORER_DESKTOP_ICONS_TIMER 13
 
 void ExplorerDesktopIconsRefresh(HWND desktop);
+BOOL NovaWorkspaceControlMessage(HWND desktop, UINT msg, WPARAM wp, LPARAM lp);
+BOOL NovaWorkspaceUsesGlass(HWND desktop);
 void ExplorerDesktopIconsTick(HWND desktop);
 void ExplorerDesktopIconsPaint(HWND desktop, HDC dc);
 BOOL ExplorerDesktopIconsClick(HWND desktop, UINT message, LPARAM position);

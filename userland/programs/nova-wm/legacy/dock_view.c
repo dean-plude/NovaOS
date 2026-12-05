@@ -14,8 +14,8 @@ void DockPaintPanel(GdiRect r, bool aurora)
 void DockPaintPanelWithPalette(GdiRect r, bool aurora, const DockPalette *palette)
 {
     GdiColor tint = palette ? palette->panel : aurora ? GDI_C(19, 25, 42) : GLASS_TINT;
-    PaintDockGlass(r, aurora, tint, palette ? palette->line : GDI_WHITE,
-                   palette ? palette->edge_alpha : EDGE_ALPHA);
+    PaintShellGlass(r, 16, aurora ? 12 : 6, tint, palette ? palette->line : GDI_WHITE,
+                    palette ? palette->edge_alpha : EDGE_ALPHA);
 }
 
 void DockPaintItem(GdiRect panel, const DockItemVisual *item, GdiColor accent,

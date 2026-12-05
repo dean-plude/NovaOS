@@ -1,7 +1,7 @@
-/* Explorer-owned Start preview. The compositor sees an ordinary popup HWND. */
+/* Nova Start panel and search, hosted in an ordinary popup HWND. */
 #include "start.h"
 #include "preview.h"
-#include "icon_set.h"
+#include "../explorer/icon_set.h"
 #include "launch_directory.h"
 #include "wallpaper.h"
 #include "../native_account_picture.h"
@@ -12,6 +12,7 @@
 #include <winternl.h>
 #include <string.h>
 #include <wchar.h>
+#include "../../../include/nova_shell_glass.h"
 
 #define START_WIDTH 640
 #define START_HEIGHT 620
@@ -20,6 +21,7 @@
 #define START_HOTKEY 1
 #define START_KEY 2
 #define START_SEARCH 3
+#define START_QUERY_EDIT 4
 #define START_PINNED_COUNT 7
 #define START_PROGRAM_LIMIT 256
 #define START_ROW_HEIGHT 48
@@ -74,6 +76,9 @@ struct ApplicationActivationManager { const ApplicationActivationManagerVtable *
 
 static const WCHAR start_class[] = L"NovaExplorerStart";
 static HWND popup;
+static HWND search_edit;
+static WNDPROC search_edit_proc;
+static HBRUSH search_background;
 static BOOL hotkey_registered, shell_key_registered, search_key_registered;
 static ATOM window_class_atom;
 static HICON icons[APP_COUNT];
@@ -501,7 +506,7 @@ static void paint_footer(HDC dc, const RECT *client)
         HGDIOBJ old_pen = SelectObject(dc, pen);
         HGDIOBJ old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
         Ellipse(dc, power.left + 10, power.top + 11, power.left + 26, power.top + 27);
-        fill(dc, (RECT){power.left + 15, power.top + 9, power.left + 21, power.top + 17}, RGB(19, 25, 42));
+        fill(dc, (RECT){power.left + 15, power.top + 9, power.left + 21, power.top + 17}, NOVA_SHELL_GLASS_KEY);
         MoveToEx(dc, power.left + 18, power.top + 8, NULL);
         LineTo(dc, power.left + 18, power.top + 19);
         SelectObject(dc, old_brush);
@@ -710,14 +715,15 @@ static void paint_start(HWND hwnd)
         EndPaint(hwnd, &paint);
         return;
     }
-    fill(dc, client, RGB(19, 25, 42));
+    fill(dc, client, NOVA_SHELL_GLASS_KEY);
     RECT search = {START_PADDING, 22, client.right - START_PADDING, 60};
-    fill(dc, search, RGB(22, 22, 26));
+    FrameRect(dc, &search, GetSysColorBrush(COLOR_3DSHADOW));
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, RGB(243, 243, 245));
     RECT field = {search.left + 36, search.top, search.right - 8, search.bottom};
-    DrawTextW(dc, query_length ? query : L"Type to search apps, programs, settings and files", -1,
-              &field, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+    if (!search_edit)
+        DrawTextW(dc, query_length ? query : L"Type to search apps, programs, settings and files", -1,
+                  &field, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
 
     if (!query_length) {
         paint_home(dc, &client);
@@ -768,12 +774,40 @@ static void paint_start(HWND hwnd)
     EndPaint(hwnd, &paint);
 }
 
+static LRESULT CALLBACK SearchEditProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp)
+{
+    if (message == WM_GETDLGCODE)
+        return CallWindowProcW(search_edit_proc, hwnd, message, wp, lp) | DLGC_WANTALLKEYS;
+    if (message == WM_KEYDOWN &&
+        (wp == VK_UP || wp == VK_DOWN || wp == VK_RETURN || wp == VK_ESCAPE))
+        return SendMessageW(GetParent(hwnd), message, wp, lp);
+    if (message == WM_CHAR && (wp == VK_RETURN || wp == VK_ESCAPE)) return 0;
+    return CallWindowProcW(search_edit_proc, hwnd, message, wp, lp);
+}
+
 static LRESULT CALLBACK StartWindowProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp)
 {
     switch (message) {
     case WM_PAINT:
         paint_start(hwnd);
         return 0;
+    case WM_CTLCOLOREDIT:
+        if (search_edit && (HWND)lp == search_edit) {
+            SetTextColor((HDC)wp, RGB(243, 243, 245));
+            SetBkColor((HDC)wp, NOVA_SHELL_GLASS_KEY);
+            return (LRESULT)search_background;
+        }
+        break;
+    case WM_COMMAND:
+        if (LOWORD(wp) == START_QUERY_EDIT && HIWORD(wp) == EN_CHANGE && (HWND)lp == search_edit) {
+            query_length = GetWindowTextW(search_edit, query, ARRAYSIZE(query));
+            selected = 0;
+            home_hover = -1;
+            reset_file_search(hwnd, query_length != 0);
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
+        break;
     case WM_ACTIVATE:
         if (LOWORD(wp) == WA_INACTIVE && IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_HIDE);
         return 0;
@@ -788,6 +822,10 @@ static LRESULT CALLBACK StartWindowProc(HWND hwnd, UINT message, WPARAM wp, LPAR
         break;
     case WM_NCDESTROY:
         destroy_file_search(hwnd);
+        search_edit = NULL;
+        search_edit_proc = NULL;
+        if (search_background) DeleteObject(search_background);
+        search_background = NULL;
         if (popup == hwnd) popup = NULL;
         break;
     case WM_MOUSEMOVE: {
@@ -814,6 +852,7 @@ static LRESULT CALLBACK StartWindowProc(HWND hwnd, UINT message, WPARAM wp, LPAR
         unsigned count = query_length ? search_results(results) : 0;
         if (wp == VK_ESCAPE) {
             if (!query_length) ShowWindow(hwnd, SW_HIDE);
+            else if (search_edit) SetWindowTextW(search_edit, L"");
             else {
                 query[0] = 0;
                 query_length = 0;
@@ -833,6 +872,7 @@ static LRESULT CALLBACK StartWindowProc(HWND hwnd, UINT message, WPARAM wp, LPAR
         return 0;
     }
     case WM_CHAR:
+        if (search_edit) return 0;
         if (wp == VK_BACK && query_length) {
             query[--query_length] = 0;
         } else if (wp >= 32 && wp < 0x10000 && query_length + 1 < START_QUERY_CAPACITY) {
@@ -930,6 +970,20 @@ void ExplorerStartOpen(HWND desktop)
         popup = CreateWindowExW(0, start_class, L"Start", WS_POPUP,
                                x, y, width, height, desktop, NULL, instance, NULL);
         if (!popup) return;
+        search_background = CreateSolidBrush(NOVA_SHELL_GLASS_KEY);
+        if (search_background) {
+            search_edit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+                                          START_PADDING + 36, 23, width - START_PADDING * 2 - 44, 36,
+                                          popup, (HMENU)(UINT_PTR)START_QUERY_EDIT, instance, NULL);
+        }
+        if (search_edit) {
+            SetPropW(search_edit, NOVA_SHELL_GLASS_EDIT_PROPERTY, (HANDLE)1);
+            search_edit_proc = (WNDPROC)SetWindowLongPtrW(search_edit, GWLP_WNDPROC, (LONG_PTR)SearchEditProc);
+            SendMessageW(search_edit, EM_SETLIMITTEXT, START_QUERY_CAPACITY - 1, 0);
+            SendMessageW(search_edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, 0);
+            SendMessageW(search_edit, EM_SETCUEBANNER, TRUE,
+                         (LPARAM)L"Type to search apps, programs, settings and files");
+        }
     }
     for (unsigned i = 0; i < APP_COUNT; ++i) installed[i] = is_program(apps[i].executable);
     load_start_icons();
@@ -949,7 +1003,12 @@ void ExplorerStartOpen(HWND desktop)
     selected = 0;
     home_hover = -1;
     if (!SetWindowPos(popup, HWND_TOP, x, y, width, height, SWP_SHOWWINDOW)) return;
+    if (search_edit) {
+        MoveWindow(search_edit, START_PADDING + 36, 23, width - START_PADDING * 2 - 44, 36, TRUE);
+        SetWindowTextW(search_edit, L"");
+    }
     SetForegroundWindow(popup);
+    if (search_edit) SetFocus(search_edit);
     InvalidateRect(popup, NULL, FALSE);
 }
 

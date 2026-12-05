@@ -418,8 +418,8 @@ static int network_height(void)
 
 static void paint_ethernet_button(GdiRect r, const char *label, bool primary)
 {
-    GdiRoundRect(r, 6, primary ? UI_ACCENT : UI_CARD, GDI_TRANSPARENT);
-    GdiTextCenter(r.x, r.y + (r.h - GDI_FONT_H) / 2, r.w, label, primary ? RGB(0, 0, 0) : UI_TEXT);
+    settings_quick_link_fill(r, primary ? NOVA_QUICK_LINK_OPACITY : 0x18u, UI_BG);
+    GdiTextCenter(r.x, r.y + (r.h - GDI_FONT_H) / 2, r.w, label, UI_TEXT);
 }
 
 static void paint_ethernet_form(int x, int y, int w)

@@ -107,6 +107,31 @@ static void GdiFillPolygon(const POINT *points, int count, GdiColor color)
 #include "settings_navigation.inc"
 #include "settings_storage.inc"
 #include "settings_personalization.h"
+#include "../native_rounded_paint.h"
+
+static void settings_quick_link_fill(GdiRect r, unsigned opacity, GdiColor background)
+{
+    if (r.w <= 0 || r.h <= 0) return;
+    if (!gdiplus) {
+        const GdiplusStartupInput input = {.version = 1};
+        if (GdiplusStartup(&gdiplus, &input, NULL)) gdiplus = 0;
+    }
+
+    GpGraphics *graphics = NULL;
+    BOOL painted = FALSE;
+    if (gdiplus && !GdipCreateFromHDC(dc, &graphics)) {
+        painted = NovaFillRounded(graphics, bounds(r), px(NOVA_QUICK_LINK_DIAMETER),
+                                  (opacity << 24) | 0x00ffffff);
+        GdipDeleteGraphics(graphics);
+    }
+    if (!painted) {
+        unsigned b = 255 - opacity;
+        GdiColor fill = RGB(opacity + (GetRValue(background) * b + 127) / 255,
+                            opacity + (GetGValue(background) * b + 127) / 255,
+                            opacity + (GetBValue(background) * b + 127) / 255);
+        GdiRoundRect(r, NOVA_QUICK_LINK_DIAMETER / 2, fill, GDI_TRANSPARENT);
+    }
+}
 
 static bool inside(GdiRect r, int x, int y)
 {
@@ -1216,25 +1241,25 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             return TRUE;
         }
         if (draw->CtlID == SETTINGS_REFRESH_ID || draw->CtlID == SETTINGS_ACTION_ID) {
-            bool primary = draw->CtlID == SETTINGS_ACTION_ID;
             int width = logical(draw->rcItem.right - draw->rcItem.left);
             int height = logical(draw->rcItem.bottom - draw->rcItem.top);
             GdiRect button = NATIVE_RECT(0, 0, width, height);
-            GdiColor fill = primary ? UI_ACCENT : UI_CARD;
-            GdiRoundRect(button, 6, fill, GDI_TRANSPARENT);
+            unsigned state = draw->itemState;
+            unsigned opacity = state & ODS_DISABLED ? 0x12u :
+                               state & ODS_SELECTED ? 0x44u :
+                               state & (ODS_HOTLIGHT | ODS_FOCUS) ? 0x30u : NOVA_QUICK_LINK_OPACITY;
+            /* Owner-drawn buttons repaint in place on hover and focus. */
+            FillRect(draw->hDC, &draw->rcItem, settings_window_brush);
+            settings_quick_link_fill(button, opacity, UI_BG);
             WCHAR text[128] = {0};
             GetWindowTextW(draw->hwndItem, text, ARRAYSIZE(text));
             RECT label = draw->rcItem;
             label.left += px(8);
             label.right -= px(8);
             SetBkMode(draw->hDC, TRANSPARENT);
-            SetTextColor(draw->hDC, primary ? UI_BG : UI_TEXT);
+            SetTextColor(draw->hDC, state & ODS_DISABLED ? UI_TEXT3 : UI_TEXT);
             DrawTextW(draw->hDC, text, -1, &label,
                       DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-            if (draw->itemState & ODS_FOCUS) {
-                InflateRect(&label, -px(5), -px(4));
-                DrawFocusRect(draw->hDC, &label);
-            }
             dc = previous_dc;
             return TRUE;
         }
@@ -1244,8 +1269,8 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             int width = logical(draw->rcItem.right - draw->rcItem.left);
             bool selected = (draw->itemState & ODS_SELECTED) != 0;
             GdiRect card = NATIVE_RECT(6, y + 3, width - 12, height - 6);
-            GdiRoundRect(card, 6, selected ? UI_HOVER : UI_CARD, GDI_TRANSPARENT);
-            GdiRoundBorderAlpha(card, 6, selected ? UI_ACCENT : UI_LINE, selected ? 190 : 220);
+            if (selected) settings_quick_link_fill(card, NOVA_QUICK_LINK_OPACITY, UI_CARD);
+            else GdiRoundRect(card, 8, UI_CARD, GDI_TRANSPARENT);
             GdiColor color = selected ? UI_TEXT : UI_TEXT2;
             AppDrawGlyph(page_navigation[current_page].glyph, 18, y + (height - 16) / 2, 16, color);
             WCHAR wide[320] = {0};
@@ -1278,11 +1303,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         GdiFillRect(NATIVE_RECT(0, y, SETTINGS_SIDE_W, logical(draw->rcItem.bottom) - y), UI_PANEL);
         bool selected = (draw->itemState & ODS_SELECTED) != 0;
         GdiRect active = NATIVE_RECT(8, y + 2, SETTINGS_SIDE_W - 16, SETTINGS_ITEM_H - 4);
-        if (selected) {
-            GdiRoundRect(active, 4, UI_HOVER, GDI_TRANSPARENT);
-            GdiRoundBorderAlpha(active, 4, UI_TEXT2, 235);
-            GdiRoundRect(NATIVE_RECT(8, y + 9, 3, 14), 1, UI_ACCENT, GDI_TRANSPARENT);
-        }
+        if (selected) settings_quick_link_fill(active, NOVA_QUICK_LINK_OPACITY, UI_PANEL);
         INT_PTR page = (INT_PTR)draw->itemData;
         if (page >= PAGE_SYSTEM && page < SETTINGS_PAGE_COUNT) {
             GdiColor color = selected ? UI_TEXT : UI_TEXT2;

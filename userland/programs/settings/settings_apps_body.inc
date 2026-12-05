@@ -46,8 +46,10 @@ void SettingsPaintAppsRow(const NovaWmSettingsAppsRow *row, int x, int y, int w,
                           void (*icon)(void *, int, int), void *context)
 {
     int ry = y + index * SETTINGS_APPS_ROW_H;
-    GdiRoundRect(RECT(x, ry, w, SETTINGS_APPS_ROW_H - 8), 8,
-                 row->flags & NOVA_WM_SETTINGS_APP_SELECTED ? UI_HOVER : UI_CARD, GDI_TRANSPARENT);
+    GdiRect card = RECT(x, ry, w, SETTINGS_APPS_ROW_H - 8);
+    if (row->flags & NOVA_WM_SETTINGS_APP_SELECTED)
+        settings_quick_link_fill(card, NOVA_QUICK_LINK_OPACITY, UI_BG);
+    else GdiRoundRect(card, 8, UI_CARD, GDI_TRANSPARENT);
     icon(context, x + 14, ry + 12);
     GdiTextBold(x + 58, ry + 10, row->name, UI_TEXT);
     bool confirm = !!(row->flags & NOVA_WM_SETTINGS_APP_CONFIRM);

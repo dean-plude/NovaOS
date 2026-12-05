@@ -11,20 +11,7 @@
 #include "../../../include/nova_wallpaper_theme.h"
 #include "glass_bitmap.h"
 
-typedef struct GpGraphics GpGraphics;
-typedef struct GpPath GpPath;
-typedef struct GpBrush GpBrush;
-
-#define GDIP __declspec(dllimport)
-GDIP INT WINAPI GdipCreateFromHDC(HDC dc, GpGraphics **graphics);
-GDIP INT WINAPI GdipDeleteGraphics(GpGraphics *graphics);
-GDIP INT WINAPI GdipCreatePath(INT fill_mode, GpPath **path);
-GDIP INT WINAPI GdipAddPathArcI(GpPath *path, INT x, INT y, INT w, INT h, float start, float sweep);
-GDIP INT WINAPI GdipClosePathFigure(GpPath *path);
-GDIP INT WINAPI GdipDeletePath(GpPath *path);
-GDIP INT WINAPI GdipCreateSolidFill(DWORD color, GpBrush **brush);
-GDIP INT WINAPI GdipFillPath(GpGraphics *graphics, GpBrush *brush, GpPath *path);
-GDIP INT WINAPI GdipDeleteBrush(GpBrush *brush);
+#include "../native_rounded_paint.h"
 
 #define ICON_PATH L"C:\\Windows\\Web\\Icons\\Beam\\"
 #define SYSTEM_PATH L"C:\\Windows\\System32\\"
@@ -284,21 +271,6 @@ static NovaDesktopIconCell cell_at(const RECT *r, unsigned index)
     return cell;
 }
 
-static void fill_rounded(GpGraphics *graphics, RECT r, int diameter, DWORD argb)
-{
-    GpPath *path = NULL;
-    GpBrush *brush = NULL;
-    if (graphics && GdipCreatePath(0, &path) == 0 &&
-        GdipAddPathArcI(path, r.right - diameter, r.top, diameter, diameter, 270, 90) == 0 &&
-        GdipAddPathArcI(path, r.right - diameter, r.bottom - diameter, diameter, diameter, 0, 90) == 0 &&
-        GdipAddPathArcI(path, r.left, r.bottom - diameter, diameter, diameter, 90, 90) == 0 &&
-        GdipAddPathArcI(path, r.left, r.top, diameter, diameter, 180, 90) == 0 &&
-        GdipClosePathFigure(path) == 0 && GdipCreateSolidFill(argb, &brush) == 0)
-        GdipFillPath(graphics, brush, path);
-    if (brush) GdipDeleteBrush(brush);
-    if (path) GdipDeletePath(path);
-}
-
 static RECT workspace_rect(const RECT *monitor, NovaDesktopWorkspaceRect rect)
 {
     int x = monitor->left + rect.x, y = monitor->top + rect.y;
@@ -351,7 +323,7 @@ static void paint_calendar(HDC dc, GpGraphics *graphics, RECT r)
     for (unsigned day = 1; day <= days; ++day) {
         unsigned cell = first + day - 1;
         int x = r.left + 12 + (int)(cell % 7) * 30, y = r.top + 74 + (int)(cell / 7) * 23;
-        if (day == workspace_time.wDay) fill_rounded(graphics, box(x + 3, y - 3, 24, 22), 22, 0xff4cc2ff);
+        if (day == workspace_time.wDay) NovaFillRounded(graphics, box(x + 3, y - 3, 24, 22), 22, 0xff4cc2ff);
         WCHAR date[] = {(WCHAR)(L'0' + day / 10), (WCHAR)(L'0' + day % 10), 0};
         workspace_label(dc, box(x, y, 30, 20), day >= 10 ? date : date + 1, FALSE, TRUE, NULL);
     }
@@ -394,7 +366,7 @@ static void paint_workspace(HDC dc, GpGraphics *graphics, const RECT *monitor)
     }
     workspace_label(dc, box(search.left + 40, search.top + 12, 235, 20),
                     L"Search apps, files and settings", FALSE, FALSE, NULL);
-    fill_rounded(graphics, box(search.right - 74, search.top + 8, 62, 24), 12, 0x18ffffff);
+    NovaFillRounded(graphics, box(search.right - 74, search.top + 8, 62, 24), 12, 0x18ffffff);
     workspace_label(dc, box(search.right - 74, search.top + 12, 62, 20), L"Ctrl + K", TRUE, TRUE, NULL);
 
     for (unsigned i = 0; i < WORKSPACE_ROWS; ++i) {
@@ -407,8 +379,8 @@ static void paint_workspace(HDC dc, GpGraphics *graphics, const RECT *monitor)
                 workspace_label(dc, box(x + 30, row.top - 19, 112, 20), L"Pinned", TRUE, FALSE, NULL);
         }
         if (i == workspace_selected) {
-            fill_rounded(graphics, row, 16, 0x1effffff);
-            fill_rounded(graphics, box(row.left, row.top + 7, 2, 16), 2, 0xff4cc2ff);
+            NovaFillRounded(graphics, row, 16, 0x1effffff);
+            NovaFillRounded(graphics, box(row.left, row.top + 7, 2, 16), 2, 0xff4cc2ff);
         }
         if (i == APPS_ROW || i == CREATE_ROW)
             workspace_label(dc, box(x + 32, row.top + 6, 20, 20), i == APPS_ROW ? L"\x229e" : L"+",
@@ -419,7 +391,7 @@ static void paint_workspace(HDC dc, GpGraphics *graphics, const RECT *monitor)
     }
 
     workspace_label(dc, box(account.left + 10, account.top + 10, 126, 20), workspace_user, FALSE, FALSE, NULL);
-    fill_rounded(graphics, box(account.right - 28, account.top + 4, 28, 28), 28, 0xff435288);
+    NovaFillRounded(graphics, box(account.right - 28, account.top + 4, 28, 28), 28, 0xff435288);
     workspace_label(dc, box(account.right - 28, account.top + 10, 28, 20), workspace_initials, FALSE, TRUE, NULL);
     paint_calendar(dc, graphics, calendar);
 
@@ -430,7 +402,8 @@ static void paint_workspace(HDC dc, GpGraphics *graphics, const RECT *monitor)
     workspace_label(dc, box(x + 16, y + 388, 200, 20), L"What would you like to do?", TRUE, FALSE, NULL);
     for (unsigned i = 0; i < NOVA_WM_WORKSPACE_SHORTCUTS; ++i) {
         RECT button = workspace_rect(monitor, layout.shortcuts[i]);
-        fill_rounded(graphics, button, 16, 0x22ffffff);
+        NovaFillRounded(graphics, button, NOVA_QUICK_LINK_DIAMETER,
+                        (NOVA_QUICK_LINK_OPACITY << 24) | 0x00ffffff);
         workspace_icon(dc, workspace_icons[workspace_shortcuts[i].row], button.left + 8, button.top + 6, 24);
         workspace_label(dc, box(button.left + 42, button.top + 10, 160, 20),
                         workspace_shortcuts[i].label, FALSE, FALSE, NULL);
@@ -456,7 +429,7 @@ void ExplorerDesktopIconsPaint(HWND desktop, HDC dc)
     for (unsigned i = compact ? STOCK_ICONS : 0; i < STOCK_ICONS + file_count; ++i) {
         NovaDesktopIconCell cell = cell_at(&monitor, i);
         RECT hit = {cell.x, cell.y, cell.x + NOVA_DESKTOP_ICON_CELL_WIDTH, cell.y + cell.height};
-        if ((int)i == selected) fill_rounded(graphics, hit, 12, 0x26ffffff);
+        if ((int)i == selected) NovaFillRounded(graphics, hit, 12, 0x26ffffff);
         HICON icon = i < STOCK_ICONS ? stock_icons[i] : file_icons[i - STOCK_ICONS];
         if (icon)
             DrawIconEx(dc, cell.icon_x, cell.icon_y, icon, cell.icon_side, cell.icon_side, 0, NULL, DI_NORMAL);

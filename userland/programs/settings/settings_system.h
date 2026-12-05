@@ -1,12 +1,6 @@
 /* System and About data from the Win32 APIs available to Settings. */
 #pragma once
 
-typedef struct GpPath GpPath;
-__declspec(dllimport) INT WINAPI GdipCreatePath(INT, GpPath **);
-__declspec(dllimport) INT WINAPI GdipDeletePath(GpPath *);
-__declspec(dllimport) INT WINAPI GdipAddPathArcI(GpPath *, INT, INT, INT, INT, float, float);
-__declspec(dllimport) INT WINAPI GdipClosePathFigure(GpPath *);
-__declspec(dllimport) INT WINAPI GdipFillPath(GpGraphics *, GpBrush *, GpPath *);
 __declspec(dllimport) BOOL WINAPI GetPhysicallyInstalledSystemMemory(PULONGLONG);
 
 static struct {

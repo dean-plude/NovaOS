@@ -33,8 +33,10 @@ int SettingsBluetoothBodyHeight(const NovaWmSettingsBluetoothInfo *p)
 
 static void paint_bluetooth_row(const NovaWmSettingsBluetoothRow *r, int x, int y, int w)
 {
-    GdiRoundRect(SETTINGS_RECT(x, y, w, SETTINGS_BLUETOOTH_ROW_H - 8), 8,
-                 r->flags & NOVA_WM_BLUETOOTH_ROW_SELECTED ? UI_HOVER : UI_CARD, GDI_TRANSPARENT);
+    GdiRect card = SETTINGS_RECT(x, y, w, SETTINGS_BLUETOOTH_ROW_H - 8);
+    if (r->flags & NOVA_WM_BLUETOOTH_ROW_SELECTED)
+        settings_quick_link_fill(card, NOVA_QUICK_LINK_OPACITY, UI_BG);
+    else GdiRoundRect(card, 8, UI_CARD, GDI_TRANSPARENT);
     AppDrawGlyph(GL_BLUETOOTH, x + 14, y + 12, 22, r->flags & NOVA_WM_BLUETOOTH_ROW_CONNECTED ? UI_ACCENT : UI_TEXT2);
     GdiTextBold(x + 52, y + 6, r->name, UI_TEXT);
     GdiTextT(x + 52, y + 26, r->detail, UI_TEXT2);

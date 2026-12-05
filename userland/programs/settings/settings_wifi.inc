@@ -97,7 +97,9 @@ int SettingsPaintWifi(const NovaWmSettingsWifiInfo *p, int x, int y, int w)
         bool selected = (int)i == p->selected;
         int ry = SettingsWifiRowY(y, (int)i, p->selected, enterprise);
         int row_h = SETTINGS_WIFI_ROW_H - 8 + (selected ? wifi_form_height(enterprise) : 0);
-        GdiRoundRect(SETTINGS_RECT(x, ry, w, row_h), 8, selected ? UI_HOVER : UI_CARD, GDI_TRANSPARENT);
+        GdiRect card = SETTINGS_RECT(x, ry, w, row_h);
+        if (selected) settings_quick_link_fill(card, NOVA_QUICK_LINK_OPACITY, UI_BG);
+        else GdiRoundRect(card, 8, UI_CARD, GDI_TRANSPARENT);
         paint_wifi_bars(x + 16, ry + 12, r->quality);
         GdiTextBold(x + 52, ry + 6, r->name, UI_TEXT);
         GdiTextT(x + 52, ry + 26, r->detail, UI_TEXT2);

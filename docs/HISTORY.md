@@ -19201,6 +19201,18 @@ its stack check failing (0xC0000409).
 - The `disptest` self-test lists the current mode into a `DEVMODE` filled
   with garbage and checks nothing past it changed.
 
+## Programs' security checks end them with their own reason
+
+`IsProcessorFeaturePresent(PF_FASTFAIL_AVAILABLE)` now says yes, as it has
+since Windows 8, and so does `KUSER_SHARED_DATA`'s feature table.  A
+program built with Visual C++ that fails one of its own checks, such as a
+stack cookie, ends with `__fastfail` and its code, which the crash report
+names with the exact place.  Until now the CRT fell back to
+`TerminateProcess(0xC0000409)`, and the log said only that the program
+ended itself.
+
+- `gatetest` checks that both say `__fastfail` is there.
+
 ## SMAP: the boot self-test no longer hides the stray accesses it looks for
 
 SMAP's report names each place in the kernel that touches a program's

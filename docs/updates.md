@@ -24,7 +24,7 @@ The Terminal does the same:
 
 ```
 C:\Documents> update
-This is NovaOS 0.1.0. Checking https://github.com/dean-plude/os/releases/latest/download/novaos-update.txt ...
+This is NovaOS 0.1.0. Checking https://github.com/dean-plude/NovaOS/releases/latest/download/novaos-update.txt ...
 NovaOS 0.1.1 is available (38.9 MB): Fixes and new drivers.
 Type 'update install' to install it.
 C:\Documents> update install
@@ -158,7 +158,7 @@ pick the input files (default `build/kernel.elf` and `build/bootx64.efi`),
 files are served from, and `--version` stamps another version.
 
 Attached to a GitHub release, these files are what the default channel,
-`https://github.com/dean-plude/os/releases/latest/download/novaos-update.txt`,
+`https://github.com/dean-plude/NovaOS/releases/latest/download/novaos-update.txt`,
 finds: GitHub redirects that address to the file of the release marked
 "Latest", and the files it names are fetched from the same place. A release
 made from a version tag carries them: `.github/workflows/release.yml` runs
@@ -191,7 +191,7 @@ earlier development build, and older than the next release (`0.1.1`). Every
 NovaOS since 0.1.0 orders it that way. To follow `main`:
 
 ```
-update channel https://github.com/dean-plude/os/releases/download/latest/novaos-update.txt
+update channel https://github.com/dean-plude/NovaOS/releases/download/latest/novaos-update.txt
 ```
 
 `update channel default` goes back to releases. A system on the default

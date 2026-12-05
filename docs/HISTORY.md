@@ -19119,6 +19119,29 @@ that thread's priority or above).  Each queue keeps the priority of its
 first thread another CPU may take as a hint, so the others look at it
 without taking its lock.  The test is unchanged.
 
+## UMIP: programs no longer see where the kernel's tables are
+
+SGDT and SIDT tell any program the kernel addresses of the processor's
+descriptor tables, which helps an attack on the kernel find its target.
+On a processor with UMIP (user-mode instruction prevention), NovaOS now
+turns it on, so SGDT, SIDT, SLDT, STR and SMSW fault in a program.
+
+- Programs still run them: copy protectors, anti-cheat code and
+  virtual-machine checks read the tables' limits, the task register and
+  CR0.  So the kernel carries each one out itself when it faults, as
+  Linux does for Wine, with the same answers as before (GDT limit 0x6F,
+  IDT limit 0xFFF, task register 0x40, no LDT, the real CR0) and fixed
+  addresses in the kernel's half of memory in place of the tables' real
+  ones.
+- Every form is handled: memory and register operands, 16-, 32- and
+  64-bit registers, SIB and RIP-relative addresses, FS and GS, in 64-bit
+  and 32-bit programs.  16-bit addressing is not.
+- The test machines now have SMEP and UMIP, so every self-test and app
+  test runs with both on.
+
+`umiptest` (core self-tests, 64- and 32-bit) runs each form and checks
+the answers, and that the addresses are hidden when UMIP is on.
+
 <!-- END generated:history -->
 
 ## Raw Input for the HID class driver's devices

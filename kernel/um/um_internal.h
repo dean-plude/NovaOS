@@ -409,6 +409,9 @@ void EvLogCrash(UmProcess *p, UINT32 status, UINT64 rip);   /* Application Error
  * Windows does: 1 if it was fixed up (run the instruction again), else 0
  * with *@code / *@nparams changed when the cause has a status of its own */
 int UmGpFault(UINT64 rip, UINT32 *code, UINT64 *nparams);
+/* um_umip.c: a #GP from SGDT, SIDT, SLDT, STR or SMSW with CR4.UMIP on,
+ * carried out by the kernel: 1 if it was (the frame moves past it), else 0 */
+int UmUmipFault(void *frame);
 
 /* um_console.c */
 UmConsole *um_console_ref(UmConsole *c);

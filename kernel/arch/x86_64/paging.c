@@ -242,6 +242,26 @@ void paging_init(void)
     write_cr4(cr4 | CR4_PGE);
     kprintf("[PAGING] CR4.PGE enabled, %lu kernel image pages global\n", (unsigned long)global);
 
+    /* SMEP: the kernel never runs code from a user page, so a jump to one
+     * faults instead of running whatever a program put there.  The APs copy
+     * CPU 0's CR4 and resume from sleep restores it, so they get it too. */
+    if (cpuid(0, 0).eax >= 7 && (cpuid(7, 0).ebx & (1u << 7))) {
+        write_cr4(read_cr4() | CR4_SMEP);
+        kprintf("[PAGING] SMEP enabled\n");
+    } else {
+        kprintf("[PAGING] SMEP not supported by this CPU\n");
+    }
+
+    /* UMIP: SGDT, SIDT, SLDT, STR and SMSW fault in user mode instead of
+     * telling programs where the kernel's GDT and IDT are; the kernel then
+     * carries them out with those addresses left out (um_umip.c) */
+    if (cpuid(0, 0).eax >= 7 && (cpuid(7, 0).ecx & (1u << 2))) {
+        write_cr4(read_cr4() | CR4_UMIP);
+        kprintf("[PAGING] UMIP enabled\n");
+    } else {
+        kprintf("[PAGING] UMIP not supported by this CPU\n");
+    }
+
     kprintf("[PAGING] Virtual memory initialized\n");
 }
 

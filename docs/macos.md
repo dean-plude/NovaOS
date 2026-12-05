@@ -28,14 +28,14 @@ UEFI firmware with it:
 ```bash
 brew install qemu
 mkdir nova && cd nova
-curl -LO https://github.com/dean-plude/os/releases/latest/download/nova.iso
-curl -LO https://github.com/dean-plude/os/releases/latest/download/nova.iso.sha256
+curl -LO https://github.com/dean-plude/NovaOS/releases/latest/download/nova.iso
+curl -LO https://github.com/dean-plude/NovaOS/releases/latest/download/nova.iso.sha256
 shasum -a 256 -c nova.iso.sha256
 ```
 
 Those URLs give the newest tagged release.  For the newest development
 build of `main`, which CI republishes after every green push, use
-`https://github.com/dean-plude/os/releases/download/latest/nova.iso` (and
+`https://github.com/dean-plude/NovaOS/releases/download/latest/nova.iso` (and
 `nova.iso.sha256`) instead.
 
 The firmware's variable store has to be writable, so copy it first.
@@ -193,7 +193,7 @@ which clang lld-link truncate
 #### Building
 
 ```bash
-git clone https://github.com/dean-plude/os && cd os
+git clone https://github.com/dean-plude/NovaOS && cd os
 Q="$(brew --prefix qemu)/share/qemu"
 cmake -S . -B build -G "Unix Makefiles" \
     -DOVMF_CODE="$Q/edk2-x86_64-code.fd" \

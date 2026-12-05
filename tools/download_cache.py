@@ -33,6 +33,8 @@ def atomic_json(path, value):
 
 
 DOWNLOAD_PAUSES = (10, 30, 60, 120)   # seconds between attempts at one download
+DOWNLOAD_STALL = 60                   # drop a transfer slower than 1 KiB/s for this many seconds
+DOWNLOAD_DEADLINE = 1500              # seconds for all attempts at one download together
 
 
 class DownloadCache:
@@ -61,14 +63,25 @@ class DownloadCache:
     def _download(self, tmp, url):
         """curl retries only transient answers; a hosted runner also gets 403/404 from
         github.com release downloads for a moment (the 7-Zip and MinGit shard failures
-        of 2026-10-12), so retry every failure with a growing pause before giving up."""
+        of 2026-10-12), so retry every failure with a growing pause before giving up.
+        A transfer that stalls is dropped and retried, and all attempts share one
+        deadline, so a host that stops sending (the SourceForge VLC stalls of
+        2026-12-04) fails the download instead of using up the job's whole hour.
+        A slow transfer is not cut off while it keeps moving, and curl's own retries
+        carry on from the bytes already received (each of our attempts starts the
+        file afresh, in case a host ignores ranges)."""
+        deadline = self.clock() + DOWNLOAD_DEADLINE
         for attempt, pause in enumerate(DOWNLOAD_PAUSES + (None,)):
+            remaining = max(30, int(deadline - self.clock()))
+            open(tmp, 'wb').close()
             try:
                 return subprocess.run(['curl', '-sSLf', '--retry', '4', '--retry-all-errors', '--connect-timeout', '30',
-                                       '--max-time', '600', '-o', tmp, '-w', '%{url_effective}', url],
-                                      check=True, capture_output=True, text=True)
-            except subprocess.CalledProcessError:
-                if pause is None:
+                                       '--speed-limit', '1024', '--speed-time', str(DOWNLOAD_STALL), '-C', '-',
+                                       '--max-time', str(remaining), '--retry-max-time', str(remaining),
+                                       '-o', tmp, '-w', '%{url_effective}', url],
+                                      check=True, capture_output=True, text=True, timeout=remaining + 30)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                if pause is None or self.clock() + pause >= deadline:
                     raise
                 self.sleep(pause)
 

@@ -24,7 +24,7 @@ The ISO also carries the catalog as it was at build time, as a fallback.
 | `C:\Windows\AppStore\badges.json` | The nightly app corpus's badges, saved by the last refresh ([below](#nightly-badges)). |
 
 The default refresh URL is
-`https://raw.githubusercontent.com/dean-plude/os/main/userland/store/catalog.json`.
+`https://raw.githubusercontent.com/dean-plude/NovaOS/main/userland/store/catalog.json`.
 
 A refresh downloads the catalog over HTTPS (following up to eight
 redirects), parses and validates the whole document, saves it to
@@ -64,7 +64,7 @@ with a different download than the catalog's, have no badge.
   branch is one commit and is replaced every night.  Do not delete that
   branch.
 - A catalog refresh then also downloads
-  `https://raw.githubusercontent.com/dean-plude/os/store-badges/store-badges.json`,
+  `https://raw.githubusercontent.com/dean-plude/NovaOS/store-badges/store-badges.json`,
   validates it and saves it as `C:\Windows\AppStore\badges.json`.  If
   that download fails the catalog is still updated and the old badges
   stay ("Catalog updated; badges kept").
@@ -76,7 +76,7 @@ with a different download than the catalog's, have no badge.
   "schema_version": 1,
   "date": "2026-10-14",
   "commit": "549c6c7",
-  "run": "https://github.com/dean-plude/os/actions/runs/1",
+  "run": "https://github.com/dean-plude/NovaOS/actions/runs/1",
   "apps": [
     { "name": "Krita", "result": "passed", "rating": "Silver" },
     { "name": "WinSCP", "result": "failed", "rating": null }

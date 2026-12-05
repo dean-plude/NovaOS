@@ -55,7 +55,7 @@
 #include "../ke/version.h"
 
 #define UPDATE_KEY             "Machine\\SOFTWARE\\NovaOS\\Update"
-#define UPDATE_DEFAULT_CHANNEL "https://github.com/dean-plude/os/releases/latest/download/novaos-update.txt"
+#define UPDATE_DEFAULT_CHANNEL "https://github.com/dean-plude/NovaOS/releases/latest/download/novaos-update.txt"
 
 typedef enum {
     UPDATE_IDLE,            /* not checked yet */

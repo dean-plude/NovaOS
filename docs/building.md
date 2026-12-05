@@ -85,7 +85,7 @@ Mesa are part of every build; there is no switch to leave them out.
 ## Building
 
 ```bash
-git clone https://github.com/dean-plude/os
+git clone https://github.com/dean-plude/NovaOS
 cd os
 cmake -S . -B build -G Ninja
 cmake --build build
@@ -326,10 +326,10 @@ scripts/create-iso.sh build/nova.iso build/bootx64.efi build/kernel.elf
 The ISO is not committed (`*.iso` is in `.gitignore`).  CI builds it on
 every run and keeps it as the `nova-iso` artifact.  Each push to `main`
 that passes CI replaces `nova.iso` on the rolling `latest` pre-release
-(<https://github.com/dean-plude/os/releases/download/latest/nova.iso>).
+(<https://github.com/dean-plude/NovaOS/releases/download/latest/nova.iso>).
 A version tag makes a release with the tested ISO, its checksums and the
 update files ([releasing.md](releasing.md)); the newest one is at
-<https://github.com/dean-plude/os/releases/latest/download/nova.iso>.
+<https://github.com/dean-plude/NovaOS/releases/latest/download/nova.iso>.
 
 The ISO boots by UEFI only (El Torito, no emulation).  Its EFI System
 Partition holds `\EFI\BOOT\BOOTX64.EFI`, `\EFI\NOVA\kernel.elf` and
@@ -371,7 +371,7 @@ cmake --build build --target run
 This runs `scripts/run-qemu.sh`, which starts:
 
 - a q35 machine with 4 CPUs (`-cpu qemu64` with RDTSCP, XSAVE, XSAVEOPT,
-  AVX and F16C) and **256 MiB** of memory;
+  AVX, F16C, SMEP and UMIP) and **256 MiB** of memory;
 - `nova.img` as the boot disk and `build/nova-data.img` as a data disk
   (an empty 256 MiB file made on the first run);
 - the standard VGA adapter, no network card, an Intel HD Audio card, and
@@ -702,8 +702,9 @@ top of `tools/selftest.py` describes each one.
 starts QEMU with `-accel kvm` when `/dev/kvm` is readable and writable,
 and with TCG otherwise.  `NOVARUN_ACCEL=tcg` or `NOVARUN_ACCEL=kvm`
 forces one.  The CPU model is `qemu64` with the same features under both
-(SSSE3 to SSE4.2, POPCNT, RDTSCP, XSAVE, XSAVEOPT, AVX and F16C), so the
-kernel's AVX state handling is tested either way.
+(SSSE3 to SSE4.2, POPCNT, RDTSCP, XSAVE, XSAVEOPT, AVX, F16C, SMEP and
+UMIP), so the kernel's AVX state handling and its memory protections are
+tested either way.
 
 In CI, `tools/ci/enable-kvm.sh` opens `/dev/kvm` to the runner and sets
 `NOVARUN_ACCEL`.  The CI workflow's test jobs fall back to TCG with a

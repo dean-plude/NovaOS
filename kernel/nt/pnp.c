@@ -70,6 +70,7 @@
  * Requests here run at PASSIVE_LEVEL in a thread that may wait: the boot
  * thread, or a program's system call (pnputil, newdev).
  */
+#include "driver_trace.h"
 #include "ntapi.h"
 #include "../io/pnp.h"
 #include "../fs/bootlog.h"
@@ -1009,7 +1010,10 @@ static UINT32 add_one(NtPdo *p, const char *service, bool function)
         return PROB_FAILED_ADD;
     }
     NT_DEVICE_OBJECT *before = nt_IoGetAttachedDevice(p->pdo);
+    NtDriverTrace trace = NtDriverTraceBegin("pnp", service, "AddDevice");
+    NtDriverTracePoint(trace, p->instance, 0);
     st = drv->ext.AddDevice(drv->obj, p->pdo);
+    NtDriverTraceEnd(trace, (UINT32)st);
     NT_DEVICE_OBJECT *top = nt_IoGetAttachedDevice(p->pdo);
     if (!NT_SUCCESS(st) || (function && top == before)) {
         kprintf("[PNP] %s: %s's AddDevice failed (0x%08x)\n", p->instance, service, (UINT32)st);
@@ -1082,7 +1086,10 @@ static UINT32 start_stack(NtPdo *p, const char *service)
     kprintf("[PNP] %s: starting %s%s\n", p->instance, service[0] ? service : "it raw",
             p->xlat ? " with its resources" : "");
     if (p->xlat) log_resources(p);
+    NtDriverTrace trace = NtDriverTraceBegin("pnp", service[0] ? service : "raw", "StartDevice");
+    NtDriverTracePoint(trace, p->instance, 0);
     st = send_pnp(p->pdo, NT_IRP_MN_START_DEVICE, p->raw, p->xlat, NULL);
+    NtDriverTraceEnd(trace, (UINT32)st);
     if (!NT_SUCCESS(st)) {
         kprintf("[PNP] %s: IRP_MN_START_DEVICE failed (0x%08x)\n", p->instance, (UINT32)st);
         send_pnp(p->pdo, NT_IRP_MN_REMOVE_DEVICE, NULL, NULL, NULL);

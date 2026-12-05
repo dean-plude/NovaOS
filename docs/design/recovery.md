@@ -237,3 +237,23 @@ added (`bootloader/src/bootmenu.c`, which lists Windows Boot Manager when
 Windows is on the PC: [installer.md](installer.md)), as Windows keeps its
 boot manager and its Advanced options apart: that menu shows first, and
 the Advanced startup menu after it when it is asked for.
+
+### Native driver boot tracing
+
+Boot from a diagnostic USB with `EFI/NOVA/desklog.on` to run the installed
+desktop and capture native driver checkpoints in `EFI/NOVA/bootlog.txt`.
+The same tracing is available on an installed boot that has enabled
+`EFI/NOVA/desktop.log`. Checkpoints cover image and signature loading,
+Plug and Play, WDDM display initialization, and NDIS miniport startup.
+
+```sh
+python3 tools/driver_trace.py bootlog.txt
+python3 tools/driver_trace.py bootlog.txt --driver nvlddmkm
+```
+
+Match an operation's `begin`, `stage`, and `end` records using its ID.
+An operation without a recorded end is a lead. The writer flushes
+asynchronously, so a hard hang may leave later checkpoints on serial only.
+Use `NtDriverTraceBegin`, `NtDriverTracePoint` and `NtDriverTraceEnd`
+from driver initialization paths and pass the actual NTSTATUS or NDIS
+status to the end call. Avoid per-frame and per-interrupt tracing by default.

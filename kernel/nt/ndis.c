@@ -38,6 +38,7 @@
  * (NdisRegisterPoll, 6.89), which a miniport then does not ask for.  One
  * adapter at a time is NovaOS's network adapter.
  */
+#include "driver_trace.h"
 #include "ntapi.h"
 #include "ndis.h"
 #include "dot11.h"
@@ -736,7 +737,9 @@ static NT_STATUS start(NdisAdapter *a, NT_IRP *irp)
     a->shared_closed = false;
     a->native_return_closed = false;
     a->ports_allocated = a->ports_active = 1;
+    NtDriverTrace trace = NtDriverTraceBegin("ndis", a->drv->service, "MiniportInitializeEx");
     NDIS_STATUS ns = ((INITIALIZE)a->drv->ch.InitializeHandlerEx)(a, a->drv->ctx, ip);
+    NtDriverTraceEnd(trace, (UINT32)ns);
     if (ns != NDIS_STATUS_SUCCESS) {
         kprintf("[NDIS] %s: MiniportInitializeEx failed (0x%08x)\n", a->drv->service, (UINT32)ns);
         drain_shared_allocations(a);
@@ -751,11 +754,14 @@ static NT_STATUS start(NdisAdapter *a, NT_IRP *irp)
     rp.Header.Revision = 1;
     rp.Header.Size = sizeof(rp);
     nt_KeClearEvent(&a->restart_done);
+    trace = NtDriverTraceBegin("ndis", a->drv->service, "MiniportRestart");
     ns = ((RESTART)a->drv->ch.RestartHandler)(a->ctx, &rp);
     if (ns == NDIS_STATUS_PENDING) {
+        NtDriverTracePoint(trace, "pending", (UINT32)ns);
         nt_KeWaitForSingleObject(&a->restart_done, 0, 0, 0, NULL);
         ns = a->restart_status;
     }
+    NtDriverTraceEnd(trace, (UINT32)ns);
     if (ns != NDIS_STATUS_SUCCESS) {
         kprintf("[NDIS] %s: MiniportRestart failed (0x%08x)\n", a->drv->service, (UINT32)ns);
         halt(a, false);

@@ -107,6 +107,7 @@
  * the host probes its outputs and modes before it can offer scanout), power
  * states, more than one source, and monitor interfaces.
  */
+#include "driver_trace.h"
 #include "ntapi.h"
 #include "dxgk.h"
 #include "../hal/display.h"
@@ -154,6 +155,7 @@ typedef struct DxgkAdapter {
     NT_DEVICE_OBJECT  *fdo, *pdo, *lower;
     void              *ctx;                /* the driver's (DxgkDdiAddDevice) */
     DXGKRNL_INTERFACE  cb;
+    UINT32             traced_unsupported;  /* one checkpoint per unavailable callback */
     NT_CM_RESOURCE_LIST *xlat;
     NT_UNICODE_STRING  device_regpath;
     NT_WCHAR           device_regbuf[260];
@@ -901,7 +903,35 @@ static NT_API void *cb_get_handle_data(const DXGKARGCB_GETHANDLEDATA *q)
     return NULL;
 }
 
-static NT_API NT_STATUS cb_unsupported(void) { return NT_STATUS_NOT_SUPPORTED; }
+static NT_STATUS unsupported_callback(DxgkAdapter *a, UINT32 bit, const char *name, UINT32 arg)
+{
+    if (a && NtDriverTraceEnabled() &&
+        !(__atomic_fetch_or(&a->traced_unsupported, bit, __ATOMIC_RELAXED) & bit)) {
+        NtDriverTrace trace = NtDriverTraceBegin("wddm", a->drv->service, name);
+        NtDriverTracePoint(trace, "request", arg);
+        NtDriverTraceEnd(trace, NT_STATUS_NOT_SUPPORTED);
+    }
+    return NT_STATUS_NOT_SUPPORTED;
+}
+
+static NT_API NT_STATUS cb_eval_acpi(void *h, unsigned int uid, void *in, unsigned int in_len,
+                                    void *out, unsigned int out_len)
+{
+    (void)in; (void)in_len; (void)out; (void)out_len;
+    return unsupported_callback(h, 1u << 0, "DxgkCbEvalAcpiMethod", uid);
+}
+
+static NT_API NT_STATUS cb_query_services(void *h, int type, NT_INTERFACE *iface)
+{
+    (void)iface;
+    return unsupported_callback(h, 1u << 1, "DxgkCbQueryServices", (UINT32)type);
+}
+
+static NT_API NT_STATUS cb_query_monitor(void *h, int version, const void **iface)
+{
+    (void)iface;
+    return unsupported_callback(h, 1u << 2, "DxgkCbQueryMonitorInterface", (UINT32)version);
+}
 
 static NT_API NT_STATUS cb_query_vidpn(D3DKMDT_HVIDPN v, int version, const DXGK_VIDPN_INTERFACE **out)
 {
@@ -958,7 +988,9 @@ static bool commit(DxgkAdapter *a, int w, int h)
     c.hFunctionalVidPn = v;
     c.AffectedVidPnSourceId = 0;
     c.MonitorConnectivityChecks = D3DKMDT_MCC_IGNORE;
+    NtDriverTrace trace = NtDriverTraceBegin("wddm", a->drv->service, "CommitVidPn");
     st = ddi->DxgkDdiCommitVidPn(a->ctx, &c);
+    NtDriverTraceEnd(trace, (UINT32)st);
     vidpn_free(v);
     if (!NT_SUCCESS_(st)) {
         kprintf("[DXGK] %s: committing %dx%d failed (0x%08x)\n", a->drv->service, w, h, (UINT32)st);
@@ -1019,7 +1051,9 @@ static void read_modes(DxgkAdapter *a)
     memset(&e, 0, sizeof(e));
     e.hConstrainingVidPn = v;
     e.EnumPivotType = D3DKMDT_EPT_NOPIVOT;
+    NtDriverTrace trace = NtDriverTraceBegin("wddm", a->drv->service, "EnumVidPnCofuncModality");
     NT_STATUS st = a->drv->ddi.DxgkDdiEnumVidPnCofuncModality(a->ctx, &e);
+    NtDriverTraceEnd(trace, (UINT32)st);
     if (!NT_SUCCESS_(st)) kprintf("[DXGK] %s: DxgkDdiEnumVidPnCofuncModality failed (0x%08x)\n", a->drv->service, (UINT32)st);
     for (int i = 0; v->src[0] && i < v->src[0]->n && a->nmodes < MAX_MODES; i++) {
         const D3DKMDT_VIDPN_SOURCE_MODE *m = &v->src[0]->s[i];
@@ -1095,12 +1129,12 @@ static void fill_interface(DxgkAdapter *a)
     cb->Size = sizeof(*cb);
     cb->Version = DXGKDDI_INTERFACE_VERSION_WIN8;
     cb->DeviceHandle = a;
-    cb->DxgkCbEvalAcpiMethod = (void *)cb_unsupported;
+    cb->DxgkCbEvalAcpiMethod = cb_eval_acpi;
     cb->DxgkCbGetDeviceInformation = cb_get_device_info;
     cb->DxgkCbIndicateChildStatus = cb_indicate_child;
     cb->DxgkCbMapMemory = cb_map_memory;
     cb->DxgkCbQueueDpc = cb_queue_dpc;
-    cb->DxgkCbQueryServices = (void *)cb_unsupported;
+    cb->DxgkCbQueryServices = cb_query_services;
     cb->DxgkCbReadDeviceSpace = cb_read_space;
     cb->DxgkCbSynchronizeExecution = cb_synchronize;
     cb->DxgkCbUnmapMemory = cb_unmap_memory;
@@ -1110,7 +1144,7 @@ static void fill_interface(DxgkAdapter *a)
     cb->DxgkCbNotifyInterrupt = cb_notify_interrupt;
     cb->DxgkCbNotifyDpc = cb_notify_dpc;
     cb->DxgkCbQueryVidPnInterface = cb_query_vidpn;
-    cb->DxgkCbQueryMonitorInterface = (void *)cb_unsupported;
+    cb->DxgkCbQueryMonitorInterface = cb_query_monitor;
     cb->DxgkCbAcquirePostDisplayOwnership = cb_post_display;
 }
 
@@ -1176,19 +1210,24 @@ static void legacy_segments(DxgkAdapter *a)
     DXGK_QUERYSEGMENTOUT3 out = {0};
     DXGKARG_QUERYADAPTERINFO q = { DXGKQAITYPE_QUERYSEGMENT3, NULL, 0, &out, sizeof(out), 0, NULL };
     const DRIVER_INITIALIZATION_DATA *ddi = &a->drv->full;
+    NtDriverTrace trace = NtDriverTraceBegin("wddm", a->drv->service, "QuerySegment3");
+    NtDriverTracePoint(trace, "query-count", 0);
     NT_STATUS st = ddi->DxgkDdiQueryAdapterInfo(a->ctx, &q);
     if (NT_SUCCESS_(st) && out.NbSegment && out.NbSegment <= MAX_SEGS) {
         DXGK_SEGMENTDESCRIPTOR3 desc[MAX_SEGS] = {0};
         unsigned int count = out.NbSegment;
         out.pSegmentDescriptor = desc;
+        NtDriverTracePoint(trace, "query-descriptors", count);
         st = ddi->DxgkDdiQueryAdapterInfo(a->ctx, &q);
         if (NT_SUCCESS_(st) && count == out.NbSegment) {
             for (unsigned int i = 0; i < count; i++)
                 kprintf("[DXGK] %s: legacy segment %u, %llu MiB (flags 0x%x)\n",
                         a->drv->service, i + 1, desc[i].Size >> 20, desc[i].Flags);
+            NtDriverTraceEnd(trace, (UINT32)st);
             return;
         }
     }
+    NtDriverTraceEnd(trace, (UINT32)(NT_SUCCESS_(st) ? NT_STATUS_INVALID_PARAMETER : st));
     kprintf("[DXGK] %s: QUERYSEGMENT3 returned status 0x%08x and %u segments\n",
             a->drv->service, (UINT32)st, out.NbSegment);
 }
@@ -1938,7 +1977,10 @@ static bool probe_display_outputs(DxgkAdapter *a, UINT32 children)
     UINT32 bytes = (children + 1) * sizeof(DXGK_CHILD_DESCRIPTOR);
     DXGK_CHILD_DESCRIPTOR *relations = kzalloc(bytes);
     if (!relations) return false;
+    NtDriverTrace trace = NtDriverTraceBegin("wddm", service, "QueryChildRelations");
+    NtDriverTracePoint(trace, "declared-children", children);
     NT_STATUS status = ddi->DxgkDdiQueryChildRelations(a->ctx, relations, bytes);
+    NtDriverTraceEnd(trace, (UINT32)status);
     if (!NT_SUCCESS_(status)) {
         kprintf("[DXGK] %s: DxgkDdiQueryChildRelations failed (0x%08x)\n", service, (UINT32)status);
         kfree(relations);
@@ -1952,7 +1994,10 @@ static bool probe_display_outputs(DxgkAdapter *a, UINT32 children)
         DXGK_CHILD_STATUS state = { .Type = StatusConnection, .ChildUid = child->ChildUid };
         bool connected = child->ChildCapabilities.HpdAwareness == HpdAwarenessAlwaysConnected;
         if (!connected && ddi->DxgkDdiQueryChildStatus) {
+            trace = NtDriverTraceBegin("wddm", service, "QueryChildStatus");
+            NtDriverTracePoint(trace, "child-uid", child->ChildUid);
             status = ddi->DxgkDdiQueryChildStatus(a->ctx, &state, 1);
+            NtDriverTraceEnd(trace, (UINT32)status);
             if (!NT_SUCCESS_(status)) {
                 kprintf("[DXGK] %s: output %u connection query failed (0x%08x)\n",
                         service, child->ChildUid, (UINT32)status);
@@ -2018,7 +2063,13 @@ static NT_STATUS adapter_start(DxgkAdapter *a, NT_CM_RESOURCE_LIST *xlat)
     unsigned int sources = 0, children = 0;
     kprintf("[DXGK] %s: entering DxgkDdiStartDevice (host DDI 0x%x, line interrupt %s)\n",
             svc, a->cb.Version, a->intr ? "connected" : "unavailable");
+    NtDriverTrace trace = NtDriverTraceBegin("wddm", svc, "DxgkDdiStartDevice");
+    NtDriverTracePoint(trace, "host-ddi-version", a->cb.Version);
+    NtDriverTracePoint(trace, "line-interrupt", a->intr != NULL);
     NT_STATUS st = ddi->DxgkDdiStartDevice(a->ctx, &si, &a->cb, &sources, &children);
+    NtDriverTracePoint(trace, "sources", sources);
+    NtDriverTracePoint(trace, "children", children);
+    NtDriverTraceEnd(trace, (UINT32)st);
     if (!NT_SUCCESS_(st)) {
         kprintf("[DXGK] %s: DxgkDdiStartDevice failed (0x%08x)\n", svc, (UINT32)st);
         intr_disconnect(a);
@@ -2032,7 +2083,11 @@ static NT_STATUS adapter_start(DxgkAdapter *a, NT_CM_RESOURCE_LIST *xlat)
     unsigned int caps_size = legacy ? __builtin_offsetof(DXGK_DRIVERCAPS, InternalGpuVirtualAddressRangeStart)
                                     : sizeof(caps);
     DXGKARG_QUERYADAPTERINFO q = { DXGKQAITYPE_DRIVERCAPS, NULL, 0, &caps, caps_size, 0, NULL };
-    if (ddi->DxgkDdiQueryAdapterInfo && NT_SUCCESS_(ddi->DxgkDdiQueryAdapterInfo(a->ctx, &q)))
+    trace = NtDriverTraceBegin("wddm", svc, "QueryAdapterInfo.DriverCaps");
+    NT_STATUS caps_status = ddi->DxgkDdiQueryAdapterInfo ?
+        ddi->DxgkDdiQueryAdapterInfo(a->ctx, &q) : NT_STATUS_NOT_SUPPORTED;
+    NtDriverTraceEnd(trace, (UINT32)caps_status);
+    if (NT_SUCCESS_(caps_status))
         kprintf("[DXGK] %s: started, %u source(s), %u output(s), WDDM %u.%u\n", svc, sources, children,
                 (UINT32)caps.WDDMVersion >> 12, (UINT32)caps.WDDMVersion >> 8 & 0xF);
     else
@@ -2195,7 +2250,9 @@ static NT_API NT_STATUS add_device(NT_DRIVER_OBJECT *obj, NT_DEVICE_OBJECT *pdo)
     nt_KeInitializeEvent(&a->lock, NT_SynchronizationEvent, 1);
     nt_KeInitializeDpc(&a->dpc, dpc_routine, a);
     kprintf("[DXGK] %s: entering DxgkDdiAddDevice\n", d->service);
+    NtDriverTrace trace = NtDriverTraceBegin("wddm", d->service, "DxgkDdiAddDevice");
     st = d->ddi.DxgkDdiAddDevice(pdo, &a->ctx);
+    NtDriverTraceEnd(trace, (UINT32)st);
     if (!NT_SUCCESS_(st)) {
         kprintf("[DXGK] %s: DxgkDdiAddDevice failed (0x%08x)\n", d->service, (UINT32)st);
         nt_IoDeleteDevice(fdo);

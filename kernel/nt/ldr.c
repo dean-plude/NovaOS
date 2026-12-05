@@ -50,6 +50,7 @@
  */
 #include "nt.h"
 #include "ci.h"
+#include "driver_trace.h"
 #include "diagnostics.h"
 #include "hidclass.h"
 #include "usbvideo.h"
@@ -59,7 +60,6 @@
 #include "../ke/irql.h"
 #include "../ke/scheduler.h"
 #include "../fs/recovery.h"
-#include "../fs/bootlog.h"
 #include "../lib/string.h"
 #include "../mm/vmm.h"
 #include "../mm/pmm.h"
@@ -362,25 +362,19 @@ typedef struct {
  * export driver), each section mapped with its protection */
 static NTSTATUS map_image(const char *path, const char *image, Mapped *m)
 {
-    bool trace = same_ci(image, "nvlddmkm.sys");
-    if (trace) {
-        kprintf("[NT] %s: resolving %s\n", image, path);
-        BootLogRequest();
-    }
+    NtDriverTrace trace = NtDriverTraceBegin("loader", image, "MapImage");
     FsLock();
     RamNode *f = RamfsResolve(NULL, path);
     bool is_file = f && !f->dir;
     if (is_file) {
-        if (trace) {
-            kprintf("[NT] %s: reading %u bytes from the driver file\n", image, f->size);
-            BootLogRequest();
-        }
+        NtDriverTracePoint(trace, "file-bytes", f->size);
         RamfsPin(f);
     }
     bool loaded = is_file && RamfsLoaded(f);
     FsUnlock();
     if (!is_file) {
         kprintf("[NT] %s: no driver file %s\n", image, path);
+        NtDriverTraceEnd(trace, STATUS_OBJECT_NAME_NOT_FOUND);
         return STATUS_OBJECT_NAME_NOT_FOUND;
     }
 
@@ -393,16 +387,10 @@ static NTSTATUS map_image(const char *path, const char *image, Mapped *m)
         st = (NTSTATUS)0xC0000185u;               /* STATUS_IO_DEVICE_ERROR */
         goto out;
     }
-    if (trace) {
-        kprintf("[NT] %s: driver file read, checking code integrity\n", image);
-        BootLogRequest();
-    }
+    NtDriverTracePoint(trace, "verify-signature", 0);
     st = CiValidateImage(image, (const UINT8 *)f->data, f->data ? f->size : 0, g_test_signing, &signer);
     if (!NT_SUCCESS(st)) goto out;
-    if (trace) {
-        kprintf("[NT] %s: code integrity passed, laying out the image\n", image);
-        BootLogRequest();
-    }
+    NtDriverTracePoint(trace, "layout-image", f->size);
     st = STATUS_INVALID_IMAGE_FORMAT;
     const UINT8 *file = (const UINT8 *)f->data;
     UINT32 fsize = f->size;
@@ -447,10 +435,7 @@ static NTSTATUS map_image(const char *path, const char *image, Mapped *m)
     if (!relocate(img, size, dir[IMAGE_DIRECTORY_ENTRY_BASERELOC].VirtualAddress, dir[IMAGE_DIRECTORY_ENTRY_BASERELOC].Size,
                   (INT64)(base - opt->ImageBase)))
         goto out;
-    if (trace) {
-        kprintf("[NT] %s: image relocated, resolving imports\n", image);
-        BootLogRequest();
-    }
+    NtDriverTracePoint(trace, "resolve-imports", base);
     if (!bind_imports(image, img, size, dir[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress, dir[IMAGE_DIRECTORY_ENTRY_IMPORT].Size)) {
         st = ST_PROCEDURE_NOT_FOUND;
         goto out;
@@ -458,30 +443,35 @@ static NTSTATUS map_image(const char *path, const char *image, Mapped *m)
     set_cookie(img, size, dir[IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG].VirtualAddress, dir[IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG].Size,
                base, opt->ImageBase);
 
-    if (trace) {
-        kprintf("[NT] %s: imports resolved, mapping %u kernel pages\n", image, pages);
-        BootLogRequest();
-    }
+    NtDriverTracePoint(trace, "map-pages", pages);
 
     /* Mapped page by page, each with its section's protection (headers
      * and gaps read-only) */
     for (UINT32 p = 0; p < pages; p++) {
+        if (trace.id && p % 512 == 0) NtDriverTracePoint(trace, "pages-mapped", p);
         UINT32 rva = p * PAGE_SIZE, ch = IMAGE_SCN_MEM_READ;
         for (UINT32 i = 0; i < nsec; i++) {
             UINT32 vs = sec[i].VirtualSize ? sec[i].VirtualSize : sec[i].SizeOfRawData;
             if (rva + PAGE_SIZE > sec[i].VirtualAddress && rva < sec[i].VirtualAddress + vs) ch |= sec[i].Characteristics;
         }
         uintptr_t pa = pmm_alloc_page();
-        if (!pa) { unmap_image(base, p); st = STATUS_INSUFFICIENT_RESOURCES; goto out; }
+        if (!pa) {
+            NtDriverTracePoint(trace, "alloc-page-failed-rollback", p);
+            unmap_image(base, p);
+            st = STATUS_INSUFFICIENT_RESOURCES;
+            goto out;
+        }
         memcpy((void *)(uintptr_t)(PHYSMAP_BASE + pa), img + rva, PAGE_SIZE);
         MapFlags mf = (ch & IMAGE_SCN_MEM_WRITE ? MAP_WRITABLE : 0) | (ch & IMAGE_SCN_MEM_EXECUTE ? 0 : MAP_NO_EXEC);
         if (!NT_SUCCESS(paging_map(base + rva, pa, PAGE_SIZE, mf))) {
+            NtDriverTracePoint(trace, "map-page-failed-rollback", p);
             pmm_free_page(pa);
             unmap_image(base, p);
             st = STATUS_INSUFFICIENT_RESOURCES;
             goto out;
         }
     }
+    NtDriverTracePoint(trace, "pages-mapped", pages);
     m->base = base;
     m->size = size;
     m->pages = pages;
@@ -493,10 +483,13 @@ static NTSTATUS map_image(const char *path, const char *image, Mapped *m)
 out:
     if (slot >= 0)
         for (int k = 0; k < nslots; k++) g_slot_used[slot + k] = false;
+    NtDriverTracePoint(trace, "free-staging-buffer", (UINT32)st);
     kfree(img);
+    NtDriverTracePoint(trace, "unpin-image-file", 0);
     FsLock();
     RamfsUnpin(f);
     FsUnlock();
+    NtDriverTraceEnd(trace, (UINT32)st);
     return st;
 }
 
@@ -562,7 +555,9 @@ static NtDriver *load_export_driver(const char *image)
     DllInitializeFn init = (DllInitializeFn)(uintptr_t)image_export(m.base, m.size, "DllInitialize", 0);
     if (init) {
         if (!loading_push(drv)) { free_driver(drv); unmap(&m); return NULL; }
+        NtDriverTrace trace = NtDriverTraceBegin("loader", image, "DllInitialize");
         st = init(&drv->reg_path);
+        NtDriverTraceEnd(trace, (UINT32)st);
         loading_pop();
     }
     kprintf("[NT] %s loaded at 0x%llx as an export driver: DllInitialize %s 0x%08x\n", image,
@@ -653,7 +648,9 @@ static NTSTATUS drv_load(const char *service)
 
     loading_push(drv);
     if (!builtin) kprintf("[NT] %s: entering DriverEntry\n", image);
+    NtDriverTrace trace = NtDriverTraceBegin("loader", service, "DriverEntry");
     st = obj->DriverInit(obj, &drv->reg_path);
+    NtDriverTraceEnd(trace, (UINT32)st);
     loading_pop();
     if (builtin) kprintf("[NT] %s (built in, service %s): DriverEntry returned 0x%08x\n", image, service, (UINT32)st);
     else kprintf("[NT] %s loaded at 0x%llx (service %s): DriverEntry returned 0x%08x\n", image,

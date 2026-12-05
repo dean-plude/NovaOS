@@ -34,7 +34,7 @@
 #define MBEDTLS_ALLOW_PRIVATE_ACCESS              /* (a certificate's signature fields) */
 #include "ci.h"
 #include "../ke/printf.h"
-#include "../fs/bootlog.h"
+#include "driver_trace.h"
 #include "../lib/string.h"
 #include "mbedtls/md.h"
 #include "mbedtls/oid.h"
@@ -437,7 +437,7 @@ static bool lists(const P7 *m, const UINT8 *sha1, const UINT8 *sha256)
 }
 
 /* The installed catalogs: the best verdict of one that lists the image */
-static Verdict catalogs(const UINT8 *f, const Pe *pe, CiResult *res, bool trace)
+static Verdict catalogs(const UINT8 *f, const Pe *pe, CiResult *res, NtDriverTrace trace)
 {
     UINT8 sha1[20], sha256[32];
     size_t n;
@@ -447,15 +447,9 @@ static Verdict catalogs(const UINT8 *f, const Pe *pe, CiResult *res, bool trace)
     UINT32 size;
     char name[64];
     for (int i = 0; best != SIG_MICROSOFT; i++) {
-        if (trace) {
-            kprintf("[CI] nvlddmkm.sys: opening installed catalog %d\n", i);
-            BootLogRequest();
-        }
+        NtDriverTracePoint(trace, "open-catalog", (UINT32)i);
         if (!CiCatalog(i, &data, &size, name, sizeof(name))) break;
-        if (trace) {
-            kprintf("[CI] nvlddmkm.sys: catalog %s read (%u bytes)\n", name, size);
-            BootLogRequest();
-        }
+        NtDriverTracePoint(trace, "catalog-bytes", size);
         P7 m;
         if (p7_parse(data, size, &m) && lists(&m, sha1, sha256)) {
             Verdict v = judge(&m);
@@ -508,19 +502,13 @@ NTSTATUS CiValidateImage(const char *image, const UINT8 *file, UINT32 size, bool
         kprintf("[NT] %s: verified as the inbox KMDF component\n", image);
         return STATUS_SUCCESS;
     }
-    bool trace = image_name_is(image, "nvlddmkm.sys");
-    if (trace) {
-        kprintf("[CI] nvlddmkm.sys: checking embedded signature\n");
-        BootLogRequest();
-    }
+    NtDriverTrace trace = NtDriverTraceBegin("ci", image, "VerifySignature");
+    NtDriverTracePoint(trace, "verify-embedded", size);
     Verdict emb = embedded(file, &pe, res), v = emb;
     if (v != SIG_MICROSOFT) {
         CiResult cat;
         memset(&cat, 0, sizeof(cat));
-        if (trace) {
-            kprintf("[CI] nvlddmkm.sys: calculating Authenticode hashes for catalog lookup\n");
-            BootLogRequest();
-        }
+        NtDriverTracePoint(trace, "hash-for-catalog-lookup", size);
         Verdict c = catalogs(file, &pe, &cat, trace);
         if (c >= SIG_TEST && c > v) { v = c; *res = cat; }
     }
@@ -529,6 +517,7 @@ NTSTATUS CiValidateImage(const char *image, const UINT8 *file, UINT32 size, bool
     if (v == SIG_MICROSOFT || (v == SIG_TEST && test_signing)) {
         kprintf("[NT] %s: signed by %s (%s)%s\n", image, res->signer[0] ? res->signer : "?", from,
                 v == SIG_TEST ? ": a test signature, allowed by test signing" : "");
+        NtDriverTraceEnd(trace, STATUS_SUCCESS);
         return STATUS_SUCCESS;
     }
     if (v == SIG_TEST)
@@ -541,5 +530,6 @@ NTSTATUS CiValidateImage(const char *image, const UINT8 *file, UINT32 size, bool
     else
         kprintf("[NT] %s: not loaded: it is not signed (no embedded signature, and no installed catalog lists its hash)\n",
                 image);
+    NtDriverTraceEnd(trace, STATUS_INVALID_IMAGE_HASH);
     return STATUS_INVALID_IMAGE_HASH;
 }

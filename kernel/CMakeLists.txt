@@ -263,6 +263,7 @@ set(KERNEL_C_SOURCES
     nt/cm.c
     nt/ke.c
     nt/ldr.c
+    nt/driver_trace.c
     nt/mm.c
     nt/ndis.c
     nt/wdi.c

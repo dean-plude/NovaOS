@@ -219,6 +219,7 @@ typedef struct DxgkAdapter {
     bool               engine_tdr;         /* SupportPerEngineTDR: DxgkDdiResetEngine */
     struct {
         UINT32             next_id;        /* the last SubmissionFenceId given */
+        UINT32             last_submit;    /* latest DMA ID published to the interrupt side */
         volatile UINT32    done;           /* the last one the driver reported (DMA_COMPLETED) */
         struct DxgkPacket *head, *tail;
         int                n;
@@ -888,6 +889,15 @@ static NT_API NT_STATUS cb_synchronize(void *h, PKSYNCHRONIZE_ROUTINE fn, void *
     return NT_STATUS_SUCCESS;
 }
 
+static void advance_dma_fence(DxgkAdapter *a, UINT32 node, UINT32 fence)
+{
+    UINT32 last = __atomic_load_n(&a->node[node].last_submit, __ATOMIC_ACQUIRE);
+    if (!last || !fence || (INT32)(last - fence) < 0) return;
+    UINT32 old = __atomic_load_n(&a->node[node].done, __ATOMIC_RELAXED);
+    while ((INT32)(fence - old) > 0 &&
+           !__atomic_compare_exchange_n(&a->node[node].done, &old, fence, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {}
+}
+
 /* The driver's interrupt routine says what its GPU did (at the interrupt's
  * IRQL: only noted here; the scheduler's thread acts on it after the DPC) */
 static NT_API void cb_notify_interrupt(void *h, const void *data)
@@ -898,7 +908,7 @@ static NT_API void cb_notify_interrupt(void *h, const void *data)
     switch (d->InterruptType) {
     case DXGK_INTERRUPT_DMA_COMPLETED:              /* (WDDM 2.0: monitored fences are looked at on each) */
         if (d->DmaCompleted.NodeOrdinal < MAX_NODES)
-            __atomic_store_n(&a->node[d->DmaCompleted.NodeOrdinal].done, d->DmaCompleted.SubmissionFenceId, __ATOMIC_RELEASE);
+            advance_dma_fence(a, d->DmaCompleted.NodeOrdinal, d->DmaCompleted.SubmissionFenceId);
         a->moved = 1;
         break;
     case DXGK_INTERRUPT_MONITORED_FENCE_SIGNALED:
@@ -907,8 +917,7 @@ static NT_API void cb_notify_interrupt(void *h, const void *data)
     case DXGK_INTERRUPT_DMA_PREEMPTED:              /* (what it finished first, then the preemption's own ID) */
         if (d->DmaPreempted.NodeOrdinal < MAX_NODES) {
             unsigned int n = d->DmaPreempted.NodeOrdinal;
-            if ((INT32)(d->DmaPreempted.LastCompletedFenceId - a->node[n].done) > 0)
-                __atomic_store_n(&a->node[n].done, d->DmaPreempted.LastCompletedFenceId, __ATOMIC_RELEASE);
+            advance_dma_fence(a, n, d->DmaPreempted.LastCompletedFenceId);
             __atomic_store_n(&a->node[n].preempted, d->DmaPreempted.PreemptionFenceId, __ATOMIC_RELEASE);
         }
         break;
@@ -1734,6 +1743,8 @@ static void out_add(DxgkPacket ***tail, DxgkPacket *p)
 static void node_retire(DxgkAdapter *a, int n, SchOut *o)
 {
     UINT32 id = __atomic_load_n(&a->node[n].done, __ATOMIC_ACQUIRE);
+    if (a->physical_dma && a->node[n].tail && (INT32)(id - a->node[n].tail->fence_id) > 0)
+        return;                            /* never reclaim physical backing on an unissued fence */
     DxgkPacket *p;
     while ((p = a->node[n].head) && (INT32)(id - p->fence_id) >= 0) {
         a->node[n].head = p->next;
@@ -1744,6 +1755,23 @@ static void node_retire(DxgkAdapter *a, int n, SchOut *o)
         a->node[n].since = sched_ticks();
         out_add(&o->dtail, p);
     }
+}
+
+static bool recover_missed_fence(DxgkAdapter *a, int n, SchOut *o)
+{
+    const DRIVER_INITIALIZATION_DATA *ddi = &a->drv->full;
+    if (!a->physical_dma || !ddi->DxgkDdiQueryCurrentFence || !a->node[n].head) return false;
+    UINT32 before = a->node[n].head->fence_id;
+    DXGKARG_QUERYCURRENTFENCE q = { .NodeOrdinal = (UINT32)n };
+    NtDriverTrace t = NtDriverTraceBegin("wddm", a->drv->service, "DxgkDdiQueryCurrentFence");
+    NT_STATUS st = ddi->DxgkDdiQueryCurrentFence(a->ctx, &q);
+    NtDriverTracePoint(t, "completed-fence", q.CurrentFence);
+    NtDriverTraceEnd(t, (UINT32)st);
+    if (NT_SUCCESS_(st) && (INT32)(q.CurrentFence - before) >= 0 &&
+        (INT32)(a->node[n].tail->fence_id - q.CurrentFence) >= 0)
+        advance_dma_fence(a, (UINT32)n, q.CurrentFence);
+    node_retire(a, n, o);
+    return !a->node[n].head || a->node[n].head->fence_id != before;
 }
 
 /* Node @n's unfinished buffers taken back from the driver: each to the
@@ -1887,6 +1915,11 @@ static void node_check(DxgkAdapter *a, int n, SchOut *o)
     DxgkCtx *c = a->node[n].head->ctx;
     if (a->node[n].preempt_id) {
         if (now - a->node[n].preempt_at >= TDR_TICKS) {
+            if (recover_missed_fence(a, n, o) && !a->node[n].n) {
+                a->node[n].preempt_id = 0;
+                return;
+            }
+            c = a->node[n].head->ctx;
             kprintf("[DXGK] %s: node %d timed out: no preemption in %d s (fence %u)\n", svc, n, TDR_TICKS / 100,
                     a->node[n].preempt_id);
             node_reset(a, n, c, "a timeout", o);
@@ -1896,6 +1929,7 @@ static void node_check(DxgkAdapter *a, int n, SchOut *o)
     UINT64 ran = now - a->node[n].since;
     bool want = (c && c->closing) || ran >= TDR_TICKS || (ran >= QUANTUM_TICKS && others_wait(a, n, c));
     if (!want) return;
+    if (ran >= TDR_TICKS && recover_missed_fence(a, n, o)) return;
     if (a->preempt == D3DKMDT_GRAPHICS_PREEMPTION_NONE || !a->drv->full.DxgkDdiPreemptCommand) {
         if (ran >= TDR_TICKS) {                     /* (no preemption: only the timeout) */
             kprintf("[DXGK] %s: node %d timed out: a buffer ran %d s (fence %u)\n", svc, n, TDR_TICKS / 100,
@@ -1908,7 +1942,9 @@ static void node_check(DxgkAdapter *a, int n, SchOut *o)
     DXGKARG_PREEMPTCOMMAND pc = { a->node[n].next_id, __atomic_load_n(&a->node[n].done, __ATOMIC_ACQUIRE), (unsigned int)n, 0 };
     a->node[n].preempt_id = pc.PreemptionFenceId;
     a->node[n].preempt_at = now;
+    UINT8 irql = nt_KfRaiseIrql(DISPATCH_LEVEL);
     NT_STATUS st = a->drv->full.DxgkDdiPreemptCommand(a->ctx, &pc);
+    nt_KeLowerIrql(irql);
     if (!NT_SUCCESS_(st)) {
         kprintf("[DXGK] %s: DxgkDdiPreemptCommand failed (0x%08x)\n", svc, (UINT32)st);
         a->node[n].preempt_at = now - TDR_TICKS;    /* (reset on the next pass) */
@@ -1981,6 +2017,7 @@ static bool sch_run(DxgkAdapter *a)
             if (p->kind == PK_DMA) {
                 if (!++a->node[c->node].next_id) a->node[c->node].next_id = 1;
                 p->fence_id = a->node[c->node].next_id;
+                __atomic_store_n(&a->node[c->node].last_submit, p->fence_id, __ATOMIC_RELEASE);
                 NT_STATUS st = submit_packet(a, c, p);
                 if (NT_SUCCESS_(st) || p->may_dma) {
                     if (!a->node[c->node].n) a->node[c->node].since = sched_ticks();

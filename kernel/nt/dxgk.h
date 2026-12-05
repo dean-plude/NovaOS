@@ -794,6 +794,8 @@ typedef struct {
     unsigned int NodeOrdinal;
 } DXGKARG_SUBMITCOMMAND;
 
+typedef struct { unsigned int CurrentFence, NodeOrdinal, EngineOrdinal; } DXGKARG_QUERYCURRENTFENCE;
+
 typedef struct {
     void              *hContext;                  /* the driver's */
     unsigned long long DmaBufferVirtualAddress;   /* (in the context's process's GPU address space) */
@@ -973,7 +975,8 @@ typedef struct {
     void *DxgkDdiSetPalette, *DxgkDdiSetPointerPosition, *DxgkDdiSetPointerShape;
     DXGK_DDI(NT_STATUS, DxgkDdiResetFromTimeout, void *adapter);
     DXGK_DDI(NT_STATUS, DxgkDdiRestartFromTimeout, void *adapter);
-    void *DxgkDdiEscape, *DxgkDdiCollectDbgInfo, *DxgkDdiQueryCurrentFence;
+    void *DxgkDdiEscape, *DxgkDdiCollectDbgInfo;
+    DXGK_DDI(NT_STATUS, DxgkDdiQueryCurrentFence, void *adapter, DXGKARG_QUERYCURRENTFENCE *);
     DXGK_DDI(NT_STATUS, DxgkDdiIsSupportedVidPn, void *adapter, DXGKARG_ISSUPPORTEDVIDPN *);
     void *DxgkDdiRecommendFunctionalVidPn;
     DXGK_DDI(NT_STATUS, DxgkDdiEnumVidPnCofuncModality, void *adapter, const DXGKARG_ENUMVIDPNCOFUNCMODALITY *);

@@ -25,7 +25,7 @@ def unpack(app, files, programs):
 
 APP = App('OpenAL Soft', '1.23.1', 'https://openal-soft.org/openal-binaries/openal-soft-1.23.1-bin.zip',
           'OpenAL', [Test('install from the App Store', 'store install OpenAL Soft', store='OpenAL Soft', timeout=600),
-                     Test('64-bit OpenAL32.dll', r'soundtest openal 440 1500',
+                     Test('64-bit OpenAL32.dll', r'soundtest.exe openal 440 1500',
                           [r'(?i)openal: C:\\Windows\\System32\\OpenAL32\.dll', r'openal: OpenAL Soft 1\.1 ALSOFT 1\.23\.1',
                            r'played in \d+ ms \(state 0x1014'], timeout=300),
                      Test('32-bit OpenAL32.dll', r'C:\Programs\x86\soundtest.exe openal 440 1500',

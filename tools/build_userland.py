@@ -639,6 +639,10 @@ for src, dst in [('inter/Inter-Regular.ttf', 'inter.ttf'), ('inter/Inter-Bold.tt
                  ('noto/NotoSansArabic-Regular.ttf', 'notosansarabic.ttf'),
                  ('noto/NotoSansDevanagari-Regular.ttf', 'notosansdevanagari.ttf')]:
     built.append((f'\\Windows\\Fonts\\{dst}', os.path.join(TP, src)))
+# the icon font that stands for Segoe MDL2 Assets and Segoe Fluent Icons (generated)
+icons = os.path.join(out, 'novaicons.ttf')
+run([sys.executable, os.path.join(os.path.dirname(HERE), 'tools', 'make_icon_font.py'), icons])
+built.append(('\\Windows\\Fonts\\novaicons.ttf', icons))
 
 # 3a0b. ICU, as Windows 10 ships it (tools/build_icu.py builds third_party/icu):
 # one icu.dll per architecture with ICU's C API under unversioned names, and

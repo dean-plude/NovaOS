@@ -4,7 +4,10 @@
  * scripts, shape them (Arabic joining, Devanagari conjuncts), order the
  * Arabic right to left, and the glyph runs must draw.  The drawing is shown
  * in a window for the screenshot.  The ellipsis trimming sign is an inline
- * object that measures and draws U+2026 in the format's font.
+ * object that measures and draws U+2026 in the format's font.  Windows' icon
+ * fonts (Segoe MDL2 Assets, Segoe Fluent Icons) are installed, and the
+ * window buttons that programs drawing their own title bar show come out of
+ * them as glyphs that draw.
  * Build: x86_64-w64-mingw32-gcc -O2 -o dwtest.exe dwtest.c -ldwrite -lgdi32 -luser32
  * Run:   dwtest [seconds to keep the window up]
  */
@@ -125,6 +128,37 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp)
     }
     if (m == WM_DESTROY) { PostQuitMessage(0); return 0; }
     return DefWindowProcW(w, m, wp, lp);
+}
+
+/* the window-button symbols, in Windows' icon font, under the text */
+static void icon_font(void)
+{
+    IDWriteFontCollection *sys = NULL;
+    IDWriteFactory_GetSystemFontCollection(g_f, &sys, FALSE);
+    UINT32 idx = 0;
+    BOOL mdl2 = FALSE, fluent = FALSE;
+    if (sys) {
+        IDWriteFontCollection_FindFamilyName(sys, L"Segoe MDL2 Assets", &idx, &mdl2);
+        IDWriteFontCollection_FindFamilyName(sys, L"Segoe Fluent Icons", &idx, &fluent);
+        IDWriteFontCollection_Release(sys);
+    }
+    CHECK("Segoe MDL2 Assets and Segoe Fluent Icons are installed", mdl2 && fluent);
+    /* minimize, maximize, restore, close */
+    static const WCHAR icons[] = L"\xE921\xE922\xE923\xE8BB";
+    IDWriteTextFormat *fmt = NULL;
+    IDWriteTextLayout *lay = NULL;
+    if (SUCCEEDED(IDWriteFactory_CreateTextFormat(g_f, L"Segoe MDL2 Assets", NULL, DWRITE_FONT_WEIGHT_NORMAL,
+                                                  DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 30.0f,
+                                                  L"en-us", &fmt)) && fmt)
+        IDWriteFactory_CreateTextLayout(g_f, icons, 4, fmt, (FLOAT)W, 40.0f, &lay);
+    int had = nruns;
+    if (lay) IDWriteTextLayout_Draw(lay, NULL, &g_renderer, 0, 75);
+    Run *r = nruns == had + 1 ? &runs[had] : NULL;
+    CHECK("the window buttons are one run in the icon font",
+          r && r->glyphs == 4 && face_has(r->face, 0xE921) && face_has(r->face, 0xE923) && face_has(r->face, 0xE8BB));
+    CHECK("and they draw", r && r->ink > 100 && r->x1 - r->x0 >= 4 * 29);
+    if (lay) IDWriteTextLayout_Release(lay);
+    if (fmt) IDWriteTextFormat_Release(fmt);
 }
 
 int main(int argc, char **argv)
@@ -248,6 +282,8 @@ int main(int argc, char **argv)
           GetCurrentObject(IDWriteBitmapRenderTarget_GetMemoryDC(bt), OBJ_BITMAP) != hb);
     if (rp) IDWriteRenderingParams_Release(rp);
     IDWriteBitmapRenderTarget_Release(bt);
+
+    icon_font();
 
     if (secs > 0) {
         WNDCLASSW wc = { 0, wndproc, 0, 0, GetModuleHandleW(NULL), 0, LoadCursor(NULL, IDC_ARROW), 0, 0, L"dwtest" };

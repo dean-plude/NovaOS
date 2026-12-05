@@ -520,6 +520,8 @@ static const WCHAR *const g_sans_aliases[] = {
     L"Segoe UI Variable", L"Segoe UI Variable Text", L"Segoe UI Variable Display", L"Segoe UI Variable Small", 0 };
 static const WCHAR *const g_mono_aliases[] = {
     L"Consolas", L"Courier New", L"Lucida Console", L"Cascadia Mono", L"Cascadia Code", 0 };
+/* Windows' icon fonts: Nova Icons (tools/make_icon_font.py) has their window buttons and arrows */
+static const WCHAR *const g_icon_aliases[] = { L"Segoe MDL2 Assets", L"Segoe Fluent Icons", 0 };
 
 static Collection *g_system, *g_system_typographic;
 static SRWLOCK g_system_lock = SRWLOCK_INIT;
@@ -573,6 +575,7 @@ static Collection *system_collection(void)
         if (c) {
             add_aliases(c, g_mono_aliases, L"DejaVu Sans Mono");
             add_aliases(c, g_sans_aliases, L"Inter");
+            if (coll_family(c, L"Nova Icons", FALSE)) add_aliases(c, g_icon_aliases, L"Nova Icons");
             c->ref = 0x40000000;          /* lives as long as the process */
             dw_log("system font collection: %u families", c->n);
         }

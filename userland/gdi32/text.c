@@ -79,11 +79,12 @@ static void  t_free(void *p)   { if (p) HeapFree(GetProcessHeap(), 0, p); }
  * Faces
  * ----------------------------------------------------------------------- */
 /* the complex-script faces have no bold file: bold is drawn twice, a pixel apart */
-enum { F_SANS, F_SANS_BOLD, F_MONO, F_MONO_BOLD, F_ARABIC, F_DEVANAGARI, F_COUNT };
+enum { F_SANS, F_SANS_BOLD, F_MONO, F_MONO_BOLD, F_ARABIC, F_DEVANAGARI, F_ICONS, F_COUNT };
 static const WCHAR *const g_face_file[F_COUNT] = {
     L"C:\\Windows\\Fonts\\inter.ttf", L"C:\\Windows\\Fonts\\interbd.ttf",
     L"C:\\Windows\\Fonts\\dejavumono.ttf", L"C:\\Windows\\Fonts\\dejavumonobd.ttf",
     L"C:\\Windows\\Fonts\\notosansarabic.ttf", L"C:\\Windows\\Fonts\\notosansdevanagari.ttf",
+    L"C:\\Windows\\Fonts\\novaicons.ttf",
 };
 static int is_bold_face(int fi) { return fi == F_SANS_BOLD || fi == F_MONO_BOLD; }
 
@@ -150,6 +151,9 @@ static int face_index(const GObj *o)
                                         "Utsaah", 0 };
     for (int i = 0; arabic[i]; i++) if (wieq(o->face, arabic[i])) return F_ARABIC;
     for (int i = 0; deva[i]; i++) if (wieq(o->face, deva[i])) return F_DEVANAGARI;
+    /* Windows' icon fonts, whose window-button and arrow symbols tools/make_icon_font.py draws */
+    static const char *const icons[] = { "Segoe MDL2 Assets", "Segoe Fluent Icons", "Nova Icons", 0 };
+    for (int i = 0; icons[i]; i++) if (wieq(o->face, icons[i])) return F_ICONS;
     int is_mono = 0;
     for (int i = 0; mono[i]; i++) if (wieq(o->face, mono[i])) is_mono = 1;
     if (!is_mono && wcontains(o->face, "mono")) is_mono = 1;
@@ -928,7 +932,7 @@ typedef int (CALLBACK *FONTENUMPROCA_)(const LOGFONTA *, const TEXTMETRICA *, DW
 static const char *const g_families[] = {
     "Segoe UI", "MS Shell Dlg", "MS Shell Dlg 2", "Tahoma", "Arial", "Microsoft Sans Serif", "Verdana", "Calibri",
     "Times New Roman", "Inter", "Consolas", "Courier New", "Lucida Console", "DejaVu Sans Mono",
-    "Noto Sans Arabic", "Noto Sans Devanagari", 0 };
+    "Noto Sans Arabic", "Noto Sans Devanagari", "Segoe MDL2 Assets", "Segoe Fluent Icons", 0 };
 
 static int enum_fonts(HDC h, const WCHAR *want, FONTENUMPROCW_ fn, LPARAM lp)
 {

@@ -1207,8 +1207,9 @@ void SyscallInitCpu(void)
      * int 0x2E, so it ends the program (never a jump to address 0) */
     wrmsr(MSR_CSTAR, (UINT64)(uintptr_t)KiSystemCall32);
 
-    /* SFMASK = clear IF (bit 9) and DF (bit 10) on syscall entry */
-    wrmsr(MSR_SFMASK, 0x300);
+    /* Clear IF, DF and AC on syscall entry. A program must not carry a
+     * user-copy window into kernel code. */
+    wrmsr(MSR_SFMASK, 0x40300);
 
     /* Enable SCE in EFER */
     UINT64 efer = rdmsr(MSR_EFER);

@@ -22,6 +22,10 @@
 /* Current kernel PML4 (virtual address, via physmap) */
 static pte_t *kernel_pml4;
 
+/* Set after CR4.SMAP is enabled; assembly uses this to guard STAC/CLAC on
+ * processors that do not implement the feature. */
+UINT8 g_smap_on;
+
 /* -----------------------------------------------------------------------
  * Internal helpers
  * ----------------------------------------------------------------------- */
@@ -250,6 +254,17 @@ void paging_init(void)
         kprintf("[PAGING] SMEP enabled\n");
     } else {
         kprintf("[PAGING] SMEP not supported by this CPU\n");
+    }
+
+    /* User memory is allowed only inside the user-copy helpers.  Until the
+     * remaining direct kernel accesses are migrated, page-fault handling
+     * diagnoses and retries those accesses; user-copy code uses STAC/CLAC. */
+    if (cpuid(0, 0).eax >= 7 && (cpuid(7, 0).ebx & (1u << 20))) {
+        g_smap_on = 1;
+        write_cr4(read_cr4() | CR4_SMAP);
+        kprintf("[PAGING] SMAP enabled (stray accesses reported)\n");
+    } else {
+        kprintf("[PAGING] SMAP not supported by this CPU\n");
     }
 
     kprintf("[PAGING] Virtual memory initialized\n");

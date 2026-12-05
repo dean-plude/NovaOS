@@ -15,6 +15,7 @@
  * ERROR_NO_SUCH_DEVINST, as on Windows.
  */
 #include <windows.h>
+#include <winternl.h>
 #include <string.h>
 #include "../include/novapnp.h"
 
@@ -128,6 +129,18 @@ static BOOL selected_node(DWORD id, LPCWSTR instance, NovaPnpNode *n)
     WCHAR name[128];
     wide(n->instance, name, 128);
     return !lstrcmpiW(name, instance);
+}
+
+NEWDEV DWORD WINAPI NovaUninstallDriverOnDeviceW(LPCWSTR instance)
+{
+    if (!instance || !*instance) return ERROR_INVALID_PARAMETER;
+    NovaPnpNode n;
+    for (DWORD id = NOVA_PNP_ROOT + 1, count = nova_pnp_count(); id <= count; id++)
+        if (selected_node(id, instance, &n)) {
+            NTSTATUS status = nova_pnp_unbind_driver(id);
+            return status < 0 ? RtlNtStatusToDosError(status) : ERROR_SUCCESS;
+        }
+    return ERROR_NO_SUCH_DEVINST_;
 }
 
 NEWDEV DWORD WINAPI NovaInstallDriverOnDeviceW(LPCWSTR inf, LPCWSTR instance, PDWORD problem)

@@ -18,7 +18,7 @@
  * dialog shows for the selected device (General, Driver, Details,
  * Resources).  Action > Scan for hardware changes (F5) and a device
  * arriving or leaving (WM_DEVICECHANGE) list them again. Action >
- * Install driver from INF uses newdev to install on the selected device.
+ * The Action menu can install a driver or remove its binding from a device.
  *
  * "devmgmt --check" (the devices suite's "devmgr" boot) also checks the
  * two APIs against each other: every present device setupapi lists is
@@ -64,6 +64,7 @@ __declspec(dllimport) CONFIGRET WINAPI CM_Get_Res_Des_Data(RES_DES rd, PVOID buf
 __declspec(dllimport) CONFIGRET WINAPI CM_Free_Res_Des_Handle(RES_DES rd);
 __declspec(dllimport) CONFIGRET WINAPI CM_Free_Log_Conf_Handle(LOG_CONF lc);
 __declspec(dllimport) DWORD WINAPI NovaInstallDriverOnDeviceW(LPCWSTR inf, LPCWSTR instance, PDWORD problem);
+__declspec(dllimport) DWORD WINAPI NovaUninstallDriverOnDeviceW(LPCWSTR instance);
 __declspec(dllimport) LPWSTR *WINAPI CommandLineToArgvW(LPCWSTR command, int *count);
 
 #define DIGCF_PRESENT       0x02
@@ -104,6 +105,7 @@ static const DEVPROPKEY k_drv_date = { DRV_FMTID, 2 }, k_drv_version = { DRV_FMT
 #define IDM_BY_CONN    203
 #define IDM_HIDDEN     204
 #define IDM_INSTALL    205
+#define IDM_UNINSTALL  206
 #define TIMER_RESCAN   1
 #define TIMER_CHECK    2
 #define TIMER_INSTALL  3
@@ -117,6 +119,7 @@ typedef struct {
     DWORD   dn;
     int     cls;                    /* index in g_cls */
     BOOL    present;
+    BOOL    has_driver_inf;
     WCHAR   name[128];
     WCHAR   id[200];
     HTREEITEM item;
@@ -131,6 +134,7 @@ typedef struct {
 static HWND g_wnd, g_tree, g_list;
 static HMENU g_view, g_action;
 static HANDLE g_installer;
+static BOOL g_uninstalling;
 static Dev g_dev[MAX_DEVS];
 static int g_ndev;
 static Cls g_cls[MAX_CLASSES];
@@ -228,6 +232,10 @@ static void enumerate(void)
             lstrcpynW(v->name, v->id, 128);
         ULONG st, pr;
         v->present = CM_Get_DevNode_Status(&st, &pr, d.DevInst, 0) == CR_SUCCESS;
+        WCHAR inf[MAX_PATH] = L"";
+        ULONG type;
+        v->has_driver_inf = SetupDiGetDevicePropertyW(set, &d, &k_drv_inf, &type,
+                                                      (PBYTE)inf, sizeof(inf), NULL, 0) && inf[0];
         v->cls = class_of(&d.ClassGuid);
         g_ndev++;
     }
@@ -441,6 +449,9 @@ static void show_selection(void)
     BOOL device = item > 0 && item <= g_ndev;
     EnableMenuItem(g_action, IDM_INSTALL, MF_BYCOMMAND |
                    (device && g_dev[item - 1].present && !g_installer ? MF_ENABLED : MF_GRAYED));
+    EnableMenuItem(g_action, IDM_UNINSTALL, MF_BYCOMMAND |
+                   (device && g_dev[item - 1].present && g_dev[item - 1].has_driver_inf && !g_installer ?
+                    MF_ENABLED : MF_GRAYED));
     SendMessageW(g_list, WM_SETREDRAW, FALSE, 0);
     SendMessageW(g_list, LVM_DELETEALLITEMS, 0, 0);
     g_row = 0;
@@ -509,6 +520,48 @@ static void install_result(HWND h, DWORD error)
     MessageBoxW(h, message, L"Install driver", MB_OK | MB_ICONWARNING);
 }
 
+static void driver_result(HWND h, DWORD error, BOOL uninstall)
+{
+    if (!uninstall) {
+        install_result(h, error);
+    } else if (!error) {
+        MessageBoxW(h, L"Restart NovaOS to finish uninstalling the driver from this device.",
+                    L"Uninstall driver", MB_OK | MB_ICONINFORMATION);
+    } else {
+        WCHAR message[256];
+        _snwprintf(message, 256, L"The driver could not be uninstalled (error 0x%08lX).", (unsigned long)error);
+        MessageBoxW(h, message, L"Uninstall driver", MB_OK | MB_ICONWARNING);
+    }
+}
+
+static void launch_driver_operation(HWND h, LPCWSTR args, BOOL uninstall)
+{
+    WCHAR exe[MAX_PATH];
+    DWORD len = GetModuleFileNameW(NULL, exe, MAX_PATH);
+    if (!len || len >= MAX_PATH) {
+        driver_result(h, len ? ERROR_INSUFFICIENT_BUFFER : GetLastError(), uninstall);
+        return;
+    }
+    SHELLEXECUTEINFOW run = {
+        .cbSize = sizeof(run), .fMask = SEE_MASK_NOCLOSEPROCESS, .hwnd = h, .lpVerb = L"runas",
+        .lpFile = exe, .lpParameters = args, .nShow = SW_HIDE,
+    };
+    if (!ShellExecuteExW(&run)) {
+        DWORD error = GetLastError();
+        if (error != ERROR_CANCELLED) driver_result(h, error ? error : ERROR_ACCESS_DENIED, uninstall);
+        return;
+    }
+    if (!run.hProcess) {
+        driver_result(h, ERROR_INVALID_HANDLE, uninstall);
+        return;
+    }
+    g_installer = run.hProcess;
+    g_uninstalling = uninstall;
+    EnableMenuItem(g_action, IDM_INSTALL, MF_BYCOMMAND | MF_GRAYED);
+    EnableMenuItem(g_action, IDM_UNINSTALL, MF_BYCOMMAND | MF_GRAYED);
+    SetTimer(h, TIMER_INSTALL, 150, NULL);
+}
+
 static void choose_driver(HWND h)
 {
     LPARAM item = selected_item();
@@ -526,29 +579,22 @@ static void choose_driver(HWND h)
         install_result(h, ERROR_INVALID_NAME);
         return;
     }
-    WCHAR exe[MAX_PATH], args[MAX_PATH + 240];
-    len = GetModuleFileNameW(NULL, exe, MAX_PATH);
-    if (!len || len >= MAX_PATH) {
-        install_result(h, len ? ERROR_INSUFFICIENT_BUFFER : GetLastError());
-        return;
-    }
+    WCHAR args[MAX_PATH + 240];
     _snwprintf(args, MAX_PATH + 240, L"--install-driver \"%ls\" \"%ls\"", instance, inf);
-    SHELLEXECUTEINFOW run = {
-        .cbSize = sizeof(run), .fMask = SEE_MASK_NOCLOSEPROCESS, .hwnd = h, .lpVerb = L"runas",
-        .lpFile = exe, .lpParameters = args, .nShow = SW_HIDE,
-    };
-    if (!ShellExecuteExW(&run)) {
-        DWORD error = GetLastError();
-        if (error != ERROR_CANCELLED) install_result(h, error ? error : ERROR_ACCESS_DENIED);
-        return;
-    }
-    if (!run.hProcess) {
-        install_result(h, ERROR_INVALID_HANDLE);
-        return;
-    }
-    g_installer = run.hProcess;
-    EnableMenuItem(g_action, IDM_INSTALL, MF_BYCOMMAND | MF_GRAYED);
-    SetTimer(h, TIMER_INSTALL, 150, NULL);
+    launch_driver_operation(h, args, FALSE);
+}
+
+static void uninstall_selected_driver(HWND h)
+{
+    LPARAM item = selected_item();
+    if (g_installer || item <= 0 || item > g_ndev) return;
+    const Dev *dev = &g_dev[item - 1];
+    if (!dev->present || !dev->has_driver_inf || wcschr(dev->id, L'"')) return;
+    WCHAR args[240], message[300];
+    _snwprintf(args, 240, L"--uninstall-driver \"%ls\"", dev->id);
+    _snwprintf(message, 300, L"Uninstall the driver for %ls? The change takes effect after a restart.", dev->name);
+    if (MessageBoxW(h, message, L"Uninstall driver", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES)
+        launch_driver_operation(h, args, TRUE);
 }
 
 static void poll_install(HWND h)
@@ -560,17 +606,18 @@ static void poll_install(HWND h)
     CloseHandle(g_installer);
     g_installer = NULL;
     refresh();
-    say("devmgmt: driver install result 0x%08lx\n", (unsigned long)error);
-    install_result(h, error);
+    say("devmgmt: driver %s result 0x%08lx\n", g_uninstalling ? "uninstall" : "install", (unsigned long)error);
+    driver_result(h, error, g_uninstalling);
 }
 
-static int install_driver(void)
+static int change_driver(BOOL uninstall)
 {
     int count;
     LPWSTR *args = CommandLineToArgvW(GetCommandLineW(), &count);
     if (!args) return ERROR_INVALID_PARAMETER;
     DWORD error = ERROR_INVALID_PARAMETER, problem = 0;
-    if (count == 4) error = NovaInstallDriverOnDeviceW(args[3], args[2], &problem);
+    if (uninstall && count == 3) error = NovaUninstallDriverOnDeviceW(args[2]);
+    if (!uninstall && count == 4) error = NovaInstallDriverOnDeviceW(args[3], args[2], &problem);
     LocalFree(args);
     return error ? (int)error : problem ? (int)(INSTALL_PNP_PROBLEM | problem) : 0;
 }
@@ -672,6 +719,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         case IDM_EXIT: DestroyWindow(h); break;
         case IDM_SCAN: refresh(); break;
         case IDM_INSTALL: choose_driver(h); break;
+        case IDM_UNINSTALL: uninstall_selected_driver(h); break;
         case IDM_BY_TYPE: set_view(FALSE); break;
         case IDM_BY_CONN: set_view(TRUE); break;
         case IDM_HIDDEN:
@@ -712,6 +760,7 @@ static HMENU make_menu(void)
     AppendMenuW(file, MF_STRING, IDM_EXIT, L"E&xit");
     AppendMenuW(g_action, MF_STRING, IDM_SCAN, L"&Scan for hardware changes\tF5");
     AppendMenuW(g_action, MF_STRING | MF_GRAYED, IDM_INSTALL, L"&Install driver from INF...");
+    AppendMenuW(g_action, MF_STRING | MF_GRAYED, IDM_UNINSTALL, L"&Uninstall driver...");
     AppendMenuW(g_view, MF_STRING | MF_CHECKED, IDM_BY_TYPE, L"Devices by &type");
     AppendMenuW(g_view, MF_STRING, IDM_BY_CONN, L"Devices by &connection");
     AppendMenuW(g_view, MF_SEPARATOR, 0, NULL);
@@ -724,7 +773,8 @@ static HMENU make_menu(void)
 
 int main(int argc, char **argv)
 {
-    if (argc > 1 && !strcmp(argv[1], "--install-driver")) return install_driver();
+    if (argc > 1 && !strcmp(argv[1], "--install-driver")) return change_driver(FALSE);
+    if (argc > 1 && !strcmp(argv[1], "--uninstall-driver")) return change_driver(TRUE);
     HINSTANCE inst = GetModuleHandleW(NULL);
     for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--check")) g_check = TRUE;
     INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_TREEVIEW_CLASSES | ICC_LISTVIEW_CLASSES };

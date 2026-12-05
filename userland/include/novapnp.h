@@ -213,6 +213,14 @@ static inline NTSTATUS nova_pnp_root_remove(DWORD id)
     return (NTSTATUS)NtNovaGuiCtl(0, NOVA_CTL_PNP, 8 | (ULONG_PTR)id << 8, NULL);
 }
 
+/* Remove the installed driver binding for the next boot. */
+static inline NTSTATUS nova_pnp_unbind_driver(DWORD id)
+{
+    NTSTATUS st = (NTSTATUS)NtNovaGuiCtl(0, NOVA_CTL_PNP, 12 | (ULONG_PTR)id << 8, NULL);
+    if (st == 1) return 0;
+    return st ? st : (NTSTATUS)0xC00000BB;              /* STATUS_NOT_SUPPORTED */
+}
+
 /* A resource a node's device decodes (kernel/io/pnp.h's PnpResource):
  * its memory and I/O ranges and its interrupt (a PCI function's) */
 #define NOVA_PNP_RES_MEMORY    1

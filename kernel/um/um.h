@@ -278,6 +278,8 @@ void   EvLogBoot(void);                      /* Kernel-General 12, once the regi
 int  um_registry_get_value(const char *path, const char *name, UINT32 *type, void *out, int cap);
 void um_registry_set_value(const char *path, const char *name, UINT32 type, const void *data, UINT32 len);
 bool um_registry_delete_value(const char *path, const char *name);
+/* Delete a binding and its companion values under one registry lock. */
+bool um_registry_delete_values(const char *path, const char *const *names, size_t count);
 bool um_registry_delete_tree(const char *path);    /* a key and everything below it */
 bool um_registry_create_key(const char *path);
 /* Back to the defaults except the keys in @keep (Reset this PC, at boot: fs/reset.c) */

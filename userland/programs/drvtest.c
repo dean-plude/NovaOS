@@ -19,6 +19,7 @@
 #include <string.h>
 #include <wchar.h>
 #include <windows.h>
+#include "../include/novapnp.h"
 
 __declspec(dllimport) BOOL WINAPI SetupCopyOEMInfW(PCWSTR src, PCWSTR media_loc, DWORD media_type, DWORD style,
                                                    PWSTR dest, DWORD size, PDWORD need, PWSTR *component);
@@ -31,6 +32,8 @@ __declspec(dllimport) BOOL WINAPI SetupGetInfDriverStoreLocationW(PCWSTR file, P
                                                                   PWSTR out, DWORD size, PDWORD need);
 __declspec(dllimport) BOOL WINAPI DiInstallDriverW(HWND parent, LPCWSTR inf, DWORD flags, PBOOL reboot);
 __declspec(dllimport) BOOL WINAPI DiUninstallDriverW(HWND parent, LPCWSTR inf, DWORD flags, PBOOL reboot);
+__declspec(dllimport) BOOL WINAPI NovaInstallDeviceDriverW(LPCWSTR inf, LPCWSTR instance, LPCWSTR hwid);
+__declspec(dllimport) DWORD WINAPI NovaUninstallDriverOnDeviceW(LPCWSTR instance);
 __declspec(dllimport) BOOL WINAPI UpdateDriverForPlugAndPlayDevicesW(HWND parent, LPCWSTR hwid, LPCWSTR inf,
                                                                      DWORD flags, PBOOL reboot);
 
@@ -46,6 +49,32 @@ static int pass, fail;
 
 static bool exists(const WCHAR *p) { return GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES; }
 
+static void test_unbind_driver(const WCHAR *oem)
+{
+    const WCHAR instance[] = L"ROOT\\NOVADRV\\0000";
+    const NovaPnpNode fixture = {
+        .instance = "ROOT\\NOVADRV\\0000", .hwids = "ROOT\\NOVADRV\0",
+        .cls = "System", .desc = "NovaOS driver removal test",
+    };
+    DWORD node = nova_pnp_root_add(&fixture);
+    CHECK("register a device for driver removal", node > NOVA_PNP_ROOT && node != (DWORD)-1);
+    if (node <= NOVA_PNP_ROOT || node == (DWORD)-1) return;
+
+    WCHAR path[MAX_PATH];
+    swprintf(path, MAX_PATH, L"C:\\Windows\\INF\\%ls", oem);
+    BOOL installed = NovaInstallDeviceDriverW(path, instance, L"ROOT\\NOVADRV");
+    CHECK("install a per-device binding", installed);
+    if (installed) {
+        CHECK("uninstall the selected device's driver", NovaUninstallDriverOnDeviceW(instance) == ERROR_SUCCESS);
+        CHECK("driver cannot be started after unbinding", nova_pnp_start(node) == 28);
+        NovaPnpNode current;
+        CHECK("uninstall keeps the device present", nova_pnp_node(node, &current) && (current.flags & NOVA_PNP_PRESENT));
+        CHECK("uninstall keeps the shared package", exists(path));
+        CHECK("uninstall again reports no installed driver", NovaUninstallDriverOnDeviceW(instance) != ERROR_SUCCESS);
+    }
+    CHECK("remove the test device", nova_pnp_root_remove(node) == 0);
+    RegDeleteTreeW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Enum\\ROOT\\NOVADRV\\0000");
+}
 static int published_count(void)
 {
     WIN32_FIND_DATAW fd;
@@ -175,6 +204,7 @@ static void test_exe(void)
           GetLastError() == ERROR_FILE_NOT_FOUND);
     CHECK("... and nothing is published", published_count() == now);
 
+    if (oem[0]) test_unbind_driver(oem);
     CHECK("DiUninstallDriver removes it", DiUninstallDriverW(NULL, PKG, 0, NULL));
     WCHAR p[MAX_PATH];
     swprintf(p, MAX_PATH, L"C:\\Windows\\INF\\%ls", oem);

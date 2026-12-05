@@ -226,7 +226,8 @@ static UINT64 sys_unload_driver(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
  *      @ptr a node (its instance ROOT\<class>\NNNN, hardware and compatible
  *      IDs, description); its node ID, 0, or -1 without the privilege
  *   8  remove root-enumerated device @id (DIF_REMOVE): the NTSTATUS
- * 4, 5, 7 and 8 need SeLoadDriverPrivilege (an administrator), as on Windows. */
+ *  12  remove the driver binding from node @id for the next boot
+ * 4, 5, 7, 8 and 12 need SeLoadDriverPrivilege. */
 UINT64 UmPnpDriverCtl(UINT32 op, UINT32 id, UINT64 ptr)
 {
     if (op == 3) {
@@ -252,6 +253,11 @@ UINT64 UmPnpDriverCtl(UINT32 op, UINT32 id, UINT64 ptr)
         return r;
     }
     if (op == 8) return (UINT32)NtPnpRootRemove(id);
+    if (op == 12) {
+        NTSTATUS st = NtPnpUnbindDriver(id);
+        if (!NT_SUCCESS(st)) return (UINT32)st;
+        return 1;                                      /* distinguish an older kernel's default reply */
+    }
     return 0;
 }
 

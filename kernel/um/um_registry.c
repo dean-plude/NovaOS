@@ -478,31 +478,40 @@ void um_registry_set_value(const char *path, const char *name, UINT32 type, cons
     um_unlock_excl(&g_reg);
 }
 
-/* Delete one value (nt/zw.c): true when it was there. */
-bool um_registry_delete_value(const char *path, const char *name)
+/* Delete matching values from a key, publishing one change notification. */
+bool um_registry_delete_values(const char *path, const char *const *names, size_t count)
 {
     UINT16 w[256], nm[128];
-    UINT32 n = 0, m = 0;
+    UINT32 n = 0;
     for (; path[n] && n < 255; n++) w[n] = (UINT8)path[n];
-    for (; name[m] && m < 127; m++) nm[m] = (UINT8)name[m];
     bool done = false;
     um_lock_excl(&g_reg);
     RegKey *k = NULL;
     if (walk(g_root, w, n, false, false, &k, NULL) == ST_SUCCESS && k) {
         um_lock(key_lock(k));
-        for (RegValue **pp = &k->values; *pp; pp = &(*pp)->next)
-            if (name_eq((*pp)->name, (*pp)->nlen, nm, m)) {
-                RegValue *v = *pp;
-                *pp = v->next;
-                free_value(v);
-                done = true;
-                touch(k);
-                break;
-            }
+        for (size_t i = 0; i < count; i++) {
+            const char *name = names[i];
+            UINT32 m = 0;
+            for (; m < 127 && name[m]; m++) nm[m] = (UINT8)name[m];
+            for (RegValue **pp = &k->values; *pp; pp = &(*pp)->next)
+                if (name_eq((*pp)->name, (*pp)->nlen, nm, m)) {
+                    RegValue *v = *pp;
+                    *pp = v->next;
+                    free_value(v);
+                    done = true;
+                    break;
+                }
+        }
+        if (done) touch(k);
         um_unlock(key_lock(k));
     }
     um_unlock_excl(&g_reg);
     return done;
+}
+
+bool um_registry_delete_value(const char *path, const char *name)
+{
+    return um_registry_delete_values(path, &name, 1);
 }
 
 /* Delete a key and everything below it (the account store, um_accounts.c):

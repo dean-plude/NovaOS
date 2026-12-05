@@ -1274,6 +1274,31 @@ NTSTATUS NtPnpStop(UINT32 node)
     return STATUS_SUCCESS;
 }
 
+/* Remove the installed binding for the next boot. Keep a live stack in
+ * place so the current display and input devices can finish the session. */
+NTSTATUS NtPnpUnbindDriver(UINT32 node)
+{
+    PnpNode n;
+    char key[200], driver[80], software[160], inf[80];
+    static const char *const values[] = { "Service", "Driver", "UpperFilters", "LowerFilters" };
+    pnp_init();
+    pnp_lock();
+    NTSTATUS st = NT_STATUS_OBJECT_NAME_NOT_FOUND;
+    if (node > PNP_ROOT && PnpGet(node, &n) && (n.flags & PNP_PRESENT)) {
+        ksnprintf(key, sizeof(key), ENUM_KEY "\\%s", n.instance);
+        if (um_registry_get_sz(key, "Driver", driver, sizeof(driver)) && driver[0]) {
+            ksnprintf(software, sizeof(software), "Machine\\SYSTEM\\CurrentControlSet\\Control\\Class\\%s", driver);
+            if (um_registry_get_sz(software, "InfPath", inf, sizeof(inf)) && inf[0] &&
+                um_registry_delete_values(key, values, sizeof(values) / sizeof(*values))) {
+                kprintf("[PNP] %s: driver binding (%s) removed for the next boot\n", n.instance, inf);
+                st = STATUS_SUCCESS;
+            }
+        }
+    }
+    pnp_unlock();
+    return st;
+}
+
 /* ---- USB arrivals and removals (on the PnP thread, after NtPnpBoot) ---- */
 
 enum { WORK_USB_ARRIVED, WORK_SURPRISE };

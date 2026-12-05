@@ -2816,7 +2816,12 @@ UINT32 DxgkRenderUmdName(UINT64 luid, bool wow, UINT32 version, UINT16 name[260]
 
     UINT16 list[6 * 260 + 1];
     UINT32 type;
-    int bytes = um_registry_get_value(key, wow ? "UserModeDriverNameWoW" : "UserModeDriverName",
+    /* NtPnpDriverKeyPath returns an NT object name. The registry helper
+     * starts at the registry root, where its first component is Machine. */
+    static const char prefix[] = "\\Registry\\";
+    if (strncmp(key, prefix, sizeof(prefix) - 1)) return NT_STATUS_NOT_SUPPORTED;
+    int bytes = um_registry_get_value(key + sizeof(prefix) - 1,
+                                      wow ? "UserModeDriverNameWoW" : "UserModeDriverName",
                                       &type, list, sizeof(list));
     if (bytes < (int)sizeof(UINT16) || bytes > (int)sizeof(list) || bytes % sizeof(UINT16) ||
         (type != 7 /* REG_MULTI_SZ */ && (type != 1 /* REG_SZ */ || version != 0)))

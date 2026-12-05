@@ -19131,6 +19131,28 @@ NovaOS answered as if the user had pressed Cancel.
 `oledlgtest` (core self-tests, 64- and 32-bit) checks it over a data
 object of its own and over the clipboard's.
 
+## SMAP: the kernel's first step to keeping out of programs' memory
+
+On a processor with SMAP (supervisor-mode access prevention), NovaOS now
+turns it on: the kernel can reach a program's memory only inside the
+routines that copy to and from it, which allow it with STAC and CLAC.
+A bug that makes the kernel follow a program's pointer anywhere else
+then faults instead of reading or writing what the program chose.
+
+- The interrupt and system-call entries clear RFLAGS.AC, so a program
+  that sets the flag cannot switch the protection off for the kernel.
+- Not every place in the kernel uses the copy routines yet.  For now a
+  stray access is reported in the serial log, once for each place and
+  with the calls that led there, and then let through.  Once those places
+  are moved over, a stray access will stop the kernel like any other
+  fault.
+- The test machines now have SMAP too.  The self-test and app test
+  runners print each report at the end of the job, so the places still to
+  move show in every CI run.
+
+The `smap` core self-test checks that the kernel turned SMEP and SMAP
+on.
+
 ## SMEP: the kernel never runs code from a program's memory
 
 On a processor with SMEP (supervisor-mode execution prevention), NovaOS
@@ -19162,6 +19184,22 @@ turns it on, so SGDT, SIDT, SLDT, STR and SMSW fault in a program.
 
 `umiptest` (core self-tests, 64- and 32-bit) runs each form and checks
 the answers, and that the addresses are hidden when UMIP is on.
+
+## OpenTTD after ASLR: display modes listed into an unset DEVMODE
+
+OpenTTD lists its screen resolutions with `EnumDisplaySettings` into a
+`DEVMODE` whose `dmSize` and `dmDriverExtra` it never sets, as it can on
+Windows.  NovaOS cleared as many bytes as those two fields added up to.
+They used to hold zeros left on the stack; since ASLR moved programs and
+their memory above 4 GiB, they hold the top halves of pointers, the
+clearing ran far past the structure, and OpenTTD stopped at startup with
+its stack check failing (0xC0000409).
+
+- `EnumDisplaySettings` (W and A) now fills the caller's `dmSize` only
+  when it is a `DEVMODE`'s size, through `dmDisplayFrequency` otherwise,
+  and writes no driver data after it (`dmDriverExtra` comes back 0).
+- The `disptest` self-test lists the current mode into a `DEVMODE` filled
+  with garbage and checks nothing past it changed.
 
 <!-- END generated:history -->
 

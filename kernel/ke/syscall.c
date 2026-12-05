@@ -1207,8 +1207,10 @@ void SyscallInitCpu(void)
      * int 0x2E, so it ends the program (never a jump to address 0) */
     wrmsr(MSR_CSTAR, (UINT64)(uintptr_t)KiSystemCall32);
 
-    /* SFMASK = clear IF (bit 9) and DF (bit 10) on syscall entry */
-    wrmsr(MSR_SFMASK, 0x300);
+    /* SFMASK = clear IF (bit 9), DF (bit 10) and AC (bit 18) on syscall
+     * entry: with SMAP on, a program that sets AC must not leave the kernel
+     * free to touch its memory outside the user-copy routines */
+    wrmsr(MSR_SFMASK, 0x40300);
 
     /* Enable SCE in EFER */
     UINT64 efer = rdmsr(MSR_EFER);

@@ -1608,8 +1608,10 @@ def run_boot(a, tests, work, label, **nova_args):
                     break
     finally:
         nova.close()
+        full_log += nova.sr.read_new()
         with open(os.path.join(a.out, log_name), 'w') as f:
-            f.write(full_log + nova.sr.read_new())
+            f.write(full_log)
+        smap_report(full_log)
         for i, t in deferred:                               # e.g. the sound recording, now complete
             why = t.check(nova)
             if why:
@@ -1621,6 +1623,27 @@ def run_boot(a, tests, work, label, **nova_args):
                else 'an earlier test stopped NovaOS')
     results += [(t.name, f'not run ({why_not})', 0, '') for t in tests if t.name not in ran]
     return results
+
+
+def smap_report(log):
+    """Print where the kernel touched a program's memory outside the copy
+    routines (SMAP's report, ke/probe.c), with the calls that led there, so
+    the job's log shows each place still to move to CopyFromUser and
+    CopyToUser.  Such accesses are let through for now: no test fails."""
+    lines = log.splitlines()
+    shown = 0
+    for i, l in enumerate(lines):
+        if '[SMAP] the kernel' not in l:
+            continue
+        if not shown:
+            print('\nThe kernel touched programs\' memory directly (SMAP):', flush=True)
+        shown += 1
+        print('    ' + l.strip(), flush=True)
+        for b in lines[i + 1:i + 44]:
+            if b.startswith('Backtrace:') or re.match(r'\s+(#\d|\[rsp|stack at)', b):
+                print('      ' + b.strip(), flush=True)
+            elif b.strip():
+                break
 
 
 def report(a, results):

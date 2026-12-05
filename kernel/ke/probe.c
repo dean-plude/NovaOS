@@ -13,6 +13,9 @@
 #include "../arch/x86_64/cpu.h"
 #include "../arch/x86_64/paging.h"
 #include "../arch/x86_64/idt.h"
+#include "ksym.h"
+#include "printf.h"
+#include "scheduler.h"
 
 #define PROBE_PAGE_1GB  (1024UL * 1024 * 1024)
 
@@ -105,6 +108,51 @@ bool UserCopyFixup(InterruptFrame *f)
     if (f->rip < (UINT64)(uintptr_t)uaccess_begin || f->rip >= (UINT64)(uintptr_t)uaccess_end)
         return false;
     f->rip = (UINT64)(uintptr_t)uaccess_fault;
+    return true;
+}
+
+/* -----------------------------------------------------------------------
+ * SMAP faults outside the copy routines
+ *
+ * With CR4.SMAP on, a kernel access to a page a program can reach faults
+ * unless RFLAGS.AC is set, which only the copy routines do.  Until every
+ * place that still touches a program's memory directly goes through them,
+ * such a fault is reported (once for each place: where, and the calls that
+ * led there) and the access let through: AC is set in the interrupted
+ * code, which keeps it until it returns to the program or switches.
+ * ----------------------------------------------------------------------- */
+#define RFLAGS_AC        (UINT64_C(1) << 18)
+#define SMAP_REPORTS     64
+
+static UINT64 g_smap_seen[SMAP_REPORTS];
+
+const char *NtDrvNameOf(UINT64 addr, UINT64 *offset);     /* (a Windows driver's code: nt/) */
+
+bool SmapFault(InterruptFrame *f, uint64_t cr2)
+{
+    /* present, by the kernel, not an instruction fetch (SMEP's), on a
+     * program's page, with AC clear */
+    if (!(read_cr4() & CR4_SMAP) || (f->cs & 3) || (f->rflags & RFLAGS_AC)) return false;
+    if ((f->error_code & 0x15) != 0x01 || cr2 >= USER_PROBE_LIMIT) return false;
+
+    for (int i = 0; i < SMAP_REPORTS; i++) {
+        UINT64 had = __atomic_load_n(&g_smap_seen[i], __ATOMIC_ACQUIRE);
+        if (had == f->rip) break;                              /* reported already */
+        if (had == 0 && __atomic_compare_exchange_n(&g_smap_seen[i], &had, f->rip, false,
+                                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            UINT64 off = 0;
+            const char *fn = KsymLookup(f->rip, &off);
+            if (!fn) fn = NtDrvNameOf(f->rip, &off);
+            Thread *t = sched_current();
+            kprintf("[SMAP] the kernel %s a program's memory at %p in %s+0x%lx (thread %s)\n",
+                    (f->error_code & 2) ? "wrote" : "read", (void *)(uintptr_t)cr2,
+                    fn ? fn : "?", (unsigned long)off, t ? t->name : "-");
+            KsymBacktrace(f->rip, f->rbp, f->rsp);
+            break;
+        }
+        if (had == f->rip) break;
+    }
+    f->rflags |= RFLAGS_AC;
     return true;
 }
 

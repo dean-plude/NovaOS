@@ -441,6 +441,7 @@ void interrupt_dispatch(InterruptFrame *frame)
         if (!(frame->error_code & 1) && cr2 < UINT64_C(0x00007FFFFFFF0000) && sched_current()->um && UmDemandFault(cr2))
             return;
         if (UserCopyFixup(frame)) return;
+        if (SmapFault(frame, cr2)) return;
     }
     /* A timer tick while this CPU is halted waiting for the kernel lock:
      * nothing to do (the clock follows the TSC, and the other CPUs keep

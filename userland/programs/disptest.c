@@ -198,6 +198,23 @@ int main(int argc, char **argv)
     check(EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &dma) && dma.dmPelsWidth == start.dmPelsWidth &&
           dma.dmPelsHeight == start.dmPelsHeight && dma.dmBitsPerPel == 32, "EnumDisplaySettingsA");
 
+    /* dmSize and dmDriverExtra left unset (stack garbage: OpenTTD lists its
+     * resolutions so): a DEVMODE's worth is filled, never more */
+    struct { DEVMODEW dm; BYTE tail[64]; } gw;
+    memset(&gw, 0xA5, sizeof(gw));
+    BOOL got = EnumDisplaySettingsW(NULL, ENUM_CURRENT_SETTINGS, &gw.dm);
+    int tail_ok = 1;
+    for (size_t i = 0; i < sizeof(gw.tail); i++) if (gw.tail[i] != 0xA5) tail_ok = 0;
+    check(got && tail_ok && gw.dm.dmSize >= 188 && gw.dm.dmSize <= sizeof(DEVMODEW) && gw.dm.dmDriverExtra == 0 &&
+          gw.dm.dmPelsWidth == start.dmPelsWidth, "EnumDisplaySettingsW with dmSize unset");
+    struct { DEVMODEA dm; BYTE tail[64]; } ga;
+    memset(&ga, 0xA5, sizeof(ga));
+    got = EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &ga.dm);
+    tail_ok = 1;
+    for (size_t i = 0; i < sizeof(ga.tail); i++) if (ga.tail[i] != 0xA5) tail_ok = 0;
+    check(got && tail_ok && ga.dm.dmSize >= 124 && ga.dm.dmSize <= sizeof(DEVMODEA) && ga.dm.dmDriverExtra == 0 &&
+          ga.dm.dmPelsWidth == start.dmPelsWidth, "EnumDisplaySettingsA with dmSize unset");
+
     if (n < 2 || !has_1024 || !has_800) {
         printf("only the boot mode (no mode-setting display adapter): skipping mode changes\n");
         printf("%d passed, %d failed\n", g_pass, g_fail);

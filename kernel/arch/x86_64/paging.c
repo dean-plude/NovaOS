@@ -22,6 +22,10 @@
 /* Current kernel PML4 (virtual address, via physmap) */
 static pte_t *kernel_pml4;
 
+/* 1 once CR4.SMAP is on: the entry stubs and user-copy routines then run
+ * CLAC and STAC, which a processor without SMAP does not know */
+UINT8 g_smap_on;
+
 /* -----------------------------------------------------------------------
  * Internal helpers
  * ----------------------------------------------------------------------- */
@@ -260,6 +264,20 @@ void paging_init(void)
         kprintf("[PAGING] UMIP enabled\n");
     } else {
         kprintf("[PAGING] UMIP not supported by this CPU\n");
+    }
+
+    /* SMAP: the kernel touches a program's memory only inside the user-copy
+     * routines (ke/probe.c, uaccess.asm), which allow it with STAC and
+     * CLAC; anywhere else the access faults.  For now a stray access is
+     * reported and let through (SmapFault in probe.c) rather than stopped,
+     * until every place that still reads or writes a program's memory
+     * directly goes through the copy routines. */
+    if (cpuid(0, 0).eax >= 7 && (cpuid(7, 0).ebx & (1u << 20))) {
+        g_smap_on = 1;
+        write_cr4(read_cr4() | CR4_SMAP);
+        kprintf("[PAGING] SMAP enabled (stray accesses reported)\n");
+    } else {
+        kprintf("[PAGING] SMAP not supported by this CPU\n");
     }
 
     kprintf("[PAGING] Virtual memory initialized\n");

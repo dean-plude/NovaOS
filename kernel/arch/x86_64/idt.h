@@ -134,6 +134,9 @@ void interrupt_dispatch(InterruptFrame *frame);
 /* A page fault inside a user-memory copy: send the copy to its error
  * return (probe.c).  False if the fault wasn't one of those. */
 bool UserCopyFixup(InterruptFrame *f);
+/* A kernel access to a program's page outside the copy routines, which
+ * SMAP stopped: reported and let through (probe.c) */
+bool SmapFault(InterruptFrame *f, uint64_t cr2);
 
 /* Install a custom gate (for drivers adding IRQ handlers, etc.) */
 void idt_set_gate(uint8_t vector, uintptr_t handler, uint8_t ist, uint8_t dpl);

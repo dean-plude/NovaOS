@@ -65,11 +65,11 @@ planned (roadmap item 27.5).
 | Rating | Programs | Games and game stores | Command-line and developer tools | Runtimes, graphics drivers and installers | All |
 |---|---:|---:|---:|---:|---:|
 | Platinum | 8 | 7 | 9 | 6 | 30 |
-| Gold | 0 | 3 | 1 | 2 | 6 |
+| Gold | 0 | 3 | 2 | 2 | 7 |
 | Silver | 4 | 1 | 0 | 1 | 6 |
 | Bronze | 18 | 2 | 1 | 2 | 23 |
 | Borked | 1 | 1 | 0 | 0 | 2 |
-| Untested | 0 | 0 | 1 | 2 | 3 |
+| Untested | 0 | 0 | 0 | 2 | 2 |
 | **All** | 31 | 14 | 12 | 13 | 70 |
 
 ### Programs
@@ -140,9 +140,9 @@ planned (roadmap item 27.5).
 | **Eclipse Temurin 21** (`.msi` JRE, `.zip` JDK) | Platinum | `java`, `javac`, threads, exceptions and files | — | by hand in QEMU |
 | **ffmpeg 7.1.1** | Platinum | Converts an H.264 MP4 to WebM | Only conversion to WebM is checked | nightly corpus ([`080-ffmpeg.py`](../tests/appcorpus/080-ffmpeg.py)) |
 | **Neovim 0.10 and 0.11**, **MSYS2 `sh`** (from MinGit) | Platinum | Neovim opens, edits and saves a file; interactive `sh` sessions with pipes, subshells and globbing | — | by hand in QEMU |
+| **Microsoft Build of OpenJDK 21** (App Store) | Gold | The App Store installs it in `C:\Programs\Java`; `java -version`, and `java` compiling a program from its source in memory and running it (threads, exceptions, a stack overflow caught, files, lambdas and streams) | Not checked with a windowed (Swing or JavaFX) program or a build tool such as Maven or Gradle | nightly corpus ([`097-openjdk.py`](../tests/appcorpus/097-openjdk.py)) |
 | **MS-DOS 4.00** `COMMAND.COM` and utilities (DOS, 16-bit) | Gold | Built from Microsoft's MIT source and run by `ntvdm.exe` in a console window: `DIR`, `COPY`, `TYPE`, `MD`, `RD`, `REN`, `DEL`, `MEM`, `CHKDSK`, `DEBUG` (assembles and runs code) and `EDLIN`, on the boot disk and on drive C: | Text mode only (no CGA/EGA/VGA graphics), no sound, mouse, EMS or XMS, US keyboard layout only; long names show as 8.3 aliases | core self-test `dostest`; CI's MS-DOS job ([`vdm_test.py`](../tools/msdos/vdm_test.py)) |
 | **ArtCraft Launcher 0.2.1** (ArtCraft; Rust, egui on wgpu) | Bronze | Installs from the App Store and opens its window on the built-in OpenGL (llvmpipe), listing the twelve ArtCraft apps | Installing and updating apps needs the internet, which the test machine lacks (it shows them as offline); closing the window keeps it running in the tray, its default, and NovaOS showed no tray icons until 2026-12-03 ([tray icons](HISTORY.md#tray-icons-on-the-dock)); it draws its own title bar and buttons, under which the desktop drew a second title bar until 2026-12-03 ([own title bars](HISTORY.md#programs-that-draw-their-own-title-bar)); not rechecked since | by hand in QEMU (2026-10-12) |
-| **Microsoft Build of OpenJDK 21** (App Store) | Untested | — | Not checked yet; Eclipse Temurin 21 works | — |
 
 ### Runtimes, graphics drivers and installers
 

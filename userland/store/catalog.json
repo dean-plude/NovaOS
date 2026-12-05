@@ -588,7 +588,7 @@
       "exe": "Java\\**\\bin\\java.exe",
       "kind": "archive",
       "size_mb": 190,
-      "note": "64-bit zip; Java (Temurin 21) runs on NovaOS; this build is untested",
+      "note": "64-bit zip; tested on NovaOS: java -version, and java compiling and running a program from its source",
       "label": "Jv",
       "color": "#E76F00",
       "id": "Microsoft.OpenJDK.21"

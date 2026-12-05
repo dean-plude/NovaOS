@@ -19248,6 +19248,16 @@ where a game's own OpenAL installer puts them. The Store now treats a
   soundtest play a 440 Hz tone through it. The tone must be in the sound
   NovaOS played.
 
+## Java from the App Store, checked every night
+
+Nothing in CI ran Java any more, and the App Store's OpenJDK 21 (the
+Microsoft Build of OpenJDK) had never been checked. A new nightly corpus
+test, `tests/appcorpus/097-openjdk.py`, installs it with the Store's
+button and runs `java -version`. Then `java` compiles a program from its
+source file in memory and runs it. The program uses a thread pool,
+exceptions, a stack overflow caught as `StackOverflowError`, files in
+the temporary folder, lambdas and streams.
+
 ## SMAP now stops the kernel touching a program's memory
 
 Since SMAP was turned on, a kernel access to a program's memory outside

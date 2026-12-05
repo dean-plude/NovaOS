@@ -62,6 +62,9 @@
  *                               changes
  *   soundtest dsenum            DirectSoundEnumerate and
  *                               DirectSoundCaptureEnumerate
+ *   soundtest openal [HZ] [MS]  a sine through OpenAL32.dll (OpenAL Soft
+ *                               from the App Store): the default device,
+ *                               one source played to its end
  *
  * rate=N anywhere on the line plays tone at N Hz instead of 22.05 kHz.
  * dev=NAME anywhere on the line makes tone, float, record, wasapi,
@@ -1206,6 +1209,97 @@ static int mme(const char *path, DWORD ms, DWORD stall)
     return 0;
 }
 
+/* OpenAL (OpenAL32.dll, such as OpenAL Soft from the App Store), loaded
+ * the way games load it: the default device, one context, a buffer of a
+ * sine at 44.1 kHz mono 16-bit on one source, played to its end.  The
+ * source must take about as long as the sound lasts to stop (an output
+ * that takes the samples and drops them stops it at once). */
+#define AL_FN(name) (*(FARPROC *)&name = al_fn(al, #name))
+static BOOL g_al_missing;
+static FARPROC al_fn(HMODULE m, const char *name)
+{
+    FARPROC f = GetProcAddress(m, name);
+    if (!f) { printf("FAIL OpenAL32.dll has no %s\n", name); g_al_missing = TRUE; }
+    return f;
+}
+
+static int openal(double hz, DWORD ms)
+{
+    void *(__cdecl *alcOpenDevice)(const char *);
+    void *(__cdecl *alcCreateContext)(void *, const int *);
+    char (__cdecl *alcMakeContextCurrent)(void *);
+    const char *(__cdecl *alcGetString)(void *, int);
+    int (__cdecl *alcGetError)(void *);
+    void (__cdecl *alcDestroyContext)(void *);
+    char (__cdecl *alcCloseDevice)(void *);
+    const char *(__cdecl *alGetString)(int);
+    int (__cdecl *alGetError)(void);
+    void (__cdecl *alGenBuffers)(int, unsigned *);
+    void (__cdecl *alBufferData)(unsigned, int, const void *, int, int);
+    void (__cdecl *alGenSources)(int, unsigned *);
+    void (__cdecl *alSourcei)(unsigned, int, int);
+    void (__cdecl *alSourcePlay)(unsigned);
+    void (__cdecl *alGetSourcei)(unsigned, int, int *);
+    void (__cdecl *alDeleteSources)(int, const unsigned *);
+    void (__cdecl *alDeleteBuffers)(int, const unsigned *);
+
+    HMODULE al = LoadLibraryA("OpenAL32.dll");
+    if (!al) { printf("FAIL LoadLibrary(OpenAL32.dll): error %lu\n", GetLastError()); return 1; }
+    char where[MAX_PATH];
+    GetModuleFileNameA(al, where, sizeof(where));
+    printf("openal: %s\n", where);
+    AL_FN(alcOpenDevice); AL_FN(alcCreateContext); AL_FN(alcMakeContextCurrent); AL_FN(alcGetString);
+    AL_FN(alcGetError); AL_FN(alcDestroyContext); AL_FN(alcCloseDevice); AL_FN(alGetString); AL_FN(alGetError);
+    AL_FN(alGenBuffers); AL_FN(alBufferData); AL_FN(alGenSources); AL_FN(alSourcei); AL_FN(alSourcePlay);
+    AL_FN(alGetSourcei); AL_FN(alDeleteSources); AL_FN(alDeleteBuffers);
+    if (g_al_missing) return 1;
+
+    void *dev = alcOpenDevice(0);
+    if (!dev) { printf("FAIL alcOpenDevice(default) found no device\n"); return 1; }
+    printf("openal: device \"%s\"\n", alcGetString(dev, 0x1005 /* ALC_DEVICE_SPECIFIER */));
+    void *ctx = alcCreateContext(dev, 0);
+    if (!ctx || !alcMakeContextCurrent(ctx)) {
+        printf("FAIL alcCreateContext: ALC error %#x\n", alcGetError(dev));
+        return 1;
+    }
+    printf("openal: %s %s (%s)\n", alGetString(0xB003 /* AL_RENDERER */), alGetString(0xB002 /* AL_VERSION */),
+           alGetString(0xB001 /* AL_VENDOR */));
+
+    int rate = 44100, n = (int)(rate * (double)ms / 1000);
+    short *pcm = malloc(n * sizeof(short));
+    for (int k = 0; k < n; k++) pcm[k] = (short)(0.5 * sin(2 * PI * hz * k / rate) * 32767);
+    unsigned buf, src;
+    alGenBuffers(1, &buf);
+    alBufferData(buf, 0x1101 /* AL_FORMAT_MONO16 */, pcm, n * (int)sizeof(short), rate);
+    alGenSources(1, &src);
+    alSourcei(src, 0x1009 /* AL_BUFFER */, (int)buf);
+    int err = alGetError();
+    if (err) { printf("FAIL buffer and source: AL error %#x\n", err); return 1; }
+    DWORD t0 = GetTickCount();
+    alSourcePlay(src);
+    int state = 0, offset = 0, furthest = 0;
+    for (;;) {
+        alGetSourcei(src, 0x1010 /* AL_SOURCE_STATE */, &state);
+        if (state != 0x1012 /* AL_PLAYING */) break;
+        alGetSourcei(src, 0x1025 /* AL_SAMPLE_OFFSET */, &offset);
+        if (offset > furthest) furthest = offset;
+        if (GetTickCount() - t0 > ms + 10000) break;
+        Sleep(10);
+    }
+    DWORD took = GetTickCount() - t0;
+    printf("openal: %lu ms of %.0f Hz played in %lu ms (state %#x, reached sample %d of %d)\n",
+           ms, hz, took, state, furthest, n);
+    alDeleteSources(1, &src);
+    alDeleteBuffers(1, &buf);
+    alcMakeContextCurrent(0);
+    alcDestroyContext(ctx);
+    alcCloseDevice(dev);
+    free(pcm);
+    if (state != 0x1014 /* AL_STOPPED */) { printf("FAIL the source never stopped\n"); return 1; }
+    if (took < ms * 3 / 4) { printf("FAIL it stopped after %lu ms of a %lu ms sound\n", took, ms); return 1; }
+    return 0;
+}
+
 static double g_hz;
 static DWORD g_ms;
 static DWORD WINAPI wasapi_thread(LPVOID p) { (void)p; return (DWORD)wasapi(g_hz, g_ms); }
@@ -1243,6 +1337,7 @@ int main(int argc, char **argv)
     if (!strcmp(cmd, "wovolume")) return wovolume();
     if (!strcmp(cmd, "dsenum")) return dsenum();
     if (!strcmp(cmd, "dsound")) return dsound(hz, ms);
+    if (!strcmp(cmd, "openal")) return openal(hz, ms);
     if (!strcmp(cmd, "dscapture") && argc > 2) return dscapture(argv[2], argc > 3 ? (DWORD)atoi(argv[3]) : 2000);
     if (!strcmp(cmd, "both")) {
         g_hz = hz;
@@ -1278,7 +1373,7 @@ int main(int argc, char **argv)
     }
     printf("usage: soundtest info | tone [HZ] [MS] | float [HZ] [MS] | play FILE | ding | wasapi [HZ] [MS] | godot [HZ] [MS] | beep [HZ] [MS]\n"
            "       | record FILE [MS] | mme FILE [MS] [STALL] | capture FILE [MS] | volume | dsound [HZ] [MS] | dscapture FILE [MS]\n"
-           "       | endpoints | default out|in NAME | level out|in [LEVEL] | wovolume | dsenum\n"
+           "       | endpoints | default out|in NAME | level out|in [LEVEL] | wovolume | dsenum | openal [HZ] [MS]\n"
            "       (dev=NAME: use that device; rate=N: tone at N Hz)\n");
     return 1;
 }

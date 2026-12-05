@@ -64,14 +64,6 @@ static void paint_wifi_bars(int x, int y, UINT32 quality)
     }
 }
 
-static void paint_wifi_field(GdiRect r, const char *text, const char *hint, bool focus)
-{
-    GdiRoundRect(r, 6, UI_BG, GDI_TRANSPARENT);
-    GdiRoundBorderAlpha(r, 6, UI_ACCENT, focus ? 200 : 80);
-    GdiTextT(r.x + 10, r.y + (r.h - GDI_FONT_H) / 2, text[0] ? text : hint, text[0] ? UI_TEXT : UI_TEXT2);
-    if (focus) GdiFillRect(SETTINGS_RECT(r.x + 10 + GdiTextW(text) + 1, r.y + 7, 2, r.h - 14), UI_ACCENT);
-}
-
 int SettingsPaintWifi(const NovaWmSettingsWifiInfo *p, int x, int y, int w)
 {
     bool have = p->flags & NOVA_WM_WIFI_HAVE, connected = p->flags & NOVA_WM_WIFI_CONNECTED;
@@ -91,7 +83,7 @@ int SettingsPaintWifi(const NovaWmSettingsWifiInfo *p, int x, int y, int w)
         GdiTextT(x, y + 96, p->flags & NOVA_WM_WIFI_SCANNED ? "No networks in range." : "Looking for networks...", UI_TEXT2);
         if (!p->note[0]) return y + SettingsWifiBodyHeight(p);
     }
-    bool enterprise = wifi_selected_enterprise(p), user_focus = p->flags & NOVA_WM_WIFI_USER_FOCUS;
+    bool enterprise = wifi_selected_enterprise(p);
     for (unsigned i = 0; i < p->count; ++i) {
         const NovaWmSettingsWifiRow *r = &p->rows[i];
         bool selected = (int)i == p->selected;
@@ -103,18 +95,7 @@ int SettingsPaintWifi(const NovaWmSettingsWifiInfo *p, int x, int y, int w)
         paint_wifi_bars(x + 16, ry + 12, r->quality);
         GdiTextBold(x + 52, ry + 6, r->name, UI_TEXT);
         GdiTextT(x + 52, ry + 26, r->detail, UI_TEXT2);
-        if (!selected || (r->flags & NOVA_WM_WIFI_ROW_CONNECTED)) continue;
-        if (enterprise) paint_wifi_field(SettingsWifiUser(x, ry, w), p->user, "User name", user_focus);
-        if (r->flags & NOVA_WM_WIFI_ROW_SECURE) {
-            char dots[65];
-            unsigned n = p->masked_length < sizeof(dots) ? p->masked_length : sizeof(dots) - 1;
-            for (unsigned j = 0; j < n; ++j) dots[j] = '*';
-            dots[n] = '\0';
-            const char *hint = !enterprise ? "Network security key" : (p->flags & NOVA_WM_WIFI_CERTIFICATE)
-                               ? "Password (none: sign in with your certificate)" : "Password";
-            paint_wifi_field(SettingsWifiKey(x, ry, w, enterprise), dots, hint, !enterprise || !user_focus);
-        }
-        UiPaintButton(SettingsWifiConnect(x, ry, w, enterprise), "Connect", true);
+
     }
     int ny = y + wifi_footer_y(p, enterprise);
     if (p->more[0]) { GdiTextT(x + 16, ny, p->more, UI_TEXT2); ny += 24; }

@@ -168,14 +168,15 @@ enum { SETTINGS_NAV_ID = 0x5100, SETTINGS_REFRESH_ID = 0x5101, SETTINGS_ACTION_I
        SETTINGS_CANVAS_ID = 0x5105,
        SETTINGS_NET_MANUAL_ID = 0x5110, SETTINGS_NET_EDIT_BASE = 0x5120,
        SETTINGS_WIFI_USER_ID = 0x5130, SETTINGS_WIFI_KEY_ID = 0x5131,
+       SETTINGS_WIFI_CONNECT_ID = 0x5132,
        SETTINGS_NAV_TITLE_ID = 0x5140, SETTINGS_NAV_SEARCH_ID = 0x5141,
        SETTINGS_NAV_SEARCH_ICON_ID = 0x5142 };
-#define SETTINGS_WIFI_SELECTION_CHANGED (WM_APP + 0x31)
 static HWND settings_navigation, settings_heading, settings_summary, settings_refresh, settings_action;
 static HWND settings_detail, settings_items;
 static HWND settings_canvas;
 static HWND settings_nav_title, settings_nav_search, settings_nav_search_icon;
-static HWND settings_wifi_user, settings_wifi_key;
+static HWND settings_wifi_user, settings_wifi_key, settings_wifi_connect;
+static unsigned settings_wifi_fields_revision;
 static HWND settings_net_manual, settings_net_edits[SETTINGS_NET_FIELDS];
 static HWND settings_net_labels[SETTINGS_NET_FIELDS];
 static HINSTANCE settings_instance;
@@ -185,6 +186,8 @@ static HFONT settings_nav_font;
 static bool settings_drawitem_seen;
 static void settings_standard_populate_items(void);
 static void settings_navigation_rebuild(void);
+static void settings_sync_wifi_controls(bool focus);
+static void settings_submit_wifi(HWND window);
 static LRESULT CALLBACK settings_canvas_subclass(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
                                                  UINT_PTR id, DWORD_PTR data);
 static LRESULT CALLBACK settings_wifi_edit_subclass(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
@@ -270,7 +273,7 @@ static void settings_destroy_page_controls(HWND window)
     settings_heading = settings_summary = settings_refresh = settings_action = settings_detail = settings_items = NULL;
     settings_canvas = NULL;
     settings_net_manual = NULL;
-    settings_wifi_user = settings_wifi_key = NULL;
+    settings_wifi_user = settings_wifi_key = settings_wifi_connect = NULL;
     memset(settings_net_edits, 0, sizeof(settings_net_edits));
     memset(settings_net_labels, 0, sizeof(settings_net_labels));
     (void)window;
@@ -335,28 +338,29 @@ static void settings_standard_refresh(HWND window)
         }
         settings_place(settings_items, right, 444, width, 90);
     }
-    if (current_page == PAGE_WIFI && wifi_selection() && wifi_selection()->bSecurityEnabled && !wifi.connected) {
-        bool enterprise = wifi_is_enterprise(wifi_selection());
-        WCHAR input[256];
-        if (enterprise) {
-            settings_wifi_user = settings_control(window, L"EDIT", L"", WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL,
-                right, 0, width - 144, 32, SETTINGS_WIFI_USER_ID);
-            if (settings_wifi_user)
-                SetWindowSubclass(settings_wifi_user, settings_wifi_edit_subclass, SETTINGS_WIFI_USER_ID, 0);
-            MultiByteToWideChar(CP_UTF8, 0, wifi.user, -1, input, ARRAYSIZE(input));
-            SetWindowTextW(settings_wifi_user, input);
+    if (current_page == PAGE_WIFI && settings_canvas) {
+        HINSTANCE instance = settings_instance;
+        settings_wifi_user = CreateWindowExW(0, L"EDIT", L"",
+            WS_CHILD | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL,
+            0, 0, 1, 1, settings_canvas, (HMENU)(INT_PTR)SETTINGS_WIFI_USER_ID, instance, NULL);
+        settings_wifi_key = CreateWindowExW(0, L"EDIT", L"",
+            WS_CHILD | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL | ES_PASSWORD,
+            0, 0, 1, 1, settings_canvas, (HMENU)(INT_PTR)SETTINGS_WIFI_KEY_ID, instance, NULL);
+        settings_wifi_connect = CreateWindowExW(0, L"BUTTON", L"Connect",
+            WS_CHILD | WS_TABSTOP | BS_OWNERDRAW,
+            0, 0, 1, 1, settings_canvas, (HMENU)(INT_PTR)SETTINGS_WIFI_CONNECT_ID, instance, NULL);
+        if (settings_wifi_connect)
+            SetWindowSubclass(settings_wifi_connect, settings_wifi_edit_subclass, SETTINGS_WIFI_CONNECT_ID, 0);
+        if (settings_wifi_user) {
+            SetWindowSubclass(settings_wifi_user, settings_wifi_edit_subclass, SETTINGS_WIFI_USER_ID, 0);
+            SendMessageW(settings_wifi_user, EM_SETLIMITTEXT, sizeof(wifi.user) - 1, 0);
             SendMessageW(settings_wifi_user, EM_SETCUEBANNER, TRUE, (LPARAM)L"User name");
         }
-        settings_wifi_key = settings_control(window, L"EDIT", L"",
-            WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL | ES_PASSWORD,
-            right, 0, width - 144, 32, SETTINGS_WIFI_KEY_ID);
-        if (settings_wifi_key)
+        if (settings_wifi_key) {
             SetWindowSubclass(settings_wifi_key, settings_wifi_edit_subclass, SETTINGS_WIFI_KEY_ID, 0);
-        MultiByteToWideChar(CP_UTF8, 0, wifi.key, -1, input, ARRAYSIZE(input));
-        SetWindowTextW(settings_wifi_key, input);
-        SendMessageW(settings_wifi_key, EM_SETCUEBANNER, TRUE,
-                     (LPARAM)(enterprise ? L"Password" : L"Network security key"));
-        settings_place(settings_items, right, enterprise ? 300 : 266, width, 240);
+            SendMessageW(settings_wifi_key, EM_SETLIMITTEXT, sizeof(wifi.key) - 1, 0);
+        }
+        settings_wifi_fields_revision = wifi.fields_revision;
     }
     settings_standard_populate_items();
     SetWindowTextW(window, settings_page_names[current_page]);
@@ -393,7 +397,10 @@ static void settings_standard_update_details(HWND window)
         snprintf(text, sizeof(text), "%s", ethernet.error[0] ? ethernet.error : "Ethernet status refreshed.");
         break;
     case PAGE_WIFI:
-        snprintf(text, sizeof(text), "%u wireless network(s) found.", wifi.view.count);
+        snprintf(text, sizeof(text), "%s", wifi.view.note[0] ? wifi.view.note : wifi.view.state);
+        if (MultiByteToWideChar(CP_UTF8, 0, text, -1, wide, ARRAYSIZE(wide)))
+            SetWindowTextW(settings_summary, wide);
+        settings_sync_wifi_controls(false);
         break;
     case PAGE_FIREWALL:
         snprintf(text, sizeof(text), "%u firewall rule(s).", firewall.count);
@@ -531,23 +538,92 @@ static void settings_standard_layout(HWND window, int width, int height)
             settings_place(settings_net_edits[i], 352, 248 + i * 36, body_width - 128, 26);
         }
     }
-    if (current_page == PAGE_WIFI) {
-        WLAN_AVAILABLE_NETWORK *selected_network = wifi_selection();
-        bool enterprise = selected_network && wifi_is_enterprise(selected_network);
-        int row_y = SettingsWifiRowY(-content_scroll, wifi.view.selected,
-                                     wifi.view.selected, enterprise);
-        if (settings_wifi_user) {
-            GdiRect user = SettingsWifiUser(0, row_y, body_width);
-            settings_place(settings_wifi_user, 228 + user.x, 174 + user.y, user.w, user.h);
-        }
-        if (settings_wifi_key) {
-            GdiRect key = SettingsWifiKey(0, row_y, body_width, enterprise);
-            settings_place(settings_wifi_key, 228 + key.x, 174 + key.y, key.w, key.h);
-        }
-        settings_place(settings_items, 228,
-            enterprise ? 300 : 266, body_width,
-            max(80, body_height - (enterprise ? 324 : 290)));
+    if (current_page == PAGE_WIFI) settings_sync_wifi_controls(false);
+}
+
+static void settings_show_wifi_control(HWND control, GdiRect rect, bool visible)
+{
+    if (!control) return;
+    if (visible) {
+        RECT previous, next = bounds(rect);
+        GetWindowRect(control, &previous);
+        MapWindowPoints(NULL, settings_canvas, (POINT *)&previous, 2);
+        if (IsWindowVisible(control) && EqualRect(&previous, &next)) return;
+        SetWindowPos(control, NULL, next.left, next.top, next.right - next.left, next.bottom - next.top,
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    } else if (IsWindowVisible(control)) {
+        if (GetFocus() == control) SetFocus(settings_canvas);
+        ShowWindow(control, SW_HIDE);
     }
+}
+
+static void settings_sync_wifi_controls(bool focus)
+{
+    if (!settings_canvas) return;
+    WLAN_AVAILABLE_NETWORK *network = wifi_selection();
+    bool show = network && !wifi_row_connected(network);
+    bool secure = show && network->bSecurityEnabled;
+    bool enterprise = secure && wifi_is_enterprise(network);
+    if (settings_wifi_fields_revision != wifi.fields_revision) {
+        if (settings_wifi_user) SetWindowTextW(settings_wifi_user, L"");
+        if (settings_wifi_key) SetWindowTextW(settings_wifi_key, L"");
+        if (settings_wifi_key && secure)
+            SendMessageW(settings_wifi_key, EM_SETCUEBANNER, TRUE,
+                         (LPARAM)(enterprise ? L"Password" : L"Network security key"));
+        settings_wifi_fields_revision = wifi.fields_revision;
+    }
+    RECT rect;
+    GetClientRect(settings_canvas, &rect);
+    int width = logical(rect.right), height = logical(rect.bottom);
+    int selected = wifi.view.selected;
+    int row = SettingsWifiRowY(0, selected, selected, enterprise);
+    if (show && focus) {
+        GdiRect button = SettingsWifiConnect(0, row, width, enterprise);
+        if (row < content_scroll) content_scroll = row;
+        if (button.y + button.h + 4 > content_scroll + height)
+            content_scroll = button.y + button.h + 4 - height;
+    }
+    row -= content_scroll;
+    settings_show_wifi_control(settings_wifi_user, SettingsWifiUser(0, row, width), enterprise);
+    settings_show_wifi_control(settings_wifi_key, SettingsWifiKey(0, row, width, enterprise), secure);
+    settings_show_wifi_control(settings_wifi_connect, SettingsWifiConnect(0, row, width, enterprise), show);
+    bool idle = wifi.job == WIFI_IDLE;
+    if (settings_wifi_connect && !!IsWindowEnabled(settings_wifi_connect) != idle)
+        EnableWindow(settings_wifi_connect, idle);
+    if (focus && show) {
+        HWND target = enterprise ? settings_wifi_user : secure ? settings_wifi_key : settings_wifi_connect;
+        if (target && IsWindowEnabled(target)) SetFocus(target);
+    }
+}
+
+static bool settings_read_wifi_field(HWND edit, char *out, unsigned capacity)
+{
+    WCHAR value[65] = {0};
+    wifi_wipe(out, capacity);
+    if (edit && IsWindowVisible(edit)) GetWindowTextW(edit, value, ARRAYSIZE(value));
+    bool ok = WideCharToMultiByte(CP_UTF8, 0, value, -1, out, capacity, NULL, NULL) > 0;
+    wifi_wipe(value, sizeof(value));
+    return ok;
+}
+
+static void settings_submit_wifi(HWND window)
+{
+    if (wifi.job == WIFI_SCAN) {
+        strcpy(wifi.view.note, "Wait for the scan to finish, then try again.");
+    } else if (wifi.job == WIFI_IDLE && wifi_selection()) {
+        if (!settings_read_wifi_field(settings_wifi_user, wifi.user, sizeof(wifi.user)) ||
+            !settings_read_wifi_field(settings_wifi_key, wifi.key, sizeof(wifi.key))) {
+            strcpy(wifi.view.note, "The user name or password is too long.");
+        } else {
+            wifi_connect();
+            if (wifi.job == WIFI_CONNECT && settings_wifi_key)
+                SetWindowTextW(settings_wifi_key, L"");
+        }
+        wifi_wipe(wifi.key, sizeof(wifi.key));
+        wifi_wipe(wifi.user, sizeof(wifi.user));
+    }
+    wifi_build_view();
+    settings_standard_update_details(window);
 }
 
 static void settings_standard_add_item(const char *text)
@@ -690,7 +766,7 @@ static void settings_standard_action(HWND window)
         break;
     }
     case PAGE_WIFI:
-        if (wifi.connected) wifi_disconnect(); else wifi_connect();
+        if (wifi.connected) wifi_disconnect(); else settings_submit_wifi(window);
         break;
     case PAGE_DISPLAY: {
         int selected = (int)SendMessageW(settings_items, LB_GETCURSEL, 0, 0);
@@ -1075,28 +1151,36 @@ static LRESULT CALLBACK settings_canvas_subclass(HWND hwnd, UINT msg, WPARAM wp,
 {
     (void)id;
     (void)data;
-    if (msg == WM_LBUTTONDOWN && current_page == PAGE_WIFI) {
-        RECT rect;
-        GetClientRect(hwnd, &rect);
-        int width = logical(rect.right);
-        int mouse_x = logical((short)LOWORD(lp));
-        int mouse_y = logical((short)HIWORD(lp));
-        int selected_before = wifi.view.selected;
-        wifi_click(0, -content_scroll, width, mouse_x, mouse_y);
+    if (current_page == PAGE_WIFI) {
         HWND parent = GetParent(hwnd);
-        InvalidateRect(hwnd, NULL, FALSE);
-        if (wifi.view.selected != selected_before)
-            PostMessageW(parent, SETTINGS_WIFI_SELECTION_CHANGED, 1, 0);
-        settings_standard_update_details(parent);
-        return 0;
-    }
-    if (current_page == PAGE_WIFI && (msg == WM_KEYDOWN || msg == WM_CHAR)) {
-        bool handled = msg == WM_KEYDOWN ? wifi_key(wp) : wifi_char(wp);
-        if (handled) {
-            HWND parent = GetParent(hwnd);
+        if (msg == WM_DRAWITEM || msg == WM_CTLCOLOREDIT || msg == WM_COMMAND)
+            return SendMessageW(parent, msg, wp, lp);
+        if (msg == WM_MOUSEWHEEL) {
+            RECT area;
+            GetClientRect(hwnd, &area);
+            int limit = max(0, SettingsWifiBodyHeight(&wifi.view) - logical(area.bottom));
+            int delta = (short)HIWORD(wp) * SETTINGS_WIFI_ROW_H / WHEEL_DELTA;
+            content_scroll = min(limit, max(0, content_scroll - delta));
+            settings_sync_wifi_controls(false);
             InvalidateRect(hwnd, NULL, FALSE);
-            if (msg == WM_KEYDOWN && wifi.view.selected >= 0)
-                PostMessageW(parent, SETTINGS_WIFI_SELECTION_CHANGED, 0, 0);
+            return 0;
+        }
+        if (msg == WM_LBUTTONDOWN) {
+            RECT rect;
+            GetClientRect(hwnd, &rect);
+            int selected_before = wifi.view.selected;
+            wifi_click(0, -content_scroll, logical(rect.right),
+                       logical((short)LOWORD(lp)), logical((short)HIWORD(lp)));
+            settings_sync_wifi_controls(wifi.view.selected != selected_before);
+            settings_standard_update_details(parent);
+            return 0;
+        }
+        if (msg == WM_KEYDOWN && wp == VK_RETURN) {
+            settings_submit_wifi(parent);
+            return 0;
+        }
+        if (msg == WM_KEYDOWN && wifi_key(wp)) {
+            settings_sync_wifi_controls(wp == VK_UP || wp == VK_DOWN);
             settings_standard_update_details(parent);
             return 0;
         }
@@ -1126,24 +1210,29 @@ static LRESULT CALLBACK settings_wifi_edit_subclass(HWND hwnd, UINT msg, WPARAM 
                                                    UINT_PTR id, DWORD_PTR data)
 {
     (void)data;
-    if (msg == WM_KEYDOWN && current_page == PAGE_WIFI) {
-        HWND parent = GetParent(hwnd);
-        if (wp == VK_RETURN) {
-            wifi_connect();
-            settings_standard_update_details(parent);
-            if (settings_canvas) InvalidateRect(settings_canvas, NULL, FALSE);
+    if (current_page == PAGE_WIFI) {
+        HWND window = GetParent(GetParent(hwnd));
+        if (msg == WM_MOUSEWHEEL) return SendMessageW(settings_canvas, msg, wp, lp);
+        if (msg == WM_CHAR && (wp == VK_RETURN || wp == VK_TAB || wp == VK_ESCAPE)) return 0;
+        if (msg == WM_KEYDOWN && wp == VK_RETURN) {
+            settings_submit_wifi(window);
             return 0;
         }
-        if (wp == VK_TAB && wifi_is_enterprise(wifi_selection())) {
-            HWND next = id == SETTINGS_WIFI_USER_ID ? settings_wifi_key : settings_wifi_user;
-            if (next) {
-                SetFocus(next);
-                SendMessageW(next, EM_SETSEL, (WPARAM)-1, (LPARAM)-1);
-            }
+        if (msg == WM_KEYDOWN && wp == VK_TAB) {
+            bool reverse = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            HWND next;
+            if (id == SETTINGS_WIFI_CONNECT_ID)
+                next = !reverse && IsWindowVisible(settings_wifi_user) ? settings_wifi_user : settings_wifi_key;
+            else if (id == SETTINGS_WIFI_USER_ID) next = reverse ? settings_wifi_connect : settings_wifi_key;
+            else next = reverse && IsWindowVisible(settings_wifi_user) ?
+                        settings_wifi_user : settings_wifi_connect;
+            if (next && IsWindowVisible(next) && IsWindowEnabled(next)) SetFocus(next);
             return 0;
         }
-        if ((wp == VK_UP || wp == VK_DOWN) && wifi_key(wp)) {
-            PostMessageW(parent, SETTINGS_WIFI_SELECTION_CHANGED, 0, 0);
+        if (msg == WM_KEYDOWN && (wp == VK_UP || wp == VK_DOWN || wp == VK_ESCAPE || wp == VK_F5) &&
+            wifi_key(wp)) {
+            settings_sync_wifi_controls(wp == VK_UP || wp == VK_DOWN);
+            settings_standard_update_details(window);
             return 0;
         }
     }
@@ -1240,7 +1329,8 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             dc = previous_dc;
             return TRUE;
         }
-        if (draw->CtlID == SETTINGS_REFRESH_ID || draw->CtlID == SETTINGS_ACTION_ID) {
+        if (draw->CtlID == SETTINGS_REFRESH_ID || draw->CtlID == SETTINGS_ACTION_ID ||
+            draw->CtlID == SETTINGS_WIFI_CONNECT_ID) {
             int width = logical(draw->rcItem.right - draw->rcItem.left);
             int height = logical(draw->rcItem.bottom - draw->rcItem.top);
             GdiRect button = NATIVE_RECT(0, 0, width, height);
@@ -1249,7 +1339,9 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
                                state & ODS_SELECTED ? 0x44u :
                                state & (ODS_HOTLIGHT | ODS_FOCUS) ? 0x30u : NOVA_QUICK_LINK_OPACITY;
             /* Owner-drawn buttons repaint in place on hover and focus. */
-            FillRect(draw->hDC, &draw->rcItem, settings_window_brush);
+            if (draw->CtlID == SETTINGS_WIFI_CONNECT_ID)
+                FillRect(draw->hDC, &draw->rcItem, settings_card_brush);
+            else FillRect(draw->hDC, &draw->rcItem, settings_window_brush);
             settings_quick_link_fill(button, opacity, UI_BG);
             WCHAR text[128] = {0};
             GetWindowTextW(draw->hwndItem, text, ARRAYSIZE(text));
@@ -1383,10 +1475,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             if (selected >= 0 && current_page == PAGE_WIFI && (unsigned)selected < wifi.view.count) {
                 wifi_choose(selected);
                 wifi_build_view();
-                RECT client_rect;
-                settings_standard_refresh(w);
-                GetClientRect(w, &client_rect);
-                settings_standard_layout(w, client_rect.right, client_rect.bottom);
+                settings_sync_wifi_controls(true);
                 settings_standard_update_details(w);
             }
             if (selected >= 0 && current_page == PAGE_BLUETOOTH && (unsigned)selected < bluetooth.count) {
@@ -1403,30 +1492,9 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
                 SetWindowTextW(settings_action, selected >= 0 ? L"Uninstall selected app" : L"Select an app");
             return 0;
         }
-        if (HIWORD(wp) == EN_CHANGE && current_page == PAGE_WIFI &&
-            ((int)LOWORD(wp) == SETTINGS_WIFI_USER_ID || (int)LOWORD(wp) == SETTINGS_WIFI_KEY_ID)) {
-            WCHAR value[256] = {0};
-            HWND edit = (int)LOWORD(wp) == SETTINGS_WIFI_USER_ID ? settings_wifi_user : settings_wifi_key;
-            GetWindowTextW(edit, value, ARRAYSIZE(value));
-            if ((int)LOWORD(wp) == SETTINGS_WIFI_USER_ID) {
-                wifi_wipe(wifi.user, sizeof(wifi.user));
-                WideCharToMultiByte(CP_UTF8, 0, value, -1, wifi.user, sizeof(wifi.user), NULL, NULL);
-            } else {
-                wifi_wipe(wifi.key, sizeof(wifi.key));
-                WideCharToMultiByte(CP_UTF8, 0, value, -1, wifi.key, sizeof(wifi.key), NULL, NULL);
-            }
-            return 0;
-        }
-        if (HIWORD(wp) == EN_SETFOCUS && current_page == PAGE_WIFI &&
-            ((int)LOWORD(wp) == SETTINGS_WIFI_USER_ID || (int)LOWORD(wp) == SETTINGS_WIFI_KEY_ID)) {
-            wifi.user_focus = (int)LOWORD(wp) == SETTINGS_WIFI_USER_ID;
-            if (settings_canvas) InvalidateRect(settings_canvas, NULL, FALSE);
-            return 0;
-        }
-        if (HIWORD(wp) == EN_KILLFOCUS && current_page == PAGE_WIFI &&
-            ((int)LOWORD(wp) == SETTINGS_WIFI_USER_ID || (int)LOWORD(wp) == SETTINGS_WIFI_KEY_ID)) {
-            wifi.user_focus = false;
-            if (settings_canvas) InvalidateRect(settings_canvas, NULL, FALSE);
+        if (current_page == PAGE_WIFI && (HWND)lp == settings_wifi_connect &&
+            LOWORD(wp) == SETTINGS_WIFI_CONNECT_ID && HIWORD(wp) == BN_CLICKED) {
+            settings_submit_wifi(w);
             return 0;
         }
         if ((int)LOWORD(wp) == SETTINGS_NET_MANUAL_ID && HIWORD(wp) == BN_CLICKED) {
@@ -1527,22 +1595,6 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     case SETTINGS_WIFI_EVENT:
         if (wifi_event(wp, lp)) settings_standard_update_details(w);
         return 0;
-    case SETTINGS_WIFI_SELECTION_CHANGED: {
-        settings_standard_refresh(w);
-        RECT client_rect;
-        GetClientRect(w, &client_rect);
-        settings_standard_layout(w, client_rect.right, client_rect.bottom);
-        settings_standard_update_details(w);
-        WLAN_AVAILABLE_NETWORK *network = wifi_selection();
-        if (wp && network && network->bSecurityEnabled && !wifi.connected) {
-            HWND edit = wifi_is_enterprise(network) ? settings_wifi_user : settings_wifi_key;
-            if (edit) {
-                SetFocus(edit);
-                SendMessageW(edit, EM_SETSEL, (WPARAM)-1, (LPARAM)-1);
-            }
-        } else if (settings_canvas) SetFocus(settings_canvas);
-        return 0;
-    }
     case WM_DESTROY:
         KillTimer(w, 1);
         wifi_close();

@@ -22,6 +22,7 @@ static struct {
     DOT11_SSID connected_ssid;
     DWORD connected_auth;
     WifiJob job;
+    unsigned fields_revision;
     bool connected, have_adapter, scanned, user_focus, active;
     char key[65], user[64], target[40];
 } wifi = { .view.selected = -1 };
@@ -37,6 +38,7 @@ static void wifi_fields_clear(void)
     wifi_wipe(wifi.key, sizeof(wifi.key));
     wifi_wipe(wifi.user, sizeof(wifi.user));
     wifi.user_focus = true;
+    ++wifi.fields_revision;
 }
 
 static bool wifi_ssid_equal(const DOT11_SSID *a, const DOT11_SSID *b)
@@ -191,6 +193,22 @@ static void wifi_collect_scan(void)
         wifi_error("The scan failed", error);
         return;
     }
+    /* A signal-strength change must not reorder the form being edited. */
+    if (selected) {
+        DWORD next = 0;
+        for (DWORD i = 0; i < wifi.view.count && next < networks->dwNumberOfItems; ++i) {
+            const WLAN_AVAILABLE_NETWORK *old = &wifi.networks->Network[i];
+            for (DWORD j = next; j < networks->dwNumberOfItems; ++j) {
+                WLAN_AVAILABLE_NETWORK *match = &networks->Network[j];
+                if (old->dot11DefaultAuthAlgorithm != match->dot11DefaultAuthAlgorithm ||
+                    !wifi_ssid_equal(&old->dot11Ssid, &match->dot11Ssid)) continue;
+                WLAN_AVAILABLE_NETWORK entry = *match;
+                *match = networks->Network[next];
+                networks->Network[next++] = entry;
+                break;
+            }
+        }
+    }
     WlanFreeMemory(wifi.networks);
     WlanFreeMemory(wifi.access_points);
     wifi.networks = networks;
@@ -207,7 +225,6 @@ static void wifi_collect_scan(void)
     snprintf(diagnostic, sizeof(diagnostic), "[SETTINGS] Wi-Fi: %lu network(s) found\n", networks->dwNumberOfItems);
     OutputDebugStringA(diagnostic);
 }
-
 static void wifi_connection(void)
 {
     DWORD size;
@@ -540,18 +557,11 @@ static void wifi_click(int x, int y, int w, int mouse_x, int mouse_y)
         WLAN_AVAILABLE_NETWORK *selected = wifi_selection();
         bool enterprise = selected && wifi_is_enterprise(selected);
         int selection = wifi.view.selected;
-        int row = SettingsWifiRowY(y, selection, selection, enterprise);
-        if (selected && !wifi_row_connected(selected) &&
-            inside(SettingsWifiConnect(x, row, w, enterprise), mouse_x, mouse_y)) wifi_connect();
-        else if (selected && enterprise && inside(SettingsWifiUser(x, row, w), mouse_x, mouse_y)) wifi.user_focus = true;
-        else if (selected && inside(SettingsWifiKey(x, row, w, enterprise), mouse_x, mouse_y)) wifi.user_focus = false;
-        else {
-            for (unsigned i = 0; i < wifi.view.count; ++i) {
-                row = SettingsWifiRowY(y, (int)i, selection, enterprise);
-                if (inside(SETTINGS_RECT(x, row, w, SETTINGS_WIFI_ROW_H - 8), mouse_x, mouse_y)) {
-                    wifi_choose(selection == (int)i ? -1 : (int)i);
-                    break;
-                }
+        for (unsigned i = 0; i < wifi.view.count; ++i) {
+            int row = SettingsWifiRowY(y, (int)i, selection, enterprise);
+            if (inside(SETTINGS_RECT(x, row, w, SETTINGS_WIFI_ROW_H - 8), mouse_x, mouse_y)) {
+                if (selection != (int)i) wifi_choose((int)i);
+                break;
             }
         }
     }
@@ -567,26 +577,7 @@ static bool wifi_key(WPARAM key)
     else if (key == VK_UP && selected >= 0) wifi_choose(selected > 0 ? selected - 1 : 0);
     else if (selected < 0) return false;
     else if (key == VK_ESCAPE) wifi_choose(-1);
-    else if (key == VK_RETURN) wifi_connect();
-    else if (key == VK_TAB && wifi_is_enterprise(wifi_selection())) wifi.user_focus = !wifi.user_focus;
     else return false;
-    wifi_build_view();
-    return true;
-}
-
-static bool wifi_char(WPARAM ch)
-{
-    WLAN_AVAILABLE_NETWORK *network = wifi_selection();
-    if (!network || !network->bSecurityEnabled || wifi_row_connected(network)) return false;
-    bool user = wifi_is_enterprise(network) && wifi.user_focus;
-    char *field = user ? wifi.user : wifi.key;
-    size_t capacity = user ? sizeof(wifi.user) : sizeof(wifi.key);
-    size_t length = strlen(field);
-    if (ch == '\b' && length) field[length - 1] = 0;
-    else if (ch >= ' ' && ch <= '~' && length + 1 < capacity) {
-        field[length] = (char)ch;
-        field[length + 1] = 0;
-    } else return false;
     wifi_build_view();
     return true;
 }

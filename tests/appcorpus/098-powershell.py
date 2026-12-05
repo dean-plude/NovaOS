@@ -33,6 +33,22 @@ $psi.UseShellExecute = $false
 $child = [System.Diagnostics.Process]::Start($psi)
 "pwsh: read [" + $child.StandardOutput.ReadToEnd().Trim() + "]"
 $child.WaitForExit()
+try {
+    $psi.RedirectStandardError = $true
+    $psi.Arguments = '/c echo both redirected'
+    $child = [System.Diagnostics.Process]::Start($psi)
+    "pwsh: two pipes [" + $child.StandardOutput.ReadToEnd().Trim() + "] err [" + $child.StandardError.ReadToEnd().Trim() + "]"
+    $child.WaitForExit()
+    $psi.RedirectStandardError = $false
+    $psi.Arguments = '/c echo read async'
+    $child = [System.Diagnostics.Process]::Start($psi)
+    "pwsh: async [" + $child.StandardOutput.ReadToEndAsync().GetAwaiter().GetResult().Trim() + "]"
+    $child.WaitForExit()
+} catch { "pwsh: Process failed: " + $_.Exception.GetBaseException().ToString() }
+"pwsh: merged [" + (& cmd.exe /c echo merged 2>&1) + "] exit $LASTEXITCODE"
+$out = Join-Path $env:TEMP 'pwsh-native.txt'
+& cmd.exe /c echo into a file > $out
+"pwsh: to file [" + ((Get-Content $out) -join '|') + "]"
 "pwsh: " + (& cmd.exe /c echo from cmd)
 try { [int]::Parse('nova') } catch { "pwsh: caught " + $_.Exception.GetBaseException().GetType().Name }
 $ps = [powershell]::Create().AddScript({ 1..10 | Where-Object { $_ % 2 -eq 0 } | Measure-Object | Select-Object -ExpandProperty Count })

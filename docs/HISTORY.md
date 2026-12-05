@@ -19214,6 +19214,8 @@ wherever it came from, went unreported.
   through the kernel's own view of the same pages.
 - It checks that nothing it drives, the syscalls and the copy routines
   included, touched a program's memory directly, and fails if one did.
+- The `smap` core self-test now also requires that boot self-test to have
+  passed; until now no test looked at its result.
 
 <!-- END generated:history -->
 

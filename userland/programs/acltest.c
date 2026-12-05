@@ -61,6 +61,13 @@ WINADVAPI BOOL WINAPI GetSecurityDescriptorDacl(PSECURITY_DESCRIPTOR sd, LPBOOL 
 WINADVAPI BOOL WINAPI GetSecurityDescriptorOwner(PSECURITY_DESCRIPTOR sd, PSID *o, LPBOOL def);
 WINADVAPI BOOL WINAPI GetAce(PACL acl, DWORD i, LPVOID *ace);
 
+/* Software Restriction Policies (no winsafer.h in our headers yet) */
+WINADVAPI BOOL WINAPI SaferIdentifyLevel(DWORD n, LPVOID props, HANDLE *level, LPVOID reserved);
+WINADVAPI BOOL WINAPI SaferCreateLevel(DWORD scope, DWORD level, DWORD flags, HANDLE *out, LPVOID reserved);
+WINADVAPI BOOL WINAPI SaferCloseLevel(HANDLE level);
+WINADVAPI BOOL WINAPI SaferComputeTokenFromLevel(HANDLE level, HANDLE in, PHANDLE out, DWORD flags, LPVOID reserved);
+WINADVAPI BOOL WINAPI SaferGetLevelInformation(HANDLE level, DWORD cls, LPVOID buf, DWORD size, LPDWORD need);
+
 static int pass, fail;
 #define CHECK(what, cond) do { if (cond) pass++; else { fail++; printf("FAIL: %s\n", what); } } while (0)
 
@@ -715,6 +722,50 @@ static void root_tests(PSID me, PSID users, PSID admins, PSID system)
     FreeSid(packages);
 }
 
+/* Software Restriction Policies, as PowerShell asks them whether a script
+ * may run: with no policy, code is Unrestricted and keeps its own token
+ * (none comes back with SAFER_TOKEN_NULL_IF_EQUAL); Disallowed refuses;
+ * Basic User gives a token with Administrators deny-only */
+static void safer_tests(PSID admins, PSID users)
+{
+    struct { DWORD cb, flags; LPCWSTR path; HANDLE file; BYTE pad[96]; } props = { 0 };
+    props.cb = sizeof(props);
+    props.flags = 1;                                    /* SAFER_CRITERIA_IMAGEPATH */
+    props.path = L"C:\\Windows\\System32\\cmd.exe";
+    HANDLE lv = 0, t = (HANDLE)1;
+    DWORD id = 0, n = 0;
+    WCHAR name[32];
+    BOOL member;
+    CHECK("SaferIdentifyLevel", SaferIdentifyLevel(1, &props, &lv, (LPVOID)L"SCRIPT") && lv);
+    CHECK("no policy: Unrestricted", SaferGetLevelInformation(lv, 1, &id, sizeof(id), &n) && id == 0x40000 && n == 4);
+    CHECK("its name", SaferGetLevelInformation(lv, 3, name, sizeof(name), &n) && !wcscmp(name, L"Unrestricted"));
+    CHECK("Unrestricted: no token with NULL_IF_EQUAL", SaferComputeTokenFromLevel(lv, 0, &t, 1, 0) && !t);
+    DWORD type = 0;
+    CHECK("Unrestricted: else a primary copy of our own", SaferComputeTokenFromLevel(lv, 0, &t, 0, 0) && t &&
+          GetTokenInformation(t, TokenType, &type, sizeof(type), &n) && type == TokenPrimary);
+    if (t) CloseHandle(t);
+    CHECK("SaferCloseLevel", SaferCloseLevel(lv));
+
+    CHECK("SaferCreateLevel: Disallowed", SaferCreateLevel(2, 0, 1, &lv, 0));
+    CHECK("Disallowed: refused by policy", !SaferComputeTokenFromLevel(lv, 0, &t, 1, 0) && GetLastError() == 1260);
+    SaferCloseLevel(lv);
+
+    t = 0;
+    CHECK("SaferCreateLevel: Basic User", SaferCreateLevel(2, 0x20000, 1, &lv, 0));
+    CHECK("Basic User: a token even with NULL_IF_EQUAL", SaferComputeTokenFromLevel(lv, 0, &t, 1, 0) && t);
+    HANDLE imp = 0;
+    CHECK("Basic User: Administrators deny-only", t && DuplicateToken(t, SecurityIdentification, &imp) &&
+          CheckTokenMembership(imp, admins, &member) && !member && CheckTokenMembership(imp, users, &member) && member);
+    BYTE pb[256];
+    CHECK("Basic User: privileges removed but SeChangeNotifyPrivilege",
+          t && GetTokenInformation(t, TokenPrivileges, pb, sizeof(pb), &n) && ((TOKEN_PRIVILEGES *)pb)->PrivilegeCount <= 1);
+    if (imp) CloseHandle(imp);
+    if (t) CloseHandle(t);
+    SaferCloseLevel(lv);
+    CHECK("SaferCreateLevel: unknown level refused", !SaferCreateLevel(2, 0x12345, 1, &lv, 0) &&
+          GetLastError() == ERROR_INVALID_PARAMETER);
+}
+
 int main(void)
 {
     SID_IDENTIFIER_AUTHORITY world = { { 0, 0, 0, 0, 0, 1 } }, nt = { { 0, 0, 0, 0, 0, 5 } };
@@ -783,6 +834,7 @@ int main(void)
     file_tests(me, everyone);
     aclapi_tests(me, everyone, users, admins, system);
     root_tests(me, users, admins, system);
+    safer_tests(admins, users);
 
     printf("acltest: %d passed, %d failed\n", pass, fail);
     return fail ? 1 : 0;

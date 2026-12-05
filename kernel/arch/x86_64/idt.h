@@ -135,7 +135,8 @@ void interrupt_dispatch(InterruptFrame *frame);
  * return (probe.c).  False if the fault wasn't one of those. */
 bool UserCopyFixup(InterruptFrame *f);
 /* A kernel access to a program's page outside the copy routines, which
- * SMAP stopped: reported and let through (probe.c) */
+ * SMAP stopped: true (let through) for a Windows driver's code, else
+ * reported and false, for the kernel's crash screen (probe.c) */
 bool SmapFault(InterruptFrame *f, uint64_t cr2);
 
 /* Install a custom gate (for drivers adding IRQ handlers, etc.) */

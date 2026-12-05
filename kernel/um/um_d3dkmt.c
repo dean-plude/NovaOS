@@ -118,6 +118,9 @@ typedef struct { UINT32 device, resource, global_share, pad; UINT64 rt_data; UIN
 typedef struct { UINT64 size; UINT32 flags, reserved; } NovaAllocation;      /* NOVA_KMT_ALLOCATION */
 typedef struct { UINT32 device, resource; UINT64 list; UINT32 count, flags; } DestroyAllocation2;
 typedef struct { UINT32 device, alloc, flags, pad; UINT64 data; } Lock2;
+typedef struct { UINT32 device, alloc, private_data, count; UINT64 pages, data; UINT32 flags, pad; UINT64 gpu_va; } LockLegacy;
+typedef struct { UINT32 device, count; UINT64 allocations; } UnlockLegacy;
+_Static_assert(sizeof(LockLegacy) == 48 && sizeof(UnlockLegacy) == 16, "legacy Lock/Unlock x64 ABI");
 typedef struct { UINT32 device, alloc; } Unlock2;
 typedef struct {
     UINT32 device, pad;
@@ -215,7 +218,7 @@ enum {
     OP_MAP_GPU_VA, OP_FREE_GPU_VA, OP_MAKE_RESIDENT, OP_EVICT, OP_CREATE_CONTEXT_VIRTUAL, OP_DESTROY_CONTEXT,
     OP_SUBMIT_COMMAND, OP_SIGNAL_FROM_GPU2, OP_WAIT_FROM_GPU, OP_SHARE_OBJECTS, OP_QUERY_RESOURCE_INFO_FROM_NT,
     OP_OPEN_RESOURCE_FROM_NT, OP_OPEN_SYNC_FROM_NT2,
-    OP_CREATE_CONTEXT, OP_RENDER_LEGACY,
+    OP_CREATE_CONTEXT, OP_RENDER_LEGACY, OP_LOCK_LEGACY, OP_UNLOCK_LEGACY, OP_CREATE_ALLOCATION_LEGACY,
 };
 
 #define QAI_UMDRIVERPRIVATE 0
@@ -277,6 +280,7 @@ typedef struct {
     UINT64   va;                      /* an allocation's view while locked; a monitored fence's value page */
     UINT64   gpu_va;                  /* a monitored fence's value page, in the GPU's view (a miniport's) */
     int      locks;
+    bool     lock_readonly;
     UINT32   resource;                /* an allocation's resource (its handle), or 0 */
     bool     shareable;               /* a resource or fence made to be shared by an NT handle */
     void    *priv;                    /* a shareable resource's allocation: its private driver data;
@@ -579,13 +583,16 @@ static bool dup(void **dst, UINT32 *size, const void *src, UINT32 n)
  * @rpriv: its private driver data), shareable by an NT handle with
  * CreateShared and NtSecuritySharing (the older global share handles: not
  * done) */
-static UINT32 create_allocation2(Proc *q, CreateAllocation *a, AllocInfo2 *info, const UINT8 *priv, const void *rt,
-                                 const void *rpriv)
+static UINT32 create_allocation2(Proc *q, CreateAllocation *a, AllocInfo2 *info, UINT8 *priv, const void *rt,
+                                 const void *rpriv, bool legacy)
 {
     Object *d = object(q, a->device, K_DEVICE);
     if (!d) return ST_INVALID_PARAM;
     if (a->flags & ALLOC_FLAGS_UNSUPPORTED) return ST_NOT_SUPPORTED;
     bool res = a->flags & ALLOC_CREATE_RESOURCE, shared = a->flags & ALLOC_CREATE_SHARED;
+    if (legacy && ((a->flags & ~ALLOC_CREATE_RESOURCE) || a->resource || (res && a->num != 1) ||
+                   (!res && a->priv_size && a->num != 1)))
+        return ST_NOT_SUPPORTED;
     if (a->resource && !res) return ST_NOT_SUPPORTED;                  /* (adding to a resource: not yet) */
     if (shared && (!res || !(a->flags & ALLOC_NT_SHARING) || a->num > MAX_SHARE)) return ST_NOT_SUPPORTED;
     UINT32 rh = 0;
@@ -608,7 +615,7 @@ static UINT32 create_allocation2(Proc *q, CreateAllocation *a, AllocInfo2 *info,
     UINT32 i;
     UINT32 st = ST_OK;
     for (i = 0; i < a->num && st == ST_OK; i++) {
-        const UINT8 *pd = priv + (size_t)i * MAX_PRIV;
+        UINT8 *pd = priv + (size_t)i * MAX_PRIV;
         UINT64 bytes = 0;
         UINT32 kmd = 0;
         if (basic) {                            /* NOVA_KMT_ALLOCATION */
@@ -617,7 +624,9 @@ static UINT32 create_allocation2(Proc *q, CreateAllocation *a, AllocInfo2 *info,
             bytes = (spec->size + PAGE_SIZE - 1) & ~(UINT64)(PAGE_SIZE - 1);
             if (!spec->size || spec->size > MAX_ALLOC || q->usage + bytes > g_budget) { st = ST_INVALID_PARAM; break; }
         } else {                                /* the driver's to read */
-            st = DxgkRenderCreateAllocation(luid, kdev, pd, info[i].priv_size, &bytes, &kmd);
+            st = legacy ? DxgkRenderCreateLegacyAllocation(luid, kdev, pd, info[i].priv_size, rpriv, a->priv_size,
+                                                         res, &bytes, &kmd)
+                        : DxgkRenderCreateAllocation(luid, kdev, pd, info[i].priv_size, &bytes, &kmd);
             if (st != ST_OK) break;
             if (bytes > MAX_ALLOC) { DxgkRenderDestroyAllocation(luid, kmd); st = ST_INVALID_PARAM; break; }
         }
@@ -674,10 +683,11 @@ static UINT32 destroy_allocation2(Proc *q, const DestroyAllocation2 *a, const UI
     return ST_OK;
 }
 
-static UINT32 lock2(Proc *q, Lock2 *a, UmProcess *p)
+static UINT32 lock_allocation(Proc *q, Lock2 *a, UmProcess *p, bool readonly)
 {
     Object *o = object(q, a->alloc, K_ALLOC);
     if (!o || o->device != a->device) return ST_INVALID_PARAM;
+    if (o->locks && readonly != o->lock_readonly) return ST_INVALID_PARAM;
     if (!o->locks) {
         if (o->kmd) {
             NT_STATUS st = DxgkRenderLegacyCpuAccess(o->luid, o->kmd, o->mem->f, o->mem->n,
@@ -685,12 +695,14 @@ static UINT32 lock2(Proc *q, Lock2 *a, UmProcess *p)
             if (!NT_SUCCESS_(st)) return (UINT32)st;
         }
         __atomic_add_fetch(&o->mem->refs, 1, __ATOMIC_ACQ_REL);     /* view ref: callback on failure or teardown */
-        o->va = um_map_frames_view(p, o->mem->f, o->mem->n, 0x04 /* PAGE_READWRITE */, mem_unref, o->mem);
+        o->va = um_map_frames_view(p, o->mem->f, o->mem->n, readonly ? 0x02 /* PAGE_READONLY */ : 0x04 /* PAGE_READWRITE */,
+                                  mem_unref, o->mem);
         if (!o->va) {
             if (o->kmd) DxgkRenderLegacyCpuAccess(o->luid, o->kmd, NULL, 0, DXGK_LEGACY_CPU_CANCEL);
             return ST_NO_MEMORY;                                  /* map failure consumed the view reference */
         }
     }
+    o->lock_readonly = readonly;
     o->locks++;
     a->data = o->va;
     return ST_OK;
@@ -704,7 +716,8 @@ static UINT32 unlock2(Proc *q, const Unlock2 *a, UmProcess *p)
         um_unmap_view_at(p, o->va, o->mem);
         o->va = 0;
         if (o->kmd) return (UINT32)DxgkRenderLegacyCpuAccess(o->luid, o->kmd, o->mem->f, o->mem->n,
-                                                           DXGK_LEGACY_CPU_WRITEBACK);
+                                                           o->lock_readonly ? DXGK_LEGACY_CPU_CANCEL :
+                                                                              DXGK_LEGACY_CPU_WRITEBACK);
     }
     return ST_OK;
 }
@@ -1427,30 +1440,49 @@ static UINT64 sys_dxgk(UINT64 op, UINT64 args, UINT64 a3, UINT64 a4)
         um_unlock(&g_lock);
         return st;
     }
-    case OP_CREATE_ALLOCATION2: {
+    case OP_CREATE_ALLOCATION2:
+    case OP_CREATE_ALLOCATION_LEGACY: {
         CreateAllocation a;
         AllocInfo2 info[MAX_LIST];
+        bool legacy = op == OP_CREATE_ALLOCATION_LEGACY;
         if (!in(&a, args, sizeof(a))) return ST_ACCESS_VIOLATION;
         if (!a.num || a.num > MAX_LIST || !in(info, a.info, sizeof(info[0]) * a.num)) return ST_INVALID_PARAM;
         bool res = a.flags & ALLOC_CREATE_RESOURCE;     /* (a resource's own data) */
-        if (res && (a.rt_size > MAX_RT || a.priv_size > MAX_RT)) return ST_INVALID_PARAM;
-        UINT8 *priv = kzalloc((size_t)a.num * MAX_PRIV + (res ? 2 * MAX_RT : 0));
+        bool private_resource = res || legacy;
+        if (private_resource && (a.rt_size > MAX_RT || a.priv_size > MAX_RT)) return ST_INVALID_PARAM;
+        UINT8 *priv = kzalloc((size_t)a.num * MAX_PRIV + (private_resource ? 2 * MAX_RT : 0));
         if (!priv) return ST_NO_MEMORY;
-        UINT8 *rt = priv + (size_t)a.num * MAX_PRIV, *rpriv = rt + MAX_RT;
-        bool ok = !res || ((!a.rt_size || in(rt, a.rt_data, a.rt_size)) && (!a.priv_size || in(rpriv, a.priv, a.priv_size)));
+        UINT8 *rt = private_resource ? priv + (size_t)a.num * MAX_PRIV : NULL;
+        UINT8 *rpriv = private_resource ? rt + MAX_RT : NULL;
+        bool ok = !private_resource || ((!a.rt_size || in(rt, a.rt_data, a.rt_size)) &&
+                                        (!a.priv_size || in(rpriv, a.priv, a.priv_size)));
         for (UINT32 i = 0; ok && i < a.num; i++)
-            if (info[i].priv_size > MAX_PRIV || (info[i].priv_size && !in(priv + (size_t)i * MAX_PRIV, info[i].priv,
-                                                                          info[i].priv_size)))
+            if ((legacy && (info[i].section || info[i].flags)) || info[i].priv_size > MAX_PRIV ||
+                (info[i].priv_size && !in(priv + (size_t)i * MAX_PRIV, info[i].priv, info[i].priv_size)))
                 ok = false;
         if (!ok) { kfree(priv); return ST_INVALID_PARAM; }
-        if (!res) a.rt_size = a.priv_size = 0;
+        if (!private_resource) a.rt_size = a.priv_size = 0;
         um_lock(&g_lock);
         Proc *q = proc_of(p, true);
-        UINT32 st = q ? create_allocation2(q, &a, info, priv, rt, rpriv) : ST_NO_MEMORY;
+        UINT32 st = q ? create_allocation2(q, &a, info, priv, rt, rpriv, legacy) : ST_NO_MEMORY;
         um_unlock(&g_lock);
+        if (st == ST_OK && legacy)
+            for (UINT32 i = 0; ok && i < a.num; i++)
+                if (info[i].priv_size)
+                    ok = out(info[i].priv, priv + (size_t)i * MAX_PRIV, info[i].priv_size);
         kfree(priv);
-        if (st == ST_OK && (!out(a.info, info, sizeof(info[0]) * a.num) || (res && !out(args, &a, sizeof(a)))))
+        if (st == ST_OK && (!ok || !out(a.info, info, sizeof(info[0]) * a.num) || (res && !out(args, &a, sizeof(a))))) {
+            if (legacy) {
+                UINT32 handles[MAX_LIST];
+                for (UINT32 i = 0; i < a.num; i++) handles[i] = info[i].alloc;
+                DestroyAllocation2 rollback = { .device = a.device, .resource = res ? a.resource : 0, .count = a.num };
+                um_lock(&g_lock);
+                q = proc_of(p, false);
+                if (q) destroy_allocation2(q, &rollback, handles, p);
+                um_unlock(&g_lock);
+            }
             return ST_ACCESS_VIOLATION;
+        }
         return st;
     }
     case OP_DESTROY_ALLOCATION2: {
@@ -1464,8 +1496,71 @@ static UINT64 sys_dxgk(UINT64 op, UINT64 args, UINT64 a3, UINT64 a4)
         um_unlock(&g_lock);
         return st;
     }
-    case OP_LOCK2: SIMPLE(Lock2, lock2(q_, &a_, p));
+    case OP_LOCK2: SIMPLE(Lock2, lock_allocation(q_, &a_, p, false));
     case OP_UNLOCK2: SIMPLE(Unlock2, unlock2(q_, &a_, p));
+    case OP_LOCK_LEGACY: {
+        LockLegacy a;
+        if (!in(&a, args, sizeof(a))) return ST_ACCESS_VIOLATION;
+        /* Whole linear allocations. No rename, page subset, aperture
+         * swizzle, alternate VA or requests that bypass GPU sync. */
+        const UINT32 supported = 0x01u /* ReadOnly */ | 0x02u /* WriteOnly */ |
+                                 0x04u /* DoNotWait */ | 0x10u /* LockEntire */ | 0x20u /* DoNotEvict */;
+        if ((a.flags & 3) == 3 || a.count || a.pages) return ST_INVALID_PARAM;
+        if (!(a.flags & 0x10u) || (a.flags & ~supported)) return ST_NOT_SUPPORTED;
+        Lock2 lock = {.device = a.device, .alloc = a.alloc};
+        um_lock(&g_lock);
+        Proc *q = proc_of(p, false);
+        UINT32 st = lock_allocation(q, &lock, p, (a.flags & 1) != 0);
+        Memory *view = NULL;
+        if (st == ST_OK) {
+            view = object(q, a.alloc, K_ALLOC)->mem;
+            __atomic_add_fetch(&view->refs, 1, __ATOMIC_ACQ_REL);
+        }
+        um_unlock(&g_lock);
+        if (st == ST_OK) {
+            a.data = lock.data;
+            a.gpu_va = 0;
+            if (!out(args, &a, sizeof(a))) {
+                um_lock(&g_lock);
+                q = proc_of(p, false);
+                Object *o = object(q, a.alloc, K_ALLOC);
+                if (o && o->mem == view && o->va == lock.data && o->locks) {
+                    if (o->locks == 1) o->lock_readonly = true;    /* only discard this lock's data */
+                    const Unlock2 ul = {a.device, a.alloc};
+                    unlock2(q, &ul, p);
+                }
+                um_unlock(&g_lock);
+                st = ST_ACCESS_VIOLATION;
+            }
+            mem_unref(view);
+        }
+        return st;
+    }
+    case OP_UNLOCK_LEGACY: {
+        UnlockLegacy a;
+        UINT32 handles[MAX_LIST];
+        if (!in(&a, args, sizeof(a))) return ST_ACCESS_VIOLATION;
+        if (!a.count || a.count > MAX_LIST) return ST_INVALID_PARAM;
+        if (!in(handles, a.allocations, sizeof(handles[0]) * a.count)) return ST_ACCESS_VIOLATION;
+        um_lock(&g_lock);
+        Proc *q = proc_of(p, false);
+        UINT32 st = ST_OK;
+        for (UINT32 i = 0; i < a.count; i++) {
+            Object *o = object(q, handles[i], K_ALLOC);
+            if (!o || o->device != a.device || !o->locks) { st = ST_INVALID_PARAM; break; }
+            for (UINT32 j = 0; j < i; j++)
+                if (handles[j] == handles[i]) { st = ST_INVALID_PARAM; break; }
+        }
+        if (st == ST_OK) {
+            for (UINT32 i = 0; i < a.count; i++) {
+                const Unlock2 ul = {a.device, handles[i]};
+                UINT32 status = unlock2(q, &ul, p);
+                if (st == ST_OK) st = status;
+            }
+        }
+        um_unlock(&g_lock);
+        return st;
+    }
     case OP_CREATE_SYNC2: SIMPLE(CreateSync2, create_sync2(q_, &a_, p));
     case OP_DESTROY_SYNC: {
         HandleOnly a;

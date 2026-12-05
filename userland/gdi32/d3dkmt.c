@@ -37,6 +37,7 @@ void *memcpy(void *d, const void *s, size_t n);
 
 #define STATUS_NOT_SUPPORTED ((LONG)0xC00000BB)
 #define ST_INVALID ((LONG)0xC000000D)
+#define MAX_LIST 64                     /* (the kernel's: allocations one call may name) */
 
 #define KMT(name) GDIAPI LONG name(void *args) { (void)args; return STATUS_NOT_SUPPORTED; }
 
@@ -57,7 +58,7 @@ enum {
     OP_MAP_GPU_VA, OP_FREE_GPU_VA, OP_MAKE_RESIDENT, OP_EVICT, OP_CREATE_CONTEXT_VIRTUAL, OP_DESTROY_CONTEXT,
     OP_SUBMIT_COMMAND, OP_SIGNAL_FROM_GPU2, OP_WAIT_FROM_GPU, OP_SHARE_OBJECTS, OP_QUERY_RESOURCE_INFO_FROM_NT,
     OP_OPEN_RESOURCE_FROM_NT, OP_OPEN_SYNC_FROM_NT2,
-    OP_CREATE_CONTEXT, OP_RENDER_LEGACY,
+    OP_CREATE_CONTEXT, OP_RENDER_LEGACY, OP_LOCK_LEGACY, OP_UNLOCK_LEGACY, OP_CREATE_ALLOCATION_LEGACY,
 };
 
 static LONG kmt(ULONG op, void *args) { return args ? NtNovaDxgkCtl(op, args) : ST_INVALID; }
@@ -112,8 +113,6 @@ typedef struct { UINT device, pad; U64 nt; UINT num, pad2; U64 info; UINT rt_siz
 typedef struct { UINT device, pad; U64 nt, rt; UINT rt_size, total_size, rpriv_size, num; } QRI64;
 typedef struct { U64 nt; UINT device, flags, sync, pad; U64 cpu_va, gpu_va; UINT affinity, pad2; U64 rest[5]; } OSYNC64;
 typedef struct { ULONG Length, pad; U64 RootDirectory, ObjectName; ULONG Attributes, pad2; U64 Sd, Sqos; } OA64;
-
-#define MAX_LIST 64                     /* (the kernel's: allocations one call may name) */
 
 #define CALL(op, args) return wow_##op((void *)(args))
 
@@ -217,7 +216,7 @@ static LONG wow_OP_CREATE_DEVICE(D3DKMT_CREATEDEVICE *a)
     return st;
 }
 
-static LONG wow_OP_CREATE_ALLOCATION2(D3DKMT_CREATEALLOCATION *a)
+static LONG wow_create_allocation(ULONG op, D3DKMT_CREATEALLOCATION *a)
 {
     if (!a || !a->NumAllocations || a->NumAllocations > MAX_LIST || !a->pAllocationInfo2) return ST_INVALID;
     AI64 info[MAX_LIST];
@@ -234,7 +233,7 @@ static LONG wow_OP_CREATE_ALLOCATION2(D3DKMT_CREATEALLOCATION *a)
     CA64 k = { a->hDevice, a->hResource, a->hGlobalShare, 0, P(a->pPrivateRuntimeData), a->PrivateRuntimeDataSize, 0,
                P(a->pPrivateDriverData), a->PrivateDriverDataSize, a->NumAllocations, P(info), a->Flags, 0,
                H(a->hPrivateRuntimeResourceHandle) };
-    LONG st = kmt(OP_CREATE_ALLOCATION2, &k);
+    LONG st = kmt(op, &k);
     if (st) return st;
     for (UINT i = 0; i < a->NumAllocations; i++) {
         ai[i].hAllocation = info[i].alloc;
@@ -245,11 +244,37 @@ static LONG wow_OP_CREATE_ALLOCATION2(D3DKMT_CREATEALLOCATION *a)
     return st;
 }
 
+static LONG wow_OP_CREATE_ALLOCATION2(D3DKMT_CREATEALLOCATION *a)
+{
+    return wow_create_allocation(OP_CREATE_ALLOCATION2, a);
+}
+
 static LONG wow_OP_DESTROY_ALLOCATION2(const D3DKMT_DESTROYALLOCATION2 *a)
 {
     if (!a) return ST_INVALID;
     DA64 k = { a->hDevice, a->hResource, P(a->phAllocationList), a->AllocationCount, a->Flags };
     return kmt(OP_DESTROY_ALLOCATION2, &k);
+}
+
+static LONG wow_OP_LOCK_LEGACY(D3DKMT_LOCK *a)
+{
+    if (!a) return ST_INVALID;
+    struct { UINT device, alloc, priv, count; U64 pages, data; UINT flags, pad; U64 gpu; } k = {
+        a->hDevice, a->hAllocation, a->PrivateDriverData, a->NumPages, P(a->pPages), 0, a->Flags, 0, 0
+    };
+    LONG st = kmt(OP_LOCK_LEGACY, &k);
+    if (!st) {
+        a->pData = PTR(k.data);
+        a->GpuVirtualAddress = k.gpu;
+    }
+    return st;
+}
+
+static LONG wow_OP_UNLOCK_LEGACY(const D3DKMT_UNLOCK *a)
+{
+    if (!a) return ST_INVALID;
+    struct { UINT device, count; U64 allocations; } k = {a->hDevice, a->NumAllocations, P(a->phAllocations)};
+    return kmt(OP_UNLOCK_LEGACY, &k);
 }
 
 static LONG wow_OP_LOCK2(D3DKMT_LOCK2 *a)
@@ -435,6 +460,8 @@ GDIAPI LONG D3DKMTCreateDevice(D3DKMT_CREATEDEVICE *a)                   { CALL(
 GDIAPI LONG D3DKMTDestroyDevice(const D3DKMT_DESTROYDEVICE *a)           { CALL(OP_DESTROY_DEVICE, a); }
 GDIAPI LONG D3DKMTCreateAllocation2(D3DKMT_CREATEALLOCATION *a)          { CALL(OP_CREATE_ALLOCATION2, a); }
 GDIAPI LONG D3DKMTDestroyAllocation2(const D3DKMT_DESTROYALLOCATION2 *a) { CALL(OP_DESTROY_ALLOCATION2, a); }
+GDIAPI LONG D3DKMTLock(D3DKMT_LOCK *a)                                   { CALL(OP_LOCK_LEGACY, a); }
+GDIAPI LONG D3DKMTUnlock(const D3DKMT_UNLOCK *a)                         { CALL(OP_UNLOCK_LEGACY, a); }
 GDIAPI LONG D3DKMTLock2(D3DKMT_LOCK2 *a)                                 { CALL(OP_LOCK2, a); }
 GDIAPI LONG D3DKMTUnlock2(const D3DKMT_UNLOCK2 *a)                       { CALL(OP_UNLOCK2, a); }
 GDIAPI LONG D3DKMTDestroySynchronizationObject(const D3DKMT_DESTROYSYNCHRONIZATIONOBJECT *a) { CALL(OP_DESTROY_SYNC, a); }
@@ -510,12 +537,32 @@ GDIAPI LONG D3DKMTShareObjects(UINT count, const D3DKMT_HANDLE *handles, OBJECT_
 #endif
 }
 
-/* The first version: the same structure without Flags */
-typedef struct {
-    D3DKMT_HANDLE hDevice, hResource;
-    const D3DKMT_HANDLE *phAllocationList;
-    UINT AllocationCount;
-} D3DKMT_DESTROYALLOCATION;
+GDIAPI LONG D3DKMTCreateAllocation(D3DKMT_CREATEALLOCATION *a)
+{
+    if (!a || !a->NumAllocations || a->NumAllocations > MAX_LIST || !a->pAllocationInfo) return ST_INVALID;
+    D3DKMT_CREATEALLOCATION converted = *a;
+    D3DDDI_ALLOCATIONINFO2 info[MAX_LIST];
+    memset(info, 0, (size_t)a->NumAllocations * sizeof(info[0]));
+    for (UINT i = 0; i < a->NumAllocations; i++) {
+        const D3DDDI_ALLOCATIONINFO *old = &a->pAllocationInfo[i];
+        if (old->pSystemMem || old->Flags) return STATUS_NOT_SUPPORTED;
+        info[i].pPrivateDriverData = old->pPrivateDriverData;
+        info[i].PrivateDriverDataSize = old->PrivateDriverDataSize;
+        info[i].VidPnSourceId = old->VidPnSourceId;
+    }
+    converted.pAllocationInfo2 = info;
+#ifdef _WIN64
+    LONG st = kmt(OP_CREATE_ALLOCATION_LEGACY, &converted);
+#else
+    LONG st = wow_create_allocation(OP_CREATE_ALLOCATION_LEGACY, &converted);
+#endif
+    if (st) return st;
+    for (UINT i = 0; i < a->NumAllocations; i++)
+        a->pAllocationInfo[i].hAllocation = info[i].hAllocation;
+    a->hResource = converted.hResource;
+    a->hGlobalShare = converted.hGlobalShare;
+    return st;
+}
 
 GDIAPI LONG D3DKMTDestroyAllocation(const D3DKMT_DESTROYALLOCATION *a)
 {

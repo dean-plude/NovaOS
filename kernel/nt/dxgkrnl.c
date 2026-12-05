@@ -113,6 +113,7 @@
 #include "dxgkcommands.h"
 #include "dxgkpaging.h"
 #include "dxgklegacy.h"
+#include "dxgkresidency.h"
 #include "dxgkprimary.h"
 #include "../hal/display.h"
 #include "../ke/irql.h"
@@ -137,6 +138,9 @@
 #define MAX_NODES   8                      /* engines (DXGK_DRIVERCAPS' GpuEngineTopology) */
 #define MAX_INFLIGHT 16                    /* DMA buffers one node has at the driver at once */
 #define MAX_DMA_PRIV 4096                  /* a submission's private driver data */
+#define MAX_LEGACY_DMA_PRIV (64u * 1024u)
+#define MAX_LEGACY_COMMAND_BYTES (4u * 1024u * 1024u)
+#define MAX_LEGACY_DMA_LIST 4096u
 #define RANGE_PAGES 0xFFFFFFFFu            /* a range's "allocation": pages VidMm mapped itself (a fence's) */
 #define QUANTUM_TICKS 20                   /* a buffer's run before another context's work preempts it (200 ms) */
 #define TDR_TICKS   200                    /* Windows' TdrDelay: 2 s for a preemption, or of one buffer alone */
@@ -208,6 +212,8 @@ typedef struct DxgkAdapter {
     struct DxgkCtx    *ctxs;
     struct DxgkCtx    *paging_ctx;         /* owns the WDDM 1.x global paging lane */
     UINT32             paging_node;
+    UINT64             legacy_dma_limit;
+    struct LegacyRenderDma *unsafe_render_dma;
     int                preempt;        /* PreemptionCaps.Graphics (D3DKMDT_GRAPHICS_PREEMPTION_*) */
     bool               engine_tdr;         /* SupportPerEngineTDR: DxgkDdiResetEngine */
     struct {
@@ -263,6 +269,7 @@ typedef struct DxgkDev {
     UINT32          handle;
     void           *kmd;
     DxgkProc       *proc;
+    bool            closing;
 } DxgkDev;
 
 /* A context's queued work: a DMA buffer, fences to signal, or fences to wait for */
@@ -289,6 +296,7 @@ typedef struct DxgkCtx {
     struct DxgkDev *dev;
     void           *kmd;                   /* the driver's (DxgkDdiCreateContext) */
     UINT32          node, priv_max, dma_max, dma_segments;
+    UINT32          allocation_max, patch_max;
     DxgkPacket     *head, *tail;           /* queued, not yet at the driver */
     int             inflight;              /* its DMA buffers at the driver */
     bool            closing;
@@ -305,6 +313,8 @@ typedef struct DxgkGlobal {
     void           *kmd;                   /* the driver's hAllocation */
     UINT64          size;
     int             seg;                   /* (an index into seg[]) */
+    DxgkLegacyRange legacy_range;
+    bool            legacy_writable;
     void           *priv;                  /* the private driver data it was made with (DxgkDdiOpenAllocation's) */
     UINT32          priv_size;
 } DxgkGlobal;
@@ -316,6 +326,10 @@ typedef struct DxgkAlloc {
     DxgkDev        *dev;
     DxgkGlobal     *g;
     void           *devspec;               /* the driver's hDeviceSpecificAllocation */
+    UINT32          pins;                   /* held by scheduler packets (atomic) */
+    bool            closing;
+    bool            quarantined;            /* may still be accessed by DMA (atomic) */
+    bool            cpu_access;             /* CPU has a writable staging view */
 } DxgkAlloc;
 
 static DxgkDriver  *g_drivers;
@@ -326,6 +340,33 @@ static NT_KEVENT    g_render;              /* a mutex: the adapter list, starts 
 static const DxgkFenceOps *g_fops;        /* um_d3dkmt.c's fences */
 static UINT32       g_handles = 0x40000000u;
 static UINT32       g_luids = 0x2000u;     /* (Basic Render's is 0x1000) */
+
+typedef struct LegacyRenderDma {
+    struct LegacyRenderDma *next;
+    DxgkAdapter *adapter;
+    PADDR phys;
+    UINT32 pages, pin_count;
+    DxgkLegacyPin **pins;
+} LegacyRenderDma;
+
+static void release_legacy_dma_backing(LegacyRenderDma *dma)
+{
+    if (dma->phys) pmm_free_pages(dma->phys, dma->pages);
+    kfree(dma);
+}
+
+static void release_legacy_render_dma(void *owner, NT_STATUS status, bool safe)
+{
+    (void)status;
+    LegacyRenderDma *dma = owner;
+    for (UINT32 i = 0; i < dma->pin_count; i++)
+        if (dma->pins[i]) DxgkRenderUnpinLegacyAllocation(dma->pins[i], safe);
+    if (safe) { release_legacy_dma_backing(dma); return; }
+    LegacyRenderDma **list = &dma->adapter->unsafe_render_dma;
+    LegacyRenderDma *head = __atomic_load_n(list, __ATOMIC_RELAXED);
+    do { dma->next = head; } while (!__atomic_compare_exchange_n(list, &head, dma, false,
+                                                                __ATOMIC_RELEASE, __ATOMIC_RELAXED));
+}
 
 static DxgkDriver *driver_of(NT_DRIVER_OBJECT *obj)
 {
@@ -2098,33 +2139,81 @@ static void ctx_destroy(DxgkAdapter *a, DxgkCtx *c)
 }
 
 /* (the last open or share gone: the driver destroys it) */
-static void global_unref(DxgkAdapter *a, DxgkGlobal *g)
+static void global_free(DxgkAdapter *a, DxgkGlobal *g, bool call_driver)
 {
-    if (--g->refs) return;
-    DXGKARG_DESTROYALLOCATION d = { 1, &g->kmd, NULL, 0 };
-    a->drv->full.DxgkDdiDestroyAllocation(a->ctx, &d);
-    a->seg[g->seg].used -= g->size;
+    if (call_driver) {
+        DXGKARG_DESTROYALLOCATION d = { 1, &g->kmd, NULL, 0 };
+        a->drv->full.DxgkDdiDestroyAllocation(a->ctx, &d);
+    }
+    if (g->legacy_range.segment) DxgkLegacyRelease(&a->legacy_mem, &g->legacy_range);
+    else a->seg[g->seg].used -= g->size;
     for (DxgkGlobal **pp = &a->globals; *pp; pp = &(*pp)->next)
         if (*pp == g) { *pp = g->next; break; }
     kfree(g->priv);
     kfree(g);
 }
 
-static void alloc_free(DxgkAdapter *a, DxgkAlloc *al)
+static void global_unref(DxgkAdapter *a, DxgkGlobal *g)
+{
+    if (!--g->refs) global_free(a, g, true);
+}
+
+static void alloc_close(DxgkAdapter *a, DxgkAlloc *al, bool call_driver)
 {
     const DRIVER_INITIALIZATION_DATA *ddi = &a->drv->full;
     DXGKARG_CLOSEALLOCATION c = { 1, &al->devspec };
-    for (DxgkRange *r = al->dev->proc ? al->dev->proc->ranges : NULL; r; r = r->next)
-        if (r->alloc == al->handle) range_unmap(a, al->dev->proc, r);   /* (its ranges stay reserved) */
-    if (al->devspec) ddi->DxgkDdiCloseAllocation(al->dev->kmd, &c);
-    global_unref(a, al->g);
+    if (call_driver) {
+        for (DxgkRange *r = al->dev->proc ? al->dev->proc->ranges : NULL; r; r = r->next)
+            if (r->alloc == al->handle) range_unmap(a, al->dev->proc, r);
+        if (al->devspec) ddi->DxgkDdiCloseAllocation(al->dev->kmd, &c);
+    }
+    if (!--al->g->refs) global_free(a, al->g, call_driver);
     for (DxgkAlloc **pp = &a->allocs; *pp; pp = &(*pp)->next)
         if (*pp == al) { *pp = al->next; break; }
     kfree(al);
 }
 
+static void alloc_free(DxgkAdapter *a, DxgkAlloc *al)
+{
+    al->closing = true;
+    if (!__atomic_load_n(&al->pins, __ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&al->quarantined, __ATOMIC_ACQUIRE)) alloc_close(a, al, true);
+}
+
+static void dev_close(DxgkAdapter *a, DxgkDev *d, bool call_driver)
+{
+    if (call_driver) a->drv->full.DxgkDdiDestroyDevice(d->kmd);
+    if (d->proc) proc_release(a, d->proc);
+    for (DxgkDev **pp = &a->devs; *pp; pp = &(*pp)->next)
+        if (*pp == d) { *pp = d->next; break; }
+    kfree(d);
+}
+
+static bool dev_has_allocs(const DxgkAdapter *a, const DxgkDev *d)
+{
+    for (const DxgkAlloc *al = a->allocs; al; al = al->next)
+        if (al->dev == d) return true;
+    return false;
+}
+
+/* Reap deferred closes after packet retirement. The render and adapter
+ * locks are held. Uncertain DMA ownership keeps the allocation and VRAM
+ * reserved until the adapter has stopped. */
+static void reap_legacy_closes(DxgkAdapter *a)
+{
+    for (DxgkAlloc *al = a->allocs, *next; al; al = next) {
+        next = al->next;
+        if (al->closing) alloc_free(a, al);
+    }
+    for (DxgkDev *d = a->devs, *next; d; d = next) {
+        next = d->next;
+        if (d->closing && !dev_has_allocs(a, d)) dev_close(a, d, true);
+    }
+}
+
 static void dev_free(DxgkAdapter *a, DxgkDev *d)
 {
+    d->closing = true;
     for (DxgkCtx *c = a->ctxs, *next; c; c = next) {
         next = c->next;
         if (c->dev == d) ctx_destroy(a, c);
@@ -2133,11 +2222,7 @@ static void dev_free(DxgkAdapter *a, DxgkDev *d)
         next = al->next;
         if (al->dev == d) alloc_free(a, al);
     }
-    a->drv->full.DxgkDdiDestroyDevice(d->kmd);
-    if (d->proc) proc_release(a, d->proc);
-    for (DxgkDev **pp = &a->devs; *pp; pp = &(*pp)->next)
-        if (*pp == d) { *pp = d->next; break; }
-    kfree(d);
+    if (!dev_has_allocs(a, d)) dev_close(a, d, true);
 }
 
 /* (a stopping adapter: what processes still have of it goes first) */
@@ -2145,12 +2230,34 @@ static void render_teardown(DxgkAdapter *a)
 {
     lock(a);
     int n = 0;
-    while (a->devs) { dev_free(a, a->devs); n++; }
-    while (a->globals) { a->globals->refs = 1; global_unref(a, a->globals); }   /* (shares still held: they find nothing) */
+    for (DxgkDev *d = a->devs, *next; d; d = next) {
+        next = d->next;
+        dev_free(a, d);
+        n++;
+    }
+    if (!a->physical_dma) {
+        /* (shares still held: they find nothing) */
+        while (a->globals) { a->globals->refs = 1; global_unref(a, a->globals); }
+    }
     a->nseg = 0;
     unlock(a);
     sch_stop(a);
-    if (n) kprintf("[DXGK] %s: %d device(s) destroyed with the adapter\n", a->drv->service, n);
+    if (n) kprintf("[DXGK] %s: %d render device(s) closed for adapter stop\n", a->drv->service, n);
+}
+
+/* VidSch has stopped and the PDO has disabled PCI bus mastering. Pending
+ * legacy objects that were unsafe to close have no live kernel handles. */
+static void release_stopped_legacy(DxgkAdapter *a)
+{
+    if (!a->physical_dma) return;
+    while (a->unsafe_render_dma) {
+        LegacyRenderDma *dma = a->unsafe_render_dma;
+        a->unsafe_render_dma = dma->next;
+        release_legacy_dma_backing(dma);
+    }
+    while (a->allocs) alloc_close(a, a->allocs, false);
+    while (a->devs) dev_close(a, a->devs, false);
+    while (a->globals) global_free(a, a->globals, false);
 }
 
 static void intr_disconnect(DxgkAdapter *a)
@@ -2308,6 +2415,9 @@ static NT_STATUS adapter_start(DxgkAdapter *a, NT_CM_RESOURCE_LIST *xlat)
     if (a->drv->render) {
         if (legacy) {
             a->paging_node = caps.MemoryManagementCaps.PagingNode;
+            a->legacy_dma_limit = 1ull << 32;
+            if (caps.HighestAcceptableAddress && caps.HighestAcceptableAddress < a->legacy_dma_limit)
+                a->legacy_dma_limit = caps.HighestAcceptableAddress + 1;
             if (legacy_segments(a))
                 sch_start(a, caps.GpuEngineTopology.NbAsymetricProcessingNodes ?
                           caps.GpuEngineTopology.NbAsymetricProcessingNodes : 1);
@@ -2341,7 +2451,10 @@ static NT_STATUS adapter_start(DxgkAdapter *a, NT_CM_RESOURCE_LIST *xlat)
         kprintf("[DXGK] %s: boot mode %dx%d unavailable; keeping the firmware scanout\n", svc, w, h);
         return NT_STATUS_SUCCESS;
     }
-    a->disp = (DisplayWddm){ a->drv->service, a, disp_set_mode, disp_present };
+    a->disp = (DisplayWddm){
+        .name = svc, .ctx = a, .display_only = !a->drv->render,
+        .set_mode = disp_set_mode, .present = disp_present,
+    };
     a->shown = true;
     DisplayWddmOffer(&a->disp, a->modes, a->nmodes, a->cur);
     return NT_STATUS_SUCCESS;
@@ -2401,6 +2514,7 @@ static NT_STATUS adapter_stop(DxgkAdapter *a, NT_IRP *irp, bool remove)
     intr_disconnect(a);
     if (remove) { ddi->DxgkDdiRemoveDevice(a->ctx); unmap_leftovers(a); }
     st = forward(a, irp);
+    release_stopped_legacy(a);
     if (a->shown) DisplayWddmWithdraw(&a->disp, (DisplayMode){ (int)info.Width, (int)info.Height });
     a->shown = false;
     unlock(a);
@@ -2784,7 +2898,7 @@ bool DxgkRenderFind(UINT64 luid, DxgkRenderInfo *out)
 
 static DxgkDev *dev_of(DxgkAdapter *a, UINT32 h)
 {
-    for (DxgkDev *d = a ? a->devs : NULL; d; d = d->next) if (d->handle == h) return d;
+    for (DxgkDev *d = a ? a->devs : NULL; d; d = d->next) if (d->handle == h && !d->closing) return d;
     return NULL;
 }
 
@@ -2830,6 +2944,11 @@ void DxgkRenderDestroyDevice(UINT64 luid, UINT32 dev)
     DxgkAdapter *a = render_adapter(luid);
     DxgkDev *d = dev_of(a, dev);
     if (d) { lock(a); dev_free(a, d); unlock(a); }
+    if (a && a->physical_dma) {
+        lock(a);
+        reap_legacy_closes(a);
+        unlock(a);
+    }
     render_unlock();
 }
 
@@ -2870,6 +2989,35 @@ static NT_STATUS alloc_open(DxgkAdapter *a, DxgkDev *d, DxgkGlobal *g, bool crea
     return NT_STATUS_SUCCESS;
 }
 
+/* CPU-visible linear placement for legacy allocations. The mapped range
+ * is zeroed before any driver/user access to avoid exposing old VRAM. */
+static NT_STATUS place_legacy(DxgkAdapter *a, DxgkGlobal *g, const DXGK_ALLOCATIONINFO *ai, UINT64 bytes)
+{
+    const UINT32 unsupported = 0x00000002u /* PermanentSysMem */ | 0x00000008u /* Protected */ |
+                               0x00000010u /* ExistingSysMem */ | 0x00000020u /* ExistingKernelSysMem */ |
+                               0x00000040u /* FromEndOfSegment */ | 0x00000080u /* Swizzled */ |
+                               0x00000400u /* UseAlternateVA */;
+    if (!bytes || bytes > (1ull << 30) || (ai->Flags & unsupported)) return NT_STATUS_NOT_SUPPORTED;
+
+    UINT32 set = ai->SupportedWriteSegmentSet ? ai->SupportedWriteSegmentSet : ai->SupportedReadSegmentSet;
+    if (ai->SupportedReadSegmentSet) set &= ai->SupportedReadSegmentSet;
+    for (UINT32 i = 0; i < a->legacy_mem.count; i++)
+        if (a->legacy_mem.segments[i].flags & DXGK_SEGMENT_PITCH_ALIGNMENT) set &= ~(1u << i);
+    if (!DxgkLegacyReserveVisible(&a->legacy_mem, set, ai->PreferredSegment & 31, bytes, ai->Alignment,
+                                  &g->legacy_range))
+        return ST_NO_VIDEO_MEMORY;
+    const UINT32 segment_bit = 1u << (g->legacy_range.segment - 1);
+    g->legacy_writable = (ai->SupportedWriteSegmentSet & segment_bit) != 0;
+    void *base = nt_MmMapIoSpace((INT64)g->legacy_range.cpu_phys, g->legacy_range.size, 0 /* MmNonCached */);
+    if (!base) {
+        DxgkLegacyRelease(&a->legacy_mem, &g->legacy_range);
+        return NT_STATUS_NO_MEMORY;
+    }
+    memset(base, 0, (size_t)g->legacy_range.size);
+    nt_MmUnmapIoSpace(base, g->legacy_range.size);
+    return NT_STATUS_SUCCESS;
+}
+
 UINT32 DxgkRenderCreateAllocation(UINT64 luid, UINT32 dev, const void *priv, UINT32 priv_size, UINT64 *size,
                                   UINT32 *alloc)
 {
@@ -2883,21 +3031,26 @@ UINT32 DxgkRenderCreateAllocation(UINT64 luid, UINT32 dev, const void *priv, UIN
     if (!g || (priv_size && !copy)) { kfree(g); render_unlock(); return (UINT32)NT_STATUS_NO_MEMORY; }
     if (priv_size) memcpy(copy, priv, priv_size);
     lock(a);
+    if (a->physical_dma) reap_legacy_closes(a);
     DXGK_ALLOCATIONINFO ai;
     memset(&ai, 0, sizeof(ai));
     ai.pPrivateDriverData = copy;
     ai.PrivateDriverDataSize = priv_size;
     DXGKARG_CREATEALLOCATION ca = { NULL, 0, 1, &ai, NULL, 0 };
     NT_STATUS st = ddi->DxgkDdiCreateAllocation(a->ctx, &ca);
-    UINT64 bytes = (ai.Size + PAGE_SIZE - 1) & ~(UINT64)(PAGE_SIZE - 1);
+    UINT64 bytes = ai.Size <= UINT64_MAX - (PAGE_SIZE - 1) ?
+                   (ai.Size + PAGE_SIZE - 1) & ~(UINT64)(PAGE_SIZE - 1) : 0;
     int seg = -1;
     if (NT_SUCCESS_(st)) {
-        UINT32 set = ai.SupportedWriteSegmentSet ? ai.SupportedWriteSegmentSet : ai.SupportedReadSegmentSet;
-        seg = bytes ? place(a, set, ai.PreferredSegment, bytes) : -1;
-        if (seg < 0) {                                    /* (no eviction yet: full is full) */
+        if (a->physical_dma) st = place_legacy(a, g, &ai, bytes);
+        else {
+            UINT32 set = ai.SupportedWriteSegmentSet ? ai.SupportedWriteSegmentSet : ai.SupportedReadSegmentSet;
+            seg = bytes ? place(a, set, ai.PreferredSegment, bytes) : -1;
+            if (seg < 0) st = bytes ? ST_NO_VIDEO_MEMORY : NT_STATUS_INVALID_PARAMETER;
+        }
+        if (!NT_SUCCESS_(st)) {
             DXGKARG_DESTROYALLOCATION da = { 1, &ai.hAllocation, NULL, 0 };
             ddi->DxgkDdiDestroyAllocation(a->ctx, &da);
-            st = bytes ? ST_NO_VIDEO_MEMORY : NT_STATUS_INVALID_PARAMETER;
         }
     }
     DxgkAlloc *al = NULL;
@@ -2909,7 +3062,7 @@ UINT32 DxgkRenderCreateAllocation(UINT64 luid, UINT32 dev, const void *priv, UIN
         g->priv = copy;
         g->priv_size = priv_size;
         g->refs = 1;                                      /* (until it is open: alloc_open takes its own) */
-        a->seg[seg].used += bytes;
+        if (!g->legacy_range.segment) a->seg[seg].used += bytes;
         g->next = a->globals;
         a->globals = g;
         st = alloc_open(a, d, g, true, &al);
@@ -2924,12 +3077,89 @@ UINT32 DxgkRenderCreateAllocation(UINT64 luid, UINT32 dev, const void *priv, UIN
     return (UINT32)st;
 }
 
+/* render_lock and the adapter lock are held through this lookup. */
+static NT_STATUS pin_legacy_allocation(DxgkAdapter *a, DxgkCtx *c, UINT32 allocation, bool write,
+                                       DXGK_ALLOCATIONLIST *entry, DxgkLegacyPin **pin)
+{
+    DxgkAlloc *al = a->allocs;
+    while (al && al->handle != allocation) al = al->next;
+    if (!al || al->dev != c->dev || !al->devspec || al->closing || al->cpu_access || !al->g->legacy_range.segment ||
+        (write && !al->g->legacy_writable) || __atomic_load_n(&al->quarantined, __ATOMIC_ACQUIRE))
+        return NT_STATUS_INVALID_PARAMETER;
+    const DxgkLegacyRange *r = &al->g->legacy_range;
+    const DxgkLegacySegment *seg = &a->legacy_mem.segments[r->segment - 1];
+    *entry = (DXGK_ALLOCATIONLIST){al->devspec, (r->segment << 1) | (write ? 1u : 0u),
+                                  seg->gpu_base + r->offset};
+    __atomic_add_fetch(&al->pins, 1, __ATOMIC_RELAXED);
+    *pin = al;
+    return NT_STATUS_SUCCESS;
+}
+
+void DxgkRenderUnpinLegacyAllocation(DxgkLegacyPin *pin, bool safe)
+{
+    if (!safe) __atomic_store_n(&pin->quarantined, true, __ATOMIC_RELEASE);
+    __atomic_sub_fetch(&pin->pins, 1, __ATOMIC_RELEASE);
+}
+
+NT_STATUS DxgkRenderLegacyCpuAccess(UINT64 luid, UINT32 allocation, const PADDR *frames,
+                                    UINT64 count, DxgkLegacyCpuOp op)
+{
+    render_lock();
+    DxgkAdapter *a = render_adapter(luid);
+    if (!a || !a->physical_dma) {
+        render_unlock();
+        return a ? NT_STATUS_SUCCESS : ST_DEVICE_REMOVED;
+    }
+    lock(a);
+    DxgkAlloc *al = a->allocs;
+    while (al && al->handle != allocation) al = al->next;
+    NT_STATUS st = NT_STATUS_INVALID_PARAMETER;
+    bool read = op == DXGK_LEGACY_CPU_READBACK;
+    if (al && !al->closing && al->g->legacy_range.segment) {
+        if (op == DXGK_LEGACY_CPU_CANCEL) {
+            al->cpu_access = false;
+            st = NT_STATUS_SUCCESS;
+        } else if (__atomic_load_n(&al->quarantined, __ATOMIC_ACQUIRE)) {
+            st = ST_DEVICE_REMOVED;
+        } else if (__atomic_load_n(&al->pins, __ATOMIC_ACQUIRE) || (read && al->cpu_access)) {
+            st = (NT_STATUS)0xC01E0102u;                       /* STATUS_GRAPHICS_ALLOCATION_BUSY */
+        } else if ((read || al->cpu_access) && frames && count == al->g->size / PAGE_SIZE) {
+            UINT64 size = al->g->size;
+            UINT8 *video = nt_MmMapIoSpace((INT64)al->g->legacy_range.cpu_phys, size, 0 /* MmNonCached */);
+            if (video) {
+                for (UINT64 i = 0; i < count; i++) {
+                    void *system = (void *)(uintptr_t)(PHYSMAP_BASE + frames[i]);
+                    UINT8 *page = video + i * PAGE_SIZE;
+                    if (read) memcpy(system, page, PAGE_SIZE);
+                    else memcpy(page, system, PAGE_SIZE);
+                }
+                nt_MmUnmapIoSpace(video, size);
+                st = NT_STATUS_SUCCESS;
+            } else {
+                st = NT_STATUS_NO_MEMORY;
+            }
+        }
+        if (op != DXGK_LEGACY_CPU_CANCEL) {
+            if (read && NT_SUCCESS_(st)) al->cpu_access = true;
+            if (!read) al->cpu_access = false;                 /* no visible view after unlock */
+        }
+    }
+    unlock(a);
+    render_unlock();
+    return st;
+}
+
 void DxgkRenderDestroyAllocation(UINT64 luid, UINT32 alloc)
 {
     render_lock();
     DxgkAdapter *a = render_adapter(luid);
     for (DxgkAlloc *al = a ? a->allocs : NULL; al; al = al->next)
         if (al->handle == alloc) { lock(a); alloc_free(a, al); unlock(a); break; }
+    if (a && a->physical_dma) {
+        lock(a);
+        reap_legacy_closes(a);
+        unlock(a);
+    }
     render_unlock();
 }
 
@@ -2939,7 +3169,13 @@ UINT32 DxgkRenderShareAllocation(UINT64 luid, UINT32 alloc)
     DxgkAdapter *a = render_adapter(luid);
     UINT32 h = 0;
     for (DxgkAlloc *al = a ? a->allocs : NULL; al; al = al->next)
-        if (al->handle == alloc) { lock(a); al->g->refs++; h = al->g->handle; unlock(a); break; }
+        if (al->handle == alloc && !al->closing && !al->g->legacy_range.segment) {
+            lock(a);
+            al->g->refs++;
+            h = al->g->handle;
+            unlock(a);
+            break;
+        }
     render_unlock();
     return h;
 }
@@ -3111,8 +3347,10 @@ static UINT32 create_render_context(UINT64 luid, UINT32 dev, UINT32 node, UINT32
             c->node = node;
             c->dma_max = cc.ContextInfo.DmaBufferSize;
             c->dma_segments = cc.ContextInfo.DmaBufferSegmentSet;
-            c->priv_max = cc.ContextInfo.DmaBufferPrivateDataSize > MAX_DMA_PRIV ? MAX_DMA_PRIV
-                                                                                 : cc.ContextInfo.DmaBufferPrivateDataSize;
+            c->allocation_max = cc.ContextInfo.AllocationListSize;
+            c->patch_max = cc.ContextInfo.PatchLocationListSize;
+            c->priv_max = cc.ContextInfo.DmaBufferPrivateDataSize;
+            if (!legacy && c->priv_max > MAX_DMA_PRIV) c->priv_max = MAX_DMA_PRIV;
             if (legacy)
                 *legacy = (DxgkLegacyContextInfo){ cc.ContextInfo.DmaBufferSize, cc.ContextInfo.AllocationListSize,
                                                    cc.ContextInfo.PatchLocationListSize };
@@ -3270,6 +3508,101 @@ UINT32 DxgkRenderSubmitLegacyCommands(UINT64 luid, UINT32 context, const DxgkLeg
         NtDriverTraceEnd(trace, (UINT32)st);
         unlock(a);
         if (NT_SUCCESS_(st)) st = queue_physical_dma(a, c, &prepared);
+    }
+    render_unlock();
+    return (UINT32)st;
+}
+
+static UINT32 context_buffers_in_use(DxgkAdapter *a, DxgkCtx *c)
+{
+    sch_lock(a);
+    UINT32 n = (UINT32)c->inflight;
+    for (DxgkPacket *p = c->head; p; p = p->next) if (p->kind == PK_DMA) n++;
+    sch_unlock(a);
+    return n;
+}
+
+static NT_STATUS render_legacy_snapshot(DxgkAdapter *a, DxgkCtx *c, const DxgkLegacyRenderSnapshot *s)
+{
+    if (!s->command_bytes || !s->command || s->command_bytes > MAX_LEGACY_COMMAND_BYTES ||
+        s->allocation_count > c->allocation_max || s->allocation_count > MAX_LEGACY_DMA_LIST ||
+        s->patch_count > c->patch_max || s->patch_count > MAX_LEGACY_DMA_LIST ||
+        (s->allocation_count && !s->allocations) || (s->patch_count && !s->patches))
+        return NT_STATUS_INVALID_PARAMETER;
+    if (c->dma_segments || !c->dma_max || c->dma_max > MAX_LEGACY_COMMAND_BYTES ||
+        c->patch_max > MAX_LEGACY_DMA_LIST || c->priv_max > MAX_LEGACY_DMA_PRIV)
+        return NT_STATUS_NOT_SUPPORTED;          /* first lane uses pinned system-memory command DMA */
+    if (context_buffers_in_use(a, c) >= MAX_INFLIGHT) return NT_STATUS_INSUFFICIENT_RESOURCES;
+
+    size_t n = s->allocation_count;
+    size_t metadata = n * (sizeof(DxgkLegacyPin *) + 2 * sizeof(DXGK_ALLOCATIONLIST)) +
+                      (size_t)c->patch_max * sizeof(D3DDDI_PATCHLOCATIONLIST) + c->priv_max;
+    LegacyRenderDma *dma = kzalloc(sizeof(*dma) + metadata);
+    if (!dma) return NT_STATUS_NO_MEMORY;
+    dma->adapter = a;
+    dma->pages = (c->dma_max + PAGE_SIZE - 1) / PAGE_SIZE;
+    dma->phys = pmm_alloc_pages_below(dma->pages, a->legacy_dma_limit);
+    if (!dma->phys) { kfree(dma); return NT_STATUS_NO_MEMORY; }
+    dma->pins = (DxgkLegacyPin **)(dma + 1);
+    DXGK_ALLOCATIONLIST *resident = (DXGK_ALLOCATIONLIST *)(dma->pins + n);
+    DXGK_ALLOCATIONLIST *work = resident + n;
+    D3DDDI_PATCHLOCATIONLIST *patches = (D3DDDI_PATCHLOCATIONLIST *)(work + n);
+    void *priv = patches + c->patch_max;
+    void *buffer = (void *)(uintptr_t)(PHYSMAP_BASE + dma->phys);
+    memset(buffer, 0, (size_t)dma->pages * PAGE_SIZE);
+
+    NT_STATUS st = NT_STATUS_SUCCESS;
+    for (UINT32 i = 0; i < n; i++) {
+        if (s->allocations[i].flags & ~1u) { st = NT_STATUS_NOT_SUPPORTED; break; }
+        if (!s->allocations[i].handle) {
+            if (i || s->allocations[i].flags) { st = NT_STATUS_INVALID_PARAMETER; break; }
+        } else {
+            st = pin_legacy_allocation(a, c, s->allocations[i].handle, s->allocations[i].flags != 0,
+                                       &resident[i], &dma->pins[i]);
+            if (!NT_SUCCESS_(st)) break;
+        }
+        dma->pin_count++;
+    }
+
+    if (NT_SUCCESS_(st)) {
+        DxgkLegacyCommands cmd = {
+            .dma = {
+                .patch = {
+                    .DmaBufferPhysicalAddress = dma->phys,
+                    .pDmaBuffer = buffer,
+                    .DmaBufferSize = c->dma_max,
+                    .pDmaBufferPrivateData = c->priv_max ? priv : NULL,
+                    .DmaBufferPrivateDataSize = c->priv_max,
+                },
+                .release = release_legacy_render_dma,
+                .owner = dma,
+            },
+            .command = s->command, .command_bytes = s->command_bytes,
+            .resident = resident, .work_list = work, .allocations = (UINT32)n,
+            .input_patches = s->patches, .input_count = s->patch_count,
+            .output_patches = patches, .output_capacity = c->patch_max,
+        };
+        DxgkPhysicalDma prepared;
+        st = DxgkBuildLegacyCommands(&a->drv->full, c->kmd, &cmd, &prepared);
+        if (NT_SUCCESS_(st)) st = queue_physical_dma(a, c, &prepared);
+    }
+    if (!NT_SUCCESS_(st)) release_legacy_render_dma(dma, st, true);
+    return st;
+}
+
+UINT32 DxgkRenderSubmitLegacySnapshot(UINT64 luid, UINT32 context, const DxgkLegacyRenderSnapshot *snapshot,
+                                     UINT32 *queued)
+{
+    if (!snapshot || !queued) return (UINT32)NT_STATUS_INVALID_PARAMETER;
+    render_lock();
+    DxgkAdapter *a = render_adapter(luid);
+    DxgkCtx *c = ctx_of(a, context);
+    NT_STATUS st = NT_STATUS_INVALID_PARAMETER;
+    if (c && a->physical_dma) {
+        lock(a);
+        st = render_legacy_snapshot(a, c, snapshot);
+        unlock(a);
+        *queued = context_buffers_in_use(a, c);
     }
     render_unlock();
     return (UINT32)st;

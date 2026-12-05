@@ -57,7 +57,7 @@ enum {
     OP_MAP_GPU_VA, OP_FREE_GPU_VA, OP_MAKE_RESIDENT, OP_EVICT, OP_CREATE_CONTEXT_VIRTUAL, OP_DESTROY_CONTEXT,
     OP_SUBMIT_COMMAND, OP_SIGNAL_FROM_GPU2, OP_WAIT_FROM_GPU, OP_SHARE_OBJECTS, OP_QUERY_RESOURCE_INFO_FROM_NT,
     OP_OPEN_RESOURCE_FROM_NT, OP_OPEN_SYNC_FROM_NT2,
-    OP_CREATE_CONTEXT,
+    OP_CREATE_CONTEXT, OP_RENDER_LEGACY,
 };
 
 static LONG kmt(ULONG op, void *args) { return args ? NtNovaDxgkCtl(op, args) : ST_INVALID; }
@@ -97,6 +97,11 @@ typedef struct {
     UINT device, node, affinity, flags; U64 priv; UINT priv_size, hint, context, pad;
     U64 cmd; UINT cmd_size, pad1; U64 alist; UINT alist_size, pad2; U64 plist; UINT plist_size, pad3; U64 gpu;
 } CC64;
+typedef struct {
+    UINT context, offset, length, allocations, patches, pad; U64 cmd; UINT cmd_size, pad1;
+    U64 alist; UINT alist_size, pad2; U64 plist; UINT plist_size, flags; U64 history;
+    UINT nbroadcast, broadcast[64], queued; U64 gpu, priv; UINT priv_size, pad3;
+} RENDER64;
 typedef struct { U64 commands; UINT length, flags; U64 history; UINT nbroadcast, broadcast[64]; U64 priv;
                  UINT priv_size, nprimaries, primaries[16], nhistory, pad; U64 history_array; } SUB64;
 typedef struct { UINT count, pad; U64 handles; UINT flags, ncontexts; U64 contexts; U64 u[8]; } SGPU64;
@@ -137,6 +142,8 @@ _Static_assert(sizeof(ORES64) == 104 && sizeof(OAI64) == 80 && sizeof(OSYNC64) =
                sizeof(QRI64) == 40 && sizeof(PQ64) == 32, "the x64 layouts (um_d3dkmt.c's)");
 _Static_assert(sizeof(CC64) == 96 && OFF(CC64, gpu) == 88 && sizeof(D3DKMT_CREATECONTEXT) == 64,
                "x64 and x86 context buffer layouts");
+_Static_assert(sizeof(RENDER64) == 368 && OFF(RENDER64, gpu) == 344 && sizeof(D3DKMT_RENDER) == 336,
+               "x64 and x86 legacy Render layouts");
 
 #define SAME(op) static LONG wow_##op(void *a) { return kmt(op, a); }
 SAME(OP_OPEN_ADAPTER_FROM_LUID) SAME(OP_CLOSE_ADAPTER) SAME(OP_DESTROY_DEVICE) SAME(OP_UNLOCK2) SAME(OP_DESTROY_SYNC)
@@ -167,6 +174,29 @@ static LONG wow_OP_CREATE_CONTEXT(D3DKMT_CREATECONTEXT *a)
     a->pPatchLocationList = PTR(k.plist);
     a->PatchLocationListSize = k.plist_size;
     a->CommandBuffer = k.gpu;
+    return st;
+}
+
+static LONG wow_OP_RENDER_LEGACY(D3DKMT_RENDER *a)
+{
+    if (!a) return ST_INVALID;
+    RENDER64 k = { .context = a->hContext, .offset = a->CommandOffset, .length = a->CommandLength,
+                   .allocations = a->AllocationCount, .patches = a->PatchLocationCount,
+                   .cmd = P(a->pNewCommandBuffer), .cmd_size = a->NewCommandBufferSize,
+                   .alist = P(a->pNewAllocationList), .alist_size = a->NewAllocationListSize,
+                   .plist = P(a->pNewPatchLocationList), .plist_size = a->NewPatchLocationListSize,
+                   .flags = a->Flags, .history = a->PresentHistoryToken, .nbroadcast = a->BroadcastContextCount,
+                   .gpu = a->NewCommandBuffer, .priv = P(a->pPrivateDriverData), .priv_size = a->PrivateDriverDataSize };
+    memcpy(k.broadcast, a->BroadcastContext, sizeof(k.broadcast));
+    LONG st = kmt(OP_RENDER_LEGACY, &k);
+    a->pNewCommandBuffer = PTR(k.cmd);
+    a->NewCommandBufferSize = k.cmd_size;
+    a->pNewAllocationList = PTR(k.alist);
+    a->NewAllocationListSize = k.alist_size;
+    a->pNewPatchLocationList = PTR(k.plist);
+    a->NewPatchLocationListSize = k.plist_size;
+    a->QueuedBufferCount = k.queued;
+    a->NewCommandBuffer = k.gpu;
     return st;
 }
 
@@ -418,6 +448,7 @@ GDIAPI LONG D3DKMTMakeResident(D3DDDI_MAKERESIDENT *a)                   { CALL(
 GDIAPI LONG D3DKMTEvict(D3DKMT_EVICT *a)                                 { CALL(OP_EVICT, a); }
 GDIAPI LONG D3DKMTCreateContextVirtual(D3DKMT_CREATECONTEXTVIRTUAL *a)   { CALL(OP_CREATE_CONTEXT_VIRTUAL, a); }
 GDIAPI LONG D3DKMTCreateContext(D3DKMT_CREATECONTEXT *a)                 { CALL(OP_CREATE_CONTEXT, a); }
+GDIAPI LONG D3DKMTRender(D3DKMT_RENDER *a)                              { CALL(OP_RENDER_LEGACY, a); }
 GDIAPI LONG D3DKMTDestroyContext(const D3DKMT_DESTROYCONTEXT *a)         { CALL(OP_DESTROY_CONTEXT, a); }
 GDIAPI LONG D3DKMTSubmitCommand(const D3DKMT_SUBMITCOMMAND *a)           { CALL(OP_SUBMIT_COMMAND, a); }
 GDIAPI LONG D3DKMTSignalSynchronizationObjectFromGpu2(const D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMGPU2 *a)

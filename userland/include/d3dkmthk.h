@@ -372,6 +372,24 @@ typedef struct _D3DKMT_DESTROYCONTEXT {
 #define D3DDDI_MAX_BROADCAST_CONTEXT 64
 #define D3DDDI_MAX_WRITTEN_PRIMARIES 16
 
+typedef struct _D3DKMT_RENDER {
+    union { D3DKMT_HANDLE hDevice; D3DKMT_HANDLE hContext; };
+    UINT CommandOffset, CommandLength, AllocationCount, PatchLocationCount;
+    VOID *pNewCommandBuffer;
+    UINT NewCommandBufferSize;
+    D3DDDI_ALLOCATIONLIST *pNewAllocationList;
+    UINT NewAllocationListSize;
+    D3DDDI_PATCHLOCATIONLIST *pNewPatchLocationList;
+    UINT NewPatchLocationListSize, Flags;
+    UINT64 PresentHistoryToken;
+    ULONG BroadcastContextCount;
+    D3DKMT_HANDLE BroadcastContext[D3DDDI_MAX_BROADCAST_CONTEXT];
+    ULONG QueuedBufferCount;
+    D3DGPU_VIRTUAL_ADDRESS NewCommandBuffer;
+    VOID *pPrivateDriverData;
+    UINT PrivateDriverDataSize;
+} D3DKMT_RENDER;
+
 typedef struct _D3DKMT_SUBMITCOMMANDFLAGS {
     UINT NullRendering : 1, PresentRedirected : 1, NoKmdAccess : 1, Reserved : 29;
 } D3DKMT_SUBMITCOMMANDFLAGS;
@@ -507,6 +525,7 @@ KMTAPI D3DKMTMakeResident(D3DDDI_MAKERESIDENT *);
 KMTAPI D3DKMTEvict(D3DKMT_EVICT *);
 KMTAPI D3DKMTCreateContextVirtual(D3DKMT_CREATECONTEXTVIRTUAL *);
 KMTAPI D3DKMTCreateContext(D3DKMT_CREATECONTEXT *);
+KMTAPI D3DKMTRender(D3DKMT_RENDER *);
 KMTAPI D3DKMTDestroyContext(const D3DKMT_DESTROYCONTEXT *);
 KMTAPI D3DKMTSubmitCommand(const D3DKMT_SUBMITCOMMAND *);
 KMTAPI D3DKMTSignalSynchronizationObjectFromGpu2(const D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMGPU2 *);

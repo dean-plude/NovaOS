@@ -75,6 +75,8 @@
 #include "../lib/string.h"
 #include "../mm/pmm.h"
 #include "../nt/dxgkrender.h"
+#include "../nt/dxgkcommands.h"
+#include "../nt/dxgkresidency.h"
 
 #define ST_OK               0x00000000u
 #define ST_ACCESS_VIOLATION 0xC0000005u
@@ -144,8 +146,11 @@ typedef struct {
     UINT32 device, node, affinity, flags; UINT64 priv; UINT32 priv_size, hint, context, pad;
     UINT64 cmd; UINT32 cmd_size, pad1; UINT64 alist; UINT32 alist_size, pad2; UINT64 plist; UINT32 plist_size, pad3; UINT64 gpu;
 } CreateContext;
-typedef struct { UINT32 handle, flags; } LegacyAllocation;
-typedef struct { UINT32 index, value, driver, allocation, patch, split; } LegacyPatch;
+typedef struct {
+    UINT32 context, offset, length, allocations, patches, pad; UINT64 cmd; UINT32 cmd_size, pad1;
+    UINT64 alist; UINT32 alist_size, pad2; UINT64 plist; UINT32 plist_size, flags; UINT64 history;
+    UINT32 nbroadcast, broadcast[64], queued; UINT64 gpu, priv; UINT32 priv_size, pad3;
+} RenderLegacy;
 typedef struct { UINT64 commands; UINT32 length, flags; UINT64 history; UINT32 nbroadcast, broadcast[64]; UINT64 priv;
                  UINT32 priv_size, nprimaries, primaries[16], nhistory, pad; UINT64 history_array; } SubmitCommand;
 typedef struct { UINT32 count, pad; UINT64 handles; UINT32 flags, ncontexts; UINT64 contexts;
@@ -184,7 +189,9 @@ _Static_assert(sizeof(FreeGpuVa) == 24 && sizeof(MakeResident) == 48 && OFF(Make
 _Static_assert(sizeof(CreateContextVirtual) == 40 && OFF(CreateContextVirtual, priv) == 16 &&
                OFF(CreateContextVirtual, context) == 32, "D3DKMT_CREATECONTEXTVIRTUAL");
 _Static_assert(sizeof(CreateContext) == 96 && OFF(CreateContext, cmd) == 40 && OFF(CreateContext, gpu) == 88 &&
-               sizeof(LegacyAllocation) == 8 && sizeof(LegacyPatch) == 24, "D3DKMT_CREATECONTEXT and lists");
+               sizeof(DxgkLegacyInputAllocation) == 8 && sizeof(D3DDDI_PATCHLOCATIONLIST) == 24,
+               "D3DKMT_CREATECONTEXT and lists");
+_Static_assert(sizeof(RenderLegacy) == 368 && OFF(RenderLegacy, gpu) == 344 && OFF(RenderLegacy, cmd) == 24, "D3DKMT_RENDER");
 _Static_assert(sizeof(SubmitCommand) == 384 && OFF(SubmitCommand, broadcast) == 28 && OFF(SubmitCommand, priv) == 288 &&
                OFF(SubmitCommand, primaries) == 304 && OFF(SubmitCommand, nhistory) == 368 &&
                OFF(SubmitCommand, history_array) == 376, "D3DKMT_SUBMITCOMMAND");
@@ -208,7 +215,7 @@ enum {
     OP_MAP_GPU_VA, OP_FREE_GPU_VA, OP_MAKE_RESIDENT, OP_EVICT, OP_CREATE_CONTEXT_VIRTUAL, OP_DESTROY_CONTEXT,
     OP_SUBMIT_COMMAND, OP_SIGNAL_FROM_GPU2, OP_WAIT_FROM_GPU, OP_SHARE_OBJECTS, OP_QUERY_RESOURCE_INFO_FROM_NT,
     OP_OPEN_RESOURCE_FROM_NT, OP_OPEN_SYNC_FROM_NT2,
-    OP_CREATE_CONTEXT,
+    OP_CREATE_CONTEXT, OP_RENDER_LEGACY,
 };
 
 #define QAI_UMDRIVERPRIVATE 0
@@ -672,9 +679,17 @@ static UINT32 lock2(Proc *q, Lock2 *a, UmProcess *p)
     Object *o = object(q, a->alloc, K_ALLOC);
     if (!o || o->device != a->device) return ST_INVALID_PARAM;
     if (!o->locks) {
+        if (o->kmd) {
+            NT_STATUS st = DxgkRenderLegacyCpuAccess(o->luid, o->kmd, o->mem->f, o->mem->n,
+                                                     DXGK_LEGACY_CPU_READBACK);
+            if (!NT_SUCCESS_(st)) return (UINT32)st;
+        }
         __atomic_add_fetch(&o->mem->refs, 1, __ATOMIC_ACQ_REL);     /* view ref: callback on failure or teardown */
         o->va = um_map_frames_view(p, o->mem->f, o->mem->n, 0x04 /* PAGE_READWRITE */, mem_unref, o->mem);
-        if (!o->va) return ST_NO_MEMORY;                            /* map failure consumed the view reference */
+        if (!o->va) {
+            if (o->kmd) DxgkRenderLegacyCpuAccess(o->luid, o->kmd, NULL, 0, DXGK_LEGACY_CPU_CANCEL);
+            return ST_NO_MEMORY;                                  /* map failure consumed the view reference */
+        }
     }
     o->locks++;
     a->data = o->va;
@@ -688,6 +703,8 @@ static UINT32 unlock2(Proc *q, const Unlock2 *a, UmProcess *p)
     if (!--o->locks) {
         um_unmap_view_at(p, o->va, o->mem);
         o->va = 0;
+        if (o->kmd) return (UINT32)DxgkRenderLegacyCpuAccess(o->luid, o->kmd, o->mem->f, o->mem->n,
+                                                           DXGK_LEGACY_CPU_WRITEBACK);
     }
     return ST_OK;
 }
@@ -942,8 +959,8 @@ static UINT32 create_context_legacy(Proc *q, CreateContext *a, const UINT8 *priv
     /* One CPU-only view, separate from the resident DMA written by the
      * miniport after Render snapshots the process's input. */
     UINT64 alist = ALIGN_UP((UINT64)info.command_bytes, 8),
-           plist = alist + (UINT64)info.allocations * sizeof(LegacyAllocation),
-           bytes = plist + (UINT64)info.patches * sizeof(LegacyPatch);
+           plist = alist + (UINT64)info.allocations * sizeof(DxgkLegacyInputAllocation),
+           bytes = plist + (UINT64)info.patches * sizeof(D3DDDI_PATCHLOCATIONLIST);
     Memory *m = kzalloc(sizeof(*m));
     if (!m) { object_free(q, o, q->p); return ST_NO_MEMORY; }
     m->n = ALIGN_UP(bytes, PAGE_SIZE) / PAGE_SIZE;
@@ -973,6 +990,67 @@ static UINT32 create_context_legacy(Proc *q, CreateContext *a, const UINT8 *priv
 
 /* The one context a call names (broadcasts to several: not yet) */
 static Object *context(Proc *q, UINT32 n, UINT32 h) { return n == 1 ? object(q, h, K_CONTEXT) : NULL; }
+
+static void snapshot_context_bytes(const Memory *mem, UINT64 offset, void *target, size_t count)
+{
+    UINT8 *out = target;
+    while (count) {
+        size_t in_page = offset & (PAGE_SIZE - 1), chunk = PAGE_SIZE - in_page;
+        if (chunk > count) chunk = count;
+        const UINT8 *page = um_frame_ptr(mem->f[offset / PAGE_SIZE]);
+        memcpy(out, page + in_page, chunk);
+        out += chunk;
+        offset += chunk;
+        count -= chunk;
+    }
+}
+
+static UINT32 render_legacy(Proc *q, RenderLegacy *a)
+{
+    Object *c = object(q, a->context, K_CONTEXT);
+    if (!c || !c->mem) return ST_INVALID_PARAM;
+    a->cmd = c->va;
+    a->cmd_size = c->legacy.command_bytes;
+    UINT64 alist = ALIGN_UP((UINT64)c->legacy.command_bytes, 8);
+    UINT64 plist = alist + (UINT64)c->legacy.allocations * sizeof(DxgkLegacyInputAllocation);
+    a->alist = c->legacy.allocations ? c->va + alist : 0;
+    a->alist_size = c->legacy.allocations;
+    a->plist = c->legacy.patches ? c->va + plist : 0;
+    a->plist_size = c->legacy.patches;
+    a->gpu = a->queued = 0;
+    if (a->offset || a->flags || a->history || a->nbroadcast || a->priv || a->priv_size) return ST_NOT_SUPPORTED;
+    if (!a->length || a->length > c->legacy.command_bytes || a->allocations > c->legacy.allocations ||
+        a->patches > c->legacy.patches)
+        return ST_INVALID_PARAM;
+
+    size_t b = ALIGN_UP((size_t)a->length, 8);
+    size_t alloc_bytes = (size_t)a->allocations * sizeof(DxgkLegacyInputAllocation);
+    size_t patch_bytes = (size_t)a->patches * sizeof(D3DDDI_PATCHLOCATIONLIST);
+    UINT8 *copy = kmalloc(b + alloc_bytes + patch_bytes);
+    if (!copy) return ST_NO_MEMORY;
+    DxgkLegacyRenderSnapshot snapshot = {
+        .command = copy, .command_bytes = a->length,
+        .allocations = (DxgkLegacyInputAllocation *)(copy + b), .allocation_count = a->allocations,
+        .patches = (D3DDDI_PATCHLOCATIONLIST *)(copy + b + alloc_bytes), .patch_count = a->patches,
+    };
+    snapshot_context_bytes(c->mem, 0, snapshot.command, a->length);
+    snapshot_context_bytes(c->mem, alist, snapshot.allocations, alloc_bytes);
+    snapshot_context_bytes(c->mem, plist, snapshot.patches, patch_bytes);
+    UINT32 st = ST_OK;
+    for (UINT32 i = 0; i < snapshot.allocation_count; i++) {
+        DxgkLegacyInputAllocation *entry = &snapshot.allocations[i];
+        if (!entry->handle && !i) continue;                 /* optional null slot */
+        Object *alloc = object(q, entry->handle, K_ALLOC);
+        if (!alloc || alloc->device != c->device || alloc->luid != c->luid || !alloc->kmd) {
+            st = ST_INVALID_PARAM;
+            break;
+        }
+        entry->handle = alloc->kmd;
+    }
+    if (st == ST_OK) st = DxgkRenderSubmitLegacySnapshot(c->luid, c->kmd, &snapshot, &a->queued);
+    kfree(copy);
+    return st;
+}
 
 static UINT32 submit_command(Proc *q, const SubmitCommand *a, const UINT8 *priv)
 {
@@ -1494,6 +1572,14 @@ static UINT64 sys_dxgk(UINT64 op, UINT64 args, UINT64 a3, UINT64 a4)
             return ST_ACCESS_VIOLATION;
         }
         return st;
+    }
+    case OP_RENDER_LEGACY: {
+        RenderLegacy a;
+        if (!in(&a, args, sizeof(a))) return ST_ACCESS_VIOLATION;
+        um_lock(&g_lock);
+        UINT32 st = render_legacy(proc_of(p, false), &a);
+        um_unlock(&g_lock);
+        return out(args, &a, sizeof(a)) ? st : ST_ACCESS_VIOLATION;
     }
     case OP_DESTROY_CONTEXT: {
         HandleOnly a;

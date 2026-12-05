@@ -15,5 +15,15 @@ typedef struct DxgkLegacyCommands {
     UINT32 input_count, output_capacity;
 } DxgkLegacyCommands;
 
+#include "dxgkrender.h"
+typedef struct DxgkLegacyRenderSnapshot {
+    void *command;
+    UINT32 command_bytes;
+    DxgkLegacyInputAllocation *allocations;
+    UINT32 allocation_count;
+    D3DDDI_PATCHLOCATIONLIST *patches;
+    UINT32 patch_count;
+} DxgkLegacyRenderSnapshot;
+
 NT_STATUS DxgkBuildLegacyCommands(const DRIVER_INITIALIZATION_DATA *ddi, void *context,
                                   const DxgkLegacyCommands *commands, DxgkPhysicalDma *prepared);

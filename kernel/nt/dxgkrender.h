@@ -101,6 +101,10 @@ struct DxgkLegacyCommands;
 /* Translate one kernel-copied command snapshot through DxgkDdiRender.
  * The producer retains the DMA residency references until queue retirement. */
 UINT32 DxgkRenderSubmitLegacyCommands(UINT64 luid, UINT32 ctx, const struct DxgkLegacyCommands *commands);
+typedef struct { UINT32 handle, flags; } DxgkLegacyInputAllocation;
+struct DxgkLegacyRenderSnapshot;
+UINT32 DxgkRenderSubmitLegacySnapshot(UINT64 luid, UINT32 ctx, const struct DxgkLegacyRenderSnapshot *snapshot,
+                                     UINT32 *queued);
 UINT32 DxgkRenderSignal(UINT64 luid, UINT32 ctx, int n, void *const *fences, const UINT64 *values);
 UINT32 DxgkRenderWait(UINT64 luid, UINT32 ctx, int n, void *const *fences, const UINT64 *values);
 /* The CPU raised fences: waits from the GPU may go on */

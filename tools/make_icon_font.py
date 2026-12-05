@@ -112,6 +112,30 @@ M = EM // 8                           # their margin
 LO, HI, MID = M, EM - M, EM // 2
 
 
+def turned(points, dx, dy):
+    """points drawn pointing right, turned to point along (dx, dy) about the middle of the box"""
+    out = []
+    for x, y in points:
+        x, y = x - MID, y - MID
+        if (dx, dy) == (-1, 0): x, y = -x, y
+        elif (dx, dy) == (0, 1): x, y = -y, x
+        elif (dx, dy) == (0, -1): x, y = y, -x
+        out.append((x + MID, y + MID))
+    return out
+
+
+def small_chevron(dx, dy):
+    """a chevron half the box's size, pointing along (dx, dy)"""
+    q = EM // 8
+    return polyline(turned([(MID - q, MID + 2 * q), (MID + q, MID), (MID - q, MID - 2 * q)], dx, dy), S)
+
+
+def caret(dx, dy):
+    """a solid triangle half the box's size, pointing along (dx, dy)"""
+    q = EM // 8
+    return solid(turned([(MID - q, MID + 2 * q), (MID + q + q // 2, MID), (MID - q, MID - 2 * q)], dx, dy))
+
+
 def caption_restore():
     f = EM * 8 // 10                  # the front window's size; the back one peeks out above and right
     b = EM - f
@@ -140,6 +164,18 @@ ICONS = {
     0xE72A: ('Forward', lambda: [rect(LO, MID - S // 2, HI - S, MID + S // 2),
                                  polyline([(MID, HI - S), (HI - S // 2, MID), (MID, LO + S)], S)]),
     0xE73E: ('CheckMark', lambda: [polyline([(LO, MID), (EM * 13 // 32, EM * 9 // 32), (HI, EM * 3 // 4)], S)]),
+    0xE8FB: ('Accept', lambda: [polyline([(LO, MID), (EM * 13 // 32, EM * 9 // 32), (HI, EM * 3 // 4)], S)]),
+    0xE10C: ('MoreLegacy', lambda: [octagon(x, MID, S) for x in (EM * 5 // 16, MID, EM * 11 // 16)]),
+    # the XAML scroll bar's arrows: left, right, up, down
+    0xE0E2: ('ChevronLeftSmall', lambda: [small_chevron(-1, 0)]),
+    0xE0E3: ('ChevronRightSmall', lambda: [small_chevron(1, 0)]),
+    0xE0E4: ('ChevronUpSmall', lambda: [small_chevron(0, 1)]),
+    0xE0E5: ('ChevronDownSmall', lambda: [small_chevron(0, -1)]),
+    # the scroll bar's and the flip view's solid arrows: left, right, up, down
+    0xEDD9: ('CaretLeftSolid8', lambda: [caret(-1, 0)]),
+    0xEDDA: ('CaretRightSolid8', lambda: [caret(1, 0)]),
+    0xEDDB: ('CaretUpSolid8', lambda: [caret(0, 1)]),
+    0xEDDC: ('CaretDownSolid8', lambda: [caret(0, -1)]),
 }
 
 

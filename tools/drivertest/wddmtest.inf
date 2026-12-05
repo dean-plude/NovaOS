@@ -30,6 +30,11 @@ wddmtest.sys = 1,,
 [WddmTest_Install.NT]
 CopyFiles = WddmTest_Files
 AddReg = WddmTest_UserMode
+DelReg = WddmTest_Clear
+
+[WddmTest_Clear]
+HKR,,UserModeDriverName
+HKR,,UserModeDriverNameWoW
 
 [WddmTest_UserMode]
 ; Metadata fixtures. The test only queries the names.

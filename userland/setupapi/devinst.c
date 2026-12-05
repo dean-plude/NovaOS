@@ -616,17 +616,62 @@ static BOOL install_line(const WCHAR *key, const WCHAR *value, void *ctx)
     return TRUE;
 }
 
-static BOOL hw_line(const WCHAR *key, const WCHAR *value, void *ctx)
+/* Only named values within the device's registry key can be removed here.
+ * In particular, a vendor's legacy INF cannot clean up unrelated HKLM/HKCU
+ * settings while Update Driver is applying the package to this device. */
+static BOOL delreg_line(const WCHAR *key, const WCHAR *value, void *ctx)
 {
+    if (key[0]) return TRUE;
     Reg *r = ctx;
-    if (!ieq_w(key, L"AddReg")) return TRUE;
+    const WCHAR *cursor = value;
+    WCHAR root[16], sub[256], name[128], flags[32];
+    if (addreg_field(&cursor, root, 16) < 0 || !ieq_w(root, L"HKR") ||
+        addreg_field(&cursor, sub, 256) < 0 || addreg_field(&cursor, name, 128) <= 0 ||
+        (cursor && (addreg_field(&cursor, flags, 32) < 0 || num_w(flags)))) return TRUE;
+    HKEY k = r->key;
+    if (r->dev && !sub[0] && (ieq_w(name, L"LowerFilters") || ieq_w(name, L"UpperFilters"))) k = r->dev;
+    if (sub[0] && RegOpenKeyExW(r->key, sub, 0, KEY_SET_VALUE, &k)) return TRUE;
+    RegDeleteValueW(k, name);
+    if (k != r->key && k != r->dev) RegCloseKey(k);
+    return TRUE;
+}
+
+static BOOL reg_sections(Reg *r, const WCHAR *wanted, inf_line_fn apply, const WCHAR *key, const WCHAR *value)
+{
+    if (!ieq_w(key, wanted)) return TRUE;
     WCHAR sect[128];
     for (int i = 0; i < 8; i++) {
         inf_field(value, i, sect, 128);
         if (!sect[0]) break;
-        inf_lines_quoted(r->inf, sect, addreg_line, r);
+        inf_lines_quoted(r->inf, sect, apply, r);
     }
     return TRUE;
+}
+
+static BOOL reg_add_sections(const WCHAR *key, const WCHAR *value, void *ctx)
+{
+    return reg_sections(ctx, L"AddReg", addreg_line, key, value);
+}
+
+static BOOL reg_del_sections(const WCHAR *key, const WCHAR *value, void *ctx)
+{
+    return reg_sections(ctx, L"DelReg", delreg_line, key, value);
+}
+
+static void apply_driver_registry(Reg *r, const WCHAR *section, const Part *parts, int count)
+{
+    const Inf *inf = r->inf;
+    /* Remove stale settings before writing this version's defaults. */
+    const inf_line_fn operations[] = {reg_del_sections, reg_add_sections};
+    for (unsigned int pass = 0; pass < sizeof(operations) / sizeof(*operations); pass++) {
+        r->inf = inf;
+        inf_lines(inf, section, operations[pass], r);
+        for (int i = 0; i < count; i++) {
+            r->inf = parts[i].inf;
+            inf_lines(parts[i].inf, parts[i].section, operations[pass], r);
+        }
+    }
+    r->inf = inf;
 }
 
 /* A REG_SZ value of @root\@sub (or of @root) */
@@ -811,10 +856,8 @@ SETUPAPI BOOL WINAPI NovaInstallDeviceDriverW(LPCWSTR inf_path, LPCWSTR instance
         lstrcatW(sect, L".HW");
         Part hp[8];
         int nh = needs_of(inf, sect, hp, 8);
-        inf_lines(inf, sect, hw_line, &r);
-        for (int i = 0; i < nh; i++) { r.inf = hp[i].inf; inf_lines(hp[i].inf, hp[i].section, hw_line, &r); }
+        apply_driver_registry(&r, sect, hp, nh);
         part_close(hp, nh);
-        r.inf = inf;
         if (ieq_w(guid, PORTS_GUID)) com_name(dev, params, m.desc);
         lstrcpyW(sect, ddi);
         lstrcatW(sect, L".Wdf");
@@ -858,8 +901,7 @@ SETUPAPI BOOL WINAPI NovaInstallDeviceDriverW(LPCWSTR inf_path, LPCWSTR instance
             }
         }
         Reg r = { dk, inf };                                /* DDInstall's AddReg: HKR is the driver key */
-        inf_lines(inf, ddi, hw_line, &r);
-        for (int i = 0; i < np; i++) { r.inf = parts[i].inf; inf_lines(parts[i].inf, parts[i].section, hw_line, &r); }
+        apply_driver_registry(&r, ddi, parts, np);
         RegCloseKey(dk);
     }
     part_close(parts, np);

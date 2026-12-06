@@ -77,6 +77,10 @@ class CorpusTests(unittest.TestCase):
         self.assertFalse(webview.https)
         self.assertFalse(appcorpus.network_required([next(a for a in appcorpus.APPS if a.name == 'jq')]))
 
+    def test_failure_lines_keep_a_repeated_line_once(self):
+        out = 'start\n[SCHED] tick\nretry\nother\nretry\nretry\nend'
+        self.assertEqual(appcorpus.failure_lines(out), ['start', 'retry  (x3)', 'other', 'end'])
+
     def test_webview_requires_install_success(self):
         """the App Store's button installs it, and only "Installed" (the runtime's file in place) passes"""
         app = next(a for a in appcorpus.APPS if a.name == 'WebView2')

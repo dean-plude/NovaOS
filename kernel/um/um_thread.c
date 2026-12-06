@@ -1415,6 +1415,18 @@ static UINT64 sys_nova_debug_print(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     buf[n] = '\0';
     while (n && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) buf[--n] = '\0';
     kprintf("[UM] %s: %s\n", UmCurrent()->name, buf);
+    {   /* EXPERIMENT: once Edge Update probes RegGetKeySecurity, each later
+         * ERROR_INSUFFICIENT_BUFFER report shows the stack that made it */
+        static UINT32 armed_pid, seq;
+        UmProcess *p = UmCurrent();
+        if (!strncmp(buf, "lasterror 122", 13)) {
+            if (armed_pid == p->pid && seq < 40) {
+                kprintf("[UM] %s: lasterror 122 #%u stack:\n", p->name, ++seq);
+                um_log_stack(p, sched_current()->user_rsp);
+            }
+            if (!armed_pid && strstr(buf, "RegGetKeySecurity")) armed_pid = p->pid;
+        }
+    }
     return ST_SUCCESS;
 }
 

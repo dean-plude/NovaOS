@@ -386,7 +386,14 @@ NTSYSAPI NTSTATUS NTAPI NtQueryEaFile(HANDLE h, PIO_STATUS_BLOCK io, PVOID buf, 
 }
 #endif  /* x64: system calls (the stubs in ntdll.c) */
 
+static ULONG status_to_dos(NTSTATUS s);
 NTSYSAPI ULONG NTAPI RtlNtStatusToDosError(NTSTATUS s)
+{
+    ULONG e = status_to_dos(s);
+    if (e == 122) { static const char m[] = "lasterror 122 from status"; NtNovaDebugPrint(m, sizeof(m) - 1); }
+    return e;
+}
+static ULONG status_to_dos(NTSTATUS s)
 {
     switch ((ULONG)s) {
     case 0x00000000: return ERROR_SUCCESS;

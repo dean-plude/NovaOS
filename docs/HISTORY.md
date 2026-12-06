@@ -19318,6 +19318,15 @@ a console program from a GUI one, so it took `cmd.exe` for a GUI program
 and never read its output or exit code. It now reports what kind of
 program a file is, as Windows does, and `apitest` checks it.
 
+## ripgrep, fd, jq and FFmpeg in the App Store
+
+Four programs the nightly app corpus already checks are now in the App
+Store: ripgrep, fd, jq and FFmpeg. The nightly tests for ripgrep, fd and
+FFmpeg now install them with the Store's button, so the Store's own
+install of each is checked every night, not a copy the test unpacked.
+jq is a single program that runs from `C:\Downloads`, and its test
+downloads the same file the Store does.
+
 <!-- END generated:history -->
 
 ## Raw Input for the HID class driver's devices

@@ -678,6 +678,126 @@ WINADVAPI BOOL WINAPI IsTokenRestricted(HANDLE t)
     return v != 0;
 }
 
+/* -----------------------------------------------------------------------
+ * Software Restriction Policies (Safer).  NovaOS has no such policy, so
+ * every program is at the level Windows gives code no rule names,
+ * Unrestricted (SAFER_LEVELID_FULLYTRUSTED): SaferIdentifyLevel answers
+ * it, and its token is the caller's own (none at all with
+ * SAFER_TOKEN_NULL_IF_EQUAL, which is how PowerShell asks whether a
+ * script may run).  A level made with SaferCreateLevel gives what Windows
+ * gives: Disallowed refuses (ERROR_ACCESS_DISABLED_BY_POLICY), the lower
+ * ones a restricted copy (Administrators deny-only, privileges removed).
+ * ----------------------------------------------------------------------- */
+#define SAFER_LEVELID_DISALLOWED   0x00000
+#define SAFER_LEVELID_UNTRUSTED    0x01000
+#define SAFER_LEVELID_CONSTRAINED  0x10000
+#define SAFER_LEVELID_NORMALUSER   0x20000
+#define SAFER_LEVELID_FULLYTRUSTED 0x40000
+#define SAFER_SCOPEID_MACHINE      1
+#define SAFER_TOKEN_NULL_IF_EQUAL  0x1
+
+typedef struct { DWORD magic, level, scope; } SAFER_LEVEL;
+#define SAFER_MAGIC 0x53414652u                         /* 'SAFR' */
+
+static BOOL safer_level(DWORD scope, DWORD level, HANDLE *out)
+{
+    if (!out) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    SAFER_LEVEL *l = HeapAlloc(GetProcessHeap(), 0, sizeof(*l));
+    if (!l) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+    l->magic = SAFER_MAGIC;
+    l->level = level;
+    l->scope = scope;
+    *out = (HANDLE)l;
+    return TRUE;
+}
+
+static SAFER_LEVEL *safer_of(HANDLE h)
+{
+    SAFER_LEVEL *l = (SAFER_LEVEL *)h;
+    if (!l || l->magic != SAFER_MAGIC) { SetLastError(ERROR_INVALID_HANDLE); return 0; }
+    return l;
+}
+
+WINADVAPI BOOL WINAPI SaferCreateLevel(DWORD scope, DWORD level, DWORD flags, HANDLE *out, LPVOID reserved)
+{
+    (void)flags; (void)reserved;
+    if (level != SAFER_LEVELID_DISALLOWED && level != SAFER_LEVELID_UNTRUSTED && level != SAFER_LEVELID_CONSTRAINED &&
+        level != SAFER_LEVELID_NORMALUSER && level != SAFER_LEVELID_FULLYTRUSTED) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    return safer_level(scope, level, out);
+}
+
+/* (@props: SAFER_CODE_PROPERTIES, of which no rule here needs anything) */
+WINADVAPI BOOL WINAPI SaferIdentifyLevel(DWORD n, LPVOID props, HANDLE *out, LPVOID reserved)
+{
+    (void)n; (void)props; (void)reserved;
+    return safer_level(SAFER_SCOPEID_MACHINE, SAFER_LEVELID_FULLYTRUSTED, out);
+}
+
+WINADVAPI BOOL WINAPI SaferCloseLevel(HANDLE h)
+{
+    SAFER_LEVEL *l = safer_of(h);
+    if (!l) return FALSE;
+    l->magic = 0;
+    HeapFree(GetProcessHeap(), 0, l);
+    return TRUE;
+}
+
+WINADVAPI BOOL WINAPI SaferComputeTokenFromLevel(HANDLE h, HANDLE in, PHANDLE out, DWORD flags, LPVOID reserved)
+{
+    (void)reserved;
+    SAFER_LEVEL *l = safer_of(h);
+    if (!l) return FALSE;
+    if (!out) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    *out = 0;
+    if (l->level == SAFER_LEVELID_DISALLOWED) { SetLastError(1260 /* ERROR_ACCESS_DISABLED_BY_POLICY */); return FALSE; }
+    if (l->level == SAFER_LEVELID_FULLYTRUSTED && (flags & SAFER_TOKEN_NULL_IF_EQUAL)) return TRUE;
+    HANDLE src = in, own = 0;
+    if (!src) {
+        if (!OpenThreadToken(GetCurrentThread(), TOKEN_DUPLICATE | TOKEN_QUERY, TRUE, &own) &&
+            !OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY, &own))
+            return FALSE;
+        src = own;
+    }
+    BOOL ok;
+    if (l->level == SAFER_LEVELID_FULLYTRUSTED)
+        ok = DuplicateTokenEx(src, TOKEN_ALL_ACCESS, 0, SecurityImpersonation, TokenPrimary, out);
+    else {
+        SID_IDENTIFIER_AUTHORITY nt = { { 0, 0, 0, 0, 0, 5 } };
+        PSID admins = 0;
+        ok = AllocateAndInitializeSid(&nt, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &admins);
+        if (ok) {
+            SID_AND_ATTRIBUTES deny = { admins, 0 };
+            ok = CreateRestrictedToken(src, DISABLE_MAX_PRIVILEGE, 1, &deny, 0, 0, 0, 0, out);
+            FreeSid(admins);
+        }
+    }
+    if (own) CloseHandle(own);
+    return ok;
+}
+
+/* SaferObjectLevelId (1), SaferObjectScopeId (2), SaferObjectFriendlyName (3) */
+WINADVAPI BOOL WINAPI SaferGetLevelInformation(HANDLE h, DWORD cls, LPVOID buf, DWORD size, LPDWORD need)
+{
+    SAFER_LEVEL *l = safer_of(h);
+    if (!l) return FALSE;
+    const WCHAR *name = l->level == SAFER_LEVELID_FULLYTRUSTED ? L"Unrestricted" :
+                        l->level == SAFER_LEVELID_NORMALUSER ? L"Basic User" :
+                        l->level == SAFER_LEVELID_CONSTRAINED ? L"Restricted" :
+                        l->level == SAFER_LEVELID_UNTRUSTED ? L"Untrusted" : L"Disallowed";
+    DWORD v = cls == 1 ? l->level : l->scope, n;
+    const void *src = &v;
+    if (cls == 1 || cls == 2) n = sizeof(DWORD);
+    else if (cls == 3) { n = (DWORD)((lstrlenW(name) + 1) * sizeof(WCHAR)); src = name; }
+    else { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (need) *need = n;
+    if (!buf || size < n) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+    memcpy(buf, src, n);
+    return TRUE;
+}
+
 static const char *const g_privs[] = {
     0, 0, "SeCreateTokenPrivilege", "SeAssignPrimaryTokenPrivilege", "SeLockMemoryPrivilege", "SeIncreaseQuotaPrivilege",
     "SeMachineAccountPrivilege", "SeTcbPrivilege", "SeSecurityPrivilege", "SeTakeOwnershipPrivilege", "SeLoadDriverPrivilege",

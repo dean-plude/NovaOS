@@ -86,6 +86,15 @@ int main(int argc, char **argv)
     int ac = 0;
     LPWSTR *av = argvw ? argvw(L"prog \"a b\" c\\\"d", &ac) : 0;
     CHECK("CommandLineToArgvW", av && ac == 3 && !wcscmp(av[1], L"a b") && !wcscmp(av[2], L"c\"d"));
+    /* SHGFI_EXETYPE, which PowerShell asks of each program it runs: 'PE'
+     * for a console program, 'PE' and the subsystem version for a GUI one */
+    DWORD_PTR (WINAPI *fileinfo)(LPCWSTR, DWORD, void *, UINT, UINT) = (void *)fn("shell32.dll", "SHGetFileInfoW");
+    BYTE sfi[700];
+    DWORD_PTR et = fileinfo ? fileinfo(L"C:\\Windows\\System32\\cmd.exe", 0, sfi, sizeof(sfi), 0x2000) : 0;
+    CHECK("SHGFI_EXETYPE console", et == 0x4550);
+    et = fileinfo ? fileinfo(L"C:\\Programs\\winhello.exe", 0, sfi, sizeof(sfi), 0x2000) : 0;
+    CHECK("SHGFI_EXETYPE GUI", (et & 0xFFFF) == 0x4550 && (et >> 16));
+    CHECK("SHGFI_EXETYPE not a program", fileinfo && !fileinfo(L"C:\\Windows\\System32\\kernel32.dll", 0, sfi, sizeof(sfi), 0x2000));
 
     /* ---- psapi and version ---- */
     BOOL (WINAPI *enum_mods)(HANDLE, HMODULE *, DWORD, LPDWORD) = (void *)fn("psapi.dll", "EnumProcessModules");

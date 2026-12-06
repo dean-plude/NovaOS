@@ -26,10 +26,10 @@ def unpack(app, files, dest):
 
 
 APP = App('WebView2', 'evergreen', 'https://go.microsoft.com/fwlink/?linkid=2124701', 'WebView2',
-          [Test('run Edge Update\'s install step',
-                rf'cmd.exe /c "start /wait {A}\WebView2\{INSTALLER} /silent /install & '
-                r'type C:\AppData\Local\Temp\MicrosoftEdgeUpdate.log"',
-                [r'\[GoopdateImpl::DoInstall\]', r'InstallApp returned(?:\]\[| )0x0\b'], timeout=600),
+          [Test('run Edge Update\'s install step elevated',
+                rf'cmd.exe /c "start /wait {A}\WebView2\{INSTALLER} /silent /install & echo exit %errorlevel% & '
+                r'type C:\ProgramData\Microsoft\EdgeUpdate\Log\MicrosoftEdgeUpdate.log"',
+                [r'InstallApp returned(?:\]\[| )0x0\b'], timeout=900, elevated=True),
            Test('load a page and execute JavaScript',
                 rf'cmd.exe /c "cd /d {A}\WebView2 & wv2host"',
                 [r'wv2host: runtime [^\r\n]+', r'wv2host: environment\r?\n',

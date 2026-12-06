@@ -68,6 +68,8 @@ typedef struct {
     UINT64 bytes;
 } PmmPhysicalRange;
 const PmmPhysicalRange *pmm_physical_ranges(size_t *count);
+/* Firmware-reserved span starting at base, with no overlapping RAM entries. */
+bool pmm_boot_reserved_span(UINT64 base, UINT64 bytes);
 
 /*
  * Take the `count` pages starting at @pa, when every one of them is free.

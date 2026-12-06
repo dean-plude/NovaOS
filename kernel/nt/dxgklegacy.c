@@ -1,20 +1,13 @@
 #include "dxgklegacy.h"
 #include "ntapi.h"
 #include "../lib/string.h"
+#include "../mm/pmm.h"
 
 NT_API UINT64 nt_RtlCmDecodeMemIoResource(const NT_CM_PARTIAL_RESOURCE_DESCRIPTOR *r, UINT64 *start);
 
-static UINT64 visible_base(const DXGK_SEGMENTDESCRIPTOR3 *d, const NT_CM_RESOURCE_LIST *resources)
+bool DxgkLegacyResourceContains(const NT_CM_RESOURCE_LIST *resources, UINT64 phys, UINT64 bytes)
 {
-    /* These segment types need additional mapping/placement services
-     * before they can back a CPU-writable scanout surface. */
-    const UINT32 unsupported = DXGK_SEGMENT_APERTURE | DXGK_SEGMENT_AGP | DXGK_SEGMENT_BANKED |
-                               DXGK_SEGMENT_POPULATED_FROM_SYSMEM | DXGK_SEGMENT_RESERVED_SYSMEM;
-    const UINT64 cpu = d->CpuTranslatedAddress;
-    if (!(d->Flags & DXGK_SEGMENT_CPU_VISIBLE) || (d->Flags & unsupported) ||
-        !cpu || (cpu & (PAGE_SIZE - 1)) || cpu > UINT64_MAX - d->Size || !resources || resources->Count != 1)
-        return 0;
-
+    if (!resources || resources->Count != 1 || !bytes) return false;
     const NT_CM_PARTIAL_RESOURCE_LIST *list = &resources->List[0].PartialResourceList;
     for (UINT32 i = 0; i < list->Count; i++) {
         const NT_CM_PARTIAL_RESOURCE_DESCRIPTOR *r = &list->PartialDescriptors[i];
@@ -23,20 +16,42 @@ static UINT64 visible_base(const DXGK_SEGMENTDESCRIPTOR3 *d, const NT_CM_RESOURC
             continue;
         UINT64 start;
         UINT64 length = nt_RtlCmDecodeMemIoResource(r, &start);
-        if (cpu >= start && d->Size <= length && cpu - start <= length - d->Size)
-            return cpu;
+        if (phys >= start && bytes <= length && phys - start <= length - bytes)
+            return true;
     }
+    return false;
+}
+
+static UINT64 visible_base(const DXGK_SEGMENTDESCRIPTOR3 *d, const NT_CM_RESOURCE_LIST *resources,
+                           bool firmware_uma)
+{
+    /* Only these placements can use the CPU-visible segment directly. */
+    const UINT32 unsupported = DXGK_SEGMENT_APERTURE | DXGK_SEGMENT_AGP | DXGK_SEGMENT_BANKED |
+                               DXGK_SEGMENT_POPULATED_FROM_SYSMEM | DXGK_SEGMENT_RESERVED_SYSMEM;
+    const UINT64 cpu = d->CpuTranslatedAddress;
+    if (!(d->Flags & DXGK_SEGMENT_CPU_VISIBLE) || (d->Flags & unsupported) ||
+        !cpu || (cpu & (PAGE_SIZE - 1)) || cpu > UINT64_MAX - d->Size || !resources || resources->Count != 1)
+        return 0;
+    if (DxgkLegacyResourceContains(resources, cpu, d->Size)) return cpu;
+    /* Apple MCP79 exposes the linear, preserved UMA segment in reserved
+     * DRAM instead of describing that range in the function's PCI BARs. */
+    if (firmware_uma && d->BaseAddress == 0 && (d->Flags & DXGK_SEGMENT_DIRECT_FLIP) &&
+        cpu < (1ull << 32) && d->Size <= (1ull << 32) - cpu &&
+        pmm_boot_reserved_span(cpu, d->Size))
+        return cpu;
     return 0;
 }
 
 NT_STATUS DxgkLegacyReadMemory(DxgkLegacyMemory *mem, const DXGK_QUERYSEGMENTOUT3 *query,
-                               const DXGK_SEGMENTDESCRIPTOR3 *desc, const NT_CM_RESOURCE_LIST *resources)
+                               const DXGK_SEGMENTDESCRIPTOR3 *desc, const NT_CM_RESOURCE_LIST *resources,
+                               bool firmware_uma)
 {
     if (mem->ranges) return NT_STATUS_INVALID_DEVICE_REQUEST;
     if (!query->NbSegment || query->NbSegment > DXGK_LEGACY_MAX_SEGMENTS ||
         query->PagingBufferSegmentId > query->NbSegment) return NT_STATUS_INVALID_PARAMETER;
 
     DxgkLegacyMemory found = {0};
+    found.firmware_uma = firmware_uma;
     found.count = query->NbSegment;
     found.paging_segment = query->PagingBufferSegmentId;
     found.paging_size = query->PagingBufferSize;
@@ -47,7 +62,8 @@ NT_STATUS DxgkLegacyReadMemory(DxgkLegacyMemory *mem, const DXGK_QUERYSEGMENTOUT
             d->BaseAddress > UINT64_MAX - d->Size || d->CommitLimit > d->Size)
             return NT_STATUS_INVALID_PARAMETER;
         UINT64 commit = (d->Flags & (DXGK_SEGMENT_APERTURE | DXGK_SEGMENT_AGP)) ? d->CommitLimit : d->Size;
-        found.segments[i] = (DxgkLegacySegment){d->Size, commit, d->BaseAddress, visible_base(d, resources), d->Flags};
+        found.segments[i] = (DxgkLegacySegment){d->Size, commit, d->BaseAddress,
+                                               visible_base(d, resources, firmware_uma), d->Flags};
     }
     *mem = found;
     return NT_STATUS_SUCCESS;

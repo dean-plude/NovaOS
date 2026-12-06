@@ -678,6 +678,15 @@ static bool wddm_attach(void)
     return true;
 }
 
+bool DisplayWddmAttachNow(const DisplayWddm *drv, const DisplayMode *modes, int n, DisplayMode cur)
+{
+    if (g_wddm.drv || DisplayWddmPending()) return false;
+    DisplayWddmOffer(drv, modes, n, cur);
+    if (!wddm_attach()) return false;
+    __atomic_store_n(&g_wddm.changed, true, __ATOMIC_RELEASE);
+    return true;
+}
+
 const DisplayWddm *DisplayWddmPrimary(void)
 {
     return __atomic_load_n(&g_wddm.drv, __ATOMIC_ACQUIRE);
@@ -692,6 +701,28 @@ bool DisplayPostInfo(UINT64 *phys, int *w, int *h, int *pitch_bytes)
     *w = d.cur.w;
     *h = d.cur.h;
     *pitch_bytes = d.stride * 4;
+    return true;
+}
+
+/* Resume drawing to the framebuffer that the miniport left scanning out. */
+bool DisplayRestoreFirmwareScanout(UINT64 phys, UINT32 w, UINT32 h, UINT32 pitch)
+{
+    UINT64 bytes = (UINT64)pitch * h;
+    if (d.kind != DRV_GOP || !phys || (phys & 3) || phys >= PHYSMAP_SIZE ||
+        !w || !h || w > 16384 || h > 16384 || (pitch & 3) || pitch / 4 < w ||
+        pitch / 4 > 16384 || bytes > PHYSMAP_SIZE - phys) return false;
+    d.vram_phys = phys;
+    d.vram_size = bytes;
+    d.stride = (int)(pitch / 4);
+    d.cur = d.def = (DisplayMode){(int)w, (int)h};
+    d.page = 0;
+    d.bgr = true;                       /* X8R8G8B8/A8R8G8B8 from the miniport */
+    d.nmodes = 0;
+    add_mode(d.cur.w, d.cur.h);
+    publish_surface();
+    __atomic_store_n(&g_wddm.changed, true, __ATOMIC_RELEASE);
+    kprintf("[DISPLAY] POST scanout restored at 0x%llx: %ux%u, pitch %u\n",
+            (unsigned long long)phys, w, h, pitch);
     return true;
 }
 

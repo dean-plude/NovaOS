@@ -51,6 +51,8 @@ static struct {
 
 static PmmPhysicalRange g_physical_ranges[512];
 static size_t g_physical_count;
+static PmmPhysicalRange g_reserved_ranges[512];
+static size_t g_reserved_count;
 
 /* -----------------------------------------------------------------------
  * Bitmap helpers (page index → bit position)
@@ -104,6 +106,9 @@ void pmm_init(const BootInfo *info)
     for (uint32_t i = 0; i < count; i++) {
         const BootMemDescriptor *d = &map[i];
         uintptr_t end = d->physical_base + d->num_pages * PAGE_SIZE;
+        if (d->type == BOOT_MEM_RESERVED && end > d->physical_base &&
+            g_reserved_count < sizeof(g_reserved_ranges) / sizeof(*g_reserved_ranges))
+            g_reserved_ranges[g_reserved_count++] = (PmmPhysicalRange){d->physical_base, end - d->physical_base};
         /* Only RAM-backed regions size the bitmap.  Firmware often reports
          * reserved/MMIO windows near the top of the address space (e.g.
          * ~1 TiB on OVMF), which would otherwise inflate the bitmap to tens
@@ -405,6 +410,19 @@ const PmmPhysicalRange *pmm_physical_ranges(size_t *count)
 {
     *count = g_physical_count;
     return g_physical_ranges;
+}
+
+bool pmm_boot_reserved_span(UINT64 base, UINT64 bytes)
+{
+    if (!bytes || base >= PHYSMAP_SIZE || bytes > PHYSMAP_SIZE - base) return false;
+    if (g_physical_count == sizeof(g_physical_ranges) / sizeof(*g_physical_ranges)) return false;
+    for (size_t i = 0; i < g_physical_count; i++) {
+        const PmmPhysicalRange *r = &g_physical_ranges[i];
+        if (base < r->base + r->bytes && r->base < base + bytes) return false;
+    }
+    for (size_t i = 0; i < g_reserved_count; i++)
+        if (g_reserved_ranges[i].base == base && bytes <= g_reserved_ranges[i].bytes) return true;
+    return false;
 }
 
 uintptr_t pmm_alloc_aligned_range(size_t count, uintptr_t low, uintptr_t end, size_t align)

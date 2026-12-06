@@ -188,10 +188,13 @@ typedef struct {
 /* A native miniport is waiting for its initial mode set on the desktop thread. */
 bool DisplayWddmPending(void);
 void DisplayWddmOffer(const DisplayWddm *drv, const DisplayMode *modes, int n, DisplayMode cur);
+/* Called with the desktop lock held, for a miniport that already owns POST. */
+bool DisplayWddmAttachNow(const DisplayWddm *drv, const DisplayMode *modes, int n, DisplayMode cur);
 void DisplayWddmWithdraw(const DisplayWddm *drv, DisplayMode left);
 /* Identity only. Caller must hold the host's adapter-list lock to use it. */
 const DisplayWddm *DisplayWddmPrimary(void);
 bool DisplayPostInfo(UINT64 *phys, int *w, int *h, int *pitch_bytes);
+bool DisplayRestoreFirmwareScanout(UINT64 phys, UINT32 w, UINT32 h, UINT32 pitch);
 
 /* -----------------------------------------------------------------------
  * Hyper-V's synthetic video (drivers/hv_video.c), once the host took its

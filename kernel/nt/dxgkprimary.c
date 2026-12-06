@@ -1,5 +1,5 @@
 /*
- * A WDDM 1.3 shared primary in a linear CPU-visible video memory segment.
+ * A WDDM 1.3 shared primary in CPU-visible video memory.
  * The miniport supplies the allocation layout and owns its private handle.
  * VidMm reserves the range. The CPU can then copy compositor damage to it.
  */
@@ -12,22 +12,116 @@
 
 #define MAX_STANDARD_PRIVATE_BYTES (64u * 1024u)
 #define DXGK_ALLOCATION_RESOURCE 1u
-/* Permanent system memory, cached/protected/existing backing, swizzled,
- * alternate VA, and linked adapter allocations need a different mapping. */
-#define UNSUPPORTED_PRIMARY_FLAGS (0x003eu | 0x0080u | 0x0400u | 0x3000u)
+/* Permanent system memory, cached/protected/existing backing and linked
+ * adapter allocations still need a different placement path. */
+#define UNSUPPORTED_PRIMARY_FLAGS (0x003eu | 0x3000u)
+#define PRIMARY_CPU_VISIBLE 0x0001u
+#define PRIMARY_SWIZZLED    0x0080u
+#define PRIMARY_ALTERNATE_VA 0x0400u
 
 struct DxgkLegacyPrimary {
     DxgkLegacyRange range;
     void *allocation, *resource, *pixels;
-    UINT32 width, height, pitch;
+    UINT32 width, height, pitch, cpu_pitch;
     UINT64 mapped_bytes;
+    UINT32 swizzling_id;
+    bool swizzled, swizzling_acquired;
 };
+
+/* MCP79's alternate CPU aperture pads each row to a power of two.
+ * The DDI exposes the aperture length, while the VidPN reports the GPU
+ * source stride. Accept the padded layout only when the length agrees. */
+static UINT32 primary_cpu_pitch(const DxgkLegacyMemory *mem, const DxgkLegacyPrimary *p,
+                                UINT64 phys, UINT64 bytes)
+{
+    if (!mem->firmware_uma || phys == p->range.cpu_phys || bytes <= p->range.size)
+        return p->pitch;
+    UINT64 pitch = p->pitch;
+    if (pitch & (pitch - 1)) pitch = UINT64_C(1) << (64 - __builtin_clzll(pitch));
+    if (pitch > UINT32_MAX || pitch * p->height != bytes) return 0;
+    return (UINT32)pitch;
+}
+
+NT_STATUS DxgkLegacyPrimaryUnmap(const DRIVER_INITIALIZATION_DATA *ddi, void *ctx, const char *service,
+                                 DxgkLegacyMemory *mem, DxgkLegacyPrimary *p)
+{
+    if (!p) return NT_STATUS_SUCCESS;
+    if (p->pixels) nt_MmUnmapIoSpace(p->pixels, p->mapped_bytes);
+    p->pixels = NULL;
+    if (!p->swizzling_acquired) return NT_STATUS_SUCCESS;
+    DXGKARG_RELEASESWIZZLINGRANGE release = {
+        .hAllocation = p->allocation, .RangeId = p->swizzling_id,
+    };
+    NtDriverTrace t = NtDriverTraceBegin("wddm", service, "Primary.ReleaseSwizzlingRange");
+    NtDriverTracePoint(t, "range-id", p->swizzling_id);
+    NT_STATUS st = ddi->DxgkDdiReleaseSwizzlingRange(ctx, &release);
+    NtDriverTraceEnd(t, (UINT32)st);
+    p->swizzling_acquired = false;
+    /* A failed release may leave hardware programmed. Keep its slot out
+     * of the free set for the rest of this adapter start. */
+    if (st == NT_STATUS_SUCCESS) mem->swizzling_ids &= ~(UINT64_C(1) << p->swizzling_id);
+    else kprintf("[DXGK] %s: swizzling range %u release failed (0x%08x)\n",
+                 service, p->swizzling_id, (UINT32)st);
+    return st;
+}
+
+NT_STATUS DxgkLegacyPrimaryMap(const DRIVER_INITIALIZATION_DATA *ddi, void *ctx, const char *service,
+                               DxgkLegacyMemory *mem, const NT_CM_RESOURCE_LIST *resources,
+                               DxgkLegacyPrimary *p)
+{
+    if (p->pixels) return NT_STATUS_SUCCESS;
+    UINT64 phys = p->range.cpu_phys;
+    p->cpu_pitch = p->pitch;
+    p->mapped_bytes = (UINT64)p->pitch * p->height;
+    if (p->swizzled) {
+        UINT32 id = 0;
+        UINT32 count = mem->swizzling_count < 64 ? mem->swizzling_count : 64;
+        while (id < count && (mem->swizzling_ids & (UINT64_C(1) << id))) id++;
+        if (id == count) return NT_STATUS_DEVICE_BUSY;
+        DXGKARG_ACQUIRESWIZZLINGRANGE acquire = {
+            .hAllocation = p->allocation, .RangeId = id, .SegmentId = p->range.segment,
+            .RangeSize = p->range.size, .CPUTranslatedAddress = phys,
+        };
+        NtDriverTrace t = NtDriverTraceBegin("wddm", service, "Primary.AcquireSwizzlingRange");
+        NtDriverTracePoint(t, "range-id", id);
+        NtDriverTracePoint(t, "segment", p->range.segment);
+        NtDriverTracePoint(t, "requested-address", phys);
+        NtDriverTracePoint(t, "requested-bytes", acquire.RangeSize);
+        NT_STATUS st = ddi->DxgkDdiAcquireSwizzlingRange(ctx, &acquire);
+        NtDriverTracePoint(t, "returned-address", acquire.CPUTranslatedAddress);
+        NtDriverTracePoint(t, "returned-bytes", acquire.RangeSize);
+        NtDriverTraceEnd(t, (UINT32)st);
+        if (st != NT_STATUS_SUCCESS) return st;
+        mem->swizzling_ids |= UINT64_C(1) << id;
+        p->swizzling_id = id;
+        p->swizzling_acquired = true;
+        phys = acquire.CPUTranslatedAddress;
+        p->cpu_pitch = primary_cpu_pitch(mem, p, phys, acquire.RangeSize);
+        p->mapped_bytes = (UINT64)p->cpu_pitch * p->height;
+        bool inside_backing = phys >= p->range.cpu_phys && p->mapped_bytes <= p->range.size &&
+                              phys - p->range.cpu_phys <= p->range.size - p->mapped_bytes;
+        if (!p->cpu_pitch || !phys || (phys & 3) || acquire.RangeSize < p->mapped_bytes ||
+            phys >= PHYSMAP_SIZE || p->mapped_bytes > PHYSMAP_SIZE - phys ||
+            (!inside_backing && !DxgkLegacyResourceContains(resources, phys, p->mapped_bytes))) {
+            kprintf("[DXGK] %s: invalid swizzling window at 0x%llx (%llu bytes)\n", service,
+                    (unsigned long long)phys, (unsigned long long)acquire.RangeSize);
+            DxgkLegacyPrimaryUnmap(ddi, ctx, service, mem, p);
+            return NT_STATUS_INVALID_PARAMETER;
+        }
+        kprintf("[DXGK] %s: %ux%u primary source pitch %u, CPU aperture pitch %u, %llu bytes\n",
+                service, p->width, p->height, p->pitch, p->cpu_pitch, (unsigned long long)p->mapped_bytes);
+    }
+    p->pixels = nt_MmMapIoSpace((INT64)phys, p->mapped_bytes, 0 /* MmNonCached */);
+    if (p->pixels) return NT_STATUS_SUCCESS;
+    DxgkLegacyPrimaryUnmap(ddi, ctx, service, mem, p);
+    return NT_STATUS_NO_MEMORY;
+}
 
 void DxgkLegacyPrimaryDestroy(const DRIVER_INITIALIZATION_DATA *ddi, void *ctx, const char *service,
                               DxgkLegacyMemory *mem, DxgkLegacyPrimary *p)
 {
     if (!p) return;
-    if (p->pixels) nt_MmUnmapIoSpace(p->pixels, p->mapped_bytes);
+    DxgkLegacyPrimaryUnmap(ddi, ctx, service, mem, p);
     if (p->allocation || p->resource) {
         DXGKARG_DESTROYALLOCATION request = {p->allocation != NULL, p->allocation ? &p->allocation : NULL,
                                              p->resource, p->resource ? DXGK_ALLOCATION_RESOURCE : 0};
@@ -101,7 +195,14 @@ DxgkLegacyPrimary *DxgkLegacyPrimaryCreate(const DRIVER_INITIALIZATION_DATA *ddi
     p->resource = ca.hResource;
     NtDriverTracePoint(t, "allocation-bytes", ai.Size);
     NtDriverTracePoint(t, "allocation-flags", ai.Flags);
+    p->swizzled = (ai.Flags & (PRIMARY_SWIZZLED | PRIMARY_ALTERNATE_VA)) != 0;
     if (!p->allocation || ai.Size < p->mapped_bytes || (ai.Flags & UNSUPPORTED_PRIMARY_FLAGS)) {
+        st = NT_STATUS_NOT_SUPPORTED;
+        goto done;
+    }
+    if (p->swizzled && (!(ai.Flags & PRIMARY_CPU_VISIBLE) || !mem->swizzling_count ||
+                       !ddi->DxgkDdiAcquireSwizzlingRange || !ddi->DxgkDdiReleaseSwizzlingRange)) {
+        NtDriverTracePoint(t, "swizzling-ranges", mem->swizzling_count);
         st = NT_STATUS_NOT_SUPPORTED;
         goto done;
     }
@@ -116,15 +217,13 @@ DxgkLegacyPrimary *DxgkLegacyPrimaryCreate(const DRIVER_INITIALIZATION_DATA *ddi
         st = NT_STATUS_INSUFFICIENT_RESOURCES;
         goto done;
     }
-    NtDriverTracePoint(t, "map-primary-cpu", p->range.segment);
-    p->pixels = nt_MmMapIoSpace((INT64)p->range.cpu_phys, p->mapped_bytes, 0 /* MmNonCached */);
-    if (!p->pixels) st = NT_STATUS_NO_MEMORY;
+    NtDriverTracePoint(t, "primary-segment", p->range.segment);
 done:
     kfree(resource_data);
     kfree(allocation_data);
     NtDriverTraceEnd(t, (UINT32)st);
     if (!NT_SUCCESS_(st)) {
-        kprintf("[DXGK] %s: linear shared primary %ux%u failed (0x%08x)\n", service, width, height, (UINT32)st);
+        kprintf("[DXGK] %s: shared primary %ux%u failed (0x%08x)\n", service, width, height, (UINT32)st);
         DxgkLegacyPrimaryDestroy(ddi, ctx, service, mem, p);
         return NULL;
     }
@@ -150,12 +249,12 @@ NT_STATUS DxgkLegacyPrimarySelect(const DRIVER_INITIALIZATION_DATA *ddi, void *c
 
 bool DxgkLegacyPrimaryCopy(DxgkLegacyPrimary *p, const UINT32 *px, int stride, int x, int y, int w, int h)
 {
-    if (!p || !px || x < 0 || y < 0 || w <= 0 || h <= 0 ||
+    if (!p || !p->pixels || !px || x < 0 || y < 0 || w <= 0 || h <= 0 ||
         (UINT64)x + w > p->width || (UINT64)y + h > p->height || (UINT64)x + w > (UINT32)stride || stride <= 0)
         return false;
     for (int row = 0; row < h; row++) {
         const UINT32 *src = px + (size_t)(y + row) * stride + x;
-        UINT8 *dst = (UINT8 *)p->pixels + (size_t)(y + row) * p->pitch + (size_t)x * 4;
+        UINT8 *dst = (UINT8 *)p->pixels + (size_t)(y + row) * p->cpu_pitch + (size_t)x * 4;
         memcpy(dst, src, (size_t)w * 4);
     }
     return true;

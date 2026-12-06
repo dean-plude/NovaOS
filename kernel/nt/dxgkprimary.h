@@ -12,6 +12,11 @@ DxgkLegacyPrimary *DxgkLegacyPrimaryCreate(const DRIVER_INITIALIZATION_DATA *ddi
                                          const D3DKMDT_VIDPN_TARGET_MODE *target);
 void DxgkLegacyPrimaryDestroy(const DRIVER_INITIALIZATION_DATA *ddi, void *ctx, const char *service,
                               DxgkLegacyMemory *mem, DxgkLegacyPrimary *primary);
+NT_STATUS DxgkLegacyPrimaryMap(const DRIVER_INITIALIZATION_DATA *ddi, void *ctx, const char *service,
+                               DxgkLegacyMemory *mem, const NT_CM_RESOURCE_LIST *resources,
+                               DxgkLegacyPrimary *primary);
+NT_STATUS DxgkLegacyPrimaryUnmap(const DRIVER_INITIALIZATION_DATA *ddi, void *ctx, const char *service,
+                                 DxgkLegacyMemory *mem, DxgkLegacyPrimary *primary);
 void *DxgkLegacyPrimaryHandle(const DxgkLegacyPrimary *primary);
 NT_STATUS DxgkLegacyPrimarySelect(const DRIVER_INITIALIZATION_DATA *ddi, void *ctx,
                                   const char *service, const DxgkLegacyPrimary *primary);

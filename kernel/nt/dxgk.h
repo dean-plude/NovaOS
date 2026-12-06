@@ -460,6 +460,7 @@ typedef struct {
 #define DXGK_SEGMENT_CACHE_COHERENT        0x010
 #define DXGK_SEGMENT_PITCH_ALIGNMENT       0x020
 #define DXGK_SEGMENT_POPULATED_FROM_SYSMEM 0x040
+#define DXGK_SEGMENT_DIRECT_FLIP           0x400
 #define DXGK_SEGMENT_USE_64KB_PAGES        0x800
 #define DXGK_SEGMENT_RESERVED_SYSMEM      0x1000
 
@@ -924,6 +925,22 @@ typedef struct {
 } DXGKARG_STANDARD_PRIMARY;
 
 typedef struct {
+    void *hAllocation;
+    unsigned int PrivateDriverData, RangeId, SegmentId;
+    unsigned long long RangeSize;
+    DXGK_PHYSICAL_ADDRESS CPUTranslatedAddress;
+} DXGKARG_ACQUIRESWIZZLINGRANGE;
+
+typedef struct {
+    void *hAllocation;
+    unsigned int PrivateDriverData, RangeId;
+} DXGKARG_RELEASESWIZZLINGRANGE;
+
+_Static_assert(sizeof(DXGKARG_ACQUIRESWIZZLINGRANGE) == 40 &&
+               __builtin_offsetof(DXGKARG_ACQUIRESWIZZLINGRANGE, RangeSize) == 24 &&
+               sizeof(DXGKARG_RELEASESWIZZLINGRANGE) == 16, "swizzling DDI layouts");
+
+typedef struct {
     D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId;
     unsigned int PrimarySegment;
     DXGK_PHYSICAL_ADDRESS PrimaryAddress;
@@ -967,7 +984,8 @@ typedef struct {
     DXGK_DDI(NT_STATUS, DxgkDdiDestroyAllocation, void *adapter, const DXGKARG_DESTROYALLOCATION *);
     void *DxgkDdiDescribeAllocation;
     DXGK_DDI(NT_STATUS, DxgkDdiGetStandardAllocationDriverData, void *adapter, DXGKARG_STANDARD_PRIMARY *);
-    void *DxgkDdiAcquireSwizzlingRange, *DxgkDdiReleaseSwizzlingRange;
+    DXGK_DDI(NT_STATUS, DxgkDdiAcquireSwizzlingRange, void *adapter, DXGKARG_ACQUIRESWIZZLINGRANGE *);
+    DXGK_DDI(NT_STATUS, DxgkDdiReleaseSwizzlingRange, void *adapter, const DXGKARG_RELEASESWIZZLINGRANGE *);
     DXGK_DDI(NT_STATUS, DxgkDdiPatch, void *adapter, const DXGKARG_PATCH *);
     DXGK_DDI(NT_STATUS, DxgkDdiSubmitCommand, void *adapter, const DXGKARG_SUBMITCOMMAND *);
     DXGK_DDI(NT_STATUS, DxgkDdiPreemptCommand, void *adapter, const DXGKARG_PREEMPTCOMMAND *);

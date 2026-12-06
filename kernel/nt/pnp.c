@@ -128,6 +128,7 @@ typedef struct NtPdo {
     UINT8                msi_n;         /* (0: none; messages not granted) */
     bool                 msi_on;
     bool                 line_only;     /* its driver takes no messages */
+    bool                 post_memory_decode; /* the basic display uses its MMIO after driver rollback */
     volatile UINT32     *msix_tab;      /* MSI-X's table, mapped */
     bool                 started;
     NtIface             *ifaces;
@@ -363,6 +364,12 @@ UINT32 NtPnpConfig(NT_DEVICE_OBJECT *pdo, bool write, void *buf, UINT32 off, UIN
     return p ? config(p, write, buf, off, len) : 0;
 }
 
+void NtPnpKeepPostMemoryDecode(NT_DEVICE_OBJECT *pdo)
+{
+    NtPdo *p = pdo_of(pdo);
+    if (p && !p->root && !p->usb) p->post_memory_decode = true;
+}
+
 NT_API UINT64 nt_RtlCmDecodeMemIoResource(const NT_CM_PARTIAL_RESOURCE_DESCRIPTOR *r, UINT64 *start)
 {
     UINT32 shift = 0;
@@ -473,6 +480,7 @@ static NT_STATUS pdo_pnp(NtPdo *p, NT_IRP *irp, NT_IO_STACK_LOCATION *sl)
     NT_STATUS st = irp->IoStatus.Status;
     switch (sl->MinorFunction) {
     case NT_IRP_MN_START_DEVICE: {
+        p->post_memory_decode = false;
         UINT16 cmd = PciRead16(d->bus, d->dev, d->func, 0x04);
         cmd |= 7;                                       /* I/O and memory decoding, bus mastering */
         if (p->vector) cmd &= (UINT16)~(1u << 10);      /* its interrupt line on */
@@ -485,7 +493,9 @@ static NT_STATUS pdo_pnp(NtPdo *p, NT_IRP *irp, NT_IO_STACK_LOCATION *sl)
     case NT_IRP_MN_SURPRISE_REMOVAL: {
         NtPnpMsiEnable(p->pdo, false);
         UINT16 cmd = PciRead16(d->bus, d->dev, d->func, 0x04);
-        PciWrite16(d->bus, d->dev, d->func, 0x04, (UINT16)((cmd & ~7u) | (1u << 10)));
+        UINT16 keep = p->post_memory_decode && sl->MinorFunction == NT_IRP_MN_REMOVE_DEVICE ? 2 : 0;
+        p->post_memory_decode = false;
+        PciWrite16(d->bus, d->dev, d->func, 0x04, (UINT16)((cmd & ~7u) | (1u << 10) | keep));
         st = NT_STATUS_SUCCESS;
         break;
     }

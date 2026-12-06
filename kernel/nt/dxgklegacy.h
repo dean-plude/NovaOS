@@ -21,12 +21,17 @@ typedef struct {
     DxgkLegacySegment segments[DXGK_LEGACY_MAX_SEGMENTS];
     DxgkLegacyRange *ranges;
     UINT64 post_base, post_size;     /* the existing scanout, kept available for fallback */
+    UINT64 swizzling_ids;
+    UINT32 swizzling_count;
+    bool firmware_uma;
 } DxgkLegacyMemory;
 
-/* Publish a CPU address only when the segment lies within a translated
- * memory resource assigned to this adapter. */
+bool DxgkLegacyResourceContains(const NT_CM_RESOURCE_LIST *resources, UINT64 phys, UINT64 bytes);
+/* Publish a CPU address within a translated resource or a verified UMA
+ * reservation for an adapter whose platform uses firmware-stolen memory. */
 NT_STATUS DxgkLegacyReadMemory(DxgkLegacyMemory *mem, const DXGK_QUERYSEGMENTOUT3 *query,
-                               const DXGK_SEGMENTDESCRIPTOR3 *desc, const NT_CM_RESOURCE_LIST *resources);
+                               const DXGK_SEGMENTDESCRIPTOR3 *desc, const NT_CM_RESOURCE_LIST *resources,
+                               bool firmware_uma);
 
 /* Serialize on the adapter's lock. The caller owns an initially zeroed
  * range for the duration of the reservation. Offset and size are within

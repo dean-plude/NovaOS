@@ -249,6 +249,7 @@ NTSTATUS  NtIoNameDevice(NT_DEVICE_OBJECT *d);
 /* PDO @pdo's PCI configuration space (bytes read or written), and its
  * device instance (PCI\VEN_...), for ndis.c and storport.c */
 UINT32    NtPnpConfig(NT_DEVICE_OBJECT *pdo, bool write, void *buf, UINT32 off, UINT32 len);
+void      NtPnpKeepPostMemoryDecode(NT_DEVICE_OBJECT *pdo);
 const char *NtPnpInstanceOf(NT_DEVICE_OBJECT *pdo);
 bool        NtPnpDriverKeyPath(NT_DEVICE_OBJECT *dev, char *out, size_t cap);
 /* PDO @pdo's device tree node (0: not one Plug and Play knows) */

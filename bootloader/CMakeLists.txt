@@ -8,6 +8,13 @@
 
 cmake_minimum_required(VERSION 3.18)
 
+if(NOT NOVA_BUILD_HEADER)
+    set(NOVA_BUILD_HEADER "${CMAKE_CURRENT_BINARY_DIR}/nova_build_id.h")
+    file(GENERATE OUTPUT "${NOVA_BUILD_HEADER}" CONTENT
+        "#define NOVA_BUILD_VERSION \"manual\"\n#define NOVA_BUILD_ID \"manual\"\n")
+endif()
+get_filename_component(NOVA_BUILD_INCLUDE "${NOVA_BUILD_HEADER}" DIRECTORY)
+
 # -------------------------------------------------------------------------
 # Detect compiler and set flags accordingly
 # -------------------------------------------------------------------------
@@ -89,6 +96,7 @@ set(BOOTLOADER_SOURCES
 set(BOOTLOADER_INCLUDE_DIRS
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_SOURCE_DIR}/include"
+    "${NOVA_BUILD_INCLUDE}"
 )
 
 # -------------------------------------------------------------------------
@@ -108,12 +116,16 @@ if(MINGW_GCC)
             list(APPEND INCLUDE_FLAGS "-I${INC}")
         endforeach()
 
+        set(BL_DEPS "${CMAKE_CURRENT_SOURCE_DIR}/${SRC}")
+        if(SRC STREQUAL "src/main.c")
+            list(APPEND BL_DEPS "${NOVA_BUILD_HEADER}")
+        endif()
         add_custom_command(
             OUTPUT  ${OBJ}
             COMMAND ${BL_CC} ${BL_CFLAGS} ${INCLUDE_FLAGS}
                     -c "${CMAKE_CURRENT_SOURCE_DIR}/${SRC}"
                     -o ${OBJ}
-            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${SRC}"
+            DEPENDS ${BL_DEPS}
             COMMENT "CC (EFI): ${SRC}"
         )
         list(APPEND BL_OBJECTS ${OBJ})
@@ -159,12 +171,16 @@ if(CLANG_BIN AND LLD_LINK_BIN AND NOT MINGW_GCC)
             list(APPEND INCLUDE_FLAGS "-I${INC}")
         endforeach()
 
+        set(BL_DEPS "${CMAKE_CURRENT_SOURCE_DIR}/${SRC}")
+        if(SRC STREQUAL "src/main.c")
+            list(APPEND BL_DEPS "${NOVA_BUILD_HEADER}")
+        endif()
         add_custom_command(
             OUTPUT  ${OBJ}
             COMMAND ${BL_CC} ${BL_CFLAGS} ${INCLUDE_FLAGS}
                     "${CMAKE_CURRENT_SOURCE_DIR}/${SRC}"
                     -o ${OBJ}
-            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${SRC}"
+            DEPENDS ${BL_DEPS}
             COMMENT "Clang (EFI): ${SRC}"
         )
         list(APPEND BL_OBJECTS ${OBJ})

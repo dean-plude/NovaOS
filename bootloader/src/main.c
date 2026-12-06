@@ -20,6 +20,7 @@
  * The kernel binary must be at \EFI\NOVA\kernel.elf on the ESP.
  */
 
+#include "nova_build_id.h"
 #include "../include/efi.h"
 #include "../../include/boot_protocol.h"
 #include "../../include/boot_font.h"
@@ -96,7 +97,6 @@ static CHAR16 INSTALL_DISK_LOG_PATH[] = { '\\','E','F','I','\\','N','O','V','A',
 static CHAR16 DISK_TRACE_LOG_PATH[] = { '\\','E','F','I','\\','N','O','V','A',
                                        '\\','d','e','s','k','t','o','p','.','l','o','g', 0 };
 static BOOLEAN trace_files;
-#define BOOTLOADER_VERSION "0.1.8"
 
 /* Draw directly into GOP memory so the firmware's boot picker or text
  * console cannot hide the boot status. The panel uses grayscale pixels,
@@ -133,16 +133,19 @@ static void boot_screen_begin(const BootFramebuffer *fb)
     g_boot_screen = *fb;
     g_panel_width = fb->width < 736 ? fb->width - 32 : 704;
     g_panel_x = (fb->width - g_panel_width) / 2;
-    g_panel_y = (fb->height - 104) / 2;
+    g_panel_y = (fb->height - 120) / 2;
     boot_screen_fill(0, 0, fb->width, fb->height, 0x00151515);
-    boot_screen_text(g_panel_y, "NovaOS v" BOOTLOADER_VERSION, 2);
+    static const char title[] = "NovaOS v" NOVA_BUILD_VERSION;
+    UINT32 title_scale = (sizeof(title) - 1) * 16 <= g_panel_width - 32 ? 2 : 1;
+    boot_screen_text(g_panel_y, title, title_scale);
+    boot_screen_text(g_panel_y + 32, "ID " NOVA_BUILD_ID, 1);
 }
 
 static void boot_screen_stage(const char *stage)
 {
     if (!g_panel_width) return;
-    boot_screen_fill(g_panel_x + 16, g_panel_y + 40, g_panel_width - 32, 64, 0x00151515);
-    boot_screen_text(g_panel_y + 40, stage, 1);
+    boot_screen_fill(g_panel_x + 16, g_panel_y + 56, g_panel_width - 32, 64, 0x00151515);
+    boot_screen_text(g_panel_y + 56, stage, 1);
 }
 
 static void boot_screen_progress(UINT32 percent)
@@ -150,7 +153,7 @@ static void boot_screen_progress(UINT32 percent)
     if (!g_panel_width) return;
     UINT32 width = g_panel_width - 32;
     UINT32 filled = width * percent / 100;
-    UINT32 x = g_panel_x + 16, y = g_panel_y + 72;
+    UINT32 x = g_panel_x + 16, y = g_panel_y + 104;
     boot_screen_fill(x, y, filled, 5, 0x00EEEEEE);
     boot_screen_fill(x + filled, y, width - filled, 5, 0x00444444);
 }
@@ -683,8 +686,8 @@ static void list_files(EFI_FILE_PROTOCOL *dir, char *path, UINTN len, int depth,
             status = g_bs->AllocatePages(AllocateAnyPages, EfiLoaderData, pages, &phys);
             if (!EFI_ERROR(status)) {
                 if (g_panel_width) {
-                    boot_screen_fill(g_panel_x + 16, g_panel_y + 68, g_panel_width - 32, 16, 0x00151515);
-                    boot_screen_text(g_panel_y + 68, path + len + 1, 1);
+                    boot_screen_fill(g_panel_x + 16, g_panel_y + 80, g_panel_width - 32, 16, 0x00151515);
+                    boot_screen_text(g_panel_y + 80, path + len + 1, 1);
                 }
                 log_file_call("Entry Read", path, EFI_SUCCESS);
                 status = read_file_bytes(f, phys, fsize, FALSE);
@@ -1226,9 +1229,9 @@ EFI_STATUS __attribute__((ms_abi)) efi_main(
     if (!EFI_ERROR(g_bs->OpenProtocol(ImageHandle, &li_guid0, (VOID **)&self, ImageHandle, NULL,
                                       EFI_OPEN_PROTOCOL_GET_PROTOCOL)))
         g_boot_device = self->DeviceHandle;
-    loader_log("NovaOS Bootloader v" BOOTLOADER_VERSION " | efi_main entered", EFI_SUCCESS);
+    loader_log("NovaOS Bootloader v" NOVA_BUILD_VERSION " | build " NOVA_BUILD_ID " | efi_main entered", EFI_SUCCESS);
     console_init(SystemTable->ConOut);
-    console_printf("\r\nNovaOS Bootloader v" BOOTLOADER_VERSION "\r\n");
+    console_printf("\r\nNovaOS Bootloader v" NOVA_BUILD_VERSION " | build " NOVA_BUILD_ID "\r\n");
     console_printf("UEFI firmware: %S rev %u.%u\r\n",
                    SystemTable->FirmwareVendor,
                    (UINT64)(SystemTable->FirmwareRevision >> 16),

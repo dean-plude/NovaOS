@@ -78,9 +78,9 @@ trap - INT
 
 echo "=== Artefatti disponibili ==="
 
-ls -lh \
-    build/kernel.elf \
-    build/bootx64.efi \
-    build/nova.img
+ls -lh build/kernel.elf build/bootx64.efi
+if [[ -f build/nova.img && " $* " != *" --no-disk "* ]]; then
+    ls -lh build/nova.img
+fi
 
 echo "=== Build completata ==="

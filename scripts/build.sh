@@ -126,14 +126,14 @@ cmake "$ROOT_DIR" \
     -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
     -DNOVA_BUILD_TYPE="$BUILD_TYPE" \
     -G "Unix Makefiles" \
-    2>&1 | grep -v "^--" || true
+    2>&1
 
 echo ""
 
 # ---- Build ----
-BUILD_TARGETS="kernel_build bootloader_build"
+BUILD_TARGETS="boot_artifacts"
 if [ $NO_DISK -eq 0 ] && command -v mtools &>/dev/null && command -v mkdosfs &>/dev/null; then
-    BUILD_TARGETS="$BUILD_TARGETS disk_image"
+    BUILD_TARGETS="disk_image"
 fi
 
 echo "Building: $BUILD_TARGETS"
@@ -155,7 +155,7 @@ if [ -f "$BUILD_DIR/bootx64.efi" ]; then
     echo "  Bootloader: $BUILD_DIR/bootx64.efi ($BL_SIZE)"
 fi
 
-if [ -f "$BUILD_DIR/nova.img" ]; then
+if [ "$NO_DISK" -eq 0 ] && [ -f "$BUILD_DIR/nova.img" ]; then
     IMG_SIZE=$(du -h "$BUILD_DIR/nova.img" | cut -f1)
     echo "  Disk image: $BUILD_DIR/nova.img ($IMG_SIZE)"
     echo ""

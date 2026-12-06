@@ -7,6 +7,13 @@
 # and NASM for assembly stubs.
 
 cmake_minimum_required(VERSION 3.18)
+
+if(NOT NOVA_BUILD_HEADER)
+    set(NOVA_BUILD_HEADER "${CMAKE_CURRENT_BINARY_DIR}/nova_build_id.h")
+    file(GENERATE OUTPUT "${NOVA_BUILD_HEADER}" CONTENT
+        "#define NOVA_BUILD_VERSION \"manual\"\n#define NOVA_BUILD_ID \"manual\"\n")
+endif()
+get_filename_component(NOVA_BUILD_INCLUDE "${NOVA_BUILD_HEADER}" DIRECTORY)
 project(NovaKernel C ASM_NASM)
 
 # Locate NASM
@@ -591,6 +598,7 @@ target_compile_definitions(kernel_objects PRIVATE
     $<$<BOOL:${NOVA_WM_GL_SOFTWARE_FIRST}>:NOVA_WM_GL_SOFTWARE_FIRST>
     "MBEDTLS_CONFIG_FILE=\"mbedtls_nova_config.h\"")
 target_include_directories(kernel_objects PRIVATE ${KERNEL_INCLUDE_DIRS})
+set_property(SOURCE ke/main.c APPEND PROPERTY INCLUDE_DIRECTORIES "${NOVA_BUILD_INCLUDE}")
 
 # ASM objects via NASM
 set(ASM_OBJECTS "")

@@ -114,10 +114,22 @@ endif()
 
 include(ExternalProject)
 
+# Allocate the version once per root build and share it with both projects.
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+set(NOVA_BUILD_HEADER "${CMAKE_BINARY_DIR}/nova_build_id.h")
+add_custom_target(nova_build_id
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/build_id.py"
+            "${NOVA_BUILD_HEADER}" "${CMAKE_SOURCE_DIR}/.nova-build-version"
+    BYPRODUCTS "${NOVA_BUILD_HEADER}"
+    VERBATIM)
+
+
 ExternalProject_Add(kernel_build
     SOURCE_DIR    "${CMAKE_SOURCE_DIR}/kernel"
     BINARY_DIR    "${CMAKE_BINARY_DIR}/kernel_build"
+    DEPENDS nova_build_id
     CMAKE_ARGS
+        -DNOVA_BUILD_HEADER=${NOVA_BUILD_HEADER}
         -DCMAKE_BUILD_TYPE=${NOVA_BUILD_TYPE}
         -DNOVA_WM_ROLE_TEST=${NOVA_WM_ROLE_TEST}
         -DNOVA_WM_DISPLAY_TEST=${NOVA_WM_DISPLAY_TEST}
@@ -157,7 +169,9 @@ add_custom_target(copy_kernel ALL DEPENDS "${CMAKE_BINARY_DIR}/kernel.elf")
 ExternalProject_Add(bootloader_build
     SOURCE_DIR    "${CMAKE_SOURCE_DIR}/bootloader"
     BINARY_DIR    "${CMAKE_BINARY_DIR}/bootloader_build"
+    DEPENDS nova_build_id
     CMAKE_ARGS
+        -DNOVA_BUILD_HEADER=${NOVA_BUILD_HEADER}
         -DCMAKE_BUILD_TYPE=${NOVA_BUILD_TYPE}
         -DCMAKE_SOURCE_DIR=${CMAKE_SOURCE_DIR}
     BUILD_ALWAYS  TRUE
@@ -175,6 +189,7 @@ add_custom_command(
     DEPENDS bootloader_build "${BOOTLOADER_EFI}"
 )
 add_custom_target(copy_bootloader ALL DEPENDS "${CMAKE_BINARY_DIR}/bootx64.efi")
+add_custom_target(boot_artifacts DEPENDS copy_kernel copy_bootloader)
 
 # -------------------------------------------------------------------------
 # Disk image target (nova.img — raw FAT32 disk image)
@@ -188,7 +203,6 @@ add_custom_target(copy_bootloader ALL DEPENDS "${CMAKE_BINARY_DIR}/bootx64.efi")
 
 # Aqua is built from its declarative source and staged as an installable
 # visual style. The normal boot-files path then installs it under C:\Windows.
-find_package(Python3 COMPONENTS Interpreter REQUIRED)
 file(GLOB AQUA_THEME_ASSETS CONFIGURE_DEPENDS
     "${CMAKE_SOURCE_DIR}/themes/aqua/assets/generated/*.png")
 set(AQUA_THEME_FILE "${CMAKE_SOURCE_DIR}/userland/files/Windows/Resources/Themes/Aqua/Aqua.msstyles")

@@ -37,6 +37,7 @@
  *  Enable IRQs, create test threads, enter idle loop.
  */
 
+#include "nova_build_id.h"
 #include "../fs/persist.h"
 #include "../fs/bootlog.h"
 #include "../fs/drives.h"
@@ -117,7 +118,8 @@ static void print_banner(void)
     kprintf("\n");
     fb_set_colors(FB_BOOT_FG, FB_BOOT_BG);
     kprintf("  Windows-compatible OS kernel  [version %s]\n", NovaVersion());
-    kprintf("  Built: " __DATE__ " " __TIME__ "\n");
+    kprintf("  Boot build: " NOVA_BUILD_VERSION "\n");
+    kprintf("  Build ID: " NOVA_BUILD_ID "\n");
     kprintf("\n");
 }
 

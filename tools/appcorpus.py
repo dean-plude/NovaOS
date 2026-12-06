@@ -781,7 +781,7 @@ def main():
                 steps.append((t.name, w))
                 print(f'  {"ok  " if not w else "FAIL"}  {t.name:14s} {time.time() - ts:6.1f} s  {w or ""}', flush=True)
                 if w:
-                    print('    ' + '\n    '.join(failure_lines(out))[-6000:])
+                    print('    ' + '\n    '.join(failure_lines(out))[-80000:])
                     why = why or f'{t.name}: {w}'
                     break
             if app.store and not stopped:    # the App Store window stays out of the next screenshots

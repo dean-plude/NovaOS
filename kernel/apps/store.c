@@ -74,6 +74,8 @@ typedef struct {
     int     unpack_i;              /* catalog index, or -1 */
     char    tar[RAMFS_PATH_MAX];   /* a .tar.gz's .tar: unpacked next, then deleted */
     bool    tar_layer;             /* 7-Zip is taking the .gz layer off */
+    /* installers the Store started, until they end (setup_tick) */
+    UmProcess *setup[STORE_MAX_APPS];
     /* the Updates page */
     UpdateStatus upd;              /* as last painted */
     bool    upd_pressed;
@@ -84,6 +86,8 @@ typedef struct {
     bool    catalog_pressed;
     bool    catalog_badges;        /* the refresh is fetching the nightly badges */
 } Store;
+
+static bool setup_running(const Store *s);
 
 #define SIDE_W   180
 #define HEAD_H   56
@@ -154,7 +158,7 @@ static void catalog_resolve(Store *s)
 static void catalog_refresh(Store *s)
 {
     if (s->catalog_op) return;
-    if (s->dl >= 0 || s->unpack) { catalog_end(s, "Finish the app operation first"); return; }
+    if (s->dl >= 0 || s->unpack || setup_running(s)) { catalog_end(s, "Finish the app operation first"); return; }
     if (!NetAvailable()) { catalog_end(s, "Offline; keeping catalog"); return; }
     char url[512]; strcpy(url, STORE_CHANNEL);
     RamNode *f = RamfsResolve(NULL, STORE_CHANNEL_PATH);
@@ -470,12 +474,14 @@ static void dl_done(Store *s)
 }
 
 static bool unpack_tick(Store *s);
+static bool setup_tick(Store *s);
 static bool upd_changed(const Store *s);
 
 /* The download in flight and 7-Zip's unpacking: true if a row changed */
 static bool dl_tick(Store *s)
 {
     bool changed = unpack_tick(s);
+    if (setup_tick(s)) changed = true;
     if (s->dl >= 0 && s->phase == DL_RETRY) {
         if (sched_ticks() < s->retry_at) return changed;
         dl_begin(s);
@@ -551,6 +557,7 @@ static UINT16 pe_machine(RamNode *f)
     return (UINT16)(d[pe + 4] | d[pe + 5] << 8);
 }
 
+/* Start a downloaded installer; setup_tick() reports how it ended */
 static void spawn(Store *s, int i, RamNode *exe, const char *cmdline, RamNode *cwd)
 {
     char err[160];
@@ -561,8 +568,48 @@ static void spawn(Store *s, int i, RamNode *exe, const char *cmdline, RamNode *c
         failed_msg(s, i, m);
         return;
     }
-    UmDetach(p);
-    set_msg(s, i, "");
+    s->setup[i] = p;
+    set_msg(s, i, "Installing...");
+}
+
+static bool setup_running(const Store *s)
+{
+    for (int i = 0; i < STORE_MAX_APPS; i++)
+        if (s->setup[i]) return true;
+    return false;
+}
+
+/* An installer the Store started ended: did it install the program?  A
+ * setup's exit code alone does not say (a cancelled wizard exits 0, and
+ * vc_redist 3010 when it wants a restart), so the program's file decides
+ * when the catalog names one; the outcome goes to the serial log, as an
+ * unpack's does */
+static bool setup_tick(Store *s)
+{
+    bool changed = false;
+    for (int i = 0; i < N_APPS && i < STORE_MAX_APPS; i++) {
+        UINT32 status = 0;
+        char why[96] = "";
+        if (!s->setup[i] || !UmHasExited(s->setup[i], &status, why, sizeof(why))) continue;
+        UmRelease(s->setup[i]);
+        s->setup[i] = NULL;
+        changed = true;
+        const StoreApp *a = &g_catalog[i];
+        char m[96];
+        if (a->exe ? installed_exe(a) != NULL : (status == 0 || status == 3010 || status == 1641)) {
+            set_msg(s, i, "Installed");
+        } else if (why[0]) {
+            ksnprintf(m, sizeof(m), "Could not install: setup %s", why);
+            failed_msg(s, i, m);
+        } else if (status) {
+            ksnprintf(m, sizeof(m), "Could not install: setup stopped with code %u", (unsigned)status);
+            failed_msg(s, i, m);
+        } else {
+            kprintf("[STORE] %s: Setup closed without installing it\n", a->name);
+            set_msg(s, i, "Setup closed without installing it");
+        }
+    }
+    return changed;
 }
 
 static bool ends_with(const char *name, const char *ext)
@@ -742,7 +789,7 @@ static bool is_runtime(const StoreApp *a) { return a->category == CAT_RUNTIMES; 
 static BtnKind row_button(const Store *s, int i)
 {
     const StoreApp *a = &g_catalog[i];
-    if (s->unpack_i == i) return BTN_NONE;
+    if (s->unpack_i == i || s->setup[i]) return BTN_NONE;
     if (s->dl == i) return BTN_CANCEL;
     if (installed_exe(a)) return is_runtime(a) ? BTN_NONE : BTN_OPEN;
     if (downloaded_file(a)) return a->kind == KIND_PORTABLE ? BTN_RUN : BTN_INSTALL;
@@ -753,6 +800,7 @@ static BtnKind row_button(const Store *s, int i)
 static const char *no_button_text(const Store *s, int i)
 {
     if (s->unpack_i == i) return "Unpacking";
+    if (s->setup[i]) return "Installing";
     return "Installed";
 }
 
@@ -1131,6 +1179,8 @@ static void store_close(WND *w)
     if (s->op) NetRelease(s->op);
     if (s->catalog_op) NetRelease(s->catalog_op);
     if (s->unpack) UmDetach(s->unpack);          /* let 7-Zip finish on its own */
+    for (int i = 0; i < STORE_MAX_APPS; i++)     /* and the installers */
+        if (s->setup[i]) UmDetach(s->setup[i]);
     kfree(s);
     w->user = NULL;
     if (g_store == w) g_store = NULL;

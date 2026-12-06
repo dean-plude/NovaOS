@@ -458,6 +458,23 @@
       "version": "0.11.5"
     },
     {
+      "name": "Godot Engine",
+      "publisher": "Godot Engine (MIT)",
+      "summary": "Game engine and editor for 2D and 3D games",
+      "category": "developer",
+      "url": "https://github.com/godotengine/godot/releases/download/4.7-stable/Godot_v4.7-stable_win64.exe.zip",
+      "file": "Godot_v4.7-stable_win64.exe.zip",
+      "dest": "Godot",
+      "exe": "Godot\\Godot_v4.7-stable_win64.exe",
+      "kind": "archive",
+      "size_mb": 80,
+      "note": "64-bit zip; tested on NovaOS every night: runs the Squash the Creeps demo on Direct3D 12 with Mesa 3D, DXVK and VKD3D-Proton from the App Store (install those first); the editor is untested",
+      "label": "Gd",
+      "color": "#478CBF",
+      "id": "GodotEngine.GodotEngine",
+      "version": "4.7"
+    },
+    {
       "name": "WinMerge",
       "publisher": "WinMerge Team",
       "summary": "Compare and merge files and folders",

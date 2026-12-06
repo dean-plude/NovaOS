@@ -435,11 +435,28 @@ CRTEXP wint_t _getwche(void) { wint_t c = _getwch(); if (c != WEOF) _putwch((wch
 CRTEXP int _getche(void) { int c = _getch(); if (c != EOF) _putch(c); return c; }
 CRTEXP wint_t _ungetwch(wint_t c) { if (g_ungot != WEOF || c == WEOF) return WEOF; g_ungot = c; return c; }
 CRTEXP int _ungetch(int c) { return _ungetwch((wint_t)(unsigned char)c) == WEOF ? EOF : c; }
+/* As Windows' CRT: only a key pressed with a character waits to be read.
+ * Key releases, Shift and Ctrl alone, focus and mouse events stay in the
+ * buffer but don't count: _getch would wait past them for a key press.
+ * (Counting every event, ffmpeg's check for 'q' between frames saw the
+ * release of the Enter that started it and read with _getch, which waited
+ * for a key while its encoder threads waited for frames.) */
+typedef struct {                        /* INPUT_RECORD's KEY_EVENT part (kernel32's NOVA_INPUT_RECORD) */
+    WORD EventType;
+    struct { BOOL KeyDown; WORD RepeatCount, VirtualKeyCode, VirtualScanCode; WCHAR UnicodeChar; DWORD ControlKeyState; } Key;
+} CrtInputRecord;
+WINBASEAPI BOOL WINAPI PeekConsoleInputW(HANDLE h, CrtInputRecord *rec, DWORD n, LPDWORD got);
 CRTEXP int _kbhit(void)
 {
     if (g_ungot != WEOF) return 1;
-    DWORD n = 0;
-    return GetNumberOfConsoleInputEvents(GetStdHandle(STD_INPUT_HANDLE), &n) && n > 0;
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD n = 0, got = 0;
+    if (!GetNumberOfConsoleInputEvents(in, &n) || !n) return 0;
+    CrtInputRecord rec[64];                     /* (a peek returns at most 64) */
+    if (!PeekConsoleInputW(in, rec, n < 64 ? n : 64, &got)) return 0;
+    for (DWORD i = 0; i < got; i++)
+        if (rec[i].EventType == 1 /* KEY_EVENT */ && rec[i].Key.KeyDown && rec[i].Key.UnicodeChar) return 1;
+    return 0;
 }
 
 /* -----------------------------------------------------------------------

@@ -19299,6 +19299,16 @@ Nova Icons now has those as well, beside the check mark, chevrons and
 
 - `tests/tools/test_icon_font.py` checks every icon maps to a drawn glyph.
 
+## ffmpeg no longer hangs on a key release
+
+The nightly FFmpeg test sometimes hung while encoding, with its encoder
+threads all waiting for frames. ffmpeg checks for a `q` between frames
+with `_kbhit` and reads it with `_getch`. NovaOS's `_kbhit` counted any
+event in the console's input as a key waiting, so the release of the
+Enter that started ffmpeg made `_getch` wait for a key press that never
+came. `_kbhit` now counts only a key pressed with a character, as
+Windows' C runtime does, and a new self-test, `kbhittest`, checks it.
+
 ## PowerShell 7 in the App Store, checked every night
 
 PowerShell 7.4 is in the App Store as "PowerShell 7", and a new nightly
@@ -19344,6 +19354,15 @@ bat and fzf worked when checked by hand. They are in the App Store too,
 with new nightly tests (`012-bat.py`, `015-fzf.py`) that install them
 with the Store's button: bat prints a file with line numbers and lists
 its syntax set's languages, and fzf filters lines piped to it.
+
+## Godot Engine in the App Store
+
+Godot 4.7 ran the Squash the Creeps demo every night, but users had to
+fetch it themselves. It is now in the App Store as "Godot Engine",
+unpacked into `C:\Programs\Godot`, and the nightly Squash the Creeps test
+installs it with the Store's button after Mesa 3D, DXVK and VKD3D-Proton.
+The Store's note says which runtimes it needs, and that the editor
+itself has not been checked.
 
 ## Neovim in the App Store
 

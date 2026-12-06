@@ -225,10 +225,16 @@ static NT_API void work_routine(NT_DEVICE_OBJECT *dev, void *ctx)
 }
 
 /* a driver's own system thread signals an event and ends itself */
-typedef struct { NT_KEVENT done; unsigned char irql; volatile int ran; } ThreadState;
+typedef struct {
+    NT_KEVENT done;
+    void *current;
+    unsigned char irql;
+    volatile int ran;
+} ThreadState;
 static NT_API void thread_routine(void *ctx)
 {
     ThreadState *t = ctx;
+    __asm__ volatile ("mov %%gs:0x188, %0" : "=r"(t->current));
     t->irql = read_cr8();
     t->ran = 1;
     KeSetEvent(&t->done, 0, 0);
@@ -270,16 +276,18 @@ static void part2_checks(NT_DEVICE_OBJECT *dev, WDMTEST_KERNEL *k)
     void *th = 0, *obj = 0;
     ThreadState ts;
     KeInitializeEvent(&ts.done, NT_NotificationEvent, 0);
-    ts.ran = 0; ts.irql = 0xFF;
+    ts.ran = 0; ts.irql = 0xFF; ts.current = 0;
     NT_STATUS cs = PsCreateSystemThread(&th, 0, 0, 0, 0, thread_routine, &ts);
     if (NT_SUCCESS_(cs) && th) {
         NT_STATUS ws = KeWaitForSingleObject(&ts.done, 0, 0, 0, &wait5);
         NT_STATUS rs = ObReferenceObjectByHandle(th, 0, (void *)ObjectThreadType, 0, &obj, 0);
+        NT_STATUS gs = ws == NT_STATUS_SUCCESS && ts.current
+            ? KeWaitForSingleObject(ts.current, 0, 0, 0, &wait5) : NT_STATUS_UNSUCCESSFUL;
         NT_STATUS os = NT_SUCCESS_(rs) ? KeWaitForSingleObject(obj, 0, 0, 0, &wait5) : rs;
         ZwClose(th);
         if (obj) ObfDereferenceObject(obj);
         k->system_thread = ws == NT_STATUS_SUCCESS && ts.ran && ts.irql == 0 &&
-                           NT_SUCCESS_(rs) && obj == th && os == NT_STATUS_SUCCESS;
+                           NT_SUCCESS_(rs) && obj == th && os == NT_STATUS_SUCCESS && gs == NT_STATUS_SUCCESS;
     }
 
     /* the registry through Zw: create a key, set a DWORD, read it back,

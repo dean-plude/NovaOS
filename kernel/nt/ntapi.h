@@ -35,6 +35,7 @@ NT_API void      nt_KeLowerIrql(UINT8 irql);
 NT_API void      nt_KeInitializeDpc(NT_KDPC *dpc, NT_KDEFERRED_ROUTINE routine, void *ctx);
 NT_API UINT8     nt_KeInsertQueueDpc(NT_KDPC *dpc, void *a1, void *a2);
 NT_API NT_STATUS nt_KeDelayExecutionThread(char mode, UINT8 alertable, const INT64 *interval);
+NT_API UINT64    nt_KeQueryInterruptTimePrecise(UINT64 *qpc);
 NT_API void      nt_KeClearEvent(NT_KEVENT *ev);
 NT_API void      nt_KeStallExecutionProcessor(UINT32 us);
 NT_API UINT32    nt_KeQueryActiveProcessorCountEx(UINT16 group);

@@ -63,6 +63,7 @@ typedef struct _NT_KEVENT {
 #define NT_SynchronizationEvent      1
 #define NT_MutantObject              2
 #define NT_SemaphoreObject           5
+#define NT_ThreadObject              6
 #define NT_TimerNotificationObject   8
 #define NT_TimerSynchronizationObject 9
 

@@ -31,7 +31,7 @@
 #include "ksym.h"
 #include "irql.h"
 #include "../mm/vmm.h"
-#include "../nt/nt.h"
+#include "../nt/ntapi.h"
 #include "../arch/x86_64/cpu.h"
 #include "../arch/x86_64/gdt.h"
 #include "../arch/x86_64/paging.h"
@@ -550,7 +550,8 @@ void sched_init(void)
     idle->on_cpu   = true;
     KiGetCurrentKpcr()->IdleThread    = idle;
     KiGetCurrentKpcr()->CurrentThread = idle;
-    KiGetCurrentKpcr()->WinCurrentThread = idle;
+    NtKeInitializeThreadDispatcher(&idle->nt_dispatcher);
+    KiGetCurrentKpcr()->WinCurrentThread = &idle->nt_dispatcher;
     tsc_at_boot    = rdtsc();
     idle->on_tsc   = g_cpu_start_tsc[0] = tsc_at_boot;
 
@@ -579,7 +580,8 @@ void sched_init_cpu(Thread *idle)
     idle->on_tsc     = g_cpu_start_tsc[k->CpuNumber] = rdtsc();
     k->IdleThread    = idle;
     k->CurrentThread = idle;
-    k->WinCurrentThread = idle;
+    NtKeInitializeThreadDispatcher(&idle->nt_dispatcher);
+    k->WinCurrentThread = &idle->nt_dispatcher;
     k->KernelRsp     = top;
     gdt_set_rsp0(top);
 }
@@ -603,6 +605,7 @@ Thread *sched_create_thread_ex(const char *name, ThreadEntry entry,
 
 void sched_start_thread(Thread *t)
 {
+    NtKeInitializeThreadDispatcher(&t->nt_dispatcher);
     IrqState irq = irq_save();
     t->cpu = t->pinned ? 0 : this_cpu();      /* starts in the creator's queue (a pinned one in CPU 0's) */
     RunQueue *rq = &g_rq[t->cpu];
@@ -815,7 +818,7 @@ static void switch_locked(RunQueue *rq)
     next->preempted     = false;
     next->woken         = false;
     kpcr->CurrentThread = next;
-    kpcr->WinCurrentThread = next;
+    kpcr->WinCurrentThread = &next->nt_dispatcher;
     kpcr->Idle          = 0;
     kpcr->PrevThread    = prev;
 
@@ -1442,6 +1445,7 @@ bool sched_work_waiting(void)
 void sched_exit_current(void)
 {
     NtApcRundown(current_thread);
+    nt_KeSetEvent(&current_thread->nt_dispatcher, 0, 0);
     cli();
     /* A thread woken early is still on a sleep list: it must not be once
      * freed (the list would run through freed memory and lose the

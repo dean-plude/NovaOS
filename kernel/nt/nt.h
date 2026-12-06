@@ -62,6 +62,7 @@ struct NtDriver {
     NT_UNICODE_STRING reg_path;         /* \Registry\Machine\System\CurrentControlSet\Services\<name> */
     int               opens;            /* open files and external I/O object references */
     UINT32            object_refs;      /* references to the driver object itself */
+    UINT32            trace_waits, trace_delays;
     bool              unload_pending;   /* closes the driver to new references */
     bool              started;          /* DriverEntry succeeded */
     bool              dll;              /* an export driver, loaded for its exports (WdfLdr.sys): no driver object */
@@ -70,6 +71,7 @@ struct NtDriver {
 /* ke.c: set the processor-count and debugger data exports once the CPUs
  * are up; io.c: start the driver work-item worker */
 void      NtKeInit(void);
+void      NtKeInitializeThreadDispatcher(NT_KEVENT *dispatcher);
 bool      NtApcPending(const struct Thread *thread);
 void      NtApcDeliver(void);
 void      NtApcRundown(struct Thread *thread);

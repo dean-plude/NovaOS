@@ -19,6 +19,7 @@
  */
 #include "nt.h"
 #include "ntapi.h"
+#include "driver_trace.h"
 #include "../ke/printf.h"
 #include "../ke/spinlock.h"
 #include "../ke/scheduler.h"
@@ -44,6 +45,9 @@ typedef struct NtSysThread {
     bool                   exited;
     NtDriverThreadRoutine  routine;
     void                  *ctx;
+    char                   trace_service[64];
+    UINT64                 routine_rva;
+    NtDriverTrace          trace;
 } NtSysThread;
 
 static NtSysThread *g_sys;            /* live system-thread objects */
@@ -81,8 +85,9 @@ bool NtPsQueueThreadApc(void *object, void *entry)
 }
 
 /* The thread has run its course: signal the object and let it go */
-static void finish(NtSysThread *st)
+static void finish(NtSysThread *st, NTSTATUS status)
 {
+    NtDriverTraceEnd(st->trace, status);
     if (PsInitialSystemProcess) NtPsNotifyThread(PsInitialSystemProcess->UniqueProcessId, st->tid, false);
     IrqState s = spin_lock_irqsave(&g_sys_lock);
     st->exited = true;
@@ -98,8 +103,12 @@ static void finish(NtSysThread *st)
 static void systhread_entry(void *arg)
 {
     NtSysThread *st = arg;
+    if (st->trace_service[0]) {
+        st->trace = NtDriverTraceBegin("nt", st->trace_service, "DriverThread");
+        NtDriverTracePoint(st->trace, "routine-rva", st->routine_rva);
+    }
     st->routine(st->ctx);
-    finish(st);
+    finish(st, STATUS_SUCCESS);
     sched_exit_current();
 }
 
@@ -111,11 +120,19 @@ NT_API NTSTATUS nt_PsCreateSystemThread(void *ThreadHandle, UINT32 DesiredAccess
 
     NtSysThread *st = kzalloc(sizeof(*st));
     if (!st) return STATUS_INSUFFICIENT_RESOURCES;
-    nt_KeInitializeEvent(&st->done, NT_NotificationEvent, 0);
+    NtKeInitializeThreadDispatcher(&st->done);
     st->magic   = NT_SYSTHREAD_MAGIC;
     st->refs    = 1;                  /* the handle itself holds one */
     st->routine = (NtDriverThreadRoutine)StartRoutine;
     st->ctx     = StartContext;
+    if (NtDriverTraceEnabled()) {
+        UINT64 addr = (UINT64)(uintptr_t)StartRoutine;
+        NtDriver *drv = NtDrvByAddress(addr);
+        if (drv) {
+            memcpy(st->trace_service, drv->service, sizeof(st->trace_service));
+            st->routine_rva = addr - drv->base;
+        }
+    }
 
     IrqState s = spin_lock_irqsave(&g_sys_lock);
     st->next = g_sys;
@@ -134,6 +151,12 @@ NT_API NTSTATUS nt_PsCreateSystemThread(void *ThreadHandle, UINT32 DesiredAccess
     st->thread = t;
     spin_unlock_irqrestore(&g_sys_lock, s);
     if (PsInitialSystemProcess) NtPsNotifyThread(PsInitialSystemProcess->UniqueProcessId, st->tid, true);
+    if (st->trace_service[0]) {
+        NtDriverTrace trace = NtDriverTraceBegin("nt", st->trace_service, "PsCreateSystemThread");
+        NtDriverTracePoint(trace, "child-tid", st->tid);
+        NtDriverTracePoint(trace, "routine-rva", st->routine_rva);
+        NtDriverTraceEnd(trace, STATUS_SUCCESS);
+    }
     sched_start_thread(t);
 
     *(void **)ThreadHandle = st;
@@ -142,12 +165,11 @@ NT_API NTSTATUS nt_PsCreateSystemThread(void *ThreadHandle, UINT32 DesiredAccess
 
 NT_API NTSTATUS nt_PsTerminateSystemThread(NTSTATUS ExitStatus)
 {
-    (void)ExitStatus;
     Thread *cur = sched_current();
     IrqState s = spin_lock_irqsave(&g_sys_lock);
     NtSysThread *st = cur ? find_locked(cur->tid) : NULL;
     spin_unlock_irqrestore(&g_sys_lock, s);
-    if (st) finish(st);
+    if (st) finish(st, ExitStatus);
     sched_exit_current();
     return STATUS_SUCCESS;            /* not reached */
 }

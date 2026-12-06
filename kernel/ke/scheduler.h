@@ -22,6 +22,7 @@
 #pragma once
 
 #include "../include/types.h"
+#include "../nt/wdm.h"
 
 /* Thread states */
 typedef enum {
@@ -59,6 +60,9 @@ typedef struct Thread {
     /* Scheduler linkage (must be first for list manipulation) */
     struct Thread  *next;
     struct Thread  *prev;
+
+    /* Waitable thread object for Windows drivers' inline KeGetCurrentThread. */
+    NT_KEVENT       nt_dispatcher;
 
     /* Identity */
     uint64_t        tid;            /* Thread ID (unique, monotonically increasing) */

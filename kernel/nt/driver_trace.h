@@ -13,3 +13,5 @@ bool NtDriverTraceEnabled(void);
 NtDriverTrace NtDriverTraceBegin(const char *component, const char *name, const char *operation);
 void NtDriverTracePoint(NtDriverTrace span, const char *stage, UINT64 value);
 void NtDriverTraceEnd(NtDriverTrace span, UINT32 status);
+/* Trace the first blocking calls per driver, with the caller RVA. */
+NtDriverTrace NtDriverTraceBlockingCall(UINT64 caller, const char *operation, bool delay);

@@ -6,6 +6,7 @@
  */
 
 #include "kpcr.h"
+#include "scheduler.h"
 #include "printf.h"
 #include "../include/types.h"
 #include "../arch/x86_64/cpu.h"
@@ -38,5 +39,5 @@ void *KiGetCurrentThread(void)
 void KiSetCurrentThread(void *Thread)
 {
     KiGetCurrentKpcr()->CurrentThread = Thread;
-    KiGetCurrentKpcr()->WinCurrentThread = Thread;
+    KiGetCurrentKpcr()->WinCurrentThread = Thread ? &((struct Thread *)Thread)->nt_dispatcher : NULL;
 }

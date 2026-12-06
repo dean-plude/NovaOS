@@ -19,6 +19,7 @@
  * a timer is signalled and its DPC queued.
  */
 #include "nt.h"
+#include "driver_trace.h"
 #include "../ke/irql.h"
 #include "../ke/printf.h"
 #include "../ke/kpcr.h"
@@ -331,6 +332,11 @@ static void header_init(NT_DISPATCHER_HEADER *h, UINT8 type, UINT8 size_dwords, 
     list_init(&h->WaitListHead);
 }
 
+void NtKeInitializeThreadDispatcher(NT_KEVENT *dispatcher)
+{
+    header_init(&dispatcher->Header, NT_ThreadObject, sizeof(*dispatcher) / 4, 0);
+}
+
 /* KMUTANT.OwnerThread: past the dispatcher header and MutantListEntry */
 static void **mutant_owner(NT_DISPATCHER_HEADER *h) { return (void **)((UINT8 *)h + 0x28); }
 
@@ -425,18 +431,31 @@ static NTSTATUS wait_one(NT_DISPATCHER_HEADER *h, const INT64 *timeout)
 NT_API NT_STATUS nt_KeWaitForSingleObject(void *obj, int reason, char mode, UINT8 alertable, const INT64 *timeout)
 {
     (void)reason; (void)mode; (void)alertable;
-    return wait_one(obj, timeout);
+    NtDriverTrace trace = NtDriverTraceBlockingCall((UINT64)(uintptr_t)__builtin_return_address(0),
+                                                   "KeWaitForSingleObject", false);
+    if (trace.id) {
+        NtDriverTracePoint(trace, "object", (UINT64)(uintptr_t)obj);
+        NtDriverTracePoint(trace, "timeout-100ns", timeout ? (UINT64)*timeout : UINT64_MAX);
+        NtDriverTracePoint(trace, "has-timeout", timeout != NULL);
+    }
+    NT_STATUS status = wait_one(obj, timeout);
+    NtDriverTraceEnd(trace, status);
+    return status;
 }
 
 NT_API NT_STATUS nt_KeDelayExecutionThread(char mode, UINT8 alertable, const INT64 *interval)
 {
     (void)mode; (void)alertable;
+    NtDriverTrace trace = NtDriverTraceBlockingCall((UINT64)(uintptr_t)__builtin_return_address(0),
+                                                   "KeDelayExecutionThread", true);
+    if (trace.id) NtDriverTracePoint(trace, "interval-100ns", interval ? (UINT64)*interval : UINT64_MAX);
     UINT64 until = deadline(interval);
     NtApcDeliver();
     while (until && KeIrql() < DISPATCH_LEVEL && rdtsc() < until) {
         sched_sleep_until_tsc_nt(NULL, until);
         NtApcDeliver();
     }
+    NtDriverTraceEnd(trace, NT_STATUS_SUCCESS);
     return NT_STATUS_SUCCESS;
 }
 
@@ -794,10 +813,8 @@ static bool peek(NT_DISPATCHER_HEADER *h)
  * polls under the dispatcher lock with a short sleep between tries rather
  * than chaining a wait block onto every object, which a driver cannot
  * tell apart from the outside. */
-NT_API NT_STATUS nt_KeWaitForMultipleObjects(UINT32 count, void **objs, int type, int reason, char mode,
-                                             UINT8 alertable, const INT64 *timeout, NT_KWAIT_BLOCK *blocks)
+static NT_STATUS wait_many(UINT32 count, void **objs, int type, const INT64 *timeout)
 {
-    (void)reason; (void)mode; (void)alertable; (void)blocks;
     if (count == 0 || count > 64) return NT_STATUS_INVALID_PARAMETER;
     UINT64 until = deadline(timeout);
     for (;;) {
@@ -827,6 +844,23 @@ NT_API NT_STATUS nt_KeWaitForMultipleObjects(UINT32 count, void **objs, int type
         UINT64 slice = sched_tsc_after(10000);       /* poll about every 1 ms */
         sched_sleep_until_tsc_nt(NULL, until != UINT64_MAX && until < slice ? until : slice);
     }
+}
+
+NT_API NT_STATUS nt_KeWaitForMultipleObjects(UINT32 count, void **objs, int type, int reason, char mode,
+                                             UINT8 alertable, const INT64 *timeout, NT_KWAIT_BLOCK *blocks)
+{
+    (void)reason; (void)mode; (void)alertable; (void)blocks;
+    NtDriverTrace trace = NtDriverTraceBlockingCall((UINT64)(uintptr_t)__builtin_return_address(0),
+                                                   "KeWaitForMultipleObjects", false);
+    if (trace.id) {
+        NtDriverTracePoint(trace, "objects", count);
+        NtDriverTracePoint(trace, "wait-type", type);
+        NtDriverTracePoint(trace, "timeout-100ns", timeout ? (UINT64)*timeout : UINT64_MAX);
+        NtDriverTracePoint(trace, "has-timeout", timeout != NULL);
+    }
+    NT_STATUS status = wait_many(count, objs, type, timeout);
+    NtDriverTraceEnd(trace, status);
+    return status;
 }
 
 /* KeNumberProcessors: a data export (the active CPU count, as a CCHAR),

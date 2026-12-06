@@ -73,7 +73,7 @@ typedef struct _KPCR {
      * (KPRCB.Number and KPRCB.CurrentThread in Windows' KPCR) */
     UINT16        WinNumber;     /* +0x184 = CpuNumber */
     UINT16        WinPad;
-    void         *WinCurrentThread;  /* +0x188 = CurrentThread */
+    void         *WinCurrentThread;  /* +0x188 = current thread's NT dispatcher object */
 } KPCR, *PKPCR;
 
 _Static_assert(__builtin_offsetof(KPCR, WinNumber) == 0x184 && __builtin_offsetof(KPCR, WinCurrentThread) == 0x188,

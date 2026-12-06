@@ -19299,6 +19299,16 @@ Nova Icons now has those as well, beside the check mark, chevrons and
 
 - `tests/tools/test_icon_font.py` checks every icon maps to a drawn glyph.
 
+## ffmpeg no longer hangs on a key release
+
+The nightly FFmpeg test sometimes hung while encoding, with its encoder
+threads all waiting for frames. ffmpeg checks for a `q` between frames
+with `_kbhit` and reads it with `_getch`. NovaOS's `_kbhit` counted any
+event in the console's input as a key waiting, so the release of the
+Enter that started ffmpeg made `_getch` wait for a key press that never
+came. `_kbhit` now counts only a key pressed with a character, as
+Windows' C runtime does, and a new self-test, `kbhittest`, checks it.
+
 ## PowerShell 7 in the App Store, checked every night
 
 PowerShell 7.4 is in the App Store as "PowerShell 7", and a new nightly

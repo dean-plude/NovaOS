@@ -49,6 +49,9 @@ void IconFree(GdiIcon *ic);
  * ratio); false if nothing could be decoded (the caller then draws a
  * fallback). */
 bool IconDraw(GdiIcon *ic, int x, int y, int size);
+/* The same selection and scaling, in a (size * scale)-square ARGB buffer.
+ * Pass NULL to test whether the selected size can be decoded. */
+bool IconExport(GdiIcon *ic, int size, int scale, UINT32 *pixels);
 
 /* Draw image @i at its own size in device pixels (1:1) at logical (x, y). */
 bool IconDrawImage(GdiIcon *ic, int i, int x, int y);

@@ -29,8 +29,9 @@ Other tools (tools/selftest.py) import the Nova class to drive a boot.
 import argparse, json, os, re, shlex, shutil, signal, socket, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OVMF = next((p for p in ('/usr/share/ovmf/OVMF.fd', '/usr/share/OVMF/OVMF_CODE.fd',
-                         '/usr/share/qemu/OVMF.fd') if os.path.exists(p)), None)
+OVMF = os.environ.get('NOVARUN_OVMF') or next((
+    p for p in ('/usr/share/ovmf/OVMF.fd', '/usr/share/OVMF/OVMF_CODE.fd',
+                '/usr/share/qemu/OVMF.fd') if os.path.exists(p)), None)
 
 SHIFTED = {'!': '1', '@': '2', '#': '3', '$': '4', '%': '5', '^': '6', '&': '7', '*': '8',
            '(': '9', ')': '0', '_': 'minus', '+': 'equal', '{': 'bracket_left',

@@ -11,18 +11,16 @@
  * highlights (red for close).
  */
 
-#include "../ke/smp.h"
 #include "../ke/spinlock.h"
-#include "../ke/prof.h"
-#include "../arch/x86_64/cpu.h"
 #include "wm.h"
+#include "frame.h"
+#include "platform.h"
 #include "desktop.h"
 #include "../um/um.h"
 #include "../gdi/gdi.h"
 #include "../gdi/syscursor.h"
 #include "../lib/string.h"
 #include "../ke/printf.h"
-#include "../ke/scheduler.h"
 
 /* -----------------------------------------------------------------------
  * State
@@ -32,7 +30,7 @@ static bool       g_used[WM_MAX_WINDOWS];
 static int        g_next_id = 1;
 static int        g_next_z  = 1;
 static WmLayerFn  g_background;
-static WmLayerFn  g_overlay;
+static WmLayerFn  g_overlay, g_secure_overlay;
 static bool       g_ready;
 /* Redraw needed while the two differ: invalidations bump g_dirty_gen (from
  * any thread, even while a frame is being drawn: that frame may predate
@@ -53,9 +51,8 @@ static inline void mark_dirty(void)
 static struct WND *by_id(int id);
 static GdiRect    g_work;
 static WmIconFn   g_icon_fn;
+static WmExportIconFn g_export_icon;
 
-/* Hit-test parts */
-enum { HT_NONE, HT_CLIENT, HT_CAPTION, HT_MIN, HT_MAX, HT_CLOSE, HT_RESIZE };
 /* Resize edges (HT_RESIZE) */
 enum { EDGE_L = 1, EDGE_R = 2, EDGE_T = 4, EDGE_B = 8 };
 #define EDGE_OUT    4               /* resize band outside the frame */
@@ -85,19 +82,6 @@ static UINT32 g_session;             /* the sign-in on the screen (an account's 
 static int  g_wheel;
 static UINT32 g_buttons;
 
-/* Windows 11 dark palette */
-/* The title bar is a step darker than toolbars (0x20) and content (0x27),
- * with a hairline under it, so the frame reads apart from the app */
-#define TITLE_ACTIVE    GDI_C(0x1A, 0x1A, 0x1C)
-#define TITLE_INACTIVE  GDI_C(0x26, 0x26, 0x28)
-#define TEXT_ACTIVE     GDI_C(0xFF, 0xFF, 0xFF)
-#define TEXT_INACTIVE   GDI_C(0x9A, 0x9A, 0x9A)
-#define BTN_HOVER       GDI_C(0x3A, 0x3A, 0x3A)
-#define CLOSE_HOVER     GDI_C(0xC4, 0x2B, 0x1C)
-
-#define CORNER   8
-#define BTN_W    46
-
 static bool pt_in(GdiRect r, int x, int y)
 {
     return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
@@ -111,6 +95,7 @@ void WmInitialize(void)
     g_next_z  = 1;
     g_background = NULL;
     g_overlay    = NULL;
+    g_secure_overlay = NULL;
     g_work  = RECT(0, 0, GdiScreenW(), GdiScreenH());
     g_ready = true;
     mark_dirty();
@@ -118,7 +103,11 @@ void WmInitialize(void)
             WM_MAX_WINDOWS);
 }
 
-void WmSetIconPainter(WmIconFn fn) { g_icon_fn = fn; }
+void WmSetIconPainter(WmIconFn fn, WmExportIconFn export_fn)
+{
+    g_icon_fn = fn;
+    g_export_icon = export_fn;
+}
 void WmSetWorkArea(GdiRect r) { g_work = r; }
 GdiRect WmWorkArea(void)      { return g_work; }
 
@@ -611,10 +600,11 @@ int WmWindowCount(void)
     return n;
 }
 
-void WmSetDesktop(WmLayerFn background, WmLayerFn overlay)
+void WmSetDesktop(WmLayerFn background, WmLayerFn overlay, WmLayerFn secure_overlay)
 {
     g_background = background;
     g_overlay    = overlay;
+    g_secure_overlay = secure_overlay;
     WmInvalidateBackground();
 }
 
@@ -623,17 +613,12 @@ void WmSetDesktop(WmLayerFn background, WmLayerFn overlay)
  * ----------------------------------------------------------------------- */
 static bool has_button(const WND *w, int part)
 {
-    if (!(w->style & WS_TITLEBAR)) return false;
-    if (part == HT_CLOSE) return (w->style & WS_CLOSEBTN) != 0;
-    if (part == HT_MAX && w->fixed_size) return false;
-    return (w->style & WS_MINMAXBTN) != 0;
+    return WmFrameHasButton(w->style, w->fixed_size, part);
 }
 
 static GdiRect button_rect(const WND *w, int part)
 {
-    GdiRect f = w->frame;
-    int slot = (part == HT_CLOSE) ? 1 : (part == HT_MAX) ? 2 : has_button(w, HT_MAX) ? 3 : 2;
-    return RECT(f.x + f.w - slot * BTN_W, f.y, BTN_W, WM_TITLEBAR_H);
+    return WmFrameButtonRect(w->frame, w->style, w->fixed_size, part);
 }
 
 static bool resizable(const WND *w)
@@ -1004,104 +989,30 @@ bool WmKey(const KeyEvent *k)
 /* -----------------------------------------------------------------------
  * Frame drawing
  * ----------------------------------------------------------------------- */
-static void draw_button(const WND *w, int part, GdiColor title_bg, GdiColor fg)
+static bool draw_frame_icon(void *context, int x, int y, int size)
 {
-    GdiRect b = button_rect(w, part);
-    int rad = w->acrylic && DesktopAurora() ? 16 : CORNER;
-    bool hot = (g_hover == w && g_hover_part == part);
-    GdiColor bg = title_bg;
-    if (hot) {
-        bg = (part == HT_CLOSE) ? CLOSE_HOVER : BTN_HOVER;
-        GdiRect hr = b;
-        if (part == HT_CLOSE && !w->maximized) {
-            /* follow the window's rounded top-right corner */
-            GdiRoundRect(RECT(hr.x, hr.y, hr.w, hr.h + rad), rad, bg, GDI_TRANSPARENT);
-            GdiFillRect(RECT(hr.x, hr.y + rad, rad, hr.h - rad), bg);
-            GdiFillRect(RECT(hr.x, hr.y, rad, rad), bg);
-        } else {
-            GdiFillRect(hr, bg);
-        }
-        if (part == HT_CLOSE) fg = GDI_WHITE;
-    }
-    int cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+    return g_icon_fn && g_icon_fn(context, x, y, size);
+}
 
-    switch (part) {
-    case HT_MIN:
-        GdiFillRect(RECT(cx - 5, cy, 10, 1), fg);
-        break;
-    case HT_MAX:
-        if (w->maximized) {         /* "restore": two overlapping squares */
-            GdiRoundRect(RECT(cx - 3, cy - 7, 10, 10), 2, GDI_TRANSPARENT, fg);
-            GdiRoundRect(RECT(cx - 5, cy - 5, 10, 10), 2, bg, fg);
-        } else {
-            GdiRoundRect(RECT(cx - 5, cy - 5, 10, 10), 2, GDI_TRANSPARENT, fg);
-        }
-        break;
-    case HT_CLOSE: {
-        int x0 = (cx - 5) * 16, y0 = (cy - 5) * 16, x1 = (cx + 5) * 16, y1 = (cy + 5) * 16;
-        GdiLine((GdiPoint){ x0, y0 }, (GdiPoint){ x1, y1 }, 18, fg);
-        GdiLine((GdiPoint){ x0, y1 }, (GdiPoint){ x1, y0 }, 18, fg);
-        break; }
-    }
+static WmFrame window_frame(const WND *w)
+{
+    return (WmFrame){
+        .rect = w->frame, .title = w->title, .style = w->style,
+        .accent = w->accent, .client_bg = w->client_bg,
+        .active = w->active, .acrylic = w->acrylic && DesktopAurora(),
+        .maximized = w->maximized, .fixed_size = w->fixed_size,
+        .popup = w->popup, .hover = g_hover == w ? g_hover_part : HT_NONE,
+    };
 }
 
 static void draw_window(WND *w)
 {
-    GdiRect f   = w->frame;
-    bool acrylic = w->acrylic && DesktopAurora();
-    int     rad = w->maximized || w->popup ? 0 : acrylic ? 16 : CORNER;
-    GdiColor title_bg = w->active ? TITLE_ACTIVE : TITLE_INACTIVE;
-    GdiColor title_fg = w->active ? TEXT_ACTIVE  : TEXT_INACTIVE;
-    if (acrylic) title_bg = w->active ? GDI_C(25, 32, 54) : GDI_C(19, 25, 42);
-
-    if ((w->style & WS_SHADOW) && !w->maximized)       /* under the frame, drawn next */
-        GdiDropShadowAround(RECT(f.x, f.y + 3, f.w, f.h), rad,
-                            w->active ? 18 : 10, w->active ? 90 : 45,
-                            w->client_bg == GDI_TRANSPARENT ? RECT(0, 0, 0, 0) : f, rad);
-
-    if (acrylic) GdiBackdrop(f, rad, 28, GDI_C(19, 25, 42), 194);
-    else GdiRoundRect(f, rad, w->client_bg, GDI_TRANSPARENT);
-
-    if (w->style & WS_TITLEBAR) {
-        /* Title strip with rounded top corners and a square bottom */
-        GdiRoundRect(RECT(f.x, f.y, f.w, WM_TITLEBAR_H + rad), rad, title_bg,
-                     GDI_TRANSPARENT);
-        GdiFillRect(RECT(f.x, f.y + WM_TITLEBAR_H, f.w, rad), w->client_bg);
-
-        int btns = 0;
-        if (has_button(w, HT_CLOSE)) btns++;
-        if (has_button(w, HT_MAX))   btns++;
-        if (has_button(w, HT_MIN))   btns++;
-
-        /* App mark + title, clipped so it never runs under the buttons */
-        GdiSetClip(RECT(f.x, f.y, f.w - btns * BTN_W, WM_TITLEBAR_H));
-        if (!g_icon_fn || !g_icon_fn(w, f.x + 10, f.y + 8, 16))
-            GdiFillCircle(f.x + 17, f.y + 15, 4, w->accent);
-        GdiTextT(f.x + 34, f.y + (WM_TITLEBAR_H - GDI_FONT_H) / 2, w->title, title_fg);
-        GdiResetClip();
-
-        if (w->style & WS_CLOSEBTN) draw_button(w, HT_CLOSE, title_bg, title_fg);
-        if (has_button(w, HT_MAX)) draw_button(w, HT_MAX, title_bg, title_fg);
-        if (has_button(w, HT_MIN)) draw_button(w, HT_MIN, title_bg, title_fg);
-        GdiAlphaFill(RECT(f.x, f.y + WM_TITLEBAR_H - 1, f.w, 1), GDI_WHITE, 20);   /* ~8% white */
-    }
-
-    /* A light hairline edge: separates the window from dark wallpapers
-     * and from windows behind it */
-    if ((w->style & WS_BORDER) && !w->maximized)
-        GdiRoundBorderAlpha(f, rad, GDI_WHITE, w->active ? 40 : 24);
+    WmFrame frame = window_frame(w);
+    WmDrawFrame(&frame, draw_frame_icon, w);
 
     if (w->on_paint) {
         GdiSetClip(WmClientRect(w));
-        /* the desktop draws without the big kernel lock or the file-system
-         * lock; the built-in apps' painters read state that other code
-         * changes under them (files too, unless WND.paint_fs_free) */
-        bool files = !w->paint_lock_free && !w->paint_fs_free;
-        if (files) FsLock();
-        if (!w->paint_lock_free) bkl_acquire();
-        w->on_paint(w);
-        if (!w->paint_lock_free) bkl_release();
-        if (files) FsUnlock();
+        WmPaintClient(w);
         GdiResetClip();
     }
 }
@@ -1140,13 +1051,64 @@ static GdiRect with_backdrops(GdiRect r)
     return r;
 }
 
+#ifdef NOVA_WM_SCENE_TEST
+UINT32 WmSceneDamage(bool full, GdiRect *damage)
+{
+    IrqState irq = spin_lock_irqsave(&g_damage_lock);
+    UINT32 gen = __atomic_load_n(&g_dirty_gen, __ATOMIC_ACQUIRE);
+    GdiRect part = g_damage;
+    bool all = full || g_damage_all;
+    spin_unlock_irqrestore(&g_damage_lock, irq);
+    if (!full && gen == g_drawn_gen) return 0;
+
+    GdiRect screen = GdiVirtualRect();
+    if (!all) {
+        part = with_backdrops(part);
+        int x = part.x > screen.x ? part.x : screen.x;
+        int y = part.y > screen.y ? part.y : screen.y;
+        int right = part.x + part.w < screen.x + screen.w ? part.x + part.w : screen.x + screen.w;
+        int bottom = part.y + part.h < screen.y + screen.h ? part.y + part.h : screen.y + screen.h;
+        part = RECT(x, y, right - x, bottom - y);
+        all = part.w <= 0 || part.h <= 0 ||
+              (INT64)part.w * part.h * 2 > (INT64)screen.w * screen.h;
+    }
+    *damage = all ? screen : part;
+    return gen;
+}
+
+bool WmPresentScene(UINT32 gen, bool partial)
+{
+    GdiResetClip();
+    if (g_overlay) g_overlay();
+    if (partial && GdiBoundsSpoiled()) {
+        /* The next request must cover the backdrop outside this damage. */
+        mark_dirty();
+        return false;
+    }
+
+    if (partial) WmCursorHide();
+    GdiPresent();
+    cursor_after_present();
+    GdiFlip();
+
+    IrqState irq = spin_lock_irqsave(&g_damage_lock);
+    g_drawn_gen = gen;
+    if (gen == __atomic_load_n(&g_dirty_gen, __ATOMIC_RELAXED)) {
+        g_damage = RECT(0, 0, 0, 0);
+        g_damage_all = false;
+    }
+    spin_unlock_irqrestore(&g_damage_lock, irq);
+    return true;
+}
+#endif
+
 /* Draws the frame: only what changed since the last one when that is a
  * part of the screen (most frames: a program drew in its window), so the
  * windows elsewhere, their painters and the backdrop blurs under them
  * cost nothing; the whole screen otherwise */
 void WmComposite(void)
 {
-    if (!g_ready) return;
+    if (!g_ready || UmWmDisplayActive()) return;
     IrqState st = spin_lock_irqsave(&g_damage_lock);
     UINT32 gen = __atomic_load_n(&g_dirty_gen, __ATOMIC_ACQUIRE);
     GdiRect part = g_damage;
@@ -1157,31 +1119,19 @@ void WmComposite(void)
 
     /* (more than half the screen: the whole of it costs about the same) */
     if (!all && (INT64)part.w * part.h * 2 > (INT64)GdiScreenW() * GdiScreenH()) all = true;
-    UINT64 t0 = rdtsc();
+    UINT64 t0 = WmFrameStart();
     bool spoiled = false;
     if (!all) {
         part = with_backdrops(part);
         if (!compose(&part, gen)) spoiled = true;
     }
     if (all || spoiled) compose(NULL, gen);
-    ProfFrame(rdtsc() - t0, all, spoiled);
+    WmFrameProfile(t0, all, spoiled);
 }
 
-/* Draws and shows the frame, or only @part of it; false when that part
- * cannot be drawn alone (WmComposite then draws the whole) */
-static bool compose(const GdiRect *part, UINT32 gen)
+int WmListPaintOrder(WND *order[WM_MAX_WINDOWS])
 {
-    if (!GdiSetBounds(part)) { g_drawn_gen = gen; return true; }   /* (off screen) */
-
-    /* 1. Desktop background (wallpaper + icons), cached between frames */
-    if (!GdiCacheRestore()) {
-        if (part) return false;                  /* (the cache is made from a whole frame) */
-        if (g_background) g_background();
-        GdiCacheSave();
-    }
-
-    /* 2. Windows, ascending z-order */
-    WND *order[WM_MAX_WINDOWS];
+    /* Windows, ascending z-order */
     int  n = 0;
     for (int i = 0; i < WM_MAX_WINDOWS; i++) {
         if (!shown(&g_windows[i])) continue;
@@ -1193,8 +1143,88 @@ static bool compose(const GdiRect *part, UINT32 gen)
         }
         order[j] = w;
     }
+    return n;
+}
+
+_Static_assert(NOVA_WM_SCENE_TITLE_MAX == WM_TITLE_MAX, "scene title capacity");
+_Static_assert(NOVA_WM_SCENE_ICON_SIDE == WM_TITLE_ICON_SIDE, "scene icon size");
+
+bool WmCanExportSceneFrames(UINT32 session)
+{
+    if (!session || session != g_session || (g_drag && g_snap_zone)) return false;
+    for (int i = 0; i < WM_MAX_WINDOWS; i++) {
+        const WND *w = &g_windows[i];
+        if (shown(w) && (w->popup || !UmGuiWmSurfaceEligible(w, session))) return false;
+    }
+    return true;
+}
+
+static NovaWmSceneRect wire_rect(GdiRect r)
+{
+    return (NovaWmSceneRect){ r.x, r.y, r.w, r.h };
+}
+
+static int export_frame_icon(const WND *w, UINT32 scale, UINT32 *pixels, GdiColor *tint)
+{
+    *tint = 0;
+    if (!(w->style & WS_TITLEBAR) || !g_icon_fn) return NOVA_WM_SCENE_ICON_NONE;
+    return g_export_icon ? g_export_icon(w, scale, pixels, tint) : WM_ICON_UNSUPPORTED;
+}
+
+bool WmExportSceneFrames(UINT32 session, NovaWmSceneFrame frames[WM_MAX_WINDOWS], UINT32 *count)
+{
+    *count = 0;
+    if (!WmCanExportSceneFrames(session)) return false;
+    int scale = GdiScale();
+    if (scale < 1 || scale > NOVA_WM_SCENE_ICON_SCALE_MAX) return false;
+
+    WND *order[WM_MAX_WINDOWS];
+    int n = WmListPaintOrder(order);
+    for (int i = 0; i < n; i++) {
+        const WND *w = order[i];
+        NovaWmSurfaceDesc surface;
+        if (!UmGuiWmDescribeSurface(w, session, &surface)) return false;
+        GdiColor tint;
+        int icon = export_frame_icon(w, scale, NULL, &tint);
+        if (icon == WM_ICON_UNSUPPORTED) return false;
+
+        WmFrame frame = window_frame(w);
+        frames[i] = (NovaWmSceneFrame){
+            .surface = surface,
+            .frame = wire_rect(frame.rect), .client = wire_rect(WmClientRect(w)),
+            .style = frame.style, .accent = frame.accent, .client_bg = frame.client_bg,
+            .flags = (frame.active ? NOVA_WM_SCENE_FRAME_ACTIVE : 0) |
+                     (frame.acrylic ? NOVA_WM_SCENE_FRAME_ACRYLIC : 0) |
+                     (frame.maximized ? NOVA_WM_SCENE_FRAME_MAXIMIZED : 0) |
+                     (frame.fixed_size ? NOVA_WM_SCENE_FRAME_FIXED_SIZE : 0),
+            .hover = frame.hover,
+            .icon_scale = icon == NOVA_WM_SCENE_ICON_ARGB ? (UINT32)scale : 0,
+            .icon_kind = icon, .icon_tint = tint,
+        };
+        strncpy(frames[i].title, frame.title, sizeof(frames[i].title) - 1);
+    }
+    *count = n;
+    return true;
+}
+
+bool WmExportSceneFrameIcon(UINT32 session, const NovaWmSurfaceDesc *surface,
+                            UINT32 scale, void *pixels, size_t bytes)
+{
+    if (!pixels || scale < 1 || scale > NOVA_WM_SCENE_ICON_SCALE_MAX ||
+        scale != (UINT32)GdiScale() || !WmCanExportSceneFrames(session)) return false;
+    size_t side = NOVA_WM_SCENE_ICON_SIDE * scale;
+    if (bytes != side * side * sizeof(UINT32)) return false;
+    const WND *w = UmGuiWmFindSurface(session, surface);
+    GdiColor tint;
+    return w && export_frame_icon(w, scale, pixels, &tint) == NOVA_WM_SCENE_ICON_ARGB;
+}
+
+static void draw_windows(bool partial)
+{
+    WND *order[WM_MAX_WINDOWS];
+    int n = WmListPaintOrder(order);
     for (int i = 0; i < n; i++)
-        if (!part || GdiInClip(painted_rect(order[i]))) draw_window(order[i]);
+        if (!partial || GdiInClip(painted_rect(order[i]))) draw_window(order[i]);
 
     /* Where a window being dragged to a screen edge would be tiled */
     if (g_drag && g_snap_zone) {
@@ -1205,14 +1235,26 @@ static bool compose(const GdiRect *part, UINT32 gen)
         GdiRoundAlpha(p, 10, GDI_C(0x9A, 0xC8, 0xF0), 70);
         GdiRoundRect(p, 10, GDI_TRANSPARENT, GDI_C(0xC8, 0xE4, 0xFF));
     }
+}
 
-    /* 3. Overlay (dock, Start menu) */
-    GdiResetClip();
+static void draw_overlays(void)
+{
     if (g_overlay) g_overlay();
+    if (g_secure_overlay) g_secure_overlay();
+}
 
-    if (part && GdiBoundsSpoiled()) return false;
+/* Draws and displays a frame. A spoiled partial redraw is retried in full
+ * before presenting, so the old frame and its cursor stay on screen. */
+static bool compose(const GdiRect *part, UINT32 gen)
+{
+    WmDrawResult result = WmDrawScene(part, g_background, draw_windows, draw_overlays);
+    if (result == WM_DRAW_RETRY_FULL) return false;
+    if (result == WM_DRAW_OFFSCREEN) {
+        g_drawn_gen = gen;
+        return true;
+    }
 
-    /* 4. Show the finished frame, with the pointer drawn over it.  A part
+    /* Show the finished frame, with the pointer drawn over it.  A part
      * leaves the rest of the screen as it is, so the pointer is taken off
      * it first (its save-under puts back what it covered) */
     if (part) WmCursorHide();
@@ -1328,7 +1370,7 @@ static int step_of(const GdiCursorShape *c, UINT64 now)
 static void cursor_draw_here(void)
 {
     const GdiCursorShape *c = shape_at(to_logical(g_cx), to_logical(g_cy));
-    UINT64 now = sched_ticks();
+    UINT64 now = WmAnimationTicks();
     if (c != g_shape_drawn) g_shape_since = now;
     int step = step_of(c, now);
     int sys = !c ? OCR_NORMAL : c->sys ? SysCursorCanon(c->sys) : 0;
@@ -1370,9 +1412,12 @@ static void cursor_show_dev(int dx, int dy)
     if (cy != ly) dy = cy * s + (cy < ly ? s - 1 : 0);
     g_cx = dx;
     g_cy = dy;
+    g_cursor_started = true;
+#ifdef NOVA_WM_DISPLAY_TEST
+    if (UmWmDisplayActive()) return;          /* the test grant hides the system cursor */
+#endif
     cursor_draw_here();
     g_cursor_shown = true;
-    g_cursor_started = true;
 }
 
 void WmCursorShow(int x, int y)
@@ -1444,7 +1489,7 @@ static void cursor_animate(void)
 {
     if (!g_cursor_shown) return;
     const GdiCursorShape *c = shape_at(to_logical(g_cx), to_logical(g_cy));
-    if (c == g_shape_drawn && step_of(c, sched_ticks()) == g_step_drawn) return;
+    if (c == g_shape_drawn && step_of(c, WmAnimationTicks()) == g_step_drawn) return;
     WmCursorHide();
     cursor_show_dev(g_cx, g_cy);
 }

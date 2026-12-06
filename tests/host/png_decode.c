@@ -4,9 +4,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-void *kmalloc(size_t n) { return malloc(n); }
-void kfree(void *p) { free(p); }
-void *kzalloc(size_t n) { return calloc(1, n); }
+void *GdiAlloc(size_t n) { return malloc(n); }
+void GdiFree(void *p) { free(p); }
+void *GdiAllocZero(size_t n) { return calloc(1, n); }
 
 int main(int argc, char **argv)
 {
@@ -27,7 +27,7 @@ int main(int argc, char **argv)
             bad++;
         } else {
             printf("%dx%d %s\n", w, h, argv[i]);
-            free(px);
+            GdiFree(px);
         }
         free(data);
     }

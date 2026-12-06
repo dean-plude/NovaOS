@@ -1,0 +1,226 @@
+# Migrazione del Window Manager in Ring 3
+
+Checkpoint del 30 novembre 2026. Revisione NovaOS di riferimento
+`ed7fc701269677ea8d45e93420690d93eac9edb8`, verificata contro
+`upstream/HEAD`. Il checkout iniziale era `main`, allineato a
+`origin/main`. Il lavoro avviene in `migration/wm-ring3`, in un worktree
+separato. La specifica fornita si trova in `docs/luceos/WM_RING3_MIGRATION.md`
+nel checkout iniziale.
+
+Il checkout iniziale conteneva modifiche in `tools/kmdf/inc/telemetry/MicrosoftTelemetry.h`
+e file locali in `.vscode/`, `docs/luceos/` e `tools/run-nova-qemu-macos.sh`.
+Entrambe le grafie di `MicrosoftTelemetry.h` sono versionate, con contenuti
+diversi. Sul volume APFS locale insensibile al case, anche un worktree nuovo
+mostra questa modifica. Per la build di M0 si usa l'archivio Git estratto su
+un volume case-sensitive.
+
+## Milestone e dipendenze
+
+| Fase | Stato | Dipendenza o criterio di uscita |
+| --- | --- | --- |
+| M0 | Build e boot macOS PASS, suite in corso | Build della revisione esatta, boot, suite, screenshot, misure e profili grafici riproducibili |
+| M1 | Renderer comune integrato | Parità QMP rilevata nelle quattro scene di riferimento. Restano le verifiche del profilo a più monitor e il confronto con la suite completa |
+| M2 | Gate del grant superato | PE in Ring 3, grant dedicato e scrittura autorizzata verificati in QEMU. Il desktop di default usa ancora il WM legacy |
+| M3 | Profilo software in verifica | M1–M2. Scene e superfici reali, composizione Ring 3, damage, un presenter e pixel parity |
+| M4 | Pendente | M3. Risorse e painter della shell e delle app, servizi e schermi privilegiati delimitati |
+| M5 | Pendente | M2–M4. Geometria, focus, Z-order, routing, relazioni tra finestre e lifetime con una sola autorità |
+| M6 | Pendente | M3–M5. Suite di compatibilità, GPU, sessioni, crash e stress confrontate con M0 |
+| M7 | Pendente | M6. Ring 3 predefinito, rimozione del WM legacy ordinario e verifica finale |
+
+## Inventario e ownership
+
+I numeri di riga si riferiscono alla revisione di riferimento. I gruppi
+indicano l'ownership dei componenti per l'integrazione delle patch.
+
+| Area | Call site e ownership attuale | Confine previsto |
+| --- | --- | --- |
+| Raster e compositor | `kernel/wm/wm.c:973–1153` ordina e disegna finestre, backdrop, shell e cursore. `WmComposite` è chiamato in `kernel/wm/desktop.c:2248,2423,2439`. `kernel/gdi/gdi.c:469–535` scala, copia e presenta | Raster e damage nel WM. HAL, modeset, scanout, flip e arbiter GPU nel kernel. Conservare conversioni, arrotondamenti e la regione sporca della pagina precedente |
+| Stato delle finestre | `kernel/wm/wm.h` espone `WND`, stato, callback e puntatore `user`. `kernel/um/um_gui.c` conserva `GuiWin.wnd`. `userland/user32` possiede albero, controlli e menu locali del client | Stato visivo autorevole nel WM. Identità, accessi, code e teardown nel broker. Semantica USER32 locale al client |
+| Bitmap client | `gui_paint`, `gui_grow_bitmap`, `sys_gui_create`, `xblit`, `present_damage` e i controlli `CTL_SET_BACK` e `CTL_SET_SCALE` in `kernel/um/um_gui.c`. `um_read` accede al VA del produttore | Conservare la GUI ABI x64/x86. Grant limitato al backing e alla generazione, con rilascio riferito al backing originario anche dopo resize |
+| Shell e app | `shell_background` e `shell_overlay` in `kernel/wm/desktop.c:1437–1463`. `kernel/apps` usa `WND.on_*`, `RamNode`, clipboard, file, RTC, registro e servizi. `kernel/wm/wallpaper.c` decodifica in background | UI e raster in Ring 3. File, registro e lancio tramite API disponibili. Conservare output seriale e `[TERM-DONE]` del Terminal per l'harness |
+| Presentazione GPU | `kernel/um/um_gpu.c`, `overlay_alone`, `shown_thread`, `UmGuiGpuPresent/Stop/Start` e hook Display in `kernel/um/um_gui.c:2769–2990`. `shown_thread` aspetta la fence prima del desktop lock | Eligibility dalla stessa scena che decide occlusioni. Kernel valida risorsa, fence, modalità e grant dopo le attese. Conservare ripristino GDI e ordine cursore/flip |
+| Input e sessione | `DesktopRun` raccoglie eventi, gestisce hotkey, login e consenso, e richiama `UmPoll`. `kernel/wm/logon.c`, `consent.c` e `desktop.c:2381–2400` gestiscono schermi e tasti protetti | Kernel conserva acquisizione e filtro privilegiato, incluse transizioni, rilascio dei tasti e sessione attiva. Il WM riceve input della sessione ordinaria autorizzata |
+| Trasporto e lifetime | `kernel/um/um_thread.c` offre wait, event, NT section e mapping. `um_exit_thread` segnala la chiusura, `UmPoll` distrugge finestre e poi libera le view. `UmSpawnService` è un precedente di boot PE | Identità di lancio e revoca all'uscita, prima del rilascio dei mapping. Verificare che i grant read-only restino tali attraverso le operazioni di protezione e remap |
+| Lock | `kernel/ke/smp.h` documenta desktop → FS → file → processo. `DesktopLock` acquisisce desktop e FS. Il loop rilascia il BKL per comporre, mentre alcuni painter lo riacquisiscono | Validare e accodare, rilasciare i lock coinvolti, attendere con timeout e rivalidare prima del commit |
+
+Per ripetere l'inventario, usare `rg -n '\b(Wm[A-Z]\w*|Desktop[A-Z]\w*|Gdi[A-Z]\w*)\(' kernel`
+e integrare le occorrenze di `GuiWin`, `on_paint`, `um_read`,
+`WmComposite`, `DisplaySetDamageHook` e `DisplaySetFlipHook`. I chiamanti
+esterni principali includono `kernel/apps`, `kernel/fs/{drives,reset}.c`,
+`kernel/ke/{main,sleep,scheduler}.c` e `kernel/nt/dxgkrnl.c`.
+
+### Decisioni
+
+- Il primo confine di M1 è tra rasterizzazione GDI e i servizi HAL. Il test
+  deve usare le medesime formule, asset, modalità e ordine di presentazione,
+  includendo clipping, blur, cursore e damage della pagina precedente.
+- Per M2 esaminare il trasporto esistente prima di introdurre un'ABI privata.
+  `shmtest`, `chrometest` e `waitmigrationtest` coprono primitive
+  sottostanti. I grant del WM avranno test dedicati.
+- Il verifier di SaunaOS confronta un redraw parziale con un full redraw
+  della stessa scena. Le referenze devono seguire l'oggetto mappato anche
+  se lo slot viene sostituito. La scanout lease fullscreen di SaunaOS
+  ha un modello diverso dall'overlay NovaOS.
+  [Design WM SaunaOS](https://github.com/eveningworks/saunaos/blob/b7eabc66a0d4f4faa636fda414f6e00d796c3371/docs/wm-ring3-design.md)
+  [Design window server SaunaOS](https://github.com/eveningworks/saunaos/blob/b7eabc66a0d4f4faa636fda414f6e00d796c3371/docs/winserver-ring3-design.md)
+- In MicaNT la lease copre l'intero frame fino alla presentazione. L'ack
+  NovaOS dovrà descrivere il risultato garantito dal backend.
+  [Audit MicaNT](https://github.com/luca-saggese/MicaNT/blob/fb64d3a5e78c9af514d4766a9d06d765b63fef86/docs/graphics/WINDOWING_COMPOSITION_AUDIT.md)
+  [Compositor MicaNT](https://github.com/luca-saggese/MicaNT/blob/fb64d3a5e78c9af514d4766a9d06d765b63fef86/tools/dwm_app.cpp)
+
+## Evidenze M0
+
+Gli artefatti di questa sessione sono in `build/wm-baseline/` nel worktree
+della migrazione.
+
+### Build e suite host
+
+| Verifica | Risultato osservato |
+| --- | --- |
+| Asset e decodifica PNG | `python3 tests/tools/test_boot_files.py -v`: 5 PASS |
+| Controlli CI senza build | PASS per conflitti, import driver, manifest/WinMD, catalogo self-test e regioni generate |
+| `python3 -m unittest discover -s tests/tools` con strumenti macOS di sistema | 100 test, 1 failure, 11 errori, 1 skip. Tra i problemi figurano dipendenze GNU di `create-disk.sh`, Bash 3 senza `mapfile` e macro degli header Darwin nei test C host |
+| Build Debug, sorgente della baseline su APFS case-sensitive, macOS arm64, CMake 4.4.4, LLVM 23.1.5, MinGW-w64 14 con GCC 16.2.0 | Configurazione e bootloader PASS. Build kernel FAIL nel PCH di `Windows.UI.Xaml` per dichiarazioni in conflitto con gli header MinGW. Log in `clean-src-volume/src/build/kernel_build-prefix/src/kernel_build-stamp/kernel_build-build-err.log` |
+| Tentativo Linux precedente alla correzione del perimetro | Interrotto durante la preparazione della VM. Nessuna immagine Linux prodotta |
+
+### Smoke su immagine preesistente
+
+Il file già presente `build/nova.img` nel checkout iniziale è stato
+copiato e aperto in modalità snapshot. SHA-256
+`cecb22bd2e175d62cd7caae216deddbb60a6606e03fc404eff1bf478db63da53`.
+La copia è evidenza esplorativa finché la build dalla revisione esatta
+non produce un'immagine verificata.
+
+- Homebrew QEMU 11.1.3, q35, TCG, CPU `qemu64` con RDTSCP, SSSE3,
+  SSE4.1/4.2, POPCNT, XSAVE/XSAVEOPT, AVX e F16C. 2 vCPU, 2048 MiB,
+  EDK II, VGA standard, nessuna NIC e disco dati FAT creato per il test.
+- Boot fino a `Entering kernel main loop`, desktop Aurora catturato via
+  QMP (`preexisting-desktop.png`), Terminal nativo aperto con Start e
+  output seriale osservato. Il guest riporta 2560×1600, scala 2× e double buffering.
+- Terminal aperto, `mem`: 1702 MiB fisici visibili al guest, 543 MiB
+  utilizzati, 1159 MiB liberi. Drive C: 907 file per 711 MiB. Le due
+  misure provengono da contatori distinti.
+- `profile on 0 200` con apertura e chiusura di Start: 2 frame,
+  1 full redraw, 292 ms totali di disegno e massimo di 259 ms. Campione
+  singolo esplorativo, insufficiente per p95 o budget di regressione.
+- Smoke core con stock `selftest.py`: PASS per `guitest`, `inputtest`,
+  `dpitest`, `wndthreads x64`, `dcomptest x64`, `dcomptest x86` e
+  `accounttest`. Esecuzione interrotta durante `uactest` al cambio di
+  perimetro. Log e screenshot in `preexisting-core/`.
+- Smoke GPU via wrapper di UTM, precedente alla correzione del
+  perimetro: `gltest present` x64 ha riportato 5 pass, direct
+  355/355 da solo, 0/166 occluso e 188/188 di nuovo esposto. I quattro
+  colori attesi sono stati verificati sullo screendump QMP. La prova
+  separata di OpenGL ha riportato GL 2.1 e 1 failure sul requisito
+  GL ≥ 3.0. Le altre prove UTM sono state interrotte; nessun esito
+  attribuito al percorso Vulkan.
+
+### Compilazione macOS richiesta
+
+La build è terminata con codice 0. Configurazione Debug con CMake 4.4.4
+e Ninja, sorgenti e header su APFS case-sensitive, compilazione su macOS
+arm64 con Clang/LLVM/LLD 18.1.8, NASM 3.02 e MinGW-w64 11.0.1. Il
+bootloader usa il GCC MinGW Homebrew. La differenza tra `Pathcch.h` e
+`pathcch.h` richiede che anche gli header MinGW risiedano sul volume
+case-sensitive. Gli header sono stati
+estratti da pacchetti di dati su macOS. In precedenza Clang 23 ha
+incontrato anche incompatibilità con la costante COLR di XAML e
+con le dichiarazioni delle intrinseche CR8 in KMDF.
+
+La ricetta locale è `native-toolchain/build-macos.sh`. L'adattatore di Clang
+rimuove `-arch arm64` aggiunto da CMake quando il target richiesto è
+x86-64 ELF. Per il link ELF il driver Clang 23 seleziona `ld.lld` 18.
+L'adattatore di `llvm-rc` prepone `--` all'input per preservare i percorsi
+macOS assoluti. La patch `native-toolchain/local-build.patch` è applicata
+soltanto alla copia estratta. Seleziona l'archiviatore LLVM in formato
+GNU per gli oggetti ELF, usa gli stessi header MinGW nel WDF e permette di
+incorporare il payload MS-DOS esistente con la sua licenza senza eseguire
+DOSBox. Il payload proviene dalle risorse incorporate in `build/kernel.elf`
+nel checkout iniziale. SHA-256 di `MSDOS.IMG`
+`117b2210865bc0cd43d448dc2d11b72714403f37fb631705cabe609c1576b6a1`.
+I download di Firefox e Mesa hanno superato le verifiche SHA upstream.
+
+La build ha prodotto 869 file di userland e completato il link kernel
+con la verifica della tabella simboli. Gli artefatti copiati in
+`build/wm-baseline/macos/` sono `nova.img` (640 MiB), `kernel.elf` e
+`bootx64.efi`. I due file nell'immagine FAT32 corrispondono byte per byte
+agli output standalone. `SHA256SUMS` è stato verificato. I log finali sono
+`macos-build.log` e `macos-kernel-final.log`. Nessuna VM è stata avviata
+per questa compilazione. Le prove successive usano QEMU su macOS
+per NovaOS x86, con dischi dati di prova.
+
+### Boot della build macOS
+
+Homebrew QEMU 11.1.3, q35/TCG, due vCPU, 2048 MiB, VGA 1920×1080,
+Aurora a scala 1×, RTC virtuale a partire dal 30 novembre 2026 alle
+10:00 e disco FAT di prova. In `scenes/`, il seriale registra un boot
+al desktop in 108,43 s. Il Terminal aperto riporta 1698 MiB di RAM
+disponibile al guest, 520 MiB occupati e 1178 MiB liberi. Una misura
+di profilazione durante apertura/chiusura di Start registra 3 frame
+(2 full redraw) e 150 ms di disegno totali, massimo 95 ms. Il test non
+stima p95 e il Mac eseguiva altre prove QEMU in parallelo.
+
+Screenshot QMP di desktop, Explorer, Start sopra Explorer, Explorer
+dopo la chiusura di Start. Explorer prima e dopo è pixel-esatto
+nella singola esecuzione. `capture-scenes.py` usa il normale harness
+`novarun`. Il comparatore ammette soltanto le due regioni dei glifi
+dell'orologio circoscritte nel profilo 1920×1080, coordinate
+`(26,63)-(150,86)` e `(1823,1023)-(1897,1037)`.
+
+La suite core completa è in corso. La configurazione core macOS non
+espone PulseAudio in QEMU. Hotplug VirtIO 2D ha superato 1 test su 1.
+Il profilo GPU, QEMU del bundle UTM con il guest NovaOS x86, ha
+superato 11 dei 23 test selezionati. Sono passati monitor multipli,
+llvmpipe x64/x86 (inclusi i colori), presentazione diretta OpenGL
+x64/x86 e ritorno al fallback con occlusione. I quattro campioni RGB
+delle finestre nel percorso diretto sono esatti. I test virgl generali
+falliscono il requisito GL ≥ 3.0 su questo backend GL 2.1. Venus
+rifiuta l'allocazione del primo blob host 3D sulla baseline e lo fa
+anche dopo aver caricato le librerie Vulkan del bundle. Le prove
+DXVK/DComp hardware falliscono di conseguenza. Nel profilo software
+separato, `d3dtest` x64/x86 riporta 17 pass e 0 fallimenti interni
+con llvmpipe. Il verdict upstream di quei due casi richiede Venus.
+Passano inoltre i quattro casi D3D9 e shared texture via DXVK software.
+I report sono in `core/`, `monitors/` e `gpu/`.
+
+## Checkpoint M1
+
+| Commit o task | Area responsabile | Build e test |
+| --- | --- | --- |
+| `c8ea50da` | Risorse raster, allocator per PNG e ICO | Build kernel e immagine macOS PASS. 5 test di decodifica e asset PASS. PNG compilato come COFF x64. Quattro scene QMP identiche salvo le cifre dell'orologio |
+| `b199e783` | Scanout, copia 1× e media 2× dei pixel | Build incrementale macOS da baseline PASS. Test host di copia parziale e ASan/UBSan PASS. Quattro scene QMP identiche salvo le cifre dell'orologio |
+| `8933cdf8` | Cornici, decorazioni e geometria comune al hit test | Build macOS, COFF x64 e quattro scene QMP PASS |
+| `fd7b47e9` | Servizi di painting, timer e snapshot file | Build macOS e quattro scene QMP PASS |
+| `dcca0476` | Raster GDI, target RAM e adattatore HAL | Build macOS, COFF x64, host e ASan/UBSan PASS. Il confronto host produce 208.954.025 byte identici con origine negativa, DPI misti, redraw parziale, cache e cursore. Quattro scene QMP PASS |
+| `f0e8d155` | Sequenza delle operazioni di composizione | Build incrementale macOS, COFF x64 e quattro scene QMP PASS |
+| `9e537412` | Painter del bitmap Win32 | Stessi ritagli, righe, stride, offset di embedding e scala dell'originale. Test host, ASan/UBSan e build macOS PASS. In QEMU passano i sei casi GUI, DPI, DComp x64/x86 e thread delle finestre x64/x86 |
+
+I nove self-test core mirati del raster integrato sono passati,
+inclusi GUI, input, DPI, thread delle finestre x64, DComp x64,
+account, UAC e Settings. Passano anche thread delle finestre e DComp
+x86. I confronti pixel M1 misurano le build Ring 0.
+
+## Checkpoint M2
+
+| Commit | Funzione | Evidenza |
+| --- | --- | --- |
+| `f067e09e` | Avvio di `nova-wm.exe` dal kernel e controllo privato `NtNovaWmCtl` | `m2-role/run.log`. Registrazione Ring 3, handshake in epoch 1, accesso negato alla stessa immagine avviata dal Terminale. Il nuovo PID registra epoch 2 dopo la terminazione forzata |
+| `1d72a83b` | Grant di staging software da 32×32 pixel | `m2-display/run.log`. QMP verifica tutti i pixel RGBW a 2× e a 1× dopo il modeset, sequenza obsoleta e metadati invalidi rifiutati, revoca al cambio modalità, al crash e alla schermata di blocco |
+| `cbcc4caa` | Rasterizzazione del pattern nel PE con il renderer condiviso | `pe-raster/run.log`. Ripetuti gli stessi confronti e i controlli di revoca con la build macOS del PE |
+| `95beac88`, `af2a5702` | Snapshot limitato dei bitmap client per M3 | Trasporto con generazione, sessione, stride e ritaglio verificati. Build macOS PASS. Replay WinHello in QEMU in corso |
+
+In M2 il grant è riservato alla configurazione
+`NOVA_WM_DISPLAY_TEST=ON`. Il kernel conserva scanout, modeset
+e revoca. L'unico mapping di prova contiene il pattern del peer.
+
+## Verifiche M3 in corso
+
+La baseline di confronto include due processi Win32 indipendenti, uno
+x64 e uno WoW64 x86, con finestre sovrapposte. La cattura con VGA
+1920×1080 conferma quattro campioni colore RGB esatti
+(`two-client-fixture/original/`). Il profilo sperimentale M3 usa lo
+sfondo salvato prima delle finestre, gli snapshot dei bitmap e le cornici
+rasterizzate dal PE. Il kernel conserva temporaneamente l'autorità
+sulle finestre, gli overlay ordinari della shell, il cursore e lo scanout.
+Il profilo usa un solo monitor software. La build e la verifica della
+parità tra i due profili sono in corso.

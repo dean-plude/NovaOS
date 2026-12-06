@@ -3,9 +3,10 @@
  */
 
 #include "icon.h"
+#include "raster.h"
 #include "png.h"
 #include "../lib/string.h"
-#include "../mm/vmm.h"
+#include "memory.h"
 
 static UINT16 le16(const UINT8 *p) { return (UINT16)(p[0] | p[1] << 8); }
 static UINT32 le32(const UINT8 *p) { return (UINT32)p[0] | p[1] << 8 | p[2] << 16 | (UINT32)p[3] << 24; }
@@ -21,10 +22,10 @@ GdiIcon *IconLoad(const void *data, size_t len)
     int n = le16(d + 4);
     if (n == 0 || 6 + (size_t)n * 16 > len) return NULL;
 
-    GdiIcon *ic = kzalloc(sizeof(*ic));
+    GdiIcon *ic = GdiAllocZero(sizeof(*ic));
     if (!ic) return NULL;
-    ic->data = kmalloc(len);
-    if (!ic->data) { kfree(ic); return NULL; }
+    ic->data = GdiAlloc(len);
+    if (!ic->data) { GdiFree(ic); return NULL; }
     memcpy(ic->data, d, len);
     ic->len = (UINT32)len;
 
@@ -55,9 +56,9 @@ GdiIcon *IconLoad(const void *data, size_t len)
 void IconFree(GdiIcon *ic)
 {
     if (!ic) return;
-    for (int i = 0; i < ic->n; i++) kfree(ic->img[i].px);
-    kfree(ic->data);
-    kfree(ic);
+    for (int i = 0; i < ic->n; i++) GdiFree(ic->img[i].px);
+    GdiFree(ic->data);
+    GdiFree(ic);
 }
 
 /* Decode a DIB image: BITMAPINFOHEADER, palette, XOR bitmap, AND mask */
@@ -82,7 +83,7 @@ static bool decode_dib(IconImage *im, const UINT8 *d, UINT32 len)
     if (xor_off > len || and_off > len) return false;
     bool have_and = and_off + astride * (UINT32)h <= len;
 
-    UINT32 *px = kmalloc((size_t)w * h * 4);
+    UINT32 *px = GdiAlloc((size_t)w * h * 4);
     if (!px) return false;
     bool any_alpha = false;
     for (int y = 0; y < h; y++) {
@@ -167,18 +168,41 @@ static IconImage *pick(GdiIcon *ic, int target)
     return NULL;
 }
 
-bool IconDraw(GdiIcon *ic, int x, int y, int size)
+static GdiRect image_box(const IconImage *im, int size)
 {
-    if (!ic || size <= 0) return false;
-    IconImage *im = pick(ic, size * GdiScale());
-    if (!im) return false;
-    /* keep the aspect ratio (icons are square; pictures need not be) */
+    /* Keep the aspect ratio (icons are square; pictures need not be). */
     int w = size, h = size;
     if (im->pw > im->ph) h = size * im->ph / im->pw;
     else if (im->ph > im->pw) w = size * im->pw / im->ph;
     if (w < 1) w = 1;
     if (h < 1) h = 1;
-    GdiDrawImage(RECT(x + (size - w) / 2, y + (size - h) / 2, w, h), im->px, im->pw, im->ph);
+    return RECT((size - w) / 2, (size - h) / 2, w, h);
+}
+
+bool IconDraw(GdiIcon *ic, int x, int y, int size)
+{
+    if (!ic || size <= 0) return false;
+    IconImage *im = pick(ic, size * GdiScale());
+    if (!im) return false;
+    GdiRect box = image_box(im, size);
+    box.x += x;
+    box.y += y;
+    GdiDrawImage(box, im->px, im->pw, im->ph);
+    return true;
+}
+
+bool IconExport(GdiIcon *ic, int size, int scale, UINT32 *pixels)
+{
+    if (!ic || size <= 0 || scale <= 0) return false;
+    int side = size * scale;
+    IconImage *im = pick(ic, side);
+    if (!im) return false;
+    if (pixels) {
+        GdiRect box = image_box(im, size);
+        memset(pixels, 0, (size_t)side * side * sizeof(*pixels));
+        GdiResampleImage(pixels + box.y * scale * side + box.x * scale, side,
+                         box.w * scale, box.h * scale, im->px, im->pw, im->ph);
+    }
     return true;
 }
 
@@ -205,7 +229,7 @@ GdiIcon *IconFromPng(const void *png, size_t len)
     if (!PngIsPng(png, len) || len < 24 || len > 0x7FFFFFF0) return NULL;
     UINT32 w = (UINT32)p[16] << 24 | p[17] << 16 | p[18] << 8 | p[19];
     UINT32 h = (UINT32)p[20] << 24 | p[21] << 16 | p[22] << 8 | p[23];
-    UINT8 *ico = kmalloc(22 + len);
+    UINT8 *ico = GdiAlloc(22 + len);
     if (!ico) return NULL;
     memset(ico, 0, 22);
     ico[2] = 1; ico[4] = 1;
@@ -217,7 +241,7 @@ GdiIcon *IconFromPng(const void *png, size_t len)
     ico[18] = 22;
     memcpy(ico + 22, png, len);
     GdiIcon *ic = IconLoad(ico, 22 + len);
-    kfree(ico);
+    GdiFree(ico);
     return ic;
 }
 
@@ -335,7 +359,7 @@ GdiIcon *IconFromPe(const void *image, size_t len)
         if (!parts[i]) sizes[i] = 0;
         total += sizes[i];
     }
-    UINT8 *ico = kzalloc(total);
+    UINT8 *ico = GdiAllocZero(total);
     if (!ico) return NULL;
     ico[2] = 1;
     ico[4] = (UINT8)n; ico[5] = (UINT8)(n >> 8);
@@ -350,6 +374,6 @@ GdiIcon *IconFromPe(const void *image, size_t len)
         off += sizes[i];
     }
     GdiIcon *ic = IconLoad(ico, total);           /* skips the missing images */
-    kfree(ico);
+    GdiFree(ico);
     return ic;
 }

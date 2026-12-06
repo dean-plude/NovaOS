@@ -322,6 +322,23 @@
       "version": "3.13.1"
     },
     {
+      "name": "PowerShell 7",
+      "publisher": "Microsoft (MIT)",
+      "summary": "Command-line shell and scripting language",
+      "category": "developer",
+      "url": "https://api.nuget.org/v3-flatcontainer/powershell/7.4.22/powershell.7.4.22.nupkg",
+      "file": "powershell.7.4.22.zip",
+      "dest": "PowerShell",
+      "exe": "PowerShell\\tools\\net8.0\\any\\win\\pwsh.exe",
+      "kind": "archive",
+      "size_mb": 48,
+      "note": "Needs .NET Runtime 8 and .NET Desktop Runtime 8 from the App Store; tested on NovaOS: runs scripts, modules and programs",
+      "label": "PS",
+      "color": "#012456",
+      "id": "Microsoft.PowerShell",
+      "version": "7.4.22"
+    },
+    {
       "name": "WinMerge",
       "publisher": "WinMerge Team",
       "summary": "Compare and merge files and folders",

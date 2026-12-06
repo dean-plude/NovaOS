@@ -21,12 +21,14 @@
 # WASAPI driver opens through IAudioClient3 (without one it finds no
 # endpoint and plays nothing, as on Windows).  Godot itself comes from the
 # App Store ("Godot Engine", unpacked into C:\Programs\Godot); the game's
-# project is put in C:\Programs\Creeps.  Takes the keyboard.
+# project is put in C:\Apps\Squash the Creeps, where a user can write (Godot
+# writes its imported assets and the log there; C:\Programs is read-only to
+# users, as Program Files is).  Takes the keyboard.
 import os
 import shutil
 import zipfile
 
-DIR = r'C:\Programs\Creeps'
+DIR = r'C:\Apps\Squash the Creeps'
 GODOT = r'C:\Programs\Godot\Godot_v4.7-stable_win64'
 LOG = DIR + r'\godot.log'
 
@@ -34,8 +36,8 @@ DOC = 'Squash the Creeps (Godot 4.7 from the App Store drawing with Direct3D 12 
 
 
 def unpack(app, files, programs):
-    """the game's project folder (Creeps\\game); the Store installs Godot"""
-    dest = os.path.join(programs, 'Creeps')
+    """the game's project folder (C:\\Apps\\Squash the Creeps\\game); the Store installs Godot"""
+    dest = os.path.join(os.path.dirname(programs), 'Apps', app.dir)
     os.makedirs(dest, exist_ok=True)
     with zipfile.ZipFile(files[1]) as z:
         z.extractall(dest)

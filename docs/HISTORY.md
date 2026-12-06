@@ -19371,7 +19371,7 @@ unpacked into `C:\Programs\Neovim`), and a new nightly test,
 `091-neovim.py`, installs it with the Store's button and has it edit,
 sort and save a file without its screen.
 
-## The App Store follows its installers; WebView2 Runtime in the Store
+## The App Store follows its installers to the end
 
 The App Store used to start a downloaded installer (7-Zip's, GIMP's,
 Steam's and the rest) and forget it: the row went back to its button
@@ -19381,16 +19381,13 @@ ends and says so on the row: "Installing" while it runs, then
 no program file, once the installer exits with success or "restart
 needed"), "Setup closed without installing it" when the user cancels the
 wizard, or the installer's error code. The outcome goes to the serial
-log as an unpack's does, so a test can install a program that comes as
-an installer with `store install`. A catalog refresh waits for running
-installers, as it waits for a download.
+log as an unpack's does, so `store install` reports on an installer as
+it does on an archive. A catalog refresh waits for running installers,
+as it waits for a download.
 
-The Microsoft Edge WebView2 runtime, which Roblox's and Steam's sign-in
-windows and many other programs embed, is in the App Store's Runtimes as
-"WebView2 Runtime". The nightly corpus test
-`tests/appcorpus/095-webview2.py` now installs it with the Store's
-button, running Microsoft's offline installer with no arguments as a
-user would, before `wv2host` loads a page and runs a script in it.
+When an app corpus test fails, its report now keeps a line that a
+program repeats (a call it retries) once, with how many times it came,
+so the report reaches back past the loop to what came before it.
 
 <!-- END generated:history -->
 

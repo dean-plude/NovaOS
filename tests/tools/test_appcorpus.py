@@ -82,13 +82,15 @@ class CorpusTests(unittest.TestCase):
         self.assertEqual(appcorpus.failure_lines(out), ['start', 'retry  (x3)', 'other', 'end'])
 
     def test_webview_requires_install_success(self):
-        """the App Store's button installs it, and only "Installed" (the runtime's file in place) passes"""
-        app = next(a for a in appcorpus.APPS if a.name == 'WebView2')
-        t = app.tests[0]
-        self.assertEqual((app.store, t.store), ('WebView2 Runtime', 'WebView2 Runtime'))
-        self.assertFalse(t.expect)
-        url, file = appcorpus.catalog_entry('WebView2 Runtime')
-        self.assertEqual(url, app.url)
+        t = next(a for a in appcorpus.APPS if a.name == 'WebView2').tests[0]
+        prefix = '[UM] Started cmd.exe (PID 1)\n'
+        suffix = '\n[UM] cmd.exe (PID 1) exited with code 0\n'
+        attempted = prefix + '[GoopdateImpl::DoInstall]\n' + suffix
+        self.assertIsNotNone(verdict(t, attempted, True, 'cmd.exe'))
+        self.assertIsNone(verdict(t, attempted + 'InstallApp returned 0x0\n', True, 'cmd.exe'))
+        self.assertIsNone(verdict(t, attempted + '[InstallApp returned][0x0][type:1][code: 0]\n', True, 'cmd.exe'))
+        for code in ('0x80070070', '0x80070002', '0x01'):
+            self.assertIsNotNone(verdict(t, attempted + f'[InstallApp returned][{code}]\n', True, 'cmd.exe'))
 
     def test_webview_requires_every_host_milestone(self):
         t = next(a for a in appcorpus.APPS if a.name == 'WebView2').tests[1]

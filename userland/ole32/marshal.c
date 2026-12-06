@@ -45,7 +45,6 @@
 
 #define NOVA_BUILD_OLE32
 #include "com_private.h"
-#include <winsvc.h>
 
 /* ---- wire messages ------------------------------------------------------ */
 #define OLE_MAGIC 0x454c4f4eu                     /* "NOLE" */
@@ -1606,45 +1605,6 @@ static BOOL server_command(REFCLSID clsid, WCHAR *cmd, DWORD n)
     return TRUE;
 }
 
-/* A class a Windows service serves: HKCR\CLSID\{clsid}\AppID names its
- * AppID, whose LocalService names the service (Edge Update's and Google
- * Update's machine classes).  Start it through the service control
- * manager, as Windows' activation does, with ServiceParameters as its
- * arguments; the service registers the class once it runs.  Returns the
- * open service (to watch for it stopping), or 0 */
-static SC_HANDLE start_class_service(REFCLSID clsid)
-{
-    WCHAR key[100], appid[40], svc[256], params[512];
-    WCHAR *p = put_s(key, L"CLSID\\");
-    StringFromGUID2(clsid, p, 39);
-    DWORD size = sizeof appid;
-    if (RegGetValueW(HKEY_CLASSES_ROOT, key, L"AppID", RRF_RT_REG_SZ, 0, appid, &size) || !appid[0]) return 0;
-    p = put_s(key, L"AppID\\");
-    put_s(p, appid);
-    size = sizeof svc;
-    if (RegGetValueW(HKEY_CLASSES_ROOT, key, L"LocalService", RRF_RT_REG_SZ, 0, svc, &size) || !svc[0]) return 0;
-    size = sizeof params;
-    if (RegGetValueW(HKEY_CLASSES_ROOT, key, L"ServiceParameters", RRF_RT_REG_SZ, 0, params, &size)) params[0] = 0;
-    SC_HANDLE scm = OpenSCManagerW(0, 0, SC_MANAGER_CONNECT);
-    if (!scm) return 0;
-    SC_HANDLE h = OpenServiceW(scm, svc, SERVICE_START | SERVICE_QUERY_STATUS);
-    CloseServiceHandle(scm);
-    if (!h) { dbg("the class's service is not installed:", HRESULT_FROM_WIN32(GetLastError())); return 0; }
-    LPCWSTR argv[1] = { params };
-    if (!StartServiceW(h, params[0] ? 1 : 0, params[0] ? argv : 0) && GetLastError() != ERROR_SERVICE_ALREADY_RUNNING) {
-        dbg("cannot start the class's service:", HRESULT_FROM_WIN32(GetLastError()));
-        CloseServiceHandle(h);
-        return 0;
-    }
-    return h;
-}
-
-static BOOL service_stopped(SC_HANDLE h)
-{
-    SERVICE_STATUS st;
-    return QueryServiceStatus(h, &st) && st.dwCurrentState == SERVICE_STOPPED;
-}
-
 HRESULT ole_local_activate(REFCLSID clsid, DWORD mode, REFIID riid, void **ppv)
 {
     WCHAR name[80];
@@ -1653,24 +1613,7 @@ HRESULT ole_local_activate(REFCLSID clsid, DWORD mode, REFIID riid, void **ppv)
     if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY) h = open_pipe(name, 5000);
     if (h == INVALID_HANDLE_VALUE) {                /* nobody serves it: start the server */
         WCHAR cmd[MAX_PATH * 2 + 16];
-        if (!server_command(clsid, cmd, sizeof cmd / sizeof cmd[0])) {
-            SC_HANDLE svc = start_class_service(clsid);
-            if (!svc) return REGDB_E_CLASSNOTREG;
-            ULONGLONG until = GetTickCount64() + 60000;
-            for (;;) {                              /* until the service registers the class */
-                h = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, 0, 0, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, 0);
-                if (h != INVALID_HANDLE_VALUE) break;
-                if (GetLastError() == ERROR_PIPE_BUSY) { WaitNamedPipeW(name, 200); continue; }
-                if (GetTickCount64() > until || service_stopped(svc)) {
-                    CloseServiceHandle(svc);
-                    return CO_E_SERVER_EXEC_FAILURE_;
-                }
-                if (ole_thread_is_sta()) apt_pump();
-                Sleep(10);
-            }
-            CloseServiceHandle(svc);
-            goto activate;
-        }
+        if (!server_command(clsid, cmd, sizeof cmd / sizeof cmd[0])) return REGDB_E_CLASSNOTREG;
         STARTUPINFOW si;
         PROCESS_INFORMATION pi;
         ZeroMemory(&si, sizeof si);
@@ -1694,7 +1637,6 @@ HRESULT ole_local_activate(REFCLSID clsid, DWORD mode, REFIID riid, void **ppv)
         }
         CloseHandle(pi.hProcess);
     }
-activate:;
     HANDLE ev = CreateEventW(0, TRUE, FALSE, 0);
     SmallMsg q;
     CopyMemory(q.b, clsid, 16);

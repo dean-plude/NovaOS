@@ -1259,6 +1259,17 @@ WINADVAPI BOOL WINAPI AccessCheck(PSECURITY_DESCRIPTOR sd, HANDLE token, DWORD w
     return TRUE;
 }
 
+/* A self-relative copy of @abs in LocalAlloc'd memory (measured first:
+ * a probe would leave ERROR_INSUFFICIENT_BUFFER behind as the last error,
+ * which a caller that fails for another reason then reports) */
+static PSECURITY_DESCRIPTOR local_copy(SECURITY_DESCRIPTOR *abs)
+{
+    DWORD n = GetSecurityDescriptorLength(abs);
+    BYTE *sd = LocalAlloc(LMEM_ZEROINIT, n);
+    if (sd) make_self_relative(abs, sd, &n);
+    return sd;
+}
+
 /* The descriptor every object has: owned by the user, no DACL (full access) */
 static PSECURITY_DESCRIPTOR default_sd(void)
 {
@@ -1266,11 +1277,38 @@ static PSECURITY_DESCRIPTOR default_sd(void)
     InitializeSecurityDescriptor(&abs, 1);
     abs.Owner = (PSID)g_user_sid;
     abs.Group = (PSID)g_users_sid;
-    DWORD n = 0;
-    make_self_relative(&abs, 0, &n);
-    BYTE *sd = LocalAlloc(LMEM_ZEROINIT, n);
-    if (sd) make_self_relative(&abs, sd, &n);
-    return sd;
+    return local_copy(&abs);
+}
+
+/* A registry key's descriptor, as Windows gives one under HKLM\SOFTWARE:
+ * owned by Administrators; SYSTEM and Administrators in full, Users read,
+ * and the creator of a subkey in full (each passed on to subkeys).  Keys
+ * keep no descriptor of their own (RegSetKeySecurity changes nothing), but
+ * a DACL must be there: ATL's AtlGetDacl fails on a key without one, and
+ * Microsoft Edge Update's machine install, which adds an entry to its
+ * ClientStateMedium key's DACL that way, stopped there */
+static PSECURITY_DESCRIPTOR registry_sd(void)
+{
+    static const BYTE creator_owner[] = { 1, 1, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0 };    /* S-1-3-0 */
+    DWORD buf[(sizeof(ACL) + 4 * (8 + 16)) / 4];
+    PACL acl = (PACL)buf;
+    InitializeAcl(acl, sizeof(buf), ACL_REVISION);
+    add_ace(acl, 0, 0x02 /* CONTAINER_INHERIT */, 0xF003F /* KEY_ALL_ACCESS */, (PSID)g_system_sid);
+    add_ace(acl, 0, 0x02, 0xF003F, (PSID)g_admins_sid);
+    add_ace(acl, 0, 0x02, 0x20019 /* KEY_READ */, (PSID)g_users_sid);
+    add_ace(acl, 0, 0x0A /* CONTAINER_INHERIT | INHERIT_ONLY */, GENERIC_ALL, (PSID)creator_owner);
+    acl->AclSize = (WORD)acl_used(acl);
+    SECURITY_DESCRIPTOR abs;
+    InitializeSecurityDescriptor(&abs, 1);
+    abs.Owner = (PSID)g_admins_sid;
+    abs.Group = (PSID)g_system_sid;
+    SetSecurityDescriptorDacl(&abs, TRUE, acl, FALSE);
+    return local_copy(&abs);
+}
+
+static BOOL is_registry(SE_OBJECT_TYPE t)
+{
+    return t == SE_REGISTRY_KEY || t == 12 /* SE_REGISTRY_WOW64_32KEY */ || t == 13 /* SE_REGISTRY_WOW64_64KEY */;
 }
 
 /* A file or directory, opened to read or change its descriptor: with
@@ -1326,23 +1364,29 @@ static DWORD security_info(HANDLE h, SECURITY_INFORMATION si, PSID *owner, PSID 
     return ERROR_SUCCESS;
 }
 
-/* The descriptor of what keeps none (owned by the user, no DACL) */
-static DWORD default_info(PSID *owner, PSID *group, PACL *dacl, PACL *sacl, PSECURITY_DESCRIPTOR *sd)
+/* The parts of a descriptor made here (default_sd, registry_sd) */
+static DWORD made_info(PSECURITY_DESCRIPTOR d, PSID *owner, PSID *group, PACL *dacl, PACL *sacl, PSECURITY_DESCRIPTOR *sd)
 {
-    PSECURITY_DESCRIPTOR d = default_sd();
     if (!d) return ERROR_NOT_ENOUGH_MEMORY;
     if (owner) *owner = sd_part(d, 0);
     if (group) *group = sd_part(d, 1);
-    if (dacl) *dacl = 0;
+    if (dacl) *dacl = sd_part(d, 3);
     if (sacl) *sacl = 0;
     if (sd) *sd = d;
     else LocalFree(d);                      /* only the pointers were wanted: MSDN requires @sd with them */
     return ERROR_SUCCESS;
 }
 
+/* The descriptor of what keeps none (owned by the user, no DACL) */
+static DWORD default_info(PSID *owner, PSID *group, PACL *dacl, PACL *sacl, PSECURITY_DESCRIPTOR *sd)
+{
+    return made_info(default_sd(), owner, group, dacl, sacl, sd);
+}
+
 static DWORD named_info(LPCWSTR name, SE_OBJECT_TYPE t, SECURITY_INFORMATION si, PSID *owner, PSID *group,
                         PACL *dacl, PACL *sacl, PSECURITY_DESCRIPTOR *sd)
 {
+    if (is_registry(t)) return made_info(registry_sd(), owner, group, dacl, sacl, sd);
     if (t != SE_FILE_OBJECT) return default_info(owner, group, dacl, sacl, sd);
     HANDLE h = open_named(name, si, FALSE);
     if (h == INVALID_HANDLE_VALUE) return GetLastError();
@@ -1371,6 +1415,7 @@ WINADVAPI DWORD WINAPI GetSecurityInfo(HANDLE h, SE_OBJECT_TYPE t, SECURITY_INFO
     /* NovaOS's one window station and desktop are user32 pseudo handles,
      * not kernel objects: they carry the default descriptor */
     if (t == SE_WINDOW_OBJECT) return default_info(owner, group, dacl, sacl, sd);
+    if (is_registry(t)) return made_info(registry_sd(), owner, group, dacl, sacl, sd);   /* (see registry_sd) */
     return security_info(h, si, owner, group, dacl, sacl, sd);
 }
 

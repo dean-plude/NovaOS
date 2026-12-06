@@ -242,6 +242,21 @@ def catalog_file(app):
     return file
 
 
+def failure_lines(out):
+    """@out's lines for a failure's report: the scheduler's left out, and a
+    line said again (a program retrying the same call) kept once, where it
+    first appeared, with how many times it came, so the report's tail
+    reaches back past a loop"""
+    count, order = {}, []
+    for l in out.splitlines():
+        if l.startswith('[SCHED]'):
+            continue
+        if l not in count:
+            order.append(l)
+        count[l] = count.get(l, 0) + 1
+    return [l + (f'  (x{count[l]})' if count[l] > 1 and l.strip() else '') for l in order]
+
+
 def stage_7zip(work, sevenzip):
     """7-Zip in Programs\\7-Zip, which the Store unpacks archives with"""
     programs = os.path.join(work, 'Programs')
@@ -766,7 +781,7 @@ def main():
                 steps.append((t.name, w))
                 print(f'  {"ok  " if not w else "FAIL"}  {t.name:14s} {time.time() - ts:6.1f} s  {w or ""}', flush=True)
                 if w:
-                    print('    ' + '\n    '.join(l for l in out.splitlines() if not l.startswith('[SCHED]'))[-3000:])
+                    print('    ' + '\n    '.join(failure_lines(out))[-6000:])
                     why = why or f'{t.name}: {w}'
                     break
             if app.store and not stopped:    # the App Store window stays out of the next screenshots

@@ -28,8 +28,8 @@ def unpack(app, files, dest):
 APP = App('WebView2', 'evergreen', 'https://go.microsoft.com/fwlink/?linkid=2124701', 'WebView2',
           [Test('run Edge Update\'s install step elevated',
                 rf'cmd.exe /c "start /wait {A}\WebView2\{INSTALLER} /silent /install & echo exit %errorlevel% & '
-                r'dir /s /b C:\*.log & '
-                r'findstr /s /i "error fail failed returned exitcode 0x8" C:\MicrosoftEdgeUpdate.log"',
+                r'dir C:\ProgramData\Microsoft\EdgeUpdate\Log & '
+                r'type C:\ProgramData\Microsoft\EdgeUpdate\Log\MicrosoftEdgeUpdate.log"',
                 [r'InstallApp returned(?:\]\[| )0x0\b'],
                 timeout=900, elevated=True),
            Test('load a page and execute JavaScript',

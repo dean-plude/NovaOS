@@ -441,6 +441,23 @@
       "version": "0.62.0"
     },
     {
+      "name": "Neovim",
+      "publisher": "Neovim project (Apache-2.0)",
+      "summary": "Text editor that runs in the Terminal (Vim-based)",
+      "category": "developer",
+      "url": "https://github.com/neovim/neovim/releases/download/v0.11.5/nvim-win64.zip",
+      "file": "nvim-win64.zip",
+      "dest": "Neovim",
+      "exe": "Neovim\\nvim-win64\\bin\\nvim.exe",
+      "kind": "archive",
+      "size_mb": 12,
+      "note": "64-bit zip; tested on NovaOS every night: edits and saves a file (on its screen in the Terminal, by hand)",
+      "label": "nv",
+      "color": "#57A143",
+      "id": "Neovim.Neovim",
+      "version": "0.11.5"
+    },
+    {
       "name": "WinMerge",
       "publisher": "WinMerge Team",
       "summary": "Compare and merge files and folders",

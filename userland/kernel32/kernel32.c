@@ -24,7 +24,46 @@ static PRTL_USER_PROCESS_PARAMETERS params(void) { return RtlGetCurrentPeb()->Pr
 static BYTE *teb(void) { return NtCurrentTebBytes(); }
 
 WINBASEAPI DWORD WINAPI GetLastError(void)       { return *(DWORD *)(teb() + TEB_LAST_ERROR); }
-WINBASEAPI VOID  WINAPI SetLastError(DWORD err)  { *(DWORD *)(teb() + TEB_LAST_ERROR) = err; }
+/* EXPERIMENT (to be reverted): who reports ERROR_INSUFFICIENT_BUFFER? */
+static volatile LONG g_trace_busy;
+static void trace_122(void *frame)
+{
+    if (g_trace_busy) return;
+    g_trace_busy = 1;
+    char m[600];
+    int n = 0;
+    const char *pre = "lasterror 122:";
+    while (*pre) m[n++] = *pre++;
+    ULONG_PTR *sp = (ULONG_PTR *)frame;
+    int hits = 0;
+    for (int i = 0; i < 160 && hits < 10 && n < 520; i++) {
+        ULONG_PTR v = sp[i];
+        if (v < 0x10000) continue;
+        HMODULE h = 0;
+        if (!GetModuleHandleExW(6 /* FROM_ADDRESS | UNCHANGED_REFCOUNT */, (LPCWSTR)v, &h) || !h) continue;
+        if ((ULONG_PTR)h == v) continue;
+        char path[260];
+        DWORD l = GetModuleFileNameA(h, path, sizeof(path));
+        const char *b = path;
+        for (DWORD k = 0; k < l; k++) if (path[k] == '\\') b = path + k + 1;
+        m[n++] = ' ';
+        while (*b && n < 560) m[n++] = *b++;
+        ULONG_PTR off = v - (ULONG_PTR)h;
+        m[n++] = '+'; m[n++] = '0'; m[n++] = 'x';
+        char hx[20]; int hn = 0;
+        do { hx[hn++] = "0123456789abcdef"[off & 15]; off >>= 4; } while (off && hn < 16);
+        while (hn) m[n++] = hx[--hn];
+        hits++;
+    }
+    m[n++] = '\n'; m[n] = 0;
+    OutputDebugStringA(m);
+    g_trace_busy = 0;
+}
+WINBASEAPI VOID  WINAPI SetLastError(DWORD err)
+{
+    if (err == 122) { ULONG_PTR here = 0; trace_122(&here); }
+    *(DWORD *)(teb() + TEB_LAST_ERROR) = err;
+}
 
 BOOL fail_status(NTSTATUS s)
 {

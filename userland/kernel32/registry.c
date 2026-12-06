@@ -735,7 +735,7 @@ WINBASEAPI LSTATUS WINAPI RegNotifyChangeKeyValue(HKEY key, BOOL subtree, DWORD 
 WINBASEAPI LSTATUS WINAPI RegGetKeySecurity(HKEY key, DWORD si, PVOID sd, LPDWORD n)
 {
     (void)key; (void)si;
-    if (!sd || *n < 20) { *n = 20; return ERROR_INSUFFICIENT_BUFFER; }
+    if (!sd || *n < 20) { *n = 20; OutputDebugStringA("lasterror 122: RegGetKeySecurity\n"); return ERROR_INSUFFICIENT_BUFFER; }
     memset(sd, 0, 20);
     ((BYTE *)sd)[0] = 1;                                    /* self-relative, no owner, no DACL */
     ((BYTE *)sd)[3] = 0x80;

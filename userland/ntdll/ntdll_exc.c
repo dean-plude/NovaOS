@@ -923,8 +923,49 @@ __declspec(dllexport) EXCEPTION_DISPOSITION __GSHandlerCheck(
  * ----------------------------------------------------------------------- */
 /* The kernel entered here with RCX = CONTEXT*, RDX = EXCEPTION_RECORD*
  * (already on the user stack, below the interrupted frame). */
+/* An access violation at an address that isn't near NULL: the debug
+ * output says where (module+offset), what was read or written and where,
+ * before any handler sees it.  A runtime that turns it into its own
+ * exception (.NET's AccessViolationException) reports only its own frames
+ * when that ends the process.  Null-pointer faults, which runtimes use as
+ * null checks, and faults past the first few are left out. */
+static LONG g_av_noted;
+static void note_access_violation(const EXCEPTION_RECORD *rec)
+{
+    if (rec->ExceptionCode != 0xC0000005u || rec->NumberParameters < 2 || rec->ExceptionInformation[1] < 0x10000)
+        return;
+    if (__atomic_add_fetch(&g_av_noted, 1, __ATOMIC_RELAXED) > 4) return;
+    ULONG_PTR pc = (ULONG_PTR)rec->ExceptionAddress, base = 0;
+    const char *name = "?";
+    NOVA_LDR_INFO *info = NOVA_LDR_INFO_ADDRESS;
+    ULONG count = info->Count < 1024 ? info->Count : 1024;
+    for (ULONG i = 0; i < count; i++)
+        if (pc >= info->Modules[i].Base && pc - info->Modules[i].Base < info->Modules[i].Size) {
+            base = (ULONG_PTR)info->Modules[i].Base;
+            name = info->Modules[i].Name;
+            break;
+        }
+    char msg[200] = "access violation at ";
+    SIZE_T m = 20;
+    for (SIZE_T k = 0; name[k] && k < 63 && m < 100; k++) msg[m++] = name[k];
+    msg[m++] = '+';
+    const char *what = rec->ExceptionInformation[0] == 8 ? " executing " : rec->ExceptionInformation[0] ? " writing " : " reading ";
+    ULONG_PTR v[2] = { pc - base, rec->ExceptionInformation[1] };
+    for (int i = 0; i < 2; i++) {
+        msg[m++] = '0'; msg[m++] = 'x';
+        int started = 0;
+        for (int d = 2 * (int)sizeof(void *) - 1; d >= 0; d--) {
+            int x = (int)((v[i] >> (4 * d)) & 0xF);
+            if (x || started || !d) { msg[m++] = "0123456789abcdef"[x]; started = 1; }
+        }
+        for (const char *q = i ? "\n" : what; *q; q++) msg[m++] = *q;
+    }
+    NtNovaDebugPrint(msg, (ULONG)m);
+}
+
 void nova_dispatch_from_kernel(PCONTEXT ctx, PEXCEPTION_RECORD rec)
 {
+    note_access_violation(rec);
     if (RtlDispatchException(rec, ctx)) {
         NtContinue(ctx, FALSE);                      /* handled or fixed up: resume */
     } else {

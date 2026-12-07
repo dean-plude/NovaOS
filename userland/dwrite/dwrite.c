@@ -1416,12 +1416,56 @@ static HRESULT STDMETHODCALLTYPE fa_text_analyzer(Factory *f, void **out)
     (void)f;
     return text_analyzer_create(out);
 }
+/* IDWriteNumberSubstitution: no methods past IUnknown; it carries its
+ * method, locale and whether user overrides are ignored to whoever is
+ * handed it (a text analysis source, then GetGlyphs).  NovaOS shapes digits
+ * as they are (DWRITE_NUMBER_SUBSTITUTION_METHOD_NONE's result), so only
+ * the object is needed: WPF makes one for every paragraph it lays out. */
+DEFINE_GUID(IID_IDWriteNumberSubstitution_, 0x14885cc9, 0xbab0, 0x4f90, 0xb6,0xed, 0x5c,0x36,0x6a,0x2c,0xd0,0x3d);
+typedef struct {
+    const void *const *vtbl;
+    LONG ref;
+    UINT32 method;
+    BOOL ignore_overrides;
+    WCHAR locale[85];                           /* LOCALE_NAME_MAX_LENGTH */
+} NumberSubst;
+static HRESULT STDMETHODCALLTYPE ns_qi(NumberSubst *n, REFIID riid, void **out)
+{
+    if (!out) return E_POINTER;
+    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IDWriteNumberSubstitution_)) {
+        *out = n;
+        InterlockedIncrement(&n->ref);
+        return S_OK;
+    }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE ns_addref(NumberSubst *n) { return (ULONG)InterlockedIncrement(&n->ref); }
+static ULONG STDMETHODCALLTYPE ns_release(NumberSubst *n)
+{
+    LONG ref = InterlockedDecrement(&n->ref);
+    if (!ref) dw_free(n);
+    return (ULONG)ref;
+}
+static const void *const number_subst_vtbl[] = { (void *)ns_qi, (void *)ns_addref, (void *)ns_release };
+
 static HRESULT STDMETHODCALLTYPE fa_number_subst(Factory *f, UINT32 method, const WCHAR *locale, BOOL ignore, void **out)
 {
-    (void)f; (void)method; (void)locale; (void)ignore;
-    dw_log("unimplemented IDWriteFactory::CreateNumberSubstitution");
+    (void)f;
+    if (!out) return E_INVALIDARG;
     *out = NULL;
-    return E_NOTIMPL;
+    /* DWRITE_NUMBER_SUBSTITUTION_METHOD_FROM_CULTURE (0) to _TRADITIONAL (4);
+     * every method but NONE (1) names a locale */
+    if (method > 4 || (method != 1 && (!locale || !*locale))) return E_INVALIDARG;
+    NumberSubst *n = dw_zalloc(sizeof(NumberSubst));
+    if (!n) return E_OUTOFMEMORY;
+    n->vtbl = number_subst_vtbl;
+    n->ref = 1;
+    n->method = method;
+    n->ignore_overrides = ignore;
+    for (int i = 0; locale && locale[i] && i < 84; i++) n->locale[i] = locale[i];
+    *out = n;
+    return S_OK;
 }
 static HRESULT STDMETHODCALLTYPE fa_glyph_run_analysis(Factory *f, const DW_GLYPH_RUN *run, float ppd, const DW_MATRIX *m,
                                                        UINT32 mode, UINT32 measuring, float ox, float oy, void **out)

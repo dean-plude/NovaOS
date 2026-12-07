@@ -19461,6 +19461,15 @@ characters over several lines, where before it stopped after one line.
 RaiseFailFastException also names the module and offset of the address
 that failed, next to the raw address.
 
+HandBrake's first runs stopped in WPF's text layout with an access
+violation. DirectWrite's CreateNumberSubstitution, which WPF calls for
+every paragraph, now gives a number substitution object instead of
+failing (NovaOS still shapes digits as they are). An access violation at
+an address that isn't near NULL now also goes on the debug output, with
+the module and offset where it happened, before any handler runs, so a
+runtime that turns it into its own exception no longer hides where it
+was.
+
 ## .reg files: reg export as Windows writes them, reg import, findstr on UTF-16
 
 `reg export` wrote its .reg file in the system code page with LF line

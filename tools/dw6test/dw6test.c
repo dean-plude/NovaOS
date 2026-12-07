@@ -340,6 +340,23 @@ int main(void)
     if (layout) IDWriteTextLayout_Release(layout);
     if (fmt) IDWriteTextFormat3_Release(fmt);
 
+    /* ---- IDWriteNumberSubstitution (WPF makes one for every paragraph) ---- */
+    {
+        IDWriteNumberSubstitution *ns = NULL, *bad = NULL;
+        IUnknown *unk = NULL;
+        CHECK("CreateNumberSubstitution(contextual, en-us)",
+              SUCCEEDED(IDWriteFactory6_CreateNumberSubstitution(f6, DWRITE_NUMBER_SUBSTITUTION_METHOD_CONTEXTUAL,
+                                                                  L"en-us", FALSE, &ns)) && ns);
+        CHECK("the number substitution is an IUnknown",
+              ns && SUCCEEDED(IDWriteNumberSubstitution_QueryInterface(ns, &IID_IUnknown, (void **)&unk)) &&
+              unk == (IUnknown *)ns && IUnknown_Release(unk) == 1);
+        CHECK("CreateNumberSubstitution without a locale is refused",
+              IDWriteFactory6_CreateNumberSubstitution(f6, DWRITE_NUMBER_SUBSTITUTION_METHOD_FROM_CULTURE, NULL, FALSE,
+                                                       &bad) == E_INVALIDARG && !bad);
+        CHECK("the number substitution's last Release",
+              ns && IDWriteNumberSubstitution_Release(ns) == 0);
+    }
+
     /* ---- IDWriteTextAnalyzer1/2 ---- */
     IDWriteTextAnalyzer *an = NULL;
     IDWriteTextAnalyzer2 *an2 = NULL;

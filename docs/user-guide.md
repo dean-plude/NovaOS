@@ -232,7 +232,7 @@ NovaOS in last night's tests, then shelves of games and everyday apps
 that work.  The sidebar has a search box (just start typing; Esc clears
 it), the categories (Games, Photo and design, Music and video, Office,
 Internet, Developer tools, Utilities), **My apps** (what is installed),
-**Updates** (NovaOS itself), **Experimental** and **Runtimes**.  A click
+**Updates** (NovaOS itself) and **Experimental**.  A click
 on a program opens its page: its rating, when it was last tested, what
 it is and how it does on NovaOS; **Back**, Esc or Backspace returns.
 For each program, **Get** downloads it to `C:\Downloads`, **Install** installs it (by
@@ -248,6 +248,13 @@ name; each failed try is also in the serial log (`[STORE] ...`).
 Downloads can be up to 1 GB, held in memory until they are saved.
 While a download runs, a bar at the foot of the window shows the program,
 how far it is and **Cancel**.
+A program that needs other things to run (Mesa 3D and DXVK for a
+Direct3D game, the .NET runtime for a .NET program, 7-Zip to unpack an
+archive) says so on its page ("Get also installs"): **Get** and
+**Install** fetch and install whatever of that is missing first, one
+after another, and the bar says which one is on its way and how many are
+left.  **Cancel** stops the whole queue; what was already installed
+stays.
 A badge next to a program's name is its rating from
 [compatibility.md](compatibility.md) (**Platinum**, **Gold**, **Silver**;
 **Verified** when it has none yet): the nightly tests installed that
@@ -256,15 +263,16 @@ it did not.  Programs rated **Bronze** or **Borked** start on NovaOS but
 a big part of them does not work yet: they are on the **Experimental**
 page only, away from the shelves and the categories.
 
-Some programs need a runtime from the App Store's **Runtimes** category
-first; the program's note in the App Store says which:
+Runtimes have no page of their own any more; search for one by name to
+install it by hand.  What the App Store installs for a program, by what
+it draws with:
 
-| Program uses | Install first |
+| Program uses | Installed with it |
 |---|---|
 | OpenGL | Nothing: Mesa's OpenGL (llvmpipe, on the CPU) is built in |
 | Direct3D 8 to 11 | **Mesa 3D** (for its Vulkan) and **DXVK** |
 | Direct3D 12 | **Mesa 3D**, **DXVK** and **VKD3D-Proton** |
-| A program packed as a `.zip` or `.7z` | **7-Zip** (Utilities), which the App Store uses to unpack it |
+| A program packed as a `.zip` or `.7z` | **7-Zip**, which the App Store uses to unpack it |
 
 A graphical program started from Start, the App Store, File Explorer or a
 shortcut opens in its own window.  Only a console (command-line) program
@@ -338,6 +346,9 @@ silently with the switches the manifest gives (or winget's usual ones for
 Inno Setup, NSIS, WiX Burn and Windows Installer); a portable program is
 copied to `C:\Programs\<command>\<command>.exe`, so typing its command
 runs it; `.zip` packages need **7-Zip** (`winget install 7zip.7zip`).
+From the **novaos** source, winget installs what a program requires (and
+7-Zip for an archive) first and lists it under "This package requires
+the following dependencies"; `--skip-dependencies` leaves them out.
 MSIX and Microsoft Store packages are not installed by winget (see
 [App packages](#app-packages)).  `winget list` shows what
 winget and the App Store installed and every program with an entry in

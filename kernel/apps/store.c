@@ -12,7 +12,7 @@
  * exists under C:\Programs.
  *
  * The window: a sidebar (a search box, Home, the categories, My apps,
- * Updates, Experimental, Runtimes) and one scrolling page beside it.  Home
+ * Updates, Experimental) and one scrolling page beside it.  Home
  * is a shop front: a featured game, then shelves of games and everyday
  * apps that work, by the nightly app tests' ratings (the badges).  A
  * category, a search and My apps are lists of rows; a click on a row or a
@@ -21,6 +21,10 @@
  * page scrolls with the built-in apps' scroll bar (UiScroll, as File
  * Explorer's).  The Updates page updates NovaOS itself from its update
  * channel (fs/update.c): check, download and stage, then restart.
+ *
+ * Runtimes (Mesa 3D, DXVK, .NET...) have no page of their own: a program's
+ * "requires" names them, and Get or Install first fetches and installs
+ * what is missing, one after another (the queue), then does its own part.
  */
 
 #include "apps.h"
@@ -41,15 +45,15 @@
 
 /* The sidebar's pages, in its order */
 enum { PG_HOME, PG_GAMES, PG_GRAPHICS, PG_MEDIA, PG_OFFICE, PG_INTERNET, PG_DEVELOPER, PG_UTILITIES,
-       PG_MYAPPS, PG_UPDATES, PG_EXPERIMENTAL, PG_RUNTIMES, PG_COUNT };
+       PG_MYAPPS, PG_UPDATES, PG_EXPERIMENTAL, PG_COUNT };
 
 static const char *g_page_name[PG_COUNT] = {
     "Home", "Games", "Photo and design", "Music and video", "Office", "Internet", "Developer tools", "Utilities",
-    "My apps", "Updates", "Experimental", "Runtimes",
+    "My apps", "Updates", "Experimental",
 };
 /* A category page's catalog category (StoreApp.category), else 0 */
 static const int g_page_cat[PG_COUNT] = {
-    0, SC_GAMES, SC_GRAPHICS, SC_MEDIA, SC_OFFICE, SC_INTERNET, SC_DEVELOPER, SC_UTILITIES, 0, 0, 0, SC_RUNTIMES,
+    0, SC_GAMES, SC_GRAPHICS, SC_MEDIA, SC_OFFICE, SC_INTERNET, SC_DEVELOPER, SC_UTILITIES, 0, 0, 0,
 };
 static const char *g_cat_label[] = { "", "Utilities", "Internet", "Music and video", "Photo and design", "Office",
                                      "Developer tools", "Runtime", "Games" };
@@ -101,6 +105,12 @@ typedef struct {
     bool    tar_layer;             /* 7-Zip is taking the .gz layer off */
     /* installers the Store started, until they end (setup_tick) */
     UmProcess *setup[STORE_MAX_APPS];
+    /* the queue: what a program needs, installed one by one before the
+     * program itself is fetched (or installed, after Install) */
+    int     q[STORE_QUEUE_MAX];    /* catalog indices, the program last */
+    int     qn, qpos;              /* 0: no queue */
+    bool    q_install;             /* the program's own step is Install, not Get */
+    bool    q_wait;                /* q[qpos] is being installed */
     /* the Updates page */
     UpdateStatus upd;              /* as last painted */
     NetOp  *catalog_op;
@@ -181,7 +191,7 @@ static void catalog_resolve(Store *s)
 static void catalog_refresh(Store *s)
 {
     if (s->catalog_op) return;
-    if (s->dl >= 0 || s->unpack || setup_running(s)) { catalog_end(s, "Finish the app operation first"); return; }
+    if (s->dl >= 0 || s->unpack || s->qn || setup_running(s)) { catalog_end(s, "Finish the app operation first"); return; }
     if (!NetAvailable()) { catalog_end(s, "Offline; keeping catalog"); return; }
     char url[512]; strcpy(url, STORE_CHANNEL);
     RamNode *f = RamfsResolve(NULL, STORE_CHANNEL_PATH);
@@ -482,6 +492,7 @@ static void dl_done(Store *s)
 static bool unpack_tick(Store *s);
 static bool setup_tick(Store *s);
 static bool upd_changed(const Store *s);
+static bool queue_tick(Store *s);
 
 /* The download in flight and 7-Zip's unpacking: true if a row changed */
 static bool dl_tick(Store *s)
@@ -540,6 +551,7 @@ static bool store_tick(WND *w)
     bool upd = s->page == PG_UPDATES && s->detail < 0 && !s->query[0] && upd_changed(s);
     bool catalog = catalog_tick(s);
     bool download = dl_tick(s);
+    if (queue_tick(s)) download = true;
     return catalog || download || moved || upd;
 }
 
@@ -787,6 +799,128 @@ static void run_file(Store *s, int i, RamNode *f)
     spawn(s, i, f, f->name, f->parent);
 }
 
+/* -----------------------------------------------------------------------
+ * The queue: what a program requires, first
+ * ----------------------------------------------------------------------- */
+static bool req_installed(const StoreApp *a) { return installed_exe(a) != NULL; }
+
+/* 7-Zip's catalog entry when 7-Zip is missing (the Store unpacks archives
+ * with it), else -1 */
+static int sevenzip_needed(void)
+{
+    if (RamfsResolve(NULL, "\\Programs\\7-Zip\\7z.exe")) return -1;
+    for (int i = 0; i < N_APPS; i++)
+        if (sc_equal(g_catalog[i].name, "7-Zip")) return i;
+    return -1;
+}
+
+static int q_app(const Store *s) { return s->qn ? s->q[s->qn - 1] : -1; }
+
+/* The program's status line: which of what it needs is on its way */
+static void queue_msg(Store *s)
+{
+    char m[72];
+    ksnprintf(m, sizeof(m), "Getting %s first (%d of %d)...", g_catalog[s->q[s->qpos]].name, s->qpos + 1, s->qn - 1);
+    set_msg(s, q_app(s), m);
+}
+
+static void queue_clear(Store *s) { s->qn = s->qpos = 0; s->q_wait = false; }
+
+/* A step failed: the program's line says which, and the queue stops */
+static void queue_fail(Store *s, int k)
+{
+    int app = q_app(s);
+    char m[72];
+    ksnprintf(m, sizeof(m), "Could not get %s, which it needs", g_catalog[k].name);
+    queue_clear(s);
+    failed_msg(s, app, m);
+}
+
+static void run_file(Store *s, int i, RamNode *f);
+static void dl_start(Store *s, int i);
+
+/* Start the queue's next step: fetch or install the next thing the program
+ * needs, or once they are all there, the program's own step */
+static void queue_step(Store *s)
+{
+    while (s->qpos < s->qn - 1) {
+        int k = s->q[s->qpos];
+        if (installed_exe(&g_catalog[k])) { s->qpos++; continue; }
+        queue_msg(s);
+        RamNode *f = downloaded_file(&g_catalog[k]);
+        if (f) {
+            run_file(s, k, f);
+            if (s->unpack_i == k || s->setup[k]) { s->q_wait = true; return; }
+            if (installed_exe(&g_catalog[k])) { s->qpos++; continue; }
+            queue_fail(s, k);
+            return;
+        }
+        dl_start(s, k);
+        if (s->dl != k) queue_fail(s, k);
+        return;
+    }
+    int app = q_app(s);
+    bool install = s->q_install;
+    queue_clear(s);
+    set_msg(s, app, "");
+    if (install) run_file(s, app, downloaded_file(&g_catalog[app]));
+    else dl_start(s, app);
+}
+
+/* Each tick: has the step in hand ended? */
+static bool queue_tick(Store *s)
+{
+    if (!s->qn) return false;
+    int k = s->q[s->qpos];
+    if (s->q_wait) {                                    /* being installed */
+        if (s->unpack_i == k || s->setup[k]) return false;
+        s->q_wait = false;
+        if (!installed_exe(&g_catalog[k])) { queue_fail(s, k); return true; }
+        s->qpos++;
+    } else {                                            /* being fetched */
+        if (s->dl == k) return false;
+        if (!downloaded_file(&g_catalog[k]) || s->bad[k]) { queue_fail(s, k); return true; }
+    }
+    queue_step(s);
+    return true;
+}
+
+/* Get or Install on program @i: what it needs first, when anything is
+ * missing; true if a queue took it */
+static bool queue_start(Store *s, int i, bool install)
+{
+    int need[STORE_QUEUE_MAX];
+    int n = store_requirements(g_store_catalog, i, req_installed, sevenzip_needed(), need, STORE_QUEUE_MAX - 1);
+    if (!n) return false;
+    if (s->dl >= 0 || s->unpack || s->qn) { set_msg(s, i, "Another download is in progress"); return true; }
+    if (!NetAvailable()) {
+        for (int k = 0; k < n; k++)
+            if (!downloaded_file(&g_catalog[need[k]])) { set_msg(s, i, "Failed: no network connection"); return true; }
+    }
+    memcpy(s->q, need, sizeof(int) * (size_t)n);
+    s->q[n] = i;
+    s->qn = n + 1;
+    s->qpos = 0;
+    s->q_install = install;
+    s->q_wait = false;
+    kprintf("[STORE] %s: needs %d more first\n", g_catalog[i].name, n);
+    queue_step(s);
+    return true;
+}
+
+/* Cancel the queue (and the download it has in flight) */
+static void queue_cancel(Store *s)
+{
+    int app = q_app(s), k = s->q[s->qpos];
+    if (s->dl == k) {
+        if (s->op) NetRelease(s->op);
+        s->op = NULL; s->phase = DL_NONE; s->dl = -1;
+        set_msg(s, k, "");
+    }
+    queue_clear(s);
+    set_msg(s, app, "");
+}
+
 /* The row's button: what it says and what it does */
 typedef enum { BTN_GET, BTN_CANCEL, BTN_INSTALL, BTN_RUN, BTN_OPEN, BTN_NONE } BtnKind;
 
@@ -796,7 +930,7 @@ static BtnKind row_button(const Store *s, int i)
 {
     const StoreApp *a = &g_catalog[i];
     if (s->unpack_i == i || s->setup[i]) return BTN_NONE;
-    if (s->dl == i) return BTN_CANCEL;
+    if (s->dl == i || q_app(s) == i) return BTN_CANCEL;
     if (installed_exe(a)) return is_runtime(a) ? BTN_NONE : BTN_OPEN;
     if (downloaded_file(a)) return a->kind == KIND_PORTABLE ? BTN_RUN : BTN_INSTALL;
     return BTN_GET;
@@ -815,9 +949,9 @@ static void press(Store *s, int i)
     if (s->catalog_op) { set_msg(s, i, "Wait for catalog refresh"); return; }
     const StoreApp *a = &g_catalog[i];
     switch (row_button(s, i)) {
-    case BTN_GET:     dl_start(s, i); break;
-    case BTN_CANCEL:  dl_cancel(s); break;
-    case BTN_INSTALL: run_file(s, i, downloaded_file(a)); break;
+    case BTN_GET:     if (!queue_start(s, i, false)) dl_start(s, i); break;
+    case BTN_CANCEL:  if (s->qn) queue_cancel(s); else dl_cancel(s); break;
+    case BTN_INSTALL: if (!queue_start(s, i, true)) run_file(s, i, downloaded_file(a)); break;
     case BTN_RUN: {
         RamNode *f = downloaded_file(a);
         UINT16 m = f ? pe_machine(f) : 0;
@@ -888,7 +1022,6 @@ static bool on_page(const Store *s, const StoreApp *a)
     switch (s->page) {
     case PG_MYAPPS:       return app_installed(a);
     case PG_EXPERIMENTAL: return app_experimental(a);
-    case PG_RUNTIMES:     return a->category == SC_RUNTIMES;
     case PG_HOME: case PG_UPDATES: return false;
     default:              return a->category == g_page_cat[s->page] && !app_experimental(a);
     }
@@ -1428,6 +1561,13 @@ static int page_detail(Ui *u, GdiRect lr, int y0)
         fx += detail_fact(u, fx, y, "Last nightly test", b->result == BADGE_PASSED ? "Passed" : "Failed");
         fx += detail_fact(u, fx, y, "Tested", g_store_badges->date);
     }
+    if (a->nreq) {
+        int n = 0;
+        line[0] = 0;
+        for (int q = 0; q < a->nreq && n < (int)sizeof(line) - 1; q++)
+            n += ksnprintf(line + n, sizeof(line) - (size_t)n, "%s%s", q ? ", " : "", g_catalog[a->req[q]].name);
+        fx += detail_fact(u, fx, y, "Get also installs", line);
+    }
     fx += detail_fact(u, fx, y, "On this PC", installed_exe(a) ? "Installed" : downloaded_file(a) ? "Downloaded" : "Not installed");
     y += 44 + 14;
     if (u->paint) GdiFillRect(RECT(x, y, w, 1), UI_LINE);
@@ -1588,27 +1728,32 @@ static void header(Ui *u, GdiRect c)
 }
 
 /* What the Store is fetching or installing, over the foot of the page: the
- * app, how far it is, and Cancel while it can be */
+ * app, how far it is, and Cancel while it can be.  During a queue the bar
+ * is the program's: which of what it needs is on its way, and how many
+ * more are to come */
 static void download_bar(Ui *u, GdiRect c)
 {
     Store *s = u->s;
     int i = s->dl >= 0 ? s->dl : s->unpack_i;
+    if (s->qn) i = s->q[s->qpos];
     if (i < 0) return;
+    int shown = s->qn ? q_app(s) : i;                  /* the name and tile */
+    bool cancel = s->dl >= 0 || s->qn;
     const StoreApp *a = &g_catalog[i];
     GdiRect r = RECT(c.x + SIDE_W + 16, c.y + c.h - DLBAR_H - 12, c.w - SIDE_W - UI_SB_W - 32, DLBAR_H);
     u->clip = c;
     ui_unclip(u);
     ui_hit(u, r, HIT_NONE, 0);                         /* (nothing under it takes the click) */
     GdiRect br = RECT(r.x + r.w - 84, r.y + 7, 76, BTN_H);
-    if (s->dl >= 0) ui_hit(u, br, HIT_BTN, i);
+    if (cancel) ui_hit(u, br, HIT_BTN, shown);
     if (!u->paint) return;
     GdiDropShadow(r, 8, 12, 90);
     GdiRoundRect(r, 8, GDI_C(0x26, 0x2B, 0x31), GDI_C(0x4A, 0x52, 0x5C));
-    app_tile(a, r.x + 8, r.y + 8, 28);
+    app_tile(&g_catalog[shown], r.x + 8, r.y + 8, 28);
     int tx = r.x + 46;
-    GdiTextBold(tx, r.y + 14, a->name, UI_TEXT);
-    tx += GdiTextBoldW(a->name) + 12;
-    int end = s->dl >= 0 ? br.x - 12 : r.x + r.w - 12;
+    GdiTextBold(tx, r.y + 14, g_catalog[shown].name, UI_TEXT);
+    tx += GdiTextBoldW(g_catalog[shown].name) + 12;
+    int end = cancel ? br.x - 12 : r.x + r.w - 12;
     /* the bar: the bytes so far of the catalog's size, which is rounded */
     if (s->dl >= 0 && s->phase == DL_FETCH && s->op && a->size_mb) {
         int bw = 140, got = (int)(s->op->len >> 10), all = (int)a->size_mb << 10;
@@ -1619,10 +1764,17 @@ static void download_bar(Ui *u, GdiRect c)
         end = bar.x - 14;
     }
     ui_clip(u, RECT(tx, r.y, end - tx, r.h));
-    GdiTextT(tx, r.y + 14, s->msg[i][0] ? s->msg[i] : s->dl >= 0 ? "Starting..." : "Unpacking", UI_TEXT2);
+    const char *what = s->msg[i][0] ? s->msg[i] : s->dl >= 0 ? "Starting..." : s->setup[i] ? "Installing" : "Unpacking";
+    if (s->qn) {
+        char line[200];
+        int more = s->qn - 2 - s->qpos;                 /* (after this one, before the program) */
+        if (more > 0) ksnprintf(line, sizeof(line), "%s, which it needs: %s; %d more queued", a->name, what, more);
+        else ksnprintf(line, sizeof(line), "%s, which it needs: %s", a->name, what);
+        GdiTextT(tx, r.y + 14, line, UI_TEXT2);
+    } else GdiTextT(tx, r.y + 14, what, UI_TEXT2);
     ui_unclip(u);
-    if (s->dl >= 0) {
-        if (ui_down(u, HIT_BTN, i)) br.y += 1;
+    if (cancel) {
+        if (ui_down(u, HIT_BTN, shown)) br.y += 1;
         UiButton(br, "Cancel", false);
     }
 }
@@ -1650,7 +1802,7 @@ static void set_bar(Store *s, GdiRect c)
     s->bar.vert = true;
     s->bar.line = ROW_H;
     int h = store_layout(s, c, false, -1, -1, NULL);
-    if (s->dl >= 0 || s->unpack_i >= 0) h += DLBAR_H + 16;      /* (the last row clears the bar) */
+    if (s->dl >= 0 || s->unpack_i >= 0 || s->qn) h += DLBAR_H + 16;      /* (the last row clears the bar) */
     UiScrollSet(&s->bar, h, c.h - head_h(s));
 }
 

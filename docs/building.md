@@ -496,7 +496,7 @@ virtio-gpu whose Vulkan and OpenGL run on the host's GPU.  Ubuntu 24.04's
 QEMU (8.2) has no Venus; `tools/ci/build-qemu-venus.sh PREFIX` builds
 QEMU 10.2 and virglrenderer with it, as CI does.
 
-Then install **Venus** from the App Store (Runtimes).  Vulkan programs,
+Then install **Venus** from the App Store (search for it).  Vulkan programs,
 Direct3D programs through DXVK, and OpenGL programs run on the host's GPU;
 without such a GPU they use lavapipe and llvmpipe on the CPU.  NovaOS's
 `opengl32.dll` picks Mesa's virgl (`opengl32_virgl.dll`, from Venus) on

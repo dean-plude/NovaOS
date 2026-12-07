@@ -36,7 +36,15 @@ typedef struct {
                                 * manifests (*_icd.*.json) among them are registered */
     const char *id;            /* winget's package identifier (winget.exe), or NULL */
     const char *version;       /* the version the download installs, or NULL */
+    /* "requires": other catalog entries (by name) the program needs, which
+     * Get (and winget) install first; each must name its installed file
+     * (exe), so that it is known to be there */
+    int         nreq;
+    const char *req_name[4];
+    int         req[4];        /* their catalog indices */
 } StoreApp;
+#define STORE_MAX_REQUIRES 4
+#define STORE_QUEUE_MAX 16     /* a program and what it needs, all the way down */
 
 #define STORE_MAX_APPS 256
 #define STORE_JSON_MAX (512u * 1024u)
@@ -265,14 +273,27 @@ static bool sc_app(StoreJson *j, StoreApp *a)
 {
     static const char *keys[] = { "name", "publisher", "summary", "category", "url", "file", "dest", "exe",
                                  "kind", "size_mb", "note", "label", "color", "system", "id", "version",
-                                 "store_category" };
+                                 "store_category", "requires" };
     const char *values[17] = {0}; unsigned seen = 0;
+    a->nreq = 0;
     if (!sj_take(j, '{')) return false;
     do {
         char *key = sj_string(j); if (!key || !sj_take(j, ':')) return false;
-        int k = 0; while (k < 17 && strcmp(key, keys[k])) k++;
-        if (k == 17) { if (!sj_skip(j, 0)) return false; }
-        else {
+        int k = 0; while (k < 18 && strcmp(key, keys[k])) k++;
+        if (k == 18) {
+            if (!sj_skip(j, 0)) return false;
+        } else if (k == 17) {                          /* "requires": [ "name", ... ] */
+            if ((seen & (1u << k)) || !sj_take(j, '[')) return false;
+            seen |= 1u << k;
+            if (!sj_take(j, ']')) do {
+                char *r = a->nreq < STORE_MAX_REQUIRES ? sj_string(j) : NULL;
+                if (!sc_text(r, 80)) return false;
+                for (int q = 0; q < a->nreq; q++) if (sc_equal(a->req_name[q], r)) return false;
+                a->req_name[a->nreq++] = r;
+                if (sj_take(j, ']')) break;
+                if (!sj_take(j, ',')) return false;
+            } while (true);
+        } else {
             if (seen & (1u << k)) return false;
             seen |= 1u << k;
             if (k == 9) { if (!sj_uint(j, &a->size_mb) || a->size_mb > 4096) return false; }
@@ -318,6 +339,33 @@ static bool sc_app(StoreJson *j, StoreApp *a)
     a->color = GDI_C((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
     return true;
 }
+/* Each "requires" names another entry that has an installed file (exe),
+ * and no program needs itself, however far down */
+static bool sc_cycle(const StoreCatalog *c, int i, int *state)
+{
+    if (state[i] == 1) return true;
+    if (state[i] == 2) return false;
+    state[i] = 1;
+    for (int q = 0; q < c->apps[i].nreq; q++) if (sc_cycle(c, c->apps[i].req[q], state)) return true;
+    state[i] = 2;
+    return false;
+}
+static bool sc_requires(StoreCatalog *c)
+{
+    for (int i = 0; i < c->count; i++) {
+        StoreApp *a = &c->apps[i];
+        for (int q = 0; q < a->nreq; q++) {
+            int r = 0;
+            while (r < c->count && !sc_equal(c->apps[r].name, a->req_name[q])) r++;
+            if (r == c->count || r == i || !c->apps[r].exe) return false;
+            a->req[q] = r;
+        }
+    }
+    static int state[STORE_MAX_APPS];
+    memset(state, 0, sizeof(state));
+    for (int i = 0; i < c->count; i++) if (sc_cycle(c, i, state)) return false;
+    return true;
+}
 static StoreCatalog *store_catalog_parse(const char *data, UINT32 len)
 {
     if (!data || !len || len > STORE_JSON_MAX || memchr(data, 0, len)) return NULL;
@@ -349,10 +397,39 @@ static StoreCatalog *store_catalog_parse(const char *data, UINT32 len)
         if (!sj_take(&j, ',')) goto bad;
     } while (true);
     sj_space(&j);
-    if (seen != 3 || j.p != j.end) goto bad;
+    if (seen != 3 || j.p != j.end || !sc_requires(c)) goto bad;
     return c;
 bad:
     kfree(c); return NULL;
+}
+
+/* The programs to install before catalog entry @i, each after what it needs
+ * in turn, leaving out those @installed finds; with @sevenzip >= 0 (7-Zip's
+ * entry, when it is missing) 7-Zip comes first if any of them, or @i, is an
+ * archive.  Returns how many went into @out */
+static int sc_visit(const StoreCatalog *c, int i, bool (*installed)(const StoreApp *), int *out, int n, int cap, int depth)
+{
+    for (int q = 0; q < c->apps[i].nreq && depth < STORE_QUEUE_MAX; q++) {
+        int r = c->apps[i].req[q], seen = 0;
+        for (int k = 0; k < n; k++) if (out[k] == r) seen = 1;
+        if (seen || installed(&c->apps[r])) continue;
+        n = sc_visit(c, r, installed, out, n, cap, depth + 1);
+        if (n < cap) out[n++] = r;
+    }
+    return n;
+}
+static int store_requirements(const StoreCatalog *c, int i, bool (*installed)(const StoreApp *), int sevenzip,
+                              int *out, int cap)
+{
+    int n = sc_visit(c, i, installed, out, 0, cap, 0);
+    bool archive = c->apps[i].kind == KIND_ARCHIVE;
+    for (int k = 0; k < n; k++) if (out[k] == sevenzip) sevenzip = -1;
+    for (int k = 0; k < n; k++) if (c->apps[out[k]].kind == KIND_ARCHIVE) archive = true;
+    if (sevenzip >= 0 && sevenzip != i && archive && n < cap) {
+        for (int k = n; k > 0; k--) out[k] = out[k - 1];
+        out[0] = sevenzip; n++;
+    }
+    return n;
 }
 
 /* -----------------------------------------------------------------------

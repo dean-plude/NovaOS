@@ -19443,6 +19443,49 @@ When `store install` times out in an OS test, the test now asks the
 kernel for a dump of every thread first, so the report shows where the
 installer was waiting.
 
+## A new App Store window
+
+The App Store was one long list of rows.  It is now a shop front
+(`kernel/apps/store.c`), after the redesign proposal of Dec 6:
+
+- **Home** leads with a game that ran on NovaOS in last night's tests,
+  then shelves: "Games that play well" (ordered by rating), "Everyday
+  apps" and "Developer tools", each with "See all".  A shelf holds
+  programs that are not runtimes, are not rated Bronze or Borked and did
+  not fail the last nightly run.
+- **Search**: anything typed goes to the search box in the sidebar and the
+  page lists what matches a program's name, publisher, summary or
+  category.  Esc clears it.
+- **Categories**: Games (split out of Media), Photo and design, Music and
+  video, Office, Internet, Developer tools, Utilities.  The catalog gains
+  an optional `store_category` (`"games"`), which older NovaOS releases
+  skip, so the one `catalog.json` still serves them.
+- **Experimental** holds the programs rated Bronze or Borked, which no
+  longer sit beside the Platinum ones; Home says how many there are.
+- **An app page**: a click on a row or a card opens the program's page
+  with its rating and what the rating means, the last nightly result and
+  its date, size, version, summary, NovaOS's compatibility note and the
+  `winget install` line.  Back, Esc or Backspace returns to where the
+  list was scrolled.
+- **A download bar** at the foot of the window shows what is being
+  fetched or unpacked, a progress bar and Cancel, on every page.
+- **My apps** lists what is installed; **Updates** is still NovaOS's own
+  update and **Runtimes** is still a page, until Get installs what a
+  program needs by itself.
+- The rating badge is the rating's name in its colour ("Platinum",
+  "Gold", "Silver"; "Verified" without a rating) instead of "Verified:
+  Silver".
+
+One pass lays the window out: it paints, or with a point it finds what
+is there, so what is drawn and what a click hits cannot drift apart.
+The scroll-bar self-test (`290-store-scroll.py`) now drives Home, and
+the catalog tests cover `store_category`.
+
+Not in this step, from the proposal: screenshots and real icons from the
+nightly tests, `requires` (Get installing runtimes first, a download
+queue), app updates and Remove, moving NovaOS's update to Settings, and
+building the catalog from the tests.
+
 ## The balance set boosts only threads that really starve
 
 A thread waiting on an event or another object looks again every 100 ms
@@ -19544,6 +19587,39 @@ order mark (a .reg file, Edge Update's log, PowerShell output) as text,
 as Windows' findstr does, instead of matching nothing in it, and it
 searches a file named with its folder (`findstr x C:\Temp\a.txt`), which
 it used to look for under an empty name and miss.
+
+## Get installs what a program needs
+
+App Store notes told people to install Mesa 3D, DXVK, VKD3D-Proton
+or a .NET runtime first, by hand, from a Runtimes page.  The catalog now
+says it instead, and the App Store and winget act on it:
+
+- A catalog entry may list `requires`: up to four other entries by name
+  (`["Mesa 3D", "DXVK"]`).  The parser (`kernel/apps/store_catalog.h`,
+  shared with `winget.exe`) checks that each one exists, has an installed
+  file to look for, and that nothing needs itself however far down; older
+  releases skip the key.  OpenTyrian, Blobby Volley 2 and OBS Studio
+  require Mesa 3D and DXVK, Godot and the seven Direct3D 12 "Craft" apps
+  add VKD3D-Proton, HandBrake and PowerShell 7 the .NET 8 runtimes; DXVK
+  requires Mesa 3D, VKD3D-Proton both, the .NET 8 desktop runtime .NET 8.
+- **Get** or **Install** on such a program first queues what is missing,
+  each after what it needs (and 7-Zip ahead when an archive is among them
+  and 7-Zip is not there).  The queue downloads and installs them one by
+  one, then does the program's own step.  The program's line says
+  "Getting DXVK first (2 of 3)..."; the download bar shows the program,
+  which of its needs is on its way and how many more are queued; Cancel
+  stops the queue.  If one step fails, the program's line says which
+  ("Could not get Mesa 3D, which it needs") and the queue stops.  An app
+  page lists them as "Get also installs".
+- `winget install` does the same from the **novaos** source, printing the
+  dependencies as Windows' winget does; `--skip-dependencies` leaves them
+  out.
+- **Runtimes** left the sidebar: search still finds every runtime, and
+  OpenJDK 21 and Node.js moved to Developer tools.
+
+The catalog's host tests (`tests/tools/test_store_catalog.py`) cover the
+new field, the install order and a queue started, refused a refresh and
+cancelled.
 
 <!-- END generated:history -->
 

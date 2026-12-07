@@ -273,7 +273,13 @@ Each CPU has its own run queue (a circular list of ready threads, highest
 current priority first) and its own list of timed sleepers, under the
 queue's spinlock. A CPU with nothing to run steals a ready thread from
 another CPU's queue; a thread that becomes ready wakes an idle CPU with
-`IPI_WAKE`. The scheduler itself never takes the big kernel lock.
+`IPI_WAKE`. The queues act as one, as Windows' shared ready queue does: a
+CPU about to switch takes a thread queued on another CPU first when it
+outranks the best one in its own queue (and, when the running thread is
+only giving way, is of its priority or above), so a lower-priority thread
+never runs while a higher one waits in another CPU's queue. Each queue
+keeps the priority of its first thread another CPU may take (`top`) for
+the others to look at without its lock. The scheduler itself never takes the big kernel lock.
 
 Thread states are `RUNNING`, `READY`, `WAITING`, `SUSPENDED` and `DEAD`. A
 context switch saves the callee-saved registers and RFLAGS

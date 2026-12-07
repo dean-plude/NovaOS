@@ -1323,7 +1323,7 @@ def store_verdict(nova, t, out):
     """Wait for the App Store's outcome line for @t; (why it failed or None, the log).
     It must say "Installed", or match @t.expect[0] when there is one ("Downloaded"
     for a program that runs from C:\\Downloads)"""
-    pat = re.compile(r'\[STORE\] ' + re.escape(t.store) + r': ([^\n]*)')
+    pat = re.compile(r'\[STORE\] ' + re.escape(t.store) + r': ([^\n]*)\n')   # (a whole line: the serial log can be read mid-line)
     end = time.time() + t.timeout
     while not pat.search(out) and time.time() < end and nova.q.poll() is None:
         time.sleep(1)

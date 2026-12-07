@@ -748,6 +748,22 @@
       "id": "Microsoft.VCRedist.2015+.x64"
     },
     {
+      "name": "WebView2 Runtime",
+      "publisher": "Microsoft",
+      "summary": "The Microsoft Edge engine programs show web pages with (sign-in windows and more)",
+      "category": "runtimes",
+      "url": "https://go.microsoft.com/fwlink/?linkid=2124701",
+      "file": "MicrosoftEdgeWebView2RuntimeInstallerX64.exe",
+      "dest": null,
+      "exe": "Microsoft\\EdgeWebView\\Application\\1*\\msedgewebview2.exe",
+      "kind": "setup",
+      "size_mb": 180,
+      "note": "64-bit offline installer (Microsoft Edge Update) into C:\\Programs\\Microsoft\\EdgeWebView; tested on NovaOS every night: a host loads a page and runs a script in it",
+      "label": "WV",
+      "color": "#0C59A4",
+      "id": "Microsoft.EdgeWebView2Runtime"
+    },
+    {
       "name": "OpenJDK 21",
       "publisher": "Microsoft Build of OpenJDK",
       "summary": "Java runtime and development kit",

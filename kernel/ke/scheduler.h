@@ -86,7 +86,8 @@ typedef struct Thread {
     uint8_t         priority;
     uint8_t         base_priority;
     uint8_t         boost_ticks;    /* ticks run while boosted since the last decay step */
-    bool            balance_boost;  /* raised for starving (sched_tick): back to base after a quantum */
+    bool            balance_boost;  /* raised for starving (sched_tick): back to base after a quantum, or once it waits */
+    bool            timed_ready;    /* queued by its wait's deadline and not run since (unblock) */
     bool            no_boost;       /* no wake-up boosts (SetThreadPriorityBoost) */
     bool            pinned;         /* stays on CPU 0 (never stolen or handed off): sched_create_pinned_thread */
     uint64_t        ready_tick;     /* when it was last queued (the balance-set boost) */

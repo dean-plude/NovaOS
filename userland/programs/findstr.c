@@ -164,7 +164,7 @@ static int search_path(const char *spec, int many)
     char dir[MAX_PATH];
     snprintf(dir, sizeof(dir), "%s", spec);
     char *slash = strrchr(dir, '\\');
-    const char *mask = slash ? slash + 1 : spec;
+    const char *mask = slash ? spec + (slash - dir) + 1 : spec;   /* in @spec: dir is cut below */
     if (slash) slash[1] = 0; else dir[0] = 0;
     char pat[MAX_PATH * 2];
     snprintf(pat, sizeof(pat), "%s%s", dir, mask);

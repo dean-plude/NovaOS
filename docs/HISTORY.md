@@ -19433,7 +19433,9 @@ subkeys, `"name"=-` deletes a value, `@` is the default value, and
 `dword:`, `hex:` and `hex(type):` data, continued over lines, are set as
 written. `findstr` now reads a file that starts with UTF-16LE's byte
 order mark (a .reg file, Edge Update's log, PowerShell output) as text,
-as Windows' findstr does, instead of matching nothing in it.
+as Windows' findstr does, instead of matching nothing in it, and it
+searches a file named with its folder (`findstr x C:\Temp\a.txt`), which
+it used to look for under an empty name and miss.
 
 <!-- END generated:history -->
 

@@ -42,3 +42,8 @@ number substitution: `AnalyzeNumberSubstitution` passed the source's NULL
 substitution on to the sink, and WPF's sink takes a reference to whatever it
 is given without checking. Ranges with no substitution are now left out, and
 dw3test checks that no NULL reaches the sink.
+
+With that, HandBrake opens its main window, the Source Selection pane over
+the empty queue, and the corpus now compares it with a reference made from
+that run. HandBrake moves from Borked to Bronze: it starts and shows its
+window, but nothing is encoded yet.

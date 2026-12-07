@@ -1,6 +1,6 @@
-program: **HandBrake** (App Store)
+program: **HandBrake 1.9.0** (App Store)
 kind: program
-rating: Borked
-works: Installs; starts on .NET 8, loads libhb and its video engines; WPF decodes its first icons through NovaOS's Windows Imaging Component, reads the system parameters it needs and creates HandBrake's main window
-problems: WPF's text formatting now has a basic DirectWrite text analyzer with HarfBuzz-backed glyph shaping, but HandBrake has not been rerun to verify that it gets past text formatting; the current blocker is unknown
-checked: by hand
+rating: Bronze
+works: Installs from the App Store with its .NET Runtime 8 and .NET Desktop Runtime 8; starts on .NET 8, loads libhb and opens its WPF main window with the Source Selection pane, drawn through NovaOS's DirectWrite and Windows Imaging Component
+problems: Nothing encoded yet, and opening a source not checked
+checked: nightly corpus ([`962-handbrake.py`](../tests/appcorpus/962-handbrake.py))

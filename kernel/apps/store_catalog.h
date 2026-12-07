@@ -11,6 +11,8 @@ enum {
     KIND_ARCHIVE,      /* a .zip, .7z, .tar.gz, .tar.zst or 7-Zip self-extractor: 7-Zip unpacks it into C:\Programs\<dest> */
 };
 
+/* StoreApp.category */
+enum { SC_UTILITIES = 1, SC_INTERNET, SC_MEDIA, SC_GRAPHICS, SC_OFFICE, SC_DEVELOPER, SC_RUNTIMES, SC_GAMES };
 typedef struct {
     const char *name;
     const char *publisher;
@@ -262,13 +264,14 @@ static bool sc_equal(const char *a, const char *b)
 static bool sc_app(StoreJson *j, StoreApp *a)
 {
     static const char *keys[] = { "name", "publisher", "summary", "category", "url", "file", "dest", "exe",
-                                 "kind", "size_mb", "note", "label", "color", "system", "id", "version" };
-    const char *values[16] = {0}; unsigned seen = 0;
+                                 "kind", "size_mb", "note", "label", "color", "system", "id", "version",
+                                 "store_category" };
+    const char *values[17] = {0}; unsigned seen = 0;
     if (!sj_take(j, '{')) return false;
     do {
         char *key = sj_string(j); if (!key || !sj_take(j, ':')) return false;
-        int k = 0; while (k < 16 && strcmp(key, keys[k])) k++;
-        if (k == 16) { if (!sj_skip(j, 0)) return false; }
+        int k = 0; while (k < 17 && strcmp(key, keys[k])) k++;
+        if (k == 17) { if (!sj_skip(j, 0)) return false; }
         else {
             if (seen & (1u << k)) return false;
             seen |= 1u << k;
@@ -284,10 +287,19 @@ static bool sc_app(StoreJson *j, StoreApp *a)
     a->name=values[0]; a->publisher=values[1]; a->summary=values[2]; a->url=values[4];
     a->file=values[5]; a->dest=values[6]; a->exe=values[7]; a->note=values[10]; a->label=values[11]; a->system=values[13];
     a->id=values[14]; a->version=values[15];
-    static const char *categories[] = { "", "utilities", "internet", "media", "graphics", "office", "developer", "runtimes" };
+    static const char *categories[] = { "", "utilities", "internet", "media", "graphics", "office", "developer", "runtimes",
+                                        "games" };
     a->category = 1;
     while (a->category < 8 && strcmp(values[3], categories[a->category])) a->category++;
     if (a->category == 8) return false;
+    /* "store_category": where the redesigned App Store files the program, when
+     * that is a category older NovaOS releases (which refuse an unknown
+     * "category" but skip an unknown key) do not have: "games" */
+    if (values[16]) {
+        a->category = 1;
+        while (a->category < 9 && strcmp(values[16], categories[a->category])) a->category++;
+        if (a->category == 9) return false;
+    }
     if (!strcmp(values[8], "setup")) a->kind = KIND_SETUP;
     else if (!strcmp(values[8], "portable")) a->kind = KIND_PORTABLE;
     else if (!strcmp(values[8], "archive")) a->kind = KIND_ARCHIVE;

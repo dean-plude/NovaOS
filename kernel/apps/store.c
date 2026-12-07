@@ -9,10 +9,18 @@
  * (from the catalog's address) after a failure that may pass: a timeout,
  * a dropped connection, a 5xx or 429 answer.  "Install" runs the
  * downloaded installer; "Open" starts the program once its executable
- * exists under C:\Programs.  The list
- * scrolls with the built-in apps' scroll bar (UiScroll, as File Explorer's).
- * The Updates page updates NovaOS itself from its update channel
- * (fs/update.c): check, download and stage, then restart.
+ * exists under C:\Programs.
+ *
+ * The window: a sidebar (a search box, Home, the categories, My apps,
+ * Updates, Experimental, Runtimes) and one scrolling page beside it.  Home
+ * is a shop front: a featured game, then shelves of games and everyday
+ * apps that work, by the nightly app tests' ratings (the badges).  A
+ * category, a search and My apps are lists of rows; a click on a row or a
+ * card opens the app's own page.  Programs rated Bronze or Borked stay
+ * off the shelves and the categories: they are on Experimental.  Every
+ * page scrolls with the built-in apps' scroll bar (UiScroll, as File
+ * Explorer's).  The Updates page updates NovaOS itself from its update
+ * channel (fs/update.c): check, download and stage, then restart.
  */
 
 #include "apps.h"
@@ -29,15 +37,22 @@
 /* -----------------------------------------------------------------------
  * Catalog
  * ----------------------------------------------------------------------- */
-enum { CAT_ALL, CAT_UTILITIES, CAT_INTERNET, CAT_MEDIA, CAT_GRAPHICS, CAT_OFFICE,
-       CAT_DEVELOPER, CAT_RUNTIMES, CAT_INSTALLED, CAT_UPDATES, CAT_COUNT };
-
-static const char *g_cat_name[CAT_COUNT] = {
-    "All apps", "Utilities", "Internet", "Media", "Graphics", "Office", "Developer",
-    "Runtimes", "Installed", "Updates",
-};
-
 #include "store_catalog.h"
+
+/* The sidebar's pages, in its order */
+enum { PG_HOME, PG_GAMES, PG_GRAPHICS, PG_MEDIA, PG_OFFICE, PG_INTERNET, PG_DEVELOPER, PG_UTILITIES,
+       PG_MYAPPS, PG_UPDATES, PG_EXPERIMENTAL, PG_RUNTIMES, PG_COUNT };
+
+static const char *g_page_name[PG_COUNT] = {
+    "Home", "Games", "Photo and design", "Music and video", "Office", "Internet", "Developer tools", "Utilities",
+    "My apps", "Updates", "Experimental", "Runtimes",
+};
+/* A category page's catalog category (StoreApp.category), else 0 */
+static const int g_page_cat[PG_COUNT] = {
+    0, SC_GAMES, SC_GRAPHICS, SC_MEDIA, SC_OFFICE, SC_INTERNET, SC_DEVELOPER, SC_UTILITIES, 0, 0, 0, SC_RUNTIMES,
+};
+static const char *g_cat_label[] = { "", "Utilities", "Internet", "Music and video", "Photo and design", "Office",
+                                     "Developer tools", "Runtime", "Games" };
 
 static StoreCatalog *g_store_catalog;
 static StoreBadges *g_store_badges;        /* the nightly corpus's verdicts, or NULL */
@@ -51,11 +66,21 @@ enum { DL_NONE, DL_RESOLVE, DL_FETCH, DL_FAILED, DL_RETRY };
 
 #define DL_ATTEMPTS 3              /* tries per download before "Failed" */
 
+/* What a point of the window is on */
+enum { HIT_NONE, HIT_BTN /* an app's button */, HIT_APP /* its row or card: opens its page */, HIT_NAV,
+       HIT_REFRESH, HIT_BACK, HIT_UPD };
+typedef struct { int kind, i; } Hit;
+
+#define QUERY_MAX 40
+
 typedef struct {
-    int     cat;                   /* selected category */
-    UiScroll bar;                  /* the list's scroll bar: pixels down */
+    int     page;                  /* the sidebar's selection (PG_*) */
+    char    query[QUERY_MAX + 1];  /* the search box: when not empty, the page lists what matches */
+    int     detail;                /* catalog index of the app page shown, or -1 */
+    int     back_pos;              /* where the page under the app page was scrolled */
+    UiScroll bar;                  /* the page's scroll bar: pixels down */
     int     logged[8];             /* the view last logged (log_view) */
-    int     pressed;               /* catalog index whose button is held, or -1 */
+    Hit     down;                  /* what the mouse button went down on */
     /* the one download in flight */
     int     dl;                    /* catalog index, or -1 */
     int     phase;
@@ -78,18 +103,16 @@ typedef struct {
     UmProcess *setup[STORE_MAX_APPS];
     /* the Updates page */
     UpdateStatus upd;              /* as last painted */
-    bool    upd_pressed;
     NetOp  *catalog_op;
     int     catalog_phase, catalog_redirects;
     char    catalog_host[128], catalog_path[512], catalog_msg[96];
     UINT16  catalog_port;
-    bool    catalog_pressed;
     bool    catalog_badges;        /* the refresh is fetching the nightly badges */
 } Store;
 
 static bool setup_running(const Store *s);
 
-#define SIDE_W   180
+#define SIDE_W   200
 #define HEAD_H   56
 #define ROW_H    84
 #define BTN_W    92
@@ -171,7 +194,7 @@ static void catalog_refresh(Store *s)
         while (n && (url[n-1] == '\n' || url[n-1] == '\r' || url[n-1] == ' ')) url[--n] = 0;
     }
     if (!catalog_target(s, url)) { catalog_end(s, "Catalog URL must use HTTPS"); return; }
-    s->catalog_redirects = 0; s->pressed = -1; s->catalog_badges = false;
+    s->catalog_redirects = 0; s->down.kind = HIT_NONE; s->catalog_badges = false;
     strcpy(s->catalog_msg, "Refreshing catalog...");
     catalog_resolve(s);
 }
@@ -231,7 +254,7 @@ static bool catalog_tick(Store *s)
     if (!catalog_save("catalog.json", body, len)) { kfree(c); catalog_end(s, "Could not save; keeping catalog"); return true; }
     kfree(g_store_catalog); g_store_catalog = c;
     memset(s->msg, 0, sizeof(s->msg)); memset(s->bad, 0, sizeof(s->bad));
-    s->pressed = -1; UiScrollTo(&s->bar, 0); memset(s->logged, 0xFF, sizeof(s->logged));
+    s->down.kind = HIT_NONE; s->detail = -1; UiScrollTo(&s->bar, 0); memset(s->logged, 0xFF, sizeof(s->logged));
     kprintf("[STORE] Catalog: now %d apps\n", N_APPS);
     /* then the nightly corpus's badges for it */
     NetRelease(op); s->catalog_op = NULL;
@@ -286,23 +309,6 @@ static RamNode *downloaded_file(const StoreApp *a)
     ksnprintf(path, sizeof(path), "\\Downloads\\%s", a->file);
     RamNode *n = RamfsResolve(NULL, path);
     return n && !n->dir ? n : NULL;
-}
-
-static bool in_category(const StoreApp *a, int cat)
-{
-    if (cat == CAT_ALL) return true;
-    if (cat == CAT_INSTALLED) return installed_exe(a) || (a->kind == KIND_PORTABLE && downloaded_file(a));
-    if (cat == CAT_UPDATES) return false;                /* (NovaOS itself: paint_updates) */
-    return a->category == cat;
-}
-
-/* The catalog indices shown for the current category; returns the count */
-static int visible(const Store *s, int *out)
-{
-    int n = 0;
-    for (int i = 0; i < N_APPS; i++)
-        if (in_category(&g_catalog[i], s->cat)) out[n++] = i;
-    return n;
 }
 
 static void set_msg(Store *s, int i, const char *m)
@@ -531,7 +537,7 @@ static bool store_tick(WND *w)
     Store *s = w->user;
     if (!s) return false;
     bool moved = UiScrollTick(&s->bar);       /* a held arrow or trough repeats */
-    bool upd = s->cat == CAT_UPDATES && upd_changed(s);
+    bool upd = s->page == PG_UPDATES && s->detail < 0 && !s->query[0] && upd_changed(s);
     bool catalog = catalog_tick(s);
     bool download = dl_tick(s);
     return catalog || download || moved || upd;
@@ -784,7 +790,7 @@ static void run_file(Store *s, int i, RamNode *f)
 /* The row's button: what it says and what it does */
 typedef enum { BTN_GET, BTN_CANCEL, BTN_INSTALL, BTN_RUN, BTN_OPEN, BTN_NONE } BtnKind;
 
-static bool is_runtime(const StoreApp *a) { return a->category == CAT_RUNTIMES; }
+static bool is_runtime(const StoreApp *a) { return a->category == SC_RUNTIMES; }
 
 static BtnKind row_button(const Store *s, int i)
 {
@@ -827,64 +833,303 @@ static void press(Store *s, int i)
 }
 
 /* -----------------------------------------------------------------------
- * Layout and painting (client-relative rectangles)
+ * What goes where
  * ----------------------------------------------------------------------- */
-/* The list, less the scroll bar's room when its rows don't fit */
-static GdiRect r_list(const Store *s, GdiRect c)
+static bool app_installed(const StoreApp *a)
 {
-    return RECT(SIDE_W, HEAD_H, c.w - SIDE_W - (UiScrollNeeded(&s->bar) ? UI_SB_W : 0), c.h - HEAD_H);
-}
-static GdiRect r_catalog(GdiRect c) { return RECT(c.w - BTN_W - 16, 12, BTN_W, BTN_H); }
-static GdiRect r_bar(GdiRect c)  { return RECT(c.w - UI_SB_W, HEAD_H, UI_SB_W, c.h - HEAD_H); }
-static GdiRect r_cat(int i)      { return RECT(8, 56 + i * 36, SIDE_W - 16, 32); }
-static GdiRect r_btn(GdiRect lr, int row_y) { return RECT(lr.x + lr.w - BTN_W - 20, row_y + (ROW_H - BTN_H) / 2, BTN_W, BTN_H); }
-
-static int list_height(const Store *s)
-{
-    int idx[STORE_MAX_APPS];
-    return visible(s, idx) * ROW_H + 12;
+    return installed_exe(a) || (a->kind == KIND_PORTABLE && downloaded_file(a));
 }
 
-/* The scroll bar's range: the rows' height, a page of the list's in view */
-static void set_bar(Store *s, GdiRect c)
+/* @a's rating in the nightly badges ("Platinum" ... "Borked"), or NULL */
+static const char *app_rating(const StoreApp *a)
 {
-    s->bar.vert = true;
-    s->bar.line = ROW_H;
-    UiScrollSet(&s->bar, list_height(s), c.h - HEAD_H);
+    const StoreBadge *b = store_badge(g_store_badges, a->name);
+    return b ? b->rating : NULL;
+}
+/* 0 Platinum .. 4 Borked; 5: not rated */
+static int rating_rank(const char *r)
+{
+    static const char *ratings[] = { "Platinum", "Gold", "Silver", "Bronze", "Borked" };
+    for (int i = 0; r && i < 5; i++) if (!strcmp(r, ratings[i])) return i;
+    return 5;
+}
+/* Starts, but a big part does not work yet: off the shelves and categories */
+static bool app_experimental(const StoreApp *a)
+{
+    int r = rating_rank(app_rating(a));
+    return r == 3 || r == 4;
+}
+/* Passed the last nightly run, or the run does not test it */
+static bool app_passing(const StoreApp *a)
+{
+    const StoreBadge *b = store_badge(g_store_badges, a->name);
+    return !b || b->result == BADGE_PASSED;
 }
 
-/* One line in the serial log when the view changes (what the self-test
- * reads): the category, how far the list is scrolled, the bar and where
- * the list is on the screen */
-static void log_view(Store *s, GdiRect c)
+static char lower(char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; }
+static bool contains(const char *text, const char *q)
 {
-    if (s->bar.held != UI_SB_NONE) return;
-    GdiRect lr = r_list(s, c);
-    int maxpos = s->bar.max > s->bar.page ? s->bar.max - s->bar.page : 0;
-    int now[8] = { s->cat, s->bar.pos, maxpos, s->bar.page, c.x + lr.x, c.y + lr.y, lr.w, lr.h };
-    if (!memcmp(now, s->logged, sizeof(now))) return;
-    memcpy(s->logged, now, sizeof(now));
-    kprintf("[STORE] view: %s: scrolled %d of %d px, page %d; bar:%s; list %d,%d %dx%d\n", g_cat_name[s->cat],
-            s->bar.pos, maxpos, s->bar.page, UiScrollNeeded(&s->bar) ? " vertical" : "",
-            c.x + lr.x, c.y + lr.y, lr.w, lr.h);
+    for (; *text; text++) {
+        const char *a = text, *b = q;
+        while (*b && lower(*a) == lower(*b)) { a++; b++; }
+        if (!*b) return true;
+    }
+    return false;
+}
+static bool app_matches(const StoreApp *a, const char *q)
+{
+    return contains(a->name, q) || contains(a->publisher, q) || contains(a->summary, q) ||
+           contains(g_cat_label[a->category], q);
 }
 
-/* @a's badge from the latest nightly corpus run ("Verified", "Verified:
- * Silver", "Failed last nightly"); false when the corpus does not test it */
-static bool badge_text(const StoreApp *a, char *out, size_t cap)
+static bool on_page(const Store *s, const StoreApp *a)
+{
+    if (s->query[0]) return app_matches(a, s->query);
+    switch (s->page) {
+    case PG_MYAPPS:       return app_installed(a);
+    case PG_EXPERIMENTAL: return app_experimental(a);
+    case PG_RUNTIMES:     return a->category == SC_RUNTIMES;
+    case PG_HOME: case PG_UPDATES: return false;
+    default:              return a->category == g_page_cat[s->page] && !app_experimental(a);
+    }
+}
+/* The catalog indices the page lists; returns the count */
+static int visible(const Store *s, int *out)
+{
+    int n = 0;
+    for (int i = 0; i < N_APPS; i++)
+        if (on_page(s, &g_catalog[i])) out[n++] = i;
+    return n;
+}
+
+/* Home's shelves.  A shelf holds programs that work: not Experimental, not
+ * a runtime, and not failing the nightly run */
+static bool on_shelf(const StoreApp *a)
+{
+    return a->category != SC_RUNTIMES && !app_experimental(a) && app_passing(a);
+}
+/* Up to @cap games for the shelf, the best rated first */
+static int shelf_games(int *out, int cap)
+{
+    int n = 0;
+    for (int rank = 0; rank <= 5; rank++)
+        for (int i = 0; i < N_APPS && n < cap; i++) {
+            const StoreApp *a = &g_catalog[i];
+            if (a->category == SC_GAMES && on_shelf(a) && rating_rank(app_rating(a)) == rank) out[n++] = i;
+        }
+    return n;
+}
+/* Up to @cap programs of category @cat (0: every app that is not a game or
+ * a developer tool), the nightly-tested ones first */
+static int shelf_apps(int cat, int *out, int cap)
+{
+    int n = 0;
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < N_APPS && n < cap; i++) {
+            const StoreApp *a = &g_catalog[i];
+            bool in = cat ? a->category == cat : a->category != SC_GAMES && a->category != SC_DEVELOPER;
+            bool tested = store_badge(g_store_badges, a->name) != NULL;
+            if (in && on_shelf(a) && tested == !pass) out[n++] = i;
+        }
+    return n;
+}
+/* The game Home leads with, or -1 */
+static int featured(void)
+{
+    int i;
+    return shelf_games(&i, 1) ? i : N_APPS ? 0 : -1;
+}
+static int experimental_count(void)
+{
+    int n = 0;
+    for (int i = 0; i < N_APPS; i++) if (app_experimental(&g_catalog[i])) n++;
+    return n;
+}
+
+/* -----------------------------------------------------------------------
+ * Layout: one pass paints, the same pass with a point finds what is there
+ * ----------------------------------------------------------------------- */
+typedef struct {
+    Store  *s;
+    bool    paint;                 /* draw; else find what is at (mx, my) */
+    int     mx, my;                /* screen point, or -1 */
+    Hit     hit;                   /* the last (topmost) thing there */
+    GdiRect clip;                  /* the area being laid out */
+} Ui;
+
+#define PAD      24                /* a page's side margin */
+#define GAP      12                /* between cards */
+#define HERO_H   196
+#define GAME_H   144               /* a game card: picture, name, rating */
+#define CARD_H   72                /* an app card: tile, name, category, button */
+#define SHELF_H  34                /* a shelf's heading */
+#define DLBAR_H  44
+
+static GdiRect clipped(GdiRect r, GdiRect to)
+{
+    int x0 = r.x > to.x ? r.x : to.x, y0 = r.y > to.y ? r.y : to.y;
+    int x1 = r.x + r.w < to.x + to.w ? r.x + r.w : to.x + to.w;
+    int y1 = r.y + r.h < to.y + to.h ? r.y + r.h : to.y + to.h;
+    if (x1 <= x0 || y1 <= y0) return RECT(to.x, to.y, 0, 0);
+    return RECT(x0, y0, x1 - x0, y1 - y0);
+}
+/* Clip to @r inside the area; ui_unclip puts the area's clip back */
+static void ui_clip(const Ui *u, GdiRect r) { if (u->paint) GdiSetClip(clipped(r, u->clip)); }
+static void ui_unclip(const Ui *u) { if (u->paint) GdiSetClip(u->clip); }
+static bool ui_seen(const Ui *u, GdiRect r) { return r.y + r.h > u->clip.y && r.y < u->clip.y + u->clip.h; }
+
+/* @r is (kind, i) to the mouse */
+static void ui_hit(Ui *u, GdiRect r, int kind, int i)
+{
+    if (!u->paint && UiHit(r, u->mx, u->my) && UiHit(u->clip, u->mx, u->my)) u->hit = (Hit){ kind, i };
+}
+static bool ui_down(const Ui *u, int kind, int i) { return u->s->down.kind == kind && u->s->down.i == i; }
+
+/* @text in lines of at most @w pixels from (x, y), at most @max of them
+ * (the last ends in "..." when there is more); returns the lines used */
+static int ui_wrap(const Ui *u, int x, int y, int w, int max, const char *text, GdiColor fg)
+{
+    char line[200];
+    int lines = 0;
+    while (*text && lines < max) {
+        int len = 0, fit = 0;                         /* fit: the longest prefix ending at a word's end that fits */
+        const char *p = text;
+        while (*p && len < (int)sizeof(line) - 4) {
+            line[len++] = *p++;
+            if (*p && *p != ' ') continue;
+            line[len] = 0;
+            if (GdiTextW(line) > w && fit) break;
+            fit = len;
+            if (GdiTextW(line) > w) break;                /* one word wider than the line: cut by the clip */
+        }
+        if (!fit) fit = len;
+        line[fit] = 0;
+        text += fit;
+        while (*text == ' ') text++;
+        if (*text && lines == max - 1) strcpy(line + fit, "...");
+        if (u->paint) GdiTextT(x, y + lines * 20, line, fg);
+        lines++;
+    }
+    return lines;
+}
+
+static GdiColor rating_color(int rank)
+{
+    static const GdiColor c[] = { GDI_C(0x2E, 0x8B, 0x57), GDI_C(0xB0, 0x8A, 0x2A), GDI_C(0x6B, 0x78, 0x88),
+                                  GDI_C(0x9A, 0x62, 0x3A), GDI_C(0xB0, 0x4A, 0x40), GDI_C(0x2E, 0x8B, 0x57) };
+    return c[rank];
+}
+static const char *rating_meaning(int rank)
+{
+    static const char *m[] = { "Works out of the box", "Works after the step its note names",
+                               "Works, with a minor known problem", "Starts, but a big part doesn't work yet",
+                               "Doesn't start yet", "Passed the nightly test" };
+    return m[rank];
+}
+/* @a's standing in the nightly tests as a pill's words ("Platinum",
+ * "Verified", "Failed last nightly"); false when they do not test it */
+static bool badge_text(const StoreApp *a, char *out, size_t cap, GdiColor *color)
 {
     const StoreBadge *b = store_badge(g_store_badges, a->name);
     if (!b) return false;
-    if (b->result != BADGE_PASSED) ksnprintf(out, cap, "Failed last nightly");
-    else if (b->rating) ksnprintf(out, cap, "Verified: %s", b->rating);
-    else ksnprintf(out, cap, "Verified");
+    int rank = rating_rank(b->rating);
+    if (b->result != BADGE_PASSED) { ksnprintf(out, cap, "Failed last nightly"); *color = rating_color(4); }
+    else { ksnprintf(out, cap, "%s", b->rating ? b->rating : "Verified"); *color = rating_color(rank); }
     return true;
+}
+/* The pill at (x, y); returns its width, 0 without one */
+static int ui_badge(const Ui *u, const StoreApp *a, int x, int y)
+{
+    char text[40]; GdiColor color;
+    if (!badge_text(a, text, sizeof(text), &color)) return 0;
+    int w = GdiTextW(text) + 16;
+    if (u->paint) {
+        GdiRoundRect(RECT(x, y, w, GDI_FONT_H + 6), (GDI_FONT_H + 6) / 2, color, GDI_TRANSPARENT);
+        GdiTextT(x + 8, y + 3, text, GDI_WHITE);
+    }
+    return w;
 }
 
 static void app_tile(const StoreApp *a, int x, int y, int sz)
 {
     GdiRoundGradV(RECT(x, y, sz, sz), sz * 22 / 100, GdiLerp(a->color, GDI_WHITE, 40), a->color);
     GdiTextCenter(x, y + (sz - GDI_FONT_H) / 2, sz, a->label, GDI_WHITE);
+}
+/* The picture a card or Home's lead shows for @a: its colour, deepening,
+ * with its tile in the middle */
+static void app_art(const StoreApp *a, GdiRect r, int rad, int tile)
+{
+    GdiRoundGradV(r, rad, GdiLerp(a->color, GDI_BLACK, 110), GdiLerp(a->color, GDI_BLACK, 200));
+    app_tile(a, r.x + (r.w - tile) / 2, r.y + (r.h - tile) / 2, tile);
+}
+
+/* App @i's button in @br: what the row's state makes it, or the words that
+ * stand in its place */
+static void ui_button(Ui *u, int i, GdiRect br)
+{
+    static const char *labels[] = { "Get", "Cancel", "Install", "Run", "Open", "" };
+    BtnKind b = row_button(u->s, i);
+    if (b != BTN_NONE) ui_hit(u, br, HIT_BTN, i);
+    if (!u->paint) return;
+    if (ui_down(u, HIT_BTN, i)) br.y += 1;
+    if (b == BTN_NONE) GdiTextCenter(br.x, br.y + (br.h - GDI_FONT_H) / 2, br.w, no_button_text(u->s, i), UI_TEXT3);
+    else UiButton(br, labels[b], b == BTN_GET || b == BTN_INSTALL || b == BTN_OPEN);
+}
+
+/* The line under a row's summary: what its download or install is doing or
+ * how it ended, else its size and compatibility note; true: a failure */
+static bool status_line(const Store *s, int i, char *line, size_t cap)
+{
+    const StoreApp *a = &g_catalog[i];
+    if (s->msg[i][0]) ksnprintf(line, cap, "%s", s->msg[i]);
+    else if (installed_exe(a)) ksnprintf(line, cap, "Installed  -  %s", a->note);
+    else if (a->size_mb) ksnprintf(line, cap, "%u MB  -  %s", a->size_mb, a->note);
+    else ksnprintf(line, cap, "%s", a->note);
+    return s->msg[i][0] && s->bad[i];
+}
+
+/* A list of rows, one per app, from @y; returns its height */
+static int page_rows(Ui *u, GdiRect lr, int y)
+{
+    Store *s = u->s;
+    int idx[STORE_MAX_APPS];
+    int n = visible(s, idx);
+    if (!n) {
+        const char *none = s->query[0] ? "Nothing in the App Store matches that."
+                         : s->page == PG_MYAPPS ? "Nothing from the App Store is installed yet."
+                         : s->page == PG_EXPERIMENTAL ? "No experimental apps: the nightly ratings arrive with a refresh (F5)."
+                         : "No apps here.";
+        if (u->paint) GdiTextT(lr.x + PAD, y + 20, none, UI_TEXT2);
+        return 60;
+    }
+    for (int k = 0; k < n; k++) {
+        int i = idx[k];
+        const StoreApp *a = &g_catalog[i];
+        int ry = y + 6 + k * ROW_H;
+        GdiRect card = RECT(lr.x + 20, ry, lr.w - 40, ROW_H - 8);
+        if (!ui_seen(u, card)) continue;
+        ui_hit(u, card, HIT_APP, i);
+        GdiRect br = RECT(lr.x + lr.w - BTN_W - 20, ry + (ROW_H - BTN_H) / 2 - 4, BTN_W, BTN_H);
+        if (u->paint) {
+            GdiRoundRect(card, 6, UI_CARD, GDI_TRANSPARENT);
+            app_tile(a, card.x + 14, ry + (ROW_H - 8 - TILE) / 2, TILE);
+            int tx = card.x + 14 + TILE + 16;
+            /* name, badge, publisher and description, cut to the room before the button */
+            ui_clip(u, RECT(lr.x, lr.y, lr.w - BTN_W - 32, lr.h));
+            GdiTextBold(tx, ry + 10, a->name, UI_TEXT);
+            int nx = tx + GdiTextBoldW(a->name) + 10;
+            int bw = ui_badge(u, a, nx, ry + 7);
+            if (bw) nx += bw + 10;
+            GdiTextT(nx, ry + 10, a->publisher, UI_TEXT3);
+            GdiTextT(tx, ry + 30, a->summary, UI_TEXT2);
+            char line[96];
+            bool failed = status_line(s, i, line, sizeof(line));
+            GdiTextT(tx, ry + 50, line, failed ? GDI_C(0xFF, 0x8A, 0x80) : UI_TEXT3);
+            ui_unclip(u);
+        }
+        ui_button(u, i, br);
+    }
+    return n * ROW_H + 12;
 }
 
 /* -----------------------------------------------------------------------
@@ -900,13 +1145,6 @@ static UpdBtn upd_button(const UpdateStatus *u)
     if (u->state == UPDATE_AVAILABLE) return UB_UPDATE;
     if (u->state == UPDATE_READY) return UB_RESTART;
     return UB_CHECK;
-}
-
-static GdiRect r_upd_card(GdiRect lr) { return RECT(lr.x + 20, lr.y + 6, lr.w - 40, UPD_H); }
-static GdiRect r_upd_btn(GdiRect lr)
-{
-    GdiRect c = r_upd_card(lr);
-    return RECT(c.x + c.w - BTN_W - 14, c.y + (UPD_H - BTN_H) / 2, BTN_W, BTN_H);
 }
 
 /* What the page says about the update, and whether that is a failure */
@@ -932,11 +1170,16 @@ static bool upd_line(const UpdateStatus *u, char *line, int cap)
     return false;
 }
 
-static void paint_updates(Store *s, GdiRect lr)
+static int page_updates(Ui *u, GdiRect lr, int y)
 {
-    UpdateGetStatus(&s->upd);
-    const UpdateStatus *u = &s->upd;
-    GdiRect card = r_upd_card(lr);
+    Store *s = u->s;
+    if (u->paint) UpdateGetStatus(&s->upd);
+    const UpdateStatus *st = &s->upd;
+    GdiRect card = RECT(lr.x + 20, y + 6, lr.w - 40, UPD_H);
+    GdiRect br = RECT(card.x + card.w - BTN_W - 14, card.y + (UPD_H - BTN_H) / 2, BTN_W, BTN_H);
+    UpdBtn b = upd_button(st);
+    if (b != UB_NONE) ui_hit(u, br, HIT_UPD, 0);
+    if (!u->paint) return UPD_H + 80;
     GdiRoundRect(card, 6, UI_CARD, GDI_TRANSPARENT);
     GdiRoundGradV(RECT(card.x + 14, card.y + 14, TILE, TILE), TILE * 22 / 100,
                   GDI_C(0x3A, 0x8A, 0xF0), GDI_C(0x2A, 0xC8, 0xC8));
@@ -946,28 +1189,27 @@ static void paint_updates(Store *s, GdiRect lr)
     GdiTextBold(tx, card.y + 12, "NovaOS", UI_TEXT);
     ksnprintf(line, sizeof(line), "This PC has NovaOS %s", NovaVersion());
     GdiTextT(tx + GdiTextBoldW("NovaOS") + 10, card.y + 12, line, UI_TEXT3);
-    GdiSetClip(RECT(lr.x, lr.y, card.x + card.w - BTN_W - 28 - lr.x, lr.h));
-    bool bad = upd_line(u, line, sizeof(line));
+    ui_clip(u, RECT(lr.x, lr.y, card.x + card.w - BTN_W - 28 - lr.x, lr.h));
+    bool bad = upd_line(st, line, sizeof(line));
     GdiTextT(tx, card.y + 36, line, bad ? GDI_C(0xFF, 0x8A, 0x80) : UI_TEXT2);
     GdiTextT(tx, card.y + 62, "An update replaces the system at the next restart; if the new", UI_TEXT3);
     GdiTextT(tx, card.y + 82, "version does not start, NovaOS goes back to this one.", UI_TEXT3);
-    GdiSetClip(lr);
+    ui_unclip(u);
     static const char *labels[] = { "", "Check", "Update", "Restart" };
-    UpdBtn b = upd_button(u);
-    GdiRect br = r_upd_btn(lr);
-    if (s->upd_pressed) br.y += 1;
+    if (ui_down(u, HIT_UPD, 0)) br.y += 1;
     if (b == UB_NONE) GdiTextCenter(br.x, br.y + (br.h - GDI_FONT_H) / 2, br.w,
-                                    u->state == UPDATE_DOWNLOADING ? "Updating" : "Checking", UI_TEXT3);
+                                    st->state == UPDATE_DOWNLOADING ? "Updating" : "Checking", UI_TEXT3);
     else UiButton(br, labels[b], b != UB_CHECK);
-    int y = card.y + UPD_H + 18;
+    int ty = card.y + UPD_H + 18;
     if (UpdateBootNotice()[0]) {
-        GdiTextT(card.x + 4, y, UpdateBootNotice(), UI_TEXT2);
-        y += 24;
+        GdiTextT(card.x + 4, ty, UpdateBootNotice(), UI_TEXT2);
+        ty += 24;
     }
     char ch[512];
     UpdateGetChannel(ch, sizeof(ch));
     ksnprintf(line, sizeof(line), "Updates come from %s", ch);
-    GdiTextT(card.x + 4, y, line, UI_TEXT3);
+    GdiTextT(card.x + 4, ty, line, UI_TEXT3);
+    return UPD_H + 80;
 }
 
 /* The status changed in a way the page shows */
@@ -989,122 +1231,481 @@ static void upd_press(Store *s)
     }
 }
 
+/* -----------------------------------------------------------------------
+ * Home
+ * ----------------------------------------------------------------------- */
+/* How many cards at least @min wide fit in @w, and (*cw) how wide each is */
+static int cards_across(int w, int min, int *cw)
+{
+    int n = (w + GAP) / (min + GAP);
+    if (n < 1) n = 1;
+    *cw = (w - (n - 1) * GAP) / n;
+    return n;
+}
+
+/* A shelf's heading at @y: its name, what it holds, and "See all" (to
+ * @page; none for -1) */
+static void shelf_head(Ui *u, GdiRect lr, int y, const char *name, const char *sub, int page)
+{
+    const char *all = "See all";
+    GdiRect link = RECT(lr.x + lr.w - PAD - GdiTextW(all) - 8, y, GdiTextW(all) + 16, 24);
+    if (page >= 0) ui_hit(u, link, HIT_NAV, page);
+    if (!u->paint) return;
+    GdiTextBold(lr.x + PAD, y + 4, name, UI_TEXT);
+    GdiTextT(lr.x + PAD + GdiTextBoldW(name) + 12, y + 4, sub, UI_TEXT3);
+    if (page >= 0) GdiTextT(link.x + 8, y + 4, all, UI_ACCENT);
+}
+
+/* The lead: one game that works, with its picture, what it is and Get */
+static void home_hero(Ui *u, GdiRect lr, int y, int i)
+{
+    const StoreApp *a = &g_catalog[i];
+    GdiRect card = RECT(lr.x + PAD, y, lr.w - 2 * PAD, HERO_H);
+    if (!ui_seen(u, card)) return;
+    int art_w = card.w * 42 / 100;
+    ui_hit(u, card, HIT_APP, i);
+    int tx = card.x + art_w + 24, tw = card.w - art_w - 48;
+    GdiRect br = RECT(card.x + card.w - BTN_W - 20, card.y + HERO_H - BTN_H - 22, BTN_W, BTN_H);
+    if (u->paint) {
+        const StoreBadge *b = store_badge(g_store_badges, a->name);
+        GdiRoundRect(card, 10, UI_CARD, GDI_TRANSPARENT);
+        app_art(a, RECT(card.x, card.y, art_w, HERO_H), 10, 96);
+        ui_clip(u, RECT(tx, card.y, tw, HERO_H));
+        GdiTextT(tx, card.y + 22, b && b->result == BADGE_PASSED ? "Played on NovaOS last night" : "Featured", UI_ACCENT);
+        GdiTextLarge(tx, card.y + 44, a->name, UI_TEXT);
+        char line[160];
+        if (a->size_mb) ksnprintf(line, sizeof(line), "%s  -  %s  -  %u MB", a->publisher, g_cat_label[a->category], a->size_mb);
+        else ksnprintf(line, sizeof(line), "%s  -  %s", a->publisher, g_cat_label[a->category]);
+        GdiTextT(tx, card.y + 80, line, UI_TEXT3);
+        ui_wrap(u, tx, card.y + 106, tw, 2, a->summary, UI_TEXT2);
+        ui_clip(u, RECT(tx, card.y, br.x - 12 - tx, HERO_H));
+        int bw = ui_badge(u, a, tx, br.y + 4);
+        if (bw) GdiTextT(tx + bw + 10, br.y + 7, rating_meaning(rating_rank(app_rating(a))), UI_TEXT3);
+        ui_unclip(u);
+    }
+    ui_button(u, i, br);
+}
+
+/* A game's card: its picture, its name and its rating */
+static void game_card(Ui *u, GdiRect r, int i)
+{
+    const StoreApp *a = &g_catalog[i];
+    if (!ui_seen(u, r)) return;
+    ui_hit(u, r, HIT_APP, i);
+    if (!u->paint) return;
+    GdiRoundRect(r, 8, UI_CARD, GDI_TRANSPARENT);
+    app_art(a, RECT(r.x, r.y, r.w, 92), 8, 48);
+    GdiFillRect(RECT(r.x, r.y + 84, r.w, 8), UI_CARD);          /* (the picture's lower corners are square) */
+    ui_clip(u, RECT(r.x + 10, r.y, r.w - 20, r.h));
+    GdiTextBold(r.x + 10, r.y + 94, a->name, UI_TEXT);
+    if (!ui_badge(u, a, r.x + 10, r.y + 116)) GdiTextT(r.x + 10, r.y + 118, a->publisher, UI_TEXT3);
+    ui_unclip(u);
+}
+
+/* An app's card: its tile, name, category and button */
+static void app_card(Ui *u, GdiRect r, int i)
+{
+    const StoreApp *a = &g_catalog[i];
+    if (!ui_seen(u, r)) return;
+    ui_hit(u, r, HIT_APP, i);
+    GdiRect br = RECT(r.x + r.w - 76, r.y + (r.h - BTN_H) / 2, 64, BTN_H);
+    if (u->paint) {
+        GdiRoundRect(r, 8, UI_CARD, GDI_TRANSPARENT);
+        app_tile(a, r.x + 12, r.y + (r.h - 44) / 2, 44);
+        ui_clip(u, RECT(r.x + 68, r.y, br.x - 8 - (r.x + 68), r.h));
+        GdiTextBold(r.x + 68, r.y + 17, a->name, UI_TEXT);
+        GdiTextT(r.x + 68, r.y + 38, g_cat_label[a->category], UI_TEXT3);
+        ui_unclip(u);
+    }
+    ui_button(u, i, br);
+}
+
+/* A shelf of app cards, @rows rows of them; returns the height used */
+static int shelf_cards(Ui *u, GdiRect lr, int y, const char *name, const char *sub, int page, int cat, int rows)
+{
+    int cw, across = cards_across(lr.w - 2 * PAD, 300, &cw);
+    int idx[24], n = shelf_apps(cat, idx, across * rows > 24 ? 24 : across * rows);
+    if (!n) return 0;
+    shelf_head(u, lr, y, name, sub, page);
+    for (int k = 0; k < n; k++)
+        app_card(u, RECT(lr.x + PAD + (k % across) * (cw + GAP), y + SHELF_H + (k / across) * (CARD_H + GAP), cw, CARD_H),
+                 idx[k]);
+    return SHELF_H + ((n + across - 1) / across) * (CARD_H + GAP) + 12;
+}
+
+static int page_home(Ui *u, GdiRect lr, int y0)
+{
+    int y = y0 + 16;
+    int lead = featured();
+    if (lead < 0) {
+        if (u->paint) GdiTextT(lr.x + PAD, y + 4, "The App Store has no catalog yet: press F5 to fetch it.", UI_TEXT2);
+        return 60;
+    }
+    home_hero(u, lr, y, lead);
+    y += HERO_H + 20;
+
+    int cw, across = cards_across(lr.w - 2 * PAD, 150, &cw);
+    int idx[16], n = shelf_games(idx, across > 16 ? 16 : across);
+    if (n) {
+        shelf_head(u, lr, y, "Games that play well", g_store_badges ? "Platinum, Gold and Silver" : "", PG_GAMES);
+        for (int k = 0; k < n; k++)
+            game_card(u, RECT(lr.x + PAD + k * (cw + GAP), y + SHELF_H, cw, GAME_H), idx[k]);
+        y += SHELF_H + GAME_H + 24;
+    }
+    y += shelf_cards(u, lr, y, "Everyday apps", "", -1, 0, 3);
+    y += shelf_cards(u, lr, y, "Developer tools", "", PG_DEVELOPER, SC_DEVELOPER, 2);
+
+    int ex = experimental_count();
+    if (ex) {
+        GdiRect card = RECT(lr.x + PAD, y + 4, lr.w - 2 * PAD, 56);
+        GdiRect br = RECT(card.x + card.w - 76, card.y + 13, 64, BTN_H);
+        ui_hit(u, br, HIT_NAV, PG_EXPERIMENTAL);
+        if (u->paint && ui_seen(u, card)) {
+            char line[160];
+            ksnprintf(line, sizeof(line), "%d experimental app%s start%s on NovaOS, but a big part doesn't work yet.  "
+                      "They stay off the shelves.", ex, ex == 1 ? "" : "s", ex == 1 ? "s" : "");
+            GdiRoundRect(card, 8, GDI_TRANSPARENT, UI_LINE);
+            ui_clip(u, RECT(card.x, card.y, br.x - 8 - card.x, card.h));
+            GdiTextT(card.x + 16, card.y + 20, line, UI_TEXT2);
+            ui_unclip(u);
+            UiButton(br, "Show", false);
+        }
+        y += 56 + 16;
+    }
+    return y + 12 - y0;
+}
+
+/* -----------------------------------------------------------------------
+ * An app's page
+ * ----------------------------------------------------------------------- */
+static int detail_fact(const Ui *u, int x, int y, const char *label, const char *value)
+{
+    int w = GdiTextW(label) > GdiTextBoldW(value) ? GdiTextW(label) : GdiTextBoldW(value);
+    if (u->paint) {
+        GdiTextT(x, y, label, UI_TEXT3);
+        GdiTextBold(x, y + 20, value, UI_TEXT);
+    }
+    return w + 36;
+}
+
+static int page_detail(Ui *u, GdiRect lr, int y0)
+{
+    Store *s = u->s;
+    int i = s->detail;
+    const StoreApp *a = &g_catalog[i];
+    const StoreBadge *b = store_badge(g_store_badges, a->name);
+    int x = lr.x + PAD, w = lr.w - 2 * PAD, y = y0 + 12;
+    char line[200];
+
+    /* its tile, name and publisher, and the button */
+    GdiRect br = RECT(x + w - BTN_W, y + 8, BTN_W, BTN_H);
+    if (u->paint) {
+        app_tile(a, x, y, 88);
+        ui_clip(u, RECT(x + 108, lr.y, br.x - 12 - (x + 108), lr.h));
+        GdiTextLarge(x + 108, y + 2, a->name, UI_TEXT);
+        GdiTextT(x + 108, y + 38, a->publisher, UI_TEXT2);
+        int bw = ui_badge(u, a, x + 108, y + 62);
+        if (bw) GdiTextT(x + 108 + bw + 10, y + 65, b->result == BADGE_PASSED ? rating_meaning(rating_rank(b->rating))
+                                                                              : "It did not pass last night's test", UI_TEXT3);
+        else GdiTextT(x + 108, y + 65, "The nightly tests don't cover this one yet", UI_TEXT3);
+        ui_unclip(u);
+    }
+    ui_button(u, i, br);
+    y += 88 + 14;
+    if (s->msg[i][0]) {
+        if (u->paint) GdiTextT(x, y, s->msg[i], s->bad[i] ? GDI_C(0xFF, 0x8A, 0x80) : UI_TEXT2);
+        y += 24;
+    }
+
+    /* the facts */
+    if (u->paint) GdiFillRect(RECT(x, y, w, 1), UI_LINE);
+    y += 14;
+    int fx = x;
+    fx += detail_fact(u, fx, y, "Category", g_cat_label[a->category]);
+    if (a->size_mb) { ksnprintf(line, sizeof(line), "%u MB", a->size_mb); fx += detail_fact(u, fx, y, "Download", line); }
+    if (a->version) fx += detail_fact(u, fx, y, "Version", a->version);
+    if (b) {
+        fx += detail_fact(u, fx, y, "Last nightly test", b->result == BADGE_PASSED ? "Passed" : "Failed");
+        fx += detail_fact(u, fx, y, "Tested", g_store_badges->date);
+    }
+    fx += detail_fact(u, fx, y, "On this PC", installed_exe(a) ? "Installed" : downloaded_file(a) ? "Downloaded" : "Not installed");
+    y += 44 + 14;
+    if (u->paint) GdiFillRect(RECT(x, y, w, 1), UI_LINE);
+    y += 18;
+
+    if (u->paint) GdiTextBold(x, y, "About", UI_TEXT);
+    y += 26;
+    y += ui_wrap(u, x, y, w, 6, a->summary, UI_TEXT2) * 20 + 18;
+
+    if (u->paint) GdiTextBold(x, y, "On NovaOS", UI_TEXT);
+    y += 26;
+    y += ui_wrap(u, x, y, w, 10, a->note, UI_TEXT2) * 20 + 18;
+
+    if (a->category != SC_RUNTIMES) {
+        if (u->paint) GdiTextBold(x, y, "From the Terminal", UI_TEXT);
+        y += 26;
+        if (a->id) ksnprintf(line, sizeof(line), "winget install %s", a->id);
+        else ksnprintf(line, sizeof(line), "store install %s", a->name);
+        if (u->paint) GdiTextT(x, y, line, UI_TEXT2);
+        y += 20 + 18;
+    }
+    return y - y0;
+}
+
+/* -----------------------------------------------------------------------
+ * The window
+ * ----------------------------------------------------------------------- */
+/* What the page's header says: empty for Home, which has none */
+static void page_title(const Store *s, char *out, size_t cap)
+{
+    if (s->detail >= 0) ksnprintf(out, cap, "%s", g_catalog[s->detail].name);
+    else if (s->query[0]) ksnprintf(out, cap, "Results for \"%s\"", s->query);
+    else ksnprintf(out, cap, "%s", s->page == PG_HOME ? "" : g_page_name[s->page]);
+}
+static int head_h(const Store *s) { return s->detail < 0 && !s->query[0] && s->page == PG_HOME ? 0 : HEAD_H; }
+
+/* The page's area (client-relative): beside the sidebar, under the header,
+ * left of the scroll bar's place */
+static GdiRect r_list(const Store *s, GdiRect c)
+{
+    int h = head_h(s);
+    return RECT(SIDE_W, h, c.w - SIDE_W - UI_SB_W, c.h - h);
+}
+static GdiRect r_bar(const Store *s, GdiRect c)
+{
+    int h = head_h(s);
+    return RECT(c.w - UI_SB_W, h, UI_SB_W, c.h - h);
+}
+
+/* The page at @lr (screen), scrolled; returns its whole height */
+static int page_content(Ui *u, GdiRect lr)
+{
+    Store *s = u->s;
+    int y = lr.y - s->bar.pos;
+    u->clip = lr;
+    ui_unclip(u);
+    if (s->detail >= 0) return page_detail(u, lr, y);
+    if (s->query[0]) return page_rows(u, lr, y);
+    if (s->page == PG_HOME) return page_home(u, lr, y);
+    if (s->page == PG_UPDATES) return page_updates(u, lr, y);
+    return page_rows(u, lr, y);
+}
+
+/* The sidebar: the search box, the pages, and the catalog's state */
+#define NAV_Y    96
+#define NAV_H    32
+static GdiRect r_nav(GdiRect c, int i)
+{
+    return RECT(c.x + 8, c.y + NAV_Y + i * NAV_H + (i >= PG_MYAPPS ? 13 : 0), SIDE_W - 16, NAV_H - 2);
+}
+static void sidebar(Ui *u, GdiRect c)
+{
+    Store *s = u->s;
+    u->clip = RECT(c.x, c.y, SIDE_W, c.h);
+    ui_unclip(u);
+    for (int i = 0; i < PG_COUNT; i++) ui_hit(u, r_nav(c, i), HIT_NAV, i);
+    int fy = c.y + c.h - 88, nav_end = c.y + NAV_Y + PG_COUNT * NAV_H + 13;
+    GdiRect link = RECT(c.x + 8, fy + 62, GdiTextW("Refresh") + 8, 22);
+    if (fy >= nav_end) ui_hit(u, link, HIT_REFRESH, 0);
+    if (!u->paint) return;
+
+    GdiFillRect(u->clip, UI_PANEL);
+    AppDrawIcon(APP_STORE, c.x + 14, c.y + 12, 28);
+    GdiTextBold(c.x + 52, c.y + 18, "App Store", UI_TEXT);
+
+    GdiRect box = RECT(c.x + 10, c.y + 52, SIDE_W - 20, 32);
+    GdiRoundRect(box, 6, UI_BG, s->query[0] ? UI_ACCENT : UI_LINE);
+    AppDrawGlyph(GL_SEARCH, box.x + 9, box.y + 8, 16, UI_TEXT3);
+    ui_clip(u, RECT(box.x + 32, box.y, box.w - 40, box.h));
+    if (s->query[0]) {
+        GdiTextT(box.x + 32, box.y + 8, s->query, UI_TEXT);
+        GdiFillRect(RECT(box.x + 33 + GdiTextW(s->query), box.y + 8, 1, GDI_FONT_H), UI_TEXT);
+    } else {
+        char hint[32];
+        ksnprintf(hint, sizeof(hint), "Search %d apps", N_APPS);
+        GdiTextT(box.x + 32, box.y + 8, hint, UI_TEXT3);
+    }
+    ui_unclip(u);
+
+    bool chosen = s->detail < 0 && !s->query[0];
+    for (int i = 0; i < PG_COUNT; i++) {
+        GdiRect r = r_nav(c, i);
+        bool on = chosen && i == s->page;
+        if (on) {
+            GdiRoundRect(r, 4, UI_HOVER, GDI_TRANSPARENT);
+            GdiFillRect(RECT(r.x, r.y + 8, 3, r.h - 16), UI_ACCENT);
+        }
+        GdiTextT(r.x + 14, r.y + (r.h - GDI_FONT_H) / 2, g_page_name[i], on ? UI_TEXT : UI_TEXT2);
+    }
+    GdiFillRect(RECT(c.x + 16, r_nav(c, PG_MYAPPS).y - 7, SIDE_W - 32, 1), UI_LINE);
+
+    /* what the shelves rest on, and the catalog */
+    if (fy < nav_end) return;
+    if (g_store_badges) {
+        char when[96];
+        ksnprintf(when, sizeof(when), "Ratings are from the nightly app tests of %s.", g_store_badges->date);
+        ui_wrap(u, c.x + 12, fy, SIDE_W - 24, 2, when, UI_TEXT3);
+    } else {
+        ui_wrap(u, c.x + 12, fy, SIDE_W - 24, 2, "Ratings from the nightly app tests arrive with a refresh.", UI_TEXT3);
+    }
+    GdiTextT(c.x + 12, fy + 44, s->catalog_msg, UI_TEXT3);
+    GdiTextT(link.x + 4, link.y + 3, s->catalog_op ? "Refreshing" : "Refresh", s->catalog_op ? UI_TEXT3 : UI_ACCENT);
+}
+
+/* The header of every page but Home: an app page's way back, the page's
+ * name and how many apps it lists */
+static void header(Ui *u, GdiRect c)
+{
+    Store *s = u->s;
+    if (!head_h(s)) return;
+    u->clip = RECT(c.x + SIDE_W, c.y, c.w - SIDE_W, HEAD_H);
+    ui_unclip(u);
+    int x = c.x + SIDE_W + PAD;
+    if (s->detail >= 0) {
+        GdiRect back = RECT(x - 8, c.y + 12, 76, BTN_H);
+        ui_hit(u, back, HIT_BACK, 0);
+        if (u->paint) {
+            if (ui_down(u, HIT_BACK, 0)) back.y += 1;
+            UiButton(back, "", false);
+            AppDrawGlyph(GL_BACK, back.x + 10, back.y + 7, 16, UI_TEXT2);
+            GdiTextT(back.x + 32, back.y + (back.h - GDI_FONT_H) / 2, "Back", UI_TEXT);
+            GdiFillRect(RECT(c.x + SIDE_W, c.y + HEAD_H - 1, c.w - SIDE_W, 1), UI_LINE);
+        }
+        return;
+    }
+    if (!u->paint) return;
+    char title[96];
+    page_title(s, title, sizeof(title));
+    GdiTextLarge(x, c.y + 14, title, UI_TEXT);
+    if (s->page != PG_UPDATES || s->query[0]) {
+        int idx[STORE_MAX_APPS];
+        int n = visible(s, idx);
+        char cnt[32];
+        ksnprintf(cnt, sizeof(cnt), "%d app%s", n, n == 1 ? "" : "s");
+        GdiTextT(c.x + c.w - 24 - GdiTextW(cnt), c.y + 22, cnt, UI_TEXT3);
+    }
+    GdiFillRect(RECT(c.x + SIDE_W, c.y + HEAD_H - 1, c.w - SIDE_W, 1), UI_LINE);
+}
+
+/* What the Store is fetching or installing, over the foot of the page: the
+ * app, how far it is, and Cancel while it can be */
+static void download_bar(Ui *u, GdiRect c)
+{
+    Store *s = u->s;
+    int i = s->dl >= 0 ? s->dl : s->unpack_i;
+    if (i < 0) return;
+    const StoreApp *a = &g_catalog[i];
+    GdiRect r = RECT(c.x + SIDE_W + 16, c.y + c.h - DLBAR_H - 12, c.w - SIDE_W - UI_SB_W - 32, DLBAR_H);
+    u->clip = c;
+    ui_unclip(u);
+    ui_hit(u, r, HIT_NONE, 0);                         /* (nothing under it takes the click) */
+    GdiRect br = RECT(r.x + r.w - 84, r.y + 7, 76, BTN_H);
+    if (s->dl >= 0) ui_hit(u, br, HIT_BTN, i);
+    if (!u->paint) return;
+    GdiDropShadow(r, 8, 12, 90);
+    GdiRoundRect(r, 8, GDI_C(0x26, 0x2B, 0x31), GDI_C(0x4A, 0x52, 0x5C));
+    app_tile(a, r.x + 8, r.y + 8, 28);
+    int tx = r.x + 46;
+    GdiTextBold(tx, r.y + 14, a->name, UI_TEXT);
+    tx += GdiTextBoldW(a->name) + 12;
+    int end = s->dl >= 0 ? br.x - 12 : r.x + r.w - 12;
+    /* the bar: the bytes so far of the catalog's size, which is rounded */
+    if (s->dl >= 0 && s->phase == DL_FETCH && s->op && a->size_mb) {
+        int bw = 140, got = (int)(s->op->len >> 10), all = (int)a->size_mb << 10;
+        int fill = got >= all ? bw - 4 : (int)((INT64)bw * got / all);
+        GdiRect bar = RECT(end - bw, r.y + 19, bw, 6);
+        GdiRoundRect(bar, 3, GDI_C(0x3A, 0x41, 0x4A), GDI_TRANSPARENT);
+        if (fill > 3) GdiRoundRect(RECT(bar.x, bar.y, fill, 6), 3, UI_ACCENT, GDI_TRANSPARENT);
+        end = bar.x - 14;
+    }
+    ui_clip(u, RECT(tx, r.y, end - tx, r.h));
+    GdiTextT(tx, r.y + 14, s->msg[i][0] ? s->msg[i] : s->dl >= 0 ? "Starting..." : "Unpacking", UI_TEXT2);
+    ui_unclip(u);
+    if (s->dl >= 0) {
+        if (ui_down(u, HIT_BTN, i)) br.y += 1;
+        UiButton(br, "Cancel", false);
+    }
+}
+
+/* The whole window: painted, or (paint false) searched for what is at the
+ * client point (x, y).  Returns the page's height */
+static int store_layout(Store *s, GdiRect c, bool paint, int x, int y, Hit *hit)
+{
+    Ui u = { .s = s, .paint = paint, .mx = c.x + x, .my = c.y + y, .hit = { HIT_NONE, 0 } };
+    GdiRect lr = r_list(s, c);
+    lr.x += c.x; lr.y += c.y;
+    int h = page_content(&u, lr);
+    header(&u, c);
+    sidebar(&u, c);
+    download_bar(&u, c);
+    if (paint) GdiSetClip(c);
+    if (hit) *hit = u.hit;
+    return h;
+}
+
+/* The scroll bar's range: the page's height, a window of it in view */
+static void set_bar(Store *s, GdiRect c)
+{
+    if (s->detail >= N_APPS) s->detail = -1;
+    s->bar.vert = true;
+    s->bar.line = ROW_H;
+    int h = store_layout(s, c, false, -1, -1, NULL);
+    if (s->dl >= 0 || s->unpack_i >= 0) h += DLBAR_H + 16;      /* (the last row clears the bar) */
+    UiScrollSet(&s->bar, h, c.h - head_h(s));
+}
+
+/* One line in the serial log when the view changes (what the self-test
+ * reads): the page, how far it is scrolled, the bar and where the page is
+ * on the screen */
+static void log_view(Store *s, GdiRect c)
+{
+    if (s->bar.held != UI_SB_NONE) return;
+    GdiRect lr = r_list(s, c);
+    int maxpos = s->bar.max > s->bar.page ? s->bar.max - s->bar.page : 0;
+    char title[96];
+    page_title(s, title, sizeof(title));
+    int key = s->detail >= 0 ? 1000 + s->detail : s->page;
+    for (const char *q = s->query; *q; q++) key = key * 31 + *q;
+    int now[8] = { key, s->bar.pos, maxpos, s->bar.page, c.x + lr.x, c.y + lr.y, lr.w, lr.h };
+    if (!memcmp(now, s->logged, sizeof(now))) return;
+    memcpy(s->logged, now, sizeof(now));
+    kprintf("[STORE] view: %s: scrolled %d of %d px, page %d; bar:%s; list %d,%d %dx%d\n", title[0] ? title : "Home",
+            s->bar.pos, maxpos, s->bar.page, UiScrollNeeded(&s->bar) ? " vertical" : "",
+            c.x + lr.x, c.y + lr.y, lr.w, lr.h);
+}
+
 static void store_paint(WND *w)
 {
     Store *s = w->user;
     GdiRect c = WmClientRect(w);
     set_bar(s, c);
-
-    /* Sidebar */
-    GdiFillRect(RECT(c.x, c.y, SIDE_W, c.h), UI_PANEL);
-    AppDrawIcon(APP_STORE, c.x + 14, c.y + 12, 28);
-    GdiTextBold(c.x + 52, c.y + 18, "App Store", UI_TEXT);
-    for (int i = 0; i < CAT_COUNT; i++) {
-        GdiRect r = r_cat(i);
-        r.x += c.x; r.y += c.y;
-        if (i == s->cat) {
-            GdiRoundRect(r, 4, UI_HOVER, GDI_TRANSPARENT);
-            GdiFillRect(RECT(r.x, r.y + 8, 3, r.h - 16), UI_ACCENT);
-        }
-        GdiTextT(r.x + 14, r.y + (r.h - GDI_FONT_H) / 2, g_cat_name[i], i == s->cat ? UI_TEXT : UI_TEXT2);
-    }
-    GdiSetClip(RECT(c.x + 8, c.y + c.h - 66, SIDE_W - 16, 66));
-    GdiTextT(c.x + 12, c.y + c.h - 60, "App catalog (F5 refresh)", UI_TEXT3);
-    GdiTextT(c.x + 12, c.y + c.h - 42, s->catalog_msg, UI_TEXT3);
-    if (g_store_badges) {
-        char when[64];
-        ksnprintf(when, sizeof(when), "Nightly %s", g_store_badges->date);
-        GdiTextT(c.x + 12, c.y + c.h - 24, when, UI_TEXT3);
-    }
-    GdiSetClip(c);
-
-    /* Header */
-    GdiTextLarge(c.x + SIDE_W + 24, c.y + 14, g_cat_name[s->cat], UI_TEXT);
-    int idx[STORE_MAX_APPS];
-    int n = visible(s, idx);
-    char cnt[32];
-    ksnprintf(cnt, sizeof(cnt), "%d app%s", n, n == 1 ? "" : "s");
-    if (s->cat != CAT_UPDATES) {
-        GdiTextT(c.x + c.w - BTN_W - 32 - GdiTextW(cnt), c.y + 22, cnt, UI_TEXT3);
-        GdiRect refresh = r_catalog(c); refresh.x += c.x; refresh.y += c.y;
-        UiButton(refresh, s->catalog_op ? "Refreshing" : "Refresh", false);
-    }
-    GdiFillRect(RECT(c.x + SIDE_W, c.y + HEAD_H - 1, c.w - SIDE_W, 1), UI_LINE);
-
-    /* Rows */
-    GdiRect lr = r_list(s, c);
-    lr.x += c.x; lr.y += c.y;
-    GdiSetClip(lr);
-    if (s->cat == CAT_UPDATES) paint_updates(s, lr);
-    else if (!n) {
-        GdiTextT(lr.x + 24, lr.y + 20, s->cat == CAT_INSTALLED ? "Nothing from the store is installed yet."
-                                                                : "No apps here.", UI_TEXT2);
-    }
-    for (int k = 0; k < n; k++) {
-        int i = idx[k];
-        const StoreApp *a = &g_catalog[i];
-        int y = lr.y + 6 + k * ROW_H - s->bar.pos;
-        if (y + ROW_H < lr.y || y > lr.y + lr.h) continue;
-        int x = lr.x + 20;
-        GdiRoundRect(RECT(x, y, lr.w - 40, ROW_H - 8), 6, UI_CARD, GDI_TRANSPARENT);
-        app_tile(a, x + 14, y + (ROW_H - 8 - TILE) / 2, TILE);
-        int tx = x + 14 + TILE + 16;
-        /* name, badge, publisher and description, cut to the room before the button */
-        GdiSetClip(RECT(lr.x, lr.y, lr.w - BTN_W - 32, lr.h));
-        GdiTextBold(tx, y + 10, a->name, UI_TEXT);
-        int nx = tx + GdiTextBoldW(a->name) + 10;
-        char badge[40];
-        if (badge_text(a, badge, sizeof(badge))) {
-            bool ok = store_badge(g_store_badges, a->name)->result == BADGE_PASSED;
-            int bw = GdiTextW(badge) + 16;
-            GdiRoundRect(RECT(nx, y + 7, bw, GDI_FONT_H + 6), (GDI_FONT_H + 6) / 2,
-                         ok ? GDI_C(0x2E, 0x8B, 0x57) : GDI_C(0xB0, 0x4A, 0x40), GDI_TRANSPARENT);
-            GdiTextT(nx + 8, y + 10, badge, GDI_WHITE);
-            nx += bw + 10;
-        }
-        GdiTextT(nx, y + 10, a->publisher, UI_TEXT3);
-        GdiTextT(tx, y + 30, a->summary, UI_TEXT2);
-        /* status: the download's progress or result, else size + note */
-        char line[96];
-        if (s->msg[i][0]) {
-            ksnprintf(line, sizeof(line), "%s", s->msg[i]);
-        } else if (installed_exe(a)) {
-            ksnprintf(line, sizeof(line), "Installed  -  %s", a->note);
-        } else if (a->size_mb) {
-            ksnprintf(line, sizeof(line), "%u MB  -  %s", a->size_mb, a->note);
-        } else {
-            ksnprintf(line, sizeof(line), "%s", a->note);
-        }
-        bool failed = s->msg[i][0] && s->bad[i];
-        GdiTextT(tx, y + 50, line, failed ? GDI_C(0xFF, 0x8A, 0x80) : UI_TEXT3);
-        GdiSetClip(lr);
-        static const char *labels[] = { "Get", "Cancel", "Install", "Run", "Open", "" };
-        BtnKind b = row_button(s, i);
-        GdiRect br = r_btn(lr, y);
-        if (s->pressed == i) { br.y += 1; }
-        if (b == BTN_NONE) GdiTextCenter(br.x, br.y + (br.h - GDI_FONT_H) / 2, br.w, no_button_text(s, i), UI_TEXT3);
-        else UiButton(br, labels[b], b == BTN_GET || b == BTN_INSTALL || b == BTN_OPEN);
-    }
-    GdiSetClip(c);
-    UiScrollDraw(&s->bar, r_bar(c), c);
+    store_layout(s, c, true, -1, -1, NULL);
+    UiScrollDraw(&s->bar, r_bar(s, c), c);
     log_view(s, c);
 }
 
 /* -----------------------------------------------------------------------
  * Input
  * ----------------------------------------------------------------------- */
-/* The catalog index whose button is at client point (x, y), or -1 */
-static int button_at(const Store *s, GdiRect c, int x, int y)
+static void go_page(Store *s, int page)
 {
-    GdiRect lr = r_list(s, c);
-    if (!UiHit(lr, x, y)) return -1;
-    int idx[STORE_MAX_APPS];
-    int n = visible(s, idx);
-    for (int k = 0; k < n; k++) {
-        int ry = lr.y + 6 + k * ROW_H - s->bar.pos;
-        if (UiHit(r_btn(lr, ry), x, y)) return row_button(s, idx[k]) == BTN_NONE ? -1 : idx[k];
-    }
-    return -1;
+    s->page = page; s->detail = -1; s->query[0] = 0;
+    UiScrollTo(&s->bar, 0);
+    UpdateGetStatus(&s->upd);
+    if (page == PG_UPDATES && s->upd.state == UPDATE_IDLE && !s->upd.busy) UpdateCheck();   /* (the first look checks) */
+}
+static void go_detail(Store *s, int i)
+{
+    s->back_pos = s->bar.pos;
+    s->detail = i;
+    UiScrollTo(&s->bar, 0);
+    kprintf("[STORE] page: %s\n", g_catalog[i].name);
+}
+static void go_back(Store *s, GdiRect c)
+{
+    s->detail = -1;
+    set_bar(s, c);
+    UiScrollTo(&s->bar, s->back_pos);
 }
 
 static void store_mouse(WND *w, WmMouseMsg msg, int x, int y)
@@ -1114,38 +1715,25 @@ static void store_mouse(WND *w, WmMouseMsg msg, int x, int y)
     set_bar(s, c);
     /* the scroll bar first: a press on it, and its drag until release */
     if (UiScrollMouse(&s->bar, msg, x, y)) return;
+    Hit hit;
     switch (msg) {
     case WM_MOUSE_DOWN:
     case WM_MOUSE_DBLCLK:
-        if (s->cat != CAT_UPDATES && UiHit(r_catalog(c), x, y)) { s->catalog_pressed = true; s->pressed = -1; return; }
-        for (int i = 0; i < CAT_COUNT; i++)
-            if (UiHit(r_cat(i), x, y)) {
-                s->cat = i;
-                UiScrollTo(&s->bar, 0);
-                UpdateGetStatus(&s->upd);
-                if (i == CAT_UPDATES && s->upd.state == UPDATE_IDLE && !s->upd.busy) UpdateCheck();   /* (the first look checks) */
-                return;
-            }
-        if (s->cat == CAT_UPDATES) {
-            s->upd_pressed = upd_button(&s->upd) != UB_NONE && UiHit(r_upd_btn(r_list(s, c)), x, y);
-            return;
-        }
-        s->pressed = button_at(s, c, x, y);
+        store_layout(s, c, false, x, y, &s->down);
         break;
     case WM_MOUSE_UP: {
-        if (s->catalog_pressed) {
-            s->catalog_pressed = false;
-            if (s->cat != CAT_UPDATES && UiHit(r_catalog(c), x, y)) catalog_refresh(s);
-            break;
+        Hit down = s->down;
+        s->down.kind = HIT_NONE;
+        store_layout(s, c, false, x, y, &hit);
+        if (hit.kind != down.kind || hit.i != down.i) break;
+        switch (hit.kind) {
+        case HIT_BTN:     press(s, hit.i); break;
+        case HIT_APP:     go_detail(s, hit.i); break;
+        case HIT_NAV:     go_page(s, hit.i); break;
+        case HIT_REFRESH: catalog_refresh(s); break;
+        case HIT_BACK:    go_back(s, c); break;
+        case HIT_UPD:     upd_press(s); break;
         }
-        if (s->cat == CAT_UPDATES) {
-            if (s->upd_pressed && UiHit(r_upd_btn(r_list(s, c)), x, y)) upd_press(s);
-            s->upd_pressed = false;
-            break;
-        }
-        int i = button_at(s, c, x, y);
-        if (i >= 0 && i == s->pressed) press(s, i);
-        s->pressed = -1;
         break; }
     case WM_MOUSE_WHEEL:
         UiScrollTo(&s->bar, s->bar.pos - WmWheelDelta() * ROW_H);
@@ -1159,18 +1747,36 @@ static void store_key(WND *w, const KeyEvent *k)
 {
     Store *s = w->user;
     GdiRect c = WmClientRect(w);
-    if (k->scancode == KEY_ESC) { WmDestroyWindow(w); return; }
-    if (!k->extended && k->scancode == 0x3F) { catalog_refresh(s); return; }
-    if (!k->extended) return;
     set_bar(s, c);
-    switch (k->scancode) {
-    case KEY_UP:   UiScrollTo(&s->bar, s->bar.pos - ROW_H); break;
-    case KEY_DOWN: UiScrollTo(&s->bar, s->bar.pos + ROW_H); break;
-    case KEY_PGUP: UiScrollTo(&s->bar, s->bar.pos - s->bar.page); break;
-    case KEY_PGDN: UiScrollTo(&s->bar, s->bar.pos + s->bar.page); break;
-    case KEY_HOME: UiScrollTo(&s->bar, 0); break;
-    case KEY_END:  UiScrollTo(&s->bar, s->bar.max); break;
+    if (k->scancode == KEY_ESC && !k->extended) {            /* back out a step, then close */
+        if (s->detail >= 0) go_back(s, c);
+        else if (s->query[0]) { s->query[0] = 0; UiScrollTo(&s->bar, 0); }
+        else WmDestroyWindow(w);
+        return;
     }
+    if (!k->extended && k->scancode == 0x3F) { catalog_refresh(s); return; }
+    if (k->extended) {
+        switch (k->scancode) {
+        case KEY_UP:   UiScrollTo(&s->bar, s->bar.pos - ROW_H); break;
+        case KEY_DOWN: UiScrollTo(&s->bar, s->bar.pos + ROW_H); break;
+        case KEY_PGUP: UiScrollTo(&s->bar, s->bar.pos - s->bar.page); break;
+        case KEY_PGDN: UiScrollTo(&s->bar, s->bar.pos + s->bar.page); break;
+        case KEY_HOME: UiScrollTo(&s->bar, 0); break;
+        case KEY_END:  UiScrollTo(&s->bar, s->bar.max); break;
+        }
+        return;
+    }
+    /* anything typed goes to the search box */
+    if (k->ctrl || k->alt) return;
+    size_t n = strlen(s->query);
+    if (k->ch == '\b') {
+        if (!n) { if (s->detail >= 0) go_back(s, c); return; }
+        s->query[n - 1] = 0;
+    } else if (k->ch >= 32 && k->ch < 127 && n < QUERY_MAX && (n || k->ch != ' ')) {
+        s->query[n] = k->ch; s->query[n + 1] = 0;
+    } else return;
+    s->detail = -1;
+    UiScrollTo(&s->bar, 0);
 }
 
 static void store_close(WND *w)
@@ -1240,7 +1846,7 @@ void StoreShowUpdates(void)
     StoreOpen();
     if (!g_store) return;
     Store *s = g_store->user;
-    s->cat = CAT_UPDATES;
+    s->page = PG_UPDATES; s->detail = -1; s->query[0] = 0;
     UiScrollTo(&s->bar, 0);
     UpdateGetStatus(&s->upd);
     if (s->upd.state == UPDATE_IDLE && !s->upd.busy) UpdateCheck();
@@ -1257,10 +1863,10 @@ void StoreOpen(void)
     Store *s = kzalloc(sizeof(Store));
     if (!s) return;
     s->dl = -1;
-    s->pressed = -1;
+    s->detail = -1;
     s->unpack_i = -1;
     catalog_load(s);
-    WND *w = AppCreateWindow(APP_STORE, "App Store", 820, 540, UI_BG);
+    WND *w = AppCreateWindow(APP_STORE, "App Store", 980, 640, UI_BG);
     if (!w) { kfree(s); return; }
     w->user     = s;
     w->on_paint = store_paint;

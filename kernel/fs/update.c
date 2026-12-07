@@ -71,8 +71,11 @@ static char    g_channel_used[512];      /* the channel the last check read */
  * ------------------------------------------------------------------------- */
 void UpdateGetStatus(UpdateStatus *out)
 {
+    /* busy first: once the updater is done its state is final, so a reader
+     * that sees it idle must not hold a state copied while it still ran */
+    bool busy = __atomic_load_n(&g_busy, __ATOMIC_ACQUIRE);
     memcpy(out, (const void *)&g_st, sizeof(*out));
-    out->busy = g_busy;
+    out->busy = busy;
 }
 
 static void set_state(UpdateState s) { g_st.state = s; }
@@ -603,7 +606,7 @@ static void update_thread(void *arg)
         check();
     }
 done:
-    g_busy = false;
+    __atomic_store_n(&g_busy, false, __ATOMIC_RELEASE);
 }
 
 static bool start(bool install_too)

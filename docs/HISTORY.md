@@ -19478,6 +19478,11 @@ addresses found on the stack, so the next run names the caller. AnalyzeScript
 also now hands the sink a whole DWRITE_SCRIPT_ANALYSIS: the shapes field is a
 32-bit enum, and the old 16-bit field left the sink reading stray stack bytes.
 
+The update self-test also showed a rare race: `update install` could print
+"The update failed." even though the update had been staged. The status read
+copied the updater's state before checking whether it was still busy, so it
+could pair a mid-download state with "done". It now checks busy first.
+
 ## .reg files: reg export as Windows writes them, reg import, findstr on UTF-16
 
 `reg export` wrote its .reg file in the system code page with LF line

@@ -69,8 +69,8 @@ planned (roadmap item 27.5).
 | Silver | 4 | 1 | 0 | 1 | 6 |
 | Bronze | 19 | 2 | 1 | 1 | 23 |
 | Borked | 0 | 1 | 0 | 0 | 1 |
-| Untested | 0 | 0 | 0 | 2 | 2 |
-| **All** | 31 | 14 | 13 | 13 | 71 |
+| Untested | 1 | 0 | 0 | 3 | 4 |
+| **All** | 32 | 14 | 13 | 14 | 73 |
 
 ### Programs
 
@@ -107,6 +107,7 @@ planned (roadmap item 27.5).
 | **qBittorrent 5.0.2** (App Store; 64-bit, Qt 6, NSIS installer) | Bronze | Installs from the App Store (its NSIS installer, silently, which elevates itself through UAC) and opens a `.torrent`: the Legal Notice on first start, then the Add torrent dialog over the main window with the torrent's name, size, date, info hash and file list ([history](history/2026-10-14-qbittorrent.md)) | Nothing downloaded or seeded (the test has no peers or tracker); its crash handler's stack trace has no symbols (NovaOS has no debugger engine behind `dbgeng.dll`) | nightly corpus ([`956-qbittorrent.py`](../tests/appcorpus/956-qbittorrent.py)) |
 | **WinSCP 6.3.5** (App Store; 32-bit, C++Builder VCL, Inno Setup installer) | Bronze | Installs from the App Store (its Inno Setup installer, silently, registering its 64-bit shell extension through `regsvr32`) and opens its Login dialog over its main window, whose two panels open on local folders and list their files ([history](history/2026-10-14-winscp.md)).  The Login dialog lists New Site and fills in SFTP and port 22 ([history](history/2026-12-03-wmpaint-dc.md)) | No connection or transfer checked | nightly corpus ([`952-winscp.py`](../tests/appcorpus/952-winscp.py)) |
 | **ShareX 19.0.1** (App Store; portable, Windows Forms on its own .NET 9) | Bronze | Installs from the App Store (its portable zip, which carries its own .NET 9), opens its main window, and Print Screen (ShareX's default hot key) captures the whole screen to a PNG in its `Screenshots` folder, with the notification that follows ([history](history/2026-10-15-sharex.md)) | Region capture, screen recording, uploads and the image editor not checked yet; its progress shows under its dock icon (since 2026-12-03, [history](HISTORY.md#progress-on-the-dock)); its tray icon shows on the dock since 2026-12-03 ([tray icons](HISTORY.md#tray-icons-on-the-dock)), not yet rechecked; the first start takes minutes without KVM | nightly corpus ([`960-sharex.py`](../tests/appcorpus/960-sharex.py)) |
+| **Git Extensions 7.2.1** (App Store) | Untested | — | Its first corpus run is pending: a Windows Forms program on the App Store's .NET Desktop Runtime 10 | nightly corpus ([`963-gitextensions.py`](../tests/appcorpus/963-gitextensions.py)) |
 
 ### Games and game stores
 
@@ -160,6 +161,7 @@ planned (roadmap item 27.5).
 | **OpenAL Soft 1.23.1** (App Store, Runtimes) | Gold | The App Store installs it as `OpenAL32.dll` in System32 and SysWOW64; 64- and 32-bit programs open the default device and play a sound to its end, mixed by OpenAL Soft and heard in NovaOS's sound output | Checked with `soundtest openal` only, not yet with a game that uses OpenAL | nightly corpus ([`096-openal-soft.py`](../tests/appcorpus/096-openal-soft.py)) |
 | **Microsoft Edge WebView2 runtime** (the evergreen offline installer) | Silver | The App Store installs it (WebView2 Runtime, under Runtimes): its installer, Microsoft Edge Update, installs itself machine-wide and elevated, accepts Microsoft's signature on the runtime's package and starts the runtime's own setup, which installs the runtime; a WebView2 host starts the runtime's browser process (`msedgewebview2.exe`) and its GPU, network and storage processes and gets a WebView2 environment; the host puts the browser's window inside its own, a page loads, a script runs in it and the page is drawn (Chromium's software compositor, through the Basic Render Driver, a WARP device and DirectComposition), also with DXVK installed and Venus the GPU, where the GPU process keeps ANGLE's Direct3D 11 device on the GPU and composites the page through DirectComposition on it ([WebView2](#webview2)) | Programs that host it (Roblox's and Steam's sign-in) not checked end to end | nightly corpus (installed with the App Store, `wv2host`, [`095-webview2.py`](../tests/appcorpus/095-webview2.py)) |
 | **.NET Desktop Runtime 8** (App Store) | Bronze | With the App Store's .NET Runtime 8: .NET 8 programs start, single-file ones too, and run their managed code (PowerShell 7, which needs it, every night) | WPF programs show their windows (HandBrake's main window, every night), but only that one WPF program is checked; WinForms not checked | nightly corpus ([`098-powershell.py`](../tests/appcorpus/098-powershell.py), [`962-handbrake.py`](../tests/appcorpus/962-handbrake.py)) |
+| **.NET Desktop Runtime 10** (App Store) | Untested | — | Its first corpus run is pending (Git Extensions, a Windows Forms program, needs it) | nightly corpus ([`963-gitextensions.py`](../tests/appcorpus/963-gitextensions.py)) |
 | **Wine Mono 9.4** (App Store, Runtimes) | Untested | — | Not checked yet (it is for: The .NET Framework 2.0 to 4.8 programs it is for) | — |
 | **DirectX End-User Runtimes (June 2010)** (App Store, Runtimes) | Untested | — | Not checked yet (it is for: Its D3DX, XInput and XAudio2 libraries for older games) | — |
 

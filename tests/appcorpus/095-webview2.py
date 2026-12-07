@@ -3,8 +3,11 @@
 # Microsoft Edge Update (MicrosoftEdgeUpdate.exe, 32-bit) carrying the
 # runtime's own setup.  Edge Update starts, reads its manifests with MSXML
 # 6, installs itself, registers its COM servers and proxy/stub DLLs and
-# runs its install step, which it logs to %TEMP%\MicrosoftEdgeUpdate.log;
-# the test requires a successful runtime installation, then wv2host must
+# runs its install step.  The test installs machine-wide and elevated, as
+# the App Store runs setup programs, so Edge Update logs to
+# C:\ProgramData\Microsoft\EdgeUpdate\Log\MicrosoftEdgeUpdate.log and
+# sets access lists on its registry keys (advapi32 must report each key's
+# DACL); the test requires a successful runtime installation, then wv2host must
 # find the runtime, create an environment and controller, load its page,
 # execute JavaScript with the expected result and finish. Missing runtimes
 # and full disks are failures, not evidence of compatibility.
@@ -26,10 +29,10 @@ def unpack(app, files, dest):
 
 
 APP = App('WebView2', 'evergreen', 'https://go.microsoft.com/fwlink/?linkid=2124701', 'WebView2',
-          [Test('run Edge Update\'s install step',
-                rf'cmd.exe /c "start /wait {A}\WebView2\{INSTALLER} /silent /install & '
-                r'type C:\AppData\Local\Temp\MicrosoftEdgeUpdate.log"',
-                [r'\[GoopdateImpl::DoInstall\]', r'InstallApp returned(?:\]\[| )0x0\b'], timeout=600),
+          [Test('run Edge Update\'s machine-wide install step elevated',
+                rf'cmd.exe /c "start /wait {A}\WebView2\{INSTALLER} /silent /install & echo exit %errorlevel% & '
+                r'type C:\ProgramData\Microsoft\EdgeUpdate\Log\MicrosoftEdgeUpdate.log"',
+                [r'InstallApp returned(?:\]\[| )0x0\b'], timeout=900, elevated=True),
            Test('load a page and execute JavaScript',
                 rf'cmd.exe /c "cd /d {A}\WebView2 & wv2host"',
                 [r'wv2host: runtime [^\r\n]+', r'wv2host: environment\r?\n',

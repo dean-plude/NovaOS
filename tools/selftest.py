@@ -1330,6 +1330,13 @@ def store_verdict(nova, t, out):
         out += nova.sr.read_new()
     m = pat.search(out)
     if not m:
+        if nova.q.poll() is None and getattr(nova, 'qmp', None):
+            # Where is the installer?  Ctrl+Alt+F12 makes the kernel log
+            # every program's threads, as a command that runs out of time
+            # gets (novarun.Nova.run)
+            nova.qmp.key('ctrl', 'alt', 'f12')
+            time.sleep(5)
+            out += nova.sr.read_new()
         return f'no outcome from the App Store in {t.timeout} s', out
     good = re.match(t.expect[0], m.group(1)) if t.expect else m.group(1).startswith('Installed')
     return (None if good else m.group(1)), out

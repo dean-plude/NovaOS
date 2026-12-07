@@ -51,12 +51,24 @@ signed.
 ## Nightly badges
 
 Each program that the nightly app corpus tests with the App Store's own
-download shows a badge next to its name: **Verified** (with its rating
-from [compatibility.md](compatibility.md), such as "Verified: Silver")
-when every one of its corpus tests passed in the latest scheduled run,
-or **Failed last nightly** when one failed.  The sidebar says which
-night's results it shows.  Programs the corpus does not test, or tests
-with a different download than the catalog's, have no badge.
+download shows a badge next to its name: its rating from
+[compatibility.md](compatibility.md) (**Platinum**, **Gold**,
+**Silver**, ...; **Verified** when it has no rating yet) when every one
+of its corpus tests passed in the latest scheduled run, or **Failed last
+nightly** when one failed.  The sidebar says which night's results it
+shows.  Programs the corpus does not test, or tests with a different
+download than the catalog's, have no badge.
+
+The badges also decide where a program is shown:
+
+- A program rated **Bronze** or **Borked** is on the **Experimental**
+  page only: not on Home's shelves and not in its category.
+- Home's shelves hold programs that are not Experimental, are not
+  runtimes and did not fail the last nightly run; the nightly-tested ones
+  come first, and games are ordered by rating.  The game Home leads with
+  is the first of that order.
+- Without badges (a fresh install before its first refresh) nothing is
+  Experimental and the shelves follow the catalog's order.
 
 - After a scheduled nightly run that ran the corpus, the **Corpus result**
   job writes `store-badges.json` (`tools/ci/store_badges.py`) and
@@ -130,6 +142,7 @@ catalog.
 | `publisher` | yes | At most 100 bytes. |
 | `summary` | yes | One line, at most 320 bytes. |
 | `category` | yes | `utilities`, `internet`, `media`, `graphics`, `office`, `developer` or `runtimes`. |
+| `store_category` | no | Where the redesigned App Store files the program, when that differs from `category`: one of `category`'s values, or `games`.  NovaOS releases from before the redesign refuse a catalog with a `category` they do not know but skip this key, so games keep `"category": "media"` and add `"store_category": "games"`. |
 | `url` | yes | `https://` download URL, at most 500 bytes, no spaces. |
 | `file` | yes | File name the download is saved as in `C:\Downloads`, at most 180 bytes.  One path component, unique (case-insensitive). |
 | `kind` | yes | `setup`: the download is an `.exe` installer or `.msi` package that **Install** runs.  `portable`: the download is the program itself.  `archive`: a `.zip`, `.7z`, `.tar.gz`, `.tar.zst` or 7-Zip self-extractor that 7-Zip (installed from the App Store) unpacks. |

@@ -1,14 +1,14 @@
-# The App Store's scroll bar: "store open" shows it on "All apps" (more
-# programs than fit), which must have a vertical scroll bar; the wheel,
+# The App Store's scroll bar: "store open" shows it on Home (taller
+# than the window), which must have a vertical scroll bar; the wheel,
 # Home, Page Down, End, a click on the bar's down arrow, one in its trough
-# and a drag of its thumb must each move the list by what they should.
-# The Store logs a line whenever its view changes ("[STORE] view: All apps:
+# and a drag of its thumb must each move the page by what they should.
+# The Store logs a line whenever its view changes ("[STORE] view: Home:
 # scrolled P of M px, page H; bar: vertical; list X,Y WxH"), which the test
 # reads.  Esc closes the Store afterwards, giving the Terminal back the
 # keyboard.
 import re, time
 
-VIEW = re.compile(r'\[STORE\] view: All apps: scrolled (\d+) of (\d+) px, page (\d+); '
+VIEW = re.compile(r'\[STORE\] view: Home: scrolled (\d+) of (\d+) px, page (\d+); '
                   r'bar:([a-z ]*); list (\d+),(\d+) (\d+)x(\d+)')
 ROW_H = 84                                       # kernel/apps/store.c
 state = {'why': 'the App Store was not driven'}
@@ -62,7 +62,7 @@ def drive(nova):
         seen = len(_views(nova))
         nova.qmp.type('store open\n')
         if not _wait_view(nova, seen, 30):
-            raise AssertionError('the App Store logged no view of All apps')
+            raise AssertionError('the App Store logged no view of Home')
         nova.qmp.key('home')                       # (an App Store left open may be scrolled)
         time.sleep(1)
         v = _views(nova)[-1]

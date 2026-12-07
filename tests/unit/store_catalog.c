@@ -115,7 +115,7 @@ int main(int argc, char **argv)
     assert(c); int original_count = c->count; char original_first[81] = "";
     if (original_count) strcpy(original_first, c->apps[0].name);
     kfree(c); offline.data = body; offline.size = len;
-    Store s = {0}; s.dl = s.unpack_i = s.pressed = -1;
+    Store s = {0}; s.dl = s.unpack_i = s.detail = -1;
     assert(catalog_load(&s)); assert(N_APPS == original_count);
     if (original_count) assert(!strcmp(g_catalog[0].name, original_first));
     StoreCatalog *old = g_store_catalog;

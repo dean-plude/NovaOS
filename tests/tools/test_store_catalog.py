@@ -86,7 +86,8 @@ class StoreCatalogTests(unittest.TestCase):
         self.run_catalog(raw.replace(b'"name": "7-Zip"', b'"name":"7-Zip","name":"other"'), False)
 
     def test_install_fields_paths_urls_and_limits(self):
-        for field, value in [('category', 'unknown'), ('kind', 'command'), ('color', '#xxx000'),
+        for field, value in [('category', 'unknown'), ('store_category', 'unknown'), ('store_category', ''),
+                             ('kind', 'command'), ('color', '#xxx000'),
                              ('size_mb', -1), ('size_mb', 2**32), ('size_mb', 1.2),
                              ('file', '../evil.exe'), ('file', '\\evil.exe'), ('file', 'x" -oevil'),
                              ('dest', '..'), ('dest', 'elsewhere\\nested'), ('dest', None),

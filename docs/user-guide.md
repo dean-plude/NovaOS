@@ -227,8 +227,15 @@ only for now: no graphics, sound or mouse.  Details in [dos.md](dos.md).
 
 ## Installing programs
 
-The **App Store** in the dock lists programs by category.  For each one,
-**Get** downloads it to `C:\Downloads`, **Install** installs it (by
+The **App Store** in the dock opens on **Home**: a game that ran on
+NovaOS in last night's tests, then shelves of games and everyday apps
+that work.  The sidebar has a search box (just start typing; Esc clears
+it), the categories (Games, Photo and design, Music and video, Office,
+Internet, Developer tools, Utilities), **My apps** (what is installed),
+**Updates** (NovaOS itself), **Experimental** and **Runtimes**.  A click
+on a program opens its page: its rating, when it was last tested, what
+it is and how it does on NovaOS; **Back**, Esc or Backspace returns.
+For each program, **Get** downloads it to `C:\Downloads`, **Install** installs it (by
 running its setup program or Windows Installer package, or by unpacking
 its archive with 7-Zip), and **Open** starts it.  Installed programs also
 appear in Start.  In the Terminal, `store install <name>` does the same.
@@ -239,10 +246,15 @@ connection, a busy server) is tried again from the start, up to three
 times, before the row says **Failed** with the reason and the server's
 name; each failed try is also in the serial log (`[STORE] ...`).
 Downloads can be up to 1 GB, held in memory until they are saved.
-A **Verified** badge next to a program's name means the nightly tests
-installed that same download and it passed last night (with its rating
-from [compatibility.md](compatibility.md)); **Failed last nightly**
-means it did not.
+While a download runs, a bar at the foot of the window shows the program,
+how far it is and **Cancel**.
+A badge next to a program's name is its rating from
+[compatibility.md](compatibility.md) (**Platinum**, **Gold**, **Silver**;
+**Verified** when it has none yet): the nightly tests installed that
+same download and it passed last night.  **Failed last nightly** means
+it did not.  Programs rated **Bronze** or **Borked** start on NovaOS but
+a big part of them does not work yet: they are on the **Experimental**
+page only, away from the shelves and the categories.
 
 Some programs need a runtime from the App Store's **Runtimes** category
 first; the program's note in the App Store says which:

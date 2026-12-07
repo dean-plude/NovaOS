@@ -1323,7 +1323,7 @@ static void app_card(Ui *u, GdiRect r, int i)
 /* A shelf of app cards, @rows rows of them; returns the height used */
 static int shelf_cards(Ui *u, GdiRect lr, int y, const char *name, const char *sub, int page, int cat, int rows)
 {
-    int cw, across = cards_across(lr.w - 2 * PAD, 224, &cw);
+    int cw, across = cards_across(lr.w - 2 * PAD, 300, &cw);
     int idx[24], n = shelf_apps(cat, idx, across * rows > 24 ? 24 : across * rows);
     if (!n) return 0;
     shelf_head(u, lr, y, name, sub, page);
@@ -1352,8 +1352,8 @@ static int page_home(Ui *u, GdiRect lr, int y0)
             game_card(u, RECT(lr.x + PAD + k * (cw + GAP), y + SHELF_H, cw, GAME_H), idx[k]);
         y += SHELF_H + GAME_H + 24;
     }
-    y += shelf_cards(u, lr, y, "Everyday apps", "", -1, 0, 2);
-    y += shelf_cards(u, lr, y, "Developer tools", "", PG_DEVELOPER, SC_DEVELOPER, 1);
+    y += shelf_cards(u, lr, y, "Everyday apps", "", -1, 0, 3);
+    y += shelf_cards(u, lr, y, "Developer tools", "", PG_DEVELOPER, SC_DEVELOPER, 2);
 
     int ex = experimental_count();
     if (ex) {
@@ -1363,7 +1363,7 @@ static int page_home(Ui *u, GdiRect lr, int y0)
         if (u->paint && ui_seen(u, card)) {
             char line[160];
             ksnprintf(line, sizeof(line), "%d experimental app%s start%s on NovaOS, but a big part doesn't work yet.  "
-                      "They stay out of the shelves above.", ex, ex == 1 ? "" : "s", ex == 1 ? "s" : "");
+                      "They stay off the shelves.", ex, ex == 1 ? "" : "s", ex == 1 ? "s" : "");
             GdiRoundRect(card, 8, GDI_TRANSPARENT, UI_LINE);
             ui_clip(u, RECT(card.x, card.y, br.x - 8 - card.x, card.h));
             GdiTextT(card.x + 16, card.y + 20, line, UI_TEXT2);
@@ -1566,8 +1566,9 @@ static void header(Ui *u, GdiRect c)
         ui_hit(u, back, HIT_BACK, 0);
         if (u->paint) {
             if (ui_down(u, HIT_BACK, 0)) back.y += 1;
-            UiButton(back, "Back", false);
-            AppDrawGlyph(GL_BACK, back.x + 8, back.y + 7, 16, UI_TEXT2);
+            UiButton(back, "", false);
+            AppDrawGlyph(GL_BACK, back.x + 10, back.y + 7, 16, UI_TEXT2);
+            GdiTextT(back.x + 32, back.y + (back.h - GDI_FONT_H) / 2, "Back", UI_TEXT);
             GdiFillRect(RECT(c.x + SIDE_W, c.y + HEAD_H - 1, c.w - SIDE_W, 1), UI_LINE);
         }
         return;

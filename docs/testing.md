@@ -96,16 +96,18 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   through `CreatePseudoConsole`), `kbhittest` (`_kbhit` counts only a
   key pressed with a character, as Windows' CRT: a key release or Shift
   alone waiting in the console's input does not, and `_getch` reads past
-  them; 64- and 32-bit), `guitest auto`, `inputtest` (side buttons,
-  horizontal wheel, volume keys), `usbcheck` (media keys, AC Pan, pen
-  pressure, tilt and twist, virtio pens and tablets), `anitest`
-  (animated cursors and program pointers), `cursortest` (system
-  pointers, SetSystemCursor, cursors at the display scale), `bmpcurtest`
-  (1-, 4-, 8- and 16-bit DIB sections, cursors from bitmaps with alpha
-  or monochrome masks), `pentest` (a pen as WM_POINTER* messages: enter,
-  down, update, up, leave; GetPointerPenInfo pressure, tilt, rotation,
-  barrel and eraser; DefWindowProc promotion to mouse with the pen
-  signature in GetMessageExtraInfo; WM_NCPOINTER* over a title bar and
+  them; 64- and 32-bit), `reg export` and `reg import` (.reg files in
+  regedit's UTF-16 format; findstr reads them), `guitest auto`,
+  `inputtest` (side buttons, horizontal wheel, volume keys), `usbcheck`
+  (media keys, AC Pan, pen pressure, tilt and twist, virtio pens and
+  tablets), `anitest` (animated cursors and program pointers),
+  `cursortest` (system pointers, SetSystemCursor, cursors at the display
+  scale), `bmpcurtest` (1-, 4-, 8- and 16-bit DIB sections, cursors from
+  bitmaps with alpha or monochrome masks), `pentest` (a pen as
+  WM_POINTER* messages: enter, down, update, up, leave;
+  GetPointerPenInfo pressure, tilt, rotation, barrel and eraser;
+  DefWindowProc promotion to mouse with the pen signature in
+  GetMessageExtraInfo; WM_NCPOINTER* over a title bar and
   WM_POINTERACTIVATE; the mouse as a pointer, entering and leaving
   windows; 64- and 32-bit), `wintabtest` (wintab32 with no pen and with
   a synthetic one: contexts, packets, pressure, tilt and rotation),

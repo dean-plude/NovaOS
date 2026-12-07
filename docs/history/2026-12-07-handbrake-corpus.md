@@ -36,3 +36,9 @@ The update self-test also showed a rare race: `update install` could print
 "The update failed." even though the update had been staged. The status read
 copied the updater's state before checking whether it was still busy, so it
 could pair a mid-download state with "done". It now checks busy first.
+
+With the callers logged, the HandBrake crash pointed straight at DirectWrite's
+number substitution: `AnalyzeNumberSubstitution` passed the source's NULL
+substitution on to the sink, and WPF's sink takes a reference to whatever it
+is given without checking. Ranges with no substitution are now left out, and
+dw3test checks that no NULL reaches the sink.

@@ -289,9 +289,13 @@ static HRESULT STDMETHODCALLTYPE analyzer_numbers(TextAnalyzer *analyzer, void *
         if (FAILED(hr)) return hr;
         if (!span) break;
         if (span > remaining) span = remaining;
-        hr = ((SetNumberSubstitution)VT(sink)[6])(sink, current, span, substitution);
-        if (substitution) COM_RELEASE(substitution);
-        if (FAILED(hr)) return hr;
+        /* a range with no substitution is reported to nobody: WPF's sink
+           keeps a reference to what it is given and does not check for NULL */
+        if (substitution) {
+            hr = ((SetNumberSubstitution)VT(sink)[6])(sink, current, span, substitution);
+            COM_RELEASE(substitution);
+            if (FAILED(hr)) return hr;
+        }
         current += span;
         remaining -= span;
     }

@@ -208,7 +208,7 @@ The Terminal has its own commands; `help` lists them.  The most useful:
 Any other name runs that program, so Windows command-line programs work
 as they do on Windows.  NovaOS also includes its own versions of some
 Windows tools, such as `cmd` (runs NovaOS's `cmd.exe`, for batch files),
-`find`, `findstr`, `sort`, `more`, `less`, `sc`, `pnputil`,
+`find`, `findstr`, `reg`, `sort`, `more`, `less`, `sc`, `pnputil`,
 `tzutil`, `msiexec` and `shutdown`.  Up and Down recall earlier commands.
 
 ### DOS programs

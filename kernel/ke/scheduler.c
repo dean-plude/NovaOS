@@ -780,6 +780,17 @@ static void switch_locked(RunQueue *rq)
     g_preempting[kpcr->CpuNumber] = false;
     bool slice_end = g_slice_end[kpcr->CpuNumber];
     g_slice_end[kpcr->CpuNumber] = false;
+    /* A balance-set boost is one turn on the processor for a thread that
+     * starved in a queue: one that waits has had it, and goes back to its
+     * base now.  Left to the tick that finds it running, a thread that
+     * runs a moment between waits (a wait's 100 ms recheck, wait_objects
+     * in um/um_thread.c) kept priority 15 for good, ahead of every busy
+     * thread up to 15. */
+    if (prev->state == THREAD_WAITING && prev->balance_boost) {
+        prev->priority = prev->base_priority;
+        prev->balance_boost = false;
+        prev->boost_ticks = 0;
+    }
     /* A thread whose slice is over gives way to the next thread of its
      * priority or a higher one, not to one of lower priority (boosted, it
      * runs on, as on NT) — but still to a background one (csrss gets its
@@ -840,6 +851,7 @@ static void switch_locked(RunQueue *rq)
     next->on_cpu        = true;
     next->cpu           = this_cpu();
     next->state         = THREAD_RUNNING;
+    next->timed_ready   = false;
     if (!next->preempted) next->ticks_slice = 0;    /* (a preempted one goes on with its slice) */
     next->preempted     = false;
     next->woken         = false;
@@ -1015,6 +1027,7 @@ static void hand_off_due(RunQueue *rq, uint32_t cpu, uint64_t tsc)
         t->sleep_next = NULL;
         t->in_sleepers = false;
         __atomic_store_n(&t->cpu, c, __ATOMIC_RELEASE);
+        t->timed_ready = true;
         boost(t, BOOST_TIMER);
         if (wake_preempts(t, true)) {
             rq_enqueue_front(to, t);
@@ -1315,6 +1328,7 @@ static bool wake_sleepers(RunQueue *rq, uint64_t *soonest)
             t->sleep_next = NULL;
             t->in_sleepers = false;
             if (!due || t->state != THREAD_WAITING) continue;
+            t->timed_ready = true;
             if (t->wake_tsc) boost(t, BOOST_TIMER);
             if (t->wake_tsc && cur && t->priority >= cur->priority) {
                 rq_enqueue_front(rq, t);
@@ -1366,6 +1380,19 @@ static void unblock(Thread *t, bool timer, int incr)
 {
     IrqState irq;
     RunQueue *rq = lock_thread_rq(t, &irq);
+    /* Queued by its deadline and not run since: a wait that looks again
+     * every 100 ms (wait_objects, um/um_thread.c) or one that timed out
+     * just as it was signaled.  On NT it would still be waiting, and it
+     * becomes ready now: taken out to be queued again as woken, with this
+     * wake's boost, and the balance set's clock starting now.  Counted
+     * from the recheck, a thread behind busier ones was soon boosted to
+     * 15 as starving, where NT leaves it 3 s behind them (prioritytest's
+     * background waiter, which then answered within 100 ms). */
+    if (t->state == THREAD_READY && t->timed_ready && t->next) {
+        rq_unlink(rq, t);
+        t->state = THREAD_WAITING;
+    }
+    t->timed_ready = false;
     if (t->state == THREAD_WAITING) {
         boost(t, incr);
         if (wake_preempts(t, timer)) {

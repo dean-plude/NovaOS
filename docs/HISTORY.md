@@ -19223,6 +19223,265 @@ its stack check failing (0xC0000409).
 - The `disptest` self-test lists the current mode into a `DEVMODE` filled
   with garbage and checks nothing past it changed.
 
+## Programs' security checks end them with their own reason
+
+`IsProcessorFeaturePresent(PF_FASTFAIL_AVAILABLE)` now says yes, as it has
+since Windows 8, and so does `KUSER_SHARED_DATA`'s feature table.  A
+program built with Visual C++ that fails one of its own checks, such as a
+stack cookie, ends with `__fastfail` and its code, which the crash report
+names with the exact place.  Until now the CRT fell back to
+`TerminateProcess(0xC0000409)`, and the log said only that the program
+ended itself.
+
+- `gatetest` checks that both say `__fastfail` is there.
+
+## Window buttons in Windows' icon fonts
+
+Programs that draw their own title bar, such as Firefox, WinUI and XAML
+apps, and Windows Terminal, draw its minimize, maximize, restore and close
+buttons as characters of Microsoft's icon fonts, Segoe MDL2 Assets and
+Segoe Fluent Icons.  NovaOS had neither, so the buttons came out as empty
+boxes.  It now ships **Nova Icons** (`C:\Windows\Fonts\novaicons.ttf`), a
+small icon font of its own that `tools/make_icon_font.py` draws from
+geometry at build time.  It has the window buttons and a few of the
+simplest icons (arrows, chevrons, add, remove, cancel, check mark, the
+menu and "more" buttons) at the same code points.  DirectWrite and GDI
+answer for both Segoe names with it.
+
+- `dwtest` checks that both names are installed and that the four window
+  buttons come out of one font as glyphs that draw.
+- `tests/tools/test_icon_font.py` reads the font file back: its checksums,
+  tables, family name, character map and outlines.
+
+## OpenAL Soft installs where games look for it
+
+The App Store's OpenAL Soft runtime unpacked its archive into
+`C:\Programs\OpenAL` and then looked for `C:\Windows\System32\OpenAL32.dll`,
+which nothing had put there, so the install failed. The Store now unpacks
+only its two `soft_oal.dll` files and installs them as `OpenAL32.dll`:
+the 64-bit one in System32 and the 32-bit one (`bin\Win32`) in SysWOW64,
+where a game's own OpenAL installer puts them. The Store now treats a
+`Win32` folder in an archive as 32-bit, like `x86`.
+
+- `soundtest openal [HZ] [MS]` loads `OpenAL32.dll` the way games do,
+  opens the default device and plays a sine on one source to its end.
+- The nightly corpus (`tests/appcorpus/096-openal-soft.py`) installs
+  OpenAL Soft with the Store's button, then has the 64- and 32-bit
+  soundtest play a 440 Hz tone through it. The tone must be in the sound
+  NovaOS played.
+
+## Java from the App Store, checked every night
+
+Nothing in CI ran Java any more, and the App Store's OpenJDK 21 (the
+Microsoft Build of OpenJDK) had never been checked. A new nightly corpus
+test, `tests/appcorpus/097-openjdk.py`, installs it with the Store's
+button and runs `java -version`. Then `java` compiles a program from its
+source file in memory and runs it. The program uses a thread pool,
+exceptions, a stack overflow caught as `StackOverflowError`, files in
+the temporary folder, lambdas and streams.
+
+## SMAP now stops the kernel touching a program's memory
+
+Since SMAP was turned on, a kernel access to a program's memory outside
+the copy routines was only reported and let through.  The boot self-test
+and every program in CI's full app run now come through with no such
+access, so it is stopped: the kernel reports where it happened, with the
+calls that led there, and shows its crash screen rather than reading or
+writing what a program chose.
+
+- Windows drivers keep reaching their caller's buffer directly, as Windows
+  lets them (METHOD_NEITHER I/O), both in their own code and in kernel
+  routines they call.
+- The boot log says `[PAGING] SMAP enabled`.
+
+## SMAP: the boot self-test no longer hides the stray accesses it looks for
+
+SMAP's report names each place in the kernel that touches a program's
+memory directly once, the first time it does.  The boot self-test of
+user pointers set up its pretend program's memory through the program's
+own addresses, so nine of its lines, and the shared `memcpy` and `memset`,
+were reported at every boot.  Every later access from those two routines,
+wherever it came from, went unreported.
+
+- The self-test now sets up and reads its pretend program's memory
+  through the kernel's own view of the same pages.
+- It checks that nothing it drives, the syscalls and the copy routines
+  included, touched a program's memory directly, and fails if one did.
+- The `smap` core self-test now also requires that boot self-test to have
+  passed; until now no test looked at its result.
+
+## Arrows and check marks in XAML controls
+
+XAML's own control templates draw their small symbols from the icon font
+too (`SymbolThemeFontFamily`, "Segoe Fluent Icons, Segoe MDL2 Assets"):
+the scroll bar's arrows, the flip view's and calendar's previous and next
+buttons, the time picker's Accept button and the app bar's "more" button.
+Nova Icons now has those as well, beside the check mark, chevrons and
+"more" icon it already had for check boxes, combo boxes and menus.
+
+- `tests/tools/test_icon_font.py` checks every icon maps to a drawn glyph.
+
+## ffmpeg no longer hangs on a key release
+
+The nightly FFmpeg test sometimes hung while encoding, with its encoder
+threads all waiting for frames. ffmpeg checks for a `q` between frames
+with `_kbhit` and reads it with `_getch`. NovaOS's `_kbhit` counted any
+event in the console's input as a key waiting, so the release of the
+Enter that started ffmpeg made `_getch` wait for a key press that never
+came. `_kbhit` now counts only a key pressed with a character, as
+Windows' C runtime does, and a new self-test, `kbhittest`, checks it.
+
+## PowerShell 7 in the App Store, checked every night
+
+PowerShell 7.4 is in the App Store as "PowerShell 7", and a new nightly
+corpus test, `tests/appcorpus/098-powershell.py`, installs it with the
+Store's button after the Store's .NET Runtime 8 and .NET Desktop
+Runtime 8. Then `pwsh` runs a script that loads modules, writes JSON,
+sorts a file, reads the registry, starts `cmd.exe` and reads its output,
+runs a pipeline in a second runspace and catches a .NET exception.
+
+Two things in NovaOS stopped it. PowerShell checks the system's
+software restriction policy as it starts, and advapi32 had no Safer
+functions (`SaferIdentifyLevel`, `SaferComputeTokenFromLevel` and the
+rest), so it ended before it ran anything; they are there now, and
+`acltest` checks them. And shell32's `SHGetFileInfo` did not answer
+`SHGFI_EXETYPE`, which PowerShell asks of every program it runs to tell
+a console program from a GUI one, so it took `cmd.exe` for a GUI program
+and never read its output or exit code. It now reports what kind of
+program a file is, as Windows does, and `apitest` checks it.
+
+## ripgrep, fd, jq and FFmpeg in the App Store
+
+Four programs the nightly app corpus already checks are now in the App
+Store: ripgrep, fd, jq and FFmpeg. The nightly tests for ripgrep, fd and
+FFmpeg now install them with the Store's button, so the Store's own
+install of each is checked every night, not a copy the test unpacked.
+jq is a single program that runs from `C:\Downloads`, and its test
+downloads the same file the Store does.
+
+## .NET Runtime 10, bat and fzf in the App Store
+
+.NET 10 passed the nightly corpus but was not in the App Store. It is now,
+as ".NET Runtime 10": Microsoft's portable zip, unpacked into
+`C:\Programs\dotnet` beside .NET 8, where .NET programs look for it. The
+nightly .NET test installs it with the Store's button instead of
+assembling the runtime from NuGet packages, then runs the culture and
+unhandled-exception programs on it.
+
+The Store took .NET Runtime 8 as installed whenever `dotnet.exe` was
+there, so installing .NET 10 first would have hidden it. Each runtime is
+now recognised by its own `Microsoft.NETCore.App` version folder.
+
+bat and fzf worked when checked by hand. They are in the App Store too,
+with new nightly tests (`012-bat.py`, `015-fzf.py`) that install them
+with the Store's button: bat prints a file with line numbers and lists
+its syntax set's languages, and fzf filters lines piped to it.
+
+## Godot Engine in the App Store
+
+Godot 4.7 ran the Squash the Creeps demo every night, but users had to
+fetch it themselves. It is now in the App Store as "Godot Engine",
+unpacked into `C:\Programs\Godot`, and the nightly Squash the Creeps test
+installs it with the Store's button after Mesa 3D, DXVK and VKD3D-Proton.
+The Store's note says which runtimes it needs, and that the editor
+itself has not been checked.
+
+## Neovim in the App Store
+
+Neovim worked when checked by hand. It is now in the App Store (0.11.5,
+unpacked into `C:\Programs\Neovim`), and a new nightly test,
+`091-neovim.py`, installs it with the Store's button and has it edit,
+sort and save a file without its screen.
+
+## The App Store follows its installers to the end
+
+The App Store used to start a downloaded installer (7-Zip's, GIMP's,
+Steam's and the rest) and forget it: the row went back to its button
+with no word on how the setup ended. It now keeps the installer until it
+ends and says so on the row: "Installing" while it runs, then
+"Installed" once the program's file is in place (or, for a runtime with
+no program file, once the installer exits with success or "restart
+needed"), "Setup closed without installing it" when the user cancels the
+wizard, or the installer's error code. The outcome goes to the serial
+log as an unpack's does, so `store install` reports on an installer as
+it does on an archive. A catalog refresh waits for running installers,
+as it waits for a download.
+
+When an app corpus test fails, its report now keeps a line that a
+program repeats (a call it retries) once, with how many times it came,
+so the report reaches back past the loop to what came before it.
+
+## WebView2 Runtime in the App Store
+
+With Microsoft Edge Update now able to install for every user, the
+WebView2 runtime is in the App Store as "WebView2 Runtime", under
+Runtimes. The Store runs Microsoft's offline installer elevated with no
+arguments; it installs into `C:\Programs\Microsoft\EdgeWebView`, and the
+row says "Installed" once the runtime's `msedgewebview2.exe` is in place.
+The nightly WebView2 test installs it with the Store's button, then its
+host loads a page and runs a script in it.
+
+## WebView2 Runtime installs machine-wide, elevated
+
+Microsoft Edge Update, the WebView2 runtime's installer, stopped with
+error 0x8007007A ("the data area passed to a system call is too small")
+whenever it ran elevated and installed for every user, as the App Store
+runs setup programs. It adds an entry to the access list of its own
+registry keys, and asked advapi32 for that list with
+GetNamedSecurityInfo. NovaOS answered for a registry key with no access
+list at all, which Edge Update's ATL code takes as a failure, and the
+error it then read was a stale "buffer too small" left behind by
+advapi32 measuring the security descriptor it built. advapi32 now
+reports Windows' usual access list for a registry key (SYSTEM and
+Administrators full control, Users read, CREATOR OWNER full control on
+subkeys), from GetNamedSecurityInfo and GetSecurityInfo alike, and
+builds its security descriptors without leaving an error behind. The
+WebView2 corpus test now installs the runtime machine-wide and elevated,
+then runs its host as before.
+
+When `store install` times out in an OS test, the test now asks the
+kernel for a dump of every thread first, so the report shows where the
+installer was waiting.
+
+## The balance set boosts only threads that really starve
+
+A thread waiting on an event or another object looks again every 100 ms
+(wait_objects): each recheck put it in a run queue, and behind busier
+threads of higher priority it waited there. After 3 s the balance set
+counted it as starving and raised it to 15. The boost was meant to last
+one quantum, but it only wore off at a tick that found the thread
+running. A thread that runs a moment between waits kept priority 15 for
+good, ahead of every busy thread up to 15. On Windows such a thread is
+still waiting and is never boosted. Two changes:
+
+- **A balance-set boost ends when the thread waits.** It is one turn on
+  the processor for a starved thread, and a thread that waits has had it.
+- **A real wake-up of a thread queued by its recheck** (or by a timeout
+  that came as it was signaled) and not yet run counts as the moment it
+  became ready. It gets that wake's boost, and the balance set's 3 s
+  start then, not at the recheck.
+
+`prioritytest`'s check that a background process's woken NORMAL thread
+waits behind its busy priority-10 threads failed now and then: that
+thread answered within 42 to 92 ms instead of waiting for the balance
+set.
+
+## .reg files: reg export as Windows writes them, reg import, findstr on UTF-16
+
+`reg export` wrote its .reg file in the system code page with LF line
+ends; regedit and Windows' reg.exe write UTF-16LE with a byte order mark
+and CRLF, and string types other than REG_SZ as UTF-16 bytes, which is
+what scripts and other tools expect. It now writes that format. New
+`reg import FILE` reads such a file (UTF-16LE, UTF-8 or the older ANSI
+"REGEDIT4"): `[key]` creates a key, `[-key]` deletes it with its
+subkeys, `"name"=-` deletes a value, `@` is the default value, and
+`dword:`, `hex:` and `hex(type):` data, continued over lines, are set as
+written. `findstr` now reads a file that starts with UTF-16LE's byte
+order mark (a .reg file, Edge Update's log, PowerShell output) as text,
+as Windows' findstr does, instead of matching nothing in it, and it
+searches a file named with its folder (`findstr x C:\Temp\a.txt`), which
+it used to look for under an empty name and miss.
+
 <!-- END generated:history -->
 
 ## Raw Input for the HID class driver's devices

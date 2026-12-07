@@ -29,7 +29,7 @@ typedef struct {
     GdiColor    color;         /* tile colour */
     const char *system;        /* KIND_ARCHIVE: only these files (space-separated) are
                                 * unpacked, and they go into the system folders:
-                                * from an x86 or x32 folder to SysWOW64, others to
+                                * from an x86, x32 or Win32 folder to SysWOW64, others to
                                 * System32; "path>name" renames.  Vulkan driver
                                 * manifests (*_icd.*.json) among them are registered */
     const char *id;            /* winget's package identifier (winget.exe), or NULL */

@@ -662,6 +662,40 @@ typedef struct { HICON hIcon; int iIcon; DWORD dwAttributes; WCHAR szDisplayName
 HIMAGELIST sys_image_list(int small);
 int sys_icon_index(const WCHAR *path, DWORD attrs);
 
+/* SHGFI_EXETYPE: what kind of program a file is, from its headers, as
+ * Windows reports it: 'PE' (0x4550) for a console program or a batch file,
+ * 'PE' with the subsystem version in the high word for a GUI program, 'MZ'
+ * (0x5A4D) for an MS-DOS one, and 0 for anything else, a DLL included.
+ * PowerShell asks this of every program it runs, to tell a console program,
+ * whose output it reads, from a GUI one it only starts. */
+static DWORD_PTR exe_type(LPCWSTR path)
+{
+    if (ends_with(path, ".bat") || ends_with(path, ".cmd")) return 0x4550;
+    int com = ends_with(path, ".com");
+    if (!com && !ends_with(path, ".exe")) return 0;
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0,
+                           OPEN_EXISTING, 0, 0);
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    BYTE mz[64], nt[0x60];
+    DWORD got = 0, r = 0;
+    if (ReadFile(f, mz, sizeof(mz), &got, 0) && got == sizeof(mz) && mz[0] == 'M' && mz[1] == 'Z') {
+        r = 0x5A4D;
+        LONG at = *(LONG *)(mz + 0x3C);
+        if (at >= 0x40 && SetFilePointer(f, at, 0, FILE_BEGIN) == (DWORD)at &&
+            ReadFile(f, nt, sizeof(nt), &got, 0) && got == sizeof(nt) &&
+            nt[0] == 'P' && nt[1] == 'E' && !nt[2] && !nt[3]) {
+            /* the optional header follows the 20-byte file header: its
+             * subsystem version at 48, the subsystem at 68 */
+            const BYTE *opt = nt + 24;
+            WORD chars = *(WORD *)(nt + 22), sub = *(WORD *)(opt + 68);
+            r = (chars & 0x2000 /* IMAGE_FILE_DLL */) ? 0 : sub == 2 /* IMAGE_SUBSYSTEM_WINDOWS_GUI */
+                ? 0x4550 | ((DWORD)opt[48] << 24) | ((DWORD)opt[50] << 16) : 0x4550;
+        }
+    }
+    CloseHandle(f);
+    return r ? r : com ? 0x5A4D : 0;
+}
+
 static DWORD_PTR file_info(LPCWSTR path, DWORD attrs, SHFILEINFOW *info, UINT flags)
 {
     WCHAR pbuf[MAX_PATH];
@@ -677,6 +711,7 @@ static DWORD_PTR file_info(LPCWSTR path, DWORD attrs, SHFILEINFOW *info, UINT fl
     }
     int small = (flags & 0x1 /* SHGFI_SMALLICON */) != 0;
     if (info) for (unsigned i = 0; i < sizeof(*info); i++) ((BYTE *)info)[i] = 0;
+    if (flags & 0x2000 /* SHGFI_EXETYPE */) return (a & FILE_ATTRIBUTE_DIRECTORY) ? 0 : exe_type(path);
     if (info && (flags & (0x4000 /* SHGFI_SYSICONINDEX */ | 0x100 /* SHGFI_ICON */))) {
         info->iIcon = sys_icon_index(path, a);
         if (flags & 0x100) info->hIcon = ImageList_GetIcon(sys_image_list(small), info->iIcon, ILD_TRANSPARENT);

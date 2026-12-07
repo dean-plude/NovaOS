@@ -101,24 +101,60 @@ static int matches(const char *line)
     return 0;
 }
 
-static int search(FILE *f, const char *name, int many)
+/* One line; returns 1 once /m has named the file (stop reading it) */
+static int one_line(char *line, long no, const char *name, int many, long *count)
 {
-    char line[8192];
-    long no = 0, count = 0;
-    while (fgets(line, sizeof(line), f)) {
-        no++;
-        size_t l = strlen(line);
-        while (l && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = 0;
-        if (matches(line) == !opt_v) {
-            count++;
-            if (opt_m) { printf("%s\n", name); return 1; }
-            if (opt_count) continue;
-            if (many) printf("%s:", name);
-            if (opt_n) printf("%ld:", no);
-            printf("%s\n", line);
-        }
+    size_t l = strlen(line);
+    while (l && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = 0;
+    if (matches(line) != !opt_v) return 0;
+    ++*count;
+    if (opt_m) { printf("%s\n", name); return 1; }
+    if (opt_count) return 0;
+    if (many) printf("%s:", name);
+    if (opt_n) printf("%ld:", no);
+    printf("%s\n", line);
+    return 0;
+}
+
+/* A file that starts with UTF-16LE's byte order mark (what reg export,
+ * PowerShell's Out-File and many logs write) is converted to the system
+ * code page first, as Windows' findstr does; returns its text or NULL */
+static char *utf16_text(FILE *f)
+{
+    unsigned char bom[2];
+    if (fread(bom, 1, 2, f) != 2 || bom[0] != 0xFF || bom[1] != 0xFE) { rewind(f); return NULL; }
+    size_t cap = 1 << 16, n = 0;
+    char *raw = malloc(cap);
+    for (size_t got; raw && (got = fread(raw + n, 1, cap - n, f)) > 0;) {
+        n += got;
+        if (n == cap) { char *p = realloc(raw, cap *= 2); if (!p) { free(raw); raw = NULL; } else raw = p; }
     }
-    if (opt_count) printf(many ? "%s:%ld\n" : "%.0s%ld\n", name, count);
+    if (!raw) { rewind(f); return NULL; }
+    int wn = (int)(n / 2);
+    int an = WideCharToMultiByte(CP_ACP, 0, (WCHAR *)raw, wn, NULL, 0, NULL, NULL);
+    char *text = malloc((size_t)an + 1);
+    if (text) { WideCharToMultiByte(CP_ACP, 0, (WCHAR *)raw, wn, text, an, NULL, NULL); text[an] = 0; }
+    free(raw);
+    return text;
+}
+
+static int search(FILE *f, const char *name, int many, int file)
+{
+    long no = 0, count = 0;
+    char *text = file ? utf16_text(f) : NULL;
+    if (text) {
+        for (char *line = text, *next; line && *line; line = next) {
+            next = strchr(line, '\n');
+            if (next) *next++ = 0;
+            if (one_line(line, ++no, name, many, &count)) break;
+        }
+        free(text);
+    } else {
+        char line[8192];
+        while (fgets(line, sizeof(line), f))
+            if (one_line(line, ++no, name, many, &count)) break;
+    }
+    if (opt_count && !opt_m) printf(many ? "%s:%ld\n" : "%.0s%ld\n", name, count);
     return count > 0;
 }
 
@@ -128,7 +164,7 @@ static int search_path(const char *spec, int many)
     char dir[MAX_PATH];
     snprintf(dir, sizeof(dir), "%s", spec);
     char *slash = strrchr(dir, '\\');
-    const char *mask = slash ? slash + 1 : spec;
+    const char *mask = slash ? spec + (slash - dir) + 1 : spec;   /* in @spec: dir is cut below */
     if (slash) slash[1] = 0; else dir[0] = 0;
     char pat[MAX_PATH * 2];
     snprintf(pat, sizeof(pat), "%s%s", dir, mask);
@@ -141,7 +177,7 @@ static int search_path(const char *spec, int many)
             snprintf(p, sizeof(p), "%s%s", dir, fd.cFileName);
             FILE *f = fopen(p, "rb");
             if (!f) continue;
-            if (search(f, p, many)) found = 1;
+            if (search(f, p, many, 1)) found = 1;
             fclose(f);
         } while (FindNextFileA(h, &fd));
         FindClose(h);
@@ -192,7 +228,7 @@ int main(int argc, char **argv)
     }
     if (!npats) { fprintf(stderr, "FINDSTR: Bad command line\n"); return 2; }
     int found = 0;
-    if (first_file >= argc) return search(stdin, "", 0) ? 0 : 1;
+    if (first_file >= argc) return search(stdin, "", 0, 0) ? 0 : 1;
     int many = argc - first_file > 1 || opt_s || strpbrk(argv[first_file], "*?");
     for (int i = first_file; i < argc; i++) if (search_path(argv[i], many)) found = 1;
     return found ? 0 : 1;

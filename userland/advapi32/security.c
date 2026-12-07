@@ -678,6 +678,126 @@ WINADVAPI BOOL WINAPI IsTokenRestricted(HANDLE t)
     return v != 0;
 }
 
+/* -----------------------------------------------------------------------
+ * Software Restriction Policies (Safer).  NovaOS has no such policy, so
+ * every program is at the level Windows gives code no rule names,
+ * Unrestricted (SAFER_LEVELID_FULLYTRUSTED): SaferIdentifyLevel answers
+ * it, and its token is the caller's own (none at all with
+ * SAFER_TOKEN_NULL_IF_EQUAL, which is how PowerShell asks whether a
+ * script may run).  A level made with SaferCreateLevel gives what Windows
+ * gives: Disallowed refuses (ERROR_ACCESS_DISABLED_BY_POLICY), the lower
+ * ones a restricted copy (Administrators deny-only, privileges removed).
+ * ----------------------------------------------------------------------- */
+#define SAFER_LEVELID_DISALLOWED   0x00000
+#define SAFER_LEVELID_UNTRUSTED    0x01000
+#define SAFER_LEVELID_CONSTRAINED  0x10000
+#define SAFER_LEVELID_NORMALUSER   0x20000
+#define SAFER_LEVELID_FULLYTRUSTED 0x40000
+#define SAFER_SCOPEID_MACHINE      1
+#define SAFER_TOKEN_NULL_IF_EQUAL  0x1
+
+typedef struct { DWORD magic, level, scope; } SAFER_LEVEL;
+#define SAFER_MAGIC 0x53414652u                         /* 'SAFR' */
+
+static BOOL safer_level(DWORD scope, DWORD level, HANDLE *out)
+{
+    if (!out) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    SAFER_LEVEL *l = HeapAlloc(GetProcessHeap(), 0, sizeof(*l));
+    if (!l) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+    l->magic = SAFER_MAGIC;
+    l->level = level;
+    l->scope = scope;
+    *out = (HANDLE)l;
+    return TRUE;
+}
+
+static SAFER_LEVEL *safer_of(HANDLE h)
+{
+    SAFER_LEVEL *l = (SAFER_LEVEL *)h;
+    if (!l || l->magic != SAFER_MAGIC) { SetLastError(ERROR_INVALID_HANDLE); return 0; }
+    return l;
+}
+
+WINADVAPI BOOL WINAPI SaferCreateLevel(DWORD scope, DWORD level, DWORD flags, HANDLE *out, LPVOID reserved)
+{
+    (void)flags; (void)reserved;
+    if (level != SAFER_LEVELID_DISALLOWED && level != SAFER_LEVELID_UNTRUSTED && level != SAFER_LEVELID_CONSTRAINED &&
+        level != SAFER_LEVELID_NORMALUSER && level != SAFER_LEVELID_FULLYTRUSTED) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    return safer_level(scope, level, out);
+}
+
+/* (@props: SAFER_CODE_PROPERTIES, of which no rule here needs anything) */
+WINADVAPI BOOL WINAPI SaferIdentifyLevel(DWORD n, LPVOID props, HANDLE *out, LPVOID reserved)
+{
+    (void)n; (void)props; (void)reserved;
+    return safer_level(SAFER_SCOPEID_MACHINE, SAFER_LEVELID_FULLYTRUSTED, out);
+}
+
+WINADVAPI BOOL WINAPI SaferCloseLevel(HANDLE h)
+{
+    SAFER_LEVEL *l = safer_of(h);
+    if (!l) return FALSE;
+    l->magic = 0;
+    HeapFree(GetProcessHeap(), 0, l);
+    return TRUE;
+}
+
+WINADVAPI BOOL WINAPI SaferComputeTokenFromLevel(HANDLE h, HANDLE in, PHANDLE out, DWORD flags, LPVOID reserved)
+{
+    (void)reserved;
+    SAFER_LEVEL *l = safer_of(h);
+    if (!l) return FALSE;
+    if (!out) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    *out = 0;
+    if (l->level == SAFER_LEVELID_DISALLOWED) { SetLastError(1260 /* ERROR_ACCESS_DISABLED_BY_POLICY */); return FALSE; }
+    if (l->level == SAFER_LEVELID_FULLYTRUSTED && (flags & SAFER_TOKEN_NULL_IF_EQUAL)) return TRUE;
+    HANDLE src = in, own = 0;
+    if (!src) {
+        if (!OpenThreadToken(GetCurrentThread(), TOKEN_DUPLICATE | TOKEN_QUERY, TRUE, &own) &&
+            !OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY, &own))
+            return FALSE;
+        src = own;
+    }
+    BOOL ok;
+    if (l->level == SAFER_LEVELID_FULLYTRUSTED)
+        ok = DuplicateTokenEx(src, TOKEN_ALL_ACCESS, 0, SecurityImpersonation, TokenPrimary, out);
+    else {
+        SID_IDENTIFIER_AUTHORITY nt = { { 0, 0, 0, 0, 0, 5 } };
+        PSID admins = 0;
+        ok = AllocateAndInitializeSid(&nt, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &admins);
+        if (ok) {
+            SID_AND_ATTRIBUTES deny = { admins, 0 };
+            ok = CreateRestrictedToken(src, DISABLE_MAX_PRIVILEGE, 1, &deny, 0, 0, 0, 0, out);
+            FreeSid(admins);
+        }
+    }
+    if (own) CloseHandle(own);
+    return ok;
+}
+
+/* SaferObjectLevelId (1), SaferObjectScopeId (2), SaferObjectFriendlyName (3) */
+WINADVAPI BOOL WINAPI SaferGetLevelInformation(HANDLE h, DWORD cls, LPVOID buf, DWORD size, LPDWORD need)
+{
+    SAFER_LEVEL *l = safer_of(h);
+    if (!l) return FALSE;
+    const WCHAR *name = l->level == SAFER_LEVELID_FULLYTRUSTED ? L"Unrestricted" :
+                        l->level == SAFER_LEVELID_NORMALUSER ? L"Basic User" :
+                        l->level == SAFER_LEVELID_CONSTRAINED ? L"Restricted" :
+                        l->level == SAFER_LEVELID_UNTRUSTED ? L"Untrusted" : L"Disallowed";
+    DWORD v = cls == 1 ? l->level : l->scope, n;
+    const void *src = &v;
+    if (cls == 1 || cls == 2) n = sizeof(DWORD);
+    else if (cls == 3) { n = (DWORD)((lstrlenW(name) + 1) * sizeof(WCHAR)); src = name; }
+    else { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (need) *need = n;
+    if (!buf || size < n) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+    memcpy(buf, src, n);
+    return TRUE;
+}
+
 static const char *const g_privs[] = {
     0, 0, "SeCreateTokenPrivilege", "SeAssignPrimaryTokenPrivilege", "SeLockMemoryPrivilege", "SeIncreaseQuotaPrivilege",
     "SeMachineAccountPrivilege", "SeTcbPrivilege", "SeSecurityPrivilege", "SeTakeOwnershipPrivilege", "SeLoadDriverPrivilege",
@@ -1139,6 +1259,17 @@ WINADVAPI BOOL WINAPI AccessCheck(PSECURITY_DESCRIPTOR sd, HANDLE token, DWORD w
     return TRUE;
 }
 
+/* A self-relative copy of @abs in LocalAlloc'd memory (measured first:
+ * a probe would leave ERROR_INSUFFICIENT_BUFFER behind as the last error,
+ * which a caller that fails for another reason then reports) */
+static PSECURITY_DESCRIPTOR local_copy(SECURITY_DESCRIPTOR *abs)
+{
+    DWORD n = GetSecurityDescriptorLength(abs);
+    BYTE *sd = LocalAlloc(LMEM_ZEROINIT, n);
+    if (sd) make_self_relative(abs, sd, &n);
+    return sd;
+}
+
 /* The descriptor every object has: owned by the user, no DACL (full access) */
 static PSECURITY_DESCRIPTOR default_sd(void)
 {
@@ -1146,11 +1277,38 @@ static PSECURITY_DESCRIPTOR default_sd(void)
     InitializeSecurityDescriptor(&abs, 1);
     abs.Owner = (PSID)g_user_sid;
     abs.Group = (PSID)g_users_sid;
-    DWORD n = 0;
-    make_self_relative(&abs, 0, &n);
-    BYTE *sd = LocalAlloc(LMEM_ZEROINIT, n);
-    if (sd) make_self_relative(&abs, sd, &n);
-    return sd;
+    return local_copy(&abs);
+}
+
+/* A registry key's descriptor, as Windows gives one under HKLM\SOFTWARE:
+ * owned by Administrators; SYSTEM and Administrators in full, Users read,
+ * and the creator of a subkey in full (each passed on to subkeys).  Keys
+ * keep no descriptor of their own (RegSetKeySecurity changes nothing), but
+ * a DACL must be there: ATL's AtlGetDacl fails on a key without one, and
+ * Microsoft Edge Update's machine install, which adds an entry to its
+ * ClientStateMedium key's DACL that way, stopped there */
+static PSECURITY_DESCRIPTOR registry_sd(void)
+{
+    static const BYTE creator_owner[] = { 1, 1, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0 };    /* S-1-3-0 */
+    DWORD buf[(sizeof(ACL) + 4 * (8 + 16)) / 4];
+    PACL acl = (PACL)buf;
+    InitializeAcl(acl, sizeof(buf), ACL_REVISION);
+    add_ace(acl, 0, 0x02 /* CONTAINER_INHERIT */, 0xF003F /* KEY_ALL_ACCESS */, (PSID)g_system_sid);
+    add_ace(acl, 0, 0x02, 0xF003F, (PSID)g_admins_sid);
+    add_ace(acl, 0, 0x02, 0x20019 /* KEY_READ */, (PSID)g_users_sid);
+    add_ace(acl, 0, 0x0A /* CONTAINER_INHERIT | INHERIT_ONLY */, GENERIC_ALL, (PSID)creator_owner);
+    acl->AclSize = (WORD)acl_used(acl);
+    SECURITY_DESCRIPTOR abs;
+    InitializeSecurityDescriptor(&abs, 1);
+    abs.Owner = (PSID)g_admins_sid;
+    abs.Group = (PSID)g_system_sid;
+    SetSecurityDescriptorDacl(&abs, TRUE, acl, FALSE);
+    return local_copy(&abs);
+}
+
+static BOOL is_registry(SE_OBJECT_TYPE t)
+{
+    return t == SE_REGISTRY_KEY || t == 12 /* SE_REGISTRY_WOW64_32KEY */ || t == 13 /* SE_REGISTRY_WOW64_64KEY */;
 }
 
 /* A file or directory, opened to read or change its descriptor: with
@@ -1206,23 +1364,29 @@ static DWORD security_info(HANDLE h, SECURITY_INFORMATION si, PSID *owner, PSID 
     return ERROR_SUCCESS;
 }
 
-/* The descriptor of what keeps none (owned by the user, no DACL) */
-static DWORD default_info(PSID *owner, PSID *group, PACL *dacl, PACL *sacl, PSECURITY_DESCRIPTOR *sd)
+/* The parts of a descriptor made here (default_sd, registry_sd) */
+static DWORD made_info(PSECURITY_DESCRIPTOR d, PSID *owner, PSID *group, PACL *dacl, PACL *sacl, PSECURITY_DESCRIPTOR *sd)
 {
-    PSECURITY_DESCRIPTOR d = default_sd();
     if (!d) return ERROR_NOT_ENOUGH_MEMORY;
     if (owner) *owner = sd_part(d, 0);
     if (group) *group = sd_part(d, 1);
-    if (dacl) *dacl = 0;
+    if (dacl) *dacl = sd_part(d, 3);
     if (sacl) *sacl = 0;
     if (sd) *sd = d;
     else LocalFree(d);                      /* only the pointers were wanted: MSDN requires @sd with them */
     return ERROR_SUCCESS;
 }
 
+/* The descriptor of what keeps none (owned by the user, no DACL) */
+static DWORD default_info(PSID *owner, PSID *group, PACL *dacl, PACL *sacl, PSECURITY_DESCRIPTOR *sd)
+{
+    return made_info(default_sd(), owner, group, dacl, sacl, sd);
+}
+
 static DWORD named_info(LPCWSTR name, SE_OBJECT_TYPE t, SECURITY_INFORMATION si, PSID *owner, PSID *group,
                         PACL *dacl, PACL *sacl, PSECURITY_DESCRIPTOR *sd)
 {
+    if (is_registry(t)) return made_info(registry_sd(), owner, group, dacl, sacl, sd);
     if (t != SE_FILE_OBJECT) return default_info(owner, group, dacl, sacl, sd);
     HANDLE h = open_named(name, si, FALSE);
     if (h == INVALID_HANDLE_VALUE) return GetLastError();
@@ -1251,6 +1415,7 @@ WINADVAPI DWORD WINAPI GetSecurityInfo(HANDLE h, SE_OBJECT_TYPE t, SECURITY_INFO
     /* NovaOS's one window station and desktop are user32 pseudo handles,
      * not kernel objects: they carry the default descriptor */
     if (t == SE_WINDOW_OBJECT) return default_info(owner, group, dacl, sacl, sd);
+    if (is_registry(t)) return made_info(registry_sd(), owner, group, dacl, sacl, sd);   /* (see registry_sd) */
     return security_info(h, si, owner, group, dacl, sacl, sd);
 }
 

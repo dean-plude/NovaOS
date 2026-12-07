@@ -14,6 +14,12 @@
  * Only syscalls that need no current process are exercised here: the boot
  * context is not an ETHREAD, so anything that resolves the current
  * process or its handle table would read garbage.
+ *
+ * The test plays the program's part too, setting up what a syscall reads
+ * and looking at what it wrote.  It does that through the kernel's own
+ * view of the same pages (kview), since a kernel access to the program's
+ * addresses is what SMAP catches: the test checks that nothing it drives
+ * makes such an access.
  */
 
 #include "probe.h"
@@ -51,6 +57,13 @@ static bool is_status(UINT64 r, NTSTATUS s) { return (NTSTATUS)(UINT32)r == s; }
  * Mapping setup / teardown
  * ----------------------------------------------------------------------- */
 static uintptr_t g_data[2];
+
+/* The kernel's view of the test page byte at user address @va */
+static void *kview(UINT64 va)
+{
+    UINT64 off = va - PROBE_TEST_VA;
+    return (void *)(uintptr_t)(PHYSMAP_BASE + g_data[off / PAGE_SIZE] + (off % PAGE_SIZE));
+}
 
 static bool map_test_pages(void)
 {
@@ -134,7 +147,7 @@ static void test_probe_rules(void)
           == STATUS_ACCESS_VIOLATION, "unmapped user page rejected");
 
     char s[8];
-    memcpy(rw, "hello", 6);
+    memcpy(kview(PROBE_TEST_VA), "hello", 6);
     CHECK(CopyStringFromUser(s, sizeof(s), rw) == STATUS_SUCCESS && !strcmp(s, "hello"),
           "user string captured");
     CHECK(CopyStringFromUser(s, sizeof(s), (const char *)(uintptr_t)kaddr)
@@ -145,17 +158,20 @@ static void test_probe_rules(void)
 static void test_capture(void)
 {
     /* Build OBJECT_ATTRIBUTES → UNICODE_STRING → L"Ab" in the user page */
-    UINT8 *u = (UINT8 *)(uintptr_t)PROBE_TEST_VA;
-    memset(u, 0, 0x200);
+    UINT8 *u = (UINT8 *)(uintptr_t)PROBE_TEST_VA;      /* the program's addresses */
+    UINT8 *k = kview(PROBE_TEST_VA);                   /* the same bytes, for the test */
+    memset(k, 0, 0x200);
     WCHAR *name = (WCHAR *)(u + 0x100);
-    name[0] = L'A'; name[1] = L'b';
+    ((WCHAR *)(k + 0x100))[0] = L'A'; ((WCHAR *)(k + 0x100))[1] = L'b';
     UNICODE_STRING    *us = (UNICODE_STRING *)(u + 0x80);
-    us->Length = 4; us->MaximumLength = 4; us->Buffer = name;
+    UNICODE_STRING    *kus = (UNICODE_STRING *)(k + 0x80);
+    kus->Length = 4; kus->MaximumLength = 4; kus->Buffer = name;
     OBJECT_ATTRIBUTES *oa = (OBJECT_ATTRIBUTES *)u;
-    oa->Length     = sizeof(*oa);
-    oa->ObjectName = us;
-    oa->Attributes = OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE | OBJ_PERMANENT;
-    oa->SecurityDescriptor = (void *)(uintptr_t)0xDEADBEEF;
+    OBJECT_ATTRIBUTES *koa = (OBJECT_ATTRIBUTES *)k;
+    koa->Length     = sizeof(*koa);
+    koa->ObjectName = us;
+    koa->Attributes = OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE | OBJ_PERMANENT;
+    koa->SecurityDescriptor = (void *)(uintptr_t)0xDEADBEEF;
 
     CAPTURED_OBJECT_ATTRIBUTES coa;
     NTSTATUS s = CaptureObjectAttributes(oa, &coa);
@@ -174,11 +190,11 @@ static void test_capture(void)
     }
 
     /* Name buffer pointing into the kernel must be refused */
-    us->Buffer = (WCHAR *)(uintptr_t)&g_kernel_secret;
+    kus->Buffer = (WCHAR *)(uintptr_t)&g_kernel_secret;
     CHECK(CaptureObjectAttributes(oa, &coa) == STATUS_ACCESS_VIOLATION,
           "kernel name buffer rejected");
-    us->Buffer = name;
-    us->Length = 3;   /* odd byte length */
+    kus->Buffer = name;
+    kus->Length = 3;   /* odd byte length */
     CHECK(CaptureObjectAttributes(oa, &coa) == STATUS_INVALID_PARAMETER,
           "odd name length rejected");
 }
@@ -187,7 +203,7 @@ static void test_syscalls(void)
 {
     UINT64 kaddr = (UINT64)(uintptr_t)&g_kernel_secret;
     UINT64 before = g_kernel_secret;
-    UINT64 *u = (UINT64 *)(uintptr_t)PROBE_TEST_VA;
+    UINT64 *u = kview(PROBE_TEST_VA);    /* the program's first page, as the test sees it */
 
     /* Writes aimed at kernel memory are refused and leave it intact */
     CHECK(is_status(sys(SYSCALL_NtQuerySystemTime, kaddr, 0, 0, 0),
@@ -224,10 +240,11 @@ static void test_syscalls(void)
 
     /* RtlInitUnicodeString: src L"Hi" at +0x200, dest at +0x100 */
     WCHAR *src = (WCHAR *)(uintptr_t)(PROBE_TEST_VA + 0x200);
-    src[0] = L'H'; src[1] = L'i'; src[2] = 0;
-    UNICODE_STRING *dst = (UNICODE_STRING *)(uintptr_t)(PROBE_TEST_VA + 0x100);
+    WCHAR *ksrc = kview(PROBE_TEST_VA + 0x200);
+    ksrc[0] = L'H'; ksrc[1] = L'i'; ksrc[2] = 0;
+    UNICODE_STRING *dst = kview(PROBE_TEST_VA + 0x100);
     memset(dst, 0, sizeof(*dst));
-    sys(KH_RtlInitUnicodeString, (UINT64)(uintptr_t)dst, (UINT64)(uintptr_t)src, 0, 0);
+    sys(KH_RtlInitUnicodeString, PROBE_TEST_VA + 0x100, (UINT64)(uintptr_t)src, 0, 0);
     CHECK(dst->Length == 4 && dst->MaximumLength == 6 && dst->Buffer == src,
           "RtlInitUnicodeString(user) works");
 
@@ -266,9 +283,12 @@ void KiProbeSelfTest(void)
     IrqState irq = irq_save();
 
     if (map_test_pages()) {
+        UINT32 smap = SmapFaultCount();
         test_probe_rules();
         test_capture();
         test_syscalls();
+        CHECK(SmapFaultCount() == smap,
+              "no direct kernel access to the program's pages (SMAP)");
     }
     unmap_test_pages();
     test_vma_ranges();

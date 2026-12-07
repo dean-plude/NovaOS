@@ -14,7 +14,9 @@
  *     system call left with, debug registers clear) and SetThreadContext
  *     on it resumes at the CONTEXT;
  *   - __fastfail (int 0x29) ends the program at once with
- *     STATUS_STACK_BUFFER_OVERRUN; no handler of its own runs.
+ *     STATUS_STACK_BUFFER_OVERRUN; no handler of its own runs; and
+ *     IsProcessorFeaturePresent(PF_FASTFAIL_AVAILABLE) says it is there, as
+ *     since Windows 8, so the CRT's security checks use it.
  *
  * All faithful to Windows, nothing bypassed.
  */
@@ -200,7 +202,12 @@ int main(int argc, char **argv)
     }
     CHECK("SetThreadContext on itself resumed at the CONTEXT", rounds == 2);
 
-    /* __fastfail ends the program with STATUS_STACK_BUFFER_OVERRUN */
+    /* __fastfail is there (PF_FASTFAIL_AVAILABLE, 23), in kernel32 and in
+     * KUSER_SHARED_DATA's ProcessorFeatures, and ends the program with
+     * STATUS_STACK_BUFFER_OVERRUN */
+    CHECK("IsProcessorFeaturePresent(PF_FASTFAIL_AVAILABLE)", IsProcessorFeaturePresent(23));
+    CHECK("KUSER_SHARED_DATA ProcessorFeatures[PF_FASTFAIL_AVAILABLE]",
+          ((volatile BYTE *)(ULONG_PTR)0x7FFE0274)[23] == 1);
     char exe[MAX_PATH], cmd[MAX_PATH + 16];
     GetModuleFileNameA(NULL, exe, sizeof(exe));
     snprintf(cmd, sizeof(cmd), "\"%s\" fastfail", exe);

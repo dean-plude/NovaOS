@@ -208,7 +208,7 @@ The Terminal has its own commands; `help` lists them.  The most useful:
 Any other name runs that program, so Windows command-line programs work
 as they do on Windows.  NovaOS also includes its own versions of some
 Windows tools, such as `cmd` (runs NovaOS's `cmd.exe`, for batch files),
-`find`, `findstr`, `sort`, `more`, `less`, `sc`, `pnputil`,
+`find`, `findstr`, `reg`, `sort`, `more`, `less`, `sc`, `pnputil`,
 `tzutil`, `msiexec` and `shutdown`.  Up and Down recall earlier commands.
 
 ### DOS programs
@@ -232,6 +232,8 @@ The **App Store** in the dock lists programs by category.  For each one,
 running its setup program or Windows Installer package, or by unpacking
 its archive with 7-Zip), and **Open** starts it.  Installed programs also
 appear in Start.  In the Terminal, `store install <name>` does the same.
+While a setup program runs, its row says **Installing**; when it ends,
+the row says whether the program was installed.
 A download that fails on the way (no data for 30 seconds, a dropped
 connection, a busy server) is tried again from the start, up to three
 times, before the row says **Failed** with the reason and the server's

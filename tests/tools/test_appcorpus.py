@@ -77,16 +77,13 @@ class CorpusTests(unittest.TestCase):
         self.assertFalse(webview.https)
         self.assertFalse(appcorpus.network_required([next(a for a in appcorpus.APPS if a.name == 'jq')]))
 
+    def test_failure_lines_keep_a_repeated_line_once(self):
+        out = 'start\n[SCHED] tick\nretry\nother\nretry\nretry\nend'
+        self.assertEqual(appcorpus.failure_lines(out), ['start', 'retry  (x3)', 'other', 'end'])
+
     def test_webview_requires_install_success(self):
-        t = next(a for a in appcorpus.APPS if a.name == 'WebView2').tests[0]
-        prefix = '[UM] Started cmd.exe (PID 1)\n'
-        suffix = '\n[UM] cmd.exe (PID 1) exited with code 0\n'
-        attempted = prefix + '[GoopdateImpl::DoInstall]\n' + suffix
-        self.assertIsNotNone(verdict(t, attempted, True, 'cmd.exe'))
-        self.assertIsNone(verdict(t, attempted + 'InstallApp returned 0x0\n', True, 'cmd.exe'))
-        self.assertIsNone(verdict(t, attempted + '[InstallApp returned][0x0][type:1][code: 0]\n', True, 'cmd.exe'))
-        for code in ('0x80070070', '0x80070002', '0x01'):
-            self.assertIsNotNone(verdict(t, attempted + f'[InstallApp returned][{code}]\n', True, 'cmd.exe'))
+        app = next(a for a in appcorpus.APPS if a.name == 'WebView2')
+        self.assertEqual(app.tests[0].store, 'WebView2 Runtime')
 
     def test_webview_requires_every_host_milestone(self):
         t = next(a for a in appcorpus.APPS if a.name == 'WebView2').tests[1]

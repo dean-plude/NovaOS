@@ -19,23 +19,26 @@
 # shaders: tools/build_vkd3d_proton.py).  The game's music (an autoloaded
 # player) must be heard: NovaOS boots with a sound card, which Godot's
 # WASAPI driver opens through IAudioClient3 (without one it finds no
-# endpoint and plays nothing, as on Windows).  Takes the keyboard.
+# endpoint and plays nothing, as on Windows).  Godot itself comes from the
+# App Store ("Godot Engine", unpacked into C:\Programs\Godot); the game's
+# project is put in C:\Apps\Squash the Creeps, where a user can write (Godot
+# writes its imported assets and the log there; C:\Programs is read-only to
+# users, as Program Files is).  Takes the keyboard.
 import os
 import shutil
 import zipfile
 
 DIR = r'C:\Apps\Squash the Creeps'
-GODOT = 'Godot_v4.7-stable_win64'
+GODOT = r'C:\Programs\Godot\Godot_v4.7-stable_win64'
 LOG = DIR + r'\godot.log'
 
-DOC = 'Squash the Creeps (Godot 4.7 drawing with Direct3D 12 through VKD3D-Proton)'
+DOC = 'Squash the Creeps (Godot 4.7 from the App Store drawing with Direct3D 12 through VKD3D-Proton)'
 
 
-def unpack(app, files, dest):
-    """Godot's two executables and the game's project folder (game/)"""
-    os.makedirs(dest)
-    with zipfile.ZipFile(files[0]) as z:
-        z.extractall(dest)
+def unpack(app, files, programs):
+    """the game's project folder (C:\\Apps\\Squash the Creeps\\game); the Store installs Godot"""
+    dest = os.path.join(os.path.dirname(programs), 'Apps', app.dir)
+    os.makedirs(dest, exist_ok=True)
     with zipfile.ZipFile(files[1]) as z:
         z.extractall(dest)
     shutil.move(os.path.join(dest, 'squash_the_creeps'), os.path.join(dest, 'game'))
@@ -69,6 +72,7 @@ APP = App('Squash the Creeps', '4.7',
           [Test('install Mesa 3D', 'store install Mesa 3D', store='Mesa 3D', timeout=1200),
            Test('install DXVK', 'store install DXVK', store='DXVK', timeout=600),
            Test('install VKD3D-Proton', 'store install VKD3D-Proton', store='VKD3D-Proton', timeout=600),
+           Test('install Godot', 'store install Godot Engine', store='Godot Engine', timeout=1200),
            Test('its folder', rf'cd "{DIR}"', builtin=True),
            Test('import its assets', f'{GODOT}_console.exe --headless --path game --import', timeout=1800),
            Test('plays on Direct3D 12', f'start {GODOT}.exe --path game --rendering-driver d3d12 '
@@ -76,6 +80,6 @@ APP = App('Squash the Creeps', '4.7',
            Test('Godot used Direct3D 12', f'type "{LOG}"',
                 expect=[r'D3D12|Direct3D 12', r'\A(?![\s\S]*PipelineState failed)'], builtin=True),
            Test('back to Documents', r'cd C:\Documents', builtin=True)],
-          unpack=unpack, gui=True, runtimes=['Mesa 3D', 'DXVK', 'VKD3D-Proton'], interact=drawn,
+          store='Godot Engine', unpack=unpack, gui=True, runtimes=['Mesa 3D', 'DXVK', 'VKD3D-Proton'], interact=drawn,
           extra=['https://github.com/godotengine/godot-demo-projects/releases/download/4.7-6ad6167/3d_squash_the_creeps.zip'],
           sound=(None, 5000), reference=False, close_wait=600)

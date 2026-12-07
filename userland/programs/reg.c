@@ -5,6 +5,7 @@
  *   reg add    KEY [/v NAME | /ve] [/t TYPE] [/d DATA] [/s SEP] [/f]
  *   reg delete KEY [/v NAME | /ve | /va] [/f]
  *   reg export KEY FILE [/y]
+ *   reg import FILE
  *
  * KEY starts with a root: HKLM, HKCU, HKCR, HKU, HKCC (or the long names).
  */
@@ -12,6 +13,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
+#include <wchar.h>
+#include <wctype.h>
 
 static const struct { const char *s, *l; HKEY k; } roots[] = {
     { "HKLM", "HKEY_LOCAL_MACHINE",  HKEY_LOCAL_MACHINE },
@@ -40,6 +44,7 @@ static int usage(void)
         "       reg add    KEY [/v NAME | /ve] [/t TYPE] [/d DATA] [/s SEP] [/f]\n"
         "       reg delete KEY [/v NAME | /ve | /va] [/f]\n"
         "       reg export KEY FILE [/y]\n"
+        "       reg import FILE\n"
         "KEY is ROOT\\path, ROOT one of HKLM HKCU HKCR HKU HKCC\n");
     return 1;
 }
@@ -282,53 +287,93 @@ static int cmd_delete(int argc, char **argv)
     return 0;
 }
 
-/* .reg text: one [key] section per key, "name"=data lines, as regedit writes it */
-static void export_str(FILE *f, const char *s, size_t n)
+/* .reg files as regedit and Windows' reg.exe write them: UTF-16LE with a
+ * byte order mark, CRLF line ends, one [key] section per key and
+ * "name"=data lines (strings quoted with \ and " escaped, dword:, hex: and
+ * hex(type): for everything else, a string type's data as UTF-16 bytes) */
+typedef struct { WCHAR *p; size_t n, cap; } wbuf;
+
+static void wput(wbuf *b, const WCHAR *s, size_t n)
 {
-    fputc('"', f);
-    for (size_t i = 0; i < n && s[i]; i++) {
-        if (s[i] == '"' || s[i] == '\\') fputc('\\', f);
-        fputc(s[i], f);
+    if (b->n + n + 1 > b->cap) {
+        size_t cap = b->cap ? b->cap : 4096;
+        while (b->n + n + 1 > cap) cap *= 2;
+        WCHAR *p = realloc(b->p, cap * sizeof(WCHAR));
+        if (!p) return;
+        b->p = p;
+        b->cap = cap;
     }
-    fputc('"', f);
+    memcpy(b->p + b->n, s, n * sizeof(WCHAR));
+    b->n += n;
+    b->p[b->n] = 0;
 }
 
-static void export_key(FILE *f, HKEY k, const char *path)
+static void wputs(wbuf *b, const WCHAR *s) { wput(b, s, wcslen(s)); }
+
+static void wputa(wbuf *b, const char *s)            /* ASCII */
 {
-    fprintf(f, "\n[%s]\n", path);
+    while (*s) { WCHAR c = (unsigned char)*s++; wput(b, &c, 1); }
+}
+
+static void wquote(wbuf *b, const WCHAR *s, size_t n)
+{
+    wputs(b, L"\"");
+    for (size_t i = 0; i < n && s[i]; i++) {
+        if (s[i] == L'"' || s[i] == L'\\') wputs(b, L"\\");
+        wput(b, s + i, 1);
+    }
+    wputs(b, L"\"");
+}
+
+static void export_key(wbuf *b, HKEY k, const WCHAR *path)
+{
+    wputs(b, L"\r\n[");
+    wputs(b, path);
+    wputs(b, L"]\r\n");
     DWORD maxname = 0, maxdata = 0;
-    RegQueryInfoKeyA(k, 0, 0, 0, 0, 0, 0, 0, &maxname, &maxdata, 0, 0);
-    char *name = malloc(maxname * 4 + 4);
-    BYTE *data = malloc(maxdata * 2 + 4);
-    for (DWORD i = 0;; i++) {
-        DWORD nn = maxname * 4 + 4, nd = maxdata * 2 + 4, type;
-        if (RegEnumValueA(k, i, name, &nn, 0, &type, data, &nd)) break;
-        if (*name) export_str(f, name, nn); else fputc('@', f);
-        fputc('=', f);
-        if (type == REG_SZ) export_str(f, (char *)data, nd);
-        else if (type == REG_DWORD && nd == 4) fprintf(f, "dword:%08lx", (unsigned long)*(DWORD *)data);
+    RegQueryInfoKeyW(k, 0, 0, 0, 0, 0, 0, 0, &maxname, &maxdata, 0, 0);
+    WCHAR *name = malloc((maxname + 1) * sizeof(WCHAR));
+    BYTE *data = malloc(maxdata + 2);
+    for (DWORD i = 0; name && data; i++) {
+        DWORD nn = maxname + 1, nd = maxdata + 2, type;
+        if (RegEnumValueW(k, i, name, &nn, 0, &type, data, &nd)) break;
+        if (*name) wquote(b, name, nn); else wputs(b, L"@");
+        wputs(b, L"=");
+        char num[32];
+        if (type == REG_SZ) wquote(b, (WCHAR *)data, nd / 2);
+        else if (type == REG_DWORD && nd == 4) { snprintf(num, sizeof num, "dword:%08lx", (unsigned long)*(DWORD *)data); wputa(b, num); }
         else {
-            if (type == REG_BINARY) fprintf(f, "hex:");
-            else fprintf(f, "hex(%lx):", (unsigned long)type);
-            for (DWORD j = 0; j < nd; j++) fprintf(f, "%02x%s", data[j], j + 1 < nd ? "," : "");
+            if (type == REG_BINARY) wputa(b, "hex:");
+            else { snprintf(num, sizeof num, "hex(%lx):", (unsigned long)type); wputa(b, num); }
+            for (DWORD j = 0; j < nd; j++) { snprintf(num, sizeof num, "%02x%s", data[j], j + 1 < nd ? "," : ""); wputa(b, num); }
         }
-        fputc('\n', f);
+        wputs(b, L"\r\n");
     }
     free(name);
     free(data);
-    char sub[512];
+    WCHAR sub[256];
     for (DWORD i = 0;; i++) {
-        DWORD n = sizeof sub;
-        if (RegEnumKeyExA(k, i, sub, &n, 0, 0, 0, 0)) break;
+        DWORD n = sizeof sub / sizeof *sub;
+        if (RegEnumKeyExW(k, i, sub, &n, 0, 0, 0, 0)) break;
         HKEY c;
-        if (RegOpenKeyExA(k, sub, 0, KEY_READ, &c)) continue;
-        size_t plen = strlen(path) + strlen(sub) + 2;
-        char *child = malloc(plen);
-        snprintf(child, plen, "%s\\%s", path, sub);
-        export_key(f, c, child);
-        free(child);
+        if (RegOpenKeyExW(k, sub, 0, KEY_READ, &c)) continue;
+        size_t plen = wcslen(path) + wcslen(sub) + 2;
+        WCHAR *child = malloc(plen * sizeof(WCHAR));
+        if (child) {
+            _snwprintf(child, plen, L"%s\\%s", path, sub);
+            export_key(b, c, child);
+            free(child);
+        }
         RegCloseKey(c);
     }
+}
+
+static WCHAR *widen(const char *s)
+{
+    int n = MultiByteToWideChar(CP_ACP, 0, s, -1, NULL, 0);
+    WCHAR *w = malloc((size_t)(n ? n : 1) * sizeof(WCHAR));
+    if (w) { w[0] = 0; MultiByteToWideChar(CP_ACP, 0, s, -1, w, n); }
+    return w;
 }
 
 static int cmd_export(int argc, char **argv)
@@ -336,16 +381,218 @@ static int cmd_export(int argc, char **argv)
     HKEY root, k;
     const char *sub, *rootname;
     if (argc < 2 || !parse_key(argv[0], &root, &sub, &rootname)) return usage();
-    LSTATUS e = RegOpenKeyExA(root, sub, 0, KEY_READ, &k);
-    if (e) return fail(e, "open");
-    FILE *f = fopen(argv[1], "w");
-    if (!f) { perror(argv[1]); RegCloseKey(k); return 1; }
-    char path[1024];
-    snprintf(path, sizeof path, "%s%s%s", rootname, *sub ? "\\" : "", sub);
-    fprintf(f, "Windows Registry Editor Version 5.00\n");
-    export_key(f, k, path);
-    fclose(f);
+    WCHAR *wsub = widen(sub), *wroot = widen(rootname);
+    LSTATUS e = RegOpenKeyExW(root, wsub, 0, KEY_READ, &k);
+    if (e) { free(wsub); free(wroot); return fail(e, "open"); }
+    wbuf b = { 0 };
+    wputs(&b, L"Windows Registry Editor Version 5.00\r\n");
+    size_t plen = wcslen(wroot) + wcslen(wsub) + 2;
+    WCHAR *path = malloc(plen * sizeof(WCHAR));
+    if (path) {
+        _snwprintf(path, plen, L"%s%s%s", wroot, *wsub ? L"\\" : L"", wsub);
+        export_key(&b, k, path);
+        free(path);
+    }
+    wputs(&b, L"\r\n");
     RegCloseKey(k);
+    free(wsub);
+    free(wroot);
+    FILE *f = fopen(argv[1], "wb");
+    if (!f) { perror(argv[1]); free(b.p); return 1; }
+    int ok = fwrite("\xFF\xFE", 1, 2, f) == 2 && fwrite(b.p, sizeof(WCHAR), b.n, f) == b.n;
+    ok = !fclose(f) && ok;
+    free(b.p);
+    if (!ok) { fprintf(stderr, "ERROR: Unable to write %s\n", argv[1]); return 1; }
+    printf("The operation completed successfully.\n");
+    return 0;
+}
+
+/* reg import FILE: a .reg file in regedit's format ("Windows Registry
+ * Editor Version 5.00", UTF-16LE or UTF-8, or the older ANSI "REGEDIT4"):
+ * [key] creates a key, [-key] deletes it with its subkeys, "name"=-
+ * deletes a value, @ is the default value, and a line ending in \ goes on
+ * on the next */
+static int wkey(const WCHAR *s, HKEY *root, const WCHAR **sub)
+{
+    size_t n = wcscspn(s, L"\\");
+    for (size_t i = 0; i < sizeof roots / sizeof *roots; i++)
+        for (int form = 0; form < 2; form++) {
+            const char *r = form ? roots[i].l : roots[i].s;
+            size_t j = 0;
+            while (j < n && r[j] && towupper(s[j]) == (WCHAR)toupper((unsigned char)r[j])) j++;
+            if (j == n && !r[j]) {
+                *root = roots[i].k;
+                *sub = s[n] ? s + n + 1 : L"";
+                return 1;
+            }
+        }
+    return 0;
+}
+
+/* a quoted name or string at *p (just past its opening quote), unescaped in place */
+static WCHAR *unquote(WCHAR **p)
+{
+    WCHAR *start = *p, *out = start, *s = start;
+    while (*s && *s != L'"') {
+        if (*s == L'\\' && s[1]) s++;
+        *out++ = *s++;
+    }
+    if (*s != L'"') return NULL;
+    *p = s + 1;
+    *out = 0;
+    return start;
+}
+
+static int hex_bytes(const WCHAR *s, BYTE *out, DWORD cap, DWORD *n)
+{
+    *n = 0;
+    while (*s) {
+        while (*s == L' ' || *s == L'\t' || *s == L',') s++;
+        if (!*s) break;
+        WCHAR *end;
+        unsigned long v = wcstoul(s, &end, 16);
+        if (end == s || v > 0xFF || *n >= cap) return 0;
+        out[(*n)++] = (BYTE)v;
+        s = end;
+    }
+    return 1;
+}
+
+static LSTATUS import_value(HKEY k, WCHAR *line, int regedit4)
+{
+    WCHAR *p = line, *name;
+    if (*p == L'@') { name = L""; p++; }
+    else if (*p++ != L'"' || !(name = unquote(&p))) return ERROR_INVALID_DATA;
+    while (*p == L' ' || *p == L'\t') p++;
+    if (*p++ != L'=') return ERROR_INVALID_DATA;
+    while (*p == L' ' || *p == L'\t') p++;
+    if (*p == L'-') {
+        LSTATUS e = RegDeleteValueW(k, name);
+        return e == ERROR_FILE_NOT_FOUND ? 0 : e;
+    }
+    if (*p == L'"') {
+        p++;
+        WCHAR *str = unquote(&p);
+        if (!str) return ERROR_INVALID_DATA;
+        return RegSetValueExW(k, name, 0, REG_SZ, (BYTE *)str, (DWORD)((wcslen(str) + 1) * sizeof(WCHAR)));
+    }
+    if (!_wcsnicmp(p, L"dword:", 6)) {
+        WCHAR *end;
+        DWORD v = (DWORD)wcstoul(p + 6, &end, 16);
+        if (end == p + 6) return ERROR_INVALID_DATA;
+        return RegSetValueExW(k, name, 0, REG_DWORD, (BYTE *)&v, sizeof v);
+    }
+    DWORD type;
+    if (!_wcsnicmp(p, L"hex:", 4)) { type = REG_BINARY; p += 4; }
+    else if (!_wcsnicmp(p, L"hex(", 4)) {
+        WCHAR *end;
+        type = (DWORD)wcstoul(p + 4, &end, 16);
+        if (end == p + 4 || end[0] != L')' || end[1] != L':') return ERROR_INVALID_DATA;
+        p = end + 2;
+    } else return ERROR_INVALID_DATA;
+    DWORD cap = (DWORD)wcslen(p) / 2 + 2, n;
+    BYTE *data = malloc(cap);
+    if (!data) return ERROR_NOT_ENOUGH_MEMORY;
+    LSTATUS e = ERROR_INVALID_DATA;
+    if (hex_bytes(p, data, cap, &n)) {
+        if (regedit4 && (type == REG_EXPAND_SZ || type == REG_MULTI_SZ)) {
+            /* REGEDIT4 stored a string type's data as ANSI bytes */
+            int wn = MultiByteToWideChar(CP_ACP, 0, (char *)data, (int)n, NULL, 0);
+            WCHAR *w = malloc(((size_t)wn + 1) * sizeof(WCHAR));
+            if (w) {
+                MultiByteToWideChar(CP_ACP, 0, (char *)data, (int)n, w, wn);
+                e = RegSetValueExW(k, name, 0, type, (BYTE *)w, (DWORD)wn * sizeof(WCHAR));
+                free(w);
+            } else e = ERROR_NOT_ENOUGH_MEMORY;
+        } else e = RegSetValueExW(k, name, 0, type, data, n);
+    }
+    free(data);
+    return e;
+}
+
+static WCHAR *read_reg_text(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    size_t cap = 1 << 16, n = 0, got;
+    char *raw = malloc(cap + 2);
+    while (raw && (got = fread(raw + n, 1, cap - n, f)) > 0) {
+        n += got;
+        if (n == cap) { char *p = realloc(raw, (cap *= 2) + 2); if (!p) { free(raw); raw = NULL; } else raw = p; }
+    }
+    fclose(f);
+    if (!raw) return NULL;
+    WCHAR *text;
+    if (n >= 2 && (BYTE)raw[0] == 0xFF && (BYTE)raw[1] == 0xFE) {
+        size_t wn = (n - 2) / 2;
+        text = malloc((wn + 1) * sizeof(WCHAR));
+        if (text) { memcpy(text, raw + 2, wn * sizeof(WCHAR)); text[wn] = 0; }
+    } else {
+        size_t skip = n >= 3 && !memcmp(raw, "\xEF\xBB\xBF", 3) ? 3 : 0;
+        raw[n] = 0;
+        text = widen(raw + skip);
+    }
+    free(raw);
+    return text;
+}
+
+static int cmd_import(int argc, char **argv)
+{
+    if (argc < 1) return usage();
+    WCHAR *text = read_reg_text(argv[0]);
+    if (!text) { fprintf(stderr, "ERROR: Error opening the file. There may be a disk or file system error.\n"); return 1; }
+    WCHAR *line = text, *next;
+    int regedit4 = -1, errors = 0;
+    HKEY cur = NULL;
+    for (; line; line = next) {
+        next = wcschr(line, L'\n');
+        if (next) *next++ = 0;
+        size_t l = wcslen(line);
+        while (l && (line[l - 1] == L'\r' || line[l - 1] == L' ' || line[l - 1] == L'\t')) line[--l] = 0;
+        /* a hex list goes on on the next line after a trailing backslash */
+        while (l && line[l - 1] == L'\\' && next && wcsstr(line, L"=hex")) {
+            WCHAR *more = next, *after = wcschr(more, L'\n');
+            if (after) *after++ = 0;
+            while (*more == L' ' || *more == L'\t') more++;
+            line[--l] = 0;
+            memmove(line + l, more, (wcslen(more) + 1) * sizeof(WCHAR));
+            next = after;
+            l = wcslen(line);
+            while (l && (line[l - 1] == L'\r' || line[l - 1] == L' ' || line[l - 1] == L'\t')) line[--l] = 0;
+        }
+        while (*line == L' ' || *line == L'\t') line++;
+        if (regedit4 < 0) {
+            if (!*line) continue;
+            if (!wcscmp(line, L"Windows Registry Editor Version 5.00")) regedit4 = 0;
+            else if (!wcscmp(line, L"REGEDIT4")) regedit4 = 1;
+            else break;
+            continue;
+        }
+        if (!*line || *line == L';') continue;
+        if (*line == L'[') {
+            if (cur) { RegCloseKey(cur); cur = NULL; }
+            WCHAR *close = wcsrchr(line, L']');
+            if (!close) { errors++; continue; }
+            *close = 0;
+            int del = line[1] == L'-';
+            HKEY root;
+            const WCHAR *sub;
+            if (!wkey(line + 1 + del, &root, &sub) || !*sub) { errors++; continue; }
+            LSTATUS e;
+            if (del) {
+                e = RegDeleteTreeW(root, sub);
+                if (!e || e == ERROR_FILE_NOT_FOUND) e = RegDeleteKeyW(root, sub);
+                if (e == ERROR_FILE_NOT_FOUND) e = 0;
+            } else e = RegCreateKeyExW(root, sub, 0, NULL, 0, KEY_READ | KEY_WRITE, NULL, &cur, NULL);
+            if (e) { errors++; cur = NULL; }
+            continue;
+        }
+        if (cur && import_value(cur, line, regedit4 == 1)) errors++;
+    }
+    if (cur) RegCloseKey(cur);
+    free(text);
+    if (regedit4 < 0) { fprintf(stderr, "ERROR: The specified file is not a registry script.\n"); return 1; }
+    if (errors) { fprintf(stderr, "ERROR: Error accessing the registry.\n"); return 1; }
     printf("The operation completed successfully.\n");
     return 0;
 }
@@ -358,5 +605,6 @@ int main(int argc, char **argv)
     if (!_stricmp(c, "add"))    return cmd_add(argc - 2, argv + 2);
     if (!_stricmp(c, "delete")) return cmd_delete(argc - 2, argv + 2);
     if (!_stricmp(c, "export")) return cmd_export(argc - 2, argv + 2);
+    if (!_stricmp(c, "import")) return cmd_import(argc - 2, argv + 2);
     return usage();
 }

@@ -162,6 +162,23 @@ class StoreCatalogTests(unittest.TestCase):
         self.run_badges(missing, False)
         self.run_badges(b' ' * (64 * 1024 + 1), False)
 
+    def test_badge_pictures(self):
+        badges = {'schema_version': 1, 'date': '2026-12-07', 'commit': '6f88eec',
+                  'apps': [{'name': 'Krita', 'result': 'passed', 'rating': 'Silver',
+                            'icon': 'icons/krita.0a1b2c3d4e.png', 'screenshot': 'screenshots/krita.0a1b2c3d4e.png'},
+                           {'name': 'PuTTY', 'result': 'passed', 'rating': None, 'icon': None,
+                            'screenshot': 'screenshots/putty.ffffffffff.png'}]}
+        self.assertEqual(self.run_badges(badges), [
+            '2 2026-12-07 6f88eec', 'Krita|0|Silver|icons/krita.0a1b2c3d4e.png|screenshots/krita.0a1b2c3d4e.png',
+            'PuTTY|0|||screenshots/putty.ffffffffff.png'])
+        # a path must stay in its folder and make a plain file name
+        for bad in [{'icon': 'screenshots/krita.png'}, {'icon': 'icons/../badges.png'}, {'icon': 'icons/Krita.png'},
+                    {'screenshot': 'screenshots/a/b.png'}, {'icon': 'icons/krita.jpg'}, {'icon': 'krita.png'},
+                    {'icon': 'icons/.png'}, {'icon': 7}]:
+            with self.subTest(bad=bad):
+                app = dict(badges['apps'][0], **bad)
+                self.run_badges(dict(badges, apps=[app]), False)
+
     def test_refresh_failure_atomic_save_busy_and_offline_fallback(self):
         subprocess.run([str(self.binary), str(ROOT / 'userland/store/catalog.json'), 'integration'], check=True)
 

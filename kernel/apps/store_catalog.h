@@ -49,6 +49,11 @@ typedef struct {
 #define STORE_BADGES_MAX (64u * 1024u)
 #define STORE_BADGES_PATH "\\Windows\\AppStore\\badges.json"
 #define STORE_BADGES_URL "https://raw.githubusercontent.com/dean-plude/NovaOS/store-badges/store-badges.json"
+/* Each badge's icon and screenshot: files beside the badges on the same
+ * branch (tools/ci/store_badges.py --media), kept in STORE_MEDIA_DIR */
+#define STORE_MEDIA_BASE "https://raw.githubusercontent.com/dean-plude/NovaOS/store-badges/"
+#define STORE_MEDIA_DIR  "\\Windows\\AppStore\\Media"
+#define STORE_MEDIA_MAX  (1024u * 1024u)
 
 typedef struct {
     int count;
@@ -357,7 +362,9 @@ bad:
 
 /* -----------------------------------------------------------------------
  * Nightly badges: { "schema_version": 1, "date": "...", "commit": "...",
- * "apps": [ { "name": "...", "result": "passed"|"failed", "rating": "..." } ] }
+ * "apps": [ { "name": "...", "result": "passed"|"failed", "rating": "...",
+ *             "icon": "icons/NAME.HASH.png", "screenshot": "screenshots/NAME.HASH.png" } ] }
+ * (icon and screenshot are optional; older releases skip them)
  * ----------------------------------------------------------------------- */
 enum { BADGE_PASSED, BADGE_FAILED };
 
@@ -365,6 +372,8 @@ typedef struct {
     const char *name;          /* the program's App Store name */
     int         result;        /* BADGE_* in the latest nightly corpus run */
     const char *rating;        /* docs/compatibility.md's rating, or NULL */
+    const char *icon;          /* its icon's path under STORE_MEDIA_BASE, or NULL */
+    const char *shot;          /* its screenshot's, or NULL */
 } StoreBadge;
 
 typedef struct {
@@ -381,28 +390,44 @@ static bool sb_rating(const char *r)
     for (int i = 0; i < 5; i++) if (!strcmp(r, ratings[i])) return true;
     return false;
 }
+/* A picture's path in the badges: "icons/" or "screenshots/", then a name
+ * of a-z, 0-9, '.' and '-' ending in ".png" (it becomes a file name) */
+static bool sb_media(const char *p)
+{
+    const char *n = !strncmp(p, "icons/", 6) ? p + 6 : !strncmp(p, "screenshots/", 12) ? p + 12 : NULL;
+    size_t len = n ? strlen(n) : 0;
+    if (!n || len < 5 || len > 100 || n[0] == '.' || strcmp(n + len - 4, ".png")) return false;
+    for (const char *c = n; *c; c++)
+        if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '.' || *c == '-')) return false;
+    return true;
+}
 static bool sb_badge(StoreJson *j, StoreBadge *b)
 {
+    static const char *const keys[] = { "name", "result", "rating", "icon", "screenshot" };
     const char *result = NULL; unsigned seen = 0;
-    b->rating = NULL;
+    b->rating = b->icon = b->shot = NULL;
     if (!sj_take(j, '{')) return false;
     do {
         char *key = sj_string(j); if (!key || !sj_take(j, ':')) return false;
-        int k = !strcmp(key, "name") ? 0 : !strcmp(key, "result") ? 1 : !strcmp(key, "rating") ? 2 : 3;
-        if (k == 3) { if (!sj_skip(j, 0)) return false; }
+        int k = 0;
+        while (k < 5 && strcmp(key, keys[k])) k++;
+        if (k == 5) { if (!sj_skip(j, 0)) return false; }
         else {
             if (seen & (1u << k)) return false;
             seen |= 1u << k;
-            if (k == 2 && sj_literal(j, "null")) b->rating = NULL;
+            if (k >= 2 && sj_literal(j, "null")) { /* (none) */ }
             else {
                 char *v = sj_string(j); if (!v) return false;
-                if (k == 0) b->name = v; else if (k == 1) result = v; else b->rating = v;
+                if (k == 0) b->name = v; else if (k == 1) result = v; else if (k == 2) b->rating = v;
+                else if (k == 3) b->icon = v; else b->shot = v;
             }
         }
         if (sj_take(j, '}')) break;
         if (!sj_take(j, ',')) return false;
     } while (true);
     if ((seen & 3) != 3 || !sc_text(b->name, 80) || (b->rating && !sb_rating(b->rating))) return false;
+    if ((b->icon && (!sb_media(b->icon) || strncmp(b->icon, "icons/", 6))) ||
+        (b->shot && (!sb_media(b->shot) || strncmp(b->shot, "screenshots/", 12)))) return false;
     if (!strcmp(result, "passed")) b->result = BADGE_PASSED;
     else if (!strcmp(result, "failed")) b->result = BADGE_FAILED;
     else return false;

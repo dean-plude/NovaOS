@@ -33,6 +33,7 @@
 #include "../fs/update.h"
 #include "../fs/fsec.h"
 #include "../wm/desktop.h"
+#include "../gdi/png.h"
 
 /* -----------------------------------------------------------------------
  * Catalog
@@ -108,6 +109,15 @@ typedef struct {
     char    catalog_host[128], catalog_path[512], catalog_msg[96];
     UINT16  catalog_port;
     bool    catalog_badges;        /* the refresh is fetching the nightly badges */
+    /* the badges' pictures (media_next): one fetch at a time */
+    NetOp  *media_op;
+    int     media_phase, media_redirects;
+    int     media_i, media_kind;   /* the badge and which picture (0 icon, 1 screenshot) */
+    char    media_host[128], media_path[512];
+    UINT16  media_port;
+    bool    media_want;            /* look for a picture to fetch at the next tick */
+    bool    media_pruned;          /* pictures no badge names were deleted */
+    UINT8   media_failed[STORE_MAX_APPS];  /* bit 1 << kind: that fetch failed; not again until new badges */
 } Store;
 
 static bool setup_running(const Store *s);
@@ -121,6 +131,62 @@ static bool setup_running(const Store *s);
 
 static WND *g_store;               /* the one Store window */
 
+/* -----------------------------------------------------------------------
+ * Pictures: each badge's icon and screenshot, fetched from beside the
+ * badges once (their names carry their content's hash) into
+ * C:\Windows\AppStore\Media and decoded when first drawn
+ * ----------------------------------------------------------------------- */
+static GdiIcon *g_pic[STORE_MAX_APPS][2];   /* by badge index: icon, screenshot */
+static UINT8 g_pic_tried[STORE_MAX_APPS];   /* bit 1 << kind: decoded (or found missing) */
+
+/* Forget the decoded pictures (the badges changed, or the window closed) */
+static void pics_forget(void)
+{
+    for (int i = 0; i < STORE_MAX_APPS; i++)
+        for (int k = 0; k < 2; k++) { if (g_pic[i][k]) IconFree(g_pic[i][k]); g_pic[i][k] = NULL; }
+    memset(g_pic_tried, 0, sizeof(g_pic_tried));
+}
+static const char *pic_path(const StoreBadge *b, int kind) { return kind ? b->shot : b->icon; }
+/* The cached file's name: the path with '/' as '-' ("icons-krita.0a1b2c3d4e.png") */
+static void pic_name(const char *path, char *out, size_t cap)
+{
+    size_t n = 0;
+    for (; path[n] && n + 1 < cap; n++) out[n] = path[n] == '/' ? '-' : path[n];
+    out[n] = 0;
+}
+static RamNode *pic_file(const char *path)
+{
+    char name[128];
+    pic_name(path, name, sizeof(name));
+    RamNode *dir = RamfsResolve(NULL, STORE_MEDIA_DIR);
+    RamNode *f = dir && dir->dir ? RamfsFind(dir, name) : NULL;
+    return f && !f->dir ? f : NULL;
+}
+/* @a's icon (kind 0) or screenshot (1), or NULL: the letter tile and colour stay */
+static GdiIcon *app_pic(const StoreApp *a, int kind)
+{
+    const StoreBadge *b = store_badge(g_store_badges, a->name);
+    const char *path = b ? pic_path(b, kind) : NULL;
+    if (!path) return NULL;
+    int i = (int)(b - g_store_badges->badges);
+    if (!(g_pic_tried[i] & (1u << kind))) {
+        g_pic_tried[i] |= (UINT8)(1u << kind);
+        RamNode *f = pic_file(path);
+        if (f && f->size <= STORE_MEDIA_MAX && RamfsLoad(f)) g_pic[i][kind] = IconFromPng(f->data, f->size);
+    }
+    return g_pic[i][kind];
+}
+
+/* New badges: their pictures are looked for (and fetched) afresh */
+static void media_reset(Store *s)
+{
+    pics_forget();
+    if (!s) return;
+    memset(s->media_failed, 0, sizeof(s->media_failed));
+    s->media_pruned = false;
+    s->media_want = true;
+}
+
 /* The badges the last refresh saved: the App Store shows them offline too */
 static void badges_load(void)
 {
@@ -129,6 +195,7 @@ static void badges_load(void)
     StoreBadges *b = store_badges_parse(f->data, f->size);
     if (!b) { kprintf("[STORE] Badges: %s is invalid\n", STORE_BADGES_PATH); return; }
     kfree(g_store_badges); g_store_badges = b;
+    pics_forget();
     kprintf("[STORE] Badges: %d nightly results of %s (%s)\n", b->count, b->date, b->commit);
 }
 
@@ -245,6 +312,7 @@ static bool catalog_tick(Store *s)
         StoreBadges *b = store_badges_parse(body, len);
         if (!b || !catalog_save("badges.json", body, len)) { kfree(b); catalog_fail(s, NULL); return true; }
         kfree(g_store_badges); g_store_badges = b;
+        media_reset(s);
         catalog_end(s, "Catalog and badges updated");
         kprintf("[STORE] Badges: %d nightly results of %s (%s)\n", b->count, b->date, b->commit);
         return true;
@@ -263,6 +331,104 @@ static bool catalog_tick(Store *s)
     strcpy(s->catalog_msg, "Fetching nightly badges...");
     catalog_resolve(s);
     return true;
+}
+
+/* Delete the cached pictures no badge names any more (older nights') */
+static void media_prune(void)
+{
+    RamNode *dir = RamfsResolve(NULL, STORE_MEDIA_DIR);
+    if (!dir || !dir->dir || !g_store_badges) return;
+    for (RamNode *f = dir->child, *next; f; f = next) {
+        next = f->next;
+        bool named = false;
+        for (int i = 0; i < g_store_badges->count && !named; i++)
+            for (int k = 0; k < 2 && !named; k++) {
+                const char *p = pic_path(&g_store_badges->badges[i], k);
+                char name[128];
+                if (p) { pic_name(p, name, sizeof(name)); named = !strcmp(name, f->name); }
+            }
+        if (!named && !f->dir) RamfsDelete(f);
+    }
+}
+/* Start fetching the next picture this PC lacks: the open app page's
+ * screenshot first, then every icon, then every screenshot */
+static void media_next(Store *s)
+{
+    if (s->media_op || !g_store_badges || !NetAvailable()) return;
+    int want_i = -1, want_k = 0;
+    const StoreBadge *open = s->detail >= 0 && s->detail < N_APPS ? store_badge(g_store_badges, g_catalog[s->detail].name) : NULL;
+    for (int pass = 0; pass < 3 && want_i < 0; pass++)
+        for (int i = 0; i < g_store_badges->count && want_i < 0; i++) {
+            const StoreBadge *b = &g_store_badges->badges[i];
+            int k = pass ? pass - 1 : 1;
+            if (!pass && b != open) continue;
+            const char *p = pic_path(b, k);
+            if (p && !(s->media_failed[i] & (1u << k)) && !pic_file(p)) { want_i = i; want_k = k; }
+        }
+    if (want_i < 0) {
+        if (!s->media_pruned) { s->media_pruned = true; media_prune(); }
+        return;
+    }
+    char url[sizeof(STORE_MEDIA_BASE) + 128];
+    bool https;
+    ksnprintf(url, sizeof(url), "%s%s", STORE_MEDIA_BASE, pic_path(&g_store_badges->badges[want_i], want_k));
+    s->media_i = want_i; s->media_kind = want_k; s->media_redirects = 0;
+    if (!NetParseUrl(url, s->media_host, sizeof(s->media_host), &s->media_port, s->media_path,
+                     sizeof(s->media_path), &https) || !https) {
+        s->media_failed[want_i] |= (UINT8)(1u << want_k); s->media_want = true; return;
+    }
+    s->media_phase = DL_RESOLVE;
+    s->media_op = NetResolve(s->media_host);
+}
+/* Keep a fetched picture: written beside, then renamed over */
+static bool media_save(const char *path, const char *body, UINT32 len)
+{
+    RamNode *windows = RamfsResolve(NULL, "\\Windows");
+    RamNode *store = windows ? RamfsCreate(windows, "AppStore", true) : NULL;
+    RamNode *dir = store ? RamfsCreate(store, "Media", true) : NULL;
+    if (!dir) return false;
+    char name[128], tmpname[136];
+    pic_name(path, name, sizeof(name));
+    ksnprintf(tmpname, sizeof(tmpname), "%s.tmp", name);
+    RamNode *tmp = RamfsCreate(dir, tmpname, false);
+    if (!tmp) return false;
+    if (!RamfsWrite(tmp, body, len) || !RamfsRename(tmp, dir, name, true)) { RamfsDelete(tmp); return false; }
+    return true;
+}
+/* The picture fetch's next step; true when the window should be painted again */
+static bool media_tick(Store *s)
+{
+    NetOp *op = s->media_op;
+    if (!op) {
+        if (s->media_want) { s->media_want = false; media_next(s); }
+        return false;
+    }
+    if (op->state == NET_PENDING && !(s->media_phase == DL_FETCH && op->len > STORE_MEDIA_MAX + 65536u)) return false;
+    bool ok = false, again = false;
+    if (op->state == NET_DONE && s->media_phase == DL_RESOLVE) {
+        NetIp ip = op->addr; NetRelease(op);
+        s->media_op = NetHttpGetAddr(&ip, s->media_port, s->media_host, s->media_path, true);
+        s->media_phase = DL_FETCH;
+        if (s->media_op) return false;
+        op = NULL;                                     /* (network busy: this picture fails) */
+    } else if (op->state == NET_DONE) {
+        const char *body; UINT32 len; char location[512]; bool https;
+        int status = NetHttpParse(op, &body, &len, location, sizeof(location));
+        if (status >= 300 && status < 400 && location[0] && s->media_redirects++ < 4 &&
+            NetParseUrl(location, s->media_host, sizeof(s->media_host), &s->media_port, s->media_path,
+                        sizeof(s->media_path), &https) && https) again = true;
+        else if (status == 200 && len <= STORE_MEDIA_MAX && PngIsPng(body, len))
+            ok = media_save(pic_path(&g_store_badges->badges[s->media_i], s->media_kind), body, len);
+    }
+    if (op) NetRelease(op);
+    s->media_op = NULL;
+    if (again) { s->media_phase = DL_RESOLVE; s->media_op = NetResolve(s->media_host); if (s->media_op) return false; }
+    if (ok) {
+        g_pic_tried[s->media_i] &= (UINT8)~(1u << s->media_kind);   /* decode it at the next paint */
+        kprintf("[STORE] Picture: %s\n", pic_path(&g_store_badges->badges[s->media_i], s->media_kind));
+    } else s->media_failed[s->media_i] |= (UINT8)(1u << s->media_kind);
+    s->media_want = true;
+    return ok;
 }
 
 /* Walk the '\'-separated @path from @n; a component ending in '*' matches
@@ -540,7 +706,8 @@ static bool store_tick(WND *w)
     bool upd = s->page == PG_UPDATES && s->detail < 0 && !s->query[0] && upd_changed(s);
     bool catalog = catalog_tick(s);
     bool download = dl_tick(s);
-    return catalog || download || moved || upd;
+    bool media = media_tick(s);
+    return catalog || download || media || moved || upd;
 }
 
 /* -----------------------------------------------------------------------
@@ -1050,15 +1217,36 @@ static int ui_badge(const Ui *u, const StoreApp *a, int x, int y)
     return w;
 }
 
+/* Picture @ic over @r: filling it (the caller's clip crops it) when @cover,
+ * else all of it inside @r; false if it cannot be decoded */
+static bool pic_draw(GdiIcon *ic, GdiRect r, bool cover)
+{
+    if (!ic || !IconDecode(ic, 0) || ic->img[0].pw <= 0 || ic->img[0].ph <= 0) return false;
+    const IconImage *im = &ic->img[0];
+    int w = r.w, h = (int)((INT64)r.w * im->ph / im->pw);
+    if (cover ? h < r.h : h > r.h) { h = r.h; w = (int)((INT64)r.h * im->pw / im->ph); }
+    GdiDrawImage(RECT(r.x + (r.w - w) / 2, r.y + (r.h - h) / 2, w, h), im->px, im->pw, im->ph);
+    return true;
+}
+
+/* @a's icon from its nightly test, else its letter tile */
 static void app_tile(const StoreApp *a, int x, int y, int sz)
 {
+    if (IconDraw(app_pic(a, 0), x, y, sz)) return;
     GdiRoundGradV(RECT(x, y, sz, sz), sz * 22 / 100, GdiLerp(a->color, GDI_WHITE, 40), a->color);
     GdiTextCenter(x, y + (sz - GDI_FONT_H) / 2, sz, a->label, GDI_WHITE);
 }
-/* The picture a card or Home's lead shows for @a: its colour, deepening,
- * with its tile in the middle */
-static void app_art(const StoreApp *a, GdiRect r, int rad, int tile)
+/* The picture a card or Home's lead shows for @a: the screenshot its
+ * nightly test took, else its colour, deepening, with its tile in the middle */
+static void app_art(const Ui *u, const StoreApp *a, GdiRect r, int rad, int tile)
 {
+    GdiIcon *shot = app_pic(a, 1);
+    if (shot) {
+        ui_clip(u, r);
+        bool drawn = pic_draw(shot, r, true);
+        ui_unclip(u);
+        if (drawn) return;
+    }
     GdiRoundGradV(r, rad, GdiLerp(a->color, GDI_BLACK, 110), GdiLerp(a->color, GDI_BLACK, 200));
     app_tile(a, r.x + (r.w - tile) / 2, r.y + (r.h - tile) / 2, tile);
 }
@@ -1269,7 +1457,7 @@ static void home_hero(Ui *u, GdiRect lr, int y, int i)
     if (u->paint) {
         const StoreBadge *b = store_badge(g_store_badges, a->name);
         GdiRoundRect(card, 10, UI_CARD, GDI_TRANSPARENT);
-        app_art(a, RECT(card.x, card.y, art_w, HERO_H), 10, 96);
+        app_art(u, a, RECT(card.x, card.y, art_w, HERO_H), 10, 96);
         ui_clip(u, RECT(tx, card.y, tw, HERO_H));
         GdiTextT(tx, card.y + 22, b && b->result == BADGE_PASSED ? "Played on NovaOS last night" : "Featured", UI_ACCENT);
         GdiTextLarge(tx, card.y + 44, a->name, UI_TEXT);
@@ -1294,7 +1482,7 @@ static void game_card(Ui *u, GdiRect r, int i)
     ui_hit(u, r, HIT_APP, i);
     if (!u->paint) return;
     GdiRoundRect(r, 8, UI_CARD, GDI_TRANSPARENT);
-    app_art(a, RECT(r.x, r.y, r.w, 92), 8, 48);
+    app_art(u, a, RECT(r.x, r.y, r.w, 92), 8, 48);
     GdiFillRect(RECT(r.x, r.y + 84, r.w, 8), UI_CARD);          /* (the picture's lower corners are square) */
     ui_clip(u, RECT(r.x + 10, r.y, r.w - 20, r.h));
     GdiTextBold(r.x + 10, r.y + 94, a->name, UI_TEXT);
@@ -1432,6 +1620,16 @@ static int page_detail(Ui *u, GdiRect lr, int y0)
     y += 44 + 14;
     if (u->paint) GdiFillRect(RECT(x, y, w, 1), UI_LINE);
     y += 18;
+
+    /* what the nightly test saw */
+    GdiIcon *shot = app_pic(a, 1);
+    if (shot) {
+        if (u->paint) GdiTextBold(x, y, "Running on NovaOS", UI_TEXT);
+        y += 26;
+        int sw = w < 640 ? w : 640, sh = sw * 10 / 16;
+        if (u->paint) pic_draw(shot, RECT(x, y, sw, sh), false);
+        y += sh + 18;
+    }
 
     if (u->paint) GdiTextBold(x, y, "About", UI_TEXT);
     y += 26;
@@ -1698,6 +1896,7 @@ static void go_detail(Store *s, int i)
 {
     s->back_pos = s->bar.pos;
     s->detail = i;
+    s->media_want = true;                   /* (its screenshot comes first) */
     UiScrollTo(&s->bar, 0);
     kprintf("[STORE] page: %s\n", g_catalog[i].name);
 }
@@ -1784,6 +1983,8 @@ static void store_close(WND *w)
     Store *s = w->user;
     if (s->op) NetRelease(s->op);
     if (s->catalog_op) NetRelease(s->catalog_op);
+    if (s->media_op) NetRelease(s->media_op);
+    pics_forget();
     if (s->unpack) UmDetach(s->unpack);          /* let 7-Zip finish on its own */
     for (int i = 0; i < STORE_MAX_APPS; i++)     /* and the installers */
         if (s->setup[i]) UmDetach(s->setup[i]);
@@ -1866,6 +2067,7 @@ void StoreOpen(void)
     s->detail = -1;
     s->unpack_i = -1;
     catalog_load(s);
+    s->media_want = true;                   /* fetch the pictures this PC lacks */
     WND *w = AppCreateWindow(APP_STORE, "App Store", 980, 640, UI_BG);
     if (!w) { kfree(s); return; }
     w->user     = s;

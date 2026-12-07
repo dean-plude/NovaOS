@@ -67,6 +67,30 @@ class StoreBadgesTests(unittest.TestCase):
             self.assertEqual([a['name'] for a in doc['apps']], ['Krita'])
             self.assertRegex(doc['date'], r'^\d{4}-\d\d-\d\d$')
 
+    def test_media_pack_names_icons_and_screenshots(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp) / 'reports' / 'appcorpus-01'
+            (report / 'store-icons').mkdir(parents=True)
+            Image.new('RGB', (1280, 800), (10, 120, 200)).save(report / 'krita.png')
+            Image.new('RGBA', (64, 64), (200, 20, 20, 255)).save(report / 'store-icons' / 'krita.png')
+            Image.new('RGB', (1280, 800), (0, 0, 0)).save(report / 'teeworlds.png')
+            entries = [{'name': 'Krita', 'result': 'passed', 'rating': 'Silver'},
+                       {'name': 'Teeworlds', 'result': 'failed', 'rating': None},
+                       {'name': 'PuTTY', 'result': 'passed', 'rating': None}]
+            media = Path(tmp) / 'pack'
+            store_badges.add_media(entries, report.parent, APPS, CATALOG, media)
+            krita, tw, putty = entries
+            self.assertRegex(krita['icon'], r'^icons/krita\.[0-9a-f]{10}\.png$')
+            self.assertRegex(krita['screenshot'], r'^screenshots/krita\.[0-9a-f]{10}\.png$')
+            with Image.open(media / krita['icon']) as im:
+                self.assertEqual(im.size, (128, 128))
+            with Image.open(media / krita['screenshot']) as im:
+                self.assertEqual(im.size, store_badges.SHOT)
+            # Teeworlds' first program has a screenshot but no icon; PuTTY has neither
+            self.assertEqual((sorted(tw), sorted(putty)), (['name', 'rating', 'result', 'screenshot'],
+                                                           ['name', 'rating', 'result']))
+
 
 if __name__ == '__main__':
     unittest.main()

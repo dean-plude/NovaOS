@@ -22,6 +22,7 @@ The ISO also carries the catalog as it was at build time, as a fallback.
 | `C:\Windows\AppStore\default-catalog.json` | The catalog built into the image.  Used when `catalog.json` is missing or invalid. |
 | `C:\Windows\AppStore\catalog-url.txt` | Optional.  One HTTPS URL to refresh from instead of the default. |
 | `C:\Windows\AppStore\badges.json` | The nightly app corpus's badges, saved by the last refresh ([below](#nightly-badges)). |
+| `C:\Windows\AppStore\Media\` | Each badge's icon and screenshot, fetched once ([below](#icons-and-screenshots)). |
 
 The default refresh URL is
 `https://raw.githubusercontent.com/dean-plude/NovaOS/main/userland/store/catalog.json`.
@@ -90,7 +91,8 @@ The badges also decide where a program is shown:
   "commit": "549c6c7",
   "run": "https://github.com/dean-plude/NovaOS/actions/runs/1",
   "apps": [
-    { "name": "Krita", "result": "passed", "rating": "Silver" },
+    { "name": "Krita", "result": "passed", "rating": "Silver",
+      "icon": "icons/krita.0a1b2c3d4e.png", "screenshot": "screenshots/krita.5f6a7b8c9d.png" },
     { "name": "WinSCP", "result": "failed", "rating": null }
   ]
 }
@@ -104,6 +106,37 @@ most 64 KiB.  `store-badges.py` matches a corpus test to its catalog
 entry by the test's `store=` name, else by an identical download URL,
 and takes the rating from the `docs/compatibility/` file whose
 `checked:` line links the test.
+
+### Icons and screenshots
+
+The Store shows each nightly-tested program's real icon in place of its
+coloured letter tile, and the screenshot its test took of it running on
+NovaOS: on its app page ("Running on NovaOS"), on game cards and on
+Home's lead.
+
+- Each app corpus job runs `tools/ci/store_icon.py` after the programs:
+  it finds the program's `.exe` in the download the test already used
+  (the catalog's `exe`, else the `.exe` the tests start; a zip is read
+  directly, an installer, `.7z` or MSI is unpacked with 7-Zip), takes the
+  largest image of its first icon group and keeps it as
+  `store-icons/NAME.png` (128x128) beside the test's own screenshot.
+- `store_badges.py --media` puts them in the `store-badges` branch next
+  to the badges, as `icons/NAME.HASH.png` and `screenshots/NAME.HASH.png`
+  (the screenshot at 640x400, 256 colours), and names them in each badge
+  (`icon`, `screenshot`; both optional, `null` or absent when there is
+  none).  HASH comes from the file's content, so a picture that did not
+  change keeps its name.
+- After the badges arrive, and whenever the Store opens, it fetches the
+  pictures this PC lacks, one at a time (the open app page's screenshot
+  first, then the icons, then the screenshots), from
+  `https://raw.githubusercontent.com/dean-plude/NovaOS/store-badges/`,
+  into `C:\Windows\AppStore\Media` (the path with `/` as `-`), and
+  deletes the ones no badge names any more.  A path must be
+  `icons/` or `screenshots/` then a name of `a-z`, `0-9`, `.` and `-`
+  ending in `.png`; a file must be a PNG of at most 1 MiB.  A failed
+  fetch is not tried again until the next badges.
+- A program without a picture keeps its letter tile and colour, and
+  older NovaOS releases ignore both fields.
 
 The App Store's **Updates** page updates NovaOS itself
 ([updates.md](updates.md)); that has nothing to do with refreshing the

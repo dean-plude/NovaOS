@@ -11,6 +11,7 @@ void kfree(void *p) { free(p); }
 void kprintf(const char *fmt, ...) { (void)fmt; }
 void UmDetach(UmProcess *p) { (void)p; }
 void UiScrollTo(UiScroll *s, int p) { s->pos = p; }
+void IconFree(GdiIcon *ic) { (void)ic; }
 static RamNode windows, dir, offline, saved, temporary, channel, badges;
 static bool have_badges, have_cache, write_ok = true, rename_ok = true, available = true, have_channel;
 static NetOp operation;
@@ -102,7 +103,12 @@ int main(int argc, char **argv)
         if (!b) { free(body); return 1; }
         printf("%d %s %s\n", b->count, b->date, b->commit);
         for (int i = 0; i < b->count; i++)
-            printf("%s|%d|%s\n", b->badges[i].name, b->badges[i].result, b->badges[i].rating ? b->badges[i].rating : "");
+        {
+            const StoreBadge *e = &b->badges[i];
+            printf("%s|%d|%s", e->name, e->result, e->rating ? e->rating : "");
+            if (e->icon || e->shot) printf("|%s|%s", e->icon ? e->icon : "", e->shot ? e->shot : "");
+            printf("\n");
+        }
         kfree(b); free(body); return 0;
     }
     StoreCatalog *c = store_catalog_parse(body, len);

@@ -12,7 +12,11 @@
  *    and a monochrome mask twice the cursor's height (CreateIconIndirect
  *    with no colour bitmap);
  *  - CopyCursor of it as the class cursor (SetClassLongPtr GCLP_HCURSOR)
- *    and from WM_SETCURSOR: the desktop shows the program's shape.
+ *    and from WM_SETCURSOR: the desktop shows the program's shape;
+ *  - BitBlt's raster operations other than SRCCOPY: WinForms blackens an
+ *    image list's colour bitmap wherever its monochrome mask is white
+ *    (DSna), and SRCAND, SRCPAINT and SRCINVERT combine as on Windows
+ *    (every one copied the source before: Git Extensions' flags were black).
  */
 #include <windows.h>
 #include <winternl.h>
@@ -377,6 +381,41 @@ static void check_pointer(HCURSOR c)
     pump(50);
 }
 
+/* ---- raster operations ------------------------------------------------ */
+static void check_rops(void)
+{
+    DWORD *px;
+    HBITMAP cv = canvas(16, 1, &px);
+    BYTE maskbits[2 * 1] = { 0xFF, 0x00 };                  /* left 8 pixels white (transparent), right 8 black */
+    HBITMAP mask = CreateBitmap(16, 1, 1, 1, maskbits);
+    HDC t = CreateCompatibleDC(NULL), s = CreateCompatibleDC(NULL);
+    HGDIOBJ ot = SelectObject(t, cv), os = SelectObject(s, mask);
+    for (int i = 0; i < 16; i++) px[i] = 0x00FF0000;        /* red */
+    /* as WinForms' ControlPaint.CreateHBitmapColorMask */
+    SetBkColor(t, RGB(255, 255, 255));
+    SetTextColor(t, RGB(0, 0, 0));
+    BitBlt(t, 0, 0, 16, 1, s, 0, 0, 0x00220326 /* DSna */);
+    GdiFlush();
+    check((px[0] & 0xFFFFFF) == 0 && (px[7] & 0xFFFFFF) == 0 && (px[8] & 0xFFFFFF) == 0xFF0000 && (px[15] & 0xFFFFFF) == 0xFF0000,
+          "BitBlt DSna: black under the mask's white, the colour kept under its black");
+    DWORD *sp;
+    HBITMAP src = canvas(16, 1, &sp);
+    SelectObject(s, src);
+    for (int i = 0; i < 16; i++) { px[i] = 0x00F0F000; sp[i] = 0x0000FF0F; }
+    BitBlt(t, 0, 0, 4, 1, s, 0, 0, SRCAND);
+    BitBlt(t, 4, 0, 4, 1, s, 4, 0, SRCPAINT);
+    BitBlt(t, 8, 0, 4, 1, s, 8, 0, SRCINVERT);
+    BitBlt(t, 12, 0, 4, 1, s, 12, 0, SRCCOPY);
+    GdiFlush();
+    check((px[0] & 0xFFFFFF) == 0x0000F000, "BitBlt SRCAND: source AND destination");
+    check((px[4] & 0xFFFFFF) == 0x00F0FF0F, "BitBlt SRCPAINT: source OR destination");
+    check((px[8] & 0xFFFFFF) == 0x00F00F0F, "BitBlt SRCINVERT: source XOR destination");
+    check((px[12] & 0xFFFFFF) == 0x0000FF0F, "BitBlt SRCCOPY: the source");
+    SelectObject(t, ot); SelectObject(s, os);
+    DeleteDC(t); DeleteDC(s);
+    DeleteObject(cv); DeleteObject(mask); DeleteObject(src);
+}
+
 int main(int argc, char **argv)
 {
     HCURSOR c = pixbuf_cursor();
@@ -397,6 +436,7 @@ int main(int argc, char **argv)
     check_pixbuf_cursor(c);
     check_rgb_with_mask();
     check_planes();
+    check_rops();
     check_pointer(c);
     if (c) DestroyCursor(c);
     printf("bmpcurtest: %d passed, %d failed\n", g_pass, g_fail);

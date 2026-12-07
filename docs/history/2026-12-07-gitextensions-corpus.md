@@ -10,3 +10,11 @@ The Store also lists Git Extensions, a graphical front end for git
 written in Windows Forms on .NET 10. The nightly corpus installs it from
 the Store with both .NET 10 runtimes first, starts it and compares its
 first window with a reference screenshot.
+
+Its first window is a language chooser whose flags were black boxes.
+gdi32's BitBlt and StretchBlt copied the source whatever raster
+operation they were given; Windows Forms builds an image list's colour
+bitmap by blackening it wherever the transparency mask is white (the
+DSna operation), and with a plain copy every flag came out black. Blits
+now combine source, destination and brush by the raster operation's
+truth table, so SRCAND, SRCPAINT, SRCINVERT and the rest work too.

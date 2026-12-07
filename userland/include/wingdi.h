@@ -182,6 +182,7 @@ typedef struct _ABC { int abcA; UINT abcB; int abcC; } ABC;
 #define BITSPIXEL 12
 #define SRCPAINT 0x00EE0086
 #define SRCAND 0x008800C6
+#define SRCINVERT 0x00660046
 
 GDIAPI COLORREF SetPixel(HDC dc, int x, int y, COLORREF c);
 GDIAPI HDC      CreateCompatibleDC(HDC dc);

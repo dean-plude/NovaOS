@@ -15,7 +15,7 @@ DEFINE_GUID(IID_IDWriteTextAnalyzer, 0xb7e6163e, 0x7f46, 0x43b4, 0x84,0xb3, 0xe4
 DEFINE_GUID(IID_IDWriteTextAnalyzer1, 0x80dad800, 0xe21f, 0x4e83, 0x96,0xce, 0xbf,0xcc,0xe5,0x00,0xdb,0x7c);
 DEFINE_GUID(IID_IDWriteTextAnalyzer2, 0x553a9ff3, 0x5693, 0x4df7, 0xb5,0x2b, 0x74,0x80,0x6f,0x7f,0x2e,0xb9);
 
-typedef struct { UINT16 script, shapes; } ScriptAnalysis;
+typedef struct { UINT16 script; UINT32 shapes; } ScriptAnalysis;   /* DWRITE_SCRIPT_ANALYSIS: the shapes enum is 32 bits */
 enum { LINE_BREAK_NEUTRAL, LINE_BREAK_CAN, LINE_BREAK_MAY_NOT, LINE_BREAK_MUST };
 typedef struct {
     BYTE break_before : 2;

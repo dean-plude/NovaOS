@@ -70,7 +70,7 @@ static IDWriteTextAnalysisSourceVtbl src_vtbl = { src_qi, src_addref, src_releas
 
 typedef struct {
     IDWriteTextAnalysisSink iface;
-    UINT32 scripts, breaks, bidi;
+    UINT32 scripts, breaks, bidi, odd_shapes;
     UINT16 script_ids[8];
     DWRITE_LINE_BREAKPOINT breakpoints[64];
     UINT8 bidi_levels[64];
@@ -83,6 +83,7 @@ static HRESULT STDMETHODCALLTYPE sink_script(IDWriteTextAnalysisSink *s, UINT32 
     Sink *sink = (Sink *)s;
     (void)pos;
     if (len && sink->scripts < 8) sink->script_ids[sink->scripts++] = a->script;
+    if (a->shapes != DWRITE_SCRIPT_SHAPES_DEFAULT && a->shapes != DWRITE_SCRIPT_SHAPES_NO_VISUAL) sink->odd_shapes++;
     return S_OK;
 }
 static HRESULT STDMETHODCALLTYPE sink_breaks(IDWriteTextAnalysisSink *s, UINT32 pos, UINT32 len, const DWRITE_LINE_BREAKPOINT *b)
@@ -186,6 +187,7 @@ int main(void)
         Sink sink = { { &sink_vtbl }, 0 };
         CHECK("IDWriteTextAnalyzer AnalyzeScript", SUCCEEDED(V(analyzer, AnalyzeScript)(analyzer, &source.iface, 0,
               source.len, &sink.iface)) && sink.scripts >= 2 && sink.script_ids[0] != sink.script_ids[1]);
+        CHECK("AnalyzeScript gives a whole DWRITE_SCRIPT_ANALYSIS (shapes set)", sink.scripts && !sink.odd_shapes);
         CHECK("IDWriteTextAnalyzer AnalyzeBidi", SUCCEEDED(V(analyzer, AnalyzeBidi)(analyzer, &source.iface, 0,
               source.len, &sink.iface)) && sink.bidi == source.len && sink.bidi_levels[0] != sink.bidi_levels[7]);
         const WCHAR break_text[] = L"A\x00a0" L"B\r\n" L"\x65e5\x672c";

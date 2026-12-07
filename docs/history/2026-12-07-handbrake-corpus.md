@@ -23,3 +23,11 @@ an address that isn't near NULL now also goes on the debug output, with
 the module and offset where it happened, before any handler runs, so a
 runtime that turns it into its own exception no longer hides where it
 was.
+
+HandBrake still stopped in the same place, and the new access-violation line
+stayed silent, which means the bad read was at a low address. The logging now
+covers low-address faults too when they happen inside a loaded library (the
+JIT's own null checks are still left out), and it lists the library return
+addresses found on the stack, so the next run names the caller. AnalyzeScript
+also now hands the sink a whole DWRITE_SCRIPT_ANALYSIS: the shapes field is a
+32-bit enum, and the old 16-bit field left the sink reading stray stack bytes.

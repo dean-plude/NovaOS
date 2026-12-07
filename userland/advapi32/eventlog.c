@@ -203,14 +203,15 @@ static EVENTLOGRECORD *make_record(const WCHAR *source, WORD type, WORD cat, DWO
     return r;
 }
 
-/* The event in the kernel log too, one line (what NovaOS's tests and
- * crash reports read) */
+/* The event in the kernel log too (what NovaOS's tests and crash reports
+ * read): one line, carried on over more lines when the strings are long, as
+ * .NET's crash events are with their stack trace (up to 4000 characters) */
 static void debug_line(const WCHAR *source, WORD type, DWORD id, WORD n, LPCWSTR *strings)
 {
     char line[300];
-    int o = 0;
+    int o = 0, total = 0;
     const char *kind = type == EVENTLOG_ERROR_TYPE ? "error" : type == EVENTLOG_WARNING_TYPE ? "warning" : "event";
-    const char pre[] = "[EVT] ";
+    const char pre[] = "[EVT] ", more[] = "[EVT]   ";
     for (int i = 0; pre[i]; i++) line[o++] = pre[i];
     for (const WCHAR *s = source; *s && o < 80; s++) line[o++] = *s < 0x80 ? (char)*s : '?';
     line[o++] = ' ';
@@ -222,9 +223,17 @@ static void debug_line(const WCHAR *source, WORD type, DWORD id, WORD n, LPCWSTR
     do { num[k++] = (char)('0' + v % 10); v /= 10; } while (v);
     while (k) line[o++] = num[--k];
     line[o++] = ':';
-    for (WORD i = 0; i < n && strings && o < 290; i++) {
+    for (WORD i = 0; i < n && strings && total < 4000; i++) {
         line[o++] = ' ';
-        for (const WCHAR *s = strings[i]; s && *s && o < 290; s++) line[o++] = *s < 0x20 ? ' ' : *s < 0x80 ? (char)*s : '?';
+        for (const WCHAR *s = strings[i]; s && *s && total < 4000; s++, total++) {
+            if (o >= 290) {
+                line[o++] = '\n';
+                NtNovaDebugPrint(line, (ULONG)o);
+                o = 0;
+                for (int j = 0; more[j]; j++) line[o++] = more[j];
+            }
+            line[o++] = *s < 0x20 ? ' ' : *s < 0x80 ? (char)*s : '?';
+        }
     }
     line[o++] = '\n';
     NtNovaDebugPrint(line, (ULONG)o);

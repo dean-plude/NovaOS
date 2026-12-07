@@ -8,3 +8,9 @@ first, starts it, and compares its main window with a reference.
 A program's first corpus run has no reference screenshot. The log now
 carries that run's screenshot as base64 PNG, as it already did when a
 screenshot differed, so the reference can be made from the log alone.
+
+Crash reports say more too. An event that a program logs (a .NET crash
+with its stack trace, say) now reaches the kernel log whole, up to 4000
+characters over several lines, where before it stopped after one line.
+RaiseFailFastException also names the module and offset of the address
+that failed, next to the raw address.

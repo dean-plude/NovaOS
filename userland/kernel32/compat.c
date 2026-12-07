@@ -2343,6 +2343,21 @@ K32 VOID WINAPI RaiseFailFastException(PEXCEPTION_RECORD rec, PCONTEXT ctx, DWOR
     (void)ctx; (void)flags;
     o = ff_put(line, "RaiseFailFastException: code ", rec ? rec->ExceptionCode : 0);
     o = ff_put(o, " at ", rec ? (ULONG_PTR)rec->ExceptionAddress : 0);
+    if (rec && rec->ExceptionAddress) {
+        /* (and as module+offset, when a module holds it) */
+        HMODULE m = 0;
+        char name[MAX_PATH];
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               (const char *)rec->ExceptionAddress, &m) && m && GetModuleFileNameA(m, name, sizeof name)) {
+            const char *base = name;
+            for (const char *c = name; *c; c++)
+                if (*c == '\\') base = c + 1;
+            *o++ = ' '; *o++ = '(';
+            while (*base && o < line + MAX_PATH + 30) *o++ = *base++;
+            o = ff_put(o, "+", (ULONG_PTR)((char *)rec->ExceptionAddress - (char *)m));
+            *o++ = ')';
+        }
+    }
     *o++ = '\n'; *o = 0;
     OutputDebugStringA(line);
     /* (and the record's parameters, each also as the text it points at when

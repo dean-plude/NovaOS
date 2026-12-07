@@ -1063,7 +1063,8 @@ def check_shot(nova, a, name):
         from PIL import Image
         Image.open(shot).convert('RGB').resize((1280, 800), Image.BOX).save(ref, optimize=True)
         return None
-    if not os.path.exists(ref):
+    if not os.path.exists(ref):                     # (a new program: its first run gives the reference)
+        print_shot(shot, name)
         return 'no reference screenshot (run with --update-reference)'
     d = compare(shot, ref)
     print(f'  {name} differs from the reference in {d:.1%} of pixels', flush=True)
@@ -1072,12 +1073,18 @@ def check_shot(nova, a, name):
         print(f'    differing area (x0, y0, x1, y1 of 1280x800): {box}', flush=True)
         for line in lines:
             print('    ' + line, flush=True)
-        text = reference_png(shot)                  # (the screenshot as --update-reference would save it)
-        print(f'    screenshot {name} as base64 PNG follows', flush=True)
-        for i in range(0, len(text), 4000):
-            print('    b64 ' + text[i:i + 4000], flush=True)
-        print('    end of screenshot', flush=True)
+        print_shot(shot, name)
     return None if d <= a.max_diff else f'screenshot differs from the reference in {d:.1%} of pixels'
+
+
+def print_shot(shot, name):
+    """@shot into the log as --update-reference would save it (base64 PNG),
+    so a run's log alone carries what a reference needs"""
+    text = reference_png(shot)
+    print(f'    screenshot {name} as base64 PNG follows', flush=True)
+    for i in range(0, len(text), 4000):
+        print('    b64 ' + text[i:i + 4000], flush=True)
+    print('    end of screenshot', flush=True)
 
 
 def screen(nova, t, a, ntfs):

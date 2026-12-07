@@ -923,8 +923,78 @@ __declspec(dllexport) EXCEPTION_DISPOSITION __GSHandlerCheck(
  * ----------------------------------------------------------------------- */
 /* The kernel entered here with RCX = CONTEXT*, RDX = EXCEPTION_RECORD*
  * (already on the user stack, below the interrupted frame). */
+/* An access violation at an address that isn't near NULL: the debug
+ * output says where (module+offset), what was read or written and where,
+ * before any handler sees it.  A runtime that turns it into its own
+ * exception (.NET's AccessViolationException) reports only its own frames
+ * when that ends the process.  Null-pointer faults, which runtimes use as
+ * null checks, and faults past the first few are left out. */
+static LONG g_av_noted;
+static const NOVA_LDR_MODULE *module_at(ULONG_PTR pc)
+{
+    NOVA_LDR_INFO *info = NOVA_LDR_INFO_ADDRESS;
+    ULONG count = info->Count < 1024 ? info->Count : 1024;
+    for (ULONG i = 0; i < count; i++)
+        if (pc >= info->Modules[i].Base && pc - info->Modules[i].Base < info->Modules[i].Size)
+            return &info->Modules[i];
+    return NULL;
+}
+
+static SIZE_T put_where(char *msg, SIZE_T m, ULONG_PTR pc, const NOVA_LDR_MODULE *mod)
+{
+    const char *name = mod ? mod->Name : "?";
+    for (SIZE_T k = 0; name[k] && k < 63; k++) msg[m++] = name[k];
+    msg[m++] = '+';
+    msg[m++] = '0'; msg[m++] = 'x';
+    ULONG_PTR v = pc - (mod ? (ULONG_PTR)mod->Base : 0);
+    int started = 0;
+    for (int d = 2 * (int)sizeof(void *) - 1; d >= 0; d--) {
+        int x = (int)((v >> (4 * d)) & 0xF);
+        if (x || started || !d) { msg[m++] = "0123456789abcdef"[x]; started = 1; }
+    }
+    return m;
+}
+
+/* Log the first few access violations with the faulting module and offset,
+ * and the return addresses on the stack that fall inside modules, so a
+ * crash in a library we provide can be traced to its caller.  A fault at a
+ * low address from code outside any module is the JIT's null check (a
+ * managed NullReferenceException) and is left out. */
+static void note_access_violation(const EXCEPTION_RECORD *rec, const CONTEXT *ctx)
+{
+    if (rec->ExceptionCode != 0xC0000005u || rec->NumberParameters < 2) return;
+    ULONG_PTR pc = (ULONG_PTR)rec->ExceptionAddress, addr = rec->ExceptionInformation[1];
+    const NOVA_LDR_MODULE *mod = module_at(pc);
+    if (addr < 0x10000 && !mod) return;
+    if (__atomic_add_fetch(&g_av_noted, 1, __ATOMIC_RELAXED) > 8) return;
+    char msg[512] = "access violation at ";
+    SIZE_T m = put_where(msg, 20, pc, mod);
+    const char *what = rec->ExceptionInformation[0] == 8 ? " executing " : rec->ExceptionInformation[0] ? " writing " : " reading ";
+    for (const char *q = what; *q; q++) msg[m++] = *q;
+    msg[m++] = '0'; msg[m++] = 'x';
+    int started = 0;
+    for (int d = 2 * (int)sizeof(void *) - 1; d >= 0; d--) {
+        int x = (int)((addr >> (4 * d)) & 0xF);
+        if (x || started || !d) { msg[m++] = "0123456789abcdef"[x]; started = 1; }
+    }
+    if (ctx) {
+        const ULONG_PTR *sp = (const ULONG_PTR *)(ctx->Rsp & ~(ULONG_PTR)7);
+        int shown = 0;
+        for (int i = 0; i < 48 && shown < 5 && m < sizeof(msg) - 90; i++) {
+            const NOVA_LDR_MODULE *caller = module_at(sp[i]);
+            if (!caller) continue;
+            for (const char *q = shown ? ", " : " from "; *q; q++) msg[m++] = *q;
+            m = put_where(msg, m, sp[i], caller);
+            shown++;
+        }
+    }
+    msg[m++] = '\n';
+    NtNovaDebugPrint(msg, (ULONG)m);
+}
+
 void nova_dispatch_from_kernel(PCONTEXT ctx, PEXCEPTION_RECORD rec)
 {
+    note_access_violation(rec, ctx);
     if (RtlDispatchException(rec, ctx)) {
         NtContinue(ctx, FALSE);                      /* handled or fixed up: resume */
     } else {

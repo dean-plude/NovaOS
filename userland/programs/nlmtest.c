@@ -327,6 +327,12 @@ static void nlm_tests(void)
         check("Unadvise; again: CONNECT_E_NOCONNECTION", hr == S_OK && hr2 == CONNECT_E_NOCONNECTION);
         cp->lpVtbl->Release(cp);
     }
+    /* The watcher calls a sink holding a reference of its own, and lets go
+     * of it once the whole round of events is told: the callback that set
+     * sink.ev can wake this thread before then (the wake-up boost runs it
+     * ahead of the watcher), so a call in flight at Unadvise may still hold
+     * one for a moment, as on Windows.  Wait for it, not forever. */
+    for (int i = 0; i < 50 && sink.refs != 1; i++) Sleep(20);
     check("the sink let go", sink.refs == 1);
     SysFreeString(name);
     if (conn) conn->lpVtbl->Release(conn);

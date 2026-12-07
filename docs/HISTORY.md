@@ -19131,6 +19131,28 @@ NovaOS answered as if the user had pressed Cancel.
 `oledlgtest` (core self-tests, 64- and 32-bit) checks it over a data
 object of its own and over the clipboard's.
 
+## Run queues act as one: the prioritytest foreground-boost flake
+
+`prioritytest x64` failed now and then in the core self-tests (main runs
+1574 and 1579, then 1680): with a background process's busy priority-10
+thread on every CPU, that process's woken priority-9 thread ran after
+33 ms, where it must wait for the balance set (seconds).
+
+Each CPU picked the next thread from its own queue only, and took work
+from another CPU's only when its own was empty.  So when one busy
+thread ended up queued on another CPU (behind a preemption there, or
+switched out holding a handle-slot lock the other busy thread spun for
+and then yielded on), the priority-9 thread queued here ran at once
+while a priority-10 thread waited elsewhere.
+
+The scheduler now treats the queues as one, as Windows' shared ready
+queue does: a CPU about to switch takes a thread from another CPU's
+queue first when it outranks the best one in its own (and, when the
+running thread only gives way, a yield or its slice over, when it is of
+that thread's priority or above).  Each queue keeps the priority of its
+first thread another CPU may take as a hint, so the others look at it
+without taking its lock.  The test is unchanged.
+
 ## SMAP: the kernel's first step to keeping out of programs' memory
 
 On a processor with SMAP (supervisor-mode access prevention), NovaOS now
@@ -19493,6 +19515,19 @@ With that, HandBrake opens its main window, the Source Selection pane over
 the empty queue, and the corpus now compares it with a reference made from
 that run. HandBrake moves from Borked to Bronze: it starts and shows its
 window, but nothing is encoded yet.
+
+## nlmtest waits for a network-events callback in flight
+
+The Network List Manager's watcher thread calls each `INetworkEvents`
+sink holding a reference of its own and lets go of it once the whole
+round of events has been told. `nlmtest`'s sink sets its event from
+inside the callback, so the test thread could wake, `Unadvise` and check
+the sink's count while the watcher still held that reference. Since the
+scheduler gives a real wake-up its boost (the balance-set change the
+same day), the woken test thread runs ahead of the watcher more often,
+and "the sink let go" failed on main (nlmtest x86, e1000e). As on
+Windows, a call already in flight may still hold the sink for a moment
+after `Unadvise`; the test now waits up to a second for it to let go.
 
 ## .reg files: reg export as Windows writes them, reg import, findstr on UTF-16
 

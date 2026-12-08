@@ -126,6 +126,10 @@ jobs:
         CORPUS_LOCAL_DOWNLOADS: corpus-local
       run: python3 tools/appcorpus.py --img build/nova.img --only "$CORPUS_APP" --cache appcorpus-cache --out appcorpus-out
         --summary appcorpus-out/table.md
+    - name: Save the program's icon for the App Store
+      if: always()
+      run: python3 tools/ci/store_icon.py --only "$CORPUS_APP" --cache appcorpus-cache --out appcorpus-out || echo
+        "::warning::no App Store icon"
     - name: Show program outcome
       run: if [ -f appcorpus-out/table.md ]; then cat appcorpus-out/table.md >> "$GITHUB_STEP_SUMMARY"; else echo
         "Program did not produce a report." >> "$GITHUB_STEP_SUMMARY"; fi
@@ -232,9 +236,12 @@ jobs:
       env:
         CORPUS_MATRIX: ${{ needs.gate.outputs.matrix }}
       run: |-
-        python3 tools/ci/store_badges.py corpus-reports "$RUNNER_TEMP/store-badges.json"
-        blob=$(git hash-object -w "$RUNNER_TEMP/store-badges.json")
-        tree=$(printf '100644 blob %s\tstore-badges.json\n' "$blob" | git mktree)
+        # the badges, with each program's icon and screenshot beside them (icons/, screenshots/)
+        pack="$RUNNER_TEMP/store-pack"
+        python3 tools/ci/store_badges.py corpus-reports "$pack/store-badges.json" --media "$pack"
+        export GIT_INDEX_FILE="$RUNNER_TEMP/store-index"
+        git --git-dir="$PWD/.git" --work-tree="$pack" -C "$pack" add -A -f .
+        tree=$(git write-tree)
         commit=$(git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
           commit-tree "$tree" -m "App Store badges from nightly run $GITHUB_RUN_ID at ${GITHUB_SHA::7}")
         git push --force origin "$commit:refs/heads/store-badges" || { echo "::warning::could not push the App Store badges"; exit 1; }

@@ -281,7 +281,10 @@ run that ran the corpus posts the results (each program's table, the
 smpstress log and a link to the run) as a comment on issue #210
 (`tools/ci/corpus_comment.py`), and pushes each App Store program's
 verdict to the `store-badges` branch for the App Store's badges
-(`tools/ci/store_badges.py`, [app-store-catalog.md](app-store-catalog.md#nightly-badges)).
+(`tools/ci/store_badges.py`, [app-store-catalog.md](app-store-catalog.md#nightly-badges)),
+with each program's icon (taken from its download by `tools/ci/store_icon.py`
+in its app job) and the test's screenshot
+([icons and screenshots](app-store-catalog.md#icons-and-screenshots)).
 This is the only step that writes to the repository (`contents: write`);
 it does not fail the run if the push fails.
 

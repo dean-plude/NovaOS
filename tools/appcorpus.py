@@ -755,6 +755,8 @@ def main():
                     out, _ = nova.run(t.cmd, 30)
                     w, out = store_verdict(nova, t, out)
                 elif app.gui and t.cmd.startswith('start '):
+                    if app.store:                # the App Store's window, opened behind the Terminal by
+                        log += nova.run('store close', 15)[0]    # "store install", stays out of the screenshot
                     out, w = gui(nova, t, a, app, echo, close=app is not staged[-1] or len(app.tests) > 1)
                 elif app.name == 'NovaOS':
                     out, w = screen(nova, t, a, ntfs)

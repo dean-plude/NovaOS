@@ -16,7 +16,9 @@
  *  - BitBlt's raster operations other than SRCCOPY: WinForms blackens an
  *    image list's colour bitmap wherever its monochrome mask is white
  *    (DSna), and SRCAND, SRCPAINT and SRCINVERT combine as on Windows
- *    (every one copied the source before: Git Extensions' flags were black).
+ *    (every one copied the source before: Git Extensions' flags were black);
+ *  - PatBlt's DSTINVERT and PATINVERT, and BitBlt with an operation that
+ *    ignores its source: each used to paint the brush.
  */
 #include <windows.h>
 #include <winternl.h>
@@ -411,6 +413,19 @@ static void check_rops(void)
     check((px[4] & 0xFFFFFF) == 0x00F0FF0F, "BitBlt SRCPAINT: source OR destination");
     check((px[8] & 0xFFFFFF) == 0x00F00F0F, "BitBlt SRCINVERT: source XOR destination");
     check((px[12] & 0xFFFFFF) == 0x0000FF0F, "BitBlt SRCCOPY: the source");
+    for (int i = 0; i < 16; i++) px[i] = 0x00F0F000;
+    HBRUSH br = CreateSolidBrush(RGB(0x00, 0xFF, 0x0F));    /* 0x0000FF0F as the DIB holds it */
+    HGDIOBJ ob = SelectObject(t, br);
+    PatBlt(t, 0, 0, 4, 1, DSTINVERT);
+    PatBlt(t, 4, 0, 4, 1, PATINVERT);
+    BitBlt(t, 8, 0, 4, 1, s, 8, 0, PATINVERT);             /* a source the operation ignores */
+    PatBlt(t, 12, 0, 4, 1, PATCOPY);
+    GdiFlush();
+    check((px[0] & 0xFFFFFF) == 0x000F0FFF && (px[3] & 0xFFFFFF) == 0x000F0FFF, "PatBlt DSTINVERT: the destination inverted");
+    check((px[4] & 0xFFFFFF) == 0x00F00F0F && (px[7] & 0xFFFFFF) == 0x00F00F0F, "PatBlt PATINVERT: brush XOR destination");
+    check((px[8] & 0xFFFFFF) == 0x00F00F0F, "BitBlt PATINVERT: brush XOR destination, the source unused");
+    check((px[12] & 0xFFFFFF) == 0x0000FF0F, "PatBlt PATCOPY: the brush");
+    SelectObject(t, ob); DeleteObject(br);
     SelectObject(t, ot); SelectObject(s, os);
     DeleteDC(t); DeleteDC(s);
     DeleteObject(cv); DeleteObject(mask); DeleteObject(src);

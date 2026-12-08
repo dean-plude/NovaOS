@@ -19529,6 +19529,9 @@ bitmap by blackening it wherever the transparency mask is white (the
 DSna operation), and with a plain copy every flag came out black. Blits
 now combine source, destination and brush by the raster operation's
 truth table, so SRCAND, SRCPAINT, SRCINVERT and the rest work too.
+PatBlt, and a BitBlt whose operation doesn't use its source, now go by
+the same table: DSTINVERT inverts what is there and PATINVERT combines
+it with the brush, where both used to paint the brush over it.
 
 ## HandBrake joins the app corpus
 

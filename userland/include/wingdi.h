@@ -280,6 +280,7 @@ GDIAPI BOOL     DeleteObject(HGDIOBJ obj);
 #define RGN_DIFF 4
 #define RGN_COPY 5
 #define DSTINVERT 0x00550009
+#define PATINVERT 0x005A0049
 GDIAPI COLORREF GetTextColor(HDC dc);
 GDIAPI COLORREF GetBkColor(HDC dc);
 GDIAPI int      GetBkMode(HDC dc);

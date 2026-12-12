@@ -28,4 +28,6 @@ rated Bronze (it starts; its git work is not checked yet) and .NET
 Desktop Runtime 10 Gold (it runs Windows Forms once .NET Runtime 10 is
 installed).
 
-With the screenshot matching, its first run showed that closing the language chooser does not end Git Extensions: it goes on to its settings, to find git, and those kept the keyboard from the Terminal. The test now closes both, two and a half minutes apart (a new `close_gap` option of the corpus, beside `closes`).
+With the screenshot matching, its first run showed that closing the language chooser does not end Git Extensions: a next window of its kept the keyboard from the Terminal. A second Alt+F4 two and a half minutes later (a new `close_gap` option of the corpus, beside `closes`) did not end it either. What ended it both times was the Ctrl+C the corpus sends once the Terminal stops answering (exit code -1, from the thread Windows starts for a console Ctrl+C handler), so the earlier guess that the next window was its settings is unconfirmed.
+
+The corpus cannot download its screenshots from here, so Ctrl+Alt+F12, which the corpus presses when a command does not finish, now also lists every window on the serial log, topmost first: its title, whether it has the keyboard, whether a modal dialog disables it, which window owns it and its program. The next run says what that window is.

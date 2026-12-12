@@ -7,10 +7,9 @@
 # C:\Programs\GitExtensions.  Its first window must match
 # tests/reference/git extensions.png.  NovaOS's first WinForms program.
 # Windowed; WinForms takes a while to come up without KVM.  Closing the
-# language chooser does not end it: with no git where it looks, Git
-# Extensions next opens its settings to find one (the App Store's Git is
-# not on its search path), and closing those ends it (exit code -1), so
-# two Alt+F4s, the second once the settings had time to come up.
+# language chooser does not end it: a next window keeps the keyboard
+# (which one is still to be seen: Ctrl+Alt+F12 lists the windows), so
+# two Alt+F4s, the second once that window had time to come up.
 DOC = 'Git Extensions (WinForms on the App Store\'s .NET Desktop Runtime 10: its first window)'
 GITEXT = r'C:\Programs\GitExtensions'
 

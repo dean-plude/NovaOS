@@ -48,7 +48,7 @@ are one file per test in `tests/selftest/SUITE/`, run in file-name order;
 `python3 tools/selftest.py --suite SUITE --list` prints them.
 
 A program that outlives its limit is asked to stop (Ctrl+Alt+F12 logs where
-every thread is, then Ctrl+C). If the Terminal still does not come back, the
+every thread is and every window, topmost first, then Ctrl+C). If the Terminal still does not come back, the
 machine is reset and the tests after it run on the fresh boot, so one hung
 program fails one test instead of every later test waiting out its own limit
 (one stalled graphics job burned its whole hour that way). Give a test a limit

@@ -82,8 +82,7 @@ def drive(nova):
         step('the wheel', wheel, lambda p: p == min(2 * ROW_H, maxpos))
         step('Home', lambda: nova.qmp.key('home'), lambda p: p == 0)
         step('Page Down', lambda: nova.qmp.key('pgdn'), lambda p: p == min(page, maxpos))
-        if page >= maxpos:                         # (Page Down already reached the end: End from the top)
-            step('Home after Page Down', lambda: nova.qmp.key('home'), lambda p: p == 0)
+        step('Home before End', lambda: nova.qmp.key('home'), lambda p: p == 0)   # (Page Down may already have reached the end)
         step('End', lambda: nova.qmp.key('end'), lambda p: p == maxpos)
         step('Home again', lambda: nova.qmp.key('home'), lambda p: p == 0)
         bx = lx + lw + 8                           # the bar, right of the list

@@ -1,0 +1,223 @@
+{
+ "schema_version": 1,
+ "date": "2026-12-12",
+ "commit": "6ca4eb9",
+ "run": "https://github.com/dean-plude/NovaOS/actions/runs/48925492318",
+ "apps": [
+  {
+   "name": "Firefox",
+   "result": "passed",
+   "rating": "Platinum"
+  },
+  {
+   "name": "Thunderbird",
+   "result": "passed",
+   "rating": "Bronze"
+  },
+  {
+   "name": "GIMP",
+   "result": "passed",
+   "rating": "Bronze"
+  },
+  {
+   "name": "Krita",
+   "result": "passed",
+   "rating": "Silver"
+  },
+  {
+   "name": "HandBrake",
+   "result": "passed",
+   "rating": "Platinum"
+  },
+  {
+   "name": "FFmpeg",
+   "result": "passed",
+   "rating": "Platinum"
+  },
+  {
+   "name": "OBS Studio",
+   "result": "passed",
+   "rating": "Bronze"
+  },
+  {
+   "name": "LibreOffice",
+   "result": "passed",
+   "rating": "Silver"
+  },
+  {
+   "name": "qBittorrent",
+   "result": "passed",
+   "rating": "Bronze"
+  },
+  {
+   "name": "WinSCP",
+   "result": "passed",
+   "rating": "Bronze"
+  },
+  {
+   "name": "PowerShell 7",
+   "result": "passed",
+   "rating": "Gold"
+  },
+  {
+   "name": "ripgrep",
+   "result": "passed",
+   "rating": "Platinum"
+  },
+  {
+   "name": "fd",
+   "result": "passed",
+   "rating": "Platinum"
+  },
+  {
+   "name": "jq",
+   "result": "passed",
+   "rating": "Platinum"
+  },
+  {
+   "name": "bat",
+   "result": "passed",
+   "rating": "Platinum"
+  },
+  {
+   "name": "fzf",
+   "result": "passed",
+   "rating": "Platinum"
+  },
+  {
+   "name": "Neovim",
+   "result": "passed",
+   "rating": "Platinum"
+  },
+  {
+   "name": "Godot Engine",
+   "result": "passed",
+   "rating": "Gold"
+  },
+  {
+   "name": "ShareX",
+   "result": "failed",
+   "rating": "Bronze"
+  },
+  {
+   "name": "Roblox",
+   "result": "passed",
+   "rating": "Borked"
+  },
+  {
+   "name": "Steam",
+   "result": "passed",
+   "rating": "Bronze"
+  },
+  {
+   "name": "Teeworlds",
+   "result": "passed",
+   "rating": "Silver"
+  },
+  {
+   "name": "OpenTyrian",
+   "result": "passed",
+   "rating": "Gold"
+  },
+  {
+   "name": "Blobby Volley 2",
+   "result": "passed",
+   "rating": "Gold"
+  },
+  {
+   "name": "LBreakout2",
+   "result": "passed",
+   "rating": "Platinum"
+  },
+  {
+   "name": "Cave Story",
+   "result": "passed",
+   "rating": "Platinum"
+  },
+  {
+   "name": "SuperTux",
+   "result": "passed",
+   "rating": "Platinum"
+  },
+  {
+   "name": ".NET Runtime 10",
+   "result": "passed",
+   "rating": "Platinum"
+  },
+  {
+   "name": "WebView2 Runtime",
+   "result": "passed",
+   "rating": "Silver"
+  },
+  {
+   "name": "OpenJDK 21",
+   "result": "passed",
+   "rating": "Gold"
+  },
+  {
+   "name": "OpenAL Soft",
+   "result": "passed",
+   "rating": "Gold"
+  },
+  {
+   "name": "PhotoCraft",
+   "result": "passed",
+   "rating": "Silver"
+  },
+  {
+   "name": "VectorCraft",
+   "result": "passed",
+   "rating": "Bronze"
+  },
+  {
+   "name": "FilmCraft",
+   "result": "passed",
+   "rating": "Bronze"
+  },
+  {
+   "name": "LightCraft",
+   "result": "passed",
+   "rating": "Bronze"
+  },
+  {
+   "name": "PdfCraft",
+   "result": "passed",
+   "rating": "Bronze"
+  },
+  {
+   "name": "EffectCraft",
+   "result": "passed",
+   "rating": "Bronze"
+  },
+  {
+   "name": "DesignCraft",
+   "result": "passed",
+   "rating": "Bronze"
+  },
+  {
+   "name": "WordCraft",
+   "result": "passed",
+   "rating": "Bronze"
+  },
+  {
+   "name": "SoundCraft",
+   "result": "passed",
+   "rating": "Bronze"
+  },
+  {
+   "name": "DeckCraft",
+   "result": "passed",
+   "rating": "Bronze"
+  },
+  {
+   "name": "CADCraft",
+   "result": "passed",
+   "rating": "Bronze"
+  },
+  {
+   "name": "GridCraft",
+   "result": "passed",
+   "rating": "Bronze"
+  }
+ ]
+}

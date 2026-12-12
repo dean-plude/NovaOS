@@ -165,11 +165,15 @@
       "exe": "HandBrake\\**\\HandBrake.exe",
       "kind": "archive",
       "size_mb": 25,
-      "note": "64-bit zip; needs the .NET 8 desktop runtime (see Runtimes)",
+      "note": "64-bit zip; Get installs the .NET 8 desktop runtime it needs first",
       "label": "HB",
       "color": "#B83A2E",
       "id": "HandBrake.HandBrake",
-      "version": "1.9.0"
+      "version": "1.9.0",
+      "requires": [
+        ".NET Runtime 8",
+        ".NET Desktop Runtime 8"
+      ]
     },
     {
       "name": "FFmpeg",
@@ -199,11 +203,15 @@
       "exe": "obs-studio\\bin\\64bit\\obs64.exe",
       "kind": "archive",
       "size_mb": 152,
-      "note": "64-bit Qt program on Direct3D 11: install Mesa 3D and DXVK first; adds scenes on NovaOS (nightly corpus)",
+      "note": "64-bit Qt program on Direct3D 11: Get installs Mesa 3D and DXVK first; adds scenes on NovaOS (nightly corpus)",
       "label": "OBS",
       "color": "#303030",
       "id": "OBSProject.OBSStudio",
-      "version": "30.2.3"
+      "version": "30.2.3",
+      "requires": [
+        "Mesa 3D",
+        "DXVK"
+      ]
     },
     {
       "name": "LibreOffice",
@@ -349,11 +357,15 @@
       "exe": "PowerShell\\tools\\net8.0\\any\\win\\pwsh.exe",
       "kind": "archive",
       "size_mb": 48,
-      "note": "Needs .NET Runtime 8 and .NET Desktop Runtime 8 from the App Store; tested on NovaOS: runs scripts, modules and programs",
+      "note": "Get installs .NET Runtime 8 and .NET Desktop Runtime 8 first; tested on NovaOS: runs scripts, modules and programs",
       "label": "PS",
       "color": "#012456",
       "id": "Microsoft.PowerShell",
-      "version": "7.4.22"
+      "version": "7.4.22",
+      "requires": [
+        ".NET Runtime 8",
+        ".NET Desktop Runtime 8"
+      ]
     },
     {
       "name": "ripgrep",
@@ -468,11 +480,16 @@
       "exe": "Godot\\Godot_v4.7-stable_win64.exe",
       "kind": "archive",
       "size_mb": 80,
-      "note": "64-bit zip; tested on NovaOS every night: runs the Squash the Creeps demo on Direct3D 12 with Mesa 3D, DXVK and VKD3D-Proton from the App Store (install those first); the editor is untested",
+      "note": "64-bit zip; tested on NovaOS every night: runs the Squash the Creeps demo on Direct3D 12 with Mesa 3D, DXVK and VKD3D-Proton, which Get installs first; the editor is untested",
       "label": "Gd",
       "color": "#478CBF",
       "id": "GodotEngine.GodotEngine",
-      "version": "4.7"
+      "version": "4.7",
+      "requires": [
+        "Mesa 3D",
+        "DXVK",
+        "VKD3D-Proton"
+      ]
     },
     {
       "name": "WinMerge",
@@ -589,7 +606,7 @@
       "exe": "Teeworlds\\**\\teeworlds.exe",
       "kind": "archive",
       "size_mb": 25,
-      "note": "64-bit zip; starts in full screen with its music on NovaOS (nightly corpus); needs Mesa 3D (see Runtimes)",
+      "note": "64-bit zip; starts in full screen with its music on NovaOS (nightly corpus), on the built-in OpenGL (Mesa's llvmpipe)",
       "label": "TW",
       "color": "#C86A3C"
     },
@@ -605,9 +622,13 @@
       "exe": "OpenTyrian\\opentyrian\\opentyrian.exe",
       "kind": "archive",
       "size_mb": 7,
-      "note": "64-bit zip with the freeware game data; draws with Direct3D 9 on NovaOS (nightly corpus); needs Mesa 3D and DXVK (see Runtimes)",
+      "note": "64-bit zip with the freeware game data; draws with Direct3D 9 on NovaOS (nightly corpus) through Mesa 3D and DXVK, which Get installs first",
       "label": "Ty",
-      "color": "#2A4E9A"
+      "color": "#2A4E9A",
+      "requires": [
+        "Mesa 3D",
+        "DXVK"
+      ]
     },
     {
       "name": "Blobby Volley 2",
@@ -621,9 +642,13 @@
       "exe": "Blobby Volley 2\\blobby-1.1.1\\blobby.exe",
       "kind": "archive",
       "size_mb": 3,
-      "note": "32-bit zip; its full screen switches the display to 800x600 and back on NovaOS (nightly corpus); draws with Direct3D 9 once Mesa 3D and DXVK are installed (see Runtimes)",
+      "note": "32-bit zip; its full screen switches the display to 800x600 and back on NovaOS (nightly corpus); draws with Direct3D 9 through Mesa 3D and DXVK, which Get installs first",
       "label": "BV",
-      "color": "#1E8CC8"
+      "color": "#1E8CC8",
+      "requires": [
+        "Mesa 3D",
+        "DXVK"
+      ]
     },
     {
       "name": "LBreakout2",
@@ -703,11 +728,14 @@
       "exe": "dotnet\\shared\\Microsoft.WindowsDesktop.App\\**\\PresentationFramework.dll",
       "kind": "archive",
       "size_mb": 36,
-      "note": "64-bit portable zip of Microsoft.WindowsDesktop.App 8.0.32 only: install .NET Runtime 8 too",
+      "note": "64-bit portable zip of Microsoft.WindowsDesktop.App 8.0.32 only: Get installs .NET Runtime 8 with it",
       "label": ".NET",
       "color": "#512BD4",
       "id": "Microsoft.DotNet.DesktopRuntime.8",
-      "version": "8.0.32"
+      "version": "8.0.32",
+      "requires": [
+        ".NET Runtime 8"
+      ]
     },
     {
       "name": ".NET Runtime 10",
@@ -778,6 +806,7 @@
       "publisher": "Microsoft Build of OpenJDK",
       "summary": "Java runtime and development kit",
       "category": "runtimes",
+      "store_category": "developer",
       "url": "https://aka.ms/download-jdk/microsoft-jdk-21-windows-x64.zip",
       "file": "microsoft-jdk-21-windows-x64.zip",
       "dest": "Java",
@@ -816,10 +845,13 @@
       "exe": "\\Windows\\System32\\d3d11_dxvk.dll",
       "kind": "archive",
       "size_mb": 10,
-      "note": "The system Direct3D 8-11 for 64- and 32-bit programs, drawn on the CPU through Mesa's Vulkan: get Mesa 3D first",
+      "note": "The system Direct3D 8-11 for 64- and 32-bit programs, drawn on the CPU through Mesa's Vulkan: Get installs Mesa 3D first",
       "label": "DX",
       "color": "#107C10",
-      "system": "dxvk-2.5.3\\x64\\d3d8.dll dxvk-2.5.3\\x64\\d3d9.dll>d3d9_dxvk.dll dxvk-2.5.3\\x64\\d3d10core.dll dxvk-2.5.3\\x64\\d3d11.dll>d3d11_dxvk.dll dxvk-2.5.3\\x64\\dxgi.dll>dxgi_dxvk.dll dxvk-2.5.3\\x32\\d3d8.dll dxvk-2.5.3\\x32\\d3d9.dll>d3d9_dxvk.dll dxvk-2.5.3\\x32\\d3d10core.dll dxvk-2.5.3\\x32\\d3d11.dll>d3d11_dxvk.dll dxvk-2.5.3\\x32\\dxgi.dll>dxgi_dxvk.dll"
+      "system": "dxvk-2.5.3\\x64\\d3d8.dll dxvk-2.5.3\\x64\\d3d9.dll>d3d9_dxvk.dll dxvk-2.5.3\\x64\\d3d10core.dll dxvk-2.5.3\\x64\\d3d11.dll>d3d11_dxvk.dll dxvk-2.5.3\\x64\\dxgi.dll>dxgi_dxvk.dll dxvk-2.5.3\\x32\\d3d8.dll dxvk-2.5.3\\x32\\d3d9.dll>d3d9_dxvk.dll dxvk-2.5.3\\x32\\d3d10core.dll dxvk-2.5.3\\x32\\d3d11.dll>d3d11_dxvk.dll dxvk-2.5.3\\x32\\dxgi.dll>dxgi_dxvk.dll",
+      "requires": [
+        "Mesa 3D"
+      ]
     },
     {
       "name": "VKD3D-Proton",
@@ -832,10 +864,14 @@
       "exe": "\\Windows\\System32\\d3d12_vkd3d.dll",
       "kind": "archive",
       "size_mb": 3,
-      "note": "The system Direct3D 12 for 64- and 32-bit programs, drawn on the CPU through Mesa's Vulkan (or on the host's GPU with Venus): get Mesa 3D first",
+      "note": "The system Direct3D 12 for 64- and 32-bit programs, drawn on the CPU through Mesa's Vulkan (or on the host's GPU with Venus): Get installs Mesa 3D and DXVK first",
       "label": "12",
       "color": "#0E6B0E",
-      "system": "vkd3d-proton-3.0.1\\x64\\d3d12.dll>d3d12_vkd3d.dll vkd3d-proton-3.0.1\\x64\\d3d12core.dll vkd3d-proton-3.0.1\\x86\\d3d12.dll>d3d12_vkd3d.dll vkd3d-proton-3.0.1\\x86\\d3d12core.dll"
+      "system": "vkd3d-proton-3.0.1\\x64\\d3d12.dll>d3d12_vkd3d.dll vkd3d-proton-3.0.1\\x64\\d3d12core.dll vkd3d-proton-3.0.1\\x86\\d3d12.dll>d3d12_vkd3d.dll vkd3d-proton-3.0.1\\x86\\d3d12core.dll",
+      "requires": [
+        "Mesa 3D",
+        "DXVK"
+      ]
     },
     {
       "name": "Venus",
@@ -904,6 +940,7 @@
       "publisher": "Node.js Foundation",
       "summary": "JavaScript runtime environment for tools and scripts",
       "category": "runtimes",
+      "store_category": "developer",
       "url": "https://nodejs.org/dist/v22.12.0/node-v22.12.0-win-x64.zip",
       "file": "node-v22.12.0-win-x64.zip",
       "dest": "Node",
@@ -972,9 +1009,14 @@
       "exe": "FilmCraft\\**\\filmcraft.exe",
       "kind": "archive",
       "size_mb": 65,
-      "note": "Tested on NovaOS: draws with Direct3D 12, so install Mesa 3D, DXVK and VKD3D-Proton from the App Store first; then it opens and shows its window (slowly without a GPU). MIT or Apache-2.0",
+      "note": "Tested on NovaOS: draws with Direct3D 12, so Get installs Mesa 3D, DXVK and VKD3D-Proton first; then it opens and shows its window (slowly without a GPU). MIT or Apache-2.0",
       "label": "Fm",
-      "color": "#7B4DFF"
+      "color": "#7B4DFF",
+      "requires": [
+        "Mesa 3D",
+        "DXVK",
+        "VKD3D-Proton"
+      ]
     },
     {
       "name": "LightCraft",
@@ -987,9 +1029,14 @@
       "exe": "LightCraft\\**\\lightcraft.exe",
       "kind": "archive",
       "size_mb": 94,
-      "note": "Tested on NovaOS: draws with Direct3D 12, so install Mesa 3D, DXVK and VKD3D-Proton from the App Store first; then it opens and shows its window (slowly without a GPU). MIT or Apache-2.0",
+      "note": "Tested on NovaOS: draws with Direct3D 12, so Get installs Mesa 3D, DXVK and VKD3D-Proton first; then it opens and shows its window (slowly without a GPU). MIT or Apache-2.0",
       "label": "Lt",
-      "color": "#3C8DBC"
+      "color": "#3C8DBC",
+      "requires": [
+        "Mesa 3D",
+        "DXVK",
+        "VKD3D-Proton"
+      ]
     },
     {
       "name": "PdfCraft",
@@ -1032,9 +1079,14 @@
       "exe": "DesignCraft\\**\\designcraft.exe",
       "kind": "archive",
       "size_mb": 66,
-      "note": "Tested on NovaOS: draws with Direct3D 12, so install Mesa 3D, DXVK and VKD3D-Proton from the App Store first; then it opens and shows its window (slowly without a GPU). MIT or Apache-2.0",
+      "note": "Tested on NovaOS: draws with Direct3D 12, so Get installs Mesa 3D, DXVK and VKD3D-Proton first; then it opens and shows its window (slowly without a GPU). MIT or Apache-2.0",
       "label": "Ds",
-      "color": "#E5487B"
+      "color": "#E5487B",
+      "requires": [
+        "Mesa 3D",
+        "DXVK",
+        "VKD3D-Proton"
+      ]
     },
     {
       "name": "WordCraft",
@@ -1062,9 +1114,14 @@
       "exe": "SoundCraft\\**\\soundcraft.exe",
       "kind": "archive",
       "size_mb": 13,
-      "note": "Tested on NovaOS: draws with Direct3D 12, so install Mesa 3D, DXVK and VKD3D-Proton from the App Store first; then it opens and shows its window (slowly without a GPU). MIT or Apache-2.0",
+      "note": "Tested on NovaOS: draws with Direct3D 12, so Get installs Mesa 3D, DXVK and VKD3D-Proton first; then it opens and shows its window (slowly without a GPU). MIT or Apache-2.0",
       "label": "Sd",
-      "color": "#16A085"
+      "color": "#16A085",
+      "requires": [
+        "Mesa 3D",
+        "DXVK",
+        "VKD3D-Proton"
+      ]
     },
     {
       "name": "DeckCraft",
@@ -1077,9 +1134,14 @@
       "exe": "DeckCraft\\**\\deckcraft.exe",
       "kind": "archive",
       "size_mb": 71,
-      "note": "Tested on NovaOS: draws with Direct3D 12, so install Mesa 3D, DXVK and VKD3D-Proton from the App Store first; then it opens and shows its window (slowly without a GPU). MIT or Apache-2.0",
+      "note": "Tested on NovaOS: draws with Direct3D 12, so Get installs Mesa 3D, DXVK and VKD3D-Proton first; then it opens and shows its window (slowly without a GPU). MIT or Apache-2.0",
       "label": "Dk",
-      "color": "#C0504D"
+      "color": "#C0504D",
+      "requires": [
+        "Mesa 3D",
+        "DXVK",
+        "VKD3D-Proton"
+      ]
     },
     {
       "name": "CADCraft",
@@ -1092,9 +1154,14 @@
       "exe": "CADCraft\\**\\cadcraft.exe",
       "kind": "archive",
       "size_mb": 21,
-      "note": "Tested on NovaOS: draws with Direct3D 12, so install Mesa 3D, DXVK and VKD3D-Proton from the App Store first; then it opens and shows its window (slowly without a GPU). MIT or Apache-2.0",
+      "note": "Tested on NovaOS: draws with Direct3D 12, so Get installs Mesa 3D, DXVK and VKD3D-Proton first; then it opens and shows its window (slowly without a GPU). MIT or Apache-2.0",
       "label": "CAD",
-      "color": "#4A6572"
+      "color": "#4A6572",
+      "requires": [
+        "Mesa 3D",
+        "DXVK",
+        "VKD3D-Proton"
+      ]
     },
     {
       "name": "GridCraft",
@@ -1107,9 +1174,14 @@
       "exe": "GridCraft\\**\\gridcraft.exe",
       "kind": "archive",
       "size_mb": 15,
-      "note": "Tested on NovaOS: draws with Direct3D 12, so install Mesa 3D, DXVK and VKD3D-Proton from the App Store first; then it opens and shows its window (slowly without a GPU). MIT or Apache-2.0",
+      "note": "Tested on NovaOS: draws with Direct3D 12, so Get installs Mesa 3D, DXVK and VKD3D-Proton first; then it opens and shows its window (slowly without a GPU). MIT or Apache-2.0",
       "label": "Gr",
-      "color": "#217346"
+      "color": "#217346",
+      "requires": [
+        "Mesa 3D",
+        "DXVK",
+        "VKD3D-Proton"
+      ]
     }
   ]
 }

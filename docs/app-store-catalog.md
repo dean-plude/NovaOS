@@ -141,7 +141,7 @@ catalog.
 | `name` | yes | Display name, at most 80 bytes of UTF-8.  Unique (case-insensitive). |
 | `publisher` | yes | At most 100 bytes. |
 | `summary` | yes | One line, at most 320 bytes. |
-| `category` | yes | `utilities`, `internet`, `media`, `graphics`, `office`, `developer` or `runtimes`. |
+| `category` | yes | `utilities`, `internet`, `media`, `graphics`, `office`, `developer` or `runtimes`.  Runtimes have no page in the App Store: search finds them, and they are installed through other programs' `requires`. |
 | `store_category` | no | Where the redesigned App Store files the program, when that differs from `category`: one of `category`'s values, or `games`.  NovaOS releases from before the redesign refuse a catalog with a `category` they do not know but skip this key, so games keep `"category": "media"` and add `"store_category": "games"`. |
 | `url` | yes | `https://` download URL, at most 500 bytes, no spaces. |
 | `file` | yes | File name the download is saved as in `C:\Downloads`, at most 180 bytes.  One path component, unique (case-insensitive). |
@@ -154,6 +154,7 @@ catalog.
 | `color` | yes | Tile colour, `#RRGGBB`. |
 | `id` | no | The program's winget package identifier (`7zip.7zip`), so `winget install <id>` finds it in the catalog first.  Two to eight dot-separated parts, unique.  Without one, winget calls it `Store.<name>`. |
 | `version` | no | The version `url` downloads, at most 64 bytes: `winget list` and `winget upgrade` compare it with what is installed. |
+| `requires` | no | Up to four names of other catalog entries the program needs (`["Mesa 3D", "DXVK"]`), case-insensitive.  **Get** and **Install** in the App Store, and `winget install`, install the missing ones first, each after what it needs in turn (and 7-Zip when any of them is an archive and 7-Zip is missing).  Each named entry must have an `exe`, so NovaOS can tell it is installed; a program may not need itself, however far down.  Older NovaOS releases skip this key. |
 | `system` | no | `archive` only: a space-separated list of files in the archive to install into the system folders instead of `dest` (files from an `x86` or `x32` folder go to `SysWOW64`, others to `System32`).  `path>name` renames a file, as in `x64\file.dll>renamed.dll`.  Vulkan driver manifests among them are registered. |
 
 Other rules:

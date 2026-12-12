@@ -138,6 +138,42 @@ class StoreCatalogTests(unittest.TestCase):
         bad['apps'][1]['version'] = 'x' * 65
         self.run_catalog(bad, False)
 
+    def run_requires(self, catalog, valid=True):
+        p = self.work / 'requires.json'
+        p.write_text(json.dumps(catalog))
+        r = subprocess.run([str(self.binary), str(p), 'requires'], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0 if valid else 1, r.stderr)
+        return dict(line.split(':', 1) for line in r.stdout.splitlines())
+
+    def test_requires(self):
+        catalog = copy.deepcopy(self.catalog)
+        runtime = copy.deepcopy(catalog['apps'][1])
+        runtime.update(name='Runtime A', file='a.zip', exe='\\Windows\\System32\\a.dll', category='runtimes')
+        second = copy.deepcopy(runtime)
+        second.update(name='Runtime B', file='b.zip', exe='\\Windows\\System32\\b.dll', requires=['runtime a'])
+        catalog['apps'][1]['requires'] = ['Runtime B', 'Runtime A']
+        catalog['apps'] += [runtime, second]
+        # what is needed comes first, each after what it needs, once; 7-Zip ahead for archives
+        self.assertEqual(self.run_requires(catalog), {'7-Zip': '', 'Example Archive': ' 7-Zip,Runtime A,Runtime B',
+                                                      'Runtime A': ' 7-Zip', 'Runtime B': ' 7-Zip,Runtime A'})
+        self.assertEqual(self.run_catalog(catalog)[0], '4')
+        for change in [['Nothing'], ['Example Archive'], ['Runtime A', 'runtime a'], [1], 'Runtime A',
+                       ['Runtime A'] * 5, ['A', 'B', 'C', 'D', 'E']]:
+            with self.subTest(requires=change):
+                bad = copy.deepcopy(catalog)
+                bad['apps'][1]['requires'] = change
+                self.run_catalog(bad, False)
+        bad = copy.deepcopy(catalog)                     # a loop: A needs B, which needs A
+        bad['apps'][2]['requires'] = ['Runtime B']
+        self.run_catalog(bad, False)
+        bad = copy.deepcopy(catalog)                     # what is required must name its installed file
+        bad['apps'][2]['exe'] = None
+        self.run_catalog(bad, False)
+        bundled = self.run_requires(self.bundled)
+        self.assertEqual(bundled['OpenTyrian'], ' 7-Zip,Mesa 3D,DXVK')
+        self.assertEqual(bundled['Godot Engine'], ' 7-Zip,Mesa 3D,DXVK,VKD3D-Proton')
+        self.assertEqual(bundled['PowerShell 7'], ' 7-Zip,.NET Runtime 8,.NET Desktop Runtime 8')
+
     def run_badges(self, badges, valid=True):
         p = self.work / 'badges.json'
         p.write_bytes(badges if isinstance(badges, bytes) else json.dumps(badges).encode())

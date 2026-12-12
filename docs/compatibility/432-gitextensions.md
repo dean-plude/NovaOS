@@ -1,6 +1,6 @@
 program: **Git Extensions 7.2.1** (App Store)
 kind: program
-rating: Untested
-works: —
-problems: Its first corpus run showed the language chooser with black flags (gdi32 ignored raster operations other than a copy), now fixed; its screenshot is next
+rating: Bronze
+works: Once ".NET Runtime 10" and ".NET Desktop Runtime 10" are installed from the App Store, the App Store installs it in `C:\Programs\GitExtensions` and it starts: its first window, the language chooser, draws its flags and labels like on Windows (the blank ar, fa, he and hr flags and the dithered fi and hu ones are drawn that way in Git Extensions' own images)
+problems: The App Store does not install the two .NET runtimes it needs by itself; opening a repository, committing and its other git work not checked
 checked: nightly corpus ([`963-gitextensions.py`](../tests/appcorpus/963-gitextensions.py))

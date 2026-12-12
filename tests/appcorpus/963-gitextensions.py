@@ -5,7 +5,7 @@
 # and Microsoft.WindowsDesktop.App 10 in C:\Programs\dotnet), then its
 # official portable zip, which the Store unpacks into
 # C:\Programs\GitExtensions.  Its first window must match
-# tests/reference/gitextensions.png.  NovaOS's first WinForms program.
+# tests/reference/git extensions.png.  NovaOS's first WinForms program.
 # Windowed; WinForms takes a while to come up without KVM.
 DOC = 'Git Extensions (WinForms on the App Store\'s .NET Desktop Runtime 10: its first window)'
 GITEXT = r'C:\Programs\GitExtensions'

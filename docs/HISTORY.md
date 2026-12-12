@@ -19533,6 +19533,12 @@ PatBlt, and a BitBlt whose operation doesn't use its source, now go by
 the same table: DSTINVERT inverts what is there and PATINVERT combines
 it with the brush, where both used to paint the brush over it.
 
+With the App Store's window closed before the screenshot, Git Extensions'
+language chooser is now the corpus's reference for it. Git Extensions is
+rated Bronze (it starts; its git work is not checked yet) and .NET
+Desktop Runtime 10 Gold (it runs Windows Forms once .NET Runtime 10 is
+installed).
+
 ## HandBrake joins the app corpus
 
 HandBrake, a WPF program on .NET 8, was only ever checked by hand, and

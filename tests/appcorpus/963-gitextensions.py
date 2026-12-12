@@ -1,0 +1,25 @@
+# Git Extensions 7.2.1 (a graphical front end for git, 64-bit, WinForms on
+# .NET 10) installed the way a user gets it: the App Store's ".NET Runtime
+# 10" and ".NET Desktop Runtime 10" first (GitExtensions.exe is a
+# framework-dependent program: the app host finds Microsoft.NETCore.App
+# and Microsoft.WindowsDesktop.App 10 in C:\Programs\dotnet), then its
+# official portable zip, which the Store unpacks into
+# C:\Programs\GitExtensions.  Its first window must match
+# tests/reference/git extensions.png.  NovaOS's first WinForms program.
+# Windowed; WinForms takes a while to come up without KVM.
+DOC = 'Git Extensions (WinForms on the App Store\'s .NET Desktop Runtime 10: its first window)'
+GITEXT = r'C:\Programs\GitExtensions'
+
+APP = App('Git Extensions', '7.2.1',
+          'https://github.com/gitextensions/gitextensions/releases/download/v7.2.1/'
+          'GitExtensions-Portable-x64-7.2.1.7-0aea2d6df.zip',
+          'GitExtensions', [Test('install .NET 10', 'store install .NET Runtime 10', store='.NET Runtime 10',
+                                 timeout=1200),
+                            Test('install WinForms', 'store install .NET Desktop Runtime 10',
+                                 store='.NET Desktop Runtime 10', timeout=1200),
+                            Test('install from the App Store', 'store install Git Extensions', store='Git Extensions',
+                                 timeout=1200),
+                            Test('its files', rf'cmd.exe /c "dir /s /b {GITEXT}"',
+                                 [r'GitExtensions\\GitExtensions\.exe', r'GitExtensions\\GitCommands\.dll']),
+                            Test('first window', rf'start {GITEXT}\GitExtensions.exe', timeout=420)],
+          store='Git Extensions', gui=True, runtimes=['.NET Runtime 10', '.NET Desktop Runtime 10'])

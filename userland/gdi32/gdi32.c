@@ -589,13 +589,47 @@ GDIAPI BOOL RoundRect(HDC h, int l, int t, int r, int b, int ew, int eh)
     return TRUE;
 }
 
+/* A raster operation (ROP3) on two colours and the brush's: bit
+ * (P << 2 | S << 1 | D) of the operation's index byte is the result bit
+ * for that pattern, source and destination bit.  SRCCOPY is 0xCC; the mask
+ * trick WinForms' image lists use (black wherever a monochrome mask is
+ * white) is DSna, 0x22. */
+static COLORREF rop3(unsigned idx, COLORREF p, COLORREF s, COLORREF d)
+{
+    DWORD r = 0;
+    for (int k = 0; k < 8; k++)
+        if (idx >> k & 1) r |= (k & 4 ? p : ~p) & (k & 2 ? s : ~s) & (k & 1 ? d : ~d);
+    return r & 0xFFFFFF;
+}
+
+/* A raster operation's index byte (the code's third byte) */
+static unsigned rop_index(DWORD rop) { return rop >> 16 & 0xFF; }
+
+/* Device pixel (x, y) (logical, the DC's origin added) set to the ROP3 of
+ * the brush, @s and what is there */
+static void put_rop(NOVA_DC *d, int x, int y, unsigned idx, COLORREF s)
+{
+    x += d->org_x; y += d->org_y;
+    if (!d->bits || !dev_visible(d, x, y)) return;
+    DWORD *q = pixel_at(d, x, y);
+    *q = to_native(d, rop3(idx, d->brush_color, s, from_native(d, *q)));
+}
+
 GDIAPI BOOL PatBlt(HDC h, int x, int y, int w, int hh, DWORD rop)
 {
     NOVA_DC *d = dc_of(h); if (!d) return FALSE;
     if (w < 0) { x += w; w = -w; }
     if (hh < 0) { y += hh; hh = -hh; }
-    COLORREF c = rop == BLACKNESS ? 0 : rop == WHITENESS ? 0xFFFFFF : d->brush_color;
-    fill(d, x, y, x + w, y + hh, c);
+    unsigned idx = rop_index(rop);
+    if (idx == 0x00 || idx == 0xFF || idx == 0xF0) {       /* BLACKNESS, WHITENESS, PATCOPY */
+        fill(d, x, y, x + w, y + hh, idx == 0x00 ? 0 : idx == 0xFF ? 0xFFFFFF : d->brush_color);
+        return TRUE;
+    }
+    if (idx == 0xAA) return TRUE;                           /* the destination as it is */
+    dc_sync(d);
+    for (int j = 0; j < hh; j++)                            /* DSTINVERT, PATINVERT and the rest: per pixel */
+        for (int i = 0; i < w; i++) put_rop(d, x + i, y + j, idx, 0);
+    dc_sync(d);
     return TRUE;
 }
 
@@ -847,9 +881,11 @@ GDIAPI BOOL DeleteDC(HDC h)
     return TRUE;
 }
 
-/* nearest-neighbour copy between two DCs (mirrors on negative sizes) */
-static void blit(NOVA_DC *dd, int x, int y, int w, int h, NOVA_DC *sd, int sx, int sy, int sw, int sh)
+/* nearest-neighbour copy between two DCs (mirrors on negative sizes),
+ * combined with what is there by the raster operation @rop */
+static void blit(NOVA_DC *dd, int x, int y, int w, int h, NOVA_DC *sd, int sx, int sy, int sw, int sh, DWORD rop)
 {
+    unsigned idx = rop_index(rop);
     if (!w || !h || !sw || !sh || !sd->bits) return;
     for (int j = 0; j < (h < 0 ? -h : h); j++) {
         int ty = h < 0 ? y - j : y + j;
@@ -859,7 +895,9 @@ static void blit(NOVA_DC *dd, int x, int y, int w, int h, NOVA_DC *sd, int sx, i
             int tx = w < 0 ? x - i : x + i;
             int sxx = sx + (int)((long long)i * sw / w) * (w < 0 ? -1 : 1);
             if (sxx + sd->org_x < 0 || sxx + sd->org_x >= sd->w) continue;
-            put(dd, tx, ty, from_native(sd, *pixel_at(sd, sxx + sd->org_x, syy + sd->org_y)));
+            COLORREF c = from_native(sd, *pixel_at(sd, sxx + sd->org_x, syy + sd->org_y));
+            if (idx == 0xCC) put(dd, tx, ty, c);
+            else put_rop(dd, tx, ty, idx, c);
         }
     }
 }
@@ -924,8 +962,9 @@ GDIAPI BOOL BitBlt(HDC dst, int x, int y, int w, int hh, HDC src, int sx, int sy
     NOVA_DC *dd = dc_of(dst);
     if (!dd) return FALSE;
     dc_sync(dd);
-    if (rop == BLACKNESS || rop == WHITENESS || rop == PATCOPY || !src) {
-        fill(dd, x, y, x + w, y + hh, rop == WHITENESS ? 0xFFFFFF : rop == PATCOPY ? dd->brush_color : 0);
+    unsigned idx = rop_index(rop);
+    if (!src || (idx >> 2 & 0x33) == (idx & 0x33)) {      /* no source, or one the operation ignores */
+        PatBlt(dst, x, y, w, hh, rop);
         dc_sync(dd);
         return TRUE;
     }
@@ -933,7 +972,7 @@ GDIAPI BOOL BitBlt(HDC dst, int x, int y, int w, int hh, HDC src, int sx, int sy
     NOVA_DC shot;
     if (sd && sd->screen && screen_copy(&shot, sx, sy, w < 0 ? -w : w, hh < 0 ? -hh : hh)) {
         if (can_fast(dd, w, hh, &shot, w, hh, rop & ~0x40000000u /* CAPTUREBLT */)) blit_fast(dd, x, y, w, hh, &shot, 0, 0);
-        else blit(dd, x, y, w, hh, &shot, 0, 0, w, hh);
+        else blit(dd, x, y, w, hh, &shot, 0, 0, w, hh, rop);
         VirtualFree(shot.bits, 0, MEM_RELEASE);
         flush_window(dd, x, y, w, hh);
         dc_sync(dd);
@@ -946,7 +985,7 @@ GDIAPI BOOL BitBlt(HDC dst, int x, int y, int w, int hh, HDC src, int sx, int sy
         dc_sync(dd);
         return TRUE;
     }
-    blit(dd, x, y, w, hh, sd, sx, sy, w, hh);
+    blit(dd, x, y, w, hh, sd, sx, sy, w, hh, rop);
     dc_sync(dd);
     return TRUE;
 }
@@ -960,7 +999,7 @@ GDIAPI BOOL StretchBlt(HDC dst, int x, int y, int w, int h, HDC src, int sx, int
     dc_sync(dd);
     NOVA_DC shot;
     if (sd && sd->screen && screen_copy(&shot, sx, sy, sw < 0 ? -sw : sw, sh < 0 ? -sh : sh)) {
-        blit(dd, x, y, w, h, &shot, 0, 0, sw, sh);
+        blit(dd, x, y, w, h, &shot, 0, 0, sw, sh, rop);
         VirtualFree(shot.bits, 0, MEM_RELEASE);
         flush_window(dd, x, y, w, h);
         dc_sync(dd);
@@ -968,7 +1007,7 @@ GDIAPI BOOL StretchBlt(HDC dst, int x, int y, int w, int h, HDC src, int sx, int
     }
     dc_sync(sd);
     if (can_fast(dd, w, h, sd, sw, sh, rop)) blit_fast(dd, x, y, w, h, sd, sx, sy);
-    else blit(dd, x, y, w, h, sd, sx, sy, sw, sh);
+    else blit(dd, x, y, w, h, sd, sx, sy, sw, sh, rop);
     flush_window(dd, x, y, w, h);
     dc_sync(dd);
     return TRUE;

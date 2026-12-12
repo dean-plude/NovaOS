@@ -322,6 +322,23 @@
       "color": "#F05032"
     },
     {
+      "name": "Git Extensions",
+      "publisher": "Git Extensions team",
+      "summary": "A graphical front end for git: history, commits, branches and merges",
+      "category": "developer",
+      "url": "https://github.com/gitextensions/gitextensions/releases/download/v7.2.1/GitExtensions-Portable-x64-7.2.1.7-0aea2d6df.zip",
+      "file": "GitExtensions-Portable-x64-7.2.1.7-0aea2d6df.zip",
+      "dest": "GitExtensions",
+      "exe": "GitExtensions\\GitExtensions.exe",
+      "kind": "archive",
+      "size_mb": 60,
+      "note": "64-bit portable zip; WinForms on .NET 10: needs .NET Runtime 10, .NET Desktop Runtime 10 and Git (see Runtimes and Developer)",
+      "label": "GE",
+      "color": "#2C7AD6",
+      "id": "GitExtensionsTeam.GitExtensions",
+      "version": "7.2.1"
+    },
+    {
       "name": "Python",
       "publisher": "Python Software Foundation",
       "summary": "The Python 3 programming language (embeddable)",
@@ -700,7 +717,7 @@
       "url": "https://builds.dotnet.microsoft.com/dotnet/WindowsDesktop/8.0.32/windowsdesktop-runtime-8.0.32-win-x64.zip",
       "file": "windowsdesktop-runtime-8.0.32-win-x64.zip",
       "dest": "dotnet",
-      "exe": "dotnet\\shared\\Microsoft.WindowsDesktop.App\\**\\PresentationFramework.dll",
+      "exe": "dotnet\\shared\\Microsoft.WindowsDesktop.App\\8.*\\PresentationFramework.dll",
       "kind": "archive",
       "size_mb": 36,
       "note": "64-bit portable zip of Microsoft.WindowsDesktop.App 8.0.32 only: install .NET Runtime 8 too",
@@ -708,6 +725,23 @@
       "color": "#512BD4",
       "id": "Microsoft.DotNet.DesktopRuntime.8",
       "version": "8.0.32"
+    },
+    {
+      "name": ".NET Desktop Runtime 10",
+      "publisher": "Microsoft (MIT)",
+      "summary": "Runs .NET 10 desktop programs such as Git Extensions (WinForms, WPF)",
+      "category": "runtimes",
+      "url": "https://builds.dotnet.microsoft.com/dotnet/WindowsDesktop/10.0.15/windowsdesktop-runtime-10.0.15-win-x64.zip",
+      "file": "windowsdesktop-runtime-10.0.15-win-x64.zip",
+      "dest": "dotnet",
+      "exe": "dotnet\\shared\\Microsoft.WindowsDesktop.App\\10.*\\System.Windows.Forms.dll",
+      "kind": "archive",
+      "size_mb": 38,
+      "note": "64-bit portable zip of Microsoft.WindowsDesktop.App 10.0.15 only: install .NET Runtime 10 too",
+      "label": ".NET",
+      "color": "#512BD4",
+      "id": "Microsoft.DotNet.DesktopRuntime.10",
+      "version": "10.0.15"
     },
     {
       "name": ".NET Runtime 10",

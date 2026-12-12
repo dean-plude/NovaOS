@@ -182,6 +182,7 @@ typedef struct _ABC { int abcA; UINT abcB; int abcC; } ABC;
 #define BITSPIXEL 12
 #define SRCPAINT 0x00EE0086
 #define SRCAND 0x008800C6
+#define SRCINVERT 0x00660046
 
 GDIAPI COLORREF SetPixel(HDC dc, int x, int y, COLORREF c);
 GDIAPI HDC      CreateCompatibleDC(HDC dc);
@@ -279,6 +280,7 @@ GDIAPI BOOL     DeleteObject(HGDIOBJ obj);
 #define RGN_DIFF 4
 #define RGN_COPY 5
 #define DSTINVERT 0x00550009
+#define PATINVERT 0x005A0049
 GDIAPI COLORREF GetTextColor(HDC dc);
 GDIAPI COLORREF GetBkColor(HDC dc);
 GDIAPI int      GetBkMode(HDC dc);

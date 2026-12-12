@@ -19539,6 +19539,8 @@ rated Bronze (it starts; its git work is not checked yet) and .NET
 Desktop Runtime 10 Gold (it runs Windows Forms once .NET Runtime 10 is
 installed).
 
+With the screenshot matching, its first run showed that closing the language chooser does not end Git Extensions: it goes on to its settings, to find git, and those kept the keyboard from the Terminal. The test now closes both, two and a half minutes apart (a new `close_gap` option of the corpus, beside `closes`).
+
 ## HandBrake joins the app corpus
 
 HandBrake, a WPF program on .NET 8, was only ever checked by hand, and

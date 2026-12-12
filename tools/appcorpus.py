@@ -106,14 +106,16 @@ class App:
     play), so its interaction alone decides and its screenshot is only
     kept in --out.  @close_wait: seconds a windowed program may take to end
     after its Alt+F4 (Godot needs minutes without KVM).  @closes: how many
-    Alt+F4s close it (WinSCP: its Login dialog, then its main window).
+    Alt+F4s close it (WinSCP: its Login dialog, then its main window);
+    @close_gap: seconds between them, for a next window that takes a
+    while to come up.
     @printer: the program prints its document after its interaction
     (print_check); the fake IPP printer runs on the host and NovaOS gets
     the network."""
     def __init__(self, name, version, url, dir, tests, unpack='zip', strip=0, extra=(),
                  gui=False, net=False, interact=None, https=False, store=None, processes=False,
                  mic=False, sound=None, runtimes=(), pad=None, mutable=False, online=False, reference=True,
-                 close_wait=120, closes=1, printer=False):
+                 close_wait=120, closes=1, close_gap=5, printer=False):
         self.name, self.version, self.url, self.dir, self.tests = name, version, url, dir, tests
         self.unpack, self.strip, self.extra = unpack, strip, list(extra)
         self.gui, self.net, self.interact = gui, net, interact
@@ -123,6 +125,7 @@ class App:
         self.pad, self.mutable, self.online, self.reference = pad, mutable, online, reference
         self.close_wait = close_wait
         self.closes = closes
+        self.close_gap = close_gap
         self.printer = printer
 
 
@@ -903,7 +906,7 @@ def gui(nova, t, a, app, echo, close):
     if close:
         for k in range(getattr(app, 'closes', 1)):
             if k:
-                time.sleep(5)                       # (the next window takes the focus)
+                time.sleep(getattr(app, 'close_gap', 5))   # (the next window takes the focus)
             nova.keys('alt-f4')
         out, why = settle(nova, out, getattr(app, 'close_wait', 120))
         w = w or why

@@ -6,7 +6,11 @@
 # official portable zip, which the Store unpacks into
 # C:\Programs\GitExtensions.  Its first window must match
 # tests/reference/git extensions.png.  NovaOS's first WinForms program.
-# Windowed; WinForms takes a while to come up without KVM.
+# Windowed; WinForms takes a while to come up without KVM.  Closing the
+# language chooser does not end it: with no git where it looks, Git
+# Extensions next opens its settings to find one (the App Store's Git is
+# not on its search path), and closing those ends it (exit code -1), so
+# two Alt+F4s, the second once the settings had time to come up.
 DOC = 'Git Extensions (WinForms on the App Store\'s .NET Desktop Runtime 10: its first window)'
 GITEXT = r'C:\Programs\GitExtensions'
 
@@ -22,4 +26,5 @@ APP = App('Git Extensions', '7.2.1',
                             Test('its files', rf'cmd.exe /c "dir /s /b {GITEXT}"',
                                  [r'GitExtensions\\GitExtensions\.exe', r'GitExtensions\\GitCommands\.dll']),
                             Test('first window', rf'start {GITEXT}\GitExtensions.exe', timeout=420)],
-          store='Git Extensions', gui=True, runtimes=['.NET Runtime 10', '.NET Desktop Runtime 10'])
+          store='Git Extensions', gui=True, runtimes=['.NET Runtime 10', '.NET Desktop Runtime 10'],
+          closes=2, close_gap=150)

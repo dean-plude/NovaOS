@@ -356,10 +356,27 @@ static LPCWSTR res_str(HINSTANCE inst, LPCWSTR s, WCHAR *buf, int n)
     return s;
 }
 
+/* A task dialog's caption: its pszWindowTitle, or, when that is NULL or
+ * empty, the program's file name, as on Windows */
+static LPCWSTR td_title(HINSTANCE inst, LPCWSTR title, WCHAR *buf, int n)
+{
+    title = res_str(inst, title, buf, n);
+    if (title && title[0]) return title;
+    WCHAR path[MAX_PATH];
+    DWORD len = GetModuleFileNameW(NULL, path, MAX_PATH);
+    if (!len || len >= MAX_PATH) return title;
+    const WCHAR *base = path;
+    for (const WCHAR *q = path; *q; q++) if (*q == '\\' || *q == '/') base = q + 1;
+    int i = 0;
+    while (base[i] && i < n - 1) { buf[i] = base[i]; i++; }
+    buf[i] = 0;
+    return buf;
+}
+
 static int show(HWND owner, HINSTANCE inst, LPCWSTR title, LPCWSTR main, LPCWSTR content, DWORD buttons, LPCWSTR icon)
 {
     WCHAR tb[256], mb[1024], cb[2048];
-    title = res_str(inst, title, tb, 256);
+    title = td_title(inst, title, tb, 256);
     main = res_str(inst, main, mb, 1024);
     content = res_str(inst, content, cb, 2048);
     int n1 = wlen(main), n2 = wlen(content);
@@ -517,7 +534,7 @@ static int td_custom(const TASKDIALOGCONFIG_ *c)
     memset(&t, 0, sizeof(t));
     t.c = c;
     WCHAR tb[256], mb[1024], cb[2048];
-    LPCWSTR title = res_str(c->hInstance, c->pszWindowTitle, tb, 256);
+    LPCWSTR title = td_title(c->hInstance, c->pszWindowTitle, tb, 256);
     LPCWSTR main = res_str(c->hInstance, c->pszMainInstruction, mb, 1024);
     LPCWSTR content = res_str(c->hInstance, c->pszContent, cb, 2048);
     int n1 = wlen(main), n2 = wlen(content);

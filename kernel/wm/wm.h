@@ -175,6 +175,8 @@ void WmSetActive(WND *w);
 /* Stack @w (a window @owner owns) above @owner, without activating either */
 void WmKeepAbove(WND *w, const WND *owner);
 WND *WmActiveWindow(void);
+/* Every window on the serial log (Ctrl+Alt+F12) */
+void WmDump(void);
 
 void WmMinimize(WND *w);
 /* The close button / Alt+F4: asks on_close_request, or closes */

@@ -261,6 +261,18 @@ def failure_lines(out):
     return [l + (f'  (x{count[l]})' if count[l] > 1 and l.strip() else '') for l in order]
 
 
+PROCESS_LINE = re.compile(r'\[UM\] (?:Started |  command line: |[^\n]*? \(PID \d+\) (?:exited|crashed|terminated))')
+
+
+def process_lines(out, width=1500):
+    """@out's lines on the programs it started and how they ended (with
+    each one's command line, cut at @width characters), for a failure's
+    report: a stuck window's thread dump fills the report's tail, and the
+    program that opened it (a .NET program's error report, started with
+    what went wrong on its command line) would be left out"""
+    return [l[:width] for l in out.splitlines() if PROCESS_LINE.search(l)]
+
+
 def stage_7zip(work, sevenzip):
     """7-Zip in Programs\\7-Zip, which the Store unpacks archives with"""
     programs = os.path.join(work, 'Programs')
@@ -787,6 +799,9 @@ def main():
                 steps.append((t.name, w))
                 print(f'  {"ok  " if not w else "FAIL"}  {t.name:14s} {time.time() - ts:6.1f} s  {w or ""}', flush=True)
                 if w:
+                    started = process_lines(out)
+                    if started:
+                        print('    programs:\n      ' + '\n      '.join(started)[-8000:])
                     print('    ' + '\n    '.join(failure_lines(out))[-6000:])
                     why = why or f'{t.name}: {w}'
                     break

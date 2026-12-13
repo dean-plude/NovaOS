@@ -81,6 +81,17 @@ class CorpusTests(unittest.TestCase):
         out = 'start\n[SCHED] tick\nretry\nother\nretry\nretry\nend'
         self.assertEqual(appcorpus.failure_lines(out), ['start', 'retry  (x3)', 'other', 'end'])
 
+    def test_process_lines_keep_starts_command_lines_and_ends(self):
+        out = ('[UM] Started BugReporter.exe (PID 7): 9 module(s), entry 0x1, 64 KB\n'
+               '[UM]   command line: "BugReporter.exe" ' + 'x' * 3000 + '\n'
+               '[UM]     coreclr.dll+0x10  (x2)\n[WM]   #8 "Error" z 41\n'
+               '[UM] BugReporter.exe (PID 7) exited with code 0\n')
+        lines = appcorpus.process_lines(out)
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(lines[1].startswith('[UM]   command line: "BugReporter.exe" x'))
+        self.assertEqual(len(lines[1]), 1500)
+        self.assertIn('(PID 7) exited', lines[2])
+
     def test_webview_requires_install_success(self):
         app = next(a for a in appcorpus.APPS if a.name == 'WebView2')
         self.assertEqual(app.tests[0].store, 'WebView2 Runtime')

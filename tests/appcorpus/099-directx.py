@@ -49,10 +49,21 @@ def unpack(app, files, programs):
             r = subprocess.run(['7z', 'l', '-ba', '-slt', path], capture_output=True, text=True)
             inside = [line[7:] for line in r.stdout.splitlines() if line.startswith('Path = ')]
             print(f'  DirectX: {cab} holds {", ".join(inside)}', flush=True)
-            for inf in [n for n in inside if n.lower().endswith('.inf')][:2]:
+            for inf in [n for n in inside if n.lower().endswith('.inf')]:
                 r = subprocess.run(['7z', 'e', '-so', path, inf], capture_output=True)
                 text = r.stdout.decode('utf-16' if r.stdout[:2] in (b'\xff\xfe', b'\xfe\xff') else 'latin-1', 'replace')
-                print(f'  DirectX: {cab}/{inf}:\n' + '\n'.join('    | ' + l for l in text.splitlines()[:120]), flush=True)
+                lines = text.splitlines()
+                if cab == 'dxupdate.cab':
+                    # the operating systems it knows, and the June 2010 D3DX 9 entries
+                    keep = [i for i, l in enumerate(lines) if l.startswith('; ----') or 'jun2010_d3dx9_43' in l.lower()]
+                    lines = [lines[j] for i in keep for j in range(i, min(i + 6, len(lines)))]
+                print(f'  DirectX: {cab}/{inf}:\n' + '\n'.join('    | ' + l for l in lines[:400]), flush=True)
+            for exe in [n for n in inside if n.lower().endswith('.exe')]:
+                subprocess.run(['7z', 'e', '-y', '-o' + tmp, path, exe], capture_output=True)
+                data = open(os.path.join(tmp, exe), 'rb').read()
+                words = sorted(set(w.decode() for w in re.findall(rb'[A-Za-z_][A-Za-z0-9_.]{5,}', data)
+                                   if re.match(rb'(?i)(Setup|Di[A-Z]|Install|Inf|Cm_|.*\.dll$)', w)))
+                print(f'  DirectX: {cab}/{exe} names: {", ".join(words)[:3000]}', flush=True)
 
 
 APP = App('DirectX', 'June 2010',

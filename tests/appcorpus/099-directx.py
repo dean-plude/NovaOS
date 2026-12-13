@@ -37,43 +37,62 @@ def unpack(app, files, programs):
 
 
 def cab_digest_check(data):
-    """whether a signed cabinet's digest, computed as wintrust.dll does,
-    matches the one its signature holds"""
+    """which way of computing a signed cabinet's digest matches the one its
+    signature holds (wintrust.dll's is the first), for the log"""
     import hashlib
     import struct
     if data[:4] != b'MSCF' or not struct.unpack_from('<H', data, 30)[0] & 4:
         return 'not a signed cabinet'
     sigpos, siglen = struct.unpack_from('<II', data, 44)
     sig = data[sigpos:sigpos + siglen]
-    algs = {b'\x06\x05\x2b\x0e\x03\x02\x1a': 'sha1', b'\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x01': 'sha256'}
-    spc = sig.find(b'\x06\x0a\x2b\x06\x01\x04\x01\x82\x37\x02\x01\x04')    # SPC_INDIRECT_DATA_OBJID, as content type
-    spc = sig.find(b'\x06\x0a\x2b\x06\x01\x04\x01\x82\x37\x02\x01\x04', spc + 1)  # and in the content
-    found = None
-    for oid, name in algs.items():
-        i = sig.find(oid, spc)
-        if i >= 0 and (found is None or i < found[0]):
-            found = (i, oid, name)
-    if spc < 0 or not found:
-        return f'no digest found in its {len(sig)}-byte signature'
-    i, oid, name = found
-    j = sig.index(b'\x04', i + len(oid))
-    want = sig[j + 2:j + 2 + sig[j + 1]]
-    h = hashlib.new(name)
-    for off, n in ((0, 4), (8, 4), (16, 4), (24, 2), (26, 2), (28, 2), (30, 2), (32, 2), (56, 4)):
-        h.update(data[off:off + n])
-    folders, flags = struct.unpack_from('<HH', data, 26)
-    at = 60
-    for _ in range((2 if flags & 1 else 0) + (2 if flags & 2 else 0)):
-        k = data.index(b'\0', at)
-        h.update(data[at:k + 1])
-        at = k + 1
-    for _ in range(folders):
-        h.update(data[at:at + 8])
-        at += 8 + data[38]
-    h.update(data[at:sigpos])
-    got = h.digest()
-    return (f'{name} digest {"matches" if got == want else "differs"} '
-            f'(signature {want.hex()}, computed {got.hex()}; signature at {sigpos}, cabinet size field {struct.unpack_from("<I", data, 8)[0]})')
+    # DigestInfo { sha1, NULL, OCTET STRING (20) } in SpcIndirectDataContent
+    pat = bytes.fromhex('3021300906052b0e03021a05000414')
+    i = sig.find(pat)
+    if i < 0:
+        return f'no SHA-1 DigestInfo in its {len(sig)}-byte signature'
+    want = sig[i + len(pat):i + len(pat) + 20]
+    kind = 'SPC_CAB_DATA_OBJID' if bytes.fromhex('060a2b060104018237020119') in sig else 'not SPC_CAB_DATA_OBJID'
+    folders, flags = struct.unpack_from('<H', data, 26)[0], struct.unpack_from('<H', data, 30)[0]
+
+    def body_from(at):
+        for _ in range((2 if flags & 1 else 0) + (2 if flags & 2 else 0)):
+            at = data.index(b'\0', at) + 1
+        return at
+
+    def osslsign(fields, tail_end=sigpos, folders_8=True):
+        h = hashlib.sha1()
+        for off, n in fields:
+            h.update(data[off:off + n])
+        at = 60
+        if folders_8:
+            names_end = body_from(at)
+            h.update(data[at:names_end])
+            at = names_end
+            for _ in range(folders):
+                h.update(data[at:at + 8])
+                at += 8 + data[38]
+        h.update(data[at:tail_end])
+        return h.digest()
+
+    base = [(0, 4), (8, 4), (16, 4), (24, 2), (26, 2), (28, 2), (30, 2), (32, 2), (56, 4)]
+    zeroed = bytearray(data[:sigpos])
+    zeroed[44:52] = bytes(8)
+    variants = {
+        'wintrust (osslsigncode fields)': osslsign(base),
+        'plus iCabinet': osslsign(base[:8] + [(34, 2), (56, 4)]),
+        'without cbCabinet': osslsign([f for f in base if f[0] != 8]),
+        'without 56-59': osslsign(base[:-1]),
+        'all of 0-36 but reserved': osslsign([(0, 4), (8, 4), (16, 4), (24, 12)]),
+        'header 0-60 with 44-52 zeroed': hashlib.sha1(bytes(zeroed)).digest(),
+        'from 60 only': osslsign([]),
+        'whole file to the signature': hashlib.sha1(data[:sigpos]).digest(),
+        'base, to the end of the file': osslsign(base, tail_end=len(data)),
+    }
+    hits = [k for k, v in variants.items() if v == want]
+    return (f'{kind}, signature digest {want.hex()}; matches: {", ".join(hits) or "none"} '
+            f'(wintrust computes {variants["wintrust (osslsigncode fields)"].hex()}; flags {flags:#x}, '
+            f'cbCFHeader {struct.unpack_from("<H", data, 36)[0]}, cbCFFolder {data[38]}, cbCFData {data[39]}, '
+            f'reserve {data[40:60].hex()}, signature at {sigpos} of {len(data)})')
 
 APP = App('DirectX', 'June 2010',
           'https://download.microsoft.com/download/8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe',

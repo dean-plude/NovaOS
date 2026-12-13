@@ -112,11 +112,12 @@ class App:
     window that takes a while to come up.
     @printer: the program prints its document after its interaction
     (print_check); the fake IPP printer runs on the host and NovaOS gets
-    the network."""
+    the network.  @logs: Terminal commands run when a test fails, their
+    output shown with the failure (an installer's own log file)."""
     def __init__(self, name, version, url, dir, tests, unpack='zip', strip=0, extra=(),
                  gui=False, net=False, interact=None, https=False, store=None, processes=False,
                  mic=False, sound=None, runtimes=(), pad=None, mutable=False, online=False, reference=True,
-                 close_wait=120, closes=1, close_gap=5, printer=False):
+                 close_wait=120, closes=1, close_gap=5, printer=False, logs=()):
         self.name, self.version, self.url, self.dir, self.tests = name, version, url, dir, tests
         self.unpack, self.strip, self.extra = unpack, strip, list(extra)
         self.gui, self.net, self.interact = gui, net, interact
@@ -128,6 +129,7 @@ class App:
         self.closes = closes
         self.close_gap = close_gap
         self.printer = printer
+        self.logs = list(logs)
 
 
 def pad(line):
@@ -803,6 +805,11 @@ def main():
                     if started:
                         print('    programs:\n      ' + '\n      '.join(started)[-8000:])
                     print('    ' + '\n    '.join(failure_lines(out))[-6000:])
+                    for cmd in app.logs:             # (the program's own account of what went wrong)
+                        o, _ = nova.run(cmd, 30)
+                        log += o
+                        shown = [l.rstrip() for l in ANSI.sub('', o).splitlines() if l.strip()]
+                        print(f'    {cmd}:\n      ' + '\n      '.join(shown[-150:]), flush=True)
                     why = why or f'{t.name}: {w}'
                     break
             if app.store and not stopped:    # the App Store window stays out of the next screenshots

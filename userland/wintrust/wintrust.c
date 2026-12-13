@@ -15,6 +15,10 @@
  *      CertGetCertificateChain (code signing usage) and the Authenticode
  *      chain policy.
  *
+ * A signed cabinet (its SignedData named in the header's reserved area, as
+ * the DirectX End-User Runtimes' cabinets are) is checked the same way,
+ * with the cabinet's own form of the digest.
+ *
  * Revocation lists are never fetched: a check that asks for revocation
  * fails as on a Windows machine that is offline (CERT_E_REVOCATION_FAILURE).
  * Nested (secondary) signatures are read; WINTRUST_SIGNATURE_SETTINGS picks
@@ -365,11 +369,13 @@ static void subj_hash(Subject *s, Hash *h, ULONGLONG from, ULONGLONG to)
 }
 
 /* The PE layout Authenticode needs: where the checksum and the
- * certificate table's directory entry are, and the table */
-typedef struct { DWORD checksum, dirent, cert_off, cert_size; } PeLayout;
+ * certificate table's directory entry are, and the table.  A signed
+ * cabinet (@cab) has its signature at cert_off instead (cab_layout). */
+typedef struct { DWORD checksum, dirent, cert_off, cert_size; BOOL cab; } PeLayout;
 
 static LONG pe_layout(Subject *s, PeLayout *pl)
 {
+    pl->cab = FALSE;
     const BYTE *mz = subj_at(s, 0, 64);
     if (!mz || mz[0] != 'M' || mz[1] != 'Z') return TRUST_E_SUBJECT_FORM_UNKNOWN_;
     DWORD pe = *(const DWORD *)(mz + 60);
@@ -388,12 +394,74 @@ static LONG pe_layout(Subject *s, PeLayout *pl)
     return 0;
 }
 
+/* A signed cabinet: its header's reserved area (cbCFHeader 20 or more)
+ * gives the signature's offset and size at bytes 44 and 48; the PKCS #7
+ * SignedData sits there, after the cabinet's own bytes */
+static LONG cab_layout(Subject *s, PeLayout *pl)
+{
+    const BYTE *h = subj_at(s, 0, 60);
+    if (!h || bytes_cmp(h, "MSCF", 4)) return TRUST_E_SUBJECT_FORM_UNKNOWN_;
+    pl->cab = TRUE;
+    pl->checksum = pl->dirent = 0;
+    WORD flags = *(const WORD *)(h + 30);
+    if (!(flags & 4) || *(const WORD *)(h + 36) < 20) return TRUST_E_NOSIGNATURE_;   /* (cfhdrRESERVE_PRESENT) */
+    pl->cert_off = *(const DWORD *)(h + 44);
+    pl->cert_size = *(const DWORD *)(h + 48);
+    if (!pl->cert_off || !pl->cert_size || pl->cert_off < 60 || (ULONGLONG)pl->cert_off + pl->cert_size > s->size)
+        return TRUST_E_NOSIGNATURE_;
+    return 0;
+}
+
+/* The cabinet's Authenticode digest: the header's fields from cbCabinet to
+ * setID but not the signature's place, the previous and next cabinets' names,
+ * the folder entries, then everything up to the signature */
+static void cab_digest(Subject *s, const PeLayout *pl, Hash *h)
+{
+    BYTE hdr[60];
+    const BYTE *p = subj_at(s, 0, 60);
+    if (!p) return;
+    CopyMemory(hdr, p, 60);
+    static const struct { BYTE off, n; } keep[] = {
+        { 0, 4 },        /* signature (not reserved1) */
+        { 8, 26 },       /* cbCabinet to setID, the reserved fields between them too */
+        { 56, 4 },       /* (not iCabinet, the reserve sizes or the signature's place: the reserve's last 4 bytes) */
+    };
+    for (unsigned i = 0; i < sizeof(keep) / sizeof(keep[0]); i++) hash_data(h, hdr + keep[i].off, keep[i].n);
+    WORD folders = *(const WORD *)(hdr + 26), flags = *(const WORD *)(hdr + 30);
+    BYTE per_folder = hdr[38];
+    ULONGLONG at = 60, end = pl->cert_off;
+    int names = ((flags & 1) ? 2 : 0) + ((flags & 2) ? 2 : 0);   /* (cfhdrPREV_CABINET, cfhdrNEXT_CABINET: a name and a disk each) */
+    for (int k = 0; k < names; k++) {
+        for (;;) {
+            const BYTE *c = at < end ? subj_at(s, at, 1) : NULL;
+            if (!c) return;
+            BYTE b = *c;
+            hash_data(h, &b, 1);
+            at++;
+            if (!b) break;
+        }
+    }
+    for (WORD f = 0; f < folders; f++) {
+        const BYTE *e = at + 8 <= end ? subj_at(s, at, 8) : NULL;
+        if (!e) return;
+        hash_data(h, e, 8);
+        at += 8 + per_folder;
+    }
+    subj_hash(s, h, at, end);
+}
+
 /* The Authenticode digest: everything before the certificate table but
  * the checksum and the table's directory entry */
 static BOOL pe_digest(Subject *s, const PeLayout *pl, Span alg_oid, BYTE *out, DWORD *len)
 {
     Hash h;
     if (!hash_start(alg_oid, &h)) return FALSE;
+    if (pl->cab) {
+        cab_digest(s, pl, &h);
+        *len = h.len;
+        hash_end(&h, out);
+        return TRUE;
+    }
     subj_hash(s, &h, 0, pl->checksum);
     subj_hash(s, &h, pl->checksum + 4, pl->dirent);
     subj_hash(s, &h, pl->dirent + 8, pl->cert_off);
@@ -405,6 +473,12 @@ static BOOL pe_digest(Subject *s, const PeLayout *pl, Span alg_oid, BYTE *out, D
 /* The PKCS #7 signature of the certificate table's first signed-data entry */
 static BYTE *pe_signature(Subject *s, const PeLayout *pl, DWORD *len)
 {
+    if (pl->cab) {                                      /* (a cabinet's: the SignedData itself) */
+        const BYTE *b = subj_at(s, pl->cert_off, pl->cert_size);
+        BYTE *copy = b ? HeapAlloc(GetProcessHeap(), 0, pl->cert_size) : NULL;
+        if (copy) { CopyMemory(copy, b, pl->cert_size); *len = pl->cert_size; }
+        return copy;
+    }
     for (ULONGLONG pos = pl->cert_off; pos + 8 <= (ULONGLONG)pl->cert_off + pl->cert_size;) {
         const BYTE *wc = subj_at(s, pos, 8);
         if (!wc) return NULL;
@@ -1239,7 +1313,7 @@ static LONG verify(GUID *action, WINTRUST_DATA_ *wd)
                         0x40000000 /* CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT */ : 0;
     BOOL package = !err && is_zip(&s);
     if (package) err = verify_package(&s, chain_flags, &g);
-    else if (!err) err = pe_layout(&s, &pl);
+    else if (!err && (err = pe_layout(&s, &pl)) == TRUST_E_SUBJECT_FORM_UNKNOWN_) err = cab_layout(&s, &pl);
     if (!err && !package) {
         DWORD len = 0;
         BYTE *blob = pe_signature(&s, &pl, &len);

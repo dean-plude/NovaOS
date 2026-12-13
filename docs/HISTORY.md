@@ -19635,6 +19635,27 @@ reference by 10% from the redesign on.  `tools/appcorpus.py` now runs
 so no reference depends on the Store's size or on what its Home page
 shows that day.
 
+## The App Store's DirectX (June 2010) runtime installs
+
+The App Store listed the DirectX End-User Runtimes (June 2010), which
+older games need for D3DX, D3DCompiler, XInput and XAudio2, but its
+button could not install them: Microsoft's `directx_Jun2010_redist.exe`
+only unpacks itself (asking where), and its setup, `DXSETUP.exe`, is
+inside.
+
+- A catalog entry can now name a setup program to run once 7-Zip has
+  unpacked the download (`"run"`): a program in the unpacked folder and
+  its switches, nothing else.  The Store runs it elevated in that folder,
+  as it runs other installers, and the entry's `exe` says whether it
+  installed the program.  Older NovaOS releases skip the new key.
+- DirectX is such an entry: the Store unpacks it into
+  `C:\Programs\DirectX` and runs `DXSETUP.exe /silent`, and it counts as
+  installed once `d3dx9_43.dll` is in System32.
+- A new nightly corpus test installs it from the Store, and `dxtest`
+  loads D3DX 9 and D3DCompiler 43 by name as an older game does, 64-bit
+  and 32-bit: matrix maths, the shader assembler, the HLSL compiler with
+  its constant table, and a `vs_4_0` compile.
+
 ## OLE's picture object, and icon handles that fit in 32 bits
 
 Git Extensions stopped on its first window with a bug report: its text

@@ -8,7 +8,10 @@
 # 32-bit: D3DX 9's maths, shader assembler and HLSL compiler, and
 # D3DCompiler 43's vs_4_0 compile, none of which needs a Direct3D device.
 DOC = 'DirectX End-User Runtimes (June 2010) (the App Store installs them; D3DX 9 and D3DCompiler 43 work, 64- and 32-bit)'
+import os
+import re
 import subprocess
+import tempfile
 
 
 def unpack(app, files, programs):
@@ -21,6 +24,35 @@ def unpack(app, files, programs):
     print(f'  DirectX: 7-Zip ({r.returncode}) lists {len(names)} files: {", ".join(setup)}; '
           f'{len(cabs)} cabinets, among them {", ".join(n for n in cabs if "d3dx9_43" in n.lower() or "xaudio" in n.lower())}',
           flush=True)
+    # what DXSETUP needs from the system, for the log: the advpack and
+    # setupapi calls its setup files name, and what a library's cabinet
+    # holds (its INF, when it has one)
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run(['7z', 'x', '-y', '-o' + tmp, files[0], 'DXSETUP.exe', 'DSETUP.dll', 'dsetup32.dll',
+                        'dxupdate.cab', 'dxdllreg_x86.cab', 'Jun2010_d3dx9_43_x64.cab', 'Jun2010_XAudio_x64.cab'],
+                       capture_output=True)
+        for name in ('DXSETUP.exe', 'DSETUP.dll', 'dsetup32.dll'):
+            path = os.path.join(tmp, name)
+            if os.path.exists(path):
+                data = open(path, 'rb').read()
+                words = set(w.decode() for w in re.findall(rb'[A-Za-z_][A-Za-z0-9_]{5,}', data))
+                words |= set(w.decode('utf-16-le') for w in re.findall(rb'(?:[A-Za-z_.]\x00){6,}', data))
+                calls = sorted(w for w in words if re.match(r'(?i)(advpack|setupapi|cabinet|Setup[A-Z]|Run[A-Z]|Launch|Extract|Execute|'
+                                                            r'RegInstall|DelNode|Adv[A-Z]|GetVersionFrom|TranslateInf|IsNTAdmin|Fdi|FCI|'
+                                                            r'.*\.(inf|dll)$)', w))
+                print(f'  DirectX: {name} names: {", ".join(calls)[:3000]}', flush=True)
+        for cab in ('dxupdate.cab', 'dxdllreg_x86.cab', 'Jun2010_d3dx9_43_x64.cab', 'Jun2010_XAudio_x64.cab'):
+            path = os.path.join(tmp, cab)
+            if not os.path.exists(path):
+                print(f'  DirectX: no {cab}', flush=True)
+                continue
+            r = subprocess.run(['7z', 'l', '-ba', '-slt', path], capture_output=True, text=True)
+            inside = [line[7:] for line in r.stdout.splitlines() if line.startswith('Path = ')]
+            print(f'  DirectX: {cab} holds {", ".join(inside)}', flush=True)
+            for inf in [n for n in inside if n.lower().endswith('.inf')][:2]:
+                r = subprocess.run(['7z', 'e', '-so', path, inf], capture_output=True)
+                text = r.stdout.decode('utf-16' if r.stdout[:2] in (b'\xff\xfe', b'\xfe\xff') else 'latin-1', 'replace')
+                print(f'  DirectX: {cab}/{inf}:\n' + '\n'.join('    | ' + l for l in text.splitlines()[:120]), flush=True)
 
 
 APP = App('DirectX', 'June 2010',

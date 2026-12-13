@@ -3,7 +3,7 @@
  * gdiplus.h compile down to), drawn with plutovg (third_party/plutovg, MIT):
  * anti-aliased paths, lines, Béziers, arcs, fills and TrueType text; bitmaps
  * loaded from PNG, JPEG, BMP and GIF files or streams (stb_image, inside
- * plutovg) and saved as PNG, JPEG or BMP; bitmaps converted to and from
+ * plutovg) or from icons and cursors, and saved as PNG, JPEG or BMP; bitmaps converted to and from
  * HBITMAPs; and graphics on a bitmap, a window or any device context.
  *
  * This file: startup, bitmaps and the encoders.  A bitmap is a plutovg
@@ -81,6 +81,7 @@ static const GUID FMT_BMP    = { 0xb96b3cab, 0x0728, 0x11d3, { 0x9d, 0x7b, 0x00,
 static const GUID FMT_JPEG   = { 0xb96b3cae, 0x0728, 0x11d3, { 0x9d, 0x7b, 0x00, 0x00, 0xf8, 0x1e, 0xf3, 0x2e } };
 static const GUID FMT_PNG    = { 0xb96b3caf, 0x0728, 0x11d3, { 0x9d, 0x7b, 0x00, 0x00, 0xf8, 0x1e, 0xf3, 0x2e } };
 static const GUID FMT_GIF    = { 0xb96b3cb0, 0x0728, 0x11d3, { 0x9d, 0x7b, 0x00, 0x00, 0xf8, 0x1e, 0xf3, 0x2e } };
+static const GUID FMT_ICON   = { 0xb96b3cb5, 0x0728, 0x11d3, { 0x9d, 0x7b, 0x00, 0x00, 0xf8, 0x1e, 0xf3, 0x2e } };
 
 static GpImage *image_new(plutovg_surface_t *s, PixelFormat fmt)
 {
@@ -103,10 +104,84 @@ static const GUID *sniff(const BYTE *d, size_t n)
     return NULL;
 }
 
+static DWORD rd32(const BYTE *p) { return p[0] | p[1] << 8 | p[2] << 16 | (DWORD)p[3] << 24; }
+static WORD rd16(const BYTE *p) { return (WORD)(p[0] | p[1] << 8); }
+
+/* one image of an icon or cursor file: a device-independent bitmap with
+   twice its height (the colours, then a 1-bit AND mask), or a PNG */
+static plutovg_surface_t *icon_dib(const BYTE *d, size_t n)
+{
+    if (n >= 8 && !memcmp(d, "\x89PNG", 4))
+        return plutovg_surface_load_from_image_data(d, (int)n);
+    if (n < 40) return NULL;
+    DWORD hs = rd32(d);
+    int w = (int)rd32(d + 4), h = (int)rd32(d + 8) / 2, bpp = rd16(d + 14);
+    DWORD comp = rd32(d + 16), used = rd32(d + 32);
+    if (hs < 40 || hs > n || w <= 0 || h <= 0 || w > 4096 || h > 4096 || (comp != 0 && comp != 3)) return NULL;
+    if (bpp != 1 && bpp != 4 && bpp != 8 && bpp != 24 && bpp != 32) return NULL;
+    size_t colors = bpp <= 8 ? (used && used < (1u << bpp) ? used : 1u << bpp) : 0;
+    size_t off = hs + (comp == 3 && hs == 40 ? 12 : 0) + colors * 4;
+    size_t xs = ((size_t)w * bpp + 31) / 32 * 4, ms = ((size_t)w + 31) / 32 * 4;
+    if (off + xs * h > n) return NULL;
+    const BYTE *pal = d + hs, *bits = d + off, *mask = off + xs * h + ms * h <= n ? bits + xs * h : NULL;
+    plutovg_surface_t *s = plutovg_surface_create(w, h);
+    if (!s) return NULL;
+    BYTE *dst = plutovg_surface_get_data(s);
+    int ds = plutovg_surface_get_stride(s);
+    int alpha = 0;                         /* 32-bit images with an alpha channel ignore the mask */
+    if (bpp == 32)
+        for (int y = 0; y < h && !alpha; y++)
+            for (int x = 0; x < w; x++)
+                if (bits[(size_t)y * xs + x * 4 + 3]) { alpha = 1; break; }
+    for (int y = 0; y < h; y++) {
+        const BYTE *r = bits + (size_t)(h - 1 - y) * xs;
+        const BYTE *m = mask ? mask + (size_t)(h - 1 - y) * ms : NULL;
+        DWORD *o = (DWORD *)(dst + (ptrdiff_t)y * ds);
+        for (int x = 0; x < w; x++) {
+            DWORD p;
+            if (bpp == 32) p = rd32(r + x * 4);
+            else if (bpp == 24) p = r[x * 3] | r[x * 3 + 1] << 8 | r[x * 3 + 2] << 16;
+            else {
+                int i = bpp == 8 ? r[x] : bpp == 4 ? (r[x / 2] >> (x & 1 ? 0 : 4)) & 15 : (r[x / 8] >> (7 - (x & 7))) & 1;
+                p = (size_t)i < colors ? rd32(pal + i * 4) & 0xFFFFFF : 0;
+            }
+            if (!alpha) {
+                int transparent = m && (m[x / 8] >> (7 - (x & 7))) & 1;
+                p = transparent ? 0 : (p & 0xFFFFFF) | 0xFF000000u;
+            }
+            o[x] = premul(p);
+        }
+    }
+    return s;
+}
+
+/* the largest, deepest image of an .ico or .cur file, as GDI+ decodes one */
+static plutovg_surface_t *load_icon(const BYTE *d, size_t n)
+{
+    if (n < 6 || rd16(d) != 0 || (rd16(d + 2) != 1 && rd16(d + 2) != 2)) return NULL;
+    int count = rd16(d + 4), best = -1;
+    long best_area = -1, best_bpp = -1;
+    if (!count || 6 + (size_t)count * 16 > n) return NULL;
+    for (int i = 0; i < count; i++) {
+        const BYTE *e = d + 6 + i * 16;
+        DWORD size = rd32(e + 8), at = rd32(e + 12);
+        if (!size || at > n || size > n - at) continue;
+        long w = e[0] ? e[0] : 256, h = e[1] ? e[1] : 256, area = w * h, bpp = rd16(e + 6);
+        if (size >= 16 && !memcmp(d + at, "\x89PNG", 4)) bpp = 32;
+        else if (size >= 40) bpp = rd16(d + at + 14);
+        if (area > best_area || (area == best_area && bpp > best_bpp)) { best = i; best_area = area; best_bpp = bpp; }
+    }
+    if (best < 0) return NULL;
+    const BYTE *e = d + 6 + best * 16;
+    return icon_dib(d + rd32(e + 12), rd32(e + 8));
+}
+
 static GpStatus image_from_memory(const BYTE *d, size_t n, GpImage **out)
 {
     const GUID *f = sniff(d, n);
-    plutovg_surface_t *s = plutovg_surface_load_from_image_data(d, (int)n);
+    plutovg_surface_t *s = load_icon(d, n);    /* first: stb_image could take a cursor for a TGA file */
+    if (s) f = &FMT_ICON;
+    else s = plutovg_surface_load_from_image_data(d, (int)n);
     if (!s) return UnknownImageFormat;
     GpImage *i = image_new(s, PixelFormat32bppARGB);
     if (!i) return OutOfMemory;

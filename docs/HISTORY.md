@@ -19654,10 +19654,20 @@ which NovaOS did not have (`Unable to find an entry point named
   fits in 32 bits, but NovaOS's HICON is the icon's address, and with
   ASLR a 64-bit program's heap can be far above 4 GiB.  user32 now keeps
   icons and cursors in pages below 4 GiB in a 64-bit process.
+- With the cursor loading, Git Extensions stopped at the next resource,
+  an image .NET reads with `Bitmap(Stream)` that GDI+ did not know
+  (`Image format is unknown`).  gdiplus now reads icons and cursors as
+  bitmaps, as Windows' GDI+ does: the largest, deepest image of the
+  file, a PNG or a bitmap with 1 to 32 bits a pixel and its mask.
+- The kernel log now shows a long command line whole, in pieces of 512
+  characters: a .NET program's error report is started with what went
+  wrong on its command line, and a log line held only the first 1,000
+  characters of it.
 
 `comtest` (core self-tests, 64- and 32-bit) loads an icon, a cursor and a
 bitmap through the picture object, widens the handle back from 32 bits
-and checks the cursor's hot spot.
+and checks the cursor's hot spot.  It also loads both into GDI+ and
+checks their size, format and pixels, and a 4-bit icon's mask.
 
 <!-- END generated:history -->
 

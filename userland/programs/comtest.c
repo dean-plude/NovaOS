@@ -358,6 +358,71 @@ static void picture_tests(void)
     if (s) s->lpVtbl->Release(s);
 }
 
+/* GDI+ bitmaps from icon and cursor files, as .NET's Bitmap(Stream) makes
+   one from an .ico resource (gdiplus.dll, loaded here by name) */
+typedef int (WINAPI *GdipStartupFn)(ULONG_PTR *, const void *, void *);
+typedef int (WINAPI *GdipFromStreamFn)(IStream *, void **);
+typedef int (WINAPI *GdipUintFn)(void *, UINT *);
+typedef int (WINAPI *GdipGuidFn)(void *, GUID *);
+typedef int (WINAPI *GdipPixelFn)(void *, INT, INT, DWORD *);
+typedef int (WINAPI *GdipDisposeFn)(void *);
+
+static void gdiplus_icon_tests(void)
+{
+    static const GUID icon_format = { 0xb96b3cb5, 0x0728, 0x11d3, { 0x9d, 0x7b, 0x00, 0x00, 0xf8, 0x1e, 0xf3, 0x2e } };
+    static BYTE f[2048];
+    HMODULE g = LoadLibraryW(L"gdiplus.dll");
+    CHECK("load gdiplus.dll", g != 0);
+    if (!g) return;
+    GdipStartupFn startup = (GdipStartupFn)GetProcAddress(g, "GdiplusStartup");
+    GdipFromStreamFn from_stream = (GdipFromStreamFn)GetProcAddress(g, "GdipCreateBitmapFromStream");
+    GdipUintFn width = (GdipUintFn)GetProcAddress(g, "GdipGetImageWidth"), height = (GdipUintFn)GetProcAddress(g, "GdipGetImageHeight");
+    GdipGuidFn raw = (GdipGuidFn)GetProcAddress(g, "GdipGetImageRawFormat");
+    GdipPixelFn pixel = (GdipPixelFn)GetProcAddress(g, "GdipBitmapGetPixel");
+    GdipDisposeFn dispose = (GdipDisposeFn)GetProcAddress(g, "GdipDisposeImage");
+    CHECK("gdiplus exports", startup && from_stream && width && height && raw && pixel && dispose);
+    if (!startup || !from_stream || !width || !height || !raw || !pixel || !dispose) return;
+    struct { UINT32 version; void *callback; BOOL no_thread, no_codecs; } in = { 1, 0, FALSE, FALSE };
+    ULONG_PTR token = 0;
+    CHECK("GdiplusStartup", startup(&token, &in, 0) == 0);
+    for (int kind = 1; kind <= 2; kind++) {
+        size_t n = make_icon_file(f, kind);
+        f[22 + 40 + 16 * 16 * 4 + 15 * 4] = 0x80;       /* the mask's first bit of the top row: ignored, as the image has alpha */
+        IStream *s = stream_of(f, n);
+        void *b = 0;
+        UINT w = 0, h = 0;
+        GUID fmt = { 0 };
+        DWORD px = 0;
+        CHECK(kind == 1 ? "GDI+ bitmap from an icon" : "GDI+ bitmap from a cursor", s && from_stream(s, &b) == 0 && b);
+        if (b) {
+            CHECK("GDI+ icon size", width(b, &w) == 0 && w == 16 && height(b, &h) == 0 && h == 16);
+            CHECK("GDI+ icon format", raw(b, &fmt) == 0 && !memcmp(&fmt, &icon_format, sizeof fmt));
+            CHECK("GDI+ icon pixel", pixel(b, 0, 0, &px) == 0 && px == 0xFF0000FFu);
+            dispose(b);
+        }
+        if (s) s->lpVtbl->Release(s);
+    }
+    /* a 4-bit icon with no alpha: its mask makes the top-left pixel transparent */
+    memset(f, 0, 6 + 16 + 40 + 64 + 16 * 8 + 16 * 4);
+    f[2] = 1; f[4] = 1;
+    f[6] = 16; f[7] = 16; f[6 + 4] = 1; f[6 + 6] = 4;
+    *(DWORD *)(f + 6 + 8) = 40 + 64 + 16 * 8 + 16 * 4;
+    *(DWORD *)(f + 6 + 12) = 22;
+    BITMAPINFOHEADER *bh = (BITMAPINFOHEADER *)(f + 22);
+    bh->biSize = 40; bh->biWidth = 16; bh->biHeight = 32; bh->biPlanes = 1; bh->biBitCount = 4;
+    *(DWORD *)(f + 22 + 40 + 4) = 0x0000FF00;             /* colour 1: green */
+    memset(f + 22 + 40 + 64, 0x11, 16 * 8);               /* every pixel colour 1 */
+    f[22 + 40 + 64 + 16 * 8 + 15 * 4] = 0x80;             /* the top row's first pixel masked out */
+    IStream *s = stream_of(f, 6 + 16 + 40 + 64 + 16 * 8 + 16 * 4);
+    void *b = 0;
+    DWORD p0 = 1, p1 = 0;
+    CHECK("GDI+ bitmap from a 4-bit icon", s && from_stream(s, &b) == 0 && b &&
+                                           pixel(b, 0, 0, &p0) == 0 && p0 == 0 &&
+                                           pixel(b, 1, 0, &p1) == 0 && p1 == 0xFF00FF00u);
+    if (b) dispose(b);
+    if (s) s->lpVtbl->Release(s);
+}
+
 static void shortcut_tests(void)
 {
     void *sl = 0, *pf = 0;
@@ -570,6 +635,7 @@ int main(void)
 
     shortcut_tests();
     picture_tests();
+    gdiplus_icon_tests();
     taskbar_tests();
     jumplist_tests();
     CoUninitialize();

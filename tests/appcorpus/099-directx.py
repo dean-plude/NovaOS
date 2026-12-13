@@ -9,6 +9,7 @@
 # D3DCompiler 43's vs_4_0 compile, none of which needs a Direct3D device.
 DOC = 'DirectX End-User Runtimes (June 2010) (the App Store installs them; D3DX 9 and D3DCompiler 43 work, 64- and 32-bit)'
 import os
+import struct
 import re
 import subprocess
 import tempfile
@@ -33,7 +34,14 @@ def unpack(app, files, programs):
         for cab in ('dxupdate.cab', 'Jun2010_d3dx9_43_x64.cab'):
             path = os.path.join(tmp, cab)
             if os.path.exists(path):
-                print(f'  DirectX: {cab}: {cab_digest_check(open(path, "rb").read())}', flush=True)
+                data = open(path, 'rb').read()
+                print(f'  DirectX: {cab}: {cab_digest_check(data)}', flush=True)
+                # the certificates its signature carries: the chain WinVerifyTrust builds
+                sigpos, siglen = struct.unpack_from('<II', data, 44)
+                r = subprocess.run(['openssl', 'pkcs7', '-inform', 'der', '-print_certs', '-noout'],
+                                   input=data[sigpos:sigpos + siglen], capture_output=True)
+                certs = r.stdout.decode('latin-1', 'replace').strip().splitlines()
+                print(f'  DirectX: {cab} signature certificates:\n' + '\n'.join('    | ' + l for l in certs if l.strip()), flush=True)
 
 
 def cab_digest_check(data):

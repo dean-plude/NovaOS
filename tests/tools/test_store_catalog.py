@@ -120,6 +120,27 @@ class StoreCatalogTests(unittest.TestCase):
             catalog['apps'].append(app)
         self.run_catalog(catalog, False)
 
+    def test_setup_program_after_unpacking(self):
+        catalog = copy.deepcopy(self.catalog)
+        catalog['apps'][1].update(run='DXSETUP.exe /silent', exe='\\Windows\\System32\\d3dx9_43.dll')
+        self.run_catalog(catalog)
+        catalog['apps'][1]['run'] = 'setup\\Setup-1.2_x.EXE'
+        self.run_catalog(catalog)
+        for app, value in [(1, 'DXSETUP.exe /silent "C:\\evil"'), (1, 'DXSETUP.exe C:\\evil'), (1, 'DXSETUP.exe & evil'),
+                           (1, '..\\evil.exe'), (1, '\\Windows\\evil.exe'), (1, 'C:evil.exe'), (1, 'setup.bat'),
+                           (1, '-evil.exe'), (1, '*.exe'), (1, ''), (1, 'x' * 200 + '.exe'), (1, 7),
+                           (0, 'DXSETUP.exe /silent')]:          # (a setup's own download: no run)
+            with self.subTest(run=value):
+                bad = copy.deepcopy(catalog)
+                bad['apps'][app]['run'] = value
+                self.run_catalog(bad, False)
+        bad = copy.deepcopy(catalog)
+        bad['apps'][1]['exe'] = None                         # (nothing to say it installed)
+        self.run_catalog(bad, False)
+        bad = copy.deepcopy(catalog)
+        bad['apps'][1]['system'] = 'x64\\a.dll'
+        self.run_catalog(bad, False)
+
     def test_winget_id_and_version(self):
         catalog = copy.deepcopy(self.catalog)
         catalog['apps'][0].update(id='7zip.7zip', version='24.08')

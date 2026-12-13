@@ -718,6 +718,29 @@ static void move_system_files(const StoreApp *a)
     if (d && !d->child) RamfsDelete(d);
 }
 
+/* An unpacked download with a setup program of its own (the catalog's
+ * "run": DirectX's DXSETUP.exe /silent): run it in the unpacked folder,
+ * elevated as the Store's other installers are; setup_tick() then looks
+ * for the program it installs */
+static void run_unpacked(Store *s, int i)
+{
+    const StoreApp *a = &g_catalog[i];
+    char prog[RAMFS_PATH_MAX], path[RAMFS_PATH_MAX];
+    int n = 0;
+    while (a->run[n] && a->run[n] != ' ' && n < (int)sizeof(prog) - 1) { prog[n] = a->run[n]; n++; }
+    prog[n] = '\0';
+    ksnprintf(path, sizeof(path), "\\Programs\\%s\\%s", a->dest, prog);
+    RamNode *exe = RamfsResolve(NULL, path);
+    if (!exe || exe->dir) {
+        char m[96];
+        ksnprintf(m, sizeof(m), "Could not install: the download has no %s", prog);
+        failed_msg(s, i, m);
+        return;
+    }
+    kprintf("[STORE] %s: running %s\n", a->name, a->run);
+    spawn(s, i, exe, a->run, exe->parent);
+}
+
 /* A running unpack finished: did it produce the program? */
 static bool unpack_tick(Store *s)
 {
@@ -746,6 +769,7 @@ static bool unpack_tick(Store *s)
     s->tar_layer = false;
     s->tar[0] = '\0';
     if (a->system && status == 0) move_system_files(a);
+    if (a->run && status <= 1) { run_unpacked(s, i); return true; }
     /* 7-Zip's exit codes: 0 done, 1 warnings, 2 and up a file it could not
      * write (Firefox's xul.dll with memory short: the program is there but
      * cut off) */

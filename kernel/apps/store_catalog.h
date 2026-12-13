@@ -36,6 +36,11 @@ typedef struct {
                                 * manifests (*_icd.*.json) among them are registered */
     const char *id;            /* winget's package identifier (winget.exe), or NULL */
     const char *version;       /* the version the download installs, or NULL */
+    const char *run;           /* KIND_ARCHIVE: a setup program in the unpacked folder and
+                                * its switches ("DXSETUP.exe /silent"), run once 7-Zip is
+                                * done, as the download would run it itself; then `exe`
+                                * says whether it installed the program.  Only letters,
+                                * digits and "\\._-" in the program, "/-_." in switches */
 } StoreApp;
 
 #define STORE_MAX_APPS 256
@@ -261,17 +266,38 @@ static bool sc_equal(const char *a, const char *b)
     while (*a && (*a | 0x20) == (*b | 0x20)) { a++; b++; }
     return !*a && !*b;
 }
+/* A setup program to run after unpacking: a relative path to an .exe in
+ * the unpacked folder, then switches of "/-_." and letters and digits
+ * (no quotes, paths or other programs' names: the command line is the
+ * Store's own, and the folder is the one 7-Zip just made) */
+static bool sc_run(const char *s)
+{
+    if (!sc_text(s, 200)) return false;
+    const char *end = strchr(s, ' ');
+    size_t n = end ? (size_t)(end - s) : strlen(s);
+    char prog[201];
+    memcpy(prog, s, n);
+    prog[n] = 0;
+    if (n < 5 || prog[0] == '-' || !sc_equal(prog + n - 4, ".exe") || !sc_path(prog, false, false)) return false;
+    for (const char *p = prog; *p; p++)
+        if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || strchr("\\._-", *p)))
+            return false;
+    for (const char *p = end; p && *p; p++)
+        if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || strchr(" /-_.", *p)))
+            return false;
+    return true;
+}
 static bool sc_app(StoreJson *j, StoreApp *a)
 {
     static const char *keys[] = { "name", "publisher", "summary", "category", "url", "file", "dest", "exe",
                                  "kind", "size_mb", "note", "label", "color", "system", "id", "version",
-                                 "store_category" };
-    const char *values[17] = {0}; unsigned seen = 0;
+                                 "store_category", "run" };
+    const char *values[18] = {0}; unsigned seen = 0;
     if (!sj_take(j, '{')) return false;
     do {
         char *key = sj_string(j); if (!key || !sj_take(j, ':')) return false;
-        int k = 0; while (k < 17 && strcmp(key, keys[k])) k++;
-        if (k == 17) { if (!sj_skip(j, 0)) return false; }
+        int k = 0; while (k < 18 && strcmp(key, keys[k])) k++;
+        if (k == 18) { if (!sj_skip(j, 0)) return false; }
         else {
             if (seen & (1u << k)) return false;
             seen |= 1u << k;
@@ -286,7 +312,7 @@ static bool sc_app(StoreJson *j, StoreApp *a)
     if ((seen & required) != required) return false;
     a->name=values[0]; a->publisher=values[1]; a->summary=values[2]; a->url=values[4];
     a->file=values[5]; a->dest=values[6]; a->exe=values[7]; a->note=values[10]; a->label=values[11]; a->system=values[13];
-    a->id=values[14]; a->version=values[15];
+    a->id=values[14]; a->version=values[15]; a->run=values[17];
     static const char *categories[] = { "", "utilities", "internet", "media", "graphics", "office", "developer", "runtimes",
                                         "games" };
     a->category = 1;
@@ -310,7 +336,8 @@ static bool sc_app(StoreJson *j, StoreApp *a)
         (a->dest && (!sc_path(a->dest, true, false) || strchr(a->dest, '*') || strchr(a->dest, '?'))) ||
         (a->exe && !sc_path(a->exe, false, true)) ||
         (a->id && !sc_id(a->id)) || (a->version && !sc_text(a->version, 64)) ||
-        (a->kind == KIND_ARCHIVE && !a->dest) || (a->system && a->kind != KIND_ARCHIVE) || !sc_system(a->system, a->dest)) return false;
+        (a->kind == KIND_ARCHIVE && !a->dest) || (a->system && a->kind != KIND_ARCHIVE) || !sc_system(a->system, a->dest) ||
+        (a->run && (a->kind != KIND_ARCHIVE || a->system || !a->exe || !sc_run(a->run)))) return false;
     const char *color = values[12];
     if (strlen(color) != 7 || color[0] != '#') return false;
     unsigned rgb = 0;

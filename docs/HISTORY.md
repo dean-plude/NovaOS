@@ -19543,6 +19543,8 @@ With the screenshot matching, its first run showed that closing the language cho
 
 The corpus cannot download its screenshots from here, so Ctrl+Alt+F12, which the corpus presses when a command does not finish, now also lists every window on the serial log, topmost first: its title, whether it has the keyboard, whether a modal dialog disables it, which window owns it and its program. The next run says what that window is.
 
+It did. After the language chooser, Git Extensions asks whether it may send usage data, a Yes/No box that Alt+F4 leaves open (on Windows as here), and with no git installed it then shows its "Git executable not found" task dialog. The Terminal stopped answering because the corpus typed `echo ready` into that dialog: its Enter pressed the focused "Find git executable" link, which opened the "Open" file dialog the window list showed. The corpus now closes it with Alt+F4 for the language chooser, "n" for the usage question and Alt+F4 for the task dialog, which Cancel ends with Git Extensions' own exit code -1 (`closes` takes a list of keys as well as a count). That task dialog had no caption: WinForms leaves it NULL, and comctl32 now uses the program's file name then, as Windows does.
+
 ## HandBrake joins the app corpus
 
 HandBrake, a WPF program on .NET 8, was only ever checked by hand, and

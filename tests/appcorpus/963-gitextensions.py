@@ -7,9 +7,10 @@
 # C:\Programs\GitExtensions.  Its first window must match
 # tests/reference/git extensions.png.  NovaOS's first WinForms program.
 # Windowed; WinForms takes a while to come up without KVM.  Closing the
-# language chooser does not end it: a next window keeps the keyboard
-# (which one is still to be seen: Ctrl+Alt+F12 lists the windows), so
-# two Alt+F4s, the second once that window had time to come up.
+# language chooser does not end it: next comes its Yes/No question about
+# usage data, which Alt+F4 leaves open as on Windows ("n" answers No),
+# then, with no git installed, its "Git executable not found" task
+# dialog, whose Alt+F4 is Cancel: Git Extensions then exits (code -1).
 DOC = 'Git Extensions (WinForms on the App Store\'s .NET Desktop Runtime 10: its first window)'
 GITEXT = r'C:\Programs\GitExtensions'
 
@@ -26,4 +27,4 @@ APP = App('Git Extensions', '7.2.1',
                                  [r'GitExtensions\\GitExtensions\.exe', r'GitExtensions\\GitCommands\.dll']),
                             Test('first window', rf'start {GITEXT}\GitExtensions.exe', timeout=420)],
           store='Git Extensions', gui=True, runtimes=['.NET Runtime 10', '.NET Desktop Runtime 10'],
-          closes=2, close_gap=150)
+          closes=['alt-f4', 'n', 'alt-f4'], close_gap=90)

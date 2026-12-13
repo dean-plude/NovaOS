@@ -106,9 +106,10 @@ class App:
     play), so its interaction alone decides and its screenshot is only
     kept in --out.  @close_wait: seconds a windowed program may take to end
     after its Alt+F4 (Godot needs minutes without KVM).  @closes: how many
-    Alt+F4s close it (WinSCP: its Login dialog, then its main window);
-    @close_gap: seconds between them, for a next window that takes a
-    while to come up.
+    Alt+F4s close it (WinSCP: its Login dialog, then its main window), or
+    the keys that do, in turn (Git Extensions: a Yes/No box that Alt+F4
+    leaves open takes "n"); @close_gap: seconds between them, for a next
+    window that takes a while to come up.
     @printer: the program prints its document after its interaction
     (print_check); the fake IPP printer runs on the host and NovaOS gets
     the network."""
@@ -904,10 +905,11 @@ def gui(nova, t, a, app, echo, close):
         visual = None
     w = w or visual  # retain the semantic failure while always keeping a capture
     if close:
-        for k in range(getattr(app, 'closes', 1)):
+        closes = getattr(app, 'closes', 1)
+        for k, key in enumerate(['alt-f4'] * closes if isinstance(closes, int) else closes):
             if k:
                 time.sleep(getattr(app, 'close_gap', 5))   # (the next window takes the focus)
-            nova.keys('alt-f4')
+            nova.keys(key)
         out, why = settle(nova, out, getattr(app, 'close_wait', 120))
         w = w or why
     return out, w

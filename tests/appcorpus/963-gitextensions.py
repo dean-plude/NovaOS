@@ -9,7 +9,7 @@
 # Windowed; WinForms takes a while to come up without KVM.  Closing the
 # language chooser does not end it: next comes its Yes/No question about
 # usage data, which Alt+F4 leaves open as on Windows ("n" answers No).
-# The App Store's Git (MinGit, C:\Programs\Git) comes first, so Git
+# The App Store's Git (MinGit, C:\Programs\Git; staged as a runtime) comes first, so Git
 # Extensions finds git.exe under %ProgramFiles% by itself; its settings
 # check then finds no user name and opens its Settings dialog, and after
 # that its main window: an Alt+F4 each.
@@ -30,5 +30,5 @@ APP = App('Git Extensions', '7.2.1',
                             Test('its files', rf'cmd.exe /c "dir /s /b {GITEXT}"',
                                  [r'GitExtensions\\GitExtensions\.exe', r'GitExtensions\\GitCommands\.dll']),
                             Test('first window', rf'start {GITEXT}\GitExtensions.exe', timeout=420)],
-          store='Git Extensions', gui=True, runtimes=['.NET Runtime 10', '.NET Desktop Runtime 10'],
+          store='Git Extensions', gui=True, runtimes=['.NET Runtime 10', '.NET Desktop Runtime 10', 'Git'],
           closes=['alt-f4', 'n', 'alt-f4', 'alt-f4'], close_gap=90)

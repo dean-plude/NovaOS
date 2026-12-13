@@ -77,4 +77,5 @@ APP = App('DirectX', 'June 2010',
                            timeout=300),
                       Test('32-bit D3DX', r'C:\Programs\x86\dxtest.exe', [r'dxtest: a 32-bit program',
                                                                           r'dxtest: \d+ passed, 0 failed'], timeout=300)],
-          store='DirectX End-User Runtimes (June 2010)', unpack=unpack)
+          store='DirectX End-User Runtimes (June 2010)', unpack=unpack,
+          logs=[r'type C:\Windows\Logs\DXError.log', r'type C:\Windows\Logs\DirectX.log', r'type C:\Windows\DXError.log'])

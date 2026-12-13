@@ -220,7 +220,11 @@ void bkl_stall_check(void)
     Thread *h = g_bkl.holder;
     if (!since || !__atomic_load_n(&g_bkl.locked, __ATOMIC_ACQUIRE)) return;
     uint64_t now = rdtsc(), per_ms = sched_tsc_after(10000ull) - now;      /* (100 ns units) */
-    if (!per_ms || now - since < 3000 * per_ms) return;
+    /* (since is the taking CPU's TSC and now this one's, and the CPUs'
+     * counters need not agree: just after a taking on a CPU whose counter
+     * runs ahead, now - since is "negative", which unsigned reads as a
+     * lock held for 200 years and reports a stall that is not one) */
+    if (!per_ms || (int64_t)(now - since) < (int64_t)(3000 * per_ms)) return;
     if (__atomic_exchange_n(&reported, since, __ATOMIC_SEQ_CST) == since) return;
     bool running = false;
     for (uint32_t i = 0; i < MAX_CPUS; i++)

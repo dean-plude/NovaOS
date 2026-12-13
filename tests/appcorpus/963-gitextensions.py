@@ -8,9 +8,11 @@
 # tests/reference/git extensions.png.  NovaOS's first WinForms program.
 # Windowed; WinForms takes a while to come up without KVM.  Closing the
 # language chooser does not end it: next comes its Yes/No question about
-# usage data, which Alt+F4 leaves open as on Windows ("n" answers No),
-# then, with no git installed, its "Git executable not found" task
-# dialog, whose Alt+F4 is Cancel: Git Extensions then exits (code -1).
+# usage data, which Alt+F4 leaves open as on Windows ("n" answers No).
+# The App Store's Git (MinGit, C:\Programs\Git) comes first, so Git
+# Extensions finds git.exe under %ProgramFiles% by itself; its settings
+# check then finds no user name and opens its Settings dialog, and after
+# that its main window: an Alt+F4 each.
 DOC = 'Git Extensions (WinForms on the App Store\'s .NET Desktop Runtime 10: its first window)'
 GITEXT = r'C:\Programs\GitExtensions'
 
@@ -21,10 +23,12 @@ APP = App('Git Extensions', '7.2.1',
                                  timeout=1200),
                             Test('install WinForms', 'store install .NET Desktop Runtime 10',
                                  store='.NET Desktop Runtime 10', timeout=1200),
+                            Test('install Git', 'store install Git', store='Git', timeout=1200),
+                            Test('git runs', r'C:\Programs\Git\cmd\git.exe --version', [r'git version 2\.']),
                             Test('install from the App Store', 'store install Git Extensions', store='Git Extensions',
                                  timeout=1200),
                             Test('its files', rf'cmd.exe /c "dir /s /b {GITEXT}"',
                                  [r'GitExtensions\\GitExtensions\.exe', r'GitExtensions\\GitCommands\.dll']),
                             Test('first window', rf'start {GITEXT}\GitExtensions.exe', timeout=420)],
           store='Git Extensions', gui=True, runtimes=['.NET Runtime 10', '.NET Desktop Runtime 10'],
-          closes=['alt-f4', 'n', 'alt-f4'], close_gap=90)
+          closes=['alt-f4', 'n', 'alt-f4', 'alt-f4'], close_gap=90)

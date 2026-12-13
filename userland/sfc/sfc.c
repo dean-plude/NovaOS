@@ -71,3 +71,22 @@ SFC void WINAPI SfcClose(HANDLE rpc)
 {
     (void)rpc;
 }
+
+/* SRSetRestorePoint(A/W): System Restore is off, as an installer finds it
+ * on a Windows machine with it turned off, and goes on without a point */
+typedef struct { DWORD nStatus; INT64 llSequenceNumber; } STATEMGRSTATUS_;
+#ifndef ERROR_SERVICE_DISABLED
+#define ERROR_SERVICE_DISABLED 1058L
+#endif
+
+static BOOL no_restore(void *status)
+{
+    STATEMGRSTATUS_ *st = status;
+    if (st) { st->nStatus = ERROR_SERVICE_DISABLED; st->llSequenceNumber = 0; }
+    SetLastError(ERROR_SERVICE_DISABLED);
+    return FALSE;
+}
+
+SFC BOOL WINAPI SRSetRestorePoint(void *info, void *status) { (void)info; return no_restore(status); }
+SFC BOOL WINAPI SRSetRestorePointA(void *info, void *status) { (void)info; return no_restore(status); }
+SFC BOOL WINAPI SRSetRestorePointW(void *info, void *status) { (void)info; return no_restore(status); }

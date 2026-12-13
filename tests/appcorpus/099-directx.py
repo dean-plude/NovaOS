@@ -24,47 +24,56 @@ def unpack(app, files, programs):
     print(f'  DirectX: 7-Zip ({r.returncode}) lists {len(names)} files: {", ".join(setup)}; '
           f'{len(cabs)} cabinets, among them {", ".join(n for n in cabs if "d3dx9_43" in n.lower() or "xaudio" in n.lower())}',
           flush=True)
-    # what DXSETUP needs from the system, for the log: the advpack and
-    # setupapi calls its setup files name, and what a library's cabinet
-    # holds (its INF, when it has one)
+    # the setup checks each cabinet's Authenticode signature: the digest
+    # wintrust.dll computes for a cabinet, worked out here the same way
+    # (the header's kept fields, the folder entries, then everything up to
+    # the signature), against the one the signature holds, for the log
     with tempfile.TemporaryDirectory() as tmp:
-        subprocess.run(['7z', 'x', '-y', '-o' + tmp, files[0], 'DXSETUP.exe', 'DSETUP.dll', 'dsetup32.dll',
-                        'dxupdate.cab', 'dxdllreg_x86.cab', 'Jun2010_d3dx9_43_x64.cab', 'Jun2010_XAudio_x64.cab'],
-                       capture_output=True)
-        for name in ('DXSETUP.exe', 'DSETUP.dll', 'dsetup32.dll'):
-            path = os.path.join(tmp, name)
-            if os.path.exists(path):
-                data = open(path, 'rb').read()
-                words = set(w.decode() for w in re.findall(rb'[A-Za-z_][A-Za-z0-9_]{5,}', data))
-                words |= set(w.decode('utf-16-le') for w in re.findall(rb'(?:[A-Za-z_.]\x00){6,}', data))
-                calls = sorted(w for w in words if re.match(r'(?i)(advpack|setupapi|cabinet|Setup[A-Z]|Run[A-Z]|Launch|Extract|Execute|'
-                                                            r'RegInstall|DelNode|Adv[A-Z]|GetVersionFrom|TranslateInf|IsNTAdmin|Fdi|FCI|'
-                                                            r'.*\.(inf|dll)$)', w))
-                print(f'  DirectX: {name} names: {", ".join(calls)[:3000]}', flush=True)
-        for cab in ('dxupdate.cab', 'dxdllreg_x86.cab', 'Jun2010_d3dx9_43_x64.cab', 'Jun2010_XAudio_x64.cab'):
+        subprocess.run(['7z', 'x', '-y', '-o' + tmp, files[0], 'dxupdate.cab', 'Jun2010_d3dx9_43_x64.cab'], capture_output=True)
+        for cab in ('dxupdate.cab', 'Jun2010_d3dx9_43_x64.cab'):
             path = os.path.join(tmp, cab)
-            if not os.path.exists(path):
-                print(f'  DirectX: no {cab}', flush=True)
-                continue
-            r = subprocess.run(['7z', 'l', '-ba', '-slt', path], capture_output=True, text=True)
-            inside = [line[7:] for line in r.stdout.splitlines() if line.startswith('Path = ')]
-            print(f'  DirectX: {cab} holds {", ".join(inside)}', flush=True)
-            for inf in [n for n in inside if n.lower().endswith('.inf')]:
-                r = subprocess.run(['7z', 'e', '-so', path, inf], capture_output=True)
-                text = r.stdout.decode('utf-16' if r.stdout[:2] in (b'\xff\xfe', b'\xfe\xff') else 'latin-1', 'replace')
-                lines = text.splitlines()
-                if cab == 'dxupdate.cab':
-                    # the operating systems it knows, and the June 2010 D3DX 9 entries
-                    keep = [i for i, l in enumerate(lines) if l.startswith('; ----') or 'jun2010_d3dx9_43' in l.lower()]
-                    lines = [lines[j] for i in keep for j in range(i, min(i + 6, len(lines)))]
-                print(f'  DirectX: {cab}/{inf}:\n' + '\n'.join('    | ' + l for l in lines[:400]), flush=True)
-            for exe in [n for n in inside if n.lower().endswith('.exe')]:
-                subprocess.run(['7z', 'e', '-y', '-o' + tmp, path, exe], capture_output=True)
-                data = open(os.path.join(tmp, exe), 'rb').read()
-                words = sorted(set(w.decode() for w in re.findall(rb'[A-Za-z_][A-Za-z0-9_.]{5,}', data)
-                                   if re.match(rb'(?i)(Setup|Di[A-Z]|Install|Inf|Cm_|.*\.dll$)', w)))
-                print(f'  DirectX: {cab}/{exe} names: {", ".join(words)[:3000]}', flush=True)
+            if os.path.exists(path):
+                print(f'  DirectX: {cab}: {cab_digest_check(open(path, "rb").read())}', flush=True)
 
+
+def cab_digest_check(data):
+    """whether a signed cabinet's digest, computed as wintrust.dll does,
+    matches the one its signature holds"""
+    import hashlib
+    import struct
+    if data[:4] != b'MSCF' or not struct.unpack_from('<H', data, 30)[0] & 4:
+        return 'not a signed cabinet'
+    sigpos, siglen = struct.unpack_from('<II', data, 44)
+    sig = data[sigpos:sigpos + siglen]
+    algs = {b'\x06\x05\x2b\x0e\x03\x02\x1a': 'sha1', b'\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x01': 'sha256'}
+    spc = sig.find(b'\x06\x0a\x2b\x06\x01\x04\x01\x82\x37\x02\x01\x04')    # SPC_INDIRECT_DATA_OBJID, as content type
+    spc = sig.find(b'\x06\x0a\x2b\x06\x01\x04\x01\x82\x37\x02\x01\x04', spc + 1)  # and in the content
+    found = None
+    for oid, name in algs.items():
+        i = sig.find(oid, spc)
+        if i >= 0 and (found is None or i < found[0]):
+            found = (i, oid, name)
+    if spc < 0 or not found:
+        return f'no digest found in its {len(sig)}-byte signature'
+    i, oid, name = found
+    j = sig.index(b'\x04', i + len(oid))
+    want = sig[j + 2:j + 2 + sig[j + 1]]
+    h = hashlib.new(name)
+    for off, n in ((0, 4), (8, 4), (16, 4), (24, 2), (26, 2), (28, 2), (30, 2), (32, 2), (56, 4)):
+        h.update(data[off:off + n])
+    folders, flags = struct.unpack_from('<HH', data, 26)
+    at = 60
+    for _ in range((2 if flags & 1 else 0) + (2 if flags & 2 else 0)):
+        k = data.index(b'\0', at)
+        h.update(data[at:k + 1])
+        at = k + 1
+    for _ in range(folders):
+        h.update(data[at:at + 8])
+        at += 8 + data[38]
+    h.update(data[at:sigpos])
+    got = h.digest()
+    return (f'{name} digest {"matches" if got == want else "differs"} '
+            f'(signature {want.hex()}, computed {got.hex()}; signature at {sigpos}, cabinet size field {struct.unpack_from("<I", data, 8)[0]})')
 
 APP = App('DirectX', 'June 2010',
           'https://download.microsoft.com/download/8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe',

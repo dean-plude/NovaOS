@@ -77,17 +77,64 @@ Icon *icon_of(HICON h)
     return ic && handle_live(ic) && ic->magic == ICON_MAGIC ? ic : NULL;
 }
 
+/* An HICON is its Icon's address, and on Windows a USER handle always fits
+ * in 32 bits: code passes one through 32-bit fields (OLE_HANDLE, an
+ * IPicture's get_Handle, WinForms' Cursor) and widens it again.  So in a
+ * 64-bit process Icons are kept in pages below 4 GiB, a free list of slots
+ * (the heap may be anywhere, with ASLR far above 4 GiB). */
+#define ICON_SLOT ((sizeof(Icon) + 15) & ~(size_t)15)
+#define ICON_POOL (64 * 1024)
+static void *g_icon_free;            /* free slots, each holding the next */
+static volatile LONG g_icon_lock;
+static ULONG_PTR g_icon_next = 0x20000000;   /* where to ask for the next pool */
+static BYTE *g_icon_pools[1024];
+static int g_icon_npools;
+
+static Icon *icon_slot(void)
+{
+    if (sizeof(void *) == 4) return calloc(1, sizeof(Icon));
+    while (InterlockedExchange(&g_icon_lock, 1)) SwitchToThread();
+    if (!g_icon_free) {
+        BYTE *pool = NULL;
+        for (; g_icon_npools < 1024 && !pool && g_icon_next + ICON_POOL <= 0x100000000ull; g_icon_next += ICON_POOL)
+            pool = VirtualAlloc((void *)g_icon_next, ICON_POOL, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        if (pool) g_icon_pools[g_icon_npools++] = pool;
+        for (size_t o = 0; pool && o + ICON_SLOT <= ICON_POOL; o += ICON_SLOT) {
+            *(void **)(pool + o) = g_icon_free;
+            g_icon_free = pool + o;
+        }
+    }
+    void *p = g_icon_free;
+    if (p) g_icon_free = *(void **)p;
+    InterlockedExchange(&g_icon_lock, 0);
+    if (!p) return calloc(1, sizeof(Icon));  /* no room below 4 GiB: anywhere */
+    memset(p, 0, sizeof(Icon));
+    return p;
+}
+
+static void icon_slot_free(Icon *ic)
+{
+    while (InterlockedExchange(&g_icon_lock, 1)) SwitchToThread();
+    int pooled = 0;
+    for (int i = 0; i < g_icon_npools && !pooled; i++)
+        pooled = (BYTE *)ic >= g_icon_pools[i] && (BYTE *)ic < g_icon_pools[i] + ICON_POOL;
+    if (!pooled) { InterlockedExchange(&g_icon_lock, 0); free(ic); return; }
+    *(void **)ic = g_icon_free;
+    g_icon_free = ic;
+    InterlockedExchange(&g_icon_lock, 0);
+}
+
 static Icon *new_icon(int w, int h)
 {
     static LONG serial;
-    Icon *ic = calloc(1, sizeof(Icon));
+    Icon *ic = icon_slot();
     if (!ic) return NULL;
+    ic->w = w; ic->h = h;
+    ic->argb = calloc((size_t)w * h, 4);
+    if (!ic->argb) { icon_slot_free(ic); return NULL; }
     ic->magic = ICON_MAGIC;
     ic->serial = (DWORD)InterlockedIncrement(&serial);
     handle_add(ic);
-    ic->w = w; ic->h = h;
-    ic->argb = calloc((size_t)w * h, 4);
-    if (!ic->argb) { free(ic); return NULL; }
     return ic;
 }
 
@@ -104,7 +151,7 @@ static void free_icon(Icon *ic)
         ic->magic = 0;
         handle_remove(ic);
         free(ic->argb);
-        free(ic);
+        icon_slot_free(ic);
         ic = n;
     }
 }

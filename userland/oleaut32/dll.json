@@ -1,5 +1,5 @@
 {
-  "deps": ["ole32", "msvcrt", "kernel32", "ntdll"],
+  "deps": ["ole32", "user32", "gdi32", "msvcrt", "kernel32", "ntdll"],
   "base": "0x7FFAF0000000",
   "base_x86": "0x76000000",
   "tlssup": true,
@@ -136,8 +136,11 @@
     "VarBstrFromUI8": 369,
     "SafeArrayCreateVector": 411,
     "SafeArrayCopyData": 412,
+    "OleLoadPictureEx": 401,
     "OleCreatePropertyFrameIndirect": 416,
     "OleCreatePropertyFrame": 417,
+    "OleLoadPicture": 418,
+    "OleCreatePictureIndirect": 419,
     "RegisterTypeLibForUser": 442,
     "UnRegisterTypeLibForUser": 443
   }

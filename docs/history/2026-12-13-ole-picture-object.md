@@ -26,6 +26,11 @@ which NovaOS did not have (`Unable to find an entry point named
   characters: a .NET program's error report is started with what went
   wrong on its command line, and a log line held only the first 1,000
   characters of it.
+- Git Extensions now opens its language chooser and goes on to its
+  next windows, but one of them stays open after the test's keys.  When
+  a windowed program is still running after the test closes it, the app
+  corpus now prints the screen before each key and at the end into the
+  log, so the window that stayed shows there.
 
 `comtest` (core self-tests, 64- and 32-bit) loads an icon, a cursor and a
 bitmap through the picture object, widens the handle back from 32 bits

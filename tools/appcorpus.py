@@ -921,11 +921,18 @@ def gui(nova, t, a, app, echo, close):
     w = w or visual  # retain the semantic failure while always keeping a capture
     if close:
         closes = getattr(app, 'closes', 1)
+        shots = []                                  # (the screen before each key, for the log if it hangs)
         for k, key in enumerate(['alt-f4'] * closes if isinstance(closes, int) else closes):
             if k:
                 time.sleep(getattr(app, 'close_gap', 5))   # (the next window takes the focus)
+                shots.append(os.path.join(a.out, f'{app.name.lower()}-before-{k + 1}.png'))
+                nova.shot(shots[-1])
             nova.keys(key)
-        out, why = settle(nova, out, getattr(app, 'close_wait', 120))
+        stuck = os.path.join(a.out, f'{app.name.lower()}-stuck.png')
+        out, why = settle(nova, out, getattr(app, 'close_wait', 120), stuck)
+        if why and os.path.exists(stuck):           # (which window the keys did not close, and the ones before)
+            for shot in shots + [stuck]:
+                print_shot(shot, os.path.basename(shot))
         w = w or why
     return out, w
 
@@ -1006,7 +1013,7 @@ def print_check(nova, a, name, wait=240):
     return None
 
 
-def settle(nova, out, wait=120):
+def settle(nova, out, wait=120, stuck=None):
     """Wait (up to @wait seconds) for every process started in @out to end,
     stop any still running (taskkill) and check the Terminal has the
     keyboard again.  Keys typed while a closing program still has the
@@ -1020,6 +1027,8 @@ def settle(nova, out, wait=120):
     has the keyboard again and later screenshots show the usual desktop.
     A program that keeps opening windows (VLC's error box, again on every
     pass of --loop) can still take the new Terminal's keys: three tries.
+    @stuck: where to keep a screenshot of the screen when a program is
+    still running at the end of the wait (before it is stopped).
     Returns (the log, why the Terminal was not usable or None)."""
     started = set(re.findall(r'\[UM\] Started [^\n]*? \(PID (\d+)\)', out))
     end = time.time() + wait
@@ -1031,6 +1040,11 @@ def settle(nova, out, wait=120):
         out += nova.sr.read_new()
     why, second = None, False
     if started - ended:
+        if stuck:
+            try:
+                nova.shot(stuck)
+            except RuntimeError:
+                pass
         o, ok = nova.run('echo ready', 15)
         out += o
         if not ok:

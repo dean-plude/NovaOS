@@ -74,21 +74,38 @@ def cab_digest_check(data):
         h.update(data[at:tail_end])
         return h.digest()
 
-    base = [(0, 4), (8, 4), (16, 4), (24, 2), (26, 2), (28, 2), (30, 2), (32, 2), (56, 4)]
+    base = [(0, 4), (8, 26), (56, 4)]
     zeroed = bytearray(data[:sigpos])
     zeroed[44:52] = bytes(8)
     variants = {
         'wintrust (osslsigncode fields)': osslsign(base),
-        'plus iCabinet': osslsign(base[:8] + [(34, 2), (56, 4)]),
-        'without cbCabinet': osslsign([f for f in base if f[0] != 8]),
-        'without 56-59': osslsign(base[:-1]),
-        'all of 0-36 but reserved': osslsign([(0, 4), (8, 4), (16, 4), (24, 12)]),
+        'fields only (earlier)': osslsign([(0, 4), (8, 4), (16, 4), (24, 10), (56, 4)]),
         'header 0-60 with 44-52 zeroed': hashlib.sha1(bytes(zeroed)).digest(),
         'from 60 only': osslsign([]),
         'whole file to the signature': hashlib.sha1(data[:sigpos]).digest(),
         'base, to the end of the file': osslsign(base, tail_end=len(data)),
     }
     hits = [k for k, v in variants.items() if v == want]
+    if not hits:
+        # every choice of the header's fields (each kept or left out), then the rest
+        import itertools
+        import time
+        cuts = [0, 4, 8, 12, 16, 20, 24, 26, 28, 30, 32, 34, 36, 38, 39, 40, 44, 48, 52, 56, 60]
+        fields = list(zip(cuts, cuts[1:]))
+        tail = hashlib.sha1()
+        prefixes = {}
+        for mask in range(1 << len(fields)):
+            pre = b''.join(data[a:b] for k, (a, b) in enumerate(fields) if mask >> k & 1)
+            prefixes.setdefault(pre, mask)
+        t0, tried = time.time(), 0
+        for pre, mask in prefixes.items():
+            if time.time() - t0 > 240:
+                break
+            tried += 1
+            if hashlib.sha1(pre + data[60:sigpos]).digest() == want:
+                hits.append('fields ' + ','.join(f'{a}-{b}' for k, (a, b) in enumerate(fields) if mask >> k & 1))
+                break
+        hits = hits or [f'none of {tried} of {len(prefixes)} header choices']
     return (f'{kind}, signature digest {want.hex()}; matches: {", ".join(hits) or "none"} '
             f'(wintrust computes {variants["wintrust (osslsigncode fields)"].hex()}; flags {flags:#x}, '
             f'cbCFHeader {struct.unpack_from("<H", data, 36)[0]}, cbCFFolder {data[38]}, cbCFData {data[39]}, '

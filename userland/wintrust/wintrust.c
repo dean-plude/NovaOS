@@ -412,8 +412,8 @@ static LONG cab_layout(Subject *s, PeLayout *pl)
     return 0;
 }
 
-/* The cabinet's Authenticode digest: the header's fields but the reserved
- * ones and the signature's place, the previous and next cabinets' names,
+/* The cabinet's Authenticode digest: the header's fields from cbCabinet to
+ * setID but not the signature's place, the previous and next cabinets' names,
  * the folder entries, then everything up to the signature */
 static void cab_digest(Subject *s, const PeLayout *pl, Hash *h)
 {
@@ -422,7 +422,9 @@ static void cab_digest(Subject *s, const PeLayout *pl, Hash *h)
     if (!p) return;
     CopyMemory(hdr, p, 60);
     static const struct { BYTE off, n; } keep[] = {
-        { 0, 4 }, { 8, 4 }, { 16, 4 }, { 24, 2 }, { 26, 2 }, { 28, 2 }, { 30, 2 }, { 32, 2 }, { 56, 4 },
+        { 0, 4 },        /* signature (not reserved1) */
+        { 8, 26 },       /* cbCabinet to setID, the reserved fields between them too */
+        { 56, 4 },       /* (not iCabinet, the reserve sizes or the signature's place: the reserve's last 4 bytes) */
     };
     for (unsigned i = 0; i < sizeof(keep) / sizeof(keep[0]); i++) hash_data(h, hdr + keep[i].off, keep[i].n);
     WORD folders = *(const WORD *)(hdr + 26), flags = *(const WORD *)(hdr + 30);

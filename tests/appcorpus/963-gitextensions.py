@@ -29,6 +29,12 @@ APP = App('Git Extensions', '7.2.1',
                             Test('install Git', 'store install Git', store='Git', timeout=1200),
                             Test('git runs', r'C:\Programs\Git\cmd\git.exe --version', [r'git version 2\.']),
                             Test('git on the Path', 'cmd.exe /c git --version', [r'git version 2\.']),
+                            # with no settings of the user's yet, git's own words, alone on its
+                            # first line: Git Extensions takes exactly these as "none yet" and
+                            # shows "Error getting config values" for anything else
+                            Test('no user config', 'cmd.exe /c "git config list --global --includes --null 2>&1'
+                                 ' | findstr /n ."',
+                                 [r"1:fatal: unable to read config file '[^'\n]*': No such file or directory"]),
                             Test('install from the App Store', 'store install Git Extensions', store='Git Extensions',
                                  timeout=1200),
                             Test('its files', rf'cmd.exe /c "dir /s /b {GITEXT}"',

@@ -718,6 +718,52 @@ static void move_system_files(const StoreApp *a)
     if (d && !d->child) RamfsDelete(d);
 }
 
+/* The program's "path" folder added to the system Path, as Git for
+ * Windows' own installer adds Git\cmd: programs started from now on find
+ * it by name.  Kept when it is there already (in any case, with or
+ * without a closing backslash) */
+#define ENV_KEY "Machine\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"
+#define PATH_MAX_CHARS 1000                                 /* (what a new process's environment takes of it) */
+static UINT16 wfold(UINT16 c) { return c >= 'A' && c <= 'Z' ? (UINT16)(c + 32) : c; }
+static void add_to_path(const StoreApp *a)
+{
+    if (!a->path) return;
+    UINT16 old[1024], dir[RAMFS_PATH_MAX];
+    UINT32 type = 2;                                        /* REG_EXPAND_SZ, as Windows keeps it */
+    int len = um_registry_get_value(ENV_KEY, "Path", &type, old, (int)sizeof(old) - 2);
+    if (len > (int)sizeof(old) - 2 || (len >= 0 && type != 1 && type != 2)) {
+        kprintf("[STORE] Left the system Path as it is: it is not a short text\n");
+        return;
+    }
+    if (len < 0) { len = 0; type = 2; }
+    int n = len / 2;
+    while (n > 0 && !old[n - 1]) n--;                       /* (its closing NUL) */
+    char d[RAMFS_PATH_MAX];
+    ksnprintf(d, sizeof(d), "C:\\Programs\\%s", a->path);
+    int dn = 0;
+    for (; d[dn]; dn++) dir[dn] = (UINT8)d[dn];
+    for (int i = 0; i <= n;) {                              /* there already? */
+        int j = i;
+        while (j < n && old[j] != ';') j++;
+        int e = j;
+        if (e > i && old[e - 1] == '\\') e--;
+        bool same = e - i == dn;
+        for (int k = 0; same && k < dn; k++) same = wfold(old[i + k]) == wfold(dir[k]);
+        if (same) return;
+        i = j + 1;
+    }
+    bool sep = n > 0 && old[n - 1] != ';';
+    if (n + sep + dn > PATH_MAX_CHARS) {
+        kprintf("[STORE] The system Path is too long to add %s\n", d);
+        return;
+    }
+    if (sep) old[n++] = ';';
+    for (int k = 0; k < dn; k++) old[n++] = dir[k];
+    old[n++] = 0;
+    um_registry_set_value(ENV_KEY, "Path", type, old, (UINT32)n * 2);
+    kprintf("[STORE] Added %s to the system Path\n", d);
+}
+
 /* A running unpack finished: did it produce the program? */
 static bool unpack_tick(Store *s)
 {
@@ -760,6 +806,7 @@ static bool unpack_tick(Store *s)
         ksnprintf(dir, sizeof(dir), "\\Programs\\%s", a->dest);
         RamNode *d = a->system ? NULL : RamfsResolve(NULL, dir);
         if (d && d->dir) FsecShareFolder(d);
+        add_to_path(a);
         set_msg(s, i, m);
     } else {
         char m[96];

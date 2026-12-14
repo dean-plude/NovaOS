@@ -155,6 +155,7 @@ catalog.
 | `id` | no | The program's winget package identifier (`7zip.7zip`), so `winget install <id>` finds it in the catalog first.  Two to eight dot-separated parts, unique.  Without one, winget calls it `Store.<name>`. |
 | `version` | no | The version `url` downloads, at most 64 bytes: `winget list` and `winget upgrade` compare it with what is installed. |
 | `system` | no | `archive` only: a space-separated list of files in the archive to install into the system folders instead of `dest` (files from an `x86` or `x32` folder go to `SysWOW64`, others to `System32`).  `path>name` renames a file, as in `x64\file.dll>renamed.dll`.  Vulkan driver manifests among them are registered. |
+| `path` | no | `archive` only: a folder of the unpacked program, relative to `C:\Programs` and inside `dest` (`Git\cmd`), that the App Store and `winget` add to the system `Path` once the program is installed, as its own installer would, so other programs find it by name.  Backslashes only; no `;`, `%`, `..` or wildcards, and no closing backslash.  `winget uninstall` takes it out again. |
 
 Other rules:
 

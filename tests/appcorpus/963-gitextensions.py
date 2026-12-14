@@ -9,10 +9,13 @@
 # Windowed; WinForms takes a while to come up without KVM.  Closing the
 # language chooser does not end it: next comes its Yes/No question about
 # usage data, which Alt+F4 leaves open as on Windows ("n" answers No).
-# The App Store's Git (MinGit, C:\Programs\Git; staged as a runtime) comes first, so Git
-# Extensions finds git.exe under %ProgramFiles% by itself; its settings
-# check then finds no user name and opens its Settings dialog, and after
-# that its main window: an Alt+F4 each.
+# The App Store's Git (MinGit, C:\Programs\Git; staged as a runtime) comes
+# first, and the App Store adds its cmd folder to the system Path as Git for
+# Windows' installer does: Git Extensions finds git.exe under %ProgramFiles%
+# itself, but its Settings dialog may then run plain "git", which without
+# git on the Path left an error box that no key closes.
+# Its settings check finds no user name and opens that Settings dialog, and
+# after it its main window: an Alt+F4 each.
 DOC = 'Git Extensions (WinForms on the App Store\'s .NET Desktop Runtime 10: its first window)'
 GITEXT = r'C:\Programs\GitExtensions'
 
@@ -25,6 +28,7 @@ APP = App('Git Extensions', '7.2.1',
                                  store='.NET Desktop Runtime 10', timeout=1200),
                             Test('install Git', 'store install Git', store='Git', timeout=1200),
                             Test('git runs', r'C:\Programs\Git\cmd\git.exe --version', [r'git version 2\.']),
+                            Test('git on the Path', 'cmd.exe /c git --version', [r'git version 2\.']),
                             Test('install from the App Store', 'store install Git Extensions', store='Git Extensions',
                                  timeout=1200),
                             Test('its files', rf'cmd.exe /c "dir /s /b {GITEXT}"',

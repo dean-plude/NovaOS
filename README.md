@@ -282,7 +282,7 @@ before new code is written.
 |---|---|
 | [User guide](docs/user-guide.md) | Trying it, installing it, the desktop and its apps, installing programs |
 | [Compatibility](docs/compatibility.md) | Every program tried, and how well it runs |
-| [App Store catalog](docs/app-store-catalog.md) | How the App Store's list of programs is defined |
+| [App Store catalog](docs/app-store-catalog.md) | How the App Store's list of programs is built from its listings and the nightly tests |
 | [Updates](docs/updates.md) | The signed update channel |
 | [macOS](docs/macos.md) | Running and building on a Mac |
 | [Hyper-V](docs/hyperv.md) | Running in a Hyper-V virtual machine |

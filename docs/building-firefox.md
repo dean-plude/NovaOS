@@ -70,7 +70,8 @@ checks for free space and refuses an update that does not fit.
 ## Moving to another Firefox version
 
 Change `VERSION` in `tools/bundle_firefox.py`, the Firefox entry in the
-App Store catalog (`userland/store/catalog.json`) and the corpus test
+App Store's listing (`userland/store/listings.json`, then
+`tools/ci/build_catalog.py` to rebuild `catalog.json`) and the corpus test
 (`tests/appcorpus/890-firefox.py`, with its reference screenshot) together,
 then check that the new version runs ([compatibility.md](compatibility.md)).
 

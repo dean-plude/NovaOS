@@ -21,7 +21,7 @@ failure.
 
 | Job (check name) | Needs | What it does |
 |---|---|---|
-| **Checks (conflict markers, manifests, generated docs)** | | decides the run's scope (`tools/ci/plan.py`), runs actionlint, the host regressions in `tests/tools/`, `tools/ci/check-conflict-markers.py`, `tools/ci/check-driver-imports.py`, `tools/build_userland.py --check`, `tools/selftest.py --list` for every suite, `tools/compat_smoke.py --list`, and `tools/docgen.py --check-pr` against the pull request's base |
+| **Checks (conflict markers, manifests, generated docs)** | | decides the run's scope (`tools/ci/plan.py`), runs actionlint, the host regressions in `tests/tools/`, `tools/ci/check-conflict-markers.py`, `tools/ci/check-driver-imports.py`, `tools/build_userland.py --check`, `tools/ci/build_catalog.py --check` (the App Store catalog is what its listings and the corpus tests build, and every rated corpus program is listed), `tools/selftest.py --list` for every suite, `tools/compat_smoke.py --list`, and `tools/docgen.py --check-pr` against the pull request's base |
 | **Build** | Checks | `build.yml`: kernel, boot loader, userland, `build/nova.img` and `build/nova.iso`; stamps `build/ci-image.json` |
 | **OS tests (core)**, **(network)**, **(devices)** | Build | `tools/selftest.py --suite SUITE`, one job per suite, `fail-fast: false`; the devices suite runs as three jobs, **OS tests (devices 1/3)** to **(devices 3/3)**, each a third of its boots (`--shard I/N`, balanced by test count) so no job nears the 60-minute limit; the install step (`.github/actions/deps`) has a 25-minute limit because a runner's apt can stall for a whole job, see [Runners, KVM and TCG](#runners-kvm-and-tcg). Two short checks ride along as steps instead of jobs of their own: **OS tests (core)** then runs the compatibility smoke (`tools/compat_smoke.py`: seven bounded core tests, `dlltest` x64 and x86, wait migration x64 and x86, Chromium start-up x64, `unwindtest`, `wvstarttest`, in their own boot, about a minute), and **OS tests (network)** then runs the performance budget (`tools/ci/perf.py`, [below](#the-performance-budget), about a minute). Both run even when the suite before them failed, but not when the image was never downloaded and verified (for example after an apt stall in the install step), so an infrastructure failure shows one error, not two |
 | **Graphics tests (OpenGL, Direct3D)** | Build | builds or restores Venus, VKD3D-Proton and a QEMU with Venus, then `tools/selftest.py --suite graphics` |
@@ -281,7 +281,9 @@ run that ran the corpus posts the results (each program's table, the
 smpstress log and a link to the run) as a comment on issue #210
 (`tools/ci/corpus_comment.py`), and pushes each App Store program's
 verdict to the `store-badges` branch for the App Store's badges
-(`tools/ci/store_badges.py`, [app-store-catalog.md](app-store-catalog.md#nightly-badges)).
+(`tools/ci/store_badges.py`, [app-store-catalog.md](app-store-catalog.md#nightly-badges)),
+with the schema 2 catalog built from them beside it (`catalog-2.json`,
+`tools/ci/build_catalog.py`, [app-store-catalog.md](app-store-catalog.md#schema-2)).
 This is the only step that writes to the repository (`contents: write`);
 it does not fail the run if the push fails.
 
@@ -326,6 +328,7 @@ python3 -m unittest discover -s tests/tools
 python3 tools/ci/check-conflict-markers.py
 python3 tools/ci/check-driver-imports.py
 python3 tools/build_userland.py --check
+python3 tools/ci/build_catalog.py --check
 python3 tools/selftest.py --suite core --list
 python3 tools/compat_smoke.py --list
 python3 tools/docgen.py --check-pr origin/main

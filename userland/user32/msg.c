@@ -59,6 +59,32 @@ static TQ *tq_for(DWORD tid, int create)
 
 static TQ *my_tq(void) { return tq_for(GetCurrentThreadId(), 1); }
 
+/* DIAGNOSTIC (OBS keyboard investigation; removed before merging): the
+ * key traffic of Qt windows, on the kernel log */
+static int kd_qt(HWND h)
+{
+    Wnd *w = W_quiet(h);
+    return w && w->cls && w->cls->name[0] == 'Q' && w->cls->name[1] == 't';
+}
+static int g_kd_n;
+void kd_log(const char *fmt, ...)
+{
+    if (g_kd_n++ > 400) return;
+    char b[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    wvsprintfA(b, fmt, ap);
+    va_end(ap);
+    OutputDebugStringA(b);
+}
+static unsigned kd_mods(void)
+{
+    static const BYTE vk[] = { VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN, VK_SHIFT, VK_CONTROL, VK_MENU };
+    unsigned m = 0;
+    for (unsigned i = 0; i < sizeof(vk); i++) if (GetKeyState(vk[i]) & 0x80) m |= 1u << i;
+    return m;
+}
+
 void note_begin_paint(void) { TQ *q = my_tq(); if (q) q->paints++; }
 
 static void wake(DWORD tid)
@@ -868,6 +894,7 @@ static void route_key(Wnd *top, const MSG *km)
             else msg = WM_SYSCHAR;
         }
     }
+    if (kd_qt(target->h)) kd_log("[kd] route %x vk=%x to=%x f=%x a=%x\n", msg, (unsigned)km->wParam, (unsigned)(ULONG_PTR)target->h, (unsigned)(ULONG_PTR)g_focus, (unsigned)(ULONG_PTR)g_active);
     queue_input(target, msg, km->wParam, km->lParam, km->time ? km->time : GetTickCount());
 }
 
@@ -1061,7 +1088,10 @@ USERAPI BOOL GetMessageA(LPMSG m, HWND h, UINT mn, UINT mx) { return GetMessageW
 
 USERAPI BOOL PeekMessageW(LPMSG m, HWND h, UINT mn, UINT mx, UINT remove)
 {
-    return pump_one(m, h, mn, mx, remove, 0, 0);
+    BOOL r = pump_one(m, h, mn, mx, remove, 0, 0);
+    if (mn == mx && (mn == WM_CHAR || mn == WM_SYSCHAR) && g_kd_n)
+        kd_log("[kd] peek %x h=%x -> %d %x\n", mn, (unsigned)(ULONG_PTR)h, r, r ? (unsigned)m->wParam : 0);
+    return r;
 }
 
 USERAPI BOOL PeekMessageA(LPMSG m, HWND h, UINT mn, UINT mx, UINT remove) { return PeekMessageW(m, h, mn, mx, remove); }
@@ -1185,6 +1215,7 @@ USERAPI BOOL TranslateMessage(const MSG *m)
     memcpy(keys, g_keys, 256);
     if (m->message == WM_SYSKEYDOWN) keys[VK_CONTROL] &= ~0x80;
     int n = ToUnicode((UINT)m->wParam, (UINT)(m->lParam >> 16) & 0xFF, keys, c, 4, 0);
+    if (kd_qt(m->hwnd)) kd_log("[kd] tr %x vk=%x n=%d c=%x\n", m->message, (unsigned)m->wParam, n, n ? c[0] : 0);
     if (!n) return FALSE;
     TQ *q = my_tq();
     if (!q) return FALSE;
@@ -1215,6 +1246,12 @@ static LRESULT dispatch(const MSG *m, int wide)
     }
     Wnd *w = W_quiet(m->hwnd);
     if (!w) return 0;
+    if ((m->message == WM_KEYDOWN || m->message == WM_SYSKEYDOWN || m->message == WM_CHAR || m->message == WM_SYSCHAR || m->message == WM_KEYUP) && kd_qt(m->hwnd)) {
+        kd_log("[kd] disp %x %x h=%x f=%x mods=%x\n", m->message, (unsigned)m->wParam, (unsigned)(ULONG_PTR)m->hwnd, (unsigned)(ULONG_PTR)GetFocus(), kd_mods());
+        LRESULT r = call_proc(w, w->proc, w->wide, m->hwnd, m->message, m->wParam, m->lParam, wide);
+        kd_log("[kd] done %x %x -> %x\n", m->message, (unsigned)m->wParam, (unsigned)r);
+        return r;
+    }
     if (m->message == WM_PAINT) {
         TQ *q = my_tq();
         int before = q ? q->paints : 0;

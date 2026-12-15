@@ -31,9 +31,11 @@ def add_scene(nova, echo):
     time.sleep(40)
     nova.click(*ADD_SCENE)
     time.sleep(40)                      # the Add Scene dialog
+    nova.qmp.type('News')
+    time.sleep(10)
     nova.keys('ret')
     time.sleep(40)
-    return None
+    return 'diagnostic run (key traffic above)'   # DIAGNOSTIC: removed before merging
 
 
 APP = App('OBS Studio', '30.2.3',
@@ -43,5 +45,5 @@ APP = App('OBS Studio', '30.2.3',
                          Test('install from the App Store', 'store install OBS Studio', store='OBS Studio', timeout=1200),
                          Test('its folder', rf'cd {OBS}', builtin=True),
                          Test('add a scene', rf'start {OBS}\obs64.exe', timeout=400),
-                         Test('saved scene', f'type {SCENES}', [r'"scene_order":\[\{"name":"Scene"\},\{"name":"Scene 2"\}\]'], builtin=True)],
+                         Test('saved scene', f'type {SCENES}', [r'"scene_order":\[\{"name":"Scene"\},\{"name":"News"\}\]'], builtin=True)],
           store='OBS Studio', gui=True, runtimes=['Mesa 3D', 'DXVK'], interact=add_scene)

@@ -36,6 +36,10 @@ typedef struct {
                                 * manifests (*_icd.*.json) among them are registered */
     const char *id;            /* winget's package identifier (winget.exe), or NULL */
     const char *version;       /* the version the download installs, or NULL */
+    const char *path;          /* KIND_ARCHIVE: a folder of the program's, under C:\Programs
+                                * and inside dest ("Git\\cmd"), added to the system Path
+                                * as its own installer would, so that other programs find
+                                * it by name (git for Git Extensions), or NULL */
     /* "requires": other catalog entries (by name) the program needs, which
      * Get (and winget) install first; each must name its installed file
      * (exe), so that it is known to be there */
@@ -252,6 +256,20 @@ static bool sc_system(const char *s, const char *dest)
     }
     return true;
 }
+/* "path": one folder inside the unpacked program (never the system
+ * files), spelled with backslashes, that cannot add a second Path entry
+ * (';') or a variable ('%') */
+static bool sc_search_path(const StoreApp *a)
+{
+    const char *p = a->path;
+    if (!p) return true;
+    if (a->kind != KIND_ARCHIVE || a->system || !a->dest || !sc_path(p, false, false)) return false;
+    for (const char *c = p; *c; c++) if (strchr("/;%*?<>|", *c)) return false;
+    size_t n = strlen(a->dest);
+    for (size_t i = 0; i < n; i++) if ((p[i] | 0x20) != (a->dest[i] | 0x20)) return false;
+    if (p[n] != '\\' && p[n]) return false;
+    return p[strlen(p) - 1] != '\\';
+}
 /* A winget package identifier: two to eight dot-separated parts of up to
  * 32 characters, none of them blank, a path or wildcard character */
 static bool sc_id(const char *s)
@@ -273,16 +291,16 @@ static bool sc_app(StoreJson *j, StoreApp *a)
 {
     static const char *keys[] = { "name", "publisher", "summary", "category", "url", "file", "dest", "exe",
                                  "kind", "size_mb", "note", "label", "color", "system", "id", "version",
-                                 "store_category", "requires" };
-    const char *values[17] = {0}; unsigned seen = 0;
+                                 "store_category", "path", "requires" };
+    const char *values[18] = {0}; unsigned seen = 0;
     a->nreq = 0;
     if (!sj_take(j, '{')) return false;
     do {
         char *key = sj_string(j); if (!key || !sj_take(j, ':')) return false;
-        int k = 0; while (k < 18 && strcmp(key, keys[k])) k++;
-        if (k == 18) {
+        int k = 0; while (k < 19 && strcmp(key, keys[k])) k++;
+        if (k == 19) {
             if (!sj_skip(j, 0)) return false;
-        } else if (k == 17) {                          /* "requires": [ "name", ... ] */
+        } else if (k == 18) {                          /* "requires": [ "name", ... ] */
             if ((seen & (1u << k)) || !sj_take(j, '[')) return false;
             seen |= 1u << k;
             if (!sj_take(j, ']')) do {
@@ -307,7 +325,7 @@ static bool sc_app(StoreJson *j, StoreApp *a)
     if ((seen & required) != required) return false;
     a->name=values[0]; a->publisher=values[1]; a->summary=values[2]; a->url=values[4];
     a->file=values[5]; a->dest=values[6]; a->exe=values[7]; a->note=values[10]; a->label=values[11]; a->system=values[13];
-    a->id=values[14]; a->version=values[15];
+    a->id=values[14]; a->version=values[15]; a->path=values[17];
     static const char *categories[] = { "", "utilities", "internet", "media", "graphics", "office", "developer", "runtimes",
                                         "games" };
     a->category = 1;
@@ -331,7 +349,8 @@ static bool sc_app(StoreJson *j, StoreApp *a)
         (a->dest && (!sc_path(a->dest, true, false) || strchr(a->dest, '*') || strchr(a->dest, '?'))) ||
         (a->exe && !sc_path(a->exe, false, true)) ||
         (a->id && !sc_id(a->id)) || (a->version && !sc_text(a->version, 64)) ||
-        (a->kind == KIND_ARCHIVE && !a->dest) || (a->system && a->kind != KIND_ARCHIVE) || !sc_system(a->system, a->dest)) return false;
+        (a->kind == KIND_ARCHIVE && !a->dest) || (a->system && a->kind != KIND_ARCHIVE) || !sc_system(a->system, a->dest) ||
+        !sc_search_path(a)) return false;
     const char *color = values[12];
     if (strlen(color) != 7 || color[0] != '#') return false;
     unsigned rgb = 0;

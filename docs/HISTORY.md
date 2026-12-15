@@ -19668,6 +19668,91 @@ reference by 10% from the redesign on.  `tools/appcorpus.py` now runs
 so no reference depends on the Store's size or on what its Home page
 shows that day.
 
+## OLE's picture object, and icon handles that fit in 32 bits
+
+Git Extensions stopped on its first window with a bug report: its text
+editor loads a cursor from a `.cur` resource, and .NET's WinForms builds
+every `Cursor` read from a stream with OLE Automation's picture object,
+which NovaOS did not have (`Unable to find an entry point named
+'OleCreatePictureIndirect' in DLL 'OLEAUT32.dll'`).
+
+- oleaut32 now has `OleCreatePictureIndirect`, `OleLoadPicture` and
+  `OleLoadPictureEx`: an `IPicture` with `IPersistStream` that holds an
+  icon (`.ico`), a cursor (`.cur`, with its hot spot) or a bitmap
+  (`.bmp`), made from a handle or loaded from a stream.  It reports its
+  size in HIMETRIC, draws itself (`Render`) and saves what it loaded.
+  Other image formats are refused as not a picture.
+- An `IPicture` hands its handle out as a 32-bit `OLE_HANDLE`, and
+  WinForms widens it back to a pointer.  On Windows a USER handle always
+  fits in 32 bits, but NovaOS's HICON is the icon's address, and with
+  ASLR a 64-bit program's heap can be far above 4 GiB.  user32 now keeps
+  icons and cursors in pages below 4 GiB in a 64-bit process.
+- With the cursor loading, Git Extensions stopped at the next resource,
+  an image .NET reads with `Bitmap(Stream)` that GDI+ did not know
+  (`Image format is unknown`).  gdiplus now reads icons and cursors as
+  bitmaps, as Windows' GDI+ does: the largest, deepest image of the
+  file, a PNG or a bitmap with 1 to 32 bits a pixel and its mask.
+- The kernel log now shows a long command line whole, in pieces of 512
+  characters: a .NET program's error report is started with what went
+  wrong on its command line, and a log line held only the first 1,000
+  characters of it.
+- Git Extensions now opens its language chooser and goes on to its
+  next windows, but one of them stays open after the test's keys.  When
+  a windowed program is still running after the test closes it, the app
+  corpus now prints the screen before each key and at the end into the
+  log, so the window that stayed shows there.
+
+`comtest` (core self-tests, 64- and 32-bit) loads an icon, a cursor and a
+bitmap through the picture object, widens the handle back from 32 bits
+and checks the cursor's hot spot.  It also loads both into GDI+ and
+checks their size, format and pixels, and a 4-bit icon's mask.
+
+## Programs the App Store puts on the Path
+
+Git Extensions passed its test once and then stopped on the next night's
+run with an error box that no key closes: "An error occurred trying to
+start process 'git' with working directory 'C:\'.  The system cannot find
+the file specified."  It finds the App Store's Git in
+`C:\Programs\Git\cmd` by itself (it ran git from there first), but its
+Settings dialog then ran plain `git`, and NovaOS had no git on the
+`Path`.  On Windows, Git for Windows' installer adds `Git\cmd` to the
+system `Path`, so the same call finds it there.
+
+- An App Store catalog entry can now name a `path`: a folder of the
+  unpacked program (`Git\cmd`) that the App Store adds to the system
+  `Path` in the registry once it has installed it, as the program's own
+  installer would.  Programs started from then on find it by name;
+  windows already open keep the `Path` they started with, as on Windows.
+  It is not added twice, and a `Path` already near the length a new
+  program's environment takes is left as it is.
+- `winget install` does the same for those programs, and
+  `winget uninstall` takes the folder out of the `Path` again.
+- The App Store's Git now has `"path": "Git\\cmd"`.
+
+The catalog test checks that `path` stays inside the program's own folder
+(no `..`, `;`, `%`, wildcards or a second folder) and is refused for an
+installer or system files.  The Git Extensions corpus test runs
+`git --version` by name after installing Git.
+
+### A blocked read wakes when the data comes
+
+With git on the `Path`, Git Extensions got one box further: "Error getting
+config values", once for every time it asked git for the user's own
+settings.  A new user has none, and git says so ("fatal: unable to read
+config file '...': No such file or directory", exit code 128); Git
+Extensions takes exactly those words as "none yet".  NovaOS gave git the
+same words (the corpus test now checks them), but Git Extensions never
+read them: it copies a child's error output in the background and reads
+the copy when the child ends.  On Windows a thread blocked in `ReadFile`
+on a pipe wakes as soon as the writer's bytes are in, so the copy is done
+long before the child has ended.  On NovaOS a synchronous pipe read
+looked again only every 10 ms, and git and its `cmd\git.exe` wrapper had
+both ended before then.
+
+- A synchronous pipe read that finds nothing now waits on an event that
+  every change to the pipe sets (a write, a read, a close), so it wakes
+  at once, as on Windows.  The 10 ms look is kept as a fallback.
+
 <!-- END generated:history -->
 
 ## Raw Input for the HID class driver's devices

@@ -323,6 +323,7 @@
       "file": "MinGit-2.47.1-64-bit.zip",
       "dest": "Git",
       "exe": "Git\\cmd\\git.exe",
+      "path": "Git\\cmd",
       "kind": "archive",
       "size_mb": 40,
       "note": "64-bit zip; git, its bash and clone/fetch/push run on NovaOS",

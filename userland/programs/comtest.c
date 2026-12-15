@@ -260,6 +260,169 @@ static void jumplist_tests(void)
     }
 }
 
+/* ---- the standard picture object: what WinForms builds every Cursor read from a stream with ---- */
+DEFINE_GUID(IID_IPicture_T, 0x7BF80980, 0xBF32, 0x101A, 0x8B, 0xBB, 0x00, 0xAA, 0x00, 0x30, 0x0C, 0xAB);
+DEFINE_GUID(IID_IPersistStream_T, 0x00000109, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46);
+typedef struct { UINT cb, type; void *h, *h2; } PictDescT;
+__declspec(dllimport) HRESULT WINAPI OleCreatePictureIndirect(PictDescT *d, REFIID riid, BOOL own, void **ppv);
+__declspec(dllimport) HRESULT WINAPI OleLoadPicture(IStream *s, LONG size, BOOL run, REFIID riid, void **ppv);
+typedef HRESULT (STDMETHODCALLTYPE *PicUintFn)(void *, UINT *);
+typedef HRESULT (STDMETHODCALLTYPE *PicShortFn)(void *, SHORT *);
+typedef HRESULT (STDMETHODCALLTYPE *PicLongFn)(void *, LONG *);
+typedef HRESULT (STDMETHODCALLTYPE *PsLoadFn)(void *, IStream *);
+enum { PIC_HANDLE = 3, PIC_TYPE = 5, PIC_WIDTH = 6, PIC_HEIGHT = 7, PS_LOAD = 5 };
+
+/* a 16x16 32-bit .ico (@kind 1) or .cur (@kind 2, hot spot 3,5) */
+static size_t make_icon_file(BYTE *f, int kind)
+{
+    memset(f, 0, 6 + 16 + 40 + 16 * 16 * 4 + 16 * 4);
+    f[2] = (BYTE)kind; f[4] = 1;
+    BYTE *e = f + 6;
+    e[0] = 16; e[1] = 16;
+    *(WORD *)(e + 4) = kind == 2 ? 3 : 1;
+    *(WORD *)(e + 6) = kind == 2 ? 5 : 32;
+    *(DWORD *)(e + 8) = 40 + 16 * 16 * 4 + 16 * 4;
+    *(DWORD *)(e + 12) = 22;
+    BITMAPINFOHEADER *bh = (BITMAPINFOHEADER *)(f + 22);
+    bh->biSize = 40; bh->biWidth = 16; bh->biHeight = 32; bh->biPlanes = 1; bh->biBitCount = 32;
+    DWORD *px = (DWORD *)(f + 22 + 40);
+    for (int i = 0; i < 256; i++) px[i] = 0xFF0000FFu;
+    return 6 + 16 + 40 + 16 * 16 * 4 + 16 * 4;
+}
+
+static IStream *stream_of(const void *d, size_t n)
+{
+    IStream *s = 0;
+    if (FAILED(CreateStreamOnHGlobal(0, TRUE, &s))) return 0;
+    LARGE_INTEGER z = { 0 };
+    s->lpVtbl->Write(s, d, (ULONG)n, 0);
+    s->lpVtbl->Seek(s, z, STREAM_SEEK_SET, 0);
+    return s;
+}
+
+static void picture_tests(void)
+{
+    static BYTE f[2048];
+    for (int kind = 1; kind <= 2; kind++) {
+        size_t n = make_icon_file(f, kind);
+        void *pic = 0, *ps = 0;
+        IStream *s = stream_of(f, n);
+        CHECK("OleCreatePictureIndirect (empty)", OleCreatePictureIndirect(0, &IID_IPicture_T, TRUE, &pic) == S_OK && pic);
+        if (!pic || !s) continue;
+        CHECK("picture IPersistStream", ((QiFn)VT(pic)[0])(pic, &IID_IPersistStream_T, &ps) == S_OK && ps);
+        if (ps) {
+            CHECK("picture Load", ((PsLoadFn)VT(ps)[PS_LOAD])(ps, s) == S_OK);
+            ((RelFn)VT(ps)[2])(ps);
+        }
+        SHORT type = 0;
+        UINT h = 0;
+        LONG w = 0, ht = 0;
+        CHECK("picture is an icon", ((PicShortFn)VT(pic)[PIC_TYPE])(pic, &type) == S_OK && type == 3);
+        CHECK("picture size in HIMETRIC", ((PicLongFn)VT(pic)[PIC_WIDTH])(pic, &w) == S_OK && w == 423 &&
+                                          ((PicLongFn)VT(pic)[PIC_HEIGHT])(pic, &ht) == S_OK && ht == 423);
+        CHECK("picture handle", ((PicUintFn)VT(pic)[PIC_HANDLE])(pic, &h) == S_OK && h);
+        ICONINFO ii = { 0 };
+        HICON icon = (HICON)(ULONG_PTR)h;          /* widened back from 32 bits, as WinForms does */
+        CHECK("picture handle is an HICON", GetIconInfo(icon, &ii));
+        if (kind == 2) CHECK("cursor hot spot", !ii.fIcon && ii.xHotspot == 3 && ii.yHotspot == 5);
+        if (ii.hbmColor) DeleteObject(ii.hbmColor);
+        if (ii.hbmMask) DeleteObject(ii.hbmMask);
+        HCURSOR c = (HCURSOR)CopyImage(icon, IMAGE_CURSOR, 16, 16, 0);
+        CHECK("CopyImage of the picture's icon", c != 0);
+        if (c) DestroyCursor(c);
+        ((RelFn)VT(pic)[2])(pic);
+        s->lpVtbl->Release(s);
+    }
+
+    /* a 2x2 24-bit .bmp through OleLoadPicture */
+    memset(f, 0, 14 + 40 + 16);
+    f[0] = 'B'; f[1] = 'M';
+    *(DWORD *)(f + 2) = 14 + 40 + 16;
+    *(DWORD *)(f + 10) = 14 + 40;
+    BITMAPINFOHEADER *bh = (BITMAPINFOHEADER *)(f + 14);
+    bh->biSize = 40; bh->biWidth = 2; bh->biHeight = 2; bh->biPlanes = 1; bh->biBitCount = 24;
+    IStream *s = stream_of(f, 14 + 40 + 16);
+    void *pic = 0;
+    SHORT type = 0;
+    LONG w = 0;
+    CHECK("OleLoadPicture (bitmap)", s && OleLoadPicture(s, 0, FALSE, &IID_IPicture_T, &pic) == S_OK && pic &&
+                                     ((PicShortFn)VT(pic)[PIC_TYPE])(pic, &type) == S_OK && type == 1 &&
+                                     ((PicLongFn)VT(pic)[PIC_WIDTH])(pic, &w) == S_OK && w == 53);
+    if (pic) ((RelFn)VT(pic)[2])(pic);
+    if (s) s->lpVtbl->Release(s);
+
+    /* not a picture */
+    s = stream_of("hello, world", 12);
+    pic = 0;
+    CHECK("OleLoadPicture refuses text", s && FAILED(OleLoadPicture(s, 0, FALSE, &IID_IPicture_T, &pic)) && !pic);
+    if (s) s->lpVtbl->Release(s);
+}
+
+/* GDI+ bitmaps from icon and cursor files, as .NET's Bitmap(Stream) makes
+   one from an .ico resource (gdiplus.dll, loaded here by name) */
+typedef int (WINAPI *GdipStartupFn)(ULONG_PTR *, const void *, void *);
+typedef int (WINAPI *GdipFromStreamFn)(IStream *, void **);
+typedef int (WINAPI *GdipUintFn)(void *, UINT *);
+typedef int (WINAPI *GdipGuidFn)(void *, GUID *);
+typedef int (WINAPI *GdipPixelFn)(void *, INT, INT, DWORD *);
+typedef int (WINAPI *GdipDisposeFn)(void *);
+
+static void gdiplus_icon_tests(void)
+{
+    static const GUID icon_format = { 0xb96b3cb5, 0x0728, 0x11d3, { 0x9d, 0x7b, 0x00, 0x00, 0xf8, 0x1e, 0xf3, 0x2e } };
+    static BYTE f[2048];
+    HMODULE g = LoadLibraryW(L"gdiplus.dll");
+    CHECK("load gdiplus.dll", g != 0);
+    if (!g) return;
+    GdipStartupFn startup = (GdipStartupFn)GetProcAddress(g, "GdiplusStartup");
+    GdipFromStreamFn from_stream = (GdipFromStreamFn)GetProcAddress(g, "GdipCreateBitmapFromStream");
+    GdipUintFn width = (GdipUintFn)GetProcAddress(g, "GdipGetImageWidth"), height = (GdipUintFn)GetProcAddress(g, "GdipGetImageHeight");
+    GdipGuidFn raw = (GdipGuidFn)GetProcAddress(g, "GdipGetImageRawFormat");
+    GdipPixelFn pixel = (GdipPixelFn)GetProcAddress(g, "GdipBitmapGetPixel");
+    GdipDisposeFn dispose = (GdipDisposeFn)GetProcAddress(g, "GdipDisposeImage");
+    CHECK("gdiplus exports", startup && from_stream && width && height && raw && pixel && dispose);
+    if (!startup || !from_stream || !width || !height || !raw || !pixel || !dispose) return;
+    struct { UINT32 version; void *callback; BOOL no_thread, no_codecs; } in = { 1, 0, FALSE, FALSE };
+    ULONG_PTR token = 0;
+    CHECK("GdiplusStartup", startup(&token, &in, 0) == 0);
+    for (int kind = 1; kind <= 2; kind++) {
+        size_t n = make_icon_file(f, kind);
+        f[22 + 40 + 16 * 16 * 4 + 15 * 4] = 0x80;       /* the mask's first bit of the top row: ignored, as the image has alpha */
+        IStream *s = stream_of(f, n);
+        void *b = 0;
+        UINT w = 0, h = 0;
+        GUID fmt = { 0 };
+        DWORD px = 0;
+        CHECK(kind == 1 ? "GDI+ bitmap from an icon" : "GDI+ bitmap from a cursor", s && from_stream(s, &b) == 0 && b);
+        if (b) {
+            CHECK("GDI+ icon size", width(b, &w) == 0 && w == 16 && height(b, &h) == 0 && h == 16);
+            CHECK("GDI+ icon format", raw(b, &fmt) == 0 && !memcmp(&fmt, &icon_format, sizeof fmt));
+            CHECK("GDI+ icon pixel", pixel(b, 0, 0, &px) == 0 && px == 0xFF0000FFu);
+            dispose(b);
+        }
+        if (s) s->lpVtbl->Release(s);
+    }
+    /* a 4-bit icon with no alpha: its mask makes the top-left pixel transparent */
+    memset(f, 0, 6 + 16 + 40 + 64 + 16 * 8 + 16 * 4);
+    f[2] = 1; f[4] = 1;
+    f[6] = 16; f[7] = 16; f[6 + 4] = 1; f[6 + 6] = 4;
+    *(DWORD *)(f + 6 + 8) = 40 + 64 + 16 * 8 + 16 * 4;
+    *(DWORD *)(f + 6 + 12) = 22;
+    BITMAPINFOHEADER *bh = (BITMAPINFOHEADER *)(f + 22);
+    bh->biSize = 40; bh->biWidth = 16; bh->biHeight = 32; bh->biPlanes = 1; bh->biBitCount = 4;
+    *(DWORD *)(f + 22 + 40 + 4) = 0x0000FF00;             /* colour 1: green */
+    memset(f + 22 + 40 + 64, 0x11, 16 * 8);               /* every pixel colour 1 */
+    f[22 + 40 + 64 + 16 * 8 + 15 * 4] = 0x80;             /* the top row's first pixel masked out */
+    IStream *s = stream_of(f, 6 + 16 + 40 + 64 + 16 * 8 + 16 * 4);
+    void *b = 0;
+    DWORD p0 = 1, p1 = 0;
+    CHECK("GDI+ bitmap from a 4-bit icon", s && from_stream(s, &b) == 0 && b &&
+                                           pixel(b, 0, 0, &p0) == 0 && p0 == 0 &&
+                                           pixel(b, 1, 0, &p1) == 0 && p1 == 0xFF00FF00u);
+    if (b) dispose(b);
+    if (s) s->lpVtbl->Release(s);
+}
+
 static void shortcut_tests(void)
 {
     void *sl = 0, *pf = 0;
@@ -471,6 +634,8 @@ int main(void)
     SysFreeString(desc);
 
     shortcut_tests();
+    picture_tests();
+    gdiplus_icon_tests();
     taskbar_tests();
     jumplist_tests();
     CoUninitialize();

@@ -120,6 +120,24 @@ class StoreCatalogTests(unittest.TestCase):
             catalog['apps'].append(app)
         self.run_catalog(catalog, False)
 
+    def test_search_path(self):
+        catalog = copy.deepcopy(self.catalog)
+        catalog['apps'][1]['path'] = 'Example\\bin'
+        self.run_catalog(catalog)
+        catalog['apps'][1]['path'] = 'example'
+        self.run_catalog(catalog)
+        catalog['apps'][1]['path'] = None
+        self.run_catalog(catalog)
+        for value in ['Other\\bin', 'ExampleX\\bin', 'Example\\..\\..\\Windows', 'Example\\a;C:\\evil',
+                      'Example\\%TEMP%', 'Example\\', 'Example/bin', 'C:\\Example', '\\Example', '', 7]:
+            with self.subTest(path=value):
+                bad = copy.deepcopy(catalog)
+                bad['apps'][1]['path'] = value
+                self.run_catalog(bad, False)
+        bad = copy.deepcopy(catalog)                      # (only for an unpacked program)
+        bad['apps'][0]['path'] = '7-Zip'
+        self.run_catalog(bad, False)
+
     def test_winget_id_and_version(self):
         catalog = copy.deepcopy(self.catalog)
         catalog['apps'][0].update(id='7zip.7zip', version='24.08')

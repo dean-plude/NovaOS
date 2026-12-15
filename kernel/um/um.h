@@ -372,6 +372,11 @@ bool UmDemandWait(UINT64 va);
 /* An instruction fetch at @va from a data page: in a program running with
  * DEP off, the page becomes executable.  True if the fetch can be retried. */
 bool UmDepFault(UINT64 va);
+/* A protection fault (@err from the CPU, present bit set) at @va that the
+ * page's entry no longer calls for: this CPU's TLB still held the entry
+ * from before another CPU widened it.  Drops it; true if the access can be
+ * retried.  Otherwise, for an instruction fetch, logs the entry. */
+bool UmSpuriousFault(UINT64 va, UINT64 err);
 
 /* Log the failing system calls of programs named @name ("" or NULL: off) */
 void UmSetTrace(const char *name);

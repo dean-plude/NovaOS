@@ -11,6 +11,19 @@ void kfree(void *p) { free(p); }
 void kprintf(const char *fmt, ...) { (void)fmt; }
 void UmDetach(UmProcess *p) { (void)p; }
 void UiScrollTo(UiScroll *s, int p) { s->pos = p; }
+/* (the queue's path: nothing is downloaded or installed here) */
+#include <stdarg.h>
+int ksnprintf(char *buf, size_t n, const char *fmt, ...)
+{
+    va_list ap; va_start(ap, fmt); int r = vsnprintf(buf, n, fmt, ap); va_end(ap); return r;
+}
+RamNode *RamfsRoot(void) { return NULL; }
+RamNode *RamfsFind(RamNode *d, const char *name) { (void)d; (void)name; return NULL; }
+void RamfsPath(const RamNode *node, char *buf, int cap) { (void)node; if (cap) buf[0] = 0; }
+UmProcess *UmSpawnElevated(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con, char *err, int cap)
+{ (void)exe; (void)cmdline; (void)cwd; (void)con; snprintf(err, (size_t)cap, "no programs here"); return NULL; }
+bool AppRunMsi(RamNode *msi) { (void)msi; return false; }
+void AppRunProgram(RamNode *exe, const char *cmdline) { (void)exe; (void)cmdline; }
 static RamNode windows, dir, offline, saved, temporary, channel, badges;
 static bool have_badges, have_cache, write_ok = true, rename_ok = true, available = true, have_channel;
 static NetOp operation;
@@ -94,6 +107,7 @@ static void complete_badges(Store *s, const char *catalog, UINT32 clen, const ch
     response = body; response_len = (UINT32)strlen(body); operation.state = NET_DONE;
     assert(catalog_tick(s)); assert(!s->catalog_op);
 }
+static bool nothing_installed(const StoreApp *a) { (void)a; return false; }
 int main(int argc, char **argv)
 {
     assert(argc >= 2); UINT32 len; char *body = read_file(argv[1], &len);
@@ -106,6 +120,18 @@ int main(int argc, char **argv)
         kfree(b); free(body); return 0;
     }
     StoreCatalog *c = store_catalog_parse(body, len);
+    if (argc == 3 && !strcmp(argv[2], "requires")) {     /* each program's install order, nothing installed */
+        if (!c) { free(body); return 1; }
+        int sevenzip = -1;
+        for (int i = 0; i < c->count; i++) if (!strcmp(c->apps[i].name, "7-Zip")) sevenzip = i;
+        for (int i = 0; i < c->count; i++) {
+            int need[STORE_QUEUE_MAX], n = store_requirements(c, i, nothing_installed, sevenzip, need, STORE_QUEUE_MAX);
+            printf("%s:", c->apps[i].name);
+            for (int k = 0; k < n; k++) printf("%s%s", k ? "," : " ", c->apps[need[k]].name);
+            printf("\n");
+        }
+        kfree(c); free(body); return 0;
+    }
     if (argc == 2) {
         if (!c) { free(body); return 1; }
         printf("%d\n", c->count);
@@ -164,6 +190,19 @@ int main(int argc, char **argv)
     kfree(g_store_badges); g_store_badges = NULL;
     assert(catalog_load(&s)); assert(g_store_badges && g_store_badges->count == 1);
     kfree(g_store_badges); g_store_badges = NULL; free(badges.data);
+    /* Get on a program that requires others: they are queued first (7-Zip
+     * ahead, as nothing here has it), the first one's download starts, and
+     * Cancel ends the queue; a refresh waits for a queue */
+    int tyrian = 0;
+    while (tyrian < N_APPS && strcmp(g_catalog[tyrian].name, "OpenTyrian")) tyrian++;
+    assert(tyrian < N_APPS && g_catalog[tyrian].nreq == 2);
+    assert(queue_start(&s, tyrian, false));
+    assert(s.qn == 4 && q_app(&s) == tyrian && s.dl == s.q[0] && !strcmp(g_catalog[s.q[0]].name, "7-Zip"));
+    assert(!strcmp(g_catalog[s.q[1]].name, "Mesa 3D") && !strcmp(g_catalog[s.q[2]].name, "DXVK"));
+    assert(!strncmp(s.msg[tyrian], "Getting 7-Zip first (1 of 3)...", 31));
+    assert(row_button(&s, tyrian) == BTN_CANCEL);
+    catalog_refresh(&s); assert(!s.catalog_op);
+    press(&s, tyrian); assert(!s.qn && s.dl < 0 && !s.msg[tyrian][0]);
     Store *closing = kzalloc(sizeof(*closing)); closing->dl = closing->unpack_i = -1;
     catalog_refresh(closing); assert(closing->catalog_op);
     WND window = {0}; window.user = closing; g_store = &window;

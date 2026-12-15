@@ -234,7 +234,9 @@ jobs:
       run: |-
         python3 tools/ci/store_badges.py corpus-reports "$RUNNER_TEMP/store-badges.json"
         # the schema 2 catalog beside the badges (tools/ci/build_catalog.py); last night's keeps the dates programs last passed
-        git fetch -q --depth=1 origin store-badges && git show FETCH_HEAD:catalog-2.json > "$RUNNER_TEMP/previous-catalog-2.json" || true
+        if git fetch -q --depth=1 origin store-badges; then
+          git show FETCH_HEAD:catalog-2.json > "$RUNNER_TEMP/previous-catalog-2.json" || echo "no catalog-2.json yet"
+        fi
         list="$RUNNER_TEMP/store-tree"
         : > "$list"
         if python3 tools/ci/build_catalog.py --schema 2 --badges "$RUNNER_TEMP/store-badges.json" \

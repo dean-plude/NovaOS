@@ -3,7 +3,7 @@
  *
  *   winget search [query] [--id ID] [--name NAME] [-s SOURCE] [-e] [-n COUNT]
  *   winget show <query> [--id ID] [-s SOURCE] [-v VERSION]
- *   winget install <query> [--id ID] [-s SOURCE] [-v VERSION] [-e] [-i|-h]
+ *   winget install <query> [--id ID] [-s SOURCE] [-v VERSION] [-e] [-i|-h] [--skip-dependencies]
  *   winget install -m <manifest file or folder>
  *   winget list [query] [--upgrade-available]
  *   winget upgrade [query] [--all] [--include-unknown] [-i|-h]
@@ -20,7 +20,8 @@
  *   novaos   the App Store's catalog (C:\Windows\AppStore\catalog.json, read
  *            with the App Store's own parser, kernel/apps/store_catalog.h),
  *            installed the App Store's way: downloads in C:\Downloads,
- *            archives unpacked by 7-Zip into C:\Programs\<dest>
+ *            archives unpacked by 7-Zip into C:\Programs\<dest>; what a
+ *            program "requires" (Mesa 3D, DXVK, .NET...) installed first
  *   winget   the community repository, github.com/microsoft/winget-pkgs
  *            (YAML manifests, MIT): a package by its exact identifier, its
  *            versions listed by api.github.com, its manifests from
@@ -1327,6 +1328,57 @@ static long unzip(const char *file, const char *dest, const char *files)
     return run(SEVEN_ZIP, cmd, NULL);
 }
 
+/* An unpacked program's "path" folder in the system Path (store.c's
+ * add_to_path), or out of it again when the program is uninstalled */
+#define ENV_KEY L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"
+static void system_path(const StoreApp *a, bool add)
+{
+    if (!a->path || a->kind != KIND_ARCHIVE) return;
+    WCHAR old[1024], out[1024], dir[MAX_PATH];
+    char d[MAX_PATH];
+    snprintf(d, sizeof(d), "C:\\Programs\\%s", a->path);
+    int dn = MultiByteToWideChar(CP_UTF8, 0, d, -1, dir, MAX_PATH) - 1;
+    if (dn <= 0) return;
+    HKEY k;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, ENV_KEY, 0, KEY_READ | KEY_SET_VALUE, &k) != ERROR_SUCCESS) return;
+    DWORD type = REG_EXPAND_SZ, len = sizeof(old) - sizeof(WCHAR);
+    LSTATUS st = RegQueryValueExW(k, L"Path", NULL, &type, (BYTE *)old, &len);
+    if (st == ERROR_FILE_NOT_FOUND) { len = 0; type = REG_EXPAND_SZ; }
+    else if (st != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ)) { RegCloseKey(k); return; }
+    int n = (int)(len / sizeof(WCHAR)), o = 0;
+    while (n > 0 && !old[n - 1]) n--;
+    bool found = false;
+    for (int i = 0; i <= n;) {                              /* each entry: kept, or the one to remove */
+        int j = i;
+        while (j < n && old[j] != L';') j++;
+        int e = j;
+        if (e > i && old[e - 1] == L'\\') e--;
+        bool same = e - i == dn && !_wcsnicmp(old + i, dir, (size_t)dn);
+        found |= same;
+        if (j > i && !(same && !add)) {
+            if (o) out[o++] = L';';
+            memcpy(out + o, old + i, (size_t)(j - i) * sizeof(WCHAR));
+            o += j - i;
+        }
+        i = j + 1;
+    }
+    bool change = add ? !found : found;
+    if (add && change) {
+        if (o + 1 + dn > 1000) change = false;              /* (what a new process's environment takes of it) */
+        else {
+            if (o) out[o++] = L';';
+            memcpy(out + o, dir, (size_t)dn * sizeof(WCHAR));
+            o += dn;
+        }
+    }
+    if (change) {
+        out[o++] = 0;
+        RegSetValueExW(k, L"Path", 0, type, (const BYTE *)out, (DWORD)o * sizeof(WCHAR));
+        printf("%s %s %s the system Path\n", add ? "Added" : "Removed", d, add ? "to" : "from");
+    }
+    RegCloseKey(k);
+}
+
 /* An archive of system files unpacked: into System32 and SysWOW64 (store.c's move_system_files) */
 static void move_system_files(const StoreApp *a)
 {
@@ -1365,7 +1417,7 @@ static void move_system_files(const StoreApp *a)
 /* -----------------------------------------------------------------------
  * Installing
  * ----------------------------------------------------------------------- */
-static bool g_interactive, g_silent;
+static bool g_interactive, g_silent, g_skip_deps;
 
 static int download(const Installer *in, const char *path, bool check)
 {
@@ -1439,6 +1491,7 @@ static int install_store(Package *p, Record *r)
             printf("Installation failed: 7-Zip stopped with code %ld\n", code);
             return (int)E_INSTALL_FAILED;
         }
+        system_path(a, true);
     } else if (a->kind == KIND_SETUP) {
         if (ends_with(file, ".msi")) {
             char cmd[1200];
@@ -1646,6 +1699,7 @@ static bool parse(int argc, char **argv, int from, Args *a)
         else if (ieq(s, "-u") || ieq(s, "--unknown") || ieq(s, "--include-unknown")) { a->include_unknown = true; continue; }
         else if (ieq(s, "--upgrade-available")) { a->upgrade_available = true; continue; }
         else if (ieq(s, "--force")) { a->force = true; continue; }
+        else if (ieq(s, "--skip-dependencies")) { g_skip_deps = true; continue; }
         else if (s[0] == '-' && s[1] == '-') continue;   /* --accept-package-agreements, --disable-interactivity... */
         else if (a->npos < 4) { a->pos[a->npos++] = s; continue; }
         else return false;
@@ -1714,6 +1768,39 @@ static int cmd_show(Args *a)
         printf("  Installer Url: %s\n", in->url);
         if (in->sha[0]) printf("  Installer SHA256: %s\n", in->sha);
     } else printf("Installer: none for this PC%s%s\n", g_skip_reason ? ": " : "", g_skip_reason ? g_skip_reason : "");
+    return 0;
+}
+
+static bool dep_installed(const StoreApp *a) { return store_installed(a, NULL); }
+
+/* An App Store program's "requires" (and 7-Zip, for an archive, when it is
+ * missing): the missing ones are installed first, each after what it needs,
+ * as winget installs a manifest's package dependencies */
+static int install_dependencies(const Package *p)
+{
+    int sevenzip = -1, need[STORE_QUEUE_MAX];
+    if (!exists(SEVEN_ZIP))
+        for (int i = 0; i < g_cat->count; i++)
+            if (!_stricmp(g_cat->apps[i].name, "7-Zip")) sevenzip = i;
+    int n = store_requirements(g_cat, p->store, dep_installed, sevenzip, need, STORE_QUEUE_MAX);
+    if (!n) return 0;
+    printf("This package requires the following dependencies:\n  - Packages\n");
+    for (int k = 0; k < n; k++) {
+        char id[300];
+        store_id(&g_cat->apps[need[k]], id, sizeof(id));
+        printf("      %s [%s]\n", g_cat->apps[need[k]].name, id);
+    }
+    printf("Installing dependencies:\n");
+    for (int k = 0; k < n; k++) {
+        Package dep;
+        from_store(&dep, need[k]);
+        int e = install_package(&dep, NULL);
+        if (e) {
+            printf("Failed to install package dependencies: %s did not install\n", dep.name);
+            return e;
+        }
+    }
+    printf("Successfully installed dependencies\n");
     return 0;
 }
 
@@ -1812,6 +1899,10 @@ static int cmd_install(Args *a)
     if (p.store >= 0 && store_installed(&g_cat->apps[p.store], NULL)) {
         printf("Found an existing package already installed: %s [%s]\nNo available upgrade found.\n", p.name, p.id);
         return 0;
+    }
+    if (p.store >= 0 && !g_skip_deps) {
+        int e = install_dependencies(&p);
+        if (e) return e;
     }
     return install_package(&p, a->f.version);
 }
@@ -2075,6 +2166,7 @@ static int cmd_uninstall(Args *a)
         if (ap->kind == KIND_ARCHIVE && !ap->system) {
             snprintf(path, sizeof(path), "C:\\Programs\\%s", ap->dest);
             if (!delete_tree(path)) { printf("Could not delete %s\n", path); return (int)E_UNINSTALL_FAILED; }
+            system_path(ap, false);
         } else if (ap->kind == KIND_PORTABLE) {
             snprintf(path, sizeof(path), "C:\\Downloads\\%s", ap->file);
             DeleteFileA(path);

@@ -106,14 +106,17 @@ class App:
     play), so its interaction alone decides and its screenshot is only
     kept in --out.  @close_wait: seconds a windowed program may take to end
     after its Alt+F4 (Godot needs minutes without KVM).  @closes: how many
-    Alt+F4s close it (WinSCP: its Login dialog, then its main window).
+    Alt+F4s close it (WinSCP: its Login dialog, then its main window), or
+    the keys that do, in turn (Git Extensions: a Yes/No box that Alt+F4
+    leaves open takes "n"); @close_gap: seconds between them, for a next
+    window that takes a while to come up.
     @printer: the program prints its document after its interaction
     (print_check); the fake IPP printer runs on the host and NovaOS gets
     the network."""
     def __init__(self, name, version, url, dir, tests, unpack='zip', strip=0, extra=(),
                  gui=False, net=False, interact=None, https=False, store=None, processes=False,
                  mic=False, sound=None, runtimes=(), pad=None, mutable=False, online=False, reference=True,
-                 close_wait=120, closes=1, printer=False):
+                 close_wait=120, closes=1, close_gap=5, printer=False):
         self.name, self.version, self.url, self.dir, self.tests = name, version, url, dir, tests
         self.unpack, self.strip, self.extra = unpack, strip, list(extra)
         self.gui, self.net, self.interact = gui, net, interact
@@ -123,6 +126,7 @@ class App:
         self.pad, self.mutable, self.online, self.reference = pad, mutable, online, reference
         self.close_wait = close_wait
         self.closes = closes
+        self.close_gap = close_gap
         self.printer = printer
 
 
@@ -255,6 +259,18 @@ def failure_lines(out):
             order.append(l)
         count[l] = count.get(l, 0) + 1
     return [l + (f'  (x{count[l]})' if count[l] > 1 and l.strip() else '') for l in order]
+
+
+PROCESS_LINE = re.compile(r'\[UM\] (?:Started |  command line: |[^\n]*? \(PID \d+\) (?:exited|crashed|terminated))')
+
+
+def process_lines(out, width=1500):
+    """@out's lines on the programs it started and how they ended (with
+    each one's command line, cut at @width characters), for a failure's
+    report: a stuck window's thread dump fills the report's tail, and the
+    program that opened it (a .NET program's error report, started with
+    what went wrong on its command line) would be left out"""
+    return [l[:width] for l in out.splitlines() if PROCESS_LINE.search(l)]
 
 
 def stage_7zip(work, sevenzip):
@@ -755,6 +771,8 @@ def main():
                     out, _ = nova.run(t.cmd, 30)
                     w, out = store_verdict(nova, t, out)
                 elif app.gui and t.cmd.startswith('start '):
+                    if app.store:                # the App Store's window, opened behind the Terminal by
+                        log += nova.run('store close', 15)[0]    # "store install", stays out of the screenshot
                     out, w = gui(nova, t, a, app, echo, close=app is not staged[-1] or len(app.tests) > 1)
                 elif app.name == 'NovaOS':
                     out, w = screen(nova, t, a, ntfs)
@@ -781,6 +799,9 @@ def main():
                 steps.append((t.name, w))
                 print(f'  {"ok  " if not w else "FAIL"}  {t.name:14s} {time.time() - ts:6.1f} s  {w or ""}', flush=True)
                 if w:
+                    started = process_lines(out)
+                    if started:
+                        print('    programs:\n      ' + '\n      '.join(started)[-8000:])
                     print('    ' + '\n    '.join(failure_lines(out))[-6000:])
                     why = why or f'{t.name}: {w}'
                     break
@@ -899,11 +920,19 @@ def gui(nova, t, a, app, echo, close):
         visual = None
     w = w or visual  # retain the semantic failure while always keeping a capture
     if close:
-        for k in range(getattr(app, 'closes', 1)):
+        closes = getattr(app, 'closes', 1)
+        shots = []                                  # (the screen before each key, for the log if it hangs)
+        for k, key in enumerate(['alt-f4'] * closes if isinstance(closes, int) else closes):
             if k:
-                time.sleep(5)                       # (the next window takes the focus)
-            nova.keys('alt-f4')
-        out, why = settle(nova, out, getattr(app, 'close_wait', 120))
+                time.sleep(getattr(app, 'close_gap', 5))   # (the next window takes the focus)
+                shots.append(os.path.join(a.out, f'{app.name.lower()}-before-{k + 1}.png'))
+                nova.shot(shots[-1])
+            nova.keys(key)
+        stuck = os.path.join(a.out, f'{app.name.lower()}-stuck.png')
+        out, why = settle(nova, out, getattr(app, 'close_wait', 120), stuck)
+        if why and os.path.exists(stuck):           # (which window the keys did not close, and the ones before)
+            for shot in shots + [stuck]:
+                print_shot(shot, os.path.basename(shot))
         w = w or why
     return out, w
 
@@ -984,7 +1013,7 @@ def print_check(nova, a, name, wait=240):
     return None
 
 
-def settle(nova, out, wait=120):
+def settle(nova, out, wait=120, stuck=None):
     """Wait (up to @wait seconds) for every process started in @out to end,
     stop any still running (taskkill) and check the Terminal has the
     keyboard again.  Keys typed while a closing program still has the
@@ -998,6 +1027,8 @@ def settle(nova, out, wait=120):
     has the keyboard again and later screenshots show the usual desktop.
     A program that keeps opening windows (VLC's error box, again on every
     pass of --loop) can still take the new Terminal's keys: three tries.
+    @stuck: where to keep a screenshot of the screen when a program is
+    still running at the end of the wait (before it is stopped).
     Returns (the log, why the Terminal was not usable or None)."""
     started = set(re.findall(r'\[UM\] Started [^\n]*? \(PID (\d+)\)', out))
     end = time.time() + wait
@@ -1009,6 +1040,11 @@ def settle(nova, out, wait=120):
         out += nova.sr.read_new()
     why, second = None, False
     if started - ended:
+        if stuck:
+            try:
+                nova.shot(stuck)
+            except RuntimeError:
+                pass
         o, ok = nova.run('echo ready', 15)
         out += o
         if not ok:

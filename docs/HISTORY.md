@@ -19535,6 +19535,42 @@ waits behind its busy priority-10 threads failed now and then: that
 thread answered within 42 to 92 ms instead of waiting for the balance
 set.
 
+## Git Extensions and .NET Desktop Runtime 10
+
+The App Store lists .NET Desktop Runtime 10, Microsoft's portable zip of
+the Windows Forms and WPF libraries for .NET 10, beside .NET Runtime 10.
+.NET Desktop Runtime 8 now counts as installed only when its own version
+folder is there, so installing the .NET 10 one doesn't make the .NET 8
+one look installed.
+
+The Store also lists Git Extensions, a graphical front end for git
+written in Windows Forms on .NET 10. The nightly corpus installs it from
+the Store with both .NET 10 runtimes first, starts it and compares its
+first window with a reference screenshot.
+
+Its first window is a language chooser whose flags were black boxes.
+gdi32's BitBlt and StretchBlt copied the source whatever raster
+operation they were given; Windows Forms builds an image list's colour
+bitmap by blackening it wherever the transparency mask is white (the
+DSna operation), and with a plain copy every flag came out black. Blits
+now combine source, destination and brush by the raster operation's
+truth table, so SRCAND, SRCPAINT, SRCINVERT and the rest work too.
+PatBlt, and a BitBlt whose operation doesn't use its source, now go by
+the same table: DSTINVERT inverts what is there and PATINVERT combines
+it with the brush, where both used to paint the brush over it.
+
+With the App Store's window closed before the screenshot, Git Extensions'
+language chooser is now the corpus's reference for it. Git Extensions is
+rated Bronze (it starts; its git work is not checked yet) and .NET
+Desktop Runtime 10 Gold (it runs Windows Forms once .NET Runtime 10 is
+installed).
+
+With the screenshot matching, its first run showed that closing the language chooser does not end Git Extensions: a next window of its kept the keyboard from the Terminal. A second Alt+F4 two and a half minutes later (a new `close_gap` option of the corpus, beside `closes`) did not end it either. What ended it both times was the Ctrl+C the corpus sends once the Terminal stops answering (exit code -1, from the thread Windows starts for a console Ctrl+C handler), so the earlier guess that the next window was its settings is unconfirmed.
+
+The corpus cannot download its screenshots from here, so Ctrl+Alt+F12, which the corpus presses when a command does not finish, now also lists every window on the serial log, topmost first: its title, whether it has the keyboard, whether a modal dialog disables it, which window owns it and its program. The next run says what that window is.
+
+It did. After the language chooser, Git Extensions asks whether it may send usage data, a Yes/No box that Alt+F4 leaves open (on Windows as here), and with no git installed it then shows its "Git executable not found" task dialog. The Terminal stopped answering because the corpus typed `echo ready` into that dialog: its Enter pressed the focused "Find git executable" link, which opened the "Open" file dialog the window list showed. The corpus now closes it with Alt+F4 for the language chooser, "n" for the usage question and Alt+F4 for the task dialog, which Cancel ends with Git Extensions' own exit code -1 (`closes` takes a list of keys as well as a count). That task dialog had no caption: WinForms leaves it NULL, and comctl32 now uses the program's file name then, as Windows does.
+
 ## HandBrake joins the app corpus
 
 HandBrake, a WPF program on .NET 8, was only ever checked by hand, and
@@ -19613,6 +19649,135 @@ order mark (a .reg file, Edge Update's log, PowerShell output) as text,
 as Windows' findstr does, instead of matching nothing in it, and it
 searches a file named with its folder (`findstr x C:\Temp\a.txt`), which
 it used to look for under an empty name and miss.
+
+## Get installs what a program needs
+
+App Store notes told people to install Mesa 3D, DXVK, VKD3D-Proton
+or a .NET runtime first, by hand, from a Runtimes page.  The catalog now
+says it instead, and the App Store and winget act on it:
+
+- A catalog entry may list `requires`: up to four other entries by name
+  (`["Mesa 3D", "DXVK"]`).  The parser (`kernel/apps/store_catalog.h`,
+  shared with `winget.exe`) checks that each one exists, has an installed
+  file to look for, and that nothing needs itself however far down; older
+  releases skip the key.  OpenTyrian, Blobby Volley 2 and OBS Studio
+  require Mesa 3D and DXVK, Godot and the seven Direct3D 12 "Craft" apps
+  add VKD3D-Proton, HandBrake and PowerShell 7 the .NET 8 runtimes; DXVK
+  requires Mesa 3D, VKD3D-Proton both, the .NET 8 desktop runtime .NET 8.
+- **Get** or **Install** on such a program first queues what is missing,
+  each after what it needs (and 7-Zip ahead when an archive is among them
+  and 7-Zip is not there).  The queue downloads and installs them one by
+  one, then does the program's own step.  The program's line says
+  "Getting DXVK first (2 of 3)..."; the download bar shows the program,
+  which of its needs is on its way and how many more are queued; Cancel
+  stops the queue.  If one step fails, the program's line says which
+  ("Could not get Mesa 3D, which it needs") and the queue stops.  An app
+  page lists them as "Get also installs".
+- `winget install` does the same from the **novaos** source, printing the
+  dependencies as Windows' winget does; `--skip-dependencies` leaves them
+  out.
+- **Runtimes** left the sidebar: search still finds every runtime, and
+  OpenJDK 21 and Node.js moved to Developer tools.
+
+The catalog's host tests (`tests/tools/test_store_catalog.py`) cover the
+new field, the install order and a queue started, refused a refresh and
+cancelled.
+
+## The app corpus closes the App Store before a program's screenshot
+
+`store install NAME` opens the App Store's window behind the Terminal,
+and the corpus left it open until the program's tests were over.  The old
+window (820x540) happened to fit behind ShareX's; the redesigned one
+(980x640) shows under it, so ShareX's screenshot differed from its
+reference by 10% from the redesign on.  `tools/appcorpus.py` now runs
+`store close` before it starts a windowed program the Store installed,
+so no reference depends on the Store's size or on what its Home page
+shows that day.
+
+## OLE's picture object, and icon handles that fit in 32 bits
+
+Git Extensions stopped on its first window with a bug report: its text
+editor loads a cursor from a `.cur` resource, and .NET's WinForms builds
+every `Cursor` read from a stream with OLE Automation's picture object,
+which NovaOS did not have (`Unable to find an entry point named
+'OleCreatePictureIndirect' in DLL 'OLEAUT32.dll'`).
+
+- oleaut32 now has `OleCreatePictureIndirect`, `OleLoadPicture` and
+  `OleLoadPictureEx`: an `IPicture` with `IPersistStream` that holds an
+  icon (`.ico`), a cursor (`.cur`, with its hot spot) or a bitmap
+  (`.bmp`), made from a handle or loaded from a stream.  It reports its
+  size in HIMETRIC, draws itself (`Render`) and saves what it loaded.
+  Other image formats are refused as not a picture.
+- An `IPicture` hands its handle out as a 32-bit `OLE_HANDLE`, and
+  WinForms widens it back to a pointer.  On Windows a USER handle always
+  fits in 32 bits, but NovaOS's HICON is the icon's address, and with
+  ASLR a 64-bit program's heap can be far above 4 GiB.  user32 now keeps
+  icons and cursors in pages below 4 GiB in a 64-bit process.
+- With the cursor loading, Git Extensions stopped at the next resource,
+  an image .NET reads with `Bitmap(Stream)` that GDI+ did not know
+  (`Image format is unknown`).  gdiplus now reads icons and cursors as
+  bitmaps, as Windows' GDI+ does: the largest, deepest image of the
+  file, a PNG or a bitmap with 1 to 32 bits a pixel and its mask.
+- The kernel log now shows a long command line whole, in pieces of 512
+  characters: a .NET program's error report is started with what went
+  wrong on its command line, and a log line held only the first 1,000
+  characters of it.
+- Git Extensions now opens its language chooser and goes on to its
+  next windows, but one of them stays open after the test's keys.  When
+  a windowed program is still running after the test closes it, the app
+  corpus now prints the screen before each key and at the end into the
+  log, so the window that stayed shows there.
+
+`comtest` (core self-tests, 64- and 32-bit) loads an icon, a cursor and a
+bitmap through the picture object, widens the handle back from 32 bits
+and checks the cursor's hot spot.  It also loads both into GDI+ and
+checks their size, format and pixels, and a 4-bit icon's mask.
+
+## Programs the App Store puts on the Path
+
+Git Extensions passed its test once and then stopped on the next night's
+run with an error box that no key closes: "An error occurred trying to
+start process 'git' with working directory 'C:\'.  The system cannot find
+the file specified."  It finds the App Store's Git in
+`C:\Programs\Git\cmd` by itself (it ran git from there first), but its
+Settings dialog then ran plain `git`, and NovaOS had no git on the
+`Path`.  On Windows, Git for Windows' installer adds `Git\cmd` to the
+system `Path`, so the same call finds it there.
+
+- An App Store catalog entry can now name a `path`: a folder of the
+  unpacked program (`Git\cmd`) that the App Store adds to the system
+  `Path` in the registry once it has installed it, as the program's own
+  installer would.  Programs started from then on find it by name;
+  windows already open keep the `Path` they started with, as on Windows.
+  It is not added twice, and a `Path` already near the length a new
+  program's environment takes is left as it is.
+- `winget install` does the same for those programs, and
+  `winget uninstall` takes the folder out of the `Path` again.
+- The App Store's Git now has `"path": "Git\\cmd"`.
+
+The catalog test checks that `path` stays inside the program's own folder
+(no `..`, `;`, `%`, wildcards or a second folder) and is refused for an
+installer or system files.  The Git Extensions corpus test runs
+`git --version` by name after installing Git.
+
+### A blocked read wakes when the data comes
+
+With git on the `Path`, Git Extensions got one box further: "Error getting
+config values", once for every time it asked git for the user's own
+settings.  A new user has none, and git says so ("fatal: unable to read
+config file '...': No such file or directory", exit code 128); Git
+Extensions takes exactly those words as "none yet".  NovaOS gave git the
+same words (the corpus test now checks them), but Git Extensions never
+read them: it copies a child's error output in the background and reads
+the copy when the child ends.  On Windows a thread blocked in `ReadFile`
+on a pipe wakes as soon as the writer's bytes are in, so the copy is done
+long before the child has ended.  On NovaOS a synchronous pipe read
+looked again only every 10 ms, and git and its `cmd\git.exe` wrapper had
+both ended before then.
+
+- A synchronous pipe read that finds nothing now waits on an event that
+  every change to the pipe sets (a write, a read, a close), so it wakes
+  at once, as on Windows.  The 10 ms look is kept as a fallback.
 
 <!-- END generated:history -->
 

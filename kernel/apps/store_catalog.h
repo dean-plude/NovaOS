@@ -36,7 +36,19 @@ typedef struct {
                                 * manifests (*_icd.*.json) among them are registered */
     const char *id;            /* winget's package identifier (winget.exe), or NULL */
     const char *version;       /* the version the download installs, or NULL */
+    const char *path;          /* KIND_ARCHIVE: a folder of the program's, under C:\Programs
+                                * and inside dest ("Git\\cmd"), added to the system Path
+                                * as its own installer would, so that other programs find
+                                * it by name (git for Git Extensions), or NULL */
+    /* "requires": other catalog entries (by name) the program needs, which
+     * Get (and winget) install first; each must name its installed file
+     * (exe), so that it is known to be there */
+    int         nreq;
+    const char *req_name[4];
+    int         req[4];        /* their catalog indices */
 } StoreApp;
+#define STORE_MAX_REQUIRES 4
+#define STORE_QUEUE_MAX 16     /* a program and what it needs, all the way down */
 
 #define STORE_MAX_APPS 256
 #define STORE_JSON_MAX (512u * 1024u)
@@ -249,6 +261,20 @@ static bool sc_system(const char *s, const char *dest)
     }
     return true;
 }
+/* "path": one folder inside the unpacked program (never the system
+ * files), spelled with backslashes, that cannot add a second Path entry
+ * (';') or a variable ('%') */
+static bool sc_search_path(const StoreApp *a)
+{
+    const char *p = a->path;
+    if (!p) return true;
+    if (a->kind != KIND_ARCHIVE || a->system || !a->dest || !sc_path(p, false, false)) return false;
+    for (const char *c = p; *c; c++) if (strchr("/;%*?<>|", *c)) return false;
+    size_t n = strlen(a->dest);
+    for (size_t i = 0; i < n; i++) if ((p[i] | 0x20) != (a->dest[i] | 0x20)) return false;
+    if (p[n] != '\\' && p[n]) return false;
+    return p[strlen(p) - 1] != '\\';
+}
 /* A winget package identifier: two to eight dot-separated parts of up to
  * 32 characters, none of them blank, a path or wildcard character */
 static bool sc_id(const char *s)
@@ -270,14 +296,27 @@ static bool sc_app(StoreJson *j, StoreApp *a)
 {
     static const char *keys[] = { "name", "publisher", "summary", "category", "url", "file", "dest", "exe",
                                  "kind", "size_mb", "note", "label", "color", "system", "id", "version",
-                                 "store_category" };
-    const char *values[17] = {0}; unsigned seen = 0;
+                                 "store_category", "path", "requires" };
+    const char *values[18] = {0}; unsigned seen = 0;
+    a->nreq = 0;
     if (!sj_take(j, '{')) return false;
     do {
         char *key = sj_string(j); if (!key || !sj_take(j, ':')) return false;
-        int k = 0; while (k < 17 && strcmp(key, keys[k])) k++;
-        if (k == 17) { if (!sj_skip(j, 0)) return false; }
-        else {
+        int k = 0; while (k < 19 && strcmp(key, keys[k])) k++;
+        if (k == 19) {
+            if (!sj_skip(j, 0)) return false;
+        } else if (k == 18) {                          /* "requires": [ "name", ... ] */
+            if ((seen & (1u << k)) || !sj_take(j, '[')) return false;
+            seen |= 1u << k;
+            if (!sj_take(j, ']')) do {
+                char *r = a->nreq < STORE_MAX_REQUIRES ? sj_string(j) : NULL;
+                if (!sc_text(r, 80)) return false;
+                for (int q = 0; q < a->nreq; q++) if (sc_equal(a->req_name[q], r)) return false;
+                a->req_name[a->nreq++] = r;
+                if (sj_take(j, ']')) break;
+                if (!sj_take(j, ',')) return false;
+            } while (true);
+        } else {
             if (seen & (1u << k)) return false;
             seen |= 1u << k;
             if (k == 9) { if (!sj_uint(j, &a->size_mb) || a->size_mb > 4096) return false; }
@@ -291,7 +330,7 @@ static bool sc_app(StoreJson *j, StoreApp *a)
     if ((seen & required) != required) return false;
     a->name=values[0]; a->publisher=values[1]; a->summary=values[2]; a->url=values[4];
     a->file=values[5]; a->dest=values[6]; a->exe=values[7]; a->note=values[10]; a->label=values[11]; a->system=values[13];
-    a->id=values[14]; a->version=values[15];
+    a->id=values[14]; a->version=values[15]; a->path=values[17];
     static const char *categories[] = { "", "utilities", "internet", "media", "graphics", "office", "developer", "runtimes",
                                         "games" };
     a->category = 1;
@@ -315,12 +354,40 @@ static bool sc_app(StoreJson *j, StoreApp *a)
         (a->dest && (!sc_path(a->dest, true, false) || strchr(a->dest, '*') || strchr(a->dest, '?'))) ||
         (a->exe && !sc_path(a->exe, false, true)) ||
         (a->id && !sc_id(a->id)) || (a->version && !sc_text(a->version, 64)) ||
-        (a->kind == KIND_ARCHIVE && !a->dest) || (a->system && a->kind != KIND_ARCHIVE) || !sc_system(a->system, a->dest)) return false;
+        (a->kind == KIND_ARCHIVE && !a->dest) || (a->system && a->kind != KIND_ARCHIVE) || !sc_system(a->system, a->dest) ||
+        !sc_search_path(a)) return false;
     const char *color = values[12];
     if (strlen(color) != 7 || color[0] != '#') return false;
     unsigned rgb = 0;
     for (int i = 1; i < 7; i++) { int h = sj_hex(color[i]); if (h < 0) return false; rgb = (rgb << 4) | (unsigned)h; }
     a->color = GDI_C((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
+    return true;
+}
+/* Each "requires" names another entry that has an installed file (exe),
+ * and no program needs itself, however far down */
+static bool sc_cycle(const StoreCatalog *c, int i, int *state)
+{
+    if (state[i] == 1) return true;
+    if (state[i] == 2) return false;
+    state[i] = 1;
+    for (int q = 0; q < c->apps[i].nreq; q++) if (sc_cycle(c, c->apps[i].req[q], state)) return true;
+    state[i] = 2;
+    return false;
+}
+static bool sc_requires(StoreCatalog *c)
+{
+    for (int i = 0; i < c->count; i++) {
+        StoreApp *a = &c->apps[i];
+        for (int q = 0; q < a->nreq; q++) {
+            int r = 0;
+            while (r < c->count && !sc_equal(c->apps[r].name, a->req_name[q])) r++;
+            if (r == c->count || r == i || !c->apps[r].exe) return false;
+            a->req[q] = r;
+        }
+    }
+    static int state[STORE_MAX_APPS];
+    memset(state, 0, sizeof(state));
+    for (int i = 0; i < c->count; i++) if (sc_cycle(c, i, state)) return false;
     return true;
 }
 static StoreCatalog *store_catalog_parse(const char *data, UINT32 len)
@@ -354,10 +421,39 @@ static StoreCatalog *store_catalog_parse(const char *data, UINT32 len)
         if (!sj_take(&j, ',')) goto bad;
     } while (true);
     sj_space(&j);
-    if (seen != 3 || j.p != j.end) goto bad;
+    if (seen != 3 || j.p != j.end || !sc_requires(c)) goto bad;
     return c;
 bad:
     kfree(c); return NULL;
+}
+
+/* The programs to install before catalog entry @i, each after what it needs
+ * in turn, leaving out those @installed finds; with @sevenzip >= 0 (7-Zip's
+ * entry, when it is missing) 7-Zip comes first if any of them, or @i, is an
+ * archive.  Returns how many went into @out */
+static int sc_visit(const StoreCatalog *c, int i, bool (*installed)(const StoreApp *), int *out, int n, int cap, int depth)
+{
+    for (int q = 0; q < c->apps[i].nreq && depth < STORE_QUEUE_MAX; q++) {
+        int r = c->apps[i].req[q], seen = 0;
+        for (int k = 0; k < n; k++) if (out[k] == r) seen = 1;
+        if (seen || installed(&c->apps[r])) continue;
+        n = sc_visit(c, r, installed, out, n, cap, depth + 1);
+        if (n < cap) out[n++] = r;
+    }
+    return n;
+}
+static int store_requirements(const StoreCatalog *c, int i, bool (*installed)(const StoreApp *), int sevenzip,
+                              int *out, int cap)
+{
+    int n = sc_visit(c, i, installed, out, 0, cap, 0);
+    bool archive = c->apps[i].kind == KIND_ARCHIVE;
+    for (int k = 0; k < n; k++) if (out[k] == sevenzip) sevenzip = -1;
+    for (int k = 0; k < n; k++) if (c->apps[out[k]].kind == KIND_ARCHIVE) archive = true;
+    if (sevenzip >= 0 && sevenzip != i && archive && n < cap) {
+        for (int k = n; k > 0; k--) out[k] = out[k - 1];
+        out[0] = sevenzip; n++;
+    }
+    return n;
 }
 
 /* -----------------------------------------------------------------------

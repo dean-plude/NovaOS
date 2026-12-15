@@ -399,6 +399,28 @@ WND *WmActiveWindow(void)
     return NULL;
 }
 
+/* Every window on the serial log, topmost first (Ctrl+Alt+F12, with the
+ * programs' threads): which one has the keyboard, which a modal dialog
+ * disables, who owns which.  A test that cannot see the screen (a
+ * program's next window that Alt+F4 does not close) can read it there */
+void WmDump(void)
+{
+    bool done[WM_MAX_WINDOWS] = { false };
+    kprintf("[WM] Windows, topmost first:\n");
+    for (;;) {
+        int top = -1;
+        for (int i = 0; i < WM_MAX_WINDOWS; i++)
+            if (g_used[i] && !done[i] && (top < 0 || g_windows[i].z > g_windows[top].z)) top = i;
+        if (top < 0) break;
+        done[top] = true;
+        const WND *w = &g_windows[top];
+        kprintf("[WM]   #%d \"%s\" z %d%s%s%s%s%s%s owner #%d %s\n", w->id, w->title, w->z,
+                w->active ? " active" : "", w->visible ? "" : " hidden", w->minimized ? " minimized" : "",
+                w->disabled ? " disabled" : "", w->popup ? " popup" : "",
+                w->on_close_request ? " asks-to-close" : "", w->owner, w->program);
+    }
+}
+
 void WmRequestClose(WND *w)
 {
     if (!w) return;

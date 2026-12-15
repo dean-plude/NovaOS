@@ -3225,6 +3225,24 @@ UmProcess *um_spawn_image(RamNode *exe, RamNode *cwd, UmConsole *con, bool yield
     return p;
 }
 
+/* A program's command line in the log, in pieces a log line holds (kprintf
+   keeps 1023 characters of a line): a .NET program's error report gets what
+   went wrong on its command line, and the failure's report shows it whole
+   (up to 8 pieces) */
+static void log_cmdline(const char *cmdline)
+{
+    char piece[513];
+    size_t n = cmdline ? strlen(cmdline) : 0, at = 0;
+    int k = 0;
+    do {
+        size_t m = n - at > 512 ? 512 : n - at;
+        memcpy(piece, cmdline ? cmdline + at : "", m);
+        piece[m] = 0;
+        kprintf(k ? "[UM]   command line: ...%s\n" : "[UM]   command line: %s\n", piece);
+        at += m;
+    } while (at < n && ++k < 8);
+}
+
 /* Finish a process from um_spawn_image: environment, handles, first thread
  * (under the caller's locks, as um_spawn_ex) */
 UmProcess *um_spawn_finish(UmProcess *p, RamNode *exe, const char *cmdline, const UmSpawnOpts *o,
@@ -3284,7 +3302,7 @@ UmProcess *um_spawn_finish(UmProcess *p, RamNode *exe, const char *cmdline, cons
     }
     kprintf("[UM] Started %s (PID %u): %d module(s), entry 0x%llx, %u KB\n", p->name, p->pid,
             p->nmodules, (unsigned long long)entry, p->pages * 4);
-    kprintf("[UM]   command line: %s\n", cmdline ? cmdline : "");
+    log_cmdline(cmdline);
     return p;
 }
 

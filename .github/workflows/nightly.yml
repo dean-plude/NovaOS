@@ -234,8 +234,20 @@ jobs:
         CORPUS_MATRIX: ${{ needs.gate.outputs.matrix }}
       run: |-
         python3 tools/ci/store_badges.py corpus-reports "$RUNNER_TEMP/store-badges.json"
-        blob=$(git hash-object -w "$RUNNER_TEMP/store-badges.json")
-        tree=$(printf '100644 blob %s\tstore-badges.json\n' "$blob" | git mktree)
+        # the schema 2 catalog beside the badges (tools/ci/build_catalog.py); last night's keeps the dates programs last passed
+        if git fetch -q --depth=1 origin store-badges; then
+          git show FETCH_HEAD:catalog-2.json > "$RUNNER_TEMP/previous-catalog-2.json" || echo "no catalog-2.json yet"
+        fi
+        list="$RUNNER_TEMP/store-tree"
+        : > "$list"
+        if python3 tools/ci/build_catalog.py --schema 2 --badges "$RUNNER_TEMP/store-badges.json" \
+            --previous "$RUNNER_TEMP/previous-catalog-2.json" --out "$RUNNER_TEMP/catalog-2.json"; then
+          printf '100644 blob %s\tcatalog-2.json\n' "$(git hash-object -w "$RUNNER_TEMP/catalog-2.json")" >> "$list"
+        else
+          echo "::warning::no schema 2 App Store catalog"
+        fi
+        printf '100644 blob %s\tstore-badges.json\n' "$(git hash-object -w "$RUNNER_TEMP/store-badges.json")" >> "$list"
+        tree=$(git mktree < "$list")
         commit=$(git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
           commit-tree "$tree" -m "App Store badges from nightly run $GITHUB_RUN_ID at ${GITHUB_SHA::7}")
         git push --force origin "$commit:refs/heads/store-badges" || { echo "::warning::could not push the App Store badges"; exit 1; }

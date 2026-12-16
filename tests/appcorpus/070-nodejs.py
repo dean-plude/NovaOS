@@ -1,5 +1,6 @@
 # Node.js from its .zip (tools/appcorpus.py)
 DOC = 'Node.js'
+STORE = 'Node.js (Win-x64)'    # the App Store's name for Node.js (tools/ci/build_catalog.py)
 APP = App('Node.js', '24.9.0', 'https://nodejs.org/dist/v24.9.0/node-v24.9.0-win-x64.zip',
           'node', [Test('node -v', rf'{A}\node\node.exe -v', [r'v24\.9\.0'], timeout=300),
                    Test('node -e', rf'{A}\node\node.exe -e "console.log(6*7, process.platform)"',

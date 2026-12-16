@@ -33,8 +33,8 @@ def add_scene(nova, echo):
     nova.qmp.type('News')
     time.sleep(10)
     nova.keys('ret')
-    time.sleep(40)
-    return None
+    time.sleep(5)
+    return 'diagnostic run (focus trace above)'
 
 
 APP = App('OBS Studio', '30.2.3',

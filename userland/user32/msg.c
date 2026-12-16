@@ -59,6 +59,43 @@ static TQ *tq_for(DWORD tid, int create)
 
 static TQ *my_tq(void) { return tq_for(GetCurrentThreadId(), 1); }
 
+/* DIAGNOSTIC (OBS keyboard investigation; removed before merging): the
+ * focus and activation traffic of Qt windows, kept in a ring and written to
+ * the kernel log when Enter reaches a Qt window */
+int kd_qt(HWND h)
+{
+    Wnd *w = W_quiet(h);
+    return w && w->cls && w->cls->name[0] == 'Q' && w->cls->name[1] == 't';
+}
+static char g_kd_ring[56][80];
+static int g_kd_head, g_kd_live;
+void kd_log(const char *fmt, ...)
+{
+    char b[256];
+    va_list ap;
+    va_start(ap, fmt);
+    wvsprintfA(b, fmt, ap);
+    va_end(ap);
+    if (g_kd_live) { if (g_kd_live++ < 6) OutputDebugStringA(b); return; }
+    lstrcpynA(g_kd_ring[g_kd_head % 56], b, 80);
+    g_kd_head++;
+}
+USERAPI void NovaKdLog(const char *s) { kd_log("%s", s); }
+static void kd_dump(void)
+{
+    if (g_kd_live) return;
+    g_kd_live = 1;
+    for (int i = g_kd_head > 56 ? g_kd_head - 56 : 0; i < g_kd_head; i++) OutputDebugStringA(g_kd_ring[i % 56]);
+}
+static int kd_watch(UINT m)
+{
+    switch (m) {
+    case WM_ACTIVATE: case WM_NCACTIVATE: case WM_SETFOCUS: case WM_KILLFOCUS: case WM_ACTIVATEAPP:
+    case WM_ENABLE: case WM_SHOWWINDOW: case WM_MOUSEACTIVATE: case WM_CANCELMODE: case WM_CLOSE: return 1;
+    }
+    return 0;
+}
+
 void note_begin_paint(void) { TQ *q = my_tq(); if (q) q->paints++; }
 
 static void wake(DWORD tid)
@@ -377,6 +414,12 @@ LRESULT send_msg(Wnd *w, UINT msg, WPARAM wp, LPARAM lp)
     if (!w || !w->used) return 0;
     if (w->tid && w->tid != GetCurrentThreadId() && w->parent == NULL ? 0 : 0) {}
     if (w->tid && w->tid != GetCurrentThreadId()) return send_cross(w, msg, wp, lp, 1, INFINITE, NULL);
+    if (kd_watch(msg) && kd_qt(w->h)) {
+        kd_log("S%x %x w%x f%x a%x\n", msg, (unsigned)(ULONG_PTR)w->h, (unsigned)wp, (unsigned)(ULONG_PTR)GetFocus(), (unsigned)(ULONG_PTR)GetActiveWindow());
+        LRESULT r = call_proc(w, w->proc, w->wide, w->h, msg, wp, lp, 1);
+        kd_log("s%x %x r%x\n", msg, (unsigned)(ULONG_PTR)w->h, (unsigned)r);
+        return r;
+    }
     return call_proc(w, w->proc, w->wide, w->h, msg, wp, lp, 1);
 }
 
@@ -1215,6 +1258,11 @@ static LRESULT dispatch(const MSG *m, int wide)
     }
     Wnd *w = W_quiet(m->hwnd);
     if (!w) return 0;
+    if ((m->message == WM_KEYDOWN || m->message == WM_CHAR) && kd_qt(m->hwnd)) {
+        kd_log("K%x %x %x f%x a%x\n", m->message, (unsigned)m->wParam, (unsigned)(ULONG_PTR)m->hwnd, (unsigned)(ULONG_PTR)GetFocus(), (unsigned)(ULONG_PTR)GetActiveWindow());
+        if (m->message == WM_KEYDOWN && m->wParam == VK_RETURN) kd_dump();
+    } else if (kd_watch(m->message) && kd_qt(m->hwnd))
+        kd_log("P%x %x w%x\n", m->message, (unsigned)(ULONG_PTR)m->hwnd, (unsigned)m->wParam);
     if (m->message == WM_PAINT) {
         TQ *q = my_tq();
         int before = q ? q->paints : 0;

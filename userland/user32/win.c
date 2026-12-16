@@ -1343,8 +1343,11 @@ static void destroy_tree(Wnd *w)
     free_wnd(w);
 }
 
+int kd_qt(HWND h);                                  /* DIAGNOSTIC (msg.c) */
+void kd_log(const char *fmt, ...);
 USERAPI BOOL DestroyWindow(HWND h)
 {
+    if (kd_qt(h) && W_quiet(h) && !W_quiet(h)->parent) kd_log("Destroy %x\n", (unsigned)(ULONG_PTR)h);
     if (!W_quiet(h) && hwnd_foreign(h)) { SetLastError(ERROR_ACCESS_DENIED); return FALSE; }   /* (as on Windows) */
     Wnd *w = W(h);
     if (!w || w == desktop()) return FALSE;
@@ -1412,7 +1415,16 @@ USERAPI BOOL ShowWindow(HWND h, int cmd)
     return r;
 }
 
+static BOOL show_window_(HWND h, int cmd);
 static BOOL show_window(HWND h, int cmd)
+{
+    int q = kd_qt(h) && !W_quiet(h)->parent;
+    if (q) kd_log("Show %x %d v%d\n", (unsigned)(ULONG_PTR)h, cmd, (W_quiet(h)->style & WS_VISIBLE) != 0);
+    BOOL r = show_window_(h, cmd);
+    if (q) kd_log("show %x f%x a%x\n", (unsigned)(ULONG_PTR)h, (unsigned)(ULONG_PTR)GetFocus(), (unsigned)(ULONG_PTR)GetActiveWindow());
+    return r;
+}
+static BOOL show_window_(HWND h, int cmd)
 {
     Wnd *w = W(h);
     if (!w) return FALSE;
@@ -1543,6 +1555,7 @@ USERAPI BOOL EnableWindow(HWND h, BOOL on)
     if (!W_quiet(h) && hwnd_foreign(h)) return x_enable(h, on);
     Wnd *w = W(h);
     if (!w) return FALSE;
+    if (kd_qt(h)) kd_log("Enable %x %d f%x\n", (unsigned)(ULONG_PTR)h, on, (unsigned)(ULONG_PTR)GetFocus());
     BOOL was_disabled = (w->style & WS_DISABLED) != 0;
     if (on && was_disabled) {
         w->style &= ~WS_DISABLED;
@@ -1613,6 +1626,7 @@ HWND set_focus(HWND h)
 {
     HWND old = g_focus;
     if (h == old) return old;
+    if (kd_qt(h) || kd_qt(old)) kd_log("F %x>%x a%x\n", (unsigned)(ULONG_PTR)old, (unsigned)(ULONG_PTR)h, (unsigned)(ULONG_PTR)g_active);
     Wnd *w = h ? W_quiet(h) : NULL;
     if (h && !w) return 0;
     if (w && (w->style & WS_DISABLED)) return 0;
@@ -1697,6 +1711,7 @@ USERAPI BOOL SetForegroundWindow(HWND h)
 {
     Wnd *w = W(h);
     if (!w) return FALSE;
+    if (kd_qt(h)) kd_log("Fg %x\n", (unsigned)(ULONG_PTR)h);
     w = top_of(w);
     if (w->kid && (w->style & WS_VISIBLE)) NtNovaGuiCtl(w->kid, CTL_ACTIVATE, 0, NULL);
     top_activated(w, 1);

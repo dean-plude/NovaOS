@@ -7,8 +7,10 @@
 # from the folder it runs in (../../data), so the Terminal goes there first,
 # as the Store and the Start menu start it.  Its first start opens the
 # Auto-Configuration Wizard over the main window; Esc cancels it.  The
-# Scenes dock's + button then asks for a new scene's name: "News", typed
-# over the one it offers, goes under the default "Scene", and the main
+# Scenes dock's + button then asks for a new scene's name.  OBS 30 leaves
+# the focus on that dialog's OK button (31.1 puts it in the name box), so
+# Shift+Tab goes back to the box, as a user would; "News", typed over the
+# name it offers, goes under the default "Scene", and the main
 # window (preview, docks, controls) must match
 # tests/reference/obs studio.png.  Alt+F4 closes OBS, which saves its
 # scene collection: the file must hold the new scene by its typed name.
@@ -30,11 +32,13 @@ def add_scene(nova, echo):
     time.sleep(40)
     nova.click(*ADD_SCENE)
     time.sleep(40)                      # the Add Scene dialog
+    nova.keys('shift-tab')              # its OK button has the focus: back to the name box
+    time.sleep(3)
     nova.qmp.type('News')
     time.sleep(10)
     nova.keys('ret')
-    time.sleep(5)
-    return 'diagnostic run (focus trace above)'
+    time.sleep(40)
+    return None
 
 
 APP = App('OBS Studio', '30.2.3',

@@ -1609,12 +1609,10 @@ static void send_activate(Wnd *w, WPARAM wa, HWND prev)
     set_focus(s && is_child_of(w, s) ? s->h : h);
 }
 
-void kd_log(const char *fmt, ...);
 HWND set_focus(HWND h)
 {
     HWND old = g_focus;
     if (h == old) return old;
-    kd_log("[kd] focus %x -> %x a=%x\n", (unsigned)(ULONG_PTR)old, (unsigned)(ULONG_PTR)h, (unsigned)(ULONG_PTR)g_active);
     Wnd *w = h ? W_quiet(h) : NULL;
     if (h && !w) return 0;
     if (w && (w->style & WS_DISABLED)) return 0;

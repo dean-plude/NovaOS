@@ -7,12 +7,11 @@
 # from the folder it runs in (../../data), so the Terminal goes there first,
 # as the Store and the Start menu start it.  Its first start opens the
 # Auto-Configuration Wizard over the main window; Esc cancels it.  The
-# Scenes dock's + button then asks for a new scene's name: Enter takes the
-# one it offers, "Scene 2", which goes under the default "Scene", and the
-# main window (preview, docks, controls) must match
-# tests/reference/obs studio.png.  (A name typed into that box is lost on
-# NovaOS: docs/compatibility/440-obs.md.)  Alt+F4 closes OBS, which saves
-# its scene collection: the file must hold the new scene.
+# Scenes dock's + button then asks for a new scene's name: "News", typed
+# over the one it offers, goes under the default "Scene", and the main
+# window (preview, docks, controls) must match
+# tests/reference/obs studio.png.  Alt+F4 closes OBS, which saves its
+# scene collection: the file must hold the new scene by its typed name.
 # Nothing is captured, recorded or streamed (no network in the test).
 # Windowed; it takes a few minutes to load its plugins without KVM.
 import time
@@ -24,8 +23,8 @@ ADD_SCENE = (18, 710)       # the Scenes dock's + button (logical screen points)
 
 
 def add_scene(nova, echo):
-    """Esc on the Auto-Configuration Wizard, then + in the Scenes dock and
-    Enter on the name it offers"""
+    """Esc on the Auto-Configuration Wizard, then + in the Scenes dock, a
+    name typed into its box and Enter"""
     time.sleep(240)                     # the main window and the wizard over it
     nova.keys('esc')
     time.sleep(40)
@@ -35,7 +34,7 @@ def add_scene(nova, echo):
     time.sleep(10)
     nova.keys('ret')
     time.sleep(40)
-    return 'diagnostic run (key traffic above)'   # DIAGNOSTIC: removed before merging
+    return None
 
 
 APP = App('OBS Studio', '30.2.3',

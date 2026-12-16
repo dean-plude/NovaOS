@@ -1,6 +1,7 @@
 /* NTFS writes cut off at every point (tests/tools/test_ntfs_cut.py): the
  * real kernel/fs/ntfs.c on a RAM disk.  A churn of rewrites, creates,
- * renames, links and deletes runs once to count its disk writes; then for
+ * renames, links and deletes (a folder's index growing into blocks and
+ * back into its record among them) runs once to count its disk writes; then for
  * each cut point the disk as it was after that many writes is mounted
  * again, as the next boot would, and must come back writable (NovaOS
  * checks and repairs a volume it left marked dirty) with every file whole.
@@ -111,6 +112,21 @@ static void churn(NtfsVol *v, UINT64 cd, UINT64 big)
         snprintf(name, sizeof(name), "f%u.txt", g * 5 % BIG_FILES);  /* one of the many goes */
         UINT64 m = lookup(v, big, name);
         if (m) assert(NtfsDelete(v, big, m, name));
+        if (g == 9) {                                              /* a folder that needs index blocks, emptied */
+            UINT64 sd, k;                                          /* (the index fits in its record again) */
+            assert(NtfsCreate(v, cd, "Brief", true, &sd));
+            for (UINT32 i = 0; i < 12; i++) {
+                snprintf(text, sizeof(text), "%02u-%.*s", i, 180, "a-long-name-so-a-dozen-fill-more-than-the-folder-record-holds-"
+                         "a-long-name-so-a-dozen-fill-more-than-the-folder-record-holds-a-long-name-so-a-dozen-fill-more");
+                assert(NtfsCreate(v, sd, text, false, &k));
+            }
+            for (UINT32 i = 0; i < 12; i++) {
+                snprintf(text, sizeof(text), "%02u-%.*s", i, 180, "a-long-name-so-a-dozen-fill-more-than-the-folder-record-holds-"
+                         "a-long-name-so-a-dozen-fill-more-than-the-folder-record-holds-a-long-name-so-a-dozen-fill-more");
+                k = lookup(v, sd, text);
+                assert(k && NtfsDelete(v, sd, k, text));
+            }
+        }
         if (g % 4 == 0) NtfsMarkClean(v);                          /* (a quiet second) */
     }
 }

@@ -210,6 +210,8 @@ for d, (r, at, fns) in recs.items():
             o += elen
     node(rv[0x10:], 0, 'root')
     if len(depths) > 1: err(f'dir {d}: leaves at depths {depths}')
+    for blk in range(len(alloc) // bsize):
+        if bit(ibm, blk) and blk not in used_blocks: err(f'dir {d}: block {blk} in index bitmap but not used')
     for i in range(len(entries) - 1):
         if collate(entries[i][1], entries[i+1][1]) >= 0:
             err(f'dir {d}: entries out of order: {key(entries[i][1]).decode("utf-16le")} / {key(entries[i+1][1]).decode("utf-16le")}')

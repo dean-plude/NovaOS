@@ -45,6 +45,7 @@ jobs:
         fetch-depth: 0
     - name: Install host test dependencies
       run: |-
+        bash tools/ci/apt-sources.sh
         sudo apt-get update -qq
         sudo apt-get install -y -qq python3-yaml python3-pil
     - name: Host regressions
@@ -239,6 +240,13 @@ jobs:
         # the badges, with each program's icon and screenshot beside them (icons/, screenshots/)
         pack="$RUNNER_TEMP/store-pack"
         python3 tools/ci/store_badges.py corpus-reports "$pack/store-badges.json" --media "$pack"
+        # the schema 2 catalog beside the badges (tools/ci/build_catalog.py); last night's keeps the dates programs last passed
+        if git fetch -q --depth=1 origin store-badges; then
+          git show FETCH_HEAD:catalog-2.json > "$RUNNER_TEMP/previous-catalog-2.json" || echo "no catalog-2.json yet"
+        fi
+        python3 tools/ci/build_catalog.py --schema 2 --badges "$pack/store-badges.json" \
+            --previous "$RUNNER_TEMP/previous-catalog-2.json" --out "$pack/catalog-2.json" ||
+          { rm -f "$pack/catalog-2.json"; echo "::warning::no schema 2 App Store catalog"; }
         export GIT_INDEX_FILE="$RUNNER_TEMP/store-index"
         git --git-dir="$PWD/.git" --work-tree="$pack" -C "$pack" add -A -f .
         tree=$(git write-tree)

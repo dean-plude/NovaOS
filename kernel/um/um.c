@@ -651,6 +651,36 @@ bool UmDepFault(UINT64 va)
     return true;
 }
 
+bool UmSpuriousFault(UINT64 va, UINT64 err)
+{
+    UmProcess *p = UmCurrent();
+    if (!p || !(err & 1) || va >= UINT64_C(0x00007FFFFFFF0000)) return false;
+    pte_t *e = walk(p->pml4, va, false);
+    pte_t v = e ? __atomic_load_n(e, __ATOMIC_ACQUIRE) : 0;
+    bool ok = (v & (PTE_PRESENT | PTE_USER)) == (PTE_PRESENT | PTE_USER) &&
+              (!(err & 2) || (v & PTE_WRITE)) && (!(err & 16) || !(v & PTE_NX));
+    if (ok) {
+        /* (the same page faulting again and again: not a stale TLB) */
+        UmThread *t = UmCurrentThread();
+        UINT64 page = va & ~0xFFFULL, now = sched_ticks();
+        if (t && t->spurious_va == page && now - t->spurious_tick < 2) {
+            if (++t->spurious_count > 4) ok = false;
+        } else if (t) {
+            t->spurious_va = page;
+            t->spurious_count = 0;
+        }
+        if (t) t->spurious_tick = now;
+        if (ok) {
+            invlpg(page);
+            return true;
+        }
+    }
+    if (err & 16)                                       /* (rare: say what the entry held) */
+        kprintf("[UM] %s: no-execute fault at 0x%llx (error %llx, entry %llx)\n", p->name,
+                (unsigned long long)va, (unsigned long long)err, (unsigned long long)v);
+    return false;
+}
+
 /* The program touched @va: if it is a guard page, lift the guard.  On a
  * thread's stack (between the TEB's DeallocationStack and StackBase) the
  * page below becomes the new guard page and StackLimit follows, as

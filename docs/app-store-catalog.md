@@ -1,14 +1,41 @@
 # App Store catalog
 
 The App Store reads its list of programs from a JSON file,
-`userland/store/catalog.json`.  The list can change without a new NovaOS
-build: an installed NovaOS downloads the current file from GitHub when the
-user refreshes the App Store.
+`userland/store/catalog.json`, built from the nightly corpus tests and
+`userland/store/listings.json` ([below](#changing-the-catalog)).  The
+list can change without a new NovaOS build: an installed NovaOS
+downloads the current file from GitHub when the user refreshes the App
+Store.
 
 ## Changing the catalog
 
-1. Edit `userland/store/catalog.json` in a pull request.
-2. Run the host tests (below) before you push.
+`catalog.json` is generated: `tools/ci/build_catalog.py` builds it from
+two sources, and CI's Checks job fails a pull request whose
+`catalog.json` is not what they build.
+
+- **A program the nightly app corpus tests** carries its listing in its
+  test (`tests/appcorpus/*.py`), as a `STORE` block: a dict in the
+  catalog's own format (below).  `name` may be left out; it is then the
+  test's `store=` name, else its program's name.  These entries follow
+  the hand-written ones, in test-file order.
+- **Everything else** (runtimes, helpers, programs the corpus does not
+  test, and the entries listed before tests carried listings) is
+  hand-written in `userland/store/listings.json`, which has the
+  catalog's format.
+
+A test whose program is listed under another name, or with another
+download than the test's own, sets `STORE` to that entry's name
+(`STORE = 'Git'` in the MinGit test); a test that is not of a Store
+program sets `STORE = False`.  Otherwise a test is matched to its entry
+by its `store=` name, then its download URL, then its program's name.
+**Every corpus test with a rating in [compatibility/](compatibility/)
+must match an entry**, so a program that works cannot be left out of
+the App Store: `build_catalog.py --check` names each one that does not.
+
+1. Edit `userland/store/listings.json` or the test's `STORE` block in a
+   pull request.
+2. Run `python3 tools/ci/build_catalog.py` to write `catalog.json`, and
+   the host tests (below), before you push.
 3. Once the change is on `main`, users get it with **Refresh** in the
    App Store, F5, or `store refresh` in the Terminal.
 
@@ -138,6 +165,47 @@ Home's lead.
 - A program without a picture keeps its letter tile and colour, and
   older NovaOS releases ignore both fields.
 
+## Schema 2
+
+Each scheduled nightly run also publishes `catalog-2.json` beside
+`store-badges.json` on the `store-badges` branch
+(`tools/ci/build_catalog.py --schema 2`): the same programs, in the same
+order, with what the nightly run learned about them.  It is for the
+redesigned App Store's app pages and shelves; NovaOS does not read it
+yet, and every release keeps reading `catalog.json` (schema 1), which is
+built from the same sources.
+
+```json
+{
+  "schema_version": 2,
+  "date": "2026-12-15",
+  "commit": "f2c1e17",
+  "run": "https://github.com/dean-plude/NovaOS/actions/runs/1",
+  "apps": [
+    { "name": "OpenTyrian", "category": "games", "rating": "Gold",
+      "result": "passed", "tested": "2026-12-15",
+      "icon": "icons/opentyrian.1a2b3c4d5e.png",
+      "screenshots": ["screenshots/opentyrian.6f7a8b9c0d.png"],
+      "works": "Installs from the App Store ...", "problems": "Needs \"Mesa 3D\" ...",
+      "...": "and every schema 1 field" }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `schema_version` | The integer `2`. |
+| `date`, `commit`, `run` | The nightly run, from the badges. |
+| `apps` | At most 1024 programs; the document is at most 2 MiB (schema 1 stays within 256 programs and 512 KiB, the limits of released NovaOS). |
+| `category` | Schema 1's `store_category` when there is one, else its `category`, so `games` is a category of its own; `store_category` is dropped. |
+| `hidden` | `true` for runtimes and helpers (`category` `runtimes`): installed through other programs' `requires`, not shown on shelves. |
+| `rating` | `Platinum` to `Borked`: the nightly badge's, else the rating in [compatibility/](compatibility/) of the program's corpus test.  Absent when neither has one. |
+| `result` | `passed` or `failed` in the latest nightly run; absent when the run did not test the program with the App Store's download. |
+| `tested` | The date of the last nightly run it passed (kept from the previous `catalog-2.json` while it fails). |
+| `failed_nights` | With `failed`: how many nightly runs in a row it failed.  The proposal takes a program off the shelves after two. |
+| `icon`, `screenshots` | Paths in the published picture pack on the same branch, when the badges name them. |
+| `works`, `problems` | Plain-text lines from the program's [compatibility/](compatibility/) file, at most 320 bytes each. |
+
 The App Store's **Updates** page updates NovaOS itself
 ([updates.md](updates.md)); that has nothing to do with refreshing the
 catalog.
@@ -208,6 +276,8 @@ Run the host tests before publishing a change:
 python3 -m unittest discover -s tests/tools -p test_store_catalog.py -v
 python3 -m unittest discover -s tests/tools -p test_corpus_store_catalog.py -v
 python3 -m unittest discover -s tests/tools -p test_store_badges.py -v
+python3 -m unittest discover -s tests/tools -p test_build_catalog.py -v
+python3 tools/ci/build_catalog.py --check
 ```
 
 `test_store_catalog.py` compiles NovaOS's own catalog parser

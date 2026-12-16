@@ -476,7 +476,10 @@ item ends when a named program or test demonstrates it.
   disposable disk.  ~~Many files~~ Done: the MFT grows by half its size
   (and its bitmap with it), so a volume takes as many files as fit
   (`tests/tools/test_ntfs_many.py`: 40,000), and a rename or link that
-  needs room in a file's record moves its small contents to clusters.  ~~NVMe~~ Done: NVMe disks, installed to and booted from.
+  needs room in a file's record moves its small contents to clusters.  ~~Large folders~~ Done: a create,
+  rename, delete or write changes only the index blocks it touches, and a
+  lookup reads one block per level (`tests/tools/test_ntfs_bigdir.py`:
+  7,000 files in one folder, 109 MB written where it was 7.8 GB).  ~~NVMe~~ Done: NVMe disks, installed to and booted from.
 - ~~IPv6, HTTP/2~~ Done (Phase 18.8): lwIP's IPv6 (SLAAC, RDNSS, MLD),
   dual-stack Winsock with `getaddrinfo`, `ping -6` and `curl -6`; a
   virtio-net driver; `winhttp` on Schannel with HTTP/2 by ALPN (nghttp2).

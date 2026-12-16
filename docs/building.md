@@ -1155,7 +1155,10 @@ https://10.0.2.2:8443/hello`) and `dltest` (`dltest -n 8 -w 10.0.2.2 8080
   in turn, and requires every cut disk to come back writable, with every
   file whole, and to pass `scripts/ntfs-check.py`.  Another,
   `tests/tools/test_ntfs_many.py` (`tests/host/ntfs_many.c`), puts 40,000
-  files on a volume formatted as Setup does and as mkntfs does.
+  files on a volume formatted as Setup does and as mkntfs does, and
+  `tests/tools/test_ntfs_bigdir.py` (`tests/host/ntfs_bigdir.c`) makes
+  7,000 in one folder and holds what the device reads and writes for them
+  to a budget (each change rewrites only the index blocks it touches).
 
 ---
 

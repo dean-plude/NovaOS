@@ -381,8 +381,9 @@ Chromium asks the DirectWrite factory for `IDWriteFactory2` and
 fallback) without checking the answer.  NovaOS's DirectWrite now has
 them, and the browser keeps running: under emulation it starts its GPU,
 network and storage processes, creates Steam's first browser ("SP Shared
-JS Context") and launches its page process about eight minutes in, which
-is as far as the corpus test's fifteen minutes reach.  `steam.exe` also
+JS Context") and launches its page process about eight minutes in.  (The
+corpus test waits for the update itself to finish, 11 to 15 minutes under
+KVM depending on the runner, and checks that the browser started.)  `steam.exe` also
 asks for `IDWriteFactory5` and goes on without it.  Run longer, the
 browser restarted every few minutes: its network process got Winsock
 error 10038 from `connect` on a UDP socket (Chromium's DNS client), which

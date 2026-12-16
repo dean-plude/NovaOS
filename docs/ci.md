@@ -115,6 +115,12 @@ bounds each attempt at 10 minutes, tries twice (the second time from
 dpkg processes when an attempt stalls. The nightly workflow calls
 `install.sh` directly, without the cache.
 
+Before every `apt-get update` (in `install.sh` and in the inline install steps of `ci.yml`,
+`nightly.yml` and `msdos.yml`) `tools/ci/apt-sources.sh` deletes the runner image's Microsoft apt
+sources. NovaOS installs only Ubuntu packages, and `packages.microsoft.com` answering
+`403 Forbidden` made the update fail and killed corpus shards before any test ran (main nightly
+924 and 929, 12-16). The cache above is unchanged.
+
 `tools/ci/enable-kvm.sh` makes `/dev/kvm` usable and then checks that a VM
 can actually be created (`tools/ci/probe_kvm.py`), not just that the device
 file exists. In `optional` mode (the CI workflow's test jobs) a failed

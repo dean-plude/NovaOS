@@ -5,7 +5,7 @@
 # network), first the 32-bit one, then the 64-bit one it updates itself
 # to, and starts it with its browser, steamwebhelper.exe (Chromium).  The
 # test passes when the 64-bit client and its browser are installed and the
-# browser started.  The login window does not come up within the test's
+# browser started (the test waits for the update to finish: DONE, below).  The login window does not come up within the test's
 # time under emulation: the browser starts its GPU, network and storage
 # processes and creates its first page (docs/compatibility.md).  Signing
 # in and installing a game need an account, a hand check in
@@ -19,6 +19,14 @@ DOC = 'Steam (installs and updates itself; the login window opens after the test
 INSTALLER = 'SteamSetup.exe'
 STEAM = r'C:\Programs\Steam'
 INET = r'"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings"'
+# The 64-bit client's install manifest: Steam writes it once the update is
+# in place, then starts the new client and its browser at once.
+# Downloading and unpacking both clients takes 11 to 15 minutes under KVM,
+# depending on the runner (most of it is writing about 7,000 files to
+# drive C:), so the test waits for this file, up to 23 minutes, instead of
+# a fixed 15, then gives the browser 30 seconds to start.
+DONE = STEAM + r'\package\steam_client_win64.installed'
+POLLS = 138
 
 
 def unpack(app, files, dest):
@@ -34,7 +42,8 @@ PROXY = (f'reg add {INET} /v ProxyServer /t REG_SZ /d 10.0.2.2:{proxy.group(2)} 
 APP = App('Steam', 'current', 'https://cdn.akamai.steamstatic.com/client/installer/SteamSetup.exe', 'Steam',
           [Test('install Steam', rf'cmd.exe /c "start /wait {A}\Steam\{INSTALLER} /S & dir /b {STEAM}\Steam.exe"',
                 [r'Steam\.exe'], timeout=600),
-           Test('update the client', rf'cmd.exe /c "{PROXY}start {STEAM}\Steam.exe & timeout /t 900 /nobreak & '
-                rf'dir /b {STEAM}\steamclient64.dll {STEAM}\bin\cef\cef.win64\libcef.dll"',
-                [r'steamclient64\.dll', r'libcef\.dll', r'\[UM\] Started steamwebhelper\.exe'], timeout=1500)],
+           Test('update the client', rf'cmd.exe /c "{PROXY}start {STEAM}\Steam.exe & '
+                rf'(for /l %i in (1,1,{POLLS}) do if not exist {DONE} timeout /t 10 /nobreak) & '
+                rf'timeout /t 30 /nobreak & dir /b {STEAM}\steamclient64.dll {STEAM}\bin\cef\cef.win64\libcef.dll"',
+                [r'steamclient64\.dll', r'libcef\.dll', r'\[UM\] Started steamwebhelper\.exe'], timeout=1560)],
           unpack=unpack, net=True, mutable=True)

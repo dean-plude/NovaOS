@@ -9,6 +9,7 @@
 import os, shutil, tempfile, time, zipfile
 
 DOC = 'Beneath a Steel Sky on ScummVM (free on GOG; installs with its installer, skips the intro and walks)'
+STORE = 'ScummVM'    # the game runs on the App Store's ScummVM (tools/ci/build_catalog.py)
 
 INSTALLER = 'scummvm-2026.3.0-win32.exe'
 CONFIG = '[scummvm]\nupdates_check=0\n'

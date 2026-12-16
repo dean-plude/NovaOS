@@ -7,12 +7,13 @@
 # from the folder it runs in (../../data), so the Terminal goes there first,
 # as the Store and the Start menu start it.  Its first start opens the
 # Auto-Configuration Wizard over the main window; Esc cancels it.  The
-# Scenes dock's + button then asks for a new scene's name: Enter takes the
-# one it offers, "Scene 2", which goes under the default "Scene", and the
-# main window (preview, docks, controls) must match
-# tests/reference/obs studio.png.  (A name typed into that box is lost on
-# NovaOS: docs/compatibility/440-obs.md.)  Alt+F4 closes OBS, which saves
-# its scene collection: the file must hold the new scene.
+# Scenes dock's + button then asks for a new scene's name.  OBS 30 leaves
+# the focus on that dialog's OK button (31.1 puts it in the name box), so
+# Shift+Tab goes back to the box, as a user would; "News", typed over the
+# name it offers, goes under the default "Scene", and the main
+# window (preview, docks, controls) must match
+# tests/reference/obs studio.png.  Alt+F4 closes OBS, which saves its
+# scene collection: the file must hold the new scene by its typed name.
 # Nothing is captured, recorded or streamed (no network in the test).
 # Windowed; it takes a few minutes to load its plugins without KVM.
 import time
@@ -24,13 +25,17 @@ ADD_SCENE = (18, 710)       # the Scenes dock's + button (logical screen points)
 
 
 def add_scene(nova, echo):
-    """Esc on the Auto-Configuration Wizard, then + in the Scenes dock and
-    Enter on the name it offers"""
+    """Esc on the Auto-Configuration Wizard, then + in the Scenes dock, a
+    name typed into its box and Enter"""
     time.sleep(240)                     # the main window and the wizard over it
     nova.keys('esc')
     time.sleep(40)
     nova.click(*ADD_SCENE)
     time.sleep(40)                      # the Add Scene dialog
+    nova.keys('shift-tab')              # its OK button has the focus: back to the name box
+    time.sleep(3)
+    nova.qmp.type('News')
+    time.sleep(10)
     nova.keys('ret')
     time.sleep(40)
     return None
@@ -43,5 +48,5 @@ APP = App('OBS Studio', '30.2.3',
                          Test('install from the App Store', 'store install OBS Studio', store='OBS Studio', timeout=1200),
                          Test('its folder', rf'cd {OBS}', builtin=True),
                          Test('add a scene', rf'start {OBS}\obs64.exe', timeout=400),
-                         Test('saved scene', f'type {SCENES}', [r'"scene_order":\[\{"name":"Scene"\},\{"name":"Scene 2"\}\]'], builtin=True)],
+                         Test('saved scene', f'type {SCENES}', [r'"scene_order":\[\{"name":"Scene"\},\{"name":"News"\}\]'], builtin=True)],
           store='OBS Studio', gui=True, runtimes=['Mesa 3D', 'DXVK'], interact=add_scene)

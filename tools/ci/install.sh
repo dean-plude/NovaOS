@@ -44,6 +44,7 @@ from_cache() {
 # apt asked for the profile's packages then refuses ("not going to be installed"). So apt first
 # finishes what dpkg left (install -f with no packages, as apt itself suggests), then installs the rest.
 apt_install() {
+    bash "$(dirname "${BASH_SOURCE[0]}")/apt-sources.sh"
     timeout 300 sudo apt-get "${apt_opts[@]}" update &&
         timeout 600 sudo DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" install -y -f \
             --no-install-recommends &&

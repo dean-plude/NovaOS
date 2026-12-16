@@ -15,6 +15,7 @@
 import os, shutil, subprocess, tempfile, time
 
 DOC = 'VLC (plays an H.264 and AAC MP4 with sound)'
+STORE = 'VLC media player'    # the App Store's VLC (this test uses the PortableApps build) (tools/ci/build_catalog.py)
 
 
 def unpack(app, files, dest):

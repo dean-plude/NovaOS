@@ -244,6 +244,8 @@ void UmUserException(void *frame, UINT64 cr2)
     if (f->vector == 14 && !(f->error_code & 1) && (UmDemandFault(cr2) || UmDemandWait(cr2))) return;
     /* Code run from a data page by a program with DEP off: let it */
     if (f->vector == 14 && (f->error_code & 0x11) == 0x11 && UmDepFault(cr2)) return;
+    /* A protection fault the page no longer calls for (a stale TLB entry) */
+    if (f->vector == 14 && UmSpuriousFault(cr2, f->error_code)) return;
     UmProcess *p = UmCurrent();
     UINT64 info[15] = { 0 }, nparams;
     UINT32 code = cpu_status(f->vector, &nparams, info, f->error_code, cr2);

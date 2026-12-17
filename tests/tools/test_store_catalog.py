@@ -163,6 +163,36 @@ class StoreCatalogTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0 if valid else 1, r.stderr)
         return dict(line.split(':', 1) for line in r.stdout.splitlines())
 
+    def run_mode(self, text, mode):
+        p = self.work / f'{mode}.txt'
+        p.write_text(text)
+        r = subprocess.run([str(self.binary), str(p), mode], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.splitlines()
+
+    def test_version_order(self):
+        # winget's order (store_version_cmp, shared with winget.exe's vcmp)
+        pairs = [('1.10', '1.9', '1'), ('1.0-beta', '1.0', '-1'), ('v2.0', '2.0', '0'),
+                 ('24.09', '24.08', '1'), ('1.0', '1.0.1', '-1'), ('2.45.2', '2.45.2', '0')]
+        self.assertEqual(self.run_mode(''.join(f'{a} {b}\n' for a, b, _ in pairs), 'versions'),
+                         [want for _, _, want in pairs])
+
+    def test_my_apps_updates(self):
+        # Installing records the catalog's version in winget's key; an older
+        # recorded version makes Update the button and the row's line say so;
+        # no catalog version (or no record) means no update
+        app = {'name': 'Port Tool', 'publisher': 'P', 'summary': 's', 'category': 'utilities',
+               'url': 'https://example.org/p.exe', 'file': 'p.exe', 'dest': None, 'exe': None,
+               'kind': 'portable', 'size_mb': 1, 'note': 'n', 'label': 'P', 'color': '#112233',
+               'id': None, 'version': '2.0'}
+        other = dict(app, name='No Version', file='q.exe', id='Pub.Q', version=None)
+        rows = self.run_mode(json.dumps({'schema_version': 1, 'apps': [app, other]}), 'updates')
+        self.assertEqual(rows, [
+            'Port Tool: before=0 key=Store.PortTool version=2.0 source=novaos installed=0 old=1 button=5 '
+            'line=Update available: 2.0 (you have 0.1) updates=1 removed=0',
+            'No Version: before=0 key=Pub.Q version=Unknown source=novaos installed=0 old=0 button=3 '
+            'line=Installed  -  n updates=0 removed=0'])
+
     def test_requires(self):
         catalog = copy.deepcopy(self.catalog)
         runtime = copy.deepcopy(catalog['apps'][1])

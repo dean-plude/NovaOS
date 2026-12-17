@@ -575,3 +575,58 @@ static const StoreBadge *store_badge(const StoreBadges *c, const char *name)
         if (sc_equal(c->badges[i].name, name)) return &c->badges[i];
     return NULL;
 }
+
+/* -----------------------------------------------------------------------
+ * Installed programs: the App Store and winget.exe keep one record per
+ * program, HKLM\SOFTWARE\NovaOS\WinGet\Packages\<id>, whose Version says
+ * what is installed; a catalog entry with a newer "version" is an update
+ * ----------------------------------------------------------------------- */
+#define STORE_PACKAGES_KEY "SOFTWARE\\NovaOS\\WinGet\\Packages"
+
+/* @a's identifier there: its winget id, or Store.<name> (letters, digits, +-_) */
+static void store_app_id(const StoreApp *a, char *out, size_t cap)
+{
+    size_t n = 0;
+    const char *src = a->id ? a->id : "Store.";
+    for (; *src && n + 1 < cap; src++) out[n++] = *src;
+    for (const char *p = a->id ? "" : a->name; *p && n + 1 < cap; p++)
+        if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') ||
+            *p == '+' || *p == '-' || *p == '_')
+            out[n++] = *p;
+    if (cap) out[n] = 0;
+}
+
+/* Versions in winget's order: numbers part by part ("1.10" > "1.9"), a
+ * leading "v" ignored, and a part's suffix sorting before none
+ * ("1.0-beta" < "1.0"); <0, 0 or >0 */
+static int store_version_cmp(const char *a, const char *b)
+{
+    while (*a || *b) {
+        if (*a == 'v' || *a == 'V') a++;
+        if (*b == 'v' || *b == 'V') b++;
+        unsigned long long x = 0, y = 0;
+        bool dx = *a >= '0' && *a <= '9', dy = *b >= '0' && *b <= '9';
+        while (*a >= '0' && *a <= '9') x = x * 10 + (unsigned)(*a++ - '0');
+        while (*b >= '0' && *b <= '9') y = y * 10 + (unsigned)(*b++ - '0');
+        if (x != y) return x < y ? -1 : 1;
+        if (dx != dy) return dx ? 1 : -1;
+        const char *ea = a, *eb = b;
+        while (*ea && *ea != '.') ea++;
+        while (*eb && *eb != '.') eb++;
+        size_t la = (size_t)(ea - a), lb = (size_t)(eb - b);
+        if (la || lb) {
+            if (!la) return 1;
+            if (!lb) return -1;
+            for (size_t k = 0; k < la && k < lb; k++) {
+                char ca = a[k] >= 'A' && a[k] <= 'Z' ? (char)(a[k] + 32) : a[k];
+                char cb = b[k] >= 'A' && b[k] <= 'Z' ? (char)(b[k] + 32) : b[k];
+                if (ca != cb) return ca < cb ? -1 : 1;
+            }
+            if (la != lb) return la < lb ? -1 : 1;
+        }
+        a = ea; b = eb;
+        if (*a == '.') a++;
+        if (*b == '.') b++;
+    }
+    return 0;
+}

@@ -97,7 +97,7 @@ static bool NetParseUrl(const char *url, char *host, int host_cap, UINT16 *port,
 
 #define WINGET_VERSION "1.0.0-novaos"
 #define KEY_ROOT     "SOFTWARE\\NovaOS\\WinGet"
-#define KEY_PACKAGES KEY_ROOT "\\Packages"
+#define KEY_PACKAGES STORE_PACKAGES_KEY   /* (the App Store writes its programs' records here too) */
 #define KEY_SOURCES  KEY_ROOT "\\Sources"
 #define COMMUNITY_API "https://api.github.com/repos/microsoft/winget-pkgs/contents/"
 #define COMMUNITY_RAW "https://raw.githubusercontent.com/microsoft/winget-pkgs/master/"
@@ -653,16 +653,8 @@ static void load_catalog(void)
     if (!g_cat) g_cat = calloc(1, sizeof(StoreCatalog));
 }
 
-/* A catalog entry's identifier: its own, or Store.<name> */
-static void store_id(const StoreApp *a, char *out, size_t cap)
-{
-    if (a->id) { scopy(out, cap, a->id); return; }
-    size_t n = (size_t)snprintf(out, cap, "Store.");
-    for (const char *p = a->name; *p && n + 1 < cap; p++)
-        if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || strchr("+-_", *p))
-            out[n++] = *p;
-    out[n] = 0;
-}
+/* A catalog entry's identifier: its own, or Store.<name> (store_catalog.h) */
+#define store_id store_app_id
 
 static void from_store(Package *p, int i)
 {
@@ -772,35 +764,7 @@ static Installer *pick_installer(Package *p)
 /* -----------------------------------------------------------------------
  * Versions: numbers compared as numbers, the rest as text
  * ----------------------------------------------------------------------- */
-static int vcmp(const char *a, const char *b)
-{
-    while (*a || *b) {
-        if (*a == 'v' || *a == 'V') a++;
-        if (*b == 'v' || *b == 'V') b++;
-        unsigned long long x = 0, y = 0;
-        bool dx = *a >= '0' && *a <= '9', dy = *b >= '0' && *b <= '9';
-        while (*a >= '0' && *a <= '9') x = x * 10 + (unsigned)(*a++ - '0');
-        while (*b >= '0' && *b <= '9') y = y * 10 + (unsigned)(*b++ - '0');
-        if (x != y) return x < y ? -1 : 1;
-        if (dx != dy) return dx ? 1 : -1;
-        /* the rest of this part: none sorts after a suffix (1.0 > 1.0-beta) */
-        const char *ea = a, *eb = b;
-        while (*ea && *ea != '.') ea++;
-        while (*eb && *eb != '.') eb++;
-        size_t la = (size_t)(ea - a), lb = (size_t)(eb - b);
-        if (la || lb) {
-            if (!la) return 1;
-            if (!lb) return -1;
-            int c = _strnicmp(a, b, la < lb ? la : lb);
-            if (c) return c < 0 ? -1 : 1;
-            if (la != lb) return la < lb ? -1 : 1;
-        }
-        a = ea; b = eb;
-        if (*a == '.') a++;
-        if (*b == '.') b++;
-    }
-    return 0;
-}
+static int vcmp(const char *a, const char *b) { return store_version_cmp(a, b); }   /* (store_catalog.h) */
 
 /* -----------------------------------------------------------------------
  * Looking packages up in the sources
@@ -1965,6 +1929,12 @@ static void gather(bool with_available)
             if (ieq(sid, r->id)) { store = c; present = store_installed(&g_cat->apps[c], NULL); }
         }
         if (!present) { record_delete(r->id); continue; }
+        if (store >= 0 && !r->arp[0])            /* an App Store setup: its installer's Uninstall key */
+            for (int k = 0; k < na; k++)
+                if (!arp_used[k] && !_strnicmp(arp[k].name, g_cat->apps[store].name, strlen(g_cat->apps[store].name))) {
+                    scopy(r->arp, sizeof(r->arp), arp[k].key);
+                    break;
+                }
         Row *w = &g_rows[g_nrows++];
         scopy(w->name, sizeof(w->name), r->name);
         scopy(w->id, sizeof(w->id), r->id);

@@ -231,7 +231,7 @@ The **App Store** in the dock opens on **Home**: a game that ran on
 NovaOS in last night's tests, then shelves of games and everyday apps
 that work.  The sidebar has a search box (just start typing; Esc clears
 it), the categories (Games, Photo and design, Music and video, Office,
-Internet, Developer tools, Utilities), **My apps** (what is installed),
+Internet, Developer tools, Utilities), **My apps** (what is installed, with its updates),
 **Updates** (NovaOS itself) and **Experimental**.  A click
 on a program opens its page: its rating, when it was last tested, what
 it is and how it does on NovaOS; **Back**, Esc or Backspace returns.
@@ -239,6 +239,15 @@ For each program, **Get** downloads it to `C:\Downloads`, **Install** installs i
 running its setup program or Windows Installer package, or by unpacking
 its archive with 7-Zip), and **Open** starts it.  Installed programs also
 appear in Start.  In the Terminal, `store install <name>` does the same.
+When the App Store has a newer version of an installed program, its
+button says **Update** and its row says which version you have; **My
+apps** lists those first and the sidebar shows how many there are.
+**Update** downloads the new version and installs it over the old one.
+A program's page has **Remove**, which uninstalls it (the same as
+`winget uninstall`).  In the Terminal, `store update` lists the updates,
+and `store update <name>` and `store remove <name>` do the same as the
+buttons.  The App Store and `winget` share one record of what is
+installed, so `winget upgrade` also lists the App Store's updates.
 While a setup program runs, its row says **Installing**; when it ends,
 the row says whether the program was installed.
 A download that fails on the way (no data for 30 seconds, a dropped

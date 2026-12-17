@@ -254,6 +254,8 @@ void StoreOpen(void);
  * returns what the Store says (the outcome is logged as "[STORE] ...") */
 const char *StoreInstall(const char *name);
 const char *StoreClose(void);
+const char *StoreUpdate(const char *name);   /* "store update [NAME]" */
+const char *StoreRemove(const char *name);   /* "store remove NAME" */
 const char *StoreRefresh(void);
 /* Open the App Store on its Updates page (NovaOS's own updates) */
 void StoreShowUpdates(void);

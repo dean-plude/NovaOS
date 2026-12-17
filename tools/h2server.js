@@ -112,7 +112,7 @@ function store(req, res, head) {
             name: 'Store Download Test', publisher: 'NovaOS', summary: 'The self-tests\' App Store download',
             category: 'utilities', url: `https://${host}/store/get/storetest.exe`, file: 'storetest.exe',
             dest: null, exe: null, kind: 'portable', size_mb: 6, note: 'tools/h2server.js', label: 'T',
-            color: '#2A5DB0', id: null, version: null }] })));
+            color: '#2A5DB0', id: null, version: '2.0' }] })));
     }
     const get = url.match(/^\/get\/([\w.-]+)$/);
     if (get) {

@@ -73,7 +73,7 @@ enum { DL_NONE, DL_RESOLVE, DL_FETCH, DL_FAILED, DL_RETRY };
 
 /* What a point of the window is on */
 enum { HIT_NONE, HIT_BTN /* an app's button */, HIT_APP /* its row or card: opens its page */, HIT_NAV,
-       HIT_REFRESH, HIT_BACK, HIT_UPD };
+       HIT_REFRESH, HIT_BACK, HIT_UPD, HIT_REMOVE /* an app page's Remove */ };
 typedef struct { int kind, i; } Hit;
 
 #define QUERY_MAX 40
@@ -112,6 +112,11 @@ typedef struct {
     int     qn, qpos;              /* 0: no queue */
     bool    q_install;             /* the program's own step is Install, not Get */
     bool    q_wait;                /* q[qpos] is being installed */
+    /* My apps: Update fetches the catalog's newer version and installs it
+     * over the old one; Remove runs winget uninstall */
+    bool    updating[STORE_MAX_APPS];
+    UmProcess *remover;            /* winget.exe removing remove_i */
+    int     remove_i;
     /* the Updates page */
     UpdateStatus upd;              /* as last painted */
     NetOp  *catalog_op;
@@ -487,10 +492,49 @@ static RamNode *downloaded_file(const StoreApp *a)
     return n && !n->dir ? n : NULL;
 }
 
+/* -----------------------------------------------------------------------
+ * What is installed, and which version: the record winget.exe keeps too
+ * (HKLM\SOFTWARE\NovaOS\WinGet\Packages\<id>, store_catalog.h), so that
+ * "winget list" and "winget upgrade" see what the Store installed and the
+ * Store sees what winget installed
+ * ----------------------------------------------------------------------- */
+static void app_key(const StoreApp *a, char *out, int cap)
+{
+    char id[130];
+    store_app_id(a, id, sizeof(id));
+    ksnprintf(out, (size_t)cap, "Machine\\" STORE_PACKAGES_KEY "\\%s", id);
+}
+/* The version installed, as last recorded; false if none is */
+static bool installed_version(const StoreApp *a, char *out, int cap)
+{
+    char key[200];
+    app_key(a, key, sizeof(key));
+    return um_registry_get_sz(key, "Version", out, cap) && out[0];
+}
+/* @a was installed (or updated) from the catalog: its record, as winget's
+ * own install writes it */
+static void record_install(const StoreApp *a)
+{
+    char key[200], loc[RAMFS_PATH_MAX] = "";
+    app_key(a, key, sizeof(key));
+    if (a->kind == KIND_ARCHIVE) ksnprintf(loc, sizeof(loc), a->system ? "C:\\Windows\\System32" : "C:\\Programs\\%s", a->dest);
+    else if (a->kind == KIND_PORTABLE) ksnprintf(loc, sizeof(loc), "C:\\Downloads\\%s", a->file);
+    um_registry_set_sz(key, "Name", a->name);
+    um_registry_set_sz(key, "Publisher", a->publisher);
+    um_registry_set_sz(key, "Version", a->version ? a->version : "Unknown");
+    um_registry_set_sz(key, "Source", "novaos");
+    um_registry_set_sz(key, "InstallerType", a->kind == KIND_ARCHIVE ? "archive" : a->kind == KIND_PORTABLE ? "portable" : "setup");
+    um_registry_set_sz(key, "InstallLocation", loc);
+}
+
 static void set_msg(Store *s, int i, const char *m)
 {
     s->bad[i] = !strncmp(m, "Failed", 6) || !strncmp(m, "Could not", 9);
-    if (s->bad[i] || !strncmp(m, "Installed", 9) || !strncmp(m, "Downloaded", 10))   /* the outcome, for the serial log */
+    if (!strncmp(m, "Installed", 9)) {             /* (an update too) */
+        record_install(&g_catalog[i]);
+        s->updating[i] = false;
+    } else if (s->bad[i]) s->updating[i] = false;
+    if (s->bad[i] || !strncmp(m, "Installed", 9) || !strncmp(m, "Downloaded", 10) || !strcmp(m, "Removed"))   /* the outcome, for the serial log */
         kprintf("[STORE] %s: %s\n", g_catalog[i].name, m);
     strncpy(s->msg[i], m, sizeof(s->msg[i]) - 1);
     s->msg[i][sizeof(s->msg[i]) - 1] = '\0';
@@ -606,12 +650,14 @@ static void dl_cancel(Store *s)
 {
     if (s->dl < 0) return;
     set_msg(s, s->dl, "");
+    s->updating[s->dl] = false;
     if (s->op) NetRelease(s->op);
     s->op = NULL;
     s->phase = DL_NONE;
     s->dl = -1;
 }
 
+static void run_file(Store *s, int i, RamNode *f);
 static void dl_done(Store *s)
 {
     const StoreApp *a = &g_catalog[s->dl];
@@ -652,11 +698,17 @@ static void dl_done(Store *s)
     NetRelease(s->op);
     s->op = NULL;
     s->phase = DL_NONE;
+    int i = s->dl;
     s->dl = -1;
+    if (s->updating[i]) {                           /* an update: installed over the old version at once */
+        if (a->kind == KIND_PORTABLE) set_msg(s, i, "Installed");
+        else run_file(s, i, f);
+    }
 }
 
 static bool unpack_tick(Store *s);
 static bool setup_tick(Store *s);
+static bool remove_tick(Store *s);
 static bool upd_changed(const Store *s);
 static bool queue_tick(Store *s);
 
@@ -716,10 +768,11 @@ static bool store_tick(WND *w)
     bool moved = UiScrollTick(&s->bar);       /* a held arrow or trough repeats */
     bool upd = s->page == PG_UPDATES && s->detail < 0 && !s->query[0] && upd_changed(s);
     bool catalog = catalog_tick(s);
+    bool removed = remove_tick(s);
     bool download = dl_tick(s);
     if (queue_tick(s)) download = true;
     bool media = media_tick(s);
-    return catalog || download || media || moved || upd;
+    return catalog || download || media || moved || upd || removed;
 }
 
 /* -----------------------------------------------------------------------
@@ -1133,18 +1186,40 @@ static void queue_cancel(Store *s)
     }
     queue_clear(s);
     set_msg(s, app, "");
+    s->updating[app] = false;
 }
 
 /* The row's button: what it says and what it does */
-typedef enum { BTN_GET, BTN_CANCEL, BTN_INSTALL, BTN_RUN, BTN_OPEN, BTN_NONE } BtnKind;
+typedef enum { BTN_GET, BTN_CANCEL, BTN_INSTALL, BTN_RUN, BTN_OPEN, BTN_UPDATE, BTN_NONE } BtnKind;
+
+static bool app_installed(const StoreApp *a);
+/* The catalog has a newer version of installed @a than the one recorded
+ * (@have, when given, gets the recorded one).  Programs with no record
+ * (installed before the Store kept them) or no catalog version have none,
+ * as "winget upgrade" lists no Unknown versions */
+static bool app_update(const StoreApp *a, char *have, int cap)
+{
+    char v[64];
+    if (!a->version || !app_installed(a) || !installed_version(a, v, sizeof(v)) || !strcmp(v, "Unknown")) return false;
+    if (store_version_cmp(a->version, v) <= 0) return false;
+    if (have) ksnprintf(have, (size_t)cap, "%s", v);
+    return true;
+}
+static int updates_count(void)
+{
+    int n = 0;
+    for (int i = 0; i < N_APPS; i++) if (app_update(&g_catalog[i], NULL, 0)) n++;
+    return n;
+}
 
 static bool is_runtime(const StoreApp *a) { return a->category == SC_RUNTIMES; }
 
 static BtnKind row_button(const Store *s, int i)
 {
     const StoreApp *a = &g_catalog[i];
-    if (s->unpack_i == i || s->setup[i]) return BTN_NONE;
+    if (s->unpack_i == i || s->setup[i] || (s->remover && s->remove_i == i)) return BTN_NONE;
     if (s->dl == i || q_app(s) == i) return BTN_CANCEL;
+    if (app_update(a, NULL, 0)) return BTN_UPDATE;
     if (installed_exe(a)) return is_runtime(a) ? BTN_NONE : BTN_OPEN;
     if (downloaded_file(a)) return a->kind == KIND_PORTABLE ? BTN_RUN : BTN_INSTALL;
     return BTN_GET;
@@ -1155,7 +1230,81 @@ static const char *no_button_text(const Store *s, int i)
 {
     if (s->unpack_i == i) return "Unpacking";
     if (s->setup[i]) return "Installing";
+    if (s->remover && s->remove_i == i) return "Removing";
     return "Installed";
+}
+
+/* Update: the catalog's version fetched (and what it needs, first) and
+ * installed over the old one; the download replaces the old one in
+ * C:\Downloads */
+static void update_start(Store *s, int i)
+{
+    if (s->dl >= 0 || s->unpack || s->qn) { set_msg(s, i, "Another download is in progress"); return; }
+    s->updating[i] = true;
+    kprintf("[STORE] Updating %s to %s\n", g_catalog[i].name, g_catalog[i].version);   /* (not "NAME: ...", the outcome's form) */
+    if (!queue_start(s, i, false)) dl_start(s, i);
+    if (s->dl != i && q_app(s) != i) s->updating[i] = false;     /* (it did not start: its line says why) */
+}
+
+/* Remove can take @i away: installed, not in the system folders (runtimes'
+ * DLLs), and nothing under way for it */
+static bool can_remove(const Store *s, int i)
+{
+    const StoreApp *a = &g_catalog[i];
+    return app_installed(a) && !a->system && !s->remover && s->dl != i && q_app(s) != i &&
+           s->unpack_i != i && !s->setup[i];
+}
+
+/* Remove: "winget uninstall" does it as it would for winget's own installs
+ * (an unpacked folder deleted and taken off the Path, a portable download
+ * deleted, a setup's uninstaller run from its Uninstall key) */
+static void remove_start(Store *s, int i)
+{
+    if (!can_remove(s, i)) return;
+    RamNode *wg = RamfsResolve(NULL, "\\Windows\\System32\\winget.exe");
+    if (!wg) { failed_msg(s, i, "Could not remove: winget.exe is missing"); return; }
+    char id[130], cmd[200], err[160];
+    store_app_id(&g_catalog[i], id, sizeof(id));
+    ksnprintf(cmd, sizeof(cmd), "winget uninstall --id \"%s\" -e -h", id);
+    UmProcess *p = UmSpawnElevated(wg, cmd, wg->parent, NULL, err, sizeof(err));
+    if (!p) {
+        char m[96];
+        ksnprintf(m, sizeof(m), "Could not remove: %s", err);
+        failed_msg(s, i, m);
+        return;
+    }
+    kprintf("[STORE] Removing %s\n", g_catalog[i].name);
+    s->remover = p;
+    s->remove_i = i;
+    set_msg(s, i, "Removing...");
+}
+
+/* winget ended: is the program gone? */
+static bool remove_tick(Store *s)
+{
+    if (!s->remover) return false;
+    UINT32 status = 0;
+    char why[96] = "";
+    if (!UmHasExited(s->remover, &status, why, sizeof(why))) return false;
+    UmRelease(s->remover);
+    s->remover = NULL;
+    int i = s->remove_i;
+    s->remove_i = -1;
+    const StoreApp *a = &g_catalog[i];
+    char m[96];
+    if (!app_installed(a)) {
+        char key[200];
+        app_key(a, key, sizeof(key));
+        um_registry_delete_tree(key);                /* (winget deleted it too) */
+        set_msg(s, i, "Removed");
+    } else if (why[0]) {
+        ksnprintf(m, sizeof(m), "Could not remove: winget %s", why);
+        failed_msg(s, i, m);
+    } else {
+        ksnprintf(m, sizeof(m), "Could not remove: winget stopped with code 0x%X", (unsigned)status);
+        failed_msg(s, i, m);
+    }
+    return true;
 }
 
 static void press(Store *s, int i)
@@ -1172,6 +1321,7 @@ static void press(Store *s, int i)
         if (m == 0x8664 || m == 0x14C) { AppRunProgram(f, f->name); set_msg(s, i, ""); }
         else if (f) failed_msg(s, i, "Could not run: this download is not a Windows program");
         break; }
+    case BTN_UPDATE:  update_start(s, i); break;
     case BTN_OPEN: {                         /* console programs get a Terminal */
         RamNode *exe = installed_exe(a);
         if (exe) { AppRunProgram(exe, exe->name); set_msg(s, i, ""); }
@@ -1435,13 +1585,13 @@ static void app_art(const Ui *u, const StoreApp *a, GdiRect r, int rad, int tile
  * stand in its place */
 static void ui_button(Ui *u, int i, GdiRect br)
 {
-    static const char *labels[] = { "Get", "Cancel", "Install", "Run", "Open", "" };
+    static const char *labels[] = { "Get", "Cancel", "Install", "Run", "Open", "Update", "" };
     BtnKind b = row_button(u->s, i);
     if (b != BTN_NONE) ui_hit(u, br, HIT_BTN, i);
     if (!u->paint) return;
     if (ui_down(u, HIT_BTN, i)) br.y += 1;
     if (b == BTN_NONE) GdiTextCenter(br.x, br.y + (br.h - GDI_FONT_H) / 2, br.w, no_button_text(u->s, i), UI_TEXT3);
-    else UiButton(br, labels[b], b == BTN_GET || b == BTN_INSTALL || b == BTN_OPEN);
+    else UiButton(br, labels[b], b == BTN_GET || b == BTN_INSTALL || b == BTN_OPEN || b == BTN_UPDATE);
 }
 
 /* The line under a row's summary: what its download or install is doing or
@@ -1449,8 +1599,10 @@ static void ui_button(Ui *u, int i, GdiRect br)
 static bool status_line(const Store *s, int i, char *line, size_t cap)
 {
     const StoreApp *a = &g_catalog[i];
+    char have[64];
     if (s->msg[i][0]) ksnprintf(line, cap, "%s", s->msg[i]);
-    else if (installed_exe(a)) ksnprintf(line, cap, "Installed  -  %s", a->note);
+    else if (app_update(a, have, sizeof(have))) ksnprintf(line, cap, "Update available: %s (you have %s)", a->version, have);
+    else if (app_installed(a)) ksnprintf(line, cap, "Installed  -  %s", a->note);
     else if (a->size_mb) ksnprintf(line, cap, "%u MB  -  %s", a->size_mb, a->note);
     else ksnprintf(line, cap, "%s", a->note);
     return s->msg[i][0] && s->bad[i];
@@ -1462,6 +1614,14 @@ static int page_rows(Ui *u, GdiRect lr, int y)
     Store *s = u->s;
     int idx[STORE_MAX_APPS];
     int n = visible(s, idx);
+    if (s->page == PG_MYAPPS && !s->query[0]) {     /* those with an update first */
+        int k = 0, rest[STORE_MAX_APPS], nr = 0;
+        for (int j = 0; j < n; j++) {
+            if (app_update(&g_catalog[idx[j]], NULL, 0)) idx[k++] = idx[j];
+            else rest[nr++] = idx[j];
+        }
+        memcpy(idx + k, rest, sizeof(int) * (size_t)nr);
+    }
     if (!n) {
         const char *none = s->query[0] ? "Nothing in the App Store matches that."
                          : s->page == PG_MYAPPS ? "Nothing from the App Store is installed yet."
@@ -1767,9 +1927,12 @@ static int page_detail(Ui *u, GdiRect lr, int y0)
 
     /* its tile, name and publisher, and the button */
     GdiRect br = RECT(x + w - BTN_W, y + 8, BTN_W, BTN_H);
+    GdiRect rb = RECT(br.x - BTN_W - 10, br.y, BTN_W, BTN_H);     /* Remove, when it can */
+    bool removable = can_remove(s, i);
+    if (removable) ui_hit(u, rb, HIT_REMOVE, i);
     if (u->paint) {
         app_tile(a, x, y, 88);
-        ui_clip(u, RECT(x + 108, lr.y, br.x - 12 - (x + 108), lr.h));
+        ui_clip(u, RECT(x + 108, lr.y, (removable ? rb.x : br.x) - 12 - (x + 108), lr.h));
         GdiTextLarge(x + 108, y + 2, a->name, UI_TEXT);
         GdiTextT(x + 108, y + 38, a->publisher, UI_TEXT2);
         int bw = ui_badge(u, a, x + 108, y + 62);
@@ -1779,6 +1942,10 @@ static int page_detail(Ui *u, GdiRect lr, int y0)
         ui_unclip(u);
     }
     ui_button(u, i, br);
+    if (removable && u->paint) {
+        if (ui_down(u, HIT_REMOVE, i)) rb.y += 1;
+        UiButton(rb, "Remove", false);
+    }
     y += 88 + 14;
     if (s->msg[i][0]) {
         if (u->paint) GdiTextT(x, y, s->msg[i], s->bad[i] ? GDI_C(0xFF, 0x8A, 0x80) : UI_TEXT2);
@@ -1792,6 +1959,9 @@ static int page_detail(Ui *u, GdiRect lr, int y0)
     fx += detail_fact(u, fx, y, "Category", g_cat_label[a->category]);
     if (a->size_mb) { ksnprintf(line, sizeof(line), "%u MB", a->size_mb); fx += detail_fact(u, fx, y, "Download", line); }
     if (a->version) fx += detail_fact(u, fx, y, "Version", a->version);
+    char have[64];
+    if (app_installed(a) && installed_version(a, have, sizeof(have)) && (!a->version || strcmp(have, a->version)))
+        fx += detail_fact(u, fx, y, "You have", have);
     if (b) {
         fx += detail_fact(u, fx, y, "Last nightly test", b->result == BADGE_PASSED ? "Passed" : "Failed");
         fx += detail_fact(u, fx, y, "Tested", g_store_badges->date);
@@ -1921,6 +2091,15 @@ static void sidebar(Ui *u, GdiRect c)
             GdiFillRect(RECT(r.x, r.y + 8, 3, r.h - 16), UI_ACCENT);
         }
         GdiTextT(r.x + 14, r.y + (r.h - GDI_FONT_H) / 2, g_page_name[i], on ? UI_TEXT : UI_TEXT2);
+        int nu = i == PG_MYAPPS ? updates_count() : 0;    /* My apps: how many have an update */
+        if (nu) {
+            char cnt[8];
+            ksnprintf(cnt, sizeof(cnt), "%d", nu);
+            int pw = GdiTextW(cnt) + 14, ph = GDI_FONT_H + 4;
+            GdiRect pill = RECT(r.x + r.w - pw - 10, r.y + (r.h - ph) / 2, pw, ph);
+            GdiRoundRect(pill, ph / 2, UI_ACCENT, GDI_TRANSPARENT);
+            GdiTextCenter(pill.x, pill.y + 2, pill.w, cnt, GDI_WHITE);
+        }
     }
     GdiFillRect(RECT(c.x + 16, r_nav(c, PG_MYAPPS).y - 7, SIDE_W - 32, 1), UI_LINE);
 
@@ -1966,7 +2145,9 @@ static void header(Ui *u, GdiRect c)
         int idx[STORE_MAX_APPS];
         int n = visible(s, idx);
         char cnt[32];
-        ksnprintf(cnt, sizeof(cnt), "%d app%s", n, n == 1 ? "" : "s");
+        int nu = s->page == PG_MYAPPS && !s->query[0] ? updates_count() : 0;
+        if (nu) ksnprintf(cnt, sizeof(cnt), "%d app%s, %d update%s", n, n == 1 ? "" : "s", nu, nu == 1 ? "" : "s");
+        else ksnprintf(cnt, sizeof(cnt), "%d app%s", n, n == 1 ? "" : "s");
         GdiTextT(c.x + c.w - 24 - GdiTextW(cnt), c.y + 22, cnt, UI_TEXT3);
     }
     GdiFillRect(RECT(c.x + SIDE_W, c.y + HEAD_H - 1, c.w - SIDE_W, 1), UI_LINE);
@@ -2131,6 +2312,7 @@ static void store_mouse(WND *w, WmMouseMsg msg, int x, int y)
         case HIT_REFRESH: catalog_refresh(s); break;
         case HIT_BACK:    go_back(s, c); break;
         case HIT_UPD:     upd_press(s); break;
+        case HIT_REMOVE:  if (!s->catalog_op) remove_start(s, hit.i); break;
         }
         break; }
     case WM_MOUSE_WHEEL:
@@ -2187,6 +2369,7 @@ static void store_close(WND *w)
     if (s->unpack) UmDetach(s->unpack);          /* let 7-Zip finish on its own */
     for (int i = 0; i < STORE_MAX_APPS; i++)     /* and the installers */
         if (s->setup[i]) UmDetach(s->setup[i]);
+    if (s->remover) UmDetach(s->remover);        /* and winget removing a program */
     kfree(s);
     w->user = NULL;
     if (g_store == w) g_store = NULL;
@@ -2216,6 +2399,65 @@ const char *StoreInstall(const char *name)
         return "Installed already.";
     }
     press(s, i);
+    return s->msg[i][0] ? s->msg[i] : "Started.";
+}
+
+/* The Store opened in the background (the Terminal keeps the keyboard)
+ * and the catalog index of program @name, or -1 with *why set */
+static int store_find(const char *name, const char **why)
+{
+    WND *was = WmActiveWindow();
+    StoreOpen();
+    if (!g_store) { *why = "Could not open the App Store."; return -1; }
+    if (was && was != g_store) WmSetActive(was);
+    if (((Store *)g_store->user)->catalog_op) { *why = "Wait for catalog refresh."; return -1; }
+    for (int i = 0; i < N_APPS; i++)
+        if (sc_equal(g_catalog[i].name, name)) return i;
+    *why = "There is no such program in the App Store.";
+    return -1;
+}
+
+/* "store update NAME" in the Terminal: My apps' Update; "store update"
+ * alone lists what has one.  The outcome lands in the serial log as
+ * "[STORE] NAME: Installed ..." */
+const char *StoreUpdate(const char *name)
+{
+    static char out[200];
+    const char *why;
+    if (!name[0]) {
+        if (store_find("", &why) < 0 && !g_store) return why;     /* (opens it: the catalog loads) */
+        int n = 0;
+        n += ksnprintf(out, sizeof(out), "Updates:");
+        int count = 0;
+        for (int i = 0; i < N_APPS && n < (int)sizeof(out) - 1; i++) {
+            char have[64];
+            if (!app_update(&g_catalog[i], have, sizeof(have))) continue;
+            n += ksnprintf(out + n, sizeof(out) - (size_t)n, "%s %s %s -> %s", count++ ? "," : "", g_catalog[i].name, have, g_catalog[i].version);
+        }
+        return count ? out : "No updates.";
+    }
+    int i = store_find(name, &why);
+    if (i < 0) return why;
+    Store *s = g_store->user;
+    if (!app_update(&g_catalog[i], NULL, 0)) {
+        kprintf("[STORE] %s: No update\n", g_catalog[i].name);
+        return "No update.";
+    }
+    update_start(s, i);
+    return s->msg[i][0] ? s->msg[i] : "Started.";
+}
+
+/* "store remove NAME" in the Terminal: the app page's Remove; the outcome
+ * lands in the serial log as "[STORE] NAME: Removed" or "... Could not ..." */
+const char *StoreRemove(const char *name)
+{
+    const char *why;
+    int i = store_find(name, &why);
+    if (i < 0) return why;
+    Store *s = g_store->user;
+    if (!app_installed(&g_catalog[i])) return "It is not installed.";
+    if (!can_remove(s, i)) return g_catalog[i].system ? "It is in the system folders: the Store does not remove it." : "Busy: try again in a moment.";
+    remove_start(s, i);
     return s->msg[i][0] ? s->msg[i] : "Started.";
 }
 
@@ -2265,6 +2507,7 @@ void StoreOpen(void)
     s->dl = -1;
     s->detail = -1;
     s->unpack_i = -1;
+    s->remove_i = -1;
     catalog_load(s);
     s->media_want = true;                   /* fetch the pictures this PC lacks */
     WND *w = AppCreateWindow(APP_STORE, "App Store", 980, 640, UI_BG);

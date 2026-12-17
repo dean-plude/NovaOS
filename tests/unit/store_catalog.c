@@ -25,7 +25,7 @@ UmProcess *UmSpawnElevated(RamNode *exe, const char *cmdline, RamNode *cwd, UmCo
 { (void)exe; (void)cmdline; (void)cwd; (void)con; snprintf(err, (size_t)cap, "no programs here"); return NULL; }
 bool AppRunMsi(RamNode *msi) { (void)msi; return false; }
 void AppRunProgram(RamNode *exe, const char *cmdline) { (void)exe; (void)cmdline; }
-static RamNode windows, dir, offline, saved, temporary, channel, badges;
+static RamNode windows, dir, offline, saved, temporary, channel, badges, nightly2;
 /* "updates": a portable program counts as installed while its download is
  * there; the registry is a few values in memory */
 static RamNode download;
@@ -54,7 +54,7 @@ bool um_registry_delete_tree(const char *path)
     nreg = k;
     return true;
 }
-static bool have_badges, have_cache, write_ok = true, rename_ok = true, available = true, have_channel;
+static bool have_badges, have_cache, write_ok = true, rename_ok = true, available = true, have_channel, have_nightly;
 static NetOp operation;
 static int releases, requests, response_status = 200;
 static const char *response, *redirect = "";
@@ -65,6 +65,7 @@ RamNode *RamfsResolve(RamNode *cwd, const char *path)
     if (!strcmp(path, "\\Windows")) return &windows;
     if (!strcmp(path, STORE_DEFAULT_PATH)) return &offline;
     if (!strcmp(path, STORE_CATALOG_PATH)) return have_cache ? &saved : NULL;
+    if (!strcmp(path, STORE_CATALOG2_PATH)) return have_nightly ? &nightly2 : NULL;
     if (!strcmp(path, STORE_CHANNEL_PATH)) return have_channel ? &channel : NULL;
     if (!strcmp(path, STORE_BADGES_PATH)) return have_badges ? &badges : NULL;
     if (downloads_present && !strncmp(path, "\\Downloads\\", 11)) return &download;
@@ -90,11 +91,15 @@ bool RamfsRename(RamNode *n, RamNode *parent, const char *name, bool replace)
         free(badges.data); badges.data = n->data; badges.size = n->size;
         n->data = NULL; n->size = 0; have_badges = true; return true;
     }
+    if (!strcmp(name, "catalog-2.json")) {
+        free(nightly2.data); nightly2.data = n->data; nightly2.size = n->size;
+        n->data = NULL; n->size = 0; have_nightly = true; return true;
+    }
     assert(!strcmp(name, "catalog.json"));
     free(saved.data); saved.data = n->data; saved.size = n->size;
     n->data = NULL; n->size = 0; have_cache = true; return true;
 }
-bool RamfsDelete(RamNode *n) { free(n->data); n->data = NULL; n->size = 0; return true; }
+bool RamfsDelete(RamNode *n) { if (n == &nightly2) have_nightly = false; free(n->data); n->data = NULL; n->size = 0; return true; }
 bool NetAvailable(void) { return available; }
 NetOp *NetResolve(const char *h) { (void)h; requests++; memset(&operation, 0, sizeof(operation)); return &operation; }
 NetOp *NetHttpGetAddr(const NetIp *ip, UINT16 port, const char *host, const char *path, bool tls)
@@ -122,7 +127,7 @@ static void complete(Store *s, const char *body, UINT32 len)
     response = body; response_len = len; operation.state = NET_DONE;
     assert(catalog_tick(s));
     if (s->catalog_op) {        /* the catalog was taken: the badges fetch fails, keeping the old ones */
-        assert(s->catalog_badges && s->catalog_phase == DL_RESOLVE);
+        assert(s->catalog_stage == CAT_BADGES && s->catalog_phase == DL_RESOLVE);
         operation.state = NET_FAILED; assert(catalog_tick(s));
     }
     assert(!s->catalog_op);
@@ -132,7 +137,7 @@ static void complete_badges(Store *s, const char *catalog, UINT32 clen, const ch
 {
     catalog_refresh(s); operation.state = NET_DONE; assert(catalog_tick(s));
     response = catalog; response_len = clen; operation.state = NET_DONE; assert(catalog_tick(s));
-    assert(s->catalog_badges && s->catalog_op && !strcmp(s->catalog_host, "raw.githubusercontent.com"));
+    assert(s->catalog_stage == CAT_BADGES && s->catalog_op && !strcmp(s->catalog_host, "raw.githubusercontent.com"));
     operation.state = NET_DONE; assert(catalog_tick(s)); assert(s->catalog_phase == DL_FETCH);
     response = body; response_len = (UINT32)strlen(body); operation.state = NET_DONE;
     assert(catalog_tick(s)); assert(!s->catalog_op);
@@ -217,7 +222,9 @@ int main(int argc, char **argv)
     s.dl = 0; catalog_refresh(&s); assert(!s.catalog_op); s.dl = -1;
     s.unpack = (UmProcess *)&s; catalog_refresh(&s); assert(!s.catalog_op); s.unpack = NULL;
     have_channel = true; channel.data = "http://example.org/list.json"; channel.size = (UINT32)strlen(channel.data);
-    catalog_refresh(&s); assert(!s.catalog_op); have_channel = false;
+    catalog_refresh(&s); assert(!s.catalog_op);
+    /* the list from a channel of one's own (no nightly catalog first) */
+    channel.data = "https://example.org/catalog.json\r\n"; channel.size = (UINT32)strlen(channel.data);
     catalog_refresh(&s); operation.state = NET_FAILED; assert(catalog_tick(&s)); assert(g_store_catalog == old);
     complete(&s, "{}", 2); assert(g_store_catalog == old && !have_cache);
     write_ok = false; complete(&s, body, len); assert(g_store_catalog == old && !have_cache); write_ok = true;
@@ -244,7 +251,7 @@ int main(int argc, char **argv)
     assert(!strcmp(s.catalog_path, redirect));
     operation.state = NET_DONE; catalog_tick(&s);
     response_status = 200; redirect = ""; response = body; response_len = len;
-    operation.state = NET_DONE; assert(catalog_tick(&s)); assert(s.catalog_badges && s.catalog_op);
+    operation.state = NET_DONE; assert(catalog_tick(&s)); assert(s.catalog_stage == CAT_BADGES && s.catalog_op);
     operation.state = NET_FAILED; assert(catalog_tick(&s)); assert(!s.catalog_op);
     /* badges: fetched after the catalog, kept when that fetch fails, read back offline */
     const char *nightly = "{\"schema_version\":1,\"date\":\"2026-10-14\",\"commit\":\"549c6c7\","
@@ -257,7 +264,43 @@ int main(int argc, char **argv)
     assert(g_store_badges == kept && !strcmp(s.catalog_msg, "Catalog updated; badges kept"));
     kfree(g_store_badges); g_store_badges = NULL;
     assert(catalog_load(&s)); assert(g_store_badges && g_store_badges->count == 1);
-    kfree(g_store_badges); g_store_badges = NULL; free(badges.data);
+    kfree(g_store_badges); g_store_badges = NULL; free(badges.data); badges.data = NULL; have_badges = false;
+    have_channel = false;
+    /* the default channel: the nightly run's schema 2 catalog first, with
+     * its own badges; a schema 1 answer there, or none, falls back to the
+     * list (then the badges), which takes the nightly copy off the disk */
+    if (argc == 4) {
+        UINT32 nlen; char *nbody = read_file(argv[3], &nlen);
+        catalog_refresh(&s); assert(s.catalog_stage == CAT_NIGHTLY && !strcmp(s.catalog_path, "/dean-plude/NovaOS/store-badges/catalog-2.json"));
+        operation.state = NET_DONE; assert(catalog_tick(&s));
+        response = nbody; response_len = nlen; operation.state = NET_DONE; assert(catalog_tick(&s));
+        assert(!s.catalog_op && have_nightly && g_store_catalog->schema == 2 && g_store_badges && g_badges_own);
+        assert(!strncmp(s.catalog_msg, "Catalog and badges updated (nightly tests of ", 45));
+        const StoreBadge *kb = store_badge(g_store_badges, "OpenTyrian");
+        assert(kb && kb->result == BADGE_PASSED && !strcmp(kb->rating, "Gold") && kb->icon && kb->shot);
+        int t = 0;
+        while (t < N_APPS && strcmp(g_catalog[t].name, "OpenTyrian")) t++;
+        assert(t < N_APPS && g_catalog[t].category == SC_GAMES && g_catalog[t].works && on_shelf(&g_catalog[t]));
+        for (int i = 0; i < N_APPS; i++) if (g_catalog[i].hidden) assert(!on_shelf(&g_catalog[i]));
+        StoreCatalog *two = g_store_catalog;
+        assert(catalog_load(&s) && g_store_catalog != two && g_store_catalog->schema == 2);   /* read back first */
+        assert(!strcmp(s.catalog_msg, "Using nightly catalog") && g_badges_own);
+        /* a schema 1 file at the nightly address is refused: the list follows, then the badges */
+        catalog_refresh(&s); operation.state = NET_DONE; assert(catalog_tick(&s));
+        response = body; response_len = len; operation.state = NET_DONE; assert(catalog_tick(&s));
+        assert(s.catalog_stage == CAT_LIST && s.catalog_op && !strcmp(s.catalog_path, "/dean-plude/NovaOS/main/userland/store/catalog.json"));
+        assert(g_store_catalog->schema == 2 && have_nightly);
+        operation.state = NET_DONE; assert(catalog_tick(&s));
+        operation.state = NET_DONE; assert(catalog_tick(&s));
+        assert(s.catalog_stage == CAT_BADGES && g_store_catalog->schema == 1 && !have_nightly && !g_badges_own);
+        operation.state = NET_FAILED; assert(catalog_tick(&s)); assert(!s.catalog_op);
+        /* no nightly catalog at all (a failed lookup): the same */
+        catalog_refresh(&s); operation.state = NET_FAILED; assert(catalog_tick(&s));
+        assert(s.catalog_stage == CAT_LIST && s.catalog_op);
+        operation.state = NET_FAILED; assert(catalog_tick(&s));
+        assert(!s.catalog_op && !strcmp(s.catalog_msg, "Refresh failed; keeping catalog"));
+        free(nbody); free(nightly2.data); nightly2.data = NULL;
+    }
     /* Get on a program that requires others: they are queued first (7-Zip
      * ahead, as nothing here has it), the first one's download starts, and
      * Cancel ends the queue; a refresh waits for a queue */

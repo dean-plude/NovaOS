@@ -46,13 +46,32 @@ typedef struct {
     int         nreq;
     const char *req_name[4];
     int         req[4];        /* their catalog indices */
+    /* Schema 2 (catalog-2.json, built by the nightly run): what the nightly
+     * app corpus learned about the program; zero/NULL in a schema 1 catalog */
+    const char *rating;        /* "Platinum" ... "Borked", or NULL */
+    int         nightly;       /* NIGHTLY_*: the latest nightly run's result */
+    const char *tested;        /* the day it last passed, YYYY-MM-DD, or NULL */
+    unsigned    failed_nights; /* with NIGHTLY_FAILED: nights in a row */
+    const char *icon;          /* its pictures' paths under STORE_MEDIA_BASE, or NULL */
+    const char *shot;          /* (the first of "screenshots") */
+    const char *works, *problems;   /* lines from its compatibility file, or NULL */
+    bool        hidden;        /* runtimes and helpers: off the shelves and categories */
 } StoreApp;
+enum { NIGHTLY_NONE, NIGHTLY_PASSED, NIGHTLY_FAILED };
 #define STORE_MAX_REQUIRES 4
 #define STORE_QUEUE_MAX 16     /* a program and what it needs, all the way down */
 
-#define STORE_MAX_APPS 256
-#define STORE_JSON_MAX (512u * 1024u)
+/* Schema 2 holds up to 1024 programs in 2 MiB; schema 1 stays within 256
+ * and 512 KiB, the limits of NovaOS releases before schema 2 */
+#define STORE_MAX_APPS 1024
+#define STORE_JSON_MAX (2048u * 1024u)
+#define STORE_V1_MAX_APPS 256
+#define STORE_V1_JSON_MAX (512u * 1024u)
 #define STORE_CATALOG_PATH "\\Windows\\AppStore\\catalog.json"
+/* The nightly run's schema 2 catalog, published beside the badges: read
+ * before catalog.json, and fetched first by a refresh from the default channel */
+#define STORE_CATALOG2_PATH "\\Windows\\AppStore\\catalog-2.json"
+#define STORE_CATALOG2_URL "https://raw.githubusercontent.com/dean-plude/NovaOS/store-badges/catalog-2.json"
 #define STORE_DEFAULT_PATH "\\Windows\\AppStore\\default-catalog.json"
 #define STORE_CHANNEL_PATH "\\Windows\\AppStore\\catalog-url.txt"
 #define STORE_CHANNEL "https://raw.githubusercontent.com/dean-plude/NovaOS/main/userland/store/catalog.json"
@@ -69,6 +88,8 @@ typedef struct {
 
 typedef struct {
     int count;
+    int schema;                /* schema_version: 1 or 2 */
+    const char *date, *commit; /* schema 2: the nightly run it comes from, or NULL */
     StoreApp apps[STORE_MAX_APPS];
     char text[];
 } StoreCatalog;
@@ -292,18 +313,80 @@ static bool sc_equal(const char *a, const char *b)
     while (*a && (*a | 0x20) == (*b | 0x20)) { a++; b++; }
     return !*a && !*b;
 }
-static bool sc_app(StoreJson *j, StoreApp *a)
+static bool sb_rating(const char *r)
+{
+    static const char *ratings[] = { "Platinum", "Gold", "Silver", "Bronze", "Borked" };
+    for (int i = 0; i < 5; i++) if (!strcmp(r, ratings[i])) return true;
+    return false;
+}
+/* A picture's path in the badges: "icons/" or "screenshots/", then a name
+ * of a-z, 0-9, '.' and '-' ending in ".png" (it becomes a file name) */
+static bool sb_media(const char *p)
+{
+    const char *n = !strncmp(p, "icons/", 6) ? p + 6 : !strncmp(p, "screenshots/", 12) ? p + 12 : NULL;
+    size_t len = n ? strlen(n) : 0;
+    if (!n || len < 5 || len > 100 || n[0] == '.' || strcmp(n + len - 4, ".png")) return false;
+    for (const char *c = n; *c; c++)
+        if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '.' || *c == '-')) return false;
+    return true;
+}
+/* Schema 2's nightly fields of an app; false: invalid */
+static bool sc_nightly(StoreJson *j, int k, StoreApp *a)
+{
+    if (k == 8) {                                     /* "hidden" */
+        if (sj_literal(j, "true")) a->hidden = true;
+        else if (!sj_literal(j, "false")) return false;
+        return true;
+    }
+    if (k == 3) {                                     /* "failed_nights" */
+        unsigned n;
+        if (!sj_uint(j, &n) || n > 100000) return false;
+        a->failed_nights = n; return true;
+    }
+    if (k == 5) {                                     /* "screenshots": [ "screenshots/..." ... ] */
+        if (!sj_take(j, '[')) return false;
+        if (sj_take(j, ']')) return true;
+        for (int n = 0;; n++) {
+            char *v = sj_string(j);
+            if (!v || n >= 16 || !sb_media(v) || strncmp(v, "screenshots/", 12)) return false;
+            if (!n) a->shot = v;
+            if (sj_take(j, ']')) return true;
+            if (!sj_take(j, ',')) return false;
+        }
+    }
+    if (sj_literal(j, "null")) return true;
+    char *v = sj_string(j);
+    if (!v) return false;
+    switch (k) {
+    case 0: a->rating = v; return sb_rating(v);
+    case 1: a->nightly = !strcmp(v, "passed") ? NIGHTLY_PASSED : !strcmp(v, "failed") ? NIGHTLY_FAILED : NIGHTLY_NONE;
+            return a->nightly != NIGHTLY_NONE;
+    case 2: a->tested = v; return sc_text(v, 40);
+    case 4: a->icon = v; return sb_media(v) && !strncmp(v, "icons/", 6);
+    case 6: a->works = v; return sc_text(v, 1280);
+    case 7: a->problems = v; return sc_text(v, 1280);
+    }
+    return false;
+}
+static bool sc_app(StoreJson *j, StoreApp *a, int schema)
 {
     static const char *keys[] = { "name", "publisher", "summary", "category", "url", "file", "dest", "exe",
                                  "kind", "size_mb", "note", "label", "color", "system", "id", "version",
                                  "store_category", "path", "requires" };
-    const char *values[18] = {0}; unsigned seen = 0;
+    /* schema 2 only (schema 1 skips them, as older releases do) */
+    static const char *nightly[] = { "rating", "result", "tested", "failed_nights", "icon", "screenshots",
+                                     "works", "problems", "hidden" };
+    const char *values[18] = {0}; unsigned seen = 0, seen2 = 0;
     a->nreq = 0;
     if (!sj_take(j, '{')) return false;
     do {
         char *key = sj_string(j); if (!key || !sj_take(j, ':')) return false;
         int k = 0; while (k < 19 && strcmp(key, keys[k])) k++;
-        if (k == 19) {
+        int n = 0; while (schema == 2 && k == 19 && n < 9 && strcmp(key, nightly[n])) n++;
+        if (schema == 2 && k == 19 && n < 9) {
+            if ((seen2 & (1u << n)) || !sc_nightly(j, n, a)) return false;
+            seen2 |= 1u << n;
+        } else if (k == 19) {
             if (!sj_skip(j, 0)) return false;
         } else if (k == 18) {                          /* "requires": [ "name", ... ] */
             if ((seen & (1u << k)) || !sj_take(j, '[')) return false;
@@ -333,9 +416,11 @@ static bool sc_app(StoreJson *j, StoreApp *a)
     a->id=values[14]; a->version=values[15]; a->path=values[17];
     static const char *categories[] = { "", "utilities", "internet", "media", "graphics", "office", "developer", "runtimes",
                                         "games" };
+    /* schema 2's "category" may be "games" (schema 1 keeps "store_category" for it) */
+    int ncat = schema == 2 ? 9 : 8;
     a->category = 1;
-    while (a->category < 8 && strcmp(values[3], categories[a->category])) a->category++;
-    if (a->category == 8) return false;
+    while (a->category < ncat && strcmp(values[3], categories[a->category])) a->category++;
+    if (a->category == ncat) return false;
     /* "store_category": where the redesigned App Store files the program, when
      * that is a category older NovaOS releases (which refuse an unknown
      * "category" but skip an unknown key) do not have: "games" */
@@ -400,13 +485,21 @@ static StoreCatalog *store_catalog_parse(const char *data, UINT32 len)
     do {
         char *key = sj_string(&j); if (!key || !sj_take(&j, ':')) goto bad;
         if (!strcmp(key, "schema_version")) {
-            if ((seen & 1) || !sj_uint(&j, &version) || version != 1) goto bad;
-            seen |= 1;
+            /* first, so that "apps" is read by its rules */
+            if (seen || !sj_uint(&j, &version) || (version != 1 && version != 2)) goto bad;
+            seen |= 1; c->schema = (int)version;
+        } else if (c->schema == 2 && (!strcmp(key, "date") || !strcmp(key, "commit"))) {
+            unsigned bit = key[0] == 'd' ? 4 : 8;
+            char *v = sj_string(&j);
+            if ((seen & bit) || !sc_text(v, 40)) goto bad;
+            seen |= bit;
+            if (bit == 4) c->date = v; else c->commit = v;
         } else if (!strcmp(key, "apps")) {
-            if ((seen & 2) || !sj_take(&j, '[')) goto bad;
+            if (!(seen & 1) || (seen & 2) || !sj_take(&j, '[')) goto bad;
             seen |= 2;
+            int max = c->schema == 2 ? STORE_MAX_APPS : STORE_V1_MAX_APPS;
             if (!sj_take(&j, ']')) do {
-                if (c->count == STORE_MAX_APPS || !sc_app(&j, &c->apps[c->count])) goto bad;
+                if (c->count == max || !sc_app(&j, &c->apps[c->count], c->schema)) goto bad;
                 for (int i = 0; i < c->count; i++)
                     if (sc_equal(c->apps[i].name, c->apps[c->count].name) ||
                         sc_equal(c->apps[i].file, c->apps[c->count].file) ||
@@ -421,7 +514,7 @@ static StoreCatalog *store_catalog_parse(const char *data, UINT32 len)
         if (!sj_take(&j, ',')) goto bad;
     } while (true);
     sj_space(&j);
-    if (seen != 3 || j.p != j.end || !sc_requires(c)) goto bad;
+    if ((seen & 3) != 3 || j.p != j.end || (c->schema == 1 && len > STORE_V1_JSON_MAX) || !sc_requires(c)) goto bad;
     return c;
 bad:
     kfree(c); return NULL;
@@ -480,23 +573,6 @@ typedef struct {
     char text[];
 } StoreBadges;
 
-static bool sb_rating(const char *r)
-{
-    static const char *ratings[] = { "Platinum", "Gold", "Silver", "Bronze", "Borked" };
-    for (int i = 0; i < 5; i++) if (!strcmp(r, ratings[i])) return true;
-    return false;
-}
-/* A picture's path in the badges: "icons/" or "screenshots/", then a name
- * of a-z, 0-9, '.' and '-' ending in ".png" (it becomes a file name) */
-static bool sb_media(const char *p)
-{
-    const char *n = !strncmp(p, "icons/", 6) ? p + 6 : !strncmp(p, "screenshots/", 12) ? p + 12 : NULL;
-    size_t len = n ? strlen(n) : 0;
-    if (!n || len < 5 || len > 100 || n[0] == '.' || strcmp(n + len - 4, ".png")) return false;
-    for (const char *c = n; *c; c++)
-        if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '.' || *c == '-')) return false;
-    return true;
-}
 static bool sb_badge(StoreJson *j, StoreBadge *b)
 {
     static const char *const keys[] = { "name", "result", "rating", "icon", "screenshot" };
@@ -567,6 +643,24 @@ static StoreBadges *store_badges_parse(const char *data, UINT32 len)
     return c;
 bad:
     kfree(c); return NULL;
+}
+/* A schema 2 catalog's badges: each program the nightly run tested, with
+ * its result, rating and pictures (pointing into @c, so they go with it);
+ * NULL for a schema 1 catalog or one without a nightly run */
+static StoreBadges *store_badges_of(const StoreCatalog *c)
+{
+    if (!c || c->schema != 2 || !c->date || !c->commit) return NULL;
+    StoreBadges *b = kzalloc(sizeof(*b));
+    if (!b) return NULL;
+    b->date = c->date; b->commit = c->commit;
+    for (int i = 0; i < c->count; i++) {
+        const StoreApp *a = &c->apps[i];
+        if (a->nightly == NIGHTLY_NONE) continue;
+        StoreBadge *e = &b->badges[b->count++];
+        e->name = a->name; e->rating = a->rating; e->icon = a->icon; e->shot = a->shot;
+        e->result = a->nightly == NIGHTLY_PASSED ? BADGE_PASSED : BADGE_FAILED;
+    }
+    return b;
 }
 /* @name's badge, or NULL when the nightly corpus does not test it */
 static const StoreBadge *store_badge(const StoreBadges *c, const char *name)

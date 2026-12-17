@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -80,7 +81,8 @@ class StoreCatalogTests(unittest.TestCase):
                       b'{"schema_version":1,"apps":[],"extra":"\\uD800"}',
                       b'{"schema_version":1,"apps":[],"extra":"\\u0000"}',
                       b'{"schema_version":01,"apps":[]}',
-                      {'schema_version': 2, 'apps': []}]:
+                      {'schema_version': 3, 'apps': []},
+                      b'{"apps":[],"schema_version":1}']:
             with self.subTest(value=str(value)[:80]):
                 self.run_catalog(value, False)
         self.run_catalog(raw.replace(b'"name": "7-Zip"', b'"name":"7-Zip","name":"other"'), False)
@@ -263,8 +265,64 @@ class StoreCatalogTests(unittest.TestCase):
                 app = dict(badges['apps'][0], **bad)
                 self.run_badges(dict(badges, apps=[app]), False)
 
+    def schema2(self):
+        """The repository's catalog as the nightly run publishes it, OpenTyrian tested"""
+        sys.path.insert(0, str(ROOT / 'tools' / 'ci'))
+        import build_catalog
+        badges = {'schema_version': 1, 'date': '2026-12-16', 'commit': 'abc1234', 'run': 'r',
+                  'apps': [{'name': 'OpenTyrian', 'result': 'passed', 'rating': 'Gold',
+                            'icon': 'icons/opentyrian.1a2b.png', 'screenshot': 'screenshots/opentyrian.3c4d.png'}]}
+        doc = build_catalog.schema2(self.bundled, [], badges, {})
+        for e in doc['apps']:
+            if e['name'] == 'OpenTyrian':
+                e.update(works='Plays the first level', problems='No sound yet')
+        return doc
+
+    def test_schema_2(self):
+        doc = self.schema2()
+        self.assertEqual(self.run_catalog(doc)[0], str(len(doc['apps'])))
+        # schema 1 skips the nightly fields; schema 2 reads and checks them
+        one = copy.deepcopy(self.catalog)
+        one['apps'][0].update(rating='Excellent', hidden='yes', screenshots=7)
+        self.run_catalog(one)
+        two = copy.deepcopy(self.catalog)
+        two.update(schema_version=2, date='2026-12-16', commit='abc1234', run='r')
+        two['apps'][1].update(category='games', hidden=True, rating='Gold', result='failed', failed_nights=2,
+                              tested='2026-12-14', icon=None, screenshots=['screenshots/a.png', 'screenshots/b.png'],
+                              works='Opens', problems=None)
+        self.run_catalog(two)
+        for field, value in [('rating', 'Excellent'), ('result', 'maybe'), ('hidden', 'yes'), ('failed_nights', -1),
+                             ('icon', 'screenshots/a.png'), ('icon', 'icons/../x.png'), ('screenshots', 'screenshots/a.png'),
+                             ('screenshots', ['icons/a.png']), ('screenshots', [7]), ('works', ''), ('works', 'a\nb'),
+                             ('tested', ''), ('category', 'unknown')]:
+            with self.subTest(field=field, value=value):
+                bad = copy.deepcopy(two)
+                bad['apps'][1][field] = value
+                self.run_catalog(bad, False)
+        bad = copy.deepcopy(two); bad['apps'][1]['category'] = 'games'
+        one = copy.deepcopy(self.catalog); one['apps'][1]['category'] = 'games'
+        self.run_catalog(one, False)          # schema 1 keeps "games" in store_category
+        # schema 2 holds 1024 programs in 2 MiB; schema 1 keeps to 256 and 512 KiB
+        many = copy.deepcopy(two)
+        many['apps'] = []
+        for i in range(1025):
+            app = copy.deepcopy(self.catalog['apps'][0])
+            app.update(name=f'App {i}', file=f'app{i}.exe')
+            many['apps'].append(app)
+        self.run_catalog(many, False)
+        many['apps'].pop()
+        self.assertEqual(self.run_catalog(many)[0], '1024')
+        pad = copy.deepcopy(self.catalog)
+        pad['padding'] = 'x' * (600 * 1024)
+        self.run_catalog(pad, False)
+        pad['schema_version'] = 2
+        self.run_catalog(pad)
+        self.run_catalog(b' ' * (2048 * 1024 + 1), False)
+
     def test_refresh_failure_atomic_save_busy_and_offline_fallback(self):
-        subprocess.run([str(self.binary), str(ROOT / 'userland/store/catalog.json'), 'integration'], check=True)
+        p = self.work / 'catalog-2.json'
+        p.write_text(json.dumps(self.schema2()))
+        subprocess.run([str(self.binary), str(ROOT / 'userland/store/catalog.json'), 'integration', str(p)], check=True)
 
 
 if __name__ == '__main__':

@@ -19,7 +19,7 @@ from the nightly app tests instead of coloured letter tiles.
   Programs without pictures keep their tiles; older releases skip the
   new fields.
 
-See [app-store-catalog.md](../app-store-catalog.md#icons-and-screenshots).
+See [app-store-catalog.md](app-store-catalog.md#icons-and-screenshots).
 Still to come from the proposal: `requires` and a download queue, app
 updates and Remove in My apps, NovaOS's update in Settings, and building
 the catalog from the tests.

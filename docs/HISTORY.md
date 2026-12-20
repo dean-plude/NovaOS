@@ -20003,7 +20003,9 @@ encode on a machine with fewer processors
 ([HandBrake encodes a clip](2026-12-16-handbrake-encode.md)).
 
 The corpus test now takes the worker's path: `DOTNET_PROCESSOR_COUNT=4`
-makes .NET report four processors in the test's two-processor machine,
+in the user's environment (`reg add HKCU\Environment`, which programs
+started afterwards get) makes .NET report four processors in the test's
+two-processor machine,
 so HandBrake starts its worker, sends it the job and follows the encode
 over HTTP.  The worker's own log (`activity_log.worker.PID.txt`, which it
 opens when HandBrake's first command reaches it over HTTP) must be in

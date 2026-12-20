@@ -13,8 +13,9 @@
 # worker process (HandBrake.Worker.exe, which hb.dll runs in) and drives it
 # over HTTP on 127.0.0.1:8037, the worker listening with .NET's
 # HttpListener on NovaOS's httpapi.dll; most PCs take that path, so the
-# test does too: DOTNET_PROCESSOR_COUNT=4 makes .NET report four
-# processors in the test's two-processor machine, and the worker's own
+# test does too: DOTNET_PROCESSOR_COUNT=4 in the user's environment (the
+# registry's, which the Terminal's programs start with) makes .NET report
+# four processors in the test's two-processor machine, and the worker's own
 # log (activity_log.worker.PID.txt) must be there afterwards.
 # The main window, with the clip as its source and the encode done, must
 # match tests/reference/handbrake.png.  The encode names the video after
@@ -54,7 +55,9 @@ APP = App('HandBrake', '1.9.0',
                         Test('install from the App Store', 'store install HandBrake', store='HandBrake', timeout=1200),
                         Test('its files', rf'cmd.exe /c "dir /s /b C:\Programs\HandBrake"',
                              [r'HandBrake\\HandBrake\\HandBrake\.exe', r'HandBrake\\HandBrake\\hb\.dll']),
-                        Test('four processors, as .NET sees it', 'set DOTNET_PROCESSOR_COUNT=4', builtin=True),
+                        Test('four processors, as .NET sees it',
+                             r'reg add HKCU\Environment /v DOTNET_PROCESSOR_COUNT /t REG_SZ /d 4 /f',
+                             [r'completed successfully']),
                         Test('encode a clip', rf'start {HANDBRAKE}\HandBrake.exe {A}\HandBrake\clip.mp4', timeout=420),
                         Test('the encoded video', r'cmd.exe /c "dir C:\Videos"', [r'(?i)clip\.m(p4|4v)']),
                         Test('its worker\'s log', r'cmd.exe /c "dir C:\AppData\Roaming\HandBrake\logs"',

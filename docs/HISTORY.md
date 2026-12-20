@@ -20004,8 +20004,8 @@ encode on a machine with fewer processors
 
 The corpus test now takes the worker's path: `DOTNET_PROCESSOR_COUNT=4`
 makes .NET report four processors in the test's two-processor machine,
-so HandBrake starts its worker, sends it the job and reads its progress
-and log over HTTP.  The encoded video and the muxer's summary in
+so HandBrake starts its worker, sends it the job and follows the encode
+over HTTP.  The encoded video and the muxer's summary in
 HandBrake's log are checked as before.
 
 ## An HTTP server API for .NET's HttpListener

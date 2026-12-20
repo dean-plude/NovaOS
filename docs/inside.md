@@ -161,6 +161,10 @@ file, not this page ([CONTRIBUTING.md](../CONTRIBUTING.md)).
     Python's asyncio need.
   - `winhttp` is an HTTP client over Schannel TLS, with HTTP/2 through
     ALPN (nghttp2).
+  - `httpapi` is the HTTP Server API (http.sys's interface) in the
+    program itself: URL groups and request queues, requests received and
+    answered, overlapped calls finishing on a completion port, as .NET's
+    `HttpListener` uses them (plain HTTP; no certificate bindings).
   - The network's security, the Windows way
     ([design](design/network-security.md)): a filtering engine shaped like
     the Windows Filtering Platform beside the stack (ALE connect, accept
@@ -271,7 +275,7 @@ file, not this page ([CONTRIBUTING.md](../CONTRIBUTING.md)).
   - **Security and the web**: `secur32` with Schannel (TLS 1.3/1.2 on Mbed
     TLS), `crypt32` and `wintrust` (certificate stores and chains, PKCS #7,
     Authenticode with `WinVerifyTrust`), `bcrypt`/`ncrypt`, `ws2_32`,
-    `winhttp`, `wininet`, `urlmon`, `normaliz` (IDN), `wldap32` (no
+    `winhttp`, `httpapi`, `wininet`, `urlmon`, `normaliz` (IDN), `wldap32` (no
     directory servers yet).
   - **Stand-ins**: DLLs that programs import for hardware NovaOS does not
     have answer as Windows does on a PC without it, such as `bthprops.cpl`

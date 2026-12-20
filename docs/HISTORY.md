@@ -19969,6 +19969,53 @@ is saved.  We could not check on Windows itself whether OBS 30.2.3
 leaves the focus on OK there too, but Qt chooses the focused widget
 itself, from window messages that NovaOS sends in Windows' order.
 
+## An HTTP server API for .NET's HttpListener
+
+.NET's `HttpListener` on Windows is a thin layer over the HTTP Server API
+(`httpapi.dll`, the user-mode side of the kernel's `http.sys`), and
+NovaOS had no `httpapi.dll`.  Programs that serve HTTP to themselves
+stopped there: HandBrake, on a machine with four or more processors,
+encodes in `HandBrake.Worker.exe` and drives it over HTTP on
+`127.0.0.1:8037`; desktop programs that sign in with OAuth wait for the
+browser's redirect on a loopback address the same way.
+
+`httpapi.dll` now does http.sys's work in the program itself:
+
+- **Sessions, URL groups and request queues**: a prefix such as
+  `http://localhost:8037/` added to a URL group opens a listening socket
+  on its port (loopback alone for `localhost` and `127.0.0.1`, every
+  address for `+`, `*` or a host name), and a group bound to a request
+  queue receives the requests whose URL its prefixes cover, the longest
+  match winning.  Version 1.0's `HttpCreateHttpHandle` and `HttpAddUrl`
+  work too.
+- **Requests**: each connection has a thread that reads the request line,
+  the headers and the whole body (`Content-Length` or chunked, answering
+  `Expect: 100-continue`).  `HttpReceiveHttpRequest` writes the request
+  as Windows lays it out: the verb, the raw URL and the cooked one (host,
+  path decoded from `%XX` and UTF-8, query), the 41 known headers and the
+  rest, both addresses, and as much of the body as fits.  A buffer too
+  small gets `ERROR_MORE_DATA` with the size and the request's id, as
+  `HttpListener` expects.  `HttpReceiveRequestEntityBody` reads the rest
+  of the body, then `ERROR_HANDLE_EOF`.
+- **Responses**: `HttpSendHttpResponse` and `HttpSendResponseEntityBody`
+  write the status line, the headers (adding `Server` and `Date` as
+  http.sys does) and the body chunks, from memory or a file.  A send
+  without `HTTP_SEND_RESPONSE_FLAG_MORE_DATA` ends the request, and the
+  connection reads the next one unless it is to close.
+- **Overlapped calls**: the request queue is a real handle, so
+  `HttpListener` binds it to its thread pool's completion port.  A
+  receive with nothing waiting returns `ERROR_IO_PENDING` and finishes
+  through kernel32's `NovaIoComplete` when a request arrives, with the
+  status, the event and the packet (none on success when the handle asks
+  to skip it, as `HttpListener` does).  Closing a queue ends its waiting
+  receives with `ERROR_OPERATION_ABORTED`.
+
+Not yet: HTTPS (no certificate bindings), authentication schemes, the
+response cache, URL reservations (any program may listen on any
+prefix), and sharing a request queue between processes.
+`httpapitest` (network self-tests, 64- and 32-bit) covers these calls
+against requests sent with Winsock over 127.0.0.1.
+
 <!-- END generated:history -->
 
 ## Raw Input for the HID class driver's devices

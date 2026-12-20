@@ -46,7 +46,7 @@
   - **Security and the web**: `secur32` with Schannel (TLS 1.3/1.2 on Mbed
     TLS), `crypt32` and `wintrust` (certificate stores and chains, PKCS #7,
     Authenticode with `WinVerifyTrust`), `bcrypt`/`ncrypt`, `ws2_32`,
-    `winhttp`, `wininet`, `urlmon`, `normaliz` (IDN), `wldap32` (no
+    `winhttp`, `httpapi`, `wininet`, `urlmon`, `normaliz` (IDN), `wldap32` (no
     directory servers yet).
   - **Stand-ins**: DLLs that programs import for hardware NovaOS does not
     have answer as Windows does on a PC without it, such as `bthprops.cpl`

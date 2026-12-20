@@ -21,6 +21,10 @@
     Python's asyncio need.
   - `winhttp` is an HTTP client over Schannel TLS, with HTTP/2 through
     ALPN (nghttp2).
+  - `httpapi` is the HTTP Server API (http.sys's interface) in the
+    program itself: URL groups and request queues, requests received and
+    answered, overlapped calls finishing on a completion port, as .NET's
+    `HttpListener` uses them (plain HTTP; no certificate bindings).
   - The network's security, the Windows way
     ([design](design/network-security.md)): a filtering engine shaped like
     the Windows Filtering Platform beside the stack (ALE connect, accept

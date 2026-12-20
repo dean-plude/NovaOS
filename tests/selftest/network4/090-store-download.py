@@ -4,7 +4,10 @@
 # fetched: a redirect to a signed address of ~1,000 characters, as GitHub's
 # release downloads (a cut one gets 403), a 503 the Store tries again
 # after, then 6 MB trickled over ~40 s (once more than the limit on a
-# whole request).  Last: the catalog stays the test's for this boot.
+# whole request).  Then My apps: an older version recorded in winget's key
+# makes the catalog's 2.0 an update, Update fetches it again and records
+# 2.0, and Remove (winget uninstall) deletes the program.  Last: the catalog
+# stays the test's for this boot.
 import re, time
 
 
@@ -17,6 +20,7 @@ def catalog_refreshed(nova):
 
 
 CATALOG = 'https://10.0.2.2:18443/store/catalog.json'
+RECORD = r'HKLM\SOFTWARE\NovaOS\WinGet\Packages\Store.StoreDownloadTest'
 TESTS = [
     Test('store trust', 'wget http://10.0.2.2:18080/store/ca.pem', [r'Saved \d+ bytes'], builtin=True),
     Test('store certutil', r'certutil -addstore root C:\Downloads\ca.pem', [r'completed successfully'], builtin=True),
@@ -28,4 +32,13 @@ TESTS = [
          boot_expect=[r'\[STORE\] Catalog: now 1 apps',
                       r'\[STORE\] Download of Store Download Test from 10\.0\.2\.2 \(attempt 1 of 3\) failed: '
                       r'10\.0\.2\.2 replied 503; trying again']),
+    Test('store older version', rf'reg add {RECORD} /v Version /t REG_SZ /d 1.0 /f', [r'completed successfully'],
+         elevated=True),
+    Test('store update list', 'store update', [r'Store Download Test 1\.0 -> 2\.0'], builtin=True),
+    Test('store update', 'store update Store Download Test', [r'Downloaded 6\.0 MB'], store='Store Download Test',
+         timeout=420),
+    Test('store updated', rf'reg query {RECORD} /v Version', [r'Version\s+REG_SZ\s+2\.0']),
+    Test('store no updates', 'store update', [r'No updates\.'], builtin=True),
+    Test('store remove', 'store remove Store Download Test', [r'Removed'], store='Store Download Test', timeout=180),
+    Test('store removed', r'cmd /c "if exist C:\Downloads\storetest.exe (echo still there) else (echo gone)"', [r'\ngone']),
 ]

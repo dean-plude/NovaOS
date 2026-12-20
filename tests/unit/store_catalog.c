@@ -11,6 +11,7 @@ void kfree(void *p) { free(p); }
 void kprintf(const char *fmt, ...) { (void)fmt; }
 void UmDetach(UmProcess *p) { (void)p; }
 void UiScrollTo(UiScroll *s, int p) { s->pos = p; }
+void IconFree(GdiIcon *ic) { (void)ic; }
 /* (the queue's path: nothing is downloaded or installed here) */
 #include <stdarg.h>
 int ksnprintf(char *buf, size_t n, const char *fmt, ...)
@@ -25,6 +26,34 @@ UmProcess *UmSpawnElevated(RamNode *exe, const char *cmdline, RamNode *cwd, UmCo
 bool AppRunMsi(RamNode *msi) { (void)msi; return false; }
 void AppRunProgram(RamNode *exe, const char *cmdline) { (void)exe; (void)cmdline; }
 static RamNode windows, dir, offline, saved, temporary, channel, badges;
+/* "updates": a portable program counts as installed while its download is
+ * there; the registry is a few values in memory */
+static RamNode download;
+static bool downloads_present;
+static struct { char key[200], name[40], val[80]; } reg[32];
+static int nreg;
+bool um_registry_get_sz(const char *path, const char *name, char *out, int cap)
+{
+    for (int i = 0; i < nreg; i++)
+        if (!strcmp(reg[i].key, path) && !strcmp(reg[i].name, name)) { snprintf(out, (size_t)cap, "%s", reg[i].val); return true; }
+    return false;
+}
+void um_registry_set_sz(const char *path, const char *name, const char *val)
+{
+    int i = 0;
+    while (i < nreg && (strcmp(reg[i].key, path) || strcmp(reg[i].name, name))) i++;
+    if (i == nreg) { assert(nreg < 32); nreg++; }
+    snprintf(reg[i].key, sizeof(reg[i].key), "%s", path);
+    snprintf(reg[i].name, sizeof(reg[i].name), "%s", name);
+    snprintf(reg[i].val, sizeof(reg[i].val), "%s", val);
+}
+bool um_registry_delete_tree(const char *path)
+{
+    int k = 0;
+    for (int i = 0; i < nreg; i++) if (strcmp(reg[i].key, path)) reg[k++] = reg[i];
+    nreg = k;
+    return true;
+}
 static bool have_badges, have_cache, write_ok = true, rename_ok = true, available = true, have_channel;
 static NetOp operation;
 static int releases, requests, response_status = 200;
@@ -38,6 +67,7 @@ RamNode *RamfsResolve(RamNode *cwd, const char *path)
     if (!strcmp(path, STORE_CATALOG_PATH)) return have_cache ? &saved : NULL;
     if (!strcmp(path, STORE_CHANNEL_PATH)) return have_channel ? &channel : NULL;
     if (!strcmp(path, STORE_BADGES_PATH)) return have_badges ? &badges : NULL;
+    if (downloads_present && !strncmp(path, "\\Downloads\\", 11)) return &download;
     return NULL;
 }
 bool RamfsLoad(RamNode *f) { return f->data != NULL; }
@@ -116,10 +146,48 @@ int main(int argc, char **argv)
         if (!b) { free(body); return 1; }
         printf("%d %s %s\n", b->count, b->date, b->commit);
         for (int i = 0; i < b->count; i++)
-            printf("%s|%d|%s\n", b->badges[i].name, b->badges[i].result, b->badges[i].rating ? b->badges[i].rating : "");
+        {
+            const StoreBadge *e = &b->badges[i];
+            printf("%s|%d|%s", e->name, e->result, e->rating ? e->rating : "");
+            if (e->icon || e->shot) printf("|%s|%s", e->icon ? e->icon : "", e->shot ? e->shot : "");
+            printf("\n");
+        }
         kfree(b); free(body); return 0;
     }
+    if (argc == 3 && !strcmp(argv[2], "versions")) {      /* each line "A B": the sign of A against B */
+        char a[64], b[64];
+        int used;
+        for (const char *p = body; sscanf(p, "%63s %63s%n", a, b, &used) == 2; p += used) {
+            int r = store_version_cmp(a, b);
+            printf("%d\n", (r > 0) - (r < 0));
+        }
+        free(body); return 0;
+    }
     StoreCatalog *c = store_catalog_parse(body, len);
+    if (argc == 3 && !strcmp(argv[2], "updates")) {       /* My apps: the record, Update and its line */
+        assert(c); g_store_catalog = c; downloads_present = true;
+        Store s = {0}; s.dl = s.unpack_i = s.detail = s.remove_i = -1;
+        char key[200], line[96];
+        for (int i = 0; i < c->count; i++) {
+            const StoreApp *a = &c->apps[i];
+            printf("%s: before=%d", a->name, app_update(a, NULL, 0));      /* no record: no update */
+            set_msg(&s, i, "Installed");                                    /* the Store installed it */
+            app_key(a, key, sizeof(key));
+            char v[64] = "";
+            um_registry_get_sz(key, "Version", v, sizeof(v));
+            printf(" key=%s version=%s source=", key + strlen("Machine\\" STORE_PACKAGES_KEY "\\"), v);
+            um_registry_get_sz(key, "Source", v, sizeof(v)); printf("%s", v);
+            printf(" installed=%d", app_update(a, NULL, 0));
+            um_registry_set_sz(key, "Version", "0.1");                    /* an older one installed */
+            s.msg[i][0] = 0;
+            status_line(&s, i, line, sizeof(line));
+            printf(" old=%d button=%d line=%s", app_update(a, NULL, 0), row_button(&s, i), line);
+            printf(" updates=%d", updates_count());
+            um_registry_delete_tree(key);
+            printf(" removed=%d\n", installed_version(a, v, sizeof(v)));
+        }
+        kfree(c); free(body); return 0;
+    }
     if (argc == 3 && !strcmp(argv[2], "requires")) {     /* each program's install order, nothing installed */
         if (!c) { free(body); return 1; }
         int sevenzip = -1;

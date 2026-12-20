@@ -2445,14 +2445,16 @@ static void run_cmd_line(Term *t, char *cmdline, const char *original)
         else if (argc == 2 && is(argv[1], "open")) { StoreOpen(); tprint(t, "Opened the App Store."); }
         else if (argc == 2 && is(argv[1], "refresh")) tprint(t, StoreRefresh());
         else if (argc == 2 && is(argv[1], "updates")) { StoreShowUpdates(); tprint(t, "Opened the App Store's updates."); }
-        else if (argc < 3 || !is(argv[1], "install")) terr(t, "Usage: store install <program name> | store open | store refresh | store updates | store close");
+        else if (argc == 2 && is(argv[1], "update")) tprint(t, StoreUpdate(""));
+        else if (argc < 3 || (!is(argv[1], "install") && !is(argv[1], "update") && !is(argv[1], "remove")))
+            terr(t, "Usage: store install|update|remove <program name> | store update | store open | store refresh | store updates | store close");
         else {
             char name[64];
             int n = 0;
             name[0] = '\0';
             for (int i = 2; i < argc && n < (int)sizeof(name) - 1; i++)   /* "store install Mesa 3D" */
                 n += ksnprintf(name + n, sizeof(name) - n, i > 2 ? " %s" : "%s", argv[i]);
-            tprint(t, StoreInstall(name));
+            tprint(t, is(argv[1], "install") ? StoreInstall(name) : is(argv[1], "update") ? StoreUpdate(name) : StoreRemove(name));
         }
     }
     else if (is(c, "ipconfig") || is(c, "ifconfig")) cmd_ipconfig(t, a1);

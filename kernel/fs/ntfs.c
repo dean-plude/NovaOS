@@ -1854,6 +1854,531 @@ static void fn_put(UINT8 *k, const FnInfo *f)
     wr32(k + 0x38, (f->attrs & 0x37FFu & ~0x10u) | (f->dir ? FN_DIR_FLAG : 0));
 }
 
+/* ---- changing a directory index in place ----
+ *
+ * Creating, renaming or deleting a file changes one entry of its folder's
+ * index, a B tree.  The entry is put in (or taken out of) the block it
+ * belongs in; a block that fills splits in two, its middle entry moving up
+ * a level; the root, kept in the folder's record, moves down into a new
+ * block when it fills, so the tree grows a level (as Windows and ntfs-3g
+ * do).  Only the blocks changed and the folder's record are written, and
+ * finding a name reads one block per level.  It once read and rewrote the
+ * whole index for every file made, renamed or written: Steam's update
+ * (about 7,000 files) read and wrote gigabytes and took ten minutes.
+ * What this leaves alone (a small folder whose index is all in its
+ * record, a block that would be left empty, an index bitmap with no
+ * room) is done as before, rebuilding the whole index (write_index); in
+ * that case nothing has been changed yet. */
+
+#define IDX_ROOT    (~0ull)              /* the node that is the root */
+#define IDX_BLOCKS  512                  /* index blocks a bitmap of write_index's covers */
+#define IDX_NODES   (MAX_DEPTH + 2)
+
+typedef struct {
+    UINT64 vcn;                          /* IDX_ROOT, or the block's VCN */
+    Ent   *es;                           /* its entries (internal node: with subnodes) */
+    UINT32 n, cap;
+    UINT64 end_sub;                      /* the END entry's subnode; ~0: a leaf */
+    UINT32 at;                           /* on the way down: the entry followed */
+    bool   dirty;
+} Node;
+
+typedef struct {
+    NtfsVol *v;
+    UINT64   dir;
+    UINT8   *rec;                        /* the folder's record (a copy, changed as it will be written) */
+    UINT8    rhead[0x10];                /* the root's type, collation, block size */
+    UINT32   bsize, vcn_unit, vpb;
+    Stream   alloc;                      /* $INDEX_ALLOCATION */
+    UINT8    bm[IDX_BLOCKS / 8];         /* its $BITMAP (when writing) */
+    UINT32   bml;
+    UINT64   nblk;                       /* blocks the allocation holds */
+    UINT64   grown;                      /* clusters the allocation had before it grew; ~0: it did not */
+    bool     write, bm_dirty, alloc_dirty, done;
+    Node     path[IDX_NODES];            /* from the root down */
+    UINT32   depth;
+    Node     made[IDX_NODES];            /* blocks split off */
+    UINT32   nmade;
+} Tree;
+
+static UINT64 ent_sub(const Ent *e) { return rd64(e->e + e->len - 8); }
+static void set_sub(Ent *e, UINT64 vcn) { wr64(e->e + e->len - 8, vcn); }
+
+static void node_free(Node *nd)
+{
+    for (UINT32 i = 0; i < nd->n; i++) kfree(nd->es[i].e);
+    kfree(nd->es);
+    nd->es = NULL;
+    nd->n = nd->cap = 0;
+}
+
+static bool node_reserve(Node *nd, UINT32 want)
+{
+    if (want <= nd->cap) return true;
+    UINT32 cap = nd->cap ? nd->cap : 16;
+    while (cap < want) cap *= 2;
+    Ent *ne = kmalloc(cap * sizeof(Ent));
+    if (!ne) return false;
+    if (nd->n) memcpy(ne, nd->es, nd->n * sizeof(Ent));
+    kfree(nd->es);
+    nd->es = ne;
+    nd->cap = cap;
+    return true;
+}
+
+/* Put @e (taken over) at position @i */
+static bool node_put(Node *nd, UINT32 i, Ent e)
+{
+    if (!node_reserve(nd, nd->n + 1)) return false;
+    memmove(nd->es + i + 1, nd->es + i, (nd->n - i) * sizeof(Ent));
+    nd->es[i] = e;
+    nd->n++;
+    return true;
+}
+
+static Ent node_take(Node *nd, UINT32 i)
+{
+    Ent e = nd->es[i];
+    memmove(nd->es + i, nd->es + i + 1, (nd->n - i - 1) * sizeof(Ent));
+    nd->n--;
+    return e;
+}
+
+static UINT32 node_bytes(const Node *nd)
+{
+    UINT32 b = nd->end_sub != ~0ull ? 0x18 : 0x10;
+    for (UINT32 i = 0; i < nd->n; i++) b += nd->es[i].len;
+    return b;
+}
+
+/* The entries of the node at @hdr (an index header) */
+static bool node_parse(Node *nd, const UINT8 *hdr, UINT32 avail)
+{
+    UINT32 first = rd32(hdr), used = rd32(hdr + 4);
+    bool internal = hdr[0xC] & 1;
+    if (first < 0x10 || used > avail) return false;
+    for (UINT32 o = first; ; ) {
+        if (o + 0x10 > used) return false;
+        const UINT8 *e = hdr + o;
+        UINT16 elen = rd16(e + 8), flags = rd16(e + 0xC);
+        if (elen < 0x10 || (elen & 7) || o + elen > used) return false;
+        if (((flags & 1) != 0) != internal || (internal && elen < 0x18)) return false;
+        if (flags & 2) { nd->end_sub = internal ? rd64(e + elen - 8) : ~0ull; return true; }
+        UINT16 klen = rd16(e + 0xA);
+        if (klen < 0x42 || 0x10u + klen + (internal ? 8u : 0u) > elen || 0x42u + 2u * e[0x10 + 0x40] > klen) return false;
+        UINT8 *copy = kmalloc(elen);
+        if (!copy) return false;
+        memcpy(copy, e, elen);
+        if (!node_put(nd, nd->n, (Ent){ copy, elen })) { kfree(copy); return false; }
+        o += elen;
+    }
+}
+
+static bool node_load(Tree *t, UINT64 vcn, Node *nd)
+{
+    memset(nd, 0, sizeof(*nd));
+    nd->vcn = vcn;
+    bool ok;
+    if (vcn == IDX_ROOT) {
+        const UINT8 *root = find_attr(t->rec, t->v->rec_size, AT_INDEX_ROOT, I30, 4);
+        ok = node_parse(nd, root + rd16(root + 0x14) + 0x10, rd32(root + 0x10) - 0x10);
+    } else {
+        UINT64 off = vcn * t->vcn_unit;
+        if (!t->alloc.size || vcn % t->vpb || off / t->vcn_unit != vcn || off + t->bsize > t->alloc.size) return false;
+        if (t->write && !bit(t->bm, off / t->bsize)) return false;
+        UINT8 *b = kmalloc(t->bsize);
+        ok = b && stream_read(t->v, &t->alloc, off, b, t->bsize) && fixup(b, t->bsize, "INDX") &&
+             rd64(b + 0x10) == vcn && node_parse(nd, b + 0x18, t->bsize - 0x18);
+        kfree(b);
+    }
+    if (!ok) node_free(nd);
+    return ok;
+}
+
+static void tree_free(Tree *t)
+{
+    if (!t) return;
+    for (UINT32 i = 0; i < t->depth; i++) node_free(&t->path[i]);
+    for (UINT32 i = 0; i < t->nmade; i++) node_free(&t->made[i]);
+    if (!t->done && t->grown != ~0ull) free_past(t->v, &t->alloc, t->grown);   /* (clusters taken for nothing) */
+    stream_free(&t->alloc);
+    kfree(t->rec);
+    kfree(t);
+}
+
+/* Folder @dir's $I30 index, @drec its record (@write: to change it); NULL
+ * if this can't handle it */
+static Tree *tree_new(NtfsVol *v, UINT64 dir, const UINT8 *drec, bool write)
+{
+    Tree *t = kzalloc(sizeof(Tree));
+    if (!t) return NULL;
+    t->v = v; t->dir = dir; t->write = write; t->grown = ~0ull;
+    if (!(t->rec = kmalloc(v->rec_size))) goto no;
+    memcpy(t->rec, drec, v->rec_size);
+    const UINT8 *root = find_attr(t->rec, v->rec_size, AT_INDEX_ROOT, I30, 4);
+    if (!root || root[8] || rd32(root + 0x10) < 0x30 || rd16(root + 0x14) + rd32(root + 0x10) > rd32(root + 4)) goto no;
+    if (write && next_attr(t->rec, v->rec_size, NULL, AT_ATTRIBUTE_LIST)) goto no;
+    const UINT8 *r = root + rd16(root + 0x14);
+    memcpy(t->rhead, r, 0x10);
+    if (rd32(r) != AT_FILE_NAME || rd32(r + 4) != 1) goto no;   /* (filename collation) */
+    t->bsize = rd32(r + 8);
+    if (t->bsize < 512 || t->bsize > 65536 || t->bsize % BLOCK_SECTOR) goto no;
+    t->vcn_unit = t->bsize >= v->cluster ? v->cluster : 512;
+    t->vpb = t->bsize / t->vcn_unit;
+    if (find_attr(t->rec, v->rec_size, AT_INDEX_ALLOCATION, I30, 4)) {
+        if (!open_stream(v, dir, AT_INDEX_ALLOCATION, I30, 4, &t->alloc) || t->alloc.resident) goto no;
+        t->nblk = t->alloc.size / t->bsize;
+        if (write) {
+            const UINT8 *ba = find_attr(t->rec, v->rec_size, AT_BITMAP, I30, 4);
+            if (!ba || ba[8]) goto no;
+            t->bml = rd32(ba + 0x10);
+            if (t->bml > sizeof(t->bm) || (t->nblk + 7) / 8 > t->bml) goto no;
+            memcpy(t->bm, ba + rd16(ba + 0x14), t->bml);
+        }
+    } else if (r[0x1C] & 1) goto no;
+    return t;
+no:
+    tree_free(t);
+    return NULL;
+}
+
+/* @k's name against @name, case-insensitively (the collation's first key) */
+static int name_cmp(NtfsVol *v, const UINT8 *k, const UINT16 *name, UINT32 nlen)
+{
+    UINT32 kn = k[0x40], n = kn < nlen ? kn : nlen;
+    for (UINT32 i = 0; i < n; i++) {
+        UINT16 a = up(v, rd16(k + 0x42 + 2 * i)), b = up(v, name[i]);
+        if (a != b) return a < b ? -1 : 1;
+    }
+    return kn == nlen ? 0 : kn < nlen ? -1 : 1;
+}
+
+/* Go down from the root to the entry with key @key (exactly), or with
+ * name @name (case-insensitively) when @key is NULL: 1 found (the last
+ * node on the path, at .at), 0 not there (.at: where it would go, in a
+ * leaf), -1 the index can't be read */
+static int tree_seek(Tree *t, const UINT8 *key, const UINT16 *name, UINT32 nlen)
+{
+    UINT64 vcn = IDX_ROOT;
+    for (;;) {
+        if (t->depth >= MAX_DEPTH) return -1;
+        Node *nd = &t->path[t->depth];
+        if (!node_load(t, vcn, nd)) return -1;
+        t->depth++;
+        UINT32 i = 0;
+        int c = 1;
+        for (; i < nd->n; i++) {
+            const UINT8 *k = nd->es[i].e + 0x10;
+            c = key ? collate(t->v, k, key) : name_cmp(t->v, k, name, nlen);
+            if (c >= 0) break;
+        }
+        nd->at = i;
+        if (i < nd->n && c == 0) return 1;
+        if (nd->end_sub == ~0ull) return 0;
+        vcn = i < nd->n ? ent_sub(&nd->es[i]) : nd->end_sub;
+    }
+}
+
+/* Make the allocation a quarter bigger (a block at least) */
+static bool tree_grow(Tree *t)
+{
+    NtfsVol *v = t->v;
+    UINT64 blocks = t->nblk / 4 ? t->nblk / 4 : 1;
+    UINT64 have = t->alloc.size / v->cluster;
+    UINT64 more = (blocks * t->bsize + v->cluster - 1) / v->cluster;
+    if (!t->alloc.size || (have + more) * v->cluster / t->bsize > IDX_BLOCKS) {
+        more = (IDX_BLOCKS * (UINT64)t->bsize) / v->cluster;
+        more = more > have ? more - have : 0;
+        if (!more || !t->alloc.size) return false;
+    }
+    if (t->grown == ~0ull) t->grown = have;
+    if (!alloc_clusters(v, &t->alloc, have, more)) return false;
+    t->alloc.size = t->alloc.init_size = (have + more) * v->cluster;
+    t->nblk = t->alloc.size / t->bsize;
+    t->bml = (UINT32)((t->nblk + 63) / 64 * 8);
+    t->alloc_dirty = t->bm_dirty = true;
+    return true;
+}
+
+/* A free block; its VCN, or ~0 */
+static UINT64 block_new(Tree *t)
+{
+    for (;;) {
+        for (UINT64 i = 0; i < t->nblk; i++)
+            if (!bit(t->bm, i)) { set_bit(t->bm, i, true); t->bm_dirty = true; return i * t->vpb; }
+        if (!tree_grow(t)) return ~0ull;
+    }
+}
+
+static bool block_fits(const Tree *t, const Node *nd) { return 0x40 + node_bytes(nd) <= t->bsize; }
+
+/* @nd as the root of record @rec; false if it does not fit (an internal
+ * root keeps to half the record, which keeps room for the folder's names) */
+static bool root_put(Tree *t, const Node *nd, UINT8 *rec)
+{
+    NtfsVol *v = t->v;
+    UINT32 rv_len = 0x20 + node_bytes(nd);
+    if (nd->end_sub != ~0ull && rv_len > v->rec_size / 2) return false;
+    UINT8 *rv = kzalloc(rv_len), *buf = kmalloc(v->rec_size);
+    bool ok = false;
+    if (rv && buf) {
+        memcpy(rv, t->rhead, 0x10);
+        UINT8 *ih = rv + 0x10;
+        UINT32 used = put_entries(ih, 0x10, nd->es, nd->n, nd->end_sub);
+        wr32(ih, 0x10);
+        wr32(ih + 4, used);
+        wr32(ih + 8, used);
+        ih[0xC] = nd->end_sub != ~0ull ? 1 : 0;
+        UINT8 *old = find_attr(rec, v->rec_size, AT_INDEX_ROOT, I30, 4);
+        UINT32 len = make_resident(buf, AT_INDEX_ROOT, I30, 4, rv, rv_len, 0);
+        if (rec_used(rec) - rd32(old + 4) + len <= v->rec_size) {
+            remove_attr(rec, old);
+            ok = insert_attr(v, rec, buf, len) != NULL;
+        }
+    }
+    kfree(rv); kfree(buf);
+    return ok;
+}
+
+static bool root_fits(Tree *t, const Node *nd)
+{
+    UINT8 *rec = kmalloc(t->v->rec_size);
+    if (!rec) return false;
+    memcpy(rec, t->rec, t->v->rec_size);
+    bool ok = root_put(t, nd, rec);
+    kfree(rec);
+    return ok;
+}
+
+/* Split the full block @nd: its first half stays, its middle entry goes up
+ * into @parent (pointing at it), the rest goes into a new block */
+static bool node_split(Tree *t, Node *nd, Node *parent)
+{
+    if (nd->n < 3 || t->nmade >= IDX_NODES) return false;
+    bool internal = nd->end_sub != ~0ull;
+    UINT32 total = 0, acc = 0, m = 0;
+    for (UINT32 i = 0; i < nd->n; i++) total += nd->es[i].len;
+    while (m < nd->n - 2 && acc + nd->es[m].len <= total / 2) acc += nd->es[m++].len;
+    if (!m) m = 1;
+    Node *r = &t->made[t->nmade];
+    memset(r, 0, sizeof(*r));
+    t->nmade++;
+    if (!node_reserve(r, nd->n - m - 1) || !node_reserve(parent, parent->n + 1)) return false;
+    UINT64 b = block_new(t);
+    if (b == ~0ull) return false;
+    r->vcn = b;
+    r->end_sub = nd->end_sub;
+    r->dirty = nd->dirty = parent->dirty = true;
+    memcpy(r->es, nd->es + m + 1, (nd->n - m - 1) * sizeof(Ent));
+    r->n = nd->n - m - 1;
+    Ent med = nd->es[m];
+    nd->n = m;
+    nd->end_sub = internal ? ent_sub(&med) : ~0ull;
+    Ent base = med;
+    if (internal) base.len -= 8;
+    Ent upe = with_sub(&base, nd->vcn);
+    kfree(med.e);
+    if (!upe.e) return false;
+    UINT32 p = parent->at;
+    if (p < parent->n) set_sub(&parent->es[p], b);
+    else parent->end_sub = b;
+    node_put(parent, p, upe);                                   /* (room reserved) */
+    return block_fits(t, nd) && block_fits(t, r);
+}
+
+static bool block_write(Tree *t, const Node *nd)
+{
+    UINT8 *blk = kzalloc(t->bsize);
+    if (!blk) return false;
+    memcpy(blk, "INDX", 4);
+    wr16(blk + 4, 0x28);
+    wr16(blk + 6, (UINT16)(t->bsize / BLOCK_SECTOR + 1));
+    wr64(blk + 0x10, nd->vcn);
+    UINT8 *hdr = blk + 0x18;
+    UINT32 len = put_entries(hdr, 0x28, nd->es, nd->n, nd->end_sub);
+    wr32(hdr, 0x28);
+    wr32(hdr + 4, len);
+    wr32(hdr + 8, t->bsize - 0x18);
+    hdr[0xC] = nd->end_sub != ~0ull ? 1 : 0;
+    usa_apply(blk, t->bsize);
+    bool ok = write_raw(t->v, &t->alloc, nd->vcn * t->vcn_unit, blk, t->bsize);
+    kfree(blk);
+    return ok;
+}
+
+/* Write the change: the new blocks, the changed ones (deepest first), then
+ * the folder's record (@rec_too, or when its root, allocation or bitmap
+ * changed), and give the record back in @drec.  1 done; 0 the record has
+ * no room (nothing written); -1 failed */
+static int tree_commit(Tree *t, bool rec_too, UINT8 *drec)
+{
+    NtfsVol *v = t->v;
+    UINT8 *rec = kmalloc(v->rec_size), *buf = kmalloc(v->rec_size);
+    int r = 0;
+    if (!rec || !buf) goto out;
+    memcpy(rec, t->rec, v->rec_size);
+    if (t->path[0].dirty) {
+        if (!root_put(t, &t->path[0], rec)) goto out;
+        rec_too = true;
+    }
+    if (t->alloc_dirty) {
+        remove_attr(rec, find_attr(rec, v->rec_size, AT_INDEX_ALLOCATION, I30, 4));
+        UINT32 len = make_nonresident(v, buf, v->rec_size / 2, AT_INDEX_ALLOCATION, I30, 4, &t->alloc,
+                                      t->alloc.size, t->alloc.size);
+        if (!len || !insert_attr(v, rec, buf, len)) goto out;
+    }
+    if (t->bm_dirty) {
+        UINT8 *ba = find_attr(rec, v->rec_size, AT_BITMAP, I30, 4);
+        if (rd32(ba + 0x10) == t->bml) memcpy(ba + rd16(ba + 0x14), t->bm, t->bml);
+        else {
+            remove_attr(rec, ba);
+            UINT32 len = make_resident(buf, AT_BITMAP, I30, 4, t->bm, t->bml, 0);
+            if (!insert_attr(v, rec, buf, len)) goto out;
+        }
+        rec_too = true;
+    }
+    r = -1;
+    for (UINT32 i = 0; i < t->nmade; i++)
+        if (!block_write(t, &t->made[i])) goto out;
+    for (UINT32 i = t->depth; i-- > 1; )
+        if (t->path[i].dirty && !block_write(t, &t->path[i])) goto out;
+    t->done = true;                                             /* (the clusters are in use now) */
+    if (rec_too && !write_record(v, t->dir, rec)) goto out;
+    memcpy(drec, rec, v->rec_size);
+    r = 1;
+out:
+    kfree(rec); kfree(buf);
+    return r;
+}
+
+/* Look @name up in folder @dir's index (@drec its record), reading one
+ * block per level: 1 found (a copy of its entry in *ent, when given), 0
+ * not there, -1 can't tell (read the whole index) */
+static int idx_find(NtfsVol *v, UINT64 dir, const UINT8 *drec, const UINT16 *name, UINT32 nlen, Ent *ent)
+{
+    Tree *t = tree_new(v, dir, drec, false);
+    if (!t) return -1;
+    int r = tree_seek(t, NULL, name, nlen);
+    if (r == 1 && ent) {
+        const Ent *e = &t->path[t->depth - 1].es[t->path[t->depth - 1].at];
+        UINT32 len = e->len - (t->path[t->depth - 1].end_sub != ~0ull ? 8 : 0);
+        ent->e = kmalloc(len);
+        ent->len = len;
+        if (ent->e) memcpy(ent->e, e->e, len);
+        else r = -1;
+    }
+    tree_free(t);
+    return r;
+}
+
+/* Insert entry @e (leaf form, copied) into folder @dir's index in place;
+ * @drec is the folder's record, written (and given back) with the change.
+ * 1 done; 0 not done here, nothing changed (rebuild the index); -1 failed */
+static int idx_insert(NtfsVol *v, UINT64 dir, UINT8 *drec, const Ent *e)
+{
+    Tree *t = tree_new(v, dir, drec, true);
+    if (!t) return 0;
+    int r = 0;
+    if (tree_seek(t, e->e + 0x10, NULL, 0) != 0) goto out;
+    Node *leaf = &t->path[t->depth - 1];
+    Ent c = { kmalloc(e->len), e->len };
+    if (!c.e) goto out;
+    memcpy(c.e, e->e, e->len);
+    if (!node_put(leaf, leaf->at, c)) { kfree(c.e); goto out; }
+    leaf->dirty = true;
+    for (INT32 L = (INT32)t->depth - 1; L >= 0; L--) {
+        Node *nd = &t->path[L];
+        if (L > 0) {
+            if (block_fits(t, nd)) break;
+            if (!node_split(t, nd, &t->path[L - 1])) goto out;
+            continue;
+        }
+        if (root_fits(t, nd)) break;
+        /* The root is full: its entries move down into a new block */
+        if (!t->alloc.size || t->depth + 1 >= MAX_DEPTH) goto out;   /* (a small folder: rebuilt whole) */
+        UINT64 b = block_new(t);
+        if (b == ~0ull) goto out;
+        memmove(&t->path[1], &t->path[0], t->depth * sizeof(Node));
+        t->depth++;
+        t->path[1].vcn = b;
+        t->path[1].dirty = true;
+        memset(&t->path[0], 0, sizeof(Node));
+        t->path[0].vcn = IDX_ROOT;
+        t->path[0].end_sub = b;
+        t->path[0].dirty = true;
+        L = 2;                                                   /* (on to the new block) */
+    }
+    r = tree_commit(t, true, drec);
+out:
+    tree_free(t);
+    return r;
+}
+
+/* Remove the entry for file @mft with key @key (a $FILE_NAME value) from
+ * folder @dir's index in place; as idx_insert */
+static int idx_remove(NtfsVol *v, UINT64 dir, UINT8 *drec, const UINT8 *key, UINT64 mft)
+{
+    Tree *t = tree_new(v, dir, drec, true);
+    if (!t) return 0;
+    int r = 0;
+    if (tree_seek(t, key, NULL, 0) != 1) goto out;
+    Node *nd = &t->path[t->depth - 1];
+    UINT32 i = nd->at;
+    if ((rd64(nd->es[i].e) & REF_MASK) != mft) goto out;
+    if (nd->end_sub == ~0ull) {                                  /* in a leaf */
+        if (nd->n == 1 && nd->vcn != IDX_ROOT) goto out;         /* (it would be left empty) */
+        kfree(node_take(nd, i).e);
+        nd->dirty = true;
+    } else {
+        /* In an internal node: the entry just before it, the last of the
+         * leaf its subtree ends in, takes its place */
+        UINT64 vcn = ent_sub(&nd->es[i]);
+        Node *leaf;
+        for (;;) {
+            if (t->depth >= MAX_DEPTH) goto out;
+            leaf = &t->path[t->depth];
+            if (!node_load(t, vcn, leaf)) goto out;
+            t->depth++;
+            if (leaf->end_sub == ~0ull) break;
+            vcn = leaf->end_sub;
+        }
+        if (leaf->n < 2) goto out;
+        Ent pred = node_take(leaf, leaf->n - 1);
+        leaf->dirty = true;
+        Ent rep = with_sub(&pred, ent_sub(&nd->es[i]));
+        kfree(pred.e);
+        if (!rep.e) goto out;
+        kfree(nd->es[i].e);
+        nd->es[i] = rep;
+        nd->dirty = true;
+        if (nd->vcn == IDX_ROOT ? !root_fits(t, nd) : !block_fits(t, nd)) goto out;
+    }
+    r = tree_commit(t, true, drec);
+out:
+    tree_free(t);
+    return r;
+}
+
+/* Refresh the copy of @f in the entry for file @mft with key @key in
+ * folder @dir's index, in place; as idx_insert (the record is written
+ * only if the entry is in its root) */
+static int idx_refresh(NtfsVol *v, UINT64 dir, UINT8 *drec, const UINT8 *key, UINT64 mft, const FnInfo *f)
+{
+    Tree *t = tree_new(v, dir, drec, true);
+    if (!t) return 0;
+    int r = 0;
+    if (tree_seek(t, key, NULL, 0) == 1) {
+        Node *nd = &t->path[t->depth - 1];
+        if ((rd64(nd->es[nd->at].e) & REF_MASK) == mft) {
+            fn_put(nd->es[nd->at].e + 0x10, f);
+            nd->dirty = true;
+            r = tree_commit(t, false, drec);
+        }
+    }
+    tree_free(t);
+    return r;
+}
+
 /* Refresh the copy of record @rec's (@mft's) sizes, times and attributes
  * in the entries its directories hold for it */
 static bool update_dir_entries(NtfsVol *v, UINT64 mft, const UINT8 *rec)
@@ -1862,11 +2387,14 @@ static bool update_dir_entries(NtfsVol *v, UINT64 mft, const UINT8 *rec)
     fn_info(v, rec, &f);
     bool ok = true;
     for (const UINT8 *fa = NULL; (fa = next_attr(rec, v->rec_size, fa, AT_FILE_NAME)); ) {
-        UINT64 dir = rd64(fa + rd16(fa + 0x14)) & REF_MASK;
+        const UINT8 *val = fa + rd16(fa + 0x14);
+        UINT64 dir = rd64(val) & REF_MASK;
         UINT8 *drec = kmalloc(v->rec_size);
         Ent *ents = NULL;
         UINT32 n = 0;
-        bool good = drec && read_record(v, dir, drec) && load_index(v, dir, drec, &ents, &n), any = false;
+        int in_place = drec && read_record(v, dir, drec) ? idx_refresh(v, dir, drec, val, mft, &f) : -1;
+        if (in_place) { kfree(drec); ok = ok && in_place > 0; continue; }
+        bool good = load_index(v, dir, drec, &ents, &n), any = false;
         for (UINT32 i = 0; good && i < n; i++) {
             if ((rd64(ents[i].e) & REF_MASK) != mft) continue;
             fn_put(ents[i].e + 0x10, &f);
@@ -1955,6 +2483,18 @@ out:
     return ok;
 }
 
+/* Add entry @e (taken over) to folder @dir's index: in place, else into
+ * the whole index (@ents, loaded here unless @loaded) rewritten; @drec is
+ * the folder's record */
+static bool index_add(NtfsVol *v, UINT64 dir, UINT8 *drec, Ent **ents, UINT32 *n, bool loaded, Ent e)
+{
+    int r = idx_insert(v, dir, drec, &e);
+    if (r) { kfree(e.e); return r > 0; }
+    if (!loaded && !load_index(v, dir, drec, ents, n)) { kfree(e.e); return false; }
+    if (!ents_insert(v, ents, n, e)) { kfree(e.e); return false; }
+    return write_index(v, dir, drec, *ents, *n);
+}
+
 bool NtfsCreate(NtfsVol *v, UINT64 dir, const char *name, bool is_dir, UINT64 *out)
 {
     if (!writing(v)) return false;
@@ -1971,7 +2511,9 @@ bool NtfsCreate(NtfsVol *v, UINT64 dir, const char *name, bool is_dir, UINT64 *o
     UINT64 r = 0;
     bool ok = false;
     if (!drec || !rec || !attr || !read_record(v, dir, drec) || !(rd16(drec + 0x16) & REC_IS_DIR)) goto out;
-    if (!load_index(v, dir, drec, &ents, &n) || ents_has(v, ents, n, wname, (UINT32)nlen)) goto out;
+    int has = idx_find(v, dir, drec, wname, (UINT32)nlen, NULL);
+    if (has > 0) goto out;
+    if (has < 0 && (!load_index(v, dir, drec, &ents, &n) || ents_has(v, ents, n, wname, (UINT32)nlen))) goto out;
     if (!(r = alloc_record(v))) goto out;
 
     /* the new record */
@@ -2021,9 +2563,8 @@ bool NtfsCreate(NtfsVol *v, UINT64 dir, const char *name, bool is_dir, UINT64 *o
 
     Ent e = make_entry(seq_ref(rec, r), fn, fnlen);
     if (!e.e) goto undo;
-    if (!ents_insert(v, &ents, &n, e)) { kfree(e.e); goto undo; }
     touch_si(drec, v->rec_size, t, true);
-    if (!write_index(v, dir, drec, ents, n)) goto undo;
+    if (!index_add(v, dir, drec, &ents, &n, has < 0, e)) goto undo;
     *out = r;
     ok = true;
     goto out;
@@ -2064,17 +2605,31 @@ static void ents_drop_name(NtfsVol *v, Ent *ents, UINT32 *n, UINT64 mft, UINT64 
     *n = o;
 }
 
-/* Remove the names @mft has in @dir (@name only, if given) from @dir's index */
-static bool unlink_from(NtfsVol *v, UINT64 dir, UINT64 mft, const UINT16 *name, UINT32 nlen)
+/* Remove the names @mft has in @dir (@name only, if given) from @dir's
+ * index; @rec is the file's record, still with those names */
+static bool unlink_from(NtfsVol *v, UINT64 dir, UINT64 mft, const UINT8 *rec, const UINT16 *name, UINT32 nlen)
 {
     UINT8 *drec = kmalloc(v->rec_size);
     Ent *ents = NULL;
-    UINT32 n = 0;
-    bool ok = drec && read_record(v, dir, drec) && load_index(v, dir, drec, &ents, &n);
-    if (ok) {
-        ents_drop_name(v, ents, &n, mft, dir, name, nlen);
-        touch_si(drec, v->rec_size, now_ft(), true);
-        ok = write_index(v, dir, drec, ents, n);
+    UINT32 n = 0, gone = 0;
+    bool ok = drec && read_record(v, dir, drec), whole = false;
+    UINT64 t = now_ft();
+    for (const UINT8 *fa = NULL; ok && !whole && (fa = next_attr(rec, v->rec_size, fa, AT_FILE_NAME)); ) {
+        const UINT8 *val = fa + rd16(fa + 0x14);
+        if (!fn_of(v, val, dir, name, nlen)) continue;
+        touch_si(drec, v->rec_size, t, true);
+        int r = idx_remove(v, dir, drec, val, mft);
+        if (r < 0) ok = false;
+        else if (r == 0) whole = true;
+        else gone++;
+    }
+    if (ok && (whole || !gone)) {                                /* (as it was always done) */
+        ok = load_index(v, dir, drec, &ents, &n);
+        if (ok) {
+            ents_drop_name(v, ents, &n, mft, dir, name, nlen);
+            touch_si(drec, v->rec_size, t, true);
+            ok = write_index(v, dir, drec, ents, n);
+        }
     }
     if (ents) ents_free(ents, n);
     kfree(drec);
@@ -2115,7 +2670,7 @@ bool NtfsDelete(NtfsVol *v, UINT64 dir, UINT64 mft, const char *name)
         if (fn_of(v, val, dir, name ? wname : NULL, (UINT32)nlen)) here++;
     }
     if (!here) goto out;
-    if (!unlink_from(v, dir, mft, name ? wname : NULL, (UINT32)nlen)) goto out;
+    if (!unlink_from(v, dir, mft, rec, name ? wname : NULL, (UINT32)nlen)) goto out;
     if (names > here) {                                          /* drop those names only: the others keep the file */
         UINT8 *fa;
         while ((fa = (UINT8 *)next_attr(rec, v->rec_size, NULL, AT_FILE_NAME))) {
@@ -2192,14 +2747,16 @@ bool NtfsRename(NtfsVol *v, UINT64 old_dir, UINT64 mft, const char *old_name, UI
     if (old_name && (olen = utf8_to_utf16(old_name, wold, 255)) <= 0) return false;
     const UINT16 *oname = old_name ? wold : NULL;
     UINT8 *rec = kmalloc(v->rec_size), *drec = kmalloc(v->rec_size), *attr = kmalloc(v->rec_size);
+    UINT8 *orig = kmalloc(v->rec_size);
     UINT8 fn[0x42 + 2 * 255];
     Ent *ents = NULL;
     UINT32 n = 0;
     Stream moved;
     memset(&moved, 0, sizeof(moved));
     bool ok = false, written = false;
-    if (!rec || !drec || !attr || !read_record(v, mft, rec) || !read_record(v, new_dir, drec)) goto out;
+    if (!rec || !drec || !attr || !orig || !read_record(v, mft, rec) || !read_record(v, new_dir, drec)) goto out;
     if (!(rd16(drec + 0x16) & REC_IS_DIR)) goto out;
+    memcpy(orig, rec, v->rec_size);                              /* (with the names that go) */
     bool is_dir = rd16(rec + 0x16) & REC_IS_DIR;
     /* the names it has in @old_dir (@old_name and its alias, if given) go */
     UINT64 alloc = 0, size = 0;
@@ -2224,23 +2781,29 @@ bool NtfsRename(NtfsVol *v, UINT64 old_dir, UINT64 mft, const char *old_name, UI
     count_links(v, rec);
 
     /* the new name must be free in @new_dir (the file itself may hold it: a case change) */
-    if (!load_index(v, new_dir, drec, &ents, &n)) goto out;
-    if (new_dir == old_dir) ents_drop_name(v, ents, &n, mft, old_dir, oname, (UINT32)olen);
-    if (ents_has(v, ents, n, wname, (UINT32)nlen)) goto out;
+    Ent same = { NULL, 0 };
+    int has = idx_find(v, new_dir, drec, wname, (UINT32)nlen, &same);
+    if (has > 0 && !((rd64(same.e) & REF_MASK) == mft && new_dir == old_dir)) { kfree(same.e); goto out; }
+    kfree(same.e);
+    if (has != 0) {                                              /* (its own name, or can't tell: look at all of them) */
+        if (!load_index(v, new_dir, drec, &ents, &n)) goto out;
+        if (new_dir == old_dir) ents_drop_name(v, ents, &n, mft, old_dir, oname, (UINT32)olen);
+        bool taken = ents_has(v, ents, n, wname, (UINT32)nlen);
+        ents_free(ents, n);
+        ents = NULL; n = 0;
+        if (taken) goto out;
+    }
     touch_si(rec, v->rec_size, t, false);
     if (!write_record(v, mft, rec)) goto out;
     written = true;
-    if (new_dir != old_dir && !unlink_from(v, old_dir, mft, oname, (UINT32)olen)) goto out;
-    if (new_dir != old_dir) {                                    /* (the record of @new_dir is unchanged so far) */
-        ents_free(ents, n);
-        ents = NULL; n = 0;
-        if (!read_record(v, new_dir, drec) || !load_index(v, new_dir, drec, &ents, &n)) goto out;
-    }
+    if (!unlink_from(v, old_dir, mft, orig, oname, (UINT32)olen)) goto out;
+    if (!read_record(v, new_dir, drec)) goto out;                /* (changed if it is @old_dir) */
     Ent e = make_entry(seq_ref(rec, mft), fn, fnlen);
-    if (!e.e || !ents_insert(v, &ents, &n, e)) { kfree(e.e); goto out; }
+    if (!e.e) goto out;
     touch_si(drec, v->rec_size, t, true);
-    ok = write_index(v, new_dir, drec, ents, n);
+    ok = index_add(v, new_dir, drec, &ents, &n, false, e);
 out:
+    kfree(orig);
     if (!written && moved.nruns) free_runs(v, moved.runs, moved.nruns);
     stream_free(&moved);
     if (ents) ents_free(ents, n);
@@ -2268,7 +2831,9 @@ bool NtfsLink(NtfsVol *v, UINT64 mft, UINT64 dir, const char *name)
     if (!rec || !drec || !attr || !read_record(v, mft, rec) || !read_record(v, dir, drec)) goto out;
     if (!(rd16(drec + 0x16) & REC_IS_DIR) || (rd16(rec + 0x16) & REC_IS_DIR)) goto out;
     if (next_attr(rec, v->rec_size, NULL, AT_ATTRIBUTE_LIST)) goto out;
-    if (!load_index(v, dir, drec, &ents, &n) || ents_has(v, ents, n, wname, (UINT32)nlen)) goto out;
+    int has = idx_find(v, dir, drec, wname, (UINT32)nlen, NULL);
+    if (has > 0) goto out;
+    if (has < 0 && (!load_index(v, dir, drec, &ents, &n) || ents_has(v, ents, n, wname, (UINT32)nlen))) goto out;
     if (!make_room(v, rec, align8(0x18 + 0x42 + 2 * (UINT32)nlen), &moved)) goto out;
     UINT64 alloc = 0, size = 0;
     const UINT8 *da = next_attr(rec, v->rec_size, NULL, AT_DATA);
@@ -2283,9 +2848,9 @@ bool NtfsLink(NtfsVol *v, UINT64 mft, UINT64 dir, const char *name)
     if (!write_record(v, mft, rec)) goto out;
     written = true;
     Ent e = make_entry(seq_ref(rec, mft), fn, fnlen);
-    if (!e.e || !ents_insert(v, &ents, &n, e)) { kfree(e.e); goto out; }
+    if (!e.e) goto out;
     touch_si(drec, v->rec_size, t, true);
-    ok = write_index(v, dir, drec, ents, n);
+    ok = index_add(v, dir, drec, &ents, &n, has < 0, e);
 out:
     if (!written && moved.nruns) free_runs(v, moved.runs, moved.nruns);
     stream_free(&moved);
@@ -3318,6 +3883,22 @@ static bool lookup_one(const NtfsEntry *e, void *ctx)
 bool NtfsLookup(NtfsVol *v, UINT64 dir, const char *name, UINT64 *mft, bool *is_dir)
 {
     Lookup l = { name, 0, false, false };
+    /* Down the index's tree, as Windows looks a name up */
+    UINT16 wname[255];
+    int nlen = utf8_to_utf16(name, wname, 255);
+    UINT8 *rec = nlen > 0 ? kmalloc(v->rec_size) : NULL;
+    Ent e = { NULL, 0 };
+    int r = rec && read_record(v, dir, rec) ? idx_find(v, dir, rec, wname, (UINT32)nlen, &e) : -1;
+    kfree(rec);
+    if (!r) return false;
+    if (r > 0) {                                                  /* (as the listing gives it) */
+        Walk w;
+        memset(&w, 0, sizeof(w));
+        w.dir = dir; w.fn = lookup_one; w.ctx = &l;
+        emit(&w, e.e, e.len);
+        kfree(e.e);
+        if (l.found) { *mft = l.mft; if (is_dir) *is_dir = l.dir; return true; }
+    }
     if (!NtfsList(v, dir, lookup_one, &l) && !l.found) return false;
     if (l.found) { *mft = l.mft; if (is_dir) *is_dir = l.dir; }
     return l.found;

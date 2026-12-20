@@ -149,9 +149,11 @@ A = r'C:\Apps'
 def load_apps():
     """The programs in tests/appcorpus/*.py, in file-name order.  Each file
     defines APP (an App; App, Test, A and DRIVE_LABEL are given to it) and
-    DOC, its name in README's list (tools/docgen.py).  One file per
-    program, so changes adding programs add files instead of editing a
-    shared list."""
+    DOC, its name in README's list (tools/docgen.py), and may define STORE,
+    the program's App Store listing (tools/ci/build_catalog.py: a catalog
+    entry, the name of the entry it is listed under, or False for a test
+    that is not of a Store program).  One file per program, so changes
+    adding programs add files instead of editing a shared list."""
     import glob
     apps = []
     for f in sorted(glob.glob(os.path.join(ROOT, 'tests', 'appcorpus', '*.py'))):
@@ -161,6 +163,7 @@ def load_apps():
         if not isinstance(ns.get('APP'), App):
             sys.exit(f'{f}: APP must be an App')
         ns['APP'].file = os.path.basename(f)     # tools/ci/store_badges.py matches docs/compatibility by it
+        ns['APP'].listing = ns.get('STORE')       # tools/ci/build_catalog.py
         apps.append(ns['APP'])
     return apps
 

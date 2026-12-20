@@ -153,7 +153,13 @@ int main(void)
     check("HttpSetUrlGroupProperty binds the queue", HttpSetUrlGroupProperty(group, HttpServerBindingProperty, &bind, sizeof(bind)) == NO_ERROR);
     WCHAR url[64];
     swprintf(url, 64, L"http://localhost:%d/nova/", PORT);
-    check("HttpAddUrlToUrlGroup http://localhost:8137/nova/", HttpAddUrlToUrlGroup(group, url, 7, 0) == NO_ERROR);
+    ULONG added = HttpAddUrlToUrlGroup(group, url, 7, 0);
+    check("HttpAddUrlToUrlGroup http://localhost:8137/nova/ (just after another run's connections closed)", added == NO_ERROR);
+    if (added != NO_ERROR) {                    /* (nothing listens: the receives below would wait for ever) */
+        printf("HttpAddUrlToUrlGroup: error %lu\n", added);
+        printf("httpapitest: %d passed, %d failed\n", passed, failed);
+        return 1;
+    }
     HTTP_URL_GROUP_ID other = 0;
     HttpCreateUrlGroup(session, &other, 0);
     check("the same prefix in a second group: ERROR_ALREADY_EXISTS", HttpAddUrlToUrlGroup(other, url, 1, 0) == ERROR_ALREADY_EXISTS);

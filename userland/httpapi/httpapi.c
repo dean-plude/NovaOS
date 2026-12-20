@@ -33,10 +33,9 @@
 #include <http.h>
 
 __declspec(dllimport) void WINAPI NovaIoComplete(HANDLE h, OVERLAPPED *o, LONG status, DWORD bytes);
+__declspec(dllimport) HANDLE WINAPI NovaIoPort(HANDLE h, ULONG_PTR *key);
+__declspec(dllimport) void WINAPI NovaIoCompletePort(HANDLE port, ULONG_PTR key, OVERLAPPED *o, LONG status, DWORD bytes);
 
-#ifndef SO_EXCLUSIVEADDRUSE
-#define SO_EXCLUSIVEADDRUSE ((int)(~SO_REUSEADDR))
-#endif
 #ifndef ERROR_CONNECTION_INVALID
 #define ERROR_CONNECTION_INVALID 1229
 #endif
@@ -100,11 +99,14 @@ typedef struct Recv {
     ULONG len;
     ULONG *bytes;
     OVERLAPPED *ov;                     /* or wait on done */
+    BOOL pended;                        /* returned ERROR_IO_PENDING: finishes on ... */
+    HANDLE port;                        /* ... the completion port (and key) the queue had then */
+    ULONG_PTR key;
     HANDLE done;
     ULONG error, got;
 } Recv;
 
-typedef struct Waiter { struct Waiter *next; HANDLE queue; OVERLAPPED *ov; } Waiter;
+typedef struct Waiter { struct Waiter *next; HANDLE port; ULONG_PTR key; OVERLAPPED *ov; } Waiter;
 
 struct Queue {
     Queue *next;
@@ -150,18 +152,30 @@ static void lock(void) { AcquireSRWLockExclusive(&g_lock); }
 static void unlock(void) { ReleaseSRWLockExclusive(&g_lock); }
 static ULONGLONG new_id(void) { return g_next_id++; }
 
-/* A finished overlapped call, to complete once the lock is dropped */
-typedef struct Done { HANDLE h; OVERLAPPED *ov; LONG status; DWORD bytes; } Done;
+/* A finished overlapped call, to complete once the lock is dropped.  One
+ * that finished at once goes through the handle (NovaIoComplete: no
+ * packet on success when the handle skips them); one that pended always
+ * posts its packet, to the port the handle had when it pended */
+typedef struct Done { BOOL pended; HANDLE h; ULONG_PTR key; OVERLAPPED *ov; LONG status; DWORD bytes; } Done;
 typedef struct Dones { Done d[64]; int n; } Dones;
 
 static void add_done(Dones *ds, HANDLE h, OVERLAPPED *ov, LONG status, DWORD bytes)
 {
-    if (ds->n < 64) { Done *d = &ds->d[ds->n++]; d->h = h; d->ov = ov; d->status = status; d->bytes = bytes; }
+    if (ds->n < 64) { Done *d = &ds->d[ds->n++]; d->pended = FALSE; d->h = h; d->key = 0; d->ov = ov; d->status = status; d->bytes = bytes; }
+}
+
+static void add_pended(Dones *ds, HANDLE port, ULONG_PTR key, OVERLAPPED *ov, LONG status, DWORD bytes)
+{
+    if (ds->n < 64) { Done *d = &ds->d[ds->n++]; d->pended = TRUE; d->h = port; d->key = key; d->ov = ov; d->status = status; d->bytes = bytes; }
 }
 
 static void run_dones(Dones *ds)
 {
-    for (int i = 0; i < ds->n; i++) NovaIoComplete(ds->d[i].h, ds->d[i].ov, ds->d[i].status, ds->d[i].bytes);
+    for (int i = 0; i < ds->n; i++) {
+        Done *d = &ds->d[i];
+        if (d->pended) NovaIoCompletePort(d->h, d->key, d->ov, d->status, d->bytes);
+        else NovaIoComplete(d->h, d->ov, d->status, d->bytes);
+    }
     ds->n = 0;
 }
 
@@ -560,7 +574,9 @@ static void deliver(Queue *q, Req *r, Recv *v, Dones *ds)
     }
     if (v->bytes && !v->ov) *v->bytes = v->got;
     if (v->ov) {
-        add_done(ds, q->h, v->ov, v->error == NO_ERROR ? ST_SUCCESS : ST_BUFFER_OVERFLOW, v->got);
+        LONG st = v->error == NO_ERROR ? ST_SUCCESS : ST_BUFFER_OVERFLOW;
+        if (v->pended) add_pended(ds, v->port, v->key, v->ov, st, v->got);
+        else add_done(ds, q->h, v->ov, st, v->got);
         free(v);
     } else {
         SetEvent(v->done);
@@ -728,7 +744,7 @@ static void close_conn(Conn *c, Dones *ds)
     c->closed = TRUE;
     for (Waiter *w = c->waiters; w; ) {
         Waiter *n = w->next;
-        add_done(ds, w->queue, w->ov, ST_SUCCESS, 0);
+        add_pended(ds, w->port, w->key, w->ov, ST_SUCCESS, 0);
         free(w);
         w = n;
     }
@@ -868,7 +884,10 @@ static SOCKET listen_on(int family, BOOL any, USHORT port, ULONG *error)
     SOCKET s = socket(family, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET) { *error = ERROR_NOT_SUPPORTED; return s; }
     int one = 1;
-    setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&one, sizeof(one));
+    /* (connections accepted here inherit this, so the port can be listened
+     * on again while closed ones from it wait out TIME-WAIT, as on Windows;
+     * a second listener on the port is still refused) */
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, sizeof(one));
     struct sockaddr_storage a;
     memset(&a, 0, sizeof(a));
     int alen;
@@ -1200,7 +1219,7 @@ static void shut_queue(Queue *q, Dones *ds)
         q->recvs = v->next;
         v->error = ERROR_OPERATION_ABORTED;
         v->got = 0;
-        if (v->ov) { add_done(ds, q->h, v->ov, ST_CANCELLED, 0); free(v); }
+        if (v->ov) { add_pended(ds, v->port, v->key, v->ov, ST_CANCELLED, 0); free(v); }
         else SetEvent(v->done);
     }
     Req **lists[3] = { &q->arrived, &q->held, &q->active };
@@ -1323,7 +1342,14 @@ HTTPAPI_LINKAGE ULONG WINAPI HttpReceiveHttpRequest(HANDLE queue, HTTP_REQUEST_I
         Recv **tail = &q->recvs;                /* to wait, in order */
         while (*tail) tail = &(*tail)->next;
         *tail = v;
-        if (ov) { unlock(); return ERROR_IO_PENDING; }
+        if (ov) {
+            /* (pending: it finishes on the port the handle has now, with a
+             * packet even on success, as a pended request does on Windows) */
+            v->pended = TRUE;
+            v->port = NovaIoPort(q->h, &v->key);
+            unlock();
+            return ERROR_IO_PENDING;
+        }
         unlock();
         WaitForSingleObject(v->done, INFINITE);
         ULONG e = v->error;
@@ -1575,7 +1601,7 @@ HTTPAPI_LINKAGE ULONG WINAPI HttpWaitForDisconnect(HANDLE queue, HTTP_CONNECTION
     }
     Waiter *w = calloc(1, sizeof(*w));
     if (!w) { unlock(); if (done) CloseHandle(done); return ERROR_NOT_ENOUGH_MEMORY; }
-    w->queue = queue;
+    if (ov) w->port = NovaIoPort(queue, &w->key);       /* (synchronous: no port, the event alone) */
     w->ov = ov ? ov : &own;
     w->next = c->waiters;
     c->waiters = w;

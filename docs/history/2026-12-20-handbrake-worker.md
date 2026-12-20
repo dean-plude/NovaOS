@@ -12,5 +12,7 @@ encode on a machine with fewer processors
 The corpus test now takes the worker's path: `DOTNET_PROCESSOR_COUNT=4`
 makes .NET report four processors in the test's two-processor machine,
 so HandBrake starts its worker, sends it the job and follows the encode
-over HTTP.  The encoded video and the muxer's summary in
-HandBrake's log are checked as before.
+over HTTP.  The worker's own log (`activity_log.worker.PID.txt`, which it
+opens when HandBrake's first command reaches it over HTTP) must be in
+HandBrake's logs folder afterwards, and the encoded video and the muxer's
+summary in HandBrake's log are checked as before.

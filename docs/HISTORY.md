@@ -19991,6 +19991,23 @@ is saved.  We could not check on Windows itself whether OBS 30.2.3
 leaves the focus on OK there too, but Qt chooses the focused widget
 itself, from window messages that NovaOS sends in Windows' order.
 
+## HandBrake encodes in its worker process
+
+HandBrake keeps its encodes out of its window's process when the machine
+has four or more processors, as most PCs do: it starts
+`HandBrake.Worker.exe`, which runs `hb.dll`, and drives it over HTTP on
+`127.0.0.1:8037`, the worker listening with .NET's `HttpListener`.  That
+needs the HTTP Server API, which NovaOS now has
+([httpapi.dll](2026-12-20-httpapi.md)); before it, HandBrake could only
+encode on a machine with fewer processors
+([HandBrake encodes a clip](2026-12-16-handbrake-encode.md)).
+
+The corpus test now takes the worker's path: `DOTNET_PROCESSOR_COUNT=4`
+makes .NET report four processors in the test's two-processor machine,
+so HandBrake starts its worker, sends it the job and reads its progress
+and log over HTTP.  The encoded video and the muxer's summary in
+HandBrake's log are checked as before.
+
 ## An HTTP server API for .NET's HttpListener
 
 .NET's `HttpListener` on Windows is a thin layer over the HTTP Server API

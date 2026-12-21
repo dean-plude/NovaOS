@@ -60,6 +60,8 @@ SAMPLE = 'NovaOS app corpus\na needle in a haystack\nthe end\n'
 PAD_PORT = 10720                    # the game pad's peer (tools/padpeer.py); its control port is PAD_PORT + 100
 ECHO_PORT = 2323                    # the echo server PuTTY connects to (on the host)
 HTTPS_PORT = 8443                   # the HTTPS server Firefox loads a page from (on the host)
+TRACKER_PORT = 6969                 # the BitTorrent tracker qBittorrent announces to (on the host)
+BT_PORT = 6881                      # the BitTorrent peer that seeds corpus.torrent (on the host)
 SSH_PORT = 2222                     # the SSH and SFTP server PuTTY and WinSCP sign in to (on the host)
 SSH_USER = SSH_PASSWORD = 'novaos'  # its one account
 SSH_HOSTKEY = '@SSH_HOSTKEY@'       # in a test's command: the server's host key fingerprint (SHA256:...)
@@ -119,11 +121,12 @@ class App:
     the network.  @ssh: the SSH and SFTP server (SshServer) runs on the
     host and NovaOS gets the network; app.hostkey is its host key's
     fingerprint before @unpack runs, and SSH_HOSTKEY in a test's command
-    becomes it."""
+    becomes it.  @bt: the BitTorrent tracker and seeder of corpus.torrent
+    (BtSeeder) run on the host and NovaOS gets the network."""
     def __init__(self, name, version, url, dir, tests, unpack='zip', strip=0, extra=(),
                  gui=False, net=False, interact=None, https=False, store=None, processes=False,
                  mic=False, sound=None, runtimes=(), pad=None, mutable=False, online=False, reference=True,
-                 close_wait=120, closes=1, close_gap=5, printer=False, ssh=False):
+                 close_wait=120, closes=1, close_gap=5, printer=False, ssh=False, bt=False):
         self.name, self.version, self.url, self.dir, self.tests = name, version, url, dir, tests
         self.unpack, self.strip, self.extra = unpack, strip, list(extra)
         self.gui, self.net, self.interact = gui, net, interact
@@ -136,6 +139,7 @@ class App:
         self.close_gap = close_gap
         self.printer = printer
         self.ssh, self.hostkey = ssh, None
+        self.bt = bt
 
 
 def pad(line):
@@ -168,7 +172,7 @@ def load_apps():
         ns = {'App': App, 'Test': Test, 'A': A, 'DRIVE_LABEL': DRIVE_LABEL, 'ROOT': ROOT, 'ECHO_PORT': ECHO_PORT,
               'HTTPS_PORT': HTTPS_PORT, 'IPP_BASE': IPP_BASE, 'IPP_PRINTER': IPP_PRINTER, 'pad': pad, '__file__': f,
               'SSH_PORT': SSH_PORT, 'SSH_USER': SSH_USER, 'SSH_PASSWORD': SSH_PASSWORD, 'SSH_HOSTKEY': SSH_HOSTKEY,
-              'SSH_FILE': SSH_FILE}
+              'SSH_FILE': SSH_FILE, 'bt_uploaded': lambda: bt_uploaded(), 'SAMPLE': SAMPLE}
         exec(compile(open(f).read(), f, 'exec'), ns)
         if not isinstance(ns.get('APP'), App):
             sys.exit(f'{f}: APP must be an App')
@@ -698,13 +702,117 @@ def bencode(v):
     return b'd' + b''.join(bencode(k) + bencode(v[k]) for k in sorted(v)) + b'e'
 
 
-def make_torrent(name, data):
-    """A .torrent of one file, @name holding @data (no tracker: nothing to
-    reach from the corpus VM)"""
+def torrent_info(name, data):
+    """The info dictionary of a one-file torrent, @name holding @data"""
     piece = 16384
     pieces = b''.join(hashlib.sha1(data[i:i + piece]).digest() for i in range(0, len(data), piece))
-    return bencode({'created by': 'NovaOS app corpus', 'creation date': 1767268800,
-                    'info': {'name': name, 'length': len(data), 'piece length': piece, 'pieces': pieces}})
+    return {'name': name, 'length': len(data), 'piece length': piece, 'pieces': pieces}
+
+
+def make_torrent(name, data):
+    """A .torrent of one file, @name holding @data, announced to the
+    corpus's tracker (BtSeeder, on the host, when a program asks for it)"""
+    return bencode({'announce': f'http://10.0.2.2:{TRACKER_PORT}/announce', 'created by': 'NovaOS app corpus',
+                    'creation date': 1767268800, 'info': torrent_info(name, data)})
+
+
+class BtSeeder:
+    """What qBittorrent downloads corpus.torrent from: an HTTP tracker on
+    TRACKER_PORT whose one peer is this seeder, at 10.0.2.2:BT_PORT on
+    QEMU's user network, which has the whole file (hello.txt, SAMPLE) and
+    answers in plain BitTorrent (BEP 3: handshake, bitfield, unchoke, piece
+    for each request; no encryption or extensions).  .announces and
+    .uploaded count what came in and went out."""
+    def __init__(self, data=SAMPLE.encode()):
+        self.data = data
+        self.info = torrent_info('hello.txt', data)
+        self.hash = hashlib.sha1(bencode(self.info)).digest()
+        self.announces, self.uploaded = 0, 0
+        seeder = self
+
+        class Tracker(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seeder.announces += 1
+                peer = socket.inet_aton('10.0.2.2') + struct.pack('>H', BT_PORT)
+                body = bencode({'interval': 30, 'complete': 1, 'incomplete': 0, 'peers': peer})
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/plain')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        self.tracker = http.server.ThreadingHTTPServer(('0.0.0.0', TRACKER_PORT), Tracker)
+        threading.Thread(target=self.tracker.serve_forever, daemon=True).start()
+        self.sock = socket.socket()
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(('0.0.0.0', BT_PORT))
+        self.sock.listen(5)
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            try:
+                c, _ = self.sock.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.serve, args=(c,), daemon=True).start()
+
+    @staticmethod
+    def recv(c, n):
+        b = b''
+        while len(b) < n:
+            d = c.recv(n - len(b))
+            if not d:
+                raise OSError('closed')
+            b += d
+        return b
+
+    def serve(self, c):
+        try:
+            c.settimeout(120)
+            hs = self.recv(c, 68)
+            if hs[:20] != b'\x13BitTorrent protocol' or hs[28:48] != self.hash:
+                return
+            c.sendall(b'\x13BitTorrent protocol' + bytes(8) + self.hash + b'-NV0001-' + b'corpusseeder')
+            npieces = len(self.info['pieces']) // 20
+            field = bytearray((npieces + 7) // 8)
+            for i in range(npieces):
+                field[i // 8] |= 0x80 >> (i % 8)
+            c.sendall(struct.pack('>IB', 1 + len(field), 5) + bytes(field))      # bitfield
+            c.sendall(struct.pack('>IB', 1, 1))                                     # unchoke
+            plen = self.info['piece length']
+            while True:
+                n = struct.unpack('>I', self.recv(c, 4))[0]
+                if not n:
+                    continue                                                        # keep-alive
+                msg = self.recv(c, n)
+                if msg[0] == 2:                                                     # interested
+                    c.sendall(struct.pack('>IB', 1, 1))
+                elif msg[0] == 6 and n == 13:                                       # request
+                    index, begin, length = struct.unpack('>III', msg[1:])
+                    block = self.data[index * plen + begin:index * plen + begin + length]
+                    c.sendall(struct.pack('>IBII', 9 + len(block), 7, index, begin) + block)
+                    self.uploaded += len(block)
+        except (OSError, struct.error, IndexError):
+            pass
+        finally:
+            c.close()
+
+    def close(self):
+        self.tracker.shutdown()
+        self.tracker.server_close()
+        self.sock.close()
+
+
+def bt_uploaded():
+    """What the corpus's BitTorrent seeder has sent (0 when it is not running)"""
+    return g_seeder.uploaded if g_seeder else 0
+
+
+g_seeder = None
 
 
 def make_png(path, w=320, h=240):
@@ -833,7 +941,7 @@ def reference_png(shot):
 
 def network_required(apps):
     """Network access belongs to the selected apps, independently of fixtures."""
-    return any(app.net or app.https or app.online or app.printer or app.ssh for app in apps)
+    return any(app.net or app.https or app.online or app.printer or app.ssh or app.bt for app in apps)
 
 
 def reference_desktop(nova, work):
@@ -936,6 +1044,8 @@ def main():
 
     ntfs = make_ntfs(os.path.join(work, 'ntfs.img')) if any(x.name == 'NovaOS' for x in staged) else None
     echo = EchoServer() if any(x.net for x in staged) else None
+    global g_seeder
+    g_seeder = BtSeeder() if any(x.bt for x in staged) else None
     ipp = subprocess.Popen([sys.executable, '-u', os.path.join(ROOT, 'tools', 'ippprinter.py'), '--port', str(IPP_PORT)],
                            stdout=open(os.path.join(a.out, 'ippprinter.log'), 'w'), stderr=subprocess.STDOUT) \
         if any(x.printer for x in staged) else None
@@ -1054,6 +1164,8 @@ def main():
             echo.close()
         if ssh:
             ssh.close()
+        if g_seeder:
+            g_seeder.close()
         if https:
             https.close()
         if ipp:

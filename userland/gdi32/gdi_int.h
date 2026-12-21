@@ -167,6 +167,13 @@ static inline void blend(NOVA_DC *d, int x, int y, COLORREF c, int a)
     *p = to_native(d, RGB(r, g, b));
 }
 
+/* metafile.c: what it keeps of map modes and extents, and recordings */
+void mf_set_map(HDC h, int mode);
+void mf_set_wext(HDC h, int x, int y);
+void mf_set_vext(HDC h, int x, int y);
+void mf_set_worg(HDC h, int x, int y);
+void mf_dc_deleted(HDC h);
+
 /* print.c: printer DCs */
 HDC  print_create(LPCWSTR name, const DEVMODEW *mode);
 void print_delete(HDC h);

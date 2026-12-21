@@ -294,8 +294,8 @@ GDIAPI HRGN CreatePolyPolygonRgn(const POINT *pt, const INT *counts, int n, int 
 /* -----------------------------------------------------------------------
  * Mapping (MM_TEXT: the extents are 1:1), layout (left to right)
  * ----------------------------------------------------------------------- */
-GDIAPI BOOL SetViewportExtEx(HDC h, int x, int y, LPSIZE old) { (void)x; (void)y; if (!dc_of(h)) return FALSE; if (old) { old->cx = old->cy = 1; } return TRUE; }
-GDIAPI BOOL SetWindowExtEx(HDC h, int x, int y, LPSIZE old) { (void)x; (void)y; if (!dc_of(h)) return FALSE; if (old) { old->cx = old->cy = 1; } return TRUE; }
+GDIAPI BOOL SetViewportExtEx(HDC h, int x, int y, LPSIZE old) { if (!dc_of(h)) return FALSE; mf_set_vext(h, x, y); if (old) { old->cx = old->cy = 1; } return TRUE; }
+GDIAPI BOOL SetWindowExtEx(HDC h, int x, int y, LPSIZE old) { if (!dc_of(h)) return FALSE; mf_set_wext(h, x, y); if (old) { old->cx = old->cy = 1; } return TRUE; }
 GDIAPI BOOL ScaleViewportExtEx(HDC h, int xn, int xd, int yn, int yd, LPSIZE old) { (void)xn; (void)xd; (void)yn; (void)yd; return SetViewportExtEx(h, 1, 1, old); }
 GDIAPI BOOL ScaleWindowExtEx(HDC h, int xn, int xd, int yn, int yd, LPSIZE old) { (void)xn; (void)xd; (void)yn; (void)yd; return SetWindowExtEx(h, 1, 1, old); }
 GDIAPI DWORD GetLayout(HDC h) { return dc_of(h) ? 0 : GDI_ERROR; }
@@ -398,36 +398,5 @@ GDIAPI BOOL ResizePalette(HPALETTE pal, UINT n)
 
 GDIAPI BOOL AnimatePalette(HPALETTE pal, UINT first, UINT n, const void *in) { return SetPaletteEntries(pal, first, n, in) == n; }
 
-/* -----------------------------------------------------------------------
- * Metafiles: not recorded.  The recording DC draws into a memory DC, and
- * closing it gives no metafile (ERROR_NOT_SUPPORTED), as does reading or
- * playing one.
- * ----------------------------------------------------------------------- */
-GDIAPI HDC CreateEnhMetaFileW(HDC ref, LPCWSTR file, const RECT *rc, LPCWSTR desc) { (void)file; (void)rc; (void)desc; return CreateCompatibleDC(ref); }
-GDIAPI HDC CreateEnhMetaFileA(HDC ref, LPCSTR file, const RECT *rc, LPCSTR desc) { (void)file; (void)rc; (void)desc; return CreateCompatibleDC(ref); }
-GDIAPI HDC CreateMetaFileW(LPCWSTR file) { (void)file; return CreateCompatibleDC(0); }
-GDIAPI HDC CreateMetaFileA(LPCSTR file) { (void)file; return CreateCompatibleDC(0); }
-GDIAPI HANDLE CloseEnhMetaFile(HDC h) { if (h) DeleteDC(h); SetLastError(ERROR_NOT_SUPPORTED); return NULL; }
-GDIAPI HANDLE CloseMetaFile(HDC h) { return CloseEnhMetaFile(h); }
-GDIAPI BOOL DeleteEnhMetaFile(HANDLE h) { return h != NULL; }
-GDIAPI BOOL DeleteMetaFile(HANDLE h) { return h != NULL; }
-GDIAPI HANDLE CopyEnhMetaFileW(HANDLE h, LPCWSTR file) { (void)h; (void)file; SetLastError(ERROR_NOT_SUPPORTED); return NULL; }
-GDIAPI HANDLE CopyEnhMetaFileA(HANDLE h, LPCSTR file) { (void)h; (void)file; SetLastError(ERROR_NOT_SUPPORTED); return NULL; }
-GDIAPI HANDLE CopyMetaFileW(HANDLE h, LPCWSTR file) { (void)h; (void)file; SetLastError(ERROR_INVALID_HANDLE); return NULL; }
-GDIAPI HANDLE GetEnhMetaFileW(LPCWSTR file) { (void)file; SetLastError(ERROR_NOT_SUPPORTED); return NULL; }
-GDIAPI HANDLE GetEnhMetaFileA(LPCSTR file) { (void)file; SetLastError(ERROR_NOT_SUPPORTED); return NULL; }
-GDIAPI HANDLE GetMetaFileW(LPCWSTR file) { (void)file; SetLastError(ERROR_NOT_SUPPORTED); return NULL; }
-GDIAPI UINT GetEnhMetaFileHeader(HANDLE h, UINT n, void *out) { (void)h; (void)n; (void)out; return 0; }
-GDIAPI UINT GetEnhMetaFileBits(HANDLE h, UINT n, void *out) { (void)h; (void)n; (void)out; return 0; }
-GDIAPI UINT GetEnhMetaFileDescriptionW(HANDLE h, UINT n, LPWSTR out) { (void)h; (void)n; (void)out; return 0; }
-GDIAPI UINT GetEnhMetaFilePaletteEntries(HANDLE h, UINT n, void *out) { (void)h; (void)n; (void)out; return 0; }
-GDIAPI HANDLE SetEnhMetaFileBits(UINT n, const BYTE *bits) { (void)n; (void)bits; SetLastError(ERROR_NOT_SUPPORTED); return NULL; }
-GDIAPI UINT GetMetaFileBitsEx(HANDLE h, UINT n, void *out) { (void)h; (void)n; (void)out; return 0; }
-GDIAPI HANDLE SetMetaFileBitsEx(UINT n, const BYTE *bits) { (void)n; (void)bits; SetLastError(ERROR_NOT_SUPPORTED); return NULL; }
-GDIAPI UINT GetWinMetaFileBits(HANDLE h, UINT n, BYTE *out, INT map, HDC ref) { (void)h; (void)n; (void)out; (void)map; (void)ref; return 0; }
-GDIAPI HANDLE SetWinMetaFileBits(UINT n, const BYTE *bits, HDC ref, const void *pict) { (void)n; (void)bits; (void)ref; (void)pict; SetLastError(ERROR_NOT_SUPPORTED); return NULL; }
-GDIAPI BOOL PlayEnhMetaFile(HDC h, HANDLE mf, const RECT *rc) { (void)h; (void)mf; (void)rc; SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
-GDIAPI BOOL PlayMetaFile(HDC h, HANDLE mf) { (void)h; (void)mf; SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
-GDIAPI BOOL PlayEnhMetaFileRecord(HDC h, void *table, const void *rec, UINT n) { (void)h; (void)table; (void)rec; (void)n; return FALSE; }
-GDIAPI BOOL EnumEnhMetaFile(HDC h, HANDLE mf, void *proc, LPVOID data, const RECT *rc) { (void)h; (void)mf; (void)proc; (void)data; (void)rc; return FALSE; }
+/* Metafiles: metafile.c */
 GDIAPI BOOL GdiComment(HDC h, UINT n, const BYTE *data) { (void)n; (void)data; return dc_of(h) != NULL; }

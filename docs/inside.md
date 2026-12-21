@@ -240,7 +240,9 @@ file, not this page ([CONTRIBUTING.md](../CONTRIBUTING.md)).
     `msvcp140_2`), and the NT 3 `crtdll`.
   - **Windows and controls**: `user32` (the window tree, controls, menus,
     dialogs, MDI, hooks, per-monitor and per-thread DPI awareness, touch,
-    pens and the mouse as `WM_POINTER` messages), `gdi32`, `gdiplus` (on the
+    pens and the mouse as `WM_POINTER` messages), `gdi32` (with enhanced and
+    Windows metafiles, recorded as pictures of what was drawn and played
+    from anywhere), `gdiplus` (on the
     plutovg rasteriser), `comctl32`, `comdlg32` (classic and `IFileDialog`
     Open and Save As dialogs), `riched20`/`msftedit` (Rich Edit with RTF, and the windowless Rich Edit's
     `CreateTextServices`, also as `WinUIEdit.dll` for XAML's text boxes),

@@ -289,7 +289,9 @@ GDIAPI int SetROP2(HDC h, int m) { NOVA_DC *d = dc_of(h); if (!d) return 0; int 
 GDIAPI int GetROP2(HDC h) { NOVA_DC *d = dc_of(h); return d && d->rop2 ? d->rop2 : 13; }
 GDIAPI int SetStretchBltMode(HDC h, int m) { (void)h; (void)m; return 1; }
 GDIAPI int SetPolyFillMode(HDC h, int m) { (void)h; (void)m; return 1; }
-GDIAPI int SetMapMode(HDC h, int m) { (void)h; (void)m; return 1; /* MM_TEXT only */ }
+/* gdi32 draws in MM_TEXT only; the mode set is kept for PlayMetaFile and
+ * a metafile being recorded (metafile.c) */
+GDIAPI int SetMapMode(HDC h, int m) { if (!dc_of(h)) return 0; mf_set_map(h, m); return 1; }
 GDIAPI int GetMapMode(HDC h) { (void)h; return 1; }
 /* The graphics mode and world transform are kept per DC and reported back;
  * drawing itself stays in GM_COMPATIBLE device coordinates */
@@ -370,7 +372,7 @@ GDIAPI BOOL OffsetViewportOrgEx(HDC h, int x, int y, LPPOINT old)
     return SetViewportOrgEx(h, d->org_x - d->base_x + x, d->org_y - d->base_y + y, old);
 }
 GDIAPI BOOL GetViewportOrgEx(HDC h, LPPOINT p) { NOVA_DC *d = dc_of(h); if (!d) return FALSE; p->x = d->org_x - d->base_x; p->y = d->org_y - d->base_y; return TRUE; }
-GDIAPI BOOL SetWindowOrgEx(HDC h, int x, int y, LPPOINT old) { return SetViewportOrgEx(h, -x, -y, old); }
+GDIAPI BOOL SetWindowOrgEx(HDC h, int x, int y, LPPOINT old) { mf_set_worg(h, x, y); return SetViewportOrgEx(h, -x, -y, old); }
 GDIAPI BOOL SetBrushOrgEx(HDC h, int x, int y, LPPOINT old) { (void)h; (void)x; (void)y; if (old) old->x = old->y = 0; return TRUE; }
 
 static void fill_one(NOVA_DC *d, int x0, int y0, int x1, int y1, COLORREF c)
@@ -875,6 +877,7 @@ GDIAPI BOOL DeleteDC(HDC h)
     NOVA_DC *d = dc_of(h);
     if (!d || !d->mem) return FALSE;
     if (d->print) print_delete(h);
+    mf_dc_deleted(h);
     dc_sync(d);
     while (d->saved) { NOVA_DC *s = d->saved; d->saved = s->saved; HeapFree(GetProcessHeap(), 0, s); }
     HeapFree(GetProcessHeap(), 0, d);
@@ -1046,6 +1049,8 @@ GDIAPI BOOL AlphaBlend(HDC dst, int x, int y, int w, int h, HDC src, int sx, int
             int a = bf.SourceConstantAlpha;
             int sa = (bf.AlphaFormat & 1) && sd->fmt ? (int)(sp >> 24) * a / 255 : a;
             int pre = (bf.AlphaFormat & 1) != 0;             /* AC_SRC_ALPHA: premultiplied source */
+            if (!sa && (!pre || !(s & 0xFFFFFF))) continue;  /* nothing to add: the pixel is left as it is
+                                                                (a metafile's undrawn pixel stays undrawn) */
             int r = pre ? GetRValue(s) * a / 255 + GetRValue(t) * (255 - sa) / 255 : (GetRValue(s) * sa + GetRValue(t) * (255 - sa)) / 255;
             int g = pre ? GetGValue(s) * a / 255 + GetGValue(t) * (255 - sa) / 255 : (GetGValue(s) * sa + GetGValue(t) * (255 - sa)) / 255;
             int b = pre ? GetBValue(s) * a / 255 + GetBValue(t) * (255 - sa) / 255 : (GetBValue(s) * sa + GetBValue(t) * (255 - sa)) / 255;
@@ -1157,7 +1162,16 @@ static int stretch_dib(NOVA_DC *d, int x, int y, int w, int hh, int sx, int sy, 
         for (int i = 0; i < w; i++) {
             int sxx = sx + (mx ? w - 1 - i : i) * sw / w;
             if (sxx < 0 || sxx >= bih->biWidth) continue;
-            put(d, x + i, y + j, dib_pixel(bi, bits, sxx, syy));
+            COLORREF c = dib_pixel(bi, bits, sxx, syy);
+            if ((rop == SRCAND || rop == SRCPAINT || rop == SRCINVERT) && d->bits) {
+                /* the masks of a transparent blit (a Windows metafile's
+                 * picture with its mask, metafile.c) */
+                int dx = x + i + d->org_x, dy = y + j + d->org_y;
+                if (!dev_visible(d, dx, dy)) continue;
+                COLORREF t = from_native(d, *pixel_at(d, dx, dy));
+                c = rop == SRCAND ? c & t : rop == SRCPAINT ? c | t : c ^ t;
+            }
+            put(d, x + i, y + j, c);
         }
     }
     flush_window(d, x, y, w, hh);

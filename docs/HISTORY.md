@@ -19906,6 +19906,28 @@ its directory's whole index and writes it back
 many files costs more for each file put in it.  Updating the index in
 place is left for its own change.
 
+## HandBrake encodes a clip
+
+HandBrake's corpus test used to stop at its main window.  It now starts
+HandBrake with a clip on its command line, as Windows does when a video
+is dropped on its icon: two seconds of SMPTE colour bars with a 440 Hz
+tone, H.264 and AAC at 160x120, made on the host with ffmpeg and put in
+`C:\Apps\HandBrake`.  HandBrake scans it as it comes up and shows its
+details (160x120, 10 FPS, one audio track) and preview pictures.  Ctrl+E
+starts the encode with the default preset, Fast 1080p30.  The window
+then reads "Queue Finished", the video is in `C:\Videos\Clip.mp4` (the
+Videos folder, which HandBrake names its output after the source in), and
+HandBrake's log in `C:\AppData\Roaming\HandBrake\logs` holds the
+muxer's summary of the frames it wrote.
+
+HandBrake encodes in its own process with `hb.dll` when the machine has
+fewer than four processors, as the test's virtual machine does (two).
+With four or more it starts `HandBrake.Worker.exe` and drives it over
+HTTP on `localhost:8037`.  The worker listens with .NET's
+`HttpListener`, which on Windows sits on the HTTP Server API
+(`httpapi.dll` and the `http.sys` driver); NovaOS has neither yet, so
+that path is not covered.
+
 ## NTFS: a folder's index is changed in place
 
 Steam's self-update in the app corpus unpacks about 7,000 files onto
@@ -20012,6 +20034,100 @@ when the nightly address answers with schema 1 or not at all.  Not
 booted: the boot tests use the image's catalog or a channel of their
 own, so the first real `catalog-2.json` is read on a machine with a
 network after the next nightly run.
+
+## HandBrake encodes in its worker process
+
+HandBrake keeps its encodes out of its window's process when the machine
+has four or more processors, as most PCs do: it starts
+`HandBrake.Worker.exe`, which runs `hb.dll`, and drives it over HTTP on
+`127.0.0.1:8037`, the worker listening with .NET's `HttpListener`.  That
+needs the HTTP Server API, which NovaOS now has
+([httpapi.dll](2026-12-20-httpapi.md)); before it, HandBrake could only
+encode on a machine with fewer processors
+([HandBrake encodes a clip](2026-12-16-handbrake-encode.md)).
+
+The corpus test now takes the worker's path: `DOTNET_PROCESSOR_COUNT=4`
+in the user's environment (`reg add HKCU\Environment`, which programs
+started afterwards get) makes .NET report four processors in the test's
+two-processor machine,
+so HandBrake starts its worker, sends it the job and follows the encode
+over HTTP.  The kernel's log must show `HandBrake.Worker.exe` starting,
+and the encoded video and the muxer's summary in HandBrake's log are
+checked as before.  (A first check looked for the worker's own log file,
+but HandBrake tells the worker not to write one.)
+
+## An HTTP server API for .NET's HttpListener
+
+.NET's `HttpListener` on Windows is a thin layer over the HTTP Server API
+(`httpapi.dll`, the user-mode side of the kernel's `http.sys`), and
+NovaOS had no `httpapi.dll`.  Programs that serve HTTP to themselves
+stopped there: HandBrake, on a machine with four or more processors,
+encodes in `HandBrake.Worker.exe` and drives it over HTTP on
+`127.0.0.1:8037`; desktop programs that sign in with OAuth wait for the
+browser's redirect on a loopback address the same way.
+
+`httpapi.dll` now does http.sys's work in the program itself:
+
+- **Sessions, URL groups and request queues**: a prefix such as
+  `http://localhost:8037/` added to a URL group opens a listening socket
+  on its port (loopback alone for `localhost` and `127.0.0.1`, every
+  address for `+`, `*` or a host name), and a group bound to a request
+  queue receives the requests whose URL its prefixes cover, the longest
+  match winning.  Version 1.0's `HttpCreateHttpHandle` and `HttpAddUrl`
+  work too.
+- **Requests**: each connection has a thread that reads the request line,
+  the headers and the whole body (`Content-Length` or chunked, answering
+  `Expect: 100-continue`).  `HttpReceiveHttpRequest` writes the request
+  as Windows lays it out: the verb, the raw URL and the cooked one (host,
+  path decoded from `%XX` and UTF-8, query), the 41 known headers and the
+  rest, both addresses, and as much of the body as fits.  A buffer too
+  small gets `ERROR_MORE_DATA` with the size and the request's id, as
+  `HttpListener` expects.  `HttpReceiveRequestEntityBody` reads the rest
+  of the body, then `ERROR_HANDLE_EOF`.
+- **Responses**: `HttpSendHttpResponse` and `HttpSendResponseEntityBody`
+  write the status line, the headers (adding `Server` and `Date` as
+  http.sys does) and the body chunks, from memory or a file.  A send
+  without `HTTP_SEND_RESPONSE_FLAG_MORE_DATA` ends the request, and the
+  connection reads the next one unless it is to close.
+- **Overlapped calls**: the request queue is a real handle, so
+  `HttpListener` binds it to its thread pool's completion port.  A
+  receive with nothing waiting returns `ERROR_IO_PENDING` and finishes
+  when a request arrives, with the status, the event and a packet on the
+  port the queue had when the call pended.  A call that finishes at once
+  posts no packet on success when the handle asks to skip them, as
+  `HttpListener` does.  Closing a queue ends its waiting receives with
+  `ERROR_OPERATION_ABORTED`.
+- **Listening again**: the listening sockets ask for `SO_REUSEADDR`, which
+  the connections they accept inherit, so a program can listen on its
+  port again while the connections it closed wait out TIME-WAIT, as on
+  Windows.  A second listener on the same port is still refused.
+
+Not yet: HTTPS (no certificate bindings), authentication schemes, the
+response cache, URL reservations (any program may listen on any
+prefix), and sharing a request queue between processes.
+`httpapitest` (network self-tests, 64- and 32-bit) covers these calls
+against requests sent with Winsock over 127.0.0.1.
+
+## A file's contents freed twice
+
+A corpus run of Teeworlds joining its own server stopped NovaOS with a
+divide error in the kernel's `kfree`, called while `teeworlds.exe` closed
+a handle (`um_close_handle` → `handle_close` → the file system's
+`unload`).  `kfree` divided by the size it read from a block's slab
+header, and found none there: the block was not an allocation any more.
+
+`unload` drops a file's contents from memory once nothing holds the file
+open, on a volume that keeps it on disk.  Two threads can get there for
+the same file: the last handle's close, on the program's own thread, and
+the flush that writes changed files to their disks, on the thread syncing
+the drives.  Each checked that the contents were loaded and then freed
+them, with nothing between the check and the free, so both could free
+the same block.  `unload` now does its check and its freeing under the
+big kernel lock, which the close already holds, so the second caller
+finds the contents gone and leaves them.
+
+This came from reading the code after one crash; the corpus runs show
+whether it stops.
 
 <!-- END generated:history -->
 

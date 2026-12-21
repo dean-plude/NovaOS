@@ -9,9 +9,11 @@
  * File" hands back a file's path, typed or picked with Browse (the
  * GetOpenFileName dialog).  The caller's flags pick the starting choice
  * and disable Link, and a hook (lpfnHook) sees the dialog's messages
- * first, with the caller's structure in WM_INITDIALOG.  Not done yet: a
- * custom template (lpszTemplate, hResource; the built-in dialog is
- * shown), Display As Icon and Change Icon (shown disabled), and creating
+ * first, with the caller's structure in WM_INITDIALOG.  Display As Icon
+ * hands back the object's icon and name as a metafile picture
+ * (hMetaPict, from ole32's OleGetIconOfClass or OleGetIconOfFile) with
+ * IOF_CHECKDISPLAYASICON.  Not done yet: a custom template (lpszTemplate,
+ * hResource; the built-in dialog is shown), Change Icon, and creating
  * the object for the caller (IOF_CREATENEWOBJECT, IOF_CREATEFILEOBJECT,
  * IOF_CREATELINKOBJECT: sc says E_NOTIMPL and the answer is
  * OLEUI_IOERR_SCODEHASERROR).  A program that creates the object itself
@@ -32,8 +34,11 @@
  * Source line.  OK hands back the entry's index (nSelectedIndex), fLink
  * and PSF_SELECTPASTE or PSF_SELECTPASTELINK.  With no lpSrcDataObj the
  * clipboard's data object (OleGetClipboard) is used and handed back for
- * the caller to release.  Not done: Display As Icon (shown disabled),
- * excluding classes, and watching the clipboard while the dialog is up.
+ * the caller to release.  Display As Icon, for an entry marked
+ * OLEUIPASTE_ENABLEICON, hands back the source's icon (its class's, from
+ * the Object Descriptor) and type name as hMetaPict with
+ * PSF_CHECKDISPLAYASICON.  Not done: excluding classes, and watching the
+ * clipboard while the dialog is up.
  *
  * The other dialogs (Change Icon, Edit Links, Convert, Busy, Object
  * Properties, Change Source) still answer as if the user pressed Cancel,
@@ -64,6 +69,20 @@
 #define IOF_CREATELINKOBJECT      0x0080
 #define IOF_DISABLELINK           0x0100
 #define IOF_VERIFYSERVERSEXIST    0x0200
+#define IOF_DISABLEDISPLAYASICON  0x0400
+
+/* ole32's pictures of an object as an icon (loaded when asked for) */
+static HGLOBAL icon_of(const CLSID *clsid, const WCHAR *file, const WCHAR *label)
+{
+    HMODULE ole = LoadLibraryW(L"ole32.dll");
+    if (!ole) return NULL;
+    if (file) {
+        HGLOBAL (WINAPI *of_file)(LPOLESTR, BOOL) = (HGLOBAL (WINAPI *)(LPOLESTR, BOOL))GetProcAddress(ole, "OleGetIconOfFile");
+        return of_file ? of_file((LPOLESTR)file, TRUE) : NULL;
+    }
+    HGLOBAL (WINAPI *of_class)(REFCLSID, LPOLESTR, BOOL) = (HGLOBAL (WINAPI *)(REFCLSID, LPOLESTR, BOOL))GetProcAddress(ole, "OleGetIconOfClass");
+    return of_class ? of_class(clsid, (LPOLESTR)label, TRUE) : NULL;
+}
 
 typedef UINT (CALLBACK *HOOK)(HWND, UINT, WPARAM, LPARAM);
 
@@ -350,6 +369,10 @@ static BOOL take(HWND dlg, DLG *d)
         }
         lstrcpyW(io->lpszFile, path);
         io->dwFlags = keep | IOF_SELECTCREATEFROMFILE | (IsDlgButtonChecked(dlg, ID_LINK) == BST_CHECKED ? IOF_CHECKLINK : 0);
+        if (IsDlgButtonChecked(dlg, ID_ICON) == BST_CHECKED && IsWindowEnabled(GetDlgItem(dlg, ID_ICON))) {
+            io->dwFlags |= IOF_CHECKDISPLAYASICON;
+            io->hMetaPict = icon_of(NULL, path, NULL);
+        }
     } else {
         HWND list = GetDlgItem(dlg, ID_LIST);
         LRESULT sel = SendMessageW(list, LB_GETCURSEL, 0, 0);
@@ -358,6 +381,10 @@ static BOOL take(HWND dlg, DLG *d)
         if (i < 0 || i >= d->nclasses) return FALSE;
         io->clsid = d->classes[i];
         io->dwFlags = keep | IOF_SELECTCREATENEW;
+        if (IsDlgButtonChecked(dlg, ID_ICON) == BST_CHECKED && IsWindowEnabled(GetDlgItem(dlg, ID_ICON))) {
+            io->dwFlags |= IOF_CHECKDISPLAYASICON;
+            io->hMetaPict = icon_of(&io->clsid, NULL, NULL);
+        }
     }
     return TRUE;
 }
@@ -382,7 +409,8 @@ static INT_PTR CALLBACK proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         SetDlgItemTextW(dlg, ID_FILE, d->file);
         if (io->dwFlags & IOF_CHECKLINK) CheckDlgButton(dlg, ID_LINK, BST_CHECKED);
         if (io->dwFlags & IOF_DISABLELINK) EnableWindow(GetDlgItem(dlg, ID_LINK), FALSE);
-        EnableWindow(GetDlgItem(dlg, ID_ICON), FALSE);
+        if (io->dwFlags & IOF_DISABLEDISPLAYASICON) EnableWindow(GetDlgItem(dlg, ID_ICON), FALSE);
+        else if (io->dwFlags & IOF_CHECKDISPLAYASICON) CheckDlgButton(dlg, ID_ICON, BST_CHECKED);
         if (!(io->dwFlags & IOF_SHOWHELP)) show(dlg, ID_HELP, FALSE);
         mode(dlg, d, (io->dwFlags & IOF_SELECTCREATEFROMFILE) != 0);
         if (io->lpfnHook) io->lpfnHook(dlg, msg, wp, (LPARAM)d->orig);
@@ -512,6 +540,7 @@ OLEDLG UINT WINAPI OleUIInsertObjectA(IOA *a)
         a->clsid = w.clsid;
         a->dwFlags = w.dwFlags;
         a->sc = w.sc;
+        a->hMetaPict = w.hMetaPict;
     }
     return r;
 }
@@ -522,6 +551,8 @@ OLEDLG UINT WINAPI OleUIInsertObjectA(IOA *a)
 #define PSF_SELECTPASTE           0x0002
 #define PSF_SELECTPASTELINK       0x0004
 #define PSF_CHECKDISPLAYASICON    0x0008
+#define PSF_DISABLEDISPLAYASICON  0x0010
+#define OLEUIPASTE_ENABLEICON     2048
 #define OLEUIPASTE_PASTE          512
 #define OLEUIPASTE_LINKANYTYPE    1024
 #define OLEUIPASTE_LINKTYPES      0xFF
@@ -582,6 +613,7 @@ typedef struct {
     void *orig;
     WCHAR type[128];        /* the source's full user type name, for %s */
     WCHAR source[260];
+    CLSID clsid;            /* the source's class (its Object Descriptor's), or zeros */
 } PSDLG;
 
 /* "%s" in an entry's text: the source's type name */
@@ -636,6 +668,7 @@ static void source_names(PSDLG *d)
     SIZE_T size = GlobalSize(m.hGlobal);
     const BYTE *p = GlobalLock(m.hGlobal);
     if (p && size >= 52) {
+        CopyMemory(&d->clsid, p + 4, sizeof d->clsid);
         DWORD at[2] = { *(const DWORD *)(p + 44), *(const DWORD *)(p + 48) };    /* dwFullUserTypeName, dwSrcOfCopy */
         WCHAR *out[2] = { d->type, d->source };
         int cch[2] = { 128, 260 };
@@ -662,6 +695,10 @@ static void ps_describe(HWND dlg, PSDLG *d)
     else expand(text, 400, d->ps->arrPasteEntries[i].lpstrResultText, d->type);
     SetDlgItemTextW(dlg, PS_RESULT, text);
     EnableWindow(GetDlgItem(dlg, IDOK), i >= 0);
+    BOOL icon = i >= 0 && i < d->ps->cPasteEntries && (d->ps->arrPasteEntries[i].dwFlags & OLEUIPASTE_ENABLEICON) &&
+                !(d->ps->dwFlags & PSF_DISABLEDISPLAYASICON);
+    EnableWindow(GetDlgItem(dlg, PS_ICON), icon);
+    if (!icon) CheckDlgButton(dlg, PS_ICON, BST_UNCHECKED);
 }
 
 static void ps_fill(HWND dlg, PSDLG *d, BOOL link)
@@ -697,7 +734,7 @@ static INT_PTR CALLBACK ps_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         BOOL any_link = FALSE;
         for (int i = 0; i < ps->cPasteEntries && !any_link; i++) any_link = linkable(ps, &ps->arrPasteEntries[i]);
         EnableWindow(GetDlgItem(dlg, PS_LINK), any_link);
-        EnableWindow(GetDlgItem(dlg, PS_ICON), FALSE);
+        if (ps->dwFlags & PSF_CHECKDISPLAYASICON) CheckDlgButton(dlg, PS_ICON, BST_CHECKED);
         if (!(ps->dwFlags & PSF_SHOWHELP)) ShowWindow(GetDlgItem(dlg, ID_HELP), SW_HIDE);
         ps_fill(dlg, d, any_link && (ps->dwFlags & PSF_SELECTPASTELINK));
         if (ps->lpfnHook) ps->lpfnHook(dlg, msg, wp, (LPARAM)d->orig);
@@ -726,6 +763,10 @@ static INT_PTR CALLBACK ps_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         d->ps->fLink = link;
         d->ps->dwFlags = (d->ps->dwFlags & ~(PSF_SELECTPASTE | PSF_SELECTPASTELINK | PSF_CHECKDISPLAYASICON)) |
                          (link ? PSF_SELECTPASTELINK : PSF_SELECTPASTE);
+        if (IsDlgButtonChecked(dlg, PS_ICON) == BST_CHECKED && IsWindowEnabled(GetDlgItem(dlg, PS_ICON))) {
+            d->ps->dwFlags |= PSF_CHECKDISPLAYASICON;
+            d->ps->hMetaPict = icon_of(&d->clsid, NULL, d->type);
+        }
         EndDialog(dlg, IDOK);
         return TRUE;
     }

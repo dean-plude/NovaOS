@@ -8,12 +8,16 @@
  * there checks the dialog and presses its buttons.  Checks the object
  * type list, Create New, Create from File (typed name, missing file, the
  * Link check box), switching between the two, the caption, the ANSI
- * version, IOF_CREATENEWOBJECT's E_NOTIMPL and the argument checks.
+ * version, IOF_CREATENEWOBJECT's E_NOTIMPL and the argument checks, and
+ * Display As Icon: the picture handed back (hMetaPict, a metafile of the
+ * icon and its label from ole32) is played and must draw something.
  *
  * Then Paste Special (OleUIPasteSpecialW/A) over a data object of its own
  * and over the clipboard's: which entries are listed for Paste and for
  * Paste Link, %s as the source's type, the source and result lines, the
- * choice handed back, the argument checks.
+ * choice handed back, Display As Icon for an entry that allows it, the
+ * argument checks.  Last, ole32's OleMetafilePictFromIconAndLabel and
+ * OleGetIconOfFile directly.
  */
 #include <windows.h>
 #include <objbase.h>
@@ -71,6 +75,51 @@ typedef struct {
 #define IOF_CHECKLINK             0x0008
 #define IOF_CREATENEWOBJECT       0x0020
 #define IOF_DISABLELINK           0x0100
+#define IOF_CHECKDISPLAYASICON    0x0010
+HMETAFILE WINAPI SetMetaFileBitsEx(UINT n, const BYTE *bits);
+BOOL WINAPI PlayMetaFile(HDC dc, HMETAFILE mf);
+BOOL WINAPI DeleteMetaFile(HMETAFILE mf);
+int WINAPI SetMapMode(HDC dc, int mode);
+BOOL WINAPI SetViewportExtEx(HDC dc, int x, int y, LPSIZE old);
+
+/* a picture of an object as an icon (CF_METAFILEPICT): its header, and
+ * played into 64 x 64 white pixels it draws on some of them; freed */
+static void check_pict(const char *what, HGLOBAL g)
+{
+    char name[96];
+    METAFILEPICT *p = g ? GlobalLock(g) : NULL;
+    snprintf(name, sizeof name, "%s: a picture", what);
+    CHECK(name, p != NULL);
+    if (!p) return;
+    snprintf(name, sizeof name, "%s: MM_ANISOTROPIC, its size in HIMETRIC", what);
+    CHECK(name, p->mm == MM_ANISOTROPIC && p->xExt >= 600 && p->yExt >= 600 && p->hMF);
+    BITMAPINFO bi;
+    memset(&bi, 0, sizeof bi);
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = 64; bi.bmiHeader.biHeight = -64;
+    bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
+    DWORD *px = NULL;
+    HDC dc = CreateCompatibleDC(NULL);
+    HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, (void **)&px, NULL, 0);
+    int drawn = 0;
+    if (bmp && px) {
+        HGDIOBJ old = SelectObject(dc, bmp);
+        for (int i = 0; i < 64 * 64; i++) px[i] = 0xFFFFFFFF;
+        SetMapMode(dc, MM_ANISOTROPIC);
+        SetViewportExtEx(dc, 64, 64, NULL);
+        PlayMetaFile(dc, p->hMF);
+        GdiFlush();
+        for (int i = 0; i < 64 * 64; i++) if ((px[i] & 0xFFFFFF) != 0xFFFFFF) drawn++;
+        SelectObject(dc, old);
+        DeleteObject(bmp);
+    }
+    DeleteDC(dc);
+    snprintf(name, sizeof name, "%s: it draws the icon (%d pixels)", what, drawn);
+    CHECK(name, drawn > 40);
+    DeleteMetaFile(p->hMF);
+    GlobalUnlock(g);
+    GlobalFree(g);
+}
 
 /* NovaOS's control IDs */
 enum { ID_NEW = 2100, ID_FROMFILE, ID_LINK, ID_LIST, ID_ICON, ID_FILE = 2107, ID_RESULT = 2109, ID_HELP = 1038 };
@@ -120,7 +169,7 @@ static void register_classes(void)
 
 /* ---- the scenarios, run from the hook -------------------------------------- */
 
-enum { S_NEW, S_FILE, S_MISSING, S_SWITCH, S_ANSI, S_CREATE, S_HELP };
+enum { S_NEW, S_FILE, S_MISSING, S_SWITCH, S_ANSI, S_CREATE, S_HELP, S_ICON };
 static int scenario;
 static void *init_lparam;
 static WCHAR exe[MAX_PATH];
@@ -157,7 +206,8 @@ static void act(HWND dlg)
         CHECK("caller's class picked", !wcscmp(text, L"NovaOS Test Object"));
         GetDlgItemTextW(dlg, ID_RESULT, text, 260);
         CHECK("result names the class", wcsstr(text, L"NovaOS Test Object") != NULL);
-        CHECK("Display As Icon disabled", !IsWindowEnabled(GetDlgItem(dlg, ID_ICON)));
+        CHECK("Display As Icon offered, not checked", IsWindowEnabled(GetDlgItem(dlg, ID_ICON)) &&
+                                                      IsDlgButtonChecked(dlg, ID_ICON) != BST_CHECKED);
         PostMessageW(dlg, WM_COMMAND, IDOK, 0);
         break;
     }
@@ -193,6 +243,12 @@ static void act(HWND dlg)
     case S_CREATE:
         CHECK("no Help without IOF_SHOWHELP", !IsWindowVisible(GetDlgItem(dlg, ID_HELP)));
         select_name(dlg, L"NovaOS Test Object");
+        PostMessageW(dlg, WM_COMMAND, IDOK, 0);
+        break;
+    case S_ICON:
+        select_name(dlg, L"NovaOS Test Object");
+        SendDlgItemMessageW(dlg, ID_ICON, BM_CLICK, 0, 0);
+        CHECK("Display As Icon checked", IsDlgButtonChecked(dlg, ID_ICON) == BST_CHECKED);
         PostMessageW(dlg, WM_COMMAND, IDOK, 0);
         break;
     case S_HELP:
@@ -279,9 +335,11 @@ typedef struct {
 
 #define PSF_SELECTPASTE      0x0002
 #define PSF_SELECTPASTELINK  0x0004
+#define PSF_CHECKDISPLAYASICON 0x0008
 #define OLEUIPASTE_PASTE     512
+#define OLEUIPASTE_ENABLEICON 2048
 #define OLEUIPASTE_LINKTYPE1 1
-enum { PS_PASTE = 500, PS_LINK, PS_LIST = 504, PS_SOURCE = 506, PS_RESULT = 508 };
+enum { PS_PASTE = 500, PS_LINK, PS_LIST = 504, PS_SOURCE = 506, PS_RESULT = 508, PS_ICON = 509 };
 
 /* a data object offering the test format, the link source, text and an
  * Object Descriptor (type "Test Doc", copied from "C:\Docs\a.tdoc") */
@@ -327,7 +385,7 @@ static struct {
               (void *)do_notimpl, (void *)do_notimpl, (void *)do_notimpl, (void *)do_notimpl, (void *)do_notimpl, (void *)do_notimpl };
 static struct { void *vtbl; } test_obj = { &do_vtbl };
 
-enum { P_PASTE, P_LINK, P_CLIP, P_ANSI };
+enum { P_PASTE, P_LINK, P_CLIP, P_ANSI, P_ICON };
 static int pscenario;
 
 static int ps_listed(HWND dlg, const WCHAR *name)
@@ -350,11 +408,13 @@ static void ps_act(HWND dlg)
         CHECK("PS: link-only entry left out", !ps_listed(dlg, L"Test Doc (link)"));
         GetDlgItemTextW(dlg, PS_RESULT, text, 300);
         CHECK("PS: result text", !wcscmp(text, L"Inserts the Test Doc here."));
+        CHECK("PS: Display As Icon for an entry that allows it", IsWindowEnabled(GetDlgItem(dlg, PS_ICON)));
         LRESULT i = SendDlgItemMessageW(dlg, PS_LIST, LB_FINDSTRINGEXACT, (WPARAM)-1, (LPARAM)L"Unformatted Text");
         SendDlgItemMessageW(dlg, PS_LIST, LB_SETCURSEL, i, 0);
         SendMessageW(dlg, WM_COMMAND, MAKEWPARAM(PS_LIST, LBN_SELCHANGE), (LPARAM)GetDlgItem(dlg, PS_LIST));
         GetDlgItemTextW(dlg, PS_RESULT, text, 300);
         CHECK("PS: result follows the pick", !wcscmp(text, L"Inserts plain text."));
+        CHECK("PS: no Display As Icon for text", !IsWindowEnabled(GetDlgItem(dlg, PS_ICON)));
         PostMessageW(dlg, WM_COMMAND, IDOK, 0);
         break;
     }
@@ -367,6 +427,11 @@ static void ps_act(HWND dlg)
     case P_CLIP:
         CHECK("PS: clipboard text listed", ps_listed(dlg, L"Unformatted Text"));
         CHECK("PS: no link types, no Paste Link", !IsWindowEnabled(GetDlgItem(dlg, PS_LINK)));
+        PostMessageW(dlg, WM_COMMAND, IDOK, 0);
+        break;
+    case P_ICON:
+        SendDlgItemMessageW(dlg, PS_ICON, BM_CLICK, 0, 0);
+        CHECK("PS: Display As Icon checked", IsDlgButtonChecked(dlg, PS_ICON) == BST_CHECKED);
         PostMessageW(dlg, WM_COMMAND, IDOK, 0);
         break;
     case P_ANSI:
@@ -397,7 +462,7 @@ static void paste_special_tests(HMODULE m)
     memset(e, 0, sizeof e);
     FORMATETC f = { 0, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
     f.cfFormat = (CLIPFORMAT)cf_test;
-    e[0].fmtetc = f; e[0].lpstrFormatName = L"%s Object"; e[0].lpstrResultText = L"Inserts the %s here."; e[0].dwFlags = OLEUIPASTE_PASTE;
+    e[0].fmtetc = f; e[0].lpstrFormatName = L"%s Object"; e[0].lpstrResultText = L"Inserts the %s here."; e[0].dwFlags = OLEUIPASTE_PASTE | OLEUIPASTE_ENABLEICON;
     f.cfFormat = CF_UNICODETEXT;
     e[1].fmtetc = f; e[1].lpstrFormatName = L"Unformatted Text"; e[1].lpstrResultText = L"Inserts plain text."; e[1].dwFlags = 0;
     f.cfFormat = CF_DIB;
@@ -434,6 +499,13 @@ static void paste_special_tests(HMODULE m)
     r = ps(&p);
     CHECK("PS link: OK", r == 1);
     CHECK("PS link: the link entry", p.nSelectedIndex == 3 && p.fLink && (p.dwFlags & PSF_SELECTPASTELINK));
+
+    p.dwFlags = 0;
+    p.hMetaPict = NULL;
+    pscenario = P_ICON;
+    r = ps(&p);
+    CHECK("PS icon: OK", r == 1 && p.nSelectedIndex == 0 && (p.dwFlags & PSF_CHECKDISPLAYASICON));
+    check_pict("PS icon", p.hMetaPict);
 
     /* the clipboard's own data object */
     if (OpenClipboard(NULL)) {
@@ -571,8 +643,24 @@ int main(void)
     scenario = S_HELP;
     CHECK("Help shown, Cancel", insert_a(&a) == 2);
 
+    /* ---- Display As Icon ---- */
+    init_w(&io, file, MAX_PATH, IOF_SELECTCREATENEW);
+    scenario = S_ICON;
+    r = insert(&io);
+    CHECK("icon: OK", r == 1 && (io.dwFlags & IOF_CHECKDISPLAYASICON) && !memcmp(&io.clsid, &C_INSERT, sizeof(CLSID)));
+    check_pict("Insert Object icon", io.hMetaPict);
+
     unregister();
     paste_special_tests(m);
+
+    /* ---- ole32's pictures, directly ---- */
+    HMODULE ole = LoadLibraryA("ole32.dll");
+    HGLOBAL (WINAPI *from_icon)(HICON, LPOLESTR, LPOLESTR, UINT) = ole ?
+        (HGLOBAL (WINAPI *)(HICON, LPOLESTR, LPOLESTR, UINT))GetProcAddress(ole, "OleMetafilePictFromIconAndLabel") : NULL;
+    HGLOBAL (WINAPI *of_file)(LPOLESTR, BOOL) = ole ? (HGLOBAL (WINAPI *)(LPOLESTR, BOOL))GetProcAddress(ole, "OleGetIconOfFile") : NULL;
+    CHECK("ole32's icon pictures", from_icon && of_file);
+    if (from_icon) check_pict("OleMetafilePictFromIconAndLabel", from_icon(LoadIconW(NULL, MAKEINTRESOURCEW(32512)), L"Label", NULL, 0));
+    if (of_file) check_pict("OleGetIconOfFile", of_file(exe, TRUE));
     printf("oledlgtest: %d passed, %d failed (%d-bit)\n", pass, fail, (int)sizeof(void *) * 8);
     return fail ? 1 : 0;
 }

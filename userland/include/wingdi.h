@@ -298,6 +298,10 @@ typedef struct tagLOGPALETTE { WORD palVersion, palNumEntries; PALETTEENTRY palP
 typedef float FLOAT;
 typedef XFORM *PXFORM;
 typedef void *HMETAFILE;
+#ifndef _NOVA_METAFILEPICT
+#define _NOVA_METAFILEPICT
+typedef struct tagMETAFILEPICT { LONG mm, xExt, yExt; HMETAFILE hMF; } METAFILEPICT, *LPMETAFILEPICT;
+#endif
 #ifndef MM_TEXT
 #define MM_TEXT 1
 #define MM_LOMETRIC 2

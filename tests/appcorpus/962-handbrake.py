@@ -15,8 +15,9 @@
 # HttpListener on NovaOS's httpapi.dll; most PCs take that path, so the
 # test does too: DOTNET_PROCESSOR_COUNT=4 in the user's environment (the
 # registry's, which the Terminal's programs start with) makes .NET report
-# four processors in the test's two-processor machine, and the worker's own
-# log (activity_log.worker.PID.txt) must be there afterwards.
+# four processors in the test's two-processor machine, and the kernel's
+# log must show HandBrake.Worker.exe started (HandBrake tells the worker
+# not to write a log file of its own).
 # The main window, with the clip as its source and the encode done, must
 # match tests/reference/handbrake.png.  The encode names the video after
 # the clip in the Videos folder (C:\Videos\Clip.mp4) and writes its log to
@@ -58,10 +59,9 @@ APP = App('HandBrake', '1.9.0',
                         Test('four processors, as .NET sees it',
                              r'reg.exe add HKCU\Environment /v DOTNET_PROCESSOR_COUNT /t REG_SZ /d 4 /f',
                              [r'completed successfully']),
-                        Test('encode a clip', rf'start {HANDBRAKE}\HandBrake.exe {A}\HandBrake\clip.mp4', timeout=420),
+                        Test('encode a clip', rf'start {HANDBRAKE}\HandBrake.exe {A}\HandBrake\clip.mp4',
+                             [r'\[UM\] Started HandBrake\.Worker\.exe'], timeout=420),
                         Test('the encoded video', r'cmd.exe /c "dir C:\Videos"', [r'(?i)clip\.m(p4|4v)']),
-                        Test('its worker\'s log', r'cmd.exe /c "dir C:\AppData\Roaming\HandBrake\logs"',
-                             [r'activity_log\.worker\.\d+\.txt']),
                         Test('its log', r'findstr.exe /s /c:"mux: track 0, [1-9]" C:\AppData\Roaming\HandBrake\logs\*.txt',
                              [r'mux: track 0, [1-9]'])],
           unpack=unpack, store='HandBrake', gui=True, interact=encode,

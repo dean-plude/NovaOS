@@ -14,7 +14,7 @@ in the user's environment (`reg add HKCU\Environment`, which programs
 started afterwards get) makes .NET report four processors in the test's
 two-processor machine,
 so HandBrake starts its worker, sends it the job and follows the encode
-over HTTP.  The worker's own log (`activity_log.worker.PID.txt`, which it
-opens when HandBrake's first command reaches it over HTTP) must be in
-HandBrake's logs folder afterwards, and the encoded video and the muxer's
-summary in HandBrake's log are checked as before.
+over HTTP.  The kernel's log must show `HandBrake.Worker.exe` starting,
+and the encoded video and the muxer's summary in HandBrake's log are
+checked as before.  (A first check looked for the worker's own log file,
+but HandBrake tells the worker not to write one.)

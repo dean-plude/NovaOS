@@ -718,16 +718,24 @@ static bool flush_file(RamNode *f)
     return ok;
 }
 
-/* The contents of a mounted volume's file go when nothing holds it */
+/* The contents of a mounted volume's file go when nothing holds it.
+ * Under the big kernel lock: the last handle's close (RamfsUnref, from a
+ * program's thread) and DrivesSync's flush (RamfsFlush, from another) can
+ * both come here for the same file, and each freed its contents, the
+ * second time a block that was no longer its own (a divide error in kfree
+ * as Teeworlds closed a handle) */
 static void unload(RamNode *f)
 {
-    if (!(f->xflags & RAMFS_X_LOADED) || ring_refs(f) > 0) return;
-    flush_file(f);
-    kfree(f->data);
-    f->data = NULL;
-    f->cap = 0;
-    f->xflags &= (UINT8)~RAMFS_X_LOADED;
-    sync_links(f);
+    bkl_acquire();
+    if ((f->xflags & RAMFS_X_LOADED) && ring_refs(f) <= 0) {
+        flush_file(f);
+        kfree(f->data);
+        f->data = NULL;
+        f->cap = 0;
+        f->xflags &= (UINT8)~RAMFS_X_LOADED;
+        sync_links(f);
+    }
+    bkl_release();
 }
 
 static bool flush_tree(RamNode *n)

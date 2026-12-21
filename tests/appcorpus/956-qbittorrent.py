@@ -11,8 +11,9 @@
 # user network), which must have sent all of it; the main window, the
 # torrent listed as done, must match tests/reference/qbittorrent.png.
 # Alt+F4 closes qBittorrent, and the downloaded file must hold the
-# torrent's text.  A profile folder beside qbittorrent.exe runs it
-# portable, with settings that keep it to plain TCP (the seeder speaks no
+# torrent's text.  Its profile is C:\Downloads\qbt (--profile; one
+# beside qbittorrent.exe would be under C:\Programs, which a user cannot
+# write to), with settings that keep it to plain TCP (the seeder speaks no
 # uTP or encryption) and save into C:\Downloads\bt.  Windowed, takes the
 # keyboard.
 import os, time
@@ -32,15 +33,14 @@ General\\ExitConfirm=false
 '''
 
 
-def portable(app, files, programs):
-    """qBittorrent's portable profile beside its executable, with its
-    settings (qBittorrent keeps them in <profile>\\qBittorrent\\config;
-    written in both places a version may look)"""
-    for d in (('profile', 'qBittorrent', 'config'), ('profile', 'config')):
-        path = os.path.join(programs, 'qBittorrent', *d)
-        os.makedirs(path, exist_ok=True)
-        with open(os.path.join(path, 'qBittorrent.ini'), 'w', newline='\r\n') as f:
-            f.write(SETTINGS)
+def profile(app, files, programs):
+    """qBittorrent's profile in C:\\Downloads\\qbt (beside the Programs
+    folder the Store's download goes to), with its settings in
+    <profile>\\qBittorrent\\config"""
+    path = os.path.join(os.path.dirname(programs), 'Downloads', 'qbt', 'qBittorrent', 'config')
+    os.makedirs(path, exist_ok=True)
+    with open(os.path.join(path, 'qBittorrent.ini'), 'w', newline='\r\n') as f:
+        f.write(SETTINGS)
 
 
 def download(nova, echo):
@@ -64,7 +64,8 @@ DOC = 'qBittorrent (a Qt 6 program: downloads a torrent from a peer)'
 APP = App('qBittorrent', '5.0.2',
           'https://sourceforge.net/projects/qbittorrent/files/qbittorrent-win32/qbittorrent-5.0.2/qbittorrent_5.0.2_x64_setup.exe/download',
           'qBittorrent', [Test('install', rf'{SETUP} /S', timeout=600),
-                          Test('download a torrent', rf'start {QBT} {A}\data\corpus.torrent', timeout=240),
+                          Test('download a torrent', rf'start {QBT} --profile=C:\Downloads\qbt {A}\data\corpus.torrent',
+                               timeout=240),
                           Test('the downloaded file', r'findstr.exe /c:"needle" C:\Downloads\bt\hello.txt',
                                [r'a needle in a haystack'])],
-          unpack=portable, store='qBittorrent', gui=True, interact=download, bt=True)
+          unpack=profile, store='qBittorrent', gui=True, interact=download, bt=True)

@@ -632,42 +632,45 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   same; `SFF_SELECTION`, `SF_TEXT` with CR LF, `SF_UNICODE`, a
   callback's error; a Windows Runtime document's `GetText` with
   `FormatRtf`; a plain text box's text); `msftedit.dll` and
-  `riched20.dll` too), `spooltest` (the print spooler and
-  `winspool.drv`: printers, raw jobs, the queue, AddPrinter; a GDI page
-  printed to Microsoft Print to PDF matching what GDI draws; PrintDlg
-  and PageSetupDlg; 64- and 32-bit), `uactest` (standard users and UAC:
-  the consent prompt on the secure desktop for runas and for an
-  installer's manifest, No refused, Yes elevating to high integrity; a
-  standard user's credential prompt refusing a wrong administrator
-  password and running the installer and runas as the administrator; a
-  medium-integrity process kept from writing, reading or ending a
-  high-integrity one; programs that are not elevated refused changes to
-  `C:\Windows`, `C:\Programs` and `HKLM`, which they read, and the
-  elevated one making them), `appxtest` (app packages: `appx` install,
-  block map and signature checks (APPX SIP, publisher), start by AUMID,
-  package identity, `resources.pri`, a packaged Windows Runtime class, a
-  packaged app's `ApplicationData.LocalSettings` (a setting not set
-  looking up as null, `CreateContainer`), framework packages and the
-  package graph, a signed bundle, a Store-layout bundle whose packages
-  are signed by themselves, remove), Settings: `start
-  ms-settings:display` opens Display, its search box (Ctrl+F, "printer",
-  Enter) goes to Printers; `settings check` draws every page at three
-  window sizes, at its top and scrolled to its end, `painttest`
-  (standard and common controls paint into the DC in WM_PAINT's wParam,
-  as VCL's double buffering needs; 64- and 32-bit), `oledlgtest` (the
-  Insert Object dialog: insertable classes, Create New, Create from
-  File, the hook, the ANSI version, the argument checks; the Paste
-  Special dialog: Paste and Paste Link lists, the clipboard; 64- and
-  32-bit), packaged apps in the shell: `appx` installs the test package,
-  the Start menu lists its application by the manifest's name and tile
-  logo and starts it packaged (Win+S, the name, Enter), and Settings >
-  Apps lists the package and uninstalls it (Down, Delete, Enter),
-  programs started from the Start menu (Win+S, the name, Enter):
-  `winhello`, a GUI program, with no Terminal window, and `hello`, a
-  console program, in a Terminal, `crash kernel`, a deliberate kernel
-  fault whose serial log must show a backtrace with function names, and
-  last the kernel crash report: after `crash kernel` and a reset,
-  `crashes last` shows the fault's backtrace.<!-- END generated:core-tests -->
+  `riched20.dll` too), `metafiletest` (metafiles: enhanced and Windows
+  metafiles recorded from GDI drawing and played back scaled, undrawn
+  parts transparent; their bytes, header, file and copy; hand-written
+  vector records; the conversions between the two kinds; 64- and
+  32-bit), `spooltest` (the print spooler and `winspool.drv`: printers,
+  raw jobs, the queue, AddPrinter; a GDI page printed to Microsoft Print
+  to PDF matching what GDI draws; PrintDlg and PageSetupDlg; 64- and
+  32-bit), `uactest` (standard users and UAC: the consent prompt on the
+  secure desktop for runas and for an installer's manifest, No refused,
+  Yes elevating to high integrity; a standard user's credential prompt
+  refusing a wrong administrator password and running the installer and
+  runas as the administrator; a medium-integrity process kept from
+  writing, reading or ending a high-integrity one; programs that are not
+  elevated refused changes to `C:\Windows`, `C:\Programs` and `HKLM`,
+  which they read, and the elevated one making them), `appxtest` (app
+  packages: `appx` install, block map and signature checks (APPX SIP,
+  publisher), start by AUMID, package identity, `resources.pri`, a
+  packaged Windows Runtime class, a packaged app's
+  `ApplicationData.LocalSettings` (a setting not set looking up as null,
+  `CreateContainer`), framework packages and the package graph, a signed
+  bundle, a Store-layout bundle whose packages are signed by themselves,
+  remove), Settings: `start ms-settings:display` opens Display, its
+  search box (Ctrl+F, "printer", Enter) goes to Printers; `settings
+  check` draws every page at three window sizes, at its top and scrolled
+  to its end, `painttest` (standard and common controls paint into the
+  DC in WM_PAINT's wParam, as VCL's double buffering needs; 64- and
+  32-bit), `oledlgtest` (the Insert Object dialog: insertable classes,
+  Create New, Create from File, the hook, the ANSI version, the argument
+  checks; the Paste Special dialog: Paste and Paste Link lists, the
+  clipboard; 64- and 32-bit), packaged apps in the shell: `appx`
+  installs the test package, the Start menu lists its application by the
+  manifest's name and tile logo and starts it packaged (Win+S, the name,
+  Enter), and Settings > Apps lists the package and uninstalls it (Down,
+  Delete, Enter), programs started from the Start menu (Win+S, the name,
+  Enter): `winhello`, a GUI program, with no Terminal window, and
+  `hello`, a console program, in a Terminal, `crash kernel`, a
+  deliberate kernel fault whose serial log must show a backtrace with
+  function names, and last the kernel crash report: after `crash kernel`
+  and a reset, `crashes last` shows the fault's backtrace.<!-- END generated:core-tests -->
 
 ### The devices suite
 
@@ -782,7 +785,7 @@ python3 tools/appcorpus.py --only ripgrep,jq --cache ~/.cache/novaos/appcorpus -
 
 - **Self-test programs** in `userland/programs/`, installed in
   `C:\Programs` (and 32-bit builds in `C:\Programs\x86`). Run them from the
-  Terminal; each prints "N passed, 0 failed": <!-- BEGIN generated:selftest-programs -->`abitest`, `accounttest`, `acltest`, `adaptertest`, `afdtest`, `aligntest`, `anitest`, `apiinfotest`, `apitest`, `appxtest`, `aslrtest`, `authtest`, `avxtest`, `bigwintest`, `bmpcurtest`, `boosttest`, `bttest`, `cabtest`, `cachetest`, `camtest`, `chkstktest`, `chrometest`, `cliptest`, `cmdlinetest`, `comoop`, `comptest`, `comtest`, `conptytest`, `consolecursortest`, `contentislandtest`, `coreapptest`, `cppeh`, `crashtest`, `crttest`, `crtthreads`, `cursortest`, `d2dctxtest`, `d3d9test`, `dcomptest`, `delaytest`, `devenumtest`, `devnotifytest`, `dhcp6test`, `digitest`, `dispatchqtest`, `disptest`, `dlgtest`, `dlltest`, `dltest`, `dostest`, `dpitest`, `drvtest`, `edgeupdtest`, `edutest`, `errnotest`, `etwtest`, `evtlogtest`, `filetest`, `firewalltest`, `fpstate`, `frametest`, `gatetest`, `gl2test`, `glgeneric`, `hidapitest`, `hidclasstest`, `httpapitest`, `httptest`, `icutest`, `idletest`, `imgsharetest`, `inputtest`, `kbdmoutest`, `kbdtest`, `kbhittest`, `kmdftest`, `kmttest`, `libmtest`, `linktest`, `loadtest`, `looptest`, `mmcsstest`, `montest`, `msiqtest`, `msitest`, `msxmltest`, `ndrtest`, `nlmtest`, `nlstest`, `nstest`, `ntfstest`, `oledlgtest`, `overlaptest`, `padtest`, `painttest`, `pentest`, `pipetest`, `pnptest`, `posixtest`, `powertest`, `prioritytest`, `proclisttest`, `proctest`, `propvaltest`, `ptyscreentest`, `qttest`, `qtthemetest`, `qtwebtest`, `ramdisktest`, `rawpadtest`, `rawtest`, `regtest`, `rttest`, `samplertest`, `savetest`, `schanneltest`, `sectest`, `serialtest`, `setuptest`, `shmtest`, `sizetest`, `smftest`, `smpstress`, `spooltest`, `stacktest`, `stltest`, `svctest`, `switchtest`, `syscalltest`, `tcptabletest`, `textservtest`, `threads`, `tlsslots`, `toasttest`, `touchtest`, `tpsimpletest`, `tpwaittest`, `traytest`, `tztest`, `uactest`, `umdftest`, `umiptest`, `unwindtest`, `usbcompositetest`, `usptest`, `vhidtest`, `viosertest`, `volfiletest`, `waitmigrationtest`, `warptest`, `wdmtest`, `wictest`, `winrtabitest`, `wintabtest`, `winui2test`, `wlantest`, `wndthreads`, `wrtapptest`, `wrtglobtest`, `wrtpooltest`, `wrtxmltest`, `wuxamltest`, `wvsetuptest`, `wvstarttest`, `xamlapptest`, `xamlbasetest`, `xamldlltest`, `xamlloadtest`, `xamlpagetest`, `xamlparsetest`, `xpwin`<!-- END generated:selftest-programs -->.
+  Terminal; each prints "N passed, 0 failed": <!-- BEGIN generated:selftest-programs -->`abitest`, `accounttest`, `acltest`, `adaptertest`, `afdtest`, `aligntest`, `anitest`, `apiinfotest`, `apitest`, `appxtest`, `aslrtest`, `authtest`, `avxtest`, `bigwintest`, `bmpcurtest`, `boosttest`, `bttest`, `cabtest`, `cachetest`, `camtest`, `chkstktest`, `chrometest`, `cliptest`, `cmdlinetest`, `comoop`, `comptest`, `comtest`, `conptytest`, `consolecursortest`, `contentislandtest`, `coreapptest`, `cppeh`, `crashtest`, `crttest`, `crtthreads`, `cursortest`, `d2dctxtest`, `d3d9test`, `dcomptest`, `delaytest`, `devenumtest`, `devnotifytest`, `dhcp6test`, `digitest`, `dispatchqtest`, `disptest`, `dlgtest`, `dlltest`, `dltest`, `dostest`, `dpitest`, `drvtest`, `edgeupdtest`, `edutest`, `errnotest`, `etwtest`, `evtlogtest`, `filetest`, `firewalltest`, `fpstate`, `frametest`, `gatetest`, `gl2test`, `glgeneric`, `hidapitest`, `hidclasstest`, `httpapitest`, `httptest`, `icutest`, `idletest`, `imgsharetest`, `inputtest`, `kbdmoutest`, `kbdtest`, `kbhittest`, `kmdftest`, `kmttest`, `libmtest`, `linktest`, `loadtest`, `looptest`, `metafiletest`, `mmcsstest`, `montest`, `msiqtest`, `msitest`, `msxmltest`, `ndrtest`, `nlmtest`, `nlstest`, `nstest`, `ntfstest`, `oledlgtest`, `overlaptest`, `padtest`, `painttest`, `pentest`, `pipetest`, `pnptest`, `posixtest`, `powertest`, `prioritytest`, `proclisttest`, `proctest`, `propvaltest`, `ptyscreentest`, `qttest`, `qtthemetest`, `qtwebtest`, `ramdisktest`, `rawpadtest`, `rawtest`, `regtest`, `rttest`, `samplertest`, `savetest`, `schanneltest`, `sectest`, `serialtest`, `setuptest`, `shmtest`, `sizetest`, `smftest`, `smpstress`, `spooltest`, `stacktest`, `stltest`, `svctest`, `switchtest`, `syscalltest`, `tcptabletest`, `textservtest`, `threads`, `tlsslots`, `toasttest`, `touchtest`, `tpsimpletest`, `tpwaittest`, `traytest`, `tztest`, `uactest`, `umdftest`, `umiptest`, `unwindtest`, `usbcompositetest`, `usptest`, `vhidtest`, `viosertest`, `volfiletest`, `waitmigrationtest`, `warptest`, `wdmtest`, `wictest`, `winrtabitest`, `wintabtest`, `winui2test`, `wlantest`, `wndthreads`, `wrtapptest`, `wrtglobtest`, `wrtpooltest`, `wrtxmltest`, `wuxamltest`, `wvsetuptest`, `wvstarttest`, `xamlapptest`, `xamlbasetest`, `xamldlltest`, `xamlloadtest`, `xamlpagetest`, `xamlparsetest`, `xpwin`<!-- END generated:selftest-programs -->.
   [building.md](building.md#self-test-programs) has a table of what each
   covers.
 - **Sound**: `soundtest` plays tones through `waveOut`, WASAPI,

@@ -187,8 +187,7 @@ GDIAPI BOOL GdiTransparentBlt(HDC dst, int x, int y, int w, int h, HDC src, int 
 GDIAPI int GetPolyFillMode(HDC h) { (void)h; return 1; }              /* ALTERNATE */
 GDIAPI int GetStretchBltMode(HDC h) { (void)h; return 1; }            /* BLACKONWHITE */
 
-/* Metafiles are not recorded (see shapes.c); the ANSI reader fails like the wide one */
-GDIAPI HMETAFILE GetMetaFileA(LPCSTR file) { (void)file; SetLastError(ERROR_NOT_SUPPORTED); return 0; }
+/* GetMetaFileA: metafile.c */
 
 /* ResetDC: a DC's device mode cannot change, the DC stays as it is */
 GDIAPI HDC ResetDCW(HDC h, const void *mode) { (void)mode; return h; }

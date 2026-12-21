@@ -14,8 +14,9 @@
 # torrent's text.  Its profile is C:\Downloads\qbt (--profile; one
 # beside qbittorrent.exe would be under C:\Programs, which a user cannot
 # write to), with settings that keep it to plain TCP (the seeder speaks no
-# uTP or encryption) and save into C:\Downloads\bt.  Windowed, takes the
-# keyboard.
+# uTP or encryption), save into C:\Downloads\bt and turn off its check for
+# a newer version (whose Yes/No question would take the Alt+F4).
+# Windowed, takes the keyboard.
 import os, time
 
 SETUP = r'C:\Downloads\qbittorrent_5.0.2_x64_setup.exe'
@@ -30,6 +31,7 @@ Session\\PeXEnabled=false
 
 [Preferences]
 General\\ExitConfirm=false
+Advanced\\updateCheck=false
 '''
 
 

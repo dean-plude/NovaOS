@@ -19991,6 +19991,27 @@ is saved.  We could not check on Windows itself whether OBS 30.2.3
 leaves the focus on OK there too, but Qt chooses the focused widget
 itself, from window messages that NovaOS sends in Windows' order.
 
+## HandBrake encodes in its worker process
+
+HandBrake keeps its encodes out of its window's process when the machine
+has four or more processors, as most PCs do: it starts
+`HandBrake.Worker.exe`, which runs `hb.dll`, and drives it over HTTP on
+`127.0.0.1:8037`, the worker listening with .NET's `HttpListener`.  That
+needs the HTTP Server API, which NovaOS now has
+([httpapi.dll](2026-12-20-httpapi.md)); before it, HandBrake could only
+encode on a machine with fewer processors
+([HandBrake encodes a clip](2026-12-16-handbrake-encode.md)).
+
+The corpus test now takes the worker's path: `DOTNET_PROCESSOR_COUNT=4`
+in the user's environment (`reg add HKCU\Environment`, which programs
+started afterwards get) makes .NET report four processors in the test's
+two-processor machine,
+so HandBrake starts its worker, sends it the job and follows the encode
+over HTTP.  The kernel's log must show `HandBrake.Worker.exe` starting,
+and the encoded video and the muxer's summary in HandBrake's log are
+checked as before.  (A first check looked for the worker's own log file,
+but HandBrake tells the worker not to write one.)
+
 ## An HTTP server API for .NET's HttpListener
 
 .NET's `HttpListener` on Windows is a thin layer over the HTTP Server API
@@ -20057,6 +20078,27 @@ Extensions`, and checks that git runs, that the App Store put it on the
 Path, and that Git Extensions opens its first window.  The App Store's
 "needs 3 more first" line, which starts such a Get, is no longer taken
 for the install's outcome by the test tools.
+
+## A file's contents freed twice
+
+A corpus run of Teeworlds joining its own server stopped NovaOS with a
+divide error in the kernel's `kfree`, called while `teeworlds.exe` closed
+a handle (`um_close_handle` → `handle_close` → the file system's
+`unload`).  `kfree` divided by the size it read from a block's slab
+header, and found none there: the block was not an allocation any more.
+
+`unload` drops a file's contents from memory once nothing holds the file
+open, on a volume that keeps it on disk.  Two threads can get there for
+the same file: the last handle's close, on the program's own thread, and
+the flush that writes changed files to their disks, on the thread syncing
+the drives.  Each checked that the contents were loaded and then freed
+them, with nothing between the check and the free, so both could free
+the same block.  `unload` now does its check and its freeing under the
+big kernel lock, which the close already holds, so the second caller
+finds the contents gone and leaves them.
+
+This came from reading the code after one crash; the corpus runs show
+whether it stops.
 
 <!-- END generated:history -->
 

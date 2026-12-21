@@ -895,7 +895,8 @@ def make_tone(path):
 def gui(nova, t, a, app, echo, close):
     """Start a windowed program (t.timeout seconds for its window to come
     up, or it dies), run its interaction (PuTTY types a line the echo
-    server must receive).  The screenshot must match the reference; @close
+    server must receive); t.expect's patterns must be in what the run
+    logged, up to its programs' end.  The screenshot must match the reference; @close
     closes the window after it (Alt+F4) so the next program gets the
     keyboard.  Either way the next program starts only once every process
     this one started has ended (settle)."""
@@ -937,6 +938,9 @@ def gui(nova, t, a, app, echo, close):
             for shot in shots + [stuck]:
                 print_shot(shot, os.path.basename(shot))
         w = w or why
+    for e in getattr(t, 'expect', ()):             # (what the program logged while it ran, such as a helper it started)
+        if not w and not re.search(e, out):
+            w = f'missing "{e}"'
     return out, w
 
 

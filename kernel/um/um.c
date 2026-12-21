@@ -3528,6 +3528,54 @@ void UmFaultAt(UINT32 status, UINT64 rip, UINT64 addr, UINT64 sp)
     um_exit_process(status);
 }
 
+/* The DLL export at or below @va in @m, as " (Name+0x12)" in @out (empty
+ * when none): names the system DLL functions in a thread dump, where an
+ * offset alone means nothing without the build that made it.  The export
+ * tables are read from the process in three pieces, so it stays cheap. */
+static void export_near(UmProcess *p, const UmModule *m, UINT64 va, char *out, int cap)
+{
+    out[0] = 0;
+    if (!m->dll) return;
+    UINT32 lfanew = 0, sig = 0;
+    UINT16 magic = 0;
+    if (!um_read(p, m->base + 0x3c, &lfanew, 4) || lfanew > 0x1000 ||
+        !um_read(p, m->base + lfanew, &sig, 4) || sig != 0x4550 ||
+        !um_read(p, m->base + lfanew + 24, &magic, 2)) return;
+    UINT64 dd = m->base + lfanew + 24 + (magic == 0x20b ? 112 : 96);
+    UINT32 dir[2] = { 0, 0 };                           /* the export directory's RVA and size */
+    struct {                                            /* IMAGE_EXPORT_DIRECTORY */
+        UINT32 Characteristics, TimeDateStamp, Version, Name, Base, NumberOfFunctions, NumberOfNames;
+        UINT32 AddressOfFunctions, AddressOfNames, AddressOfNameOrdinals;
+    } e;
+    if (!um_read(p, dd, dir, 8) || !dir[0] || !um_read(p, m->base + dir[0], &e, sizeof(e))) return;
+    UINT32 nf = e.NumberOfFunctions, nn = e.NumberOfNames;
+    if (!nf || !nn || nf > 8192 || nn > 8192) return;
+    UINT32 *fn = kmalloc(nf * 4), *names = kmalloc(nn * 4);
+    UINT16 *ords = kmalloc(nn * 2);
+    UINT32 rva = (UINT32)(va - m->base), best = 0, bi = nf;
+    if (fn && names && ords && um_read(p, m->base + e.AddressOfFunctions, fn, nf * 4) &&
+        um_read(p, m->base + e.AddressOfNames, names, nn * 4) &&
+        um_read(p, m->base + e.AddressOfNameOrdinals, ords, nn * 2)) {
+        for (UINT32 i = 0; i < nf; i++) {
+            UINT32 f = fn[i];
+            if (f >= dir[0] && f < dir[0] + dir[1]) continue;   /* a forwarder (a string, not code) */
+            if (f && f <= rva && f >= best) { best = f; bi = i; }
+        }
+        for (UINT32 i = 0; bi < nf && i < nn; i++) {
+            if (ords[i] != bi) continue;
+            char nm[56];
+            nm[0] = 0;
+            if (!um_read(p, m->base + names[i], nm, sizeof(nm) - 1)) break;
+            nm[sizeof(nm) - 1] = 0;
+            ksnprintf(out, cap, " (%s+0x%x)", nm, rva - best);
+            break;
+        }
+    }
+    kfree(fn);
+    kfree(names);
+    kfree(ords);
+}
+
 /* Where each thread is (serial log): helps when a program will not stop */
 static void dump_threads(UmProcess *p)
 {
@@ -3567,7 +3615,9 @@ static void dump_threads(UmProcess *p)
             if (!um_read(p, sp + 8 * (UINT64)i, &v, p->wow ? 4 : 8)) break;
             const UmModule *m = um_module_at(p, v);
             if (!m || v - m->base < 0x1000) continue;
-            kprintf("[UM]     %s+0x%llx\n", m->name, (unsigned long long)(v - m->base));
+            char sym[80];
+            export_near(p, m, v, sym, sizeof(sym));
+            kprintf("[UM]     %s+0x%llx%s\n", m->name, (unsigned long long)(v - m->base), sym);
             shown++;
         }
     }

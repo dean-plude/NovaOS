@@ -61,7 +61,14 @@ static BOOL surf(SURF *s, int w, int h, DWORD rgb)
     return TRUE;
 }
 
-static DWORD at(SURF *s, int x, int y) { GdiFlush(); return s->px[y * s->w + x] & 0xFFFFFF; }
+static DWORD at(SURF *s, int x, int y)
+{
+    GdiFlush();
+    DWORD v = s->px[y * s->w + x] & 0xFFFFFF;
+    static int shown;
+    if (shown++ < 64) printf("  (%d, %d): %06lX\n", x, y, (unsigned long)v);   /* (what a failure saw) */
+    return v;
+}
 
 static void unsurf(SURF *s)
 {

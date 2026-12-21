@@ -397,7 +397,7 @@ static HANDLE close_emf(REC *r)
             put32(e + 40, AC_SRC_OVER | 255 << 16 | AC_SRC_ALPHA << 24);
             float one = 1.0f;
             memcpy(e + 52, &one, 4); memcpy(e + 64, &one, 4);  /* xformSrc: identity */
-            put32(e + 84, sizeof(BITMAPINFOHEADER)); put32(e + 88, 108);
+            put32(e + 84, 108); put32(e + 88, sizeof(BITMAPINFOHEADER));
             put32(e + 92, 108 + sizeof(BITMAPINFOHEADER)); put32(e + 96, (DWORD)w * h * 4);
             put32(e + 100, w); put32(e + 104, h);
             put_dib(r, &box, e + 108, 1);

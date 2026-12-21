@@ -1006,13 +1006,15 @@ pixels may differ).  The exit status counts failed and unrun programs.
 It needs on the host: `p7zip-full`, `python3-pil` (Pillow), `openssl`
 (the HTTPS server Firefox loads a page from), `ntfs-3g` (`mkntfs`, for
 drive D:), `ffmpeg` (VLC's test video), `cmake` and
-`gcc-mingw-w64-x86-64` (to build PuTTY), and, for the programs that need
-sound, `pulseaudio`, `pulseaudio-utils` and `qemu-system-gui`.  Without
-PulseAudio those programs are skipped, which is not a failure.
+`gcc-mingw-w64-x86-64` (to build PuTTY), `python3-paramiko` (the SSH
+and SFTP server PuTTY and WinSCP sign in to, on port 2222), and, for the
+programs that need sound, `pulseaudio`, `pulseaudio-utils` and
+`qemu-system-gui`.  Without PulseAudio those programs are skipped, as are
+PuTTY and WinSCP without paramiko, which is not a failure.
 
 ```bash
 sudo apt install p7zip-full python3-pil ntfs-3g ffmpeg cmake gcc-mingw-w64-x86-64 \
-  pulseaudio pulseaudio-utils qemu-system-gui
+  python3-paramiko pulseaudio pulseaudio-utils qemu-system-gui
 python3 tools/appcorpus.py
 python3 tools/appcorpus.py --only ripgrep,jq --out /tmp/ac
 python3 tools/appcorpus.py --only NovaOS,SumatraPDF,WinMerge --update-reference

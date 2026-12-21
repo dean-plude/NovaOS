@@ -60,6 +60,10 @@ SAMPLE = 'NovaOS app corpus\na needle in a haystack\nthe end\n'
 PAD_PORT = 10720                    # the game pad's peer (tools/padpeer.py); its control port is PAD_PORT + 100
 ECHO_PORT = 2323                    # the echo server PuTTY connects to (on the host)
 HTTPS_PORT = 8443                   # the HTTPS server Firefox loads a page from (on the host)
+SSH_PORT = 2222                     # the SSH and SFTP server PuTTY and WinSCP sign in to (on the host)
+SSH_USER = SSH_PASSWORD = 'novaos'  # its one account
+SSH_HOSTKEY = '@SSH_HOSTKEY@'       # in a test's command: the server's host key fingerprint (SHA256:...)
+SSH_FILE = 'NovaOS SFTP test file: the transfer came through.'   # hello.txt's line on the server
 IPP_PORT = 18631                    # the network printer the printing programs print to (tools/ippprinter.py)
 IPP_BASE = f'http://10.0.2.2:{IPP_PORT}'
 IPP_PRINTER = 'NovaOS Test Printer'  # (after Microsoft Print to PDF in the Print dialog's list)
@@ -112,11 +116,14 @@ class App:
     window that takes a while to come up.
     @printer: the program prints its document after its interaction
     (print_check); the fake IPP printer runs on the host and NovaOS gets
-    the network."""
+    the network.  @ssh: the SSH and SFTP server (SshServer) runs on the
+    host and NovaOS gets the network; app.hostkey is its host key's
+    fingerprint before @unpack runs, and SSH_HOSTKEY in a test's command
+    becomes it."""
     def __init__(self, name, version, url, dir, tests, unpack='zip', strip=0, extra=(),
                  gui=False, net=False, interact=None, https=False, store=None, processes=False,
                  mic=False, sound=None, runtimes=(), pad=None, mutable=False, online=False, reference=True,
-                 close_wait=120, closes=1, close_gap=5, printer=False):
+                 close_wait=120, closes=1, close_gap=5, printer=False, ssh=False):
         self.name, self.version, self.url, self.dir, self.tests = name, version, url, dir, tests
         self.unpack, self.strip, self.extra = unpack, strip, list(extra)
         self.gui, self.net, self.interact = gui, net, interact
@@ -128,6 +135,7 @@ class App:
         self.closes = closes
         self.close_gap = close_gap
         self.printer = printer
+        self.ssh, self.hostkey = ssh, None
 
 
 def pad(line):
@@ -158,7 +166,9 @@ def load_apps():
     apps = []
     for f in sorted(glob.glob(os.path.join(ROOT, 'tests', 'appcorpus', '*.py'))):
         ns = {'App': App, 'Test': Test, 'A': A, 'DRIVE_LABEL': DRIVE_LABEL, 'ROOT': ROOT, 'ECHO_PORT': ECHO_PORT,
-              'HTTPS_PORT': HTTPS_PORT, 'IPP_BASE': IPP_BASE, 'IPP_PRINTER': IPP_PRINTER, 'pad': pad, '__file__': f}
+              'HTTPS_PORT': HTTPS_PORT, 'IPP_BASE': IPP_BASE, 'IPP_PRINTER': IPP_PRINTER, 'pad': pad, '__file__': f,
+              'SSH_PORT': SSH_PORT, 'SSH_USER': SSH_USER, 'SSH_PASSWORD': SSH_PASSWORD, 'SSH_HOSTKEY': SSH_HOSTKEY,
+              'SSH_FILE': SSH_FILE}
         exec(compile(open(f).read(), f, 'exec'), ns)
         if not isinstance(ns.get('APP'), App):
             sys.exit(f'{f}: APP must be an App')
@@ -274,6 +284,29 @@ def process_lines(out, width=1500):
     program that opened it (a .NET program's error report, started with
     what went wrong on its command line) would be left out"""
     return [l[:width] for l in out.splitlines() if PROCESS_LINE.search(l)]
+
+
+DUMP_HEAD = re.compile(r'\[UM\] (\S+) \(PID (\d+)\):\s*$')
+
+
+def thread_dump(out, exe, limit=6000):
+    """The thread dump of @exe (the program a test timed out in) from @out,
+    the last one it holds, at most @limit characters: the dump of every
+    process fills a report's tail, and the hung program's own threads come
+    first in it, so they would be cut off"""
+    lines, keep, block = out.splitlines(), None, None
+    for l in lines:
+        m = DUMP_HEAD.search(l)
+        if m:
+            block = [l] if m.group(1).lower() == exe.lower()[:31] else None
+            if block is not None:
+                keep = block
+        elif block is not None:
+            if l.startswith('[WM]') or not l.lstrip().startswith('[UM]'):
+                block = None
+            else:
+                block.append(l)
+    return '\n'.join(keep or [])[:limit]
 
 
 def stage_7zip(work, sevenzip):
@@ -422,6 +455,181 @@ class EchoServer:
 
     def close(self):
         self.sock.close()
+
+
+class SshServer:
+    """What PuTTY and WinSCP sign in to: an SSH server (paramiko, the
+    python3-paramiko package) on SSH_PORT with one account, SSH_USER and
+    SSH_PASSWORD, and a host key made for this run, whose fingerprint
+    (.hostkey, "SHA256:...", as PuTTY's -hostkey and WinSCP's -hostkey take
+    it) replaces SSH_HOSTKEY in the tests' commands.  A command run over
+    SSH (plink's) prints "ran: COMMAND" and exits 0; a shell (PuTTY's
+    window) greets and echoes its lines as the echo server does; SFTP
+    serves a folder made for the run, which starts with hello.txt
+    (SSH_FILE).  .commands, .lines and .files collect what came in."""
+    def __init__(self, work, port=SSH_PORT):
+        import base64, paramiko
+        self.paramiko = paramiko
+        self.key = paramiko.RSAKey.generate(2048)
+        self.hostkey = 'SHA256:' + base64.b64encode(hashlib.sha256(self.key.asbytes()).digest()).decode().rstrip('=')
+        self.root = os.path.join(work, 'sftp')
+        os.makedirs(self.root, exist_ok=True)
+        with open(os.path.join(self.root, 'hello.txt'), 'w', newline='\r\n') as f:
+            f.write(SSH_FILE + '\n')
+        self.commands, self.lines = [], []
+        self.sock = socket.socket()
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(('0.0.0.0', port))
+        self.sock.listen(5)
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    @property
+    def files(self):
+        return sorted(os.listdir(self.root))
+
+    def accept(self):
+        while True:
+            try:
+                c, _ = self.sock.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.serve, args=(c,), daemon=True).start()
+
+    def serve(self, c):
+        pm, server = self.paramiko, self
+        class Iface(pm.ServerInterface):
+            def check_auth_password(self, user, password):
+                return pm.AUTH_SUCCESSFUL if (user, password) == (SSH_USER, SSH_PASSWORD) else pm.AUTH_FAILED
+            def get_allowed_auths(self, user):
+                return 'password'
+            def check_channel_request(self, kind, chanid):
+                return pm.OPEN_SUCCEEDED if kind == 'session' else pm.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
+            def check_channel_pty_request(self, *args):
+                return True
+            def check_channel_window_change_request(self, *args):
+                return True
+            def check_channel_env_request(self, *args):
+                return True
+            def check_channel_exec_request(self, chan, command):
+                cmd = command.decode('utf-8', 'replace')
+                server.commands.append(cmd)
+                def run():
+                    time.sleep(0.5)         # (after the request's reply)
+                    chan.sendall(f'ran: {cmd}\n'.encode())
+                    chan.send_exit_status(0)
+                    chan.close()
+                threading.Thread(target=run, daemon=True).start()
+                return True
+            def check_channel_shell_request(self, chan):
+                threading.Thread(target=server.shell, args=(chan,), daemon=True).start()
+                return True
+        t = pm.Transport(c)
+        t.add_server_key(self.key)
+        t.set_subsystem_handler('sftp', pm.SFTPServer, sftp_folder(pm, self.root))
+        try:
+            t.start_server(server=Iface())
+            while t.is_active():
+                time.sleep(0.5)
+        except Exception:
+            pass
+        t.close()
+
+    def shell(self, chan):
+        try:
+            chan.sendall(b'Welcome to the NovaOS SSH test server\r\nType a line and it comes back.\r\n')
+            buf = b''
+            while True:
+                d = chan.recv(256)
+                if not d:
+                    break
+                chan.sendall(d.replace(b'\r', b'\r\n'))      # (a terminal's own echo)
+                buf += d
+                while b'\r' in buf or b'\n' in buf:
+                    i = min(x for x in (buf.find(b'\r'), buf.find(b'\n')) if x >= 0)
+                    line, buf = buf[:i], buf[i + 1:].lstrip(b'\r\n')
+                    self.lines.append(line.decode('utf-8', 'replace'))
+                    chan.sendall(b'echo: ' + line + b'\r\n')
+        except Exception:
+            pass
+        chan.close()
+
+    def close(self):
+        self.sock.close()
+
+
+def sftp_folder(pm, root):
+    """paramiko's SFTP server interface over the folder @root (what the
+    SSH server's SFTP serves): files and folders in it, none outside"""
+    class Handle(pm.SFTPHandle):
+        def stat(self):
+            try:
+                return pm.SFTPAttributes.from_stat(os.fstat(self.readfile.fileno()))
+            except OSError as e:
+                return pm.SFTPServer.convert_errno(e.errno)
+        def chattr(self, attr):
+            return pm.SFTP_OK
+
+    class Folder(pm.SFTPServerInterface):
+        def real(self, path):
+            path = os.path.normpath('/' + (path or '/').replace('\\', '/')).lstrip('/')
+            return os.path.join(root, path)
+        def canonicalize(self, path):
+            rel = os.path.relpath(self.real(path), root)
+            return '/' if rel == '.' else '/' + rel.replace(os.sep, '/')
+        def list_folder(self, path):
+            try:
+                d = self.real(path)
+                out = []
+                for n in os.listdir(d):
+                    a = pm.SFTPAttributes.from_stat(os.stat(os.path.join(d, n)))
+                    a.filename = n
+                    out.append(a)
+                return out
+            except OSError as e:
+                return pm.SFTPServer.convert_errno(e.errno)
+        def stat(self, path):
+            try:
+                return pm.SFTPAttributes.from_stat(os.stat(self.real(path)))
+            except OSError as e:
+                return pm.SFTPServer.convert_errno(e.errno)
+        lstat = stat
+        def open(self, path, flags, attr):
+            p = self.real(path)
+            try:
+                fd = os.open(p, flags | getattr(os, 'O_BINARY', 0), 0o644)
+            except OSError as e:
+                return pm.SFTPServer.convert_errno(e.errno)
+            if flags & os.O_WRONLY:
+                mode = 'ab' if flags & os.O_APPEND else 'wb'
+            elif flags & os.O_RDWR:
+                mode = 'a+b' if flags & os.O_APPEND else 'r+b'
+            else:
+                mode = 'rb'
+            f = os.fdopen(fd, mode)
+            h = Handle(flags)
+            h.filename, h.readfile, h.writefile = p, f, f
+            return h
+        def remove(self, path):
+            return self.do(os.remove, self.real(path))
+        def rename(self, old, new):
+            return self.do(os.rename, self.real(old), self.real(new))
+        def posix_rename(self, old, new):
+            return self.do(os.replace, self.real(old), self.real(new))
+        def mkdir(self, path, attr):
+            return self.do(os.mkdir, self.real(path))
+        def rmdir(self, path):
+            return self.do(os.rmdir, self.real(path))
+        def chattr(self, path, attr):
+            if getattr(attr, 'st_mtime', None) is not None and os.path.exists(self.real(path)):
+                return self.do(os.utime, self.real(path), (attr.st_atime or attr.st_mtime, attr.st_mtime))
+            return pm.SFTP_OK
+        def do(self, fn, *args):
+            try:
+                fn(*args)
+            except OSError as e:
+                return pm.SFTPServer.convert_errno(e.errno)
+            return pm.SFTP_OK
+    return Folder
 
 
 OOXML_RELS = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
@@ -625,7 +833,7 @@ def reference_png(shot):
 
 def network_required(apps):
     """Network access belongs to the selected apps, independently of fixtures."""
-    return any(app.net or app.https or app.online or app.printer for app in apps)
+    return any(app.net or app.https or app.online or app.printer or app.ssh for app in apps)
 
 
 def reference_desktop(nova, work):
@@ -694,8 +902,20 @@ def main():
     results = {}                    # app name -> (why it failed or None, seconds, [(test, why)])
     staged = []
     https = HttpsServer(work) if any(x.https for x in apps) else None
+    try:
+        ssh = SshServer(work) if any(x.ssh for x in apps) else None
+    except ImportError:             # (python3-paramiko)
+        ssh = None
     for app in apps:
         app.ca = https and https.ca
+        if app.ssh and not ssh:
+            results[app.name] = (SKIPPED + ': python3-paramiko is not installed', 0, [])
+            print(f'SKIP  {app.name:10s} {results[app.name][0]}', flush=True)
+            continue
+        if app.ssh:
+            app.hostkey = ssh.hostkey
+            for t in app.tests:
+                t.cmd, t.line = t.cmd.replace(SSH_HOSTKEY, ssh.hostkey), t.line.replace(SSH_HOSTKEY, ssh.hostkey)
         try:
             if app.runtimes:
                 stage_runtimes(app, a.cache, work)
@@ -805,6 +1025,10 @@ def main():
                     started = process_lines(out)
                     if started:
                         print('    programs:\n      ' + '\n      '.join(started)[-8000:])
+                    dump = thread_dump(out, re.split(r'[\\/]', t.cmd.split()[0])[-1]) \
+                        if w.startswith('did not finish') and t.cmd.split() else ''
+                    if dump:
+                        print('    its threads:\n      ' + dump.replace('\n', '\n      '))
                     print('    ' + '\n    '.join(failure_lines(out))[-6000:])
                     why = why or f'{t.name}: {w}'
                     break
@@ -828,6 +1052,8 @@ def main():
         nova.close()
         if echo:
             echo.close()
+        if ssh:
+            ssh.close()
         if https:
             https.close()
         if ipp:

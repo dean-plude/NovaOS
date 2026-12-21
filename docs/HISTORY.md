@@ -20100,6 +20100,30 @@ finds the contents gone and leaves them.
 This came from reading the code after one crash; the corpus runs show
 whether it stops.
 
+## PuTTY and WinSCP over SSH
+
+PuTTY and WinSCP were Bronze. The app corpus had only checked PuTTY's
+raw connection to an echo server and WinSCP's Login dialog. Neither had
+signed in anywhere, though signing in is what they are for.
+
+The corpus now runs an SSH server on the host, at 10.0.2.2 port 2222 on
+QEMU's user network. It is built on paramiko, has one account with a
+password, and makes a new host key for each run. PuTTY's command-line
+client, `plink`, signs in to it with `-hostkey` set to that run's key's
+SHA-256 fingerprint and runs a command, and the command's output comes
+back. WinSCP's console, `WinSCP.com`, opens an SFTP session to the same
+server, downloads a file whose line must arrive on drive C:, and uploads
+it back. Both passed on their first run on NovaOS, so the key exchange,
+ciphers and SFTP that these two programs bring with them work on NovaOS's
+sockets as they are. Both are Silver now. PuTTY's own window over SSH and
+WinSCP's Login dialog connecting are still unchecked.
+
+When a test times out, the corpus's report now also prints that
+program's own thread dump first. The report keeps the last 6,000
+characters of the log, and NovaOS dumps every process's threads with the
+hung program's first, so the part that mattered was cut off. FFmpeg's
+intermittent encode hang is the first thing this is meant to catch.
+
 <!-- END generated:history -->
 
 ## Raw Input for the HID class driver's devices

@@ -341,11 +341,16 @@
       "exe": "GitExtensions\\GitExtensions.exe",
       "kind": "archive",
       "size_mb": 60,
-      "note": "64-bit portable zip; WinForms on .NET 10: needs .NET Runtime 10, .NET Desktop Runtime 10 and Git (see Runtimes and Developer)",
+      "note": "64-bit portable zip; WinForms on .NET 10: Get installs .NET Runtime 10, .NET Desktop Runtime 10 and Git first",
       "label": "GE",
       "color": "#2C7AD6",
       "id": "GitExtensionsTeam.GitExtensions",
-      "version": "7.2.1"
+      "version": "7.2.1",
+      "requires": [
+        ".NET Runtime 10",
+        ".NET Desktop Runtime 10",
+        "Git"
+      ]
     },
     {
       "name": "Python",

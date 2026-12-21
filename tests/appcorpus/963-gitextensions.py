@@ -17,8 +17,9 @@
 # Then git itself is given a user name and e-mail, clones the corpus's
 # sample repository into C:\Documents\repo and commits a file there, and
 # Git Extensions opens that repository (GitExtensions.exe browse): after
-# the language chooser (Alt+F4) and the usage data question ("n"), its
-# main window shows the repository's three commits, which must match
+# the language chooser (Alt+F4), the usage data question ("n") and its
+# Settings checklist (Alt+F4; no merge or diff tool is set up), its main
+# window shows the repository's three commits, which must match
 # tests/reference/git extensions.png.
 import time
 DOC = 'Git Extensions (WinForms on the App Store\'s .NET Desktop Runtime 10: opens a repository)'
@@ -27,12 +28,14 @@ REPO = r'C:\Documents\repo'
 
 
 def first_start(nova, echo):
-    """The language chooser (Alt+F4), then No to the usage data question;
-    then the repository's window comes up"""
+    """The language chooser (Alt+F4), No to the usage data question, then
+    the Settings checklist (Alt+F4); then the repository's window comes up"""
     time.sleep(30)
     nova.keys('alt-f4')
     time.sleep(90)
     nova.keys('n')
+    time.sleep(120)
+    nova.keys('alt-f4')
     time.sleep(120)
     return None
 

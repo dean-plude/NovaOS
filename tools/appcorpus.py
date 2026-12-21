@@ -286,6 +286,29 @@ def process_lines(out, width=1500):
     return [l[:width] for l in out.splitlines() if PROCESS_LINE.search(l)]
 
 
+DUMP_HEAD = re.compile(r'\[UM\] (\S+) \(PID (\d+)\):\s*$')
+
+
+def thread_dump(out, exe, limit=6000):
+    """The thread dump of @exe (the program a test timed out in) from @out,
+    the last one it holds, at most @limit characters: the dump of every
+    process fills a report's tail, and the hung program's own threads come
+    first in it, so they would be cut off"""
+    lines, keep, block = out.splitlines(), None, None
+    for l in lines:
+        m = DUMP_HEAD.search(l)
+        if m:
+            block = [l] if m.group(1).lower() == exe.lower()[:31] else None
+            if block is not None:
+                keep = block
+        elif block is not None:
+            if l.startswith('[WM]') or not l.lstrip().startswith('[UM]'):
+                block = None
+            else:
+                block.append(l)
+    return '\n'.join(keep or [])[:limit]
+
+
 def stage_7zip(work, sevenzip):
     """7-Zip in Programs\\7-Zip, which the Store unpacks archives with"""
     programs = os.path.join(work, 'Programs')
@@ -1002,6 +1025,10 @@ def main():
                     started = process_lines(out)
                     if started:
                         print('    programs:\n      ' + '\n      '.join(started)[-8000:])
+                    dump = thread_dump(out, re.split(r'[\\/]', t.cmd.split()[0])[-1]) \
+                        if w.startswith('did not finish') and t.cmd.split() else ''
+                    if dump:
+                        print('    its threads:\n      ' + dump.replace('\n', '\n      '))
                     print('    ' + '\n    '.join(failure_lines(out))[-6000:])
                     why = why or f'{t.name}: {w}'
                     break

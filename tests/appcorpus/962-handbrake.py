@@ -9,8 +9,15 @@
 # (C:\Apps\HandBrake\clip.mp4: 2 s of SMPTE colour bars with a 440 Hz tone,
 # H.264 and AAC, made here with ffmpeg), so it scans it as it comes up;
 # Ctrl+E then starts the encode with the default preset (Fast 1080p30).
-# With two processors HandBrake encodes in its own process with hb.dll
-# (its worker process, which talks over HTTP, is only for four or more).
+# On a machine with four or more processors HandBrake encodes in its
+# worker process (HandBrake.Worker.exe, which hb.dll runs in) and drives it
+# over HTTP on 127.0.0.1:8037, the worker listening with .NET's
+# HttpListener on NovaOS's httpapi.dll; most PCs take that path, so the
+# test does too: DOTNET_PROCESSOR_COUNT=4 in the user's environment (the
+# registry's, which the Terminal's programs start with) makes .NET report
+# four processors in the test's two-processor machine, and the kernel's
+# log must show HandBrake.Worker.exe started (HandBrake tells the worker
+# not to write a log file of its own).
 # The main window, with the clip as its source and the encode done, must
 # match tests/reference/handbrake.png.  The encode names the video after
 # the clip in the Videos folder (C:\Videos\Clip.mp4) and writes its log to
@@ -18,7 +25,7 @@
 # frames written.  Windowed; WPF takes a while to come up without a GPU.
 import os, subprocess, time
 
-DOC = 'HandBrake (WPF on the App Store\'s .NET Desktop Runtime 8: encodes an H.264 and AAC clip)'
+DOC = 'HandBrake (WPF on the App Store\'s .NET Desktop Runtime 8: encodes an H.264 and AAC clip in its worker process, over HTTP)'
 HANDBRAKE = r'C:\Programs\HandBrake\HandBrake'
 
 
@@ -49,7 +56,11 @@ APP = App('HandBrake', '1.9.0',
                         Test('install from the App Store', 'store install HandBrake', store='HandBrake', timeout=1200),
                         Test('its files', rf'cmd.exe /c "dir /s /b C:\Programs\HandBrake"',
                              [r'HandBrake\\HandBrake\\HandBrake\.exe', r'HandBrake\\HandBrake\\hb\.dll']),
-                        Test('encode a clip', rf'start {HANDBRAKE}\HandBrake.exe {A}\HandBrake\clip.mp4', timeout=420),
+                        Test('four processors, as .NET sees it',
+                             r'reg.exe add HKCU\Environment /v DOTNET_PROCESSOR_COUNT /t REG_SZ /d 4 /f',
+                             [r'completed successfully']),
+                        Test('encode a clip', rf'start {HANDBRAKE}\HandBrake.exe {A}\HandBrake\clip.mp4',
+                             [r'\[UM\] Started HandBrake\.Worker\.exe'], timeout=420),
                         Test('the encoded video', r'cmd.exe /c "dir C:\Videos"', [r'(?i)clip\.m(p4|4v)']),
                         Test('its log', r'findstr.exe /s /c:"mux: track 0, [1-9]" C:\AppData\Roaming\HandBrake\logs\*.txt',
                              [r'mux: track 0, [1-9]'])],

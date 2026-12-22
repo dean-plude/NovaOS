@@ -8,7 +8,7 @@
 # (hello.eml), and lists it in the Inbox; the screenshot must match
 # tests/reference/thunderbird (pop3).png.  Windowed; several processes of
 # one executable.
-import json, os, time
+import json, os, re, time
 
 DOC = 'Thunderbird (gets mail from a POP3 account)'
 CORE = r'C:\Programs\Mozilla Thunderbird\core'
@@ -75,7 +75,24 @@ def get_mail(nova, echo):
             break
         time.sleep(2)
     time.sleep(15)                      # (the message listed)
+    why = crash_reason(nova)
+    if why:
+        return why
     return None if pop3_retrieved() else 'Thunderbird did not download the message'
+
+
+def crash_reason(nova):
+    """If Thunderbird has crashed: why, as its crash report gives it (the
+    MozCrashReason in the report's .extra file), or None.  The serial log
+    is read without taking it from the test's own reading of it."""
+    with open(nova.sr.path, 'rb') as f:
+        log = f.read().decode('latin-1')
+    if not re.search(r'\[UM\] thunderbird\.exe \(PID \d+\) crashed', log):
+        return None
+    out, _ = nova.run(r'findstr.exe /s /c:MozCrashReason "C:\AppData\Roaming\Thunderbird\*.extra" "C:\Temp\*.extra"', 60)
+    print('    its crash report:\n' + out[-4000:], flush=True)
+    m = re.search(r'"MozCrashReason":"([^"]*)"', out)
+    return f'Thunderbird crashed: {m.group(1)}' if m else 'Thunderbird crashed (no MozCrashReason found)'
 
 
 APP = App('Thunderbird (POP3)', '158.0',

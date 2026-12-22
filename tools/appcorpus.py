@@ -176,7 +176,8 @@ def load_apps():
               'HTTPS_PORT': HTTPS_PORT, 'IPP_BASE': IPP_BASE, 'IPP_PRINTER': IPP_PRINTER, 'pad': pad, '__file__': f,
               'SSH_PORT': SSH_PORT, 'SSH_USER': SSH_USER, 'SSH_PASSWORD': SSH_PASSWORD, 'SSH_HOSTKEY': SSH_HOSTKEY,
               'SSH_FILE': SSH_FILE, 'bt_uploaded': lambda: bt_uploaded(), 'SAMPLE': SAMPLE,
-              'POP3_PORT': POP3_PORT, 'pop3_retrieved': lambda: pop3_retrieved()}
+              'POP3_PORT': POP3_PORT, 'pop3_retrieved': lambda: pop3_retrieved(),
+              'show_screen': lambda nova, name: show_screen(nova, name)}
         exec(compile(open(f).read(), f, 'exec'), ns)
         if not isinstance(ns.get('APP'), App):
             sys.exit(f'{f}: APP must be an App')
@@ -1555,6 +1556,14 @@ def check_shot(nova, a, name):
             print('    ' + line, flush=True)
         print_shot(shot, name)
     return None if d <= a.max_diff else f'screenshot differs from the reference in {d:.1%} of pixels'
+
+
+def show_screen(nova, name):
+    """A screenshot now, into the log (print_shot), for an interaction
+    to show a step that may not get as far as the test's own screenshot"""
+    path = os.path.join(tempfile.mkdtemp(prefix='corpus-shot'), name)
+    nova.shot(path)
+    print_shot(path, name)
 
 
 def print_shot(shot, name):

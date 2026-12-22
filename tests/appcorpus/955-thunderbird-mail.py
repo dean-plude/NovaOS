@@ -67,7 +67,8 @@ def settings(app, files, programs):
 def get_mail(nova, echo):
     """The account's password, when Thunderbird asks for it; then the
     message comes down"""
-    time.sleep(90)
+    time.sleep(30)
+    show_screen(nova, 'thunderbird (pop3)-password.png')     # (in the log: what asked for it)
     nova.qmp.type('novaos\n')
     for _ in range(60):
         if pop3_retrieved():
@@ -81,6 +82,7 @@ APP = App('Thunderbird (POP3)', '158.0',
           'https://archive.mozilla.org/pub/thunderbird/releases/158.0/win64/en-US/Thunderbird%20Setup%20158.0.exe',
           'Thunderbird', [Test('install from the App Store', 'store install Thunderbird', store='Thunderbird',
                                timeout=1500),
+                          # (its window is up well within the 60 s; the interaction waits for the prompt)
                           Test('get mail', rf'start "{CORE}\thunderbird.exe" -profile C:\Downloads\tb',
-                               timeout=360)],
+                               timeout=60)],
           unpack=settings, gui=True, store='Thunderbird', processes=True, interact=get_mail, pop3=True)

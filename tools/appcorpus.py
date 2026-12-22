@@ -63,6 +63,7 @@ HTTPS_PORT = 8443                   # the HTTPS server Firefox loads a page from
 TRACKER_PORT = 6969                 # the BitTorrent tracker qBittorrent announces to (on the host)
 BT_PORT = 6881                      # the BitTorrent peer that seeds corpus.torrent (on the host)
 SSH_PORT = 2222                     # the SSH and SFTP server PuTTY and WinSCP sign in to (on the host)
+POP3_PORT = 1110                    # the POP3 mailbox Thunderbird gets its mail from (on the host)
 SSH_USER = SSH_PASSWORD = 'novaos'  # its one account
 SSH_HOSTKEY = '@SSH_HOSTKEY@'       # in a test's command: the server's host key fingerprint (SHA256:...)
 SSH_FILE = 'NovaOS SFTP test file: the transfer came through.'   # hello.txt's line on the server
@@ -121,12 +122,13 @@ class App:
     the network.  @ssh: the SSH and SFTP server (SshServer) runs on the
     host and NovaOS gets the network; app.hostkey is its host key's
     fingerprint before @unpack runs, and SSH_HOSTKEY in a test's command
-    becomes it.  @bt: the BitTorrent tracker and seeder of corpus.torrent
+    becomes it.  @pop3: the POP3 mailbox (Pop3Server), with hello.eml in
+    it, runs on the host and NovaOS gets the network.  @bt: the BitTorrent tracker and seeder of corpus.torrent
     (BtSeeder) run on the host and NovaOS gets the network."""
     def __init__(self, name, version, url, dir, tests, unpack='zip', strip=0, extra=(),
                  gui=False, net=False, interact=None, https=False, store=None, processes=False,
                  mic=False, sound=None, runtimes=(), pad=None, mutable=False, online=False, reference=True,
-                 close_wait=120, closes=1, close_gap=5, printer=False, ssh=False, bt=False):
+                 close_wait=120, closes=1, close_gap=5, printer=False, ssh=False, bt=False, pop3=False):
         self.name, self.version, self.url, self.dir, self.tests = name, version, url, dir, tests
         self.unpack, self.strip, self.extra = unpack, strip, list(extra)
         self.gui, self.net, self.interact = gui, net, interact
@@ -140,6 +142,7 @@ class App:
         self.printer = printer
         self.ssh, self.hostkey = ssh, None
         self.bt = bt
+        self.pop3 = pop3
 
 
 def pad(line):
@@ -172,7 +175,8 @@ def load_apps():
         ns = {'App': App, 'Test': Test, 'A': A, 'DRIVE_LABEL': DRIVE_LABEL, 'ROOT': ROOT, 'ECHO_PORT': ECHO_PORT,
               'HTTPS_PORT': HTTPS_PORT, 'IPP_BASE': IPP_BASE, 'IPP_PRINTER': IPP_PRINTER, 'pad': pad, '__file__': f,
               'SSH_PORT': SSH_PORT, 'SSH_USER': SSH_USER, 'SSH_PASSWORD': SSH_PASSWORD, 'SSH_HOSTKEY': SSH_HOSTKEY,
-              'SSH_FILE': SSH_FILE, 'bt_uploaded': lambda: bt_uploaded(), 'SAMPLE': SAMPLE}
+              'SSH_FILE': SSH_FILE, 'bt_uploaded': lambda: bt_uploaded(), 'SAMPLE': SAMPLE,
+              'POP3_PORT': POP3_PORT, 'pop3_retrieved': lambda: pop3_retrieved()}
         exec(compile(open(f).read(), f, 'exec'), ns)
         if not isinstance(ns.get('APP'), App):
             sys.exit(f'{f}: APP must be an App')
@@ -807,6 +811,101 @@ class BtSeeder:
         self.sock.close()
 
 
+def hello_eml():
+    """The corpus's e-mail message (hello.eml, and the one in the POP3
+    mailbox), with CRLF line ends"""
+    return ('From: NovaOS <corpus@novaos.invalid>\nTo: Dean <dean@novaos.invalid>\n'
+            'Subject: Hello from the NovaOS app corpus\nDate: Thu, 01 Jan 2026 12:00:00 +0000\n'
+            'Message-ID: <corpus-1@novaos.invalid>\nMIME-Version: 1.0\n'
+            'Content-Type: text/plain; charset=utf-8\n\n' + SAMPLE).replace('\n', '\r\n').encode()
+
+
+class Pop3Server:
+    """What Thunderbird gets its mail from: a POP3 mailbox (RFC 1939) at
+    10.0.2.2:POP3_PORT on QEMU's user network, signed in to as
+    SSH_USER/SSH_PASSWORD (USER and PASS, in plain text), holding one
+    message, hello_eml().  It is never emptied (DELE is answered and
+    forgotten), so every run finds it.  .retrieved counts RETRs."""
+    def __init__(self, msg=None):
+        self.msg = msg or hello_eml()
+        self.retrieved, self.signins = 0, 0
+        self.sock = socket.socket()
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(('0.0.0.0', POP3_PORT))
+        self.sock.listen(5)
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            try:
+                c, _ = self.sock.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.serve, args=(c,), daemon=True).start()
+
+    def serve(self, c):
+        msg = self.msg
+        uid = hashlib.sha1(msg).hexdigest()
+        user, ok = None, False
+        try:
+            c.settimeout(300)
+            f = c.makefile('rb')
+            c.sendall(b'+OK NovaOS app corpus POP3 ready\r\n')
+            for line in f:
+                words = line.decode('latin-1').strip().split(' ')
+                cmd, args = words[0].upper(), words[1:]
+                if cmd == 'CAPA':
+                    c.sendall(b'+OK\r\nUSER\r\nUIDL\r\nTOP\r\n.\r\n')
+                elif cmd == 'USER':
+                    user = args[0] if args else None
+                    c.sendall(b'+OK\r\n')
+                elif cmd == 'PASS':
+                    ok = user == SSH_USER and ' '.join(args) == SSH_PASSWORD
+                    self.signins += ok
+                    c.sendall(b'+OK signed in\r\n' if ok else b'-ERR wrong user name or password\r\n')
+                elif cmd == 'QUIT':
+                    c.sendall(b'+OK bye\r\n')
+                    return
+                elif not ok:
+                    c.sendall(b'-ERR sign in first\r\n')
+                elif cmd == 'STAT':
+                    c.sendall(b'+OK 1 %d\r\n' % len(msg))
+                elif cmd == 'LIST':
+                    c.sendall(b'+OK 1 %d\r\n' % len(msg) if args else b'+OK 1 message\r\n1 %d\r\n.\r\n' % len(msg))
+                elif cmd == 'UIDL':
+                    c.sendall(b'+OK 1 %s\r\n' % uid.encode() if args else b'+OK\r\n1 %s\r\n.\r\n' % uid.encode())
+                elif cmd in ('RETR', 'TOP'):
+                    body = msg
+                    if cmd == 'TOP':                                    # the header and @n lines of the body
+                        head, _, rest = msg.partition(b'\r\n\r\n')
+                        n = int(args[1]) if len(args) > 1 else 0
+                        body = head + b'\r\n\r\n' + b''.join(l + b'\r\n' for l in rest.split(b'\r\n')[:n] if l)
+                    else:
+                        self.retrieved += 1
+                    lines = [b'.' + l if l.startswith(b'.') else l for l in body.split(b'\r\n')]
+                    c.sendall(b'+OK\r\n' + b'\r\n'.join(lines).rstrip(b'\r\n') + b'\r\n.\r\n')
+                elif cmd in ('DELE', 'NOOP', 'RSET'):
+                    c.sendall(b'+OK\r\n')
+                else:
+                    c.sendall(b'-ERR not supported\r\n')
+        except (OSError, ValueError, IndexError):
+            pass
+        finally:
+            c.close()
+
+    def close(self):
+        self.sock.close()
+
+
+def pop3_retrieved():
+    """How many times the POP3 mailbox's message was downloaded (0 when it
+    is not running)"""
+    return g_pop3.retrieved if g_pop3 else 0
+
+
+g_pop3 = None
+
+
 def bt_uploaded():
     """What the corpus's BitTorrent seeder has sent (0 when it is not running)"""
     return g_seeder.uploaded if g_seeder else 0
@@ -850,11 +949,8 @@ def make_data(d):
     make_png(os.path.join(d, 'picture.png'))
     with open(os.path.join(d, 'notes.txt'), 'w', newline='\n') as f:
         f.write('more text\n')
-    with open(os.path.join(d, 'hello.eml'), 'w', newline='\r\n') as f:
-        f.write('From: NovaOS <corpus@novaos.invalid>\nTo: Dean <dean@novaos.invalid>\n'
-                'Subject: Hello from the NovaOS app corpus\nDate: Thu, 01 Jan 2026 12:00:00 +0000\n'
-                'Message-ID: <corpus-1@novaos.invalid>\nMIME-Version: 1.0\n'
-                'Content-Type: text/plain; charset=utf-8\n\n' + SAMPLE)
+    with open(os.path.join(d, 'hello.eml'), 'wb') as f:
+        f.write(hello_eml())
     with open(os.path.join(d, 'ab.json'), 'w') as f:
         f.write('{"a": 40, "b": 2}\n')
     with open(os.path.join(d, 'corpus.torrent'), 'wb') as f:
@@ -941,7 +1037,7 @@ def reference_png(shot):
 
 def network_required(apps):
     """Network access belongs to the selected apps, independently of fixtures."""
-    return any(app.net or app.https or app.online or app.printer or app.ssh or app.bt for app in apps)
+    return any(app.net or app.https or app.online or app.printer or app.ssh or app.bt or app.pop3 for app in apps)
 
 
 def reference_desktop(nova, work):
@@ -1044,8 +1140,9 @@ def main():
 
     ntfs = make_ntfs(os.path.join(work, 'ntfs.img')) if any(x.name == 'NovaOS' for x in staged) else None
     echo = EchoServer() if any(x.net for x in staged) else None
-    global g_seeder
+    global g_seeder, g_pop3
     g_seeder = BtSeeder() if any(x.bt for x in staged) else None
+    g_pop3 = Pop3Server() if any(x.pop3 for x in staged) else None
     ipp = subprocess.Popen([sys.executable, '-u', os.path.join(ROOT, 'tools', 'ippprinter.py'), '--port', str(IPP_PORT)],
                            stdout=open(os.path.join(a.out, 'ippprinter.log'), 'w'), stderr=subprocess.STDOUT) \
         if any(x.printer for x in staged) else None
@@ -1166,6 +1263,8 @@ def main():
             ssh.close()
         if g_seeder:
             g_seeder.close()
+        if g_pop3:
+            g_pop3.close()
         if https:
             https.close()
         if ipp:

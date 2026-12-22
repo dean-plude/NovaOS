@@ -1052,11 +1052,21 @@ static bool on_report(UsbPipe *p, const UINT8 *data, int len, void *ctx)
     return true;
 }
 
-/* Every tick: held keys repeat, touchpad scrolling coasts */
+/* Every tick: held keys repeat, touchpad scrolling coasts.  A key's
+ * release is only read when the controllers are polled, so time in which
+ * nothing polled (the poll thread did not run, or the whole machine was
+ * held up, as a loaded host does to a virtual one) does not count towards
+ * the wait before a held key repeats: otherwise a key pressed just before
+ * such a gap repeats though it was let go long before (a typed letter
+ * doubled, or an Enter that runs an empty command line). */
 void UsbHidTickAll(UINT64 now)
 {
+    static UINT64 last;
+    UINT64 gap = last && now > last + 1 ? now - last - 1 : 0;
+    last = now;
     for (int i = 0; i < MAX_HID; i++) {
         Hid *h = g_hids[i];
+        if (h && gap && h->repeat) h->repeat_at += gap;
         if (h && h->ptp && h->tp_coast) tp_coast_step(h, now);
         if (!h || h->dead || !h->repeat || now < h->repeat_at) continue;
         post_key(h, h->repeat, true);                   /* a make without a break, as PS/2 sends */

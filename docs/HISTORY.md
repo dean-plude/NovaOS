@@ -20116,6 +20116,24 @@ writing. It passed on its first run, in 35 seconds under KVM, so GIMP is
 Silver now. Painting by hand in its window and printing are still
 unchecked.
 
+## Git Extensions opens a repository
+
+Git Extensions was Bronze. The app corpus had only checked its first
+window, the language chooser.
+
+Now git, from the same App Store Get, is given a user name, clones the
+corpus's sample repository into `C:\Documents\repo` and commits a file
+there. Git Extensions then opens that repository with
+`GitExtensions.exe browse`. After the language chooser, its usage data
+question and its Settings checklist, its main window lists the
+repository's branch, its remote and its three commits, with the new one
+on top and ahead of `origin/main`. This worked on its first run on
+NovaOS, and Git Extensions is Silver now.
+
+Its Settings checklist still lists a merge tool, a diff tool and its
+shell extension as missing, as it does on a new Windows install with
+only MinGit.
+
 ## Metafiles
 
 Until now gdi32 recorded no metafiles. `CreateEnhMetaFile` and
@@ -20234,6 +20252,21 @@ from the process, in three pieces for each address. The first use is
 FFmpeg's intermittent hang while encoding to MP4: its dump shows every
 thread asleep, and one waits on a lock or condition variable that
 nobody wakes.
+
+## A held-up machine no longer repeats a typed key
+
+A USB keyboard doesn't repeat keys itself. NovaOS repeats a held key
+once it has been down for half a second, as Windows does, and it learns
+that a key was let go only when it polls the keyboard. If nothing polled
+for half a second, because the poll thread didn't run or the whole
+machine was held up, a key let go long before still counted as held, and
+it repeated. In CI, where a busy host holds up the virtual machine, this
+doubled a typed letter (`NovaRegFileTeest`), or ran an empty command
+line after an Enter, and every later step of the core tests was then a
+step out.
+
+Time in which nothing polled no longer counts towards the half second.
+A key that really is held still repeats after half a second of polling.
 
 <!-- END generated:history -->
 

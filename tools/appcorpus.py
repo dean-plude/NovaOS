@@ -115,7 +115,8 @@ class App:
     after its Alt+F4 (Godot needs minutes without KVM).  @closes: how many
     Alt+F4s close it (WinSCP: its Login dialog, then its main window), or
     the keys that do, in turn (Git Extensions: a Yes/No box that Alt+F4
-    leaves open takes "n"); @close_gap: seconds between them, for a next
+    leaves open takes "n"), or functions of the Nova that do (a click on a
+    button no key reaches); @close_gap: seconds between them, for a next
     window that takes a while to come up.
     @printer: the program prints its document after its interaction
     (print_check); the fake IPP printer runs on the host and NovaOS gets
@@ -1370,7 +1371,10 @@ def gui(nova, t, a, app, echo, close):
                 time.sleep(getattr(app, 'close_gap', 5))   # (the next window takes the focus)
                 shots.append(os.path.join(a.out, f'{app.name.lower()}-before-{k + 1}.png'))
                 nova.shot(shots[-1])
-            nova.keys(key)
+            if callable(key):
+                key(nova)                           # (a click, where no key answers: WordCraft's Don't Save)
+            else:
+                nova.keys(key)
         stuck = os.path.join(a.out, f'{app.name.lower()}-stuck.png')
         out, why = settle(nova, out, getattr(app, 'close_wait', 120), stuck)
         if why and os.path.exists(stuck):           # (which window the keys did not close, and the ones before)

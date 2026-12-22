@@ -28,6 +28,7 @@ def drawn(nova, echo):
         w, h = g.size
         if ImageStat.Stat(g.crop((w // 6, h // 8, w, 7 * h // 8))).stddev[0] > 12:
             maximize(nova)            # (then it covers the Terminal, for the screenshot)
+            time.sleep(150)           # (its film strip's thumbnails, made one by one)
             return None
     return 'its window stayed one flat colour for ten minutes (nothing drawn)'
 

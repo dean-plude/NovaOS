@@ -177,7 +177,8 @@ def load_apps():
               'SSH_PORT': SSH_PORT, 'SSH_USER': SSH_USER, 'SSH_PASSWORD': SSH_PASSWORD, 'SSH_HOSTKEY': SSH_HOSTKEY,
               'SSH_FILE': SSH_FILE, 'bt_uploaded': lambda: bt_uploaded(), 'SAMPLE': SAMPLE,
               'POP3_PORT': POP3_PORT, 'pop3_retrieved': lambda: pop3_retrieved(),
-              'show_screen': lambda nova, name: show_screen(nova, name)}
+              'show_screen': lambda nova, name: show_screen(nova, name),
+              'maximize': lambda nova, x=600, y=105: maximize(nova, x, y)}
         exec(compile(open(f).read(), f, 'exec'), ns)
         if not isinstance(ns.get('APP'), App):
             sys.exit(f'{f}: APP must be an App')
@@ -1556,6 +1557,21 @@ def check_shot(nova, a, name):
             print('    ' + line, flush=True)
         print_shot(shot, name)
     return None if d <= a.max_diff else f'screenshot differs from the reference in {d:.1%} of pixels'
+
+
+def maximize(nova, x=600, y=105):
+    """Maximize the window whose title bar is at (@x, @y) with a double
+    click there, as a user would; then a moment for it to redraw.  A
+    program that starts beside the Terminal (wider than the screen, it is
+    held to about its size, but its left edge stays where it started) then
+    covers it, so its screenshot no longer shows the Terminal's text"""
+    nova.move_to(x, y)
+    for _ in range(2):
+        nova.hmp('mouse_button 1')
+        time.sleep(0.05)
+        nova.hmp('mouse_button 0')
+        time.sleep(0.1)
+    time.sleep(30)
 
 
 def show_screen(nova, name):

@@ -6,9 +6,9 @@
 # compiles its shaders with NovaOS's d3dcompiler_47 (shader model 5.1, its
 # sampler heap).  Its window must show its user interface (not stay black,
 # as it did while egui's vertex shader was miscompiled: hlsltest's const
-# copies) within ten minutes without KVM; the screenshot is kept but not
-# compared (the window starts beside the Terminal, whose text shows
-# through differently from run to run).  Windowed.
+# copies) within ten minutes without KVM; then it is maximized
+# (it starts beside the Terminal), and the window must match
+# tests/reference/designcraft.png.  Windowed.
 import os
 import time
 
@@ -27,6 +27,7 @@ def drawn(nova, echo):
         g = Image.open(f).convert('L')
         w, h = g.size
         if ImageStat.Stat(g.crop((w // 6, h // 8, w, 7 * h // 8))).stddev[0] > 12:
+            maximize(nova)            # (then it covers the Terminal, for the screenshot)
             return None
     return 'its window stayed one flat colour for ten minutes (nothing drawn)'
 

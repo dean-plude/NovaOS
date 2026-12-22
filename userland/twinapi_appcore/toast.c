@@ -23,7 +23,9 @@
  * entry of that window's (NovaTrayIcon with mask 64, which the desktop
  * never shows in the tray) and sends it the desktop's NIN_BALLOON*
  * messages, so the toasts' events are raised on that thread, as Windows
- * raises them on a thread of its own.
+ * raises them on a thread of its own; but a handler that is not agile,
+ * added on a thread in a single-threaded apartment, is called on that
+ * thread, as COM would marshal the call there (see ev_add).
  *
  * Not here yet: the Action Center (SuppressPopup only keeps a toast from
  * showing; ToastNotificationHistory is not given), scheduled toasts
@@ -37,6 +39,7 @@
  * (kernel/um/um_registry.c) name that DLL.
  */
 #include <windows.h>
+#include <objbase.h>
 #include <roapi.h>
 
 static const GUID IID_IUnknown_t       = { 0x00000000, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
@@ -102,15 +105,70 @@ static HRESULT named(const WCHAR *s, HSTRING *out)
 
 /* ---- event handler lists ------------------------------------------------
  * A handler (TypedEventHandler<S, A>) is a delegate: Invoke(sender, args)
- * is the slot after IUnknown's three */
-typedef struct { INT64 token; void *handler; } Sub;
+ * is the slot after IUnknown's three.  As on Windows, a handler that is not
+ * agile (no IAgileObject: WRL's Callback<> without FtmBase, as Firefox and
+ * Thunderbird make theirs) and was added on a thread in a single-threaded
+ * apartment is called on that thread, through its message queue (a hidden
+ * window of this DLL's made there when it was added), not on the toast
+ * window's: such programs take it for granted (Thunderbird's new-mail
+ * toast calls JavaScript from its Dismissed handler, which crashes on any
+ * other thread). */
+typedef struct { INT64 token; void *handler; HWND relay; } Sub;
 typedef struct { Sub *subs; UINT32 n, cap; } Event;
 static SRWLOCK g_ev_lock = SRWLOCK_INIT;
 static INT64 g_next_token;
 
+#define WM_EV_INVOKE (WM_APP + 1)       /* lParam: a Call (its references come with it) */
+typedef struct { void *handler, *sender, *args; } Call;
+static LRESULT CALLBACK relay_proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
+{
+    if (m != WM_EV_INVOKE) return DefWindowProcW(w, m, wp, lp);
+    Call *c = (Call *)lp;
+    ((InvokeFn)SLOT(c->handler, 3))(c->handler, c->sender, c->args);
+    obj_release(c->handler);
+    obj_release(c->sender);
+    obj_release(c->args);
+    HeapFree(GetProcessHeap(), 0, c);
+    return 0;
+}
+static DWORD g_relay_tls = TLS_OUT_OF_INDEXES;
+static INIT_ONCE g_relay_once = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK relay_init(PINIT_ONCE o, void *p, void **c)
+{
+    (void)o; (void)p; (void)c;
+    WNDCLASSW wc;
+    __builtin_memset(&wc, 0, sizeof wc);
+    wc.lpfnWndProc = relay_proc;
+    wc.hInstance = GetModuleHandleW(L"twinapi.appcore.dll");
+    wc.lpszClassName = L"NovaWinRtEventRelay";
+    RegisterClassW(&wc);
+    g_relay_tls = TlsAlloc();
+    return TRUE;
+}
+/* Where @h's calls go: this thread's relay window when @h is not agile and
+ * this thread is in a single-threaded apartment, else 0 (any thread) */
+static HWND relay_for(void *h)
+{
+    void *agile = 0;
+    if (SUCCEEDED(obj_qi(h, &IID_IAgileObject_t, &agile))) { obj_release(agile); return 0; }
+    APTTYPE type;
+    APTTYPEQUALIFIER q;
+    if (FAILED(CoGetApartmentType(&type, &q)) || (type != APTTYPE_STA && type != APTTYPE_MAINSTA)) return 0;
+    InitOnceExecuteOnce(&g_relay_once, relay_init, 0, 0);
+    if (g_relay_tls == TLS_OUT_OF_INDEXES) return 0;
+    HWND w = TlsGetValue(g_relay_tls);
+    if (!w) {
+        w = CreateWindowExW(0, L"NovaWinRtEventRelay", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, 0,
+                            GetModuleHandleW(L"twinapi.appcore.dll"), 0);
+        if (w) TlsSetValue(g_relay_tls, w);
+    }
+    return w;
+}
+
 static HRESULT ev_add(Event *e, void *h, EventRegistrationToken *tok)
 {
     if (!h || !tok) return E_INVALIDARG;
+    HWND relay = relay_for(h);
     AcquireSRWLockExclusive(&g_ev_lock);
     if (e->n == e->cap) {
         UINT32 cap = e->cap ? e->cap * 2 : 4;
@@ -122,6 +180,7 @@ static HRESULT ev_add(Event *e, void *h, EventRegistrationToken *tok)
     obj_addref(h);
     tok->value = ++g_next_token;
     e->subs[e->n].token = tok->value;
+    e->subs[e->n].relay = relay;
     e->subs[e->n++].handler = h;
     ReleaseSRWLockExclusive(&g_ev_lock);
     return S_OK;
@@ -141,19 +200,36 @@ static HRESULT ev_remove(Event *e, EventRegistrationToken tok)
     return S_OK;                        /* (an unknown token is not an error on Windows) */
 }
 /* Calls each handler with (@sender, @args), from a copy of the list, as
- * handlers may add or remove handlers meanwhile */
+ * handlers may add or remove handlers meanwhile; one that must be called on
+ * its own thread is posted there (relay_for) */
 static void ev_fire(Event *e, void *sender, void *args)
 {
-    void *local[16], **hs = local;
+    Sub local[16], *hs = local;
     AcquireSRWLockShared(&g_ev_lock);
     UINT32 n = e->n;
     if (n > 16) hs = HeapAlloc(GetProcessHeap(), 0, n * sizeof *hs);
     if (!hs) n = 0;
-    for (UINT32 i = 0; i < n; i++) { hs[i] = e->subs[i].handler; obj_addref(hs[i]); }
+    for (UINT32 i = 0; i < n; i++) { hs[i] = e->subs[i]; obj_addref(hs[i].handler); }
     ReleaseSRWLockShared(&g_ev_lock);
     for (UINT32 i = 0; i < n; i++) {
-        ((InvokeFn)SLOT(hs[i], 3))(hs[i], sender, args);
-        obj_release(hs[i]);
+        if (hs[i].relay && GetWindowThreadProcessId(hs[i].relay, 0) != GetCurrentThreadId()) {
+            Call *c = HeapAlloc(GetProcessHeap(), 0, sizeof *c);
+            if (c) {
+                c->handler = hs[i].handler;     /* (its reference goes with it) */
+                c->sender = sender;
+                c->args = args;
+                obj_addref(sender);
+                obj_addref(args);
+                if (PostMessageW(hs[i].relay, WM_EV_INVOKE, 0, (LPARAM)c)) continue;
+                obj_release(sender);
+                obj_release(args);
+                HeapFree(GetProcessHeap(), 0, c);
+            }
+            obj_release(hs[i].handler);         /* (its thread is gone, or no memory: not called) */
+            continue;
+        }
+        ((InvokeFn)SLOT(hs[i].handler, 3))(hs[i].handler, sender, args);
+        obj_release(hs[i].handler);
     }
     if (hs != local && hs) HeapFree(GetProcessHeap(), 0, hs);
 }

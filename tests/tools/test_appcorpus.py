@@ -113,6 +113,25 @@ class CorpusTests(unittest.TestCase):
         self.assertIsNotNone(check(lines[:2]))
         self.assertIsNotNone(check(lines[:-2] + ['wv2host: script "wrong / 42"', lines[-1]]))
 
+    def test_pop3_mailbox_serves_hello_eml_and_counts_downloads(self):
+        import poplib
+        server = appcorpus.Pop3Server()
+        try:
+            box = poplib.POP3('127.0.0.1', appcorpus.POP3_PORT, timeout=10)
+            with self.assertRaises(poplib.error_proto):
+                box.stat()                                  # (not signed in)
+            box.user(appcorpus.SSH_USER)
+            box.pass_(appcorpus.SSH_PASSWORD)
+            self.assertEqual(box.stat(), (1, len(appcorpus.hello_eml())))
+            self.assertEqual(server.retrieved, 0)
+            lines = box.retr(1)[1]
+            self.assertEqual(b'\r\n'.join(lines) + b'\r\n', appcorpus.hello_eml())
+            box.dele(1)
+            box.quit()
+            self.assertEqual((server.retrieved, server.signins), (1, 1))
+        finally:
+            server.close()
+
 
 if __name__ == '__main__':
     unittest.main()

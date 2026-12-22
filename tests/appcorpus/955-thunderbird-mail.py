@@ -38,6 +38,10 @@ PREFS = {
     'mail.server.server2.hostname': 'Local Folders',
     'mail.server.server2.userName': 'nobody',
     'offline.autoDetect': False,
+    # (new mail is announced in Thunderbird's own alert window, not a Windows
+    # toast: with toasts, it crashed right after downloading the message,
+    # a breakpoint in xul.dll; finding out whether the toast is why)
+    'mail.biff.use_system_alert': False,
     'mail.startup.enabledMailCheckOnce': True,
 }
 

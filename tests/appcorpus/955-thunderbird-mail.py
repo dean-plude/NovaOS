@@ -6,7 +6,8 @@
 # plain text, checked at start.  Thunderbird asks for the account's
 # password, which is typed in, downloads the mailbox's one message
 # (hello.eml), and lists it in the Inbox; the screenshot must match
-# tests/reference/thunderbird (pop3).png.  Windowed; several processes of
+# tests/reference/thunderbird (pop3).png.  Its new-mail alert is its own
+# window, not a Windows toast (see PREFS).  Windowed; several processes of
 # one executable.
 import json, os, re, time
 
@@ -39,8 +40,8 @@ PREFS = {
     'mail.server.server2.userName': 'nobody',
     'offline.autoDetect': False,
     # (new mail is announced in Thunderbird's own alert window, not a Windows
-    # toast: with toasts, it crashed right after downloading the message,
-    # a breakpoint in xul.dll; finding out whether the toast is why)
+    # toast: with toasts, the default, it crashes right after downloading the
+    # message, at a breakpoint in xul.dll; without them it does not)
     'mail.biff.use_system_alert': False,
     'mail.startup.enabledMailCheckOnce': True,
 }

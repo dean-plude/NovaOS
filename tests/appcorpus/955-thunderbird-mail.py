@@ -6,8 +6,9 @@
 # plain text, checked at start.  Thunderbird asks for the account's
 # password, which is typed in, downloads the mailbox's one message
 # (hello.eml), and lists it in the Inbox; the screenshot must match
-# tests/reference/thunderbird (pop3).png.  Its new-mail alert is its own
-# window, not a Windows toast (see PREFS).  Windowed; several processes of
+# tests/reference/thunderbird (pop3).png.  Its new-mail alert is a Windows
+# toast, as by default: its Dismissed handler, which calls JavaScript, must
+# run on Thunderbird's main thread (twinapi_appcore/toast.c).  Windowed; several processes of
 # one executable.
 import json, os, re, time
 
@@ -39,10 +40,6 @@ PREFS = {
     'mail.server.server2.hostname': 'Local Folders',
     'mail.server.server2.userName': 'nobody',
     'offline.autoDetect': False,
-    # (new mail is announced in Thunderbird's own alert window, not a Windows
-    # toast: with toasts, the default, it crashes right after downloading the
-    # message, at a breakpoint in xul.dll; without them it does not)
-    'mail.biff.use_system_alert': False,
     'mail.startup.enabledMailCheckOnce': True,
 }
 

@@ -20285,7 +20285,9 @@ stops the program on purpose when it runs on any other thread. So once
 its new-mail toast went away, Thunderbird crashed, at a breakpoint in
 `xul.dll`.
 
-Now such a handler is called on the thread that added it. A hidden
+Now such a handler is called on the thread that added it, and
+Thunderbird gets mail with its new-mail notification on, as it is by
+default. It is Silver now. A hidden
 window, made on that thread when the handler was added, gets the call as
 a posted message. Agile handlers, and handlers added on a thread in the
 multithreaded apartment, are still called on the toast's own thread, as

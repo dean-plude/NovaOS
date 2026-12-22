@@ -11,7 +11,10 @@
  * launch attribute; one left alone raises Dismissed (TimedOut); Hide
  * raises Dismissed (ApplicationHidden) for a toast shown and for one
  * waiting its turn; a toast with no text raises Failed; a suppressed toast
- * raises nothing.
+ * raises nothing.  A handler that is not agile, added on a thread in a
+ * single-threaded apartment (as Firefox and Thunderbird add theirs), is
+ * called on that thread, through its message queue, not on the toast
+ * window's.
  */
 #include <stdio.h>
 #include <string.h>
@@ -160,6 +163,48 @@ static HRESULT STDMETHODCALLTYPE h_invoke(Handler *h, void *sender, void *args)
 }
 static const void *const h_vt[] = { (void *)h_qi, (void *)h_ref, (void *)h_ref, (void *)h_invoke };
 static Handler g_on_activated = { h_vt, 0 }, g_on_dismissed = { h_vt, 1 }, g_on_failed = { h_vt, 2 };
+
+/* A handler that is not agile (it answers no IAgileObject): it notes the
+ * thread it was called on */
+static const GUID IID_IAgileObject_ = { 0x94EA2B94, 0xE9CC, 0x49E0, { 0xC0, 0xFF, 0xEE, 0x64, 0xCA, 0x8F, 0x5B, 0x90 } };
+static volatile DWORD g_sta_called_on;
+static HRESULT STDMETHODCALLTYPE na_qi(Handler *h, const GUID *iid, void **out)
+{
+    if (!memcmp(iid, &IID_IAgileObject_, sizeof *iid)) { *out = NULL; return E_NOINTERFACE; }
+    *out = h;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE na_invoke(Handler *h, void *sender, void *args)
+{
+    (void)h; (void)sender; (void)args;
+    g_sta_called_on = GetCurrentThreadId();
+    return S_OK;
+}
+static const void *const na_vt[] = { (void *)na_qi, (void *)h_ref, (void *)h_ref, (void *)na_invoke };
+static Handler g_sta_dismissed = { na_vt, 1 };
+
+/* On a thread of its own, in a single-threaded apartment: a toast with the
+ * handler above on Dismissed, shown and hidden; the thread pumps its
+ * messages until the handler has run (or 5 s), and says whether it ran on
+ * this thread */
+typedef struct { void *factory, *notifier, *doc; DWORD tid; BOOL shown; } StaJob;
+static DWORD WINAPI sta_thread(void *p)
+{
+    StaJob *j = p;
+    j->tid = GetCurrentThreadId();
+    RoInitialize(0 /* RO_INIT_SINGLETHREADED */);
+    void *t = NULL;
+    if (SUCCEEDED(VT(j->factory, 6, ObjOut_t)(j->factory, j->doc, &t)) && t) {
+        EventRegistrationToken k;
+        VT(t, T_ADD_DISMISSED, ObjOut_t)(t, &g_sta_dismissed, &k);
+        j->shown = SUCCEEDED(VT(j->notifier, N_SHOW, Obj_t)(j->notifier, t));
+        Sleep(300);
+        VT(j->notifier, N_HIDE, Obj_t)(j->notifier, t);
+        PUMP_UNTIL(g_sta_called_on, 5000);
+        RELEASE(t);
+    }
+    return 0;
+}
 
 /* the first event of @kind from @sender, or NULL */
 static Ev *find_ev(int kind, void *sender)
@@ -363,6 +408,15 @@ int main(void)
     } else {
         CHECK("a suppressed toast", 0);
     }
+
+    /* a handler that is not agile, added in a single-threaded apartment */
+    StaJob job = { factory, notifier, doc, 0, FALSE };
+    HANDLE th = CreateThread(NULL, 0, sta_thread, &job, 0, NULL);
+    if (th) { WaitForSingleObject(th, 15000); CloseHandle(th); }
+    CHECK("a toast shown from a single-threaded apartment", job.shown);
+    CHECK("... raises Dismissed on that thread, for a handler that is not agile",
+          g_sta_called_on && g_sta_called_on == job.tid);
+    if (g_sta_called_on != job.tid) printf("  called on thread %lu, added on %lu\n", g_sta_called_on, job.tid);
 
     Shell_NotifyIconW(NIM_DELETE, &d);
     DestroyWindow(fw);

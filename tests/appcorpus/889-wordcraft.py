@@ -12,4 +12,4 @@ APP = App('WordCraft', '0.5.0',
           'https://github.com/storytold/wordcraft/releases/download/v0.5.0/wordcraft-0.5.0-windows-x64-portable.zip',
           'WordCraft', [Test('install from the App Store', 'store install WordCraft', store='WordCraft', timeout=900),
                         Test('main window', rf'start "{EXE}"', timeout=400)],
-          gui=True, store='WordCraft', reference=False)
+          gui=True, store='WordCraft')

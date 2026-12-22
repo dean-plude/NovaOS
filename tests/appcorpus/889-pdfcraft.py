@@ -12,4 +12,4 @@ APP = App('PdfCraft', '0.6.0',
           'https://github.com/storytold/pdfcraft/releases/download/v0.6.0/pdfcraft-0.6.0-windows-x64-portable.zip',
           'PdfCraft', [Test('install from the App Store', 'store install PdfCraft', store='PdfCraft', timeout=900),
                        Test('main window', rf'start "{EXE}"', timeout=400)],
-          gui=True, store='PdfCraft', reference=False)
+          gui=True, store='PdfCraft')

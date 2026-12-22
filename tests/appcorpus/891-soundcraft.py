@@ -39,4 +39,4 @@ APP = App('SoundCraft', '0.5.0',
            Test('install VKD3D-Proton', 'store install VKD3D-Proton', store='VKD3D-Proton', timeout=600),
            Test('install from the App Store', 'store install SoundCraft', store='SoundCraft', timeout=900),
            Test('main window', rf'start "{EXE}"', timeout=120)],
-          gui=True, store='SoundCraft', runtimes=['Mesa 3D', 'DXVK', 'VKD3D-Proton'], interact=drawn, reference=False)
+          gui=True, store='SoundCraft', runtimes=['Mesa 3D', 'DXVK', 'VKD3D-Proton'], interact=drawn)

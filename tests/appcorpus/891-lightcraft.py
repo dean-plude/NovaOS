@@ -39,4 +39,4 @@ APP = App('LightCraft', '0.6.0',
            Test('install VKD3D-Proton', 'store install VKD3D-Proton', store='VKD3D-Proton', timeout=600),
            Test('install from the App Store', 'store install LightCraft', store='LightCraft', timeout=900),
            Test('main window', rf'start "{EXE}"', timeout=120)],
-          gui=True, store='LightCraft', runtimes=['Mesa 3D', 'DXVK', 'VKD3D-Proton'], interact=drawn, reference=False)
+          gui=True, store='LightCraft', runtimes=['Mesa 3D', 'DXVK', 'VKD3D-Proton'], interact=drawn)

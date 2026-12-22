@@ -39,4 +39,4 @@ APP = App('DeckCraft', '0.5.0',
            Test('install VKD3D-Proton', 'store install VKD3D-Proton', store='VKD3D-Proton', timeout=600),
            Test('install from the App Store', 'store install DeckCraft', store='DeckCraft', timeout=900),
            Test('main window', rf'start "{EXE}"', timeout=120)],
-          gui=True, store='DeckCraft', runtimes=['Mesa 3D', 'DXVK', 'VKD3D-Proton'], interact=drawn, reference=False)
+          gui=True, store='DeckCraft', runtimes=['Mesa 3D', 'DXVK', 'VKD3D-Proton'], interact=drawn)

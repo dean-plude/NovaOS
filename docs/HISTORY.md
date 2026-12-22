@@ -20116,6 +20116,24 @@ writing. It passed on its first run, in 35 seconds under KVM, so GIMP is
 Silver now. Painting by hand in its window and printing are still
 unchecked.
 
+## Git Extensions opens a repository
+
+Git Extensions was Bronze. The app corpus had only checked its first
+window, the language chooser.
+
+Now git, from the same App Store Get, is given a user name, clones the
+corpus's sample repository into `C:\Documents\repo` and commits a file
+there. Git Extensions then opens that repository with
+`GitExtensions.exe browse`. After the language chooser, its usage data
+question and its Settings checklist, its main window lists the
+repository's branch, its remote and its three commits, with the new one
+on top and ahead of `origin/main`. This worked on its first run on
+NovaOS, and Git Extensions is Silver now.
+
+Its Settings checklist still lists a merge tool, a diff tool and its
+shell extension as missing, as it does on a new Windows install with
+only MinGit.
+
 ## Metafiles
 
 Until now gdi32 recorded no metafiles. `CreateEnhMetaFile` and
@@ -20235,6 +20253,24 @@ FFmpeg's intermittent hang while encoding to MP4: its dump shows every
 thread asleep, and one waits on a lock or condition variable that
 nobody wakes.
 
+## Thunderbird gets mail from a POP3 account
+
+The app corpus had only opened a saved `.eml` file in Thunderbird. No
+test had a mail account, because there was no mail server.
+
+The corpus now runs a POP3 mailbox on the host, at 10.0.2.2 on QEMU's
+user network, with one account and one message, the corpus's
+`hello.eml`. A new test starts Thunderbird with a profile that holds a
+POP3 account for it. Thunderbird asks for the account's password, which
+the test types in, then downloads the message and lists it in the
+Inbox, unread, with its sender, date and subject.
+
+Thunderbird stays Bronze for now. By default it announces new mail with
+a Windows notification, and with that on it crashes, at a breakpoint in
+`xul.dll`, right after downloading the message. With its new-mail alert
+in its own window instead, it doesn't. The test uses its own window
+until the notification crash is fixed.
+
 ## Toast events come back on the thread that asked for them
 
 A Windows notification (a toast) raises `Activated`, `Dismissed` or
@@ -20255,6 +20291,21 @@ a posted message. Agile handlers, and handlers added on a thread in the
 multithreaded apartment, are still called on the toast's own thread, as
 on Windows. `toasttest` checks a handler that isn't agile, added on a
 single-threaded apartment's thread.
+
+## A held-up machine no longer repeats a typed key
+
+A USB keyboard doesn't repeat keys itself. NovaOS repeats a held key
+once it has been down for half a second, as Windows does, and it learns
+that a key was let go only when it polls the keyboard. If nothing polled
+for half a second, because the poll thread didn't run or the whole
+machine was held up, a key let go long before still counted as held, and
+it repeated. In CI, where a busy host holds up the virtual machine, this
+doubled a typed letter (`NovaRegFileTeest`), or ran an empty command
+line after an Enter, and every later step of the core tests was then a
+step out.
+
+Time in which nothing polled no longer counts towards the half second.
+A key that really is held still repeats after half a second of polling.
 
 <!-- END generated:history -->
 

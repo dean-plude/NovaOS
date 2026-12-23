@@ -42,9 +42,13 @@ def unpack(app, files, programs):
 
 def encode(nova, echo):
     """The scan of the clip is done by now (the window had the test's
-    whole start-up time): start the encode and give it time to finish"""
+    whole start-up time): start the encode and wait until the window
+    shows it done (as tests/reference/handbrake.png does), up to 10
+    minutes, as the encode's time varies from run to run"""
     nova.keys('ctrl-e')
-    time.sleep(240)
+    waited = until_like_reference(nova, 'handbrake.png', 600, least=60)
+    print(f'  encode done in about {waited} s', flush=True)
+    time.sleep(10)
     return None
 
 

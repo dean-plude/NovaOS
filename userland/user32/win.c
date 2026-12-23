@@ -3,6 +3,7 @@
  * windows, positions, visibility, focus and activation
  */
 #include "u32.h"
+int __cdecl wsprintfA(LPSTR buf, LPCSTR fmt, ...);   /* TEMP (investigation, #739) */
 
 /* -----------------------------------------------------------------------
  * The lock (recursive; never held while a window procedure runs)
@@ -817,6 +818,14 @@ void top_sync_from_kernel(Wnd *w, int sized)
     w->bw = nw; w->bh = nh;
     wnd_calc_client(w);
     if (resized) top_resized(w);
+    if (was_max != w->maximized || w->maximized) {          /* TEMP (investigation, #739): maximized windows' sizes */
+        char b[256];
+        wsprintfA(b, "user32: sync max=%d k=[%d,%d %dx%d | %d,%d %dx%d] rect=%d,%d-%d,%d client=%d,%d-%d,%d bmp=%d,%d %dx%d\n",
+                  w->maximized, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], (int)w->rect.left, (int)w->rect.top,
+                  (int)w->rect.right, (int)w->rect.bottom, (int)w->client.left, (int)w->client.top, (int)w->client.right,
+                  (int)w->client.bottom, (int)w->bmp.x, (int)w->bmp.y, w->bw, w->bh);
+        OutputDebugStringA(b);
+    }
     if (!EqualRect(&old, &w->rect) || !EqualRect(&oldc, &w->client) || was_min != w->minimized || was_max != w->maximized || sized) {
         WINDOWPOS p = { w->h, 0, w->rect.left, w->rect.top, w->rect.right - w->rect.left, w->rect.bottom - w->rect.top,
                         SWP_NOZORDER | SWP_NOACTIVATE };

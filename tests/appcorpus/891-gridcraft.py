@@ -35,7 +35,9 @@ def drawn(nova, echo):
             maximize(nova)            # (then it covers the Terminal, for the screenshot)
             nova.click(53, 290)       # (A1)
             time.sleep(5)
-            nova.qmp.type('20\n22\n=SUM(A1:A2)\n')
+            for ch in '20\n22\n=SUM(A1:A2)\n':
+                nova.qmp.type(ch)     # (one key a frame: it draws a few frames a second, and keys that
+                time.sleep(1)         # come within one frame reach it out of order, Enter after the text)
             time.sleep(20)
             show_screen(nova, 'gridcraft typed')   # (for the new reference, with 42 in A3)
             return None

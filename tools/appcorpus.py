@@ -179,7 +179,8 @@ def load_apps():
               'SSH_FILE': SSH_FILE, 'bt_uploaded': lambda: bt_uploaded(), 'SAMPLE': SAMPLE,
               'POP3_PORT': POP3_PORT, 'pop3_retrieved': lambda: pop3_retrieved(),
               'show_screen': lambda nova, name: show_screen(nova, name),
-              'maximize': lambda nova, x=600, y=105: maximize(nova, x, y)}
+              'maximize': lambda nova, x=600, y=105: maximize(nova, x, y),
+              'until_like_reference': lambda nova, name, timeout, least=0: until_like_reference(nova, name, timeout, least)}
         exec(compile(open(f).read(), f, 'exec'), ns)
         if not isinstance(ns.get('APP'), App):
             sys.exit(f'{f}: APP must be an App')
@@ -1561,6 +1562,29 @@ def check_shot(nova, a, name):
             print('    ' + line, flush=True)
         print_shot(shot, name)
     return None if d <= a.max_diff else f'screenshot differs from the reference in {d:.1%} of pixels'
+
+
+def until_like_reference(nova, name, timeout, least=0, step=15, close=0.005):
+    """Wait, at least @least seconds and at most @timeout, until the screen
+    looks like tests/reference/@name (within @close of its pixels), as a
+    user waits for a job to finish rather than for a fixed time; the
+    seconds waited.  With no reference yet, the whole @timeout"""
+    import tempfile
+    ref = os.path.join(REFERENCES, name)
+    start = time.time()
+    if not os.path.exists(ref):
+        time.sleep(timeout)
+        return timeout
+    time.sleep(least)
+    with tempfile.TemporaryDirectory() as work:
+        shot = os.path.join(work, name)
+        while time.time() - start < timeout:
+            nova.shot(shot)
+            time.sleep(1)
+            if compare(shot, ref) <= close:
+                break
+            time.sleep(step)
+    return round(time.time() - start)
 
 
 def maximize(nova, x=600, y=105):

@@ -2018,7 +2018,7 @@ USERAPI BOOL GetClientRect(HWND h, LPRECT r)
     SetRect(r, 0, 0, dpi_len_to_thread(w, w->client.right - w->client.left), dpi_len_to_thread(w, w->client.bottom - w->client.top));
     {                                                       /* TEMP (investigation, #739): who asks, and what they get */
         static LONG n;
-        if (!w->parent && InterlockedIncrement(&n) <= 60) {
+        if (!w->parent && w->maximized && InterlockedIncrement(&n) <= 60) {
             char b[128];
             wsprintfA(b, "user32: GetClientRect %d x %d max=%d from %p\n", (int)r->right, (int)r->bottom, w->maximized,
                       __builtin_return_address(0));

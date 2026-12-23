@@ -32,7 +32,9 @@ def drawn(nova, echo):
         g = Image.open(f).convert('L')
         w, h = g.size
         if ImageStat.Stat(g.crop((w // 6, h // 8, w, 7 * h // 8))).stddev[0] > 12:
+            show_screen(nova, 'gridcraft before maximize')   # (TEMP: row heights before and after)
             maximize(nova)            # (then it covers the Terminal, for the screenshot)
+            show_screen(nova, 'gridcraft maximized')
             nova.click(53, 290)       # (into the grid; this click on A1 selects A3, as clicks land low in
             time.sleep(5)             # the maximized window: about 1.16 times as far down as they are)
             nova.keys('ctrl-home')    # (A1)

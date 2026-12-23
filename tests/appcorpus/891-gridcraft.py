@@ -7,8 +7,13 @@
 # sampler heap).  Its window must show its user interface (not stay black,
 # as it did while egui's vertex shader was miscompiled: hlsltest's const
 # copies) within ten minutes without KVM; then it is maximized
-# (it starts beside the Terminal), and the window must match
-# tests/reference/gridcraft.png.  Windowed.
+# (it starts beside the Terminal), two numbers and their sum are typed into
+# A1:A3, and the window, with 42 in A3, must match
+# tests/reference/gridcraft.png.  Then Ctrl+S saves the workbook through
+# the Save dialog (Windows' own, IFileSaveDialog, as GridCraft asks for it)
+# as C:\Apps\data\gridcraft.xlsx, and Alt+F4 closes it with no "Save?".
+# 7-Zip then reads the saved sheet back: it must hold the numbers and the
+# formula.  Windowed.
 import os
 import time
 
@@ -28,9 +33,28 @@ def drawn(nova, echo):
         w, h = g.size
         if ImageStat.Stat(g.crop((w // 6, h // 8, w, 7 * h // 8))).stddev[0] > 12:
             maximize(nova)            # (then it covers the Terminal, for the screenshot)
+            nova.click(53, 290)       # (A1)
+            time.sleep(5)
+            nova.qmp.type('20\n22\n=SUM(A1:A2)\n')
+            time.sleep(20)
+            show_screen(nova, 'gridcraft typed')   # (for the new reference, with 42 in A3)
             return None
     return 'its window stayed one flat colour for ten minutes (nothing drawn)'
 
+
+def save(nova):
+    """Ctrl+S on the new workbook: the Save dialog, then its path"""
+    nova.keys('ctrl-s')
+    time.sleep(60)
+    nova.keys('ctrl-a')                 # (the file name box has the focus)
+    time.sleep(2)
+    nova.qmp.type(A + r'\data\gridcraft.xlsx')
+    time.sleep(3)
+    nova.keys('ret')
+    time.sleep(60)                      # (the file is written)
+
+
+SEVENZIP = r'C:\Programs\7-Zip\7z.exe'
 
 APP = App('GridCraft', '0.5.0',
           'https://github.com/storytold/gridcraft/releases/download/v0.5.0/gridcraft-0.5.0-windows-x64-portable.zip',
@@ -39,5 +63,8 @@ APP = App('GridCraft', '0.5.0',
            Test('install DXVK', 'store install DXVK', store='DXVK', timeout=600),
            Test('install VKD3D-Proton', 'store install VKD3D-Proton', store='VKD3D-Proton', timeout=600),
            Test('install from the App Store', 'store install GridCraft', store='GridCraft', timeout=900),
-           Test('main window', rf'start "{EXE}"', timeout=120)],
-          gui=True, store='GridCraft', runtimes=['Mesa 3D', 'DXVK', 'VKD3D-Proton'], interact=drawn)
+           Test('main window', rf'start "{EXE}"', timeout=120),
+           Test('saved .xlsx', rf'{SEVENZIP} e -so {A}\data\gridcraft.xlsx xl/worksheets/sheet1.xml',
+                [r'<v>20</v>', r'<v>22</v>', r'SUM\(A1:A2\)'], timeout=120)],
+          gui=True, store='GridCraft', runtimes=['Mesa 3D', 'DXVK', 'VKD3D-Proton'], interact=drawn,
+          closes=[save, 'alt-f4'], close_gap=10)

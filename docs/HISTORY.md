@@ -20323,6 +20323,13 @@ step out.
 Time in which nothing polled no longer counts towards the half second.
 A key that really is held still repeats after half a second of polling.
 
+## GridCraft saves a workbook
+
+GridCraft's test now types two numbers and a SUM formula into a new
+workbook, saves it as .xlsx through Windows' own Save dialog and closes
+with no "Save?" prompt. 7-Zip reads the saved sheet back, and it must
+hold both numbers and the formula. GridCraft is Silver now.
+
 ## HandBrake's test waits for the encode to finish
 
 HandBrake's test started the encode and then waited a fixed four

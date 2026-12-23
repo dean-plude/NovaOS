@@ -20323,6 +20323,13 @@ step out.
 Time in which nothing polled no longer counts towards the half second.
 A key that really is held still repeats after half a second of polling.
 
+## WordCraft saves a document
+
+WordCraft's test now saves the line it types. Ctrl+S opens Windows' own
+Save dialog, which WordCraft asks for through `IFileSaveDialog`, and the
+document is written as a .docx. 7-Zip reads the file back, and its text
+must hold the typed line. WordCraft is Silver now.
+
 ## GridCraft saves a workbook
 
 GridCraft's test now types two numbers and a SUM formula into a new

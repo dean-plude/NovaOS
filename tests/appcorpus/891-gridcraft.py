@@ -33,13 +33,13 @@ def drawn(nova, echo):
         w, h = g.size
         if ImageStat.Stat(g.crop((w // 6, h // 8, w, 7 * h // 8))).stddev[0] > 12:
             maximize(nova)            # (then it covers the Terminal, for the screenshot)
-            nova.click(53, 290)       # (A1)
+            nova.click(309, 457)      # (F10, for the log: the Name Box says which cell a click selects)
             time.sleep(5)
-            show_screen(nova, 'gridcraft clicked')
-            nova.qmp.type('2')
-            time.sleep(3)
-            show_screen(nova, 'gridcraft first key')
-            for ch in '0\n22\n=SUM(A1:A2)\n':
+            show_screen(nova, 'gridcraft clicked F10')
+            nova.keys('ctrl-home')    # (A1, wherever the click went)
+            time.sleep(5)
+            show_screen(nova, 'gridcraft ctrl-home')
+            for ch in '20\n22\n=SUM(A1:A2)\n':
                 nova.qmp.type(ch)     # (one key a frame: it draws a few frames a second, and keys that
                 time.sleep(1)         # come within one frame reach it out of order, Enter after the text)
             time.sleep(20)

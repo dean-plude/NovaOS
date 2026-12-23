@@ -35,7 +35,11 @@ def drawn(nova, echo):
             maximize(nova)            # (then it covers the Terminal, for the screenshot)
             nova.click(53, 290)       # (A1)
             time.sleep(5)
-            for ch in '20\n22\n=SUM(A1:A2)\n':
+            show_screen(nova, 'gridcraft clicked')
+            nova.qmp.type('2')
+            time.sleep(3)
+            show_screen(nova, 'gridcraft first key')
+            for ch in '0\n22\n=SUM(A1:A2)\n':
                 nova.qmp.type(ch)     # (one key a frame: it draws a few frames a second, and keys that
                 time.sleep(1)         # come within one frame reach it out of order, Enter after the text)
             time.sleep(20)
@@ -67,6 +71,6 @@ APP = App('GridCraft', '0.5.0',
            Test('install from the App Store', 'store install GridCraft', store='GridCraft', timeout=900),
            Test('main window', rf'start "{EXE}"', timeout=120),
            Test('saved .xlsx', rf'{SEVENZIP} e -so {A}\data\gridcraft.xlsx xl/worksheets/sheet1.xml',
-                [r'<v>20</v>', r'<v>22</v>', r'SUM\(A1:A2\)'], timeout=120)],
+                [r'<v>20</v>', r'<v>22</v>', r'SUM\(A1:A2\)', r'<v>42</v>'], timeout=120)],
           gui=True, store='GridCraft', runtimes=['Mesa 3D', 'DXVK', 'VKD3D-Proton'], interact=drawn,
           closes=[save, 'alt-f4'], close_gap=10)

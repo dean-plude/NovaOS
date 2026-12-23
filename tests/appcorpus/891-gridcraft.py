@@ -8,7 +8,7 @@
 # as it did while egui's vertex shader was miscompiled: hlsltest's const
 # copies) within ten minutes without KVM; then it is maximized
 # (it starts beside the Terminal), two numbers and their sum are typed into
-# A1:A3, and the window, with 42 in A3, must match
+# A1:A3 (Ctrl+Home first), and the window, with 42 in A3, must match
 # tests/reference/gridcraft.png.  Then Ctrl+S saves the workbook through
 # the Save dialog (Windows' own, IFileSaveDialog, as GridCraft asks for it)
 # as C:\Apps\data\gridcraft.xlsx, and Alt+F4 closes it with no "Save?".
@@ -33,17 +33,14 @@ def drawn(nova, echo):
         w, h = g.size
         if ImageStat.Stat(g.crop((w // 6, h // 8, w, 7 * h // 8))).stddev[0] > 12:
             maximize(nova)            # (then it covers the Terminal, for the screenshot)
-            nova.click(309, 457)      # (F10, for the log: the Name Box says which cell a click selects)
+            nova.click(53, 290)       # (into the grid; this click on A1 selects A3, as clicks land low in
+            time.sleep(5)             # the maximized window: about 1.16 times as far down as they are)
+            nova.keys('ctrl-home')    # (A1)
             time.sleep(5)
-            show_screen(nova, 'gridcraft clicked F10')
-            nova.keys('ctrl-home')    # (A1, wherever the click went)
-            time.sleep(5)
-            show_screen(nova, 'gridcraft ctrl-home')
             for ch in '20\n22\n=SUM(A1:A2)\n':
                 nova.qmp.type(ch)     # (one key a frame: it draws a few frames a second, and keys that
                 time.sleep(1)         # come within one frame reach it out of order, Enter after the text)
             time.sleep(20)
-            show_screen(nova, 'gridcraft typed')   # (for the new reference, with 42 in A3)
             return None
     return 'its window stayed one flat colour for ten minutes (nothing drawn)'
 

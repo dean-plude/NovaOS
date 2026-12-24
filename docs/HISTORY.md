@@ -20346,6 +20346,13 @@ nothing in NovaOS had changed. The test now waits, for up to ten
 minutes, until the window shows the encode done, as a user would. Other
 tests can wait the same way.
 
+## DeckCraft saves a presentation
+
+DeckCraft's test now makes a new deck in its first theme, types a title
+on the first slide, saves the deck as .pptx through Windows' own Save
+dialog and closes with no "Save?" prompt. 7-Zip reads the saved slide
+back, and it must hold the title. DeckCraft is Silver now.
+
 ## Direct3D 12 windows keep their picture the window's size
 
 On Windows a Vulkan swap chain's images must match the size of its

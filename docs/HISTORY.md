@@ -20359,6 +20359,13 @@ The report now keeps up to 24,000 characters of those threads, up from
 6,000, because the worker has about forty threads and the old limit cut
 it off halfway.
 
+## PdfCraft opens a PDF
+
+PdfCraft's test now starts it on a PDF, as a double click on the file
+would, instead of on its welcome page. It opens the file in a tab, and
+its window, with the PDF's three lines on the page, must match a new
+screenshot. PdfCraft is Silver now.
+
 ## Direct3D 12 windows keep their picture the window's size
 
 On Windows a Vulkan swap chain's images must match the size of its

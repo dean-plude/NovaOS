@@ -32,6 +32,30 @@ def drawn(nova, echo):
     return 'its window stayed one flat colour for ten minutes (nothing drawn)'
 
 
+def save(nova):
+    """A new deck in the first theme, then Ctrl+S: the Save dialog, then its path"""
+    nova.click(130, 238)                # (the DeckCraft theme)
+    time.sleep(30)
+    show_screen(nova, 'deckcraft-new')  # TEMP: where the slide's title is
+    nova.click(640, 300)
+    time.sleep(5)
+    nova.qmp.type('Hello from NovaOS')
+    time.sleep(10)
+    show_screen(nova, 'deckcraft-typed')  # TEMP
+    nova.keys('ctrl-s')
+    time.sleep(60)
+    show_screen(nova, 'deckcraft-save')  # TEMP
+    nova.keys('ctrl-a')                 # (the file name box has the focus)
+    time.sleep(2)
+    nova.qmp.type(A + r'\data\deck.pptx')
+    time.sleep(3)
+    nova.keys('ret')
+    time.sleep(60)                      # (the file is written)
+    show_screen(nova, 'deckcraft-saved')  # TEMP
+
+
+SEVENZIP = r'C:\Programs\7-Zip\7z.exe'
+
 APP = App('DeckCraft', '0.5.0',
           'https://github.com/storytold/deckcraft/releases/download/v0.5.0/deckcraft-0.5.0-windows-x64-portable.zip',
           'DeckCraft',
@@ -39,5 +63,8 @@ APP = App('DeckCraft', '0.5.0',
            Test('install DXVK', 'store install DXVK', store='DXVK', timeout=600),
            Test('install VKD3D-Proton', 'store install VKD3D-Proton', store='VKD3D-Proton', timeout=600),
            Test('install from the App Store', 'store install DeckCraft', store='DeckCraft', timeout=900),
-           Test('main window', rf'start "{EXE}"', timeout=120)],
-          gui=True, store='DeckCraft', runtimes=['Mesa 3D', 'DXVK', 'VKD3D-Proton'], interact=drawn)
+           Test('main window', rf'start "{EXE}"', timeout=120),
+           Test('saved .pptx', rf'{SEVENZIP} l {A}\data\deck.pptx',
+                [r'ppt[/\\]slides[/\\]slide1\.xml'], timeout=120)],
+          gui=True, store='DeckCraft', runtimes=['Mesa 3D', 'DXVK', 'VKD3D-Proton'], interact=drawn,
+          closes=[save, 'alt-f4'], close_gap=10)

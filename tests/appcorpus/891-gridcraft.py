@@ -39,7 +39,6 @@ def drawn(nova, echo):
                 nova.qmp.type(ch)     # (one key a frame: it draws a few frames a second, and keys that
                 time.sleep(1)         # come within one frame reach it out of order, Enter after the text)
             time.sleep(20)
-            show_screen(nova, 'gridcraft typed')   # (TEMP: for its new reference)
             return None
     return 'its window stayed one flat colour for ten minutes (nothing drawn)'
 

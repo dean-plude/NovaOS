@@ -33,12 +33,13 @@ def drawn(nova, echo):
         w, h = g.size
         if ImageStat.Stat(g.crop((w // 6, h // 8, w, 7 * h // 8))).stddev[0] > 12:
             maximize(nova)            # (then it covers the Terminal, for the screenshot)
-            nova.click(53, 290)       # (A1: the sum is only 42 if the click lands there)
+            nova.click(53, 255)       # (A1: the sum is only 42 if the click lands there)
             time.sleep(5)
             for ch in '20\n22\n=SUM(A1:A2)\n':
                 nova.qmp.type(ch)     # (one key a frame: it draws a few frames a second, and keys that
                 time.sleep(1)         # come within one frame reach it out of order, Enter after the text)
             time.sleep(20)
+            show_screen(nova, 'gridcraft typed')   # (TEMP: for its new reference)
             return None
     return 'its window stayed one flat colour for ten minutes (nothing drawn)'
 

@@ -22,7 +22,10 @@
 # match tests/reference/handbrake.png.  The encode names the video after
 # the clip in the Videos folder (C:\Videos\Clip.mp4) and writes its log to
 # C:\AppData\Roaming\HandBrake\logs, where the muxer's summary must show
-# frames written.  Windowed; WPF takes a while to come up without a GPU.
+# frames written.  An encode that has not finished in ten minutes (it
+# usually takes one) fails the test with the worker's threads, from the
+# dump Ctrl+Alt+F12 writes to the kernel log.  Windowed; WPF takes a while
+# to come up without a GPU.
 import os, subprocess, time
 
 DOC = 'HandBrake (WPF on the App Store\'s .NET Desktop Runtime 8: encodes an H.264 and AAC clip in its worker process, over HTTP)'
@@ -47,6 +50,10 @@ def encode(nova, echo):
     minutes, as the encode's time varies from run to run"""
     nova.keys('ctrl-e')
     waited = until_like_reference(nova, 'handbrake.png', 600, least=60)
+    if waited >= 600:                   # (it usually takes a minute: the worker's threads, for the report)
+        nova.keys('ctrl-alt-f12')
+        time.sleep(10)
+        return 'did not finish encoding in 10 minutes'
     print(f'  encode done in about {waited} s', flush=True)
     time.sleep(10)
     return None
@@ -69,4 +76,4 @@ APP = App('HandBrake', '1.9.0',
                         Test('its log', r'findstr.exe /s /c:"mux: track 0, [1-9]" C:\AppData\Roaming\HandBrake\logs\*.txt',
                              [r'mux: track 0, [1-9]'])],
           unpack=unpack, store='HandBrake', gui=True, interact=encode,
-          runtimes=['.NET Runtime 8', '.NET Desktop Runtime 8'])
+          runtimes=['.NET Runtime 8', '.NET Desktop Runtime 8'], dump='HandBrake.Worker.exe')

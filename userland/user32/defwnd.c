@@ -3,7 +3,6 @@
  * procedure leaves alone
  */
 #include "u32.h"
-int __cdecl wsprintfA(LPSTR buf, LPCSTR fmt, ...);   /* TEMP (investigation, #739) */
 
 static int g_alt_alone;              /* Alt went down and nothing else happened since */
 static HWND g_nc_press;              /* a program's own caption button the left button went down on */
@@ -273,12 +272,6 @@ static LRESULT def_common(Wnd *w, HWND h, UINT msg, WPARAM wp, LPARAM lp, int wi
         WINDOWPOS *p = (WINDOWPOS *)lp;
         if (!(p->flags & 0x0800))                           /* SWP_NOCLIENTMOVE */
             send_msg(w, WM_MOVE, 0, MAKELPARAM(w->client.left, w->client.top));
-        if (!(p->flags & 0x1000) && !w->parent) {           /* TEMP (investigation, #739) */
-            char b[96];
-            wsprintfA(b, "user32: WM_SIZE %d x %d max=%d\n", (int)(w->client.right - w->client.left),
-                      (int)(w->client.bottom - w->client.top), w->maximized);
-            OutputDebugStringA(b);
-        }
         if (!(p->flags & 0x1000))                           /* SWP_NOCLIENTSIZE */
             send_msg(w, WM_SIZE, w->minimized ? SIZE_MINIMIZED : w->maximized ? SIZE_MAXIMIZED : SIZE_RESTORED,
                      MAKELPARAM(w->client.right - w->client.left, w->client.bottom - w->client.top));

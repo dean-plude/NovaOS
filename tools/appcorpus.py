@@ -125,11 +125,16 @@ class App:
     fingerprint before @unpack runs, and SSH_HOSTKEY in a test's command
     becomes it.  @pop3: the POP3 mailbox (Pop3Server), with hello.eml in
     it, runs on the host and NovaOS gets the network.  @bt: the BitTorrent tracker and seeder of corpus.torrent
-    (BtSeeder) run on the host and NovaOS gets the network."""
+    (BtSeeder) run on the host and NovaOS gets the network.  @dump: the
+    program whose threads a test's "did not finish" failure shows (from
+    the dump of every process that Ctrl+Alt+F12 writes to the kernel log),
+    when that is not the one the test starts (HandBrake's encoder runs in
+    its worker)."""
     def __init__(self, name, version, url, dir, tests, unpack='zip', strip=0, extra=(),
                  gui=False, net=False, interact=None, https=False, store=None, processes=False,
                  mic=False, sound=None, runtimes=(), pad=None, mutable=False, online=False, reference=True,
-                 close_wait=120, closes=1, close_gap=5, printer=False, ssh=False, bt=False, pop3=False):
+                 close_wait=120, closes=1, close_gap=5, printer=False, ssh=False, bt=False, pop3=False,
+                 dump=None):
         self.name, self.version, self.url, self.dir, self.tests = name, version, url, dir, tests
         self.unpack, self.strip, self.extra = unpack, strip, list(extra)
         self.gui, self.net, self.interact = gui, net, interact
@@ -143,6 +148,7 @@ class App:
         self.printer = printer
         self.ssh, self.hostkey = ssh, None
         self.bt = bt
+        self.dump = dump
         self.pop3 = pop3
 
 
@@ -301,11 +307,13 @@ def process_lines(out, width=1500):
 DUMP_HEAD = re.compile(r'\[UM\] (\S+) \(PID (\d+)\):\s*$')
 
 
-def thread_dump(out, exe, limit=6000):
+def thread_dump(out, exe, limit=24000):
     """The thread dump of @exe (the program a test timed out in) from @out,
     the last one it holds, at most @limit characters: the dump of every
     process fills a report's tail, and the hung program's own threads come
-    first in it, so they would be cut off"""
+    first in it, so they would be cut off.  (A .NET program with a pool of
+    worker threads, as HandBrake.Worker.exe, has some forty of them, each
+    with its stack: 6000 characters cut it off halfway.)"""
     lines, keep, block = out.splitlines(), None, None
     for l in lines:
         m = DUMP_HEAD.search(l)
@@ -1236,7 +1244,7 @@ def main():
                     started = process_lines(out)
                     if started:
                         print('    programs:\n      ' + '\n      '.join(started)[-8000:])
-                    dump = thread_dump(out, re.split(r'[\\/]', t.cmd.split()[0])[-1]) \
+                    dump = thread_dump(out, getattr(app, 'dump', None) or re.split(r'[\\/]', t.cmd.split()[0])[-1]) \
                         if w.startswith('did not finish') and t.cmd.split() else ''
                     if dump:
                         print('    its threads:\n      ' + dump.replace('\n', '\n      '))

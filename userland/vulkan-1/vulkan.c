@@ -382,8 +382,14 @@ static int misfit(VkHandle chain)
     for (int i = 0; i < FIT_MAX; i++)
         if (chain && g_chain[i].chain == chain) { hwnd = g_chain[i].hwnd; w = g_chain[i].w; h = g_chain[i].h; break; }
     ReleaseSRWLockShared(&g_fit_lock);
+    /* (user32 is not imported: a program with a window has it loaded) */
+    static BOOL (WINAPI *client_rect)(HWND, RECT *);
+    if (!client_rect) {
+        HMODULE u = GetModuleHandleW(L"user32.dll");
+        if (u) client_rect = (BOOL (WINAPI *)(HWND, RECT *))GetProcAddress(u, "GetClientRect");
+    }
     RECT c;
-    if (!hwnd || !GetClientRect(hwnd, &c)) return 0;
+    if (!hwnd || !client_rect || !client_rect(hwnd, &c)) return 0;
     LONG cw = c.right - c.left, ch = c.bottom - c.top;
     return cw > 0 && ch > 0 && ((UINT32)cw != w || (UINT32)ch != h);   /* (a minimized window: no size to fit) */
 }

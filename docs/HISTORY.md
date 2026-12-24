@@ -20366,6 +20366,14 @@ The report now keeps up to 24,000 characters of those threads, up from
 6,000, because the worker has about forty threads and the old limit cut
 it off halfway.
 
+## VectorCraft draws and saves
+
+VectorCraft's test now makes a new Letter page, drags out a rectangle
+with its rectangle tool and checks the window against a new screenshot.
+It then saves the drawing as SVG through its Save As dialog and SVG
+options, and the saved file must hold the rectangle. VectorCraft is
+Silver now.
+
 ## Direct3D 12 windows keep their picture the window's size
 
 On Windows a Vulkan swap chain's images must match the size of its

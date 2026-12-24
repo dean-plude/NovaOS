@@ -20355,6 +20355,9 @@ in ten minutes, the test presses Ctrl+Alt+F12, which writes every
 process's threads to the kernel log. It then fails with the worker's
 threads in its report, named by the system DLL functions they are in. A
 test can name the process whose threads its report should show.
+The report now keeps up to 24,000 characters of those threads, up from
+6,000, because the worker has about forty threads and the old limit cut
+it off halfway.
 
 ## Direct3D 12 windows keep their picture the window's size
 

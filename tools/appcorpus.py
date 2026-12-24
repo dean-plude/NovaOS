@@ -307,11 +307,13 @@ def process_lines(out, width=1500):
 DUMP_HEAD = re.compile(r'\[UM\] (\S+) \(PID (\d+)\):\s*$')
 
 
-def thread_dump(out, exe, limit=6000):
+def thread_dump(out, exe, limit=24000):
     """The thread dump of @exe (the program a test timed out in) from @out,
     the last one it holds, at most @limit characters: the dump of every
     process fills a report's tail, and the hung program's own threads come
-    first in it, so they would be cut off"""
+    first in it, so they would be cut off.  (A .NET program with a pool of
+    worker threads, as HandBrake.Worker.exe, has some forty of them, each
+    with its stack: 6000 characters cut it off halfway.)"""
     lines, keep, block = out.splitlines(), None, None
     for l in lines:
         m = DUMP_HEAD.search(l)

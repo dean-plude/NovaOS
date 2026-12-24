@@ -287,10 +287,157 @@ static VkResult WINAPI x_formats2(void *physical, const void *info, UINT32 *coun
     return r;
 }
 
+/* ---- swap chains that no longer fit their window (CPU drivers) ---------
+ * On Windows a swap chain's images must be the size of its window's client
+ * area, and once the window is resized the GPU drivers say so when the
+ * program presents (VK_SUBOPTIMAL_KHR or VK_ERROR_OUT_OF_DATE_KHR), so it
+ * makes a new one.  Lavapipe's Windows surface never does: a program
+ * that waits to be told (VKD3D-Proton, whose DXGI swap chains stretch
+ * their buffers into the Vulkan swap chain's images) keeps the old size
+ * after a window is maximized, and the picture is stretched and cut off,
+ * so clicks land below what they point at.  For a CPU driver the loader
+ * remembers each swap chain's window and size, and a present to one whose
+ * window's client area has another size returns VK_SUBOPTIMAL_KHR (the
+ * image is still shown). */
+#define VK_SUBOPTIMAL_KHR_  1000001003
+typedef UINT64 VkHandle;                                    /* (non-dispatchable handles) */
+typedef struct { int sType; const void *pNext; UINT32 flags; HINSTANCE hinstance; HWND hwnd; } Win32SurfaceInfo;
+typedef struct {
+    int sType; const void *pNext; UINT32 flags; VkHandle surface; UINT32 minImageCount;
+    int imageFormat, imageColorSpace; UINT32 width, height;   /* imageExtent; the rest is not read */
+} SwapchainInfo;
+typedef struct {
+    int sType; const void *pNext; UINT32 waitSemaphoreCount; const VkHandle *pWaitSemaphores;
+    UINT32 swapchainCount; const VkHandle *pSwapchains; const UINT32 *pImageIndices; VkResult *pResults;
+} PresentInfo;
+typedef VkResult (WINAPI *PFN_create_surface)(void *instance, const Win32SurfaceInfo *, const void *, VkHandle *);
+typedef void     (WINAPI *PFN_destroy_handle)(void *owner, VkHandle h, const void *);
+typedef VkResult (WINAPI *PFN_create_swapchain)(void *device, const SwapchainInfo *, const void *, VkHandle *);
+typedef VkResult (WINAPI *PFN_present)(void *queue, const PresentInfo *);
+static PFN_create_surface   r_create_surface;
+static PFN_destroy_handle   r_destroy_surface, r_destroy_swapchain;
+static PFN_create_swapchain r_create_swapchain;
+static PFN_present          r_present;
+
+#define FIT_MAX 64
+static SRWLOCK g_fit_lock = SRWLOCK_INIT;
+static struct { VkHandle surface; HWND hwnd; } g_surf[FIT_MAX];
+static struct { VkHandle chain; HWND hwnd; UINT32 w, h; } g_chain[FIT_MAX];
+
+static VkResult WINAPI x_create_surface(void *instance, const Win32SurfaceInfo *info, const void *alloc, VkHandle *out)
+{
+    VkResult r = r_create_surface(instance, info, alloc, out);
+    if (r == VK_SUCCESS && info && out) {
+        AcquireSRWLockExclusive(&g_fit_lock);
+        for (int i = 0; i < FIT_MAX; i++)
+            if (!g_surf[i].surface) { g_surf[i].surface = *out; g_surf[i].hwnd = info->hwnd; break; }
+        ReleaseSRWLockExclusive(&g_fit_lock);
+    }
+    return r;
+}
+
+static void WINAPI x_destroy_surface(void *instance, VkHandle surface, const void *alloc)
+{
+    AcquireSRWLockExclusive(&g_fit_lock);
+    for (int i = 0; i < FIT_MAX; i++)
+        if (surface && g_surf[i].surface == surface) g_surf[i].surface = 0;
+    ReleaseSRWLockExclusive(&g_fit_lock);
+    r_destroy_surface(instance, surface, alloc);
+}
+
+static VkResult WINAPI x_create_swapchain(void *device, const SwapchainInfo *info, const void *alloc, VkHandle *out)
+{
+    VkResult r = r_create_swapchain(device, info, alloc, out);
+    if (r == VK_SUCCESS && info && out) {
+        AcquireSRWLockExclusive(&g_fit_lock);
+        HWND hwnd = NULL;
+        for (int i = 0; i < FIT_MAX && !hwnd; i++)
+            if (g_surf[i].surface == info->surface) hwnd = g_surf[i].hwnd;
+        if (hwnd)
+            for (int i = 0; i < FIT_MAX; i++)
+                if (!g_chain[i].chain) {
+                    g_chain[i].chain = *out; g_chain[i].hwnd = hwnd; g_chain[i].w = info->width; g_chain[i].h = info->height;
+                    break;
+                }
+        ReleaseSRWLockExclusive(&g_fit_lock);
+    }
+    return r;
+}
+
+static void WINAPI x_destroy_swapchain(void *device, VkHandle chain, const void *alloc)
+{
+    AcquireSRWLockExclusive(&g_fit_lock);
+    for (int i = 0; i < FIT_MAX; i++)
+        if (chain && g_chain[i].chain == chain) g_chain[i].chain = 0;
+    ReleaseSRWLockExclusive(&g_fit_lock);
+    r_destroy_swapchain(device, chain, alloc);
+}
+
+/* 1: swap chain @chain's window has a client area of another size now */
+static int misfit(VkHandle chain)
+{
+    HWND hwnd = NULL;
+    UINT32 w = 0, h = 0;
+    AcquireSRWLockShared(&g_fit_lock);
+    for (int i = 0; i < FIT_MAX; i++)
+        if (chain && g_chain[i].chain == chain) { hwnd = g_chain[i].hwnd; w = g_chain[i].w; h = g_chain[i].h; break; }
+    ReleaseSRWLockShared(&g_fit_lock);
+    /* (user32 is not imported: a program with a window has it loaded) */
+    static BOOL (WINAPI *client_rect)(HWND, RECT *);
+    if (!client_rect) {
+        HMODULE u = GetModuleHandleW(L"user32.dll");
+        if (u) client_rect = (BOOL (WINAPI *)(HWND, RECT *))GetProcAddress(u, "GetClientRect");
+    }
+    RECT c;
+    if (!hwnd || !client_rect || !client_rect(hwnd, &c)) return 0;
+    LONG cw = c.right - c.left, ch = c.bottom - c.top;
+    return cw > 0 && ch > 0 && ((UINT32)cw != w || (UINT32)ch != h);   /* (a minimized window: no size to fit) */
+}
+
+static VkResult WINAPI x_present(void *queue, const PresentInfo *info)
+{
+    VkResult r = r_present(queue, info);
+    if (!info) return r;
+    int any = 0;
+    for (UINT32 i = 0; i < info->swapchainCount; i++) {
+        if (!misfit(info->pSwapchains[i])) continue;
+        if (info->pResults && info->pResults[i] == VK_SUCCESS) info->pResults[i] = VK_SUBOPTIMAL_KHR_;
+        any = 1;
+    }
+    return any && r == VK_SUCCESS ? VK_SUBOPTIMAL_KHR_ : r;
+}
+
+/* (vkCreateInstance, a CPU driver) the exports go through these too */
+static void fit_init(void)
+{
+    if (!p_vkCreateWin32SurfaceKHR || !p_vkDestroySurfaceKHR || !p_vkCreateSwapchainKHR || !p_vkDestroySwapchainKHR ||
+        !p_vkQueuePresentKHR)
+        return;
+    r_create_surface = (PFN_create_surface)p_vkCreateWin32SurfaceKHR;   p_vkCreateWin32SurfaceKHR = (void *)x_create_surface;
+    r_destroy_surface = (PFN_destroy_handle)p_vkDestroySurfaceKHR;      p_vkDestroySurfaceKHR = (void *)x_destroy_surface;
+    r_create_swapchain = (PFN_create_swapchain)p_vkCreateSwapchainKHR;  p_vkCreateSwapchainKHR = (void *)x_create_swapchain;
+    r_destroy_swapchain = (PFN_destroy_handle)p_vkDestroySwapchainKHR;  p_vkDestroySwapchainKHR = (void *)x_destroy_swapchain;
+    r_present = (PFN_present)p_vkQueuePresentKHR;                       p_vkQueuePresentKHR = (void *)x_present;
+}
+
+/* The loader's own swap chain command for @name, else NULL */
+static PFN_vkVoidFunction fit_proc(const char *name)
+{
+    if (!g_cpu || !r_present) return NULL;
+    if (streq(name, "vkCreateWin32SurfaceKHR")) return (PFN_vkVoidFunction)x_create_surface;
+    if (streq(name, "vkDestroySurfaceKHR")) return (PFN_vkVoidFunction)x_destroy_surface;
+    if (streq(name, "vkCreateSwapchainKHR")) return (PFN_vkVoidFunction)x_create_swapchain;
+    if (streq(name, "vkDestroySwapchainKHR")) return (PFN_vkVoidFunction)x_destroy_swapchain;
+    if (streq(name, "vkQueuePresentKHR")) return (PFN_vkVoidFunction)x_present;
+    return NULL;
+}
+
 /* The loader's own command for @name in place of the driver's, else NULL */
 static PFN_vkVoidFunction surface_proc(const char *name)
 {
     if (!g_cpu) return NULL;
+    PFN_vkVoidFunction fit = fit_proc(name);
+    if (fit) return fit;
     if (r_formats && streq(name, "vkGetPhysicalDeviceSurfaceFormatsKHR")) return (PFN_vkVoidFunction)x_formats;
     if (r_formats2 && streq(name, "vkGetPhysicalDeviceSurfaceFormats2KHR")) return (PFN_vkVoidFunction)x_formats2;
     return NULL;
@@ -318,6 +465,7 @@ VKAPI VkResult WINAPI vkCreateInstance(const InstanceInfo *info, const void *all
             r_formats2 = (PFN_formats2)p_vkGetPhysicalDeviceSurfaceFormats2KHR;
             if (r_formats) p_vkGetPhysicalDeviceSurfaceFormatsKHR = (void *)x_formats;
             if (r_formats2) p_vkGetPhysicalDeviceSurfaceFormats2KHR = (void *)x_formats2;
+            fit_init();
         }
         g_instance = *instance;
     }
@@ -366,6 +514,7 @@ VKAPI PFN_vkVoidFunction WINAPI vkGetDeviceProcAddr(void *device, const char *na
     if (!g_gdpa || !name) return NULL;
     if (streq(name, "vkGetDeviceProcAddr")) return (PFN_vkVoidFunction)vkGetDeviceProcAddr;
     PFN_vkVoidFunction own = shared_proc(name);
+    if (!own) own = fit_proc(name);
     if (own) return own;
     return ((PFN_vkVoidFunction (WINAPI *)(void *, const char *))g_gdpa)(device, name);
 }

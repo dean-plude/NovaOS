@@ -37,15 +37,11 @@ def edit(nova):
     """B&W on the photo, then its export (first look)"""
     nova.click(1063, 252)               # (B&W)
     time.sleep(20)
-    show_screen(nova, 'lightcraft-bw')  # TEMP
     nova.click(140, 52)                 # (the File menu)
     time.sleep(5)
-    show_screen(nova, 'lightcraft-filemenu')    # TEMP: its export
-    nova.keys('esc')
-    time.sleep(3)
-    nova.keys('ctrl-shift-e')           # (Export..., as in its kind of program)
+    nova.click(186, 453)                # (Export...)
     time.sleep(20)
-    show_screen(nova, 'lightcraft-export')      # TEMP
+    show_screen(nova, 'lightcraft-export')      # TEMP: its Export box
     nova.keys('ret')
     time.sleep(30)
     show_screen(nova, 'lightcraft-exported')    # TEMP
@@ -59,6 +55,6 @@ APP = App('LightCraft', '0.6.0',
            Test('install VKD3D-Proton', 'store install VKD3D-Proton', store='VKD3D-Proton', timeout=600),
            Test('install from the App Store', 'store install LightCraft', store='LightCraft', timeout=900),
            Test('main window', rf'start "{EXE}"', timeout=120),
-           Test('exported photo', r'cmd.exe /c "dir /s /b C:\*.jpg C:\*.jpeg"', [r'TEMP-print-the-list'], timeout=120)],   # TEMP: fails on purpose, to print where the export went
+           Test('exported photo', r'cmd.exe /c "dir /s /b C:\*.jpg"', [r'TEMP-print-the-list'], timeout=120)],   # TEMP: fails on purpose, to print where the export went
           gui=True, store='LightCraft', runtimes=['Mesa 3D', 'DXVK', 'VKD3D-Proton'], interact=drawn,
           closes=[edit, 'alt-f4'], close_gap=10)

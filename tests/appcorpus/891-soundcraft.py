@@ -32,6 +32,31 @@ def drawn(nova, echo):
     return 'its window stayed one flat colour for ten minutes (nothing drawn)'
 
 
+def make(nova):
+    """A new track, then Ctrl+S (first look)"""
+    nova.click(202, 43)                 # (the Track menu)
+    time.sleep(5)
+    show_screen(nova, 'soundcraft-trackmenu')   # TEMP: what it offers
+    nova.keys('esc')
+    time.sleep(3)
+    nova.keys('ctrl-shift-n')           # (New Track, as in its kind of program)
+    time.sleep(10)
+    show_screen(nova, 'soundcraft-newtrack')    # TEMP
+    nova.keys('ret')
+    time.sleep(10)
+    show_screen(nova, 'soundcraft-track')       # TEMP
+    nova.keys('ctrl-s')
+    time.sleep(30)
+    show_screen(nova, 'soundcraft-save')        # TEMP
+    nova.keys('ctrl-a')
+    time.sleep(2)
+    nova.qmp.type(A + r'\data\session')
+    time.sleep(3)
+    nova.keys('ret')
+    time.sleep(30)
+    show_screen(nova, 'soundcraft-saved')       # TEMP
+
+
 APP = App('SoundCraft', '0.5.0',
           'https://github.com/storytold/soundcraft/releases/download/v0.5.0/soundcraft-0.5.0-windows-x64-portable.zip',
           'SoundCraft',
@@ -39,5 +64,7 @@ APP = App('SoundCraft', '0.5.0',
            Test('install DXVK', 'store install DXVK', store='DXVK', timeout=600),
            Test('install VKD3D-Proton', 'store install VKD3D-Proton', store='VKD3D-Proton', timeout=600),
            Test('install from the App Store', 'store install SoundCraft', store='SoundCraft', timeout=900),
-           Test('main window', rf'start "{EXE}"', timeout=120)],
-          gui=True, store='SoundCraft', runtimes=['Mesa 3D', 'DXVK', 'VKD3D-Proton'], interact=drawn)
+           Test('main window', rf'start "{EXE}"', timeout=120),
+           Test('saved session', rf'dir {A}\data', [r'session'], builtin=True)],
+          gui=True, store='SoundCraft', runtimes=['Mesa 3D', 'DXVK', 'VKD3D-Proton'], interact=drawn,
+          closes=[make, 'alt-f4'], close_gap=10)

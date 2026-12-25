@@ -32,6 +32,28 @@ def drawn(nova, echo):
     return 'its window stayed one flat colour for ten minutes (nothing drawn)'
 
 
+def make(nova):
+    """A new Letter document, a rectangle on its page, then Ctrl+S (first look)"""
+    nova.click(176, 490)                # (Letter)
+    time.sleep(30)
+    show_screen(nova, 'designcraft-new')    # TEMP: where the page and tools are
+    nova.click(49, 245)                 # (the rectangle tool, it seems)
+    time.sleep(3)
+    nova.drag(500, 300, 640, 420)
+    time.sleep(10)
+    show_screen(nova, 'designcraft-drawn')  # TEMP
+    nova.keys('ctrl-s')
+    time.sleep(30)
+    show_screen(nova, 'designcraft-save')   # TEMP
+    nova.keys('ctrl-a')
+    time.sleep(2)
+    nova.qmp.type(A + r'\data\design')
+    time.sleep(3)
+    nova.keys('ret')
+    time.sleep(30)
+    show_screen(nova, 'designcraft-saved')  # TEMP
+
+
 APP = App('DesignCraft', '0.6.0',
           'https://github.com/storytold/designcraft/releases/download/v0.6.0/designcraft-0.6.0-windows-x64-portable.zip',
           'DesignCraft',
@@ -39,5 +61,7 @@ APP = App('DesignCraft', '0.6.0',
            Test('install DXVK', 'store install DXVK', store='DXVK', timeout=600),
            Test('install VKD3D-Proton', 'store install VKD3D-Proton', store='VKD3D-Proton', timeout=600),
            Test('install from the App Store', 'store install DesignCraft', store='DesignCraft', timeout=900),
-           Test('main window', rf'start "{EXE}"', timeout=120)],
-          gui=True, store='DesignCraft', runtimes=['Mesa 3D', 'DXVK', 'VKD3D-Proton'], interact=drawn)
+           Test('main window', rf'start "{EXE}"', timeout=120),
+           Test('saved document', rf'dir {A}\data', [r'design\.'], builtin=True)],
+          gui=True, store='DesignCraft', runtimes=['Mesa 3D', 'DXVK', 'VKD3D-Proton'], interact=drawn,
+          closes=[make, 'alt-f4'], close_gap=10)

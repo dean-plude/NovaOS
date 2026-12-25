@@ -409,12 +409,13 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   field), `kbdtest` with German in effect and US put back, then `whoami`
   as the name it gave (the program and the Terminal command), `tztest`
   in the zone it chose (Tokyo: UTC+9 in GetLocalTime and localtime;
-  Berlin, Sydney and Los Angeles rules) and `tzutil /s UTC`,
-  `edgeupdtest` (Task Scheduler 2.0, DPAPI, UrlCombine and the other
-  APIs Microsoft Edge Update needs, 64- and 32-bit), `setuptest` (UAC
-  on, run as administrator, Rich Edit with RTF, variant arithmetic, a
-  300 MB file on C:, 64- and 32-bit), `msxmltest` (MSXML 6 DOM, XPath,
-  XSL Patterns, SAX2 and registration, 64- and 32-bit), `wrtxmltest`
+  Berlin, Sydney and Los Angeles rules) and `tzutil /s UTC`, cmd's `dir`
+  with several names (each one listed, with /b and /s), `edgeupdtest`
+  (Task Scheduler 2.0, DPAPI, UrlCombine and the other APIs Microsoft
+  Edge Update needs, 64- and 32-bit), `setuptest` (UAC on, run as
+  administrator, Rich Edit with RTF, variant arithmetic, a 300 MB file
+  on C:, 64- and 32-bit), `msxmltest` (MSXML 6 DOM, XPath, XSL Patterns,
+  SAX2 and registration, 64- and 32-bit), `wrtxmltest`
   (Windows.Data.Xml.Dom: XmlDocument over MSXML, 64- and 32-bit),
   `cabtest` (cabinet.dll: MSZIP and LZX cabinets, an attached container,
   a cabinet set; 64- and 32-bit), `authtest` (Authenticode:

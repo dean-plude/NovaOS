@@ -1481,7 +1481,8 @@ static int b_dir(const char *a, Io *io)
     int n = split_args(a, av, 32);
     DirOpt o;
     memset(&o, 0, sizeof(o));
-    const char *spec = 0;
+    const char *spec = 0, *specs[32];
+    int nspec = 0;
     for (int i = 0; i < n; i++) {
         if (av[i][0] == '/') {
             for (char *c = av[i] + 1; *c; c++) {
@@ -1496,7 +1497,10 @@ static int b_dir(const char *a, Io *io)
                 }
                 else if (s == 'O' || s == 'P' || s == 'Q' || s == 'N' || s == 'L' || s == 'X' || s == 'C' || s == '-' || s == ':' || s == 'T') {}
             }
-        } else spec = av[i];
+        } else {
+            if (!spec) spec = av[i];
+            specs[nspec++] = av[i];             /* (each name is listed, as Windows' dir lists them all) */
+        }
     }
     if (!o.bare) {                                      /* the drive being listed */
         char full[MAX_PATH], root[4] = "C:\\", label[64] = "";
@@ -1507,7 +1511,10 @@ static int b_dir(const char *a, Io *io)
         else printf_h(io->out, " Volume in drive %c has no label.\n", root[0]);
         printf_h(io->out, " Volume Serial Number is %04lX-%04lX\n\n", (unsigned long)(serial >> 16), (unsigned long)(serial & 0xFFFF));
     }
-    int any = dir_list(spec ? spec : ".", &o, io, 1);
+    int any = 0;
+    if (!nspec) any = dir_list(".", &o, io, 1);
+    for (int i = 0; i < nspec; i++)
+        if (dir_list(specs[i], &o, io, 1)) any = 1;
     if (o.sub && !o.bare && any) {
         char b[32], f[32];
         fmt_thousands(o.bytes, b);

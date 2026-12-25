@@ -34,18 +34,16 @@ def drawn(nova, echo):
 
 def make(nova):
     """A new track, then Ctrl+S (first look)"""
-    nova.click(202, 43)                 # (the Track menu)
+    nova.keys('ctrl-shift-n')           # (Track > New...: its New Tracks box)
+    time.sleep(10)
+    nova.keys('ret')                    # (Create: one mono audio track)
+    time.sleep(10)
+    nova.click(96, 43)                  # (the File menu)
     time.sleep(5)
-    show_screen(nova, 'soundcraft-trackmenu')   # TEMP: what it offers
+    show_screen(nova, 'soundcraft-filemenu')    # TEMP: its Save As
     nova.keys('esc')
     time.sleep(3)
-    nova.keys('ctrl-shift-n')           # (New Track, as in its kind of program)
-    time.sleep(10)
-    show_screen(nova, 'soundcraft-newtrack')    # TEMP
-    nova.keys('ret')
-    time.sleep(10)
-    show_screen(nova, 'soundcraft-track')       # TEMP
-    nova.keys('ctrl-s')
+    nova.keys('ctrl-shift-s')           # (Save As: Ctrl+S on an untitled session asks for a path)
     time.sleep(30)
     show_screen(nova, 'soundcraft-save')        # TEMP
     nova.keys('ctrl-a')

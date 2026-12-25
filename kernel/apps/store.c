@@ -61,6 +61,7 @@ static const char *g_cat_label[] = { "", "Utilities", "Internet", "Music and vid
 
 static StoreCatalog *g_store_catalog;
 static StoreBadges *g_store_badges;        /* the nightly corpus's verdicts, or NULL */
+static bool g_badges_own;                  /* they come from the schema 2 catalog (store_badges_of) */
 #define g_catalog (g_store_catalog->apps)
 #define N_APPS (g_store_catalog ? g_store_catalog->count : 0)
 
@@ -75,6 +76,11 @@ enum { DL_NONE, DL_RESOLVE, DL_FETCH, DL_FAILED, DL_RETRY };
 enum { HIT_NONE, HIT_BTN /* an app's button */, HIT_APP /* its row or card: opens its page */, HIT_NAV,
        HIT_REFRESH, HIT_BACK, HIT_UPD, HIT_REMOVE /* an app page's Remove */ };
 typedef struct { int kind, i; } Hit;
+
+/* A refresh's steps: the nightly run's catalog-2.json (from the default
+ * channel), else catalog.json (or catalog-url.txt's), then for a schema 1
+ * list the nightly badges */
+enum { CAT_NIGHTLY, CAT_LIST, CAT_BADGES };
 
 #define QUERY_MAX 40
 
@@ -123,7 +129,7 @@ typedef struct {
     int     catalog_phase, catalog_redirects;
     char    catalog_host[128], catalog_path[512], catalog_msg[96];
     UINT16  catalog_port;
-    bool    catalog_badges;        /* the refresh is fetching the nightly badges */
+    int     catalog_stage;         /* CAT_*: what the refresh is fetching */
     /* the badges' pictures (media_next): one fetch at a time */
     NetOp  *media_op;
     int     media_phase, media_redirects;
@@ -209,24 +215,45 @@ static void badges_load(void)
     if (!f || f->dir || f->size > STORE_BADGES_MAX || !RamfsLoad(f)) return;
     StoreBadges *b = store_badges_parse(f->data, f->size);
     if (!b) { kprintf("[STORE] Badges: %s is invalid\n", STORE_BADGES_PATH); return; }
-    kfree(g_store_badges); g_store_badges = b;
+    kfree(g_store_badges); g_store_badges = b; g_badges_own = false;
     pics_forget();
     kprintf("[STORE] Badges: %d nightly results of %s (%s)\n", b->count, b->date, b->commit);
 }
 
-/* Read the independently persisted catalog; the image's copy is an offline
- * fallback, not a C table. UI callbacks hold the file-system lock. */
+/* Show catalog @c: a schema 2 catalog carries its own badges; with a schema
+ * 1 list the badges.json the last refresh saved stays (or is read again
+ * when the badges came from the catalog going away) */
+static void catalog_use(Store *s, StoreCatalog *c)
+{
+    if (c->schema == 2) {
+        kfree(g_store_badges);
+        g_store_badges = store_badges_of(c); g_badges_own = g_store_badges != NULL;
+        media_reset(s);
+        if (g_store_badges)
+            kprintf("[STORE] Badges: %d nightly results of %s (%s)\n", g_store_badges->count, c->date, c->commit);
+    } else if (g_badges_own || !g_store_badges) {
+        if (g_badges_own) { kfree(g_store_badges); g_store_badges = NULL; g_badges_own = false; }
+        badges_load();
+        media_reset(s);
+    }
+    kfree(g_store_catalog); g_store_catalog = c;
+}
+
+/* Read the independently persisted catalog: the nightly run's (schema 2),
+ * else the last list refreshed, else the image's copy, an offline fallback.
+ * UI callbacks hold the file-system lock. */
 static bool catalog_load(Store *s)
 {
-    badges_load();
-    const char *paths[] = { STORE_CATALOG_PATH, STORE_DEFAULT_PATH };
-    for (int i = 0; i < 2; i++) {
+    const char *paths[] = { STORE_CATALOG2_PATH, STORE_CATALOG_PATH, STORE_DEFAULT_PATH };
+    static const char *msgs[] = { "Using nightly catalog", "Using saved catalog", "Using offline catalog" };
+    for (int i = 0; i < 3; i++) {
         RamNode *f = RamfsResolve(NULL, paths[i]);
         if (!f || f->dir || f->size > STORE_JSON_MAX || !RamfsLoad(f)) continue;
         StoreCatalog *c = store_catalog_parse(f->data, f->size);
         if (!c) continue;
-        kfree(g_store_catalog); g_store_catalog = c;
-        strcpy(s->catalog_msg, i ? "Using offline catalog" : "Using saved catalog");
+        if (!g_badges_own) { kfree(g_store_badges); g_store_badges = NULL; }  /* (read afresh) */
+        catalog_use(s, c);
+        strcpy(s->catalog_msg, msgs[i]);
         kprintf("[STORE] Catalog: loaded %d apps from %s\n", N_APPS, paths[i]);
         return true;
     }
@@ -242,11 +269,6 @@ static void catalog_end(Store *s, const char *msg)
     s->catalog_msg[sizeof(s->catalog_msg) - 1] = 0;
     kprintf("[STORE] Catalog: %s\n", s->catalog_msg);
 }
-/* A failed step: during the badges fetch the new catalog is already in use */
-static void catalog_fail(Store *s, const char *msg)
-{
-    catalog_end(s, s->catalog_badges ? "Catalog updated; badges kept" : msg);
-}
 static bool catalog_target(Store *s, const char *url)
 {
     bool https;
@@ -254,20 +276,43 @@ static bool catalog_target(Store *s, const char *url)
            NetParseUrl(url, s->catalog_host, sizeof(s->catalog_host), &s->catalog_port,
                        s->catalog_path, sizeof(s->catalog_path), &https) && https;
 }
+static void catalog_fail(Store *s, const char *msg);
 static void catalog_resolve(Store *s)
 {
     s->catalog_phase = DL_RESOLVE;
     s->catalog_op = NetResolve(s->catalog_host);
     if (!s->catalog_op) catalog_fail(s, "Catalog: network busy");
 }
+/* Start the refresh's step @stage from @url */
+static void catalog_step(Store *s, int stage, const char *url)
+{
+    if (s->catalog_op) NetRelease(s->catalog_op);
+    s->catalog_op = NULL;
+    s->catalog_stage = stage; s->catalog_redirects = 0;
+    if (!catalog_target(s, url)) { catalog_fail(s, "Catalog URL must use HTTPS"); return; }
+    catalog_resolve(s);
+}
+/* A failed step: without the nightly catalog the list comes from the
+ * channel; during the badges fetch the new list is already in use */
+static void catalog_fail(Store *s, const char *msg)
+{
+    if (s->catalog_stage == CAT_NIGHTLY) {
+        kprintf("[STORE] Catalog: no nightly catalog; trying %s\n", STORE_CHANNEL);
+        catalog_step(s, CAT_LIST, STORE_CHANNEL);
+        return;
+    }
+    catalog_end(s, s->catalog_stage == CAT_BADGES ? "Catalog updated; badges kept" : msg);
+}
 static void catalog_refresh(Store *s)
 {
     if (s->catalog_op) return;
     if (s->dl >= 0 || s->unpack || s->qn || setup_running(s)) { catalog_end(s, "Finish the app operation first"); return; }
     if (!NetAvailable()) { catalog_end(s, "Offline; keeping catalog"); return; }
-    char url[512]; strcpy(url, STORE_CHANNEL);
+    char url[512]; strcpy(url, STORE_CATALOG2_URL);
+    int stage = CAT_NIGHTLY;
     RamNode *f = RamfsResolve(NULL, STORE_CHANNEL_PATH);
-    if (f) {
+    if (f) {                       /* a channel of one's own: its list, as it is */
+        stage = CAT_LIST;
         if (f->dir || !f->size || f->size >= sizeof(url) || !RamfsLoad(f) || memchr(f->data, 0, f->size)) {
             catalog_end(s, "Invalid catalog URL file"); return;
         }
@@ -276,9 +321,9 @@ static void catalog_refresh(Store *s)
         while (n && (url[n-1] == '\n' || url[n-1] == '\r' || url[n-1] == ' ')) url[--n] = 0;
     }
     if (!catalog_target(s, url)) { catalog_end(s, "Catalog URL must use HTTPS"); return; }
-    s->catalog_redirects = 0; s->down.kind = HIT_NONE; s->catalog_badges = false;
+    s->down.kind = HIT_NONE;
     strcpy(s->catalog_msg, "Refreshing catalog...");
-    catalog_resolve(s);
+    catalog_step(s, stage, url);
 }
 /* Cache a validated response with a same-directory rename. Failed writes or
  * malformed downloads cannot replace the last usable catalog. */
@@ -299,7 +344,7 @@ static bool catalog_tick(Store *s)
 {
     NetOp *op = s->catalog_op;
     if (!op) return false;
-    UINT32 max = s->catalog_badges ? STORE_BADGES_MAX : STORE_JSON_MAX;
+    UINT32 max = s->catalog_stage == CAT_BADGES ? STORE_BADGES_MAX : STORE_JSON_MAX;
     if (s->catalog_phase == DL_FETCH && op->len > max + 65536u) {
         catalog_fail(s, "Catalog too large; kept old list"); return true;
     }
@@ -323,28 +368,40 @@ static bool catalog_tick(Store *s)
         NetRelease(op); s->catalog_op = NULL; catalog_resolve(s); return true;
     }
     if (status != 200) { catalog_fail(s, "Refresh failed; keeping catalog"); return true; }
-    if (s->catalog_badges) {
+    if (s->catalog_stage == CAT_BADGES) {
         StoreBadges *b = store_badges_parse(body, len);
         if (!b || !catalog_save("badges.json", body, len)) { kfree(b); catalog_fail(s, NULL); return true; }
-        kfree(g_store_badges); g_store_badges = b;
+        kfree(g_store_badges); g_store_badges = b; g_badges_own = false;
         media_reset(s);
         catalog_end(s, "Catalog and badges updated");
         kprintf("[STORE] Badges: %d nightly results of %s (%s)\n", b->count, b->date, b->commit);
         return true;
     }
+    bool nightly = s->catalog_stage == CAT_NIGHTLY;
     StoreCatalog *c = store_catalog_parse(body, len);
-    if (!c) { catalog_end(s, "Invalid JSON; keeping catalog"); return true; }
-    if (!catalog_save("catalog.json", body, len)) { kfree(c); catalog_end(s, "Could not save; keeping catalog"); return true; }
-    kfree(g_store_catalog); g_store_catalog = c;
+    if (c && nightly && c->schema != 2) { kfree(c); c = NULL; }
+    if (!c) { catalog_fail(s, "Invalid JSON; keeping catalog"); return true; }
+    if (!catalog_save(nightly ? "catalog-2.json" : "catalog.json", body, len)) {
+        kfree(c); catalog_fail(s, "Could not save; keeping catalog"); return true;
+    }
+    if (!nightly) {                /* the list now shown replaces the nightly one on disk too */
+        RamNode *old = RamfsResolve(NULL, STORE_CATALOG2_PATH);
+        if (old && !old->dir) RamfsDelete(old);
+    }
+    catalog_use(s, c);
     memset(s->msg, 0, sizeof(s->msg)); memset(s->bad, 0, sizeof(s->bad));
     s->down.kind = HIT_NONE; s->detail = -1; UiScrollTo(&s->bar, 0); memset(s->logged, 0xFF, sizeof(s->logged));
-    kprintf("[STORE] Catalog: now %d apps\n", N_APPS);
+    kprintf("[STORE] Catalog: now %d apps (schema %d)\n", N_APPS, c->schema);
+    if (c->schema == 2) {          /* its own badges came with it */
+        char m[96];
+        if (c->date) ksnprintf(m, sizeof(m), "Catalog and badges updated (nightly tests of %s)", c->date);
+        else strcpy(m, "Catalog updated");
+        catalog_end(s, m);
+        return true;
+    }
     /* then the nightly corpus's badges for it */
-    NetRelease(op); s->catalog_op = NULL;
-    s->catalog_badges = true; s->catalog_redirects = 0;
-    if (!catalog_target(s, STORE_BADGES_URL)) { catalog_fail(s, NULL); return true; }
     strcpy(s->catalog_msg, "Fetching nightly badges...");
-    catalog_resolve(s);
+    catalog_step(s, CAT_BADGES, STORE_BADGES_URL);
     return true;
 }
 
@@ -1338,11 +1395,12 @@ static bool app_installed(const StoreApp *a)
     return installed_exe(a) || (a->kind == KIND_PORTABLE && downloaded_file(a));
 }
 
-/* @a's rating in the nightly badges ("Platinum" ... "Borked"), or NULL */
+/* @a's rating in the nightly badges ("Platinum" ... "Borked"), else a
+ * schema 2 catalog's (from its compatibility file), or NULL */
 static const char *app_rating(const StoreApp *a)
 {
     const StoreBadge *b = store_badge(g_store_badges, a->name);
-    return b ? b->rating : NULL;
+    return b && b->rating ? b->rating : a->rating;
 }
 /* 0 Platinum .. 4 Borked; 5: not rated */
 static int rating_rank(const char *r)
@@ -1387,7 +1445,7 @@ static bool on_page(const Store *s, const StoreApp *a)
     case PG_MYAPPS:       return app_installed(a);
     case PG_EXPERIMENTAL: return app_experimental(a);
     case PG_HOME: case PG_UPDATES: return false;
-    default:              return a->category == g_page_cat[s->page] && !app_experimental(a);
+    default:              return a->category == g_page_cat[s->page] && !a->hidden && !app_experimental(a);
     }
 }
 /* The catalog indices the page lists; returns the count */
@@ -1400,10 +1458,14 @@ static int visible(const Store *s, int *out)
 }
 
 /* Home's shelves.  A shelf holds programs that work: not Experimental, not
- * a runtime, and not failing the nightly run */
+ * a runtime or helper (schema 2's "hidden"), and not failing the nightly
+ * run; schema 2 says for how many nights, and its programs leave the
+ * shelves after two (one failed night does not take a program away) */
 static bool on_shelf(const StoreApp *a)
 {
-    return a->category != SC_RUNTIMES && !app_experimental(a) && app_passing(a);
+    if (a->category == SC_RUNTIMES || a->hidden || app_experimental(a)) return false;
+    if (a->nightly == NIGHTLY_FAILED) return a->failed_nights < 2;
+    return app_passing(a);
 }
 /* Up to @cap games for the shelf, the best rated first */
 static int shelf_games(int *out, int cap)
@@ -1612,10 +1674,11 @@ static bool status_line(const Store *s, int i, char *line, size_t cap)
 static int page_rows(Ui *u, GdiRect lr, int y)
 {
     Store *s = u->s;
-    int idx[STORE_MAX_APPS];
+    static int idx[STORE_MAX_APPS];       /* (static: 1024 apps would crowd the 16 KiB stack) */
     int n = visible(s, idx);
     if (s->page == PG_MYAPPS && !s->query[0]) {     /* those with an update first */
-        int k = 0, rest[STORE_MAX_APPS], nr = 0;
+        static int rest[STORE_MAX_APPS];
+        int k = 0, nr = 0;
         for (int j = 0; j < n; j++) {
             if (app_update(&g_catalog[idx[j]], NULL, 0)) idx[k++] = idx[j];
             else rest[nr++] = idx[j];
@@ -1964,7 +2027,8 @@ static int page_detail(Ui *u, GdiRect lr, int y0)
         fx += detail_fact(u, fx, y, "You have", have);
     if (b) {
         fx += detail_fact(u, fx, y, "Last nightly test", b->result == BADGE_PASSED ? "Passed" : "Failed");
-        fx += detail_fact(u, fx, y, "Tested", g_store_badges->date);
+        fx += detail_fact(u, fx, y, b->result == BADGE_PASSED ? "Tested" : "Last passed",
+                          a->tested ? a->tested : b->result == BADGE_PASSED ? g_store_badges->date : "Not yet");
     }
     if (a->nreq) {
         int n = 0;
@@ -1995,6 +2059,18 @@ static int page_detail(Ui *u, GdiRect lr, int y0)
     if (u->paint) GdiTextBold(x, y, "On NovaOS", UI_TEXT);
     y += 26;
     y += ui_wrap(u, x, y, w, 10, a->note, UI_TEXT2) * 20 + 18;
+
+    /* the compatibility list's lines (schema 2) */
+    if (a->works) {
+        if (u->paint) GdiTextBold(x, y, "What works", UI_TEXT);
+        y += 26;
+        y += ui_wrap(u, x, y, w, 6, a->works, UI_TEXT2) * 20 + 18;
+    }
+    if (a->problems) {
+        if (u->paint) GdiTextBold(x, y, "Known problems", UI_TEXT);
+        y += 26;
+        y += ui_wrap(u, x, y, w, 6, a->problems, UI_TEXT2) * 20 + 18;
+    }
 
     if (a->category != SC_RUNTIMES) {
         if (u->paint) GdiTextBold(x, y, "From the Terminal", UI_TEXT);
@@ -2142,7 +2218,7 @@ static void header(Ui *u, GdiRect c)
     page_title(s, title, sizeof(title));
     GdiTextLarge(x, c.y + 14, title, UI_TEXT);
     if (s->page != PG_UPDATES || s->query[0]) {
-        int idx[STORE_MAX_APPS];
+        static int idx[STORE_MAX_APPS];   /* (static: off the stack) */
         int n = visible(s, idx);
         char cnt[32];
         int nu = s->page == PG_MYAPPS && !s->query[0] ? updates_count() : 0;

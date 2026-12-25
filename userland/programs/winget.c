@@ -641,8 +641,9 @@ static StoreCatalog *g_cat;
 static void load_catalog(void)
 {
     if (g_cat) return;
-    const char *paths[] = { "C:" STORE_CATALOG_PATH, "C:" STORE_DEFAULT_PATH };
-    for (int i = 0; i < 2 && !g_cat; i++) {
+    /* the App Store's order: the nightly run's schema 2 catalog first */
+    const char *paths[] = { "C:" STORE_CATALOG2_PATH, "C:" STORE_CATALOG_PATH, "C:" STORE_DEFAULT_PATH };
+    for (int i = 0; i < 3 && !g_cat; i++) {
         FILE *f = fopen(paths[i], "rb");
         if (!f) continue;
         static char text[STORE_JSON_MAX + 1];
@@ -2167,11 +2168,31 @@ static int cmd_uninstall(Args *a)
     return 0;
 }
 
-/* The App Store's catalog, refreshed as the Store's Refresh does */
+/* Save a validated catalog as @path, through a temporary file */
+static bool save_store_catalog(const char *path, const Buf *b)
+{
+    char tmp[MAX_PATH];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    FILE *o = fopen(tmp, "wb");
+    bool ok = o && fwrite(b->data, 1, b->len, o) == b->len;
+    if (o) fclose(o);
+    return ok && MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING);
+}
+
+/* The App Store's catalog, refreshed as the Store's Refresh does: from the
+ * default channel the nightly run's catalog-2.json, else catalog.json */
 static int refresh_store_catalog(void)
 {
     char url[600] = STORE_CHANNEL;
     FILE *f = fopen("C:" STORE_CHANNEL_PATH, "rb");
+    if (!f) {
+        Buf n = {0};
+        DWORD st = http(STORE_CATALOG2_URL, NULL, &n, NULL, NULL, false);
+        StoreCatalog *c = st == 200 && n.data ? store_catalog_parse(n.data, (UINT32)n.len) : NULL;
+        bool ok = c && c->schema == 2 && save_store_catalog("C:" STORE_CATALOG2_PATH, &n);
+        free(c); free(n.data);
+        if (ok) { printf("  novaos: Done\n"); return 0; }
+    }
     if (f) {
         if (fgets(url, sizeof(url), f)) {
             size_t n = strlen(url);
@@ -2189,10 +2210,8 @@ static int refresh_store_catalog(void)
         return 1;
     }
     free(c);
-    FILE *o = fopen("C:\\Windows\\AppStore\\catalog.json.tmp", "wb");
-    bool ok = o && fwrite(b.data, 1, b.len, o) == b.len;
-    if (o) fclose(o);
-    ok = ok && MoveFileExA("C:\\Windows\\AppStore\\catalog.json.tmp", "C:" STORE_CATALOG_PATH, MOVEFILE_REPLACE_EXISTING);
+    bool ok = save_store_catalog("C:" STORE_CATALOG_PATH, &b);
+    if (ok) DeleteFileA("C:" STORE_CATALOG2_PATH);      /* (the list now in use, as the App Store does) */
     free(b.data);
     printf("  novaos: %s\n", ok ? "Done" : "could not save the catalog");
     return ok ? 0 : 1;

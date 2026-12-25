@@ -41,10 +41,16 @@ def edit(nova):
     time.sleep(5)
     nova.click(186, 453)                # (Export...)
     time.sleep(20)
-    show_screen(nova, 'lightcraft-export')      # TEMP: its Export box
-    nova.keys('ret')
-    time.sleep(30)
-    show_screen(nova, 'lightcraft-exported')    # TEMP
+    nova.click(643, 641)                # (its Folder box: C:\Pictures\LightCraft Exports)
+    time.sleep(2)
+    nova.keys('ctrl-a')
+    time.sleep(2)
+    nova.qmp.type(A + r'\data')
+    time.sleep(3)
+    show_screen(nova, 'lightcraft-folder')      # TEMP
+    nova.wheel(640, 500, 10)            # (its box is taller than the screen: its buttons are below)
+    time.sleep(5)
+    show_screen(nova, 'lightcraft-buttons')     # TEMP: where its Export button is
 
 
 APP = App('LightCraft', '0.6.0',

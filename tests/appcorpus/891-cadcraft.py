@@ -32,6 +32,29 @@ def drawn(nova, echo):
     return 'its window stayed one flat colour for ten minutes (nothing drawn)'
 
 
+def make(nova):
+    """A line typed at its command line, then Ctrl+S (first look)"""
+    nova.click(600, 675)                # (the command line)
+    time.sleep(3)
+    for cmd in ('LINE', '0,0', '100,50', ''):
+        nova.qmp.type(cmd)
+        time.sleep(2)
+        nova.keys('ret')
+        time.sleep(3)
+    time.sleep(5)
+    show_screen(nova, 'cadcraft-line')  # TEMP: was the line drawn?
+    nova.keys('ctrl-s')
+    time.sleep(30)
+    show_screen(nova, 'cadcraft-save')  # TEMP
+    nova.keys('ctrl-a')
+    time.sleep(2)
+    nova.qmp.type(A + r'\data\drawing.dxf')
+    time.sleep(3)
+    nova.keys('ret')
+    time.sleep(30)
+    show_screen(nova, 'cadcraft-saved')  # TEMP
+
+
 APP = App('CADCraft', '0.5.0',
           'https://github.com/storytold/cadcraft/releases/download/v0.5.0/cadcraft-0.5.0-windows-x64-portable.zip',
           'CADCraft',
@@ -39,5 +62,7 @@ APP = App('CADCraft', '0.5.0',
            Test('install DXVK', 'store install DXVK', store='DXVK', timeout=600),
            Test('install VKD3D-Proton', 'store install VKD3D-Proton', store='VKD3D-Proton', timeout=600),
            Test('install from the App Store', 'store install CADCraft', store='CADCraft', timeout=900),
-           Test('main window', rf'start "{EXE}"', timeout=120)],
-          gui=True, store='CADCraft', runtimes=['Mesa 3D', 'DXVK', 'VKD3D-Proton'], interact=drawn)
+           Test('main window', rf'start "{EXE}"', timeout=120),
+           Test('saved drawing', rf'type {A}\data\drawing.dxf', [r'LINE'], builtin=True)],
+          gui=True, store='CADCraft', runtimes=['Mesa 3D', 'DXVK', 'VKD3D-Proton'], interact=drawn,
+          closes=[make, 'alt-f4'], close_gap=10)

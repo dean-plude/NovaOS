@@ -20398,6 +20398,13 @@ size returns `VK_SUBOPTIMAL_KHR`, as a GPU driver's would, so the
 program makes a swap chain of the new size. GridCraft's test now clicks
 A1 and types its sum there.
 
+## CADCraft draws a line and saves a DXF
+
+CADCraft's test now types LINE and two points at its command line,
+checks the drawn line against a new screenshot, and saves the drawing as
+DXF through the Save dialog. The saved file must hold the LINE entity and
+its end point. CADCraft is Silver now.
+
 ## DesignCraft makes and saves a document
 
 DesignCraft's test now makes a new Letter document, draws a rectangle on

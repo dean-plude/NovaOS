@@ -38,17 +38,18 @@ def make(nova):
     time.sleep(10)
     nova.keys('ret')                    # (Create: one mono audio track)
     time.sleep(10)
-    nova.click(96, 43)                  # (the File menu)
-    time.sleep(5)
-    show_screen(nova, 'soundcraft-filemenu')    # TEMP: its Save As
-    nova.keys('esc')
-    time.sleep(3)
-    nova.keys('ctrl-shift-s')           # (Save As: Ctrl+S on an untitled session asks for a path)
-    time.sleep(30)
-    show_screen(nova, 'soundcraft-save')        # TEMP
+    nova.keys('ctrl-shift-s')           # (Save Session As: its own box, the path C:\/Untitled/Untitled.scraft)
+    time.sleep(20)
+    nova.keys('ret')                    # (OK on that path, as it offers it)
+    time.sleep(20)
+    show_screen(nova, 'soundcraft-default')     # TEMP: did the default path save?
+    nova.keys('ctrl-shift-s')
+    time.sleep(20)
+    nova.click(640, 278)                # (its path box)
+    time.sleep(2)
     nova.keys('ctrl-a')
     time.sleep(2)
-    nova.qmp.type(A + r'\data\session')
+    nova.qmp.type(A + r'\data\session.scraft')
     time.sleep(3)
     nova.keys('ret')
     time.sleep(30)
@@ -63,6 +64,7 @@ APP = App('SoundCraft', '0.5.0',
            Test('install VKD3D-Proton', 'store install VKD3D-Proton', store='VKD3D-Proton', timeout=600),
            Test('install from the App Store', 'store install SoundCraft', store='SoundCraft', timeout=900),
            Test('main window', rf'start "{EXE}"', timeout=120),
-           Test('saved session', rf'dir {A}\data', [r'session'], builtin=True)],
+           Test('saved session', rf'dir {A}\data', [r'session'], builtin=True),
+           Test('default folder', r'dir C:\Untitled', [r'Untitled\.scraft'], builtin=True)],   # TEMP
           gui=True, store='SoundCraft', runtimes=['Mesa 3D', 'DXVK', 'VKD3D-Proton'], interact=drawn,
           closes=[make, 'alt-f4'], close_gap=10)

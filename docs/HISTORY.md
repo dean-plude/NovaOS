@@ -20398,6 +20398,13 @@ size returns `VK_SUBOPTIMAL_KHR`, as a GPU driver's would, so the
 program makes a swap chain of the new size. GridCraft's test now clicks
 A1 and types its sum there.
 
+## DesignCraft makes and saves a document
+
+DesignCraft's test now makes a new Letter document, draws a rectangle on
+its page and checks the window against a new screenshot. It then saves
+the document through its Save As dialog and closes with no "Save?"
+prompt, and the saved file must be there. DesignCraft is Silver now.
+
 <!-- END generated:history -->
 
 ## Raw Input for the HID class driver's devices

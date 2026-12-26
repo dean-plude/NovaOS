@@ -17,13 +17,17 @@ def print_screen(nova, echo):
     """Print Screen, ShareX's hot key for a capture of the whole screen"""
     nova.keys('print')
     time.sleep(60)                      # the capture, saved and listed
-    nova.keys('ctrl-print')             # TEMP first look: region capture
-    time.sleep(20)
-    show_screen(nova, 'sharex-region')
-    nova.drag(300, 200, 700, 500)
+    nova.keys('ctrl-print')             # TEMP second look: region capture
     time.sleep(60)
-    show_screen(nova, 'sharex-after')
-    return None
+    show_screen(nova, 'sharex-region')
+    nova.keys('esc')
+    time.sleep(10)
+    nova.click(182, 108)                # (its Capture menu)
+    time.sleep(10)
+    show_screen(nova, 'sharex-menu')
+    nova.keys('esc')
+    time.sleep(5)
+    return 'TEMP: fails on purpose, to print the log (its hot keys)'
 
 
 DOC = 'ShareX (Windows Forms on .NET 9: captures the screen to a PNG)'
@@ -34,5 +38,5 @@ APP = App('ShareX', '19.0.1',
           'ShareX', [Test('install from the App Store', 'store install ShareX', store='ShareX', timeout=1200),
                      Test('capture the screen', rf'start {SHAREX}\ShareX.exe', timeout=420),
                      Test('saved capture', rf'cmd.exe /c "dir /s /b {SHAREX}\ShareX\Screenshots"',
-                          [r'Screenshots\\\d{4}-\d{2}\\[^\r\n]+\.png', r'TEMP-print-the-list'])],   # TEMP: fails on purpose
+                          [r'Screenshots\\\d{4}-\d{2}\\[^\r\n]+\.png'])],
           store='ShareX', gui=True, interact=print_screen)

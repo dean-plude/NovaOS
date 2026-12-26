@@ -7,8 +7,11 @@
 # sampler heap).  Its window must show its user interface (not stay black,
 # as it did while egui's vertex shader was miscompiled: hlsltest's const
 # copies) within ten minutes without KVM; then it is maximized
-# (it starts beside the Terminal), and the window must match
-# tests/reference/lightcraft.png.  Windowed.
+# (it starts beside the Terminal), its first sample photo is turned black
+# and white (B&W), and the window, with the photo in grey, must match
+# tests/reference/lightcraft.png.  (Its Export box is taller than a
+# 1280x800 screen: its buttons fall below the window, and neither the wheel
+# nor Tab reached them, so exporting is not checked.)  Windowed.
 import os
 import time
 
@@ -29,6 +32,8 @@ def drawn(nova, echo):
         if ImageStat.Stat(g.crop((w // 6, h // 8, w, 7 * h // 8))).stddev[0] > 12:
             maximize(nova)            # (then it covers the Terminal, for the screenshot)
             time.sleep(150)           # (its film strip's thumbnails, made one by one)
+            nova.click(1063, 252)     # (B&W, on the first photo)
+            time.sleep(60)            # (the photo is drawn again in grey)
             return None
     return 'its window stayed one flat colour for ten minutes (nothing drawn)'
 

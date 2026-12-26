@@ -17,6 +17,12 @@ def print_screen(nova, echo):
     """Print Screen, ShareX's hot key for a capture of the whole screen"""
     nova.keys('print')
     time.sleep(60)                      # the capture, saved and listed
+    nova.keys('ctrl-print')             # TEMP fifth look: region capture
+    time.sleep(30)
+    show_screen(nova, 'sharex-region')
+    nova.drag(300, 200, 700, 500)
+    time.sleep(60)
+    show_screen(nova, 'sharex-after')
     return None
 
 
@@ -28,5 +34,6 @@ APP = App('ShareX', '19.0.1',
           'ShareX', [Test('install from the App Store', 'store install ShareX', store='ShareX', timeout=1200),
                      Test('capture the screen', rf'start {SHAREX}\ShareX.exe', timeout=420),
                      Test('saved capture', rf'cmd.exe /c "dir /s /b {SHAREX}\ShareX\Screenshots"',
-                          [r'Screenshots\\\d{4}-\d{2}\\[^\r\n]+\.png'])],
+                          [r'Screenshots\\\d{4}-\d{2}\\[^\r\n]+\.png']),
+                     Test('TEMP its log', rf'cmd.exe /c "type {SHAREX}\ShareX\Logs\*.txt"', [r'TEMP-print-the-log'])],   # TEMP: fails on purpose
           store='ShareX', gui=True, interact=print_screen)

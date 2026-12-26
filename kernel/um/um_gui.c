@@ -2770,6 +2770,9 @@ static UINT64 hotkey_ctl(UmProcess *p, UINT64 h, UINT64 arg, UINT64 ptr)
         }
     }
     spin_unlock_irqrestore(&g_gui_lock, s);
+    if ((arg & 0xFF) == 0)                    /* (which combinations a program took, for its log) */
+        kprintf("[GUI] RegisterHotKey id %d MOD_* %x vk %x: %s\n", in[0], (UINT32)in[1], (UINT32)in[2] & 0xFF,
+                rv == 1 ? "taken" : rv == 2 ? "another window has it" : "refused");
     return rv;
 }
 
@@ -2794,7 +2797,10 @@ bool UmGuiHotkey(UINT8 sc, bool ext, UINT32 mods, bool repeat)
         tid = g->tid;
     }
     spin_unlock_irqrestore(&g_gui_lock, s);
-    if (tid) gui_wake(tid, 0x0312);
+    if (tid) {
+        kprintf("[GUI] hot key MOD_* %x vk %x: WM_HOTKEY\n", mods, vk);
+        gui_wake(tid, 0x0312);
+    }
     return hit;
 }
 

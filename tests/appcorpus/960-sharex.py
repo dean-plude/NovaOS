@@ -17,7 +17,7 @@ def print_screen(nova, echo):
     """Print Screen, ShareX's hot key for a capture of the whole screen"""
     nova.keys('print')
     time.sleep(60)                      # the capture, saved and listed
-    nova.keys('ctrl-print')             # TEMP fourth look: region capture
+    nova.keys('ctrl-print')             # TEMP fifth look: region capture
     time.sleep(30)
     show_screen(nova, 'sharex-region')
     nova.drag(300, 200, 700, 500)

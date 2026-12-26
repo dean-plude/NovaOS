@@ -716,7 +716,9 @@ WINOLEAPI_(HRESULT) CoGetClassObject(REFCLSID clsid, DWORD ctx, LPVOID server, R
         return hr;
     }
     HRESULT hr = REGDB_E_CLASSNOTREG;
-    if (ctx & (CLSCTX_INPROC_SERVER | CLSCTX_INPROC_HANDLER)) hr = inproc_class_object(&real, riid, ppv);
+    if (ctx & (CLSCTX_INPROC_SERVER | CLSCTX_INPROC_HANDLER)) hr = ole_builtin_class_object(&real, riid, ppv);
+    if (hr == REGDB_E_CLASSNOTREG && (ctx & (CLSCTX_INPROC_SERVER | CLSCTX_INPROC_HANDLER)))
+        hr = inproc_class_object(&real, riid, ppv);
     if (hr == REGDB_E_CLASSNOTREG && (ctx & CLSCTX_LOCAL_SERVER))
         hr = ole_local_activate(&real, OLE_ACTIVATE_CLASS, riid, ppv);
     return hr;

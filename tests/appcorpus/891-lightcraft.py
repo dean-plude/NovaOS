@@ -7,8 +7,11 @@
 # sampler heap).  Its window must show its user interface (not stay black,
 # as it did while egui's vertex shader was miscompiled: hlsltest's const
 # copies) within ten minutes without KVM; then it is maximized
-# (it starts beside the Terminal), and the window must match
-# tests/reference/lightcraft.png.  Windowed.
+# (it starts beside the Terminal), its first sample photo is turned black
+# and white (B&W), and the window, with the photo in grey, must match
+# tests/reference/lightcraft.png.  (Its Export box is taller than a
+# 1280x800 screen: its buttons fall below the window, and neither the wheel
+# nor Tab reached them, so exporting is not checked.)  Windowed.
 import os
 import time
 
@@ -29,30 +32,10 @@ def drawn(nova, echo):
         if ImageStat.Stat(g.crop((w // 6, h // 8, w, 7 * h // 8))).stddev[0] > 12:
             maximize(nova)            # (then it covers the Terminal, for the screenshot)
             time.sleep(150)           # (its film strip's thumbnails, made one by one)
+            nova.click(1063, 252)     # (B&W, on the first photo)
+            time.sleep(60)            # (the photo is drawn again in grey)
             return None
     return 'its window stayed one flat colour for ten minutes (nothing drawn)'
-
-
-def edit(nova):
-    """B&W on the photo, then its export (first look)"""
-    nova.click(1063, 252)               # (B&W)
-    time.sleep(20)
-    nova.click(140, 52)                 # (the File menu)
-    time.sleep(5)
-    nova.click(186, 453)                # (Export...)
-    time.sleep(20)
-    nova.click(643, 641)                # (its Folder box: C:\Pictures\LightCraft Exports)
-    time.sleep(2)
-    nova.keys('ctrl-a')
-    time.sleep(2)
-    nova.qmp.type(A + r'\data')
-    time.sleep(3)
-    for i in range(6):                  # (its box is taller than the screen, and its buttons are below it:
-        nova.keys('tab')                #  Tab from Folder, past Choose..., Subfolder and the three if-file-exists
-        time.sleep(1)                   #  buttons, to the first button under them; Tab 7 and Enter only closed it)
-    nova.keys('ret')
-    time.sleep(60)
-    show_screen(nova, 'lightcraft-after')       # TEMP
 
 
 APP = App('LightCraft', '0.6.0',
@@ -62,7 +45,5 @@ APP = App('LightCraft', '0.6.0',
            Test('install DXVK', 'store install DXVK', store='DXVK', timeout=600),
            Test('install VKD3D-Proton', 'store install VKD3D-Proton', store='VKD3D-Proton', timeout=600),
            Test('install from the App Store', 'store install LightCraft', store='LightCraft', timeout=900),
-           Test('main window', rf'start "{EXE}"', timeout=120),
-           Test('exported photo', r'cmd.exe /c "dir /b C:\Apps\data"', [r'TEMP-print-the-list'], timeout=120)],   # TEMP: fails on purpose, to print where the export went
-          gui=True, store='LightCraft', runtimes=['Mesa 3D', 'DXVK', 'VKD3D-Proton'], interact=drawn,
-          closes=[edit, 'alt-f4'], close_gap=10)
+           Test('main window', rf'start "{EXE}"', timeout=120)],
+          gui=True, store='LightCraft', runtimes=['Mesa 3D', 'DXVK', 'VKD3D-Proton'], interact=drawn)

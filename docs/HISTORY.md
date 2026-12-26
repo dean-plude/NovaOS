@@ -20428,6 +20428,13 @@ through SoundCraft's own Save Session As box, and the saved session must
 be there. The path that box offers first, C:\Untitled\Untitled.scraft,
 fails because that folder is not there. SoundCraft is Silver now.
 
+## FilmCraft saves its project
+
+FilmCraft's test now selects the first clip on its demo project's
+timeline, checks the window, with the clip's Properties, against a new
+screenshot, and saves the project under a new name through the Save
+dialog. The saved project must name the clip. FilmCraft is Silver now.
+
 ## LightCraft turns a photo black and white
 
 LightCraft's test now turns its first sample photo black and white and

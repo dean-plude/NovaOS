@@ -7,8 +7,12 @@
 # sampler heap).  Its window must show its user interface (not stay black,
 # as it did while egui's vertex shader was miscompiled: hlsltest's const
 # copies) within ten minutes without KVM; then it is maximized
-# (it starts beside the Terminal), and the window must match
-# tests/reference/filmcraft.png.  Windowed.
+# (it starts beside the Terminal), the first clip of its demo project's
+# timeline is selected, and the window, with that clip's Properties, must
+# match tests/reference/filmcraft.png.  Then Save As (Ctrl+Shift+S) saves
+# the project through the Save dialog as C:\Apps\data\film.fcproj, and
+# Alt+F4 closes it with no "Save?".  The saved project must name the clip.
+# Windowed.
 import os
 import time
 
@@ -18,7 +22,7 @@ EXE = r'C:\Programs\FilmCraft\filmcraft-0.6.0-windows-x64-portable\filmcraft.exe
 
 def drawn(nova, echo):
     """The window (below its title bar, above the taskbar) stops being one flat
-    colour (black) within ten minutes"""
+    colour (black) within ten minutes; then a clip selected"""
     from PIL import Image, ImageStat
     f = os.path.join(nova.work, 'filmcraft-drawn.png')
     for _ in range(60):
@@ -28,8 +32,22 @@ def drawn(nova, echo):
         w, h = g.size
         if ImageStat.Stat(g.crop((w // 6, h // 8, w, 7 * h // 8))).stddev[0] > 12:
             maximize(nova)            # (then it covers the Terminal, for the screenshot)
+            nova.click(690, 575)      # (Ocean_Sunset on Video 1: its Properties)
+            time.sleep(10)
             return None
     return 'its window stayed one flat colour for ten minutes (nothing drawn)'
+
+
+def save(nova):
+    """Save As (Ctrl+Shift+S): the Save dialog, then its path"""
+    nova.keys('ctrl-shift-s')
+    time.sleep(30)
+    nova.keys('ctrl-a')                 # (the file name box has the focus)
+    time.sleep(2)
+    nova.qmp.type(A + r'\data\film.fcproj')
+    time.sleep(3)
+    nova.keys('ret')
+    time.sleep(30)                      # (the project is written)
 
 
 APP = App('FilmCraft', '0.6.0',
@@ -39,5 +57,7 @@ APP = App('FilmCraft', '0.6.0',
            Test('install DXVK', 'store install DXVK', store='DXVK', timeout=600),
            Test('install VKD3D-Proton', 'store install VKD3D-Proton', store='VKD3D-Proton', timeout=600),
            Test('install from the App Store', 'store install FilmCraft', store='FilmCraft', timeout=900),
-           Test('main window', rf'start "{EXE}"', timeout=120)],
-          gui=True, store='FilmCraft', runtimes=['Mesa 3D', 'DXVK', 'VKD3D-Proton'], interact=drawn)
+           Test('main window', rf'start "{EXE}"', timeout=120),
+           Test('saved project', rf'type {A}\data\film.fcproj', [r'Ocean_Sunset'], builtin=True)],
+          gui=True, store='FilmCraft', runtimes=['Mesa 3D', 'DXVK', 'VKD3D-Proton'], interact=drawn,
+          closes=[save, 'alt-f4'], close_gap=10)

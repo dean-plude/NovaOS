@@ -17,16 +17,20 @@ def print_screen(nova, echo):
     """Print Screen, ShareX's hot key for a capture of the whole screen"""
     nova.keys('print')
     time.sleep(60)                      # the capture, saved and listed
-    nova.keys('ctrl-print')             # TEMP second look: region capture
-    time.sleep(60)
+    nova.keys('ctrl-print')             # TEMP third look: region capture
+    time.sleep(30)
     show_screen(nova, 'sharex-region')
-    nova.keys('esc')
+    nova.keys('ctrl-alt-f12')           # (every window, into the log)
     time.sleep(10)
-    nova.click(182, 108)                # (its Capture menu)
-    time.sleep(10)
-    show_screen(nova, 'sharex-menu')
-    nova.keys('esc')
-    time.sleep(5)
+    with open(nova.sr.path, errors='replace') as f:
+        log = f.read()
+    for l in log.splitlines():
+        if '[GUI]' in l:
+            print('    TEMP ' + l, flush=True)
+    print('    TEMP ' + '\n    TEMP '.join([l for l in log.splitlines() if l.startswith('[WM]')][-30:]), flush=True)
+    nova.drag(300, 200, 700, 500)
+    time.sleep(60)
+    show_screen(nova, 'sharex-after')
     return 'TEMP: fails on purpose, to print the log (its hot keys)'
 
 

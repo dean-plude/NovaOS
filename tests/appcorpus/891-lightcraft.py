@@ -47,18 +47,11 @@ def edit(nova):
     time.sleep(2)
     nova.qmp.type(A + r'\data')
     time.sleep(3)
-    for i in range(5):                  # (its box is taller than the screen, and its buttons are below it:
-        nova.keys('tab')                #  Tab from Folder, past Choose..., Subfolder and the three if-file-exists buttons)
-        time.sleep(1)
-    show_screen(nova, 'lightcraft-tab5')        # TEMP: is Skip focused?
-    nova.keys('tab')
-    time.sleep(1)
-    show_screen(nova, 'lightcraft-tab6')        # TEMP
-    nova.keys('tab')
-    time.sleep(1)
-    show_screen(nova, 'lightcraft-tab7')        # TEMP
+    for i in range(6):                  # (its box is taller than the screen, and its buttons are below it:
+        nova.keys('tab')                #  Tab from Folder, past Choose..., Subfolder and the three if-file-exists
+        time.sleep(1)                   #  buttons, to the first button under them; Tab 7 and Enter only closed it)
     nova.keys('ret')
-    time.sleep(30)
+    time.sleep(60)
     show_screen(nova, 'lightcraft-after')       # TEMP
 
 

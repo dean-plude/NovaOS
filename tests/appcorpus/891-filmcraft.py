@@ -32,6 +32,23 @@ def drawn(nova, echo):
     return 'its window stayed one flat colour for ten minutes (nothing drawn)'
 
 
+def save(nova):
+    """A clip selected, then Save Project As (first look)"""
+    nova.click(690, 575)                # (Ocean_Sunset on Video 1)
+    time.sleep(10)
+    show_screen(nova, 'filmcraft-clip')         # TEMP
+    nova.keys('ctrl-shift-s')           # (Save As...)
+    time.sleep(30)
+    show_screen(nova, 'filmcraft-save')         # TEMP
+    nova.keys('ctrl-a')
+    time.sleep(2)
+    nova.qmp.type(A + r'\data\film.fcproj')
+    time.sleep(3)
+    nova.keys('ret')
+    time.sleep(30)
+    show_screen(nova, 'filmcraft-saved')        # TEMP
+
+
 APP = App('FilmCraft', '0.6.0',
           'https://github.com/storytold/filmcraft/releases/download/v0.6.0/filmcraft-0.6.0-windows-x64-portable.zip',
           'FilmCraft',
@@ -39,5 +56,7 @@ APP = App('FilmCraft', '0.6.0',
            Test('install DXVK', 'store install DXVK', store='DXVK', timeout=600),
            Test('install VKD3D-Proton', 'store install VKD3D-Proton', store='VKD3D-Proton', timeout=600),
            Test('install from the App Store', 'store install FilmCraft', store='FilmCraft', timeout=900),
-           Test('main window', rf'start "{EXE}"', timeout=120)],
-          gui=True, store='FilmCraft', runtimes=['Mesa 3D', 'DXVK', 'VKD3D-Proton'], interact=drawn)
+           Test('main window', rf'start "{EXE}"', timeout=120),
+           Test('saved project', rf'dir {A}\data', [r'film\.fcproj'], builtin=True)],
+          gui=True, store='FilmCraft', runtimes=['Mesa 3D', 'DXVK', 'VKD3D-Proton'], interact=drawn,
+          closes=[save, 'alt-f4'], close_gap=10)

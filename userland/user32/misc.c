@@ -938,7 +938,10 @@ USERAPI BOOL GetCursorInfo(PCURSORINFO ci)
 {
     if (!ci) return FALSE;
     ci->flags = g_cursor_count >= 0 ? CURSOR_SHOWING : 0;
-    ci->hCursor = g_cur;
+    /* (never NULL while showing: ShareX's region capture hands it to
+     * Icon.FromHandle, which throws on 0; a process that set none shows the
+     * arrow, as its class cursor and DefWindowProc give it) */
+    ci->hCursor = g_cur ? g_cur : LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
     GetCursorPos(&ci->ptScreenPos);
     return TRUE;
 }

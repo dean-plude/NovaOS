@@ -27,3 +27,7 @@ void ole_class_unlisten(void *listener);
 #define OLE_ACTIVATE_CREATE 0
 #define OLE_ACTIVATE_CLASS  1
 HRESULT ole_local_activate(REFCLSID clsid, DWORD mode, REFIID riid, void **ppv);
+
+/* a class ole32 itself provides, with no registry entry (git.c: the Global
+ * Interface Table); REGDB_E_CLASSNOTREG for any other */
+HRESULT ole_builtin_class_object(REFCLSID clsid, REFIID riid, void **ppv);

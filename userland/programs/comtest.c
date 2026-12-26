@@ -423,6 +423,62 @@ static void gdiplus_icon_tests(void)
     if (s) s->lpVtbl->Release(s);
 }
 
+/* The Global Interface Table: a cookie for an interface pointer, traded
+ * back on another thread (.NET 9 Windows Forms' clipboard data objects) */
+typedef struct IGitT IGitT;
+typedef struct {
+    HRESULT (STDMETHODCALLTYPE *QueryInterface)(IGitT *, REFIID, void **);
+    ULONG   (STDMETHODCALLTYPE *AddRef)(IGitT *);
+    ULONG   (STDMETHODCALLTYPE *Release)(IGitT *);
+    HRESULT (STDMETHODCALLTYPE *RegisterInterfaceInGlobal)(IGitT *, IUnknown *, REFIID, DWORD *);
+    HRESULT (STDMETHODCALLTYPE *RevokeInterfaceFromGlobal)(IGitT *, DWORD);
+    HRESULT (STDMETHODCALLTYPE *GetInterfaceFromGlobal)(IGitT *, DWORD, REFIID, void **);
+} IGitTVtbl;
+struct IGitT { const IGitTVtbl *lpVtbl; };
+static const CLSID CLSID_StdGIT_ = { 0x00000323, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
+static const IID IID_IGIT_ = { 0x00000146, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
+static IGitT *g_git_t;
+static DWORD g_git_cookie;
+static DWORD WINAPI git_thread(void *arg)
+{
+    IStream **out = arg;
+    CoInitializeEx(0, COINIT_MULTITHREADED);
+    HRESULT hr = g_git_t->lpVtbl->GetInterfaceFromGlobal(g_git_t, g_git_cookie, &IID_IStream, (void **)out);
+    CoUninitialize();
+    return (DWORD)hr;
+}
+
+static void git_tests(void)
+{
+    IGitT *git = 0;
+    HRESULT hr = CoCreateInstance(&CLSID_StdGIT_, 0, CLSCTX_INPROC_SERVER, &IID_IGIT_, (void **)&git);
+    CHECK("StdGlobalInterfaceTable", hr == S_OK && git);
+    if (!git) return;
+    IStream *stm = 0, *back = 0;
+    CHECK("CreateStreamOnHGlobal", CreateStreamOnHGlobal(0, TRUE, &stm) == S_OK);
+    ULONG n = 0;
+    stm->lpVtbl->Write(stm, "hello", 5, &n);
+    DWORD cookie = 0;
+    CHECK("RegisterInterfaceInGlobal", git->lpVtbl->RegisterInterfaceInGlobal(git, (IUnknown *)stm, &IID_IStream, &cookie) == S_OK && cookie);
+    g_git_t = git;
+    g_git_cookie = cookie;
+    HANDLE t = CreateThread(0, 0, git_thread, &back, 0, 0);
+    DWORD code = 1;
+    WaitForSingleObject(t, 10000);
+    GetExitCodeThread(t, &code);
+    CloseHandle(t);
+    STATSTG st;
+    CHECK("GetInterfaceFromGlobal on another thread", code == S_OK && back &&
+          back->lpVtbl->Stat(back, &st, STATFLAG_NONAME) == S_OK && st.cbSize.QuadPart == 5);
+    if (back) back->lpVtbl->Release(back);
+    CHECK("RevokeInterfaceFromGlobal", git->lpVtbl->RevokeInterfaceFromGlobal(git, cookie) == S_OK);
+    back = (IStream *)1;
+    CHECK("revoked cookie", git->lpVtbl->GetInterfaceFromGlobal(git, cookie, &IID_IStream, (void **)&back) == E_INVALIDARG && !back);
+    CHECK("revoked twice", git->lpVtbl->RevokeInterfaceFromGlobal(git, cookie) == E_INVALIDARG);
+    CHECK("stream still held once", stm->lpVtbl->Release(stm) == 0);
+    git->lpVtbl->Release(git);
+}
+
 static void shortcut_tests(void)
 {
     void *sl = 0, *pf = 0;
@@ -633,6 +689,7 @@ int main(void)
                           !wcscmp(desc, L"it broke") && GetErrorInfo(0, &ei) == S_FALSE);
     SysFreeString(desc);
 
+    git_tests();
     shortcut_tests();
     picture_tests();
     gdiplus_icon_tests();

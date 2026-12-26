@@ -47,10 +47,19 @@ def edit(nova):
     time.sleep(2)
     nova.qmp.type(A + r'\data')
     time.sleep(3)
-    show_screen(nova, 'lightcraft-folder')      # TEMP
-    nova.wheel(640, 500, 10)            # (its box is taller than the screen: its buttons are below)
-    time.sleep(5)
-    show_screen(nova, 'lightcraft-buttons')     # TEMP: where its Export button is
+    for i in range(5):                  # (its box is taller than the screen, and its buttons are below it:
+        nova.keys('tab')                #  Tab from Folder, past Choose..., Subfolder and the three if-file-exists buttons)
+        time.sleep(1)
+    show_screen(nova, 'lightcraft-tab5')        # TEMP: is Skip focused?
+    nova.keys('tab')
+    time.sleep(1)
+    show_screen(nova, 'lightcraft-tab6')        # TEMP
+    nova.keys('tab')
+    time.sleep(1)
+    show_screen(nova, 'lightcraft-tab7')        # TEMP
+    nova.keys('ret')
+    time.sleep(30)
+    show_screen(nova, 'lightcraft-after')       # TEMP
 
 
 APP = App('LightCraft', '0.6.0',
@@ -61,6 +70,6 @@ APP = App('LightCraft', '0.6.0',
            Test('install VKD3D-Proton', 'store install VKD3D-Proton', store='VKD3D-Proton', timeout=600),
            Test('install from the App Store', 'store install LightCraft', store='LightCraft', timeout=900),
            Test('main window', rf'start "{EXE}"', timeout=120),
-           Test('exported photo', r'cmd.exe /c "dir /s /b C:\*.jpg"', [r'TEMP-print-the-list'], timeout=120)],   # TEMP: fails on purpose, to print where the export went
+           Test('exported photo', r'cmd.exe /c "dir /b C:\Apps\data"', [r'TEMP-print-the-list'], timeout=120)],   # TEMP: fails on purpose, to print where the export went
           gui=True, store='LightCraft', runtimes=['Mesa 3D', 'DXVK', 'VKD3D-Proton'], interact=drawn,
           closes=[edit, 'alt-f4'], close_gap=10)

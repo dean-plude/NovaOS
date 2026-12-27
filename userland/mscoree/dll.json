@@ -1,1 +1,1 @@
-{"deps": ["kernel32", "user32", "advapi32", "ntdll"]}
+{"deps": ["kernel32", "user32", "advapi32", "ntdll"], "base_x86": "0x95000000"}

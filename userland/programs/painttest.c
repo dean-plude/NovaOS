@@ -101,12 +101,16 @@ static void self_invalidating(HINSTANCE hi)
     MSG m;
     while (GetTickCount() - start < 1500)
         while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE) && GetTickCount() - start < 1500) { TranslateMessage(&m); DispatchMessageW(&m); }
-    HDC sdc = GetDC(NULL);
-    COLORREF c = GetPixel(sdc, 200, 150);
+    HDC sdc = GetDC(NULL);                      /* (what the screen shows there, as capture programs read it) */
+    bits[0] = FILL;
+    BitBlt(mem, 0, 0, 1, 1, sdc, 200, 150, SRCCOPY);
+    GdiFlush();
     ReleaseDC(NULL, sdc);
+    DWORD c = bits[0] & 0xFFFFFF;               /* (0x00RRGGBB) */
+    int green = (c >> 16) < 40 && ((c >> 8) & 0xFF) > 160 && (c & 0xFF) < 40;
     CHECK("self-invalidating window painted many times", g_paints > 10);
-    CHECK("self-invalidating window's frames reach the screen", GetRValue(c) < 40 && GetGValue(c) > 160 && GetBValue(c) < 40);
-    if (!(GetRValue(c) < 40 && GetGValue(c) > 160 && GetBValue(c) < 40)) printf("  screen pixel %06lx after %d paints\n", (unsigned long)c, g_paints);
+    CHECK("self-invalidating window's frames reach the screen", green);
+    if (!green) printf("  screen pixel %06lx after %d paints\n", (unsigned long)c, g_paints);
     DestroyWindow(h);
 }
 

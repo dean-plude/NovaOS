@@ -44,7 +44,7 @@ def add_scene(nova, echo):
     time.sleep(10)
     nova.keys('ret')
     time.sleep(40)
-    nova.click(236, 711)                # TEMP second look: the Sources dock's +
+    nova.click(236, 711)                # TEMP third look: the Sources dock's +
     time.sleep(20)
     nova.click(319, 426)                # (Display Capture)
     time.sleep(20)
@@ -56,9 +56,8 @@ def add_scene(nova, echo):
     time.sleep(30)
     show_screen(nova, 'obs-with-source')
     nova.click(*RECORD)                 # Start Recording
-    time.sleep(20)
-    nova.click(*NO_SOURCES_YES)         # (Yes: record the canvas with no sources)
     time.sleep(30)
+    show_screen(nova, 'obs-recording')
     nova.click(*RECORD)                 # Stop Recording
     time.sleep(30)                      # (the muxer finishes the file)
     return None

@@ -1061,6 +1061,303 @@ static const void *const g_wrapped_vtbl[] = {
  * Every other call, and QueryInterface for DXVK's own interfaces
  * (IDXGIDXVKAdapter, which DXVK's D3D11CreateDevice asks for), goes to
  * DXVK's adapter. */
+/* ---------------------------------------------------------------------------
+ * Desktop Duplication (IDXGIOutput1::DuplicateOutput, IDXGIOutput5::
+ * DuplicateOutput1) on DXVK's outputs.
+ *
+ * DXVK's outputs refuse it (E_NOTIMPL), so OBS Studio's Display Capture, and
+ * every other program that captures the screen this way, saw only black.
+ * DXVK's outputs, as the wrapped adapters hand them out, are wrapped too, and
+ * a duplication here gives the program a texture on its own device that
+ * holds what the screen shows: each frame is read from the screen (BitBlt
+ * from the screen's DC, as GDI capture programs read it) and copied into
+ * the texture with UpdateSubresource, at most about 30 times a second.
+ * Every other call goes to DXVK's output.
+ * ------------------------------------------------------------------------- */
+NOVADX_GUID(NIID_IDXGIOutput,             0xae02eedb, 0xc735, 0x4690, 0x8d, 0x52, 0x5a, 0x8d, 0xc2, 0x02, 0x13, 0xaa);
+NOVADX_GUID(NIID_IDXGIOutput1,            0x00cddea8, 0x939b, 0x4b83, 0xa3, 0x40, 0xa6, 0x85, 0x22, 0x66, 0x66, 0xcc);
+NOVADX_GUID(NIID_IDXGIOutput2,            0x595e39d1, 0x2724, 0x4663, 0x99, 0xb1, 0xda, 0x96, 0x9d, 0xe2, 0x83, 0x64);
+NOVADX_GUID(NIID_IDXGIOutput3,            0x8a6bb301, 0x7e7e, 0x41f4, 0xa8, 0xe0, 0x5b, 0x32, 0xf7, 0xf9, 0x9b, 0x18);
+NOVADX_GUID(NIID_IDXGIOutput4,            0xdc7dca35, 0x2196, 0x414d, 0x9f, 0x53, 0x61, 0x78, 0x84, 0x03, 0x2a, 0x60);
+NOVADX_GUID(NIID_IDXGIOutput5,            0x80a07424, 0xab52, 0x42eb, 0x83, 0x3c, 0x0c, 0x42, 0xfd, 0x28, 0x2d, 0x98);
+NOVADX_GUID(NIID_IDXGIOutput6,            0x068346e8, 0xaaec, 0x4b84, 0xad, 0xd7, 0x13, 0x7f, 0x51, 0x3f, 0x77, 0xa1);
+NOVADX_GUID(NIID_IDXGIOutputDuplication,  0x191cfac3, 0xa341, 0x470d, 0xb2, 0x6e, 0xa8, 0x64, 0xf4, 0x28, 0x31, 0x9c);
+NOVADX_GUID(NIID_IDXGIResource,           0x035f3ab4, 0x482e, 0x4e50, 0xb4, 0x1f, 0x8a, 0x7f, 0x8b, 0xd8, 0x96, 0x0b);
+
+#define NDXGI_ERROR_WAIT_TIMEOUT_      ((HRESULT)0x887A0027L)
+#define DUPL_FRAME_MS                  33          /* (about 30 frames a second) */
+
+typedef struct { const void *const *vtbl; LONG refs; IUnknown *inner; IUnknown *adapter; } WOutput;
+
+typedef struct {                        /* DXGI_OUTPUT_DESC */
+    WCHAR DeviceName[32];
+    RECT DesktopCoordinates;
+    BOOL AttachedToDesktop;
+    UINT Rotation;
+    HMONITOR Monitor;
+} NDXGI_OUTPUT_DESC;
+
+typedef struct {                        /* DXGI_OUTDUPL_DESC */
+    UINT Width, Height, RefreshNum, RefreshDen, Format, ScanlineOrdering, Scaling;
+    UINT Rotation;
+    BOOL DesktopImageInSystemMemory;
+} NDXGI_OUTDUPL_DESC;
+
+typedef struct {                        /* DXGI_OUTDUPL_FRAME_INFO */
+    LARGE_INTEGER LastPresentTime, LastMouseUpdateTime;
+    UINT AccumulatedFrames;
+    BOOL RectsCoalesced, ProtectedContentMaskedOut;
+    POINT PointerPosition;
+    BOOL PointerVisible;
+    UINT TotalMetadataBufferSize, PointerShapeBufferSize;
+} NDXGI_OUTDUPL_FRAME_INFO;
+
+typedef struct {
+    const void *const *vtbl;
+    LONG refs;
+    WOutput *output;
+    IUnknown *device, *ctx, *texture;   /* (the program's ID3D11Device, its immediate context, the frame) */
+    RECT src;                           /* (the output's part of the screen) */
+    UINT w, h;
+    HDC screen, mem;
+    HBITMAP dib;
+    BYTE *bits;
+    DWORD last;                         /* (GetTickCount of the last frame) */
+    BOOL held;
+} Dupl;
+
+typedef void (STDMETHODCALLTYPE *GetImmediateContext_t)(IUnknown *, IUnknown **);
+typedef void (STDMETHODCALLTYPE *UpdateSubresource_t)(IUnknown *, IUnknown *, UINT, const ND3D11_BOX *, const void *, UINT, UINT);
+
+static HRESULT STDMETHODCALLTYPE d_qi(Dupl *d, const GUID *iid, void **out)
+{
+    if (!out) return E_POINTER;
+    if (novadx_same(iid, &NIID_IUnknown) || novadx_same(iid, &NIID_IDXGIObject) || novadx_same(iid, &NIID_IDXGIOutputDuplication)) {
+        InterlockedIncrement(&d->refs);
+        *out = d;
+        return S_OK;
+    }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE d_addref(Dupl *d) { return (ULONG)InterlockedIncrement(&d->refs); }
+static ULONG STDMETHODCALLTYPE d_release(Dupl *d)
+{
+    LONG r = InterlockedDecrement(&d->refs);
+    if (!r) {
+        if (d->mem) DeleteDC(d->mem);
+        if (d->dib) DeleteObject(d->dib);
+        if (d->screen) ReleaseDC(NULL, d->screen);
+        if (d->texture) d->texture->lpVtbl->Release(d->texture);
+        if (d->ctx) d->ctx->lpVtbl->Release(d->ctx);
+        if (d->device) d->device->lpVtbl->Release(d->device);
+        ((IUnknown *)d->output)->lpVtbl->Release((IUnknown *)d->output);
+        HeapFree(GetProcessHeap(), 0, d);
+    }
+    return (ULONG)r;
+}
+static HRESULT STDMETHODCALLTYPE d_setpriv(Dupl *d, const GUID *g, UINT n, const void *p) { (void)d; (void)g; (void)n; (void)p; return S_OK; }
+static HRESULT STDMETHODCALLTYPE d_setprivif(Dupl *d, const GUID *g, const IUnknown *u) { (void)d; (void)g; (void)u; return S_OK; }
+static HRESULT STDMETHODCALLTYPE d_getpriv(Dupl *d, const GUID *g, UINT *n, void *p) { (void)d; (void)g; (void)p; if (n) *n = 0; return NDXGI_ERROR_NOT_FOUND; }
+static HRESULT STDMETHODCALLTYPE d_getparent(Dupl *d, const GUID *iid, void **out)
+{ return ((IUnknown *)d->output)->lpVtbl->QueryInterface((IUnknown *)d->output, iid, out); }
+static void STDMETHODCALLTYPE d_getdesc(Dupl *d, NDXGI_OUTDUPL_DESC *desc)
+{
+    if (!desc) return;
+    __builtin_memset(desc, 0, sizeof(*desc));
+    desc->Width = d->w; desc->Height = d->h;
+    desc->RefreshNum = 60; desc->RefreshDen = 1;
+    desc->Format = NDXGI_FORMAT_B8G8R8A8_UNORM;
+    desc->Rotation = 1;                                     /* (DXGI_MODE_ROTATION_IDENTITY) */
+    desc->DesktopImageInSystemMemory = FALSE;
+}
+static HRESULT STDMETHODCALLTYPE d_acquire(Dupl *d, UINT timeout, NDXGI_OUTDUPL_FRAME_INFO *info, IUnknown **res)
+{
+    if (!info || !res) return E_INVALIDARG;
+    *res = NULL;
+    __builtin_memset(info, 0, sizeof(*info));
+    DWORD since = GetTickCount() - d->last;
+    if (d->last && since < DUPL_FRAME_MS) {                 /* (the next frame isn't due yet) */
+        DWORD wait = DUPL_FRAME_MS - since;
+        if (timeout < wait) { if (timeout) Sleep(timeout); return NDXGI_ERROR_WAIT_TIMEOUT_; }
+        Sleep(wait);
+    }
+    d->last = GetTickCount();
+    if (!d->last) d->last = 1;
+    if (!BitBlt(d->mem, 0, 0, (int)d->w, (int)d->h, d->screen, d->src.left, d->src.top, SRCCOPY)) return NDXGI_ERROR_WAIT_TIMEOUT_;
+    GdiFlush();
+    for (UINT i = 3; i < d->w * d->h * 4; i += 4) d->bits[i] = 0xFF;   /* (opaque, as the desktop's image is) */
+    UpdateSubresource_t update = (UpdateSubresource_t)((void **)*(void **)d->ctx)[48];
+    update(d->ctx, d->texture, 0, NULL, d->bits, d->w * 4, d->w * 4 * d->h);
+    HRESULT hr = d->texture->lpVtbl->QueryInterface(d->texture, &NIID_IDXGIResource, (void **)res);
+    if (FAILED(hr)) return hr;
+    QueryPerformanceCounter(&info->LastPresentTime);
+    info->AccumulatedFrames = 1;
+    d->held = TRUE;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE d_dirty(Dupl *d, UINT size, RECT *rects, UINT *need)
+{ (void)d; (void)size; (void)rects; if (!need) return E_INVALIDARG; *need = 0; return S_OK; }
+static HRESULT STDMETHODCALLTYPE d_moves(Dupl *d, UINT size, void *rects, UINT *need)
+{ (void)d; (void)size; (void)rects; if (!need) return E_INVALIDARG; *need = 0; return S_OK; }
+static HRESULT STDMETHODCALLTYPE d_pointer(Dupl *d, UINT size, void *buf, UINT *need, void *info)
+{ (void)d; (void)size; (void)buf; (void)info; if (need) *need = 0; return NDXGI_ERROR_NOT_FOUND; }
+static HRESULT STDMETHODCALLTYPE d_map(Dupl *d, void *rect) { (void)d; (void)rect; return NDXGI_ERROR_UNSUPPORTED; }
+static HRESULT STDMETHODCALLTYPE d_unmap(Dupl *d) { (void)d; return NDXGI_ERROR_INVALID_CALL; }
+static HRESULT STDMETHODCALLTYPE d_releaseframe(Dupl *d)
+{
+    if (!d->held) return NDXGI_ERROR_INVALID_CALL;
+    d->held = FALSE;
+    return S_OK;
+}
+static const void *const g_dupl_vtbl[] = {
+    (void *)d_qi, (void *)d_addref, (void *)d_release, (void *)d_setpriv, (void *)d_setprivif, (void *)d_getpriv,
+    (void *)d_getparent, (void *)d_getdesc, (void *)d_acquire, (void *)d_dirty, (void *)d_moves, (void *)d_pointer,
+    (void *)d_map, (void *)d_unmap, (void *)d_releaseframe,
+};
+
+static HRESULT duplicate(WOutput *o, IUnknown *device, void **out)
+{
+    if (!out) return E_INVALIDARG;
+    *out = NULL;
+    if (!device) return E_INVALIDARG;
+    IUnknown *dev = NULL;
+    if (FAILED(device->lpVtbl->QueryInterface(device, &NIID_ID3D11Device, (void **)&dev)) || !dev) return E_INVALIDARG;
+    NDXGI_OUTPUT_DESC od;
+    __builtin_memset(&od, 0, sizeof(od));
+    HRESULT hr = INNER(o, 7, HRESULT (STDMETHODCALLTYPE *)(IUnknown *, NDXGI_OUTPUT_DESC *))(o->inner, &od);
+    if (FAILED(hr) || od.DesktopCoordinates.right <= od.DesktopCoordinates.left ||
+        od.DesktopCoordinates.bottom <= od.DesktopCoordinates.top) {
+        dev->lpVtbl->Release(dev);
+        return FAILED(hr) ? hr : NDXGI_ERROR_UNSUPPORTED;
+    }
+    Dupl *d = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*d));
+    if (!d) { dev->lpVtbl->Release(dev); return E_OUTOFMEMORY; }
+    d->vtbl = g_dupl_vtbl;
+    d->refs = 1;
+    d->output = o;
+    ((IUnknown *)o)->lpVtbl->AddRef((IUnknown *)o);
+    d->device = dev;
+    d->src = od.DesktopCoordinates;
+    d->w = (UINT)(od.DesktopCoordinates.right - od.DesktopCoordinates.left);
+    d->h = (UINT)(od.DesktopCoordinates.bottom - od.DesktopCoordinates.top);
+    ((GetImmediateContext_t)((void **)*(void **)dev)[40])(dev, &d->ctx);
+    ND3D11_TEXTURE2D_DESC td;
+    __builtin_memset(&td, 0, sizeof(td));
+    td.Width = d->w; td.Height = d->h;
+    td.MipLevels = 1; td.ArraySize = 1;
+    td.Format = NDXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET_ | D3D11_BIND_SHADER_RESOURCE_;   /* (as Windows' duplication texture) */
+    hr = d->ctx ? ((CreateTexture2D_t)((void **)*(void **)dev)[5])(dev, &td, NULL, &d->texture) : E_FAIL;
+    BITMAPINFO bi;
+    __builtin_memset(&bi, 0, sizeof(bi));
+    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+    bi.bmiHeader.biWidth = (LONG)d->w;
+    bi.bmiHeader.biHeight = -(LONG)d->h;                    /* (top-down, as the texture) */
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    if (SUCCEEDED(hr)) {
+        d->screen = GetDC(NULL);
+        d->mem = d->screen ? CreateCompatibleDC(d->screen) : NULL;
+        d->dib = d->mem ? CreateDIBSection(d->mem, &bi, DIB_RGB_COLORS, (void **)&d->bits, NULL, 0) : NULL;
+        if (!d->dib || !d->bits) hr = E_OUTOFMEMORY;
+        else SelectObject(d->mem, d->dib);
+    }
+    if (FAILED(hr)) { d_release(d); return hr; }
+    *out = d;
+    return S_OK;
+}
+
+static int is_output_iid(const GUID *iid)
+{
+    return novadx_same(iid, &NIID_IUnknown) || novadx_same(iid, &NIID_IDXGIObject) || novadx_same(iid, &NIID_IDXGIOutput) ||
+           novadx_same(iid, &NIID_IDXGIOutput1) || novadx_same(iid, &NIID_IDXGIOutput2) || novadx_same(iid, &NIID_IDXGIOutput3) ||
+           novadx_same(iid, &NIID_IDXGIOutput4) || novadx_same(iid, &NIID_IDXGIOutput5) || novadx_same(iid, &NIID_IDXGIOutput6);
+}
+
+static HRESULT STDMETHODCALLTYPE wo_qi(WOutput *o, const GUID *iid, void **out)
+{
+    if (!out) return E_POINTER;
+    HRESULT hr = o->inner->lpVtbl->QueryInterface(o->inner, iid, out);
+    if (SUCCEEDED(hr) && is_output_iid(iid)) {              /* (the same object: stay wrapped) */
+        ((IUnknown *)*out)->lpVtbl->Release((IUnknown *)*out);
+        InterlockedIncrement(&o->refs);
+        *out = o;
+    }
+    return hr;
+}
+static ULONG STDMETHODCALLTYPE wo_addref(WOutput *o) { return (ULONG)InterlockedIncrement(&o->refs); }
+static ULONG STDMETHODCALLTYPE wo_release(WOutput *o)
+{
+    LONG r = InterlockedDecrement(&o->refs);
+    if (!r) {
+        o->inner->lpVtbl->Release(o->inner);
+        o->adapter->lpVtbl->Release(o->adapter);
+        HeapFree(GetProcessHeap(), 0, o);
+    }
+    return (ULONG)r;
+}
+static HRESULT STDMETHODCALLTYPE wo_getparent(WOutput *o, const GUID *iid, void **out)
+{ return o->adapter->lpVtbl->QueryInterface(o->adapter, iid, out); }
+static HRESULT STDMETHODCALLTYPE wo_duplicate(WOutput *o, IUnknown *device, void **out) { return duplicate(o, device, out); }
+static HRESULT STDMETHODCALLTYPE wo_duplicate1(WOutput *o, IUnknown *device, UINT flags, UINT n, const UINT *formats, void **out)
+{
+    (void)flags;
+    if (out) *out = NULL;
+    if (!n || !formats) return E_INVALIDARG;
+    for (UINT i = 0; i < n; i++)
+        if (formats[i] == NDXGI_FORMAT_B8G8R8A8_UNORM) return duplicate(o, device, out);
+    return NDXGI_ERROR_UNSUPPORTED;                         /* (the screen is read as BGRA only) */
+}
+
+/* Every other method of IDXGIOutput6 straight to DXVK's output: slot @i,
+ * with its own number of arguments (each a pointer or 32 bits wide), so
+ * that a 32-bit program's stack stays balanced */
+#define WO_T(...) HRESULT (STDMETHODCALLTYPE *)(IUnknown *, ##__VA_ARGS__)
+#define WO_FWD0(i) static HRESULT STDMETHODCALLTYPE wo_f##i(WOutput *o) { return INNER(o, i, WO_T())(o->inner); }
+#define WO_FWD1(i) static HRESULT STDMETHODCALLTYPE wo_f##i(WOutput *o, void *a) { return INNER(o, i, WO_T(void *))(o->inner, a); }
+#define WO_FWD2(i) static HRESULT STDMETHODCALLTYPE wo_f##i(WOutput *o, void *a, void *b) \
+    { return INNER(o, i, WO_T(void *, void *))(o->inner, a, b); }
+#define WO_FWD3(i) static HRESULT STDMETHODCALLTYPE wo_f##i(WOutput *o, void *a, void *b, void *c) \
+    { return INNER(o, i, WO_T(void *, void *, void *))(o->inner, a, b, c); }
+#define WO_FWD4(i) static HRESULT STDMETHODCALLTYPE wo_f##i(WOutput *o, void *a, void *b, void *c, void *d) \
+    { return INNER(o, i, WO_T(void *, void *, void *, void *))(o->inner, a, b, c, d); }
+WO_FWD3(3)  WO_FWD2(4)  WO_FWD3(5)                                  /* private data */
+WO_FWD1(7)  WO_FWD4(8)  WO_FWD3(9)  WO_FWD0(10) WO_FWD2(11)         /* GetDesc .. TakeOwnership */
+static void STDMETHODCALLTYPE wo_f12(WOutput *o) { INNER(o, 12, void (STDMETHODCALLTYPE *)(IUnknown *))(o->inner); }
+WO_FWD1(13) WO_FWD1(14) WO_FWD1(15) WO_FWD1(16) WO_FWD1(17) WO_FWD1(18)  /* gamma .. GetFrameStatistics */
+WO_FWD4(19) WO_FWD3(20) WO_FWD1(21)                                 /* IDXGIOutput1 */
+static BOOL STDMETHODCALLTYPE wo_f23(WOutput *o) { return INNER(o, 23, BOOL (STDMETHODCALLTYPE *)(IUnknown *))(o->inner); }
+WO_FWD3(24) WO_FWD4(25) WO_FWD1(27) WO_FWD1(28)                     /* IDXGIOutput3, 4, 6 */
+
+static const void *const g_woutput_vtbl[] = {
+    (void *)wo_qi, (void *)wo_addref, (void *)wo_release, (void *)wo_f3, (void *)wo_f4, (void *)wo_f5, (void *)wo_getparent,
+    (void *)wo_f7, (void *)wo_f8, (void *)wo_f9, (void *)wo_f10, (void *)wo_f11, (void *)wo_f12, (void *)wo_f13,
+    (void *)wo_f14, (void *)wo_f15, (void *)wo_f16, (void *)wo_f17, (void *)wo_f18,                      /* IDXGIOutput */
+    (void *)wo_f19, (void *)wo_f20, (void *)wo_f21, (void *)wo_duplicate,                               /* IDXGIOutput1 */
+    (void *)wo_f23, (void *)wo_f24, (void *)wo_f25,                                                     /* 2, 3, 4 */
+    (void *)wo_duplicate1,                                                                              /* IDXGIOutput5 */
+    (void *)wo_f27, (void *)wo_f28,                                                                     /* IDXGIOutput6 */
+};
+
+/* DXVK's output in *@out (the result @hr of EnumOutputs on @adapter's inner
+ * adapter), wrapped */
+static HRESULT wrap_output(IUnknown *adapter, HRESULT hr, void **out)
+{
+    if (FAILED(hr) || !out || !*out) return hr;
+    WOutput *o = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*o));
+    if (!o) return hr;                                      /* (DXVK's own, unwrapped) */
+    o->vtbl = g_woutput_vtbl;
+    o->refs = 1;
+    o->inner = *out;
+    o->adapter = adapter;
+    adapter->lpVtbl->AddRef(adapter);
+    *out = o;
+    return hr;
+}
+
 typedef struct { const void *const *vtbl; LONG refs; IUnknown *inner; Wrapped *factory; } WAdapter;
 
 static int is_adapter_iid(const GUID *iid)
@@ -1100,7 +1397,7 @@ static HRESULT STDMETHODCALLTYPE wa_getpriv(WAdapter *a, const GUID *g, UINT *n,
 { return INNER(a, 5, HRESULT (STDMETHODCALLTYPE *)(IUnknown *, const GUID *, UINT *, void *))(a->inner, g, n, d); }
 static HRESULT STDMETHODCALLTYPE wa_getparent(WAdapter *a, const GUID *iid, void **out) { return w_qi(a->factory, iid, out); }
 static HRESULT STDMETHODCALLTYPE wa_enumoutputs(WAdapter *a, UINT i, void **out)
-{ return INNER(a, 7, HRESULT (STDMETHODCALLTYPE *)(IUnknown *, UINT, void **))(a->inner, i, out); }
+{ return wrap_output((IUnknown *)a, INNER(a, 7, HRESULT (STDMETHODCALLTYPE *)(IUnknown *, UINT, void **))(a->inner, i, out), out); }
 static HRESULT STDMETHODCALLTYPE wa_getdesc(WAdapter *a, void *d) { return INNER(a, 8, HRESULT (STDMETHODCALLTYPE *)(IUnknown *, void *))(a->inner, d); }
 static HRESULT STDMETHODCALLTYPE wa_checkif(WAdapter *a, const GUID *iid, LARGE_INTEGER *umd)
 { return INNER(a, 9, HRESULT (STDMETHODCALLTYPE *)(IUnknown *, const GUID *, LARGE_INTEGER *))(a->inner, iid, umd); }

@@ -414,11 +414,11 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   (Task Scheduler 2.0, DPAPI, UrlCombine and the other APIs Microsoft
   Edge Update needs, 64- and 32-bit), `setuptest` (UAC on, run as
   administrator, Rich Edit with RTF, variant arithmetic, a 300 MB file
-  on C:, 64- and 32-bit), `msxmltest` (MSXML 6 DOM, XPath, XSL Patterns,
-  SAX2 and registration, 64- and 32-bit), `wrtxmltest`
-  (Windows.Data.Xml.Dom: XmlDocument over MSXML, 64- and 32-bit),
-  `cabtest` (cabinet.dll: MSZIP and LZX cabinets, an attached container,
-  a cabinet set; 64- and 32-bit), `authtest` (Authenticode:
+  on C:, InstallHinfSection, 64- and 32-bit), `msxmltest` (MSXML 6 DOM,
+  XPath, XSL Patterns, SAX2 and registration, 64- and 32-bit),
+  `wrtxmltest` (Windows.Data.Xml.Dom: XmlDocument over MSXML, 64- and
+  32-bit), `cabtest` (cabinet.dll: MSZIP and LZX cabinets, an attached
+  container, a cabinet set; 64- and 32-bit), `authtest` (Authenticode:
   WinVerifyTrust, signer chains and timestamps, CryptQueryObject; 64-
   and 32-bit), `ndrtest` (rpcrt4's NDR engine: stubless proxies,
   NdrStubCall2, CStdStubBuffer and the NdrDll* entry points, 64- and

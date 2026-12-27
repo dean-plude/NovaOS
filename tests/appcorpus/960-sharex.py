@@ -22,15 +22,9 @@ def print_screen(nova, echo):
     time.sleep(60)                      # the capture, saved and listed
     nova.keys('ctrl-print')
     time.sleep(30)                      # (its region capture window over the screen)
-    nova.keys('ctrl-alt-f12')           # TEMP look: every window, into the log
-    time.sleep(10)
-    with open(nova.sr.path, errors='replace') as f:
-        log = f.read()
-    print('    TEMP ' + '\n    TEMP '.join([l for l in log.splitlines() if l.startswith('[WM]') or 'ShareX' in l][-60:]), flush=True)
-    show_screen(nova, 'sharex-region')
     nova.drag(300, 200, 700, 500)
     time.sleep(60)                      # the region, saved and listed
-    return 'TEMP: fails on purpose (region capture window look)'
+    return None
 
 
 DOC = 'ShareX (Windows Forms on .NET 9: captures the screen to a PNG)'

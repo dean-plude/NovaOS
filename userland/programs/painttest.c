@@ -111,6 +111,11 @@ static void self_invalidating(HINSTANCE hi)
     CHECK("self-invalidating window painted many times", g_paints > 10);
     CHECK("self-invalidating window's frames reach the screen", green);
     if (!green) printf("  screen pixel %06lx after %d paints\n", (unsigned long)c, g_paints);
+    sdc = GetDC(NULL);                          /* (colour pickers read the screen with GetPixel) */
+    COLORREF gp = GetPixel(sdc, 200, 150);
+    ReleaseDC(NULL, sdc);
+    CHECK("GetPixel on the screen gives what BitBlt does", gp == RGB(c >> 16, (c >> 8) & 0xFF, c & 0xFF));
+    if (gp != RGB(c >> 16, (c >> 8) & 0xFF, c & 0xFF)) printf("  GetPixel %06lx, BitBlt %06lx\n", (unsigned long)gp, (unsigned long)c);
     DestroyWindow(h);
 }
 

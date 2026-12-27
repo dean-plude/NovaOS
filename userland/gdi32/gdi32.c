@@ -266,10 +266,19 @@ void put(NOVA_DC *d, int x, int y, COLORREF c)
 
 GDIAPI COLORREF SetPixel(HDC h, int x, int y, COLORREF c) { NOVA_DC *d = dc_of(h); if (d) put(d, x, y, c); return c; }
 GDIAPI BOOL SetPixelV(HDC h, int x, int y, COLORREF c) { SetPixel(h, x, y, c); return TRUE; }
+static int screen_copy(NOVA_DC *t, int sx, int sy, int w, int h);
+
 GDIAPI COLORREF GetPixel(HDC h, int x, int y)
 {
     NOVA_DC *d = dc_of(h);
     if (!d) return 0xFFFFFFFF;
+    if (d->screen) {                    /* (GetDC(NULL): what the screen shows; colour pickers read it) */
+        NOVA_DC shot;
+        if (!screen_copy(&shot, x, y, 1, 1)) return 0xFFFFFFFF;
+        COLORREF c = from_native(&shot, shot.bits[0]);
+        VirtualFree(shot.bits, 0, MEM_RELEASE);
+        return c;
+    }
     dc_sync(d);
     x += d->org_x; y += d->org_y;
     if (!d->bits || !dev_visible(d, x, y)) return 0xFFFFFFFF;

@@ -11,6 +11,7 @@
  *   load mono-2.0\bin\libmono-2.0-x86_64.dll (x86: -x86.dll)
  *   mono_set_dirs(mono-2.0\lib, mono-2.0\etc), mono_config_parse
  *   mono_jit_init_version(program name, "v4.0.30319")
+ *   its GAC searched through the preload hook Wine Mono gives its host
  *   the program's .config as the domain's configuration
  *   open the program's image, mono_jit_exec it, wait for its threads
  *
@@ -23,7 +24,8 @@
 
 #define EXPORT __declspec(dllexport)
 
-typedef void MonoDomain, MonoAssembly, MonoImage;
+typedef void MonoDomain, MonoAssembly, MonoImage, MonoAssemblyName;
+typedef MonoAssembly *(__cdecl *PreloadFn)(MonoAssemblyName *, char **, int *, void *);
 
 static HMODULE mono;
 static void (__cdecl *p_mono_set_dirs)(const char *, const char *);
@@ -37,6 +39,9 @@ static int (__cdecl *p_mono_jit_exec)(MonoDomain *, MonoAssembly *, int, char **
 static void (__cdecl *p_mono_thread_manage)(void);
 static void (__cdecl *p_mono_runtime_quit)(void);
 static void (__cdecl *p_mono_set_crash_chaining)(int);
+static MonoAssembly *(__cdecl *p_wine_mono_assembly_load_from_gac)(MonoAssemblyName *, int *, int);
+static void (__cdecl *p_wine_mono_install_assembly_preload_hook_v2)(PreloadFn, void *);
+static void (__cdecl *p_wine_mono_install_assembly_preload_hook)(PreloadFn, void *);
 
 static void say(const char *s)
 {
@@ -88,6 +93,26 @@ static BOOL mono_path(WCHAR *path, WCHAR *dll)
     return has_libmono(path, dll);
 }
 
+/* Wine Mono's libmono leaves its own GAC (mono-2.0\\lib\\mono\\gac) to
+ * its host, as Wine's mscoree searches it: an assembly the program
+ * references by strong name (System, System.Core ...) is looked up there
+ * before the program's own folder */
+#define WINE_PRELOAD_SET_GAC 4
+static MonoAssembly *__cdecl preload_v2(MonoAssemblyName *name, char **paths, int *flags, void *user)
+{
+    (void)paths; (void)user;
+    int status = 0;
+    MonoAssembly *a = p_wine_mono_assembly_load_from_gac ? p_wine_mono_assembly_load_from_gac(name, &status, 0) : NULL;
+    if (a && flags) *flags |= WINE_PRELOAD_SET_GAC;
+    return a;
+}
+static MonoAssembly *__cdecl preload_v1(MonoAssemblyName *name, char **paths, int *halt, void *user)
+{
+    int flags = 0;
+    (void)halt;
+    return preload_v2(name, paths, &flags, user);
+}
+
 static BOOL load_mono(void)
 {
     WCHAR path[MAX_PATH], dll[MAX_PATH + 32], dir[MAX_PATH + 8];
@@ -105,6 +130,8 @@ static BOOL load_mono(void)
     GET(mono_set_dirs); GET(mono_config_parse); GET(mono_jit_init_version); GET(mono_domain_set_config);
     GET(mono_image_open_from_module_handle); GET(mono_image_open); GET(mono_assembly_load_from);
     GET(mono_jit_exec); GET(mono_thread_manage); GET(mono_runtime_quit); GET(mono_set_crash_chaining);
+    GET(wine_mono_assembly_load_from_gac); GET(wine_mono_install_assembly_preload_hook_v2);
+    GET(wine_mono_install_assembly_preload_hook);
 #undef GET
     if (!p_mono_set_dirs || !p_mono_config_parse || !p_mono_jit_init_version || !p_mono_assembly_load_from ||
         !p_mono_jit_exec || (!p_mono_image_open_from_module_handle && !p_mono_image_open)) {
@@ -120,6 +147,9 @@ static BOOL load_mono(void)
     etc = to_utf8(dir);
     p_mono_set_dirs(lib, etc);
     p_mono_config_parse(NULL);
+    if (p_wine_mono_install_assembly_preload_hook_v2) p_wine_mono_install_assembly_preload_hook_v2(preload_v2, NULL);
+    else if (p_wine_mono_install_assembly_preload_hook) p_wine_mono_install_assembly_preload_hook(preload_v1, NULL);
+    else say("libmono has no assembly preload hook: its GAC is not searched");
     return TRUE;
 }
 

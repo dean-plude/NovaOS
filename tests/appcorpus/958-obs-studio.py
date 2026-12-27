@@ -44,6 +44,11 @@ def add_scene(nova, echo):
     time.sleep(10)
     nova.keys('ret')
     time.sleep(40)
+    nova.click(236, 711)                # TEMP first look: the Sources dock's +
+    time.sleep(20)
+    show_screen(nova, 'obs-sources-menu')
+    nova.keys('esc')
+    time.sleep(10)
     nova.click(*RECORD)                 # Start Recording
     time.sleep(20)
     nova.click(*NO_SOURCES_YES)         # (Yes: record the canvas with no sources)
@@ -61,5 +66,5 @@ APP = App('OBS Studio', '30.2.3',
                          Test('its folder', rf'cd {OBS}', builtin=True),
                          Test('add a scene', rf'start {OBS}\obs64.exe', timeout=400),
                          Test('saved scene', f'type {SCENES}', [r'"scene_order":\[\{"name":"Scene"\},\{"name":"News"\}\]'], builtin=True),
-                         Test('recording', r'cmd.exe /c "dir C:\Videos"', [r'\s[1-9][\d,]{5,} \d{4}-\d\d-\d\d \d\d-\d\d-\d\d\.mkv'])],
+                         Test('recording', r'cmd.exe /c "dir C:\Videos"', [r'\s[1-9][\d,]{5,} \d{4}-\d\d-\d\d \d\d-\d\d-\d\d\.mkv', r'TEMP-fail-on-purpose'])],
           store='OBS Studio', gui=True, runtimes=['Mesa 3D', 'DXVK'], interact=add_scene)

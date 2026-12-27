@@ -831,6 +831,33 @@ static void hinf(void)
     DeleteFileW(inf);
 }
 
+/* CreateSymbolicLink on a file (Wine Mono's installer links its GAC to its
+ * assemblies): the link reads as the file */
+static void symlink_file(void)
+{
+    WCHAR dir[MAX_PATH], target[MAX_PATH], link[MAX_PATH], rel[MAX_PATH];
+    GetTempPathW(MAX_PATH, dir);
+    swprintf(target, MAX_PATH, L"%lslinktarget.txt", dir);
+    swprintf(link, MAX_PATH, L"%lslinkname.txt", dir);
+    swprintf(rel, MAX_PATH, L"%lslinkrel.txt", dir);
+    DeleteFileW(link);
+    DeleteFileW(rel);
+    HANDLE f = CreateFileW(target, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    DWORD n = 0;
+    if (f != INVALID_HANDLE_VALUE) { WriteFile(f, "linked", 6, &n, NULL); CloseHandle(f); }
+    CHECK("CreateSymbolicLinkW: a file", CreateSymbolicLinkW(link, target, 0));
+    CHECK("CreateSymbolicLinkW: a relative target", CreateSymbolicLinkW(rel, L"linktarget.txt", 0));
+    char b[16] = {0};
+    f = CreateFileW(link, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    n = 0;
+    if (f != INVALID_HANDLE_VALUE) { ReadFile(f, b, sizeof b - 1, &n, NULL); CloseHandle(f); }
+    CHECK("the link reads as the file", n == 6 && !memcmp(b, "linked", 6));
+    CHECK("CreateSymbolicLinkW: a missing target fails", !CreateSymbolicLinkW(link, L"C:\\nowhere\\none.txt", 0));
+    DeleteFileW(link);
+    DeleteFileW(rel);
+    DeleteFileW(target);
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 2 && !strcmp(argv[1], "child")) return child(!strcmp(argv[2], "elevated"));
@@ -847,6 +874,7 @@ int main(int argc, char **argv)
     shortcut_props();
     protect_memory();
     hinf();
+    symlink_file();
     printf("setuptest: %d passed, %d failed\n", pass, fail);
     return fail != 0;
 }

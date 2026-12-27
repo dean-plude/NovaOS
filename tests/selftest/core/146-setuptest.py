@@ -8,8 +8,9 @@
 # "setuptest bigfile" writes, reads and deletes a 300 MB file on C: (files
 # stopped at 256 MB, under GOG Galaxy's 342 MB offline installer);
 # InstallHinfSection carries out an INF section's AddReg and DelReg
-# (Wine Mono's installer runs it).
-DOC = '`setuptest` (UAC on, run as administrator, Rich Edit with RTF, variant arithmetic, a 300 MB file on C:, InstallHinfSection, 64- and 32-bit)'
+# (Wine Mono's installer runs it), and a file's symbolic link reads as
+# the file.
+DOC = '`setuptest` (UAC on, run as administrator, Rich Edit with RTF, variant arithmetic, a 300 MB file on C:, InstallHinfSection, file symbolic links, 64- and 32-bit)'
 
 TESTS = [
     Test('setup x64', 'setuptest', [r'setuptest: \d+ passed, 0 failed']),

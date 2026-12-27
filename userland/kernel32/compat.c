@@ -151,11 +151,40 @@ K32 DWORD WINAPI GetCompressedFileSizeA(LPCSTR name, LPDWORD high)
     return GetCompressedFileSizeW(w, high);
 }
 
-/* No reparse points on drive C: (hard links: CreateHardLink in extra.c) */
+/* No reparse points on drive C:, so a file's symbolic link is made a hard
+ * link (CreateHardLink, extra.c): the same file under the link's name,
+ * which is what a program reading through the link sees.  Wine Mono's
+ * installer lays out its GAC with links to its assemblies.  A relative
+ * target is relative to the link's folder, as for a symbolic link; a
+ * directory's link is refused, as without the privilege. */
 K32 BOOLEAN WINAPI CreateSymbolicLinkW(LPCWSTR link, LPCWSTR target, DWORD flags)
-{ (void)link; (void)target; (void)flags; SetLastError(ERROR_PRIVILEGE_NOT_HELD); return FALSE; }
+{
+    WCHAR full[MAX_PATH * 2];
+    if (!link || !target) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (flags & 1 /* SYMBOLIC_LINK_FLAG_DIRECTORY */) { SetLastError(ERROR_PRIVILEGE_NOT_HELD); return FALSE; }
+    BOOL absolute = target[0] == '\\' || target[0] == '/' || (target[0] && target[1] == ':');
+    if (!absolute) {
+        int n = lstrlenW(link), cut = 0;
+        for (int i = 0; i < n; i++) if (link[i] == '\\' || link[i] == '/') cut = i + 1;
+        if (cut + lstrlenW(target) >= MAX_PATH * 2) { SetLastError(ERROR_FILENAME_EXCED_RANGE); return FALSE; }
+        lstrcpynW(full, link, cut + 1);
+        lstrcatW(full, target);
+        target = full;
+    }
+    DWORD a = GetFileAttributesW(target);
+    if (a == INVALID_FILE_ATTRIBUTES) return FALSE;
+    if (a & FILE_ATTRIBUTE_DIRECTORY) { SetLastError(ERROR_PRIVILEGE_NOT_HELD); return FALSE; }
+    return (BOOLEAN)CreateHardLinkW(link, target, NULL);
+}
 K32 BOOLEAN WINAPI CreateSymbolicLinkA(LPCSTR link, LPCSTR target, DWORD flags)
-{ (void)link; (void)target; (void)flags; SetLastError(ERROR_PRIVILEGE_NOT_HELD); return FALSE; }
+{
+    WCHAR l[MAX_PATH], t[MAX_PATH];
+    int k = u2w(link, -1, l, MAX_PATH - 1);
+    l[k < 0 ? 0 : k] = 0;
+    k = u2w(target, -1, t, MAX_PATH - 1);
+    t[k < 0 ? 0 : k] = 0;
+    return CreateSymbolicLinkW(l, t, flags);
+}
 
 /* Device I/O: every control code goes to the kernel.  A Windows driver's
  * device (kernel/nt/io.c) answers its own; a shared GPU resource's handle

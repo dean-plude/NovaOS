@@ -8,13 +8,15 @@
 # and a Windows Forms program that opens a form with a label and a button,
 # draws it to a bitmap, checks the button's colour there, clicks the
 # button in code and closes itself.  Both are 32-bit programs (AnyCPU
-# runs as 32-bit here), as most .NET Framework programs are built.
+# runs as 32-bit here), as most .NET Framework programs are built; they are
+# written to C:\Apps\data, as C:\Programs takes only an administrator.
 import os
 
 DOC = ('Wine Mono (the App Store installs it; .NET Framework programs start on it: Mono\'s C# compiler '
        'compiles a console program and a Windows Forms program, which run)')
 MONO = r'C:\Windows\mono\mono-2.0\lib\mono\4.5'
-T = r'C:\Programs\MonoTest'
+T = r'C:\Programs\MonoTest'                    # (the sources)
+O = r'C:\Apps\data'                            # (the programs: a folder the user may write)
 
 HELLO = r'''
 using System;
@@ -122,16 +124,16 @@ def unpack(app, files, programs):
 
 APP = App('Wine Mono', '9.4.0', 'https://dl.winehq.org/wine/wine-mono/9.4.0/wine-mono-9.4.0-x86.msi',
           'Wine Mono', [Test('install from the App Store', 'store install Wine Mono', store='Wine Mono', timeout=1200),
-                        Test('compile a console program', rf'{MONO}\mcs.exe -out:{T}\hello.exe {T}\hello.cs',
+                        Test('compile a console program', rf'{MONO}\mcs.exe -out:{O}\hello.exe {T}\hello.cs',
                              timeout=300),
-                        Test('run the console program', rf'{T}\hello.exe',
+                        Test('run the console program', rf'{O}\hello.exe',
                              [r'mono: runtime 4\.0\.30319\.\d+ on Win32NT 32-bit', r'mono: threads sum 499999500000',
                               r'mono: caught NullReferenceException', r'mono: file alpha,beta,gamma \d+ bytes',
                               r'mono: even 5 odd 5', r'mono: fib 6765 1,234\.50', r'mono: done'], timeout=300),
                         Test('compile a Windows Forms program',
                              rf'{MONO}\mcs.exe -r:System.Windows.Forms.dll -r:System.Drawing.dll '
-                             rf'-out:{T}\forms.exe {T}\forms.cs', timeout=300),
-                        Test('run the Windows Forms program', rf'{T}\forms.exe',
+                             rf'-out:{O}\forms.exe {T}\forms.cs', timeout=300),
+                        Test('run the Windows Forms program', rf'{O}\forms.exe',
                              [r'forms: shown True, 2 controls', r'forms: button drawn True', r'forms: clicked True',
                               r'forms: done'], timeout=300)],
           store='Wine Mono', unpack=unpack)

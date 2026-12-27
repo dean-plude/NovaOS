@@ -20477,6 +20477,15 @@ WM_HOTKEY it sends, which showed that Ctrl+Print reached ShareX.
 ShareX's region capture window still shows black where the frozen screen
 should be; the saved region is right.
 
+## GetPixel reads the screen
+
+GetPixel on the screen's DC (`GetDC(NULL)`) gave `CLR_INVALID`, because
+that DC holds only a small scratch bitmap; BitBlt from it already copied
+what the screen shows. Colour pickers, macro tools and games that check a
+pixel on the screen read it with GetPixel, so they got white (all bits
+set) wherever they looked. GetPixel on the screen's DC now reads the
+screen as BitBlt does. `painttest` checks that both agree.
+
 ## Desktop Duplication: OBS Studio captures the screen
 
 OBS Studio's Display Capture showed only black. OBS reads the screen

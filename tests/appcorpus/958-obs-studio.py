@@ -12,9 +12,13 @@
 # Shift+Tab goes back to the box, as a user would; "News", typed over the
 # name it offers, goes under the default "Scene", and the main
 # window (preview, docks, controls) must match
-# tests/reference/obs studio.png.  Alt+F4 closes OBS, which saves its
-# scene collection: the file must hold the new scene by its typed name.
-# Nothing is captured, recorded or streamed (no network in the test).
+# tests/reference/obs studio.png.  Then Start Recording (Yes to its "No
+# Sources" question: the empty canvas is recorded) and, half a minute later,
+# Stop Recording: obs-ffmpeg-mux writes x264 video and AAC audio to an MKV
+# in C:\Videos (the Videos folder of NovaOS's profile, C:\), which must be
+# there and not tiny.  Alt+F4 closes OBS, which saves its scene collection:
+# the file must hold the new scene by its typed name.  Nothing is captured
+# or streamed (no network in the test).
 # Windowed; it takes a few minutes to load its plugins without KVM.
 import time
 
@@ -22,11 +26,13 @@ DOC = 'OBS Studio (Direct3D 11 through DXVK: adds a scene and saves it)'
 OBS = r'C:\Programs\obs-studio\bin\64bit'
 SCENES = r'C:\AppData\Roaming\obs-studio\basic\scenes\Untitled.json'
 ADD_SCENE = (18, 710)       # the Scenes dock's + button (logical screen points)
+RECORD = (987, 595)         # the Controls dock's Start/Stop Recording button
+NO_SOURCES_YES = (686, 434) # Yes on its "No Sources" question
 
 
 def add_scene(nova, echo):
     """Esc on the Auto-Configuration Wizard, then + in the Scenes dock, a
-    name typed into its box and Enter"""
+    name typed into its box and Enter; then about half a minute recorded"""
     time.sleep(240)                     # the main window and the wizard over it
     nova.keys('esc')
     time.sleep(40)
@@ -38,14 +44,12 @@ def add_scene(nova, echo):
     time.sleep(10)
     nova.keys('ret')
     time.sleep(40)
-    nova.click(987, 595)                # TEMP second look: Start Recording
+    nova.click(*RECORD)                 # Start Recording
     time.sleep(20)
-    nova.click(686, 434)                # (Yes: record with no sources)
+    nova.click(*NO_SOURCES_YES)         # (Yes: record the canvas with no sources)
     time.sleep(30)
-    show_screen(nova, 'obs-recording')
-    nova.click(987, 595)                # (Stop Recording)
-    time.sleep(30)
-    show_screen(nova, 'obs-stopped')
+    nova.click(*RECORD)                 # Stop Recording
+    time.sleep(30)                      # (the muxer finishes the file)
     return None
 
 
@@ -57,5 +61,5 @@ APP = App('OBS Studio', '30.2.3',
                          Test('its folder', rf'cd {OBS}', builtin=True),
                          Test('add a scene', rf'start {OBS}\obs64.exe', timeout=400),
                          Test('saved scene', f'type {SCENES}', [r'"scene_order":\[\{"name":"Scene"\},\{"name":"News"\}\]'], builtin=True),
-                         Test('TEMP recording', r'cmd.exe /c "dir C:\Videos"', [r'TEMP-print-the-list'], timeout=300)],   # TEMP: fails on purpose
+                         Test('recording', r'cmd.exe /c "dir C:\Videos"', [r'\s[1-9][\d,]{5,} \d{4}-\d\d-\d\d \d\d-\d\d-\d\d\.mkv'])],
           store='OBS Studio', gui=True, runtimes=['Mesa 3D', 'DXVK'], interact=add_scene)

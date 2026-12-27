@@ -168,6 +168,7 @@ struct Wnd {
     POINT     bmp;                  /* bitmap origin, screen coordinates */
     RECT      dirty;                /* changed part of the back buffer (bitmap coordinates) */
     int       has_dirty;
+    ULONGLONG dirty_since;          /* GetTickCount64 when the back buffer first changed after a present */
     int       shown_kernel;         /* the desktop window is showing */
     int       minimized, maximized;
     RECT      normal;               /* restored window rectangle */

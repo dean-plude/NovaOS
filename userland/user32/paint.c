@@ -625,6 +625,8 @@ static void cascade(Wnd *w, const RECT *rc)
     }
 }
 
+#define PRESENT_LATE_MS 50           /* (a self-invalidating window's frames: at least 20 a second) */
+
 USERAPI BOOL EndPaint(HWND h, const PAINTSTRUCT *ps)
 {
     Wnd *w = W_quiet(h);
@@ -635,7 +637,12 @@ USERAPI BOOL EndPaint(HWND h, const PAINTSTRUCT *ps)
     paint_drop_kept(w);
     caret_restore();
     Wnd *t = top_of(w);
-    if (!top_needs_paint(t)) present(t);
+    /* Shown once nothing in the window waits to be painted, so that a
+     * frame is never shown half drawn.  A window that invalidates itself
+     * as it paints (ShareX's region capture, an animation) always waits to
+     * be painted again, and its thread never goes idle to show it: its
+     * frames are shown anyway once the changes are PRESENT_LATE_MS old */
+    if (!top_needs_paint(t) || (t->has_dirty && GetTickCount64() - t->dirty_since >= PRESENT_LATE_MS)) present(t);
     return TRUE;
 }
 
@@ -646,7 +653,7 @@ void mark_dirty(Wnd *t, const RECT *r)
 {
     if (!t) return;
     if (t->has_dirty) UnionRect(&t->dirty, &t->dirty, r);
-    else { t->dirty = *r; t->has_dirty = 1; }
+    else { t->dirty = *r; t->has_dirty = 1; t->dirty_since = GetTickCount64(); }
 }
 
 void present(Wnd *t)

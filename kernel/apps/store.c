@@ -1057,8 +1057,14 @@ static void run_file(Store *s, int i, RamNode *f)
     const StoreApp *a = &g_catalog[i];
     if (a->kind == KIND_ARCHIVE) { unpack(s, i, f); return; }
     if (ends_with(f->name, ".msi")) {
-        if (!AppRunMsi(f)) failed_msg(s, i, "Could not start: Windows Installer is missing");
-        else set_msg(s, i, "");
+        /* (followed to its end as a setup is, so a package without a
+         * program file, a runtime such as Wine Mono, is known installed) */
+        RamNode *msiexec = RamfsResolve(NULL, "\\Windows\\System32\\msiexec.exe");
+        if (!msiexec) { failed_msg(s, i, "Could not start: Windows Installer is missing"); return; }
+        char path[RAMFS_PATH_MAX], cmd[RAMFS_PATH_MAX + 32];
+        RamfsPath(f, path, sizeof(path));
+        ksnprintf(cmd, sizeof(cmd), "msiexec /i \"%s\"", path);
+        spawn(s, i, msiexec, cmd, f->parent);
         return;
     }
     UINT16 m = pe_machine(f);                   /* 64-bit, or 32-bit (WoW64) */

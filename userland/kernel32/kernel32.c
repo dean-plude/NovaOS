@@ -516,7 +516,13 @@ WINBASEAPI FARPROC WINAPI GetProcAddress(HMODULE m, LPCSTR name)
         if (first) {
             char msg[160];
             int k = 0;
-            const char *parts[4] = { "GetProcAddress: no ", (const char *)b + *(DWORD *)(ed + 12), "!",
+            /* (a module without exports, a .NET program's image, has no
+             * name of its own there: its file's) */
+            char tmp[MAX_PATH];
+            const char *mname = exp ? (const char *)b + *(DWORD *)(ed + 12) : k32_module_path((HMODULE)b, tmp);
+            if (!mname) mname = "?";
+            else if (!exp) for (const char *c = mname; *c; c++) if (*c == '\\') mname = c + 1;
+            const char *parts[4] = { "GetProcAddress: no ", mname, "!",
                                      (ULONG_PTR)name < 0x10000 ? ordname : name };
             for (int i = 0; i < 4; i++) for (const char *c = parts[i]; *c && k < 150; c++) msg[k++] = *c;
             msg[k++] = '\n';

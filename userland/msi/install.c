@@ -1099,7 +1099,7 @@ static void rb_run(Inst *in)
  * ----------------------------------------------------------------------- */
 typedef struct {
     int      row;                    /* File table row */
-    char     key[80];
+    char     key[260];               /* (a File key can be long: Wine Mono's are paths) */
     char     target[MAX_PATH];
     uint32_t size;
     int      sequence;

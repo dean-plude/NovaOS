@@ -124,8 +124,6 @@ def unpack(app, files, programs):
 
 APP = App('Wine Mono', '9.4.0', 'https://dl.winehq.org/wine/wine-mono/9.4.0/wine-mono-9.4.0-x86.msi',
           'Wine Mono', [Test('install from the App Store', 'store install Wine Mono', store='Wine Mono', timeout=1200),
-                        Test('TEMP msi log', r'cmd.exe /c "msiexec /i C:\Downloads\wine-mono-9.4.0-x86.msi /qn /l*v C:\Apps\data\wm.log & findstr /i /c:CREATELINKS /c:Symlinks /c:createlinks /c:Forms C:\Apps\data\wm.log & dir /s C:\Windows\mono\mono-2.0\lib\mono\gac\System.Windows.Forms"',
-                             [r'TEMP never matches'], timeout=900),
                         Test('compile a console program', rf'{MONO}\mcs.exe -out:{O}\hello.exe {T}\hello.cs',
                              timeout=300),
                         Test('run the console program', rf'{O}\hello.exe',
@@ -135,7 +133,7 @@ APP = App('Wine Mono', '9.4.0', 'https://dl.winehq.org/wine/wine-mono/9.4.0/wine
                         Test('compile a Windows Forms program',
                              rf'{MONO}\mcs.exe -r:System.Windows.Forms.dll -r:System.Drawing.dll '
                              rf'-out:{O}\forms.exe {T}\forms.cs', timeout=300),
-                        Test('run the Windows Forms program', rf'cmd.exe /c "dir /s C:\Windows\mono\mono-2.0\lib\mono\gac\System.Windows.Forms C:\Windows\mono\mono-2.0\lib\mono\4.5\System.Windows.Forms.dll C:\Windows\mono\mono-2.0\lib\mono\gac\System.Drawing & {O}\forms.exe"',  # TEMP dir
+                        Test('run the Windows Forms program', rf'{O}\forms.exe',
                              [r'forms: shown True, 2 controls', r'forms: button drawn True', r'forms: clicked True',
                               r'forms: done'], timeout=300)],
           store='Wine Mono', unpack=unpack)

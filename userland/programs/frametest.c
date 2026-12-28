@@ -59,6 +59,15 @@ static int g_sc_move, g_sc_size, g_sc_close, g_sc_max;
 #define EDGE 6                              /* ... its resizing borders */
 #define BUTTON 46                           /* ... its close button, at the right */
 
+/* the window shown under a still pointer: its WM_MOUSEMOVE */
+static volatile LONG g_cover_moves;
+static volatile LPARAM g_cover_at;
+static LRESULT CALLBACK cover_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
+{
+    if (m == WM_MOUSEMOVE) { g_cover_moves++; g_cover_at = lp; }
+    return DefWindowProcW(h, m, wp, lp);
+}
+
 static LRESULT CALLBACK whole_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 {
     switch (m) {
@@ -268,6 +277,25 @@ int main(void)
         insets(bare, &in);
         check(same_rect(&in, 0, 0, 0, 0), "an overlapped window without its caption has no title bar (insets %ld, %ld, %ld, %ld)",
               (long)in.left, (long)in.top, (long)in.right, (long)in.bottom);
+        /* A window that comes up under the pointer gets WM_MOUSEMOVE though
+         * the pointer did not move, as on Windows (Greenshot's region
+         * capture, a full-screen form, finds the pointer that way) */
+        for (DWORD t0 = GetTickCount(); !SetCursorPos(250, 200) && GetTickCount() - t0 < 3000; ) { pump(); Sleep(10); }
+        PUMP_UNTIL(0, 300);
+        WNDCLASSW cw = { 0 };
+        cw.lpfnWndProc = cover_proc;
+        cw.hInstance = GetModuleHandleW(NULL);
+        cw.lpszClassName = L"frametest cover";
+        RegisterClassW(&cw);
+        HWND cover = CreateWindowExW(WS_EX_TOPMOST, L"frametest cover", L"", WS_POPUP, 150, 120, 300, 200, NULL, NULL,
+                                     cw.hInstance, NULL);
+        g_cover_moves = 0;
+        ShowWindow(cover, SW_SHOW);
+        PUMP_UNTIL(g_cover_moves > 0, 2000);
+        check(g_cover_moves > 0 && (short)LOWORD(g_cover_at) == 100 && (short)HIWORD(g_cover_at) == 80,
+              "a window shown under the still pointer gets WM_MOUSEMOVE (%ld, at %d, %d)", (long)g_cover_moves,
+              (int)(short)LOWORD(g_cover_at), (int)(short)HIWORD(g_cover_at));
+        DestroyWindow(cover);
         DestroyWindow(bare);
     }
 

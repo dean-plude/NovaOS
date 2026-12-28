@@ -339,11 +339,18 @@ void WmSetActive(WND *w)
     if (w->popup) { w->z = g_next_z++; mark_dirty(); return; }   /* popups never take the focus */
     for (int j = 0; j < WM_MAX_WINDOWS; j++)
         if (g_used[j]) g_windows[j].active = false;
-    /* an owned window comes up with its owner(s) under it */
+    /* an owned window comes up with its owner(s) under it; an owner the
+     * program never showed stays hidden, as on Windows (Windows Forms owns
+     * a dialog or a menu with a window of its own that is never shown, and
+     * activating the menu put that window up as a black box) */
     WND *chain[8];
     int nc = 0;
     for (WND *o = w->owner ? by_id(w->owner) : NULL; o && nc < 8; o = o->owner ? by_id(o->owner) : NULL) chain[nc++] = o;
-    while (nc) { WND *o = chain[--nc]; o->minimized = false; o->visible = true; o->attention = false; o->z = g_next_z++; }
+    while (nc) {
+        WND *o = chain[--nc];
+        if (!o->visible) continue;
+        o->minimized = false; o->attention = false; o->z = g_next_z++;
+    }
     w->attention = false;   /* (FlashWindowEx's call is answered) */
     w->minimized = false;
     w->visible   = true;

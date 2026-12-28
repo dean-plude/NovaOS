@@ -1418,6 +1418,26 @@ USERAPI BOOL ShowWindow(HWND h, int cmd)
     return r;
 }
 
+/* A top-level window that comes up under the pointer: the window under it
+ * gets WM_MOUSEMOVE though the pointer did not move, as on Windows, where
+ * programs that follow the pointer only through it (Greenshot's region
+ * capture, a full-screen form) learn where it is */
+static void pointer_over_shown(Wnd *w)
+{
+    POINT pt;
+    RECT r;
+    if (!GetCursorPos(&pt) || !GetWindowRect(w->h, &r) || !PtInRect(&r, pt)) return;
+    HWND t = WindowFromPoint(pt);
+    Wnd *tw = W_quiet(t);
+    if (!tw || top_of(tw) != w || tw->tid != GetCurrentThreadId()) return;
+    POINT c = pt;
+    ScreenToClient(t, &c);
+    WPARAM k = (GetKeyState(VK_LBUTTON) < 0 ? MK_LBUTTON : 0) | (GetKeyState(VK_RBUTTON) < 0 ? MK_RBUTTON : 0) |
+               (GetKeyState(VK_MBUTTON) < 0 ? MK_MBUTTON : 0) | (GetKeyState(VK_SHIFT) < 0 ? MK_SHIFT : 0) |
+               (GetKeyState(VK_CONTROL) < 0 ? MK_CONTROL : 0);
+    PostMessageW(t, WM_MOUSEMOVE, k, MAKELPARAM(c.x, c.y));
+}
+
 static BOOL show_window(HWND h, int cmd)
 {
     Wnd *w = W(h);
@@ -1484,6 +1504,9 @@ static BOOL show_window(HWND h, int cmd)
                 }
             }
             if (!was) invalidate(w, NULL, TRUE, 1), invalidate_nc(w);
+            if (!was && cmd != SW_SHOWMINIMIZED && cmd != SW_MINIMIZE && cmd != SW_SHOWMINNOACTIVE && cmd != SW_FORCEMINIMIZE &&
+                !(w->flags & WF_MENU_TRACK) && W_quiet(h))
+                pointer_over_shown(w);
         } else if (was) {
             w->style &= ~WS_VISIBLE;
             if (w->kid) NtNovaGuiCtl(w->kid, CTL_SHOW, 0, NULL);

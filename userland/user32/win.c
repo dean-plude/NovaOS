@@ -352,7 +352,10 @@ static ATOM register_class(const ClassDef *d, int wide, int system)
     if (!wcscmp(c->name, L"#32770")) c->atom = 32770;
     else if (!wcscmp(c->name, L"#32768")) c->atom = 32768;
     else if (!wcscmp(c->name, L"#32769")) c->atom = 32769;
-    else c->atom = (ATOM)(0xC000 + slot);
+    /* (never one whose low byte is 0: GetClassInfo returns the atom, and
+     * code that reads that as a one-byte bool, as Wine Mono's Windows
+     * Forms does, took the first class registered, BUTTON, for missing) */
+    else c->atom = (ATOM)(0xC001 + slot + (slot >= 255));
     UNLOCK();
     return c->atom;
 }

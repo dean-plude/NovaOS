@@ -416,7 +416,9 @@ int main(int argc, char **argv)
         GciFn gci = (GciFn)GetProcAddress(LoadLibraryW(L"user32.dll"), "GetClassInfoW");
         WNDCLASSW wc;
         memset(&wc, 0, sizeof wc);
-        CHECK("GetClassInfoW(NULL, BUTTON)", gci && gci(NULL, L"BUTTON", &wc) && wc.lpfnWndProc);
+        BOOL got = gci ? gci(NULL, L"BUTTON", &wc) : 0;
+        CHECK("GetClassInfoW(NULL, BUTTON)", got && wc.lpfnWndProc);
+        CHECK("its result reads as true in one byte too", (got & 0xFF) != 0);
         memset(&wc, 0, sizeof wc);
         CHECK("GetClassInfoW(NULL, STATIC)", gci && gci(NULL, L"STATIC", &wc) && wc.lpfnWndProc);
     }

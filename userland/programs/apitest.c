@@ -409,6 +409,17 @@ int main(int argc, char **argv)
             CHECK("HeapFree on it", HeapFree(xh, 0, code));
         }
     }
+    /* the system's window classes, asked for with no instance (Windows
+     * Forms superclasses BUTTON and STATIC this way) */
+    {
+        typedef BOOL (WINAPI *GciFn)(HINSTANCE, LPCWSTR, WNDCLASSW *);
+        GciFn gci = (GciFn)GetProcAddress(LoadLibraryW(L"user32.dll"), "GetClassInfoW");
+        WNDCLASSW wc;
+        memset(&wc, 0, sizeof wc);
+        CHECK("GetClassInfoW(NULL, BUTTON)", gci && gci(NULL, L"BUTTON", &wc) && wc.lpfnWndProc);
+        memset(&wc, 0, sizeof wc);
+        CHECK("GetClassInfoW(NULL, STATIC)", gci && gci(NULL, L"STATIC", &wc) && wc.lpfnWndProc);
+    }
     /* kernel32's own VerLanguageNameW (Mono's Windows Forms calls it) */
     {
         typedef DWORD (WINAPI *VlnFn)(DWORD, LPWSTR, DWORD);

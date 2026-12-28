@@ -67,9 +67,9 @@ planned (roadmap item 27.5).
 | Platinum | 8 | 7 | 9 | 7 | 31 |
 | Gold | 0 | 3 | 3 | 3 | 9 |
 | Silver | 22 | 1 | 0 | 1 | 24 |
-| Bronze | 2 | 2 | 1 | 1 | 6 |
+| Bronze | 2 | 2 | 1 | 2 | 7 |
 | Borked | 0 | 1 | 0 | 0 | 1 |
-| Untested | 0 | 0 | 0 | 2 | 2 |
+| Untested | 0 | 0 | 0 | 1 | 1 |
 | **All** | 32 | 14 | 13 | 14 | 73 |
 
 ### Programs
@@ -162,7 +162,7 @@ planned (roadmap item 27.5).
 | **OpenAL Soft 1.23.1** (App Store, Runtimes) | Gold | The App Store installs it as `OpenAL32.dll` in System32 and SysWOW64; 64- and 32-bit programs open the default device and play a sound to its end, mixed by OpenAL Soft and heard in NovaOS's sound output | Checked with `soundtest openal` only, not yet with a game that uses OpenAL | nightly corpus ([`096-openal-soft.py`](../tests/appcorpus/096-openal-soft.py)) |
 | **Microsoft Edge WebView2 runtime** (the evergreen offline installer) | Silver | The App Store installs it (WebView2 Runtime, under Runtimes): its installer, Microsoft Edge Update, installs itself machine-wide and elevated, accepts Microsoft's signature on the runtime's package and starts the runtime's own setup, which installs the runtime; a WebView2 host starts the runtime's browser process (`msedgewebview2.exe`) and its GPU, network and storage processes and gets a WebView2 environment; the host puts the browser's window inside its own, a page loads, a script runs in it and the page is drawn (Chromium's software compositor, through the Basic Render Driver, a WARP device and DirectComposition), also with DXVK installed and Venus the GPU, where the GPU process keeps ANGLE's Direct3D 11 device on the GPU and composites the page through DirectComposition on it ([WebView2](#webview2)) | Programs that host it (Roblox's and Steam's sign-in) not checked end to end | nightly corpus (installed with the App Store, `wv2host`, [`095-webview2.py`](../tests/appcorpus/095-webview2.py)) |
 | **.NET Desktop Runtime 8** (App Store) | Bronze | With the App Store's .NET Runtime 8: .NET 8 programs start, single-file ones too, and run their managed code (PowerShell 7, which needs it, every night) | WPF programs show their windows and work (HandBrake opens and encodes a clip, every night), but only that one WPF program is checked; WinForms not checked | nightly corpus ([`098-powershell.py`](../tests/appcorpus/098-powershell.py), [`962-handbrake.py`](../tests/appcorpus/962-handbrake.py)) |
-| **Wine Mono 9.4** (App Store, Runtimes) | Untested | — | Not checked yet (it is for: The .NET Framework 2.0 to 4.8 programs it is for) | — |
+| **Wine Mono 9.4** (App Store, Runtimes) | Bronze | The App Store installs it (its Windows Installer package, with the package inside it that registers its framework assemblies); .NET Framework programs start on it through NovaOS's `mscoree.dll`: its C# compiler (`mcs`) builds programs, and a console program runs threads, exceptions, files, LINQ and formatting, and a Windows Forms program shows its window with a label and a button, draws it and takes a click ([history](history/2026-12-28-wine-mono.md)) | Only those two test programs checked, no real .NET Framework application yet; WPF is not part of Wine Mono | nightly corpus ([`099-wine-mono.py`](../tests/appcorpus/099-wine-mono.py)) |
 | **DirectX End-User Runtimes (June 2010)** (App Store, Runtimes) | Untested | — | Not checked yet (it is for: Its D3DX, XInput and XAudio2 libraries for older games) | — |
 
 <!-- END generated:compat-table -->

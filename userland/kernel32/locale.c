@@ -1000,6 +1000,36 @@ K32 int WINAPI GetLocaleInfoW(LCID lcid, LCTYPE_ type, LPWSTR buf, int n)
     return get_info(lcid_index(lcid), type, buf, n);
 }
 
+/* A language's name, as the version resources' language IDs are shown
+ * ("English (United States)"): its length without the null.  Windows has
+ * these in kernel32 as well as version.dll; Mono's System.Windows.Forms
+ * calls kernel32's. */
+K32 DWORD WINAPI VerLanguageNameW(DWORD lang, LPWSTR buf, DWORD n)
+{
+    WCHAR w[256];
+    int k = lang ? get_info(lcid_index((LCID)(lang & 0xFFFF)), 0x02 /* LOCALE_SLOCALIZEDDISPLAYNAME */, w, 256) : 0;
+    if (k <= 0) {                                       /* (as Windows names one it doesn't know) */
+        static const WCHAR neutral[] = L"Language Neutral";
+        memcpy(w, neutral, sizeof neutral);
+        k = (int)(sizeof neutral / sizeof neutral[0]);
+    }
+    k--;                                                /* (without the null) */
+    if (buf && n) {
+        int m = (int)n - 1 < k ? (int)n - 1 : k;
+        memcpy(buf, w, (size_t)m * sizeof(WCHAR));
+        buf[m] = 0;
+    }
+    return (DWORD)k;
+}
+
+K32 DWORD WINAPI VerLanguageNameA(DWORD lang, LPSTR buf, DWORD n)
+{
+    WCHAR w[256];
+    DWORD k = VerLanguageNameW(lang, w, 256);
+    if (buf && n) WideCharToMultiByte(CP_ACP, 0, w, -1, buf, (int)n, NULL, NULL);
+    return k;
+}
+
 K32 int WINAPI GetLocaleInfoA(LCID lcid, LCTYPE_ type, LPSTR buf, int n)
 {
     WCHAR w[256];

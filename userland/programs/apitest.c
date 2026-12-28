@@ -409,6 +409,13 @@ int main(int argc, char **argv)
             CHECK("HeapFree on it", HeapFree(xh, 0, code));
         }
     }
+    /* kernel32's own VerLanguageNameW (Mono's Windows Forms calls it) */
+    {
+        typedef DWORD (WINAPI *VlnFn)(DWORD, LPWSTR, DWORD);
+        VlnFn vln = (VlnFn)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "VerLanguageNameW");
+        WCHAR ln[64] = { 0 };
+        CHECK("kernel32 VerLanguageNameW", vln && vln(0x409, ln, 64) == 23 && !lstrcmpW(ln, L"English (United States)"));
+    }
     printf("apitest: %d passed, %d failed\n", pass, fail);
     return fail != 0;
 }

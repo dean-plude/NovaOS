@@ -80,6 +80,8 @@ class FormsTest
     static void Main()
     {
         Application.EnableVisualStyles();
+        // (an exception in a window procedure: printed, not shown in a dialog)
+        Application.ThreadException += (s, e) => { Console.WriteLine("forms: error " + e.Exception); Environment.Exit(2); };
         var form = new Form { Text = "Mono Forms", ClientSize = new Size(320, 160) };
         var label = new Label { Text = "Hello from Windows Forms", Location = new Point(16, 16), AutoSize = true };
         var button = new Button { Text = "Press", Location = new Point(16, 60), Size = new Size(120, 40),

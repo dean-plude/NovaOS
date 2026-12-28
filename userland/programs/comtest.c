@@ -421,6 +421,53 @@ static void gdiplus_icon_tests(void)
                                            pixel(b, 1, 0, &p1) == 0 && p1 == 0xFF00FF00u);
     if (b) dispose(b);
     if (s) s->lpVtbl->Release(s);
+
+    /* an indexed bitmap, the way Mono's System.Drawing builds an icon's:
+     * a 4-bit one has the 16 VGA colours, takes a palette of its own and
+     * pixel indices through LockBits, and shows their colours */
+    typedef struct { INT x, y, w, h; } Rc;
+    typedef struct { UINT w, h; INT stride; INT fmt; void *scan0; ULONG_PTR reserved; } Bd;
+    typedef int (WINAPI *Scan0Fn)(INT, INT, INT, INT, BYTE *, void **);
+    typedef int (WINAPI *PalSizeFn)(void *, INT *);
+    typedef int (WINAPI *PalFn)(void *, void *, INT);
+    typedef int (WINAPI *SetPalFn)(void *, const void *);
+    typedef int (WINAPI *LockFn)(void *, const Rc *, UINT, INT, Bd *);
+    typedef int (WINAPI *UnlockFn)(void *, Bd *);
+    typedef int (WINAPI *FmtFn)(void *, INT *);
+    Scan0Fn scan0 = (Scan0Fn)GetProcAddress(g, "GdipCreateBitmapFromScan0");
+    PalSizeFn pal_size = (PalSizeFn)GetProcAddress(g, "GdipGetImagePaletteSize");
+    PalFn get_pal = (PalFn)GetProcAddress(g, "GdipGetImagePalette");
+    SetPalFn set_pal = (SetPalFn)GetProcAddress(g, "GdipSetImagePalette");
+    LockFn lock = (LockFn)GetProcAddress(g, "GdipBitmapLockBits");
+    UnlockFn unlock = (UnlockFn)GetProcAddress(g, "GdipBitmapUnlockBits");
+    FmtFn pixfmt = (FmtFn)GetProcAddress(g, "GdipGetImagePixelFormat");
+    if (!scan0 || !pal_size || !get_pal || !set_pal || !lock || !unlock || !pixfmt) { CHECK("GDI+ palette exports", 0); return; }
+    void *ib = 0;
+    INT fmt = 0, psz = 0;
+    struct { UINT flags, count; DWORD e[256]; } pal = { 0 };
+    CHECK("GDI+ 4-bit indexed bitmap", scan0(4, 2, 0, 0x00030402, NULL, &ib) == 0 && ib && pixfmt(ib, &fmt) == 0 && fmt == 0x00030402);
+    if (!ib) return;
+    CHECK("its palette: the 16 VGA colours", pal_size(ib, &psz) == 0 && psz == 8 + 16 * 4 &&
+          get_pal(ib, &pal, psz) == 0 && pal.count == 16 && pal.e[0] == 0xFF000000u && pal.e[15] == 0xFFFFFFFFu);
+    pal.e[2] = 0xFF123456u;
+    pal.e[3] = 0xFFABCDEFu;
+    CHECK("a palette of its own", set_pal(ib, &pal) == 0);
+    Rc r = { 0, 0, 4, 2 };
+    Bd d = { 0 };
+    CHECK("LockBits in 4-bit", lock(ib, &r, 2 /* write */, 0x00030402, &d) == 0 && d.scan0);
+    if (d.scan0) {
+        ((BYTE *)d.scan0)[0] = 0x23; ((BYTE *)d.scan0)[1] = 0x32;           /* row 0: 2 3 3 2 */
+        ((BYTE *)d.scan0)[d.stride] = 0x30; ((BYTE *)d.scan0)[d.stride + 1] = 0x0F;
+        unlock(ib, &d);
+    }
+    DWORD c0 = 0, c1 = 0, c7 = 0;
+    CHECK("its pixels are their entries' colours", pixel(ib, 0, 0, &c0) == 0 && c0 == 0xFF123456u &&
+          pixel(ib, 1, 0, &c1) == 0 && c1 == 0xFFABCDEFu && pixel(ib, 3, 1, &c7) == 0 && c7 == 0xFFFFFFFFu);
+    Bd rd = { 0 };
+    CHECK("and read back as indices", lock(ib, &r, 1 /* read */, 0x00030402, &rd) == 0 && rd.scan0 &&
+          ((BYTE *)rd.scan0)[0] == 0x23 && ((BYTE *)rd.scan0)[rd.stride + 1] == 0x0F);
+    if (rd.scan0) unlock(ib, &rd);
+    dispose(ib);
 }
 
 /* The Global Interface Table: a cookie for an interface pointer, traded

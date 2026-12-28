@@ -516,7 +516,13 @@ WINBASEAPI FARPROC WINAPI GetProcAddress(HMODULE m, LPCSTR name)
         if (first) {
             char msg[160];
             int k = 0;
-            const char *parts[4] = { "GetProcAddress: no ", (const char *)b + *(DWORD *)(ed + 12), "!",
+            /* (a module without exports, a .NET program's image, has no
+             * name of its own there: its file's) */
+            char tmp[MAX_PATH];
+            const char *mname = exp ? (const char *)b + *(DWORD *)(ed + 12) : k32_module_path((HMODULE)b, tmp);
+            if (!mname) mname = "?";
+            else if (!exp) for (const char *c = mname; *c; c++) if (*c == '\\') mname = c + 1;
+            const char *parts[4] = { "GetProcAddress: no ", mname, "!",
                                      (ULONG_PTR)name < 0x10000 ? ordname : name };
             for (int i = 0; i < 4; i++) for (const char *c = parts[i]; *c && k < 150; c++) msg[k++] = *c;
             msg[k++] = '\n';
@@ -1345,7 +1351,8 @@ WINBASEAPI BOOL WINAPI VirtualProtect(LPVOID addr, SIZE_T size, DWORD protect, L
 }
 
 WINBASEAPI HANDLE WINAPI GetProcessHeap(void) { return RtlGetProcessHeap(); }
-WINBASEAPI HANDLE WINAPI HeapCreate(DWORD f, SIZE_T i, SIZE_T m) { (void)f; (void)i; (void)m; return RtlGetProcessHeap(); }
+/* (one that may hold code gets the executable heap: ntdll's RtlCreateHeap) */
+WINBASEAPI HANDLE WINAPI HeapCreate(DWORD f, SIZE_T i, SIZE_T m) { return RtlCreateHeap(f & 0x00040000, NULL, m, i, NULL, NULL); }
 WINBASEAPI BOOL   WINAPI HeapDestroy(HANDLE heap) { (void)heap; return TRUE; }
 
 WINBASEAPI LPVOID WINAPI HeapAlloc(HANDLE heap, DWORD flags, SIZE_T n)

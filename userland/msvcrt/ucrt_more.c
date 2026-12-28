@@ -344,3 +344,132 @@ CRTEXP char *_tempnam(const char *dir, const char *prefix)
     free(w);
     return p;
 }
+
+/* -----------------------------------------------------------------------
+ * _ecvt / _fcvt / _gcvt and their _s forms: a double's digits, as
+ * printf's %e, %f and %g make them (Mono formats doubles with _ecvt_s).
+ * _ecvt gives @nd significant digits, _fcvt @nd digits after the point;
+ * both give no point or sign: *dec is where the point goes (from the
+ * left of the digits) and *sign is non-zero for a negative number.  The
+ * plain forms return a buffer of the thread's, as Windows' do.
+ * ----------------------------------------------------------------------- */
+#define CVT_MAX 350
+
+static int cvt_e(double v, int nd, char *out, size_t cap, int *dec, int *sign)
+{
+    char tmp[CVT_MAX + 32];
+    int prec = nd < 1 ? 2 : nd > CVT_MAX ? CVT_MAX : nd;
+    int len = snprintf(tmp, sizeof tmp, "%.*e", prec - 1, v);   /* "-d.ddde+XX" */
+    char *t = tmp;
+    *sign = *t == '-';
+    if (*sign) { t++; len--; }
+    if (!(*t >= '0' && *t <= '9')) {                /* NaN, infinity: their names, as printf writes them */
+        *dec = 1;
+        if ((size_t)len + 1 > cap) return ERANGE;
+        strcpy(out, t);
+        return 0;
+    }
+    char *e = strchr(t, 'e');
+    *dec = (e ? atoi(e + 1) : 0) + 1;
+    char digits[CVT_MAX + 2];
+    int k = 0;
+    for (char *p = t; *p && p != e; p++) if (*p >= '0' && *p <= '9') digits[k++] = *p;
+    digits[k] = 0;
+    if (digits[0] == '0') *dec = 0;                 /* zero */
+    if (nd < 1) {                                   /* no digits asked for: only where the point goes */
+        if (digits[0] >= '5') (*dec)++;
+        digits[0] = 0;
+    }
+    if (strlen(digits) + 1 > cap) return ERANGE;
+    strcpy(out, digits);
+    return 0;
+}
+
+static int cvt_f(double v, int nd, char *out, size_t cap, int *dec, int *sign)
+{
+    char tmp[CVT_MAX + 340];
+    *sign = v < 0 || (v == 0 && 1 / v < 0);
+    if (v < 0) v = -v;
+    if (v != v || v - v != 0) {
+        snprintf(tmp, sizeof tmp, "%f", v);
+        *dec = 1;
+        if (strlen(tmp) + 1 > cap) return ERANGE;
+        strcpy(out, tmp);
+        return 0;
+    }
+    int n = nd < 0 ? 0 : nd > CVT_MAX ? CVT_MAX : nd;
+    snprintf(tmp, sizeof tmp, "%.*f", n, v);           /* "iii.fff" */
+    char *dot = strchr(tmp, '.');
+    int ilen = dot ? (int)(dot - tmp) : (int)strlen(tmp);
+    char digits[sizeof tmp];
+    size_t k = 0;
+    for (char *p = tmp; *p; p++) if (*p >= '0' && *p <= '9') digits[k++] = *p;
+    digits[k] = 0;
+    /* leading zeros move the point to the left, as Windows gives them:
+     * 0.0123 with 3 digits is "12" with the point at -1; zero is all
+     * zeros with the point at 0, and a number below the digits asked for
+     * no digits, its point after them */
+    char *d = digits;
+    int z = 0;
+    while (d[z] == '0') z++;
+    if (!d[z]) {
+        if (v == 0) { int m = n < (int)sizeof digits - 1 ? n : (int)sizeof digits - 1; memset(digits, '0', m); digits[m] = 0; *dec = 0; }
+        else { digits[0] = 0; *dec = -n; }
+    } else {
+        d += z;
+        *dec = ilen - z;
+    }
+    if (strlen(d) + 1 > cap) return ERANGE;
+    strcpy(out, d);
+    return 0;
+}
+
+CRTEXP errno_t _ecvt_s(char *buf, size_t cap, double v, int nd, int *dec, int *sign)
+{
+    if (!buf || !cap || !dec || !sign) { if (buf && cap) buf[0] = 0; errno = EINVAL; return EINVAL; }
+    if (cap <= 2 || nd >= (int)cap - 1) { buf[0] = 0; errno = ERANGE; return ERANGE; }
+    int r = cvt_e(v, nd, buf, cap, dec, sign);
+    if (r) { buf[0] = 0; errno = r; }
+    return r;
+}
+
+CRTEXP errno_t _fcvt_s(char *buf, size_t cap, double v, int nd, int *dec, int *sign)
+{
+    if (!buf || !cap || !dec || !sign) { if (buf && cap) buf[0] = 0; errno = EINVAL; return EINVAL; }
+    int r = cvt_f(v, nd, buf, cap, dec, sign);
+    if (r) { buf[0] = 0; errno = r; }
+    return r;
+}
+
+static char cvt_buf[CVT_MAX + 340];       /* (the plain forms' result; Windows keeps one a thread) */
+
+CRTEXP char *_ecvt(double v, int nd, int *dec, int *sign)
+{
+    int d0, s0;
+    if (cvt_e(v, nd, cvt_buf, sizeof cvt_buf, dec ? dec : &d0, sign ? sign : &s0)) cvt_buf[0] = 0;
+    return cvt_buf;
+}
+
+CRTEXP char *_fcvt(double v, int nd, int *dec, int *sign)
+{
+    int d0, s0;
+    if (cvt_f(v, nd, cvt_buf, sizeof cvt_buf, dec ? dec : &d0, sign ? sign : &s0)) cvt_buf[0] = 0;
+    return cvt_buf;
+}
+
+CRTEXP errno_t _gcvt_s(char *buf, size_t cap, double v, int nd)
+{
+    if (!buf || !cap || nd < 0) { if (buf && cap) buf[0] = 0; errno = EINVAL; return EINVAL; }
+    char tmp[CVT_MAX + 32];
+    snprintf(tmp, sizeof tmp, "%.*g", nd < 1 ? 1 : nd > CVT_MAX ? CVT_MAX : nd, v);
+    if (strlen(tmp) + 1 > cap) { buf[0] = 0; errno = ERANGE; return ERANGE; }
+    strcpy(buf, tmp);
+    return 0;
+}
+
+CRTEXP char *_gcvt(double v, int nd, char *buf)
+{
+    if (!buf) return NULL;
+    snprintf(buf, CVT_MAX + 32, "%.*g", nd < 1 ? 1 : nd > CVT_MAX ? CVT_MAX : nd, v);
+    return buf;
+}

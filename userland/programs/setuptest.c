@@ -764,6 +764,100 @@ static void bigfile(void)
     CHECK("delete it", DeleteFileW(L"C:\\Temp\\setuptest-big.bin"));
 }
 
+/* InstallHinfSection (rundll32 setupapi.dll,InstallHinfSection, Wine
+ * Mono's installinf): a section's AddReg and DelReg, its decorated form
+ * when there is one */
+static void hinf(void)
+{
+    WCHAR inf[MAX_PATH], cmd[MAX_PATH + 64];
+    GetTempPathW(MAX_PATH, inf);
+    wcscat(inf, L"hinftest.inf");
+    static const char text[] =
+        "[Version]\r\nSignature=\"$Chicago$\"\r\n"
+        "[DefaultInstall]\r\nAddReg=Plain\r\n"
+#ifdef _WIN64
+        "[DefaultInstall.ntamd64]\r\n"
+#else
+        "[DefaultInstall.ntx86]\r\n"
+#endif
+        "AddReg=Keys\r\nDelReg=Gone\r\nWineFakeDlls=Ignored\r\n"
+        "[Keys]\r\nHKCU,Software\\NovaHinfTest,Name,,\"%Who%\"\r\n"
+        "HKCU,Software\\NovaHinfTest,Count,0x10001,42\r\n"
+        "HKCU,Software\\NovaHinfTest,List,0x10000,one,two\r\n"
+        "HKCU,Software\\NovaHinfTest,Path,0x20000,\"%%WINDIR%%\\x\"\r\n"
+        "HKCU,Software\\NovaHinfTest,Old,0x2,new\r\n"
+        "[Gone]\r\nHKCU,Software\\NovaHinfTest,Drop\r\n"
+        "[Plain]\r\nHKCU,Software\\NovaHinfTest,Undecorated,,yes\r\n"
+        "[Strings]\r\nWho=\"Nova Setup\"\r\n";
+    HANDLE f = CreateFileW(inf, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    DWORD put = 0;
+    CHECK("InstallHinfSection: write the INF", f != INVALID_HANDLE_VALUE && WriteFile(f, text, sizeof text - 1, &put, NULL));
+    if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+    HKEY k;
+    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\NovaHinfTest");
+    if (!RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\NovaHinfTest", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL)) {
+        RegSetValueExW(k, L"Old", 0, REG_SZ, (const BYTE *)L"kept", 10);
+        RegSetValueExW(k, L"Drop", 0, REG_SZ, (const BYTE *)L"x", 4);
+        RegCloseKey(k);
+    }
+    HMODULE sa = LoadLibraryW(L"setupapi.dll");
+    void (WINAPI *install)(HWND, HINSTANCE, LPCWSTR, INT) =
+        sa ? (void (WINAPI *)(HWND, HINSTANCE, LPCWSTR, INT))GetProcAddress(sa, "InstallHinfSectionW") : NULL;
+    CHECK("InstallHinfSectionW exported", install != NULL);
+    if (!install) return;
+    swprintf(cmd, MAX_PATH + 64, L"DefaultInstall 128 %ls", inf);
+    install(NULL, NULL, cmd, 0);
+    WCHAR sz[MAX_PATH];
+    DWORD d = 0, n, type;
+    BOOL open = !RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\NovaHinfTest", 0, KEY_READ, &k);
+    CHECK("InstallHinfSection: AddReg made the key", open);
+    if (!open) return;
+    n = sizeof sz;
+    CHECK("AddReg: a string from [Strings]", !RegQueryValueExW(k, L"Name", NULL, &type, (BYTE *)sz, &n) && type == REG_SZ && !wcscmp(sz, L"Nova Setup"));
+    n = sizeof d;
+    CHECK("AddReg: a DWORD", !RegQueryValueExW(k, L"Count", NULL, &type, (BYTE *)&d, &n) && type == REG_DWORD && d == 42);
+    n = sizeof sz;
+    CHECK("AddReg: a multi-string", !RegQueryValueExW(k, L"List", NULL, &type, (BYTE *)sz, &n) && type == REG_MULTI_SZ &&
+          !wcscmp(sz, L"one") && !wcscmp(sz + 4, L"two"));
+    n = sizeof sz;
+    CHECK("AddReg: an expandable string", !RegQueryValueExW(k, L"Path", NULL, &type, (BYTE *)sz, &n) && type == REG_EXPAND_SZ &&
+          !wcscmp(sz, L"%WINDIR%\\x"));
+    n = sizeof sz;
+    CHECK("AddReg: NOCLOBBER keeps a value", !RegQueryValueExW(k, L"Old", NULL, NULL, (BYTE *)sz, &n) && !wcscmp(sz, L"kept"));
+    CHECK("DelReg: the value is gone", RegQueryValueExW(k, L"Drop", NULL, NULL, NULL, NULL) != ERROR_SUCCESS);
+    CHECK("the decorated section, not the plain one", RegQueryValueExW(k, L"Undecorated", NULL, NULL, NULL, NULL) != ERROR_SUCCESS);
+    RegCloseKey(k);
+    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\NovaHinfTest");
+    DeleteFileW(inf);
+}
+
+/* CreateSymbolicLink on a file (Wine Mono's installer links its GAC to its
+ * assemblies): the link reads as the file */
+static void symlink_file(void)
+{
+    WCHAR dir[MAX_PATH], target[MAX_PATH], link[MAX_PATH], rel[MAX_PATH];
+    GetTempPathW(MAX_PATH, dir);
+    swprintf(target, MAX_PATH, L"%lslinktarget.txt", dir);
+    swprintf(link, MAX_PATH, L"%lslinkname.txt", dir);
+    swprintf(rel, MAX_PATH, L"%lslinkrel.txt", dir);
+    DeleteFileW(link);
+    DeleteFileW(rel);
+    HANDLE f = CreateFileW(target, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    DWORD n = 0;
+    if (f != INVALID_HANDLE_VALUE) { WriteFile(f, "linked", 6, &n, NULL); CloseHandle(f); }
+    CHECK("CreateSymbolicLinkW: a file", CreateSymbolicLinkW(link, target, 0));
+    CHECK("CreateSymbolicLinkW: a relative target", CreateSymbolicLinkW(rel, L"linktarget.txt", 0));
+    char b[16] = {0};
+    f = CreateFileW(link, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    n = 0;
+    if (f != INVALID_HANDLE_VALUE) { ReadFile(f, b, sizeof b - 1, &n, NULL); CloseHandle(f); }
+    CHECK("the link reads as the file", n == 6 && !memcmp(b, "linked", 6));
+    CHECK("CreateSymbolicLinkW: a missing target fails", !CreateSymbolicLinkW(link, L"C:\\nowhere\\none.txt", 0));
+    DeleteFileW(link);
+    DeleteFileW(rel);
+    DeleteFileW(target);
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 2 && !strcmp(argv[1], "child")) return child(!strcmp(argv[2], "elevated"));
@@ -779,6 +873,8 @@ int main(int argc, char **argv)
     taskdialog();
     shortcut_props();
     protect_memory();
+    hinf();
+    symlink_file();
     printf("setuptest: %d passed, %d failed\n", pass, fail);
     return fail != 0;
 }

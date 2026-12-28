@@ -78,6 +78,8 @@ typedef struct GpImage {
     int type;                       /* ImageTypeBitmap */
     plutovg_surface_t *s;           /* premultiplied BGRA */
     PixelFormat fmt;                /* the format the program sees */
+    ARGB *pal;                      /* an indexed format's palette (256 entries; NULL otherwise) */
+    UINT pal_count, pal_flags;
     GUID raw;                       /* the file format it came from */
     /* LockBits */
     BOOL locked;

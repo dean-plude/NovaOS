@@ -1099,7 +1099,7 @@ static void rb_run(Inst *in)
  * ----------------------------------------------------------------------- */
 typedef struct {
     int      row;                    /* File table row */
-    char     key[80];
+    char     key[260];               /* (a File key can be long: Wine Mono's are paths) */
     char     target[MAX_PATH];
     uint32_t size;
     int      sequence;
@@ -3804,8 +3804,11 @@ int MsiRunInstall(const MsiRequest *req, char *err, int err_cap)
         inst_free(in);
         free(in);
     }
-    /* the package's own dialogs already told the user how it went */
-    if (ui) msiui_end(ui, dialogs ? MSI_OK : r, req->ui_level >= MSIUI_FULL && !dialogs, err);
+    /* the package's own dialogs already told the user how it went; a
+     * package without dialogs ends as Windows' basic UI does, with no box
+     * when it went well (an installer that runs msiexec for a package of
+     * its own, as Wine Mono's does, would wait on that box) */
+    if (ui) msiui_end(ui, dialogs ? MSI_OK : r, false, err);
     if (no_redirect) Wow64RevertWow64FsRedirection(redirect);
     return r;
 }

@@ -6,8 +6,11 @@
 # classes take a licence's RTF and answer the Rich Edit messages; oleaut32's
 # variant arithmetic (VarAdd ... VarCmp, Delphi's variant operators) works;
 # "setuptest bigfile" writes, reads and deletes a 300 MB file on C: (files
-# stopped at 256 MB, under GOG Galaxy's 342 MB offline installer).
-DOC = '`setuptest` (UAC on, run as administrator, Rich Edit with RTF, variant arithmetic, a 300 MB file on C:, 64- and 32-bit)'
+# stopped at 256 MB, under GOG Galaxy's 342 MB offline installer);
+# InstallHinfSection carries out an INF section's AddReg and DelReg
+# (Wine Mono's installer runs it), and a file's symbolic link reads as
+# the file.
+DOC = '`setuptest` (UAC on, run as administrator, Rich Edit with RTF, variant arithmetic, a 300 MB file on C:, InstallHinfSection, file symbolic links, 64- and 32-bit)'
 
 TESTS = [
     Test('setup x64', 'setuptest', [r'setuptest: \d+ passed, 0 failed']),

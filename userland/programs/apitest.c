@@ -388,6 +388,47 @@ int main(int argc, char **argv)
                                      hc.lpszDefaultScheme);
     }
 
+    /* a heap made to hold code (HEAP_CREATE_ENABLE_EXECUTE: Mono's code
+     * manager) gives memory that runs; the process heap's does not need to */
+    {
+        HANDLE xh = HeapCreate(0x00040000 /* HEAP_CREATE_ENABLE_EXECUTE */, 0, 0);
+        CHECK("HeapCreate(HEAP_CREATE_ENABLE_EXECUTE)", xh != NULL);
+        BYTE *code = xh ? HeapAlloc(xh, 0, 64) : NULL;
+        CHECK("HeapAlloc on it", code != NULL);
+        if (code) {
+            static const BYTE ret42[] = { 0xB8, 42, 0, 0, 0, 0xC3 };     /* mov eax, 42; ret */
+            memcpy(code, ret42, sizeof ret42);
+            MEMORY_BASIC_INFORMATION mbi;
+            CHECK("its memory may run code", VirtualQuery(code, &mbi, sizeof mbi) &&
+                  (mbi.Protect & (PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_READ | PAGE_EXECUTE)));
+            CHECK("code in it runs", ((int (*)(void))code)() == 42);
+            BYTE *big = HeapAlloc(xh, 0, 512 * 1024);
+            CHECK("a large block of it may run code too", big && VirtualQuery(big, &mbi, sizeof mbi) &&
+                  (mbi.Protect & (PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_READ | PAGE_EXECUTE)));
+            if (big) HeapFree(xh, 0, big);
+            CHECK("HeapFree on it", HeapFree(xh, 0, code));
+        }
+    }
+    /* the system's window classes, asked for with no instance (Windows
+     * Forms superclasses BUTTON and STATIC this way) */
+    {
+        typedef BOOL (WINAPI *GciFn)(HINSTANCE, LPCWSTR, WNDCLASSW *);
+        GciFn gci = (GciFn)GetProcAddress(LoadLibraryW(L"user32.dll"), "GetClassInfoW");
+        WNDCLASSW wc;
+        memset(&wc, 0, sizeof wc);
+        BOOL got = gci ? gci(NULL, L"BUTTON", &wc) : 0;
+        CHECK("GetClassInfoW(NULL, BUTTON)", got && wc.lpfnWndProc);
+        CHECK("its result reads as true in one byte too", (got & 0xFF) != 0);
+        memset(&wc, 0, sizeof wc);
+        CHECK("GetClassInfoW(NULL, STATIC)", gci && gci(NULL, L"STATIC", &wc) && wc.lpfnWndProc);
+    }
+    /* kernel32's own VerLanguageNameW (Mono's Windows Forms calls it) */
+    {
+        typedef DWORD (WINAPI *VlnFn)(DWORD, LPWSTR, DWORD);
+        VlnFn vln = (VlnFn)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "VerLanguageNameW");
+        WCHAR ln[64] = { 0 };
+        CHECK("kernel32 VerLanguageNameW", vln && vln(0x409, ln, 64) == 23 && !lstrcmpW(ln, L"English (United States)"));
+    }
     printf("apitest: %d passed, %d failed\n", pass, fail);
     return fail != 0;
 }

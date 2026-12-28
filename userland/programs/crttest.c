@@ -70,6 +70,21 @@ int main(void)
     CHECK(fabs(exp(1.0) - M_E) < 1e-12 && fabs(log(M_E) - 1) < 1e-12);
     CHECK(fabs(pow(2.0, 10) - 1024) < 1e-12 && fabs(pow(2.0, 0.5) - sqrt(2.0)) < 1e-12);
     CHECK(fabs(atan2(1, 1) - M_PI / 4) < 1e-12 && floor(-1.5) == -2 && ceil(1.2) == 2);
+    /* a double's digits (Mono formats doubles with _ecvt_s) */
+    {
+        extern char *_ecvt(double, int, int *, int *);
+        extern char *_fcvt(double, int, int *, int *);
+        extern int _ecvt_s(char *, size_t, double, int, int *, int *);
+        int dec = 99, sign = 99;
+        char e[64];
+        CHECK(_ecvt_s(e, sizeof e, 1234.5, 17, &dec, &sign) == 0 && !strcmp(e, "12345000000000000") && dec == 4 && sign == 0);
+        CHECK(!strcmp(_ecvt(-0.00125, 3, &dec, &sign), "125") && dec == -2 && sign == 1);
+        CHECK(!strcmp(_ecvt(0.0, 3, &dec, &sign), "000") && dec == 0);
+        CHECK(!strcmp(_ecvt(9.96, 2, &dec, &sign), "10") && dec == 2);
+        CHECK(!strcmp(_fcvt(3.14159, 2, &dec, &sign), "314") && dec == 1 && sign == 0);
+        CHECK(!strcmp(_fcvt(0.0123, 3, &dec, &sign), "12") && dec == -1);
+        CHECK(!strcmp(_fcvt(0.0, 2, &dec, &sign), "00") && dec == 0);
+    }
     /* time */
     time_t now = time(0);
     struct tm *tm = gmtime(&now);

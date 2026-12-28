@@ -508,6 +508,7 @@ NTSYSAPI PVOID    NTAPI RtlAllocateHeap(PVOID heap, ULONG flags, SIZE_T n);
 NTSYSAPI BOOLEAN  NTAPI RtlFreeHeap(PVOID heap, ULONG flags, PVOID p);
 NTSYSAPI PVOID    NTAPI RtlReAllocateHeap(PVOID heap, ULONG flags, PVOID p, SIZE_T n);
 NTSYSAPI SIZE_T   NTAPI RtlSizeHeap(PVOID heap, ULONG flags, const VOID *p);
+NTSYSAPI PVOID    NTAPI RtlCreateHeap(ULONG flags, PVOID base, SIZE_T reserve, SIZE_T commit, PVOID lock, PVOID params);
 NTSYSAPI PVOID    NTAPI RtlGetProcessHeap(void);
 NTSYSAPI VOID     NTAPI RtlInitUnicodeString(PUNICODE_STRING us, const WCHAR *s);
 NTSYSAPI __declspec(noreturn) VOID NTAPI RtlExitUserProcess(NTSTATUS status);

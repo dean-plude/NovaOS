@@ -95,6 +95,71 @@ static GpImage *image_new(plutovg_surface_t *s, PixelFormat fmt)
     return i;
 }
 
+/* Indexed bitmaps (1, 4 and 8 bits a pixel) keep their pixels as colours in
+ * the surface like every other, and a palette beside them: LockBits in
+ * their own format hands out indices (the nearest entry of each colour) and
+ * takes them back through the palette, and a new palette recolours the
+ * pixels as it does on Windows */
+static BOOL is_indexed(PixelFormat f)
+{
+    return f == PixelFormat1bppIndexed || f == PixelFormat4bppIndexed || f == PixelFormat8bppIndexed;
+}
+
+/* GDI+'s own palettes for a new indexed bitmap: black and white; the 16
+ * VGA colours; the halftone palette (those 16, 24 empty entries, a 6x6x6
+ * cube) */
+static BOOL default_palette(GpImage *i)
+{
+    i->pal = xalloc(256 * sizeof(ARGB));
+    if (!i->pal) return FALSE;
+    memset(i->pal, 0, 256 * sizeof(ARGB));
+    if (i->fmt == PixelFormat1bppIndexed) {
+        i->pal[0] = 0xFF000000u;
+        i->pal[1] = 0xFFFFFFFFu;
+        i->pal_count = 2;
+        i->pal_flags = 2;                               /* PaletteFlagsGrayScale */
+        return TRUE;
+    }
+    static const BYTE cube[6] = { 0x00, 0x33, 0x66, 0x99, 0xCC, 0xFF };
+    for (UINT k = 0; k < 8; k++)
+        i->pal[k] = 0xFF000000u | (k & 1 ? 0x800000u : 0) | (k & 2 ? 0x8000u : 0) | (k & 4 ? 0x80u : 0);
+    i->pal[8] = 0xFFC0C0C0u;
+    for (UINT k = 9; k < 16; k++)
+        i->pal[k] = 0xFF000000u | (k & 1 ? 0xFF0000u : 0) | (k & 2 ? 0xFF00u : 0) | (k & 4 ? 0xFFu : 0);
+    if (i->fmt == PixelFormat4bppIndexed) { i->pal_count = 16; i->pal_flags = 0; return TRUE; }
+    for (UINT k = 40; k < 256; k++)
+        i->pal[k] = 0xFF000000u | cube[(k - 40) % 6] | cube[(k - 40) / 6 % 6] << 8 | cube[(k - 40) / 36 % 6] << 16;
+    i->pal_count = 256;
+    i->pal_flags = 4;                                   /* PaletteFlagsHalftone */
+    return TRUE;
+}
+
+static BOOL copy_palette(GpImage *to, const GpImage *from)
+{
+    if (!from->pal) return TRUE;
+    to->pal = xalloc(256 * sizeof(ARGB));
+    if (!to->pal) return FALSE;
+    memcpy(to->pal, from->pal, 256 * sizeof(ARGB));
+    to->pal_count = from->pal_count;
+    to->pal_flags = from->pal_flags;
+    return TRUE;
+}
+
+/* the entry nearest a (straight, not premultiplied) colour */
+static UINT nearest_entry(const ARGB *pal, UINT n, ARGB c)
+{
+    UINT best = 0;
+    unsigned long best_d = ~0ul;
+    for (UINT k = 0; k < n; k++) {
+        if (pal[k] == c) return k;
+        int da = (int)(pal[k] >> 24) - (int)(c >> 24), dr = (int)(pal[k] >> 16 & 255) - (int)(c >> 16 & 255),
+            dg = (int)(pal[k] >> 8 & 255) - (int)(c >> 8 & 255), db = (int)(pal[k] & 255) - (int)(c & 255);
+        unsigned long d = (unsigned long)(da * da + dr * dr + dg * dg + db * db);
+        if (d < best_d) { best_d = d; best = k; }
+    }
+    return best;
+}
+
 static const GUID *sniff(const BYTE *d, size_t n)
 {
     if (n >= 8 && !memcmp(d, "\x89PNG", 4)) return &FMT_PNG;
@@ -318,6 +383,38 @@ static void export_rows(plutovg_surface_t *s, BYTE *dst, INT stride, PixelFormat
     }
 }
 
+/* rows of palette indices in and out of an indexed bitmap's surface */
+static void import_indexed(GpImage *i, const BYTE *src, INT stride, PixelFormat f, int x0, int y0, int w, int h)
+{
+    BYTE *dst = plutovg_surface_get_data(i->s);
+    int ds = plutovg_surface_get_stride(i->s), bits = bpp_of(f);
+    for (int y = 0; y < h; y++) {
+        const BYTE *r = src + (ptrdiff_t)y * stride;
+        DWORD *d = (DWORD *)(dst + (ptrdiff_t)(y0 + y) * ds) + x0;
+        for (int x = 0; x < w; x++) {
+            UINT k = bits == 8 ? r[x] : bits == 4 ? (UINT)(r[x / 2] >> (x & 1 ? 0 : 4) & 15) : (UINT)(r[x / 8] >> (7 - x % 8) & 1);
+            d[x] = premul(k < i->pal_count ? i->pal[k] : 0xFF000000u);
+        }
+    }
+}
+
+static void export_indexed(GpImage *i, BYTE *dst, INT stride, PixelFormat f, int x0, int y0, int w, int h)
+{
+    const BYTE *src = plutovg_surface_get_data(i->s);
+    int ss = plutovg_surface_get_stride(i->s), bits = bpp_of(f);
+    for (int y = 0; y < h; y++) {
+        BYTE *r = dst + (ptrdiff_t)y * stride;
+        const DWORD *sp = (const DWORD *)(src + (ptrdiff_t)(y0 + y) * ss) + x0;
+        if (bits < 8) memset(r, 0, (size_t)(w * bits + 7) / 8);
+        for (int x = 0; x < w; x++) {
+            UINT k = nearest_entry(i->pal, i->pal_count, unpremul(sp[x]));
+            if (bits == 8) r[x] = (BYTE)k;
+            else if (bits == 4) r[x / 2] |= (BYTE)((k & 15) << (x & 1 ? 0 : 4));
+            else r[x / 8] |= (BYTE)((k & 1) << (7 - x % 8));
+        }
+    }
+}
+
 static BOOL format_ok(PixelFormat f)
 {
     return f == PixelFormat24bppRGB || f == PixelFormat32bppRGB || f == PixelFormat32bppARGB ||
@@ -327,12 +424,25 @@ static BOOL format_ok(PixelFormat f)
 GDIPAPI GpStatus GDIPCALL GdipCreateBitmapFromScan0(INT w, INT h, INT stride, PixelFormat f, BYTE *scan0, GpBitmap **out)
 {
     if (!out || w <= 0 || h <= 0) return InvalidParameter;
-    if (!format_ok(f)) {
-        if (!scan0 && (f == PixelFormat8bppIndexed || f == PixelFormat4bppIndexed || f == PixelFormat1bppIndexed)) f = PixelFormat32bppARGB;
-        else return NotImplemented;
-    }
+    if (!format_ok(f) && !is_indexed(f)) return NotImplemented;
     plutovg_surface_t *s = plutovg_surface_create(w, h);
     if (!s) return OutOfMemory;
+    if (is_indexed(f)) {
+        if (scan0 && !stride) { plutovg_surface_destroy(s); return InvalidParameter; }
+        GpImage *i = image_new(s, f);
+        if (!i) return OutOfMemory;
+        if (!default_palette(i)) { GdipDisposeImage(i); return OutOfMemory; }
+        if (scan0) import_indexed(i, scan0, stride, f, 0, 0, w, h);
+        else {                                          /* every pixel index 0 */
+            DWORD c0 = premul(i->pal[0]);
+            for (int y = 0; y < h; y++) {
+                DWORD *d = (DWORD *)(plutovg_surface_get_data(s) + (ptrdiff_t)y * plutovg_surface_get_stride(s));
+                for (int x = 0; x < w; x++) d[x] = c0;
+            }
+        }
+        *out = i;
+        return Ok;
+    }
     if (scan0) {
         if (!stride) return InvalidParameter;
         import_rows(s, scan0, stride, f, 0, 0, w, h);
@@ -479,6 +589,7 @@ GDIPAPI GpStatus GDIPCALL GdipCloneImage(GpImage *i, GpImage **out)
                plutovg_surface_get_data(i->s) + (ptrdiff_t)y * plutovg_surface_get_stride(i->s), (size_t)w * 4);
     GpImage *c = image_new(s, i->fmt);
     if (!c) return OutOfMemory;
+    if (!copy_palette(c, i)) { GdipDisposeImage(c); return OutOfMemory; }
     c->raw = i->raw;
     *out = c;
     return Ok;
@@ -495,6 +606,7 @@ GDIPAPI GpStatus GDIPCALL GdipCloneBitmapAreaI(INT x, INT y, INT w, INT h, Pixel
                plutovg_surface_get_data(src->s) + (ptrdiff_t)(y + r) * plutovg_surface_get_stride(src->s) + x * 4, (size_t)w * 4);
     GpImage *c = image_new(s, format_ok(f) ? f : src->fmt);
     if (!c) return OutOfMemory;
+    if (is_indexed(c->fmt) && !copy_palette(c, src)) { GdipDisposeImage(c); return OutOfMemory; }
     *out = c;
     return Ok;
 }
@@ -506,6 +618,7 @@ GDIPAPI GpStatus GDIPCALL GdipDisposeImage(GpImage *i)
     if (!i) return InvalidParameter;
     if (i->lock_own) xfree(i->lock_buf);
     plutovg_surface_destroy(i->s);
+    xfree(i->pal);
     xfree(i);
     return Ok;
 }
@@ -540,16 +653,48 @@ GDIPAPI GpStatus GDIPCALL GdipGetImageHorizontalResolution(GpImage *i, REAL *r) 
 GDIPAPI GpStatus GDIPCALL GdipGetImageVerticalResolution(GpImage *i, REAL *r) { if (!i || !r) return InvalidParameter; *r = 96.f; return Ok; }
 GDIPAPI GpStatus GDIPCALL GdipBitmapSetResolution(GpBitmap *b, REAL x, REAL y) { (void)x; (void)y; return b ? Ok : InvalidParameter; }
 
-/* every bitmap is direct colour: an empty palette */
-GDIPAPI GpStatus GDIPCALL GdipGetImagePaletteSize(GpImage *i, INT *size) { if (!i || !size) return InvalidParameter; *size = sizeof(ColorPalette); return Ok; }
-GDIPAPI GpStatus GDIPCALL GdipGetImagePalette(GpImage *i, ColorPalette *p, INT size)
+/* an indexed bitmap's palette; a direct-colour one's is empty */
+GDIPAPI GpStatus GDIPCALL GdipGetImagePaletteSize(GpImage *i, INT *size)
 {
-    if (!i || !p || size < (INT)sizeof(ColorPalette)) return InvalidParameter;
-    p->Flags = 0;
-    p->Count = 0;
+    if (!i || !size) return InvalidParameter;
+    *size = (INT)(2 * sizeof(UINT) + (i->pal_count ? i->pal_count : 1) * sizeof(ARGB));
     return Ok;
 }
-GDIPAPI GpStatus GDIPCALL GdipSetImagePalette(GpImage *i, const ColorPalette *p) { return i && p ? Ok : InvalidParameter; }
+GDIPAPI GpStatus GDIPCALL GdipGetImagePalette(GpImage *i, ColorPalette *p, INT size)
+{
+    INT need;
+    if (!i || !p || GdipGetImagePaletteSize(i, &need) != Ok || size < need) return InvalidParameter;
+    p->Flags = i->pal_count ? i->pal_flags : 0;
+    p->Count = i->pal_count;
+    if (i->pal_count) memcpy(p->Entries, i->pal, i->pal_count * sizeof(ARGB));
+    return Ok;
+}
+GDIPAPI GpStatus GDIPCALL GdipSetImagePalette(GpImage *i, const ColorPalette *p)
+{
+    if (!i || !p || p->Count < 1 || p->Count > 256) return InvalidParameter;
+    if (!i->pal) return Ok;                             /* (a direct-colour bitmap has no use for it) */
+    /* each pixel keeps its index, so it takes the new entry's colour */
+    int w = plutovg_surface_get_width(i->s), h = plutovg_surface_get_height(i->s);
+    for (int y = 0; y < h; y++) {
+        DWORD *d = (DWORD *)(plutovg_surface_get_data(i->s) + (ptrdiff_t)y * plutovg_surface_get_stride(i->s));
+        DWORD last_in = 0, last_out = 0;
+        BOOL have = FALSE;
+        for (int x = 0; x < w; x++) {
+            if (!have || d[x] != last_in) {
+                UINT k = nearest_entry(i->pal, i->pal_count, unpremul(d[x]));
+                last_in = d[x];
+                last_out = premul(k < p->Count ? p->Entries[k] : 0xFF000000u);
+                have = TRUE;
+            }
+            d[x] = last_out;
+        }
+    }
+    memset(i->pal, 0, 256 * sizeof(ARGB));
+    memcpy(i->pal, p->Entries, p->Count * sizeof(ARGB));
+    i->pal_count = p->Count;
+    i->pal_flags = p->Flags;
+    return Ok;
+}
 
 GDIPAPI GpStatus GDIPCALL GdipGetImageThumbnail(GpImage *i, UINT w, UINT h, GpImage **out, void *cb, void *data);
 
@@ -557,7 +702,8 @@ GDIPAPI GpStatus GDIPCALL GdipBitmapGetPixel(GpBitmap *b, INT x, INT y, ARGB *c)
 {
     if (!b || !c || x < 0 || y < 0 || x >= plutovg_surface_get_width(b->s) || y >= plutovg_surface_get_height(b->s)) return InvalidParameter;
     *c = unpremul(((DWORD *)(plutovg_surface_get_data(b->s) + (ptrdiff_t)y * plutovg_surface_get_stride(b->s)))[x]);
-    if (!(b->fmt & 0x00040000)) *c |= 0xFF000000u;
+    if (b->pal) *c = b->pal[nearest_entry(b->pal, b->pal_count, *c)];   /* (its entry, exactly) */
+    else if (!(b->fmt & 0x00040000)) *c |= 0xFF000000u;
     return Ok;
 }
 GDIPAPI GpStatus GDIPCALL GdipBitmapSetPixel(GpBitmap *b, INT x, INT y, ARGB c)
@@ -574,7 +720,7 @@ GDIPAPI GpStatus GDIPCALL GdipBitmapLockBits(GpBitmap *b, const GpRect *rect, UI
     int W = plutovg_surface_get_width(b->s), H = plutovg_surface_get_height(b->s);
     GpRect r = rect ? *rect : (GpRect){ 0, 0, W, H };
     if (r.X < 0 || r.Y < 0 || r.Width <= 0 || r.Height <= 0 || r.X + r.Width > W || r.Y + r.Height > H) return InvalidParameter;
-    if (!format_ok(f)) return NotImplemented;
+    if (!format_ok(f) && !(is_indexed(f) && f == b->fmt)) return NotImplemented;
     INT stride = ((r.Width * bpp_of(f) + 31) / 32) * 4;
     BYTE *buf;
     if (flags & ImageLockModeUserInputBuf) {
@@ -587,7 +733,10 @@ GDIPAPI GpStatus GDIPCALL GdipBitmapLockBits(GpBitmap *b, const GpRect *rect, UI
         if (!buf) return OutOfMemory;
         b->lock_own = TRUE;
     }
-    if (flags & ImageLockModeRead) export_rows(b->s, buf, stride, f, r.X, r.Y, r.Width, r.Height);
+    if (flags & ImageLockModeRead) {
+        if (is_indexed(f)) export_indexed(b, buf, stride, f, r.X, r.Y, r.Width, r.Height);
+        else export_rows(b->s, buf, stride, f, r.X, r.Y, r.Width, r.Height);
+    }
     b->locked = TRUE;
     b->lock_flags = flags;
     b->lock_rect = r;
@@ -607,8 +756,12 @@ GDIPAPI GpStatus GDIPCALL GdipBitmapUnlockBits(GpBitmap *b, BitmapData *d)
 {
     if (!b || !d) return InvalidParameter;
     if (!b->locked) return WrongState;
-    if (b->lock_flags & ImageLockModeWrite)
-        import_rows(b->s, b->lock_buf, b->lock_stride, b->lock_fmt, b->lock_rect.X, b->lock_rect.Y, b->lock_rect.Width, b->lock_rect.Height);
+    if (b->lock_flags & ImageLockModeWrite) {
+        if (is_indexed(b->lock_fmt))
+            import_indexed(b, b->lock_buf, b->lock_stride, b->lock_fmt, b->lock_rect.X, b->lock_rect.Y, b->lock_rect.Width, b->lock_rect.Height);
+        else
+            import_rows(b->s, b->lock_buf, b->lock_stride, b->lock_fmt, b->lock_rect.X, b->lock_rect.Y, b->lock_rect.Width, b->lock_rect.Height);
+    }
     if (b->lock_own) xfree(b->lock_buf);
     b->lock_buf = NULL;
     b->lock_own = FALSE;

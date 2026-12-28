@@ -9,8 +9,9 @@
 # dragged there, and from the menu of what to do with the capture "Save
 # directly" saves it as a PNG on the desktop (C:\Desktop, its default
 # folder).  A second region capture leaves that menu up for the screenshot,
-# which must match tests/reference/greenshot.png.  Windowed, takes the
-# keyboard.
+# which must match tests/reference/greenshot.png; a click on its Close
+# closes it, and Greenshot, still in the notification area, is stopped.
+# Windowed, takes the keyboard.
 import time
 
 DOC = 'Greenshot (a .NET Framework program on Wine Mono: captures a region of the screen)'
@@ -41,4 +42,5 @@ APP = App('Greenshot', '1.2.10.6',
           'Greenshot', [Test('install from the App Store', 'store install Greenshot', store='Greenshot', timeout=1800),
                         Test('capture a region', rf'start {GREENSHOT}\Greenshot.exe', timeout=300),
                         Test('saved capture', r'cmd.exe /c "dir /b C:\Desktop"', [r'\d{4}-\d{2}-\d{2} [^\r\n]*\.png'])],
-          store='Greenshot', gui=True, runtimes=['Wine Mono'], interact=capture)
+          store='Greenshot', gui=True, runtimes=['Wine Mono'], interact=capture,
+          closes=[lambda nova: nova.click(717, 708)], close_wait=30)   # (the menu's Close)

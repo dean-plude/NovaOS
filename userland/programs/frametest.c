@@ -255,6 +255,22 @@ int main(void)
           (long)(wr.right - wr.left), (long)(wr.bottom - wr.top));
     DestroyWindow(top);
 
+    /* An overlapped window whose caption and border the program takes away
+     * after making it (Windows Forms' FormBorderStyle.None) has none: its
+     * client area is the whole window */
+    {
+        HWND bare = make(L"frametest bare", DefWindowProcW, L"borderless", 150, 120, 300, 200);
+        SetWindowLongW(bare, GWL_STYLE, GetWindowLongW(bare, GWL_STYLE) & ~(WS_CAPTION | WS_THICKFRAME | WS_SYSMENU |
+                                                                           WS_MINIMIZEBOX | WS_MAXIMIZEBOX));
+        frame_changed(bare);
+        ShowWindow(bare, SW_SHOW);
+        PUMP_UNTIL(0, 300);
+        insets(bare, &in);
+        check(same_rect(&in, 0, 0, 0, 0), "an overlapped window without its caption has no title bar (insets %ld, %ld, %ld, %ld)",
+              (long)in.left, (long)in.top, (long)in.right, (long)in.bottom);
+        DestroyWindow(bare);
+    }
+
     HWND h = make(L"frametest whole", whole_proc, L"winit-like", 200, 150, 480, 320);
     frame_changed(h);                                       /* (winit, as it applies its window flags) */
     ShowWindow(h, SW_SHOW);

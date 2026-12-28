@@ -572,7 +572,10 @@ static int framed_style(Wnd *w)
     if (w->parent || w->foreign_parent) return 0;           /* (embedded in another process's window: no frame) */
     if (w->style & WS_CHILD) return 0;                      /* (a child window another process is to hold) */
     if (w->flags & WF_MENU_TRACK) return 0;
-    return (w->style & WS_CAPTION) == WS_CAPTION || !(w->style & WS_POPUP);
+    /* (an overlapped window gets WS_CAPTION when it is made; a program
+     * that takes the caption away later, as Windows Forms does for a
+     * FormBorderStyle.None form, gets no title bar, as on Windows) */
+    return (w->style & WS_CAPTION) == WS_CAPTION;
 }
 
 /* ... and that get it: not those that draw their own title bar (WF_OWN_FRAME) */

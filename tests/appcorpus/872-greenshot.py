@@ -5,9 +5,12 @@
 # on Wine Mono, and it sits in the notification area with Print Screen
 # registered as its hot key (RegisterHotKey).  Its first start asks for a
 # language (Enter: English).  Print Screen opens its region capture over
-# the frozen screen, a rectangle is dragged there, and from the menu of
-# what to do with the capture "Save directly" saves it as a PNG on the
-# desktop (C:\Desktop, its default folder).  Windowed, takes the keyboard.
+# the frozen screen (its magnifier follows the pointer), a rectangle is
+# dragged there, and from the menu of what to do with the capture "Save
+# directly" saves it as a PNG on the desktop (C:\Desktop, its default
+# folder).  A second region capture leaves that menu up for the screenshot,
+# which must match tests/reference/greenshot.png.  Windowed, takes the
+# keyboard.
 import time
 
 DOC = 'Greenshot (a .NET Framework program on Wine Mono: captures a region of the screen)'
@@ -15,24 +18,20 @@ GREENSHOT = r'C:\Programs\Greenshot'
 
 
 def capture(nova, echo):
-    """Its first start, then Print Screen and a rectangle (the steps shown
-    in the log while the test is being worked out)"""
+    """Its first start (English), then two region captures: the first saved
+    from its menu, the second's menu left up"""
     time.sleep(90)
-    show_screen(nova, 'greenshot-started.png')
-    nova.keys('ret')
+    nova.keys('ret')                    # (English, in its language chooser)
     time.sleep(30)
-    show_screen(nova, 'greenshot-after-enter.png')
-    nova.move_to(300, 200)              # (where the region will start)
-    nova.keys('print')
-    time.sleep(30)
-    show_screen(nova, 'greenshot-print.png')
-    nova.drag(300, 200, 700, 500)
-    time.sleep(30)
-    show_screen(nova, 'greenshot-dragged.png')
-    nova.keys('ctrl-alt-f12')           # (its windows, on the serial log)
-    time.sleep(5)
-    nova.click(800, 414)                # its menu's "Save directly (using preferred file output settings)"
-    time.sleep(30)
+    for save in (True, False):
+        nova.move_to(300, 200)          # (where the region starts)
+        nova.keys('print')
+        time.sleep(30)
+        nova.drag(300, 200, 700, 500)
+        time.sleep(30)
+        if save:
+            nova.click(800, 414)        # its menu's "Save directly (using preferred file output settings)"
+            time.sleep(30)
     return None
 
 

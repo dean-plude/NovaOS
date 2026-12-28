@@ -22,12 +22,15 @@ def capture(nova, echo):
     nova.keys('ret')
     time.sleep(30)
     show_screen(nova, 'greenshot-after-enter.png')
+    nova.move_to(300, 200)              # (where the region will start)
     nova.keys('print')
     time.sleep(30)
     show_screen(nova, 'greenshot-print.png')
     nova.drag(300, 200, 700, 500)
     time.sleep(30)
     show_screen(nova, 'greenshot-dragged.png')
+    nova.keys('ctrl-alt-f12')           # (its windows, on the serial log)
+    time.sleep(5)
     nova.click(800, 414)                # its menu's "Save directly (using preferred file output settings)"
     time.sleep(30)
     return None

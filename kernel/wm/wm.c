@@ -414,7 +414,8 @@ void WmDump(void)
         if (top < 0) break;
         done[top] = true;
         const WND *w = &g_windows[top];
-        kprintf("[WM]   #%d \"%s\" z %d%s%s%s%s%s%s owner #%d %s\n", w->id, w->title, w->z,
+        kprintf("[WM]   #%d \"%s\" z %d at %d,%d %dx%d%s%s%s%s%s%s owner #%d %s\n", w->id, w->title, w->z,
+                w->frame.x, w->frame.y, w->frame.w, w->frame.h,
                 w->active ? " active" : "", w->visible ? "" : " hidden", w->minimized ? " minimized" : "",
                 w->disabled ? " disabled" : "", w->popup ? " popup" : "",
                 w->on_close_request ? " asks-to-close" : "", w->owner, w->program);

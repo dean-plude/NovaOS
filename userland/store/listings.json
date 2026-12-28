@@ -248,6 +248,26 @@
       "version": "3.5.2"
     },
     {
+      "name": "KeePass",
+      "publisher": "Dominik Reichl",
+      "summary": "Password manager with an encrypted database (KeePass 2)",
+      "category": "utilities",
+      "url": "https://sourceforge.net/projects/keepass/files/KeePass%202.x/2.62/KeePass-2.62.zip/download",
+      "file": "KeePass-2.62.zip",
+      "dest": "KeePass",
+      "exe": "KeePass\\KeePass.exe",
+      "kind": "archive",
+      "size_mb": 3,
+      "note": "Portable zip; a .NET Framework program: Get installs Wine Mono first",
+      "label": "KP",
+      "color": "#3B73B9",
+      "id": "DominikReichl.KeePass",
+      "version": "2.62",
+      "requires": [
+        "Wine Mono"
+      ]
+    },
+    {
       "name": "KeePassXC",
       "publisher": "KeePassXC Team",
       "summary": "Password manager with an encrypted database",
@@ -797,12 +817,12 @@
     {
       "name": "Wine Mono",
       "publisher": "WineHQ / Mono Project",
-      "summary": "Open-source .NET Framework replacement for legacy WinForms and WPF applications",
+      "summary": "Open-source .NET Framework replacement: runs .NET Framework 2.0 to 4.8 programs, Windows Forms ones too",
       "category": "runtimes",
       "url": "https://dl.winehq.org/wine/wine-mono/9.4.0/wine-mono-9.4.0-x86.msi",
       "file": "wine-mono-9.4.0-x86.msi",
       "dest": null,
-      "exe": null,
+      "exe": "\\Windows\\mono\\mono-2.0\\bin\\libmono-2.0-x86.dll",
       "kind": "setup",
       "size_mb": 95,
       "note": "MSI package providing .NET Framework 2.0-4.8 compatibility; required by older .NET utilities and tools",

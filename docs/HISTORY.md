@@ -20529,6 +20529,19 @@ changes once they are 50 ms old, so animations and overlays that repaint
 nonstop show their frames. `painttest` checks a window that invalidates
 itself in every WM_PAINT and reads the screen under it.
 
+## KeePass 2 in the App Store
+
+KeePass 2, the password manager, is a .NET Framework program, so it can
+run on Wine Mono now that NovaOS starts .NET Framework programs on it
+([Wine Mono](2026-12-28-wine-mono.md)). The App Store has it: its Get
+installs Wine Mono first, then KeePass's portable zip. The nightly corpus
+opens a KDBX 4 database with it and checks its window.
+
+Wine Mono's listing now names the file its package installs, so the
+App Store knows it is installed: a setup with no program file never counted
+as installed, so a program that requires it would have installed it again
+every time.
+
 ## .NET Framework programs on Wine Mono
 
 Programs written for the .NET Framework 2.0 to 4.8 had nothing to run on:

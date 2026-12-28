@@ -528,10 +528,18 @@ typedef struct {
     char          pad[64];                  /* (no line shared with the next arena's lock) */
 } Arena;
 
+/* A heap made with HEAP_CREATE_ENABLE_EXECUTE (Mono keeps the code it
+ * compiles in one) has its own arena, number EXEC_ARENA, its own free
+ * lists and fresh memory from pages that may run code; every other heap
+ * is the process heap */
+#define EXEC_ARENA   NARENAS
 static SIZE_T  class_size[NCLASSES];
-static Arena   arenas[NARENAS];
-static char   *arena_base, *arena_cur, *arena_end, *arena_reserved_end;
+static Arena   arenas[NARENAS + 1];
+typedef struct { char *base, *cur, *end, *reserved_end; ULONG protect; } Region;
+static Region  region = { 0, 0, 0, 0, PAGE_READWRITE };
+static Region  exec_region = { 0, 0, 0, 0, PAGE_EXECUTE_READWRITE };
 static int     heap_ready;
+static int     exec_heap;                       /* (its handle is this variable's address) */
 static volatile long carve_lock;
 
 static void spin_lock(volatile long *l)
@@ -565,8 +573,8 @@ static void heap_init(void)
     PVOID base = 0;
     SIZE_T size = RESERVE_SIZE;
     if (NT_SUCCESS(NtAllocateVirtualMemory(NtCurrentProcess(), &base, 0, &size, MEM_RESERVE, PAGE_READWRITE))) {
-        arena_base = arena_cur = arena_end = base;
-        arena_reserved_end = (char *)base + size;
+        region.base = region.cur = region.end = base;
+        region.reserved_end = (char *)base + size;
     }
     heap_ready = 1;
     RtlGetCurrentPeb()->ProcessHeap = (PVOID)&heap_ready;
@@ -578,27 +586,29 @@ static int class_of(SIZE_T n)
     return -1;
 }
 
-static void *carve(SIZE_T bytes)
+static void *carve(Region *rg, SIZE_T bytes)
 {
-    if (arena_cur + bytes + sizeof(Block) > arena_end) {   /* (the next header's room is committed too) */
+    if (rg->cur + bytes + sizeof(Block) > rg->end) {        /* (the next header's room is committed too) */
         SIZE_T grow = bytes > ARENA_SIZE ? (bytes + ARENA_SIZE - 1) & ~(SIZE_T)(ARENA_SIZE - 1) : ARENA_SIZE;
-        if (!arena_base || arena_end + grow > arena_reserved_end) {
-            /* this reservation is used up: start another */
+        if (!rg->base || rg->end + grow > rg->reserved_end) {
+            /* this reservation is used up: start another (the executable
+             * heap's a small one: it holds code, not data) */
             PVOID base = 0;
-            SIZE_T size = grow > RESERVE_SIZE ? grow : RESERVE_SIZE;
-            if (!NT_SUCCESS(NtAllocateVirtualMemory(NtCurrentProcess(), &base, 0, &size, MEM_RESERVE, PAGE_READWRITE)))
+            SIZE_T want = rg == &exec_region ? 16 * ARENA_SIZE : RESERVE_SIZE;
+            SIZE_T size = grow > want ? grow : want;
+            if (!NT_SUCCESS(NtAllocateVirtualMemory(NtCurrentProcess(), &base, 0, &size, MEM_RESERVE, rg->protect)))
                 return 0;
-            arena_base = arena_cur = arena_end = base;
-            arena_reserved_end = (char *)base + size;
+            rg->base = rg->cur = rg->end = base;
+            rg->reserved_end = (char *)base + size;
         }
-        PVOID at = arena_end;
+        PVOID at = rg->end;
         SIZE_T sz = grow;
-        if (!NT_SUCCESS(NtAllocateVirtualMemory(NtCurrentProcess(), &at, 0, &sz, MEM_COMMIT, PAGE_READWRITE)))
+        if (!NT_SUCCESS(NtAllocateVirtualMemory(NtCurrentProcess(), &at, 0, &sz, MEM_COMMIT, rg->protect)))
             return 0;
-        arena_end += grow;
+        rg->end += grow;
     }
-    void *p = arena_cur;
-    arena_cur += bytes;
+    void *p = rg->cur;
+    rg->cur += bytes;
     return p;
 }
 
@@ -610,22 +620,22 @@ NTSYSAPI PVOID NTAPI RtlGetProcessHeap(void)
 
 NTSYSAPI PVOID NTAPI RtlAllocateHeap(PVOID heap, ULONG flags, SIZE_T n)
 {
-    (void)heap;
     if (!heap_ready) heap_init();
     if (!n) n = 1;
+    BOOL exec = heap == (PVOID)&exec_heap;
     Block *b;
     if (n >= LARGE_MIN - sizeof(Block)) {
         PVOID base = 0;
         SIZE_T size = n + LARGE_DATA;
         if (!NT_SUCCESS(NtAllocateVirtualMemory(NtCurrentProcess(), &base, 0, &size,
-                                                MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)))
+                                                MEM_RESERVE | MEM_COMMIT, exec ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE)))
             return 0;
         b = (Block *)((UCHAR *)base + LARGE_DATA) - 1;
         b->size = n;
         b->tag = HEAP_LARGE;
         return b + 1;                               /* fresh pages are zeroed */
     }
-    int c = class_of(n), a = my_arena();
+    int c = class_of(n), a = exec ? EXEC_ARENA : my_arena();
     Arena *ar = &arenas[a];
     spin_lock(&ar->lock);
     if (ar->free_list[c]) {
@@ -635,7 +645,7 @@ NTSYSAPI PVOID NTAPI RtlAllocateHeap(PVOID heap, ULONG flags, SIZE_T n)
     } else {
         spin_unlock(&ar->lock);
         spin_lock(&carve_lock);
-        b = carve(class_size[c] + sizeof(Block));
+        b = carve(exec ? &exec_region : &region, class_size[c] + sizeof(Block));
         spin_unlock(&carve_lock);
     }
     if (!b) return 0;
@@ -657,7 +667,7 @@ NTSYSAPI BOOLEAN NTAPI RtlFreeHeap(PVOID heap, ULONG flags, PVOID p)
     }
     if ((b->tag & ~(SIZE_T)0xFFFF) != (HEAP_MAGIC & ~(SIZE_T)0xFFFF)) return FALSE;   /* not ours */
     int c = (int)(b->tag & 0xFF), a = (int)(b->tag >> 8 & 0xFF);
-    if (c >= NCLASSES || a >= NARENAS) return FALSE;
+    if (c >= NCLASSES || a > EXEC_ARENA) return FALSE;
     Arena *ar = &arenas[a];
     spin_lock(&ar->lock);
     *(void **)p = ar->free_list[c];
@@ -673,10 +683,14 @@ NTSYSAPI SIZE_T NTAPI RtlSizeHeap(PVOID heap, ULONG flags, const VOID *p)
     return p ? ((const Block *)p - 1)->size : (SIZE_T)-1;
 }
 
-/* Private heaps share the process heap (HeapCreate does the same) */
+/* Private heaps share the process heap (HeapCreate does the same), but
+ * for one that may hold code (HEAP_CREATE_ENABLE_EXECUTE): the
+ * executable heap, shared by all such */
 NTSYSAPI PVOID NTAPI RtlCreateHeap(ULONG flags, PVOID base, SIZE_T reserve, SIZE_T commit, PVOID lock, PVOID params)
 {
-    (void)flags; (void)base; (void)reserve; (void)commit; (void)lock; (void)params;
+    (void)base; (void)reserve; (void)commit; (void)lock; (void)params;
+    if (!heap_ready) heap_init();
+    if (flags & 0x00040000 /* HEAP_CREATE_ENABLE_EXECUTE */) return (PVOID)&exec_heap;
     return RtlGetProcessHeap();
 }
 

@@ -1351,7 +1351,8 @@ WINBASEAPI BOOL WINAPI VirtualProtect(LPVOID addr, SIZE_T size, DWORD protect, L
 }
 
 WINBASEAPI HANDLE WINAPI GetProcessHeap(void) { return RtlGetProcessHeap(); }
-WINBASEAPI HANDLE WINAPI HeapCreate(DWORD f, SIZE_T i, SIZE_T m) { (void)f; (void)i; (void)m; return RtlGetProcessHeap(); }
+/* (one that may hold code gets the executable heap: ntdll's RtlCreateHeap) */
+WINBASEAPI HANDLE WINAPI HeapCreate(DWORD f, SIZE_T i, SIZE_T m) { return RtlCreateHeap(f & 0x00040000, NULL, m, i, NULL, NULL); }
 WINBASEAPI BOOL   WINAPI HeapDestroy(HANDLE heap) { (void)heap; return TRUE; }
 
 WINBASEAPI LPVOID WINAPI HeapAlloc(HANDLE heap, DWORD flags, SIZE_T n)

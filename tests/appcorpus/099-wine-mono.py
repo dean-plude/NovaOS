@@ -124,6 +124,8 @@ def unpack(app, files, programs):
 
 APP = App('Wine Mono', '9.4.0', 'https://dl.winehq.org/wine/wine-mono/9.4.0/wine-mono-9.4.0-x86.msi',
           'Wine Mono', [Test('install from the App Store', 'store install Wine Mono', store='Wine Mono', timeout=1200),
+                        Test('TEMP msi log', r'cmd.exe /c "msiexec /i C:\Downloads\wine-mono-9.4.0-x86.msi /qn /l*v C:\Apps\data\wm.log & findstr /i /c:CREATELINKS /c:Symlinks /c:createlinks /c:Forms C:\Apps\data\wm.log & dir /s C:\Windows\mono\mono-2.0\lib\mono\gac\System.Windows.Forms"',
+                             [r'TEMP never matches'], timeout=900),
                         Test('compile a console program', rf'{MONO}\mcs.exe -out:{O}\hello.exe {T}\hello.cs',
                              timeout=300),
                         Test('run the console program', rf'{O}\hello.exe',

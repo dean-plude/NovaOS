@@ -156,12 +156,40 @@ static MonoAssembly *windows_gac(MonoAssemblyName *aname)
     return NULL;
 }
 
+/* Mono's framework folder (mono-2.0\\lib\\mono\\4.5, and its Facades):
+ * the files Wine Mono's installer links its GAC entries to, for one
+ * whose link is missing (System.Windows.Forms) */
+static char g_lib[MAX_PATH * 3];
+static MonoAssembly *framework_dir(MonoAssemblyName *aname)
+{
+    if (!p_mono_stringify_assembly_name || !p_mono_assembly_open || !g_lib[0]) return NULL;
+    char *full = p_mono_stringify_assembly_name(aname);
+    if (!full) return NULL;
+    char name[256], tok[64], path[MAX_PATH * 4];
+    int n = 0;
+    while (full[n] && full[n] != ',' && n < 255) { name[n] = full[n]; n++; }
+    name[n] = 0;
+    BOOL strong = name_part(full, "PublicKeyToken=", tok, sizeof tok) && lstrcmpiA(tok, "null");
+    if (p_mono_free) p_mono_free(full);
+    if (!name[0] || !strong) return NULL;               /* (the program's own assemblies: Mono finds them) */
+    static const char *const sub[] = { "\\mono\\4.5\\", "\\mono\\4.5\\Facades\\" };
+    for (int i = 0; i < 2; i++) {
+        wsprintfA(path, "%s%s%s.dll", g_lib, sub[i], name);
+        if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) continue;
+        int status = 0;
+        MonoAssembly *a = p_mono_assembly_open(path, &status);
+        if (a) return a;
+    }
+    return NULL;
+}
+
 static MonoAssembly *__cdecl preload_v2(MonoAssemblyName *name, char **paths, int *flags, void *user)
 {
     (void)paths; (void)user;
     int status = 0;
     MonoAssembly *a = windows_gac(name);
     if (!a && p_wine_mono_assembly_load_from_gac) a = p_wine_mono_assembly_load_from_gac(name, &status, 0);
+    if (!a) a = framework_dir(name);
     if (a && flags) *flags |= WINE_PRELOAD_SET_GAC;
     return a;
 }
@@ -203,6 +231,7 @@ static BOOL load_mono(void)
     if (p_mono_set_crash_chaining) p_mono_set_crash_chaining(1);
     lstrcpyW(dir, path); lstrcatW(dir, L"\\lib");
     lib = to_utf8(dir);
+    if (lib) lstrcpynA(g_lib, lib, sizeof g_lib);
     lstrcpyW(dir, path); lstrcatW(dir, L"\\etc");
     etc = to_utf8(dir);
     p_mono_set_dirs(lib, etc);

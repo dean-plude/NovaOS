@@ -42,6 +42,9 @@ static void (__cdecl *p_mono_set_crash_chaining)(int);
 static MonoAssembly *(__cdecl *p_wine_mono_assembly_load_from_gac)(MonoAssemblyName *, int *, int);
 static void (__cdecl *p_wine_mono_install_assembly_preload_hook_v2)(PreloadFn, void *);
 static void (__cdecl *p_wine_mono_install_assembly_preload_hook)(PreloadFn, void *);
+static char *(__cdecl *p_mono_stringify_assembly_name)(MonoAssemblyName *);
+static MonoAssembly *(__cdecl *p_mono_assembly_open)(const char *, int *);
+static void (__cdecl *p_mono_free)(void *);
 
 static void say(const char *s)
 {
@@ -98,11 +101,67 @@ static BOOL mono_path(WCHAR *path, WCHAR *dll)
  * references by strong name (System, System.Core ...) is looked up there
  * before the program's own folder */
 #define WINE_PRELOAD_SET_GAC 4
+
+/* "Name, Version=a.b.c.d, Culture=neutral, PublicKeyToken=..." -> its parts */
+static BOOL name_part(const char *s, const char *key, char *out, int cap)
+{
+    int kl = lstrlenA(key);
+    const char *p = s;
+    out[0] = 0;
+    for (; *p; p++) {
+        int i = 0;
+        while (i < kl && p[i] == key[i]) i++;
+        if (i == kl) break;
+    }
+    if (!*p) return FALSE;
+    p += kl;
+    int n = 0;
+    while (*p && *p != ',' && *p != ' ' && n < cap - 1) out[n++] = *p++;
+    out[n] = 0;
+    return n > 0;
+}
+
+/* The Windows GAC, where Wine Mono's installer puts the assemblies it
+ * doesn't keep in Mono's (System.Windows.Forms, WPF ...), as fusion lays
+ * it out: %WINDIR%\Microsoft.NET\assembly\GAC_MSIL|GAC_32|GAC_64\
+ * Name\v4.0_Version_Culture_Token\Name.dll, and the 2.0 GAC,
+ * %WINDIR%\assembly\GAC_MSIL...\Name\Version_Culture_Token\Name.dll */
+static MonoAssembly *windows_gac(MonoAssemblyName *aname)
+{
+    if (!p_mono_stringify_assembly_name || !p_mono_assembly_open) return NULL;
+    char *full = p_mono_stringify_assembly_name(aname);
+    if (!full) return NULL;
+    char name[256], ver[64], cul[64], tok[64], win[MAX_PATH], path[MAX_PATH * 2];
+    int n = 0;
+    while (full[n] && full[n] != ',' && n < 255) { name[n] = full[n]; n++; }
+    name[n] = 0;
+    BOOL ok = name[0] && name_part(full, "Version=", ver, sizeof ver) && name_part(full, "PublicKeyToken=", tok, sizeof tok) &&
+              lstrcmpiA(tok, "null");
+    name_part(full, "Culture=", cul, sizeof cul);
+    if (!cul[0] || !lstrcmpiA(cul, "neutral")) cul[0] = 0;
+    if (p_mono_free) p_mono_free(full);
+    if (!ok) return NULL;
+    GetWindowsDirectoryA(win, MAX_PATH);
+    static const char *const kinds[] = { "GAC_MSIL", sizeof(void *) == 8 ? "GAC_64" : "GAC_32" };
+    for (int v4 = 1; v4 >= 0; v4--)
+        for (int k = 0; k < 2; k++) {
+            wsprintfA(path, v4 ? "%s\\Microsoft.NET\\assembly\\%s\\%s\\v4.0_%s_%s_%s\\%s.dll"
+                               : "%s\\assembly\\%s\\%s\\%s_%s_%s\\%s.dll",
+                      win, kinds[k], name, ver, cul, tok, name);
+            if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) continue;
+            int status = 0;
+            MonoAssembly *a = p_mono_assembly_open(path, &status);
+            if (a) return a;
+        }
+    return NULL;
+}
+
 static MonoAssembly *__cdecl preload_v2(MonoAssemblyName *name, char **paths, int *flags, void *user)
 {
     (void)paths; (void)user;
     int status = 0;
-    MonoAssembly *a = p_wine_mono_assembly_load_from_gac ? p_wine_mono_assembly_load_from_gac(name, &status, 0) : NULL;
+    MonoAssembly *a = windows_gac(name);
+    if (!a && p_wine_mono_assembly_load_from_gac) a = p_wine_mono_assembly_load_from_gac(name, &status, 0);
     if (a && flags) *flags |= WINE_PRELOAD_SET_GAC;
     return a;
 }
@@ -132,6 +191,7 @@ static BOOL load_mono(void)
     GET(mono_jit_exec); GET(mono_thread_manage); GET(mono_runtime_quit); GET(mono_set_crash_chaining);
     GET(wine_mono_assembly_load_from_gac); GET(wine_mono_install_assembly_preload_hook_v2);
     GET(wine_mono_install_assembly_preload_hook);
+    GET(mono_stringify_assembly_name); GET(mono_assembly_open); GET(mono_free);
 #undef GET
     if (!p_mono_set_dirs || !p_mono_config_parse || !p_mono_jit_init_version || !p_mono_assembly_load_from ||
         !p_mono_jit_exec || (!p_mono_image_open_from_module_handle && !p_mono_image_open)) {

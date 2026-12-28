@@ -133,7 +133,7 @@ APP = App('Wine Mono', '9.4.0', 'https://dl.winehq.org/wine/wine-mono/9.4.0/wine
                         Test('compile a Windows Forms program',
                              rf'{MONO}\mcs.exe -r:System.Windows.Forms.dll -r:System.Drawing.dll '
                              rf'-out:{O}\forms.exe {T}\forms.cs', timeout=300),
-                        Test('run the Windows Forms program', rf'{O}\forms.exe',
+                        Test('run the Windows Forms program', rf'cmd.exe /c "dir /s /b C:\Windows\Microsoft.NET\assembly\System.Windows.Forms.dll C:\Windows\mono\mono-2.0\lib\mono\4.5\System.Windows.Forms.dll & {O}\forms.exe"',  # TEMP dir
                              [r'forms: shown True, 2 controls', r'forms: button drawn True', r'forms: clicked True',
                               r'forms: done'], timeout=300)],
           store='Wine Mono', unpack=unpack)

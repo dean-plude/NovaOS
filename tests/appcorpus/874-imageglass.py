@@ -37,12 +37,8 @@ def shown(nova, echo):
     picture"""
     time.sleep(90)
     show_screen(nova, 'imageglass-first-start.png')
-    nova.keys('ret')                    # (for now: the quick setup's error box, OK)
-    time.sleep(30)
-    show_screen(nova, 'imageglass-after-ok.png')
-    nova.keys('alt-f4')                 # (the quick setup's window)
     time.sleep(60)
-    show_screen(nova, 'imageglass-after-close.png')
+    show_screen(nova, 'imageglass-later.png')
     # (for now: what the quick setup and WebView2 logged)
     import re
     with open(nova.sr.path, 'rb') as f:

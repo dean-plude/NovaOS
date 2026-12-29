@@ -1613,7 +1613,18 @@ HRESULT ole_local_activate(REFCLSID clsid, DWORD mode, REFIID riid, void **ppv)
     if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY) h = open_pipe(name, 5000);
     if (h == INVALID_HANDLE_VALUE) {                /* nobody serves it: start the server */
         WCHAR cmd[MAX_PATH * 2 + 16];
-        if (!server_command(clsid, cmd, sizeof cmd / sizeof cmd[0])) return REGDB_E_CLASSNOTREG;
+        if (!server_command(clsid, cmd, sizeof cmd / sizeof cmd[0])) {
+            char m[96];                         /* (as an in-process class that is not there is logged) */
+            int n = 0;
+            WCHAR g[40];
+            StringFromGUID2(clsid, g, 40);
+            for (const char *q = "ole32: no local server for CLSID\\"; *q; ) m[n++] = *q++;
+            for (const WCHAR *q = g; *q && n < 92; q++) m[n++] = (char)*q;
+            m[n++] = '\n';
+            m[n] = 0;
+            OutputDebugStringA(m);
+            return REGDB_E_CLASSNOTREG;
+        }
         STARTUPINFOW si;
         PROCESS_INFORMATION pi;
         ZeroMemory(&si, sizeof si);

@@ -114,11 +114,14 @@
       "exe": "ImageGlass\\**\\ImageGlass.exe",
       "kind": "archive",
       "size_mb": 100,
-      "note": "Portable zip; carries its own .NET 8",
+      "note": "Portable zip; carries its own .NET 8; Get installs the WebView2 runtime first",
       "label": "IG",
       "color": "#E91E63",
       "id": "DuongDieuPhap.ImageGlass",
-      "version": "9.3.2.520"
+      "version": "9.3.2.520",
+      "requires": [
+        "WebView2 Runtime"
+      ]
     },
     {
       "name": "Inkscape",

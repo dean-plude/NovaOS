@@ -1,7 +1,8 @@
 # ImageGlass 9.3 (Duong Dieu Phap's image viewer, 64-bit, Windows Forms on
 # .NET 8 drawing with Direct2D) installed the way a user gets it: the App
-# Store's portable zip, which carries its own .NET 8 (self-contained: no
-# runtime from the Store), unpacked into C:\Programs\ImageGlass.  It opens
+# Store's portable zip, which carries its own .NET 8 (self-contained), unpacked
+# into C:\Programs\ImageGlass; Get installs the WebView2 runtime first, which
+# its quick setup on the first start and its settings show their pages in.  It opens
 # a PNG made for the test (colour bands and shapes, copied into
 # C:\Apps\data), and its window, the picture in its viewer, must match
 # tests/reference/imageglass.png.  Windowed.
@@ -30,8 +31,13 @@ def unpack(app, files, programs):
 
 
 def shown(nova, echo):
-    """.NET 8 starting, then its viewer decoding and drawing the picture"""
+    """.NET 8 starting; on its first start ImageGlass runs its quick setup
+    (igcmd.exe, a WebView2 page), then its viewer decoding and drawing the
+    picture"""
     time.sleep(90)
+    show_screen(nova, 'imageglass-first-start.png')
+    time.sleep(60)
+    show_screen(nova, 'imageglass-later.png')
     return None
 
 
@@ -42,4 +48,4 @@ APP = App('ImageGlass', '9.3.2.520',
                          Test('the picture', rf'cmd.exe /c "copy /y {SRC}\picture.png {DATA}"', [r'1 file\(s\) copied']),
                          Test('show the picture', rf'start {IG}\ImageGlass_9.3.2.520_x64\ImageGlass.exe {DATA}\picture.png',
                               timeout=120)],
-          store='ImageGlass', gui=True, unpack=unpack, interact=shown)
+          store='ImageGlass', gui=True, runtimes=['WebView2 Runtime'], unpack=unpack, interact=shown)

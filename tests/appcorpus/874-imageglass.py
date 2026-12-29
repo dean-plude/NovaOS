@@ -54,6 +54,11 @@ APP = App('ImageGlass', '9.3.2.520',
           'ImageGlass', [Test('install from the App Store', 'store install ImageGlass', store='ImageGlass', timeout=1800),
                          Test('its files', rf'cmd.exe /c "dir /s /b {IG}\ImageGlass.exe"', [r'ImageGlass\.exe']),
                          Test('the picture', rf'cmd.exe /c "copy /y {SRC}\picture.png {DATA}"', [r'1 file\(s\) copied']),
+                         # (for now: ImageGlass's own WebView2 loader, in a plain host, then elevated as ImageGlass runs)
+                         Test('its WebView2 loader', rf'wv2host {IG}\ImageGlass_9.3.2.520_x64\WebView2Loader.dll',
+                              [r'wv2host: done'], timeout=600),
+                         Test('its WebView2 loader, elevated', rf'wv2host {IG}\ImageGlass_9.3.2.520_x64\WebView2Loader.dll',
+                              [r'wv2host: done'], timeout=600, elevated=True),
                          Test('show the picture', rf'start {IG}\ImageGlass_9.3.2.520_x64\ImageGlass.exe {DATA}\picture.png',
                               timeout=120)],
           store='ImageGlass', gui=True, processes=True, runtimes=['WebView2 Runtime'], unpack=unpack, interact=shown)

@@ -691,6 +691,8 @@ static const GUID CLSID_TaskbarList_ = { 0x56FDF344, 0xFD6D, 0x11D0, { 0x95, 0x8
 HRESULT taskbar_class_object(REFIID riid, void **ppv);
 /* jumplist.c: DestinationList, EnumerableObjectCollection, ApplicationDestinations, ApplicationDocumentLists */
 int jumplist_class_object(REFCLSID clsid, REFIID riid, void **ppv, HRESULT *hr);
+/* shelldisp.c: Shell.Application and ShellWindows */
+int shelldisp_class_object(REFCLSID clsid, REFIID riid, void **ppv, HRESULT *hr);
 
 __declspec(dllexport) HRESULT STDAPICALLTYPE DllGetClassObject(REFCLSID clsid, REFIID riid, void **ppv)
 {
@@ -700,6 +702,7 @@ __declspec(dllexport) HRESULT STDAPICALLTYPE DllGetClassObject(REFCLSID clsid, R
     if (same_guid(clsid, &CLSID_TaskbarList_)) return taskbar_class_object(riid, ppv);
     HRESULT hr;
     if (jumplist_class_object(clsid, riid, ppv, &hr)) return hr;
+    if (shelldisp_class_object(clsid, riid, ppv, &hr)) return hr;
     if (!same_guid(clsid, &CLSID_ShellLink_)) return CLASS_E_CLASSNOTAVAILABLE_;
     return cf_qi(&g_link_factory, riid, ppv);
 }

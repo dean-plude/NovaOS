@@ -837,12 +837,16 @@ static void defaults(void)
     if (!has_value(tb, "")) { kset_sz(tb, "", "shell32.dll", 1); kset_sz(tb, "ThreadingModel", "Apartment", 1); }
     RegKey *tbc = kpath("Machine\\SOFTWARE\\Classes\\CLSID\\{56FDF344-FD6D-11D0-958A-006097C9A090}", false);
     if (!has_value(tbc, "")) kset_sz(tbc, "", "Task Bar Communication", 1);
-    /* jump lists: shell32's DestinationList and the classes that go with it */
+    /* jump lists: shell32's DestinationList and the classes that go with it,
+     * and Shell.Application and ShellWindows */
     static const struct { const char *clsid, *name; } jl[] = {
         { "{77F10CF0-3DB5-4966-B520-B7C54FD35ED6}", "Custom Destination List" },
         { "{2D3468C1-36A7-43B6-AC24-D3F02FD9607A}", "Enumerable Object Collection" },
         { "{86C14003-4D6B-4EF3-A7B4-0506663B2E68}", "Application Destinations" },
         { "{86BEC222-30F2-47E0-9F25-60D11CD75C28}", "Application Document Lists" },
+        /* the shell's automation objects (shelldisp.c) */
+        { "{13709620-C279-11CE-A49E-444553540000}", "Shell Automation Service" },
+        { "{9BA05972-F6A8-11CF-A442-00A0C90A8F39}", "ShellWindows" },
     };
     for (int i = 0; i < (int)(sizeof(jl) / sizeof(jl[0])); i++) {
         char key[96];

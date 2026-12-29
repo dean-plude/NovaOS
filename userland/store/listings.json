@@ -104,6 +104,23 @@
       "version": "2.10.38"
     },
     {
+      "name": "ImageGlass",
+      "publisher": "Duong Dieu Phap",
+      "summary": "Image viewer: opens photos and pictures in many formats, zooms, rotates and browses a folder",
+      "category": "graphics",
+      "url": "https://github.com/d2phap/ImageGlass/releases/download/9.3.2.520/ImageGlass_9.3.2.520_x64.zip",
+      "file": "ImageGlass_9.3.2.520_x64.zip",
+      "dest": "ImageGlass",
+      "exe": "ImageGlass\\**\\ImageGlass.exe",
+      "kind": "archive",
+      "size_mb": 100,
+      "note": "Portable zip; carries its own .NET 8",
+      "label": "IG",
+      "color": "#E91E63",
+      "id": "DuongDieuPhap.ImageGlass",
+      "version": "9.3.2.520"
+    },
+    {
       "name": "Inkscape",
       "publisher": "Inkscape Project",
       "summary": "Vector graphics editor (SVG)",

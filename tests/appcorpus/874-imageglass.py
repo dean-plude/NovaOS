@@ -13,7 +13,6 @@ DOC = 'ImageGlass (Windows Forms on .NET 8 with Direct2D: shows a picture)'
 IG = r'C:\Programs\ImageGlass'
 SRC = r'C:\Programs\ImageGlassTest'
 DATA = r'C:\Apps\data'
-L = IG + r'\ImageGlass_9.3.2.520_x64\WebView2Loader.dll'
 
 
 def unpack(app, files, programs):
@@ -33,19 +32,20 @@ def unpack(app, files, programs):
 
 
 def shown(nova, echo):
-    """.NET 8 starting; on its first start ImageGlass runs its quick setup
-    (igcmd.exe, a WebView2 page), then its viewer decoding and drawing the
-    picture"""
+    """.NET 9 starting; on its first start ImageGlass runs its quick setup
+    (igcmd.exe, a WebView2 page): "Skip this and launch ImageGlass" ends it
+    and starts ImageGlass again, which shows the picture"""
+    time.sleep(120)
+    show_screen(nova, 'imageglass-quick-setup.png')
+    nova.click(515, 631)                # Skip this and launch ImageGlass
     time.sleep(90)
-    show_screen(nova, 'imageglass-first-start.png')
-    time.sleep(60)
-    show_screen(nova, 'imageglass-later.png')
-    # (for now: what the quick setup and WebView2 logged)
+    show_screen(nova, 'imageglass-after-setup.png')
+    # (for now: what it logged)
     import re
     with open(nova.sr.path, 'rb') as f:
         text = f.read().decode('latin-1')
     for l in text.splitlines():
-        if re.search(r'igcmd|ImageGlass|class not|no local server|user32: [A-Z][a-zA-Z]*Dpi', l) and 'aot-cache' not in l:
+        if re.search(r'igcmd|ImageGlass|class not|no local server', l) and 'aot-cache' not in l:
             print('    seen: ' + l[:400], flush=True)
     return None
 
@@ -55,10 +55,6 @@ APP = App('ImageGlass', '9.3.2.520',
           'ImageGlass', [Test('install from the App Store', 'store install ImageGlass', store='ImageGlass', timeout=1800),
                          Test('its files', rf'cmd.exe /c "dir /s /b {IG}\ImageGlass.exe"', [r'ImageGlass\.exe']),
                          Test('the picture', rf'cmd.exe /c "copy /y {SRC}\picture.png {DATA}"', [r'1 file\(s\) copied']),
-                         # (for now: its WebView2 loader in a host of each DPI awareness)
-                         Test('WebView2 and DPI awareness',
-                              rf'cmd.exe /c "wv2host.exe {L} - 0 pmv2 & wv2host.exe {L} - 0 pm & wv2host.exe {L} - 0 system & exit /b 0"',
-                              [r'wv2host: system DPI aware'], timeout=900),
                          Test('show the picture', rf'start {IG}\ImageGlass_9.3.2.520_x64\ImageGlass.exe {DATA}\picture.png',
                               timeout=120)],
           store='ImageGlass', gui=True, processes=True, runtimes=['WebView2 Runtime'], unpack=unpack, interact=shown)

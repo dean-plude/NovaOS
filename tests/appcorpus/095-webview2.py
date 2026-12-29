@@ -9,7 +9,8 @@
 # manifests with MSXML 6, installs itself, registers its COM servers and
 # proxy/stub DLLs and runs the runtime's setup; then wv2host must find the
 # runtime, create an environment and controller, load its page, execute
-# JavaScript with the expected result and finish.  Missing runtimes and
+# JavaScript with the expected result and finish, and once more as a
+# per-monitor v2 DPI aware host (a Windows Forms program on .NET is one).  Missing runtimes and
 # full disks are failures, not evidence of compatibility.
 DOC = 'Microsoft Edge WebView2 runtime (the App Store installs it; a host creates a controller, loads a page and executes JavaScript)'
 import os, zipfile
@@ -33,5 +34,9 @@ APP = App('WebView2', 'evergreen', 'https://go.microsoft.com/fwlink/?linkid=2124
                 rf'cmd.exe /c "cd /d {A}\WebView2 & wv2host"',
                 [r'wv2host: runtime [^\r\n]+', r'wv2host: environment\r?\n',
                  r'wv2host: controller \(browser process \d+\)', r'wv2host: navigation ok\r?\n',
-                 r'wv2host: script "NovaOS WebView2 / 42"\r?\n', r'wv2host: done\r?\n'], timeout=600)],
+                 r'wv2host: script "NovaOS WebView2 / 42"\r?\n', r'wv2host: done\r?\n'], timeout=600),
+           Test('a per-monitor v2 DPI aware host',
+                rf'cmd.exe /c "cd /d {A}\WebView2 & wv2host WebView2Loader.dll - 0 pmv2"',
+                [r'wv2host: pmv2 DPI aware', r'wv2host: script "NovaOS WebView2 / 42"\r?\n', r'wv2host: done\r?\n'],
+                timeout=600)],
           store='WebView2 Runtime', unpack=unpack, extra=[SDK], mutable=True, online=True)

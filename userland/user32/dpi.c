@@ -752,16 +752,6 @@ int dpi_new_window(Wnd *w, const RECT *b)
     return 1;
 }
 
-int __cdecl wsprintfA(LPSTR buf, LPCSTR fmt, ...);
-/* (for now: the DPI calls a WebView2 host makes, in the kernel log) */
-static void dpi_dbg(const char *what, LONG_PTR a, LONG_PTR r)
-{
-    char m[120];
-    wsprintfA(m, "user32: %s(%ld) = %ld (thread %ld, process %d, fixed %d)\n", what, (long)a, (long)r,
-              (long)(LONG_PTR)dpi_thread_context(), g_mode, g_fixed);
-    OutputDebugStringA(m);
-}
-
 /* -----------------------------------------------------------------------
  * The API
  * ----------------------------------------------------------------------- */
@@ -769,9 +759,7 @@ USERAPI BOOL SetProcessDpiAwarenessContext(HANDLE ctx)
 {
     int v2, m = ctx_mode(ctx, &v2);
     if (m < 0) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-    BOOL r = set_mode(m, v2);
-    dpi_dbg("SetProcessDpiAwarenessContext", (LONG_PTR)ctx, r);
-    return r;
+    return set_mode(m, v2);
 }
 
 USERAPI BOOL SetProcessDPIAware(void) { dpi_mode(); return g_mode != DPI_UNAWARE ? TRUE : set_mode(DPI_SYSTEM_AWARE, 0); }
@@ -781,9 +769,7 @@ USERAPI BOOL IsProcessDPIAware(void) { return aware(); }
 USERAPI HRESULT SetProcessDpiAwarenessInternal(int v)
 {
     if (v < 0 || v > 2) return E_INVALIDARG;
-    BOOL r = set_mode(v, 0);
-    dpi_dbg("SetProcessDpiAwareness", v, r);
-    return r ? S_OK : E_ACCESSDENIED;
+    return set_mode(v, 0) ? S_OK : E_ACCESSDENIED;
 }
 
 USERAPI BOOL GetProcessDpiAwarenessInternal(HANDLE proc, int *v)
@@ -791,7 +777,6 @@ USERAPI BOOL GetProcessDpiAwarenessInternal(HANDLE proc, int *v)
     if (!v) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     (void)proc;                                             /* (another process's: as our own) */
     *v = dpi_mode();
-    dpi_dbg("GetProcessDpiAwareness", (LONG_PTR)proc, *v);
     return TRUE;
 }
 
@@ -802,7 +787,6 @@ USERAPI HANDLE SetThreadDpiAwarenessContext(HANDLE ctx)
     int v2, m = ctx_mode(ctx, &v2);
     if (m < 0) { SetLastError(ERROR_INVALID_PARAMETER); return NULL; }
     HANDLE old = dpi_thread_context();
-    dpi_dbg("SetThreadDpiAwarenessContext", (LONG_PTR)ctx, (LONG_PTR)old);
     tls_ready();
     if (g_tls != TLS_OUT_OF_INDEXES) TlsSetValue(g_tls, ctx_of(m, v2));
     return old;
@@ -850,12 +834,7 @@ USERAPI BOOL AreDpiAwarenessContextsEqual(HANDLE a, HANDLE b)
     return ma >= 0 && ma == mb && va == vb;
 }
 USERAPI BOOL IsValidDpiAwarenessContext(HANDLE ctx) { int v2; return ctx_mode(ctx, &v2) >= 0; }
-USERAPI HANDLE GetDpiAwarenessContextForProcess(HANDLE p)
-{
-    HANDLE r = ctx_of(dpi_mode(), g_v2);
-    dpi_dbg("GetDpiAwarenessContextForProcess", (LONG_PTR)p, (LONG_PTR)r);
-    return r;
-}
+USERAPI HANDLE GetDpiAwarenessContextForProcess(HANDLE p) { (void)p; return ctx_of(dpi_mode(), g_v2); }
 USERAPI BOOL EnableNonClientDpiScaling(HWND h) { return W(h) != NULL; }
 
 USERAPI UINT GetDpiForWindow(HWND h)

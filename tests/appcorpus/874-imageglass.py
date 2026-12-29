@@ -37,14 +37,18 @@ def shown(nova, echo):
     picture"""
     time.sleep(90)
     show_screen(nova, 'imageglass-first-start.png')
+    nova.keys('ret')                    # (for now: the quick setup's error box, OK)
+    time.sleep(30)
+    show_screen(nova, 'imageglass-after-ok.png')
+    nova.keys('alt-f4')                 # (the quick setup's window)
     time.sleep(60)
-    show_screen(nova, 'imageglass-later.png')
-    # (for now: what the quick setup and WebView2 logged, until it starts)
+    show_screen(nova, 'imageglass-after-close.png')
+    # (for now: what the quick setup and WebView2 logged)
     import re
     with open(nova.sr.path, 'rb') as f:
         text = f.read().decode('latin-1')
     for l in text.splitlines():
-        if re.search(r'igcmd|wv2host|ole32|WebView|webview|Ro[A-Z][a-z]+|class not', l):
+        if re.search(r'igcmd|ImageGlass|ole32|class not|no local server', l) and 'aot-cache' not in l:
             print('    seen: ' + l[:400], flush=True)
     return None
 
@@ -54,10 +58,6 @@ APP = App('ImageGlass', '9.3.2.520',
           'ImageGlass', [Test('install from the App Store', 'store install ImageGlass', store='ImageGlass', timeout=1800),
                          Test('its files', rf'cmd.exe /c "dir /s /b {IG}\ImageGlass.exe"', [r'ImageGlass\.exe']),
                          Test('the picture', rf'cmd.exe /c "copy /y {SRC}\picture.png {DATA}"', [r'1 file\(s\) copied']),
-                         # (for now: ImageGlass's own WebView2 loader in a plain host, elevated as ImageGlass runs)
-                         Test('its WebView2 loader, elevated',
-                              rf'cmd.exe /c "wv2host.exe {IG}\ImageGlass_9.3.2.520_x64\WebView2Loader.dll & echo wv2host ended"',
-                              [r'wv2host ended'], timeout=600, elevated=True),
                          Test('show the picture', rf'start {IG}\ImageGlass_9.3.2.520_x64\ImageGlass.exe {DATA}\picture.png',
                               timeout=120)],
           store='ImageGlass', gui=True, processes=True, runtimes=['WebView2 Runtime'], unpack=unpack, interact=shown)

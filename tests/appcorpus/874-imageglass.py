@@ -39,6 +39,13 @@ def shown(nova, echo):
     show_screen(nova, 'imageglass-first-start.png')
     time.sleep(60)
     show_screen(nova, 'imageglass-later.png')
+    # (for now: what the quick setup and WebView2 logged, until it starts)
+    import re
+    with open(nova.sr.path, 'rb') as f:
+        text = f.read().decode('latin-1')
+    for l in text.splitlines():
+        if re.search(r'igcmd|ole32|WebView|msedge|webview|Ro[A-Z][a-z]+|class not', l):
+            print('    seen: ' + l[:400], flush=True)
     return None
 
 

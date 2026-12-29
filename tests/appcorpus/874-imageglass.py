@@ -45,7 +45,7 @@ def shown(nova, echo):
     with open(nova.sr.path, 'rb') as f:
         text = f.read().decode('latin-1')
     for l in text.splitlines():
-        if re.search(r'igcmd|ImageGlass|ole32|class not|no local server', l) and 'aot-cache' not in l:
+        if re.search(r'igcmd|ImageGlass|class not|no local server|user32: [A-Z][a-zA-Z]*Dpi', l) and 'aot-cache' not in l:
             print('    seen: ' + l[:400], flush=True)
     return None
 

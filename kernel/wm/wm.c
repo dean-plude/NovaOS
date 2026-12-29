@@ -355,6 +355,7 @@ void WmSetActive(WND *w)
     w->minimized = false;
     w->visible   = true;
     w->active    = true;
+    kprintf("[WM] dbg active: %s (id %d, owner %d)\n", w->title, w->id, w->owner);   /* dbg */
     w->z = g_next_z++;
     raise_owned(w, 0);
     mark_dirty();

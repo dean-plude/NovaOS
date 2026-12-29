@@ -687,6 +687,11 @@ static WND *hit(int x, int y, int *part)
     for (int i = 0; i < WM_MAX_WINDOWS; i++) {
         WND *w = &g_windows[i];
         if (!shown(w)) continue;
+        /* a disabled window embedded in another's is a disabled child
+         * window: the mouse goes to what is under it, its parent (Chrome's
+         * GPU process draws WebView2's page in such a window over the
+         * browser's, and the page took no click) */
+        if (w->embedded && w->disabled) continue;
         GdiRect f = w->frame;
         if (resizable(w))                   /* grab band reaches outside the frame */
             f = RECT(f.x - EDGE_OUT, f.y - EDGE_OUT, f.w + 2 * EDGE_OUT, f.h + 2 * EDGE_OUT);

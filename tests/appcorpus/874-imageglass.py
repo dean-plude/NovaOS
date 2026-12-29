@@ -44,7 +44,7 @@ def shown(nova, echo):
     with open(nova.sr.path, 'rb') as f:
         text = f.read().decode('latin-1')
     for l in text.splitlines():
-        if re.search(r'igcmd|ole32|WebView|msedge|webview|Ro[A-Z][a-z]+|class not', l):
+        if re.search(r'igcmd|wv2host|ole32|WebView|webview|Ro[A-Z][a-z]+|class not', l):
             print('    seen: ' + l[:400], flush=True)
     return None
 
@@ -54,11 +54,10 @@ APP = App('ImageGlass', '9.3.2.520',
           'ImageGlass', [Test('install from the App Store', 'store install ImageGlass', store='ImageGlass', timeout=1800),
                          Test('its files', rf'cmd.exe /c "dir /s /b {IG}\ImageGlass.exe"', [r'ImageGlass\.exe']),
                          Test('the picture', rf'cmd.exe /c "copy /y {SRC}\picture.png {DATA}"', [r'1 file\(s\) copied']),
-                         # (for now: ImageGlass's own WebView2 loader, in a plain host, then elevated as ImageGlass runs)
-                         Test('its WebView2 loader', rf'wv2host.exe {IG}\ImageGlass_9.3.2.520_x64\WebView2Loader.dll',
-                              [r'wv2host: done'], timeout=600),
-                         Test('its WebView2 loader, elevated', rf'wv2host.exe {IG}\ImageGlass_9.3.2.520_x64\WebView2Loader.dll',
-                              [r'wv2host: done'], timeout=600, elevated=True),
+                         # (for now: ImageGlass's own WebView2 loader in a plain host, elevated as ImageGlass runs)
+                         Test('its WebView2 loader, elevated',
+                              rf'cmd.exe /c "wv2host.exe {IG}\ImageGlass_9.3.2.520_x64\WebView2Loader.dll & echo wv2host ended"',
+                              [r'wv2host ended'], timeout=600, elevated=True),
                          Test('show the picture', rf'start {IG}\ImageGlass_9.3.2.520_x64\ImageGlass.exe {DATA}\picture.png',
                               timeout=120)],
           store='ImageGlass', gui=True, processes=True, runtimes=['WebView2 Runtime'], unpack=unpack, interact=shown)

@@ -248,6 +248,26 @@
       "version": "3.5.2"
     },
     {
+      "name": "Greenshot",
+      "publisher": "Greenshot team",
+      "summary": "Screenshot tool: capture a region, a window or the whole screen, annotate and save it",
+      "category": "utilities",
+      "url": "https://github.com/greenshot/greenshot/releases/download/Greenshot-RELEASE-1.2.10.6/Greenshot-NO-INSTALLER-1.2.10.6-RELEASE.zip",
+      "file": "Greenshot-NO-INSTALLER-1.2.10.6-RELEASE.zip",
+      "dest": "Greenshot",
+      "exe": "Greenshot\\Greenshot.exe",
+      "kind": "archive",
+      "size_mb": 2,
+      "note": "Portable zip; a .NET Framework program: Get installs Wine Mono first",
+      "label": "GS",
+      "color": "#64A70B",
+      "id": "Greenshot.Greenshot",
+      "version": "1.2.10.6",
+      "requires": [
+        "Wine Mono"
+      ]
+    },
+    {
       "name": "KeePass",
       "publisher": "Dominik Reichl",
       "summary": "Password manager with an encrypted database (KeePass 2)",

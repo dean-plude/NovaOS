@@ -248,6 +248,26 @@
       "version": "3.5.2"
     },
     {
+      "name": "Subtitle Edit",
+      "publisher": "Nikolaj Olsson",
+      "summary": "Subtitle editor: open, fix, time and convert subtitles between formats such as SubRip and WebVTT",
+      "category": "media",
+      "url": "https://github.com/SubtitleEdit/subtitleedit/releases/download/4.0.16/SE4016.zip",
+      "file": "SE4016.zip",
+      "dest": "SubtitleEdit",
+      "exe": "SubtitleEdit\\SubtitleEdit.exe",
+      "kind": "archive",
+      "size_mb": 11,
+      "note": "Portable zip; a .NET Framework program: Get installs Wine Mono first",
+      "label": "SE",
+      "color": "#2E7D32",
+      "id": "SubtitleEdit.SubtitleEdit",
+      "version": "4.0.16",
+      "requires": [
+        "Wine Mono"
+      ]
+    },
+    {
       "name": "Greenshot",
       "publisher": "Greenshot team",
       "summary": "Screenshot tool: capture a region, a window or the whole screen, annotate and save it",

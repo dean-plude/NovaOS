@@ -4,7 +4,7 @@
 # then Subtitle Edit's portable zip into C:\Programs\SubtitleEdit.  It first
 # converts a SubRip file to WebVTT from the command line (its /convert
 # switch), then opens the same file in its main window, which lists the
-# subtitles and must match tests/reference/subtitle-edit.png.  Windowed.
+# subtitles and must match tests/reference/subtitle edit.png.  Windowed.
 import os, time
 
 DOC = 'Subtitle Edit (a .NET Framework program on Wine Mono: converts and opens subtitles)'

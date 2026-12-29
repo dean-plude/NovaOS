@@ -309,7 +309,7 @@ def program_lines(out):
     window manager's line for each window that became active, for a
     failure's report: the kernel's lines fill the report's tail, and what
     the program said last (how far it got) would be cut off"""
-    return [l for l in out.splitlines() if l.strip() and not l.lstrip().startswith('[') or '[WM] dbg active' in l]
+    return [l for l in out.splitlines() if l.strip() and not l.lstrip().startswith('[') or '[WM] dbg' in l]
 
 
 DUMP_HEAD = re.compile(r'\[UM\] (\S+) \(PID (\d+)\):\s*$')

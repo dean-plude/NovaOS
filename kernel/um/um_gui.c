@@ -362,6 +362,7 @@ static void embed_apply(GuiWin *g, GuiWin *h, UINT32 parent, const INT32 in[8])
         w->style = 0;
         w->fixed_size = true;
         w->no_activate = true;
+        w->embedded = true;
         w->popup = false;                       /* (a tool window's: above every window, not just its host) */
         w->maximized = w->snapped = false;
         w->active = false;
@@ -398,6 +399,7 @@ static void embed_release(GuiWin *g, bool host_gone)
     w->style = g->saved_style;
     w->fixed_size = g->saved_fixed;
     w->no_activate = g->saved_noact;
+    w->embedded = false;
     w->popup = g->saved_popup;
     w->owner = g->saved_owner;
     WmSetFrame(w, frame_for(w->style, RECT(g->rx, g->ry, g->cw, g->ch)));

@@ -336,6 +336,15 @@ static WND *by_id(int id)
 void WmSetActive(WND *w)
 {
     if (!w || w->away) return;
+    if (w->embedded) kprintf("[WM] dbg activate embedded %d from %p\n", w->id, __builtin_return_address(0));   /* dbg */
+    /* an embedded window is part of its owner's window, as a child window
+     * is on Windows: the owner is the active one (when it was this one,
+     * the owner's closing left the focus on it, and keys typed then were lost) */
+    for (int depth = 0; w->embedded && depth < 8; depth++) {
+        WND *o = w->owner ? by_id(w->owner) : NULL;
+        if (!o || o == w) return;
+        w = o;
+    }
     if (w->popup) { w->z = g_next_z++; mark_dirty(); return; }   /* popups never take the focus */
     for (int j = 0; j < WM_MAX_WINDOWS; j++)
         if (g_used[j]) g_windows[j].active = false;

@@ -265,7 +265,7 @@ static void cmd_rules(int argc, char **argv)
             if (hr) { refused(hr, r->desc, "The rule could not be changed."); goto done; }
         }
     }
-    if (!picked) { say("No rules match the specified criteria."); goto done; }
+    if (!picked) { err("No rules match the specified criteria."); goto done; }
     say("");
     if (del) { sayf("Deleted %d rule(s).", picked); }
     else if (set) { sayf("Updated %d rule(s).", picked); }

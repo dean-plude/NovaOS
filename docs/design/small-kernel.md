@@ -219,3 +219,4 @@ Lines under `kernel/`, from
 | Calendar, with `novaui.dll` | 185,861 | 185,780 |
 | Notepad | 185,780 | 185,446 |
 | Photos | 185,446 | 185,162 |
+| `netsh advfirewall`, as `netsh.exe` | 185,162 | 184,760 |

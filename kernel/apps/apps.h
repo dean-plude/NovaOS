@@ -229,8 +229,3 @@ void WelcomeTimeZone(void);       /* the time zone page alone (Settings) */
 void WelcomeKeyboard(void);       /* the keyboard layout page alone (Settings) */
 /* The user's name given at first boot ("Dean Plude" until then) */
 void AppUserName(char *out, int cap);
-
-/* netsh advfirewall (netsh_fw.c): the firewall's rules and profiles from
- * the Terminal; each line of the answer goes to @out (@err: an error) */
-typedef void (*NetshOut)(void *ctx, bool err, const char *line);
-void NetshAdvfirewall(int argc, char **argv, NetshOut out, void *ctx);

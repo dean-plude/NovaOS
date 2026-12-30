@@ -336,7 +336,6 @@ static WND *by_id(int id)
 void WmSetActive(WND *w)
 {
     if (!w || w->away) return;
-    if (w->embedded) kprintf("[WM] dbg activate embedded %d from %p\n", w->id, __builtin_return_address(0));   /* dbg */
     /* an embedded window is part of its owner's window, as a child window
      * is on Windows: the owner is the active one (when it was this one,
      * the owner's closing left the focus on it, and keys typed then were lost) */
@@ -364,7 +363,6 @@ void WmSetActive(WND *w)
     w->minimized = false;
     w->visible   = true;
     w->active    = true;
-    kprintf("[WM] dbg active: %s (id %d, owner %d)\n", w->title, w->id, w->owner);   /* dbg */
     w->z = g_next_z++;
     raise_owned(w, 0);
     mark_dirty();

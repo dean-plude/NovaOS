@@ -305,11 +305,10 @@ def process_lines(out, width=1500):
 
 
 def program_lines(out):
-    """@out's lines that the programs printed (not the kernel's), and the
-    window manager's line for each window that became active, for a
+    """@out's lines that the programs printed (not the kernel's), for a
     failure's report: the kernel's lines fill the report's tail, and what
     the program said last (how far it got) would be cut off"""
-    return [l for l in out.splitlines() if l.strip() and not l.lstrip().startswith('[') or '[WM] dbg' in l]
+    return [l for l in out.splitlines() if l.strip() and not l.lstrip().startswith('[')]
 
 
 DUMP_HEAD = re.compile(r'\[UM\] (\S+) \(PID (\d+)\):\s*$')

@@ -57,5 +57,10 @@ TESTS = [
     Test('firewall netsh delete rule', 'netsh advfirewall firewall delete rule name="Nova test"',
          [r'Deleted 1 rule\(s\)\.'], elevated=True),
     Test('firewall netsh rule gone', 'netsh advfirewall firewall show rule name="Nova test"',
-         [r'No rules match the specified criteria\.']),
+         [r'No rules match the specified criteria\.'], exit_code=1),
+    Test('firewall netsh add rule refused', 'netsh advfirewall firewall add rule name="Nova refused" dir=in '
+         'action=allow protocol=TCP localport=8081', [r'The requested operation requires elevation'],
+         exit_code=1),
+    Test('firewall netsh refused rule not there', 'netsh advfirewall firewall show rule name="Nova refused"',
+         [r'No rules match the specified criteria\.'], exit_code=1),
 ]

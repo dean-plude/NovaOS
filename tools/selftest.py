@@ -220,16 +220,18 @@ class Test:
     the keyboard (tools/novarun.py); False when the test answers it itself
     (its @acts).  @elevated: the program changes the machine (HKLM,
     C:\\Windows, C:\\Programs), so it runs as administrator: "sudo @cmd",
-    whose UAC prompt is answered Yes, as one would run it on Windows."""
+    whose UAC prompt is answered Yes, as one would run it on Windows.
+    @exit_code: what the program must end with, 0 unless it is meant to say
+    that it could not do what it was asked."""
     def __init__(self, name, cmd, expect=(), timeout=180, check=None, store=None, shot=None, crash=False, reboot=False,
                  acts=(), boot_expect=(), builtin=False, settle=0, before=None, restart=False,
-                 quotes_panic=False, cut=None, uac_auto=True, elevated=False):
+                 quotes_panic=False, cut=None, uac_auto=True, elevated=False, exit_code=0):
         self.line = 'sudo ' + cmd if elevated else cmd    # (what is typed)
         self.name, self.cmd, self.expect, self.timeout, self.check = name, cmd, expect, timeout, check
         self.store, self.shot, self.crash, self.reboot = store, shot, crash, reboot
         self.acts, self.boot_expect, self.builtin, self.settle = acts, boot_expect, builtin, settle
         self.before, self.restart, self.quotes_panic, self.cut = before, restart, quotes_panic, cut
-        self.uac_auto = uac_auto
+        self.uac_auto, self.exit_code = uac_auto, exit_code
 
 
 def tones(*hz, wav=None, only=False):
@@ -1368,7 +1370,7 @@ def verdict(t, out, ok, exe):
     code = re.search(r'\[UM\] ' + re.escape(exe) + r' \(PID ' + pid + r'\) exited with code (\d+)', out)
     if not code:
         return 'no exit code'
-    if code.group(1) != '0':
+    if int(code.group(1)) != t.exit_code:
         return f'exit code {code.group(1)}'
     bad = re.search(r'^(FAIL[^\n]*)', out, re.M) or re.search(r'\b([1-9]\d* failed)', out)
     if bad:

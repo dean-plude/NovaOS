@@ -1,0 +1,6 @@
+{
+  "gui": true,
+  "system": true,
+  "sources": ["userland/programs/welcome/*.c"],
+  "libs": ["novaui", "netapi32"]
+}

@@ -307,6 +307,7 @@ set(KERNEL_C_SOURCES
     apps/apps.c
     apps/terminal.c
     apps/ui.c
+    apps/appinfo.c
     apps/glyphs.c
     apps/settings.c
     apps/settings_firewall.c
@@ -315,7 +316,6 @@ set(KERNEL_C_SOURCES
     apps/iconset.c
     apps/store.c
     apps/setup.c
-    apps/welcome.c
     lib/string.c
 )
 

@@ -1,0 +1,2 @@
+/* welcome.exe: per-monitor DPI aware, and an administrator's (it names the account and sets the clock's zone) */
+1 24 "welcome.manifest"

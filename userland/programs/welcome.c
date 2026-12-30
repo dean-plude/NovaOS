@@ -1,40 +1,34 @@
 /*
- * welcome.c — "Welcome to NovaOS": the first-boot setup
+ * welcome.exe — "Welcome to NovaOS": the first-boot setup
+ *
+ *   welcome              all its screens again, by hand
+ *   welcome /firstboot   the same, without a way to cancel
+ *   welcome /timezone    the time zone page alone (Settings)
+ *   welcome /keyboard    the keyboard page alone (Settings)
  *
  * The first time an installed NovaOS starts (Setup put it on this disk and
- * nobody has finished these screens yet), the desktop opens this window
+ * nobody has finished these screens yet), the desktop starts this program
  * before anything else: a welcome, the user's name, the time zone, the
  * keyboard layout, the display resolution, and a last page that hands
  * over to the desktop.
- * Nothing here needs the Terminal.  The answers go to the registry (saved
- * on drive C: like every other setting):
+ * Nothing here needs the Terminal.  The answers go where Windows keeps
+ * them (welcome/system.c):
  *
+ *   the name of the account signed in (NetUserSetInfo)
  *   HKLM\SOFTWARE\NovaOS\Setup  UserName, TimeZone, FirstBootDone (1 once finished)
  *   HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion  RegisteredOwner
- *   HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation (ke/timezone.c)
- *   HKCU\Keyboard Layout\Preload "1" (wm/kbdlayout.c)
- *   the display mode as Settings saves it (DesktopSaveHeadMode)
+ *   the time zone (SetDynamicTimeZoneInformation)
+ *   HKCU\Keyboard Layout\Preload "1" (SPI_SETDEFAULTINPUTLANG)
+ *   the display mode (ChangeDisplaySettings)
  *
- * The name becomes USERNAME (GetUserName) for programs started from then
- * on, and is shown on the Start menu.  Systems started from the
- * installation media, and disks NovaOS was not installed on (the QEMU
- * images), never open it on their own; `start welcome` opens it anywhere.
- * Settings' Time & language page opens the time zone page alone
- * (WelcomeTimeZone) to change the zone later, and the keyboard page alone
- * (WelcomeKeyboard) to change the layout.
+ * All but the last two are an administrator's to change: the desktop
+ * starts it as one, and started any other way it asks (welcome.manifest).
  */
-
-#include "apps.h"
-#include "../lib/string.h"
-#include "../mm/vmm.h"
-#include "../ke/printf.h"
-#include "../ke/timezone.h"
-#include "../fs/setup.h"
-#include "../fs/persist.h"
-#include "../hal/display.h"
-#include "../um/um.h"
-#include "../wm/desktop.h"
-#include "../wm/kbdlayout.h"
+#include <novaui.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "welcome/system.h"
 
 enum { PG_WELCOME, PG_NAME, PG_TIMEZONE, PG_KEYBOARD, PG_DISPLAY, PG_DONE, N_PAGES };
 
@@ -53,18 +47,15 @@ enum { PG_WELCOME, PG_NAME, PG_TIMEZONE, PG_KEYBOARD, PG_DISPLAY, PG_DONE, N_PAG
 #define FIND_MAX 24
 #define TEST_MAX 40                    /* Keyboard: what the test field holds */
 
-#define OWNER_KEY "Machine\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"
-#define OWNER_KEY_WOW "Machine\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows NT\\CurrentVersion"   /* (32-bit programs' view) */
-
 typedef struct {
     int  page;
     char name[NAME_MAX + 1];
     int  len;
     int  mode;                         /* Display: the chosen mode, an index into the list */
-    int  tz, tz_top;                   /* Time zone: the chosen zone (ke/timezone.h), the first row shown */
+    int  tz, tz_top;                   /* Time zone: the chosen zone (welcome/system.h), the first row shown */
     char find[FIND_MAX + 1];           /* ... the text typed to find one */
     int  flen;
-    int  kbd, kbd_top;                 /* Keyboard: the chosen layout (wm/kbdlayout.h), the first row shown */
+    int  kbd, kbd_top;                 /* Keyboard: the chosen layout (welcome/system.h), the first row shown */
     UINT16 test[TEST_MAX + 1];         /* ... what was typed to try it */
     int  tlen;
     bool first;                        /* opened at first boot (not by `start welcome`) */
@@ -72,22 +63,9 @@ typedef struct {
     bool kbd_only;                     /* only the keyboard page (from Settings) */
 } Welcome;
 
-static WND *g_welcome;
-
 /* ---------------------------------------------------------------------------
  * The user's name
  * ------------------------------------------------------------------------- */
-void AppUserName(char *out, int cap)
-{
-    UmAccount a;                                        /* the account signed in (um_accounts.c) */
-    if (um_account_get(um_session_rid(), &a) && (a.full[0] || a.name[0])) {
-        ksnprintf(out, (size_t)cap, "%s", a.full[0] ? a.full : a.name);
-        return;
-    }
-    if (!um_registry_get_sz(UM_SETUP_KEY, "UserName", out, cap) || !out[0])
-        ksnprintf(out, (size_t)cap, "Dean Plude");
-}
-
 /* A character Windows allows in a user name */
 static bool name_char(char c)
 {
@@ -104,23 +82,6 @@ static bool name_ok(const Welcome *s, char *out)
     if (a == b || s->name[b - 1] == '.') return false;
     if (out) { memcpy(out, s->name + a, (size_t)(b - a)); out[b - a] = '\0'; }
     return true;
-}
-
-/* ---------------------------------------------------------------------------
- * When it opens by itself
- * ------------------------------------------------------------------------- */
-bool WelcomeNeeded(void)
-{
-    UINT32 done = 0;
-    if (SetupIsLive() || (um_registry_get_dword(UM_SETUP_KEY, "FirstBootDone", &done) && done))
-        return false;
-    /* NovaOS was installed on the disk drive C: is kept on: Setup's two
-     * partitions, NOVA_EFI and NOVADATA (fs/setup.h) */
-    BlockDev *d = PersistDevice();
-    char labels[64];
-    bool blank;
-    return d && PersistDiskLabels(d, labels, sizeof(labels), &blank) >= 2 &&
-           strstr(labels, "NOVA_EFI") && strstr(labels, "NOVADATA");
 }
 
 /* ---------------------------------------------------------------------------
@@ -156,15 +117,18 @@ static int     kbd_rows(GdiRect c) { return r_klist(c).h / ROW_H; }
 
 static int nmodes(void)
 {
-    int n = DisplayHeadModeCount(0);
-    return n > MAX_MODES ? MAX_MODES : n;
+    static int n = -1;
+    int w, h;
+    if (n < 0) for (n = 0; n < MAX_MODES && SysModeAt(n, &w, &h); n++) {}
+    return n;
 }
 
 static int current_mode(void)
 {
-    DisplayMode cur = DisplayHeadMode(0), m;
+    int cw, ch, mw, mh;
+    SysModeNow(&cw, &ch);
     for (int i = 0; i < nmodes(); i++)
-        if (DisplayHeadModeAt(0, i, &m) && m.w == cur.w && m.h == cur.h) return i;
+        if (SysModeAt(i, &mw, &mh) && mw == cw && mh == ch) return i;
     return -1;
 }
 
@@ -210,7 +174,7 @@ static int char_w(UINT16 ch)
     UINT16 base, acc;
     char one[2] = { (char)ch, 0 };
     if (ch < 0x80) return GdiTextW(one);
-    if (KbdDecompose(ch, &base, &acc)) { one[0] = (char)base; return GdiTextW(one); }
+    if (SysDecompose(ch, &base, &acc)) { one[0] = (char)base; return GdiTextW(one); }
     return 9;
 }
 
@@ -245,7 +209,7 @@ static int test_text(int x, int y, const UINT16 *t, int n, int w, GdiColor col)
         char one[2] = { (char)ch, 0 };
         int cw = char_w(ch);
         if (ch < 0x80) GdiTextT(x, y, one, col);
-        else if (KbdDecompose(ch, &base, &acc)) {
+        else if (SysDecompose(ch, &base, &acc)) {
             one[0] = (char)base;
             GdiTextT(x, y, one, col);
             accent(x, base >= 'A' && base <= 'Z' ? y - 4 : y, cw, acc, col);
@@ -308,19 +272,19 @@ static void welcome_paint(WND *w)
         GdiTextT(f.x + 12, f.y + (f.h - GDI_FONT_H) / 2, s->name, UI_TEXT);
         int cx = f.x + 12 + GdiTextW(s->name) + 1;
         GdiFillRect(RECT(cx, f.y + 10, 2, f.h - 20), UI_ACCENT);            /* the caret */
-        ksnprintf(buf, sizeof(buf), "Up to %d characters, without \" / \\ [ ] : ; | = , + * ? < > @", NAME_MAX);
+        snprintf(buf, sizeof(buf), "Up to %d characters, without \" / \\ [ ] : ; | = , + * ? < > @", NAME_MAX);
         GdiTextT(x, f.y + f.h + 12, buf, UI_TEXT3);
         button(off(r_next(c), c), "Next", true, name_ok(s, NULL));
         button(off(r_back(c), c), "Back", false, true);
         break; }
 
     case PG_TIMEZONE: {
-        RtcTime t;
+        int hour, minute;
         bool dst;
-        TzZoneLocalNow(s->tz, &t, &dst);
+        SysZoneNow(s->tz, &hour, &minute, &dst);
         GdiTextLarge(x, y, "Choose your time zone", UI_TEXT);
-        ksnprintf(buf, sizeof(buf), "It is %u:%02u there now%s. Type a city to find its zone.",
-                  t.hour, t.minute, dst ? " (daylight saving time)" : "");
+        snprintf(buf, sizeof(buf), "It is %d:%02d there now%s. Type a city to find its zone.",
+                  hour, minute, dst ? " (daylight saving time)" : "");
         GdiTextT(x, y + 40, buf, UI_TEXT2);
         GdiRect f = off(r_find(), c);
         GdiRoundRect(f, 6, UI_CARD, GDI_TRANSPARENT);
@@ -333,11 +297,11 @@ static void welcome_paint(WND *w)
         }
         GdiRect cl = RECT(0, 0, c.w, c.h), l = off(r_list(cl), c);
         GdiRoundRect(l, 6, UI_CARD, GDI_TRANSPARENT);
-        for (int r = 0; r < tz_rows(cl) && s->tz_top + r < TzCount(); r++) {
+        for (int r = 0; r < tz_rows(cl) && s->tz_top + r < SysZones(); r++) {
             int i = s->tz_top + r;
             GdiRect row = RECT(l.x, l.y + r * ROW_H, l.w, ROW_H);
             if (i == s->tz) GdiRoundRect(row, 6, UI_ACCENT, GDI_TRANSPARENT);
-            GdiTextT(row.x + 10, row.y + (ROW_H - GDI_FONT_H) / 2, TzAt(i)->display, i == s->tz ? GDI_WHITE : UI_TEXT);
+            GdiTextT(row.x + 10, row.y + (ROW_H - GDI_FONT_H) / 2, SysZoneName(i), i == s->tz ? GDI_WHITE : UI_TEXT);
         }
         button(off(r_next(c), c), s->tz_only ? "Save" : "Next", true, true);
         button(off(r_back(c), c), s->tz_only ? "Cancel" : "Back", false, true);
@@ -348,11 +312,11 @@ static void welcome_paint(WND *w)
         GdiTextT(x, y + 40, "Pick the layout of the keys on your keyboard, then try it in the box below.", UI_TEXT2);
         GdiRect cl = RECT(0, 0, c.w, c.h), l = off(r_klist(cl), c);
         GdiRoundRect(l, 6, UI_CARD, GDI_TRANSPARENT);
-        for (int r = 0; r < kbd_rows(cl) && s->kbd_top + r < KbdCount(); r++) {
+        for (int r = 0; r < kbd_rows(cl) && s->kbd_top + r < SysKeyboards(); r++) {
             int i = s->kbd_top + r;
             GdiRect row = RECT(l.x, l.y + r * ROW_H, l.w, ROW_H);
             if (i == s->kbd) GdiRoundRect(row, 6, UI_ACCENT, GDI_TRANSPARENT);
-            GdiTextT(row.x + 10, row.y + (ROW_H - GDI_FONT_H) / 2, KbdName(i), i == s->kbd ? GDI_WHITE : UI_TEXT);
+            GdiTextT(row.x + 10, row.y + (ROW_H - GDI_FONT_H) / 2, SysKeyboardName(i), i == s->kbd ? GDI_WHITE : UI_TEXT);
         }
         GdiRect f = off(r_test(cl), c);
         GdiRoundRect(f, 6, UI_CARD, GDI_TRANSPARENT);
@@ -369,19 +333,20 @@ static void welcome_paint(WND *w)
         break; }
 
     case PG_DISPLAY: {
-        DisplayMode cur = DisplayHeadMode(0), m;
+        int cw, ch, mw, mh;
+        SysModeNow(&cw, &ch);
         GdiTextLarge(x, y, "Choose a resolution", UI_TEXT);
-        ksnprintf(buf, sizeof(buf), "The display shows %d x %d now. Pick another to try it; it is kept from then on.",
-                  cur.w, cur.h);
+        snprintf(buf, sizeof(buf), "The display shows %d x %d now. Pick another to try it; it is kept from then on.",
+                  cw, ch);
         wrap(x, y + 40, tw, buf, UI_TEXT2);
         int n = nmodes();
         if (!n) wrap(x, y + 96, tw, "This display offers no other modes.", UI_TEXT3);
         for (int i = 0; i < n; i++) {
-            if (!DisplayHeadModeAt(0, i, &m)) continue;
+            if (!SysModeAt(i, &mw, &mh)) continue;
             GdiRect r = off(r_chip(i), c);
             bool on = i == s->mode;
             GdiRoundRect(r, 6, on ? UI_ACCENT : UI_CARD, GDI_TRANSPARENT);
-            ksnprintf(buf, sizeof(buf), "%d x %d", m.w, m.h);
+            snprintf(buf, sizeof(buf), "%d x %d", mw, mh);
             GdiTextCenter(r.x, r.y + (r.h - GDI_FONT_H) / 2, r.w, buf, on ? GDI_WHITE : UI_TEXT);
         }
         button(off(r_next(c), c), "Next", true, true);
@@ -390,7 +355,7 @@ static void welcome_paint(WND *w)
 
     case PG_DONE: {
         name_ok(s, nm);
-        ksnprintf(buf, sizeof(buf), "You're all set, %s", nm);
+        snprintf(buf, sizeof(buf), "You're all set, %s", nm);
         GdiTextLarge(x, y, buf, UI_TEXT);
         wrap(x, y + 48, tw, "Your desktop is ready. Programs are in the Start menu and the App Store, and "
                             "Settings changes the time zone, keyboard, resolution, sound, network and more.",
@@ -404,22 +369,15 @@ static void welcome_paint(WND *w)
 /* ---------------------------------------------------------------------------
  * Actions
  * ------------------------------------------------------------------------- */
-static void center(WND *w)
-{
-    GdiRect f = w->frame, work = WmWorkArea();
-    WmSetFrame(w, RECT(work.x + (work.w - f.w) / 2, work.y + (work.h - f.h) / 2, f.w, f.h));
-}
-
 static void choose_mode(WND *w, int i)
 {
     Welcome *s = w->user;
-    DisplayMode m;
-    if (i == s->mode || !DisplayHeadModeAt(0, i, &m)) return;
-    if (!DesktopSetHeadMode(0, m.w, m.h)) { kprintf("[WELCOME] The display cannot show %dx%d\n", m.w, m.h); return; }
-    DesktopSaveHeadMode(0, m.w, m.h);
+    int mw, mh;
+    if (i == s->mode || !SysModeAt(i, &mw, &mh)) return;
+    if (!SysModeSet(mw, mh)) { UiLog("[WELCOME] The display cannot show %dx%d\n", mw, mh); return; }
     s->mode = i;
-    kprintf("[WELCOME] Display %dx%d\n", m.w, m.h);
-    center(w);
+    UiLog("[WELCOME] Display %dx%d\n", mw, mh);
+    WmCenter(w);
 }
 
 /* Time zone: show the chosen row, and find a typed city */
@@ -431,7 +389,7 @@ static void tz_show(WND *w)
     if (rows < 1) rows = 1;
     if (s->tz < s->tz_top) s->tz_top = s->tz;
     if (s->tz >= s->tz_top + rows) s->tz_top = s->tz - rows + 1;
-    if (s->tz_top > TzCount() - rows) s->tz_top = TzCount() - rows;
+    if (s->tz_top > SysZones() - rows) s->tz_top = SysZones() - rows;
     if (s->tz_top < 0) s->tz_top = 0;
 }
 
@@ -445,7 +403,7 @@ static void kbd_show(WND *w)
     if (rows < 1) rows = 1;
     if (s->kbd < s->kbd_top) s->kbd_top = s->kbd;
     if (s->kbd >= s->kbd_top + rows) s->kbd_top = s->kbd - rows + 1;
-    if (s->kbd_top > KbdCount() - rows) s->kbd_top = KbdCount() - rows;
+    if (s->kbd_top > SysKeyboards() - rows) s->kbd_top = SysKeyboards() - rows;
     if (s->kbd_top < 0) s->kbd_top = 0;
 }
 
@@ -453,10 +411,10 @@ static void choose_kbd(WND *w, int i)
 {
     Welcome *s = w->user;
     if (i < 0) i = 0;
-    if (i >= KbdCount()) i = KbdCount() - 1;
+    if (i >= SysKeyboards()) i = SysKeyboards() - 1;
     s->kbd = i;
     kbd_show(w);
-    if (i != KbdCurrent()) KbdSet(i);
+    if (i != SysKeyboardCurrent()) SysKeyboardSet(i);
 }
 
 static void test_log(Welcome *s)
@@ -464,10 +422,10 @@ static void test_log(Welcome *s)
     char buf[TEST_MAX * 8 + 1];
     int n = 0;
     for (int i = 0; i < s->tlen; i++)
-        n += (int)ksnprintf(buf + n, sizeof(buf) - (size_t)n, s->test[i] < 0x80 && s->test[i] >= ' ' ? "%c" : "<U+%04X>",
+        n += (int)snprintf(buf + n, sizeof(buf) - (size_t)n, s->test[i] < 0x80 && s->test[i] >= ' ' ? "%c" : "<U+%04X>",
                             s->test[i]);
     buf[n] = '\0';
-    kprintf("[WELCOME] Typed \"%s\" with %s\n", buf, KbdKlid(KbdCurrent()));
+    UiLog("[WELCOME] Typed \"%s\" with %s\n", buf, SysKeyboardId(SysKeyboardCurrent()));
 }
 
 static char lower(char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; }
@@ -485,8 +443,8 @@ static bool contains(const char *hay, const char *needle)
 static void tz_find(WND *w)
 {
     Welcome *s = w->user;
-    for (int i = 0; s->flen && i < TzCount(); i++)
-        if (contains(TzAt(i)->display, s->find) || contains(TzAt(i)->key, s->find)) {
+    for (int i = 0; s->flen && i < SysZones(); i++)
+        if (contains(SysZoneName(i), s->find) || contains(SysZoneKey(i), s->find)) {
             s->tz = i;
             break;
         }
@@ -496,9 +454,7 @@ static void tz_find(WND *w)
 static void tz_save(WND *w)
 {
     Welcome *s = w->user;
-    if (s->tz == TzCurrent()) return;
-    TzSet(s->tz);
-    DesktopClockChanged();
+    if (s->tz != SysZoneCurrent() && !SysZoneSet(s->tz)) UiLog("[WELCOME] The time zone could not be set\n");
 }
 
 static void finish(WND *w)
@@ -506,16 +462,12 @@ static void finish(WND *w)
     Welcome *s = w->user;
     char nm[NAME_MAX + 1];
     if (!name_ok(s, nm)) return;
-    um_registry_set_sz(UM_SETUP_KEY, "UserName", nm);
-    um_account_rename(um_session_rid(), nm);           /* (the account signed in: the first, um_accounts.c) */
-    um_registry_set_sz(OWNER_KEY, "RegisteredOwner", nm);
-    um_registry_set_sz(OWNER_KEY_WOW, "RegisteredOwner", nm);
-    um_registry_set_dword(UM_SETUP_KEY, "FirstBootDone", 1);
-    DisplayMode cur = DisplayHeadMode(0);
-    kprintf("[WELCOME] Finished: user \"%s\", time zone %s, keyboard %s, display %dx%d\n", nm,
-            TzAt(TzCurrent())->key, KbdKlid(KbdCurrent()), cur.w, cur.h);
+    if (!SysFinish(nm)) UiLog("[WELCOME] The answers could not be kept\n");
+    int mw, mh;
+    SysModeNow(&mw, &mh);
+    UiLog("[WELCOME] Finished: user \"%s\", time zone %s, keyboard %s, display %dx%d\n", nm,
+          SysZoneKey(SysZoneCurrent()), SysKeyboardId(SysKeyboardCurrent()), mw, mh);
     WmDestroyWindow(w);
-    WmInvalidateBackground();                   /* the Start menu's name */
 }
 
 static void next(WND *w)
@@ -528,7 +480,7 @@ static void next(WND *w)
         tz_save(w);
         if (s->tz_only) { WmDestroyWindow(w); return; }
         s->page = PG_KEYBOARD;
-        s->kbd = KbdCurrent();
+        s->kbd = SysKeyboardCurrent();
         kbd_show(w);
         break;
     case PG_KEYBOARD:
@@ -539,7 +491,7 @@ static void next(WND *w)
     case PG_DISPLAY: s->page = PG_DONE; break;
     case PG_DONE:    finish(w); return;
     }
-    kprintf("[WELCOME] Page %d\n", s->page + 1);
+    UiLog("[WELCOME] Page %d\n", s->page + 1);
 }
 
 static void back(WND *w)
@@ -561,13 +513,13 @@ static void welcome_mouse(WND *w, WmMouseMsg msg, int x, int y)
         GdiRect l = r_list(cl);
         if (msg == WM_MOUSE_WHEEL) {
             s->tz_top -= 3 * WmWheelDelta();
-            if (s->tz_top > TzCount() - tz_rows(cl)) s->tz_top = TzCount() - tz_rows(cl);
+            if (s->tz_top > SysZones() - tz_rows(cl)) s->tz_top = SysZones() - tz_rows(cl);
             if (s->tz_top < 0) s->tz_top = 0;
             return;
         }
         if (msg == WM_MOUSE_DOWN && UiHit(l, x, y)) {
             int i = s->tz_top + (y - l.y) / ROW_H;
-            if (i < TzCount()) s->tz = i;
+            if (i < SysZones()) s->tz = i;
             return;
         }
     }
@@ -575,13 +527,13 @@ static void welcome_mouse(WND *w, WmMouseMsg msg, int x, int y)
         GdiRect l = r_klist(cl);
         if (msg == WM_MOUSE_WHEEL) {
             s->kbd_top -= 3 * WmWheelDelta();
-            if (s->kbd_top > KbdCount() - kbd_rows(cl)) s->kbd_top = KbdCount() - kbd_rows(cl);
+            if (s->kbd_top > SysKeyboards() - kbd_rows(cl)) s->kbd_top = SysKeyboards() - kbd_rows(cl);
             if (s->kbd_top < 0) s->kbd_top = 0;
             return;
         }
         if (msg == WM_MOUSE_DOWN && UiHit(l, x, y)) {
             int i = s->kbd_top + (y - l.y) / ROW_H;
-            if (i < KbdCount()) choose_kbd(w, i);
+            if (i < SysKeyboards()) choose_kbd(w, i);
             return;
         }
     }
@@ -610,8 +562,8 @@ static void welcome_key(WND *w, const KeyEvent *k)
             if (k->scancode == KEY_PGUP) i -= rows;
             if (k->scancode == KEY_PGDN) i += rows;
             if (k->scancode == KEY_HOME) i = 0;
-            if (k->scancode == KEY_END)  i = TzCount() - 1;
-            s->tz = i < 0 ? 0 : i >= TzCount() ? TzCount() - 1 : i;
+            if (k->scancode == KEY_END)  i = SysZones() - 1;
+            s->tz = i < 0 ? 0 : i >= SysZones() ? SysZones() - 1 : i;
             tz_show(w);
         } else if (k->ch == '\b') {
             if (s->flen) s->find[--s->flen] = '\0';
@@ -633,7 +585,7 @@ static void welcome_key(WND *w, const KeyEvent *k)
             if (k->scancode == KEY_PGUP) i -= rows;
             if (k->scancode == KEY_PGDN) i += rows;
             if (k->scancode == KEY_HOME) i = 0;
-            if (k->scancode == KEY_END)  i = KbdCount() - 1;
+            if (k->scancode == KEY_END)  i = SysKeyboards() - 1;
             if (i != s->kbd) choose_kbd(w, i);
         } else if (k->wch == '\b') {
             if (s->tlen) s->test[--s->tlen] = 0;
@@ -657,45 +609,41 @@ static void welcome_key(WND *w, const KeyEvent *k)
 
 static void welcome_close(WND *w)
 {
-    kfree(w->user);
+    free(w->user);
     w->user = NULL;
-    if (g_welcome == w) g_welcome = NULL;
 }
 
-static void welcome_open(bool first, bool tz_only, bool kbd_only)
+int main(void)
 {
-    if (g_welcome) { WmSetActive(g_welcome); return; }
-    Welcome *s = kzalloc(sizeof(Welcome));
-    if (!s) return;
-    s->first = first;
+    bool tz_only = UiHasArg("timezone"), kbd_only = !tz_only && UiHasArg("keyboard");
+    const char *title = tz_only ? "Time zone" : kbd_only ? "Keyboard" : "Welcome to NovaOS";
+    if (WmActivateOpen(title)) return 0;
+    Welcome *s = calloc(1, sizeof(Welcome));
+    if (!s) return 1;
+    s->first = !tz_only && !kbd_only && UiHasArg("firstboot");
     s->tz_only = tz_only;
     s->kbd_only = kbd_only;
     s->mode = -1;
-    s->tz = TzCurrent();
-    s->kbd = KbdCurrent();
+    s->tz = SysZoneCurrent();
+    s->kbd = SysKeyboardCurrent();
     if (tz_only) s->page = PG_TIMEZONE;
     if (kbd_only) s->page = PG_KEYBOARD;
-    if (!first) {                               /* opened again: start from the name given */
-        char nm[NAME_MAX + 1];
-        if (um_registry_get_sz(UM_SETUP_KEY, "UserName", nm, sizeof(nm)))
+    if (!s->first) {                            /* opened again: start from the name given */
+        char nm[128];
+        if (SysUserName(nm, sizeof(nm)))
             for (int i = 0; nm[i] && s->len < NAME_MAX; i++) s->name[s->len++] = nm[i];
     }
-    WND *w = AppCreateWindow(APP_WELCOME, tz_only ? "Time zone" : kbd_only ? "Keyboard" : "Welcome to NovaOS", W, H, UI_BG);
-    if (!w) { kfree(s); return; }
+    WND *w = WmOpen(title, W, H, UI_BG);
+    if (!w) { free(s); return 1; }
     w->user     = s;
     w->on_paint = welcome_paint;
     w->on_mouse = welcome_mouse;
     w->on_key   = welcome_key;
     w->on_close = welcome_close;
-    g_welcome = w;
-    center(w);
+    WmCenter(w);
     tz_show(w);
     kbd_show(w);
-    WmSetActive(w);
-    kprintf("[WELCOME] Open (%s)\n", first ? "first boot" : tz_only ? "time zone" : kbd_only ? "keyboard" : "started by hand");
+    WmShow(w);
+    UiLog("[WELCOME] Open (%s)\n", s->first ? "first boot" : tz_only ? "time zone" : kbd_only ? "keyboard" : "started by hand");
+    return WmRun();
 }
-
-void WelcomeOpen(void)      { welcome_open(false, false, false); }
-void WelcomeFirstBoot(void) { welcome_open(true, false, false); }
-void WelcomeTimeZone(void)  { welcome_open(false, true, false); }
-void WelcomeKeyboard(void)  { welcome_open(false, false, true); }

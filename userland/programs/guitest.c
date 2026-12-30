@@ -230,6 +230,38 @@ static int alt_keys(HWND h, UINT vk)
     return g_menuloops;
 }
 
+/* When the active window closes, the window that was active before it
+ * gets the focus back, even with another window above that one: a
+ * program run from the Terminal gives the Terminal back its keys */
+static int wait_foreground(HWND want)
+{
+    for (int i = 0; i < 100; i++) {
+        MSG m;
+        while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
+        if (GetForegroundWindow() == want) return 1;
+        Sleep(10);
+    }
+    return 0;
+}
+
+static void focus_back_checks(HWND h)
+{
+    SetForegroundWindow(h);
+    CHECK("foreground", wait_foreground(h));
+    HWND other = CreateWindowExW(0, L"Static", L"Guitest other", WS_OVERLAPPEDWINDOW, 60, 60, 240, 120, NULL, NULL, g_inst, NULL);
+    if (other) ShowWindow(other, SW_SHOWNOACTIVATE);              /* above @h, not active */
+    HWND top = CreateWindowExW(0, L"Static", L"Guitest top", WS_OVERLAPPEDWINDOW, 90, 90, 240, 120, NULL, NULL, g_inst, NULL);
+    if (top) ShowWindow(top, SW_SHOW);
+    CHECK("a shown window is active", top && wait_foreground(top));
+    if (top) DestroyWindow(top);
+    int back = wait_foreground(h);
+    CHECK("the focus goes back to the window active before", back);
+    if (!back) printf("guitest: the foreground is %p, not %p (the other window is %p)\n", (void *)GetForegroundWindow(), (void *)h, (void *)other);
+    if (other) DestroyWindow(other);
+    SetForegroundWindow(h);
+    wait_foreground(h);
+}
+
 /* "guitest auto": the menu, edit, list box, dialog, message box and
  * property sheet driven by the program itself; exits with the failure count */
 /* window properties: EnumPropsA (Lazarus programs, PeaZip, list them),
@@ -332,6 +364,8 @@ static int run_auto(HWND h, HACCEL acc)
     SetRect(&pr, 1, 1, 1, 1);
     CHECK("popup CW_USEDEFAULT size", pop && GetWindowRect(pop, &pr) && pr.right - pr.left == 0 && pr.bottom - pr.top == 0);
     if (pop) DestroyWindow(pop);
+
+    focus_back_checks(h);
 
     /* Alt tapped alone opens the menu bar; Alt+F4 does not, although the
      * desktop takes F4's press (it closes the window) and passes on only

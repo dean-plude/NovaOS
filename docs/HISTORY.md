@@ -19991,6 +19991,50 @@ is saved.  We could not check on Windows itself whether OBS 30.2.3
 leaves the focus on OK there too, but Qt chooses the focused widget
 itself, from window messages that NovaOS sends in Windows' order.
 
+## App Store: reads the nightly catalog (schema 2)
+
+The App Store now reads `catalog-2.json`, the schema 2 catalog each
+scheduled nightly run publishes on the `store-badges` branch
+([catalog from tests](2026-12-15-app-store-catalog-from-tests.md)).  This
+is the "catalog" step of the App Store redesign
+([App Store redesign](2026-12-07-app-store-redesign.md)).
+
+- **One parser, two schemas.**  `store_catalog_parse()`
+  (`kernel/apps/store_catalog.h`) takes `schema_version` 1 or 2.  Schema
+  2 holds up to 1024 programs in 2 MiB (schema 1 keeps to 256 and
+  512 KiB, so that older releases can still read `catalog.json`), may
+  file a program under `games` directly, and carries per program
+  `rating`, `result`, `tested`, `failed_nights`, `icon`, `screenshots`,
+  `works`, `problems` and `hidden`, each checked.  `schema_version` must
+  now come before `apps`.
+- **Refresh.**  From the default channel a refresh fetches
+  `catalog-2.json` first and, when it is valid, saves and shows it with
+  its own badges: one download instead of two.  When it cannot be had
+  the refresh falls back to `catalog.json` from `main` and the badges,
+  as before, and deletes the saved `catalog-2.json`.  A channel of one's
+  own (`catalog-url.txt`) is fetched as before.  Opening the Store reads
+  `catalog-2.json`, then `catalog.json`, then the image's copy.
+- **What it changes on screen.**  Badges, icons and screenshots come
+  from the catalog (`store_badges_of()`); a program's `rating` counts
+  even when the nightly run does not test it (Experimental, game order);
+  `hidden` programs stay off the shelves and categories; a program
+  leaves Home's shelves only after failing two nights in a row; the app
+  page shows the date it last passed and "What works" and "Known
+  problems" from its compatibility file.
+- **winget** reads `catalog-2.json` first too, and `winget source
+  update` fetches it as the Store does.
+- The Store's two lists of up to 1024 visible programs moved off the
+  16 KiB kernel stack (static arrays).
+
+Tests: `tests/tools/test_store_catalog.py` checks schema 2 parsing (every
+new field, the limits of both schemas, "games") and, in the refresh
+harness (`tests/unit/store_catalog.c`), the nightly-first refresh, its
+badges, reading it back first, and the fall back to the list and badges
+when the nightly address answers with schema 1 or not at all.  Not
+booted: the boot tests use the image's catalog or a channel of their
+own, so the first real `catalog-2.json` is read on a machine with a
+network after the next nightly run.
+
 ## HandBrake encodes in its worker process
 
 HandBrake keeps its encodes out of its window's process when the machine
@@ -20633,6 +20677,27 @@ corpus converts a SubRip file to WebVTT with its `/convert` switch, checks
 the WebVTT file, and opens the SubRip file in its main window, which lists
 the three subtitles and shows the first for editing.
 
+## The focus goes back to the window that had it
+
+When the active window closes or hides, and no owner takes the focus, the
+window that was active before it gets the focus back, as on Windows. Before,
+the topmost other window got it.
+
+The WebView2 corpus test runs its host from the Terminal and types the next
+command as soon as the host exits. The browser's own windows outlived the
+host for a moment, sat above the Terminal, and took the focus, so the first
+keys of the next command were lost ("d.exe" for "cmd.exe"). guitest now
+closes its active window with another window above the one it came from and
+checks that the focus comes back.
+
+The test showed a second gap. A program marks its own window inactive when
+it shows another window, and learns from the kernel when the first one is
+active again. When the second window closed before the kernel's next look,
+the first window had gone inactive and come back between two looks, so the
+program was never told. GetForegroundWindow then returned no window. Each
+window now counts the times it becomes active, and the kernel reports a
+change in that count too.
+
 ## ImageGlass in the App Store
 
 ImageGlass, the image viewer, is a .NET 9 Windows Forms program that draws
@@ -20670,6 +20735,15 @@ It took four fixes:
 - GetDIBits writes rows as wide as the caller's DIB, not the bitmap. The LCL
   reads one pixel into a DWORD to learn a bitmap's row order, and NovaOS
   wrote a whole row over its stack.
+
+## A plan for a small kernel
+
+The window manager, the built-in apps and many services run inside the
+kernel, so a fault in Calendar stops the machine.
+[A small kernel and separate parts](design/small-kernel.md) maps what is
+in there, with sizes and callers, says what leaves, what stays and why,
+defines the four ways a part connects (app, service, desktop host, driver
+host) and gives the order. Calendar is first.
 
 ## Clicks in WebView2 pages, and keys after a window closes
 

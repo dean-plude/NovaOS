@@ -1,0 +1,218 @@
+# A small kernel and separate parts
+
+NovaOS started with its window manager, its apps and many of its services
+inside the kernel. That was the quickest way to a desktop, and it means one
+bad pointer in Calendar stops the whole machine. This page is the plan for
+changing it: a small kernel, and everything else in parts that connect in a
+few fixed ways, so a part can crash, restart or be replaced on its own.
+
+It maps what runs in the kernel, says what leaves and what stays, defines
+the connection points, and gives the order. The [last section](#progress)
+keeps the score.
+
+## What runs in the kernel today
+
+Counted on 30 December 2026: 185,841 lines under `kernel/`, of which 21,989
+are two data tables (the Inter font's glyphs and the root certificates).
+Compiled in from `third_party/` as well: Mbed TLS (430 KiB of code), uACPI
+(165 KiB), lwIP (130 KiB), Monocypher (83 KiB) and libvterm (56 KiB).
+
+"Code" is the size of the compiled code and constant data, "who calls it"
+is from the objects' symbol tables.
+
+| Part | Where | Lines | Code | Who calls it | Verdict |
+|---|---|---|---|---|---|
+| Built-in apps | `kernel/apps/` | 14,769 | 336 KiB | the desktop; the console services use Terminal | leaves |
+| Desktop shell, sign-in, UAC prompt, clipboard | `kernel/wm/` | 5,078 | 96 KiB | the event loop, power, display and account calls | leaves |
+| Window manager and compositor | `kernel/wm/wm.c`, `wm.h` | 1,884 | 31 KiB | the shell, `um_gui.c`, the apps | leaves last of the desktop |
+| Drawing: shapes, glyphs, icons, PNG | `kernel/gdi/` | 14,816 | 238 KiB | the shell, the window manager, the apps | leaves with them |
+| The kernel half of `user32` | `kernel/um/um_gui.c` | 3,558 | 57 KiB | every GUI program | window list, input queues and rights stay; the rest leaves |
+| HTTP client, TLS, `.pfx` import | `kernel/net/http.c`, `tls*.c`, `pfx.c` | 12,547 | 183 KiB, and most of Mbed TLS | the App Store, the updater, the Terminal, Wi-Fi sign-in | leaves |
+| Wi-Fi sign-in (WPA, SAE, EAP) | `kernel/nt/wpa.c`, `sae.c`, `eap.c` | 1,223 | with `nt/` | `nt/wdi.c` | leaves |
+| Firewall rules and network list | `kernel/net/firewall.c` | 738 | 22 KiB | Settings, `netsh`, the filter engine | leaves |
+| Filter engine | `kernel/net/wfp.c` | 653 | 12 KiB | every new connection | stays |
+| Sockets and lwIP | `kernel/net/net.c`, `sock.c` | 2,501 | 36 KiB, and lwIP | every network program | measured first |
+| Updater, installer, reset | `kernel/fs/update.c`, `setup.c`, `reset.c` | 1,916 | 33 KiB | the App Store, Setup, Settings, the Terminal | leaves; the boot's own checks stay |
+| Accounts | `kernel/um/um_accounts.c` | 865 | 14 KiB, and Argon2 | the sign-in screen, Settings, UAC | password checks leave |
+| The mixer | `kernel/drivers/audio.c` | 911 | 28 KiB | `winmm`, WASAPI, the sound drivers | leaves |
+| Bluetooth audio, game controllers, Hyper-V's extras | `kernel/nt/bthaudio.c`, `sbc.c`, `kernel/drivers/gamepad.c`, `hv_util.c` | 2,032 | with their directories | the mixer, `xinput`, the host | leaves |
+| USB audio, storage and HID class drivers | `kernel/drivers/usb*.c` | 3,056 | with `drivers/` | the USB core | later, as user-mode drivers |
+| FAT, and volumes other than C: | `kernel/fs/fat.c`, `drives.c` | 2,253 | 34 KiB | file access to other drives | later, in a file-system host |
+| NTFS, the C: tree, saving | `kernel/fs/ntfs.c`, `ramfs.c`, `persist.c` | 7,242 | 139 KiB | every file access, the loader | stays |
+| Windows driver host | `kernel/nt/` | 31,410 | 400 KiB | Windows' own `.sys` files | stays |
+| Controllers: PCI, USB hosts, disks, network, display | `kernel/drivers/`, `kernel/hal/` | 24,000 | 310 KiB, and uACPI | everything | stays |
+| Processes, handles, registry, files, pipes, security | `kernel/um/` | 23,903 | 412 KiB | every program | stays |
+| Scheduler, memory, interrupts, loader, objects | `kernel/ke/`, `mm/`, `arch/`, `ldr/`, `ob/`, `ps/`, `io/`, `cm/`, `se/` | 21,654 | 157 KiB | everything | stays |
+
+## What stays, and why
+
+- **Memory, scheduling, interrupts, the loader, objects and rights.** They
+  are what keeps parts apart. Nothing outside the kernel could enforce it.
+- **The Windows driver host** (`kernel/nt/`). A Windows `.sys` file expects
+  kernel addresses, interrupt levels and the kernel's exports. A driver
+  that has a user-mode form (UMDF) already runs outside, in
+  `WUDFHost.exe`.
+- **ACPI, PCI, the USB host controllers and the boot disks.** Everything
+  else is loaded through them.
+- **C:, and NTFS under it.** Every program's pages are read through it, and
+  the parts that leave are themselves files on C:. A file system that had
+  to be loaded from itself could not start, or come back after a crash.
+- **The filter engine.** The decision about a connection has to be made
+  where the connection is made. The rules it works from do not.
+- **The list of windows, input routing and who may touch which window.** It
+  is the desktop's security boundary. The compositor draws; the kernel
+  says what it may see.
+- **A console for when nothing else runs.** Panics, startup repair and a
+  desktop that will not start need the framebuffer text the kernel has.
+
+Two parts are not decided by principle but by measurement: sockets with
+lwIP, and the display's last copy. Every packet or frame would cross into
+another process and back. They move only if the crossing costs less than
+the [speed rule](#rules-every-part-follows) allows.
+
+## The connection points
+
+There are four kinds of part. A part is one of these, and connects only in
+the way its kind does.
+
+### 1. App
+
+A Windows program with a window, in `C:\Windows\System32`, started as the
+signed-in user.
+
+- **Connects by** the public Win32 interfaces: `user32`, `gdi32`, files,
+  the registry. No private system call. Where it needs something Win32
+  lacks, that thing is a service's (below).
+- **Draws with** `novaui.dll`, the look the built-in apps share: NovaOS's
+  palette, buttons and scroll bars, sharp at the display's scale. An app's
+  drawing code moves out of the kernel unchanged, because `novaui.dll`
+  has the names the kernel's drawing had.
+- **Rights**: the user's. What needs an administrator goes through a
+  service that checks the caller, or through UAC.
+- **When it crashes**: its window closes, a report goes to
+  `C:\NovaOS\Crashes`, and the user opens it again.
+
+### 2. Service
+
+A program with no window, under `HKLM\SYSTEM\CurrentControlSet\Services`,
+started by `services.exe`.
+
+- **Connects by** one named pipe, `\\.\pipe\Nova<Name>`, with a security
+  descriptor that says who may open it. The service impersonates the caller
+  before it touches anything of the user's. Messages begin with their size
+  and a version, so an old client meets a newer service with an error and
+  not with a wrong answer.
+- **What the kernel tells it** waits in a queue in the kernel until the
+  service says it has dealt with it. The event log works this way already
+  (`kernel/um/um_eventlog.c`): the service can stop at any moment and
+  nothing is lost.
+- **Rights**: LocalSystem only where it must; otherwise the narrower
+  service accounts.
+- **When it crashes**: it is restarted, after 1 second, then 5, then 30.
+  A fourth crash within ten minutes leaves it stopped, with an entry in
+  the System log. It keeps what it must remember in the registry or a
+  file, never only in memory.
+
+There is nothing today that restarts a service: `services.exe` starts them
+and exits. Staying to watch them is the first step of stage 2.
+
+### 3. Desktop host
+
+The compositor, the shell, and the sign-in and UAC screens: three programs
+the kernel starts itself and watches.
+
+- **Connects by** a small set of private system calls that only the
+  process the kernel started for that job may make: map a window's bitmap
+  read-only, take the input queue, present a frame. The kernel checks the
+  process, not its name.
+- **Rights**: each its own account, none the user's. A compositor with the
+  user's rights could be debugged by any of the user's programs, and
+  through it they could read an administrator's window. The sign-in and UAC
+  screens are apart from the shell so nothing in the user's session can
+  draw over them or press their buttons.
+- **When it crashes**: windows, their contents and input queues are the
+  kernel's and the programs', so the host starts again and draws them.
+  Three crashes in a minute bring up the kernel's own text screen with the
+  choice to restart or repair.
+
+### 4. Driver host
+
+A process that holds one device's driver, as `WUDFHost.exe` holds a UMDF
+driver.
+
+- **Connects by** the device's own requests: the driver gets them from a
+  queue and maps only that device's memory.
+- **When it crashes**: the device is reset and its driver started again;
+  programs see an unplug and a plug.
+
+## Rules every part follows
+
+1. **Move, do not copy.** The pull request that adds the program removes
+   the kernel's version. Code both still need for a while is one file that
+   both compile, never two.
+2. **The kernel's line count goes down** in every pull request that moves
+   a part, and the pull request says from what to what.
+3. **Nothing looks or works differently** unless the pull request is about
+   that change.
+4. **The kernel trusts no part.** Whatever comes from one is checked as if
+   a program had sent it.
+5. **Speed is measured.** Boot, Firefox's start and SMP scaling stay in
+   `tools/ci/perf-budget.json`'s budget. A part on a busy path (drawing,
+   sound, the network) brings its own measurement, before and after.
+6. **Each part has a test that kills it.** The machine has to carry on.
+
+## The order
+
+Lowest risk first, and each stage gives the next what it needs.
+
+**Stage 1: the apps.** They hang on the rest by the thinnest thread: a
+window, some files, one entry in `apps.c`. Moving them proves the first
+connection point and takes 14,769 lines out.
+
+1. Calendar, with `novaui.dll`
+2. Notepad
+3. Photos
+4. `netsh advfirewall`, as `netsh.exe`
+5. Install NovaOS and Welcome: windows over the installer's and the
+   accounts' calls
+6. File Explorer
+7. Settings, page by page behind the same frame
+8. App Store, on `winhttp`, which has TLS of its own outside the kernel
+9. Terminal, as the console host. The pseudo console it needs exists
+   (`CreatePseudoConsole`). `libvterm` stays in the kernel for the
+   consoles' cells until they move with it
+
+**Stage 2: the services.**
+
+1. `services.exe` stays, watches and restarts
+2. The updater, and then the kernel's HTTP client, which has no callers
+   left once the App Store and the Terminal are out
+3. Wi-Fi sign-in, and then the kernel's TLS, which has no callers left.
+   Of Mbed TLS, what checks driver signatures stays
+4. Firewall rules and the network list, handing the filter engine its
+   filters
+5. Password checks and profiles
+
+**Stage 3: the desktop.**
+
+1. The sign-in and UAC screens
+2. The shell: wallpaper, icons, dock, Start, tray, Alt+Tab
+3. The compositor and window frames, and then `kernel/gdi/`
+
+**Stage 4: devices.**
+
+1. The mixer, sharing each sound card's ring with a service
+2. Bluetooth audio, game controllers, Hyper-V's extras
+3. USB class drivers in driver hosts
+4. FAT and removable drives in a file-system host
+
+**Then** measure sockets and the last copy to the screen, and decide.
+
+## Progress
+
+Lines under `kernel/`, from
+`find kernel -name '*.[ch]' -o -name '*.asm' | xargs cat | wc -l`:
+
+| Part | Before | After |
+|---|---|---|
+| The start | | 185,841 |

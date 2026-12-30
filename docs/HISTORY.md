@@ -20677,6 +20677,24 @@ corpus converts a SubRip file to WebVTT with its `/convert` switch, checks
 the WebVTT file, and opens the SubRip file in its main window, which lists
 the three subtitles and shows the first for editing.
 
+## Calendar leaves the kernel
+
+Calendar is a program now, `C:\Windows\System32\calendar.exe`, and no
+longer code on the kernel's desktop thread. It looks and works as before.
+If it crashes, its window closes and NovaOS carries on. It is the first
+part of [a small kernel](design/small-kernel.md).
+
+- `novaui.dll` is what the built-in apps open windows and draw with once
+  they are programs: the kernel GDI's names, on a user32 window, at the
+  display's own scale. Its drawing is `kernel/gdi/raster.c`, split from
+  `gdi.c` and compiled for both until the desktop has left too, so the
+  pixels are the same.
+- The shell starts such an app through one list (`g_system_apps` in
+  `kernel/apps/apps.c`) and knows it by its path in System32: another
+  program that happens to be called `calendar.exe` starts as itself.
+- A system DLL built only for 64 bits no longer takes one of the 32-bit
+  DLLs' addresses, which had run out.
+
 ## The focus goes back to the window that had it
 
 When the active window closes or hides, and no owner takes the focus, the
@@ -20713,6 +20731,25 @@ QueryInterface gives its ID2D1DeviceContext, a second interface of the same
 object. ImageGlass's Direct2D control draws through it, and stopped with
 "ID2D1DeviceContext is null". d2dctxtest now draws through that interface
 into a window.
+
+## Notepad leaves the kernel
+
+Notepad is a program now, `C:\Windows\System32\notepad.exe`. It opens and
+saves files as the signed-in user, not as the kernel, and if it crashes
+only its window goes. It looks and works as before.
+
+- Windows programs can start it by name, as they do on Windows
+  (`notepad readme.txt`), and a shortcut to it keeps the file it names.
+- A file that is not there yet is made by the first save.
+- `novaui.dll` gained what an app needs for files (the one it was started
+  to open, reading, writing, the Documents folder) and the clipboard's
+  text.
+- The buttons and scroll bars the built-in apps share are one file,
+  `kernel/apps/ui.c`, compiled for the kernel's apps and for
+  `novaui.dll`, as the drawing is.
+- The built-in apps that are programs open at the first free step of the
+  same cascade as the desktop's own windows, instead of each on top of the
+  last.
 
 ## NovaOS Update moves to Settings
 

@@ -2,10 +2,12 @@
 
 The App Store reads its list of programs from a JSON file,
 `userland/store/catalog.json`, built from the nightly corpus tests and
-`userland/store/listings.json` ([below](#changing-the-catalog)).  The
-list can change without a new NovaOS build: an installed NovaOS
-downloads the current file from GitHub when the user refreshes the App
-Store.
+`userland/store/listings.json` ([below](#changing-the-catalog)).  Each
+scheduled nightly run also publishes the same list with what it learned
+about every program, `catalog-2.json` ([schema 2](#schema-2)), which the
+App Store reads first.  The list can change without a new NovaOS build:
+an installed NovaOS downloads the current file from GitHub when the user
+refreshes the App Store.
 
 ## Changing the catalog
 
@@ -36,8 +38,12 @@ the App Store: `build_catalog.py --check` names each one that does not.
    pull request.
 2. Run `python3 tools/ci/build_catalog.py` to write `catalog.json`, and
    the host tests (below), before you push.
-3. Once the change is on `main`, users get it with **Refresh** in the
-   App Store, F5, or `store refresh` in the Terminal.
+3. Once the change is on `main`, the next scheduled nightly run puts it
+   in `catalog-2.json`, and users get it with **Refresh** in the App
+   Store, F5, or `store refresh` in the Terminal.  (Until then a refresh
+   still gets last night's `catalog-2.json`; NovaOS releases from before
+   schema 2, and a refresh when `catalog-2.json` cannot be had, read
+   `catalog.json` from `main` at once.)
 
 The ISO also carries the catalog as it was at build time, as a fallback.
 
@@ -45,22 +51,35 @@ The ISO also carries the catalog as it was at build time, as a fallback.
 
 | File on drive C: | What it is |
 |---|---|
-| `C:\Windows\AppStore\catalog.json` | The last catalog downloaded by a refresh.  Read first. |
+| `C:\Windows\AppStore\catalog-2.json` | The nightly run's schema 2 catalog, downloaded by the last refresh.  Read first. |
+| `C:\Windows\AppStore\catalog.json` | The last schema 1 catalog downloaded by a refresh (or the one `catalog-url.txt` names).  Read when `catalog-2.json` is missing or invalid. |
 | `C:\Windows\AppStore\default-catalog.json` | The catalog built into the image.  Used when `catalog.json` is missing or invalid. |
 | `C:\Windows\AppStore\catalog-url.txt` | Optional.  One HTTPS URL to refresh from instead of the default. |
-| `C:\Windows\AppStore\badges.json` | The nightly app corpus's badges, saved by the last refresh ([below](#nightly-badges)). |
+| `C:\Windows\AppStore\badges.json` | The nightly app corpus's badges, saved by the last refresh ([below](#nightly-badges)); used with a schema 1 catalog only, as `catalog-2.json` carries its own. |
 | `C:\Windows\AppStore\Media\` | Each badge's icon and screenshot, fetched once ([below](#icons-and-screenshots)). |
 
-The default refresh URL is
-`https://raw.githubusercontent.com/dean-plude/NovaOS/main/userland/store/catalog.json`.
+A refresh, without `catalog-url.txt`:
 
-A refresh downloads the catalog over HTTPS (following up to eight
-redirects), parses and validates the whole document, saves it to
-`catalog.json` through a temporary file and a rename, and only then
-replaces the list on screen and clears each row's status message.  If
-anything fails (no network, a non-HTTPS URL, a download error, invalid
-JSON, an unsupported version, an unsafe path, a write error) the App
-Store keeps the list it has and says why.
+1. downloads
+   `https://raw.githubusercontent.com/dean-plude/NovaOS/store-badges/catalog-2.json`
+   and, when it is a valid schema 2 catalog, saves it as `catalog-2.json`
+   and shows it, with its own badges ("Catalog and badges updated
+   (nightly tests of DATE)");
+2. otherwise (no network to it, not there yet, invalid, or schema 1)
+   downloads
+   `https://raw.githubusercontent.com/dean-plude/NovaOS/main/userland/store/catalog.json`,
+   saves it as `catalog.json`, deletes `catalog-2.json` (so that the next
+   start shows the same list) and then fetches the badges as before.
+
+With `catalog-url.txt`, a refresh downloads that URL only (step 2, which
+also accepts a schema 2 document there; then no badges are fetched).
+
+Each download follows up to eight redirects; the whole document is
+parsed and validated, saved through a temporary file and a rename, and
+only then replaces the list on screen and clears each row's status
+message.  If anything fails (no network, a non-HTTPS URL, a download
+error, invalid JSON, an unsupported version, an unsafe path, a write
+error) the App Store keeps the list it has and says why.
 
 - Downloaded and installed programs are found from their files, as
   before.  A program removed from the catalog disappears from the App
@@ -170,10 +189,38 @@ Home's lead.
 Each scheduled nightly run also publishes `catalog-2.json` beside
 `store-badges.json` on the `store-badges` branch
 (`tools/ci/build_catalog.py --schema 2`): the same programs, in the same
-order, with what the nightly run learned about them.  It is for the
-redesigned App Store's app pages and shelves; NovaOS does not read it
-yet, and every release keeps reading `catalog.json` (schema 1), which is
-built from the same sources.
+order, with what the nightly run learned about them.  The App Store and
+`winget` read it before `catalog.json` ([above](#how-novaos-loads-it));
+NovaOS releases from before it keep reading `catalog.json` (schema 1),
+which is built from the same sources.
+
+What the App Store does with it:
+
+- **Badges** come from the catalog itself: each program with a `result`
+  gets the badge, icon and screenshot a schema 1 catalog takes from
+  `badges.json` (`store_badges_of()` in `kernel/apps/store_catalog.h`),
+  and the sidebar names the catalog's `date`.
+- **`rating`** also counts for programs the nightly run did not test with
+  the Store's download (from their compatibility file): a Bronze or
+  Borked one is on **Experimental**, and games sort by it.
+- **`hidden`** programs are off Home's shelves and the category pages;
+  search still finds them.
+- **`failed_nights`**: a program that failed one night stays on the
+  shelves; from the second night in a row it is off them (and stays in
+  its category, with "Failed last nightly").
+- **`tested`** is the app page's "Tested" date, or "Last passed" while it
+  fails; **`works`** and **`problems`** are its "What works" and "Known
+  problems" sections.  The first of `screenshots` is its "Running on
+  NovaOS" picture.
+
+Its parser takes `schema_version` 1 or 2.  `schema_version` must come
+before `apps` (so that each entry is read by its schema's rules).  In
+schema 2, `category` may be `games`, and the fields below are checked:
+`rating` one of the five ratings or `null`, `result` `passed` or
+`failed`, `tested` at most 40 bytes, `failed_nights` 0 to 100000,
+`icon` and each of up to 16 `screenshots` a picture path as in the
+badges, `works` and `problems` at most 1280 bytes, `hidden` `true` or
+`false`.  Schema 1 skips all of them, as older releases do.
 
 ```json
 {
@@ -196,7 +243,7 @@ built from the same sources.
 |---|---|
 | `schema_version` | The integer `2`. |
 | `date`, `commit`, `run` | The nightly run, from the badges. |
-| `apps` | At most 1024 programs; the document is at most 2 MiB (schema 1 stays within 256 programs and 512 KiB, the limits of released NovaOS). |
+| `apps` | At most 1024 programs; the document is at most 2 MiB.  NovaOS still refuses a schema 1 catalog over 256 programs or 512 KiB, the limits of releases from before schema 2. |
 | `category` | Schema 1's `store_category` when there is one, else its `category`, so `games` is a category of its own; `store_category` is dropped. |
 | `hidden` | `true` for runtimes and helpers (`category` `runtimes`): installed through other programs' `requires`, not shown on shelves. |
 | `rating` | `Platinum` to `Borked`: the nightly badge's, else the rating in [compatibility/](compatibility/) of the program's corpus test.  Absent when neither has one. |
@@ -238,7 +285,7 @@ catalog.
 | Field | Required | Meaning |
 |---|---|---|
 | `schema_version` | yes | The integer `1`. |
-| `apps` | yes | Array of at most 256 programs.  An empty array is valid. |
+| `apps` | yes | Array of at most 256 programs (schema 2: 1024).  An empty array is valid.  Comes after `schema_version`. |
 | `name` | yes | Display name, at most 80 bytes of UTF-8.  Unique (case-insensitive). |
 | `publisher` | yes | At most 100 bytes. |
 | `summary` | yes | One line, at most 320 bytes. |
@@ -261,7 +308,7 @@ catalog.
 
 Other rules:
 
-- The whole document is at most 512 KiB.
+- The whole document is at most 512 KiB (schema 2: 2 MiB).
 - Display strings must not be empty or contain control characters.
 - Paths may not contain `..` or characters that could break a quoted
   command line.
@@ -291,8 +338,8 @@ corpus.
 
 `winget` reads the same catalog as its `novaos` source, with the same
 parser (`userland/programs/winget.c` includes `kernel/apps/store_catalog.h`),
-and installs its programs the App Store's way; `winget source update`
-refreshes it as **Refresh** does.  See
+and installs its programs the App Store's way: it reads `catalog-2.json`
+first too, and `winget source update` refreshes it as **Refresh** does.  See
 [user-guide.md](user-guide.md#winget).
 
 The catalog is also the source of download URLs for the test tools:

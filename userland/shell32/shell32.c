@@ -216,6 +216,62 @@ SHSTDAPI_(LPITEMIDLIST) ILClone(LPCITEMIDLIST pidl)
     return (LPITEMIDLIST)c;
 }
 
+/* An item ID list's items: each a WORD size and its bytes, ended by a zero
+ * size.  (As Wine and Windows: ILGetNext steps over one item, to the
+ * terminator too; ILFindLastID gives the list itself when it is empty.) */
+SHSTDAPI_(LPITEMIDLIST) ILGetNext(LPCITEMIDLIST pidl)
+{
+    if (!pidl || !*(const WORD *)pidl) return 0;
+    return (LPITEMIDLIST)((const BYTE *)pidl + *(const WORD *)pidl);
+}
+
+SHSTDAPI_(LPITEMIDLIST) ILFindLastID(LPCITEMIDLIST pidl)
+{
+    if (!pidl) return 0;
+    LPCITEMIDLIST last = pidl;
+    while (*(const WORD *)pidl) { last = pidl; pidl = ILGetNext(pidl); }
+    return (LPITEMIDLIST)last;
+}
+
+SHSTDAPI_(BOOL) ILRemoveLastID(LPITEMIDLIST pidl)
+{
+    if (!pidl || !*(WORD *)pidl) return FALSE;
+    *(WORD *)ILFindLastID(pidl) = 0;
+    return TRUE;
+}
+
+SHSTDAPI_(LPITEMIDLIST) ILCloneFirst(LPCITEMIDLIST pidl)
+{
+    if (!pidl) return 0;
+    UINT n = *(const WORD *)pidl;
+    BYTE *c = LocalAlloc(LMEM_ZEROINIT, (SIZE_T)n + 2);       /* (the terminator zeroed) */
+    if (c) for (UINT i = 0; i < n; i++) c[i] = ((const BYTE *)pidl)[i];
+    return (LPITEMIDLIST)c;
+}
+
+SHSTDAPI_(LPITEMIDLIST) ILCombine(LPCITEMIDLIST a, LPCITEMIDLIST b)
+{
+    if (!a && !b) return 0;
+    if (!a) return ILClone(b);
+    if (!b) return ILClone(a);
+    UINT na = ILGetSize(a) - 2, nb = ILGetSize(b);
+    BYTE *c = LocalAlloc(0, (SIZE_T)na + nb);
+    if (!c) return 0;
+    for (UINT i = 0; i < na; i++) c[i] = ((const BYTE *)a)[i];
+    for (UINT i = 0; i < nb; i++) c[na + i] = ((const BYTE *)b)[i];
+    return (LPITEMIDLIST)c;
+}
+
+/* (NovaOS's item IDs hold their paths, so equal lists are equal bytes) */
+SHSTDAPI_(BOOL) ILIsEqual(LPCITEMIDLIST a, LPCITEMIDLIST b)
+{
+    if (!a || !b) return FALSE;
+    UINT n = ILGetSize(a);
+    if (n != ILGetSize(b)) return FALSE;
+    for (UINT i = 0; i < n; i++) if (((const BYTE *)a)[i] != ((const BYTE *)b)[i]) return FALSE;
+    return TRUE;
+}
+
 SHSTDAPI_(LPITEMIDLIST) ILCreateFromPathW(LPCWSTR path)
 {
     WCHAR full[MAX_PATH];

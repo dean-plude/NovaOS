@@ -156,7 +156,7 @@ def load_manifests():
                 taken[m[key]] = n
         slot = lo
         for n in sorted(found):
-            if key in found[n] or (arch == 'x64' and found[n].get('x86_only')):
+            if key in found[n] or found[n].get('x86_only' if arch == 'x64' else 'x64_only'):
                 continue
             while any(b <= slot < b + SLOT or slot <= b < slot + SLOT for b in taken):
                 slot += SLOT

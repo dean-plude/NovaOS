@@ -747,8 +747,9 @@ static void scan_programs(void)
             node = c;
         }
         if (!node || node->dir) continue;
-        int app = AppForProgram(node->name);
-        if (app >= 0) continue;                          /* has its own tile */
+        char at[RAMFS_PATH_MAX];
+        RamfsPath(node, at, sizeof(at));
+        if (AppForProgram(at) >= 0) continue;           /* has its own tile */
         strncpy(g_progs[g_nprogs].name, c->name, sizeof(g_progs[0].name) - 1);
         g_progs[g_nprogs].name[sizeof(g_progs[0].name) - 1] = '\0';
         char *dot = strrchr(g_progs[g_nprogs].name, '.');

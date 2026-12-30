@@ -1,18 +1,19 @@
 /*
- * calendar.c — Calendar: clock panel and a month view from the RTC
+ * calendar.exe — Calendar: a clock panel and a month view
+ *
+ * One window: starting it again brings the open one forward.  The arrows,
+ * Page Up and Page Down turn the month, Home goes to today's.  What it
+ * shows goes to the debug log ("calendar: ..."), which the OS test reads
+ * (tests/selftest/core/181-calendar.py).
  */
-
-#include "apps.h"
-#include "../lib/string.h"
-#include "../mm/vmm.h"
-#include "../ke/printf.h"
-#include "../hal/rtc.h"
-#include "../ke/timezone.h"
+#include <novaui.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 #define LEFT_W  230
 #define CELL    52
 
-typedef struct { int year, month; } Calendar;
+typedef struct { int year, month, minute; } Calendar;   /* the month shown; the minute drawn */
 
 static const char *g_month[12] = {
     "January", "February", "March", "April", "May", "June", "July",
@@ -52,18 +53,19 @@ static void cal_paint(WND *w)
 {
     Calendar *cal = w->user;
     GdiRect c = WmClientRect(w);
-    RtcTime now;
-    TzLocalNow(&now);
+    UiTime now;
+    UiLocalTime(&now);
+    cal->minute = now.minute;
 
     /* Clock panel */
     GdiFillRect(RECT(c.x, c.y, LEFT_W, c.h), UI_PANEL);
     int h12 = now.hour % 12 ? now.hour % 12 : 12;
     char tm[16], date[48];
-    ksnprintf(tm, sizeof(tm), "%d:%02u %s", h12, now.minute, now.hour < 12 ? "AM" : "PM");
+    snprintf(tm, sizeof(tm), "%d:%02d %s", h12, now.minute, now.hour < 12 ? "AM" : "PM");
     GdiTextLarge(c.x + 24, c.y + 28, tm, UI_TEXT);
-    ksnprintf(date, sizeof(date), "%s,", g_wday_long[day_of_week(now.year, now.month, now.day)]);
+    snprintf(date, sizeof(date), "%s,", g_wday_long[day_of_week(now.year, now.month, now.day)]);
     GdiTextT(c.x + 24, c.y + 68, date, UI_TEXT2);
-    ksnprintf(date, sizeof(date), "%s %u, %u", g_month[now.month - 1], now.day, now.year);
+    snprintf(date, sizeof(date), "%s %d, %d", g_month[now.month - 1], now.day, now.year);
     GdiTextT(c.x + 24, c.y + 86, date, UI_TEXT2);
     GdiFillRect(RECT(c.x + 24, c.y + 124, LEFT_W - 48, 1), UI_LINE);
     GdiTextBold(c.x + 24, c.y + 140, "Today", UI_TEXT);
@@ -72,7 +74,7 @@ static void cal_paint(WND *w)
     /* Month header */
     int gx = c.x + LEFT_W + 24;
     char head[32];
-    ksnprintf(head, sizeof(head), "%s %d", g_month[cal->month - 1], cal->year);
+    snprintf(head, sizeof(head), "%s %d", g_month[cal->month - 1], cal->year);
     GdiTextLarge(gx, c.y + 20, head, UI_TEXT);
     GdiRect rp = r_prev(c), rn = r_next(c);
     rp.x += c.x; rp.y += c.y; rn.x += c.x; rn.y += c.y;
@@ -93,7 +95,7 @@ static void cal_paint(WND *w)
         int x = gx + (slot % 7) * CELL, y = gy + (slot / 7) * CELL;
         bool today = (d == now.day && cal->month == now.month && cal->year == now.year);
         char num[4];
-        ksnprintf(num, sizeof(num), "%d", d);
+        snprintf(num, sizeof(num), "%d", d);
         if (today) GdiFillCircle(x + CELL / 2, y + CELL / 2 - 1, 18, UI_ACCENT);
         GdiTextCenter(x, y + (CELL - GDI_FONT_H) / 2, CELL, num, today ? GDI_BLACK : UI_TEXT);
     }
@@ -104,6 +106,7 @@ static void step(Calendar *cal, int dir)
     cal->month += dir;
     if (cal->month < 1)  { cal->month = 12; cal->year--; }
     if (cal->month > 12) { cal->month = 1;  cal->year++; }
+    UiLog("calendar: %s %d\n", g_month[cal->month - 1], cal->year);
 }
 
 static void cal_mouse(WND *w, WmMouseMsg msg, int x, int y)
@@ -122,26 +125,47 @@ static void cal_key(WND *w, const KeyEvent *k)
     if (k->scancode == KEY_LEFT || k->scancode == KEY_PGUP)  step(cal, -1);
     if (k->scancode == KEY_RIGHT || k->scancode == KEY_PGDN) step(cal, +1);
     if (k->scancode == KEY_HOME) {
-        RtcTime now; TzLocalNow(&now);
-        cal->year = now.year; cal->month = now.month;
+        UiTime now;
+        UiLocalTime(&now);
+        cal->year = now.year;
+        cal->month = now.month;
     }
 }
 
-static void cal_close(WND *w) { kfree(w->user); w->user = NULL; }
-
-void CalendarOpen(void)
+/* The clock: drawn again when the minute changes */
+static bool cal_tick(WND *w)
 {
-    Calendar *cal = kzalloc(sizeof(Calendar));
-    if (!cal) return;
-    RtcTime now;
-    TzLocalNow(&now);
+    Calendar *cal = w->user;
+    UiTime now;
+    UiLocalTime(&now);
+    return now.minute != cal->minute;
+}
+
+static void cal_close(WND *w)
+{
+    free(w->user);
+    w->user = NULL;
+    UiLog("calendar: closed\n");
+}
+
+int main(void)
+{
+    if (WmActivateOpen("Calendar")) return 0;
+    Calendar *cal = calloc(1, sizeof(Calendar));
+    if (!cal) return 1;
+    UiTime now;
+    UiLocalTime(&now);
     cal->year = now.year;
-    cal->month = (now.month >= 1 && now.month <= 12) ? now.month : 1;
-    WND *w = AppCreateWindow(APP_CALENDAR, "Calendar", LEFT_W + 24 + 7 * CELL + 24, 420, UI_BG);
-    if (!w) { kfree(cal); return; }
+    cal->month = now.month;
+    WND *w = WmOpen("Calendar", LEFT_W + 24 + 7 * CELL + 24, 420, UI_BG);
+    if (!w) { free(cal); return 1; }
     w->user     = cal;
     w->on_paint = cal_paint;
     w->on_mouse = cal_mouse;
     w->on_key   = cal_key;
+    w->on_tick  = cal_tick;
     w->on_close = cal_close;
+    WmShow(w);
+    UiLog("calendar: open (%s %d)\n", g_month[cal->month - 1], cal->year);
+    return WmRun();
 }

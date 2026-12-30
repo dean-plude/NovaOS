@@ -89,12 +89,26 @@ static void firefox_launch(void)
         kprintf("[APPS] Cannot start Firefox: out of memory\n");
 }
 
-/* Task Manager is a Windows program (userland/programs/taskmgr.c) */
-static void taskmgr_launch(void)
+/* The apps that are programs of their own in C:\Windows\System32
+ * (docs/design/small-kernel.md): the one list of them the shell has */
+static const struct { AppId id; const char *exe; } g_system_apps[] = {
+    { APP_CALENDAR, "calendar.exe" },      /* userland/programs/calendar.c */
+    { APP_TASKMGR,  "taskmgr.exe"  },      /* userland/programs/taskmgr.c */
+};
+#define N_SYSTEM_APPS (sizeof(g_system_apps) / sizeof(g_system_apps[0]))
+
+static bool system_app_launch(AppId id)
 {
-    RamNode *exe = RamfsResolve(NULL, "\\Windows\\System32\\taskmgr.exe");
-    if (!exe || !UmSpawnDetached(exe, "taskmgr", exe->parent))
-        kprintf("[APPS] Cannot start Task Manager: %s\n", exe ? "out of memory" : "not installed");
+    for (size_t i = 0; i < N_SYSTEM_APPS; i++) {
+        if (g_system_apps[i].id != id) continue;
+        char path[RAMFS_PATH_MAX];
+        ksnprintf(path, sizeof(path), "\\Windows\\System32\\%s", g_system_apps[i].exe);
+        RamNode *exe = RamfsResolve(NULL, path);
+        if (!exe || !UmSpawnDetached(exe, g_system_apps[i].exe, exe->parent))
+            kprintf("[APPS] Cannot start %s: %s\n", AppGetInfo(id)->name, exe ? "out of memory" : "not installed");
+        return true;
+    }
+    return false;
 }
 
 void AppLaunch(AppId id)
@@ -105,19 +119,18 @@ void AppLaunch(AppId id)
         WND *w = WmFindApp(id);
         if (w) { WmSetActive(w); return; }
     }
+    if (system_app_launch(id)) return;
     switch (id) {
     case APP_TERMINAL: TerminalOpen(); break;
     case APP_EXPLORER: ExplorerOpen(NULL); break;
     case APP_NOTEPAD:  NotepadOpen(NULL); break;
     case APP_SETTINGS: SettingsOpen(); break;
-    case APP_CALENDAR: CalendarOpen(); break;
     case APP_NETSURF:  netsurf_launch(); break;
     case APP_FIREFOX:  firefox_launch(); break;
     case APP_PHOTOS:   PhotosOpen(NULL); break;
     case APP_STORE:    StoreOpen(); break;
     case APP_SETUP:    SetupOpen(); break;
     case APP_WELCOME:  WelcomeOpen(); break;
-    case APP_TASKMGR:  taskmgr_launch(); break;
     default:           PlaceholderOpen(id); break;
     }
 }
@@ -340,6 +353,8 @@ RamNode *AppLinkTarget(const RamNode *lnk)
     return AppLinkRead(lnk, &l) ? resolve_win_path(l.target) : NULL;
 }
 
+static int app_for_node(const RamNode *exe);
+
 /* A GUI program (PE subsystem 2) starts on its own, as Explorer starts
  * it on Windows: no Terminal window opens beside it (only console
  * programs get one).  False if @exe is not a GUI program or did not start */
@@ -364,7 +379,7 @@ static void open_link(RamNode *lnk)
     if (!t) { kprintf("[APPS] %s: the shortcut's target %s is missing\n", lnk->name, l.target); return; }
     if (t->dir) { AppOpenFolder(t); return; }
     if (file_type(t) != FT_EXE) { AppOpenFile(t); return; }
-    int app = AppForProgram(t->name);
+    int app = app_for_node(t);
     if (app >= 0 && app != APP_FIREFOX) { AppLaunch((AppId)app); return; }
     char cmd[RAMFS_PATH_MAX + sizeof(l.args) + 8];
     ksnprintf(cmd, sizeof(cmd), "\"%s\"%s%s", l.target, l.args[0] ? " " : "", l.args);
@@ -504,15 +519,27 @@ static bool name_is(const char *a, const char *b)       /* case-insensitive */
     return !*a && !*b;
 }
 
-int AppForProgram(const char *exe_name)
+int AppForProgram(const char *exe)
 {
+    const char *exe_name = exe && strrchr(exe, '\\') ? strrchr(exe, '\\') + 1 : exe;
+    for (size_t i = 0; exe_name && i < N_SYSTEM_APPS; i++) {
+        if (!name_is(exe_name, g_system_apps[i].exe)) continue;
+        char path[RAMFS_PATH_MAX];                    /* (another program may have the same name) */
+        ksnprintf(path, sizeof(path), "C:\\Windows\\System32\\%s", exe_name);
+        if (exe_name == exe || name_is(exe, path)) return g_system_apps[i].id;
+    }
     if (exe_name && (name_is(exe_name, "firefox.exe") || name_is(exe_name, "firefox")))
         return APP_FIREFOX;
     if (exe_name && (name_is(exe_name, "netsurf.exe") || name_is(exe_name, "netsurf")))
         return APP_NETSURF;
-    if (exe_name && (name_is(exe_name, "taskmgr.exe") || name_is(exe_name, "taskmgr")))
-        return APP_TASKMGR;
     return -1;
+}
+
+static int app_for_node(const RamNode *exe)
+{
+    char path[RAMFS_PATH_MAX];
+    RamfsPath(exe, path, sizeof(path));
+    return AppForProgram(path);
 }
 
 /* Programs directly in C:\Programs are found by name from anywhere;
@@ -551,7 +578,7 @@ bool AppRunAppx(RamNode *pkg)
 void AppRunProgram(RamNode *exe, const char *cmdline)
 {
     if (!exe) return;
-    int app = AppForProgram(exe->name);
+    int app = app_for_node(exe);
     if (app >= 0 && app != APP_FIREFOX) { AppLaunch((AppId)app); return; }
     /* A GUI program on its own, by its full path, in its own folder (as
      * Explorer starts it); a console program in a Terminal, its console */
@@ -596,8 +623,7 @@ WND *AppCreateWindow(AppId id, const char *title, int client_w, int client_h,
     cascade = step >= 0 ? step + 1 : cascade + 1;
 
     const AppInfo *a = AppGetInfo(id);
-    UINT32 style = (id == APP_CALENDAR || !a->builtin) ? WS_TOOLWINDOW : WS_OVERLAPPED;
-    if (id == APP_CALENDAR) style |= WS_MINMAXBTN;
+    UINT32 style = !a->builtin ? WS_TOOLWINDOW : WS_OVERLAPPED;
     WND *wnd = WmCreateWindow(title, RECT(x, y, w, h), style, client_bg,
                               a->color, NULL, NULL);
     if (wnd) wnd->app = id;

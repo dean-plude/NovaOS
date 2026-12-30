@@ -216,3 +216,4 @@ Lines under `kernel/`, from
 | Part | Before | After |
 |---|---|---|
 | The start | | 185,841 |
+| Calendar, with `novaui.dll` | 185,841 | 185,760 |

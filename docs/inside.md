@@ -197,6 +197,9 @@ file, not this page ([CONTRIBUTING.md](../CONTRIBUTING.md)).
     drive C:, which also runs Windows console programs), Settings,
     Calendar, Photos, the App Store (downloads open-source Windows
     programs and NovaOS updates) and, on the live media, Install NovaOS.
+    Calendar (`calendar.exe`) is a program of its own on `novaui.dll`;
+    the others follow it out of the kernel
+    ([design/small-kernel.md](design/small-kernel.md)).
   - Settings (`kernel/apps/settings.c`): one table of pages (each with its
     name, icon, Windows' `ms-settings:` names, search words and its
     drawing, mouse, keyboard and refresh hooks) behind one frame: the

@@ -17,7 +17,9 @@
 
 typedef enum {
     /* Built in */
-    APP_TERMINAL, APP_EXPLORER, APP_NOTEPAD, APP_SETTINGS, APP_CALENDAR,
+    APP_TERMINAL, APP_EXPLORER, APP_NOTEPAD, APP_SETTINGS,
+    /* A program of its own: C:\Windows\System32\calendar.exe */
+    APP_CALENDAR,
     /* A Windows program: C:\Programs\NetSurf\netsurf.exe */
     APP_NETSURF,
     /* Photos, and the App Store (downloads open-source Windows programs) */
@@ -54,9 +56,10 @@ void AppActivate(AppId id);
 int  AppRecent(AppId *out, int max);
 /* Look an app up by (case-insensitive) command name, e.g. "notepad". */
 bool AppByName(const char *name, AppId *out);
-/* The app a Windows program's windows belong to (e.g. "netsurf.exe" ->
- * APP_NETSURF), or -1 for programs without a dock entry. */
-int  AppForProgram(const char *exe_name);
+/* The app a Windows program's windows belong to, by its path or its name
+ * alone ("netsurf.exe" -> APP_NETSURF), or -1 for programs without a dock
+ * entry.  A path outside System32 is never one of the system's own apps. */
+int  AppForProgram(const char *exe);
 /* Run a program found by UmFindProgram: GUI programs (PE subsystem 2)
  * on their own with no console window, by their full path; console
  * programs in a new Terminal window.  @cmdline (the Terminal's) includes
@@ -243,7 +246,6 @@ void NetworkPromptPoll(void);
 /* A new network's "make this PC discoverable?" question, shown when the
  * tray's network icon is opened; false: no question waits */
 bool NetworkPromptOpen(void);
-void CalendarOpen(void);
 /* Photos: view a picture or icon (every image of an .ico); NULL shows the
  * pictures in C:\Pictures */
 void PhotosOpen(RamNode *file);

@@ -306,8 +306,8 @@ set(KERNEL_C_SOURCES
     wm/tablet.c
     apps/apps.c
     apps/terminal.c
-    apps/explorer.c
     apps/ui.c
+    apps/glyphs.c
     apps/settings.c
     apps/settings_firewall.c
     apps/settings_bluetooth.c

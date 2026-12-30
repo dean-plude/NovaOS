@@ -18,7 +18,13 @@ void  nui_free(struct WND *w);           /* calls on_close */
 /* Draw @w's client area into @px: @w_px x @h_px pixels, 0x00RRGGBB, rows
  * from the top with no gap */
 void  nui_paint(struct WND *w, unsigned *px, int w_px, int h_px);
+/* The same as 0xAARRGGBB, colours multiplied by the opacity, for a glass
+ * window; @tmp: as large, for its own use */
+void  nui_paint_glass(struct WND *w, unsigned *px, unsigned *tmp, int w_px, int h_px);
 void  nui_mouse(struct WND *w, int msg, int x_px, int y_px);
+void  nui_wheel(struct WND *w, int msg, int x_px, int y_px, int notches);
+int   nui_glass(const struct WND *w);     /* its colour behind the glass | 1 << 24, or 0 */
+int   nui_scale_of(const struct WND *w);
 void  nui_key(struct WND *w, const NuiKey *k);
 int   nui_tick(struct WND *w);
 void  nui_active(struct WND *w, int on);

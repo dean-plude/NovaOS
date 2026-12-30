@@ -16,6 +16,7 @@
 #pragma once
 
 #include "../../kernel/apps/ui.h"           /* the shared look, buttons and scroll bars; gdi.h, input.h */
+#include "../../kernel/apps/glyphs.h"       /* line glyphs, file and folder icons, file types */
 #include "../../kernel/gdi/icon.h"          /* .ico, .cur and PNG pictures */
 
 typedef struct WND WND;
@@ -23,6 +24,8 @@ struct WND {
     void *user;                               /* the app's */
     bool  active;                             /* has the keyboard */
     bool  hover;                              /* on_mouse also gets moves with no button held */
+    bool  glass;                              /* the desktop's frosted glass shows behind what on_paint draws
+                                               * (it starts from nothing drawn, and is called twice) */
     /* Each may be NULL.  Coordinates are logical, from the client area's top left. */
     void (*on_paint)(WND *w);                 /* draw the client area (already filled with its background) */
     void (*on_mouse)(WND *w, WmMouseMsg msg, int x, int y);
@@ -43,6 +46,11 @@ void    WmShow(WND *w);
 GdiRect WmClientRect(const WND *w);
 void    WmSetTitle(WND *w, const char *title);        /* UTF-8 */
 void    WmDestroyWindow(WND *w);
+/* In on_mouse for WM_MOUSE_WHEEL and WM_MOUSE_HWHEEL: notches, + away from
+ * the user or to the right */
+int     WmWheelDelta(void);
+/* Where the client area's top left is on the screen, logical */
+void    WmClientOrigin(const WND *w, int *x, int *y);
 /* An app with one window calls this first: if a window with this title is
  * open already it comes to the front, and the app should end */
 bool    WmActivateOpen(const char *title);
@@ -89,6 +97,36 @@ void    UiClipSetText(const char *s, UINT32 len);
 /* NUL-terminated, for UiFree; NULL if it has no text.  Lines may end in CR LF */
 char   *UiClipGetText(UINT32 *len);
 void    UiFree(void *p);
+
+/* -- The shell -- */
+/* The desktop's theme is Aurora, which the built-in apps adapt to */
+bool    UiAurora(void);
+/* Open a file or folder as a double click on the desktop does; false if it
+ * is not there */
+bool    UiOpen(const char *path);
+/* The icon a file shows itself with (.ico, .cur, .png, a program's own), for
+ * IconFree; NULL if it has none */
+GdiIcon *UiLoadFileIcon(const char *path);
+/* The drives, C: first: how many (<= max) */
+typedef struct { char letter; char label[64]; UINT64 total, free; } UiDrive;
+int     UiDrives(UiDrive *out, int max);
+/* A folder made; a file or an empty folder deleted; a file or folder copied
+ * with all in it, or moved on its drive, to a name that is free */
+bool    UiMakeDir(const char *path);
+bool    UiDelete(const char *path);
+bool    UiCopy(const char *from, const char *to);
+bool    UiMove(const char *from, const char *to);
+/* Something in folder @dir changed: true once for each time looked, after a
+ * change.  NULL if it cannot be watched */
+void   *UiWatch(const char *dir);
+bool    UiWatchChanged(void *watch);
+void    UiWatchEnd(void *watch);
+/* Files on the clipboard (CF_HDROP), to paste as copies or (@cut) moved:
+ * a list of UI_PATH_MAX-byte paths for UiFree, how many in *n */
+void    UiClipSetFile(const char *path, bool cut);
+char  (*UiClipGetFiles(int *n, bool *cut))[UI_PATH_MAX];
+bool    UiClipHolds(void);                  /* anything at all */
+void    UiClipClear(void);
 
 /* A line on the debug log, as printf (the OS tests read it) */
 void    UiLog(const char *fmt, ...);

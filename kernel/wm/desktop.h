@@ -35,6 +35,10 @@ bool DesktopTrayRect(int slot, GdiRect *r);
  * Polls PS/2 input, drives the cursor, and recomposites on change. */
 void DesktopRun(void *arg);
 
+/* Open the file or folder at full path @path as a double click on it does,
+ * from any thread: the desktop loop does it.  False: there is none. */
+bool DesktopOpenPath(const char *path);
+
 /* Save drive C: and restart the PC */
 void DesktopRestart(void);
 

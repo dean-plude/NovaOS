@@ -315,12 +315,6 @@ void *RamfsUnmountDrive(char letter)
     return vol;
 }
 
-bool RamfsDetached(const RamNode *n)
-{
-    const RamNode *t = top_of(n);
-    return t && (t->xflags & RAMFS_X_EXTERN) && t->drive == '?';
-}
-
 /* -----------------------------------------------------------------------
  * Change tracking (see ramfs.h)
  * ----------------------------------------------------------------------- */

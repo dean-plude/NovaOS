@@ -4,6 +4,7 @@
  * called with logical pixels (surface.h, novaui.h)
  */
 #include <novaui.h>
+#include <stdio.h>
 #include "../../kernel/gdi/raster.h"
 #include "surface.h"
 
@@ -11,6 +12,16 @@
 void *kmalloc(size_t n) { return nui_alloc(n, 0); }
 void *kzalloc(size_t n) { return nui_alloc(n, 1); }
 void  kfree(void *p)    { nui_release(p); }
+
+/* What the shared files take from the kernel's printf */
+int ksnprintf(char *buf, size_t cap, const char *fmt, ...)
+{
+    __builtin_va_list ap;
+    __builtin_va_start(ap, fmt);
+    int n = vsnprintf(buf, cap, fmt, ap);
+    __builtin_va_end(ap);
+    return n;
+}
 
 /* No surface: text can be measured at @scale, nothing is drawn */
 static void idle(int scale)
@@ -54,6 +65,29 @@ void nui_paint(WND *w, unsigned *px, int w_px, int h_px)
     idle(w->scale);
 }
 
+/* The drawing has no opacity of its own, so it is done twice, over black
+ * and over white: where the two agree it covers all, and what is left of
+ * the difference is what shows through.  The one over black is the colour
+ * multiplied by the opacity */
+void nui_paint_glass(WND *w, unsigned *px, unsigned *tmp, int w_px, int h_px)
+{
+    for (int pass = 0; pass < 2; pass++) {
+        target(pass ? tmp : px, w_px, h_px, w->scale);
+        GdiRect all = WmClientRect(w);
+        GdiFillRect(all, pass ? GDI_WHITE : GDI_BLACK);
+        GdiSetClip(all);
+        if (w->on_paint) w->on_paint(w);
+        idle(w->scale);
+    }
+    for (size_t i = 0, n = (size_t)w_px * h_px; i < n; i++) {
+        int b = px[i] & 0xFFFFFF, d = (int)(tmp[i] >> 8 & 0xFF) - (int)(b >> 8 & 0xFF);
+        int a = 255 - (d < 0 ? 0 : d), top = b >> 16;
+        if ((b >> 8 & 0xFF) > top) top = b >> 8 & 0xFF;
+        if ((b & 0xFF) > top) top = b & 0xFF;
+        px[i] = (unsigned)(a > top ? a : top) << 24 | (unsigned)b;
+    }
+}
+
 GdiRect WmClientRect(const WND *w)
 {
     int cw = 0, ch = 0;
@@ -67,6 +101,15 @@ static int logical(int v, int s) { return v >= 0 ? v / s : -((-v + s - 1) / s); 
 void nui_mouse(WND *w, int msg, int x_px, int y_px)
 {
     if (w->on_mouse) w->on_mouse(w, (WmMouseMsg)msg, logical(x_px, w->scale), logical(y_px, w->scale));
+}
+
+static int g_notches;
+int WmWheelDelta(void) { return g_notches; }
+
+void nui_wheel(WND *w, int msg, int x_px, int y_px, int notches)
+{
+    g_notches = notches;
+    nui_mouse(w, msg, x_px, y_px);
 }
 
 void nui_key(WND *w, const NuiKey *k)
@@ -83,5 +126,7 @@ int   nui_tick(WND *w)                 { return w->on_tick && w->on_tick(w); }
 void  nui_active(WND *w, int on)       { w->active = on != 0; }
 void  nui_scale(WND *w, int scale)     { w->scale = scale; idle(scale); }
 int   nui_wants_moves(const WND *w)    { return w->hover; }
+int   nui_glass(const WND *w)          { return w->glass ? (int)(w->bg | 1u << 24) : 0; }
+int   nui_scale_of(const WND *w)       { return w->scale; }
 void *nui_hwnd(const WND *w)           { return w->hwnd; }
 UINT32 InputModifiers(void)            { return nui_modifiers(); }

@@ -248,6 +248,28 @@ void GdiBlitBGRAScaled(GdiRect dst, const UINT32 *src, int src_stride, int k)
     }
 }
 
+void GdiBlendBGRAScaled(GdiRect dst, const UINT32 *src, int src_stride, int k)
+{
+    if (!g.ready || !src || k < 1) return;
+    int sc = g.s, ox = dst.x * sc, oy = dst.y * sc;
+    int x0 = imax(ox, g.cx0), y0 = imax(oy, g.cy0);
+    int x1 = imin(ox + dst.w * sc, g.cx1), y1 = imin(oy + dst.h * sc, g.cy1);
+    for (int y = y0; y < y1; y++) {
+        const UINT32 *row = src + (size_t)((y - oy) * k / sc) * src_stride;
+        UINT32 *out = g.buf + (INT64)y * g.bstride;
+        for (int x = x0; x < x1; x++) {
+            UINT32 v = row[(x - ox) * k / sc], n = pixof(v & 0xFFFFFF), na = 255 - (v >> 24);
+            if (na) {
+                UINT32 rb = n & 0xFF00FF, gg = n & 0x00FF00, d = blend(out[x], 0, 255 - na);
+                rb += d & 0xFF00FF; gg += d & 0x00FF00;     /* (at most 255 each, unless the program's colour is over its opacity) */
+                rb |= ((rb >> 8) & 0x010001) * 0xFF; gg |= ((gg >> 8) & 0x000100) * 0xFF;
+                n = (rb & 0xFF00FF) | (gg & 0x00FF00);
+            }
+            out[x] = n;
+        }
+    }
+}
+
 /* Blend one straight-alpha 0xAARRGGBB value at device (x, y) (in the clip) */
 static inline void put_argb(int x, int y, UINT32 a, UINT32 r, UINT32 gg, UINT32 b)
 {

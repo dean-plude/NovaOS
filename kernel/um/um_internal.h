@@ -626,6 +626,7 @@ bool       um_token_split(UmObject *token);            /* an administrator's lim
 UmObject  *um_uac_elevate(UmObject *token, const char *path, UINT32 *st);
 /* Integrity level of a token: 0x1000 low, 0x2000 medium, 0x3000 high, 0x4000 system */
 UINT32     um_token_integrity(UmObject *token);
+UINT32     um_caller_integrity(void);
 /* Opening process or thread object @o for @want from a lower integrity
  * level than its process's (NO_READ_UP | NO_WRITE_UP): ACCESS_DENIED
  * unless only SYNCHRONIZE and the limited query right are asked for; then

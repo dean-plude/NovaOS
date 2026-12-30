@@ -265,3 +265,5 @@ void UiLog(const char *fmt, ...)
     va_end(ap);
     OutputDebugStringA(buf);
 }
+
+unsigned long long UiTicks(void) { return GetTickCount64() / 10; }

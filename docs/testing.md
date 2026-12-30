@@ -667,16 +667,19 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   clipboard; 64- and 32-bit), Calendar as a program of its own: opened
   from the Terminal, the arrows turn the month, a second start brings
   the open window forward, Alt+F4 closes it, and killing it leaves the
-  desktop running, packaged apps in the shell: `appx` installs the test
-  package, the Start menu lists its application by the manifest's name
-  and tile logo and starts it packaged (Win+S, the name, Enter), and
-  Settings > Apps lists the package and uninstalls it (Down, Delete,
-  Enter), programs started from the Start menu (Win+S, the name, Enter):
-  `winhello`, a GUI program, with no Terminal window, and `hello`, a
-  console program, in a Terminal, `crash kernel`, a deliberate kernel
-  fault whose serial log must show a backtrace with function names, and
-  last the kernel crash report: after `crash kernel` and a reset,
-  `crashes last` shows the fault's backtrace.<!-- END generated:core-tests -->
+  desktop running, Notepad as a program of its own: text typed, copied,
+  pasted and saved with Ctrl+S, the file opened again by name, and
+  killing it leaves the desktop running and the file whole, packaged
+  apps in the shell: `appx` installs the test package, the Start menu
+  lists its application by the manifest's name and tile logo and starts
+  it packaged (Win+S, the name, Enter), and Settings > Apps lists the
+  package and uninstalls it (Down, Delete, Enter), programs started from
+  the Start menu (Win+S, the name, Enter): `winhello`, a GUI program,
+  with no Terminal window, and `hello`, a console program, in a
+  Terminal, `crash kernel`, a deliberate kernel fault whose serial log
+  must show a backtrace with function names, and last the kernel crash
+  report: after `crash kernel` and a reset, `crashes last` shows the
+  fault's backtrace.<!-- END generated:core-tests -->
 
 ### The devices suite
 

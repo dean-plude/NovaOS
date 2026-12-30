@@ -1232,7 +1232,7 @@ static void cmd_install(Term *t, int argc, char **argv)
     int n = SetupListDisks(d, 8);
     if (argc < 2) {
         for (int i = 0; i < n; i++) {
-            tprintf(t, "  %s  %u MiB  %s  %s%s%s", d[i].dev->name, (unsigned)(d[i].bytes >> 20), d[i].dev->model,
+            tprintf(t, "  %s  %u MiB  %s  %s%s%s", d[i].name, (unsigned)(d[i].bytes >> 20), d[i].model,
                     d[i].contents, d[i].boot ? "  (NovaOS is running from it)" : "",
                     d[i].too_small ? "  (too small)" : "");
             for (int k = 0; k < d[i].nparts; k++)
@@ -1240,17 +1240,17 @@ static void cmd_install(Term *t, int argc, char **argv)
                         (unsigned)(d[i].parts[k].lba >> 11));
             if (d[i].can_beside)
                 tprintf(t, "      NovaOS can go beside %s in %u MiB of free space (install %s /beside)",
-                        d[i].windows ? "Windows" : "what is there", (unsigned)(d[i].free_sectors >> 11), d[i].dev->name);
+                        d[i].windows ? "Windows" : "what is there", (unsigned)(d[i].free_sectors >> 11), d[i].name);
             if (d[i].can_shrink)
                 tprintf(t, "      NovaOS can go beside %s by shrinking its volume from %u MiB to %u MiB (%u MiB used) "
                         "(install %s /shrink)", d[i].windows ? "Windows" : "what is there",
                         (unsigned)(d[i].shrink_from >> 11), (unsigned)(d[i].shrink_to >> 11),
-                        (unsigned)(d[i].shrink_used >> 20), d[i].dev->name);
+                        (unsigned)(d[i].shrink_used >> 20), d[i].name);
             else if (d[i].shrink_why[0] && !d[i].can_beside)
                 tprintf(t, "      %s", d[i].shrink_why);
             if (d[i].can_reinstall)
                 tprintf(t, "      NovaOS can be reinstalled there, keeping drive C: and your files (install %s /reinstall)",
-                        d[i].dev->name);
+                        d[i].name);
             else if (d[i].nova && d[i].fat_c)
                 tprint(t, "      Drive C: there is FAT32 (an older NovaOS): it cannot be kept, as drive C: is NTFS now");
         }
@@ -1273,7 +1273,7 @@ static void cmd_install(Term *t, int argc, char **argv)
         if (is(argv[i], "/reinstall") || is(argv[i], "reinstall")) how = SETUP_REINSTALL;
     }
     bool beside = how == SETUP_BESIDE || how == SETUP_SHRINK;
-    for (int i = 0; i < n && !pick; i++) if (is(argv[1], d[i].dev->name)) pick = &d[i];
+    for (int i = 0; i < n && !pick; i++) if (is(argv[1], d[i].name)) pick = &d[i];
     const char *why = !pick ? NULL : pick->boot ? "NovaOS is running from that disk."
                     : pick->too_small ? "That disk is too small for NovaOS."
                     : beside && !pick->gpt ? "That disk has no GPT: NovaOS goes beside other systems on GPT disks only."
@@ -1289,7 +1289,7 @@ static void cmd_install(Term *t, int argc, char **argv)
                     : NULL;
     if (!pick) tprintf(t, "There is no disk named %s. Type 'install' to list them.", argv[1]);
     else if (why) terr(t, why);
-    else if (!SetupStart(pick->dev, how)) {
+    else if (!SetupStart(pick, how)) {
         SetupStatus st;
         SetupGetStatus(&st);
         terr(t, st.error[0] ? st.error : "The installer is already running.");
@@ -1300,7 +1300,7 @@ static void cmd_install(Term *t, int argc, char **argv)
         tprintf(t, how == SETUP_REINSTALL ? "Reinstalling NovaOS on %s (drive C: and your files are kept)..."
                  : how == SETUP_SHRINK ? "Installing NovaOS beside the other systems on %s, shrinking Windows' volume to make room..."
                  : beside ? "Installing NovaOS beside the other systems on %s (their partitions are kept)..."
-                 : "Installing NovaOS on %s (everything on it is erased)...", pick->dev->name);
+                 : "Installing NovaOS on %s (everything on it is erased)...", pick->name);
     }
     kfree(d);
 }

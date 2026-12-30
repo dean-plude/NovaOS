@@ -51,6 +51,7 @@ def setup_window(nova):
     """Install beside Windows through Setup's window: it opened by itself at
     the start; "start setup" brings it to the front over the Terminal"""
     nova.run('start setup', 30)
+    nova.wait_open('novasetup.exe', 'novasetup: open')
     _page(nova, '1-welcome')
     _page(nova, '2-disk')                          # (the NVMe disk is chosen: the first one Setup can use)
     _page(nova, '3-where')                         # (beside Windows: chosen when it fits)

@@ -225,3 +225,4 @@ Lines under `kernel/`, from
 | `netsh advfirewall`, as `netsh.exe` | 185,162 | 184,760 |
 | File Explorer | 184,760 | 184,056 |
 | Welcome | 184,056 | 183,391 |
+| Install NovaOS (the window) | 183,391 | 182,999 |

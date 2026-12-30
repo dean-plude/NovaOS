@@ -22,7 +22,7 @@
  *   the display mode (ChangeDisplaySettings)
  *
  * All but the last two are an administrator's to change: the desktop
- * starts it as one, and started any other way it asks (welcome.manifest).
+ * starts it as one, and started any other way it asks (novaui-admin.manifest).
  */
 #include <novaui.h>
 #include <stdio.h>

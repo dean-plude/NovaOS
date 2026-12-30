@@ -161,8 +161,6 @@ const char *StoreRemove(const char *name);   /* "store remove NAME" */
 const char *StoreRefresh(void);
 /* Open the App Store on its Updates page (NovaOS's own updates) */
 void StoreShowUpdates(void);
-/* Install NovaOS on a disk */
-void SetupOpen(void);
 /* "Welcome to NovaOS", the first-boot setup (welcome.exe): the user's name,
  * time zone, keyboard layout and display resolution.  WelcomeNeeded: an installed system that
  * has not been through it yet; "/firstboot" opens it for that (it cannot be

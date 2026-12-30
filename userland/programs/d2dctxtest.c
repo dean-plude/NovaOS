@@ -8,7 +8,7 @@
  * the texture's pixels read back), D2D1_UNIT_MODE_PIXELS; and the surfaces
  * DirectComposition makes on an ID2D1Device (DCompositionCreateDevice2 and
  * IDCompositionSurfaceFactory), whose BeginDraw hands out a device context,
- * shown in a window.
+ * shown in a window; and an HWND render target's ID2D1DeviceContext.
  *
  * The software Direct3D device is 64-bit only, so this test is too.
  *
@@ -326,6 +326,51 @@ static void composition_surfaces(void *d2ddev)
     RELEASE(fsurface); RELEASE(factory); RELEASE(surface); RELEASE(visual); RELEASE(target); RELEASE(dev);
 }
 
+/* An HWND render target's ID2D1DeviceContext (Windows 8 on), as ImageGlass's
+ * Direct2D control draws: a second interface of the same object, whose
+ * drawing shows in the window */
+static const GUID IID_ID2D1DeviceContext_T = { 0xe8f7fe7a, 0x191c, 0x466d, { 0xad, 0x95, 0x97, 0x56, 0x78, 0xbd, 0xa9, 0x98 } };
+static const GUID IID_ID2D1DeviceContext6_T = { 0x985f7e37, 0x4ed0, 0x4a19, { 0x98, 0xa3, 0x15, 0xb0, 0xed, 0xfd, 0xe3, 0x06 } };
+static const GUID IID_ID2D1HwndRenderTarget_T = { 0x2cd90698, 0x12e2, 0x11dc, { 0x9f, 0xed, 0x00, 0x11, 0x43, 0xa0, 0x55, 0xf9 } };
+static void hwnd_context(void *f1)
+{
+    RECT wr = { 0, 0, 128, 96 };
+    AdjustWindowRect(&wr, WS_OVERLAPPEDWINDOW, FALSE);
+    HWND keep = g_hwnd;
+    g_hwnd = CreateWindowExW(0, L"d2dctxtest", L"d2dctxtest HWND target", WS_OVERLAPPEDWINDOW, 220, 60, wr.right - wr.left,
+                             wr.bottom - wr.top, 0, 0, GetModuleHandleW(0), 0);
+    ShowWindow(g_hwnd, SW_SHOW);
+    UpdateWindow(g_hwnd);
+    struct { UINT type; struct { UINT format, alpha; } fmt; float dpix, dpiy; UINT usage, level; } rp = { 0 };
+    struct { HWND hwnd; PtU size; UINT present; } hp = { g_hwnd, { 128, 96 }, 0 };
+    void *hrt = 0, *dc = 0, *dc6 = 0, *back = 0, *bmp = 0;
+    HRESULT hr = VT(f1, 14, HRESULT (STDMETHODCALLTYPE *)(void *, const void *, const void *, void **))(f1, &rp, &hp, &hrt);
+    CHECK("CreateHwndRenderTarget", hr == S_OK && hrt);
+    if (!hrt) { DestroyWindow(g_hwnd); g_hwnd = keep; return; }
+    CHECK("the HWND target's ID2D1DeviceContext", SUCCEEDED(VT(hrt, 0, QI_t)(hrt, &IID_ID2D1DeviceContext_T, &dc)) && dc && dc != hrt);
+    CHECK("its ID2D1DeviceContext6", SUCCEEDED(VT(hrt, 0, QI_t)(hrt, &IID_ID2D1DeviceContext6_T, &dc6)) && dc6 == dc);
+    RELEASE(dc6);
+    if (!dc) { RELEASE(hrt); DestroyWindow(g_hwnd); g_hwnd = keep; return; }
+    CHECK("back to the ID2D1HwndRenderTarget", SUCCEEDED(VT(dc, 0, QI_t)(dc, &IID_ID2D1HwndRenderTarget_T, &back)) && back == hrt);
+    RELEASE(back);
+    CHECK("GetUnitMode: DIPs", VT(dc, DC_GET_UNIT, UINT (STDMETHODCALLTYPE *)(void *))(dc) == 0);
+    bmp = bitmap1(dc, 8, 8, 0);
+    CHECK("CreateBitmap1 on it", bmp != 0);
+    RELEASE(bmp);
+    VT(dc, RT_BEGIN, Void_t)(dc);
+    clear(dc, 0, 0, 1);
+    void *brush = solid(dc, 1, 0, 0);
+    fill_rect(dc, 0, 0, 32, 32, brush);
+    RELEASE(brush);
+    CHECK("EndDraw through the context", end_draw(dc) == S_OK);
+    CHECK("it shows in the window (blue)", shows(100, 70, RGB(0, 0, 255)));
+    CHECK("and its red square", shows(10, 10, RGB(255, 0, 0)));
+    RELEASE(dc);
+    RELEASE(hrt);
+    DestroyWindow(g_hwnd);
+    g_hwnd = keep;
+}
+
 static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) { return DefWindowProcW(h, m, wp, lp); }
 
 int main(void)
@@ -386,6 +431,7 @@ int main(void)
     ShowWindow(g_hwnd, SW_SHOW);
     UpdateWindow(g_hwnd);
     composition_surfaces(dev);
+    hwnd_context(f1);
     DestroyWindow(g_hwnd);
 
     RELEASE(dc);

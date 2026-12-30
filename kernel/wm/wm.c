@@ -268,12 +268,19 @@ void WmSetTitle(WND *w, const char *title)
 }
 
 /* The active window (@gone) closed or hid: its owner takes the focus (a
- * closed dialog gives it back), or else the topmost other window */
+ * closed dialog gives it back), or else the window that was active before
+ * it, or else the topmost other window.  (A program started from the
+ * Terminal gives the focus back to the Terminal when its window closes,
+ * as on Windows, even while other programs' windows linger above it: the
+ * WebView2 browser's outlived its host for a moment, and the keys typed
+ * next in the Terminal went to it) */
 static WND *by_id(int id);
-static void activate_next(const WND *gone, int owner)
+static void activate_next(const WND *gone, int owner, int prev)
 {
     WND *o = owner ? by_id(owner) : NULL;
-    WND *next = o && o != gone && shown(o) && !o->disabled ? o : next_focus(gone);
+    WND *p = prev ? by_id(prev) : NULL;
+    WND *next = o && o != gone && shown(o) && !o->disabled ? o :
+                p && p != gone && shown(p) && !p->disabled && !p->popup && !p->no_activate ? p : next_focus(gone);
     if (next) WmSetActive(next);
 }
 
@@ -283,7 +290,7 @@ void WmDestroyWindow(WND *w)
     int i = (int)(w - g_windows);
     if (i < 0 || i >= WM_MAX_WINDOWS || !g_used[i]) return;
     bool was_active = w->active;
-    int owner = w->owner;
+    int owner = w->owner, prev = w->prev_active;
     if (w->on_close) w->on_close(w);
     if (g_drag == w || g_resize == w) g_drag_app = false;
     if (g_drag == w)    g_drag = NULL;
@@ -296,7 +303,7 @@ void WmDestroyWindow(WND *w)
     if (g_hover_client == w) g_hover_client = NULL;
     g_used[i] = false;
     memset(w, 0, sizeof(*w));
-    if (was_active) activate_next(NULL, owner);
+    if (was_active) activate_next(NULL, owner, prev);
     mark_dirty();
 }
 
@@ -306,7 +313,7 @@ void WmShowWindow(WND *w, bool visible)
     if (w->away) { w->away_shown = visible; return; }      /* (shows when its sign-in comes back) */
     bool hide_active = !visible && w->visible && w->active;
     w->visible = visible;
-    if (hide_active) activate_next(w, w->owner);    /* as Windows does when the active window hides */
+    if (hide_active) activate_next(w, w->owner, w->prev_active);    /* as Windows does when the active window hides */
     mark_dirty();
 }
 
@@ -346,7 +353,10 @@ void WmSetActive(WND *w)
     }
     if (w->popup) { w->z = g_next_z++; mark_dirty(); return; }   /* popups never take the focus */
     for (int j = 0; j < WM_MAX_WINDOWS; j++)
-        if (g_used[j]) g_windows[j].active = false;
+        if (g_used[j]) {
+            if (g_windows[j].active && &g_windows[j] != w) w->prev_active = g_windows[j].id;   /* (it gets the focus back) */
+            g_windows[j].active = false;
+        }
     /* an owned window comes up with its owner(s) under it; an owner the
      * program never showed stays hidden, as on Windows (Windows Forms owns
      * a dialog or a menu with a window of its own that is never shown, and

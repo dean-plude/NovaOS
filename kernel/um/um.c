@@ -3919,10 +3919,17 @@ void UmPoll(void)
         um_lock_excl(&p->lock);
         int left = reap_threads(p);
         um_unlock_excl(&p->lock);
+        /* Its windows go as soon as it has ended, as on Windows (a thread's
+         * windows go with it), not once its threads are off the CPU: the
+         * focus stayed with a window of a process that had ended, and the
+         * keys typed next in the Terminal went to it */
+        if (p->exited && !p->gui_gone) {
+            p->gui_gone = true;
+            um_gui_process_gone(p);
+        }
         if (!p->exited || left) continue;
         if (!p->reclaimed) {
             FsLock();                           /* (its images and files) */
-            um_gui_process_gone(p);
             um_registry_process_gone(p);
             WfpProcessGone(p->pid);           /* its filtering-engine sessions (dynamic filters) */
             release_images(p);

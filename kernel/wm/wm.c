@@ -336,6 +336,14 @@ static WND *by_id(int id)
 void WmSetActive(WND *w)
 {
     if (!w || w->away) return;
+    /* an embedded window is part of its owner's window, as a child window
+     * is on Windows: the owner is the active one (when it was this one,
+     * the owner's closing left the focus on it, and keys typed then were lost) */
+    for (int depth = 0; w->embedded && depth < 8; depth++) {
+        WND *o = w->owner ? by_id(w->owner) : NULL;
+        if (!o || o == w) return;
+        w = o;
+    }
     if (w->popup) { w->z = g_next_z++; mark_dirty(); return; }   /* popups never take the focus */
     for (int j = 0; j < WM_MAX_WINDOWS; j++)
         if (g_used[j]) g_windows[j].active = false;
@@ -677,6 +685,11 @@ static WND *hit(int x, int y, int *part)
     for (int i = 0; i < WM_MAX_WINDOWS; i++) {
         WND *w = &g_windows[i];
         if (!shown(w)) continue;
+        /* a disabled window embedded in another's is a disabled child
+         * window: the mouse goes to what is under it, its parent (Chrome's
+         * GPU process draws WebView2's page in such a window over the
+         * browser's, and the page took no click) */
+        if (w->embedded && w->disabled) continue;
         GdiRect f = w->frame;
         if (resizable(w))                   /* grab band reaches outside the frame */
             f = RECT(f.x - EDGE_OUT, f.y - EDGE_OUT, f.w + 2 * EDGE_OUT, f.h + 2 * EDGE_OUT);

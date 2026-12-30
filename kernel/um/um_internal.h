@@ -340,6 +340,7 @@ struct UmProcess {
     UINT32          session;    /* the RID of the account whose sign-in it runs in (its
                                  * creator's, or the screen's); 0: none (services) */
     bool            reclaimed;  /* memory and handles freed */
+    bool            gui_gone;   /* its windows destroyed (um_gui_process_gone) */
     /* Priority (um_thread.c): PROCESS_PRIORITY_CLASS_* (1 IDLE, 2 NORMAL,
      * 3 HIGH, 4 REALTIME, 5 BELOW_NORMAL, 6 ABOVE_NORMAL; 0 is NORMAL),
      * and SetProcessPriorityBoost's flag, which new threads inherit */

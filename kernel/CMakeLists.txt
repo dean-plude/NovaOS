@@ -307,7 +307,7 @@ set(KERNEL_C_SOURCES
     apps/apps.c
     apps/terminal.c
     apps/explorer.c
-    apps/notepad.c
+    apps/ui.c
     apps/settings.c
     apps/netsh_fw.c
     apps/settings_firewall.c

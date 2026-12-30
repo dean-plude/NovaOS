@@ -15,25 +15,7 @@
  */
 #pragma once
 
-#include "../../kernel/gdi/gdi.h"
-#include "../../kernel/wm/input.h"
-
-/* The dark look the built-in apps share */
-#define UI_BG        GDI_C(0x27, 0x27, 0x27)   /* window client */
-#define UI_PANEL     GDI_C(0x20, 0x20, 0x20)   /* sidebars / toolbars */
-#define UI_CARD      GDI_C(0x2F, 0x2F, 0x2F)
-#define UI_LINE      GDI_C(0x3A, 0x3A, 0x3A)
-#define UI_TEXT      GDI_C(0xFF, 0xFF, 0xFF)
-#define UI_TEXT2     GDI_C(0xC5, 0xC5, 0xC5)
-#define UI_TEXT3     GDI_C(0x8A, 0x8A, 0x8A)
-#define UI_ACCENT    GDI_C(0x4C, 0xC2, 0xFF)
-
-typedef enum {
-    WM_MOUSE_DOWN = 1,     /* left button pressed */
-    WM_MOUSE_UP,           /* left button released */
-    WM_MOUSE_MOVE,         /* motion with the button held (or any, with WND.hover) */
-    WM_MOUSE_DBLCLK,       /* second press of a double click */
-} WmMouseMsg;
+#include "../../kernel/apps/ui.h"           /* the shared look, buttons and scroll bars; gdi.h, input.h */
 
 typedef struct WND WND;
 struct WND {
@@ -70,10 +52,27 @@ int     WmRun(void);
 typedef struct { int year, month, day, hour, minute, second; } UiTime;
 void    UiLocalTime(UiTime *out);
 
-static inline bool UiHit(GdiRect r, int x, int y)
-{
-    return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
-}
+/* -- Files.  Paths are full Windows paths in UTF-8, UI_PATH_MAX bytes at most -- */
+#define UI_PATH_MAX 1024
+/* The file the program was started to open (the command line after the
+ * program's name, quoted or not); false if it names none */
+bool    UiFileArg(char *path, int cap);
+bool    UiFileExists(const char *path);
+/* The first @cap bytes of a file into @buf: how many came (-1: it cannot be
+ * read), and the whole file's size */
+int     UiFileRead(const char *path, void *buf, UINT32 cap, UINT64 *size);
+/* Makes the file or replaces what it holds */
+bool    UiFileWrite(const char *path, const void *data, UINT32 len);
+/* The user's Documents folder, with no backslash at its end */
+bool    UiDocuments(char *path, int cap);
+/* The part of a path after its last backslash */
+const char *UiFileName(const char *path);
+
+/* -- The clipboard's text, UTF-8 -- */
+void    UiClipSetText(const char *s, UINT32 len);
+/* NUL-terminated, for UiFree; NULL if it has no text.  Lines may end in CR LF */
+char   *UiClipGetText(UINT32 *len);
+void    UiFree(void *p);
 
 /* A line on the debug log, as printf (the OS tests read it) */
 void    UiLog(const char *fmt, ...);

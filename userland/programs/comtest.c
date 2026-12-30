@@ -162,6 +162,63 @@ static void taskbar_tests(void)
     ((RelFn)vt[2])(tb);
 }
 
+/* ---- shell32's Shell.Application: IShellDispatch6, whose Windows() is the
+ * list of Explorer's windows: none on NovaOS (ImageGlass starts so) ---- */
+DEFINE_GUID(CLSID_Shell_T, 0x13709620, 0xC279, 0x11CE, 0xA4, 0x9E, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00);
+DEFINE_GUID(IID_IShellDispatch6_T, 0x286E6F1B, 0x7113, 0x4355, 0x95, 0x62, 0x96, 0xB7, 0xE9, 0xD6, 0x4C, 0x54);
+DEFINE_GUID(IID_IShellWindows_T, 0x85CB6900, 0x4D95, 0x11CF, 0x96, 0x0C, 0x00, 0x80, 0xC7, 0xF4, 0xEE, 0x85);
+DEFINE_GUID(IID_IEnumVARIANT_T, 0x00020404, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46);
+static void shell_dispatch_tests(void)
+{
+    void *sh = 0;
+    CHECK("Shell.Application", CoCreateInstance(&CLSID_Shell_T, 0, CLSCTX_INPROC_SERVER, &IID_IShellDispatch6_T, &sh) == S_OK && sh);
+    if (!sh) return;
+    void **vt = *(void ***)sh;
+    typedef HRESULT (STDMETHODCALLTYPE *Get)(void *, void **);
+    void *app = 0, *wd = 0, *sw = 0;
+    CHECK("IShellDispatch.Application is the shell", ((Get)vt[7])(sh, &app) == S_OK && app == sh);
+    if (app) ((RelFn)vt[2])(app);
+    ULONG_PTR before = stack_now();
+    HRESULT hr = ((Get)vt[11])(sh, &wd);
+    CHECK("IShellDispatch.Windows (and its stack)", hr == S_OK && wd && stack_now() == before);
+    if (wd) {
+        void **wv = *(void ***)wd;
+        CHECK("its windows are an IShellWindows", ((QiFn)wv[0])(wd, &IID_IShellWindows_T, &sw) == S_OK && sw);
+        ((RelFn)wv[2])(wd);
+    }
+    if (sw) {
+        void **wv = *(void ***)sw;
+        typedef HRESULT (STDMETHODCALLTYPE *Count)(void *, LONG *);
+        typedef HRESULT (STDMETHODCALLTYPE *Item)(void *, VARIANT, void **);
+        typedef HRESULT (STDMETHODCALLTYPE *Find)(void *, VARIANT *, VARIANT *, int, LONG *, int, void **);
+        typedef HRESULT (STDMETHODCALLTYPE *Next)(void *, ULONG, VARIANT *, ULONG *);
+        LONG n = -1;
+        CHECK("no Explorer windows", ((Count)wv[7])(sw, &n) == S_OK && n == 0);
+        VARIANT idx; VariantInit(&idx); idx.vt = VT_I4; idx.lVal = 0;
+        void *d = (void *)1;
+        before = stack_now();
+        hr = ((Item)wv[8])(sw, idx, &d);
+        CHECK("Item(0) finds none (and its stack)", hr == S_FALSE && !d && stack_now() == before);
+        VARIANT loc, root; VariantInit(&loc); VariantInit(&root);
+        LONG hwnd = 1; d = (void *)1;
+        before = stack_now();
+        hr = ((Find)wv[15])(sw, &loc, &root, 8 /* SWC_DESKTOP */, &hwnd, 1 /* SWFO_NEEDDISPATCH */, &d);
+        CHECK("FindWindowSW finds no desktop (and its stack)", hr == S_FALSE && !d && !hwnd && stack_now() == before);
+        void *en = 0;
+        typedef HRESULT (STDMETHODCALLTYPE *NewEnum)(void *, void **);
+        CHECK("_NewEnum", ((NewEnum)wv[9])(sw, &en) == S_OK && en);
+        if (en) {
+            void **ev = *(void ***)en;
+            VARIANT v; VariantInit(&v);
+            ULONG got = 9;
+            CHECK("its enumerator is empty", ((Next)ev[3])(en, 1, &v, &got) == S_FALSE && got == 0);
+            ((RelFn)ev[2])(en);
+        }
+        ((RelFn)wv[2])(sw);
+    }
+    ((RelFn)vt[2])(sh);
+}
+
 /* ---- jump lists: shell32's DestinationList and EnumerableObjectCollection
  * (WPF programs with a JumpList stop at start without them); the tasks
  * reach the kernel, whose dock menu lists them ---- */
@@ -741,6 +798,7 @@ int main(void)
     picture_tests();
     gdiplus_icon_tests();
     taskbar_tests();
+    shell_dispatch_tests();
     jumplist_tests();
     CoUninitialize();
     printf("comtest: %d passed, %d failed\n", pass, fail);

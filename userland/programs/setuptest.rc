@@ -1,2 +1,2 @@
-/* setuptest: its manifest says asInvoker, so Windows' installer detection (the "setup" in its name) leaves it unelevated */
+/* setuptest: its manifest says asInvoker (below a comment that lists the other levels, as Visual Studio's template does), so Windows' installer detection (the "setup" in its name) leaves it unelevated */
 1 24 "setuptest.manifest"

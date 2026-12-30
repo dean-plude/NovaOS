@@ -296,17 +296,16 @@ int dpi_mode(void)
 }
 
 
-/* Any window made yet (the awareness can't change after that) */
-static int has_windows(void)
-{
-    Wnd *d = W_quiet(GetDesktopWindow());
-    return d && d->child;
-}
-
+/* The process's awareness, once: as on Windows it can't be changed once
+ * set (by the manifest, the compatibility layer or a call), and a call
+ * may come after the process has made windows, which keep the awareness
+ * they were made under (the Edge WebView2 browser sets per-monitor v2
+ * after its first windows, and its host saw it unaware and stopped:
+ * "a mismatch in DPI awareness") */
 static BOOL set_mode(int mode, int v2)
 {
     dpi_mode();
-    if (g_fixed || has_windows()) {
+    if (g_fixed) {
         if (g_mode == mode && g_v2 == v2) return TRUE;
         SetLastError(ERROR_ACCESS_DENIED);
         return FALSE;

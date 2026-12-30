@@ -6,12 +6,16 @@
  * (msedgewebview2.exe), puts a WebView in a window, shows a page and runs
  * a script in it.
  *
- *   wv2host [LOADER] [URL] [HOLD]
+ *   wv2host [LOADER] [URL] [HOLD] [DPI]
  *                            LOADER: WebView2Loader.dll's path (default:
  *                            found on the DLL search path); URL: the page
  *                            (default: a page of its own; "-" for it);
  *                            HOLD: seconds to keep the page shown after
- *                            "done" (for a screenshot)
+ *                            "done" (for a screenshot); DPI: the host's
+ *                            DPI awareness, "system", "pm" or "pmv2"
+ *                            (default: unaware), each with a user data
+ *                            folder of its own, as a Windows Forms program
+ *                            on .NET 8 is per-monitor v2
  *
  * It prints each step as it gets there, so a run that stops says where:
  *   wv2host: runtime VERSION                 the loader found the runtime
@@ -230,7 +234,17 @@ int main(void)
     MSG m;
     g_url = argc > 2 && wcscmp(argv[2], L"-") ? argv[2] : NULL;
     g_hold = argc > 3 ? _wtoi(argv[3]) : 0;
+    LPCWSTR dpi = argc > 4 ? argv[4] : NULL;
     setvbuf(stdout, NULL, _IONBF, 0);
+    if (dpi) {
+        /* DPI_AWARENESS_CONTEXT_SYSTEM_AWARE -2, PER_MONITOR_AWARE -3, PER_MONITOR_AWARE_V2 -4 */
+        LONG_PTR ctx = !wcscmp(dpi, L"system") ? -2 : !wcscmp(dpi, L"pm") ? -3 : !wcscmp(dpi, L"pmv2") ? -4 : 0;
+        if (!ctx || !SetProcessDpiAwarenessContext((HANDLE)ctx)) {
+            printf("wv2host: cannot be %ls DPI aware (error %lu)\n", dpi, GetLastError());
+            return 9;
+        }
+        printf("wv2host: %ls DPI aware\n", dpi);
+    }
 
     HMODULE dll = LoadLibraryW(loader);
     if (!dll) {
@@ -267,6 +281,10 @@ int main(void)
     if (!GetEnvironmentVariableW(L"LOCALAPPDATA", data, MAX_PATH - 32))
         GetTempPathW(MAX_PATH - 32, data);
     wcscat(data, L"\\wv2host");
+    if (dpi) {
+        wcscat(data, L"-");
+        wcscat(data, dpi);
+    }
     hr = create(NULL, data, NULL, &g_env_done);
     if (FAILED(hr)) {
         printf("wv2host: CreateCoreWebView2EnvironmentWithOptions %08lx\n", hr);

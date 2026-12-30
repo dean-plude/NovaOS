@@ -196,7 +196,8 @@ file, not this page ([CONTRIBUTING.md](../CONTRIBUTING.md)).
   - Built-in apps: File Explorer, Notepad, Terminal (a command shell over
     drive C:, which also runs Windows console programs), Settings,
     Calendar, Photos, the App Store (downloads open-source Windows
-    programs and NovaOS updates) and, on the live media, Install NovaOS.
+    programs, and updates them; NovaOS itself updates in Settings > NovaOS
+    Update) and, on the live media, Install NovaOS.
   - Settings (`kernel/apps/settings.c`): one table of pages (each with its
     name, icon, Windows' `ms-settings:` names, search words and its
     drawing, mouse, keyboard and refresh hooks) behind one frame: the
@@ -389,7 +390,8 @@ file, not this page ([CONTRIBUTING.md](../CONTRIBUTING.md)).
     `EvtRender`, `EvtSubscribe`, `EvtExportLog` writing `.evtx`); Event
     Viewer (`eventvwr.exe`) shows them.
 - **Updates**: an installed NovaOS updates itself from an update channel
-  ([updates.md](updates.md)). The App Store's Updates page (or the
+  ([updates.md](updates.md)). Settings' NovaOS Update page
+  (`kernel/apps/settings_update.c`, `ms-settings:windowsupdate`; or the
   Terminal's `update`) downloads the new kernel and bootloader, the next
   restart starts them, and NovaOS goes back to the old ones if the new
   kernel does not reach the desktop. A NovaOS built with the release key

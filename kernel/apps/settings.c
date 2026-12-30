@@ -1,7 +1,7 @@
 /*
  * settings.c — Settings: live system, display, sound, personalization,
  *               Bluetooth (settings_bluetooth.c), apps (settings_apps.c), storage, network, Wi-Fi, firewall (settings_firewall.c),
- *               accounts, time & language, printers and about pages
+ *               accounts, time & language, printers, NovaOS Update (settings_update.c) and about pages
  *               (System has Recovery: Reset this PC and Advanced startup)
  *
  * Every page is an entry of g_pages (its name, glyph, ms-settings: names,
@@ -1962,6 +1962,7 @@ static int paint_bluetooth(Settings *st, GdiRect c, int x, int y, int w) { (void
 static int paint_printers(Settings *st, GdiRect c, int x, int y, int w) { (void)c; return page_printers(st, x, y, w); }
 static int paint_about(Settings *st, GdiRect c, int x, int y, int w)    { (void)c; (void)st; return page_about(x, y, w); }
 static int paint_apps(Settings *st, GdiRect c, int x, int y, int w)     { (void)c; (void)st; return AppsPagePaint(x, y, w); }
+static int paint_update(Settings *st, GdiRect c, int x, int y, int w)   { (void)c; (void)st; return UpdatePagePaint(x, y, w); }
 
 static void mouse_system(Settings *st, GdiRect c, WmMouseMsg msg, int x, int y, int px, int py, int pw)
 {
@@ -2077,6 +2078,12 @@ static void mouse_firewall(Settings *st, GdiRect c, WmMouseMsg msg, int x, int y
 }
 
 static bool tick_firewall(Settings *st) { (void)st; return FirewallPageTick(); }   /* a profile, rule or network changed */
+static void mouse_update(Settings *st, GdiRect c, WmMouseMsg msg, int x, int y, int px, int py, int pw)
+{
+    (void)st; (void)c;
+    if (msg == WM_MOUSE_DOWN) UpdatePageMouse(px, py, pw, x, y);
+}
+static bool tick_update(Settings *st) { (void)st; return UpdatePageTick(); }   /* a check or download moved on */
 static void mouse_apps(Settings *st, GdiRect c, WmMouseMsg msg, int x, int y, int px, int py, int pw)
 {
     (void)st; (void)c;
@@ -2139,6 +2146,9 @@ static const SetPage g_pages[] = {
     [SETTINGS_PRINTERS] = { "Printers", GL_PRINTER, "printers",
         "printers printing printer scanner ipp default add network",
         paint_printers, mouse_printers, key_printers, tick_printers, false },
+    [SETTINGS_UPDATE] = { "NovaOS Update", GL_DOWNLOADS, "windowsupdate windowsupdate-action windowsupdate-history windowsupdate-options",
+        "update updates windows update novaos upgrade version check download install restart channel",
+        paint_update, mouse_update, NULL, tick_update, false },
     [SETTINGS_ABOUT] = { "About", GL_NOVA, "about",
         "about version fonts licence",
         paint_about, NULL, NULL, NULL, false },
@@ -2247,6 +2257,7 @@ static void go(Settings *st, int page, bool log)
         UiScrollTo(&st->sb, 0);
     }
     if (log) kprintf("[SETTINGS] Page: %s\n", g_pages[page].name);
+    if (log && page == SETTINGS_UPDATE) UpdatePageOpened();       /* (the first look checks) */
 }
 
 static void sidebar(Settings *st, GdiRect c, const Frame *f)

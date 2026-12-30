@@ -153,5 +153,6 @@ TESTS = [
          boot_expect=[r'stamped with the test fault "stall"',
                       rf'\[UPDATE\] The updated NovaOS {E(V5)} made no progress for \d+ s while starting \(last step: ',
                       rf'\[UPDATE\] The update to NovaOS {E(V5)} did not finish starting, so NovaOS {E(V1)} started again']),
-    Test('store updates', 'store updates', [r"Opened the App Store's updates"], builtin=True),
+    Test('update page', 'update open', [r"Opened Settings' NovaOS Update page"], builtin=True),
+    Test('store updates', 'store updates', [r"Opened the App Store's app updates"], builtin=True),
 ]

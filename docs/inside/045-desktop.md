@@ -17,7 +17,8 @@
   - Built-in apps: File Explorer, Notepad, Terminal (a command shell over
     drive C:, which also runs Windows console programs), Settings,
     Calendar, Photos, the App Store (downloads open-source Windows
-    programs and NovaOS updates) and, on the live media, Install NovaOS.
+    programs, and updates them; NovaOS itself updates in Settings > NovaOS
+    Update) and, on the live media, Install NovaOS.
   - Settings (`kernel/apps/settings.c`): one table of pages (each with its
     name, icon, Windows' `ms-settings:` names, search words and its
     drawing, mouse, keyboard and refresh hooks) behind one frame: the

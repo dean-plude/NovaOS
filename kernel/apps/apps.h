@@ -203,7 +203,8 @@ void NotepadOpen(RamNode *file);
 void SettingsOpen(void);
 /* Settings pages (for SettingsOpenPage) */
 enum { SETTINGS_SYSTEM, SETTINGS_BLUETOOTH, SETTINGS_DISPLAY, SETTINGS_SOUND, SETTINGS_PERSONALIZE, SETTINGS_APPS, SETTINGS_STORAGE,
-       SETTINGS_NETWORK, SETTINGS_WIFI, SETTINGS_FIREWALL, SETTINGS_ACCOUNTS, SETTINGS_TIME_LANGUAGE, SETTINGS_PRINTERS, SETTINGS_ABOUT,
+       SETTINGS_NETWORK, SETTINGS_WIFI, SETTINGS_FIREWALL, SETTINGS_ACCOUNTS, SETTINGS_TIME_LANGUAGE, SETTINGS_PRINTERS, SETTINGS_UPDATE,
+       SETTINGS_ABOUT,
        SETTINGS_ACCOUNTS_ADD = 100 /* Accounts, with "Add an account" open */ };
 /* Open Settings (or focus the open window) at page @page */
 void SettingsOpenPage(int page);
@@ -228,6 +229,12 @@ int  AppsPagePaint(int x, int y, int w);
 bool AppsPageMouse(int px, int py, int pw, int x, int y);
 bool AppsPageKey(const KeyEvent *k);
 bool AppsPageTick(void);
+/* Settings' NovaOS Update page (settings_update.c): as the Firewall page's;
+ * UpdatePageOpened checks for a newer NovaOS on the page's first look */
+int  UpdatePagePaint(int x, int y, int w);
+bool UpdatePageMouse(int px, int py, int pw, int x, int y);
+bool UpdatePageTick(void);
+void UpdatePageOpened(void);
 int FirewallPagePaint(int x, int y, int w);
 bool FirewallPageMouse(int px, int py, int pw, int x, int y);
 bool FirewallPageTick(void);
@@ -257,7 +264,8 @@ const char *StoreClose(void);
 const char *StoreUpdate(const char *name);   /* "store update [NAME]" */
 const char *StoreRemove(const char *name);   /* "store remove NAME" */
 const char *StoreRefresh(void);
-/* Open the App Store on its Updates page (NovaOS's own updates) */
+/* Open the App Store on its Updates page (the apps with a newer version;
+ * NovaOS's own updates are Settings' NovaOS Update page) */
 void StoreShowUpdates(void);
 /* Install NovaOS on a disk */
 void SetupOpen(void);

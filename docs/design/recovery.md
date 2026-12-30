@@ -44,7 +44,7 @@ the PC waited there until someone pressed reset. Now:
    before, so a stop on a working system still leaves its report readable.
 3. The trying mark is still on the ESP, so the boot loader starts the
    previous `kernel.elf` with `BOOT_FLAG_UPDATE_FAILED`, which deletes the
-   update's files and says so on the App Store's Updates page.
+   update's files and says so on Settings' NovaOS Update page.
 
 ### Testing it without a broken build
 

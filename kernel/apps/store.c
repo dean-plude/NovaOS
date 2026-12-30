@@ -19,8 +19,9 @@
  * card opens the app's own page.  Programs rated Bronze or Borked stay
  * off the shelves and the categories: they are on Experimental.  Every
  * page scrolls with the built-in apps' scroll bar (UiScroll, as File
- * Explorer's).  The Updates page updates NovaOS itself from its update
- * channel (fs/update.c): check, download and stage, then restart.
+ * Explorer's).  The Updates page lists the installed apps the catalog has
+ * a newer version of (each row's Update); NovaOS itself updates from
+ * Settings' NovaOS Update page (settings_update.c).
  *
  * Runtimes (Mesa 3D, DXVK, .NET...) have no page of their own: a program's
  * "requires" names them, and Get or Install first fetches and installs
@@ -34,7 +35,6 @@
 #include "../ke/scheduler.h"
 #include "../net/net.h"
 #include "../um/um.h"
-#include "../fs/update.h"
 #include "../fs/fsec.h"
 #include "../wm/desktop.h"
 #include "../gdi/png.h"
@@ -74,7 +74,7 @@ enum { DL_NONE, DL_RESOLVE, DL_FETCH, DL_FAILED, DL_RETRY };
 
 /* What a point of the window is on */
 enum { HIT_NONE, HIT_BTN /* an app's button */, HIT_APP /* its row or card: opens its page */, HIT_NAV,
-       HIT_REFRESH, HIT_BACK, HIT_UPD, HIT_REMOVE /* an app page's Remove */ };
+       HIT_REFRESH, HIT_BACK, HIT_REMOVE /* an app page's Remove */ };
 typedef struct { int kind, i; } Hit;
 
 /* A refresh's steps: the nightly run's catalog-2.json (from the default
@@ -123,8 +123,6 @@ typedef struct {
     bool    updating[STORE_MAX_APPS];
     UmProcess *remover;            /* winget.exe removing remove_i */
     int     remove_i;
-    /* the Updates page */
-    UpdateStatus upd;              /* as last painted */
     NetOp  *catalog_op;
     int     catalog_phase, catalog_redirects;
     char    catalog_host[128], catalog_path[512], catalog_msg[96];
@@ -766,7 +764,6 @@ static void dl_done(Store *s)
 static bool unpack_tick(Store *s);
 static bool setup_tick(Store *s);
 static bool remove_tick(Store *s);
-static bool upd_changed(const Store *s);
 static bool queue_tick(Store *s);
 
 /* The download in flight and 7-Zip's unpacking: true if a row changed */
@@ -823,13 +820,12 @@ static bool store_tick(WND *w)
     Store *s = w->user;
     if (!s) return false;
     bool moved = UiScrollTick(&s->bar);       /* a held arrow or trough repeats */
-    bool upd = s->page == PG_UPDATES && s->detail < 0 && !s->query[0] && upd_changed(s);
     bool catalog = catalog_tick(s);
     bool removed = remove_tick(s);
     bool download = dl_tick(s);
     if (queue_tick(s)) download = true;
     bool media = media_tick(s);
-    return catalog || download || media || moved || upd || removed;
+    return catalog || download || media || moved || removed;
 }
 
 /* -----------------------------------------------------------------------
@@ -1450,7 +1446,8 @@ static bool on_page(const Store *s, const StoreApp *a)
     switch (s->page) {
     case PG_MYAPPS:       return app_installed(a);
     case PG_EXPERIMENTAL: return app_experimental(a);
-    case PG_HOME: case PG_UPDATES: return false;
+    case PG_UPDATES:      return app_update(a, NULL, 0);
+    case PG_HOME:         return false;
     default:              return a->category == g_page_cat[s->page] && !a->hidden && !app_experimental(a);
     }
 }
@@ -1694,6 +1691,7 @@ static int page_rows(Ui *u, GdiRect lr, int y)
     if (!n) {
         const char *none = s->query[0] ? "Nothing in the App Store matches that."
                          : s->page == PG_MYAPPS ? "Nothing from the App Store is installed yet."
+                         : s->page == PG_UPDATES ? "Every app from the App Store is up to date. NovaOS itself updates in Settings > NovaOS Update."
                          : s->page == PG_EXPERIMENTAL ? "No experimental apps: the nightly ratings arrive with a refresh (F5)."
                          : "No apps here.";
         if (u->paint) GdiTextT(lr.x + PAD, y + 20, none, UI_TEXT2);
@@ -1727,105 +1725,6 @@ static int page_rows(Ui *u, GdiRect lr, int y)
         ui_button(u, i, br);
     }
     return n * ROW_H + 12;
-}
-
-/* -----------------------------------------------------------------------
- * The Updates page: NovaOS itself (fs/update.c)
- * ----------------------------------------------------------------------- */
-typedef enum { UB_NONE, UB_CHECK, UB_UPDATE, UB_RESTART } UpdBtn;
-
-#define UPD_H 112
-
-static UpdBtn upd_button(const UpdateStatus *u)
-{
-    if (u->busy) return UB_NONE;
-    if (u->state == UPDATE_AVAILABLE) return UB_UPDATE;
-    if (u->state == UPDATE_READY) return UB_RESTART;
-    return UB_CHECK;
-}
-
-/* What the page says about the update, and whether that is a failure */
-static bool upd_line(const UpdateStatus *u, char *line, int cap)
-{
-    char a[24], b[24];
-    if (u->busy && u->state == UPDATE_DOWNLOADING) {
-        AppFormatSize(u->got, a, sizeof(a));
-        AppFormatSize(u->size, b, sizeof(b));
-        ksnprintf(line, (size_t)cap, "%s  -  %s of %s", u->step, a, b);
-    } else if (u->busy) {
-        ksnprintf(line, (size_t)cap, "Checking for a newer NovaOS...");
-    } else switch (u->state) {
-    case UPDATE_CURRENT:   ksnprintf(line, (size_t)cap, "NovaOS %s is up to date.", NovaVersion()); break;
-    case UPDATE_AVAILABLE:
-        AppFormatSize(u->size, a, sizeof(a));
-        ksnprintf(line, (size_t)cap, "NovaOS %s is available (%s)%s%s", u->version, a, u->notes[0] ? ": " : ".", u->notes);
-        break;
-    case UPDATE_READY:     ksnprintf(line, (size_t)cap, "NovaOS %s is ready: restart to finish the update.", u->version); break;
-    case UPDATE_FAILED:    ksnprintf(line, (size_t)cap, "%s", u->error); return true;
-    default:               ksnprintf(line, (size_t)cap, "Check whether a newer NovaOS is out."); break;
-    }
-    return false;
-}
-
-static int page_updates(Ui *u, GdiRect lr, int y)
-{
-    Store *s = u->s;
-    if (u->paint) UpdateGetStatus(&s->upd);
-    const UpdateStatus *st = &s->upd;
-    GdiRect card = RECT(lr.x + 20, y + 6, lr.w - 40, UPD_H);
-    GdiRect br = RECT(card.x + card.w - BTN_W - 14, card.y + (UPD_H - BTN_H) / 2, BTN_W, BTN_H);
-    UpdBtn b = upd_button(st);
-    if (b != UB_NONE) ui_hit(u, br, HIT_UPD, 0);
-    if (!u->paint) return UPD_H + 80;
-    GdiRoundRect(card, 6, UI_CARD, GDI_TRANSPARENT);
-    GdiRoundGradV(RECT(card.x + 14, card.y + 14, TILE, TILE), TILE * 22 / 100,
-                  GDI_C(0x3A, 0x8A, 0xF0), GDI_C(0x2A, 0xC8, 0xC8));
-    GdiTextCenter(card.x + 14, card.y + 14 + (TILE - GDI_FONT_H) / 2, TILE, "N", GDI_WHITE);
-    int tx = card.x + 14 + TILE + 16;
-    char line[256];
-    GdiTextBold(tx, card.y + 12, "NovaOS", UI_TEXT);
-    ksnprintf(line, sizeof(line), "This PC has NovaOS %s", NovaVersion());
-    GdiTextT(tx + GdiTextBoldW("NovaOS") + 10, card.y + 12, line, UI_TEXT3);
-    ui_clip(u, RECT(lr.x, lr.y, card.x + card.w - BTN_W - 28 - lr.x, lr.h));
-    bool bad = upd_line(st, line, sizeof(line));
-    GdiTextT(tx, card.y + 36, line, bad ? GDI_C(0xFF, 0x8A, 0x80) : UI_TEXT2);
-    GdiTextT(tx, card.y + 62, "An update replaces the system at the next restart; if the new", UI_TEXT3);
-    GdiTextT(tx, card.y + 82, "version does not start, NovaOS goes back to this one.", UI_TEXT3);
-    ui_unclip(u);
-    static const char *labels[] = { "", "Check", "Update", "Restart" };
-    if (ui_down(u, HIT_UPD, 0)) br.y += 1;
-    if (b == UB_NONE) GdiTextCenter(br.x, br.y + (br.h - GDI_FONT_H) / 2, br.w,
-                                    st->state == UPDATE_DOWNLOADING ? "Updating" : "Checking", UI_TEXT3);
-    else UiButton(br, labels[b], b != UB_CHECK);
-    int ty = card.y + UPD_H + 18;
-    if (UpdateBootNotice()[0]) {
-        GdiTextT(card.x + 4, ty, UpdateBootNotice(), UI_TEXT2);
-        ty += 24;
-    }
-    char ch[512];
-    UpdateGetChannel(ch, sizeof(ch));
-    ksnprintf(line, sizeof(line), "Updates come from %s", ch);
-    GdiTextT(card.x + 4, ty, line, UI_TEXT3);
-    return UPD_H + 80;
-}
-
-/* The status changed in a way the page shows */
-static bool upd_changed(const Store *s)
-{
-    UpdateStatus u;
-    UpdateGetStatus(&u);
-    return u.state != s->upd.state || u.busy != s->upd.busy || (u.got >> 20) != (s->upd.got >> 20) ||
-           strcmp(u.step, s->upd.step);
-}
-
-static void upd_press(Store *s)
-{
-    switch (upd_button(&s->upd)) {
-    case UB_CHECK:   UpdateCheck(); break;
-    case UB_UPDATE:  UpdateInstall(); break;
-    case UB_RESTART: DesktopRestart(); break;
-    case UB_NONE:    break;
-    }
 }
 
 /* -----------------------------------------------------------------------
@@ -2124,7 +2023,6 @@ static int page_content(Ui *u, GdiRect lr)
     if (s->detail >= 0) return page_detail(u, lr, y);
     if (s->query[0]) return page_rows(u, lr, y);
     if (s->page == PG_HOME) return page_home(u, lr, y);
-    if (s->page == PG_UPDATES) return page_updates(u, lr, y);
     return page_rows(u, lr, y);
 }
 
@@ -2173,7 +2071,7 @@ static void sidebar(Ui *u, GdiRect c)
             GdiFillRect(RECT(r.x, r.y + 8, 3, r.h - 16), UI_ACCENT);
         }
         GdiTextT(r.x + 14, r.y + (r.h - GDI_FONT_H) / 2, g_page_name[i], on ? UI_TEXT : UI_TEXT2);
-        int nu = i == PG_MYAPPS ? updates_count() : 0;    /* My apps: how many have an update */
+        int nu = i == PG_UPDATES ? updates_count() : 0;   /* Updates: how many apps have one */
         if (nu) {
             char cnt[8];
             ksnprintf(cnt, sizeof(cnt), "%d", nu);
@@ -2223,7 +2121,7 @@ static void header(Ui *u, GdiRect c)
     char title[96];
     page_title(s, title, sizeof(title));
     GdiTextLarge(x, c.y + 14, title, UI_TEXT);
-    if (s->page != PG_UPDATES || s->query[0]) {
+    {
         static int idx[STORE_MAX_APPS];   /* (static: off the stack) */
         int n = visible(s, idx);
         char cnt[32];
@@ -2351,8 +2249,6 @@ static void go_page(Store *s, int page)
 {
     s->page = page; s->detail = -1; s->query[0] = 0;
     UiScrollTo(&s->bar, 0);
-    UpdateGetStatus(&s->upd);
-    if (page == PG_UPDATES && s->upd.state == UPDATE_IDLE && !s->upd.busy) UpdateCheck();   /* (the first look checks) */
 }
 static void go_detail(Store *s, int i)
 {
@@ -2393,7 +2289,6 @@ static void store_mouse(WND *w, WmMouseMsg msg, int x, int y)
         case HIT_NAV:     go_page(s, hit.i); break;
         case HIT_REFRESH: catalog_refresh(s); break;
         case HIT_BACK:    go_back(s, c); break;
-        case HIT_UPD:     upd_press(s); break;
         case HIT_REMOVE:  if (!s->catalog_op) remove_start(s, hit.i); break;
         }
         break; }
@@ -2572,8 +2467,6 @@ void StoreShowUpdates(void)
     Store *s = g_store->user;
     s->page = PG_UPDATES; s->detail = -1; s->query[0] = 0;
     UiScrollTo(&s->bar, 0);
-    UpdateGetStatus(&s->upd);
-    if (s->upd.state == UPDATE_IDLE && !s->upd.busy) UpdateCheck();
 }
 
 void StoreOpen(void)

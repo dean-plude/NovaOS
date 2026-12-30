@@ -352,6 +352,7 @@ void WmSetActive(WND *w)
         w = o;
     }
     if (w->popup) { w->z = g_next_z++; mark_dirty(); return; }   /* popups never take the focus */
+    if (!w->active) w->activations++;
     for (int j = 0; j < WM_MAX_WINDOWS; j++)
         if (g_used[j]) {
             if (g_windows[j].active && &g_windows[j] != w) w->prev_active = g_windows[j].id;   /* (it gets the focus back) */

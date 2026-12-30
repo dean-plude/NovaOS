@@ -10,3 +10,11 @@ host for a moment, sat above the Terminal, and took the focus, so the first
 keys of the next command were lost ("d.exe" for "cmd.exe"). guitest now
 closes its active window with another window above the one it came from and
 checks that the focus comes back.
+
+The test showed a second gap. A program marks its own window inactive when
+it shows another window, and learns from the kernel when the first one is
+active again. When the second window closed before the kernel's next look,
+the first window had gone inactive and come back between two looks, so the
+program was never told. GetForegroundWindow then returned no window. Each
+window now counts the times it becomes active, and the kernel reports a
+change in that count too.

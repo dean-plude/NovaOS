@@ -908,11 +908,12 @@ static UINT64 sys_gui_create(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     WND *w = WmCreateWindowEx(title[0] ? title : popup ? "" : "Program", frame, style,
                               GDI_C(0xF3, 0xF3, 0xF3), GDI_C(0x00, 0x78, 0xD4), gui_paint, g, activate);
     if (w) {
-        w->app = popup ? -1 : AppForProgram(p->name);   /* e.g. netsurf.exe -> its dock icon */
+        w->app = -1;
         if (!popup) {                       /* its icon: the program's own file */
             const char *path = p->name;
             for (int m = 0; m < p->nmodules; m++) if (!p->modules[m].dll && p->modules[m].path[0]) { path = p->modules[m].path; break; }
             strncpy(w->program, path, sizeof(w->program) - 1);
+            w->app = AppForProgram(path);   /* e.g. netsurf.exe -> its dock icon */
         }
         w->fixed_size = !(gc.flags & GUI_RESIZABLE);
         w->paint_lock_free = true;          /* gui_paint: the program's memory, under DesktopLock */
@@ -1490,6 +1491,11 @@ static UINT64 sys_gui_killtimer(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
  *               if frozen, runs again (user32's ShowWindow of a foreign
  *               window, before its message goes); returns 1 if it was */
 #define CTL_FREEZE         63
+/* WINDOW_TOPS: ptr -> INT32 tops[64]: the top edges (logical px) of the
+ * desktop's windows, whoever's they are, a maximized one's where it goes
+ * back to; returns how many.  novaui.dll opens a window at the first step
+ * of the cascade that none has, as AppCreateWindow does */
+#define CTL_WINDOW_TOPS    64
 #define GUI_TAGS         2048
 #define GUI_TAG_MIN      4               /* keeps every handle above 0xFFFF */
 #define GUI_TAG_SHIFT    14
@@ -2889,6 +2895,17 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         }
         DesktopUnlock();
         return r;
+    }
+    if (a2 == CTL_WINDOW_TOPS) {
+        WND *open[WM_MAX_WINDOWS];
+        INT32 tops[64];
+        DesktopLock();
+        int n = WmListWindows(open, WM_MAX_WINDOWS);
+        if (n > 64) n = 64;
+        for (int i = 0; i < n; i++)
+            tops[i] = (open[i]->maximized || open[i]->snapped ? &open[i]->restore : &open[i]->frame)->y;
+        DesktopUnlock();
+        return NT_SUCCESS(CopyToUser((void *)(uintptr_t)a4, tops, (size_t)n * sizeof(INT32))) ? (UINT64)n : 0;
     }
     if (a2 == CTL_SCREEN_READ) {
         struct { INT32 x, y, w, h; UINT64 out; } q;

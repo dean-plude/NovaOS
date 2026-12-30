@@ -28,24 +28,6 @@
 #define WS_TOOLWINDOW (WS_TITLEBAR | WS_CLOSEBTN | WS_BORDER | WS_SHADOW)
 #define WS_OVERLAPPED (WS_TITLEBAR | WS_CLOSEBTN | WS_MINMAXBTN | WS_BORDER | WS_SHADOW)
 
-/* Mouse messages delivered to a window (client-relative coordinates) */
-typedef enum {
-    WM_MOUSE_DOWN = 1,     /* left button pressed */
-    WM_MOUSE_UP,           /* left button released */
-    WM_MOUSE_MOVE,         /* motion (while captured or hovering) */
-    WM_MOUSE_DBLCLK,       /* second press of a double click */
-    /* windows with WND.rbutton / WND.hover set also get: */
-    WM_MOUSE_RDOWN,        /* right button */
-    WM_MOUSE_RUP,
-    WM_MOUSE_MDOWN,        /* middle button */
-    WM_MOUSE_MUP,
-    WM_MOUSE_WHEEL,        /* the wheel turned: WmWheelDelta() notches (+ = away from the user) */
-    WM_MOUSE_LEAVE,        /* the pointer left the client area (hover windows) */
-    WM_MOUSE_XDOWN,        /* a side button: WmWheelDelta() is which, 1 (back) or 2 (forward) */
-    WM_MOUSE_XUP,
-    WM_MOUSE_HWHEEL,       /* the horizontal wheel: WmWheelDelta() notches (+ = to the right) */
-} WmMouseMsg;
-
 /* A touch contact, as a window gets it: a frame's changed contacts at once */
 typedef struct {
     UINT8 id;              /* the contact's slot, 0..TOUCH_MAX-1 */

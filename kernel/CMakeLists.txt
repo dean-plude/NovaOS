@@ -290,6 +290,7 @@ set(KERNEL_C_SOURCES
     fs/ramfs.c
     fs/fsec.c
     gdi/gdi.c
+    gdi/raster.c
     gdi/syscursor.c
     gdi/png.c
     gdi/icon.c
@@ -306,14 +307,13 @@ set(KERNEL_C_SOURCES
     apps/apps.c
     apps/terminal.c
     apps/explorer.c
-    apps/notepad.c
+    apps/ui.c
     apps/settings.c
     apps/netsh_fw.c
     apps/settings_firewall.c
     apps/settings_bluetooth.c
     apps/settings_apps.c
     apps/iconset.c
-    apps/calendar.c
     apps/photos.c
     apps/store.c
     apps/setup.c

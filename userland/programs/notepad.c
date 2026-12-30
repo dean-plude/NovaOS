@@ -1,15 +1,17 @@
 /*
- * notepad.c — Notepad: a plain-text editor backed by the RAM disk
+ * notepad.exe — Notepad: a plain-text editor
+ *
+ *   notepad [FILE]     opens FILE, or starts it if there is none
  *
  * The text is one buffer with '\n' line breaks and a caret offset.  Lines
  * are drawn in Cascadia Mono, so columns map directly to cell positions.
+ * What it opens and saves goes to the debug log ("notepad: ..."), which the
+ * OS test reads (tests/selftest/core/182-notepad.py).
  */
-
-#include "apps.h"
-#include "../lib/string.h"
-#include "../mm/vmm.h"
-#include "../ke/printf.h"
-#include "../wm/clipboard.h"
+#include <novaui.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 #define NP_PAD     12
 #define NP_LINE_H  18
@@ -26,9 +28,9 @@ typedef struct {
     int      top;              /* first visible line */
     int      want_col;         /* column kept while moving up/down */
     bool     dirty;
-    RamNode *file;             /* NULL until first save */
+    char     path[UI_PATH_MAX];  /* "" until first save */
     bool     readonly;         /* file larger than NP_MAX: view only */
-    char     status[64];       /* transient message ("Saved") */
+    char     status[UI_PATH_MAX + 16];  /* transient message ("Saved") */
 } Notepad;
 
 /* -----------------------------------------------------------------------
@@ -86,37 +88,34 @@ static void keep_caret_visible(WND *w, Notepad *n)
  * ----------------------------------------------------------------------- */
 static void update_title(WND *w, Notepad *n)
 {
-    char t[WM_TITLE_MAX];
-    ksnprintf(t, sizeof(t), "%s%s - Notepad", n->dirty ? "*" : "",
-              n->file ? n->file->name : "Untitled");
+    char t[128];
+    snprintf(t, sizeof(t), "%s%s - Notepad", n->dirty ? "*" : "",
+             n->path[0] ? UiFileName(n->path) : "Untitled");
     WmSetTitle(w, t);
 }
 
 static void save(WND *w, Notepad *n)
 {
     if (n->readonly) {
-        ksnprintf(n->status, sizeof(n->status), "Read-only: file is too large to edit");
+        snprintf(n->status, sizeof(n->status), "Read-only: file is too large to edit");
         return;
     }
-    if (!n->file) {
-        RamNode *docs = RamfsResolve(NULL, "\\Documents");
-        if (!docs) docs = RamfsRoot();
-        char name[RAMFS_NAME_MAX];
+    if (!n->path[0]) {                 /* Documents\Untitled.txt, or the next number free */
+        char docs[UI_PATH_MAX - 32];
+        if (!UiDocuments(docs, sizeof(docs))) snprintf(docs, sizeof(docs), "C:");
         for (int i = 1; i < 100; i++) {
-            if (i == 1) ksnprintf(name, sizeof(name), "Untitled.txt");
-            else        ksnprintf(name, sizeof(name), "Untitled (%d).txt", i);
-            if (!RamfsFind(docs, name)) break;
+            if (i == 1) snprintf(n->path, sizeof(n->path), "%s\\Untitled.txt", docs);
+            else        snprintf(n->path, sizeof(n->path), "%s\\Untitled (%d).txt", docs, i);
+            if (!UiFileExists(n->path)) break;
         }
-        n->file = RamfsCreate(docs, name, false);
-        RamfsRef(n->file);
     }
-    if (n->file && RamfsWrite(n->file, n->text, n->len)) {
-        char path[RAMFS_PATH_MAX];
-        RamfsPath(n->file, path, sizeof(path));
+    if (UiFileWrite(n->path, n->text, n->len)) {
         n->dirty = false;
-        ksnprintf(n->status, sizeof(n->status), "Saved to %s", path);
+        snprintf(n->status, sizeof(n->status), "Saved to %s", n->path);
+        UiLog("notepad: saved %u bytes to %s\n", n->len, n->path);
     } else {
-        ksnprintf(n->status, sizeof(n->status), "Could not save the file");
+        snprintf(n->status, sizeof(n->status), "Could not save the file");
+        UiLog("notepad: could not save %s\n", n->path);
     }
     update_title(w, n);
 }
@@ -163,24 +162,24 @@ static void copy_selection(Notepad *n, bool cut)
 {
     UINT32 a, b;
     if (!sel_range(n, &a, &b)) return;
-    ClipSetText(n->text + a, b - a);
+    UiClipSetText(n->text + a, b - a);
     if (cut && !n->readonly) delete_selection(n);
-    ksnprintf(n->status, sizeof(n->status), cut ? "Cut %u characters" : "Copied %u characters", b - a);
+    snprintf(n->status, sizeof(n->status), cut ? "Cut %u characters" : "Copied %u characters", b - a);
 }
 
 static void paste(Notepad *n)
 {
     UINT32 len;
-    char *t = ClipGetText(&len);
-    if (!t) { ksnprintf(n->status, sizeof(n->status), "The clipboard has no text"); return; }
-    if (n->readonly) { kfree(t); return; }
+    char *t = UiClipGetText(&len);
+    if (!t) { snprintf(n->status, sizeof(n->status), "The clipboard has no text"); return; }
+    if (n->readonly) { UiFree(t); return; }
     delete_selection(n);
     UINT32 o = 0;
     for (UINT32 i = 0; i < len; i++) if (t[i] != '\r') t[o++] = t[i];    /* Windows line ends -> '\n' */
     if (n->len + o > NP_MAX) o = NP_MAX - n->len;
     insert(n, t, o);
     n->anchor = n->caret;
-    kfree(t);
+    UiFree(t);
 }
 
 static void move_vert(Notepad *n, int dir)
@@ -336,7 +335,7 @@ static void np_paint(WND *w)
     GdiFillRect(RECT(c.x, sy, c.w, NP_STAT_H), UI_PANEL);
     GdiFillRect(RECT(c.x, sy, c.w, 1), UI_LINE);
     char st[64];
-    ksnprintf(st, sizeof(st), "Ln %d, Col %d", caret_line + 1,
+    snprintf(st, sizeof(st), "Ln %d, Col %d", caret_line + 1,
               (int)(n->caret - line_start(n, n->caret)) + 1);
     GdiTextT(c.x + 12, sy + 5, n->status[0] ? n->status : st, UI_TEXT2);
     GdiTextT(c.x + c.w - 120, sy + 5, "Plain text   LF", UI_TEXT3);
@@ -345,40 +344,46 @@ static void np_paint(WND *w)
 static void np_close(WND *w)
 {
     Notepad *n = w->user;
-    RamfsUnref(n->file);
-    kfree(n->text);
-    kfree(n);
+    free(n->text);
+    free(n);
     w->user = NULL;
+    UiLog("notepad: closed\n");
 }
 
-void NotepadOpen(RamNode *file)
+/* A file that is not there yet is made by the first save */
+static void open_file(Notepad *n)
 {
-    Notepad *n = kzalloc(sizeof(Notepad));
-    if (!n) return;
-    n->anchor = 0;
-    n->text = kmalloc(NP_MAX);
-    if (!n->text) { kfree(n); return; }
-    if (file && !file->dir) {
-        n->file = file;
-        RamfsRef(file);
-        if (!RamfsLoad(file)) {            /* a file on another drive that could not be read */
-            RamfsUnref(file); kfree(n->text); kfree(n); return;
-        }
-        n->len = file->size;
-        if (n->len > NP_MAX) {             /* show the start, never truncate */
-            n->len = NP_MAX;
-            n->readonly = true;
-            ksnprintf(n->status, sizeof(n->status),
-                      "Too large to edit: showing the first 64 KB (read-only)");
-        }
-        if (n->len) memcpy(n->text, file->data, n->len);
+    UINT64 size = 0;
+    int got = UiFileRead(n->path, n->text, NP_MAX, &size);
+    if (got < 0) {
+        if (!UiFileExists(n->path)) return;
+        snprintf(n->status, sizeof(n->status), "Could not open %s", n->path);
+        UiLog("notepad: could not open %s\n", n->path);
+        n->path[0] = '\0';
+        return;
     }
-    WND *w = AppCreateWindow(APP_NOTEPAD, "Notepad", 700, 460, NP_BG);
-    if (!w) { RamfsUnref(n->file); kfree(n->text); kfree(n); return; }
+    n->len = (UINT32)got;
+    if (size > NP_MAX) {               /* show the start, never truncate */
+        n->readonly = true;
+        snprintf(n->status, sizeof(n->status),
+                 "Too large to edit: showing the first 64 KB (read-only)");
+    }
+}
+
+int main(void)
+{
+    Notepad *n = calloc(1, sizeof(Notepad));
+    if (!n || !(n->text = malloc(NP_MAX))) return 1;
+    if (UiFileArg(n->path, sizeof(n->path))) open_file(n);
+    WND *w = WmOpen("Notepad", 700, 460, NP_BG);
+    if (!w) return 1;
     w->user     = n;
     w->on_paint = np_paint;
     w->on_key   = np_key;
     w->on_mouse = np_mouse;
     w->on_close = np_close;
     update_title(w, n);
+    WmShow(w);
+    UiLog("notepad: open, %u bytes of %s\n", n->len, n->path[0] ? n->path : "a new file");
+    return WmRun();
 }

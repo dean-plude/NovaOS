@@ -14,10 +14,16 @@
 #include "../wm/wm.h"
 #include "../fs/ramfs.h"
 #include "../gdi/icon.h"
+#include "ui.h"
 
 typedef enum {
     /* Built in */
-    APP_TERMINAL, APP_EXPLORER, APP_NOTEPAD, APP_SETTINGS, APP_CALENDAR,
+    APP_TERMINAL, APP_EXPLORER,
+    /* A program of its own: C:\Windows\System32\notepad.exe */
+    APP_NOTEPAD,
+    APP_SETTINGS,
+    /* The same: calendar.exe */
+    APP_CALENDAR,
     /* A Windows program: C:\Programs\NetSurf\netsurf.exe */
     APP_NETSURF,
     /* Photos, and the App Store (downloads open-source Windows programs) */
@@ -54,9 +60,10 @@ void AppActivate(AppId id);
 int  AppRecent(AppId *out, int max);
 /* Look an app up by (case-insensitive) command name, e.g. "notepad". */
 bool AppByName(const char *name, AppId *out);
-/* The app a Windows program's windows belong to (e.g. "netsurf.exe" ->
- * APP_NETSURF), or -1 for programs without a dock entry. */
-int  AppForProgram(const char *exe_name);
+/* The app a Windows program's windows belong to, by its path or its name
+ * alone ("netsurf.exe" -> APP_NETSURF), or -1 for programs without a dock
+ * entry.  A path outside System32 is never one of the system's own apps. */
+int  AppForProgram(const char *exe);
 /* Run a program found by UmFindProgram: GUI programs (PE subsystem 2)
  * on their own with no console window, by their full path; console
  * programs in a new Terminal window.  @cmdline (the Terminal's) includes
@@ -116,55 +123,8 @@ GdiIcon *AppFileIcon(RamNode *f);
 GdiIcon *AppProgramIcon(const char *name);
 
 /* -----------------------------------------------------------------------
- * Shared look (Windows 11 dark) and helpers for app implementations
+ * Helpers for app implementations (the shared look is ui.h)
  * ----------------------------------------------------------------------- */
-#define UI_BG        GDI_C(0x27, 0x27, 0x27)   /* window client */
-#define UI_PANEL     GDI_C(0x20, 0x20, 0x20)   /* sidebars / toolbars */
-#define UI_CARD      GDI_C(0x2F, 0x2F, 0x2F)
-#define UI_HOVER     GDI_C(0x3A, 0x3A, 0x3A)
-#define UI_SELECT    GDI_C(0x3D, 0x4A, 0x57)
-#define UI_LINE      GDI_C(0x3A, 0x3A, 0x3A)
-#define UI_TEXT      GDI_C(0xFF, 0xFF, 0xFF)
-#define UI_TEXT2     GDI_C(0xC5, 0xC5, 0xC5)
-#define UI_TEXT3     GDI_C(0x8A, 0x8A, 0x8A)
-#define UI_ACCENT    GDI_C(0x4C, 0xC2, 0xFF)
-#define UI_ACCENT_BG GDI_C(0x00, 0x5A, 0x9E)
-
-bool UiHit(GdiRect r, int x, int y);
-void UiButton(GdiRect r, const char *label, bool primary);
-
-/* A scroll bar for the built-in apps, with user32's parts and behaviour
- * (userland/user32/scroll.c): two arrows, the trough and a thumb sized to
- * the page.  The range and page are in the app's units (rows, pixels), as
- * SetScrollInfo's are; pos is the first unit in view.  The app sets the
- * range and draws it in on_paint, passes presses, moves and releases to
- * UiScrollMouse and calls UiScrollTick from on_tick (held arrows and the
- * held trough repeat). */
-#define UI_SB_W 17                        /* thickness (user32's SM_CXVSCROLL) */
-typedef struct {
-    int     max, page, pos;               /* units 0..max-1; page of them shown */
-    int     line;                         /* units an arrow click moves */
-    bool    vert;
-    GdiRect r;                            /* client-relative, as last drawn (w 0: not shown) */
-    int     held;                         /* the part held down (UI_SB_*), or UI_SB_NONE (0) */
-    int     grab;                         /* thumb drag: the pointer's offset in the thumb */
-    int     px, py;                       /* the pointer while held */
-    UINT64  next;                         /* the next repeat (scheduler ticks) */
-} UiScroll;
-enum { UI_SB_NONE, UI_SB_UP, UI_SB_PAGEUP, UI_SB_THUMB, UI_SB_PAGEDOWN, UI_SB_DOWN };
-
-/* The range: @max units, @page of them in view; pos is kept inside it */
-void UiScrollSet(UiScroll *s, int max, int page);
-bool UiScrollNeeded(const UiScroll *s);    /* more units than fit in a page */
-void UiScrollTo(UiScroll *s, int pos);     /* clamped to 0..max-page */
-/* Draw it at @r (client-relative) in client @c; an unneeded bar is not
- * drawn and takes no input */
-void UiScrollDraw(UiScroll *s, GdiRect r, GdiRect c);
-/* A mouse event at client (x, y): true if the bar took it (a press on it,
- * or a move or release while it is held) */
-bool UiScrollMouse(UiScroll *s, WmMouseMsg msg, int x, int y);
-bool UiScrollTick(UiScroll *s);            /* a held arrow or trough repeats: true if pos moved */
-
 /* Create an app window at the next cascade position (client-size given). */
 WND *AppCreateWindow(AppId id, const char *title, int client_w, int client_h,
                      GdiColor client_bg);
@@ -199,7 +159,6 @@ typedef struct {
 bool     AppLinkRead(const RamNode *lnk, AppLink *out);
 RamNode *AppLinkTarget(const RamNode *lnk);          /* NULL: not a shortcut, or a missing target */
 void ExplorerOpen(RamNode *dir);
-void NotepadOpen(RamNode *file);
 void SettingsOpen(void);
 /* Settings pages (for SettingsOpenPage) */
 enum { SETTINGS_SYSTEM, SETTINGS_BLUETOOTH, SETTINGS_DISPLAY, SETTINGS_SOUND, SETTINGS_PERSONALIZE, SETTINGS_APPS, SETTINGS_STORAGE,
@@ -243,7 +202,6 @@ void NetworkPromptPoll(void);
 /* A new network's "make this PC discoverable?" question, shown when the
  * tray's network icon is opened; false: no question waits */
 bool NetworkPromptOpen(void);
-void CalendarOpen(void);
 /* Photos: view a picture or icon (every image of an .ico); NULL shows the
  * pictures in C:\Pictures */
 void PhotosOpen(RamNode *file);

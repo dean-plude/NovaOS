@@ -8,6 +8,7 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
+#include <winternl.h>
 #include "surface.h"
 
 typedef struct WND WND;
@@ -160,22 +161,14 @@ static void wide(const char *s, WCHAR *out, int cap)
 
 /* The built-in apps' cascade: eight places, each 32 right of and 28 below
  * the last; a window takes the first whose top no open window has */
-typedef struct { int top[64], n; } Tops;
-static BOOL CALLBACK note_top(HWND h, LPARAM lp)
-{
-    Tops *t = (Tops *)lp;
-    RECT r;
-    if (t->n < 64 && IsWindowVisible(h) && GetWindowRect(h, &r)) t->top[t->n++] = r.top;
-    return TRUE;
-}
+#define CTL_WINDOW_TOPS 64               /* kernel/um/um_gui.c: every program's windows, in logical px */
 
 static POINT place(int cx, int cy, int s)
 {
     RECT wa;
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
-    Tops t;
-    t.n = 0;
-    EnumWindows(note_top, (LPARAM)&t);
+    INT32 top[64];
+    int n = (int)NtNovaGuiCtl(0, CTL_WINDOW_TOPS, 0, top);
     POINT p = { wa.left, wa.top };
     for (int k = 0; k < 8; k++) {
         p.x = wa.left + (wa.right - wa.left - cx) / 2 + (k * 32 - 120) * s;
@@ -184,7 +177,7 @@ static POINT place(int cx, int cy, int s)
         if (p.x + cx > wa.right) p.x = wa.right - cx;
         if (p.y + cy > wa.bottom) p.y = wa.bottom - cy;
         bool taken = false;
-        for (int i = 0; i < t.n && !taken; i++) taken = t.top[i] == p.y;
+        for (int i = 0; i < n && !taken; i++) taken = top[i] * s == p.y;
         if (!taken) break;
     }
     return p;

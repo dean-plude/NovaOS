@@ -452,6 +452,10 @@ item ends when a named program or test demonstrates it.
   `hnetcfg`'s objects (PowerShell and scripts), the legacy `INetFwMgr`
   API, service-restricted rules, SmartScreen-style reputation checks,
   and a check on the reference laptop.
+- A small kernel: the desktop, the built-in apps and the services leave
+  it for programs of their own that can crash, restart or be replaced
+  alone ([design](design/small-kernel.md): what runs in the kernel, what
+  stays and why, the four ways a part connects, and the order).
 
 <!-- END generated:next-kernel -->
 

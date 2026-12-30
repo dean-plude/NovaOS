@@ -26,7 +26,7 @@ typedef enum {
     APP_CALENDAR,
     /* A Windows program: C:\Programs\NetSurf\netsurf.exe */
     APP_NETSURF,
-    /* Photos, and the App Store (downloads open-source Windows programs) */
+    /* The App Store (downloads open-source Windows programs), and Photos: photos.exe */
     APP_STORE, APP_PHOTOS,
     /* The installer: puts NovaOS on a disk */
     APP_SETUP,
@@ -204,7 +204,6 @@ void NetworkPromptPoll(void);
 bool NetworkPromptOpen(void);
 /* Photos: view a picture or icon (every image of an .ico); NULL shows the
  * pictures in C:\Pictures */
-void PhotosOpen(RamNode *file);
 void PlaceholderOpen(AppId id);
 /* App Store: a catalog of open-source Windows programs to download and run */
 void StoreOpen(void);

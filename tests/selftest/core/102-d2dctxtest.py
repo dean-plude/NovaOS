@@ -2,7 +2,8 @@
 # ID2D1Factory1 with ID2D1Multithread, ID2D1Device (CreateDevice, D2D1CreateDevice), device contexts drawing
 # into their own bitmaps (read through Map) and into textures (CreateBitmapFromDxgiSurface,
 # D2D1CreateDeviceContext), D2D1_UNIT_MODE_PIXELS, and DirectComposition surfaces on an ID2D1Device whose
-# BeginDraw hands out a device context, checked in a window; 64-bit (the software device is)
+# BeginDraw hands out a device context, checked in a window; an HWND render target's ID2D1DeviceContext
+# (a second interface of the same target, drawing to its window); 64-bit (the software device is)
 DOC = ('`d2dctxtest` (Direct2D device contexts: ID2D1Device on Direct3D 11, bitmaps on DXGI surfaces, '
        'DirectComposition surfaces drawn with Direct2D; 64-bit)')
 TESTS = [

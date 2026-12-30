@@ -248,6 +248,26 @@
       "version": "3.5.2"
     },
     {
+      "name": "ImageGlass",
+      "publisher": "Duong Dieu Phap",
+      "summary": "Image viewer: opens photos and pictures in many formats, with zoom, slideshows and a thumbnail bar",
+      "category": "graphics",
+      "url": "https://github.com/d2phap/ImageGlass/releases/download/9.3.2.520/ImageGlass_9.3.2.520_x64.zip",
+      "file": "ImageGlass_9.3.2.520_x64.zip",
+      "dest": "ImageGlass",
+      "exe": "ImageGlass\\**\\ImageGlass.exe",
+      "kind": "archive",
+      "size_mb": 100,
+      "note": "Portable zip; carries its own .NET 9; Get installs the WebView2 runtime first",
+      "label": "IG",
+      "color": "#E91E63",
+      "id": "DuongDieuPhap.ImageGlass",
+      "version": "9.3.2.520",
+      "requires": [
+        "WebView2 Runtime"
+      ]
+    },
+    {
       "name": "Subtitle Edit",
       "publisher": "Nikolaj Olsson",
       "summary": "Subtitle editor: open, fix, time and convert subtitles between formats such as SubRip and WebVTT",

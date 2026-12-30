@@ -367,6 +367,7 @@ typedef struct Layer {
 typedef struct Target {
     const void *vtbl;
     const void *gdi_vtbl;           /* ID2D1GdiInteropRenderTarget */
+    const void *ctx_vtbl;           /* (an HWND target) its ID2D1DeviceContext: thunks to rt_ctx_vtbl's methods */
     LONG ref;
     void *factory;
     int kind;                       /* RT_* */

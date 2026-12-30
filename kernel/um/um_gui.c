@@ -362,6 +362,7 @@ static void embed_apply(GuiWin *g, GuiWin *h, UINT32 parent, const INT32 in[8])
         w->style = 0;
         w->fixed_size = true;
         w->no_activate = true;
+        w->embedded = true;
         w->popup = false;                       /* (a tool window's: above every window, not just its host) */
         w->maximized = w->snapped = false;
         w->active = false;
@@ -380,8 +381,14 @@ static void embed_apply(GuiWin *g, GuiWin *h, UINT32 parent, const INT32 in[8])
 }
 
 /* Back to a top-level window of its own, where its numbers say (Windows'
- * SetParent(NULL) keeps them too) */
-static void embed_release(GuiWin *g)
+ * SetParent(NULL) keeps them too).  @host_gone: its host's window or
+ * process went away without letting it go.  On Windows the window would
+ * be destroyed with its parent, so it does not come back on the desktop:
+ * it stays hidden.  Shown, it would sit above the host's window and take
+ * the keyboard when that window closes, until its own process ends
+ * (WebView2's browser outlives its host by a few moments, and keys typed
+ * in the Terminal then went to it) */
+static void embed_release(GuiWin *g, bool host_gone)
 {
     WND *w = g->wnd;
     GuiWin *h = embed_host(g);
@@ -392,9 +399,11 @@ static void embed_release(GuiWin *g)
     w->style = g->saved_style;
     w->fixed_size = g->saved_fixed;
     w->no_activate = g->saved_noact;
+    w->embedded = false;
     w->popup = g->saved_popup;
     w->owner = g->saved_owner;
     WmSetFrame(w, frame_for(w->style, RECT(g->rx, g->ry, g->cw, g->ch)));
+    if (host_gone) g->want_vis = false;
     WmShowWindow(w, g->want_vis);
     enqueue(g, WM_NOVA_EMBED, 0, 0, 0, 0);
     WmInvalidate();
@@ -640,7 +649,7 @@ static bool gui_tick(WND *w)
 
     if (g->host) {                              /* embedded: follow the host's window, or go back to the desktop */
         if (embed_host(g)) embed_place(g);
-        else embed_release(g);
+        else embed_release(g, true);
     }
     /* a move or resize by the user begins before the sizes it makes and
      * ends after them (WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE) */
@@ -2277,7 +2286,7 @@ static UINT64 embed_ctl(UmProcess *p, UINT64 hwnd, UINT64 target, UINT64 ptr)
     for (int i = 0; i < EMBED_PENDING; i++) if (g_embed_pending[i].hwnd == (UINT32)target) pend = i;
     if (in[0] == 0) {                           /* let it go */
         if (pend >= 0) g_embed_pending[pend].hwnd = 0;
-        if (g && g->host && (!h || g->host == h->id)) embed_release(g);
+        if (g && g->host && (!h || g->host == h->id)) embed_release(g, false);
         rv = g || pend >= 0;
     } else if (h && h->wnd && g) {
         if (in[0] == 1 || g->host == h->id) { embed_apply(g, h, (UINT32)in[8], in); rv = 1; }

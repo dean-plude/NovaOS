@@ -6,12 +6,19 @@
  * (msedgewebview2.exe), puts a WebView in a window, shows a page and runs
  * a script in it.
  *
- *   wv2host [LOADER] [URL] [HOLD]
+ *   wv2host [LOADER] [URL] [HOLD] [DPI]
  *                            LOADER: WebView2Loader.dll's path (default:
  *                            found on the DLL search path); URL: the page
- *                            (default: a page of its own; "-" for it);
+ *                            (default: a page of its own; "-" for it;
+ *                            "click": a page that is one button, which
+ *                            messages the host when clicked, and the host
+ *                            waits for that message);
  *                            HOLD: seconds to keep the page shown after
- *                            "done" (for a screenshot)
+ *                            "done" (for a screenshot); DPI: the host's
+ *                            DPI awareness, "system", "pm" or "pmv2"
+ *                            (default: unaware), each with a user data
+ *                            folder of its own, as a Windows Forms program
+ *                            on .NET 8 is per-monitor v2
  *
  * It prints each step as it gets there, so a run that stops says where:
  *   wv2host: runtime VERSION                 the loader found the runtime
@@ -19,6 +26,8 @@
  *   wv2host: controller                      a WebView is in the window
  *   wv2host: navigation ok|failed (STATUS)   the page loaded
  *   wv2host: script RESULT                   a script ran in the page
+ *   wv2host: click the page                  ("click") the button waits
+ *   wv2host: message TEXT                    the page sent a message
  *   wv2host: done                            (exit code 0)
  * A browser or page process that fails is reported as it happens
  * ("process failed KIND"); the host gives up after ten minutes.  The
@@ -40,6 +49,7 @@ static const GUID IID_ControllerHandler = { 0x6c4819f3, 0xc9b7, 0x4260, { 0x81, 
 static const GUID IID_NavHandler = { 0xd33a35bf, 0x1c49, 0x4f98, { 0x93, 0xab, 0x00, 0x6e, 0x05, 0x33, 0xfe, 0x1c } };
 static const GUID IID_ScriptHandler = { 0x49511172, 0xcc67, 0x4bca, { 0x99, 0x23, 0x13, 0x71, 0x12, 0xf4, 0xcc, 0x4c } };
 static const GUID IID_FailedHandler = { 0x79e0aea4, 0x990b, 0x42d9, { 0xa1, 0xd0, 0x0f, 0xcc, 0x2e, 0x5b, 0xc7, 0xf1 } };
+static const GUID IID_MessageHandler = { 0x57213f19, 0x00e6, 0x49fa, { 0x8e, 0x07, 0x89, 0x8e, 0xa0, 0x1e, 0xcb, 0xd2 } };
 
 /* vtable slots (IUnknown takes 0-2) */
 typedef struct { void **vtbl; } Com;
@@ -48,7 +58,8 @@ enum {
     ENV_CREATE_CONTROLLER = 3,
     CTL_PUT_BOUNDS = 6, CTL_GET_COREWEBVIEW2 = 25,
     WV_NAVIGATE = 5, WV_NAVIGATE_TO_STRING = 6, WV_ADD_NAVIGATION_COMPLETED = 15,
-    WV_ADD_PROCESS_FAILED = 25, WV_EXECUTE_SCRIPT = 29, WV_BROWSER_PROCESS_ID = 37,
+    WV_ADD_PROCESS_FAILED = 25, WV_EXECUTE_SCRIPT = 29, WV_ADD_WEB_MESSAGE_RECEIVED = 34, WV_BROWSER_PROCESS_ID = 37,
+    MSG_TRY_GET_STRING = 5,
     NAV_IS_SUCCESS = 3, NAV_WEB_ERROR_STATUS = 4,
     FAILED_KIND = 3,
 };
@@ -64,6 +75,7 @@ static HWND g_window;
 static void *g_controller, *g_webview;
 static int g_exit = 1;
 static int g_hold;                  /* seconds the page stays up after the script */
+static int g_click;                 /* URL "click": a page with a button that messages the host */
 
 static void finish(int code)
 {
@@ -95,7 +107,7 @@ static ULONG STDMETHODCALLTYPE h_release(Handler *h) { return InterlockedDecreme
 /* Completed handlers get (HRESULT, object); event handlers (sender, args) */
 static HRESULT STDMETHODCALLTYPE h_invoke(Handler *h, void *a, void *b)
 {
-    if (h->iid == &IID_NavHandler || h->iid == &IID_FailedHandler)
+    if (h->iid == &IID_NavHandler || h->iid == &IID_FailedHandler || h->iid == &IID_MessageHandler)
         return h->invoke(S_OK, b);
     return h->invoke((HRESULT)(INT_PTR)a, b);
 }
@@ -109,6 +121,10 @@ static HRESULT on_script(HRESULT hr, void *result)
         return S_OK;
     }
     printf("wv2host: script %ls\n", (LPCWSTR)result);
+    if (g_click) {                  /* (now the page waits for a click: on_message ends it) */
+        printf("wv2host: click the page\n");
+        return S_OK;
+    }
     printf("wv2host: done\n");
     if (g_hold > 0) {
         g_exit = 0;
@@ -118,6 +134,22 @@ static HRESULT on_script(HRESULT hr, void *result)
     return S_OK;
 }
 static Handler g_script = { h_vtbl, 1, &IID_ScriptHandler, on_script };
+
+/* The page's chrome.webview.postMessage: what a click on its button sends */
+static HRESULT on_message(HRESULT hr, void *args)
+{
+    LPWSTR text = NULL;
+    (void)hr;
+    if (FAILED(SLOT(args, MSG_TRY_GET_STRING, OutFn)(args, &text)) || !text) return S_OK;
+    printf("wv2host: message %ls\n", text);
+    if (g_click && !wcscmp(text, L"clicked")) {
+        printf("wv2host: done\n");
+        finish(0);
+    }
+    CoTaskMemFree(text);
+    return S_OK;
+}
+static Handler g_message = { h_vtbl, 1, &IID_MessageHandler, on_message };
 
 static HRESULT on_navigation(HRESULT hr, void *args)
 {
@@ -169,7 +201,13 @@ static HRESULT on_controller(HRESULT hr, void *controller)
     printf("wv2host: controller (browser process %u)\n", pid);
     SLOT(g_webview, WV_ADD_NAVIGATION_COMPLETED, AddFn)(g_webview, &g_navigation, &token);
     SLOT(g_webview, WV_ADD_PROCESS_FAILED, AddFn)(g_webview, &g_failed, &token);
-    if (g_url)
+    SLOT(g_webview, WV_ADD_WEB_MESSAGE_RECEIVED, AddFn)(g_webview, &g_message, &token);
+    if (g_click)
+        hr = SLOT(g_webview, WV_NAVIGATE_TO_STRING, StrFn)(g_webview,
+            L"<!doctype html><title>NovaOS WebView2</title>"
+            L"<body style='margin:0'><button style='width:100vw;height:100vh;font:32px sans-serif' "
+            L"onclick=\"chrome.webview.postMessage('clicked')\">Click me</button></body>");
+    else if (g_url)
         hr = SLOT(g_webview, WV_NAVIGATE, StrFn)(g_webview, g_url);
     else
         hr = SLOT(g_webview, WV_NAVIGATE_TO_STRING, StrFn)(g_webview,
@@ -229,8 +267,19 @@ int main(void)
     LPWSTR version = NULL;
     MSG m;
     g_url = argc > 2 && wcscmp(argv[2], L"-") ? argv[2] : NULL;
+    if (g_url && !wcscmp(g_url, L"click")) { g_click = 1; g_url = NULL; }
     g_hold = argc > 3 ? _wtoi(argv[3]) : 0;
+    LPCWSTR dpi = argc > 4 ? argv[4] : NULL;
     setvbuf(stdout, NULL, _IONBF, 0);
+    if (dpi) {
+        /* DPI_AWARENESS_CONTEXT_SYSTEM_AWARE -2, PER_MONITOR_AWARE -3, PER_MONITOR_AWARE_V2 -4 */
+        LONG_PTR ctx = !wcscmp(dpi, L"system") ? -2 : !wcscmp(dpi, L"pm") ? -3 : !wcscmp(dpi, L"pmv2") ? -4 : 0;
+        if (!ctx || !SetProcessDpiAwarenessContext((HANDLE)ctx)) {
+            printf("wv2host: cannot be %ls DPI aware (error %lu)\n", dpi, GetLastError());
+            return 9;
+        }
+        printf("wv2host: %ls DPI aware\n", dpi);
+    }
 
     HMODULE dll = LoadLibraryW(loader);
     if (!dll) {
@@ -267,6 +316,10 @@ int main(void)
     if (!GetEnvironmentVariableW(L"LOCALAPPDATA", data, MAX_PATH - 32))
         GetTempPathW(MAX_PATH - 32, data);
     wcscat(data, L"\\wv2host");
+    if (dpi) {
+        wcscat(data, L"-");
+        wcscat(data, dpi);
+    }
     hr = create(NULL, data, NULL, &g_env_done);
     if (FAILED(hr)) {
         printf("wv2host: CreateCoreWebView2EnvironmentWithOptions %08lx\n", hr);

@@ -20600,6 +20600,30 @@ elsewhere:
 The nightly corpus installs Wine Mono, compiles a console and a Windows
 Forms program with its C# compiler and runs both.
 
+## Manifests, DPI awareness and Shell.Application
+
+Three fixes found with ImageGlass, a .NET 9 image viewer that shows its
+first-start setup in WebView2:
+
+- A program's requestedExecutionLevel comes from the element itself.
+  NovaOS also matched the levels that Visual Studio's manifest template
+  lists in a comment above it, so programs built from that template ran
+  as administrator. ImageGlass did, and WebView2 in an elevated program
+  asks Explorer, out of process, to start its browser unelevated, which
+  NovaOS cannot answer.
+- A program can set its DPI awareness after it has made windows, as on
+  Windows, where only a second setting fails. The WebView2 browser sets
+  per-monitor v2 after its first windows. It stayed DPI unaware, and its
+  per-monitor v2 host stopped with "a mismatch in DPI awareness".
+- shell32 has Shell.Application and ShellWindows. The window list is
+  empty, since NovaOS has no Explorer windows. ImageGlass creates the
+  object when it starts.
+
+ole32 now logs a class that has no local server, as it logs one with no
+in-process server. The WebView2 corpus test also runs its host as a
+per-monitor v2 program. rawtest no longer counts the release of the
+Enter that started it as a key message.
+
 ## Subtitle Edit in the App Store
 
 Subtitle Edit, the subtitle editor, is a .NET Framework 4.8 Windows Forms
@@ -20608,6 +20632,47 @@ installs Wine Mono first. It worked with no change to NovaOS: the nightly
 corpus converts a SubRip file to WebVTT with its `/convert` switch, checks
 the WebVTT file, and opens the SubRip file in its main window, which lists
 the three subtitles and shows the first for editing.
+
+## ImageGlass in the App Store
+
+ImageGlass, the image viewer, is a .NET 9 Windows Forms program that draws
+with Direct2D and shows its first-start setup and its settings in WebView2.
+The App Store has it, and its Get installs the WebView2 runtime first. The
+nightly corpus starts it, clicks "Skip this and launch ImageGlass" in its
+quick setup, and checks the welcome picture in its window.
+
+It took the fixes of two earlier changes: manifests, DPI awareness and
+Shell.Application, and clicks in WebView2 pages. One more fix was needed
+here. Since Windows 8 an HWND render target is a device context too:
+QueryInterface gives its ID2D1DeviceContext, a second interface of the same
+object. ImageGlass's Direct2D control draws through it, and stopped with
+"ID2D1DeviceContext is null". d2dctxtest now draws through that interface
+into a window.
+
+## Clicks in WebView2 pages, and keys after a window closes
+
+A click now reaches a WebView2 page. The WebView2 corpus test proves it
+with a page that is one button, which messages its host when clicked.
+ImageGlass's first-start setup had taken no click.
+
+- Chrome's GPU process draws the page in a window of its own, embedded
+  over the browser's window and disabled, so that the mouse goes to the
+  browser. NovaOS gave that window the clicks. user32 now tells the
+  desktop that a window was created disabled, and the desktop passes the
+  mouse over a disabled embedded window to the window under it, as
+  Windows does for a disabled child window.
+- An embedded window is never the active window: activating it
+  activates its host, as a child window is part of its parent on Windows.
+- A program's windows go as soon as it has ended, not once its threads
+  are off the CPU. An embedded window whose host goes away stays hidden.
+
+Before the last two fixes, the focus could stay on a window with no
+program behind it once WebView2's host closed. The next command typed
+in the Terminal lost its first keys, so "cmd.exe" arrived as "d.exe".
+
+The App corpus harness now acts on a test's output (Test(acts=...)), as
+the OS test harness does. A failure's report also shows what the program
+printed.
 
 <!-- END generated:history -->
 

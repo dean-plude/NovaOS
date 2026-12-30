@@ -56,6 +56,8 @@ static SHORT  g_wheel;
 static int    g_nflags;
 static int    g_arrival;                    /* WM_INPUT_DEVICE_CHANGE GIDC_ARRIVAL for the mouse */
 static int    g_legacy_keys;                /* WM_KEYDOWN, WM_CHAR... (RIDEV_NOLEGACY: none) */
+static UINT   g_legacy_msg;                 /* the first of them, and its wParam */
+static WPARAM g_legacy_wp;
 static DWORD  g_last_input;                 /* GetTickCount of the last WM_INPUT */
 
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
@@ -93,6 +95,11 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         return 0;
     }
     if (m == WM_KEYDOWN || m == WM_KEYUP || m == WM_SYSKEYDOWN || m == WM_SYSKEYUP || m == WM_CHAR || m == WM_SYSCHAR) {
+        /* (not the release of the Enter that started the test: on a busy
+         * machine it can reach the window once it is in front and before
+         * its keyboard is registered, a key message as on Windows) */
+        if (m == WM_KEYUP && wp == VK_RETURN) return 0;
+        if (!g_legacy_keys) { g_legacy_msg = m; g_legacy_wp = wp; }
         g_legacy_keys++;
         return 0;
     }
@@ -262,7 +269,8 @@ int main(void)
               keys[5].MakeCode == 0x2D && keys[5].VKey == 'X' && keys[5].Message == WM_SYSKEYDOWN,
               "Alt+X: Alt then X down, both WM_SYSKEYDOWN");
     }
-    check(g_legacy_keys == 0, "RIDEV_NOLEGACY: no key messages (%d)", g_legacy_keys);
+    check(g_legacy_keys == 0, "RIDEV_NOLEGACY: no key messages (%d; the first %04x, %02x)", g_legacy_keys,
+          g_legacy_msg, (unsigned)g_legacy_wp);
 
     rid[0].dwFlags = rid[1].dwFlags = RIDEV_REMOVE;
     rid[0].hwndTarget = rid[1].hwndTarget = NULL;

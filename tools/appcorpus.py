@@ -304,6 +304,13 @@ def process_lines(out, width=1500):
     return [l[:width] for l in out.splitlines() if PROCESS_LINE.search(l)]
 
 
+def program_lines(out):
+    """@out's lines that the programs printed (not the kernel's), for a
+    failure's report: the kernel's lines fill the report's tail, and what
+    the program said last (how far it got) would be cut off"""
+    return [l for l in out.splitlines() if l.strip() and not l.lstrip().startswith('[')]
+
+
 DUMP_HEAD = re.compile(r'\[UM\] (\S+) \(PID (\d+)\):\s*$')
 
 
@@ -1219,7 +1226,7 @@ def main():
                 elif app.name == 'NovaOS':
                     out, w = screen(nova, t, a, ntfs)
                 else:
-                    out, ok = nova.run(t.line, t.timeout)   # (t.line: 'sudo ' + t.cmd for Test(elevated=True))
+                    out, ok = nova.run(t.line, t.timeout, acts=t.acts)   # (t.line: 'sudo ' + t.cmd for Test(elevated=True))
                     out = ANSI.sub('', out)          # rg and fd colour their output in a console
                     exe = re.split(r'[\\/]', t.cmd.split()[0])[-1]
                     w = verdict(t, out, ok, exe)
@@ -1248,6 +1255,9 @@ def main():
                         if w.startswith('did not finish') and t.cmd.split() else ''
                     if dump:
                         print('    its threads:\n      ' + dump.replace('\n', '\n      '))
+                    said = program_lines(out)
+                    if said:
+                        print('    its output:\n      ' + '\n      '.join(said)[-4000:])
                     print('    ' + '\n    '.join(failure_lines(out))[-6000:])
                     why = why or f'{t.name}: {w}'
                     break

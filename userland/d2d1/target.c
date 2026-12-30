@@ -13,11 +13,13 @@
 #include <stddef.h>
 
 extern const void *const rt_hwnd_vtbl[], *const rt_dc_vtbl[], *const rt_bitmap_vtbl[], *const gdi_vtbl[];
+extern const void *const hwnd_ctx_vtbl[];
 
 Target *target_of(void *iface)
 {
     if (!iface) return NULL;
     const void *v = *(const void **)iface;
+    if (v == hwnd_ctx_vtbl) return (Target *)((char *)iface - offsetof(Target, ctx_vtbl));
     return v == rt_hwnd_vtbl || v == rt_dc_vtbl || v == rt_bitmap_vtbl || v == rt_ctx_vtbl ? iface : NULL;
 }
 
@@ -263,6 +265,18 @@ static HRESULT STDMETHODCALLTYPE t_qi(Target *t, REFIID riid, void **out)
                                     IsEqualIID(riid, &IID_ID2D1DeviceContext5) || IsEqualIID(riid, &IID_ID2D1DeviceContext6) ||
                                     IsEqualIID(riid, &IID_ID2D1DeviceContext7)))) {
         *out = t;
+        InterlockedIncrement(&t->ref);
+        return S_OK;
+    }
+    /* An HWND render target is a device context too (Windows 8 on): its
+     * ID2D1DeviceContext is a second interface of the same object
+     * (ImageGlass's Direct2D control draws through it) */
+    if (t->kind == TGT_HWND &&
+        (IsEqualIID(riid, &IID_ID2D1DeviceContext) || IsEqualIID(riid, &IID_ID2D1DeviceContext1) ||
+         IsEqualIID(riid, &IID_ID2D1DeviceContext2) || IsEqualIID(riid, &IID_ID2D1DeviceContext3) ||
+         IsEqualIID(riid, &IID_ID2D1DeviceContext4) || IsEqualIID(riid, &IID_ID2D1DeviceContext5) ||
+         IsEqualIID(riid, &IID_ID2D1DeviceContext6) || IsEqualIID(riid, &IID_ID2D1DeviceContext7))) {
+        *out = &t->ctx_vtbl;
         InterlockedIncrement(&t->ref);
         return S_OK;
     }
@@ -1098,7 +1112,7 @@ static void STDMETHODCALLTYPE c_get_device(Target *t, void **out)
 static void STDMETHODCALLTYPE c_set_target(Target *t, void *image)
 {
     Bitmap *b = bitmap_of(image);
-    if (image && !b) { t->error = E_INVALIDARG; return; }
+    if ((image && !b) || t->kind != TGT_CONTEXT) { t->error = E_INVALIDARG; return; }   /* (an HWND target draws to its window) */
     context_set_target(t, b);
 }
 static void STDMETHODCALLTYPE c_get_target(Target *t, void **out)
@@ -1323,6 +1337,161 @@ const void *const rt_ctx_vtbl[] = {
 _Static_assert(sizeof(rt_ctx_vtbl) / sizeof(rt_ctx_vtbl[0]) == 57 + 35 + 3 + 11 + 2 + 7 + 4 + 1 + 3,
                "ID2D1DeviceContext7 has 123 methods");
 
+/* ---- an HWND target's ID2D1DeviceContext ----
+ * Each method of the second interface moves "this" from &t->ctx_vtbl back
+ * to the Target and jumps to rt_ctx_vtbl's method (the methods take the
+ * Target; their signatures differ, so the thunks are a few instructions,
+ * not C) */
+#ifdef _WIN64
+#define CTX_THUNK(n) __attribute__((naked)) static void ctx_thunk_##n(void) \
+    { __asm__ volatile("subq %0, %%rcx\n\tjmpq *%c1(%%rip)" :: "i"(offsetof(Target, ctx_vtbl)), "i"(&rt_ctx_vtbl[n])); }
+#else
+#define CTX_THUNK(n) __attribute__((naked)) static void ctx_thunk_##n(void) \
+    { __asm__ volatile("subl %0, 4(%%esp)\n\tjmpl *%c1" :: "i"(offsetof(Target, ctx_vtbl)), "i"(&rt_ctx_vtbl[n])); }
+#endif
+CTX_THUNK(0)
+CTX_THUNK(1)
+CTX_THUNK(2)
+CTX_THUNK(3)
+CTX_THUNK(4)
+CTX_THUNK(5)
+CTX_THUNK(6)
+CTX_THUNK(7)
+CTX_THUNK(8)
+CTX_THUNK(9)
+CTX_THUNK(10)
+CTX_THUNK(11)
+CTX_THUNK(12)
+CTX_THUNK(13)
+CTX_THUNK(14)
+CTX_THUNK(15)
+CTX_THUNK(16)
+CTX_THUNK(17)
+CTX_THUNK(18)
+CTX_THUNK(19)
+CTX_THUNK(20)
+CTX_THUNK(21)
+CTX_THUNK(22)
+CTX_THUNK(23)
+CTX_THUNK(24)
+CTX_THUNK(25)
+CTX_THUNK(26)
+CTX_THUNK(27)
+CTX_THUNK(28)
+CTX_THUNK(29)
+CTX_THUNK(30)
+CTX_THUNK(31)
+CTX_THUNK(32)
+CTX_THUNK(33)
+CTX_THUNK(34)
+CTX_THUNK(35)
+CTX_THUNK(36)
+CTX_THUNK(37)
+CTX_THUNK(38)
+CTX_THUNK(39)
+CTX_THUNK(40)
+CTX_THUNK(41)
+CTX_THUNK(42)
+CTX_THUNK(43)
+CTX_THUNK(44)
+CTX_THUNK(45)
+CTX_THUNK(46)
+CTX_THUNK(47)
+CTX_THUNK(48)
+CTX_THUNK(49)
+CTX_THUNK(50)
+CTX_THUNK(51)
+CTX_THUNK(52)
+CTX_THUNK(53)
+CTX_THUNK(54)
+CTX_THUNK(55)
+CTX_THUNK(56)
+CTX_THUNK(57)
+CTX_THUNK(58)
+CTX_THUNK(59)
+CTX_THUNK(60)
+CTX_THUNK(61)
+CTX_THUNK(62)
+CTX_THUNK(63)
+CTX_THUNK(64)
+CTX_THUNK(65)
+CTX_THUNK(66)
+CTX_THUNK(67)
+CTX_THUNK(68)
+CTX_THUNK(69)
+CTX_THUNK(70)
+CTX_THUNK(71)
+CTX_THUNK(72)
+CTX_THUNK(73)
+CTX_THUNK(74)
+CTX_THUNK(75)
+CTX_THUNK(76)
+CTX_THUNK(77)
+CTX_THUNK(78)
+CTX_THUNK(79)
+CTX_THUNK(80)
+CTX_THUNK(81)
+CTX_THUNK(82)
+CTX_THUNK(83)
+CTX_THUNK(84)
+CTX_THUNK(85)
+CTX_THUNK(86)
+CTX_THUNK(87)
+CTX_THUNK(88)
+CTX_THUNK(89)
+CTX_THUNK(90)
+CTX_THUNK(91)
+CTX_THUNK(92)
+CTX_THUNK(93)
+CTX_THUNK(94)
+CTX_THUNK(95)
+CTX_THUNK(96)
+CTX_THUNK(97)
+CTX_THUNK(98)
+CTX_THUNK(99)
+CTX_THUNK(100)
+CTX_THUNK(101)
+CTX_THUNK(102)
+CTX_THUNK(103)
+CTX_THUNK(104)
+CTX_THUNK(105)
+CTX_THUNK(106)
+CTX_THUNK(107)
+CTX_THUNK(108)
+CTX_THUNK(109)
+CTX_THUNK(110)
+CTX_THUNK(111)
+CTX_THUNK(112)
+CTX_THUNK(113)
+CTX_THUNK(114)
+CTX_THUNK(115)
+CTX_THUNK(116)
+CTX_THUNK(117)
+CTX_THUNK(118)
+CTX_THUNK(119)
+CTX_THUNK(120)
+CTX_THUNK(121)
+CTX_THUNK(122)
+const void *const hwnd_ctx_vtbl[] = {
+    ctx_thunk_0, ctx_thunk_1, ctx_thunk_2, ctx_thunk_3, ctx_thunk_4, ctx_thunk_5, ctx_thunk_6, ctx_thunk_7,
+    ctx_thunk_8, ctx_thunk_9, ctx_thunk_10, ctx_thunk_11, ctx_thunk_12, ctx_thunk_13, ctx_thunk_14, ctx_thunk_15,
+    ctx_thunk_16, ctx_thunk_17, ctx_thunk_18, ctx_thunk_19, ctx_thunk_20, ctx_thunk_21, ctx_thunk_22, ctx_thunk_23,
+    ctx_thunk_24, ctx_thunk_25, ctx_thunk_26, ctx_thunk_27, ctx_thunk_28, ctx_thunk_29, ctx_thunk_30, ctx_thunk_31,
+    ctx_thunk_32, ctx_thunk_33, ctx_thunk_34, ctx_thunk_35, ctx_thunk_36, ctx_thunk_37, ctx_thunk_38, ctx_thunk_39,
+    ctx_thunk_40, ctx_thunk_41, ctx_thunk_42, ctx_thunk_43, ctx_thunk_44, ctx_thunk_45, ctx_thunk_46, ctx_thunk_47,
+    ctx_thunk_48, ctx_thunk_49, ctx_thunk_50, ctx_thunk_51, ctx_thunk_52, ctx_thunk_53, ctx_thunk_54, ctx_thunk_55,
+    ctx_thunk_56, ctx_thunk_57, ctx_thunk_58, ctx_thunk_59, ctx_thunk_60, ctx_thunk_61, ctx_thunk_62, ctx_thunk_63,
+    ctx_thunk_64, ctx_thunk_65, ctx_thunk_66, ctx_thunk_67, ctx_thunk_68, ctx_thunk_69, ctx_thunk_70, ctx_thunk_71,
+    ctx_thunk_72, ctx_thunk_73, ctx_thunk_74, ctx_thunk_75, ctx_thunk_76, ctx_thunk_77, ctx_thunk_78, ctx_thunk_79,
+    ctx_thunk_80, ctx_thunk_81, ctx_thunk_82, ctx_thunk_83, ctx_thunk_84, ctx_thunk_85, ctx_thunk_86, ctx_thunk_87,
+    ctx_thunk_88, ctx_thunk_89, ctx_thunk_90, ctx_thunk_91, ctx_thunk_92, ctx_thunk_93, ctx_thunk_94, ctx_thunk_95,
+    ctx_thunk_96, ctx_thunk_97, ctx_thunk_98, ctx_thunk_99, ctx_thunk_100, ctx_thunk_101, ctx_thunk_102, ctx_thunk_103,
+    ctx_thunk_104, ctx_thunk_105, ctx_thunk_106, ctx_thunk_107, ctx_thunk_108, ctx_thunk_109, ctx_thunk_110, ctx_thunk_111,
+    ctx_thunk_112, ctx_thunk_113, ctx_thunk_114, ctx_thunk_115, ctx_thunk_116, ctx_thunk_117, ctx_thunk_118, ctx_thunk_119,
+    ctx_thunk_120, ctx_thunk_121, ctx_thunk_122,
+};
+_Static_assert(sizeof(hwnd_ctx_vtbl) == sizeof(rt_ctx_vtbl), "a thunk for each method");
+
 
 /* ---- ID2D1GdiInteropRenderTarget ---- */
 static Target *from_gdi(void *p) { return (Target *)((char *)p - offsetof(Target, gdi_vtbl)); }
@@ -1366,6 +1535,7 @@ HRESULT target_create(void *factory, int kind, const RTPROPS *props, Target **ou
     if (!t) return E_OUTOFMEMORY;
     t->vtbl = kind == TGT_HWND ? rt_hwnd_vtbl : kind == TGT_DC ? rt_dc_vtbl : kind == TGT_CONTEXT ? rt_ctx_vtbl : rt_bitmap_vtbl;
     t->gdi_vtbl = gdi_vtbl;
+    t->ctx_vtbl = hwnd_ctx_vtbl;
     t->ref = 1;
     t->factory = factory;
     factory_addref(factory);

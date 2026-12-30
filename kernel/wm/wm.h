@@ -112,6 +112,7 @@ typedef struct WND {
     bool       popup;        /* menus, drop-downs, tooltips: no frame, not in the
                               * dock or Alt+Tab, above every normal window */
     bool       no_activate;  /* a click does not take the focus (menus) */
+    bool       embedded;     /* shown in its owner's client area (another process's window, CTL_EMBED): its owner is activated in its place */
     bool       hover;        /* on_mouse also gets moves with no button held
                               * while the pointer is over the client area */
     bool       rbutton;      /* on_mouse also gets right/middle buttons and the wheel */

@@ -1575,6 +1575,49 @@ UINT16 um_pe_dll_characteristics(RamNode *f)
     return rd16(d + nt + 24 + 70);
 }
 
+/* The requestedExecutionLevel element of manifest text @m (@len bytes)
+ * and its level attribute, outside comments: Visual Studio's template
+ * lists all three levels in a comment above the one it uses ("asInvoker"
+ * for ImageGlass), and a match in the comment made such programs run as
+ * administrator.  The element may carry a namespace prefix
+ * (ms_asmv3:requestedExecutionLevel). */
+static int manifest_level(const char *m, UINT32 len, bool *stated)
+{
+    static const char el[] = "requestedExecutionLevel";
+    const UINT32 l = sizeof el - 1;
+    for (UINT32 i = 0; i < len; i++) {
+        if (i + 4 <= len && !memcmp(m + i, "<!--", 4)) {             /* a comment: to its end */
+            UINT32 j = i + 4;
+            while (j + 3 <= len && memcmp(m + j, "-->", 3)) j++;
+            i = j + 2;
+            continue;
+        }
+        if (m[i] != '<') continue;
+        UINT32 j = i + 1, name = j;
+        while (j < len && m[j] != ' ' && m[j] != '\t' && m[j] != '\r' && m[j] != '\n' && m[j] != '/' && m[j] != '>') {
+            if (m[j] == ':') name = j + 1;                           /* (past a prefix) */
+            j++;
+        }
+        if (j - name != l || memcmp(m + name, el, l)) continue;
+        if (stated) *stated = true;
+        for (; j + 6 <= len && m[j] != '>'; j++) {                   /* its level="..." */
+            if (memcmp(m + j, "level", 5) || (m[j - 1] != ' ' && m[j - 1] != '\t' && m[j - 1] != '\r' && m[j - 1] != '\n')) continue;
+            UINT32 k = j + 5;
+            while (k < len && (m[k] == ' ' || m[k] == '\t')) k++;
+            if (k >= len || m[k] != '=') continue;
+            k++;
+            while (k < len && (m[k] == ' ' || m[k] == '\t')) k++;
+            if (k >= len || (m[k] != '"' && m[k] != '\'')) continue;
+            k++;
+            if (k + 20 <= len && !memcmp(m + k, "requireAdministrator", 20)) return UM_EXEC_REQUIRE_ADMIN;
+            if (k + 16 <= len && !memcmp(m + k, "highestAvailable", 16)) return UM_EXEC_HIGHEST;
+            return UM_EXEC_AS_INVOKER;
+        }
+        return UM_EXEC_AS_INVOKER;
+    }
+    return UM_EXEC_AS_INVOKER;
+}
+
 /* What PE file @f's manifest (resource type 24, its first one) asks for
  * in requestedExecutionLevel: UM_EXEC_REQUIRE_ADMIN (requireAdministrator,
  * installers mostly), UM_EXEC_HIGHEST (highestAvailable: administrator for
@@ -1628,16 +1671,7 @@ static int exec_level(RamNode *f, bool *stated)
     RVA_OFF(rd32(d + dir), off);
     #undef RVA_OFF
     if (!off || off >= size || len > size - off || len > 65536) return false;
-    static const char *const levels[] = { "requireAdministrator", "highestAvailable", "requestedExecutionLevel" };
-    for (int k = 0; k < 3; k++) {
-        UINT32 l = (UINT32)strlen(levels[k]);
-        for (UINT32 i = 0; i + l <= len; i++)
-            if (!memcmp(d + off + i, levels[k], l)) {
-                if (stated) *stated = true;
-                return k == 2 ? UM_EXEC_AS_INVOKER : k ? UM_EXEC_HIGHEST : UM_EXEC_REQUIRE_ADMIN;
-            }
-    }
-    return UM_EXEC_AS_INVOKER;
+    return manifest_level((const char *)d + off, len, stated);
 }
 
 int um_pe_exec_level(RamNode *f) { return exec_level(f, NULL); }
@@ -3885,10 +3919,17 @@ void UmPoll(void)
         um_lock_excl(&p->lock);
         int left = reap_threads(p);
         um_unlock_excl(&p->lock);
+        /* Its windows go as soon as it has ended, as on Windows (a thread's
+         * windows go with it), not once its threads are off the CPU: the
+         * focus stayed with a window of a process that had ended, and the
+         * keys typed next in the Terminal went to it */
+        if (p->exited && !p->gui_gone) {
+            p->gui_gone = true;
+            um_gui_process_gone(p);
+        }
         if (!p->exited || left) continue;
         if (!p->reclaimed) {
             FsLock();                           /* (its images and files) */
-            um_gui_process_gone(p);
             um_registry_process_gone(p);
             WfpProcessGone(p->pid);           /* its filtering-engine sessions (dynamic filters) */
             release_images(p);

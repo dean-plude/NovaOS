@@ -120,6 +120,7 @@ typedef struct {
     volatile int cw, ch;            /* client size (logical px) */
     /* what the program was last told (gui_tick reports changes) */
     bool        was_active, was_min, was_max;
+    UINT32      seen_activations;   /* the window's activations when it was last reported active */
     int         was_movesize;  /* WmMoveSizeOf as last told the program (WM_NOVA_MOVESIZE) */
     int         last_x, last_y;
     GuiMsg      q[GUI_QUEUE];
@@ -696,7 +697,12 @@ static bool gui_tick(WND *w)
         GuiWin *h = embed_host(g);
         active = h && h->wnd->active && h->key_embed == g->id && w->visible;
     }
-    if (active != g->was_active) {
+    /* (also when it went inactive and came back between two polls: the
+     * program had marked it inactive itself, and its window that took the
+     * focus had closed; nothing told it the first one was active again) */
+    bool again = active && !g->host && w->activations != g->seen_activations;
+    if (active) g->seen_activations = w->activations;
+    if (active != g->was_active || again) {
         g->was_active = active;
         enqueue(g, WM_ACTIVATE, active ? 1 : 0, 0, 0, 0);
         any = true;
@@ -931,6 +937,7 @@ static UINT64 sys_gui_create(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         GdiRect c2 = WmClientRect(w);
         g->last_x = c2.x; g->last_y = c2.y;
         g->was_active = w->active;
+        g->seen_activations = w->activations;
     }
     DesktopUnlock();
     if (!w) {

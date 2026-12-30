@@ -16,6 +16,7 @@
 #pragma once
 
 #include "../../kernel/apps/ui.h"           /* the shared look, buttons and scroll bars; gdi.h, input.h */
+#include "../../kernel/gdi/icon.h"          /* .ico, .cur and PNG pictures */
 
 typedef struct WND WND;
 struct WND {
@@ -61,10 +62,25 @@ bool    UiFileExists(const char *path);
 /* The first @cap bytes of a file into @buf: how many came (-1: it cannot be
  * read), and the whole file's size */
 int     UiFileRead(const char *path, void *buf, UINT32 cap, UINT64 *size);
+/* The whole of a file up to @max bytes, for UiFree; NULL if it is larger or
+ * cannot be read */
+void   *UiFileLoad(const char *path, UINT32 max, UINT32 *len);
 /* Makes the file or replaces what it holds */
 bool    UiFileWrite(const char *path, const void *data, UINT32 len);
-/* The user's Documents folder, with no backslash at its end */
+/* The user's Documents and Pictures folders, with no backslash at the end */
 bool    UiDocuments(char *path, int cap);
+bool    UiPictures(char *path, int cap);
+/* What a folder holds, in its own order, without "." and "..": how many
+ * (-1: it cannot be read) and the list, for UiFree */
+#define UI_NAME_MAX 768                     /* 255 UTF-16 characters */
+typedef struct {
+    char   name[UI_NAME_MAX];
+    UINT64 size, mtime;                     /* mtime: a FILETIME's 100 ns */
+    bool   dir;
+} UiDirEntry;
+int     UiDirList(const char *dir, UiDirEntry **out);
+/* @name in @dir */
+void    UiPathJoin(char *out, int cap, const char *dir, const char *name);
 /* The part of a path after its last backslash */
 const char *UiFileName(const char *path);
 

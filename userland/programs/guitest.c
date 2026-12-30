@@ -232,6 +232,31 @@ static int alt_keys(HWND h, UINT vk)
 
 /* "guitest auto": the menu, edit, list box, dialog, message box and
  * property sheet driven by the program itself; exits with the failure count */
+/* window properties: EnumPropsA (Lazarus programs, PeaZip, list them),
+ * EnumPropsExW, and a callback that removes the one it was given */
+static int g_props_seen, g_props_named;
+static BOOL CALLBACK prop_a(HWND h, LPCSTR name, HANDLE d)
+{
+    (void)h;
+    g_props_seen++;
+    if ((ULONG_PTR)name >= 0x10000 && !strcmp(name, "GuitestProp") && d == (HANDLE)42) g_props_named++;
+    return TRUE;
+}
+static BOOL CALLBACK prop_ex_remove(HWND h, LPWSTR name, HANDLE d, ULONG_PTR lp)
+{
+    (void)d; (void)lp;
+    RemovePropW(h, name);
+    return TRUE;
+}
+static void props_checks(HWND h)
+{
+    CHECK("SetPropA", SetPropA(h, "GuitestProp", (HANDLE)42) && SetPropW(h, L"GuitestOther", (HANDLE)7));
+    g_props_seen = g_props_named = 0;
+    CHECK("EnumPropsA", EnumPropsA(h, prop_a) && g_props_seen >= 2 && g_props_named == 1);
+    CHECK("EnumPropsExW, removing each", EnumPropsExW(h, prop_ex_remove, 0) &&
+                                         !GetPropA(h, "GuitestProp") && !GetPropW(h, L"GuitestOther"));
+}
+
 static int run_auto(HWND h, HACCEL acc)
 {
     HMENU m = GetMenu(h);
@@ -253,6 +278,7 @@ static int run_auto(HWND h, HACCEL acc)
     int before = (int)SendMessageW(g_log, LB_GETCOUNT, 0, 0);
     logf("auto: list box");
     CHECK("list box", before > 0 && SendMessageW(g_log, LB_GETCOUNT, 0, 0) == before + 1);
+    props_checks(h);
 
     INT_PTR r = DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_OPTIONS), h, options_proc, 0);
     CHECK("DialogBoxParam", r == IDOK);

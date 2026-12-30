@@ -2532,18 +2532,39 @@ USERAPI HANDLE RemovePropA(HWND h, LPCSTR name)
     return r;
 }
 
+/* The enumerations: the callback may remove the property it was given
+ * (Windows allows it), so the next one is taken first.  The A forms get
+ * the names in the ANSI code page; an atom's property gets the atom */
 typedef BOOL (CALLBACK *PROPENUMPROCEXW_)(HWND, LPWSTR, HANDLE, ULONG_PTR);
-USERAPI int EnumPropsExW(HWND h, PROPENUMPROCEXW_ fn, LPARAM lp)
+typedef BOOL (CALLBACK *PROPENUMPROCEXA_)(HWND, LPSTR, HANDLE, ULONG_PTR);
+typedef BOOL (CALLBACK *PROPENUMPROCW_)(HWND, LPCWSTR, HANDLE);
+typedef BOOL (CALLBACK *PROPENUMPROCA_)(HWND, LPCSTR, HANDLE);
+static int enum_props(HWND h, void *fn, LPARAM lp, int ex, int wide)
 {
     Wnd *w = W(h);
-    if (!w) return -1;
+    if (!w || !fn) return -1;
     int r = -1;
-    for (Prop *p = w->props; p; p = p->next) {
-        r = fn(h, p->name ? p->name : (LPWSTR)(ULONG_PTR)p->atom, p->data, (ULONG_PTR)lp);
+    for (Prop *p = w->props, *next; p; p = next) {
+        next = p->next;
+        char a[256];
+        void *name = (void *)(ULONG_PTR)p->atom;
+        if (p->name && wide) name = p->name;
+        else if (p->name) {
+            if (!WideCharToMultiByte(CP_ACP, 0, p->name, -1, a, sizeof(a), NULL, NULL)) a[0] = 0;
+            name = a;
+        }
+        HANDLE d = p->data;
+        if (ex) r = wide ? ((PROPENUMPROCEXW_)fn)(h, name, d, (ULONG_PTR)lp) : ((PROPENUMPROCEXA_)fn)(h, name, d, (ULONG_PTR)lp);
+        else r = wide ? ((PROPENUMPROCW_)fn)(h, name, d) : ((PROPENUMPROCA_)fn)(h, name, d);
         if (!r) break;
+        if (!W_quiet(h)) break;                             /* (the callback destroyed the window) */
     }
     return r;
 }
+USERAPI int EnumPropsExW(HWND h, PROPENUMPROCEXW_ fn, LPARAM lp) { return enum_props(h, (void *)fn, lp, 1, 1); }
+USERAPI int EnumPropsExA(HWND h, PROPENUMPROCEXA_ fn, LPARAM lp) { return enum_props(h, (void *)fn, lp, 1, 0); }
+USERAPI int EnumPropsW(HWND h, PROPENUMPROCW_ fn) { return enum_props(h, (void *)fn, 0, 0, 1); }
+USERAPI int EnumPropsA(HWND h, PROPENUMPROCA_ fn) { return enum_props(h, (void *)fn, 0, 0, 0); }
 
 /* -----------------------------------------------------------------------
  * Odds and ends

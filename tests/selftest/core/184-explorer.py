@@ -28,6 +28,7 @@ def _wait(nova, pattern, after, timeout=30):
 
 def drive(nova):
     out = getattr(sys.modules['__main__'], 'OUT', '.')
+    opened = False
 
     def view(folder, n, act):
         at = len(_log(nova))
@@ -40,6 +41,7 @@ def drive(nova):
             nova.qmp.type(line + '\n')
             time.sleep(1)
         view('C:\\Exptest', 1, lambda: nova.qmp.type('start C:\\Exptest\n'))
+        opened = True
         nova.qmp.key('alt', 'tab')                    # the Terminal: a file made while the folder is open
         time.sleep(1)
         view('C:\\Exptest', 2, lambda: nova.qmp.type('echo the second> C:\\Exptest\\two.txt\n'))
@@ -65,8 +67,10 @@ def drive(nova):
         state['why'] = None
     except AssertionError as e:
         state['why'] = str(e)
+        print(f'    explorer: {e}', flush=True)       # (the test may end for another reason: the keyboard elsewhere)
         nova.shot(os.path.join(out, 'explorer-failed.png'))
-        nova.qmp.key('alt', 'f4')
+        if opened:                                    # (else this would close the Terminal)
+            nova.qmp.key('alt', 'f4')
         time.sleep(1)
 
 

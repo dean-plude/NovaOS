@@ -17,3 +17,5 @@ works as before, frosted glass included.
   clipboard, folder watches and files' own icons.
 - The icons the desktop and the apps share are a file of their own,
   `kernel/apps/glyphs.c`, compiled for the kernel and for `novaui.dll`.
+- The Terminal's `md` makes a folder anywhere (`md C:\Tools\New`), not
+  only in the current one.

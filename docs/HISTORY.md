@@ -20785,6 +20785,20 @@ only its window goes. It looks and works as before.
   same cascade as the desktop's own windows, instead of each on top of the
   last.
 
+## The installer's window leaves the kernel
+
+Install NovaOS is a program now, `C:\Windows\System32\novasetup.exe`. The
+kernel still writes the disk (`kernel/fs/setup.c`), because it is what
+reads and writes disks; the window asks it through one small interface
+(`kernel/fs/setupapi.h`) that answers administrators only. It looks and
+works as before.
+
+- An installation goes on when its window is closed. Opened again, the
+  window shows how far it is, and at the end which disk NovaOS is on
+  (that name was read from the wrong place before).
+- It installs on the disk that was shown: if another disk has taken that
+  name since, Setup stops instead of writing to it.
+
 ## PeaZip in the App Store
 
 PeaZip, the archive manager, is the first corpus program built with Free
@@ -20856,6 +20870,24 @@ in the Terminal lost its first keys, so "cmd.exe" arrived as "d.exe".
 The App corpus harness now acts on a test's output (Test(acts=...)), as
 the OS test harness does. A failure's report also shows what the program
 printed.
+
+## Welcome leaves the kernel
+
+The screens an installed NovaOS shows the first time it starts are a
+program now, `C:\Windows\System32\welcome.exe`, and so are the time zone and
+keyboard pages Settings opens from it. They look and work as before.
+
+- It asks Windows' own calls: `EnumDynamicTimeZoneInformation`,
+  `SPI_SETDEFAULTINPUTLANG`, `ChangeDisplaySettings`, `NetUserSetInfo`. The
+  desktop starts it as administrator, because it names the account and sets
+  the PC's time zone: without asking when an administrator is signed in, as
+  before; UAC asks a standard user, and for a start any other way.
+- `NetUserSetInfo` level 0 renames an account, for administrators.
+- The dock clock and the user's name on the desktop follow a change by any
+  program (`tzutil /s`) at once, instead of within a minute or at the next
+  start.
+- Which apps there are, and their icons, are one file,
+  `kernel/apps/appinfo.c`, compiled for the kernel and for `novaui.dll`.
 
 ## 32-bit bitmaps keep their alpha
 

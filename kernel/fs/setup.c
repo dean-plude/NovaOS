@@ -75,7 +75,7 @@ static void part_name(BlockDev *d, const DiskLayout *l, const DiskPart *p, const
 
 /* @l's partitions and free spaces in disk order into @s, and its largest
  * free space (whole MiB) */
-static void map_disk(SetupDisk *s, const DiskLayout *l, const DriveVolume *vols, int nvols)
+static void map_disk(SetupDisk *s, BlockDev *d, const DiskLayout *l, const DriveVolume *vols, int nvols)
 {
     int order[DISK_MAX_PARTS], n = 0;
     for (int i = 0; i < l->count; i++) {                  /* (sorted by where they start) */
@@ -99,7 +99,7 @@ static void map_disk(SetupDisk *s, const DiskLayout *l, const DriveVolume *vols,
         if (s->nparts < SETUP_MAX_PARTS) {
             SetupPart *q = &s->parts[s->nparts++];
             q->lba = p->lba; q->sectors = p->sectors;
-            part_name(s->dev, l, p, vols, nvols, q->name, sizeof(q->name));
+            part_name(d, l, p, vols, nvols, q->name, sizeof(q->name));
         }
         if (align_up(p->lba + p->sectors) > at) at = align_up(p->lba + p->sectors);
     }
@@ -112,13 +112,13 @@ static void map_disk(SetupDisk *s, const DiskLayout *l, const DriveVolume *vols,
  * volumes on the disk, the one that leaves the most room.  Read-only. */
 #define SHRINK_MAX_SECTORS ((64ull << 30) / BLOCK_SECTOR)
 
-static void shrink_plan(SetupDisk *s, const DiskLayout *l)
+static void shrink_plan(SetupDisk *s, BlockDev *d, const DiskLayout *l)
 {
     UINT64 need = (SetupBesideBytes() + BLOCK_SECTOR - 1) / BLOCK_SECTOR, best = 0;
     for (int i = 0; i < l->count; i++) {
         const DiskPart *p = &l->part[i];
         if (memcmp(p->type, DISK_TYPE_BASIC, 16)) continue;
-        NtfsVol *v = NtfsMount(s->dev, p->lba);
+        NtfsVol *v = NtfsMount(d, p->lba);
         if (!v) continue;
         UINT64 min = 0, used = 0, total = NtfsTotalBytes(v);
         const char *why = NULL;
@@ -165,7 +165,8 @@ int SetupListDisks(SetupDisk *out, int max)
         BlockDev *d = BlockGet(i);
         SetupDisk *s = &out[n++];
         memset(s, 0, sizeof(*s));
-        s->dev = d;
+        memcpy(s->name, d->name, sizeof(s->name));
+        memcpy(s->model, d->model, sizeof(s->model));
         s->bytes = d->sectors * BLOCK_SECTOR;
         s->too_small = s->bytes < SETUP_MIN_BYTES;
         s->holds_c = d == cdev;
@@ -192,10 +193,10 @@ int SetupListDisks(SetupDisk *out, int max)
             s->gpt = true;
             for (int k = 0; k < l->count; k++)
                 if (!memcmp(l->part[k].type, DISK_TYPE_MSR, 16)) s->windows = true;
-            map_disk(s, l, vols, nvols);
+            map_disk(s, d, l, vols, nvols);
             s->can_beside = !s->boot && !s->holds_c && !s->nova &&
                             s->free_sectors * BLOCK_SECTOR >= SetupBesideBytes();
-            if (!s->boot && !s->holds_c && !s->nova && !s->can_beside) shrink_plan(s, l);
+            if (!s->boot && !s->holds_c && !s->nova && !s->can_beside) shrink_plan(s, d, l);
             /* (drive C: may be kept there: it stays; a FAT32 one cannot be kept, as
              * drive C: is NTFS now, docs/design/disk-c.md) */
             s->can_reinstall = s->nova && !s->boot && !s->fat_c;
@@ -435,9 +436,8 @@ static bool beside_layout(BlockDev *d, DiskLayout *l, UINT64 esp_sectors,
 {
     SetupDisk s;
     memset(&s, 0, sizeof(s));
-    s.dev = d;
     if (!DiskReadLayout(d, l) || l->style != DISK_GPT) return false;
-    map_disk(&s, l, NULL, 0);
+    map_disk(&s, d, l, NULL, 0);
     if (s.free_sectors < esp_sectors + 512 * MIB_SECTORS) return false;    /* (drive C: gets 512 MiB at least) */
     *esp_lba = s.free_lba;
     *data_lba = s.free_lba + esp_sectors;
@@ -657,14 +657,13 @@ static bool make_room(BlockDev *d)
 {
     SetupDisk s;
     memset(&s, 0, sizeof(s));
-    s.dev = d;
     DiskLayout *l = kmalloc(sizeof(DiskLayout));
     if (!l || !DiskReadLayout(d, l) || l->style != DISK_GPT) {
         kfree(l);
         failed("The disk's partition table could not be read.");
         return false;
     }
-    shrink_plan(&s, l);
+    shrink_plan(&s, d, l);
     if (!s.can_shrink) {
         kfree(l);
         failed(s.shrink_why[0] ? s.shrink_why : "No volume on the disk can be shrunk to make room for NovaOS.");
@@ -885,12 +884,21 @@ static void setup_thread(void *arg)
     g_status.state = SETUP_DONE;
 }
 
-bool SetupStart(BlockDev *dev, SetupHow how)
+bool SetupStart(const SetupDisk *disk, SetupHow how)
 {
     static const char *const what[] = { "on", "beside the other systems on", "beside the other systems, making room, on",
                                         "again, keeping drive C:, on" };
-    if (g_status.state == SETUP_RUNNING || !dev) return false;
+    if (g_status.state == SETUP_RUNNING || (unsigned)how > SETUP_REINSTALL) return false;
     memset((void *)&g_status, 0, sizeof(g_status));
+    /* (the disk that was shown, not another that took its name since) */
+    BlockDev *dev = NULL;
+    for (int i = 0; i < BlockCount() && !dev; i++) {
+        BlockDev *d = BlockGet(i);
+        if (!strncmp(d->name, disk->name, sizeof(d->name)) && !strncmp(d->model, disk->model, sizeof(d->model)) &&
+            d->sectors * BLOCK_SECTOR == disk->bytes) dev = d;
+    }
+    if (!dev) { failed("That disk is no longer there."); return false; }
+    ksnprintf((char *)g_status.disk, sizeof(g_status.disk), "%s (%s)", dev->name, dev->model[0] ? dev->model : "disk");
     g_status.state = SETUP_RUNNING;
     g_target = dev;
     g_how = how;

@@ -33,6 +33,7 @@
 #include "../hal/display.h"
 #include "../hal/pci.h"
 #include "../io/pnp.h"
+#include "../fs/setupapi.h"
 #include "../drivers/virtio_gpu.h"
 #include "../ke/scheduler.h"
 #include "../ke/smp.h"
@@ -1510,6 +1511,7 @@ static UINT64 sys_gui_killtimer(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
  * browser's sandbox).  hwnd and arg are 0.  Returns 1 if there is such
  * a file or folder */
 #define CTL_SHELL_OPEN     66
+/* 67: SETUP_CTL, the installer (fs/setupapi.h, um_setup.c) */
 #define GUI_TAGS         2048
 #define GUI_TAG_MIN      4               /* keeps every handle above 0xFFFF */
 #define GUI_TAG_SHIFT    14
@@ -3050,6 +3052,7 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     if (a2 == CTL_GAMEPAD) return gamepad_ctl(a3, a4);
     if (a2 == CTL_PNP) return pnp_ctl(a3, a4);
     if (a2 == CTL_EVENTLOG) return UmEventLogCtl(a3, a4);
+    if (a2 == SETUP_CTL) return UmSetupCtl(a3, a4);
     if (a2 == CTL_SET_CURSOR_POS) return cursor_set_pos(p, a4);
     if (a2 == CTL_CLIP_CURSOR) return cursor_clip(p, a3, a4);
     if (a2 == CTL_FOREIGN) return hwnd_foreign((UINT32)a3, a4);

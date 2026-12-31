@@ -57,6 +57,7 @@ def _setup(nova, kind, done):
     log shows @done"""
     nova.sr.read_new()
     nova.run('start setup', 30)
+    nova.wait_open('novasetup.exe', 'novasetup: open')
     _page(nova, f'{kind}-1-welcome')
     _page(nova, f'{kind}-2-disk')
     _page(nova, f'{kind}-3-where')

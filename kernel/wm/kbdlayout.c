@@ -51,15 +51,6 @@ int KbdCurrent(void)
     return g_cur;
 }
 
-void KbdSet(int i)
-{
-    if (i < 0 || i >= KBD_NLAYOUTS) return;
-    um_registry_set_sz(PRELOAD_KEY, "1", kbd_layouts[i].klid);
-    um_registry_set_sz(UM_SETUP_KEY, "KeyboardLayout", kbd_layouts[i].klid);
-    g_cur = -1;
-    KbdLoad();
-}
-
 bool KbdHasAltGr(void) { return kbd_layouts[KbdCurrent()].altgr != 0; }
 
 static const KbdKey *key_of(UINT8 sc)
@@ -93,13 +84,3 @@ UINT16 KbdComposeChar(UINT16 dead, UINT16 base)
     return 0;
 }
 
-bool KbdDecompose(UINT16 c, UINT16 *base, UINT16 *accent)
-{
-    for (int i = 0; i < KBD_NCOMPOSE; i++)
-        if (kbd_compose[i].out == c && kbd_compose[i].base != ' ') {
-            *base = kbd_compose[i].base;
-            *accent = kbd_compose[i].dead;
-            return true;
-        }
-    return false;
-}

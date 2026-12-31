@@ -46,25 +46,6 @@ int TzCurrent(void)
     return i >= 0 ? i : TzFind("UTC");
 }
 
-void TzSet(int i)
-{
-    const TzZone *z = TzAt(i);
-    if (!z) return;
-    TzTzi tzi;
-    TzToTzi(z, &tzi);
-    um_registry_set_dword(TZ_KEY, "Bias", (UINT32)tzi.bias);
-    um_registry_set_sz(TZ_KEY, "StandardName", z->std);
-    um_registry_set_dword(TZ_KEY, "StandardBias", 0);
-    um_registry_set_bin(TZ_KEY, "StandardStart", &tzi.std_date, sizeof(tzi.std_date));
-    um_registry_set_sz(TZ_KEY, "DaylightName", z->dlt);
-    um_registry_set_dword(TZ_KEY, "DaylightBias", (UINT32)tzi.dst_bias);
-    um_registry_set_bin(TZ_KEY, "DaylightStart", &tzi.dst_date, sizeof(tzi.dst_date));
-    um_registry_set_dword(TZ_KEY, "DynamicDaylightTimeDisabled", 0);
-    um_registry_set_sz(TZ_KEY, "TimeZoneKeyName", z->key);
-    um_registry_set_sz(UM_SETUP_KEY, "TimeZone", z->key);
-    kprintf("[TZ] Time zone %s (bias %d)\n", z->key, (int)z->bias);
-}
-
 /* ---------------------------------------------------------------------------
  * Calendar arithmetic (days since 1970-01-01)
  * ------------------------------------------------------------------------- */
@@ -167,15 +148,4 @@ void TzLocalNow(RtcTime *out)
     RtcTime t;
     rtc_read(&t);
     TzToLocal(&t, out);
-}
-
-INT32 TzZoneLocalNow(int i, RtcTime *out, bool *dst)
-{
-    RtcTime t;
-    TzTzi z;
-    rtc_read(&t);
-    TzToTzi(TzAt(i) ? TzAt(i) : TzAt(TzFind("UTC")), &z);
-    INT32 b = bias_at(&z, &t, dst);
-    shift(&t, b, out);
-    return b;
 }

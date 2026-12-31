@@ -31,7 +31,7 @@ drive C:), that NovaOS is not already on
 and is not running from. A Windows disk is one with a Microsoft reserved
 partition or `\EFI\Microsoft\Boot\bootmgfw.efi` on an ESP.
 
-Setup's window (`kernel/apps/setup.c`) has a page between choosing the
+Setup's window (`userland/programs/novasetup.c`) has a page between choosing the
 disk and confirming: "Where should NovaOS go?", with the disk's partitions
 as a bar to scale and a line for each, NovaOS drawn in the free space it
 would take, and two choices, "Beside Windows, in the X GB of free space"

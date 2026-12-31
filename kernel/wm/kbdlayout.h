@@ -25,10 +25,6 @@ int         KbdFind(const char *klid); /* its index, or -1 */
  * when a program changes it */
 int  KbdCurrent(void);
 
-/* Make layout @i the user's: Preload "1", the desktop and Terminal type
- * with it from the next key on, programs from their next key too */
-void KbdSet(int i);
-
 /* Read the user's choice from the registry (at boot, once it is loaded) */
 void KbdLoad(void);
 
@@ -47,7 +43,3 @@ bool KbdKeyChar(UINT8 sc, int level, bool caps, UINT16 *ch, bool *dead);
 
 /* A dead key's accent @dead on @base: the accented letter, or 0 */
 UINT16 KbdComposeChar(UINT16 dead, UINT16 base);
-
-/* The other way: an accented letter's letter and accent (for drawing it
- * with a font that has only ASCII) */
-bool KbdDecompose(UINT16 c, UINT16 *base, UINT16 *accent);

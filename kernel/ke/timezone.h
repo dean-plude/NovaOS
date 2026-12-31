@@ -56,11 +56,6 @@ void          TzToTzi(const TzZone *z, TzTzi *out);
  * name is not one of the table's */
 int  TzCurrent(void);
 
-/* Make zone @i the system's: the TimeZoneInformation values, and
- * HKLM\SOFTWARE\NovaOS\Setup TimeZone.  Programs started afterwards and
- * the desktop clock show its time. */
-void TzSet(int i);
-
 /* The bias (minutes, UTC = local + bias) in effect at UTC time @utc,
  * from the TimeZoneInformation values; *dst says if that is daylight time */
 INT32 TzBiasAt(const RtcTime *utc, bool *dst);
@@ -68,7 +63,3 @@ INT32 TzBiasAt(const RtcTime *utc, bool *dst);
 /* The local time now; local time for a UTC time */
 void TzLocalNow(RtcTime *out);
 void TzToLocal(const RtcTime *utc, RtcTime *out);
-
-/* The local time now in zone @i (the table's rule, whatever is set); its
- * bias then */
-INT32 TzZoneLocalNow(int i, RtcTime *out, bool *dst);

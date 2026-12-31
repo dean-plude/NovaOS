@@ -1897,15 +1897,6 @@ void DesktopSetMonitorDpi(int head, int dpi, bool save)
 
 void DesktopToggleStart(void) { start_open(!g_start_open); }
 
-static void update_clock(void);
-
-/* The time zone changed: the dock clock shows the new local time now */
-void DesktopClockChanged(void)
-{
-    update_clock();
-    WmInvalidateBackground();
-}
-
 /* Refresh the dock clock strings: local time (ke/timezone.c). */
 static void update_clock(void)
 {
@@ -2550,6 +2541,32 @@ void DesktopWatchdog(UINT64 now)
     }
 }
 
+/* What a program may have changed in the registry and the desktop shows:
+ * the time zone (Welcome, tzutil: the dock clock) and the user's name */
+static void follow_settings(void)
+{
+    static UINT32 seen;
+    static int zone = -1;
+    char user[sizeof(g_workspace_user)];
+    UINT32 gen = um_registry_generation();
+    if (gen == seen) return;
+    seen = gen;
+    int z = TzCurrent();
+    if (z != zone) {
+        if (zone >= 0) {
+            kprintf("[TZ] Time zone %s (bias %d)\n", TzAt(z)->key, (int)TzAt(z)->bias);
+            update_clock();
+            WmInvalidateBackground();
+        }
+        zone = z;
+    }
+    AppUserName(user, sizeof(user));
+    if (strcmp(user, g_workspace_user)) {
+        aurora_load_user();
+        WmInvalidateBackground();
+    }
+}
+
 void DesktopRun(void *arg)
 {
     (void)arg;
@@ -2561,13 +2578,13 @@ void DesktopRun(void *arg)
     bool services = false;
     if (SetupIsLive()) AppLaunch(APP_SETUP);
     else {
-        /* Installed and started for the first time: the first-boot setup */
-        if (WelcomeNeeded()) WelcomeFirstBoot();
         /* The sign-in screen when an account must be chosen or its
          * password typed (logon.c); the automatic services start once an
          * account is signed in, running as it (services.c) */
         LogonStart();
         services = true;
+        /* Installed and started for the first time: the first-boot setup */
+        if (WelcomeNeeded()) WelcomeOpen("/firstboot");
     }
     VirtioInputInit();                          /* touch screens (polled here) */
     WmComposite();
@@ -2616,6 +2633,7 @@ void DesktopRun(void *arg)
             UINT64 sig = desktop_files_signature();
             FsUnlock();
             if (sig != desk_sig) { desk_sig = sig; WmInvalidateBackground(); }
+            follow_settings();
         }
         if (WallpaperChanged()) WmInvalidateBackground();   /* (a picture finished decoding) */
         open_queued();

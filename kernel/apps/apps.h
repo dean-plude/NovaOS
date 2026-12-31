@@ -16,41 +16,7 @@
 #include "../gdi/icon.h"
 #include "ui.h"
 #include "glyphs.h"
-
-typedef enum {
-    /* Built in */
-    APP_TERMINAL,
-    /* Programs of their own: C:\Windows\System32\explorer.exe and notepad.exe */
-    APP_EXPLORER, APP_NOTEPAD,
-    APP_SETTINGS,
-    /* The same: calendar.exe */
-    APP_CALENDAR,
-    /* A Windows program: C:\Programs\NetSurf\netsurf.exe */
-    APP_NETSURF,
-    /* The App Store (downloads open-source Windows programs), and Photos: photos.exe */
-    APP_STORE, APP_PHOTOS,
-    /* The installer: puts NovaOS on a disk */
-    APP_SETUP,
-    /* The first-boot setup of an installed system: name, display */
-    APP_WELCOME,
-    /* Placeholders for apps NovaOS cannot run yet */ APP_XBOX, APP_SKYPE, APP_PHOTOSHOP,
-    APP_ILLUSTRATOR, APP_CLIPCHAMP, APP_VSTUDIO, APP_PAINT, APP_TIPS,
-    APP_POWERPOINT, APP_BLENDER, APP_BING, APP_SOLITAIRE, APP_TODO,
-    APP_FIREFOX,
-    /* A Windows program: C:\Windows\System32\taskmgr.exe (Ctrl+Shift+Esc) */
-    APP_TASKMGR,
-    APP_COUNT
-} AppId;
-
-typedef struct {
-    const char *name;        /* display name */
-    const char *label;       /* 1-2 letter tile label (placeholders) */
-    GdiColor    color;       /* tile / accent colour */
-    bool        builtin;
-    bool        multi;       /* may have several windows */
-} AppInfo;
-
-const AppInfo *AppGetInfo(AppId id);
+#include "appinfo.h"
 
 /* Open the app (a new window for multi-instance apps). */
 void AppLaunch(AppId id);
@@ -89,8 +55,6 @@ const char *AppFileTypeName(const RamNode *f);
 /* Set up the app layer (title-bar icons); called by the desktop shell */
 void AppInit(void);
 
-/* Draw the app's icon in a size x size box */
-void AppDrawIcon(AppId id, int x, int y, int size);
 /* A Windows program's icon: NAME.ico beside NAME.exe, else the icon in the
  * program's resources, else a generic program tile */
 void AppDrawProgramIcon(const char *name, int x, int y, int size);
@@ -197,16 +161,12 @@ const char *StoreRemove(const char *name);   /* "store remove NAME" */
 const char *StoreRefresh(void);
 /* Open the App Store on its Updates page (NovaOS's own updates) */
 void StoreShowUpdates(void);
-/* Install NovaOS on a disk */
-void SetupOpen(void);
-/* "Welcome to NovaOS", the first-boot setup (welcome.c): the user's name,
+/* "Welcome to NovaOS", the first-boot setup (welcome.exe): the user's name,
  * time zone, keyboard layout and display resolution.  WelcomeNeeded: an installed system that
- * has not been through it yet; WelcomeFirstBoot opens it for that (it
- * cannot be cancelled), WelcomeOpen to go through it again by hand. */
+ * has not been through it yet; "/firstboot" opens it for that (it cannot be
+ * cancelled), "/timezone" and "/keyboard" one page alone (Settings), ""
+ * all of it again by hand. */
 bool WelcomeNeeded(void);
-void WelcomeFirstBoot(void);
-void WelcomeOpen(void);
-void WelcomeTimeZone(void);       /* the time zone page alone (Settings) */
-void WelcomeKeyboard(void);       /* the keyboard layout page alone (Settings) */
+void WelcomeOpen(const char *how);
 /* The user's name given at first boot ("Dean Plude" until then) */
 void AppUserName(char *out, int cap);

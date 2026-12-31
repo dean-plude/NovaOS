@@ -62,12 +62,13 @@ GdiIcon *IconFromPe(const void *pe, size_t len);
 void IconFree(GdiIcon *ic);
 GdiIcon *UiLoadFileIcon(const char *path);
 
-enum { K_FOLDER, K_DOCUMENTS, K_DOWNLOADS, K_PICTURES, K_PROJECTS, K_FILE, K_PC, K_COUNT };
+/* appinfo.h's (IconKey) */
+enum { K_FOLDER = 10, K_FILE = 15, K_PC, K_COUNT };
+const char *IconKeyName(int k);
+int AppIconKey(int app);
 
 static GdiIcon *set_icon(int k)
 {
-    static const WCHAR *const names[K_COUNT] = { L"folder", L"folder-documents", L"folder-downloads", L"folder-pictures",
-                                                 L"folder-projects", L"file", L"this-pc" };
     static GdiIcon *icons[K_COUNT];
     static WCHAR set[256];
     static ULONGLONG when;
@@ -84,7 +85,7 @@ static GdiIcon *set_icon(int k)
                 for (int png = 0; png < 2 && set[0] && !icons[i]; png++) {
                     WCHAR w[PATH_W];
                     char path[PATH_W];
-                    swprintf(w, PATH_W, L"C:\\Windows\\Web\\Icons\\%ls\\%ls.%ls", set, names[i], png ? L"png" : L"ico");
+                    swprintf(w, PATH_W, L"C:\\Windows\\Web\\Icons\\%ls\\%hs.%ls", set, IconKeyName(i), png ? L"png" : L"ico");
                     if (WideCharToMultiByte(CP_UTF8, 0, w, -1, path, sizeof(path), NULL, NULL) > 0) icons[i] = UiLoadFileIcon(path);
                 }
             }
@@ -95,7 +96,8 @@ static GdiIcon *set_icon(int k)
 
 GdiIcon *IconSetFile(void)    { return set_icon(K_FILE); }
 GdiIcon *IconSetPc(void)      { return set_icon(K_PC); }
-GdiIcon *IconSetFolder(int k) { return k >= 0 && k < K_FILE ? set_icon(k) : NULL; }
+GdiIcon *IconSetFolder(int k) { return k >= 0 && K_FOLDER + k < K_FILE ? set_icon(K_FOLDER + k) : NULL; }
+GdiIcon *IconSetApp(int app)  { int k = AppIconKey(app); return k >= 0 ? set_icon(k) : NULL; }
 
 /* Read through a mapping: of a large program only its icon is */
 GdiIcon *UiLoadFileIcon(const char *path)

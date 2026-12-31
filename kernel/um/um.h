@@ -71,6 +71,9 @@ void        UmSpawnAbandon(UmSpawnJob *j);
 bool        UmSpawnDetached(RamNode *exe, const char *cmdline, RamNode *cwd);
 /* ... as administrator once UAC's prompt agrees (an .msi opened from the desktop) */
 bool        UmSpawnDetachedElevated(RamNode *exe, const char *cmdline, RamNode *cwd);
+/* ... one of the desktop's own (Welcome, Install NovaOS): as administrator
+ * without asking when one is signed in; a standard user is asked */
+bool        UmSpawnDetachedOwn(RamNode *exe, const char *cmdline, RamNode *cwd);
 /* ... as a service: in no account's sign-in, so a sign-out leaves it running */
 bool        UmSpawnService(RamNode *exe, const char *cmdline, RamNode *cwd);
 /* Whether @f is a 16-bit DOS program: an MZ image with no Windows header
@@ -250,6 +253,8 @@ int  um_registry_get_bin(const char *path, const char *name, void *out, int cap)
  * @log, which the EventLog service writes down; and CTL_EVENTLOG */
 void   EvLogReport(const char *log, UINT16 type, const char *source, UINT32 id, int n, const char *const *strings);
 UINT64 UmEventLogCtl(UINT64 arg, UINT64 ptr);
+/* NtNovaGuiCtl(SETUP_CTL): the installer, for its window (um_setup.c) */
+UINT64 UmSetupCtl(UINT64 op, UINT64 ptr);
 void   EvLogBoot(void);                      /* Kernel-General 12, once the registry is up */
 /* Any-type value access, for kernel-mode Zw* registry calls (nt/zw.c) */
 int  um_registry_get_value(const char *path, const char *name, UINT32 *type, void *out, int cap);
@@ -270,7 +275,7 @@ bool um_registry_query_key(const char *path, UmRegKeyInfo *info);
 int  um_registry_enum_key(const char *path, UINT32 index, UINT16 *name, int cap, UINT64 *wtime);
 int  um_registry_enum_value(const char *path, UINT32 index, UINT16 *name, int ncap, int *nlen,
                             UINT32 *type, void *out, int cap);
-/* The first-boot setup's answers (apps/welcome.c): UserName, FirstBootDone */
+/* The first-boot setup's answers (welcome.exe): UserName, FirstBootDone */
 #define UM_SETUP_KEY "Machine\\SOFTWARE\\NovaOS\\Setup"
 /* The user's SID: HKEY_CURRENT_USER is "User\\" UM_USER_SID */
 #define UM_USER_SID "S-1-5-21-1000-2000-3000-1001"

@@ -15,7 +15,7 @@
  *
  * and HKLM\SAM\SAM\Domains\Account NextRid.  A user's SID is the machine
  * domain's, S-1-5-21-1000-2000-3000, and the RID: the first account (the
- * one Setup's first-boot screens name, apps/welcome.c) is 1001, as on
+ * one Setup's first-boot screens name, welcome.exe) is 1001, as on
  * Windows, and every NovaOS before accounts ran as it.  Passwords are
  * hashed with Argon2id (Monocypher, BSD-2-Clause) rather than Windows' NT
  * hash: NovaOS speaks no NTLM, so nothing needs the weaker one.
@@ -680,6 +680,7 @@ bool um_account_signin_required(void)
 enum {
     ACCT_LIST, ACCT_GET, ACCT_FIND, ACCT_ADD, ACCT_DELETE, ACCT_SET_PASSWORD, ACCT_CHANGE_PASSWORD,
     ACCT_LOGON, ACCT_LOAD_PROFILE, ACCT_LOCK, ACCT_DELETE_PROFILE, ACCT_SESSION, ACCT_SIGN_OUT, ACCT_SESSIONS, ACCT_ELEVATE,
+    ACCT_RENAME,
 };
 
 /* ACCT_ELEVATE (shell32's "runas", Windows' AppInfo service): in_p is a
@@ -800,6 +801,11 @@ static UINT64 sys_nova_account(UINT64 op, UINT64 in_p, UINT64 in_len, UINT64 out
         break;
     case ACCT_SET_PASSWORD:                                         /* an administrator resets it */
         st = !admin ? ST_ACCESS_DENIED : um_account_set_password(rq->rid, rq->password);
+        break;
+    case ACCT_RENAME:                                               /* Name: the new one */
+        st = !admin ? ST_ACCESS_DENIED : !um_account_get(rq->rid, &a) ? ST_NO_SUCH_USER
+           : um_account_rename(rq->rid, rq->name) ? ST_SUCCESS
+           : um_account_name_ok(rq->name) ? ST_USER_EXISTS : ST_INVALID_ACCOUNT_NAME;
         break;
     case ACCT_CHANGE_PASSWORD: {                                    /* the user changes it, with the old one */
         if (!um_account_get(rq->rid, &a)) { st = ST_NO_SUCH_USER; break; }

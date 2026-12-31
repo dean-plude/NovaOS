@@ -1,22 +1,28 @@
 /*
- * setup.c — "Install NovaOS": the installer's window
+ * novasetup.exe — "Install NovaOS": the installer's window
  *
  * Welcome, choose a disk, choose where on it (beside the systems already
  * there, in its free space or in room made by shrinking Windows' volume;
  * over NovaOS, keeping drive C:; or the whole disk erased: the disk's
  * partitions are drawn as a map), confirm (drive C: is a new NTFS volume,
  * which the installed system uses in place), watch the progress, then
- * restart into the installed system.  The work happens in
- * fs/setup.c on its own thread; this window polls its status.
+ * restart into the installed system.  The kernel does the work
+ * (kernel/fs/setup.c, reached through setupapi.h): it writes a disk while
+ * NovaOS runs from another, and goes on if this window is closed; opened
+ * again, the window shows how far it is.
+ *
+ * The desktop starts it as administrator, because the user asks for it
+ * there; started any other way, UAC asks (novaui-admin.manifest).
  */
+#include <novaui.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "../../kernel/fs/setupapi.h"
 
-#include "apps.h"
-#include "../lib/string.h"
-#include "../mm/vmm.h"
-#include "../ke/printf.h"
-#include "../fs/setup.h"
-#include "../fs/persist.h"
-#include "../wm/desktop.h"
+__declspec(dllimport) UINT64 NtNovaGuiCtl(UINT64 hwnd, UINT64 op, UINT64 arg, void *p);
+__declspec(dllimport) int ExitWindowsEx(unsigned flags, unsigned reason);
+#define EWX_REBOOT 2
 
 enum { PG_WELCOME, PG_DISK, PG_HOW, PG_CONFIRM, PG_PROGRESS, PG_DONE, PG_FAILED };
 
@@ -27,18 +33,16 @@ enum { PG_WELCOME, PG_DISK, PG_HOW, PG_CONFIRM, PG_PROGRESS, PG_DONE, PG_FAILED 
 #define ROW_H    64
 #define BTN_W    132
 #define BTN_H    32
-#define MAX_DISKS 8
 
 typedef struct {
     int       page;
-    SetupDisk disks[MAX_DISKS];
+    SetupInfo info;
+    SetupDisk disks[SETUP_MAX_DISKS];
     int       ndisks;
     int       sel;                 /* chosen disk, or -1 */
     bool      beside;              /* keeping what is on the disk (keep_how), not erasing it */
     SetupStatus st;
 } Setup;
-
-static WND *g_setup;
 
 /* ---------------------------------------------------------------------------
  * Layout (client-relative)
@@ -52,8 +56,8 @@ static GdiRect off(GdiRect r, GdiRect c) { r.x += c.x; r.y += c.y; return r; }
 
 static void format_bytes(UINT64 b, char *out, int cap)
 {
-    if (b >= (1ull << 30)) ksnprintf(out, (size_t)cap, "%u.%u GB", (unsigned)(b >> 30), (unsigned)((b % (1ull << 30)) * 10 >> 30));
-    else                   ksnprintf(out, (size_t)cap, "%u MB", (unsigned)(b >> 20));
+    if (b >= (1ull << 30)) snprintf(out, (size_t)cap, "%u.%u GB", (unsigned)(b >> 30), (unsigned)((b % (1ull << 30)) * 10 >> 30));
+    else                   snprintf(out, (size_t)cap, "%u MB", (unsigned)(b >> 20));
 }
 
 static bool disk_usable(const SetupDisk *d) { return !d->too_small; }
@@ -153,20 +157,20 @@ static int partition_map(const SetupDisk *d, int x, int y, int w, SetupHow how)
         const SetupPart *p = &d->parts[i];
         bool nova = beside && p->free && p->lba == d->free_lba;
         GdiFillRect(RECT(x, y + 4, 12, 12), part_color(p, nova));
-        format_bytes(p->sectors * BLOCK_SECTOR, sz, sizeof(sz));
+        format_bytes(p->sectors * SETUP_SECTOR, sz, sizeof(sz));
         bool shrunk = how == SETUP_SHRINK && !p->free && p->lba == d->shrink_lba;
         if (shrunk) {
             char to[24];
-            format_bytes(d->shrink_to * BLOCK_SECTOR, to, sizeof(to));
-            ksnprintf(buf, sizeof(buf), "%s  -  %s, shrunk to %s", p->name, sz, to);
+            format_bytes(d->shrink_to * SETUP_SECTOR, to, sizeof(to));
+            snprintf(buf, sizeof(buf), "%s  -  %s, shrunk to %s", p->name, sz, to);
         } else
-            ksnprintf(buf, sizeof(buf), "%s  -  %s", nova ? "NovaOS (new)" : p->name, sz);
+            snprintf(buf, sizeof(buf), "%s  -  %s", nova ? "NovaOS (new)" : p->name, sz);
         GdiTextT(x + 20, y, buf, nova ? UI_TEXT : UI_TEXT2);
         y += 21;
         if (shrunk) {
             GdiFillRect(RECT(x, y + 4, 12, 12), UI_ACCENT);
-            format_bytes((d->shrink_from - d->shrink_to) * BLOCK_SECTOR, sz, sizeof(sz));
-            ksnprintf(buf, sizeof(buf), "NovaOS (new)  -  %s", sz);
+            format_bytes((d->shrink_from - d->shrink_to) * SETUP_SECTOR, sz, sizeof(sz));
+            snprintf(buf, sizeof(buf), "NovaOS (new)  -  %s", sz);
             GdiTextT(x + 20, y, buf, UI_TEXT);
             y += 21;
         }
@@ -201,17 +205,17 @@ static void setup_paint(WND *w)
     case PG_WELCOME: {
         GdiTextLarge(x, y, "Install NovaOS", UI_TEXT);
         int ny;
-        if (SetupIsLive()) {
-            ksnprintf(buf, sizeof(buf), "You are running NovaOS from the installation %s. Everything works, but "
+        if (s->info.live) {
+            snprintf(buf, sizeof(buf), "You are running NovaOS from the installation %s. Everything works, but "
                       "nothing you do is kept once the PC restarts.\n"
                       "Setup copies NovaOS to a disk in this PC so it starts from there, with "
-                      "drive C: saved on the same disk.", SetupMediaName());
+                      "drive C: saved on the same disk.", s->info.media);
             ny = wrap(x, y + 48, tw, buf, UI_TEXT2);
         } else
             ny = wrap(x, y + 48, tw, "Setup copies this NovaOS to another disk, so that disk can start the PC on "
                                 "its own, with drive C: saved on it.", UI_TEXT2);
-        format_bytes(SetupBesideBytes(), sz, sizeof(sz));
-        ksnprintf(buf, sizeof(buf), "It can go beside Windows in a disk's free space (%s or more), or take a whole "
+        format_bytes(s->info.beside_bytes, sz, sizeof(sz));
+        snprintf(buf, sizeof(buf), "It can go beside Windows in a disk's free space (%s or more), or take a whole "
                   "disk of 256 MB or more.", sz);
         wrap(x, ny + 14, tw, buf, UI_TEXT3);
         button(off(r_next(c), c), "Next", true, true);
@@ -232,20 +236,20 @@ static void setup_paint(WND *w)
             if (i == s->sel) GdiRoundBorderAlpha(r, 6, UI_ACCENT, 160);
             drive_icon(r.x + 14, r.y + 12, 40, i == s->sel);
             format_bytes(d->bytes, sz, sizeof(sz));
-            ksnprintf(buf, sizeof(buf), "%s  -  %s", d->dev->model[0] ? d->dev->model : "Disk", sz);
+            snprintf(buf, sizeof(buf), "%s  -  %s", d->model[0] ? d->model : "Disk", sz);
             GdiTextBold(r.x + 68, r.y + 12, buf, usable ? UI_TEXT : UI_TEXT3);
-            if (d->too_small)  ksnprintf(buf, sizeof(buf), "%s: too small (needs 256 MB)", d->dev->name);
-            else if (d->boot)  ksnprintf(buf, sizeof(buf), "%s: NovaOS started from this disk", d->dev->name);
-            else if (d->can_reinstall) ksnprintf(buf, sizeof(buf), "%s: NovaOS is installed on it", d->dev->name);
-            else if (d->nova && d->fat_c) ksnprintf(buf, sizeof(buf), "%s: an older NovaOS (drive C: on FAT32)", d->dev->name);
-            else if (d->holds_c) ksnprintf(buf, sizeof(buf), "%s: drive C: is kept here now", d->dev->name);
+            if (d->too_small)  snprintf(buf, sizeof(buf), "%s: too small (needs 256 MB)", d->name);
+            else if (d->boot)  snprintf(buf, sizeof(buf), "%s: NovaOS started from this disk", d->name);
+            else if (d->can_reinstall) snprintf(buf, sizeof(buf), "%s: NovaOS is installed on it", d->name);
+            else if (d->nova && d->fat_c) snprintf(buf, sizeof(buf), "%s: an older NovaOS (drive C: on FAT32)", d->name);
+            else if (d->holds_c) snprintf(buf, sizeof(buf), "%s: drive C: is kept here now", d->name);
             else if (d->can_beside) {
-                format_bytes(d->free_sectors * BLOCK_SECTOR, sz, sizeof(sz));
-                ksnprintf(buf, sizeof(buf), "%s: %s, %s free", d->dev->name, d->windows ? "Windows" : d->contents, sz);
+                format_bytes(d->free_sectors * SETUP_SECTOR, sz, sizeof(sz));
+                snprintf(buf, sizeof(buf), "%s: %s, %s free", d->name, d->windows ? "Windows" : d->contents, sz);
             } else if (d->can_shrink) {
-                format_bytes((d->shrink_from - d->shrink_to) * BLOCK_SECTOR, sz, sizeof(sz));
-                ksnprintf(buf, sizeof(buf), "%s: %s, %s can be made free", d->dev->name, d->windows ? "Windows" : d->contents, sz);
-            } else             ksnprintf(buf, sizeof(buf), "%s: %s", d->dev->name, d->contents);
+                format_bytes((d->shrink_from - d->shrink_to) * SETUP_SECTOR, sz, sizeof(sz));
+                snprintf(buf, sizeof(buf), "%s: %s, %s can be made free", d->name, d->windows ? "Windows" : d->contents, sz);
+            } else             snprintf(buf, sizeof(buf), "%s: %s", d->name, d->contents);
             GdiSetClip(RECT(r.x, r.y, r.w - 12, r.h));
             GdiTextT(r.x + 68, r.y + 36, buf, UI_TEXT3);
             GdiSetClip(c);
@@ -258,26 +262,26 @@ static void setup_paint(WND *w)
         const SetupDisk *d = &s->disks[s->sel];
         GdiTextLarge(x, y, "Where should NovaOS go?", UI_TEXT);
         format_bytes(d->bytes, sz, sizeof(sz));
-        ksnprintf(buf, sizeof(buf), "%s (%s), %s:", d->dev->model[0] ? d->dev->model : "Disk", d->dev->name, sz);
+        snprintf(buf, sizeof(buf), "%s (%s), %s:", d->model[0] ? d->model : "Disk", d->name, sz);
         GdiTextT(x, y + 40, buf, UI_TEXT2);
         SetupHow keep = keep_how(d);
         partition_map(d, x, y + 68, tw, chosen(s));
         char opt[2][128];
-        format_bytes(d->free_sectors * BLOCK_SECTOR, sz, sizeof(sz));
+        format_bytes(d->free_sectors * SETUP_SECTOR, sz, sizeof(sz));
         if (keep == SETUP_REINSTALL)
-            ksnprintf(opt[0], sizeof(opt[0]), "Reinstall NovaOS, keeping drive C: and your files");
+            snprintf(opt[0], sizeof(opt[0]), "Reinstall NovaOS, keeping drive C: and your files");
         else if (keep == SETUP_BESIDE)
-            ksnprintf(opt[0], sizeof(opt[0]), "Beside %s, in the %s of free space", d->windows ? "Windows" : "what is there", sz);
+            snprintf(opt[0], sizeof(opt[0]), "Beside %s, in the %s of free space", d->windows ? "Windows" : "what is there", sz);
         else if (keep == SETUP_SHRINK) {
             char to[24];
-            format_bytes(d->shrink_from * BLOCK_SECTOR, sz, sizeof(sz));
-            format_bytes(d->shrink_to * BLOCK_SECTOR, to, sizeof(to));
-            ksnprintf(opt[0], sizeof(opt[0]), "Beside %s, shrinking it from %s to %s", d->windows ? "Windows" : "it", sz, to);
+            format_bytes(d->shrink_from * SETUP_SECTOR, sz, sizeof(sz));
+            format_bytes(d->shrink_to * SETUP_SECTOR, to, sizeof(to));
+            snprintf(opt[0], sizeof(opt[0]), "Beside %s, shrinking it from %s to %s", d->windows ? "Windows" : "it", sz, to);
         } else {
-            format_bytes(SetupBesideBytes(), sz, sizeof(sz));
-            ksnprintf(opt[0], sizeof(opt[0]), "Beside what is there (needs %s of free space)", sz);
+            format_bytes(s->info.beside_bytes, sz, sizeof(sz));
+            snprintf(opt[0], sizeof(opt[0]), "Beside what is there (needs %s of free space)", sz);
         }
-        ksnprintf(opt[1], sizeof(opt[1]), "Erase the disk and give all of it to NovaOS");
+        snprintf(opt[1], sizeof(opt[1]), "Erase the disk and give all of it to NovaOS");
         for (int i = 0; i < 2; i++) {
             GdiRect r = off(r_how(i), c);
             bool on = s->beside == (i == 0), can = i || keep != SETUP_ERASE;
@@ -302,9 +306,9 @@ static void setup_paint(WND *w)
         GdiRoundRect(card, 6, UI_CARD, GDI_TRANSPARENT);
         drive_icon(card.x + 14, card.y + 18, 40, true);
         format_bytes(d->bytes, sz, sizeof(sz));
-        ksnprintf(buf, sizeof(buf), "%s  -  %s", d->dev->model[0] ? d->dev->model : "Disk", sz);
+        snprintf(buf, sizeof(buf), "%s  -  %s", d->model[0] ? d->model : "Disk", sz);
         GdiTextBold(card.x + 68, card.y + 18, buf, UI_TEXT);
-        ksnprintf(buf, sizeof(buf), "%s: %s", d->dev->name, d->contents);
+        snprintf(buf, sizeof(buf), "%s: %s", d->name, d->contents);
         GdiTextT(card.x + 68, card.y + 42, buf, UI_TEXT3);
         if (how != SETUP_REINSTALL)
             wrap(x, y + 144, tw, d->nova && d->fat_c
@@ -314,25 +318,25 @@ static void setup_paint(WND *w)
                                    "place, as Windows does: your files are on the disk, not in memory.", UI_TEXT2);
         char warn[300];
         if (how == SETUP_BESIDE) {
-            format_bytes(d->free_sectors * BLOCK_SECTOR, sz, sizeof(sz));
-            ksnprintf(warn, sizeof(warn), "NovaOS takes the %s of free space. The partitions already on the disk, "
+            format_bytes(d->free_sectors * SETUP_SECTOR, sz, sizeof(sz));
+            snprintf(warn, sizeof(warn), "NovaOS takes the %s of free space. The partitions already on the disk, "
                       "and their files, are kept as they are.", sz);
         } else if (how == SETUP_SHRINK) {
             char to[24], used[24];
-            format_bytes(d->shrink_to * BLOCK_SECTOR, to, sizeof(to));
+            format_bytes(d->shrink_to * SETUP_SECTOR, to, sizeof(to));
             format_bytes(d->shrink_used, used, sizeof(used));
-            ksnprintf(warn, sizeof(warn), "Windows' volume is made %s (its files use %s): files past its new end are "
+            snprintf(warn, sizeof(warn), "Windows' volume is made %s (its files use %s): files past its new end are "
                       "moved, none are changed. NovaOS takes the room after it. Windows checks the volume when it next "
                       "starts. Back up first if you can.", to, used);
         } else if (how == SETUP_REINSTALL)
-            ksnprintf(warn, sizeof(warn), "NovaOS's system files are replaced. Drive C: (the NOVADATA partition), with "
+            snprintf(warn, sizeof(warn), "NovaOS's system files are replaced. Drive C: (the NOVADATA partition), with "
                       "C:\\Users and all your files, is kept as it is.");
         int ny = how == SETUP_REINSTALL ? wrap(x, y + 144, tw, warn, UI_TEXT2)
                : s->beside ? wrap(x, y + 236, tw, warn, UI_TEXT2)
                : wrap(x, y + 236, tw, "Everything on this disk will be deleted. This cannot be undone.",
                       GDI_C(0xFF, 0xB0, 0x60));
         if (how != SETUP_REINSTALL)
-            wrap(x, ny + 12, tw, d->holds_c || !PersistActive()
+            wrap(x, ny + 12, tw, d->holds_c || !s->info.c_saved
                                    ? "The files you have on drive C: now are copied to the new installation."
                                    : "Drive C: stays saved on the disk it is on now.", UI_TEXT2);
         button(off(r_next(c), c), how == SETUP_REINSTALL ? "Reinstall" : how == SETUP_SHRINK ? "Shrink and install"
@@ -348,21 +352,20 @@ static void setup_paint(WND *w)
         int fill = tw * s->st.percent / 100;
         if (fill > 8) GdiRoundRect(RECT(bar.x, bar.y, fill, bar.h), 4, UI_ACCENT, GDI_TRANSPARENT);
         GdiTextT(x, y + 132, s->st.step, UI_TEXT2);
-        ksnprintf(buf, sizeof(buf), "%d%%", s->st.percent);
+        snprintf(buf, sizeof(buf), "%d%%", s->st.percent);
         GdiTextT(x + tw - GdiTextW(buf), y + 132, buf, UI_TEXT3);
         break; }
 
     case PG_DONE: {
-        const SetupDisk *d = &s->disks[s->sel];
         GdiTextLarge(x, y, "NovaOS is installed", UI_TEXT);
-        ksnprintf(buf, sizeof(buf), "NovaOS is on %s (%s). ", d->dev->name, d->dev->model[0] ? d->dev->model : "disk");
+        snprintf(buf, sizeof(buf), "NovaOS is on %s. ", s->st.disk);
         char msg[512];
-        ksnprintf(msg, sizeof(msg), "%s%s%s", buf,
+        snprintf(msg, sizeof(msg), "%s%s%s", buf,
                   s->st.kept_c ? "Drive C: and your files on it were kept.\n"
                   : s->st.moved_c ? "Your files from this session were copied to it, and drive C: is saved there from now on.\n"
                                 : "Drive C: will be saved there once you start from it.\n",
-                  !SetupIsLive() ? "Restart and choose that disk in the firmware's boot menu to start from it."
-                  : strcmp(SetupMediaName(), "disc") ? "Remove the installation USB stick, then restart to start NovaOS from the disk."
+                  !s->info.live ? "Restart and choose that disk in the firmware's boot menu to start from it."
+                  : strcmp(s->info.media, "disc") ? "Remove the installation USB stick, then restart to start NovaOS from the disk."
                   : "Remove the installation disc, then restart to start NovaOS from the disk.");
         wrap(x, y + 48, tw, msg, UI_TEXT2);
         button(off(r_next(c), c), "Restart now", true, true);
@@ -383,10 +386,23 @@ static void setup_paint(WND *w)
  * ------------------------------------------------------------------------- */
 static void refresh_disks(Setup *s)
 {
-    s->ndisks = SetupListDisks(s->disks, MAX_DISKS);
+    NtNovaGuiCtl(0, SETUP_CTL, SETUP_CTL_INFO, &s->info);
+    s->ndisks = (int)NtNovaGuiCtl(0, SETUP_CTL, SETUP_CTL_DISKS, s->disks);
+    UiLog("novasetup: %d disks\n", s->ndisks);
     s->sel = -1;
     for (int i = 0; i < s->ndisks && s->sel < 0; i++)
         if (disk_usable(&s->disks[i]) && !s->disks[i].boot) s->sel = i;
+}
+
+static void get_status(SetupStatus *st) { NtNovaGuiCtl(0, SETUP_CTL, SETUP_CTL_STATUS, st); }
+
+static bool start(const Setup *s)
+{
+    SetupRequest q;
+    memset(&q, 0, sizeof(q));
+    q.disk = s->disks[s->sel];
+    q.how = chosen(s);
+    return NtNovaGuiCtl(0, SETUP_CTL, SETUP_CTL_START, &q) != 0;
 }
 
 static void next(WND *w)
@@ -401,10 +417,10 @@ static void next(WND *w)
         break;
     case PG_HOW:      s->page = PG_CONFIRM; break;
     case PG_CONFIRM:
-        if (SetupStart(s->disks[s->sel].dev, chosen(s))) { s->page = PG_PROGRESS; SetupGetStatus(&s->st); }
-        else { SetupGetStatus(&s->st); s->page = PG_FAILED; }
+        s->page = start(s) ? PG_PROGRESS : PG_FAILED;
+        get_status(&s->st);
         break;
-    case PG_DONE:     DesktopRestart(); break;
+    case PG_DONE:     ExitWindowsEx(EWX_REBOOT, 0); break;
     case PG_FAILED:   WmDestroyWindow(w); break;
     }
 }
@@ -465,8 +481,8 @@ static bool setup_tick(WND *w)
 {
     Setup *s = w->user;
     if (s->page != PG_PROGRESS) return false;
-    SetupStatus st;
-    SetupGetStatus(&st);
+    SetupStatus st = s->st;
+    get_status(&st);
     bool changed = st.percent != s->st.percent || strcmp(st.step, s->st.step) || st.state != s->st.state;
     s->st = st;
     if (st.state == SETUP_DONE)   s->page = PG_DONE;
@@ -476,27 +492,28 @@ static bool setup_tick(WND *w)
 
 static void setup_close(WND *w)
 {
-    Setup *s = w->user;
-    kfree(s);
+    free(w->user);
     w->user = NULL;
-    if (g_setup == w) g_setup = NULL;
 }
 
-void SetupOpen(void)
+int main(void)
 {
-    if (g_setup) { WmSetActive(g_setup); return; }
-    Setup *s = kzalloc(sizeof(Setup));
-    if (!s) return;
+    if (WmActivateOpen("Install NovaOS")) return 0;
+    Setup *s = calloc(1, sizeof(Setup));
+    if (!s) return 1;
     s->sel = -1;
-    SetupGetStatus(&s->st);
+    NtNovaGuiCtl(0, SETUP_CTL, SETUP_CTL_INFO, &s->info);
+    get_status(&s->st);
     if (s->st.state == SETUP_RUNNING) s->page = PG_PROGRESS;   /* reopened while installing */
-    WND *w = AppCreateWindow(APP_SETUP, "Install NovaOS", W, H, UI_BG);
-    if (!w) { kfree(s); return; }
+    WND *w = WmOpen("Install NovaOS", W, H, UI_BG);
+    if (!w) { free(s); return 1; }
     w->user     = s;
     w->on_paint = setup_paint;
     w->on_mouse = setup_mouse;
     w->on_key   = setup_key;
     w->on_tick  = setup_tick;
     w->on_close = setup_close;
-    g_setup = w;
+    WmShow(w);
+    UiLog("novasetup: open, page %d\n", s->page);
+    return WmRun();
 }

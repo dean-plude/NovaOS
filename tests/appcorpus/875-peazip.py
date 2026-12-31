@@ -5,7 +5,8 @@
 # zip in its browser (it lists the archive by running 7z.exe and reading its
 # output through a pipe), and its window must match
 # tests/reference/peazip.png, its toolbar and sidebar icons drawn with their
-# transparency (the LCL makes them with CreateBitmap).  Windowed.
+# transparency (the LCL makes them with CreateBitmap), and its menu bar's
+# names apart (the LCL draws them itself, as owner-drawn items).  Windowed.
 import os, time, zipfile
 
 DOC = 'PeaZip (Free Pascal and Lazarus: opens an archive)'

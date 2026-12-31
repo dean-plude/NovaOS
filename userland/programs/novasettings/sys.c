@@ -6,6 +6,7 @@
 #include <string.h>
 #include <wchar.h>
 #include "../../winmm/audiodev.h"
+#include "../../firewall/fwask.h"
 #include "sys.h"
 
 #define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
@@ -498,9 +499,10 @@ int SysCertificates(const char *store)
 
 unsigned SysFirewall(unsigned op, void *request, long long *result)
 {
-    LONG_PTR r = NtNovaSockCtl(0, NOVAFW_FW, op, request);
-    if (result) *result = r;
-    return op == NOVAFWC_CURRENT || op == NOVAFWC_RULE_COUNT ? 0 : (unsigned)r;
+    int n;
+    unsigned hr = FirewallAsk(op, request, &n);
+    if (result) *result = n;
+    return hr;
 }
 
 /* -----------------------------------------------------------------------

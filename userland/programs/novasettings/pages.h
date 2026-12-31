@@ -1,6 +1,6 @@
 /*
  * pages.h — Settings' pages in files of their own (bluetooth.c, apps.c,
- *           firewall.c, update.c) for its frame (programs/novasettings.c)
+ *           firewall.c, newnet.c, update.c) for its frame (programs/novasettings.c)
  *
  * Each Paint draws the page's content at (x, y) on, @w wide, and returns
  * its bottom; Mouse gets a press at (x, y) with the page's origin
@@ -24,6 +24,10 @@ bool AppsPageTick(void);
 int  FirewallPagePaint(int x, int y, int w);
 void FirewallPageMouse(int px, int py, int pw, int x, int y);
 bool FirewallPageTick(void);
+
+/* A new network's question, if it waits (newnet.c), in a window of its own:
+ * 0 it does not, 1 it is open, 2 in another process already */
+int  NetworkAsk(void);
 
 int  UpdatePagePaint(int x, int y, int w);
 void UpdatePageMouse(int px, int py, int pw, int x, int y);

@@ -48,6 +48,8 @@ WND    *WmOpen(const char *title, int w, int h, GdiColor client_bg);
 void    WmShow(WND *w);
 /* ... without taking the keyboard, behind the other windows */
 void    WmShowBehind(WND *w);
+/* ... without taking the keyboard, above them, by the tray at the bottom right */
+void    WmShowByTray(WND *w);
 /* (0, 0) and the client area's size, logical */
 GdiRect WmClientRect(const WND *w);
 void    WmSetTitle(WND *w, const char *title);        /* UTF-8 */

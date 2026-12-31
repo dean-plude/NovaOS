@@ -327,6 +327,8 @@ def compile_many(srcs, odir, prefix, flags, headers=(), compiler='clang'):
     from concurrent.futures import ThreadPoolExecutor
     newest_h = max([os.stat(h).st_mtime for h in headers] or [0])
     objs = [os.path.join(odir, prefix + os.path.splitext(os.path.basename(s))[0] + '.obj') for s in srcs]
+    if len(set(objs)) < len(objs):
+        raise SystemExit(f'{prefix}*: two of its sources have the same file name')
     jobs = [(s, o) for s, o in zip(srcs, objs)
             if not (os.path.exists(o) and os.stat(o).st_mtime > max(os.stat(s).st_mtime, newest_h))]
     def one(job):

@@ -1,1 +1,1 @@
-{"deps": ["oleaut32", "ole32", "kernel32", "ntdll"]}
+{"sources": ["hnetcfg", "firewall"], "deps": ["oleaut32", "ole32", "kernel32", "ntdll"]}

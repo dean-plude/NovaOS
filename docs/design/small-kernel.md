@@ -208,8 +208,9 @@ connection point and takes 14,769 lines out.
    With it go the kernel's TLS, its trusted roots and the certificate
    stores, which `certutil.exe` and the service share. Of Mbed TLS, what
    checks driver signatures and does the handshake stays (done)
-4. Firewall rules and the network list, handing the filter engine its
-   filters
+4. Firewall rules and the network list, as a service, `mpssvc.exe`, which
+   hands the filter engine the filters in force (`novafw.h`); the engine
+   keeps the last ones while the service is away (done)
 5. Password checks and profiles
 
 **Stage 3: the desktop.**

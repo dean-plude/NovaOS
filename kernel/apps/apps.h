@@ -100,11 +100,9 @@ void SettingsOpenPage(int page);
 /* ... at the page an ms-settings: URI names ("ms-settings:display"; also
  * "display", or a page's name); false (System opened) if none is named so */
 bool SettingsOpenUri(const char *uri);
-/* The firewall's once-a-second network check (the desktop loop calls it) */
-void NetworkPromptPoll(void);
-/* A new network's "make this PC discoverable?" question, shown when the
- * tray's network icon is opened; false: no question waits */
-bool NetworkPromptOpen(void);
+/* The tray's network icon: a new network's "make this PC discoverable?"
+ * question if it waits, else Settings' Network page */
+void SettingsOpenTrayNetwork(void);
 /* Photos: view a picture or icon (every image of an .ico); NULL shows the
  * pictures in C:\Pictures */
 void PlaceholderOpen(AppId id);

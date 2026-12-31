@@ -171,7 +171,8 @@ file, not this page ([CONTRIBUTING.md](../CONTRIBUTING.md)).
     objects; `fwpuclnt.dll`), and the Windows Firewall on it: Domain,
     Private and Public profiles (a new network is Public, inbound blocked
     unless a rule allows it), rules by program, protocol, port and
-    address, kept in the registry as Windows keeps them, through
+    address, kept in the registry as Windows keeps them by the service
+    `mpssvc.exe`, through
     `hnetcfg.dll`'s `INetFwPolicy2`, `netsh advfirewall` and Settings >
     Firewall; `netprofm.dll`'s Network List Manager tells programs whether
     they are online, on which network and of what category.

@@ -308,7 +308,6 @@ set(KERNEL_C_SOURCES
     apps/ui.c
     apps/appinfo.c
     apps/glyphs.c
-    apps/netprompt.c
     apps/iconset.c
     lib/string.c
 )

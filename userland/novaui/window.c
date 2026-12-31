@@ -269,6 +269,17 @@ void WmShowBehind(WND *w)
     SetWindowPos(nui_hwnd(w), HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 }
 
+void WmShowByTray(WND *w)
+{
+    RECT r, wa;
+    int gap = 12 * nui_scale_of(w);
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    if (GetWindowRect(nui_hwnd(w), &r))
+        SetWindowPos(nui_hwnd(w), HWND_TOPMOST, wa.right - (r.right - r.left) - gap, wa.bottom - (r.bottom - r.top) - gap, 0, 0,
+                     SWP_NOSIZE | SWP_NOACTIVATE);
+    ShowWindow(nui_hwnd(w), SW_SHOWNOACTIVATE);
+}
+
 void WmCenter(WND *w)
 {
     RECT r, wa;

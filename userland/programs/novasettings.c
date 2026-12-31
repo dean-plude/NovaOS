@@ -2574,6 +2574,13 @@ int main(int argc, char **argv)
         size_t n = strlen(what);
         snprintf(what + n, sizeof(what) - n, "%s%s", n ? " " : "", argv[i]);
     }
+    char *ask = strstr(what, "/ask");                         /* (the tray's network icon) */
+    if (ask) {
+        int q = NetworkAsk();
+        if (q) return q == 1 ? WmRun() : 0;
+        while (ask > what && ask[-1] == ' ') ask--;
+        *ask = 0;
+    }
     if (WmActivateOpenWith(SETTINGS_TITLE, what)) return 0;
     Settings *st = calloc(1, sizeof(*st));
     WND *w = st ? set_window(st) : NULL;

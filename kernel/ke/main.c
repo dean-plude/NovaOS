@@ -433,8 +433,7 @@ void __attribute__((noreturn)) KiSystemStartup(const BootInfo *info_phys)
     /* Windows programs: SSE for user code, NT services, loader */
     UmInit();
     NetRestoreConfig();                   /* manual network settings (kept in the registry) */
-    FwRestore();                          /* the firewall's profiles and rules (registry) */
-    WfpRestore();                         /* ... and the filtering engine's persistent filters */
+    WfpRestore();                         /* the filtering engine's persistent filters (registry) */
 
     /* The other CPUs (they copy this CPU's control registers, so after
      * UmInit's SSE setup); they start scheduling once this CPU first lets

@@ -6,8 +6,8 @@
  * Public or Private, the firewall on or off for the Domain, Private and
  * Public profiles (the one in force marked active), and the rules, each
  * switched on or off where it is listed.  Changing them needs an
- * administrator, as on Windows.  The firewall is kernel/net/firewall.c; a
- * new network's question is kernel/apps/netprompt.c.
+ * administrator, as on Windows.  The firewall is a service,
+ * mpssvc.exe; a new network's question is newnet.c.
  */
 #include <stdio.h>
 #include <stdlib.h>

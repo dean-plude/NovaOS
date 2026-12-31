@@ -140,6 +140,8 @@ void SettingsOpenPage(int page)
     settings_run(uri);
 }
 
+void SettingsOpenTrayNetwork(void) { settings_run("network /ask"); }
+
 bool SettingsOpenUri(const char *uri)
 {
     int page = SettingsPageByUri(uri);

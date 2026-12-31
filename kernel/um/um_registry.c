@@ -1153,6 +1153,17 @@ static void defaults(void)
     kset_dword(wlan, "Type", 0x10);                        /* SERVICE_WIN32_OWN_PROCESS */
     kset_dword(wlan, "ErrorControl", 1);
     if (!has_value(wlan, "Start")) kset_dword(wlan, "Start", 2);
+    /* The firewall service (mpssvc.exe): the profiles, the rules and the
+     * network list, for the filter engine (novafw.h) */
+    RegKey *mps = kpath("Machine\\SYSTEM\\CurrentControlSet\\Services\\MpsSvc", false);
+    kset_sz(mps, "ImagePath", "C:\\Windows\\System32\\mpssvc.exe", 2);
+    kset_sz(mps, "DisplayName", "Windows Defender Firewall", 1);
+    kset_sz(mps, "Description", "Helps protect your computer by preventing unauthorized users from gaining access to your "
+            "computer through the Internet or a network.", 1);
+    kset_sz(mps, "ObjectName", "LocalSystem", 1);
+    kset_dword(mps, "Type", 0x10);                         /* SERVICE_WIN32_OWN_PROCESS */
+    kset_dword(mps, "ErrorControl", 1);
+    if (!has_value(mps, "Start")) kset_dword(mps, "Start", 2);
     /* The print spooler (spoolsv.exe): the print queue (novaspool.h) */
     RegKey *spl = kpath("Machine\\SYSTEM\\CurrentControlSet\\Services\\Spooler", false);
     kset_sz(spl, "ImagePath", "C:\\Windows\\System32\\spoolsv.exe", 2);

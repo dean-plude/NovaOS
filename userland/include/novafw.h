@@ -1,27 +1,30 @@
 /*
- * novafw.h — what NovaOS's network security (the filtering engine,
- * kernel/net/wfp.c, and the firewall, kernel/net/firewall.c, through
- * kernel/um/um_socket.c) and the user-mode API surface (fwpuclnt.dll,
- * hnetcfg.dll) say to each other
+ * novafw.h — what NovaOS's network security says to its parts
  *
- * On Windows fwpuclnt.dll talks to the Base Filtering Engine service by
- * RPC and hnetcfg.dll to the Windows Defender Firewall service (MpsSvc).
- * NovaOS keeps both in its kernel, beside the network stack they filter,
- * and the DLLs ask through NtNovaSockCtl with no handle:
+ * The filtering engine (kernel/net/wfp.c) sits beside the network stack it
+ * filters.  As on Windows, the firewall above it is a service, mpssvc.exe
+ * (MpsSvc): the profiles, the rules and the list of networks, which say
+ * what the engine lets through.
  *
- *   op 22  the filtering engine: arg = NOVAWFP_* | session << 16, out a
- *          request of the sub-op's type (below); returns 0 or an HRESULT
- *          (FWP_E_*, E_ACCESSDENIED) as an unsigned 32-bit number;
- *   op 23  the firewall: arg = NOVAFWC_* | profile << 16, out as below;
- *          returns 0 or an HRESULT, or (NOVAFWC_CURRENT) the profiles in
- *          force.
+ * NtNovaSockCtl with no handle asks the kernel:
+ *
+ *   op 22  the filtering engine (fwpuclnt.dll): arg = NOVAWFP_* | session
+ *          << 16, out a request of the sub-op's type (below); returns 0 or
+ *          an HRESULT (FWP_E_*, E_ACCESSDENIED) as an unsigned 32-bit
+ *          number;
+ *   op 23  the firewall's policy, from its service: out a NovaFwPolicy and
+ *          the filters after it, arg how many bytes; returns 0 or an
+ *          HRESULT.
+ *
+ * FirewallAsk (userland/firewall/fwask.h) asks the service: hnetcfg.dll,
+ * netprofm.dll, netsh and Settings do.
  *
  * Everything here is plain C (no windows.h): the kernel includes it too.
  */
 #pragma once
 
 #define NOVAFW_WFP 22
-#define NOVAFW_FW  23
+#define NOVAFW_POLICY 23
 
 typedef struct { unsigned char b[16]; } NovaGuid;   /* a GUID, as it lies in memory */
 
@@ -192,18 +195,49 @@ typedef struct {
     unsigned char gw_mac[6];
 } NovaFwNetwork;
 
-/* Sub-ops of op 23 (profile in arg's bits 16-30 where named) */
+/* What is asked of the service */
 enum {
-    NOVAFWC_CURRENT = 1,          /* returns the NOVAFW_* profiles in force */
+    NOVAFWC_CURRENT = 1,          /* the result: the NOVAFW_* profiles in force */
     NOVAFWC_PROFILE_GET,          /* NovaFwProfile (profile in) */
     NOVAFWC_PROFILE_SET,          /* NovaFwProfile */
-    NOVAFWC_RULE_COUNT,           /* returns how many */
+    NOVAFWC_RULE_COUNT,           /* the result: how many */
     NOVAFWC_RULE_AT,              /* NovaFwRule (index in) */
     NOVAFWC_RULE_GET,             /* NovaFwRule (id in) */
     NOVAFWC_RULE_ADD,             /* NovaFwRule (id out) */
     NOVAFWC_RULE_SET,             /* NovaFwRule (id in): replaces it */
     NOVAFWC_RULE_DELETE,          /* NovaFwRule (id in) */
     NOVAFWC_NETWORK_GET,          /* NovaFwNetwork */
-    NOVAFWC_NETWORK_SET,          /* NovaFwNetwork: category (and name) of the network the adapter is on */
+    NOVAFWC_NETWORK_SET,          /* NovaFwNetwork: category of the network the adapter is on */
+    NOVAFWC_NETWORK_ASKED,        /* its question was answered, or put away */
     NOVAFWC_RESTORE_DEFAULTS,     /* no rules, every profile on, inbound blocked */
 };
+
+/* One question and its answer, on the service's pipe */
+#define FIREWALL_PIPE "\\\\.\\pipe\\MpsSvc"
+typedef struct {
+    unsigned int op;                      /* NOVAFWC_* */
+    unsigned int hr;                      /* out: 0 or an HRESULT */
+    int          result;                  /* out */
+    union { NovaFwProfile profile; NovaFwRule rule; NovaFwNetwork network; } u;
+} NovaFwAsk;
+
+/* -- The policy in force, as the filter engine takes it.  The first filter
+ * that matches decides; with none, the default for its direction does -- */
+#define NOVAFW_LIST 8
+#define NOVAFW_MAX_FILTERS 1024
+typedef struct { unsigned short lo, hi; } NovaFwPorts;
+typedef struct { unsigned char v6, lo[16], hi[16]; } NovaFwAddrs;      /* network byte order, inclusive */
+typedef struct {
+    unsigned char  in, block;             /* else outbound; else allow */
+    unsigned char  nlport, nrport, nladdr, nraddr;   /* how many of each (0: any) */
+    unsigned short protocol;              /* 256 any */
+    NovaFwPorts    lport[NOVAFW_LIST * 2], rport[NOVAFW_LIST * 2];
+    NovaFwAddrs    laddr[NOVAFW_LIST], raddr[NOVAFW_LIST];
+    char           app[NOVAWFP_APP_MAX];  /* the program's path ("" any) */
+} NovaFwFilter;
+typedef struct {
+    unsigned int   enabled;               /* else nothing is decided here */
+    unsigned int   block_in;              /* every inbound connection, whatever the filters say */
+    unsigned int   allow_in, allow_out;   /* the defaults */
+    unsigned int   count;                 /* of the filters that follow */
+} NovaFwPolicy;

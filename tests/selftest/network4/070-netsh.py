@@ -28,7 +28,7 @@ TESTS = [
          [r'DHCP enabled:\s+No', r'IP Address:\s+10\.0\.2\.16', r'Subnet Mask:\s+255\.255\.255\.0',
           r'Default Gateway:\s+10\.0\.2\.2', r'Statically Configured DNS Servers:\s+10\.0\.2\.3'],
          builtin=True, before=static),
-    Test('ping on a static address', 'ping 10.0.2.2', [r'Received = 4, Lost = 0'], builtin=True),
+    Test('ping on a static address', 'ping 10.0.2.2', [r'Received = 4, Lost = 0']),
     Test('netsh back to DHCP', 'netsh interface ipv4 show config',
          [r'DHCP enabled:\s+Yes', r'IP Address:\s+10\.0\.2\.15', r'DNS servers configured through DHCP:\s+10\.0\.2\.3'],
          builtin=True, before=dhcp_back),

@@ -62,9 +62,9 @@ static void mirror(const char *s, int n)
 }
 
 /* A network command in progress (advanced by term_tick) */
-typedef enum { JOB_NONE, JOB_PING, JOB_LOOKUP, JOB_FETCH, JOB_PROC, JOB_SETUP, JOB_UPDATE, JOB_WLAN, JOB_WLAN_CONNECT,
+typedef enum { JOB_NONE, JOB_FETCH, JOB_PROC, JOB_SETUP, JOB_UPDATE, JOB_WLAN, JOB_WLAN_CONNECT,
                JOB_SETTINGS_CHECK } JobKind;
-enum { PH_RESOLVE, PH_SEND, PH_WAIT, PH_SLEEP, PH_FETCH };
+enum { PH_RESOLVE, PH_FETCH };
 
 typedef struct {
     JobKind kind;
@@ -74,9 +74,7 @@ typedef struct {
     UINT16  port;
     NetIp   addr;
     int     family;            /* -4 / -6: only that address family (0: either) */
-    int     count, sent, got, rtt_min, rtt_max, rtt_sum;
-    UINT16  seq;
-    UINT64  wake;              /* ticks */
+    int     count;
     bool    save;              /* wget: save the body; curl: print it */
     bool    https;
     int     redirects;
@@ -276,7 +274,7 @@ static void cmd_help(Term *t)
         "  update channel [url]  where updates come from\n"
         "  systemreset /keep   reset this PC: remove apps and settings, keep your files (restarts)\n"
         "  watchdog [test]     the hardware watchdog NovaOS uses (test: let it reset the PC)\n"
-        "  ipconfig [/all]     show the network configuration (/release6, /renew6: the DHCPv6 lease)\n"
+        "  ipconfig [/all]     show the network configuration (sudo ipconfig /release6, /renew6: the DHCPv6 lease)\n"
         "  netsh interface ipv4 set address|dnsservers ...  set the address or DNS by hand (or dhcp)\n"
         "  netsh wlan show interfaces | networks [mode=bssid]  the Wi-Fi adapters, the networks in range\n"
         "  netsh wlan connect name=SSID [key=PASSPHRASE] [user=NAME] | disconnect  join a Wi-Fi network (user=: WPA2/WPA3-Enterprise,\n"
@@ -752,111 +750,6 @@ static void cmd_hwcheck(Term *t, const char *a1, const char *a2)
     tprintf(t, "     audio DSP on this machine: %s", SofStatus());
     tprintf(t, "     GPIO controller on this machine: %s", GpioStatus());
     tprintf(t, "hwcheck: %s, %d failed", failed ? "done" : "all passed", failed < 0 ? 1 : failed);
-}
-
-static const char *life_str(UINT32 s, char *buf, int cap)
-{
-    if (s == 0xFFFFFFFFu) return "infinite";
-    ksnprintf(buf, cap, "%u s", (unsigned)s);
-    return buf;
-}
-
-/* ipconfig [/all | /release6 | /renew6]: the adapter as Windows' ipconfig
- * shows it; /all adds the DHCPv6 client's IAID, DUID, server and lease
- * and the DNS suffix search list; /release6 and /renew6 release or renew
- * the DHCPv6 lease first */
-static void cmd_ipconfig(Term *t, const char *a1)
-{
-    bool all = a1 && (is(a1, "/all") || is(a1, "-all"));
-    if (a1 && (is(a1, "/release6") || is(a1, "-release6"))) {
-        int r = NetDhcp6Release();
-        tprint(t, r > 0 ? "Released the DHCPv6 lease (the server confirmed)." :
-                  r == 0 ? "Released the DHCPv6 lease (no answer from the server)." :
-                           "The adapter Ethernet has no DHCPv6 lease to release.");
-    } else if (a1 && (is(a1, "/renew6") || is(a1, "-renew6"))) {
-        if (NetDhcp6Renew()) tprint(t, "Renewed the DHCPv6 lease.");
-        else terr(t, "An error occurred while renewing interface Ethernet : no DHCPv6 server answered.");
-    } else if (a1 && !all) {
-        terr(t, "Usage: ipconfig [/all | /release6 | /renew6]");
-        return;
-    }
-    NetStatus st;
-    NetGetStatus(&st);
-    tprint(t, WlanCarriesNet() ? "Wireless LAN adapter Wi-Fi:\n" : "Ethernet adapter Ethernet:\n");
-    if (st.dns_suffix[0]) {                                  /* (the first name of the search list) */
-        char first[128];
-        strncpy(first, st.dns_suffix, sizeof(first) - 1);
-        first[sizeof(first) - 1] = '\0';
-        char *c = strchr(first, ',');
-        if (c) *c = '\0';
-        tprintf(t, "   Connection-specific DNS Suffix  . : %s", first);
-    }
-    tprintf(t, "   Description . . . . : %s", st.adapter);
-    if (!st.present) return;
-    tprintf(t, "   Physical Address. . : %02x-%02x-%02x-%02x-%02x-%02x",
-            st.mac[0], st.mac[1], st.mac[2], st.mac[3], st.mac[4], st.mac[5]);
-    if (!st.link) { tprint(t, "   Media State . . . . : Media disconnected"); return; }
-    for (int i = 0; i < st.ip6_count; i++) {                 /* (as Windows: IPv6 first) */
-        NetIp x = { .v6 = true };
-        memcpy(x.a, st.ip6[i], 16);
-        char a6[48];
-        NetFormatAddr(&x, a6, sizeof(a6));
-        bool ll = st.ip6[i][0] == 0xFE && (st.ip6[i][1] & 0xC0) == 0x80;
-        if (ll) tprintf(t, "   Link-local IPv6 Address : %s%%%u%s", a6, (unsigned)st.if_index,
-                        st.ip6_preferred[i] ? "" : " (tentative)");
-        else    tprintf(t, "   IPv6 Address. . . . : %s%s%s", a6, st.ip6_preferred[i] ? "" : " (tentative)",
-                        all && st.ip6_dhcp[i] ? " (DHCPv6)" : "");
-    }
-    if (!st.configured) tprint(t, "   IPv4 Address. . . . : (waiting for DHCP)");
-    else {
-        char a[16], m[16], g[16];
-        ip_str(st.ip, a); ip_str(st.mask, m); ip_str(st.gw, g);
-        tprintf(t, "   IPv4 Address. . . . : %s", a);
-        tprintf(t, "   Subnet Mask . . . . : %s", m);
-        tprintf(t, "   Default Gateway . . : %s", g);
-    }
-    bool first = true;
-    for (int i = 0; i < 3; i++) {
-        NetIp *d = &st.dns_all[i];
-        static const UINT8 zero[16];
-        if (!memcmp(d->a, zero, 16)) continue;
-        char ds[48];
-        NetFormatAddr(d, ds, sizeof(ds));
-        tprintf(t, first ? "   DNS Servers . . . . : %s" : "                         %s", ds);
-        first = false;
-    }
-    if (!all) return;
-    if (st.dhcp6_duid_len) {
-        char duid[64];
-        int n = 0;
-        for (int i = 0; i < st.dhcp6_duid_len && n < (int)sizeof(duid) - 3; i++)
-            n += ksnprintf(duid + n, sizeof(duid) - n, i ? "-%02X" : "%02X", st.dhcp6_duid[i]);
-        tprintf(t, "   DHCPv6 IAID . . . . : %u", (unsigned)st.dhcp6_iaid);
-        tprintf(t, "   DHCPv6 Client DUID. : %s", duid);
-    }
-    if (st.dhcp6) {
-        NetIp x = { .v6 = true };
-        memcpy(x.a, st.dhcp6_server, 16);
-        char sv[48], v[16], t1[16], t2[16];
-        NetFormatAddr(&x, sv, sizeof(sv));
-        tprintf(t, "   DHCPv6 Server . . . : %s", sv);
-        UINT32 left = st.dhcp6_valid == 0xFFFFFFFFu ? 0xFFFFFFFFu : st.dhcp6_valid > st.dhcp6_age ? st.dhcp6_valid - st.dhcp6_age : 0;
-        tprintf(t, "   DHCPv6 Lease. . . . : %s left (renews at %s, rebinds at %s)",
-                life_str(left, v, sizeof(v)), life_str(st.dhcp6_t1, t1, sizeof(t1)), life_str(st.dhcp6_t2, t2, sizeof(t2)));
-    }
-    if (st.dns_suffix[0]) {
-        char list[128];
-        strncpy(list, st.dns_suffix, sizeof(list) - 1);
-        list[sizeof(list) - 1] = '\0';
-        bool head = true;
-        for (char *n = list; n && *n; ) {
-            char *c = strchr(n, ',');
-            if (c) *c++ = '\0';
-            tprintf(t, head ? "   DNS Suffix Search List. : %s" : "                             %s", n);
-            head = false;
-            n = c;
-        }
-    }
 }
 
 /* netsh interface ipv4 set address|dnsservers, add dnsservers, show config:
@@ -1373,43 +1266,6 @@ static void cmd_update(Term *t, int argc, char **argv)
     j->kind = JOB_UPDATE;
 }
 
-static void cmd_ping(Term *t, int argc, char **argv)
-{
-    Job *j = &t->job;
-    memset(j, 0, sizeof(*j));
-    j->kind  = JOB_PING;
-    j->count = 4;
-    const char *host = NULL;
-    for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "-n") && i + 1 < argc) {
-            int n = 0;
-            for (const char *s = argv[++i]; *s >= '0' && *s <= '9'; s++) n = n * 10 + (*s - '0');
-            if (n > 0 && n <= 100) j->count = n;
-        } else if (!strcmp(argv[i], "-4")) j->family = 4;
-        else if (!strcmp(argv[i], "-6")) j->family = 6;
-        else if (!host) host = argv[i];
-    }
-    if (!host) { terr(t, "Usage: ping [-4 | -6] [-n count] <host>"); return; }
-    strncpy(j->host, host, sizeof(j->host) - 1);
-    j->rtt_min = 1 << 30;
-    job_resolve(t, j->host);
-}
-
-static void cmd_nslookup(Term *t, const char *host)
-{
-    if (!host) { terr(t, "Usage: nslookup <host>"); return; }
-    Job *j = &t->job;
-    memset(j, 0, sizeof(*j));
-    j->kind = JOB_LOOKUP;
-    strncpy(j->host, host, sizeof(j->host) - 1);
-    NetStatus st;
-    NetGetStatus(&st);
-    char d[48];
-    NetFormatAddr(&st.dns_all[0], d, sizeof(d));
-    tprintf(t, "Server:  %s", d);
-    job_resolve(t, j->host);
-}
-
 static bool set_target(Term *t, const char *url)
 {
     Job *j = &t->job;
@@ -1796,80 +1652,22 @@ static bool term_tick_files(WND *w)
     if (j->phase == PH_RESOLVE) {
         if (op->state == NET_PENDING) return false;
         if (op->state == NET_FAILED) {
-            if (j->kind == JOB_PING)
-                tprintf(t, "Ping request could not find host %s. Please check the name and try again.", j->host);
-            else
-                tprintf(t, "*** Can't find %s: %s", j->host, op->error);
-            if (j->kind == JOB_FETCH) fetch_next(t); else job_end(t);
+            tprintf(t, "*** Can't find %s: %s", j->host, op->error);
+            fetch_next(t);
             return true;
         }
         j->addr = op->addr;
         NetRelease(op);
         j->op = NULL;
         NetFormatAddr(&j->addr, a, sizeof(a));
-        if (j->kind == JOB_LOOKUP) {
-            tprintf(t, "Name:    %s\nAddress: %s", j->host, a);
-            job_end(t);
-        } else if (j->kind == JOB_PING) {
-            tprintf(t, "Pinging %s [%s] with 32 bytes of data:", j->host, a);
-            j->phase = PH_SEND;
-        } else {
-            j->op = NetHttpGetAddr(&j->addr, j->port, j->host, j->path, j->https);
-            j->phase = PH_FETCH;
-            if (!j->op) { terr(t, "The network is busy; try again."); job_end(t); return true; }
-            if (j->op->reused)
-                tprintf(t, "Reusing the open connection to %s:%u", j->host, j->port);
-            else
-                tprintf(t, "Connecting to %s (%s):%u...", j->host, a, j->port);
-        }
+        j->op = NetHttpGetAddr(&j->addr, j->port, j->host, j->path, j->https);
+        j->phase = PH_FETCH;
+        if (!j->op) { terr(t, "The network is busy; try again."); job_end(t); return true; }
+        if (j->op->reused)
+            tprintf(t, "Reusing the open connection to %s:%u", j->host, j->port);
+        else
+            tprintf(t, "Connecting to %s (%s):%u...", j->host, a, j->port);
         return true;
-    }
-
-    if (j->kind == JOB_PING) {
-        if (j->phase == PH_SEND) {
-            j->op = NetPingAddr(&j->addr, ++j->seq);
-            j->sent++;
-            j->phase = PH_WAIT;
-            if (!j->op) { terr(t, "The network is busy; try again."); job_end(t); return true; }
-            return false;
-        }
-        if (j->phase == PH_WAIT) {
-            if (op->state == NET_PENDING) return false;
-            NetFormatAddr(&j->addr, a, sizeof(a));
-            if (op->state == NET_DONE) {
-                j->got++;
-                j->rtt_sum += op->rtt_ms;
-                if (op->rtt_ms < j->rtt_min) j->rtt_min = op->rtt_ms;
-                if (op->rtt_ms > j->rtt_max) j->rtt_max = op->rtt_ms;
-                if (j->addr.v6)                      /* (Windows shows no hop limit for IPv6) */
-                    tprintf(t, "Reply from %s: time%s%dms", a,
-                            op->rtt_ms < 10 ? "<" : "=", op->rtt_ms < 10 ? 10 : op->rtt_ms);
-                else
-                    tprintf(t, "Reply from %s: bytes=32 time%s%dms TTL=%d", a,
-                            op->rtt_ms < 10 ? "<" : "=", op->rtt_ms < 10 ? 10 : op->rtt_ms, op->ttl);
-            } else {
-                tprint(t, op->error[0] ? op->error : "Request timed out.");
-            }
-            NetRelease(op);
-            j->op = NULL;
-            if (j->sent < j->count) {
-                j->wake = sched_ticks() + 100;
-                j->phase = PH_SLEEP;
-            } else {
-                int lost = j->sent - j->got;
-                tprintf(t, "\nPing statistics for %s:", a);
-                tprintf(t, "    Packets: Sent = %d, Received = %d, Lost = %d (%d%% loss)",
-                        j->sent, j->got, lost, lost * 100 / j->sent);
-                if (j->got)
-                    tprintf(t, "Approximate round trip times in milli-seconds:\n"
-                               "    Minimum = %dms, Maximum = %dms, Average = %dms",
-                            j->rtt_min, j->rtt_max, j->rtt_sum / j->got);
-                job_end(t);
-            }
-            return true;
-        }
-        if (j->phase == PH_SLEEP && sched_ticks() >= j->wake) j->phase = PH_SEND;
-        return false;
     }
 
     if (j->kind == JOB_FETCH && j->phase == PH_FETCH) {
@@ -2450,10 +2248,7 @@ static void run_cmd_line(Term *t, char *cmdline, const char *original)
             tprint(t, is(argv[1], "install") ? StoreInstall(name) : is(argv[1], "update") ? StoreUpdate(name) : StoreRemove(name));
         }
     }
-    else if (is(c, "ipconfig") || is(c, "ifconfig")) cmd_ipconfig(t, a1);
     else if (is(c, "netsh") && !(argc > 1 && is(argv[1], "advfirewall"))) cmd_netsh(t, argc, argv);   /* (netsh.exe) */
-    else if (is(c, "ping"))                     cmd_ping(t, argc, argv);
-    else if (is(c, "nslookup"))                 cmd_nslookup(t, a1);
     else if (is(c, "wget"))                     cmd_fetch(t, argc, argv, true);
     else if (is(c, "certutil"))                 cmd_certutil(t, argc, argv);
     else if (is(c, "curl"))                     cmd_fetch(t, argc, argv, false);

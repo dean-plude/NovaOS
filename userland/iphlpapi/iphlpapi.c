@@ -12,6 +12,7 @@
  */
 #include <windows.h>
 #include <winternl.h>
+#include <novanet.h>
 
 #define IPHLPAPI __declspec(dllexport)
 #define ERROR_NO_DATA_ 232
@@ -37,30 +38,13 @@ void *memset(void *d, int c, size_t n);
 void *memcpy(void *d, const void *s, size_t n);
 int memcmp(const void *a, const void *b, size_t n);
 
-/* The adapter, as the kernel reports it (kernel/um/um_socket.c NetAdapterInfo) */
-typedef struct {
-    DWORD flags;                        /* bit 0 configured, 1 link, 2 present, 3 IPv4 by DHCP */
-    DWORD if_index;
-    BYTE  mac[6], ip6_count, dns_count;
-    DWORD ip, mask, gw;                 /* network byte order */
-    BYTE  ip6[4][16];
-    BYTE  ip6_preferred[4];
-    BYTE  dns_v6[3];
-    BYTE  dns[3][16];
-    char  adapter[64];
-    BYTE  ip6_dhcp[4];                  /* ip6[i] leased from a DHCPv6 server */
-    DWORD ip6_valid[4], ip6_pref[4];    /* lifetimes left, s */
-    DWORD dhcp6_iaid;
-    BYTE  dhcp6_server[16];             /* (zero: no lease) */
-    BYTE  dhcp6_duid_len, dhcp6_duid[20];
-    char  dns_suffix[128];              /* the search list: "a.example,b.example" */
-} KAdapter;
+typedef NovaAdapter KAdapter;            /* (as the kernel reports it: novanet.h) */
 
 /* FALSE: no adapter */
 static BOOL adapter(KAdapter *a)
 {
     memset(a, 0, sizeof(*a));
-    return NtNovaSockCtl(0, 16, 0, a) == (LONG_PTR)sizeof(*a) && (a->flags & 4);
+    return NtNovaSockCtl(0, NOVANET_ADAPTER, 0, a) == (LONG_PTR)sizeof(*a) && (a->flags & 4);
 }
 
 static char *put_dec(char *o, unsigned v)

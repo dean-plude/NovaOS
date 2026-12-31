@@ -248,7 +248,7 @@ TESTS = [
           r'\[NET\] Adapter: NovaOS WDI test Wi-Fi adapter, MAC 02:4e:6f:76:61:00'], builtin=True),
     Test('wifi ping', 'ping 192.168.77.1',
          [r'\[DbgPrint\] wditest: ping from 192\.168\.77\.100 to the router: answering \([1-9]\d* ARP request\(s\) answered so far\)',
-          r'Reply from 192\.168\.77\.1', r'Received = 4, Lost = 0'], builtin=True, before=_dhcp,
+          r'Reply from 192\.168\.77\.1', r'Received = 4, Lost = 0'], before=_dhcp,
          # (the driver's DHCP lines come after the connect command's output ends; the lease wait covers them)
          boot_expect=[r'\[DbgPrint\] wditest: DHCP discover: offering 192\.168\.77\.100',
                       r'\[DbgPrint\] wditest: DHCP request: acknowledging 192\.168\.77\.100']),
@@ -258,7 +258,7 @@ TESTS = [
           r' +Cipher +: None\n +Signal +: 35%', r'Frames sent/received +: [1-9]\d*/[1-9]\d*'], builtin=True),
     Test('wifi ipconfig', 'ipconfig',
          [r'Wireless LAN adapter Wi-Fi:', r'Physical Address\. \. : 02-4e-6f-76-61-00',
-          r'IPv4 Address\. \. \. \. : 192\.168\.77\.100', r'Default Gateway \. \. : 192\.168\.77\.1'], builtin=True),
+          r'IPv4 Address\. \. \. \. : 192\.168\.77\.100', r'Default Gateway \. \. : 192\.168\.77\.1']),
     Test('wifi disconnect', 'netsh wlan disconnect',
          [r'\[DbgPrint\] wditest: disconnect task \d+: from 02:4e:6f:76:61:03, reason 3',
           r'\[WDI\] WdiTest: peer 1 on port 1 deleted',
@@ -295,7 +295,7 @@ TESTS = [
           r'\[DbgPrint\] wditest: group key handshake message 2: MIC good',
           r'\[DbgPrint\] wditest: group key 2: the access point\'s',
           r'\[WPA\] WdiTest: group key 2 installed \(0x00000000\)',
-          r'Reply from 192\.168\.77\.1', r'Received = 4, Lost = 0'], builtin=True, before=_dhcp_again,
+          r'Reply from 192\.168\.77\.1', r'Received = 4, Lost = 0'], before=_dhcp_again,
          boot_expect=[r'(?s)DHCP request: acknowledging 192\.168\.77\.100.*DHCP request: acknowledging 192\.168\.77\.100']),
     Test('wifi wpa2 connected', 'netsh wlan show interfaces',
          [r'State +: connected\n +SSID +: NovaNet\n +AP BSSID +: 02:4e:6f:76:61:01\n +Band +: 2\.4 GHz\n'
@@ -337,7 +337,7 @@ TESTS = [
          [r'\[DbgPrint\] wditest: group key handshake: sending group key 2',
           r'\[DbgPrint\] wditest: management group key \(IGTK\) 5: the access point\'s',
           r'\[WPA\] WdiTest: group key 2 and management group key 5 installed \(0x00000000\)',
-          r'Reply from 192\.168\.77\.1', r'Received = 4, Lost = 0'], builtin=True, before=_leases(3)),
+          r'Reply from 192\.168\.77\.1', r'Received = 4, Lost = 0'], before=_leases(3)),
     Test('wifi wpa3 connected', 'netsh wlan show interfaces',
          [r'State +: connected\n +SSID +: NovaNet-5G\n +AP BSSID +: 02:4e:6f:76:61:02\n +Band +: 5 GHz\n'
           r' +Channel +: 36\n +Network type +: Infrastructure\n +Radio type +: 802\.11ax\n'
@@ -385,7 +385,7 @@ TESTS = [
           r'Connection request was completed successfully\.'], builtin=True),
     Test('wifi enterprise ping', 'ping 192.168.77.1',
          [r'\[WPA\] WdiTest: group key 2 installed \(0x00000000\)',
-          r'Reply from 192\.168\.77\.1', r'Received = 4, Lost = 0'], builtin=True, before=_leases(4)),
+          r'Reply from 192\.168\.77\.1', r'Received = 4, Lost = 0'], before=_leases(4)),
     Test('wifi enterprise connected', 'netsh wlan show interfaces',
          [r'State +: connected\n +SSID +: NovaCorp\n +AP BSSID +: 02:4e:6f:76:61:04\n +Band +: 2\.4 GHz\n'
           r' +Channel +: 1\n +Network type +: Infrastructure\n +Radio type +: 802\.11n\n'
@@ -425,7 +425,7 @@ TESTS = [
           r'\[WPA\] WdiTest: 4-way handshake done: the port is authorized',
           r'Connection request was completed successfully\.'], builtin=True),
     Test('wifi eap-tls ping', 'ping 192.168.77.1',
-         [r'Reply from 192\.168\.77\.1', r'Received = 4, Lost = 0'], builtin=True, before=_leases(5)),
+         [r'Reply from 192\.168\.77\.1', r'Received = 4, Lost = 0'], before=_leases(5)),
     Test('wifi eap-tls disconnect', 'netsh wlan disconnect',
          [r'\[WDI\] WdiTest: disconnected from NovaCorp \(0x00000000\)',
           r'Disconnection request was completed successfully for interface "Wi-Fi"\.'], builtin=True),
@@ -458,7 +458,7 @@ TESTS = [
     Test('wifi wpa3-enterprise ping', 'ping 192.168.77.1',
          [r'\[DbgPrint\] wditest: management group key \(IGTK\) 5: the access point\'s',
           r'\[WPA\] WdiTest: group key 2 and management group key 5 installed \(0x00000000\)',
-          r'Reply from 192\.168\.77\.1', r'Received = 4, Lost = 0'], builtin=True, before=_leases(6)),
+          r'Reply from 192\.168\.77\.1', r'Received = 4, Lost = 0'], before=_leases(6)),
     Test('wifi wpa3-enterprise connected', 'netsh wlan show interfaces',
          [r'State +: connected\n +SSID +: NovaLab\n +AP BSSID +: 02:4e:6f:76:61:05\n +Band +: 2\.4 GHz\n'
           r' +Channel +: 1\n +Network type +: Infrastructure\n +Radio type +: 802\.11n\n'

@@ -25,7 +25,7 @@ def plug(n, bus, kind):
         r = nova.qmp.cmd('device_add', driver='usb-audio', id=f'spk{n}', bus=bus, audiodev=f'usbsnd{n}')
         if 'error' in r:
             print('device_add:', r['error'], flush=True)
-        _wait_log(nova, r'full speed, ' + kind + r'[^\n]*\n(?:[^\n]*\n)*?\[AUDIO\] Playing on Speakers \(')
+        _wait_log(nova, r'full speed, ' + kind + r'[^\n]*\n(?:[^\n]*\n)*?[^\n]*\[AUDIO\] Playing on Speakers \(')
     return act
 
 

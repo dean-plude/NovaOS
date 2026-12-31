@@ -15,6 +15,8 @@
   Windows Audio, Wi-Fi sign-in, the firewall and the updater start before
   the other services now, and the event `SC_AutoStartComplete` says when all
   are started, as on Windows.
+- `NtCreateFile` opens a named pipe as `\??\pipe\NAME` too, not only as
+  `\Device\NamedPipe\NAME`.
 - NovaOS started from the disc or the USB stick runs those four services
   too. It ran none, so since they left the kernel the live system could not
   join a Wi-Fi network that uses WPA3 or 802.1X.

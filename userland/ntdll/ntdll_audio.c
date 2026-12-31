@@ -58,7 +58,7 @@ static void nap(int ms)
  * ----------------------------------------------------------------------- */
 static BOOL ask_once(NovaSoundAsk *q)
 {
-    static const WCHAR name[] = L"\\??\\pipe\\NovaAudio";
+    static const WCHAR name[] = L"\\Device\\NamedPipe\\NovaAudio";
     UNICODE_STRING n = { sizeof(name) - sizeof(WCHAR), sizeof(name), (PWSTR)name };
     OBJECT_ATTRIBUTES oa = { sizeof(oa), NULL, &n, OBJ_CASE_INSENSITIVE, NULL, NULL };
     IO_STATUS_BLOCK io;

@@ -6,6 +6,7 @@
  *   pipetest write H  (child) write "inherited" to handle H (decimal)
  */
 #include <windows.h>
+#include <winternl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -315,6 +316,28 @@ static void named(void)
     CloseHandle(th);
     check(CreateFileA(a.name, GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0) == INVALID_HANDLE_VALUE &&
           GetLastError() == ERROR_FILE_NOT_FOUND, "no such pipe once the server is gone");
+
+    /* by the names NtCreateFile takes */
+    static const WCHAR *const native[] = { L"\\??\\pipe\\nova-native", L"\\Device\\NamedPipe\\nova-native" };
+    for (int i = 0; i < 2; i++) {
+        ServerArg v = { "\\\\.\\pipe\\nova-native", 0, CreateEventA(0, TRUE, FALSE, 0) };
+        th = CreateThread(0, 0, server, &v, 0, 0);
+        WaitForSingleObject(v.ready, 5000);
+        WaitNamedPipeA(v.name, 5000);
+        UNICODE_STRING s;
+        OBJECT_ATTRIBUTES oa = { sizeof(oa), NULL, &s, OBJ_CASE_INSENSITIVE, NULL, NULL };
+        IO_STATUS_BLOCK io;
+        RtlInitUnicodeString(&s, native[i]);
+        NTSTATUS st = NtCreateFile(&c, GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE, &oa, &io, NULL, 0, 0, FILE_OPEN,
+                                   FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0);
+        check(NT_SUCCESS(st), i ? "NtCreateFile on \\Device\\NamedPipe" : "NtCreateFile on \\??\\pipe");
+        if (!NT_SUCCESS(st)) c = CreateFileA(v.name, GENERIC_READ | GENERIC_WRITE, 0, 0, OPEN_EXISTING, 0, 0);
+        check(WriteFile(c, "abc", 3, &n, 0) && ReadFile(c, buf, sizeof(buf), &n, 0) && n == 3 && !memcmp(buf, "ABC", 3),
+              "a pipe opened by its native name");
+        CloseHandle(c);
+        WaitForSingleObject(th, INFINITE);
+        CloseHandle(th);
+    }
 
     /* message mode */
     ServerArg m = { "\\\\.\\pipe\\nova-msg", 1, CreateEventA(0, TRUE, FALSE, 0) };

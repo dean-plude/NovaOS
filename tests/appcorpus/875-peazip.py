@@ -4,7 +4,8 @@
 # console program first tests a zip made for the test, then PeaZip opens the
 # zip in its browser (it lists the archive by running 7z.exe and reading its
 # output through a pipe), and its window must match
-# tests/reference/peazip.png.  Windowed.
+# tests/reference/peazip.png, its toolbar and sidebar icons drawn with their
+# transparency (the LCL makes them with CreateBitmap).  Windowed.
 import os, time, zipfile
 
 DOC = 'PeaZip (Free Pascal and Lazarus: opens an archive)'

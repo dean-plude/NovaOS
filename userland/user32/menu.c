@@ -15,6 +15,7 @@ typedef struct {
     ULONG_PTR data;
     WCHAR *text;
     RECT rc;                        /* laid out: bar (window coordinates) or popup (client) */
+    int bar_w;                      /* an owner-drawn bar item's width as its owner measured it (0: not yet) */
 } MItem;
 
 typedef struct Menu {
@@ -371,6 +372,7 @@ static void item_info_get(MItem *it, LPMENUITEMINFOW mi, int wide)
 static void item_info_set(MItem *it, const MENUITEMINFOW *mi, int wide)
 {
     UINT mask = mi->fMask;
+    if (mask & (MIIM_TYPE | MIIM_FTYPE | MIIM_STRING | MIIM_DATA | MIIM_BITMAP)) it->bar_w = 0;   /* (measured again) */
     if (mask & MIIM_TYPE) {
         it->type = mi->fType;
         if (mi->fType & MFT_BITMAP) it->bmp = (HBITMAP)mi->dwTypeData;
@@ -552,7 +554,7 @@ static int bar_row_h(int k)
 
 /* Lay the bar out in a band @width wide at k times 96 DPI; its items'
  * rectangles are relative to the band */
-static int bar_layout(Menu *m, int width, int k)
+static int bar_layout(Menu *m, int width, int k, Wnd *owner)
 {
     if (!m) return 0;
     HDC dc = GetDC(NULL);
@@ -563,7 +565,17 @@ static int bar_layout(Menu *m, int width, int k)
     for (int i = 0; i < m->n; i++) {
         MItem *it = &m->it[i];
         int iw = (it->type & MFT_SEPARATOR) ? 6 * k : item_text_w(dc, it->text, NULL) + 2 * BAR_ITEM_PAD * k;
-        if (it->type & MFT_OWNERDRAW) iw = 40 * k;
+        if (it->type & MFT_OWNERDRAW) {                     /* as wide as its owner measures it (Lazarus's LCL
+                                                               draws its bar items itself; at a fixed width
+                                                               their names ran into each other) */
+            if (!it->bar_w && owner) {                      /* (measured once: the bar is laid out often) */
+                MEASUREITEMSTRUCT mi = { ODT_MENU, 0, it->id, 0, (UINT)rh, it->data };
+                send_msg(owner, WM_MEASUREITEM, 0, (LPARAM)&mi);
+                it->bar_w = (int)mi.itemWidth > 0 ? (int)mi.itemWidth : -1;
+            }
+            if (it->bar_w > 0) iw = it->bar_w;
+            else if (!it->text) iw = 40 * k;
+        }
         if (x > 0 && (x + iw > width || (it->type & (MFT_MENUBREAK | MFT_MENUBARBREAK)))) { x = 0; y += rh; }
         SetRect(&it->rc, x, y, x + iw, y + rh);
         x += iw;
@@ -577,7 +589,7 @@ int menu_bar_height(Wnd *w, int width)
     Menu *m = M(w->menu);
     if (!m) return 0;
     int k = dpi_k(w);
-    return bar_layout(m, width, k) + k;                     /* (and the line under it) */
+    return bar_layout(m, width, k, w) + k;                  /* (and the line under it) */
 }
 
 /* Where the bar is (window coordinates) */
@@ -605,7 +617,7 @@ void menu_bar_draw(Wnd *w, HDC dc, const RECT *r)
     fill_rect(dc, r, 0xFFFFFF);
     if (!m) return;
     int k = dpi_k(w);
-    bar_layout(m, r->right - r->left, k);
+    bar_layout(m, r->right - r->left, k, w);
     HGDIOBJ of = SelectObject(dc, menu_font(k));
     SetBkMode(dc, TRANSPARENT);
     int active = T.active && T.owner == w;
@@ -614,6 +626,19 @@ void menu_bar_draw(Wnd *w, HDC dc, const RECT *r)
         RECT ir = it->rc;
         OffsetRect(&ir, r->left, r->top);
         if (it->type & MFT_SEPARATOR) continue;
+        if (it->type & MFT_OWNERDRAW) {                     /* its owner draws it, as in a popup */
+            int dis = (it->state & (MFS_GRAYED | MF_DISABLED)) != 0;
+            DRAWITEMSTRUCT di;
+            memset(&di, 0, sizeof(di));
+            di.CtlType = ODT_MENU; di.itemID = it->id; di.itemAction = ODA_DRAWENTIRE;
+            di.itemState = (active && T.bar_sel == i ? (T.bar_open ? ODS_SELECTED : ODS_HOTLIGHT) : 0) |
+                           (dis ? ODS_GRAYED | ODS_DISABLED : 0) | (active ? 0 : ODS_NOACCEL);
+            di.hwndItem = (HWND)w->menu; di.hDC = dc; di.rcItem = ir; di.itemData = it->data;
+            int saved = SaveDC(dc);
+            send_msg(w, WM_DRAWITEM, 0, (LPARAM)&di);
+            RestoreDC(dc, saved);
+            continue;
+        }
         if (active && T.bar_sel == i) fill_rect(dc, &ir, T.bar_open ? 0xF7E4CC : 0xFBF1E5);
         SetTextColor(dc, (it->state & (MFS_GRAYED | MF_DISABLED)) ? sys_color(COLOR_GRAYTEXT) : sys_color(COLOR_MENUTEXT));
         DrawTextW(dc, it->text ? it->text : L"", -1, &ir, DT_SINGLELINE | DT_CENTER | DT_VCENTER | (active ? 0 : DT_HIDEPREFIX));

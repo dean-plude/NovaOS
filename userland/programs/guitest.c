@@ -230,6 +230,47 @@ static int alt_keys(HWND h, UINT vk)
     return g_menuloops;
 }
 
+/* An owner-drawn menu bar item is as wide as its owner measures it, and
+ * its owner draws it (Lazarus's LCL draws its bar items itself; at a fixed
+ * width their names ran into each other) */
+static int g_bar_draws;
+static LRESULT CALLBACK odbar_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (msg == WM_MEASUREITEM && ((MEASUREITEMSTRUCT *)lp)->CtlType == ODT_MENU) {
+        MEASUREITEMSTRUCT *mi = (MEASUREITEMSTRUCT *)lp;
+        mi->itemWidth = mi->itemData == 7 ? 123 : 10;
+        return TRUE;
+    }
+    if (msg == WM_DRAWITEM && ((DRAWITEMSTRUCT *)lp)->CtlType == ODT_MENU) {
+        DRAWITEMSTRUCT *di = (DRAWITEMSTRUCT *)lp;
+        if (di->itemData == 7 && di->rcItem.right - di->rcItem.left == 123) g_bar_draws++;
+        return TRUE;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+static void odbar_checks(void)
+{
+    WNDCLASSW wc = { 0 };
+    wc.lpfnWndProc = odbar_proc; wc.hInstance = g_inst; wc.lpszClassName = L"GuitestODBar";
+    RegisterClassW(&wc);
+    HMENU bar = CreateMenu();
+    AppendMenuW(bar, MF_STRING, 501, L"&File");
+    AppendMenuW(bar, MF_OWNERDRAW, 502, (LPCWSTR)(ULONG_PTR)7);
+    HWND w = CreateWindowExW(0, L"GuitestODBar", L"Guitest bar", WS_OVERLAPPEDWINDOW, 120, 120, 400, 200, NULL, bar, g_inst, NULL);
+    if (w) { ShowWindow(w, SW_SHOWNOACTIVATE); DrawMenuBar(w); UpdateWindow(w); }
+    RECT r = { 0 };
+    CHECK("an owner-drawn bar item's width", w && GetMenuItemRect(w, bar, 1, &r) && r.right - r.left == 123);
+    if (w && r.right - r.left != 123) printf("guitest: the owner-drawn bar item is %ld wide\n", r.right - r.left);
+    for (int i = 0; i < 50 && !g_bar_draws; i++) {
+        MSG m;
+        while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
+        Sleep(10);
+    }
+    CHECK("its owner draws an owner-drawn bar item", g_bar_draws > 0);
+    if (w) DestroyWindow(w);
+}
+
 /* When the active window closes, the window that was active before it
  * gets the focus back, even with another window above that one: a
  * program run from the Terminal gives the Terminal back its keys */
@@ -366,6 +407,7 @@ static int run_auto(HWND h, HACCEL acc)
     if (pop) DestroyWindow(pop);
 
     focus_back_checks(h);
+    odbar_checks();
 
     /* Alt tapped alone opens the menu bar; Alt+F4 does not, although the
      * desktop takes F4's press (it closes the window) and passes on only

@@ -1235,12 +1235,17 @@ GDIAPI int GetDIBits(HDC h, HBITMAP bmp, UINT start, UINT lines, void *bits, BIT
         return o->bh;
     }
     if (bh->biBitCount != 32 && bh->biBitCount != 24) return 0;
-    int topdown = bh->biHeight < 0, stride = ((o->bw * bh->biBitCount + 31) / 32) * 4;
+    /* The rows are as wide as the caller's DIB says, as on Windows, which
+     * copies what fits: Lazarus's LCL asks for one pixel (biWidth 1, into
+     * a DWORD) to learn a bitmap's row order, and a whole row overran its
+     * stack */
+    int dw = bh->biWidth > 0 ? (int)bh->biWidth : o->bw, w = dw < o->bw ? dw : o->bw;
+    int topdown = bh->biHeight < 0, stride = ((dw * bh->biBitCount + 31) / 32) * 4;
     UINT n = 0;
     for (UINT r = start; r < start + lines && (int)r < o->bh; r++, n++) {
         int srcrow = topdown ? (int)r : o->bh - 1 - (int)r;         /* the r-th scan line of the output */
         BYTE *out = (BYTE *)bits + (size_t)(r - start) * stride;
-        for (int x = 0; x < o->bw; x++) {
+        for (int x = 0; x < w; x++) {
             int row = o->flip ? o->bh - 1 - srcrow : srcrow;
             DWORD p = o->bits[(size_t)row * o->bw + x];
             COLORREF c = o->fmt ? (p >> 16 & 0xFF) | (p & 0xFF00) | (p & 0xFF) << 16 : p;

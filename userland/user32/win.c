@@ -264,18 +264,27 @@ int class_proc_wide(WNDPROC fn)
     return -1;
 }
 
-static WClass *find_class_raw(LPCWSTR name)
+/* A class by name (or atom) for module @inst, in Windows' order: the
+ * module's own class, then a global one (CS_GLOBALCLASS), then the
+ * system's.  Two modules may each register a class of the same name, as
+ * on Windows (two copies of Lazarus's LCL in one process, PeaZip and its
+ * drag-and-drop DLL, both register "Window"); a class of another module
+ * is still found when no other fits (programs that register with one
+ * instance handle and create windows with another) */
+static WClass *find_class_raw(LPCWSTR name, HINSTANCE inst)
 {
-    WClass *sys = NULL;
+    WClass *sys = NULL, *global = NULL, *other = NULL;
     for (int i = 0; i < MAX_CLASSES; i++) {
         WClass *c = &g_class[i];
         if (!c->used) continue;
         int match = (ULONG_PTR)name < 0x10000 ? c->atom == (ATOM)(ULONG_PTR)name : !wcsicmp_(c->name, name);
         if (!match) continue;
-        if (!c->system) return c;                           /* the program's own first */
-        if (!sys) sys = c;
+        if (c->system) { if (!sys) sys = c; continue; }
+        if (inst && c->inst == inst) return c;              /* the module's own */
+        if (c->style & CS_GLOBALCLASS) { if (!global) global = c; continue; }
+        if (!other) other = c;
     }
-    return sys;
+    return global ? global : other ? other : sys;
 }
 
 /* the common controls' class names: comctl32 registers them when it loads */
@@ -294,15 +303,14 @@ static int is_comctl_class(LPCWSTR n)
 WClass *find_class_w(LPCWSTR name, HINSTANCE inst)
 {
     static int loaded_cc;
-    (void)inst;
     ensure_builtins();
     if (!name) return NULL;
-    WClass *c = find_class_raw(name);
+    WClass *c = find_class_raw(name, inst);
     /* a program that uses a common control without linking comctl32
      * (Windows loads it through shell32 or the manifest): load it now */
     if (!c && (ULONG_PTR)name >= 0x10000 && !loaded_cc && is_comctl_class(name)) {
         loaded_cc = 1;
-        if (LoadLibraryW(L"comctl32.dll")) c = find_class_raw(name);
+        if (LoadLibraryW(L"comctl32.dll")) c = find_class_raw(name, inst);
     }
     return c;
 }
@@ -326,12 +334,18 @@ static ATOM register_class(const ClassDef *d, int wide, int system)
     ensure_builtins();
     if (!d->name || (ULONG_PTR)d->name < 0x10000) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
     LOCK();
-    for (int i = 0; i < MAX_CLASSES; i++)
-        if (g_class[i].used && g_class[i].system == system && !wcsicmp_(g_class[i].name, d->name)) {
+    /* taken: the same name by the same module, or a global class of the
+     * same name for a new global one (another module's local class of the
+     * same name is no conflict) */
+    for (int i = 0; i < MAX_CLASSES; i++) {
+        WClass *o = &g_class[i];
+        if (!o->used || o->system != system || wcsicmp_(o->name, d->name)) continue;
+        if (system || o->inst == d->inst || ((o->style & d->style) & CS_GLOBALCLASS)) {
             UNLOCK();
             SetLastError(1410 /* ERROR_CLASS_ALREADY_EXISTS */);
             return 0;
         }
+    }
     WClass *c = NULL;
     int slot = 0;
     for (int i = 0; i < MAX_CLASSES; i++) if (!g_class[i].used) { c = &g_class[i]; slot = i; break; }
@@ -2533,18 +2547,39 @@ USERAPI HANDLE RemovePropA(HWND h, LPCSTR name)
     return r;
 }
 
+/* The enumerations: the callback may remove the property it was given
+ * (Windows allows it), so the next one is taken first.  The A forms get
+ * the names in the ANSI code page; an atom's property gets the atom */
 typedef BOOL (CALLBACK *PROPENUMPROCEXW_)(HWND, LPWSTR, HANDLE, ULONG_PTR);
-USERAPI int EnumPropsExW(HWND h, PROPENUMPROCEXW_ fn, LPARAM lp)
+typedef BOOL (CALLBACK *PROPENUMPROCEXA_)(HWND, LPSTR, HANDLE, ULONG_PTR);
+typedef BOOL (CALLBACK *PROPENUMPROCW_)(HWND, LPCWSTR, HANDLE);
+typedef BOOL (CALLBACK *PROPENUMPROCA_)(HWND, LPCSTR, HANDLE);
+static int enum_props(HWND h, void *fn, LPARAM lp, int ex, int wide)
 {
     Wnd *w = W(h);
-    if (!w) return -1;
+    if (!w || !fn) return -1;
     int r = -1;
-    for (Prop *p = w->props; p; p = p->next) {
-        r = fn(h, p->name ? p->name : (LPWSTR)(ULONG_PTR)p->atom, p->data, (ULONG_PTR)lp);
+    for (Prop *p = w->props, *next; p; p = next) {
+        next = p->next;
+        char a[256];
+        void *name = (void *)(ULONG_PTR)p->atom;
+        if (p->name && wide) name = p->name;
+        else if (p->name) {
+            if (!WideCharToMultiByte(CP_ACP, 0, p->name, -1, a, sizeof(a), NULL, NULL)) a[0] = 0;
+            name = a;
+        }
+        HANDLE d = p->data;
+        if (ex) r = wide ? ((PROPENUMPROCEXW_)fn)(h, name, d, (ULONG_PTR)lp) : ((PROPENUMPROCEXA_)fn)(h, name, d, (ULONG_PTR)lp);
+        else r = wide ? ((PROPENUMPROCW_)fn)(h, name, d) : ((PROPENUMPROCA_)fn)(h, name, d);
         if (!r) break;
+        if (!W_quiet(h)) break;                             /* (the callback destroyed the window) */
     }
     return r;
 }
+USERAPI int EnumPropsExW(HWND h, PROPENUMPROCEXW_ fn, LPARAM lp) { return enum_props(h, (void *)fn, lp, 1, 1); }
+USERAPI int EnumPropsExA(HWND h, PROPENUMPROCEXA_ fn, LPARAM lp) { return enum_props(h, (void *)fn, lp, 1, 0); }
+USERAPI int EnumPropsW(HWND h, PROPENUMPROCW_ fn) { return enum_props(h, (void *)fn, 0, 0, 1); }
+USERAPI int EnumPropsA(HWND h, PROPENUMPROCA_ fn) { return enum_props(h, (void *)fn, 0, 0, 0); }
 
 /* -----------------------------------------------------------------------
  * Odds and ends

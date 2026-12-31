@@ -474,6 +474,16 @@ USERAPI int ReleaseDC(HWND h, HDC dc)
     return 1;
 }
 
+/* novaui.dll's: @h, not shown yet, goes over the other windows, where the
+ * desktop lets this program have one (novalayer.h).  NovaDrawGlass draws in it */
+USERAPI BOOL NovaSetLayer(HWND h, const NovaLayer *layer)
+{
+    Wnd *w = W_quiet(h);
+    if (!w || w->parent || !ensure_kernel_window(w)) return FALSE;
+    w->layer = NtNovaGuiCtl(w->kid, CTL_LAYER, 0, (void *)layer) == 1;
+    return w->layer;
+}
+
 /* novaui.dll's: the whole client area of @h over the desktop's frosted
  * glass.  @px: @cw x @ch pixels, rows from the top, 0xAARRGGBB with the
  * colours multiplied by the opacity; @behind shows through where the
@@ -484,7 +494,7 @@ USERAPI BOOL NovaDrawGlass(HWND h, const DWORD *px, int cw, int ch, COLORREF beh
     Wnd *w = W_quiet(h), *t = w ? top_of(w) : NULL;
     if (!t || !px || !ensure_back(t)) return FALSE;
     UINT glass = 1u | (behind & 0xFFFFFF) << 8;
-    if (t->glass != glass && NtNovaGuiCtl(t->kid, CTL_GLASS, glass, NULL)) t->glass = glass;
+    if (!t->layer && t->glass != glass && NtNovaGuiCtl(t->kid, CTL_GLASS, glass, NULL)) t->glass = glass;
     POINT o;
     RECT v;
     wnd_to_bitmap(w, 1, &o);

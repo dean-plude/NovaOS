@@ -30,6 +30,7 @@ int   nui_tick(struct WND *w);
 void  nui_open(struct WND *w, const char *what);
 void  nui_active(struct WND *w, int on);
 void  nui_scale(struct WND *w, int scale);
+void  nui_layer(struct WND *w);
 int   nui_wants_moves(const struct WND *w);
 int   nui_wants_right(const struct WND *w);
 int   nui_wants_alt(const struct WND *w);
@@ -38,5 +39,6 @@ void *nui_hwnd(const struct WND *w);
 /* window.c, called by surface.c */
 void *nui_alloc(unsigned long long n, int zero);
 void  nui_release(void *p);
+void  nui_redraw(void);                  /* every window of the app's, soon (any thread) */
 void  nui_client_size(void *hwnd, int *w_px, int *h_px);
 unsigned nui_modifiers(void);            /* bit 0 Shift, 1 Ctrl, 2 Alt, 3 Caps Lock */

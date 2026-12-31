@@ -19,6 +19,7 @@
 #include "../../kernel/apps/glyphs.h"       /* line glyphs, file and folder icons, file types */
 #include "../../kernel/gdi/icon.h"          /* .ico, .cur and PNG pictures */
 #include "../../kernel/apps/appinfo.h"      /* the apps there are, and their icons */
+#include "novalayer.h"
 
 typedef struct WND WND;
 struct WND {
@@ -74,6 +75,19 @@ bool    WmActivateOpenWith(const char *title, const char *what);
 void    WmSetClientSize(WND *w, int cw, int ch);
 /* Runs until the last window closes; the program's exit code */
 int     WmRun(void);
+/* WmRun goes on without a window, and calls @news once for each UiNews,
+ * which any thread may call after this */
+void    UiStay(void (*news)(void));
+void    UiNews(void);
+
+/* -- The desktop's own programs' windows, over the others (novalayer.h) -- */
+/* The primary monitor's size, logical */
+void    UiScreen(int *w, int *h);
+/* A window at (@x, @y) on the primary monitor, @w x @h logical pixels, with
+ * no frame.  Like a `glass` one it starts from nothing drawn, over what
+ * @layer says, and on_key gets Alt with another key too.  NULL if the
+ * desktop does not let this program have it */
+WND    *WmOpenLayer(const char *title, int x, int y, int w, int h, const NovaLayer *layer);
 
 /* The local time and date */
 typedef struct { int year, month, day, hour, minute, second; } UiTime;
@@ -127,6 +141,12 @@ bool    UiOpen(const char *path);
 /* The icon a file shows itself with (.ico, .cur, .png, a program's own), for
  * IconFree; NULL if it has none */
 GdiIcon *UiLoadFileIcon(const char *path);
+/* The PNG file at @path, small, filling @r (its middle cut to that shape).
+ * false while it is being read, after which the app's windows are drawn
+ * again, or if it is no picture */
+bool    UiDrawPicture(const char *path, GdiRect r);
+/* @fn(@arg) on a thread of its own */
+bool    UiThread(void (*fn)(void *), void *arg);
 /* The drives, C: first: how many (<= max) */
 typedef struct { char letter; char label[64]; UINT64 total, free; } UiDrive;
 int     UiDrives(UiDrive *out, int max);

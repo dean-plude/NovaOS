@@ -3120,7 +3120,7 @@ UmProcess *um_spawn_image(RamNode *exe, RamNode *cwd, UmConsole *con, bool yield
     p->token = um_token_for_process(UmCurrent());        /* its creator's user (the desktop's: the default) */
     p->session = UmCurrent() ? UmCurrent()->session : um_session_rid();   /* its creator's sign-in, or the screen's */
     /* A program whose manifest asks for administrator runs elevated once
-     * UAC's prompt (wm/consent.c) agrees: Yes from an administrator, an
+     * UAC's prompt (wm/logon.c) agrees: Yes from an administrator, an
      * administrator's password from a standard user (who then runs it as
      * that administrator).  highestAvailable asks only an administrator.
      * The prompt waits for the person, so the desktop lock is let go
@@ -3622,25 +3622,29 @@ void UmKill(UmProcess *p, UINT32 status)
 typedef struct {
     RamNode   *exe, *cwd;
     char      *cmdline;
-    int        system;                      /* UM_SERVICES or UM_LSASS: as the system, in no account's sign-in */
+    int        system;                      /* UM_SERVICES ...: as the system, in no account's sign-in */
     int        elevate;                     /* UM_ELEVATE_* */
 } SpawnJob;
 
-static UINT32 g_system_pid[UM_LSASS + 1];    /* services.exe and lsass.exe, which run as long as the PC does */
-static UINT64 g_system_end[UM_LSASS + 1];    /* when one ended all the same; 0 it has not */
+static UINT32 g_system_pid[UM_SYSTEMS];      /* services.exe and the others, which run as long as the PC does */
+static UINT64 g_system_end[UM_SYSTEMS];      /* when one ended all the same; 0 it has not */
 
-bool um_is_lsass(void)
+UINT32 um_system_pid(int which) { return g_system_pid[which]; }
+
+bool um_is_system(int which)
 {
     UmProcess *p = UmCurrent();
-    return p && p->pid == g_system_pid[UM_LSASS];
+    return p && p->pid == g_system_pid[which];
 }
+
+bool UmSystemRunning(int which) { return g_system_pid[which] != 0; }
 
 /* Called with the desktop lock held once; @j is freed */
 static void spawn_run(SpawnJob *j, bool yield)
 {
     char err[160];
-    /* (services.exe and lsass.exe: as the system, as on Windows, whoever is
-     * signed in; services.exe writes the services' state in HKLM, and what
+    /* (services.exe, lsass.exe, logonui.exe: as the system, as on Windows,
+     * whoever is signed in; services.exe writes the services' state in HKLM, and what
      * it starts has its token) */
     UmProcess *p = um_spawn_image(j->exe, j->cwd, NULL, yield, j->system ? UM_ELEVATE_SILENT : j->elevate,
                                   err, sizeof(err));
@@ -3652,7 +3656,7 @@ static void spawn_run(SpawnJob *j, bool yield)
             um_ob_unref(p->token);
             p->token = t;
         }
-        g_system_pid[j->system] = p->pid;           /* (before it runs: um_is_lsass) */
+        g_system_pid[j->system] = p->pid;           /* (before it runs: um_is_system) */
     }
     if (p) p = um_spawn_finish(p, j->exe, j->cmdline, NULL, err, sizeof(err));
     if (p) UmDetach(p);
@@ -3727,11 +3731,11 @@ bool UmSpawnSystem(int which, RamNode *exe, const char *cmdline, RamNode *cwd)
     return spawn_start(exe, cmdline, cwd, which, UM_ELEVATE_MANIFEST);
 }
 
-/* (five seconds for the services, one for lsass: someone may be signing in) */
+/* (five seconds for the services, one for the others: someone may be signing in) */
 bool UmSystemEnded(int which)
 {
     UINT64 end = g_system_end[which];
-    if (!end || sched_ticks() - end < (which == UM_LSASS ? 100u : 500u)) return false;
+    if (!end || sched_ticks() - end < (which == UM_SERVICES ? 500u : 100u)) return false;
     g_system_end[which] = 0;
     return true;
 }
@@ -3840,7 +3844,7 @@ void UmPoll(void)
             FsUnlock();
         }
         if (p->released) {
-            for (int s = UM_SERVICES; s <= UM_LSASS; s++)
+            for (int s = 0; s < UM_SYSTEMS; s++)
                 if (p->pid == g_system_pid[s]) { g_system_pid[s] = 0; g_system_end[s] = sched_ticks(); }
             plock(); g_procs[i] = NULL; punlock();
             IrqState st = ob_lock();                /* handles opened by others outlive it */

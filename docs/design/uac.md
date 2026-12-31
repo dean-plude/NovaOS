@@ -40,15 +40,22 @@ kernel, where nobody is asked (Windows' Store installs as the system too).
 
 ## The prompt and the secure desktop
 
-`kernel/wm/consent.c` draws it over everything, as the sign-in screen is
-drawn (`wm/logon.c`): the screen behind dimmed, "User Account Control",
-"Do you want to allow this app to make changes to your device?", the
-program's name, "Publisher: Unknown" (no signature is checked yet) and its
-location, then Yes and No, or the user name and password boxes.  While it
-shows, the desktop loop gives the keyboard and the mouse to it alone, and
-only the real devices reach it: a program's `SendInput` goes to windows,
-never to the prompt, which is what the secure desktop is for.  Alt+Y and
-Alt+N answer, Esc is No, Tab moves between the boxes and buttons.
+`logonui.exe` (`userland/programs/logonui.c`) draws it over everything, as
+it draws the sign-in screen: the screen behind dimmed, "User Account
+Control", "Do you want to allow this app to make changes to your device?",
+the program's name, "Publisher: Unknown" (no signature is checked yet) and
+its location, then Yes and No, or the user name and password boxes.  Alt+Y
+and Alt+N answer, Esc is No, Tab moves between the boxes and buttons.
+
+The desktop starts `logonui.exe` as the system and again if it ends.  Its
+one call (`novalogon.h`) waits for something to show and carries the
+answer back to `kernel/wm/logon.c`, which has `lsass.exe` check a password
+and decides.  Only that process may answer, and only it may open a window
+in the secure layer (`novalayer.h`).  While a prompt is wanted, shown yet
+or not, the desktop loop gives the keyboard and the mouse to that window
+alone, and only the real devices reach it: a program's `SendInput` goes to
+the other windows, and none can send it messages or drops or read its
+pixels, which is what the secure desktop is for.
 
 The asking thread (a program's `CreateProcess` or `ShellExecute`, or the
 Terminal's worker starting a program) sleeps until the answer, with the

@@ -224,7 +224,10 @@ connection point and takes 14,769 lines out.
 
 **Stage 3: the desktop.**
 
-1. The sign-in and UAC screens
+1. The sign-in and UAC screens: `logonui.exe`, which the desktop starts as
+   the system and watches. The kernel keeps when one is wanted, who has
+   the keyboard meanwhile and what an answer does (`novalogon.h`), and its
+   window is in a layer over the others (`novalayer.h`) (done)
 2. The shell: wallpaper, icons, dock, Start, tray, Alt+Tab
 3. The compositor and window frames, and then `kernel/gdi/`
 
@@ -257,3 +260,13 @@ Lines under `kernel/`, from
 | `curl` and `wget`, as programs | 182,816 | 182,578 |
 | `netsh interface` and `netsh wlan`, into `netsh.exe` | 182,578 | 182,253 |
 | Settings, with the update page it got meanwhile | 182,311 | 178,715 |
+| The App Store | 178,715 | 175,434 |
+| The Terminal's own commands, as programs | 175,434 | 175,170 |
+| The Terminal | 175,170 | 173,283 |
+| (Services run as the system) | 173,283 | 173,311 |
+| The updater, as a service, and the kernel's HTTP client | 173,311 | 171,917 |
+| Wi-Fi sign-in, as a service | 171,917 | 159,276 |
+| The firewall's rules, as a service | 159,276 | 158,499 |
+| Passwords and account changes, into `lsass.exe` | 158,499 | 158,309 |
+| What nothing used | 158,309 | 142,603 |
+| The sign-in screen and UAC's prompt, as `logonui.exe` | 142,603 | 142,410 |

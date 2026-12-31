@@ -1,4 +1,4 @@
-# accounttest: local accounts and sign-in (userland/programs/lsass.c, kernel/um/um_accounts.c, wm/logon.c; tools/selftest.py's core suite).
+# accounttest: local accounts and sign-in (userland/programs/lsass.c, kernel/um/um_accounts.c, wm/logon.c, userland/programs/logonui.c; tools/selftest.py's core suite).
 # Half-way it locks the screen with a password on the first account: the test types a wrong one
 # (refused, "The password is incorrect"), then the right one, which unlocks it.  The screenshot is
 # the lock screen, as the test found it.

@@ -95,8 +95,8 @@ bool SysSetTheme(unsigned theme);              /* kernel/wm/themes.h */
 bool SysSetPicture(const char *path);
 bool SysSetIconSet(const char *name);
 
-/* A thread of its own; false: it could not start */
-bool SysThread(void (*fn)(void *), void *arg);
+/* novaui.h's, for the files that include windows.h */
+bool UiThread(void (*fn)(void *), void *arg);
 
 /* -- radio.c -- */
 /* Wi-Fi: the first adapter.  The info is as of when no job runs */

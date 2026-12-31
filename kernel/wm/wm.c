@@ -81,6 +81,8 @@ static int  g_hover_part;
 static WND *g_grab;                 /* explicit capture (WmSetCapture) */
 static WND *g_rcapture;             /* client that received a right/middle press */
 static WND *g_hover_client;         /* hover window the pointer is over */
+static int    g_secure;              /* WM_SECURE_* */
+static UINT32 g_secure_serial;
 static UINT32 g_session;             /* the sign-in on the screen (an account's RID; 0: not yet) */
 static int  g_wheel;
 static UINT32 g_buttons;
@@ -94,6 +96,10 @@ static UINT32 g_buttons;
 #define TEXT_INACTIVE   GDI_C(0x9A, 0x9A, 0x9A)
 #define BTN_HOVER       GDI_C(0x3A, 0x3A, 0x3A)
 #define CLOSE_HOVER     GDI_C(0xC4, 0x2B, 0x1C)
+
+/* Behind the sign-in screen and UAC's prompt */
+#define SECURE_COLOR    GDI_C(0x0B, 0x1E, 0x3A)
+#define SECURE_DIM      150
 
 #define CORNER   8
 #define BTN_W    46
@@ -155,6 +161,7 @@ void WmInvalidateRect(GdiRect r)
 static GdiRect painted_rect(const WND *w)
 {
     GdiRect f = w->frame;
+    if (w->look.layer) return f;
     return RECT(f.x - 24, f.y - 24, f.w + 48, f.h + 48);
 }
 
@@ -174,8 +181,12 @@ static bool shown(const WND *w)
     return g_used[i] && w->visible && !w->minimized;
 }
 
-/* Stacking: popups above every normal window, then by z */
-static long long zkey(const WND *w) { return (w->popup ? (1LL << 40) : 0) + w->z; }
+/* Stacking: by layer, popups above every normal window, then by z */
+static long long zkey(const WND *w) { return ((long long)w->look.layer << 44) + (w->popup ? (1LL << 40) : 0) + w->z; }
+
+/* It has the keyboard and the mouse in reach: every window, or while the
+ * sign-in screen or UAC's prompt is wanted, that one */
+static bool in_reach(const WND *w) { return !g_secure || w->look.layer == LAYER_SECURE; }
 
 bool WmRectUncovered(const WND *w, GdiRect r)
 {
@@ -189,13 +200,13 @@ bool WmRectUncovered(const WND *w, GdiRect r)
     return true;
 }
 
-/* Topmost shown window, optionally excluding one */
+/* Topmost shown window among the ordinary ones, optionally excluding one */
 static WND *topmost(const WND *except)
 {
     WND *best = NULL;
     for (int i = 0; i < WM_MAX_WINDOWS; i++) {
         WND *w = &g_windows[i];
-        if (w == except || !shown(w) || w->popup) continue;
+        if (w == except || !shown(w) || w->popup || w->look.layer) continue;
         if (!best || w->z > best->z) best = w;
     }
     return best;
@@ -208,7 +219,7 @@ static WND *next_focus(const WND *except)
     WND *best = NULL;
     for (int i = 0; i < WM_MAX_WINDOWS; i++) {
         WND *w = &g_windows[i];
-        if (w == except || !shown(w) || w->popup || w->no_activate) continue;
+        if (w == except || !shown(w) || w->popup || w->no_activate || w->look.layer) continue;
         if (!best || w->z > best->z) best = w;
     }
     return best;
@@ -358,6 +369,16 @@ void WmSetActive(WND *w)
         w = o;
     }
     if (w->popup) { w->z = g_next_z++; mark_dirty(); return; }   /* popups never take the focus */
+    WND *s = g_secure && !in_reach(w) ? WmActiveWindow() : NULL;
+    if (s && in_reach(s)) {     /* (it comes up behind the prompt, and has the focus once that has gone) */
+        s->prev_active = w->id;
+        w->visible = true;
+        w->minimized = w->attention = false;
+        w->z = g_next_z++;
+        raise_owned(w, 0);
+        mark_dirty();
+        return;
+    }
     if (!w->active) w->activations++;
     for (int j = 0; j < WM_MAX_WINDOWS; j++)
         if (g_used[j]) {
@@ -541,7 +562,7 @@ int WmListWindows(WND **out, int max)
     int n = 0;
     for (int i = 0; i < WM_MAX_WINDOWS; i++) {
         WND *w = &g_windows[i];
-        if (!g_used[i] || !w->visible || w->popup || w->owner) continue;   /* the dock and Alt+Tab list top windows */
+        if (!g_used[i] || !w->visible || w->popup || w->owner || w->look.layer) continue;   /* the dock and Alt+Tab list top windows */
         int j = n++;
         while (j > 0 && all[j - 1]->z < w->z) { all[j] = all[j - 1]; j--; }
         all[j] = w;
@@ -558,7 +579,7 @@ static int g_desk_n;
 void WmShowDesktopToggle(void)
 {
     bool any = false;
-    for (int i = 0; i < WM_MAX_WINDOWS; i++) if (shown(&g_windows[i])) any = true;
+    for (int i = 0; i < WM_MAX_WINDOWS; i++) if (shown(&g_windows[i]) && !g_windows[i].look.layer) any = true;
     if (any) {
         WND *order[WM_MAX_WINDOWS];
         int n = WmListWindows(order, WM_MAX_WINDOWS);
@@ -657,6 +678,23 @@ void WmCloseSession(UINT32 rid)
     for (int i = 0; i < SESSION_SLOTS; i++) if (g_sess_focus[i].rid == rid) g_sess_focus[i].rid = 0;
 }
 
+/* -----------------------------------------------------------------------
+ * The sign-in screen and UAC's prompt
+ * ----------------------------------------------------------------------- */
+bool WmSecure(void) { return g_secure != WM_SECURE_OFF; }
+
+void WmSetSecure(int how, UINT32 serial)
+{
+    if (how == g_secure && serial == g_secure_serial) return;
+    g_secure_serial = serial;
+    if (how) g_drag = g_resize = g_capture = g_press = g_hover = g_grab = g_rcapture = g_hover_client = NULL;
+    g_secure = how;
+    /* the last one's window goes now, whenever its program lets go of it */
+    for (int i = 0; i < WM_MAX_WINDOWS; i++)
+        if (g_used[i] && g_windows[i].look.layer == LAYER_SECURE && g_windows[i].visible) WmShowWindow(&g_windows[i], false);
+    mark_dirty();
+}
+
 void WmSetDesktop(WmLayerFn background, WmLayerFn overlay)
 {
     g_background = background;
@@ -692,7 +730,7 @@ static WND *hit(int x, int y, int *part)
     WND *best = NULL;
     for (int i = 0; i < WM_MAX_WINDOWS; i++) {
         WND *w = &g_windows[i];
-        if (!shown(w)) continue;
+        if (!shown(w) || !in_reach(w)) continue;
         /* a disabled window embedded in another's is a disabled child
          * window: the mouse goes to what is under it, its parent (Chrome's
          * GPU process draws WebView2's page in such a window over the
@@ -1033,6 +1071,7 @@ bool WmKey(const KeyEvent *k)
 {
     if (!k) return false;
     WND *w = WmActiveWindow();
+    if (g_secure && (!w || !in_reach(w))) return true;      /* (that screen has no window yet: nobody's) */
     if (!w) return false;
     if (w->disabled) { WND *t = input_target(w); if (t && t != w) WmSetActive(t); return true; }
     if (!k->pressed) {
@@ -1042,7 +1081,7 @@ bool WmKey(const KeyEvent *k)
         return true;
     }
     if (k->alt && !k->extended && k->scancode == KEY_F4) {
-        WmRequestClose(w);
+        if (!w->look.layer) WmRequestClose(w);
         return true;
     }
     if (w->on_key) {
@@ -1096,9 +1135,35 @@ static void draw_button(const WND *w, int part, GdiColor title_bg, GdiColor fg)
     }
 }
 
+static void paint_client(WND *w)
+{
+    if (!w->on_paint) return;
+    GdiSetClip(WmClientRect(w));
+    /* the desktop draws without the big kernel lock or the file-system
+     * lock; the built-in apps' painters read state and files that
+     * other code changes under them */
+    if (!w->paint_lock_free) { FsLock(); bkl_acquire(); }
+    w->on_paint(w);
+    if (!w->paint_lock_free) { bkl_release(); FsUnlock(); }
+    GdiResetClip();
+}
+
+/* Whether what is behind @w shows blurred */
+static bool blurs(const WND *w)
+{
+    return w->look.layer ? w->look.blur && w->look.tint_alpha : w->acrylic && DesktopAurora();
+}
+
 static void draw_window(WND *w)
 {
     GdiRect f   = w->frame;
+    if (w->look.layer) {
+        const NovaLayer *k = &w->look;
+        if (blurs(w)) GdiBackdrop(f, k->radius, k->blur, (GdiColor)k->tint, k->tint_alpha);
+        else if (k->tint_alpha) GdiRoundAlpha(f, k->radius, (GdiColor)k->tint, k->tint_alpha);
+        paint_client(w);
+        return;
+    }
     bool acrylic = w->acrylic && DesktopAurora();
     int     rad = w->maximized || w->popup ? 0 : acrylic ? 16 : CORNER;
     GdiColor title_bg = w->active ? TITLE_ACTIVE : TITLE_INACTIVE;
@@ -1142,16 +1207,7 @@ static void draw_window(WND *w)
     if ((w->style & WS_BORDER) && !w->maximized)
         GdiRoundBorderAlpha(f, rad, GDI_WHITE, w->active ? 40 : 24);
 
-    if (w->on_paint) {
-        GdiSetClip(WmClientRect(w));
-        /* the desktop draws without the big kernel lock or the file-system
-         * lock; the built-in apps' painters read state and files that
-         * other code changes under them */
-        if (!w->paint_lock_free) { FsLock(); bkl_acquire(); }
-        w->on_paint(w);
-        if (!w->paint_lock_free) { bkl_release(); FsUnlock(); }
-        GdiResetClip();
-    }
+    paint_client(w);
 }
 
 /* -----------------------------------------------------------------------
@@ -1170,12 +1226,11 @@ static bool meets(GdiRect a, GdiRect b)
  * backdrop reads what is under the window and somewhat around it) */
 static GdiRect with_backdrops(GdiRect r)
 {
-    if (!DesktopAurora()) return r;
     for (bool grew = true; grew; ) {
         grew = false;
         for (int i = 0; i < WM_MAX_WINDOWS; i++) {
             const WND *w = &g_windows[i];
-            if (!shown(w) || !w->acrylic) continue;
+            if (!shown(w) || !blurs(w)) continue;
             GdiRect f = w->frame, b = RECT(f.x - 40, f.y - 40, f.w + 80, f.h + 80);
             if (!meets(r, painted_rect(w)) ||
                 (r.x <= b.x && r.y <= b.y && r.x + r.w >= b.x + b.w && r.y + r.h >= b.y + b.h)) continue;
@@ -1215,6 +1270,19 @@ void WmComposite(void)
     ProfFrame(rdtsc() - t0, all, spoiled);
 }
 
+/* The sign-in screen or UAC's prompt, over everything (@order: the shown
+ * windows).  While it has no window yet, what is behind it is covered */
+static void draw_secure(WND **order, int n, const GdiRect *part)
+{
+    GdiRect all = RECT(0, 0, GdiScreenW(), GdiScreenH());
+    WND *up = NULL;
+    for (int i = 0; i < n; i++) if (order[i]->look.layer == LAYER_SECURE) up = order[i];
+    for (int i = 1; i < GdiMonitorCount(); i++) GdiFillRect(GdiMonitorRect(i), SECURE_COLOR);
+    if (!up && g_secure == WM_SECURE_HIDE) GdiFillRect(all, SECURE_COLOR);
+    else if (!up) GdiAlphaFill(all, GDI_BLACK, SECURE_DIM);
+    else if (!part || GdiInClip(painted_rect(up))) draw_window(up);
+}
+
 /* Draws and shows the frame, or only @part of it; false when that part
  * cannot be drawn alone (WmComposite then draws the whole) */
 static bool compose(const GdiRect *part, UINT32 gen)
@@ -1242,7 +1310,7 @@ static bool compose(const GdiRect *part, UINT32 gen)
         order[j] = w;
     }
     for (int i = 0; i < n; i++)
-        if (!part || GdiInClip(painted_rect(order[i]))) draw_window(order[i]);
+        if (order[i]->look.layer != LAYER_SECURE && (!part || GdiInClip(painted_rect(order[i])))) draw_window(order[i]);
 
     /* Where a window being dragged to a screen edge would be tiled */
     if (g_drag && g_snap_zone) {
@@ -1257,6 +1325,7 @@ static bool compose(const GdiRect *part, UINT32 gen)
     /* 3. Overlay (dock, Start menu) */
     GdiResetClip();
     if (g_overlay) g_overlay();
+    if (g_secure) draw_secure(order, n, part);
 
     if (part && GdiBoundsSpoiled()) return false;
 
@@ -1533,6 +1602,7 @@ void WmDisplayChanged(int old_w, int old_h, int old_s)
     for (int i = 0; i < WM_MAX_WINDOWS; i++) {
         if (!g_used[i]) continue;
         WND *w = &g_windows[i];
+        if (w->look.layer) continue;                   /* (its program places it) */
         GdiRect a = WmWorkAreaFor(w->frame);           /* its monitor, in the new layout */
         if (w->maximized) { w->frame = max_frame(w, a); continue; }
         if (w->snapped) { w->frame = w->restore; w->snapped = false; }

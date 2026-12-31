@@ -1093,7 +1093,7 @@ static bool tick_time_language(Settings *st)                  /* intl.exe has wr
     return true;
 }
 
-static bool tick_pictures(Settings *st) { (void)st; return PicturesTick(); }   /* thumbnails made, pictures added */
+static bool tick_pictures(Settings *st) { (void)st; return PicturesTick(); }   /* pictures added */
 
 static UINT32 prn_sig(void);
 static bool tick_printers(Settings *st)                      /* added, named, removed... */
@@ -1223,7 +1223,7 @@ static void picture_now(PicPath p)
 /* A small picture of the desktop in theme @i */
 static void theme_preview(int i, GdiRect r, const char *picture)
 {
-    if (i != THEME_AURORA || !DrawThumb(picture, r)) ThemeDraw(i, r);
+    if (i != THEME_AURORA || !UiDrawPicture(picture, r)) ThemeDraw(i, r);
     if (i == THEME_AURORA) GdiAlphaFill(r, THEME_PICTURE_TINT, THEME_PICTURE_SHADE);
     int dw = r.w / 2, dh = r.h / 10 > 4 ? r.h / 10 : 4;       /* a tiny dock */
     GdiRoundAlpha(RECT(r.x + (r.w - dw) / 2, r.y + r.h - dh - 4, dw, dh), dh / 2, GDI_C(0x1C, 0x1C, 0x20), 200);
@@ -1259,7 +1259,7 @@ static int background_tab(Settings *st, GdiRect c, int x, int y, int w)
         bool active = now == THEME_AURORA && !strcmp(path, cur);
         card(r, active);
         GdiRect t = RECT(r.x + 5, r.y + 5, pw - 10, ph - 6);
-        if (!DrawThumb(path, t)) {
+        if (!UiDrawPicture(path, t)) {
             GdiRoundRect(t, 4, UI_HOVER, GDI_TRANSPARENT);
             GdiTextCenter(t.x, t.y + t.h / 2 - 8, t.w, "...", UI_TEXT2);
         }
@@ -1459,7 +1459,7 @@ static const char *acc_type(const SysAccount *a) { return a->admin ? "Administra
 static void acc_avatar(const SysAccount *a, int x, int y, int size)
 {
     PicPath pic;
-    if (SysAccountPicture(a->rid, pic, sizeof(pic)) && DrawThumb(pic, RECT(x, y, size, size))) return;
+    if (SysAccountPicture(a->rid, pic, sizeof(pic)) && UiDrawPicture(pic, RECT(x, y, size, size))) return;
     GdiFillCircle(x + size / 2, y + size / 2, size / 2, UI_ACCENT_BG);
     char ini[2] = { a->name[0] >= 'a' && a->name[0] <= 'z' ? (char)(a->name[0] - 32) : a->name[0], 0 };
     if (size >= 48) GdiTextLarge(x + (size - GdiTextLargeW(ini)) / 2, y + (size - GDI_LARGE_H) / 2, ini, GDI_WHITE);
@@ -1666,7 +1666,7 @@ static int acc_form(Settings *st, GdiRect c, int x, int y, int w)
         int k = i + 1;
         GdiRect r = RECT(x + (k % cols) * (sz + 12), y + (k / cols) * (sz + 12), sz, sz);
         const char *path = pics->path[i];
-        if (!DrawThumb(path, r)) GdiRoundRect(r, 8, UI_HOVER, GDI_TRANSPARENT);
+        if (!UiDrawPicture(path, r)) GdiRoundRect(r, 8, UI_HOVER, GDI_TRANSPARENT);
         if (pic[0] && !strcmp(path, pic)) GdiRoundBorderAlpha(r, 8, UI_ACCENT, 255);
         hit(st, r, c, AH_PIC, 0, path);
     }

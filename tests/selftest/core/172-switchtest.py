@@ -1,5 +1,5 @@
 # switchtest: Settings' Accounts page and fast user switching (userland/programs/novasettings.c,
-# kernel/wm/logon.c, kernel/um/um_accounts.c; tools/selftest.py's core suite).  The test does what a person would: it adds
+# userland/programs/logonui.c, kernel/wm/logon.c, kernel/um/um_accounts.c; tools/selftest.py's core suite).  The test does what a person would: it adds
 # the account in Settings (Start, "add an account", the name and its password twice), locks the
 # screen and switches to it (a wrong password first, refused), then switches back to the first
 # account, whose switchtest kept running throughout.  The screenshot is the sign-in screen with

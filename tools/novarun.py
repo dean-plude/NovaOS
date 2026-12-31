@@ -250,7 +250,7 @@ class Nova:
                                   audio +
                                   (['-s'] if os.environ.get('NOVARUN_GDB') else []) +   # gdb server on :1234
                                   list(extra_args), env=env)
-        # UAC's consent prompt (kernel/wm/consent.c): a program asking to run
+        # UAC's consent prompt (userland/programs/logonui.c): a program asking to run
         # as administrator is let, as the person at the keyboard would
         # (Alt+Y), unless a test answers it itself (uac_auto False)
         self.uac_auto = True

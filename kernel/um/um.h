@@ -53,11 +53,12 @@ bool        UmSpawnDetachedOwn(RamNode *exe, const char *cmdline, RamNode *cwd);
 /* ... Settings, the App Store: the same, but a standard user's runs as that user, unasked */
 bool        UmSpawnDetachedFull(RamNode *exe, const char *cmdline, RamNode *cwd);
 /* ... as the system, in no account's sign-in, so a sign-out leaves it
- * running: one of the two programs the desktop keeps going */
-enum { UM_SERVICES = 1, UM_LSASS };                                  /* services.exe, lsass.exe */
+ * running: one of the programs the desktop keeps going */
+enum { UM_SERVICES = 1, UM_LSASS, UM_LOGONUI, UM_SYSTEMS };          /* services.exe, lsass.exe, logonui.exe */
 bool        UmSpawnSystem(int which, RamNode *exe, const char *cmdline, RamNode *cwd);
 /* That one ended a moment ago (true once): start it again */
 bool        UmSystemEnded(int which);
+bool        UmSystemRunning(int which);
 /* Whether @f is a 16-bit DOS program: an MZ image with no Windows header
  * after its DOS one, or a .COM file that is not an MZ image */
 bool        UmIsDosProgram(RamNode *f);

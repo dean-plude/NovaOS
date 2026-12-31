@@ -14,6 +14,7 @@
 #include "../include/types.h"
 #include "../gdi/gdi.h"
 #include "input.h"
+#include "../../userland/include/novalayer.h"
 
 #define WM_MAX_WINDOWS   64
 #define WM_TITLE_MAX     64
@@ -62,6 +63,8 @@ typedef struct WND {
     UINT32     style;
     GdiColor   client_bg;
     bool       acrylic;      /* native app opts into Aurora backdrop rendering */
+    NovaLayer  look;         /* a window of the desktop's own programs, not among the others
+                              * (look.layer): what is drawn behind its pixels */
     GdiColor   accent;       /* colour of the small app mark in the title */
     bool       visible;
     bool       minimized;
@@ -184,6 +187,13 @@ void WmSetSession(UINT32 rid);
 /* Sign-out: close the built-in apps' windows of @rid's sign-in (its
  * programs' go as they are ended, UmEndSession) */
 void WmCloseSession(UINT32 rid);
+
+/* The sign-in screen or UAC's prompt is wanted (wm/logon.h): only
+ * LAYER_SECURE's window has the keyboard and the mouse, and what is behind
+ * it is dimmed or, for the sign-in screen, hidden while it is not there */
+enum { WM_SECURE_OFF, WM_SECURE_DIM, WM_SECURE_HIDE };
+void WmSetSecure(int how, UINT32 serial);      /* @serial: another one is another number */
+bool WmSecure(void);
 
 /* Topmost window belonging to app `app`, or NULL (not one put away). */
 WND *WmFindApp(int app);

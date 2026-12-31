@@ -709,7 +709,7 @@ static bool gui_tick(WND *w)
     if (active) g->seen_activations = w->activations;
     if (active != g->was_active || again) {
         g->was_active = active;
-        enqueue(g, WM_ACTIVATE, active ? 1 : 0, 0, 0, 0);
+        enqueue(g, WM_ACTIVATE, active ? 1 : 0, InputModifiers(), 0, 0);
         any = true;
     }
 
@@ -1527,6 +1527,11 @@ static UINT64 sys_gui_killtimer(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
  *                 0 without such a window (SetForegroundWindow) */
 #define CTL_WINDOWS        69
 #define CTL_FOREGROUND     70
+/* LAYER: ptr = NovaLayer (userland/include/novalayer.h): the window (hwnd),
+ * not shown yet, is over the others, and its pixels are drawn by their
+ * opacity over what the layer says, as with GLASS.  LAYER_SECURE is
+ * logonui.exe's (user32's NovaSetLayer, for novaui.dll).  Returns 1 */
+#define CTL_LAYER          71
 #define GUI_TAGS         2048
 #define GUI_TAG_MIN      4               /* keeps every handle above 0xFFFF */
 #define GUI_TAG_SHIFT    14
@@ -2144,6 +2149,10 @@ static UmProcess *tag_process(UINT32 h)
     return h >= 0x10000 ? g_tag_proc[(h >> GUI_TAG_SHIFT) % GUI_TAGS] : NULL;
 }
 
+/* logonui.exe's windows (UAC's prompt) are out of other programs' reach:
+ * no messages, drops or pixels for them */
+static bool out_of_reach(const UmProcess *to) { return to && to->pid == um_system_pid(UM_LOGONUI); }
+
 static UINT64 xmsg_send(UmProcess *p, UINT64 hwnd, UINT64 ptr)
 {
     UINT32 hd[2];
@@ -2155,7 +2164,7 @@ static UINT64 xmsg_send(UmProcess *p, UINT64 hwnd, UINT64 ptr)
     UINT32 seq = 0;
     IrqState s = spin_lock_irqsave(&g_gui_lock);
     UmProcess *to = tag_process((UINT32)hwnd);
-    if (to && to != p && !to->exited) {
+    if (to && to != p && !to->exited && !out_of_reach(to)) {
         for (int i = 0; i < XMSG_SLOTS; i++) {
             XMsg *m = &g_xmsg[i];
             if (m->seq) continue;
@@ -2326,6 +2335,7 @@ static UINT64 embed_ctl(UmProcess *p, UINT64 hwnd, UINT64 target, UINT64 ptr)
     UmProcess *tp = tag_process((UINT32)target);
     GuiWin *g = win_by_hwnd((UINT32)target);
     if (g && g->proc == p) g = NULL;            /* (a window of its own: user32's) */
+    if (out_of_reach(tp)) g = NULL, tp = NULL;
     int pend = -1;
     for (int i = 0; i < EMBED_PENDING; i++) if (g_embed_pending[i].hwnd == (UINT32)target) pend = i;
     if (in[0] == 0) {                           /* let it go */
@@ -2383,7 +2393,7 @@ static UINT64 xblit(UmProcess *p, UINT64 target, UINT64 ptr)
     UINT64 rv = 0;
     DesktopLock();
     GuiWin *g = win_by_hwnd((UINT32)target);
-    if (g && g->proc != p) {
+    if (g && g->proc != p && !out_of_reach(g->proc)) {
         int ox = g->uc[2] > 0 && !(b.dir & 2) ? g->uc[0] : 0, oy = g->uc[2] > 0 && !(b.dir & 2) ? g->uc[1] : 0;
         if (ox < 0) ox = 0;
         if (oy < 0) oy = 0;
@@ -3006,6 +3016,7 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         if (bytes && !NT_SUCCESS(CopyFromUser(buf + 5, (const void *)(uintptr_t)(a4 + 16), bytes))) { kfree(buf); return 0; }
         IrqState s = spin_lock_irqsave(&g_gui_lock);
         GuiWin *g = win_by_id((UINT32)a3);
+        if (g && !g->accept) g = NULL;
         void *old = NULL;
         UINT32 seq = 0;
         if (g) {
@@ -3127,6 +3138,8 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         if (!(badge = kmalloc(16 * 16 * sizeof(UINT32)))) return 0;
         if (!NT_SUCCESS(CopyFromUser(badge, (const void *)(uintptr_t)a4, 16 * 16 * sizeof(UINT32)))) { kfree(badge); return 0; }
     }
+    NovaLayer layer;
+    if (a2 == CTL_LAYER && !NT_SUCCESS(CopyFromUser(&layer, (const void *)(uintptr_t)a4, sizeof(layer)))) return 0;
     if ((a2 == CTL_SET_RECT || a2 == CTL_SIZE_LIMITS) &&
         !NT_SUCCESS(CopyFromUser(in, (const void *)(uintptr_t)a4, a2 == CTL_SIZE_LIMITS ? 8 * sizeof(INT32) : 4 * sizeof(INT32))))
         return 0;
@@ -3243,6 +3256,12 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
             kfree(badge);
             return rv;
         }
+        case CTL_LAYER:
+            if (w->visible || !(um_is_system(UM_LOGONUI) && layer.layer == LAYER_SECURE)) break;
+            w->look = layer;
+            g->glass = true;
+            rv = 1;
+            break;
         case CTL_GLASS:
             g->glass = w->acrylic = (a3 & 1) != 0;
             if (g->glass) w->client_bg = (GdiColor)(a3 >> 8 & 0xFFFFFF);

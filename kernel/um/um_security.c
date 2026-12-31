@@ -22,7 +22,7 @@
  * it checks opens with um_access_check_sd.
  */
 #include "um_internal.h"
-#include "../wm/consent.h"
+#include "../wm/logon.h"
 #include "../ke/probe.h"
 #include "../ke/printf.h"
 #include "../ke/spinlock.h"
@@ -466,7 +466,7 @@ UINT32 um_integrity_gate(UmObject *o, UINT32 want, bool *limited, UINT32 *grante
  * ask for credentials, 2, 4 and 5 ask Yes or No; 5 by default) and
  * ConsentPromptBehaviorUser (0 refuse, 1 and 3 ask for an administrator's
  * credentials; 3 by default); EnableLUA 0 lets administrators elevate
- * without asking.  The prompt is wm/consent.c's, on the secure desktop.
+ * without asking.  The prompt is wm/logon.c's, on the secure desktop.
  * ----------------------------------------------------------------------- */
 #define UAC_POLICY "Machine\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System"
 

@@ -126,26 +126,6 @@ bool SysRunDone(void *h, unsigned *code)
     return true;
 }
 
-typedef struct { void (*fn)(void *); void *arg; } Start;
-static DWORD WINAPI thread(LPVOID p)
-{
-    Start s = *(Start *)p;
-    free(p);
-    s.fn(s.arg);
-    return 0;
-}
-
-bool SysThread(void (*fn)(void *), void *arg)
-{
-    Start *s = malloc(sizeof(*s));
-    if (!s) return false;
-    *s = (Start){ fn, arg };
-    HANDLE h = CreateThread(NULL, 0, thread, s, 0, NULL);
-    if (!h) { free(s); return false; }
-    CloseHandle(h);
-    return true;
-}
-
 /* -----------------------------------------------------------------------
  * The registry
  * ----------------------------------------------------------------------- */

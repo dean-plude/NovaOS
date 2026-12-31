@@ -36,7 +36,7 @@ static bool wlan_start(int op)
 {
     if (InterlockedCompareExchange(&g_wlan, RUNNING, IDLE) != IDLE) return false;
     g_wlan_op = op;
-    if (SysThread(wlan_run, NULL)) return true;
+    if (UiThread(wlan_run, NULL)) return true;
     InterlockedExchange(&g_wlan, IDLE);
     return false;
 }
@@ -239,7 +239,7 @@ bool SysBthStart(int job, U64 addr)
     g_bth_job = job;
     g_bth_addr = addr;
     g_bth = RUNNING;
-    if (SysThread(bth_run, NULL)) return true;
+    if (UiThread(bth_run, NULL)) return true;
     g_bth = IDLE;
     return false;
 }

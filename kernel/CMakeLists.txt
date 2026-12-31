@@ -282,7 +282,6 @@ set(KERNEL_C_SOURCES
     wm/wm.c
     wm/desktop.c
     wm/logon.c
-    wm/consent.c
     wm/themes.c
     wm/wallpaper.c
     wm/clipboard.c

@@ -130,6 +130,7 @@ int   nui_tick(WND *w)                 { return w->on_tick && w->on_tick(w); }
 void  nui_open(WND *w, const char *what) { if (w->on_open) w->on_open(w, what); }
 void  nui_active(WND *w, int on)       { w->active = on != 0; }
 void  nui_scale(WND *w, int scale)     { w->scale = scale; idle(scale); }
+void  nui_layer(WND *w)                { w->glass = w->alt_keys = true; }
 int   nui_wants_moves(const WND *w)    { return w->hover; }
 int   nui_wants_right(const WND *w)    { return w->rbutton; }
 int   nui_wants_alt(const WND *w)      { return w->alt_keys; }

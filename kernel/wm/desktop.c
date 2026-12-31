@@ -22,7 +22,6 @@
 #include "../um/um.h"
 #include "desktop.h"
 #include "logon.h"
-#include "consent.h"
 #include "wallpaper.h"
 #include "../apps/iconset.h"
 #include "../hal/display.h"
@@ -1242,11 +1241,15 @@ static bool net_up(char *tip, int cap)
  * or Start opens (the Windows key). */
 static bool dock_hidden(void)
 {
+    static bool was;
+    if (WmSecure()) return was;                /* (behind the sign-in screen or a prompt, as it was) */
+    was = false;
     if (g_start_open || g_menu.open) return false;
     WND *w = WmActiveWindow();
     if (!w || !w->visible || w->minimized) return false;
     GdiRect f = w->frame;
-    return f.x <= 0 && f.y <= 0 && f.x + f.w >= GdiScreenW() && f.y + f.h >= GdiScreenH();
+    was = f.x <= 0 && f.y <= 0 && f.x + f.w >= GdiScreenW() && f.y + f.h >= GdiScreenH();
+    return was;
 }
 
 static void draw_dock(void)
@@ -1375,7 +1378,7 @@ static void tray_click(int i, UINT32 down, UINT32 up)
 /* Whether a balloon may show now: over the dock, with nothing in front */
 static bool balloon_place(void)
 {
-    return !dock_hidden() && !g_start_open && !g_menu.open && !LogonActive() && !ConsentActive();
+    return !dock_hidden() && !g_start_open && !g_menu.open && !WmSecure();
 }
 
 /* Program @slot's icon hears @what (a balloon's NIN_*), at the icon */
@@ -1640,8 +1643,6 @@ static void shell_overlay(void)
     draw_balloon();
     draw_menu();
     draw_switcher();
-    LogonDraw();                                        /* (the sign-in or lock screen: over everything) */
-    ConsentDraw();                                      /* (UAC's prompt: over everything too) */
 }
 
 /* -----------------------------------------------------------------------
@@ -1669,13 +1670,13 @@ void DesktopInitialize(void)
 
 bool DesktopAvailable(void) { return g_ready; }
 
-static UINT8 g_secure_keys[32];                 /* keys pressed while UAC's prompt showed, by scancode (+128: E0) */
-static UINT8 g_secure_stale[32];                /* of those, the ones held when the prompt now showing opened */
-static UINT32 g_secure_seen;                    /* (the prompt showing at the last key: ConsentSerial) */
+static UINT8 g_secure_keys[32];                 /* keys pressed while the sign-in screen or a prompt showed, by scancode (+128: E0) */
+static UINT8 g_secure_stale[32];                /* of those, the ones held when the one now showing opened */
+static UINT32 g_secure_seen;                    /* (the one showing at the last key: LogonSerial) */
 
 bool DesktopOverlayCovers(GdiRect r)
 {
-    if (g_start_open || g_menu.open || g_switch.on || LogonActive() || ConsentActive()) return true;
+    if (g_start_open || g_menu.open || g_switch.on || WmSecure()) return true;
     if (dock_hidden()) return false;
     int top = L_dock.y - 64;                    /* (the dock, its tooltips and the tray's: the primary's) */
     if (g_bl_seq && L_balloon.w && L_balloon.y < top) top = L_balloon.y;   /* (a balloon above the tray) */
@@ -2502,7 +2503,7 @@ static void follow_settings(void)
     }
 }
 
-/* The two programs that run as the system as long as the PC does */
+/* The programs that run as the system as long as the PC does */
 static void start_system(int which, const char *name, const char *cmdline)
 {
     char path[64];
@@ -2521,6 +2522,7 @@ void DesktopRun(void *arg)
     update_clock();
     /* Started from the installation disc: offer to install */
     bool services = false;
+    start_system(UM_LOGONUI, "logonui", "logonui");
     if (SetupIsLive()) AppLaunch(APP_SETUP);
     else {
         /* The sign-in screen when an account must be chosen or its
@@ -2554,7 +2556,6 @@ void DesktopRun(void *arg)
          * threads take around file access) only for what may use files */
         DesktopLockAlone();
         LogonPoll();
-        ConsentPoll();                          /* (a program asking to run as administrator) */
         bool first = services && LogonTakeFirstSignIn();
         if (first || (signed_in && UmSystemEnded(UM_SERVICES))) {   /* (services.exe watches the services; the desktop, it) */
             signed_in = true;
@@ -2563,6 +2564,10 @@ void DesktopRun(void *arg)
         if (UmSystemEnded(UM_LSASS)) {
             kprintf("[SHELL] lsass.exe ended: starting it again\n");
             start_system(UM_LSASS, "lsass", "lsass");
+        }
+        if (UmSystemEnded(UM_LOGONUI)) {
+            kprintf("[SHELL] logonui.exe ended: starting it again\n");
+            start_system(UM_LOGONUI, "logonui", "logonui");
         }
         /* an update's first start counts as good once this loop answers
          * with someone signed in or the sign-in screen up (fs/update.h) */
@@ -2591,14 +2596,14 @@ void DesktopRun(void *arg)
         bool input = InputPoll(&ev), files = input;
         if (files) FsLock();                    /* (a click may open a file) */
         for (; input; input = InputPoll(&ev)) {
-            if (ev.type == INPUT_MOUSE && (LogonActive() || ConsentActive())) {   /* (signing in, UAC: the mouse is the screen's) */
+            if (ev.type == INPUT_MOUSE && WmSecure()) {     /* (signing in, UAC: the mouse is that screen's) */
                 if (ev.absolute) WmCursorMoveAbs(ev.dx, ev.dy);
                 else if (ev.dx || ev.dy) WmCursorMoveBy(ev.dx, ev.dy);
+                int x = WmCursorX(), y = WmCursorY();
+                WmMouseMove(x, y);
                 bool left = (ev.buttons & MOUSE_LEFT) != 0;
-                if (left && !prev_left) {
-                    if (LogonActive()) LogonPress(WmCursorX(), WmCursorY());
-                    else ConsentPress(WmCursorX(), WmCursorY());
-                }
+                WmSetButtons(ev.buttons & 0x1F);
+                if (left != prev_left) WmMouseButton(x, y, left ? WM_MOUSE_DOWN : WM_MOUSE_UP);
                 prev_left = left;
                 prev_right = (ev.buttons & MOUSE_RIGHT) != 0;
                 prev_mid = (ev.buttons & MOUSE_MIDDLE) != 0;
@@ -2646,7 +2651,7 @@ void DesktopRun(void *arg)
                 prev_right = right;
                 UmSetInputPen(0);
             } else if (ev.type == INPUT_TOUCH) {
-                if (!LogonActive() && !ConsentActive()) touch_event(&ev);
+                touch_event(&ev);
             } else if (ev.type == INPUT_PEN) {
                 pen_serial = TabletPacketIn(&ev);
                 if (!ev.pressed && pen_near) {
@@ -2660,28 +2665,24 @@ void DesktopRun(void *arg)
             } else if (ev.type == INPUT_KEY) {
                 KeyEvent k;
                 bool key = InputTranslateKey(&ev, &k);
-                if (LogonActive()) {                    /* (the keyboard too) */
-                    if (key && k.extended && k.scancode == KEY_LWIN && !k.pressed) g_win_down = false;   /* (Win+L's) */
-                    if (key) { system_key(&k); LogonKey(&k); }
-                    continue;
-                }
-                /* (the secure desktop: only the dialog hears it, and a key
+                /* (the secure desktop: only its screen hears it, and a key
                  * pressed there is its until released, repeats too, so
-                 * Alt+Y types no y once the dialog has gone and a held
+                 * Alt+Y types no y once the prompt has gone and a held
                  * Alt+N or Enter does not answer the next one) */
                 UINT32 kix = (UINT32)(ev.scancode & 0x7F) | (ev.extended ? 0x80u : 0);
                 UINT8 bit = (UINT8)(1u << (kix % 8));
-                bool held_here = (g_secure_keys[kix / 8] & bit) != 0, on = ConsentActive();
-                if (on && ConsentSerial() != g_secure_seen) {   /* (a new prompt: keys held from the last one are not its) */
+                bool held_here = (g_secure_keys[kix / 8] & bit) != 0, on = WmSecure();
+                if (on && LogonSerial() != g_secure_seen) {   /* (a new one: keys held from the last one are not its) */
                     for (int i = 0; i < 32; i++) g_secure_stale[i] = g_secure_keys[i];
-                    g_secure_seen = ConsentSerial();
+                    g_secure_seen = LogonSerial();
                 }
                 if (on || held_here) {
                     bool stale = (g_secure_stale[kix / 8] & bit) != 0;
                     if (ev.pressed) g_secure_keys[kix / 8] |= bit;
                     else { g_secure_keys[kix / 8] &= (UINT8)~bit; g_secure_stale[kix / 8] &= (UINT8)~bit; }
-                    if (key && k.extended && k.scancode == KEY_LWIN && !k.pressed) g_win_down = false;
-                    if (key && !(stale && k.pressed)) ConsentKey(&k);   /* (no repeats of a key pressed before it opened) */
+                    if (key && k.extended && k.scancode == KEY_LWIN && !k.pressed) g_win_down = false;   /* (Win+L's) */
+                    if (key && LogonActive()) system_key(&k);
+                    if (key && on && !(stale && k.pressed)) WmKey(&k);  /* (no repeats of a key pressed before it opened) */
                     continue;
                 }
                 raw_key(&ev, key ? &k : NULL);

@@ -20953,6 +20953,22 @@ kernel for a service, `mpssvc.exe` ("Windows Defender Firewall").
   discoverable there) is a small window of Settings' now, which the tray's
   network icon starts.
 
+## The sign-in screen and the administrator prompt are a program
+
+- The sign-in and lock screen and User Account Control's prompt were drawn
+  by the kernel. `logonui.exe` draws them now, as the system, and passes
+  the password on; the kernel keeps what must not be a program's to
+  decide: when a screen is wanted, who gets the keyboard meanwhile, and
+  what an answer does (`kernel/wm/logon.c`).
+- If `logonui.exe` ends, the desktop starts it again and the screen or
+  prompt that was up comes back. Until it does the screen stays covered
+  and no program gets the keyboard or the mouse.
+- Its windows are over the others in a layer of their own (`novalayer.h`),
+  which only it may use. Other programs cannot send them messages, drop
+  files on them or read their pixels.
+- A modifier key held while a program's window lost the keyboard (Alt+Tab
+  away, Alt+Y at a prompt) no longer stays pressed for that program.
+
 ## Passwords and profiles leave the kernel
 
 Checking passwords, making and changing accounts, and making and deleting

@@ -29,6 +29,7 @@ enum {
     SYSTEM_CTL_EXIT,           /* ptr = NovaSysExit: how a process ended; 1, or 0 if the handle is not a process's */
     SYSTEM_CTL_LSA,            /* ptr = NovaLsa (novalsa.h): lsass.exe answers and waits for the next question */
     SYSTEM_CTL_SERIAL,         /* ptr = NovaSysSerial: the Terminal's text on the serial port; 1 */
+    SYSTEM_CTL_LOGON,          /* ptr = NovaLogon (novalogon.h): logonui.exe hears what to show and says what the user did */
 };
 
 #define NOVASYS_PATH  260

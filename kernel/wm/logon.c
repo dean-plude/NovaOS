@@ -1,108 +1,157 @@
 /*
- * logon.c — the sign-in and lock screen (see logon.h)
+ * logon.c — the sign-in and lock screen and UAC's prompt (see logon.h)
  *
- * Drawn by the shell over everything else, Windows 11's way: the screen
- * behind it frosted, the time and date at the top, the account's
- * initial in a circle with its name below, and the password box with
- * its arrow.  A wrong password says so and refuses the next try for a
- * second; the right one signs the account in (um_session_set: its token
- * for what the desktop starts from then on) or, on a locked screen, gives
- * the desktop back.  lsass checks the password, and makes the account's
- * profile at its first sign-in, while this screen says "Signing in...".
+ * The desktop loop owns all of this (LogonPoll).  Other threads leave
+ * requests: to lock, to sign out, a program that wants to run as
+ * administrator (one at a time: g_busy), and logonui.exe's answers
+ * (g_try).  What logonui.exe is to show is written down in g_view, which
+ * its waiting call copies.
  *
- * Fast user switching: with more than one account the others are listed
- * in the corner, on the lock screen too.  Signing in as another while one
- * is signed in switches (WmSetSession): the first one's windows are put
- * away with their programs still running, and come back when it signs in
- * again.  Sign-out (Start's account menu, ExitWindowsEx) ends an
- * account's programs (UmEndSession) and closes its windows.
+ * Signing in as another account while one is signed in switches
+ * (WmSetSession): the first one's windows are put away with their programs
+ * still running, and come back when it signs in again.  Sign-out ends an
+ * account's programs (UmEndSession) and closes its windows.  A wrong
+ * password is not followed by another try for a second.
  */
 
 #include "logon.h"
+#include "desktop.h"
 #include "wm.h"
-#include "../gdi/gdi.h"
 #include "../ke/printf.h"
+#include "../ke/probe.h"
 #include "../ke/scheduler.h"
-#include "../ke/timezone.h"
+#include "../ke/smp.h"
+#include "../ke/spinlock.h"
+#include "../ke/waitq.h"
 #include "../lib/string.h"
-#include "../um/um.h"
-#include "../fs/ramfs.h"
-#include "wallpaper.h"
+#include "../um/um_internal.h"
+#include "../../userland/include/novalogon.h"
 
-enum { MODE_OFF, MODE_BOOT, MODE_LOCK };
-#define MAX_TILES 8
+#define ST_LOGON_FAILURE 0xC000006Du
+#define NO_UI_TICKS      (20 * 100)        /* a prompt nobody can show is a No after this long */
 
-static int g_mode;
-static volatile bool g_lock_req;
-static bool g_first_done;
-static UmAccount g_acct[MAX_TILES];
-static char g_pic[MAX_TILES][96];           /* their pictures' C: paths ("": the initial) */
-static bool g_on[MAX_TILES];                /* signed in already (switched away from) */
-static int g_n, g_sel;
+/* The sign-in or lock screen: LOGON_NONE, LOGON_BOOT or LOGON_LOCK */
+static UINT32 g_mode, g_pick;
+static bool   g_first_done;
+static volatile bool   g_lock_req;
 static volatile UINT32 g_signout_req;      /* an account to sign out (LogonSignOut) */
-static char g_pw[UM_PASSWORD_MAX + 1];
-static int g_pwlen;
-static const char *g_msg;
-static UmCheck g_check;                    /* the password lsass is checking */
-static UINT32 g_checking;                  /* ... whose: 0 none */
-static UINT64 g_retry_at;                  /* a wrong password: the next try not before (ticks) */
 
-#define C_TEXT   0xFFFFFF
-#define C_DIM    GDI_C(0xC8, 0xD2, 0xE0)
-#define C_ACCENT GDI_C(0x00, 0x5A, 0x9E)  /* (the system accent, apps.h's UI_ACCENT_BG) */
-#define C_NIGHT  GDI_C(0x0B, 0x1E, 0x3A)
-#define C_ERROR  GDI_C(0xFF, 0xB4, 0xA9)
+/* The program that asks to run as administrator */
+static volatile UINT32 g_busy;
+static volatile UINT32 g_pending;          /* waiting for the desktop to show it */
+static volatile UINT32 g_give_up;          /* the asker waits no longer */
+static volatile UINT32 g_done;             /* answered: g_answer */
+static UINT32 g_answer, g_self;
+static bool   g_cred, g_on;
+static char   g_path[160], g_name[64];
 
-static void wipe(void)
+/* The password lsass is looking at */
+static UmCheck g_check;
+static UINT32  g_checking;                 /* the screen it was typed on (g_serial); 0 none */
+static UINT32  g_status, g_tries;
+static UINT64  g_retry_at;
+
+/* What logonui.exe is to show, and what it answered */
+static UINT32    g_serial, g_screen;       /* the screen that is up, and its number */
+static UINT32    g_prompts;                /* programs that asked so far */
+static bool      g_changed = true;
+static KSpinLock g_view_lock = KSPINLOCK_INIT;
+static WaitQueue g_view_waitq = WAITQ_INIT;
+static NovaLogon g_view;
+enum { TRY_NONE, TRY_COMING, TRY_READY };
+static volatile int g_try_state;
+static NovaLogon g_try;
+
+static void wipe(void *p, size_t n)
 {
-    volatile char *p = g_pw;
-    for (int i = 0; i < (int)sizeof(g_pw); i++) p[i] = 0;
-    g_pwlen = 0;
+    volatile UINT8 *b = p;
+    while (n--) *b++ = 0;
 }
 
-/* Every account that may sign in; @pick (or else the one on the screen)
- * chosen.  Locked, the others are there too: one of them may switch in
- * while the one that locked it stays signed in, as on Windows. */
-static void load_accounts(UINT32 pick)
+static bool take(volatile UINT32 *flag) { return __atomic_exchange_n(flag, 0, __ATOMIC_ACQ_REL) != 0; }
+
+/* -----------------------------------------------------------------------
+ * What is shown
+ * ----------------------------------------------------------------------- */
+/* Every account that may sign in.  Locked, the others are there too: one of
+ * them may switch in while the one that locked it stays signed in, as on
+ * Windows. */
+static UINT32 list_accounts(LogonAccount *out)
 {
     static UmAccount all[32];                                      /* (the desktop thread's) */
     int n = um_accounts_list(all, 32);
-    UINT32 me = pick ? pick : um_session_rid();
-    g_n = 0;
-    g_sel = 0;
-    for (int i = 0; i < n && g_n < MAX_TILES; i++) {
+    UINT32 k = 0;
+    for (int i = 0; i < n && k < LOGON_ACCOUNTS; i++) {
         if (all[i].flags & UM_ACCT_DISABLED) continue;
-        if (all[i].rid == me) g_sel = g_n;
-        um_account_picture(all[i].rid, g_pic[g_n], sizeof(g_pic[0]));
-        g_on[g_n] = um_session_signed_in(all[i].rid);
-        g_acct[g_n++] = all[i];
+        LogonAccount *a = &out[k++];
+        a->rid = all[i].rid;
+        a->password = all[i].password;
+        a->signed_in = um_session_signed_in(all[i].rid);
+        ksnprintf(a->name, sizeof(a->name), "%s", all[i].name);
+        ksnprintf(a->full, sizeof(a->full), "%s", all[i].full);
+        um_account_picture(all[i].rid, a->picture, sizeof(a->picture));
     }
+    return k;
 }
 
-static void show_for(int mode, UINT32 pick)
+/* Tell the window manager and logonui.exe what is wanted now */
+static void publish(void)
 {
-    g_mode = mode;
-    wipe();
-    g_msg = NULL;
-    load_accounts(pick);
-    if (!g_n) { g_mode = MODE_OFF; return; }                       /* (nothing to sign in as) */
-    kprintf("[LOGON] %s screen (%s)\n", mode == MODE_LOCK ? "Lock" : "Sign-in", g_acct[g_sel].name);
-    WmInvalidate();
+    static NovaLogon v;
+    static UINT32 prompt;
+    UINT32 screen = g_mode ? g_mode : !g_on ? LOGON_NONE : g_cred ? LOGON_CREDENTIALS : LOGON_CONSENT;
+    if (!g_changed) return;
+    g_changed = false;
+    if (screen != g_screen || (g_on && prompt != g_prompts)) {
+        g_screen = screen;
+        prompt = g_prompts;
+        g_serial++;
+        g_status = 0;
+    }
+    memset(&v, 0, sizeof(v));
+    v.screen = screen;
+    v.serial = g_serial;
+    v.checking = g_checking && g_checking == g_serial;
+    v.status = g_status;
+    v.tries = g_tries;
+    v.me = um_session_rid();
+    v.rid = g_pick ? g_pick : v.me;
+    if (g_mode) v.accounts = list_accounts(v.account);
+    if (g_on) ksnprintf(v.path, sizeof(v.path), "%s", g_path);
+    IrqState s = spin_lock_irqsave(&g_view_lock);
+    v.seq = g_view.seq + 1;
+    g_view = v;
+    spin_unlock_irqrestore(&g_view_lock, s);
+    waitq_wake(&g_view_waitq);
+    WmSetSecure(g_mode ? WM_SECURE_HIDE : g_on ? WM_SECURE_DIM : WM_SECURE_OFF, g_serial);
 }
 
-static void show(int mode) { show_for(mode, 0); }
+bool   LogonActive(void) { return g_mode != LOGON_NONE; }
+bool   LogonSecure(void) { return g_screen != LOGON_NONE; }
+UINT32 LogonSerial(void) { return g_serial; }
+
+/* -----------------------------------------------------------------------
+ * The sign-in screen
+ * ----------------------------------------------------------------------- */
+static void show_for(UINT32 mode, UINT32 pick)
+{
+    static LogonAccount any[LOGON_ACCOUNTS];
+    if (!list_accounts(any)) return;                               /* (nothing to sign in as) */
+    g_mode = mode;
+    g_pick = pick;
+    g_changed = true;
+}
 
 bool LogonStart(void)
 {
-    if (!um_account_signin_required()) {
+    if (um_account_signin_required()) show_for(LOGON_BOOT, 0);
+    else {
         um_session_set(um_session_rid());
         WmSetSession(um_session_rid());
-        g_first_done = true;
-        return true;
     }
-    show(MODE_BOOT);
-    if (g_mode == MODE_OFF) { g_first_done = true; return true; }
-    return false;
+    if (g_mode) { publish(); return false; }
+    g_first_done = true;
+    return true;
 }
 
 bool LogonTakeFirstSignIn(void)
@@ -113,13 +162,11 @@ bool LogonTakeFirstSignIn(void)
     return true;
 }
 
-bool LogonActive(void) { return g_mode != MODE_OFF; }
-
 void LogonLock(void) { __atomic_store_n(&g_lock_req, true, __ATOMIC_RELEASE); }
 
 void LogonSwitchTo(UINT32 rid)
 {
-    if (g_mode == MODE_OFF) show_for(MODE_BOOT, rid);
+    if (!g_mode) show_for(LOGON_BOOT, rid);
 }
 
 void LogonSignOut(UINT32 rid) { __atomic_store_n(&g_signout_req, rid, __ATOMIC_RELEASE); }
@@ -134,161 +181,94 @@ static void sign_out(UINT32 rid)
     WmCloseSession(rid);
     um_session_end(rid);
     kprintf("[LOGON] %s signed out (%d programs ended)\n", a.name, n);
-    if (rid == um_session_rid() && g_mode == MODE_OFF) show(MODE_BOOT);
-    else if (g_mode != MODE_OFF) load_accounts(g_acct[g_sel].rid);
+    if (rid == um_session_rid() && !g_mode) show_for(LOGON_BOOT, 0);
+    g_changed = true;
     WmInvalidate();
 }
 
-static void checked(void);
-
-void LogonPoll(void)
+static void sign_in(UINT32 rid)
 {
-    if (g_checking) checked();
-    UINT32 out = __atomic_exchange_n(&g_signout_req, 0, __ATOMIC_ACQ_REL);
-    if (out) sign_out(out);
-    if (!__atomic_exchange_n(&g_lock_req, false, __ATOMIC_ACQ_REL)) return;
-    if (g_mode == MODE_OFF) show(MODE_LOCK);
-}
-
-/* -----------------------------------------------------------------------
- * Layout
- * ----------------------------------------------------------------------- */
-#define FIELD_W 296
-#define FIELD_H 36
-#define TILE_W  232
-#define TILE_H  48
-
-static int cx(void) { return GdiScreenW() / 2; }
-static int cy(void) { return GdiScreenH() / 2; }
-static GdiRect r_field(void)  { return RECT(cx() - FIELD_W / 2, cy() + 52, FIELD_W, FIELD_H); }
-static GdiRect r_arrow(void)  { GdiRect f = r_field(); return RECT(f.x + f.w - FIELD_H, f.y, FIELD_H, FIELD_H); }
-static GdiRect r_button(void) { return RECT(cx() - 80, cy() + 52, 160, FIELD_H); }
-static GdiRect r_tile(int i)  { return RECT(24, GdiScreenH() - 24 - (g_n - i) * (TILE_H + 8), TILE_W, TILE_H); }
-static bool in(GdiRect r, int x, int y) { return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h; }
-
-static char initial(const UmAccount *a)
-{
-    char c = a->name[0];
-    return c >= 'a' && c <= 'z' ? (char)(c - 32) : c;
-}
-
-static void avatar(int x, int y, int rad, int i, bool large)
-{
-    const UmAccount *a = &g_acct[i];
-    if (g_pic[i][0]) {                                             /* its picture (Settings, Accounts) */
-        FsLock();
-        RamNode *f = RamfsResolve(NULL, g_pic[i] + 2);
-        bool drawn = f && !f->dir && WallpaperDrawThumb(f, RECT(x - rad, y - rad, 2 * rad, 2 * rad));
-        FsUnlock();
-        if (drawn) { GdiRoundBorderAlpha(RECT(x - rad, y - rad, 2 * rad, 2 * rad), rad / 4, 0xFFFFFF, 140); return; }
-    }
-    GdiFillCircle(x, y, rad, C_ACCENT);
-    char s[2] = { initial(a), 0 };
-    if (large) GdiTextLarge(x - GdiTextLargeW(s) / 2, y - GDI_LARGE_H / 2, s, C_TEXT);
-    else GdiTextCenter(x - rad, y - GDI_FONT_H / 2, 2 * rad, s, C_TEXT);
-}
-
-static const char *shown_name(const UmAccount *a) { return a->full[0] ? a->full : a->name; }
-
-void LogonDraw(void)
-{
-    if (g_mode == MODE_OFF) return;
-    int w = GdiScreenW(), h = GdiScreenH();
-    GdiRect all = RECT(0, 0, w, h);
-    GdiBackdrop(all, 0, 28, C_NIGHT, 150);
-    for (int i = 1; i < GdiMonitorCount(); i++) GdiFillRect(GdiMonitorRect(i), C_NIGHT);   /* (the others: dark) */
-
-    /* the time and date */
-    RtcTime t;
-    TzLocalNow(&t);
-    static const char *const months[12] = { "January", "February", "March", "April", "May", "June", "July",
-                                            "August", "September", "October", "November", "December" };
-    static const char *const days[7] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
-    static const int off[12] = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 };
-    int m = t.month >= 1 && t.month <= 12 ? t.month : 1, yy = t.year - (m < 3);
-    int dow = (yy + yy / 4 - yy / 100 + yy / 400 + off[m - 1] + t.day) % 7;
-    char clock[16], date[48];
-    int h12 = t.hour % 12 ? t.hour % 12 : 12;
-    ksnprintf(clock, sizeof(clock), "%d:%02u", h12, t.minute);
-    ksnprintf(date, sizeof(date), "%s, %s %u", days[dow], months[m - 1], t.day);
-    int top = h / 8;
-    GdiTextLarge(cx() - GdiTextLargeW(clock) / 2, top, clock, C_TEXT);
-    GdiTextShadowCenter(0, top + GDI_LARGE_H + 4, w, date, C_TEXT, 120);
-
-    /* the chosen account */
-    const UmAccount *a = &g_acct[g_sel];
-    avatar(cx(), cy() - 64, 56, g_sel, true);
-    const char *nm = shown_name(a);
-    GdiTextLarge(cx() - GdiTextLargeW(nm) / 2, cy() + 6, nm, C_TEXT);
-    if (a->password) {
-        GdiRect f = r_field();
-        GdiRoundAlpha(f, 6, 0xFFFFFF, 40);
-        GdiRoundBorderAlpha(f, 6, 0xFFFFFF, 110);
-        if (!g_pwlen) GdiTextT(f.x + 12, f.y + (FIELD_H - GDI_FONT_H) / 2, "Password", C_DIM);
-        int max = (f.w - FIELD_H - 16) / 12;
-        for (int i = 0; i < g_pwlen && i < max; i++) GdiFillCircle(f.x + 16 + i * 12, f.y + FIELD_H / 2, 4, C_TEXT);
-        GdiRect ar = r_arrow();
-        GdiRoundAlpha(RECT(ar.x + 4, ar.y + 4, ar.w - 8, ar.h - 8), 4, C_ACCENT, 255);
-        int ax = ar.x + ar.w / 2, ay = ar.y + ar.h / 2;
-        GdiPoint tri[3] = { { (ax - 4) * 16, (ay - 7) * 16 }, { (ax + 5) * 16, ay * 16 }, { (ax - 4) * 16, (ay + 7) * 16 } };   /* (1/16 px) */
-        GdiFillPolygon(tri, 3, C_TEXT);
-    } else {
-        GdiRect b = r_button();
-        GdiRoundAlpha(b, 6, 0xFFFFFF, 46);
-        GdiRoundBorderAlpha(b, 6, 0xFFFFFF, 110);
-        GdiTextCenter(b.x, b.y + (FIELD_H - GDI_FONT_H) / 2, b.w, g_mode == MODE_LOCK && a->rid == um_session_rid() ? "Unlock" : "Sign in", C_TEXT);
-    }
-    if (g_checking) GdiTextShadowCenter(0, r_field().y + FIELD_H + 16, w, "Signing in...", C_TEXT, 140);
-    else if (g_msg) GdiTextShadowCenter(0, r_field().y + FIELD_H + 16, w, g_msg, C_ERROR, 140);
-    bool mine = a->rid == um_session_rid();
-    if (g_mode == MODE_LOCK && mine) GdiTextShadowCenter(0, r_field().y + FIELD_H + 40, w, "Locked", C_DIM, 120);
-    else if (g_on[g_sel] && !mine) GdiTextShadowCenter(0, r_field().y + FIELD_H + 40, w, "Signed in", C_DIM, 120);
-
-    /* the accounts to choose from (another one switches in: its own
-     * desktop, the others' programs still running behind it) */
-    if (g_n > 1)
-        for (int i = 0; i < g_n; i++) {
-            GdiRect r = r_tile(i);
-            GdiRoundAlpha(r, 6, 0xFFFFFF, i == g_sel ? 60 : 22);
-            avatar(r.x + 24, r.y + TILE_H / 2, 16, i, false);
-            int ty = g_on[i] ? r.y + 6 : r.y + (TILE_H - GDI_FONT_H) / 2;
-            GdiTextT(r.x + 52, ty, shown_name(&g_acct[i]), C_TEXT);
-            if (g_on[i]) GdiTextT(r.x + 52, ty + GDI_FONT_H + 1, "Signed in", C_DIM);
-        }
-}
-
-/* -----------------------------------------------------------------------
- * Input
- * ----------------------------------------------------------------------- */
-static void sign_in(const UmAccount *a)
-{
+    UmAccount a, o;
     UINT32 was = um_session_rid();
-    if (g_mode == MODE_LOCK && a->rid == was && um_session_signed_in(was)) kprintf("[LOGON] %s unlocked the screen\n", a->name);
+    if (!um_account_get(rid, &a)) return;
+    if (g_mode == LOGON_LOCK && rid == was && um_session_signed_in(was)) kprintf("[LOGON] %s unlocked the screen\n", a.name);
     else {
-        bool other = g_first_done && a->rid != was && um_session_signed_in(was);
-        um_session_set(a->rid);
-        WmSetSession(a->rid);
-        if (other) {
-            UmAccount o;
-            kprintf("[LOGON] Switched to %s (%s stays signed in)\n", a->name, um_account_get(was, &o) ? o.name : "?");
-        }
+        bool other = g_first_done && rid != was && um_session_signed_in(was);
+        um_session_set(rid);
+        WmSetSession(rid);
+        if (other) kprintf("[LOGON] Switched to %s (%s stays signed in)\n", a.name, um_account_get(was, &o) ? o.name : "?");
     }
-    if (g_mode == MODE_BOOT) g_first_done = true;
-    g_mode = MODE_OFF;
-    g_msg = NULL;
+    if (g_mode == LOGON_BOOT) g_first_done = true;
+    g_mode = LOGON_NONE;
+    g_pick = 0;
+    g_changed = true;
     WmInvalidateBackground();
     WmInvalidate();
 }
 
-static void submit(void)
+/* -----------------------------------------------------------------------
+ * UAC's prompt
+ * ----------------------------------------------------------------------- */
+UINT32 ConsentAsk(const char *path, bool credentials, UINT32 self)
 {
-    const UmAccount *a = &g_acct[g_sel];
-    if (g_checking || sched_ticks() < g_retry_at) return;           /* (a second after a wrong one) */
-    if (!a->password && a->profile[0]) { sign_in(a); return; }
-    if (um_check_start(&g_check, LSA_SIGN_IN, a->rid, "", g_pw)) g_checking = a->rid;
-    wipe();
-    g_msg = NULL;
+    if (!DesktopAvailable()) {
+        kprintf("[UAC] No desktop to ask on: %s does not run as administrator\n", path);
+        return 0;
+    }
+    while (__atomic_exchange_n(&g_busy, 1u, __ATOMIC_ACQUIRE)) sched_sleep_tick();
+    ksnprintf(g_path, sizeof(g_path), "%s", path);
+    const char *base = g_path;
+    for (const char *c = g_path; *c; c++) if (*c == '\\' || *c == '/') base = c + 1;
+    ksnprintf(g_name, sizeof(g_name), "%s", base);
+    g_cred = credentials;
+    g_self = self;
+    g_answer = 0;
+    __atomic_store_n(&g_done, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_pending, 1u, __ATOMIC_RELEASE);
+    UINT32 depth = bkl_drop();                 /* (the desktop needs it) */
+    UINT64 seen = sched_ticks();               /* logonui.exe, which is to show it, running */
+    while (!__atomic_load_n(&g_done, __ATOMIC_ACQUIRE)) {
+        sched_sleep_until(&g_done, sched_ticks() + 10);
+        if (UmSystemRunning(UM_LOGONUI)) seen = sched_ticks();
+        else if (sched_ticks() - seen > NO_UI_TICKS) __atomic_store_n(&g_give_up, 1u, __ATOMIC_RELEASE);
+    }
+    bkl_restore(depth);
+    UINT32 a = g_answer;
+    __atomic_store_n(&g_busy, 0u, __ATOMIC_RELEASE);
+    return a;
+}
+
+static void answer(UINT32 rid)
+{
+    g_on = false;
+    g_answer = rid;
+    kprintf("[UAC] %s: %s\n", g_name, rid ? "allowed" : "refused");
+    __atomic_store_n(&g_done, 1u, __ATOMIC_RELEASE);
+    g_changed = true;
     WmInvalidate();
+}
+
+/* -----------------------------------------------------------------------
+ * Answers
+ * ----------------------------------------------------------------------- */
+/* What logonui.exe says the user did */
+static void tried(const NovaLogon *q)
+{
+    if (q->serial != g_serial || g_checking || sched_ticks() < g_retry_at) return;
+    bool start = false;
+    if (q->op == LOGON_SIGN_IN && g_mode) {
+        UmAccount a;
+        if (!um_account_get(q->rid, &a) || (a.flags & UM_ACCT_DISABLED)) return;
+        if (!a.password && a.profile[0]) { sign_in(a.rid); return; }
+        start = um_check_start(&g_check, LSA_SIGN_IN, a.rid, "", q->password);
+    } else if (q->op == LOGON_ANSWER && g_on && !g_mode) {
+        if (!q->yes || !g_cred) { answer(q->yes ? g_self : 0); return; }
+        start = um_check_start(&g_check, LSA_LOGON, 0, q->name, q->password);
+    }
+    if (!start) return;
+    g_checking = g_serial;
+    g_status = 0;
+    g_changed = true;
 }
 
 /* lsass's answer, once it is there */
@@ -296,56 +276,83 @@ static void checked(void)
 {
     UINT32 rid, st;
     if (!um_check_done(&g_check, &rid, &st)) return;
-    UINT32 whose = g_checking;
+    bool mine = g_checking == g_serial && g_screen;                /* (else: that screen has gone meanwhile) */
     g_checking = 0;
-    WmInvalidate();
-    const UmAccount *a = &g_acct[g_sel];
-    if (g_mode == MODE_OFF || a->rid != whose) return;
-    if (!st) { sign_in(a); return; }
-    if (st == 0xC000006Du) {                                        /* STATUS_LOGON_FAILURE */
-        g_retry_at = sched_ticks() + 100;
-        g_msg = "The password is incorrect. Try again.";
-        kprintf("[LOGON] Wrong password for %s\n", a->name);
+    g_changed = true;
+    if (!mine) return;
+    UmAccount a;
+    bool known = um_account_get(rid, &a);
+    if (g_mode) {
+        if (!st) { sign_in(rid); return; }
+        if (st == ST_LOGON_FAILURE) kprintf("[LOGON] Wrong password for %s\n", known ? a.name : "?");
+        else kprintf("[LOGON] %s cannot sign in: 0x%08x\n", known ? a.name : "?", st);
     } else {
-        g_msg = "Signing in isn't available right now. Try again.";
-        kprintf("[LOGON] %s cannot sign in: 0x%08x\n", a->name, st);
+        if (!st && known && (a.flags & UM_ACCT_ADMIN) && !(a.flags & UM_ACCT_DISABLED)) {
+            kprintf("[UAC] %s approved %s\n", a.name, g_name);
+            answer(rid);
+            return;
+        }
+        if (!st) st = ST_LOGON_FAILURE;                            /* (not an administrator: the same words) */
+        if (st == ST_LOGON_FAILURE) kprintf("[UAC] Wrong administrator name or password for %s\n", g_name);
     }
+    if (st == ST_LOGON_FAILURE) g_retry_at = sched_ticks() + 100;
+    g_status = st;
+    g_tries++;
 }
 
-static void choose(int i)
+void LogonPoll(void)
 {
-    if (g_checking || i < 0 || i >= g_n || i == g_sel) return;
-    g_sel = i;
-    wipe();
-    g_msg = NULL;
-    WmInvalidate();
+    if (__atomic_load_n(&g_try_state, __ATOMIC_ACQUIRE) == TRY_READY) {
+        tried(&g_try);
+        wipe(&g_try, sizeof(g_try));
+        __atomic_store_n(&g_try_state, TRY_NONE, __ATOMIC_RELEASE);
+    }
+    if (g_checking) checked();
+    UINT32 out = __atomic_exchange_n(&g_signout_req, 0, __ATOMIC_ACQ_REL);
+    if (out) sign_out(out);
+    if (__atomic_exchange_n(&g_lock_req, false, __ATOMIC_ACQ_REL) && !g_mode) show_for(LOGON_LOCK, 0);
+    if (take(&g_give_up)) {
+        kprintf("[UAC] Nothing shows the prompt\n");
+        take(&g_pending);
+        answer(0);
+    }
+    if (!g_on && !g_mode && take(&g_pending)) {
+        g_on = g_changed = true;
+        g_prompts++;
+    }
+    publish();
 }
 
-void LogonKey(const KeyEvent *k)
+UINT64 LogonCtl(UINT64 ptr)
 {
-    if (!k->pressed || g_mode == MODE_OFF || g_checking) return;
-    if (k->scancode == KEY_ENTER && !k->alt) { submit(); return; }
-    if (k->scancode == KEY_ESC) { wipe(); g_msg = NULL; WmInvalidate(); return; }
-    if (k->scancode == KEY_BACKSPACE) { if (g_pwlen) g_pw[--g_pwlen] = 0; WmInvalidate(); return; }
-    if (g_n > 1 && ((k->extended && (k->scancode == KEY_UP || k->scancode == KEY_DOWN)) || k->scancode == KEY_TAB)) {
-        bool up = k->extended && k->scancode == KEY_UP;
-        choose(((g_sel + (up ? -1 : 1)) % g_n + g_n) % g_n);
-        return;
+    static NovaLogon mine;                      /* (its waiting thread's) */
+    UINT32 head[2];
+    if (!um_is_system(UM_LOGONUI)) return 0;
+    if (!NT_SUCCESS(CopyFromUser(head, (const void *)(uintptr_t)ptr, sizeof(head)))) return 0;
+    if (head[0] == LOGON_WAIT) {
+        static volatile int waiting;
+        if (__atomic_exchange_n(&waiting, 1, __ATOMIC_ACQUIRE)) return 0;
+        bool news = false;
+        while (!news && !um_stopping()) {
+            UINT32 gen = waitq_gen(&g_view_waitq);
+            IrqState s = spin_lock_irqsave(&g_view_lock);
+            news = g_view.seq != head[1];
+            if (news) mine = g_view;
+            spin_unlock_irqrestore(&g_view_lock, s);
+            if (!news) waitq_wait(&g_view_waitq, gen, 100);
+        }
+        bool ok = news && NT_SUCCESS(CopyToUser((void *)(uintptr_t)ptr, &mine, sizeof(mine)));
+        __atomic_store_n(&waiting, 0, __ATOMIC_RELEASE);
+        return ok;
     }
-    if (!g_acct[g_sel].password || k->ctrl || k->alt) return;
-    char c = k->ch;
-    if ((UINT8)c >= 0x20 && (UINT8)c < 0x7F && g_pwlen < UM_PASSWORD_MAX) {
-        g_pw[g_pwlen++] = c;
-        g_pw[g_pwlen] = 0;
-        g_msg = NULL;
-        WmInvalidate();
+    int none = TRY_NONE;
+    while (!__atomic_compare_exchange_n(&g_try_state, &none, TRY_COMING, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+        if (um_stopping()) return 0;            /* (the desktop has not taken the last one yet) */
+        none = TRY_NONE;
+        sched_sleep_tick();
     }
-}
-
-void LogonPress(int x, int y)
-{
-    if (g_mode == MODE_OFF) return;
-    if (g_n > 1)
-        for (int i = 0; i < g_n; i++) if (in(r_tile(i), x, y)) { choose(i); return; }
-    if (g_acct[g_sel].password ? in(r_arrow(), x, y) : in(r_button(), x, y)) submit();
+    bool ok = NT_SUCCESS(CopyFromUser(&g_try, (const void *)(uintptr_t)ptr, sizeof(g_try)));
+    g_try.name[LOGON_NAME_MAX] = g_try.password[LOGON_PASSWORD_MAX] = 0;
+    __atomic_store_n(&g_try_state, ok ? TRY_READY : TRY_NONE, __ATOMIC_RELEASE);
+    return ok;
 }

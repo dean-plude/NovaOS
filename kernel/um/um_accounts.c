@@ -237,7 +237,7 @@ bool um_account_picture(UINT32 rid, char *path, int cap)
  * ----------------------------------------------------------------------- */
 UM_DOOR(g_lsa, NovaLsa, "[ACCT] lsass");
 
-UINT64 um_lsa_answer(UINT64 ptr) { return um_is_lsass() ? um_answer(&g_lsa, ptr) : 0; }
+UINT64 um_lsa_answer(UINT64 ptr) { return um_is_system(UM_LSASS) ? um_answer(&g_lsa, ptr) : 0; }
 
 static UINT32 lsa(UINT32 op, NovaLsa *q)
 {
@@ -392,7 +392,7 @@ enum {
 
 /* ACCT_ELEVATE (shell32's "runas", Windows' AppInfo service): in_p is a
  * handle to a process the caller created suspended; UAC's prompt
- * (wm/consent.c) asks, and on Yes (or an administrator's password) the
+ * (wm/logon.c) asks, and on Yes (or an administrator's password) the
  * process gets the elevated token before it runs.  The token never
  * reaches the caller.  STATUS_CANCELLED for No. */
 static UINT32 elevate_child(UINT64 h)

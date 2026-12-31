@@ -606,7 +606,8 @@ void       um_services_init(void);              /* um_services.c */
 void       um_accounts_syscalls_init(void);     /* um_accounts.c: NtNovaAccount */
 UmObject  *um_token_new_user(UINT32 rid, bool elevated);   /* a new primary token for account @rid (LogonUser) */
 UINT64     um_lsa_answer(UINT64 ptr);        /* lsass's call (novalsa.h) */
-bool       um_is_lsass(void);                /* the caller is the lsass.exe that the desktop started */
+bool       um_is_system(int which);          /* the caller is the program that the desktop started as UM_LSASS, ... (um.h) */
+UINT32     um_system_pid(int which);         /* that program's, 0 while it does not run */
 UmObject  *um_token_new_system(void);        /* the system's own (LocalSystem) */
 UINT32     um_token_rid(UmObject *token);              /* the local account a token is (0: none, e.g. SYSTEM) */
 UINT32     um_caller_rid(void);                        /* ... the calling thread's effective token is */
@@ -620,7 +621,7 @@ int        um_pe_exec_level(RamNode *f);               /* its manifest's request
 bool       um_token_split(UmObject *token);            /* an administrator's limited half (TokenElevationTypeLimited) */
 /* UAC: a referenced elevated token for running program @path when
  * @token's holder asks to run it as administrator, after the prompt
- * (wm/consent.c) as the policy says; NULL with *st STATUS_CANCELLED (No)
+ * (wm/logon.c) as the policy says; NULL with *st STATUS_CANCELLED (No)
  * or STATUS_ACCESS_DENIED (a standard user's policy refuses).  Blocks:
  * never with the desktop lock held */
 UmObject  *um_uac_elevate(UmObject *token, const char *path, UINT32 *st);

@@ -401,6 +401,20 @@ static void cmd_crashes(Term *t, const char *arg)
     tprint(t, "'crashes last' shows the newest; attach the file to an issue when reporting a bug.");
 }
 
+/* A new file or folder, maybe in another folder ("C:\Dir\name") */
+static RamNode *create_at(Term *t, const char *path, bool is_dir)
+{
+    char dir[RAMFS_PATH_MAX];
+    strncpy(dir, path, sizeof(dir) - 1);
+    dir[sizeof(dir) - 1] = '\0';
+    char *slash = strrchr(dir, '\\');
+    if (!slash) slash = strrchr(dir, '/');
+    if (!slash) return RamfsCreate(t->cwd, path, is_dir);
+    *slash = '\0';
+    RamNode *d = dir[0] ? RamfsResolve(t->cwd, dir) : RamfsRoot();
+    return d ? RamfsCreate(d, path + (slash - dir) + 1, is_dir) : NULL;
+}
+
 /* "echo TEXT [> FILE]": @raw is what follows "echo", printed as typed */
 static void cmd_echo(Term *t, const char *raw)
 {
@@ -427,21 +441,7 @@ static void cmd_echo(Term *t, const char *raw)
     name[k] = '\0';
     if (!k) { terr(t, "The syntax of the command is incorrect."); kfree(text); return; }
     RamNode *f = RamfsResolve(t->cwd, name);
-    if (!f) {                                   /* a new file, maybe in another folder */
-        char dir[RAMFS_PATH_MAX];
-        strncpy(dir, name, sizeof(dir) - 1);
-        dir[sizeof(dir) - 1] = '\0';
-        char *slash = strrchr(dir, '\\');
-        if (!slash) slash = strrchr(dir, '/');
-        RamNode *d = t->cwd;
-        const char *leaf = name;
-        if (slash) {
-            *slash = '\0';
-            d = dir[0] ? RamfsResolve(t->cwd, dir) : RamfsRoot();
-            leaf = name + (slash - dir) + 1;
-        }
-        f = d ? RamfsCreate(d, leaf, false) : NULL;
-    }
+    if (!f) f = create_at(t, name, false);
     text[n++] = '\n';
     if (!f || f->dir || !RamfsWrite(f, text, (UINT32)n))
         terr(t, "Could not write the file.");
@@ -451,8 +451,8 @@ static void cmd_echo(Term *t, const char *raw)
 static void cmd_mkdir(Term *t, const char *arg)
 {
     if (!arg) { terr(t, "The syntax of the command is incorrect."); return; }
-    if (RamfsFind(t->cwd, arg)) { terr(t, "A file or folder with that name already exists."); return; }
-    if (!RamfsCreate(t->cwd, arg, true)) terr(t, "The folder could not be created.");
+    if (RamfsResolve(t->cwd, arg)) { terr(t, "A file or folder with that name already exists."); return; }
+    if (!create_at(t, arg, true)) terr(t, "The folder could not be created.");
 }
 
 static void cmd_del(Term *t, const char *arg)
@@ -1108,16 +1108,9 @@ static void cmd_netsh_wlan(Term *t, int argc, char **argv)
     j->cur = adapter;
 }
 
-static void netsh_out(void *t, bool err, const char *line)
-{
-    if (err) terr((Term *)t, line);
-    else tprint((Term *)t, line);
-}
-
 static void cmd_netsh(Term *t, int argc, char **argv)
 {
     if (argc > 1 && is(argv[1], "wlan")) { cmd_netsh_wlan(t, argc, argv); return; }
-    if (argc > 1 && is(argv[1], "advfirewall")) { NetshAdvfirewall(argc, argv, netsh_out, t); return; }
     static const char usage[] =
         "Usage: netsh interface ipv4 set address [name=]Ethernet [source=]dhcp\n"
         "       netsh interface ipv4 set address [name=]Ethernet [source=]static [address=]IP [mask=]MASK [[gateway=]IP]\n"
@@ -2464,7 +2457,7 @@ static void run_cmd_line(Term *t, char *cmdline, const char *original)
         }
     }
     else if (is(c, "ipconfig") || is(c, "ifconfig")) cmd_ipconfig(t, a1);
-    else if (is(c, "netsh"))                    cmd_netsh(t, argc, argv);
+    else if (is(c, "netsh") && !(argc > 1 && is(argv[1], "advfirewall"))) cmd_netsh(t, argc, argv);   /* (netsh.exe) */
     else if (is(c, "ping"))                     cmd_ping(t, argc, argv);
     else if (is(c, "nslookup"))                 cmd_nslookup(t, a1);
     else if (is(c, "wget"))                     cmd_fetch(t, argc, argv, true);

@@ -20695,6 +20695,28 @@ part of [a small kernel](design/small-kernel.md).
 - A system DLL built only for 64 bits no longer takes one of the 32-bit
   DLLs' addresses, which had run out.
 
+## File Explorer leaves the kernel
+
+File Explorer is a program now, `C:\Windows\System32\explorer.exe`
+(`explorer FOLDER` opens one). Every folder it lists, file it copies and
+icon it decodes is handled with the signed-in user's rights: a damaged
+icon or picture can take down its window and nothing else. It looks and
+works as before, frosted glass included.
+
+- The desktop still decides what opens a file: File Explorer hands it the
+  path, as a double click on the desktop does.
+- Copying, moving or deleting a file the user has no right to now says so
+  in the status bar. Delete still takes files and empty folders only.
+- A program's window can stand on the desktop's frosted glass
+  (`NovaDrawGlass` in `user32.dll`, used by `novaui.dll`): its pixels carry
+  their opacity.
+- `novaui.dll` gained drives, file copies and moves, files on the
+  clipboard, folder watches and files' own icons.
+- The icons the desktop and the apps share are a file of their own,
+  `kernel/apps/glyphs.c`, compiled for the kernel and for `novaui.dll`.
+- The Terminal's `md` makes a folder anywhere (`md C:\Tools\New`), not
+  only in the current one.
+
 ## The focus goes back to the window that had it
 
 When the active window closes or hides, and no owner takes the focus, the
@@ -20732,6 +20754,18 @@ object. ImageGlass's Direct2D control draws through it, and stopped with
 "ID2D1DeviceContext is null". d2dctxtest now draws through that interface
 into a window.
 
+## The firewall's commands leave the kernel
+
+`netsh advfirewall` is a program now, `C:\Windows\System32\netsh.exe`, and
+no longer part of the kernel's Terminal, so scripts and installers can run
+it too.
+
+- Changing the firewall needs an administrator, as in Settings and on
+  Windows: `sudo netsh advfirewall firewall add rule ...`. The Terminal
+  used to let anyone change it. Showing rules and profiles needs nothing.
+- It ends with exit code 1 when it could not do what it was asked.
+- `netsh interface` and `netsh wlan` are still commands of the Terminal.
+
 ## Notepad leaves the kernel
 
 Notepad is a program now, `C:\Windows\System32\notepad.exe`. It opens and
@@ -20762,6 +20796,28 @@ and says where updates come from and how the last update went.
 The App Store's **Updates** page now lists the apps from the App Store that
 have a newer version, each with its **Update** button, and the sidebar
 shows how many there are. This is the App Store redesign's last step.
+
+## PeaZip in the App Store
+
+PeaZip, the archive manager, is the first corpus program built with Free
+Pascal and Lazarus's LCL. The App Store has its portable zip, and the
+nightly corpus tests a zip with its bundled 7-Zip, then opens the zip in
+PeaZip, which lists the archive by running 7z.exe and reading its output.
+
+It took four fixes:
+
+- shell32 has ILGetNext, ILFindLastID, ILRemoveLastID, ILCloneFirst,
+  ILIsEqual and ILCombine. PeaZip looks them up by ordinal; its ordinal
+  list named them, but they were not there.
+- user32 has EnumPropsA, EnumPropsW and EnumPropsExA. PeaZip lists a
+  window's properties with EnumPropsA.
+- Each module's window classes are its own, as on Windows: two modules may
+  register classes of the same name. PeaZip and its drag-and-drop DLL each
+  carry the LCL, which registers "Window", and PeaZip's windows ran the
+  DLL's window procedure until the stack ran out.
+- GetDIBits writes rows as wide as the caller's DIB, not the bitmap. The LCL
+  reads one pixel into a DWORD to learn a bitmap's row order, and NovaOS
+  wrote a whole row over its stack.
 
 ## Photos leaves the kernel
 

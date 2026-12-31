@@ -123,7 +123,9 @@ On Windows the engine is split between the Base Filtering Engine service
   (a wired network is always unrestricted).
 - `netsh advfirewall`: `firewall add|delete|show|set rule`, `show
   allprofiles|currentprofile|...`, `set ... state on|off`, `set ...
-  firewallpolicy`, `reset`, answering in Windows' words.
+  firewallpolicy`, `reset`, answering in Windows' words.  It is a
+  program (`userland/programs/netsh.c`); changes need an administrator,
+  as through every other way in.
 - Settings > Firewall: the network and its type, each profile on or off,
   the rules with a switch each.
 

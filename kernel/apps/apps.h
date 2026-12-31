@@ -15,12 +15,13 @@
 #include "../fs/ramfs.h"
 #include "../gdi/icon.h"
 #include "ui.h"
+#include "glyphs.h"
 
 typedef enum {
     /* Built in */
-    APP_TERMINAL, APP_EXPLORER,
-    /* A program of its own: C:\Windows\System32\notepad.exe */
-    APP_NOTEPAD,
+    APP_TERMINAL,
+    /* Programs of their own: C:\Windows\System32\explorer.exe and notepad.exe */
+    APP_EXPLORER, APP_NOTEPAD,
     APP_SETTINGS,
     /* The same: calendar.exe */
     APP_CALENDAR,
@@ -98,24 +99,6 @@ void AppDrawWindowIcon(const WND *w, int x, int y, int size);
 /* A file's or folder's icon: .ico files show themselves, programs their
  * own icon, PNG pictures a thumbnail; others a generic icon */
 void AppDrawNodeIcon(RamNode *f, int x, int y, int size);
-void AppDrawFolderIcon(int x, int y, int size);
-void AppDrawFileIcon(int x, int y, int size);
-void AppDrawPcIcon(int x, int y, int size);         /* "This PC" */
-
-/* Special folders (C:\Documents, ...) show their purpose on the folder */
-typedef enum { FOLDER_PLAIN, FOLDER_DOCUMENTS, FOLDER_DOWNLOADS, FOLDER_PICTURES,
-               FOLDER_PROJECTS } FolderKind;
-FolderKind AppFolderKind(const RamNode *dir);
-void AppDrawFolderKindIcon(FolderKind k, int x, int y, int size);
-
-/* Single-colour line glyphs (sidebars, toolbars, the tray), in the same
- * line weight as the app icons */
-typedef enum {
-    GL_PC, GL_DOCUMENTS, GL_DOWNLOADS, GL_PICTURES, GL_PERSON, GL_CODE, GL_WINDOWS,
-    GL_FOLDER, GL_FILE, GL_PLUS, GL_SEARCH, GL_NETWORK, GL_NETWORK_OFF, GL_CHEVRON,
-    GL_BACK, GL_UP, GL_NOVA, GL_GEAR, GL_POWER, GL_SPEAKER, GL_PRINTER, GL_SHIELD, GL_BLUETOOTH,
-} Glyph;
-void AppDrawGlyph(Glyph g, int x, int y, int size, GdiColor c);
 
 /* The decoded icon of an .ico/.cur/.png/.exe/.dll file (cached; NULL if it
  * has none), and of a program by name as for AppDrawProgramIcon */
@@ -130,7 +113,6 @@ WND *AppCreateWindow(AppId id, const char *title, int client_w, int client_h,
                      GdiColor client_bg);
 
 /* Format helpers */
-void AppFormatSize(UINT64 bytes, char *buf, int cap);   /* "1.2 KB" */
 void AppDriveSpace(RamNode *n, UINT64 *total, UINT64 *free);   /* the size and free bytes of @n's drive */
 
 /* System information shared by Terminal and Settings */
@@ -158,7 +140,6 @@ typedef struct {
 } AppLink;
 bool     AppLinkRead(const RamNode *lnk, AppLink *out);
 RamNode *AppLinkTarget(const RamNode *lnk);          /* NULL: not a shortcut, or a missing target */
-void ExplorerOpen(RamNode *dir);
 void SettingsOpen(void);
 /* Settings pages (for SettingsOpenPage) */
 enum { SETTINGS_SYSTEM, SETTINGS_BLUETOOTH, SETTINGS_DISPLAY, SETTINGS_SOUND, SETTINGS_PERSONALIZE, SETTINGS_APPS, SETTINGS_STORAGE,
@@ -237,8 +218,3 @@ void WelcomeTimeZone(void);       /* the time zone page alone (Settings) */
 void WelcomeKeyboard(void);       /* the keyboard layout page alone (Settings) */
 /* The user's name given at first boot ("Dean Plude" until then) */
 void AppUserName(char *out, int cap);
-
-/* netsh advfirewall (netsh_fw.c): the firewall's rules and profiles from
- * the Terminal; each line of the answer goes to @out (@err: an error) */
-typedef void (*NetshOut)(void *ctx, bool err, const char *line);
-void NetshAdvfirewall(int argc, char **argv, NetshOut out, void *ctx);

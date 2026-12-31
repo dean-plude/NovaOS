@@ -264,6 +264,59 @@ static void focus_back_checks(HWND h)
 
 /* "guitest auto": the menu, edit, list box, dialog, message box and
  * property sheet driven by the program itself; exits with the failure count */
+/* window properties: EnumPropsA (Lazarus programs, PeaZip, list them),
+ * EnumPropsExW, and a callback that removes the one it was given */
+static int g_props_seen, g_props_named;
+static BOOL CALLBACK prop_a(HWND h, LPCSTR name, HANDLE d)
+{
+    (void)h;
+    g_props_seen++;
+    if ((ULONG_PTR)name >= 0x10000 && !strcmp(name, "GuitestProp") && d == (HANDLE)42) g_props_named++;
+    return TRUE;
+}
+static BOOL CALLBACK prop_ex_remove(HWND h, LPWSTR name, HANDLE d, ULONG_PTR lp)
+{
+    (void)d; (void)lp;
+    RemovePropW(h, name);
+    return TRUE;
+}
+static void props_checks(HWND h)
+{
+    CHECK("SetPropA", SetPropA(h, "GuitestProp", (HANDLE)42) && SetPropW(h, L"GuitestOther", (HANDLE)7));
+    g_props_seen = g_props_named = 0;
+    CHECK("EnumPropsA", EnumPropsA(h, prop_a) && g_props_seen >= 2 && g_props_named == 1);
+    CHECK("EnumPropsExW, removing each", EnumPropsExW(h, prop_ex_remove, 0) &&
+                                         !GetPropA(h, "GuitestProp") && !GetPropW(h, L"GuitestOther"));
+}
+
+/* two modules' classes of one name: each module's windows get its own
+ * class (PeaZip and its drag-and-drop DLL each carry Lazarus's LCL, and
+ * each registers "Window") */
+static LRESULT CALLBACK dup_proc_a(HWND h, UINT m, WPARAM wp, LPARAM lp) { return DefWindowProcW(h, m, wp, lp); }
+static LRESULT CALLBACK dup_proc_b(HWND h, UINT m, WPARAM wp, LPARAM lp) { return DefWindowProcW(h, m, wp, lp); }
+static void class_checks(void)
+{
+    HINSTANCE a = GetModuleHandleW(NULL), b = GetModuleHandleW(L"kernel32.dll");
+    WNDCLASSW wc;
+    memset(&wc, 0, sizeof wc);
+    wc.lpszClassName = L"GuitestDup";
+    wc.lpfnWndProc = dup_proc_a;
+    wc.hInstance = a;
+    CHECK("RegisterClass for one module", RegisterClassW(&wc) != 0);
+    wc.lpfnWndProc = dup_proc_b;
+    wc.hInstance = b;
+    CHECK("the same name for another module", RegisterClassW(&wc) != 0);
+    CHECK("but not twice for one module", !RegisterClassW(&wc) && GetLastError() == 1410);
+    HWND ha = CreateWindowExW(0, L"GuitestDup", L"", WS_POPUP, 0, 0, 10, 10, 0, 0, a, 0);
+    HWND hb = CreateWindowExW(0, L"GuitestDup", L"", WS_POPUP, 0, 0, 10, 10, 0, 0, b, 0);
+    CHECK("each module's window gets its own class",
+          ha && hb && (WNDPROC)GetWindowLongPtrW(ha, GWLP_WNDPROC) == dup_proc_a &&
+          (WNDPROC)GetWindowLongPtrW(hb, GWLP_WNDPROC) == dup_proc_b);
+    DestroyWindow(ha);
+    DestroyWindow(hb);
+    CHECK("UnregisterClass takes the module's own", UnregisterClassW(L"GuitestDup", b) && UnregisterClassW(L"GuitestDup", a));
+}
+
 static int run_auto(HWND h, HACCEL acc)
 {
     HMENU m = GetMenu(h);
@@ -285,6 +338,8 @@ static int run_auto(HWND h, HACCEL acc)
     int before = (int)SendMessageW(g_log, LB_GETCOUNT, 0, 0);
     logf("auto: list box");
     CHECK("list box", before > 0 && SendMessageW(g_log, LB_GETCOUNT, 0, 0) == before + 1);
+    props_checks(h);
+    class_checks();
 
     INT_PTR r = DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_OPTIONS), h, options_proc, 0);
     CHECK("DialogBoxParam", r == IDOK);

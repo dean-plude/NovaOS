@@ -474,6 +474,35 @@ USERAPI int ReleaseDC(HWND h, HDC dc)
     return 1;
 }
 
+/* novaui.dll's: the whole client area of @h over the desktop's frosted
+ * glass.  @px: @cw x @ch pixels, rows from the top, 0xAARRGGBB with the
+ * colours multiplied by the opacity; @behind shows through where the
+ * desktop's theme has no glass.  The high byte of a window's own pixels
+ * means nothing until its first call. */
+USERAPI BOOL NovaDrawGlass(HWND h, const DWORD *px, int cw, int ch, COLORREF behind)
+{
+    Wnd *w = W_quiet(h), *t = w ? top_of(w) : NULL;
+    if (!t || !px || !ensure_back(t)) return FALSE;
+    UINT glass = 1u | (behind & 0xFFFFFF) << 8;
+    if (t->glass != glass && NtNovaGuiCtl(t->kid, CTL_GLASS, glass, NULL)) t->glass = glass;
+    POINT o;
+    RECT v;
+    wnd_to_bitmap(w, 1, &o);
+    visible_rect(w, 1, &v);
+    if (v.right > o.x + cw) v.right = o.x + cw;
+    if (v.bottom > o.y + ch) v.bottom = o.y + ch;
+    if (v.left >= v.right || v.top >= v.bottom) return TRUE;
+    for (int y = v.top; y < v.bottom; y++) {
+        const DWORD *s = px + (size_t)(y - o.y) * cw - o.x;
+        DWORD *d = t->back + (size_t)y * t->stride;
+        for (int x = v.left; x < v.right; x++)
+            d[x] = (s[x] & 0xFF00FF00u) | (s[x] >> 16 & 0xFF) | (s[x] & 0xFF) << 16;
+    }
+    mark_dirty(t, &v);
+    if (!w->paint_dc) present(t);                          /* (EndPaint does otherwise) */
+    return TRUE;
+}
+
 /* gdi32's: @r (logical units) of a window's DC changed outside painting
  * (a frame from OpenGL through a DC the program keeps): show it now */
 USERAPI void NovaFlushDC(HDC dc, const RECT *r)

@@ -107,6 +107,32 @@ int main(int argc, char **argv)
     CHECK("version resource", vsize && vsize("C:\\Windows\\System32\\kernel32.dll", &n));   /* as on Windows */
     CHECK("no version resource", vsize && !vsize("C:\\Windows\\System32\\psapi.dll", &n));
 
+    /* ---- gdi32: GetDIBits gives as many pixels as the caller's DIB is wide
+     * (Lazarus's LCL reads one pixel into a DWORD to learn a bitmap's row order) ---- */
+    {
+        HDC sdc = GetDC(0), mdc = CreateCompatibleDC(sdc);
+        HBITMAP bmp = CreateCompatibleBitmap(sdc, 16, 8);
+        HGDIOBJ old = SelectObject(mdc, bmp);
+        SetPixel(mdc, 0, 7, RGB(255, 0, 0));
+        SetPixel(mdc, 1, 7, RGB(0, 255, 0));
+        SelectObject(mdc, old);
+        struct { BITMAPINFOHEADER h; DWORD colors[256]; } bi;
+        memset(&bi, 0, sizeof bi);
+        bi.h.biSize = sizeof bi.h;
+        CHECK("GetDIBits describes the bitmap", GetDIBits(sdc, bmp, 0, 1, NULL, (BITMAPINFO *)&bi, DIB_RGB_COLORS) &&
+                                                bi.h.biWidth == 16 && bi.h.biHeight == 8);
+        bi.h.biWidth = 1;
+        bi.h.biBitCount = 32;
+        bi.h.biCompression = BI_RGB;
+        struct { DWORD px, guard[3]; } one = { 0, { 0x5A5A5A5A, 0x5A5A5A5A, 0x5A5A5A5A } };
+        CHECK("GetDIBits of a one-pixel-wide DIB", GetDIBits(sdc, bmp, 0, 1, &one.px, (BITMAPINFO *)&bi, DIB_RGB_COLORS) == 1 &&
+                                                   (one.px & 0xFFFFFF) == 0xFF0000 && one.guard[0] == 0x5A5A5A5A &&
+                                                   one.guard[2] == 0x5A5A5A5A);
+        DeleteObject(bmp);
+        DeleteDC(mdc);
+        ReleaseDC(0, sdc);
+    }
+
     /* ---- kernel32: file mapping, rename, attributes ---- */
     HANDLE f = CreateFileA("C:\\Temp\\map.bin", GENERIC_READ | GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
     if (f == INVALID_HANDLE_VALUE) { CreateDirectoryA("C:\\Temp", 0); f = CreateFileA("C:\\Temp\\map.bin", GENERIC_READ | GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0); }

@@ -402,7 +402,7 @@ bool um_token_split(UmObject *t)
 static UmObject *effective_token(void);
 
 /* The calling thread's level (a kernel thread's: system) */
-static UINT32 caller_integrity(void)
+UINT32 um_caller_integrity(void)
 {
     if (!UmCurrent()) return 0x4000;
     UmObject *o = effective_token();
@@ -420,7 +420,7 @@ UINT32 um_integrity_gate(UmObject *o, UINT32 want, bool *limited, UINT32 *grante
     IrqState s = ob_lock();
     UmObject *t = p->token ? um_ob_ref(p->token) : NULL;
     ob_unlock(s);
-    UINT32 target = t ? um_token_integrity(t) : 0x2000, mine = caller_integrity();
+    UINT32 target = t ? um_token_integrity(t) : 0x2000, mine = um_caller_integrity();
     if (t) um_ob_unref(t);
     if (mine >= target) return ST_SUCCESS;
     /* SYNCHRONIZE and PROCESS_QUERY_LIMITED_INFORMATION (a thread's

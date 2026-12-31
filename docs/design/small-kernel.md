@@ -86,7 +86,10 @@ signed-in user.
 - **Draws with** `novaui.dll`, the look the built-in apps share: NovaOS's
   palette, buttons and scroll bars, sharp at the display's scale. An app's
   drawing code moves out of the kernel unchanged, because `novaui.dll`
-  has the names the kernel's drawing had.
+  has the names the kernel's drawing had. It also hides the few things
+  that Win32 has no call for and an app does need from the desktop: the
+  next free place for a window, frosted glass behind one, and "open this
+  as a double click does".
 - **Rights**: the user's. What needs an administrator goes through a
   service that checks the caller, or through UAC.
 - **When it crashes**: its window closes, a report goes to
@@ -219,3 +222,5 @@ Lines under `kernel/`, from
 | Calendar, with `novaui.dll` | 185,861 | 185,780 |
 | Notepad | 185,780 | 185,446 |
 | Photos | 185,446 | 185,162 |
+| `netsh advfirewall`, as `netsh.exe` | 185,162 | 184,760 |
+| File Explorer | 184,760 | 184,056 |

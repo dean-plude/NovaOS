@@ -220,16 +220,18 @@ class Test:
     the keyboard (tools/novarun.py); False when the test answers it itself
     (its @acts).  @elevated: the program changes the machine (HKLM,
     C:\\Windows, C:\\Programs), so it runs as administrator: "sudo @cmd",
-    whose UAC prompt is answered Yes, as one would run it on Windows."""
+    whose UAC prompt is answered Yes, as one would run it on Windows.
+    @exit_code: what the program must end with, 0 unless it is meant to say
+    that it could not do what it was asked."""
     def __init__(self, name, cmd, expect=(), timeout=180, check=None, store=None, shot=None, crash=False, reboot=False,
                  acts=(), boot_expect=(), builtin=False, settle=0, before=None, restart=False,
-                 quotes_panic=False, cut=None, uac_auto=True, elevated=False):
+                 quotes_panic=False, cut=None, uac_auto=True, elevated=False, exit_code=0):
         self.line = 'sudo ' + cmd if elevated else cmd    # (what is typed)
         self.name, self.cmd, self.expect, self.timeout, self.check = name, cmd, expect, timeout, check
         self.store, self.shot, self.crash, self.reboot = store, shot, crash, reboot
         self.acts, self.boot_expect, self.builtin, self.settle = acts, boot_expect, builtin, settle
         self.before, self.restart, self.quotes_panic, self.cut = before, restart, quotes_panic, cut
-        self.uac_auto = uac_auto
+        self.uac_auto, self.exit_code = uac_auto, exit_code
 
 
 def tones(*hz, wav=None, only=False):
@@ -1211,6 +1213,14 @@ def rollbacktest_boot(work):
     return ['-acpitable', f'file={wdat}'], [], {'img': img}
 
 
+def log_tail(path):
+    """The end of a helper's log, for the message that it failed"""
+    try:
+        return open(path, encoding='utf-8', errors='replace').read()[-2000:]
+    except OSError as e:
+        return str(e)
+
+
 def driversearch_boot(work):
     """QEMU's virtio-serial port, which has no NovaOS driver, on a user-mode
     network where 10.0.2.2:18091 answers as the Microsoft Update Catalog
@@ -1240,7 +1250,8 @@ def usbserial_boot(work):
         except OSError:
             time.sleep(1)
     if srv.poll() is not None or time.time() >= end:
-        raise RuntimeError('the recorded Update Catalog for FTDI did not start (see catalog.log; is port 18092 in use?)')
+        raise RuntimeError('the recorded Update Catalog for FTDI did not start (is port 18092 in use?):\n' +
+                           log_tail(os.path.join(work, 'catalog.log')))
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0))
         port = s.getsockname()[1]
@@ -1273,7 +1284,8 @@ def ax211_boot(work):
         except OSError:
             time.sleep(1)
     if srv.poll() is not None or time.time() >= end:
-        raise RuntimeError('the recorded Update Catalog for the AX211 did not start (see catalog.log; is port 18093 in use?)')
+        raise RuntimeError('the recorded Update Catalog for the AX211 did not start (is port 18093 in use?):\n' +
+                           log_tail(os.path.join(work, 'catalog.log')))
     return ['-nic', 'user,model=virtio-net-pci', '-device', 'edu',
             '-fw_cfg', 'name=opt/novaos/pci-standin,string=1234:11e8 8086:51f1 8086:0094 0280'], [srv]
 
@@ -1368,7 +1380,7 @@ def verdict(t, out, ok, exe):
     code = re.search(r'\[UM\] ' + re.escape(exe) + r' \(PID ' + pid + r'\) exited with code (\d+)', out)
     if not code:
         return 'no exit code'
-    if code.group(1) != '0':
+    if int(code.group(1)) != t.exit_code:
         return f'exit code {code.group(1)}'
     bad = re.search(r'^(FAIL[^\n]*)', out, re.M) or re.search(r'\b([1-9]\d* failed)', out)
     if bad:

@@ -627,6 +627,44 @@ static void shortcut_tests(void)
     DeleteFileA("C:\\Temp\\hello.lnk");
 }
 
+/* ---- shell32's item ID list helpers, by ordinal, as Lazarus programs
+ * (PeaZip) look them up: ILGetNext #153, ILFindLastID #16, ILRemoveLastID
+ * #17, ILCloneFirst #19, ILIsEqual #21, ILCombine #25 ---- */
+static void pidl_tests(void)
+{
+    HMODULE sh = LoadLibraryA("shell32.dll");
+    typedef void *(WINAPI *P1)(const void *);
+    typedef void *(WINAPI *P2)(const void *, const void *);
+    typedef BOOL (WINAPI *B1)(void *);
+    typedef BOOL (WINAPI *B2)(const void *, const void *);
+    P1 next = (P1)GetProcAddress(sh, (LPCSTR)153), last = (P1)GetProcAddress(sh, (LPCSTR)16);
+    B1 remove = (B1)GetProcAddress(sh, (LPCSTR)17);
+    P1 first = (P1)GetProcAddress(sh, (LPCSTR)19);
+    typedef UINT (WINAPI *U1)(const void *);
+    U1 size_fn = (U1)GetProcAddress(sh, (LPCSTR)152);
+    B2 equal = (B2)GetProcAddress(sh, (LPCSTR)21);
+    P2 combine = (P2)GetProcAddress(sh, (LPCSTR)25);
+    typedef void (WINAPI *F1)(void *);
+    F1 il_free = (F1)GetProcAddress(sh, (LPCSTR)155);
+    CHECK("ILGetNext, ILFindLastID, ILRemoveLastID, ILCloneFirst, ILIsEqual, ILCombine by ordinal",
+          next && last && remove && first && equal && combine && size_fn && il_free);
+    if (!next || !last || !remove || !first || !equal || !combine || !size_fn || !il_free) return;
+    /* two items: "ab" (cb 4) and "xyz" (cb 5), then the terminator */
+    static const BYTE two[] = { 4, 0, 'a', 'b', 5, 0, 'x', 'y', 'z', 0, 0 };
+    static const BYTE one[] = { 5, 0, 'x', 'y', 'z', 0, 0 };
+    CHECK("ILGetNext steps over an item", next(two) == two + 4 && next(two + 9) == NULL);
+    CHECK("ILFindLastID", last(two) == two + 4 && last(two + 9) == two + 9);
+    void *f = first(two);
+    CHECK("ILCloneFirst", f && size_fn(f) == 6 && !memcmp(f, two, 4) && ((BYTE *)f)[4] == 0);
+    void *c = combine(f, one);
+    CHECK("ILCombine", c && size_fn(c) == sizeof(two) && !memcmp(c, two, sizeof(two)) && equal(c, two));
+    CHECK("ILIsEqual: not for different lists", !equal(f, two));
+    CHECK("ILRemoveLastID", c && remove(c) && equal(c, f) && remove(c) && !remove(c));
+    il_free(c);
+    il_free(f);
+    FreeLibrary(sh);
+}
+
 int main(void)
 {
     HRESULT hr = CoInitializeEx(0, COINIT_APARTMENTTHREADED);
@@ -649,6 +687,7 @@ int main(void)
     m = CoTaskMemRealloc(m, 1000);
     CHECK("CoTaskMem", m != 0);
     CoTaskMemFree(m);
+    pidl_tests();
 
     /* activation through the registry: regsvr32 testdll.dll registers Nova.Calc */
     HMODULE srv = LoadLibraryA("testdll.dll");

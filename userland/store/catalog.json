@@ -248,6 +248,23 @@
       "version": "3.5.2"
     },
     {
+      "name": "PeaZip",
+      "publisher": "Giorgio Tani",
+      "summary": "Archive manager: opens, extracts and makes zip, 7z, rar, tar and some 200 other kinds of archive",
+      "category": "utilities",
+      "url": "https://github.com/peazip/PeaZip/releases/download/11.0.0/peazip_portable-11.0.0.WIN64.zip",
+      "file": "peazip_portable-11.0.0.WIN64.zip",
+      "dest": "PeaZip",
+      "exe": "PeaZip\\peazip_portable-11.0.0.WIN64\\peazip.exe",
+      "kind": "archive",
+      "size_mb": 16,
+      "note": "Portable zip",
+      "label": "PZ",
+      "color": "#26A69A",
+      "id": "Giorgio.PeaZip",
+      "version": "11.0.0"
+    },
+    {
       "name": "ImageGlass",
       "publisher": "Duong Dieu Phap",
       "summary": "Image viewer: opens photos and pictures in many formats, with zoom, slideshows and a thumbnail bar",

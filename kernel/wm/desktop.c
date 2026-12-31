@@ -564,6 +564,42 @@ static void power_poll(void)
     }
 }
 
+/* Paths programs asked to have opened (DesktopOpenPath; DesktopLock) */
+#define OPEN_QUEUE 8
+static char *g_open_q[OPEN_QUEUE];
+static int   g_open_n;
+
+bool DesktopOpenPath(const char *path)
+{
+    FsLock();
+    bool there = RamfsResolve(NULL, path) != NULL;
+    FsUnlock();
+    size_t n = strlen(path) + 1;
+    char *copy = there ? kmalloc(n) : NULL;
+    if (!copy) return false;
+    memcpy(copy, path, n);
+    DesktopLock();
+    bool room = g_open_n < OPEN_QUEUE;
+    if (room) g_open_q[g_open_n++] = copy;
+    DesktopUnlock();
+    if (!room) kfree(copy);
+    return room;
+}
+
+static void open_queued(void)
+{
+    if (!g_open_n) return;
+    FsLock();
+    for (int i = 0; i < g_open_n; i++) {
+        RamNode *f = RamfsResolve(NULL, g_open_q[i]);
+        if (f && f->dir) AppOpenFolder(f);
+        else if (f) AppOpenFile(f);
+        kfree(g_open_q[i]);
+    }
+    g_open_n = 0;
+    FsUnlock();
+}
+
 static void run_jump_task(int id, int arg2);
 static void run_menu_item(const MenuItem *m)
 {
@@ -2582,6 +2618,7 @@ void DesktopRun(void *arg)
             if (sig != desk_sig) { desk_sig = sig; WmInvalidateBackground(); }
         }
         if (WallpaperChanged()) WmInvalidateBackground();   /* (a picture finished decoding) */
+        open_queued();
 
         InputEvent ev;
         bool input = InputPoll(&ev), files = input;

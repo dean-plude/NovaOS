@@ -1,5 +1,5 @@
 /*
- * netsh_fw.c — netsh advfirewall: the firewall from the command line, as
+ * netsh.exe — netsh advfirewall: the firewall from the command line, as
  * installers and scripts drive Windows' (kernel/net/firewall.c)
  *
  *   netsh advfirewall firewall add rule name=N dir=in|out action=allow|block
@@ -16,74 +16,54 @@
  *   netsh advfirewall reset
  *
  * The answers read as Windows' do ("Ok.", "Deleted 2 rule(s).", "No rules
- * match the specified criteria.").
+ * match the specified criteria.").  Changes need an administrator (in the
+ * Terminal: sudo netsh ...).  netsh interface and netsh wlan are still the
+ * Terminal's own (kernel/apps/terminal.c).
  */
 
-#include "apps.h"
-#include "../lib/string.h"
-#include "../mm/vmm.h"
-#include "../ke/printf.h"
-#include "../net/wfp.h"
+#include <windows.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <novafw.h>
+#include <winternl.h>
 
-typedef struct {
-    NetshOut out;
-    void    *ctx;
-} Out;
+static int g_failed;                                       /* the exit code */
 
-static void say(Out *o, const char *s) { o->out(o->ctx, false, s); }
-static void err(Out *o, const char *s) { o->out(o->ctx, true, s); }
+static void say(const char *s) { puts(s); }
+static void err(const char *s) { puts(s); g_failed = 1; }  /* (netsh's errors are on its output too) */
 
-static void sayf(Out *o, const char *fmt, ...)
+static void sayf(const char *fmt, ...)
 {
-    char buf[400];
-    __builtin_va_list ap;
-    __builtin_va_start(ap, fmt);
-    kvsnprintf(buf, sizeof(buf), fmt, ap);
-    __builtin_va_end(ap);
-    say(o, buf);
+    va_list ap;
+    va_start(ap, fmt);
+    vprintf(fmt, ap);
+    va_end(ap);
+    putchar('\n');
 }
 
-static bool is(const char *a, const char *b)
-{
-    while (*a && (*a | 0x20) == (*b | 0x20)) { a++; b++; }
-    return !*a && !*b;
-}
+static bool is(const char *a, const char *b) { return !_stricmp(a, b); }
 
-/* "key=value" pairs, with "quoted values" the terminal split at their
- * spaces put back together */
+/* "key=value" arguments; "new" is not one: where it stood, or -1 */
 #define MAX_KV 24
 typedef struct { char key[24]; char val[260]; } Kv;
+
+static void copy(char *d, const char *s, size_t cap) { snprintf(d, cap, "%s", s); }
 
 static int parse_kv(int argc, char **argv, int from, Kv *kv, int *bare_new)
 {
     int n = 0;
     *bare_new = -1;
     for (int i = from; i < argc && n < MAX_KV; i++) {
-        char *eq = strchr(argv[i], '=');
-        if (!eq) {
-            if (is(argv[i], "new")) *bare_new = n;
-            else if (n < MAX_KV) { strncpy(kv[n].key, argv[i], sizeof(kv[n].key) - 1); kv[n].key[sizeof(kv[n].key) - 1] = 0; kv[n++].val[0] = 0; }
-            continue;
-        }
-        int kl = (int)(eq - argv[i]);
-        if (kl >= (int)sizeof(kv[n].key)) kl = (int)sizeof(kv[n].key) - 1;
-        memcpy(kv[n].key, argv[i], (size_t)kl);
-        kv[n].key[kl] = 0;
-        char *v = kv[n].val;
-        int vl = 0, cap = (int)sizeof(kv[n].val);
-        const char *s = eq + 1;
-        bool quoted = *s == '"';
-        if (quoted) s++;
-        for (;;) {
-            for (; *s && vl < cap - 1; s++) if (*s != '"') v[vl++] = *s;
-            size_t L = strlen(argv[i]);
-            bool closed = !quoted || (L > 0 && argv[i][L - 1] == '"' && argv[i] + L - 1 > eq + 1);
-            if (closed || i + 1 >= argc) break;
-            i++;                                           /* (the rest of a quoted value) */
-            if (vl < cap - 1) v[vl++] = ' ';
-            s = argv[i];
-        }
-        v[vl] = 0;
+        const char *eq = strchr(argv[i], '=');
+        if (!eq && is(argv[i], "new")) { *bare_new = n; continue; }
+        size_t k = eq ? (size_t)(eq - argv[i]) : strlen(argv[i]);
+        if (k >= sizeof(kv[n].key)) k = sizeof(kv[n].key) - 1;
+        memcpy(kv[n].key, argv[i], k);
+        kv[n].key[k] = 0;
+        copy(kv[n].val, eq ? eq + 1 : "", sizeof(kv[n].val));
         n++;
     }
     return n;
@@ -115,7 +95,7 @@ static const char *protocol_name(int p, char *buf)
     case 17:  return "UDP";
     case 1:   return "ICMPv4";
     case 58:  return "ICMPv6";
-    default:  ksnprintf(buf, 8, "%d", p); return buf;
+    default:  snprintf(buf, 8, "%d", p); return buf;
     }
 }
 
@@ -147,18 +127,26 @@ static void profiles_text(unsigned m, char *out)
     if (m & NOVAFW_PUBLIC) { if (out[0]) strcat(out, ","); strcat(out, "Public"); }
 }
 
-static INT64 fw(UINT32 op, void *req, UINT32 *hr)
+/* Ask the firewall (novafw.h); *hr is an HRESULT, 0 if it did */
+static int fw(UINT32 op, void *req, UINT32 *hr)
 {
-    INT64 r = 0;
-    *hr = FwCtl(true, op, 0, req, &r);                  /* (the terminal is the system's own shell) */
-    return r;
+    UINT32 r = (UINT32)(ULONG_PTR)NtNovaSockCtl(0, NOVAFW_FW, (ULONG_PTR)op, req);
+    *hr = r >= 0x80000000u ? r : 0;
+    return *hr ? 0 : (int)r;
+}
+
+/* A change that the firewall refused: @why is its reason, if it gave one */
+static void refused(UINT32 hr, const char *why, const char *what)
+{
+    if (hr == NOVAWFP_E_ACCESS_DENIED) err("The requested operation requires elevation (Run as administrator).");
+    else err(why && why[0] ? why : what);
 }
 
 /* Fields of a rule from key=value pairs; NULL or the reason it is not valid */
 static const char *rule_fields(NovaFwRule *r, const Kv *kv, int from, int to)
 {
     const char *v;
-    if ((v = kv_get(kv, from, to, "name"))) strncpy(r->name, v, sizeof(r->name) - 1);
+    if ((v = kv_get(kv, from, to, "name"))) copy(r->name, v, sizeof(r->name));
     if ((v = kv_get(kv, from, to, "dir"))) {
         if (is(v, "in")) r->dir = 1; else if (is(v, "out")) r->dir = 2; else return "dir must be in or out.";
     }
@@ -167,18 +155,18 @@ static const char *rule_fields(NovaFwRule *r, const Kv *kv, int from, int to)
         else if (is(v, "bypass")) return "action=bypass needs IPsec, which this firewall does not have yet.";
         else return "action must be allow, block or bypass.";
     }
-    if ((v = kv_get(kv, from, to, "program"))) strncpy(r->app, v, sizeof(r->app) - 1);
-    if ((v = kv_get(kv, from, to, "service"))) strncpy(r->service, v, sizeof(r->service) - 1);
-    if ((v = kv_get(kv, from, to, "description"))) strncpy(r->desc, v, sizeof(r->desc) - 1);
-    if ((v = kv_get(kv, from, to, "group"))) strncpy(r->group, v, sizeof(r->group) - 1);
+    if ((v = kv_get(kv, from, to, "program"))) copy(r->app, v, sizeof(r->app));
+    if ((v = kv_get(kv, from, to, "service"))) copy(r->service, v, sizeof(r->service));
+    if ((v = kv_get(kv, from, to, "description"))) copy(r->desc, v, sizeof(r->desc));
+    if ((v = kv_get(kv, from, to, "group"))) copy(r->group, v, sizeof(r->group));
     if ((v = kv_get(kv, from, to, "enable"))) r->enabled = is(v, "yes");
     if ((v = kv_get(kv, from, to, "edge"))) r->edge = is(v, "yes");
     if ((v = kv_get(kv, from, to, "profile")) && !(r->profiles = profiles_of(v))) return "profile must be public, private, domain or any.";
     if ((v = kv_get(kv, from, to, "protocol")) && (r->protocol = protocol_of(v)) < 0) return "The protocol is not valid.";
-    if ((v = kv_get(kv, from, to, "localport"))) strncpy(r->lports, is(v, "any") ? "" : v, sizeof(r->lports) - 1);
-    if ((v = kv_get(kv, from, to, "remoteport"))) strncpy(r->rports, is(v, "any") ? "" : v, sizeof(r->rports) - 1);
-    if ((v = kv_get(kv, from, to, "localip"))) strncpy(r->laddrs, is(v, "any") ? "" : v, sizeof(r->laddrs) - 1);
-    if ((v = kv_get(kv, from, to, "remoteip"))) strncpy(r->raddrs, is(v, "any") ? "" : v, sizeof(r->raddrs) - 1);
+    if ((v = kv_get(kv, from, to, "localport"))) copy(r->lports, is(v, "any") ? "" : v, sizeof(r->lports));
+    if ((v = kv_get(kv, from, to, "remoteport"))) copy(r->rports, is(v, "any") ? "" : v, sizeof(r->rports));
+    if ((v = kv_get(kv, from, to, "localip"))) copy(r->laddrs, is(v, "any") ? "" : v, sizeof(r->laddrs));
+    if ((v = kv_get(kv, from, to, "remoteip"))) copy(r->raddrs, is(v, "any") ? "" : v, sizeof(r->raddrs));
     return NULL;
 }
 
@@ -196,34 +184,34 @@ static bool rule_picked(const NovaFwRule *r, const Kv *kv, int n)
     return true;
 }
 
-static void show_rule(Out *o, const NovaFwRule *r, bool verbose)
+static void show_rule(const NovaFwRule *r, bool verbose)
 {
     char prof[32], pbuf[8];
-    say(o, "");
-    sayf(o, "Rule Name:                            %s", r->name);
-    say(o, "----------------------------------------------------------------------");
-    if (verbose && r->desc[0]) sayf(o, "Description:                          %s", r->desc);
-    sayf(o, "Enabled:                              %s", r->enabled ? "Yes" : "No");
-    sayf(o, "Direction:                            %s", r->dir == 1 ? "In" : "Out");
+    say("");
+    sayf("Rule Name:                            %s", r->name);
+    say("----------------------------------------------------------------------");
+    if (verbose && r->desc[0]) sayf("Description:                          %s", r->desc);
+    sayf("Enabled:                              %s", r->enabled ? "Yes" : "No");
+    sayf("Direction:                            %s", r->dir == 1 ? "In" : "Out");
     profiles_text(r->profiles, prof);
-    sayf(o, "Profiles:                             %s", prof);
-    sayf(o, "Grouping:                             %s", r->group);
-    sayf(o, "LocalIP:                              %s", r->laddrs[0] ? r->laddrs : "Any");
-    sayf(o, "RemoteIP:                             %s", r->raddrs[0] ? r->raddrs : "Any");
-    sayf(o, "Protocol:                             %s", protocol_name(r->protocol, pbuf));
+    sayf("Profiles:                             %s", prof);
+    sayf("Grouping:                             %s", r->group);
+    sayf("LocalIP:                              %s", r->laddrs[0] ? r->laddrs : "Any");
+    sayf("RemoteIP:                             %s", r->raddrs[0] ? r->raddrs : "Any");
+    sayf("Protocol:                             %s", protocol_name(r->protocol, pbuf));
     if (r->protocol == 6 || r->protocol == 17) {
-        sayf(o, "LocalPort:                            %s", r->lports[0] ? r->lports : "Any");
-        sayf(o, "RemotePort:                           %s", r->rports[0] ? r->rports : "Any");
+        sayf("LocalPort:                            %s", r->lports[0] ? r->lports : "Any");
+        sayf("RemotePort:                           %s", r->rports[0] ? r->rports : "Any");
     }
-    sayf(o, "Edge traversal:                       %s", r->edge ? "Yes" : "No");
+    sayf("Edge traversal:                       %s", r->edge ? "Yes" : "No");
     if (verbose) {
-        sayf(o, "Program:                              %s", r->app[0] ? r->app : "Any");
-        sayf(o, "Service:                              %s", r->service[0] ? r->service : "Any");
+        sayf("Program:                              %s", r->app[0] ? r->app : "Any");
+        sayf("Service:                              %s", r->service[0] ? r->service : "Any");
     }
-    sayf(o, "Action:                               %s", r->action ? "Allow" : "Block");
+    sayf("Action:                               %s", r->action ? "Allow" : "Block");
 }
 
-static void cmd_rules(Out *o, int argc, char **argv)
+static void cmd_rules(int argc, char **argv)
 {
     static const char usage[] =
         "Usage: netsh advfirewall firewall add rule name=N dir=in|out action=allow|block [program=PATH]\n"
@@ -232,14 +220,14 @@ static void cmd_rules(Out *o, int argc, char **argv)
         "       netsh advfirewall firewall delete rule name=N|all [dir=in|out] [profile=..] [program=..]\n"
         "       netsh advfirewall firewall show rule name=N|all [dir=in|out] [profile=..] [verbose]\n"
         "       netsh advfirewall firewall set rule name=N new [enable=yes|no] [action=allow|block] ...";
-    if (argc < 5 || !is(argv[4], "rule")) { err(o, usage); return; }
-    Kv *kv = kmalloc(sizeof(Kv) * MAX_KV);
-    NovaFwRule *r = kmalloc(sizeof(*r));
-    if (!kv || !r) { kfree(kv); kfree(r); err(o, "Out of memory."); return; }
+    if (argc < 5 || !is(argv[4], "rule")) { err(usage); return; }
+    Kv *kv = malloc(sizeof(Kv) * MAX_KV);
+    NovaFwRule *r = malloc(sizeof(*r));
+    if (!kv || !r) { free(kv); free(r); err("Out of memory."); return; }
     int bare_new, n = parse_kv(argc, argv, 5, kv, &bare_new);
     const char *name = kv_get(kv, 0, n, "name");
     UINT32 hr;
-    if (!name) { err(o, usage); goto done; }
+    if (!name) { err(usage); goto done; }
     if (is(argv[3], "add")) {
         memset(r, 0, sizeof(*r));
         r->enabled = 1; r->protocol = 256; r->profiles = NOVAFW_ALL; r->dir = 0; r->action = -1;
@@ -247,43 +235,45 @@ static void cmd_rules(Out *o, int argc, char **argv)
         if (!why && !r->dir) why = "A rule needs dir=in or dir=out.";
         if (!why && r->action < 0) why = "A rule needs action=allow or action=block.";
         if (!why && is(name, "all")) why = "\"all\" is not a name a rule can have.";
-        if (why) { err(o, why); goto done; }
+        if (why) { err(why); goto done; }
         fw(NOVAFWC_RULE_ADD, r, &hr);
-        if (hr) { err(o, r->desc[0] ? r->desc : "The rule could not be added."); goto done; }
-        say(o, "Ok.");
-        say(o, "");
+        if (hr) { refused(hr, r->desc, "The rule could not be added."); goto done; }
+        say("Ok.");
+        say("");
         goto done;
     }
     bool del = is(argv[3], "delete"), show = is(argv[3], "show"), set = is(argv[3], "set");
-    if (!del && !show && !set) { err(o, usage); goto done; }
+    if (!del && !show && !set) { err(usage); goto done; }
     int sel = set && bare_new >= 0 ? bare_new : n;          /* (set: the pairs before "new" pick, after it change) */
     bool verbose = kv_get(kv, 0, n, "verbose") != NULL;
     int picked = 0;
-    INT64 count = fw(NOVAFWC_RULE_COUNT, NULL, &hr);
+    int count = fw(NOVAFWC_RULE_COUNT, NULL, &hr);
     for (int i = (int)count - 1; i >= 0; i--) {             /* (backwards: deleting keeps the earlier indices) */
         memset(r, 0, sizeof(*r));
         r->index = show ? (int)count - 1 - i : i;
         fw(NOVAFWC_RULE_AT, r, &hr);
         if (hr || !rule_picked(r, kv, sel)) continue;
         picked++;
-        if (show) show_rule(o, r, verbose);
-        else if (del) fw(NOVAFWC_RULE_DELETE, r, &hr);
-        else {
+        if (show) show_rule(r, verbose);
+        else if (del) {
+            fw(NOVAFWC_RULE_DELETE, r, &hr);
+            if (hr) { refused(hr, NULL, "The rule could not be deleted."); goto done; }
+        } else {
             const char *why = rule_fields(r, kv, sel, n);
-            if (why) { err(o, why); goto done; }
+            if (why) { err(why); goto done; }
             fw(NOVAFWC_RULE_SET, r, &hr);
-            if (hr) { err(o, r->desc[0] ? r->desc : "The rule could not be changed."); goto done; }
+            if (hr) { refused(hr, r->desc, "The rule could not be changed."); goto done; }
         }
     }
-    if (!picked) { say(o, "No rules match the specified criteria."); goto done; }
-    say(o, "");
-    if (del) { sayf(o, "Deleted %d rule(s).", picked); }
-    else if (set) { sayf(o, "Updated %d rule(s).", picked); }
-    say(o, "Ok.");
-    say(o, "");
+    if (!picked) { err("No rules match the specified criteria."); goto done; }
+    say("");
+    if (del) { sayf("Deleted %d rule(s).", picked); }
+    else if (set) { sayf("Updated %d rule(s).", picked); }
+    say("Ok.");
+    say("");
 done:
-    kfree(kv);
-    kfree(r);
+    free(kv);
+    free(r);
 }
 
 static const char *const g_names[3] = { "Domain", "Private", "Public" };
@@ -298,13 +288,13 @@ static int which(const char *s)
     if (is(s, "publicprofile")) return 4;
     if (is(s, "currentprofile")) {
         UINT32 hr;
-        INT64 cur = fw(NOVAFWC_CURRENT, NULL, &hr);
+        int cur = fw(NOVAFWC_CURRENT, NULL, &hr);
         return cur == NOVAFW_DOMAIN ? 1 : cur == NOVAFW_PRIVATE ? 2 : 4;
     }
     return 0;
 }
 
-static void show_profiles(Out *o, int mask)
+static void show_profiles(int mask)
 {
     for (int i = 0; i < 3; i++) {
         if (!(mask & (1 << i))) continue;
@@ -313,50 +303,50 @@ static void show_profiles(Out *o, int mask)
         p.profile = g_bits[i];
         UINT32 hr;
         fw(NOVAFWC_PROFILE_GET, &p, &hr);
-        say(o, "");
-        sayf(o, "%s Profile Settings:", g_names[i]);
-        say(o, "----------------------------------------------------------------------");
-        sayf(o, "State                                 %s", p.enabled ? "ON" : "OFF");
-        sayf(o, "Firewall Policy                       %s,%s",
+        say("");
+        sayf("%s Profile Settings:", g_names[i]);
+        say("----------------------------------------------------------------------");
+        sayf("State                                 %s", p.enabled ? "ON" : "OFF");
+        sayf("Firewall Policy                       %s,%s",
              p.block_all ? "BlockInboundAlways" : p.default_in ? "AllowInbound" : "BlockInbound",
              p.default_out ? "AllowOutbound" : "BlockOutbound");
-        say(o, "LocalFirewallRules                    N/A (GPO-store only)");
-        say(o, "LocalConSecRules                      N/A (GPO-store only)");
-        say(o, "InboundUserNotification               Enable");
-        sayf(o, "RemoteManagement                      Disable");
-        sayf(o, "UnicastResponseToMulticast            %s", p.unicast_off ? "Disable" : "Enable");
+        say("LocalFirewallRules                    N/A (GPO-store only)");
+        say("LocalConSecRules                      N/A (GPO-store only)");
+        say("InboundUserNotification               Enable");
+        sayf("RemoteManagement                      Disable");
+        sayf("UnicastResponseToMulticast            %s", p.unicast_off ? "Disable" : "Enable");
     }
-    say(o, "Ok.");
-    say(o, "");
+    say("Ok.");
+    say("");
 }
 
-void NetshAdvfirewall(int argc, char **argv, NetshOut out, void *ctx)
+static void advfirewall(int argc, char **argv)
 {
-    Out o = { out, ctx };
     static const char usage[] =
         "Usage: netsh advfirewall firewall add|delete|show|set rule ...\n"
         "       netsh advfirewall set allprofiles|currentprofile|domainprofile|privateprofile|publicprofile state on|off\n"
         "       netsh advfirewall set ...profile firewallpolicy blockinbound|blockinboundalways|allowinbound,allowoutbound|blockoutbound\n"
         "       netsh advfirewall show allprofiles|currentprofile|domainprofile|privateprofile|publicprofile\n"
         "       netsh advfirewall reset";
-    if (argc < 3) { err(&o, usage); return; }
-    if (is(argv[2], "firewall")) { cmd_rules(&o, argc, argv); return; }
+    if (argc < 3) { err(usage); return; }
+    if (is(argv[2], "firewall")) { cmd_rules(argc, argv); return; }
     UINT32 hr;
     if (is(argv[2], "reset")) {
         fw(NOVAFWC_RESTORE_DEFAULTS, NULL, &hr);
-        say(&o, "Ok.");
-        say(&o, "");
+        if (hr) { refused(hr, NULL, "The firewall could not be reset."); return; }
+        say("Ok.");
+        say("");
         return;
     }
     if (is(argv[2], "show")) {
         int m = argc > 3 ? which(argv[3]) : 0;
-        if (!m) { err(&o, usage); return; }
-        show_profiles(&o, m);
+        if (!m) { err(usage); return; }
+        show_profiles(m);
         return;
     }
-    if (!is(argv[2], "set") || argc < 6) { err(&o, usage); return; }
+    if (!is(argv[2], "set") || argc < 6) { err(usage); return; }
     int m = which(argv[3]);
-    if (!m) { err(&o, usage); return; }
+    if (!m) { err(usage); return; }
     for (int i = 0; i < 3; i++) {
         if (!(m & (1 << i))) continue;
         NovaFwProfile p;
@@ -366,25 +356,34 @@ void NetshAdvfirewall(int argc, char **argv, NetshOut out, void *ctx)
         if (is(argv[4], "state")) {
             if (is(argv[5], "on")) p.enabled = 1;
             else if (is(argv[5], "off")) p.enabled = 0;
-            else { err(&o, "state must be on or off."); return; }
+            else { err("state must be on or off."); return; }
         } else if (is(argv[4], "firewallpolicy")) {
             char pol[64];
             strncpy(pol, argv[5], sizeof(pol) - 1);
             pol[sizeof(pol) - 1] = 0;
             char *comma = strchr(pol, ',');
-            if (!comma) { err(&o, "firewallpolicy is inbound,outbound (blockinbound,allowoutbound)."); return; }
+            if (!comma) { err("firewallpolicy is inbound,outbound (blockinbound,allowoutbound)."); return; }
             *comma = 0;
             const char *in = pol, *outp = comma + 1;
             if (is(in, "blockinbound")) { p.default_in = 0; p.block_all = 0; }
             else if (is(in, "blockinboundalways")) { p.default_in = 0; p.block_all = 1; }
             else if (is(in, "allowinbound")) { p.default_in = 1; p.block_all = 0; }
-            else if (!is(in, "notconfigured")) { err(&o, "The inbound policy is not valid."); return; }
+            else if (!is(in, "notconfigured")) { err("The inbound policy is not valid."); return; }
             if (is(outp, "allowoutbound")) p.default_out = 1;
             else if (is(outp, "blockoutbound")) p.default_out = 0;
-            else if (!is(outp, "notconfigured")) { err(&o, "The outbound policy is not valid."); return; }
-        } else { err(&o, usage); return; }
+            else if (!is(outp, "notconfigured")) { err("The outbound policy is not valid."); return; }
+        } else { err(usage); return; }
         fw(NOVAFWC_PROFILE_SET, &p, &hr);
+        if (hr) { refused(hr, NULL, "The profile could not be changed."); return; }
     }
-    say(&o, "Ok.");
-    say(&o, "");
+    say("Ok.");
+    say("");
+}
+
+int main(int argc, char **argv)
+{
+    if (argc > 1 && is(argv[1], "advfirewall")) { advfirewall(argc, argv); return g_failed; }
+    err("Usage: netsh advfirewall firewall|set|show|reset ...\n"
+        "       (netsh interface and netsh wlan are commands of the Terminal)");
+    return g_failed;
 }

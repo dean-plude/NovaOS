@@ -115,6 +115,7 @@ typedef struct {
     int         maxw, maxh;         /* the largest client area, logical px (pmaxw / scale) */
     int         pmaxw, pmaxh;       /* the bitmap's size in pixels */
     int         lmaxw, lmaxh;       /* the largest monitor's size, logical px (maxw at scale 1) */
+    bool        glass;              /* CTL_GLASS: drawn over frosted glass, by each pixel's opacity */
     int         scale;              /* bitmap pixels per logical pixel: 1, or 2 for a DPI-aware
                                        program's window on a 192 DPI monitor (CTL_SET_SCALE) */
     volatile int cw, ch;            /* client size (logical px) */
@@ -441,7 +442,7 @@ static void gui_paint(WND *w)
             ok = um_read(g->proc, g->bitmap + (((UINT64)(y + sy) * k + j) * g->stride + (UINT64)(sx + x0) * k) * 4,
                          row + j * n * k, (UINT64)n * k * 4);
         if (!ok) break;
-        GdiBlitBGRAScaled(RECT(cr.x + x0, cr.y + y, n, 1), row, n * k, k);
+        (g->glass ? GdiBlendBGRAScaled : GdiBlitBGRAScaled)(RECT(cr.x + x0, cr.y + y, n, 1), row, n * k, k);
         DisplayStatAdd(DISPLAY_STAT_PAINTED, (UINT64)n * k * k * 4);
     }
 }
@@ -1496,6 +1497,19 @@ static UINT64 sys_gui_killtimer(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
  * back to; returns how many.  novaui.dll opens a window at the first step
  * of the cascade that none has, as AppCreateWindow does */
 #define CTL_WINDOW_TOPS    64
+/* GLASS: the window (hwnd) shows the desktop's frosted glass behind it, as
+ * File Explorer does (WND.acrylic; other themes show the colour alone):
+ * its pixels' high byte is their opacity and their colours are multiplied
+ * by it.  arg: 1 | COLORREF << 8 of the window behind the glass, or 0: an
+ * ordinary window again (novaui.dll, through user32's NovaDrawGlass) */
+#define CTL_GLASS          65
+/* SHELL_OPEN: ptr = 1,024 bytes with a full path, UTF-8, NUL-terminated:
+ * the desktop opens it as a double click on it does (a folder in File
+ * Explorer, a document in its app, a program, a package, a shortcut's
+ * target), as the user; so not for programs of low integrity (a
+ * browser's sandbox).  hwnd and arg are 0.  Returns 1 if there is such
+ * a file or folder */
+#define CTL_SHELL_OPEN     66
 #define GUI_TAGS         2048
 #define GUI_TAG_MIN      4               /* keeps every handle above 0xFFFF */
 #define GUI_TAG_SHIFT    14
@@ -2907,6 +2921,16 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         DesktopUnlock();
         return NT_SUCCESS(CopyToUser((void *)(uintptr_t)a4, tops, (size_t)n * sizeof(INT32))) ? (UINT64)n : 0;
     }
+    if (a2 == CTL_SHELL_OPEN) {
+        if (um_caller_integrity() < 0x2000) return 0;     /* (a sandboxed program: what opens would not be) */
+        char *path = kmalloc(1024);
+        if (!path) return 0;
+        bool ok = NT_SUCCESS(CopyFromUser(path, (const void *)(uintptr_t)a4, 1024));
+        path[1023] = 0;
+        ok = ok && DesktopOpenPath(path);
+        kfree(path);
+        return ok ? 1 : 0;
+    }
     if (a2 == CTL_SCREEN_READ) {
         struct { INT32 x, y, w, h; UINT64 out; } q;
         if (!NT_SUCCESS(CopyFromUser(&q, (const void *)(uintptr_t)a4, sizeof(q))) || q.w <= 0 || q.h <= 0 || q.w > 16384 || q.h > 16384)
@@ -3177,6 +3201,11 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
             kfree(badge);
             return rv;
         }
+        case CTL_GLASS:
+            g->glass = w->acrylic = (a3 & 1) != 0;
+            if (g->glass) w->client_bg = (GdiColor)(a3 >> 8 & 0xFFFFFF);
+            rv = 1;
+            break;
         case CTL_SET_FRAME: {
             if (w->popup) break;
             if (g->host) {                      /* embedded: frameless now; the frame comes back when it is let go */

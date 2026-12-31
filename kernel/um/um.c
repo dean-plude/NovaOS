@@ -3644,22 +3644,29 @@ void UmKill(UmProcess *p, UINT32 status)
 typedef struct {
     RamNode   *exe, *cwd;
     char      *cmdline;
-    bool       service;                     /* in no account's sign-in (services.exe) */
+    int        system;                      /* UM_SERVICES or UM_LSASS: as the system, in no account's sign-in */
     int        elevate;                     /* UM_ELEVATE_* */
 } SpawnJob;
 
-static UINT32 g_services_pid;                /* services.exe, which runs as long as the PC does */
-static UINT64 g_services_end;                /* when it ended all the same; 0 it has not */
+static UINT32 g_system_pid[UM_LSASS + 1];    /* services.exe and lsass.exe, which run as long as the PC does */
+static UINT64 g_system_end[UM_LSASS + 1];    /* when one ended all the same; 0 it has not */
+
+bool um_is_lsass(void)
+{
+    UmProcess *p = UmCurrent();
+    return p && p->pid == g_system_pid[UM_LSASS];
+}
 
 /* Called with the desktop lock held once; @j is freed */
 static void spawn_run(SpawnJob *j, bool yield)
 {
     char err[160];
-    /* (services.exe: as the system, as on Windows, whoever is signed in; it
-     * writes the services' state in HKLM, and what it starts has its token) */
-    UmProcess *p = um_spawn_image(j->exe, j->cwd, NULL, yield, j->service ? UM_ELEVATE_SILENT : j->elevate,
+    /* (services.exe and lsass.exe: as the system, as on Windows, whoever is
+     * signed in; services.exe writes the services' state in HKLM, and what
+     * it starts has its token) */
+    UmProcess *p = um_spawn_image(j->exe, j->cwd, NULL, yield, j->system ? UM_ELEVATE_SILENT : j->elevate,
                                   err, sizeof(err));
-    if (p && j->service) {
+    if (p && j->system) {
         UmObject *t = um_token_new_system();
         um_registry_create_key("User\\S-1-5-18\\Software");
         p->session = 0;
@@ -3667,11 +3674,14 @@ static void spawn_run(SpawnJob *j, bool yield)
             um_ob_unref(p->token);
             p->token = t;
         }
+        g_system_pid[j->system] = p->pid;           /* (before it runs: um_is_lsass) */
     }
     if (p) p = um_spawn_finish(p, j->exe, j->cmdline, NULL, err, sizeof(err));
-    if (p && j->service) g_services_pid = p->pid;
     if (p) UmDetach(p);
-    else kprintf("[UM] Cannot start %s: %s\n", j->exe->name, err);
+    else {
+        kprintf("[UM] Cannot start %s: %s\n", j->exe->name, err);
+        if (j->system) { g_system_pid[j->system] = 0; g_system_end[j->system] = sched_ticks(); }
+    }
     RamfsUnpin(j->exe);
     RamfsUnref(j->cwd);
     kfree(j->cmdline);
@@ -3686,7 +3696,7 @@ static void spawn_thread(void *arg)
 }
 
 /* False: out of memory */
-static bool spawn_start(RamNode *exe, const char *cmdline, RamNode *cwd, bool service, int elevate)
+static bool spawn_start(RamNode *exe, const char *cmdline, RamNode *cwd, int system, int elevate)
 {
     SpawnJob *j = kzalloc(sizeof(*j));
     if (!j) return false;
@@ -3697,7 +3707,7 @@ static bool spawn_start(RamNode *exe, const char *cmdline, RamNode *cwd, bool se
     if (!j->cmdline) { kfree(j); return false; }
     j->exe = exe;
     j->cwd = cwd ? cwd : RamfsRoot();
-    j->service = service;
+    j->system = system;
     j->elevate = elevate;
     RamfsPin(exe);
     RamfsRef(j->cwd);
@@ -3716,33 +3726,35 @@ bool UmIsGuiProgram(RamNode *exe)
 
 bool UmSpawnDetached(RamNode *exe, const char *cmdline, RamNode *cwd)
 {
-    return spawn_start(exe, cmdline, cwd, false, UM_ELEVATE_MANIFEST);
+    return spawn_start(exe, cmdline, cwd, 0, UM_ELEVATE_MANIFEST);
 }
 
 bool UmSpawnDetachedElevated(RamNode *exe, const char *cmdline, RamNode *cwd)
 {
-    return spawn_start(exe, cmdline, cwd, false, UM_ELEVATE_ASK);
+    return spawn_start(exe, cmdline, cwd, 0, UM_ELEVATE_ASK);
 }
 
 bool UmSpawnDetachedOwn(RamNode *exe, const char *cmdline, RamNode *cwd)
 {
-    return spawn_start(exe, cmdline, cwd, false, UM_ELEVATE_OWN);
+    return spawn_start(exe, cmdline, cwd, 0, UM_ELEVATE_OWN);
 }
 
 bool UmSpawnDetachedFull(RamNode *exe, const char *cmdline, RamNode *cwd)
 {
-    return spawn_start(exe, cmdline, cwd, false, UM_ELEVATE_FULL);
+    return spawn_start(exe, cmdline, cwd, 0, UM_ELEVATE_FULL);
 }
 
-bool UmSpawnService(RamNode *exe, const char *cmdline, RamNode *cwd)
+bool UmSpawnSystem(int which, RamNode *exe, const char *cmdline, RamNode *cwd)
 {
-    return spawn_start(exe, cmdline, cwd, true, UM_ELEVATE_MANIFEST);
+    return spawn_start(exe, cmdline, cwd, which, UM_ELEVATE_MANIFEST);
 }
 
-bool UmServicesEnded(void)
+/* (five seconds for the services, one for lsass: someone may be signing in) */
+bool UmSystemEnded(int which)
 {
-    if (!g_services_end || sched_ticks() - g_services_end < 500) return false;
-    g_services_end = 0;
+    UINT64 end = g_system_end[which];
+    if (!end || sched_ticks() - end < (which == UM_LSASS ? 100u : 500u)) return false;
+    g_system_end[which] = 0;
     return true;
 }
 
@@ -3850,7 +3862,8 @@ void UmPoll(void)
             FsUnlock();
         }
         if (p->released) {
-            if (p->pid == g_services_pid) g_services_end = sched_ticks();
+            for (int s = UM_SERVICES; s <= UM_LSASS; s++)
+                if (p->pid == g_system_pid[s]) { g_system_pid[s] = 0; g_system_end[s] = sched_ticks(); }
             plock(); g_procs[i] = NULL; punlock();
             IrqState st = ob_lock();                /* handles opened by others outlive it */
             if (p->exit_ob) { p->exit_ob->count = (INT32)p->exit_status; p->exit_ob->proc = NULL; p->exit_ob = NULL; }

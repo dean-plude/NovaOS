@@ -20953,6 +20953,24 @@ kernel for a service, `mpssvc.exe` ("Windows Defender Firewall").
   discoverable there) is a small window of Settings' now, which the tray's
   network icon starts.
 
+## Passwords and profiles leave the kernel
+
+Checking passwords, making and changing accounts, and making and deleting
+their profiles is a program's work now, `lsass.exe`, as on Windows. The
+kernel keeps the door (`NtNovaAccount`, which looks at who asks) and reads
+the accounts for the tokens it makes; Argon2 left it.
+
+- The desktop starts `lsass.exe` as the system before the sign-in screen,
+  and again if it ends. A sign-in meanwhile waits for it.
+- Only that process may open `HKLM\SAM\SAM`; administrators may not, as
+  before.
+- The sign-in screen and UAC's prompt no longer stop the desktop while a
+  password is checked: they say "Signing in..." and "Checking...".
+- With `lsass.exe` away for 20 seconds, `LogonUser` and the `NetUser` calls
+  fail with `ERROR_NO_LOGON_SERVERS`.
+- The kernel asks `lsass.exe` and the Wi-Fi service in the same way now
+  (`kernel/um/um_ask.c`).
+
 ## All of netsh is a program
 
 `netsh interface ipv4` and `netsh wlan` moved from the kernel's Terminal

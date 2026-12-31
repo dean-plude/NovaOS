@@ -16,7 +16,7 @@
  * Enter presses the focused button (Yes at first) or, with the boxes,
  * Yes; Tab moves between the boxes and the buttons.  A wrong password
  * says "The user name or password is incorrect." and refuses the next try
- * for a second, as the sign-in screen does.
+ * for a second, as the sign-in screen does (lsass checks it meanwhile).
  */
 
 #include "consent.h"
@@ -45,6 +45,8 @@ static char g_user[UM_ACCOUNT_NAME_MAX + 1], g_pw[UM_PASSWORD_MAX + 1];
 static int g_userlen, g_pwlen;
 static const char *g_msg;
 static UINT64 g_retry_at;
+static UmCheck g_check;                    /* the password lsass is checking */
+static UINT32 g_checking;                  /* ... for this prompt (g_serial); 0 none */
 
 #define C_SURFACE GDI_C(0x2B, 0x2B, 0x2B)
 #define C_FOOT    GDI_C(0x20, 0x20, 0x20)
@@ -93,8 +95,11 @@ static UINT32 g_serial;                     /* prompts shown so far */
 bool ConsentActive(void) { return g_on; }
 UINT32 ConsentSerial(void) { return g_serial; }
 
+static void checked(void);
+
 void ConsentPoll(void)
 {
+    if (g_checking) checked();
     if (g_on || !__atomic_load_n(&g_pending, __ATOMIC_ACQUIRE) || LogonActive()) return;
     g_pending = 0;
     g_serial++;
@@ -195,7 +200,7 @@ void ConsentDraw(void)
         GdiTextT(x, y + 160, "To continue, enter an admin user name and password.", C_TEXT);
         field(0, "User name");
         field(1, "Password");
-        if (g_msg) GdiTextT(x, r_field(1).y + FIELD_H + 6, g_msg, C_ERROR);
+        if (g_msg) GdiTextT(x, r_field(1).y + FIELD_H + 6, g_msg, g_checking ? C_DIM : C_ERROR);
     }
     GdiFillRect(RECT(d.x + 1, r_button(0).y - 16, d.w - 2, d.y + d.h - (r_button(0).y - 16) - 8), C_FOOT);
     button(0);
@@ -208,21 +213,35 @@ void ConsentDraw(void)
 static void yes(void)
 {
     if (!g_cred) { answer(g_self); return; }
-    if (sched_ticks() < g_retry_at) return;                        /* (a second after a wrong one) */
+    if (g_checking || sched_ticks() < g_retry_at) return;          /* (a second after a wrong one) */
+    if (um_check_start(&g_check, LSA_LOGON, 0, g_user, g_pw)) g_checking = g_serial;
+    wipe();
+    g_msg = "Checking...";
+    WmInvalidate();
+}
+
+/* lsass's answer, once it is there */
+static void checked(void)
+{
+    UINT32 rid, st;
+    if (!um_check_done(&g_check, &rid, &st)) return;
+    bool mine = g_on && g_checking == g_serial;                    /* (else: answered No meanwhile) */
+    g_checking = 0;
+    if (!mine) return;
     UmAccount a;
-    bool ok = g_userlen && um_account_find(g_user, &a) && (a.flags & UM_ACCT_ADMIN) && !(a.flags & UM_ACCT_DISABLED) &&
-              um_account_verify(a.rid, g_pw);
-    if (!ok) {
-        kprintf("[UAC] Wrong administrator name or password for %s\n", g_name);
-        wipe();
-        g_msg = "The user name or password is incorrect.";
-        g_focus = 1;
-        g_retry_at = sched_ticks() + 100;
-        WmInvalidate();
+    if (!st && um_account_get(rid, &a) && (a.flags & UM_ACCT_ADMIN) && !(a.flags & UM_ACCT_DISABLED)) {
+        kprintf("[UAC] %s approved %s\n", a.name, g_name);
+        answer(rid);
         return;
     }
-    kprintf("[UAC] %s approved %s\n", a.name, g_name);
-    answer(a.rid);
+    if (st == 0xC000005Eu) g_msg = "This isn't available right now. Try again.";   /* STATUS_NO_LOGON_SERVERS */
+    else {
+        kprintf("[UAC] Wrong administrator name or password for %s\n", g_name);
+        g_msg = "The user name or password is incorrect.";
+        g_retry_at = sched_ticks() + 100;
+    }
+    g_focus = 1;
+    WmInvalidate();
 }
 
 void ConsentKey(const KeyEvent *k)
@@ -242,7 +261,7 @@ void ConsentKey(const KeyEvent *k)
         WmInvalidate();
         return;
     }
-    if (g_focus > 1 || k->ctrl || k->alt) return;
+    if (g_checking || g_focus > 1 || k->ctrl || k->alt) return;
     if (k->scancode == KEY_BACKSPACE) {
         if (g_focus == 0 && g_userlen) g_user[--g_userlen] = 0;
         if (g_focus == 1 && g_pwlen) g_pw[--g_pwlen] = 0;

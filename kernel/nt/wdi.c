@@ -56,7 +56,7 @@
  * over WPA2 on a transition-mode network) authenticates with the password
  * first, as Windows does it: the driver sends and receives SAE's
  * authentication frames, NovaOS makes and checks what is in them: the Wi-Fi
- * service does (signin.h; userland/programs/wlansvc/sae.c).
+ * service does (novasignin.h; userland/programs/wlansvc/sae.c).
  * While OID_WDI_TASK_CONNECT is pending, each of the driver's
  * NDIS_STATUS_WDI_INDICATION_SAE_AUTH_PARAMS_NEEDED (it needs the commit,
  * here is the access point's commit or confirm, or an error) is queued and
@@ -72,7 +72,9 @@
 #include "wdi.h"
 #include "wlan.h"
 #include "wpa.h"
-#include "signin.h"
+#include "../um/um_ask.h"
+#include "../um/um.h"
+#include "../../userland/include/novasignin.h"
 #include "../ke/irql.h"
 #include "../ke/printf.h"
 #include "../ke/scheduler.h"
@@ -1060,13 +1062,17 @@ static bool install_keys(WdiHost *w, UINT8 *buf, bool pairwise)
  * message 3 or a group message the keys installed (once the reply has
  * gone, so it goes out under the old keys).  The caller holds the command
  * lock.  Returns the last frame's WPA_* outcome that was not a drop. */
+UM_DOOR(g_signin, NovaSignin, "[WLAN] The Wi-Fi service");
+
+UINT64 WdiSigninAnswer(UINT64 ptr) { return um_answer(&g_signin, ptr); }
+
 /* What the Wi-Fi service's sign-in is about: @op, for this adapter */
 static bool ask(WdiHost *w, UINT32 op)
 {
     w->q.op = op;
     w->q.adapter = (UINT32)(w - g_hosts);
     ksnprintf(w->q.service, sizeof(w->q.service), "%s", w->info.service);
-    return SigninAsk(&w->q);
+    return um_ask(&g_signin, &w->q);
 }
 
 /* It is over, one way or the other */

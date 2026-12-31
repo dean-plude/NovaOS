@@ -18,7 +18,7 @@
 #include "../hal/display.h"
 #include "../hal/fwcfg.h"
 #include "../hal/serial.h"
-#include "../nt/signin.h"
+#include "../nt/wlan.h"
 #include "../wm/desktop.h"
 #include "../apps/iconset.h"
 #include "../../userland/include/novasys.h"
@@ -171,7 +171,8 @@ UINT64 UmSystemCtl(UINT64 op, UINT64 ptr)
     case SYSTEM_CTL_UPDATE:         return update(ptr);
     case SYSTEM_CTL_UPDATE_STAGE:   return stage(ptr);
     case SYSTEM_CTL_REPORT:         return UmSystemReport(ptr);
-    case SYSTEM_CTL_SIGNIN:         return SigninServe(ptr);
+    case SYSTEM_CTL_SIGNIN:         return um_caller_is_admin() ? WdiSigninAnswer(ptr) : 0;
+    case SYSTEM_CTL_LSA:            return um_lsa_answer(ptr);
     case SYSTEM_CTL_EXIT:           return process_exit(ptr);
     case SYSTEM_CTL_SERIAL:         return serial(ptr);
     case SYSTEM_CTL_RESET:          return um_caller_is_admin() && ResetRequest() ? 1 : 0;

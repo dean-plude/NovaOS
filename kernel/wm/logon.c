@@ -5,10 +5,10 @@
  * behind it frosted, the time and date at the top, the account's
  * initial in a circle with its name below, and the password box with
  * its arrow.  A wrong password says so and refuses the next try for a
- * second (um_account_verify does not wait: this is the desktop's thread);
- * the right one signs the account in
- * (um_session_set: its profile and token for what the desktop starts
- * from then on) or, on a locked screen, gives the desktop back.
+ * second; the right one signs the account in (um_session_set: its token
+ * for what the desktop starts from then on) or, on a locked screen, gives
+ * the desktop back.  lsass checks the password, and makes the account's
+ * profile at its first sign-in, while this screen says "Signing in...".
  *
  * Fast user switching: with more than one account the others are listed
  * in the corner, on the lock screen too.  Signing in as another while one
@@ -43,6 +43,8 @@ static volatile UINT32 g_signout_req;      /* an account to sign out (LogonSignO
 static char g_pw[UM_PASSWORD_MAX + 1];
 static int g_pwlen;
 static const char *g_msg;
+static UmCheck g_check;                    /* the password lsass is checking */
+static UINT32 g_checking;                  /* ... whose: 0 none */
 static UINT64 g_retry_at;                  /* a wrong password: the next try not before (ticks) */
 
 #define C_TEXT   0xFFFFFF
@@ -137,8 +139,11 @@ static void sign_out(UINT32 rid)
     WmInvalidate();
 }
 
+static void checked(void);
+
 void LogonPoll(void)
 {
+    if (g_checking) checked();
     UINT32 out = __atomic_exchange_n(&g_signout_req, 0, __ATOMIC_ACQ_REL);
     if (out) sign_out(out);
     if (!__atomic_exchange_n(&g_lock_req, false, __ATOMIC_ACQ_REL)) return;
@@ -233,7 +238,8 @@ void LogonDraw(void)
         GdiRoundBorderAlpha(b, 6, 0xFFFFFF, 110);
         GdiTextCenter(b.x, b.y + (FIELD_H - GDI_FONT_H) / 2, b.w, g_mode == MODE_LOCK && a->rid == um_session_rid() ? "Unlock" : "Sign in", C_TEXT);
     }
-    if (g_msg) GdiTextShadowCenter(0, r_field().y + FIELD_H + 16, w, g_msg, C_ERROR, 140);
+    if (g_checking) GdiTextShadowCenter(0, r_field().y + FIELD_H + 16, w, "Signing in...", C_TEXT, 140);
+    else if (g_msg) GdiTextShadowCenter(0, r_field().y + FIELD_H + 16, w, g_msg, C_ERROR, 140);
     bool mine = a->rid == um_session_rid();
     if (g_mode == MODE_LOCK && mine) GdiTextShadowCenter(0, r_field().y + FIELD_H + 40, w, "Locked", C_DIM, 120);
     else if (g_on[g_sel] && !mine) GdiTextShadowCenter(0, r_field().y + FIELD_H + 40, w, "Signed in", C_DIM, 120);
@@ -254,19 +260,8 @@ void LogonDraw(void)
 /* -----------------------------------------------------------------------
  * Input
  * ----------------------------------------------------------------------- */
-static void submit(void)
+static void sign_in(const UmAccount *a)
 {
-    const UmAccount *a = &g_acct[g_sel];
-    if (sched_ticks() < g_retry_at) return;                         /* (a second after a wrong one) */
-    if (a->password && !um_account_verify(a->rid, g_pw)) {
-        wipe();
-        g_retry_at = sched_ticks() + 100;
-        g_msg = "The password is incorrect. Try again.";
-        kprintf("[LOGON] Wrong password for %s\n", a->name);
-        WmInvalidate();
-        return;
-    }
-    wipe();
     UINT32 was = um_session_rid();
     if (g_mode == MODE_LOCK && a->rid == was && um_session_signed_in(was)) kprintf("[LOGON] %s unlocked the screen\n", a->name);
     else {
@@ -285,9 +280,41 @@ static void submit(void)
     WmInvalidate();
 }
 
+static void submit(void)
+{
+    const UmAccount *a = &g_acct[g_sel];
+    if (g_checking || sched_ticks() < g_retry_at) return;           /* (a second after a wrong one) */
+    if (!a->password && a->profile[0]) { sign_in(a); return; }
+    if (um_check_start(&g_check, LSA_SIGN_IN, a->rid, "", g_pw)) g_checking = a->rid;
+    wipe();
+    g_msg = NULL;
+    WmInvalidate();
+}
+
+/* lsass's answer, once it is there */
+static void checked(void)
+{
+    UINT32 rid, st;
+    if (!um_check_done(&g_check, &rid, &st)) return;
+    UINT32 whose = g_checking;
+    g_checking = 0;
+    WmInvalidate();
+    const UmAccount *a = &g_acct[g_sel];
+    if (g_mode == MODE_OFF || a->rid != whose) return;
+    if (!st) { sign_in(a); return; }
+    if (st == 0xC000006Du) {                                        /* STATUS_LOGON_FAILURE */
+        g_retry_at = sched_ticks() + 100;
+        g_msg = "The password is incorrect. Try again.";
+        kprintf("[LOGON] Wrong password for %s\n", a->name);
+    } else {
+        g_msg = "Signing in isn't available right now. Try again.";
+        kprintf("[LOGON] %s cannot sign in: 0x%08x\n", a->name, st);
+    }
+}
+
 static void choose(int i)
 {
-    if (i < 0 || i >= g_n || i == g_sel) return;
+    if (g_checking || i < 0 || i >= g_n || i == g_sel) return;
     g_sel = i;
     wipe();
     g_msg = NULL;
@@ -296,7 +323,7 @@ static void choose(int i)
 
 void LogonKey(const KeyEvent *k)
 {
-    if (!k->pressed || g_mode == MODE_OFF) return;
+    if (!k->pressed || g_mode == MODE_OFF || g_checking) return;
     if (k->scancode == KEY_ENTER && !k->alt) { submit(); return; }
     if (k->scancode == KEY_ESC) { wipe(); g_msg = NULL; WmInvalidate(); return; }
     if (k->scancode == KEY_BACKSPACE) { if (g_pwlen) g_pw[--g_pwlen] = 0; WmInvalidate(); return; }

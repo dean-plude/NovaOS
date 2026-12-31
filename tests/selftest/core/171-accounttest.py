@@ -1,4 +1,4 @@
-# accounttest: local accounts and sign-in (kernel/um/um_accounts.c, wm/logon.c; tools/selftest.py's core suite).
+# accounttest: local accounts and sign-in (userland/programs/lsass.c, kernel/um/um_accounts.c, wm/logon.c; tools/selftest.py's core suite).
 # Half-way it locks the screen with a password on the first account: the test types a wrong one
 # (refused, "The password is incorrect"), then the right one, which unlocks it.  The screenshot is
 # the lock screen, as the test found it.
@@ -18,8 +18,10 @@ DOC = ('`accounttest` (local accounts: NetUserAdd/Enum/GetInfo/SetInfo/ChangePas
        'HKEY_CURRENT_USER and environment, CreateProcessAsUser, DeleteProfile; the lock screen refusing a wrong '
        'password and unlocking with the right one)')
 TESTS = [
+    # lsass checks the passwords; the desktop starts it again, and the questions meanwhile wait
+    Test('lsass killed', 'sudo taskkill /f /im lsass.exe', [r'SUCCESS: .*"lsass\.exe"'], builtin=True),
     Test('accounttest', 'accounttest', [r'accounttest: \d+ passed, 0 failed'],
          timeout=300, shot=r'accounttest: the screen is locked',
          acts=[(r'accounttest: the screen is locked', unlock)],
-         boot_expect=[r'\[LOGON\] Wrong password for ', r'\[LOGON\] .+ unlocked the screen']),
+         boot_expect=[r'\[SHELL\] lsass\.exe ended: starting it again', r'\[LOGON\] Wrong password for ', r'\[LOGON\] .+ unlocked the screen']),
 ]

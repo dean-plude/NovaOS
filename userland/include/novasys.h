@@ -27,6 +27,7 @@ enum {
     SYSTEM_CTL_REPORT,         /* ptr = NovaSysReport; NOVASYS_REPORT_* */
     SYSTEM_CTL_SIGNIN,         /* ptr = NovaSignin (novasignin.h): the Wi-Fi service answers and waits for the next question */
     SYSTEM_CTL_EXIT,           /* ptr = NovaSysExit: how a process ended; 1, or 0 if the handle is not a process's */
+    SYSTEM_CTL_LSA,            /* ptr = NovaLsa (novalsa.h): lsass.exe answers and waits for the next question */
     SYSTEM_CTL_SERIAL,         /* ptr = NovaSysSerial: the Terminal's text on the serial port; 1 */
 };
 

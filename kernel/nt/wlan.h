@@ -100,3 +100,4 @@ WdiHost *WdiAttach(void *adapter, const char *service, const char *desc, WdiRequ
 void     WdiIndicate(void *adapter, UINT32 code, const void *buf, UINT32 len);
 /* Before MiniportWdiCloseAdapter: disconnects, deletes the port, stops the data path */
 void     WdiDetach(WdiHost *w);
+UINT64   WdiSigninAnswer(UINT64 ptr);          /* the Wi-Fi service's call (novasignin.h) */

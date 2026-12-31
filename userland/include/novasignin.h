@@ -40,8 +40,8 @@ enum {
 #define SIGNIN_MORE 1
 
 typedef struct {
-    unsigned int   op, adapter;                 /* (each adapter's sign-in is its own) */
-    unsigned int   seq;                         /* (the kernel's: an answer goes with its question) */
+    unsigned int   op, seq;                     /* (seq: the kernel's, an answer goes with its question) */
+    unsigned int   adapter;                     /* (each adapter's sign-in is its own) */
     int            result;
     char           service[64];                 /* the adapter's driver, for the log */
     char           user[128], secret[128];

@@ -1,32 +1,24 @@
 /*
- * um_accounts.c — local user accounts (the SAM), profiles and the
- * interactive session
+ * um_accounts.c — local user accounts (the SAM) and the interactive
+ * session
  *
  * Accounts live where Windows keeps them, in the registry under
- * HKLM\SAM\SAM\Domains\Account\Users\<RID as 8 hex digits> (no program may
- * open that key: um_registry.c refuses it, as Windows lets only SYSTEM):
+ * HKLM\SAM\SAM\Domains\Account\Users\<RID as 8 hex digits> (no program but
+ * lsass may open that key: um_registry.c refuses it):
  *
  *   Name          REG_SZ     the sign-in name (1-20 characters)
  *   FullName      REG_SZ     what the sign-in screen shows (may be empty)
  *   Flags         REG_DWORD  UM_ACCT_ADMIN, UM_ACCT_DISABLED
- *   Hash          REG_BINARY the password: version 1, Argon2id's blocks and
- *                            passes, a 16-byte salt and the 32-byte hash
- *                            (no Hash: the account has no password)
+ *   Hash          REG_BINARY the password, hashed (none: it has no password)
  *
  * and HKLM\SAM\SAM\Domains\Account NextRid.  A user's SID is the machine
  * domain's, S-1-5-21-1000-2000-3000, and the RID: the first account (the
  * one Setup's first-boot screens name, welcome.exe) is 1001, as on
- * Windows, and every NovaOS before accounts ran as it.  Passwords are
- * hashed with Argon2id (Monocypher, BSD-2-Clause) rather than Windows' NT
- * hash: NovaOS speaks no NTLM, so nothing needs the weaker one.
+ * Windows, and every NovaOS before accounts ran as it.
  *
- * Profiles are C:\Users\<name> (Desktop, Documents, Downloads, Music,
- * Pictures, Videos, AppData\Roaming, AppData\Local\Temp), listed in
- * HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\<SID>
- * ProfileImagePath, with a DACL only the user, SYSTEM and Administrators
- * pass; the user's registry hive is HKEY_USERS\<SID>.  The first account
- * keeps the layout NovaOS had before accounts (its profile is C:\, with
- * C:\Desktop and C:\AppData) so nothing already installed moves.
+ * The kernel reads accounts, for the tokens it makes and the sign-in
+ * screen.  Passwords, changes to accounts and their profiles are lsass's
+ * (userland/programs/lsass.c), which it asks (novalsa.h).
  *
  * The interactive session is the account signed in on the screen
  * (wm/logon.c): programs the desktop starts get its token
@@ -36,7 +28,8 @@
  * a password or there are other accounts to choose from: then the
  * sign-in screen comes first, as on Windows.
  *
- * Programs reach all of this through NtNovaAccount (advapi32's LogonUser,
+ * Programs reach all of this through NtNovaAccount, which looks at who
+ * asks and passes on what is lsass's (advapi32's LogonUser,
  * netapi32's NetUser*, userenv's profiles, user32's LockWorkStation).
  */
 
@@ -47,9 +40,7 @@
 #include "../lib/string.h"
 #include "../mm/vmm.h"
 #include "../fs/ramfs.h"
-#include "../fs/fsec.h"
-#include "../ke/entropy.h"
-#include "monocypher.h"
+#include "um_ask.h"
 #include "../wm/logon.h"
 
 #define ST_SUCCESS              0x00000000u
@@ -66,6 +57,7 @@
 #define ST_PASSWORD_RESTRICTION 0xC000006Cu
 #define ST_LOGON_FAILURE        0xC000006Du
 #define ST_ACCOUNT_DISABLED     0xC0000072u
+#define ST_NO_LOGON_SERVERS     0xC000005Eu
 #define ST_TOO_MANY_HANDLES     0xC000011Fu
 #define ST_INVALID_INFO_CLASS   0xC0000003u
 
@@ -76,14 +68,7 @@
 #define FIRST_RID    1001
 #define MAX_ACCOUNTS 32
 
-#define HASH_VERSION 1
-#define HASH_BLOCKS  2048                   /* Argon2id: 2 MiB, */
-#define HASH_PASSES  3                      /* 3 passes */
-#define HASH_LEN     (1 + 4 + 4 + 16 + 32)
-
-/* Account changes and sign-ins, one at a time (hashing takes a moment,
- * so not a spinlock) */
-static UmLock g_lock;
+static UmLock g_lock;                      /* the first account made, and the accounts signed in */
 static volatile UINT32 g_session_rid;      /* 0: not read yet */
 /* The accounts signed in (fast user switching: one on the screen, the
  * others switched away from with their programs still running), in the
@@ -125,24 +110,10 @@ static bool ieq(const char *a, const char *b)
     return !*a && !*b;
 }
 
-/* Windows' rules for a user name: 1-20 characters, not only dots and
- * spaces, none of " / \ [ ] : ; | = , + * ? < > @ */
-bool um_account_name_ok(const char *n)
-{
-    size_t len = strlen(n);
-    if (!len || len > UM_ACCOUNT_NAME_MAX) return false;
-    bool real = false;
-    for (const char *p = n; *p; p++) {
-        if ((UINT8)*p < 0x20 || (UINT8)*p > 0x7E || strchr("\"/\\[]:;|=,+*?<>@", *p)) return false;
-        if (*p != '.' && *p != ' ') real = true;
-    }
-    return real && n[len - 1] != '.' && n[0] != ' ' && n[len - 1] != ' ';
-}
-
 /* The name the first-boot screens gave (um.c's USERNAME before accounts) */
 static void setup_name(char *out, int cap)
 {
-    if (!um_registry_get_sz(UM_SETUP_KEY, "UserName", out, cap) || !um_account_name_ok(out))
+    if (!um_registry_get_sz(UM_SETUP_KEY, "UserName", out, cap) || !out[0])
         ksnprintf(out, (size_t)cap, "dean");
 }
 
@@ -176,8 +147,8 @@ static bool read_account(UINT32 rid, UmAccount *a)
     a->rid = rid;
     um_registry_get_sz(k, "FullName", a->full, sizeof(a->full));
     um_registry_get_dword(k, "Flags", &a->flags);
-    UINT8 h[HASH_LEN];
-    a->password = um_registry_get_bin(k, "Hash", h, sizeof(h)) == HASH_LEN;
+    UINT8 h[64];
+    a->password = um_registry_get_bin(k, "Hash", h, sizeof(h)) >= 0;
     char sid[48], pk[160];
     um_account_sid_string(rid, sid, sizeof(sid));
     ksnprintf(pk, sizeof(pk), PROFILE_LIST "\\%s", sid);
@@ -252,177 +223,6 @@ bool um_account_find(const char *name, UmAccount *a)
     return found > 0;
 }
 
-/* -----------------------------------------------------------------------
- * Passwords
- * ----------------------------------------------------------------------- */
-static bool hash_password(const char *pw, const UINT8 salt[16], UINT32 blocks, UINT32 passes, UINT8 out[32])
-{
-    void *work = kmalloc((size_t)blocks * 1024);
-    if (!work) return false;
-    crypto_argon2_config cfg = { CRYPTO_ARGON2_ID, blocks, passes, 1 };
-    crypto_argon2_inputs in = { (const uint8_t *)pw, salt, (uint32_t)strlen(pw), 16 };
-    crypto_argon2(out, 32, work, cfg, in, crypto_argon2_no_extras);
-    crypto_wipe(work, (size_t)blocks * 1024);
-    kfree(work);
-    return true;
-}
-
-/* Store @pw as rid's password ("" removes it); caller holds g_lock */
-static UINT32 store_password(UINT32 rid, const char *pw)
-{
-    char k[96];
-    users_key(rid, k, sizeof(k));
-    if (!pw[0]) { um_registry_delete_value(k, "Hash"); return ST_SUCCESS; }
-    UINT8 h[HASH_LEN];
-    UINT32 blocks = HASH_BLOCKS, passes = HASH_PASSES;
-    h[0] = HASH_VERSION;
-    memcpy(h + 1, &blocks, 4);
-    memcpy(h + 5, &passes, 4);
-    EntropyGet(h + 9, 16);
-    if (!hash_password(pw, h + 9, blocks, passes, h + 25)) return ST_NO_MEMORY;
-    um_registry_set_bin(k, "Hash", h, sizeof(h));
-    crypto_wipe(h, sizeof(h));
-    return ST_SUCCESS;
-}
-
-/* Whether @pw is rid's password (an account without one takes "") */
-static bool password_ok(UINT32 rid, const char *pw)
-{
-    char k[96];
-    users_key(rid, k, sizeof(k));
-    UINT8 h[HASH_LEN], got[32];
-    int len = um_registry_get_bin(k, "Hash", h, sizeof(h));
-    if (len < 0) return !pw[0];
-    if (len != HASH_LEN || h[0] != HASH_VERSION) return false;
-    UINT32 blocks, passes;
-    memcpy(&blocks, h + 1, 4);
-    memcpy(&passes, h + 5, 4);
-    if (blocks < 8 || blocks > 65536 || !passes || passes > 16) return false;
-    if (!hash_password(pw, h + 9, blocks, passes, got)) return false;
-    bool ok = crypto_verify32(got, h + 25) == 0;
-    crypto_wipe(got, sizeof(got));
-    return ok;
-}
-
-/* (not under g_lock) */
-static void wait_a_second(void)
-{
-    for (int i = 0; i < 100; i++) sched_sleep_tick();
-}
-
-/* Sign-in: @name's account if @pw is its password.  A wrong one waits a
- * second (as Windows does) so passwords cannot be tried quickly */
-UINT32 um_account_logon(const char *name, const char *pw, UmAccount *a)
-{
-    if (!um_account_find(name, a)) { wait_a_second(); return ST_LOGON_FAILURE; }
-    um_lock(&g_lock);
-    bool ok = password_ok(a->rid, pw);
-    um_unlock(&g_lock);
-    if (!ok) {
-        kprintf("[ACCT] Sign-in as %s refused: wrong password\n", a->name);
-        wait_a_second();
-        return ST_LOGON_FAILURE;
-    }
-    if (a->flags & UM_ACCT_DISABLED) return ST_ACCOUNT_DISABLED;
-    return ST_SUCCESS;
-}
-
-bool um_account_verify(UINT32 rid, const char *pw)
-{
-    um_lock(&g_lock);
-    bool ok = password_ok(rid, pw);
-    um_unlock(&g_lock);
-    return ok;
-}
-
-bool um_account_check(UINT32 rid, const char *pw)
-{
-    bool ok = um_account_verify(rid, pw);
-    if (!ok) wait_a_second();
-    return ok;
-}
-
-/* -----------------------------------------------------------------------
- * Changes
- * ----------------------------------------------------------------------- */
-UINT32 um_account_add(const char *name, const char *pw, UINT32 flags, UINT32 *rid_out)
-{
-    if (!um_account_name_ok(name)) return ST_INVALID_ACCOUNT_NAME;
-    if (strlen(pw) > UM_PASSWORD_MAX) return ST_PASSWORD_RESTRICTION;
-    UmAccount a;
-    um_lock(&g_lock);                                               /* (the name checked and taken at once) */
-    int found = find_locked(name, &a);
-    if (found) { um_unlock(&g_lock); return found < 0 ? ST_NO_MEMORY : ST_USER_EXISTS; }
-    UINT32 rid = FIRST_RID + 1;
-    um_registry_get_dword(SAM_KEY, "NextRid", &rid);
-    if (rid <= FIRST_RID) rid = FIRST_RID + 1;
-    char k[96];
-    users_key(rid, k, sizeof(k));
-    um_registry_set_dword(SAM_KEY, "NextRid", rid + 1);          /* (RIDs are never reused) */
-    um_registry_set_sz(k, "Name", name);
-    um_registry_set_sz(k, "FullName", "");
-    um_registry_set_dword(k, "Flags", flags & (UM_ACCT_ADMIN | UM_ACCT_DISABLED));
-    UINT32 st = store_password(rid, pw);
-    um_unlock(&g_lock);
-    if (st) { um_registry_delete_tree(k); return st; }
-    char sid[48];
-    um_account_sid_string(rid, sid, sizeof(sid));
-    kprintf("[ACCT] Account %s added (%s, %s)\n", name, sid, (flags & UM_ACCT_ADMIN) ? "administrator" : "standard user");
-    if (rid_out) *rid_out = rid;
-    return ST_SUCCESS;
-}
-
-UINT32 um_account_set_password(UINT32 rid, const char *pw)
-{
-    if (strlen(pw) > UM_PASSWORD_MAX) return ST_PASSWORD_RESTRICTION;
-    UmAccount a;
-    if (!um_account_get(rid, &a)) return ST_NO_SUCH_USER;
-    um_lock(&g_lock);
-    UINT32 st = store_password(rid, pw);
-    um_unlock(&g_lock);
-    if (!st) kprintf("[ACCT] %s's password %s\n", a.name, pw[0] ? "set" : "removed");
-    return st;
-}
-
-bool um_account_rename(UINT32 rid, const char *name)
-{
-    UmAccount a, other;
-    if (!um_account_name_ok(name) || !um_account_get(rid, &a)) return false;
-    if (um_account_find(name, &other) && other.rid != rid) return false;
-    char k[96];
-    users_key(rid, k, sizeof(k));
-    um_lock(&g_lock);
-    um_registry_set_sz(k, "Name", name);
-    um_unlock(&g_lock);
-    return true;
-}
-
-/* The account type (Settings, Accounts): the last administrator stays one */
-UINT32 um_account_set_flags(UINT32 rid, UINT32 flags)
-{
-    UmAccount a;
-    flags &= UM_ACCT_ADMIN | UM_ACCT_DISABLED;
-    if (!um_account_get(rid, &a)) return ST_NO_SUCH_USER;
-    bool was = (a.flags & UM_ACCT_ADMIN) && !(a.flags & UM_ACCT_DISABLED);
-    bool stays = (flags & UM_ACCT_ADMIN) && !(flags & UM_ACCT_DISABLED);
-    if (was && !stays) {
-        UmAccount *all = kmalloc(sizeof(UmAccount) * MAX_ACCOUNTS);
-        if (!all) return ST_NO_MEMORY;
-        int n = um_accounts_list(all, MAX_ACCOUNTS), admins = 0;
-        for (int i = 0; i < n; i++) if ((all[i].flags & UM_ACCT_ADMIN) && !(all[i].flags & UM_ACCT_DISABLED)) admins++;
-        kfree(all);
-        if (admins <= 1) return ST_LAST_ADMIN;
-    }
-    char k[96];
-    users_key(rid, k, sizeof(k));
-    um_lock(&g_lock);
-    um_registry_set_dword(k, "Flags", flags);
-    um_unlock(&g_lock);
-    kprintf("[ACCT] %s is now %s%s\n", a.name, (flags & UM_ACCT_ADMIN) ? "an administrator" : "a standard user",
-            (flags & UM_ACCT_DISABLED) ? " (disabled)" : "");
-    return ST_SUCCESS;
-}
-
 bool um_account_picture(UINT32 rid, char *path, int cap)
 {
     char sid[48], pk[160];
@@ -432,155 +232,61 @@ bool um_account_picture(UINT32 rid, char *path, int cap)
     return true;
 }
 
-void um_account_set_picture(UINT32 rid, const char *path)
-{
-    char sid[48], pk[160];
-    um_account_sid_string(rid, sid, sizeof(sid));
-    ksnprintf(pk, sizeof(pk), PICTURE_KEY "\\%s", sid);
-    if (!path || !path[0]) um_registry_delete_tree(pk);
-    else { um_registry_set_sz(pk, "Image192", path); um_registry_set_sz(pk, "Image96", path); }
-}
-
-/* Delete @dir and everything in it; caller holds FsLock */
-static void delete_tree(RamNode *dir)
-{
-    while (dir->child) delete_tree(dir->child);
-    RamfsDelete(dir);
-}
-
-UINT32 um_account_delete(UINT32 rid)
-{
-    UmAccount a;
-    if (!um_account_get(rid, &a)) return ST_NO_SUCH_USER;
-    if (rid == um_session_rid() || um_session_signed_in(rid)) return ST_ACCESS_DENIED;   /* (signed in) */
-    if (a.flags & UM_ACCT_ADMIN) {
-        UmAccount *all = kmalloc(sizeof(UmAccount) * MAX_ACCOUNTS);
-        if (!all) return ST_NO_MEMORY;
-        int n = um_accounts_list(all, MAX_ACCOUNTS), admins = 0;
-        for (int i = 0; i < n; i++) if ((all[i].flags & UM_ACCT_ADMIN) && !(all[i].flags & UM_ACCT_DISABLED)) admins++;
-        kfree(all);
-        if (admins <= 1) return ST_LAST_ADMIN;
-    }
-    char k[96];
-    users_key(rid, k, sizeof(k));
-    um_lock(&g_lock);
-    um_registry_delete_tree(k);
-    um_unlock(&g_lock);
-    char sid[48], pk[160];
-    um_account_sid_string(rid, sid, sizeof(sid));
-    ksnprintf(pk, sizeof(pk), PICTURE_KEY "\\%s", sid);
-    um_registry_delete_tree(pk);
-    kprintf("[ACCT] Account %s deleted\n", a.name);
-    return ST_SUCCESS;
-}
-
-/* DeleteProfile: the folder, the HKEY_USERS hive and the ProfileList
- * entry of @rid (whose account may be gone already) */
-UINT32 um_account_delete_profile(UINT32 rid)
-{
-    if (rid == um_session_rid() || um_session_signed_in(rid)) return ST_ACCESS_DENIED;
-    char sid[48], pk[160], hk[80], path[96];
-    um_account_sid_string(rid, sid, sizeof(sid));
-    ksnprintf(pk, sizeof(pk), PROFILE_LIST "\\%s", sid);
-    if (!um_registry_get_sz(pk, "ProfileImagePath", path, sizeof(path))) return ST_NO_SUCH_USER;
-    if (strcmp(path, "C:\\") && !strncmp(path, "C:\\Users\\", 9) && path[9]) {   /* (never the first account's C:\) */
-        FsLock();
-        RamNode *d = RamfsResolve(NULL, path + 2);
-        if (d && d->dir) delete_tree(d);
-        FsUnlock();
-    }
-    ksnprintf(hk, sizeof(hk), "User\\%s", sid);
-    um_registry_delete_tree(hk);
-    um_registry_delete_tree(pk);
-    kprintf("[ACCT] Profile %s deleted\n", path);
-    return ST_SUCCESS;
-}
-
 /* -----------------------------------------------------------------------
- * Profiles
+ * lsass
  * ----------------------------------------------------------------------- */
-/* The profile's DACL, protected and inherited by everything in it: the
- * user, SYSTEM and Administrators have full control (as Windows makes
- * C:\Users\<name>) */
-static void protect_profile(RamNode *d, UINT32 rid)
+UM_DOOR(g_lsa, NovaLsa, "[ACCT] lsass");
+
+UINT64 um_lsa_answer(UINT64 ptr) { return um_is_lsass() ? um_answer(&g_lsa, ptr) : 0; }
+
+static UINT32 lsa(UINT32 op, NovaLsa *q)
 {
-    UINT8 user[28];
-    um_account_sid(rid, user);
-    static const UINT8 system[] = { 1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0 };
-    static const UINT8 admins[] = { 1, 2, 0, 0, 0, 0, 0, 5, 0x20, 0, 0, 0, 0x20, 2, 0, 0 };
-    const UINT8 *sids[3] = { system, admins, user };
-    const UINT32 lens[3] = { sizeof(system), sizeof(admins), sizeof(user) };
-    UINT8 sd[20 + 28 + 8 + 3 * (8 + 28)];
-    memset(sd, 0, sizeof(sd));
-    UINT32 off = 20;
-    memcpy(sd + off, user, 28);                                     /* owner */
-    UINT32 owner = off;
-    off += 28;
-    UINT32 dacl = off, a = off + 8;
-    for (int i = 0; i < 3; i++) {
-        UINT16 size = (UINT16)(8 + lens[i]);
-        sd[a] = 0;                                                  /* ACCESS_ALLOWED */
-        sd[a + 1] = 0x03;                                           /* OBJECT_INHERIT | CONTAINER_INHERIT */
-        memcpy(sd + a + 2, &size, 2);
-        UINT32 mask = 0x001F01FFu;                                  /* FILE_ALL_ACCESS */
-        memcpy(sd + a + 4, &mask, 4);
-        memcpy(sd + a + 8, sids[i], lens[i]);
-        a += size;
-    }
-    UINT16 acl_size = (UINT16)(a - dacl), count = 3;
-    sd[dacl] = 2;                                                   /* ACL_REVISION */
-    memcpy(sd + dacl + 2, &acl_size, 2);
-    memcpy(sd + dacl + 4, &count, 2);
-    sd[0] = 1;
-    UINT16 control = 0x8000 | 0x1000 | 0x0004;                      /* SELF_RELATIVE, DACL_PROTECTED, DACL_PRESENT */
-    memcpy(sd + 2, &control, 2);
-    memcpy(sd + 4, &owner, 4);
-    memcpy(sd + 16, &dacl, 4);
-    FsecSet(d, 1 | 4, sd, a);
+    q->op = op;
+    return um_ask(&g_lsa, q) ? q->status : ST_NO_LOGON_SERVERS;
 }
 
-static RamNode *mkdir_in(RamNode *dir, const char *name)
+/* (a wrong password waits, as on Windows, so they cannot be tried quickly) */
+static void wait_a_second(void)
 {
-    RamNode *n = RamfsFind(dir, name);
-    return n ? n : RamfsCreate(dir, name, true);
+    for (int i = 0; i < 100; i++) sched_sleep_tick();
 }
 
-/* Make sure @rid's profile is there (the first sign-in makes it): its
- * folders, its HKEY_USERS hive and its ProfileList entry; its path in @path */
-bool um_account_load_profile(UINT32 rid, char *path, int cap)
+static void wipe(void *p, size_t n)
 {
-    UmAccount a;
-    if (!um_account_get(rid, &a)) return false;
-    char sid[48], pk[160], hk[80];
-    um_account_sid_string(rid, sid, sizeof(sid));
-    ksnprintf(hk, sizeof(hk), "User\\%s\\Software", sid);
-    um_registry_create_key(hk);
-    if (!a.profile[0]) {
-        FsLock();
-        RamNode *root = RamfsResolve(NULL, "\\");
-        RamNode *users = root ? mkdir_in(root, "Users") : NULL;
-        char dir[64];
-        ksnprintf(dir, sizeof(dir), "%s", a.name);
-        if (users && RamfsFind(users, dir)) ksnprintf(dir, sizeof(dir), "%s.NOVA-PC", a.name);   /* (an old one's folder) */
-        RamNode *home = users && !RamfsFind(users, dir) ? RamfsCreate(users, dir, true) : NULL;
-        if (home) {
-            protect_profile(home, rid);
-            static const char *const sub[] = { "Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos" };
-            for (unsigned i = 0; i < sizeof(sub) / sizeof(sub[0]); i++) mkdir_in(home, sub[i]);
-            RamNode *ad = mkdir_in(home, "AppData");
-            RamNode *lo = ad ? mkdir_in(ad, "Local") : NULL;
-            if (ad) { mkdir_in(ad, "Roaming"); mkdir_in(ad, "LocalLow"); }
-            if (lo) mkdir_in(lo, "Temp");
-        }
-        FsUnlock();
-        if (!home) return false;
-        ksnprintf(a.profile, sizeof(a.profile), "C:\\Users\\%s", dir);
-        ksnprintf(pk, sizeof(pk), PROFILE_LIST "\\%s", sid);
-        um_registry_set_sz(pk, "ProfileImagePath", a.profile);
-        um_registry_set_dword(pk, "State", 0);
-        kprintf("[ACCT] Profile %s made for %s\n", a.profile, a.name);
-    }
-    if (path) ksnprintf(path, (size_t)cap, "%s", a.profile);
+    volatile UINT8 *b = p;
+    while (n--) *b++ = 0;
+}
+
+/* A screen's password check, on a thread of its own */
+static void check_thread(void *arg)
+{
+    UmCheck *c = arg;
+    c->q.status = lsa(c->q.op, &c->q);
+    __atomic_store_n(&c->state, 2, __ATOMIC_RELEASE);
+}
+
+bool um_check_start(UmCheck *c, UINT32 op, UINT32 rid, const char *name, const char *pw)
+{
+    int idle = 0;
+    if (!__atomic_compare_exchange_n(&c->state, &idle, 1, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return false;
+    memset(&c->q, 0, sizeof(c->q));
+    c->q.op = op;
+    c->q.rid = rid;
+    ksnprintf(c->q.name, sizeof(c->q.name), "%s", name);
+    ksnprintf(c->q.password, sizeof(c->q.password), "%s", pw);
+    if (sched_create_thread("password", check_thread, c, PRIO_DESKTOP)) return true;
+    c->q.status = ST_NO_MEMORY;
+    __atomic_store_n(&c->state, 2, __ATOMIC_RELEASE);
+    return true;
+}
+
+bool um_check_done(UmCheck *c, UINT32 *rid, UINT32 *status)
+{
+    if (__atomic_load_n(&c->state, __ATOMIC_ACQUIRE) != 2) return false;
+    *rid = c->q.rid;
+    *status = c->q.status;
+    wipe(&c->q, sizeof(c->q));
+    __atomic_store_n(&c->state, 0, __ATOMIC_RELEASE);
     return true;
 }
 
@@ -610,12 +316,13 @@ void um_session_set(UINT32 rid)
     UmAccount a;
     if (!um_account_get(rid, &a)) return;
     __atomic_store_n(&g_session_rid, rid, __ATOMIC_RELEASE);
-    char sid[48], last[32];
+    char sid[48], last[32], hive[80];
     um_account_sid_string(rid, sid, sizeof(sid));
+    ksnprintf(hive, sizeof(hive), "User\\%s\\Software", sid);
     ksnprintf(last, sizeof(last), ".\\%s", a.name);
     um_registry_set_sz(LOGONUI_KEY, "LastLoggedOnUserSID", sid);
     um_registry_set_sz(LOGONUI_KEY, "LastLoggedOnSAMUser", last);
-    um_account_load_profile(rid, NULL, 0);
+    um_registry_create_key(hive);
     um_lock(&g_lock);
     bool had = false;
     for (int i = 0; i < g_nsigned; i++) had |= g_signed[i] == rid;
@@ -664,7 +371,7 @@ bool um_account_signin_required(void)
     for (int i = 0; i < n; i++) {
         if (all[i].flags & UM_ACCT_DISABLED) continue;
         usable++;
-        if (all[i].rid == me) pw = all[i].password;
+        if (all[i].rid == me) pw = all[i].password || !all[i].profile[0];   /* (or no folder yet: signing in makes it) */
     }
     kfree(all);
     return pw || usable > 1;
@@ -753,8 +460,9 @@ static UINT64 sys_nova_account(UINT64 op, UINT64 in_p, UINT64 in_len, UINT64 out
 {
     UINT64 out_len = um_stack_arg(5), ret = um_stack_arg(6);
     if (op == ACCT_ELEVATE) return elevate_child(in_p);
-    AcctRequest *rq = kzalloc(sizeof(*rq));
+    AcctRequest *rq = kzalloc(sizeof(*rq) + sizeof(NovaLsa));
     if (!rq) return ST_NO_MEMORY;
+    NovaLsa *q = (NovaLsa *)(rq + 1);
     UINT32 st = ST_SUCCESS;
     if (in_p) {
         if (in_len != sizeof(*rq)) { kfree(rq); return ST_INVALID_PARAMETER; }
@@ -762,6 +470,11 @@ static UINT64 sys_nova_account(UINT64 op, UINT64 in_p, UINT64 in_len, UINT64 out
         rq->name[UM_ACCOUNT_NAME_MAX] = 0;
         rq->password[UM_PASSWORD_MAX] = 0;
         rq->old[UM_PASSWORD_MAX] = 0;
+        q->rid = rq->rid;
+        q->flags = rq->flags;
+        memcpy(q->name, rq->name, sizeof(q->name));
+        memcpy(q->password, rq->password, sizeof(q->password));
+        memcpy(q->old, rq->old, sizeof(q->old));
     } else if (op != ACCT_LIST && op != ACCT_LOCK && op != ACCT_SESSION && op != ACCT_SESSIONS) {
         kfree(rq);
         return ST_INVALID_PARAMETER;
@@ -786,45 +499,34 @@ static UINT64 sys_nova_account(UINT64 op, UINT64 in_p, UINT64 in_len, UINT64 out
         to_record(&a, &r);
         st = give(out_p, out_len, &r, sizeof(r), ret);
         break;
-    case ACCT_ADD: {
-        if (!admin) { st = ST_ACCESS_DENIED; break; }
-        UINT32 rid = 0;
-        st = um_account_add(rq->name, rq->password, rq->flags, &rid);
-        if (!st && out_p && um_account_get(rid, &a)) { to_record(&a, &r); st = give(out_p, out_len, &r, sizeof(r), ret); }
-        break;
-    }
+    case ACCT_ADD:
     case ACCT_DELETE:
-        st = !admin ? ST_ACCESS_DENIED : um_account_delete(rq->rid);
-        break;
     case ACCT_DELETE_PROFILE:
-        st = !admin ? ST_ACCESS_DENIED : um_account_delete_profile(rq->rid);
-        break;
     case ACCT_SET_PASSWORD:                                         /* an administrator resets it */
-        st = !admin ? ST_ACCESS_DENIED : um_account_set_password(rq->rid, rq->password);
-        break;
     case ACCT_RENAME:                                               /* Name: the new one */
-        st = !admin ? ST_ACCESS_DENIED : !um_account_get(rq->rid, &a) ? ST_NO_SUCH_USER
-           : um_account_rename(rq->rid, rq->name) ? ST_SUCCESS
-           : um_account_name_ok(rq->name) ? ST_USER_EXISTS : ST_INVALID_ACCOUNT_NAME;
-        break;
-    case ACCT_SET_FLAGS:
-        st = !admin ? ST_ACCESS_DENIED : um_account_set_flags(rq->rid, rq->flags & (UM_ACCT_ADMIN | UM_ACCT_DISABLED));
-        break;
-    case ACCT_SET_PICTURE:                                          /* Password: the picture's path; own, or any for an administrator */
-        if (rq->rid != um_caller_rid() && !admin) { st = ST_ACCESS_DENIED; break; }
-        if (!um_account_get(rq->rid, &a)) { st = ST_NO_SUCH_USER; break; }
-        um_account_set_picture(rq->rid, rq->password);
-        break;
-    case ACCT_CHANGE_PASSWORD: {                                    /* the user changes it, with the old one */
-        if (!um_account_get(rq->rid, &a)) { st = ST_NO_SUCH_USER; break; }
-        if (!um_account_check(rq->rid, rq->old)) { st = ST_WRONG_PASSWORD; break; }
-        st = um_account_set_password(rq->rid, rq->password);
+    case ACCT_SET_FLAGS: {
+        static const UINT8 ops[] = {
+            [ACCT_ADD] = LSA_ADD, [ACCT_DELETE] = LSA_DELETE, [ACCT_DELETE_PROFILE] = LSA_DELETE_PROFILE,
+            [ACCT_SET_PASSWORD] = LSA_SET_PASSWORD, [ACCT_RENAME] = LSA_RENAME, [ACCT_SET_FLAGS] = LSA_SET_FLAGS,
+        };
+        bool going = op == ACCT_DELETE || op == ACCT_DELETE_PROFILE;
+        if (!admin || (going && (rq->rid == um_session_rid() || um_session_signed_in(rq->rid)))) { st = ST_ACCESS_DENIED; break; }
+        st = lsa(ops[op], q);
+        if (!st && op == ACCT_ADD && out_p && um_account_get(q->rid, &a)) { to_record(&a, &r); st = give(out_p, out_len, &r, sizeof(r), ret); }
         break;
     }
+    case ACCT_SET_PICTURE:                                          /* Password: the picture's path; own, or any for an administrator */
+        st = rq->rid != um_caller_rid() && !admin ? ST_ACCESS_DENIED : lsa(LSA_SET_PICTURE, q);
+        break;
+    case ACCT_CHANGE_PASSWORD:                                      /* the user changes it, with the old one */
+        st = lsa(LSA_CHANGE_PASSWORD, q);
+        if (st == ST_WRONG_PASSWORD) wait_a_second();
+        break;
     case ACCT_LOGON: {                                              /* LogonUser: a primary token */
-        st = um_account_logon(rq->name, rq->password, &a);
+        st = lsa(LSA_LOGON, q);
+        if (st == ST_LOGON_FAILURE) wait_a_second();
         if (st) break;
-        UmObject *t = um_token_new_user(a.rid, false);
+        UmObject *t = um_token_new_user(q->rid, false);
         if (!t) { st = ST_NO_MEMORY; break; }
         UINT64 h = um_handle_new_object(UmCurrent(), t);
         um_ob_unref(t);
@@ -832,13 +534,17 @@ static UINT64 sys_nova_account(UINT64 op, UINT64 in_p, UINT64 in_len, UINT64 out
         UmProcess *me = UmCurrent();
         st = me && me->wow ? give(out_p, out_len, &(UINT32){ (UINT32)h }, 4, ret) : give(out_p, out_len, &h, 8, ret);
         if (st) um_close_handle(h);
-        else kprintf("[ACCT] %s signed in with LogonUser\n", a.name);
+        else kprintf("[ACCT] %s signed in with LogonUser\n", q->name);
         break;
     }
     case ACCT_LOAD_PROFILE: {                                       /* LoadUserProfile: own, or any for an administrator */
-        UINT32 mine = um_caller_rid();
-        if (rq->rid != mine && !admin) { st = ST_ACCESS_DENIED; break; }
-        if (!um_account_load_profile(rq->rid, NULL, 0) || !um_account_get(rq->rid, &a)) { st = ST_NO_SUCH_USER; break; }
+        if (rq->rid != um_caller_rid() && !admin) { st = ST_ACCESS_DENIED; break; }
+        if (!um_account_get(rq->rid, &a)) { st = ST_NO_SUCH_USER; break; }
+        if (!a.profile[0]) {
+            st = lsa(LSA_PROFILE, q);
+            if (!st && !um_account_get(rq->rid, &a)) st = ST_NO_SUCH_USER;
+        }
+        if (st) break;
         to_record(&a, &r);
         st = give(out_p, out_len, &r, sizeof(r), ret);
         break;
@@ -867,7 +573,7 @@ static UINT64 sys_nova_account(UINT64 op, UINT64 in_p, UINT64 in_len, UINT64 out
     default:
         st = ST_INVALID_INFO_CLASS;
     }
-    crypto_wipe(rq, sizeof(*rq));
+    wipe(rq, sizeof(*rq) + sizeof(NovaLsa));
     kfree(rq);
     return st;
 }
@@ -875,5 +581,5 @@ static UINT64 sys_nova_account(UINT64 op, UINT64 in_p, UINT64 in_len, UINT64 out
 void um_accounts_syscalls_init(void)
 {
     um_install(SYSCALL_NtNovaAccount, sys_nova_account);
-    um_lock_free(SYSCALL_NtNovaAccount);           /* (hashing a password takes a moment) */
+    um_lock_free(SYSCALL_NtNovaAccount);           /* (it waits for lsass) */
 }

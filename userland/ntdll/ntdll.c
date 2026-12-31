@@ -427,6 +427,7 @@ NTSYSAPI ULONG NTAPI RtlNtStatusToDosError(NTSTATUS s)
     case 0xC000012D: return 1455;                         /* STATUS_COMMITMENT_LIMIT: ERROR_COMMITMENT_LIMIT */
     case 0xC0000018: case 0xC00000A0: return ERROR_INVALID_ADDRESS;
     case 0xC0000022: return ERROR_ACCESS_DENIED;
+    case 0xC000005E: return 1311;                         /* ERROR_NO_LOGON_SERVERS: lsass does not answer */
     case 0xC0000033: return ERROR_INVALID_NAME;
     case 0xC0000034: return ERROR_FILE_NOT_FOUND;
     case 0xC0000035: return ERROR_ALREADY_EXISTS;

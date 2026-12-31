@@ -211,7 +211,11 @@ connection point and takes 14,769 lines out.
 4. Firewall rules and the network list, as a service, `mpssvc.exe`, which
    hands the filter engine the filters in force (`novafw.h`); the engine
    keeps the last ones while the service is away (done)
-5. Password checks and profiles
+5. Password checks, changes to accounts, and profiles, as `lsass.exe`,
+   which the desktop starts before the sign-in screen and watches, since
+   the services wait for the first sign-in. The kernel asks it
+   (`novalsa.h`) and only reads accounts itself, for the tokens it makes.
+   With it goes Argon2 (done)
 
 **Stage 3: the desktop.**
 

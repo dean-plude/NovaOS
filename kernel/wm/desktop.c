@@ -2503,6 +2503,16 @@ static void follow_settings(void)
     }
 }
 
+/* The two programs that run as the system as long as the PC does */
+static void start_system(int which, const char *name, const char *cmdline)
+{
+    char path[64];
+    ksnprintf(path, sizeof(path), "\\Windows\\System32\\%s.exe", name);
+    RamNode *exe = RamfsResolve(NULL, path);
+    if (!exe || !UmSpawnSystem(which, exe, cmdline, exe->parent))
+        kprintf("[SHELL] Cannot start %s.exe: %s\n", name, exe ? "out of memory" : "not installed");
+}
+
 void DesktopRun(void *arg)
 {
     (void)arg;
@@ -2515,8 +2525,9 @@ void DesktopRun(void *arg)
     if (SetupIsLive()) AppLaunch(APP_SETUP);
     else {
         /* The sign-in screen when an account must be chosen or its
-         * password typed (logon.c); the automatic services start once an
-         * account is signed in, running as it (services.c) */
+         * password typed (logon.c), which lsass checks; the automatic
+         * services start once an account is signed in (services.c) */
+        start_system(UM_LSASS, "lsass", "lsass");
         LogonStart();
         services = true;
         /* Installed and started for the first time: the first-boot setup */
@@ -2546,11 +2557,13 @@ void DesktopRun(void *arg)
         LogonPoll();
         ConsentPoll();                          /* (a program asking to run as administrator) */
         bool first = services && LogonTakeFirstSignIn();
-        if (first || (signed_in && UmServicesEnded())) {   /* (services.exe watches the services; the desktop, it) */
+        if (first || (signed_in && UmSystemEnded(UM_SERVICES))) {   /* (services.exe watches the services; the desktop, it) */
             signed_in = true;
-            RamNode *svc = RamfsResolve(NULL, "\\Windows\\System32\\services.exe");
-            if (!svc || !UmSpawnService(svc, first ? "services /autostart" : "services /watch", svc->parent))
-                kprintf("[SVC] Cannot start services.exe: %s\n", svc ? "out of memory" : "not installed");
+            start_system(UM_SERVICES, "services", first ? "services /autostart" : "services /watch");
+        }
+        if (UmSystemEnded(UM_LSASS)) {
+            kprintf("[SHELL] lsass.exe ended: starting it again\n");
+            start_system(UM_LSASS, "lsass", "lsass");
         }
         /* an update's first start counts as good once this loop answers
          * with someone signed in or the sign-in screen up (fs/update.h) */

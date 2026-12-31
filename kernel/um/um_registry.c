@@ -1588,7 +1588,7 @@ static bool in_sam(const RegKey *k)
 {
     for (; k && k->parent && k->parent->parent; k = k->parent) {
         if (k->parent->parent->parent == g_root && is_named(k, "SAM") && is_named(k->parent, "SAM") &&
-            is_named(k->parent->parent, "Machine")) return true;
+            is_named(k->parent->parent, "Machine")) return !um_is_lsass();
         if (k->parent->parent == g_root && is_named(k, "SECURITY") && is_named(k->parent, "Machine"))
             return !um_caller_is_admin();
     }

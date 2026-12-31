@@ -52,10 +52,12 @@ bool        UmSpawnDetachedElevated(RamNode *exe, const char *cmdline, RamNode *
 bool        UmSpawnDetachedOwn(RamNode *exe, const char *cmdline, RamNode *cwd);
 /* ... Settings, the App Store: the same, but a standard user's runs as that user, unasked */
 bool        UmSpawnDetachedFull(RamNode *exe, const char *cmdline, RamNode *cwd);
-/* ... as a service: in no account's sign-in, so a sign-out leaves it running */
-bool        UmSpawnService(RamNode *exe, const char *cmdline, RamNode *cwd);
-/* That one ended five seconds ago (true once): start it again */
-bool        UmServicesEnded(void);
+/* ... as the system, in no account's sign-in, so a sign-out leaves it
+ * running: one of the two programs the desktop keeps going */
+enum { UM_SERVICES = 1, UM_LSASS };                                  /* services.exe, lsass.exe */
+bool        UmSpawnSystem(int which, RamNode *exe, const char *cmdline, RamNode *cwd);
+/* That one ended a moment ago (true once): start it again */
+bool        UmSystemEnded(int which);
 /* Whether @f is a 16-bit DOS program: an MZ image with no Windows header
  * after its DOS one, or a .COM file that is not an MZ image */
 bool        UmIsDosProgram(RamNode *f);
@@ -246,6 +248,7 @@ int  um_registry_enum_value(const char *path, UINT32 index, UINT16 *name, int nc
 #define UM_USER_SID "S-1-5-21-1000-2000-3000-1001"
 
 /* Local accounts (um_accounts.c): the SAM, profiles and the session */
+#include "../../userland/include/novalsa.h"
 #define UM_ACCOUNT_NAME_MAX 20
 #define UM_PASSWORD_MAX     256
 #define UM_ACCT_ADMIN       0x1u          /* in Administrators */
@@ -260,16 +263,6 @@ typedef struct {
 int    um_accounts_list(UmAccount *out, int cap);          /* by RID */
 bool   um_account_get(UINT32 rid, UmAccount *a);
 bool   um_account_find(const char *name, UmAccount *a);    /* any case */
-bool   um_account_name_ok(const char *name);
-UINT32 um_account_add(const char *name, const char *pw, UINT32 flags, UINT32 *rid);   /* NTSTATUS */
-UINT32 um_account_delete(UINT32 rid);
-UINT32 um_account_delete_profile(UINT32 rid);         /* the folder, hive and ProfileList entry */
-UINT32 um_account_set_password(UINT32 rid, const char *pw);  /* "" removes it */
-bool   um_account_rename(UINT32 rid, const char *name);
-bool   um_account_check(UINT32 rid, const char *pw);         /* (a wrong one waits a second) */
-bool   um_account_verify(UINT32 rid, const char *pw);        /* ... without waiting (the sign-in screen's) */
-UINT32 um_account_logon(const char *name, const char *pw, UmAccount *a);
-bool   um_account_load_profile(UINT32 rid, char *path, int cap);
 void   um_account_sid(UINT32 rid, UINT8 sid[28]);
 void   um_account_sid_string(UINT32 rid, char *out, int cap);
 UINT32 um_account_rid_of_sid(const UINT8 *sid);              /* 0: not a local account */
@@ -278,11 +271,15 @@ void   um_session_set(UINT32 rid);        /* ... signs in, or is switched to (wm
 bool   um_session_signed_in(UINT32 rid);  /* @rid has a sign-in (on the screen, or switched away from) */
 int    um_sessions(UINT32 *rids, int cap);   /* the accounts signed in, in the order they did */
 void   um_session_end(UINT32 rid);        /* @rid signed out (wm/logon.c, once its programs are ended) */
-UINT32 um_account_set_flags(UINT32 rid, UINT32 flags);       /* the account type (UM_ACCT_ADMIN) or disabled; NTSTATUS */
 /* The account picture: a PNG's C: path ("" for none: the initial in a
  * circle), as Windows keeps it under ...\AccountPicture\Users\<SID> */
 bool   um_account_picture(UINT32 rid, char *path, int cap);
-void   um_account_set_picture(UINT32 rid, const char *path);
+/* A password checked by lsass while the caller's screen goes on (the
+ * sign-in screen, UAC's prompt): one at a time in each @c.  @op: novalsa.h's
+ * LSA_LOGON with @name, or LSA_SIGN_IN with @rid */
+typedef struct { volatile int state; NovaLsa q; } UmCheck;
+bool   um_check_start(UmCheck *c, UINT32 op, UINT32 rid, const char *name, const char *pw);   /* false: one is on its way */
+bool   um_check_done(UmCheck *c, UINT32 *rid, UINT32 *status);                                /* true once, with an NTSTATUS */
 bool   um_account_signin_required(void);  /* the sign-in screen comes before the desktop */
 void UmFault(UINT32 status, UINT64 rip, UINT64 addr) __attribute__((noreturn));
 void UmFaultAt(UINT32 status, UINT64 rip, UINT64 addr, UINT64 sp) __attribute__((noreturn));

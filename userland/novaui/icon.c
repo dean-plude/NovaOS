@@ -4,8 +4,8 @@
 
 #include "icon.h"
 #include "png.h"
-#include "../lib/string.h"
-#include "../mm/vmm.h"
+#include "../../kernel/lib/string.h"
+#include "../../kernel/mm/vmm.h"
 
 static UINT16 le16(const UINT8 *p) { return (UINT16)(p[0] | p[1] << 8); }
 static UINT32 le32(const UINT8 *p) { return (UINT32)p[0] | p[1] << 8 | p[2] << 16 | (UINT32)p[3] << 24; }

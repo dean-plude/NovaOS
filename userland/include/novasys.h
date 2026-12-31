@@ -4,9 +4,8 @@
  *
  *   NtNovaGuiCtl(0, SYSTEM_CTL, SYSTEM_CTL_*, ptr)
  *
- * This PC's facts, drive C:'s use, staging an update, Reset this PC, and
- * the desktop's theme, wallpaper picture and icon set.  Everything else on
- * its pages goes through the calls other programs use.  A program of low
+ * This PC's facts, drive C:'s use, staging an update and Reset this PC.
+ * Everything else on its pages goes through the calls other programs use.  A program of low
  * integrity (a browser's sandbox) gets 0 from all of it, and RESET, staging an
  * update and changing the certificates are an administrator's.
  *
@@ -21,9 +20,6 @@ enum {
     SYSTEM_CTL_UPDATE,         /* ptr -> NovaSysUpdate; 1 */
     SYSTEM_CTL_UPDATE_STAGE,   /* ptr = NovaSysStage: writes an update for the next start; 1 done, or 0 with its error */
     SYSTEM_CTL_RESET,          /* 1: the next start resets this PC, keeping the files (the caller restarts) */
-    SYSTEM_CTL_THEME,          /* ptr = unsigned int: the desktop shows and keeps this theme (kernel/wm/themes.h) */
-    SYSTEM_CTL_PICTURE,        /* ptr = NOVASYS_PATH bytes, a PNG's path on drive C: the wallpaper, in the Aurora theme */
-    SYSTEM_CTL_ICONSET,        /* ptr = NOVASYS_PATH bytes, a folder of C:\Windows\Web\Icons ("": the built-in icons) */
     SYSTEM_CTL_REPORT,         /* ptr = NovaSysReport; NOVASYS_REPORT_* */
     SYSTEM_CTL_SIGNIN,         /* ptr = NovaSignin (novasignin.h): the Wi-Fi service answers and waits for the next question */
     SYSTEM_CTL_EXIT,           /* ptr = NovaSysExit: how a process ended; 1, or 0 if the handle is not a process's */

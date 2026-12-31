@@ -125,6 +125,10 @@ static void paint_clock(void)
 static void paint_sign_in(void)
 {
     int cx = g_w / 2, cy = g_h / 2;
+    GdiRect all = RECT(0, 0, g_w, g_h);
+    /* (nobody's desktop is behind it yet, or it is another account's: the
+     * wallpaper, small and drawn large, which blurs it) */
+    if (g_now.screen == LOGON_BOOT && UiDrawPicture("C:\\Windows\\Web\\Wallpaper\\Aurora-Sunrise.png", all)) GdiAlphaFill(all, C_NIGHT, 110);
     paint_clock();
     if (g_sel >= (int)g_now.accounts) return;
 
@@ -333,10 +337,10 @@ static bool on_tick(WND *w)
     static int minute;
     static bool fresh;
     UiTime t;
-    int sw, sh;
+    int sw = g_w, sh = g_h;
     (void)w;
     UiLocalTime(&t);
-    UiScreen(&sw, &sh);
+    UiScreen(0, &sw, &sh);
     if (sw != g_w || sh != g_h) { show(); return false; }
     bool changed = t.minute != minute || fresh;
     minute = t.minute;
@@ -351,8 +355,8 @@ static void show(void)
 {
     static const NovaLayer frosted = { LAYER_SECURE, 0, 28, (int)C_NIGHT, 150 }, dimmed = { LAYER_SECURE, 0, 0, (int)GDI_BLACK, 150 };
     if (g_win) WmDestroyWindow(g_win);
-    UiScreen(&g_w, &g_h);
-    g_win = WmOpenLayer(sign_in_screen() ? "Sign in" : "User Account Control", 0, 0, g_w, g_h, sign_in_screen() ? &frosted : &dimmed);
+    UiScreen(0, &g_w, &g_h);
+    g_win = WmOpenLayer(sign_in_screen() ? "Sign in" : "User Account Control", 0, 0, 0, g_w, g_h, sign_in_screen() ? &frosted : &dimmed);
     if (!g_win) return;
     g_win->on_paint = on_paint;
     g_win->on_key = on_key;

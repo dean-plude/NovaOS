@@ -13,7 +13,7 @@
 
 #define CTL_SHELL_OPEN 66                                  /* kernel/um/um_gui.c */
 #define PATH_W 1024                                        /* novaui.h's UI_PATH_MAX */
-#define PERSONALIZE L"Software\\NovaOS\\Personalization"   /* kernel/wm/wallpaper.h's key */
+#define PERSONALIZE L"Software\\NovaOS\\Personalization"   /* Settings writes it */
 
 typedef struct {
     HWND hwnd; UINT wFunc; LPCWSTR pFrom, pTo; WORD fFlags; BOOL fAnyOperationsAborted;
@@ -52,7 +52,7 @@ bool UiAurora(void)
 }
 
 /* -----------------------------------------------------------------------
- * The icon set (kernel/apps/iconset.c): the user's images for files,
+ * The icon set: the user's images for files,
  * folders and This PC, in C:\Windows\Web\Icons\NAME
  * ----------------------------------------------------------------------- */
 typedef struct GdiIcon GdiIcon;

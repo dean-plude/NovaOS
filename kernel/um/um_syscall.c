@@ -26,7 +26,6 @@
 #include "../arch/x86_64/apic.h"
 #include "../wm/clipboard.h"
 #include "../wm/desktop.h"
-#include "../apps/apps.h"
 #include "../hal/acpi.h"
 #include "../hal/aml.h"
 #include "../hal/throttle.h"

@@ -176,19 +176,21 @@ file, not this page ([CONTRIBUTING.md](../CONTRIBUTING.md)).
     `hnetcfg.dll`'s `INetFwPolicy2`, `netsh advfirewall` and Settings >
     Firewall; `netprofm.dll`'s Network List Manager tells programs whether
     they are online, on which network and of what category.
-- **Desktop** (`kernel/wm/`, `kernel/apps/`): a window manager and shell
-  drawn by the kernel's software GDI ([design/native-desktop.md](design/native-desktop.md)).
+- **Desktop** (`kernel/wm/`, `userland/programs/novashell.c`): a window
+  manager in the kernel, drawn by its software GDI, and the shell around
+  the windows, `novashell.exe`, one for each sign-in, started again if it
+  ends ([design/native-desktop.md](design/native-desktop.md)).
   - Windows 11-style frames, a dock with pinned and running apps, a Start
     menu that searches apps, programs, settings pages and files, Alt+Tab,
     snapping, desktop icons and context menus, the Aurora workspace or the
     classic wallpaper themes, and several monitors arranged in Settings.
   - Wallpapers and icon sets are files on drive C:, never part of the
     kernel image: PNG pictures in `C:\Windows\Web\Wallpaper`
-    (`kernel/wm/wallpaper.c`: the Aurora theme draws the chosen one,
-    filling the screen, decoded and thumbnailed on a thread of its own;
+    (`novashell/desk.c`: the Aurora theme draws the chosen one,
+    filling the screen, decoded on a thread of its own;
     `HKCU\Control Panel\Desktop\Wallpaper` keeps it) and folders of
     `.ico`/`.png` files in `C:\Windows\Web\Icons` named after the icons
-    they replace (`kernel/apps/iconset.c`; the built-in drawings stand in
+    they replace (`userland/novaui/shell.c`; the built-in drawings stand in
     for any it lacks).  Settings > Personalization picks them and adds
     more from the user's folders; `HKCU\Software\NovaOS\Personalization`
     keeps the theme and the icon set.

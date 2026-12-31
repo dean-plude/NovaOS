@@ -1,30 +1,20 @@
 /*
- * desktop.c — NovaOS desktop shell
+ * desktop.c — the desktop loop (see desktop.h)
  *
- * A software-rendered desktop with an Aurora sunrise workspace:
- *
- *   - wallpaper: an Aurora sunrise city or the original wave themes
- *     (Settings > Personalization)
- *   - desktop icons; double-click opens, right-click shows a menu
- *   - the dock (frosted glass): Start, search, pinned apps with running
- *     indicators, a button for each other window, tooltips; and the tray
- *     (network status and clock) as its own block at the right
- *   - the Start menu: type to search apps, programs, settings pages,
- *     folders and files (arrow keys + Enter); otherwise pinned apps,
- *     installed programs, recent apps and documents, and a power menu
- *   - context menus (desktop, icons, dock, title bars)
- *   - Alt+Tab switcher; Win (Start), Win+E, Win+D, Win+arrows (snap)
- *
- * Everything is drawn with the GDI software rasterizer, on the desktop
- * thread, which also owns input.
+ * What is here must be the kernel's: the keyboard, the mouse, touch and
+ * pens and which program gets them, the keys the desktop takes for itself
+ * (Win, Win+arrows, Alt+Tab), display modes, power, and drawing the frames
+ * (wm.c).  What the user sees around the windows is novashell.exe's
+ * (shell.h), and the sign-in screen and UAC's prompt are logonui.exe's
+ * (logon.h).
  */
 
 #include "../um/um.h"
 #include "desktop.h"
 #include "logon.h"
-#include "wallpaper.h"
-#include "../apps/iconset.h"
+#include "shell.h"
 #include "../hal/display.h"
+#include "../fs/ramfs.h"
 #include "../fs/setup.h"
 #include "../fs/update.h"
 #include "wm.h"
@@ -32,368 +22,27 @@
 #include "kbdlayout.h"
 #include "tablet.h"
 #include "../gdi/gdi.h"
-#include "../gdi/png.h"
-#include "../mm/vmm.h"
 #include "../ke/printf.h"
 #include "../ke/scheduler.h"
 #include "../ke/smp.h"
 #include "../lib/string.h"
 #include "../hal/ps2.h"
-#include "../hal/rtc.h"
 #include "../ke/timezone.h"
 #include "../hal/acpi.h"
 #include "../hal/aml.h"
 #include "../ke/sleep.h"
 #include "../arch/x86_64/cpu.h"
 #include "../arch/x86_64/apic.h"
-#include "../apps/apps.h"
-#include "../apps/settings_pages.h"
 #include "../net/net.h"
 #include "../drivers/audio.h"
 #include "../drivers/virtio_input.h"
 #include "../drivers/gamepad.h"
-#include "../fs/recovery.h"
-#include "themes.h"
-
-/* -----------------------------------------------------------------------
- * Themes
- * ----------------------------------------------------------------------- */
-static int g_theme = THEME_AURORA;
-
-/* The shell's glass (Start menu, dock, tray): neutral dark acrylic that
- * blurs whatever is behind it, so it sits well on any wallpaper */
-#define GLASS_TINT   GDI_C(0x1C, 0x1C, 0x20)
-#define GLASS_ALPHA  200
-#define GLASS_BLUR   18                 /* logical px */
-#define EDGE_ALPHA   40                 /* white hairline around glass */
-#define SH_TEXT      GDI_C(0xF3, 0xF3, 0xF5)
-#define SH_TEXT2     GDI_C(0xB0, 0xB0, 0xB8)
-#define SH_LINE      GDI_C(0x4E, 0x4E, 0x56)
-#define SH_FIELD     GDI_C(0x16, 0x16, 0x1A)
-#define SH_SELECT    GDI_C(0x40, 0x40, 0x48)
-#define HOVER_ALPHA  26                 /* white wash under the pointer */
-#define TXT_LIGHT    GDI_C(0xFF, 0xFF, 0xFF)
-#define ACCENT       UI_ACCENT
-
-static void glass(GdiRect r, int rad)
-{
-    GdiBackdrop(r, rad, g_theme == THEME_AURORA ? 28 : GLASS_BLUR,
-                g_theme == THEME_AURORA ? GDI_C(19, 25, 42) : GLASS_TINT,
-                g_theme == THEME_AURORA ? 194 : GLASS_ALPHA);
-    GdiRoundBorderAlpha(r, rad, GDI_WHITE, EDGE_ALPHA);
-}
-
-/* Dark popups (context menus, tooltips, Alt+Tab), as in Windows 11 */
-#define POP_BG       GDI_C(0x2B, 0x2B, 0x2B)
-#define POP_LINE     GDI_C(0x40, 0x40, 0x40)
-#define POP_HOVER    GDI_C(0x3D, 0x3D, 0x3D)
-#define POP_TEXT     GDI_C(0xF2, 0xF2, 0xF2)
-#define POP_TEXT2    GDI_C(0xA8, 0xA8, 0xA8)
+#include "../../userland/include/novashell.h"
 
 static bool g_ready;
 
-static bool pt_in(GdiRect r, int x, int y)
-{
-    return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
-}
-
-/* Case-insensitive: does @hay contain @needle?  Returns the offset or -1 */
-static int ci_find(const char *hay, const char *needle)
-{
-    if (!*needle) return 0;
-    for (int i = 0; hay[i]; i++) {
-        int j = 0;
-        while (needle[j] && hay[i + j] && (hay[i + j] | 0x20) == (needle[j] | 0x20)) j++;
-        if (!needle[j]) return i;
-    }
-    return -1;
-}
-
-static bool ends_with_ci(const char *s, const char *suffix)
-{
-    size_t n = strlen(s), m = strlen(suffix);
-    return n >= m && ci_find(s + n - m, suffix) == 0;
-}
-
-/* Copy @s into @out, shortened with "..." to fit @maxw logical px */
-static void fit_text(const char *s, int maxw, char *out, int cap, bool bold)
-{
-    strncpy(out, s, (size_t)cap - 1);
-    out[cap - 1] = '\0';
-    int (*width)(const char *) = bold ? GdiTextBoldW : GdiTextW;
-    if (width(out) <= maxw) return;
-    int n = (int)strlen(out);
-    while (n > 0) {
-        out[--n] = '\0';
-        if (n + 3 < cap) {
-            char tmp[128];
-            ksnprintf(tmp, sizeof(tmp), "%s...", out);
-            if (width(tmp) <= maxw) { strncpy(out, tmp, (size_t)cap - 1); out[cap - 1] = '\0'; return; }
-        }
-    }
-}
-
 /* -----------------------------------------------------------------------
- * Wallpaper
- * ----------------------------------------------------------------------- */
-static void draw_wallpaper_in(int theme, GdiRect r)
-{
-    if (r.w <= 0 || r.h <= 0) return;
-    if (theme != THEME_AURORA || !WallpaperDraw(r)) ThemeDraw(theme, r);   /* (the picture, wallpaper.c) */
-    if (theme == THEME_AURORA) GdiAlphaFill(r, THEME_PICTURE_TINT, THEME_PICTURE_SHADE);
-}
-
-/* -----------------------------------------------------------------------
- * Hotspots: clickable areas recorded while drawing
- *
- * Background hotspots (desktop icons) persist with the cached background;
- * overlay hotspots (dock, Start menu, menus) are rebuilt every frame.
- * ----------------------------------------------------------------------- */
-typedef enum {
-    ACT_NONE, ACT_APP, ACT_START, ACT_SEARCH, ACT_ICON, ACT_TASK, ACT_CLOCK,
-    ACT_PROG, ACT_RECENT, ACT_RESULT, ACT_POWER, ACT_MENU, ACT_SWALLOW, ACT_NET, ACT_WORKSPACE, ACT_USER, ACT_TRAY, ACT_BALLOON,
-} ActKind;
-
-typedef struct { GdiRect r; ActKind kind; int arg; } Hot;
-
-#define HOT_MAX 96
-static Hot g_hot_bg[HOT_MAX], g_hot_ov[HOT_MAX];
-static int g_hot_bg_n, g_hot_ov_n;
-
-static void hot_add(Hot *list, int *n, GdiRect r, ActKind k, int arg)
-{
-    if (*n < HOT_MAX) list[(*n)++] = (Hot){ r, k, arg };
-}
-#define HOT_BG(r, k, a)  hot_add(g_hot_bg, &g_hot_bg_n, (r), (k), (a))
-#define HOT_OV(r, k, a)  hot_add(g_hot_ov, &g_hot_ov_n, (r), (k), (a))
-
-static const Hot *hot_find(const Hot *list, int n, int x, int y)
-{
-    for (int i = n - 1; i >= 0; i--)           /* later = drawn on top */
-        if (pt_in(list[i].r, x, y)) return &list[i];
-    return NULL;
-}
-
-/* The overlay hotspot under the pointer (for hover highlights) */
-static ActKind g_hover_kind;
-static int     g_hover_arg;
-static bool hovered(ActKind k, int arg) { return g_hover_kind == k && g_hover_arg == arg; }
-
-/* -----------------------------------------------------------------------
- * Desktop icons
- * ----------------------------------------------------------------------- */
-typedef enum { ICON_PC, ICON_DOCS, ICON_FOLDER, ICON_PROJECT, ICON_PHOTOS, ICON_APP } IconKind;
-
-static const struct {
-    IconKind    kind;
-    const char *label;
-    const char *path;          /* folder to open, or NULL for an app */
-    int         app;
-} g_icons[] = {
-    { ICON_PC,      "This PC",   "\\",           -1 },
-    { ICON_DOCS,    "Documents", "\\Documents",  -1 },
-    { ICON_FOLDER,  "Downloads", "\\Downloads",  -1 },
-    { ICON_PHOTOS,  "Pictures",  "\\Pictures",   -1 },
-    { ICON_PROJECT, "Projects",  "\\Projects",   -1 },
-    { ICON_APP,     "Firefox",   NULL,           APP_FIREFOX },
-    { ICON_APP,     "Install NovaOS", NULL,      APP_SETUP },   /* last: only on the installation disc */
-};
-/* the installer's icon shows when running from the installation disc */
-#define N_ICONS ((int)(sizeof(g_icons) / sizeof(g_icons[0])) - (SetupIsLive() ? 0 : 1))
-static int g_icon_sel = -1;
-
-static void draw_icon_emblem(int x, int y, int i)
-{
-    /* 48x48 emblem area at (x,y), in the shared icon style */
-    switch (g_icons[i].kind) {
-    case ICON_PC:      AppDrawPcIcon(x, y, 48); break;
-    case ICON_DOCS:    AppDrawFolderKindIcon(FOLDER_DOCUMENTS, x, y, 48); break;
-    case ICON_FOLDER:  AppDrawFolderKindIcon(FOLDER_DOWNLOADS, x, y, 48); break;
-    case ICON_PHOTOS:  AppDrawFolderKindIcon(FOLDER_PICTURES, x, y, 48); break;
-    case ICON_PROJECT: AppDrawFolderKindIcon(FOLDER_PROJECTS, x, y, 48); break;
-    case ICON_APP:     AppDrawIcon((AppId)g_icons[i].app, x + 3, y + 3, 42); break;
-    }
-}
-
-/* What is in C:\\Desktop (shortcuts installers made, files saved there)
- * follows the built-in icons, rescanned whenever the desktop is drawn */
-#define MAX_DESK_FILES 24
-static char g_dfile[MAX_DESK_FILES][RAMFS_PATH_MAX];
-static int g_ndfiles;
-
-static void scan_desktop_files(void)
-{
-    g_ndfiles = 0;
-    RamNode *d = RamfsResolve(NULL, "\\Desktop");
-    for (RamNode *c = d && d->dir ? d->child : NULL; c && g_ndfiles < MAX_DESK_FILES; c = c->next)
-        if (c->name[0] != '.' && strcmp(c->name, "desktop.ini"))
-            RamfsPath(c, g_dfile[g_ndfiles++], RAMFS_PATH_MAX);
-}
-
-static UINT64 desktop_files_signature(void)
-{
-    UINT64 sig = 1469598103934665603ULL;
-    RamNode *d = RamfsResolve(NULL, "\\Desktop");
-    for (RamNode *c = d && d->dir ? d->child : NULL; c; c = c->next) {
-        sig = (sig ^ (UINT64)(uintptr_t)c) * 1099511628211ULL;
-        for (const char *n = c->name; *n; n++) sig = (sig ^ (UINT8)*n) * 1099511628211ULL;
-    }
-    return sig;
-}
-
-/* At smaller logical sizes retain the familiar icon grid. */
-static bool aurora_workspace_visible(void)
-{
-    return g_theme == THEME_AURORA && GdiScreenW() >= 900 && GdiScreenH() >= 640;
-}
-
-static void draw_aurora_workspace(void);
-
-static void icon_cell(int i, int *x, int *y)
-{
-    if (aurora_workspace_visible()) {
-        if (i < N_ICONS) { *x = 28; *y = 180 + i * 48; return; }
-        i -= N_ICONS;
-        int rows = (GdiScreenH() - 180 - 84) / 72;
-        if (rows < 1) rows = 1;
-        *x = 184 + (i / rows) * 88;
-        *y = 180 + (i % rows) * 72;
-        return;
-    }
-    int rows = (GdiScreenH() - 24 - 120) / 96;          /* clear of the dock */
-    if (rows < 1) rows = 1;
-    *x = 20 + (i / rows) * 100;
-    *y = 24 + (i % rows) * 96;
-}
-
-static void draw_desktop_icons(void)
-{
-    g_hot_bg_n = 0;
-    draw_aurora_workspace();
-    FsLock();                                           /* (C:\\Desktop's files; not the labels' shadows) */
-    scan_desktop_files();
-    FsUnlock();
-    for (int i = 0; i < N_ICONS + g_ndfiles; i++) {
-        int x, y;
-        icon_cell(i, &x, &y);
-        if (aurora_workspace_visible() && i < N_ICONS) continue;
-        bool compact = aurora_workspace_visible();
-        int emblem = compact ? 32 : 48;
-        GdiRect cell = RECT(x, y - 6, 88, compact ? 68 : 84);
-        if (i == g_icon_sel) GdiRoundAlpha(cell, 6, GDI_WHITE, 38);   /* soft, no outline */
-        char label[48];
-        if (i < N_ICONS) {
-            draw_icon_emblem(x + 20, y, i);
-            strncpy(label, g_icons[i].label, sizeof(label) - 1);
-            label[sizeof(label) - 1] = '\0';
-        } else {
-            FsLock();
-            RamNode *n = RamfsResolve(NULL, g_dfile[i - N_ICONS]);
-            if (n) AppDrawNodeIcon(n, x + (88 - emblem) / 2, y, emblem);
-            char name[RAMFS_NAME_MAX];
-            if (n) strncpy(name, n->name, sizeof(name) - 1);
-            FsUnlock();
-            if (!n) continue;
-            name[sizeof(name) - 1] = '\0';
-            char *dot = strrchr(name, '.');
-            if (dot && ends_with_ci(dot, ".lnk")) *dot = '\0';   /* shortcuts go by their name */
-            fit_text(name, 86, label, sizeof(label), false);
-        }
-        /* a soft blurred shadow keeps labels readable on any wallpaper */
-        GdiTextShadowCenter(x, y + emblem + 6, 88, label, TXT_LIGHT, 205);
-        HOT_BG(cell, ACT_ICON, i);
-    }
-}
-
-static void open_icon(int i)
-{
-    if (i >= N_ICONS) {
-        RamNode *n = i - N_ICONS < g_ndfiles ? RamfsResolve(NULL, g_dfile[i - N_ICONS]) : NULL;
-        if (n && n->dir) AppOpenFolder(n);
-        else if (n) AppOpenFile(n);
-        return;
-    }
-    if (g_icons[i].path) AppOpenFolder(RamfsResolve(NULL, g_icons[i].path));
-    else AppLaunch((AppId)g_icons[i].app);
-}
-
-/* -----------------------------------------------------------------------
- * Context menus
- * ----------------------------------------------------------------------- */
-typedef enum {
-    MA_NONE, MA_OPEN_ICON, MA_EXPLORER_AT, MA_TERMINAL_AT, MA_SETTINGS_PAGE, MA_APP,
-    MA_CLOSE_APP, MA_WIN_CLOSE, MA_WIN_MIN, MA_WIN_MAX, MA_WIN_RESTORE, MA_WIN_SNAP_L,
-    MA_WIN_SNAP_R, MA_SHOW_DESKTOP, MA_THEME_NEXT, MA_SLEEP, MA_RESTART, MA_SHUTDOWN,
-    MA_LOCK, MA_SIGN_OUT, MA_SWITCH_USER, MA_JUMP, MA_THUMB,
-} MenuAct;
-
-typedef struct {
-    char    label[40];
-    MenuAct act;
-    int     arg;
-    int     arg2;              /* MA_JUMP: the task's number | the list's seq << 4; MA_THUMB: the button's id */
-    char    path[RAMFS_PATH_MAX];
-    bool    sep;               /* separator line above */
-} MenuItem;
-
-#define MENU_MAX   16
-#define MENU_W     232
-#define MENU_ROW   32
-static struct {
-    bool     open;
-    int      x, y;
-    int      n;
-    MenuItem it[MENU_MAX];
-} g_menu;
-static GdiRect L_menu_box;
-
-static void menu_begin(int x, int y) { g_menu.open = true; g_menu.x = x; g_menu.y = y; g_menu.n = 0; }
-
-static void menu_add(const char *label, MenuAct act, int arg, const char *path, bool sep)
-{
-    if (g_menu.n >= MENU_MAX) return;
-    MenuItem *m = &g_menu.it[g_menu.n++];
-    strncpy(m->label, label, sizeof(m->label) - 1);
-    m->label[sizeof(m->label) - 1] = '\0';
-    m->act = act;
-    m->arg = arg;
-    m->arg2 = 0;
-    m->path[0] = '\0';
-    if (path) { strncpy(m->path, path, sizeof(m->path) - 1); m->path[sizeof(m->path) - 1] = '\0'; }
-    m->sep = sep;
-}
-
-static void draw_menu(void)
-{
-    if (!g_menu.open) { L_menu_box = RECT(0, 0, 0, 0); return; }
-    int seps = 0;
-    for (int i = 0; i < g_menu.n; i++) if (g_menu.it[i].sep) seps++;
-    int h = 8 + g_menu.n * MENU_ROW + seps * 9;
-    int x = g_menu.x, y = g_menu.y;
-    if (x + MENU_W > GdiScreenW() - 4) x = GdiScreenW() - 4 - MENU_W;
-    if (y + h > GdiScreenH() - 4) y = y - h;
-    if (y < 4) y = 4;
-    if (x < 4) x = 4;
-    L_menu_box = RECT(x, y, MENU_W, h);
-    GdiDropShadow(RECT(x, y + 3, MENU_W, h), 8, 14, 80);
-    GdiRoundRect(L_menu_box, 8, POP_BG, POP_LINE);
-    HOT_OV(L_menu_box, ACT_SWALLOW, 0);
-    int iy = y + 4;
-    for (int i = 0; i < g_menu.n; i++) {
-        if (g_menu.it[i].sep) {
-            GdiFillRect(RECT(x + 10, iy + 4, MENU_W - 20, 1), POP_LINE);
-            iy += 9;
-        }
-        GdiRect row = RECT(x + 4, iy, MENU_W - 8, MENU_ROW);
-        if (hovered(ACT_MENU, i)) GdiRoundRect(row, 5, POP_HOVER, GDI_TRANSPARENT);
-        GdiTextT(x + 16, iy + (MENU_ROW - GDI_FONT_H) / 2, g_menu.it[i].label, POP_TEXT);
-        HOT_OV(row, ACT_MENU, i);
-        iy += MENU_ROW;
-    }
-}
-
-/* -----------------------------------------------------------------------
- * Power: the Start menu, the power button and NtShutdownSystem/ExitWindowsEx
+ * Power: the power button and NtShutdownSystem/ExitWindowsEx
  * all end up here, on the desktop thread, which owns the screen and drive C:
  * ----------------------------------------------------------------------- */
 static volatile UINT64 g_desktop_beat;             /* the desktop loop's last pass */
@@ -493,1031 +142,12 @@ static void power_poll(void)
     }
 }
 
-/* Paths programs asked to have opened (DesktopOpenPath; DesktopLock) */
-#define OPEN_QUEUE 8
-static char *g_open_q[OPEN_QUEUE];
-static int   g_open_n;
-
-static bool settings_uri(const char *path) { return !strncmp(path, "ms-settings:", 12); }
-
-/* "nova-app:calendar": an app by name, as from the Start menu, and
- * "nova-app:store /quiet": the App Store behind the other windows, for its
- * command (userland/programs/store.c) */
-#define STORE_QUIET "nova-app:store /quiet"
-static bool app_uri(const char *path, AppId *id) { return !strncmp(path, "nova-app:", 9) && AppByName(path + 9, id); }
-
-bool DesktopOpenPath(const char *path)
-{
-    FsLock();
-    AppId id;
-    bool there = settings_uri(path) || !strcmp(path, STORE_QUIET) || app_uri(path, &id) || RamfsResolve(NULL, path) != NULL;
-    FsUnlock();
-    size_t n = strlen(path) + 1;
-    char *copy = there ? kmalloc(n) : NULL;
-    if (!copy) return false;
-    memcpy(copy, path, n);
-    DesktopLock();
-    bool room = g_open_n < OPEN_QUEUE;
-    if (room) g_open_q[g_open_n++] = copy;
-    DesktopUnlock();
-    if (!room) kfree(copy);
-    return room;
-}
-
-static void open_queued(void)
-{
-    if (!g_open_n) return;
-    FsLock();
-    for (int i = 0; i < g_open_n; i++) {
-        AppId id;
-        RamNode *f;
-        if (settings_uri(g_open_q[i])) SettingsOpenUri(g_open_q[i]);
-        else if (!strcmp(g_open_q[i], STORE_QUIET)) AppOpenStoreQuiet();
-        else if (app_uri(g_open_q[i], &id)) AppLaunch(id);
-        else if (!(f = RamfsResolve(NULL, g_open_q[i]))) {}
-        else if (f->dir) AppOpenFolder(f);
-        else AppOpenFile(f);
-        kfree(g_open_q[i]);
-    }
-    g_open_n = 0;
-    FsUnlock();
-}
-
-static void run_jump_task(int id, int arg2);
-static void run_menu_item(const MenuItem *m)
-{
-    WND *w = (m->act >= MA_WIN_CLOSE && m->act <= MA_WIN_SNAP_R) ? WmWindowById(m->arg) : NULL;
-    switch (m->act) {
-    case MA_OPEN_ICON:      open_icon(m->arg); break;
-    case MA_EXPLORER_AT:    AppOpenFolder(RamfsResolve(NULL, m->path)); break;
-    case MA_TERMINAL_AT:    TerminalRun(NULL, RamfsResolve(NULL, m->path)); break;
-    case MA_SETTINGS_PAGE:  SettingsOpenPage(m->arg); break;
-    case MA_APP:            AppLaunch((AppId)m->arg); break;
-    case MA_CLOSE_APP: {
-        WND *aw = WmFindApp(m->arg);
-        if (aw) WmRequestClose(aw);
-        break; }
-    case MA_WIN_CLOSE:      if (w) WmRequestClose(w); break;
-    case MA_WIN_MIN:        if (w) WmMinimize(w); break;
-    case MA_WIN_MAX:        if (w) { WmSetActive(w); WmSnap(w, WM_SNAP_MAX); } break;
-    case MA_WIN_RESTORE:    if (w) { WmSetActive(w); WmSnap(w, WM_SNAP_RESTORE); } break;
-    case MA_WIN_SNAP_L:     if (w) { WmSetActive(w); WmSnap(w, WM_SNAP_LEFT); } break;
-    case MA_WIN_SNAP_R:     if (w) { WmSetActive(w); WmSnap(w, WM_SNAP_RIGHT); } break;
-    case MA_SHOW_DESKTOP:   WmShowDesktopToggle(); break;
-    case MA_THEME_NEXT:     DesktopSetTheme((g_theme + 1) % ThemeCount()); break;
-    case MA_SLEEP:          power_sleep(); break;
-    case MA_RESTART:        power_restart(); break;
-    case MA_SHUTDOWN:       power_shutdown(); break;
-    case MA_LOCK:           LogonLock(); break;
-    case MA_SIGN_OUT:       LogonSignOut(um_session_rid()); break;
-    case MA_SWITCH_USER:    LogonSwitchTo((UINT32)m->arg); break;
-    case MA_JUMP:           run_jump_task(m->arg, m->arg2); break;
-    case MA_THUMB:          { WND *tw = WmWindowById(m->arg); if (tw) UmThumbClick(tw, (UINT32)m->arg2); } break;
-    default: break;
-    }
-}
-
 /* -----------------------------------------------------------------------
- * Start menu
- * ----------------------------------------------------------------------- */
-static bool g_start_open;
-static GdiRect L_start;
-static char g_query[48];
-static int  g_query_len;
-static int  g_sel;                     /* selected search result */
-
-static const AppId g_pinned[] = {
-    APP_TERMINAL, APP_EXPLORER, APP_NOTEPAD, APP_SETTINGS, APP_CALENDAR, APP_FIREFOX,
-    APP_STORE,
-};
-#define N_PINNED ((int)(sizeof(g_pinned) / sizeof(g_pinned[0])))
-static const char *g_pinned_cap[N_PINNED] = {
-    "Terminal", "Files", "Notepad", "Settings", "Calendar", "Firefox", "Store",
-};
-
-/* Programs installed in C:\Programs (rescanned when the menu opens); room
- * for every one a full C:\Programs holds, so search finds the last ones too */
-#define MAX_PROGS 256
-static struct {
-    char name[32]; char path[RAMFS_PATH_MAX]; bool hidden, link, pkg;
-    char logo[RAMFS_PATH_MAX];         /* a packaged app's tile logo (the manifest's), or "" */
-} g_progs[MAX_PROGS];
-static int g_nprogs;
-
-/* Shortcuts installers put in the Start menu's Programs folder (and one
- * level of folders below it) */
-#define START_MENU_PROGRAMS "\\AppData\\Roaming\\Start Menu\\Programs"
-static void scan_links(RamNode *dir, int depth)
-{
-    for (RamNode *c = dir ? dir->child : NULL; c && g_nprogs < MAX_PROGS; c = c->next) {
-        if (c->dir) { if (depth < 1) scan_links(c, depth + 1); continue; }
-        if (!ends_with_ci(c->name, ".lnk") || !AppLinkTarget(c)) continue;
-        strncpy(g_progs[g_nprogs].name, c->name, sizeof(g_progs[0].name) - 1);
-        g_progs[g_nprogs].name[sizeof(g_progs[0].name) - 1] = '\0';
-        char *dot = strrchr(g_progs[g_nprogs].name, '.');
-        if (dot && ends_with_ci(dot, ".lnk")) *dot = '\0';
-        RamfsPath(c, g_progs[g_nprogs].path, sizeof(g_progs[0].path));
-        const char *n = g_progs[g_nprogs].name;
-        g_progs[g_nprogs].link = true;
-        g_progs[g_nprogs].hidden = !strncmp(n, "Uninstall", 9) || !strncmp(n, "uninstall", 9);
-        g_nprogs++;
-    }
-}
-
-/* A path the package repository holds ("C:\Programs\..."), as the C:
- * drive's ("\Programs\...") */
-static const char *drive_c_path(const char *p)
-{
-    return (p[0] == 'C' || p[0] == 'c') && p[1] == ':' ? p + 2 : p;
-}
-
-/* The applications of the packages installed for the account on the
- * screen (Windows' Start lists packaged apps from the package repository,
- * not from shortcuts): userland/programs/appx.c records each one's
- * display name, program and tile logo (HKCU\Software\Classes\Local
- * Settings\...\AppModel\Repository\Packages\<full name>\Applications\<id>);
- * framework packages and AppListEntry="none" applications are left out */
-#define PKG_REPO_USER "Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages"
-static void scan_packages(void)
-{
-    char sid[64], repo[256];
-    um_account_sid_string(um_session_rid(), sid, sizeof(sid));
-    ksnprintf(repo, sizeof(repo), "User\\%s\\" PKG_REPO_USER, sid);
-    for (UINT32 i = 0; g_nprogs < MAX_PROGS; i++) {
-        UINT16 w[128];
-        char full[128], key[256], root[RAMFS_PATH_MAX];
-        int n = um_registry_enum_key(repo, i, w, 127, NULL);
-        if (n < 0) break;
-        for (int k = 0; k < n && k < 127; k++) full[k] = w[k] < 0x80 ? (char)w[k] : '?';
-        full[n < 127 ? n : 127] = '\0';
-        UINT32 fw = 0;
-        ksnprintf(key, sizeof(key), "%s\\%s", repo, full);
-        if ((um_registry_get_dword(key, "Framework", &fw) && fw) ||
-            !um_registry_get_sz(key, "PackageRootFolder", root, sizeof(root)))
-            continue;
-        ksnprintf(key, sizeof(key), "%s\\%s\\Applications", repo, full);
-        for (UINT32 j = 0; g_nprogs < MAX_PROGS; j++) {
-            char id[64], akey[256], exe[RAMFS_PATH_MAX], show[16] = "";
-            int m = um_registry_enum_key(key, j, w, 63, NULL);
-            if (m < 0) break;
-            for (int k = 0; k < m && k < 63; k++) id[k] = w[k] < 0x80 ? (char)w[k] : '?';
-            id[m < 63 ? m : 63] = '\0';
-            ksnprintf(akey, sizeof(akey), "%s\\%s", key, id);
-            um_registry_get_sz(akey, "AppListEntry", show, sizeof(show));
-            if (!strcmp(show, "none") || !um_registry_get_sz(akey, "Executable", exe, sizeof(exe))) continue;
-            char *e = g_progs[g_nprogs].path;
-            ksnprintf(e, sizeof(g_progs[0].path), "%s\\%s", drive_c_path(root), exe);
-            if (!RamfsResolve(NULL, e)) continue;
-            if (!um_registry_get_sz(akey, "DisplayName", g_progs[g_nprogs].name, sizeof(g_progs[0].name)))
-                strncpy(g_progs[g_nprogs].name, id, sizeof(g_progs[0].name) - 1);
-            g_progs[g_nprogs].name[sizeof(g_progs[0].name) - 1] = '\0';
-            char logo[RAMFS_PATH_MAX] = "";
-            um_registry_get_sz(akey, "Logo", logo, sizeof(logo));
-            strncpy(g_progs[g_nprogs].logo, drive_c_path(logo), sizeof(g_progs[0].logo) - 1);
-            g_progs[g_nprogs].logo[sizeof(g_progs[0].logo) - 1] = '\0';
-            g_progs[g_nprogs].link = g_progs[g_nprogs].hidden = false;
-            g_progs[g_nprogs].pkg = true;
-            g_nprogs++;
-        }
-    }
-}
-
-static void draw_prog_icon(int i, int x, int y, int s)
-{
-    RamNode *logo = g_progs[i].logo[0] ? RamfsResolve(NULL, g_progs[i].logo) : NULL;
-    if (logo && !logo->dir) { AppDrawNodeIcon(logo, x, y, s); return; }   /* a packaged app's tile logo */
-    RamNode *n = g_progs[i].link ? RamfsResolve(NULL, g_progs[i].path) : NULL;
-    if (n) AppDrawNodeIcon(n, x, y, s);
-    else AppDrawProgramIcon(g_progs[i].path[0] ? g_progs[i].path : g_progs[i].name, x, y, s);
-}
-
-/* Programs in C:\Windows\System32 the Start menu lists by name, as
- * Windows lists Calculator and its Windows Tools */
-static const struct { const char *name, *path; } g_tools[] = {
-    { "Calculator", "\\Windows\\System32\\calc.exe" },
-    { "Device Manager", "\\Windows\\System32\\devmgmt.exe" },
-    { "Event Viewer", "\\Windows\\System32\\eventvwr.exe" },
-    { "Disk Management", "\\Windows\\System32\\diskmgmt.exe" },
-};
-
-static void scan_programs(void)
-{
-    g_nprogs = 0;
-    memset(g_progs, 0, sizeof(g_progs));
-    scan_links(RamfsResolve(NULL, START_MENU_PROGRAMS), 0);  /* installed apps first */
-    scan_packages();                                         /* ... and packaged apps */
-    for (unsigned i = 0; i < sizeof(g_tools) / sizeof(g_tools[0]) && g_nprogs < MAX_PROGS; i++) {
-        if (!RamfsResolve(NULL, g_tools[i].path)) continue;
-        strncpy(g_progs[g_nprogs].name, g_tools[i].name, sizeof(g_progs[0].name) - 1);
-        g_progs[g_nprogs].name[sizeof(g_progs[0].name) - 1] = '\0';
-        strncpy(g_progs[g_nprogs].path, g_tools[i].path, sizeof(g_progs[0].path) - 1);
-        g_progs[g_nprogs].path[sizeof(g_progs[0].path) - 1] = '\0';
-        g_progs[g_nprogs].link = g_progs[g_nprogs].hidden = false;
-        g_nprogs++;
-    }
-    RamNode *pd = RamfsResolve(NULL, "\\Programs");
-    for (RamNode *c = pd ? pd->child : NULL; c && g_nprogs < MAX_PROGS; c = c->next) {
-        char exe[RAMFS_NAME_MAX + 8];
-        RamNode *node = NULL;
-        if (c->dir) {                                    /* C:\Programs\NAME\NAME.exe */
-            ksnprintf(exe, sizeof(exe), "%s.exe", c->name);
-            node = RamfsFind(c, exe);
-        } else if (ends_with_ci(c->name, ".exe")) {
-            node = c;
-        }
-        if (!node || node->dir) continue;
-        char at[RAMFS_PATH_MAX];
-        RamfsPath(node, at, sizeof(at));
-        if (AppForProgram(at) >= 0) continue;           /* has its own tile */
-        strncpy(g_progs[g_nprogs].name, c->name, sizeof(g_progs[0].name) - 1);
-        g_progs[g_nprogs].name[sizeof(g_progs[0].name) - 1] = '\0';
-        char *dot = strrchr(g_progs[g_nprogs].name, '.');
-        if (dot && !c->dir) *dot = '\0';
-        RamfsPath(node, g_progs[g_nprogs].path, sizeof(g_progs[0].path));
-        /* self-tests and fault demos stay out of the grid (search finds them) */
-        const char *n = g_progs[g_nprogs].name;
-        g_progs[g_nprogs].link = false;
-        g_progs[g_nprogs].hidden = ends_with_ci(n, "test") || !strcmp(n, "crash") ||
-                                   !strcmp(n, "spin") || !strcmp(n, "threads");
-        g_nprogs++;
-    }
-}
-
-static void launch_program(int i)
-{
-    if (i < 0 || i >= g_nprogs) return;
-    RamNode *exe = RamfsResolve(NULL, g_progs[i].path);
-    if (exe && g_progs[i].link) AppOpenFile(exe);        /* a shortcut */
-    else if (exe && g_progs[i].pkg) {                /* a packaged app: by its program's path, in its folder */
-        char cmd[RAMFS_PATH_MAX + 6];
-        ksnprintf(cmd, sizeof(cmd), "\"C:%s\"", g_progs[i].path);
-        kprintf("[START] %s: a packaged app\n", g_progs[i].name);
-        AppRunProgram(exe, cmd);
-    }
-    else if (exe) AppRunProgram(exe, g_progs[i].name);
-}
-
-/* ---- search ---- */
-typedef enum { R_APP, R_PROG, R_SETTING, R_FOLDER, R_FILE } ResKind;
-#define MAX_RESULTS 9
-static struct {
-    ResKind kind;
-    int     arg;                       /* app id / program index / settings page */
-    char    name[48];
-    char    sub[RAMFS_PATH_MAX];       /* subtitle; the path for folders and files */
-    int     score;                     /* lower = better */
-} g_res[MAX_RESULTS];
-static int g_nres;
-
-/* (besides each Settings page: settings_pages.h) */
-static const struct { const char *name; const char *keys; int page; } g_setting_items[] = {
-    { "Add an account",  "add account user other new", SETTINGS_ACCOUNTS_ADD },
-};
-#define N_SETTING_ITEMS ((int)(sizeof(g_setting_items) / sizeof(g_setting_items[0])))
-
-static void add_result(ResKind kind, int arg, const char *name, const char *sub, int score)
-{
-    /* keep the best MAX_RESULTS, ordered by score (stable) */
-    int pos = g_nres;
-    while (pos > 0 && g_res[pos - 1].score > score) pos--;
-    if (pos >= MAX_RESULTS) return;
-    int last = g_nres < MAX_RESULTS ? g_nres : MAX_RESULTS - 1;
-    for (int i = last; i > pos; i--) g_res[i] = g_res[i - 1];
-    g_res[pos].kind = kind;
-    g_res[pos].arg = arg;
-    strncpy(g_res[pos].name, name, sizeof(g_res[0].name) - 1);
-    g_res[pos].name[sizeof(g_res[0].name) - 1] = '\0';
-    strncpy(g_res[pos].sub, sub, sizeof(g_res[0].sub) - 1);
-    g_res[pos].sub[sizeof(g_res[0].sub) - 1] = '\0';
-    g_res[pos].score = score;
-    if (g_nres < MAX_RESULTS) g_nres++;
-}
-
-/* 0: name starts with the query, 1: a word does, 2: anywhere; -1: no */
-static int match(const char *name, const char *q)
-{
-    int at = ci_find(name, q);
-    if (at < 0) return -1;
-    if (at == 0) return 0;
-    char before = name[at - 1];
-    return (before == ' ' || before == '-' || before == '_' || before == '.') ? 1 : 2;
-}
-
-static void search_tree(RamNode *dir, int depth)
-{
-    for (RamNode *c = dir->child; c; c = c->next) {
-        /* system files and program resources would drown the results */
-        if (depth == 0 && (!strcmp(c->name, "Windows") || !strcmp(c->name, "Programs"))) continue;
-        int m = match(c->name, g_query);
-        if (m >= 0) {
-            char path[RAMFS_PATH_MAX];
-            RamfsPath(c, path, sizeof(path));
-            add_result(c->dir ? R_FOLDER : R_FILE, 0, c->name, path, (c->dir ? 30 : 40) + m);
-        }
-        if (c->dir && depth < 6) search_tree(c, depth + 1);
-    }
-}
-
-static void run_search(void)
-{
-    g_nres = 0;
-    g_sel = 0;
-    if (!g_query_len) return;
-    for (int i = 0; i < APP_COUNT; i++) {
-        const AppInfo *a = AppGetInfo((AppId)i);
-        if (!a->builtin) continue;                       /* placeholders aren't real apps */
-        int m = match(a->name, g_query);
-        if (m >= 0) add_result(R_APP, i, a->name, "App", m);
-    }
-    for (int i = 0; i < g_nprogs; i++) {
-        int m = match(g_progs[i].name, g_query);
-        if (m >= 0) add_result(R_PROG, i, g_progs[i].name, g_progs[i].path, 10 + m);
-    }
-    for (int i = 0; i < SETTINGS_PAGES; i++) {
-        const SettingsPage *p = &g_settings_pages[i];
-        int m = match(p->name, g_query);
-        if (m < 0 && ci_find(p->keys, g_query) >= 0) m = 2;
-        if (m >= 0) add_result(R_SETTING, i, p->name, "Settings", 20 + m);
-    }
-    for (int i = 0; i < N_SETTING_ITEMS; i++) {
-        int m = match(g_setting_items[i].name, g_query);
-        if (m < 0 && ci_find(g_setting_items[i].keys, g_query) >= 0) m = 2;
-        if (m >= 0) add_result(R_SETTING, g_setting_items[i].page, g_setting_items[i].name,
-                               "Settings", 20 + m);
-    }
-    search_tree(RamfsRoot(), 0);
-}
-
-static void open_result(int i)
-{
-    if (i < 0 || i >= g_nres) return;
-    switch (g_res[i].kind) {
-    case R_APP:     AppLaunch((AppId)g_res[i].arg); break;
-    case R_PROG:    launch_program(g_res[i].arg); break;
-    case R_SETTING: SettingsOpenPage(g_res[i].arg); break;
-    case R_FOLDER:  AppOpenFolder(RamfsResolve(NULL, g_res[i].sub)); break;
-    case R_FILE:    AppOpenFile(RamfsResolve(NULL, g_res[i].sub)); break;
-    }
-}
-
-static void result_icon(int i, int x, int y, int s)
-{
-    switch (g_res[i].kind) {
-    case R_APP:     AppDrawIcon((AppId)g_res[i].arg, x, y, s); break;
-    case R_PROG:    draw_prog_icon(g_res[i].arg, x, y, s); break;
-    case R_SETTING: AppDrawIcon(APP_SETTINGS, x, y, s); break;
-    case R_FOLDER:  AppDrawFolderIcon(x, y, s); break;
-    case R_FILE:    AppDrawNodeIcon(RamfsResolve(NULL, g_res[i].sub), x, y, s); break;
-    }
-}
-
-static const char *kind_label(ResKind k)
-{
-    switch (k) {
-    case R_APP: return "App";
-    case R_PROG: return "Program";
-    case R_SETTING: return "Settings";
-    case R_FOLDER: return "Folder";
-    default: return "File";
-    }
-}
-
-/* ---- drawing ---- */
-static void section_title(int x, int y, const char *s)
-{
-    GdiTextBold(x, y, s, SH_TEXT);
-}
-
-static void draw_search_box(GdiRect r)
-{
-    GdiRoundRect(r, r.h / 2, SH_FIELD, SH_LINE);
-    AppDrawGlyph(GL_SEARCH, r.x + 12, r.y + (r.h - 16) / 2, 16, SH_TEXT2);
-    int tx = r.x + 36, ty = r.y + (r.h - GDI_FONT_H) / 2;
-    if (g_query_len) {
-        GdiTextT(tx, ty, g_query, SH_TEXT);
-        int cw = GdiTextW(g_query);
-        GdiFillRect(RECT(tx + cw + 1, ty - 1, 2, GDI_FONT_H + 2), ACCENT);   /* caret */
-    } else {
-        GdiFillRect(RECT(tx, ty - 1, 2, GDI_FONT_H + 2), ACCENT);
-        GdiTextT(tx + 6, ty, "Type to search apps, programs, settings and files", SH_TEXT2);
-    }
-}
-
-static void draw_results(int x, int y, int w)
-{
-    if (!g_nres) {
-        section_title(x, y, "No results");
-        GdiTextT(x, y + 24, "Nothing on this PC matches that name.", SH_TEXT2);
-        return;
-    }
-    section_title(x, y, "Best matches");
-    y += 26;
-    for (int i = 0; i < g_nres; i++) {
-        GdiRect row = RECT(x - 8, y, w + 16, 46);
-        if (i == g_sel) GdiRoundRect(row, 8, SH_SELECT, SH_LINE);
-        else if (hovered(ACT_RESULT, i)) GdiRoundAlpha(row, 8, GDI_WHITE, HOVER_ALPHA);
-        result_icon(i, x, y + 7, 32);
-        char buf[96];
-        fit_text(g_res[i].name, w - 60, buf, sizeof(buf), true);
-        GdiTextBold(x + 44, y + 6, buf, SH_TEXT);
-        char sub[RAMFS_PATH_MAX + 16];
-        if (g_res[i].kind == R_FOLDER || g_res[i].kind == R_FILE || g_res[i].kind == R_PROG)
-            ksnprintf(sub, sizeof(sub), "%s  -  %s", g_res[i].kind == R_FILE
-                      ? AppFileTypeName(RamfsResolve(NULL, g_res[i].sub)) : kind_label(g_res[i].kind),
-                      g_res[i].sub);
-        else
-            ksnprintf(sub, sizeof(sub), "%s", kind_label(g_res[i].kind));
-        fit_text(sub, w - 60, buf, sizeof(buf), false);
-        GdiTextT(x + 44, y + 24, buf, SH_TEXT2);
-        HOT_OV(row, ACT_RESULT, i);
-        y += 48;
-    }
-    GdiTextT(x, y + 8, "Enter opens the highlighted item.  Up/Down to choose, Esc to clear.", SH_TEXT2);
-}
-
-static void draw_home(int x, int y, int w, int bottom)
-{
-    /* Pinned */
-    section_title(x, y, "Pinned");
-    y += 28;
-    int col = w / N_PINNED;
-    for (int i = 0; i < N_PINNED; i++) {
-        int cx = x + i * col;
-        GdiRect cell = RECT(cx, y - 4, col, 78);
-        if (hovered(ACT_APP, g_pinned[i])) GdiRoundAlpha(cell, 8, GDI_WHITE, HOVER_ALPHA);
-        AppDrawIcon(g_pinned[i], cx + (col - 44) / 2, y + 2, 44);
-        GdiTextCenter(cx, y + 52, col, g_pinned_cap[i], SH_TEXT);
-        HOT_OV(cell, ACT_APP, g_pinned[i]);
-    }
-    y += 96;
-
-    /* Programs from C:\Programs */
-    int shown = 0;
-    for (int i = 0; i < g_nprogs; i++) if (!g_progs[i].hidden) shown++;
-    if (shown) {
-        section_title(x, y, "Programs");
-        GdiTextT(x + w - GdiTextW("installed"), y + 1, "installed", SH_TEXT2);
-        y += 28;
-        int per_row = 6, k = 0;
-        for (int i = 0; i < g_nprogs && k < 2 * per_row; i++) {
-            if (g_progs[i].hidden) continue;
-            int cx = x + (k % per_row) * col, cy = y + (k / per_row) * 72;
-            GdiRect cell = RECT(cx, cy - 4, col, 68);
-            if (hovered(ACT_PROG, i)) GdiRoundAlpha(cell, 8, GDI_WHITE, HOVER_ALPHA);
-            draw_prog_icon(i, cx + (col - 36) / 2, cy + 2, 36);
-            char cap[40];
-            fit_text(g_progs[i].name, col - 8, cap, sizeof(cap), false);
-            GdiTextCenter(cx, cy + 42, col, cap, SH_TEXT);
-            HOT_OV(cell, ACT_PROG, i);
-            k++;
-        }
-        y += ((k + per_row - 1) / per_row) * 72 + 14;
-    }
-
-    /* Recent: apps you opened and documents/folders */
-    section_title(x, y, "Recent");
-    y += 28;
-    AppId apps[4];
-    RamNode *files[6];
-    int na = AppRecent(apps, 4), nf = AppRecentFiles(files, 6);
-    if (!na && !nf) {
-        GdiTextT(x, y, "Apps, folders and documents you open will show up here.", SH_TEXT2);
-        return;
-    }
-    int half = w / 2, k = 0;
-    for (int i = 0; i < na + nf; i++) {
-        int cx = x + (k % 2) * half, cy = y + (k / 2) * 44;
-        if (cy + 40 > bottom) break;
-        GdiRect cell = RECT(cx - 6, cy - 4, half - 8, 42);
-        char name[48], sub[RAMFS_PATH_MAX];
-        if (i < na) {
-            if (hovered(ACT_APP, apps[i])) GdiRoundAlpha(cell, 8, GDI_WHITE, HOVER_ALPHA);
-            AppDrawIcon(apps[i], cx, cy + 2, 30);
-            fit_text(AppGetInfo(apps[i])->name, half - 60, name, sizeof(name), false);
-            ksnprintf(sub, sizeof(sub), "App");
-            HOT_OV(cell, ACT_APP, apps[i]);
-        } else {
-            RamNode *f = files[i - na];
-            if (hovered(ACT_RECENT, i - na)) GdiRoundAlpha(cell, 8, GDI_WHITE, HOVER_ALPHA);
-            AppDrawNodeIcon(f, cx, cy + 2, 30);
-            fit_text(f->name, half - 60, name, sizeof(name), false);
-            char path[RAMFS_PATH_MAX];
-            RamfsPath(f->parent ? f->parent : f, path, sizeof(path));
-            fit_text(path, half - 60, sub, sizeof(sub), false);
-            HOT_OV(cell, ACT_RECENT, i - na);
-        }
-        GdiTextT(cx + 40, cy + 2, name, SH_TEXT);
-        GdiTextT(cx + 40, cy + 19, sub, SH_TEXT2);
-        k++;
-    }
-}
-
-static void draw_start_menu(void)
-{
-    if (!g_start_open) { L_start = RECT(0, 0, 0, 0); return; }
-    int sw = GdiScreenW();
-    GdiRect work = WmWorkArea();
-    int mw = 640; if (mw > sw - 40) mw = sw - 40;
-    int mh = 620; if (mh > work.h - 24) mh = work.h - 24;
-    int mx = (sw - mw) / 2;
-    int my = work.y + work.h - mh - 4;
-    if (my < 12) my = 12;
-    L_start = RECT(mx, my, mw, mh);
-
-    GdiDropShadow(RECT(mx, my + 6, mw, mh), 16, 22, 80);
-    glass(L_start, 16);
-    HOT_OV(L_start, ACT_SWALLOW, 0);
-
-    int pad = 28, cx = mx + pad, cw = mw - 2 * pad;
-    draw_search_box(RECT(cx, my + 22, cw, 38));
-
-    int body_y = my + 22 + 38 + 22, bottom = my + mh - 72;
-    if (g_query_len) draw_results(cx, body_y, cw);
-    else             draw_home(cx, body_y, cw, bottom);
-
-    /* User / power bar */
-    int by = my + mh - 62;
-    GdiFillRect(RECT(mx + 1, by, mw - 2, 1), SH_LINE);
-    RtcTime t;
-    TzLocalNow(&t);
-    const char *greet = t.hour < 12 ? "Good morning" : t.hour < 18 ? "Good afternoon" : "Good evening";
-    char user[32], initials[3] = "";
-    AppUserName(user, sizeof(user));              /* the name given at first boot */
-    for (int i = 0, n = 0; user[i] && n < 2; i++) {   /* "Dean Plude": "DP" */
-        if (user[i] == ' ' || (i && user[i - 1] != ' ')) continue;
-        initials[n++] = user[i] >= 'a' && user[i] <= 'z' ? (char)(user[i] - 32) : user[i];
-        initials[n] = '\0';
-    }
-    GdiRect ub = RECT(cx - 6, by + 8, 46 + 12 + GdiTextW(greet) + 60, 46);   /* the account button: its menu */
-    if (hovered(ACT_USER, 0)) GdiRoundAlpha(ub, 8, GDI_WHITE, HOVER_ALPHA);
-    HOT_OV(ub, ACT_USER, 0);
-    char pic[96];
-    RamNode *pf = um_account_picture(um_session_rid(), pic, sizeof(pic)) ? RamfsResolve(NULL, pic + 2) : NULL;
-    if (!pf || pf->dir || !WallpaperDrawThumb(pf, RECT(cx + 1, by + 14, 34, 34))) {   /* (its picture: Settings, Accounts) */
-        GdiFillCircle(cx + 18, by + 31, 17, GDI_C(0x6A, 0x4A, 0xC8));
-        GdiTextCenter(cx + 1, by + 24, 36, initials, GDI_WHITE);
-    }
-    GdiTextT(cx + 46, by + 14, greet, SH_TEXT2);
-    GdiTextBold(cx + 46, by + 31, user, SH_TEXT);
-
-    /* Files, Settings and power: line glyphs, 20px in 36px targets */
-    static const struct { Glyph g; ActKind k; int arg; } foot[] = {
-        { GL_FOLDER, ACT_APP, APP_EXPLORER }, { GL_GEAR, ACT_APP, APP_SETTINGS }, { GL_POWER, ACT_POWER, 0 },
-    };
-    for (int i = 0; i < 3; i++) {
-        GdiRect b = RECT(mx + mw - pad - 36 - (2 - i) * 44, by + 13, 36, 36);
-        if (hovered(foot[i].k, foot[i].arg)) GdiRoundAlpha(b, 8, GDI_WHITE, HOVER_ALPHA);
-        AppDrawGlyph(foot[i].g, b.x + 8, b.y + 8, 20, SH_TEXT);
-        HOT_OV(b, foot[i].k, foot[i].arg);
-    }
-}
-
-static void start_open(bool open)
-{
-    if (open && !g_start_open) {
-        scan_programs();
-        g_query_len = 0;
-        g_query[0] = '\0';
-        g_nres = 0;
-        g_sel = 0;
-    }
-    g_start_open = open;
-    WmInvalidate();
-}
-
-/* -----------------------------------------------------------------------
- * Dock
- * ----------------------------------------------------------------------- */
-typedef enum { DK_START, DK_SEARCH, DK_APP, DK_TASK } DockKind;
-typedef struct { DockKind kind; int arg; char tip[WM_TITLE_MAX]; GdiRect r; } DockItem;
-
-static const AppId g_dock_apps[] = {
-    APP_TERMINAL, APP_EXPLORER, APP_NOTEPAD, APP_SETTINGS, APP_CALENDAR, APP_FIREFOX,
-    APP_STORE,
-};
-#define N_DOCK_APPS ((int)(sizeof(g_dock_apps) / sizeof(g_dock_apps[0])))
-#define MAX_TASKS   8
-#define DOCK_ITEM   40                   /* hit target */
-#define DOCK_ICON   28                   /* app tiles; line glyphs are 22 */
-#define DOCK_GLYPH  22
-#define DOCK_GAP    6
-#define DOCK_PAD    10
-#define DOCK_H      56
-#define TRAY_W      176
-
-static DockItem g_dock[2 + N_DOCK_APPS + MAX_TASKS];
-static int      g_ndock, g_ndock_fixed;
-static GdiRect  L_dock, L_tray, L_clock, L_net;
-static int      g_dock_hover = -1;       /* index into g_dock, -2 = clock, -3 = network,
-                                          * -100 - i: programs' tray icon i */
-/* Programs' notification-area icons (Shell_NotifyIcon), left of the
- * network in the tray, as UmTrayList gave them at the last layout */
-#define TRAY_SLOT   30
-#define TRAY_MAX    12
-#define TRAY_ICON   20
-static UmTrayView g_trayv[TRAY_MAX];
-static GdiRect    g_trayr[TRAY_MAX];
-static int        g_ntray;
-#define TRAY_WM_MOUSEMOVE   0x0200       /* (the mouse messages a click sends) */
-#define TRAY_WM_LBUTTONDOWN 0x0201
-#define TRAY_WM_LBUTTONUP   0x0202
-#define TRAY_WM_LBUTTONDBL  0x0203
-#define TRAY_WM_RBUTTONDOWN 0x0204
-#define TRAY_WM_RBUTTONUP   0x0205
-#define TRAY_NIN_BALLOONSHOW      0x0402 /* (WM_USER + 2..5: a balloon's) */
-#define TRAY_NIN_BALLOONHIDE      0x0403
-#define TRAY_NIN_BALLOONTIMEOUT   0x0404
-#define TRAY_NIN_BALLOONUSERCLICK 0x0405
-/* A program's balloon (NIF_INFO) over the tray: the one shown (UmTrayBalloon's
- * seq, 0 none), since when (ticks), where, and whether the pointer is on it */
-#define BALLOON_W     360
-#define BALLOON_TICKS 600                /* (6 s; not while the pointer is on it) */
-#define BALLOON_LINES 4
-static UINT32  g_bl_seq;
-static UINT64  g_bl_start;
-static GdiRect L_balloon;
-static bool    g_bl_hover;
-
-/* The dock's items: fixed ones, then a button per program window that
- * has no dock icon of its own */
-static void dock_layout(void)
-{
-    g_ndock = 0;
-    g_dock[g_ndock++] = (DockItem){ DK_START, 0, "Start", {0} };
-    g_dock[g_ndock++] = (DockItem){ DK_SEARCH, 0, "Search", {0} };
-    for (int i = 0; i < N_DOCK_APPS; i++) {
-        DockItem *d = &g_dock[g_ndock++];
-        d->kind = DK_APP;
-        d->arg = g_dock_apps[i];
-        strncpy(d->tip, AppGetInfo(g_dock_apps[i])->name, sizeof(d->tip) - 1);
-        d->tip[sizeof(d->tip) - 1] = '\0';
-    }
-    g_ndock_fixed = g_ndock;
-    WND *wins[WM_MAX_WINDOWS];
-    int n = WmListWindows(wins, WM_MAX_WINDOWS);
-    /* stable order: by id (creation) */
-    int ids[WM_MAX_WINDOWS], k = 0;
-    for (int i = 0; i < n; i++) {             /* windows without a pinned dock app */
-        bool pinned = false;
-        for (int j = 0; j < N_DOCK_APPS; j++) if (wins[i]->app == (int)g_dock_apps[j]) pinned = true;
-        if (!pinned) ids[k++] = wins[i]->id;
-    }
-    for (int i = 1; i < k; i++) for (int j = i; j > 0 && ids[j - 1] > ids[j]; j--) {
-        int t = ids[j]; ids[j] = ids[j - 1]; ids[j - 1] = t;
-    }
-    for (int i = 0; i < k && i < MAX_TASKS; i++) {
-        WND *w = WmWindowById(ids[i]);
-        DockItem *d = &g_dock[g_ndock++];
-        d->kind = DK_TASK;
-        d->arg = ids[i];
-        strncpy(d->tip, w->title, sizeof(d->tip) - 1);
-        d->tip[sizeof(d->tip) - 1] = '\0';
-    }
-
-    /* The dock (launchers and windows) is centred; the tray (network,
-     * clock) is its own glass block at the right edge */
-    int sw = GdiScreenW(), sh = GdiScreenH();
-    int sep = g_ndock > g_ndock_fixed ? 13 : 0;
-    int dw = 2 * DOCK_PAD + g_ndock * DOCK_ITEM + (g_ndock - 1) * DOCK_GAP + sep;
-    int y = sh - DOCK_H - 12;
-    g_ntray = UmTrayList(g_trayv, TRAY_MAX);
-    int tw = TRAY_W + g_ntray * TRAY_SLOT;
-    L_tray = RECT(sw - tw - 12, y, tw, DOCK_H);
-    int dx = (sw - dw) / 2;
-    if (dx + dw > L_tray.x - 12) dx = L_tray.x - 12 - dw;   /* narrow screens */
-    if (dx < 12) dx = 12;
-    L_dock = RECT(dx, y, dw, DOCK_H);
-    for (int i = 0; i < g_ndock; i++) {
-        int x = L_dock.x + DOCK_PAD + i * (DOCK_ITEM + DOCK_GAP) + (i >= g_ndock_fixed ? sep : 0);
-        g_dock[i].r = RECT(x, y + (DOCK_H - DOCK_ITEM) / 2 - 2, DOCK_ITEM, DOCK_ITEM);
-    }
-    for (int i = 0; i < g_ntray; i++) g_trayr[i] = RECT(L_tray.x + 6 + i * TRAY_SLOT, y + 8, TRAY_SLOT - 2, DOCK_H - 16);
-    L_net = RECT(L_tray.x + 6 + g_ntray * TRAY_SLOT, y + 8, 40, DOCK_H - 16);
-    L_clock = RECT(L_net.x + L_net.w + 4, y + 6, L_tray.x + L_tray.w - 6 - (L_net.x + L_net.w + 4), DOCK_H - 12);
-}
-
-/* Live clock strings, refreshed from the RTC each minute. */
-static char g_clock_time[12] = "12:00 PM";
-static char g_clock_date[12] = "01/01/2026";
-static char g_clock_long[48] = "";
-static char g_clock_short[32] = "";
-
-#include "aurora_workspace.h"
-
-static void draw_tooltip(int cx, int bottom, const char *text)
-{
-    char buf[WM_TITLE_MAX];
-    fit_text(text, 300, buf, sizeof(buf), false);
-    int w = GdiTextW(buf) + 20, h = GDI_FONT_H + 12;
-    int x = cx - w / 2;
-    if (x < 4) x = 4;
-    if (x + w > GdiScreenW() - 4) x = GdiScreenW() - 4 - w;
-    GdiRect r = RECT(x, bottom - h, w, h);
-    GdiDropShadow(RECT(r.x, r.y + 2, r.w, r.h), 6, 8, 60);
-    GdiRoundRect(r, 6, POP_BG, POP_LINE);
-    GdiTextT(x + 10, r.y + 6, buf, POP_TEXT);
-}
-
-static bool net_up(char *tip, int cap)
-{
-    NetStatus st;
-    NetGetStatus(&st);
-    if (st.configured) {
-        char ip[20];
-        NetFormatIp(st.ip, ip, sizeof(ip));
-        ksnprintf(tip, cap, "Ethernet: connected (%s)", ip);
-        return true;
-    }
-    ksnprintf(tip, cap, st.present ? (st.link ? "Ethernet: getting an address..." : "Ethernet: cable unplugged")
-                                   : "No network adapter");
-    return false;
-}
-
-/* Whether the dock (and the tray beside it) steps aside for a full-screen
- * program: the active window covers the whole primary display, as a game
- * in full-screen mode does (SDL's borderless full-screen window, or a
- * captionless window the size of the screen).  Windows' taskbar does the
- * same.  It comes back when the program goes to a window, loses the focus
- * or Start opens (the Windows key). */
-static bool dock_hidden(void)
-{
-    static bool was;
-    if (WmSecure()) return was;                /* (behind the sign-in screen or a prompt, as it was) */
-    was = false;
-    if (g_start_open || g_menu.open) return false;
-    WND *w = WmActiveWindow();
-    if (!w || !w->visible || w->minimized) return false;
-    GdiRect f = w->frame;
-    was = f.x <= 0 && f.y <= 0 && f.x + f.w >= GdiScreenW() && f.y + f.h >= GdiScreenH();
-    return was;
-}
-
-static void draw_dock(void)
-{
-    dock_layout();
-    GdiRect d = L_dock;
-    GdiDropShadow(RECT(d.x, d.y + 4, d.w, d.h), 16, 14, 60);
-    glass(d, 16);
-
-    WND *active = WmActiveWindow();
-    for (int i = 0; i < g_ndock; i++) {
-        DockItem *it = &g_dock[i];
-        GdiRect r = it->r;
-        if (DesktopAurora() && i == g_dock_hover) {
-            r.x -= 2; r.y -= 7; r.w += 4; r.h += 4;
-            GdiDropShadow(r, 10, 8, 70);
-        }
-        bool lit = i == g_dock_hover || (it->kind == DK_START && g_start_open && !g_query_len) ||
-                   (it->kind == DK_SEARCH && g_start_open && g_query_len);
-        if (lit) GdiRoundAlpha(r, 8, GDI_WHITE, HOVER_ALPHA + 8);
-
-        int io = (r.w - DOCK_ICON) / 2, go = (r.w - DOCK_GLYPH) / 2;
-        WND *w = it->kind == DK_APP ? WmFindApp(it->arg) : it->kind == DK_TASK ? WmWindowById(it->arg) : NULL;
-        /* A window that asks to be looked at (FlashWindowEx: a download
-         * done, a message come in, an installer finished behind another
-         * window): its button lit orange until it is activated, as the
-         * taskbar button stays on Windows */
-        if (w && w->attention && w != active) GdiRoundAlpha(r, 8, GDI_C(0xF0, 0x96, 0x28), 170);
-        switch (it->kind) {
-        case DK_START:  AppDrawGlyph(GL_NOVA, r.x + go, r.y + go, DOCK_GLYPH, ACCENT); break;
-        case DK_SEARCH: AppDrawGlyph(GL_SEARCH, r.x + go + 1, r.y + go + 1, DOCK_GLYPH - 2, SH_TEXT); break;
-        case DK_APP:    AppDrawIcon((AppId)it->arg, r.x + io, r.y + io, DOCK_ICON); break;
-        case DK_TASK:   if (w) AppDrawWindowIcon(w, r.x + io, r.y + io, DOCK_ICON); break;
-        }
-        /* Its overlay icon (ITaskbarList3::SetOverlayIcon: a status, a
-         * count of new messages): at the icon's bottom right, as Windows
-         * puts it on the taskbar button */
-        if (w && w->badge && it->kind != DK_START && it->kind != DK_SEARCH)
-            GdiDrawImage(RECT(r.x + io + DOCK_ICON - 13, r.y + io + DOCK_ICON - 13, 18, 18), w->badge_px, 16, 16);
-        /* A program's progress (ITaskbarList3: a copy, an upload, a
-         * download): a bar under the icon in place of the running
-         * indicator, green, yellow when paused, red after an error; an
-         * indeterminate one is a short segment in the middle */
-        if (w && w->progress_state) {
-            GdiRect bar = RECT(r.x + 6, r.y + r.h, r.w - 12, 4);
-            GdiColor c = w->progress_state == 4 ? GDI_C(0xE8, 0x4A, 0x4A) :
-                         w->progress_state == 8 ? GDI_C(0xE8, 0xC0, 0x3A) : GDI_C(0x3C, 0xC8, 0x6A);
-            GdiRoundRect(bar, 2, SH_LINE, GDI_TRANSPARENT);
-            int fw = w->progress_state == 1 ? bar.w / 3 : bar.w * w->progress / 1000;
-            int fx = w->progress_state == 1 ? bar.x + (bar.w - fw) / 2 : bar.x;
-            if (fw > 0) GdiRoundRect(RECT(fx, bar.y, fw < 4 ? 4 : fw, bar.h), 2, c, GDI_TRANSPARENT);
-        } else if (w) {   /* Running indicator: a pill under the icon, wider when focused */
-            bool focused = (w == active);
-            int pw = focused ? 14 : 5;
-            GdiRoundRect(RECT(r.x + (r.w - pw) / 2, r.y + r.h + 1, pw, 3), 1,
-                         focused ? ACCENT : SH_TEXT2, GDI_TRANSPARENT);
-        }
-        ActKind k = it->kind == DK_START ? ACT_START : it->kind == DK_SEARCH ? ACT_SEARCH :
-                    it->kind == DK_APP ? ACT_APP : ACT_TASK;
-        HOT_OV(RECT(it->r.x - DOCK_GAP / 2, d.y, it->r.w + DOCK_GAP, d.h), k, it->arg);
-        if (i == g_ndock_fixed - 1 && g_ndock > g_ndock_fixed)
-            GdiVLine(r.x + r.w + DOCK_GAP / 2 + 6, d.y + 14, d.y + d.h - 14, SH_LINE);
-    }
-
-    /* The tray: network status and the clock */
-    GdiRect t = L_tray;
-    GdiDropShadow(RECT(t.x, t.y + 4, t.w, t.h), 16, 14, 60);
-    glass(t, 16);
-    for (int i = 0; i < g_ntray; i++) {      /* programs' icons */
-        GdiRect r = g_trayr[i];
-        if (g_dock_hover == -100 - i) GdiRoundAlpha(r, 8, GDI_WHITE, HOVER_ALPHA + 8);
-        GdiRect ic = RECT(r.x + (r.w - TRAY_ICON) / 2, r.y + (r.h - TRAY_ICON) / 2, TRAY_ICON, TRAY_ICON);
-        if (g_trayv[i].px) GdiDrawImage(ic, g_trayv[i].px, g_trayv[i].size, g_trayv[i].size);
-        else GdiRoundRect(RECT(ic.x + 3, ic.y + 3, ic.w - 6, ic.h - 6), 3, GDI_TRANSPARENT, SH_TEXT2);
-        HOT_OV(r, ACT_TRAY, i);
-    }
-    char net_tip[64];
-    bool up = net_up(net_tip, sizeof(net_tip));
-    if (g_dock_hover == -3) GdiRoundAlpha(L_net, 8, GDI_WHITE, HOVER_ALPHA + 8);
-    AppDrawGlyph(up ? GL_NETWORK : GL_NETWORK_OFF, L_net.x + (L_net.w - 20) / 2, L_net.y + (L_net.h - 20) / 2,
-                 20, up ? SH_TEXT : SH_TEXT2);
-    HOT_OV(L_net, ACT_NET, 0);
-    if (g_dock_hover == -2) GdiRoundAlpha(L_clock, 8, GDI_WHITE, HOVER_ALPHA + 8);
-    int right = L_clock.x + L_clock.w - 10;
-    GdiTextBold(right - GdiTextBoldW(g_clock_time), L_clock.y + 5, g_clock_time, SH_TEXT);
-    GdiTextT(right - GdiTextW(g_clock_date), L_clock.y + 23, g_clock_date, SH_TEXT2);
-    HOT_OV(L_clock, ACT_CLOCK, 0);
-
-    /* Tooltip for the hovered item (not while its menu or Start is up) */
-    if (!g_menu.open) {
-        if (g_dock_hover >= 0 && g_dock_hover < g_ndock && !(g_start_open && g_dock_hover < 2)) {
-            GdiRect r = g_dock[g_dock_hover].r;
-            draw_tooltip(r.x + r.w / 2, d.y - 8, g_dock[g_dock_hover].tip);
-        } else if (g_dock_hover == -2) {
-            draw_tooltip(L_clock.x + L_clock.w / 2, t.y - 8, g_clock_long);
-        } else if (g_dock_hover == -3) {
-            draw_tooltip(L_net.x + L_net.w / 2, t.y - 8, net_tip);
-        } else if (g_dock_hover <= -100 && -100 - g_dock_hover < g_ntray && g_trayv[-100 - g_dock_hover].tip[0]) {
-            GdiRect r = g_trayr[-100 - g_dock_hover];
-            draw_tooltip(r.x + r.w / 2, t.y - 8, g_trayv[-100 - g_dock_hover].tip);
-        }
-    }
-}
-
-bool DesktopTrayRect(int slot, GdiRect *r)
-{
-    if (!g_ready) return false;
-    dock_layout();
-    for (int i = 0; i < g_ntray; i++)
-        if (g_trayv[i].slot == slot) { *r = g_trayr[i]; return !dock_hidden(); }
-    return false;
-}
-
-/* A click on a program's tray icon @i: its window hears the button go
- * down and up (the release with the press: the dock takes presses), and
- * opens its menu or its window itself, as on Windows */
-static void tray_click(int i, UINT32 down, UINT32 up)
-{
-    if (i < 0 || i >= g_ntray) return;
-    GdiRect r = g_trayr[i];
-    int x = r.x + r.w / 2, y = r.y + r.h / 2;
-    UmTrayEvent(g_trayv[i].slot, down, x, y);
-    UmTrayEvent(g_trayv[i].slot, up, x, y);
-}
-
-/* Whether a balloon may show now: over the dock, with nothing in front */
-static bool balloon_place(void)
-{
-    return !dock_hidden() && !g_start_open && !g_menu.open && !WmSecure();
-}
-
-/* Program @slot's icon hears @what (a balloon's NIN_*), at the icon */
-static void tray_slot_event(int slot, UINT32 what)
-{
-    GdiRect r;
-    if (!DesktopTrayRect(slot, &r)) r = L_tray;
-    UmTrayEvent(slot, what, r.x + r.w / 2, r.y + r.h / 2);
-}
-
-/* @text in lines at most @maxw wide (at its line breaks, else between
- * words, else anywhere), at most BALLOON_LINES, the last cut with "..." */
-static int wrap_lines(const char *text, int maxw, char out[][128])
-{
-    int n = 0;
-    const char *p = text;
-    while (*p && n < BALLOON_LINES) {
-        char line[128];
-        int len = 0, brk = -1;
-        while (p[len] && p[len] != '\n' && len < 127) {
-            memcpy(line, p, (size_t)len + 1);
-            line[len + 1] = '\0';
-            if (GdiTextW(line) > maxw && len > 0) break;
-            if (p[len] == ' ') brk = len;
-            len++;
-        }
-        if (p[len] && p[len] != '\n' && brk > 0) len = brk;   /* (between words) */
-        memcpy(out[n], p, (size_t)len);
-        out[n][len] = '\0';
-        n++;
-        p += len;
-        while (*p == ' ') p++;
-        if (*p == '\n') p++;
-    }
-    if (*p && n == BALLOON_LINES) {                          /* (more than fits) */
-        char *l = out[n - 1];
-        int len = (int)strlen(l);
-        if (len > 124) len = 124;
-        strcpy(l + len, "...");
-        while (len > 0 && GdiTextW(l) > maxw) { len--; strcpy(l + len, "..."); }
-    }
-    return n;
-}
-
-/* The balloon: its icon (the program's, or NIIF_INFO / WARNING / ERROR's
- * mark), title, text and a close button, above the tray at the right */
-static void draw_balloon(void)
-{
-    UmBalloonView v;
-    if (!g_bl_seq || !UmTrayBalloon(&v) || v.seq != g_bl_seq || !balloon_place()) { L_balloon = RECT(0, 0, 0, 0); return; }
-    char lines[BALLOON_LINES][128], title[64];
-    UINT32 kind = v.flags & 0xF;                            /* NIIF_INFO 1, WARNING 2, ERROR 3, USER 4 (its icon) */
-    bool mark = kind >= 1 && kind <= 3, icon = mark || (kind == 4 && v.px);
-    int tx = icon ? 16 + 32 + 12 : 16, tw = BALLOON_W - tx - 36;
-    int nl = wrap_lines(v.text, tw, lines);
-    fit_text(v.title, tw, title, sizeof(title), true);
-    int h = 16 + (title[0] ? GDI_FONT_H + 6 : 0) + nl * (GDI_FONT_H + 2) + 14;
-    if (h < 64) h = 64;
-    GdiRect r = RECT(L_tray.x + L_tray.w - BALLOON_W, L_tray.y - 10 - h, BALLOON_W, h);
-    if (r.x < 4) r.x = 4;
-    L_balloon = r;
-    GdiDropShadow(RECT(r.x, r.y + 4, r.w, r.h), 16, 14, 70);
-    GdiRoundRect(r, 12, POP_BG, POP_LINE);
-    int ix = r.x + 16, iy = r.y + 16;
-    if (mark) {
-        static const char *mark[] = { "", "i", "!", "x" };
-        GdiColor c = kind == 1 ? GDI_C(0x3A, 0x8D, 0xE0) : kind == 2 ? GDI_C(0xF0, 0xA0, 0x20) : GDI_C(0xE0, 0x45, 0x45);
-        GdiFillCircle(ix + 16, iy + 16, 15, c);
-        GdiTextBold(ix + 16 - GdiTextBoldW(mark[kind]) / 2, iy + 16 - GDI_FONT_H / 2, mark[kind], GDI_WHITE);
-    } else if (icon) {
-        GdiDrawImage(RECT(ix, iy, 32, 32), v.px, v.size, v.size);
-    }
-    int y = r.y + 14;
-    if (title[0]) { GdiTextBold(r.x + tx, y, title, POP_TEXT); y += GDI_FONT_H + 6; }
-    for (int i = 0; i < nl; i++, y += GDI_FONT_H + 2) GdiTextT(r.x + tx, y, lines[i], title[0] ? POP_TEXT2 : POP_TEXT);
-    HOT_OV(r, ACT_BALLOON, 0);
-    GdiRect x = RECT(r.x + r.w - 32, r.y + 8, 24, 24);      /* close */
-    if (g_bl_hover) GdiTextCenter(x.x, x.y + 4, x.w, "x", POP_TEXT2);
-    HOT_OV(x, ACT_BALLOON, 1);
-}
-
-/* Each turn of the desktop's loop: a new balloon shows (NIN_BALLOONSHOW),
- * one shown long enough goes (NIN_BALLOONTIMEOUT); the clock stops while
- * the pointer is on it, and while it cannot show (it waits) */
-static void balloon_tick(void)
-{
-    UmBalloonView v;
-    if (!UmTrayBalloon(&v)) {
-        if (g_bl_seq) { g_bl_seq = 0; g_bl_hover = false; WmInvalidate(); }
-        return;
-    }
-    UINT64 now = sched_ticks();
-    if (!balloon_place()) { g_bl_start = now; return; }
-    if (v.seq != g_bl_seq) {
-        g_bl_seq = v.seq;
-        g_bl_start = now;
-        tray_slot_event(v.slot, TRAY_NIN_BALLOONSHOW);
-        WmInvalidate();
-        return;
-    }
-    if (g_bl_hover) g_bl_start = now;
-    if (now - g_bl_start >= BALLOON_TICKS) {
-        tray_slot_event(v.slot, TRAY_NIN_BALLOONTIMEOUT);
-        UmTrayBalloonEnd(v.seq);
-        g_bl_seq = 0;
-        g_bl_hover = false;
-        WmInvalidate();
-    }
-}
-
-/* A click on the balloon (@close: its close button): the program hears
- * NIN_BALLOONUSERCLICK (NIN_BALLOONTIMEOUT for the close button, as on
- * Windows; a toast's hears NIN_BALLOONHIDE, so twinapi.appcore can tell
- * the user's closing it from its time running out) and the balloon goes */
-static void balloon_click(bool close)
-{
-    UmBalloonView v;
-    if (UmTrayBalloon(&v) && v.seq == g_bl_seq) {
-        tray_slot_event(v.slot, !close ? TRAY_NIN_BALLOONUSERCLICK : v.toast ? TRAY_NIN_BALLOONHIDE : TRAY_NIN_BALLOONTIMEOUT);
-        UmTrayBalloonEnd(v.seq);
-    }
-    g_bl_seq = 0;
-    g_bl_hover = false;
-    L_balloon = RECT(0, 0, 0, 0);
-    WmInvalidate();
-}
-
-static void dock_task_click(int id)
-{
-    WND *w = WmWindowById(id);
-    if (!w) return;
-    if (w->active && !w->minimized) WmMinimize(w);
-    else WmSetActive(w);
-}
-
-/* -----------------------------------------------------------------------
- * Alt+Tab
+ * Alt+Tab (novashell.exe shows it)
  * ----------------------------------------------------------------------- */
 static struct { bool on; int n, sel; int ids[WM_MAX_WINDOWS]; } g_switch;
+
+static void switch_show(void) { ShellSwitcher(g_switch.ids, g_switch.on ? g_switch.n : 0, g_switch.sel); }
 
 static void switch_begin(bool backwards)
 {
@@ -1528,126 +158,33 @@ static void switch_begin(bool backwards)
     for (int i = 0; i < n; i++) g_switch.ids[i] = wins[i]->id;
     g_switch.sel = n > 1 ? (backwards ? n - 1 : 1) : 0;
     g_switch.on = true;
-    WmInvalidate();
+    switch_show();
 }
 
 static void switch_step(bool backwards)
 {
     if (!g_switch.n) return;
     g_switch.sel = (g_switch.sel + (backwards ? g_switch.n - 1 : 1)) % g_switch.n;
-    WmInvalidate();
+    switch_show();
 }
 
 static void switch_end(bool commit)
 {
     if (!g_switch.on) return;
     g_switch.on = false;
+    switch_show();
     if (commit) {
         WND *w = WmWindowById(g_switch.ids[g_switch.sel]);
         if (w) WmSetActive(w);
     }
-    WmInvalidate();
-}
-
-static void draw_switcher(void)
-{
-    if (!g_switch.on) return;
-    int n = g_switch.n, cw = 168, ch = 132, gap = 12;
-    int per_row = (GdiScreenW() - 80) / (cw + gap);
-    if (per_row < 1) per_row = 1;
-    int cols = n < per_row ? n : per_row, rows = (n + per_row - 1) / per_row;
-    int pw = cols * (cw + gap) + gap + 16, ph = rows * (ch + gap) + gap + 16;
-    int px = (GdiScreenW() - pw) / 2, py = (GdiScreenH() - ph) / 2 - 40;
-    GdiDropShadow(RECT(px, py + 4, pw, ph), 12, 20, 90);
-    GdiRoundRect(RECT(px, py, pw, ph), 12, GDI_C(0x20, 0x20, 0x20), POP_LINE);
-    for (int i = 0; i < n; i++) {
-        WND *w = WmWindowById(g_switch.ids[i]);
-        if (!w) continue;
-        int x = px + 8 + gap + (i % per_row) * (cw + gap), y = py + 8 + gap + (i / per_row) * (ch + gap);
-        GdiRect card = RECT(x, y, cw, ch);
-        GdiRoundRect(card, 8, i == g_switch.sel ? GDI_C(0x3A, 0x3A, 0x3A) : GDI_C(0x2B, 0x2B, 0x2B),
-                     i == g_switch.sel ? GDI_C(0x60, 0xB8, 0xF8) : POP_LINE);
-        if (i == g_switch.sel)
-            GdiRoundRect(RECT(x - 2, y - 2, cw + 4, ch + 4), 10, GDI_TRANSPARENT, GDI_C(0x60, 0xB8, 0xF8));
-        AppDrawWindowIcon(w, x + (cw - 48) / 2, y + 22, 48);
-        char t[64];
-        fit_text(w->title, cw - 16, t, sizeof(t), false);
-        GdiTextCenter(x, y + 84, cw, t, POP_TEXT);
-        if (w->minimized) GdiTextCenter(x, y + 104, cw, "Minimized", POP_TEXT2);
-    }
-}
-
-/* -----------------------------------------------------------------------
- * Themes (public)
- * ----------------------------------------------------------------------- */
-bool        DesktopAurora(void)          { return g_theme == THEME_AURORA; }
-
-bool DesktopSetTheme(int i)
-{
-    if (i < 0 || i >= ThemeCount()) return false;
-    if (i == g_theme) return true;
-    g_theme = i;
-    um_registry_set_sz(PERSONALIZE_KEY, "Theme", ThemeName(i));
-    WmInvalidateBackground();
-    return true;
-}
-
-void DesktopSetPicture(const char *path)
-{
-    DesktopSetTheme(THEME_AURORA);              /* (pictures are the Aurora theme's) */
-    WallpaperSet(path);
-}
-
-/* The theme chosen last time (Settings > Personalization) */
-static void load_theme(void)
-{
-    char name[32];
-    if (!um_registry_get_sz(PERSONALIZE_KEY, "Theme", name, sizeof(name))) return;
-    for (int i = 0; i < ThemeCount(); i++)
-        if (!strcmp(name, ThemeName(i))) g_theme = i;
-}
-
-/* -----------------------------------------------------------------------
- * Shell layers (registered with the WM)
- * ----------------------------------------------------------------------- */
-/* Safe mode: a black desktop with "Safe Mode" in its four corners, as
- * Windows shows it */
-static void draw_safe_mode(void)
-{
-    static const char text[] = "Safe Mode";
-    int w = GdiScreenW(), h = GdiScreenH(), tw = GdiTextW(text), m = 8;
-    GdiFillRect(RECT(0, 0, w, h), 0x000000);
-    GdiTextT(m, m, text, 0xFFFFFF);
-    GdiTextT(w - tw - m, m, text, 0xFFFFFF);
-    GdiTextT(m, h - GDI_FONT_H - m - 56, text, 0xFFFFFF);         /* (above the dock) */
-    GdiTextT(w - tw - m, h - GDI_FONT_H - m - 56, text, 0xFFFFFF);
-}
-
-static void shell_background(void)
-{
-    if (RecoverySafeMode()) draw_safe_mode();
-    else draw_wallpaper_in(g_theme, RECT(0, 0, GdiScreenW(), GdiScreenH()));
-    for (int i = 1; i < GdiMonitorCount(); i++)        /* the other monitors: wallpaper only */
-        draw_wallpaper_in(g_theme, GdiMonitorRect(i));
-    draw_desktop_icons();
-}
-
-static void shell_overlay(void)
-{
-    g_hot_ov_n = 0;
-    bool files = g_start_open;                          /* (programs' icons, search results) */
-    if (files) FsLock();
-    draw_start_menu();
-    if (files) FsUnlock();
-    if (!dock_hidden()) draw_dock();
-    draw_balloon();
-    draw_menu();
-    draw_switcher();
 }
 
 /* -----------------------------------------------------------------------
  * Public API
  * ----------------------------------------------------------------------- */
+/* The primary monitor without the room the dock has */
+static GdiRect work_area(void) { return RECT(0, 0, GdiScreenW(), GdiScreenH() - SHELL_DOCK); }
+
 void DesktopInitialize(void)
 {
     if (GdiScreenW() <= 0 || GdiScreenH() <= 0) {
@@ -1656,16 +193,7 @@ void DesktopInitialize(void)
         return;
     }
     g_ready = true;
-    g_start_open = false;
-    dock_layout();
-    WmSetWorkArea(RECT(0, 0, GdiScreenW(), L_dock.y - 8));
-    WmSetDesktop(shell_background, shell_overlay);
-    AppInit();
-    load_theme();
-    WallpaperInit();
-    IconSetInit();
-    aurora_load_user();
-    kprintf("[SHELL] Desktop shell ready (%dx%d)\n", GdiScreenW(), GdiScreenH());
+    WmSetWorkArea(work_area());
 }
 
 bool DesktopAvailable(void) { return g_ready; }
@@ -1673,15 +201,6 @@ bool DesktopAvailable(void) { return g_ready; }
 static UINT8 g_secure_keys[32];                 /* keys pressed while the sign-in screen or a prompt showed, by scancode (+128: E0) */
 static UINT8 g_secure_stale[32];                /* of those, the ones held when the one now showing opened */
 static UINT32 g_secure_seen;                    /* (the one showing at the last key: LogonSerial) */
-
-bool DesktopOverlayCovers(GdiRect r)
-{
-    if (g_start_open || g_menu.open || g_switch.on || WmSecure()) return true;
-    if (dock_hidden()) return false;
-    int top = L_dock.y - 64;                    /* (the dock, its tooltips and the tray's: the primary's) */
-    if (g_bl_seq && L_balloon.w && L_balloon.y < top) top = L_balloon.y;   /* (a balloon above the tray) */
-    return r.y + r.h > top && r.x < GdiScreenW() && r.x + r.w > 0;
-}
 
 /* Where Windows keeps each display's settings: ...\Video\{GUID}\0000 for the
  * first, 0001 for the second, ... (DefaultSettings.* and, for the others,
@@ -1739,14 +258,12 @@ void DesktopRestoreDisplayMode(void)
 }
 
 /* After a mode or layout change (under the desktop lock): the GDI reads
- * the screens again and the shell and the windows are laid out anew.
+ * the screens again and the windows are laid out anew (the shell hears of it).
  * @ow, @oh, @os: the primary's logical size and the scale before. */
 static void relayout(int ow, int oh, int os)
 {
     GdiDisplayChanged();
-    g_start_open = false;
-    dock_layout();
-    WmSetWorkArea(RECT(0, 0, GdiScreenW(), L_dock.y - 8));
+    WmSetWorkArea(work_area());
     WmDisplayChanged(ow, oh, os);
     WmInvalidateBackground();
 }
@@ -1831,364 +348,8 @@ void DesktopSetMonitorDpi(int head, int dpi, bool save)
     kprintf("[SHELL] Display %d: %d DPI for DPI-aware programs (asked for %d)\n", head + 1, now, dpi);
 }
 
-void DesktopToggleStart(void) { start_open(!g_start_open); }
-
-/* Refresh the dock clock strings: local time (ke/timezone.c). */
-static void update_clock(void)
-{
-    RtcTime t;
-    TzLocalNow(&t);
-    static const char *const months[12] = {
-        "January", "February", "March", "April", "May", "June", "July",
-        "August", "September", "October", "November", "December",
-    };
-    static const char *const days[7] = {
-        "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
-    };
-    int h24 = t.hour;
-    const char *ap = (h24 < 12) ? "AM" : "PM";
-    int h12 = h24 % 12; if (h12 == 0) h12 = 12;
-    ksnprintf(g_clock_time, sizeof(g_clock_time), "%d:%02u %s", h12, t.minute, ap);
-    ksnprintf(g_clock_date, sizeof(g_clock_date), "%02u/%02u/%04u", t.month, t.day, t.year);
-    /* day of the week (Sakamoto) */
-    static const int off[12] = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 };
-    int y = t.year - (t.month < 3);
-    int m = t.month >= 1 && t.month <= 12 ? t.month : 1;
-    int dow = (y + y / 4 - y / 100 + y / 400 + off[m - 1] + t.day) % 7;
-    static const char *const short_months[12] = {
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    };
-    static const char *const short_days[7] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
-    ksnprintf(g_clock_short, sizeof(g_clock_short), "%s, %s %u, %u", short_days[dow],
-              short_months[m - 1], t.day, t.year);
-    ksnprintf(g_clock_long, sizeof(g_clock_long), "%s, %s %u, %u", days[dow], months[m - 1],
-              t.day, t.year);
-}
-
-/* ---- menus for right-clicks ---- */
-static void menu_for_icon(int i, int x, int y)
-{
-    menu_begin(x, y);
-    menu_add("Open", MA_OPEN_ICON, i, NULL, false);
-    if (i < N_ICONS && g_icons[i].path) menu_add("Open in Terminal", MA_TERMINAL_AT, 0, g_icons[i].path, false);
-}
-
-static void menu_for_desktop(int x, int y)
-{
-    menu_begin(x, y);
-    menu_add("Open Terminal", MA_TERMINAL_AT, 0, "\\Documents", false);
-    menu_add("Open File Explorer", MA_EXPLORER_AT, 0, "\\", false);
-    menu_add("Show desktop", MA_SHOW_DESKTOP, 0, NULL, true);
-    menu_add("Next wallpaper", MA_THEME_NEXT, 0, NULL, true);
-    menu_add("Personalize", MA_SETTINGS_PAGE, SETTINGS_PERSONALIZE, NULL, false);
-    menu_add("Display settings", MA_SETTINGS_PAGE, SETTINGS_DISPLAY, NULL, false);
-}
-
-/* @w's own items (Restore ... Close), with a line above them if @sep */
-static void menu_window_items(WND *w, bool sep)
-{
-    int first = g_menu.n;
-    bool tiled = w->maximized || w->snapped;
-    bool can_tile = (w->style & WS_MINMAXBTN) && !w->fixed_size;
-    if (can_tile) {
-        if (tiled) menu_add("Restore", MA_WIN_RESTORE, w->id, NULL, false);
-        if (!w->maximized) menu_add("Maximize", MA_WIN_MAX, w->id, NULL, false);
-        menu_add("Snap left", MA_WIN_SNAP_L, w->id, NULL, false);
-        menu_add("Snap right", MA_WIN_SNAP_R, w->id, NULL, false);
-    }
-    if (w->style & WS_MINMAXBTN) menu_add("Minimize", MA_WIN_MIN, w->id, NULL, false);
-    menu_add("Close", MA_WIN_CLOSE, w->id, NULL, can_tile || (w->style & WS_MINMAXBTN));
-    if (sep && g_menu.n > first) g_menu.it[first].sep = true;
-}
-
-static void menu_for_window(WND *w, int x, int y)
-{
-    menu_begin(x, y);
-    menu_window_items(w, false);
-}
-
-/* The dock's menu for window @w: its thumbnail toolbar buttons
- * (ITaskbarList3::ThumbBarAddButtons: a player's Previous, Play, Next),
- * its program's jump list tasks (ICustomDestinationList::AddUserTasks),
- * then the window's own items */
-#define JUMP_SHOWN  6
-#define THUMB_SHOWN 4
-static void menu_for_task(WND *w, int x, int y)
-{
-    menu_begin(x, y);
-    char label[40];
-    UINT32 ids[THUMB_SHOWN];
-    const char *tips[THUMB_SHOWN];
-    int nb = UmThumbButtons(w, ids, tips, THUMB_SHOWN);
-    for (int i = 0; i < nb; i++) {
-        if (tips[i][0]) fit_text(tips[i], MENU_W - 32, label, sizeof(label), false);
-        else ksnprintf(label, sizeof(label), "Button %u", (unsigned)ids[i] + 1);
-        menu_add(label, MA_THUMB, w->id, NULL, false);
-        g_menu.it[g_menu.n - 1].arg2 = (int)ids[i];
-    }
-    UmJumpView v[JUMP_SHOWN];
-    UINT32 seq = 0;
-    int n = UmJumpTasks(w, v, JUMP_SHOWN, &seq);
-    for (int i = 0; i < n; i++) {
-        fit_text(v[i].title[0] ? v[i].title : v[i].path, MENU_W - 32, label, sizeof(label), false);
-        menu_add(label, MA_JUMP, w->id, NULL, i == 0 && nb > 0);
-        g_menu.it[g_menu.n - 1].arg2 = i | (int)(seq << 4);
-    }
-    menu_window_items(w, n + nb > 0);
-}
-
-/* Run task @arg2 of window @id's jump list, if the list is still the one
- * the menu showed */
-static void run_jump_task(int id, int arg2)
-{
-    WND *w = WmWindowById(id);
-    UmJumpView v[JUMP_SHOWN];
-    UINT32 seq = 0;
-    int n = w ? UmJumpTasks(w, v, JUMP_SHOWN, &seq) : 0;
-    int i = arg2 & 15;
-    if (i >= n || (int)(seq << 4) != (arg2 & ~15)) return;
-    RamNode *exe = RamfsResolve(NULL, v[i].path);
-    if (!exe || exe->dir) { kprintf("[DOCK] jump task %s: no program %s\n", v[i].title, v[i].path); return; }
-    char cmd[RAMFS_PATH_MAX + 260];
-    ksnprintf(cmd, sizeof(cmd), "\"%s\"%s%s", v[i].path, v[i].args[0] ? " " : "", v[i].args);
-    kprintf("[DOCK] jump task %s: %s\n", v[i].title, cmd);
-    AppRunProgram(exe, cmd);
-}
-
-static void menu_for_dock(const Hot *h, int x, int y)
-{
-    if (h->kind == ACT_APP) {
-        const AppInfo *a = AppGetInfo((AppId)h->arg);
-        WND *w = WmFindApp(h->arg);
-        menu_begin(x, y);
-        char label[48];
-        ksnprintf(label, sizeof(label), w && a->multi ? "New %s window" : "Open %s", a->name);
-        menu_add(label, MA_APP, h->arg, NULL, false);
-        if (w) menu_add("Close window", MA_CLOSE_APP, h->arg, NULL, true);
-    } else if (h->kind == ACT_TASK) {
-        WND *w = WmWindowById(h->arg);
-        if (w) menu_for_task(w, x, y);
-    } else if (h->kind == ACT_START) {
-        menu_begin(x, y);
-        menu_add("Terminal", MA_APP, APP_TERMINAL, NULL, false);
-        menu_add("File Explorer", MA_APP, APP_EXPLORER, NULL, false);
-        menu_add("Settings", MA_APP, APP_SETTINGS, NULL, false);
-        menu_add("Task Manager", MA_APP, APP_TASKMGR, NULL, false);
-        menu_add("Show desktop", MA_SHOW_DESKTOP, 0, NULL, true);
-        if (SleepSupported()) menu_add("Sleep", MA_SLEEP, 0, NULL, true);
-        menu_add("Restart", MA_RESTART, 0, NULL, !SleepSupported());
-        menu_add("Shut down", MA_SHUTDOWN, 0, NULL, false);
-    }
-}
-
-/* ---- pointer ---- */
-static void close_popups(void)
-{
-    g_menu.open = false;
-    WmInvalidate();
-}
-
-static void run_action(const Hot *h)
-{
-    switch (h->kind) {
-    case ACT_APP:
-        start_open(false);
-        AppLaunch((AppId)h->arg);
-        break;
-    case ACT_PROG:   start_open(false); launch_program(h->arg); break;
-    case ACT_RESULT: start_open(false); open_result(h->arg); break;
-    case ACT_RECENT: {
-        RamNode *files[6];
-        int n = AppRecentFiles(files, 6);
-        start_open(false);
-        if (h->arg < n) {
-            if (files[h->arg]->dir) AppOpenFolder(files[h->arg]);
-            else AppOpenFile(files[h->arg]);
-        }
-        break; }
-    case ACT_POWER: {
-        GdiRect r = h->r;
-        menu_begin(r.x, r.y - 4);
-        if (SleepSupported()) menu_add("Sleep", MA_SLEEP, 0, NULL, false);
-        menu_add("Restart", MA_RESTART, 0, NULL, false);
-        menu_add("Shut down", MA_SHUTDOWN, 0, NULL, false);
-        /* open upwards from the button */
-        g_menu.y = r.y - (8 + g_menu.n * MENU_ROW) - 6;
-        break; }
-    case ACT_USER: {                        /* Windows 11's account menu: settings, lock, sign out, the other accounts */
-        GdiRect r = h->r;
-        menu_begin(r.x, r.y - 4);
-        menu_add("Change account settings", MA_SETTINGS_PAGE, SETTINGS_ACCOUNTS, NULL, false);
-        menu_add("Lock", MA_LOCK, 0, NULL, false);
-        menu_add("Sign out", MA_SIGN_OUT, 0, NULL, false);
-        static UmAccount all[16];
-        int n = um_accounts_list(all, 16), seps = 0;
-        UINT32 me = um_session_rid();
-        for (int i = 0; i < n && g_menu.n < MENU_MAX; i++) {
-            if (all[i].rid == me || (all[i].flags & UM_ACCT_DISABLED)) continue;
-            char label[40];
-            ksnprintf(label, sizeof(label), "%s%s", all[i].full[0] ? all[i].full : all[i].name,
-                      um_session_signed_in(all[i].rid) ? " (signed in)" : "");
-            menu_add(label, MA_SWITCH_USER, (int)all[i].rid, NULL, !seps++);
-        }
-        g_menu.y = r.y - (8 + g_menu.n * MENU_ROW + (seps ? 9 : 0)) - 6;
-        break; }
-    default: break;
-    }
-}
-
-/* Handle a left press (or double-click) at (x, y), in stacking order:
- * menus, Start, dock, windows, then the desktop itself. */
-static void desktop_press(int x, int y, bool dbl)
-{
-    if (WmGetCapture()) {                  /* a program is tracking the mouse (its menu is open) */
-        WmMouseButton(x, y, dbl ? WM_MOUSE_DBLCLK : WM_MOUSE_DOWN);
-        return;
-    }
-    const Hot *h = hot_find(g_hot_ov, g_hot_ov_n, x, y);
-
-    if (h && h->kind == ACT_BALLOON) { balloon_click(h->arg == 1); return; }
-    if (g_menu.open) {
-        g_menu.open = false;
-        if (h && h->kind == ACT_MENU) run_menu_item(&g_menu.it[h->arg]);
-        WmInvalidate();
-        return;
-    }
-    if (g_start_open && pt_in(L_start, x, y)) {
-        if (h && h->kind != ACT_SWALLOW) run_action(h);
-        WmInvalidate();
-        return;
-    }
-    if ((pt_in(L_dock, x, y) || pt_in(L_tray, x, y)) && !dock_hidden()) {
-        if (h) {
-            switch (h->kind) {
-            case ACT_START:  start_open(!(g_start_open && !g_query_len)); break;
-            case ACT_SEARCH: start_open(true); break;
-            case ACT_APP:    start_open(false); AppActivate((AppId)h->arg); break;
-            case ACT_TASK:   start_open(false); dock_task_click(h->arg); break;
-            case ACT_CLOCK:  start_open(false); AppActivate(APP_CALENDAR); break;
-            case ACT_NET:    start_open(false); SettingsOpenTrayNetwork(); break;
-            case ACT_TRAY:   start_open(false); tray_click(h->arg, dbl ? TRAY_WM_LBUTTONDBL : TRAY_WM_LBUTTONDOWN, TRAY_WM_LBUTTONUP); break;
-            default: break;
-            }
-        }
-        WmInvalidate();
-        return;
-    }
-    if (g_start_open) {                    /* click-away closes the menu */
-        start_open(false);
-        return;
-    }
-    if (WmMouseButton(x, y, dbl ? WM_MOUSE_DBLCLK : WM_MOUSE_DOWN))
-        return;
-
-    const Hot *ic = hot_find(g_hot_bg, g_hot_bg_n, x, y);
-    if (ic && ic->kind != ACT_ICON) {
-        if (ic->kind == ACT_WORKSPACE) run_aurora_action(ic->arg);
-        else if (ic->kind == ACT_SEARCH) start_open(true);
-        else if (ic->kind == ACT_CLOCK) AppActivate(APP_CALENDAR);
-        else if (ic->kind == ACT_APP) AppActivate((AppId)ic->arg);
-        WmInvalidate();
-        return;
-    }
-    int sel = ic ? ic->arg : -1;
-    if (sel != g_icon_sel) {
-        g_icon_sel = sel;
-        WmInvalidateBackground();
-    }
-    if (ic && (dbl || (aurora_workspace_visible() && ic->arg < N_ICONS))) open_icon(ic->arg);
-}
-
-static void desktop_right_press(int x, int y)
-{
-    const Hot *h = hot_find(g_hot_ov, g_hot_ov_n, x, y);
-    if (h && h->kind == ACT_BALLOON) return;                /* (the balloon has no menu) */
-    g_menu.open = false;
-    if (g_start_open && pt_in(L_start, x, y)) { WmInvalidate(); return; }
-    if (g_start_open) start_open(false);
-    if ((pt_in(L_dock, x, y) || pt_in(L_tray, x, y)) && !dock_hidden()) {
-        if (h && h->kind == ACT_TRAY) {    /* the program's own menu */
-            tray_click(h->arg, TRAY_WM_RBUTTONDOWN, TRAY_WM_RBUTTONUP);
-            WmInvalidate();
-            return;
-        }
-        if (h) menu_for_dock(h, x, L_dock.y - 6);
-        if (g_menu.open) g_menu.y = L_dock.y - 6 - (8 + g_menu.n * MENU_ROW + 20);
-        WmInvalidate();
-        return;
-    }
-    bool caption;
-    WND *w = WmWindowAt(x, y, &caption);
-    if (w) {
-        WmSetActive(w);
-        if (caption) menu_for_window(w, x, y);
-        WmInvalidate();
-        return;
-    }
-    const Hot *ic = hot_find(g_hot_bg, g_hot_bg_n, x, y);
-    if (ic && ic->kind == ACT_ICON) {
-        if (g_icon_sel != ic->arg) { g_icon_sel = ic->arg; WmInvalidateBackground(); }
-        menu_for_icon(ic->arg, x, y);
-    } else {
-        menu_for_desktop(x, y);
-    }
-    WmInvalidate();
-}
-
-static void desktop_hover(int x, int y)
-{
-    int hover = -1;
-    if (dock_hidden()) x = y = -1;      /* (nothing of the dock to light up) */
-    bool on_balloon = g_bl_seq && !WmMouseCaptured() && pt_in(L_balloon, x, y);
-    if (on_balloon != g_bl_hover) { g_bl_hover = on_balloon; WmInvalidate(); }
-    if (!WmMouseCaptured() && pt_in(L_dock, x, y)) {
-        for (int i = 0; i < g_ndock; i++) {
-            GdiRect r = g_dock[i].r;
-            if (pt_in(RECT(r.x - DOCK_GAP / 2, L_dock.y, r.w + DOCK_GAP, L_dock.h), x, y)) hover = i;
-        }
-    }
-    if (!WmMouseCaptured() && pt_in(L_clock, x, y)) hover = -2;
-    if (!WmMouseCaptured() && pt_in(L_net, x, y)) hover = -3;
-    for (int i = 0; i < g_ntray; i++)
-        if (!WmMouseCaptured() && pt_in(g_trayr[i], x, y)) hover = -100 - i;
-    if (hover <= -100 && hover != g_dock_hover) {   /* (programs refresh their tip as the pointer comes) */
-        GdiRect r = g_trayr[-100 - hover];
-        UmTrayEvent(g_trayv[-100 - hover].slot, TRAY_WM_MOUSEMOVE, r.x + r.w / 2, r.y + r.h / 2);
-    }
-    const Hot *h = WmMouseCaptured() ? NULL : hot_find(g_hot_ov, g_hot_ov_n, x, y);
-    ActKind hk = h ? h->kind : ACT_NONE;
-    int ha = h ? h->arg : 0;
-    if (hover != g_dock_hover || hk != g_hover_kind || ha != g_hover_arg) {
-        g_dock_hover = hover;
-        g_hover_kind = hk;
-        g_hover_arg = ha;
-        WmInvalidate();
-    }
-}
-
 /* ---- keyboard ---- */
 static bool g_win_down, g_win_used;
-
-static void start_key(const KeyEvent *k)
-{
-    if (k->scancode == KEY_ESC && !k->extended) {
-        if (g_query_len) { g_query_len = 0; g_query[0] = '\0'; run_search(); }
-        else start_open(false);
-    } else if (k->extended && (k->scancode == KEY_UP || k->scancode == KEY_DOWN)) {
-        if (g_nres) g_sel = (g_sel + (k->scancode == KEY_DOWN ? 1 : g_nres - 1)) % g_nres;
-    } else if (k->ch == '\n') {
-        if (g_query_len && g_nres) { int s = g_sel; start_open(false); open_result(s); }
-    } else if (k->ch == '\b') {
-        if (g_query_len) { g_query[--g_query_len] = '\0'; run_search(); }
-    } else if (k->ch >= ' ' && k->ch <= '~' && !k->ctrl && !k->alt) {
-        if (g_query_len < (int)sizeof(g_query) - 1) {
-            g_query[g_query_len++] = k->ch;
-            g_query[g_query_len] = '\0';
-            run_search();
-        }
-    }
-    WmInvalidate();
-}
 
 /* ---- Touch screens ----
  *
@@ -2197,8 +358,7 @@ static void start_key(const KeyEvent *k)
  * on: in a program's client area (WND.on_touch) the program gets it
  * (WM_POINTER* or WM_TOUCH, user32 decides); anywhere else the primary
  * contact (the first one down) works the mouse, its left button held
- * while it touches, so the dock, menus and the built-in apps work by
- * touch. */
+ * while it touches, so the dock and menus work by touch. */
 static struct { bool changed, down; INT32 rx, ry; } g_tnew[TOUCH_MAX];
 typedef struct { bool down, primary, prog; int win; int x, y; INT32 rx, ry; } TouchContact;
 static TouchContact g_tc[TOUCH_MAX];
@@ -2317,7 +477,7 @@ static void desktop_key(const KeyEvent *k)
     if (!k->pressed) {
         if (win_key) {
             g_win_down = false;
-            if (!g_win_used) { g_menu.open = false; DesktopToggleStart(); }
+            if (!g_win_used) ShellAsk(SHELL_ASK_START);
             return;
         }
         if (k->scancode == KEY_ALT && g_switch.on) { switch_end(true); return; }
@@ -2329,7 +489,7 @@ static void desktop_key(const KeyEvent *k)
 
     /* Alt+Tab (Shift reverses), Esc cancels */
     if (k->alt && k->scancode == KEY_TAB && !k->extended) {
-        if (!g_switch.on) { g_menu.open = false; start_open(false); switch_begin(k->shift); }
+        if (!g_switch.on) { ShellAsk(SHELL_ASK_CLOSE); switch_begin(k->shift); }
         else switch_step(k->shift);
         return;
     }
@@ -2340,18 +500,15 @@ static void desktop_key(const KeyEvent *k)
 
     /* Ctrl+Shift+Esc: Task Manager, as on Windows (open already: to the front) */
     if (k->ctrl && k->shift && !k->alt && k->scancode == KEY_ESC && !k->extended) {
-        close_popups();
-        start_open(false);
         kprintf("[APPS] Ctrl+Shift+Esc: Task Manager\n");
-        AppLaunch(APP_TASKMGR);
+        ShellAsk(SHELL_ASK_CLOSE);
+        ShellOpen("nova-app:taskmgr");
         return;
     }
 
-    /* Match the HTML omnibar's Ctrl+K, scoped to the Aurora shell. */
-    if (DesktopAurora() && k->ctrl && !k->alt && !k->altgr &&
-        (k->ch == 'k' || k->ch == 'K')) {
-        close_popups();
-        start_open(true);
+    /* Ctrl+K: search, as the Aurora theme's search box says */
+    if (WmAcrylic() && k->ctrl && !k->alt && !k->altgr && (k->ch == 'k' || k->ch == 'K')) {
+        ShellAsk(SHELL_ASK_SEARCH);
         return;
     }
 
@@ -2365,7 +522,7 @@ static void desktop_key(const KeyEvent *k)
     /* Win+key shortcuts */
     if (g_win_down) {
         g_win_used = true;
-        WND *a = WmActiveWindow();
+        WND *a = WmShellActive() ? NULL : WmActiveWindow();
         if (k->extended) {
             if (a && k->scancode == KEY_LEFT)  WmSnap(a, a->snapped && a->frame.x > WmWorkAreaFor(a->frame).x ? WM_SNAP_RESTORE : WM_SNAP_LEFT);
             if (a && k->scancode == KEY_RIGHT) WmSnap(a, a->snapped && a->frame.x == WmWorkAreaFor(a->frame).x ? WM_SNAP_RESTORE : WM_SNAP_RIGHT);
@@ -2374,29 +531,26 @@ static void desktop_key(const KeyEvent *k)
                 if (a->maximized || a->snapped) WmSnap(a, WM_SNAP_RESTORE);
                 else if (a->style & WS_MINMAXBTN) WmMinimize(a);
             }
-        } else if ((k->ch | 0x20) == 'e') {
-            start_open(false);
-            AppLaunch(APP_EXPLORER);
-        } else if ((k->ch | 0x20) == 'd') {
-            start_open(false);
-            WmShowDesktopToggle();
-        } else if ((k->ch | 0x20) == 's') {
-            start_open(true);
-        } else if ((k->ch | 0x20) == 'l') {             /* lock the screen */
-            close_popups();
-            start_open(false);
-            LogonLock();
+            return;
         }
-        WmInvalidate();
+        switch (k->ch | 0x20) {
+        case 'e': ShellAsk(SHELL_ASK_CLOSE); ShellOpen("nova-app:explorer"); break;
+        case 'd': ShellAsk(SHELL_ASK_CLOSE); WmShowDesktopToggle(); break;
+        case 's': ShellAsk(SHELL_ASK_SEARCH); break;
+        case 'l': ShellAsk(SHELL_ASK_CLOSE); LogonLock(); break;       /* lock the screen */
+        }
         return;
     }
-
-    if (g_menu.open && k->scancode == KEY_ESC) { close_popups(); return; }
-    if (g_start_open) { start_key(k); return; }
     WmKey(k);
 }
 
-/* Window-manager + shell event loop (runs as the 'desktop' kernel thread).
+/* The window that a program has the keyboard for while Start is on its
+ * way (ShellWaiting) does not get what is typed: that waits here */
+#define HELD_MAX 128
+static InputEvent g_held[HELD_MAX];
+static int g_nheld;
+
+/* Window-manager event loop (runs as the 'desktop' kernel thread).
  * Polls PS/2, moves the cursor with save-under, routes input, and
  * recomposites whenever something changed (or once per minute for the
  * clock). */
@@ -2477,30 +631,43 @@ void DesktopWatchdog(UINT64 now)
     }
 }
 
-/* What a program may have changed in the registry and the desktop shows:
- * the time zone (Welcome, tzutil: the dock clock) and the user's name */
+/* What a program may have changed in the registry: the time zone (Welcome, tzutil) */
 static void follow_settings(void)
 {
     static UINT32 seen;
     static int zone = -1;
-    char user[sizeof(g_workspace_user)];
     UINT32 gen = um_registry_generation();
     if (gen == seen) return;
     seen = gen;
     int z = TzCurrent();
-    if (z != zone) {
-        if (zone >= 0) {
-            kprintf("[TZ] Time zone %s (bias %d)\n", TzAt(z)->key, (int)TzAt(z)->bias);
-            update_clock();
-            WmInvalidateBackground();
-        }
-        zone = z;
+    if (z != zone && zone >= 0) kprintf("[TZ] Time zone %s (bias %d)\n", TzAt(z)->key, (int)TzAt(z)->bias);
+    zone = z;
+}
+
+/* A right press no window took: a title bar's shows its window's menu */
+static void right_press(int x, int y)
+{
+    bool caption;
+    WND *w = WmWindowAt(x, y, &caption);
+    if (!w || w->look.layer) return;
+    WmSetActive(w);
+    if (caption) ShellMenu(w->id, x, y);
+}
+
+/* The next event: what waited for Start first */
+static bool next_input(InputEvent *ev)
+{
+    if (WmSecure()) g_nheld = 0;
+    if (g_nheld && !ShellWaiting()) {
+        *ev = g_held[0];
+        memmove(g_held, g_held + 1, (size_t)--g_nheld * sizeof(g_held[0]));
+        return true;
     }
-    AppUserName(user, sizeof(user));
-    if (strcmp(user, g_workspace_user)) {
-        aurora_load_user();
-        WmInvalidateBackground();
+    while (InputPoll(ev)) {
+        if (ev->type != INPUT_KEY || WmSecure() || !(g_nheld || ShellWaiting())) return true;
+        if (g_nheld < HELD_MAX) g_held[g_nheld++] = *ev;
     }
+    return false;
 }
 
 /* The programs that run as the system as long as the PC does */
@@ -2519,27 +686,20 @@ void DesktopRun(void *arg)
     if (!g_ready) return;
     g_desktop_kt = sched_current();
 
-    update_clock();
-    /* Started from the installation disc: offer to install */
     bool services = false;
     start_system(UM_LOGONUI, "logonui", "logonui");
-    if (SetupIsLive()) AppLaunch(APP_SETUP);
-    else {
+    if (!SetupIsLive()) {
         /* The sign-in screen when an account must be chosen or its
          * password typed (logon.c), which lsass checks; the automatic
          * services start once an account is signed in (services.c) */
         start_system(UM_LSASS, "lsass", "lsass");
         LogonStart();
         services = true;
-        /* Installed and started for the first time: the first-boot setup */
-        if (WelcomeNeeded()) WelcomeOpen("/firstboot");
     }
     VirtioInputInit();                          /* touch screens (polled here) */
     WmComposite();
     WmCursorShow(GdiScreenW() / 2, GdiScreenH() / 2);
 
-    RtcTime t; rtc_read(&t);
-    int    last_min  = t.minute;
     bool   prev_left = false, prev_right = false, prev_mid = false;
     UINT8  prev_side = 0;
     UINT64 last_press = 0;
@@ -2547,8 +707,7 @@ void DesktopRun(void *arg)
     UINT32 pen_serial = 0;                      /* the pen's last packet */
     bool   pen_near = false;                    /* ... said it was in range */
 
-    UINT64 last_desk_check = 0;
-    UINT64 desk_sig = 0;
+    UINT64 last_check = 0;
     bool   signed_in = false;                   /* the first sign-in happened */
     for (;;) {
         g_desktop_beat = sched_ticks();
@@ -2580,22 +739,16 @@ void DesktopRun(void *arg)
             relayout(GdiScreenW(), GdiScreenH(), GdiScale());
         }
         power_poll();
-        /* C:\\Desktop changed (an installer made a shortcut)? redraw the icons */
-        if (g_desktop_beat - last_desk_check >= 50) {
-            last_desk_check = g_desktop_beat;
-            FsLock();
-            UINT64 sig = desktop_files_signature();
-            FsUnlock();
-            if (sig != desk_sig) { desk_sig = sig; WmInvalidateBackground(); }
+        if (g_desktop_beat - last_check >= 50) {
+            last_check = g_desktop_beat;
             follow_settings();
         }
-        if (WallpaperChanged()) WmInvalidateBackground();   /* (a picture finished decoding) */
-        open_queued();
+        ShellPoll(SetupIsLive() || um_session_signed_in(um_session_rid()));
 
         InputEvent ev;
-        bool input = InputPoll(&ev), files = input;
+        bool input = next_input(&ev), files = input;
         if (files) FsLock();                    /* (a click may open a file) */
-        for (; input; input = InputPoll(&ev)) {
+        for (; input; input = next_input(&ev)) {
             if (ev.type == INPUT_MOUSE && WmSecure()) {     /* (signing in, UAC: the mouse is that screen's) */
                 if (ev.absolute) WmCursorMoveAbs(ev.dx, ev.dy);
                 else if (ev.dx || ev.dy) WmCursorMoveBy(ev.dx, ev.dy);
@@ -2613,11 +766,9 @@ void DesktopRun(void *arg)
                 if (ev.absolute) {
                     WmCursorMoveAbs(ev.dx, ev.dy);
                     WmMouseMove(WmCursorX(), WmCursorY());
-                    desktop_hover(WmCursorX(), WmCursorY());
                 } else if (ev.dx || ev.dy) {
                     WmCursorMoveBy(ev.dx, ev.dy);
                     WmMouseMove(WmCursorX(), WmCursorY());
-                    desktop_hover(WmCursorX(), WmCursorY());
                 }
                 bool left = (ev.buttons & MOUSE_LEFT) != 0;
                 bool right = (ev.buttons & MOUSE_RIGHT) != 0;
@@ -2641,11 +792,11 @@ void DesktopRun(void *arg)
                                y - last_py <= 4 && last_py - y <= 4;
                     last_press = dbl ? 0 : now;     /* no triple-click */
                     last_px = x; last_py = y;
-                    desktop_press(x, y, dbl);
+                    WmMouseButton(x, y, dbl ? WM_MOUSE_DBLCLK : WM_MOUSE_DOWN);
                 } else if (!left && prev_left) {
                     WmMouseButton(x, y, WM_MOUSE_UP);
                 }
-                if (right && !prev_right && !left && !WmMouseOther(x, y, WM_MOUSE_RDOWN, 0)) desktop_right_press(x, y);
+                if (right && !prev_right && !left && !WmMouseOther(x, y, WM_MOUSE_RDOWN, 0)) right_press(x, y);
                 if (!right && prev_right) WmMouseOther(x, y, WM_MOUSE_RUP, 0);
                 prev_left = left;
                 prev_right = right;
@@ -2693,17 +844,8 @@ void DesktopRun(void *arg)
 
         WmTick();                               /* (takes the file-system lock as needed) */
         UmPoll();                               /* reclaim exited programs */
-        balloon_tick();                         /* (a program's balloon over the tray) */
         UmUpdateForeground();                   /* (the active window's process) */
         KbdCurrent();                           /* follow a program's change to the keyboard layout */
-
-        rtc_read(&t);
-        if (t.minute != last_min) {
-            last_min = t.minute;
-            update_clock();
-            if (aurora_workspace_visible()) WmInvalidateBackground();
-            else WmInvalidate();
-        }
 
         if (WmNeedsRedraw()) {
             /* Drawing needs only the desktop lock (built-in apps' painters

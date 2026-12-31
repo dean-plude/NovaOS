@@ -44,9 +44,7 @@ void UmGuiDevicesChanged(UINT32 after);   /* devices came or went (events after 
  * @cwd and no console, to run on its own, without waiting for it to load
  * (from the desktop thread, under the desktop lock): a worker thread maps
  * it; a failure is logged.  False if out of memory. */
-bool        UmSpawnDetached(RamNode *exe, const char *cmdline, RamNode *cwd);
 /* ... as administrator once UAC's prompt agrees (an .msi opened from the desktop) */
-bool        UmSpawnDetachedElevated(RamNode *exe, const char *cmdline, RamNode *cwd);
 /* ... one of the desktop's own (Welcome, Install NovaOS): as administrator
  * without asking when one is signed in; a standard user is asked */
 bool        UmSpawnDetachedOwn(RamNode *exe, const char *cmdline, RamNode *cwd);
@@ -59,6 +57,9 @@ bool        UmSpawnSystem(int which, RamNode *exe, const char *cmdline, RamNode 
 /* That one ended a moment ago (true once): start it again */
 bool        UmSystemEnded(int which);
 bool        UmSystemRunning(int which);
+/* ... and novashell.exe, the desktop of account @rid, in its sign-in with its
+ * own rights */
+bool        UmSpawnShell(UINT32 rid, RamNode *exe, const char *cmdline, RamNode *cwd);
 /* Whether @f is a 16-bit DOS program: an MZ image with no Windows header
  * after its DOS one, or a .COM file that is not an MZ image */
 bool        UmIsDosProgram(RamNode *f);
@@ -70,7 +71,6 @@ bool        UmIsDosProgram(RamNode *f);
 RamNode    *UmDosHost(RamNode *exe, const char *cmdline, char **host_cmd);
 /* Whether @exe is a Windows GUI program (PE subsystem 2, 32- or 64-bit):
  * one the shell starts on its own, with no console window */
-bool        UmIsGuiProgram(RamNode *exe);
 /* Ask the process to end with @status (it stops at its next kernel exit). */
 void       UmKill(UmProcess *p, UINT32 status);
 /* Let the process run on its own (started from the desktop, no console):
@@ -168,20 +168,21 @@ UINT32     UmScancodeToVk(UINT8 sc, bool ext);
  * sent WM_HOTKEY and the key goes no further); @mods MOD_ALT 1, MOD_CONTROL
  * 2, MOD_SHIFT 4, MOD_WIN 8 */
 bool       UmGuiHotkey(UINT8 sc, bool ext, UINT32 mods, bool repeat);
-/* Programs' notification-area icons (Shell_NotifyIcon), for the desktop's
- * tray, under DesktopLock: the shown ones left to right, and a click on
+/* Programs' notification-area icons (Shell_NotifyIcon), for the dock's
+ * tray (wm/shell.c), under DesktopLock: the shown ones left to right, and a click on
  * one (@mouse: WM_LBUTTONUP and the like; @x, @y: its middle) */
-typedef struct { int slot; const UINT32 *px; int size; const char *tip; } UmTrayView;
+typedef struct { int slot; const UINT32 *px; UINT32 gen; const char *tip; } UmTrayView;   /* @px: 32 x 32; @gen changes with it */
 int        UmTrayList(UmTrayView *out, int max);
+bool       UmTrayPixels(int slot, UINT32 *out);
 void       UmTrayEvent(int slot, UINT32 mouse, int x, int y);
 /* The balloon (Shell_NotifyIcon's NIF_INFO) to show, under DesktopLock */
-typedef struct { int slot; UINT32 seq, flags; const char *title, *text; const UINT32 *px; int size; bool toast; } UmBalloonView;
+typedef struct { int slot; UINT32 seq, flags; const char *title, *text; const UINT32 *px; bool toast; } UmBalloonView;
 bool       UmTrayBalloon(UmBalloonView *v);
 void       UmTrayBalloonEnd(UINT32 seq);
 /* jump list tasks (ICustomDestinationList) of a window's process */
 struct WND;
 typedef struct { const char *title, *path, *args; } UmJumpView;
-int        UmJumpTasks(struct WND *w, UmJumpView *out, int max, UINT32 *seq);
+int        UmJumpTasks(struct WND *w, UmJumpView *out, int max);
 /* thumbnail toolbar buttons (ITaskbarList3::ThumbBarAddButtons) of a window */
 int        UmThumbButtons(struct WND *w, UINT32 *ids, const char **tips, int max);
 void       UmThumbClick(struct WND *w, UINT32 id);

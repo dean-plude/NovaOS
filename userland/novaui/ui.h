@@ -1,16 +1,14 @@
 /*
  * ui.h — the look and the controls the built-in apps share (Windows 11 dark)
  *
- * Compiled twice until the last built-in app has left the kernel: here for
- * the apps still on the desktop thread, and into novaui.dll for those that
- * are programs (docs/design/small-kernel.md).
+ * Part of novaui.dll (novaui.h includes this).
  */
 
 #pragma once
 
-#include "../include/types.h"
-#include "../gdi/gdi.h"
-#include "../wm/input.h"
+#include "../../kernel/include/types.h"
+#include "../../kernel/gdi/gdi.h"
+#include "../../kernel/wm/input.h"
 
 #define UI_BG        GDI_C(0x27, 0x27, 0x27)   /* window client */
 #define UI_PANEL     GDI_C(0x20, 0x20, 0x20)   /* sidebars / toolbars */

@@ -21177,6 +21177,25 @@ second start asks for.
 - `novasettings /check` draws every page at three window sizes, as
   `settings check` did.
 
+## Start, the dock and the wallpaper are a program
+
+- The desktop around the windows (Start and its search, the dock, the
+  tray, programs' balloons, menus, Alt+Tab's picture, the wallpaper, the
+  icons and the Aurora workspace) was drawn by the kernel, which also
+  found and started the programs. `novashell.exe` does all of it now, as
+  the signed-in user. The kernel keeps the windows, the keyboard and the
+  mouse, and says what was pressed and which windows there are
+  (`novashell.h`, `kernel/wm/shell.c`).
+- If `novashell.exe` ends, the desktop starts it again; the programs'
+  windows stay as they were. What is typed right after the Windows key
+  waits for Start.
+- Icons, the wallpaper, the installed programs and the names of the files
+  are read on threads of the shell's, so the pointer and the other windows
+  no longer wait for them.
+- Menus also work with the arrow keys and Enter.
+- Start's list of recent files has what was opened from the desktop, from
+  Start or by a program that asks the desktop to open it.
+
 ## The App Store leaves the kernel
 
 The App Store is a program now, `C:\Windows\System32\novastore.exe`, with

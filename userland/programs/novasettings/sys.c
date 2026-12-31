@@ -484,20 +484,3 @@ unsigned SysFirewall(unsigned op, void *request, long long *result)
     if (result) *result = n;
     return hr;
 }
-
-/* -----------------------------------------------------------------------
- * The desktop's choices
- * ----------------------------------------------------------------------- */
-bool SysSetTheme(unsigned theme) { return sysctl(SYSTEM_CTL_THEME, &theme); }
-
-static bool send_path(unsigned op, const char *s)
-{
-    char p[NOVASYS_PATH];
-    memset(p, 0, sizeof(p));
-    if (strlen(s) >= sizeof(p)) return false;
-    strcpy(p, s);
-    return sysctl(op, p);
-}
-
-bool SysSetPicture(const char *path) { return send_path(SYSTEM_CTL_PICTURE, path); }
-bool SysSetIconSet(const char *name) { return send_path(SYSTEM_CTL_ICONSET, name); }

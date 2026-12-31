@@ -16,7 +16,7 @@
  * changes the machine without asking; a standard user's says who may.
  *
  * Every page is an entry of g_pages (its glyph and hooks; its name,
- * ms-settings: names and search words are in kernel/apps/settings_pages.h,
+ * ms-settings: names and search words are in userland/include/novasettings.h,
  * which Start's search reads too); one frame draws them all: the sidebar (a
  * search box, then the pages; glyphs only in a narrow window), the page's
  * title, and its content, which scrolls (a scroll bar, the wheel, Page
@@ -30,8 +30,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../../kernel/apps/settings_pages.h"
-#include "../../kernel/wm/themes.h"
+#include <novasettings.h>
 #include "novasettings/sys.h"
 #include "novasettings/pages.h"
 #include "novasettings/pictures.h"
@@ -1205,8 +1204,15 @@ static void add_row(Settings *st, GdiRect c, int x, int y, int w, const char *pa
 }
 
 /* The theme, the wallpaper's picture and the icon set the desktop shows
- * (it keeps them in the registry) */
+ * (novashell.exe and the apps look for them in the registry) */
 #define PERSONALIZE "Software\\NovaOS\\Personalization"
+static void set_theme(int i)              { SysRegSetText(true, PERSONALIZE, "Theme", ThemeName(i)); }
+static void set_icon_set(const char *dir) { SysRegSetText(true, PERSONALIZE, "IconSet", dir); }
+static void set_picture(const char *path)                  /* (pictures are the Aurora theme's) */
+{
+    SysRegSetText(true, "Control Panel\\Desktop", "Wallpaper", path);
+    set_theme(THEME_AURORA);
+}
 static int theme_now(void)
 {
     char t[32];
@@ -1346,11 +1352,11 @@ static void personalize_click(Settings *st, int x, int y)
         PicPath path;
         switch (h->kind) {
         case PH_TAB:         if (st->ptab != h->i) { st->ptab = h->i; UiScrollTo(&st->sb, 0); } break;
-        case PH_THEME:       SysSetTheme((unsigned)h->i); break;
-        case PH_PICTURE:     SysSetPicture(h->path); break;
-        case PH_ADD_PICTURE: if (WallpaperInstall(h->path, path, sizeof(path))) SysSetPicture(path); break;
-        case PH_ICONSET:     SysSetIconSet(h->path[0] ? UiFileName(h->path) : ""); break;
-        case PH_ADD_ICONSET: if (IconSetInstall(h->path, path, sizeof(path))) SysSetIconSet(UiFileName(path)); break;
+        case PH_THEME:       set_theme(h->i); break;
+        case PH_PICTURE:     set_picture(h->path); break;
+        case PH_ADD_PICTURE: if (WallpaperInstall(h->path, path, sizeof(path))) set_picture(path); break;
+        case PH_ICONSET:     set_icon_set(h->path[0] ? UiFileName(h->path) : ""); break;
+        case PH_ADD_ICONSET: if (IconSetInstall(h->path, path, sizeof(path))) set_icon_set(UiFileName(path)); break;
         default: break;                                  /* (Accounts' kinds) */
         }
         return;

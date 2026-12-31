@@ -15,10 +15,11 @@
  */
 #pragma once
 
-#include "../../kernel/apps/ui.h"           /* the shared look, buttons and scroll bars; gdi.h, input.h */
-#include "../../kernel/apps/glyphs.h"       /* line glyphs, file and folder icons, file types */
-#include "../../kernel/gdi/icon.h"          /* .ico, .cur and PNG pictures */
-#include "../../kernel/apps/appinfo.h"      /* the apps there are, and their icons */
+#include "../novaui/ui.h"      /* the shared look, buttons and scroll bars; gdi.h, input.h */
+#include "../novaui/glyphs.h"       /* line glyphs, file and folder icons, file types */
+#include "../novaui/icon.h"       /* .ico, .cur and PNG pictures */
+#include "../novaui/appinfo.h"      /* the apps there are, and their icons */
+#include "../novaui/themes.h"           /* the desktop's themes */
 #include "novalayer.h"
 
 typedef struct WND WND;
@@ -36,6 +37,8 @@ struct WND {
     void (*on_close)(WND *w);                 /* the window is going: free `user` */
     void (*on_open)(WND *w, const char *what);   /* WmActivateOpenWith's text, from another start of the app */
     bool  rbutton;                            /* on_mouse also gets WM_MOUSE_RUP */
+    void (*on_active)(WND *w);                /* it got the keyboard, or lost it (active) */
+    bool  by_hand;                            /* only UiRedraw has it drawn again, not every key and mouse event */
     bool  alt_keys;                           /* on_key also gets Alt with another key (not Alt+F4, Alt+Space), and F10 */
     void *hwnd;                               /* novaui's, from here on */
     GdiColor bg;
@@ -61,6 +64,8 @@ void    WmDestroyWindow(WND *w);
 int     WmWheelDelta(void);
 /* In on_key: the key's Windows virtual-key code (VK_*) */
 UINT32  WmKeyCode(void);
+/* on_paint is called soon */
+void    UiRedraw(WND *w);
 /* on_tick is called soon, once: from a thread of the app's that has news
  * for it, which has only the window's hwnd.  Nothing if @hwnd is gone */
 void    UiWake(void *hwnd);
@@ -80,14 +85,22 @@ int     WmRun(void);
 void    UiStay(void (*news)(void));
 void    UiNews(void);
 
-/* -- The desktop's own programs' windows, over the others (novalayer.h) -- */
-/* The primary monitor's size, logical */
-void    UiScreen(int *w, int *h);
-/* A window at (@x, @y) on the primary monitor, @w x @h logical pixels, with
- * no frame.  Like a `glass` one it starts from nothing drawn, over what
- * @layer says, and on_key gets Alt with another key too.  NULL if the
- * desktop does not let this program have it */
-WND    *WmOpenLayer(const char *title, int x, int y, int w, int h, const NovaLayer *layer);
+/* -- The desktop's own programs' windows, under or over the others (novalayer.h) -- */
+/* Monitor @i's size (0: the primary's), logical; false if there is none */
+bool    UiScreen(int i, int *w, int *h);
+/* A window at (@x, @y) on monitor @i, @w x @h logical pixels, with no
+ * frame.  Unless it is LAYER_DESKTOP's it starts from nothing drawn, like a
+ * `glass` one, over what @layer says.  on_key gets Alt with another key
+ * too, and on_mouse, with `hover` and `by_hand`, WM_MOUSE_LEAVE.  NULL if the desktop
+ * does not let this program have it */
+WND    *WmOpenLayer(const char *title, int i, int x, int y, int w, int h, const NovaLayer *layer);
+/* Another look from now on (the same layer) */
+void    WmSetLook(WND *w, const NovaLayer *layer);
+/* In on_paint: nothing is drawn there any more, and the glass shows */
+void    UiClear(GdiRect r, int radius);
+/* What @draw(@arg) draws from (0, 0), as @px x @px pixels, 0xAARRGGBB: it
+ * draws @px / 2 logical pixels at twice their size.  Not from on_paint */
+bool    UiRender(UINT32 *out, int px, void (*draw)(void *arg), void *arg);
 
 /* The local time and date */
 typedef struct { int year, month, day, hour, minute, second; } UiTime;
@@ -145,6 +158,10 @@ GdiIcon *UiLoadFileIcon(const char *path);
  * false while it is being read, after which the app's windows are drawn
  * again, or if it is no picture */
 bool    UiDrawPicture(const char *path, GdiRect r);
+/* The whole of the PNG file at @path, for UiFree; NULL if it is no picture */
+UINT32 *UiLoadPicture(const char *path, int *w, int *h);
+/* @px (w x h) filling @r, its middle cut to @r's shape */
+void    UiDrawCover(GdiRect r, const UINT32 *px, int w, int h);
 /* @fn(@arg) on a thread of its own */
 bool    UiThread(void (*fn)(void *), void *arg);
 /* The drives, C: first: how many (<= max) */

@@ -53,14 +53,35 @@ static UINT32 *thumb_of(const UINT32 *px, int w, int h)
     return t;
 }
 
-static UINT32 *make(const char *path)
+/* The picture in @path, decoded: the caller's to IconFree */
+static GdiIcon *decoded(const char *path)
 {
-    UINT32 len = 0, *t = NULL;
+    UINT32 len = 0;
     void *png = UiFileLoad(path, PNG_MAX, &len);
     GdiIcon *ic = png ? IconFromPng(png, len) : NULL;
-    if (ic && IconDecode(ic, 0) && ic->img[0].pw > 0 && ic->img[0].ph > 0) t = thumb_of(ic->img[0].px, ic->img[0].pw, ic->img[0].ph);
-    if (ic) IconFree(ic);
     UiFree(png);
+    if (ic && IconDecode(ic, 0) && ic->img[0].pw > 0 && ic->img[0].ph > 0) return ic;
+    if (ic) IconFree(ic);
+    return NULL;
+}
+
+UINT32 *UiLoadPicture(const char *path, int *w, int *h)
+{
+    GdiIcon *ic = decoded(path);
+    if (!ic) return NULL;
+    UINT32 *px = ic->img[0].px;                          /* (taken out of it) */
+    *w = ic->img[0].pw;
+    *h = ic->img[0].ph;
+    ic->img[0].px = NULL;
+    IconFree(ic);
+    return px;
+}
+
+static UINT32 *make(const char *path)
+{
+    int w, h;
+    UINT32 *px = UiLoadPicture(path, &w, &h), *t = px ? thumb_of(px, w, h) : NULL;
+    UiFree(px);
     return t;
 }
 
@@ -87,8 +108,7 @@ static void thumbs(void *arg)
     }
 }
 
-/* @px (w x h) filling @r, its middle cut to @r's shape */
-static void draw_cover(GdiRect r, const UINT32 *px, int w, int h)
+void UiDrawCover(GdiRect r, const UINT32 *px, int w, int h)
 {
     int dw = r.w, dh = r.h;
     if ((INT64)w * r.h > (INT64)h * r.w) dw = (int)((INT64)w * r.h / h);
@@ -117,6 +137,6 @@ bool UiDrawPicture(const char *path, GdiRect r)
             __atomic_store_n(&g_running, 0, __ATOMIC_SEQ_CST);
     }
     if (__atomic_load_n(&g_thumbs[i].state, __ATOMIC_ACQUIRE) != T_READY) return false;
-    draw_cover(r, g_thumbs[i].px, THUMB_W, THUMB_H);
+    UiDrawCover(r, g_thumbs[i].px, THUMB_W, THUMB_H);
     return true;
 }

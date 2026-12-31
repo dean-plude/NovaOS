@@ -356,7 +356,6 @@ void       um_set_layout(UmProcess *p, bool wow);   /* 64-bit or 32-bit (WoW) ad
 void       um_wow_path(UmProcess *p, char *path);  /* System32 -> SysWOW64 for 32-bit programs */
 bool       um_sysnative_path(UmProcess *p, char *path);  /* Sysnative -> System32 for 32-bit programs */
 UINT16     um_pe_machine(const RamNode *f);     /* 0x8664, 0x014C, or 0 if not a PE file */
-UINT16     um_pe_subsystem(RamNode *f);   /* IMAGE_SUBSYSTEM_* (2 GUI, 3 console), 0 if not an image */
 UINT16     um_pe_dll_characteristics(RamNode *f);   /* IMAGE_DLLCHARACTERISTICS_* of the optional header */
 UmThread  *UmCurrentThread(void);
 UINT32     um_new_id(void);
@@ -609,6 +608,9 @@ UmObject  *um_token_new_user(UINT32 rid, bool elevated);   /* a new primary toke
 UINT64     um_lsa_answer(UINT64 ptr);        /* lsass's call (novalsa.h) */
 bool       um_is_system(int which);          /* the caller is the program that the desktop started as UM_LSASS, ... (um.h) */
 UINT32     um_system_pid(int which);         /* that program's, 0 while it does not run */
+bool       um_shell_wanted(UINT32 rid);      /* @rid has no novashell.exe, and it is time to start one */
+UINT32     um_shell_pid(UINT32 rid);         /* its, 0 while it does not run */
+bool       um_is_shell(void);                /* the caller is one */
 UmObject  *um_token_new_system(void);        /* the system's own (LocalSystem) */
 UINT32     um_token_rid(UmObject *token);              /* the local account a token is (0: none, e.g. SYSTEM) */
 UINT32     um_caller_rid(void);                        /* ... the calling thread's effective token is */

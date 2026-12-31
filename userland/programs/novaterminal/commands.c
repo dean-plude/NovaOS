@@ -291,6 +291,8 @@ static void cmd_copy(Term *t, const char *src, const char *dst)
 /* -----------------------------------------------------------------------
  * Programs and apps
  * ----------------------------------------------------------------------- */
+bool AppByName(const char *name, int *app);                /* novaui.dll's (appinfo.h) */
+
 /* What a double click on the desktop does with a file or folder, or an app
  * by name ("nova-app:calendar"); false if there is no such thing */
 static bool shell_open(const char *scheme, const char *what)
@@ -394,7 +396,8 @@ static bool start_app(Term *t, const char *name, const char *arg)
         return true;
     }
     for (const char *c = name; *c; c++) if ((*c | 0x20) < 'a' || (*c | 0x20) > 'z') return false;
-    return shell_open("nova-app:", name);
+    int app;
+    return AppByName(name, &app) && shell_open("nova-app:", name);
 }
 
 static bool ends(const char *s, const char *end)

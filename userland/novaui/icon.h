@@ -11,8 +11,8 @@
 
 #pragma once
 
-#include "../include/types.h"
-#include "gdi.h"
+#include "../../kernel/include/types.h"
+#include "../../kernel/gdi/gdi.h"
 
 #define ICON_MAX_IMAGES 24
 

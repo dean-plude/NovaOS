@@ -30,7 +30,6 @@ void LogonPoll(void);
 
 /* The sign-in or lock screen is wanted; it or a prompt is */
 bool LogonActive(void);
-bool LogonSecure(void);
 /* Counts each time one comes up */
 UINT32 LogonSerial(void);
 

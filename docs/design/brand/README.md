@@ -4,7 +4,7 @@ The NovaOS logo, icon set, wallpapers and colour tokens, and the rules for
 using them.  This is the design direction for the desktop: the wallpapers
 ship in `C:\Pictures`, but the kernel still draws the older flat app tiles,
 the four-pointed star and the letter-spaced "N O V A O S" wordmark
-(`kernel/apps/apps.c`, `kernel/wm/aurora_workspace.h`) until they are redrawn
+(`userland/novaui/appinfo.c`, `novashell/desk.c`) until they are redrawn
 natively.
 
 ## Logo
@@ -32,7 +32,7 @@ four-pointed star at the top right.
 [`tokens.json`](tokens.json) holds every colour, type style, spacing, radius,
 size, blur and shadow value.  The interface values (`shell-*`, `ui-*`,
 `pop-*`, `glass-*`, `accent`, the title bar colours) are the ones in
-`kernel/wm/desktop.c`, `kernel/apps/apps.h` and `kernel/wm/wm.c`.  The brand
+`userland/programs/novashell/shell.h`, `userland/novaui/ui.h` and `kernel/wm/wm.c`.  The brand
 colours come from the logo:
 
 | Token | Value | From the logo | Used for |
@@ -95,7 +95,7 @@ beside the kernel, installed in `C:\Windows\Web\Icons\Beam`.  Settings >
 Personalization > Icons chooses a set (or the built-in drawings, the
 default) and adds a user's own: a folder of `.ico` or `.png` files named as
 below.  An icon a set has no file for is drawn as built in
-(`kernel/apps/iconset.c`).
+(`userland/novaui/shell.c`).
 
 | File | Replaces |
 |---|---|

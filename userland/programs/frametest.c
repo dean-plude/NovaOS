@@ -217,6 +217,19 @@ static int title_ink(HWND h)
     return n;
 }
 
+/* The same once it is between @lo and @hi and stays there for a while (the
+ * screen shows what was in front a little longer), or after 5 s */
+static int title_settles(HWND h, int lo, int hi)
+{
+    int ink = 0, same = 0;
+    for (DWORD t0 = GetTickCount(); same < 5 && GetTickCount() - t0 < 5000; ) {
+        PUMP_UNTIL(0, 50);
+        ink = title_ink(h);
+        same = ink >= lo && ink <= hi ? same + 1 : 0;
+    }
+    return ink;
+}
+
 static void front(HWND h)
 {
     SetForegroundWindow(h);
@@ -250,17 +263,14 @@ int main(void)
           (long)in.left, (long)in.top);
     ShowWindow(plain, SW_SHOW);
     front(plain);
-    PUMP_UNTIL(title_ink(plain) >= 40, 5000);
-    int ink = title_ink(plain);
-    check(ink >= 40, "... with its title in it (%d light points)", ink);
+    int ink = title_settles(plain, 60, 200);
+    check(ink >= 60 && ink <= 200, "... with its title in it (%d light points)", ink);
     SetWindowTextW(plain, L"");
-    PUMP_UNTIL(title_ink(plain) == 0, 5000);
-    ink = title_ink(plain);
+    ink = title_settles(plain, 0, 0);
     check(ink == 0, "... none once it is empty (%d)", ink);
     SetWindowTextW(plain, L"Another title");
-    PUMP_UNTIL(title_ink(plain) >= 40, 5000);
-    ink = title_ink(plain);
-    check(ink >= 40, "... and the next one (%d)", ink);
+    ink = title_settles(plain, 60, 200);
+    check(ink >= 60 && ink <= 200, "... and the next one (%d)", ink);
     DestroyWindow(plain);
 
     HWND top = make(L"frametest top", top_proc, L"SumatraPDF-like", 80, 80, 400, 300);

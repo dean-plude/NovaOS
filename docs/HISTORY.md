@@ -21041,6 +21041,16 @@ test their exit codes.
 - The adapter's description had three copies of one layout, in the kernel,
   `iphlpapi.dll` and `netprofm.dll`; it is `novanet.h` now.
 
+## An NMI that comes as an interrupt begins
+
+- Going to sleep stops the other processors with an NMI, which comes even
+  while interrupts are off. When one came in the first instructions of a
+  page fault or a system call, or the last ones, the processor still had the
+  program's GS, which the kernel took for a fault of its own: that processor
+  halted and the machine did not sleep. The NMI switches GS now and gives it
+  back (`kernel/arch/x86_64/isr_stubs.asm`), and so do a debug exception and
+  a machine check.
+
 ## The Terminal's commands are programs
 
 The commands the Terminal ran inside the kernel are programs now, which

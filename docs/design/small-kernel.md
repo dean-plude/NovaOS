@@ -282,4 +282,4 @@ Lines under `kernel/`, from
 | What nothing used | 158,309 | 142,603 |
 | The sign-in screen and UAC's prompt, as `logonui.exe` | 142,603 | 142,459 |
 | The shell, as `novashell.exe` | 142,459 | 137,940 |
-| Fonts and text | 137,940 | 125,950 |
+| Fonts and text | 137,940 | 125,966 |

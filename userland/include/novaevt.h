@@ -108,6 +108,11 @@ static inline const WCHAR *nova_evt_computer(const EVENTLOGRECORD *r)
  * would give on Windows), by source and event ID (its low 16 bits) */
 static const struct { const WCHAR *source; WORD id; const WCHAR *text; } nova_evt_messages[] = {
     { L"Service Control Manager", 7000, L"The %1 service failed to start due to the following error: %n%2" },
+    { L"Service Control Manager", 7031, L"The %1 service terminated unexpectedly.  It has done this %2 time(s).  The following "
+                                        L"corrective action will be taken in %3 milliseconds: %4." },
+    { L"Service Control Manager", 7032, L"The Service Control Manager tried to take a corrective action (%2) after the unexpected "
+                                        L"termination of the %3 service, but this action failed with the following error: %n%4" },
+    { L"Service Control Manager", 7034, L"The %1 service terminated unexpectedly.  It has done this %2 time(s)." },
     { L"Service Control Manager", 7036, L"The %1 service entered the %2 state." },
     { L"Service Control Manager", 7045, L"A service was installed in the system.%n%nService Name:  %1%nService File Name:  %2%n"
                                         L"Service Type:  %3%nService Start Type:  %4%nService Account:  %5" },

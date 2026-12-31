@@ -15,6 +15,10 @@
  *                      itself running: it must not get to connect as the
  *                      service (Steam's service starts its updater first).
  *
+ * Its failure actions are kept, and carried out: a service that ends
+ * without saying so is started again by services.exe as often as they say,
+ * then left stopped, and one that was asked to stop stays stopped.
+ *
  * Also: run any other way, StartServiceCtrlDispatcher fails with
  * ERROR_FAILED_SERVICE_CONTROLLER_CONNECT; CopyFile keeps the source's
  * last-write time and attributes (Steam's service compares them to tell
@@ -33,6 +37,7 @@
 #define SVC_NAME L"Nova Test Service (32-bit)"
 #endif
 #define USER_CONTROL 200
+#define DIE_CONTROL  201                      /* the service's process ends without a word */
 #ifndef NO_ERROR
 #define NO_ERROR 0
 #endif
@@ -103,6 +108,8 @@ static DWORD WINAPI handler(DWORD control, DWORD type, LPVOID data, LPVOID ctx)
     case SERVICE_CONTROL_INTERROGATE:
     case USER_CONTROL:
         return NO_ERROR;
+    case DIE_CONTROL:
+        TerminateProcess(GetCurrentProcess(), 3);
     }
     return ERROR_CALL_NOT_IMPLEMENTED;
 }
@@ -192,6 +199,53 @@ static DWORD wait_state(SC_HANDLE s, DWORD want, SERVICE_STATUS_PROCESS *st)
         Sleep(100);
     }
     return st->dwCurrentState;
+}
+
+/* The service's process, once it is not @pid any more, or 0 after @ms */
+static DWORD wait_other(SC_HANDLE s, DWORD pid, DWORD ms, SERVICE_STATUS_PROCESS *st)
+{
+    for (DWORD t = 0; t < ms; t += 100) {
+        if (status(s, st) && st->dwCurrentState == SERVICE_RUNNING && st->dwProcessId && st->dwProcessId != pid) return st->dwProcessId;
+        Sleep(100);
+    }
+    return 0;
+}
+
+/* Failure actions: twice started again, then left stopped */
+static void failure_test(SC_HANDLE s)
+{
+    union { SERVICE_FAILURE_ACTIONSW f; BYTE b[1024]; } u;
+    SERVICE_STATUS_PROCESS sp;
+    SERVICE_STATUS st;
+    DWORD need = 0;
+    CHECK("a new service has no failure actions", QueryServiceConfig2W(s, SERVICE_CONFIG_FAILURE_ACTIONS, u.b, sizeof(u), &need) &&
+                                                  !u.f.cActions && !u.f.lpCommand);
+    SC_ACTION act[] = { { SC_ACTION_RESTART, 300 }, { SC_ACTION_RESTART, 1500 }, { SC_ACTION_NONE, 0 } };
+    SERVICE_FAILURE_ACTIONSW f = { 600, NULL, (LPWSTR)L"cmd /c echo %1%", 3, act };
+    CHECK("set its failure actions", ChangeServiceConfig2W(s, SERVICE_CONFIG_FAILURE_ACTIONS, &f));
+    SetLastError(0);
+    CHECK("they need a larger buffer: ERROR_INSUFFICIENT_BUFFER",
+          !QueryServiceConfig2W(s, SERVICE_CONFIG_FAILURE_ACTIONS, u.b, sizeof(u.f), &need) &&
+          GetLastError() == ERROR_INSUFFICIENT_BUFFER && need > sizeof(u.f));
+    CHECK("they are kept", QueryServiceConfig2W(s, SERVICE_CONFIG_FAILURE_ACTIONS, u.b, sizeof(u), &need) &&
+                           u.f.dwResetPeriod == 600 && u.f.cActions == 3 && !memcmp(u.f.lpsaActions, act, sizeof(act)) &&
+                           u.f.lpCommand && !wcscmp(u.f.lpCommand, L"cmd /c echo %1%"));
+    CHECK("StartService", StartServiceW(s, 0, NULL));
+    CHECK("it runs", wait_state(s, SERVICE_RUNNING, &sp) == SERVICE_RUNNING);
+    DWORD pid = sp.dwProcessId;
+    for (int i = 1; i <= 2; i++) {
+        ControlService(s, DIE_CONTROL, &st);
+        DWORD now = wait_other(s, pid, 30000, &sp);
+        CHECK(i == 1 ? "ended without a word, it is started again" : "... and a second time", now);
+        if (!now) return;
+        pid = now;
+    }
+    ControlService(s, DIE_CONTROL, &st);
+    CHECK("the third time it is left stopped", !wait_other(s, pid, 4000, &sp) && sp.dwCurrentState == SERVICE_STOPPED);
+    CHECK("StartService after that", StartServiceW(s, 0, NULL) && wait_state(s, SERVICE_RUNNING, &sp) == SERVICE_RUNNING);
+    pid = sp.dwProcessId;
+    CHECK("SERVICE_CONTROL_STOP", ControlService(s, SERVICE_CONTROL_STOP, &st));
+    CHECK("asked to stop, it stays stopped", !wait_other(s, pid, 3000, &sp) && sp.dwCurrentState == SERVICE_STOPPED);
 }
 
 static char *read_log(void)
@@ -312,6 +366,7 @@ int main(int argc, char **argv)
     CHECK("a LocalSystem service runs elevated", strstr(log, "elevated 1") != NULL);
     CHECK("the dispatcher returns once the service stops", strstr(log, "stopping") && strstr(log, "dispatcher returned"));
 
+    failure_test(s);
     CHECK("DeleteService", DeleteService(s));
     CloseServiceHandle(s);
     SetLastError(0);

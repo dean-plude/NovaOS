@@ -3715,6 +3715,9 @@ struct UmSpawnJob {
     int        elevate;                     /* UM_ELEVATE_* */
 };
 
+static UINT32 g_services_pid;                /* services.exe, which runs as long as the PC does */
+static UINT64 g_services_end;                /* when it ended all the same; 0 it has not */
+
 static void spawn_free(UmSpawnJob *j)
 {
     RamfsUnpin(j->exe);
@@ -3734,6 +3737,7 @@ static void spawn_run(UmSpawnJob *j, bool yield)
                                   j->err, sizeof(j->err));
     if (p && j->service) p->session = 0;
     if (p) p = um_spawn_finish(p, j->exe, j->cmdline, NULL, j->err, sizeof(j->err));
+    if (p && j->service) g_services_pid = p->pid;
     j->proc = p;
     j->done = true;
 }
@@ -3818,6 +3822,13 @@ bool UmSpawnDetachedOwn(RamNode *exe, const char *cmdline, RamNode *cwd)
 bool UmSpawnService(RamNode *exe, const char *cmdline, RamNode *cwd)
 {
     return spawn_start(exe, cmdline, cwd, NULL, true, true, UM_ELEVATE_MANIFEST) != NULL;
+}
+
+bool UmServicesEnded(void)
+{
+    if (!g_services_end || sched_ticks() - g_services_end < 500) return false;
+    g_services_end = 0;
+    return true;
 }
 
 bool UmSpawnPoll(UmSpawnJob *j, UmProcess **proc, char *err, int err_cap)
@@ -3953,6 +3964,7 @@ void UmPoll(void)
             FsUnlock();
         }
         if (p->released) {
+            if (p->pid == g_services_pid) g_services_end = sched_ticks();
             plock(); g_procs[i] = NULL; punlock();
             IrqState st = ob_lock();                /* handles opened by others outlive it */
             if (p->exit_ob) { p->exit_ob->count = (INT32)p->exit_status; p->exit_ob->proc = NULL; p->exit_ob = NULL; }

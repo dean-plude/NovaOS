@@ -116,8 +116,9 @@ started by `services.exe`.
   the System log. It keeps what it must remember in the registry or a
   file, never only in memory.
 
-There is nothing today that restarts a service: `services.exe` starts them
-and exits. Staying to watch them is the first step of stage 2.
+`services.exe` does this, through the failure actions Windows keeps for each
+service: it stays after starting them and watches every one, and the
+desktop starts it again should it end.
 
 ### 3. Desktop host
 
@@ -187,7 +188,7 @@ connection point and takes 14,769 lines out.
 
 **Stage 2: the services.**
 
-1. `services.exe` stays, watches and restarts
+1. `services.exe` stays, watches and restarts (done)
 2. The updater, and then the kernel's HTTP client, which has no callers
    left once the App Store and the Terminal are out
 3. Wi-Fi sign-in, and then the kernel's TLS, which has no callers left.

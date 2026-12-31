@@ -644,6 +644,10 @@ support it.  NovaOS saves drive C: before it restarts or shuts down.
   newest.  Event Viewer's Application log lists every crash too
   (Application Error, event 1000), and its System log lists services
   that stopped unexpectedly and drivers that failed to load.
+- **A service crashes**: NovaOS's own come back by themselves, up to three
+  times in ten minutes.  For another one, say what to do:
+  `sc failure NAME reset= 600 actions= restart/1000/restart/5000`;
+  `sc qfailure NAME` shows it.
 - **The log**: NovaOS writes what it does to the serial port (QEMU's
   `-serial stdio` shows it in your terminal).  Started from a USB stick,
   it also writes it to `EFI\NOVA\bootlog.txt` on the stick.  `dmesg` in

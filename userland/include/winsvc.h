@@ -69,6 +69,36 @@ typedef struct {
     DWORD dwServiceType, dwCurrentState, dwControlsAccepted, dwWin32ExitCode, dwServiceSpecificExitCode,
           dwCheckPoint, dwWaitHint, dwProcessId, dwServiceFlags;
 } SERVICE_STATUS_PROCESS;
+/* What is done when a service ends without saying so (ChangeServiceConfig2:
+ * services.exe does it): the nth failure takes the nth action, every later
+ * one the last, and the count starts again after dwResetPeriod seconds
+ * without a failure */
+#define SERVICE_CONFIG_DESCRIPTION          1
+#define SERVICE_CONFIG_FAILURE_ACTIONS      2
+#define SERVICE_CONFIG_DELAYED_AUTO_START_INFO 3
+#define SERVICE_CONFIG_FAILURE_ACTIONS_FLAG 4
+typedef enum { SC_ACTION_NONE, SC_ACTION_RESTART, SC_ACTION_REBOOT, SC_ACTION_RUN_COMMAND } SC_ACTION_TYPE;
+typedef struct { SC_ACTION_TYPE Type; DWORD Delay; } SC_ACTION;
+typedef struct {
+    DWORD      dwResetPeriod;
+    LPWSTR     lpRebootMsg, lpCommand;
+    DWORD      cActions;
+    SC_ACTION *lpsaActions;
+} SERVICE_FAILURE_ACTIONSW;
+typedef struct {
+    DWORD      dwResetPeriod;
+    LPSTR      lpRebootMsg, lpCommand;
+    DWORD      cActions;
+    SC_ACTION *lpsaActions;
+} SERVICE_FAILURE_ACTIONSA;
+typedef struct { BOOL fFailureActionsOnNonCrashFailures; } SERVICE_FAILURE_ACTIONS_FLAG;
+/* The key's FailureActions value, laid out as Windows does: this header,
+ * then @count actions (SC_ACTION); the command and the restart message are
+ * values of their own (FailureCommand, RebootMessage) */
+typedef struct { DWORD reset, reboot, command, count, offset; } NovaFailureActions;
+/* services.exe holds this event while it watches the services */
+#define NOVA_SVC_WATCH L"Global\\NovaServicesWatch"
+
 typedef void (WINAPI *LPSERVICE_MAIN_FUNCTIONA)(DWORD argc, LPSTR *argv);
 typedef void (WINAPI *LPSERVICE_MAIN_FUNCTIONW)(DWORD argc, LPWSTR *argv);
 typedef struct { LPSTR lpServiceName; LPSERVICE_MAIN_FUNCTIONA lpServiceProc; } SERVICE_TABLE_ENTRYA;
@@ -95,3 +125,5 @@ __declspec(dllimport) SC_HANDLE WINAPI CreateServiceW(SC_HANDLE scm, LPCWSTR nam
 __declspec(dllimport) BOOL WINAPI DeleteService(SC_HANDLE h);
 __declspec(dllimport) BOOL WINAPI QueryServiceStatusEx(SC_HANDLE h, int level, LPBYTE buf, DWORD n, LPDWORD need);
 __declspec(dllimport) SERVICE_STATUS_HANDLE WINAPI RegisterServiceCtrlHandlerW(LPCWSTR name, void (WINAPI *fn)(DWORD control));
+__declspec(dllimport) BOOL WINAPI ChangeServiceConfig2W(SC_HANDLE h, DWORD level, LPVOID info);
+__declspec(dllimport) BOOL WINAPI QueryServiceConfig2W(SC_HANDLE h, DWORD level, LPBYTE buf, DWORD n, LPDWORD need);

@@ -496,13 +496,13 @@ Ethernet card in Settings > Network, pick **Manual** and enter the IP
 address, subnet mask, gateway and DNS servers, then **Save**.  With
 **Automatic (DHCP)** you can still enter DNS servers to use instead of
 DHCP's (leave them blank to use DHCP's).  The Terminal does the same the
-Windows way:
+Windows way, with `sudo` for what changes the settings:
 
 ```text
-netsh interface ipv4 set address name=Ethernet static 192.168.1.50 255.255.255.0 192.168.1.1
-netsh interface ipv4 set dnsservers name=Ethernet static 1.1.1.1
-netsh interface ipv4 add dnsservers name=Ethernet 8.8.8.8 index=2
-netsh interface ipv4 set address name=Ethernet source=dhcp
+sudo netsh interface ipv4 set address name=Ethernet static 192.168.1.50 255.255.255.0 192.168.1.1
+sudo netsh interface ipv4 set dnsservers name=Ethernet static 1.1.1.1
+sudo netsh interface ipv4 add dnsservers name=Ethernet 8.8.8.8 index=2
+sudo netsh interface ipv4 set address name=Ethernet source=dhcp
 netsh interface ipv4 show config
 ```
 

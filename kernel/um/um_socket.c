@@ -218,8 +218,9 @@ static UINT64 tcp_table(UINT64 max, UINT64 out)
  *   (um_wlan.c, userland/include/novawlan.h);
  *   22, 23 the filtering engine and the firewall (no handle): fwpuclnt.dll's
  *   and hnetcfg.dll's calls (userland/include/novafw.h, net/wfp.c, net/firewall.c);
- *   24, 25 an echo request and the DHCPv6 lease (no handle): iphlpapi.dll's
- *   IcmpSendEcho and ipconfig.exe (novanet.h) */
+ *   24-26 an echo request, the DHCPv6 lease and the settings made by hand
+ *   (no handle): iphlpapi.dll's IcmpSendEcho, ipconfig.exe and netsh.exe
+ *   (novanet.h) */
 _Static_assert(NOVANET_IP6_MAX == NET_IP6_MAX, "novanet.h: one adapter layout");
 
 static UINT64 adapter_info(UINT64 out)
@@ -334,6 +335,28 @@ static UINT64 echo_ctl(UINT64 out)
     return (UINT64)(INT64)r;
 }
 
+/* NtNovaSockCtl op 26: the settings made by hand (NetConfig, net.h) */
+static UINT64 config_ctl(bool set, UINT64 out)
+{
+    NovaNetConfig u;
+    NetConfig c;
+    INT64 r = 0;
+    memset(&u, 0, sizeof(u));
+    if (set) {
+        if (!um_caller_is_admin()) return (UINT64)(INT64)-SOCK_EACCES;
+        if (!out || !NT_SUCCESS(CopyFromUser(&u, (const void *)(uintptr_t)out, sizeof(u)))) return (UINT64)(INT64)-SOCK_EFAULT;
+        c = (NetConfig){ u.manual_ip != 0, u.ip, u.mask, u.gw, u.manual_dns != 0, { u.dns[0], u.dns[1] } };
+        memset(u.err, 0, sizeof(u.err));
+        r = !NetSetConfig(&c, u.err, sizeof(u.err));
+    } else {
+        NetGetConfig(&c);
+        u.manual_ip = c.manual_ip; u.ip = c.ip; u.mask = c.mask; u.gw = c.gw;
+        u.manual_dns = c.manual_dns; u.dns[0] = c.dns[0]; u.dns[1] = c.dns[1];
+    }
+    if (!out || !NT_SUCCESS(CopyToUser((void *)(uintptr_t)out, &u, sizeof(u)))) return (UINT64)(INT64)-SOCK_EFAULT;
+    return (UINT64)r;
+}
+
 static UINT64 sys_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 {
     /* 6: the network generation (select reads it before looking);
@@ -344,6 +367,7 @@ static UINT64 sys_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     if (a2 >= 18 && a2 <= 21) return (UINT64)um_wlan_ctl(a2, a3, a4);
     if (a2 == NOVAFW_WFP || a2 == NOVAFW_FW) return security_ctl(a2 == NOVAFW_FW, a3, a4);
     if (a2 == NOVANET_ECHO) return echo_ctl(a4);
+    if (a2 == NOVANET_CONFIG) return config_ctl(a3 != 0, a4);
     if (a2 == NOVANET_DHCP6) {
         if (!um_caller_is_admin()) return (UINT64)(INT64)-SOCK_EACCES;
         if (a3) return NetDhcp6Renew() ? NOVANET_DHCP6_DONE : NOVANET_DHCP6_NONE;

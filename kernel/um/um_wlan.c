@@ -1,12 +1,11 @@
 /*
- * um_wlan.c — Wi-Fi for user mode: what wlanapi.dll asks NovaOS's WDI
- * upper edge (kernel/nt/wdi.c, kernel/nt/wlan.h) through NtNovaSockCtl
+ * um_wlan.c — Wi-Fi for user mode: what wlanapi.dll and netsh.exe ask
+ * NovaOS's WDI upper edge (kernel/nt/wdi.c, kernel/nt/wlan.h) through NtNovaSockCtl
  * ops 18-21 (layouts and ops in userland/include/novawlan.h)
  *
  * Windows' wlanapi.dll reaches the WLAN AutoConfig service by RPC; here
  * the kernel is that service: a scan or a connection runs on the calling
- * thread, under the adapter's command lock, as netsh wlan's do on its
- * worker thread.
+ * thread, under the adapter's command lock.
  */
 
 #include "um_internal.h"
@@ -49,6 +48,8 @@ static void to_user_bss(const WlanBss *b, NovaWlanBss *o)
     o->channel = b->channel;
     o->freq_khz = freq_khz(b->band, b->channel);
     o->band = b->band == WDI_BAND_ID_2400 ? 1 : b->band == WDI_BAND_ID_6000 ? 3 : 2;
+    if (b->auth) strncpy(o->auth, b->auth, sizeof(o->auth) - 1);
+    if (b->cipher) strncpy(o->cipher, b->cipher, sizeof(o->cipher) - 1);
 }
 
 INT64 um_wlan_ctl(UINT64 op, UINT64 arg, UINT64 out)
@@ -69,6 +70,9 @@ INT64 um_wlan_ctl(UINT64 op, UINT64 arg, UINT64 out)
             if (w->connected) to_user_bss(&w->bss, &o.bss);
             o.rx_frames = w->rx_frames;
             o.tx_frames = w->tx_frames;
+            o.ready = w->port;
+            strncpy(o.service, w->service, sizeof(o.service) - 1);
+            strncpy(o.firmware, w->firmware, sizeof(o.firmware) - 1);
             r = NT_SUCCESS(CopyToUser((void *)(uintptr_t)out, &o, sizeof(o))) ? (INT64)sizeof(o) : -1;
         }
         kfree(w);

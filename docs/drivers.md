@@ -683,9 +683,9 @@ the card it had. Disabling the device disconnects, deletes the port and
 stops the data path before the adapter closes.
 
 Settings' Wi-Fi page lists the networks the last scan heard and joins
-one with its password, through the same background scan and connection
-`netsh` uses. Programs use the Native Wifi API: `wlanapi.dll`
-(`userland/wlanapi`) asks the kernel through `NtNovaSockCtl` (ops 18 to
+one with its password, scanning and connecting in the background.
+Programs use the Native Wifi API: `wlanapi.dll` (`userland/wlanapi`), as
+`netsh.exe` does, asks the kernel through `NtNovaSockCtl` (ops 18 to
 21, `kernel/um/um_wlan.c`, layouts in `userland/include/novawlan.h`)
 where Windows' asks the WLAN AutoConfig service. It has
 `WlanOpenHandle`, `WlanEnumInterfaces`, `WlanScan`,

@@ -6,6 +6,10 @@
  *   op 16  the adapter: out gets a NovaAdapter; returns its size;
  *   op 25  the DHCPv6 lease (an administrator's): arg 0 releases it, 1 asks
  *          again; returns NOVANET_DHCP6_* or a negative Winsock error;
+ *   op 26  the IPv4 settings made by hand (NovaNetConfig into out, arg 0),
+ *          or new ones from it (arg 1: an administrator's); returns 0, 1
+ *          with why in err when they are not valid, or a negative Winsock
+ *          error;
  *   op 24  one ICMP or ICMPv6 echo request: out is a NovaEcho, which gets
  *          the answer.  Returns 0 (its status says how it went), or a
  *          negative Winsock error when nothing could be sent.
@@ -17,6 +21,7 @@
 #define NOVANET_ADAPTER 16
 #define NOVANET_ECHO    24
 #define NOVANET_DHCP6   25
+#define NOVANET_CONFIG  26
 
 #define NOVANET_IP6_MAX 4
 
@@ -56,3 +61,11 @@ typedef struct {
     unsigned int   len;                     /* in and out: bytes of data */
     unsigned char  data[NOVA_ECHO_MAX];
 } NovaEcho;
+
+typedef struct {                            /* addresses in network byte order */
+    unsigned int   manual_ip;               /* else they come from DHCP */
+    unsigned int   ip, mask, gw;            /* (gw 0: none) */
+    unsigned int   manual_dns;              /* else DHCP's */
+    unsigned int   dns[2];                  /* preferred, alternate (0: none) */
+    char           err[96];
+} NovaNetConfig;

@@ -19,7 +19,6 @@
 #include "../ke/timezone.h"
 #include "../ke/scheduler.h"
 #include "../net/net.h"
-#include "../nt/wlan.h"
 #include "../drivers/usb.h"
 #include "../drivers/virtio_input.h"
 #include "../drivers/hda.h"
@@ -62,13 +61,11 @@ static void mirror(const char *s, int n)
 }
 
 /* A command in progress (advanced by term_tick) */
-typedef enum { JOB_NONE, JOB_PROC, JOB_SETUP, JOB_UPDATE, JOB_WLAN, JOB_WLAN_CONNECT,
-               JOB_SETTINGS_CHECK } JobKind;
+typedef enum { JOB_NONE, JOB_PROC, JOB_SETUP, JOB_UPDATE, JOB_SETTINGS_CHECK } JobKind;
 
 typedef struct {
     JobKind kind;
-    char    path[256];         /* the step shown last, or the network's name */
-    int     cur, count;
+    char    path[256];         /* the step shown last */
     UmProcess *proc;           /* JOB_PROC: a Windows program in this console */
     UmSpawnJob *starting;      /* JOB_PROC: being loaded (proc is NULL until then) */
     UmConsole *con;
@@ -264,7 +261,7 @@ static void cmd_help(Term *t)
         "  systemreset /keep   reset this PC: remove apps and settings, keep your files (restarts)\n"
         "  watchdog [test]     the hardware watchdog NovaOS uses (test: let it reset the PC)\n"
         "  ipconfig [/all]     show the network configuration (sudo ipconfig /release6, /renew6: the DHCPv6 lease)\n"
-        "  netsh interface ipv4 set address|dnsservers ...  set the address or DNS by hand (or dhcp)\n"
+        "  netsh interface ipv4 set address|dnsservers ...  set the address or DNS by hand or by dhcp (with sudo)\n"
         "  netsh wlan show interfaces | networks [mode=bssid]  the Wi-Fi adapters, the networks in range\n"
         "  netsh wlan connect name=SSID [key=PASSPHRASE] [user=NAME] | disconnect  join a Wi-Fi network (user=: WPA2/WPA3-Enterprise,\n"
         "                      user= without key=: with that user's certificate, EAP-TLS), or leave it\n"
@@ -648,7 +645,6 @@ static void cmd_start(Term *t, int argc, char **argv)
 /* -----------------------------------------------------------------------
  * Network commands
  * ----------------------------------------------------------------------- */
-static void ip_str(UINT32 ip, char *buf) { NetFormatIp(ip, buf, 16); }
 
 /* devices: every PCI function found at boot and the driver that took it,
  * so a new machine shows at once what NovaOS runs on it and what it lacks
@@ -739,338 +735,6 @@ static void cmd_hwcheck(Term *t, const char *a1, const char *a2)
     tprintf(t, "     audio DSP on this machine: %s", SofStatus());
     tprintf(t, "     GPIO controller on this machine: %s", GpioStatus());
     tprintf(t, "hwcheck: %s, %d failed", failed ? "done" : "all passed", failed < 0 ? 1 : failed);
-}
-
-/* netsh interface ipv4 set address|dnsservers, add dnsservers, show config:
- * the manual settings Settings > Network edits (net.h NetSetConfig) */
-static const char *netsh_value(char *a, const char *key)
-{
-    char *eq = strchr(a, '=');
-    if (!eq) return NULL;
-    *eq = '\0';
-    if (!is(a, key)) { *eq = '='; return NULL; }
-    char *v = eq + 1;
-    size_t n = strlen(v);
-    if (n >= 2 && v[0] == '"' && v[n - 1] == '"') { v[n - 1] = '\0'; v++; }
-    return v;
-}
-
-static void netsh_show(Term *t)
-{
-    NetStatus st;
-    NetConfig c;
-    NetGetStatus(&st);
-    NetGetConfig(&c);
-    char a[16], m[16], g[16];
-    tprint(t, "\nConfiguration for interface \"Ethernet\"");
-    tprintf(t, "    DHCP enabled:                         %s", c.manual_ip ? "No" : "Yes");
-    if (st.configured) {
-        ip_str(st.ip, a); ip_str(st.mask, m); ip_str(st.gw, g);
-        tprintf(t, "    IP Address:                           %s", a);
-        tprintf(t, "    Subnet Mask:                          %s", m);
-        if (st.gw) tprintf(t, "    Default Gateway:                      %s", g);
-    }
-    bool first = true;
-    for (int i = 0; i < 2; i++) {
-        if (!st.dns[i]) continue;
-        ip_str(st.dns[i], a);
-        if (first) tprintf(t, "    %s%s", c.manual_dns ? "Statically Configured DNS Servers:    " :
-                                                       "DNS servers configured through DHCP:  ", a);
-        else tprintf(t, "                                          %s", a);
-        first = false;
-    }
-    if (first) tprintf(t, "    %sNone", c.manual_dns || c.manual_ip ? "Statically Configured DNS Servers:    " :
-                                                                      "DNS servers configured through DHCP:  ");
-}
-
-/* netsh wlan show interfaces | networks [mode=bssid]: the Wi-Fi adapters
- * NovaOS's WDI upper edge drives (nt/wlan.h, nt/wdi.c); networks scans
- * first (in the background: JOB_WLAN), where Windows lists its last
- * background scan */
-static void wlan_name(int i, char *out, size_t n)
-{
-    if (i) ksnprintf(out, n, "Wi-Fi %d", i + 1);
-    else ksnprintf(out, n, "Wi-Fi");
-}
-
-static void wlan_interfaces(Term *t)
-{
-    int n = WlanCount();
-    if (!n) { tprint(t, "\nThere is no wireless interface on the system."); return; }
-    tprintf(t, "\nThere %s %d interface%s on the system:", n == 1 ? "is" : "are", n, n == 1 ? "" : "s");
-    for (int i = 0; i < n; i++) {
-        WlanInfo w;
-        if (!WlanGetInfo(i, &w)) continue;
-        char name[16];
-        wlan_name(i, name, sizeof(name));
-        tprint(t, "");
-        tprintf(t, "    Name                   : %s", name);
-        tprintf(t, "    Description            : %s", w.description);
-        tprintf(t, "    Physical address       : %02x:%02x:%02x:%02x:%02x:%02x", w.mac[0], w.mac[1], w.mac[2],
-                w.mac[3], w.mac[4], w.mac[5]);
-        tprintf(t, "    Interface type         : Primary");
-        tprintf(t, "    State                  : %s", w.connected ? "connected" : w.port ? "disconnected" : "not ready");
-        if (w.connected) {
-            WlanBss *b = &w.bss;
-            tprintf(t, "    SSID                   : %s", b->ssid);
-            tprintf(t, "    AP BSSID               : %02x:%02x:%02x:%02x:%02x:%02x", b->bssid[0], b->bssid[1],
-                    b->bssid[2], b->bssid[3], b->bssid[4], b->bssid[5]);
-            tprintf(t, "    Band                   : %s", b->band == 2 ? "5 GHz" : b->band == 5 ? "6 GHz" : "2.4 GHz");
-            tprintf(t, "    Channel                : %u", b->channel);
-            tprintf(t, "    Network type           : Infrastructure");
-            tprintf(t, "    Radio type             : %s", b->radio);
-            tprintf(t, "    Authentication         : %s", b->auth);
-            tprintf(t, "    Cipher                 : %s", b->cipher);
-            tprintf(t, "    Signal                 : %u%% ", b->quality);
-            tprintf(t, "    Frames sent/received   : %llu/%llu", (unsigned long long)w.tx_frames,
-                    (unsigned long long)w.rx_frames);
-        }
-        tprintf(t, "    Radio status           : Hardware %s", w.hw_radio ? "On" : "Off");
-        tprintf(t, "                             Software %s", w.sw_radio ? "On" : "Off");
-        tprintf(t, "    Driver                 : %s (firmware %s)", w.service, w.firmware[0] ? w.firmware : "unknown");
-    }
-}
-
-static WlanBss g_wlan_bss[WLAN_MAX_BSS];
-
-/* The scan's networks (one per SSID, its access points under it), as netsh lists them */
-static void wlan_networks(Term *t, int adapter, bool bssid, int n, UINT32 status)
-{
-    char name[16];
-    wlan_name(adapter, name, sizeof(name));
-    tprint(t, "");
-    tprintf(t, "Interface name : %s", name);
-    if (n < 0) { tprintf(t, "The scan failed (0x%08x).", status); return; }
-    bool shown[WLAN_MAX_BSS] = { 0 };
-    int nets = 0;
-    for (int i = 0; i < n; i++) {
-        bool dup = false;
-        for (int k = 0; k < i && !dup; k++) dup = !strcmp(g_wlan_bss[k].ssid, g_wlan_bss[i].ssid);
-        nets += !dup;
-    }
-    tprintf(t, "There %s %d network%s currently visible.", nets == 1 ? "is" : "are", nets, nets == 1 ? "" : "s");
-    int net = 0;
-    for (int i = 0; i < n; i++) {
-        if (shown[i]) continue;
-        WlanBss *b = &g_wlan_bss[i];
-        tprint(t, "");
-        tprintf(t, "SSID %d : %s", ++net, b->ssid);
-        tprintf(t, "    Network type            : Infrastructure");
-        tprintf(t, "    Authentication          : %s", b->auth);
-        tprintf(t, "    Encryption              : %s", b->cipher);
-        int ap = 0;
-        for (int k = i; k < n; k++) {
-            WlanBss *c = &g_wlan_bss[k];
-            if (shown[k] || strcmp(c->ssid, b->ssid)) continue;
-            shown[k] = true;
-            if (!bssid) continue;
-            tprintf(t, "    BSSID %d                 : %02x:%02x:%02x:%02x:%02x:%02x", ++ap, c->bssid[0], c->bssid[1],
-                    c->bssid[2], c->bssid[3], c->bssid[4], c->bssid[5]);
-            tprintf(t, "         Signal             : %u%%  ", c->quality);
-            tprintf(t, "         Radio type         : %s", c->radio);
-            tprintf(t, "         Band               : %s", c->band == 2 ? "5 GHz" : c->band == 5 ? "6 GHz" : "2.4 GHz");
-            tprintf(t, "         Channel            : %u", c->channel);
-        }
-    }
-}
-
-/* The adapter an interface=NAME argument names (-1 if none has it) */
-static int wlan_adapter(const char *v)
-{
-    int n = WlanCount();
-    for (int a = 0; a < n; a++) {
-        char name[16];
-        wlan_name(a, name, sizeof(name));
-        if (is(v, name)) return a;
-    }
-    return -1;
-}
-
-/* netsh wlan connect name=SSID [key=PASSPHRASE] [user=NAME] [interface=Wi-Fi] |
- * disconnect [interface=Wi-Fi]: in the background (JOB_WLAN_CONNECT).
- * There are no profiles yet (Windows' netsh connects to a saved profile):
- * name is the network's SSID, and a WPA2-Personal network's passphrase
- * or a WPA3-Personal network's password comes with key=, NovaOS's own
- * addition, used for that connection only; a WPA2- or WPA3-Enterprise network's
- * user name comes with user= and its password with key= (PEAP,
- * MS-CHAPv2: the server's certificate must be from a trusted root), or
- * without key= it signs in with that user's certificate from the personal
- * store (EAP-TLS; certutil -importpfx), the newest one without user= */
-static void cmd_netsh_wlan_connect(Term *t, int argc, char **argv, bool connect)
-{
-    static const char usage[] = "Usage: netsh wlan connect [name=]SSID [key=PASSPHRASE] [user=NAME] [interface=Wi-Fi]\n"
-                                "       netsh wlan disconnect [interface=Wi-Fi]";
-    const char *ssid = NULL, *key = NULL, *user = NULL;
-    int adapter = 0;
-    for (int i = 3; i < argc; i++) {
-        const char *v;
-        if ((v = netsh_value(argv[i], "interface"))) {
-            if ((adapter = wlan_adapter(v)) < 0) { tprint(t, "There is no such wireless interface on the system."); return; }
-        } else if (connect && ((v = netsh_value(argv[i], "name")) || (v = netsh_value(argv[i], "ssid")))) ssid = v;
-        else if (connect && (v = netsh_value(argv[i], "key"))) key = v;
-        else if (connect && ((v = netsh_value(argv[i], "user")) || (v = netsh_value(argv[i], "username")))) user = v;
-        else if (connect && !strchr(argv[i], '=') && !ssid) ssid = argv[i];
-        else { terr(t, usage); return; }
-    }
-    if (connect && !ssid) { terr(t, usage); return; }
-    if (!WlanCount()) { tprint(t, "\nThere is no wireless interface on the system."); return; }
-    if (key && strlen(key) > (user ? 127u : 64u)) {
-        terr(t, "A WPA2 passphrase is 8 to 63 characters, or 64 hexadecimal digits; a WPA3 password 8 to 63 characters.");
-        return;
-    }
-    if (!WlanConnectStartAs(adapter, connect ? ssid : NULL, key, user)) { terr(t, "The wireless adapter is busy; try again."); return; }
-    Job *j = &t->job;
-    memset(j, 0, sizeof(*j));
-    j->kind = JOB_WLAN_CONNECT;
-    j->count = connect;
-    j->cur = adapter;
-    strncpy(j->path, connect ? ssid : "", sizeof(j->path) - 1);
-}
-
-static void wlan_connect_done(Term *t, int adapter, bool connect, const char *ssid, int r, UINT32 st)
-{
-    char name[16];
-    wlan_name(adapter, name, sizeof(name));
-    switch (r) {
-    case WLAN_OK:
-        if (connect) tprint(t, "Connection request was completed successfully.");
-        else tprintf(t, "Disconnection request was completed successfully for interface \"%s\".", name);
-        break;
-    case WLAN_NO_NETWORK:   tprintf(t, "The network \"%s\" is not available to connect.", ssid); break;
-    case WLAN_NEEDS_KEY:    tprintf(t, "The network \"%s\" is secured: give its passphrase with key=PASSPHRASE.", ssid);
-                            break;
-    case WLAN_BAD_KEY:      tprintf(t, "The network security key isn't correct: \"%s\" did not accept it.", ssid); break;
-    case WLAN_NEEDS_USER:   tprintf(t, "The network \"%s\" is an Enterprise network: sign in with user=NAME key=PASSWORD, or "
-                                    "import a certificate with certutil -importpfx.", ssid); break;
-    case WLAN_NO_CERT:      tprintf(t, "There is no certificate for that user in the personal store: import one with "
-                                    "certutil -importpfx FILE, or sign in to \"%s\" with key=PASSWORD.", ssid); break;
-    case WLAN_CERT_REFUSED: tprintf(t, "The sign-in server of \"%s\" did not accept the certificate.", ssid); break;
-    case WLAN_UNTRUSTED:    tprintf(t, "The sign-in server of \"%s\" has a certificate from a root that is not trusted; "
-                                    "trust its CA with certutil -addstore root FILE.", ssid); break;
-    case WLAN_KEY_FORMAT:   tprint(t, "A WPA2 passphrase is 8 to 63 characters, or 64 hexadecimal digits; a WPA3 "
-                                   "password 8 to 63 characters."); break;
-    case WLAN_UNSUPPORTED:  tprintf(t, "The network \"%s\" uses security NovaOS does not support yet (WPA2- and "
-                                    "WPA3-Personal and WPA2- and WPA3-Enterprise with CCMP connect; WPA, WEP and "
-                                    "WPA3-Enterprise 192-bit do not).", ssid); break;
-    case WLAN_NOT_CONNECTED: tprintf(t, "The interface \"%s\" is not connected.", name); break;
-    case WLAN_NO_ADAPTER:   tprint(t, "The wireless interface is not ready."); break;
-    default:                tprintf(t, "The %s request failed (0x%08x).", connect ? "connection" : "disconnection", st);
-    }
-}
-
-static void cmd_netsh_wlan(Term *t, int argc, char **argv)
-{
-    static const char usage[] = "Usage: netsh wlan show interfaces\n"
-                                "       netsh wlan show networks [interface=]Wi-Fi [mode=bssid]\n"
-                                "       netsh wlan connect [name=]SSID [key=PASSPHRASE] [user=NAME] [interface=Wi-Fi]\n"
-                                "       netsh wlan disconnect [interface=Wi-Fi]";
-    if (argc >= 3 && (is(argv[2], "connect") || is(argv[2], "disconnect"))) {
-        cmd_netsh_wlan_connect(t, argc, argv, is(argv[2], "connect"));
-        return;
-    }
-    if (argc < 4 || !is(argv[2], "show")) { terr(t, usage); return; }
-    if (is(argv[3], "interfaces") || is(argv[3], "interface")) { wlan_interfaces(t); return; }
-    if (!is(argv[3], "networks") && !is(argv[3], "network")) { terr(t, usage); return; }
-    bool bssid = false;
-    int adapter = 0;
-    for (int i = 4; i < argc; i++) {
-        const char *v;
-        if ((v = netsh_value(argv[i], "mode"))) bssid = is(v, "bssid");
-        else if ((v = netsh_value(argv[i], "interface"))) {
-            if ((adapter = wlan_adapter(v)) < 0) { tprintf(t, "There is no such wireless interface on the system."); return; }
-        } else { terr(t, usage); return; }
-    }
-    if (!WlanCount()) { tprint(t, "\nThere is no wireless interface on the system."); return; }
-    if (!WlanScanStart(adapter)) { terr(t, "The wireless adapter is busy; try again."); return; }
-    Job *j = &t->job;
-    memset(j, 0, sizeof(*j));
-    j->kind = JOB_WLAN;
-    j->count = bssid;
-    j->cur = adapter;
-}
-
-static void cmd_netsh(Term *t, int argc, char **argv)
-{
-    if (argc > 1 && is(argv[1], "wlan")) { cmd_netsh_wlan(t, argc, argv); return; }
-    static const char usage[] =
-        "Usage: netsh interface ipv4 set address [name=]Ethernet [source=]dhcp\n"
-        "       netsh interface ipv4 set address [name=]Ethernet [source=]static [address=]IP [mask=]MASK [[gateway=]IP]\n"
-        "       netsh interface ipv4 set dnsservers [name=]Ethernet [source=]dhcp | static [address=]IP\n"
-        "       netsh interface ipv4 add dnsservers [name=]Ethernet [address=]IP [index=2]\n"
-        "       netsh interface ipv4 show config\n"
-        "       netsh wlan show interfaces | networks [mode=bssid]\n"
-        "       netsh wlan connect name=SSID [key=PASSPHRASE] [user=NAME] | disconnect\n"
-        "       netsh advfirewall firewall add|delete|show|set rule ... | set|show ...profile ... | reset";
-    if (argc < 4 || !(is(argv[1], "interface") || is(argv[1], "int")) ||
-        !(is(argv[2], "ipv4") || is(argv[2], "ip"))) { terr(t, usage); return; }
-    if (is(argv[3], "show")) { netsh_show(t); return; }
-    if (argc < 5 || !(is(argv[3], "set") || is(argv[3], "add"))) { terr(t, usage); return; }
-    bool add = is(argv[3], "add"), dns = is(argv[4], "dnsservers") || is(argv[4], "dns");
-    if (!dns && (add || !is(argv[4], "address"))) { terr(t, usage); return; }
-
-    /* positional or name=value, in netsh's order */
-    static const char *const addr_keys[] = { "name", "source", "address", "mask", "gateway", "gwmetric" };
-    static const char *const dns_keys[]  = { "name", "source", "address", "register", "validate" };
-    static const char *const add_keys[]  = { "name", "address", "index", "validate" };
-    const char *const *keys = add ? add_keys : dns ? dns_keys : addr_keys;
-    int nkeys = add ? 4 : dns ? 5 : 6, next = 0;
-    const char *val[6] = { 0 };
-    for (int i = 5; i < argc; i++) {
-        const char *v = NULL;
-        int k;
-        for (k = 0; k < nkeys && !v; k++) v = netsh_value(argv[i], keys[k]);
-        if (v) { val[k - 1] = v; continue; }
-        if (strchr(argv[i], '=')) { tprintf(t, "The following command was not found: %s", argv[i]); return; }
-        if (next >= nkeys) { terr(t, usage); return; }
-        while (next < nkeys && val[next]) next++;
-        /* "static 10.0.0.2 ..." with the name left out */
-        if (next == 0 && (is(argv[i], "dhcp") || is(argv[i], "static")) && !add) next = 1;
-        if (next < nkeys) val[next++] = argv[i];
-    }
-    if (val[0] && !is(val[0], "Ethernet")) {
-        tprintf(t, "The interface \"%s\" was not found; this PC's adapter is \"Ethernet\".", val[0]);
-        return;
-    }
-    NetConfig c;
-    NetGetConfig(&c);
-    UINT32 ip = 0;
-    if (add) {
-        const char *a = val[1];
-        if (!a || !NetParseIp(a, &ip)) { terr(t, "The DNS server address is not valid."); return; }
-        if (!c.manual_dns) { c.manual_dns = true; c.dns[0] = c.dns[1] = 0; }
-        int index = val[2] && val[2][0] >= '0' && val[2][0] <= '9' && !val[2][1] ? val[2][0] - '0' : 0;
-        if (index == 1) { c.dns[1] = c.dns[0]; c.dns[0] = ip; }
-        else if (!c.dns[0]) c.dns[0] = ip;
-        else c.dns[1] = ip;
-    } else {
-        const char *src = val[1];
-        bool dhcp = src && is(src, "dhcp");
-        if (!src || (!dhcp && !is(src, "static"))) { terr(t, usage); return; }
-        if (dns) {
-            c.manual_dns = !dhcp;
-            c.dns[0] = c.dns[1] = 0;
-            if (!dhcp) {
-                if (!val[2] || (!is(val[2], "none") && !NetParseIp(val[2], &c.dns[0]))) {
-                    terr(t, "The DNS server address is not valid.");
-                    return;
-                }
-                if (is(val[2], "none")) c.manual_dns = c.manual_ip;   /* (manual address: no DNS) */
-            }
-        } else if (dhcp) {
-            c.manual_ip = false;
-        } else {
-            c.manual_ip = true;
-            if (!val[2] || !NetParseIp(val[2], &c.ip)) { terr(t, "The IP address is not valid."); return; }
-            if (!val[3] || !NetParseIp(val[3], &c.mask)) { terr(t, "The subnet mask is not valid."); return; }
-            c.gw = 0;
-            if (val[4] && !is(val[4], "none") && !NetParseIp(val[4], &c.gw)) {
-                terr(t, "The gateway address is not valid.");
-                return;
-            }
-        }
-    }
-    char err[96];
-    if (!NetSetConfig(&c, err, sizeof(err))) terr(t, err);
 }
 
 static bool g_marked;          /* this command's end was marked already */
@@ -1428,26 +1092,10 @@ static bool term_tick_files(WND *w)
         }
         return changed;
     }
-    if (j->kind == JOB_WLAN) {
-        int n;
-        UINT32 st;
-        if (!WlanScanDone(g_wlan_bss, WLAN_MAX_BSS, &n, &st)) return false;
-        wlan_networks(t, j->cur, j->count, n, st);
-        job_end(t);
-        return true;
-    }
     if (j->kind == JOB_SETTINGS_CHECK) {
         int pass, fail;
         if (!SettingsCheckDone(&pass, &fail)) return false;
         tprintf(t, "settings check: %d passed, %d failed", pass, fail);
-        job_end(t);
-        return true;
-    }
-    if (j->kind == JOB_WLAN_CONNECT) {
-        int r;
-        UINT32 st;
-        if (!WlanConnectDone(&r, &st)) return false;
-        wlan_connect_done(t, j->cur, j->count, j->path, r, st);
         job_end(t);
         return true;
     }
@@ -2064,7 +1712,6 @@ static void run_cmd_line(Term *t, char *cmdline, const char *original)
             tprint(t, is(argv[1], "install") ? StoreInstall(name) : is(argv[1], "update") ? StoreUpdate(name) : StoreRemove(name));
         }
     }
-    else if (is(c, "netsh") && !(argc > 1 && is(argv[1], "advfirewall"))) cmd_netsh(t, argc, argv);   /* (netsh.exe) */
     else if (is(c, "certutil"))                 cmd_certutil(t, argc, argv);
     else if (is(c, "cls") || is(c, "clear"))    t->count = 0;
     else if (is(c, "tasklist"))                 cmd_tasklist(t);

@@ -227,6 +227,10 @@ connection point and takes 14,769 lines out.
    whole disk and write it, hands out the media it started from and moves
    drive C: to the new disk; making and shrinking what is on it is the
    program's (done)
+8. Formatting, in `fmifs.dll`, where Windows has it: the program that calls
+   `FormatEx` takes the volume from the kernel, writes the new file system
+   and gives it back. The kernel makes only the FAT32 volume that a blank
+   disk gets for drive C: (done)
 
 **Stage 3: the desktop.**
 
@@ -293,3 +297,4 @@ Lines under `kernel/`, from
 | Fonts and text | 137,940 | 125,966 |
 | The mixer, as `audiodg.exe` | 125,966 | 125,139 |
 | The installer's disk work, as `setuphost.exe` | 125,139 | 124,131 |
+| Formatting, in `fmifs.dll` | 124,131 | 123,552 |

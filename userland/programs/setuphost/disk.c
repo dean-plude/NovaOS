@@ -1,11 +1,9 @@
 /*
- * disk.c — setuphost.exe's Windows half (host.h), and what the kernel's
- * file system code expects of the kernel: memory, the clock, the log
+ * disk.c — setuphost.exe's Windows half (host.h)
  */
 #include <windows.h>
 #include <winioctl.h>
 #include <winternl.h>
-#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -163,45 +161,9 @@ bool HostFirmware(void)
 
 void HostRandom(void *buf, unsigned int n) { SystemFunction036(buf, n); }
 
-/* -----------------------------------------------------------------------
- * What kernel/fs/ expects of the kernel (mm/vmm.h, ke/printf.h, hal/rtc.h)
- * ----------------------------------------------------------------------- */
-void *kmalloc(size_t n) { return malloc(n ? n : 1); }
-void *kzalloc(size_t n) { return calloc(1, n ? n : 1); }
-void  kfree(void *p)    { free(p); }
-
-void HostLog(const char *line) { OutputDebugStringA(line); }
-
-void kprintf(const char *fmt, ...)
-{
-    char line[600];
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(line, sizeof(line), fmt, ap);
-    va_end(ap);
-    HostLog(line);
-}
-
-int ksnprintf(char *buf, size_t n, const char *fmt, ...)
-{
-    va_list ap;
-    va_start(ap, fmt);
-    int r = vsnprintf(buf, n, fmt, ap);
-    va_end(ap);
-    return r;
-}
-
 unsigned long long HostNow(void)
 {
     FILETIME t;
     GetSystemTimeAsFileTime(&t);
     return (unsigned long long)t.dwHighDateTime << 32 | t.dwLowDateTime;
-}
-
-typedef struct { unsigned char second, minute, hour, day, month; unsigned short year; } RtcTime;   /* (hal/rtc.h) */
-void rtc_read(RtcTime *t)
-{
-    SYSTEMTIME s;
-    GetLocalTime(&s);
-    *t = (RtcTime){ (BYTE)s.wSecond, (BYTE)s.wMinute, (BYTE)s.wHour, (BYTE)s.wDay, (BYTE)s.wMonth, s.wYear };
 }

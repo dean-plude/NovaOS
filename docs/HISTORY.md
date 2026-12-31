@@ -20965,6 +20965,23 @@ kernel for a service, `mpssvc.exe` ("Windows Defender Firewall").
   discoverable there) is a small window of Settings' now, which the tray's
   network icon starts.
 
+## Formatting is done by the program that asks for it
+
+- `fmifs.dll`'s `FormatEx`, which Disk Management uses, writes the new NTFS
+  or FAT32 file system itself. The kernel did that before; now it takes the
+  drive away, lets that program write the volume, and mounts it again with
+  its letter. The code is the kernel's, moved.
+- The rest of the PC goes on meanwhile. The desktop used to stand still
+  until a format was done.
+- Only the program that took a volume writes it, and only inside it.
+  NovaOS's own volumes can't be taken. What the old files left on the disk
+  is for administrators to read; formatting needs none of it.
+- If the program ends half way, the volume goes back to the system, to be
+  formatted again.
+- `tests/host/format_volume.c` formats a volume inside a disk full of old
+  data: nothing old is read, nothing outside it changes, and
+  `scripts/ntfs-check.py` finds nothing wrong.
+
 ## The installer writes disks from a program of its own
 
 - Installing NovaOS (partitions, formatting, shrinking Windows, copying

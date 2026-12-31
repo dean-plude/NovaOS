@@ -153,8 +153,6 @@ static void sleep_ms(UINT32 ms)
 /* Wait (10 ms steps) until @cond, at most @ms, while the headset is wanted */
 #define WAIT(a, cond, ms) ({ int _n = (int)((ms) / 10); while (!(cond) && _n-- > 0 && !(a)->stop) sleep_ms(10); (bool)(cond); })
 
-static UINT16 be16(const UINT8 *p) { return (UINT16)(p[0] << 8 | p[1]); }
-
 /* ---- RFCOMM ---- */
 
 static UINT8 g_crc[256];

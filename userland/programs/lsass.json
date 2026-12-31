@@ -1,0 +1,6 @@
+{
+  "system": true,
+  "sources": ["third_party/monocypher/monocypher.c"],
+  "include": ["third_party/monocypher"],
+  "libs": ["advapi32"]
+}

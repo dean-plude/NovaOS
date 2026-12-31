@@ -1,0 +1,6 @@
+{
+  "gui": true,
+  "system": true,
+  "sources": ["userland/programs/novastore/*.c", "userland/programs/appstore/*.c"],
+  "libs": ["novaui", "winhttp"]
+}

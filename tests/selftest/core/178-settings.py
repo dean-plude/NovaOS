@@ -1,13 +1,14 @@
-# Settings (kernel/apps/settings.c): `start ms-settings:display` opens it on Display (Windows'
+# Settings (userland/programs/novasettings.c, a program of its own: docs/design/small-kernel.md):
+# `start ms-settings:display` opens it on Display (Windows'
 # ms-settings: names), Ctrl+F and "printer" + Enter in its sidebar's search box go to Printers,
-# Alt+F4 closes it.  Then `settings check` draws every page through the window's own on_paint
+# Alt+F4 closes it.  Then `novasettings /check` draws every page through the window's own on_paint
 # at three window sizes (400x300 with the slim sidebar, the default 860x580, 1200x720), at the
 # page's top and scrolled to its end: each must draw something and its end must come into view,
 # and every page must be found by its ms-settings: name and by searching for its name.
 import re, time
 
 DOC = ('Settings: `start ms-settings:display` opens Display, its search box (Ctrl+F, "printer", Enter) '
-       'goes to Printers; `settings check` draws every page at three window sizes, at its top and '
+       'goes to Printers; `novasettings /check` draws every page at three window sizes, at its top and '
        'scrolled to its end')
 
 
@@ -42,6 +43,6 @@ TESTS = [
     Test('settings search', 'echo settings searched', [r'settings searched'], builtin=True,
          before=search_in_settings,
          boot_expect=[r'\[SETTINGS\] Page: Display', r'\[SETTINGS\] Page: Printers']),
-    Test('settings check', 'settings check', [r'settings check: \d+ passed, 0 failed'], builtin=True,
+    Test('settings check', 'novasettings /check', [r'settings check: \d+ pages at 3 window sizes: \d+ passed, 0 failed'],
          timeout=240),
 ]

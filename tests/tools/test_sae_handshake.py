@@ -1,4 +1,5 @@
-"""The kernel's WPA3-Personal station (kernel/nt/sae.c, kernel/nt/wpa.c)
+"""NovaOS's WPA3-Personal station (wlansvc/sae.c in
+userland/programs, kernel/nt/wpa.c)
 against wditest.sys's access point (tools/drivertest/saeap.h, wpaap.h) on
 the host, without a VM: IEEE 802.11-2020 Annex J.10's SAE vector for both,
 SAE between them, the WPA3 4-way and group key handshakes with the IGTK, a

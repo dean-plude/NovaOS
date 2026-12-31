@@ -1,4 +1,4 @@
-# uactest: standard users and UAC's prompt (kernel/um/um_security.c, wm/consent.c; tools/selftest.py's core suite).
+# uactest: standard users and UAC's prompt (kernel/um/um_security.c, wm/logon.c, userland/programs/logonui.c; tools/selftest.py's core suite).
 # The test answers the prompts itself, as the person at the keyboard: No twice, then Yes, then for the standard
 # user's installer a wrong administrator password (refused) and the right one, the right one again for its
 # "runas", and Yes once more.  The screenshot is taken as the first prompt shows.
@@ -68,12 +68,14 @@ DOC = ('`uactest` (standard users and UAC: the consent prompt on the secure desk
        'kept from writing, reading or ending a high-integrity one; programs that are not elevated refused changes to '
        '`C:\\Windows`, `C:\\Programs` and `HKLM`, which they read, and the elevated one making them)')
 TESTS = [
+    # logonui draws the prompts; the desktop starts it again, and the next prompt waits for it
+    Test('logonui killed', 'sudo taskkill /f /im logonui.exe', [r'SUCCESS: .*"logonui\.exe"'], builtin=True),
     Test('uactest', 'uactest', [r'uactest: \d+ passed, 0 failed'],
          timeout=600, uac_auto=False, shot=r'uactest: prompt 1',
          acts=[(r'uactest: prompt 1', _answer(('alt', 'n'))),
                (r'uactest: prompt 2', _answer(('alt', 'n'))),
                (r'uactest: prompt 3', _standard_user),
                (r'uactest: prompt 4', _answer(('alt', 'y')))],
-         boot_expect=[r'\[UAC\] Wrong administrator name or password', r'\[SEC\] Integrity: uactest\.exe',
+         boot_expect=[r'\[SHELL\] logonui\.exe ended: starting it again', r'\[UAC\] Wrong administrator name or password', r'\[SEC\] Integrity: uactest\.exe',
                       r'\[SEC\] Registry: uactest\.exe \(not elevated\) may not change machine key']),
 ]

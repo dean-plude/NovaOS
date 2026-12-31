@@ -298,13 +298,6 @@ uintptr_t paging_get_kernel_cr3(void)
  * point to the same PDPT pages as the kernel PML4.  This gives the process
  * a snapshot of all user-space mappings that were installed via paging_map().
  * ----------------------------------------------------------------------- */
-void paging_clone_user_mappings(uintptr_t pt_phys)
-{
-    if (!pt_phys) return;
-    pte_t *new_pml4 = pte_phys_to_virt(pt_phys);
-    for (int i = 0; i < 256; i++)
-        new_pml4[i] = kernel_pml4[i];
-}
 
 /* -----------------------------------------------------------------------
  * paging_create_process_pt
@@ -358,26 +351,3 @@ NTSTATUS paging_map_in_pt(uintptr_t pt_phys, uintptr_t va,
  * The PML4 itself is also freed.
  * Does NOT free the mapped physical data pages.
  * ----------------------------------------------------------------------- */
-void paging_destroy_process_pt(uintptr_t pt_phys)
-{
-    if (!pt_phys) return;
-    pte_t *pml4 = pte_phys_to_virt(pt_phys);
-
-    for (int i = 0; i < 256; i++) {
-        if (!(pml4[i] & PTE_PRESENT)) continue;
-        pte_t *pdpt = pte_phys_to_virt(pml4[i] & PTE_ADDR_MASK);
-
-        for (int j = 0; j < 512; j++) {
-            if (!(pdpt[j] & PTE_PRESENT) || (pdpt[j] & PTE_HUGE)) continue;
-            pte_t *pd = pte_phys_to_virt(pdpt[j] & PTE_ADDR_MASK);
-
-            for (int k = 0; k < 512; k++) {
-                if (!(pd[k] & PTE_PRESENT) || (pd[k] & PTE_HUGE)) continue;
-                pmm_free_page(pd[k] & PTE_ADDR_MASK);  /* free PT page */
-            }
-            pmm_free_page(pdpt[j] & PTE_ADDR_MASK);   /* free PD page */
-        }
-        pmm_free_page(pml4[i] & PTE_ADDR_MASK);       /* free PDPT page */
-    }
-    pmm_free_page(pt_phys);                            /* free PML4 page */
-}

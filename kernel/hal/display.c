@@ -578,7 +578,6 @@ static void vheads_probe(void)
     }
 }
 
-
 /* -----------------------------------------------------------------------
  * A Windows display driver on the boot display (kernel/nt/dxgkrnl.c)
  *
@@ -819,13 +818,6 @@ const char *DisplayHeadName(int head)
     return h ? h->name : NULL;
 }
 
-int DisplayHeadModeCount(int head)
-{
-    if (head == 0) return DisplayModeCount();
-    Head *h = head_of(head);
-    return h ? h->nmodes : 0;
-}
-
 bool DisplayHeadModeAt(int head, int i, DisplayMode *out)
 {
     if (head == 0) return DisplayModeAt(i, out);
@@ -1001,8 +993,6 @@ const char *DisplayDriverName(void)
     }
 }
 
-int DisplayModeCount(void) { return d.nmodes; }
-
 bool DisplayModeAt(int i, DisplayMode *out)
 {
     if (i < 0 || i >= d.nmodes) return false;
@@ -1018,7 +1008,6 @@ bool DisplayModeSupported(int w, int h)
 }
 
 DisplayMode DisplayCurrentMode(void) { return d.cur; }
-DisplayMode DisplayBootMode(void)    { return d.boot; }
 DisplayMode DisplayDefaultMode(void) { return d.def; }
 
 void DisplaySetDefaultMode(int w, int h)

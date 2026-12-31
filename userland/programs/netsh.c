@@ -1,7 +1,7 @@
 /*
  * netsh.exe — the network from the command line, as installers and scripts
  * drive Windows': the adapter's IPv4 settings (netsh interface ipv4), Wi-Fi
- * (netsh wlan) and the firewall (netsh advfirewall; kernel/net/firewall.c)
+ * (netsh wlan) and the firewall (netsh advfirewall; mpssvc.exe)
  *
  *   netsh interface ipv4 set address|dnsservers ... | add dnsservers ... | show config
  *   netsh wlan show interfaces | networks [mode=bssid] | connect ... | disconnect
@@ -31,7 +31,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <novafw.h>
+#include "../firewall/fwask.h"
 #include <novanet.h>
 #include <novawlan.h>
 #include <winternl.h>
@@ -143,12 +143,17 @@ static void profiles_text(unsigned m, char *out)
     if (m & NOVAFW_PUBLIC) { if (out[0]) strcat(out, ","); strcat(out, "Public"); }
 }
 
-/* Ask the firewall (novafw.h); *hr is an HRESULT, 0 if it did */
+/* Ask the firewall service (novafw.h); *hr is an HRESULT, 0 if it did */
 static int fw(UINT32 op, void *req, UINT32 *hr)
 {
-    UINT32 r = (UINT32)(ULONG_PTR)NtNovaSockCtl(0, NOVAFW_FW, (ULONG_PTR)op, req);
-    *hr = r >= 0x80000000u ? r : 0;
-    return *hr ? 0 : (int)r;
+    int n;
+    *hr = FirewallAsk(op, req, &n);
+    if (*hr == 0x800706D9u) {
+        err("An error occurred while attempting to contact the Windows Defender Firewall service. Make sure that the service is "
+            "running and try your request again.");
+        exit(1);
+    }
+    return n;
 }
 
 /* A change that the firewall refused: @why is its reason, if it gave one */

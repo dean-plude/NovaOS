@@ -82,6 +82,7 @@ typedef struct {
     bool   live;               /* NovaOS runs from its installation media... */
     char   media[16];          /* ...a "disc" or "USB stick" */
     bool   c_saved;            /* drive C: is kept on a disk now */
+    bool   vmd;                /* Intel VMD (RST) hides NVMe disks from it */
     UINT64 beside_bytes;       /* the free space NovaOS needs beside other systems */
 } SetupInfo;
 

@@ -22,9 +22,6 @@
  * such chipset, or its reset is switched off and can't be switched on. */
 bool TcoStart(UINT32 seconds);
 
-/* The watchdog is running */
-bool TcoRunning(void);
-
 /* The chipset is one of the family (whether its reset can be used is
  * found when it starts) */
 bool TcoPresent(void);

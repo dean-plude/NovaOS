@@ -96,19 +96,19 @@ jobs:
           NOVAOS_UPDATE_SIGNING_KEY: ${{ secrets.NOVAOS_UPDATE_SIGNING_KEY }}
         run: |
           sign=()
-          builtin=$(sed -n 's/^#define UPDATE_SIGNING_KEY "\(.*\)"$/\1/p' kernel/fs/update_key.h)
+          builtin=$(sed -n 's/^#define UPDATE_SIGNING_KEY "\(.*\)"$/\1/p' userland/programs/novaupdate/key.h)
           if [ -n "$NOVAOS_UPDATE_SIGNING_KEY" ]; then
             public=$(python3 tools/mkupdate.py --public-key <(printf '%s\n' "$NOVAOS_UPDATE_SIGNING_KEY"))
             if [ -n "$builtin" ] && [ "$builtin" != "$public" ]; then
-              echo "::error::NOVAOS_UPDATE_SIGNING_KEY's public key is $public, but kernel/fs/update_key.h builds in $builtin, so systems with that key would refuse this channel (docs/releasing.md)"
+              echo "::error::NOVAOS_UPDATE_SIGNING_KEY's public key is $public, but userland/programs/novaupdate/key.h builds in $builtin, so systems with that key would refuse this channel (docs/releasing.md)"
               exit 1
             fi
-            [ -n "$builtin" ] || echo "::warning::kernel/fs/update_key.h builds in no key yet: put $public there (docs/releasing.md)"
+            [ -n "$builtin" ] || echo "::warning::userland/programs/novaupdate/key.h builds in no key yet: put $public there (docs/releasing.md)"
             sign=(--sign-env NOVAOS_UPDATE_SIGNING_KEY)
           else
             echo "::warning::no NOVAOS_UPDATE_SIGNING_KEY secret: novaos-update.txt is published unsigned (docs/releasing.md)"
             if [ -n "$builtin" ]; then
-              echo "::error::kernel/fs/update_key.h builds in a key, so installed systems would refuse an unsigned channel: add the secret"
+              echo "::error::userland/programs/novaupdate/key.h builds in a key, so installed systems would refuse an unsigned channel: add the secret"
               exit 1
             fi
           fi

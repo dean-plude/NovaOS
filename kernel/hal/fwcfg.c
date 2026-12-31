@@ -7,8 +7,8 @@
 
 /* QEMU's firmware configuration device (I/O ports 0x510 and 0x511): its
  * file @name into @buf, at most @cap bytes; the count, or -1.  The
- * self-tests hand NovaOS their test key (fs/update.c) and a PCI stand-in
- * (hal/pci.c) this way; only the virtual
+ * self-tests hand NovaOS their test key (um/um_system.c) and a PCI stand-in
+ * (hal/pci.c) this way, one reader at a time; only the virtual
  * machine's host can set it, and the ports are only touched when CPUID
  * says this is QEMU (TCG or KVM). */
 int FwCfgFile(const char *name, char *buf, int cap)

@@ -467,21 +467,6 @@ void pmm_free_pages(uintptr_t pa, size_t count)
 /* -----------------------------------------------------------------------
  * pmm_mark_used / pmm_mark_free
  * ----------------------------------------------------------------------- */
-void pmm_mark_used(uintptr_t pa, size_t size)
-{
-    uintptr_t start = ALIGN_DOWN(pa, PAGE_SIZE);
-    uintptr_t end   = ALIGN_UP(pa + size, PAGE_SIZE);
-
-    lock_acquire(&pmm.lock);
-    for (uintptr_t p = start; p < end; p += PAGE_SIZE) {
-        size_t idx = p / PAGE_SIZE;
-        if (idx < pmm.total_pages && !bitmap_test(idx)) {
-            bitmap_set(idx);
-            pmm.free_pages--;
-        }
-    }
-    lock_release(&pmm.lock);
-}
 
 void pmm_mark_free(uintptr_t pa, size_t size)
 {

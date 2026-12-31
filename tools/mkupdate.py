@@ -35,7 +35,7 @@ that fails its first start and must be rolled back
 the key in an environment variable, as the release workflow has it): a
 last line "signature ed25519 PUBLIC-KEY SIGNATURE" covers every byte
 before it.  A NovaOS with an update signing key built in
-(kernel/fs/update_key.h) only installs from a channel signed with that
+(userland/programs/novaupdate/key.h) only installs from a channel signed with that
 key.  --new-key makes a key pair (the secret into KEYFILE, which must
 not exist yet; the public key is printed), --public-key prints a key
 file's public key (docs/releasing.md).
@@ -45,7 +45,7 @@ import argparse, hashlib, os, re, sys
 import ed25519
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-KEY_H = os.path.join(ROOT, 'kernel', 'fs', 'update_key.h')
+KEY_H = os.path.join(ROOT, 'userland', 'programs', 'novaupdate', 'key.h')
 MARK = b'NovaOS-version-stamp:'      # kernel/ke/version.h: NOVA_STAMP_MARK_LEN
 VER_MAX = 27                         # NOVA_STAMP_VER_MAX (with the NUL)
 FAULT_MARK = b'NovaOS-test-fault:'   # NOVA_FAULT_MARK_LEN
@@ -62,7 +62,7 @@ def stamp_offset(data):
 
 
 def built_in_key():
-    """The public key kernel/fs/update_key.h builds into NovaOS ('' if none)"""
+    """The public key userland/programs/novaupdate/key.h builds into NovaOS ('' if none)"""
     m = re.search(r'#define UPDATE_SIGNING_KEY "([0-9A-Fa-f]*)"', open(KEY_H).read())
     return m.group(1).lower() if m else ''
 
@@ -148,7 +148,7 @@ def main():
         signed = f', signed with {public}'
         builtin = built_in_key()
         if builtin and builtin != public:
-            print(f'mkupdate: warning: this tree builds in the key {builtin} (kernel/fs/update_key.h), '
+            print(f'mkupdate: warning: this tree builds in the key {builtin} (userland/programs/novaupdate/key.h), '
                   'not the one signing', file=sys.stderr)
     with open(os.path.join(a.out, 'novaos-update.txt'), 'wb') as f:
         f.write(channel)

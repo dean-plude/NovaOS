@@ -79,15 +79,15 @@ release in the sense of this page.
 `NOVAOS_UPDATE_SIGNING_KEY` ([below](#the-update-signing-key)). The publish
 step behaves like this:
 
-| Secret | Key in `kernel/fs/update_key.h` | Result |
+| Secret | Key in `userland/programs/novaupdate/key.h` | Result |
 |---|---|---|
 | not set | empty | published unsigned, with a warning |
 | not set | set | run stops: installed systems would refuse an unsigned channel |
-| set | empty | signed, with a warning to put the public key in `update_key.h` |
+| set | empty | signed, with a warning to put the public key in `key.h` |
 | set, same key | set | signed |
 | set, different key | set | run stops before publishing |
 
-As of 0.1.0, `UPDATE_SIGNING_KEY` in `kernel/fs/update_key.h` is empty, so
+As of 0.1.0, `UPDATE_SIGNING_KEY` in `userland/programs/novaupdate/key.h` is empty, so
 NovaOS builds check no signature. Shipping the key is roadmap step 23.5.
 
 **Failures and re-runs.** Publishing is the last step, so a failed run
@@ -121,7 +121,7 @@ half never goes into the repository.
    gh secret set NOVAOS_UPDATE_SIGNING_KEY --repo dean-plude/NovaOS < ~/novaos-update.key
    ```
 
-3. Put the public key into `kernel/fs/update_key.h`
+3. Put the public key into `userland/programs/novaupdate/key.h`
    (`#define UPDATE_SIGNING_KEY "..."`) through a pull request. To print it
    again:
 

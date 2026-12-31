@@ -232,11 +232,11 @@ static void get_actions(HKEY k, Actions *a)
  * actions were changed (sc failure): given once, so taking them away lasts */
 static void own_actions(void)
 {
-    static const WCHAR *const own[] = { L"PlugPlay", L"EventLog", L"wudfsvc", L"Spooler" };
+    static const WCHAR *const own[] = { L"PlugPlay", L"EventLog", L"wudfsvc", L"Spooler", L"NovaUpdate", L"WlanSvc", L"MpsSvc" };
     static const struct { NovaFailureActions head; SC_ACTION act[4]; } v = {
         { 600, 0, 0, 4, sizeof(NovaFailureActions) },
         { { SC_ACTION_RESTART, 1000 }, { SC_ACTION_RESTART, 5000 }, { SC_ACTION_RESTART, 30000 }, { SC_ACTION_NONE, 0 } } };
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < (int)(sizeof(own) / sizeof(own[0])); i++) {
         HKEY k = open_service(own[i]);
         if (!k) continue;
         if (!get_dword(k, L"NovaFailureActionsSet", 0)) {

@@ -109,15 +109,3 @@ void fb_get_raw(FbRawSurface *out);
 void fb_set_surface(uint64_t phys, uint32_t width, uint32_t height,
                     uint32_t stride, bool bgr);
 
-/*
- * Draw a null-terminated string at pixel coordinates with a solid
- * background fill (bg).
- */
-void fb_draw_string(int x, int y, const char *s, FbColor fg, FbColor bg);
-
-/*
- * Draw a null-terminated string at pixel coordinates with a
- * transparent background (only foreground pixels are written).
- */
-void fb_draw_string_trans(int x, int y, const char *s, FbColor fg);
-

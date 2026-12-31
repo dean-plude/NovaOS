@@ -245,7 +245,7 @@ static int metric96(int index)
 {
     ULONG w = 0, h = 0;
     NtNovaGuiScreenSize(&w, &h);
-    if (dpi_aware() && (index <= 1 || index == 16 || index == 17 || index == 61 || index == 62)) {
+    if (dpi_aware() && (index <= 1 || index == 16 || index == 17 || (index >= 59 && index <= 62))) {
         RECT r = { 0, 0, (LONG)w, (LONG)h };               /* the primary, as this process sees it */
         dpi_desktop_rect(&r);
         w = (ULONG)(r.right - r.left); h = (ULONG)(r.bottom - r.top);

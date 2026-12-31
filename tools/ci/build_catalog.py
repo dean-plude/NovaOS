@@ -41,7 +41,7 @@ CATALOG = ROOT / 'userland' / 'store' / 'catalog.json'
 COMPAT = ROOT / 'docs' / 'compatibility'
 RATINGS = ('Platinum', 'Gold', 'Silver', 'Bronze', 'Borked')
 
-SCHEMA1_APPS, SCHEMA1_BYTES = 256, 512 * 1024        # kernel/apps/store_catalog.h, in every release
+SCHEMA1_APPS, SCHEMA1_BYTES = 256, 512 * 1024        # userland/programs/appstore/store_catalog.h, in every release
 SCHEMA2_APPS, SCHEMA2_BYTES = 1024, 2 * 1024 * 1024
 SCHEMA1_REQUIRED = ('name', 'publisher', 'summary', 'category', 'url', 'file', 'kind',
                     'size_mb', 'note', 'label', 'color')

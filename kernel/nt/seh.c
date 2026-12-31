@@ -27,7 +27,7 @@
  *     resuming (seh_resume) into the handler without returning.
  */
 #include "nt.h"
-#include "../ldr/ldr.h"
+#include "pe.h"
 #include "../ke/printf.h"
 #include "../ke/irql.h"
 #include "../ke/smp.h"

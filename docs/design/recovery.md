@@ -189,11 +189,11 @@ table is there and enabled, else the ICH9 TCO timer as before. The
 operations reach memory, I/O ports and PCI configuration space of bus 0
 (the Generic Address Structure's space 2). `UpdateBootWatch` moved after
 `AcpiInitialize`, since the table is found through the RSDP. The
-Terminal's `watchdog` says which one NovaOS would use; `watchdog test`
+Terminal's `watchdog` says which one NovaOS would use; `sudo watchdog test`
 starts it and never reloads it, so the PC resets.
 
 **Reset this PC, keeping your files** (`kernel/fs/reset.c`), as Windows'
-"Keep my files": `systemreset /keep` in the Terminal, or Reset PC in
+"Keep my files": `sudo systemreset /keep` in the Terminal, or Reset PC in
 Settings > System > Recovery, leaves `C:\Windows\System32\Recovery\ResetPC.req`
 and restarts. The next start, before any program runs and right after
 the registry loads:
@@ -227,9 +227,9 @@ request as `shutdown /r /o`, `RecoveryRequestMenu`, then a restart).
 
 `rollbacktest` now also hands QEMU a WDAT table describing the ICH9 TCO
 timer (`tools/mkwdat.py`, as firmware on such boards describes it): the
-Terminal's `watchdog` reports it, and `watchdog test` resets the PC
+Terminal's `watchdog` reports it, and `sudo watchdog test` resets the PC
 through it. Then a file goes into `C:\Documents`, a folder at the top of
-C: and a changed update channel, `systemreset /keep` restarts twice, and
+C: and a changed update channel, `sudo systemreset /keep` restarts twice, and
 the file is still there while the folder and the setting are gone.
 
 The Advanced startup menu is separate from the boot menu step 33.4 part 2

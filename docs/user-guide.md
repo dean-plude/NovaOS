@@ -82,7 +82,7 @@ also on the desktop:
    `-cdrom nova.iso`) and restart from the disk.
 
 Anything you saved on C: during the live session is copied to the new
-installation.  In the Terminal, `install` lists the disks and
+installation.  In the Terminal, `sudo install` lists the disks and
 `install <disk>` installs without the window.
 
 ## First start
@@ -199,17 +199,17 @@ The Terminal has its own commands; `help` lists them.  The most useful:
 | `store install <name>` | Install a program from the App Store |
 | `winget search`, `install`, `list`, `upgrade`, `uninstall` | The Windows Package Manager ([below](#winget)) |
 | `ipconfig`, `ping`, `nslookup`, `curl`, `wget` | Network; programs, so scripts run them too (`curl --help` lists its options, `wget` saves to `C:\Downloads`) |
-| `tasklist`, `taskkill /PID n` or `/IM name.exe` | List and stop programs |
+| `tasklist`, `taskkill /PID n` or `/IM name.exe` | List programs and close them (`/F` stops one at once) |
 | `devices` | PCI devices and the driver each one has |
 | `sysinfo`, `ver`, `dmesg`, `crashes` | About the system, its log and crash reports |
 | `vol`, `sync` | Where drive C: is saved; save it now |
-| `install`, `update` | Install NovaOS on a disk; update it |
+| `sudo install`, `update` | Install NovaOS on a disk; update it |
 
 Any other name runs that program, so Windows command-line programs work
 as they do on Windows.  NovaOS also includes its own versions of some
 Windows tools, such as `cmd` (runs NovaOS's `cmd.exe`, for batch files),
 `find`, `findstr`, `reg`, `sort`, `more`, `less`, `sc`, `pnputil`,
-`tzutil`, `msiexec`, `ping`, `nslookup`, `ipconfig`, `curl` and `shutdown`.  Up and Down recall earlier commands.
+`certutil`, `tasklist`, `taskkill`, `tzutil`, `msiexec`, `ping`, `nslookup`, `ipconfig`, `curl` and `shutdown`.  Up and Down recall earlier commands.
 
 ### DOS programs
 
@@ -238,7 +238,8 @@ it is and how it does on NovaOS; **Back**, Esc or Backspace returns.
 For each program, **Get** downloads it to `C:\Downloads`, **Install** installs it (by
 running its setup program or Windows Installer package, or by unpacking
 its archive with 7-Zip), and **Open** starts it.  Installed programs also
-appear in Start.  In the Terminal, `store install <name>` does the same.
+appear in Start.  In the Terminal, `store install <name>` does the same,
+once you say Yes to the administrator prompt.
 When the App Store has a newer version of an installed program, its
 button says **Update** and its row says which version you have; **My
 apps** lists those first and the sidebar shows how many there are.
@@ -298,7 +299,8 @@ administrator** (ShellExecute's `runas`) asks the same way.
 
 Programs that are not elevated may read `C:\Windows`, `C:\Programs` and
 `HKEY_LOCAL_MACHINE` but not change them, as on Windows: only an
-installer or a program run as administrator writes there.  In the
+installer or a program run as administrator writes there.  The same goes
+for the Terminal's own `copy`, `del` and `mkdir`.  In the
 Terminal, `sudo <command>` runs a program as administrator in the same
 window after the same prompt, as Windows 11's `sudo` does.  Programs the
 App Store installs, and `.msi` packages opened from File Explorer (after
@@ -526,7 +528,7 @@ netsh wlan show networks mode=bssid
 netsh wlan connect name=CoffeeShop
 netsh wlan connect name=HomeNetwork key=MyPassphrase
 netsh wlan connect name=OfficeWiFi user=CORP\jsmith key=MyPassword
-certutil -p PfxPassword -importpfx jsmith.pfx
+sudo certutil -p PfxPassword -importpfx jsmith.pfx
 netsh wlan connect name=OfficeWiFi user=jsmith
 netsh wlan disconnect
 ```
@@ -538,17 +540,17 @@ your password with `key=`; NovaOS signs in with PEAP (MS-CHAPv2), as
 Windows does by default.  Before it sends the password it checks the
 network's sign-in server has a certificate from a trusted root; if your
 organisation uses its own certificate authority, trust it first with
-`certutil -addstore root company-ca.cer`.  If your organisation gave you
+`sudo certutil -addstore root company-ca.cer`.  If your organisation gave you
 a certificate instead (a `.pfx` or `.p12` file), add it to your personal
-store with `certutil -p PASSWORD -importpfx FILE` (`certutil -store my`
+store with `sudo certutil -p PASSWORD -importpfx FILE` (`certutil -store my`
 lists what is there) and connect with `user=` and no `key=`: NovaOS signs
 in with EAP-TLS, Windows' "smart card or other certificate", using that
 certificate.  Without `user=` it uses the newest one.  In Settings'
 Wi-Fi page such a network has two boxes: type your user name and
 password (Tab moves between them), or leave both empty to sign in with
 your certificate.  Imported roots and certificates are kept when NovaOS
-restarts; `certutil -delstore my NAME` removes a certificate (and its
-key) and `certutil -delstore root NAME` stops trusting a root you added,
+restarts; `sudo certutil -delstore my NAME` removes a certificate (and its
+key) and `sudo certutil -delstore root NAME` stops trusting a root you added,
 NAME being the certificate's name or its SHA-1 thumbprint.
 
 Windows programs that manage Wi-Fi use the Native Wifi API
@@ -637,8 +639,10 @@ support it.  NovaOS saves drive C: before it restarts or shuts down.
 ## When something goes wrong
 
 - **A program fails**: look it up in [compatibility.md](compatibility.md).
-  `tasklist` lists running programs; `taskkill /PID n` stops one, and
-  `taskkill /IM name.exe` stops every copy of a program.
+  `tasklist` lists running programs; `taskkill /F /PID n` stops one, and
+  `taskkill /F /IM name.exe` stops every copy of a program (without `/F`
+  it asks their windows to close; one that runs as an administrator needs
+  `sudo` before it).
 - **A program crashes**: NovaOS writes a crash report (the exception,
   where it happened, the stack and the loaded modules) to
   `C:\NovaOS\Crashes`.  `crashes` lists them and `crashes last` shows the

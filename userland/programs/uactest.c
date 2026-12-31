@@ -1,5 +1,5 @@
 /* uactest.exe — standard users and User Account Control (kernel/um/um_security.c,
- * kernel/wm/consent.c, shell32's "runas"):
+ * programs/logonui.c, shell32's "runas"):
  *
  *   - the desktop's token is an administrator's limited half at medium
  *     integrity;

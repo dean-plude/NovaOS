@@ -1157,7 +1157,13 @@ WINBASEAPI BOOL WINAPI SetEndOfFile(HANDLE h)
     return NT_SUCCESS(s) ? TRUE : fail_status(s);
 }
 
-WINBASEAPI BOOL WINAPI FlushFileBuffers(HANDLE h) { (void)h; return TRUE; }
+/* (a file's writes reach the disk anyway; a pipe's wait for their reader) */
+WINBASEAPI BOOL WINAPI FlushFileBuffers(HANDLE h)
+{
+    IO_STATUS_BLOCK io;
+    NTSTATUS s = NtFlushBuffersFile(h, &io);
+    return NT_SUCCESS(s) ? TRUE : fail_status(s);
+}
 
 static BOOL delete_path(LPCSTR name, BOOL dir)
 {

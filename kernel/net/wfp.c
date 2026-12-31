@@ -10,7 +10,7 @@
  * a "hard" permit (FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT), which no lighter
  * sublayer can overturn; with no decision at all the traffic passes.  The
  * firewall is the sublayer FWPM_SUBLAYER_MPSSVC_WF, which firewall.c
- * decides from its rules.  Conditions on the same field are alternatives,
+ * decides from its service's policy.  Conditions on the same field are alternatives,
  * on different fields all must match (as in WFP).
  *
  * Sessions: a program's FwpmEngineOpen0; the objects a dynamic session
@@ -23,6 +23,7 @@
 
 #include "wfp.h"
 #include "net_internal.h"
+#include "../ke/entropy.h"
 #include "../ke/printf.h"
 #include "../mm/vmm.h"
 #include "../lib/string.h"
@@ -311,18 +312,9 @@ static Provider *provider_by_key(const NovaGuid *k)
 
 static void new_key(NovaGuid *g)
 {
-    extern int mbedtls_hardware_poll(void *data, unsigned char *output, size_t len, size_t *olen);
-    size_t got = 0;
-    mbedtls_hardware_poll(NULL, g->b, sizeof(g->b), &got);
+    EntropyGet(g->b, sizeof(g->b));
     g->b[7] = (UINT8)((g->b[7] & 0x0F) | 0x40);                /* a version 4 GUID */
     g->b[8] = (UINT8)((g->b[8] & 0x3F) | 0x80);
-}
-
-void WfpNewKeyText(char *out, int cap)
-{
-    NovaGuid g;
-    new_key(&g);
-    guid_text(&g, out, cap);
 }
 
 static void filter_free(int i)

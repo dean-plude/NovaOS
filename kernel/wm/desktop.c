@@ -22,7 +22,6 @@
 #include "../um/um.h"
 #include "desktop.h"
 #include "logon.h"
-#include "consent.h"
 #include "wallpaper.h"
 #include "../apps/iconset.h"
 #include "../hal/display.h"
@@ -48,43 +47,18 @@
 #include "../arch/x86_64/cpu.h"
 #include "../arch/x86_64/apic.h"
 #include "../apps/apps.h"
+#include "../apps/settings_pages.h"
 #include "../net/net.h"
 #include "../drivers/audio.h"
 #include "../drivers/virtio_input.h"
 #include "../drivers/gamepad.h"
 #include "../fs/recovery.h"
+#include "themes.h"
 
 /* -----------------------------------------------------------------------
  * Themes
  * ----------------------------------------------------------------------- */
-typedef struct {
-    const char *name;
-    GdiColor sky_top, sky_mid;
-    GdiColor wave[6];                  /* back to front */
-} Theme;
-
-static const Theme g_themes[] = {
-    { "Sunset",
-      GDI_C(0x39, 0x0C, 0x3C), GDI_C(0x6E, 0x1E, 0x55),
-      { GDI_C(0x86, 0x21, 0x44), GDI_C(0xA8, 0x2E, 0x3A), GDI_C(0xCB, 0x46, 0x2C),
-        GDI_C(0xE6, 0x6C, 0x22), GDI_C(0xF2, 0x9C, 0x2F), GDI_C(0xF7, 0xC8, 0x44) } },
-    { "Ocean",
-      GDI_C(0x06, 0x1E, 0x3C), GDI_C(0x12, 0x4A, 0x7A),
-      { GDI_C(0x16, 0x5A, 0x8C), GDI_C(0x1A, 0x72, 0xA0), GDI_C(0x20, 0x8C, 0xB0),
-        GDI_C(0x2C, 0xA6, 0xBE), GDI_C(0x5A, 0xC4, 0xCC), GDI_C(0x9C, 0xE0, 0xDA) } },
-    { "Twilight",
-      GDI_C(0x0C, 0x0A, 0x1E), GDI_C(0x24, 0x1C, 0x46),
-      { GDI_C(0x34, 0x26, 0x62), GDI_C(0x46, 0x30, 0x7E), GDI_C(0x5A, 0x3C, 0x98),
-        GDI_C(0x72, 0x4A, 0xB0), GDI_C(0x90, 0x5E, 0xC4), GDI_C(0xB4, 0x7C, 0xD6) } },
-    { "Aurora",
-      GDI_C(29, 48, 79), GDI_C(242, 180, 140),
-      { GDI_C(99, 111, 145), GDI_C(46, 66, 96), GDI_C(19, 37, 59),
-        GDI_C(110, 127, 159), GDI_C(21, 40, 58), GDI_C(8, 19, 31) } },
-};
-#define N_THEMES ((int)(sizeof(g_themes) / sizeof(g_themes[0])))
-#define THEME_AURORA 3
 static int g_theme = THEME_AURORA;
-#define TH (&g_themes[g_theme])
 
 /* The shell's glass (Start menu, dock, tray): neutral dark acrylic that
  * blurs whatever is behind it, so it sits well on any wallpaper */
@@ -117,7 +91,6 @@ static void glass(GdiRect r, int rad)
 #define POP_TEXT2    GDI_C(0xA8, 0xA8, 0xA8)
 
 static bool g_ready;
-
 
 static bool pt_in(GdiRect r, int x, int y)
 {
@@ -161,55 +134,13 @@ static void fit_text(const char *s, int maxw, char *out, int cap, bool bold)
 }
 
 /* -----------------------------------------------------------------------
- * Math helpers
- * ----------------------------------------------------------------------- */
-
-/* Sine with millidegree input for smooth curves.  Returns sin * 2^16.
- * Bhaskara I approximation evaluated in 64-bit fixed point. */
-static int isin_q16(INT64 mdeg)
-{
-    mdeg %= 360000;
-    if (mdeg < 0) mdeg += 360000;
-    int sign = 1;
-    if (mdeg > 180000) { mdeg -= 180000; sign = -1; }
-    INT64 t   = mdeg * (180000 - mdeg);            /* 0 .. 8.1e9 */
-    INT64 den = (INT64)40500 * 1000000 - t;
-    return sign * (int)((4 * t * 65536) / den);
-}
-
-/* -----------------------------------------------------------------------
  * Wallpaper
  * ----------------------------------------------------------------------- */
-#include "aurora.h"
-
-typedef struct { int base, amp, phase, period; } Wave;   /* logical px, degrees */
-
-/* y of the wave's top edge at x; both in 1/256 logical px */
-static int wave_curve(int x_256, void *ctx)
-{
-    const Wave *w = ctx;
-    INT64 mdeg = (INT64)w->phase * 1000 +
-                 ((INT64)x_256 * 360000) / ((INT64)w->period * 256);
-    return w->base * 256 + (int)(((INT64)w->amp * 256 * isin_q16(mdeg)) >> 16);
-}
-
-static void draw_wallpaper_in(const Theme *t, GdiRect r)
+static void draw_wallpaper_in(int theme, GdiRect r)
 {
     if (r.w <= 0 || r.h <= 0) return;
-    if (t == &g_themes[THEME_AURORA]) {
-        if (!WallpaperDraw(r)) aurora_wallpaper(r);      /* (the picture, wallpaper.c) */
-        GdiAlphaFill(r, GDI_C(7, 11, 24), 48);
-        return;
-    }
-    GdiGradientV(r, t->sky_top, t->sky_mid);
-    static const int base[6]  = { 58, 66, 73, 80, 87, 93 };
-    static const int amp[6]   = { 6, 6, 5, 5, 4, 4 };
-    static const int phase[6] = { 0, 110, 220, 60, 190, 320 };
-    for (int i = 0; i < 6; i++) {
-        Wave w = { r.y + (r.h * base[i]) / 100, (r.h * amp[i]) / 100, phase[i],
-                   (r.w * 7) / 5 > 0 ? (r.w * 7) / 5 : 1 };
-        GdiFillUnderCurve(r, wave_curve, &w, t->wave[i]);
-    }
+    if (theme != THEME_AURORA || !WallpaperDraw(r)) ThemeDraw(theme, r);   /* (the picture, wallpaper.c) */
+    if (theme == THEME_AURORA) GdiAlphaFill(r, THEME_PICTURE_TINT, THEME_PICTURE_SHADE);
 }
 
 /* -----------------------------------------------------------------------
@@ -488,8 +419,6 @@ static void power_restart(void)
     AcpiReset();
 }
 
-void DesktopRestart(void) { power_restart(); }
-
 static void power_shutdown(void)
 {
     kprintf("[SHELL] Shutting down\n");
@@ -569,10 +498,19 @@ static void power_poll(void)
 static char *g_open_q[OPEN_QUEUE];
 static int   g_open_n;
 
+static bool settings_uri(const char *path) { return !strncmp(path, "ms-settings:", 12); }
+
+/* "nova-app:calendar": an app by name, as from the Start menu, and
+ * "nova-app:store /quiet": the App Store behind the other windows, for its
+ * command (userland/programs/store.c) */
+#define STORE_QUIET "nova-app:store /quiet"
+static bool app_uri(const char *path, AppId *id) { return !strncmp(path, "nova-app:", 9) && AppByName(path + 9, id); }
+
 bool DesktopOpenPath(const char *path)
 {
     FsLock();
-    bool there = RamfsResolve(NULL, path) != NULL;
+    AppId id;
+    bool there = settings_uri(path) || !strcmp(path, STORE_QUIET) || app_uri(path, &id) || RamfsResolve(NULL, path) != NULL;
     FsUnlock();
     size_t n = strlen(path) + 1;
     char *copy = there ? kmalloc(n) : NULL;
@@ -591,9 +529,14 @@ static void open_queued(void)
     if (!g_open_n) return;
     FsLock();
     for (int i = 0; i < g_open_n; i++) {
-        RamNode *f = RamfsResolve(NULL, g_open_q[i]);
-        if (f && f->dir) AppOpenFolder(f);
-        else if (f) AppOpenFile(f);
+        AppId id;
+        RamNode *f;
+        if (settings_uri(g_open_q[i])) SettingsOpenUri(g_open_q[i]);
+        else if (!strcmp(g_open_q[i], STORE_QUIET)) AppOpenStoreQuiet();
+        else if (app_uri(g_open_q[i], &id)) AppLaunch(id);
+        else if (!(f = RamfsResolve(NULL, g_open_q[i]))) {}
+        else if (f->dir) AppOpenFolder(f);
+        else AppOpenFile(f);
         kfree(g_open_q[i]);
     }
     g_open_n = 0;
@@ -621,7 +564,7 @@ static void run_menu_item(const MenuItem *m)
     case MA_WIN_SNAP_L:     if (w) { WmSetActive(w); WmSnap(w, WM_SNAP_LEFT); } break;
     case MA_WIN_SNAP_R:     if (w) { WmSetActive(w); WmSnap(w, WM_SNAP_RIGHT); } break;
     case MA_SHOW_DESKTOP:   WmShowDesktopToggle(); break;
-    case MA_THEME_NEXT:     DesktopSetTheme((g_theme + 1) % N_THEMES); break;
+    case MA_THEME_NEXT:     DesktopSetTheme((g_theme + 1) % ThemeCount()); break;
     case MA_SLEEP:          power_sleep(); break;
     case MA_RESTART:        power_restart(); break;
     case MA_SHUTDOWN:       power_shutdown(); break;
@@ -826,7 +769,7 @@ static struct {
 } g_res[MAX_RESULTS];
 static int g_nres;
 
-/* (besides each Settings page: SettingsPageName/Keys) */
+/* (besides each Settings page: settings_pages.h) */
 static const struct { const char *name; const char *keys; int page; } g_setting_items[] = {
     { "Add an account",  "add account user other new", SETTINGS_ACCOUNTS_ADD },
 };
@@ -890,10 +833,11 @@ static void run_search(void)
         int m = match(g_progs[i].name, g_query);
         if (m >= 0) add_result(R_PROG, i, g_progs[i].name, g_progs[i].path, 10 + m);
     }
-    for (int i = 0; i < SettingsPageCount(); i++) {
-        int m = match(SettingsPageName(i), g_query);
-        if (m < 0 && ci_find(SettingsPageKeys(i), g_query) >= 0) m = 2;
-        if (m >= 0) add_result(R_SETTING, i, SettingsPageName(i), "Settings", 20 + m);
+    for (int i = 0; i < SETTINGS_PAGES; i++) {
+        const SettingsPage *p = &g_settings_pages[i];
+        int m = match(p->name, g_query);
+        if (m < 0 && ci_find(p->keys, g_query) >= 0) m = 2;
+        if (m >= 0) add_result(R_SETTING, i, p->name, "Settings", 20 + m);
     }
     for (int i = 0; i < N_SETTING_ITEMS; i++) {
         int m = match(g_setting_items[i].name, g_query);
@@ -1297,11 +1241,15 @@ static bool net_up(char *tip, int cap)
  * or Start opens (the Windows key). */
 static bool dock_hidden(void)
 {
+    static bool was;
+    if (WmSecure()) return was;                /* (behind the sign-in screen or a prompt, as it was) */
+    was = false;
     if (g_start_open || g_menu.open) return false;
     WND *w = WmActiveWindow();
     if (!w || !w->visible || w->minimized) return false;
     GdiRect f = w->frame;
-    return f.x <= 0 && f.y <= 0 && f.x + f.w >= GdiScreenW() && f.y + f.h >= GdiScreenH();
+    was = f.x <= 0 && f.y <= 0 && f.x + f.w >= GdiScreenW() && f.y + f.h >= GdiScreenH();
+    return was;
 }
 
 static void draw_dock(void)
@@ -1430,7 +1378,7 @@ static void tray_click(int i, UINT32 down, UINT32 up)
 /* Whether a balloon may show now: over the dock, with nothing in front */
 static bool balloon_place(void)
 {
-    return !dock_hidden() && !g_start_open && !g_menu.open && !LogonActive() && !ConsentActive();
+    return !dock_hidden() && !g_start_open && !g_menu.open && !WmSecure();
 }
 
 /* Program @slot's icon hears @what (a balloon's NIN_*), at the icon */
@@ -1632,17 +1580,16 @@ static void draw_switcher(void)
 /* -----------------------------------------------------------------------
  * Themes (public)
  * ----------------------------------------------------------------------- */
-int         DesktopThemeCount(void)      { return N_THEMES; }
-const char *DesktopThemeName(int i)      { return (i >= 0 && i < N_THEMES) ? g_themes[i].name : ""; }
-int         DesktopTheme(void)           { return g_theme; }
 bool        DesktopAurora(void)          { return g_theme == THEME_AURORA; }
 
-void DesktopSetTheme(int i)
+bool DesktopSetTheme(int i)
 {
-    if (i < 0 || i >= N_THEMES || i == g_theme) return;
+    if (i < 0 || i >= ThemeCount()) return false;
+    if (i == g_theme) return true;
     g_theme = i;
-    um_registry_set_sz(PERSONALIZE_KEY, "Theme", g_themes[i].name);
+    um_registry_set_sz(PERSONALIZE_KEY, "Theme", ThemeName(i));
     WmInvalidateBackground();
+    return true;
 }
 
 void DesktopSetPicture(const char *path)
@@ -1656,17 +1603,8 @@ static void load_theme(void)
 {
     char name[32];
     if (!um_registry_get_sz(PERSONALIZE_KEY, "Theme", name, sizeof(name))) return;
-    for (int i = 0; i < N_THEMES; i++)
-        if (!strcmp(name, g_themes[i].name)) g_theme = i;
-}
-
-void DesktopDrawThemePreview(int i, GdiRect r)
-{
-    if (i < 0 || i >= N_THEMES) return;
-    draw_wallpaper_in(&g_themes[i], r);
-    /* a tiny dock */
-    int dw = r.w / 2, dh = r.h / 10 > 4 ? r.h / 10 : 4;
-    GdiRoundAlpha(RECT(r.x + (r.w - dw) / 2, r.y + r.h - dh - 4, dw, dh), dh / 2, GLASS_TINT, 200);
+    for (int i = 0; i < ThemeCount(); i++)
+        if (!strcmp(name, ThemeName(i))) g_theme = i;
 }
 
 /* -----------------------------------------------------------------------
@@ -1688,9 +1626,9 @@ static void draw_safe_mode(void)
 static void shell_background(void)
 {
     if (RecoverySafeMode()) draw_safe_mode();
-    else draw_wallpaper_in(TH, RECT(0, 0, GdiScreenW(), GdiScreenH()));
+    else draw_wallpaper_in(g_theme, RECT(0, 0, GdiScreenW(), GdiScreenH()));
     for (int i = 1; i < GdiMonitorCount(); i++)        /* the other monitors: wallpaper only */
-        draw_wallpaper_in(TH, GdiMonitorRect(i));
+        draw_wallpaper_in(g_theme, GdiMonitorRect(i));
     draw_desktop_icons();
 }
 
@@ -1705,8 +1643,6 @@ static void shell_overlay(void)
     draw_balloon();
     draw_menu();
     draw_switcher();
-    LogonDraw();                                        /* (the sign-in or lock screen: over everything) */
-    ConsentDraw();                                      /* (UAC's prompt: over everything too) */
 }
 
 /* -----------------------------------------------------------------------
@@ -1734,13 +1670,13 @@ void DesktopInitialize(void)
 
 bool DesktopAvailable(void) { return g_ready; }
 
-static UINT8 g_secure_keys[32];                 /* keys pressed while UAC's prompt showed, by scancode (+128: E0) */
-static UINT8 g_secure_stale[32];                /* of those, the ones held when the prompt now showing opened */
-static UINT32 g_secure_seen;                    /* (the prompt showing at the last key: ConsentSerial) */
+static UINT8 g_secure_keys[32];                 /* keys pressed while the sign-in screen or a prompt showed, by scancode (+128: E0) */
+static UINT8 g_secure_stale[32];                /* of those, the ones held when the one now showing opened */
+static UINT32 g_secure_seen;                    /* (the one showing at the last key: LogonSerial) */
 
 bool DesktopOverlayCovers(GdiRect r)
 {
-    if (g_start_open || g_menu.open || g_switch.on || LogonActive() || ConsentActive()) return true;
+    if (g_start_open || g_menu.open || g_switch.on || WmSecure()) return true;
     if (dock_hidden()) return false;
     int top = L_dock.y - 64;                    /* (the dock, its tooltips and the tray's: the primary's) */
     if (g_bl_seq && L_balloon.w && L_balloon.y < top) top = L_balloon.y;   /* (a balloon above the tray) */
@@ -2131,7 +2067,7 @@ static void desktop_press(int x, int y, bool dbl)
             case ACT_APP:    start_open(false); AppActivate((AppId)h->arg); break;
             case ACT_TASK:   start_open(false); dock_task_click(h->arg); break;
             case ACT_CLOCK:  start_open(false); AppActivate(APP_CALENDAR); break;
-            case ACT_NET:    if (!NetworkPromptOpen()) { start_open(false); SettingsOpenPage(SETTINGS_NETWORK); } break;
+            case ACT_NET:    start_open(false); SettingsOpenTrayNetwork(); break;
             case ACT_TRAY:   start_open(false); tray_click(h->arg, dbl ? TRAY_WM_LBUTTONDBL : TRAY_WM_LBUTTONDOWN, TRAY_WM_LBUTTONUP); break;
             default: break;
             }
@@ -2567,6 +2503,16 @@ static void follow_settings(void)
     }
 }
 
+/* The programs that run as the system as long as the PC does */
+static void start_system(int which, const char *name, const char *cmdline)
+{
+    char path[64];
+    ksnprintf(path, sizeof(path), "\\Windows\\System32\\%s.exe", name);
+    RamNode *exe = RamfsResolve(NULL, path);
+    if (!exe || !UmSpawnSystem(which, exe, cmdline, exe->parent))
+        kprintf("[SHELL] Cannot start %s.exe: %s\n", name, exe ? "out of memory" : "not installed");
+}
+
 void DesktopRun(void *arg)
 {
     (void)arg;
@@ -2576,11 +2522,13 @@ void DesktopRun(void *arg)
     update_clock();
     /* Started from the installation disc: offer to install */
     bool services = false;
+    start_system(UM_LOGONUI, "logonui", "logonui");
     if (SetupIsLive()) AppLaunch(APP_SETUP);
     else {
         /* The sign-in screen when an account must be chosen or its
-         * password typed (logon.c); the automatic services start once an
-         * account is signed in, running as it (services.c) */
+         * password typed (logon.c), which lsass checks; the automatic
+         * services start once an account is signed in (services.c) */
+        start_system(UM_LSASS, "lsass", "lsass");
         LogonStart();
         services = true;
         /* Installed and started for the first time: the first-boot setup */
@@ -2608,13 +2556,18 @@ void DesktopRun(void *arg)
          * threads take around file access) only for what may use files */
         DesktopLockAlone();
         LogonPoll();
-        ConsentPoll();                          /* (a program asking to run as administrator) */
         bool first = services && LogonTakeFirstSignIn();
-        if (first || (signed_in && UmServicesEnded())) {   /* (services.exe watches the services; the desktop, it) */
+        if (first || (signed_in && UmSystemEnded(UM_SERVICES))) {   /* (services.exe watches the services; the desktop, it) */
             signed_in = true;
-            RamNode *svc = RamfsResolve(NULL, "\\Windows\\System32\\services.exe");
-            if (!svc || !UmSpawnService(svc, first ? "services /autostart" : "services /watch", svc->parent))
-                kprintf("[SVC] Cannot start services.exe: %s\n", svc ? "out of memory" : "not installed");
+            start_system(UM_SERVICES, "services", first ? "services /autostart" : "services /watch");
+        }
+        if (UmSystemEnded(UM_LSASS)) {
+            kprintf("[SHELL] lsass.exe ended: starting it again\n");
+            start_system(UM_LSASS, "lsass", "lsass");
+        }
+        if (UmSystemEnded(UM_LOGONUI)) {
+            kprintf("[SHELL] logonui.exe ended: starting it again\n");
+            start_system(UM_LOGONUI, "logonui", "logonui");
         }
         /* an update's first start counts as good once this loop answers
          * with someone signed in or the sign-in screen up (fs/update.h) */
@@ -2643,14 +2596,14 @@ void DesktopRun(void *arg)
         bool input = InputPoll(&ev), files = input;
         if (files) FsLock();                    /* (a click may open a file) */
         for (; input; input = InputPoll(&ev)) {
-            if (ev.type == INPUT_MOUSE && (LogonActive() || ConsentActive())) {   /* (signing in, UAC: the mouse is the screen's) */
+            if (ev.type == INPUT_MOUSE && WmSecure()) {     /* (signing in, UAC: the mouse is that screen's) */
                 if (ev.absolute) WmCursorMoveAbs(ev.dx, ev.dy);
                 else if (ev.dx || ev.dy) WmCursorMoveBy(ev.dx, ev.dy);
+                int x = WmCursorX(), y = WmCursorY();
+                WmMouseMove(x, y);
                 bool left = (ev.buttons & MOUSE_LEFT) != 0;
-                if (left && !prev_left) {
-                    if (LogonActive()) LogonPress(WmCursorX(), WmCursorY());
-                    else ConsentPress(WmCursorX(), WmCursorY());
-                }
+                WmSetButtons(ev.buttons & 0x1F);
+                if (left != prev_left) WmMouseButton(x, y, left ? WM_MOUSE_DOWN : WM_MOUSE_UP);
                 prev_left = left;
                 prev_right = (ev.buttons & MOUSE_RIGHT) != 0;
                 prev_mid = (ev.buttons & MOUSE_MIDDLE) != 0;
@@ -2698,7 +2651,7 @@ void DesktopRun(void *arg)
                 prev_right = right;
                 UmSetInputPen(0);
             } else if (ev.type == INPUT_TOUCH) {
-                if (!LogonActive() && !ConsentActive()) touch_event(&ev);
+                touch_event(&ev);
             } else if (ev.type == INPUT_PEN) {
                 pen_serial = TabletPacketIn(&ev);
                 if (!ev.pressed && pen_near) {
@@ -2712,28 +2665,24 @@ void DesktopRun(void *arg)
             } else if (ev.type == INPUT_KEY) {
                 KeyEvent k;
                 bool key = InputTranslateKey(&ev, &k);
-                if (LogonActive()) {                    /* (the keyboard too) */
-                    if (key && k.extended && k.scancode == KEY_LWIN && !k.pressed) g_win_down = false;   /* (Win+L's) */
-                    if (key) { system_key(&k); LogonKey(&k); }
-                    continue;
-                }
-                /* (the secure desktop: only the dialog hears it, and a key
+                /* (the secure desktop: only its screen hears it, and a key
                  * pressed there is its until released, repeats too, so
-                 * Alt+Y types no y once the dialog has gone and a held
+                 * Alt+Y types no y once the prompt has gone and a held
                  * Alt+N or Enter does not answer the next one) */
                 UINT32 kix = (UINT32)(ev.scancode & 0x7F) | (ev.extended ? 0x80u : 0);
                 UINT8 bit = (UINT8)(1u << (kix % 8));
-                bool held_here = (g_secure_keys[kix / 8] & bit) != 0, on = ConsentActive();
-                if (on && ConsentSerial() != g_secure_seen) {   /* (a new prompt: keys held from the last one are not its) */
+                bool held_here = (g_secure_keys[kix / 8] & bit) != 0, on = WmSecure();
+                if (on && LogonSerial() != g_secure_seen) {   /* (a new one: keys held from the last one are not its) */
                     for (int i = 0; i < 32; i++) g_secure_stale[i] = g_secure_keys[i];
-                    g_secure_seen = ConsentSerial();
+                    g_secure_seen = LogonSerial();
                 }
                 if (on || held_here) {
                     bool stale = (g_secure_stale[kix / 8] & bit) != 0;
                     if (ev.pressed) g_secure_keys[kix / 8] |= bit;
                     else { g_secure_keys[kix / 8] &= (UINT8)~bit; g_secure_stale[kix / 8] &= (UINT8)~bit; }
-                    if (key && k.extended && k.scancode == KEY_LWIN && !k.pressed) g_win_down = false;
-                    if (key && !(stale && k.pressed)) ConsentKey(&k);   /* (no repeats of a key pressed before it opened) */
+                    if (key && k.extended && k.scancode == KEY_LWIN && !k.pressed) g_win_down = false;   /* (Win+L's) */
+                    if (key && LogonActive()) system_key(&k);
+                    if (key && on && !(stale && k.pressed)) WmKey(&k);  /* (no repeats of a key pressed before it opened) */
                     continue;
                 }
                 raw_key(&ev, key ? &k : NULL);
@@ -2745,7 +2694,6 @@ void DesktopRun(void *arg)
         WmTick();                               /* (takes the file-system lock as needed) */
         UmPoll();                               /* reclaim exited programs */
         balloon_tick();                         /* (a program's balloon over the tray) */
-        NetworkPromptPoll();                    /* (the firewall: which network it is on) */
         UmUpdateForeground();                   /* (the active window's process) */
         KbdCurrent();                           /* follow a program's change to the keyboard layout */
 
@@ -2778,9 +2726,3 @@ void DesktopRun(void *arg)
     }
 }
 
-void DesktopRender(void)
-{
-    if (!g_ready) return;
-    update_clock();
-    WmComposite();
-}

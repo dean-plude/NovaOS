@@ -562,14 +562,14 @@ HID Profile's virtual cable reconnection), which the host gives to its
 on the device's link. A headset that connects gets its hands-free and
 A2DP channels opened at once instead of at the next 10-second retry.
 
-**Settings > Bluetooth & devices** (`kernel/apps/settings_bluetooth.c`)
+**Settings > Bluetooth & devices** (`userland/programs/novasettings/bluetooth.c`)
 shows the radio (its name, address, and whether it is discoverable), the
 paired devices with their state, and the devices a search found. A search
 runs when the page opens and on **Add device** (F5); choosing a device in
 range and **Pair** (Enter) pairs it and switches its services on, as
 Windows does, so a mouse moves and a headset plays at once; **Remove
-device** (Delete) forgets a paired one. It runs the same host code as
-`bthprops.cpl` (`BthJobStart` in `bthport.c`), in the background.
+device** (Delete) forgets a paired one. It calls `bthprops.cpl`'s
+functions, as any program does, on a thread in the background.
 
 ![Settings > Bluetooth & devices](screenshots/settings-bluetooth.png)
 
@@ -674,8 +674,9 @@ Windows does: the driver carries the authentication frames and asks for
 each step during the connect task
 (`NDIS_STATUS_WDI_INDICATION_SAE_AUTH_PARAMS_NEEDED`), and NovaOS answers
 with the commit, the confirm and the outcome
-(`OID_WDI_SET_SAE_AUTH_PARAMS`), computed by `kernel/nt/sae.c` on Mbed
-TLS's P-256 (hunting and pecking). The 4-way handshake then starts from
+(`OID_WDI_SET_SAE_AUTH_PARAMS`), computed by the Wi-Fi service
+(`userland/programs/wlansvc.c`, `WlanSvc`; its SAE is `wlansvc/sae.c`, on
+Mbed TLS's P-256, hunting and pecking). The 4-way handshake then starts from
 SAE's PMK, WPA3's way (KDF-SHA256, AES-CMAC MICs), and also installs the
 IGTK for management frame protection. `netsh wlan
 disconnect` leaves (`OID_WDI_TASK_DISCONNECT`) and the stack goes back to
@@ -708,31 +709,32 @@ one, EAP-TLS uses the newest certificate in the personal store and PEAP
 fails with `ONEX_UNABLE_TO_IDENTIFY_USER`; the kernel takes the method,
 user name and password in op 20's request.
 
-WPA2-Enterprise networks sign in with PEAP and MS-CHAPv2
-(`kernel/nt/eap.c`, `netsh wlan connect name=SSID user=NAME
+WPA2-Enterprise networks sign in with PEAP and MS-CHAPv2 (in the Wi-Fi
+service, `wlansvc/eap.c`; `netsh wlan connect name=SSID user=NAME
 key=PASSWORD`): the EAP packets go over EAPOL under the same exemption as
-the 4-way handshake's frames, the TLS tunnel is an EAP session of
-`net/tls.c` that checks the server's certificate against the trusted
+the 4-way handshake's frames, the kernel passing each to the service and
+sending back its answer (`userland/include/novasignin.h`); the TLS tunnel
+(`wlansvc/tls.c`) checks the server's certificate against the trusted
 roots, and the MSK it gives is the 4-way handshake's PMK.  Without a
 password (`user=NAME` alone) they sign in with EAP-TLS instead: the
 station's Nak asks for it when the server offers PEAP, and the same TLS
 session sends the user's certificate and signs with its key when the
 server asks.  The certificate comes from the personal store, which
-`certutil -importpfx` fills from a PKCS #12 file (`kernel/net/pfx.c`:
+`sudo certutil -importpfx` fills from a PKCS #12 file (`wlansvc/pfx.c`:
 PBES2 with AES or TripleDES-SHA1 bags, the HMAC integrity check).
 Settings' Wi-Fi page signs in to such a network too: a user name and
 password box (PEAP), or both left empty to use the newest certificate.
-Imported roots and the personal store are kept in the registry and put
-back at boot (`NetRestoreCertificates`, `kernel/net/net.c`): roots where
-Windows keeps the machine's (`HKLM\SOFTWARE\Microsoft\SystemCertificates\ROOT\Certificates`,
-a `Blob` per thumbprint), certificates and private keys under
-`HKLM\SECURITY`, which no program may open, in a hive only SYSTEM and
-Administrators may read (`System32\config`, as on Windows).
-`certutil -delstore root NAME` stops trusting an imported root (the
-root list is built again without it; built-in roots stay) and `certutil
+Imported roots and the personal store are the machine's
+(`wlansvc/certs.c`, which `certutil.exe` uses too): roots where Windows
+keeps them (`HKLM\SOFTWARE\Microsoft\SystemCertificates\ROOT\Certificates`,
+a `Blob` per thumbprint), certificates beside them under `MY`, and private
+keys as files in `System32\config\Keys`, which only SYSTEM and
+Administrators may read.  What NovaOS up to 0.2.2 kept under
+`HKLM\SECURITY` is moved there when the service starts.
+`sudo certutil -delstore root NAME` stops trusting an imported root
+(built-in roots stay) and `certutil
 -delstore my NAME` takes a certificate and its key out of the personal
-store, each named by its common name or SHA-1 thumbprint, and out of the
-registry too.
+store, each named by its common name or SHA-1 thumbprint.
 
 WPA3-Enterprise networks sign in the same way.  NovaOS takes
 802.1X-SHA256 (AKM 00-0f-ac:5) over plain 802.1X when the access point

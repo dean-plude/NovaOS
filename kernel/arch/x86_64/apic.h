@@ -89,12 +89,6 @@ void apic_init(void);
 void apic_eoi(void);
 
 /*
- * Read the current APIC timer count.
- * Useful for measuring elapsed time before the scheduler is up.
- */
-uint32_t apic_timer_current(void);
-
-/*
  * Return this CPU's APIC ID.
  */
 uint8_t apic_id(void);
@@ -116,6 +110,5 @@ extern uint64_t g_tsc_per_tick;
 /* Fire this CPU's timer interrupt when the TSC reaches @tsc (at once if it
  * has; at most a second ahead in one-shot mode): it fires once per arming */
 void apic_timer_arm(uint64_t tsc);
-bool apic_timer_tsc_deadline(void);
 void apic_resume(void);           /* after S3: mask the legacy PIC again */
 void udelay(uint64_t us);

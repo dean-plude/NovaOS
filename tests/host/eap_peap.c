@@ -1,14 +1,14 @@
-/* The kernel's WPA2-Enterprise EAP peer (kernel/nt/eap.c: PEAPv0 with
+/* The Wi-Fi service's WPA2-Enterprise EAP peer (userland/programs/wlansvc/eap.c: PEAPv0 with
  * EAP-MSCHAPv2, and EAP-TLS) against wditest.sys's authentication server
  * (tools/drivertest/eapap.h) on the host, without a VM: MD4 (RFC 1320) and
  * MS-CHAPv2 (RFC 2759 9.2) known answers on both sides, then whole sign-ins
  * frame by frame: the right password (both ends must derive the same
  * MSK), a wrong one, an unknown user and a server certificate from an
  * untrusted root; EAP-TLS with alice's certificate from her PKCS #12 file
- * (kernel/net/pfx.c reads it, as certutil -importpfx does) and mallory's
+ * (wlansvc/pfx.c reads it, as certutil -importpfx does) and mallory's
  * refused.  "eap_peap pfx FILE PASSWORD" reads one PKCS #12 file (the
- * test makes encrypted ones with OpenSSL).  The station's TLS is Mbed TLS, as net/tls.c's EAP
- * sessions set it up (below: the same calls over memory, trusting the root
+ * test makes encrypted ones with OpenSSL).  The station's TLS is Mbed TLS, as wlansvc/tls.c
+ * sets it up (below: the same calls over memory, trusting the root
  * named on the command line).  It prints values for
  * tests/tools/test_eap_peap.py to check. */
 #include <stdio.h>
@@ -17,20 +17,19 @@
 #include <assert.h>
 
 #include <stdarg.h>
-#include "../../kernel/nt/eap.c"
+#include "../../userland/programs/wlansvc/eap.c"
 
-/* the kernel's pieces eap.c uses, on the host */
-void *kmalloc(size_t n) { return malloc(n); }
-void kfree(void *p) { free(p); }
-void kprintf(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vprintf(fmt, ap); va_end(ap); }
+/* what it needs around it, on the host */
+void Say(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vprintf(fmt, ap); va_end(ap); puts(""); }
+void RandomBytes(UINT8 *o, size_t n) { while (n--) *o++ = (UINT8)(n * 29 + 3); }
 
 #include "mbedtls/ssl.h"
 #include "mbedtls/ctr_drbg.h"
 #include "mbedtls/x509_crt.h"
 #include "mbedtls/oid.h"
-#include "../../kernel/net/pfx.c"
+#include "../../userland/programs/wlansvc/pfx.c"
 
-/* ---- net/tls.c's EAP sessions, on the host ---- */
+/* ---- wlansvc/tls.c's sessions, on the host ---- */
 static mbedtls_x509_crt         g_roots;
 static mbedtls_ctr_drbg_context g_cli_drbg;
 static mbedtls_ssl_config       g_cli;
@@ -105,7 +104,6 @@ void TlsEapPeerName(TlsEap *e, char *b, int cap)
     for (const mbedtls_x509_name *n = c ? &c->subject : NULL; n; n = n->next)
         if (!MBEDTLS_OID_CMP(MBEDTLS_OID_AT_CN, &n->oid)) snprintf(b, cap, "%.*s", (int)n->val.len, n->val.p);
 }
-void TlsEapRandom(UINT8 *o, UINT32 n) { while (n--) *o++ = (UINT8)(n * 29 + 3); }
 void TlsEapFree(TlsEap *e) { mbedtls_ssl_free(&e->ssl); free(e); }
 
 /* ---- the server ---- */
@@ -202,9 +200,8 @@ static int chain_len(const mbedtls_x509_crt *c)
     return n;
 }
 
-/* What net/tls.c's TlsPersonalExport writes to the registry (the chain's
- * DER one after another, then the key's DER) and TlsPersonalAdd reads back
- * at the next start: the same certificates and a key matching the first */
+/* What wlansvc/certs.c keeps of a personal certificate (the chain's DER one
+ * after another, and the key's DER) and reads back for a sign-in: the same certificates and a key matching the first */
 static UINT32 der_len(const UINT8 *p, UINT32 room)
 {
     if (room < 2) return 0;
@@ -250,7 +247,7 @@ static int keep_and_restore(const mbedtls_x509_crt *chain, mbedtls_pk_context *k
 
 int main(int argc, char **argv)
 {
-    /* MD4 (RFC 1320 A.5), the kernel's and the server's */
+    /* MD4 (RFC 1320 A.5), the station's and the server's */
     UINT8 d[16], want[64];
     static const char *md4v[][2] = {
         { "", "31d6cfe0d16ae931b73c59d7e0c089c0" },

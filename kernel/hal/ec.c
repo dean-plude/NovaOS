@@ -353,4 +353,3 @@ void EcProbe(void)
     }
 }
 
-bool EcPresent(void) { return g_present; }

@@ -122,24 +122,6 @@ NTSTATUS paging_map_in_pt(uintptr_t pt_phys, uintptr_t va,
                             uintptr_t pa, MapFlags flags);
 
 /*
- * Clone PML4 entries 0–255 (user lower half) from the kernel's PML4
- * into the target process page table.
- * Call after LdrLoadImage has mapped the user-space pages into the kernel PML4
- * so that the process page table reflects the same user-space mappings.
- *
- * @pt_phys — physical address of the target PML4 (from paging_create_process_pt)
- */
-void paging_clone_user_mappings(uintptr_t pt_phys);
-
-/*
- * Free all user-mode page table pages in a process PML4.
- * Only frees pages that cover the user address range (VA < PHYSMAP_BASE).
- * The PML4 page itself is also freed.
- * Does NOT free the mapped physical pages — caller must free them.
- */
-void paging_destroy_process_pt(uintptr_t pt_phys);
-
-/*
  * Load a page table into CR3 (switch address space).
  * @pt_phys — physical address of PML4 (0 = reload kernel PML4)
  */

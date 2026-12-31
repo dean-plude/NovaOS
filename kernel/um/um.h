@@ -10,11 +10,11 @@
  * A process has threads, a private page table (upper half shared with the
  * kernel), a handle table (files on C:, console, synchronization objects,
  * threads, sockets, windows) and a console that carries its standard
- * input/output to a Terminal window.
+ * input/output to the program that shows it (the Terminal).
  *
- * Lifetime: the spawner holds a reference until UmRelease(); the process
- * struct is freed once it has exited, its thread is off the CPU, and it is
- * released.  UmPoll() (desktop thread) does the reclaiming.
+ * Lifetime: the process struct is freed once it has exited, its threads are
+ * off the CPU, and whoever started it has let go of it (UmDetach).  UmPoll()
+ * (desktop thread) does the reclaiming.
  */
 
 #pragma once
@@ -40,44 +40,25 @@ void UmGuiDisplayChanged(int w, int h);
 void UmGuiDpiChanged(void);            /* a monitor's DPI changed: WM_NOVA_DPI to every window */
 void UmGuiDevicesChanged(UINT32 after);   /* devices came or went (events after seq @after): WM_DEVICECHANGE to every window */
 
-/* Find a program by name: a path, or a bare name searched in @cwd,
- * C:\Programs and C:\Windows\System32 (".com", then ".exe", added if
- * missing, as cmd's PATHEXT has them), then as C:\Programs\NAME\NAME.exe. */
-RamNode   *UmFindProgram(RamNode *cwd, const char *name);
-
 /* Start @exe with command line @cmdline (UTF-8/ASCII), current directory
- * @cwd, standard handles on @con (NULL: output is discarded and input is
- * at end of file).  NULL with @err set on failure. */
-UmProcess *UmSpawn(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con,
-                   char *err, int err_cap);
-/* UmSpawn as administrator without asking: the App Store's installers and
- * unpacking (Windows' Store installs as the system) */
-UmProcess *UmSpawnElevated(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con,
-                           char *err, int err_cap);
-/* UmSpawn without waiting (from the desktop thread, under the desktop
- * lock): the program is mapped on a worker thread.  Poll with UmSpawnPoll
- * until it returns true (then *proc is the process, or NULL with @err set;
- * the job is gone); UmSpawnAbandon gives up on it (the process is ended
- * if it started).  NULL if out of memory. */
-typedef struct UmSpawnJob UmSpawnJob;
-UmSpawnJob *UmSpawnStart(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con);
-/* ... run as administrator once UAC's prompt agrees (the Terminal's sudo,
- * as Windows 11's sudo runs a command in the same window) */
-UmSpawnJob *UmSpawnStartElevated(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con);
-bool        UmSpawnPoll(UmSpawnJob *j, UmProcess **proc, char *err, int err_cap);
-void        UmSpawnAbandon(UmSpawnJob *j);
-/* Start a program to run on its own (UmSpawn + UmDetach) without waiting
- * for it to load; a failure is logged.  False if out of memory. */
+ * @cwd and no console, to run on its own, without waiting for it to load
+ * (from the desktop thread, under the desktop lock): a worker thread maps
+ * it; a failure is logged.  False if out of memory. */
 bool        UmSpawnDetached(RamNode *exe, const char *cmdline, RamNode *cwd);
 /* ... as administrator once UAC's prompt agrees (an .msi opened from the desktop) */
 bool        UmSpawnDetachedElevated(RamNode *exe, const char *cmdline, RamNode *cwd);
 /* ... one of the desktop's own (Welcome, Install NovaOS): as administrator
  * without asking when one is signed in; a standard user is asked */
 bool        UmSpawnDetachedOwn(RamNode *exe, const char *cmdline, RamNode *cwd);
-/* ... as a service: in no account's sign-in, so a sign-out leaves it running */
-bool        UmSpawnService(RamNode *exe, const char *cmdline, RamNode *cwd);
-/* That one ended five seconds ago (true once): start it again */
-bool        UmServicesEnded(void);
+/* ... Settings, the App Store: the same, but a standard user's runs as that user, unasked */
+bool        UmSpawnDetachedFull(RamNode *exe, const char *cmdline, RamNode *cwd);
+/* ... as the system, in no account's sign-in, so a sign-out leaves it
+ * running: one of the programs the desktop keeps going */
+enum { UM_SERVICES = 1, UM_LSASS, UM_LOGONUI, UM_SYSTEMS };          /* services.exe, lsass.exe, logonui.exe */
+bool        UmSpawnSystem(int which, RamNode *exe, const char *cmdline, RamNode *cwd);
+/* That one ended a moment ago (true once): start it again */
+bool        UmSystemEnded(int which);
+bool        UmSystemRunning(int which);
 /* Whether @f is a 16-bit DOS program: an MZ image with no Windows header
  * after its DOS one, or a .COM file that is not an MZ image */
 bool        UmIsDosProgram(RamNode *f);
@@ -92,21 +73,9 @@ RamNode    *UmDosHost(RamNode *exe, const char *cmdline, char **host_cmd);
 bool        UmIsGuiProgram(RamNode *exe);
 /* Ask the process to end with @status (it stops at its next kernel exit). */
 void       UmKill(UmProcess *p, UINT32 status);
-/* True once the process has exited; *status gets its exit code and
- * @why (may be NULL) a description for abnormal ends (crash, killed). */
-bool       UmHasExited(UmProcess *p, UINT32 *status, char *why, int why_cap);
-/* The spawner is done with the process (kill it first if still running). */
-void       UmRelease(UmProcess *p);
 /* Let the process run on its own (started from the desktop, no console):
  * it is reclaimed when it exits. */
 void       UmDetach(UmProcess *p);
-/* Keep a process made by CreateProcess after its creator closes its
- * handles (the Terminal window of a CREATE_NEW_CONSOLE program) */
-void       UmHold(UmProcess *p);
-void       UmUnhold(UmProcess *p);
-
-UINT32      UmPid(const UmProcess *p);
-
 /* The image cache (um.c): the modules whose pages are kept for the next
  * process that loads them, their size, and the loads that took them */
 void        um_image_cache_stats(UINT32 *files, UINT64 *bytes, UINT64 *reused);
@@ -127,8 +96,6 @@ typedef struct {
     UINT32 tid; UINT64 cpu_time, start; UINT8 priority, base_priority, state;   /* state: ThreadState */
 } UmThreadInfo;
 int  UmThreadList(UINT32 pid, UmThreadInfo *out, int max);
-/* taskkill: false if no running process has @pid. */
-bool UmKillPid(UINT32 pid);
 /* Fast user switching: a process runs in the sign-in of the account it
  * started under (its creator's, or the screen's when the desktop starts
  * it; services in none).  The caller's (the screen's for a kernel thread),
@@ -179,12 +146,8 @@ void       UmVtermWrite(struct VTerm *vt, char *pend, UINT8 *pend_n, const char 
 void       UmConsoleRelease(UmConsole *c);
 /* Drain program output (Terminal side).  Returns bytes copied. */
 int        UmConsoleRead(UmConsole *c, char *buf, int cap);
-/* Queue keyboard input for the program (a line including "\r\n"). */
-void       UmConsoleWrite(UmConsole *c, const char *data, int len);
 /* End of input (Ctrl+Z): the program's next read returns 0 bytes. */
 void       UmConsoleEof(UmConsole *c);
-/* A program is waiting for keyboard input right now. */
-bool       UmConsoleWantsInput(UmConsole *c);
 /* Raw input: queue records / one key press (@ch: its character or 0) */
 int        UmConsolePushInput(UmConsole *c, const UmConInput *recs, int n);
 void       UmConsoleKey(UmConsole *c, UINT16 vk, UINT16 scan, UINT16 ch, UINT32 ctrl, bool down);
@@ -257,6 +220,9 @@ void   EvLogReport(const char *log, UINT16 type, const char *source, UINT32 id, 
 UINT64 UmEventLogCtl(UINT64 arg, UINT64 ptr);
 /* NtNovaGuiCtl(SETUP_CTL): the installer, for its window (um_setup.c) */
 UINT64 UmSetupCtl(UINT64 op, UINT64 ptr);
+/* NtNovaGuiCtl(SYSTEM_CTL): what Settings asks (um_system.c) */
+UINT64 UmSystemCtl(UINT64 op, UINT64 ptr);
+UINT64 UmSystemReport(UINT64 ptr);                 /* its SYSTEM_CTL_REPORT (um_report.c) */
 void   EvLogBoot(void);                      /* Kernel-General 12, once the registry is up */
 /* Any-type value access, for kernel-mode Zw* registry calls (nt/zw.c) */
 int  um_registry_get_value(const char *path, const char *name, UINT32 *type, void *out, int cap);
@@ -283,6 +249,7 @@ int  um_registry_enum_value(const char *path, UINT32 index, UINT16 *name, int nc
 #define UM_USER_SID "S-1-5-21-1000-2000-3000-1001"
 
 /* Local accounts (um_accounts.c): the SAM, profiles and the session */
+#include "../../userland/include/novalsa.h"
 #define UM_ACCOUNT_NAME_MAX 20
 #define UM_PASSWORD_MAX     256
 #define UM_ACCT_ADMIN       0x1u          /* in Administrators */
@@ -297,16 +264,6 @@ typedef struct {
 int    um_accounts_list(UmAccount *out, int cap);          /* by RID */
 bool   um_account_get(UINT32 rid, UmAccount *a);
 bool   um_account_find(const char *name, UmAccount *a);    /* any case */
-bool   um_account_name_ok(const char *name);
-UINT32 um_account_add(const char *name, const char *pw, UINT32 flags, UINT32 *rid);   /* NTSTATUS */
-UINT32 um_account_delete(UINT32 rid);
-UINT32 um_account_delete_profile(UINT32 rid);         /* the folder, hive and ProfileList entry */
-UINT32 um_account_set_password(UINT32 rid, const char *pw);  /* "" removes it */
-bool   um_account_rename(UINT32 rid, const char *name);
-bool   um_account_check(UINT32 rid, const char *pw);         /* (a wrong one waits a second) */
-bool   um_account_verify(UINT32 rid, const char *pw);        /* ... without waiting (the sign-in screen's) */
-UINT32 um_account_logon(const char *name, const char *pw, UmAccount *a);
-bool   um_account_load_profile(UINT32 rid, char *path, int cap);
 void   um_account_sid(UINT32 rid, UINT8 sid[28]);
 void   um_account_sid_string(UINT32 rid, char *out, int cap);
 UINT32 um_account_rid_of_sid(const UINT8 *sid);              /* 0: not a local account */
@@ -315,19 +272,21 @@ void   um_session_set(UINT32 rid);        /* ... signs in, or is switched to (wm
 bool   um_session_signed_in(UINT32 rid);  /* @rid has a sign-in (on the screen, or switched away from) */
 int    um_sessions(UINT32 *rids, int cap);   /* the accounts signed in, in the order they did */
 void   um_session_end(UINT32 rid);        /* @rid signed out (wm/logon.c, once its programs are ended) */
-UINT32 um_account_set_flags(UINT32 rid, UINT32 flags);       /* the account type (UM_ACCT_ADMIN) or disabled; NTSTATUS */
 /* The account picture: a PNG's C: path ("" for none: the initial in a
  * circle), as Windows keeps it under ...\AccountPicture\Users\<SID> */
 bool   um_account_picture(UINT32 rid, char *path, int cap);
-void   um_account_set_picture(UINT32 rid, const char *path);
+/* A password checked by lsass while the caller's screen goes on (the
+ * sign-in screen, UAC's prompt): one at a time in each @c.  @op: novalsa.h's
+ * LSA_LOGON with @name, or LSA_SIGN_IN with @rid */
+typedef struct { volatile int state; NovaLsa q; } UmCheck;
+bool   um_check_start(UmCheck *c, UINT32 op, UINT32 rid, const char *name, const char *pw);   /* false: one is on its way */
+bool   um_check_done(UmCheck *c, UINT32 *rid, UINT32 *status);                                /* true once, with an NTSTATUS */
 bool   um_account_signin_required(void);  /* the sign-in screen comes before the desktop */
 void UmFault(UINT32 status, UINT64 rip, UINT64 addr) __attribute__((noreturn));
 void UmFaultAt(UINT32 status, UINT64 rip, UINT64 addr, UINT64 sp) __attribute__((noreturn));
 /* Crash reports in C:\NovaOS\Crashes (um_crash.c) */
 #define UM_CRASH_PATH 80
-const char *UmCrashReport(const UmProcess *p);   /* the crashed program's report ("" if none) */
 void UmCrashPoll(void);                 /* write the reports waiting (desktop thread, from UmPoll) */
-RamNode *UmCrashNewest(void);           /* the newest report; caller holds FsLock; writes the queued ones first */
 void UmCrashKernel(void);               /* a kernel fault is halting this CPU: save its report on the disk */
 void UmCrashKernelFound(const char *text, UINT32 len);   /* at boot: the last start's kernel crash report */
 /* A 32-bit program's system call (int 0x2E) keeps its registers in @frame */

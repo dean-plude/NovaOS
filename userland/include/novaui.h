@@ -19,6 +19,7 @@
 #include "../../kernel/apps/glyphs.h"       /* line glyphs, file and folder icons, file types */
 #include "../../kernel/gdi/icon.h"          /* .ico, .cur and PNG pictures */
 #include "../../kernel/apps/appinfo.h"      /* the apps there are, and their icons */
+#include "novalayer.h"
 
 typedef struct WND WND;
 struct WND {
@@ -33,6 +34,9 @@ struct WND {
     void (*on_key)(WND *w, const KeyEvent *k);
     bool (*on_tick)(WND *w);                  /* ten times a second: true to be drawn again */
     void (*on_close)(WND *w);                 /* the window is going: free `user` */
+    void (*on_open)(WND *w, const char *what);   /* WmActivateOpenWith's text, from another start of the app */
+    bool  rbutton;                            /* on_mouse also gets WM_MOUSE_RUP */
+    bool  alt_keys;                           /* on_key also gets Alt with another key (not Alt+F4, Alt+Space), and F10 */
     void *hwnd;                               /* novaui's, from here on */
     GdiColor bg;
     int   scale;
@@ -43,6 +47,10 @@ struct WND {
  * its callbacks, then show it. */
 WND    *WmOpen(const char *title, int w, int h, GdiColor client_bg);
 void    WmShow(WND *w);
+/* ... without taking the keyboard, behind the other windows */
+void    WmShowBehind(WND *w);
+/* ... without taking the keyboard, above them, by the tray at the bottom right */
+void    WmShowByTray(WND *w);
 /* (0, 0) and the client area's size, logical */
 GdiRect WmClientRect(const WND *w);
 void    WmSetTitle(WND *w, const char *title);        /* UTF-8 */
@@ -51,13 +59,35 @@ void    WmDestroyWindow(WND *w);
 /* In on_mouse for WM_MOUSE_WHEEL and WM_MOUSE_HWHEEL: notches, + away from
  * the user or to the right */
 int     WmWheelDelta(void);
+/* In on_key: the key's Windows virtual-key code (VK_*) */
+UINT32  WmKeyCode(void);
+/* on_tick is called soon, once: from a thread of the app's that has news
+ * for it, which has only the window's hwnd.  Nothing if @hwnd is gone */
+void    UiWake(void *hwnd);
 /* Where the client area's top left is on the screen, logical */
 void    WmClientOrigin(const WND *w, int *x, int *y);
 /* An app with one window calls this first: if a window with this title is
  * open already it comes to the front, and the app should end */
 bool    WmActivateOpen(const char *title);
+/* The same, and gives the open window @what to show (its on_open) */
+bool    WmActivateOpenWith(const char *title, const char *what);
+/* A client area of @w x @h logical pixels from now on (not a maximized one) */
+void    WmSetClientSize(WND *w, int cw, int ch);
 /* Runs until the last window closes; the program's exit code */
 int     WmRun(void);
+/* WmRun goes on without a window, and calls @news once for each UiNews,
+ * which any thread may call after this */
+void    UiStay(void (*news)(void));
+void    UiNews(void);
+
+/* -- The desktop's own programs' windows, over the others (novalayer.h) -- */
+/* The primary monitor's size, logical */
+void    UiScreen(int *w, int *h);
+/* A window at (@x, @y) on the primary monitor, @w x @h logical pixels, with
+ * no frame.  Like a `glass` one it starts from nothing drawn, over what
+ * @layer says, and on_key gets Alt with another key too.  NULL if the
+ * desktop does not let this program have it */
+WND    *WmOpenLayer(const char *title, int x, int y, int w, int h, const NovaLayer *layer);
 
 /* The local time and date */
 typedef struct { int year, month, day, hour, minute, second; } UiTime;
@@ -111,6 +141,12 @@ bool    UiOpen(const char *path);
 /* The icon a file shows itself with (.ico, .cur, .png, a program's own), for
  * IconFree; NULL if it has none */
 GdiIcon *UiLoadFileIcon(const char *path);
+/* The PNG file at @path, small, filling @r (its middle cut to that shape).
+ * false while it is being read, after which the app's windows are drawn
+ * again, or if it is no picture */
+bool    UiDrawPicture(const char *path, GdiRect r);
+/* @fn(@arg) on a thread of its own */
+bool    UiThread(void (*fn)(void *), void *arg);
 /* The drives, C: first: how many (<= max) */
 typedef struct { char letter; char label[64]; UINT64 total, free; } UiDrive;
 int     UiDrives(UiDrive *out, int max);

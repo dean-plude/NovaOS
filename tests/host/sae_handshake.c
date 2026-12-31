@@ -1,17 +1,18 @@
-/* The kernel's WPA3-Personal station (kernel/nt/sae.c over Mbed TLS, and
+/* NovaOS's WPA3-Personal station (userland/programs/wlansvc/sae.c over Mbed TLS, and
  * kernel/nt/wpa.c's SAE handshake) against wditest.sys's access point
  * (tools/drivertest/saeap.h and wpaap.h, their own P-256, SHA-256 and AES)
  * on the host: both against IEEE 802.11-2020 Annex J.10's SAE vector, then
  * SAE between the two, the WPA3 4-way handshake with its IGTK, a group
  * rekey, a wrong password, a reflected commit and the frame parsers.  It
  * prints values for tests/tools/test_sae_handshake.py to check. */
-#include "../../kernel/nt/sae.c"            /* (first: it asks for Mbed TLS's private fields) */
+#include "../../userland/programs/wlansvc/sae.c"            /* (first: it asks for Mbed TLS's private fields) */
 #include "../../kernel/nt/wpa.c"
 #include "../../tools/drivertest/saeap.h"
 #include <assert.h>
 #include <stdio.h>
 
-void TlsEntropyOutput(UINT8 *out, size_t len) { memset(out, 0x5A, len); }   /* (the station's secrets: fixed here) */
+void RandomBytes(UINT8 *out, size_t len) { memset(out, 0x5A, len); }   /* (the station's secrets: fixed here) */
+void EntropyGet(UINT8 *out, size_t len)  { memset(out, 0x5A, len); }
 
 static void hex(const char *name, const UINT8 *p, unsigned int n)
 {
@@ -65,7 +66,7 @@ int main(void)
     unhex("bb1d6929e95937287fa37d129b756746", want);
     assert(!memcmp(d, want, 16));
 
-    /* Annex J.10 (hunting and pecking: its commit holds the PWE's work): the kernel's station side, then the
+    /* Annex J.10 (hunting and pecking: its commit holds the PWE's work): NovaOS's station side, then the
      * access point's, each as the vector's first party */
     UINT8 rnd[32], mask[32], commit[96], peer[96];
     unhex(J_RAND, rnd); unhex(J_MASK, mask); unhex(J_COMMIT, commit); unhex(J_PEER, peer);

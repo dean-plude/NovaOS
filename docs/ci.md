@@ -262,7 +262,7 @@ branch. On a pull request the workflow starts only when the pull request
 changes the corpus or what it depends on: `tests/appcorpus/`,
 `tests/reference/`, `userland/store/`, the corpus and download harness
 (`tools/appcorpus.py`, `tools/download_cache.py`), the App Store code
-(`kernel/apps/store.c`, `store_catalog.h`), the Firefox, Mesa and
+(`userland/programs/novastore*`, `appstore/`, `store.c`), the Firefox, Mesa and
 VKD3D-Proton bundling scripts, or `nightly.yml` itself. The paths filter in
 `nightly.yml` and `CORPUS_DIRS`/`CORPUS_FILES` in `tools/ci/plan.py` list
 the same entries (a host regression checks that). Changes to `tools/ci/`,

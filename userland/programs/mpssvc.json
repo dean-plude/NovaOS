@@ -1,0 +1,5 @@
+{
+  "system": true,
+  "sources": ["userland/programs/mpssvc/*.c"],
+  "libs": ["advapi32", "ws2_32"]
+}

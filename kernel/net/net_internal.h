@@ -1,6 +1,6 @@
 /*
  * net_internal.h — shared between net.c (lwIP glue, DNS, ping, the net
- * thread) and http.c (HTTP/HTTPS client).  Everything here must be called
+ * thread) and sock.c (programs' sockets).  Everything here must be called
  * with the network lock held unless noted.
  */
 #pragma once
@@ -23,12 +23,6 @@ NetOp *net_op_alloc(NetOpKind kind);
 void   net_op_fail(NetOp *op, const char *why);
 void   net_op_done(NetOp *op);
 void   net_op_free(NetOp *op);
-/* Append response bytes; false (and the op failed) if too large or OOM. */
-bool   net_op_append(NetOp *op, const void *data, UINT32 n);
-
-/* http.c */
-void   http_poll(void);                 /* net thread: timeouts, idle connections */
-void   http_release(NetOp *op);         /* NetRelease() of an HTTP operation */
 
 /* NetIp ↔ lwIP addresses (an IPv6 link-local address gets the interface's
  * zone).  The lwIP type is ip_addr_t; void * keeps lwIP out of this header. */

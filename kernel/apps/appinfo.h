@@ -48,6 +48,7 @@ const AppInfo *AppGetInfo(AppId id);
 
 /* The app's icon: the chosen icon set's, or the built-in drawing */
 void AppDrawIcon(AppId id, int x, int y, int size);
+void AppDrawBuiltinIcon(AppId id, int x, int y, int size);   /* ... always the drawing */
 
 /* The icons a set may have, and their files' names without .ico or .png
  * (iconset.c; NULL past the end) */

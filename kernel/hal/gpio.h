@@ -40,11 +40,9 @@ void     GpioIrqUnmask(GpioIrq *g);
 const char *GpioIrqName(GpioIrq *g);
 bool        GpioIrqAsserted(GpioIrq *g);
 void        GpioIrqState(GpioIrq *g, UINT32 *padcfg0, bool *enabled, bool *status);
-UINT32      GpioIrqCount(GpioIrq *g);         /* interrupts handed to @fn */
 
 /* The controller is the self-tests' model (_HID NOVA1055, no registers):
  * GpioModelSetLine() is the modelled device driving the pin */
-bool GpioIrqIsModel(GpioIrq *g);
 bool GpioControllerIsModel(const char *ctrl);
 void GpioModelSetLine(GpioIrq *g, bool asserted);
 

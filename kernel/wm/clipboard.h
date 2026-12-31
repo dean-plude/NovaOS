@@ -25,8 +25,3 @@ int    ClipGet(UINT32 fmt, const char *name, UINT8 *out, UINT32 cap);
 int    ClipList(ClipEntry *out, int max);
 UINT32 ClipSequence(void);
 UINT64 ClipOwner(void);
-
-/* For the built-in apps: text as UTF-8 */
-void   ClipSetText(const char *utf8, UINT32 len);
-/* A kmalloc'd UTF-8 copy of the clipboard's text (NUL-terminated), or NULL */
-char  *ClipGetText(UINT32 *len);

@@ -198,7 +198,7 @@ What the App Store does with it:
 
 - **Badges** come from the catalog itself: each program with a `result`
   gets the badge, icon and screenshot a schema 1 catalog takes from
-  `badges.json` (`store_badges_of()` in `kernel/apps/store_catalog.h`),
+  `badges.json` (`store_badges_of()` in `userland/programs/appstore/store_catalog.h`),
   and the sidebar names the catalog's `date`.
 - **`rating`** also counts for programs the nightly run did not test with
   the Store's download (from their compatibility file): a Bronze or
@@ -329,8 +329,9 @@ python3 tools/ci/build_catalog.py --check
 ```
 
 `test_store_catalog.py` compiles NovaOS's own catalog parser
-(`kernel/apps/store_catalog.h`) with the host C compiler and runs it on
-the repository's catalog, so a catalog NovaOS would refuse fails the
+(`userland/programs/appstore/store_catalog.h`) and the App Store's own
+logic (`userland/programs/novastore.c`) with the host C compiler and runs
+the parser on the repository's catalog, so a catalog NovaOS would refuse fails the
 test.  It also tests refresh and validation edge cases.  Real downloads
 and installs are tested by the boot-test suites and the nightly app
 corpus.
@@ -338,8 +339,8 @@ corpus.
 ## Other users of the catalog
 
 `winget` reads the same catalog as its `novaos` source, with the same
-parser (`userland/programs/winget.c` includes `kernel/apps/store_catalog.h`),
-and installs its programs the App Store's way: it reads `catalog-2.json`
+parser, and installs its programs with the App Store's own code
+(`userland/programs/appstore/`): it reads `catalog-2.json`
 first too, and `winget source update` refreshes it as **Refresh** does.  See
 [user-guide.md](user-guide.md#winget).
 

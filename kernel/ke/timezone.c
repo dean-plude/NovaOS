@@ -93,6 +93,13 @@ static INT64 to_minute(const RtcTime *t)
     return days_from_civil(t->year, t->month, t->day) * 1440 + t->hour * 60 + t->minute;
 }
 
+INT64 TzUnixNow(void)
+{
+    RtcTime t;                                                  /* (the clock runs on UTC) */
+    rtc_read(&t);
+    return to_minute(&t) * 60 + t.second;
+}
+
 /* The bias at UTC time @utc under a zone's Windows values */
 static INT32 bias_at(const TzTzi *z, const RtcTime *utc, bool *dst)
 {

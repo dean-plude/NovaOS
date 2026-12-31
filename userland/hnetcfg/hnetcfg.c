@@ -4,11 +4,10 @@
  * and the NetFwRule class (INetFwRule3), which installers and programs use
  * to open a port or allow themselves through the firewall.
  *
- * The firewall itself is in NovaOS's kernel (kernel/net/firewall.c) and
- * keeps its profiles and rules where Windows keeps them, under
+ * The firewall itself is a service, mpssvc.exe, and keeps its profiles and
+ * rules where Windows keeps them, under
  * HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\
- * FirewallPolicy; this DLL asks it through NtNovaSockCtl op 23
- * (userland/include/novafw.h).  A rule taken from INetFwRules::Item or the
+ * FirewallPolicy; this DLL asks it (userland/firewall/fwask.h).  A rule taken from INetFwRules::Item or the
  * enumerator is live, as on Windows: a property put changes the rule in
  * force.  A new NetFwRule is only a description until INetFwRules::Add.
  * Changes need an administrator (E_ACCESSDENIED).
@@ -21,8 +20,7 @@
 #include <windows.h>
 #include <oleauto.h>
 #include <netfw.h>
-#include <winternl.h>
-#include "../include/novafw.h"
+#include "../firewall/fwask.h"
 
 #define FWAPI __declspec(dllexport)
 
@@ -36,20 +34,16 @@ static void *zalloc(SIZE_T n) { return HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEM
 static void zfree(void *p) { if (p) HeapFree(GetProcessHeap(), 0, p); }
 
 /* ---------------------------------------------------------------------------
- * The kernel's firewall
+ * The firewall service
  * ------------------------------------------------------------------------- */
-/* An HRESULT or a count (the kernel's answer is 32 bits wide: zero-extended
- * for 64-bit programs, sign-extended in a 32-bit one's register) */
-static HRESULT fw(UINT32 op, UINT32 profile, void *req, LONG *result)
+static HRESULT fw(UINT32 op, void *req, LONG *result)
 {
-    UINT32 r = (UINT32)(ULONG_PTR)NtNovaSockCtl(0, NOVAFW_FW, (ULONG_PTR)(op | (profile << 16)), req);
-    if (r >= 0x80000000u) {
-        if (r == NOVAWFP_E_NOT_FOUND) return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
-        if (r == NOVAWFP_E_INVALID_PARAMETER) return E_INVALIDARG;
-        return (HRESULT)r;
-    }
-    if (result) *result = (LONG)r;
-    return S_OK;
+    int n;
+    UINT32 r = FirewallAsk(op, req, &n);
+    if (r == NOVAWFP_E_NOT_FOUND) return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+    if (r == NOVAWFP_E_INVALID_PARAMETER) return E_INVALIDARG;
+    if (!r && result) *result = n;
+    return (HRESULT)r;
 }
 
 static BOOL one_profile(NET_FW_PROFILE_TYPE2 p)
@@ -62,7 +56,7 @@ static HRESULT profile_get(NET_FW_PROFILE_TYPE2 p, NovaFwProfile *out)
     if (!one_profile(p)) return E_INVALIDARG;
     memset(out, 0, sizeof(*out));
     out->profile = p;
-    return fw(NOVAFWC_PROFILE_GET, 0, out, NULL);
+    return fw(NOVAFWC_PROFILE_GET, out, NULL);
 }
 
 /* A put names one profile or several (NET_FW_PROFILE2_ALL) */
@@ -79,13 +73,13 @@ static HRESULT profile_put(NET_FW_PROFILE_TYPE2 mask, int what, int value)
                  what == P_NOTIFY_OFF ? &p.notify_off : what == P_UNICAST_OFF ? &p.unicast_off :
                  what == P_DEFAULT_IN ? &p.default_in : &p.default_out;
         *f = value;
-        if (FAILED(hr = fw(NOVAFWC_PROFILE_SET, 0, &p, NULL))) return hr;
+        if (FAILED(hr = fw(NOVAFWC_PROFILE_SET, &p, NULL))) return hr;
     }
     return S_OK;
 }
 
 /* ---------------------------------------------------------------------------
- * Text: the kernel's rules are UTF-8, the API's BSTRs UTF-16
+ * Text: the service's rules are UTF-8, the API's BSTRs UTF-16
  * ------------------------------------------------------------------------- */
 static void to_utf8(const WCHAR *w, char *out, int cap)
 {
@@ -161,7 +155,7 @@ static HRESULT rule_changed(Rule *o, const NovaFwRule *before)
 {
     if (!o->live) return S_OK;
     NovaFwRule r = o->r;
-    HRESULT hr = fw(NOVAFWC_RULE_SET, 0, &r, NULL);
+    HRESULT hr = fw(NOVAFWC_RULE_SET, &r, NULL);
     if (FAILED(hr)) o->r = *before;
     else o->r = r;
     return hr;
@@ -292,7 +286,7 @@ static HRESULT rule_at(LONG i, NovaFwRule *r)
 {
     memset(r, 0, sizeof(*r));
     r->index = i;
-    HRESULT hr = fw(NOVAFWC_RULE_AT, 0, r, NULL);
+    HRESULT hr = fw(NOVAFWC_RULE_AT, r, NULL);
     return hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) ? S_FALSE : hr;
 }
 
@@ -332,7 +326,7 @@ static HRESULT STDMETHODCALLTYPE rules_count(INetFwRules *t, LONG *out)
     (void)t;
     if (!out) return E_POINTER;
     *out = 0;
-    return fw(NOVAFWC_RULE_COUNT, 0, NULL, out);
+    return fw(NOVAFWC_RULE_COUNT, NULL, out);
 }
 static HRESULT STDMETHODCALLTYPE rules_add(INetFwRules *t, INetFwRule *rule)
 {
@@ -343,7 +337,7 @@ static HRESULT STDMETHODCALLTYPE rules_add(INetFwRules *t, INetFwRule *rule)
     if (o->live) return HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS);
     if (!o->r.name[0]) return E_INVALIDARG;
     NovaFwRule r = o->r;
-    HRESULT hr = fw(NOVAFWC_RULE_ADD, 0, &r, NULL);
+    HRESULT hr = fw(NOVAFWC_RULE_ADD, &r, NULL);
     if (FAILED(hr)) return hr;
     o->r = r;
     o->live = TRUE;
@@ -355,7 +349,7 @@ static HRESULT STDMETHODCALLTYPE rules_remove(INetFwRules *t, BSTR name)
     NovaFwRule r;
     HRESULT hr = rule_named(name, &r);
     if (hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)) return S_OK;       /* Windows: nothing to remove is not an error */
-    return FAILED(hr) ? hr : fw(NOVAFWC_RULE_DELETE, 0, &r, NULL);
+    return FAILED(hr) ? hr : fw(NOVAFWC_RULE_DELETE, &r, NULL);
 }
 static HRESULT STDMETHODCALLTYPE rules_item(INetFwRules *t, BSTR name, INetFwRule **out)
 {
@@ -467,7 +461,7 @@ static HRESULT STDMETHODCALLTYPE pol_current(INetFwPolicy2 *t, LONG *out)
     (void)t;
     if (!out) return E_POINTER;
     *out = 0;
-    return fw(NOVAFWC_CURRENT, 0, NULL, out);
+    return fw(NOVAFWC_CURRENT, NULL, out);
 }
 
 #define PROFILE_BOOL(get, put, field, what) \
@@ -554,7 +548,7 @@ static HRESULT group_walk(LONG profiles, BSTR group, int enable, VARIANT_BOOL *a
         any = TRUE;
         if (enable >= 0 && r.enabled != enable) {
             r.enabled = enable;
-            if (FAILED(hr = fw(NOVAFWC_RULE_SET, 0, &r, NULL))) return hr;
+            if (FAILED(hr = fw(NOVAFWC_RULE_SET, &r, NULL))) return hr;
         }
         if (!r.enabled) on = FALSE;
     }
@@ -570,7 +564,7 @@ static HRESULT STDMETHODCALLTYPE pol_group_enabled(INetFwPolicy2 *t, LONG profil
     HRESULT hr = group_walk(profiles, group, -1, out);
     return hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) ? S_OK : hr;
 }
-static HRESULT STDMETHODCALLTYPE pol_restore(INetFwPolicy2 *t) { (void)t; return fw(NOVAFWC_RESTORE_DEFAULTS, 0, NULL, NULL); }
+static HRESULT STDMETHODCALLTYPE pol_restore(INetFwPolicy2 *t) { (void)t; return fw(NOVAFWC_RESTORE_DEFAULTS, NULL, NULL); }
 static HRESULT STDMETHODCALLTYPE pol_group_current(INetFwPolicy2 *t, BSTR group, VARIANT_BOOL *out)
 {
     LONG cur = 0;

@@ -802,12 +802,6 @@ static bool find_volume(const UINT8 *guid, UINT32 number, char letter, DriveVolu
 }
 
 bool DrivesVolumeByGuid(const UINT8 guid[16], DriveVolume *out) { return find_volume(guid, 0, 0, out); }
-bool DrivesVolumeByNumber(UINT32 number, DriveVolume *out) { return number && find_volume(NULL, number, 0, out); }
-bool DrivesVolumeByLetter(char letter, DriveVolume *out)
-{
-    letter = (char)(letter & ~0x20);
-    return letter >= 'A' && letter <= 'Z' && find_volume(NULL, 0, letter, out);
-}
 
 static bool c_saved(void)
 {

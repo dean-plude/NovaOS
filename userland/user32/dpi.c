@@ -73,11 +73,20 @@ static DWORD g_tls = TLS_OUT_OF_INDEXES;   /* a thread's own context (SetThreadD
 #define DPI_MON 8
 static struct { RECT r; int d; } g_mon[DPI_MON];
 static int g_nmon, g_dmax = 1, g_have;
+static int g_native;                /* NovaNativeScale */
 
 static int read_mon(int i, INT32 v[11])
 {
-    return i >= 0 && NtNovaGuiCtl(0, CTL_MONITOR, (ULONG_PTR)i, v) ? v[0] : 0;
+    if (i < 0 || !NtNovaGuiCtl(0, CTL_MONITOR, (ULONG_PTR)i, v)) return 0;
+    if (g_native) v[10] = 96 * v[9];
+    return v[0];
 }
+
+/* novaui.dll's: this process sees each monitor at the scale the desktop
+ * draws it, whatever DPI the monitor is set to show programs, so NovaOS's
+ * own apps are as sharp as the desktop around them.  Before its first
+ * window. */
+USERAPI void NovaNativeScale(void) { g_native = 1; g_have = 0; g_sys_set = 0; }
 
 int dpi_monitor_raw(int i, RECT *r, RECT *work, int *scale, int *dpi)
 {

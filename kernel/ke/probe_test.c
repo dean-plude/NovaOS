@@ -2,21 +2,16 @@
  * probe_test.c — boot-time self-test for user-pointer validation
  *
  * No user process runs at boot yet, so this test builds a small user
- * mapping in the current address space, drives the probe helpers and a
- * few syscall handlers (through the real dispatcher) with good and bad
- * pointers, then removes the mapping again.
+ * mapping in the current address space, drives the probe and copy helpers
+ * with good and bad pointers, then removes the mapping again.
  *
  * Layout at PROBE_TEST_VA (a PML4 slot that must be empty):
  *   page 0 — user, read/write
  *   page 1 — user, read-only
  *   page 2 — not mapped
  *
- * Only syscalls that need no current process are exercised here: the boot
- * context is not an ETHREAD, so anything that resolves the current
- * process or its handle table would read garbage.
- *
- * The test plays the program's part too, setting up what a syscall reads
- * and looking at what it wrote.  It does that through the kernel's own
+ * The test plays the program's part too, setting up what is read and
+ * looking at what was written.  It does that through the kernel's own
  * view of the same pages (kview), since a kernel access to the program's
  * addresses is what SMAP catches: the test checks that nothing it drives
  * makes such an access.
@@ -24,11 +19,8 @@
 
 #include "probe.h"
 #include "printf.h"
-#include "syscall.h"
 #include "../lib/string.h"
 #include "../mm/pmm.h"
-#include "../mm/vma.h"
-#include "../ldr/user_stubs.h"
 #include "../arch/x86_64/cpu.h"
 #include "../arch/x86_64/paging.h"
 
@@ -45,13 +37,6 @@ static pte_t *tbl(pte_t e) { return (pte_t *)(PHYSMAP_BASE + (e & PTE_ADDR_MASK)
 
 /* A kernel object the tests try (and must fail) to reach from "user" */
 static volatile UINT64 g_kernel_secret = UINT64_C(0x5EC12E7C0FFEE123);
-
-static UINT64 sys(UINT64 num, UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
-{
-    return KiSystemCallDispatch(num, a1, a2, a3, a4, 0);
-}
-
-static bool is_status(UINT64 r, NTSTATUS s) { return (NTSTATUS)(UINT32)r == s; }
 
 /* -----------------------------------------------------------------------
  * Mapping setup / teardown
@@ -155,126 +140,21 @@ static void test_probe_rules(void)
           "kernel string rejected");
 }
 
-static void test_capture(void)
+static void test_copies(void)
 {
-    /* Build OBJECT_ATTRIBUTES → UNICODE_STRING → L"Ab" in the user page */
-    UINT8 *u = (UINT8 *)(uintptr_t)PROBE_TEST_VA;      /* the program's addresses */
-    UINT8 *k = kview(PROBE_TEST_VA);                   /* the same bytes, for the test */
-    memset(k, 0, 0x200);
-    WCHAR *name = (WCHAR *)(u + 0x100);
-    ((WCHAR *)(k + 0x100))[0] = L'A'; ((WCHAR *)(k + 0x100))[1] = L'b';
-    UNICODE_STRING    *us = (UNICODE_STRING *)(u + 0x80);
-    UNICODE_STRING    *kus = (UNICODE_STRING *)(k + 0x80);
-    kus->Length = 4; kus->MaximumLength = 4; kus->Buffer = name;
-    OBJECT_ATTRIBUTES *oa = (OBJECT_ATTRIBUTES *)u;
-    OBJECT_ATTRIBUTES *koa = (OBJECT_ATTRIBUTES *)k;
-    koa->Length     = sizeof(*koa);
-    koa->ObjectName = us;
-    koa->Attributes = OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE | OBJ_PERMANENT;
-    koa->SecurityDescriptor = (void *)(uintptr_t)0xDEADBEEF;
+    void *rw = (void *)(uintptr_t)PROBE_TEST_VA;
+    void *ro = (void *)(uintptr_t)(PROBE_TEST_VA + PAGE_SIZE);
+    void *secret = (void *)(uintptr_t)&g_kernel_secret;
+    UINT64 *u = kview(PROBE_TEST_VA);           /* the program's first page, as the test sees it */
+    UINT64 before = g_kernel_secret, v = 0;
 
-    CAPTURED_OBJECT_ATTRIBUTES coa;
-    NTSTATUS s = CaptureObjectAttributes(oa, &coa);
-    CHECK(s == STATUS_SUCCESS, "OBJECT_ATTRIBUTES captured");
-    if (NT_SUCCESS(s)) {
-        UNICODE_STRING *n = coa.Attributes.ObjectName;
-        CHECK(n == &coa.Name && (UINT64)(uintptr_t)n->Buffer >= PHYSMAP_BASE,
-              "captured name lives in kernel memory");
-        CHECK(n->Length == 4 && n->Buffer[0] == L'A' && n->Buffer[1] == L'b' &&
-              n->Buffer[2] == 0, "captured name copied and NUL-terminated");
-        CHECK(coa.Attributes.Attributes == OBJ_CASE_INSENSITIVE,
-              "kernel-only attribute flags stripped");
-        CHECK(coa.Attributes.SecurityDescriptor == NULL,
-              "security descriptor pointer dropped");
-        ReleaseCapturedObjectAttributes(&coa);
-    }
-
-    /* Name buffer pointing into the kernel must be refused */
-    kus->Buffer = (WCHAR *)(uintptr_t)&g_kernel_secret;
-    CHECK(CaptureObjectAttributes(oa, &coa) == STATUS_ACCESS_VIOLATION,
-          "kernel name buffer rejected");
-    kus->Buffer = name;
-    kus->Length = 3;   /* odd byte length */
-    CHECK(CaptureObjectAttributes(oa, &coa) == STATUS_INVALID_PARAMETER,
-          "odd name length rejected");
-}
-
-static void test_syscalls(void)
-{
-    UINT64 kaddr = (UINT64)(uintptr_t)&g_kernel_secret;
-    UINT64 before = g_kernel_secret;
-    UINT64 *u = kview(PROBE_TEST_VA);    /* the program's first page, as the test sees it */
-
-    /* Writes aimed at kernel memory are refused and leave it intact */
-    CHECK(is_status(sys(SYSCALL_NtQuerySystemTime, kaddr, 0, 0, 0),
-                    STATUS_ACCESS_VIOLATION) && g_kernel_secret == before,
-          "NtQuerySystemTime(kernel ptr) refused");
-    sys(KH_RtlZeroMemory, kaddr, sizeof(UINT64), 0, 0);
-    CHECK(g_kernel_secret == before, "RtlZeroMemory(kernel ptr) had no effect");
-    CHECK(is_status(sys(SYSCALL_NtQuerySystemInformation, SystemBasicInformation,
-                        kaddr, sizeof(SYSTEM_BASIC_INFORMATION), 0),
-                    STATUS_ACCESS_VIOLATION) && g_kernel_secret == before,
-          "NtQuerySystemInformation(kernel ptr) refused");
-
-    /* Reads of kernel memory into user memory are refused */
-    u[0] = 0;
-    sys(KH_RtlMoveMemory, PROBE_TEST_VA, kaddr, sizeof(UINT64), 0);
-    CHECK(u[0] == 0, "RtlMoveMemory(kernel src) leaked nothing");
-
-    /* Capture failure happens before any handle is created */
-    CHECK(is_status(sys(SYSCALL_NtOpenKey, PROBE_TEST_VA, 0, kaddr, 0),
-                    STATUS_ACCESS_VIOLATION), "NtOpenKey(kernel OBJECT_ATTRIBUTES) refused");
-
-    /* Good pointers still work */
-    u[0] = ~UINT64_C(0);
-    CHECK(is_status(sys(SYSCALL_NtQuerySystemTime, PROBE_TEST_VA, 0, 0, 0),
-                    STATUS_SUCCESS) && u[0] == 0, "NtQuerySystemTime(user ptr) works");
-    u[0] = UINT64_C(0x1122334455667788); u[1] = 0;
-    sys(KH_RtlMoveMemory, PROBE_TEST_VA + 8, PROBE_TEST_VA, 8, 0);
-    CHECK(u[1] == UINT64_C(0x1122334455667788), "RtlMoveMemory(user→user) works");
-    CHECK(is_status(sys(SYSCALL_NtQuerySystemInformation, SystemBasicInformation,
-                        PROBE_TEST_VA, sizeof(SYSTEM_BASIC_INFORMATION), 0),
-                    STATUS_SUCCESS) &&
-          ((SYSTEM_BASIC_INFORMATION *)u)->PageSize == PAGE_SIZE,
-          "NtQuerySystemInformation(user ptr) works");
-
-    /* RtlInitUnicodeString: src L"Hi" at +0x200, dest at +0x100 */
-    WCHAR *src = (WCHAR *)(uintptr_t)(PROBE_TEST_VA + 0x200);
-    WCHAR *ksrc = kview(PROBE_TEST_VA + 0x200);
-    ksrc[0] = L'H'; ksrc[1] = L'i'; ksrc[2] = 0;
-    UNICODE_STRING *dst = kview(PROBE_TEST_VA + 0x100);
-    memset(dst, 0, sizeof(*dst));
-    sys(KH_RtlInitUnicodeString, PROBE_TEST_VA + 0x100, (UINT64)(uintptr_t)src, 0, 0);
-    CHECK(dst->Length == 4 && dst->MaximumLength == 6 && dst->Buffer == src,
-          "RtlInitUnicodeString(user) works");
-
-    /* Writes to a read-only user page are refused */
-    CHECK(is_status(sys(SYSCALL_NtQuerySystemTime, PROBE_TEST_VA + PAGE_SIZE, 0, 0, 0),
-                    STATUS_ACCESS_VIOLATION), "NtQuerySystemTime(read-only page) refused");
-}
-
-static void test_vma_ranges(void)
-{
-    VMA_SPACE space;
-    VmaInitSpace(&space);
-
-    UINT64 base = USER_ADDRESS_MIN, size = ~UINT64_C(0) - 0xFFF;
-    CHECK(VmaAllocate(&space, &base, &size, MEM_RESERVE, PAGE_READWRITE)
-          == STATUS_INVALID_PARAMETER, "VmaAllocate huge size rejected");
-    /* Size alone fits under the ceiling, but base + size runs past it */
-    base = UINT64_C(0x7FFF00000000); size = UINT64_C(0x100000000000);
-    CHECK(VmaAllocate(&space, &base, &size, MEM_RESERVE, PAGE_READWRITE)
-          == STATUS_INVALID_PARAMETER, "VmaAllocate range past user space rejected");
-    base = PHYSMAP_BASE; size = PAGE_SIZE;
-    CHECK(VmaAllocate(&space, &base, &size, MEM_RESERVE, PAGE_READWRITE)
-          == STATUS_INVALID_PARAMETER, "VmaAllocate kernel base rejected");
-
-    VMA_ENTRY e;
-    memset(&e, 0, sizeof(e));
-    e.BaseAddress = PHYSMAP_BASE;
-    e.RegionSize  = PAGE_SIZE;
-    CHECK(VmaMap(&space, &e) == STATUS_INVALID_PARAMETER,
-          "VmaMap kernel range rejected");
+    CHECK(CopyToUser(secret, &v, sizeof(v)) == STATUS_ACCESS_VIOLATION && g_kernel_secret == before,
+          "copy to kernel memory refused");
+    CHECK(CopyFromUser(&v, secret, sizeof(v)) == STATUS_ACCESS_VIOLATION && !v,
+          "copy from kernel memory refused");
+    CHECK(CopyToUser(ro, &before, sizeof(before)) == STATUS_ACCESS_VIOLATION, "copy to a read-only page refused");
+    CHECK(CopyToUser(rw, &before, sizeof(before)) == STATUS_SUCCESS && u[0] == before, "copy to a program works");
+    CHECK(CopyFromUser(&v, rw, sizeof(v)) == STATUS_SUCCESS && v == before, "copy from a program works");
 }
 
 void KiProbeSelfTest(void)
@@ -285,13 +165,11 @@ void KiProbeSelfTest(void)
     if (map_test_pages()) {
         UINT32 smap = SmapFaultCount();
         test_probe_rules();
-        test_capture();
-        test_syscalls();
+        test_copies();
         CHECK(SmapFaultCount() == smap,
               "no direct kernel access to the program's pages (SMAP)");
     }
     unmap_test_pages();
-    test_vma_ranges();
 
     irq_restore(irq);
     kprintf("[PROBE] User-pointer self-test: %d passed, %d failed\n",

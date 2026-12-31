@@ -333,6 +333,7 @@ struct UmProcess {
     UINT32          kill_status;
     UINT32          exit_status;
     char            why[96];    /* crash/kill description */
+    char            start_error[96];               /* why the last program it tried to start did not (SYSTEM_CTL_EXIT) */
     char            crash_report[UM_CRASH_PATH];   /* where its crash report goes (um_crash.c), or "" */
     bool            released;   /* spawner is done with it */
     UmObject       *exit_ob;    /* UO_PROCESS object of a program-created process (not referenced) */
@@ -377,8 +378,6 @@ UmRegion  *um_region_add(UmProcess *p, UINT64 base, UINT64 size, UINT32 protect,
 UmRegion  *um_region_find(UmProcess *p, UINT64 va);
 void       um_region_remove(UmProcess *p, UmRegion *r);
 bool       um_commit(UmProcess *p, UINT64 va, UINT64 size, UINT32 protect);
-bool       um_map_image_page(UmProcess *p, UINT64 va, const void *content, UINT32 protect);
-bool       um_is_guard(UmProcess *p, UINT64 va);            /* a PAGE_GUARD page */
 void       um_decommit(UmProcess *p, UINT64 va, UINT64 size);
 bool       um_is_committed(UmProcess *p, UINT64 va);
 UINT32     um_page_protect(UmProcess *p, UINT64 va);       /* PAGE_* now, 0 if not committed */
@@ -434,6 +433,9 @@ void       um_console_set_mode(UmConsole *c, bool input, UINT32 mode);
 UINT32     um_console_cursor(UmConsole *c, UINT32 op, UINT32 value, UINT32 *result);
 void       um_console_set_output_object(UmConsole *c, UmObject *o);
 void       um_console_end_output(UmConsole *c);
+void       um_console_set_host(UmConsole *c, UINT32 pid);
+UINT32     um_console_host(const UmConsole *c);
+UmProcess *um_console_front(const UmProcess *host);     /* the program in @host's Terminal window, or NULL (desktop thread) */
 int        um_console_write_screen(UmConsole *c, UINT32 screen, const char *data, int len);
 UINT32     um_console_screen_create(UmConsole *c, UINT32 *screen);
 void       um_console_screen_ref(UmConsole *c, UINT32 screen);
@@ -498,16 +500,14 @@ typedef struct {
     const UINT8    *runtime;            /* STARTUPINFO's lpReserved2 bytes (the C runtime's), or NULL */
     UINT32          runtime_len;
     bool            suspended;          /* CREATE_SUSPENDED: the first thread waits for NtResumeThread */
-    bool            elevated;           /* as administrator, nobody asked (UmSpawnElevated) */
 } UmSpawnOpts;
-UmProcess *um_spawn_ex(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con,
-                       const UmSpawnOpts *o, char *err, int err_cap);
-/* um_spawn_ex in two steps: map the images (with @yield, the desktop lock
- * is let go meanwhile; see um.c), then finish under the caller's locks */
+/* Start a program in two steps: map the images (with @yield, the desktop
+ * lock is let go meanwhile; see um.c), then finish under the caller's locks */
 /* @elevate: UM_ELEVATE_MANIFEST as the program's manifest asks, UM_ELEVATE_ASK
  * UAC's prompt as for requireAdministrator, UM_ELEVATE_SILENT as administrator without asking,
- * UM_ELEVATE_OWN that for an administrator's sign-in and the prompt for a standard user's */
-enum { UM_ELEVATE_MANIFEST, UM_ELEVATE_ASK, UM_ELEVATE_SILENT, UM_ELEVATE_OWN };
+ * UM_ELEVATE_OWN that for an administrator's sign-in and the prompt for a standard user's,
+ * UM_ELEVATE_FULL that and as its manifest asks for a standard user's */
+enum { UM_ELEVATE_MANIFEST, UM_ELEVATE_ASK, UM_ELEVATE_SILENT, UM_ELEVATE_OWN, UM_ELEVATE_FULL };
 UmProcess *um_spawn_image(RamNode *exe, RamNode *cwd, UmConsole *con, bool yield, int elevate, char *err, int err_cap);
 UmProcess *um_spawn_finish(UmProcess *p, RamNode *exe, const char *cmdline, const UmSpawnOpts *o,
                            char *err, int err_cap);
@@ -521,7 +521,6 @@ UINT32     um_pipe_create(const char *path, UINT32 access, UINT32 disposition, U
                           UINT32 type, UINT32 read_mode, UINT32 completion, UINT32 max_inst,
                           UINT32 in_quota, UINT32 out_quota, UmObject **out, bool *rd, bool *wr);
 UINT32     um_pipe_open(const char *path, UINT32 access, UINT32 options, UmObject **out, bool *rd, bool *wr);
-bool       um_pipe_anonymous(UmObject **rd_end, UmObject **wr_end);
 UINT32     um_pipe_device(const char *path, UINT32 options, UmObject **srv, UmObject **client);   /* a stream the kernel feeds */
 bool       um_pipe_feed(UmObject *srv, const void *data, UINT32 len, UINT32 max);
 void       um_pipe_device_flush(UmObject *client);
@@ -554,11 +553,10 @@ UINT32     um_pipe_read(UmObject *o, UINT64 event, UINT64 iosb, UINT64 buf, UINT
 UINT32     um_pipe_write(UmObject *o, UINT64 event, UINT64 iosb, UINT64 buf, UINT32 len, UINT64 *info);
 UINT32     um_pipe_fsctl(UmObject *o, UINT64 event, UINT64 iosb, UINT32 code,
                          UINT64 in, UINT32 in_len, UINT64 out, UINT32 out_len, UINT64 *info);
+UINT32     um_pipe_flush(UmObject *o);             /* until the other end has read it all */
 UINT32     um_pipe_query(UmObject *o, UINT32 cls, UINT8 *buf, UINT32 cap, UINT32 *len);
 UINT32     um_pipe_set_mode(UmObject *o, UINT32 read_mode, UINT32 completion);
 UINT32     um_pipe_cancel(UmObject *o, UINT64 iosb);
-bool       um_pipe_is_async(UmObject *o);
-UINT32     um_pipe_client_pid(UmObject *o);
 void       um_pipe_process_gone(UmProcess *p);
 
 /* um_afd.c: \Device\Afd helper handles (IOCTL_AFD_POLL, as wepoll uses) */
@@ -608,6 +606,10 @@ void       um_security_syscalls_init(void);
 void       um_services_init(void);              /* um_services.c */
 void       um_accounts_syscalls_init(void);     /* um_accounts.c: NtNovaAccount */
 UmObject  *um_token_new_user(UINT32 rid, bool elevated);   /* a new primary token for account @rid (LogonUser) */
+UINT64     um_lsa_answer(UINT64 ptr);        /* lsass's call (novalsa.h) */
+bool       um_is_system(int which);          /* the caller is the program that the desktop started as UM_LSASS, ... (um.h) */
+UINT32     um_system_pid(int which);         /* that program's, 0 while it does not run */
+UmObject  *um_token_new_system(void);        /* the system's own (LocalSystem) */
 UINT32     um_token_rid(UmObject *token);              /* the local account a token is (0: none, e.g. SYSTEM) */
 UINT32     um_caller_rid(void);                        /* ... the calling thread's effective token is */
 bool       um_caller_is_admin(void);                   /* that token has Administrators enabled (elevated), or is SYSTEM */
@@ -615,13 +617,12 @@ UmObject  *um_token_for_process(UmProcess *creator);   /* a new process's primar
 bool       um_token_elevated(UmObject *token);         /* the elevated (full administrator) token? */
 bool       um_elevate_process(UmProcess *p);           /* give @p the elevated token */
 UINT32     um_set_process_token(UmProcess *p, UINT64 buf, UINT64 len);   /* ProcessAccessToken */
-bool       um_pe_wants_admin(RamNode *f);              /* its manifest asks to run as administrator */
 enum { UM_EXEC_AS_INVOKER, UM_EXEC_HIGHEST, UM_EXEC_REQUIRE_ADMIN };
 int        um_pe_exec_level(RamNode *f);               /* its manifest's requestedExecutionLevel (UM_EXEC_*) */
 bool       um_token_split(UmObject *token);            /* an administrator's limited half (TokenElevationTypeLimited) */
 /* UAC: a referenced elevated token for running program @path when
  * @token's holder asks to run it as administrator, after the prompt
- * (wm/consent.c) as the policy says; NULL with *st STATUS_CANCELLED (No)
+ * (wm/logon.c) as the policy says; NULL with *st STATUS_CANCELLED (No)
  * or STATUS_ACCESS_DENIED (a standard user's policy refuses).  Blocks:
  * never with the desktop lock held */
 UmObject  *um_uac_elevate(UmObject *token, const char *path, UINT32 *st);

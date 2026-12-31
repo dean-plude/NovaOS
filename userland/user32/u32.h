@@ -13,6 +13,7 @@
 #define NOVA_BUILD_USER32
 #include <windows.h>
 #include <winternl.h>
+#include <novalayer.h>
 #include <stdarg.h>
 
 #include <string.h>
@@ -49,7 +50,8 @@ enum { CTL_GET_RECT = 1, CTL_SET_RECT, CTL_CAPTURE, CTL_CURSOR, CTL_ACTIVATE, CT
        CTL_THUMB = 43 /* (42 is shell32's CTL_JUMP) */,
        /* windows of different processes (xproc.c; um_gui.c says what each does) */
        CTL_XSEND = 48, CTL_XFETCH, CTL_XREPLY, CTL_XRESULT, CTL_EMBED, CTL_EMBED_INFO, CTL_XBLIT, CTL_SET_BACK, CTL_HOTKEY = 61,
-       CTL_FREEZE = 63 /* a suspended app's threads (twinapi.appcore) */, CTL_GLASS = 65 /* 64 and 66 are novaui.dll's WINDOW_TOPS and SHELL_OPEN */ };
+       CTL_FREEZE = 63 /* a suspended app's threads (twinapi.appcore) */, CTL_GLASS = 65 /* 64 and 66 are novaui.dll's WINDOW_TOPS and SHELL_OPEN */,
+       CTL_WINDOWS = 69, CTL_FOREGROUND, CTL_LAYER };
 /* display.c: the monitors (GetSystemMetrics' virtual screen) */
 int  u32_monitor_count(void);
 void u32_virtual_screen(RECT *r);
@@ -183,6 +185,7 @@ struct Wnd {
     HWND      foreign_parent;       /* top-level: another process's window holds it (SetParent there; xproc.c) */
     void     *kback;                /* top-level: the back buffer the desktop was told of (CTL_SET_BACK) */
     UINT      glass;                /* top-level: CTL_GLASS as last told the desktop (NovaDrawGlass) */
+    int       layer;                /* top-level: over the others (NovaSetLayer) */
 };
 enum {
     WF_DESTROYING = 1, WF_DESTROYED = 2, WF_CREATED = 4, WF_DIALOG = 8, WF_MENU_TRACK = 16,

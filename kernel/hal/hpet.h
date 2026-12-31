@@ -21,5 +21,3 @@ bool HpetPresent(void);
 UINT64 HpetCounter(void);
 UINT64 HpetFrequency(void);
 
-/* Busy-wait @us microseconds on the main counter */
-void HpetDelay(UINT64 us);

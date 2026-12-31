@@ -42,6 +42,7 @@ typedef struct {
     unsigned char  dhcp6_duid_len, dhcp6_duid[20];
     char           dns_suffix[128];         /* the search list: "a.example,b.example" */
     unsigned int   dhcp6_valid, dhcp6_age, dhcp6_t1, dhcp6_t2;   /* the lease's times, s */
+    unsigned char  gw_known, gw_mac[6];     /* the gateway's address on the wire, once it has answered */
 } NovaAdapter;
 
 /* op 25's answers */

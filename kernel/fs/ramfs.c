@@ -297,8 +297,6 @@ bool RamfsMountC(const RamfsSource *src, void *vol, UINT64 root_ref, const char 
     return true;
 }
 
-bool RamfsCOnDisk(void) { return g_drives['C' - 'A'].root != NULL; }
-
 void *RamfsUnmountDrive(char letter)
 {
     letter = (char)(letter & ~0x20);

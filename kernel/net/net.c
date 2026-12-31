@@ -5,13 +5,12 @@
  * into lwIP happens with g_lock held — from the net thread (receive path,
  * timers, timeouts) or from app threads (starting/releasing operations).
  * lwIP callbacks therefore also run under the lock and only record data.
- * The HTTP/HTTPS client lives in http.c; TLS (Mbed TLS, tls.c) runs from
- * the same callbacks, so handshake crypto happens on the net thread.
+ * Programs' sockets are in sock.c; TLS is theirs.
  */
 
 #include "../ke/waitq.h"
 #include "net_internal.h"
-#include "tls.h"
+#include "../ke/entropy.h"
 #include "../drivers/e1000.h"
 #include "../drivers/virtio_net.h"
 #include "../drivers/netvsc.h"
@@ -22,7 +21,6 @@
 #include "../lib/string.h"
 #include "../arch/x86_64/cpu.h"
 #include "../um/um.h"
-#include "mbedtls/sha1.h"
 
 #include "lwip/init.h"
 #include "lwip/netif.h"
@@ -213,7 +211,7 @@ static int poll_input(void)
         g_in_octets += (UINT64)n;
         g_in_frames++;
         UINT64 t = rdtsc();                       /* arrival timing: entropy */
-        TlsStirEntropy(&t, sizeof(t));
+        EntropyStir(&t, sizeof(t));
         struct pbuf *p = pbuf_alloc(PBUF_RAW, (u16_t)n, PBUF_POOL);
         if (!p) continue;
         pbuf_take(p, buf, (u16_t)n);
@@ -368,8 +366,6 @@ NetOp *NetResolveEx(const char *host, int family)
     return op;
 }
 
-NetOp *NetResolve(const char *host) { return NetResolveEx(host, 0); }
-
 /* -----------------------------------------------------------------------
  * Ping (ICMP and ICMPv6 echo over raw PCBs)
  * ----------------------------------------------------------------------- */
@@ -469,289 +465,9 @@ void NetRelease(NetOp *op)
     if (op->state == NET_PENDING && op->kind == NETOP_DNS) {
         op->released = true;                      /* dns_found frees it */
     } else {
-        if (op->kind == NETOP_HTTP) http_release(op);
         net_op_free(op);
     }
     net_unlock();
-}
-
-/* -----------------------------------------------------------------------
- * Trusted roots (tls.c; the store is shared with connections, so lock)
- * ----------------------------------------------------------------------- */
-int NetRootCount(int *imported)
-{
-    net_lock();
-    int n = TlsRootCount();
-    if (imported) *imported = TlsUserRootCount();
-    net_unlock();
-    return n;
-}
-
-bool NetRootName(int i, char *buf, int cap, bool *imported)
-{
-    net_lock();
-    bool ok = TlsRootName(i, buf, cap, imported);
-    net_unlock();
-    return ok;
-}
-
-/* -----------------------------------------------------------------------
- * Certificates kept across restarts, in the registry
- *
- * Imported roots are where Windows keeps the machine's: HKLM\SOFTWARE\
- * Microsoft\SystemCertificates\ROOT\Certificates\<SHA-1 thumbprint>,
- * value Blob in Windows' serialized form (one CERT_CERT_PROP_ID property:
- * the certificate's DER).  The personal store's certificates and private
- * keys are under HKLM\SECURITY\NovaOS\Personal\<00..07, in import
- * order>, values Certificates (the chain's DER, the certificate first) and
- * Key (the private key's DER): HKLM\SECURITY is a key no program may open
- * (um_registry.c), as on Windows, where only SYSTEM may.  certutil
- * -delstore takes a root's key away, and writes the personal store's keys
- * again without the certificate removed (00 onwards, as the restore reads
- * them).
- * ----------------------------------------------------------------------- */
-#define ROOTS_KEY      "Machine\\SOFTWARE\\Microsoft\\SystemCertificates\\ROOT\\Certificates"
-#define PERSONAL_KEY   "Machine\\SECURITY\\NovaOS\\Personal"
-#define CERT_PROP_DER  0x20u                /* CERT_CERT_PROP_ID */
-#define CERT_ROOM      16384u               /* (a chain and its key, or one root's blob) */
-
-static void put32(UINT8 *p, UINT32 v) { p[0] = (UINT8)v; p[1] = (UINT8)(v >> 8); p[2] = (UINT8)(v >> 16); p[3] = (UINT8)(v >> 24); }
-static UINT32 get32(const UINT8 *p) { return p[0] | p[1] << 8 | p[2] << 16 | (UINT32)p[3] << 24; }
-
-static void save_root(const UINT8 *der, UINT32 len)
-{
-    UINT8 h[20];
-    mbedtls_sha1(der, len, h);
-    char path[sizeof(ROOTS_KEY) + 48];
-    int o = ksnprintf(path, sizeof(path), "%s\\", ROOTS_KEY);
-    for (int i = 0; i < 20; i++) o += ksnprintf(path + o, sizeof(path) - o, "%02X", h[i]);
-    UINT8 *blob = kmalloc(len + 12);
-    if (!blob) return;
-    put32(blob, CERT_PROP_DER);
-    put32(blob + 4, 1);
-    put32(blob + 8, len);
-    memcpy(blob + 12, der, len);
-    um_registry_set_bin(path, "Blob", blob, len + 12);
-    kfree(blob);
-}
-
-int NetImportRoots(const void *data, UINT32 len, char *err, int err_cap)
-{
-    net_lock();
-    int first = TlsRootCount(), n = TlsImportRoots(data, len, err, err_cap);
-    net_unlock();
-    /* (the new ones are at the end; roots are never removed, so their DER stays put) */
-    for (int i = first; i < first + n; i++) {
-        const UINT8 *der;
-        UINT32 dl;
-        net_lock();
-        bool ok = TlsRootCert(i, &der, &dl);
-        net_unlock();
-        if (ok) save_root(der, dl);
-    }
-    return n;
-}
-
-/* The personal store's certificates and keys into the registry again, in
- * order (00 onwards): false if one could not be written */
-static bool save_personal(void)
-{
-    UINT8 *buf = kmalloc(CERT_ROOM);
-    if (!buf) return false;
-    um_registry_delete_tree(PERSONAL_KEY);
-    bool all = true;
-    net_lock();
-    int slots = TlsPersonalSlots();
-    net_unlock();
-    for (int i = 0, k = 0; i < slots; i++) {
-        UINT32 cl = 0, kl = 0;
-        net_lock();
-        bool live = TlsPersonalName(i, NULL, 0, NULL, 0), ok = live && TlsPersonalExport(i, buf, CERT_ROOM, &cl, &kl);
-        net_unlock();
-        if (!live) continue;
-        if (!ok) { all = false; continue; }
-        char path[sizeof(PERSONAL_KEY) + 8];
-        ksnprintf(path, sizeof(path), "%s\\%02d", PERSONAL_KEY, k++);
-        um_registry_set_bin(path, "Certificates", buf, cl);
-        um_registry_set_bin(path, "Key", buf + cl, kl);
-    }
-    memset(buf, 0, CERT_ROOM);
-    kfree(buf);
-    return all;
-}
-
-int NetImportPfx(const void *data, UINT32 len, const char *password, char *name, int name_cap, char *err,
-                 int err_cap)
-{
-    net_lock();
-    int n = TlsImportPfx(data, len, password, name, name_cap, err, err_cap);
-    net_unlock();
-    if (n && !save_personal())
-        kprintf("[TLS] The certificate \"%s\" could not be saved: it lasts until NovaOS restarts\n", name_cap ? name : "?");
-    return n;
-}
-
-/* Does certutil's @id (a certificate's name, or its SHA-1 thumbprint in
- * hex, spaces and colons allowed) name the certificate @der, called @cn? */
-static bool cert_is(const char *id, const char *cn, const UINT8 *der, UINT32 len)
-{
-    bool same = true;
-    for (UINT32 i = 0; same; i++) {
-        char x = id[i], y = cn[i];
-        if (x >= 'A' && x <= 'Z') x += 32;
-        if (y >= 'A' && y <= 'Z') y += 32;
-        same = x == y;
-        if (!x) break;
-    }
-    if (same && cn[0]) return true;
-    UINT8 h[20];
-    mbedtls_sha1(der, len, h);
-    int n = 0;
-    for (const char *s = id; *s; s++) {
-        if (*s == ' ' || *s == ':') continue;
-        int v = *s >= '0' && *s <= '9' ? *s - '0' : *s >= 'a' && *s <= 'f' ? *s - 'a' + 10 :
-                *s >= 'A' && *s <= 'F' ? *s - 'A' + 10 : -1;
-        if (v < 0 || n >= 40 || v != ((h[n / 2] >> (n & 1 ? 0 : 4)) & 15)) return false;
-        n++;
-    }
-    return n == 40;
-}
-
-int NetDeleteRoots(const char *id, char *name, int name_cap, char *err, int err_cap)
-{
-    int removed = 0, builtin = 0;
-    if (name_cap) name[0] = '\0';
-    err[0] = '\0';
-    net_lock();
-    int n = TlsRootCount(), first = n - TlsUserRootCount();
-    net_unlock();
-    for (int i = n - 1; i >= 0; i--) {                       /* (from the end: removing renumbers the rest) */
-        char cn[72];
-        const UINT8 *der;
-        UINT32 dl;
-        bool imported = false;
-        net_lock();
-        bool hit = TlsRootName(i, cn, sizeof(cn), &imported) && TlsRootCert(i, &der, &dl) && cert_is(id, cn, der, dl);
-        UINT8 h[20];
-        if (hit) mbedtls_sha1(der, dl, h);
-        bool gone = hit && i >= first && TlsRemoveRoot(i);
-        net_unlock();
-        if (hit && i < first) builtin++;
-        if (!gone) continue;
-        removed++;
-        if (name_cap) ksnprintf(name, name_cap, "%s", cn);
-        char path[sizeof(ROOTS_KEY) + 48];
-        int o = ksnprintf(path, sizeof(path), "%s\\", ROOTS_KEY);
-        for (int k = 0; k < 20; k++) o += ksnprintf(path + o, sizeof(path) - o, "%02X", h[k]);
-        um_registry_delete_tree(path);
-    }
-    if (!removed)
-        ksnprintf(err, err_cap, "%s", builtin ? "A built-in root (from the Mozilla CA list) cannot be removed"
-                                              : "Cannot find object or property.");
-    return removed;
-}
-
-int NetDeletePersonal(const char *id, char *name, int name_cap, char *err, int err_cap)
-{
-    int removed = 0;
-    if (name_cap) name[0] = '\0';
-    err[0] = '\0';
-    net_lock();
-    int slots = TlsPersonalSlots();
-    net_unlock();
-    for (int i = 0; i < slots; i++) {
-        char cn[64];
-        const UINT8 *der;
-        UINT32 dl;
-        net_lock();
-        bool gone = TlsPersonalName(i, cn, sizeof(cn), NULL, 0) && TlsPersonalCert(i, &der, &dl) &&
-                    cert_is(id, cn, der, dl) && TlsPersonalRemove(i);
-        net_unlock();
-        if (!gone) continue;
-        removed++;
-        if (name_cap) ksnprintf(name, name_cap, "%s", cn);
-    }
-    if (!removed) ksnprintf(err, err_cap, "Cannot find object or property.");
-    else if (!save_personal()) kprintf("[TLS] The personal store could not be saved again\n");
-    return removed;
-}
-
-int NetPersonalSlots(void)
-{
-    net_lock();
-    int n = TlsPersonalSlots();
-    net_unlock();
-    return n;
-}
-
-void NetRestoreCertificates(void)
-{
-    UINT8 *buf = kmalloc(CERT_ROOM);
-    if (!buf) return;
-    int roots = 0, mine = 0;
-    UINT16 w[64];
-    for (UINT32 k = 0; ; k++) {                              /* the roots */
-        int wl = um_registry_enum_key(ROOTS_KEY, k, w, 63, NULL);
-        if (wl <= 0) break;
-        char path[sizeof(ROOTS_KEY) + 72];
-        int o = ksnprintf(path, sizeof(path), "%s\\", ROOTS_KEY);
-        for (int c = 0; c < wl && o < (int)sizeof(path) - 1; c++) path[o++] = w[c] < 0x80 ? (char)w[c] : '?';
-        path[o] = '\0';
-        int bl = um_registry_get_bin(path, "Blob", buf, CERT_ROOM);
-        for (int p = 0; bl > 0 && p + 12 <= bl; ) {        /* (its properties: id, 1, length, data) */
-            UINT32 id = get32(buf + p), pl = get32(buf + p + 8);
-            if (pl > (UINT32)bl - p - 12) break;
-            char err[80];
-            if (id == CERT_PROP_DER) {
-                net_lock();
-                roots += TlsImportRoots(buf + p + 12, pl, err, sizeof(err));
-                net_unlock();
-                break;
-            }
-            p += 12 + (int)pl;
-        }
-    }
-    for (int i = 0; i < 8; i++) {                            /* the personal store, in import order */
-        char path[sizeof(PERSONAL_KEY) + 8], name[64], err[80];
-        ksnprintf(path, sizeof(path), "%s\\%02d", PERSONAL_KEY, i);
-        int cl = um_registry_get_bin(path, "Certificates", buf, CERT_ROOM / 2);
-        int kl = cl > 0 ? um_registry_get_bin(path, "Key", buf + cl, CERT_ROOM - cl) : -1;
-        if (cl <= 0) break;
-        net_lock();
-        int ok = kl > 0 && TlsPersonalAdd(buf, (UINT32)cl, buf + cl, (UINT32)kl, name, sizeof(name), err, sizeof(err));
-        net_unlock();
-        if (ok) mine++;
-        else kprintf("[TLS] Personal certificate %d not restored: %s\n", i, kl > 0 ? err : "its key is missing");
-    }
-    memset(buf, 0, CERT_ROOM);
-    kfree(buf);
-    if (roots || mine)
-        kprintf("[TLS] Restored %d imported root%s and %d personal certificate%s from the registry\n",
-                roots, roots == 1 ? "" : "s", mine, mine == 1 ? "" : "s");
-}
-
-int NetPersonalCount(void)
-{
-    net_lock();
-    int n = TlsPersonalCount();
-    net_unlock();
-    return n;
-}
-
-bool NetPersonalName(int i, char *name, int name_cap, char *issuer, int issuer_cap)
-{
-    net_lock();
-    bool ok = TlsPersonalName(i, name, name_cap, issuer, issuer_cap);
-    net_unlock();
-    return ok;
-}
-
-int NetPersonalFind(const char *user)
-{
-    net_lock();
-    int i = TlsPersonalFind(user);
-    net_unlock();
-    return i;
 }
 
 /* -----------------------------------------------------------------------
@@ -972,7 +688,6 @@ static void net_thread(void *arg)
         for (int i = 0; i < NET_OPS && !busy; i++) busy = g_ops[i].in_use;
         sys_check_timeouts();
         check_timeouts();
-        http_poll();
         if (!g_announced && dhcp_supplied_address(&g_netif)) {
             char ip[16], gw[16], dns[16];
             NetFormatIp(ip4_addr_get_u32(netif_ip4_addr(&g_netif)), ip, sizeof(ip));
@@ -1088,7 +803,6 @@ void NetDetach(const NetAdapter *a)
 
 bool NetInitialize(void)
 {
-    TlsInit();                          /* (root store works without a NIC) */
     if (E1000Init()) g_nic = &g_e1000;
     else if (VirtioNetInit()) {
         g_nic = &g_virtio;
@@ -1098,7 +812,7 @@ bool NetInitialize(void)
 
     UINT8 mac[6];
     g_nic->mac(mac);
-    TlsStirEntropy(mac, sizeof(mac));
+    EntropyStir(mac, sizeof(mac));
     lwip_init();
     if (!netif_add_noaddr(&g_netif, NULL, netif_setup, netif_input)) {
         kprintf("[NET] netif_add failed\n");

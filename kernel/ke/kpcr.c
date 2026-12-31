@@ -35,8 +35,3 @@ void *KiGetCurrentThread(void)
     return thread;
 }
 
-void KiSetCurrentThread(void *Thread)
-{
-    KiGetCurrentKpcr()->CurrentThread = Thread;
-    KiGetCurrentKpcr()->WinCurrentThread = Thread;
-}

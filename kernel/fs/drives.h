@@ -57,8 +57,6 @@ typedef struct {
 int  DrivesVolumes(DriveVolume *out, int max);
 /* The volume with GUID @guid, by number, or with drive letter @letter */
 bool DrivesVolumeByGuid(const UINT8 guid[16], DriveVolume *out);
-bool DrivesVolumeByNumber(UINT32 number, DriveVolume *out);
-bool DrivesVolumeByLetter(char letter, DriveVolume *out);
 
 /* Without locks, for path lookups (a snapshot: the volumes may change
  * meanwhile): the volume number of drive @letter (0: none); the letter of

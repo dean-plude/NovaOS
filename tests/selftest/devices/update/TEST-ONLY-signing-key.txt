@@ -4,5 +4,5 @@
 # nothing: no NovaOS build trusts it.  tools/selftest.py signs the devices
 # suite's test channels with it and hands the public half to the virtual
 # machine through QEMU's fw_cfg (opt/novaos/update-key), which only the
-# machine's host can set (kernel/fs/update.c, docs/updates.md).
+# machine's host can set (userland/programs/novaupdate.c, docs/updates.md).
 03137bd7764db3a315566c0afcb5bcb2d9945168f062c13baa0f27b7debb3a5d

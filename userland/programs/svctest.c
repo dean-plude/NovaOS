@@ -17,7 +17,8 @@
  *
  * Its failure actions are kept, and carried out: a service that ends
  * without saying so is started again by services.exe as often as they say,
- * then left stopped, and one that was asked to stop stays stopped.
+ * then left stopped, and one that was asked to stop stays stopped.  What
+ * services.exe starts runs as the system.
  *
  * Also: run any other way, StartServiceCtrlDispatcher fails with
  * ERROR_FAILED_SERVICE_CONTROLLER_CONNECT; CopyFile keeps the source's
@@ -145,6 +146,20 @@ static DWORD elevation(void)
     return e;
 }
 
+/* It runs as the system (S-1-5-18), as what services.exe starts does */
+static BOOL as_system(void)
+{
+    static const BYTE sid[] = { 1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0 };
+    union { TOKEN_USER u; BYTE b[256]; } u;
+    HANDLE t;
+    DWORD n;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &t)) return FALSE;
+    BOOL yes = GetTokenInformation(t, TokenUser, &u, sizeof(u), &n) && EqualSid(u.u.User.Sid, (PSID)sid);
+    CloseHandle(t);
+    return yes;
+}
+
+static char *read_log(void);
 static void WINAPI service_main(DWORD argc, LPWSTR *argv)
 {
     g_status = RegisterServiceCtrlHandlerExW(argv[0], handler, &g_st);
@@ -158,6 +173,7 @@ static void WINAPI service_main(DWORD argc, LPWSTR *argv)
     note("%s", line);
     note("child %lu", (unsigned long)run_self(L"/child"));
     note("elevated %lu", (unsigned long)elevation());
+    if (as_system()) note("runs as the system");
     report(SERVICE_RUNNING, SERVICE_ACCEPT_STOP, 0, 0);
     WaitForSingleObject(g_stop, INFINITE);
     note("stopping");
@@ -240,6 +256,7 @@ static void failure_test(SC_HANDLE s)
         if (!now) return;
         pid = now;
     }
+    CHECK("what services.exe starts runs as the system, elevated", strstr(read_log(), "elevated 1\r\nruns as the system") != NULL);
     ControlService(s, DIE_CONTROL, &st);
     CHECK("the third time it is left stopped", !wait_other(s, pid, 4000, &sp) && sp.dwCurrentState == SERVICE_STOPPED);
     CHECK("StartService after that", StartServiceW(s, 0, NULL) && wait_state(s, SERVICE_RUNNING, &sp) == SERVICE_RUNNING);

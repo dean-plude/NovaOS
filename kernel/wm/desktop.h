@@ -26,7 +26,6 @@
 void DesktopInitialize(void);
 
 /* Render exactly one composited frame (wallpaper + windows + shell). */
-void DesktopRender(void);
 /* Where a program's tray icon is on the screen (UmTrayList's @slot; under
  * DesktopLock): false if it is not shown (hidden, or the tray is full) */
 bool DesktopTrayRect(int slot, GdiRect *r);
@@ -38,9 +37,6 @@ void DesktopRun(void *arg);
 /* Open the file or folder at full path @path as a double click on it does,
  * from any thread: the desktop loop does it.  False: there is none. */
 bool DesktopOpenPath(const char *path);
-
-/* Save drive C: and restart the PC */
-void DesktopRestart(void);
 
 /* Shut down, restart or sleep from any thread: the desktop loop saves
  * drive C: and does it (NtShutdownSystem, ExitWindowsEx, SetSuspendState).
@@ -86,14 +82,9 @@ bool DesktopAvailable(void);
  * is open, or @r reaches the dock (or its tooltips).  Desktop lock. */
 bool DesktopOverlayCovers(GdiRect r);
 
-/* Wallpaper / colour themes (Settings > Personalization) */
-int         DesktopThemeCount(void);
-const char *DesktopThemeName(int i);
-int         DesktopTheme(void);
+/* Wallpaper / colour themes (themes.h; Settings > Personalization) */
 bool        DesktopAurora(void);          /* native apps may adapt to the Aurora palette */
-void        DesktopSetTheme(int i);
+bool        DesktopSetTheme(int i);       /* false: there is no such theme */
 /* Draw the picture at C: path @path (a PNG, wallpaper.h) as the wallpaper:
- * the Aurora theme with it in place of the city */
+ * the Aurora theme with it in place of its scene */
 void        DesktopSetPicture(const char *path);
-/* A miniature of theme @i's wallpaper in @r */
-void        DesktopDrawThemePreview(int i, GdiRect r);

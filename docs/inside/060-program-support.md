@@ -10,8 +10,9 @@
     state as Windows lays them out, and Windows' fix-up of misaligned SSE
     moves.
   - Consoles: screen buffers on libvterm, and pseudo consoles (ConPTY) for
-    terminal hosts running `cmd.exe`. GUI programs start without a console
-    window.
+    terminal hosts running `cmd.exe`; the Terminal is one, and shows the
+    console a program asks for with `CREATE_NEW_CONSOLE`. GUI programs start
+    without a console window.
   - COM in-process and local (`LocalServer32`) servers, proxy/stub DLLs
     and calls between processes; drag and drop; a shared clipboard; `.lnk`
     shortcuts; Windows Installer packages.

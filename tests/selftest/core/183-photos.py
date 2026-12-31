@@ -50,7 +50,7 @@ def drive(nova):
 
 
 TESTS = [
-    Test('photos', 'taskkill /im photos.exe', [r'SUCCESS: .*"photos\.exe"'], builtin=True, before=drive,
+    Test('photos', 'taskkill /f /im photos.exe', [r'SUCCESS: .*"photos\.exe"'], builtin=True, before=drive,
          check=lambda nova: state['why']),
     Test('after photos was killed', 'echo the desktop carries on', [r'the desktop carries on'], builtin=True,
          boot_expect=[r'\[UM\] photos\.exe \(PID \d+\) exited with code [1-9]']),

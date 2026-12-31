@@ -141,17 +141,13 @@ order:
 4. **GDT and TSS**, CPU 0's KPCR (GS points at it in kernel mode), the
    **IDT**, the **HPET**, and the **local APIC** timer, calibrated.
 5. **Scheduler**; from here boot runs under the big kernel lock.
-6. The NT executive: **object manager**, **security reference monitor**
-   and the system token, **process manager**, **registry**, the
-   **system-call dispatcher** (`int 0x2E` and `SYSCALL`), **I/O manager**,
-   **section objects**, the **PE loader** and its user-mode stub pages,
-   the **VFS**, and **CSRSS**'s kernel half.
-7. Self-tests of user-pointer probing and the process manager, and three
-   boot test threads (`thread_a`, `thread_b`, `mem_test`).
+6. The way in for **system calls** (`int 0x2E` and `SYSCALL`).
+7. A self-test of user-pointer probing and copying.
 8. **Devices**: drive C:'s RAM disk, PCI, the Plug and Play tree, ACPI,
    the I/O APIC, the AML interpreter, the display, disks and the volume
    that keeps drive C:, other drives, the network, audio, then the Windows
-   program environment (`UmInit`).
+   program environment (`UmInit`): objects and handles, processes, the
+   registry, files, sections and rights are all `kernel/um/`.
 9. **The other CPUs** start (`smp_start`).
 10. **The desktop**: GDI, the window manager and shell, input (PS/2, USB,
     I2C-HID touchpads, Hyper-V's VMBus), the device-poll thread and the

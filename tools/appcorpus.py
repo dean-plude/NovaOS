@@ -1526,8 +1526,10 @@ def settle(nova, out, wait=120, stuck=None):
                     break
             second = ok                             # (only that one is closed again)
     for pid in sorted(started - ended, key=int):
-        o, _ = nova.run(f'taskkill /PID {pid}', 15)
+        o, _ = nova.run(f'taskkill /F /PID {pid}', 15)
         out += o
+        if 'Access is denied' in o:                 # (an administrator's)
+            out += nova.run(f'sudo taskkill /F /PID {pid}', 30)[0]
     if second:
         time.sleep(3)                               # (the stopped program's windows go)
         nova.qmp.type('exit\n')
@@ -1551,6 +1553,7 @@ def reopen_terminal(nova):
     time.sleep(1)
     nova.qmp.type('terminal\n')
     time.sleep(3)
+    nova.wait_open('novaterminal.exe', '[TERMINAL] Open', 20)
     out = nova.sr.read_new()
     nova.qmp.type('serial on\n')
     more, _ = nova.sr.wait('[TERM-DONE]', 30)

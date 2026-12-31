@@ -45,7 +45,7 @@ class CIRebuildTests(unittest.TestCase):
                 self.assertTrue(plan.scope(event, paths)['code'])
             for path in ('.github/workflows/nightly.yml', 'userland/store/catalog.json',
                          'tests/reference/Firefox.png', 'tools/bundle_firefox.py',
-                         'kernel/apps/store.c', 'tests/appcorpus/010-ripgrep.py'):
+                         'userland/programs/novastore.c', 'tests/appcorpus/010-ripgrep.py'):
                 self.assertTrue(plan.scope(event, [path])['corpus'])
             for path in ('kernel/ke/sched.c', 'tools/ci/plan.py', '.github/workflows/ci.yml',
                          'tests/tools/test_ci_rebuild.py'):

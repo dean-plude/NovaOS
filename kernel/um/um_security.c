@@ -22,7 +22,7 @@
  * it checks opens with um_access_check_sd.
  */
 #include "um_internal.h"
-#include "../wm/consent.h"
+#include "../wm/logon.h"
 #include "../ke/probe.h"
 #include "../ke/printf.h"
 #include "../ke/spinlock.h"
@@ -312,6 +312,24 @@ UmObject *um_token_new_user(UINT32 rid, bool elevated)
     return token_new(&t);
 }
 
+/* The system's own token (LocalSystem's, S-1-5-18): what services.exe and
+ * the services it starts run with, whoever is signed in */
+UmObject *um_token_new_system(void)
+{
+    UmToken t;
+    memset(&t, 0, sizeof(t));
+    sid_set(&t.user, g_system_sid, 0);
+    sid_set(&t.groups[t.ngroups++], g_admins_sid, GRP_ON | 0x08u /* SE_GROUP_OWNER */);
+    sid_set(&t.groups[t.ngroups++], g_everyone_sid, GRP_ON);
+    sid_set(&t.groups[t.ngroups++], g_users_sid, GRP_ON);
+    sid_set(&t.groups[t.ngroups++], g_auth_users_sid, GRP_ON);
+    /* every privilege from CreateToken (2) to CreateSymbolicLink (35), on as LocalSystem's are */
+    t.privs = t.privs_on = (1ull << 36) - (1ull << 2);
+    t.type = 1;
+    t.elevation = 2;
+    return token_new(&t);
+}
+
 /* The tokens of the accounts that signed in on the screen (um_accounts.c's
  * session): what the desktop's programs get.  A pair per account, kept
  * for the boot (programs started earlier hold theirs anyway) */
@@ -422,6 +440,7 @@ UINT32 um_integrity_gate(UmObject *o, UINT32 want, bool *limited, UINT32 *grante
     ob_unlock(s);
     UINT32 target = t ? um_token_integrity(t) : 0x2000, mine = um_caller_integrity();
     if (t) um_ob_unref(t);
+    if (target > 0x3000) target = 0x3000;                  /* (an administrator may open a service: SeDebugPrivilege) */
     if (mine >= target) return ST_SUCCESS;
     /* SYNCHRONIZE and PROCESS_QUERY_LIMITED_INFORMATION (a thread's
      * THREAD_QUERY_LIMITED_INFORMATION): GENERIC_EXECUTE's, all that
@@ -447,7 +466,7 @@ UINT32 um_integrity_gate(UmObject *o, UINT32 want, bool *limited, UINT32 *grante
  * ask for credentials, 2, 4 and 5 ask Yes or No; 5 by default) and
  * ConsentPromptBehaviorUser (0 refuse, 1 and 3 ask for an administrator's
  * credentials; 3 by default); EnableLUA 0 lets administrators elevate
- * without asking.  The prompt is wm/consent.c's, on the secure desktop.
+ * without asking.  The prompt is wm/logon.c's, on the secure desktop.
  * ----------------------------------------------------------------------- */
 #define UAC_POLICY "Machine\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System"
 
@@ -973,7 +992,7 @@ static UINT64 sys_query_token(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     um_ob_unref(to);
     if ((UINT32)a2 == 19) {                                    /* TokenLinkedToken: the other half of the split token */
         UINT32 ps = UmCurrent() && UmCurrent()->wow ? 4 : 8;
-        if (t.elevation != 2 && t.elevation != 3) return ST_NO_TOKEN;
+        if ((t.elevation != 2 && t.elevation != 3) || token_il(&t) == 0x4000) return ST_NO_TOKEN;
         if (ret_ptr && !put_u32(ret_ptr, ps)) return ST_ACCESS_VIOLATION;
         if ((UINT32)a4 < ps) return ST_BUFFER_TOO_SMALL;
         UINT32 rid = um_account_rid_of_sid(t.user.sid);
@@ -1048,7 +1067,7 @@ static UINT64 sys_query_token(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     case 11: out_groups(&o, t.restricted, t.nrestricted, true); break;          /* TokenRestrictedSids */
     case 12: v = 1; out_put(&o, 0, &v, 4); break;                               /* TokenSessionId */
     case 15: v = t.sandbox_inert; out_put(&o, 0, &v, 4); break;                 /* TokenSandBoxInert */
-    case 18: v = t.elevation ? t.elevation : 1; out_put(&o, 0, &v, 4); break;   /* TokenElevationType */
+    case 18: v = t.elevation && token_il(&t) != 0x4000 ? t.elevation : 1; out_put(&o, 0, &v, 4); break;   /* TokenElevationType */
     case 20: v = t.elevation == 2; out_put(&o, 0, &v, 4); break;                /* TokenElevation */
     case 21: v = t.nrestricted ? 1 : 0; out_put(&o, 0, &v, 4); break;           /* TokenHasRestrictions */
     case 23: case 24: case 26: case 29:                                         /* virtualization, UIAccess, AppContainer */

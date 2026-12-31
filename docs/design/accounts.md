@@ -28,9 +28,13 @@ profile path works unchanged.
 | A user's hive | `HKEY_USERS\<SID>` (`HKCU` for that user's processes) |
 
 The SAM key cannot be opened from user mode by anyone, administrators
-included; only the kernel's account code reads it, as on Windows only LSA
-does.  A password is stored as an Argon2id hash (Monocypher, already in the
-tree; 2 MiB, 3 passes, a 16-byte random salt), never in clear.  Account SIDs
+included, but for `lsass.exe` (`userland/programs/lsass.c`), as on Windows.
+It checks passwords, changes accounts and makes and deletes profiles; the
+kernel, which reads the accounts for the tokens it makes, asks it
+(`userland/include/novalsa.h`) after looking at who called.  The desktop
+starts it before the sign-in screen, with the system's token, and again
+within a second or two if it ends.  A password is stored as an Argon2id
+hash (Monocypher; 2 MiB, 3 passes, a 16-byte random salt), never in clear.  Account SIDs
 are `S-1-5-21-1000-2000-3000-<RID>`, under the machine SID NovaOS already used.
 
 The first account (RID 1001) is made from the name typed in Setup (the
@@ -72,7 +76,8 @@ the first sign-in.
 Win+L and `LockWorkStation` lock the screen for the account signed in.
 While it shows, no program gets the keyboard or the mouse.  A wrong
 password says "The password is incorrect. Try again." and refuses the next
-try for a second.
+try for a second.  `lsass.exe` checks the password while the screen says
+"Signing in...".
 
 The kernel entry point is NovaOS's private `NtNovaAccount` call (list, get,
 find, add, delete, set or change a password, logon, load or delete a

@@ -87,7 +87,6 @@ set(LWIP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/lwip/src")
 set(MBEDTLS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/mbedtls")
 set(UACPI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/uacpi")
 set(VTERM_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/libvterm")
-set(MONOCYPHER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/monocypher")
 
 set(KERNEL_INCLUDE_DIRS
     "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -98,7 +97,6 @@ set(KERNEL_INCLUDE_DIRS
     "${MBEDTLS_DIR}/include"
     "${UACPI_DIR}/include"
     "${VTERM_DIR}/include"
-    "${MONOCYPHER_DIR}"
 )
 
 # -------------------------------------------------------------------------
@@ -189,11 +187,8 @@ set(KERNEL_C_SOURCES
     fs/reset.c
     fs/bootlog.c
     net/net.c
-    net/tls.c
-    net/pfx.c
-    net/tls_roots.c
-    net/tls_platform.c
-    net/http.c
+    ke/entropy.c
+    ke/mbedtls_platform.c
     net/sock.c
     net/wfp.c
     net/firewall.c
@@ -218,9 +213,12 @@ set(KERNEL_C_SOURCES
     um/um_driver.c
     um/um_registry.c
     um/um_accounts.c
+    um/um_ask.c
     um/um_crash.c
     um/um_eventlog.c
+    um/um_report.c
     um/um_setup.c
+    um/um_system.c
     um/um_security.c
     ke/main.c
     ke/version.c
@@ -235,12 +233,6 @@ set(KERNEL_C_SOURCES
     ke/waitq.c
     ke/probe.c
     ke/probe_test.c
-    ob/ob.c
-    ps/ps.c
-    ps/ps_test.c
-    cm/cm.c
-    se/se.c
-    io/io.c
     nt/ci.c
     nt/cng.c
     nt/ci_roots.c
@@ -261,8 +253,6 @@ set(KERNEL_C_SOURCES
     nt/ndis.c
     nt/wdi.c
     nt/wpa.c
-    nt/eap.c
-    nt/sae.c
     nt/ntoskrnl.c
     nt/pnp.c
     nt/po.c
@@ -281,13 +271,6 @@ set(KERNEL_C_SOURCES
     nt/win11.c
     nt/zw.c
     io/pnp.c
-    mm/vma.c
-    mm/section.c
-    ldr/ldr.c
-    ldr/user_stubs.c
-    ps/csrss.c
-    fs/vfs.c
-    fs/initrd.c
     fs/ramfs.c
     fs/fsec.c
     gdi/gdi.c
@@ -299,24 +282,17 @@ set(KERNEL_C_SOURCES
     wm/wm.c
     wm/desktop.c
     wm/logon.c
-    wm/consent.c
+    wm/themes.c
     wm/wallpaper.c
     wm/clipboard.c
     wm/input.c
     wm/kbdlayout.c
     wm/tablet.c
     apps/apps.c
-    apps/terminal.c
     apps/ui.c
     apps/appinfo.c
     apps/glyphs.c
-    apps/settings.c
-    apps/settings_firewall.c
-    apps/settings_bluetooth.c
-    apps/settings_update.c
-    apps/settings_apps.c
     apps/iconset.c
-    apps/store.c
     lib/string.c
 )
 
@@ -334,7 +310,8 @@ file(GLOB LWIP_SOURCES
 set_source_files_properties(${LWIP_SOURCES} PROPERTIES COMPILE_OPTIONS "-w")
 list(APPEND KERNEL_C_SOURCES ${LWIP_SOURCES})
 
-# Mbed TLS 3.6.7 (third_party/mbedtls, Apache-2.0): TLS 1.2/1.3 and X.509.
+# Mbed TLS 3.6.7 (third_party/mbedtls, Apache-2.0): hashes, AES,
+# signatures and X.509.
 # Configured by net/port/mbedtls_nova_config.h (MBEDTLS_CONFIG_FILE, set
 # for every kernel source below so all users see the same configuration).
 file(GLOB MBEDTLS_SOURCES "${MBEDTLS_DIR}/library/*.c")
@@ -354,12 +331,6 @@ file(GLOB VTERM_SOURCES "${VTERM_DIR}/src/*.c")
 set_source_files_properties(${VTERM_SOURCES} PROPERTIES COMPILE_OPTIONS
     "-w;-include;${CMAKE_CURRENT_SOURCE_DIR}/apps/vterm_libc.h")
 list(APPEND KERNEL_C_SOURCES ${VTERM_SOURCES})
-
-# Monocypher 4.0.2 (third_party/monocypher, BSD-2-Clause): Ed25519, which
-# checks the update channel's signature (fs/update.c)
-set(MONOCYPHER_SOURCES "${MONOCYPHER_DIR}/monocypher.c" "${MONOCYPHER_DIR}/monocypher-ed25519.c")
-set_source_files_properties(${MONOCYPHER_SOURCES} PROPERTIES COMPILE_OPTIONS "-w")
-list(APPEND KERNEL_C_SOURCES ${MONOCYPHER_SOURCES})
 
 # The Windows userland (userland/, tools/build_userland.py): system DLLs and
 # programs built with clang for x86_64-pc-windows-msvc, embedded as data and

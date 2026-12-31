@@ -18,7 +18,6 @@
 #include "../../ke/scheduler.h"
 #include "../../ke/idle.h"
 #include "../../ke/sleep.h"
-#include "../../ps/ps.h"
 #include "../../hal/ps2.h"
 #include "../../hal/ioapic.h"
 #include "../../hal/throttle.h"
@@ -155,19 +154,14 @@ static void dump_frame(InterruptFrame *f)
  *
  * A ring-3 thread raised an exception nothing else handles (programs'
  * exceptions normally go to their SEH handlers, UmUserException).
- * Instead of halting the machine, end its program or mark its process as
- * exited and retire the faulting thread: it never returns to user mode,
- * and the scheduler switches to other work.  Only called for faults taken
+ * Instead of halting the machine, end its program: the faulting thread
+ * never returns to user mode, and the scheduler switches to other work.  Only called for faults taken
  * in ring 3.
  * ----------------------------------------------------------------------- */
 static void __attribute__((noreturn))
 terminate_faulting_user_thread(NTSTATUS status, InterruptFrame *f, uint64_t addr)
 {
-    if (sched_current()->um)                  /* a kernel/um program: end it */
-        UmFault(status, f->rip, addr);
-    PEPROCESS proc = PsGetCurrentProcess();
-    if (proc) PsTerminateProcess(proc, status);
-
+    if (sched_current()->um) UmFault(status, f->rip, addr);
     Thread *t = sched_current();
     kprintf("[IDT] Terminating faulting user thread '%s' (TID %lu), status 0x%x\n",
             t->name, t->tid, (UINT32)status);

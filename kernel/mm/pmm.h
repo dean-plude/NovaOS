@@ -98,12 +98,6 @@ size_t pmm_free_now(void);
 size_t pmm_ram_pages(void);
 
 /*
- * Mark a physical range as used (prevents allocation of those pages).
- * Used to protect firmware regions, MMIO, etc.
- */
-void pmm_mark_used(uintptr_t pa, size_t size);
-
-/*
  * Mark a physical range as free (makes those pages available).
  * Used after reclaiming bootloader/ACPI memory.
  */

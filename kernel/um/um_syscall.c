@@ -13,9 +13,11 @@
  */
 
 #include "um_internal.h"
+#include "../../userland/include/novacon.h"
 #include "../ke/smp.h"
 #include "../ke/syscall.h"
 #include "../ke/probe.h"
+#include "../ke/timezone.h"
 #include "../ke/printf.h"
 #include "../mm/vmm.h"
 #include "../mm/pmm.h"
@@ -2423,12 +2425,11 @@ static void process_ob_destroy(UmObject *o)
  * HandleList + HandleCount (flag 16: of the inheritable handles only
  * these go to the child, PROC_THREAD_ATTRIBUTE_HANDLE_LIST);
  * out: Process, Thread, ProcessId, ThreadId.  The new process
- * shares the creator's console, or (flag 8) gets a new one in a Terminal
- * window of its own. */
+ * shares the creator's console, or is on the pseudo console it names. */
 #define NCP_INHERIT    1u
 #define NCP_NO_CONSOLE 2u
 #define NCP_SUSPENDED  4u              /* CREATE_SUSPENDED */
-#define NCP_NEW_CONSOLE 8u             /* CREATE_NEW_CONSOLE */
+                                       /* (8 was CREATE_NEW_CONSOLE: kernel32 makes the console now) */
 #define NCP_HANDLE_LIST 16u            /* inherit only the handles listed */
 #define NCP_LIST_MAX   2048
 #define NCP_ENV_MAX    (64 * 1024)
@@ -2514,13 +2515,6 @@ static UINT64 sys_nova_create_process(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4
      * program stays pinned, the folder referenced) */
     bool pinned = false;
     UmConsole *con = pseudo ? (UmConsole *)pseudo->ptr : (flags & NCP_NO_CONSOLE) ? NULL : p->con;
-    int con_wnd = 0;                                /* CREATE_NEW_CONSOLE: console programs get a window */
-    if (!st && !pseudo && (flags & NCP_NEW_CONSOLE) && !(flags & NCP_NO_CONSOLE) && um_pe_subsystem(exe) == 3) {
-        bkl_acquire();                              /* (the Terminal's state: under the big lock) */
-        con_wnd = TerminalConsoleNew(image, cwd, &con);
-        bkl_release();
-        if (!con_wnd) st = ST_NO_MEMORY;
-    }
     if (!st) {
         RamfsPin(exe);
         RamfsRef(cwd);
@@ -2528,6 +2522,7 @@ static UINT64 sys_nova_create_process(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4
         c = um_spawn_image(exe, cwd, con, true, UM_ELEVATE_MANIFEST, err, sizeof(err));
         if (!c) {
             kprintf("[UM] %s (PID %u): CreateProcess(%s) failed: %s\n", p->name, p->pid, image, err);
+            ksnprintf(p->start_error, sizeof(p->start_error), "%s", err);
             st = strstr(err, "not found") ? 0xC0000135u : strstr(err, "memory") ? ST_NO_MEMORY :
                  strstr(err, "canceled by the user") ? 0xC000042Cu :      /* STATUS_ELEVATION_REQUIRED: No at UAC's prompt */
                  strstr(err, "(UAC)") ? 0xC0000022u : 0xC000007Bu;
@@ -2563,12 +2558,12 @@ static UINT64 sys_nova_create_process(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4
         c = um_spawn_finish(c, exe, cmd, &opts, err, sizeof(err));
         if (!c) {
             kprintf("[UM] %s (PID %u): CreateProcess(%s) failed: %s\n", p->name, p->pid, image, err);
+            ksnprintf(p->start_error, sizeof(p->start_error), "%s", err);
             st = strstr(err, "memory") ? ST_NO_MEMORY : 0xC000007Bu;
         }
     }
     um_unlock_excl(&p->lock);
     if (pinned) { RamfsUnpin(exe); RamfsUnref(cwd); }
-    if (con_wnd && st) { bkl_acquire(); TerminalConsoleAdopt(con_wnd, NULL); bkl_release(); }   /* not started: close the window */
     DesktopUnlock();
     if (pseudo) um_ob_unref(pseudo);
     kfree(cmd);
@@ -2586,13 +2581,6 @@ static UINT64 sys_nova_create_process(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4
     c->exit_ob = o;
     if (c->exited) o->signaled = true;
     ob_unlock(s);
-    if (con_wnd) {                                              /* the window holds the process */
-        DesktopLock();
-        bkl_acquire();
-        if (!TerminalConsoleAdopt(con_wnd, c)) UmKill(c, 1);    /* (closed already) */
-        bkl_release();
-        DesktopUnlock();
-    }
     UINT64 hp = um_handle_new_object(p, o);
     UmThread *t0 = c->threads[0];
     UINT64 ht = t0 ? um_handle_new_object(p, &t0->ob) : 0;
@@ -2707,7 +2695,6 @@ static UINT64 sys_terminate_process(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     um_exit_process((UINT32)a2);
 }
 
-extern long long nova_time(long long *t);         /* net/tls_platform.c: RTC as Unix time */
 static UINT64 g_tsc0, g_tsc_hz;
 
 UINT64 um_now_100ns(void)
@@ -3197,14 +3184,47 @@ static bool clip_name(UINT64 ptr, char *name)
  * many there are. */
 enum { CON_GET_MODE, CON_SET_MODE, CON_READ_INPUT, CON_PEEK_INPUT, CON_WRITE_INPUT,
        CON_COUNT_INPUT, CON_FLUSH_INPUT, CON_GET_SIZE, CON_PROCESS_LIST,
-       CON_SET_CURSOR, CON_GET_CURSOR_INFO, CON_SET_CURSOR_INFO,
-       /* (32 on: the screen-buffer calls take the numbers after 11) */
-       CON_PSEUDO_CREATE = 32, CON_PSEUDO_RESIZE, CON_PSEUDO_INPUT, CON_PSEUDO_OUTPUT, CON_PSEUDO_EOF };
+       CON_SET_CURSOR, CON_GET_CURSOR_INFO, CON_SET_CURSOR_INFO };
+/* (the screen-buffer calls take the numbers after 11, a pseudo console's 32
+ * on: userland/include/novacon.h) */
 
+/* The last handle to a pseudo console closed.  Its programs may keep the
+ * console, except NovaOS's Terminal's, when its process ended without
+ * letting go of it (CON_HOST_LEAVE): they end with it */
 static void pseudo_console_destroy(UmObject *o)
 {
-    um_console_set_output_object((UmConsole *)o->ptr, NULL);   /* (its programs may keep the console) */
-    UmConsoleRelease((UmConsole *)o->ptr);
+    UmConsole *c = (UmConsole *)o->ptr;
+    if (um_console_host(c)) UmKillConsole(c, UM_STATUS_CONTROL_C_EXIT);
+    um_console_set_output_object(c, NULL);
+    UmConsoleRelease(c);
+}
+
+/* CON_HOST_*: NovaOS's Terminal and the console in its window */
+static UINT32 console_host_call(UmProcess *p, UmConsole *c, UINT32 op, UINT64 buf, UINT32 len, UINT32 *res)
+{
+    if (op == CON_HOST_INFO) {
+        NovaConInfo i = { UmConsoleInputMode(c), UmConsoleOutputMode(c), UmConsoleCursorStyle(c) };
+        um_console_set_host(c, p->pid);
+        return NT_SUCCESS(CopyToUser((void *)(uintptr_t)buf, &i, sizeof(i))) ? ST_SUCCESS : UM_STATUS_ACCESS_VIOLATION;
+    }
+    if (op == CON_HOST_LEAVE) { um_console_set_host(c, 0); return ST_SUCCESS; }
+    if (op == CON_HOST_KILL) { UmKillConsole(c, len); return ST_SUCCESS; }
+    if (op == CON_HOST_RESIZE) {
+        INT16 cols = (INT16)(UINT16)len, rows = (INT16)(UINT16)(len >> 16);
+        if (cols <= 0 || rows <= 0) return ST_INVALID_PARAMETER;
+        UmConsoleSetSize(c, cols, rows);
+        return ST_SUCCESS;
+    }
+    UmConInput recs[64];
+    while (*res < len) {
+        UINT32 k = len - *res < 64 ? len - *res : 64;
+        if (!NT_SUCCESS(CopyFromUser(recs, (const void *)(uintptr_t)(buf + *res * sizeof(UmConInput)), k * sizeof(UmConInput))))
+            return UM_STATUS_ACCESS_VIOLATION;
+        UINT32 put = (UINT32)UmConsolePushInput(c, recs, (int)k);
+        *res += put;
+        if (put < k) break;                             /* full */
+    }
+    return ST_SUCCESS;
 }
 
 static UINT64 nova_console_on(UmProcess *p, UmConsole *c, UmHandleKind kind, UINT32 screen,
@@ -3239,13 +3259,15 @@ static UINT64 sys_nova_console(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         }
         return ST_SUCCESS;
     }
-    if ((UINT32)a2 == CON_PSEUDO_RESIZE || (UINT32)a2 == CON_PSEUDO_INPUT ||
-        (UINT32)a2 == CON_PSEUDO_OUTPUT || (UINT32)a2 == CON_PSEUDO_EOF) {
+    if ((UINT32)a2 >= CON_PSEUDO_RESIZE && (UINT32)a2 <= CON_HOST_LEAVE) {
         UmObject *o = um_handle_object(p, a1, UO_PSEUDO_CONSOLE);
         if (!o) return ST_INVALID_HANDLE;
         UmConsole *c = (UmConsole *)o->ptr;
         UINT32 result = 0;
-        if ((UINT32)a2 == CON_PSEUDO_RESIZE) {
+        if ((UINT32)a2 >= CON_HOST_INFO) {
+            UINT32 st = console_host_call(p, c, (UINT32)a2, a3, (UINT32)a4, &result);
+            if (st) { um_ob_unref(o); return st; }
+        } else if ((UINT32)a2 == CON_PSEUDO_RESIZE) {
             INT16 cols = (INT16)(UINT16)a4, rows = (INT16)(UINT16)(a4 >> 16);
             if (cols <= 0 || rows <= 0) { um_ob_unref(o); return ST_INVALID_PARAMETER; }
             UmConsolePseudoResize(c, cols, rows);
@@ -3547,7 +3569,7 @@ static UINT64 sys_watch_dir(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 
 void um_syscall_init(void)
 {
-    g_boot_time = ((UINT64)nova_time(NULL) + UINT64_C(11644473600)) * 10000000ULL;
+    g_boot_time = ((UINT64)TzUnixNow() + UINT64_C(11644473600)) * 10000000ULL;
     g_boot_ticks = sched_ticks();
     g_tsc0 = rdtsc();
     RamfsSetClock(um_now_100ns);

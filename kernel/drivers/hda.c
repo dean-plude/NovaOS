@@ -206,7 +206,6 @@ static int g_busy;                      /* codec commands in progress (setup, ja
 static void lock_codecs(void)   { while (__atomic_exchange_n(&g_busy, 1, __ATOMIC_ACQUIRE)) pause_cpu(); }
 static void unlock_codecs(void) { __atomic_store_n(&g_busy, 0, __ATOMIC_RELEASE); }
 
-static inline UINT8  rd8(UINT32 r)            { return *(volatile UINT8 *)(g.mmio + r); }
 static inline UINT16 rd16(UINT32 r)           { return *(volatile UINT16 *)(g.mmio + r); }
 static inline UINT32 rd32(UINT32 r)           { return *(volatile UINT32 *)(g.mmio + r); }
 static inline void   wr8(UINT32 r, UINT8 v)   { *(volatile UINT8 *)(g.mmio + r) = v; }

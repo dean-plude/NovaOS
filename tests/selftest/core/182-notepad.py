@@ -61,7 +61,7 @@ def drive(nova):
 
 
 TESTS = [
-    Test('notepad', 'taskkill /im notepad.exe', [r'SUCCESS: .*"notepad\.exe"'], builtin=True, before=drive,
+    Test('notepad', 'taskkill /f /im notepad.exe', [r'SUCCESS: .*"notepad\.exe"'], builtin=True, before=drive,
          check=lambda nova: state['why']),
     Test('after notepad was killed', 'type C:\\Documents\\Untitled.txt', [re.escape((NOTE * 2).rstrip())], builtin=True,
          boot_expect=[r'\[UM\] notepad\.exe \(PID \d+\) exited with code [1-9]']),

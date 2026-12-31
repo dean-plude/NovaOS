@@ -34,6 +34,7 @@
 #include "../hal/pci.h"
 #include "../io/pnp.h"
 #include "../fs/setupapi.h"
+#include "../../userland/include/novasys.h"
 #include "../drivers/virtio_gpu.h"
 #include "../ke/scheduler.h"
 #include "../ke/smp.h"
@@ -75,10 +76,10 @@
 #define GUI_MAX_WINDOWS   64
 #define GUI_QUEUE         256
 #define GUI_TIMERS        16
-#define GUI_MAX_W         2560
-#define GUI_MAX_H         1600
+#define GUI_MAX_W         3840                         /* (bitmap pixels: 1920x1200 at scale 2) */
+#define GUI_MAX_H         2400
 #define GUI_BITMAP_VA     UINT64_C(0x00007FF900000000)
-#define GUI_BITMAP_STRIDE UINT64_C(0x01000000)          /* 16 MiB apart */
+#define GUI_BITMAP_STRIDE UINT64_C(0x04000000)          /* 64 MiB apart */
 
 /* GuiCreate.flags */
 #define GUI_POPUP       0x01    /* menus, drop-downs: no frame, above everything, no focus */
@@ -109,6 +110,7 @@ typedef struct {
     WND        *wnd;
     UINT32      id;                 /* handle value the program sees */
     UINT32      hwnd;               /* user32's HWND for it (CTL_SET_HWND), seen by other processes */
+    UINT32      cls;                /* and its class' name, hashed */
     INT32       uc[4];              /* user32's client area: offset in the frame, size (uc[2] 0: unknown) */
     UINT32      flags;              /* GUI_* */
     UINT64      bitmap;             /* user VA of the client bitmap */
@@ -460,8 +462,9 @@ static void gui_paint(WND *w)
 static UmProcess *active_process(void)
 {
     WND *w = WmActiveWindow();
-    if (w && w->on_paint == gui_paint && w->user) return ((GuiWin *)w->user)->proc;
-    return TerminalProgram(w);                  /* a console program while its Terminal is active */
+    if (!w || w->on_paint != gui_paint || !w->user) return NULL;
+    UmProcess *p = ((GuiWin *)w->user)->proc, *c = um_console_front(p);
+    return c ? c : p;                           /* a console program while its Terminal is active */
 }
 
 static UINT32 g_clip_pid;                       /* the process whose ClipCursor holds (0: none) */
@@ -706,7 +709,7 @@ static bool gui_tick(WND *w)
     if (active) g->seen_activations = w->activations;
     if (active != g->was_active || again) {
         g->was_active = active;
-        enqueue(g, WM_ACTIVATE, active ? 1 : 0, 0, 0, 0);
+        enqueue(g, WM_ACTIVATE, active ? 1 : 0, InputModifiers(), 0, 0);
         any = true;
     }
 
@@ -1214,7 +1217,8 @@ static UINT64 sys_gui_killtimer(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
  * kernel which handle each desktop window has:
  *  21 HWND_TAG   returns this process's tag (GUI_TAG_MIN..GUI_TAGS-1)
  *  22 SET_HWND   arg: the user32 handle of window id hwnd; ptr (may be 0)
- *                <- { client x, y in the frame, client w, h } as user32 has it
+ *                <- { client x, y in the frame, client w, h } as user32 has it,
+ *                and its class' name hashed (WINDOWS)
  *  23 FOREIGN    arg: a handle of another process; ptr -> { pid, thread,
  *                state (CTL_GET_RECT's), client x, y, w, h, frame x, y, w, h }.
  *                Returns 2 for a desktop (top-level) window, 1 for another
@@ -1507,11 +1511,27 @@ static UINT64 sys_gui_killtimer(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 /* SHELL_OPEN: ptr = 1,024 bytes with a full path, UTF-8, NUL-terminated:
  * the desktop opens it as a double click on it does (a folder in File
  * Explorer, a document in its app, a program, a package, a shortcut's
- * target), as the user; so not for programs of low integrity (a
- * browser's sandbox).  hwnd and arg are 0.  Returns 1 if there is such
- * a file or folder */
+ * target); or an "ms-settings:" name's page of Settings, or "nova-app:"
+ * and an app's name (desktop.c, app_uri).  As the user, so not for programs
+ * of low integrity (a browser's sandbox).  hwnd and arg are 0.  Returns 1
+ * if there is such a file, folder or app */
 #define CTL_SHELL_OPEN     66
-/* 67: SETUP_CTL, the installer (fs/setupapi.h, um_setup.c) */
+/* 67: SETUP_CTL, the installer (fs/setupapi.h, um_setup.c)
+ * 68: SYSTEM_CTL, what Settings asks (userland/include/novasys.h, um_system.c) */
+/* Other processes' desktop windows, by user32 handle (hwnd is 0):
+ *  69 WINDOWS     arg: a class' name hashed as SET_HWND has it, or 0 for any;
+ *                 ptr -> UINT32 handles[64], the topmost first; returns how
+ *                 many (user32's FindWindow)
+ *  70 FOREGROUND  arg: a handle: that window comes to the front with the
+ *                 keyboard; not for programs of low integrity.  Returns 1,
+ *                 0 without such a window (SetForegroundWindow) */
+#define CTL_WINDOWS        69
+#define CTL_FOREGROUND     70
+/* LAYER: ptr = NovaLayer (userland/include/novalayer.h): the window (hwnd),
+ * not shown yet, is over the others, and its pixels are drawn by their
+ * opacity over what the layer says, as with GLASS.  LAYER_SECURE is
+ * logonui.exe's (user32's NovaSetLayer, for novaui.dll).  Returns 1 */
+#define CTL_LAYER          71
 #define GUI_TAGS         2048
 #define GUI_TAG_MIN      4               /* keeps every handle above 0xFFFF */
 #define GUI_TAG_SHIFT    14
@@ -2129,6 +2149,10 @@ static UmProcess *tag_process(UINT32 h)
     return h >= 0x10000 ? g_tag_proc[(h >> GUI_TAG_SHIFT) % GUI_TAGS] : NULL;
 }
 
+/* logonui.exe's windows (UAC's prompt) are out of other programs' reach:
+ * no messages, drops or pixels for them */
+static bool out_of_reach(const UmProcess *to) { return to && to->pid == um_system_pid(UM_LOGONUI); }
+
 static UINT64 xmsg_send(UmProcess *p, UINT64 hwnd, UINT64 ptr)
 {
     UINT32 hd[2];
@@ -2140,7 +2164,7 @@ static UINT64 xmsg_send(UmProcess *p, UINT64 hwnd, UINT64 ptr)
     UINT32 seq = 0;
     IrqState s = spin_lock_irqsave(&g_gui_lock);
     UmProcess *to = tag_process((UINT32)hwnd);
-    if (to && to != p && !to->exited) {
+    if (to && to != p && !to->exited && !out_of_reach(to)) {
         for (int i = 0; i < XMSG_SLOTS; i++) {
             XMsg *m = &g_xmsg[i];
             if (m->seq) continue;
@@ -2311,6 +2335,7 @@ static UINT64 embed_ctl(UmProcess *p, UINT64 hwnd, UINT64 target, UINT64 ptr)
     UmProcess *tp = tag_process((UINT32)target);
     GuiWin *g = win_by_hwnd((UINT32)target);
     if (g && g->proc == p) g = NULL;            /* (a window of its own: user32's) */
+    if (out_of_reach(tp)) g = NULL, tp = NULL;
     int pend = -1;
     for (int i = 0; i < EMBED_PENDING; i++) if (g_embed_pending[i].hwnd == (UINT32)target) pend = i;
     if (in[0] == 0) {                           /* let it go */
@@ -2368,7 +2393,7 @@ static UINT64 xblit(UmProcess *p, UINT64 target, UINT64 ptr)
     UINT64 rv = 0;
     DesktopLock();
     GuiWin *g = win_by_hwnd((UINT32)target);
-    if (g && g->proc != p) {
+    if (g && g->proc != p && !out_of_reach(g->proc)) {
         int ox = g->uc[2] > 0 && !(b.dir & 2) ? g->uc[0] : 0, oy = g->uc[2] > 0 && !(b.dir & 2) ? g->uc[1] : 0;
         if (ox < 0) ox = 0;
         if (oy < 0) oy = 0;
@@ -2912,6 +2937,29 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         DesktopUnlock();
         return r;
     }
+    if (a2 == CTL_WINDOWS) {
+        UINT32 out[64];
+        int z[64], n = 0;
+        DesktopLock();
+        for (int i = 0; i < GUI_MAX_WINDOWS; i++) {
+            const GuiWin *g = &g_win[i];
+            if (!g->used || !g->hwnd || !g->wnd || g->host || g->wnd->away || g->proc == p || (a3 && g->cls != (UINT32)a3)) continue;
+            int j = n < 64 ? n++ : 63;
+            while (j > 0 && z[j - 1] < g->wnd->z) { z[j] = z[j - 1]; out[j] = out[j - 1]; j--; }
+            z[j] = g->wnd->z; out[j] = g->hwnd;
+        }
+        DesktopUnlock();
+        return NT_SUCCESS(CopyToUser((void *)(uintptr_t)a4, out, (size_t)n * sizeof(UINT32))) ? (UINT64)n : 0;
+    }
+    if (a2 == CTL_FOREGROUND) {
+        if (um_caller_integrity() < 0x2000) return 0;
+        DesktopLock();
+        GuiWin *g = win_by_hwnd((UINT32)a3);
+        bool ok = g && !g->host && g->wnd && g->wnd->visible;
+        if (ok) WmSetActive(g->wnd);
+        DesktopUnlock();
+        return ok ? 1 : 0;
+    }
     if (a2 == CTL_WINDOW_TOPS) {
         WND *open[WM_MAX_WINDOWS];
         INT32 tops[64];
@@ -2968,6 +3016,7 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         if (bytes && !NT_SUCCESS(CopyFromUser(buf + 5, (const void *)(uintptr_t)(a4 + 16), bytes))) { kfree(buf); return 0; }
         IrqState s = spin_lock_irqsave(&g_gui_lock);
         GuiWin *g = win_by_id((UINT32)a3);
+        if (g && !g->accept) g = NULL;
         void *old = NULL;
         UINT32 seq = 0;
         if (g) {
@@ -3053,16 +3102,17 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     if (a2 == CTL_PNP) return pnp_ctl(a3, a4);
     if (a2 == CTL_EVENTLOG) return UmEventLogCtl(a3, a4);
     if (a2 == SETUP_CTL) return UmSetupCtl(a3, a4);
+    if (a2 == SYSTEM_CTL) return UmSystemCtl(a3, a4);
     if (a2 == CTL_SET_CURSOR_POS) return cursor_set_pos(p, a4);
     if (a2 == CTL_CLIP_CURSOR) return cursor_clip(p, a3, a4);
     if (a2 == CTL_FOREIGN) return hwnd_foreign((UINT32)a3, a4);
     if (a2 == CTL_SET_HWND) {
-        INT32 uc[4] = { 0 };
+        INT32 uc[5] = { 0 };
         if (a4 && !NT_SUCCESS(CopyFromUser(uc, (const void *)(uintptr_t)a4, sizeof(uc)))) return 0;
         IrqState s = spin_lock_irqsave(&g_gui_lock);
         GuiWin *g = win_of_handle(p, a1);
         bool fresh = g && g->hwnd != (UINT32)a3;
-        if (g) { g->hwnd = (UINT32)a3; if (a4) memcpy(g->uc, uc, sizeof(uc)); }
+        if (g) { g->hwnd = (UINT32)a3; if (a4) { memcpy(g->uc, uc, sizeof(g->uc)); g->cls = (UINT32)uc[4]; } }
         spin_unlock_irqrestore(&g_gui_lock, s);
         if (fresh) {                                    /* (an embed may be waiting for it) */
             DesktopLock();
@@ -3088,6 +3138,8 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         if (!(badge = kmalloc(16 * 16 * sizeof(UINT32)))) return 0;
         if (!NT_SUCCESS(CopyFromUser(badge, (const void *)(uintptr_t)a4, 16 * 16 * sizeof(UINT32)))) { kfree(badge); return 0; }
     }
+    NovaLayer layer;
+    if (a2 == CTL_LAYER && !NT_SUCCESS(CopyFromUser(&layer, (const void *)(uintptr_t)a4, sizeof(layer)))) return 0;
     if ((a2 == CTL_SET_RECT || a2 == CTL_SIZE_LIMITS) &&
         !NT_SUCCESS(CopyFromUser(in, (const void *)(uintptr_t)a4, a2 == CTL_SIZE_LIMITS ? 8 * sizeof(INT32) : 4 * sizeof(INT32))))
         return 0;
@@ -3204,6 +3256,12 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
             kfree(badge);
             return rv;
         }
+        case CTL_LAYER:
+            if (w->visible || !(um_is_system(UM_LOGONUI) && layer.layer == LAYER_SECURE)) break;
+            w->look = layer;
+            g->glass = true;
+            rv = 1;
+            break;
         case CTL_GLASS:
             g->glass = w->acrylic = (a3 & 1) != 0;
             if (g->glass) w->client_bg = (GdiColor)(a3 >> 8 & 0xFFFFFF);
@@ -3241,6 +3299,7 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
             case 3: WmShowWindow(w, true); WmSetActive(w); WmSnap(w, WM_SNAP_MAX); break;
             case 4: WmShowWindow(w, true); WmSnap(w, WM_SNAP_RESTORE); if (!w->no_activate) WmSetActive(w); break;
             case 5: WmShowWindow(w, true); break;
+            case 6: WmLower(w); break;          /* SetWindowPos(HWND_BOTTOM) */
             }
             rv = 1;
             break;

@@ -57,7 +57,7 @@ TESTS = [
                       r'\[SLEEP\] No S3 on this machine: sleeping in low-power S0 idle',
                       r'\[ACPI\] LPS0: told the platform the screen is off',
                       r'\[SLEEP\] Woke up after \d+ s \(the lid opened\)', r'\[ACPI\] LPS0: left S0 idle']),
-    Test('install on nvme', 'install nvme0n1', [r'NovaOS is installed'], builtin=True, timeout=900,
+    Test('install on nvme', 'sudo install nvme0n1', [r'NovaOS is installed'], builtin=True, timeout=900,
          boot_expect=[r'\[SETUP\] Installing NovaOS on nvme0n1',
                       r'\[SETUP\] Added the firmware boot entry Boot[0-9A-F]{4} "NovaOS" for nvme0n1, first in BootOrder']),
     Test('start from nvme', 'shutdown /r', [r'\[SETUP\] The firmware has a "NovaOS" boot entry for this disk'],

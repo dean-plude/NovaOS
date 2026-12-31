@@ -12,7 +12,7 @@
 # the menu by itself with startup repair chosen.  (A broken update rolling
 # back by itself is the update boot's: tests/selftest/devices/update.)
 # QEMU hands NovaOS an ACPI WDAT table describing the chipset's TCO
-# watchdog (tools/mkwdat.py), as firmware does: `watchdog test` starts it
+# watchdog (tools/mkwdat.py), as firmware does: `sudo watchdog test` starts it
 # through the table and lets it run out, and it resets the PC.  Last,
 # Reset this PC (systemreset /keep, Settings > System > Recovery): a folder
 # outside the profiles and a changed setting go, a file in Documents stays.
@@ -89,8 +89,9 @@ def watchdog_runs_out(nova):
     PC resets by itself"""
     nova.sr.read_new()
     seen = len(_serial(nova))
-    nova.qmp.type('watchdog test\n')
-    _wait(nova, '[WDAT] Watchdog running', 60, seen)
+    nova.qmp.type('sudo watchdog test\n')
+    nova.sr.wait('[WDAT] Watchdog running', 60)     # (answering UAC meanwhile)
+    _wait(nova, '[WDAT] Watchdog running', 5, seen)
     nova.sr.read_new()
     nova.start(300)
 
@@ -99,7 +100,11 @@ def reset_pc(nova):
     """systemreset /keep: the next start resets, then restarts by itself"""
     nova.sr.read_new()
     seen = len(_serial(nova))
-    nova.qmp.type('systemreset /keep\n')
+    nova.qmp.type('sudo systemreset /keep\n')
+    # (answering UAC meanwhile; the kernel's line, as the restart can come
+    # before the Terminal has shown what systemreset said last)
+    if not nova.sr.wait('[SHELL] Restarting', 60)[1]:
+        raise RuntimeError('systemreset did not restart the PC')
     _wait(nova, '[RESET] Reset this PC finished: restarting', 600, seen)
     nova.sr.read_new()
     nova.start(300)
@@ -137,7 +142,7 @@ TESTS = [
          boot_expect=[r'\[WDAT\] Watchdog running \(the firmware\'s WDAT table\): the PC resets 6\.0 s after']),
     Test('a file to keep', r'echo kept through the reset > C:\Documents\resetkeep.txt', [], builtin=True, settle=2),
     Test('a folder to remove', r'mkdir C:\ResetJunk', [], builtin=True, settle=2),
-    Test('a setting to undo', 'update channel http://10.0.2.2:1/reset-test/novaos-update.txt',
+    Test('a setting to undo', 'sudo update channel http://10.0.2.2:1/reset-test/novaos-update.txt',
          [r'Update channel: http://10\.0\.2\.2:1/reset-test/'], builtin=True, settle=2),
     Test('reset this PC', r'type C:\Windows\Logs\SystemReset\ResetReport.txt',
          [r'Reset this PC \(keep my files\)', r'Removed: [1-9]\d* file\(s\) and folder\(s\)'],

@@ -1,0 +1,6 @@
+{
+  "gui": true,
+  "system": true,
+  "sources": ["userland/programs/logonui/*.c"],
+  "libs": ["novaui"]
+}

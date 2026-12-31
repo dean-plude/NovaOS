@@ -216,8 +216,9 @@ static UINT64 tcp_table(UINT64 max, UINT64 out)
  *   in, frames out (4 UINT64s) into outptr (iphlpapi's GetIfEntry2);
  *   18-21 Wi-Fi (no handle): wlanapi.dll's adapters, scans and connections
  *   (um_wlan.c, userland/include/novawlan.h);
- *   22, 23 the filtering engine and the firewall (no handle): fwpuclnt.dll's
- *   and hnetcfg.dll's calls (userland/include/novafw.h, net/wfp.c, net/firewall.c);
+ *   22, 23 the filtering engine and the firewall's policy (no handle):
+ *   fwpuclnt.dll's calls and mpssvc.exe's (userland/include/novafw.h,
+ *   net/wfp.c, net/firewall.c);
  *   24-26 an echo request, the DHCPv6 lease and the settings made by hand
  *   (no handle): iphlpapi.dll's IcmpSendEcho, ipconfig.exe and netsh.exe
  *   (novanet.h) */
@@ -234,6 +235,7 @@ static UINT64 adapter_info(UINT64 out)
     a.if_index = st.if_index;
     memcpy(a.mac, st.mac, 6);
     a.ip = st.ip; a.mask = st.mask; a.gw = st.gw;
+    a.gw_known = st.configured && st.gw && NetGatewayMac(a.gw_mac);
     a.ip6_count = (UINT8)st.ip6_count;
     memcpy(a.ip6, st.ip6, sizeof(a.ip6));
     for (int i = 0; i < NET_IP6_MAX; i++) a.ip6_preferred[i] = st.ip6_preferred[i];
@@ -259,7 +261,7 @@ static UINT64 adapter_info(UINT64 out)
     return sizeof(a);
 }
 
-/* NtNovaSockCtl ops 22 and 23: the filtering engine and the firewall
+/* NtNovaSockCtl op 22: the filtering engine
  * (userland/include/novafw.h).  The request is copied in, worked on and
  * copied back; changes need an administrator, as on Windows. */
 static UINT32 wfp_size(UINT32 op)
@@ -276,21 +278,9 @@ static UINT32 wfp_size(UINT32 op)
     }
 }
 
-static UINT32 fw_size(UINT32 op)
+static UINT64 wfp_ctl(UINT64 arg, UINT64 out)
 {
-    switch (op) {
-    case NOVAFWC_PROFILE_GET: case NOVAFWC_PROFILE_SET: return sizeof(NovaFwProfile);
-    case NOVAFWC_RULE_AT: case NOVAFWC_RULE_GET: case NOVAFWC_RULE_ADD: case NOVAFWC_RULE_SET: case NOVAFWC_RULE_DELETE:
-        return sizeof(NovaFwRule);
-    case NOVAFWC_NETWORK_GET: case NOVAFWC_NETWORK_SET: return sizeof(NovaFwNetwork);
-    default: return 0;
-    }
-}
-
-static UINT64 security_ctl(bool fw, UINT64 arg, UINT64 out)
-{
-    UINT32 op = (UINT32)(arg & 0xFFFF), extra = (UINT32)((arg >> 16) & 0x7FFF);
-    UINT32 size = fw ? fw_size(op) : wfp_size(op);
+    UINT32 op = (UINT32)(arg & 0xFFFF), size = wfp_size(op);
     void *req = NULL;
     if (size) {
         req = kzalloc(size);
@@ -298,12 +288,10 @@ static UINT64 security_ctl(bool fw, UINT64 arg, UINT64 out)
         if (!out || !NT_SUCCESS(CopyFromUser(req, (const void *)(uintptr_t)out, size))) { kfree(req); return 0x80004003u; }   /* E_POINTER */
     }
     UmProcess *p = UmCurrent();
-    bool admin = um_caller_is_admin();
-    INT64 result = 0;
-    UINT32 hr = fw ? FwCtl(admin, op, extra, req, &result) : WfpCtl(p ? p->pid : 0, admin, op, extra, req);
+    UINT32 hr = WfpCtl(p ? p->pid : 0, um_caller_is_admin(), op, (UINT32)((arg >> 16) & 0x7FFF), req);
     if (size && !NT_SUCCESS(CopyToUser((void *)(uintptr_t)out, req, size))) hr = 0x80004003u;
     kfree(req);
-    return hr ? hr : (UINT64)result;
+    return hr;
 }
 
 /* NtNovaSockCtl op 24: one echo request, and its answer */
@@ -365,7 +353,8 @@ static UINT64 sys_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     if (a2 == 12 || a2 == 13) return (UINT64)um_afd_ctl(a1, a2, a3, a4);   /* \Device\Afd helpers (um_afd.c) */
     if (a2 == 14) return tcp_table(a3, a4);
     if (a2 >= 18 && a2 <= 21) return (UINT64)um_wlan_ctl(a2, a3, a4);
-    if (a2 == NOVAFW_WFP || a2 == NOVAFW_FW) return security_ctl(a2 == NOVAFW_FW, a3, a4);
+    if (a2 == NOVAFW_WFP) return wfp_ctl(a3, a4);
+    if (a2 == NOVAFW_POLICY) return FwSetPolicy(a4, a3);
     if (a2 == NOVANET_ECHO) return echo_ctl(a4);
     if (a2 == NOVANET_CONFIG) return config_ctl(a3 != 0, a4);
     if (a2 == NOVANET_DHCP6) {

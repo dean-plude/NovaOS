@@ -1,4 +1,4 @@
-# Updating NovaOS (kernel/fs/update.h): the boot disk is build/nova.img, an
+# Updating NovaOS (kernel/fs/update.h, userland/programs/novaupdate.c): the boot disk is build/nova.img, an
 # installed NovaOS of this build's version, with a network on which
 # tools/mkupdate.py's update channels are served (update_boot in
 # tools/selftest.py): v1/ is this very build stamped one version newer (a
@@ -105,13 +105,13 @@ def E(v):
 
 
 TESTS = [
-    Test('same channel', f'update channel {CHANNEL.format("same")}', [r'Update channel: http://10\.0\.2\.2:18090/same/'],
+    Test('same channel', f'sudo update channel {CHANNEL.format("same")}', [r'Update channel: http://10\.0\.2\.2:18090/same/'],
          builtin=True),
     Test('same version up to date', 'update', [rf'NovaOS {E(VER)} is up to date'], builtin=True, timeout=120),
-    Test('dev channel', f'update channel {CHANNEL.format("dev")}', [r'Update channel: http://10\.0\.2\.2:18090/dev/'],
+    Test('dev channel', f'sudo update channel {CHANNEL.format("dev")}', [r'Update channel: http://10\.0\.2\.2:18090/dev/'],
          builtin=True),
     Test('dev build newer', 'update', [rf'NovaOS {E(DEV)} is available \('], builtin=True, timeout=120),
-    Test('update channel', f'update channel {CHANNEL.format("v1")}', [r'Update channel: http://10\.0\.2\.2:18090/v1/'],
+    Test('update channel', f'sudo update channel {CHANNEL.format("v1")}', [r'Update channel: http://10\.0\.2\.2:18090/v1/'],
          builtin=True),
     Test('update check', 'update', [rf'NovaOS {E(V1)} is available \(', r"Type 'update install'"], builtin=True, timeout=120,
          boot_expect=[r"\[UPDATE\] The channel's signature is good \(key 8cafb488b4fdb69e"]),
@@ -122,11 +122,14 @@ TESTS = [
     Test('updated', 'ver', [rf'NovaOS \[Version {E(V1)}\]'], builtin=True, before=finished,
          boot_expect=[rf'\[UPDATE\] Updated NovaOS from {E(VER)} to {E(V1)}']),
     Test('restart again', 'shutdown /r', [rf'\[version {E(V1)}\]'], reboot=True, timeout=600),
+    # The update service is killed: services.exe starts it again a second
+    # later, and `update` waits for it
+    Test('kill the updater', 'sudo taskkill /f /im novaupdate.exe', [r'SUCCESS: .*"novaupdate\.exe"'], builtin=True),
     Test('up to date', 'update', [rf'NovaOS {E(V1)} is up to date'], builtin=True, timeout=120),
-    Test('dev channel again', f'update channel {CHANNEL.format("dev")}',
+    Test('dev channel again', f'sudo update channel {CHANNEL.format("dev")}',
          [r'Update channel: http://10\.0\.2\.2:18090/dev/'], builtin=True),
     Test('dev build older', 'update', [rf'NovaOS {E(V1)} is up to date'], builtin=True, timeout=120),
-    Test('next update', f'update channel {CHANNEL.format("v2")}', [r'Update channel: http://10\.0\.2\.2:18090/v2/'],
+    Test('next update', f'sudo update channel {CHANNEL.format("v2")}', [r'Update channel: http://10\.0\.2\.2:18090/v2/'],
          builtin=True),
     Test('stage it', 'update install', [rf'NovaOS {E(V2)} is ready: restart'], builtin=True, timeout=900),
     Test('reset while trying', 'ver', [rf'NovaOS \[Version {E(V1)}\]'], builtin=True, before=reset_while_trying,
@@ -135,7 +138,7 @@ TESTS = [
                       rf'\[UPDATE\] The update to NovaOS {E(V2)} did not finish starting, so NovaOS {E(V1)} started again']),
     Test('offered again', 'update', [rf'The update to NovaOS {E(V2)} did not start, so NovaOS went back to {E(V1)}',
                                      rf'NovaOS {E(V2)} is available \('], builtin=True, timeout=120),
-    Test('broken channel', f'update channel {CHANNEL.format("broken")}',
+    Test('broken channel', f'sudo update channel {CHANNEL.format("broken")}',
          [r'Update channel: http://10\.0\.2\.2:18090/broken/'], builtin=True),
     Test('stage broken update', 'update install', [rf'NovaOS {E(V3)} is ready: restart'], builtin=True, timeout=900),
     # (the stop is a kernel panic on purpose: quoted, not this test's failure)
@@ -145,7 +148,7 @@ TESTS = [
           rf'\[version {E(V1)}\]'], reboot=True, timeout=900, quotes_panic=True),
     Test('rolled back', 'ver', [rf'NovaOS \[Version {E(V1)}\]'], builtin=True,
          boot_expect=[rf'\[UPDATE\] The update to NovaOS {E(V3)} did not finish starting, so NovaOS {E(V1)} started again']),
-    Test('hung channel', f'update channel {CHANNEL.format("hung")}',
+    Test('hung channel', f'sudo update channel {CHANNEL.format("hung")}',
          [r'Update channel: http://10\.0\.2\.2:18090/hung/'], builtin=True),
     Test('stage hung update', 'update install', [rf'NovaOS {E(V4)} is ready: restart'], builtin=True, timeout=900),
     Test('hung update rolls back', 'shutdown /r',
@@ -153,7 +156,7 @@ TESTS = [
           r'stamped with the test fault "hang"', rf'\[version {E(V1)}\]'], reboot=True, timeout=900),
     Test('back from the hang', 'ver', [rf'NovaOS \[Version {E(V1)}\]'], builtin=True,
          boot_expect=[rf'\[UPDATE\] The update to NovaOS {E(V4)} did not finish starting, so NovaOS {E(V1)} started again']),
-    Test('stalled channel', f'update channel {CHANNEL.format("stalled")}',
+    Test('stalled channel', f'sudo update channel {CHANNEL.format("stalled")}',
          [r'Update channel: http://10\.0\.2\.2:18090/stalled/'], builtin=True),
     Test('stage stalled update', 'update install', [rf'NovaOS {E(V5)} is ready: restart'], builtin=True, timeout=900),
     Test('stalled update rolls back', 'ver', [rf'NovaOS \[Version {E(V1)}\]'], builtin=True, before=stall_then_back,

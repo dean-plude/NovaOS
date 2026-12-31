@@ -1,5 +1,5 @@
-# switchtest: Settings' Accounts page and fast user switching (kernel/apps/settings.c, wm/logon.c,
-# um/um_accounts.c; tools/selftest.py's core suite).  The test does what a person would: it adds
+# switchtest: Settings' Accounts page and fast user switching (userland/programs/novasettings.c,
+# userland/programs/logonui.c, kernel/wm/logon.c, kernel/um/um_accounts.c; tools/selftest.py's core suite).  The test does what a person would: it adds
 # the account in Settings (Start, "add an account", the name and its password twice), locks the
 # screen and switches to it (a wrong password first, refused), then switches back to the first
 # account, whose switchtest kept running throughout.  The screenshot is the sign-in screen with
@@ -16,7 +16,8 @@ def add_in_settings(nova):
     nova.qmp.type('add an account')
     time.sleep(2)
     nova.qmp.key('ret')
-    time.sleep(5)
+    nova.sr.wait('[SETTINGS] Page: Accounts', 60)
+    time.sleep(3)                               # (its window comes up)
     nova.qmp.type('novaswitch\t' + PASSWORD + '\t' + PASSWORD + '\n')
     time.sleep(8)                               # (made: hashing the password takes a moment)
     nova.qmp.key('alt', 'f4')                   # (Settings closes: the keys are the Terminal's again)

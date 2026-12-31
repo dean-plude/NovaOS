@@ -889,7 +889,8 @@ static BOOL logon_utf8(const char *user, const char *domain, const char *pass, P
     NTSTATUS st = NtNovaAccount(NOVA_ACCOUNT_LOGON, &rq, sizeof(rq), &h, sizeof(h), &got);
     memset(&rq, 0, sizeof(rq));
     *token = st ? 0 : h;
-    if (st) { SetLastError(st == (NTSTATUS)0xC0000072 ? 1331 /* ERROR_ACCOUNT_DISABLED */ : 1326 /* ERROR_LOGON_FAILURE */); return FALSE; }
+    if (st) { SetLastError(st == (NTSTATUS)0xC0000072 ? 1331 /* ERROR_ACCOUNT_DISABLED */
+                         : st == (NTSTATUS)0xC000006D ? 1326 /* ERROR_LOGON_FAILURE */ : RtlNtStatusToDosError(st)); return FALSE; }
     SetLastError(ERROR_SUCCESS);
     return TRUE;
 }

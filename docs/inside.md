@@ -147,8 +147,6 @@ file, not this page ([CONTRIBUTING.md](../CONTRIBUTING.md)).
     by `ipconfig /release6` and at shutdown) and stateless (DNS servers
     only, on the O flag). A loopback interface carries 127.0.0.1 and ::1, and
     `localhost` resolves to both without DNS.
-  - An HTTP/1.1 client and Mbed TLS with the Mozilla root store in the
-    kernel, which the App Store and updates download with.
   - Winsock (`ws2_32`, and `wsock32` with Winsock 1.1's ordinals): IPv6 and
     dual-stack sockets, `getaddrinfo`, socket options that reach the stack
     and read back (`TCP_NODELAY`, timeouts, `SO_LINGER`, `SO_REUSEADDR`,
@@ -173,7 +171,8 @@ file, not this page ([CONTRIBUTING.md](../CONTRIBUTING.md)).
     objects; `fwpuclnt.dll`), and the Windows Firewall on it: Domain,
     Private and Public profiles (a new network is Public, inbound blocked
     unless a rule allows it), rules by program, protocol, port and
-    address, kept in the registry as Windows keeps them, through
+    address, kept in the registry as Windows keeps them by the service
+    `mpssvc.exe`, through
     `hnetcfg.dll`'s `INetFwPolicy2`, `netsh advfirewall` and Settings >
     Firewall; `netprofm.dll`'s Network List Manager tells programs whether
     they are online, on which network and of what category.
@@ -200,18 +199,25 @@ file, not this page ([CONTRIBUTING.md](../CONTRIBUTING.md)).
     Update) and, on the live media, Install NovaOS.
     File Explorer (`explorer.exe`), Calendar (`calendar.exe`), Notepad
     (`notepad.exe`), Photos (`photos.exe`), the first-boot setup
-    (`welcome.exe`) and Install NovaOS (`novasetup.exe`) are programs of
-    their own on `novaui.dll`; the others follow them out of the kernel
+    (`welcome.exe`), Settings (`novasettings.exe`), the App Store
+    (`novastore.exe`), Install NovaOS (`novasetup.exe`) and the Terminal
+    (`novaterminal.exe`) are programs of their own on `novaui.dll`
     ([design/small-kernel.md](design/small-kernel.md)).
-  - Settings (`kernel/apps/settings.c`): one table of pages (each with its
-    name, icon, Windows' `ms-settings:` names, search words and its
-    drawing, mouse, keyboard and refresh hooks) behind one frame: the
+  - Settings (`novasettings.exe`, `userland/programs/novasettings.c`): one
+    table of pages (each with its name, icon, Windows' `ms-settings:`
+    names, search words and its drawing, mouse, keyboard and refresh
+    hooks) behind one frame: the
     sidebar with **Find a setting** (only the pages' icons in a narrow
     window), and a content area that scrolls whenever a page is taller
     than the window.  Every page change goes one way, which closes the
     page's forms and wipes what was typed.  Start's search lists the same
-    pages; `start ms-settings:NAME` opens one; `settings check` draws every
-    page at three window sizes and checks each (the core self-tests run it).
+    pages; `start ms-settings:NAME` opens one; `novasettings /check` draws
+    every page at three window sizes and checks each (the core self-tests
+    run it).  What it shows and changes goes through the functions any
+    Windows program calls (user32's display modes, the registry, netapi32,
+    bthprops.cpl), and `novasys.h` for what Windows has none for.  An
+    administrator's Settings has the administrator's rights; a standard
+    user's says when a change needs an administrator.
   - Task Manager (`taskmgr.exe`, a Windows program in System32;
     Ctrl+Shift+Esc, Start's right-click menu or search): Processes with
     End task, Performance (each logical processor, memory, disk and
@@ -376,8 +382,9 @@ file, not this page ([CONTRIBUTING.md](../CONTRIBUTING.md)).
     state as Windows lays them out, and Windows' fix-up of misaligned SSE
     moves.
   - Consoles: screen buffers on libvterm, and pseudo consoles (ConPTY) for
-    terminal hosts running `cmd.exe`. GUI programs start without a console
-    window.
+    terminal hosts running `cmd.exe`; the Terminal is one, and shows the
+    console a program asks for with `CREATE_NEW_CONSOLE`. GUI programs start
+    without a console window.
   - COM in-process and local (`LocalServer32`) servers, proxy/stub DLLs
     and calls between processes; drag and drop; a shared clipboard; `.lnk`
     shortcuts; Windows Installer packages.
@@ -398,9 +405,10 @@ file, not this page ([CONTRIBUTING.md](../CONTRIBUTING.md)).
     Viewer (`eventvwr.exe`) shows them.
 - **Updates**: an installed NovaOS updates itself from an update channel
   ([updates.md](updates.md)). Settings' NovaOS Update page
-  (`kernel/apps/settings_update.c`, `ms-settings:windowsupdate`; or the
-  Terminal's `update`) downloads the new kernel and bootloader, the next
-  restart starts them, and NovaOS goes back to the old ones if the new
+  (`userland/programs/novasettings/update.c`, `ms-settings:windowsupdate`; or the
+  Terminal's `update`) asks the update service (`novaupdate.exe`), which
+  downloads the new kernel and bootloader and has the running kernel check
+  and stage them. The next restart starts them, and NovaOS goes back to the old ones if the new
   kernel does not reach the desktop. A NovaOS built with the release key
   installs only channels signed with it (Ed25519). The default channel is
   the newest tagged release; each green CI run on `main` also publishes a

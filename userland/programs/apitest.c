@@ -133,6 +133,49 @@ int main(int argc, char **argv)
         ReleaseDC(0, sdc);
     }
 
+    /* ---- gdi32: a 32-bit CreateBitmap keeps its alpha, as on a 32-bit
+     * screen, and stays a device-dependent bitmap (Lazarus's LCL makes its
+     * icons so; they showed black where they were transparent) ---- */
+    {
+        DWORD px[4] = { 0x80800000, 0x00000000, 0xFF00FF00, 0x40000040 };   /* (premultiplied) */
+        HBITMAP bmp = CreateBitmap(2, 2, 1, 32, px);
+        BITMAP b;
+        DIBSECTION ds;
+        memset(&b, 0, sizeof b);
+        CHECK("CreateBitmap 32-bit", bmp && GetObjectW(bmp, sizeof b, &b) == sizeof b && b.bmBitsPixel == 32 &&
+                                     b.bmWidth == 2 && b.bmHeight == 2 && !b.bmBits);
+        CHECK("a 32-bit CreateBitmap is no DIB section", GetObjectW(bmp, sizeof ds, &ds) == sizeof(BITMAP));
+        struct { BITMAPINFOHEADER h; DWORD colors[3]; } bi;
+        memset(&bi, 0, sizeof bi);
+        bi.h.biSize = sizeof bi.h; bi.h.biWidth = 2; bi.h.biHeight = -2; bi.h.biPlanes = 1; bi.h.biBitCount = 32; bi.h.biCompression = BI_RGB;
+        DWORD got[4] = { 0 };
+        HDC sdc = GetDC(0);
+        CHECK("GetDIBits keeps CreateBitmap's alpha", GetDIBits(sdc, bmp, 0, 2, got, (BITMAPINFO *)&bi, DIB_RGB_COLORS) == 2 &&
+                                                     got[0] == px[0] && got[1] == px[1] && got[2] == px[2] && got[3] == px[3]);
+        if (got[0] != px[0] || got[3] != px[3]) printf("apitest: GetDIBits gave %08lx %08lx %08lx %08lx\n", got[0], got[1], got[2], got[3]);
+        HBITMAP dib = CreateDIBitmap(sdc, &bi.h, CBM_INIT, px, (BITMAPINFO *)&bi, DIB_RGB_COLORS);
+        memset(got, 0, sizeof got);
+        CHECK("CreateDIBitmap keeps the alpha", dib && GetDIBits(sdc, dib, 0, 2, got, (BITMAPINFO *)&bi, DIB_RGB_COLORS) == 2 &&
+                                                got[0] == px[0] && got[3] == px[3]);
+        /* drawn with its alpha: the transparent pixel leaves white as it was */
+        void *wbits;
+        bi.h.biWidth = 2; bi.h.biHeight = -2;
+        HBITMAP white = CreateDIBSection(sdc, (BITMAPINFO *)&bi, DIB_RGB_COLORS, &wbits, NULL, 0);
+        if (white) memset(wbits, 0xFF, 16);
+        HDC sd = CreateCompatibleDC(sdc), dd = CreateCompatibleDC(sdc);
+        HGDIOBJ o1 = SelectObject(sd, bmp), o2 = SelectObject(dd, white);
+        BLENDFUNCTION bf = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+        BOOL ok = white && AlphaBlend(dd, 0, 0, 2, 2, sd, 0, 0, 2, 2, bf);
+        DWORD *w = wbits;
+        CHECK("AlphaBlend with CreateBitmap's alpha", ok && (w[1] & 0xFFFFFF) == 0xFFFFFF && (w[2] & 0xFFFFFF) == 0x00FF00 &&
+                                                       (w[0] & 0xFFFFFF) == 0xFF7F7F);
+        if (ok) printf("apitest: blended %08lx %08lx %08lx %08lx\n", w[0], w[1], w[2], w[3]);
+        SelectObject(sd, o1); SelectObject(dd, o2);
+        DeleteDC(sd); DeleteDC(dd);
+        DeleteObject(white); DeleteObject(dib); DeleteObject(bmp);
+        ReleaseDC(0, sdc);
+    }
+
     /* ---- kernel32: file mapping, rename, attributes ---- */
     HANDLE f = CreateFileA("C:\\Temp\\map.bin", GENERIC_READ | GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
     if (f == INVALID_HANDLE_VALUE) { CreateDirectoryA("C:\\Temp", 0); f = CreateFileA("C:\\Temp\\map.bin", GENERIC_READ | GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0); }

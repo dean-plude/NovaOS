@@ -43,6 +43,9 @@ typedef struct GObj {
     /* brushes: hatch style / pattern bitmap */
     int style;
     struct GObj *pattern;
+    /* bitmaps: a device-dependent bitmap kept as a DIB section's pixels,
+     * for its alpha (CreateBitmap, CreateDIBitmap of 32-bit pixels with alpha) */
+    int ddb;
 } GObj;
 
 #define STOCK_HIDPI 20               /* g_stock[20...]: the stock fonts at 192 DPI */

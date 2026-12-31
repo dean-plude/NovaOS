@@ -20857,6 +20857,18 @@ The App corpus harness now acts on a test's output (Test(acts=...)), as
 the OS test harness does. A failure's report also shows what the program
 printed.
 
+## 32-bit bitmaps keep their alpha
+
+A 32-bit bitmap made with CreateBitmap or CreateDIBitmap keeps the alpha of
+the pixels it is given, as Windows does on a 32-bit screen. GetDIBits gives
+the alpha back, and AlphaBlend draws with it. The bitmap still describes
+itself as a device-dependent bitmap.
+
+NovaOS dropped the alpha, so the bitmap read back as opaque. Lazarus's LCL
+makes its icons this way, so PeaZip's toolbar and sidebar icons showed black
+where they were transparent. apitest makes such a bitmap, reads its alpha
+back and blends it over white.
+
 <!-- END generated:history -->
 
 ## Raw Input for the HID class driver's devices

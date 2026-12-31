@@ -2,7 +2,7 @@
  * beep.c — Beep: a sine tone on the sound card
  *
  * Windows plays Beep through the default audio device; so does NovaOS,
- * on a mixer stream of its own (the kernel half of winmm's streams).
+ * on a mixer stream of its own (NovaAudioOpen, as winmm's).
  * Without a sound card it waits out the duration silently.
  */
 
@@ -30,7 +30,7 @@ static const short g_sine[256] = {
     -4592, -4319, -4043, -3764, -3483, -3201, -2916, -2629, -2341, -2052, -1761, -1469, -1176, -883, -589, -294,
 };
 
-/* the kernel's AudioStatus (kernel/drivers/audio.h) */
+/* NovaAudioCtl's status (ntdll/ntdll_audio.c) */
 typedef struct {
     ULONGLONG written, consumed, played;
     UINT32 queued, capacity, running, latency;
@@ -42,12 +42,12 @@ WINBASEAPI BOOL WINAPI Beep(DWORD freq, DWORD ms)
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
-    INT_PTR s = NtNovaAudioOpen(48000 / 4);
+    INT_PTR s = NovaAudioOpen(48000 / 4);
     if (!s) {
         Sleep(ms);
         return TRUE;
     }
-    NtNovaAudioCtl(s, 1, 1, 0);
+    NovaAudioCtl(s, 1, 1, 0);
     ULONGLONG total = (ULONGLONG)ms * 48 + 1, made = 0;
     UINT32 phase = 0, step = (UINT32)(((ULONGLONG)freq << 32) / 48000);
     short buf[480 * 2];
@@ -61,15 +61,15 @@ WINBASEAPI BOOL WINAPI Beep(DWORD freq, DWORD ms)
         }
         UINT32 done = 0;
         while (done < n) {
-            LONG_PTR got = NtNovaAudioWrite(s, buf + done * 2, n - done);
-            if (got < 0) { NtClose((HANDLE)s); return FALSE; }
+            LONG_PTR got = NovaAudioWrite(s, buf + done * 2, n - done);
+            if (got < 0) { NovaAudioClose(s); return FALSE; }
             done += (UINT32)got;
             if (done < n) Sleep(10);
         }
         made += n;
     }
     StreamStatus st;
-    while (NtNovaAudioCtl(s, 0, 0, &st) == 0 && st.played < st.written) Sleep(5);
-    NtClose((HANDLE)s);
+    while (NovaAudioCtl(s, 0, 0, &st) == 0 && st.played < st.written) Sleep(5);
+    NovaAudioClose(s);
     return TRUE;
 }

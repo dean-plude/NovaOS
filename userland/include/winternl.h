@@ -395,8 +395,13 @@ NTSYSAPI LONG_PTR NTAPI NtNovaSockSendTo(INT_PTR h, const void *buf, ULONG len, 
 NTSYSAPI LONG_PTR NTAPI NtNovaSockRecvFrom(INT_PTR h, void *buf, ULONG len, void *addr);
 NTSYSAPI LONG_PTR NTAPI NtNovaResolve(const char *name, void *sockaddrs, ULONG max, ULONG family);
 /* Sound: streams of 48 kHz s16 stereo frames (kernel/um/um_audio.c) */
-NTSYSAPI INT_PTR  NTAPI NtNovaAudioOpen(ULONG frames);
-NTSYSAPI LONG_PTR NTAPI NtNovaAudioWrite(INT_PTR h, const void *frames, ULONG n);
+/* Streams of sound (ntdll/ntdll_audio.c): 48 kHz s16 stereo unless set
+ * otherwise, paused until run; 0x80000000 in @frames: one that records.
+ * Not a kernel handle: NovaAudioClose ends it */
+NTSYSAPI INT_PTR  NTAPI NovaAudioOpen(ULONG frames);
+NTSYSAPI void     NTAPI NovaAudioClose(INT_PTR h);
+NTSYSAPI LONG_PTR NTAPI NovaAudioWrite(INT_PTR h, const void *frames, ULONG n);
+NTSYSAPI LONG_PTR NTAPI NovaAudioCtl(INT_PTR h, ULONG op, ULONG_PTR arg, void *out);
 NTSYSAPI LONG_PTR NTAPI NtNovaAudioCtl(INT_PTR h, ULONG op, ULONG_PTR arg, void *out);
 NTSYSAPI LONG_PTR NTAPI NtNovaGpuCtl(INT_PTR h, ULONG op, ULONG_PTR arg, void *ptr);
 /* The WDDM graphics kernel's D3DKMT* calls (gdi32's d3dkmt.c; kernel/um/um_d3dkmt.c): op, its D3DKMT_* structure */

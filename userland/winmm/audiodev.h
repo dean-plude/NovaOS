@@ -1,8 +1,8 @@
 /*
  * audiodev.h — the sound devices NovaOS has, for winmm's device IDs and
- * mmdevapi's endpoints (NtNovaAudioCtl ops 10-12, kernel/um/um_audio.c)
+ * mmdevapi's endpoints (NovaAudioCtl ops 10-12, ntdll/ntdll_audio.c)
  *
- * The kernel lists the attached outputs or inputs oldest first, each with
+ * The mixer lists the attached outputs or inputs oldest first, each with
  * an id that stays the same while it is attached; one of each is the
  * default (the newest, or the one chosen in Settings).  A stream plays on
  * (records from) the default unless it is routed to a device by id.
@@ -24,7 +24,7 @@ typedef struct {
 static inline UINT32 audio_devices(int capture, AudioDeviceList *l)
 {
     memset(l, 0, sizeof(*l));
-    if (NtNovaAudioCtl(0, 10, (ULONG_PTR)(capture != 0), l) != 0 || l->count > AUDIO_MAX_DEVICES) l->count = 0;
+    if (NovaAudioCtl(0, 10, (ULONG_PTR)(capture != 0), l) != 0 || l->count > AUDIO_MAX_DEVICES) l->count = 0;
     return l->count;
 }
 
@@ -56,18 +56,18 @@ static inline UINT32 audio_device_id(int capture, UINT index)
 /* Play stream @s on (record it from) device @id (0: the default) */
 static inline BOOL audio_route(INT_PTR s, UINT32 id)
 {
-    return NtNovaAudioCtl(s, 12, id, 0) == 0;
+    return NovaAudioCtl(s, 12, id, 0) == 0;
 }
 
 /* Device @id's endpoint volume (0: the default device's): @v = { left,
  * right (0..65536), mute }; FALSE if there is no such device */
 static inline BOOL audio_get_volume(int capture, UINT32 id, UINT32 v[3])
 {
-    return NtNovaAudioCtl(0, 9, (ULONG_PTR)(capture != 0) | (ULONG_PTR)id << 1, v) == 0;
+    return NovaAudioCtl(0, 9, (ULONG_PTR)(capture != 0) | (ULONG_PTR)id << 1, v) == 0;
 }
 static inline BOOL audio_set_volume(int capture, UINT32 id, const UINT32 v[3])
 {
-    return NtNovaAudioCtl(0, 8, (ULONG_PTR)(capture != 0) | (ULONG_PTR)id << 1, (void *)v) == 0;
+    return NovaAudioCtl(0, 8, (ULONG_PTR)(capture != 0) | (ULONG_PTR)id << 1, (void *)v) == 0;
 }
 
 /* A device's endpoint ID, as mmdevapi gives it and XAudio2 takes it:
@@ -121,7 +121,7 @@ static inline UINT32 audio_guid_device(const GUID *g)
     return (UINT32)g->Data4[4] << 24 | (UINT32)g->Data4[5] << 16 | (UINT32)g->Data4[6] << 8 | g->Data4[7];
 }
 
-/* What Windows calls a device the kernel names @name: "Speakers (Product)"
+/* What Windows calls a device the mixer names @name: "Speakers (Product)"
  * and "Microphone (Card)" as they are; the sound card's output, which is
  * named after the card, "Speakers (High Definition Audio)" */
 static inline void audio_friendly_name(int capture, const char *name, WCHAR *out, int n)

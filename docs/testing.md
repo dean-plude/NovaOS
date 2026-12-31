@@ -329,198 +329,199 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   their completion routines and timer queue timers too) end within a
   millisecond with every CPU busy), `soundtest mme` (`waveIn` recorded
   as PortAudio's MME host does, the program held up 250 ms a second: no
-  input overflow, and no frame missing from the recorded tone),
-  `savetest` (while NovaOS saves 32 MiB of drive C: to its disk, calls
-  behind the kernel, desktop and file-system locks keep answering, the
-  file-system one within 100 ms; the save holds the file-system lock
-  under 20 ms), `xa2test` (XAudio2 2.9 and 2.7 voices, callbacks and
-  effects, and X3DAudio panning), `powertest` (closing the lid in
-  `tests/acpi/lid-thermal.asl` sleeps, its GPE in a GPE block device and
-  a USB key wake it, the thermal zone's readings, passive cooling
-  throttling CPU 0 to its deepest T-state and back), `disptest 1024 768`
-  (saves the mode the restart must keep), `tpsimpletest` (5120 one-shot
-  thread-pool callbacks: callback context and calling convention, no
-  leaked handles; 64- and 32-bit), `miditest` (MIDI through `midiOut`,
-  `midiStream` and the MCI sequencer), `nlstest set ja-JP` (the user
-  locale the restart must keep), `waitmigrationtest` (yielding workers
-  repeatedly wait-any and wait-all on unsignaled events, exercising
-  current-thread lookup and timeout registration on SMP; x64 and x86),
-  an installer that replaces a running program and finishes after a
-  restart (`filetest install`, `shutdown /r`, `filetest installed`),
-  `nlstest after-restart ja-JP` (the restart kept the user locale),
-  `disptest saved 1024 768` (the restart kept the saved display mode),
-  hard links kept across a restart (`linktest restarted`), Windows
-  Installer transforms, patches and rollback, and an installed service
-  started at the next boot (`msitest transform`, `patch`, `rollback`,
-  `service`, `shutdown /r`, `msitest service-boot`), Windows Installer
-  JScript and VBScript custom actions setting and reading properties and
-  writing files, and a failing script rolling its install back (`msitest
-  script`), `smftest` (the C++17 special math functions in
-  `msvcp140_2.dll`, 64- and 32-bit), `errnotest` (errno and the other C
-  runtime per-thread state belong to each thread, 64- and 32-bit), a
-  power cut in the middle of saving drive C: (the FAT holds chains no
-  file reaches; at the next boot NovaOS frees them and has as much free
-  space as `fsck.fat` finds), `boosttest` (a woken thread is boosted
-  above its base priority and runs within 2 ms while threads of the same
-  priority spin on every processor; the boost decays back to base, 64-
-  and 32-bit), `crtthreads` (FLS callbacks, per-thread locale,
-  thread-safe `getenv`, `WaitOnAddress` by API set, 64- and 32-bit),
-  `mmcsstest` (MMCSS through avrt.dll: "Pro Audio" runs at 18 and
-  "Games" at 16 without the privilege and reverts to the thread's own
-  priority; a registered thread woken by an event runs within 2 ms while
-  TIME_CRITICAL threads spin on every processor; registered threads
-  spinning on every processor still leave a NORMAL thread room, 64- and
-  32-bit), `prioritytest` (every priority class and thread level gives
-  NT's base priority and reads back; REALTIME without the privilege is
-  HIGH; with boosts off a HIGHEST thread woken by an event runs within 2
-  ms while NORMAL threads spin on every processor; the Terminal's
-  console program is the foreground process, gets the foreground boost
-  and three times a background process's time slice, 64- and 32-bit),
-  `tlsslots` (1088 TLS indexes and FLS callbacks at process exit, 64-
-  and 32-bit), `cmdlinetest` (a 1,200-character command typed into the
-  Terminal and into cmd.exe, CreateProcess with up to 32,766 characters
-  and from an unquoted path with spaces, 64- and 32-bit), `devices`
-  (every PCI function and the driver that claimed it: AHCI, the VGA
-  card, HD Audio, xHCI; bridges marked), `gl2test` (OpenGL 3+ with
-  shaders on the built-in Mesa llvmpipe, 64- and 32-bit), `glgeneric`
-  (OpenGL 1.1 with no OpenGL driver installed, drawing in 2D, 64- and
-  32-bit), `hwcheck` audio DSP: NHLT digital microphones, the SOF
-  firmware manifest, the DSP boot (ROM, code loader, FW_READY, IPC4),
-  the IPC4 capture pipeline into a host ring, paused and run again, and
-  the boot again after sleep, on a modelled DSP, `hwcheck` (HD Audio
-  controller matching, a modelled ALC257 codec with its headphone jack,
-  a modelled I2C-HID touchpad); the touchpad in the boot's ACPI table is
-  found and its missing controller reported, `crashtest` (crash.exe's
-  report in `C:\NovaOS\Crashes`: exception, module+offset, stack,
-  modules; 64- and 32-bit), and the Terminal's `Crash report:` line and
-  `crashes last`, `hwcheck` touchpad gestures on a modelled precision
-  touchpad: tap to click, two-finger tap for the right button,
-  two-finger scrolling (vertical and horizontal) as wheel notches, palms
-  ignored, tap and drag, `wndthreads` (child windows of other threads,
-  sends to an ended thread's window, 64- and 32-bit), `hwcheck mic`: a
-  modelled audio DSP as the "Microphone Array" recording device
-  (`waveIn`, WASAPI and DirectSound list it, `soundtest record` and
-  `capture` hear its tone, before and after a modelled sleep), `fpstate`
-  (x87 control word and MXCSR on new threads, across switches,
-  `RtlRestoreContext` and SEH unwinds, 64- and 32-bit), `ramdisktest`
-  (files on drive C: take the memory their contents need: appended
-  files, SetEndOfFile, deleting; the memory programs are told), the
-  first-boot setup, `start welcome` (name, time zone, keyboard layout
-  and display pages from the keyboard; German typed in the layout's test
-  field), `kbdtest` with German in effect and US put back, then `whoami`
-  as the name it gave (the program and the Terminal command), `tztest`
-  in the zone it chose (Tokyo: UTC+9 in GetLocalTime and localtime;
-  Berlin, Sydney and Los Angeles rules) and `tzutil /s UTC`, cmd's `dir`
-  with several names (each one listed, with /b and /s), `edgeupdtest`
-  (Task Scheduler 2.0, DPAPI, UrlCombine and the other APIs Microsoft
-  Edge Update needs, 64- and 32-bit), `setuptest` (UAC on, run as
-  administrator, Rich Edit with RTF, variant arithmetic, a 300 MB file
-  on C:, InstallHinfSection, file symbolic links, 64- and 32-bit),
-  `msxmltest` (MSXML 6 DOM, XPath, XSL Patterns, SAX2 and registration,
-  64- and 32-bit), `wrtxmltest` (Windows.Data.Xml.Dom: XmlDocument over
-  MSXML, 64- and 32-bit), `cabtest` (cabinet.dll: MSZIP and LZX
-  cabinets, an attached container, a cabinet set; 64- and 32-bit),
-  `authtest` (Authenticode: WinVerifyTrust, signer chains and
-  timestamps, CryptQueryObject; 64- and 32-bit), `ndrtest` (rpcrt4's NDR
-  engine: stubless proxies, NdrStubCall2, CStdStubBuffer and the NdrDll*
-  entry points, 64- and 32-bit), `regtest` (isolated 32- and 64-bit
-  machine registry views, shared keys, and registry keys and values
-  changed concurrently), `msiqtest` (Windows Installer: 32-bit packages
-  into SysWOW64, product information by context, source lists, patch
-  applicability; 64- and 32-bit), `chrometest` (Chromium start-up:
-  read-only shared memory, handle lists, ordinal exports; 64- and
-  32-bit), `svctest` (a real service: start with arguments, status
-  handshake, controls, stop and delete; a LocalSystem service runs
-  elevated; CopyFile keeps file times; 64- and 32-bit), `comoop`
-  (cross-process COM: LocalServer32 activation, the standard marshaler
-  and RPC channel, the IDispatch proxy/stub, BSTR/VARIANT marshalling;
-  64- and 32-bit clients and servers), `etwtest` (event-tracing
-  controllers with no sessions: StartTrace, StopTrace, ControlTrace,
-  EnableTrace, QueryAllTraces, OpenTrace, ProcessTrace, CloseTrace; 64-
-  and 32-bit), `qtwebtest` (the calls Qt WebEngine imports: Bluetooth
-  and SDP records, Direct3D 12, WinUSB, AppContainer profiles, proxy
-  resolver, security zones and more; 64- and 32-bit), `cachetest` (C:
-  reports the data disk's FAT32 and size; saved files of drive C: let go
-  of and read back from the data disk: memory, ReadFile, a mapped view,
-  renamed, hard-linked and emptied files, `shutdown /r`, `cachetest
-  after`), `qtthemetest` (Windows.UI.ViewManagement UISettings and
-  UIViewSettings as Qt reads them, ColorValuesChanged, Schannel's cipher
-  suites; 64- and 32-bit), `samplertest` (a sampling profiler:
-  GetThreadContext of a waiting thread, unwound with RtlVirtualUnwind),
-  `hwcheck` touchpad interrupt: a modelled Intel GPIO controller from
-  the ACPI tables, its interrupt routed, the touchpad's GpioInt pin set
-  up and its reports read on the interrupt instead of polling,
-  `proclisttest` (another program's image name, user and command line,
-  as Edge Update looks for its install worker; 64- and 32-bit),
-  `rawtest` (the mouse and the keyboard through Raw Input: device list,
-  names and info; WM_INPUT with relative motion, button flags and the
-  wheel; keys through GetRawInputBuffer with RIDEV_NOLEGACY; 64- and
-  32-bit), `bigwintest` (windows asked for more than the screen:
-  WM_GETMINMAXINFO first, with its defaults; held to SM_CXMAXTRACK or
-  the program's own ptMaxTrackSize when made and by SetWindowPos; popups
-  and child windows not; SPI_GETWORKAREA the work area; 64- and 32-bit),
-  `frametest` (windows that draw their own title bar: WM_NCCALCSIZE
-  taking its place, the desktop drawing none, and keeping it, with the
-  window's title in it; moved and resized from the program's own title
-  bar and border, winit's drag_window, a double click maximizing, its
-  own close button), `libmtest` (the 32-bit C runtime's `_libm_sse2_*`
-  and `_CI*` math, which MSVC-built SDL2 imports), `warptest`
-  (SetCursorPos and ClipCursor: the pointer moved and confined by the
-  window in front, WM_MOUSEMOVE but no WM_INPUT for a warp, the mouse
-  kept in the rectangle, a background process refused; 64- and 32-bit),
-  `wvsetuptest` (a 300 MB file mapped whole, wer.dll's report API and
-  FlsGetValue2, as the WebView2 runtime's setup needs; 64- and 32-bit),
-  `sizetest` (resizing a window by its border keeps to the program's
-  WM_GETMINMAXINFO limits: the desktop's border to the right and down,
-  then back, a limit the program changes, and a program's own left
-  border; the program told of each move and resize, and a size it
-  changes in WM_SIZING; the largest size maximized), `wvstarttest`
-  (COM's apartment in the TEB, TerminateProcess on itself, FLS slots and
-  the functions the WebView2 runtime's browser process calls), `xpwin`
-  (windows of different processes: FindWindow, SetForegroundWindow,
-  SetParent, SetWindowPos, ShowWindow and messages across processes,
-  GetDC on another process's window; 64- and 32-bit), `dcomptest`
-  (Direct3D without a GPU as Chromium's software compositor uses it: the
-  Basic Render Driver adapter, a WARP device, DirectComposition showing
-  a swap chain, dirty-rectangle presents, a GPU process's window
-  parented in another process's; 64- and 32-bit), `schanneltest stores`
-  (a certificate found through a collection of collections, a root's
-  extended key usages, and `InternetGetConnectedState` offline without a
-  network; 64- and 32-bit), driver packages staged in the driver store
-  and published as oemN.inf from a program (`DiInstallDriver`,
-  `SetupCopyOEMInf`), with `pnputil` and from an MSI (`drvtest exe`,
-  `zip`, `msi`), `imgsharetest` (a second process of a running program
-  shares its image pages from the image cache; 64- and 32-bit; a commit
-  of 15/16 of the RAM), `chkstktest` (ntdll's stack probe, `__chkstk` on
-  x64 and `_chkstk` on x86, and its half-precision conversions, which
-  LLVM's JIT in Mesa looks up), `avxtest` (the AVX state: CPUID's
-  OSXSAVE, AVX and F16C and XCR0 as the kernel sets them, YMM0-15 kept
-  across context switches, in an exception's `CONTEXT_XSTATE` and
-  through `NtContinue`, and read from a suspended thread by
-  `GetThreadContext`), `tpwaittest` (thread-pool waits: a wait calls
-  back once per signal or on its timeout, a callback sets its own wait
-  again, setting a wait never waits for a running callback, cancelling
-  and closing from a callback; 64- and 32-bit), Task Manager opened with
-  Ctrl+Shift+Esc: `winhello` listed, selected by typing its name and
-  ended with Delete; the Performance, Details and Services views,
-  `evtlogtest` (ReportEvent, ReadEventLog,
-  EvtQuery/EvtRender/EvtSubscribe/EvtExportLog; the boot, service,
-  driver-failure and crash events) and Event Viewer from the Start menu
-  finding its event, Calculator (Windows Calculator's CalcManager
-  engine) from the Start menu: Standard, Scientific (precedence, x^y,
-  25!) and Programmer (hexadecimal, AND) answers to typed expressions,
-  `dostest` (MS-DOS 4.00 boots in a console window on ntvdm.exe's
-  real-mode CPU and BIOS: COMMAND.COM's prompt, VER and DIR, F12 gives
-  the screen back; a DOS .COM run from cmd by name and a DOS .EXE from
-  CreateProcess read and write files on drive C: and return their exit
-  code; the DOS game bootRogue draws its dungeon straight into video
-  memory, takes arrow keys and ends on Esc), `kmttest` (the WDDM
-  graphics kernel's D3DKMT* calls on NovaOS's Basic Render adapter, step
-  3 of docs/design/intel-gpu.md: adapters by LUID, devices, allocations
-  counted as video memory and mapped by `D3DKMTLock2`, monitored fences
-  signalled and waited on from the CPU, with an event or another thread;
-  again as a 32-bit program, its structures rebuilt in their x64 layouts
-  by gdi32), `accounttest` (local accounts:
+  input overflow, and no frame missing from the recorded tone), the
+  mixer, `audiodg.exe`, killed while `soundtest` plays (the tone goes on
+  once the service is back), `savetest` (while NovaOS saves 32 MiB of
+  drive C: to its disk, calls behind the kernel, desktop and file-system
+  locks keep answering, the file-system one within 100 ms; the save
+  holds the file-system lock under 20 ms), `xa2test` (XAudio2 2.9 and
+  2.7 voices, callbacks and effects, and X3DAudio panning), `powertest`
+  (closing the lid in `tests/acpi/lid-thermal.asl` sleeps, its GPE in a
+  GPE block device and a USB key wake it, the thermal zone's readings,
+  passive cooling throttling CPU 0 to its deepest T-state and back),
+  `disptest 1024 768` (saves the mode the restart must keep),
+  `tpsimpletest` (5120 one-shot thread-pool callbacks: callback context
+  and calling convention, no leaked handles; 64- and 32-bit), `miditest`
+  (MIDI through `midiOut`, `midiStream` and the MCI sequencer), `nlstest
+  set ja-JP` (the user locale the restart must keep),
+  `waitmigrationtest` (yielding workers repeatedly wait-any and wait-all
+  on unsignaled events, exercising current-thread lookup and timeout
+  registration on SMP; x64 and x86), an installer that replaces a
+  running program and finishes after a restart (`filetest install`,
+  `shutdown /r`, `filetest installed`), `nlstest after-restart ja-JP`
+  (the restart kept the user locale), `disptest saved 1024 768` (the
+  restart kept the saved display mode), hard links kept across a restart
+  (`linktest restarted`), Windows Installer transforms, patches and
+  rollback, and an installed service started at the next boot (`msitest
+  transform`, `patch`, `rollback`, `service`, `shutdown /r`, `msitest
+  service-boot`), Windows Installer JScript and VBScript custom actions
+  setting and reading properties and writing files, and a failing script
+  rolling its install back (`msitest script`), `smftest` (the C++17
+  special math functions in `msvcp140_2.dll`, 64- and 32-bit),
+  `errnotest` (errno and the other C runtime per-thread state belong to
+  each thread, 64- and 32-bit), a power cut in the middle of saving
+  drive C: (the FAT holds chains no file reaches; at the next boot
+  NovaOS frees them and has as much free space as `fsck.fat` finds),
+  `boosttest` (a woken thread is boosted above its base priority and
+  runs within 2 ms while threads of the same priority spin on every
+  processor; the boost decays back to base, 64- and 32-bit),
+  `crtthreads` (FLS callbacks, per-thread locale, thread-safe `getenv`,
+  `WaitOnAddress` by API set, 64- and 32-bit), `mmcsstest` (MMCSS
+  through avrt.dll: "Pro Audio" runs at 18 and "Games" at 16 without the
+  privilege and reverts to the thread's own priority; a registered
+  thread woken by an event runs within 2 ms while TIME_CRITICAL threads
+  spin on every processor; registered threads spinning on every
+  processor still leave a NORMAL thread room, 64- and 32-bit),
+  `prioritytest` (every priority class and thread level gives NT's base
+  priority and reads back; REALTIME without the privilege is HIGH; with
+  boosts off a HIGHEST thread woken by an event runs within 2 ms while
+  NORMAL threads spin on every processor; the Terminal's console program
+  is the foreground process, gets the foreground boost and three times a
+  background process's time slice, 64- and 32-bit), `tlsslots` (1088 TLS
+  indexes and FLS callbacks at process exit, 64- and 32-bit),
+  `cmdlinetest` (a 1,200-character command typed into the Terminal and
+  into cmd.exe, CreateProcess with up to 32,766 characters and from an
+  unquoted path with spaces, 64- and 32-bit), `devices` (every PCI
+  function and the driver that claimed it: AHCI, the VGA card, HD Audio,
+  xHCI; bridges marked), `gl2test` (OpenGL 3+ with shaders on the
+  built-in Mesa llvmpipe, 64- and 32-bit), `glgeneric` (OpenGL 1.1 with
+  no OpenGL driver installed, drawing in 2D, 64- and 32-bit), `hwcheck`
+  audio DSP: NHLT digital microphones, the SOF firmware manifest, the
+  DSP boot (ROM, code loader, FW_READY, IPC4), the IPC4 capture pipeline
+  into a host ring, paused and run again, and the boot again after
+  sleep, on a modelled DSP, `hwcheck` (HD Audio controller matching, a
+  modelled ALC257 codec with its headphone jack, a modelled I2C-HID
+  touchpad); the touchpad in the boot's ACPI table is found and its
+  missing controller reported, `crashtest` (crash.exe's report in
+  `C:\NovaOS\Crashes`: exception, module+offset, stack, modules; 64- and
+  32-bit), and the Terminal's `Crash report:` line and `crashes last`,
+  `hwcheck` touchpad gestures on a modelled precision touchpad: tap to
+  click, two-finger tap for the right button, two-finger scrolling
+  (vertical and horizontal) as wheel notches, palms ignored, tap and
+  drag, `wndthreads` (child windows of other threads, sends to an ended
+  thread's window, 64- and 32-bit), `hwcheck mic`: a modelled audio DSP
+  as the "Microphone Array" recording device (`waveIn`, WASAPI and
+  DirectSound list it, `soundtest record` and `capture` hear its tone,
+  before and after a modelled sleep), `fpstate` (x87 control word and
+  MXCSR on new threads, across switches, `RtlRestoreContext` and SEH
+  unwinds, 64- and 32-bit), `ramdisktest` (files on drive C: take the
+  memory their contents need: appended files, SetEndOfFile, deleting;
+  the memory programs are told), the first-boot setup, `start welcome`
+  (name, time zone, keyboard layout and display pages from the keyboard;
+  German typed in the layout's test field), `kbdtest` with German in
+  effect and US put back, then `whoami` as the name it gave (the program
+  and the Terminal command), `tztest` in the zone it chose (Tokyo: UTC+9
+  in GetLocalTime and localtime; Berlin, Sydney and Los Angeles rules)
+  and `tzutil /s UTC`, cmd's `dir` with several names (each one listed,
+  with /b and /s), `edgeupdtest` (Task Scheduler 2.0, DPAPI, UrlCombine
+  and the other APIs Microsoft Edge Update needs, 64- and 32-bit),
+  `setuptest` (UAC on, run as administrator, Rich Edit with RTF, variant
+  arithmetic, a 300 MB file on C:, InstallHinfSection, file symbolic
+  links, 64- and 32-bit), `msxmltest` (MSXML 6 DOM, XPath, XSL Patterns,
+  SAX2 and registration, 64- and 32-bit), `wrtxmltest`
+  (Windows.Data.Xml.Dom: XmlDocument over MSXML, 64- and 32-bit),
+  `cabtest` (cabinet.dll: MSZIP and LZX cabinets, an attached container,
+  a cabinet set; 64- and 32-bit), `authtest` (Authenticode:
+  WinVerifyTrust, signer chains and timestamps, CryptQueryObject; 64-
+  and 32-bit), `ndrtest` (rpcrt4's NDR engine: stubless proxies,
+  NdrStubCall2, CStdStubBuffer and the NdrDll* entry points, 64- and
+  32-bit), `regtest` (isolated 32- and 64-bit machine registry views,
+  shared keys, and registry keys and values changed concurrently),
+  `msiqtest` (Windows Installer: 32-bit packages into SysWOW64, product
+  information by context, source lists, patch applicability; 64- and
+  32-bit), `chrometest` (Chromium start-up: read-only shared memory,
+  handle lists, ordinal exports; 64- and 32-bit), `svctest` (a real
+  service: start with arguments, status handshake, controls, stop and
+  delete; a LocalSystem service runs elevated; CopyFile keeps file
+  times; 64- and 32-bit), `comoop` (cross-process COM: LocalServer32
+  activation, the standard marshaler and RPC channel, the IDispatch
+  proxy/stub, BSTR/VARIANT marshalling; 64- and 32-bit clients and
+  servers), `etwtest` (event-tracing controllers with no sessions:
+  StartTrace, StopTrace, ControlTrace, EnableTrace, QueryAllTraces,
+  OpenTrace, ProcessTrace, CloseTrace; 64- and 32-bit), `qtwebtest` (the
+  calls Qt WebEngine imports: Bluetooth and SDP records, Direct3D 12,
+  WinUSB, AppContainer profiles, proxy resolver, security zones and
+  more; 64- and 32-bit), `cachetest` (C: reports the data disk's FAT32
+  and size; saved files of drive C: let go of and read back from the
+  data disk: memory, ReadFile, a mapped view, renamed, hard-linked and
+  emptied files, `shutdown /r`, `cachetest after`), `qtthemetest`
+  (Windows.UI.ViewManagement UISettings and UIViewSettings as Qt reads
+  them, ColorValuesChanged, Schannel's cipher suites; 64- and 32-bit),
+  `samplertest` (a sampling profiler: GetThreadContext of a waiting
+  thread, unwound with RtlVirtualUnwind), `hwcheck` touchpad interrupt:
+  a modelled Intel GPIO controller from the ACPI tables, its interrupt
+  routed, the touchpad's GpioInt pin set up and its reports read on the
+  interrupt instead of polling, `proclisttest` (another program's image
+  name, user and command line, as Edge Update looks for its install
+  worker; 64- and 32-bit), `rawtest` (the mouse and the keyboard through
+  Raw Input: device list, names and info; WM_INPUT with relative motion,
+  button flags and the wheel; keys through GetRawInputBuffer with
+  RIDEV_NOLEGACY; 64- and 32-bit), `bigwintest` (windows asked for more
+  than the screen: WM_GETMINMAXINFO first, with its defaults; held to
+  SM_CXMAXTRACK or the program's own ptMaxTrackSize when made and by
+  SetWindowPos; popups and child windows not; SPI_GETWORKAREA the work
+  area; 64- and 32-bit), `frametest` (windows that draw their own title
+  bar: WM_NCCALCSIZE taking its place, the desktop drawing none, and
+  keeping it, with the window's title in it; moved and resized from the
+  program's own title bar and border, winit's drag_window, a double
+  click maximizing, its own close button), `libmtest` (the 32-bit C
+  runtime's `_libm_sse2_*` and `_CI*` math, which MSVC-built SDL2
+  imports), `warptest` (SetCursorPos and ClipCursor: the pointer moved
+  and confined by the window in front, WM_MOUSEMOVE but no WM_INPUT for
+  a warp, the mouse kept in the rectangle, a background process refused;
+  64- and 32-bit), `wvsetuptest` (a 300 MB file mapped whole, wer.dll's
+  report API and FlsGetValue2, as the WebView2 runtime's setup needs;
+  64- and 32-bit), `sizetest` (resizing a window by its border keeps to
+  the program's WM_GETMINMAXINFO limits: the desktop's border to the
+  right and down, then back, a limit the program changes, and a
+  program's own left border; the program told of each move and resize,
+  and a size it changes in WM_SIZING; the largest size maximized),
+  `wvstarttest` (COM's apartment in the TEB, TerminateProcess on itself,
+  FLS slots and the functions the WebView2 runtime's browser process
+  calls), `xpwin` (windows of different processes: FindWindow,
+  SetForegroundWindow, SetParent, SetWindowPos, ShowWindow and messages
+  across processes, GetDC on another process's window; 64- and 32-bit),
+  `dcomptest` (Direct3D without a GPU as Chromium's software compositor
+  uses it: the Basic Render Driver adapter, a WARP device,
+  DirectComposition showing a swap chain, dirty-rectangle presents, a
+  GPU process's window parented in another process's; 64- and 32-bit),
+  `schanneltest stores` (a certificate found through a collection of
+  collections, a root's extended key usages, and
+  `InternetGetConnectedState` offline without a network; 64- and
+  32-bit), driver packages staged in the driver store and published as
+  oemN.inf from a program (`DiInstallDriver`, `SetupCopyOEMInf`), with
+  `pnputil` and from an MSI (`drvtest exe`, `zip`, `msi`),
+  `imgsharetest` (a second process of a running program shares its image
+  pages from the image cache; 64- and 32-bit; a commit of 15/16 of the
+  RAM), `chkstktest` (ntdll's stack probe, `__chkstk` on x64 and
+  `_chkstk` on x86, and its half-precision conversions, which LLVM's JIT
+  in Mesa looks up), `avxtest` (the AVX state: CPUID's OSXSAVE, AVX and
+  F16C and XCR0 as the kernel sets them, YMM0-15 kept across context
+  switches, in an exception's `CONTEXT_XSTATE` and through `NtContinue`,
+  and read from a suspended thread by `GetThreadContext`), `tpwaittest`
+  (thread-pool waits: a wait calls back once per signal or on its
+  timeout, a callback sets its own wait again, setting a wait never
+  waits for a running callback, cancelling and closing from a callback;
+  64- and 32-bit), Task Manager opened with Ctrl+Shift+Esc: `winhello`
+  listed, selected by typing its name and ended with Delete; the
+  Performance, Details and Services views, `evtlogtest` (ReportEvent,
+  ReadEventLog, EvtQuery/EvtRender/EvtSubscribe/EvtExportLog; the boot,
+  service, driver-failure and crash events) and Event Viewer from the
+  Start menu finding its event, Calculator (Windows Calculator's
+  CalcManager engine) from the Start menu: Standard, Scientific
+  (precedence, x^y, 25!) and Programmer (hexadecimal, AND) answers to
+  typed expressions, `dostest` (MS-DOS 4.00 boots in a console window on
+  ntvdm.exe's real-mode CPU and BIOS: COMMAND.COM's prompt, VER and DIR,
+  F12 gives the screen back; a DOS .COM run from cmd by name and a DOS
+  .EXE from CreateProcess read and write files on drive C: and return
+  their exit code; the DOS game bootRogue draws its dungeon straight
+  into video memory, takes arrow keys and ends on Esc), `kmttest` (the
+  WDDM graphics kernel's D3DKMT* calls on NovaOS's Basic Render adapter,
+  step 3 of docs/design/intel-gpu.md: adapters by LUID, devices,
+  allocations counted as video memory and mapped by `D3DKMTLock2`,
+  monitored fences signalled and waited on from the CPU, with an event
+  or another thread; again as a 32-bit program, its structures rebuilt
+  in their x64 layouts by gdi32), `accounttest` (local accounts:
   NetUserAdd/Enum/GetInfo/SetInfo/ChangePassword/Del, LogonUser refusing
   a wrong password and signing in with the right one, the account's own
   SID, token, profile in C:\Users, HKEY_CURRENT_USER and environment,

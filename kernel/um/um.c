@@ -26,7 +26,6 @@
 
 #include "../fs/persist.h"
 #include "../fs/drives.h"
-#include "../drivers/audio.h"
 #include "../wm/kbdlayout.h"
 #include "../fs/bootlog.h"
 #include "../fs/bootfiles.h"
@@ -336,7 +335,6 @@ void UmInit(void)
     NtDrvBootOptions();                             /* (test signing: kernel drivers, nt/ldr.c) */
     NtPnpBoot();                                    /* Windows drivers installed on devices (nt/pnp.c) */
     KbdLoad();                                      /* the user's keyboard layout */
-    AudioLoadSettings();                            /* the sound devices' saved volumes and default */
     um_registry_pending_renames();                  /* before any program runs */
 }
 

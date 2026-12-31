@@ -1,0 +1,5 @@
+{
+  "system": true,
+  "sources": ["userland/programs/audiodg/*.c"],
+  "libs": ["advapi32"]
+}

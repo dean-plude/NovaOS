@@ -1,7 +1,7 @@
 /*
  * wavein.c — waveIn on NovaOS's mixer
  *
- * Each waveIn handle owns a kernel recording stream (NtNovaAudioOpen with
+ * Each waveIn handle owns a recording stream (NovaAudioOpen with
  * the capture flag) and a thread that, while recording, reads the mixer's
  * 48 kHz s16 stereo frames, converts them into the queued WAVEHDR buffers
  * in the program's format, and returns each full buffer (WHDR_DONE,
@@ -11,7 +11,7 @@
  * real time; here a thread does, and it or the program's own thread can be
  * held up on a busy machine (Audacity redrawing under QEMU without KVM
  * held both for 100-270 ms).  What was recorded meanwhile waits in the
- * kernel's stream (1 s), so nothing is lost as long as there is a buffer
+ * stream (1 s), so nothing is lost as long as there is a buffer
  * to put it in.  Two rules keep it so:
  *
  * - The last buffer queued is not handed back full until the program
@@ -100,10 +100,10 @@ static WAVEHDR *wi_fill(WaveIn *w)
         WAVEHDR *h = w->head;
         if (!h) {                                   /* nowhere to put it: keep the newest */
             StreamStatus st;
-            if (NtNovaAudioCtl(w->stream, 0, 0, &st) == 0)
+            if (NovaAudioCtl(w->stream, 0, 0, &st) == 0)
                 for (UINT old = st.queued > AC_RATE * BACKLOG_MS / 1000 ? st.queued - AC_RATE * BACKLOG_MS / 1000 : 0;
                      old; ) {
-                    LONG_PTR got = NtNovaAudioCtl(w->stream, 6, old < CHUNK ? old : CHUNK, w->tmp);
+                    LONG_PTR got = NovaAudioCtl(w->stream, 6, old < CHUNK ? old : CHUNK, w->tmp);
                     if (got <= 0) break;
                     old -= (UINT)got;
                 }
@@ -121,7 +121,7 @@ static WAVEHDR *wi_fill(WaveIn *w)
         }
         UINT m = acc_src_for(&w->conv, room);
         if (m > CHUNK) m = CHUNK;
-        LONG_PTR got = NtNovaAudioCtl(w->stream, 6, m, w->tmp);
+        LONG_PTR got = NovaAudioCtl(w->stream, 6, m, w->tmp);
         if (got <= 0) return 0;
         UINT k = acc_convert(&w->conv, w->tmp, (UINT)got, h->lpData + h->dwBytesRecorded, room);
         h->dwBytesRecorded += k * w->conv.f.block;
@@ -245,11 +245,11 @@ MMAPI MMRESULT WINAPI waveInOpen(HANDLE *out, UINT dev, const AcWaveFormat *fmt,
 
     WaveIn *w = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*w));
     if (!w) return MMSYSERR_NOMEM;
-    w->stream = NtNovaAudioOpen(0x80000000u | AC_RATE);          /* records; holds 1 s */
+    w->stream = NovaAudioOpen(0x80000000u | AC_RATE);          /* records; holds 1 s */
     if (!w->stream) { HeapFree(GetProcessHeap(), 0, w); return MMSYSERR_ALLOCATED; }
     w->device = dev == WAVE_MAPPER ? 0 : l.dev[dev].id;        /* (the mapper: the default, wherever it moves) */
     if (w->device && !audio_route(w->stream, w->device)) {     /* (unplugged meanwhile) */
-        CloseHandle((HANDLE)w->stream);
+        NovaAudioClose(w->stream);
         HeapFree(GetProcessHeap(), 0, w);
         return MMSYSERR_BADDEVICEID;
     }
@@ -318,7 +318,7 @@ MMAPI MMRESULT WINAPI waveInStart(HANDLE h)
     WaveIn *w = wi_get(h);
     if (!w) return MMSYSERR_INVALHANDLE;
     EnterCriticalSection(&w->lock);
-    if (!w->started) NtNovaAudioCtl(w->stream, 1, 1, 0);
+    if (!w->started) NovaAudioCtl(w->stream, 1, 1, 0);
     w->started = TRUE;
     LeaveCriticalSection(&w->lock);
     SetEvent(w->wake);
@@ -333,7 +333,7 @@ MMAPI MMRESULT WINAPI waveInStop(HANDLE h)
     EnterCriticalSection(&w->lock);
     WAVEHDR *done = 0;
     if (w->started) {
-        NtNovaAudioCtl(w->stream, 1, 0, 0);
+        NovaAudioCtl(w->stream, 1, 0, 0);
         while ((done = wi_fill(w))) {               /* what was recorded before the stop */
             LeaveCriticalSection(&w->lock);
             notify(w, WIM_DATA, (DWORD_PTR)done);
@@ -354,8 +354,8 @@ MMAPI MMRESULT WINAPI waveInReset(HANDLE h)
     WaveIn *w = wi_get(h);
     if (!w) return MMSYSERR_INVALHANDLE;
     EnterCriticalSection(&w->lock);
-    NtNovaAudioCtl(w->stream, 1, 0, 0);
-    NtNovaAudioCtl(w->stream, 2, 0, 0);
+    NovaAudioCtl(w->stream, 1, 0, 0);
+    NovaAudioCtl(w->stream, 2, 0, 0);
     w->started = FALSE;
     w->held = 0;
     WAVEHDR *list = w->head;
@@ -393,7 +393,7 @@ MMAPI MMRESULT WINAPI waveInClose(HANDLE h)
         CloseHandle(w->thread);
     }
     notify(w, WIM_CLOSE, 0);
-    CloseHandle((HANDLE)w->stream);
+    NovaAudioClose(w->stream);
     CloseHandle(w->wake);
     DeleteCriticalSection(&w->lock);
     w->magic = 0;

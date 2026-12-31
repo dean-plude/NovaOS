@@ -244,7 +244,10 @@ connection point and takes 14,769 lines out.
 
 **Stage 4: devices.**
 
-1. The mixer, sharing each sound card's ring with a service
+1. The mixer, as a service, `audiodg.exe`. The kernel keeps the sound
+   cards' rings, says on every tick where each device is and copies the mix
+   in (`novasound.h`); programs' streams are memory they share with the
+   service, which the kernel has no part in (done)
 2. Bluetooth audio, game controllers, Hyper-V's extras
 3. USB class drivers in driver hosts
 4. FAT and removable drives in a file-system host
@@ -283,3 +286,4 @@ Lines under `kernel/`, from
 | The sign-in screen and UAC's prompt, as `logonui.exe` | 142,603 | 142,459 |
 | The shell, as `novashell.exe` | 142,459 | 137,940 |
 | Fonts and text | 137,940 | 125,966 |
+| The mixer, as `audiodg.exe` | 125,966 | 125,136 |

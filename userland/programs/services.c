@@ -232,7 +232,7 @@ static void get_actions(HKEY k, Actions *a)
  * actions were changed (sc failure): given once, so taking them away lasts */
 static void own_actions(void)
 {
-    static const WCHAR *const own[] = { L"PlugPlay", L"EventLog", L"wudfsvc", L"Spooler", L"NovaUpdate", L"WlanSvc", L"MpsSvc" };
+    static const WCHAR *const own[] = { L"PlugPlay", L"EventLog", L"wudfsvc", L"Spooler", L"NovaUpdate", L"WlanSvc", L"MpsSvc", L"Audiosrv" };
     static const struct { NovaFailureActions head; SC_ACTION act[4]; } v = {
         { 600, 0, 0, 4, sizeof(NovaFailureActions) },
         { { SC_ACTION_RESTART, 1000 }, { SC_ACTION_RESTART, 5000 }, { SC_ACTION_RESTART, 30000 }, { SC_ACTION_NONE, 0 } } };

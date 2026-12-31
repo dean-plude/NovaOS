@@ -972,8 +972,6 @@ LONG_PTR NTAPI NtNovaSockRecvFrom(INT_PTR h, void *buf, ULONG len, void *addr)
     return SCP(NtNovaSockRecvFrom, S(h), P(buf), U(len), P(addr));
 }
 LONG_PTR NTAPI NtNovaResolve(const char *name, void *sa, ULONG max, ULONG family) { return SCP(NtNovaResolve, P(name), P(sa), U(max), U(family)); }
-INT_PTR  NTAPI NtNovaAudioOpen(ULONG frames)                      { return SCP(NtNovaAudioOpen, U(frames)); }
-LONG_PTR NTAPI NtNovaAudioWrite(INT_PTR h, const void *frames, ULONG n) { return SCP(NtNovaAudioWrite, S(h), P(frames), U(n)); }
 LONG_PTR NTAPI NtNovaAudioCtl(INT_PTR h, ULONG op, ULONG_PTR arg, void *out)
 {
     return SCP(NtNovaAudioCtl, S(h), U(op), U(arg), P(out));

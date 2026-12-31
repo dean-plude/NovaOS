@@ -1164,6 +1164,15 @@ static void defaults(void)
     kset_dword(mps, "Type", 0x10);                         /* SERVICE_WIN32_OWN_PROCESS */
     kset_dword(mps, "ErrorControl", 1);
     if (!has_value(mps, "Start")) kset_dword(mps, "Start", 2);
+    /* The mixer (audiodg.exe, novasound.h) */
+    RegKey *snd = kpath("Machine\\SYSTEM\\CurrentControlSet\\Services\\Audiosrv", false);
+    kset_sz(snd, "ImagePath", "C:\\Windows\\System32\\audiodg.exe", 2);
+    kset_sz(snd, "DisplayName", "Windows Audio", 1);
+    kset_sz(snd, "Description", "Manages audio for Windows-based programs.", 1);
+    kset_sz(snd, "ObjectName", "LocalSystem", 1);
+    kset_dword(snd, "Type", 0x10);                         /* SERVICE_WIN32_OWN_PROCESS */
+    kset_dword(snd, "ErrorControl", 1);
+    if (!has_value(snd, "Start")) kset_dword(snd, "Start", 2);
     /* The print spooler (spoolsv.exe): the print queue (novaspool.h) */
     RegKey *spl = kpath("Machine\\SYSTEM\\CurrentControlSet\\Services\\Spooler", false);
     kset_sz(spl, "ImagePath", "C:\\Windows\\System32\\spoolsv.exe", 2);

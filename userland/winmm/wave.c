@@ -1,9 +1,9 @@
 /*
  * wave.c — waveOut and PlaySound on NovaOS's mixer
  *
- * Each waveOut device handle owns a kernel stream (NtNovaAudioOpen) and a
+ * Each waveOut device handle owns a stream (NovaAudioOpen) and a
  * thread that converts the queued WAVEHDR buffers to s16 stereo at their
- * own rate (the kernel's mixer converts that to the device's rate, once,
+ * own rate (the mixer, audiodg.exe, converts that to the device's rate, once,
  * or plays it as it is on a device at that rate), keeps the stream fed, and returns each buffer (WHDR_DONE, WOM_DONE) once
  * the hardware has played its last frame.  PlaySound plays a RIFF WAVE
  * file, resource or memory image on a stream of its own.
@@ -23,9 +23,9 @@ int _fltused = 1;                  /* floats are used (the converter) */
  * the format), or else at the mixer's 48 kHz; 0 if there is none */
 static INT_PTR open_stream(AudioConv *c)
 {
-    INT_PTR st = NtNovaAudioOpen(c->rate / 4);                 /* 250 ms queued at most */
-    if (st && NtNovaAudioCtl(st, 13, c->rate, 0) == 0) c->step = 1;
-    else if (st) { CloseHandle((HANDLE)st); st = NtNovaAudioOpen(AC_RATE / 4); }
+    INT_PTR st = NovaAudioOpen(c->rate / 4);                 /* 250 ms queued at most */
+    if (st && NovaAudioCtl(st, 13, c->rate, 0) == 0) c->step = 1;
+    else if (st) { NovaAudioClose(st); st = NovaAudioOpen(AC_RATE / 4); }
     return st;
 }
 
@@ -33,13 +33,13 @@ static INT_PTR open_stream(AudioConv *c)
 static BOOL device_present(void)
 {
     struct { UINT32 present, rate; char name[96]; } info = { 0 };
-    return NtNovaAudioCtl(0, 5, 0, &info) == 0 && info.present;
+    return NovaAudioCtl(0, 5, 0, &info) == 0 && info.present;
 }
 
 static ULONGLONG played_frames(INT_PTR s)
 {
     StreamStatus st;
-    return NtNovaAudioCtl(s, 0, 0, &st) == 0 ? st.played : 0;
+    return NovaAudioCtl(s, 0, 0, &st) == 0 ? st.played : 0;
 }
 
 /* user32, for window and thread callbacks (winmm does not import it) */
@@ -125,7 +125,7 @@ static void wo_feed(WaveOut *w)
 {
     for (;;) {
         if (w->pend_n) {
-            LONG_PTR got = NtNovaAudioWrite(w->stream, w->pend + w->pend_at * 2, w->pend_n);
+            LONG_PTR got = NovaAudioWrite(w->stream, w->pend + w->pend_at * 2, w->pend_n);
             if (got <= 0) return;
             w->written += (ULONGLONG)got;
             w->pend_at += (UINT)got;
@@ -295,7 +295,7 @@ MMAPI MMRESULT WINAPI waveOutOpen(HANDLE *out, UINT dev, const AcWaveFormat *fmt
     if (!w->stream) { HeapFree(GetProcessHeap(), 0, w); return MMSYSERR_ALLOCATED; }
     w->device = dev == WAVE_MAPPER ? 0 : l.dev[dev].id;        /* (the mapper: the default, wherever it moves) */
     if (w->device && !audio_route(w->stream, w->device)) {     /* (unplugged meanwhile) */
-        CloseHandle((HANDLE)w->stream);
+        NovaAudioClose(w->stream);
         HeapFree(GetProcessHeap(), 0, w);
         return MMSYSERR_BADDEVICEID;
     }
@@ -312,8 +312,8 @@ MMAPI MMRESULT WINAPI waveOutOpen(HANDLE *out, UINT dev, const AcWaveFormat *fmt
     w->volume = device_volume(w->device ? w->device : def);
     ReleaseSRWLockShared(&g_wo_lock);
     InitializeCriticalSection(&w->lock);
-    if (w->volume != 0xFFFFFFFF) NtNovaAudioCtl(w->stream, 3, w->volume, 0);
-    NtNovaAudioCtl(w->stream, 1, 1, 0);                         /* runs; waits for data */
+    if (w->volume != 0xFFFFFFFF) NovaAudioCtl(w->stream, 3, w->volume, 0);
+    NovaAudioCtl(w->stream, 1, 1, 0);                         /* runs; waits for data */
     w->wake = CreateEventW(0, FALSE, FALSE, 0);
     AcquireSRWLockExclusive(&g_wo_lock);
     w->next = g_waveouts;
@@ -372,7 +372,7 @@ MMAPI MMRESULT WINAPI waveOutPause(HANDLE h)
     if (!w) return MMSYSERR_INVALHANDLE;
     EnterCriticalSection(&w->lock);
     w->paused = TRUE;
-    NtNovaAudioCtl(w->stream, 1, 0, 0);
+    NovaAudioCtl(w->stream, 1, 0, 0);
     LeaveCriticalSection(&w->lock);
     return MMSYSERR_NOERROR;
 }
@@ -383,7 +383,7 @@ MMAPI MMRESULT WINAPI waveOutRestart(HANDLE h)
     if (!w) return MMSYSERR_INVALHANDLE;
     EnterCriticalSection(&w->lock);
     w->paused = FALSE;
-    NtNovaAudioCtl(w->stream, 1, 1, 0);
+    NovaAudioCtl(w->stream, 1, 1, 0);
     LeaveCriticalSection(&w->lock);
     SetEvent(w->wake);
     return MMSYSERR_NOERROR;
@@ -395,7 +395,7 @@ MMAPI MMRESULT WINAPI waveOutReset(HANDLE h)
     WaveOut *w = wo_get(h);
     if (!w) return MMSYSERR_INVALHANDLE;
     EnterCriticalSection(&w->lock);
-    NtNovaAudioCtl(w->stream, 2, 0, 0);
+    NovaAudioCtl(w->stream, 2, 0, 0);
     WAVEHDR *list = w->head;
     w->head = w->tail = w->cur = 0;
     w->cur_off = 0;
@@ -404,7 +404,7 @@ MMAPI MMRESULT WINAPI waveOutReset(HANDLE h)
     w->conv.pos = 0;
     w->conv.prev[0] = w->conv.prev[1] = 0;
     w->paused = FALSE;
-    NtNovaAudioCtl(w->stream, 1, 1, 0);
+    NovaAudioCtl(w->stream, 1, 1, 0);
     LeaveCriticalSection(&w->lock);
     while (list) {
         WAVEHDR *next = list->lpNext;
@@ -435,7 +435,7 @@ MMAPI MMRESULT WINAPI waveOutClose(HANDLE h)
         CloseHandle(w->thread);
     }
     notify(w, WOM_CLOSE, 0);
-    CloseHandle((HANDLE)w->stream);
+    NovaAudioClose(w->stream);
     CloseHandle(w->wake);
     DeleteCriticalSection(&w->lock);
     w->magic = 0;
@@ -483,7 +483,7 @@ static UINT32 device_of(UINT_PTR dev, UINT32 *def)
 MMAPI MMRESULT WINAPI waveOutSetVolume(HANDLE h, DWORD v)
 {
     WaveOut *w = wo_get(h);
-    if (w) { w->volume = v; NtNovaAudioCtl(w->stream, 3, v, 0); return MMSYSERR_NOERROR; }
+    if (w) { w->volume = v; NovaAudioCtl(w->stream, 3, v, 0); return MMSYSERR_NOERROR; }
     if (check_device((UINT_PTR)h)) return check_device((UINT_PTR)h);
     UINT32 def, id = device_of((UINT_PTR)h, &def);
     AcquireSRWLockExclusive(&g_wo_lock);
@@ -494,7 +494,7 @@ MMAPI MMRESULT WINAPI waveOutSetVolume(HANDLE h, DWORD v)
         if (!g_dev_volume[i].id || !check_id(g_dev_volume[i].id)) k = i;   /* (free, or its device left) */
     if (k >= 0 && id) { g_dev_volume[k].id = id; g_dev_volume[k].volume = v; }
     for (WaveOut *x = g_waveouts; x; x = x->next)
-        if (x->device == id || (!x->device && id == def)) { x->volume = v; NtNovaAudioCtl(x->stream, 3, v, 0); }
+        if (x->device == id || (!x->device && id == def)) { x->volume = v; NovaAudioCtl(x->stream, 3, v, 0); }
     ReleaseSRWLockExclusive(&g_wo_lock);
     return MMSYSERR_NOERROR;
 }
@@ -727,7 +727,7 @@ static void play(Sound *s)
     INT_PTR st = ac_init(&c, s->fmt) ? open_stream(&c) : 0;
     if (st) {
         SHORT buf[CHUNK * 2];
-        NtNovaAudioCtl(st, 1, 1, 0);
+        NovaAudioCtl(st, 1, 1, 0);
         ULONGLONG written = 0;
         DWORD frames = s->len / c.block, at = 0;
         while (!g_ps.stop && frames) {
@@ -740,7 +740,7 @@ static void play(Sound *s)
             UINT out = ac_convert(&c, s->data + (size_t)at * c.block, n, buf, CHUNK), done = 0;
             at += n;
             while (done < out && !g_ps.stop) {
-                LONG_PTR got = NtNovaAudioWrite(st, buf + done * 2, out - done);
+                LONG_PTR got = NovaAudioWrite(st, buf + done * 2, out - done);
                 if (got < 0) break;
                 done += (UINT)got;
                 written += (ULONGLONG)got;
@@ -748,7 +748,7 @@ static void play(Sound *s)
             }
         }
         while (!g_ps.stop && played_frames(st) < written) Sleep(10);
-        CloseHandle((HANDLE)st);
+        NovaAudioClose(st);
     }
     free_sound(s);
 }

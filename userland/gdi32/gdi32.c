@@ -667,9 +667,37 @@ GDIAPI HBITMAP CreateCompatibleBitmap(HDC h, int w, int hh)
     return (HBITMAP)make_bitmap(w ? w : 1, hh ? hh : 1, 0, 0, 0);
 }
 
+/* 32-bit pixels (BGRA) that carry alpha: some pixel's fourth byte is not 0 */
+static int has_alpha32(const BYTE *b, int w, int h, int stride)
+{
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+            if (b[(size_t)y * stride + 4 * x + 3]) return 1;
+    return 0;
+}
+
+/* A device-dependent bitmap of 32-bit pixels with alpha, as Windows keeps
+ * them on a 32-bit screen: stored as a DIB section's pixels (0xAARRGGBB),
+ * so GetDIBits and AlphaBlend see the alpha; it still describes itself as
+ * a device-dependent bitmap.  (Lazarus's LCL makes its icons so, and they
+ * showed black where they were transparent) */
+static GObj *alpha_ddb(int w, int h, const BYTE *b, int stride, int bottom_up)
+{
+    GObj *o = make_bitmap(w, h, 1, 0, 0);
+    if (!o) return 0;
+    o->ddb = 1;
+    for (int y = 0; y < h; y++) {
+        const BYTE *r = b + (size_t)(bottom_up ? h - 1 - y : y) * stride;
+        for (int x = 0; x < w; x++)
+            o->bits[(size_t)y * w + x] = (DWORD)r[4 * x + 3] << 24 | (DWORD)r[4 * x + 2] << 16 | (DWORD)r[4 * x + 1] << 8 | r[4 * x];
+    }
+    return o;
+}
+
 GDIAPI HBITMAP CreateBitmap(int w, int h, UINT planes, UINT bpp, const void *bits)
 {
     (void)planes;
+    if (bits && bpp == 32 && w > 0 && h > 0 && has_alpha32(bits, w, h, w * 4)) return (HBITMAP)alpha_ddb(w, h, bits, w * 4, 0);
     GObj *o = make_bitmap(w, h, 0, 0, 0);
     if (!o || !bits) return (HBITMAP)o;
     const BYTE *b = bits;
@@ -1280,6 +1308,12 @@ GDIAPI int SetDIBits(HDC h, HBITMAP bmp, UINT start, UINT lines, const void *bit
 
 GDIAPI HBITMAP CreateDIBitmap(HDC h, const BITMAPINFOHEADER *bh, DWORD init, const void *bits, const BITMAPINFO *bi, UINT usage)
 {
+    if ((init & 4) && bits && bi && bi->bmiHeader.biBitCount == 32 && bi->bmiHeader.biCompression == BI_RGB &&
+        bi->bmiHeader.biWidth == bh->biWidth && bi->bmiHeader.biWidth > 0) {
+        int w = bi->bmiHeader.biWidth, hh = bi->bmiHeader.biHeight < 0 ? -bi->bmiHeader.biHeight : bi->bmiHeader.biHeight;
+        int oh = bh->biHeight < 0 ? -bh->biHeight : bh->biHeight;
+        if (hh == oh && hh > 0 && has_alpha32(bits, w, hh, w * 4)) return (HBITMAP)alpha_ddb(w, hh, bits, w * 4, bi->bmiHeader.biHeight > 0);
+    }
     HBITMAP b = CreateCompatibleBitmap(h, bh->biWidth, bh->biHeight < 0 ? -bh->biHeight : bh->biHeight);
     if (b && (init & 4 /* CBM_INIT */) && bits) SetDIBits(h, b, 0, (UINT)(bh->biHeight < 0 ? -bh->biHeight : bh->biHeight), bits, bi, usage);
     return b;
@@ -1355,11 +1389,11 @@ GDIAPI int GetObjectW(HGDIOBJ h, int n, LPVOID out)
         BITMAP b;
         memset(&b, 0, sizeof(b));
         b.bmWidth = o->bw; b.bmHeight = o->bh; b.bmWidthBytes = o->bw * 4; b.bmPlanes = 1; b.bmBitsPixel = 32;
-        b.bmBits = o->fmt ? o->bits : 0;                   /* DIB sections expose their bits */
+        b.bmBits = o->fmt && !o->ddb ? o->bits : 0;       /* DIB sections expose their bits */
         if (o->view24) { b.bmWidthBytes = o->stride24; b.bmBitsPixel = (WORD)o->vbpp; b.bmBits = o->view24; }
         int k = n < (int)sizeof(b) ? n : (int)sizeof(b);
         memcpy(out, &b, (size_t)k);
-        if (n >= (int)sizeof(DIBSECTION) && o->fmt) {
+        if (n >= (int)sizeof(DIBSECTION) && o->fmt && !o->ddb) {
             DIBSECTION *ds = out;
             memset(&ds->dsBmih, 0, sizeof(ds->dsBmih));
             ds->dsBmih.biSize = sizeof(BITMAPINFOHEADER);

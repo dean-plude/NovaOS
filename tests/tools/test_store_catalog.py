@@ -182,7 +182,8 @@ class StoreCatalogTests(unittest.TestCase):
     def test_my_apps_updates(self):
         # Installing records the catalog's version in winget's key; an older
         # recorded version makes Update the button and the row's line say so;
-        # no catalog version (or no record) means no update
+        # no catalog version (or no record) means no update; the Updates page
+        # lists exactly the apps with one
         app = {'name': 'Port Tool', 'publisher': 'P', 'summary': 's', 'category': 'utilities',
                'url': 'https://example.org/p.exe', 'file': 'p.exe', 'dest': None, 'exe': None,
                'kind': 'portable', 'size_mb': 1, 'note': 'n', 'label': 'P', 'color': '#112233',
@@ -191,9 +192,9 @@ class StoreCatalogTests(unittest.TestCase):
         rows = self.run_mode(json.dumps({'schema_version': 1, 'apps': [app, other]}), 'updates')
         self.assertEqual(rows, [
             'Port Tool: before=0 key=Store.PortTool version=2.0 source=novaos installed=0 old=1 button=5 '
-            'line=Update available: 2.0 (you have 0.1) updates=1 removed=0',
+            'line=Update available: 2.0 (you have 0.1) updates=1 listed=1 removed=0',
             'No Version: before=0 key=Pub.Q version=Unknown source=novaos installed=0 old=0 button=3 '
-            'line=Installed  -  n updates=0 removed=0'])
+            'line=Installed  -  n updates=0 listed=0 removed=0'])
 
     def test_requires(self):
         catalog = copy.deepcopy(self.catalog)

@@ -2,8 +2,9 @@
 
 An installed NovaOS updates itself from an **update channel**: a small text
 file on a web server that names the newest version and its files. By
-default that is the `novaos-update.txt` of the newest GitHub release. The
-App Store's **Updates** page (or the Terminal's `update`) checks it,
+default that is the `novaos-update.txt` of the newest GitHub release.
+**Settings > NovaOS Update** (Windows Update's place; or the Terminal's
+`update`) checks it,
 downloads a newer version and stages it; the next restart starts the new
 version. If the new version does not reach the desktop, NovaOS goes back to
 the one it had.
@@ -13,12 +14,18 @@ update: a newer build there is a newer ISO.
 
 ## Using it
 
-Open the App Store and choose **Updates**. The page checks the channel the
-first time it is shown, then says either that this NovaOS is up to date or
-which version is available, with its size and a line of notes. **Update**
-downloads it, checks it and writes it next to the installed system;
-**Restart** starts it. The page also shows where updates come from and,
-after an update (or one that did not start), what happened.
+Open Settings and choose **NovaOS Update** (also `start
+ms-settings:windowsupdate`, as on Windows, or `update open`). The page
+checks the channel the first time it is shown, then says either that this
+NovaOS is up to date or which version is available, with its size and a
+line of notes. **Download and install** downloads it, checks it and writes
+it next to the installed system; **Restart now** starts it. The page also
+shows where updates come from and, after an update (or one that did not
+start), what happened.
+
+The App Store's **Updates** page is for apps: it lists the installed apps
+whose catalog version is newer than the one installed, each with its
+**Update** button (and the sidebar shows how many).
 
 The Terminal does the same:
 
@@ -39,7 +46,8 @@ NovaOS 0.1.1 is ready: restart to finish the update (shutdown /r).
 | `update channel` | show the channel |
 | `update channel <url>` | use another channel (kept in the registry: `HKLM\SOFTWARE\NovaOS\Update`, value `Channel`) |
 | `update channel default` | go back to the GitHub releases |
-| `store updates` | open the App Store on its Updates page |
+| `update open` | open Settings on its NovaOS Update page |
+| `store updates` | open the App Store's Updates page (app updates) |
 
 ## How an update replaces a running system
 
@@ -294,13 +302,14 @@ public, so no real NovaOS trusts it), whose public half QEMU passes as
    (`--fail-boot stall`), is staged and started: after 90 seconds without
    progress its `update watch` thread restarts the machine, and the next
    start is v1.
-9. `store updates` shows the App Store's Updates page (screenshot
-   `store-updates.png`).
+9. `update open` shows Settings' NovaOS Update page (screenshot
+   `update-page.png`), and `store updates` the App Store's app updates
+   (`store-updates.png`).
 
 To run just this boot after a build:
 
 ```bash
-python3 tools/selftest.py --suite devices --only 'unsigned channel,unsigned refused,other key channel,other key refused,changed channel,changed refused,same channel,same version up to date,dev channel,dev build newer,update channel,update check,update install,restart into it,updated,restart again,up to date,dev channel again,dev build older,next update,stage it,reset while trying,offered again,broken channel,stage broken update,broken update rolls back,rolled back,hung channel,stage hung update,hung update rolls back,back from the hang,stalled channel,stage stalled update,stalled update rolls back,store updates'
+python3 tools/selftest.py --suite devices --only 'unsigned channel,unsigned refused,other key channel,other key refused,changed channel,changed refused,same channel,same version up to date,dev channel,dev build newer,update channel,update check,update install,restart into it,updated,restart again,up to date,dev channel again,dev build older,next update,stage it,reset while trying,offered again,broken channel,stage broken update,broken update rolls back,rolled back,hung channel,stage hung update,hung update rolls back,back from the hang,stalled channel,stage stalled update,stalled update rolls back,update page,store updates'
 ```
 
 ## Not done yet

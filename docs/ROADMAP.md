@@ -263,7 +263,7 @@ item ends when a named program or test demonstrates it.
   22.1): **Welcome to NovaOS** opens the first time an installed NovaOS
   starts, and `start welcome` opens it anywhere.
 - ~~Updates: an update channel in the App Store that replaces the system
-  safely~~ Done (Phase 22.2): the App Store's Updates page and the
+  safely~~ Done (Phase 22.2): Settings' NovaOS Update page (the App Store's Updates page until 12-30) and the
   Terminal's `update` download a newer kernel and boot loader from the
   channel (a GitHub release by default, made with `tools/mkupdate.py`),
   check them, and stage them; the boot loader starts the new kernel once

@@ -253,9 +253,10 @@ badges, `works` and `problems` at most 1280 bytes, `hidden` `true` or
 | `icon`, `screenshots` | Paths in the published picture pack on the same branch, when the badges name them. |
 | `works`, `problems` | Plain-text lines from the program's [compatibility/](compatibility/) file, at most 320 bytes each. |
 
-The App Store's **Updates** page updates NovaOS itself
-([updates.md](updates.md)); that has nothing to do with refreshing the
-catalog.
+The App Store's **Updates** page lists the installed apps whose catalog
+version is newer than the recorded one.  NovaOS itself updates from
+Settings' NovaOS Update page ([updates.md](updates.md)); that has nothing
+to do with refreshing the catalog.
 
 ## Format
 

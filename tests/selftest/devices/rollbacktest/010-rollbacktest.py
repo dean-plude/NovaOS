@@ -101,7 +101,10 @@ def reset_pc(nova):
     nova.sr.read_new()
     seen = len(_serial(nova))
     nova.qmp.type('sudo systemreset /keep\n')
-    nova.sr.wait('Restarting to reset this PC', 60)     # (answering UAC meanwhile)
+    # (answering UAC meanwhile; the kernel's line, as the restart can come
+    # before the Terminal has shown what systemreset said last)
+    if not nova.sr.wait('[SHELL] Restarting', 60)[1]:
+        raise RuntimeError('systemreset did not restart the PC')
     _wait(nova, '[RESET] Reset this PC finished: restarting', 600, seen)
     nova.sr.read_new()
     nova.start(300)

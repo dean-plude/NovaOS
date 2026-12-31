@@ -20,3 +20,6 @@
 - NovaOS started from the disc or the USB stick runs those four services
   too. It ran none, so since they left the kernel the live system could not
   join a Wi-Fi network that uses WPA3 or 802.1X.
+- A program's windows are gone before whoever waits for it learns that it
+  ended, as on Windows. They went a moment later, and a key typed in the
+  Terminal in that moment was lost.

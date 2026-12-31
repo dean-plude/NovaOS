@@ -286,4 +286,4 @@ Lines under `kernel/`, from
 | The sign-in screen and UAC's prompt, as `logonui.exe` | 142,603 | 142,459 |
 | The shell, as `novashell.exe` | 142,459 | 137,940 |
 | Fonts and text | 137,940 | 125,966 |
-| The mixer, as `audiodg.exe` | 125,966 | 125,135 |
+| The mixer, as `audiodg.exe` | 125,966 | 125,139 |

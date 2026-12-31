@@ -66,6 +66,7 @@ static const struct { AppId id; const char *exe; bool admin; } g_system_apps[] =
     { APP_NOTEPAD,  "notepad.exe",  false },      /* userland/programs/notepad.c */
     { APP_PHOTOS,   "photos.exe",   false },      /* userland/programs/photos.c */
     { APP_EXPLORER, "explorer.exe", false },      /* userland/programs/explorer.c */
+    { APP_SETUP,    "novasetup.exe", true },      /* userland/programs/novasetup.c (writes disks) */
     { APP_WELCOME,  "welcome.exe",  true  },      /* userland/programs/welcome.c (names the account) */
     { APP_TASKMGR,  "taskmgr.exe",  false },      /* userland/programs/taskmgr.c */
 };
@@ -114,7 +115,6 @@ void AppLaunch(AppId id)
     case APP_NETSURF:  netsurf_launch(); break;
     case APP_FIREFOX:  firefox_launch(); break;
     case APP_STORE:    StoreOpen(); break;
-    case APP_SETUP:    SetupOpen(); break;
     default:           PlaceholderOpen(id); break;
     }
 }

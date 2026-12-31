@@ -21011,6 +21011,14 @@ the accounts for the tokens it makes; Argon2 left it.
   `xaudio2` play as before, through `ntdll.dll`'s `NovaAudio*`.
 - If the service ends, the devices fall silent, `services.exe` starts it
   again, and the programs' sound goes on where it stopped.
+- A program that plays right after the sign-in waits until the services have
+  been started (up to half a minute) instead of finding no sound device.
+  Windows Audio, Wi-Fi sign-in, the firewall and the updater start before
+  the other services now, and the event `SC_AutoStartComplete` says when all
+  are started, as on Windows.
+- NovaOS started from the disc or the USB stick runs those four services
+  too. It ran none, so since they left the kernel the live system could not
+  join a Wi-Fi network that uses WPA3 or 802.1X.
 
 ## NovaOS's own apps are sharp on a high-resolution screen
 

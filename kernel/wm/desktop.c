@@ -688,16 +688,14 @@ void DesktopRun(void *arg)
     if (!g_ready) return;
     g_desktop_kt = sched_current();
 
-    bool services = false;
     start_system(UM_LOGONUI, "logonui", "logonui");
-    if (!SetupIsLive()) {
-        /* The sign-in screen when an account must be chosen or its
-         * password typed (logon.c), which lsass checks; the automatic
-         * services start once an account is signed in (services.c) */
-        start_system(UM_LSASS, "lsass", "lsass");
-        LogonStart();
-        services = true;
-    }
+    start_system(UM_LSASS, "lsass", "lsass");
+    /* The sign-in screen when an account must be chosen or its password
+     * typed (logon.c), which lsass checks; the automatic services start
+     * once an account is signed in (services.c).  The installation media
+     * has no one to sign in, and starts the few it needs at once */
+    bool live = SetupIsLive(), services = false;
+    if (!live) LogonStart();
     VirtioInputInit();                          /* touch screens (polled here) */
     WmComposite();
     WmCursorShow(GdiScreenW() / 2, GdiScreenH() / 2);
@@ -717,10 +715,11 @@ void DesktopRun(void *arg)
          * threads take around file access) only for what may use files */
         DesktopLockAlone();
         LogonPoll();
-        bool first = services && LogonTakeFirstSignIn();
-        if (first || (signed_in && UmSystemEnded(UM_SERVICES))) {   /* (services.exe watches the services; the desktop, it) */
-            signed_in = true;
-            start_system(UM_SERVICES, "services", first ? "services /autostart" : "services /watch");
+        bool first = live ? !services : LogonTakeFirstSignIn();
+        if (first || (services && UmSystemEnded(UM_SERVICES))) {    /* (services.exe watches the services; the desktop, it) */
+            services = true;
+            signed_in = !live;
+            start_system(UM_SERVICES, "services", !first ? "services /watch" : live ? "services /live" : "services /autostart");
         }
         if (UmSystemEnded(UM_LSASS)) {
             kprintf("[SHELL] lsass.exe ended: starting it again\n");

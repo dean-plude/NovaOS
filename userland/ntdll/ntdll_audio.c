@@ -17,6 +17,8 @@ void *memset(void *d, int c, size_t n);
 #define RATE        48000
 #define MOST        (RATE * 2)                  /* frames a stream can hold */
 #define STREAMS     64
+#define WAIT_MS     3000                        /* a program waits this long for the mixer... */
+#define START_MS    30000                       /* ... and this long while the services are being started */
 #define AWAY_MS     1000                        /* the mixer was not seen for this long: is it another one? */
 
 typedef struct {
@@ -69,6 +71,22 @@ static BOOL ask_once(NovaSoundAsk *q)
     return ok;
 }
 
+/* services.exe has not started all of them yet: just after the sign-in
+ * (SC_AutoStartComplete is Windows' event too) */
+static BOOL services_starting(void)
+{
+    static const WCHAR name[] = L"\\BaseNamedObjects\\SC_AutoStartComplete";
+    UNICODE_STRING n = { sizeof(name) - sizeof(WCHAR), sizeof(name), (PWSTR)name };
+    OBJECT_ATTRIBUTES oa = { sizeof(oa), NULL, &n, OBJ_CASE_INSENSITIVE, NULL, NULL };
+    LARGE_INTEGER t = { 0 };
+    HANDLE h = NULL;
+    NTSTATUS st = NtOpenEvent(&h, SYNCHRONIZE, &oa);
+    if (!NT_SUCCESS(st)) return st == (NTSTATUS)0xC0000034;     /* OBJECT_NAME_NOT_FOUND: it has not even begun */
+    st = NtWaitForSingleObject(h, FALSE, &t);
+    NtClose(h);
+    return st != 0;
+}
+
 /* TRUE: it answered yes.  It may be starting, or starting again: a program
  * waits for it once */
 static BOOL ask(NovaSoundAsk *q)
@@ -78,7 +96,8 @@ static BOOL ask(NovaSoundAsk *q)
     ULONG since = ms_now();
     while (!ask_once(q)) {
         *q = with;
-        if (away || ms_now() - since > 3000) { away = 1; return FALSE; }
+        ULONG waited = ms_now() - since;
+        if (away || waited > START_MS || (waited > WAIT_MS && !services_starting())) { away = 1; return FALSE; }
         nap(20);
     }
     away = 0;

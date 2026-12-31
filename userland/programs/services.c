@@ -3,6 +3,8 @@
  * services from then on
  *
  *   services /autostart     (the desktop runs this once it is up)
+ *   services /live          (... or this, on the installation media: only
+ *                            the ones soon() names)
  *   services /watch         (... and this if that one ever ends: the
  *                            services that run go on, watched again)
  *   services                (lists the services and their state)
@@ -14,7 +16,9 @@
  * last boot is stale), then starts each service whose Start is 2
  * (SERVICE_AUTO_START), after the services it depends on (DependOnService,
  * started whatever their own start type, as Windows does), and the ones
- * marked DelayedAutoStart last.  Each result goes to the kernel log.
+ * marked DelayedAutoStart last.  Each result goes to the kernel log, and
+ * once they were all started the event SC_AutoStartComplete is set, as on
+ * Windows.
  *
  * Then it stays.  It holds a handle to every service's process, whoever
  * started the service, and looks for new ones whenever the Services key
@@ -135,22 +139,33 @@ static bool start(SC_HANDLE scm, Svc *s, int depth)
     return s->ok;
 }
 
-static int autostart(void)
+/* The ones a person notices first are started first, and are all that run
+ * on the installation media: sound, Wi-Fi, the firewall's rules, and
+ * Settings' update page */
+static bool soon(const Svc *s)
 {
+    static const WCHAR *const name[] = { L"Audiosrv", L"WlanSvc", L"MpsSvc", L"NovaUpdate" };
+    for (int i = 0; i < (int)(sizeof(name) / sizeof(name[0])); i++) if (!_wcsicmp(s->name, name[i])) return true;
+    return false;
+}
+
+static int autostart(bool live)
+{
+    ULONGLONG since = GetTickCount64();
     load(true);
     SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_ALL_ACCESS);
     if (!scm) { say("no service control manager (error %lu)", GetLastError()); return 1; }
     int want = 0, ok = 0;
-    for (int pass = 0; pass < 2; pass++)       /* the delayed ones after the rest */
+    for (int pass = 0; pass < (live ? 1 : 3); pass++)       /* the delayed ones after the rest */
         for (int i = 0; i < g_n; i++) {
             Svc *s = &g_svc[i];
             if (s->start != SERVICE_AUTO_START || !(s->type & (SERVICE_WIN32_OWN_PROCESS | SERVICE_WIN32_SHARE_PROCESS))) continue;
-            if (s->delayed != (pass == 1)) continue;
+            if (pass != (soon(s) ? 0 : s->delayed ? 2 : 1)) continue;
             want++;
             if (start(scm, s, 0)) ok++;
         }
     CloseServiceHandle(scm);
-    say("Started %d of %d automatic services", ok, want);
+    say("Started %d of %d automatic services in %lu ms", ok, want, (unsigned long)(GetTickCount64() - since));
     return ok == want ? 0 : 1;
 }
 
@@ -450,9 +465,9 @@ static int list(void)
 int main(int argc, char **argv)
 {
     if (argc < 2) return list();
-    bool begin = !_stricmp(argv[1] + 1, "autostart");
+    bool live = !_stricmp(argv[1] + 1, "live"), begin = live || !_stricmp(argv[1] + 1, "autostart");
     if ((argv[1][0] != '/' && argv[1][0] != '-') || (!begin && _stricmp(argv[1] + 1, "watch"))) {
-        printf("Usage: services [/autostart | /watch]\n");
+        printf("Usage: services [/autostart | /live | /watch]\n");
         return 1;
     }
     HANDLE mine = CreateEventW(NULL, TRUE, FALSE, NOVA_SVC_WATCH);
@@ -460,7 +475,12 @@ int main(int argc, char **argv)
         printf("The services are being watched already.\n");
         return 1;
     }
+    /* (ntdll_audio.c waits for it: every program may) */
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, FALSE };
+    ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;GA;;;SY)(A;;0x100000;;;WD)(A;;0x100000;;;AC)", 1, &sa.lpSecurityDescriptor, NULL);
+    HANDLE started = CreateEventW(&sa, TRUE, FALSE, L"Global\\SC_AutoStartComplete");
     own_actions();
-    if (begin) autostart();
+    if (begin) autostart(live);
+    if (started) SetEvent(started);
     return watch(mine);
 }

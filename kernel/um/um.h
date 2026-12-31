@@ -76,6 +76,8 @@ bool        UmSpawnDetachedElevated(RamNode *exe, const char *cmdline, RamNode *
 bool        UmSpawnDetachedOwn(RamNode *exe, const char *cmdline, RamNode *cwd);
 /* ... as a service: in no account's sign-in, so a sign-out leaves it running */
 bool        UmSpawnService(RamNode *exe, const char *cmdline, RamNode *cwd);
+/* That one ended five seconds ago (true once): start it again */
+bool        UmServicesEnded(void);
 /* Whether @f is a 16-bit DOS program: an MZ image with no Windows header
  * after its DOS one, or a .COM file that is not an MZ image */
 bool        UmIsDosProgram(RamNode *f);

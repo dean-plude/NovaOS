@@ -21,10 +21,15 @@
  * one: the kernel loads its ImagePath (kernel/nt/). Its state is written
  * here; it has no process.
  *
+ * services.exe, which started the automatic services, stays and watches all
+ * of them (userland/programs/services.c): it notes one that ends without
+ * saying so and does what its failure actions say.  While it is not there,
+ * whoever asks for the state of such a service notes it (query_status).
+ *
  * What happens goes to the System log as Windows' service control manager
  * writes it (svc_event): 7036 a service entered the running or stopped
- * state, 7000 it did not start, 7034 it ended without saying so, 7045 a
- * service was installed.
+ * state, 7000 it did not start, 7031 and 7034 it ended without saying so,
+ * 7045 a service was installed.
  */
 #define NOVA_BUILD_ADVAPI32
 #include <winternl.h>
@@ -103,6 +108,13 @@ typedef struct { LPWSTR name; SERVICE_MAIN_W proc; } SERVICE_TABLE_ENTRYW;
 typedef struct { LPSTR name; SERVICE_MAIN_A proc; } SERVICE_TABLE_ENTRYA;
 typedef void (WINAPI *HANDLER_FN)(DWORD control);
 typedef DWORD (WINAPI *HANDLER_EX_FN)(DWORD control, DWORD type, LPVOID data, LPVOID ctx);
+
+/* (winsvc.h, which this file does not include) */
+#define NOVA_SVC_WATCH L"Global\\NovaServicesWatch"
+typedef struct { DWORD type, delay; } SC_ACTION;
+typedef struct { DWORD reset; LPWSTR reboot_msg, command; DWORD count; SC_ACTION *actions; } SERVICE_FAILURE_ACTIONSW;
+typedef struct { DWORD reset, reboot, command, count, offset; } NovaFailureActions;
+#define MAX_ACTIONS 64
 
 #define SERVICES_KEY L"SYSTEM\\CurrentControlSet\\Services\\"
 #define PIPE_PREFIX  L"\\\\.\\pipe\\NovaService_"
@@ -266,13 +278,20 @@ static void query_status(const WCHAR *name, SERVICE_STATUS_PROCESS *st)
             CloseHandle(p);
         }
         if (!alive) {
-            if (st->dwCurrentState == SERVICE_RUNNING)          /* (it ended without saying so) */
-                svc_event(name, EVENTLOG_ERROR_TYPE, 0xC0001B7A /* 7034 */, NULL, NULL, NULL, NULL);
+            /* it ended without saying so: services.exe sees that too, and
+             * needs the state as the service left it */
+            HANDLE watch = OpenEventW(SYNCHRONIZE, FALSE, NOVA_SVC_WATCH);
+            bool watched = watch || GetLastError() == ERROR_ACCESS_DENIED;
+            if (watch) CloseHandle(watch);
+            if (!watched) {
+                if (st->dwCurrentState == SERVICE_RUNNING)
+                    svc_event(name, EVENTLOG_ERROR_TYPE, 0xC0001B7A /* 7034 */, L"1", NULL, NULL, NULL);
+                set_dword(k, L"NovaState", SERVICE_STOPPED);
+                set_dword(k, L"NovaPid", 0);
+            }
             st->dwCurrentState = SERVICE_STOPPED;
             st->dwControlsAccepted = 0;
             st->dwProcessId = 0;
-            set_dword(k, L"NovaState", SERVICE_STOPPED);
-            set_dword(k, L"NovaPid", 0);
         }
     }
     if (st->dwCurrentState == SERVICE_STOPPED) { st->dwControlsAccepted = 0; st->dwProcessId = 0; }
@@ -447,8 +466,32 @@ WINADVAPI BOOL WINAPI ChangeServiceConfigA(SC_HANDLE h, DWORD type, DWORD start,
     return r;
 }
 
-/* SERVICE_CONFIG_DESCRIPTION (1) and SERVICE_CONFIG_DELAYED_AUTO_START_INFO
- * (3) are kept; failure actions and the rest are accepted and ignored */
+/* A service's failure actions, in the values Windows keeps them in; what is
+ * NULL stays as it is, and no actions at all (a count of 0) take them away */
+static BOOL set_failure_actions(HKEY k, const SERVICE_FAILURE_ACTIONSW *f)
+{
+    if (f->reboot_msg) {
+        if (f->reboot_msg[0]) set_str(k, L"RebootMessage", REG_SZ, f->reboot_msg);
+        else RegDeleteValueW(k, L"RebootMessage");
+    }
+    if (f->command) {
+        if (f->command[0]) set_str(k, L"FailureCommand", REG_SZ, f->command);
+        else RegDeleteValueW(k, L"FailureCommand");
+    }
+    if (!f->actions) return TRUE;
+    if (f->count > MAX_ACTIONS) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!f->count) { RegDeleteValueW(k, L"FailureActions"); return TRUE; }
+    BYTE v[sizeof(NovaFailureActions) + MAX_ACTIONS * sizeof(SC_ACTION)];
+    NovaFailureActions head = { f->reset, 0, 0, f->count, sizeof(NovaFailureActions) };
+    memcpy(v, &head, sizeof(head));
+    memcpy(v + sizeof(head), f->actions, f->count * sizeof(SC_ACTION));
+    RegSetValueExW(k, L"FailureActions", 0, REG_BINARY, v, (DWORD)(sizeof(head) + f->count * sizeof(SC_ACTION)));
+    return TRUE;
+}
+
+/* SERVICE_CONFIG_DESCRIPTION (1), _FAILURE_ACTIONS (2),
+ * _DELAYED_AUTO_START_INFO (3) and _FAILURE_ACTIONS_FLAG (4) are kept; the
+ * rest is accepted and ignored */
 WINADVAPI BOOL WINAPI ChangeServiceConfig2W(SC_HANDLE h, DWORD level, LPVOID info)
 {
     SvcH *s = handle(h, K_SVC);
@@ -456,15 +499,20 @@ WINADVAPI BOOL WINAPI ChangeServiceConfig2W(SC_HANDLE h, DWORD level, LPVOID inf
     if (!s) return FALSE;
     LSTATUS kr = open_key(s->name, true, &k);
     if (kr) { SetLastError(kr == ERROR_ACCESS_DENIED ? ERROR_ACCESS_DENIED : ERROR_SERVICE_DOES_NOT_EXIST); return FALSE; }
+    BOOL ok = TRUE;
     if (level == 1 && info) {
         LPCWSTR d = *(LPCWSTR *)info;
         if (d && d[0]) set_str(k, L"Description", REG_SZ, d);
         else if (d) RegDeleteValueW(k, L"Description");
+    } else if (level == 2 && info) {
+        ok = set_failure_actions(k, info);
     } else if (level == 3 && info) {
         set_dword(k, L"DelayedAutostart", *(BOOL *)info ? 1 : 0);
+    } else if (level == 4 && info) {
+        set_dword(k, L"FailureActionsOnNonCrashFailures", *(BOOL *)info ? 1 : 0);
     }
     RegCloseKey(k);
-    return TRUE;
+    return ok;
 }
 
 WINADVAPI BOOL WINAPI ChangeServiceConfig2A(SC_HANDLE h, DWORD level, LPVOID info)
@@ -473,6 +521,17 @@ WINADVAPI BOOL WINAPI ChangeServiceConfig2A(SC_HANDLE h, DWORD level, LPVOID inf
         WCHAR *w = a2w(*(LPCSTR *)info);
         BOOL r = ChangeServiceConfig2W(h, level, &w);
         hfree(w);
+        return r;
+    }
+    if (level == 2 && info) {
+        SERVICE_FAILURE_ACTIONSW f = *(SERVICE_FAILURE_ACTIONSW *)info;     /* (the same but for its strings) */
+        f.reboot_msg = a2w((LPCSTR)f.reboot_msg);
+        f.command = a2w((LPCSTR)f.command);
+        BOOL r = ChangeServiceConfig2W(h, level, &f);
+        DWORD e = GetLastError();
+        hfree(f.reboot_msg);
+        hfree(f.command);
+        SetLastError(e);
         return r;
     }
     return ChangeServiceConfig2W(h, level, info);
@@ -680,6 +739,42 @@ WINADVAPI BOOL WINAPI QueryServiceConfig2W(SC_HANDLE h, DWORD level, LPBYTE buf,
         *(LPWSTR *)buf = len ? pack(buf, n, &pos, desc, wlen(desc) + 1) : NULL;
         return TRUE;
     }
+    if (level == 2) {
+        BYTE v[sizeof(NovaFailureActions) + MAX_ACTIONS * sizeof(SC_ACTION)];
+        WCHAR msg[512], cmd[1024];
+        DWORD vn = sizeof(v), vt = 0, lm = get_str(k, L"RebootMessage", msg, 512), lc = get_str(k, L"FailureCommand", cmd, 1024);
+        NovaFailureActions head;
+        memset(&head, 0, sizeof(head));
+        if (!RegQueryValueExW(k, L"FailureActions", NULL, &vt, v, &vn) && vt == REG_BINARY && vn >= sizeof(head)) {
+            memcpy(&head, v, sizeof(head));
+            if (head.count > (vn - sizeof(head)) / sizeof(SC_ACTION)) head.count = (DWORD)((vn - sizeof(head)) / sizeof(SC_ACTION));
+        }
+        RegCloseKey(k);
+        DWORD pos = sizeof(SERVICE_FAILURE_ACTIONSW), acts = head.count * sizeof(SC_ACTION);
+        DWORD total = pos + acts + (lm ? (DWORD)((wlen(msg) + 1) * sizeof(WCHAR)) : 0) + (lc ? (DWORD)((wlen(cmd) + 1) * sizeof(WCHAR)) : 0);
+        if (need) *need = total;
+        if (!buf || n < total) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+        SERVICE_FAILURE_ACTIONSW *f = (SERVICE_FAILURE_ACTIONSW *)buf;
+        memset(f, 0, sizeof(*f));
+        f->reset = head.reset;
+        f->count = head.count;
+        if (acts) {
+            f->actions = (SC_ACTION *)(buf + pos);
+            memcpy(buf + pos, v + sizeof(head), acts);
+            pos += acts;
+        }
+        if (lm) f->reboot_msg = pack(buf, n, &pos, msg, wlen(msg) + 1);
+        if (lc) f->command = pack(buf, n, &pos, cmd, wlen(cmd) + 1);
+        return TRUE;
+    }
+    if (level == 4) {
+        DWORD v = get_dword(k, L"FailureActionsOnNonCrashFailures", 0);
+        RegCloseKey(k);
+        if (need) *need = sizeof(BOOL);
+        if (!buf || n < sizeof(BOOL)) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+        *(BOOL *)buf = v != 0;
+        return TRUE;
+    }
     if (level == 3) {
         DWORD v = get_dword(k, L"DelayedAutostart", 0);
         RegCloseKey(k);
@@ -689,7 +784,7 @@ WINADVAPI BOOL WINAPI QueryServiceConfig2W(SC_HANDLE h, DWORD level, LPBYTE buf,
         return TRUE;
     }
     RegCloseKey(k);
-    /* failure actions and the rest: an empty structure */
+    /* the rest: an empty structure */
     if (need) *need = 32;
     if (!buf || n < 32) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
     memset(buf, 0, 32);
@@ -933,6 +1028,7 @@ WINADVAPI BOOL WINAPI StartServiceW(SC_HANDLE h, DWORD argc, LPCWSTR *argv)
     args[pos + 1] = 0;
     if (pos) RegSetValueExW(k, L"NovaArgs", 0, REG_MULTI_SZ, (const BYTE *)args, (DWORD)((pos + 1) * sizeof(WCHAR)));
     else RegDeleteValueW(k, L"NovaArgs");
+    set_dword(k, L"NovaPid", 0);              /* (services.exe: the process that ended is not this start's) */
     set_dword(k, L"NovaState", SERVICE_START_PENDING);
     set_dword(k, L"NovaConnected", 0);
     set_dword(k, L"NovaControls", 0);

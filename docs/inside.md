@@ -380,7 +380,9 @@ file, not this page ([CONTRIBUTING.md](../CONTRIBUTING.md)).
   - COM in-process and local (`LocalServer32`) servers, proxy/stub DLLs
     and calls between processes; drag and drop; a shared clipboard; `.lnk`
     shortcuts; Windows Installer packages.
-  - Services (`advapi32`'s service control manager), scheduled tasks (Task
+  - Services (`advapi32`'s service control manager; `services.exe` starts
+    the automatic ones, watches them all and carries out the failure
+    actions of one that crashes), scheduled tasks (Task
     Scheduler 2.0, kept in `C:\Windows\System32\Tasks`), the Data
     Protection API, and event tracing that answers as Windows does with no
     logging session running.

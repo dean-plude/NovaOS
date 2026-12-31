@@ -7,6 +7,10 @@
  *   sc stop NAME
  *   sc query NAME
  *   sc delete NAME
+ *   sc failure NAME reset= SECONDS|INFINITE actions= ACTION/MS[/ACTION/MS...]
+ *              [command= COMMAND LINE]    (ACTION: restart, run, reboot or "")
+ *   sc failureflag NAME 0|1
+ *   sc qfailure NAME
  *
  * As Windows' sc: each option is "name=" followed by its value as the next
  * argument ("name=value" in one is taken too), and the exit code is the
@@ -106,10 +110,61 @@ static int create(SC_HANDLE scm, const char *name, int argc, char **argv)
     return 0;
 }
 
+/* sc failure: what is done when the service ends unexpectedly */
+static int set_failure(SC_HANDLE h, int argc, char **argv)
+{
+    static const char *const names[] = { "", "restart", "reboot", "run" };       /* (by SC_ACTION_TYPE) */
+    const char *reset = option(argc, argv, 3, "reset="), *actions = option(argc, argv, 3, "actions="),
+               *command = option(argc, argv, 3, "command="), *msg = option(argc, argv, 3, "reboot=");
+    SC_ACTION act[64];
+    SERVICE_FAILURE_ACTIONSW f;
+    memset(&f, 0, sizeof(f));
+    if (!reset != !actions) { printf("[SC] ChangeServiceConfig2: reset= and actions= go together\n"); return ERROR_INVALID_PARAMETER; }
+    if (actions) {
+        f.dwResetPeriod = !_stricmp(reset, "INFINITE") ? INFINITE : strtoul(reset, NULL, 10);
+        for (const char *p = actions; *p && f.cActions < 64; ) {
+            size_t n = strcspn(p, "/");
+            int t = 0;
+            while (t < 4 && (strlen(names[t]) != n || _strnicmp(p, names[t], n))) t++;
+            if (t == 4) { printf("[SC] ChangeServiceConfig2: unknown action %.*s\n", (int)n, p); return ERROR_INVALID_PARAMETER; }
+            p += n;
+            if (*p == '/') p++;
+            act[f.cActions].Type = (SC_ACTION_TYPE)t;
+            act[f.cActions++].Delay = strtoul(p, NULL, 10);
+            p += strcspn(p, "/");
+            if (*p == '/') p++;
+        }
+        f.lpsaActions = act;                       /* (none of them takes the ones there were away) */
+    }
+    if (command) f.lpCommand = wide(command);
+    if (msg) f.lpRebootMsg = wide(msg);
+    if (!ChangeServiceConfig2W(h, SERVICE_CONFIG_FAILURE_ACTIONS, &f)) return failed("ChangeServiceConfig2");
+    printf("[SC] ChangeServiceConfig2 SUCCESS\n");
+    return 0;
+}
+
+static int show_failure(SC_HANDLE h, const char *name)
+{
+    static const char *const names[] = { "NONE", "RESTART", "REBOOT", "RUN PROCESS" };
+    union { SERVICE_FAILURE_ACTIONSW f; BYTE b[8192]; } u;
+    DWORD need;
+    if (!QueryServiceConfig2W(h, SERVICE_CONFIG_FAILURE_ACTIONS, u.b, sizeof(u), &need)) return failed("QueryServiceConfig2");
+    printf("[SC] QueryServiceConfig2 SUCCESS\n\nSERVICE_NAME: %s\n", name);
+    if (u.f.dwResetPeriod == INFINITE) printf("        RESET_PERIOD (in seconds)    : INFINITE\n");
+    else printf("        RESET_PERIOD (in seconds)    : %lu\n", u.f.dwResetPeriod);
+    printf("        REBOOT_MESSAGE               : %ls\n", u.f.lpRebootMsg ? u.f.lpRebootMsg : L"");
+    printf("        COMMAND_LINE                 : %ls\n", u.f.lpCommand ? u.f.lpCommand : L"");
+    for (DWORD i = 0; i < u.f.cActions; i++)
+        printf("%s%s -- Delay = %lu milliseconds.\n", i ? "                                       " :
+               "        FAILURE_ACTIONS              : ",
+               (unsigned)u.f.lpsaActions[i].Type < 4 ? names[u.f.lpsaActions[i].Type] : "?", u.f.lpsaActions[i].Delay);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 3) {
-        printf("Usage: sc create|start|stop|query|delete NAME [options]\n");
+        printf("Usage: sc create|start|stop|query|delete|failure|failureflag|qfailure NAME [options]\n");
         return argc < 2 ? 0 : ERROR_INVALID_PARAMETER;
     }
     const char *cmd = argv[1], *name = argv[2];
@@ -141,6 +196,14 @@ int main(int argc, char **argv)
         } else if (!_stricmp(cmd, "delete")) {
             if (!DeleteService(h)) r = failed("DeleteService");
             else printf("[SC] DeleteService SUCCESS\n");
+        } else if (!_stricmp(cmd, "failure")) {
+            r = set_failure(h, argc, argv);
+        } else if (!_stricmp(cmd, "qfailure")) {
+            r = show_failure(h, name);
+        } else if (!_stricmp(cmd, "failureflag") && argc > 3) {
+            SERVICE_FAILURE_ACTIONS_FLAG f = { atoi(argv[3]) != 0 };
+            if (!ChangeServiceConfig2W(h, SERVICE_CONFIG_FAILURE_ACTIONS_FLAG, &f)) r = failed("ChangeServiceConfig2");
+            else printf("[SC] ChangeServiceConfig2 SUCCESS\n");
         } else {
             printf("sc: unknown command %s\n", cmd);
             r = ERROR_INVALID_PARAMETER;

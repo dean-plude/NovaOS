@@ -1,7 +1,7 @@
 /*
  * sae.c — SAE for WPA3-Personal, the station's side (sae.h), IEEE
  * 802.11-2020 12.4.4 and 12.4.5, over Mbed TLS's P-256, bignum and HMAC
- * (third_party/mbedtls, which the kernel already links)
+ * (third_party/mbedtls)
  *
  * The password element (PWE) by hunting and pecking (12.4.4.2.2): for
  * counter 1, 2, ... pwd-seed = HMAC-SHA256(max(A, B) || min(A, B),
@@ -24,8 +24,6 @@
  */
 #define MBEDTLS_ALLOW_PRIVATE_ACCESS              /* (a point's coordinates, a group's P, B and N) */
 #include "sae.h"
-#include "../lib/string.h"
-#include "../net/tls.h"
 #include "mbedtls/ecp.h"
 #include "mbedtls/md.h"
 
@@ -34,7 +32,7 @@
 static int rng(void *ctx, unsigned char *out, size_t n)
 {
     (void)ctx;
-    TlsEntropyOutput(out, n);
+    RandomBytes(out, n);
     return 0;
 }
 
@@ -104,7 +102,7 @@ static bool random_scalar(Ctx *c, mbedtls_mpi *x)
 {
     UINT8 b[SAE_PRIME_LEN];
     for (int tries = 0; tries < 64; tries++) {
-        TlsEntropyOutput(b, sizeof(b));
+        RandomBytes(b, sizeof(b));
         if (mbedtls_mpi_read_binary(x, b, sizeof(b))) break;
         if (mbedtls_mpi_cmp_int(x, 1) > 0 && mbedtls_mpi_cmp_mpi(x, &c->grp.N) < 0) {
             memset(b, 0, sizeof(b));

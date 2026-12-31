@@ -915,17 +915,17 @@ online over Wi-Fi, takes a video call and runs a day on battery with sleep.
   key=PASSPHRASE`): the 4-way handshake in `kernel/nt/wpa.c`, the EAPOL
   exemption and the keys handed to the driver
   (`OID_WDI_SET_ADD_CIPHER_KEYS`). The fourth is WPA3-Personal: SAE in
-  `kernel/nt/sae.c` through the driver's `SAE_AUTH_PARAMS` messages, then
+  `wlansvc/sae.c` through the driver's `SAE_AUTH_PARAMS` messages, then
   the WPA3 4-way handshake with management frame protection's IGTK. The
   fifth is for people and programs: Settings' Wi-Fi page lists the
   networks and joins one with its password, and `wlanapi.dll` (the Native
   Wifi API) gives programs the adapters, scans, network lists, profiles
   and connections with their notifications. The sixth is WPA2-Enterprise
   (`netsh wlan connect name=SSID user=NAME key=PASSWORD`): PEAP with
-  MS-CHAPv2 in `kernel/nt/eap.c`, its TLS tunnel checked against the
+  MS-CHAPv2 in `wlansvc/eap.c`, its TLS tunnel checked against the
   trusted roots, the 4-way handshake from the PMK the sign-in gives. The
   seventh is EAP-TLS: a certificate and its key from a PKCS #12 file
-  (`certutil -importpfx`, `kernel/net/pfx.c`) sign in with
+  (`certutil -importpfx`, `wlansvc/pfx.c`) sign in with
   `netsh wlan connect name=SSID user=NAME` and no password. The eighth
   keeps imported roots and certificates across restarts (in the
   registry, the private keys where no program may read them) and gives

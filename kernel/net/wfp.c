@@ -23,6 +23,7 @@
 
 #include "wfp.h"
 #include "net_internal.h"
+#include "../ke/entropy.h"
 #include "../ke/printf.h"
 #include "../mm/vmm.h"
 #include "../lib/string.h"
@@ -311,9 +312,7 @@ static Provider *provider_by_key(const NovaGuid *k)
 
 static void new_key(NovaGuid *g)
 {
-    extern int mbedtls_hardware_poll(void *data, unsigned char *output, size_t len, size_t *olen);
-    size_t got = 0;
-    mbedtls_hardware_poll(NULL, g->b, sizeof(g->b), &got);
+    EntropyGet(g->b, sizeof(g->b));
     g->b[7] = (UINT8)((g->b[7] & 0x0F) | 0x40);                /* a version 4 GUID */
     g->b[8] = (UINT8)((g->b[8] & 0x3F) | 0x80);
 }

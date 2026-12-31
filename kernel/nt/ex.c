@@ -18,7 +18,7 @@
 #include "../ke/scheduler.h"
 #include "../lib/string.h"
 #include "../mm/vmm.h"
-#include "../net/tls.h"
+#include "../ke/entropy.h"
 
 /* ExAllocatePool2's POOL_FLAGS */
 #define POOL_FLAG_UNINITIALIZED   0x0002ull
@@ -384,7 +384,7 @@ NT_API void nt_ExNotifyCallback(void *callback, void *a1, void *a2)
  * ----------------------------------------------------------------------- */
 NTSTATUS NtExUuid(UINT8 out[16])
 {
-    TlsEntropyOutput(out, 16);
+    EntropyGet(out, 16);
     out[7] = (UINT8)((out[7] & 0x0F) | 0x40);        /* (GUID's Data3 is little-endian: its top nibble is in byte 7) */
     out[8] = (UINT8)((out[8] & 0x3F) | 0x80);
     return NT_STATUS_SUCCESS;

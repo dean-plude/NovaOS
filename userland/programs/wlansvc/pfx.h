@@ -17,6 +17,7 @@
  */
 #pragma once
 
+#include "os.h"
 #include "mbedtls/x509_crt.h"
 #include "mbedtls/pk.h"
 

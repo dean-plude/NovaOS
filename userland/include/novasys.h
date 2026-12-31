@@ -25,7 +25,7 @@ enum {
     SYSTEM_CTL_PICTURE,        /* ptr = NOVASYS_PATH bytes, a PNG's path on drive C: the wallpaper, in the Aurora theme */
     SYSTEM_CTL_ICONSET,        /* ptr = NOVASYS_PATH bytes, a folder of C:\Windows\Web\Icons ("": the built-in icons) */
     SYSTEM_CTL_REPORT,         /* ptr = NovaSysReport; NOVASYS_REPORT_* */
-    SYSTEM_CTL_CERT,           /* ptr = NovaSysCert; 1 done, or 0 with its error */
+    SYSTEM_CTL_SIGNIN,         /* ptr = NovaSignin (novasignin.h): the Wi-Fi service answers and waits for the next question */
     SYSTEM_CTL_EXIT,           /* ptr = NovaSysExit: how a process ended; 1, or 0 if the handle is not a process's */
     SYSTEM_CTL_SERIAL,         /* ptr = NovaSysSerial: the Terminal's text on the serial port; 1 */
 };
@@ -38,8 +38,6 @@ typedef struct {
     char display_driver[64], display_adapter[64];   /* (the adapter's name: "" if not known) */
     char head[NOVASYS_HEADS][48];            /* each display's adapter (display 1 first) */
     unsigned int can_flip;                   /* the screen changes by page flipping */
-    unsigned int roots, roots_imported;      /* trusted root certificates (HTTPS); imported by the user */
-    unsigned int personal;                   /* certificates in the personal store that Wi-Fi can sign in with */
 } NovaSysInfo;
 
 typedef struct {
@@ -97,22 +95,3 @@ typedef struct {
     unsigned long long text;
 } NovaSysSerial;
 
-/* The certificates HTTPS and the Wi-Fi sign-in trust and use (certutil.exe) */
-enum {
-    NOVASYS_CERT_ROOT,          /* the trusted root @index: its name; count: 1 if the user imported it.  0: no more */
-    NOVASYS_CERT_PERSONAL,      /* the personal store's entry @index: name and issuer ("": removed).  0: no more */
-    NOVASYS_CERT_ADD_ROOTS,     /* trust the CA certificates in a file; count: how many */
-    NOVASYS_CERT_ADD_PERSONAL,  /* a .pfx file's certificate and key into the personal store; name: whose */
-    NOVASYS_CERT_DELETE_ROOTS,  /* the imported root(s) called @id, or with that SHA-1 thumbprint; count, name */
-    NOVASYS_CERT_DELETE_PERSONAL,
-};
-#define NOVASYS_CERT_MAX (1u << 20)          /* the largest file */
-typedef struct {
-    unsigned int       op, index;
-    unsigned long long data;                 /* ADD_*: the file's contents, in the caller's memory */
-    unsigned int       size;
-    unsigned int       count;
-    char               id[256];              /* DELETE_*; ADD_PERSONAL: the file's password */
-    char               name[72], issuer[64];
-    char               error[96];
-} NovaSysCert;

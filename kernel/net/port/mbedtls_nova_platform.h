@@ -1,5 +1,5 @@
 /* mbedtls_nova_platform.h — the libc-style hooks Mbed TLS calls in the
- * NovaOS kernel (implemented in net/tls_platform.c) */
+ * NovaOS kernel (implemented in ke/mbedtls_platform.c) */
 #pragma once
 #include <stddef.h>
 #include <stdarg.h>

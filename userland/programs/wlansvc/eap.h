@@ -6,7 +6,7 @@
  * with EAP-MSCHAPv2 inside the tunnel (RFC 2759's MS-CHAPv2 over
  * [MS-CHAP]'s EAP framing): a user name and password, checked by the
  * server, and the server's own reply checked against the same password.
- * The tunnel is TLS 1.2 (net/tls.h's EAP sessions, Mbed TLS): the
+ * The tunnel is TLS 1.2 (tls.h's EAP sessions, Mbed TLS): the
  * server's certificate must chain to a trusted root (certutil -addstore
  * root), as Windows wants by default before it sends a password.
  *
@@ -14,7 +14,7 @@
  * with a certificate instead: the same TLS 1.2 handshake in the same
  * fragments, the server asking for the station's certificate, which comes
  * from the personal store with its private key (certutil -importpfx;
- * net/tls.h's TlsPersonalFind) and is checked by the server; no password
+ * tls.h's TlsPersonalFind) and is checked by the server; no password
  * and nothing inside the tunnel.  The peer asks for the method it has: a
  * Nak names EAP-TLS when the server offers PEAP and the user has a
  * certificate, PEAP when the server offers EAP-TLS and the user a password.
@@ -24,12 +24,12 @@
  * master secret and both randoms) and its first 32 bytes are the PMK the
  * 4-way handshake starts from (wpa.h, AKM 00-0f-ac:1).
  *
- * kernel/nt/wdi.c carries the EAPOL frames (Ethertype 0x888E, unencrypted
+ * The kernel (kernel/nt/wdi.c) carries the EAPOL frames (Ethertype 0x888E, unencrypted
  * under the EAPOL exemption) between this and the access point.
  */
 #pragma once
 
-#include "../include/types.h"
+#include "os.h"
 
 #define EAP_MSK_LEN     64
 #define EAP_FRAME_MAX   1600        /* (an EAPOL frame either way: EAP fragments are at most EAP_FRAGMENT) */
@@ -45,7 +45,7 @@ typedef struct {
     char   identity[EAP_NAME_MAX];  /* the user name ("DOMAIN\user" or "user@realm"), also the outer identity */
     char   password[EAP_NAME_MAX];
     UINT8  method;                  /* EAP_METHOD_PEAP (a password) or EAP_METHOD_TLS (a certificate) */
-    int    cert;                    /* EAP-TLS: the personal certificate (net/tls.h), else -1 */
+    int    cert;                    /* EAP-TLS: the personal certificate (tls.h), else -1 */
     /* the sign-in's */
     TlsEap *tls;                    /* the TLS session: PEAP's tunnel, or EAP-TLS's handshake */
     UINT8  id;                      /* the last request's identifier */
@@ -86,9 +86,6 @@ enum {
 bool EapStart(EapPeer *p, const char *identity, const char *password);
 /* Start an EAP-TLS sign-in as @identity with personal certificate @cert */
 bool EapStartCert(EapPeer *p, const char *identity, int cert);
-/* EAPOL-Start (an EAPOL frame in @out, its length), for when the access
- * point does not ask first */
-UINT32 EapStartFrame(UINT8 *out);
 /* One EAPOL frame (@frame, @len: from its EAPOL header) from the access
  * point: the reply in @reply (*@reply_len bytes, an EAPOL frame, up to
  * EAP_FRAME_MAX) */

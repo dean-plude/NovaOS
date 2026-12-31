@@ -48,7 +48,7 @@
 #include "../mm/vmm.h"
 #include "../fs/ramfs.h"
 #include "../fs/fsec.h"
-#include "../net/tls.h"
+#include "../ke/entropy.h"
 #include "monocypher.h"
 #include "../wm/logon.h"
 
@@ -278,7 +278,7 @@ static UINT32 store_password(UINT32 rid, const char *pw)
     h[0] = HASH_VERSION;
     memcpy(h + 1, &blocks, 4);
     memcpy(h + 5, &passes, 4);
-    TlsEntropyOutput(h + 9, 16);
+    EntropyGet(h + 9, 16);
     if (!hash_password(pw, h + 9, blocks, passes, h + 25)) return ST_NO_MEMORY;
     um_registry_set_bin(k, "Hash", h, sizeof(h));
     crypto_wipe(h, sizeof(h));

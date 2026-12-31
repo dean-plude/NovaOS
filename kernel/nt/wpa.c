@@ -32,7 +32,7 @@
  */
 #include "wpa.h"
 #include "../lib/string.h"
-#include "../net/tls.h"
+#include "../ke/entropy.h"
 #include "mbedtls/cmac.h"
 #include "mbedtls/md.h"
 #include "mbedtls/pkcs5.h"
@@ -276,7 +276,7 @@ int WpaReceive(WpaSupplicant *s, const UINT8 *f, UINT32 len, UINT8 *reply, UINT3
     if ((info & KI_PAIRWISE) && !(info & KI_MIC)) {
         /* message 1: a new SNonce, the PTK it makes; message 2 */
         memcpy(s->anonce, b + OFF_NONCE, WPA_NONCE_LEN);
-        TlsEntropyOutput(s->snonce, WPA_NONCE_LEN);
+        EntropyGet(s->snonce, WPA_NONCE_LEN);
         derive_ptk(s, s->tptk);
         s->have_tptk = true;
         *reply_len = build(s, reply, ver | KI_PAIRWISE | KI_MIC, b + OFF_REPLAY, s->snonce, s->own_ie, s->own_ie_len,

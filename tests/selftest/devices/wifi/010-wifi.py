@@ -46,7 +46,7 @@
 # and a rekey of both group keys run over it.
 # NovaCorp is WPA2-Enterprise: without a user name netsh says so; with
 # "user=alice key=..." NovaOS signs in with PEAP and MS-CHAPv2
-# (kernel/nt/eap.c) to the authentication server the driver plays
+# (the Wi-Fi service: userland/programs/wlansvc/eap.c) to the authentication server the driver plays
 # (tools/drivertest/eapap.h, Mbed TLS's TLS server in the driver), the
 # EAP packets going over EAPOL as the 4-way handshake's frames do.  Its
 # certificate is from "NovaCorp Test Root", which nobody trusts at first:
@@ -56,13 +56,14 @@
 # keys give, and DHCP, ping and a group rekey run over the connection.
 # Then EAP-TLS: "certutil -importpfx" refuses alice.pfx with a wrong
 # password and puts it (and mallory.pfx) in the personal store with the
-# right one (kernel/net/pfx.c); "netsh wlan connect name=NovaCorp
+# right one (wlansvc/pfx.c); "netsh wlan connect name=NovaCorp
 # user=mallory" without key= signs in with mallory's certificate (the
 # station's Nak asks for EAP-TLS, the server asks for the certificate)
 # and the server refuses it with a TLS alert (self-signed, not from
 # NovaCorp Test Root); a user without a certificate is told so; alice's
-# certificate signs in, the 4-way handshake runs from the TLS keys' PMK,
-# and DHCP and ping run over it.
+# certificate signs in just after the Wi-Fi service was killed (services.exe
+# starts it again), the 4-way handshake runs from the TLS keys' PMK, and
+# DHCP and ping run over it.
 # NovaLab is WPA3-Enterprise (802.1X-SHA256, AKM 5, management frame
 # protection required): alice's PEAP sign-in again, then the 4-way
 # handshake with key descriptor version 3 (KDF-SHA256, AES-CMAC MICs) and
@@ -412,6 +413,7 @@ TESTS = [
           r'\[EAP\] WdiTest: the sign-in failed: the server refused the certificate \(a TLS alert\)',
           r'\[WDI\] WdiTest: disconnected from NovaCorp',
           r'The sign-in server of "NovaCorp" did not accept the certificate\.'], exit_code=1),
+    Test('wifi service killed', 'sudo taskkill /f /im wlansvc.exe', [r'SUCCESS: .*"wlansvc\.exe"'], builtin=True),
     Test('wifi eap-tls connect', 'netsh wlan connect name=NovaCorp user=alice',
          [r'\[DbgPrint\] wditest: RADIUS: identity alice; PEAP start',
           r'\[DbgPrint\] wditest: RADIUS: the station asked for EAP-TLS \(a Nak\): EAP-TLS start',
@@ -480,11 +482,11 @@ TESTS = [
          boot_expect=[r'\[EAP\] WdiTest: signed in as alice with PEAP \(MS-CHAPv2\)(?:.|\n)*'
                       r'\[SETTINGS\] Wi-Fi: connected to NovaCorp']),
     # (the trusted NovaCorp root and both personal certificates are kept in the registry)
-    Test('wifi certificates restart', 'shutdown /r /t 0',
-         [r'\[TLS\] Restored 1 imported root and 2 personal certificates from the registry'], reboot=True),
+    Test('wifi certificates restart', 'shutdown /r /t 0', [r'\[version '], reboot=True),
     Test('wifi certificates kept', 'certutil -store my',
          [r'Personal \(My\):\r?\n +1  alice  \(issued by NovaCorp Test Root; private key present\)\r?\n'
-          r' +2  mallory  \(issued by mallory; private key present\)\r?\n2 certificates\.'], builtin=True),
+          r' +2  mallory  \(issued by mallory; private key present\)\r?\n2 certificates\.'], builtin=True,
+         boot_expect=[r'\[WLAN\] Wi-Fi service running: \d+ trusted roots, 1 added; 2 personal certificates']),
     Test('wifi eap-tls after restart', 'netsh wlan connect name=NovaCorp user=alice',
          [r'\[EAP\] WdiTest: signed in as alice with EAP-TLS \(certificate alice\) to server radius\.novacorp\.test',
           r'\[WPA\] WdiTest: 4-way handshake done: the port is authorized',
@@ -505,8 +507,10 @@ TESTS = [
     Test('wifi root deleted', 'netsh wlan connect name=NovaCorp user=alice',
          [r'\[EAP\] WdiTest: the sign-in failed: the server\'s certificate is not from a trusted root',
           r'The sign-in server of "NovaCorp" has a certificate from a root that is not trusted'], exit_code=1),
-    Test('wifi certificates removed restart', 'shutdown /r /t 0',
-         [r'\[TLS\] Restored 0 imported roots and 1 personal certificate from the registry'], reboot=True),
+    Test('wifi certificates removed restart', 'shutdown /r /t 0', [r'\[version '], reboot=True),
+    Test('wifi certificates still deleted', 'certutil -store my',
+         [r'Personal \(My\):\r?\n +1  alice  \(issued by NovaCorp Test Root; private key present\)\r?\n1 certificate\.'],
+         builtin=True, boot_expect=[r'\[WLAN\] Wi-Fi service running: \d+ trusted roots, 0 added; 1 personal certificate\b']),
     Test('wifi disable', 'pnputil /disable-device /deviceid ' + EDU_ID,
          [r'Device disabled successfully', r'\[DbgPrint\] wditest: station port 1 deleted',
           r'\[DbgPrint\] wditest: data path port 1 deleted',

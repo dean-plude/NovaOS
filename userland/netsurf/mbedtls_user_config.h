@@ -1,10 +1,13 @@
 /*
  * mbedtls_user_config.h — Mbed TLS configuration for NovaOS programs
- * (NetSurf).  A copy of kernel/net/port/mbedtls_nova_config.h (the same
- * algorithms and protocol versions) with the lines marked "NovaOS
- * userland: off" disabled: programs use msvcrt's C library instead of the
- * kernel's platform hooks.  Threading support is added at the end, since
- * NetSurf runs each fetch on its own thread.
+ * (Schannel, crypt32, the Wi-Fi service, NetSurf).  Derived from Mbed TLS
+ * 3.6.7's default include/mbedtls/mbedtls_config.h with scripts/config.py:
+ * TLS 1.2 + 1.3 client only, no sockets, timing or OS entropy, no
+ * SSE/AES-NI code, legacy/rare algorithms removed.  The lines marked
+ * "NovaOS userland: off" are the kernel's platform hooks
+ * (kernel/net/port/mbedtls_nova_config.h, which has no TLS): programs use
+ * msvcrt's C library.  Threading support is added at the end, since
+ * programs run TLS on several threads.
  */
 /*
  * mbedtls_nova_config.h — Mbed TLS configuration for the NovaOS kernel
@@ -467,7 +470,7 @@
 //#define MBEDTLS_SHA256_PROCESS_ALT
 //#define MBEDTLS_SHA512_PROCESS_ALT
 //#define MBEDTLS_DES_SETKEY_ALT
-//#define MBEDTLS_DES_CRYPT_ECB_ALT
+#define MBEDTLS_DES_C   /* MS-CHAPv2 (programs/wlansvc/eap.c) */RYPT_ECB_ALT
 //#define MBEDTLS_DES3_CRYPT_ECB_ALT
 //#define MBEDTLS_AES_SETKEY_ENC_ALT
 //#define MBEDTLS_AES_SETKEY_DEC_ALT
@@ -2801,7 +2804,7 @@
  * \warning   DES/3DES are considered weak ciphers and their use constitutes a
  *            security risk. We recommend considering stronger ciphers instead.
  */
-//#define MBEDTLS_DES_C
+#define MBEDTLS_DES_C   /* MS-CHAPv2 (programs/wlansvc/eap.c) */
 
 /**
  * \def MBEDTLS_DHM_C
@@ -3230,7 +3233,7 @@
  *
  * Uncomment to enable generic public key write functions.
  */
-//#define MBEDTLS_PK_WRITE_C
+#define MBEDTLS_PK_WRITE_C   /* the personal store's keys (programs/wlansvc/certs.c) */
 
 /**
  * \def MBEDTLS_PKCS5_C
@@ -3246,7 +3249,7 @@
  *
  * This module adds support for the PKCS#5 functions.
  */
-//#define MBEDTLS_PKCS5_C
+#define MBEDTLS_PKCS5_C   /* .pfx files with PBES2 (programs/wlansvc/pfx.c) */
 
 /**
  * \def MBEDTLS_PKCS7_C
@@ -3290,7 +3293,7 @@
  *
  * This module enables PKCS#12 functions.
  */
-//#define MBEDTLS_PKCS12_C
+#define MBEDTLS_PKCS12_C   /* certutil -importpfx's TripleDES-SHA1 files (programs/wlansvc/pfx.c) */
 
 /**
  * \def MBEDTLS_PLATFORM_C

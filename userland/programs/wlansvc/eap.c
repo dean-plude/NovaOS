@@ -36,21 +36,17 @@
  * Written here rather than vendored: hostapd's wpa_supplicant (BSD) has
  * these, but as a user-mode program with its own event loop, TLS layer and
  * configuration, far more than this one method needs.  The cryptography
- * is Mbed TLS's (SHA-1, DES and TLS through net/tls.c) except MD4, which
+ * is Mbed TLS's (SHA-1, DES and TLS through tls.c) except MD4, which
  * Mbed TLS 3 dropped: it is RFC 1320's, below.
  */
 #include "eap.h"
-#include "../lib/string.h"
-#include "../mm/vmm.h"
-#include "../net/tls.h"
-#include "../ke/printf.h"
+#include "tls.h"
 #include "mbedtls/sha1.h"
 #include "mbedtls/des.h"
 #include "mbedtls/ssl.h"
 
 #define EAPOL_VERSION   2
 #define EAPOL_EAP       0
-#define EAPOL_START     1
 
 #define EAP_REQUEST     1
 #define EAP_RESPONSE    2
@@ -265,17 +261,9 @@ bool EapStartCert(EapPeer *p, const char *identity, int cert)
 void EapClear(EapPeer *p)
 {
     if (p->tls) TlsEapFree(p->tls);
-    if (p->in) kfree(p->in);
-    if (p->out) kfree(p->out);
+    free(p->in);
+    free(p->out);
     memset(p, 0, sizeof(*p));
-}
-
-UINT32 EapStartFrame(UINT8 *out)
-{
-    out[0] = EAPOL_VERSION;
-    out[1] = EAPOL_START;
-    put16(out + 2, 0);
-    return 4;
 }
 
 /* An EAP response (@type, @data) as an EAPOL frame in @reply */
@@ -326,7 +314,7 @@ static void tls_collect(EapPeer *p)
 {
     UINT32 n = TlsEapPending(p->tls);
     if (!n) return;
-    if (!p->out) p->out = kmalloc(TLS_MAX_MESSAGE);
+    if (!p->out) p->out = malloc(TLS_MAX_MESSAGE);
     if (!p->out) return;
     if (p->out_off) {                               /* (whatever was sent already: gone) */
         memmove(p->out, p->out + p->out_off, p->out_len - p->out_off);
@@ -401,7 +389,7 @@ static int inner(EapPeer *p, const UINT8 *m, UINT32 n, UINT8 *reply, UINT32 *rep
     if (op == CHAP_CHALLENGE) {
         if (dn < 5 + 16 || d[4] != 16) { p->why = "a malformed MS-CHAPv2 challenge"; return EAP_DROP; }
         memcpy(p->auth_challenge, d + 5, 16);
-        TlsEapRandom(p->peer_challenge, 16);
+        RandomBytes(p->peer_challenge, 16);
         const char *user = chap_user(p->identity);
         MschapNtResponse(p->auth_challenge, p->peer_challenge, user, p->password, p->nt_response);
         UINT8 r[4 + 1 + 49 + EAP_NAME_MAX];
@@ -438,7 +426,7 @@ static int inner(EapPeer *p, const UINT8 *m, UINT32 n, UINT8 *reply, UINT32 *rep
     }
     if (op == CHAP_FAILURE) {                       /* "E=691 R=0 ...": the password (or the user) is wrong */
         UINT8 op_failure = CHAP_FAILURE;
-        kprintf("[EAP] the server refused the user name or password (MS-CHAPv2 failure)\n");
+        Say("[EAP] the server refused the user name or password (MS-CHAPv2 failure)");
         return inner_reply(p, TYPE_MSCHAPV2, &op_failure, 1, full, reply, reply_len);
     }
     p->why = "an MS-CHAPv2 request NovaOS does not know";
@@ -474,7 +462,7 @@ static int peap(EapPeer *p, const UINT8 *d, UINT32 n, UINT8 *reply, UINT32 *repl
     }
     if (!n && p->out_len) return peap_send(p, reply, reply_len);  /* (an acknowledgment: the next fragment) */
     if (n) {
-        if (!p->in) p->in = kmalloc(TLS_MAX_MESSAGE);
+        if (!p->in) p->in = malloc(TLS_MAX_MESSAGE);
         if (!p->in || p->in_len + n > TLS_MAX_MESSAGE)
             return eap_fail(p, EAP_RESULT_FAILED, "a TLS message from the server too long");
         memcpy(p->in + p->in_len, d, n);

@@ -7,8 +7,6 @@
     by `ipconfig /release6` and at shutdown) and stateless (DNS servers
     only, on the O flag). A loopback interface carries 127.0.0.1 and ::1, and
     `localhost` resolves to both without DNS.
-  - An HTTP/1.1 client and Mbed TLS with the Mozilla root store in the
-    kernel, which updates download with.
   - Winsock (`ws2_32`, and `wsock32` with Winsock 1.1's ordinals): IPv6 and
     dual-stack sockets, `getaddrinfo`, socket options that reach the stack
     and read back (`TCP_NODELAY`, timeouts, `SO_LINGER`, `SO_REUSEADDR`,

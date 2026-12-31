@@ -1,22 +1,20 @@
 /*
- * tls_platform.c — the libc-style services Mbed TLS needs in the kernel
+ * mbedtls_platform.c — the libc-style services Mbed TLS needs in the kernel
  *
  * Memory (kernel heap), a C99 snprintf (Mbed TLS relies on its "would have
- * written" return value to detect truncation), wall-clock and monotonic
- * time, and the hardware entropy hook (tls.c's entropy pool).
+ * written" return value to detect truncation), and wall-clock and
+ * monotonic time.
  */
 
 #include "../include/types.h"
 #include "../mm/vmm.h"
-#include "../ke/printf.h"
-#include "../ke/scheduler.h"
+#include "printf.h"
+#include "scheduler.h"
 #include "../lib/string.h"
 #include "../hal/rtc.h"
-#include "tls.h"
 
 #include "mbedtls/platform_time.h"
 #include "mbedtls/platform_util.h"
-#include "mbedtls/entropy.h"
 
 /* -----------------------------------------------------------------------
  * Memory
@@ -229,15 +227,4 @@ struct tm *mbedtls_platform_gmtime_r(const mbedtls_time_t *tt, struct tm *tm)
 mbedtls_ms_time_t mbedtls_ms_time(void)
 {
     return (mbedtls_ms_time_t)(sched_ticks() * 10);
-}
-
-/* -----------------------------------------------------------------------
- * Entropy (MBEDTLS_ENTROPY_HARDWARE_ALT)
- * ----------------------------------------------------------------------- */
-int mbedtls_hardware_poll(void *data, unsigned char *output, size_t len, size_t *olen)
-{
-    (void)data;
-    TlsEntropyOutput(output, len);
-    *olen = len;
-    return 0;
 }

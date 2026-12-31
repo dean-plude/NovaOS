@@ -711,10 +711,8 @@ static int page_network(Settings *st, int x, int y, int w)
 {
     NovaAdapter ns;
     NovaNetConfig cfg;
-    NovaSysInfo info;
     SysAdapter(&ns);
     SysNetConfig(&cfg);
-    SysInfo(&info);
     bool present = ns.flags & NET_PRESENT, link = ns.flags & NET_LINK, up = ns.flags & NET_CONFIGURED, dhcp6 = net_dhcp6(&ns);
     char mac[24], ip[20], mask[20], gw[20], dns[160];
     int top = y;
@@ -778,8 +776,9 @@ static int page_network(Settings *st, int x, int y, int w)
     row(x, y, w, "Default gateway", ns.gw ? gw : "None"); y += 50;
     row(x, y, w, cfg.manual_dns ? "DNS servers (manual)" : "DNS servers", dns); y += 50;
     char roots[48];
-    if (info.roots_imported) snprintf(roots, sizeof(roots), "%u (%u imported)", info.roots, info.roots_imported);
-    else                     snprintf(roots, sizeof(roots), "%u (Mozilla CA list)", info.roots);
+    int added = SysCertificates("ROOT");
+    if (added) snprintf(roots, sizeof(roots), "Mozilla CA list and %d imported", added);
+    else       strcpy(roots, "Mozilla CA list");
     row(x, y, w, "Trusted root certificates (HTTPS)", roots);
     return y + 44;
 }
@@ -948,9 +947,7 @@ static void wifi_bars(int x, int y, UINT32 q)
 
 static int page_wifi(Settings *st, int x, int y, int w)
 {
-    NovaSysInfo sys;
-    SysInfo(&sys);
-    st->wifi_personal = (int)sys.personal;
+    st->wifi_personal = SysCertificates("MY");
     bool have = st->wifi_have = SysWlan(&st->wifi_info);
     const NovaWlanIf info = st->wifi_info;
     GdiRoundRect(RECT(x, y, w, 72), 8, UI_CARD, GDI_TRANSPARENT);

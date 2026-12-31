@@ -189,10 +189,8 @@ set(KERNEL_C_SOURCES
     fs/reset.c
     fs/bootlog.c
     net/net.c
-    net/tls.c
-    net/pfx.c
-    net/tls_roots.c
-    net/tls_platform.c
+    ke/entropy.c
+    ke/mbedtls_platform.c
     net/sock.c
     net/wfp.c
     net/firewall.c
@@ -262,8 +260,7 @@ set(KERNEL_C_SOURCES
     nt/ndis.c
     nt/wdi.c
     nt/wpa.c
-    nt/eap.c
-    nt/sae.c
+    nt/signin.c
     nt/ntoskrnl.c
     nt/pnp.c
     nt/po.c
@@ -330,7 +327,8 @@ file(GLOB LWIP_SOURCES
 set_source_files_properties(${LWIP_SOURCES} PROPERTIES COMPILE_OPTIONS "-w")
 list(APPEND KERNEL_C_SOURCES ${LWIP_SOURCES})
 
-# Mbed TLS 3.6.7 (third_party/mbedtls, Apache-2.0): TLS 1.2/1.3 and X.509.
+# Mbed TLS 3.6.7 (third_party/mbedtls, Apache-2.0): hashes, AES,
+# signatures and X.509.
 # Configured by net/port/mbedtls_nova_config.h (MBEDTLS_CONFIG_FILE, set
 # for every kernel source below so all users see the same configuration).
 file(GLOB MBEDTLS_SOURCES "${MBEDTLS_DIR}/library/*.c")

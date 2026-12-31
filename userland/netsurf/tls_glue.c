@@ -122,30 +122,37 @@ static int                      g_ready, g_nroots;
 
 /* The bundle is DER certificates back to back; each starts with a
  * SEQUENCE header giving its length. */
-static void load_roots(const char *path)
+int nova_tls_parse_roots(mbedtls_x509_crt *into, const unsigned char *buf, size_t n)
 {
+    int count = 0;
+    size_t off = 0;
+    while (off + 4 <= n && buf[off] == 0x30) {
+        size_t len, hdr;
+        unsigned char l = buf[off + 1];
+        if (l < 0x80) { len = l; hdr = 2; }
+        else if (l == 0x81) { len = buf[off + 2]; hdr = 3; }
+        else if (l == 0x82) { len = (size_t)buf[off + 2] << 8 | buf[off + 3]; hdr = 4; }
+        else break;
+        if (off + hdr + len > n) break;
+        if (mbedtls_x509_crt_parse_der(into, buf + off, hdr + len) == 0) count++;
+        off += hdr + len;
+    }
+    return count;
+}
+
+int nova_tls_load_roots(mbedtls_x509_crt *into, const char *path)
+{
+    int count = 0;
     FILE *f = fopen(path, "rb");
-    if (!f) return;
+    if (!f) return 0;
     fseek(f, 0, SEEK_END);
     long n = ftell(f);
     fseek(f, 0, SEEK_SET);
     unsigned char *buf = n > 0 ? malloc((size_t)n) : NULL;
-    if (buf && fread(buf, 1, (size_t)n, f) == (size_t)n) {
-        size_t off = 0;
-        while (off + 4 <= (size_t)n && buf[off] == 0x30) {
-            size_t len, hdr;
-            unsigned char l = buf[off + 1];
-            if (l < 0x80) { len = l; hdr = 2; }
-            else if (l == 0x81) { len = buf[off + 2]; hdr = 3; }
-            else if (l == 0x82) { len = (size_t)buf[off + 2] << 8 | buf[off + 3]; hdr = 4; }
-            else break;
-            if (off + hdr + len > (size_t)n) break;
-            if (mbedtls_x509_crt_parse_der(&g_roots, buf + off, hdr + len) == 0) g_nroots++;
-            off += hdr + len;
-        }
-    }
+    if (buf && fread(buf, 1, (size_t)n, f) == (size_t)n) count = nova_tls_parse_roots(into, buf, (size_t)n);
     free(buf);
     fclose(f);
+    return count;
 }
 
 /* Roots the user trusted with "certutil -addstore root" (the Terminal
@@ -196,11 +203,16 @@ static int conf_setup(mbedtls_ssl_config *c, int tls12_only)
     return 0;
 }
 
+int nova_tls_start(void)
+{
+    mbedtls_threading_set_alt(mutex_init, mutex_free, mutex_lock, mutex_unlock);
+    return psa_crypto_init() == PSA_SUCCESS ? 0 : -1;
+}
+
 int nova_tls_init(const char *roots_path)
 {
     if (g_ready) return 0;
-    mbedtls_threading_set_alt(mutex_init, mutex_free, mutex_lock, mutex_unlock);
-    if (psa_crypto_init() != PSA_SUCCESS) return -1;
+    if (nova_tls_start()) return -1;
     mbedtls_entropy_init(&g_entropy);
     mbedtls_ctr_drbg_init(&g_drbg);
     static const char pers[] = "NovaOS NetSurf";
@@ -208,7 +220,7 @@ int nova_tls_init(const char *roots_path)
                               (const unsigned char *)pers, sizeof(pers) - 1))
         return -1;
     mbedtls_x509_crt_init(&g_roots);
-    load_roots(roots_path);
+    g_nroots = nova_tls_load_roots(&g_roots, roots_path);
     load_store("C:\\Windows\\System32\\CertStore");
     if (conf_setup(&g_conf, 0) || conf_setup(&g_conf12, 1)) return -1;
     g_ready = 1;

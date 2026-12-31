@@ -11,7 +11,6 @@
  *           HMAC over the AuthenticatedSafe, keyed by PKCS #12's key
  *           derivation (B.2, ID 3) from the password as a BMPString
  */
-#include "../lib/string.h"
 #include "pfx.h"
 #include "mbedtls/asn1.h"
 #include "mbedtls/oid.h"

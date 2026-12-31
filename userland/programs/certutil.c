@@ -10,16 +10,17 @@
  *   certutil [-p PASSWORD] -importpfx FILE  a PKCS #12 file's certificate and key into
  *                                           the personal store
  *
- * The stores are the kernel's (novasys.h's SYSTEM_CTL_CERT); changing them
- * takes an administrator.
+ * The stores are the machine's (wlansvc/certs.h); changing them takes an
+ * administrator.
  */
 #include <windows.h>
-#include <winternl.h>
-#include <novasys.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "wlansvc/certs.h"
+
+#define CERT_FILE_MAX (1u << 20)                /* the largest file */
 #define ROOTS "Trusted Root Certification Authorities"
 
 static int is(const char *a, const char *b)
@@ -33,17 +34,10 @@ static int is(const char *a, const char *b)
 
 static int word(const char *a, const char *b) { return !_stricmp(a, b); }
 
-static int call(NovaSysCert *c, unsigned op)
+static int failed(const char *what, const char *why)
 {
-    c->op = op;
-    return NtNovaGuiCtl(0, SYSTEM_CTL, SYSTEM_CTL_CERT, c) != 0;
-}
-
-static int failed(const char *what, const NovaSysCert *c)
-{
-    printf("CertUtil: -%s command FAILED: %s\n", what, c->error[0] ? c->error : "Access is denied.");
-    if (!strcmp(c->error, "Access is denied."))
-        puts("The requested operation requires elevation: run it with sudo.");
+    printf("CertUtil: -%s command FAILED: %s\n", what, why);
+    if (!strcmp(why, "Access is denied.")) puts("The requested operation requires elevation: run it with sudo.");
     return 1;
 }
 
@@ -54,10 +48,10 @@ static void *load(const char *path, unsigned *size)
 {
     FILE *f = fopen(path, "rb");
     if (!f) { puts("The system cannot find the file specified."); return NULL; }
-    unsigned char *buf = malloc(NOVASYS_CERT_MAX + 1);
-    size_t n = buf ? fread(buf, 1, NOVASYS_CERT_MAX + 1, f) : 0;
+    unsigned char *buf = malloc(CERT_FILE_MAX + 1);
+    size_t n = buf ? fread(buf, 1, CERT_FILE_MAX + 1, f) : 0;
     fclose(f);
-    if (!n || n > NOVASYS_CERT_MAX) {
+    if (!n || n > CERT_FILE_MAX) {
         puts(n ? "The file is too large to be a certificate's." : "The file could not be read.");
         free(buf);
         return NULL;
@@ -68,26 +62,27 @@ static void *load(const char *path, unsigned *size)
 
 static int list_roots(void)
 {
-    NovaSysCert c = { 0 };
-    int imported = 0, n = 0;
+    mbedtls_x509_crt roots;
+    int builtin, n = 0, all = CertRoots(&roots, &builtin);
     puts(ROOTS ":");
-    for (; c.index = (unsigned)n, call(&c, NOVASYS_CERT_ROOT); n++) {
-        printf("  %3d  %s%s\n", n + 1, c.name[0] ? c.name : "(unnamed)", c.count ? "  [imported]" : "");
-        imported += c.count != 0;
+    for (const mbedtls_x509_crt *c = &roots; c && c->raw.len; c = c->next, n++) {
+        char name[72];
+        CertName(c, name, sizeof(name));
+        printf("  %3d  %s%s\n", n + 1, name[0] ? name : "(unnamed)", n >= builtin ? "  [imported]" : "");
     }
-    printf("%d trusted roots (%d built in from the Mozilla CA list, %d imported).\n", n, n - imported, imported);
+    mbedtls_x509_crt_free(&roots);
+    printf("%d trusted roots (%d built in from the Mozilla CA list, %d imported).\n", all, builtin, all - builtin);
     return 0;
 }
 
 static int list_personal(void)
 {
-    NovaSysCert c = { 0 };
-    int n = 0;
+    static Personal list[PERSONAL_MAX];
+    int n = CertPersonal(list);
     puts("Personal (My):");
-    for (unsigned i = 0; c.index = i, call(&c, NOVASYS_CERT_PERSONAL); i++) {
-        if (!c.name[0]) continue;               /* (removed) */
-        printf("  %3d  %s  (issued by %s; private key present)\n", ++n, c.name, c.issuer[0] ? c.issuer : "?");
-    }
+    for (int i = 0; i < n; i++)
+        printf("  %3d  %s  (issued by %s; private key present)\n", i + 1, list[i].name[0] ? list[i].name : "(unnamed)",
+               list[i].issuer[0] ? list[i].issuer : "?");
     printf("%d certificate%s. CertUtil: -store command completed successfully.\n", n, n == 1 ? "" : "s");
     return 0;
 }
@@ -116,18 +111,18 @@ static void copy_to_store_folder(const void *data, unsigned size)
 
 static int add_roots(const char *path)
 {
-    NovaSysCert c = { 0 };
-    void *data = load(path, &c.size);
+    unsigned size;
+    char err[128];
+    void *data = load(path, &size);
     if (!data) return 1;
-    c.data = (unsigned long long)(ULONG_PTR)data;
-    int ok = call(&c, NOVASYS_CERT_ADD_ROOTS);
-    if (ok) {
-        printf("Added %u certificate%s to the " ROOTS " store.\n", c.count, c.count == 1 ? "" : "s");
-        copy_to_store_folder(data, c.size);
+    int n = CertAddRoots(data, size, err, sizeof(err));
+    if (n) {
+        printf("Added %d certificate%s to the " ROOTS " store.\n", n, n == 1 ? "" : "s");
+        copy_to_store_folder(data, size);
         puts("CertUtil: -addstore command completed successfully.");
     }
     free(data);
-    return ok ? 0 : failed("addstore", &c);
+    return n ? 0 : failed("addstore", err);
 }
 
 /* (Windows asks for the password when -p is not given; here it may follow the file) */
@@ -144,17 +139,15 @@ static int import_pfx(int argc, char **argv)
         else { file = NULL; break; }
     }
     if (!file) return usage("certutil [-p PASSWORD] -importpfx <file.pfx>");
-    NovaSysCert c = { 0 };
-    void *data = load(file, &c.size);
+    unsigned size;
+    char name[72], err[128];
+    void *data = load(file, &size);
     if (!data) return 1;
-    c.data = (unsigned long long)(ULONG_PTR)data;
-    snprintf(c.id, sizeof(c.id), "%s", password ? password : "");
-    int ok = call(&c, NOVASYS_CERT_ADD_PERSONAL);
-    SecureZeroMemory(data, c.size);
-    SecureZeroMemory(c.id, sizeof(c.id));
+    int ok = CertImportPfx(data, size, password ? password : "", name, sizeof(name), err, sizeof(err));
+    SecureZeroMemory(data, size);
     free(data);
-    if (!ok) return failed("importPFX", &c);
-    printf("Certificate \"%s\" added to the personal store (My) with its private key.\n", c.name[0] ? c.name : "?");
+    if (!ok) return failed("importPFX", err);
+    printf("Certificate \"%s\" added to the personal store (My) with its private key.\n", name[0] ? name : "?");
     puts("CertUtil: -importPFX command completed successfully.");
     return 0;
 }
@@ -166,17 +159,18 @@ static int delete_from(int argc, char **argv)
     int root = a < argc && word(argv[a], "root"), my = a < argc && word(argv[a], "my");
     if ((!root && !my) || a + 2 != argc) return usage("certutil -delstore root|my <name or SHA-1 thumbprint>");
     const char *store = root ? ROOTS : "personal (My)";
-    NovaSysCert c = { 0 };
-    snprintf(c.id, sizeof(c.id), "%s", argv[a + 1]);
-    if (!call(&c, root ? NOVASYS_CERT_DELETE_ROOTS : NOVASYS_CERT_DELETE_PERSONAL)) return failed("delstore", &c);
-    if (c.count == 1) printf("Deleted certificate \"%s\" from the %s store.\n", c.name[0] ? c.name : "?", store);
-    else printf("Deleted %u certificates from the %s store.\n", c.count, store);
+    char name[72], err[128];
+    int n = (root ? CertDeleteRoots : CertDeletePersonal)(argv[a + 1], name, sizeof(name), err, sizeof(err));
+    if (!n) return failed("delstore", err);
+    if (n == 1) printf("Deleted certificate \"%s\" from the %s store.\n", name[0] ? name : "?", store);
+    else printf("Deleted %d certificates from the %s store.\n", n, store);
     puts("CertUtil: -delstore command completed successfully.");
     return 0;
 }
 
 int main(int argc, char **argv)
 {
+    if (!CertInit()) { puts("CertUtil: the cryptography library did not start."); return 1; }
     for (int i = 1; i < argc; i++)
         if (is(argv[i], "-importpfx")) return import_pfx(argc, argv);
     if (argc == 1 || (argc == 2 && is(argv[1], "-store"))) return list_roots();

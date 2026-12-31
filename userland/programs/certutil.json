@@ -1,3 +1,6 @@
 {
-  "system": true
+  "system": true,
+  "sources": ["userland/programs/wlansvc/certs.c", "userland/programs/wlansvc/pfx.c"],
+  "mbedtls": true,
+  "libs": ["advapi32", "secur32"]
 }

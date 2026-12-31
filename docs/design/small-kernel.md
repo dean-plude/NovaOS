@@ -201,8 +201,13 @@ connection point and takes 14,769 lines out.
    checks its signature and downloads the files. The kernel checks and
    stages them, and keeps the first start's watching and rollback. With it
    goes the kernel's HTTP client, which nothing else called (done)
-3. Wi-Fi sign-in, and then the kernel's TLS, which has no callers left.
-   Of Mbed TLS, what checks driver signatures stays
+3. Wi-Fi sign-in, as a service, `wlansvc.exe`: SAE and 802.1X. The kernel
+   passes it the access point's frames and sends its answers
+   (`novasignin.h`); the 4-way handshake stays, as in Windows'
+   `nwifi.sys`, since the access point renews the keys whenever it wants.
+   With it go the kernel's TLS, its trusted roots and the certificate
+   stores, which `certutil.exe` and the service share. Of Mbed TLS, what
+   checks driver signatures and does the handshake stays (done)
 4. Firewall rules and the network list, handing the filter engine its
    filters
 5. Password checks and profiles

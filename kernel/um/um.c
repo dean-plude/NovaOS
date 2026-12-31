@@ -33,7 +33,7 @@
 #include "../fs/reset.h"
 #include "../arch/x86_64/idt.h"
 #include "../net/wfp.h"
-#include "../net/tls.h"
+#include "../ke/entropy.h"
 #include "um_internal.h"
 #include "../ke/syscall.h"
 #include "../ke/scheduler.h"
@@ -1162,7 +1162,7 @@ static KSpinLock g_aslr_lock = KSPINLOCK_INIT;
 static UINT64 aslr_random(UINT64 n)                     /* 0 .. n-1 */
 {
     UINT64 r = 0;
-    TlsEntropyOutput((UINT8 *)&r, sizeof(r));
+    EntropyGet((UINT8 *)&r, sizeof(r));
     return n ? r % n : 0;
 }
 

@@ -86,6 +86,8 @@ void SysNetConfig(NovaNetConfig *out);
 /* 0; 1: c->err says why not; -1: not allowed */
 int  SysSetNetConfig(NovaNetConfig *c);
 void SysIp6Text(const unsigned char addr[16], char *out, int cap);
+/* How many certificates the machine's store @store ("ROOT", "MY") has beside the built-in ones */
+int  SysCertificates(const char *store);
 unsigned SysFirewall(unsigned op, void *request, long long *result);        /* novafw.h's NOVAFWC_*: 0 or an HRESULT */
 
 /* The desktop's choices */

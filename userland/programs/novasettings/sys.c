@@ -484,6 +484,18 @@ void SysIp6Text(const unsigned char addr[16], char *out, int cap)
     narrow(w, out, cap);
 }
 
+int SysCertificates(const char *store)
+{
+    char key[96];
+    HKEY k;
+    DWORD n = 0;
+    snprintf(key, sizeof(key), "SOFTWARE\\Microsoft\\SystemCertificates\\%s\\Certificates", store);
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, key, 0, KEY_READ, &k)) return 0;
+    if (RegQueryInfoKeyW(k, NULL, NULL, NULL, &n, NULL, NULL, NULL, NULL, NULL, NULL, NULL)) n = 0;
+    RegCloseKey(k);
+    return (int)n;
+}
+
 unsigned SysFirewall(unsigned op, void *request, long long *result)
 {
     LONG_PTR r = NtNovaSockCtl(0, NOVAFW_FW, op, request);

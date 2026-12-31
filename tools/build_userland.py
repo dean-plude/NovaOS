@@ -552,6 +552,8 @@ def build_pass(arch, all_tasks):
         else:                                     # C (with a vendored C library's files, if any)
             top = os.path.dirname(HERE)
             inc = [f for d in prog.get('include', []) for f in ('-I', os.path.join(top, d))]
+            if prog.get('mbedtls'):               # (on the Mbed TLS that secur32 is built with)
+                inc += HOOKS['secur32'].MB_FLAGS
             cc(os.path.join(progdir, src), obj, inc)
             srcs = [f for g in prog.get('sources', []) for f in sorted(glob.glob(os.path.join(top, g), recursive=True))]
             if srcs:
@@ -566,6 +568,8 @@ def build_pass(arch, all_tasks):
     def link_prog(src, name, prog):
         exe = os.path.join(odir, f'{name}.exe')
         objs, res = compiled[name]
+        if prog.get('mbedtls'):                   # (made for secur32, which it links: the linker takes what it calls)
+            objs = objs + HOOKS['secur32'].objs(me, odir)
         stl = ((XAML.program_link(prog, xamlobjs) if prog.get('xaml') else []) + stlobjs + [tlregdtr] + [os.path.join(odir, l + '.lib') for l in stl_libs]) \
             if src.endswith('.cpp') and prog.get('msstl') else []
         libs = PROGRAM_LIBS + [l for l in prog.get('libs', []) if l not in PROGRAM_LIBS]

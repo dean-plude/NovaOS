@@ -9,11 +9,11 @@
  * master key (PMK) that comes out of it is what the 4-way handshake (wpa.h,
  * AKM 00-0f-ac:8) starts from.  On Windows the OS does this and the Wi-Fi
  * driver only carries the authentication frames (wdi.h: WDI's
- * SAE_AUTH_PARAMS messages); kernel/nt/wdi.c does the same with this.
+ * SAE_AUTH_PARAMS messages); the kernel (kernel/nt/wdi.c) does the same, asking the Wi-Fi service, which uses this.
  */
 #pragma once
 
-#include "../include/types.h"
+#include "os.h"
 
 #define SAE_GROUP       19          /* (the one group: NIST P-256, every WPA3 access point has it) */
 #define SAE_PRIME_LEN   32

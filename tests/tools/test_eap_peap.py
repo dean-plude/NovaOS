@@ -1,10 +1,11 @@
-"""The kernel's WPA2-Enterprise EAP peer (kernel/nt/eap.c: PEAP with
+"""The Wi-Fi service's WPA2-Enterprise EAP peer (wlansvc/eap.c in
+userland/programs: PEAP with
 EAP-MSCHAPv2, and EAP-TLS) against wditest.sys's authentication server
 (tools/drivertest/eapap.h) on the host, without a VM: RFC 2759's MS-CHAPv2
 vector, whole sign-ins (both ends' MSK the same), a wrong password, an
 unknown user and an untrusted server certificate refused; EAP-TLS with
 alice's certificate from mksys.py's alice.pfx, mallory's refused; and
-kernel/net/pfx.c reading PKCS #12 files as OpenSSL encrypts them (AES-256
+wlansvc/pfx.c reading PKCS #12 files as OpenSSL encrypts them (AES-256
 with PBKDF2, Windows' and OpenSSL 3's default; TripleDES-SHA1, the older
 one), a wrong password refused."""
 from pathlib import Path
@@ -85,7 +86,7 @@ class EapPeapTests(unittest.TestCase):
         for name in ('aes', '3des'):
             if name in pfx:
                 self.assertEqual(pfx[name].splitlines()[-1], 'pfx ok alice chain 2 key RSA', name)
-                self.assertIn('pfx kept ok', pfx[name], name)   # (the registry's copy reads back: net/tls.c)
+                self.assertIn('pfx kept ok', pfx[name], name)   # (the kept copy reads back: wlansvc/certs.c)
                 self.assertTrue(pfx[name + ' wrong'].splitlines()[-1].startswith('pfx error -2'), pfx[name + ' wrong'])
 
 

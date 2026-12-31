@@ -1143,6 +1143,16 @@ static void defaults(void)
     kset_dword(upd, "Type", 0x10);                         /* SERVICE_WIN32_OWN_PROCESS */
     kset_dword(upd, "ErrorControl", 1);
     if (!has_value(upd, "Start")) kset_dword(upd, "Start", 2);
+    /* The Wi-Fi service (wlansvc.exe): signs in to WPA3 and Enterprise
+     * networks for the kernel (novasignin.h) */
+    RegKey *wlan = kpath("Machine\\SYSTEM\\CurrentControlSet\\Services\\WlanSvc", false);
+    kset_sz(wlan, "ImagePath", "C:\\Windows\\System32\\wlansvc.exe", 2);
+    kset_sz(wlan, "DisplayName", "WLAN AutoConfig", 1);
+    kset_sz(wlan, "Description", "Signs in to Wi-Fi networks that ask for a password check, a user name or a certificate.", 1);
+    kset_sz(wlan, "ObjectName", "LocalSystem", 1);
+    kset_dword(wlan, "Type", 0x10);                        /* SERVICE_WIN32_OWN_PROCESS */
+    kset_dword(wlan, "ErrorControl", 1);
+    if (!has_value(wlan, "Start")) kset_dword(wlan, "Start", 2);
     /* The print spooler (spoolsv.exe): the print queue (novaspool.h) */
     RegKey *spl = kpath("Machine\\SYSTEM\\CurrentControlSet\\Services\\Spooler", false);
     kset_sz(spl, "ImagePath", "C:\\Windows\\System32\\spoolsv.exe", 2);
@@ -1560,14 +1570,16 @@ static bool is_named(const RegKey *k, const char *s)
     for (; s[n]; n++) if (n >= k->nlen || fold(k->name[n]) != fold((UINT8)s[n])) return false;
     return n == k->nlen;
 }
-/* HKLM\SECURITY likewise (on Windows the LSA's; here also the personal
- * certificate store's private keys: net/net.c) */
+/* HKLM\SECURITY likewise (the LSA's), but for what runs as administrator, as
+ * the services do: the Wi-Fi service moves the certificates and keys that NovaOS up to 0.2.2 kept
+ * there to where they are now (userland/programs/wlansvc.c) */
 static bool in_sam(const RegKey *k)
 {
     for (; k && k->parent && k->parent->parent; k = k->parent) {
         if (k->parent->parent->parent == g_root && is_named(k, "SAM") && is_named(k->parent, "SAM") &&
             is_named(k->parent->parent, "Machine")) return true;
-        if (k->parent->parent == g_root && is_named(k, "SECURITY") && is_named(k->parent, "Machine")) return true;
+        if (k->parent->parent == g_root && is_named(k, "SECURITY") && is_named(k->parent, "Machine"))
+            return !um_caller_is_admin();
     }
     return false;
 }

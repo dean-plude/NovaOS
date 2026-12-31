@@ -55,7 +55,8 @@
  * A WPA3-Personal network (SAE, CCMP, management frame protection; chosen
  * over WPA2 on a transition-mode network) authenticates with the password
  * first, as Windows does it: the driver sends and receives SAE's
- * authentication frames, NovaOS makes and checks what is in them (sae.c).
+ * authentication frames, NovaOS makes and checks what is in them: the Wi-Fi
+ * service does (signin.h; userland/programs/wlansvc/sae.c).
  * While OID_WDI_TASK_CONNECT is pending, each of the driver's
  * NDIS_STATUS_WDI_INDICATION_SAE_AUTH_PARAMS_NEEDED (it needs the commit,
  * here is the access point's commit or confirm, or an error) is queued and
@@ -71,8 +72,7 @@
 #include "wdi.h"
 #include "wlan.h"
 #include "wpa.h"
-#include "sae.h"
-#include "eap.h"
+#include "signin.h"
 #include "../ke/irql.h"
 #include "../ke/printf.h"
 #include "../ke/scheduler.h"
@@ -92,7 +92,7 @@
 #define RX_FRAME          1536
 #define POOL_TAG          0x49445749u   /* 'IWDI' */
 #define EAPOL_SLOTS       4         /* EAPOL frames waiting for the supplicant */
-#define EAPOL_MAX         EAP_FRAME_MAX   /* (WPA2-Enterprise: EAP fragments of up to ~1 KB) */
+#define EAPOL_MAX         SIGNIN_FRAME   /* (WPA2-Enterprise: EAP fragments of up to ~1 KB) */
 #define HANDSHAKE_MS      8000      /* (an access point resends message 1 a few times, a second apart) */
 #define EAP_MS            30000     /* (WPA2-Enterprise: the whole EAP sign-in, a TLS handshake included) */
 #define EAP_START_MS      2000      /* (no EAP request yet: EAPOL-Start asks for one) */
@@ -173,19 +173,20 @@ struct WdiHost {
     volatile bool  work_queued;
     /* WPA3: SAE while the connect task runs (sae_service answers the driver's requests) */
     volatile bool  sae_active;
-    SaeState       sae;
-    char           sae_password[64];
-    int            sae_stage;       /* SAE_* below */
     UINT8          sae_bssid[6];
     UINT8         *sae_buf;         /* (its own command buffer: the connect task's is the driver's meanwhile) */
     NT_KSPIN_LOCK  sae_lock;
     UINT8          sae_req[SAE_SLOTS][SAE_REQ_MAX];
     UINT16         sae_req_len[SAE_SLOTS];
     UINT32         sae_head, sae_tail;
-    /* WPA2-Enterprise: the EAP sign-in (eap.c) before the 4-way handshake */
-    EapPeer        eap;
+    /* the Wi-Fi service's sign-in (signin.h): SAE while the connect task runs, or WPA2-Enterprise's EAP
+     * before the 4-way handshake */
+    NovaSignin     q;               /* (under the command lock) */
+    bool           signing_in;      /* it was told of one */
+    int            signin;          /* SIGNIN_MORE, WLAN_OK, or why not */
+    bool           eap_asked;       /* an EAP request came */
+    bool           sae_confirmed;   /* the station's confirm went out */
 };
-enum { SAE_IDLE, SAE_COMMITTED, SAE_CONFIRMED, SAE_DONE, SAE_FAILED };
 
 /* (hosts are never freed, only reused: netsh can hold one while its
  * device goes away, and finds it detached when it gets the command lock) */
@@ -1059,35 +1060,36 @@ static bool install_keys(WdiHost *w, UINT8 *buf, bool pairwise)
  * message 3 or a group message the keys installed (once the reply has
  * gone, so it goes out under the old keys).  The caller holds the command
  * lock.  Returns the last frame's WPA_* outcome that was not a drop. */
-/* WPA2-Enterprise: an EAP packet for the sign-in (eap.c), its reply sent
+/* What the Wi-Fi service's sign-in is about: @op, for this adapter */
+static bool ask(WdiHost *w, UINT32 op)
+{
+    w->q.op = op;
+    w->q.adapter = (UINT32)(w - g_hosts);
+    ksnprintf(w->q.service, sizeof(w->q.service), "%s", w->info.service);
+    return SigninAsk(&w->q);
+}
+
+/* It is over, one way or the other */
+static void signin_end(WdiHost *w)
+{
+    if (!w->signing_in) return;
+    w->signing_in = false;
+    memset(&w->q, 0, sizeof(w->q));
+    ask(w, SIGNIN_END);
+}
+
+/* WPA2-Enterprise: an EAP packet for the sign-in, its reply sent
  * (unencrypted, under the exemption); its success gives the PMK */
 static void eap_frame(WdiHost *w, const UINT8 *frame, UINT32 n)
 {
-    static UINT8 reply[EAP_FRAME_MAX];                  /* (under the command lock) */
-    UINT32 rl = 0;
-    int r = EapReceive(&w->eap, frame, n, reply, &rl);
-    if (r == EAP_DROP) {
-        kprintf("[EAP] %s: EAP packet dropped: %s\n", w->info.service, w->eap.why ? w->eap.why : "?");
-        return;
-    }
-    if (rl && !tx_send(w, w->peer_mac, w->port_attr.MacAddress, ETHERTYPE_EAPOL, reply, rl,
-                       WDI_EXEMPT_ON_KEY_MAPPING_KEY_UNAVAILABLE))
+    w->eap_asked = true;                                /* (no need for EAPOL-Start) */
+    memcpy(w->q.data, frame, w->q.len = n);
+    if (!ask(w, SIGNIN_EAP_FRAME)) { w->signin = WLAN_FAILED; return; }
+    if (w->q.len && w->q.len <= SIGNIN_FRAME && !tx_send(w, w->peer_mac, w->port_attr.MacAddress, ETHERTYPE_EAPOL,
+                                                         w->q.data, w->q.len, WDI_EXEMPT_ON_KEY_MAPPING_KEY_UNAVAILABLE))
         kprintf("[EAP] %s: no room to send the reply\n", w->info.service);
-    memset(reply, 0, rl);
-    if (r == EAP_SUCCESS) {
-        memcpy(w->wpa.pmk, w->eap.msk, WPA_PMK_LEN);    /* (the PMK: the MSK's first half) */
-        if (w->eap.method == EAP_METHOD_TLS) {
-            char cert[64];
-            if (!NetPersonalName(w->eap.cert, cert, sizeof(cert), NULL, 0)) strcpy(cert, "?");
-            kprintf("[EAP] %s: signed in as %s with EAP-TLS (certificate %s) to server %s: EAP-Success, PMK from "
-                    "the TLS keys\n", w->info.service, w->eap.identity, cert, w->eap.server[0] ? w->eap.server : "?");
-        } else {
-            kprintf("[EAP] %s: signed in as %s with PEAP (MS-CHAPv2) to server %s: EAP-Success, PMK from the tunnel\n",
-                    w->info.service, w->eap.identity, w->eap.server[0] ? w->eap.server : "?");
-        }
-    } else if (r == EAP_FAILURE) {
-        kprintf("[EAP] %s: the sign-in failed: %s\n", w->info.service, w->eap.why ? w->eap.why : "EAP-Failure");
-    }
+    w->signin = w->q.result;
+    if (w->signin == WLAN_OK) memcpy(w->wpa.pmk, w->q.pmk, WPA_PMK_LEN);
 }
 
 static int eapol_step(WdiHost *w, UINT8 *buf)
@@ -1098,11 +1100,11 @@ static int eapol_step(WdiHost *w, UINT8 *buf)
     while (eapol_pop(w, frame, &n)) {
         bool enterprise = WpaAkm8021X(w->wpa.akm);
         if (n >= 2 && frame[1] != 3) {                  /* (not EAPOL-Key: EAP, for the sign-in) */
-            if (enterprise && w->handshaking && w->eap.result == EAP_RESULT_NONE) eap_frame(w, frame, n);
+            if (enterprise && w->handshaking && w->signin == SIGNIN_MORE) eap_frame(w, frame, n);
             else kprintf("[EAP] %s: EAPOL frame type %u outside a sign-in: dropped\n", w->info.service, frame[1]);
             continue;
         }
-        if (enterprise && w->eap.result != EAP_RESULT_OK) {
+        if (enterprise && w->signin != WLAN_OK) {
             kprintf("[WPA] %s: EAPOL-Key frame before the EAP sign-in finished: dropped\n", w->info.service);
             continue;
         }
@@ -1457,14 +1459,13 @@ static int security_of(const WlanBss *b, const char *key, const char *user, UINT
         /* (WPA3-Enterprise: SHA-256, MFP capable; else WPA2-Enterprise, MFP if the access point requires it) */
         *akm = (b->akms & (1u << WPA_AKM_8021X_SHA256)) && (b->rsn_caps & 0x80) ? WPA_AKM_8021X_SHA256 : WPA_AKM_8021X;
         if (key && key[0]) return user && user[0] ? WLAN_OK : WLAN_NEEDS_USER;     /* (PEAP: a user and password) */
-        if (NetPersonalFind(user) >= 0) return WLAN_OK; /* (EAP-TLS: the user's certificate) */
-        return user && user[0] ? WLAN_NO_CERT : WLAN_NEEDS_USER;
+        return WLAN_OK;                                 /* (EAP-TLS: the Wi-Fi service looks for the user's certificate) */
     }
     else return WLAN_UNSUPPORTED;
     return key && key[0] ? WLAN_OK : WLAN_NEEDS_KEY;
 }
 
-/* ---- WPA3's SAE (sae.c), for the connect task ---- */
+/* ---- WPA3's SAE, for the connect task: the Wi-Fi service makes and checks what is in its frames ---- */
 static bool sae_pop(WdiHost *w, UINT8 *out, UINT32 *n)
 {
     UINT8 old = nt_KeAcquireSpinLockRaiseToDpc(&w->sae_lock);
@@ -1478,26 +1479,24 @@ static bool sae_pop(WdiHost *w, UINT8 *out, UINT32 *n)
     return got;
 }
 
-/* OID_WDI_SET_SAE_AUTH_PARAMS: @type (WDI_SAE_REQUEST_TYPE_*) with the
- * commit, the confirm or (a failure) @status */
-static void sae_answer(WdiHost *w, UINT32 type, UINT32 status)
+/* OID_WDI_SET_SAE_AUTH_PARAMS: what the service said to do (w->q.sae), a
+ * WDI_SAE_REQUEST_TYPE_* with the commit, the confirm or a failure's status */
+static void sae_answer(WdiHost *w)
 {
     UINT8 *t = w->sae_buf + sizeof(WDI_MESSAGE_HEADER), in[256];
-    UINT32 tlen = tlv_put(t, 0, WDI_TLV_BSSID, w->sae_bssid, 6), n = 0;
+    UINT32 type = (UINT32)w->q.sae.answer, status = w->q.sae.status, tl = w->q.sae.token_len, n = 0;
+    UINT32 tlen = tlv_put(t, 0, WDI_TLV_BSSID, w->sae_bssid, 6);
     tlen = tlv_put(t, tlen, WDI_TLV_SAE_REQUEST_TYPE, &type, sizeof(type));
     if (type == WDI_SAE_REQUEST_TYPE_COMMIT_REQUEST) {
-        UINT16 group = SAE_GROUP;
+        UINT16 group = 19;                              /* (NIST P-256: the one group) */
         n = tlv_put(in, 0, WDI_TLV_SAE_FINITE_CYCLIC_GROUP, &group, sizeof(group));
-        n = tlv_put(in, n, WDI_TLV_SAE_SCALAR, w->sae.scalar, SAE_PRIME_LEN);
-        n = tlv_put(in, n, WDI_TLV_SAE_ELEMENT, w->sae.element, 2 * SAE_PRIME_LEN);
-        if (w->sae.token_len) n = tlv_put(in, n, WDI_TLV_SAE_ANTI_CLOGGING_TOKEN, w->sae.token, w->sae.token_len);
+        n = tlv_put(in, n, WDI_TLV_SAE_SCALAR, w->q.sae.scalar, sizeof(w->q.sae.scalar));
+        n = tlv_put(in, n, WDI_TLV_SAE_ELEMENT, w->q.sae.element, sizeof(w->q.sae.element));
+        if (tl && tl <= sizeof(w->q.sae.token)) n = tlv_put(in, n, WDI_TLV_SAE_ANTI_CLOGGING_TOKEN, w->q.sae.token, (UINT16)tl);
         tlen = tlv_put(t, tlen, WDI_TLV_SAE_COMMIT_REQUEST, in, (UINT16)n);
     } else if (type == WDI_SAE_REQUEST_TYPE_CONFIRM_REQUEST) {
-        UINT16 sc;
-        UINT8 confirm[32];
-        SaeConfirm(&w->sae, &sc, confirm);
-        n = tlv_put(in, 0, WDI_TLV_SAE_SEND_CONFIRM, &sc, sizeof(sc));
-        n = tlv_put(in, n, WDI_TLV_SAE_CONFIRM, confirm, sizeof(confirm));
+        n = tlv_put(in, 0, WDI_TLV_SAE_SEND_CONFIRM, &w->q.sae.send_confirm, sizeof(w->q.sae.send_confirm));
+        n = tlv_put(in, n, WDI_TLV_SAE_CONFIRM, w->q.sae.confirm, sizeof(w->q.sae.confirm));
         tlen = tlv_put(t, tlen, WDI_TLV_SAE_CONFIRM_REQUEST, in, (UINT16)n);
     } else if (type == WDI_SAE_REQUEST_TYPE_FAILURE) {
         tlen = tlv_put(t, tlen, WDI_TLV_SAE_STATUS, &status, sizeof(status));
@@ -1507,87 +1506,31 @@ static void sae_answer(WdiHost *w, UINT32 type, UINT32 status)
         kprintf("[SAE] %s: the driver refused the SAE answer (0x%08x)\n", w->info.service, (UINT32)st);
 }
 
-static void sae_fail(WdiHost *w, UINT32 status, const char *why)
-{
-    kprintf("[SAE] %s: %s\n", w->info.service, why);
-    w->sae_stage = SAE_FAILED;
-    sae_answer(w, WDI_SAE_REQUEST_TYPE_FAILURE, status);
-}
-
-/* The driver's SAE requests so far, each answered: the commit when it asks
- * for one (again, with a token, if the access point asked for that), the
- * confirm after the access point's commit, success after its confirm */
+/* The driver's SAE requests so far, each put to the service and answered */
 static void sae_service(WdiHost *w)
 {
     static UINT8 req[SAE_REQ_MAX];                      /* (under the command lock) */
     UINT32 n, type, vl;
-    while (w->sae_stage != SAE_FAILED && sae_pop(w, req, &n)) {
+    while (w->signin == SIGNIN_MORE && sae_pop(w, req, &n)) {
         if (!tlv_get(req, n, WDI_TLV_SAE_INDICATION_TYPE, &type, sizeof(type))) continue;
-        const UINT8 *bssid = tlv_find(req, n, WDI_TLV_BSSID, &vl);
-        if (bssid && vl == 6) memcpy(w->sae_bssid, bssid, 6);
-        SaeFrame f;
-        const UINT8 *v;
-        switch (type) {
-        case WDI_SAE_INDICATION_TYPE_COMMIT_REQUEST_PARAMS_NEEDED:
-            if (!SaeCommit(&w->sae, w->sae_password, w->port_attr.MacAddress, w->sae_bssid)) {
-                sae_fail(w, WDI_SAE_STATUS_INTERNAL_AUTH_FAILURE, w->sae.why ? w->sae.why : "no commit");
-                break;
-            }
-            kprintf("[SAE] %s: commit (group %u) to the access point\n", w->info.service, SAE_GROUP);
-            w->sae_stage = SAE_COMMITTED;
-            sae_answer(w, WDI_SAE_REQUEST_TYPE_COMMIT_REQUEST, 0);
-            break;
-        case WDI_SAE_INDICATION_TYPE_COMMIT_RESPONSE:
-            v = tlv_find(req, n, WDI_TLV_SAE_COMMIT_RESPONSE, &vl);
-            if (!v || !SaeParseCommit(v, vl, &f)) {
-                sae_fail(w, WDI_SAE_STATUS_COMMIT_MESSAGE_MALFORMED_AUTH_FRAME, "the access point's commit is malformed");
-            } else if (f.status == SAE_STATUS_ANTI_CLOGGING) {      /* (busy: the commit again, with its token) */
-                w->sae.token_len = (UINT8)(f.token_len < SAE_TOKEN_MAX ? f.token_len : SAE_TOKEN_MAX);
-                memcpy(w->sae.token, f.token, w->sae.token_len);
-                kprintf("[SAE] %s: the access point asked for an anti-clogging token: committing again\n",
-                        w->info.service);
-                sae_answer(w, WDI_SAE_REQUEST_TYPE_COMMIT_REQUEST, 0);
-            } else if (f.status || f.group != SAE_GROUP) {
-                sae_fail(w, f.status ? WDI_SAE_STATUS_COMMIT_MESSAGE_FAILURE_FROM_PEER :
-                                       WDI_SAE_STATUS_COMMIT_MESSAGE_UNSUPPORTED_FINITE_GROUP,
-                         f.status == SAE_STATUS_GROUP_REFUSED || f.group != SAE_GROUP ?
-                         "the access point does not take SAE group 19 (P-256), the only one NovaOS has" :
-                         "the access point refused the commit");
-            } else if (!SaeProcessCommit(&w->sae, f.scalar, f.element)) {
-                sae_fail(w, WDI_SAE_STATUS_COMMIT_MESSAGE_REFLECTION_ATTACK_DETECTED, w->sae.why);
-            } else {
-                kprintf("[SAE] %s: the access point's commit is good: confirm to it\n", w->info.service);
-                w->sae_stage = SAE_CONFIRMED;
-                sae_answer(w, WDI_SAE_REQUEST_TYPE_CONFIRM_REQUEST, 0);
-            }
-            break;
-        case WDI_SAE_INDICATION_TYPE_CONFIRM_REQUEST_RESEND_REQUEST:
-            if (w->sae_stage == SAE_CONFIRMED) sae_answer(w, WDI_SAE_REQUEST_TYPE_CONFIRM_REQUEST, 0);
-            break;
-        case WDI_SAE_INDICATION_TYPE_CONFIRM_RESPONSE:
-            v = tlv_find(req, n, WDI_TLV_SAE_CONFIRM_RESPONSE, &vl);
-            if (w->sae_stage != SAE_CONFIRMED)
-                sae_fail(w, WDI_SAE_STATUS_CONFIRM_MESSAGE_RECEIVED_IN_INVALID_STATE, "a confirm before the commits");
-            else if (!v || !SaeParseConfirm(v, vl, &f) || f.status || !f.confirm)
-                sae_fail(w, WDI_SAE_STATUS_CONFIRM_MESSAGE_MALFORMED_AUTH_FRAME, "the access point's confirm is malformed");
-            else if (!SaeVerifyConfirm(&w->sae, f.send_confirm, f.confirm))
-                sae_fail(w, WDI_SAE_STATUS_CONFIRM_MESSAGE_VERIFICATION_FAILED, w->sae.why);
-            else {
-                kprintf("[SAE] %s: the access point's confirm is good: authenticated (PMKID %02x%02x%02x%02x...)\n",
-                        w->info.service, w->sae.pmkid[0], w->sae.pmkid[1], w->sae.pmkid[2], w->sae.pmkid[3]);
-                memcpy(w->wpa.pmk, w->sae.pmk, WPA_PMK_LEN);
-                w->sae_stage = SAE_DONE;
-                sae_answer(w, WDI_SAE_REQUEST_TYPE_SUCCESS, 0);
-            }
-            break;
-        case WDI_SAE_INDICATION_TYPE_ERROR: {
-            UINT32 status = 0;
-            tlv_get(req, n, WDI_TLV_SAE_STATUS, &status, sizeof(status));
-            kprintf("[SAE] %s: the driver ended SAE (status %u)\n", w->info.service, status);
-            w->sae_stage = SAE_FAILED;
-            break;
+        const UINT8 *v = tlv_find(req, n, WDI_TLV_BSSID, &vl);
+        if (v && vl == 6) memcpy(w->sae_bssid, v, 6);
+        v = tlv_find(req, n, type == WDI_SAE_INDICATION_TYPE_COMMIT_RESPONSE ? WDI_TLV_SAE_COMMIT_RESPONSE :
+                     type == WDI_SAE_INDICATION_TYPE_CONFIRM_RESPONSE ? WDI_TLV_SAE_CONFIRM_RESPONSE :
+                     WDI_TLV_SAE_STATUS, &vl);
+        w->q.type = type;
+        w->q.len = v ? vl : 0;                          /* (at most SAE_REQ_MAX) */
+        if (v) memcpy(w->q.data, v, vl);
+        memcpy(w->q.ap, w->sae_bssid, 6);
+        if (!ask(w, SIGNIN_SAE_MESSAGE)) {
+            w->q.result = WLAN_FAILED;
+            w->q.sae.answer = WDI_SAE_REQUEST_TYPE_FAILURE;
+            w->q.sae.status = WDI_SAE_STATUS_INTERNAL_AUTH_FAILURE;
         }
-        }
+        w->signin = w->q.result;
+        w->sae_confirmed = w->q.sae.confirmed;
+        if (w->signin == WLAN_OK) memcpy(w->wpa.pmk, w->q.pmk, WPA_PMK_LEN);
+        if (w->q.sae.answer >= 0) sae_answer(w);
     }
     memset(req, 0, sizeof(req));
 }
@@ -1627,32 +1570,24 @@ static int handshake_locked(WdiHost *w, UINT8 *buf)
     bool m1 = false;
     if (WpaAkm8021X(w->wpa.akm)) {                      /* WPA2/WPA3-Enterprise: the EAP sign-in gives the PMK first */
         bool asked = false;
-        for (int waited = 0; w->eap.result == EAP_RESULT_NONE && waited < EAP_MS; waited += 100) {
+        for (int waited = 0; w->signin == SIGNIN_MORE && waited < EAP_MS; waited += 100) {
             if (eapol_step(w, buf) == WPA_REPLY) m1 = true;
-            if (w->eap.result != EAP_RESULT_NONE) break;
-            if (!w->eap.started && !asked && waited >= EAP_START_MS) {
-                UINT8 start[8];
-                UINT32 k = EapStartFrame(start);
+            if (w->signin != SIGNIN_MORE) break;
+            if (!w->eap_asked && !asked && waited >= EAP_START_MS) {
+                static const UINT8 start[4] = { 2, 1, 0, 0 };        /* (EAPOL-Start, 802.1X-2010) */
                 kprintf("[EAP] %s: no EAP request from the access point: sending EAPOL-Start\n", w->info.service);
-                tx_send(w, w->peer_mac, w->port_attr.MacAddress, ETHERTYPE_EAPOL, start, k,
+                tx_send(w, w->peer_mac, w->port_attr.MacAddress, ETHERTYPE_EAPOL, start, sizeof(start),
                         WDI_EXEMPT_ON_KEY_MAPPING_KEY_UNAVAILABLE);
                 asked = true;
             }
             INT64 t = -1000000;                         /* (100 ms) */
             nt_KeWaitForSingleObject(&w->eapol_event, 0, 0, 0, &t);
         }
-        int res = w->eap.result;
-        if (res != EAP_RESULT_OK) {
-            if (res == EAP_RESULT_NONE)
-                kprintf("[EAP] %s: the sign-in did not finish: %s\n", w->info.service,
-                        w->eap.started ? "the server stopped answering" : "no EAP request came");
-            EapClear(&w->eap);
-            return res == EAP_RESULT_BAD_PASSWORD ? WLAN_BAD_KEY : res == EAP_RESULT_UNTRUSTED ? WLAN_UNTRUSTED :
-                   res == EAP_RESULT_CERT_REFUSED ? WLAN_CERT_REFUSED :
-                   WLAN_FAILED;
-        }
-        EapClear(&w->eap);                              /* (the password and the tunnel: not kept) */
-        w->eap.result = EAP_RESULT_OK;                  /* (still: EAPOL-Key frames are for the supplicant now) */
+        if (w->signin == SIGNIN_MORE)
+            kprintf("[EAP] %s: the sign-in did not finish: %s\n", w->info.service,
+                    w->eap_asked ? "the server stopped answering" : "no EAP request came");
+        signin_end(w);                                  /* (the password and the tunnel: not kept) */
+        if (w->signin != WLAN_OK) return w->signin == SIGNIN_MORE ? WLAN_FAILED : w->signin;
     }
     for (int waited = 0; waited < HANDSHAKE_MS; waited += 100) {
         int r = eapol_step(w, buf);
@@ -1691,14 +1626,20 @@ int WlanConnectAs(int i, const char *ssid, const char *key, const char *user, UI
     bool wpa3ent = enterprise && (akm == WPA_AKM_8021X_SHA256 || (w->bss[b].rsn_caps & 0x40)), mfp = sae || wpa3ent;
     UINT8 pmk[WPA_PMK_LEN];
     if (r == WLAN_OK && akm == WPA_AKM_PSK && !WpaPassphraseKey(key, w->bss[b].ssid, pmk)) r = WLAN_KEY_FORMAT;
-    if (r == WLAN_OK && sae && (strlen(key) < 8 || strlen(key) >= sizeof(w->sae_password))) r = WLAN_KEY_FORMAT;
+    if (r == WLAN_OK && sae && (strlen(key) < 8 || strlen(key) > 63)) r = WLAN_KEY_FORMAT;
     if (r == WLAN_OK && sae && !w->sae_buf && !(w->sae_buf = kmalloc(CMD_BUF))) r = WLAN_FAILED;
-    if (r == WLAN_OK && enterprise && key && key[0] && !EapStart(&w->eap, user, key)) r = WLAN_KEY_FORMAT;
-    if (r == WLAN_OK && enterprise && !(key && key[0])) {   /* (EAP-TLS: as the user, else as the certificate) */
-        int cert = NetPersonalFind(user);
-        char name[EAP_NAME_MAX];
-        if (cert < 0 || !NetPersonalName(cert, name, sizeof(name), NULL, 0)) r = WLAN_NO_CERT;
-        else if (!EapStartCert(&w->eap, user && user[0] ? user : name, cert)) r = WLAN_KEY_FORMAT;
+    if (r == WLAN_OK && (sae || enterprise)) {          /* (the Wi-Fi service signs in) */
+        memset(&w->q, 0, sizeof(w->q));
+        if (key) ksnprintf(w->q.secret, sizeof(w->q.secret), "%s", key);
+        if (user) ksnprintf(w->q.user, sizeof(w->q.user), "%s", user);
+        memcpy(w->q.sta, w->port_attr.MacAddress, 6);
+        w->signing_in = true;
+        w->signin = SIGNIN_MORE;
+        w->eap_asked = w->sae_confirmed = false;
+        r = (key && strlen(key) >= sizeof(w->q.secret)) || (user && strlen(user) >= sizeof(w->q.user)) ? WLAN_KEY_FORMAT :
+            !ask(w, sae ? SIGNIN_SAE_START : SIGNIN_EAP_START) ? WLAN_FAILED : w->q.result;
+        memset(w->q.secret, 0, sizeof(w->q.secret));
+        if (r != WLAN_OK) signin_end(w);
     }
     if (r != WLAN_OK) {
         unlock(w);
@@ -1750,10 +1691,7 @@ int WlanConnectAs(int i, const char *ssid, const char *key, const char *user, UI
     w->assoc_ie_len = 0;
     memset(&w->assoc, 0, sizeof(w->assoc));
     if (sae) {                                      /* (the driver's SAE requests come during the task) */
-        SaeClear(&w->sae);
-        strcpy(w->sae_password, key);
         memcpy(w->sae_bssid, bss.bssid, 6);
-        w->sae_stage = SAE_IDLE;
         UINT8 old = nt_KeAcquireSpinLockRaiseToDpc(&w->sae_lock);
         w->sae_head = w->sae_tail = 0;
         w->sae_active = true;
@@ -1764,12 +1702,11 @@ int WlanConnectAs(int i, const char *ssid, const char *key, const char *user, UI
     if (sae) {
         sae_service(w);                             /* (anything that came with the task's end) */
         w->sae_active = false;
-        memset(w->sae_password, 0, sizeof(w->sae_password));
-        SaeClear(&w->sae);
+        signin_end(w);
     }
     if (st == NDIS_STATUS_SUCCESS && (!w->assoc_seen || w->assoc.AssociationStatus != WDI_ASSOC_STATUS_SUCCESS))
         st = NDIS_STATUS_FAILURE;
-    if (st == NDIS_STATUS_SUCCESS && sae && w->sae_stage != SAE_DONE) {
+    if (st == NDIS_STATUS_SUCCESS && sae && w->signin != WLAN_OK) {
         kprintf("[SAE] %s: associated without SAE finishing\n", w->info.service);
         st = NDIS_STATUS_FAILURE;
     }
@@ -1785,13 +1722,13 @@ int WlanConnectAs(int i, const char *ssid, const char *key, const char *user, UI
         if (w->peer_up || w->peer_deleted) disconnect_locked(w, buf, true);
         w->rsna = w->handshaking = false;
         WpaClear(&w->wpa);
-        EapClear(&w->eap);
+        signin_end(w);
         if (status) *status = (UINT32)st;
         unlock(w);
         kfree(buf);
         /* (SAE got as far as the confirm and the access point did not take it, or the station did not take
          * the access point's: not the same password) */
-        if (sae && w->sae_stage == SAE_CONFIRMED) {
+        if (sae && w->signin != WLAN_OK && w->sae_confirmed) {
             kprintf("[SAE] %s: no confirm from the access point: the password is not %s's\n", w->info.service,
                     bss.ssid);
             return WLAN_BAD_KEY;

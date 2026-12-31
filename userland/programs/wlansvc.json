@@ -1,0 +1,6 @@
+{
+  "system": true,
+  "sources": ["userland/programs/wlansvc/*.c"],
+  "mbedtls": true,
+  "libs": ["advapi32", "secur32"]
+}

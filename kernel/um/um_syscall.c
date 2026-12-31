@@ -2694,7 +2694,7 @@ static UINT64 sys_terminate_process(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     um_exit_process((UINT32)a2);
 }
 
-extern long long nova_time(long long *t);         /* net/tls_platform.c: RTC as Unix time */
+extern long long nova_time(long long *t);         /* ke/mbedtls_platform.c: RTC as Unix time */
 static UINT64 g_tsc0, g_tsc_hz;
 
 UINT64 um_now_100ns(void)

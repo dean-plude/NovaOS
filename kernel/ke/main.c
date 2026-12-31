@@ -51,6 +51,7 @@
 #include "../arch/x86_64/apic.h"
 #include "../arch/x86_64/paging.h"
 #include "../arch/x86_64/cpu.h"
+#include "entropy.h"
 #include "printf.h"
 #include "scheduler.h"
 #include "idle.h"
@@ -407,6 +408,7 @@ void __attribute__((noreturn)) KiSystemStartup(const BootInfo *info_phys)
      * the serial console) cannot overwrite the rendered UI.
      * ------------------------------------------------------------------ */
     kprintf("=== Phase 7: GDI + Window Manager + Desktop Shell ===\n");
+    EntropyInit();                        /* random numbers, for what follows and programs */
     RamfsInit();                          /* drive C: for the desktop apps */
 
     /* Devices and networking: PCI scan, e1000 NIC, lwIP + DHCP */
@@ -431,7 +433,6 @@ void __attribute__((noreturn)) KiSystemStartup(const BootInfo *info_phys)
     /* Windows programs: SSE for user code, NT services, loader */
     UmInit();
     NetRestoreConfig();                   /* manual network settings (kept in the registry) */
-    NetRestoreCertificates();             /* imported roots and personal certificates (registry) */
     FwRestore();                          /* the firewall's profiles and rules (registry) */
     WfpRestore();                         /* ... and the filtering engine's persistent filters */
 

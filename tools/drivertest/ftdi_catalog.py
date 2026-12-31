@@ -26,7 +26,7 @@ address into WORKDIR (or NOVA_DRIVER_CACHE, when set, so CI can keep it),
 checked against the SHA-256 the Catalog gives, and served from there.
 Requests go to WORKDIR/catalog.log.
 """
-import base64, hashlib, http.server, json, os, sys, time, urllib.parse, urllib.request
+import base64, hashlib, http.client, http.server, json, os, sys, time, urllib.parse, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -61,7 +61,7 @@ def cabinet(work):
                 f.write(data)
             os.replace(path + '.part', path)
             continue
-        except OSError as e:
+        except (OSError, http.client.HTTPException) as e:    # (HTTPException: cut off before its end)
             sys.stderr.write('download of %s failed: %s\n' % (CAB_URL, e))
         if pause is None:
             break

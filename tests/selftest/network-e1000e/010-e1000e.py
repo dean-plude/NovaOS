@@ -46,16 +46,16 @@ def wake(nova):
 
 
 TESTS = [
-    Test('e1000e', 'ipconfig', [r'Intel 82574L', r'IPv4 Address[ .]*: 10\.0\.2\.15'], builtin=True, before=address_back('[E1000] Intel 82574L'),
+    Test('e1000e', 'ipconfig', [r'Intel 82574L', r'IPv4 Address[ .]*: 10\.0\.2\.15'], before=address_back('[E1000] Intel 82574L'),
          boot_expect=[r'\[E1000\] Intel 82574L [^\n]* at [0-9a-f:.]+, MAC [0-9a-f:]+',
                       r'\[E1000\] PHY [0-9a-f]{4}:[0-9a-f]{4}, auto-negotiating',
                       r'\[E1000\] Link up at 1000 Mb/s, full duplex']),
-    Test('e1000e link down', 'ipconfig', [r'Media disconnected'], builtin=True, before=link(False, 3),
+    Test('e1000e link down', 'ipconfig', [r'Media disconnected'], before=link(False, 3),
          boot_expect=[r'\[E1000\] Link down']),
-    Test('e1000e link up', 'ipconfig', [r'IPv4 Address[ .]*: 10\.0\.2\.15'], builtin=True, before=plug,
+    Test('e1000e link up', 'ipconfig', [r'IPv4 Address[ .]*: 10\.0\.2\.15'], before=plug,
          boot_expect=[r'\[E1000\] Link down[\s\S]*\[E1000\] Link up at 1000 Mb/s']),
-    Test('ping e1000e', 'ping 10.0.2.2', [r'Received = 4, Lost = 0'], builtin=True),
+    Test('ping e1000e', 'ping 10.0.2.2', [r'Received = 4, Lost = 0']),
     Test('sleep e1000e', 'sleeptest', [r'Awake at', r'PASS'], acts=[(r'\[SHELL\] Sleeping', wake)], timeout=240),
-    Test('ping e1000e after sleep', 'ping 10.0.2.2', [r'Received = 4, Lost = 0'], builtin=True,
+    Test('ping e1000e after sleep', 'ping 10.0.2.2', [r'Received = 4, Lost = 0'],
          before=address_back('[SLEEP] Woke up'), boot_expect=[r'\[SLEEP\] Woke up[\s\S]*\[E1000\] Link up at 1000 Mb/s']),
 ]

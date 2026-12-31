@@ -180,11 +180,14 @@ connection point and takes 14,769 lines out.
 5. Install NovaOS and Welcome: windows over the installer's and the
    accounts' calls
 6. File Explorer
-7. Settings, page by page behind the same frame
-8. App Store, on `winhttp`, which has TLS of its own outside the kernel
-9. Terminal, as the console host. The pseudo console it needs exists
-   (`CreatePseudoConsole`). `libvterm` stays in the kernel for the
-   consoles' cells until they move with it
+7. The Terminal's network commands, each a program: `ping`, `nslookup` and
+   `ipconfig`, `curl` and `wget`, and the rest of `netsh`. `certutil`
+   waits for the Wi-Fi sign-in's certificates (stage 2)
+8. Settings, page by page behind the same frame
+9. App Store, on `winhttp`, which has TLS of its own outside the kernel
+10. Terminal, as the console host. The pseudo console it needs exists
+    (`CreatePseudoConsole`). `libvterm` stays in the kernel for the
+    consoles' cells until they move with it
 
 **Stage 2: the services.**
 
@@ -227,3 +230,7 @@ Lines under `kernel/`, from
 | File Explorer | 184,760 | 184,056 |
 | Welcome | 184,056 | 183,391 |
 | Install NovaOS (the window) | 183,391 | 182,999 |
+| (`services.exe` started again if it dies) | 182,999 | 183,014 |
+| `ping`, `nslookup` and `ipconfig`, as programs | 183,014 | 182,816 |
+| `curl` and `wget`, as programs | 182,816 | 182,578 |
+| `netsh interface` and `netsh wlan`, into `netsh.exe` | 182,578 | 182,253 |

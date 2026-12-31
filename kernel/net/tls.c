@@ -2,7 +2,6 @@
  * tls.c — NovaOS TLS: Mbed TLS glue, root certificate store, entropy
  */
 
-#define MBEDTLS_ALLOW_PRIVATE_ACCESS            /* handshake state, for TlsResumed */
 #include "tls.h"
 #include "../ke/printf.h"
 #include "../ke/scheduler.h"
@@ -34,7 +33,6 @@ struct TlsConn {
     struct tcp_pcb     *pcb;
     struct pbuf        *rxq;           /* received ciphertext not yet consumed */
     bool                eof;           /* TCP FIN seen */
-    bool                full;          /* server sent a certificate: not resumed */
     char                host[128];
     UINT16              port;
 };
@@ -574,14 +572,7 @@ static void flush(TlsConn *c)
 
 int TlsHandshake(TlsConn *c)
 {
-    int r = 0;
-    while (!mbedtls_ssl_is_handshake_over(&c->ssl)) {
-        /* A resumed handshake (TLS 1.2 abbreviated, or TLS 1.3 with a PSK)
-         * never reaches the server-certificate state. */
-        if (c->ssl.MBEDTLS_PRIVATE(state) == MBEDTLS_SSL_SERVER_CERTIFICATE) c->full = true;
-        r = mbedtls_ssl_handshake_step(&c->ssl);
-        if (r) break;
-    }
+    int r = mbedtls_ssl_handshake(&c->ssl);
     flush(c);
     if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE) return TLS_AGAIN;
     if (r) return r;
@@ -642,29 +633,6 @@ void TlsClose(TlsConn *c)
 /* -----------------------------------------------------------------------
  * Reporting
  * ----------------------------------------------------------------------- */
-bool TlsResumed(TlsConn *c)
-{
-    return c && mbedtls_ssl_is_handshake_over(&c->ssl) && !c->full;
-}
-
-const char *TlsDescribe(TlsConn *c, char *buf, int cap)
-{
-    /* "TLSv1.3" + "TLS1-3-AES-128-GCM-SHA256" -> "TLS 1.3, TLS_AES_128_GCM_SHA256"
-     * "TLSv1.2" + "TLS-ECDHE-RSA-WITH-AES-256-GCM-SHA384"
-     *           -> "TLS 1.2, TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384" (IANA names) */
-    const char *v = mbedtls_ssl_get_version(&c->ssl);
-    const char *s = mbedtls_ssl_get_ciphersuite(&c->ssl);
-    if (!s) s = "?";
-    if (!strncmp(v, "TLSv", 4)) v += 4;
-    char suite[64];
-    int n = 0;
-    if (!strncmp(s, "TLS1-3-", 7)) { s += 7; memcpy(suite, "TLS_", 4); n = 4; }
-    for (; *s && n < (int)sizeof(suite) - 1; s++) suite[n++] = *s == '-' ? '_' : *s;
-    suite[n] = '\0';
-    ksnprintf(buf, cap, "TLS %s, %s", v, suite);
-    return buf;
-}
-
 const char *TlsErrorText(TlsConn *c, int err, char *buf, int cap)
 {
     if (err == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED && c) {

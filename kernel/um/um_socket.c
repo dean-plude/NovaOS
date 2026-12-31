@@ -18,6 +18,8 @@
 #include "../net/net.h"
 #include "../net/net_internal.h"
 #include "../net/wfp.h"
+#include "../nt/wlan.h"
+#include "../../userland/include/novanet.h"
 
 #define BOUNCE  (16 * 1024)
 
@@ -208,40 +210,27 @@ static UINT64 tcp_table(UINT64 max, UINT64 out)
  *   outptr; returns how many there are);
  *   15 the network's state (no handle): bit 0 an address is configured
  *   (DHCP), bit 1 the link is up, bit 2 there is an adapter;
- *   16 the adapter's configuration (no handle): a NetAdapterInfo into
- *   outptr (iphlpapi's adapter tables);
+ *   16 the adapter's configuration (no handle): a NovaAdapter into
+ *   outptr (iphlpapi's adapter tables; userland/include/novanet.h);
  *   17 the adapter's counters (no handle): octets in, octets out, frames
  *   in, frames out (4 UINT64s) into outptr (iphlpapi's GetIfEntry2);
  *   18-21 Wi-Fi (no handle): wlanapi.dll's adapters, scans and connections
  *   (um_wlan.c, userland/include/novawlan.h);
  *   22, 23 the filtering engine and the firewall (no handle): fwpuclnt.dll's
- *   and hnetcfg.dll's calls (userland/include/novafw.h, net/wfp.c, net/firewall.c) */
-/* NtNovaSockCtl op 16 (userland/iphlpapi/iphlpapi.c reads the same layout) */
-typedef struct {
-    UINT32 flags;                       /* bit 0 configured, 1 link, 2 present, 3 IPv4 by DHCP */
-    UINT32 if_index;
-    UINT8  mac[6], ip6_count, dns_count;
-    UINT32 ip, mask, gw;                /* network byte order */
-    UINT8  ip6[NET_IP6_MAX][16];
-    UINT8  ip6_preferred[NET_IP6_MAX];
-    UINT8  dns_v6[3];                   /* dns[i] is IPv6 (else IPv4 in its first 4 bytes) */
-    UINT8  dns[3][16];
-    char   adapter[64];
-    UINT8  ip6_dhcp[NET_IP6_MAX];       /* ip6[i] leased from a DHCPv6 server */
-    UINT32 ip6_valid[NET_IP6_MAX], ip6_pref[NET_IP6_MAX];   /* lifetimes left, s */
-    UINT32 dhcp6_iaid;
-    UINT8  dhcp6_server[16];            /* (zero: no lease) */
-    UINT8  dhcp6_duid_len, dhcp6_duid[20];
-    char   dns_suffix[128];             /* the search list: "a.example,b.example" */
-} NetAdapterInfo;
+ *   and hnetcfg.dll's calls (userland/include/novafw.h, net/wfp.c, net/firewall.c);
+ *   24-26 an echo request, the DHCPv6 lease and the settings made by hand
+ *   (no handle): iphlpapi.dll's IcmpSendEcho, ipconfig.exe and netsh.exe
+ *   (novanet.h) */
+_Static_assert(NOVANET_IP6_MAX == NET_IP6_MAX, "novanet.h: one adapter layout");
 
 static UINT64 adapter_info(UINT64 out)
 {
     NetStatus st;
     NetGetStatus(&st);
-    NetAdapterInfo a;
+    NovaAdapter a;
     memset(&a, 0, sizeof(a));
-    a.flags = (st.configured ? 1u : 0u) | (st.link ? 2u : 0u) | (st.present ? 4u : 0u) | (st.manual_ip ? 0u : 8u);
+    a.flags = (st.configured ? 1u : 0u) | (st.link ? 2u : 0u) | (st.present ? 4u : 0u) | (st.manual_ip ? 0u : 8u) |
+              (WlanCarriesNet() ? 16u : 0u);
     a.if_index = st.if_index;
     memcpy(a.mac, st.mac, 6);
     a.ip = st.ip; a.mask = st.mask; a.gw = st.gw;
@@ -262,6 +251,7 @@ static UINT64 adapter_info(UINT64 out)
     }
     a.dhcp6_iaid = st.dhcp6_iaid;
     if (st.dhcp6) memcpy(a.dhcp6_server, st.dhcp6_server, 16);
+    a.dhcp6_valid = st.dhcp6_valid; a.dhcp6_age = st.dhcp6_age; a.dhcp6_t1 = st.dhcp6_t1; a.dhcp6_t2 = st.dhcp6_t2;
     a.dhcp6_duid_len = (UINT8)st.dhcp6_duid_len;
     memcpy(a.dhcp6_duid, st.dhcp6_duid, sizeof(a.dhcp6_duid));
     memcpy(a.dns_suffix, st.dns_suffix, sizeof(a.dns_suffix));
@@ -316,6 +306,57 @@ static UINT64 security_ctl(bool fw, UINT64 arg, UINT64 out)
     return hr ? hr : (UINT64)result;
 }
 
+/* NtNovaSockCtl op 24: one echo request, and its answer */
+static UINT64 echo_ctl(UINT64 out)
+{
+    NovaEcho *e = kmalloc(sizeof(*e));
+    if (!e) return (UINT64)(INT64)-SOCK_ENOBUFS;
+    int r = out && NT_SUCCESS(CopyFromUser(e, (const void *)(uintptr_t)out, sizeof(*e))) ? 0 : -SOCK_EFAULT;
+    if (!r && (e->len > NOVA_ECHO_MAX || e->ttl > 255)) r = -SOCK_EINVAL;
+    if (!r) {
+        NetIp to = { .v6 = e->v6 != 0 };
+        memcpy(to.a, e->addr, 16);
+        NetOp *op = NetPing(&to, e->data, e->len, (int)e->ttl, e->timeout_ms);
+        for (UINT32 gen = net_gen(); op && op->state == NET_PENDING && !um_stopping(); gen = net_gen()) net_wait_ticks(gen, 10);
+        if (!op) r = -SOCK_ENOBUFS;
+        else if (op->state != NET_DONE) r = -SOCK_ENETDOWN;
+        else {
+            e->status = (UINT32)op->status;
+            e->rtt_us = op->rtt_us;
+            e->ttl = (UINT32)op->ttl;
+            e->len = op->len < NOVA_ECHO_MAX ? op->len : NOVA_ECHO_MAX;
+            memcpy(e->addr, op->addr.a, 16);
+            if (e->len) memcpy(e->data, op->data, e->len);
+            if (!NT_SUCCESS(CopyToUser((void *)(uintptr_t)out, e, sizeof(*e)))) r = -SOCK_EFAULT;
+        }
+        NetRelease(op);
+    }
+    kfree(e);
+    return (UINT64)(INT64)r;
+}
+
+/* NtNovaSockCtl op 26: the settings made by hand (NetConfig, net.h) */
+static UINT64 config_ctl(bool set, UINT64 out)
+{
+    NovaNetConfig u;
+    NetConfig c;
+    INT64 r = 0;
+    memset(&u, 0, sizeof(u));
+    if (set) {
+        if (!um_caller_is_admin()) return (UINT64)(INT64)-SOCK_EACCES;
+        if (!out || !NT_SUCCESS(CopyFromUser(&u, (const void *)(uintptr_t)out, sizeof(u)))) return (UINT64)(INT64)-SOCK_EFAULT;
+        c = (NetConfig){ u.manual_ip != 0, u.ip, u.mask, u.gw, u.manual_dns != 0, { u.dns[0], u.dns[1] } };
+        memset(u.err, 0, sizeof(u.err));
+        r = !NetSetConfig(&c, u.err, sizeof(u.err));
+    } else {
+        NetGetConfig(&c);
+        u.manual_ip = c.manual_ip; u.ip = c.ip; u.mask = c.mask; u.gw = c.gw;
+        u.manual_dns = c.manual_dns; u.dns[0] = c.dns[0]; u.dns[1] = c.dns[1];
+    }
+    if (!out || !NT_SUCCESS(CopyToUser((void *)(uintptr_t)out, &u, sizeof(u)))) return (UINT64)(INT64)-SOCK_EFAULT;
+    return (UINT64)r;
+}
+
 static UINT64 sys_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 {
     /* 6: the network generation (select reads it before looking);
@@ -325,6 +366,14 @@ static UINT64 sys_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     if (a2 == 14) return tcp_table(a3, a4);
     if (a2 >= 18 && a2 <= 21) return (UINT64)um_wlan_ctl(a2, a3, a4);
     if (a2 == NOVAFW_WFP || a2 == NOVAFW_FW) return security_ctl(a2 == NOVAFW_FW, a3, a4);
+    if (a2 == NOVANET_ECHO) return echo_ctl(a4);
+    if (a2 == NOVANET_CONFIG) return config_ctl(a3 != 0, a4);
+    if (a2 == NOVANET_DHCP6) {
+        if (!um_caller_is_admin()) return (UINT64)(INT64)-SOCK_EACCES;
+        if (a3) return NetDhcp6Renew() ? NOVANET_DHCP6_DONE : NOVANET_DHCP6_NONE;
+        int r = NetDhcp6Release();
+        return r > 0 ? NOVANET_DHCP6_DONE : r == 0 ? NOVANET_DHCP6_SILENT : NOVANET_DHCP6_NONE;
+    }
     if (a2 == 17) {
         NetStatus st;
         NetGetStatus(&st);
@@ -337,7 +386,7 @@ static UINT64 sys_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         NetGetStatus(&st);
         return (st.configured ? 1u : 0u) | (st.link ? 2u : 0u) | (st.present ? 4u : 0u);
     }
-    if (a2 == 16) return adapter_info(a4);
+    if (a2 == NOVANET_ADAPTER) return adapter_info(a4);
     if (a2 == 5) {
         UINT64 ticks = (a4 + 9) / 10;
         if (ticks > 10) ticks = 10;

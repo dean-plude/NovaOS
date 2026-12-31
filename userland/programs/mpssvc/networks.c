@@ -9,7 +9,9 @@
  * Where it is kept (as Windows keeps it):
  *   HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\NetworkList
  *       Profiles\{GUID}  ProfileName, Description, Category (0 public, 1
- *           private, 2 domain), NameType (6 wired), Managed
+ *           private, 2 domain), NameType (6 wired), Managed,
+ *           QuestionWaits (NovaOS's own: 1 until it is answered, so that a
+ *           cable pulled or an address renewed before that does not lose it)
  *       Signatures\Unmanaged\SIGNATURE  ProfileGuid, DefaultGatewayMac,
  *           Description, FirstNetwork (the signature: the gateway's MAC)
  *   HKLM\SYSTEM\CurrentControlSet\Control\Network\NewNetworkWindowOff:
@@ -36,6 +38,16 @@ static const char *category_name(int c) { return c == 1 ? "Private" : c == 2 ? "
 
 static void profile_key(char *out, int cap) { snprintf(out, (size_t)cap, LIST "\\Profiles\\%s", g_net.guid); }
 
+/* the question was answered, or put away */
+static void answered(void)
+{
+    char key[200];
+    if (!g_net.prompt) return;
+    g_net.prompt = 0;
+    profile_key(key, sizeof(key));
+    RegSetNum(key, "QuestionWaits", 0);
+}
+
 static void add(const char *sig_key, const unsigned char mac[6])
 {
     char id[40], key[200], name[64] = "Network";
@@ -49,6 +61,7 @@ static void add(const char *sig_key, const unsigned char mac[6])
     RegSetNum(key, "Category", 0);
     RegSetNum(key, "NameType", 6);                /* wired */
     RegSetNum(key, "CategoryType", 0);
+    RegSetNum(key, "QuestionWaits", 1);
     RegSetText(sig_key, "ProfileGuid", id);
     RegSetText(sig_key, "Description", name);
     RegSetText(sig_key, "FirstNetwork", name);
@@ -62,8 +75,7 @@ static void joined(const char *sig)
     char key[200];
     DWORD c = 0;
     snprintf(key, sizeof(key), LIST "\\Signatures\\Unmanaged\\%s", sig);
-    bool fresh = !RegHas(key);
-    if (fresh) add(key, g_adapter.gw_mac);
+    if (!RegHas(key)) add(key, g_adapter.gw_mac);
     memset(&g_net, 0, sizeof(g_net));
     RegGetText(key, "ProfileGuid", g_net.guid, sizeof(g_net.guid));
     profile_key(key, sizeof(key));
@@ -71,7 +83,7 @@ static void joined(const char *sig)
     if (!RegGetText(key, "ProfileName", g_net.name, sizeof(g_net.name))) strcpy(g_net.name, "Network");
     memcpy(g_net.gw_mac, g_adapter.gw_mac, 6);
     g_net.connected = 1;
-    g_net.prompt = fresh && !RegHas(NO_QUESTION);
+    g_net.prompt = RegGetNum(key, "QuestionWaits", &c) && c && !RegHas(NO_QUESTION);
     strcpy(g_sig, sig);
 }
 
@@ -110,11 +122,11 @@ unsigned NetworksAsk(NovaFwAsk *q)
     switch (q->op) {
     case NOVAFWC_CURRENT: q->result = (int)NetworksProfile(); return 0;
     case NOVAFWC_NETWORK_GET: q->u.network = g_net; return 0;
-    case NOVAFWC_NETWORK_ASKED: g_net.prompt = 0; return 0;
+    case NOVAFWC_NETWORK_ASKED: answered(); return 0;
     case NOVAFWC_NETWORK_SET:
         if (!g_net.connected || !g_net.guid[0] || q->u.network.category < 0 || q->u.network.category > 1) return NOVAWFP_E_NOT_FOUND;
         g_net.category = q->u.network.category;
-        g_net.prompt = 0;
+        answered();
         profile_key(key, sizeof(key));
         RegSetNum(key, "Category", (DWORD)g_net.category);
         Say("[FIREWALL] network \"%s\" set to %s", g_net.name, category_name(g_net.category));

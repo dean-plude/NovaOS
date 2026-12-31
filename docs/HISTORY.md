@@ -21087,6 +21087,9 @@ their system calls; only two boot self-tests did. They left.
 - A program that shows a window after a while without one no longer takes
   keys for held that were let go meanwhile: after an Alt+Y at User Account
   Control's prompt the next prompt and the lock screen took no typing.
+- A new network's question (may this PC be discoverable?) still waits after
+  the cable was pulled or the address renewed: before, the network then
+  counted as known and the question was lost.
 
 ## Services run as the system
 

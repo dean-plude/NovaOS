@@ -47,9 +47,12 @@ state = {'why': 'the question was not asked for'}
 
 
 def ask(nova):
-    """what a click on the tray's network icon starts, on a network that is new"""
+    """what a click on the tray's network icon starts, on a network that is
+    new (the static address before this left it and came back: the question
+    still waits)"""
     def log():
         return open(nova.serial_path, 'rb').read().decode('latin-1')
+    time.sleep(3)                                     # (the service looks at the network once a second)
     at = len(log())
     nova.run('start novasettings network /ask', 30)
     for _ in range(80):
